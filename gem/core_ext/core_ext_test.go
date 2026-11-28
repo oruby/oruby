@@ -11,6 +11,32 @@ import (
 	_ "github.com/oruby/oruby/gem/thread"
 )
 
+func TestEvalSurvivesTracePointStackGrowth(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	got, err := mrb.Eval(`
+      def grow_eval_trace_stack(depth)
+        a = b = c = d = e = f = g = h = depth
+        return a if depth == 0
+        grow_eval_trace_stack(depth - 1)
+      end
+
+      seen = []
+      source = "40 + 2"
+      result = TracePoint.new(:script_compiled) do |event|
+        grow_eval_trace_stack(128)
+        seen << event.eval_script
+      end.enable do
+        eval(source)
+      end
+      result == 42 && seen == [source]
+    `)
+	if err != nil || !got.Bool() {
+		t.Fatalf("eval and TracePoint event = %v, %v; want true", got, err)
+	}
+}
+
 func TestVisibilityFailureCallsMethodMissing(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()

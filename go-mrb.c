@@ -389,11 +389,14 @@ static mrb_value eval_call(mrb_state *mrb, mrb_value self, int which) {
       mrb_int line = (argc > fi + 1 && mrb_integer_p(argv[fi + 1])) ? mrb_integer(argv[fi + 1]) : 1;
       _orb_keep_source(mrb, file, line, argv[0]);
       _orb_trace_script(mrb, argv[0]);
+      /* A TracePoint callback can grow the VM stack and move the arguments. */
+      argv = (mrb_value *)mrb_get_argv(mrb);
       /* coverage set up (gem/coverage): the code with its counters */
       if (mrb_string_p(file) && mrb_class_defined_id(mrb, MRB_SYM(Coverage))) {
         mrb_value cov = mrb_obj_value(mrb_module_get_id(mrb, MRB_SYM(Coverage)));
         if (mrb_respond_to(mrb, cov, MRB_SYM(__oruby_eval))) {
           mrb_value cv = mrb_funcall_id(mrb, cov, MRB_SYM(__oruby_eval), 3, argv[0], file, mrb_int_value(mrb, line));
+          argv = (mrb_value *)mrb_get_argv(mrb);
           if (mrb_string_p(cv)) argv[0] = cv;
         }
       }
@@ -406,6 +409,9 @@ static mrb_value eval_call(mrb_state *mrb, mrb_value self, int which) {
       if (!mrb_nil_p(tag)) {
         mrb_value name = mrb_funcall_id(mrb, tag, MRB_SYM(name), 0);
         if (mrb_string_p(name)) src_enc = oruby_sym_enc_name(oruby_sym_enc_slot(mrb_str_to_cstr(mrb, name)));
+        argv = (mrb_value *)mrb_get_argv(mrb);
+        s = RSTRING_PTR(argv[0]);
+        len = RSTRING_LEN(argv[0]);
       }
       else if (RSTR_BINARY_P(mrb_str_ptr(argv[0])) && !str_is_ascii(s, len)) {
         src_enc = oruby_sym_enc_name(oruby_sym_enc_slot("ASCII-8BIT"));
@@ -443,7 +449,6 @@ static mrb_value eval_call(mrb_state *mrb, mrb_value self, int which) {
         mrb_value rewritten = mrb_funcall_id(mrb, mrb_obj_value(mrb->kernel_module), MRB_SYM(__preprocess_ruby), 1, argv[0]);
         argv = (mrb_value *)mrb_get_argv(mrb);
         argv[0] = rewritten;
-        ci = mrb->c->ci;
       }
       if (!mrb_nil_p(deffile)) {
         /* the file argument added: the arguments are passed packed (n = 15:
@@ -455,6 +460,7 @@ static mrb_value eval_call(mrb_state *mrb, mrb_value self, int which) {
         while (n < fi) args[n++] = mrb_nil_value();
         args[n++] = deffile;
         args[n++] = mrb_fixnum_value(1);
+        ci = mrb->c->ci;
         mrb_value blk = ci->stack[argc + 1];
         ci->stack[1] = mrb_ary_new_from_values(mrb, n, args);
         ci->stack[2] = blk;
