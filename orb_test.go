@@ -86,6 +86,9 @@ func TestOrbBuilderAndParser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MountOrb: %v", err)
 	}
+	if info, err := runState.OrbStat(mounted.MountRoot + "/config"); err != nil || !info.IsDir() {
+		t.Fatalf("stat on implicit ORB directory: %v, %v", info, err)
+	}
 	if asset, ok := runState.OrbReadAsset("config/settings.yml"); !ok || string(asset) != "env: production\n" {
 		t.Fatalf("OrbReadAsset = %q, %v", string(asset), ok)
 	}

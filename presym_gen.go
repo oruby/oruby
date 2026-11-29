@@ -8,7 +8,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "fe6cb05ba0ef861f"
+const presymTable = "1a068891c820fb5f"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -657,6 +657,7 @@ const (
 	Sym_Frame                                   MrbSym = C.MRB_SYM__Frame                                   // "Frame"
 	Sym_Function                                MrbSym = C.MRB_SYM__Function                                // "Function"
 	Sym_FunctionType                            MrbSym = C.MRB_SYM__FunctionType                            // "FunctionType"
+	Sym_GC                                      MrbSym = C.MRB_SYM__GC                                      // "GC"
 	Sym_GENERALIZEDTIME                         MrbSym = C.MRB_SYM__GENERALIZEDTIME                         // "GENERALIZEDTIME"
 	Sym_GID                                     MrbSym = C.MRB_SYM__GID                                     // "GID"
 	Sym_Gem                                     MrbSym = C.MRB_SYM__Gem                                     // "Gem"
@@ -1177,6 +1178,8 @@ const (
 	Sym___oruby_fstring                         MrbSym = C.MRB_SYM____oruby_fstring                         // "__oruby_fstring"
 	Sym___oruby_fwaiters                        MrbSym = C.MRB_SYM____oruby_fwaiters                        // "__oruby_fwaiters"
 	Sym___oruby_fwd                             MrbSym = C.MRB_SYM____oruby_fwd                             // "__oruby_fwd"
+	Sym___oruby_gc_heap_stats                   MrbSym = C.MRB_SYM____oruby_gc_heap_stats                   // "__oruby_gc_heap_stats"
+	Sym___oruby_gc_total_allocated_objects      MrbSym = C.MRB_SYM____oruby_gc_total_allocated_objects      // "__oruby_gc_total_allocated_objects"
 	Sym___oruby_glob                            MrbSym = C.MRB_SYM____oruby_glob                            // "__oruby_glob"
 	Sym___oruby_gv                              MrbSym = C.MRB_SYM____oruby_gv                              // "__oruby_gv"
 	Sym___oruby_gv_hook                         MrbSym = C.MRB_SYM____oruby_gv_hook                         // "__oruby_gv_hook"
@@ -1338,6 +1341,7 @@ const (
 	Sym___raw_delete                            MrbSym = C.MRB_SYM____raw_delete                            // "__raw_delete"
 	Sym___raw_get                               MrbSym = C.MRB_SYM____raw_get                               // "__raw_get"
 	Sym___raw_keys                              MrbSym = C.MRB_SYM____raw_keys                              // "__raw_keys"
+	Sym___raw_pairs                             MrbSym = C.MRB_SYM____raw_pairs                             // "__raw_pairs"
 	Sym___raw_set                               MrbSym = C.MRB_SYM____raw_set                               // "__raw_set"
 	Sym___raw_value                             MrbSym = C.MRB_SYM____raw_value                             // "__raw_value"
 	Sym___raw_values                            MrbSym = C.MRB_SYM____raw_values                            // "__raw_values"

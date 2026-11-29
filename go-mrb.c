@@ -4399,6 +4399,10 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   struct RClass *basic = mrb_class_get_id(mrb, MRB_SYM(BasicObject));
   mrb_define_method_id(mrb, basic, MRB_SYM(__oruby_case_equal), oruby_case_equal_m, MRB_ARGS_REQ(1));
   mrb_define_method_id(mrb, basic, MRB_SYM(__oruby_deconstructed), oruby_deconstructed_m, MRB_ARGS_NONE());
+  struct RClass *gc = mrb_module_get_id(mrb, MRB_SYM(GC));
+  mrb_define_class_method_id(mrb, gc, MRB_SYM(__oruby_gc_heap_stats), oruby_gc_heap_stats, MRB_ARGS_NONE());
+  mrb_define_class_method_id(mrb, gc, MRB_SYM(__oruby_gc_total_allocated_objects), oruby_gc_total_allocated_objects, MRB_ARGS_NONE());
+
   if (mrb_const_defined_at(mrb, mrb_obj_value(mrb->object_class), MRB_SYM(ObjectSpace))) {
     struct RClass *objspace = mrb_module_get_id(mrb, MRB_SYM(ObjectSpace));
     mrb_define_class_method_id(mrb, objspace, MRB_SYM(__oruby_alloc_trace_start), oruby_alloc_trace_start, MRB_ARGS_NONE());

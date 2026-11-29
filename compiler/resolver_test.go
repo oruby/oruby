@@ -289,10 +289,18 @@ func TestCompiler_OrbBundleToMultiFileGoPackage(t *testing.T) {
 	orbBuilder := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
 	_ = orbBuilder.AddDir("lib", true)
 	_ = orbBuilder.AddEntry("config/version.txt", oruby.OrbKindAsset, 0, 0644, []byte("v2.5"))
+	_ = orbBuilder.AddDir("gems/monitor-0.0.1/lib", true)
+	_ = orbBuilder.AddEntry("gems/monitor-0.0.1/lib/monitor.rb", oruby.OrbKindMrb, 0, 0644,
+		compileRite("gems/monitor-0.0.1/lib/monitor.rb", `raise "the bundled monitor should not shadow the runtime monitor"`))
 	_ = orbBuilder.AddEntry("lib/math_service.rb", oruby.OrbKindMrb, 0, 0644, compileRite("lib/math_service.rb", `
 class MathService
   def compute(x, y)
     x * y + 2
+  end
+end
+class InvoiceBase
+  def self.inherited(subclass)
+    $invoice_source = caller_locations(1, 1).first.path
   end
 end
 `))
@@ -305,7 +313,7 @@ end
 require "math_service"
 Object.autoload(:LazyTax, "lazy_tax")
 
-class Invoice
+class Invoice < InvoiceBase
   def total(a, b)
     ver = File.read(File.expand_path("../../config/version.txt", __dir__)).strip
     models = Dir.children(__dir__).join(",")
@@ -314,8 +322,10 @@ class Invoice
 end
 `))
 	_ = orbBuilder.AddEntry("main.rb", oruby.OrbKindMrb, 0, 0644, compileRite("main.rb", `
+require "monitor"
 require_relative "app/models/invoice"
-puts Invoice.new.total(5, 8)
+puts Monitor.new.synchronize { Invoice.new.total(5, 8) }
+puts $invoice_source
 `))
 	orbBuilder.SetEntrypoint("main.rb")
 
@@ -335,9 +345,9 @@ puts Invoice.new.total(5, 8)
 	if err != nil {
 		t.Fatalf("CompilePackageDir(.orb) error: %v", err)
 	}
-	// Expect aot_runtime.go + 4 aot_mod_NNN.go files = 5 Go files
-	if len(written) != 5 {
-		t.Fatalf("expected 5 generated Go files, got %d: %v", len(written), written)
+	// The runtime file and one file per Ruby module, including the shadowed monitor.
+	if len(written) != 6 {
+		t.Fatalf("expected 6 generated Go files, got %d: %v", len(written), written)
 	}
 
 	// Ensure zero build-machine absolute paths (orbDir) leaked into generated Go files!
@@ -378,7 +388,7 @@ puts Invoice.new.total(5, 8)
 	if err != nil {
 		t.Fatalf("run error: %v\nOutput: %s", err, string(out))
 	}
-	want := "INV-42-TAX10-v2.5-invoice.rb-/@orb/0/app/models"
+	want := "INV-42-TAX10-v2.5-invoice.rb-/@orb/0/app/models\n/@orb/0/app/models/invoice.rb"
 	if got := strings.TrimSpace(string(out)); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

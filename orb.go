@@ -350,6 +350,7 @@ type OrbFile struct {
 	Header    OrbHeader
 	Entries   []OrbEntry
 	byPath    map[string]int
+	dirs      map[string]struct{}
 	raw       []byte
 	mapping   *orbMapping
 	aotFuncs  map[string]func(*MrbState) (Value, error)
@@ -461,6 +462,7 @@ func ParseOrb(name string, data []byte) (*OrbFile, error) {
 	stringsData := data[hdr.StringsOffset:]
 	entries := make([]OrbEntry, hdr.EntryCount)
 	byPath := make(map[string]int, hdr.EntryCount)
+	dirs := make(map[string]struct{})
 
 	for i := uint32(0); i < hdr.EntryCount; i++ {
 		off := hdr.IndexOffset + uint64(i)*uint64(OrbEntrySize)
@@ -490,6 +492,17 @@ func ParseOrb(name string, data []byte) (*OrbFile, error) {
 			DataSize:   dSize,
 		}
 		byPath[vpath] = int(i)
+		for parent := vpath; ; {
+			slash := strings.LastIndexByte(parent, '/')
+			if slash <= 0 {
+				break
+			}
+			parent = parent[:slash]
+			if _, indexed := dirs[parent]; indexed {
+				break
+			}
+			dirs[parent] = struct{}{}
+		}
 	}
 
 	return &OrbFile{
@@ -497,6 +510,7 @@ func ParseOrb(name string, data []byte) (*OrbFile, error) {
 		Header:  hdr,
 		Entries: entries,
 		byPath:  byPath,
+		dirs:    dirs,
 		raw:     data,
 	}, nil
 }
@@ -599,9 +613,10 @@ func (o *OrbFile) VirtualLoadPaths() []string {
 const orbRegistryFeatureKey = "__oruby_orb_registry__"
 
 type orbRegistry struct {
-	mounts []*OrbFile
-	byName map[string]*OrbFile
-	byRoot map[string]*OrbFile
+	mounts     []*OrbFile
+	byName     map[string]*OrbFile
+	byRoot     map[string]*OrbFile
+	aotEntries map[MrbContext]func(*MrbState) (Value, error)
 }
 
 func (mrb *MrbState) releaseOrbMappings() {
@@ -987,16 +1002,12 @@ func (mrb *MrbState) OrbStat(p string) (os.FileInfo, error) {
 			modTime: now,
 		}, nil
 	}
-	// Check implicit directory (any entry having rel+"/" as prefix)
-	prefix := rel + "/"
-	for i := range orb.Entries {
-		if strings.HasPrefix(orb.Entries[i].Path, prefix) {
-			return &orbFileInfo{
-				name:    path.Base(rel),
-				mode:    os.ModeDir | 0755,
-				modTime: now,
-			}, nil
-		}
+	if _, exists := orb.dirs[rel]; exists {
+		return &orbFileInfo{
+			name:    path.Base(rel),
+			mode:    os.ModeDir | 0755,
+			modTime: now,
+		}, nil
 	}
 	if diskPath, ok := orb.diskFallbackPath(rel); ok {
 		if fi, err := os.Stat(diskPath); err == nil {
@@ -1174,14 +1185,7 @@ func (mrb *MrbState) ExecuteOrbEntry(orb *OrbFile, entry *OrbEntry, cxt *MrbCcon
 
 	if orb.aotFuncs != nil {
 		if fn, ok := orb.aotFuncs[NormalizeOrbPath(entry.Path)]; ok && fn != nil {
-			sc := mrb.AotScopePush(mrb.ObjectClass().Value(), true)
-			res, err := fn(mrb)
-			mrb.AotScopePop(sc)
-			if err != nil {
-				mrb.AotLocalJumpCheck()
-				return res, mrb.AotBoundaryErr()
-			}
-			return res, nil
+			return mrb.executeAotOrbEntry(cxt, fn)
 		}
 	}
 
@@ -1194,6 +1198,42 @@ func (mrb *MrbState) ExecuteOrbEntry(orb *OrbFile, entry *OrbEntry, cxt *MrbCcon
 	default:
 		return mrb.NilValue(), fmt.Errorf("orb: entry %s is not executable code (kind=%d)", entry.Path, entry.Kind)
 	}
+}
+
+// Keep a Ruby file frame for code that observes where a compiled file was
+// loaded from, such as a superclass's inherited hook using caller_locations.
+func (mrb *MrbState) executeAotOrbEntry(cxt *MrbCcontext, fn func(*MrbState) (Value, error)) (Value, error) {
+	reg := mrb.getOrbRegistry()
+	if reg.aotEntries == nil {
+		reg.aotEntries = make(map[MrbContext]func(*MrbState) (Value, error))
+		mrb.DefineModuleFunction(mrb.KernelModule(), "__oruby_execute_aot_entry__", func(mrb *MrbState, _ Value) MrbValue {
+			ctx := mrb.Context()
+			entry := reg.aotEntries[ctx]
+			if entry == nil {
+				return mrb.Raise(mrb.ERuntimeError(), "no compiled ORB entry to execute")
+			}
+			delete(reg.aotEntries, ctx)
+			scope := mrb.AotScopePush(mrb.ObjectClass().Value(), true)
+			result, err := entry(mrb)
+			mrb.AotScopePop(scope)
+			if err != nil {
+				mrb.AotLocalJumpCheck()
+				return mrb.AotRaiseValue(err)
+			}
+			return result
+		}, ArgsNone())
+	}
+	ctx := mrb.Context()
+	prev := reg.aotEntries[ctx]
+	reg.aotEntries[ctx] = fn
+	defer func() {
+		if prev != nil {
+			reg.aotEntries[ctx] = prev
+		} else {
+			delete(reg.aotEntries, ctx)
+		}
+	}()
+	return cxt.LoadString("__oruby_execute_aot_entry__")
 }
 
 // ExecuteOrbEntryWrapped executes a single OrbEntry wrapped in anonymous module mod (for Kernel#load(file, wrap)).

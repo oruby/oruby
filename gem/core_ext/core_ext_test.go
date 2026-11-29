@@ -11,6 +11,29 @@ import (
 	_ "github.com/oruby/oruby/gem/thread"
 )
 
+func TestGCTotalAllocatedObjects(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`
+      before = GC.stat(:total_allocated_objects)
+      objects = Array.new(100) { Object.new }
+      after_allocating = GC.stat(:total_allocated_objects)
+      objects = nil
+      GC.start
+      stats = GC.stat
+      [after_allocating >= before + 100,
+       stats[:total_allocated_objects] >= after_allocating,
+       stats[:heap_live_slots] + stats[:heap_free_slots] == stats[:heap_available_slots]]
+    `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := mrb.Inspect(v).String(); result != "[true, true, true]" {
+		t.Fatalf("allocation and heap stats checks returned %s", result)
+	}
+}
+
 func TestEvalSurvivesTracePointStackGrowth(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()

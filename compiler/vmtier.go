@@ -16,11 +16,13 @@ import (
 // and runs it in the mruby VM when the file is loaded, as a bytecode file.
 // Everything else in the program is still compiled.
 
-// vmSendNames are the methods that read or define the locals, scope or
-// refinements of the frame that calls them.
+// vmSendNames need Ruby frame information for locals, scope, refinements,
+// or stack inspection.
 var vmSendNames = map[string]bool{
 	"eval":                    true,
 	"binding":                 true,
+	"caller":                  true,
+	"caller_locations":        true,
 	"local_variables":         true,
 	"local_variable_get":      true,
 	"local_variable_set":      true,

@@ -1143,7 +1143,8 @@ VALUE rb_make_exception(int argc, const VALUE *argv);
 
 #define TIMET2NUM(v) LL2NUM((long long)(v))
 #define NUM2TIMET(v) ((time_t)NUM2LL(v))
-#define NUM2PIDT(v) ((pid_t)NUM2LL(v))
+typedef pid_t rb_pid_t;
+#define NUM2PIDT(v) ((rb_pid_t)NUM2LL(v))
 #define PIDT2NUM(v) LL2NUM((long long)(v))
 int rb_long2int(long n);
 

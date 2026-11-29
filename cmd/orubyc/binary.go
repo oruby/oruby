@@ -53,6 +53,8 @@ type binaryOptions struct {
 	Verbose  bool
 }
 
+const generatedModulePath = "orubyapp"
+
 var goModuleRe = regexp.MustCompile(`(?m)^module\s+\S+\s*$`)
 var goIgnoreRe = regexp.MustCompile(`(?m)^ignore\s+.*\r?\n`)
 var goReplaceRelRe = regexp.MustCompile(`(?m)^(replace\s+\S+(?:\s+\S+)?\s+=>\s+)(\.\.?/\S*)`)
@@ -77,7 +79,7 @@ func writeGeneratedGoMod(root, work string, needGoExt bool) error {
 	if err != nil {
 		return err
 	}
-	modText := goModuleRe.ReplaceAllString(string(mod), "module orubyapp")
+	modText := goModuleRe.ReplaceAllString(string(mod), "module "+generatedModulePath)
 	modText = goIgnoreRe.ReplaceAllString(modText, "")
 	modText = goReplaceRelRe.ReplaceAllStringFunc(modText, func(s string) string {
 		m := goReplaceRelRe.FindStringSubmatch(s)
@@ -168,7 +170,7 @@ func buildBinary(root string, o binaryOptions) error {
 		if err := writeExtensionPackage(e, filepath.Join(extRoot, pkg), pkg); err != nil {
 			return err
 		}
-		imports = append(imports, "orubyapp/ext/"+pkg)
+		imports = append(imports, generatedModulePath+"/ext/"+pkg)
 	}
 	// Opt-in Go extensions (goext/)
 	for _, ge := range o.GoExts {
@@ -313,7 +315,7 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		if err := writeExtensionPackage(e, filepath.Join(extRoot, pkg), pkg); err != nil {
 			return err
 		}
-		cImports = append(cImports, "orubyapp/ext/"+pkg)
+		cImports = append(cImports, generatedModulePath+"/ext/"+pkg)
 	}
 
 	var rbsPaths []string
@@ -331,6 +333,7 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		RBSPaths:    rbsPaths,
 		CheckRBS:    cfg.Compiler.CheckRBS,
 		GroupSize:   -1,
+		ModulePath:  generatedModulePath + "/main",
 		NoFormat:    true,
 	})
 	if _, err := comp.CompilePackageDir(mrb, orbPath, nil, nil, mainDir); err != nil {

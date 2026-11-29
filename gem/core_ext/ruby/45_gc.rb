@@ -62,6 +62,7 @@ module GC
     end
 
     def stat(arg = nil)
+      return __oruby_gc_total_allocated_objects if :total_allocated_objects.equal?(arg)
       unless arg.nil? || Symbol === arg || Hash === arg
         raise TypeError, "non-hash or symbol given"
       end
@@ -76,15 +77,15 @@ module GC
     end
 
     def __oruby_stat_hash
-      objs = ObjectSpace.count_objects
+      slots, live, allocated = __oruby_gc_heap_stats
       h = {
         count: @__oruby_count,
         major_gc_count: @__oruby_count,
         minor_gc_count: 0,
-        heap_live_slots: objs[:TOTAL] - objs[:FREE],
-        heap_free_slots: objs[:FREE],
-        heap_available_slots: objs[:TOTAL],
-        total_allocated_objects: objs[:TOTAL] - objs[:FREE]
+        heap_live_slots: live,
+        heap_free_slots: slots - live,
+        heap_available_slots: slots,
+        total_allocated_objects: allocated
       }
       __oruby_stat.each do |k, v|
         next if h.key?(k)

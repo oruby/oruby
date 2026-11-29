@@ -403,6 +403,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Frame");
   (void)mrb_intern_lit(mrb, "Function");
   (void)mrb_intern_lit(mrb, "FunctionType");
+  (void)mrb_intern_lit(mrb, "GC");
   (void)mrb_intern_lit(mrb, "GENERALIZEDTIME");
   (void)mrb_intern_lit(mrb, "GID");
   (void)mrb_intern_lit(mrb, "Gem");
@@ -939,6 +940,8 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_fstring");
   (void)mrb_intern_lit(mrb, "__oruby_fwaiters");
   (void)mrb_intern_lit(mrb, "__oruby_fwd");
+  (void)mrb_intern_lit(mrb, "__oruby_gc_heap_stats");
+  (void)mrb_intern_lit(mrb, "__oruby_gc_total_allocated_objects");
   (void)mrb_intern_lit(mrb, "__oruby_glob");
   (void)mrb_intern_lit(mrb, "__oruby_gv");
   (void)mrb_intern_lit(mrb, "__oruby_gv_hook");
@@ -1110,6 +1113,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__raw_delete");
   (void)mrb_intern_lit(mrb, "__raw_get");
   (void)mrb_intern_lit(mrb, "__raw_keys");
+  (void)mrb_intern_lit(mrb, "__raw_pairs");
   (void)mrb_intern_lit(mrb, "__raw_set");
   (void)mrb_intern_lit(mrb, "__raw_value");
   (void)mrb_intern_lit(mrb, "__raw_values");

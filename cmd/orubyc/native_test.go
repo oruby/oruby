@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -273,6 +274,17 @@ func TestNativeTargetWithGoExts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "app.rb"), []byte("require 'fast_blank'\nputs '   '.blank?\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The compiler groups projects with more than 40 Ruby files.
+	libDir := filepath.Join(dir, "lib")
+	if err := os.Mkdir(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		path := filepath.Join(libDir, fmt.Sprintf("module_%d.rb", i))
+		if err := os.WriteFile(path, []byte("nil\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 	if code := runBuildSubcommand(mrb, "oruby", []string{"--target=native", "--no-gems", "--go-ext=fast_blank,zstd", dir}); code != 0 {
@@ -296,6 +308,7 @@ func TestNativeTargetWithGoExts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
+		`"orubyapp/main/g000"`,
 		`"` + compiler.GoExtModule + `/oruby-fast_blank"`,
 		`"` + compiler.GoExtModule + `/zstd"`,
 	} {

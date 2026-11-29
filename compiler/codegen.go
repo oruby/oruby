@@ -1474,6 +1474,9 @@ func buildEmbeddedVirtualOrb(modules []*ModuleUnit) ([]byte, error) {
 
 func (g *CodeGen) emitRequireHooks(b *bytes.Buffer, modules []*ModuleUnit) {
 	orbBytes, _ := buildEmbeddedVirtualOrb(modules)
+	// ORB entries can all be resolved by the normal loader. It must own
+	// both feature selection and circular-require tracking for the archive.
+	runtimeLoadsOrb := modules[0].SourceOrb != nil
 
 	b.WriteString(`type compiledModule struct {
 	id string
@@ -1574,9 +1577,11 @@ func compiledFinish(mrb *oruby.MrbState, id string, success bool) {
 		}
 		vpath := oruby.NormalizeOrbPath(filepath.ToSlash(mod.RelPath))
 		addKey(id, id, vpath, g.info[mod.Root].fn)
-		strong, _ := mod.KeyGroups()
-		for _, key := range strong {
-			addKey(key, id, vpath, g.info[mod.Root].fn)
+		if !runtimeLoadsOrb {
+			strong, _ := mod.KeyGroups()
+			for _, key := range strong {
+				addKey(key, id, vpath, g.info[mod.Root].fn)
+			}
 		}
 	}
 	// Bare-basename aliases ("socket" for shared/file/socket.rb) are not
@@ -1689,9 +1694,14 @@ func compiledRun(mrb *oruby.MrbState, key string, once bool) (oruby.Value, error
 
 // doCompiledRequire loads precompiled module, or falls back to runtime loader
 func doCompiledRequire(mrb *oruby.MrbState, self, feature oruby.Value, dir string, kind int) (oruby.Value, error) {
-	if feature.Type() == oruby.MrbTTString {
-		if key := compiledFind(mrb, feature.String(), dir, kind == 1); key != "" {
-			return compiledRun(mrb, key, kind != 2)
+	if !%t && feature.Type() == oruby.MrbTTString {
+		name := feature.String()
+		// The regular loader decides whether a registered gem takes priority.
+		// If it selects a newer bundled file, the virtual ORB runs its AOT callback.
+		if kind != 0 || !mrb.GemAvailable(name) {
+			if key := compiledFind(mrb, name, dir, kind == 1); key != "" {
+				return compiledRun(mrb, key, kind != 2)
+			}
 		}
 	}
 	orig := %s
@@ -1740,6 +1750,7 @@ func initCompiledRequire(mrb *oruby.MrbState) {
 	mrb.DefineModuleFunctionID(mrb.KernelModule(), %s, hook(2), mrb.ArgsAny())
 }
 `,
+		runtimeLoadsOrb,
 		g.internSym("__aot_orig_require"), g.internSym("__aot_orig_require_relative"), g.internSym("__aot_orig_require"), g.internSym("__aot_orig_load"),
 		g.internSym("require"), g.internSym("__aot_orig_require"),
 		g.internSym("require_relative"), g.internSym("__aot_orig_require_relative"),
@@ -1797,7 +1808,7 @@ func unitFixedArity(unit *IRepUnit) int {
 
 func unitHasDebugCall(unit *IRepUnit) bool {
 	for _, ins := range unit.Instructions {
-		if (ins.Op == OpSEND || ins.Op == OpSSEND || ins.Op == OpSEND0 || ins.Op == OpSSEND0) && int(ins.B) < len(unit.Syms) {
+		if isSendOp(ins.Op) && int(ins.B) < len(unit.Syms) {
 			if unit.Syms[ins.B] == "debug" {
 				return true
 			}
@@ -3901,7 +3912,7 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 		return
 	}
 
-	if symName == "debug" && fcall && splat == "" && kw == "" {
+	if symName == "debug" && fcall && !hasBlock && splat == "" && kw == "" {
 		e.w("\tr[%d] = mrb.TriggerDebug(\"debug\", %q, %d, %s, []oruby.Value{%s}, r[:], _locals)\n",
 			a, e.file, ins.Line, recv, strings.Join(list, ", "))
 		return

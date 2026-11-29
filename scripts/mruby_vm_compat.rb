@@ -1924,8 +1924,45 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     # mruby f9b4ba50b, #7871)
   end
 
+  def self.state(source)
+    replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include \"oruby-vm-compat.h\"")
+    replace(source, 'static const mrb_state mrb_state_zero = { 0 };',
+      'static const struct oruby_mrb_state mrb_state_zero = { 0 };')
+    replace(source, 'mrb_basic_alloc_func(NULL, sizeof(mrb_state))',
+      'mrb_basic_alloc_func(NULL, sizeof(struct oruby_mrb_state))')
+    replace(source, '*mrb = mrb_state_zero;', '*(struct oruby_mrb_state*)mrb = mrb_state_zero;')
+  end
+
   def self.gc(source)
-    replace(source, '#include <mruby/khash.h>', "#include <mruby/khash.h>\n#include \"oruby-alloc-trace.h\"")
+    replace(source, '#include <mruby/khash.h>', "#include <mruby/khash.h>\n#include \"oruby-alloc-trace.h\"\n#include \"oruby-vm-compat.h\"")
+    replace(source, "  gc->live++;\n  gc_protect(mrb, gc, &p->as.basic);",
+      "  gc->live++;\n  ((struct oruby_mrb_state*)mrb)->total_allocated_objects++;\n  gc_protect(mrb, gc, &p->as.basic);")
+    replace(source, "static mrb_value\ngc_stat(", <<~'C'.chomp)
+      mrb_value
+      oruby_gc_total_allocated_objects(mrb_state *mrb, mrb_value self)
+      {
+        uint64_t count = ((struct oruby_mrb_state*)mrb)->total_allocated_objects;
+        return mrb_int_value(mrb, (mrb_int)count);
+      }
+
+      mrb_value
+      oruby_gc_heap_stats(mrb_state *mrb, mrb_value self)
+      {
+        size_t slots = 0;
+        for (mrb_heap_page *page = mrb->gc.heaps; page; page = page->next) {
+          slots += MRB_HEAP_PAGE_SIZE;
+        }
+        mrb_value stats[] = {
+          mrb_int_value(mrb, (mrb_int)slots),
+          mrb_int_value(mrb, (mrb_int)mrb->gc.live),
+          oruby_gc_total_allocated_objects(mrb, self)
+        };
+        return mrb_ary_new_from_values(mrb, 3, stats);
+      }
+
+      static mrb_value
+      gc_stat(
+    C
     replace(source, "MRB_API mrb_bool\nmrb_object_dead_p(", <<~'C'.chomp)
       /* A heap-walk callback already knows its argument belongs to the heap. */
       mrb_bool
@@ -2215,7 +2252,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     overrides = File.join(build.build_dir, "oruby-core")
     inputs = File.join(MRUBY_ROOT, "src")
     {
-      "vm" => :vm, "gc" => :gc, "class" => :const_names, "refinement" => :refinement,
+      "vm" => :vm, "gc" => :gc, "state" => :state, "class" => :const_names, "refinement" => :refinement,
       "proc" => :proc_identity, "array" => :array_splat, "variable" => :variable,
       "error" => :chilled_mutation, "kernel" => :defined_queries, "object" => :kind_of_mt,
       "symbol" => :symbol_encodings, "numeric" => :float_divmod

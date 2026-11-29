@@ -73,6 +73,15 @@ const char *oruby_eval_source_encoding_take(const char *src, size_t len);
 /* Liveness check for a callback already walking the heap. */
 mrb_bool oruby_heap_slot_dead_p(mrb_state *, struct RBasic *);
 
+/* State allocation in the generated state.c reserves these counters without
+   changing the public mruby state layout. */
+struct oruby_mrb_state {
+  mrb_state state;
+  uint64_t total_allocated_objects;
+};
+mrb_value oruby_gc_heap_stats(mrb_state *, mrb_value);
+mrb_value oruby_gc_total_allocated_objects(mrb_state *, mrb_value);
+
 /* GC hooks for the Ruby C API layer (gem/capi; gc.c, capi_gc_hooks) */
 struct RData;
 extern void (*oruby_gc_root_hook)(mrb_state *);
