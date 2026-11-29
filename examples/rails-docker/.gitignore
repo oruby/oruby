@@ -1,0 +1,6 @@
+!Gemfile.lock
+/build/
+/log/
+/blog.sqlite3*
+
+!Gemfile.mri.lock

@@ -1,0 +1,9 @@
+name: rails-smoke
+output: build/rails-smoke.orb
+entrypoint: run.rb
+include:
+  - app
+  - config
+  - lib
+  - config.ru
+  - run.rb
