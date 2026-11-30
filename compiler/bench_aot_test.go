@@ -110,6 +110,21 @@ func TestBenchAOT(t *testing.T) {
 		}
 		fmt.Fprintf(&table, "| %s | %d | %d | %s |\n", n, ims[n], ams[n], speed)
 	}
+	// ORUBY_BENCH_GUARD=1 turns the table into a loose regression check, with
+	// slack for the 1 ms timer: on suite.rb (what the compiler keeps in Go) compiled
+	// code must stay at least twice as fast as the interpreter; on suite_oo.rb
+	// (everyday object-oriented code) it must not fall to more than 2.5x slower.
+	if os.Getenv("ORUBY_BENCH_GUARD") != "" {
+		oo := strings.HasSuffix(suite, "suite_oo.rb")
+		for _, n := range names {
+			if oo && ams[n] > ims[n]*5/2+3 {
+				t.Errorf("guard: %s: compiled %d ms against %d ms interpreted (more than 2.5x slower)", n, ams[n], ims[n])
+			}
+			if !oo && ams[n]*2 > ims[n]+2 {
+				t.Errorf("guard: %s: compiled %d ms against %d ms interpreted (less than 2x faster)", n, ams[n], ims[n])
+			}
+		}
+	}
 	fmt.Println(table.String())
 	if out := os.Getenv("ORUBY_BENCH_OUT"); out != "" {
 		_ = os.WriteFile(out, []byte(table.String()), 0o644)

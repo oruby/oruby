@@ -1,0 +1,8 @@
+name: rails-bench
+output: build/rails-bench.orb
+entrypoint: bench.rb
+include:
+  - app
+  - config
+  - config.ru
+  - bench.rb

@@ -818,17 +818,40 @@ module Kernel
   end
 end
 
+module JSON
+  module Ext
+    module Generator
+      module GeneratorMethods
+        module Object
+          def to_json(*args)
+            to_s.to_json(*args)
+          end
+        end
+      end
+    end
+  end
+end
 class Object
-  def to_json(*args)
-    to_s.to_json(*args)
-  end unless method_defined?(:to_json)
+  include JSON::Ext::Generator::GeneratorMethods::Object
 end
 
-[Array, Hash, String, Integer, Float, TrueClass, FalseClass, NilClass, Symbol].each do |klass|
-  klass.define_method(:to_json) do |*args|
-    state = args.first.is_a?(::JSON::State) ? args.first : (args.empty? ? ::JSON::SAFE_STATE_PROTOTYPE : ::JSON::State.from_state(args.first))
-    state.validate_rfc8785!
-    ::JSON.__generate_raw(self, state)
+# as MRI's json: to_json lives in a module included into each class, so a
+# module included later (ActiveSupport::ToJsonWithActiveSupportEncoder) wins
+module JSON
+  module Ext
+    module Generator
+      module GeneratorMethods
+        %w[Array Hash String Integer Float TrueClass FalseClass NilClass Symbol].each do |n|
+          mod = const_defined?(n, false) ? const_get(n, false) : const_set(n, Module.new)
+          mod.define_method(:to_json) do |*args|
+            state = args.first.is_a?(::JSON::State) ? args.first : (args.empty? ? ::JSON::SAFE_STATE_PROTOTYPE : ::JSON::State.from_state(args.first))
+            state.validate_rfc8785!
+            ::JSON.__generate_raw(self, state)
+          end
+          Object.const_get(n).include(mod)
+        end
+      end
+    end
   end
 end
 `)

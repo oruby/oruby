@@ -1,0 +1,10 @@
+<h1><%= @post.title %></h1>
+<p><%= simple_format(@post.body) %></p>
+<h2>Comments (<%= @comments.size %>)</h2>
+<%= render partial: "comments/comment", collection: @comments, as: :comment %>
+<%= form_with model: [@post, Comment.new] do |form| %>
+  <%= form.text_area :body %>
+  <%= form.submit "Add comment" %>
+<% end %>
+<%= link_to "Edit", edit_post_path(@post) %> |
+<%= link_to "Back", posts_path %>

@@ -117,6 +117,18 @@ _aot_super_defined(mrb_state *mrb, struct RClass *tc, mrb_sym mid)
   return !MRB_METHOD_UNDEF_P(m);
 }
 
+/* Does self's method mid come from Kernel (module_function copies on its
+   singleton included)? A compiled bare require/load call is only the loader's
+   when it does: a class may define its own #require (ActionController::Parameters) */
+static mrb_bool
+_aot_method_is_kernel(mrb_state *mrb, mrb_value self, mrb_sym mid)
+{
+  struct RClass *c = mrb_class(mrb, self);
+  mrb_method_t m = mrb_method_search_vm(mrb, &c, mid);
+  if (MRB_METHOD_UNDEF_P(m)) return FALSE;
+  return c == mrb->kernel_module || (c->tt == MRB_TT_ICLASS && c->c == mrb->kernel_module);
+}
+
 /* Ancestor part of OP_GETCONST lookup (lexical scope is searched in Go) */
 static mrb_value
 _aot_const_get_vm(mrb_state *mrb, mrb_value mod, mrb_sym sym)

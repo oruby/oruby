@@ -423,6 +423,11 @@ func (mrb *MrbState) AotAryNewCapa(n int) Value {
 	return mrb.aotProtect(Value{C.mrb_ary_new_capa(mrb.p, C.mrb_int(n))})
 }
 
+// AotKeep roots v in the GC arena again. An inlined loop holds its accumulator
+// (the result array of map, the value of inject) in a Go local: the arena
+// reset at a back edge would drop its only root.
+func (mrb *MrbState) AotKeep(v Value) { mrb.aotProtect(v) }
+
 //go:noinline
 func (mrb *MrbState) aotAryPushSlow(ary, v Value) {
 	C.mrb_ary_push(mrb.p, ary.v, v.v)

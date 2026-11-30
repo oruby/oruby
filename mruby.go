@@ -19,6 +19,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -489,6 +490,29 @@ end
 		mrb.GVSet(args.Item(0).Symbol(), args.Item(1))
 		return args.Item(1)
 	}, mrb.ArgsReq(2))
+	// Go CPU profile of a section of a script: Kernel.__oruby_cpuprofile(path)
+	// starts it, Kernel.__oruby_cpuprofile(nil) stops it and writes the file
+	mrb.DefineClassMethod(mrb.KernelModule(), "__oruby_cpuprofile", func(mrb *MrbState, self Value) MrbValue {
+		args := mrb.GetArgs()
+		if args.Item(0).IsNil() {
+			pprof.StopCPUProfile()
+			if cpuProfileFile != nil {
+				cpuProfileFile.Close()
+				cpuProfileFile = nil
+			}
+			return mrb.TrueValue()
+		}
+		f, err := os.Create(args.Item(0).String())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			f.Close()
+			return mrb.RaiseError(err)
+		}
+		cpuProfileFile = f
+		return mrb.TrueValue()
+	}, mrb.ArgsReq(1))
 	// Timeout.timeout's deadline (gem/stdlib timeout.rb): a Go context per
 	// block, see TimeoutStart
 	mrb.DefineClassMethod(mrb.KernelModule(), "__oruby_timeout_start", func(mrb *MrbState, self Value) MrbValue {
@@ -3513,3 +3537,5 @@ func (v MrbSym) IsNil() bool { return false }
 // WrapStringConcat makes String#+, #<<, #concat and #prepend check encoding
 // compatibility; core_ext calls it once Kernel.__oruby_enc_concat exists
 func (mrb *MrbState) WrapStringConcat() { C._mrb_wrap_string_concat(mrb.p) }
+
+var cpuProfileFile *os.File

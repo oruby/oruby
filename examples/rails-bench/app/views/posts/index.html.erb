@@ -1,0 +1,12 @@
+<h1>Posts</h1>
+<ul>
+<% @posts.each do |post| %>
+  <li>
+    <%= link_to post.title, post %>
+    <small><%= pluralize(post.comments.size, "comment") %></small>
+    <%= link_to "Edit", edit_post_path(post) %>
+    <%= link_to "Delete", post, data: { turbo_method: :delete, turbo_confirm: "Sure?" } %>
+  </li>
+<% end %>
+</ul>
+<%= link_to "New post", new_post_path, class: "button" %>

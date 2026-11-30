@@ -1053,6 +1053,11 @@ func (mrb *MrbState) aotDispatch(mode int, recv Value, mid MrbSym, tc unsafe.Poi
 	return v, nil
 }
 
+// AotMethodIsKernel reports whether self's method mid is Kernel's.
+func (mrb *MrbState) AotMethodIsKernel(self Value, mid MrbSym) bool {
+	return C._aot_method_is_kernel(mrb.p, self.v, C.mrb_sym(mid)) != false
+}
+
 // AotSuper calls super method of current method context
 func (mrb *MrbState) AotSuper(self Value, cx *AotCtx, args []Value, blk Value, kw bool) (Value, error) {
 	mid, super := MrbSym(0), unsafe.Pointer(nil)
@@ -1416,6 +1421,11 @@ func (mrb *MrbState) aotBlockTrampoline(m *MrbState, self Value) MrbValue {
 	} else if tc := unsafe.Pointer(C._aot_ci_target_class(mrb.p)); tc != nil {
 		nc := *bd.cx
 		nc.DefTarget = mrbObjValue(tc)
+		// run as a method body (define_method): super is that method's, not
+		// the def's that the block is lexically in
+		if mid := MrbSym(mrb.p.c.ci.mid); mid != 0 {
+			nc.Mid, nc.Super = mid, tc
+		}
 		bcx = &nc
 	}
 	res, err := bd.fn(mrb, self, args, blk, bcx, bd.env)

@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Bench blog</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+  </head>
+  <body>
+    <nav>
+      <%= link_to "Home", root_path %> |
+      <%= link_to "All posts", posts_path %> |
+      <%= link_to "New post", new_post_path %>
+    </nav>
+    <% if notice.present? %><p class="notice"><%= notice %></p><% end %>
+    <%= yield %>
+  </body>
+</html>

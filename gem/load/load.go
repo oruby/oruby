@@ -68,6 +68,7 @@ func init() {
 		mrb.DefineGlobalFunction("require_relative", loadRequireRelative, mrb.ArgsReq(1))
 		// Module#autoload is mruby's own; it loads files with the require above
 		kernel := mrb.KernelModule()
+		kernel.DefineClassMethod("__oruby_require_stats", requireStatsRb, mrb.ArgsNone())
 		kernel.DefineClassMethod("__oruby_autoload_registered", autoloadRegistered, mrb.ArgsReq(3))
 		kernel.DefineClassMethod("__oruby_autoload_other_thread?", autoloadOtherThread, mrb.ArgsReq(1))
 		kernel.DefineClassMethod("__oruby_autoload_wait", autoloadWait, mrb.ArgsReq(1))
@@ -895,6 +896,11 @@ func findFile(feature string, exts, lp []string) (string, string) {
 }
 
 func findFileInState(mrb *oruby.MrbState, feature string, exts, lp []string) (string, string) {
+	if traceRequire {
+		requireStatsMu.Lock()
+		requireStats[feature]++
+		requireStatsMu.Unlock()
+	}
 	check := fileLoadOK
 	if mrb != nil {
 		check = func(p string) bool { return fileLoadOKInState(mrb, p) }
@@ -1100,6 +1106,25 @@ func upstreamLib(mrb *oruby.MrbState, feature string) string {
 	return ""
 }
 
+// ORUBY_TRACE_REQUIRE=1 counts the requires that reach a file system search
+// (Kernel.__oruby_require_stats returns them), to find what a program
+// requires while it runs
+var (
+	traceRequire   = os.Getenv("ORUBY_TRACE_REQUIRE") != ""
+	requireStatsMu sync.Mutex
+	requireStats   = map[string]int{}
+)
+
+func requireStatsRb(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	requireStatsMu.Lock()
+	defer requireStatsMu.Unlock()
+	h := mrb.HashNew()
+	for k, v := range requireStats {
+		mrb.HashSet(h.Value(), mrb.StrNew(k), mrb.FixnumValue(v))
+	}
+	return h.Value()
+}
+
 func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	if feature == "" {
 		return raiseCannotLoad(mrb, feature)
@@ -1245,6 +1270,11 @@ func requireFile(mrb *oruby.MrbState, path string) oruby.MrbValue {
 		if err := lk.wait(mrb); err != nil {
 			return mrb.RaiseError(err)
 		}
+	}
+	if traceRequire {
+		requireStatsMu.Lock()
+		requireStats["LOAD "+path]++
+		requireStatsMu.Unlock()
 	}
 	realValue := mrb.StrNew(real)
 	lk := &loadLock{owner: mrb.CurrentThread()}

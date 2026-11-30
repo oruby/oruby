@@ -3095,7 +3095,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				e.w("\t\tif !_typedDone {\n")
 				hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 					e.w("\t\tfor _i := _ti; _i < mrb.AotAryLen(_recv); _i++ {\n")
-					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_res) }\n")
 					e.w("\t\t\t_y0 := mrb.AotAryRef(_recv, _i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "_bv", loopLabel, nl, hb)
 					e.w("\t\t\tmrb.AotAryPushFast(_res, _bv)\n\t\t}\n")
@@ -3109,7 +3109,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 			} else {
 				hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 					e.w("\t\tfor _i := 0; _i < mrb.AotAryLen(_recv); _i++ {\n")
-					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_res) }\n")
 					e.w("\t\t\t_y0 := mrb.AotAryRef(_recv, _i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "_bv", loopLabel, nl, hb)
 					e.w("\t\t\tmrb.AotAryPushFast(_res, _bv)\n\t\t}\n")
@@ -3123,7 +3123,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 			finishFallback("nil", true)
 		} else {
 			e.w("\t\tvar _ea [1]oruby.Value\n\t\tfor _i := 0; _i < mrb.AotAryLen(_recv); _i++ {\n")
-			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_res) }\n")
 			e.w("\t\t\t_ea[0] = mrb.AotAryRef(_recv, _i)\n")
 			e.w("\t\t\tif _bv, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\tbreak\n\t\t\t}\n", child)
 			e.w("\t\t\tmrb.AotAryPushFast(_res, _bv)\n\t\t}\n")
@@ -3166,7 +3166,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				e.w("\t\tif !_typedDone {\n")
 				hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 					e.w("\t\tfor _i := _ti; _i < mrb.AotAryLen(_recv); _i++ {\n")
-					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_res) }\n")
 					e.w("\t\t\t_y0 := mrb.AotAryRef(_recv, _i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "_bv", loopLabel, nl, hb)
 					e.w("\t\t\tif _bv.Bool() { mrb.AotAryPushFast(_res, _y0) }\n\t\t}\n")
@@ -3180,7 +3180,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 			} else {
 				hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 					e.w("\t\tfor _i := 0; _i < mrb.AotAryLen(_recv); _i++ {\n")
-					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_res) }\n")
 					e.w("\t\t\t_y0 := mrb.AotAryRef(_recv, _i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "_bv", loopLabel, nl, hb)
 					e.w("\t\t\tif _bv.Bool() { mrb.AotAryPushFast(_res, _y0) }\n\t\t}\n")
@@ -3194,7 +3194,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 			finishFallback("nil", true)
 		} else {
 			e.w("\t\tvar _ea [1]oruby.Value\n\t\tfor _i := 0; _i < mrb.AotAryLen(_recv); _i++ {\n")
-			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_res) }\n")
 			e.w("\t\t\t_ea[0] = mrb.AotAryRef(_recv, _i)\n")
 			e.w("\t\t\tif _bv, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\tbreak\n\t\t\t}\n", child)
 			e.w("\t\t\tif _bv.Bool() {\n\t\t\t\tmrb.AotAryPushFast(_res, _ea[0])\n\t\t\t}\n\t\t}\n")
@@ -3271,7 +3271,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				e.w("\t\tif !_typedDone {\n")
 				hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 					e.w("\t\tfor _i := _ti; _i < mrb.AotAryLen(_recv); _i++ {\n")
-					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_acc) }\n")
 					e.w("\t\t\t_y0 := mrb.AotAryRef(_recv, _i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "_bv", loopLabel, nl, hb)
 					e.w("\t\t\tif _z, _ok := aotAddII(mrb, _acc, _bv); _ok { _acc = _z } else { _acc = fastAdd(mrb, _acc, _bv); if mrb.HasExc() { err = mrb.AotErr(); break } }\n\t\t}\n")
@@ -3285,7 +3285,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 			} else {
 				hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 					e.w("\t\tfor _i := 0; _i < mrb.AotAryLen(_recv); _i++ {\n")
-					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+					e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_acc) }\n")
 					e.w("\t\t\t_y0 := mrb.AotAryRef(_recv, _i)\n")
 					e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0"}, "_bv", loopLabel, nl, hb)
 					e.w("\t\t\tif _z, _ok := aotAddII(mrb, _acc, _bv); _ok { _acc = _z } else { _acc = fastAdd(mrb, _acc, _bv); if mrb.HasExc() { err = mrb.AotErr(); break } }\n\t\t}\n")
@@ -3299,7 +3299,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 			finishFallback("nil", true)
 		} else {
 			e.w("\t\tvar _ea [1]oruby.Value\n\t\tfor _i := 0; _i < mrb.AotAryLen(_recv); _i++ {\n")
-			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+			e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_acc) }\n")
 			e.w("\t\t\t_ea[0] = mrb.AotAryRef(_recv, _i)\n")
 			e.w("\t\t\tif _bv, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\tbreak\n\t\t\t}\n", child)
 			e.w("\t\t\tif _z, _ok := aotAddII(mrb, _acc, _bv); _ok { _acc = _z } else { _acc = fastAdd(mrb, _acc, _bv); if mrb.HasExc() { err = mrb.AotErr(); break } }\n\t\t}\n")
@@ -3352,7 +3352,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					emitTypedInject(1)
 					hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 						e.w("\t\t\tfor _i := _ti; _i < mrb.AotAryLen(_recv); _i++ {\n")
-						e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+						e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_acc) }\n")
 						e.w("\t\t\t\t_y0, _y1 := _acc, mrb.AotAryRef(_recv, _i)\n")
 						e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0", "_y1"}, "_acc", loopLabel, nl, hb)
 						e.w("\t\t\t}\n")
@@ -3364,7 +3364,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				} else {
 					hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 						e.w("\t\t\tfor _i := 1; _i < mrb.AotAryLen(_recv); _i++ {\n")
-						e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+						e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_acc) }\n")
 						e.w("\t\t\t\t_y0, _y1 := _acc, mrb.AotAryRef(_recv, _i)\n")
 						e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0", "_y1"}, "_acc", loopLabel, nl, hb)
 						e.w("\t\t\t}\n")
@@ -3380,7 +3380,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 					emitTypedInject(0)
 					hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 						e.w("\t\tfor _i := _ti; _i < mrb.AotAryLen(_recv); _i++ {\n")
-						e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+						e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_acc) }\n")
 						e.w("\t\t\t_y0, _y1 := _acc, mrb.AotAryRef(_recv, _i)\n")
 						e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0", "_y1"}, "_acc", loopLabel, nl, hb)
 						e.w("\t\t}\n")
@@ -3392,7 +3392,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 				} else {
 					hasBreak := wrapInlinedLoop(func(site int, loopLabel string, nl, hb *bool) {
 						e.w("\t\tfor _i := 0; _i < mrb.AotAryLen(_recv); _i++ {\n")
-						e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+						e.w("\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_acc) }\n")
 						e.w("\t\t\t_y0, _y1 := _acc, mrb.AotAryRef(_recv, _i)\n")
 						e.emitInlinedBlock(site, childUnit, m1, hasEnter, []string{"_y0", "_y1"}, "_acc", loopLabel, nl, hb)
 						e.w("\t\t}\n")
@@ -3416,7 +3416,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 			} else {
 				e.w("\t\t_acc := r[%d]\n\t\t{\n\t\t\tfor _i := 0; _i < mrb.AotAryLen(_recv); _i++ {\n", nx.A+1)
 			}
-			e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break } }\n")
+			e.w("\t\t\t\tif mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { err = mrb.AotErr(); break }; mrb.AotKeep(_acc) }\n")
 			e.w("\t\t\t\t_ea[0] = _acc\n\t\t\t\t_ea[1] = mrb.AotAryRef(_recv, _i)\n")
 			e.w("\t\t\t\tif _acc, err = %s(mrb, self, _ea[:], mrb.NilValue(), cx, env); err != nil {\n\t\t\t\t\tbreak\n\t\t\t\t}\n\t\t\t}\n\t\t}\n", child)
 			e.w("\t\tif err == nil { r[%d] = _acc }\n", nx.A)
@@ -4322,7 +4322,9 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 		if e.file != "" && filepath.IsAbs(e.file) {
 			dir = filepath.Dir(e.file)
 		}
-		e.w("\tr[%d], err = doCompiledRequire(mrb, self, r[%d], %q, %d)\n\t%s\n", a, a+1, dir, kind, e.errChk(idx))
+		// self may define its own require/load (ActionController::Parameters#require)
+		e.w("\tif mrb.AotMethodIsKernel(self, %s) {\n\t\tr[%d], err = doCompiledRequire(mrb, self, r[%d], %q, %d)\n\t} else {\n\t\tr[%d], err = mrb.AotCall1(self, self, %s, r[%d], true)\n\t}\n\t%s\n",
+			g.internSym(symName), a, a+1, dir, kind, a, g.internSym(symName), a+1, e.errChk(idx))
 		return
 	}
 

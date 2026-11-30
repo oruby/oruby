@@ -92,6 +92,10 @@ func init() {
 		// prism is MRI's C extension; oruby's is the Ruby::Prism library over
 		// the parser in libmruby (lib/oruby/4.1.0/prism.rb, scripts/gen_prism.rb)
 		{Name: "prism", Version: "2.1.0", Summary: "ORuby Prism (Ruby::Prism over libmruby's parser)", Files: []string{"lib/prism.rb"}},
+		// erubi: the Go engine (gem/erubi) gives way to the gem when a newer one
+		// is in the bundle: Rails' template handler subclasses Erubi::Engine and
+		// overrides add_text/add_expression, which a Go engine cannot honor
+		{Name: "erubi", Version: "1.9.0", Feature: "erubi", Summary: "ORuby built-in Erubi", Files: []string{"lib/erubi.rb"}},
 		{Name: "ffi", Version: "1.17.4", Feature: "ffi", Summary: "ORuby FFI", Files: []string{"lib/ffi.rb"}},
 	}
 	for _, s := range specs {

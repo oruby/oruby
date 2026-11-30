@@ -1319,3 +1319,96 @@ call_from_vm
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// super in a define_method block nested in a def (Rails' RoutesHelpers.with):
+// the method is the defined one, not the def the block is lexically in, which
+// here has the name of an unrelated Object#with.
+func TestAOTSuperInDefineMethodNestedInDef(t *testing.T) {
+	src := `
+class Object
+  def with(**attributes)
+    yield self
+  end
+end
+module RH
+  def self.with(routes, flag = true)
+    Module.new do
+      define_method(:inherited) do |klass|
+        super(klass)
+        klass.setup
+      end
+    end
+  end
+end
+module PE
+  module ClassMethods
+    def inherited(klass)
+      super
+      klass.setup_param_encode
+    end
+    def setup_param_encode
+      @_pe = Hash.new { |h, k| h[k] = {} }
+    end
+    def tmpl(a)
+      @_pe.has_key?(a.to_s) ? 1 : 2
+    end
+  end
+end
+class Base
+  extend PE::ClassMethods
+  extend RH.with(1)
+  def self.setup; end
+end
+class Child < Base; end
+puts RH.with(1).class
+puts Child.tmpl(:x)
+`
+	want := "Module\n2"
+	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
+		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// An inlined map/inject keeps its accumulator in a Go local; the arena reset at
+// a loop back edge used to drop its only root, and a GC inside the body then
+// freed the array being built (crashed Rails' sqlite3 database_statements).
+func TestAOTInlinedLoopAccumulatorSurvivesGC(t *testing.T) {
+	src := `
+def build(n)
+  a = (1..n).to_a
+  m = a.map { |i| s = "item-#{i}" * 3; GC.start if i % 97 == 0; "#{s.size}:#{i}" }
+  f = a.flat_map { |i| ["x#{i}", "y#{i}"] }
+  j = a.inject([]) { |acc, i| acc + ["v#{i}"] if i < 0; acc << "w#{i}" * 2; GC.start if i % 89 == 0; acc }
+  h = a.each_with_object({}) { |i, o| o["k#{i}"] = "v#{i}" * 2; GC.start if i % 101 == 0 }
+  s = a.inject("") { |acc, i| acc + "z#{i}," if false; acc += "z"; GC.start if i % 83 == 0; acc }
+  [m.size, m.last, m[500], f.size, f[1001], j.size, j.last, h.size, h["k777"], s.size]
+end
+p build(1500)
+`
+	want := `[1500, "27:1500", "24:501", 3000, "y501", 1500, "w1500w1500", 1500, "v777v777", 1500]`
+	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
+		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A bare require(x) is the loader's only when self has no #require of its own:
+// Rails' ActionController::Parameters#require calls itself that way.
+func TestAOTBareRequireOfAClassWithItsOwn(t *testing.T) {
+	src := `
+class Params
+  def initialize(h) = @h = h
+  def require(key)
+    return key.map { |k| require(k) } if key.is_a?(Array)
+    @h.fetch(key)
+  end
+  def load(x) = [:own_load, x]
+end
+pa = Params.new(a: 1, b: 2)
+p pa.require(:a), pa.require([:a, :b]), pa.load(:x)
+p require("set")
+`
+	want := "1\n[1, 2]\n[:own_load, :x]\nfalse"
+	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
+		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+}

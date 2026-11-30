@@ -166,6 +166,9 @@ func (e *Engine) Init(input string) error {
 		lspace := ""
 
 		if ch != '=' {
+			// as Erubi: the whitespace before the tag is its leading space only
+			// when the text has nothing but spaces and tabs after its last newline
+			// (or, on the first line, when the text is all spaces and the tag starts the line)
 			if text == "" {
 				if isBol {
 					lspace = ""
@@ -175,17 +178,11 @@ func (e *Engine) Init(input string) error {
 			} else {
 				rindex := strings.LastIndexByte(text, '\n')
 				if rindex >= 0 {
-					s := text[rindex+1:]
-					if regexp.MustCompile("\\A[ \t]*\\z").MatchString(s) {
+					if s := text[rindex+1:]; spaceTabOnly(s) {
 						lspace = s
 						text = text[:rindex+1]
-					} else {
-						if isBol && regexp.MustCompile("\\A[ \t]*\\z").MatchString(text) {
-							lspace = text
-							text = ""
-						}
 					}
-				} else {
+				} else if isBol && spaceTabOnly(text) {
 					lspace = text
 					text = ""
 				}
@@ -319,4 +316,14 @@ func (e *Engine) addPostamble() {
 // handle raises an exception, as the base engine class does not support handling other indicators.
 func (e *Engine) handle(indicator, code, tailch, rspace, lspace string) error {
 	return errors.New("ArgumentError: Invalid indicator: " + indicator)
+}
+
+// spaceTabOnly is /\A[ \t]*\z/
+func spaceTabOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != ' ' && s[i] != '\t' {
+			return false
+		}
+	}
+	return true
 }

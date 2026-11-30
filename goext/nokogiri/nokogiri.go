@@ -277,6 +277,7 @@ func initNokogiri(mrb *oruby.MrbState) any {
 		}
 		name := mrb.String(args.Item(1))
 		rb.Set(mrb, self, newNode(doc, EntityRefNode, name, ""))
+		keepDoc(mrb, self, doc)
 		return self
 	}, mrb.ArgsReq(2))
 	defineDTDMethods(mrb, dtdCls)
@@ -357,6 +358,21 @@ func lookupDocNodeVal(mrb *oruby.MrbState, doc *domNode, n *domNode) (oruby.Valu
 	return mrb.NilValue(), false
 }
 
+// keepDoc makes a Ruby object that points into doc's DOM hold the document's
+// Ruby object: the Go structs refer to the document by pointer only, and
+// without this reference the GC may free the document under live nodes.
+func keepDoc(mrb *oruby.MrbState, val oruby.Value, doc *domNode) {
+	if doc == nil {
+		return
+	}
+	if !doc.hasSelfVal || doc.selfVal.IsNil() {
+		wrapNode(mrb, doc) // the document gets its Ruby object (sets selfVal)
+	}
+	if doc.hasSelfVal && !mrb.ObjEqual(val, doc.selfVal) {
+		mrb.IVSet(val, mrb.Intern("@__doc"), doc.selfVal)
+	}
+}
+
 func wrapNode(mrb *oruby.MrbState, n *domNode) oruby.Value {
 	if n == nil {
 		return mrb.NilValue()
@@ -424,6 +440,7 @@ func wrapNode(mrb *oruby.MrbState, n *domNode) oruby.Value {
 		n.selfVal = val
 		n.hasSelfVal = true
 	} else {
+		keepDoc(mrb, val, n.doc)
 		registerDocNodeVal(mrb, n.doc, n, val)
 	}
 	if n.doc != nil && n.doc.hasDecorators {
@@ -449,7 +466,9 @@ func wrapAttr(mrb *oruby.MrbState, a *domAttr) oruby.Value {
 		nsURI:  a.nsURI,
 		data:   a.value,
 	}
-	return mrb.DataWrapInterface(rb.ClassPath(mrb, "Nokogiri::XML::Attr"), n).Value()
+	val := mrb.DataWrapInterface(rb.ClassPath(mrb, "Nokogiri::XML::Attr"), n).Value()
+	keepDoc(mrb, val, doc)
+	return val
 }
 
 func wrapNS(mrb *oruby.MrbState, ns *domNS) oruby.Value {
@@ -468,6 +487,7 @@ func wrapNS(mrb *oruby.MrbState, ns *domNS) oruby.Value {
 			mrb.IVSet(ns.doc.selfVal, mrb.Intern("@__ns_cache"), cache)
 		}
 		val := mrb.DataWrapInterface(rb.ClassPath(mrb, "Nokogiri::XML::Namespace"), ns).Value()
+		keepDoc(mrb, val, ns.doc)
 		mrb.HashSet(cache, key, val)
 		return val
 	}
@@ -482,6 +502,7 @@ type nodeSetData struct {
 func wrapNodeSet(mrb *oruby.MrbState, doc *domNode, nodes []*domNode) oruby.Value {
 	ns := &nodeSetData{doc: doc, nodes: nodes}
 	val := mrb.DataWrapInterface(rb.ClassPath(mrb, "Nokogiri::XML::NodeSet"), ns).Value()
+	keepDoc(mrb, val, doc)
 	if doc != nil && doc.hasDecorators {
 		decorateValue(mrb, doc, val)
 	}
@@ -571,6 +592,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		n.rbClass = mrb.ClassOf(self)
 		n.hasClass = true
 		rb.Set(mrb, self, n)
+		keepDoc(mrb, self, n.doc)
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
@@ -585,6 +607,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		n := newNode(d, AttributeNode, local, "")
 		n.prefix = prefix
 		rb.Set(mrb, self, n)
+		keepDoc(mrb, self, n.doc)
 		return self
 	}, mrb.ArgsReq(2))
 
@@ -596,6 +619,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 			doc, _ = getDOMNode(mrb, args.Item(1))
 		}
 		rb.Set(mrb, self, newNode(doc, TextNode, "#text", content))
+		keepDoc(mrb, self, doc)
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
@@ -612,6 +636,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 			content = mrb.String(args.Item(0))
 		}
 		rb.Set(mrb, self, newNode(doc, CDATASectionNode, "#cdata-section", content))
+		keepDoc(mrb, self, doc)
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
@@ -626,6 +651,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 			content = args.Item(0).String()
 		}
 		rb.Set(mrb, self, newNode(doc, CommentNode, "#comment", content))
+		keepDoc(mrb, self, doc)
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
@@ -638,6 +664,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 			content = args.Item(2).String()
 		}
 		rb.Set(mrb, self, newNode(doc, PINode, name, content))
+		keepDoc(mrb, self, doc)
 		return self
 	}, mrb.ArgsReq(2)|mrb.ArgsOpt(1))
 
@@ -1202,6 +1229,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 			}
 		}
 		rb.Set(mrb, self, other.clone(deep, targetDoc))
+		keepDoc(mrb, self, targetDoc)
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(2))
 
@@ -2078,6 +2106,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		frag.rbClass = mrb.ClassOf(self)
 		frag.hasClass = true
 		rb.Set(mrb, self, frag)
+		keepDoc(mrb, self, doc)
 		if doc.hasDecorators {
 			decorateValue(mrb, doc, self)
 		}
@@ -2331,6 +2360,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 			}
 		}
 		rb.Set(mrb, self, &nodeSetData{doc: doc, nodes: nodes})
+		keepDoc(mrb, self, doc)
 		return self
 	}, mrb.ArgsOpt(2))
 
@@ -2344,6 +2374,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		cp := make([]*domNode, len(ons.nodes))
 		copy(cp, ons.nodes)
 		rb.Set(mrb, self, &nodeSetData{doc: ons.doc, nodes: cp})
+			keepDoc(mrb, self, ons.doc)
 		return self
 	}, mrb.ArgsReq(1))
 

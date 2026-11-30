@@ -337,3 +337,18 @@ end
 		t.Errorf(" @a.must_equal 'bar'. Got: %v", mrb.String(v))
 	}
 }
+
+// text between a tag and the next tag on the same line is text, not leading space
+func TestTextBeforeCodeTagOnTheSameLine(t *testing.T) {
+	e := New(map[string]interface{}{})
+	if err := e.Init("<% if x %><p><%= y %></p><% end %>\n"); err != nil {
+		t.Fatal(err)
+	}
+	src := e.Src()
+	if strings.Contains(src, ";</p>") || strings.Contains(src, "</p> end") {
+		t.Fatalf("closing text leaked into code:\n%s", src)
+	}
+	if !strings.Contains(src, "</p>") {
+		t.Fatalf("closing text is missing:\n%s", src)
+	}
+}

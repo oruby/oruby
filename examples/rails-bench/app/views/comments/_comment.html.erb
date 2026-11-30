@@ -1,0 +1,4 @@
+<div class="comment" id="<%= dom_id(comment) %>">
+  <%= comment.body %>
+  <%= link_to "Remove", [comment.post, comment], data: { turbo_method: :delete } %>
+</div>
