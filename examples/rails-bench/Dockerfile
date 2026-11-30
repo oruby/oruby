@@ -99,3 +99,19 @@ FROM runtime AS native
 COPY --from=native-build /out/bin/rails-bench /src/bin/rails-bench
 USER 65532:65532
 CMD ["/src/bin/rails-bench"]
+
+# ORuby bytecode with an unstripped binary and perf, for C-level profiles:
+#   docker run --rm --privileged -e BENCH_ONLY="posts (html)" -e BENCH_N=1500 rails-bench:orb-perf /perf.sh
+FROM project-gems AS orb-perf-build
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    /src/bin/oruby build --target=dev --no-gems --go-ext=nokogiri --output=/out/bin/oruby
+
+FROM project-gems AS orb-perf
+RUN apt-get update && apt-get install -y --no-install-recommends linux-perf && rm -rf /var/lib/apt/lists/* \
+    && (command -v perf || ln -s "$(ls /usr/bin/perf_* | head -1)" /usr/bin/perf)
+COPY --from=sqlite-shared /out/ /app/native/
+COPY --from=orb-perf-build /out/bin/oruby /src/bin/oruby-perf
+COPY --from=orb-build /app/build/rails-bench.orb /app/rails-bench.orb
+ENV RUBYLIB=/app/native RAILS_ENV=production BENCH_TMP=/tmp
+# BOOT_DELAY ms skips boot and seeding; sampling covers the timed requests
+RUN printf '#!/bin/sh\nperf record -F 1999 -D ${BOOT_DELAY:-6000} -o /tmp/perf.data -- /src/bin/oruby-perf /app/rails-bench.orb\nperf report -i /tmp/perf.data --stdio --no-children --sort sym 2>/dev/null | grep -v "^#" | grep -v "^$" | head -${TOP:-70}\n' > /perf.sh && chmod +x /perf.sh

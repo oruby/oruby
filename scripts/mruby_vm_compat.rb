@@ -1038,10 +1038,23 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     replace(source, 'KHASH_DEFINE(giv, struct RBasic*, iv_tbl*, TRUE, giv_hash_func, giv_hash_equal)', <<~'C'.chomp)
       KHASH_DEFINE(giv, struct RBasic*, iv_tbl*, TRUE, giv_hash_func, giv_hash_equal)
 
+      /* proc_cnt counts the Procs with an entry per hash slot of their address: a Proc
+         has no flag bit for it, and the GC asks about every Proc it marks and frees. A
+         Proc whose slot is 0 has no entry, with no probe of the table. A slot that
+         reaches its limit stays there (never 0 again): a lookup, not a wrong answer. */
+      #define ORUBY_GIV_PROC_SLOTS 4096
+      #define ORUBY_GIV_PROC_STUCK 0xffff
       struct oruby_giv_table {
         kh_giv_t hash; /* The pointer stored in mrb->giv. */
         khint_t occupied; /* live plus deleted buckets */
+        uint16_t proc_cnt[ORUBY_GIV_PROC_SLOTS];
       };
+      static inline uint16_t*
+      giv_proc_slot(mrb_state *mrb, struct RBasic *key)
+      {
+        struct oruby_giv_table *table = (struct oruby_giv_table*)mrb->giv;
+        return &table->proc_cnt[(uint32_t)(((uintptr_t)key >> 4) * 2654435761u) >> 20];
+      }
 
       static kh_giv_t*
       giv_init(mrb_state *mrb)
@@ -1066,6 +1079,21 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       else if (inserted == 1) ++table->occupied; /* previously empty */
     C
     replace(source, 'h = mrb->giv = kh_init(giv, mrb);', 'h = mrb->giv = giv_init(mrb);')
+    replace(source, "  if (key->tt == MRB_TT_PROC) mrb->gc.giv_proc = TRUE;\n", <<~'C'.gsub(/^/, "  "))
+      if (key->tt == MRB_TT_PROC) {
+        uint16_t *n = giv_proc_slot(mrb, key);
+        if (*n != ORUBY_GIV_PROC_STUCK) ++*n;
+        mrb->gc.giv_proc = TRUE;
+      }
+    C
+    replace(source, "size_t\nmrb_gc_mark_giv(mrb_state *mrb, struct RBasic *obj)\n{\n",
+      "size_t\nmrb_gc_mark_giv(mrb_state *mrb, struct RBasic *obj)\n{\n" \
+      "  if (obj->tt == MRB_TT_PROC && !*giv_proc_slot(mrb, obj)) return 0;\n")
+    replace(source, "  kh_giv_t *h = mrb->giv;\n  khiter_t k = kh_get(giv, mrb, h, obj);\n  if (k == kh_end(h)) return;\n",
+      "  kh_giv_t *h = mrb->giv;\n" \
+      "  if (obj->tt == MRB_TT_PROC && !*giv_proc_slot(mrb, obj)) return;\n" \
+      "  khiter_t k = kh_get(giv, mrb, h, obj);\n  if (k == kh_end(h)) return;\n" \
+      "  if (obj->tt == MRB_TT_PROC) {\n    uint16_t *n = giv_proc_slot(mrb, obj);\n    if (*n != ORUBY_GIV_PROC_STUCK) --*n;\n  }\n")
   end
 
   def self.variable(source)
@@ -2041,7 +2069,25 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       }
       gc->state = MRB_GC_STATE_SWEEP;
     C
+    gc_heap_slack(source)
     capi_gc_hooks(source)
+  end
+
+  # The allocator reclaims (a full collection) when the heap has "real slack",
+  # a tenth of its capacity, which settles the heap at about 1.1 times the live
+  # set. A Rails request allocates ~36k objects over a ~100k live heap, so
+  # that was a full mark of the live set every ~11k allocations (a quarter of
+  # the request's time). A roomier heap collects less often: capacity/N, N
+  # from ORUBY_GC_SLACK_DIV (default 2: a heap of about twice the live set).
+  def self.gc_heap_slack(source)
+    replace(source, "      size_t slack = capacity/10;\n", <<~'C'.gsub(/^/, "      "))
+      static int slack_div;
+      if (!slack_div) {
+        const char *e = getenv("ORUBY_GC_SLACK_DIV");
+        slack_div = e && atoi(e) > 0 ? atoi(e) : 2;
+      }
+      size_t slack = capacity/slack_div;
+    C
   end
 
   # the Ruby C API layer (gem/capi) marks what the GC cannot see: the VALUE

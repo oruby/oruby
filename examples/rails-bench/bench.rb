@@ -86,6 +86,18 @@ if (g = ENV["BENCH_GC"]) # e.g. off | gen | ratio=400
     GC.step_ratio = m[1].to_i
   end
 end
+if ENV["BENCH_PROCIV"]
+  n = 0
+  seen = Hash.new(0)
+  ObjectSpace.each_object(Proc) do |pr|
+    n += 1
+    iv = pr.instance_variables
+    seen[iv.inspect + " " + (pr.source_location || ["?"]).join(":")] += 1 unless iv.empty?
+  end
+  puts "PROCS #{n} with ivars: #{seen.values.sum}"
+  seen.sort_by { |_, c| -c }.first(15).each { |k, c| puts "  PROCIV #{c} #{k}" }
+  exit
+end
 puts "runtime: #{RUBY_ENGINE} #{RUBY_VERSION}  rails #{Rails.version}  boot+seed #{boot_ms} ms  N=#{N}"
 results = {}
 ENDPOINTS.each do |name, fn, want_status, want_text|
@@ -102,6 +114,48 @@ ENDPOINTS.each do |name, fn, want_status, want_text|
   end
   unless status == want_status && body.include?(want_text)
     puts "!! #{name}: got #{status}: #{body[0, 200].inspect}"
+    next
+  end
+  if ENV["BENCH_COUNT"]
+    # work per request: Ruby calls, C-function calls, block calls, lines, allocated objects
+    20.times { fn.call }
+    a0 = GC.stat(:total_allocated_objects)
+    20.times { fn.call }
+    allocs = (GC.stat(:total_allocated_objects) - a0) / 20
+    cnt = Hash.new(0)
+    owners = Hash.new(0)
+    evs = (ENV["BENCH_COUNT_EV"] || "call,c_call,b_call,line").split(",").map(&:to_sym)
+    puts "COUNT #{name}: allocs=#{allocs}"
+    if ENV["BENCH_COUNT"] == "gc"
+      a = GC.stat
+      100.times { fn.call }
+      b = GC.stat
+      puts "  GC before: #{a.inspect}"
+      puts "  GC delta/100 req: #{b.map { |k, v| [k, v.is_a?(Integer) && a[k].is_a?(Integer) ? v - a[k] : v] }.to_h.inspect}"
+      puts "  objects: #{ObjectSpace.count_objects.inspect}"
+      next
+    end
+    if ENV["BENCH_COUNT"] == "types"
+      GC.start
+      GC.disable
+      b = ObjectSpace.count_objects.dup
+      fn.call
+      a = ObjectSpace.count_objects
+      GC.enable
+      d = a.map { |k, v| [k, v - b[k].to_i] }.reject { |k, v| v == 0 || k == :TOTAL || k == :FREE }
+      puts "  TYPES " + d.sort_by { |_, v| -v }.map { |k, v| "#{k}=#{v}" }.join(" ")
+      next
+    end
+    next if ENV["BENCH_COUNT"] == "alloc"
+    tp = TracePoint.new(*evs) do |t|
+      cnt[t.event] += 1
+      owners["#{t.event} #{t.defined_class}##{t.method_id}"] += 1 if t.event == :call || t.event == :c_call
+    end
+    tp.enable
+    fn.call
+    tp.disable
+    puts "COUNT #{name}: calls=#{cnt[:call]} c_calls=#{cnt[:c_call]} blocks=#{cnt[:b_call]} lines=#{cnt[:line]} allocs=#{allocs}"
+    owners.sort_by { |_, n| -n }.first((ENV["BENCH_COUNT_TOP"] || 25).to_i).each { |k, n| puts format("  TOP %6d %s", n, k) }
     next
   end
   50.times { fn.call }

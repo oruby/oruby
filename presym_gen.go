@@ -8,7 +8,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "bfdb1c5c8d6ca39d"
+const presymTable = "dcd2fba1bf468375"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -48,6 +48,7 @@ const (
 	IvSym___client                              MrbSym = C.MRB_IVSYM____client                              // "@__client"
 	IvSym___default                             MrbSym = C.MRB_IVSYM____default                             // "@__default"
 	IvSym___default_proc                        MrbSym = C.MRB_IVSYM____default_proc                        // "@__default_proc"
+	IvSym___doc                                 MrbSym = C.MRB_IVSYM____doc                                 // "@__doc"
 	IvSym___factory                             MrbSym = C.MRB_IVSYM____factory                             // "@__factory"
 	IvSym___fname_cache                         MrbSym = C.MRB_IVSYM____fname_cache                         // "@__fname_cache"
 	IvSym___functions                           MrbSym = C.MRB_IVSYM____functions                           // "@__functions"
@@ -1128,6 +1129,7 @@ const (
 	Sym___oruby_const_location                  MrbSym = C.MRB_SYM____oruby_const_location                  // "__oruby_const_location"
 	Sym___oruby_const_record                    MrbSym = C.MRB_SYM____oruby_const_record                    // "__oruby_const_record"
 	Sym___oruby_copy_stream                     MrbSym = C.MRB_SYM____oruby_copy_stream                     // "__oruby_copy_stream"
+	Sym___oruby_cpuprofile                      MrbSym = C.MRB_SYM____oruby_cpuprofile                      // "__oruby_cpuprofile"
 	Sym___oruby_csl                             MrbSym = C.MRB_SYM____oruby_csl                             // "__oruby_csl"
 	Sym___oruby_csprintf                        MrbSym = C.MRB_SYM____oruby_csprintf                        // "__oruby_csprintf"
 	Sym___oruby_dead                            MrbSym = C.MRB_SYM____oruby_dead                            // "__oruby_dead"
@@ -1238,6 +1240,7 @@ const (
 	Sym___oruby_relits                          MrbSym = C.MRB_SYM____oruby_relits                          // "__oruby_relits"
 	Sym___oruby_reopen_io                       MrbSym = C.MRB_SYM____oruby_reopen_io                       // "__oruby_reopen_io"
 	Sym___oruby_reopen_path                     MrbSym = C.MRB_SYM____oruby_reopen_path                     // "__oruby_reopen_path"
+	Sym___oruby_require_stats                   MrbSym = C.MRB_SYM____oruby_require_stats                   // "__oruby_require_stats"
 	Sym___oruby_rescue_splat                    MrbSym = C.MRB_SYM____oruby_rescue_splat                    // "__oruby_rescue_splat"
 	Sym___oruby_resume                          MrbSym = C.MRB_SYM____oruby_resume                          // "__oruby_resume"
 	Sym___oruby_rpos                            MrbSym = C.MRB_SYM____oruby_rpos                            // "__oruby_rpos"

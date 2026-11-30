@@ -84,6 +84,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__client");
   (void)mrb_intern_lit(mrb, "@__default");
   (void)mrb_intern_lit(mrb, "@__default_proc");
+  (void)mrb_intern_lit(mrb, "@__doc");
   (void)mrb_intern_lit(mrb, "@__factory");
   (void)mrb_intern_lit(mrb, "@__fname_cache");
   (void)mrb_intern_lit(mrb, "@__functions");
@@ -900,6 +901,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_const_record");
   (void)mrb_intern_lit(mrb, "__oruby_copy_stream");
   (void)mrb_intern_lit(mrb, "__oruby_core_proc?");
+  (void)mrb_intern_lit(mrb, "__oruby_cpuprofile");
   (void)mrb_intern_lit(mrb, "__oruby_csl");
   (void)mrb_intern_lit(mrb, "__oruby_csprintf");
   (void)mrb_intern_lit(mrb, "__oruby_dead");
@@ -1019,6 +1021,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_relits");
   (void)mrb_intern_lit(mrb, "__oruby_reopen_io");
   (void)mrb_intern_lit(mrb, "__oruby_reopen_path");
+  (void)mrb_intern_lit(mrb, "__oruby_require_stats");
   (void)mrb_intern_lit(mrb, "__oruby_rescue_splat");
   (void)mrb_intern_lit(mrb, "__oruby_resume");
   (void)mrb_intern_lit(mrb, "__oruby_rpos");

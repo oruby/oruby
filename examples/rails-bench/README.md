@@ -61,3 +61,43 @@ crosses cgo. MRI does the whole request in 1.3 ms.
   `ORUBY_TRACE_REQUIRE=1` counts requires that search the file system.
 - C-level: build the binary unstripped in the build image and run `perf record -D <ms>`
   past boot (needs `--privileged`).
+
+## Work per request: is it crossings or work? (GET /posts html, 2026-11-30)
+
+`BENCH_COUNT=1|alloc|types BENCH_COUNT_EV=call,line BENCH_ONLY="posts (html)"` counts, for one request,
+TracePoint events and allocated objects; `probe/*.rb` measure single constructs
+(`alloc_*.rb` objects per operation, `time_*.rb` ns per operation; run with MRI and oruby).
+
+| per request | MRI 4.1 | oruby bytecode |
+|---|---|---|
+| Ruby method calls (`:call`) | 28,530 | 25,610 |
+| lines executed (`:line`) | 65,708 | 65,648 |
+| allocated objects | 5,972 | 35,871 |
+| T_ARRAY / T_STRING / T_HASH | 2,249 / 1,440 / 764 | 13,401 / 6,622 / 3,754 |
+| procs + envs (IMEMO in MRI) | 575 | 5,723 + 5,190 |
+
+The two runtimes run the same Ruby, so the 13x is cost per operation, not more work, and 6x more
+allocation (GC is 24% of the time). Per construct (probe, ns/op, oruby vs MRI): call 35 vs 22, ivar 41 vs 24,
+`h[:a]` 32 vs 24, yield 122 vs 33. The VM core is 1.2-1.7x of MRI; the median over 224 constructs is 2.4x.
+The big ratios are library methods: `Object#extend` 74x, `singleton_class` 40x, `unpack1` 33x,
+`JSON.generate` 25x, `"x".freeze` 23x, `Integer()` 21x, `Thread.current[]` 20x, `take/drop` 19x,
+Monitor/Mutex/Set 15-17x, regexp `match?`/`match`/`scan`/`sub` 7-16x, `Time.now` 13x, `Array#any?` 11x,
+`Hash#each_pair` 6x. Most are Ruby shims in `gem/core_ext/ruby` (run by the VM, each block adds
+a Proc + Env: 2 objects, MRI 0) or Go-gem callbacks.
+Tracing `:c_call` crashes oruby (SIGSEGV after boot), so C-call counts exist for MRI only (36k).
+
+## Step log (bytecode oruby, GET /posts html, µs per request, Docker linux/arm64)
+
+| step | µs/req |
+|---|---|
+| baseline | 17,380 |
+| Procs with a side-table ivar: counting filter in front of the GIV lookup (`mruby_vm_compat.rb`, `giv_compaction`); `kh_get_giv` was 10% of the profile | 15,750 |
+| GC allocation-path reclaim slack 1/10 → 1/2 of the heap (`gc_heap_slack`, `ORUBY_GC_SLACK_DIV`): the heap had settled at 1.1x the live set, so a full mark of ~100k live objects ran every ~11k allocations | 11,400 |
+| method cache 256 → 4096 entries | no gain, reverted |
+
+Other endpoints after both steps: /health 331, posts.json 3350, posts/7 3292, posts/7.json 2032, PATCH 1217, POST 1368, POST comment 1678.
+`perf` after the steps: mrb_vm_exec 37%, mrb_vm_find_method 8%, GC ~3%. A Go-implemented method called from the VM costs
+~350 ns (Thread.current 364 ns vs Fiber.current 29 ns), so regexp match?/sub!, Thread.current and the other Go-backed core
+methods are the next candidates (about 1.5 ms of the request).
+
+`docker build --target orb-perf` + `docker run --privileged rails-bench:orb-perf /perf.sh` gives the C-level profile.
