@@ -1651,14 +1651,19 @@ func aotAppendKeepsEncoding(dst, src Value, sb []byte) bool {
 // AotHashFromLocal builds a Ruby Hash from a compiled method's Go-owned local
 // hash (keys in insertion order, Integer or Symbol keys, Integer or Float
 // values), with its Hash.new default when it has one.
-func (mrb *MrbState) AotHashFromLocal(keys []int64, symKeys bool, vi []int64, vf []float64, floatVals, hasDef bool, defI int64, defF float64) Value {
-	h := Value{C.mrb_hash_new_capa(mrb.p, C.mrb_int(len(keys)))}
-	for i, k := range keys {
+func (mrb *MrbState) AotHashFromLocal(keys []int64, skeys []string, symKeys bool, vi []int64, vf []float64, floatVals, hasDef bool, defI int64, defF float64) Value {
+	n := len(keys) + len(skeys)
+	h := Value{C.mrb_hash_new_capa(mrb.p, C.mrb_int(n))}
+	for i := 0; i < n; i++ {
 		var kv, vv Value
-		if symKeys {
-			kv = MrbSymbolValue(MrbSym(k))
-		} else {
-			kv = AotFixnum(k)
+		switch {
+		case len(skeys) > 0:
+			kv = mrb.AotStrNew(skeys[i])
+			kv = Value{C.mrb_obj_freeze(mrb.p, kv.v)}
+		case symKeys:
+			kv = MrbSymbolValue(MrbSym(keys[i]))
+		default:
+			kv = AotFixnum(keys[i])
 		}
 		if floatVals {
 			vv = mrb.AotFloatValue(vf[i])

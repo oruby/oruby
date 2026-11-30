@@ -639,6 +639,8 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 			return TypeInt64
 		case flowSym:
 			return TypeSym
+		case flowLStr, flowString:
+			return TypeString
 		}
 		return TypeUnknown
 	}
@@ -659,6 +661,9 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 		}
 		if f == flowBool {
 			return TypeBool
+		}
+		if f == flowLStr {
+			return TypeLocalStr // an element of a local Array: the String itself, not a copy
 		}
 		return TypeUnknown
 	}
@@ -809,7 +814,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 				}
 				hashSet := func(site string, keyReg, valReg uint32) bool {
 					kk, vk := hashKeyKind(getReg(keyReg)), elemKind(getReg(valReg))
-					if kk == TypeUnknown || vk == TypeUnknown || vk == TypeBool || !recordHash(site, kk, vk, false) {
+					if kk == TypeUnknown || (vk != TypeInt64 && vk != TypeFloat64) || !recordHash(site, kk, vk, false) {
 						return false
 					}
 					needsHashAset = true
@@ -895,7 +900,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					ivarWriteSet[ivName] = true
 				case OpGETIDX:
 					ta, tb := getReg(ins.A), getReg(ins.A+1)
-					if tb != flowInt64 && !(ta == flowLHash && tb == flowSym) {
+					if tb != flowInt64 && !(ta == flowLHash && (tb == flowSym || tb == flowLStr || tb == flowString)) {
 						return nil, flowUnknown, ""
 					}
 					switch ta {
@@ -998,7 +1003,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 							kk = TypeUnknown
 						}
 					}
-					if n > 0 && (kk == TypeUnknown || vk == TypeUnknown || vk == TypeBool) {
+					if n > 0 && (kk == TypeUnknown || (vk != TypeInt64 && vk != TypeFloat64)) {
 						return nil, flowUnknown, ""
 					}
 					if !recordHash(site, kk, vk, false) {
@@ -1063,9 +1068,10 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 						if k == TypeUnknown || !recordKind(site, k) {
 							return nil, flowUnknown, ""
 						}
-						if k == TypeInt64 {
+						switch k {
+						case TypeInt64:
 							needsInt = true
-						} else {
+						case TypeFloat64:
 							needsFloat = true
 						}
 					}
@@ -1188,7 +1194,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 							// Array.new(size, value) of a number: a Go-owned local array
 							k := elemKind(getReg(ins.A + 2))
 							site := fmt.Sprintf("@%d", idx)
-							if k == TypeUnknown || !recordKind(site, k) {
+							if k == TypeUnknown || k == TypeLocalStr || !recordKind(site, k) {
 								return nil, flowUnknown, ""
 							}
 							needsInt = true
@@ -1355,9 +1361,10 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 							} else {
 								coreGuards["oruby.AotCoreAryPush"] = true
 							}
-							if k == TypeInt64 {
+							switch k {
+							case TypeInt64:
 								needsInt = true
-							} else {
+							case TypeFloat64:
 								needsFloat = true
 							}
 							// the result of a push is the array itself
@@ -1601,6 +1608,8 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 				retPrim = TypeArrayFloat64
 			case TypeBool:
 				retPrim = TypeArrayBool
+			case TypeLocalStr:
+				retPrim = TypeArrayStr
 			default:
 				retPrim = TypeArrayInt64
 			}

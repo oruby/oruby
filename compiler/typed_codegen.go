@@ -127,6 +127,8 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			return "f"
 		case TypeBool:
 			return "b"
+		case TypeLocalStr:
+			return "s"
 		}
 		return "i"
 	}
@@ -136,6 +138,8 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			return "float64"
 		case TypeBool:
 			return "bool"
+		case TypeLocalStr:
+			return "*aotLStr"
 		}
 		return "int64"
 	}
@@ -147,6 +151,9 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		case TypeBool:
 			useB = true
 			return fmt.Sprintf("rb[%d]", reg)
+		case TypeLocalStr:
+			useS = true
+			return fmt.Sprintf("rs[%d]", reg)
 		}
 		useI = true
 		return fmt.Sprintf("ri[%d]", reg)
@@ -222,11 +229,31 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			}
 			return "vi", "int64"
 		}
-		hset := func(k hashKinds) string {
-			if k.Val == TypeFloat64 {
-				return "setF"
+		// the key expression and index map of a local Hash whose keys are Strings
+		// (copied to a Go string: the Hash keeps its own) or Integers / Symbol ids
+		hkey := func(k hashKinds, reg uint32) string {
+			if k.Key == TypeString {
+				useS = true
+				return fmt.Sprintf("string(rs[%d].b)", reg)
 			}
-			return "setI"
+			useI = true
+			return fmt.Sprintf("ri[%d]", reg)
+		}
+		hidx := func(k hashKinds) string {
+			if k.Key == TypeString {
+				return "sidx"
+			}
+			return "idx"
+		}
+		hset := func(k hashKinds) string {
+			name := "setI"
+			if k.Val == TypeFloat64 {
+				name = "setF"
+			}
+			if k.Key == TypeString {
+				name += "S"
+			}
+			return name
 		}
 
 		// lslice names the Go slice of a local array register: .i for Integer
@@ -261,13 +288,13 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			fmt.Fprintf(&body, "\trh[%d] = &aotLHash{}\n", ins.A)
 			for i := 0; i < int(ins.B); i++ {
 				useI = true
-				fmt.Fprintf(&body, "\trh[%d].%s(ri[%d], %s)\n", ins.A, hset(k), int(ins.A)+2*i, lreg(k.Val, ins.A+uint32(2*i+1)))
+				fmt.Fprintf(&body, "\trh[%d].%s(%s, %s)\n", ins.A, hset(k), hkey(k, ins.A+uint32(2*i)), lreg(k.Val, ins.A+uint32(2*i+1)))
 			}
 		case OpHGETDEF:
 			useI = true
 			k := hk(ins.A)
 			field, _ := hvals(k)
-			fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.idx[ri[%d]]; _f { ri[%d] = _h.%s[_i] } else { ri[%d] = %d } }\n", ins.A, ins.A+1, ins.A, field, ins.A, int16(ins.B))
+			fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.%s[%s]; _f { ri[%d] = _h.%s[_i] } else { ri[%d] = %d } }\n", ins.A, hidx(k), hkey(k, ins.A+1), ins.A, field, ins.A, int16(ins.B))
 		case OpDEBUG:
 			// a chilled-literal marker: nothing for a local String
 		case OpSTRING:
@@ -398,7 +425,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 					def = "defF"
 				}
 				res := lreg(k.Val, ins.A)
-				fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.idx[ri[%d]]; _f { %s = _h.%s[_i] } else if _h.hasDef { %s = _h.%s } else { %s } }\n", ins.A, ins.A+1, res, field, res, def, bail)
+				fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.%s[%s]; _f { %s = _h.%s[_i] } else if _h.hasDef { %s = _h.%s } else { %s } }\n", ins.A, hidx(k), hkey(k, ins.A+1), res, field, res, def, bail)
 				break
 			}
 			if ta == TypeLocalArr {
@@ -456,7 +483,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			if ta == TypeLocalHash {
 				useI = true
 				k := hk(ins.A)
-				fmt.Fprintf(&body, "\t{ _v := %s; rh[%d].%s(ri[%d], _v); %s = _v }\n", lreg(k.Val, ins.A+2), ins.A, hset(k), ins.A+1, lreg(k.Val, ins.A))
+				fmt.Fprintf(&body, "\t{ _v := %s; rh[%d].%s(%s, _v); %s = _v }\n", lreg(k.Val, ins.A+2), ins.A, hset(k), hkey(k, ins.A+1), lreg(k.Val, ins.A))
 				break
 			}
 			if ta == TypeLocalArr {
@@ -662,15 +689,15 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 						def = "defF"
 					}
 					res := lreg(k.Val, ins.A)
-					fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.idx[ri[%d]]; _f { %s = _h.%s[_i] } else if _h.hasDef { %s = _h.%s } else { %s } }\n", ins.A, ins.A+1, res, field, res, def, bail)
+					fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.%s[%s]; _f { %s = _h.%s[_i] } else if _h.hasDef { %s = _h.%s } else { %s } }\n", ins.A, hidx(k), hkey(k, ins.A+1), res, field, res, def, bail)
 				case "[]=":
-					fmt.Fprintf(&body, "\t{ _v := %s; rh[%d].%s(ri[%d], _v); %s = _v }\n", lreg(k.Val, ins.A+2), ins.A, hset(k), ins.A+1, lreg(k.Val, ins.A))
+					fmt.Fprintf(&body, "\t{ _v := %s; rh[%d].%s(%s, _v); %s = _v }\n", lreg(k.Val, ins.A+2), ins.A, hset(k), hkey(k, ins.A+1), lreg(k.Val, ins.A))
 				case "key?", "has_key?", "include?", "member?":
-					fmt.Fprintf(&body, "\t{ _, _f := rh[%d].idx[ri[%d]]; %s = _f }\n", ins.A, ins.A+1, regExpr(ins.A, TypeBool))
+					fmt.Fprintf(&body, "\t{ _, _f := rh[%d].%s[%s]; %s = _f }\n", ins.A, hidx(k), hkey(k, ins.A+1), regExpr(ins.A, TypeBool))
 				case "size", "length":
-					fmt.Fprintf(&body, "\tri[%d] = int64(len(rh[%d].keys))\n", ins.A, ins.A)
+					fmt.Fprintf(&body, "\tri[%d] = int64(rh[%d].n())\n", ins.A, ins.A)
 				case "empty?":
-					fmt.Fprintf(&body, "\t%s = len(rh[%d].keys) == 0\n", regExpr(ins.A, TypeBool), ins.A)
+					fmt.Fprintf(&body, "\t%s = rh[%d].n() == 0\n", regExpr(ins.A, TypeBool), ins.A)
 				}
 				break
 			}
@@ -853,13 +880,17 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			if plan.ReturnsLHash {
 				useH = true
 				k := hk(ins.A)
-				fmt.Fprintf(&body, "\t{ _h := rh[%d]; return mrb.AotHashFromLocal(_h.keys, %v, _h.vi, _h.vf, %v, _h.hasDef, _h.defI, _h.defF), true }\n", ins.A, k.Key == TypeSym, k.Val == TypeFloat64)
+				fmt.Fprintf(&body, "\t{ _h := rh[%d]; return mrb.AotHashFromLocal(_h.keys, _h.skeys, %v, _h.vi, _h.vf, %v, _h.hasDef, _h.defI, _h.defF), true }\n", ins.A, k.Key == TypeSym, k.Val == TypeFloat64)
 			} else if plan.ReturnsLStr {
 				useS = true
 				fmt.Fprintf(&body, "\treturn mrb.AotStrFromLocal(rs[%d].b, rs[%d].asc), true\n", ins.A, ins.A)
 			} else if plan.ReturnsLArr {
 				// the local array escapes as the result: box it into an mruby Array
 				useL = true
+				if lkind(ins.A) == TypeLocalStr {
+					fmt.Fprintf(&body, "\treturn mrb.AotAryNew(aotBoxStrs(mrb, rl[%d].s)...), true\n", ins.A)
+					break
+				}
 				fn := map[PrimType]string{TypeFloat64: "AotAryFromFloat64s", TypeBool: "AotAryFromBools"}[lkind(ins.A)]
 				if fn == "" {
 					fn = "AotAryFromInt64s"
@@ -1062,7 +1093,7 @@ func (g *CodeGen) emitTypedEntryGuard(out *bytes.Buffer, plan *TypedPlan) {
 	}
 	retExpr := "oruby.AotFixnum(_v)"
 	switch plan.Return {
-	case TypeArrayInt64, TypeArrayFloat64, TypeArrayBool, TypeLocalStr, TypeLocalHash:
+	case TypeArrayInt64, TypeArrayFloat64, TypeArrayBool, TypeArrayStr, TypeLocalStr, TypeLocalHash:
 		retExpr = "_v" // already an mruby Array (plan.ReturnsLArr)
 	case TypeFloat64:
 		retExpr = "mrb.AotFloatValue(_v)"

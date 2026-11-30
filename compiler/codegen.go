@@ -965,12 +965,31 @@ type aotLArr struct {
 	i []int64
 	f []float64
 	b []bool
+	s []*aotLStr
+}
+
+// aotBoxStrs boxes the Strings of a local Array into mruby Strings, one object
+// for each distinct local String (so an element in two places stays one object).
+func aotBoxStrs(mrb *oruby.MrbState, list []*aotLStr) []oruby.Value {
+	seen := make(map[*aotLStr]oruby.Value, len(list))
+	out := make([]oruby.Value, len(list))
+	for i, e := range list {
+		v, ok := seen[e]
+		if !ok {
+			v = mrb.AotStrFromLocal(e.b, e.asc)
+			seen[e] = v
+		}
+		out[i] = v
+	}
+	return out
 }
 
 // aotLHash is a Hash a typed function created itself and never lets out: keys
 // (Integers or Symbol ids) in insertion order with their values in vi or vf,
 // and the Hash.new default when it has one.
 type aotLHash struct {
+	skeys  []string // String keys in insertion order (when the keys are Strings)
+	sidx   map[string]int
 	keys   []int64
 	vi     []int64
 	vf     []float64
@@ -978,6 +997,38 @@ type aotLHash struct {
 	hasDef bool
 	defI   int64
 	defF   float64
+}
+
+func (h *aotLHash) n() int { return len(h.keys) + len(h.skeys) }
+
+func (h *aotLHash) slotS(k string) (int, bool) {
+	if i, ok := h.sidx[k]; ok {
+		return i, true
+	}
+	if h.sidx == nil {
+		h.sidx = map[string]int{}
+	}
+	h.sidx[k] = len(h.skeys)
+	h.skeys = append(h.skeys, k)
+	return len(h.skeys) - 1, false
+}
+
+func (h *aotLHash) setIS(k string, v int64) {
+	i, had := h.slotS(k)
+	if had {
+		h.vi[i] = v
+	} else {
+		h.vi = append(h.vi, v)
+	}
+}
+
+func (h *aotLHash) setFS(k string, v float64) {
+	i, had := h.slotS(k)
+	if had {
+		h.vf[i] = v
+	} else {
+		h.vf = append(h.vf, v)
+	}
 }
 
 func (h *aotLHash) slot(k int64) (int, bool) {

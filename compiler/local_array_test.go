@@ -286,6 +286,102 @@ def sp_build(s, n)
   out
 end
 
+# Range#each, map and select inline into loops
+def rg_sum(n)
+  s = 0
+  (1..n).each { |i| s += i }
+  (0...n).each { |i| s += 1 }
+  s
+end
+
+def rg_empty(n)
+  s = 0
+  (5..n).each { |i| s += 1 }
+  s
+end
+
+def rg_map(n)
+  a = [1, 2, 3]
+  b = a.map { |x| x * n }
+  b
+end
+
+def rg_select(n)
+  a = [1, 2, 3, 4, 5]
+  c = a.select { |x| x > n }
+  c
+end
+
+def rg_both(n)
+  a = []
+  (1..n).each { |i| a << i }
+  m = a.map { |x| x * x }
+  q = m.select { |x| x.odd? }
+  q.size * 1000 + m.size
+end
+
+def rg_fmap(n)
+  a = [1, 2]
+  a.map { |x| x.to_f * 0.5 + n }
+end
+
+def rg_smap(n)
+  a = [1, 2, 3]
+  a.map { |x| x.to_s }
+end
+
+def rg_value_used(n)
+  r = (1..n)
+  r.each { |i| i }
+  r
+end
+
+# Arrays of Strings and String keys of a local Hash
+def ws_count(n)
+  w = %w[apple banana cherry apple banana apple]
+  c = Hash.new(0)
+  n.times { |i| c[w[i % 6]] += 1 }
+  c
+end
+
+def ws_apple(n)
+  w = %w[apple banana apple]
+  c = Hash.new(0)
+  n.times { |i| c[w[i % 3]] += 1 }
+  c["apple"]
+end
+
+def ws_arr(n)
+  a = ["x", "y"]
+  a << n.to_s
+  a
+end
+
+def ws_alias(n)
+  s = "a"
+  a = [s, s]
+  a[0] << "b"
+  a
+end
+
+def ws_key(s)
+  h = {}
+  h[s] = 1
+  h[s] += 1
+  h
+end
+
+def ws_has(s)
+  h = { "k" => 5 }
+  h.key?(s) ? 1 : 0
+end
+
+def ws_len(n)
+  a = ["abc", "de"]
+  a << "f"
+  a[0].size + a[1].size + a[2].size + a.size
+end
+
 # Hashes a method builds and does not let out are Go maps with insertion order
 def lh_count(n)
   h = {}
@@ -418,6 +514,26 @@ raise "sp_utf8" unless sp_utf8("éé") == 24
 raise "sp_build" unless sp_build("ab", 3) == "ab,ab,ab," && sp_build("", 2) == ",,"
 class SpSub < String; def size; 42; end; end
 raise "sp subclass override is seen" unless sp_len(SpSub.new("abc")) == 42
+
+raise "rg_sum" unless rg_sum(4) == 10 + 4 && rg_sum(0) == 0
+raise "rg_empty" unless rg_empty(3) == 0 && rg_empty(7) == 3
+raise "rg_map" unless rg_map(10) == [10, 20, 30] && rg_map(0) == [0, 0, 0] && rg_map(2).class == Array
+raise "rg_select" unless rg_select(2) == [3, 4, 5] && rg_select(9) == [] && rg_select(0) == [1, 2, 3, 4, 5]
+raise "rg_both" unless rg_both(5) == 3 * 1000 + 5 && rg_both(0) == 0
+raise "rg_fmap" unless rg_fmap(1) == [1.5, 2.0]
+raise "rg_smap" unless rg_smap(0) == ["1", "2", "3"]
+raise "rg_value_used keeps the Range" unless rg_value_used(3) == (1..3)
+
+raise "ws_count" unless ws_count(6) == { "apple" => 3, "banana" => 2, "cherry" => 1 } && ws_count(6).keys == ["apple", "banana", "cherry"]
+raise "ws_count keys frozen, default kept" unless ws_count(6).keys.all?(&:frozen?) && ws_count(6)["zzz"] == 0 && ws_count(0) == {}
+raise "ws_apple" unless ws_apple(9) == 6 && ws_apple(0) == 0
+raise "ws_arr" unless ws_arr(7) == ["x", "y", "7"] && ws_arr(7)[2].encoding == Encoding::US_ASCII && ws_arr(7)[0].encoding == Encoding::UTF_8
+wa = ws_alias(0)
+raise "ws_alias keeps one object" unless wa == ["ab", "ab"] && wa[0].equal?(wa[1])
+raise "ws_key" unless ws_key("k") == { "k" => 2 } && ws_key("é") == { "é" => 2 }
+raise "ws_key leaves the key" unless (wk = +"abc"; ws_key(wk); wk == "abc" && !wk.frozen?)
+raise "ws_has" unless ws_has("k") == 1 && ws_has("z") == 0 && ws_has(:k) == 0
+raise "ws_len" unless ws_len(0) == 3 + 2 + 1 + 3
 
 raise "lh_count" unless lh_count(1000) == 100 && lh_count(5) == 5 && lh_count(0) == 0
 raise "lh_sym" unless lh_sym(5) == 15
@@ -631,6 +747,14 @@ class Array
 end
 raise "<< redefined" unless pusher(4) == 208 && squares(3) == [100, 101, 104]
 
+class Range
+  def each
+    yield 100
+    self
+  end
+end
+raise "Range#each redefined" unless rg_sum(3) == 101
+
 class Integer
   def times
     yield 100
@@ -686,12 +810,16 @@ func TestLocalArraysAOT(t *testing.T) {
 		"&aotLStr{",
 		"&aotLHash{",
 		"AotIsPlainStr(",
+		"aotBoxStrs(",
 		"aotLStrPlus(",
 		"AotHashFromLocal(",
 		"AotIdxArmed(oruby.AotIdxHashAset)",
 		"AotStrFromLocal(",
 		"AotLocalStrSize(",
 		"AotCoreClassOK(oruby.AotCoreAryEach)",
+		"AotCoreClassOK(oruby.AotCoreRangeEach)",
+		"AotCoreClassOK(oruby.AotCoreAryMap)",
+		"AotCoreClassOK(oruby.AotCoreArySelect)",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("generated code missing %q", want)

@@ -23,6 +23,7 @@ const (
 	TypeString                // RBS: String
 	TypeArrayInt64            // RBS: Array[Integer]
 	TypeArrayFloat64          // RBS: Array[Float]
+	TypeArrayStr              // internal: the result of a typed function that returns a local Array of Strings
 	TypeArrayBool             // internal: the result of a typed function that returns a local Array of true/false
 	TypeSym                   // internal: a Symbol (its id, in the Integer bank) used as a local Hash key
 	TypeLocalHash             // internal: a Go-owned Hash created and used inside one typed function
@@ -46,6 +47,8 @@ func (t PrimType) String() string {
 		return "Array[Float]"
 	case TypeArrayBool:
 		return "Array[bool]"
+	case TypeArrayStr:
+		return "Array[String]"
 	case TypeSym:
 		return "Symbol"
 	case TypeLocalHash:
@@ -68,7 +71,7 @@ func (t PrimType) GoType() string {
 		return "float64"
 	case TypeBool:
 		return "bool"
-	case TypeString, TypeArrayInt64, TypeArrayFloat64, TypeLocalStr, TypeLocalHash:
+	case TypeString, TypeArrayInt64, TypeArrayFloat64, TypeLocalStr, TypeLocalHash, TypeArrayStr:
 		return "oruby.Value"
 	default:
 		return "oruby.Value"

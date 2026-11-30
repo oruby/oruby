@@ -65,15 +65,41 @@ func foldHashDefaults(u *IRepUnit) bool {
 
 // inlineIterators are the iterator calls that become loops: name -> the number
 // of arguments before the block.
-var inlineIterators = map[string]int{"times": 0, "each": 0, "upto": 1, "downto": 1}
+var inlineIterators = map[string]int{"times": 0, "each": 0, "upto": 1, "downto": 1, "map": 0, "collect": 0, "select": 0}
 
 // inlineIteratorGuard is the AotCoreID a typed function checks at entry for
 // each inlined iterator.
 var inlineIteratorGuard = map[string]string{
-	"times":  "oruby.AotCoreIntTimes",
-	"upto":   "oruby.AotCoreIntUpto",
-	"downto": "oruby.AotCoreIntDownto",
-	"each":   "oruby.AotCoreAryEach",
+	"times":   "oruby.AotCoreIntTimes",
+	"upto":    "oruby.AotCoreIntUpto",
+	"downto":  "oruby.AotCoreIntDownto",
+	"each":    "oruby.AotCoreAryEach",
+	"map":     "oruby.AotCoreAryMap",
+	"collect": "oruby.AotCoreAryCollect",
+	"select":  "oruby.AotCoreArySelect",
+	"range":   "oruby.AotCoreRangeEach",
+}
+
+// deadAfter reports whether register reg is certainly overwritten, not read, by
+// the instruction at k (the one after a statement whose value is not used).
+func deadAfter(insns []Instruction, k int, reg uint32) bool {
+	if k >= len(insns) {
+		return false
+	}
+	n := insns[k]
+	switch n.Op {
+	case OpLOADI_0, OpLOADI_1, OpLOADI_2, OpLOADI_3, OpLOADI_4, OpLOADI_5, OpLOADI_6, OpLOADI_7,
+		OpLOADI8, OpLOADINEG, OpLOADI__1, OpLOADI16, OpLOADI32, OpLOADL, OpLOADTRUE, OpLOADFALSE,
+		OpLOADSYM, OpSTRING, OpGETIV, OpGETCONST, OpGETUPVAR:
+		return n.A == reg
+	case OpMOVE:
+		return n.A == reg && uint32(n.B) != reg
+	case OpARRAY:
+		return n.A == reg && n.B == 0
+	case OpRETURN:
+		return n.A != reg
+	}
+	return false
 }
 
 // blockBodyOps are the instructions a block body may contain: the ones the
@@ -178,6 +204,29 @@ func (b *inliner) run() bool {
 			b.guards[inlineIteratorGuard[name]] = true
 			b.inlined = true
 			i++ // the SENDB is part of the loop
+		case OpRANGE_INC, OpRANGE_EXC:
+			// (lo..hi).each { } whose Range value is not used again
+			if i+2 < len(insns) && insns[i+1].Op == OpBLOCK && insns[i+2].Op == OpSENDB &&
+				insns[i+2].A == ins.A && insns[i+1].A == ins.A+1 && insns[i+2].C == 0 &&
+				int(insns[i+2].B) < len(b.src.Syms) && b.src.Syms[insns[i+2].B] == "each" &&
+				int(insns[i+1].B) < len(b.src.Children) && deadAfter(insns, i+3, ins.A) {
+				b.oldIdx[ins.Offset] = len(b.out.Instructions)
+				name := "range_inc"
+				if ins.Op == OpRANGE_EXC {
+					name = "range_exc"
+				}
+				if !b.inlineLoop(name, ins.A, b.src.Children[insns[i+1].B], ins.Line) {
+					return false
+				}
+				b.oldIdx[insns[i+1].Offset] = len(b.out.Instructions)
+				b.oldIdx[insns[i+2].Offset] = len(b.out.Instructions)
+				b.guards[inlineIteratorGuard["range"]] = true
+				b.inlined = true
+				i += 2
+				continue
+			}
+			b.oldIdx[ins.Offset] = len(b.out.Instructions)
+			b.emit(ins)
 		case OpSENDB, OpLAMBDA, OpBLKPUSH, OpBREAK, OpRETURN_BLK:
 			return false
 		default:
@@ -227,7 +276,10 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 	s := c + 1 // size
 	l := c + 2 // compare pair l, l+1
 	e := c + 4 // element read pair e, e+1
-	base := int(c + 6)
+	o := c + 6 // the Array map / select build
+	base := int(c + 7)
+	arrayLoop := name == "each" || name == "map" || name == "collect" || name == "select"
+	producing := name == "map" || name == "collect" || name == "select"
 	b.nregs = base + block.NRegs + 1
 
 	at := func(op Opcode, a uint32, bb, cc uint16) Instruction {
@@ -258,7 +310,21 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 			b.emit(at(OpGE, l, 0, 0))
 		}
 		exitJmp = jmp(OpJMPNOT, l)
-	case "each":
+	case "range_inc", "range_exc":
+		b.emit(at(OpMOVE, c, uint16(recv), 0))
+		loopHead = len(b.out.Instructions)
+		b.emit(at(OpMOVE, l, uint16(c), 0))
+		b.emit(at(OpMOVE, l+1, uint16(recv+1), 0))
+		if name == "range_inc" {
+			b.emit(at(OpLE, l, 0, 0))
+		} else {
+			b.emit(at(OpLT, l, 0, 0))
+		}
+		exitJmp = jmp(OpJMPNOT, l)
+	case "each", "map", "collect", "select":
+		if producing {
+			b.emit(at(OpARRAY, o, 0, 0))
+		}
 		b.emit(at(OpLOADI_0, c, 0, 0))
 		loopHead = len(b.out.Instructions)
 		b.emit(at(OpMOVE, s, uint16(recv), 0))
@@ -273,7 +339,7 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 	}
 	if params == 1 {
 		src := c
-		if name == "each" {
+		if arrayLoop {
 			src = e
 		}
 		b.emit(at(OpMOVE, uint32(base+1), uint16(src), 0))
@@ -308,7 +374,20 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 			}
 			b.emit(at(OpMOVE, uint32(ins.B), uint16(reg(ins.A)), 0))
 		case OpRETURN:
-			// the value of the block is not used by these iterators
+			switch name {
+			case "map", "collect":
+				// the block's value is the next element of the result
+				b.emit(at(OpMOVE, l, uint16(o), 0))
+				b.emit(at(OpMOVE, l+1, uint16(reg(ins.A)), 0))
+				b.emit(at(OpSEND, l, b.sym("<<"), 1))
+			case "select":
+				// the element joins the result when the block's value is true
+				returns = append(returns, jmp(OpJMPNOT, reg(ins.A)))
+				b.emit(at(OpMOVE, l, uint16(o), 0))
+				b.emit(at(OpMOVE, l+1, uint16(e), 0))
+				b.emit(at(OpSEND, l, b.sym("<<"), 1))
+			}
+			// otherwise the value of the block is not used
 			returns = append(returns, jmp(OpJMP, 0))
 		default:
 			n := ins
@@ -355,6 +434,10 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 	back := jmp(OpJMP, 0)
 	b.out.Instructions[back].Target = loopHead
 	b.out.Instructions[exitJmp].Target = len(b.out.Instructions)
+	if producing {
+		// the call's value is the Array built
+		b.emit(at(OpMOVE, recv, uint16(o), 0))
+	}
 	if len(b.out.Instructions) == 0 {
 		return false
 	}
