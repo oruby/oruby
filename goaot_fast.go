@@ -78,6 +78,8 @@ const (
 	AotCoreStrPlus  // String#+@
 	AotCoreHashNew  // Hash.new
 	AotCoreHashInit // Hash#initialize
+	AotCoreStrAdd   // String#+
+	AotCoreStrEq    // String#==
 	aotCoreCount
 )
 
@@ -118,6 +120,8 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreIntToS, mrb.p.integer_class, "to_s")
 	regCls(AotCoreStrPlus, mrb.p.string_class, "+@")
 	regCls(AotCoreHashInit, mrb.p.hash_class, "initialize")
+	regCls(AotCoreStrAdd, mrb.p.string_class, "+")
+	regCls(AotCoreStrEq, mrb.p.string_class, "==")
 	regCls(AotCoreAryInit, ac, "initialize")
 	regCls(AotCoreAryPush, ac, "push")
 

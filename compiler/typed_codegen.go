@@ -1030,10 +1030,10 @@ func (g *CodeGen) emitTypedEntryGuard(out *bytes.Buffer, plan *TypedPlan) {
 		conds = append(conds, fmt.Sprintf("mrb.AotCoreConstOK(cx, %s, oruby.AotCoreAryNew)", g.internSym("Array")))
 	}
 	if plan.NeedsStrEq {
-		conds = append(conds, "mrb.AotIdxArmed(oruby.AotIdxStrEq)")
+		conds = append(conds, "mrb.AotCoreClassOK(oruby.AotCoreStrEq)")
 	}
 	if plan.NeedsStrAdd {
-		conds = append(conds, "mrb.AotIdxArmed(oruby.AotIdxStrAdd)")
+		conds = append(conds, "mrb.AotCoreClassOK(oruby.AotCoreStrAdd)")
 	}
 	if plan.NeedsHashNew {
 		conds = append(conds, fmt.Sprintf("mrb.AotCoreConstOK(cx, %s, oruby.AotCoreHashNew)", g.internSym("Hash")))

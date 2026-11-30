@@ -336,6 +336,54 @@ def rg_value_used(n)
   r
 end
 
+# next, break, each_with_index and inject in inlined blocks
+def nb_loop(n)
+  s = 0
+  n.times { |i| next if i.odd?; break if i > 6; s += 1 }
+  s
+end
+
+def nb_each(n)
+  a = [5, 6, 7, 8]
+  t = 0
+  a.each { |x| next if x == 6; t += x }
+  t + n
+end
+
+def nb_range(n)
+  s = 0
+  (1..n).each { |i| break if i > 3; s += i }
+  s
+end
+
+def nb_break_used(n)
+  r = n.times { |i| break 99 if i == 2 }
+  r
+end
+
+def ewi_sum(n)
+  a = [10, 20, 30]
+  s = 0
+  a.each_with_index { |x, i| s += x * i }
+  s + n
+end
+
+def inj_sum(n)
+  a = [1, 2, 3, 4]
+  a.inject(n) { |acc, x| acc + x }
+end
+
+def inj_float(n)
+  a = [0.5, 1.5]
+  a.inject(0.0) { |acc, x| acc + x * n }
+end
+
+def inj_empty(n)
+  a = []
+  a << n
+  a.inject(100) { |acc, x| acc + x }
+end
+
 # Arrays of Strings and String keys of a local Hash
 def ws_count(n)
   w = %w[apple banana cherry apple banana apple]
@@ -514,6 +562,15 @@ raise "sp_utf8" unless sp_utf8("éé") == 24
 raise "sp_build" unless sp_build("ab", 3) == "ab,ab,ab," && sp_build("", 2) == ",,"
 class SpSub < String; def size; 42; end; end
 raise "sp subclass override is seen" unless sp_len(SpSub.new("abc")) == 42
+
+raise "nb_loop" unless nb_loop(10) == 4 && nb_loop(2) == 1
+raise "nb_each" unless nb_each(1) == 5 + 7 + 8 + 1
+raise "nb_range" unless nb_range(10) == 6 && nb_range(2) == 3
+raise "nb_break_used keeps the value" unless nb_break_used(5) == 99 && nb_break_used(1) == 1
+raise "ewi_sum" unless ewi_sum(1) == 0 + 20 + 60 + 1
+raise "inj_sum" unless inj_sum(10) == 20 && inj_sum(0) == 10
+raise "inj_float" unless inj_float(2) == 4.0
+raise "inj_empty" unless inj_empty(5) == 105
 
 raise "rg_sum" unless rg_sum(4) == 10 + 4 && rg_sum(0) == 0
 raise "rg_empty" unless rg_empty(3) == 0 && rg_empty(7) == 3
@@ -820,6 +877,8 @@ func TestLocalArraysAOT(t *testing.T) {
 		"AotCoreClassOK(oruby.AotCoreRangeEach)",
 		"AotCoreClassOK(oruby.AotCoreAryMap)",
 		"AotCoreClassOK(oruby.AotCoreArySelect)",
+		"AotCoreClassOK(oruby.AotCoreAryInject)",
+		"AotCoreClassOK(oruby.AotCoreAryEachWithIndex)",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("generated code missing %q", want)

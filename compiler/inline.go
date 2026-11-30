@@ -65,19 +65,21 @@ func foldHashDefaults(u *IRepUnit) bool {
 
 // inlineIterators are the iterator calls that become loops: name -> the number
 // of arguments before the block.
-var inlineIterators = map[string]int{"times": 0, "each": 0, "upto": 1, "downto": 1, "map": 0, "collect": 0, "select": 0}
+var inlineIterators = map[string]int{"times": 0, "each": 0, "upto": 1, "downto": 1, "map": 0, "collect": 0, "select": 0, "each_with_index": 0, "inject": 1}
 
 // inlineIteratorGuard is the AotCoreID a typed function checks at entry for
 // each inlined iterator.
 var inlineIteratorGuard = map[string]string{
-	"times":   "oruby.AotCoreIntTimes",
-	"upto":    "oruby.AotCoreIntUpto",
-	"downto":  "oruby.AotCoreIntDownto",
-	"each":    "oruby.AotCoreAryEach",
-	"map":     "oruby.AotCoreAryMap",
-	"collect": "oruby.AotCoreAryCollect",
-	"select":  "oruby.AotCoreArySelect",
-	"range":   "oruby.AotCoreRangeEach",
+	"times":           "oruby.AotCoreIntTimes",
+	"upto":            "oruby.AotCoreIntUpto",
+	"downto":          "oruby.AotCoreIntDownto",
+	"each":            "oruby.AotCoreAryEach",
+	"map":             "oruby.AotCoreAryMap",
+	"collect":         "oruby.AotCoreAryCollect",
+	"select":          "oruby.AotCoreArySelect",
+	"range":           "oruby.AotCoreRangeEach",
+	"each_with_index": "oruby.AotCoreAryEachWithIndex",
+	"inject":          "oruby.AotCoreAryInject",
 }
 
 // deadAfter reports whether register reg is certainly overwritten, not read, by
@@ -157,6 +159,9 @@ type inliner struct {
 	fixups  []int       // emitted jumps of the source whose Target is still a source offset
 	guards  map[string]bool
 	inlined bool
+	// sawBreak: the block just inlined can leave its loop early, so the value of
+	// the call (nil then, not the receiver) must not be used afterwards
+	sawBreak bool
 }
 
 func (b *inliner) emit(ins Instruction) int {
@@ -197,7 +202,11 @@ func (b *inliner) run() bool {
 				return false
 			}
 			b.oldIdx[ins.Offset] = len(b.out.Instructions)
+			b.sawBreak = false
 			if !b.inlineLoop(name, send.A, b.src.Children[ins.B], ins.Line) {
+				return false
+			}
+			if b.sawBreak && !deadAfter(insns, i+2, send.A) {
 				return false
 			}
 			b.oldIdx[send.Offset] = len(b.out.Instructions)
@@ -261,10 +270,37 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 	}
 	w := enter.A
 	params := int(w >> 18 & 0x1f)
-	if w&^(uint32(0x1f)<<18) != 0 || params > 1 {
+	if w&^(uint32(0x1f)<<18) != 0 || params > 2 {
 		return false
 	}
-	for _, ins := range block.Instructions {
+	// each_with_index and inject take |a, b|; the other iterators at most one
+	if twoArg := name == "each_with_index" || name == "inject"; (params == 2) != twoArg {
+		return false
+	}
+	// a two-parameter block starts with a destructuring check that is dead when
+	// both arguments are given: the body starts after it
+	bodyFrom := 0
+	if params == 2 {
+		offToIdx := make(map[int]int, len(block.Instructions))
+		for i, in := range block.Instructions {
+			offToIdx[in.Offset] = i
+		}
+		bodyFrom = skipPrismTwoArgPreamble(block, 1, offToIdx)
+		if bodyFrom == 1 {
+			return false // the preamble was not the one expected
+		}
+	}
+	for k := bodyFrom; k < len(block.Instructions); k++ {
+		ins := block.Instructions[k]
+		switch ins.Op {
+		case OpRETNIL, OpBREAK:
+			continue
+		case OpLOADNIL:
+			if k+1 < len(block.Instructions) && block.Instructions[k+1].Op == OpBREAK && block.Instructions[k+1].A == ins.A {
+				continue
+			}
+			return false
+		}
 		if !blockBodyOps[ins.Op] {
 			return false
 		}
@@ -278,8 +314,9 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 	e := c + 4 // element read pair e, e+1
 	o := c + 6 // the Array map / select build
 	base := int(c + 7)
-	arrayLoop := name == "each" || name == "map" || name == "collect" || name == "select"
+	arrayLoop := name == "each" || name == "map" || name == "collect" || name == "select" || name == "each_with_index" || name == "inject"
 	producing := name == "map" || name == "collect" || name == "select"
+	accumulating := name == "inject"
 	b.nregs = base + block.NRegs + 1
 
 	at := func(op Opcode, a uint32, bb, cc uint16) Instruction {
@@ -321,9 +358,12 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 			b.emit(at(OpLT, l, 0, 0))
 		}
 		exitJmp = jmp(OpJMPNOT, l)
-	case "each", "map", "collect", "select":
+	case "each", "map", "collect", "select", "each_with_index", "inject":
 		if producing {
 			b.emit(at(OpARRAY, o, 0, 0))
+		}
+		if accumulating {
+			b.emit(at(OpMOVE, o, uint16(recv+1), 0)) // the accumulator starts as inject's argument
 		}
 		b.emit(at(OpLOADI_0, c, 0, 0))
 		loopHead = len(b.out.Instructions)
@@ -337,12 +377,19 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 		b.emit(at(OpMOVE, e+1, uint16(c), 0))
 		b.emit(at(OpGETIDX, e, 0, 0))
 	}
-	if params == 1 {
+	switch {
+	case params == 1:
 		src := c
 		if arrayLoop {
 			src = e
 		}
 		b.emit(at(OpMOVE, uint32(base+1), uint16(src), 0))
+	case params == 2 && name == "each_with_index":
+		b.emit(at(OpMOVE, uint32(base+1), uint16(e), 0))
+		b.emit(at(OpMOVE, uint32(base+2), uint16(c), 0))
+	case params == 2 && name == "inject":
+		b.emit(at(OpMOVE, uint32(base+1), uint16(o), 0))
+		b.emit(at(OpMOVE, uint32(base+2), uint16(e), 0))
 	}
 
 	// the body
@@ -357,12 +404,27 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 		return uint32(base) + r
 	}
 	local := map[int]int{} // block offset -> emitted index
-	var bodyJumps, returns []int
-	for _, ins := range block.Instructions {
+	var bodyJumps, returns, breaks []int
+	for k := bodyFrom; k < len(block.Instructions); k++ {
+		ins := block.Instructions[k]
 		local[ins.Offset] = len(b.out.Instructions)
 		switch ins.Op {
 		case OpENTER, OpNOP:
 			continue
+		case OpLOADNIL:
+			continue // the value of a `break`, which is not used
+		case OpRETNIL:
+			// `next`: the block's value is nil, only these iterators ignore it
+			if producing || accumulating {
+				return false
+			}
+			returns = append(returns, jmp(OpJMP, 0))
+		case OpBREAK:
+			if producing || accumulating {
+				return false
+			}
+			b.sawBreak = true
+			breaks = append(breaks, jmp(OpJMP, 0))
 		case OpGETUPVAR:
 			if ins.C != 0 {
 				return false
@@ -380,6 +442,8 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 				b.emit(at(OpMOVE, l, uint16(o), 0))
 				b.emit(at(OpMOVE, l+1, uint16(reg(ins.A)), 0))
 				b.emit(at(OpSEND, l, b.sym("<<"), 1))
+			case "inject":
+				b.emit(at(OpMOVE, o, uint16(reg(ins.A)), 0))
 			case "select":
 				// the element joins the result when the block's value is true
 				returns = append(returns, jmp(OpJMPNOT, reg(ins.A)))
@@ -434,7 +498,10 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 	back := jmp(OpJMP, 0)
 	b.out.Instructions[back].Target = loopHead
 	b.out.Instructions[exitJmp].Target = len(b.out.Instructions)
-	if producing {
+	for _, idx := range breaks {
+		b.out.Instructions[idx].Target = len(b.out.Instructions)
+	}
+	if producing || accumulating {
 		// the call's value is the Array built
 		b.emit(at(OpMOVE, recv, uint16(o), 0))
 	}
