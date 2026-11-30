@@ -183,7 +183,7 @@ func init() {
 		if !mrb.ConstDefinedAt(mrb.ObjectClass(), mrb.Intern("CROSS_COMPILING")) {
 			mrb.DefineGlobalConst("CROSS_COMPILING", mrb.NilValue())
 		}
-		mrb.DefineModuleFunction(rbConfigMod, "ruby", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		mrb.DefineModuleFunctionV(rbConfigMod, "ruby", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 			cfg := mrb.ConstGet(mrb.ClassPtr(self), mrb.Intern("CONFIG"))
 			b := mrb.String(mrb.HashGet(cfg, mrb.StrNew("bindir")))
 			n := mrb.String(mrb.HashGet(cfg, mrb.Intern("ruby_install_name")))
@@ -215,17 +215,17 @@ func init() {
 		bufCls := mrb.DefineClassUnder(ioCls, "Buffer", mrb.ObjectClass())
 		mrb.DefineConst(bufCls, "PAGE_SIZE", mrb.FixnumValue(os.Getpagesize()))
 		floatClass := mrb.FloatClass()
-		mrb.DefineMethod(floatClass, "prev_float", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		mrb.DefineMethodV(floatClass, "prev_float", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 			f := self.Float64()
 			return mrb.FloatValue(math.Nextafter(f, math.Inf(-1)))
 		}, oruby.ArgsNone())
-		mrb.DefineMethod(floatClass, "next_float", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		mrb.DefineMethodV(floatClass, "next_float", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 			f := self.Float64()
 			return mrb.FloatValue(math.Nextafter(f, math.Inf(1)))
 		}, oruby.ArgsNone())
 		// obj.__oruby_singleton_class_or_nil: the singleton class obj has,
 		// without making one (Kernel#singleton_methods, 05_kernel.rb)
-		mrb.DefineMethod(mrb.KernelModule(), "__oruby_singleton_class_or_nil", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		mrb.DefineMethodV(mrb.KernelModule(), "__oruby_singleton_class_or_nil", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 			if c := mrb.ClassOf(self); !c.IsNil() && c.Type() == oruby.MrbTTSClass {
 				return c.Value()
 			}
@@ -239,7 +239,7 @@ func init() {
 
 		if mrb.ClassDefined("ObjectSpace") {
 			mObjSpace := mrb.ModuleGet("ObjectSpace")
-			mrb.DefineClassMethod(mObjSpace, "_caller_receiver", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+			mrb.DefineClassMethodV(mObjSpace, "_caller_receiver", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 				return mrb.CallerReceiver()
 			}, oruby.ArgsNone())
 		}

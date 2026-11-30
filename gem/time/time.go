@@ -31,61 +31,61 @@ func init() {
 		initMarshal(mrb, t)
 		initParse(mrb, t)
 
-		t.DefineClassMethod("at", timeAt, mrb.ArgsArg(1, 1))
-		t.DefineClassMethod("gm", timeNewUTC, mrb.ArgsArg(1, 6))
-		t.DefineClassMethod("local", timeNewLocal, mrb.ArgsArg(1, 6))
-		t.DefineClassMethod("mktime", timeNewLocal, mrb.ArgsArg(1, 6))
-		t.DefineClassMethod("now", timeNow, mrb.ArgsNone())
-		t.DefineClassMethod("utc", timeNewUTC, mrb.ArgsArg(1, 6))
+		t.DefineClassMethodV("at", timeAt, mrb.ArgsArg(1, 1))
+		t.DefineClassMethodV("gm", timeNewUTC, mrb.ArgsArg(1, 6))
+		t.DefineClassMethodV("local", timeNewLocal, mrb.ArgsArg(1, 6))
+		t.DefineClassMethodV("mktime", timeNewLocal, mrb.ArgsArg(1, 6))
+		t.DefineClassMethodV("now", timeNow, mrb.ArgsNone())
+		t.DefineClassMethodV("utc", timeNewUTC, mrb.ArgsArg(1, 6))
 
-		t.DefineMethod("initialize", timeInit, mrb.ArgsArg(1, 6))
-		t.DefineMethod("initialize_copy", timeInitCopy, mrb.ArgsReq(1))
-		t.DefineMethod("==", timeEq, mrb.ArgsReq(1))
+		t.DefineMethodV("initialize", timeInit, mrb.ArgsArg(1, 6))
+		t.DefineMethodV("initialize_copy", timeInitCopy, mrb.ArgsReq(1))
+		t.DefineMethodV("==", timeEq, mrb.ArgsReq(1))
 		t.DefineMethod("<=>", timeCmp, mrb.ArgsReq(1))
-		t.DefineMethod("+", timePlus, mrb.ArgsReq(1))
-		t.DefineMethod("-", timeMinus, mrb.ArgsReq(1))
+		t.DefineMethodV("+", timePlus, mrb.ArgsReq(1))
+		t.DefineMethodV("-", timeMinus, mrb.ArgsReq(1))
 		t.DefineMethod("to_s", timeToS, mrb.ArgsNone())
 		t.DefineMethod("inspect", timeToS, mrb.ArgsNone())
-		t.DefineMethod("asctime", timeAsctime, mrb.ArgsNone())
-		t.DefineMethod("ctime", timeAsctime, mrb.ArgsNone())
-		t.DefineMethod("day", timeDay, mrb.ArgsNone())
-		t.DefineMethod("dst?", timeIsDst, mrb.ArgsNone())
-		t.DefineMethod("getgm", timeGetutc, mrb.ArgsNone())
-		t.DefineMethod("getlocal", timeGetlocal, mrb.ArgsNone())
-		t.DefineMethod("getutc", timeGetutc, mrb.ArgsNone())
-		t.DefineMethod("gmt?", timeIsUtc, mrb.ArgsNone())
-		t.DefineMethod("gmtime", timeUtc, mrb.ArgsNone())
-		t.DefineMethod("hour", timeHour, mrb.ArgsNone())
-		t.DefineMethod("localtime", timeLocaltime, mrb.ArgsNone())
-		t.DefineMethod("mday", timeDay, mrb.ArgsNone())
-		t.DefineMethod("min", timeMin, mrb.ArgsNone())
+		t.DefineMethodV("asctime", timeAsctime, mrb.ArgsNone())
+		t.DefineMethodV("ctime", timeAsctime, mrb.ArgsNone())
+		t.DefineMethodV("day", timeDay, mrb.ArgsNone())
+		t.DefineMethodV("dst?", timeIsDst, mrb.ArgsNone())
+		t.DefineMethodV("getgm", timeGetutc, mrb.ArgsNone())
+		t.DefineMethodV("getlocal", timeGetlocal, mrb.ArgsNone())
+		t.DefineMethodV("getutc", timeGetutc, mrb.ArgsNone())
+		t.DefineMethodV("gmt?", timeIsUtc, mrb.ArgsNone())
+		t.DefineMethodV("gmtime", timeUtc, mrb.ArgsNone())
+		t.DefineMethodV("hour", timeHour, mrb.ArgsNone())
+		t.DefineMethodV("localtime", timeLocaltime, mrb.ArgsNone())
+		t.DefineMethodV("mday", timeDay, mrb.ArgsNone())
+		t.DefineMethodV("min", timeMin, mrb.ArgsNone())
 
-		t.DefineMethod("mon", timeMon, mrb.ArgsNone())
-		t.DefineMethod("month", timeMon, mrb.ArgsNone())
+		t.DefineMethodV("mon", timeMon, mrb.ArgsNone())
+		t.DefineMethodV("month", timeMon, mrb.ArgsNone())
 
-		t.DefineMethod("sec", timeSec, mrb.ArgsNone())
-		t.DefineMethod("to_i", timeToI, mrb.ArgsNone())
-		t.DefineMethod("to_f", timeToF, mrb.ArgsNone())
-		t.DefineMethod("usec", timeUsec, mrb.ArgsNone())
-		t.DefineMethod("nsec", timeNsec, mrb.ArgsNone())
-		t.DefineMethod("utc", timeUtc, mrb.ArgsNone())
-		t.DefineMethod("utc?", timeIsUtc, mrb.ArgsNone())
-		t.DefineMethod("wday", timeWday, mrb.ArgsNone())
-		t.DefineMethod("yday", timeYday, mrb.ArgsNone())
-		t.DefineMethod("year", timeYear, mrb.ArgsNone())
-		t.DefineMethod("zone", timeZone, mrb.ArgsNone())
+		t.DefineMethodV("sec", timeSec, mrb.ArgsNone())
+		t.DefineMethodV("to_i", timeToI, mrb.ArgsNone())
+		t.DefineMethodV("to_f", timeToF, mrb.ArgsNone())
+		t.DefineMethodV("usec", timeUsec, mrb.ArgsNone())
+		t.DefineMethodV("nsec", timeNsec, mrb.ArgsNone())
+		t.DefineMethodV("utc", timeUtc, mrb.ArgsNone())
+		t.DefineMethodV("utc?", timeIsUtc, mrb.ArgsNone())
+		t.DefineMethodV("wday", timeWday, mrb.ArgsNone())
+		t.DefineMethodV("yday", timeYday, mrb.ArgsNone())
+		t.DefineMethodV("year", timeYear, mrb.ArgsNone())
+		t.DefineMethodV("zone", timeZone, mrb.ArgsNone())
 
-		t.DefineMethod("sunday?", timeIsSunday, mrb.ArgsNone())
-		t.DefineMethod("monday?", timeIsMonday, mrb.ArgsNone())
-		t.DefineMethod("tuesday?", timeIsTuesday, mrb.ArgsNone())
-		t.DefineMethod("wednesday?", timeIsWednesday, mrb.ArgsNone())
-		t.DefineMethod("thursday?", timeIsThursday, mrb.ArgsNone())
-		t.DefineMethod("friday?", timeIsFriday, mrb.ArgsNone())
-		t.DefineMethod("saturday?", timeIsSaturday, mrb.ArgsNone())
+		t.DefineMethodV("sunday?", timeIsSunday, mrb.ArgsNone())
+		t.DefineMethodV("monday?", timeIsMonday, mrb.ArgsNone())
+		t.DefineMethodV("tuesday?", timeIsTuesday, mrb.ArgsNone())
+		t.DefineMethodV("wednesday?", timeIsWednesday, mrb.ArgsNone())
+		t.DefineMethodV("thursday?", timeIsThursday, mrb.ArgsNone())
+		t.DefineMethodV("friday?", timeIsFriday, mrb.ArgsNone())
+		t.DefineMethodV("saturday?", timeIsSaturday, mrb.ArgsNone())
 
 		t.DefineMethod("to_a", timeToA, mrb.ArgsNone())
 		t.DefineMethod("strftime", timeStrftime, mrb.ArgsReq(1))
-		t.DefineMethod("utc_offset", timeUTCOffset, mrb.ArgsNone())
+		t.DefineMethodV("utc_offset", timeUTCOffset, mrb.ArgsNone())
 		t.DefineAlias("gmt_offset", "utc_offset")
 		t.DefineAlias("gmtoff", "utc_offset")
 
@@ -93,11 +93,11 @@ func init() {
 	})
 }
 
-func timeNow(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeNow(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return timeValue(mrb, self, time.Now())
 }
 
-func timeAt(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeAt(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	args := mrb.GetArgs()
 	arg1 := args.ItemDef(0, mrb.FixnumValue(0))
 	arg2 := args.ItemDef(1, mrb.FixnumValue(0))
@@ -234,7 +234,7 @@ func timeCreate(mrb *oruby.MrbState, args oruby.RArgs, loc *time.Location) (time
 	return time.Date(y, time.Month(m), d, hh, mm, ss, int(ns), loc), nil
 }
 
-func timeNewUTC(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeNewUTC(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t, err := timeCreate(mrb, mrb.GetArgs(), time.UTC)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -243,7 +243,7 @@ func timeNewUTC(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return timeValue(mrb, self, t)
 }
 
-func timeNewLocal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeNewLocal(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t, err := timeCreate(mrb, mrb.GetArgs(), time.Local)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -252,7 +252,7 @@ func timeNewLocal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return timeValue(mrb, self, t)
 }
 
-func timeInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeInit(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t, err := timeCreate(mrb, mrb.GetArgs(), time.Local)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -261,7 +261,7 @@ func timeInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func timeInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	arg := mrb.GetArgsFirst()
 
 	switch t := mrb.Data(arg).(type) {

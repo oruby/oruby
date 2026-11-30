@@ -17,10 +17,10 @@ func initParse(mrb *oruby.MrbState, t oruby.RClass) {
 	sc := mrb.SingletonClass(t.Value())
 	sc.DefineAlias("rfc822", "rfc2822")
 	sc.DefineAlias("iso8601", "xmlschema")
-	t.DefineMethod("to_time", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	t.DefineMethodV("to_time", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return self
 	}, mrb.ArgsNone())
-	t.DefineMethod("to_date", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	t.DefineMethodV("to_date", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		if _, err := mrb.Resolve("date"); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -30,7 +30,7 @@ func initParse(mrb *oruby.MrbState, t oruby.RClass) {
 		}
 		return v
 	}, mrb.ArgsNone())
-	t.DefineMethod("to_datetime", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	t.DefineMethodV("to_datetime", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		if _, err := mrb.Resolve("date"); err != nil {
 			return mrb.RaiseError(err)
 		}

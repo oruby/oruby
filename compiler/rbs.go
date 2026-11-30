@@ -23,6 +23,8 @@ const (
 	TypeString                // RBS: String
 	TypeArrayInt64            // RBS: Array[Integer]
 	TypeArrayFloat64          // RBS: Array[Float]
+	TypeArrayBool             // internal: the result of a typed function that returns a local Array of true/false
+	TypeLocalArr              // internal: a Go-owned array created and used inside one typed function
 )
 
 func (t PrimType) String() string {
@@ -39,6 +41,10 @@ func (t PrimType) String() string {
 		return "Array[Integer]"
 	case TypeArrayFloat64:
 		return "Array[Float]"
+	case TypeArrayBool:
+		return "Array[bool]"
+	case TypeLocalArr:
+		return "local Array"
 	default:
 		return "untyped"
 	}

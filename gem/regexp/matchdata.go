@@ -298,26 +298,26 @@ func mdToA(mrb *oruby.MrbState, m *MatchData, from int) oruby.Value {
 	return ary.Value()
 }
 
-func matchDataToA(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataToA(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return mdToA(mrb, mrb.Data(self).(*MatchData), 0)
 }
 
-func matchDataCaptures(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataCaptures(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return mdToA(mrb, mrb.Data(self).(*MatchData), 1)
 }
 
-func matchDataPreMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataPreMatch(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	m := mrb.Data(self).(*MatchData)
 	return mdStr(mrb, m, m.PreMatch())
 }
 
-func matchDataPostMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataPostMatch(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	m := mrb.Data(self).(*MatchData)
 	return mdStr(mrb, m, m.PostMatch())
 }
 
 // MatchData#string: the subject, frozen, one object per MatchData
-func matchDataString(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataString(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	sym := mrb.Intern("__oruby_string")
 	if v := mrb.IVGet(self, sym); !v.IsNil() {
 		return v

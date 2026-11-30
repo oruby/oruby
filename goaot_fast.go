@@ -70,6 +70,9 @@ const (
 	AotCoreMathLog10
 	AotCoreMathExp
 	AotCoreMathHypot
+	AotCoreAryNew  // Array.new (the singleton lookup, Class#new)
+	AotCoreAryInit // Array#initialize
+	AotCoreAryPush // Array#push
 	aotCoreCount
 )
 
@@ -107,6 +110,8 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreArySum, ac, "sum")
 	regCls(AotCoreAryInject, ac, "inject")
 	regCls(AotCoreAryReduce, ac, "reduce")
+	regCls(AotCoreAryInit, ac, "initialize")
+	regCls(AotCoreAryPush, ac, "push")
 
 	regCls(AotCoreIntTimes, mrb.p.integer_class, "times")
 	regCls(AotCoreIntUpto, mrb.p.integer_class, "upto")
@@ -146,6 +151,26 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreHashEmpty, hc, "empty?")
 	regCls(AotCoreHashKeyP, hc, "key?")
 	regCls(AotCoreHashHasKeyP, hc, "has_key?")
+
+	if ac != nil {
+		// Array.new: modPtr identifies the Array class itself (as Math's
+		// does the module), the method is looked up in its singleton class
+		arrV := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("Array"))
+		if arrV.Type() == MrbTTClass && arrV.Pointer() > 65536 {
+			scls := C._aot_singleton_class_ptr(mrb.p, arrV.v)
+			mid := C.mrb_sym(mrb.Intern("new"))
+			var found C.mrb_bool
+			m := C._aot_intrinsic_method(mrb.p, scls, mid, &found)
+			if bool(found) {
+				st.coreIntrinsics[AotCoreAryNew] = aotIntrinsicSlot{
+					cls:    scls,
+					modPtr: arrV.Pointer(),
+					mid:    mid,
+					method: m,
+				}
+			}
+		}
+	}
 
 	if mrb.ConstDefined(mrb.ObjectClass(), mrb.Intern("Math")) {
 		mathMod := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("Math"))
@@ -231,6 +256,43 @@ func (mrb *MrbState) AotIdxOK(slot AotIdxSlot, recv Value) bool {
 		return false
 	}
 	return (*C.struct_RBasic)(aotObjPtr(recv)).c == mrb.p.idx_class[slot]
+}
+
+// AotIdxArmed reports whether the builtin of an indexing slot is still the
+// method in force for its core class (it is disarmed when Ruby code redefines
+// it). Unlike AotIdxOK it needs no receiver: compiled code that creates its own
+// plain Arrays asks it before relying on e.g. Array#[]=.
+func (mrb *MrbState) AotIdxArmed(slot AotIdxSlot) bool {
+	return mrb.p.idx_class[slot] != nil
+}
+
+// AotAryFromInt64s builds a Ruby Array of Integers from a Go slice: the one
+// place a compiled method's Go-owned local array becomes an mruby object (it
+// escaped by being returned).
+func (mrb *MrbState) AotAryFromInt64s(xs []int64) Value {
+	vals := make([]Value, len(xs))
+	for i, x := range xs {
+		vals[i] = AotFixnum(x)
+	}
+	return mrb.AotAryNew(vals...)
+}
+
+// AotAryFromBools is AotAryFromInt64s for true/false.
+func (mrb *MrbState) AotAryFromBools(xs []bool) Value {
+	vals := make([]Value, len(xs))
+	for i, x := range xs {
+		vals[i] = mrb.BoolValue(x)
+	}
+	return mrb.AotAryNew(vals...)
+}
+
+// AotAryFromFloat64s is AotAryFromInt64s for Floats.
+func (mrb *MrbState) AotAryFromFloat64s(xs []float64) Value {
+	vals := make([]Value, len(xs))
+	for i, x := range xs {
+		vals[i] = mrb.AotFloatValue(x)
+	}
+	return mrb.AotAryNew(vals...)
 }
 
 // AotCoreOK checks in pure Go (zero cgo on warm cache) that calling core

@@ -45,7 +45,7 @@ func formatFloat(conv byte, prec int, alt bool, f float64) string {
 }
 
 func initFormat(mrb *oruby.MrbState) {
-	mrb.DefineClassMethod(mrb.StringClass(), "__format_float", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineClassMethodV(mrb.StringClass(), "__format_float", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		args := mrb.GetArgs()
 		conv := mrb.String(args.Item(0))
 		return mrb.StrNew(formatFloat(conv[0], args.Item(1).Int(), args.Item(2).Bool(), args.Item(3).Float64()))

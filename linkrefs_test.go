@@ -7,9 +7,7 @@ import (
 )
 
 func linkrefsIndex(mrb *MrbState) int {
-	mu.Lock()
-	defer mu.Unlock()
-	for i, state := range states {
+	for i, state := range *states.Load() {
 		if state == mrb {
 			return i
 		}
@@ -62,16 +60,21 @@ func TestLinkrefsReuse(t *testing.T) {
 }
 
 func TestLinkrefsReuseLargeRegistry(t *testing.T) {
-	mu.Lock()
-	originalLen := len(states)
-	for len(states) <= 500 {
-		states = append(states, nil)
+	stateMu.Lock()
+	old := *states.Load()
+	originalLen := len(old)
+	grown := append([]*MrbState(nil), old...)
+	for len(grown) <= 500 {
+		grown = append(grown, nil)
 	}
-	mu.Unlock()
+	states.Store(&grown)
+	stateMu.Unlock()
 	t.Cleanup(func() {
-		mu.Lock()
-		states = states[:originalLen]
-		mu.Unlock()
+		stateMu.Lock()
+		cur := *states.Load()
+		shrunk := append([]*MrbState(nil), cur[:originalLen]...)
+		states.Store(&shrunk)
+		stateMu.Unlock()
 	})
 
 	mrb := linkrefsOpen(t)
@@ -81,9 +84,7 @@ func TestLinkrefsReuseLargeRegistry(t *testing.T) {
 }
 
 func TestLinkrefsInvalidIndex(t *testing.T) {
-	mu.Lock()
-	outOfRange := len(states)
-	mu.Unlock()
+	outOfRange := len(*states.Load())
 	for _, tc := range []struct {
 		index int
 		want  string
@@ -210,9 +211,7 @@ func TestLinkrefsCallbacksDuringRegistryGrowth(t *testing.T) {
 		}
 	}()
 	<-ready
-	mu.Lock()
-	count := len(states) + 16
-	mu.Unlock()
+	count := len(*states.Load()) + 16
 	var opened []*MrbState
 	for i := 0; i < count; i++ {
 		mrb, err := New()

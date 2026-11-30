@@ -21,17 +21,17 @@ func init() {
 				return mrb.Raise(mrb.ENotImplementedError(), "Thread needs the core_ext gem")
 			}, mrb.ArgsAny()|mrb.ArgsBlock())
 		}
-		threadClass.DefineClassMethod("current", threadCurrent, mrb.ArgsNone())
-		threadClass.DefineClassMethod("main", threadMain, mrb.ArgsNone())
+		threadClass.DefineClassMethodV("current", threadCurrent, mrb.ArgsNone())
+		threadClass.DefineClassMethodV("main", threadMain, mrb.ArgsNone())
 		threadClass.DefineClassMethod("list", threadList, mrb.ArgsNone())
-		threadClass.DefineClassMethod("pass", threadPass, mrb.ArgsNone())
-		threadClass.DefineClassMethod("__oruby_started", threadStarted, mrb.ArgsNone())
-		threadClass.DefineClassMethod("__oruby_stop", threadStop, mrb.ArgsNone())
-		threadClass.DefineClassMethod("__oruby_interrupt_taken", threadInterruptTaken, mrb.ArgsReq(1))
-		threadClass.DefineClassMethod("__oruby_ignore_deadlock", threadIgnoreDeadlock, mrb.ArgsReq(1))
-		threadClass.DefineClassMethod("__oruby_release_held", threadReleaseHeld, mrb.ArgsNone())
-		threadClass.DefineClassMethod("__oruby_unblocks", threadUnblocks, mrb.ArgsNone())
-		threadClass.DefineMethod("__oruby_unjoin", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		threadClass.DefineClassMethodV("pass", threadPass, mrb.ArgsNone())
+		threadClass.DefineClassMethodV("__oruby_started", threadStarted, mrb.ArgsNone())
+		threadClass.DefineClassMethodV("__oruby_stop", threadStop, mrb.ArgsNone())
+		threadClass.DefineClassMethodV("__oruby_interrupt_taken", threadInterruptTaken, mrb.ArgsReq(1))
+		threadClass.DefineClassMethodV("__oruby_ignore_deadlock", threadIgnoreDeadlock, mrb.ArgsReq(1))
+		threadClass.DefineClassMethodV("__oruby_release_held", threadReleaseHeld, mrb.ArgsNone())
+		threadClass.DefineClassMethodV("__oruby_unblocks", threadUnblocks, mrb.ArgsNone())
+		threadClass.DefineMethodV("__oruby_unjoin", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 			if t := mrb.ThreadOf(self); t != nil {
 				mrb.ThreadUnjoinFiber(t, mrb.CurrentFiber())
 			}
@@ -51,24 +51,24 @@ func init() {
 		threadClass.DefineClassMethod("__oruby_deadlock", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 			return mrb.Raise(fatalClass(mrb), "No live threads left. Deadlock?")
 		}, mrb.ArgsNone())
-		threadClass.DefineMethod("__oruby_start", threadStart, mrb.ArgsReq(1))
-		threadClass.DefineMethod("__oruby_state", threadState, mrb.ArgsNone())
-		threadClass.DefineMethod("__oruby_notify", threadNotify, mrb.ArgsNone())
-		threadClass.DefineMethod("__oruby_wakeup", threadWakeup, mrb.ArgsNone())
-		threadClass.DefineMethod("__oruby_join", threadJoin, mrb.ArgsReq(1))
-		threadClass.DefineMethod("__oruby_fiber", threadFiber, mrb.ArgsNone())
-		threadClass.DefineMethod("__oruby_root_fiber", threadRootFiber, mrb.ArgsNone())
-		threadClass.DefineMethod("native_thread_id", threadNativeID, mrb.ArgsNone())
+		threadClass.DefineMethodV("__oruby_start", threadStart, mrb.ArgsReq(1))
+		threadClass.DefineMethodV("__oruby_state", threadState, mrb.ArgsNone())
+		threadClass.DefineMethodV("__oruby_notify", threadNotify, mrb.ArgsNone())
+		threadClass.DefineMethodV("__oruby_wakeup", threadWakeup, mrb.ArgsNone())
+		threadClass.DefineMethodV("__oruby_join", threadJoin, mrb.ArgsReq(1))
+		threadClass.DefineMethodV("__oruby_fiber", threadFiber, mrb.ArgsNone())
+		threadClass.DefineMethodV("__oruby_root_fiber", threadRootFiber, mrb.ArgsNone())
+		threadClass.DefineMethodV("native_thread_id", threadNativeID, mrb.ArgsNone())
 
 		mutexClass := mrb.DefineGoClass("Mutex", newMutex)
 		mrb.ConstSet(threadClass, oruby.Sym_Mutex, mutexClass.Value())
-		mutexClass.DefineMethod("lock", mutexLock, mrb.ArgsNone())
-		mutexClass.DefineMethod("unlock", mutexUnlock, mrb.ArgsNone())
-		mutexClass.DefineMethod("try_lock", mutexTryLock, mrb.ArgsNone())
-		mutexClass.DefineMethod("locked?", mutexLocked, mrb.ArgsNone())
-		mutexClass.DefineMethod("owned?", mutexOwned, mrb.ArgsNone())
-		mutexClass.DefineMethod("sleep", mutexSleep, mrb.ArgsOpt(1))
-		mutexClass.DefineMethod("synchronize", mutexSynchronize, mrb.ArgsNone()|mrb.ArgsBlock())
+		mutexClass.DefineMethodV("lock", mutexLock, mrb.ArgsNone())
+		mutexClass.DefineMethodV("unlock", mutexUnlock, mrb.ArgsNone())
+		mutexClass.DefineMethodV("try_lock", mutexTryLock, mrb.ArgsNone())
+		mutexClass.DefineMethodV("locked?", mutexLocked, mrb.ArgsNone())
+		mutexClass.DefineMethodV("owned?", mutexOwned, mrb.ArgsNone())
+		mutexClass.DefineMethodV("sleep", mutexSleep, mrb.ArgsOpt(1))
+		mutexClass.DefineMethodV("synchronize", mutexSynchronize, mrb.ArgsNone()|mrb.ArgsBlock())
 
 		initQueues(mrb, threadClass)
 		// a thread that finishes releases the Mutexes it holds, as in MRI
@@ -99,11 +99,11 @@ func mainObject(mrb *oruby.MrbState) oruby.Value {
 	return current
 }
 
-func threadMain(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadMain(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return mainObject(mrb)
 }
 
-func threadCurrent(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadCurrent(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.CurrentThread(); t != nil {
 		return t.Object()
 	}
@@ -122,20 +122,20 @@ func threadList(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ary
 }
 
-func threadPass(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadPass(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	mrb.ThreadPass()
 	return oruby.Nil
 }
 
 // Thread#__oruby_start(body): run body (the wrapper Thread#initialize made)
-func threadStart(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadStart(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	body := mrb.GetArgsFirst()
 	mrb.ThreadStart(mainObject(mrb), self, body)
 	return self
 }
 
 // Thread.__oruby_started: the body runs; interrupts may be delivered
-func threadStarted(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadStarted(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.CurrentThread(); t != nil {
 		t.Started()
 	}
@@ -143,7 +143,7 @@ func threadStarted(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Thread#__oruby_state: 0 running, 1 sleeping, 2 dead, nil not started
-func threadState(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadState(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.ThreadOf(self); t != nil {
 		return mrb.FixnumValue(t.Status())
 	}
@@ -157,7 +157,7 @@ func threadState(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Thread#__oruby_notify: an interrupt was queued for self
-func threadNotify(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadNotify(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.ThreadOf(self); t != nil {
 		mrb.ThreadInterrupt(t)
 	}
@@ -165,20 +165,20 @@ func threadNotify(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Thread.__oruby_interrupt_taken(more)
-func threadInterruptTaken(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadInterruptTaken(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.CurrentThread(); t != nil {
 		t.InterruptTaken(mrb.GetArgsFirst().Bool())
 	}
 	return oruby.Nil
 }
 
-func threadIgnoreDeadlock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadIgnoreDeadlock(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	v := mrb.GetArgsFirst()
 	mrb.ThreadIgnoreDeadlock(v.Bool())
 	return v
 }
 
-func threadWakeup(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadWakeup(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.ThreadOf(self); t != nil {
 		mrb.ThreadWakeup(t)
 	}
@@ -186,7 +186,7 @@ func threadWakeup(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Thread.__oruby_stop: Thread.stop, until Thread#wakeup or #run
-func threadStop(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadStop(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	for {
 		r, err := mrb.ThreadWait(nil, -1, true)
 		if err != nil {
@@ -200,7 +200,7 @@ func threadStop(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // Thread#__oruby_join(limit): true once self finished, false when limit
 // (seconds, nil for none) ran out
-func threadJoin(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadJoin(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := mrb.ThreadOf(self)
 	if t == nil {
 		return oruby.True
@@ -249,7 +249,7 @@ func threadJoin(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // Thread#__oruby_fiber: the Fiber self runs now (nil: the current thread),
 // its root Fiber once it finished
-func threadFiber(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadFiber(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.ThreadOf(self); t != nil {
 		return t.Fiber()
 	}
@@ -257,12 +257,12 @@ func threadFiber(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Thread#__oruby_root_fiber
-func threadRootFiber(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadRootFiber(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return mrb.ThreadRootFiber(self)
 }
 
 // Thread#native_thread_id: an id while the thread lives
-func threadNativeID(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadNativeID(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if self.Pointer() == mainObject(mrb).Pointer() {
 		return mrb.FixnumValue(1)
 	}

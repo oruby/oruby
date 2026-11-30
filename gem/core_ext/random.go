@@ -167,7 +167,7 @@ func initRandom(mrb *oruby.MrbState) {
 	rnd := mrb.ClassGet("Random")
 	mtCls := mrb.DefineGoClassUnder(rnd, "MTState", func() *mt19937 { return &mt19937{} })
 
-	mrb.DefineClassMethod(rnd, "__urandom", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineClassMethodV(rnd, "__urandom", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		n := mrb.GetArgsFirst().Int()
 		if n < 0 {
 			return mrb.Raise(mrb.EArgumentError(), "negative string size (or size too big)")
@@ -181,14 +181,14 @@ func initRandom(mrb *oruby.MrbState) {
 		return mrb.StrNew(string(buf))
 	}, oruby.ArgsReq(1))
 
-	mrb.DefineClassMethod(rnd, "__boot_seed", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineClassMethodV(rnd, "__boot_seed", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		var buf [16]byte
 		binary.LittleEndian.PutUint64(buf[0:8], randv2.Uint64())
 		binary.LittleEndian.PutUint64(buf[8:16], randv2.Uint64())
 		return mrb.StrNew(string(buf[:]))
 	}, oruby.ArgsNone())
 
-	mrb.DefineMethod(mtCls, "seed_words", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "seed_words", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
 		arg := mrb.GetArgsFirst()
 		n := oruby.RArrayLen(arg)
@@ -200,13 +200,13 @@ func initRandom(mrb *oruby.MrbState) {
 		return self
 	}, oruby.ArgsReq(1))
 
-	mrb.DefineMethod(mtCls, "int32", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "int32", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
 		return oruby.Int64(int64(mt.int32()))
 	}, oruby.ArgsNone())
 
 	// MTState#limited(n): 0..n, n < 2**63
-	mrb.DefineMethod(mtCls, "limited", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "limited", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
 		return oruby.Int64(int64(mt.limited(uint64(mrb.GetArgsFirst().Int64()))))
 	}, oruby.ArgsReq(1))
@@ -248,12 +248,12 @@ func initRandom(mrb *oruby.MrbState) {
 	// Random::DEFAULT's state; the others go to 40_random.rb's
 	mrb.DefineModuleFunction(mrb.KernelModule(), "rand", kernelRand, oruby.ArgsAny())
 
-	mrb.DefineMethod(mtCls, "real", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "real", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
 		return mrb.FloatValue(mt.real())
 	}, oruby.ArgsNone())
 
-	mrb.DefineMethod(mtCls, "bytes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "bytes", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
 		n := mrb.GetArgsFirst().Int()
 		if n < 0 {
@@ -262,24 +262,24 @@ func initRandom(mrb *oruby.MrbState) {
 		return mrb.StrNew(string(mt.bytes(n)))
 	}, oruby.ArgsReq(1))
 
-	mrb.DefineMethod(mtCls, "state_bytes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "state_bytes", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
 		return mrb.StrNew(string(mt.stateBytes()))
 	}, oruby.ArgsNone())
 
-	mrb.DefineMethod(mtCls, "left", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "left", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
 		return oruby.Int(mt.left)
 	}, oruby.ArgsNone())
 
-	mrb.DefineMethod(mtCls, "copy_from", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "copy_from", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		dst := mrb.Data(self).(*mt19937)
 		src := mrb.Data(mrb.GetArgsFirst()).(*mt19937)
 		*dst = *src
 		return self
 	}, oruby.ArgsReq(1))
 
-	mrb.DefineMethod(mtCls, "restore", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mtCls, "restore", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		mt := mrb.Data(self).(*mt19937)
 		a := mrb.GetArgs().Slice()
 		z, err := mrb.BigInt(a[0])

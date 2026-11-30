@@ -12,7 +12,7 @@ func init() {
 
 func initMarshal(mrb *oruby.MrbState) interface{} {
 	mod := mrb.DefineModule("Marshal")
-	mod.DefineClassMethod("dump", marshalDump, mrb.ArgsArg(1, 2))
+	mod.DefineClassMethodV("dump", marshalDump, mrb.ArgsArg(1, 2))
 	mod.DefineClassMethod("__oruby_load", marshalLoad, mrb.ArgsArg(1, 2))
 	if _, err := mrb.Eval(marshalRuby); err != nil {
 		panic(err)
@@ -23,7 +23,7 @@ func initMarshal(mrb *oruby.MrbState) interface{} {
 }
 
 // Marshal.dump(obj[, io][, limit]): a negative limit (the default) is none
-func marshalDump(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func marshalDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	args := mrb.GetArgs().Slice()
 	var output oruby.Value
 	limit := -1

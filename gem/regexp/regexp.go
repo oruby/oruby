@@ -23,16 +23,16 @@ func init() {
 		// StringScanner is provided by stdlib gem (require "strscan")
 
 		data := mrb.DefineGoClass("MatchData", &MatchData{})
-		data.DefineMethod("[]", matchDataIndex, mrb.ArgsArg(1, 1))
-		data.DefineMethod("to_a", matchDataToA, mrb.ArgsNone())
-		data.DefineMethod("captures", matchDataCaptures, mrb.ArgsNone())
+		data.DefineMethodV("[]", matchDataIndex, mrb.ArgsArg(1, 1))
+		data.DefineMethodV("to_a", matchDataToA, mrb.ArgsNone())
+		data.DefineMethodV("captures", matchDataCaptures, mrb.ArgsNone())
 		data.DefineAlias("deconstruct", "captures")
-		data.DefineMethod("pre_match", matchDataPreMatch, mrb.ArgsNone())
-		data.DefineMethod("post_match", matchDataPostMatch, mrb.ArgsNone())
-		data.DefineMethod("string", matchDataString, mrb.ArgsNone())
-		data.DefineMethod("initialize_copy", matchDataInitCopy, mrb.ArgsReq(1))
+		data.DefineMethodV("pre_match", matchDataPreMatch, mrb.ArgsNone())
+		data.DefineMethodV("post_match", matchDataPostMatch, mrb.ArgsNone())
+		data.DefineMethodV("string", matchDataString, mrb.ArgsNone())
+		data.DefineMethodV("initialize_copy", matchDataInitCopy, mrb.ArgsReq(1))
 		data.DefineMethod("values_at", matchGoValuesAt, mrb.ArgsAny())
-		data.DefineMethod("regexp", matchDataRegexp, mrb.ArgsNone())
+		data.DefineMethodV("regexp", matchDataRegexp, mrb.ArgsNone())
 		data.DefineMethod("begin", matchDataPos(func(m *MatchData, i int) (interface{}, error) { return m.charBegin(i) }), mrb.ArgsReq(1))
 		data.DefineMethod("end", matchDataPos(func(m *MatchData, i int) (interface{}, error) { return m.charEnd(i) }), mrb.ArgsReq(1))
 		data.DefineMethod("offset", matchDataPos(func(m *MatchData, i int) (interface{}, error) { return m.charOffset(i) }), mrb.ArgsReq(1))
@@ -52,7 +52,7 @@ func init() {
 			return o[1], nil
 		}), mrb.ArgsReq(1))
 		// mruby compiles $& and $1..$9 to $~.__group(n)
-		data.DefineMethod("__group", matchDataIndex, mrb.ArgsReq(1))
+		data.DefineMethodV("__group", matchDataIndex, mrb.ArgsReq(1))
 		data.DefineAlias("length", "size")
 		// $` and $' compile to $~.__pre_match / $~.__post_match
 		data.DefineAlias("__pre_match", "pre_match")
@@ -70,28 +70,28 @@ func init() {
 		cls.UndefMethod("initialize")
 		cls.DefineMethod("initialize", regexInit, mrb.ArgsArg(1, 3)+mrb.ArgsKey(0, 1)+mrb.ArgsBlock())
 		cls.DefineMethod("encoding", regexEncoding, mrb.ArgsNone())
-		cls.DefineMethod("fixed_encoding?", regexFixedEncoding, mrb.ArgsNone())
+		cls.DefineMethodV("fixed_encoding?", regexFixedEncoding, mrb.ArgsNone())
 		cls.DefineMethod("after_init", regexAfterInit, mrb.ArgsNone())
-		cls.DefineMethod("initialize_copy", regexInitCopy, mrb.ArgsReq(1))
+		cls.DefineMethodV("initialize_copy", regexInitCopy, mrb.ArgsReq(1))
 		cls.DefineMethod("match", regexMatch, mrb.ArgsArg(1, 1)+mrb.ArgsBlock())
-		cls.DefineMethod("==", regexEqual, mrb.ArgsReq(1))
+		cls.DefineMethodV("==", regexEqual, mrb.ArgsReq(1))
 		cls.DefineAlias("eql?", "==")
 		// === sets $~ (used by case/when); match? does not
 		cls.DefineMethod("===", regexCaseEq, mrb.ArgsReq(1))
 		cls.DefineMethod("match?", regexEqualMatch, mrb.ArgsArg(1, 1))
 		cls.DefineMethod("=~", regexMatchOperator, mrb.ArgsReq(1))
-		cls.DefineMethod("casefold?", regexCasefold, mrb.ArgsNone())
-		cls.DefineMethod("options", regexOptions, mrb.ArgsNone())
+		cls.DefineMethodV("casefold?", regexCasefold, mrb.ArgsNone())
+		cls.DefineMethodV("options", regexOptions, mrb.ArgsNone())
 		cls.DefineMethod("to_s", regexToS, mrb.ArgsNone())
 		cls.DefineMethod("inspect", regexInspect, mrb.ArgsNone())
-		cls.DefineMethod("hash", regexHash, mrb.ArgsNone())
+		cls.DefineMethodV("hash", regexHash, mrb.ArgsNone())
 		cls.DefineMethod("named_captures", regexNamedCaptures, mrb.ArgsNone())
 		cls.DefineMethod("names", regexNames, mrb.ArgsNone())
 
 		cls.DefineClassMethod("quote", regexQuote, mrb.ArgsReq(1))
 		cls.DefineClassMethod("escape", regexQuote, mrb.ArgsReq(1))
-		cls.DefineClassMethod("compile", regexCompile, mrb.ArgsAny()+mrb.ArgsKey(0, 1)+mrb.ArgsBlock())
-		cls.DefineClassMethod("last_match", regexLastMatch, mrb.ArgsOpt(1))
+		cls.DefineClassMethodV("compile", regexCompile, mrb.ArgsAny()+mrb.ArgsKey(0, 1)+mrb.ArgsBlock())
+		cls.DefineClassMethodV("last_match", regexLastMatch, mrb.ArgsOpt(1))
 		// re.__match_raw(str): a MatchData or nil, leaving $~ alone (for
 		// core Ruby, whose frames are its callers', go-mrb.c)
 		cls.DefineMethod("__match_raw", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
@@ -115,7 +115,7 @@ func init() {
 			}
 			return md
 		}, mrb.ArgsReq(1))
-		cls.DefineClassMethod("try_convert", regexTryConvert, mrb.ArgsReq(1))
+		cls.DefineClassMethodV("try_convert", regexTryConvert, mrb.ArgsReq(1))
 		cls.DefineClassMethod("union", regexUnion, mrb.ArgsAny())
 		cls.DefineClassMethod("timeout", regexTimeout, mrb.ArgsNone())
 		cls.DefineClassMethod("timeout=", regexSetTimeout, mrb.ArgsReq(1))
@@ -172,7 +172,7 @@ func rubyOptions(mrb *oruby.MrbState, v oruby.Value) int {
 	return IgnoreCase
 }
 
-func regexCompile(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexCompile(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	args, block := mrb.GetArgsWithBlock()
 	if kw := mrb.KeywordArgsValue(); !kw.IsNil() {
 		list := mrb.AryNewFromValues(args.Slice()...)
@@ -367,7 +367,7 @@ func regexInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func regexInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	src := mrb.GetArgsFirst()
 	if r, ok := mrb.Data(src).(*Regexp); ok {
 		// compiled patterns are immutable and safe to share
@@ -383,7 +383,7 @@ func regexpOf(mrb *oruby.MrbState, self oruby.Value) *Regexp {
 	return r
 }
 
-func matchDataInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	src := mrb.GetArgsFirst()
 	if m, ok := mrb.Data(src).(*MatchData); ok {
 		cp := *m
@@ -440,7 +440,7 @@ func matchDataGetIndex(mrb *oruby.MrbState, m *MatchData, idx oruby.Value) oruby
 }
 
 // MatchData#[](i) / (name) / (range) / (start, len)
-func matchDataIndex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataIndex(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	data := mrb.Data(self).(*MatchData)
 	args := mrb.GetArgs()
 	if args.Len() == 2 {
@@ -457,7 +457,7 @@ func matchDataIndex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return matchDataGetIndex(mrb, data, args.Item(0))
 }
 
-func matchDataRegexp(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataRegexp(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if v := mrb.IVGet(self, oruby.IvSym_regexp); !v.IsNil() {
 		return v
 	}
@@ -553,14 +553,14 @@ func regexInspect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StringValue("/" + escapeSlashes(ivString(mrb, self, "@source")) + "/" + on)
 }
 
-func regexOptions(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexOptions(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if regexpOf(mrb, self) == nil {
 		return mrb.Raise(mrb.ETypeError(), "uninitialized Regexp")
 	}
 	return mrb.FixnumValue(ivOptions(mrb, self))
 }
 
-func regexHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexHash(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	h := 0
 	for _, c := range ivString(mrb, self, "@source") {
 		h = h*31 + int(c)
@@ -727,7 +727,7 @@ func regexMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return matchData
 }
 
-func regexEqual(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexEqual(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	dest := mrb.GetArgsFirst()
 	if _, ok := mrb.Data(dest).(*Regexp); !ok {
 		return mrb.FalseValue()
@@ -740,7 +740,7 @@ func regexEqual(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		regexpEncName(mrb, self) == regexpEncName(mrb, dest))
 }
 
-func regexCasefold(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexCasefold(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return oruby.Bool(ivOptions(mrb, self)&IgnoreCase != 0)
 }
 
@@ -834,7 +834,7 @@ func regexNames(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func regexTryConvert(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexTryConvert(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	arg := mrb.GetArgsFirst()
 	if arg.IsNil() {
 		return arg
@@ -862,7 +862,7 @@ func regexTryConvert(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func regexLastMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexLastMatch(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	matchValue := mrb.GVGet(mrb.Intern("$~")) // the caller's (frame-local)
 	m, ok := mrb.Data(matchValue).(*MatchData)
 	if !ok {
@@ -1020,7 +1020,7 @@ func regexEncoding(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return findEncoding(mrb, regexpEncName(mrb, self))
 }
 
-func regexFixedEncoding(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexFixedEncoding(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if r := regexpOf(mrb, self); r != nil && r.enc != "" {
 		return oruby.Bool(ivOptions(mrb, self)&FixedEncoding != 0)
 	}

@@ -17,6 +17,7 @@ const (
 	flowArrayInt64
 	flowArrayFloat64
 	flowConst // constant class/module tracked via constName[] (e.g. Math, Calc)
+	flowLArr  // Go-owned local array; its allocation site is tracked in the const slot ("@<insn>")
 	flowUnknown
 )
 
@@ -34,6 +35,8 @@ func primToFlow(p PrimType) regFlowType {
 		return flowArrayInt64
 	case TypeArrayFloat64:
 		return flowArrayFloat64
+	case TypeLocalArr:
+		return flowLArr
 	default:
 		return flowUnknown
 	}
@@ -53,6 +56,8 @@ func flowToPrim(f regFlowType) PrimType {
 		return TypeArrayInt64
 	case flowArrayFloat64:
 		return TypeArrayFloat64
+	case flowLArr:
+		return TypeLocalArr
 	default:
 		return TypeUnknown
 	}
@@ -110,11 +115,16 @@ type TypedPlan struct {
 	InConsts        [][]string   // InConsts[insIdx][reg] = constant class/module name on entry to insIdx
 	NeedsIntGuard   bool
 	NeedsFloatGuard bool
-	NeedsSelf       bool     // true if unit or a self-callee reads/writes @ivars
-	HasCalls        bool     // true if unit makes direct calls (needs local _depth int)
-	HasIvarWrites   bool     // true if unit executes OpSETIV
-	WritesAry       bool     // true if unit executes OpSETIDX on a typed Array[T]
-	Ivars           []string // sorted deduplicated @ivar symbols accessed by this unit
+	NeedsSelf       bool                // true if unit or a self-callee reads/writes @ivars
+	HasCalls        bool                // true if unit makes direct calls (needs local _depth int)
+	HasIvarWrites   bool                // true if unit executes OpSETIV
+	WritesAry       bool                // true if unit executes OpSETIDX on a typed Array[T]
+	LArrKinds       map[string]PrimType // allocation site ("@<insn>") -> element type (TypeInt64/TypeFloat64) of a Go-owned local array
+	ReturnsLArr     bool                // the return value is a local array, boxed into an mruby Array at OpRETURN (Return is Array[Integer]/Array[Float])
+	NeedsAryNew     bool                // Array.new(n, v) of a local array: guard Array.new / Array#initialize
+	NeedsAryShl     bool                // local array << : guard Array#<< not redefined
+	NeedsAryAset    bool                // local array []=: guard Array#[]= armed
+	Ivars           []string            // sorted deduplicated @ivar symbols accessed by this unit
 	IvarsRead       map[string]bool
 	IvarsWritten    map[string]bool
 	CoreGuards      []string       // AotCoreID expressions checked via AotCoreClassOK
@@ -160,7 +170,7 @@ func (g *CodeGen) lookupCallTarget(caller *unitInfo, sym string, numArgs int) (*
 		if inf == nil || inf.needCtx {
 			return nil, false
 		}
-		arity, ok := g.compiledArity[inf.fn]
+		arity, ok := g.typedArityOf(u)
 		if !ok || arity != numArgs {
 			return nil, false
 		}
@@ -188,7 +198,7 @@ func (g *CodeGen) lookupSingletonCallTarget(className, sym string, numArgs int) 
 	if inf == nil || inf.needCtx {
 		return nil, false
 	}
-	arity, ok := g.compiledArity[inf.fn]
+	arity, ok := g.typedArityOf(u)
 	if !ok || arity != numArgs {
 		return nil, false
 	}
@@ -204,6 +214,60 @@ func unitHasFloatLiteral(u *IRepUnit) bool {
 	return false
 }
 
+// typedUnitFor is the unit the typed analysis works on: u itself, or u with its
+// blocks inlined as loops (inline.go) when it has blocks and every one inlines.
+func (g *CodeGen) typedUnitFor(u *IRepUnit) *IRepUnit {
+	if f, ok := g.flatOf[u]; ok {
+		return f
+	}
+	if g.flatOf == nil {
+		g.flatOf = map[*IRepUnit]*IRepUnit{}
+		g.flatOrig = map[*IRepUnit]*IRepUnit{}
+		g.inlineGuards = map[*IRepUnit][]string{}
+	}
+	flat, guards := inlineBlocks(u)
+	if flat == nil {
+		g.flatOf[u] = u
+		return u
+	}
+	g.info[flat] = g.info[u]
+	g.flatOf[u] = flat
+	g.flatOrig[flat] = u
+	g.inlineGuards[flat] = guards
+	return flat
+}
+
+// typedArityOf is the number of required arguments of a method the typed
+// analysis may specialize: a method with a fixed-arity entry point, or one
+// whose blocks inline (it has no such entry: its generic code keeps the
+// variable-arity one, which then carries the typed entry guard).
+func (g *CodeGen) typedArityOf(u *IRepUnit) (int, bool) {
+	inf := g.info[u]
+	if inf == nil {
+		return 0, false
+	}
+	if a, ok := g.compiledArity[inf.fn]; ok {
+		return a, true
+	}
+	if inf.kind != kindMethod || inf.vmMethod || len(u.Instructions) == 0 || g.typedUnitFor(u) == u {
+		return 0, false
+	}
+	first := u.Instructions[0]
+	if first.Op != OpENTER {
+		return 0, false
+	}
+	req := int((first.A >> 18) & 0x1f)
+	if first.A == uint32(req)<<18 && req <= 6 {
+		return req, true
+	}
+	return 0, false
+}
+
+// sameUnit reports whether a and b are one method (b may be its block-inlined copy).
+func (g *CodeGen) sameUnit(a, b *IRepUnit) bool {
+	return a == b || g.flatOrig[b] == a
+}
+
 // analyzeTypedUnits runs RBS type validation and fixed-point type inference
 // across all compiled methods, populating g.typedPlans and g.rbsDiagnostics.
 func (g *CodeGen) analyzeTypedUnits() {
@@ -217,7 +281,7 @@ func (g *CodeGen) analyzeTypedUnits() {
 		if inf.kind != kindMethod || inf.method == "" || len(u.Instructions) == 0 || len(u.Catch) > 0 {
 			continue
 		}
-		arity, ok := g.compiledArity[inf.fn]
+		arity, ok := g.typedArityOf(u)
 		if !ok || arity < 0 || arity > 6 {
 			continue
 		}
@@ -234,7 +298,7 @@ func (g *CodeGen) analyzeTypedUnits() {
 			if sig == nil {
 				continue
 			}
-			arity := g.compiledArity[inf.fn]
+			arity, _ := g.typedArityOf(u)
 			if len(sig.Params) != arity {
 				g.rbsDiagnostics = append(g.rbsDiagnostics, RBSDiagnostic{
 					File:    inf.file,
@@ -257,7 +321,8 @@ func (g *CodeGen) analyzeTypedUnits() {
 			if _, already := g.typedPlans[inf.fn]; already {
 				continue
 			}
-			arity := g.compiledArity[inf.fn]
+			tu := g.typedUnitFor(u)
+			arity, _ := g.typedArityOf(u)
 			sig := rbsSigs[u]
 
 			if sig != nil {
@@ -269,7 +334,7 @@ func (g *CodeGen) analyzeTypedUnits() {
 					}
 				}
 				if allOK {
-					plan, mismatch := g.inferTypedPlan(u, sig.Params, sig.Return, true, sig.Source)
+					plan, mismatch := g.inferTypedPlan(tu, sig.Params, sig.Return, true, sig.Source)
 					if mismatch != "" && !rbsReturnChecked[u] {
 						rbsReturnChecked[u] = true
 						g.rbsDiagnostics = append(g.rbsDiagnostics, RBSDiagnostic{
@@ -298,30 +363,46 @@ func (g *CodeGen) analyzeTypedUnits() {
 			// the result of its own call is part of what it returns. Speculate
 			// the return type: inferTypedPlan uses it for the self calls and
 			// keeps the plan only if every return path is that type.
-			if plan, _ := g.inferTypedPlan(u, intParams, TypeUnknown, false, ""); plan != nil {
+			if plan, _ := g.inferTypedPlan(tu, intParams, TypeUnknown, false, ""); plan != nil {
 				g.typedPlans[inf.fn] = plan
 				changed = true
 				continue
 			}
-			if plan, _ := g.inferTypedPlan(u, intParams, TypeInt64, false, ""); plan != nil {
+			if plan, _ := g.inferTypedPlan(tu, intParams, TypeInt64, false, ""); plan != nil {
 				g.typedPlans[inf.fn] = plan
 				changed = true
 				continue
 			}
-			if unitHasFloatLiteral(u) {
+			if unitHasFloatLiteral(tu) {
 				fltParams := make([]PrimType, arity)
 				for i := range fltParams {
 					fltParams[i] = TypeFloat64
 				}
-				if plan, _ := g.inferTypedPlan(u, fltParams, TypeUnknown, false, ""); plan != nil {
+				if plan, _ := g.inferTypedPlan(tu, fltParams, TypeUnknown, false, ""); plan != nil {
 					g.typedPlans[inf.fn] = plan
 					changed = true
-				} else if plan, _ := g.inferTypedPlan(u, fltParams, TypeFloat64, false, ""); plan != nil {
+				} else if plan, _ := g.inferTypedPlan(tu, fltParams, TypeFloat64, false, ""); plan != nil {
 					g.typedPlans[inf.fn] = plan
 					changed = true
 				}
 			}
 		}
+	}
+
+	// the core iterators an inlined block relies on are guarded at entry too
+	for _, u := range units {
+		plan := g.typedPlans[g.info[u].fn]
+		if plan == nil || len(g.inlineGuards[plan.Unit]) == 0 {
+			continue
+		}
+		have := map[string]bool{}
+		for _, cg := range plan.CoreGuards {
+			have[cg] = true
+		}
+		for _, cg := range g.inlineGuards[plan.Unit] {
+			have[cg] = true
+		}
+		plan.CoreGuards = sortedKeys(have)
 	}
 
 	// 3. Collect transitive direct-call, core, math, and NeedsSelf requirements,
@@ -385,6 +466,9 @@ func (g *CodeGen) analyzeTypedUnits() {
 			if cur.isSelf && cplan.NeedsSelf {
 				plan.NeedsSelf = true
 			}
+			plan.NeedsAryNew = plan.NeedsAryNew || cplan.NeedsAryNew
+			plan.NeedsAryShl = plan.NeedsAryShl || cplan.NeedsAryShl
+			plan.NeedsAryAset = plan.NeedsAryAset || cplan.NeedsAryAset
 			for _, cg := range cplan.CoreGuards {
 				coreSet[cg] = true
 			}
@@ -462,7 +546,34 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 		selfRetGuess = flowUnvisited
 	}
 
-	runPass := func(selfRet regFlowType) (*TypedPlan, regFlowType, string) {
+	// Local (Go-owned) arrays: the element type belongs to the allocation site,
+	// not to a register (a push goes through a copy of the register that holds
+	// the array), so it is recorded per site, flow-insensitively, and an array
+	// whose type is needed before any element tells it makes the pass run again.
+	var siteKind map[string]PrimType
+	var siteKindChanged, needKindRetry, lastAttempt bool
+	recordKind := func(site string, k PrimType) bool {
+		if cur, ok := siteKind[site]; ok {
+			return cur == k
+		}
+		siteKind[site] = k
+		siteKindChanged = true
+		return true
+	}
+	elemKind := func(f regFlowType) PrimType {
+		if f == flowInt64 {
+			return TypeInt64
+		}
+		if f == flowFloat64 {
+			return TypeFloat64
+		}
+		if f == flowBool {
+			return TypeBool
+		}
+		return TypeUnknown
+	}
+
+	runPassOnce := func(selfRet regFlowType) (*TypedPlan, regFlowType, string) {
 		in := make([][]regFlowType, insCount)
 		inC := make([][]string, insCount)
 		in[0] = make([]regFlowType, nregs)
@@ -472,6 +583,8 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 		}
 
 		var needsInt, needsFloat, needsSelf, hasIvarWrites, writesAry bool
+		var needsAryNew, needsAryShl, needsAryAset bool
+		retSites := map[string]bool{}
 		coreGuards := make(map[string]bool)
 		idxGuards := make(map[string]bool)
 		mathGuards := make(map[string]bool)
@@ -498,7 +611,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					in[targetIdx][r] = m
 					changed = true
 				}
-				if m == flowConst {
+				if m == flowConst || m == flowLArr {
 					if inC[targetIdx][r] != cstate[r] {
 						in[targetIdx][r] = flowUnknown
 						inC[targetIdx][r] = ""
@@ -514,6 +627,8 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 		for iter := 0; iter < insCount*4+16; iter++ {
 			progress := false
 			needsInt, needsFloat, needsSelf, hasIvarWrites, writesAry = false, false, false, false, false
+			needsAryNew, needsAryShl, needsAryAset = false, false, false
+			clear(retSites)
 			clear(coreGuards)
 			clear(idxGuards)
 			clear(mathGuards)
@@ -547,6 +662,14 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					cst[reg] = name
 					return true
 				}
+				setSite := func(reg uint32, site string) bool {
+					if int(reg) >= nregs {
+						return false
+					}
+					st[reg] = flowLArr
+					cst[reg] = site
+					return true
+				}
 				getReg := func(reg uint32) regFlowType {
 					if int(reg) >= nregs {
 						return flowUnknown
@@ -567,6 +690,10 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					bt := getReg(uint32(ins.B))
 					if bt == flowConst {
 						if !setConst(ins.A, getConst(uint32(ins.B))) {
+							return nil, flowUnknown, ""
+						}
+					} else if bt == flowLArr {
+						if !setSite(ins.A, getConst(uint32(ins.B))) {
 							return nil, flowUnknown, ""
 						}
 					} else if !setReg(ins.A, bt) {
@@ -642,6 +769,14 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					case flowArrayFloat64:
 						coreGuards["oruby.AotCoreAryIdx"] = true
 						setReg(ins.A, flowFloat64)
+					case flowLArr:
+						k, ok := siteKind[getConst(ins.A)]
+						if !ok {
+							needKindRetry = true
+							return nil, flowUnknown, ""
+						}
+						coreGuards["oruby.AotCoreAryIdx"] = true
+						setReg(ins.A, primToFlow(k))
 					default:
 						return nil, flowUnknown, ""
 					}
@@ -654,6 +789,14 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					case flowArrayFloat64:
 						coreGuards["oruby.AotCoreAryIdx"] = true
 						setReg(ins.A, flowFloat64)
+					case flowLArr:
+						k, ok := siteKind[getConst(uint32(ins.B))]
+						if !ok {
+							needKindRetry = true
+							return nil, flowUnknown, ""
+						}
+						coreGuards["oruby.AotCoreAryIdx"] = true
+						setReg(ins.A, primToFlow(k))
 					default:
 						return nil, flowUnknown, ""
 					}
@@ -677,7 +820,42 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 						idxGuards["oruby.AotIdxAryAset"] = true
 						writesAry = true
 						setReg(ins.A, flowFloat64)
+					case flowLArr:
+						k := elemKind(tc)
+						if k == TypeUnknown || !recordKind(getConst(ins.A), k) {
+							return nil, flowUnknown, ""
+						}
+						needsAryAset = true
+						setReg(ins.A, tc)
 					default:
+						return nil, flowUnknown, ""
+					}
+				case OpARRAY, OpARRAY2:
+					// An array literal of Integers or Floats is a Go-owned local
+					// array; it stays one only while every use of it is an
+					// operation below (anything else rejects the plan: it escaped).
+					n, base := int(ins.B), ins.A // ARRAY A B: elements in A.., ARRAY2 A B C: C elements from B
+					if ins.Op == OpARRAY2 {
+						n, base = int(ins.C), uint32(ins.B)
+					}
+					site := fmt.Sprintf("@%d", idx)
+					if n > 0 {
+						k := elemKind(getReg(base))
+						for i := 1; i < n; i++ {
+							if elemKind(getReg(base+uint32(i))) != k {
+								k = TypeUnknown
+							}
+						}
+						if k == TypeUnknown || !recordKind(site, k) {
+							return nil, flowUnknown, ""
+						}
+						if k == TypeInt64 {
+							needsInt = true
+						} else {
+							needsFloat = true
+						}
+					}
+					if !setSite(ins.A, site) {
 						return nil, flowUnknown, ""
 					}
 				case OpADD, OpSUB, OpMUL, OpDIV:
@@ -770,6 +948,19 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 							setReg(ins.A, flowFloat64)
 							break
 						}
+						if cname == "Array" && sym == "new" && n == 2 && getReg(ins.A+1) == flowInt64 {
+							// Array.new(size, value) of a number: a Go-owned local array
+							k := elemKind(getReg(ins.A + 2))
+							site := fmt.Sprintf("@%d", idx)
+							if k == TypeUnknown || !recordKind(site, k) {
+								return nil, flowUnknown, ""
+							}
+							needsInt = true
+							needsAryNew = true
+							coreGuards["oruby.AotCoreAryInit"] = true
+							setSite(ins.A, site)
+							break
+						}
 						target, ok := g.lookupSingletonCallTarget(cname, sym, n)
 						if !ok {
 							return nil, flowUnknown, ""
@@ -803,6 +994,44 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 								targetFn:   targetFn,
 								target:     target,
 							})
+						}
+						break
+					}
+
+					// Case B0: Go-owned local array methods
+					if ta == flowLArr {
+						site := getConst(ins.A)
+						switch {
+						case (sym == "length" || sym == "size") && n == 0:
+							if sym == "length" {
+								coreGuards["oruby.AotCoreAryLen"] = true
+							} else {
+								coreGuards["oruby.AotCoreArySize"] = true
+							}
+							needsInt = true
+							setReg(ins.A, flowInt64)
+						case sym == "empty?" && n == 0:
+							coreGuards["oruby.AotCoreAryEmpty"] = true
+							setReg(ins.A, flowBool)
+						case (sym == "<<" || sym == "push") && n == 1:
+							k := elemKind(getReg(ins.A + 1))
+							if k == TypeUnknown || !recordKind(site, k) {
+								return nil, flowUnknown, ""
+							}
+							if sym == "<<" {
+								needsAryShl = true
+							} else {
+								coreGuards["oruby.AotCoreAryPush"] = true
+							}
+							if k == TypeInt64 {
+								needsInt = true
+							} else {
+								needsFloat = true
+							}
+							// the result of a push is the array itself
+							setSite(ins.A, site)
+						default:
+							return nil, flowUnknown, ""
 						}
 						break
 					}
@@ -929,7 +1158,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					targetFn := g.info[target].fn
 					var cParams []PrimType
 					var cRet regFlowType
-					if target == unit {
+					if g.sameUnit(target, unit) {
 						cParams = paramTypes
 						cRet = selfRet
 					} else if tp := g.typedPlans[targetFn]; tp != nil {
@@ -976,6 +1205,19 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					if rt == flowUnvisited {
 						return nil, flowUnknown, ""
 					}
+					if rt == flowLArr {
+						// the array escapes here, as the result: it is boxed
+						// into an mruby Array when the typed function returns
+						site := getConst(ins.A)
+						if _, ok := siteKind[site]; !ok {
+							if !lastAttempt {
+								needKindRetry = true
+								return nil, flowUnknown, ""
+							}
+							recordKind(site, TypeInt64) // never filled: an empty array
+						}
+						retSites[site] = true
+					}
 					retFlow = mergeFlow(retFlow, rt)
 				default:
 					return nil, flowUnknown, ""
@@ -993,7 +1235,27 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 		}
 
 		retPrim := flowToPrim(retFlow)
-		if !retPrim.IsSpecializable() {
+		returnsLArr := false
+		if retFlow == flowLArr {
+			// one element type over every returned array
+			var rk PrimType
+			for site := range retSites {
+				k := siteKind[site]
+				if rk != TypeUnknown && k != rk {
+					return nil, flowUnknown, ""
+				}
+				rk = k
+			}
+			switch rk {
+			case TypeFloat64:
+				retPrim = TypeArrayFloat64
+			case TypeBool:
+				retPrim = TypeArrayBool
+			default:
+				retPrim = TypeArrayInt64
+			}
+			returnsLArr = true
+		} else if !retPrim.IsSpecializable() {
 			return nil, retFlow, ""
 		}
 		if expectedReturn != TypeUnknown && expectedReturn != retPrim {
@@ -1024,6 +1286,10 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 			NeedsSelf:       needsSelf,
 			HasIvarWrites:   hasIvarWrites,
 			WritesAry:       writesAry,
+			ReturnsLArr:     returnsLArr,
+			NeedsAryNew:     needsAryNew,
+			NeedsAryShl:     needsAryShl,
+			NeedsAryAset:    needsAryAset,
 			Ivars:           sortedKeys(ivarSet),
 			IvarsRead:       ivarReadSet,
 			IvarsWritten:    ivarWriteSet,
@@ -1034,7 +1300,29 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 			FromRBS:         fromRBS,
 			RBSNote:         rbsSource,
 		}
+		if len(siteKind) > 0 {
+			plan.LArrKinds = make(map[string]PrimType, len(siteKind))
+			for k, v := range siteKind {
+				plan.LArrKinds[k] = v
+			}
+		}
 		return plan, retFlow, ""
+	}
+
+	// runPass runs the inference again while a local array's element type was
+	// needed before it was known (a later push or store tells it).
+	runPass := func(selfRet regFlowType) (*TypedPlan, regFlowType, string) {
+		siteKind = map[string]PrimType{}
+		stalled := false
+		for attempt := 0; ; attempt++ {
+			lastAttempt = attempt >= 3 || stalled
+			siteKindChanged, needKindRetry = false, false
+			plan, ret, msg := runPassOnce(selfRet)
+			if plan != nil || msg != "" || !needKindRetry || lastAttempt {
+				return plan, ret, msg
+			}
+			stalled = !siteKindChanged
+		}
 	}
 
 	plan, guessedRet, mismatch := runPass(selfRetGuess)

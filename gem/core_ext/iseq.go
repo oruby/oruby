@@ -7,7 +7,7 @@ import "github.com/oruby/oruby"
 // eval compiles it (Prism's rewrite, then mruby's codegen), not run; a
 // SyntaxError is raised as eval raises it.
 func initISeq(mrb *oruby.MrbState) {
-	mrb.DefineClassMethod(mrb.KernelModule(), "__oruby_syntax_check", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineClassMethodV(mrb.KernelModule(), "__oruby_syntax_check", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		args := mrb.GetArgs()
 		src := mrb.String(args.Item(0))
 		if src == "" {

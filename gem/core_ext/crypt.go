@@ -157,7 +157,7 @@ func desCrypt(key, salt []byte) string {
 
 // String#crypt (ruby/27_string.rb) calls Kernel.__oruby_crypt(str, salt)
 func initCrypt(mrb *oruby.MrbState) {
-	mrb.DefineClassMethod(mrb.KernelModule(), "__oruby_crypt", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineClassMethodV(mrb.KernelModule(), "__oruby_crypt", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		args := mrb.GetArgs()
 		return mrb.StrNew(desCrypt(args.Item(0).Bytes(), args.Item(1).Bytes()))
 	}, oruby.ArgsReq(2))

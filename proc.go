@@ -153,7 +153,13 @@ func (p RProc) Data() interface{} {
 	if p.HasEnv() {
 		i := p.mrb.ProcCFuncEnvGet(0)
 		if i.IsInteger() {
-			return p.mrb.getMrbFuncT(uint(i.Int()))
+			if f := p.mrb.getMrbFuncT(uint(i.Int())); f != nil {
+				return f
+			}
+			if f := p.mrb.getMrbFuncV(uint(i.Int())); f != nil {
+				return f
+			}
+			return nil
 		}
 	}
 

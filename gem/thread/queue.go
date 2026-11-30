@@ -30,24 +30,24 @@ const ivarItems = "__oruby_items"
 func initQueues(mrb *oruby.MrbState, threadClass oruby.RClass) {
 	queueClass := mrb.DefineGoClass("Queue", newQueue)
 	mrb.ConstSet(threadClass, mrb.Intern("Queue"), queueClass.Value())
-	queueClass.DefineMethod("__oruby_push", queuePush, mrb.ArgsArg(3, 1))
-	queueClass.DefineMethod("__oruby_pop", queuePop, mrb.ArgsArg(2, 1))
-	queueClass.DefineMethod("__oruby_max", queueMax, mrb.ArgsReq(1))
-	queueClass.DefineMethod("__oruby_close", queueClose, mrb.ArgsNone())
-	queueClass.DefineMethod("closed?", queueClosed, mrb.ArgsNone())
-	queueClass.DefineMethod("num_waiting", queueNumWaiting, mrb.ArgsNone())
-	queueClass.DefineMethod("__oruby_items", queueItems, mrb.ArgsNone())
-	queueClass.DefineMethod("__oruby_space", queueSpace, mrb.ArgsNone())
+	queueClass.DefineMethodV("__oruby_push", queuePush, mrb.ArgsArg(3, 1))
+	queueClass.DefineMethodV("__oruby_pop", queuePop, mrb.ArgsArg(2, 1))
+	queueClass.DefineMethodV("__oruby_max", queueMax, mrb.ArgsReq(1))
+	queueClass.DefineMethodV("__oruby_close", queueClose, mrb.ArgsNone())
+	queueClass.DefineMethodV("closed?", queueClosed, mrb.ArgsNone())
+	queueClass.DefineMethodV("num_waiting", queueNumWaiting, mrb.ArgsNone())
+	queueClass.DefineMethodV("__oruby_items", queueItems, mrb.ArgsNone())
+	queueClass.DefineMethodV("__oruby_space", queueSpace, mrb.ArgsNone())
 
 	sized := mrb.DefineClass("SizedQueue", queueClass)
 	mrb.ConstSet(threadClass, mrb.Intern("SizedQueue"), sized.Value())
 
 	cvClass := mrb.DefineGoClassUnder(threadClass, "ConditionVariable", newCondvar)
 	mrb.ConstSet(mrb.ObjectClass(), mrb.Intern("ConditionVariable"), cvClass.Value())
-	cvClass.DefineMethod("wait", condWait, mrb.ArgsArg(1, 1))
-	cvClass.DefineMethod("signal", condSignal, mrb.ArgsNone())
-	cvClass.DefineMethod("broadcast", condBroadcast, mrb.ArgsNone())
-	cvClass.DefineMethod("marshal_dump", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cvClass.DefineMethodV("wait", condWait, mrb.ArgsArg(1, 1))
+	cvClass.DefineMethodV("signal", condSignal, mrb.ArgsNone())
+	cvClass.DefineMethodV("broadcast", condBroadcast, mrb.ArgsNone())
+	cvClass.DefineMethodV("marshal_dump", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return mrb.Raisef(mrb.ETypeError(), "can't dump %s", mrb.ClassName(mrb.ClassOf(self)))
 	}, mrb.ArgsAny())
 }
@@ -90,7 +90,7 @@ func timeoutArg(v oruby.Value) time.Duration {
 // Queue#__oruby_pop(non_block, timeout): the first item; nil when closed
 // and empty or when the timeout ran out; ThreadError for an empty queue
 // with non_block
-func queuePop(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func queuePop(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	args := mrb.GetArgs()
 	nonBlock, d := args.Item(0).Bool(), timeoutArg(args.Item(1))
 	again := args.Len() > 2 && args.Item(2).Bool() // after the scheduler's block
@@ -141,7 +141,7 @@ func queuePop(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // Queue#__oruby_push(obj, non_block, timeout): self; nil when the timeout
 // of a full SizedQueue ran out
-func queuePush(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func queuePush(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	args := mrb.GetArgs()
 	obj, nonBlock, d := args.Item(0), args.Item(1).Bool(), timeoutArg(args.Item(2))
 	again := args.Len() > 3 && args.Item(3).Bool() // after the scheduler's block
@@ -191,7 +191,7 @@ func queuePush(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Queue#__oruby_max(n): SizedQueue's limit; a larger one lets pushers in
-func queueMax(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func queueMax(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	q := queueData(mrb, self)
 	n := mrb.GetArgsFirst().Int()
 	grow := n > q.max
@@ -203,12 +203,12 @@ func queueMax(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Queue#__oruby_space: a pusher waits no more (after #clear, #pop)
-func queueSpace(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func queueSpace(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	wakeAllOf(mrb, &queueData(mrb, self).pushWaiters, self)
 	return oruby.Nil
 }
 
-func queueClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func queueClose(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	q := queueData(mrb, self)
 	q.closed = true
 	wakeAllOf(mrb, &q.popWaiters, self)
@@ -216,16 +216,16 @@ func queueClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func queueClosed(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func queueClosed(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return oruby.Bool(queueData(mrb, self).closed)
 }
 
-func queueNumWaiting(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func queueNumWaiting(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	q := queueData(mrb, self)
 	return mrb.FixnumValue(len(q.popWaiters) + len(q.pushWaiters))
 }
 
-func queueItems(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func queueItems(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return items(mrb, self)
 }
 
@@ -240,7 +240,7 @@ func condData(mrb *oruby.MrbState, self oruby.Value) *condvar {
 
 // ConditionVariable#wait(mutex, timeout = nil) -> self: mutex.sleep(timeout),
 // which #signal and #broadcast wake
-func condWait(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func condWait(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	args := mrb.GetArgs()
 	mutex := args.Item(0)
 	timeout := oruby.Nil
@@ -267,7 +267,7 @@ func condWait(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func condSignal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func condSignal(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	c := condData(mrb, self)
 	if len(c.waiters) > 0 {
 		t := c.waiters[0]
@@ -277,7 +277,7 @@ func condSignal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func condBroadcast(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func condBroadcast(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	c := condData(mrb, self)
 	for _, t := range c.waiters {
 		mrb.ThreadWakeup(t)

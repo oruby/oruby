@@ -169,7 +169,7 @@ func (rm *rmutex) unlockBy(mrb *oruby.MrbState, self, cur oruby.Value) error {
 }
 
 // Mutex#lock -> self
-func mutexLock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mutexLock(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if err := mutexData(mrb, self).lock(mrb, self); err != nil {
 		if err == errBlock {
 			return mrb.Intern("__oruby_block").Value()
@@ -181,7 +181,7 @@ func mutexLock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // Thread.__oruby_release_held: the Mutexes the current thread holds are
 // released as it ends (from its Ruby side, so their unblocks run there)
-func threadReleaseHeld(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadReleaseHeld(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.CurrentThread(); t != nil {
 		releaseHeld(mrb, t)
 	}
@@ -189,12 +189,12 @@ func threadReleaseHeld(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Thread.__oruby_unblocks: the scheduler unblocks queued meanwhile
-func threadUnblocks(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func threadUnblocks(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return mrb.TakeUnblocks()
 }
 
 // Mutex#unlock -> self
-func mutexUnlock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mutexUnlock(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if err := mutexData(mrb, self).unlock(mrb, self); err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -202,19 +202,19 @@ func mutexUnlock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Mutex#try_lock -> true or false
-func mutexTryLock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mutexTryLock(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rm := mutexData(mrb, self)
 	ok, _ := rm.tryLock(mrb, self, currentFiber(mrb), oruby.Nil)
 	return oruby.Bool(ok)
 }
 
 // Mutex#locked?
-func mutexLocked(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mutexLocked(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return oruby.Bool(mutexData(mrb, self).locked)
 }
 
 // Mutex#owned?: locked by the current Fiber
-func mutexOwned(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mutexOwned(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rm := mutexData(mrb, self)
 	return oruby.Bool(rm.locked && rm.owner.Pointer() == currentFiber(mrb).Pointer())
 }
@@ -222,7 +222,7 @@ func mutexOwned(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // Mutex#synchronize { } -> the block's value; the lock is released however
 // the block ends, and a failing unlock (the block unlocked it) raises, as
 // MRI's ensure does
-func mutexSynchronize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mutexSynchronize(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rm := mutexData(mrb, self)
 	proc := mrb.GetArgsBlock()
 	if proc.IsNil() {
@@ -248,7 +248,7 @@ func mutexSynchronize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // until woken (Thread#wakeup, ConditionVariable#signal) or the timeout, and
 // takes the lock back. Returns the seconds slept, rounded, when woken, nil
 // when the timeout ran out.
-func mutexSleep(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mutexSleep(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rm := mutexData(mrb, self)
 	d := time.Duration(-1)
 	if t := mrb.GetArgsFirst(); !t.IsNil() {

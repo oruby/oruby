@@ -68,6 +68,9 @@ type CodeGen struct {
 	scopedDefs     map[rbsMethodKey]*IRepUnit
 	compiledArity  map[string]int
 	typedPlans     map[string]*TypedPlan
+	flatOf         map[*IRepUnit]*IRepUnit // method -> its block-inlined copy (inline.go), typed analysis only
+	flatOrig       map[*IRepUnit]*IRepUnit // block-inlined copy -> the method
+	inlineGuards   map[*IRepUnit][]string  // block-inlined copy -> core methods its iterators rely on
 	trackedSlots   map[*IRepUnit]int
 	rbsDiagnostics []RBSDiagnostic
 	symMap         map[string]string
@@ -955,6 +958,18 @@ const aotIntMaxDepth = 10000
 
 const aotMinInt = -1 << 63
 
+// aotLArr is an Array a typed function created itself and never lets out
+// (compiler/types.go, local arrays): a Go slice, not an mruby object. The
+// element type is known at compile time, so only one of i, f and b is used.
+type aotLArr struct {
+	i []int64
+	f []float64
+	b []bool
+}
+
+// the largest Array.new(n, v) a typed function allocates itself
+const aotMaxLocalArr = 1 << 24
+
 func aotIntAdd64(x, y int64) (int64, bool) {
 	z := x + y
 	return z, (x^z)&(y^z) >= 0
@@ -1348,6 +1363,28 @@ func fastSetIdx(mrb *oruby.MrbState, self, recv, key, val oruby.Value) error {
 	return err
 }
 
+// fastAset is the call recv[key] = val sent as a method: the builtin Array
+// and Hash stores directly, anything else by an ordinary call. The result is
+// the one of the method (the stored value for the builtins).
+func fastAset(mrb *oruby.MrbState, self, recv, key, val oruby.Value) (oruby.Value, error) {
+	if key.Type() == oruby.MrbTTInteger && mrb.AotIdxOK(oruby.AotIdxAryAset, recv) {
+		mrb.AotOp(oruby.AotOpArySet, recv, val, key, 0)
+		if mrb.HasExc() {
+			return mrb.NilValue(), mrb.AotErr()
+		}
+		return val, nil
+	}
+	if mrb.AotIdxOK(oruby.AotIdxHashAset, recv) {
+		mrb.AotOp(oruby.AotOpHashSet, recv, key, val, 0)
+		if mrb.HasExc() {
+			return mrb.NilValue(), mrb.AotErr()
+		}
+		return val, nil
+	}
+	_t := mrb.AotPkg(aotPkgID)
+	return mrb.AotCall(self, recv, %s, []oruby.Value{key, val}, mrb.NilValue(), false, false)
+}
+
 func aotOpNot(mrb *oruby.MrbState, self, recv oruby.Value, sym oruby.MrbSym) (oruby.Value, error) {
 	if recv.Type() == oruby.MrbTTTrue && mrb.AotCoreClassOK(oruby.AotCoreTrueNot) {
 		return mrb.FalseValue(), nil
@@ -1518,7 +1555,7 @@ func aotOpHashKeyP(mrb *oruby.MrbState, self, recv, key oruby.Value, slot oruby.
 	}
 	return mrb.AotCall1(self, recv, sym, key, false)
 }
-`, symIdx, symSetIdx))
+`, symIdx, symSetIdx, symSetIdx))
 }
 
 // buildEmbeddedVirtualOrb keeps the source archive's load paths, assets and
@@ -2268,8 +2305,22 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 			g.emitTypedEntryGuard(out, plan)
 		}
 	} else {
+		// a method with blocks has no fixed-arity entry; when its blocks
+		// inline into a typed function, that function is tried first
+		plan := g.typedPlans[fn]
+		if plan != nil {
+			g.emitTypedSpecializedUnit(out, plan)
+		}
 		out.WriteString(fmt.Sprintf("func %s(%s) (oruby.Value, error) {\n", fn, sig))
 		out.WriteString("\t_t := mrb.AotPkg(aotPkgID)\n\t_ = _t\n")
+		if plan != nil {
+			out.WriteString(fmt.Sprintf("\tif len(args) == %d {\n", len(plan.Params)))
+			for i := range plan.Params {
+				out.WriteString(fmt.Sprintf("\t\t_a%d := args[%d]\n", i+1, i))
+			}
+			g.emitTypedEntryGuard(out, plan)
+			out.WriteString("\t}\n")
+		}
 	}
 
 	// Prologue
@@ -4085,6 +4136,19 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 		case "!=":
 			e.w("\tif _x, _y, _ok := aotCmpII(mrb, r[%d], r[%d]); _ok {\n\t\tr[%d] = mrb.BoolValue(_x != _y)\n\t} else {\n\t\tr[%d] = fastNeq(mrb, r[%d], r[%d])\n\t\t%s\n\t}\n",
 				a, a+1, a, a, a, a+1, e.chk(idx))
+			return
+		}
+	}
+
+	// recv[key] and recv[key] = val sent as methods (op-assign `h[k] += 1`,
+	// explicit calls): the same builtin fast paths the GETIDX/SETIDX opcodes use
+	if !fcall && !hasBlock && nk == 0 && splat == "" && kw == "" {
+		switch {
+		case symName == "[]" && n == 1:
+			e.w("\tr[%d], err = fastGetIdx(mrb, self, r[%d], r[%d])\n\t%s\n", a, a, a+1, e.errChk(idx))
+			return
+		case symName == "[]=" && n == 2:
+			e.w("\tr[%d], err = fastAset(mrb, self, r[%d], r[%d], r[%d])\n\t%s\n", a, a, a+1, a+2, e.errChk(idx))
 			return
 		}
 	}

@@ -226,6 +226,21 @@ func (c RClass) DefineMethod(name string, f MrbFuncT, params MrbAspec) {
 	c.mrb.DefineMethod(c, name, f, params)
 }
 
+// DefineMethodV defines a method from an MrbFuncV.
+func (c RClass) DefineMethodV(name string, f MrbFuncV, params MrbAspec) {
+	c.mrb.DefineMethodV(c, name, f, params)
+}
+
+// DefineClassMethodV defines a class method from an MrbFuncV.
+func (c RClass) DefineClassMethodV(name string, f MrbFuncV, params MrbAspec) {
+	c.mrb.DefineClassMethodV(c, name, f, params)
+}
+
+// DefineModuleFunctionV defines a module function from an MrbFuncV.
+func (c RClass) DefineModuleFunctionV(name string, f MrbFuncV, params MrbAspec) {
+	c.mrb.DefineModuleFunctionV(c, name, f, params)
+}
+
 // DefineMethodFunc defines function
 func (mrb *MrbState) DefineMethodFunc(klass RClass, name string, f interface{}) {
 	mrb.DefineMethodFuncID(klass, mrb.Intern(name), f)

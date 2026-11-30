@@ -14,7 +14,7 @@ const powMaxBits = 1 << 32
 // initBigPow: Integer#__oruby_big_pow(exp), for a result past mruby's
 // bigint pow limit (a million bits, RangeError), in Go's math/big
 func initBigPow(mrb *oruby.MrbState) {
-	mrb.DefineMethod(mrb.ClassGet("Integer"), "__oruby_big_pow", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineMethodV(mrb.ClassGet("Integer"), "__oruby_big_pow", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		e := mrb.GetArgsFirst()
 		if e.Type() != oruby.MrbTTFixnum || e.Int64() < 0 {
 			return mrb.Raise(mrb.EArgumentError(), "exponent is too large")

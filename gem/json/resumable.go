@@ -1049,21 +1049,21 @@ func getResumableParser(mrb *oruby.MrbState, self oruby.Value) *resumableParser 
 func initResumableParser(mrb *oruby.MrbState, jsonMod oruby.RClass) {
 	cls := mrb.DefineClassUnder(jsonMod, "ResumableParser", mrb.ObjectClass())
 	oruby.MrbSetInstanceTT(cls, oruby.MrbTTCData)
-	cls.DefineMethod("initialize", mrbResumableInitialize, mrb.ArgsOpt(1)|mrb.ArgsKey(0, 1))
-	cls.DefineMethod("<<", mrbResumableFeed, mrb.ArgsReq(1))
-	cls.DefineMethod("parse", mrbResumableParse, mrb.ArgsNone())
-	cls.DefineMethod("value", mrbResumableValue, mrb.ArgsNone())
-	cls.DefineMethod("value?", mrbResumableValueP, mrb.ArgsNone())
-	cls.DefineMethod("clear", mrbResumableClear, mrb.ArgsNone())
-	cls.DefineMethod("rest", mrbResumableRest, mrb.ArgsNone())
-	cls.DefineMethod("eos?", mrbResumableEOSP, mrb.ArgsNone())
-	cls.DefineMethod("empty?", mrbResumableEmptyP, mrb.ArgsNone())
-	cls.DefineMethod("partial_value", mrbResumablePartialValue, mrb.ArgsNone())
-	cls.DefineMethod("partial_value?", mrbResumablePartialValueP, mrb.ArgsNone())
-	cls.DefineMethod("parsed_bytes", mrbResumableParsedBytes, mrb.ArgsNone())
+	cls.DefineMethodV("initialize", mrbResumableInitialize, mrb.ArgsOpt(1)|mrb.ArgsKey(0, 1))
+	cls.DefineMethodV("<<", mrbResumableFeed, mrb.ArgsReq(1))
+	cls.DefineMethodV("parse", mrbResumableParse, mrb.ArgsNone())
+	cls.DefineMethodV("value", mrbResumableValue, mrb.ArgsNone())
+	cls.DefineMethodV("value?", mrbResumableValueP, mrb.ArgsNone())
+	cls.DefineMethodV("clear", mrbResumableClear, mrb.ArgsNone())
+	cls.DefineMethodV("rest", mrbResumableRest, mrb.ArgsNone())
+	cls.DefineMethodV("eos?", mrbResumableEOSP, mrb.ArgsNone())
+	cls.DefineMethodV("empty?", mrbResumableEmptyP, mrb.ArgsNone())
+	cls.DefineMethodV("partial_value", mrbResumablePartialValue, mrb.ArgsNone())
+	cls.DefineMethodV("partial_value?", mrbResumablePartialValueP, mrb.ArgsNone())
+	cls.DefineMethodV("parsed_bytes", mrbResumableParsedBytes, mrb.ArgsNone())
 }
 
-func mrbResumableInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if existing := getResumableParser(mrb, self); existing != nil && existing.initialized {
 		return mrb.Raise(mrb.ETypeError(), "already initialized")
 	}
@@ -1167,7 +1167,7 @@ func mrbResumableInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValu
 	return self
 }
 
-func mrbResumableFeed(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableFeed(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return mrb.Raise(mrb.ETypeError(), "uninitialized ResumableParser")
@@ -1198,7 +1198,7 @@ func mrbResumableFeed(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func mrbResumableParse(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableParse(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return mrb.Raise(mrb.ETypeError(), "uninitialized ResumableParser")
@@ -1241,7 +1241,7 @@ func mrbResumableParse(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(done)
 }
 
-func mrbResumableValue(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableValue(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil || !rp.hasValue {
 		return mrb.Raise(mrb.EArgumentError(), "no value available")
@@ -1253,7 +1253,7 @@ func mrbResumableValue(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return v
 }
 
-func mrbResumableValueP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableValueP(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return mrb.FalseValue()
@@ -1261,7 +1261,7 @@ func mrbResumableValueP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(rp.hasValue)
 }
 
-func mrbResumableClear(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableClear(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return self
@@ -1281,7 +1281,7 @@ func mrbResumableClear(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func mrbResumableRest(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableRest(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil || rp.pos >= len(rp.buf) {
 		return mrb.StrNew("")
@@ -1289,7 +1289,7 @@ func mrbResumableRest(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BytesValue(rp.buf[rp.pos:])
 }
 
-func mrbResumableEOSP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableEOSP(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return mrb.TrueValue()
@@ -1297,7 +1297,7 @@ func mrbResumableEOSP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(rp.pos >= len(rp.buf))
 }
 
-func mrbResumableEmptyP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableEmptyP(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return mrb.TrueValue()
@@ -1305,7 +1305,7 @@ func mrbResumableEmptyP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(!rp.hasValue && len(rp.frames) == 0 && rp.pos >= len(rp.buf))
 }
 
-func mrbResumablePartialValueP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumablePartialValueP(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return mrb.FalseValue()
@@ -1313,7 +1313,7 @@ func mrbResumablePartialValueP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbV
 	return mrb.BoolValue(len(rp.frames) > 0)
 }
 
-func mrbResumablePartialValue(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumablePartialValue(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return mrb.NilValue()
@@ -1334,7 +1334,7 @@ func mrbResumablePartialValue(mrb *oruby.MrbState, self oruby.Value) oruby.MrbVa
 	return v
 }
 
-func mrbResumableParsedBytes(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbResumableParsedBytes(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rp := getResumableParser(mrb, self)
 	if rp == nil {
 		return mrb.FixnumValue(0)

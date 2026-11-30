@@ -176,7 +176,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 	mrb.ConstSet(cls, mrb.Intern("Id"), id)
 	errCls := mrb.DefineClassUnder(cls, "Error", mrb.ExcGet("StandardError"))
 
-	cls.DefineClassMethod("must_C_version", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineClassMethodV("must_C_version", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return self
 	}, mrb.ArgsNone())
 
@@ -189,7 +189,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return sc
 	}
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		args := mrb.GetArgs()
 		sv, err := toStrArg(mrb, args.Item(0))
 		if err != nil {
@@ -207,7 +207,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return self
 	}, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1))
 
-	cls.DefineMethod("initialize_copy", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("initialize_copy", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		otherVal := mrb.GetArgsFirst()
 		other := getSC(mrb, otherVal)
 		cp := &scanner{
@@ -225,15 +225,15 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("fixed_anchor?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("fixed_anchor?", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return mrb.BoolValue(getSC(mrb, self).fixedAnchor)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("string", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("string", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return mrb.GetIV(self, "@string")
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("string=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("string=", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		arg := mrb.GetArgsFirst()
 		sv, err := toStrArg(mrb, arg)
 		if err != nil {
@@ -286,7 +286,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 	cls.DefineMethod("pos=", setPosFn, mrb.ArgsReq(1))
 	cls.DefineMethod("pointer=", setPosFn, mrb.ArgsReq(1))
 
-	cls.DefineMethod("charpos", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("charpos", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		s := sc.rawString(mrb, self)
 		p := sc.pos
@@ -308,7 +308,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return sz
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("reset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("reset", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		sc.pos = 0
 		sc.clearMatch()
@@ -324,7 +324,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 	cls.DefineMethod("terminate", termFn, mrb.ArgsNone())
 	cls.DefineMethod("clear", termFn, mrb.ArgsNone())
 
-	cls.DefineMethod("unscan", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("unscan", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		if !sc.matched {
 			return mrb.Raise(errCls, "unscan error: not scanned yet")
@@ -341,12 +341,12 @@ func initStrscan(mrb *oruby.MrbState) any {
 	cls.DefineMethod("eos?", eosFn, mrb.ArgsNone())
 	cls.DefineMethod("empty?", eosFn, mrb.ArgsNone())
 
-	cls.DefineMethod("rest?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("rest?", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		return mrb.BoolValue(sc.pos < len(sc.rawString(mrb, self)))
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("rest", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("rest", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		s := sc.rawString(mrb, self)
 		if sc.pos >= len(s) {
@@ -499,7 +499,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 	}, mrb.ArgsReq(3))
 
 	// Single char / byte helpers
-	cls.DefineMethod("getch", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("getch", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		s := sc.rawString(mrb, self)
 		if sc.pos >= len(s) {
@@ -552,7 +552,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 	cls.DefineMethod("get_byte", getByteFn, mrb.ArgsNone())
 	cls.DefineMethod("getbyte", getByteFn, mrb.ArgsNone())
 
-	cls.DefineMethod("scan_byte", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("scan_byte", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		s := sc.rawString(mrb, self)
 		if sc.pos >= len(s) {
@@ -569,7 +569,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return mrb.FixnumValue(int(b))
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("peek_byte", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("peek_byte", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		s := sc.rawString(mrb, self)
 		if sc.pos >= len(s) {
@@ -667,11 +667,11 @@ func initStrscan(mrb *oruby.MrbState) any {
 	}, mrb.ArgsKey(0, 1))
 
 	// Match data accessors
-	cls.DefineMethod("matched?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("matched?", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return mrb.BoolValue(getSC(mrb, self).matched)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("matched", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("matched", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		if !sc.matched || len(sc.loc) < 2 {
 			return mrb.NilValue()
@@ -679,7 +679,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return sc.sliceRubyChecked(mrb, self, sc.matchBase+sc.loc[0], sc.loc[1]-sc.loc[0])
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("matched_size", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("matched_size", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		if !sc.matched || len(sc.loc) < 2 {
 			return mrb.NilValue()
@@ -699,7 +699,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return mrb.FixnumValue(end - start)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("pre_match", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("pre_match", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		if !sc.matched || len(sc.loc) < 2 {
 			return mrb.NilValue()
@@ -707,7 +707,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return sc.sliceRuby(mrb, self, 0, sc.matchBase+sc.loc[0])
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("post_match", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("post_match", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		if !sc.matched || len(sc.loc) < 2 {
 			return mrb.NilValue()
@@ -767,7 +767,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return sc.sliceRubyChecked(mrb, self, sc.matchBase+s, e-s), nil
 	}
 
-	cls.DefineMethod("[]", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("[]", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		v, err := groupAt(mrb, self, sc, mrb.GetArgsFirst())
 		if err != nil {
@@ -776,7 +776,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return v
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("integer_at", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("integer_at", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		args := mrb.GetArgs()
 		sc := getSC(mrb, self)
 		v, err := groupAt(mrb, self, sc, args.Item(0))
@@ -801,7 +801,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return res
 	}, mrb.ArgsArg(1, 1))
 
-	cls.DefineMethod("size", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("size", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		if !sc.matched {
 			return mrb.NilValue()
@@ -866,7 +866,7 @@ func initStrscan(mrb *oruby.MrbState) any {
 		return h
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("inspect", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethodV("inspect", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		sc := getSC(mrb, self)
 		s := sc.rawString(mrb, self)
 		if sc.pos >= len(s) {

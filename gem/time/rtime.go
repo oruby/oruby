@@ -52,7 +52,7 @@ func timeValue(mrb *oruby.MrbState, self oruby.Value, t time.Time) oruby.Value {
 	return mrb.DataValue(t)
 }
 
-func timeEq(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeEq(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	t2, err := getTimeCheck(mrb, mrb.GetArgsFirst())
 	if err != nil {
@@ -82,7 +82,7 @@ func timeCmp(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return oruby.Integer(0)
 }
 
-func timePlus(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timePlus(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	v := mrb.GetArgsFirst()
 
@@ -116,7 +116,7 @@ func timePlus(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Raisef(mrb.EArgumentError(), "invalid argument %v", mrb.Data(v))
 }
 
-func timeMinus(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeMinus(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	v := mrb.GetArgsFirst()
 
@@ -161,136 +161,136 @@ func timeToS(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return timeInspect(mrb, self)
 }
 
-func timeAsctime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeAsctime(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return mrb.StrNew(t.Format("Mon Jan _2 15:04:05 2006"))
 }
 
-func timeDay(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeDay(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return mrb.FixnumValue(t.Day())
 }
 
-func timeGetlocal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeGetlocal(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return timeValue(mrb, self, t.Local())
 }
 
-func timeGetutc(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeGetutc(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return timeValue(mrb, self, t.UTC())
 }
 
-func timeHour(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeHour(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Integer(t.Hour())
 }
 
-func timeLocaltime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeLocaltime(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	setTime(mrb, self, t.Local())
 	return self
 }
 
-func timeMin(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeMin(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Integer(t.Minute())
 }
 
-func timeMon(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeMon(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Integer(int(t.Month()))
 }
 
-func timeSec(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeSec(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Integer(t.Second())
 }
 
-func timeToI(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeToI(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Int64(t.Unix())
 }
 
 // seconds plus the fraction, as MRI's to_f (and without UnixNano, which
 // overflows after 2262)
-func timeToF(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeToF(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return mrb.FloatValue(float64(t.Unix()) + float64(t.Nanosecond())/1e9)
 }
 
-func timeUsec(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeUsec(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Int64(int64(t.Nanosecond() / 1000))
 }
 
-func timeNsec(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeNsec(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Int64(int64(t.Nanosecond()))
 }
 
-func timeUtc(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeUtc(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	setTime(mrb, self, t.UTC())
 	return self
 }
 
-func timeIsUtc(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsUtc(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(t.Location() == time.UTC)
 }
 
-func timeWday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeWday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Integer(int(t.Weekday()))
 }
 
-func timeYday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeYday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Integer(t.YearDay())
 }
 
-func timeYear(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeYear(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Integer(t.Year())
 }
 
-func timeIsSunday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsSunday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(t.Weekday() == time.Sunday)
 }
 
-func timeIsMonday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsMonday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(t.Weekday() == time.Monday)
 }
 
-func timeIsTuesday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsTuesday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(t.Weekday() == time.Tuesday)
 }
 
-func timeIsWednesday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsWednesday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(t.Weekday() == time.Wednesday)
 }
 
-func timeIsThursday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsThursday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(t.Weekday() == time.Thursday)
 }
 
-func timeIsFriday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsFriday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(t.Weekday() == time.Friday)
 }
 
-func timeIsSaturday(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsSaturday(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(t.Weekday() == time.Saturday)
 }
 
-func timeZone(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeZone(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	zone, _ := t.Zone()
 	return mrb.StrNew(zone)
@@ -320,7 +320,7 @@ func isDST(t time.Time) bool {
 	return false
 }
 
-func timeIsDst(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeIsDst(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	return oruby.Bool(isDST(t))
 }

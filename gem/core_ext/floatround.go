@@ -16,8 +16,8 @@ import (
 
 func initFloatRound(mrb *oruby.MrbState) {
 	fc := mrb.FloatClass()
-	mrb.DefineMethod(fc, "__oruby_dec_round", floatDecRound, oruby.ArgsReq(2))
-	mrb.DefineMethod(fc, "__oruby_dec_floor_ceil", floatDecFloorCeil, oruby.ArgsReq(2))
+	mrb.DefineMethodV(fc, "__oruby_dec_round", floatDecRound, oruby.ArgsReq(2))
+	mrb.DefineMethodV(fc, "__oruby_dec_floor_ceil", floatDecFloorCeil, oruby.ArgsReq(2))
 }
 
 // shortestDigits: the significant digits of f's shortest representation and
@@ -44,7 +44,7 @@ func decimalFloat(neg bool, head int64, ndigits int) float64 {
 
 // Float#__oruby_dec_round(ndigits, half): ndigits > 0, a finite self; half
 // is :up, :even or :down
-func floatDecRound(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func floatDecRound(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	args := mrb.GetArgs()
 	ndigits := args.Item(0).Int()
 	mode := mrb.SymString(args.Item(1).Symbol())
@@ -80,7 +80,7 @@ func floatDecRound(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // Float#__oruby_dec_floor_ceil(ndigits, ceil): ndigits > 0, a finite self
-func floatDecFloorCeil(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func floatDecFloorCeil(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	args := mrb.GetArgs()
 	ndigits := args.Item(0).Int()
 	ceil := args.Item(1).Bool()

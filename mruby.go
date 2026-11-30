@@ -48,6 +48,12 @@ const (
 // MrbFuncT is default oruby function type mrb_func_t
 type MrbFuncT func(mrb *MrbState, self Value) MrbValue
 
+// MrbFuncV is MrbFuncT with a concrete return value. Converting a Value to
+// the MrbValue interface allocates (the mrb_value is 16 bytes), which on hot
+// methods is about 15% of the Go-method call; MrbFuncV avoids it. Define one
+// with DefineMethodV, DefineClassMethodV or DefineModuleFunctionV.
+type MrbFuncV func(mrb *MrbState, self Value) Value
+
 // MrbAtexitFunc is function run at oruby state exit
 type MrbAtexitFunc func(mrb *MrbState)
 
@@ -66,6 +72,7 @@ type MrbState struct {
 	hooks             map[unsafe.Pointer]interface{}
 	funcs             []interface{}
 	cfuncs            []MrbFuncT
+	vfuncs            []MrbFuncV // parallel to cfuncs where set (linkrefs.go registerMrbFuncV)
 	matrix            [][]interface{}
 	exitChan          chan struct{}
 	injectVMChan      chan RProc
@@ -126,6 +133,7 @@ func NewCore() (*MrbState, error) {
 		make(map[unsafe.Pointer]interface{}),
 		make([]interface{}, 0, 255),
 		make([]MrbFuncT, 0, 255),
+		nil,
 		make([][]interface{}, 500),
 		make(chan struct{}),
 		nil,
@@ -765,6 +773,7 @@ func (mrb *MrbState) Close() {
 		mrb.hooks = nil
 		mrb.funcs = nil
 		mrb.cfuncs = nil
+		mrb.vfuncs = nil
 		mrb.funcIndex = nil
 		mrb.features = nil
 	}
@@ -1508,6 +1517,13 @@ func go_mrb_func_env_callback(mrbidx C.mrb_int, self C.mrb_value, idx C.int) (cr
 
 	fx := mrb.getMrbFuncT(uint(idx))
 	if fx == nil {
+		if fv := mrb.getMrbFuncV(uint(idx)); fv != nil {
+			prevHas := mrb.hasFastArgs
+			mrb.hasFastArgs = false
+			res := fv(mrb, Value{self}).v
+			mrb.hasFastArgs = prevHas
+			return res
+		}
 		method := mrb.SymString(mrb.GetMID())
 		return mrb.Raisef(mrb.ERuntimeError(), "go_mrb_func_env_callback: Function '%v' reference not found.", method).v
 	}
@@ -1578,6 +1594,26 @@ func (mrb *MrbState) DefineMethod(klass RClass, name string, f MrbFuncT, aspec M
 	mrb.registerGoMethod(uintptr(unsafe.Pointer(klass.p)), sym, f)
 	C._mrb_method_new_cfunc(mrb.p, klass.p, C.mrb_sym(sym), C.int(idx), C.mrb_aspec(aspec))
 	// C.mrb_define_method() called through helper
+}
+
+// DefineMethodV is DefineMethod for an MrbFuncV (no interface boxing of the
+// result).
+func (mrb *MrbState) DefineMethodV(klass RClass, name string, f MrbFuncV, aspec MrbAspec) {
+	idx := mrb.registerMrbFuncV(f)
+	C._mrb_method_new_cfunc(mrb.p, klass.p, C.mrb_sym(mrb.Intern(name)), C.int(idx), C.mrb_aspec(aspec))
+}
+
+// DefineClassMethodV is DefineClassMethod for an MrbFuncV.
+func (mrb *MrbState) DefineClassMethodV(klass RClass, name string, f MrbFuncV, aspec MrbAspec) {
+	idx := mrb.registerMrbFuncV(f)
+	C._define_class_method(mrb.p, klass.p, C.mrb_sym(mrb.Intern(name)), C.int(idx), C.mrb_aspec(aspec))
+}
+
+// DefineModuleFunctionV is DefineModuleFunction for an MrbFuncV.
+func (mrb *MrbState) DefineModuleFunctionV(klass RClass, name string, f MrbFuncV, aspec MrbAspec) {
+	mrb.DefineClassMethodV(klass, name, f, aspec)
+	mrb.DefineMethodV(klass, name, f, aspec)
+	C._mrb_make_method_private(mrb.p, klass.p, C.mrb_sym(mrb.Intern(name)))
 }
 
 // DefineClassMethod creates new oruby class method

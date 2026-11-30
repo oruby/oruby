@@ -35,7 +35,7 @@ func timeStrftime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(strftime.Format(format, Fields(t)))
 }
 
-func timeUTCOffset(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeUTCOffset(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t, err := getTimeCheck(mrb, self)
 	if err != nil {
 		return mrb.RaiseError(err)

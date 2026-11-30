@@ -13,13 +13,13 @@ import (
 // broken-down time, and instance variables on the String for what they do
 // not hold (offset, zone, nanoseconds, a year outside 1900..67435).
 func initMarshal(mrb *oruby.MrbState, t oruby.RClass) {
-	t.DefineMethod("_dump", timeDump, mrb.ArgsOpt(1))
+	t.DefineMethodV("_dump", timeDump, mrb.ArgsOpt(1))
 	t.DefineClassMethod("_load", timeLoad, mrb.ArgsReq(1))
 	// private, as in MRI: Marshal calls them
 	mrb.LoadString("class Time; private :_dump; class << self; private :_load; end; end")
 }
 
-func timeDump(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	t := getTime(mrb, self)
 	u := t.UTC()
 	year := u.Year()

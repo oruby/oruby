@@ -13,7 +13,7 @@ import (
 // with an optional fraction and a decimal p exponent; an underscore only
 // between digits. nil (or ArgumentError when raise) for anything else.
 func initNumconv(mrb *oruby.MrbState) {
-	mrb.DefineClassMethod(mrb.KernelModule(), "__oruby_str_to_f", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mrb.DefineClassMethodV(mrb.KernelModule(), "__oruby_str_to_f", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		a := mrb.GetArgs()
 		s := mrb.String(a.Item(0))
 		raise := a.Item(1).Bool()
