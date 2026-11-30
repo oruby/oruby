@@ -883,6 +883,53 @@ class Array
     end
   end
 
+  # Enumerable#flat_map (39_enum_range.rb) takes each element as |*args|; an
+  # Array yields one element at a time, so yield it directly (same to_ary rules)
+  def flat_map(&block)
+    return to_enum(:flat_map) { size } unless block
+
+    out = []
+    each do |e|
+      res = yield(e)
+      if Array === res
+        out.concat(res)
+      elsif res.respond_to?(:to_ary)
+        ary = res.to_ary
+        if ary.nil?
+          out << res
+        elsif Array === ary
+          out.concat(ary)
+        else
+          cname = Kernel.__cname(res)
+          raise TypeError, "can't convert #{cname} into Array (#{cname}#to_ary gives #{Kernel.__cname(ary)})"
+        end
+      else
+        out << res
+      end
+    end
+    out
+  end
+  alias collect_concat flat_map
+
+  # the windows are native slices (Enumerable#each_cons keeps and dups a buffer
+  # for every element)
+  def each_cons(n, &block)
+    n = Kernel.__to_int(n)
+    raise ArgumentError, "invalid size" if n <= 0
+    unless block
+      return to_enum(:each_cons, n) do
+        sz = size
+        sz < n ? 0 : sz - n + 1
+      end
+    end
+    i = 0
+    while i + n <= size
+      yield self[i, n]
+      i += 1
+    end
+    self
+  end
+
   alias __orig_sample sample
   def sample(*args)
     opts = {}
@@ -1199,21 +1246,33 @@ class Array
   end
 
   def uniq(&block)
+    if block
+      # a Hash keyed by the block's value does the hash/eql? bookkeeping
+      seen = {}
+      res = []
+      each do |x|
+        v = yield(x)
+        unless seen.key?(v)
+          seen[v] = true
+          res << x
+        end
+      end
+      return res
+    end
     seen = {}
     res = []
     each do |x|
-      val = block_given? ? yield(x) : x
-      h = (val.hash rescue nil)
+      h = (x.hash rescue nil)
       found = false
       bucket = (seen[h] ||= [])
       bucket.each do |item|
-        if (item.equal?(val) rescue false) || (item.eql?(val) rescue false)
+        if (item.equal?(x) rescue false) || (item.eql?(x) rescue false)
           found = true
           break
         end
       end
       unless found
-        bucket << val
+        bucket << x
         res << x
       end
     end

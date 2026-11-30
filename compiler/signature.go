@@ -110,5 +110,18 @@ func methodSignature(u *IRepUnit, strict bool) (aspec uint32, params string) {
 // runtime when a compiled method is defined.
 func signatureLiteral(u *IRepUnit, strict bool) string {
 	aspec, params := methodSignature(u, strict)
-	return fmt.Sprintf("oruby.AotSig{Aspec: 0x%x, KeyReq: %v, Params: %q, Known: true}", aspec, strings.Contains(params, "keyreq:"), params)
+	return fmt.Sprintf("oruby.AotSig{Aspec: 0x%x, KeyReq: %v, Params: %q, Known: true, Direct: %v}", aspec, strings.Contains(params, "keyreq:"), params, unitRunsDirect(u))
+}
+
+// unitRunsDirect reports whether the body of block u can be run from Go by
+// proc.call: nothing in it leaves through the VM's control flow (break, the
+// non-local return of a proc, unwinding).
+func unitRunsDirect(u *IRepUnit) bool {
+	for _, ins := range u.Instructions {
+		switch ins.Op {
+		case OpBREAK, OpRETURN_BLK, OpJMPUW:
+			return false
+		}
+	}
+	return true
 }

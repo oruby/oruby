@@ -336,6 +336,78 @@ def rg_value_used(n)
   r
 end
 
+# proc.call runs compiled blocks and lambdas from Go
+def pc_lambda(n)
+  total = 0
+  add = ->(x) { total += x }
+  n.times { |i| add.call(i) }
+  total
+end
+
+def pc_two(n)
+  f = ->(a, b) { a * b + 1 }
+  f.call(n, 3) + f.(2, 2) + f[1, 1]
+end
+
+def pc_proc_splat(n)
+  pr = proc { |a, b| [a, b] }
+  [pr.call([1, 2]), pr.call(1), pr.call(1, 2, 3), pr.call, n]
+end
+
+def pc_lambda_return(n)
+  l = lambda { |x| return x * 2 if x > 1; 0 }
+  [l.call(n), l.call(0)]
+end
+
+def pc_next(n)
+  pr = proc { |x| next 7 if x > 1; x }
+  [pr.call(n), pr.call(0)]
+end
+
+def pc_break_proc(n)
+  pr = proc { |x| break x }
+  begin
+    pr.call(n)
+  rescue LocalJumpError
+    :local_jump
+  end
+end
+
+def pc_arity(n)
+  l = ->(a, b) { a + b }
+  begin
+    l.call(n)
+  rescue ArgumentError => e
+    e.message
+  end
+end
+
+def pc_raise(n)
+  l = ->(x) { raise "boom #{x}" }
+  begin
+    l.call(n)
+  rescue => e
+    e.message
+  end
+end
+
+def pc_self(n)
+  l = -> { self.class }
+  l.call
+end
+
+def pc_method_to_proc(n)
+  m = 5.method(:+).to_proc
+  m.call(n)
+end
+
+def pc_counter
+  count = 0
+  inc = -> { count += 1 }
+  3.times { inc.call }
+  count
+end
+
 # next, break, each_with_index and inject in inlined blocks
 def nb_loop(n)
   s = 0
@@ -562,6 +634,18 @@ raise "sp_utf8" unless sp_utf8("éé") == 24
 raise "sp_build" unless sp_build("ab", 3) == "ab,ab,ab," && sp_build("", 2) == ",,"
 class SpSub < String; def size; 42; end; end
 raise "sp subclass override is seen" unless sp_len(SpSub.new("abc")) == 42
+
+raise "pc_lambda" unless pc_lambda(100) == 4950 && pc_lambda(0) == 0
+raise "pc_two" unless pc_two(4) == 13 + 5 + 2
+raise "pc_proc_splat" unless pc_proc_splat(9) == [[1, 2], [1, nil], [1, 2], [nil, nil], 9]
+raise "pc_lambda_return" unless pc_lambda_return(5) == [10, 0]
+raise "pc_next" unless pc_next(5) == [7, 0]
+raise "pc_break_proc" unless pc_break_proc(3) == :local_jump
+raise "pc_arity" unless pc_arity(1).include?("wrong number of arguments (given 1, expected 2)")
+raise "pc_raise" unless pc_raise(4) == "boom 4"
+raise "pc_self" unless pc_self(0) == Object
+raise "pc_method_to_proc" unless pc_method_to_proc(2) == 7
+raise "pc_counter" unless pc_counter == 3
 
 raise "nb_loop" unless nb_loop(10) == 4 && nb_loop(2) == 1
 raise "nb_each" unless nb_each(1) == 5 + 7 + 8 + 1
@@ -803,6 +887,17 @@ class Array
   end
 end
 raise "<< redefined" unless pusher(4) == 208 && squares(3) == [100, 101, 104]
+
+class Proc
+  alias_method :__orig_call, :call
+  def call(*a)
+    [:patched] + a
+  end
+end
+raise "Proc#call redefined is seen" unless pc_lambda(3) == 0
+class Proc
+  alias_method :call, :__orig_call
+end
 
 class Range
   def each

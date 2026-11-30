@@ -1037,7 +1037,7 @@ func stringScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	groups := r.numSubexp() > 0
 	var md oruby.Value
 	enc := encName(mrb, strEnc(mrb, self))
-	for _, result := range results {
+	for i, result := range results {
 		m := NewMatchData(r, s, result, 0)
 		m.enc = enc
 		var item oruby.MrbValue
@@ -1054,14 +1054,19 @@ func stringScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		} else {
 			item = mdStr(mrb, m, s[result[0]:result[1]])
 		}
-		md = mrb.NewInstance("MatchData", m).Value()
 		if !block.IsNil() {
+			md = mrb.NewInstance("MatchData", m).Value()
 			setLastMatch(mrb, md)
 			v := mrb.Yield(block, item)
 			if mrb.HasExc() {
 				return v
 			}
 		} else {
+			// without a block only the last match is observable ($~): the
+			// others need no MatchData object
+			if i == len(results)-1 {
+				md = mrb.NewInstance("MatchData", m).Value()
+			}
 			ret.Push(item)
 		}
 	}

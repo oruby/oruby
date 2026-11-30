@@ -3,9 +3,16 @@ class Hash
   # Zip::ExtraField overriding #size, Mail::ParameterHash overriding #[])
   # otherwise infinitely recurse through Hash#each.
   alias __oruby_hash_keys keys
+  alias __oruby_hash_values values
   alias __oruby_hash_aref []
   alias __oruby_hash_key_p key?
-  private :__oruby_hash_keys, :__oruby_hash_aref, :__oruby_hash_key_p
+  private :__oruby_hash_keys, :__oruby_hash_aref, :__oruby_hash_key_p, :__oruby_hash_values
+
+  # the pairs, built by the native keys/values and Array#zip instead of an
+  # Enumerable#each that yields them one by one
+  def to_a
+    __oruby_hash_keys.zip(__oruby_hash_values)
+  end
 
   def each(&block)
     return to_enum(:each) { size } unless block

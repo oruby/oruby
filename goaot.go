@@ -217,6 +217,7 @@ type aotState struct {
 	symCall           MrbSym
 	topCx             *AotCtx
 	blocks            map[int64]*aotBlockData
+	procCache         [aotProcCacheSize]aotProcCacheEnt // compiled block proc address -> its block data
 	nextBlock         int64
 	trampIdx          int
 	methods           []*aotMethod
@@ -693,6 +694,9 @@ type AotSig struct {
 	KeyReq bool // a keyword is required: it counts in the arity
 	Params string
 	Known  bool
+	// Direct: the compiled body has no break and no non-local return, so
+	// proc.call may run it from Go without the VM (aotProcCallDirect)
+	Direct bool
 }
 
 // info is the argument spec as the env of a compiled method or block keeps
@@ -888,12 +892,17 @@ var aotGCStress = os.Getenv("ORUBY_AOT_GCSTRESS") != ""
 var aotGCStressFull = os.Getenv("ORUBY_AOT_GCSTRESS") == "full"
 
 func (mrb *MrbState) aotStress() {
-	if aotGCStress {
-		if aotGCStressFull {
-			C.mrb_full_gc(mrb.p)
-		} else {
-			C.mrb_incremental_gc(mrb.p)
-		}
+	if aotGCStress { // a plain test, so the caller inlines it
+		mrb.aotStressSlow()
+	}
+}
+
+//go:noinline
+func (mrb *MrbState) aotStressSlow() {
+	if aotGCStressFull {
+		C.mrb_full_gc(mrb.p)
+	} else {
+		C.mrb_incremental_gc(mrb.p)
 	}
 }
 
@@ -1355,7 +1364,23 @@ func (mrb *MrbState) AotProtectRegs(ai int32, r []Value) bool {
 	return false
 }
 
+// aotProcCache answers "is this Proc a compiled block, and which" without the
+// cgo call and map lookup of the general path. An entry is made when the proc
+// is created and removed when its handle is freed (go_aot_handle_free), which
+// happens before the address can be given to another object.
+const aotProcCacheSize = 512
+
+type aotProcCacheEnt struct {
+	p  uintptr
+	bd *aotBlockData
+}
+
+func aotProcSlot(p uintptr) int { return int(p>>4) & (aotProcCacheSize - 1) }
+
 type aotBlockData struct {
+	procPtr   uintptr
+	direct    bool // proc.call may run fn from Go: a lambda of only required parameters (see aotProcCallDirect)
+	req       int  // its number of parameters
 	fn        AotFunc
 	outerSelf Value
 	cx        *AotCtx
@@ -1369,6 +1394,11 @@ func go_aot_handle_free(stateIdx C.mrb_int, id C.mrb_int) {
 		return
 	}
 	if mrb.aot != nil {
+		if bd := mrb.aot.blocks[int64(id)]; bd != nil {
+			if e := &mrb.aot.procCache[aotProcSlot(bd.procPtr)]; e.bd == bd {
+				*e = aotProcCacheEnt{}
+			}
+		}
 		delete(mrb.aot.blocks, int64(id))
 	}
 }
@@ -1415,9 +1445,17 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	}
 	st.nextBlock++
 	id := st.nextBlock
-	st.blocks[id] = &aotBlockData{fn: fn, outerSelf: outerSelf, cx: cx, env: env}
+	// The VM checks a lambda's arity and applies the block argument rules
+	// (|a,|, auto-splat, to_ary) before the body runs; the direct call does
+	// neither, so it is only for a lambda of required parameters called with
+	// exactly that many arguments, where there is nothing to apply.
+	bd := &aotBlockData{fn: fn, outerSelf: outerSelf, cx: cx, env: env,
+		direct: sig.Direct && lambda && sig.Known && sig.Aspec&^(0x1f<<18) == 0, req: int(sig.Aspec >> 18 & 0x1f)}
+	st.blocks[id] = bd
 	params := mrb.aotSigValue(sig)
 	p := C._aot_proc_new(mrb.p, C.mrb_int(st.trampIdx), C.mrb_int(id), envVal.v, outerSelf.v, C.mrb_bool(lambda), C.mrb_bool(sig.Known), sig.info(), params.v)
+	bd.procPtr = uintptr(unsafe.Pointer(p))
+	st.procCache[aotProcSlot(bd.procPtr)] = aotProcCacheEnt{p: bd.procPtr, bd: bd}
 	return mrbObjValue(unsafe.Pointer(p))
 }
 
@@ -1620,17 +1658,29 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 	return res, err, true
 }
 
+// aotBlockOf is the block data of a compiled block Proc, or nil.
+func (mrb *MrbState) aotBlockOf(blk Value) *aotBlockData {
+	st := mrb.aot
+	if blk.v.tt == C.MRB_TT_PROC && blk.Pointer() > 65536 {
+		p := uintptr(aotObjPtr(blk))
+		if e := &st.procCache[aotProcSlot(p)]; e.p == p {
+			return e.bd
+		}
+	}
+	id := int64(C._aot_proc_block_id(blk.v))
+	if id < 0 {
+		return nil
+	}
+	return st.blocks[id]
+}
+
 // aotYieldDirect runs compiled block blk directly
 func (mrb *MrbState) aotYieldDirect(blk Value, args []Value) (res Value, err error, ok bool) {
 	st := mrb.aot
 	if st == nil || st.depth >= aotMaxDirectDepth {
 		return nilValue, nil, false
 	}
-	id := int64(C._aot_proc_block_id(blk.v))
-	if id < 0 {
-		return nilValue, nil, false
-	}
-	bd := st.blocks[id]
+	bd := mrb.aotBlockOf(blk)
 	if bd == nil {
 		return nilValue, nil, false
 	}
@@ -1644,6 +1694,29 @@ func (mrb *MrbState) aotYieldDirect(blk Value, args []Value) (res Value, err err
 	res, err = bd.fn(mrb, bd.outerSelf, args, nilValue, bd.cx, bd.env)
 	st.depth--
 	return res, err, true
+}
+
+// ORUBY_AOT_NO_DIRECT_PROC=1 turns the direct proc.call path off (a switch for
+// comparing a program with and without it)
+var aotNoDirectProc = os.Getenv("ORUBY_AOT_NO_DIRECT_PROC") != ""
+
+// aotProcCallDirect is recv.call(args) for a compiled block or lambda the
+// compiler marked Direct, while Proc#call is the builtin: the body runs from Go,
+// not through mrb_funcall_with_block into C and back (a Go-C-Go round trip of
+// 150+ ns a call).
+func (mrb *MrbState) aotProcCallDirect(recv Value, args []Value) (res Value, err error, ok bool) {
+	if aotNoDirectProc || recv.Type() != MrbTTProc || !mrb.AotCoreOK(AotCoreProcCall, recv) {
+		return nilValue, nil, false
+	}
+	st := mrb.aot
+	if st == nil || st.depth >= aotMaxDirectDepth || mrb.hasFastArgs {
+		return nilValue, nil, false
+	}
+	bd := mrb.aotBlockOf(recv)
+	if bd == nil || !bd.direct || len(args) != bd.req {
+		return nilValue, nil, false
+	}
+	return mrb.aotYieldDirect(recv, args)
 }
 
 // AotDepthEnter accounts a direct Go call between compiled methods; it

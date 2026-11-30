@@ -78,6 +78,7 @@ const (
 	AotCoreStrPlus  // String#+@
 	AotCoreHashNew  // Hash.new
 	AotCoreHashInit // Hash#initialize
+	AotCoreProcCall // Proc#call
 	AotCoreStrAdd   // String#+
 	AotCoreStrEq    // String#==
 	aotCoreCount
@@ -120,6 +121,7 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreIntToS, mrb.p.integer_class, "to_s")
 	regCls(AotCoreStrPlus, mrb.p.string_class, "+@")
 	regCls(AotCoreHashInit, mrb.p.hash_class, "initialize")
+	regCls(AotCoreProcCall, mrb.p.proc_class, "call")
 	regCls(AotCoreStrAdd, mrb.p.string_class, "+")
 	regCls(AotCoreStrEq, mrb.p.string_class, "==")
 	regCls(AotCoreAryInit, ac, "initialize")
@@ -356,9 +358,14 @@ func (mrb *MrbState) aotProtectSlow(v Value) Value {
 // falling back to C only when the arena needs to grow. Immediate values are
 // returned untouched.
 func (mrb *MrbState) aotProtect(v Value) Value {
-	if v.v.tt <= C.MRB_TT_CPTR {
+	if v.v.tt <= C.MRB_TT_CPTR { // an immediate: nothing to keep alive (small, so callers inline it)
 		return v
 	}
+	return mrb.aotProtectObj(v)
+}
+
+//go:noinline
+func (mrb *MrbState) aotProtectObj(v Value) Value {
 	idx := mrb.p.gc.arena_idx
 	if idx < mrb.p.gc.arena_capa && mrb.p.gc.arena != nil {
 		slot := (**C.struct_RBasic)(unsafe.Add(unsafe.Pointer(mrb.p.gc.arena), uintptr(idx)*unsafe.Sizeof((*C.struct_RBasic)(nil))))
@@ -664,6 +671,62 @@ func (mrb *MrbState) AotIVGetShaped(obj Value, sym MrbSym) (Value, bool) {
 	return mrb.aotProtect(Value{v}), true
 }
 
+// AotIVGetIC is AotIVGet with a cache for the call site: the slot of the
+// variable in the object's shape, found once (a shape never changes its layout),
+// so a repeated read of one variable on objects of one shape needs no walk of the
+// shape chain.
+func (mrb *MrbState) AotIVGetIC(obj Value, sym MrbSym, ic *AotIC) Value {
+	if obj.Type() == MrbTTObject && obj.Pointer() > 65536 {
+		up := aotObjPtr(obj)
+		if ((*(*uint32)(unsafe.Add(up, 8)))>>12)&(1<<5) != 0 { // MRB_FL_OBJ_SHAPED
+			if siv := *(**C.mrb_shaped_iv)(unsafe.Add(up, 16)); siv != nil {
+				if uintptr(unsafe.Pointer(siv.shape)) != ic.shape {
+					idx := mrb.aotShapeLookup(siv.shape, C.mrb_sym(sym))
+					if idx < 0 {
+						return nilValue
+					}
+					ic.shape, ic.slot = uintptr(unsafe.Pointer(siv.shape)), int32(idx)
+				}
+				v := *(*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(ic.slot)*unsafe.Sizeof(C.mrb_value{})))
+				if v.tt == C.MRB_TT_UNDEF {
+					return nilValue
+				}
+				return mrb.aotProtect(Value{v})
+			}
+			return nilValue
+		}
+	}
+	return mrb.AotIVGet(obj, sym)
+}
+
+// AotIVSetFastIC is AotIVSetFast with a cache for the call site (see AotIVGetIC).
+func (mrb *MrbState) AotIVSetFastIC(obj Value, sym MrbSym, val Value, ic *AotIC) bool {
+	if obj.Type() != MrbTTObject || obj.Pointer() <= 65536 {
+		return false
+	}
+	up := aotObjPtr(obj)
+	word := *(*uint32)(unsafe.Add(up, 8))
+	if word&(1<<11) != 0 || (word>>12)&(1<<5) == 0 { // frozen, or not shaped
+		return false
+	}
+	siv := *(**C.mrb_shaped_iv)(unsafe.Add(up, 16))
+	if siv == nil {
+		return false
+	}
+	if uintptr(unsafe.Pointer(siv.shape)) != ic.shape {
+		idx := mrb.aotShapeLookup(siv.shape, C.mrb_sym(sym))
+		if idx < 0 {
+			return false
+		}
+		ic.shape, ic.slot = uintptr(unsafe.Pointer(siv.shape)), int32(idx)
+	}
+	*(*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(ic.slot)*unsafe.Sizeof(C.mrb_value{}))) = val.v
+	if val.v.tt > C.MRB_TT_CPTR && (word&(7<<8)) == (4<<8) { // MRB_GC_BLACK
+		mrb.aotWBSlow(obj)
+	}
+	return true
+}
+
 // AotIVSetImmediate writes an immediate Value (Fixnum/Float/Bool/Nil/Symbol)
 // into an existing slot of a non-frozen shaped RObject in pure Go (zero cgo,
 // no GC write barrier needed for immediates). Returns false if frozen, unshaped,
@@ -903,13 +966,42 @@ func (mrb *MrbState) aotMethodIdxFromCache(recv Value, mid MrbSym, fcall bool) (
 // AotIC is a per-call-site monomorphic inline cache for calls with up to two
 // arguments to attr_reader, attr_writer, Struct/Data accessors, and compiled AOT
 // methods.
-type AotIC struct {
+type aotICEntry struct {
 	cls    uintptr
 	mcIdx  uint32
 	kind   uint8 // 0=empty, 1=attr_reader, 2=attr_writer, 3=struct/data_ref, 4=compiled
 	method C.mrb_method_t
 	slot   int32
 	shape  uintptr
+}
+
+// AotIC is the cache of one call site: up to four entries, one per receiver
+// class seen (a monomorphic site, the common case, uses only the first).
+type AotIC struct {
+	aotICEntry
+	next *AotIC
+}
+
+// polySlot returns the entry of the chain to fill for receiver class cls: the
+// one already holding it, else an empty one, else a new one (up to four; the
+// last is reused beyond that).
+func (ic *AotIC) polySlot(cls uintptr) *AotIC {
+	n := 0
+	c := ic
+	for {
+		if c.kind == 0 || c.cls == cls {
+			return c
+		}
+		n++
+		if c.next == nil {
+			if n >= 4 {
+				return c
+			}
+			c.next = &AotIC{}
+			return c.next
+		}
+		c = c.next
+	}
 }
 
 //go:noinline
@@ -1000,17 +1092,20 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 	mrb.aotStress()
 	if ic != nil && ic.kind != 0 && (mrb.p.refined_mids[0]|mrb.p.refined_mids[1]|mrb.p.refined_mids[2]|mrb.p.refined_mids[3]) == 0 {
 		oc := mrb.aotReceiverClass(recv)
-		if oc != nil && uintptr(unsafe.Pointer(oc)) == ic.cls {
-			mc := &mrb.p.cache[ic.mcIdx]
-			if mc.c == oc && mc.mid == C.mrb_sym(mid) && mc.m == ic.method {
-				switch ic.kind {
+		for c := ic; c != nil && oc != nil; c = c.next {
+			if c.kind == 0 || uintptr(unsafe.Pointer(oc)) != c.cls {
+				continue
+			}
+			mc := &mrb.p.cache[c.mcIdx]
+			if mc.c == oc && mc.mid == C.mrb_sym(mid) && mc.m == c.method {
+				switch c.kind {
 				case 1: // attr_reader
 					if recv.Type() == MrbTTObject && recv.Pointer() > 65536 {
 						up := aotObjPtr(recv)
 						if (((*(*uint32)(unsafe.Add(up, 8))) >> 12) & (1 << 5)) != 0 {
 							siv := *(**C.mrb_shaped_iv)(unsafe.Add(up, 16))
-							if siv != nil && uintptr(unsafe.Pointer(siv.shape)) == ic.shape {
-								v := *(*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(ic.slot)*unsafe.Sizeof(C.mrb_value{})))
+							if siv != nil && uintptr(unsafe.Pointer(siv.shape)) == c.shape {
+								v := *(*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(c.slot)*unsafe.Sizeof(C.mrb_value{})))
 								if v.tt == C.MRB_TT_UNDEF {
 									return nilValue, nil
 								}
@@ -1019,11 +1114,11 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 						}
 					}
 				case 3: // Struct / Data reader
-					if v, ok := mrb.aotStructSlotRef(recv, int(ic.slot)); ok {
+					if v, ok := mrb.aotStructSlotRef(recv, int(c.slot)); ok {
 						return v, nil
 					}
 				case 4: // compiled method
-					if res, err, ok := mrb.aotCall0ICCompiled(recv, ic.slot); ok {
+					if res, err, ok := mrb.aotCall0ICCompiled(recv, c.slot); ok {
 						return res, err
 					}
 				}
@@ -1035,6 +1130,16 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 
 //go:noinline
 func (mrb *MrbState) aotCall0ICSlow(self, recv Value, mid MrbSym, fcall bool, ic *AotIC) (Value, error) {
+	if ic != nil {
+		if oc := mrb.aotReceiverClass(recv); oc != nil {
+			ic = ic.polySlot(uintptr(unsafe.Pointer(oc)))
+		}
+	}
+	if mid == Sym_call {
+		if res, err, ok := mrb.aotProcCallDirect(recv, nil); ok {
+			return res, err
+		}
+	}
 	if mrb.aotSendFamily(mid) {
 		return mrb.aotDispatch(0, recv, mid, nil, nil, nilValue)
 	}
@@ -1057,7 +1162,7 @@ func (mrb *MrbState) aotCall0ICSlow(self, recv Value, mid MrbSym, fcall bool, ic
 					if (((*(*uint32)(unsafe.Add(up, 8))) >> 12) & (1 << 5)) != 0 {
 						if siv := *(**C.mrb_shaped_iv)(unsafe.Add(up, 16)); siv != nil && siv.shape != nil {
 							if slot := mrb.aotShapeLookup(siv.shape, C.mrb_sym(fastVal)); slot >= 0 {
-								*ic = AotIC{
+								ic.aotICEntry = aotICEntry{
 									cls:    uintptr(unsafe.Pointer(oc)),
 									mcIdx:  mcIdx,
 									kind:   1,
@@ -1075,7 +1180,7 @@ func (mrb *MrbState) aotCall0ICSlow(self, recv Value, mid MrbSym, fcall bool, ic
 					}
 				}
 			case idx == aotFastStructRef:
-				*ic = AotIC{
+				ic.aotICEntry = aotICEntry{
 					cls:    uintptr(unsafe.Pointer(oc)),
 					mcIdx:  mcIdx,
 					kind:   3,
@@ -1083,7 +1188,7 @@ func (mrb *MrbState) aotCall0ICSlow(self, recv Value, mid MrbSym, fcall bool, ic
 					slot:   int32(fastVal),
 				}
 			case idx >= 0 && idx < len(st.methods) && st.methods[idx] != nil:
-				*ic = AotIC{
+				ic.aotICEntry = aotICEntry{
 					cls:    uintptr(unsafe.Pointer(oc)),
 					mcIdx:  mcIdx,
 					kind:   4,
@@ -1171,18 +1276,21 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 	mrb.aotStress()
 	if ic != nil && ic.kind != 0 && (mrb.p.refined_mids[0]|mrb.p.refined_mids[1]|mrb.p.refined_mids[2]|mrb.p.refined_mids[3]) == 0 {
 		oc := mrb.aotReceiverClass(recv)
-		if oc != nil && uintptr(unsafe.Pointer(oc)) == ic.cls {
-			mc := &mrb.p.cache[ic.mcIdx]
-			if mc.c == oc && mc.mid == C.mrb_sym(mid) && mc.m == ic.method {
-				switch ic.kind {
+		for c := ic; c != nil && oc != nil; c = c.next {
+			if c.kind == 0 || uintptr(unsafe.Pointer(oc)) != c.cls {
+				continue
+			}
+			mc := &mrb.p.cache[c.mcIdx]
+			if mc.c == oc && mc.mid == C.mrb_sym(mid) && mc.m == c.method {
+				switch c.kind {
 				case 2: // attr_writer
 					if recv.Type() == MrbTTObject && recv.Pointer() > 65536 {
 						up := aotObjPtr(recv)
 						word := *(*uint32)(unsafe.Add(up, 8))
 						if (word&(1<<11)) == 0 && ((word>>12)&(1<<5)) != 0 {
 							siv := *(**C.mrb_shaped_iv)(unsafe.Add(up, 16))
-							if siv != nil && uintptr(unsafe.Pointer(siv.shape)) == ic.shape {
-								slot := (*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(ic.slot)*unsafe.Sizeof(C.mrb_value{})))
+							if siv != nil && uintptr(unsafe.Pointer(siv.shape)) == c.shape {
+								slot := (*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(c.slot)*unsafe.Sizeof(C.mrb_value{})))
 								*slot = a.v
 								if a.v.tt > C.MRB_TT_CPTR && (word&(7<<8)) == (4<<8) {
 									mrb.aotWBSlow(recv)
@@ -1192,7 +1300,7 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 						}
 					}
 				case 4: // compiled method
-					if res, err, ok := mrb.aotCall1ICCompiled(recv, a, ic.slot); ok {
+					if res, err, ok := mrb.aotCall1ICCompiled(recv, a, c.slot); ok {
 						return res, err
 					}
 				}
@@ -1204,6 +1312,16 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 
 //go:noinline
 func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall bool, ic *AotIC) (Value, error) {
+	if ic != nil {
+		if oc := mrb.aotReceiverClass(recv); oc != nil {
+			ic = ic.polySlot(uintptr(unsafe.Pointer(oc)))
+		}
+	}
+	if mid == Sym_call {
+		if res, err, ok := mrb.aotProcCallDirect(recv, []Value{a}); ok {
+			return res, err
+		}
+	}
 	if mrb.aotSendFamily(mid) {
 		return mrb.aotDispatch(0, recv, mid, nil, []Value{a}, nilValue)
 	}
@@ -1227,7 +1345,7 @@ func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall
 					if (word&(1<<11)) == 0 && ((word>>12)&(1<<5)) != 0 {
 						if siv := *(**C.mrb_shaped_iv)(unsafe.Add(up, 16)); siv != nil && siv.shape != nil {
 							if slot := mrb.aotShapeLookup(siv.shape, C.mrb_sym(fastVal)); slot >= 0 {
-								*ic = AotIC{
+								ic.aotICEntry = aotICEntry{
 									cls:    uintptr(unsafe.Pointer(oc)),
 									mcIdx:  mcIdx,
 									kind:   2,
@@ -1246,7 +1364,7 @@ func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall
 					}
 				}
 			case idx >= 0 && idx < len(st.methods) && st.methods[idx] != nil:
-				*ic = AotIC{
+				ic.aotICEntry = aotICEntry{
 					cls:    uintptr(unsafe.Pointer(oc)),
 					mcIdx:  mcIdx,
 					kind:   4,
@@ -1326,10 +1444,13 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 	mrb.aotStress()
 	if ic != nil && ic.kind == 4 && (mrb.p.refined_mids[0]|mrb.p.refined_mids[1]|mrb.p.refined_mids[2]|mrb.p.refined_mids[3]) == 0 {
 		oc := mrb.aotReceiverClass(recv)
-		if oc != nil && uintptr(unsafe.Pointer(oc)) == ic.cls {
-			mc := &mrb.p.cache[ic.mcIdx]
-			if mc.c == oc && mc.mid == C.mrb_sym(mid) && mc.m == ic.method {
-				if res, err, ok := mrb.aotCall2ICCompiled(recv, a, b, ic.slot); ok {
+		for c := ic; c != nil && oc != nil; c = c.next {
+			if c.kind != 4 || uintptr(unsafe.Pointer(oc)) != c.cls {
+				continue
+			}
+			mc := &mrb.p.cache[c.mcIdx]
+			if mc.c == oc && mc.mid == C.mrb_sym(mid) && mc.m == c.method {
+				if res, err, ok := mrb.aotCall2ICCompiled(recv, a, b, c.slot); ok {
 					return res, err
 				}
 			}
@@ -1340,6 +1461,16 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 
 //go:noinline
 func (mrb *MrbState) aotCall2ICSlow(self, recv Value, mid MrbSym, a, b Value, fcall bool, ic *AotIC) (Value, error) {
+	if ic != nil {
+		if oc := mrb.aotReceiverClass(recv); oc != nil {
+			ic = ic.polySlot(uintptr(unsafe.Pointer(oc)))
+		}
+	}
+	if mid == Sym_call {
+		if res, err, ok := mrb.aotProcCallDirect(recv, []Value{a, b}); ok {
+			return res, err
+		}
+	}
 	if mrb.aotSendFamily(mid) {
 		return mrb.aotDispatch(0, recv, mid, nil, []Value{a, b}, nilValue)
 	}
@@ -1355,7 +1486,7 @@ func (mrb *MrbState) aotCall2ICSlow(self, recv Value, mid MrbSym, a, b Value, fc
 		}
 		if hit && ic != nil && idx >= 0 && idx < len(st.methods) && st.methods[idx] != nil {
 			oc := mrb.aotReceiverClass(recv)
-			*ic = AotIC{
+			ic.aotICEntry = aotICEntry{
 				cls:    uintptr(unsafe.Pointer(oc)),
 				mcIdx:  mcIdx,
 				kind:   4,

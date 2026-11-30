@@ -3786,6 +3786,14 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpADD, OpSUB, OpMUL, OpDIV:
 		ii := map[Opcode]string{OpADD: "aotAddII", OpSUB: "aotSubII", OpMUL: "aotMulII", OpDIV: "aotDivII"}[ins.Op]
 		slow := map[Opcode]string{OpADD: "fastAdd", OpSUB: "fastSub", OpMUL: "fastMul", OpDIV: "fastDiv"}[ins.Op]
+		if op64 := map[Opcode]string{OpADD: "aotIntAdd64", OpSUB: "aotIntSub64", OpMUL: "aotIntMul64"}[ins.Op]; op64 != "" {
+			// Integer operands and no overflow in the open (aotCmpII, the 64-bit op and
+			// aotSetInt are all small enough to be inlined); everything else, bignums
+			// and other types included, is the generic helper
+			e.w("	{\n\t\t_done := false\n\t\tif _x, _y, _ok := aotCmpII(mrb, r[%d], r[%d]); _ok {\n\t\t\tif _z, _o := %s(_x, _y); _o {\n\t\t\t\tr[%d] = aotSetInt(r[%d], _z)\n\t\t\t\t_done = true\n\t\t\t}\n\t\t}\n\t\tif !_done {\n\t\t\tr[%d] = %s(mrb, r[%d], r[%d])\n\t\t\t%s\n\t\t}\n\t}\n",
+				a, a+1, op64, a, a, a, slow, a, a+1, e.chk(idx))
+			break
+		}
 		e.w("\tif _z, _ok := %s(mrb, r[%d], r[%d]); _ok {\n\t\tr[%d] = _z\n\t} else {\n\t\tr[%d] = %s(mrb, r[%d], r[%d])\n\t\t%s\n\t}\n",
 			ii, a, a+1, a, a, slow, a, a+1, e.chk(idx))
 
@@ -3794,12 +3802,12 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		if ins.Op == OpADDILV || ins.Op == OpSUBILV {
 			imm = int(ins.C)
 		}
-		ii, slow := "aotAddII", "fastAdd"
+		op64, slow := "aotIntAdd64", "fastAdd"
 		if ins.Op == OpSUBI || ins.Op == OpSUBILV {
-			ii, slow = "aotSubII", "fastSub"
+			op64, slow = "aotIntSub64", "fastSub"
 		}
-		e.w("\tif _z, _ok := %s(mrb, r[%d], mrb.FixnumValue(%d)); _ok {\n\t\tr[%d] = _z\n\t} else {\n\t\tr[%d] = %s(mrb, r[%d], mrb.FixnumValue(%d))\n\t\t%s\n\t}\n",
-			ii, a, imm, a, a, slow, a, imm, e.chk(idx))
+		e.w("\t{\n\t\t_done := false\n\t\tif _x := r[%d]; _x.Type() == oruby.MrbTTInteger && !mrb.AotIntOpsRedefined() {\n\t\t\tif _z, _o := %s(aotInt(_x), %d); _o {\n\t\t\t\tr[%d] = aotSetInt(_x, _z)\n\t\t\t\t_done = true\n\t\t\t}\n\t\t}\n\t\tif !_done {\n\t\t\tr[%d] = %s(mrb, r[%d], mrb.FixnumValue(%d))\n\t\t\t%s\n\t\t}\n\t}\n",
+			a, op64, imm, a, a, slow, a, imm, e.chk(idx))
 
 	case OpEQ, OpLT, OpLE, OpGT, OpGE:
 		e.w("\tif _x, _y, _ok := aotCmpII(mrb, r[%d], r[%d]); _ok {\n\t\tr[%d] = mrb.BoolValue(_x %s _y)\n\t} else {\n\t\tr[%d] = %s(mrb, r[%d], r[%d])\n\t\t%s\n\t}\n",
@@ -4082,10 +4090,14 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpSETGV, OpSETSV:
 		e.w("\tmrb.AotOp(oruby.AotOpGVSet, r[%d], mrb.NilValue(), mrb.NilValue(), %s)\n\t%s\n", a, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
 	case OpGETIV:
-		e.w("\tr[%d] = mrb.AotIVGet(self, %s)\n", a, e.sym(e.symAt(uint32(ins.B))))
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tr[%d] = mrb.AotIVGetIC(self, %s, &_ic_%d)\n", a, e.sym(e.symAt(uint32(ins.B))), icIdx)
 	case OpSETIV:
 		ivSym := e.sym(e.symAt(uint32(ins.B)))
-		e.w("\tif !mrb.AotIVSetFast(self, %s, r[%d]) {\n\t\tmrb.AotOp(oruby.AotOpIVSet, self, r[%d], mrb.NilValue(), %s)\n\t\t%s\n\t}\n", ivSym, a, a, ivSym, e.chk(idx))
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tif !mrb.AotIVSetFastIC(self, %s, r[%d], &_ic_%d) {\n\t\tmrb.AotOp(oruby.AotOpIVSet, self, r[%d], mrb.NilValue(), %s)\n\t\t%s\n\t}\n", ivSym, a, icIdx, a, ivSym, e.chk(idx))
 	case OpGETCV:
 		e.w("\tr[%d] = mrb.AotCVGet(cx, self, %s)\n\t%s\n", a, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
 	case OpSETCV:
