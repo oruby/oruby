@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"os"
 	"sort"
 
 	"github.com/oruby/oruby"
@@ -303,7 +304,9 @@ func (g *CodeGen) sameUnit(a, b *IRepUnit) bool {
 // analyzeTypedUnits runs RBS type validation and fixed-point type inference
 // across all compiled methods, populating g.typedPlans and g.rbsDiagnostics.
 func (g *CodeGen) analyzeTypedUnits() {
-	if g.opts.Debug {
+	// ORUBY_AOT_NO_TYPED=1 builds without typed (unboxed) functions: the same
+	// program with and without them tells what a difference in behavior comes from
+	if g.opts.Debug || os.Getenv("ORUBY_AOT_NO_TYPED") != "" {
 		return
 	}
 

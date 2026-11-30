@@ -34,7 +34,11 @@ func TestBenchAOT(t *testing.T) {
 	if os.Getenv("ORUBY_BENCH") == "" {
 		t.Skip("set ORUBY_BENCH=1 to run the AOT benchmark suite")
 	}
-	suite, err := filepath.Abs("../bench/aot/suite.rb")
+	file := "../bench/aot/suite.rb"
+	if f := os.Getenv("ORUBY_BENCH_SUITE"); f != "" {
+		file = f
+	}
+	suite, err := filepath.Abs(file)
 	if err != nil {
 		t.Fatal(err)
 	}

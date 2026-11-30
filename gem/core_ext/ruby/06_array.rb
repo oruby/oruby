@@ -33,6 +33,8 @@ class Array
   alias __orig_cmp <=>
   def <=>(other)
     return 0 if equal?(other)
+    r = __oruby_cmp_fast(other)
+    return r unless r == false
     unless other.is_a?(Array)
       return nil unless other.respond_to?(:to_ary)
       other = other.to_ary
@@ -464,7 +466,7 @@ class Array
       n = Array.__coerce_to_int(args[0])
       raise ArgumentError, "negative array size" if n < 0
       res = __orig_first(n)
-      Array.new(res)
+      res.class == Array ? res : Array.new(res)
     else
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)"
     end
@@ -478,7 +480,7 @@ class Array
       n = Array.__coerce_to_int(args[0])
       raise ArgumentError, "negative array size" if n < 0
       res = __orig_last(n)
-      Array.new(res)
+      res.class == Array ? res : Array.new(res)
     else
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)"
     end
@@ -643,8 +645,8 @@ class Array
   def drop(n)
     n = Array.__coerce_to_int(n)
     raise ArgumentError, "attempt to drop negative size" if n < 0
-    res = __orig_drop(n)
-    Array.new(res)
+    res = self[n..-1] || [] # a native slice: __orig_drop is a Ruby loop
+    res.class == Array ? res : Array.new(res)
   end
 
   alias __orig_take take
@@ -652,7 +654,7 @@ class Array
     n = Array.__coerce_to_int(n)
     raise ArgumentError, "attempt to take negative size" if n < 0
     res = __orig_take(n)
-    Array.new(res)
+    res.class == Array ? res : Array.new(res)
   end
 
   alias __orig_pop pop
@@ -668,7 +670,7 @@ class Array
       start = [0, self.length - n].max
       count = [n, self.length].min
       res = self.slice!(start, count) || []
-      Array.new(res)
+      res.class == Array ? res : Array.new(res)
     else
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)"
     end
@@ -685,7 +687,7 @@ class Array
       raise ArgumentError, "negative array size" if n < 0
       return [] if n == 0
       res = self.slice!(0, n) || []
-      Array.new(res)
+      res.class == Array ? res : Array.new(res)
     else
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)"
     end
@@ -701,7 +703,7 @@ class Array
   def rotate(n = 1)
     n = Array.__coerce_to_int(n)
     res = __orig_rotate(n)
-    Array.new(res)
+    res.class == Array ? res : Array.new(res)
   end
 
   alias __orig_rotate_bang rotate!
@@ -832,6 +834,8 @@ class Array
   end
 
   def flatten(level = nil)
+    r = __oruby_flatten_fast(level)
+    return r if r
     res = dup.flatten!(level)
     res = res ? res : dup
     __ensure_array(res)
@@ -1041,6 +1045,16 @@ class Array
   def sort(&block)
     res = __orig_sort(&block)
     res.class == Array ? res : Array.new(res)
+  end
+
+  # sort_by orders by the keys the block gives, in Go (Array#__oruby_order,
+  # sortby.go): mruby's version sorted [key, index] pairs with Array#<=>
+  def sort_by(&block)
+    return to_enum(:sort_by) { size } unless block
+
+    keys = []
+    each { |e| keys << block.call(e) }
+    __oruby_order(keys).map { |i| self[i] }
   end
 
   def sort_by!(&block)
