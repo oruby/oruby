@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -54,8 +55,37 @@ func TestBenchAOT(t *testing.T) {
 
 	names, ims, ires := parseBench(string(iout))
 	_, ams, ares := parseBench(aout)
+
+	// optional: CRuby (ORUBY_MRI=/path/to/ruby), the median of three runs
+	var mms map[string]int
+	if mri := os.Getenv("ORUBY_MRI"); mri != "" {
+		var runs []map[string]int
+		for i := 0; i < 3; i++ {
+			out, err := exec.Command(mri, suite).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s failed: %v\n%s", mri, err, out)
+			}
+			_, m, mres := parseBench(string(out))
+			for _, n := range names {
+				if mres[n] != ires[n] {
+					t.Errorf("%s: MRI answered %q, oruby %q", n, mres[n], ires[n])
+				}
+			}
+			runs = append(runs, m)
+		}
+		mms = map[string]int{}
+		for _, n := range names {
+			v := []int{runs[0][n], runs[1][n], runs[2][n]}
+			sort.Ints(v)
+			mms[n] = v[1]
+		}
+	}
 	var table strings.Builder
-	fmt.Fprintf(&table, "| Benchmark | Interpreter (ms) | Compiled (ms) | Speedup |\n|---|---:|---:|---:|\n")
+	if mms != nil {
+		fmt.Fprintf(&table, "| Benchmark | CRuby (ms) | oruby interpreter (ms) | oruby compiled (ms) | vs interpreter | vs CRuby |\n|---|---:|---:|---:|---:|---:|\n")
+	} else {
+		fmt.Fprintf(&table, "| Benchmark | Interpreter (ms) | Compiled (ms) | Speedup |\n|---|---:|---:|---:|\n")
+	}
 	for _, n := range names {
 		if ires[n] != ares[n] {
 			t.Errorf("%s: interpreter answered %q, compiled %q", n, ires[n], ares[n])
@@ -65,6 +95,14 @@ func TestBenchAOT(t *testing.T) {
 			speed = fmt.Sprintf("%.0fx", float64(ims[n])/float64(ams[n]))
 		} else if ims[n] > 0 {
 			speed = ">" + strconv.Itoa(ims[n]) + "x"
+		}
+		if mms != nil {
+			vsMRI := "n/a"
+			if ams[n] > 0 {
+				vsMRI = fmt.Sprintf("%.1fx", float64(mms[n])/float64(ams[n]))
+			}
+			fmt.Fprintf(&table, "| %s | %d | %d | %d | %s | %s |\n", n, mms[n], ims[n], ams[n], speed, vsMRI)
+			continue
 		}
 		fmt.Fprintf(&table, "| %s | %d | %d | %s |\n", n, ims[n], ams[n], speed)
 	}
