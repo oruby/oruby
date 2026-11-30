@@ -251,6 +251,13 @@ func (g *CodeGen) emitCoreStdlibIntrinsic(e *unitEmitter, idx int, a uint32, rec
 		e.w("\tr[%d], err = aotOpNot(mrb, self, %s, %s)\n\t%s\n", a, recv, symVar, e.errChk(idx))
 		return true
 
+	case "to_s":
+		if n != 0 {
+			return false
+		}
+		e.w("\tr[%d], err = aotOpIntToS(mrb, self, %s, %s)\n\t%s\n", a, recv, symVar, e.errChk(idx))
+		return true
+
 	case "bytesize":
 		if n != 0 {
 			return false

@@ -650,6 +650,7 @@ struct aot_def_args {
   uint32_t aspec;
   mrb_int info;         /* aspec | keyreq << 24 */
   mrb_value params;     /* the [kind] / [kind, name] pairs Method#parameters shows */
+  mrb_bool pub;         /* public whatever the scope's default is: OP_SDEF (def obj.x) */
 };
 
 /* The last env slot of a compiled method or block that carries its signature:
@@ -710,16 +711,16 @@ _aot_define_method_body(mrb_state *mrb, void *ud)
     mrb_proc_set_cfunc_aspec(proc, MRB_ARGS_ANY());
   }
   MRB_METHOD_FROM_PROC(m, proc);
-  MRB_METHOD_SET_VISIBILITY(m, MRB_METHOD_VDEFAULT_FL);
+  MRB_METHOD_SET_VISIBILITY(m, x->pub ? MRB_METHOD_PUBLIC_FL : MRB_METHOD_VDEFAULT_FL);
   mrb_define_method_raw(mrb, x->c, x->mid, m);
   mrb_method_added(mrb, x->c, x->mid);
   return mrb_nil_value();
 }
 
 static void
-_aot_define_method(mrb_state *mrb, struct RClass *c, mrb_sym mid, mrb_int idx, mrb_bool known, uint32_t aspec, mrb_int info, mrb_value params)
+_aot_define_method(mrb_state *mrb, struct RClass *c, mrb_sym mid, mrb_int idx, mrb_bool known, uint32_t aspec, mrb_int info, mrb_value params, mrb_bool pub)
 {
-  struct aot_def_args x = { c, mid, idx, known, aspec, info, params };
+  struct aot_def_args x = { c, mid, idx, known, aspec, info, params, pub };
   _aot_protect(mrb, _aot_define_method_body, &x);
 }
 
@@ -731,6 +732,7 @@ struct aot_def_vm_args {
   mrb_sym mid;
   const uint8_t *buf;
   size_t len;
+  mrb_bool pub;
 };
 
 static mrb_value
@@ -778,16 +780,16 @@ _aot_define_vm_method_body(mrb_state *mrb, void *ud)
 
   mrb_method_t m;
   MRB_METHOD_FROM_PROC(m, proc);
-  MRB_METHOD_SET_VISIBILITY(m, MRB_METHOD_VDEFAULT_FL);
+  MRB_METHOD_SET_VISIBILITY(m, x->pub ? MRB_METHOD_PUBLIC_FL : MRB_METHOD_VDEFAULT_FL);
   mrb_define_method_raw(mrb, x->c, x->mid, m);
   mrb_method_added(mrb, x->c, x->mid);
   return mrb_nil_value();
 }
 
 static void
-_aot_define_vm_method(mrb_state *mrb, struct RClass *c, struct RClass **crefs, mrb_int ncrefs, struct RClass *given, mrb_sym mid, const uint8_t *buf, size_t len)
+_aot_define_vm_method(mrb_state *mrb, struct RClass *c, struct RClass **crefs, mrb_int ncrefs, struct RClass *given, mrb_sym mid, const uint8_t *buf, size_t len, mrb_bool pub)
 {
-  struct aot_def_vm_args x = { c, crefs, ncrefs, given, mid, buf, len };
+  struct aot_def_vm_args x = { c, crefs, ncrefs, given, mid, buf, len, pub };
   _aot_protect(mrb, _aot_define_vm_method_body, &x);
 }
 
@@ -1385,5 +1387,39 @@ mrb_static_assert(offsetof(struct RProc, body) == 16, "RProc.body offset");
 mrb_static_assert(offsetof(struct RProc, e) == 32, "RProc.e offset");
 mrb_static_assert(offsetof(struct REnv, stack) == 16, "REnv.stack offset");
 #endif
+
+
+/* Hash get/set without the protected-call wrapper (setjmp): callers have
+   checked what could raise (frozen hash, a key that calls Ruby code), as
+   AotAryPushFast does for mrb_ary_push. */
+static inline void
+_aot_hash_set_raw(mrb_state *mrb, mrb_value h, mrb_value k, mrb_value v)
+{
+  mrb_hash_set(mrb, h, k, v);
+}
+
+/* the value of key, or undef when it is missing (no default is consulted) */
+static inline mrb_value
+_aot_hash_fetch_raw(mrb_state *mrb, mrb_value h, mrb_value k)
+{
+  return mrb_hash_fetch(mrb, h, k, mrb_undef_value());
+}
+
+/* a new String tagged US-ASCII, as Integer#to_s answers */
+static inline mrb_value
+_aot_str_new_ascii(mrb_state *mrb, const char *p, mrb_int len)
+{
+  mrb_value s = mrb_str_new(mrb, p, len);
+  RSTR_ENCODING_SET(mrb_str_ptr(s), 2);
+  return s;
+}
+
+/* mrb_str_cat without the protected-call wrapper: the caller has checked the
+   receiver is not frozen (the only way it raises for a short string). */
+static inline void
+_aot_str_cat_raw(mrb_state *mrb, mrb_value s, const char *p, mrb_int len)
+{
+  mrb_str_cat(mrb, s, p, len);
+}
 
 #endif /* GOAOT_H */

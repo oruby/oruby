@@ -44,6 +44,7 @@ var blockBodyOps = map[Opcode]bool{
 	OpJMP: true, OpJMPIF: true, OpJMPNOT: true,
 	OpSEND: true, OpSEND0: true, OpSSEND: true, OpSSEND0: true,
 	OpARRAY: true, OpARRAY2: true,
+	OpSTRING: true, OpSTRCAT: true, OpDEBUG: true,
 	OpGETUPVAR: true, OpSETUPVAR: true, OpRETURN: true, OpENTER: true,
 }
 
@@ -267,7 +268,7 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 				n.B = uint16(reg(uint32(ins.B)))
 			case OpSEND, OpSEND0, OpSSEND, OpSSEND0, OpGETCONST, OpGETIV, OpSETIV:
 				n.B = ins.B + uint16(symOff)
-			case OpLOADL:
+			case OpLOADL, OpSTRING:
 				n.B = ins.B + uint16(poolOff)
 			case OpJMP:
 				n.A = 0

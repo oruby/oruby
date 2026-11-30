@@ -31,9 +31,11 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		nregs = len(plan.Params) + 2
 	}
 
-	useI, useF, useB, useV, useL := false, false, false, false, false
+	useI, useF, useB, useV, useL, useS := false, false, false, false, false, false
 	markType := func(t PrimType) {
 		switch t {
+		case TypeLocalStr:
+			useS = true
 		case TypeLocalArr:
 			useL = true
 		case TypeInt64:
@@ -54,7 +56,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			markType(t)
 		}
 	}
-	if !plan.ReturnsLArr {
+	if !plan.ReturnsLArr && !plan.ReturnsLStr {
 		markType(plan.Return)
 	}
 
@@ -62,7 +64,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 	retZero := "0"
 	if plan.Return == TypeBool {
 		retZero = "false"
-	} else if plan.ReturnsLArr {
+	} else if plan.ReturnsLArr || plan.ReturnsLStr {
 		retZero = "oruby.Value{}"
 	}
 	bail := fmt.Sprintf("return %s, false", retZero)
@@ -81,6 +83,9 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		case TypeArrayInt64, TypeArrayFloat64:
 			useV = true
 			return fmt.Sprintf("rv[%d]", reg)
+		case TypeLocalStr:
+			useS = true
+			return fmt.Sprintf("rs[%d]", reg)
 		case TypeLocalArr:
 			useL = true
 			return fmt.Sprintf("rl[%d]", reg)
@@ -216,6 +221,22 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		switch ins.Op {
 		case OpNOP, OpGETCONST:
 			// OpGETCONST is tracked statically in InConsts for Math.* / Class.method
+		case OpDEBUG:
+			// a chilled-literal marker: nothing for a local String
+		case OpSTRING:
+			useS = true
+			fmt.Fprintf(&body, "\trs[%d] = &aotLStr{b: []byte(%q)}\n", ins.A, unit.Pool[ins.B].(string))
+		case OpSTRCAT:
+			// interpolation onto a local String (not one tagged US-ASCII: the
+			// generic code decides the encoding of that)
+			useS = true
+			fmt.Fprintf(&body, "\tif rs[%d].asc { %s }\n", ins.A, bail)
+			if typeOf(ins.A+1) == TypeInt64 {
+				useI = true
+				fmt.Fprintf(&body, "\trs[%d].b = oruby.AotAppendInt(rs[%d].b, ri[%d])\n", ins.A, ins.A, ins.A+1)
+			} else {
+				fmt.Fprintf(&body, "\trs[%d].b = append(rs[%d].b, rs[%d].b...)\n", ins.A, ins.A, ins.A+1)
+			}
 		case OpARRAY, OpARRAY2:
 			n, base := int(ins.B), ins.A
 			if ins.Op == OpARRAY2 {
@@ -538,6 +559,30 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			}
 
 			ta := typeOf(ins.A)
+			if ta == TypeLocalStr {
+				useS = true
+				switch sym {
+				case "size", "length":
+					useI = true
+					useOk = true
+					fmt.Fprintf(&body, "\tri[%d], _ok = oruby.AotLocalStrSize(rs[%d].b); if !_ok { %s }\n", ins.A, ins.A, bail)
+				case "bytesize":
+					useI = true
+					fmt.Fprintf(&body, "\tri[%d] = int64(len(rs[%d].b))\n", ins.A, ins.A)
+				case "empty?":
+					fmt.Fprintf(&body, "\t%s = len(rs[%d].b) == 0\n", regExpr(ins.A, TypeBool), ins.A)
+				case "+@":
+					// a local String is always a fresh, mutable copy
+				case "<<":
+					fmt.Fprintf(&body, "\tif rs[%d].asc { %s }\n\trs[%d].b = append(rs[%d].b, rs[%d].b...)\n", ins.A, bail, ins.A, ins.A, ins.A+1)
+				}
+				break
+			}
+			if sym == "to_s" && ta == TypeInt64 {
+				useS = true
+				fmt.Fprintf(&body, "\trs[%d] = &aotLStr{b: oruby.AotAppendInt(nil, ri[%d]), asc: true}\n", ins.A, ins.A)
+				break
+			}
 			if ta == TypeLocalArr {
 				useL = true
 				switch sym {
@@ -688,7 +733,10 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 				regExpr(ins.A, cplan.Return), targetFn, strings.Join(args, ", "), bail)
 		case OpRETURN:
 			emitFlushIvars(&body)
-			if plan.ReturnsLArr {
+			if plan.ReturnsLStr {
+				useS = true
+				fmt.Fprintf(&body, "\treturn mrb.AotStrFromLocal(rs[%d].b, rs[%d].asc), true\n", ins.A, ins.A)
+			} else if plan.ReturnsLArr {
 				// the local array escapes as the result: box it into an mruby Array
 				useL = true
 				fn := map[PrimType]string{TypeFloat64: "AotAryFromFloat64s", TypeBool: "AotAryFromBools"}[lkind(ins.A)]
@@ -738,6 +786,9 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 	}
 	if useL {
 		fmt.Fprintf(b, "\tvar rl [%d]*aotLArr\n\t_ = rl\n", nregs)
+	}
+	if useS {
+		fmt.Fprintf(b, "\tvar rs [%d]*aotLStr\n\t_ = rs\n", nregs)
 	}
 	if useOk {
 		b.WriteString("\tvar _ok bool\n\t_ = _ok\n")
@@ -869,7 +920,7 @@ func (g *CodeGen) emitTypedEntryGuard(out *bytes.Buffer, plan *TypedPlan) {
 	}
 	retExpr := "oruby.AotFixnum(_v)"
 	switch plan.Return {
-	case TypeArrayInt64, TypeArrayFloat64, TypeArrayBool:
+	case TypeArrayInt64, TypeArrayFloat64, TypeArrayBool, TypeLocalStr:
 		retExpr = "_v" // already an mruby Array (plan.ReturnsLArr)
 	case TypeFloat64:
 		retExpr = "mrb.AotFloatValue(_v)"

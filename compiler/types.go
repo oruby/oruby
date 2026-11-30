@@ -3,6 +3,8 @@ package compiler
 import (
 	"fmt"
 	"sort"
+
+	"github.com/oruby/oruby"
 )
 
 // regFlowType is the lattice value used during forward register type inference.
@@ -17,6 +19,7 @@ const (
 	flowArrayInt64
 	flowArrayFloat64
 	flowConst // constant class/module tracked via constName[] (e.g. Math, Calc)
+	flowLStr  // Go-owned local String (a []byte in the typed function)
 	flowLArr  // Go-owned local array; its allocation site is tracked in the const slot ("@<insn>")
 	flowUnknown
 )
@@ -37,6 +40,8 @@ func primToFlow(p PrimType) regFlowType {
 		return flowArrayFloat64
 	case TypeLocalArr:
 		return flowLArr
+	case TypeLocalStr:
+		return flowLStr
 	default:
 		return flowUnknown
 	}
@@ -58,6 +63,8 @@ func flowToPrim(f regFlowType) PrimType {
 		return TypeArrayFloat64
 	case flowLArr:
 		return TypeLocalArr
+	case flowLStr:
+		return TypeLocalStr
 	default:
 		return TypeUnknown
 	}
@@ -120,6 +127,7 @@ type TypedPlan struct {
 	HasIvarWrites   bool                // true if unit executes OpSETIV
 	WritesAry       bool                // true if unit executes OpSETIDX on a typed Array[T]
 	LArrKinds       map[string]PrimType // allocation site ("@<insn>") -> element type (TypeInt64/TypeFloat64) of a Go-owned local array
+	ReturnsLStr     bool                // the return value is a local String, boxed at OpRETURN (Return is TypeLocalStr)
 	ReturnsLArr     bool                // the return value is a local array, boxed into an mruby Array at OpRETURN (Return is Array[Integer]/Array[Float])
 	NeedsAryNew     bool                // Array.new(n, v) of a local array: guard Array.new / Array#initialize
 	NeedsAryShl     bool                // local array << : guard Array#<< not redefined
@@ -584,6 +592,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 
 		var needsInt, needsFloat, needsSelf, hasIvarWrites, writesAry bool
 		var needsAryNew, needsAryShl, needsAryAset bool
+		returnsLStr := false
 		retSites := map[string]bool{}
 		coreGuards := make(map[string]bool)
 		idxGuards := make(map[string]bool)
@@ -628,6 +637,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 			progress := false
 			needsInt, needsFloat, needsSelf, hasIvarWrites, writesAry = false, false, false, false, false
 			needsAryNew, needsAryShl, needsAryAset = false, false, false
+			returnsLStr = false
 			clear(retSites)
 			clear(coreGuards)
 			clear(idxGuards)
@@ -830,6 +840,26 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					default:
 						return nil, flowUnknown, ""
 					}
+				case OpDEBUG:
+					// the marker that a literal is chilled: nothing to do for a local String
+					if ins.B != oruby.AotChilledLiteralTag || ins.C > 1 {
+						return nil, flowUnknown, ""
+					}
+				case OpSTRING:
+					// A String literal is a Go-owned local String; it stays one only while
+					// every use of it is an operation below (else the plan is rejected)
+					if int(ins.B) >= len(unit.Pool) {
+						return nil, flowUnknown, ""
+					}
+					if _, ok := unit.Pool[ins.B].(string); !ok {
+						return nil, flowUnknown, ""
+					}
+					setReg(ins.A, flowLStr)
+				case OpSTRCAT:
+					// interpolation: a String, or an Integer as its digits, onto a local String
+					if getReg(ins.A) != flowLStr || (getReg(ins.A+1) != flowLStr && getReg(ins.A+1) != flowInt64) {
+						return nil, flowUnknown, ""
+					}
 				case OpARRAY, OpARRAY2:
 					// An array literal of Integers or Floats is a Go-owned local
 					// array; it stays one only while every use of it is an
@@ -995,6 +1025,38 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 								target:     target,
 							})
 						}
+						break
+					}
+
+					// Case S: Go-owned local String methods
+					if ta == flowLStr {
+						switch {
+						case (sym == "length" || sym == "size") && n == 0:
+							if sym == "length" {
+								coreGuards["oruby.AotCoreStrLen"] = true
+							} else {
+								coreGuards["oruby.AotCoreStrSize"] = true
+							}
+							setReg(ins.A, flowInt64)
+						case sym == "bytesize" && n == 0:
+							coreGuards["oruby.AotCoreStrBytesize"] = true
+							setReg(ins.A, flowInt64)
+						case sym == "empty?" && n == 0:
+							coreGuards["oruby.AotCoreStrEmpty"] = true
+							setReg(ins.A, flowBool)
+						case sym == "+@" && n == 0:
+							coreGuards["oruby.AotCoreStrPlus"] = true
+						case sym == "<<" && n == 1 && getReg(ins.A+1) == flowLStr:
+							coreGuards["oruby.AotCoreStrConcat"] = true
+						default:
+							return nil, flowUnknown, ""
+						}
+						break
+					}
+					// Integer#to_s: the digits as a local String
+					if sym == "to_s" && n == 0 && ta == flowInt64 {
+						coreGuards["oruby.AotCoreIntToS"] = true
+						setReg(ins.A, flowLStr)
 						break
 					}
 
@@ -1205,6 +1267,9 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					if rt == flowUnvisited {
 						return nil, flowUnknown, ""
 					}
+					if rt == flowLStr {
+						returnsLStr = true
+					}
 					if rt == flowLArr {
 						// the array escapes here, as the result: it is boxed
 						// into an mruby Array when the typed function returns
@@ -1236,7 +1301,9 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 
 		retPrim := flowToPrim(retFlow)
 		returnsLArr := false
-		if retFlow == flowLArr {
+		if retFlow == flowLStr {
+			retPrim = TypeLocalStr
+		} else if retFlow == flowLArr {
 			// one element type over every returned array
 			var rk PrimType
 			for site := range retSites {
@@ -1258,6 +1325,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 		} else if !retPrim.IsSpecializable() {
 			return nil, retFlow, ""
 		}
+		_ = returnsLStr
 		if expectedReturn != TypeUnknown && expectedReturn != retPrim {
 			return nil, retFlow, fmt.Sprintf("RBS return type mismatch (%s): declared %s, inferred %s", rbsSource, expectedReturn, retPrim)
 		}
@@ -1287,6 +1355,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 			HasIvarWrites:   hasIvarWrites,
 			WritesAry:       writesAry,
 			ReturnsLArr:     returnsLArr,
+			ReturnsLStr:     retFlow == flowLStr,
 			NeedsAryNew:     needsAryNew,
 			NeedsAryShl:     needsAryShl,
 			NeedsAryAset:    needsAryAset,

@@ -5,6 +5,7 @@ package oruby
 import "C"
 import (
 	"bytes"
+	"strconv"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -73,6 +74,8 @@ const (
 	AotCoreAryNew  // Array.new (the singleton lookup, Class#new)
 	AotCoreAryInit // Array#initialize
 	AotCoreAryPush // Array#push
+	AotCoreIntToS  // Integer#to_s
+	AotCoreStrPlus // String#+@
 	aotCoreCount
 )
 
@@ -110,6 +113,8 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreArySum, ac, "sum")
 	regCls(AotCoreAryInject, ac, "inject")
 	regCls(AotCoreAryReduce, ac, "reduce")
+	regCls(AotCoreIntToS, mrb.p.integer_class, "to_s")
+	regCls(AotCoreStrPlus, mrb.p.string_class, "+@")
 	regCls(AotCoreAryInit, ac, "initialize")
 	regCls(AotCoreAryPush, ac, "push")
 
@@ -1618,6 +1623,66 @@ func aotPlainUTF8Pair(a, b Value) bool {
 	return (*(*uint32)(unsafe.Add(aotObjPtr(a), 8))|*(*uint32)(unsafe.Add(aotObjPtr(b), 8)))&mask == 0
 }
 
+// aotAppendKeepsEncoding reports whether appending src (its bytes sb) onto dst
+// leaves dst a plain UTF-8 string: src is plain UTF-8 too, or tagged US-ASCII
+// (what Integer#to_s answers) with only 7-bit bytes.
+func aotAppendKeepsEncoding(dst, src Value, sb []byte) bool {
+	const mask = uint32(C.MRB_STR_ENCODING_MASK) << 12
+	if *(*uint32)(unsafe.Add(aotObjPtr(dst), 8))&mask != 0 {
+		return false
+	}
+	sw := *(*uint32)(unsafe.Add(aotObjPtr(src), 8)) & mask
+	if sw == 0 {
+		return true
+	}
+	if sw>>(12+C.MRB_STR_ENCODING_SHIFT) != 2 { // not US-ASCII
+		return false
+	}
+	for _, c := range sb {
+		if c >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// AotAppendInt appends the decimal digits of n to b (a local String's bytes).
+func AotAppendInt(b []byte, n int64) []byte { return strconv.AppendInt(b, n, 10) }
+
+// AotLocalStrSize is String#size of a local String's bytes (UTF-8 characters);
+// false when they are not valid UTF-8 (the generic code decides then).
+func AotLocalStrSize(b []byte) (int64, bool) {
+	for _, c := range b {
+		if c >= 0x80 {
+			if !utf8.Valid(b) {
+				return 0, false
+			}
+			return int64(utf8.RuneCount(b)), true
+		}
+	}
+	return int64(len(b)), true
+}
+
+// AotStrFromLocal boxes a local String's bytes into an mruby String: UTF-8, or
+// US-ASCII when it is what Integer#to_s answered and nothing was appended.
+func (mrb *MrbState) AotStrFromLocal(b []byte, ascii bool) Value {
+	var p *C.char
+	if len(b) > 0 {
+		p = (*C.char)(unsafe.Pointer(&b[0]))
+	}
+	if ascii {
+		return Value{C._aot_str_new_ascii(mrb.p, p, C.mrb_int(len(b)))}
+	}
+	return Value{C.mrb_str_new(mrb.p, p, C.mrb_int(len(b)))}
+}
+
+// AotIntToS is Integer#to_s for a Fixnum: its decimal digits as a US-ASCII String.
+func (mrb *MrbState) AotIntToS(n int64) Value {
+	var buf [24]byte
+	b := strconv.AppendInt(buf[:0], n, 10)
+	return Value{C._aot_str_new_ascii(mrb.p, (*C.char)(unsafe.Pointer(&buf[0])), C.mrb_int(len(b)))}
+}
+
 // AotStrConcatInPlace appends src onto dst in pure Go (zero cgo) when dst is
 // a non-frozen, non-chilled, normal heap RString with spare capacity and src
 // is a distinct String with compatible encoding. Returns false when growth,
@@ -1636,36 +1701,40 @@ func (mrb *MrbState) AotStrConcatInPlace(dst, src Value) bool {
 		return false
 	}
 	flags := word >> 12
-	// Require MRB_STR_NORMAL (low 4 bits == 0) and not ORUBY_STRING_CHILLED (bit 18)
-	if (flags&15) != 0 || (flags&(1<<18)) != 0 {
+	// Reject ORUBY_STRING_CHILLED (bit 18): mutating it has to be reported
+	if (flags & (1 << 18)) != 0 {
 		return false
 	}
 	sb, ok := mrb.AotStringBytes(src)
-	if !ok || !aotPlainUTF8Pair(dst, src) {
+	if !ok || !aotAppendKeepsEncoding(dst, src, sb) {
 		return false
 	}
 	if len(sb) == 0 {
 		return true
 	}
-	dlen := *(*int64)(unsafe.Add(up, 16))
-	dcapa := *(*int64)(unsafe.Add(up, 24))
-	newLen := dlen + int64(len(sb))
-	if newLen > dcapa {
-		return false
+	// A plain heap string with spare capacity takes the bytes here; a shared
+	// (a fresh copy of a literal), embedded or full one goes to mrb_str_cat,
+	// which unshares and grows it (it cannot raise: not frozen, short).
+	if (flags & 15) == 0 {
+		dlen := *(*int64)(unsafe.Add(up, 16))
+		dcapa := *(*int64)(unsafe.Add(up, 24))
+		newLen := dlen + int64(len(sb))
+		dp := *(**byte)(unsafe.Add(up, 32))
+		if newLen <= dcapa && dp != nil {
+			dstSlice := unsafe.Slice(dp, int(dcapa)+1)
+			copy(dstSlice[dlen:], sb)
+			dstSlice[newLen] = 0
+			*(*int64)(unsafe.Add(up, 16)) = newLen
+			// Update coderange conservatively: keep 7BIT only if both are 7BIT, else clear to UNKNOWN
+			sflags := (*(*uint32)(unsafe.Add(aotObjPtr(src), 8))) >> 12
+			if ((flags>>9)&3) != 1 || ((sflags>>9)&3) != 1 {
+				*(*uint32)(unsafe.Add(up, 8)) = word &^ (3 << (12 + 9))
+			}
+			return true
+		}
 	}
-	dp := *(**byte)(unsafe.Add(up, 32))
-	if dp == nil {
-		return false
-	}
-	dstSlice := unsafe.Slice(dp, int(dcapa)+1)
-	copy(dstSlice[dlen:], sb)
-	dstSlice[newLen] = 0
-	*(*int64)(unsafe.Add(up, 16)) = newLen
-	// Update coderange conservatively: keep 7BIT only if both are 7BIT, else clear to UNKNOWN
-	sflags := (*(*uint32)(unsafe.Add(aotObjPtr(src), 8))) >> 12
-	if ((flags>>9)&3) != 1 || ((sflags>>9)&3) != 1 {
-		*(*uint32)(unsafe.Add(up, 8)) = word &^ (3 << (12 + 9))
-	}
+	C._aot_str_cat_raw(mrb.p, dst.v, (*C.char)(unsafe.Pointer(&sb[0])), C.mrb_int(len(sb)))
+	*(*uint32)(unsafe.Add(up, 8)) &^= 3 << (12 + 9)
 	return true
 }
 

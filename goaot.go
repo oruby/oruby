@@ -230,6 +230,7 @@ type aotState struct {
 	dataDirectRefPtrs [4]unsafe.Pointer
 	argBuf            [aotMaxDirectDepth + 2][2]Value
 	intrinsics        [aotIntrinsicCount]aotIntrinsicSlot
+	defPublic         bool // AotDefPublic
 	coreIntrinsics    [aotCoreCount]aotIntrinsicSlot
 	compiledMethods   []C.mrb_method_t
 	pkgTables         []*AotPkgTables
@@ -1475,7 +1476,15 @@ func (mrb *MrbState) AotDefineMethodFastSig(target Value, mid MrbSym, cx *AotCtx
 	acceptsKw := sig.Known && sig.Aspec&0x7e != 0
 	mrb.aot.methods[idx] = &aotMethod{fn: fn, fn0: fast.Fn0, fn1: fast.Fn1, fn2: fast.Fn2, cx: cx, needCtx: needCtx, acceptsKw: acceptsKw}
 	params := mrb.aotSigValue(sig)
-	C._aot_define_method(mrb.p, cls.p, C.mrb_sym(mid), C.mrb_int(idx), C.mrb_bool(sig.Known), C.uint32_t(sig.Aspec), sig.info(), params.v)
+	C._aot_define_method(mrb.p, cls.p, C.mrb_sym(mid), C.mrb_int(idx), C.mrb_bool(sig.Known), C.uint32_t(sig.Aspec), sig.info(), params.v, C.mrb_bool(mrb.aot.defPublic))
+}
+
+// AotDefPublic makes the compiled-method definitions that follow public
+// whatever the scope's default visibility is, as OP_SDEF does for `def obj.x`;
+// generated code switches it on around the definition and off after it.
+func (mrb *MrbState) AotDefPublic(on bool) {
+	mrb.AotInit()
+	mrb.aot.defPublic = on
 }
 
 // AotDefineVMMethod defines a method whose body stays RITE bytecode (for
@@ -1503,7 +1512,7 @@ func (mrb *MrbState) AotDefineVMMethod(target Value, mid MrbSym, cx *AotCtx, cod
 	if len(crefs) > 0 {
 		crefsPtr = &crefs[0]
 	}
-	C._aot_define_vm_method(mrb.p, cls.p, crefsPtr, C.mrb_int(len(crefs)), givenPtr, C.mrb_sym(mid), (*C.uint8_t)(unsafe.Pointer(&code[0])), C.size_t(len(code)))
+	C._aot_define_vm_method(mrb.p, cls.p, crefsPtr, C.mrb_int(len(crefs)), givenPtr, C.mrb_sym(mid), (*C.uint8_t)(unsafe.Pointer(&code[0])), C.size_t(len(code)), C.mrb_bool(mrb.aot != nil && mrb.aot.defPublic))
 }
 
 //go:noinline
@@ -1851,7 +1860,40 @@ func (mrb *MrbState) AotHashGet(hash, key Value) Value {
 	if value, _, handled := hashGetSmall(hash, key); handled {
 		return mrb.aotProtect(value)
 	}
+	if aotSimpleHashKey(key) && hash.Type() == MrbTTHash && hash.Pointer() > 65536 {
+		// a larger table: look up directly (nothing here can raise); a missing
+		// key of a hash with a default goes the long way
+		if v := (Value{C._aot_hash_fetch_raw(mrb.p, hash.v, key.v)}); v.v.tt != C.MRB_TT_UNDEF {
+			return mrb.aotProtect(v)
+		}
+		flags := *(*uint32)(unsafe.Add(aotObjPtr(hash), 8)) >> 12
+		if flags&(C.MRB_HASH_DEFAULT|C.MRB_HASH_PROC_DEFAULT) == 0 {
+			return nilValue
+		}
+	}
 	return mrb.AotOp(AotOpHashGet, hash, key, nilValue, 0)
+}
+
+// aotSimpleHashKey reports whether hashing and comparing key runs no Ruby code.
+func aotSimpleHashKey(key Value) bool {
+	switch key.Type() {
+	case MrbTTSymbol, MrbTTInteger, MrbTTString, MrbTTTrue, MrbTTFalse:
+		return true
+	}
+	return false
+}
+
+// AotHashSet stores val under key. A plain, unfrozen Hash with a Symbol,
+// Integer, String, true, false or nil key is stored without the protected-call
+// wrapper (setjmp), as nothing in it can raise; anything else takes the
+// protected path.
+func (mrb *MrbState) AotHashSet(hash, key, val Value) Value {
+	if hash.Type() == MrbTTHash && hash.Pointer() > 65536 && aotSimpleHashKey(key) &&
+		*(*uint32)(unsafe.Add(aotObjPtr(hash), 8))&(1<<11) == 0 { // not frozen
+		C._aot_hash_set_raw(mrb.p, hash.v, key.v, val.v)
+		return val
+	}
+	return mrb.AotOp(AotOpHashSet, hash, key, val, 0)
 }
 
 // AotKwHash creates a literal or keyword hash from key/value pairs.

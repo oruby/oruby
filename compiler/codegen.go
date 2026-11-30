@@ -967,6 +967,13 @@ type aotLArr struct {
 	b []bool
 }
 
+// aotLStr is a String a typed function created itself and never lets out: its
+// bytes, UTF-8 unless asc (the digits Integer#to_s answered, tagged US-ASCII).
+type aotLStr struct {
+	b   []byte
+	asc bool
+}
+
 // the largest Array.new(n, v) a typed function allocates itself
 const aotMaxLocalArr = 1 << 24
 
@@ -1352,7 +1359,7 @@ func fastSetIdx(mrb *oruby.MrbState, self, recv, key, val oruby.Value) error {
 		return nil
 	}
 	if mrb.AotIdxOK(oruby.AotIdxHashAset, recv) {
-		mrb.AotOp(oruby.AotOpHashSet, recv, key, val, 0)
+		mrb.AotHashSet(recv, key, val)
 		if mrb.HasExc() {
 			return mrb.AotErr()
 		}
@@ -1375,7 +1382,7 @@ func fastAset(mrb *oruby.MrbState, self, recv, key, val oruby.Value) (oruby.Valu
 		return val, nil
 	}
 	if mrb.AotIdxOK(oruby.AotIdxHashAset, recv) {
-		mrb.AotOp(oruby.AotOpHashSet, recv, key, val, 0)
+		mrb.AotHashSet(recv, key, val)
 		if mrb.HasExc() {
 			return mrb.NilValue(), mrb.AotErr()
 		}
@@ -1391,6 +1398,22 @@ func aotOpNot(mrb *oruby.MrbState, self, recv oruby.Value, sym oruby.MrbSym) (or
 	}
 	if recv.Type() == oruby.MrbTTFalse && ((!recv.IsNil() && mrb.AotCoreClassOK(oruby.AotCoreFalseNot)) || (recv.IsNil() && mrb.AotCoreClassOK(oruby.AotCoreNilNot))) {
 		return mrb.TrueValue(), nil
+	}
+	return mrb.AotCall0(self, recv, sym, false)
+}
+
+// aotStrCat is the body of an interpolation step (OP_STRCAT): dst << src with a
+// Fixnum written as its digits, as the VM does without a method call.
+func aotStrCat(mrb *oruby.MrbState, dst, src oruby.Value) bool {
+	if src.Type() == oruby.MrbTTInteger {
+		src = mrb.AotIntToS(aotInt(src))
+	}
+	return mrb.AotStrConcatInPlace(dst, src)
+}
+
+func aotOpIntToS(mrb *oruby.MrbState, self, recv oruby.Value, sym oruby.MrbSym) (oruby.Value, error) {
+	if recv.Type() == oruby.MrbTTInteger && mrb.AotCoreOK(oruby.AotCoreIntToS, recv) {
+		return mrb.AotIntToS(aotInt(recv)), nil
 	}
 	return mrb.AotCall0(self, recv, sym, false)
 }
@@ -1433,6 +1456,16 @@ func aotOpLength(mrb *oruby.MrbState, self, recv oruby.Value, sym oruby.MrbSym, 
 		return oruby.AotFixnum(int64(mrb.AotHashSize(recv))), nil
 	}
 	return mrb.AotCall0(self, recv, sym, false)
+}
+
+// aotOpConcatLit is recv << "literal" with the literal prototype not yet copied.
+func aotOpConcatLit(mrb *oruby.MrbState, self, recv, proto oruby.Value, sym oruby.MrbSym) (oruby.Value, error) {
+	if mrb.AotCoreOK(oruby.AotCoreStrConcat, recv) && mrb.AotStrConcatInPlace(recv, proto) {
+		return recv, nil
+	}
+	lit := mrb.AotStrDup(proto)
+	mrb.AotChillString(lit)
+	return aotOpConcat(mrb, self, recv, lit, sym)
 }
 
 func aotOpConcat(mrb *oruby.MrbState, self, recv, arg oruby.Value, sym oruby.MrbSym) (oruby.Value, error) {
@@ -2014,6 +2047,8 @@ type unitEmitter struct {
 	inf                 *unitInfo
 	b                   bytes.Buffer
 	nregs               int
+	litArg              map[int]string  // SEND `<<` instruction index -> its String literal argument (appended without a copy)
+	skipIns             map[int]bool    // instructions folded into litArg
 	targets             map[int]bool    // offsets which may get a label
 	refs                map[string]bool // referenced labels
 	stubs               map[string][]int
@@ -3511,6 +3546,42 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 	return false
 }
 
+// foldLiteralAppend recognizes `recv << "literal"`: STRING into the argument
+// register (and its chilled marker), then the SEND of `<<` with that register as
+// its only argument. The literal is only read by the append, so a core String
+// receiver takes the bytes of the literal prototype and no copy is made; the
+// copy happens in aotOpConcatLit when the receiver is anything else (it may
+// keep its argument). An argument register is a temporary: nothing reads it
+// after the call.
+func (e *unitEmitter) foldLiteralAppend(idx int, ins Instruction, proto string) bool {
+	insns := e.u.Instructions
+	j := idx + 1
+	skip := -1
+	if j < len(insns) && insns[j].Op == OpDEBUG && insns[j].A == ins.A && insns[j].B == oruby.AotChilledLiteralTag && insns[j].C <= 1 {
+		if e.targets[insns[j].Offset] {
+			return false
+		}
+		skip = j
+		j++
+	}
+	if j >= len(insns) || e.targets[insns[j].Offset] {
+		return false
+	}
+	send := insns[j]
+	if send.Op != OpSEND || send.A+1 != ins.A || send.C != 1 || int(send.B) >= len(e.u.Syms) || e.u.Syms[send.B] != "<<" {
+		return false
+	}
+	if e.litArg == nil {
+		e.litArg = map[int]string{}
+		e.skipIns = map[int]bool{}
+	}
+	e.litArg[j] = proto
+	if skip >= 0 {
+		e.skipIns[skip] = true
+	}
+	return true
+}
+
 func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	u := e.u
 	g := e.g
@@ -3519,6 +3590,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpNOP:
 
 	case OpDEBUG:
+		if e.skipIns[idx] {
+			break
+		}
 		if ins.B == oruby.AotChilledLiteralTag && ins.C <= 1 {
 			e.w("\tmrb.AotChillString(r[%d])\n", a)
 		}
@@ -3554,10 +3628,13 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 				strVal = s
 			}
 		}
+		if e.foldLiteralAppend(idx, ins, g.internStr(strVal)) {
+			break
+		}
 		e.w("\tr[%d] = mrb.AotStrDup(%s)\n", a, g.internStr(strVal))
 
 	case OpSTRCAT:
-		e.w("\tif r[%d].Type() != oruby.MrbTTString || !mrb.AotStrConcatInPlace(r[%d], r[%d]) {\n\t\tmrb.AotOp(oruby.AotOpStrCat, r[%d], r[%d], mrb.NilValue(), 0)\n\t\t%s\n\t}\n", a, a, a+1, a, a+1, e.chk(idx))
+		e.w("\tif r[%d].Type() != oruby.MrbTTString || !aotStrCat(mrb, r[%d], r[%d]) {\n\t\tmrb.AotOp(oruby.AotOpStrCat, r[%d], r[%d], mrb.NilValue(), 0)\n\t\t%s\n\t}\n", a, a, a+1, a, a+1, e.chk(idx))
 
 	case OpSYMBOL:
 		symName := ""
@@ -3785,13 +3862,13 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 				e.w("\tmrb.AotDefineMethodSig(mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
 			}
 		} else {
-			e.w("\t{\n\t\t_sc := mrb.AotOp(oruby.AotOpSingletonClass, r[%d], mrb.NilValue(), mrb.NilValue(), 0)\n\t\t%s\n", a, e.chk(idx))
+			e.w("\t{\n\t\t_sc := mrb.AotOp(oruby.AotOpSingletonClass, r[%d], mrb.NilValue(), mrb.NilValue(), 0)\n\t\t%s\n\t\tmrb.AotDefPublic(true)\n", a, e.chk(idx))
 			if ci.vmMethod {
-				e.w("\t\tmrb.AotDefineVMMethod(_sc, %s, cx, %q)\n\t\t%s\n\t}\n", e.sym(symName), base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
+				e.w("\t\tmrb.AotDefineVMMethod(_sc, %s, cx, %q)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", e.sym(symName), base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
 			} else if tracked {
-				e.w("\t\tmrb.AotDefineMethodTrackedSig(%d, _sc, %s, cx, %v, %s, %s%s)\n\t\t%s\n\t}\n", slot, e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
+				e.w("\t\tmrb.AotDefineMethodTrackedSig(%d, _sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", slot, e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
 			} else {
-				e.w("\t\tmrb.AotDefineMethodSig(_sc, %s, cx, %v, %s, %s%s)\n\t\t%s\n\t}\n", e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
+				e.w("\t\tmrb.AotDefineMethodSig(_sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
 			}
 		}
 		e.w("\tr[%d] = mrb.SymbolValue(%s)\n", a, e.sym(symName))
@@ -4057,6 +4134,11 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 		recv = "self"
 	}
 	list, splat, kw, blkReg := e.callArgs(a, c)
+
+	if proto, ok := e.litArg[idx]; ok && !fcall && !hasBlock && n == 1 && nk == 0 {
+		e.w("\tr[%d], err = aotOpConcatLit(mrb, self, r[%d], %s, %s)\n\t%s\n", a, a, proto, e.sym(symName), e.errChk(idx))
+		return
+	}
 
 	// Statically resolved builtins
 	if fcall && n == 0 && nk == 0 && !hasBlock {

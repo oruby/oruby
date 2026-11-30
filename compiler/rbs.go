@@ -24,6 +24,7 @@ const (
 	TypeArrayInt64            // RBS: Array[Integer]
 	TypeArrayFloat64          // RBS: Array[Float]
 	TypeArrayBool             // internal: the result of a typed function that returns a local Array of true/false
+	TypeLocalStr              // internal: a Go-owned String created and used inside one typed function
 	TypeLocalArr              // internal: a Go-owned array created and used inside one typed function
 )
 
@@ -43,6 +44,8 @@ func (t PrimType) String() string {
 		return "Array[Float]"
 	case TypeArrayBool:
 		return "Array[bool]"
+	case TypeLocalStr:
+		return "local String"
 	case TypeLocalArr:
 		return "local Array"
 	default:
@@ -61,7 +64,7 @@ func (t PrimType) GoType() string {
 		return "bool"
 	case TypeString:
 		return "string"
-	case TypeArrayInt64, TypeArrayFloat64:
+	case TypeArrayInt64, TypeArrayFloat64, TypeLocalStr:
 		return "oruby.Value"
 	default:
 		return "oruby.Value"

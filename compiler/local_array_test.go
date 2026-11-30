@@ -196,6 +196,149 @@ def pusher(n)
   a[0] + a[1]
 end
 
+# Strings a method builds and does not let out are Go byte slices
+def lstr_build(n)
+  buf = +""
+  n.times { |i| buf << "ab" << i.to_s }
+  buf
+end
+
+def lstr_size(n)
+  c = 0
+  n.times { |i| c += "item-#{i}".size }
+  c
+end
+
+def lstr_make(n)
+  s = "x"
+  s << "yz"
+  s << n.to_s
+  s
+end
+
+def lstr_digits(n)
+  n.to_s
+end
+
+def lstr_utf8(n)
+  s = "é"
+  s << "ž"
+  s << n.to_s
+  s.size * 100 + s.bytesize
+end
+
+def lstr_empty(n)
+  s = +""
+  e1 = s.empty?
+  s << "a"
+  e2 = s.empty?
+  (e1 && !e2) ? n : 0
+end
+
+def lstr_ascii_then(n)
+  s = n.to_s
+  s << "x"
+  s
+end
+
+def lstr_sizer(n)
+  s = "abc"
+  s << n.to_s
+  s.size
+end
+
+def lstr_tos(n)
+  n.to_s.size
+end
+
+# strings and hashes through the faster generic paths
+def build_str(n)
+  buf = +""
+  n.times { |i| buf << "ab" << i.to_s }
+  buf
+end
+
+def interp(i)
+  "item-#{i}-x"
+end
+
+def lit_push
+  x = []
+  2.times { x << "ab" }
+  x
+end
+
+def hash_big(n)
+  h = {}
+  n.times { |i| h[i] = i * 2 }
+  [h[3], h[n - 1], h[n], h.size]
+end
+
+def hash_str(k)
+  h = {}
+  h[k] = 1
+  h[k] += 1
+  h
+end
+
+raise "lstr_build" unless lstr_build(3) == "ab0ab1ab2" && lstr_build(0) == "" && lstr_build(12) == (0...12).map { |i| "ab#{i}" }.join
+raise "lstr_build enc" unless lstr_build(2).encoding == Encoding::UTF_8
+raise "lstr_size" unless lstr_size(12) == (0...12).sum { |i| "item-#{i}".size } && lstr_size(0) == 0
+raise "lstr_make" unless lstr_make(42) == "xyz42" && lstr_make(-1) == "xyz-1" && lstr_make(1).encoding == Encoding::UTF_8
+mk1 = lstr_make(1)
+mk1 << "!"
+raise "lstr result is independent and mutable" unless mk1 == "xyz1!" && lstr_make(1) == "xyz1" && !lstr_make(1).equal?(lstr_make(1))
+raise "lstr_digits" unless lstr_digits(7) == "7" && lstr_digits(-30) == "-30" && lstr_digits(7).encoding == Encoding::US_ASCII
+raise "lstr_utf8" unless lstr_utf8(5) == 305
+raise "lstr_empty" unless lstr_empty(9) == 9
+raise "lstr ascii tagged << falls back" unless lstr_ascii_then(5) == "5x" && lstr_ascii_then(5).encoding == Encoding::US_ASCII
+raise "lstr_sizer" unless lstr_sizer(12) == 5 && lstr_tos(12345) == 5
+big_s = lstr_build(20_000)
+raise "lstr big" unless big_s.size == 20_000 * 2 + (0...20_000).sum { |i| i.to_s.size }
+
+raise "build_str" unless build_str(3) == "ab0ab1ab2" && build_str(12) == (0...12).map { |i| "ab#{i}" }.join
+raise "build_str encoding" unless build_str(3).encoding == Encoding::UTF_8
+raise "interp" unless interp(5) == "item-5-x" && interp(-12) == "item--12-x" && interp(2**70) == "item-#{2**70}-x"
+raise "interp float/nil/str" unless interp(1.5) == "item-1.5-x" && interp(nil) == "item--x" && interp("s") == "item-s-x"
+raise "to_s encoding" unless 5.to_s.encoding == Encoding::US_ASCII && 5.to_s == "5" && (-7).to_s == "-7"
+ws = +"é"
+ws << 7.to_s
+raise "utf8 << ascii digits" unless ws == "é7" && ws.encoding == Encoding::UTF_8 && ws.size == 2
+xs = lit_push
+xs[0] << "c"
+raise "literal appended without a copy must stay intact" unless xs == ["abc", "ab"] && lit_push == ["ab", "ab"]
+fa = "abc"
+fa << "def"
+raise "chilled literal append" unless fa == "abcdef"
+fz_err = begin; "abc".freeze << "x"; false; rescue FrozenError; true; end
+raise "frozen literal append" unless fz_err
+raise "hash_big" unless hash_big(100) == [6, 198, nil, 100]
+dh = Hash.new(5)
+raise "hash default" unless dh[:q] == 5 && Hash.new { |_, k| k.to_s }[:z] == "z"
+big_dh = Hash.new(9)
+40.times { |i| big_dh[i] = i }
+raise "large hash default" unless big_dh[100] == 9 && big_dh[7] == 7
+fh = { a: 1 }.freeze
+fh_err = begin; fh[:b] = 2; false; rescue FrozenError; true; end
+raise "frozen hash store" unless fh_err
+sk = +"key"
+hs = hash_str(sk)
+sk << "!"
+raise "string key" unless hs == { "key" => 2 } && hs.keys[0].frozen?
+raise "array key" unless ({ [1] => 2 }[[1]] == 2)
+
+# singleton definitions at the top level are public (OP_SDEF), not the scope's private default
+class SDefK; end
+def SDefK.cm(x)
+  x + 1
+end
+sd_obj = Object.new
+def sd_obj.om
+  5
+end
+raise "def Const.m" unless SDefK.cm(1) == 2 && SDefK.singleton_methods == [:cm]
+raise "def obj.m" unless sd_obj.om == 5 && sd_obj.singleton_methods == [:om]
+
 # blocks of core iterators inline into the typed loop
 def times_push(n)
   a = []
@@ -314,7 +457,9 @@ raise "setter" unless setter(5) == 5
 raise "sizer" unless sizer(1) == 4
 raise "pusher" unless pusher(4) == 8
 
-Array.define_singleton_method(:new) { |*a| [100] }
+def Array.new(*a)
+  [100]
+end
 raise "Array.new redefined" unless zeros_sum(3) == 101
 
 class Array
@@ -348,6 +493,20 @@ class Integer
 end
 raise "times redefined" unless times_sum(3) == 100 && no_param(3) == 3
 
+class Integer
+  def to_s
+    "int"
+  end
+end
+raise "Integer#to_s redefined" unless lstr_make(1) == "xyzint" && lstr_tos(5) == 3
+
+class String
+  def size
+    99
+  end
+end
+raise "String#size redefined" unless lstr_sizer(1) == 99
+
 puts "LOCAL_ARRAYS_OK"
 `
 
@@ -367,6 +526,9 @@ func TestLocalArraysAOT(t *testing.T) {
 		"AotAryPushRedefined()",
 		"AotCoreConstOK(",
 		"AotCoreClassOK(oruby.AotCoreIntTimes)",
+		"&aotLStr{",
+		"AotStrFromLocal(",
+		"AotLocalStrSize(",
 		"AotCoreClassOK(oruby.AotCoreAryEach)",
 	} {
 		if !strings.Contains(src, want) {
