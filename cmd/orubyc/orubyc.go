@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"github.com/oruby/oruby"
@@ -631,7 +632,13 @@ func main() {
 	var err error
 	var result int
 	exitCode := 0
-	defer func() { os.Exit(exitCode) }()
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "orubyc: panic: %v\n%s", r, debug.Stack())
+			os.Exit(2)
+		}
+		os.Exit(exitCode)
+	}()
 
 	args := mrbcArgs{}
 

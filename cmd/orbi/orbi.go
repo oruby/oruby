@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -260,7 +261,13 @@ func main() {
 	codeBlockOpen := false
 	stackKeep := 0
 	exitCode := 0
-	defer func() { os.Exit(exitCode) }()
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "orbi: panic: %v\n%s", r, debug.Stack())
+			os.Exit(2)
+		}
+		os.Exit(exitCode)
+	}()
 
 	/* new interpreter instance */
 	mrb := oruby.MrbOpen()
@@ -327,14 +334,6 @@ func main() {
 	cxt.SetDumpResult(args.verbose)
 
 	ai := mrb.GCArenaSave()
-
-	defer func() {
-		if r := recover(); r != nil {
-			fmt.Println("Recovered in f", r)
-			p(mrb, mrb.Exc(), 0)
-			mrb.ExcClear()
-		}
-	}()
 
 	c := make(chan os.Signal, 1)
 	go func() {
