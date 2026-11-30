@@ -790,10 +790,10 @@ func (mrb *MrbState) aotMethodIdxFromCache(recv Value, mid MrbSym, fcall bool) (
 	if env == nil {
 		return -1, nil, 0, slotIdx, mc.m, true
 	}
-	// env: [idx], or [idx, params, info, ORB_AOT_SIG_MARK] of a method with its
-	// signature (go-aot.h _aot_define_method_body)
+	// AOT methods have [idx, marker] or [idx, params, info, marker].
+	// Built-in accessors use one env slot.
 	envLen := ((*(*uint32)(unsafe.Add(unsafe.Pointer(env), 8))) >> 12) & 0xff
-	if envLen != 1 && envLen != 4 {
+	if envLen != 1 && envLen != 2 && envLen != 4 {
 		return -1, nil, 0, slotIdx, mc.m, true
 	}
 	stack := *(**C.mrb_value)(unsafe.Add(unsafe.Pointer(env), 16))
@@ -801,14 +801,12 @@ func (mrb *MrbState) aotMethodIdxFromCache(recv Value, mid MrbSym, fcall bool) (
 		return -1, nil, 0, slotIdx, mc.m, true
 	}
 	if fnPtr == mrb.aot.envCallbackPtr {
-		if stack.tt != C.MRB_TT_INTEGER {
+		if envLen == 1 || stack.tt != C.MRB_TT_INTEGER {
 			return -1, nil, 0, slotIdx, mc.m, true
 		}
-		if envLen == 4 {
-			mark := (*C.mrb_value)(unsafe.Add(unsafe.Pointer(stack), 3*unsafe.Sizeof(*stack)))
-			if mark.tt != C.MRB_TT_INTEGER || *(*int64)(unsafe.Pointer(mark)) != 0x4f524241 {
-				return -1, nil, 0, slotIdx, mc.m, true
-			}
+		mark := (*C.mrb_value)(unsafe.Add(unsafe.Pointer(stack), uintptr(envLen-1)*unsafe.Sizeof(*stack)))
+		if mark.tt != C.MRB_TT_INTEGER || *(*int64)(unsafe.Pointer(mark)) != C.ORB_AOT_SIG_MARK {
+			return -1, nil, 0, slotIdx, mc.m, true
 		}
 		return int(*(*int64)(unsafe.Pointer(stack))), mc.c0, 0, slotIdx, mc.m, true
 	}

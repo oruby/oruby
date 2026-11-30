@@ -80,6 +80,29 @@ module ORubyVMCompat
 
   def self.vm(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/debug.h>\n#include \"oruby-vm-compat.h\"")
+    # An alias can now resolve to a compiled C-function proc. Resolve before
+    # selecting the C or bytecode path in both C entry points.
+    replace(source, "mrb_exec_irep(mrb_state *mrb, mrb_value self, const struct RProc *p)\n{\n  mrb_callinfo *ci = mrb->c->ci;\n",
+      "mrb_exec_irep(mrb_state *mrb, mrb_value self, const struct RProc *p)\n{\n  mrb_callinfo *ci = mrb->c->ci;\n  MRB_PROC_RESOLVE_ALIAS(ci, p);\n")
+    replace(source, <<~'C'.chomp.gsub(/^(?=.)/, "    "), <<~'C'.chomp.gsub(/^(?=.)/, "    "))
+      ci->proc = MRB_METHOD_PROC_P(m) ? MRB_METHOD_PROC(m) : NULL;
+
+      if (MRB_METHOD_CFUNC_P(m)) {
+        mrb->exc = NULL;
+        ci->stack[0] = self;
+        val = MRB_METHOD_CFUNC(m)(mrb, self);
+    C
+      const struct RProc *proc = MRB_METHOD_PROC_P(m) ? MRB_METHOD_PROC(m) : NULL;
+      if (proc) MRB_PROC_RESOLVE_ALIAS(ci, proc);
+      ci->proc = proc;
+
+      if (MRB_METHOD_FUNC_P(m) || (proc && MRB_PROC_CFUNC_P(proc))) {
+        mrb->exc = NULL;
+        ci->stack[0] = self;
+        mrb_func_t func = proc ? MRB_PROC_CFUNC(proc) : MRB_METHOD_FUNC(m);
+        val = func(mrb, self);
+    C
+    replace(source, "      /* handle alias */\n      MRB_PROC_RESOLVE_ALIAS(ci, ci->proc);\n      ci->cci = CINFO_SKIP;", "      ci->cci = CINFO_SKIP;")
     # Machine-stack guard where C enters the VM (mrb_funcall, yield,
     # mrb_vm_run): Ruby recursing through C methods (map, sort_by, a C
     # extension's rb_yield) raises SystemStackError before it runs off the
@@ -581,6 +604,20 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     # CRuby's rb_alias: `module M; alias ruby_load load; end`
     replace(source, "  mrb_method_t m = mrb_method_search_vm(mrb, &owner, b);\n  if (MRB_METHOD_UNDEF_P(m)) {\n    mrb_name_error(mrb, b, \"undefined method '%n' for class %C\", b, c);",
       "  mrb_method_t m = mrb_method_search_vm(mrb, &owner, b);\n  if (MRB_METHOD_UNDEF_P(m) && c->tt == MRB_TT_MODULE) {\n    owner = mrb->object_class;\n    m = mrb_method_search_vm(mrb, &owner, b);\n  }\n  if (MRB_METHOD_UNDEF_P(m)) {\n    mrb_name_error(mrb, b, \"undefined method '%n' for class %C\", b, c);")
+    # Compiled Ruby methods use C-function procs, but Ruby aliases must keep
+    # their original method name and owner for super.
+    replace(source, "  if (!MRB_METHOD_CFUNC_P(m)) {\n    const struct RProc *p = MRB_METHOD_PROC(m);\n    if (!MRB_PROC_CFUNC_P(p) && !MRB_PROC_ALIAS_P(p)) {",
+      "  if (MRB_METHOD_PROC_P(m)) {\n    const struct RProc *p = MRB_METHOD_PROC(m);\n    if (!MRB_PROC_CFUNC_P(p) && !MRB_PROC_ALIAS_P(p)) {")
+    replace(source, '    if (!MRB_PROC_CFUNC_P(p) && !MRB_PROC_ALIAS_P(p)) {', <<~'C'.chomp.gsub(/^/, "    "))
+      mrb_bool aot = FALSE;
+      if (MRB_PROC_CFUNC_P(p) && MRB_PROC_ENV_P(p)) {
+        struct REnv *env = MRB_PROC_ENV(p);
+        mrb_int len = MRB_ENV_LEN(env);
+        aot = (len == 2 || len == 4) && mrb_integer_p(env->stack[len-1]) &&
+              mrb_integer(env->stack[len-1]) == ORB_AOT_SIG_MARK;
+      }
+      if ((!MRB_PROC_CFUNC_P(p) || aot) && !MRB_PROC_ALIAS_P(p)) {
+    C
     replace(source, "static mrb_value\nmrb_mod_eqq(mrb_state *mrb,", "mrb_value\nmrb_mod_eqq(mrb_state *mrb,")
     replace(source, '  if (o->c->tt == MRB_TT_SCLASS) return;', <<~'C'.chomp.gsub(/^/, "  "))
       if (o->c->tt == MRB_TT_SCLASS) return;

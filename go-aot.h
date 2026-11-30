@@ -590,15 +590,7 @@ _aot_dispatch_cfunc(mrb_state *mrb, mrb_value self)
     ci->proc = NULL;
     return MRB_METHOD_FUNC(m)(mrb, self);
   }
-  /* A method made by alias_method is a proc holding the original's name and
-     the original proc. mrb_exec_irep of a frame entered from C (this one) reads
-     the proc as bytecode, which an alias is not: resolve it, as exec_irep does. */
-  const struct RProc *mp = MRB_METHOD_PROC(m);
-  while (mp && MRB_PROC_ALIAS_P(mp)) {
-    ci->mid = mp->body.mid;
-    mp = mp->upper;
-  }
-  return mrb_exec_irep(mrb, self, mp);
+  return mrb_exec_irep(mrb, self, MRB_METHOD_PROC(m));
 }
 
 /*
@@ -664,7 +656,6 @@ struct aot_def_args {
    ..., params, info (the argument spec, bit 24 set when a keyword is required),
    ORB_AOT_SIG_MARK. mrb_proc_arity (scripts/mruby_vm_compat.rb) and go-mrb.c's
    orb_params read them. */
-#define ORB_AOT_SIG_MARK 0x4f524241
 
 /* The array of [kind] / [kind, name] pairs a "kind:name;..." string names. */
 static mrb_value
@@ -714,8 +705,8 @@ _aot_define_method_body(mrb_state *mrb, void *ud)
     proc->flags |= MRB_PROC_STRICT;
   }
   else {
-    mrb_value at = mrb_fixnum_value(x->idx);
-    proc = mrb_proc_new_cfunc_with_env(mrb, set_mrb_env_callback, 1, &at);
+    mrb_value env[] = { mrb_fixnum_value(x->idx), mrb_fixnum_value(ORB_AOT_SIG_MARK) };
+    proc = mrb_proc_new_cfunc_with_env(mrb, set_mrb_env_callback, 2, env);
     mrb_proc_set_cfunc_aspec(proc, MRB_ARGS_ANY());
   }
   MRB_METHOD_FROM_PROC(m, proc);
@@ -899,10 +890,10 @@ _aot_lookup_compiled(mrb_state *mrb, mrb_value recv, mrb_sym mid, int fcall, str
   if (!p || !MRB_PROC_CFUNC_P(p) || MRB_PROC_ALIAS_P(p) || !MRB_PROC_ENV_P(p)) return -1;
   if (MRB_PROC_CFUNC(p) != set_mrb_env_callback) return -1;
   struct REnv *e = MRB_PROC_ENV(p);
-  /* env: [idx], or [idx, params, info, ORB_AOT_SIG_MARK] of a method with its signature */
+  /* env: [idx, marker], or [idx, params, info, marker] with a signature */
   mrb_int elen = MRB_ENV_LEN(e);
-  if (elen < 1 || !mrb_integer_p(e->stack[0])) return -1;
-  if (elen != 1 && !(elen == 4 && mrb_integer_p(e->stack[3]) && mrb_integer(e->stack[3]) == ORB_AOT_SIG_MARK)) return -1;
+  if ((elen != 2 && elen != 4) || !mrb_integer_p(e->stack[0])) return -1;
+  if (!mrb_integer_p(e->stack[elen-1]) || mrb_integer(e->stack[elen-1]) != ORB_AOT_SIG_MARK) return -1;
   *owner = c;
   return mrb_integer(e->stack[0]);
 }

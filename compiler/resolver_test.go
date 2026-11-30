@@ -449,3 +449,32 @@ func TestCompiler_OrbProjectOnlyPreservesVMFiles(t *testing.T) {
 		t.Fatalf("run: got %q (%v), want %q", got, err, want)
 	}
 }
+
+func TestEmbeddedVirtualOrbPreservesRubySource(t *testing.T) {
+	builder := oruby.NewOrbBuilder(0)
+	locale := "gems/demo-1/lib/locale/en.rb"
+	source := []byte("{en: {hello: 'Hello'}}\n")
+	if err := builder.AddEntry(locale, oruby.OrbKindRuby, 0, 0644, source); err != nil {
+		t.Fatal(err)
+	}
+	data, err := builder.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := oruby.ParseOrb("input", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := buildEmbeddedVirtualOrb([]*ModuleUnit{{RelPath: locale, SourceOrb: archive}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := oruby.ParseOrb("embedded", embedded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := bundle.Lookup(locale)
+	if !ok || string(bundle.EntryData(entry)) != string(source) {
+		t.Fatal("the compiled entry lost its readable Ruby source")
+	}
+}

@@ -1522,8 +1522,8 @@ func aotOpHashKeyP(mrb *oruby.MrbState, self, recv, key oruby.Value, slot oruby.
 }
 
 // buildEmbeddedVirtualOrb keeps the source archive's load paths, assets and
-// VM-only entries. A registered Go-backed entry only needs a placeholder so
-// Ruby's file APIs and feature resolver can find it.
+// VM-only entries, including Ruby source stored for consumers such as I18n.
+// Only Go-backed bytecode entries can be replaced with a placeholder.
 func buildEmbeddedVirtualOrb(modules []*ModuleUnit) ([]byte, error) {
 	builder := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
 	backed := make(map[string]bool, len(modules))
@@ -1541,7 +1541,7 @@ func buildEmbeddedVirtualOrb(modules []*ModuleUnit) ([]byte, error) {
 		for i := range srcOrb.Entries {
 			entry := &srcOrb.Entries[i]
 			data := srcOrb.EntryData(entry)
-			if backed[entry.Path] && (entry.Kind == oruby.OrbKindMrb || entry.Kind == oruby.OrbKindRuby) {
+			if backed[entry.Path] && entry.Kind == oruby.OrbKindMrb {
 				data = []byte{0}
 			}
 			if err := builder.AddEntry(entry.Path, entry.Kind, entry.Flags, entry.Mode, data); err != nil {

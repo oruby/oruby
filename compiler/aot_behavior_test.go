@@ -1257,3 +1257,65 @@ end
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestAOTAliasedSuper(t *testing.T) {
+	src := `
+module Wrapper
+  def render(value)
+    "wrapped " + super(value)
+  end
+  alias original_render render
+
+  def render(value)
+    original_render(value)
+  end
+end
+
+module Renderer
+  def self.render(value)
+    "rendered " + value
+  end
+end
+Renderer.singleton_class.prepend(Wrapper)
+puts Renderer.render("page")
+puts Renderer.original_render("page")
+puts Renderer.method(:original_render).call("page")
+
+class Base
+  def label(value)
+    "base " + value
+  end
+end
+
+class Parent < Base
+  def label(value)
+    defined?(super) + ": " + super
+  end
+end
+
+class Child < Parent
+  alias old_label label
+
+  def label(value)
+    "new " + value
+  end
+end
+
+class Grandchild < Child
+  def old_label(value)
+    super
+  end
+end
+
+puts Child.new.old_label("name")
+puts Grandchild.new.old_label("name")
+def call_from_vm
+  eval("puts Child.new.old_label('VM')")
+end
+call_from_vm
+`
+	want := "wrapped rendered page\nwrapped rendered page\nwrapped rendered page\nsuper: base name\nsuper: base name\nsuper: base VM\n"
+	if got := aotRun(t, src, 0); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

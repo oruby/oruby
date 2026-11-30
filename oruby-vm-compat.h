@@ -1,6 +1,9 @@
 #ifndef ORUBY_VM_COMPAT_H
 #define ORUBY_VM_COMPAT_H
 
+/* AOT method environments end in this marker, with optional signature data. */
+#define ORB_AOT_SIG_MARK 0x4f524241
+
 /* A runtime flag for writable IREPs. Aliases and Proc copies share it. */
 #define ORUBY_IREP_RUBY2_KEYWORDS 8
 #define ORUBY_IREP_EVAL 16
