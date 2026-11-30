@@ -480,7 +480,12 @@ func (mrb *MrbState) ThreadWait(ready <-chan struct{}, d time.Duration, deadlock
 	if s != nil {
 		t = s.cur
 	}
-	if deadlockable && d < 0 {
+	// Read this thread's context while it still owns the GVL. A
+	// Timeout.timeout deadline or EvalContext cancel can end the wait.
+	ctx := mrb.GoContext()
+	done := ctx.Done()
+	checkDeadlock := deadlockable && d < 0 && done == nil
+	if checkDeadlock {
 		if err := mrb.deadlockCheck(t); err != nil {
 			return WaitWoken, err
 		}
@@ -489,7 +494,7 @@ func (mrb *MrbState) ThreadWait(ready <-chan struct{}, d time.Duration, deadlock
 		s.mu.Lock()
 		t.status = ThreadSleep
 		t.wakeup = false
-		if deadlockable && d < 0 {
+		if checkDeadlock {
 			t.sleepers = true
 			t.waitCh = ready
 			s.sleepers++
@@ -497,8 +502,6 @@ func (mrb *MrbState) ThreadWait(ready <-chan struct{}, d time.Duration, deadlock
 		s.mu.Unlock()
 		s.release(t)
 	}
-	// a Timeout.timeout deadline or an EvalContext cancel ends the wait
-	ctx := mrb.GoContext()
 	r := WaitWoken
 	ctxDone := false
 	select {
@@ -507,7 +510,7 @@ func (mrb *MrbState) ThreadWait(ready <-chan struct{}, d time.Duration, deadlock
 	case <-timer:
 		r = WaitTimeout
 	case <-vs.wake:
-	case <-ctx.Done():
+	case <-done:
 		ctxDone = true
 	case <-mrb.exitChan:
 		r = WaitTimeout

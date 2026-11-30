@@ -12,6 +12,7 @@ import (
 	_ "github.com/oruby/oruby/goext/bcrypt_pbkdf"
 	_ "github.com/oruby/oruby/goext/brotli"
 	_ "github.com/oruby/oruby/goext/commonmarker"
+	_ "github.com/oruby/oruby/goext/concurrent-ruby"
 	_ "github.com/oruby/oruby/goext/ed25519"
 	_ "github.com/oruby/oruby/goext/hiredis"
 	_ "github.com/oruby/oruby/goext/msgpack"
@@ -43,29 +44,30 @@ import (
 // its GemSpec version must match the Ruby VERSION constant it defines.
 func TestGoExtGemSpecVersions(t *testing.T) {
 	constants := map[string]string{
-		"argon2":       "Argon2::VERSION",
-		"brotli":       "Brotli::VERSION",
-		"cbor":         "CBOR::VERSION",
-		"commonmarker": "Commonmarker::VERSION",
-		"ed25519":      "Ed25519::VERSION",
-		"escape_utils": "EscapeUtils::VERSION",
-		"hiredis":      "Hiredis::VERSION",
-		"lz4-ruby":     "LZ4::VERSION",
-		"msgpack":      "MessagePack::VERSION",
-		"mysql2":       "Mysql2::VERSION",
-		"nio4r":        "NIO::VERSION",
-		"nokogiri":     "Nokogiri::VERSION",
-		"oj":           "Oj::VERSION",
-		"ox":           "Ox::VERSION",
-		"pg":           "PG::VERSION",
-		"rbnacl":       "RbNaCl::VERSION",
-		"redcarpet":    "Redcarpet::VERSION",
-		"scrypt":       "SCrypt::VERSION",
-		"snappy":       "Snappy::VERSION",
-		"sqlite3":      "SQLite3::VERSION",
-		"xxhash":       "XXhash::VERSION",
-		"yajl-ruby":    "Yajl::VERSION",
-		"zstd-ruby":    "Zstd::VERSION",
+		"argon2":          "Argon2::VERSION",
+		"brotli":          "Brotli::VERSION",
+		"cbor":            "CBOR::VERSION",
+		"commonmarker":    "Commonmarker::VERSION",
+		"concurrent-ruby": "Concurrent::VERSION",
+		"ed25519":         "Ed25519::VERSION",
+		"escape_utils":    "EscapeUtils::VERSION",
+		"hiredis":         "Hiredis::VERSION",
+		"lz4-ruby":        "LZ4::VERSION",
+		"msgpack":         "MessagePack::VERSION",
+		"mysql2":          "Mysql2::VERSION",
+		"nio4r":           "NIO::VERSION",
+		"nokogiri":        "Nokogiri::VERSION",
+		"oj":              "Oj::VERSION",
+		"ox":              "Ox::VERSION",
+		"pg":              "PG::VERSION",
+		"rbnacl":          "RbNaCl::VERSION",
+		"redcarpet":       "Redcarpet::VERSION",
+		"scrypt":          "SCrypt::VERSION",
+		"snappy":          "Snappy::VERSION",
+		"sqlite3":         "SQLite3::VERSION",
+		"xxhash":          "XXhash::VERSION",
+		"yajl-ruby":       "Yajl::VERSION",
+		"zstd-ruby":       "Zstd::VERSION",
 	}
 	root, err := filepath.Abs("..")
 	if err != nil {
