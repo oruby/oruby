@@ -321,6 +321,10 @@ void _orb_trace_script(mrb_state *mrb, mrb_value src);
 /* MRI names the code eval runs without a file "(eval at FILE:LINE)", the
    Ruby code calling it */
 static mrb_value eval_default_file(mrb_state *mrb) {
+  const orb_aot_frame *af = _orb_aot_top_frame(mrb);
+  if (af && af->file) {
+    return mrb_format(mrb, "(eval at %s:%d)", af->file, (int)af->line);
+  }
   mrb_callinfo *ci = mrb->c->ci;
   for (mrb_callinfo *p = ci - 1; p >= mrb->c->cibase; p--) {
     const struct RProc *pr = p->proc;
@@ -2612,6 +2616,34 @@ static struct inspect_buffer inspect_buffer_new(mrb_state *mrb, mrb_value str) {
   return b;
 }
 
+/* Array-only zip can index each row directly without suspending an Enumerator
+   (which would park a goroutine and C stack in a native AOT program). */
+static mrb_value
+array_zip_arrays(mrb_state *mrb, mrb_value self)
+{
+  mrb_value arrays;
+  mrb_get_args(mrb, "A", &arrays);
+  mrb_int argc = RARRAY_LEN(arrays);
+  for (mrb_int j = 0; j < argc; j++) {
+    if (!mrb_array_p(mrb_ary_ref(mrb, arrays, j))) return mrb_nil_value();
+  }
+
+  mrb_int len = RARRAY_LEN(self);
+  mrb_value result = mrb_ary_new_capa(mrb, len);
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; i < len; i++) {
+    mrb_value row = mrb_ary_new_capa(mrb, argc + 1);
+    mrb_ary_push(mrb, row, mrb_ary_ref(mrb, self, i));
+    for (mrb_int j = 0; j < argc; j++) {
+      mrb_value arg = mrb_ary_ref(mrb, arrays, j);
+      mrb_ary_push(mrb, row, mrb_ary_ref(mrb, arg, i));
+    }
+    mrb_ary_push(mrb, result, row);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return result;
+}
+
 static mrb_value array_inspect_w(mrb_state *mrb, mrb_value self) {
   mrb->c->ci->mid = MRB_SYM(inspect);
   if (MRB_RECURSIVE_UNARY_P(mrb, MRB_SYM(inspect), self))
@@ -4425,6 +4457,7 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   gv_init_checked(mrb);
   wrap_cfunc(mrb, mrb->kernel_module, "respond_to?", respond_to_w, &respond_to_orig);
   mrb_define_method_id(mrb, mrb->array_class, MRB_SYM(inspect), array_inspect_w, MRB_ARGS_NONE());
+  mrb_define_private_method_id(mrb, mrb->array_class, MRB_SYM(__oruby_zip_arrays), array_zip_arrays, MRB_ARGS_REQ(1));
   mrb_define_method_id(mrb, mrb->hash_class, MRB_SYM(inspect), hash_inspect_w, MRB_ARGS_NONE());
   wrap_cfunc(mrb, mrb->range_class, "initialize", range_init_w, &range_init_orig);
   wrap_cfunc(mrb, mrb->range_class, "initialize_copy", range_init_copy_w, &range_init_copy_orig);

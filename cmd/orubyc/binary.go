@@ -325,16 +325,22 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		}
 		rbsPaths = append(rbsPaths, rp)
 	}
-	mainDir := filepath.Join(goOutDir, "main")
+	mainDir, err := os.MkdirTemp(goOutDir, ".main-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(mainDir)
 	comp := compiler.New(compiler.Options{
-		PackageName: "main",
-		Standalone:  true,
-		GoExts:      goExts,
-		RBSPaths:    rbsPaths,
-		CheckRBS:    cfg.Compiler.CheckRBS,
-		GroupSize:   -1,
-		ModulePath:  generatedModulePath + "/main",
-		NoFormat:    true,
+		PackageName:    "main",
+		Standalone:     true,
+		GoExts:         goExts,
+		RBSPaths:       rbsPaths,
+		CheckRBS:       cfg.Compiler.CheckRBS,
+		OrbProjectOnly: cfg.Compiler.AOTScope == "app",
+		OrbVMFiles:     cfg.Compiler.AOTVMFiles,
+		GroupSize:      -1,
+		ModulePath:     generatedModulePath + "/main",
+		NoFormat:       true,
 	})
 	if _, err := comp.CompilePackageDir(mrb, orbPath, nil, nil, mainDir); err != nil {
 		return fmt.Errorf("native Go codegen failed: %w", err)
@@ -354,10 +360,15 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		if err := os.WriteFile(zzPath, g.Bytes(), 0o644); err != nil {
 			return err
 		}
-	} else {
-		_ = os.Remove(zzPath)
 	}
-	return nil
+
+	// Replace the generated package tree after codegen succeeds so rebuilding
+	// with a narrower AOT scope cannot retain modules from the last build.
+	dest := filepath.Join(goOutDir, "main")
+	if err := os.RemoveAll(dest); err != nil {
+		return err
+	}
+	return os.Rename(mainDir, dest)
 }
 
 // packStdlib adds ORuby's Ruby libraries (lib/oruby/<version>) to an exe's

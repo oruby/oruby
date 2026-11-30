@@ -46,7 +46,7 @@ RUN /src/bin/oruby /opt/gems/gems/sqlite3-2.6.0/ext/sqlite3/extconf.rb --enable-
     && strip --strip-unneeded /out/sqlite3/sqlite3_native.so
 
 FROM project-gems AS app-build
-COPY examples/rails-docker/config.ru examples/rails-docker/run.rb ./
+COPY examples/rails-docker/config.ru examples/rails-docker/run.rb examples/rails-docker/bench_rack.rb ./
 COPY examples/rails-docker/app/ app/
 COPY examples/rails-docker/config/ config/
 COPY examples/rails-docker/lib/ lib/
@@ -55,10 +55,12 @@ FROM app-build AS orb-build
 RUN /src/bin/oruby build --target=orb
 
 FROM app-build AS native-build
+ARG NATIVE_BUILD_JOBS=1
+ARG NATIVE_AOT_SCOPE=app
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    CONFIGURE_ARGS=--enable-system-libraries /src/bin/oruby build --target=native --go-ext=nokogiri \
+    CONFIGURE_ARGS=--enable-system-libraries /src/bin/oruby build --target=native --aot-scope="$NATIVE_AOT_SCOPE" --go-ext=nokogiri \
     && cd build/rails-smoke_go \
-    && CGO_CFLAGS_ALLOW=.* CGO_LDFLAGS_ALLOW=.* go build -mod=mod -p 4 -ldflags="-s -w" -o /out/bin/rails-smoke ./main
+    && CGO_CFLAGS_ALLOW=.* CGO_LDFLAGS_ALLOW=.* go build -mod=mod -p "$NATIVE_BUILD_JOBS" -ldflags="-s -w" -o /out/bin/rails-smoke ./main
 
 FROM scratch AS orb-artifacts
 COPY --from=orb-build /app/build/rails-smoke.orb /rails-smoke.orb
@@ -77,7 +79,7 @@ WORKDIR /app
 ENV GEM_HOME=/opt/gems BUNDLE_GEMFILE=/app/Gemfile.mri BUNDLE_FORCE_RUBY_PLATFORM=true \
     RAILS_ENV=production BLOG_DATABASE=/data/blog.sqlite3
 COPY --from=mri-gems /opt/gems /opt/gems
-COPY examples/rails-docker/Gemfile examples/rails-docker/Gemfile.mri examples/rails-docker/Gemfile.mri.lock examples/rails-docker/run.rb examples/rails-docker/config.ru ./
+COPY examples/rails-docker/Gemfile examples/rails-docker/Gemfile.mri examples/rails-docker/Gemfile.mri.lock examples/rails-docker/run.rb examples/rails-docker/config.ru examples/rails-docker/bench_rack.rb ./
 COPY examples/rails-docker/app/ app/
 COPY examples/rails-docker/config/ config/
 COPY examples/rails-docker/lib/ lib/
@@ -85,10 +87,17 @@ USER 65532:65532
 EXPOSE 3000
 CMD ["bundle", "exec", "puma", "-b", "tcp://0.0.0.0:3000", "-t", "1:1", "config.ru"]
 
-FROM debian:bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends libffi8 libsqlite3-0 tzdata \
+FROM debian:bookworm-slim AS runtime-libs
+RUN apt-get update && apt-get install -y --no-install-recommends libffi8 libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/* \
+    && install -d /out/usr/lib \
+    && install -m 644 /usr/lib/*-linux-gnu/libffi.so.8 /out/usr/lib/libffi.so.8 \
+    && install -m 644 /usr/lib/*-linux-gnu/libsqlite3.so.0 /out/usr/lib/libsqlite3.so.0 \
     && install -d -o 65532 -g 65532 /data
+
+FROM gcr.io/distroless/base-nossl-debian13:nonroot AS runtime
+COPY --from=runtime-libs /out/ /
+COPY --from=runtime-libs --chown=65532:65532 /data/ /data/
 WORKDIR /app
 ENV RAILS_ENV=production BLOG_DATABASE=/data/blog.sqlite3
 EXPOSE 3000

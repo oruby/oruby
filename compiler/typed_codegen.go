@@ -580,6 +580,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		fmt.Fprintf(b, "// %s_typed is RBS-guided pure-Go specialization (%s)\n", fnName, plan.RBSNote)
 	}
 	fmt.Fprintf(b, "func %s_typed(%s) (%s, bool) {\n", fnName, strings.Join(params, ", "), plan.Return.GoType())
+	b.WriteString("\t_t := mrb.AotPkg(aotPkgID)\n\t_ = _t\n")
 	if plan.HasCalls {
 		fmt.Fprintf(b, "\tif _depth >= aotIntMaxDepth {\n\t\treturn %s, false\n\t}\n", retZero)
 	}

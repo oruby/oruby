@@ -41,7 +41,7 @@ var goExtCatalog = []GoExtSpec{
 	{Gem: "mysql2", ImportPath: GoExtModule + "/mysql2", Version: "0.5.6", PureGo: true},
 	{Gem: "nio4r", Aliases: []string{"nio"}, ImportPath: GoExtModule + "/nio4r", Version: "2.7.5", PureGo: true},
 	{Gem: "nokogiri", ImportPath: GoExtModule + "/nokogiri", Version: "1.19.7", PureGo: true},
-	{Gem: "oj", Aliases: []string{"oruby-oj"}, ImportPath: GoExtModule + "/oruby-oj", Version: "3.16.7", PureGo: true},
+	{Gem: "oj", Aliases: []string{"oruby-oj"}, ImportPath: GoExtModule + "/oruby-oj", Version: "3.16.7", AOTDirect: true, PureGo: true},
 	{Gem: "ox", Aliases: []string{"oruby-ox"}, ImportPath: GoExtModule + "/oruby-ox", Version: "2.14.23", PureGo: true},
 	{Gem: "pg", ImportPath: GoExtModule + "/pg", Version: "1.5.9", PureGo: true},
 	{Gem: "puma", Aliases: []string{"puma_http11"}, ImportPath: GoExtModule + "/puma_http11", ExtOnly: true, PureGo: true},

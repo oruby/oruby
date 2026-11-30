@@ -60,6 +60,9 @@ type Thread struct {
 	hasFastArgs    bool
 	aotDepth       int
 	aotIntDisabled int
+	aotFramesPtr   *C.orb_aot_frame
+	aotFrameLen    int32
+	aotFrameCap    int32
 
 	started atomic.Bool // its body runs: interrupts may be delivered
 	intr    atomic.Bool // an interrupt was posted (Thread#raise, #kill)
@@ -324,6 +327,9 @@ func (mrb *MrbState) threadOut(t *Thread) {
 	if mrb.aot != nil {
 		t.aotDepth = mrb.aot.depth
 		t.aotIntDisabled = mrb.aot.intDisabled
+		t.aotFramesPtr = mrb.aot.framesPtr
+		t.aotFrameLen = mrb.aot.frameLen
+		t.aotFrameCap = mrb.aot.frameCap
 	}
 	C._orb_tstate_save(mrb.p, t.st, t.keep.v)
 }
@@ -336,6 +342,17 @@ func (mrb *MrbState) threadIn(t *Thread) {
 	if mrb.aot != nil {
 		mrb.aot.depth = t.aotDepth
 		mrb.aot.intDisabled = t.aotIntDisabled
+		if t.aotFramesPtr == nil {
+			t.aotFrameCap = 64
+			t.aotFramesPtr = (*C.orb_aot_frame)(C.calloc(C.size_t(t.aotFrameCap), C.sizeof_orb_aot_frame))
+		}
+		mrb.aot.framesPtr = t.aotFramesPtr
+		mrb.aot.frameLen = t.aotFrameLen
+		mrb.aot.frameCap = t.aotFrameCap
+		if mrb.aot.frameState != nil {
+			mrb.aot.frameState.frames = t.aotFramesPtr
+			mrb.aot.frameState.len = C.int32_t(t.aotFrameLen)
+		}
 	}
 	s.mu.Lock()
 	free := s.freeList

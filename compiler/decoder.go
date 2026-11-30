@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -93,6 +94,16 @@ func (d *Decoder) decodeUnit(irep oruby.MrbIrep, unitCounter *int) (*IRepUnit, e
 			return nil, fmt.Errorf("decoding child irep %d of unit %d: %w", i, currIdx, err)
 		}
 		unit.Children[i] = childUnit
+	}
+
+	if currIdx > 0 {
+		if need, hasUsing, why := subtreeNeedsVM(unit); need && !hasUsing {
+			var buf bytes.Buffer
+			if _, err := d.mrb.DumpIrep(irep, oruby.DumpDebugInfo, &buf); err == nil {
+				unit.VMBytecode = buf.Bytes()
+				unit.VMReason = why
+			}
+		}
 	}
 
 	return unit, nil

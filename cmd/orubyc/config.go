@@ -42,6 +42,8 @@ type CompilerConfig struct {
 	NoOptimize bool     `yaml:"no_optimize"`
 	RBS        []string `yaml:"rbs"`
 	CheckRBS   bool     `yaml:"check_rbs"`
+	AOTScope   string   `yaml:"aot_scope,omitempty"` // all (default) or app
+	AOTVMFiles []string `yaml:"aot_vm_files,omitempty"`
 }
 
 type GemsConfig struct {
@@ -553,7 +555,8 @@ func runInitSubcommand(args []string) int {
 func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	configFile := DefaultConfigFilename
 	var overrideOutput, overrideEntry, overrideTarget string
-	var overrideExtMode string
+	var overrideExtMode, overrideAOTScope string
+	var overrideAOTVMFiles []string
 	var overrideGoExts, overrideCExts, overrideRBS []string
 	var overrideCheckRBS bool
 	var overrideEmbedPublic, hasEmbedPublic bool
@@ -631,6 +634,23 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			}
 		case strings.HasPrefix(a, "--rbs="):
 			overrideRBS = appendCSV(overrideRBS, strings.TrimPrefix(a, "--rbs="))
+		case a == "--aot-scope" || a == "--aot-vm":
+			if i+1 == len(args) || strings.HasPrefix(args[i+1], "--") {
+				return exitFailure("%s build: %s requires a value\n", prog, a)
+			}
+			i++
+			if a == "--aot-scope" {
+				overrideAOTScope = args[i]
+			} else {
+				overrideAOTVMFiles = append(overrideAOTVMFiles, args[i])
+			}
+		case strings.HasPrefix(a, "--aot-scope="):
+			overrideAOTScope = strings.TrimPrefix(a, "--aot-scope=")
+			if overrideAOTScope == "" {
+				return exitFailure("%s build: --aot-scope requires all or app\n", prog)
+			}
+		case strings.HasPrefix(a, "--aot-vm="):
+			overrideAOTVMFiles = append(overrideAOTVMFiles, strings.TrimPrefix(a, "--aot-vm="))
 		case a == "--check-rbs":
 			overrideCheckRBS = true
 		case a == "--embed-public":
@@ -692,6 +712,18 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideCheckRBS {
 		cfg.Compiler.CheckRBS = true
+	}
+	if overrideAOTScope != "" {
+		cfg.Compiler.AOTScope = overrideAOTScope
+	}
+	cfg.Compiler.AOTVMFiles = append(cfg.Compiler.AOTVMFiles, overrideAOTVMFiles...)
+	switch cfg.Compiler.AOTScope {
+	case "", "all", "app":
+	default:
+		return exitFailure("%s build: invalid AOT scope %q, expected all or app\n", prog, cfg.Compiler.AOTScope)
+	}
+	if (overrideAOTScope != "" || len(overrideAOTVMFiles) > 0) && !strings.EqualFold(cfg.Target, "native") {
+		return exitFailure("%s build: --aot-scope and --aot-vm require --target=native\n", prog)
 	}
 	if hasEmbedPublic {
 		cfg.EmbedPublic = overrideEmbedPublic

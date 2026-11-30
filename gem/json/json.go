@@ -1490,10 +1490,10 @@ func convertRubyStringToUTF8(mrb *oruby.MrbState, val oruby.Value) (string, erro
 	return s, nil
 }
 
-func hasCustomToJSON(mrb *oruby.MrbState, val oruby.Value, baseClassName string) bool {
+func hasCustomToJSON(mrb *oruby.MrbState, val oruby.Value, baseClass oruby.MrbSym) bool {
 	cls := mrb.ClassOf(val)
-	baseCls := mrb.ClassGet(baseClassName)
-	if mrb.ObjEqual(cls.Value(), baseCls.Value()) {
+	baseCls := mrb.ClassGetID(baseClass)
+	if cls == baseCls {
 		return false
 	}
 	if !mrb.RespondTo(val, mrb.Intern("to_json")) {
@@ -1581,7 +1581,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 		return appendJSONFloat(mrb, buf, val.Float64(), val, depth, opts)
 	case oruby.MrbTTString:
 		skipCustom := opts.skipRootToJSON && depth == opts.initDepth
-		if !skipCustom && !opts.strict && hasCustomToJSON(mrb, val, "String") {
+		if !skipCustom && !opts.strict && hasCustomToJSON(mrb, val, oruby.Sym_String) {
 			return callCustomToJSON(mrb, buf, val, depth, opts)
 		}
 		s, err := convertRubyStringToUTF8(mrb, val)
@@ -1626,7 +1626,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 		return appendJSONString(buf, s, opts, val)
 	case oruby.MrbTTArray:
 		skipCustom := opts.skipRootToJSON && depth == opts.initDepth
-		if !skipCustom && !opts.strict && hasCustomToJSON(mrb, val, "Array") {
+		if !skipCustom && !opts.strict && hasCustomToJSON(mrb, val, mrb.Intern("Array")) {
 			return callCustomToJSON(mrb, buf, val, depth, opts)
 		}
 		nextDepth := depth + 1
@@ -1679,7 +1679,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 		return buf, nil
 	case oruby.MrbTTHash:
 		skipCustom := opts.skipRootToJSON && depth == opts.initDepth
-		if !skipCustom && !opts.strict && hasCustomToJSON(mrb, val, "Hash") {
+		if !skipCustom && !opts.strict && hasCustomToJSON(mrb, val, oruby.Sym_Hash) {
 			return callCustomToJSON(mrb, buf, val, depth, opts)
 		}
 		nextDepth := depth + 1
@@ -1713,7 +1713,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 		if !opts.allowDuplicateKey {
 			seenKeys = make(map[string]struct{}, len(entries))
 		}
-		strClsVal := mrb.StringClass().Value()
+		strCls := mrb.StringClass()
 		convertKeyViaAsJSON := func(origKey oruby.Value) (string, oruby.Value, error) {
 			ck, err := mrb.Funcall(opts.asJSON, mrb.Intern("call"), origKey, mrb.TrueValue())
 			if err != nil {
@@ -1753,7 +1753,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			isRawKey := false
 			switch key.Type() {
 			case oruby.MrbTTString:
-				isExactStr := mrb.ObjEqual(mrb.ClassOf(key).Value(), strClsVal)
+				isExactStr := mrb.ClassOf(key) == strCls
 				if isExactStr || opts.strict {
 					var err error
 					keyStr, err = convertRubyStringToUTF8(mrb, key)
@@ -1782,7 +1782,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 							isTypeErr: true,
 						}
 					}
-					if !mrb.ObjEqual(mrb.ClassOf(sv).Value(), strClsVal) && hasCustomToJSON(mrb, sv, "String") {
+					if mrb.ClassOf(sv) != strCls && hasCustomToJSON(mrb, sv, oruby.Sym_String) {
 						rawBuf, rerr := callCustomToJSON(mrb, nil, sv, nextDepth, opts)
 						if rerr != nil {
 							return nil, rerr
@@ -1969,7 +1969,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			}
 		}
 		// Check if object overrides Object#to_json
-		if hasCustomToJSON(mrb, val, "Object") {
+		if hasCustomToJSON(mrb, val, mrb.Intern("Object")) {
 			return callCustomToJSON(mrb, buf, val, depth, opts)
 		}
 		sv, err := mrb.Funcall(val, oruby.Sym_to_s)

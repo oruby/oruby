@@ -11,10 +11,7 @@ type RBasic struct {
 
 // Value  MrbValue interface implementation for RBasic
 func (b RBasic) Value() Value {
-	if b.p == nil {
-		return nilValue
-	}
-	return Value{C.mrb_obj_value(unsafe.Pointer(b.p))}
+	return mrbObjValue(unsafe.Pointer(b.p))
 }
 
 // Type implements MrbValue interface
@@ -82,7 +79,7 @@ func (obj RValue) Value() Value { return Value{obj.v} }
 func (obj RValue) Type() Type { return Type(C._mrb_type(obj.v)) }
 
 // IsNil check for MrbValue interface
-func (obj RValue) IsNil() bool { return C._mrb_is_nil(obj.v) != false }
+func (obj RValue) IsNil() bool { return obj.Value().IsNil() }
 
 // Flags return object flags
 func (obj RValue) Flags() uint32 { return uint32(C._mrb_value_flags(obj.v)) }

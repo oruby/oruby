@@ -28,10 +28,12 @@ type ModuleUnit struct {
 
 // DependencyResolver finds and resolves all require/require_relative dependencies.
 type DependencyResolver struct {
-	mrb       *oruby.MrbState
-	loadPaths []string
-	visited   map[string]*ModuleUnit
-	Progress  ProgressFunc // optional; reports each extra file as it is resolved
+	mrb            *oruby.MrbState
+	loadPaths      []string
+	visited        map[string]*ModuleUnit
+	orbProjectOnly bool
+	orbVMFiles     []string
+	Progress       ProgressFunc // optional; reports each extra file as it is resolved
 
 	// Features are the names the files require (require, autoload), found or
 	// not; Dynamic is set when one requires by a name only run time knows, or
@@ -258,12 +260,28 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		}
 	}
 
+	vmFiles := make(map[string]bool, len(r.orbVMFiles))
+	for _, name := range r.orbVMFiles {
+		entry, ok := orb.Lookup(name)
+		if !ok || (entry.Kind != oruby.OrbKindMrb && entry.Kind != oruby.OrbKindRuby) {
+			return fmt.Errorf("AOT VM file %q is not a Ruby entry in %s", name, absOrbPath)
+		}
+		if epIdx >= 0 && entry.Path == orb.Entries[epIdx].Path {
+			return fmt.Errorf("AOT VM file %q is the archive entrypoint", name)
+		}
+		vmFiles[entry.Path] = true
+	}
+
 	decoder := NewDecoder(r.mrb)
 	for _, i := range order {
 		e := &orb.Entries[i]
 		if e.Kind != oruby.OrbKindMrb && e.Kind != oruby.OrbKindRuby {
 			continue
 		}
+		if i != epIdx && (vmFiles[e.Path] || (r.orbProjectOnly && strings.HasPrefix(e.Path, "gems/"))) {
+			continue
+		}
+		virtualPath := oruby.OrbVirtualRoot + "/0/" + filepath.ToSlash(e.Path)
 		vfile := filepath.Join(rootDir, filepath.FromSlash(e.Path))
 		if _, ok := r.visited[vfile]; ok {
 			continue
@@ -279,7 +297,7 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		} else {
 			cxt := r.mrb.MrbCcontextNew()
 			cxt.SetNoExec(true)
-			cxt.Filename(vfile)
+			cxt.Filename(virtualPath)
 			parser, perr := r.mrb.ParseString(string(payload), cxt)
 			if perr != nil {
 				cxt.Free()
@@ -302,7 +320,7 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		idx := *counter
 		*counter++
 		mod := &ModuleUnit{
-			FilePath:  oruby.OrbVirtualRoot + "/0/" + filepath.ToSlash(e.Path),
+			FilePath:  virtualPath,
 			RelPath:   filepath.FromSlash(e.Path),
 			FuncName:  fmt.Sprintf("FileModule_%d", idx),
 			Root:      unit,

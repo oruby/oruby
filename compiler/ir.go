@@ -19,6 +19,8 @@ type IRepUnit struct {
 	Syms         []string       // Symbol table
 	Children     []*IRepUnit    // Nested procedures (methods, blocks)
 	Catch        []CatchHandler // begin/rescue/ensure handler table
+	VMBytecode   []byte         // RITE bytecode when this unit must run in the VM tier
+	VMReason     string         // Reason this unit requires the VM tier
 }
 
 // Catch handler types (enum mrb_catch_type)

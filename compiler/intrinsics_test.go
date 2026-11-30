@@ -178,3 +178,88 @@ puts "ALL_INTRINSICS_OK"
 		t.Fatalf("output = %q, want ALL_INTRINSICS_OK", got)
 	}
 }
+
+func TestOjGoExtIntrinsics(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles and runs an AOT Go binary with oj intrinsics")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goExts, err := compiler.ResolveGoExtList([]string{"oj"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rubySrc := `
+require "oj"
+
+h = Oj.strict_load('{"a":1,"b":[true,"hi"]}')
+raise "strict_load" unless h == {"a" => 1, "b" => [true, "hi"]}
+
+d = Oj.dump({"a" => 1, "b" => [2, 3]})
+raise "dump" unless d.include?('"a":1') && d.include?('"b":[2,3]')
+
+class CustomJ
+  def to_json(*); '"custom"'; end
+end
+raise "custom to_json" unless Oj.dump(CustomJ.new) == '"custom"'
+
+bad = begin; Oj.strict_load("{bad"); false; rescue Oj::ParseError; true; end
+raise "parse error" unless bad
+
+Oj.default_options = { indent: 2, symbol_keys: true }
+raise "default_options symbol_keys" unless Oj.strict_load('{"x":1}') == {x: 1}
+indented = Oj.dump({"x" => 1})
+raise "default_options indent" unless indented.include?("\n")
+
+puts "OJ_INTRINSICS_OK"
+`
+	work := t.TempDir()
+	scriptPath := filepath.Join(work, "app.rb")
+	if err := os.WriteFile(scriptPath, []byte(rubySrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	comp := compiler.New(compiler.Options{
+		PackageName: "main",
+		Standalone:  true,
+		ModulePath:  "ojinttest",
+		GoExts:      goExts,
+	})
+	mainDir := filepath.Join(work, "main")
+	if _, err := comp.CompilePackageDir(mrb, scriptPath, nil, nil, mainDir); err != nil {
+		t.Fatalf("CompilePackageDir: %v", err)
+	}
+	modText := fmt.Sprintf("module ojinttest\n\ngo 1.27.0\n\nrequire (\n\tgithub.com/oruby/oruby v0.0.0\n\tgithub.com/oruby/oruby/goext v0.0.0\n)\n\nreplace (\n\tgithub.com/oruby/oruby => %s\n\tgithub.com/oruby/oruby/goext => %s/goext\n)\n", root, root)
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte(modText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var sumBuf strings.Builder
+	for _, sf := range []string{filepath.Join(root, "go.sum"), filepath.Join(root, "goext", "go.sum")} {
+		if data, err := os.ReadFile(sf); err == nil {
+			sumBuf.Write(data)
+			sumBuf.WriteByte('\n')
+		}
+	}
+	if err := os.WriteFile(filepath.Join(work, "go.sum"), []byte(sumBuf.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(work, "aot_bin")
+	build := exec.Command("go", "build", "-o", bin, "./main")
+	build.Dir = work
+	build.Env = append(os.Environ(), "CGO_ENABLED=1", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("compiled binary failed: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "OJ_INTRINSICS_OK" {
+		t.Fatalf("output = %q, want OJ_INTRINSICS_OK", got)
+	}
+}

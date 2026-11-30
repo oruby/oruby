@@ -40,7 +40,9 @@ const (
 	AotCoreStrGetbyte
 	AotCoreStrOrd
 	AotCoreStrStartWith
+	AotCoreStrEndWith
 	AotCoreStrInclude
+	AotCoreStrNeq
 	AotCoreStrConcat
 	AotCoreStrStrip
 	AotCoreStrDowncase
@@ -50,9 +52,15 @@ const (
 	AotCoreTrueNot
 	AotCoreFalseNot
 	AotCoreNilNot
+	AotCoreObjNilP
+	AotCoreNilNilP
+	AotCoreTrueNilP
+	AotCoreFalseNilP
 	AotCoreHashSize
 	AotCoreHashLength
 	AotCoreHashEmpty
+	AotCoreHashKeyP
+	AotCoreHashHasKeyP
 	AotCoreMathSqrt
 	AotCoreMathSin
 	AotCoreMathCos
@@ -114,7 +122,9 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreStrGetbyte, sc, "getbyte")
 	regCls(AotCoreStrOrd, sc, "ord")
 	regCls(AotCoreStrStartWith, sc, "start_with?")
+	regCls(AotCoreStrEndWith, sc, "end_with?")
 	regCls(AotCoreStrInclude, sc, "include?")
+	regCls(AotCoreStrNeq, sc, "!=")
 	regCls(AotCoreStrConcat, sc, "<<")
 	regCls(AotCoreStrStrip, sc, "strip")
 	regCls(AotCoreStrDowncase, sc, "downcase")
@@ -125,11 +135,17 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreTrueNot, mrb.p.true_class, "!")
 	regCls(AotCoreFalseNot, mrb.p.false_class, "!")
 	regCls(AotCoreNilNot, mrb.p.nil_class, "!")
+	regCls(AotCoreObjNilP, mrb.p.object_class, "nil?")
+	regCls(AotCoreNilNilP, mrb.p.nil_class, "nil?")
+	regCls(AotCoreTrueNilP, mrb.p.true_class, "nil?")
+	regCls(AotCoreFalseNilP, mrb.p.false_class, "nil?")
 
 	hc := mrb.p.hash_class
 	regCls(AotCoreHashSize, hc, "size")
 	regCls(AotCoreHashLength, hc, "length")
 	regCls(AotCoreHashEmpty, hc, "empty?")
+	regCls(AotCoreHashKeyP, hc, "key?")
+	regCls(AotCoreHashHasKeyP, hc, "has_key?")
 
 	if mrb.ConstDefined(mrb.ObjectClass(), mrb.Intern("Math")) {
 		mathMod := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("Math"))
@@ -606,6 +622,38 @@ func (mrb *MrbState) AotIVSetImmediate(obj Value, sym MrbSym, val Value) bool {
 	return true
 }
 
+// AotIVSetFast writes any Value (immediate or heap object) into an existing
+// slot of a non-frozen shaped RObject in pure Go (zero cgo), running the
+// incremental GC write barrier only when val is a heap object and obj is black.
+func (mrb *MrbState) AotIVSetFast(obj Value, sym MrbSym, val Value) bool {
+	if obj.Type() != MrbTTObject || obj.Pointer() <= 65536 {
+		return false
+	}
+	up := aotObjPtr(obj)
+	word := *(*uint32)(unsafe.Add(up, 8))
+	if (word & (1 << 11)) != 0 { // frozen
+		return false
+	}
+	flags := word >> 12
+	if (flags & (1 << 5)) == 0 { // MRB_FL_OBJ_SHAPED
+		return false
+	}
+	siv := *(**C.mrb_shaped_iv)(unsafe.Add(up, 16))
+	if siv == nil {
+		return false
+	}
+	idx := mrb.aotShapeLookup(siv.shape, C.mrb_sym(sym))
+	if idx < 0 {
+		return false
+	}
+	slot := (*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(idx)*unsafe.Sizeof(C.mrb_value{})))
+	*slot = val.v
+	if val.v.tt > C.MRB_TT_CPTR && (word&(7<<8)) == (4<<8) { // MRB_GC_BLACK
+		mrb.aotWBSlow(obj)
+	}
+	return true
+}
+
 const (
 	aotFastAttrRead  = -2
 	aotFastAttrWrite = -3
@@ -781,8 +829,8 @@ func (mrb *MrbState) aotMethodIdxFromCache(recv Value, mid MrbSym, fcall bool) (
 	return -1, nil, 0, slotIdx, mc.m, true
 }
 
-// AotIC is a per-call-site monomorphic inline cache for zero-arg and one-arg
-// calls to attr_reader, attr_writer, Struct/Data accessors, and compiled AOT
+// AotIC is a per-call-site monomorphic inline cache for calls with up to two
+// arguments to attr_reader, attr_writer, Struct/Data accessors, and compiled AOT
 // methods.
 type AotIC struct {
 	cls    uintptr
@@ -791,8 +839,6 @@ type AotIC struct {
 	method C.mrb_method_t
 	slot   int32
 	shape  uintptr
-	ivSym  MrbSym
-	owner  uintptr
 }
 
 //go:noinline
@@ -805,7 +851,13 @@ func (mrb *MrbState) aotCall0ICCompiled(recv Value, slot int32) (Value, error, b
 			vis := ci.vis
 			ci.vis = 0
 			st.depth++
-			res, err := mi.fn(mrb, recv, nil, nilValue, mi.cx, nil)
+			var res Value
+			var err error
+			if mi.fn0 != nil {
+				res, err = mi.fn0(mrb, recv, nilValue, mi.cx)
+			} else {
+				res, err = mi.fn(mrb, recv, nil, nilValue, mi.cx, nil)
+			}
 			st.depth--
 			mrb.p.c.ci.vis = vis
 			return res, err, true
@@ -941,7 +993,6 @@ func (mrb *MrbState) aotCall0ICSlow(self, recv Value, mid MrbSym, fcall bool, ic
 									method: mcMethod,
 									slot:   int32(slot),
 									shape:  uintptr(unsafe.Pointer(siv.shape)),
-									ivSym:  MrbSym(fastVal),
 								}
 								v := *(*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(slot)*unsafe.Sizeof(C.mrb_value{})))
 								if v.tt == C.MRB_TT_UNDEF {
@@ -967,7 +1018,6 @@ func (mrb *MrbState) aotCall0ICSlow(self, recv Value, mid MrbSym, fcall bool, ic
 					kind:   4,
 					method: mcMethod,
 					slot:   int32(idx),
-					owner:  uintptr(unsafe.Pointer(owner)),
 				}
 			}
 		}
@@ -994,7 +1044,13 @@ func (mrb *MrbState) aotCall0ICSlow(self, recv Value, mid MrbSym, fcall bool, ic
 			vis := ci.vis
 			ci.vis = 0
 			st.depth++
-			res, err := mi.fn(mrb, recv, nil, nilValue, mcx, nil)
+			var res Value
+			var err error
+			if mi.fn0 != nil {
+				res, err = mi.fn0(mrb, recv, nilValue, mcx)
+			} else {
+				res, err = mi.fn(mrb, recv, nil, nilValue, mcx, nil)
+			}
 			st.depth--
 			mrb.p.c.ci.vis = vis
 			return res, err
@@ -1002,9 +1058,9 @@ func (mrb *MrbState) aotCall0ICSlow(self, recv Value, mid MrbSym, fcall bool, ic
 	}
 	var v Value
 	if !fcall {
-		v = Value{C._aot_funcall_public(mrb.p, self.v, recv.v, C.mrb_sym(mid), 0, nil, C.mrb_nil_value())}
+		v = Value{C._aot_funcall_public(mrb.p, self.v, recv.v, C.mrb_sym(mid), 0, nil, nilValue.v)}
 	} else {
-		v = Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mid), 0, nil, C.mrb_nil_value())}
+		v = Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mid), 0, nil, nilValue.v)}
 	}
 	if mrb.p.exc != nil {
 		return nilValue, mrb.aotExc()
@@ -1018,13 +1074,19 @@ func (mrb *MrbState) aotCall1ICCompiled(recv, a Value, slot int32) (Value, error
 	if st != nil && st.depth < aotMaxDirectDepth && !mrb.hasFastArgs && mrb.p.code_fetch_hook == nil {
 		mi := st.methods[slot]
 		if mi != nil && !mi.needCtx {
-			argSlot := &st.argBuf[st.depth]
-			argSlot[0] = a
 			ci := mrb.p.c.ci
 			vis := ci.vis
 			ci.vis = 0
 			st.depth++
-			res, err := mi.fn(mrb, recv, argSlot[:1], nilValue, mi.cx, nil)
+			var res Value
+			var err error
+			if mi.fn1 != nil {
+				res, err = mi.fn1(mrb, recv, nilValue, mi.cx, a)
+			} else {
+				argSlot := &st.argBuf[st.depth-1]
+				argSlot[0] = a
+				res, err = mi.fn(mrb, recv, argSlot[:1], nilValue, mi.cx, nil)
+			}
 			st.depth--
 			mrb.p.c.ci.vis = vis
 			return res, err, true
@@ -1042,8 +1104,8 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			mc := &mrb.p.cache[ic.mcIdx]
 			if mc.c == oc && mc.mid == C.mrb_sym(mid) && mc.m == ic.method {
 				switch ic.kind {
-				case 2: // attr_writer (immediate value)
-					if a.v.tt <= C.MRB_TT_CPTR && recv.Type() == MrbTTObject && recv.Pointer() > 65536 {
+				case 2: // attr_writer
+					if recv.Type() == MrbTTObject && recv.Pointer() > 65536 {
 						up := aotObjPtr(recv)
 						word := *(*uint32)(unsafe.Add(up, 8))
 						if (word&(1<<11)) == 0 && ((word>>12)&(1<<5)) != 0 {
@@ -1051,6 +1113,9 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 							if siv != nil && uintptr(unsafe.Pointer(siv.shape)) == ic.shape {
 								slot := (*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(ic.slot)*unsafe.Sizeof(C.mrb_value{})))
 								*slot = a.v
+								if a.v.tt > C.MRB_TT_CPTR && (word&(7<<8)) == (4<<8) {
+									mrb.aotWBSlow(recv)
+								}
 								return a, nil
 							}
 						}
@@ -1085,7 +1150,7 @@ func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall
 			oc := mrb.aotReceiverClass(recv)
 			switch {
 			case idx == aotFastAttrWrite:
-				if a.v.tt <= C.MRB_TT_CPTR && recv.Type() == MrbTTObject && recv.Pointer() > 65536 {
+				if recv.Type() == MrbTTObject && recv.Pointer() > 65536 {
 					up := aotObjPtr(recv)
 					word := *(*uint32)(unsafe.Add(up, 8))
 					if (word&(1<<11)) == 0 && ((word>>12)&(1<<5)) != 0 {
@@ -1098,10 +1163,12 @@ func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall
 									method: mcMethod,
 									slot:   int32(slot),
 									shape:  uintptr(unsafe.Pointer(siv.shape)),
-									ivSym:  MrbSym(fastVal),
 								}
 								sptr := (*C.mrb_value)(unsafe.Add(unsafe.Pointer(&siv.values[0]), uintptr(slot)*unsafe.Sizeof(C.mrb_value{})))
 								*sptr = a.v
+								if a.v.tt > C.MRB_TT_CPTR && (word&(7<<8)) == (4<<8) {
+									mrb.aotWBSlow(recv)
+								}
 								return a, nil
 							}
 						}
@@ -1114,13 +1181,12 @@ func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall
 					kind:   4,
 					method: mcMethod,
 					slot:   int32(idx),
-					owner:  uintptr(unsafe.Pointer(owner)),
 				}
 			}
 		}
 		switch {
 		case idx == aotFastAttrWrite:
-			if mrb.AotIVSetImmediate(recv, MrbSym(fastVal), a) {
+			if mrb.AotIVSetFast(recv, MrbSym(fastVal), a) {
 				return a, nil
 			}
 		case idx >= 0 && idx < len(st.methods) && st.methods[idx] != nil:
@@ -1135,13 +1201,19 @@ func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall
 			if mi.needCtx {
 				mcx = &AotCtx{Cref: mi.cx.Cref, Mid: mid, Super: unsafe.Pointer(owner)}
 			}
-			slot := &st.argBuf[st.depth]
-			slot[0] = a
 			ci := mrb.p.c.ci
 			vis := ci.vis
 			ci.vis = 0
 			st.depth++
-			res, err := mi.fn(mrb, recv, slot[:1], nilValue, mcx, nil)
+			var res Value
+			var err error
+			if mi.fn1 != nil {
+				res, err = mi.fn1(mrb, recv, nilValue, mcx, a)
+			} else {
+				slot := &st.argBuf[st.depth-1]
+				slot[0] = a
+				res, err = mi.fn(mrb, recv, slot[:1], nilValue, mcx, nil)
+			}
 			st.depth--
 			mrb.p.c.ci.vis = vis
 			return res, err
@@ -1150,12 +1222,166 @@ func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall
 	return mrb.aotCall1Slow(self, recv, mid, a, fcall)
 }
 
+//go:noinline
+func (mrb *MrbState) aotCall2ICCompiled(recv, a, b Value, slot int32) (Value, error, bool) {
+	st := mrb.aot
+	if st != nil && st.depth < aotMaxDirectDepth && !mrb.hasFastArgs && mrb.p.code_fetch_hook == nil {
+		mi := st.methods[slot]
+		if mi != nil && !mi.needCtx {
+			ci := mrb.p.c.ci
+			vis := ci.vis
+			ci.vis = 0
+			st.depth++
+			var res Value
+			var err error
+			if mi.fn2 != nil {
+				res, err = mi.fn2(mrb, recv, nilValue, mi.cx, a, b)
+			} else {
+				argSlot := &st.argBuf[st.depth-1]
+				argSlot[0] = a
+				argSlot[1] = b
+				res, err = mi.fn(mrb, recv, argSlot[:2], nilValue, mi.cx, nil)
+			}
+			st.depth--
+			mrb.p.c.ci.vis = vis
+			return res, err, true
+		}
+	}
+	return nilValue, nil, false
+}
+
+// AotCall2IC calls a 2-argument method using a monomorphic inline cache ic.
+func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall bool, ic *AotIC) (Value, error) {
+	mrb.aotStress()
+	if ic != nil && ic.kind == 4 && (mrb.p.refined_mids[0]|mrb.p.refined_mids[1]|mrb.p.refined_mids[2]|mrb.p.refined_mids[3]) == 0 {
+		oc := mrb.aotReceiverClass(recv)
+		if oc != nil && uintptr(unsafe.Pointer(oc)) == ic.cls {
+			mc := &mrb.p.cache[ic.mcIdx]
+			if mc.c == oc && mc.mid == C.mrb_sym(mid) && mc.m == ic.method {
+				if res, err, ok := mrb.aotCall2ICCompiled(recv, a, b, ic.slot); ok {
+					return res, err
+				}
+			}
+		}
+	}
+	return mrb.aotCall2ICSlow(self, recv, mid, a, b, fcall, ic)
+}
+
+//go:noinline
+func (mrb *MrbState) aotCall2ICSlow(self, recv Value, mid MrbSym, a, b Value, fcall bool, ic *AotIC) (Value, error) {
+	if mrb.aotSendFamily(mid) {
+		return mrb.aotDispatch(0, recv, mid, nil, []Value{a, b}, nilValue)
+	}
+	st := mrb.aot
+	if st != nil && st.depth < aotMaxDirectDepth && !mrb.hasFastArgs {
+		idx, owner, _, mcIdx, mcMethod, hit := mrb.aotMethodIdxFromCache(recv, mid, fcall)
+		if !hit {
+			idx, owner = mrb.aotLookupCompiledSlow(recv, mid, fcall)
+			idx2, owner2, _, mcIdx2, mcMethod2, hit2 := mrb.aotMethodIdxFromCache(recv, mid, fcall)
+			if hit2 {
+				idx, owner, mcIdx, mcMethod, hit = idx2, owner2, mcIdx2, mcMethod2, true
+			}
+		}
+		if hit && ic != nil && idx >= 0 && idx < len(st.methods) && st.methods[idx] != nil {
+			oc := mrb.aotReceiverClass(recv)
+			*ic = AotIC{
+				cls:    uintptr(unsafe.Pointer(oc)),
+				mcIdx:  mcIdx,
+				kind:   4,
+				method: mcMethod,
+				slot:   int32(idx),
+			}
+		}
+		if idx >= 0 && idx < len(st.methods) && st.methods[idx] != nil {
+			mi := st.methods[idx]
+			if mrb.p.code_fetch_hook != nil {
+				C._aot_poll(mrb.p)
+				if mrb.p.exc != nil {
+					return nilValue, mrb.aotExc()
+				}
+			}
+			mcx := mi.cx
+			if mi.needCtx {
+				mcx = &AotCtx{Cref: mi.cx.Cref, Mid: mid, Super: unsafe.Pointer(owner)}
+			}
+			ci := mrb.p.c.ci
+			vis := ci.vis
+			ci.vis = 0
+			st.depth++
+			var res Value
+			var err error
+			if mi.fn2 != nil {
+				res, err = mi.fn2(mrb, recv, nilValue, mcx, a, b)
+			} else {
+				slot := &st.argBuf[st.depth-1]
+				slot[0] = a
+				slot[1] = b
+				res, err = mi.fn(mrb, recv, slot[:2], nilValue, mcx, nil)
+			}
+			st.depth--
+			mrb.p.c.ci.vis = vis
+			return res, err
+		}
+	}
+	return mrb.aotCall2Slow(self, recv, mid, a, b, fcall)
+}
+
 func aotConstHash(key, sym uintptr) uint32 {
 	x := uint32(key ^ sym)
 	x = ((x >> 16) ^ x) * 0x45d9f3b
 	x = ((x >> 16) ^ x) * 0x45d9f3b
 	x = (x >> 16) ^ x
 	return x & (C.MRB_CONST_CACHE_SIZE - 1)
+}
+
+// aotLexicalConstAt mirrors the array-backed iv_tbl used by mruby's variable.c.
+// Object's lookup also sees ancestors, and special constants need mruby's
+// autoload and deprecation handling. Those lookups use the C path.
+func (mrb *MrbState) aotLexicalConstAt(mod Value, sym MrbSym) (value Value, found, handled bool) {
+	switch mod.Type() {
+	case MrbTTClass, MrbTTModule, MrbTTSClass:
+	default:
+		return nilValue, false, false
+	}
+	ptr := mod.unsafePtr()
+	cls := (*C.struct_RClass)(ptr)
+	if cls == nil || cls == mrb.p.object_class {
+		return nilValue, false, false
+	}
+	type ivTable struct {
+		size, capacity C.int
+		values         *C.mrb_value
+	}
+	table := (*ivTable)(unsafe.Pointer(cls.iv))
+	if table == nil || table.size == 0 {
+		return nilValue, false, true
+	}
+	keys := unsafe.Slice((*C.mrb_sym)(unsafe.Add(unsafe.Pointer(table.values), uintptr(table.capacity)*unsafe.Sizeof(*table.values))), int(table.size))
+	lo, hi := 0, len(keys)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if keys[mid] < C.mrb_sym(sym) {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo == len(keys) || keys[lo] != C.mrb_sym(sym) {
+		return nilValue, false, true
+	}
+	value = Value{unsafe.Slice(table.values, int(table.size))[lo]}
+	flags := *(*uint32)(unsafe.Add(ptr, 8)) >> 12
+	if flags&C.MRB_FL_CLASS_CONST_FLAGS != 0 || value.Type() == MrbTTCData {
+		return nilValue, false, false
+	}
+	return value, true, true
+}
+
+func (mrb *MrbState) aotLexicalConstDefinedAt(mod Value, sym MrbSym) bool {
+	if _, found, handled := mrb.aotLexicalConstAt(mod, sym); handled {
+		return found
+	}
+	return C.mrb_const_defined_at(mrb.p, mod.v, C.mrb_sym(sym)) != false
 }
 
 // AotConstPeek reads a constant without ever invoking const_missing or raising.
@@ -1178,7 +1404,7 @@ func (mrb *MrbState) AotConstPeek(cx *AotCtx, sym MrbSym) (Value, bool) {
 		}
 	}
 	for c := cref; c != nil; c = c.Up {
-		if C.mrb_const_defined_at(mrb.p, c.Class.v, C.mrb_sym(sym)) != false {
+		if mrb.aotLexicalConstDefinedAt(c.Class, sym) {
 			v := mrb.AotConstGet(cx, sym)
 			if mrb.p.exc != nil {
 				mrb.p.exc = nil
@@ -1325,6 +1551,13 @@ func (mrb *MrbState) AotStrLen(s Value) (int64, bool) {
 	return 0, false
 }
 
+// Tagged Ruby encodings use mruby's binary flag. The Ruby wrapper must
+// handle those strings, including two strings with different encoding tags.
+func aotPlainUTF8Pair(a, b Value) bool {
+	const mask = uint32(C.MRB_STR_ENCODING_MASK) << 12
+	return (*(*uint32)(unsafe.Add(aotObjPtr(a), 8))|*(*uint32)(unsafe.Add(aotObjPtr(b), 8)))&mask == 0
+}
+
 // AotStrConcatInPlace appends src onto dst in pure Go (zero cgo) when dst is
 // a non-frozen, non-chilled, normal heap RString with spare capacity and src
 // is a distinct String with compatible encoding. Returns false when growth,
@@ -1348,7 +1581,7 @@ func (mrb *MrbState) AotStrConcatInPlace(dst, src Value) bool {
 		return false
 	}
 	sb, ok := mrb.AotStringBytes(src)
-	if !ok || !aotStrEncCompat(dst, src) {
+	if !ok || !aotPlainUTF8Pair(dst, src) {
 		return false
 	}
 	if len(sb) == 0 {
@@ -1434,4 +1667,134 @@ func (mrb *MrbState) AotStrSplitPlain(s, sep Value) (Value, bool) {
 		return nilValue, false
 	}
 	return Value{C._aot_str_split_plain(mrb.p, s.v, sep.v)}, true
+}
+
+// AotStrEq implements String#== in pure Go (zero cgo) when String#== is
+// unmodified (AotIdxStrEq) and both operands are plain Strings with compatible
+// encodings.
+func (mrb *MrbState) AotStrEq(a, b Value) (bool, bool) {
+	if !mrb.AotIdxOK(AotIdxStrEq, a) || b.Type() != MrbTTString || b.Pointer() <= 65536 {
+		return false, false
+	}
+	if (*C.struct_RBasic)(aotObjPtr(b)).c != mrb.p.string_class {
+		return false, false
+	}
+	ba, ok1 := mrb.AotStringBytes(a)
+	bb, ok2 := mrb.AotStringBytes(b)
+	if !ok1 || !ok2 {
+		return false, false
+	}
+	if !aotPlainUTF8Pair(a, b) {
+		return false, false
+	}
+	if len(ba) != len(bb) {
+		return false, true
+	}
+	if len(ba) == 0 {
+		return true, true
+	}
+	return bytes.Equal(ba, bb), true
+}
+
+// AotStrEndWith implements single-argument String#end_with?(suffix) in pure Go.
+func (mrb *MrbState) AotStrEndWith(s, suffix Value) (bool, bool) {
+	bs, ok1 := mrb.AotStringBytes(s)
+	bp, ok2 := mrb.AotStringBytes(suffix)
+	if !ok1 || !ok2 || !aotPlainUTF8Pair(s, suffix) {
+		return false, false
+	}
+	return bytes.HasSuffix(bs, bp), true
+}
+
+// AotHashKeyPFast implements Hash#key?(k) / Hash#has_key?(k) in pure Go for
+// small hashes with immediate/string/symbol keys.
+func (mrb *MrbState) AotHashKeyPFast(h, key Value) (bool, bool) {
+	_, found, handled := hashGetSmall(h, key)
+	return found, handled
+}
+
+// Capture Kernel#is_a? before application or embedding code can redefine it.
+func (mrb *MrbState) aotCaptureBuiltinIsA() {
+	var found C.mrb_bool
+	m := C._aot_intrinsic_method(mrb.p, mrb.p.kernel_module, C.mrb_sym(SymQ_is_a), &found)
+	if bool(found) && m.flags&C.MRB_METHOD_VISIBILITY_MASK == C.MRB_METHOD_PUBLIC_FL {
+		mrb.aotBuiltinIsA = m
+	}
+}
+
+// AotIsA answers the original public Kernel#is_a? on a warm method cache.
+func (mrb *MrbState) AotIsA(recv, mod Value) (Value, bool) {
+	cls := mrb.aotReceiverClass(recv)
+	expected := mrb.aotBuiltinIsA
+	if cls == nil || expected == (C.mrb_method_t{}) || !mrb.aotCacheMatch(cls, C.mrb_sym(SymQ_is_a), expected) {
+		return nilValue, false
+	}
+	return mrb.aotKindOf(cls, mod)
+}
+
+// AotRescueP implements the VM's class-chain test for OP_RESCUE.
+func (mrb *MrbState) AotRescueP(exc, mod Value) (Value, bool) {
+	if mod.Type() != MrbTTClass && mod.Type() != MrbTTModule {
+		return nilValue, false
+	}
+	return mrb.aotKindOf(mrb.aotReceiverClass(exc), mod)
+}
+
+func (mrb *MrbState) aotKindOf(cls *C.struct_RClass, mod Value) (Value, bool) {
+	switch mod.Type() {
+	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
+	default:
+		return nilValue, false
+	}
+	if mod.Pointer() <= 65536 {
+		return nilValue, false
+	}
+	target := (*C.struct_RClass)(aotObjPtr(mod))
+	const prepended = uint32(C.MRB_FL_CLASS_IS_PREPENDED) << 12
+	const origin = uint32(C.MRB_FL_CLASS_IS_ORIGIN) << 12
+	if *(*uint32)(unsafe.Add(unsafe.Pointer(target), 8))&prepended != 0 {
+		for target = target.super; *(*uint32)(unsafe.Add(unsafe.Pointer(target), 8))&origin == 0; target = target.super {
+		}
+	}
+	for c := cls; c != nil; c = c.super {
+		if c == target || c.mt == target.mt {
+			return True.Value(), true
+		}
+	}
+	return False.Value(), true
+}
+
+// AotNilP implements Object#nil? / NilClass#nil? / TrueClass#nil? / FalseClass#nil?
+// in pure Go (zero cgo on warm method cache).
+func (mrb *MrbState) AotNilP(recv Value) (Value, bool) {
+	if mrb.aot == nil {
+		return nilValue, false
+	}
+	if recv.IsNil() {
+		if mrb.AotCoreClassOK(AotCoreNilNilP) {
+			return True.Value(), true
+		}
+		return nilValue, false
+	}
+	switch recv.Type() {
+	case MrbTTTrue:
+		if mrb.AotCoreClassOK(AotCoreTrueNilP) {
+			return False.Value(), true
+		}
+		return nilValue, false
+	case MrbTTFalse:
+		if mrb.AotCoreClassOK(AotCoreFalseNilP) {
+			return False.Value(), true
+		}
+		return nilValue, false
+	}
+	oc := mrb.aotReceiverClass(recv)
+	if oc == nil {
+		return nilValue, false
+	}
+	s := &mrb.aot.coreIntrinsics[AotCoreObjNilP]
+	if s.cls == nil || !mrb.aotCacheMatch(oc, s.mid, s.method) {
+		return nilValue, false
+	}
+	return False.Value(), true
 }

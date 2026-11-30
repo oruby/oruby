@@ -15,6 +15,7 @@ var aotIntrinsicPkgs = map[string]intrinsicPkg{
 	"xxhash":       {alias: "goextxxhash", importPath: GoExtModule + "/oruby-xxhash"},
 	"zstd-ruby":    {alias: "goextzstd", importPath: GoExtModule + "/zstd"},
 	"brotli":       {alias: "goextbrotli", importPath: GoExtModule + "/brotli"},
+	"oj":           {alias: "goextoj", importPath: GoExtModule + "/oruby-oj"},
 }
 
 func (g *CodeGen) initIntrinsics() {
@@ -202,6 +203,32 @@ func (g *CodeGen) emitGoExtIntrinsic(e *unitEmitter, idx int, a uint32, recv, sy
 		e.w("\t\t\t\tr[%d] = mrb.AotBytesBinary(_out)\n\t\t\t\t_hit = true\n\t\t\t}\n\t\t}\n", a)
 		e.w("\t\tif !_hit {\n\t\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t\t%s\n\t\t}\n\t}\n", a, recv, symVar, list[0], e.errChk(idx))
 		return true
+
+	case "strict_load":
+		if n != 1 || !g.extEnabled["oj"] {
+			return false
+		}
+		g.markIntrinsicUsed("oj")
+		symVar := e.sym(symName)
+		e.w("\t{\n\t\t_hit := false\n")
+		e.w("\t\tif _b, _ok := mrb.AotStringBytes(%s); _ok && mrb.AotIntrinsicOK(oruby.AotIntrinsicOjStrictLoad, %s) && mrb.AotIntrinsicFlag(oruby.AotIntrinsicOjStrictLoad) {\n", list[0], recv)
+		e.w("\t\t\tif _out, _err := goextoj.StrictLoadBytes(mrb, _b); _err == nil {\n")
+		e.w("\t\t\t\tr[%d] = _out\n\t\t\t\t_hit = true\n\t\t\t}\n\t\t}\n", a)
+		e.w("\t\tif !_hit {\n\t\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t\t%s\n\t\t}\n\t}\n", a, recv, symVar, list[0], e.errChk(idx))
+		return true
+
+	case "dump":
+		if n != 1 || !g.extEnabled["oj"] {
+			return false
+		}
+		g.markIntrinsicUsed("oj")
+		symVar := e.sym(symName)
+		e.w("\t{\n\t\t_hit := false\n")
+		e.w("\t\tif mrb.AotIntrinsicOK(oruby.AotIntrinsicOjDump, %s) && mrb.AotIntrinsicFlag(oruby.AotIntrinsicOjDump) {\n", recv)
+		e.w("\t\t\tif _out, _ok := goextoj.StrictDumpValue(mrb, %s); _ok {\n", list[0])
+		e.w("\t\t\t\tr[%d] = mrb.AotStrNew(_out)\n\t\t\t\t_hit = true\n\t\t\t}\n\t\t}\n", a)
+		e.w("\t\tif !_hit {\n\t\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t\t%s\n\t\t}\n\t}\n", a, recv, symVar, list[0], e.errChk(idx))
+		return true
 	}
 
 	return false
@@ -341,6 +368,39 @@ func (g *CodeGen) emitCoreStdlibIntrinsic(e *unitEmitter, idx int, a uint32, rec
 			return false
 		}
 		e.w("\tr[%d], err = aotOpInclude(mrb, self, %s, %s, %s)\n\t%s\n", a, recv, list[0], symVar, e.errChk(idx))
+		return true
+
+	case "end_with?":
+		if n != 1 {
+			return false
+		}
+		e.w("\tr[%d], err = aotOpEndWith(mrb, self, %s, %s, %s)\n\t%s\n", a, recv, list[0], symVar, e.errChk(idx))
+		return true
+
+	case "is_a?":
+		if n != 1 {
+			return false
+		}
+		e.w("\tif _v, _ok := mrb.AotIsA(%s, %s); _ok {\n\t\tr[%d] = _v\n", recv, list[0], a)
+		e.w("\t} else {\n\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t%s\n\t}\n", a, recv, symVar, list[0], e.errChk(idx))
+		return true
+
+	case "nil?":
+		if n != 0 {
+			return false
+		}
+		e.w("\tr[%d], err = aotOpNilP(mrb, self, %s, %s)\n\t%s\n", a, recv, symVar, e.errChk(idx))
+		return true
+
+	case "key?", "has_key?":
+		if n != 1 {
+			return false
+		}
+		slot := "oruby.AotCoreHashKeyP"
+		if symName == "has_key?" {
+			slot = "oruby.AotCoreHashHasKeyP"
+		}
+		e.w("\tr[%d], err = aotOpHashKeyP(mrb, self, %s, %s, %s, %s)\n\t%s\n", a, recv, list[0], slot, symVar, e.errChk(idx))
 		return true
 	}
 	return false

@@ -73,7 +73,7 @@ func (c *MrbCcontext) Free() { C.mrb_ccontext_free(c.mrb.p, c.p) }
 
 // Filename set for MrbCcontext
 func (c *MrbCcontext) Filename(filename string) string {
-	c.rememberSourcePath(filename)
+	c.mrb.rememberSourcePath(filename)
 	cfn := C.CString(filename)
 	defer C.free(unsafe.Pointer(cfn))
 	return C.GoString(C.mrb_ccontext_filename(c.mrb.p, c.p, cfn))
@@ -98,7 +98,7 @@ var sourceRealpathCache sync.Map
 
 // Remember the file while its spelling still resolves. Its display name is
 // also used by __FILE__ and may be relative or point at a symlink.
-func (c *MrbCcontext) rememberSourcePath(filename string) {
+func (mrb *MrbState) rememberSourcePath(filename string) {
 	if filename == "" || filename == "-" || filename == "-e" || strings.HasPrefix(filename, "<internal:") {
 		return
 	}
@@ -121,7 +121,6 @@ func (c *MrbCcontext) rememberSourcePath(filename string) {
 		real = r
 		sourceRealpathCache.Store(absolute, real)
 	}
-	mrb := c.mrb
 	kernel := mrb.KernelModule()
 	paths := mrb.IVGet(kernel, Sym___oruby_source_paths)
 	if paths.Type() != MrbTTHash {

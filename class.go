@@ -47,10 +47,9 @@ func MrbClassValue(c RClass) Value { return c.Value() }
 // RClassSuper returns super class
 func RClassSuper(c RClass) RClass { return RClass{c.p.super, c.mrb} }
 
-// ClassOf returns class of value as RClass
-// Note: this function calls mrb_class API
+// ClassOf returns the dispatch class, including a singleton class when present.
 func (mrb *MrbState) ClassOf(v MrbValue) RClass {
-	return RClass{C.mrb_class(mrb.p, v.Value().v), mrb}
+	return RClass{mrb.aotReceiverClass(v.Value()), mrb}
 }
 
 // ClassPtr returns class of value as RClass

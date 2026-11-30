@@ -160,6 +160,86 @@ func collectOpts(mrb *oruby.MrbState, mod oruby.RClass, base ojOpts, args oruby.
 	return o
 }
 
+// StrictLoadBytes parses JSON bytes into Ruby Values in pure Go (zero cgo
+// for parsing; allocates Ruby objects with exact capacities).
+func StrictLoadBytes(mrb *oruby.MrbState, b []byte) (oruby.Value, error) {
+	if len(b) == 0 {
+		return mrb.NilValue(), nil
+	}
+	s := string(b)
+	if strings.TrimSpace(s) == "" {
+		return mrb.NilValue(), nil
+	}
+	p := &jsonParser{mrb: mrb, s: s, opts: ojOpts{mode: modeStrict, allowNil: true, maxDepth: 100}}
+	v, err := p.parseValue(0)
+	if err != nil {
+		return mrb.NilValue(), err
+	}
+	p.skipWS()
+	if p.pos < len(p.s) {
+		return mrb.NilValue(), p.err("unexpected trailing characters")
+	}
+	return v, nil
+}
+
+// isPlainJSONGraph reports whether v is an acyclic graph of plain JSON primitives
+// (nil, bool, Integer, finite Float, String, Symbol, exact Array, exact Hash with String/Symbol keys).
+func isPlainJSONGraph(mrb *oruby.MrbState, v oruby.Value, depth int) bool {
+	if depth > 32 {
+		return false
+	}
+	switch v.Type() {
+	case oruby.MrbTTFalse, oruby.MrbTTTrue, oruby.MrbTTInteger, oruby.MrbTTString, oruby.MrbTTSymbol:
+		return true
+	case oruby.MrbTTFloat:
+		f := v.Float64()
+		return !math.IsNaN(f) && !math.IsInf(f, 0)
+	case oruby.MrbTTArray:
+		if mrb.ClassOf(v) != mrb.ArrayClass() {
+			return false
+		}
+		for _, elem := range oruby.RArraySlice(v) {
+			if !isPlainJSONGraph(mrb, elem, depth+1) {
+				return false
+			}
+		}
+		return true
+	case oruby.MrbTTHash:
+		if mrb.ClassOf(v) != mrb.HashClass() {
+			return false
+		}
+		for _, k := range oruby.RArraySlice(mrb.HashKeys(v).Value()) {
+			kt := k.Type()
+			if kt != oruby.MrbTTString && kt != oruby.MrbTTSymbol {
+				return false
+			}
+			if !isPlainJSONGraph(mrb, mrb.HashGet(v, k), depth+1) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// StrictDumpValue serializes a plain acyclic Ruby value to JSON in pure Go
+// using Oj's default compat options. Returns ("", false) if the value needs
+// custom to_json/as_json Ruby dispatch.
+func StrictDumpValue(mrb *oruby.MrbState, v oruby.Value) (string, bool) {
+	if !isPlainJSONGraph(mrb, v, 0) {
+		return "", false
+	}
+	enc := &jsonEncoder{
+		mrb:  mrb,
+		opts: defaultOjOpts(),
+	}
+	if err := enc.encode(v, 0); err != nil {
+		return "", false
+	}
+	return enc.buf.String(), true
+}
+
 // ---------------------------------------------------------------------------
 // JSON Parser (directly into oruby.Value)
 // ---------------------------------------------------------------------------
@@ -243,7 +323,7 @@ func (p *jsonParser) parseValue(depth int) (oruby.Value, error) {
 
 func (p *jsonParser) parseObject(depth int) (oruby.Value, error) {
 	p.pos++ // skip '{'
-	h := p.mrb.HashNew()
+	h := p.mrb.HashNewCapa(8)
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == '}' {
 		p.pos++
@@ -291,7 +371,7 @@ func (p *jsonParser) parseObject(depth int) (oruby.Value, error) {
 
 func (p *jsonParser) parseArray(depth int) (oruby.Value, error) {
 	p.pos++ // skip '['
-	ary := p.mrb.AryNew()
+	ary := p.mrb.AotAryNewCapa(8)
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == ']' {
 		p.pos++
@@ -727,6 +807,8 @@ func initOj(mrb *oruby.MrbState) any {
 			return mrb.Raise(mrb.ETypeError(), "expected Hash")
 		}
 		h := mrb.IVGet(mod, mrb.Intern("@default_options"))
+		mrb.AotSetIntrinsicFlag(oruby.AotIntrinsicOjStrictLoad, false)
+		mrb.AotSetIntrinsicFlag(oruby.AotIntrinsicOjDump, false)
 		_, _ = mrb.Funcall(h, mrb.Intern("merge!"), arg)
 		return arg
 	}, mrb.ArgsReq(1))
@@ -758,6 +840,18 @@ func initOj(mrb *oruby.MrbState) any {
 				return mrb.Raise(parseErr, "empty input")
 			}
 			return mrb.NilValue()
+		}
+		if blk.IsNil() && len(s) >= 512 && mrb.ThreadsActive() &&
+			(o.mode == modeStrict || o.mode == modeCompat || o.mode == modeNull) {
+			var root goJSONNode
+			var perr error
+			mrb.Blocking(func() {
+				root, perr = parsePureGoJSON(s, o.maxDepth)
+			})
+			if perr != nil {
+				return mrb.Raise(parseErr, perr.Error())
+			}
+			return materializeGoJSON(mrb, root, o)
 		}
 		p := &jsonParser{mrb: mrb, s: s, opts: o}
 		if !blk.IsNil() {
@@ -866,5 +960,241 @@ func initOj(mrb *oruby.MrbState) any {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
+	mrb.AotRegisterModuleIntrinsic(oruby.AotIntrinsicOjStrictLoad, mod, mrb.Intern("strict_load"))
+	mrb.AotRegisterModuleIntrinsic(oruby.AotIntrinsicOjDump, mod, mrb.Intern("dump"))
+	mrb.AotSetIntrinsicFlag(oruby.AotIntrinsicOjStrictLoad, true)
+	mrb.AotSetIntrinsicFlag(oruby.AotIntrinsicOjDump, true)
+
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Two-phase GVL-free JSON parser (zero mrb calls during parse)
+// ---------------------------------------------------------------------------
+
+type goJSONKind uint8
+
+const (
+	goJSONNull goJSONKind = iota
+	goJSONBool
+	goJSONInt
+	goJSONFloat
+	goJSONString
+	goJSONArray
+	goJSONObject
+)
+
+type goJSONKV struct {
+	k string
+	v goJSONNode
+}
+
+type goJSONNode struct {
+	kind goJSONKind
+	b    bool
+	i    int64
+	f    float64
+	s    string
+	arr  []goJSONNode
+	obj  []goJSONKV
+}
+
+func parsePureGoJSON(s string, maxDepth int) (goJSONNode, error) {
+	p := &jsonParser{s: s, opts: ojOpts{maxDepth: maxDepth}}
+	n, err := parsePureGoValue(p, 0)
+	if err != nil {
+		return goJSONNode{}, err
+	}
+	p.skipWS()
+	if p.pos < len(p.s) {
+		return goJSONNode{}, p.err("unexpected trailing characters")
+	}
+	return n, nil
+}
+
+func parsePureGoValue(p *jsonParser, depth int) (goJSONNode, error) {
+	if p.opts.maxDepth > 0 && depth > p.opts.maxDepth {
+		return goJSONNode{}, p.err("nesting depth exceeded")
+	}
+	p.skipWS()
+	if p.pos >= len(p.s) {
+		return goJSONNode{}, p.err("unexpected end of JSON")
+	}
+	switch p.s[p.pos] {
+	case '{':
+		p.pos++
+		p.skipWS()
+		var kvs []goJSONKV
+		if p.pos < len(p.s) && p.s[p.pos] == '}' {
+			p.pos++
+			return goJSONNode{kind: goJSONObject, obj: kvs}, nil
+		}
+		for {
+			p.skipWS()
+			if p.pos >= len(p.s) || p.s[p.pos] != '"' {
+				return goJSONNode{}, p.err("expected object key string")
+			}
+			key, err := p.parseString()
+			if err != nil {
+				return goJSONNode{}, err
+			}
+			p.skipWS()
+			if p.pos >= len(p.s) || p.s[p.pos] != ':' {
+				return goJSONNode{}, p.err("expected ':' after object key")
+			}
+			p.pos++
+			val, err := parsePureGoValue(p, depth+1)
+			if err != nil {
+				return goJSONNode{}, err
+			}
+			kvs = append(kvs, goJSONKV{k: key, v: val})
+			p.skipWS()
+			if p.pos >= len(p.s) {
+				return goJSONNode{}, p.err("unterminated object")
+			}
+			if p.s[p.pos] == '}' {
+				p.pos++
+				return goJSONNode{kind: goJSONObject, obj: kvs}, nil
+			}
+			if p.s[p.pos] != ',' {
+				return goJSONNode{}, p.err("expected ',' or '}' in object")
+			}
+			p.pos++
+		}
+	case '[':
+		p.pos++
+		p.skipWS()
+		var arr []goJSONNode
+		if p.pos < len(p.s) && p.s[p.pos] == ']' {
+			p.pos++
+			return goJSONNode{kind: goJSONArray, arr: arr}, nil
+		}
+		for {
+			val, err := parsePureGoValue(p, depth+1)
+			if err != nil {
+				return goJSONNode{}, err
+			}
+			arr = append(arr, val)
+			p.skipWS()
+			if p.pos >= len(p.s) {
+				return goJSONNode{}, p.err("unterminated array")
+			}
+			if p.s[p.pos] == ']' {
+				p.pos++
+				return goJSONNode{kind: goJSONArray, arr: arr}, nil
+			}
+			if p.s[p.pos] != ',' {
+				return goJSONNode{}, p.err("expected ',' or ']' in array")
+			}
+			p.pos++
+		}
+	case '"':
+		str, err := p.parseString()
+		if err != nil {
+			return goJSONNode{}, err
+		}
+		return goJSONNode{kind: goJSONString, s: str}, nil
+	case 't':
+		if strings.HasPrefix(p.s[p.pos:], "true") {
+			p.pos += 4
+			return goJSONNode{kind: goJSONBool, b: true}, nil
+		}
+		return goJSONNode{}, p.err("invalid token")
+	case 'f':
+		if strings.HasPrefix(p.s[p.pos:], "false") {
+			p.pos += 5
+			return goJSONNode{kind: goJSONBool, b: false}, nil
+		}
+		return goJSONNode{}, p.err("invalid token")
+	case 'n':
+		if strings.HasPrefix(p.s[p.pos:], "null") {
+			p.pos += 4
+			return goJSONNode{kind: goJSONNull}, nil
+		}
+		return goJSONNode{}, p.err("invalid token")
+	default:
+		if p.s[p.pos] == '-' || (p.s[p.pos] >= '0' && p.s[p.pos] <= '9') {
+			start := p.pos
+			if p.s[p.pos] == '-' {
+				p.pos++
+			}
+			if p.pos >= len(p.s) || p.s[p.pos] < '0' || p.s[p.pos] > '9' {
+				return goJSONNode{}, p.err("invalid number")
+			}
+			for p.pos < len(p.s) && p.s[p.pos] >= '0' && p.s[p.pos] <= '9' {
+				p.pos++
+			}
+			isFloat := false
+			if p.pos < len(p.s) && p.s[p.pos] == '.' {
+				isFloat = true
+				p.pos++
+				if p.pos >= len(p.s) || p.s[p.pos] < '0' || p.s[p.pos] > '9' {
+					return goJSONNode{}, p.err("invalid number fraction")
+				}
+				for p.pos < len(p.s) && p.s[p.pos] >= '0' && p.s[p.pos] <= '9' {
+					p.pos++
+				}
+			}
+			if p.pos < len(p.s) && (p.s[p.pos] == 'e' || p.s[p.pos] == 'E') {
+				isFloat = true
+				p.pos++
+				if p.pos < len(p.s) && (p.s[p.pos] == '+' || p.s[p.pos] == '-') {
+					p.pos++
+				}
+				if p.pos >= len(p.s) || p.s[p.pos] < '0' || p.s[p.pos] > '9' {
+					return goJSONNode{}, p.err("invalid number exponent")
+				}
+				for p.pos < len(p.s) && p.s[p.pos] >= '0' && p.s[p.pos] <= '9' {
+					p.pos++
+				}
+			}
+			raw := p.s[start:p.pos]
+			if !isFloat {
+				if iv, err := strconv.ParseInt(raw, 10, 64); err == nil {
+					return goJSONNode{kind: goJSONInt, i: iv}, nil
+				}
+			}
+			fv, err := strconv.ParseFloat(raw, 64)
+			if err != nil {
+				return goJSONNode{}, p.err("invalid number")
+			}
+			return goJSONNode{kind: goJSONFloat, f: fv}, nil
+		}
+		return goJSONNode{}, p.err(fmt.Sprintf("unexpected character %q", p.s[p.pos]))
+	}
+}
+
+func materializeGoJSON(mrb *oruby.MrbState, n goJSONNode, o ojOpts) oruby.Value {
+	switch n.kind {
+	case goJSONNull:
+		return mrb.NilValue()
+	case goJSONBool:
+		return mrb.BoolValue(n.b)
+	case goJSONInt:
+		return mrb.Int64Value(n.i)
+	case goJSONFloat:
+		return mrb.FloatValue(n.f)
+	case goJSONString:
+		return mrb.StrNew(n.s)
+	case goJSONArray:
+		ary := mrb.AotAryNewCapa(len(n.arr))
+		for _, elem := range n.arr {
+			mrb.AryPush(ary, materializeGoJSON(mrb, elem, o))
+		}
+		return ary.Value()
+	case goJSONObject:
+		h := mrb.HashNewCapa(len(n.obj))
+		for _, kv := range n.obj {
+			var kVal oruby.Value
+			if o.symbolKeys {
+				kVal = mrb.Intern(kv.k).Value()
+			} else {
+				kVal = mrb.StrNew(kv.k)
+			}
+			mrb.HashSet(h, kVal, materializeGoJSON(mrb, kv.v, o))
+		}
+		return h.Value()
+	default:
+		return mrb.NilValue()
+	}
 }

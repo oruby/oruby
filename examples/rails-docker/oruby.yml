@@ -7,3 +7,4 @@ include:
   - lib
   - config.ru
   - run.rb
+  - bench_rack.rb

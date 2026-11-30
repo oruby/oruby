@@ -10,7 +10,9 @@ require_relative "app/controllers/comments_controller"
 BlogStore.open(ENV.fetch("BLOG_DATABASE", "blog.sqlite3"))
 Rails.application.initialize!
 require_relative "config/routes"
-if RUBY_ENGINE == "oruby"
+if ENV["RAILS_RACK_BENCH"] == "1"
+  require_relative "bench_rack"
+elsif RUBY_ENGINE == "oruby"
   require "oruby/rack"
   Rack::Handler::ORuby.run(Rails.application, Host: "0.0.0.0", Port: 3000)
 end

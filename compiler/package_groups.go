@@ -39,8 +39,16 @@ var (
 	modRefRe  = regexp.MustCompile(`\bMod_(\d+)_`)
 	symUseRe  = regexp.MustCompile(`\bsym_(\d+)\b`)
 	strUseRe  = regexp.MustCompile(`\bstr_(\d+)\b`)
+	icUseRe   = regexp.MustCompile(`\b_ic_(\d+)\b`)
 	pkgLineRe = regexp.MustCompile(`(?m)^package \w+$`)
 )
+
+func rewriteTableRefs(s string) string {
+	s = symUseRe.ReplaceAllString(s, "_t.Syms[$1]")
+	s = strUseRe.ReplaceAllString(s, "_t.Strs[$1]")
+	s = icUseRe.ReplaceAllString(s, "_t.ICs[$1]")
+	return s
+}
 
 // planGroups packs the modules into packages of about size modules, keeping
 // modules that refer to each other together (a larger group when they must).
@@ -109,6 +117,7 @@ func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
 func (g *CodeGen) localizeTables(texts []string) (out []string, vars, initBody string) {
 	symLocal := map[int]int{}
 	strLocal := map[int]int{}
+	icLocal := map[int]int{}
 	var symOrder, strOrder []int
 	note := func(re *regexp.Regexp, local map[int]int, order *[]int, s string) {
 		for _, m := range re.FindAllStringSubmatch(s, -1) {
@@ -117,52 +126,54 @@ func (g *CodeGen) localizeTables(texts []string) (out []string, vars, initBody s
 				continue
 			}
 			if _, ok := local[k]; !ok {
-				local[k] = len(*order)
-				*order = append(*order, k)
+				local[k] = len(local)
+				if order != nil {
+					*order = append(*order, k)
+				}
 			}
 		}
 	}
 	for _, t := range texts {
 		note(symUseRe, symLocal, &symOrder, t)
 		note(strUseRe, strLocal, &strOrder, t)
+		note(icUseRe, icLocal, nil, t)
 	}
 	out = make([]string, len(texts))
 	for i, t := range texts {
 		t = symUseRe.ReplaceAllStringFunc(t, func(s string) string {
 			k, _ := strconv.Atoi(s[4:])
-			return "sym_" + strconv.Itoa(symLocal[k])
+			return "_t.Syms[" + strconv.Itoa(symLocal[k]) + "]"
 		})
 		t = strUseRe.ReplaceAllStringFunc(t, func(s string) string {
 			k, _ := strconv.Atoi(s[4:])
-			return "str_" + strconv.Itoa(strLocal[k])
+			return "_t.Strs[" + strconv.Itoa(strLocal[k]) + "]"
+		})
+		t = icUseRe.ReplaceAllStringFunc(t, func(s string) string {
+			k, _ := strconv.Atoi(s[4:])
+			return "_t.ICs[" + strconv.Itoa(icLocal[k]) + "]"
 		})
 		out[i] = t
 	}
 
-	var v bytes.Buffer
-	if len(symOrder) > 0 || len(strOrder) > 0 {
-		v.WriteString("var (\n")
-		for i, k := range symOrder {
-			fmt.Fprintf(&v, "\tsym_%d oruby.MrbSym // %q\n", i, g.symList[k])
-		}
-		for i, k := range strOrder {
-			fmt.Fprintf(&v, "\tstr_%d oruby.Value // %q\n", i, g.strList[k])
-		}
-		v.WriteString(")\n\n")
-	}
+	vars = "var aotPkgID = oruby.AotNextPkgID()\n\n"
 	var b bytes.Buffer
+	symsLit, strsLit := "nil", "nil"
 	if len(symOrder) > 0 {
-		var names, ptrs []string
-		for i, k := range symOrder {
+		var names []string
+		for _, k := range symOrder {
 			names = append(names, fmt.Sprintf("%q", g.symList[k]))
-			ptrs = append(ptrs, fmt.Sprintf("&sym_%d", i))
 		}
-		fmt.Fprintf(&b, "\tmrb.InternSymbols([]string{%s}, []*oruby.MrbSym{%s})\n", strings.Join(names, ", "), strings.Join(ptrs, ", "))
+		symsLit = "[]string{" + strings.Join(names, ", ") + "}"
 	}
-	for i, k := range strOrder {
-		fmt.Fprintf(&b, "\tstr_%d = mrb.StrNewStatic(%q)\n\tmrb.GCRegister(str_%d)\n", i, g.strList[k], i)
+	if len(strOrder) > 0 {
+		var strs []string
+		for _, k := range strOrder {
+			strs = append(strs, fmt.Sprintf("%q", g.strList[k]))
+		}
+		strsLit = "[]string{" + strings.Join(strs, ", ") + "}"
 	}
-	return out, v.String(), b.String()
+	fmt.Fprintf(&b, "\tmrb.AotInitPkg(aotPkgID, %s, %s, %d)\n", symsLit, strsLit, len(icLocal))
+	return out, vars, b.String()
 }
 
 // symTableMarker stands where a grouped build's main package gets its symbol

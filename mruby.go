@@ -99,6 +99,8 @@ type MrbState struct {
 	fibers   map[uintptr]*fiberUnit
 	curFiber *fiberUnit // the running goroutine Fiber; nil for the thread's own context
 	mainRoot *fiberUnit // the main thread's own context, before the first Thread.new
+
+	aotBuiltinIsA C.mrb_method_t // captured before application methods can replace Kernel#is_a?
 }
 
 // coreMu serializes writes to go-mrb.c's process-wide tables (virtual
@@ -153,6 +155,7 @@ func NewCore() (*MrbState, error) {
 		nil,
 		nil,
 		nil,
+		C.mrb_method_t{},
 	}
 
 	mrb.matrix[0] = make([]interface{}, 500)
@@ -164,6 +167,7 @@ func NewCore() (*MrbState, error) {
 	coreMu.Lock()
 	C._mrb_init_oruby_core(mrb.p)
 	coreMu.Unlock()
+	mrb.aotCaptureBuiltinIsA()
 
 	// SystemCallError exception
 	// mruby code have SystemCallError::_sys_fail method, but it is not used
@@ -524,7 +528,7 @@ func (v Value) Value() Value { return v }
 func (v Value) Type() Type { return Type(v.v.tt) }
 
 // IsNil Checks if oruby value is nil value
-func (v Value) IsNil() bool { return C._mrb_is_nil(v.v) != false }
+func (v Value) IsNil() bool { return v.v.tt == C.MRB_TT_FALSE && v.Pointer() == 0 }
 
 // IsHash Checks if oruby value is hash value
 func (v Value) IsHash() bool { return Type(v.v.tt) == MrbTTHash }
@@ -745,6 +749,7 @@ func (mrb *MrbState) Close() {
 		mrb.rubyErrors = nil
 
 		mrb.signalRelease()
+		mrb.aotClose()
 		idx := int(C._mrb_get_idx(mrb.p))
 		C.mrb_close(mrb.p)
 		C._orb_trace_close(mrb.p) // TracePoint's slot (go-trace.c)
@@ -783,6 +788,7 @@ func (mrb *MrbState) CloseFast() {
 	mrb.RunAtExitHandlers()
 	C._mrb_protect_atexit(mrb.p)
 	mrb.signalRelease()
+	mrb.aotClose()
 	mrb.releaseOrbMappings()
 	mrb.p = nil
 }
@@ -2042,7 +2048,7 @@ func (mrb *MrbState) Funcall(self MrbValue, nameSym MrbSym, args ...interface{})
 		C.mrb_sym(nameSym),
 		C.mrb_int(l),
 		aPtr,
-		C.mrb_nil_value(),
+		nilValue.v,
 		&result,
 	)
 	v := Value{result}

@@ -9,25 +9,19 @@ import (
 	"github.com/oruby/oruby"
 )
 
-// The VM tier. Compiled Go code keeps its locals in Go variables, so a method
-// or file that needs its own frame (eval, binding, local_variables, using, a
-// string instance_eval) cannot be compiled to Go. Such a file stays bytecode:
-// the compiled program carries it in the same RITE form the interpreter runs
-// and runs it in the mruby VM when the file is loaded, as a bytecode file.
-// Everything else in the program is still compiled.
+// Go-compiled methods keep locals in Go variables. Constructs such as eval
+// and binding need a VM frame so Ruby can access those locals. Method bodies
+// can fall back independently unless a construct changes how sibling code
+// executes, as refinements and ruby2_keywords can.
 
-// vmSendNames need Ruby frame information for locals, scope, refinements,
-// or stack inspection.
+// vmSendNames need Ruby frame information for locals, scope, or refinements.
 var vmSendNames = map[string]bool{
 	"eval":                    true,
 	"binding":                 true,
-	"caller":                  true,
-	"caller_locations":        true,
 	"local_variables":         true,
 	"local_variable_get":      true,
 	"local_variable_set":      true,
 	"local_variable_defined?": true,
-	"using":                   true,
 }
 
 // vmEvalNames evaluate a string in the scope of the caller when given one
@@ -43,34 +37,91 @@ func isSendOp(op Opcode) bool {
 	return ok && (strings.HasPrefix(info.Name, "SEND") || strings.HasPrefix(info.Name, "SSEND"))
 }
 
-// unitNeedsVM reports whether u, or a unit nested in it, needs the VM tier,
-// and what in it does.
-func unitNeedsVM(u *IRepUnit) (bool, string) {
-	var all []*IRepUnit
-	collectUnits(u, &all)
-	for _, unit := range all {
-		for _, ins := range unit.Instructions {
-			switch {
-			case isSendOp(ins.Op):
-				name := ""
-				if int(ins.B) < len(unit.Syms) {
-					name = unit.Syms[ins.B]
-				}
-				if vmSendNames[name] {
-					return true, name
-				}
-				// C is the argument count of a send; a string argument is one
-				if vmEvalNames[name] && ins.C > 0 {
-					return true, name + " with a string"
-				}
-			case ins.Op == OpGETCONST:
-				if int(ins.B) < len(unit.Syms) && unit.Syms[ins.B] == "TOPLEVEL_BINDING" {
-					return true, "TOPLEVEL_BINDING"
-				}
+// unitDirectVMReason checks only u.Instructions (not children) for VM-tier constructs.
+func unitDirectVMReason(u *IRepUnit) (need bool, wholeModule bool, reason string) {
+	for _, ins := range u.Instructions {
+		switch {
+		case isSendOp(ins.Op):
+			name := ""
+			if int(ins.B) < len(u.Syms) {
+				name = u.Syms[ins.B]
+			}
+			if name == "using" || name == "ruby2_keywords" {
+				// ruby2_keywords sets a flag on the target method's irep,
+				// which is only available in the VM tier.
+				return true, true, name
+			}
+			if reason == "" && vmSendNames[name] {
+				reason = name
+			}
+			// Calls with a block alone can run in compiled code. A
+			// positional argument may be a string evaluated in the caller.
+			if reason == "" && vmEvalNames[name] && ins.C > 0 {
+				reason = name + " with a string"
+			}
+		case ins.Op == OpGETCONST:
+			if reason == "" && int(ins.B) < len(u.Syms) && u.Syms[ins.B] == "TOPLEVEL_BINDING" {
+				reason = "TOPLEVEL_BINDING"
 			}
 		}
 	}
-	return false, ""
+	return reason != "", false, reason
+}
+
+// subtreeNeedsVM checks u and all its descendants.
+func subtreeNeedsVM(u *IRepUnit) (need bool, wholeModule bool, reason string) {
+	need, wholeModule, reason = unitDirectVMReason(u)
+	if wholeModule {
+		return need, wholeModule, reason
+	}
+	for _, ch := range u.Children {
+		n, whole, why := subtreeNeedsVM(ch)
+		if whole {
+			return n, whole, why
+		}
+		if n && !need {
+			need, reason = n, why
+		}
+	}
+	return need, false, reason
+}
+
+// unitNeedsVM reports whether the whole module must stay in the VM tier.
+// If only individual def methods need the VM (and have VMBytecode), the module
+// compiles to Go and those methods are registered via AotDefineVMMethod.
+func unitNeedsVM(u *IRepUnit) (bool, string) {
+	var check func(cur *IRepUnit) (bool, string)
+	check = func(cur *IRepUnit) (bool, string) {
+		if n, _, why := unitDirectVMReason(cur); n {
+			return true, why
+		}
+		methodChild := make(map[int]bool)
+		for idx, ins := range cur.Instructions {
+			switch ins.Op {
+			case OpTDEF, OpSDEF:
+				methodChild[int(ins.C)] = true
+			case OpMETHOD:
+				if idx+1 < len(cur.Instructions) && cur.Instructions[idx+1].Op == OpDEF && cur.Instructions[idx+1].A+1 == ins.A {
+					methodChild[int(ins.B)] = true
+				}
+			}
+		}
+		for i, ch := range cur.Children {
+			if methodChild[i] {
+				if n, wholeModule, why := subtreeNeedsVM(ch); n {
+					if wholeModule || len(ch.VMBytecode) == 0 {
+						return true, why
+					}
+				}
+				continue
+			}
+			if n, why := check(ch); n {
+				return true, why
+			}
+		}
+		return false, ""
+	}
+	return check(u)
 }
 
 // markVM puts mod in the VM tier when it needs it, keeping its bytecode.

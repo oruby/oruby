@@ -345,9 +345,9 @@ puts $invoice_source
 	if err != nil {
 		t.Fatalf("CompilePackageDir(.orb) error: %v", err)
 	}
-	// The runtime file and one file per Ruby module, including the shadowed monitor.
-	if len(written) != 6 {
-		t.Fatalf("expected 6 generated Go files, got %d: %v", len(written), written)
+	// The runtime, archive, and one file per Ruby module, including the shadowed monitor.
+	if len(written) != 7 {
+		t.Fatalf("expected 7 generated files, got %d: %v", len(written), written)
 	}
 
 	// Ensure zero build-machine absolute paths (orbDir) leaked into generated Go files!
@@ -391,5 +391,61 @@ puts $invoice_source
 	want := "INV-42-TAX10-v2.5-invoice.rb-/@orb/0/app/models\n/@orb/0/app/models/invoice.rb"
 	if got := strings.TrimSpace(string(out)); got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestCompiler_OrbProjectOnlyPreservesVMFiles(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	work := t.TempDir()
+	archive := filepath.Join(work, "project.orb")
+	b := oruby.NewOrbBuilder(0)
+	if err := b.AddDir("gems/demo-1/lib", true); err != nil {
+		t.Fatal(err)
+	}
+	for name, source := range map[string]string{
+		"run.rb":                  `require "demo"; require_relative "views"; puts [Demo::N + Views::N, __FILE__].join(":")`,
+		"gems/demo-1/lib/demo.rb": `module Demo; N = 40; end`,
+		"views.rb":                `module Views; N = 2; end`,
+	} {
+		if err := b.AddEntry(name, oruby.OrbKindRuby, 0, 0644, []byte(source)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.SetEntrypoint("run.rb")
+	if err := b.WriteFile(archive); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := filepath.Join(work, "main")
+	comp := New(Options{Standalone: true, OrbProjectOnly: true, OrbVMFiles: []string{"views.rb"}})
+	files, err := comp.CompilePackageDir(mrb, archive, nil, nil, outDir)
+	if err != nil || len(files) != 3 {
+		t.Fatalf("expected one compiled module with runtime and archive, got %v, %v", files, err)
+	}
+
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod := "module selective\n\ngo 1.27\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => " + root + "\n"
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte(mod), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(work, "app")
+	build := exec.Command("go", "build", "-mod=mod", "-o", bin, "./main")
+	build.Dir = work
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	if err := os.Remove(archive); err != nil {
+		t.Fatal(err)
+	}
+	run := exec.Command(bin)
+	run.Dir = work
+	got, err := run.CombinedOutput()
+	if want := "42:/@orb/0/run.rb"; err != nil || strings.TrimSpace(string(got)) != want {
+		t.Fatalf("run: got %q (%v), want %q", got, err, want)
 	}
 }

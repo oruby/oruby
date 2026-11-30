@@ -34,6 +34,8 @@ typedef struct {
   uint8_t main;          /* BT_TOP: <main>, not <top (required)> */
   uint8_t eval;          /* code run by eval: no absolute path */
   uint8_t internal;      /* a core method: no absolute path */
+  const char *aot_file;  /* AOT shadow frame file, if any */
+  int32_t aot_line;      /* AOT shadow frame line, if any */
 } bt_frame;
 
 typedef struct {
@@ -206,14 +208,25 @@ static void bt_label(mrb_state *mrb, mrb_callinfo *cibase, ptrdiff_t i, bt_frame
   f->owner = bt_owner(f->owner);
 }
 
-/* the state whose at_exit handlers run after its program ended (goprint.go) */
-static mrb_state *bt_atexit_mrb = NULL;
+void _orb_aot_frame_state_bind(mrb_state *mrb, orb_aot_frame_state *st) {
+  ((struct oruby_mrb_state *)mrb)->aot_frames = st;
+}
+
+static orb_aot_frame_state *aot_fs_get(mrb_state *mrb) {
+  return ((struct oruby_mrb_state *)mrb)->aot_frames;
+}
+
+const orb_aot_frame *_orb_aot_top_frame(mrb_state *mrb) {
+  orb_aot_frame_state *fs = aot_fs_get(mrb);
+  if (!fs || !fs->frames || fs->len <= 0) return NULL;
+  return &fs->frames[fs->len - 1];
+}
 
 /* on: the handlers start with the stack at its base (after the program,
    not inside Kernel#exit); off: they are done */
 void _orb_bt_atexit(mrb_state *mrb, int on) {
-  if (!on) { if (bt_atexit_mrb == mrb) bt_atexit_mrb = NULL; return; }
-  if (mrb->c == mrb->root_c && mrb->c->ci == mrb->c->cibase) bt_atexit_mrb = mrb;
+  ((struct oruby_mrb_state *)mrb)->bt_atexit =
+    on && mrb->c == mrb->root_c && mrb->c->ci == mrb->c->cibase;
 }
 
 /* The frames from ci index top down; *rawp is the number of frames mruby's
@@ -221,10 +234,13 @@ void _orb_bt_atexit(mrb_state *mrb, int on) {
 static bt_data *bt_walk(mrb_state *mrb, ptrdiff_t top, mrb_int *rawp, mrb_value owners) {
   mrb_callinfo *cibase = mrb->c->cibase;
   ptrdiff_t n = top + 1;
+  orb_aot_frame_state *afs = aot_fs_get(mrb);
+  const orb_aot_frame *af_ptr = (afs && afs->frames && afs->len > 0) ? afs->frames : NULL;
+  int32_t af_len = af_ptr ? afs->len : 0;
   bt_pos *pos = (bt_pos*)mrb_malloc(mrb, sizeof(bt_pos) * (n > 0 ? n : 1));
   ptrdiff_t *below = (ptrdiff_t*)mrb_malloc(mrb, sizeof(ptrdiff_t) * (n > 0 ? n : 1));
-  /* each frame, and the C method frame a reused one stands for (2n) */
-  bt_data *bt = (bt_data*)mrb_malloc(mrb, sizeof(bt_data) + sizeof(bt_frame) * (n > 0 ? 2 * n : 1));
+  /* each frame, and the C method frame a reused one stands for (2n), plus AOT shadow frames */
+  bt_data *bt = (bt_data*)mrb_malloc(mrb, sizeof(bt_data) + sizeof(bt_frame) * ((n > 0 ? 2 * n : 1) + af_len + 4));
   mrb_int raw = 0, len = 0;
   struct RClass *last_owner = NULL;
 
@@ -238,10 +254,60 @@ static bt_data *bt_walk(mrb_state *mrb, ptrdiff_t top, mrb_int *rawp, mrb_value 
     bt_frame f;
     ptrdiff_t at;
 
+    /* Emit AOT shadow frames that were pushed directly at this ci_idx */
+    for (int32_t k = af_len - 1; k >= 0; k--) {
+      if (af_ptr[k].ci_idx == (int32_t)i && !af_ptr[k].c_entered) {
+        bt_frame af;
+        memset(&af, 0, sizeof(af));
+        af.kind = af_ptr[k].kind;
+        af.mid = af_ptr[k].mid;
+        af.owner = bt_owner(af_ptr[k].owner);
+        af.depth = af_ptr[k].depth;
+        af.main = af_ptr[k].main;
+        af.aot_file = af_ptr[k].file;
+        af.aot_line = af_ptr[k].line;
+        if (af.owner && af.owner != last_owner) {
+          mrb_ary_push(mrb, owners, mrb_obj_value(af.owner));
+          last_owner = af.owner;
+        }
+        bt->frames[len++] = af;
+      }
+    }
+
+    /* Deduplicate Cfunc trampoline frame if an AOT shadow frame owns it */
+    {
+      mrb_bool replaced = FALSE;
+      for (int32_t k = af_len - 1; k >= 0; k--) {
+        if (af_ptr[k].ci_idx == (int32_t)i && af_ptr[k].c_entered == 1) {
+          if ((ci->proc && !MRB_PROC_CFUNC_P(ci->proc) && pos[i].valid) ||
+              ((!ci->proc || MRB_PROC_CFUNC_P(ci->proc)) && ci->mid != 0 && ci->mid != MRB_SYM(const_missing))) {
+            raw++;
+          }
+          bt_frame af;
+          memset(&af, 0, sizeof(af));
+          af.kind = af_ptr[k].kind;
+          af.mid = af_ptr[k].mid;
+          af.owner = bt_owner(af_ptr[k].owner);
+          af.depth = af_ptr[k].depth;
+          af.main = af_ptr[k].main;
+          af.aot_file = af_ptr[k].file;
+          af.aot_line = af_ptr[k].line;
+          if (af.owner && af.owner != last_owner) {
+            mrb_ary_push(mrb, owners, mrb_obj_value(af.owner));
+            last_owner = af.owner;
+          }
+          bt->frames[len++] = af;
+          replaced = TRUE;
+          break;
+        }
+      }
+      if (replaced) continue;
+    }
+
     memset(&f, 0, sizeof(f));
     /* the main script has ended when at_exit handlers run: its frame,
        still the base one, is not shown (MRI's handlers have none below) */
-    if (i == 0 && bt_atexit_mrb == mrb) continue;
+    if (i == 0 && ((struct oruby_mrb_state *)mrb)->bt_atexit) continue;
     if (ci->proc && !MRB_PROC_CFUNC_P(ci->proc)) {
       if (!pos[i].valid) continue;
       raw++;
@@ -256,6 +322,7 @@ static bt_data *bt_walk(mrb_state *mrb, ptrdiff_t top, mrb_int *rawp, mrb_value 
     else {
       if (!ci->mid) continue;
       raw++;
+      if (afs && afs->dispatch_proc && ci->proc == afs->dispatch_proc) continue;
       /* MRI's C const_missing leaves no frame (go-mrb.c wraps mruby's) */
       if (ci->mid == MRB_SYM(const_missing)) continue;
       /* an oruby helper (__oruby_*) that core_ext's Ruby calls is part of
@@ -457,6 +524,10 @@ static mrb_value bt_full_label(mrb_state *mrb, const bt_frame *f) {
 }
 
 static const char *bt_file_line(mrb_state *mrb, const bt_frame *f, int32_t *line) {
+  if (f->aot_file) {
+    *line = f->aot_line < 0 ? 0 : f->aot_line;
+    return f->aot_file;
+  }
   const char *file = NULL;
   *line = 0;
   if (!f->irep || !mrb_debug_get_position(mrb, f->irep, f->idx, line, &file)) return NULL;
@@ -533,7 +604,7 @@ static mrb_value bt_location(mrb_state *mrb, struct RClass *cls, const bt_frame 
   }
   mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__abs__), absolute);
   /* the instruction the frame was at, for #source_range (go-srcrange.c) */
-  {
+  if (f->irep) {
     mrb_value site = _orb_insn_site(mrb, f->irep, f->idx);
     if (mrb_array_p(site)) {
       mrb_ary_push(mrb, site, mrb_bool_value(f->eval));

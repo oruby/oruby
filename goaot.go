@@ -9,10 +9,12 @@ package oruby
 import "C"
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"os"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -26,6 +28,34 @@ import (
 
 // AotFunc is the signature of a compiled irep (method, block or class body).
 type AotFunc func(mrb *MrbState, self Value, args []Value, blk Value, cx *AotCtx, up *AotEnv) (Value, error)
+
+// AotFunc0, AotFunc1, AotFunc2 are fixed-arity direct entry points for compiled
+// methods with 0, 1, or 2 required positional arguments and no closure env.
+type AotFunc0 func(mrb *MrbState, self Value, blk Value, cx *AotCtx) (Value, error)
+type AotFunc1 func(mrb *MrbState, self Value, blk Value, cx *AotCtx, a1 Value) (Value, error)
+type AotFunc2 func(mrb *MrbState, self Value, blk Value, cx *AotCtx, a1, a2 Value) (Value, error)
+
+// AotFastFuncs holds optional fixed-arity direct entry points for a compiled method.
+type AotFastFuncs struct {
+	Fn0 AotFunc0
+	Fn1 AotFunc1
+	Fn2 AotFunc2
+}
+
+// AotPkgTables holds per-MrbState interned symbols, string literal prototypes,
+// and persistent monomorphic inline caches for one compiled Go package.
+type AotPkgTables struct {
+	Syms []MrbSym
+	Strs []Value
+	ICs  []AotIC
+}
+
+var nextAotPkgID atomic.Int32
+
+// AotNextPkgID allocates a unique process-wide ID for a compiled Go package.
+func AotNextPkgID() int {
+	return int(nextAotPkgID.Add(1) - 1)
+}
 
 // AotCref is the lexical class nesting used for constant lookup.
 type AotCref struct {
@@ -78,7 +108,7 @@ func (e *AotError) Error() string {
 
 func (mrb *MrbState) aotInspectMessage(exc Value) string {
 	sym := Sym_message
-	v := Value{C._aot_funcall(mrb.p, exc.v, C.mrb_sym(sym), 0, nil, C.mrb_nil_value())}
+	v := Value{C._aot_funcall(mrb.p, exc.v, C.mrb_sym(sym), 0, nil, nilValue.v)}
 	if mrb.p.exc != nil {
 		mrb.p.exc = nil
 		return "(error in message)"
@@ -120,7 +150,7 @@ func (mrb *MrbState) AotErr() error {
 	if mrb.p.exc == nil {
 		return &AotError{mrb, nilValue}
 	}
-	return &AotError{mrb, Value{C.mrb_obj_value(unsafe.Pointer(mrb.p.exc))}}
+	return &AotError{mrb, mrbObjValue(unsafe.Pointer(mrb.p.exc))}
 }
 
 // AotBoundaryErr snapshots a pending exception at the public compiled-program
@@ -129,7 +159,7 @@ func (mrb *MrbState) AotBoundaryErr() error {
 	if mrb.p.exc == nil {
 		return errors.New("compiled Ruby call failed without a pending exception")
 	}
-	value := Value{C.mrb_obj_value(unsafe.Pointer(mrb.p.exc))}
+	value := mrbObjValue(unsafe.Pointer(mrb.p.exc))
 	if value.Type() == MrbTTBreak {
 		return &rubyControlFlow{state: mrb, value: value}
 	}
@@ -154,6 +184,8 @@ const (
 	AotIntrinsicZstdDecompress
 	AotIntrinsicBrotliDeflate
 	AotIntrinsicBrotliInflate
+	AotIntrinsicOjStrictLoad
+	AotIntrinsicOjDump
 	aotIntrinsicCount
 )
 
@@ -200,12 +232,22 @@ type aotState struct {
 	intrinsics        [aotIntrinsicCount]aotIntrinsicSlot
 	coreIntrinsics    [aotCoreCount]aotIntrinsicSlot
 	compiledMethods   []C.mrb_method_t
+	pkgTables         []*AotPkgTables
+	frameState        *C.orb_aot_frame_state
+	framesPtr         *C.orb_aot_frame
+	frameLen          int32
+	frameCap          int32
+	cfiles            map[string]*C.char
 }
 
 type aotMethod struct {
-	fn      AotFunc
-	cx      *AotCtx
-	needCtx bool
+	fn        AotFunc
+	fn0       AotFunc0
+	fn1       AotFunc1
+	fn2       AotFunc2
+	cx        *AotCtx
+	needCtx   bool
+	acceptsKw bool
 }
 
 // aotMaxDirectDepth limits nesting of direct Go calls; deeper calls go
@@ -216,12 +258,171 @@ const aotMaxDirectDepth = 200
 // pending through an ensure clause (never a regular Ruby value).
 var AotPending = Value{C.mrb_undef_value()}
 
+// AotInitPkg initializes and stores per-MrbState tables for compiled package pkgID.
+func (mrb *MrbState) AotInitPkg(pkgID int, syms []string, strs []string, numICs int) *AotPkgTables {
+	mrb.AotInit()
+	st := mrb.aot
+	if pkgID >= len(st.pkgTables) {
+		grown := make([]*AotPkgTables, pkgID+4)
+		copy(grown, st.pkgTables)
+		st.pkgTables = grown
+	}
+	t := &AotPkgTables{
+		Syms: make([]MrbSym, len(syms)),
+		Strs: make([]Value, len(strs)),
+		ICs:  make([]AotIC, numICs),
+	}
+	if len(syms) > 0 {
+		ptrs := make([]*MrbSym, len(syms))
+		for i := range syms {
+			ptrs[i] = &t.Syms[i]
+		}
+		mrb.InternSymbols(syms, ptrs)
+	}
+	for i, s := range strs {
+		v := mrb.StrNewStatic(s)
+		mrb.GCRegister(v)
+		t.Strs[i] = v
+	}
+	st.pkgTables[pkgID] = t
+	return t
+}
+
+// AotPkg returns the per-MrbState tables for compiled package pkgID.
+func (mrb *MrbState) AotPkg(pkgID int) *AotPkgTables {
+	return mrb.aot.pkgTables[pkgID]
+}
+
+// AotCFile interns a source file path as a static C string for AOT shadow frames.
+func (mrb *MrbState) AotCFile(path string) unsafe.Pointer {
+	if path == "" || mrb.aot == nil {
+		return nil
+	}
+	if p, ok := mrb.aot.cfiles[path]; ok {
+		return unsafe.Pointer(p)
+	}
+	p := C.CString(path)
+	mrb.aot.cfiles[path] = p
+	return unsafe.Pointer(p)
+}
+
+// AotFramePush pushes a shadow frame onto the per-state AOT frame stack (zero cgo).
+func (mrb *MrbState) AotFramePush(cx *AotCtx, self Value, file unsafe.Pointer, line int32, mid MrbSym, depth uint32, kind uint8) int {
+	st := mrb.aot
+	if st == nil || st.frameState == nil {
+		return -1
+	}
+	idx := st.frameLen
+	if idx >= st.frameCap {
+		newCap := st.frameCap * 2
+		if newCap < 64 {
+			newCap = 64
+		}
+		st.framesPtr = (*C.orb_aot_frame)(C.realloc(unsafe.Pointer(st.framesPtr), C.size_t(newCap)*C.sizeof_orb_aot_frame))
+		st.frameCap = newCap
+		st.frameState.frames = st.framesPtr
+	}
+	ciIdx := int32((uintptr(unsafe.Pointer(mrb.p.c.ci)) - uintptr(unsafe.Pointer(mrb.p.c.cibase))) / unsafe.Sizeof(*mrb.p.c.ci))
+	var owner *C.struct_RClass
+	if kind == 1 || kind == 2 {
+		if cx != nil && cx.Cref != nil && cx.Cref.Class.Pointer() > 65536 {
+			owner = (*C.struct_RClass)(aotObjPtr(cx.Cref.Class))
+		} else if kind == 1 {
+			owner = mrb.aotReceiverClass(self)
+		}
+	}
+	var isMain uint8
+	if kind == 3 && idx == 0 && ciIdx == 0 {
+		isMain = 1
+	}
+	var cEntered uint8
+	if ciIdx > 0 && mrb.p.c.ci.mid != 0 {
+		if idx == 0 {
+			cEntered = 1
+		} else {
+			prev := (*C.orb_aot_frame)(unsafe.Add(unsafe.Pointer(st.framesPtr), uintptr(idx-1)*C.sizeof_orb_aot_frame))
+			if prev.ci_idx != C.int32_t(ciIdx) {
+				cEntered = 1
+			}
+		}
+	}
+	f := (*C.orb_aot_frame)(unsafe.Add(unsafe.Pointer(st.framesPtr), uintptr(idx)*C.sizeof_orb_aot_frame))
+	f.ci_idx = C.int32_t(ciIdx)
+	f.line = C.int32_t(line)
+	f.file = (*C.char)(file)
+	f.mid = C.mrb_sym(mid)
+	f.owner = owner
+	f.depth = C.uint32_t(depth)
+	f.kind = C.uint8_t(kind)
+	f.main = C.uint8_t(isMain)
+	f.c_entered = C.uint8_t(cEntered)
+	st.frameLen = idx + 1
+	st.frameState.len = C.int32_t(idx + 1)
+	return int(idx)
+}
+
+// AotFrameLine updates the current line of shadow frame fp (zero cgo).
+func (mrb *MrbState) AotFrameLine(fp int, line int32) {
+	if fp < 0 || mrb.aot == nil {
+		return
+	}
+	f := (*C.orb_aot_frame)(unsafe.Add(unsafe.Pointer(mrb.aot.framesPtr), uintptr(fp)*C.sizeof_orb_aot_frame))
+	f.line = C.int32_t(line)
+}
+
+// AotFramePop pops shadow frames back to fp (zero cgo).
+func (mrb *MrbState) AotFramePop(fp int) {
+	if fp < 0 || mrb.aot == nil || mrb.aot.frameState == nil {
+		return
+	}
+	mrb.aot.frameLen = int32(fp)
+	mrb.aot.frameState.len = C.int32_t(fp)
+}
+
+// aotClose unbinds and frees C resources owned by mrb.aot before mrb_close.
+func (mrb *MrbState) aotClose() {
+	if mrb.aot == nil {
+		return
+	}
+	st := mrb.aot
+	C._orb_aot_frame_state_bind(mrb.p, nil)
+	freed := map[unsafe.Pointer]bool{}
+	freePtr := func(p unsafe.Pointer) {
+		if p != nil && !freed[p] {
+			freed[p] = true
+			C.free(p)
+		}
+	}
+	freePtr(unsafe.Pointer(st.framesPtr))
+	st.framesPtr = nil
+	if mrb.sched != nil {
+		for _, t := range mrb.sched.threads {
+			if t != nil {
+				freePtr(unsafe.Pointer(t.aotFramesPtr))
+				t.aotFramesPtr = nil
+			}
+		}
+	}
+	for _, u := range mrb.fibers {
+		if u != nil {
+			freePtr(unsafe.Pointer(u.aotFramesPtr))
+			u.aotFramesPtr = nil
+		}
+	}
+	freePtr(unsafe.Pointer(st.frameState))
+	st.frameState = nil
+	for _, cp := range st.cfiles {
+		freePtr(unsafe.Pointer(cp))
+	}
+	st.cfiles = nil
+}
+
 // AotInit prepares state for compiled code. It is safe to call many times.
 func (mrb *MrbState) AotInit() {
 	if mrb.aot != nil && mrb.aot.topCx != nil {
 		return
 	}
-	C._aot_init(mrb.p)
+	dp := C._aot_init(mrb.p)
 	mrb.EnableGoFibers() // a Fiber.yield must cross the Go frames of compiled code
 	st := mrb.aot
 	if st == nil {
@@ -245,6 +446,14 @@ func (mrb *MrbState) AotInit() {
 	st.attrWriterPtr = C._aot_attr_writer_ptr()
 	C._aot_struct_data_ref_ptrs(mrb.p, &st.structRefPtr, &st.dataRefPtr, &st.dataDirectRefPtrs[0])
 	mrb.aot = st
+	st.frameCap = 64
+	st.framesPtr = (*C.orb_aot_frame)(C.calloc(C.size_t(st.frameCap), C.sizeof_orb_aot_frame))
+	st.frameState = (*C.orb_aot_frame_state)(C.calloc(1, C.sizeof_orb_aot_frame_state))
+	st.frameState.frames = st.framesPtr
+	st.frameState.len = 0
+	st.frameState.dispatch_proc = dp
+	st.cfiles = make(map[string]*C.char)
+	C._orb_aot_frame_state_bind(mrb.p, st.frameState)
 	st.trampIdx = mrb.registerMrbFuncT(mrb.aotBlockTrampoline)
 	mrb.aotInitCoreIntrinsics(st)
 	C.orb_bop_x_arm(mrb.p) // % & | ^ << >> ** <=> and Array#<<: the methods in force now are the builtins
@@ -317,7 +526,7 @@ func (mrb *MrbState) AotIntrinsicFlag(id AotIntrinsicID) bool {
 // aotObjPtr extracts the C heap object pointer from an mrb_value without cgo
 // or uintptr->unsafe.Pointer conversion.
 func aotObjPtr(v Value) unsafe.Pointer {
-	return *(*unsafe.Pointer)(unsafe.Pointer(&v.v))
+	return v.unsafePtr()
 }
 
 // aotMethodCacheWay0 mirrors the C lookup in ORubyVMCompat.method_cache_groups.
@@ -406,16 +615,21 @@ func (mrb *MrbState) AotStringBytes(v Value) ([]byte, bool) {
 	return unsafe.Slice(p, n), true
 }
 
+// AotInt extracts a Fixnum Value's int64 payload in pure Go without cgo.
+func AotInt(v Value) int64 {
+	return int64(binary.NativeEndian.Uint64(v.v.value[:]))
+}
+
 // AotFixnum builds a Fixnum Value in pure Go without cgo.
 func AotFixnum(n int64) Value {
 	v := aotFixnumTemplate
-	*(*int64)(unsafe.Pointer(&v.v)) = n
+	binary.NativeEndian.PutUint64(v.v.value[:], uint64(n))
 	return v
 }
 
 // AotFloat extracts a Float Value's float64 payload in pure Go without cgo.
 func AotFloat(v Value) float64 {
-	return *(*float64)(unsafe.Pointer(&v.v))
+	return math.Float64frombits(binary.NativeEndian.Uint64(v.v.value[:]))
 }
 
 // AotFloatValue builds a Float Value in pure Go without cgo for finite/Inf
@@ -425,7 +639,7 @@ func (mrb *MrbState) AotFloatValue(f float64) Value {
 		return mrb.FloatValue(f)
 	}
 	v := aotFloatTemplate
-	*(*float64)(unsafe.Pointer(&v.v)) = f
+	binary.NativeEndian.PutUint64(v.v.value[:], math.Float64bits(f))
 	return v
 }
 
@@ -513,8 +727,17 @@ func (mrb *MrbState) aotSigValue(sig AotSig) Value {
 type aotSigKey struct{ params string }
 
 // AotDefineMethodTrackedSig is AotDefineMethodTracked with the method's signature.
-func (mrb *MrbState) AotDefineMethodTrackedSig(slot int, target Value, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, sig AotSig) {
-	mrb.AotDefineMethodSig(target, mid, cx, needCtx, fn, sig)
+func (mrb *MrbState) AotDefineMethodTrackedSig(slot int, target Value, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, sig AotSig, fast ...AotFastFuncs) {
+	var f AotFastFuncs
+	if len(fast) > 0 {
+		f = fast[0]
+	}
+	mrb.AotDefineMethodTrackedFastSig(slot, target, mid, cx, needCtx, fn, f, sig)
+}
+
+// AotDefineMethodTrackedFastSig is AotDefineMethodTrackedSig with optional fixed-arity fast entry points.
+func (mrb *MrbState) AotDefineMethodTrackedFastSig(slot int, target Value, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, fast AotFastFuncs, sig AotSig) {
+	mrb.AotDefineMethodFastSig(target, mid, cx, needCtx, fn, fast, sig)
 	if slot < 0 {
 		return
 	}
@@ -581,14 +804,14 @@ func (mrb *MrbState) AotTopCtx() *AotCtx {
 }
 
 func (mrb *MrbState) aotExc() error {
-	return &AotError{mrb, Value{C.mrb_obj_value(unsafe.Pointer(mrb.p.exc))}}
+	return &AotError{mrb, mrbObjValue(unsafe.Pointer(mrb.p.exc))}
 }
 
 // AotRaiseValue converts error returned by compiled code into a value that
 // the C trampoline raises in mruby.
 func (mrb *MrbState) AotRaiseValue(err error) MrbValue {
 	if mrb.p.exc != nil {
-		return Value{C.mrb_obj_value(unsafe.Pointer(mrb.p.exc))}
+		return mrbObjValue(unsafe.Pointer(mrb.p.exc))
 	}
 	var ae *AotError
 	if errors.As(err, &ae) && !ae.Exc.IsNil() {
@@ -609,7 +832,7 @@ func (mrb *MrbState) AotExcept() Value {
 	if mrb.p.exc == nil {
 		return nilValue
 	}
-	v := Value{C.mrb_obj_value(unsafe.Pointer(mrb.p.exc))}
+	v := mrbObjValue(unsafe.Pointer(mrb.p.exc))
 	mrb.p.exc = nil
 	return v
 }
@@ -685,14 +908,17 @@ func valuesPtr(args []Value) *C.mrb_value {
 // keyword arguments Hash.
 func (mrb *MrbState) AotCall(self, recv Value, mid MrbSym, args []Value, blk Value, fcall, kw bool) (Value, error) {
 	mrb.aotStress()
-	if kw {
-		return mrb.aotDispatch(2, recv, mid, nil, args, blk)
-	}
 	if mrb.aotSendFamily(mid) {
+		if kw {
+			return mrb.aotDispatch(2, recv, mid, nil, args, blk)
+		}
 		return mrb.aotDispatch(0, recv, mid, nil, args, blk)
 	}
-	if res, err, ok := mrb.aotDirect(recv, mid, args, blk, fcall); ok {
+	if res, err, ok := mrb.aotDirect(recv, mid, args, blk, fcall, kw); ok {
 		return res, err
+	}
+	if kw {
+		return mrb.aotDispatch(2, recv, mid, nil, args, blk)
 	}
 	var v Value
 	if !fcall {
@@ -709,14 +935,14 @@ func (mrb *MrbState) AotCall(self, recv Value, mid MrbSym, args []Value, blk Val
 // AotCall0 calls method without arguments
 func (mrb *MrbState) AotCall0(self, recv Value, mid MrbSym, fcall bool) (Value, error) {
 	mrb.aotStress()
-	if res, err, ok := mrb.aotDirect(recv, mid, nil, nilValue, fcall); ok {
+	if res, err, ok := mrb.aotDirect(recv, mid, nil, nilValue, fcall, false); ok {
 		return res, err
 	}
 	var v Value
 	if !fcall {
-		v = Value{C._aot_funcall_public(mrb.p, self.v, recv.v, C.mrb_sym(mid), 0, nil, C.mrb_nil_value())}
+		v = Value{C._aot_funcall_public(mrb.p, self.v, recv.v, C.mrb_sym(mid), 0, nil, nilValue.v)}
 	} else {
-		v = Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mid), 0, nil, C.mrb_nil_value())}
+		v = Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mid), 0, nil, nilValue.v)}
 	}
 	if mrb.p.exc != nil {
 		return nilValue, mrb.aotExc()
@@ -740,9 +966,9 @@ func (mrb *MrbState) aotCall1Slow(self, recv Value, mid MrbSym, a Value, fcall b
 	}
 	var v Value
 	if !fcall {
-		v = Value{C._aot_funcall_public(mrb.p, self.v, recv.v, C.mrb_sym(mid), 1, &a.v, C.mrb_nil_value())}
+		v = Value{C._aot_funcall_public(mrb.p, self.v, recv.v, C.mrb_sym(mid), 1, &a.v, nilValue.v)}
 	} else {
-		v = Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mid), 1, &a.v, C.mrb_nil_value())}
+		v = Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mid), 1, &a.v, nilValue.v)}
 	}
 	if mrb.p.exc != nil {
 		return nilValue, mrb.aotExc()
@@ -756,7 +982,7 @@ func (mrb *MrbState) AotCall1(self, recv Value, mid MrbSym, a Value, fcall bool)
 	if st := mrb.aot; st != nil && st.depth < aotMaxDirectDepth {
 		slot := &st.argBuf[st.depth]
 		slot[0] = a
-		if res, err, ok := mrb.aotDirect(recv, mid, slot[:1], nilValue, fcall); ok {
+		if res, err, ok := mrb.aotDirect(recv, mid, slot[:1], nilValue, fcall, false); ok {
 			return res, err
 		}
 	}
@@ -773,9 +999,9 @@ func (mrb *MrbState) aotCall2Slow(self, recv Value, mid MrbSym, a, b Value, fcal
 	cbuf[1] = b.v
 	var v Value
 	if !fcall {
-		v = Value{C._aot_funcall_public(mrb.p, self.v, recv.v, C.mrb_sym(mid), 2, &cbuf[0], C.mrb_nil_value())}
+		v = Value{C._aot_funcall_public(mrb.p, self.v, recv.v, C.mrb_sym(mid), 2, &cbuf[0], nilValue.v)}
 	} else {
-		v = Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mid), 2, &cbuf[0], C.mrb_nil_value())}
+		v = Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mid), 2, &cbuf[0], nilValue.v)}
 	}
 	if mrb.p.exc != nil {
 		return nilValue, mrb.aotExc()
@@ -790,7 +1016,7 @@ func (mrb *MrbState) AotCall2(self, recv Value, mid MrbSym, a, b Value, fcall bo
 		slot := &st.argBuf[st.depth]
 		slot[0] = a
 		slot[1] = b
-		if res, err, ok := mrb.aotDirect(recv, mid, slot[:2], nilValue, fcall); ok {
+		if res, err, ok := mrb.aotDirect(recv, mid, slot[:2], nilValue, fcall, false); ok {
 			return res, err
 		}
 	}
@@ -800,11 +1026,14 @@ func (mrb *MrbState) AotCall2(self, recv Value, mid MrbSym, a, b Value, fcall bo
 func (mrb *MrbState) aotDispatch(mode int, recv Value, mid MrbSym, tc unsafe.Pointer, args []Value, blk Value) (Value, error) {
 	mrb.AotInit()
 	argv := make([]Value, 0, len(args)+3)
-	argv = append(argv, Value{C.mrb_int_value(mrb.p, C.mrb_int(mode))}, mrb.SymbolValue(mid))
+	argv = append(argv, mrb.FixnumValue(mode), mrb.SymbolValue(mid))
 	if tc == nil {
 		argv = append(argv, nilValue)
 	} else {
-		argv = append(argv, Value{C.mrb_cptr_value(mrb.p, tc)})
+		var ptr C.mrb_value
+		ptr.tt = C.MRB_TT_CPTR
+		*(*unsafe.Pointer)(unsafe.Pointer(&ptr)) = tc
+		argv = append(argv, Value{ptr})
 	}
 	argv = append(argv, args...)
 	v := Value{C._aot_funcall(mrb.p, recv.v, C.mrb_sym(mrb.aot.symDispatch), C.mrb_int(len(argv)), valuesPtr(argv), blk.v)}
@@ -865,33 +1094,36 @@ func (mrb *MrbState) AotArgs() ([]Value, Value) {
 		copy(args, mrb.fastArgs)
 		return args, nilValue
 	}
-	var a C.struct_aot_ci_args
-	C._aot_ci_args(mrb.p, &a)
-	argc := int(a.argc)
-	kdict := Value{a.kdict}
-	hasKw := kdict.v.tt == C.MRB_TT_HASH && C.mrb_hash_size(mrb.p, kdict.v) > 0
-	n := argc
-	if hasKw {
-		n++
+	ci := mrb.p.c.ci
+	// On supported little-endian platforms mrb_callinfo starts with the
+	// positional count (four bits) and the keyword-present bit.
+	argFlags := *(*uint8)(unsafe.Pointer(ci))
+	n := int(argFlags & 0xf)
+	kw := int((argFlags >> 4) & 1)
+	packed := n == 15
+	if packed {
+		n = 1
 	}
-	var args []Value
-	if n > 0 {
-		args = make([]Value, n)
-		if argc > 0 {
-			copy(args, unsafe.Slice((*Value)(unsafe.Pointer(a.argv)), argc))
-		}
-		if hasKw {
-			args[argc] = kdict
-		}
+	stack := unsafe.Slice((*Value)(unsafe.Pointer(ci.stack)), n+kw+2)
+	positional := stack[1 : n+1]
+	if packed {
+		positional = RArraySlice(stack[1])
 	}
-	return args, Value{a.blk}
+	block := stack[n+1+kw]
+	if kw != 0 && mrb.AotHashSize(stack[n+1]) > 0 {
+		args := make([]Value, len(positional)+1)
+		copy(args, positional)
+		args[len(positional)] = stack[n+1]
+		return args, block
+	}
+	return append([]Value(nil), positional...), block
 }
 
 func (mrb *MrbState) aotCiInfo() (MrbSym, unsafe.Pointer) {
 	if mrb.hasFastArgs {
 		return 0, nil
 	}
-	return MrbSym(C._aot_ci_mid(mrb.p)), unsafe.Pointer(C._aot_ci_target_class(mrb.p))
+	return MrbSym(mrb.p.c.ci.mid), unsafe.Pointer(C._aot_ci_target_class(mrb.p))
 }
 
 // AotDefTarget returns class where def defines methods
@@ -927,18 +1159,21 @@ func (mrb *MrbState) AotClassCtx(cx *AotCtx, class Value) *AotCtx {
 //go:noinline
 func (mrb *MrbState) aotConstGetSlow(cref *AotCref, sym MrbSym, canCache bool, key *C.struct_mrb_irep, h uint32) Value {
 	for c := cref; c != nil; c = c.Up {
-		if C.mrb_const_defined_at(mrb.p, c.Class.v, C.mrb_sym(sym)) != false {
-			v := mrb.AotOp(AotOpConstGet, c.Class, nilValue, nilValue, sym)
-			if canCache && mrb.p.exc == nil && c.Class.Pointer() > 65536 {
-				clsFlags := (*(*uint32)(unsafe.Add(aotObjPtr(c.Class), 8))) >> 12
-				if (clsFlags & (1 << 9)) == 0 { // !MRB_FL_CLASS_CONST_FLAGS
-					cc := &mrb.p.const_cache[h]
-					cc.irep = key
-					cc.sym = C.mrb_sym(sym)
-					cc.value = v.v
-				}
+		v, found, handled := mrb.aotLexicalConstAt(c.Class, sym)
+		if handled {
+			if !found {
+				continue
 			}
-			return v
+			if canCache {
+				cc := &mrb.p.const_cache[h]
+				cc.irep = key
+				cc.sym = C.mrb_sym(sym)
+				cc.value = v.v
+			}
+			return mrb.aotProtect(v)
+		}
+		if C.mrb_const_defined_at(mrb.p, c.Class.v, C.mrb_sym(sym)) != false {
+			return mrb.AotOp(AotOpConstGet, c.Class, nilValue, nilValue, sym)
 		}
 	}
 	base := mrb.ObjectClass().Value()
@@ -1019,7 +1254,7 @@ func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
 		parent = up.Ary
 	}
 	ary := Value{C._aot_frame_new(mrb.p, C.mrb_int(n), parent.v)}
-	ptr := C._aot_frame_ptr(ary.v)
+	ptr, _ := aotAryMem(ary)
 	return &AotEnv{R: unsafe.Slice((*Value)(unsafe.Pointer(ptr)), n), Ary: ary, Up: up, Root: unsafe.Pointer(mrb.p.root_c)}
 }
 
@@ -1108,11 +1343,9 @@ func (mrb *MrbState) AotWBVal(env *AotEnv, v Value) {
 // arena restore and services any armed VM hook. Returns true when an
 // exception or unwind is pending.
 func (mrb *MrbState) AotProtectRegs(ai int32, r []Value) bool {
-	C._aot_arena_restore(mrb.p, C.int(ai))
-	for i := range r {
-		if r[i].v.tt > C.MRB_TT_CPTR {
-			C.mrb_gc_protect(mrb.p, r[i].v)
-		}
+	mrb.GCArenaRestore(ai)
+	for _, v := range r {
+		mrb.aotProtect(v)
 	}
 	if mrb.p.code_fetch_hook != nil {
 		C._aot_poll(mrb.p)
@@ -1151,7 +1384,7 @@ func (mrb *MrbState) aotBlockTrampoline(m *MrbState, self Value) MrbValue {
 		self = bd.outerSelf
 	} else if tc := unsafe.Pointer(C._aot_ci_target_class(mrb.p)); tc != nil {
 		nc := *bd.cx
-		nc.DefTarget = Value{C.mrb_obj_value(tc)}
+		nc.DefTarget = mrbObjValue(tc)
 		bcx = &nc
 	}
 	res, err := bd.fn(mrb, self, args, blk, bcx, bd.env)
@@ -1184,7 +1417,7 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	st.blocks[id] = &aotBlockData{fn: fn, outerSelf: outerSelf, cx: cx, env: env}
 	params := mrb.aotSigValue(sig)
 	p := C._aot_proc_new(mrb.p, C.mrb_int(st.trampIdx), C.mrb_int(id), envVal.v, outerSelf.v, C.mrb_bool(lambda), C.mrb_bool(sig.Known), sig.info(), params.v)
-	return Value{C.mrb_obj_value(unsafe.Pointer(p))}
+	return mrbObjValue(unsafe.Pointer(p))
 }
 
 // AotDefineMethod defines compiled method fn. If needCtx is true, a new
@@ -1197,7 +1430,16 @@ func (mrb *MrbState) AotDefineMethod(target Value, mid MrbSym, cx *AotCtx, needC
 // AotDefineMethodSig is AotDefineMethod with the method's signature: the VM
 // checks the argument count and keywords as for a bytecode method, and
 // Method#arity and #parameters answer from it.
-func (mrb *MrbState) AotDefineMethodSig(target Value, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, sig AotSig) {
+func (mrb *MrbState) AotDefineMethodSig(target Value, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, sig AotSig, fast ...AotFastFuncs) {
+	var f AotFastFuncs
+	if len(fast) > 0 {
+		f = fast[0]
+	}
+	mrb.AotDefineMethodFastSig(target, mid, cx, needCtx, fn, f, sig)
+}
+
+// AotDefineMethodFastSig is AotDefineMethodSig with optional fixed-arity fast entry points.
+func (mrb *MrbState) AotDefineMethodFastSig(target Value, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, fast AotFastFuncs, sig AotSig) {
 	if cx == nil {
 		cx = mrb.AotTopCtx()
 	}
@@ -1229,9 +1471,39 @@ func (mrb *MrbState) AotDefineMethodSig(target Value, mid MrbSym, cx *AotCtx, ne
 		copy(grown, mrb.aot.methods)
 		mrb.aot.methods = grown
 	}
-	mrb.aot.methods[idx] = &aotMethod{fn: fn, cx: cx, needCtx: needCtx}
+	// Keyword parameters occupy bits 2–6, followed by the keyword-rest bit.
+	acceptsKw := sig.Known && sig.Aspec&0x7e != 0
+	mrb.aot.methods[idx] = &aotMethod{fn: fn, fn0: fast.Fn0, fn1: fast.Fn1, fn2: fast.Fn2, cx: cx, needCtx: needCtx, acceptsKw: acceptsKw}
 	params := mrb.aotSigValue(sig)
 	C._aot_define_method(mrb.p, cls.p, C.mrb_sym(mid), C.mrb_int(idx), C.mrb_bool(sig.Known), C.uint32_t(sig.Aspec), sig.info(), params.v)
+}
+
+// AotDefineVMMethod defines a method whose body stays RITE bytecode (for
+// methods using eval/binding/TOPLEVEL_BINDING) without downgrading the whole file.
+func (mrb *MrbState) AotDefineVMMethod(target Value, mid MrbSym, cx *AotCtx, codeBase64 string) {
+	code, err := base64.StdEncoding.DecodeString(codeBase64)
+	if err != nil || len(code) == 0 {
+		mrb.Raise(mrb.ERuntimeError(), "invalid VM method bytecode")
+		return
+	}
+	cls := mrb.ClassPtr(target)
+	var crefs []*C.struct_RClass
+	var givenPtr *C.struct_RClass
+	if cx != nil {
+		for c := cx.Cref; c != nil; c = c.Up {
+			if !c.Class.IsNil() {
+				crefs = append(crefs, mrb.ClassPtr(c.Class).p)
+			}
+		}
+		if !cx.DefTarget.IsNil() {
+			givenPtr = mrb.ClassPtr(cx.DefTarget).p
+		}
+	}
+	var crefsPtr **C.struct_RClass
+	if len(crefs) > 0 {
+		crefsPtr = &crefs[0]
+	}
+	C._aot_define_vm_method(mrb.p, cls.p, crefsPtr, C.mrb_int(len(crefs)), givenPtr, C.mrb_sym(mid), (*C.uint8_t)(unsafe.Pointer(&code[0])), C.size_t(len(code)))
 }
 
 //go:noinline
@@ -1244,7 +1516,7 @@ func (mrb *MrbState) aotLookupCompiledSlow(recv Value, mid MrbSym, fcall bool) (
 // aotDirect calls compiled method of recv directly when the method lookup
 // resolves to one. Uses pure-Go 2-way method cache probing (zero cgo and zero
 // Go heap allocation on warm cache), falling back to C only on cache miss.
-func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, fcall bool) (res Value, err error, ok bool) {
+func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, fcall, kw bool) (res Value, err error, ok bool) {
 	st := mrb.aot
 	if st == nil || st.depth >= aotMaxDirectDepth || mrb.hasFastArgs {
 		return nilValue, nil, false
@@ -1256,7 +1528,7 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 	if !hit {
 		idx, owner = mrb.aotLookupCompiledSlow(recv, mid, fcall)
 	}
-	if idx <= aotFastAttrRead && blk.IsNil() {
+	if !kw && idx <= aotFastAttrRead && blk.IsNil() {
 		switch idx {
 		case aotFastAttrRead:
 			if len(args) == 0 {
@@ -1264,7 +1536,7 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 			}
 			return nilValue, nil, false
 		case aotFastAttrWrite:
-			if len(args) == 1 && mrb.AotIVSetImmediate(recv, MrbSym(fastVal), args[0]) {
+			if len(args) == 1 && mrb.AotIVSetFast(recv, MrbSym(fastVal), args[0]) {
 				return args[0], nil, true
 			}
 			return nilValue, nil, false
@@ -1284,6 +1556,15 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 	if mi == nil {
 		return nilValue, nil, false
 	}
+	if kw {
+		if !mi.acceptsKw || len(args) == 0 || !args[len(args)-1].IsHash() {
+			return nilValue, nil, false
+		}
+		// Match the C trampoline's AotArgs convention for an empty keyword hash.
+		if mrb.AotHashSize(args[len(args)-1]) == 0 {
+			args = args[:len(args)-1]
+		}
+	}
 	if mrb.p.code_fetch_hook != nil {
 		C._aot_poll(mrb.p)
 		if mrb.p.exc != nil {
@@ -1299,6 +1580,31 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 	vis := ci.vis
 	ci.vis = 0
 	st.depth++
+	if !kw && blk.IsNil() {
+		switch len(args) {
+		case 0:
+			if mi.fn0 != nil {
+				res, err = mi.fn0(mrb, recv, nilValue, mcx)
+				st.depth--
+				mrb.p.c.ci.vis = vis
+				return res, err, true
+			}
+		case 1:
+			if mi.fn1 != nil {
+				res, err = mi.fn1(mrb, recv, nilValue, mcx, args[0])
+				st.depth--
+				mrb.p.c.ci.vis = vis
+				return res, err, true
+			}
+		case 2:
+			if mi.fn2 != nil {
+				res, err = mi.fn2(mrb, recv, nilValue, mcx, args[0], args[1])
+				st.depth--
+				mrb.p.c.ci.vis = vis
+				return res, err, true
+			}
+		}
+	}
 	res, err = mi.fn(mrb, recv, args, blk, mcx, nil)
 	st.depth--
 	mrb.p.c.ci.vis = vis
@@ -1419,13 +1725,8 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 			return 0, mrb.aotExc()
 		}
 	} else if length > 1 && argc == 1 && args[0].Type() == MrbTTArray {
-		ary := args[0]
-		n := int(C._aot_ary_len(ary.v))
-		args = make([]Value, n)
-		for i := 0; i < n; i++ {
-			args[i] = Value{C.mrb_ary_entry(ary.v, C.mrb_int(i))}
-		}
-		argc = n
+		args = append([]Value(nil), RArraySlice(args[0])...)
+		argc = len(args)
 	}
 
 	skip := 0
@@ -1464,11 +1765,7 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 		rnum := 0
 		if rest == 1 {
 			rnum = argc - m1 - o - m2
-			ary := mrb.AryNewCapa(rnum)
-			for i := 0; i < rnum; i++ {
-				C.mrb_ary_push(mrb.p, ary.v, args[m1+o+i].v)
-			}
-			r[m1+o+1] = ary.Value()
+			r[m1+o+1] = mrb.AotAryNew(args[m1+o : m1+o+rnum]...)
 		}
 		if m2 > 0 && argc-m2 > m1 {
 			for i := 0; i < m2; i++ {
@@ -1502,13 +1799,7 @@ func (mrb *MrbState) AotArgnumError(argc, min, max int) error {
 // more than one parameter
 func (mrb *MrbState) AotBlockArgs(args []Value) []Value {
 	if len(args) == 1 && args[0].Type() == MrbTTArray {
-		ary := args[0]
-		n := int(C._aot_ary_len(ary.v))
-		res := make([]Value, n)
-		for i := 0; i < n; i++ {
-			res[i] = Value{C.mrb_ary_entry(ary.v, C.mrb_int(i))}
-		}
-		return res
+		return append([]Value(nil), RArraySlice(args[0])...)
 	}
 	return args
 }
@@ -1518,12 +1809,7 @@ func (mrb *MrbState) AotAryValues(ary Value) []Value {
 	if ary.Type() != MrbTTArray {
 		return []Value{ary}
 	}
-	n := int(C._aot_ary_len(ary.v))
-	res := make([]Value, n)
-	for i := 0; i < n; i++ {
-		res[i] = Value{C.mrb_ary_entry(ary.v, C.mrb_int(i))}
-	}
-	return res
+	return append([]Value(nil), RArraySlice(ary)...)
 }
 
 // AotAryNew creates array from values
@@ -1560,16 +1846,24 @@ func (mrb *MrbState) AotAryLen(ary Value) int {
 	return n
 }
 
-// AotKwHash creates keyword arguments hash from key/value pairs
-func (mrb *MrbState) AotKwHash(kv ...Value) Value {
-	h := Value{C.mrb_hash_new_capa(mrb.p, C.mrb_int(len(kv)/2))}
-	for i := 0; i+1 < len(kv); i += 2 {
-		mrb.AotOp(AotOpHashSet, h, kv[i], kv[i+1], 0)
-		if mrb.p.exc != nil {
-			return nilValue
-		}
+// AotHashGet reads a hash after generated code has guarded Hash#[].
+func (mrb *MrbState) AotHashGet(hash, key Value) Value {
+	if value, _, handled := hashGetSmall(hash, key); handled {
+		return mrb.aotProtect(value)
 	}
-	return h
+	return mrb.AotOp(AotOpHashGet, hash, key, nilValue, 0)
+}
+
+// AotKwHash creates a literal or keyword hash from key/value pairs.
+func (mrb *MrbState) AotKwHash(kv ...Value) Value {
+	mrb.aotStress()
+	return Value{C._aot_hash_pairs(mrb.p, nilValue.v, valuesPtr(kv), C.mrb_int(len(kv)/2), true)}
+}
+
+// AotHashAdd inserts alternating key/value pairs in their original order.
+func (mrb *MrbState) AotHashAdd(hash Value, kv []Value) {
+	mrb.aotStress()
+	C._aot_hash_pairs(mrb.p, hash.v, valuesPtr(kv), C.mrb_int(len(kv)/2), false)
 }
 
 // AotApost implements OP_APOST: *r[a], r[a+1]..r[a+post] = ary[pre..]
@@ -1652,7 +1946,7 @@ func (mrb *MrbState) aotCatchUnwind(cls RClass, tag uintptr, idx int) (Value, bo
 	if mrb.p.exc == nil || mrb.aot == nil {
 		return nilValue, false
 	}
-	exc := Value{C.mrb_obj_value(unsafe.Pointer(mrb.p.exc))}
+	exc := mrbObjValue(unsafe.Pointer(mrb.p.exc))
 	if C.mrb_class(mrb.p, exc.v) != cls.p {
 		return nilValue, false
 	}
@@ -1722,7 +2016,7 @@ func (mrb *MrbState) AotExcIsUnwind() bool {
 	if mrb.p.exc == nil {
 		return false
 	}
-	exc := Value{C.mrb_obj_value(unsafe.Pointer(mrb.p.exc))}
+	exc := mrbObjValue(unsafe.Pointer(mrb.p.exc))
 	if exc.Type() == MrbTTBreak {
 		return true // VM break unwinding across compiled frames
 	}
@@ -1755,7 +2049,7 @@ func (mrb *MrbState) AotLocalJumpCheck() {
 
 // AotSym returns symbol value
 func (mrb *MrbState) AotSym(sym MrbSym) Value {
-	return Value{C.mrb_symbol_value(C.mrb_sym(sym))}
+	return MrbSymbolValue(sym)
 }
 
 // AotStrNew creates new String
@@ -1782,7 +2076,7 @@ func (mrb *MrbState) AotChillString(s Value) {
 
 // AotIsNil is nil check without C call (MRB_NO_BOXING layout)
 func (v Value) AotIsNil() bool {
-	return v.v.tt == C.MRB_TT_FALSE && *(*int64)(unsafe.Pointer(&v.v)) == 0
+	return v.v.tt == C.MRB_TT_FALSE && binary.NativeEndian.Uint64(v.v.value[:]) == 0
 }
 
 // AotProtect protects heap value in GC arena in pure Go (zero cgo unless
@@ -1809,10 +2103,11 @@ func (mrb *MrbState) AotKeyP(kdict Value, sym MrbSym) Value {
 	if kdict.v.tt != C.MRB_TT_HASH {
 		return False
 	}
-	if C.mrb_hash_key_p(mrb.p, kdict.v, C.mrb_symbol_value(C.mrb_sym(sym))) != false {
-		return True
+	key := MrbSymbolValue(sym)
+	if _, found, handled := hashGetSmall(kdict, key); handled {
+		return mrb.BoolValue(found)
 	}
-	return False
+	return mrb.BoolValue(C.mrb_hash_key_p(mrb.p, kdict.v, key.v) != false)
 }
 
 // AotBlockGiven returns true if blk is a block
@@ -1836,7 +2131,7 @@ func (mrb *MrbState) aotConstDefined(cx *AotCtx, sym MrbSym) bool {
 		cref = cx.Cref
 	}
 	for c := cref; c != nil; c = c.Up {
-		if C.mrb_const_defined_at(mrb.p, c.Class.v, C.mrb_sym(sym)) != false {
+		if mrb.aotLexicalConstDefinedAt(c.Class, sym) {
 			return true
 		}
 	}
@@ -1931,6 +2226,32 @@ func (mrb *MrbState) AotDefinedYield(blk Value) Value {
 	return mrb.aotDefinedStr(!blk.AotIsNil(), "yield")
 }
 
+// AotEvalOneGo evaluates an isolated top-level source string. It does not
+// provide the caller's Ruby locals or lexical scope, as Kernel#eval can.
+func (mrb *MrbState) AotEvalOneGo(src, file string, line int) (Value, error) {
+	pp, err := preprocessRuby(mrb, []byte(src), &PreprocessOptions{Filename: file})
+	if err != nil {
+		return nilValue, err
+	}
+	return mrb.aotLoad(pp, file, max(1, line), false)
+}
+
+// aotLoad creates the compiler context, runs the code under mruby's
+// exception handler, and frees the context in one call to C.
+func (mrb *MrbState) aotLoad(buf []byte, file string, line int, bytecode bool) (Value, error) {
+	mrb.rememberSourcePath(file)
+	var result C.mrb_value
+	filename := file + "\x00"
+	// A non-null pointer is required by the parser even for empty source.
+	source := (*C.char)(unsafe.Pointer(unsafe.SliceData(buf)))
+	if len(buf) == 0 {
+		source = (*C.char)(unsafe.Pointer(unsafe.StringData(filename[len(file):])))
+	}
+	status := C._aot_load(mrb.p, source, C.size_t(len(buf)),
+		(*C.char)(unsafe.Pointer(unsafe.StringData(filename))), C.int(line), iifmb(bytecode), &result)
+	return mrb.protectedResult(Value{result}, status)
+}
+
 // AotRunVM runs bytecode (RITE, with debug info) in the VM as a file loaded
 // by require: at the top level, with its own local variables. It is the entry
 // of a module that stays bytecode because it needs its frame (eval, binding,
@@ -1940,8 +2261,11 @@ func (mrb *MrbState) AotRunVM(codeBase64, file string) (Value, error) {
 	if err != nil {
 		return nilValue, err
 	}
-	cxt := mrb.MrbCcontextNew()
-	defer cxt.Free()
-	cxt.Filename(file)
-	return mrb.LoadIrepBytesWrapped(code, cxt, mrb.ObjectClass(), mrb.TopSelf())
+	if len(code) == 0 {
+		return nilValue, errors.New("empty bytecode")
+	}
+	if rite, ok := ExtractRiteBinary(code); ok {
+		code = rite
+	}
+	return mrb.aotLoad(code, file, 1, true)
 }

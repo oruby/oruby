@@ -33,6 +33,27 @@ extern "C" {
 #include "mruby/dump.h"
 #include "mruby/error.h"
 #include "mruby/throw.h"
+
+typedef struct orb_aot_frame {
+  int32_t ci_idx;
+  int32_t line;
+  const char *file;
+  mrb_sym mid;
+  struct RClass *owner;
+  uint32_t depth;
+  uint8_t kind;
+  uint8_t main;
+  uint8_t c_entered;
+} orb_aot_frame;
+
+typedef struct orb_aot_frame_state {
+  const orb_aot_frame *frames;
+  int32_t len;
+  const struct RProc *dispatch_proc;
+} orb_aot_frame_state;
+
+void _orb_aot_frame_state_bind(mrb_state *mrb, orb_aot_frame_state *st);
+const orb_aot_frame *_orb_aot_top_frame(mrb_state *mrb);
 #include "mruby/istruct.h"
 #include "mruby/presym.h"
 #include "mruby/internal.h"

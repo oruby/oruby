@@ -232,11 +232,25 @@ func TestAOTVMTier(t *testing.T) {
 		"app.rb": `
 require_relative 'plain'
 require_relative 'framey'
+require_relative 'forwarder'
 puts Plain.twice(21)
 puts Framey.render("x")
 puts Framey.refined
+puts Forwarder.new.forward(value: 42)
 `,
 		"plain.rb": "module Plain; def self.twice(n) = n * 2; end\n",
+		"forwarder.rb": `
+class Forwarder
+  def forward(*args, &block)
+    target(*args, &block)
+  end
+  ruby2_keywords :forward
+
+  def target(value:)
+    value
+  end
+end
+`,
 		"framey.rb": `
 module Framey
   def self.render(s)
@@ -250,11 +264,11 @@ end
 `,
 	}
 	got := strings.TrimSpace(aotRunProject(t, files, nil, nil, nil))
-	if want := "42\n42x\nA!"; got != want {
+	if want := "42\n42x\nA!\n42"; got != want {
 		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
 	}
 
-	// only framey.rb is bytecode
+	// framey.rb and forwarder.rb need VM frames
 	root, _ := filepath.Abs("..")
 	_ = root
 	work := t.TempDir()
@@ -283,8 +297,8 @@ end
 			compiled++
 		}
 	}
-	if vm != 1 || compiled != 1 {
-		t.Fatalf("want framey.rb as bytecode (1) and plain.rb compiled (1), got %d and %d", vm, compiled)
+	if vm != 2 || compiled != 1 {
+		t.Fatalf("want 2 bytecode modules and 1 compiled module, got %d and %d", vm, compiled)
 	}
 }
 
@@ -360,6 +374,9 @@ t("UTF-16 length") { ["abあ".encode("UTF-16LE").length, "abあ".encode("UTF-32L
 // frames of compiled blocks and methods, and Enumerator#next works.
 func TestAOTFibers(t *testing.T) {
 	src := `
+row = [2, 3]
+def row.to_enum(*) = raise("array zip must not allocate an Enumerator")
+raise "array zip" unless [1, 4, 5].zip(row) == [[1, 2], [4, 3], [5, nil]]
 def t(name); r = yield; puts "#{name}: #{r.inspect}"; rescue Exception => e; puts "#{name}: RAISED #{e.class}: #{e.message}"; end
 t("basic") { f = Fiber.new { |x| y = Fiber.yield(x + 1); z = Fiber.yield(y * 2); :done }; [f.resume(1), f.resume(10), f.resume(0), f.alive?] }
 t("yield in a block") { f = Fiber.new { [1, 2, 3].each { |x| Fiber.yield x }; :end }; [f.resume, f.resume, f.resume, f.resume] }
@@ -640,11 +657,15 @@ min int: -9223372036854775810`
 // output is MRI 4.1.0's own.
 func TestAOTIndexOperators(t *testing.T) {
 	src := `def t(name); r = yield; puts "#{name}: #{r.inspect}"; rescue Exception => e; puts "#{name}: RAISED #{e.class}"; end
+t("is_a core") { m = Module.new; p = Module.new; klass = Class.new { include m; prepend p }; o = klass.new; [o.is_a?(klass), o.is_a?(m), o.is_a?(p), 1.is_a?(Integer), nil.is_a?(String)] }
+t("is_a override") { o = Object.new; 2.times { o.is_a?(Object) }; def o.is_a?(_); :custom; end; o.is_a?(Object) }
+t("is_a wrong argument") { begin; "x".is_a?(1); rescue TypeError; :type_error; end }
 t("array") { a = [10, 20, 30]; [a[0], a[2], a[3], a[-1], a[-4]] }
 t("array set") { a = [1, 2]; a[0] = 9; a[5] = 7; a }
 t("hash") { h = {a: 1, "b" => 2, 3 => 4}; [h[:a], h["b"], h[3], h[:zz]] }
 t("hash default") { h = Hash.new(0); h[:x] += 1; h[:x] += 1; [h[:x], h[:y]] }
 t("hash default proc") { h = Hash.new { |hh, k| hh[k] = k.to_s * 2 }; [h[:ab], h.size, h[:ab]] }
+t("hash membership") { h = {a: nil}; [h.key?(:a), h.has_key?(:b), {}.key?(:a), Hash.new(1).key?(:a)] }
 t("hash set") { h = {}; h[:a] = 1; h["s"] = 2; h[[1, 2]] = 3; [h, h[[1, 2]]] }
 t("string index") { s = "hello"; [s[1], s[1, 3], s[1..2], s[-1], s["ell"], s[9]] }
 t("frozen array set") { a = [1].freeze; begin; a[0] = 2; rescue => e; e.class; end }
@@ -666,11 +687,15 @@ t("hash key raising") { k = Class.new { def hash = raise("boom") }; begin; {}[k.
 t("many lookups") { h = {}; 1000.times { |i| h[i] = i * i }; s = 0; 1000.times { |i| s += h[i] }; s }
 nil
 `
-	want := `array: [10, 30, nil, 30, nil]
+	want := `is_a core: [true, true, true, true, false]
+is_a override: :custom
+is_a wrong argument: :type_error
+array: [10, 30, nil, 30, nil]
 array set: [9, 2, nil, nil, nil, 7]
 hash: [1, 2, 4, nil]
 hash default: [2, 0]
 hash default proc: ["abab", 1, "abab"]
+hash membership: [true, false, false, false]
 hash set: [{a: 1, "s" => 2, [1, 2] => 3}, 3]
 string index: ["e", "ell", "el", "o", "ell", nil]
 frozen array set: FrozenError
@@ -900,5 +925,335 @@ puts "timeout_times: #{timed_out}"
 	}, "\n")
 	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
 		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestAOTCallerAndPerMethodVMTier(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles and runs an AOT Go binary")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	scriptPath := filepath.Join(work, "app.rb")
+	src := `
+def gamma
+  [caller(1, 2).map { |s| s.sub(/^.*:/, "") }, caller_locations(1, 2).map { |l| "#{l.label}:#{l.lineno}" }]
+end
+def beta; gamma; end
+def alpha; beta; end
+
+class MixedTier
+  def initialize(secret)
+    @secret = secret
+  end
+  def fast_add(a, b) = a + b
+  def greet(name) = "hi #{name}"
+  def dyn_eval(x)
+    eval("x * 3")
+  end
+  def dyn_inst(obj)
+    obj.instance_eval("@secret + 1")
+  end
+end
+
+c, locs = alpha
+puts "caller: #{c.join(',')}"
+puts "locs: #{locs.join(',')}"
+m = MixedTier.new(41)
+puts "fast: #{m.fast_add(10, 20)} #{m.greet('oruby')}"
+puts "dyn: #{m.dyn_eval(7)} #{m.dyn_inst(m)}"
+
+TOP_OR_SUPER = :top
+class BaseWithConst
+  TOP_OR_SUPER = :super_wins
+end
+module Outer
+  OUTER_C = :outer_val
+  RESERVED = :found
+  @@cv = :outer_cv
+  class Sub < BaseWithConst
+    def check_prec
+      eval("nil")
+      [OUTER_C, TOP_OR_SUPER]
+    end
+  end
+  class << self
+    def read(kw: 1)
+      eval("nil")
+      loc = caller_locations(1, 1).first
+      [RESERVED, OUTER_C, eval("RESERVED"), @@cv, kw, loc.label]
+    end
+  end
+  def self.sdef_read
+    eval("nil")
+    RESERVED
+  end
+end
+def call_outer_read
+  Outer.read(kw: 7)
+end
+puts "outer_read: #{call_outer_read.inspect}"
+puts "outer_sdef: #{Outer.sdef_read.inspect}"
+puts "sub_prec: #{Outer::Sub.new.check_prec.inspect}"
+`
+	if err := os.WriteFile(scriptPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	comp := compiler.New(compiler.Options{PackageName: "main", Standalone: true, ModulePath: "aotcaller"})
+	mainDir := filepath.Join(work, "main")
+	if _, err := comp.CompilePackageDir(mrb, scriptPath, nil, nil, mainDir); err != nil {
+		t.Fatalf("CompilePackageDir: %v", err)
+	}
+	goFiles, err := filepath.Glob(filepath.Join(mainDir, "*.go"))
+	if err != nil || len(goFiles) == 0 {
+		t.Fatalf("no generated .go files in %s", mainDir)
+	}
+	var genBuf strings.Builder
+	for _, gf := range goFiles {
+		b, err := os.ReadFile(gf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		genBuf.Write(b)
+	}
+	gen := genBuf.String()
+	if strings.Contains(gen, "AotRunVM(") {
+		t.Fatalf("expected per-method VM tier, not whole-file AotRunVM")
+	}
+	if !strings.Contains(gen, "AotDefineVMMethod(") {
+		t.Fatalf("expected AotDefineVMMethod for eval/instance_eval methods")
+	}
+
+	mod := "module aotcaller\n\ngo 1.27.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => " + root + "\n"
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := os.ReadFile(filepath.Join(root, "go.sum")); err == nil {
+		_ = os.WriteFile(filepath.Join(work, "go.sum"), sum, 0o644)
+	}
+	bin := filepath.Join(work, "app_bin")
+	build := exec.Command("go", "build", "-o", bin, "./main")
+	build.Dir = work
+	build.Env = append(os.Environ(), "CGO_ENABLED=1", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build failed: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("compiled binary failed: %v\n%s", err, out)
+	}
+	want := strings.Join([]string{
+		`caller: in 'beta',in 'alpha'`,
+		`locs: beta:5,alpha:6`,
+		`fast: 30 hi oruby`,
+		`dyn: 21 42`,
+		`outer_read: [:found, :outer_val, :found, :outer_cv, 7, "call_outer_read"]`,
+		`outer_sdef: :found`,
+		`sub_prec: [:outer_val, :super_wins]`,
+	}, "\n")
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestAOTMultiStateConcurrency(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles and runs a multi-state AOT Go test")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	scriptPath := filepath.Join(work, "lib.rb")
+	src := `
+class CustomErr < StandardError; end
+class Box
+  attr_accessor :a, :b, :c, :d, :e, :f
+  def initialize(x)
+    @a = x; @b = x + 1; @c = x + 2; @d = x + 3; @e = x + 4; @f = x + 5
+  end
+  def sum6 = @a + @b + @c + @d + @e + @f
+end
+def run_iter(i)
+  bx = Box.new(i)
+  s = "hello_" + i.to_s
+  ok = (s == "hello_#{i}") && s.end_with?("_#{i}")
+  compute = -> { bx.sum6 }
+  h = { k: compute.call }
+  raise CustomErr, "bad" unless ok && h.key?(:k) && caller_locations(1, 1).is_a?(Array)
+  h[:k]
+rescue CustomErr
+  -1
+end
+`
+	if err := os.WriteFile(scriptPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	comp := compiler.New(compiler.Options{PackageName: "aotconc", Standalone: false, ModulePath: "aotconctest"})
+	pkgDir := filepath.Join(work, "aotconc")
+	if _, err := comp.CompilePackageDir(mrb, scriptPath, nil, nil, pkgDir); err != nil {
+		t.Fatalf("CompilePackageDir: %v", err)
+	}
+	testGo := `package aotconc_test
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+
+	"aotconctest/aotconc"
+	"github.com/oruby/oruby"
+)
+
+func TestConcurrentStates(t *testing.T) {
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			m := oruby.MrbOpen()
+			defer m.Close()
+			if _, err := aotconc.Run(m); err != nil {
+				errs <- err
+				return
+			}
+			for i := 0; i < 100; i++ {
+				v, err := m.Funcall(m.TopSelf(), m.Intern("run_iter"), i)
+				if err != nil {
+					errs <- err
+					return
+				}
+				want := 6*i + 15
+				if v.Int() != want {
+					errs <- fmt.Errorf("got %d, want %d", v.Int(), want)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("worker error: %v", err)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(pkgDir, "conc_test.go"), []byte(testGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mod := "module aotconctest\n\ngo 1.27.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => " + root + "\n"
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := os.ReadFile(filepath.Join(root, "go.sum")); err == nil {
+		_ = os.WriteFile(filepath.Join(work, "go.sum"), sum, 0o644)
+	}
+	cmd := exec.Command("go", "test", "-mod=mod", "-v", "./aotconc")
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=1", "GOWORK=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("concurrent AOT test failed: %v\n%s", err, out)
+	}
+}
+
+func TestAOTGroupedBundleCodegenAndExecution(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles and runs a grouped AOT Go binary with -race")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	b := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
+	add := func(rel, code string, flags uint8) {
+		if err := b.AddEntry(rel, oruby.OrbKindRuby, flags, 0o644, []byte(code)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("main.rb", `
+require "lib/a"
+require "lib/b"
+require "lib/c"
+
+bx = BoxA.new(10, "hi")
+puts "grouped: #{bx.val} #{bx.tag} #{helper_b(3, 4)} #{helper_c(5)}"
+`, oruby.OrbFlagEntrypoint)
+	add("lib/a.rb", `
+class BoxA
+  attr_accessor :val, :tag
+  def initialize(v, t)
+    @val = v
+    @tag = t
+  end
+end
+`, 0)
+	add("lib/b.rb", `
+def helper_b(x, y)
+  x * 10 + y
+end
+`, 0)
+	add("lib/c.rb", `
+def helper_c(n)
+  eval("n + 100")
+end
+`, 0)
+	orbPath := filepath.Join(work, "app.orb")
+	if err := b.WriteFile(orbPath); err != nil {
+		t.Fatal(err)
+	}
+
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	comp := compiler.New(compiler.Options{
+		PackageName: "main",
+		Standalone:  true,
+		GroupSize:   1,
+		ModulePath:  "aotgrouped/main",
+	})
+	mainDir := filepath.Join(work, "main")
+	if _, err := comp.CompilePackageDir(mrb, orbPath, nil, nil, mainDir); err != nil {
+		t.Fatalf("CompilePackageDir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mainDir, "g000")); err != nil {
+		t.Fatalf("expected grouped package g000: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mainDir, "g001")); err != nil {
+		t.Fatalf("expected grouped package g001: %v", err)
+	}
+
+	mod := "module aotgrouped\n\ngo 1.27.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => " + root + "\n"
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := os.ReadFile(filepath.Join(root, "go.sum")); err == nil {
+		_ = os.WriteFile(filepath.Join(work, "go.sum"), sum, 0o644)
+	}
+	bin := filepath.Join(work, "app_bin")
+	build := exec.Command("go", "build", "-race", "-o", bin, "./main")
+	build.Dir = work
+	build.Env = append(os.Environ(), "CGO_ENABLED=1", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build -race failed: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("compiled binary failed: %v\n%s", err, out)
+	}
+	if got, want := strings.TrimSpace(string(out)), "grouped: 10 hi 34 105"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

@@ -10,6 +10,8 @@ import (
 // RData struct
 type RData struct{ p *C.struct_RData }
 
+var interfaceDataType = C.mrb_interface_data_type()
+
 // Freer interface is called when Go value is GC-ed from mrb state
 type Freer interface {
 	Free()
@@ -59,7 +61,7 @@ func (mrb *MrbState) DataWrapStruct(klass RClass, dtype MrbDataType, datap uintp
 // }
 
 // RDATA returns RData from MrbValue
-func RDATA(obj MrbValue) RData { return RData{(*C.struct_RData)(C._mrb_ptr(obj.Value().v))} }
+func RDATA(obj MrbValue) RData { return RData{(*C.struct_RData)(obj.Value().unsafePtr())} }
 
 // DataPtr returns direct pointer to data
 func DataPtr(d RData) uintptr { return uintptr(d.p.data) }
@@ -75,7 +77,7 @@ func (d RData) Ptr() uintptr { return uintptr(d.p.data) }
 
 // IsInterface returns true if data stored is go onterface value
 func (d RData) IsInterface() bool {
-	return unsafe.Pointer(d.p._type) == unsafe.Pointer(C.mrb_interface_data_type())
+	return d.p._type == interfaceDataType
 }
 
 // Interface returns RData interface from state
@@ -121,7 +123,7 @@ func (mrb *MrbState) DataWrapInterface(klass RClass, datap interface{}) RData {
 			mrb.p,
 			klass.p,
 			unsafe.Pointer(klass.p),
-			C.mrb_interface_data_type(),
+			interfaceDataType,
 		),
 	}
 
@@ -132,7 +134,7 @@ func (mrb *MrbState) DataWrapInterface(klass RClass, datap interface{}) RData {
 
 // DataCheckInterface checks if value is RData holding go interface value
 func (mrb *MrbState) DataCheckInterface(obj MrbValue) {
-	C.mrb_data_check_type(mrb.p, obj.Value().v, C.mrb_interface_data_type())
+	C.mrb_data_check_type(mrb.p, obj.Value().v, interfaceDataType)
 }
 
 // DataGetInterface retrieves interface from RData value without check
@@ -142,13 +144,15 @@ func (mrb *MrbState) DataGetInterface(obj MrbValue) interface{} {
 
 // DataCheckGetInterface retrieves interface value from RData value
 func (mrb *MrbState) DataCheckGetInterface(obj MrbValue) interface{} {
-	ret := C.mrb_data_check_get_ptr(mrb.p, obj.Value().v, C.mrb_interface_data_type())
-
-	if ret == nil {
+	v := obj.Value()
+	if !v.IsData() {
 		return nil
 	}
-
-	return mrb.getHook(unsafe.Pointer(RDATA(obj).p))
+	d := RDATA(v)
+	if d.p == nil || d.p.data == nil || !d.IsInterface() {
+		return nil
+	}
+	return mrb.getHook(unsafe.Pointer(d.p))
 }
 
 // DataSetInterface sets interface value to RData value
@@ -171,5 +175,5 @@ func (mrb *MrbState) DataSetInterface(obj Value, datap interface{}) {
 	mrb.setHook(p, datap)
 
 	// Set RData
-	C.mrb_data_init(obj.v, p, C.mrb_interface_data_type())
+	C.mrb_data_init(obj.v, p, interfaceDataType)
 }

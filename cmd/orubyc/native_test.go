@@ -316,4 +316,12 @@ func TestNativeTargetWithGoExts(t *testing.T) {
 			t.Errorf("generated aot_runtime.go missing %q", want)
 		}
 	}
+	if code := runBuildSubcommand(mrb, "oruby", []string{
+		"--target=native", "--no-gems", "--go-ext=fast_blank,zstd", "--aot-scope=app", "--aot-vm=lib/module_0.rb", dir,
+	}); code != 0 {
+		t.Fatalf("selective native rebuild failed with code %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(goOut, "main", "g000")); !os.IsNotExist(err) {
+		t.Fatalf("old generated group still exists: %v", err)
+	}
 }

@@ -1093,12 +1093,20 @@ class Array
 
   alias __orig_zip zip
   def zip(*args, &block)
+    unless block
+      zipped = __oruby_zip_arrays(args)
+      return zipped if zipped
+    end
     coerced = args.map do |arg|
       if !arg.is_a?(Array) && arg.respond_to?(:to_ary)
         arg.to_ary
       else
         arg
       end
+    end
+    unless block
+      zipped = __oruby_zip_arrays(coerced)
+      return zipped if zipped
     end
     __orig_zip(*coerced, &block)
   end

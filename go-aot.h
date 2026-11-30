@@ -11,6 +11,7 @@
 #ifndef GOAOT_H
 #define GOAOT_H
 
+#include "oruby-vm-compat.h"
 #include "go-mrb.h"
 
 /* Bodies below run under _aot_protect(); AOT_PROTECT only marks raising code */
@@ -332,6 +333,33 @@ _aot_op(mrb_state *mrb, int op, mrb_value a, mrb_value b, mrb_value c, mrb_sym s
   return _aot_protect(mrb, _aot_op_body, &x);
 }
 
+struct aot_hash_pairs {
+  mrb_value hash;
+  const mrb_value *kv;
+  mrb_int pairs;
+  mrb_bool create;
+};
+
+static mrb_value
+_aot_hash_pairs_body(mrb_state *mrb, void *ud)
+{
+  struct aot_hash_pairs *x = (struct aot_hash_pairs*)ud;
+  mrb_value hash = x->hash;
+  if (x->create) hash = mrb_hash_new_capa(mrb, x->pairs);
+  else mrb_ensure_hash_type(mrb, hash);
+  for (mrb_int i = 0; i < x->pairs; i++) {
+    mrb_hash_set(mrb, hash, x->kv[2*i], x->kv[2*i+1]);
+  }
+  return hash;
+}
+
+static mrb_value
+_aot_hash_pairs(mrb_state *mrb, mrb_value hash, const mrb_value *kv, mrb_int pairs, mrb_bool create)
+{
+  struct aot_hash_pairs x = { hash, kv, pairs, create };
+  return _aot_protect(mrb, _aot_hash_pairs_body, &x);
+}
+
 /* Protected method call. Error is reported through mrb->exc. */
 struct aot_call_args {
   mrb_value self;
@@ -559,6 +587,7 @@ _aot_dispatch_cfunc(mrb_state *mrb, mrb_value self)
   mrb_vm_ci_target_class_set(ci, c);
 
   if (MRB_METHOD_FUNC_P(m)) {
+    ci->proc = NULL;
     return MRB_METHOD_FUNC(m)(mrb, self);
   }
   /* A method made by alias_method is a proc holding the original's name and
@@ -578,8 +607,6 @@ _aot_dispatch_cfunc(mrb_state *mrb, mrb_value self)
 ** done by compiled code and e.g. Hash default procs. C function procs are
 ** called directly here; other procs use the original implementation.
 */
-static const struct RProc *_aot_orig_call_proc = NULL;
-
 static mrb_value
 _aot_proc_call(mrb_state *mrb, mrb_value self)
 {
@@ -589,29 +616,37 @@ _aot_proc_call(mrb_state *mrb, mrb_value self)
     ci->proc = p;
     return MRB_PROC_CFUNC(p)(mrb, self);
   }
-  return mrb_exec_irep(mrb, self, _aot_orig_call_proc);
+  const struct RProc *original = ((struct oruby_mrb_state *)mrb)->aot_original_call_proc;
+  return mrb_exec_irep(mrb, self, original);
 }
 
-static void
+static struct RProc*
 _aot_init(mrb_state *mrb)
 {
   {
     struct RClass *pc = mrb->proc_class;
     mrb_method_t m = mrb_method_search_vm(mrb, &pc, MRB_SYM(call));
     if (!MRB_METHOD_UNDEF_P(m) && MRB_METHOD_PROC_P(m) && !MRB_PROC_CFUNC_P(MRB_METHOD_PROC(m))) {
-      _aot_orig_call_proc = MRB_METHOD_PROC(m);
+      const struct RProc *original = MRB_METHOD_PROC(m);
+      mrb_gc_register(mrb, mrb_obj_value((void *)original));
+      ((struct oruby_mrb_state *)mrb)->aot_original_call_proc = original;
       const char *names[] = { "call", "[]", "===", "yield" };
       for (int i = 0; i < 4; i++) {
         mrb_define_method_id(mrb, mrb->proc_class, mrb_intern_cstr(mrb, names[i]), _aot_proc_call, MRB_ARGS_ANY());
       }
     }
   }
-  mrb_define_method_id(mrb, mrb->object_class, mrb_intern_lit(mrb, "__aot_dispatch__"), _aot_dispatch_cfunc, MRB_ARGS_ANY());
+  struct RProc *dp = mrb_proc_new_cfunc(mrb, _aot_dispatch_cfunc);
+  mrb_gc_register(mrb, mrb_obj_value(dp));
+  mrb_method_t dm;
+  MRB_METHOD_FROM_PROC(dm, dp);
+  mrb_define_method_raw(mrb, mrb->object_class, mrb_intern_lit(mrb, "__aot_dispatch__"), dm);
   /* define on BasicObject too so every receiver has it */
   struct RClass *bo = mrb_class_get(mrb, "BasicObject");
   if (bo) {
-    mrb_define_method_id(mrb, bo, mrb_intern_lit(mrb, "__aot_dispatch__"), _aot_dispatch_cfunc, MRB_ARGS_ANY());
+    mrb_define_method_raw(mrb, bo, mrb_intern_lit(mrb, "__aot_dispatch__"), dm);
   }
+  return dp;
 }
 
 /* Define compiled method (Go callback idx) using scope default visibility */
@@ -695,6 +730,109 @@ _aot_define_method(mrb_state *mrb, struct RClass *c, mrb_sym mid, mrb_int idx, m
 {
   struct aot_def_args x = { c, mid, idx, known, aspec, info, params };
   _aot_protect(mrb, _aot_define_method_body, &x);
+}
+
+struct aot_def_vm_args {
+  struct RClass *c;
+  struct RClass **crefs; /* innermost (crefs[0]) to outermost (crefs[ncrefs-1]) */
+  mrb_int ncrefs;
+  struct RClass *given;  /* non-NULL when cx->DefTarget overrides cref (Class.new / class_eval block) */
+  mrb_sym mid;
+  const uint8_t *buf;
+  size_t len;
+};
+
+static mrb_value
+_aot_define_vm_method_body(mrb_state *mrb, void *ud)
+{
+  struct aot_def_vm_args *x = (struct aot_def_vm_args*)ud;
+  mrb_irep *irep = mrb_read_irep_buf(mrb, x->buf, x->len);
+  if (!irep) {
+    mrb_raise(mrb, E_RUNTIME_ERROR, "failed to load VM method irep");
+  }
+  struct RProc *proc = mrb_proc_new(mrb, irep);
+  mrb_irep_decref(mrb, irep);
+
+  /* Root sentinel proc (upper == NULL, target_class == Object), matching _go_mrb_load_wrap_body
+     and mrb_vm_const_get's `proc && proc->upper` termination rule. */
+  struct RProc *up = mrb_proc_new(mrb, NULL);
+  up->upper = NULL;
+  MRB_PROC_SET_TARGET_CLASS(up, mrb->object_class);
+  up->flags |= MRB_PROC_SCOPE | MRB_PROC_STRICT;
+
+  struct RClass *inner = (x->ncrefs > 0 && x->crefs[0]) ? x->crefs[0] : mrb->object_class;
+  mrb_bool has_given = (x->given != NULL && x->given != inner);
+  mrb_int stop = has_given ? 0 : 1;
+
+  for (mrb_int i = x->ncrefs - 1; i >= stop; i--) {
+    if (!x->crefs[i]) continue;
+    struct RProc *sp = mrb_proc_new(mrb, NULL);
+    sp->upper = up;
+    mrb_field_write_barrier(mrb, (struct RBasic*)sp, (struct RBasic*)up);
+    MRB_PROC_SET_TARGET_CLASS(sp, x->crefs[i]);
+    sp->flags |= MRB_PROC_SCOPE | MRB_PROC_CREF;
+    up = sp;
+  }
+
+  proc->upper = up;
+  mrb_field_write_barrier(mrb, (struct RBasic*)proc, (struct RBasic*)up);
+  if (has_given) {
+    MRB_PROC_SET_TARGET_CLASS(proc, x->given);
+    proc->flags |= MRB_PROC_SCOPE | MRB_PROC_STRICT | MRB_PROC_CREF | MRB_PROC_GIVEN;
+  }
+  else {
+    MRB_PROC_SET_TARGET_CLASS(proc, inner);
+    proc->flags |= MRB_PROC_SCOPE | MRB_PROC_STRICT | MRB_PROC_CREF;
+  }
+
+  mrb_method_t m;
+  MRB_METHOD_FROM_PROC(m, proc);
+  MRB_METHOD_SET_VISIBILITY(m, MRB_METHOD_VDEFAULT_FL);
+  mrb_define_method_raw(mrb, x->c, x->mid, m);
+  mrb_method_added(mrb, x->c, x->mid);
+  return mrb_nil_value();
+}
+
+static void
+_aot_define_vm_method(mrb_state *mrb, struct RClass *c, struct RClass **crefs, mrb_int ncrefs, struct RClass *given, mrb_sym mid, const uint8_t *buf, size_t len)
+{
+  struct aot_def_vm_args x = { c, crefs, ncrefs, given, mid, buf, len };
+  _aot_protect(mrb, _aot_define_vm_method_body, &x);
+}
+
+struct aot_load_args {
+  const char *source;
+  size_t length;
+  const char *file;
+  int line;
+  mrb_bool bytecode;
+  mrb_ccontext *context;
+};
+
+static mrb_value
+_aot_load_body(mrb_state *mrb, void *data)
+{
+  struct aot_load_args *load = (struct aot_load_args *)data;
+  load->context = mrb_ccontext_new(mrb);
+  if (load->file[0]) mrb_ccontext_filename(mrb, load->context, load->file);
+  load->context->lineno = (uint16_t)load->line;
+  if (load->bytecode) {
+    _go_mrb_load_wrap_data w = {
+      load->source, load->length, load->context, mrb->object_class, mrb_top_self(mrb), TRUE
+    };
+    return _go_mrb_load_wrap_body(mrb, &w);
+  }
+  return mrb_load_nstring_cxt(mrb, load->source, load->length, load->context);
+}
+
+static int
+_aot_load(mrb_state *mrb, const char *source, size_t length, const char *file,
+          int line, mrb_bool bytecode, mrb_value *result)
+{
+  struct aot_load_args load = { source, length, file, line, bytecode, NULL };
+  int status = _go_mrb_protect(mrb, _aot_load_body, &load, result);
+  if (load.context) mrb_ccontext_free(mrb, load.context);
+  return status;
 }
 
 /*
@@ -785,34 +923,6 @@ _aot_proc_block_id(mrb_value blk)
   return (mrb_int)(intptr_t)DATA_PTR(d);
 }
 
-/* Arguments of current C function call in one crossing */
-struct aot_ci_args {
-  const mrb_value *argv;
-  mrb_int argc;
-  mrb_value kdict;
-  mrb_value blk;
-  mrb_value self_proc_env; /* unused */
-};
-
-static void
-_aot_ci_args(mrb_state *mrb, struct aot_ci_args *a)
-{
-  mrb_callinfo *ci = mrb->c->ci;
-  mrb_int n = ci->n;
-  if (n == 15) {
-    struct RArray *ary = mrb_ary_ptr(ci->stack[1]);
-    a->argv = ARY_PTR(ary);
-    a->argc = ARY_LEN(ary);
-    n = 1;
-  }
-  else {
-    a->argv = ci->stack + 1;
-    a->argc = n;
-  }
-  a->kdict = ci->kw ? ci->stack[n + 1] : mrb_nil_value();
-  a->blk = ci->stack[n + 1 + (ci->kw ? 1 : 0)];
-}
-
 /* Keyword hash passed to the current C function, or nil */
 static mrb_value
 _aot_ci_kdict(mrb_state *mrb)
@@ -832,12 +942,6 @@ _aot_ci_block(mrb_state *mrb)
   return ci->stack[n + 1 + (ci->kw ? 1 : 0)];
 }
 
-static mrb_sym
-_aot_ci_mid(mrb_state *mrb)
-{
-  return mrb->c->ci->mid;
-}
-
 static struct RClass *
 _aot_ci_target_class(mrb_state *mrb)
 {
@@ -855,12 +959,6 @@ _aot_frame_new(mrb_state *mrb, mrb_int n, mrb_value parent)
   p[n] = parent;
   ARY_SET_LEN(a, n + 1);
   return ary;
-}
-
-static mrb_value *
-_aot_frame_ptr(mrb_value ary)
-{
-  return ARY_PTR(mrb_ary_ptr(ary));
 }
 
 static void
@@ -946,8 +1044,6 @@ _aot_exc_value(mrb_state *mrb)
   return mrb_obj_value(mrb->exc);
 }
 
-static inline mrb_int _aot_ary_len(mrb_value a) { return RARRAY_LEN(a); }
-
 /* Loads which do not allocate keep the value in GC arena: compiled register
    files are not scanned by GC (or are GC objects needing write barriers) */
 static inline mrb_value
@@ -974,7 +1070,6 @@ _aot_ary_ref(mrb_state *mrb, mrb_value ary, mrb_int i)
 {
   return _aot_protected(mrb, mrb_ary_entry(ary, i));
 }
-static inline void _aot_arena_restore(mrb_state *mrb, int ai) { mrb_gc_arena_restore(mrb, ai); }
 
 /* Allocate an ASCII-8BIT (BINARY) Ruby String from bytes in one call */
 static inline mrb_value

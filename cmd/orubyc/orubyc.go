@@ -56,6 +56,8 @@ func usage(name string) {
 		"  --target=exe                    one executable: oruby, the gems' extensions, the .orb",
 		"  --target=dev                    bin/oruby: oruby with the gems' extensions compiled in",
 		"  --target=native                 hybrid Go AOT module with C and/or Go extensions",
+		"  --aot-scope=all|app             compile all Ruby files or project code only (native)",
+		"  --aot-vm=ORB_PATH               load one file as Ruby bytecode (native, repeatable)",
 		"  --ext-mode=c|go|auto            extension backend (default: c)",
 		"  --go-ext=a,b                    use goext/ Go extensions for the listed gems",
 		"  --c-ext=a,b                     force C extensions for the listed gems",

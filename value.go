@@ -3,6 +3,7 @@ package oruby
 // #include "go-mrb.h"
 import "C"
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -72,7 +73,7 @@ func checkType(valueType, mustBeType Type) {
 func (v Value) Int() int {
 	switch v.Type() {
 	case MrbTTInteger:
-		return int(*(*int64)(unsafe.Pointer(&v.v)))
+		return int(int64(binary.NativeEndian.Uint64(v.v.value[:])))
 	case MrbTTSymbol:
 		return int(v.Symbol())
 	case MrbTTFalse:
@@ -92,7 +93,12 @@ func (v Value) Int64() int64 {
 }
 
 func (v Value) unsafePtr() unsafe.Pointer {
-	return C._mrb_ptr(v.v)
+	var u struct {
+		_ [0]uintptr
+		b [8]byte
+	}
+	u.b = v.v.value
+	return *(*unsafe.Pointer)(unsafe.Pointer(&u.b))
 }
 
 // RStringMem returns the raw byte pointer and length of a Ruby String value without CGO calls.
@@ -170,9 +176,9 @@ func (v Value) Uintptr() uintptr { return uintptr(C._mrb_cptr(v.Value().v)) }
 func (v Value) Float64() float64 {
 	switch v.Type() {
 	case MrbTTFloat:
-		return *(*float64)(unsafe.Pointer(&v.v))
+		return math.Float64frombits(binary.NativeEndian.Uint64(v.v.value[:]))
 	case MrbTTInteger:
-		return float64(*(*int64)(unsafe.Pointer(&v.v)))
+		return float64(int64(binary.NativeEndian.Uint64(v.v.value[:])))
 	case MrbTTFalse:
 		return 0.0
 	case MrbTTTrue:
@@ -185,7 +191,7 @@ func (v Value) Float64() float64 {
 // Symbol returns symbol from value
 func (v Value) Symbol() MrbSym {
 	checkType(v.Type(), MrbTTSymbol)
-	return MrbSym(*(*uint32)(unsafe.Pointer(&v.v)))
+	return MrbSym(binary.NativeEndian.Uint32(v.v.value[:4]))
 }
 
 // Freeze sets value as frozen
@@ -221,7 +227,7 @@ func MrbType(v MrbValue) Type { return v.Type() }
 
 // Pointer returns direct pointer from value without CGO overhead
 func (v Value) Pointer() uintptr {
-	return *(*uintptr)(unsafe.Pointer(&v.v))
+	return uintptr(binary.NativeEndian.Uint64(v.v.value[:]))
 }
 
 // MrbPtr return pointer in oruby value without CGO overhead
@@ -337,7 +343,7 @@ func (mrb *MrbState) FloatValue(f float64) Value {
 	}
 	var cv C.mrb_value
 	cv.tt = C.MRB_TT_FLOAT
-	*(*float64)(unsafe.Pointer(&cv)) = f
+	binary.NativeEndian.PutUint64(cv.value[:], math.Float64bits(f))
 	return Value{cv}
 }
 
@@ -367,7 +373,7 @@ func (mrb *MrbState) FloatPool(f float64) Value { return mrb.FloatValue(f) }
 func (mrb *MrbState) FixnumValue(n int) Value {
 	var cv C.mrb_value
 	cv.tt = C.MRB_TT_INTEGER
-	*(*int64)(unsafe.Pointer(&cv)) = int64(n)
+	binary.NativeEndian.PutUint64(cv.value[:], uint64(int64(n)))
 	return Value{cv}
 }
 
@@ -375,7 +381,7 @@ func (mrb *MrbState) FixnumValue(n int) Value {
 func MrbFixnumValue(i int) Value {
 	var cv C.mrb_value
 	cv.tt = C.MRB_TT_INTEGER
-	*(*int64)(unsafe.Pointer(&cv)) = int64(i)
+	binary.NativeEndian.PutUint64(cv.value[:], uint64(int64(i)))
 	return Value{cv}
 }
 
@@ -383,7 +389,7 @@ func MrbFixnumValue(i int) Value {
 func WrapSpecialObject(id uintptr) Value {
 	var cv C.mrb_value
 	cv.tt = C.MRB_TT_OBJECT
-	*(*uintptr)(unsafe.Pointer(&cv)) = id
+	binary.NativeEndian.PutUint64(cv.value[:], uint64(id))
 	return Value{cv}
 }
 
@@ -391,7 +397,7 @@ func WrapSpecialObject(id uintptr) Value {
 func WrapSpecialHash(id uintptr) Value {
 	var cv C.mrb_value
 	cv.tt = C.MRB_TT_HASH
-	*(*uintptr)(unsafe.Pointer(&cv)) = id
+	binary.NativeEndian.PutUint64(cv.value[:], uint64(id))
 	return Value{cv}
 }
 
@@ -399,7 +405,7 @@ func WrapSpecialHash(id uintptr) Value {
 func MrbSymbolValue(i MrbSym) Value {
 	var cv C.mrb_value
 	cv.tt = C.MRB_TT_SYMBOL
-	*(*uint32)(unsafe.Pointer(&cv)) = uint32(i)
+	binary.NativeEndian.PutUint32(cv.value[:4], uint32(i))
 	return Value{cv}
 }
 
@@ -407,7 +413,7 @@ func MrbSymbolValue(i MrbSym) Value {
 func (mrb *MrbState) SymbolValue(sym MrbSym) Value {
 	var cv C.mrb_value
 	cv.tt = C.MRB_TT_SYMBOL
-	*(*uint32)(unsafe.Pointer(&cv)) = uint32(sym)
+	binary.NativeEndian.PutUint32(cv.value[:4], uint32(sym))
 	return Value{cv}
 }
 
@@ -416,7 +422,16 @@ func mrbObjValue(p unsafe.Pointer) Value {
 	if p == nil {
 		return nilValue
 	}
-	return Value{C.mrb_obj_value(p)}
+	var u struct {
+		_ [0]uintptr
+		p unsafe.Pointer
+	}
+	u.p = p
+	// MRB_OBJECT_HEADER stores the type in the low byte after the class pointer.
+	var value C.mrb_value
+	value.tt = C.enum_mrb_vtype(*(*uint8)(unsafe.Add(p, unsafe.Sizeof(p))))
+	value.value = *(*[8]byte)(unsafe.Pointer(&u.p))
+	return Value{value}
 }
 
 // MrbObjValue value form oruby object. In Go object must provide MrbValue interface,
@@ -496,7 +511,7 @@ func (mrb *MrbState) BoolValue(b bool) Value {
 	} else {
 		cv.tt = C.MRB_TT_FALSE
 	}
-	*(*int64)(unsafe.Pointer(&cv)) = 1
+	binary.NativeEndian.PutUint64(cv.value[:], 1)
 	return Value{cv}
 }
 

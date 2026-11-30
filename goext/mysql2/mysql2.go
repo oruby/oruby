@@ -290,15 +290,21 @@ func defineClient(mrb *oruby.MrbState, mod oruby.RClass) {
 		db.SetMaxIdleConns(1)
 
 		ctx := mrb.GoContext()
-		conn, err := db.Conn(ctx)
-		if err != nil {
+		var conn *sql.Conn
+		var connErr error
+		mrb.Blocking(func() {
+			conn, connErr = db.Conn(ctx)
+			if connErr == nil {
+				if pingErr := conn.PingContext(ctx); pingErr != nil {
+					_ = conn.Close()
+					conn = nil
+					connErr = pingErr
+				}
+			}
+		})
+		if connErr != nil {
 			_ = db.Close()
-			return raiseMySQLError(mrb, err, true)
-		}
-		if err := conn.PingContext(ctx); err != nil {
-			_ = conn.Close()
-			_ = db.Close()
-			return raiseMySQLError(mrb, err, true)
+			return raiseMySQLError(mrb, connErr, true)
 		}
 
 		c := &mysqlClient{
@@ -341,7 +347,13 @@ func defineClient(mrb *oruby.MrbState, mod oruby.RClass) {
 		if err != nil || c.checkOpen() != nil {
 			return mrb.FalseValue()
 		}
-		return mrb.BoolValue(c.conn.PingContext(mrb.GoContext()) == nil)
+		ctx := mrb.GoContext()
+		conn := c.conn
+		var pingErr error
+		mrb.Blocking(func() {
+			pingErr = conn.PingContext(ctx)
+		})
+		return mrb.BoolValue(pingErr == nil)
 	}, mrb.ArgsNone())
 
 	cls.DefineMethod("escape", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
@@ -364,8 +376,14 @@ func defineClient(mrb *oruby.MrbState, mod oruby.RClass) {
 			return raiseMySQLError(mrb, errors.New("closed MySQL connection"), true)
 		}
 		dbName := mrb.GetArgsFirst().String()
-		if _, err := c.conn.ExecContext(mrb.GoContext(), "USE `"+strings.ReplaceAll(dbName, "`", "``")+"`"); err != nil {
-			return raiseMySQLError(mrb, err, false)
+		ctx := mrb.GoContext()
+		conn := c.conn
+		var execErr error
+		mrb.Blocking(func() {
+			_, execErr = conn.ExecContext(ctx, "USE `"+strings.ReplaceAll(dbName, "`", "``")+"`")
+		})
+		if execErr != nil {
+			return raiseMySQLError(mrb, execErr, false)
 		}
 		return mrb.StrNew(dbName)
 	}, mrb.ArgsReq(1))
@@ -385,10 +403,15 @@ func defineClient(mrb *oruby.MrbState, mod oruby.RClass) {
 		asArray, symKeys, cast, castBools := c.resolveQueryOpts(mrb, opts)
 
 		ctx := mrb.GoContext()
+		conn := c.conn
 		if isNonRowQuery(sqlStr) {
-			res, err := c.conn.ExecContext(ctx, sqlStr)
-			if err != nil {
-				return raiseMySQLError(mrb, err, false)
+			var res sql.Result
+			var execErr error
+			mrb.Blocking(func() {
+				res, execErr = conn.ExecContext(ctx, sqlStr)
+			})
+			if execErr != nil {
+				return raiseMySQLError(mrb, execErr, false)
 			}
 			if id, err := res.LastInsertId(); err == nil {
 				c.lastID = id
@@ -399,15 +422,19 @@ func defineClient(mrb *oruby.MrbState, mod oruby.RClass) {
 			return mrb.NilValue()
 		}
 
-		rows, err := c.conn.QueryContext(ctx, sqlStr)
-		if err != nil {
-			return raiseMySQLError(mrb, err, false)
-		}
-		defer rows.Close()
-
-		res, err := readMySQLRows(rows, asArray, symKeys, cast, castBools)
-		if err != nil {
-			return raiseMySQLError(mrb, err, false)
+		var res *mysqlResult
+		var qErr error
+		mrb.Blocking(func() {
+			rows, err := conn.QueryContext(ctx, sqlStr)
+			if err != nil {
+				qErr = err
+				return
+			}
+			defer rows.Close()
+			res, qErr = readMySQLRows(rows, asArray, symKeys, cast, castBools)
+		})
+		if qErr != nil {
+			return raiseMySQLError(mrb, qErr, false)
 		}
 		c.affectedRows = int64(len(res.rows))
 		resCls := rb.ClassPath(mrb, "Mysql2::Result")
@@ -420,9 +447,15 @@ func defineClient(mrb *oruby.MrbState, mod oruby.RClass) {
 			return raiseMySQLError(mrb, errors.New("closed MySQL connection"), true)
 		}
 		sqlStr := mrb.GetArgsFirst().String()
-		stmt, err := c.conn.PrepareContext(mrb.GoContext(), sqlStr)
-		if err != nil {
-			return raiseMySQLError(mrb, err, false)
+		ctx := mrb.GoContext()
+		conn := c.conn
+		var stmt *sql.Stmt
+		var prepErr error
+		mrb.Blocking(func() {
+			stmt, prepErr = conn.PrepareContext(ctx, sqlStr)
+		})
+		if prepErr != nil {
+			return raiseMySQLError(mrb, prepErr, false)
 		}
 		st := &mysqlStmt{
 			client: c,
@@ -845,10 +878,15 @@ func defineStatement(mrb *oruby.MrbState, mod oruby.RClass) {
 		asArray, symKeys, cast, castBools := st.client.resolveQueryOpts(mrb, kw)
 		ctx := mrb.GoContext()
 
+		stmt := st.stmt
 		if isNonRowQuery(st.sql) {
-			res, err := st.stmt.ExecContext(ctx, goArgs...)
-			if err != nil {
-				return raiseMySQLError(mrb, err, false)
+			var res sql.Result
+			var execErr error
+			mrb.Blocking(func() {
+				res, execErr = stmt.ExecContext(ctx, goArgs...)
+			})
+			if execErr != nil {
+				return raiseMySQLError(mrb, execErr, false)
 			}
 			if id, err := res.LastInsertId(); err == nil {
 				st.lastID = id
@@ -861,15 +899,19 @@ func defineStatement(mrb *oruby.MrbState, mod oruby.RClass) {
 			return mrb.NilValue()
 		}
 
-		rows, err := st.stmt.QueryContext(ctx, goArgs...)
-		if err != nil {
-			return raiseMySQLError(mrb, err, false)
-		}
-		defer rows.Close()
-
-		res, err := readMySQLRows(rows, asArray, symKeys, cast, castBools)
-		if err != nil {
-			return raiseMySQLError(mrb, err, false)
+		var res *mysqlResult
+		var qErr error
+		mrb.Blocking(func() {
+			rows, err := stmt.QueryContext(ctx, goArgs...)
+			if err != nil {
+				qErr = err
+				return
+			}
+			defer rows.Close()
+			res, qErr = readMySQLRows(rows, asArray, symKeys, cast, castBools)
+		})
+		if qErr != nil {
+			return raiseMySQLError(mrb, qErr, false)
 		}
 		st.affectedRows = int64(len(res.rows))
 		st.client.affectedRows = st.affectedRows

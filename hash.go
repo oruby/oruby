@@ -88,75 +88,60 @@ func (mrb *MrbState) HashSet(hash, key, val MrbValue) {
 	C.mrb_hash_set(mrb.p, hash.Value().v, key.Value().v, val.Value().v)
 }
 
-// HashGet gets a value from a key. If the key is not found, the default of the hash is used
-func (mrb *MrbState) HashGet(hash, key MrbValue) Value {
-	hv := hash.Value()
-	if hv.Pointer() > 65536 {
-		up := hv.unsafePtr()
-		flags := (*(*uint32)(unsafe.Add(up, 8))) >> 12
-		if (flags & ((1 << 10) | (1 << 11) | (1 << 12))) == 0 {
-			size := *(*uint32)(unsafe.Add(up, 12))
-			if size == 0 {
-				return nilValue
-			}
-			nUsed := int(*(*uint32)(unsafe.Add(up, 28)))
-			eaPtr := *(*unsafe.Pointer)(unsafe.Add(up, 32))
-			if eaPtr != nil && nUsed > 0 {
-				entries := unsafe.Slice((*[2]Value)(eaPtr), nUsed)
-				kv := key.Value()
-				ktt := kv.Type()
-				if ktt == MrbTTString {
-					kp, kn := RStringMem(kv)
-					ks := unsafe.String(kp, kn)
-					for i := 0; i < len(entries); i++ {
-						ek := entries[i][0]
-						if ek.Type() == MrbTTString {
-							ep, en := RStringMem(ek)
-							if en == kn && (ep == kp || unsafe.String(ep, en) == ks) {
-								return entries[i][1]
-							}
-						}
-					}
-					return nilValue
-				} else if ktt == MrbTTSymbol {
-					ksym := kv.Symbol()
-					for i := 0; i < len(entries); i++ {
-						ek := entries[i][0]
-						if ek.Type() == MrbTTSymbol && ek.Symbol() == ksym {
-							return entries[i][1]
-						}
-					}
-					return nilValue
-				} else if ktt == MrbTTInteger {
-					ki := kv.Int64()
-					for i := 0; i < len(entries); i++ {
-						ek := entries[i][0]
-						if ek.Type() == MrbTTInteger && ek.Int64() == ki {
-							return entries[i][1]
-						}
-					}
-					return nilValue
-				} else if ktt == MrbTTTrue {
-					for i := 0; i < len(entries); i++ {
-						if entries[i][0].Type() == MrbTTTrue {
-							return entries[i][1]
-						}
-					}
-					return nilValue
-				} else if ktt == MrbTTFalse {
-					knil := kv.IsNil()
-					for i := 0; i < len(entries); i++ {
-						ek := entries[i][0]
-						if ek.Type() == MrbTTFalse && ek.IsNil() == knil {
-							return entries[i][1]
-						}
-					}
-					return nilValue
+// hashGetSmall reads an array-backed hash for key types whose equality mruby
+// handles directly. Default values, identity hashes and other key types use C.
+func hashGetSmall(hash, key Value) (value Value, found, handled bool) {
+	if !hash.IsHash() || hash.Pointer() <= 65536 {
+		return nilValue, false, false
+	}
+	h := (*C.struct_RHash)(hash.unsafePtr())
+	flags := *(*uint32)(unsafe.Add(hash.unsafePtr(), 8)) >> 12
+	if flags&(C.MRB_HASH_DEFAULT|C.MRB_HASH_PROC_DEFAULT|C.MRB_HASH_HT|C.MRB_HASH_COMPARE_BY_IDENTITY) != 0 {
+		return nilValue, false, false
+	}
+	if h.size == 0 {
+		return nilValue, false, true
+	}
+	entries := unsafe.Slice((*[2]Value)(*(*unsafe.Pointer)(unsafe.Pointer(&h.hsh))), int(h.ea_n_used))
+	switch key.Type() {
+	case MrbTTString:
+		p, n := RStringMem(key)
+		needle := unsafe.String(p, n)
+		for _, entry := range entries {
+			if entry[0].IsString() {
+				ep, en := RStringMem(entry[0])
+				if n == en && (p == ep || unsafe.String(ep, en) == needle) {
+					return entry[1], true, true
 				}
 			}
 		}
+	case MrbTTSymbol:
+		sym := key.Symbol()
+		for _, entry := range entries {
+			if entry[0].IsSymbol() && entry[0].Symbol() == sym {
+				return entry[1], true, true
+			}
+		}
+	case MrbTTInteger:
+		n := key.Int64()
+		for _, entry := range entries {
+			if entry[0].IsInt() && entry[0].Int64() == n {
+				return entry[1], true, true
+			}
+		}
+	default:
+		return nilValue, false, false
 	}
-	return Value{C.mrb_hash_get(mrb.p, hv.v, key.Value().v)}
+	return nilValue, false, true
+}
+
+// HashGet gets a value from a key. If the key is not found, the default of the hash is used.
+func (mrb *MrbState) HashGet(hash, key MrbValue) Value {
+	hv, kv := hash.Value(), key.Value()
+	if value, _, handled := hashGetSmall(hv, kv); handled {
+		return value
+	}
+	return Value{C.mrb_hash_get(mrb.p, hv.v, kv.v)}
 }
 
 // HashFetch gets a value from a key. If the key is not found, the default parameter is used

@@ -16,18 +16,20 @@ func IsRiteBinary(data []byte) bool {
 
 // Options configures the oruby-compiler transpilation process.
 type Options struct {
-	PackageName string       // Output Go package name (default: "main")
-	Standalone  bool         // Generate a standalone executable with main()
-	EmbedDirs   []string     // Optional directory paths to embed using //go:embed (empty = files on disk)
-	Debug       bool         // Emit line-stepping debug hooks for IDE / debugger integration
-	GoExts      []GoExtSpec  // Opt-in Go extensions from github.com/oruby/oruby/goext to link (and optimize via intrinsics)
-	RBSPaths    []string     // Optional .rbs files or directories (e.g. "sig") for type-guided AOT specialization
-	RBS         *RBSEnv      // Optional pre-loaded RBSEnv (merged with RBSPaths and inline #: comments)
-	CheckRBS    bool         // Fail compilation if RBS arity/return type mismatches are found
-	Progress    ProgressFunc // Optional progress reporting for the resolve/analyze/emit/write stages
-	GroupSize   int          // CompilePackageDir: modules per Go package (0 = one package, <0 = auto)
-	ModulePath  string       // Go module path of the output package (default "app")
-	NoFormat    bool         // Skip go/format on generated code (faster for throwaway -build)
+	PackageName    string       // Output Go package name (default: "main")
+	Standalone     bool         // Generate a standalone executable with main()
+	EmbedDirs      []string     // Optional directory paths to embed using //go:embed (empty = files on disk)
+	Debug          bool         // Emit line-stepping debug hooks for IDE / debugger integration
+	GoExts         []GoExtSpec  // Opt-in Go extensions from github.com/oruby/oruby/goext to link (and optimize via intrinsics)
+	RBSPaths       []string     // Optional .rbs files or directories (e.g. "sig") for type-guided AOT specialization
+	RBS            *RBSEnv      // Optional pre-loaded RBSEnv (merged with RBSPaths and inline #: comments)
+	CheckRBS       bool         // Fail compilation if RBS arity/return type mismatches are found
+	Progress       ProgressFunc // Optional progress reporting for the resolve/analyze/emit/write stages
+	GroupSize      int          // CompilePackageDir: modules per Go package (0 = one package, <0 = auto)
+	ModulePath     string       // Go module path of the output package (default "app")
+	OrbProjectOnly bool         // Leave entries under gems/ in bundled Ruby bytecode
+	OrbVMFiles     []string     // Additional ORB paths to load through the Ruby VM
+	NoFormat       bool         // Skip go/format on generated code (faster for throwaway -build)
 }
 
 // Compiler coordinates parsing Ruby code or mruby bytecode and producing Go code.
@@ -170,6 +172,7 @@ func (c *Compiler) CompileBundle(mrb *oruby.MrbState, entryFile string, loadPath
 func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extra []string, loadPaths []string) (string, error) {
 	resolver := NewDependencyResolver(mrb, loadPaths)
 	resolver.Progress = c.opts.Progress
+	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
 	modules, skipped, err := resolver.ResolveWith(entryFile, extra)
 	c.Skipped = skipped
 	c.Features, c.DynamicRequire = resolver.featureList(), resolver.Dynamic
@@ -213,6 +216,7 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extra []string, loadPaths []string, outDir string) ([]string, error) {
 	resolver := NewDependencyResolver(mrb, loadPaths)
 	resolver.Progress = c.opts.Progress
+	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
 	modules, skipped, err := resolver.ResolveWith(entryFile, extra)
 	c.Skipped = skipped
 	c.Features, c.DynamicRequire = resolver.featureList(), resolver.Dynamic

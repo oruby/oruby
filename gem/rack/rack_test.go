@@ -4,14 +4,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/core_ext"
 	_ "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/load"
-	_ "github.com/oruby/oruby/gem/rack"
+	"github.com/oruby/oruby/gem/rack"
 	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
@@ -24,6 +28,13 @@ func TestORubyRackAdapter(t *testing.T) {
 
 		app = lambda do |env|
 			case env["PATH_INFO"]
+			when "/mutate"
+				env.fetch("SCRIPT_NAME").replace("/previous")
+				env.fetch("rack.url_scheme").replace("https")
+				env.fetch("rack.version").replace([0])
+				[200, {}, ["mutated"]]
+			when "/environment"
+				[200, {}, [[env.fetch("SCRIPT_NAME"), env.fetch("rack.url_scheme"), env.fetch("rack.version").join(".")].join(":")]]
 			when "/echo"
 				body = env["rack.input"].read
 				[
@@ -113,5 +124,127 @@ func TestORubyRackAdapter(t *testing.T) {
 	}
 	if vals := resp3.Header.Values("X-Multi"); len(vals) != 2 || vals[0] != "v1" || vals[1] != "v2" {
 		t.Fatalf("X-Multi mismatch: %+v", vals)
+	}
+
+	// Rack applications can mutate environment values without affecting another request.
+	for _, check := range []struct{ path, body string }{
+		{"/mutate", "mutated"},
+		{"/environment", ":http:1.3"},
+	} {
+		resp, err := http.Get(base + check.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(body) != check.body {
+			t.Fatalf("%s = %d %q (%v), want %q", check.path, resp.StatusCode, body, err, check.body)
+		}
+	}
+}
+
+func TestORubyRackFastPathsAndPoolServer(t *testing.T) {
+	pubDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(pubDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pubDir, "assets", "app.js"), []byte("console.log(1);"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var rubyHits atomic.Int64
+	ps, err := rack.NewPoolServer(rack.PoolOptions{
+		Host:       "127.0.0.1",
+		Port:       0,
+		Workers:    4,
+		PublicDir:  pubDir,
+		HealthPath: "/up",
+	}, func() (*oruby.MrbState, oruby.Value, error) {
+		m := oruby.MrbOpen()
+		m.DefineGlobalFunction("__test_hit", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+			rubyHits.Add(1)
+			return mrb.NilValue()
+		}, m.ArgsNone())
+		app, err := m.Eval(`require "oruby/rack"; lambda { |env| __test_hit; [200, { "content-type" => "text/plain" }, ["ok:", env["PATH_INFO"]]] }`)
+		if err != nil {
+			m.Close()
+			return nil, m.NilValue(), err
+		}
+		return m, app.Value(), nil
+	})
+	if err != nil {
+		t.Fatalf("NewPoolServer: %v", err)
+	}
+	ps.Start()
+	defer ps.Stop()
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", ps.Port())
+
+	// Health check fast path
+	r1, err := http.Get(base + "/up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, _ := io.ReadAll(r1.Body)
+	r1.Body.Close()
+	if r1.StatusCode != 200 || string(b1) != "OK" {
+		t.Fatalf("health check = %d %q", r1.StatusCode, string(b1))
+	}
+
+	// Static file fast path
+	r2, err := http.Get(base + "/assets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := io.ReadAll(r2.Body)
+	r2.Body.Close()
+	if r2.StatusCode != 200 || string(b2) != "console.log(1);" {
+		t.Fatalf("static = %d %q", r2.StatusCode, string(b2))
+	}
+	if ct := r2.Header.Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Fatalf("static Content-Type = %q", ct)
+	}
+	if rubyHits.Load() != 0 {
+		t.Fatalf("expected 0 Ruby invocations for health/static fast paths, got %d", rubyHits.Load())
+	}
+
+	// Path traversal must not escape pubDir
+	rTrav, err := http.Get(base + "/../secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bTrav, _ := io.ReadAll(rTrav.Body)
+	rTrav.Body.Close()
+	if strings.Contains(string(bTrav), "root:") {
+		t.Fatalf("unexpected traversal response: %q", string(bTrav))
+	}
+
+	// Concurrent PoolServer requests across 8 client goroutines
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 4; j++ {
+				resp, err := http.Get(fmt.Sprintf("%s/hello/%d/%d", base, id, j))
+				if err != nil {
+					errs <- err
+					return
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				want := fmt.Sprintf("ok:/hello/%d/%d", id, j)
+				if resp.StatusCode != 200 || string(body) != want {
+					errs <- fmt.Errorf("got %d %q, want %q", resp.StatusCode, string(body), want)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }

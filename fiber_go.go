@@ -36,6 +36,9 @@ type fiberUnit struct {
 	hasFastArgs    bool
 	aotDepth       int
 	aotIntDisabled int
+	aotFramesPtr   *C.orb_aot_frame
+	aotFrameLen    int32
+	aotFrameCap    int32
 
 	resumeCh chan []Value // to the fiber: the arguments of a resume
 	backCh   chan fiberBack
@@ -57,6 +60,9 @@ func (mrb *MrbState) fiberOut(u *fiberUnit) {
 	if mrb.aot != nil {
 		u.aotDepth = mrb.aot.depth
 		u.aotIntDisabled = mrb.aot.intDisabled
+		u.aotFramesPtr = mrb.aot.framesPtr
+		u.aotFrameLen = mrb.aot.frameLen
+		u.aotFrameCap = mrb.aot.frameCap
 	}
 	C._orb_tstate_save(mrb.p, u.st, u.keep.v)
 }
@@ -67,6 +73,17 @@ func (mrb *MrbState) fiberIn(u *fiberUnit) {
 	if mrb.aot != nil {
 		mrb.aot.depth = u.aotDepth
 		mrb.aot.intDisabled = u.aotIntDisabled
+		if u.aotFramesPtr == nil {
+			u.aotFrameCap = 64
+			u.aotFramesPtr = (*C.orb_aot_frame)(C.calloc(C.size_t(u.aotFrameCap), C.sizeof_orb_aot_frame))
+		}
+		mrb.aot.framesPtr = u.aotFramesPtr
+		mrb.aot.frameLen = u.aotFrameLen
+		mrb.aot.frameCap = u.aotFrameCap
+		if mrb.aot.frameState != nil {
+			mrb.aot.frameState.frames = u.aotFramesPtr
+			mrb.aot.frameState.len = C.int32_t(u.aotFrameLen)
+		}
 	}
 	if u.root {
 		mrb.curFiber = nil
