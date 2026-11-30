@@ -14,6 +14,55 @@ package compiler
 // entry guards (the iterator must still be the core method, see the guards
 // returned) and its bail-out to the generic code.
 
+// OpHGETDEF is a synthetic instruction of the typed analysis only (it never
+// reaches generic code): `h[k] || literal` read as one step: the value of key
+// k (in A+1) of the Hash in A, or the Integer literal in B when k is missing.
+const OpHGETDEF Opcode = 250
+
+// foldHashDefaults rewrites GETIDX; JMPIF; LOADI literal into OpHGETDEF and two
+// NOPs (the instruction count, and so every jump, stays as it is) when nothing
+// else jumps into the pair. Reports whether it changed anything.
+func foldHashDefaults(u *IRepUnit) bool {
+	ins := u.Instructions
+	targets := map[int]bool{}
+	for _, in := range ins {
+		if in.IsJump() {
+			targets[in.Target] = true
+		}
+	}
+	changed := false
+	for i := 0; i+3 < len(ins); i++ {
+		g, j, l := ins[i], ins[i+1], ins[i+2]
+		if g.Op != OpGETIDX || j.Op != OpJMPIF || j.A != g.A || l.A != g.A || j.Target != ins[i+3].Offset {
+			continue
+		}
+		if targets[j.Offset] || targets[l.Offset] {
+			continue
+		}
+		var lit int
+		switch l.Op {
+		case OpLOADI_0, OpLOADI_1, OpLOADI_2, OpLOADI_3, OpLOADI_4, OpLOADI_5, OpLOADI_6, OpLOADI_7:
+			lit = int(l.Op - OpLOADI_0)
+		case OpLOADI8:
+			lit = int(l.B)
+		case OpLOADINEG:
+			lit = -int(l.B)
+		case OpLOADI__1:
+			lit = -1
+		case OpLOADI16:
+			lit = int(int16(l.B))
+		default:
+			continue
+		}
+		ins[i].Op = OpHGETDEF
+		ins[i].B = uint16(int16(lit))
+		ins[i+1].Op, ins[i+1].A, ins[i+1].Target = OpNOP, 0, -1
+		ins[i+2].Op, ins[i+2].A = OpNOP, 0
+		changed = true
+	}
+	return changed
+}
+
 // inlineIterators are the iterator calls that become loops: name -> the number
 // of arguments before the block.
 var inlineIterators = map[string]int{"times": 0, "each": 0, "upto": 1, "downto": 1}
@@ -44,14 +93,14 @@ var blockBodyOps = map[Opcode]bool{
 	OpJMP: true, OpJMPIF: true, OpJMPNOT: true,
 	OpSEND: true, OpSEND0: true, OpSSEND: true, OpSSEND0: true,
 	OpARRAY: true, OpARRAY2: true,
-	OpSTRING: true, OpSTRCAT: true, OpDEBUG: true,
+	OpSTRING: true, OpSTRCAT: true, OpDEBUG: true, OpLOADSYM: true, OpHASH: true,
 	OpGETUPVAR: true, OpSETUPVAR: true, OpRETURN: true, OpENTER: true,
 }
 
 // inlineBlocks returns u with its blocks inlined, and the core-method guards
 // that inlining relies on; nil when u has no block or one that can not be.
 func inlineBlocks(u *IRepUnit) (*IRepUnit, []string) {
-	if len(u.Children) == 0 || len(u.Catch) > 0 {
+	if len(u.Catch) > 0 {
 		return nil, nil
 	}
 	b := &inliner{
@@ -64,7 +113,10 @@ func inlineBlocks(u *IRepUnit) (*IRepUnit, []string) {
 	b.out.Pool = append([]interface{}(nil), u.Pool...)
 	b.out.Syms = append([]string(nil), u.Syms...)
 	ok := b.run()
-	if !ok || !b.inlined {
+	if !ok {
+		return nil, nil
+	}
+	if folded := foldHashDefaults(b.out); !b.inlined && !folded {
 		return nil, nil
 	}
 	b.out.NRegs = b.nregs
@@ -270,6 +322,8 @@ func (b *inliner) inlineLoop(name string, recv uint32, block *IRepUnit, line int
 				n.B = ins.B + uint16(symOff)
 			case OpLOADL, OpSTRING:
 				n.B = ins.B + uint16(poolOff)
+			case OpLOADSYM:
+				n.B = ins.B + uint16(symOff)
 			case OpJMP:
 				n.A = 0
 			}

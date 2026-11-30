@@ -31,9 +31,15 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		nregs = len(plan.Params) + 2
 	}
 
-	useI, useF, useB, useV, useL, useS := false, false, false, false, false, false
+	useI, useF, useB, useV, useL, useS, useH := false, false, false, false, false, false, false
 	markType := func(t PrimType) {
 		switch t {
+		case TypeString:
+			useS = true
+		case TypeSym:
+			useI = true
+		case TypeLocalHash:
+			useH = true
 		case TypeLocalStr:
 			useS = true
 		case TypeLocalArr:
@@ -56,7 +62,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			markType(t)
 		}
 	}
-	if !plan.ReturnsLArr && !plan.ReturnsLStr {
+	if !plan.ReturnsLArr && !plan.ReturnsLStr && !plan.ReturnsLHash {
 		markType(plan.Return)
 	}
 
@@ -64,7 +70,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 	retZero := "0"
 	if plan.Return == TypeBool {
 		retZero = "false"
-	} else if plan.ReturnsLArr || plan.ReturnsLStr {
+	} else if plan.ReturnsLArr || plan.ReturnsLStr || plan.ReturnsLHash {
 		retZero = "oruby.Value{}"
 	}
 	bail := fmt.Sprintf("return %s, false", retZero)
@@ -83,6 +89,15 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		case TypeArrayInt64, TypeArrayFloat64:
 			useV = true
 			return fmt.Sprintf("rv[%d]", reg)
+		case TypeString:
+			useS = true
+			return fmt.Sprintf("rs[%d]", reg)
+		case TypeSym:
+			useI = true
+			return fmt.Sprintf("ri[%d]", reg)
+		case TypeLocalHash:
+			useH = true
+			return fmt.Sprintf("rh[%d]", reg)
 		case TypeLocalStr:
 			useS = true
 			return fmt.Sprintf("rs[%d]", reg)
@@ -187,16 +202,31 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		// constOf is the class/module a register names; a local array's
 		// allocation site shares the slot, see siteOf
 		constOf := func(reg uint32) string {
-			if int(reg) < len(inConst) && typeOf(reg) != TypeLocalArr {
+			if int(reg) < len(inConst) && typeOf(reg) != TypeLocalArr && typeOf(reg) != TypeLocalHash {
 				return inConst[reg]
 			}
 			return ""
 		}
 		siteOf := func(reg uint32) string {
-			if int(reg) < len(inConst) && typeOf(reg) == TypeLocalArr {
+			if int(reg) < len(inConst) && (typeOf(reg) == TypeLocalArr || typeOf(reg) == TypeLocalHash) {
 				return inConst[reg]
 			}
 			return ""
+		}
+		// hk is what the typed analysis knows of the local Hash in reg; hval the
+		// register (of its value kind) at reg+off
+		hk := func(reg uint32) hashKinds { return plan.LHashKinds[siteOf(reg)] }
+		hvals := func(k hashKinds) (field string, goT string) {
+			if k.Val == TypeFloat64 {
+				return "vf", "float64"
+			}
+			return "vi", "int64"
+		}
+		hset := func(k hashKinds) string {
+			if k.Val == TypeFloat64 {
+				return "setF"
+			}
+			return "setI"
 		}
 
 		// lslice names the Go slice of a local array register: .i for Integer
@@ -221,6 +251,23 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 		switch ins.Op {
 		case OpNOP, OpGETCONST:
 			// OpGETCONST is tracked statically in InConsts for Math.* / Class.method
+		case OpLOADSYM:
+			useI = true
+			fmt.Fprintf(&body, "\tri[%d] = int64(%s)\n", ins.A, g.internSym(unit.Syms[ins.B]))
+		case OpHASH:
+			useH = true
+			site := fmt.Sprintf("@%d", idx)
+			k := plan.LHashKinds[site]
+			fmt.Fprintf(&body, "\trh[%d] = &aotLHash{}\n", ins.A)
+			for i := 0; i < int(ins.B); i++ {
+				useI = true
+				fmt.Fprintf(&body, "\trh[%d].%s(ri[%d], %s)\n", ins.A, hset(k), int(ins.A)+2*i, lreg(k.Val, ins.A+uint32(2*i+1)))
+			}
+		case OpHGETDEF:
+			useI = true
+			k := hk(ins.A)
+			field, _ := hvals(k)
+			fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.idx[ri[%d]]; _f { ri[%d] = _h.%s[_i] } else { ri[%d] = %d } }\n", ins.A, ins.A+1, ins.A, field, ins.A, int16(ins.B))
 		case OpDEBUG:
 			// a chilled-literal marker: nothing for a local String
 		case OpSTRING:
@@ -251,6 +298,12 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			useL = true
 		case OpENTER:
 			for i, pt := range plan.Params {
+				if pt == TypeString {
+					// a read-only view of the caller's bytes (never appended to)
+					useS = true
+					fmt.Fprintf(&body, "\tif _b%d, _bok := mrb.AotStringBytes(_a%d); _bok { rs[%d] = &aotLStr{b: _b%d} } else { %s }\n", i+1, i+1, i+1, i+1, bail)
+					continue
+				}
 				fmt.Fprintf(&body, "\t%s = _a%d\n", regExpr(uint32(i+1), pt), i+1)
 				if hoistAry && (pt == TypeArrayInt64 || pt == TypeArrayFloat64) {
 					fn := "AotArySlice"
@@ -336,6 +389,18 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			}
 		case OpGETIDX:
 			ta := typeOf(ins.A)
+			if ta == TypeLocalHash {
+				useI = true
+				k := hk(ins.A)
+				field, _ := hvals(k)
+				def := "defI"
+				if k.Val == TypeFloat64 {
+					def = "defF"
+				}
+				res := lreg(k.Val, ins.A)
+				fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.idx[ri[%d]]; _f { %s = _h.%s[_i] } else if _h.hasDef { %s = _h.%s } else { %s } }\n", ins.A, ins.A+1, res, field, res, def, bail)
+				break
+			}
 			if ta == TypeLocalArr {
 				useI = true
 				fmt.Fprintf(&body, "\t{ _ai := int(ri[%d]); _n := len(%s); if _ai < 0 { _ai += _n }; if _ai < 0 || _ai >= _n { %s }; ", ins.A+1, lslice(ins.A), bail)
@@ -388,6 +453,12 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			}
 		case OpSETIDX:
 			ta := typeOf(ins.A)
+			if ta == TypeLocalHash {
+				useI = true
+				k := hk(ins.A)
+				fmt.Fprintf(&body, "\t{ _v := %s; rh[%d].%s(ri[%d], _v); %s = _v }\n", lreg(k.Val, ins.A+2), ins.A, hset(k), ins.A+1, lreg(k.Val, ins.A))
+				break
+			}
 			if ta == TypeLocalArr {
 				useI = true
 				// a store beyond the end would grow the Array with nils: not
@@ -412,7 +483,10 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			}
 		case OpADD, OpSUB, OpMUL, OpDIV:
 			ta, tb := typeOf(ins.A), typeOf(ins.A+1)
-			if ta == TypeInt64 && tb == TypeInt64 {
+			if (ta == TypeLocalStr || ta == TypeString) && (tb == TypeLocalStr || tb == TypeString) {
+				useS = true
+				fmt.Fprintf(&body, "\trs[%d] = aotLStrPlus(rs[%d], rs[%d])\n", ins.A, ins.A, ins.A+1)
+			} else if ta == TypeInt64 && tb == TypeInt64 {
 				useI = true
 				useOk = true
 				fn := "aotIntAdd64"
@@ -462,7 +536,10 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			ta, tb := typeOf(ins.A), typeOf(ins.A+1)
 			opStr := cmpOpStr(ins.Op)
 			var lhs, rhs string
-			if ta == TypeInt64 && tb == TypeInt64 {
+			if (ta == TypeLocalStr || ta == TypeString) && (tb == TypeLocalStr || tb == TypeString) {
+				useS = true
+				lhs, rhs = fmt.Sprintf("string(rs[%d].b)", ins.A), fmt.Sprintf("string(rs[%d].b)", ins.A+1)
+			} else if ta == TypeInt64 && tb == TypeInt64 {
 				lhs, rhs = regExpr(ins.A, TypeInt64), regExpr(ins.A+1, TypeInt64)
 			} else if ta == TypeBool && tb == TypeBool {
 				lhs, rhs = regExpr(ins.A, TypeBool), regExpr(ins.A+1, TypeBool)
@@ -529,6 +606,20 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 					}
 					break
 				}
+				if cname == "Hash" && sym == "new" {
+					useH = true
+					k := plan.LHashKinds[fmt.Sprintf("@%d", idx)]
+					if n == 1 {
+						if k.Val == TypeFloat64 {
+							fmt.Fprintf(&body, "\trh[%d] = &aotLHash{hasDef: true, defF: %s}\n", ins.A, lreg(TypeFloat64, ins.A+1))
+						} else {
+							fmt.Fprintf(&body, "\trh[%d] = &aotLHash{hasDef: true, defI: %s}\n", ins.A, lreg(TypeInt64, ins.A+1))
+						}
+					} else {
+						fmt.Fprintf(&body, "\trh[%d] = &aotLHash{}\n", ins.A)
+					}
+					break
+				}
 				if cname == "Array" && sym == "new" {
 					// Array.new(size, value): a Go-owned local array
 					useI = true
@@ -559,7 +650,31 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			}
 
 			ta := typeOf(ins.A)
-			if ta == TypeLocalStr {
+			if ta == TypeLocalHash {
+				useH = true
+				useI = true
+				k := hk(ins.A)
+				switch sym {
+				case "[]":
+					field, _ := hvals(k)
+					def := "defI"
+					if k.Val == TypeFloat64 {
+						def = "defF"
+					}
+					res := lreg(k.Val, ins.A)
+					fmt.Fprintf(&body, "\t{ _h := rh[%d]; if _i, _f := _h.idx[ri[%d]]; _f { %s = _h.%s[_i] } else if _h.hasDef { %s = _h.%s } else { %s } }\n", ins.A, ins.A+1, res, field, res, def, bail)
+				case "[]=":
+					fmt.Fprintf(&body, "\t{ _v := %s; rh[%d].%s(ri[%d], _v); %s = _v }\n", lreg(k.Val, ins.A+2), ins.A, hset(k), ins.A+1, lreg(k.Val, ins.A))
+				case "key?", "has_key?", "include?", "member?":
+					fmt.Fprintf(&body, "\t{ _, _f := rh[%d].idx[ri[%d]]; %s = _f }\n", ins.A, ins.A+1, regExpr(ins.A, TypeBool))
+				case "size", "length":
+					fmt.Fprintf(&body, "\tri[%d] = int64(len(rh[%d].keys))\n", ins.A, ins.A)
+				case "empty?":
+					fmt.Fprintf(&body, "\t%s = len(rh[%d].keys) == 0\n", regExpr(ins.A, TypeBool), ins.A)
+				}
+				break
+			}
+			if ta == TypeLocalStr || ta == TypeString {
 				useS = true
 				switch sym {
 				case "size", "length":
@@ -571,6 +686,8 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 					fmt.Fprintf(&body, "\tri[%d] = int64(len(rs[%d].b))\n", ins.A, ins.A)
 				case "empty?":
 					fmt.Fprintf(&body, "\t%s = len(rs[%d].b) == 0\n", regExpr(ins.A, TypeBool), ins.A)
+				case "!=":
+					fmt.Fprintf(&body, "\t%s = string(rs[%d].b) != string(rs[%d].b)\n", regExpr(ins.A, TypeBool), ins.A, ins.A+1)
 				case "+@":
 					// a local String is always a fresh, mutable copy
 				case "<<":
@@ -733,7 +850,11 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 				regExpr(ins.A, cplan.Return), targetFn, strings.Join(args, ", "), bail)
 		case OpRETURN:
 			emitFlushIvars(&body)
-			if plan.ReturnsLStr {
+			if plan.ReturnsLHash {
+				useH = true
+				k := hk(ins.A)
+				fmt.Fprintf(&body, "\t{ _h := rh[%d]; return mrb.AotHashFromLocal(_h.keys, %v, _h.vi, _h.vf, %v, _h.hasDef, _h.defI, _h.defF), true }\n", ins.A, k.Key == TypeSym, k.Val == TypeFloat64)
+			} else if plan.ReturnsLStr {
 				useS = true
 				fmt.Fprintf(&body, "\treturn mrb.AotStrFromLocal(rs[%d].b, rs[%d].asc), true\n", ins.A, ins.A)
 			} else if plan.ReturnsLArr {
@@ -789,6 +910,9 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 	}
 	if useS {
 		fmt.Fprintf(b, "\tvar rs [%d]*aotLStr\n\t_ = rs\n", nregs)
+	}
+	if useH {
+		fmt.Fprintf(b, "\tvar rh [%d]*aotLHash\n\t_ = rh\n", nregs)
 	}
 	if useOk {
 		b.WriteString("\tvar _ok bool\n\t_ = _ok\n")
@@ -874,6 +998,21 @@ func (g *CodeGen) emitTypedEntryGuard(out *bytes.Buffer, plan *TypedPlan) {
 	if plan.NeedsAryNew {
 		conds = append(conds, fmt.Sprintf("mrb.AotCoreConstOK(cx, %s, oruby.AotCoreAryNew)", g.internSym("Array")))
 	}
+	if plan.NeedsStrEq {
+		conds = append(conds, "mrb.AotIdxArmed(oruby.AotIdxStrEq)")
+	}
+	if plan.NeedsStrAdd {
+		conds = append(conds, "mrb.AotIdxArmed(oruby.AotIdxStrAdd)")
+	}
+	if plan.NeedsHashNew {
+		conds = append(conds, fmt.Sprintf("mrb.AotCoreConstOK(cx, %s, oruby.AotCoreHashNew)", g.internSym("Hash")))
+	}
+	if plan.NeedsHashAref {
+		conds = append(conds, "mrb.AotIdxArmed(oruby.AotIdxHashAref)")
+	}
+	if plan.NeedsHashAset {
+		conds = append(conds, "mrb.AotIdxArmed(oruby.AotIdxHashAset)")
+	}
 	if plan.NeedsAryShl {
 		conds = append(conds, "!mrb.AotAryPushRedefined()")
 	}
@@ -910,6 +1049,9 @@ func (g *CodeGen) emitTypedEntryGuard(out *bytes.Buffer, plan *TypedPlan) {
 		case TypeBool:
 			conds = append(conds, fmt.Sprintf("(%s.Type() == oruby.MrbTTTrue || (%s.Type() == oruby.MrbTTFalse && !%s.IsNil()))", a, a, a))
 			callArgs = append(callArgs, fmt.Sprintf("%s.Type() == oruby.MrbTTTrue", a))
+		case TypeString:
+			conds = append(conds, fmt.Sprintf("mrb.AotIsPlainStr(%s)", a))
+			callArgs = append(callArgs, a)
 		case TypeArrayInt64, TypeArrayFloat64:
 			conds = append(conds, fmt.Sprintf("mrb.AotIsPlainArray(%s)", a))
 			if len(plan.IdxGuards) > 0 {
@@ -920,7 +1062,7 @@ func (g *CodeGen) emitTypedEntryGuard(out *bytes.Buffer, plan *TypedPlan) {
 	}
 	retExpr := "oruby.AotFixnum(_v)"
 	switch plan.Return {
-	case TypeArrayInt64, TypeArrayFloat64, TypeArrayBool, TypeLocalStr:
+	case TypeArrayInt64, TypeArrayFloat64, TypeArrayBool, TypeLocalStr, TypeLocalHash:
 		retExpr = "_v" // already an mruby Array (plan.ReturnsLArr)
 	case TypeFloat64:
 		retExpr = "mrb.AotFloatValue(_v)"

@@ -251,6 +251,111 @@ def lstr_tos(n)
   n.to_s.size
 end
 
+# String parameters are read as bytes; == and + on strings stay in Go
+def sp_greet(name)
+  "Hello, " + name + "!"
+end
+
+def sp_interp(name, n)
+  "#{name}-#{n}"
+end
+
+def sp_len(s)
+  s.size
+end
+
+def sp_eq(s)
+  s == "abc" ? 1 : 0
+end
+
+def sp_neq(a, b)
+  a != b ? 1 : 0
+end
+
+def sp_empty(s)
+  s.empty? ? 0 : s.bytesize
+end
+
+def sp_utf8(s)
+  s.size * 10 + s.bytesize
+end
+
+def sp_build(s, n)
+  out = +""
+  n.times { out << s << "," }
+  out
+end
+
+# Hashes a method builds and does not let out are Go maps with insertion order
+def lh_count(n)
+  h = {}
+  n.times { |i| k = i % 100; h[k] = (h[k] || 0) + 1 }
+  h.size
+end
+
+def lh_sym(n)
+  h = { a: 0, b: 0 }
+  n.times { |i| h[:a] += i; h[:b] += 1 }
+  h[:a] + h[:b]
+end
+
+def lh_counts(n)
+  c = Hash.new(0)
+  n.times { |i| c[i % 3] += 1 }
+  c
+end
+
+def lh_order(n)
+  h = {}
+  h[5] = 1
+  h[3] = 2
+  h[5] = 3
+  h[9] = n
+  h
+end
+
+def lh_syms(n)
+  h = {}
+  h[:x] = n
+  h[:y] = n * 2
+  h[:x] += 1
+  h
+end
+
+def lh_float(n)
+  h = { a: 0.5 }
+  h[:b] = n.to_f
+  h[:a] += 1.5
+  h
+end
+
+def lh_key(n)
+  h = {}
+  h[1] = 10
+  [h.key?(1), h.key?(2), h.size, h.empty?].size + (h.key?(1) ? n : 0)
+end
+
+def lh_miss(n)
+  h = {}
+  h[1] = n
+  h[2]
+end
+
+def lh_default_float(n)
+  h = Hash.new(0.5)
+  h[1] += n.to_f
+  h
+end
+
+def lh_empty(n)
+  {}
+end
+
+def lh_lit(n)
+  h = { 1 => 10, 2 => 20 }
+  h[1] + h[2] + n
+end
+
 # strings and hashes through the faster generic paths
 def build_str(n)
   buf = +""
@@ -295,6 +400,39 @@ raise "lstr ascii tagged << falls back" unless lstr_ascii_then(5) == "5x" && lst
 raise "lstr_sizer" unless lstr_sizer(12) == 5 && lstr_tos(12345) == 5
 big_s = lstr_build(20_000)
 raise "lstr big" unless big_s.size == 20_000 * 2 + (0...20_000).sum { |i| i.to_s.size }
+
+raise "sp_greet" unless sp_greet("Bob") == "Hello, Bob!" && sp_greet("") == "Hello, !" && sp_greet("é") == "Hello, é!"
+sp_in = +"Al"
+raise "sp_greet leaves the argument alone" unless sp_greet(sp_in) == "Hello, Al!" && sp_in == "Al" && !sp_greet(sp_in).equal?(sp_in)
+sp_err = begin; sp_greet(5); false; rescue TypeError; true; end
+raise "sp_greet non-String falls back" unless sp_err
+raise "sp_greet frozen" unless sp_greet("x".freeze) == "Hello, x!"
+raise "sp_interp" unless sp_interp("a", 5) == "a-5" && sp_interp("é", -2) == "é--2"
+raise "sp_interp non-String" unless sp_interp(:sym, 1) == "sym-1" && sp_interp(nil, 1) == "-1"
+raise "sp_len" unless sp_len("héllo") == 5 && sp_len("") == 0 && sp_len([1, 2]) == 2
+raise "sp_len binary" unless sp_len("é".b) == 2
+raise "sp_eq" unless sp_eq("abc") == 1 && sp_eq("abd") == 0 && sp_eq("abc".b) == 1 && sp_eq(:abc) == 0
+raise "sp_neq" unless sp_neq("a", "a") == 0 && sp_neq("a", "b") == 1
+raise "sp_empty" unless sp_empty("") == 0 && sp_empty("héy") == 4
+raise "sp_utf8" unless sp_utf8("éé") == 24
+raise "sp_build" unless sp_build("ab", 3) == "ab,ab,ab," && sp_build("", 2) == ",,"
+class SpSub < String; def size; 42; end; end
+raise "sp subclass override is seen" unless sp_len(SpSub.new("abc")) == 42
+
+raise "lh_count" unless lh_count(1000) == 100 && lh_count(5) == 5 && lh_count(0) == 0
+raise "lh_sym" unless lh_sym(5) == 15
+raise "lh_counts" unless lh_counts(7) == { 0 => 3, 1 => 2, 2 => 2 } && lh_counts(7).default == 0 && lh_counts(7)[99] == 0
+raise "lh_order" unless lh_order(4).to_a == [[5, 3], [3, 2], [9, 4]]
+raise "lh_syms" unless lh_syms(3) == { x: 4, y: 6 } && lh_syms(3).keys == [:x, :y]
+raise "lh_float" unless lh_float(2) == { a: 2.0, b: 2.0 } && lh_float(2)[:b].class == Float
+raise "lh_key" unless lh_key(7) == 11
+raise "lh_miss" unless lh_miss(1).nil?
+raise "lh_default_float" unless lh_default_float(2) == { 1 => 2.5 } && lh_default_float(2).default == 0.5
+raise "lh_empty" unless lh_empty(1) == {} && lh_empty(1).class == Hash
+raise "lh_lit" unless lh_lit(1) == 31
+lh_r = lh_counts(2)
+lh_r[7] = :other
+raise "lh result is a real mutable Hash" unless lh_r == { 0 => 1, 1 => 1, 7 => :other }
 
 raise "build_str" unless build_str(3) == "ab0ab1ab2" && build_str(12) == (0...12).map { |i| "ab#{i}" }.join
 raise "build_str encoding" unless build_str(3).encoding == Encoding::UTF_8
@@ -457,6 +595,14 @@ raise "setter" unless setter(5) == 5
 raise "sizer" unless sizer(1) == 4
 raise "pusher" unless pusher(4) == 8
 
+class Hash
+  alias_method :__orig_hset, :[]=
+  def []=(k, v)
+    __orig_hset(k, v + 1000)
+  end
+end
+raise "Hash#[]= redefined" unless lh_order(4).to_a == [[5, 1003], [3, 1002], [9, 1004]]
+
 def Array.new(*a)
   [100]
 end
@@ -493,6 +639,17 @@ class Integer
 end
 raise "times redefined" unless times_sum(3) == 100 && no_param(3) == 3
 
+class String
+  alias_method :__orig_eqq, :==
+  def ==(o)
+    true
+  end
+end
+raise "String#== redefined" unless sp_eq("zzz") == 1
+class String
+  alias_method :==, :__orig_eqq
+end
+
 class Integer
   def to_s
     "int"
@@ -527,6 +684,11 @@ func TestLocalArraysAOT(t *testing.T) {
 		"AotCoreConstOK(",
 		"AotCoreClassOK(oruby.AotCoreIntTimes)",
 		"&aotLStr{",
+		"&aotLHash{",
+		"AotIsPlainStr(",
+		"aotLStrPlus(",
+		"AotHashFromLocal(",
+		"AotIdxArmed(oruby.AotIdxHashAset)",
 		"AotStrFromLocal(",
 		"AotLocalStrSize(",
 		"AotCoreClassOK(oruby.AotCoreAryEach)",

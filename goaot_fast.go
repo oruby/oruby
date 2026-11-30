@@ -71,11 +71,13 @@ const (
 	AotCoreMathLog10
 	AotCoreMathExp
 	AotCoreMathHypot
-	AotCoreAryNew  // Array.new (the singleton lookup, Class#new)
-	AotCoreAryInit // Array#initialize
-	AotCoreAryPush // Array#push
-	AotCoreIntToS  // Integer#to_s
-	AotCoreStrPlus // String#+@
+	AotCoreAryNew   // Array.new (the singleton lookup, Class#new)
+	AotCoreAryInit  // Array#initialize
+	AotCoreAryPush  // Array#push
+	AotCoreIntToS   // Integer#to_s
+	AotCoreStrPlus  // String#+@
+	AotCoreHashNew  // Hash.new
+	AotCoreHashInit // Hash#initialize
 	aotCoreCount
 )
 
@@ -115,6 +117,7 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreAryReduce, ac, "reduce")
 	regCls(AotCoreIntToS, mrb.p.integer_class, "to_s")
 	regCls(AotCoreStrPlus, mrb.p.string_class, "+@")
+	regCls(AotCoreHashInit, mrb.p.hash_class, "initialize")
 	regCls(AotCoreAryInit, ac, "initialize")
 	regCls(AotCoreAryPush, ac, "push")
 
@@ -157,23 +160,22 @@ func (mrb *MrbState) aotInitCoreIntrinsics(st *aotState) {
 	regCls(AotCoreHashKeyP, hc, "key?")
 	regCls(AotCoreHashHasKeyP, hc, "has_key?")
 
-	if ac != nil {
-		// Array.new: modPtr identifies the Array class itself (as Math's
-		// does the module), the method is looked up in its singleton class
-		arrV := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("Array"))
-		if arrV.Type() == MrbTTClass && arrV.Pointer() > 65536 {
-			scls := C._aot_singleton_class_ptr(mrb.p, arrV.v)
-			mid := C.mrb_sym(mrb.Intern("new"))
-			var found C.mrb_bool
-			m := C._aot_intrinsic_method(mrb.p, scls, mid, &found)
-			if bool(found) {
-				st.coreIntrinsics[AotCoreAryNew] = aotIntrinsicSlot{
-					cls:    scls,
-					modPtr: arrV.Pointer(),
-					mid:    mid,
-					method: m,
-				}
-			}
+	// Array.new and Hash.new: modPtr identifies the class itself (as Math's does
+	// the module), the method is looked up in its singleton class
+	for _, nc := range []struct {
+		name string
+		id   AotCoreID
+	}{{"Array", AotCoreAryNew}, {"Hash", AotCoreHashNew}} {
+		cv := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern(nc.name))
+		if cv.Type() != MrbTTClass || cv.Pointer() <= 65536 {
+			continue
+		}
+		scls := C._aot_singleton_class_ptr(mrb.p, cv.v)
+		mid := C.mrb_sym(mrb.Intern("new"))
+		var found C.mrb_bool
+		m := C._aot_intrinsic_method(mrb.p, scls, mid, &found)
+		if bool(found) {
+			st.coreIntrinsics[nc.id] = aotIntrinsicSlot{cls: scls, modPtr: cv.Pointer(), mid: mid, method: m}
 		}
 	}
 
@@ -1644,6 +1646,44 @@ func aotAppendKeepsEncoding(dst, src Value, sb []byte) bool {
 		}
 	}
 	return true
+}
+
+// AotHashFromLocal builds a Ruby Hash from a compiled method's Go-owned local
+// hash (keys in insertion order, Integer or Symbol keys, Integer or Float
+// values), with its Hash.new default when it has one.
+func (mrb *MrbState) AotHashFromLocal(keys []int64, symKeys bool, vi []int64, vf []float64, floatVals, hasDef bool, defI int64, defF float64) Value {
+	h := Value{C.mrb_hash_new_capa(mrb.p, C.mrb_int(len(keys)))}
+	for i, k := range keys {
+		var kv, vv Value
+		if symKeys {
+			kv = MrbSymbolValue(MrbSym(k))
+		} else {
+			kv = AotFixnum(k)
+		}
+		if floatVals {
+			vv = mrb.AotFloatValue(vf[i])
+		} else {
+			vv = AotFixnum(vi[i])
+		}
+		C.mrb_hash_set(mrb.p, h.v, kv.v, vv.v)
+	}
+	if hasDef {
+		d := AotFixnum(defI)
+		if floatVals {
+			d = mrb.AotFloatValue(defF)
+		}
+		mrb.Funcall(h, mrb.Intern("default="), d)
+	}
+	return h
+}
+
+// AotIsPlainStr reports whether v is a String of plain UTF-8 (no other
+// encoding tag): what a typed function takes as a String parameter.
+func (mrb *MrbState) AotIsPlainStr(v Value) bool {
+	const mask = uint32(C.MRB_STR_ENCODING_MASK) << 12
+	// exactly String (a subclass or a singleton could override what the typed code inlines)
+	return v.Type() == MrbTTString && v.Pointer() > 65536 && *(*uint32)(unsafe.Add(aotObjPtr(v), 8))&mask == 0 &&
+		(*C.struct_RBasic)(aotObjPtr(v)).c == mrb.p.string_class
 }
 
 // AotAppendInt appends the decimal digits of n to b (a local String's bytes).

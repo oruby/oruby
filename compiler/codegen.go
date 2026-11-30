@@ -967,6 +967,67 @@ type aotLArr struct {
 	b []bool
 }
 
+// aotLHash is a Hash a typed function created itself and never lets out: keys
+// (Integers or Symbol ids) in insertion order with their values in vi or vf,
+// and the Hash.new default when it has one.
+type aotLHash struct {
+	keys   []int64
+	vi     []int64
+	vf     []float64
+	idx    map[int64]int
+	hasDef bool
+	defI   int64
+	defF   float64
+}
+
+func (h *aotLHash) slot(k int64) (int, bool) {
+	if i, ok := h.idx[k]; ok {
+		return i, true
+	}
+	if h.idx == nil {
+		h.idx = map[int64]int{}
+	}
+	h.idx[k] = len(h.keys)
+	h.keys = append(h.keys, k)
+	return len(h.keys) - 1, false
+}
+
+func (h *aotLHash) setI(k, v int64) {
+	i, had := h.slot(k)
+	if had {
+		h.vi[i] = v
+	} else {
+		h.vi = append(h.vi, v)
+	}
+}
+
+func (h *aotLHash) setF(k int64, v float64) {
+	i, had := h.slot(k)
+	if had {
+		h.vf[i] = v
+	} else {
+		h.vf = append(h.vf, v)
+	}
+}
+
+// aotLStrPlus is a + b for two local (or parameter) Strings: a new local String
+// whose encoding follows Ruby's: a's, except that US-ASCII digits followed by
+// anything non-ASCII become UTF-8.
+func aotLStrPlus(a, b *aotLStr) *aotLStr {
+	asc := a.asc
+	if asc {
+		for _, c := range b.b {
+			if c >= 0x80 {
+				asc = false
+				break
+			}
+		}
+	}
+	out := make([]byte, 0, len(a.b)+len(b.b))
+	out = append(append(out, a.b...), b.b...)
+	return &aotLStr{b: out, asc: asc}
+}
+
 // aotLStr is a String a typed function created itself and never lets out: its
 // bytes, UTF-8 unless asc (the digits Integer#to_s answered, tagged US-ASCII).
 type aotLStr struct {

@@ -24,6 +24,8 @@ const (
 	TypeArrayInt64            // RBS: Array[Integer]
 	TypeArrayFloat64          // RBS: Array[Float]
 	TypeArrayBool             // internal: the result of a typed function that returns a local Array of true/false
+	TypeSym                   // internal: a Symbol (its id, in the Integer bank) used as a local Hash key
+	TypeLocalHash             // internal: a Go-owned Hash created and used inside one typed function
 	TypeLocalStr              // internal: a Go-owned String created and used inside one typed function
 	TypeLocalArr              // internal: a Go-owned array created and used inside one typed function
 )
@@ -44,6 +46,10 @@ func (t PrimType) String() string {
 		return "Array[Float]"
 	case TypeArrayBool:
 		return "Array[bool]"
+	case TypeSym:
+		return "Symbol"
+	case TypeLocalHash:
+		return "local Hash"
 	case TypeLocalStr:
 		return "local String"
 	case TypeLocalArr:
@@ -62,9 +68,7 @@ func (t PrimType) GoType() string {
 		return "float64"
 	case TypeBool:
 		return "bool"
-	case TypeString:
-		return "string"
-	case TypeArrayInt64, TypeArrayFloat64, TypeLocalStr:
+	case TypeString, TypeArrayInt64, TypeArrayFloat64, TypeLocalStr, TypeLocalHash:
 		return "oruby.Value"
 	default:
 		return "oruby.Value"
@@ -83,7 +87,7 @@ func (t PrimType) IsSpecializable() bool {
 
 // IsSpecializableParam reports whether t can be accepted as a parameter in typed Go codegen.
 func (t PrimType) IsSpecializableParam() bool {
-	return t.IsSpecializable() || t == TypeArrayInt64 || t == TypeArrayFloat64
+	return t.IsSpecializable() || t == TypeArrayInt64 || t == TypeArrayFloat64 || t == TypeString
 }
 
 // ParseRBSPrimType maps an RBS type expression to a PrimType (TypeUnknown for
