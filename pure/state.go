@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"fmt"
 	"io"
 	"os"
 )
@@ -63,6 +64,7 @@ type MrbState struct {
 	notImpError      *RClass
 	scriptError      *RClass
 	floatDomainError *RClass
+	mathDomainError  *RClass
 
 	// classSerial hands out RClass.serial values (methodsChanged).
 	classSerial uint32
@@ -79,6 +81,12 @@ type MrbState struct {
 	// bopRedefined turns the arithmetic/index fast paths off once a core
 	// operator is redefined (mrb->bop_redefined, one bit here).
 	bopRedefined bool
+	// bopIntBits: an Integer operator compiled code also runs inline
+	// (% & | ^ << >> ** <=>) was redefined; bopAryPush: Array#<< was
+	bopIntBits, bopAryPush bool
+
+	// aot is the state of AOT-compiled code (aot.go), nil until it runs
+	aot *aotState
 }
 
 // maxCallDepth bounds frames per context (MRB_CALL_LEVEL_MAX).
@@ -149,3 +157,61 @@ func (mrb *MrbState) ENotImpError() *RClass { return mrb.notImpError }
 
 // SetStdout redirects Kernel output.
 func (mrb *MrbState) SetStdout(w io.Writer) { mrb.Stdout = w }
+
+// MrbOpen is Open, under the cgo package's name.
+func MrbOpen() *MrbState { return Open() }
+
+// FinishProgram ends a program that ran to its end and returns the exit
+// status (0; this runtime has no at_exit handlers yet).
+func (mrb *MrbState) FinishProgram(prog string) int { return 0 }
+
+// ReportException prints the exception that ended a program, as `ruby`
+// does, and returns the exit status.
+func (mrb *MrbState) ReportException(prog string, err error) (code int, done bool) {
+	if err == nil {
+		if mrb.exc == nil {
+			return 0, false
+		}
+		err = mrb.takeError()
+	}
+	fmt.Fprintf(mrb.Stderr, "%s: %v\n", prog, err)
+	return 1, true
+}
+
+// Value converts a Go value to a Ruby value: nil, bool, integers, floats,
+// strings, []string and []any, Values.
+func (mrb *MrbState) Value(x any) Value {
+	switch v := x.(type) {
+	case nil:
+		return nilValue
+	case Value:
+		return v
+	case bool:
+		return BoolValue(v)
+	case int:
+		return IntValue(int64(v))
+	case int64:
+		return IntValue(v)
+	case float64:
+		return FloatValue(v)
+	case string:
+		return mrb.StrNew(v)
+	case []byte:
+		return mrb.StrNewBytes(v)
+	case []string:
+		vals := make([]Value, len(v))
+		for i, s := range v {
+			vals[i] = mrb.StrNew(s)
+		}
+		return mrb.aryValue(vals)
+	case []any:
+		vals := make([]Value, len(v))
+		for i, e := range v {
+			vals[i] = mrb.Value(e)
+		}
+		return mrb.aryValue(vals)
+	case MrbValue:
+		return v.Value()
+	}
+	return mrb.StrNew(fmt.Sprint(x))
+}

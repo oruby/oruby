@@ -27,15 +27,14 @@ func benchProgram(b *testing.B, src string) {
 	}
 }
 
-// Recursive self-calls: one call site, one receiver class.
-func BenchmarkFib25(b *testing.B) {
-	benchProgram(b, `def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); fib(25)`)
-}
-
-// Calls that resolve far up the ancestry (a module included into a base
-// class, three subclasses down) and calls into Kernel/Object.
-func BenchmarkDeepDispatch(b *testing.B) {
-	benchProgram(b, `
+// benchPrograms are the benchmark programs, shared with the AOT benchmark
+// (aot_test.go).
+var benchPrograms = []struct{ name, src string }{
+	// Recursive self-calls: one call site, one receiver class.
+	{"Fib25", `def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); fib(25)`},
+	// Calls that resolve far up the ancestry (a module included into a base
+	// class, three subclasses down) and calls into Kernel/Object.
+	{"DeepDispatch", `
 module Helpers; def helper(x) = x + 1; end
 class Base; include Helpers; end
 class A < Base; end
@@ -53,12 +52,9 @@ class C < B
   end
 end
 C.new.run(100_000)
-`)
-}
-
-// Objects: allocation, instance variables, attr_reader, a user operator.
-func BenchmarkObjects(b *testing.B) {
-	benchProgram(b, `
+`},
+	// Objects: allocation, instance variables, attr_reader, a user operator.
+	{"Objects", `
 class Point
   attr_reader :x, :y
   def initialize(x, y)
@@ -76,15 +72,51 @@ while i < 20_000
   i += 1
 end
 acc.dist2
-`)
-}
-
-// Blocks yielded from Go methods (Array#each, Integer#times).
-func BenchmarkBlocks(b *testing.B) {
-	benchProgram(b, `
+`},
+	// An options Hash per call: built from a literal, read by Symbol.
+	{"HashSymbols", `
+def opts(o) = o[:a] + o[:b] + (o[:c] || 0)
+i = 0
+s = 0
+while i < 20_000
+  s += opts({a: i, b: 1, c: 2})
+  i += 1
+end
+s
+`},
+	// Counting words: String keys, a default value.
+	{"HashStrings", `
+words = %w[apple banana cherry apple date elderberry fig grape apple banana kiwi lemon]
+c = Hash.new(0)
+i = 0
+while i < 20_000
+  c[words[i % 12]] += 1
+  i += 1
+end
+c["apple"]
+`},
+	// Blocks yielded from Go methods (Array#each, Integer#times).
+	{"Blocks", `
 a = Array.new(1000) { |i| i }
 s = 0
 20.times { a.each { |x| s += x } }
 s
-`)
+`},
 }
+
+func benchNamed(b *testing.B, name string) {
+	for _, p := range benchPrograms {
+		if p.name == name {
+			benchProgram(b, p.src)
+			return
+		}
+	}
+	b.Fatalf("no benchmark program %s", name)
+}
+
+func BenchmarkFib25(b *testing.B)        { benchNamed(b, "Fib25") }
+func BenchmarkDeepDispatch(b *testing.B) { benchNamed(b, "DeepDispatch") }
+func BenchmarkObjects(b *testing.B)      { benchNamed(b, "Objects") }
+func BenchmarkBlocks(b *testing.B)       { benchNamed(b, "Blocks") }
+func BenchmarkHashSymbols(b *testing.B)  { benchNamed(b, "HashSymbols") }
+func BenchmarkHashStrings(b *testing.B)  { benchNamed(b, "HashStrings") }

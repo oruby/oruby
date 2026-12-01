@@ -12,16 +12,63 @@ import (
 // value types hash by content (String by bytes, Integer/Float/Symbol by
 // value); other objects hash by identity unless their class defines
 // #hash, in which case #hash and #eql? are called.
+//
+// The entries are one slice in insertion order; a deleted entry's key is
+// undef until the slice is compacted. How a key is found depends on what
+// kind of keys the Hash has held (kind), because nearly every Hash has one
+// kind (Symbols: keyword arguments, options, literals; Strings: headers,
+// params, JSON objects; Integers: ids, counters):
+//
+//   - only Symbols, or only Integers: up to hashScanMax entries a scan
+//     comparing the payload, then an index by it (numIdx);
+//   - only Strings: a scan comparing bytes, then an index by the bytes
+//     (strIdx; a lookup converts without allocating);
+//   - anything else (mixed): each entry's hashKey beside it (hks, so #hash
+//     runs once per key); a scan of those, then an index by hashKey (gen),
+//     whose entries sharing a key (objects with their own #hash) are
+//     chained in next.
+//
+// A Symbol, Integer or String Hash becomes mixed, for good, when a key of another
+// kind is added. A small Hash has no index at all, as MRI's ar_table:
+// a new Hash allocates nothing until its first key, then one slice (two
+// when mixed).
 type RHash struct {
 	RBasic
-	keys    []Value
-	vals    []Value
-	live    []bool
+	ents    []hashEntry
 	nlive   int
-	idx     map[hashKey][]int
+	dead    int
+	kind    uint8
+	ix      *hashIndex // nil for a small Symbol, Integer or String Hash
 	ifnone  Value
 	defProc *RProc
 }
+
+// hashIndex is the part of a Hash only a large or mixed one uses, apart so
+// that the many small ones stay small (96 bytes instead of 192).
+type hashIndex struct {
+	numIdx map[uint64]int32
+	strIdx map[string]int32
+	hks    []hashKey         // mixed: the key of each entry
+	gen    map[hashKey]int32 // mixed: newest entry with that key
+	next   []int32           // mixed: next older entry with the same key, -1 for none
+}
+
+type hashEntry struct {
+	k, v Value
+}
+
+// Hash key kinds (RHash.kind).
+const (
+	hashEmpty uint8 = iota
+	hashSyms
+	hashInts
+	hashStrs
+	hashMixed
+)
+
+// hashScanMax is the most entries a Hash finds keys in by scanning: below it
+// a scan beats a Go map (1.7 vs 3.5 ns for 8 Symbols).
+const hashScanMax = 8
 
 func (h *RHash) Value() Value { return objValue(&h.RBasic) }
 
@@ -33,9 +80,18 @@ type hashKey struct {
 }
 
 func newHash(mrb *MrbState) *RHash {
-	h := &RHash{idx: make(map[hashKey][]int)}
+	h := &RHash{}
 	h.tt = MrbTTHash
 	h.c = mrb.hashClass
+	return h
+}
+
+// newHashCap makes a Hash with room for n entries (a literal of n pairs).
+func newHashCap(mrb *MrbState, n int) *RHash {
+	h := newHash(mrb)
+	if n > 0 {
+		h.ents = make([]hashEntry, 0, n)
+	}
 	return h
 }
 
@@ -75,7 +131,7 @@ func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
 		return hashKey{tt: MrbTTArray, s: string(sb)}, true
 	}
 	// objects with a user #hash
-	if m, owner := mrb.FindMethod(mrb.ClassOf(k), mrb.sym.hash); m.Defined() && m.Proc != nil && realOwner(owner) != mrb.kernelModule {
+	if m, owner := mrb.FindMethod(mrb.ClassOf(k), mrb.sym.hash); m.Defined() && m.rubyCode() && realOwner(owner) != mrb.kernelModule {
 		if v, err := mrb.Funcall(k, "hash"); err == nil && v.tt == MrbTTInteger {
 			return hashKey{tt: MrbTTObject, n: v.n, s: "#"}, false
 		}
@@ -87,14 +143,81 @@ func unsafeBytes(n uint64) []byte {
 	return []byte{byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24), byte(n >> 32), byte(n >> 40), byte(n >> 48), byte(n >> 56)}
 }
 
+// find returns the entry index of key k, or -1.
 func (h *RHash) find(mrb *MrbState, k Value) int {
-	hk, exact := mrb.keyOf(k)
-	for _, i := range h.idx[hk] {
-		if !h.live[i] {
-			continue
+	switch h.kind {
+	case hashEmpty:
+		return -1
+	case hashSyms:
+		if k.tt != MrbTTSymbol {
+			return -1
 		}
-		if exact || mrb.eql(h.keys[i], k) {
+		return h.findNum(k)
+	case hashInts:
+		if k.tt != MrbTTInteger {
+			return -1
+		}
+		return h.findNum(k)
+	case hashStrs:
+		if k.tt != MrbTTString {
+			return -1
+		}
+		return h.findStr(k)
+	}
+	hk, exact := mrb.keyOf(k)
+	return h.findMixed(mrb, k, hk, exact)
+}
+
+// findNum finds a Symbol in a Symbol Hash or an Integer in an Integer
+// Hash: by its payload.
+func (h *RHash) findNum(k Value) int {
+	if h.ix != nil {
+		if i, ok := h.ix.numIdx[k.n]; ok {
+			return int(i)
+		}
+		return -1
+	}
+	for i := range h.ents {
+		// a deleted entry's key is undef, so it never matches
+		if e := &h.ents[i]; e.k.n == k.n && e.k.tt == k.tt {
 			return i
+		}
+	}
+	return -1
+}
+
+func (h *RHash) findStr(k Value) int {
+	b := k.str().b
+	if h.ix != nil {
+		if i, ok := h.ix.strIdx[string(b)]; ok {
+			return int(i)
+		}
+		return -1
+	}
+	for i := range h.ents {
+		if e := &h.ents[i]; e.k.tt == MrbTTString && string(e.k.str().b) == string(b) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
+	if h.ix.gen == nil {
+		for i := range h.ents {
+			if h.ix.hks[i] == hk && h.ents[i].k.tt != MrbTTUndef && (exact || mrb.eql(h.ents[i].k, k)) {
+				return i
+			}
+		}
+		return -1
+	}
+	i, ok := h.ix.gen[hk]
+	if !ok {
+		return -1
+	}
+	for ; i >= 0; i = h.ix.next[i] {
+		if e := &h.ents[i]; e.k.tt != MrbTTUndef && (exact || mrb.eql(e.k, k)) {
+			return int(i)
 		}
 	}
 	return -1
@@ -102,27 +225,162 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 
 func (h *RHash) get(mrb *MrbState, k Value) (Value, bool) {
 	if i := h.find(mrb, k); i >= 0 {
-		return h.vals[i], true
+		return h.ents[i].v, true
 	}
 	return nilValue, false
 }
 
-func (h *RHash) set(mrb *MrbState, k, v Value) {
-	if i := h.find(mrb, k); i >= 0 {
-		h.vals[i] = v
-		return
-	}
+// hashKeyCopy is the key a Hash stores for k: an unfrozen String is copied
+// and frozen.
+func (mrb *MrbState) hashKeyCopy(k Value) Value {
 	if k.tt == MrbTTString && !k.basic().frozen {
-		// a String key is copied and frozen
 		k = mrb.StrNewBytes(k.str().b)
 		k.basic().frozen = true
 	}
-	hk, _ := mrb.keyOf(k)
-	h.idx[hk] = append(h.idx[hk], len(h.keys))
-	h.keys = append(h.keys, k)
-	h.vals = append(h.vals, v)
-	h.live = append(h.live, true)
+	return k
+}
+
+func (h *RHash) set(mrb *MrbState, k, v Value) {
+	switch {
+	case k.tt == MrbTTSymbol && (h.kind == hashSyms || h.kind == hashEmpty),
+		k.tt == MrbTTInteger && (h.kind == hashInts || h.kind == hashEmpty):
+		if i := h.findNum(k); i >= 0 {
+			h.ents[i].v = v
+			return
+		}
+		if k.tt == MrbTTSymbol {
+			h.kind = hashSyms
+		} else {
+			h.kind = hashInts
+		}
+		i := h.push(k, v)
+		if h.ix != nil {
+			h.ix.numIdx[k.n] = int32(i)
+		} else if len(h.ents) > hashScanMax {
+			h.reindex(mrb)
+		}
+		return
+	case k.tt == MrbTTString && (h.kind == hashStrs || h.kind == hashEmpty):
+		if i := h.findStr(k); i >= 0 {
+			h.ents[i].v = v
+			return
+		}
+		h.kind = hashStrs
+		k = mrb.hashKeyCopy(k)
+		i := h.push(k, v)
+		if h.ix != nil {
+			h.ix.strIdx[string(k.str().b)] = int32(i)
+		} else if len(h.ents) > hashScanMax {
+			h.reindex(mrb)
+		}
+		return
+	}
+	if h.kind != hashMixed {
+		h.kind = hashMixed
+		h.reindex(mrb)
+	}
+	hk, exact := mrb.keyOf(k)
+	if i := h.findMixed(mrb, k, hk, exact); i >= 0 {
+		h.ents[i].v = v
+		return
+	}
+	k = mrb.hashKeyCopy(k)
+	i := h.push(k, v)
+	h.ix.hks = append(h.ix.hks, hk)
+	if h.ix.gen != nil {
+		h.link(hk, i)
+	} else if len(h.ents) > hashScanMax {
+		h.reindex(mrb)
+	}
+}
+
+// push appends an entry (the capacity doubles, at least 4) and returns its index.
+func (h *RHash) push(k, v Value) int {
+	if len(h.ents) == cap(h.ents) {
+		c := 2 * cap(h.ents)
+		if c < 4 {
+			c = 4
+		}
+		ne := make([]hashEntry, len(h.ents), c)
+		copy(ne, h.ents)
+		h.ents = ne
+	}
+	h.ents = append(h.ents, hashEntry{k, v})
 	h.nlive++
+	return len(h.ents) - 1
+}
+
+// link chains entry i into the mixed index under hk.
+func (h *RHash) link(hk hashKey, i int) {
+	for len(h.ix.next) < i {
+		h.ix.next = append(h.ix.next, -1) // entries made before the Hash was mixed are indexed by reindex
+	}
+	prev, ok := h.ix.gen[hk]
+	if !ok {
+		prev = -1
+	}
+	h.ix.next = append(h.ix.next[:i], prev)
+	h.ix.gen[hk] = int32(i)
+}
+
+// reindex rebuilds the index for the Hash's kind and size: none for a
+// small Symbol or String Hash. The index is made for at least 16 entries:
+// the one place an initial capacity pays (a small Hash never gets one).
+func (h *RHash) reindex(mrb *MrbState) {
+	if h.kind == hashMixed {
+		if h.ix == nil {
+			h.ix = &hashIndex{}
+		}
+		h.ix.numIdx, h.ix.strIdx, h.ix.gen, h.ix.next = nil, nil, nil, nil
+	} else {
+		h.ix = nil
+	}
+	n := max(2*h.nlive, 16)
+	switch h.kind {
+	case hashSyms, hashInts:
+		if len(h.ents) <= hashScanMax {
+			return
+		}
+		h.ix = &hashIndex{numIdx: make(map[uint64]int32, n)}
+		for i, e := range h.ents {
+			if e.k.tt != MrbTTUndef {
+				h.ix.numIdx[e.k.n] = int32(i)
+			}
+		}
+	case hashStrs:
+		if len(h.ents) <= hashScanMax {
+			return
+		}
+		h.ix = &hashIndex{strIdx: make(map[string]int32, n)}
+		for i, e := range h.ents {
+			if e.k.tt != MrbTTUndef {
+				h.ix.strIdx[string(e.k.str().b)] = int32(i)
+			}
+		}
+	case hashMixed:
+		if len(h.ix.hks) != len(h.ents) {
+			// just became mixed: the keys so far are Symbols or Strings,
+			// whose hashKey runs no Ruby code
+			h.ix.hks = make([]hashKey, len(h.ents), cap(h.ents))
+			for i, e := range h.ents {
+				if e.k.tt != MrbTTUndef {
+					h.ix.hks[i], _ = mrb.keyOf(e.k)
+				}
+			}
+		}
+		if len(h.ents) <= hashScanMax {
+			return
+		}
+		h.ix.gen = make(map[hashKey]int32, n)
+		h.ix.next = make([]int32, 0, cap(h.ents))
+		for i, e := range h.ents {
+			if e.k.tt == MrbTTUndef {
+				h.ix.next = append(h.ix.next, -1)
+				continue
+			}
+			h.link(h.ix.hks[i], i)
+		}
+	}
 }
 
 func (h *RHash) delete(mrb *MrbState, k Value) (Value, bool) {
@@ -130,42 +388,62 @@ func (h *RHash) delete(mrb *MrbState, k Value) (Value, bool) {
 	if i < 0 {
 		return nilValue, false
 	}
-	v := h.vals[i]
-	h.live[i] = false
-	h.keys[i], h.vals[i] = nilValue, nilValue
+	e := &h.ents[i]
+	v := e.v
+	switch {
+	case h.ix != nil && h.ix.numIdx != nil:
+		delete(h.ix.numIdx, e.k.n)
+	case h.ix != nil && h.ix.strIdx != nil:
+		delete(h.ix.strIdx, string(e.k.str().b))
+	}
+	// in a mixed index the entry stays in its chain, skipped as deleted
+	*e = hashEntry{k: undefValue}
 	h.nlive--
+	h.dead++
 	if h.nlive == 0 {
 		h.clear()
-	} else if len(h.keys) > 32 && h.nlive < len(h.keys)/2 {
+	} else if h.dead > hashScanMax && h.dead > len(h.ents)/2 {
 		h.compact(mrb)
 	}
 	return v, true
 }
 
 func (h *RHash) clear() {
-	h.keys, h.vals, h.live = nil, nil, nil
-	h.nlive = 0
-	h.idx = make(map[hashKey][]int)
+	h.ents = nil
+	h.nlive, h.dead = 0, 0
+	h.kind = hashEmpty
+	h.ix = nil
 }
 
+// compact drops deleted entries and rebuilds the index.
 func (h *RHash) compact(mrb *MrbState) {
-	keys, vals := h.keys, h.vals
-	live := h.live
-	h.clear()
-	for i := range keys {
-		if live[i] {
-			h.set(mrb, keys[i], vals[i])
+	live := make([]hashEntry, 0, max(h.nlive, 4))
+	var hks []hashKey
+	if h.kind == hashMixed {
+		hks = make([]hashKey, 0, cap(live))
+	}
+	for i, e := range h.ents {
+		if e.k.tt != MrbTTUndef {
+			live = append(live, e)
+			if hks != nil {
+				hks = append(hks, h.ix.hks[i])
+			}
 		}
 	}
+	h.ents, h.dead = live, 0
+	if hks != nil {
+		h.ix.hks = hks
+	}
+	h.reindex(mrb)
 }
 
 func (h *RHash) size() int { return h.nlive }
 
 func (h *RHash) keyAt(n int) Value {
-	for i := range h.keys {
-		if h.live[i] {
+	for _, e := range h.ents {
+		if e.k.tt != MrbTTUndef {
 			if n == 0 {
-				return h.keys[i]
+				return e.k
 			}
 			n--
 		}
@@ -173,10 +451,11 @@ func (h *RHash) keyAt(n int) Value {
 	return nilValue
 }
 
-// each calls f for each pair in order; f returns false to stop.
+// each calls f for each pair in order; f returns false to stop. Entries
+// added by f are visited too.
 func (h *RHash) each(f func(k, v Value) bool) {
-	for i := 0; i < len(h.keys); i++ {
-		if h.live[i] && !f(h.keys[i], h.vals[i]) {
+	for i := 0; i < len(h.ents); i++ {
+		if e := h.ents[i]; e.k.tt != MrbTTUndef && !f(e.k, e.v) {
 			return
 		}
 	}
@@ -184,8 +463,20 @@ func (h *RHash) each(f func(k, v Value) bool) {
 
 func (mrb *MrbState) hashDup(v Value) Value {
 	src := v.hash()
-	h := newHash(mrb)
-	src.each(func(k, x Value) bool { h.set(mrb, k, x); return true })
+	h := newHashCap(mrb, src.nlive)
+	if src.kind == hashMixed {
+		h.ix = &hashIndex{hks: make([]hashKey, 0, src.nlive)}
+	}
+	for i, e := range src.ents {
+		if e.k.tt != MrbTTUndef {
+			h.ents = append(h.ents, e)
+			if src.kind == hashMixed {
+				h.ix.hks = append(h.ix.hks, src.ix.hks[i])
+			}
+		}
+	}
+	h.nlive, h.kind = src.nlive, src.kind
+	h.reindex(mrb)
 	return h.Value()
 }
 

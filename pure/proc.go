@@ -9,6 +9,8 @@ const (
 	procOrphan = 512
 	procScope  = 2048
 	procCref   = 16384
+	// procMethodBody: the copy of a block define_method made a method body
+	procMethodBody = 32768
 )
 
 // RProc is a Proc: a bytecode body (irep) or a Go function, its lexically
@@ -21,6 +23,8 @@ type RProc struct {
 	upper *RProc
 	env   *REnv
 	tc    *RClass
+	// aot is the compiled block behind fn (aot_call.go)
+	aot *aotBlock
 }
 
 func (p *RProc) Value() Value { return objValue(&p.RBasic) }
@@ -201,6 +205,13 @@ func (mrb *MrbState) symbolProc(mid MrbSym) *RProc {
 // "given class" of instance_exec/class_eval blocks).
 func (mrb *MrbState) CallProcUnder(p *RProc, self Value, tc *RClass, args []Value) (Value, error) {
 	if p.irep == nil {
+		if p.aot != nil {
+			// a compiled block: it reads the given class from its frame's proc
+			q := *p
+			q.flags |= procScope
+			q.tc = tc
+			return mrb.CallProc(&q, self, args, nil)
+		}
 		return mrb.CallProc(p, self, args, nil)
 	}
 	// a copy of the proc whose scope is tc: `def` inside defines there

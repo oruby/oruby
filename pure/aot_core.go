@@ -1,0 +1,1527 @@
+// Primitives for compiled code: values, core-method guards, AotOp, variables, Array/Hash/String fast paths.
+// Port of: none (oruby's goaot.go and goaot_fast.go over this runtime; the ops follow src/vm.c)
+
+package pure
+
+import (
+	"bytes"
+	"math"
+	"math/big"
+	"strconv"
+	"unicode/utf8"
+	"unsafe"
+)
+
+// --- values --------------------------------------------------------------------
+
+// AotInt is the payload of an Integer.
+func AotInt(v Value) int64 { return int64(v.n) }
+
+// AotFixnum makes an Integer.
+func AotFixnum(n int64) Value { return Value{tt: MrbTTInteger, n: uint64(n)} }
+
+// AotFloat is the payload of a Float.
+func AotFloat(v Value) float64 { return math.Float64frombits(v.n) }
+
+// AotF64 converts IEEE 754 bits (exact float literals).
+func AotF64(bits uint64) float64 { return math.Float64frombits(bits) }
+
+// AotFloatValue makes a Float.
+func (mrb *MrbState) AotFloatValue(f float64) Value { return FloatValue(f) }
+
+// AotIsNil reports nil.
+func (v Value) AotIsNil() bool { return v.tt == MrbTTFalse && v.n == 0 }
+
+// Float64 is the payload of a Float (an Integer converted).
+func (v Value) Float64() float64 { return v.Float() }
+
+// Bool is Ruby truthiness.
+func (v Value) Bool() bool { return v.tt != MrbTTFalse }
+
+// Int64 is the payload of an Integer.
+func (v Value) Int64() int64 { return v.Int() }
+
+// Symbol is the payload of a Symbol.
+func (v Value) Symbol() MrbSym { return v.Sym() }
+
+// Pointer is the address of a heap object (0 for immediates).
+func (v Value) Pointer() uintptr { return uintptr(v.p) }
+
+// IsHash reports a Hash.
+func (v Value) IsHash() bool { return v.tt == MrbTTHash }
+
+// NilValue & co. as methods, the cgo package's spelling.
+func (mrb *MrbState) NilValue() Value           { return nilValue }
+func (mrb *MrbState) TrueValue() Value          { return trueValue }
+func (mrb *MrbState) FalseValue() Value         { return falseValue }
+func (mrb *MrbState) BoolValue(b bool) Value    { return BoolValue(b) }
+func (mrb *MrbState) FixnumValue(n int64) Value { return IntValue(n) }
+func (mrb *MrbState) FloatValue(f float64) Value {
+	return FloatValue(f)
+}
+func (mrb *MrbState) SymbolValue(s MrbSym) Value { return SymbolValue(s) }
+
+// AotSym makes a Symbol.
+func (mrb *MrbState) AotSym(sym MrbSym) Value { return SymbolValue(sym) }
+
+// AotBigInt makes an Integer from a bigint literal (digits in |base|; a
+// negative base is a negative number).
+func (mrb *MrbState) AotBigInt(digits string, base int8) Value {
+	b := int(base)
+	neg := b < 0
+	if neg {
+		b = -b
+	}
+	z, ok := new(big.Int).SetString(digits, b)
+	if !ok {
+		return nilValue
+	}
+	if neg {
+		z.Neg(z)
+	}
+	return mrb.bigValue(z)
+}
+
+// --- core method guards --------------------------------------------------------------
+
+// AotCoreID names a builtin method compiled code runs inline while it is the
+// method in force.
+type AotCoreID int
+
+const (
+	AotCoreAryEach AotCoreID = iota
+	AotCoreAryLen
+	AotCoreArySize
+	AotCoreAryEmpty
+	AotCoreAryFirst
+	AotCoreAryLast
+	AotCoreAryIdx
+	AotCoreAryMap
+	AotCoreAryCollect
+	AotCoreArySelect
+	AotCoreAryEachWithIndex
+	AotCoreArySum
+	AotCoreAryInject
+	AotCoreAryReduce
+	AotCoreIntTimes
+	AotCoreIntUpto
+	AotCoreIntDownto
+	AotCoreIntStep
+	AotCoreRangeEach
+	AotCoreStrBytesize
+	AotCoreStrLen
+	AotCoreStrSize
+	AotCoreStrEmpty
+	AotCoreStrGetbyte
+	AotCoreStrOrd
+	AotCoreStrStartWith
+	AotCoreStrEndWith
+	AotCoreStrInclude
+	AotCoreStrNeq
+	AotCoreStrConcat
+	AotCoreStrStrip
+	AotCoreStrDowncase
+	AotCoreStrUpcase
+	AotCoreStrGsub
+	AotCoreStrSplit
+	AotCoreTrueNot
+	AotCoreFalseNot
+	AotCoreNilNot
+	AotCoreObjNilP
+	AotCoreNilNilP
+	AotCoreTrueNilP
+	AotCoreFalseNilP
+	AotCoreHashSize
+	AotCoreHashLength
+	AotCoreHashEmpty
+	AotCoreHashKeyP
+	AotCoreHashHasKeyP
+	AotCoreMathSqrt
+	AotCoreMathSin
+	AotCoreMathCos
+	AotCoreMathTan
+	AotCoreMathLog
+	AotCoreMathLog2
+	AotCoreMathLog10
+	AotCoreMathExp
+	AotCoreMathHypot
+	AotCoreAryNew
+	AotCoreAryInit
+	AotCoreAryPush
+	AotCoreIntToS
+	AotCoreStrPlus
+	AotCoreHashNew
+	AotCoreHashInit
+	AotCoreProcCall
+	AotCoreStrAdd
+	AotCoreStrEq
+	AotCoreObjIsA
+	aotCoreCount
+)
+
+// AotIdxSlot names an indexing builtin (Array#[] & co.) compiled code runs
+// inline for an exact instance of its core class.
+type AotIdxSlot int
+
+const (
+	AotIdxAryAref AotIdxSlot = iota
+	AotIdxHashAref
+	AotIdxStrAref
+	AotIdxAryAset
+	AotIdxHashAset
+	AotIdxStrAset
+	AotIdxStrAdd
+	AotIdxStrEq
+	aotIdxCount
+)
+
+// aotCoreSlot is a builtin as it was when compiled code started: the
+// receiver class it is for, the method's Go function and owner, and the
+// class serial at which it was last confirmed to be the method in force.
+type aotCoreSlot struct {
+	cls    *RClass
+	recv   unsafe.Pointer // the receiver itself, for a module function (Math.sqrt, Array.new)
+	mid    MrbSym
+	fn     unsafe.Pointer
+	owner  *RClass
+	serial uint32
+}
+
+// methodIdentity identifies a method body: its Go function or its Proc.
+func methodIdentity(m Method) unsafe.Pointer {
+	if m.Func != nil {
+		return *(*unsafe.Pointer)(unsafe.Pointer(&m.Func))
+	}
+	return unsafe.Pointer(m.Proc)
+}
+
+func (mrb *MrbState) aotCoreReg(s *aotCoreSlot, cls *RClass, name string) {
+	if cls == nil {
+		return
+	}
+	mid := mrb.Intern(name)
+	m, owner := mrb.FindMethod(cls, mid)
+	if !m.Defined() || m.aot != nil {
+		return
+	}
+	*s = aotCoreSlot{cls: cls, mid: mid, fn: methodIdentity(m), owner: owner, serial: cls.serial}
+}
+
+func (mrb *MrbState) aotInitCore() {
+	st := mrb.aot
+	reg := func(id AotCoreID, cls *RClass, name string) { mrb.aotCoreReg(&st.core[id], cls, name) }
+	ac, sc, hc, ic := mrb.arrayClass, mrb.stringClass, mrb.hashClass, mrb.integerClass
+	for _, x := range []struct {
+		id   AotCoreID
+		cls  *RClass
+		name string
+	}{
+		{AotCoreAryEach, ac, "each"}, {AotCoreAryLen, ac, "length"}, {AotCoreArySize, ac, "size"},
+		{AotCoreAryEmpty, ac, "empty?"}, {AotCoreAryFirst, ac, "first"}, {AotCoreAryLast, ac, "last"},
+		{AotCoreAryIdx, ac, "[]"}, {AotCoreAryMap, ac, "map"}, {AotCoreAryCollect, ac, "collect"},
+		{AotCoreArySelect, ac, "select"}, {AotCoreAryEachWithIndex, ac, "each_with_index"},
+		{AotCoreArySum, ac, "sum"}, {AotCoreAryInject, ac, "inject"}, {AotCoreAryReduce, ac, "reduce"},
+		{AotCoreAryInit, ac, "initialize"}, {AotCoreAryPush, ac, "push"},
+		{AotCoreIntTimes, ic, "times"}, {AotCoreIntUpto, ic, "upto"}, {AotCoreIntDownto, ic, "downto"},
+		{AotCoreIntStep, ic, "step"}, {AotCoreIntToS, ic, "to_s"}, {AotCoreRangeEach, mrb.rangeClass, "each"},
+		{AotCoreStrBytesize, sc, "bytesize"}, {AotCoreStrLen, sc, "length"}, {AotCoreStrSize, sc, "size"},
+		{AotCoreStrEmpty, sc, "empty?"}, {AotCoreStrGetbyte, sc, "getbyte"}, {AotCoreStrOrd, sc, "ord"},
+		{AotCoreStrStartWith, sc, "start_with?"}, {AotCoreStrEndWith, sc, "end_with?"},
+		{AotCoreStrInclude, sc, "include?"}, {AotCoreStrNeq, sc, "!="}, {AotCoreStrConcat, sc, "<<"},
+		{AotCoreStrStrip, sc, "strip"}, {AotCoreStrDowncase, sc, "downcase"}, {AotCoreStrUpcase, sc, "upcase"},
+		{AotCoreStrGsub, sc, "gsub"}, {AotCoreStrSplit, sc, "split"}, {AotCoreStrPlus, sc, "+@"},
+		{AotCoreStrAdd, sc, "+"}, {AotCoreStrEq, sc, "=="},
+		{AotCoreTrueNot, mrb.trueClass, "!"}, {AotCoreFalseNot, mrb.falseClass, "!"}, {AotCoreNilNot, mrb.nilClass, "!"},
+		{AotCoreObjNilP, mrb.objectClass, "nil?"}, {AotCoreNilNilP, mrb.nilClass, "nil?"},
+		{AotCoreTrueNilP, mrb.trueClass, "nil?"}, {AotCoreFalseNilP, mrb.falseClass, "nil?"},
+		{AotCoreObjIsA, mrb.objectClass, "is_a?"},
+		{AotCoreHashSize, hc, "size"}, {AotCoreHashLength, hc, "length"}, {AotCoreHashEmpty, hc, "empty?"},
+		{AotCoreHashKeyP, hc, "key?"}, {AotCoreHashHasKeyP, hc, "has_key?"}, {AotCoreHashInit, hc, "initialize"},
+		{AotCoreProcCall, mrb.procClass, "call"},
+	} {
+		reg(x.id, x.cls, x.name)
+	}
+	// module functions: the slot is for that receiver (Math, Array, Hash) and
+	// its singleton class
+	modFn := func(id AotCoreID, recv *RClass, name string) {
+		if recv == nil {
+			return
+		}
+		cls := mrb.ClassOf(recv.Value())
+		mrb.aotCoreReg(&st.core[id], cls, name)
+		st.core[id].recv = unsafe.Pointer(recv)
+	}
+	modFn(AotCoreAryNew, ac, "new")
+	modFn(AotCoreHashNew, hc, "new")
+	if mv := mrb.constGetOpt(mrb.objectClass, mrb.Intern("Math")); mv.tt == MrbTTModule {
+		m := mv.class()
+		for _, x := range []struct {
+			id   AotCoreID
+			name string
+		}{{AotCoreMathSqrt, "sqrt"}, {AotCoreMathSin, "sin"}, {AotCoreMathCos, "cos"}, {AotCoreMathTan, "tan"},
+			{AotCoreMathLog, "log"}, {AotCoreMathLog2, "log2"}, {AotCoreMathLog10, "log10"},
+			{AotCoreMathExp, "exp"}, {AotCoreMathHypot, "hypot"}} {
+			modFn(x.id, m, x.name)
+		}
+	}
+	idx := func(s AotIdxSlot, cls *RClass, name string) { mrb.aotCoreReg(&st.idx[s], cls, name) }
+	idx(AotIdxAryAref, ac, "[]")
+	idx(AotIdxHashAref, hc, "[]")
+	idx(AotIdxStrAref, sc, "[]")
+	idx(AotIdxAryAset, ac, "[]=")
+	idx(AotIdxHashAset, hc, "[]=")
+	idx(AotIdxStrAset, sc, "[]=")
+	idx(AotIdxStrAdd, sc, "+")
+	idx(AotIdxStrEq, sc, "==")
+}
+
+// inForce reports whether the slot's builtin is still what a lookup of its
+// name from cls (its class, or a subclass's lookup start) finds.
+func (mrb *MrbState) inForce(s *aotCoreSlot, cls *RClass) bool {
+	if cls.serial == s.serial {
+		return true
+	}
+	m, owner := mrb.FindMethod(cls, s.mid)
+	if !m.Defined() || owner != s.owner || methodIdentity(m) != s.fn {
+		return false
+	}
+	s.serial = cls.serial
+	return true
+}
+
+// AotCoreOK reports whether calling core method id on recv runs the builtin:
+// recv is an exact instance of its class (or the very module, for Math.sqrt
+// and the like) and nothing redefined it.
+func (mrb *MrbState) AotCoreOK(id AotCoreID, recv Value) bool {
+	st := mrb.aot
+	if st == nil || uint(id) >= uint(aotCoreCount) {
+		return false
+	}
+	s := &st.core[id]
+	if s.cls == nil {
+		return false
+	}
+	if s.recv != nil && recv.p != s.recv {
+		return false
+	}
+	if mrb.ClassOf(recv) != s.cls {
+		return false
+	}
+	return mrb.inForce(s, s.cls)
+}
+
+// AotCoreClassOK reports whether core method id is still the builtin.
+func (mrb *MrbState) AotCoreClassOK(id AotCoreID) bool {
+	st := mrb.aot
+	if st == nil || uint(id) >= uint(aotCoreCount) {
+		return false
+	}
+	s := &st.core[id]
+	return s.cls != nil && mrb.inForce(s, s.cls)
+}
+
+// AotIdxOK reports whether recv is an exact instance of the slot's core class
+// and its builtin is the method in force.
+func (mrb *MrbState) AotIdxOK(slot AotIdxSlot, recv Value) bool {
+	if recv.tt <= MrbTTCptr || mrb.aot == nil {
+		return false
+	}
+	s := &mrb.aot.idx[slot]
+	return s.cls != nil && recv.basic().c == s.cls && mrb.inForce(s, s.cls)
+}
+
+// AotIdxArmed reports whether the slot's builtin is still the method in force.
+func (mrb *MrbState) AotIdxArmed(slot AotIdxSlot) bool {
+	if mrb.aot == nil {
+		return false
+	}
+	s := &mrb.aot.idx[slot]
+	return s.cls != nil && mrb.inForce(s, s.cls)
+}
+
+// AotIntrinsicID names a Go-extension method of the cgo build (goext/); this
+// runtime has none, so every intrinsic fast path falls back to a call.
+type AotIntrinsicID int
+
+const (
+	AotIntrinsicFastBlank AotIntrinsicID = iota
+	AotIntrinsicFastBlankAs
+	AotIntrinsicEscapeHTML
+	AotIntrinsicEscapeURL
+	AotIntrinsicXXH32
+	AotIntrinsicXXH64
+	AotIntrinsicZstdCompress
+	AotIntrinsicZstdDecompress
+	AotIntrinsicBrotliDeflate
+	AotIntrinsicBrotliInflate
+	AotIntrinsicOjStrictLoad
+	AotIntrinsicOjDump
+)
+
+// AotIntrinsicOK reports whether a Go-extension intrinsic applies (never here).
+func (mrb *MrbState) AotIntrinsicOK(id AotIntrinsicID, recv Value) bool { return false }
+
+// AotIntrinsicFlag reads an intrinsic's runtime flag.
+func (mrb *MrbState) AotIntrinsicFlag(id AotIntrinsicID) bool { return false }
+
+// AotIsA is Kernel#is_a? while it is the builtin.
+func (mrb *MrbState) AotIsA(recv, mod Value) (Value, bool) {
+	st := mrb.aot
+	if st == nil {
+		return nilValue, false
+	}
+	s := &st.core[AotCoreObjIsA]
+	if s.cls == nil || !mrb.inForce(s, mrb.ClassOf(recv)) {
+		return nilValue, false
+	}
+	c := mod.Class()
+	if c == nil {
+		return nilValue, false
+	}
+	return BoolValue(mrb.IsKindOf(recv, c)), true
+}
+
+// AotRescueP is the class test of a rescue clause.
+func (mrb *MrbState) AotRescueP(exc, mod Value) (Value, bool) {
+	if mod.tt != MrbTTClass && mod.tt != MrbTTModule {
+		return nilValue, false
+	}
+	return BoolValue(exc.tt != MrbTTBreak && mrb.IsKindOf(exc, mod.class())), true
+}
+
+// AotNilP is nil? while it is the builtin.
+func (mrb *MrbState) AotNilP(recv Value) (Value, bool) {
+	st := mrb.aot
+	if st == nil {
+		return nilValue, false
+	}
+	var s *aotCoreSlot
+	switch {
+	case recv.IsNil():
+		s = &st.core[AotCoreNilNilP]
+	case recv.tt == MrbTTTrue:
+		s = &st.core[AotCoreTrueNilP]
+	case recv.tt == MrbTTFalse:
+		s = &st.core[AotCoreFalseNilP]
+	default:
+		s = &st.core[AotCoreObjNilP]
+	}
+	if s.cls == nil || !mrb.inForce(s, mrb.ClassOf(recv)) {
+		return nilValue, false
+	}
+	return BoolValue(recv.IsNil()), true
+}
+
+// --- AotOp: primitive operations that can raise ---------------------------------------
+
+// AotOp codes.
+const (
+	AotOpConstGet = iota + 1
+	AotOpConstSet
+	AotOpCVGet
+	AotOpCVSet
+	AotOpIVSet
+	AotOpDefineClass
+	AotOpDefineModule
+	AotOpSingletonClass
+	AotOpAryCat
+	AotOpAryPush
+	AotOpArySplat
+	AotOpArySet
+	AotOpHashSet
+	AotOpHashGet
+	AotOpHashCat
+	AotOpStrCat
+	AotOpRangeNew
+	AotOpIntern
+	AotOpAlias
+	AotOpUndef
+	AotOpToProc
+	AotOpRescueP
+	AotOpGVSet
+	AotOpArgnumError
+	AotOpRaise
+	AotOpYield
+	AotOpMethodAdded
+	AotOpNoMatch
+	AotOpLocalJump
+	AotOpHashDup
+	AotOpKArg
+	AotOpKeyEnd
+	AotOpEnsureAry
+	AotOpEnsureHash
+	AotOpEnsureStr
+	AotOpNoBlockError
+	AotOpConstGetVM
+)
+
+// AotOp performs a primitive operation; an exception is left pending.
+func (mrb *MrbState) AotOp(op int, a, b, c Value, sym MrbSym) Value {
+	v, err := mrb.aotOp(op, a, b, c, sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return nilValue
+	}
+	return v
+}
+
+func (mrb *MrbState) aotClassArg(v Value) (*RClass, error) {
+	if c := v.Class(); c != nil {
+		return c, nil
+	}
+	return nil, mrb.errorf(mrb.typeError, "%s is not a class/module", mrb.inspectString(v))
+}
+
+func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
+	switch op {
+	case AotOpConstGet:
+		k, err := mrb.aotClassArg(a)
+		if err != nil {
+			return nilValue, err
+		}
+		return mrb.ConstGet(k, sym)
+	case AotOpConstGetVM:
+		k, err := mrb.aotClassArg(a)
+		if err != nil {
+			return nilValue, err
+		}
+		if v := mrb.constGetOpt(k, sym); !v.IsUndef() {
+			return v, nil
+		}
+		if v, ok := mrb.objectClass.iv.get(sym); ok {
+			return v, nil
+		}
+		return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(sym))
+	case AotOpConstSet:
+		k, err := mrb.aotClassArg(a)
+		if err != nil {
+			return nilValue, err
+		}
+		mrb.ConstSet(k, sym, b)
+		return b, nil
+	case AotOpCVGet:
+		k, err := mrb.aotClassArg(a)
+		if err != nil {
+			return nilValue, err
+		}
+		return mrb.aotCVGet(k, sym)
+	case AotOpCVSet:
+		k, err := mrb.aotClassArg(a)
+		if err != nil {
+			return nilValue, err
+		}
+		mrb.aotCVSet(k, sym, b)
+		return b, nil
+	case AotOpIVSet:
+		return b, mrb.IVSet(a, sym, b)
+	case AotOpDefineClass:
+		k, err := mrb.defineClassVM(a, b, sym)
+		if err != nil {
+			return nilValue, err
+		}
+		return k.Value(), nil
+	case AotOpDefineModule:
+		k, err := mrb.defineModuleVM(a, sym)
+		if err != nil {
+			return nilValue, err
+		}
+		return k.Value(), nil
+	case AotOpSingletonClass:
+		k, err := mrb.SingletonClass(a)
+		if err != nil {
+			return nilValue, err
+		}
+		return k.Value(), nil
+	case AotOpAryCat:
+		splat, err := mrb.splat(b)
+		if err != nil {
+			return nilValue, err
+		}
+		if a.IsNil() {
+			return splat, nil
+		}
+		if a.tt != MrbTTArray {
+			return nilValue, mrb.errorf(mrb.typeError, "expected Array")
+		}
+		if a.basic().frozen {
+			return nilValue, mrb.frozenErr(a)
+		}
+		ary := a.ary()
+		ary.a = aryCat(ary.a, splat.ary().a)
+		return a, nil
+	case AotOpAryPush:
+		if a.tt != MrbTTArray {
+			return nilValue, mrb.errorf(mrb.typeError, "expected Array")
+		}
+		if a.basic().frozen {
+			return nilValue, mrb.frozenErr(a)
+		}
+		ary := a.ary()
+		ary.a = aryPush(ary.a, b)
+		return a, nil
+	case AotOpArySplat:
+		return mrb.splat(a)
+	case AotOpArySet:
+		if a.tt != MrbTTArray {
+			return nilValue, mrb.errorf(mrb.typeError, "expected Array")
+		}
+		if a.basic().frozen {
+			return nilValue, mrb.frozenErr(a)
+		}
+		ary := a.ary()
+		i := int(int64(c.n))
+		if i < 0 {
+			i += len(ary.a)
+			if i < 0 {
+				return nilValue, mrb.aryIndexTooSmall(int64(c.n), len(ary.a))
+			}
+		}
+		mrb.arySet(ary, i, b)
+		return b, nil
+	case AotOpHashSet:
+		if a.tt != MrbTTHash {
+			return nilValue, mrb.errorf(mrb.typeError, "expected Hash")
+		}
+		if a.basic().frozen {
+			return nilValue, mrb.frozenErr(a)
+		}
+		a.hash().set(mrb, b, c)
+		return c, nil
+	case AotOpHashGet:
+		return mrb.aotHashGet(a, b)
+	case AotOpHashCat:
+		if b.IsNil() {
+			return a, nil
+		}
+		if a.tt != MrbTTHash {
+			return nilValue, mrb.errorf(mrb.typeError, "expected Hash")
+		}
+		src := b
+		if src.tt != MrbTTHash {
+			v, err := mrb.convertType(src, MrbTTHash, "Hash", "to_hash")
+			if err != nil {
+				return nilValue, err
+			}
+			src = v
+		}
+		h := a.hash()
+		src.hash().each(func(k, v Value) bool { h.set(mrb, k, v); return true })
+		return a, nil
+	case AotOpStrCat:
+		if a.tt != MrbTTString {
+			return nilValue, mrb.errorf(mrb.typeError, "expected String")
+		}
+		s, err := mrb.objAsString(b)
+		if err != nil {
+			return nilValue, err
+		}
+		a.str().b = append(a.str().b, s...)
+		return a, nil
+	case AotOpRangeNew:
+		return mrb.RangeNew(a, b, c.Truthy()), nil
+	case AotOpIntern:
+		if a.tt != MrbTTString {
+			return nilValue, mrb.errorf(mrb.typeError, "expected String")
+		}
+		return SymbolValue(mrb.InternBytes(a.Bytes())), nil
+	case AotOpAlias:
+		k, err := mrb.aotClassArg(a)
+		if err != nil {
+			return nilValue, err
+		}
+		if err := mrb.AliasMethod(k, sym, b.Sym()); err != nil {
+			return nilValue, err
+		}
+		mrb.noteRedefinition(k, sym)
+		return nilValue, nil
+	case AotOpUndef:
+		k, err := mrb.aotClassArg(a)
+		if err != nil {
+			return nilValue, err
+		}
+		mrb.UndefMethod(k, sym)
+		mrb.noteRedefinition(k, sym)
+		return nilValue, nil
+	case AotOpToProc:
+		if a.IsNil() || a.tt == MrbTTProc {
+			return a, nil
+		}
+		return mrb.toProc(a)
+	case AotOpRescueP:
+		if b.tt != MrbTTClass && b.tt != MrbTTModule && b.tt != MrbTTSClass {
+			return nilValue, mrb.errorf(mrb.typeError, "class or module required for rescue clause")
+		}
+		return BoolValue(a.tt != MrbTTBreak && mrb.IsKindOf(a, b.class())), nil
+	case AotOpGVSet:
+		mrb.GVSet(sym, a)
+		return a, nil
+	case AotOpArgnumError:
+		return nilValue, mrb.argnumErrorRange(int(int64(a.n)), int(int64(b.n)), int(int64(c.n)))
+	case AotOpRaise:
+		if a.IsNil() {
+			mrb.exc = nil
+		} else {
+			mrb.exc = a.basic()
+		}
+		return nilValue, nil
+	case AotOpYield:
+		v, err := mrb.AotYield(a, b.Array())
+		if err != nil {
+			e := mrb.exc
+			mrb.exc = nil
+			return nilValue, &RubyError{mrb: mrb, exc: e}
+		}
+		return v, nil
+	case AotOpMethodAdded:
+		return nilValue, nil
+	case AotOpNoMatch:
+		return nilValue, mrb.errorf(mrb.errClass("NoMatchingPatternError", mrb.standardError), "pattern not matched")
+	case AotOpLocalJump:
+		return nilValue, mrb.errorf(mrb.localJumpError, "%s", a.String())
+	case AotOpHashDup:
+		if a.tt != MrbTTHash {
+			return nilValue, mrb.errorf(mrb.typeError, "expected Hash")
+		}
+		return mrb.hashDup(a), nil
+	case AotOpKArg:
+		k := SymbolValue(sym)
+		if a.tt == MrbTTHash {
+			if v, ok := a.hash().delete(mrb, k); ok {
+				return v, nil
+			}
+		}
+		return nilValue, mrb.errorf(mrb.argumentError, "missing keyword: %s", mrb.inspectString(k))
+	case AotOpKeyEnd:
+		if a.tt == MrbTTHash && a.hash().size() > 0 {
+			h := a.hash()
+			msg := "unknown keyword: "
+			if h.size() > 1 {
+				msg = "unknown keywords: "
+			}
+			first := true
+			h.each(func(k, _ Value) bool {
+				if !first {
+					msg += ", "
+				}
+				first = false
+				msg += mrb.inspectString(k)
+				return true
+			})
+			return nilValue, mrb.errorf(mrb.argumentError, "%s", msg)
+		}
+		return nilValue, nil
+	case AotOpEnsureAry:
+		if a.tt != MrbTTArray {
+			return nilValue, mrb.errorf(mrb.typeError, "%s cannot be converted to Array", mrb.ClassName(mrb.ObjClass(a)))
+		}
+		return a, nil
+	case AotOpEnsureHash:
+		if a.tt != MrbTTHash {
+			return nilValue, mrb.errorf(mrb.typeError, "%s cannot be converted to Hash", mrb.ClassName(mrb.ObjClass(a)))
+		}
+		return a, nil
+	case AotOpEnsureStr:
+		if a.tt != MrbTTString {
+			return nilValue, mrb.errorf(mrb.typeError, "%s cannot be converted to String", mrb.ClassName(mrb.ObjClass(a)))
+		}
+		return a, nil
+	case AotOpNoBlockError:
+		return nilValue, mrb.errorf(mrb.argumentError, "no block accepted")
+	}
+	return nilValue, nil
+}
+
+// --- constants and class variables ------------------------------------------------
+
+const aotConstCacheSize = 256
+
+// aotConstEntry caches a constant lookup from a lexical scope, valid while
+// constSerial is unchanged (a constant set or a module included moves it).
+type aotConstEntry struct {
+	cref   *AotCref
+	sym    MrbSym
+	serial uint32
+	val    Value
+}
+
+func aotConstHash(cref *AotCref, sym MrbSym) int {
+	x := uint32(uintptr(unsafe.Pointer(cref))>>4) ^ uint32(sym)*0x9e3779b1
+	x ^= x >> 15
+	return int(x & (aotConstCacheSize - 1))
+}
+
+// aotConstLookup resolves a bare constant from scope cref: the lexical
+// classes innermost first, then the ancestry of the innermost, then Object
+// (mrb_vm_const_get, as vmConstGet does from a frame).
+func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool) {
+	var base *RClass
+	for c := cref; c != nil; c = c.Up {
+		tc := c.Class.Class()
+		if tc == nil {
+			continue
+		}
+		if base == nil {
+			base = tc
+		}
+		if tc == mrb.objectClass {
+			break
+		}
+		if v, ok := tc.iv.get(sym); ok {
+			return v, true
+		}
+	}
+	if base == nil {
+		base = mrb.objectClass
+	}
+	if v := mrb.constGetOpt(base, sym); !v.IsUndef() {
+		return v, true
+	}
+	if v, ok := mrb.objectClass.iv.get(sym); ok {
+		return v, true
+	}
+	return nilValue, false
+}
+
+// AotConstGet looks a constant up from cx's lexical scope (pending NameError
+// when missing).
+func (mrb *MrbState) AotConstGet(cx *AotCtx, sym MrbSym) Value {
+	var cref *AotCref
+	if cx != nil {
+		cref = cx.Cref
+	}
+	st := mrb.aot
+	e := &st.consts[aotConstHash(cref, sym)]
+	if e.cref == cref && e.sym == sym && e.serial == mrb.constSerial {
+		return e.val
+	}
+	v, ok := mrb.aotConstLookup(cref, sym)
+	if !ok {
+		mrb.exc = mrb.errExc(mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(sym)))
+		return nilValue
+	}
+	*e = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
+	return v
+}
+
+// AotConstPeek reads a constant without raising.
+func (mrb *MrbState) AotConstPeek(cx *AotCtx, sym MrbSym) (Value, bool) {
+	var cref *AotCref
+	if cx != nil {
+		cref = cx.Cref
+	}
+	return mrb.aotConstLookup(cref, sym)
+}
+
+// AotConstSet sets a constant in the innermost lexical class.
+func (mrb *MrbState) AotConstSet(cx *AotCtx, sym MrbSym, v Value) {
+	mrb.ConstSet(mrb.AotCrefClass(cx).class(), sym, v)
+}
+
+// AotCoreConstOK reports whether constant sym is the receiver of core slot
+// id and its builtin is in force (Math.sqrt and the like).
+func (mrb *MrbState) AotCoreConstOK(cx *AotCtx, sym MrbSym, id AotCoreID) bool {
+	v, ok := mrb.AotConstPeek(cx, sym)
+	return ok && mrb.AotCoreOK(id, v)
+}
+
+// AotConstMethodOK reports whether constant clsSym's method mid is the
+// compiled method at slot.
+func (mrb *MrbState) AotConstMethodOK(cx *AotCtx, clsSym, mid MrbSym, slot int) bool {
+	v, ok := mrb.AotConstPeek(cx, clsSym)
+	return ok && mrb.AotCompiledMethodOK(v, mid, slot)
+}
+
+// aotCVBase is the class whose class variables code in scope cx uses.
+func (mrb *MrbState) aotCVBase(cx *AotCtx) *RClass {
+	c := mrb.AotCrefClass(cx).Class()
+	for c != nil && (c.tt == MrbTTSClass || c.tt == MrbTTIClass) {
+		if c.tt == MrbTTSClass {
+			if ac := c.attached.Class(); ac != nil {
+				c = ac
+				continue
+			}
+		}
+		c = c.super
+	}
+	if c == nil {
+		c = mrb.objectClass
+	}
+	return c
+}
+
+func (mrb *MrbState) aotCVGet(c *RClass, k MrbSym) (Value, error) {
+	for x := c; x != nil; x = x.super {
+		if v, ok := x.iv.get(k); ok {
+			return v, nil
+		}
+	}
+	return nilValue, mrb.errorf(mrb.nameError, "uninitialized class variable %s in %s", mrb.Name(k), mrb.ClassName(c))
+}
+
+func (mrb *MrbState) aotCVSet(c *RClass, k MrbSym, v Value) {
+	for x := c; x != nil; x = x.super {
+		if _, ok := x.iv.get(k); ok {
+			x.iv.set(mrb, k, v)
+			return
+		}
+	}
+	mrb.ivSetBasic(&c.RBasic, k, v)
+}
+
+// AotCVGet reads a class variable (pending NameError when missing).
+func (mrb *MrbState) AotCVGet(cx *AotCtx, self Value, sym MrbSym) Value {
+	v, err := mrb.aotCVGet(mrb.aotCVBase(cx), sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+	}
+	return v
+}
+
+// AotCVSet sets a class variable.
+func (mrb *MrbState) AotCVSet(cx *AotCtx, self Value, sym MrbSym, v Value) {
+	mrb.aotCVSet(mrb.aotCVBase(cx), sym, v)
+}
+
+// AotGVGet reads a global variable.
+func (mrb *MrbState) AotGVGet(sym MrbSym) Value { return mrb.GVGet(sym) }
+
+// --- defined? ------------------------------------------------------------------------
+
+func (mrb *MrbState) aotDefinedStr(ok bool, s string) Value {
+	if ok {
+		return mrb.StrNew(s)
+	}
+	return nilValue
+}
+
+// AotDefinedConst is defined?(Const) in cx's scope.
+func (mrb *MrbState) AotDefinedConst(cx *AotCtx, sym Value) Value {
+	if sym.tt != MrbTTSymbol {
+		return nilValue
+	}
+	_, ok := mrb.AotConstPeek(cx, sym.Sym())
+	return mrb.aotDefinedStr(ok, "constant")
+}
+
+// AotDefinedConstPath is defined?(A::B::C); start is the value of the
+// expression before the first ::, nil when the path starts with a bare name.
+func (mrb *MrbState) AotDefinedConstPath(cx *AotCtx, start, path Value) Value {
+	names := path.Array()
+	if len(names) == 0 || names[0].tt != MrbTTSymbol {
+		return nilValue
+	}
+	outer := start
+	i := 0
+	if start.IsNil() {
+		v, ok := mrb.AotConstPeek(cx, names[0].Sym())
+		if !ok {
+			return nilValue
+		}
+		outer, i = v, 1
+	}
+	for ; i < len(names); i++ {
+		c := outer.Class()
+		if c == nil || names[i].tt != MrbTTSymbol {
+			return nilValue
+		}
+		v := mrb.constGetOpt(c, names[i].Sym())
+		if v.IsUndef() {
+			return nilValue
+		}
+		outer = v
+	}
+	return mrb.aotDefinedStr(true, "constant")
+}
+
+// AotDefinedCVar is defined?(@@var).
+func (mrb *MrbState) AotDefinedCVar(cx *AotCtx, self, sym Value) Value {
+	if sym.tt != MrbTTSymbol {
+		return nilValue
+	}
+	_, err := mrb.aotCVGet(mrb.aotCVBase(cx), sym.Sym())
+	return mrb.aotDefinedStr(err == nil, "class variable")
+}
+
+// AotDefinedSuper is defined?(super).
+func (mrb *MrbState) AotDefinedSuper(cx *AotCtx) Value {
+	if cx == nil || cx.Super == nil || cx.Mid == 0 {
+		return nilValue
+	}
+	owner := (*RClass)(cx.Super)
+	if owner.super == nil {
+		return nilValue
+	}
+	m, _ := mrb.FindMethod(owner.super, cx.Mid)
+	return mrb.aotDefinedStr(m.Defined(), "super")
+}
+
+// AotDefinedYield is defined?(yield).
+func (mrb *MrbState) AotDefinedYield(blk Value) Value {
+	return mrb.aotDefinedStr(!blk.IsNil(), "yield")
+}
+
+// --- instance variables ----------------------------------------------------------
+
+// AotIVGet reads an instance variable.
+func (mrb *MrbState) AotIVGet(obj Value, sym MrbSym) Value { return mrb.IVGet(obj, sym) }
+
+// AotIVGetIC reads an instance variable through the site's cache.
+func (mrb *MrbState) AotIVGetIC(obj Value, sym MrbSym, ic *AotIC) Value {
+	return mrb.getIV(&ic.ivc, obj, sym)
+}
+
+// AotIVGetShaped reads an instance variable of a plain object.
+func (mrb *MrbState) AotIVGetShaped(obj Value, sym MrbSym) (Value, bool) {
+	if obj.tt != MrbTTObject {
+		return nilValue, false
+	}
+	v, _ := obj.obj().iv.get(sym)
+	return v, true
+}
+
+// AotIVSetFastIC writes an instance variable of an unfrozen plain object
+// through the site's cache; false sends the caller to AotOpIVSet.
+func (mrb *MrbState) AotIVSetFastIC(obj Value, sym MrbSym, val Value, ic *AotIC) bool {
+	if obj.tt != MrbTTObject || obj.obj().frozen {
+		return false
+	}
+	return mrb.setIV(&ic.ivc, obj, sym, val) == nil
+}
+
+// AotIVSetImmediate writes an instance variable of an unfrozen plain object.
+func (mrb *MrbState) AotIVSetImmediate(obj Value, sym MrbSym, val Value) bool {
+	if obj.tt != MrbTTObject || obj.obj().frozen {
+		return false
+	}
+	mrb.ivSetBasic(obj.basic(), sym, val)
+	return true
+}
+
+// AotIVSetFast is AotIVSetImmediate.
+func (mrb *MrbState) AotIVSetFast(obj Value, sym MrbSym, val Value) bool {
+	return mrb.AotIVSetImmediate(obj, sym, val)
+}
+
+// AotShapedBase returns a plain object's variable table and shape, for typed
+// code that reads instance variables by slot.
+func (mrb *MrbState) AotShapedBase(obj Value) (unsafe.Pointer, unsafe.Pointer, bool) {
+	if obj.tt != MrbTTObject {
+		return nil, nil, false
+	}
+	t := obj.obj().iv
+	if t == nil {
+		return nil, nil, false
+	}
+	return unsafe.Pointer(t), unsafe.Pointer(t.shape), true
+}
+
+// AotShapedBaseMutable is AotShapedBase for an unfrozen object.
+func (mrb *MrbState) AotShapedBaseMutable(obj Value) (unsafe.Pointer, unsafe.Pointer, bool) {
+	if obj.tt != MrbTTObject || obj.obj().frozen {
+		return nil, nil, false
+	}
+	return mrb.AotShapedBase(obj)
+}
+
+// AotShapedSlot is the slot of sym in a shape, or -1.
+func (mrb *MrbState) AotShapedSlot(shapePtr unsafe.Pointer, sym MrbSym) int {
+	return (*shape)(shapePtr).slot(sym)
+}
+
+// AotShapedRead reads slot idx of a variable table.
+func (mrb *MrbState) AotShapedRead(valsPtr unsafe.Pointer, idx int) Value {
+	return (*ivTable)(valsPtr).vals[idx]
+}
+
+// AotShapedWriteUnchecked writes slot idx of a variable table.
+func (mrb *MrbState) AotShapedWriteUnchecked(valsPtr unsafe.Pointer, idx int, v Value) {
+	(*ivTable)(valsPtr).vals[idx] = v
+}
+
+// AotShapedWriteImm writes slot idx of obj's variable table.
+func (mrb *MrbState) AotShapedWriteImm(obj Value, valsPtr unsafe.Pointer, idx int, v Value) bool {
+	(*ivTable)(valsPtr).vals[idx] = v
+	return true
+}
+
+// --- Arrays ------------------------------------------------------------------------
+
+// AotAryNew makes an Array of a copy of vals.
+func (mrb *MrbState) AotAryNew(vals ...Value) Value { return mrb.AryNewFrom(vals) }
+
+// AotAryNewCapa makes an empty Array with room for n elements.
+func (mrb *MrbState) AotAryNewCapa(n int) Value { return mrb.aryValue(make([]Value, 0, n)) }
+
+// AotAryLen is the length of an Array (0 for anything else).
+func (mrb *MrbState) AotAryLen(ary Value) int {
+	if ary.tt != MrbTTArray {
+		return 0
+	}
+	return len(ary.ary().a)
+}
+
+// AotAryRef is ary[i] (nil out of range).
+func (mrb *MrbState) AotAryRef(ary Value, i int) Value {
+	if ary.tt != MrbTTArray {
+		return nilValue
+	}
+	return aryEntry(ary.ary().a, i)
+}
+
+// AotAryRefRaw is ary[i] and whether i was in range.
+func (mrb *MrbState) AotAryRefRaw(ary Value, i int) (Value, bool) {
+	if ary.tt != MrbTTArray {
+		return nilValue, false
+	}
+	a := ary.ary().a
+	if i < 0 {
+		i += len(a)
+	}
+	if i < 0 || i >= len(a) {
+		return nilValue, false
+	}
+	return a[i], true
+}
+
+// AotAryValues returns a copy of the elements (a splat), or [ary].
+func (mrb *MrbState) AotAryValues(ary Value) []Value {
+	if ary.tt != MrbTTArray {
+		return []Value{ary}
+	}
+	return append([]Value(nil), ary.ary().a...)
+}
+
+// AotAryPushFast appends v (FrozenError pending for a frozen Array).
+func (mrb *MrbState) AotAryPushFast(ary, v Value) {
+	if ary.tt != MrbTTArray {
+		mrb.Raise(mrb.typeError, "expected Array")
+		return
+	}
+	if ary.basic().frozen {
+		mrb.exc = mrb.errExc(mrb.frozenErr(ary))
+		return
+	}
+	a := ary.ary()
+	a.a = aryPush(a.a, v)
+}
+
+func (mrb *MrbState) aotPlainAry(ary Value, mutable bool) *RArray {
+	if ary.tt != MrbTTArray || ary.basic().c != mrb.arrayClass || mutable && ary.basic().frozen {
+		return nil
+	}
+	return ary.ary()
+}
+
+// AotAryCapaSlice returns the elements of a plain unfrozen Array over its
+// whole capacity (AotArySetLen sets the length after filling).
+func (mrb *MrbState) AotAryCapaSlice(ary Value) ([]Value, bool) {
+	a := mrb.aotPlainAry(ary, true)
+	if a == nil {
+		return nil, false
+	}
+	return a.a[:cap(a.a)], true
+}
+
+// aotReserveMax bounds one reservation (elements): a loop that raises early
+// must not have allocated room for a billion pushes.
+const aotReserveMax = 1 << 20
+
+// AotAryReserve makes room for n more elements in a plain unfrozen Array
+// that a compiled loop is about to push onto n times, so the pushes do not
+// reallocate (codegen.go emitPushReserve). It changes nothing visible.
+func (mrb *MrbState) AotAryReserve(ary Value, n int64) {
+	a := mrb.aotPlainAry(ary, true)
+	if a == nil || n <= 0 {
+		return
+	}
+	aryReserve(a, int(min(n, aotReserveMax)))
+}
+
+// AotArySetLen sets the length of an Array (n <= capacity).
+func (mrb *MrbState) AotArySetLen(ary Value, n int) {
+	a := ary.ary()
+	a.a = a.a[:n]
+}
+
+// AotArySlice returns the elements of a plain Array (read only).
+func (mrb *MrbState) AotArySlice(ary Value) ([]Value, bool) {
+	a := mrb.aotPlainAry(ary, false)
+	if a == nil {
+		return nil, false
+	}
+	return a.a, true
+}
+
+// AotArySliceMutable returns the elements of a plain unfrozen Array.
+func (mrb *MrbState) AotArySliceMutable(ary Value) ([]Value, bool) {
+	a := mrb.aotPlainAry(ary, true)
+	if a == nil {
+		return nil, false
+	}
+	return a.a, true
+}
+
+// AotIsPlainArray reports an instance of Array itself.
+func (mrb *MrbState) AotIsPlainArray(v Value) bool {
+	return v.tt == MrbTTArray && v.basic().c == mrb.arrayClass
+}
+
+// AotIsPlainHash reports an instance of Hash itself.
+func (mrb *MrbState) AotIsPlainHash(v Value) bool {
+	return v.tt == MrbTTHash && v.basic().c == mrb.hashClass
+}
+
+// AotAryFromInt64s makes an Array of Integers.
+func (mrb *MrbState) AotAryFromInt64s(xs []int64) Value {
+	vals := make([]Value, len(xs))
+	for i, x := range xs {
+		vals[i] = IntValue(x)
+	}
+	return mrb.aryValue(vals)
+}
+
+// AotAryFromBools makes an Array of true/false.
+func (mrb *MrbState) AotAryFromBools(xs []bool) Value {
+	vals := make([]Value, len(xs))
+	for i, x := range xs {
+		vals[i] = BoolValue(x)
+	}
+	return mrb.aryValue(vals)
+}
+
+// AotAryFromFloat64s makes an Array of Floats.
+func (mrb *MrbState) AotAryFromFloat64s(xs []float64) Value {
+	vals := make([]Value, len(xs))
+	for i, x := range xs {
+		vals[i] = FloatValue(x)
+	}
+	return mrb.aryValue(vals)
+}
+
+// --- Hashes ------------------------------------------------------------------------
+
+// AotHashSize is the number of entries of a Hash.
+func (mrb *MrbState) AotHashSize(h Value) int {
+	if h.tt != MrbTTHash {
+		return 0
+	}
+	return h.hash().size()
+}
+
+// aotHashGet is Hash#[]: the value, else the default (proc).
+func (mrb *MrbState) aotHashGet(hv, key Value) (Value, error) {
+	if hv.tt != MrbTTHash {
+		return nilValue, mrb.errorf(mrb.typeError, "expected Hash")
+	}
+	h := hv.hash()
+	if v, ok := h.get(mrb, key); ok {
+		return v, nil
+	}
+	if h.defProc != nil {
+		return mrb.CallProc(h.defProc, nilValue, []Value{hv, key}, nil)
+	}
+	return h.ifnone, nil
+}
+
+// AotHashGet is Hash#[] after compiled code checked it is the builtin.
+func (mrb *MrbState) AotHashGet(hash, key Value) Value {
+	v, err := mrb.aotHashGet(hash, key)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return nilValue
+	}
+	return v
+}
+
+// AotHashSet stores val under key.
+func (mrb *MrbState) AotHashSet(hash, key, val Value) Value {
+	return mrb.AotOp(AotOpHashSet, hash, key, val, 0)
+}
+
+// AotKwHash makes a Hash from key/value pairs.
+func (mrb *MrbState) AotKwHash(kv ...Value) Value {
+	h := newHashCap(mrb, len(kv)/2)
+	for i := 0; i+1 < len(kv); i += 2 {
+		h.set(mrb, kv[i], kv[i+1])
+	}
+	return h.Value()
+}
+
+// AotHashAdd adds key/value pairs to a Hash in order.
+func (mrb *MrbState) AotHashAdd(hash Value, kv []Value) {
+	if hash.tt != MrbTTHash {
+		mrb.Raise(mrb.typeError, "expected Hash")
+		return
+	}
+	h := hash.hash()
+	for i := 0; i+1 < len(kv); i += 2 {
+		h.set(mrb, kv[i], kv[i+1])
+	}
+}
+
+// AotKeyP implements OP_KEY_P.
+func (mrb *MrbState) AotKeyP(kdict Value, sym MrbSym) Value {
+	if kdict.tt != MrbTTHash {
+		return falseValue
+	}
+	_, ok := kdict.hash().get(mrb, SymbolValue(sym))
+	return BoolValue(ok)
+}
+
+// AotHashKeyPFast is Hash#key? for keys whose hashing runs no Ruby code.
+func (mrb *MrbState) AotHashKeyPFast(h, key Value) (bool, bool) {
+	if h.tt != MrbTTHash {
+		return false, false
+	}
+	switch key.tt {
+	case MrbTTSymbol, MrbTTInteger, MrbTTString, MrbTTTrue, MrbTTFalse:
+	default:
+		return false, false
+	}
+	_, ok := h.hash().get(mrb, key)
+	return ok, true
+}
+
+// AotHashFromLocal makes a Hash of a compiled method's Go-owned local hash.
+func (mrb *MrbState) AotHashFromLocal(keys []int64, skeys []string, symKeys bool, vi []int64, vf []float64, floatVals, hasDef bool, defI int64, defF float64) Value {
+	n := len(keys) + len(skeys)
+	h := newHashCap(mrb, n)
+	for i := 0; i < n; i++ {
+		var kv, vv Value
+		switch {
+		case len(skeys) > 0:
+			kv = mrb.StrNew(skeys[i])
+			kv.basic().frozen = true
+		case symKeys:
+			kv = SymbolValue(MrbSym(keys[i]))
+		default:
+			kv = IntValue(keys[i])
+		}
+		if floatVals {
+			vv = FloatValue(vf[i])
+		} else {
+			vv = IntValue(vi[i])
+		}
+		h.set(mrb, kv, vv)
+	}
+	if hasDef {
+		if floatVals {
+			h.ifnone = FloatValue(defF)
+		} else {
+			h.ifnone = IntValue(defI)
+		}
+	}
+	return h.Value()
+}
+
+// --- Ranges ------------------------------------------------------------------------
+
+// AotRangeIntBounds returns the bounds of a plain Range of Integers.
+func (mrb *MrbState) AotRangeIntBounds(v Value) (beg, end int64, excl, ok bool) {
+	if v.tt != MrbTTRange || v.basic().c != mrb.rangeClass {
+		return 0, 0, false, false
+	}
+	r := v.rng()
+	if r.beg.tt != MrbTTInteger || r.end.tt != MrbTTInteger {
+		return 0, 0, false, false
+	}
+	return int64(r.beg.n), int64(r.end.n), r.excl, true
+}
+
+// --- Strings -----------------------------------------------------------------------
+
+// AotStringBytes returns the bytes of a String (read only, not to be kept).
+func (mrb *MrbState) AotStringBytes(v Value) ([]byte, bool) {
+	if v.tt != MrbTTString {
+		return nil, false
+	}
+	return v.str().b, true
+}
+
+// AotStrNew makes a String.
+func (mrb *MrbState) AotStrNew(s string) Value { return mrb.StrNew(s) }
+
+// StrNewStatic makes a String of a literal.
+func (mrb *MrbState) StrNewStatic(s string) Value { return mrb.StrNew(s) }
+
+// AotStrDup copies a String (a literal is a new String each time).
+func (mrb *MrbState) AotStrDup(s Value) Value {
+	if s.tt != MrbTTString {
+		return s
+	}
+	return mrb.StrNewBytes(s.str().b)
+}
+
+// AotChillString marks a literal chilled (this runtime has no chilled strings).
+func (mrb *MrbState) AotChillString(s Value) {}
+
+// AotBytesBinary makes a String of b.
+func (mrb *MrbState) AotBytesBinary(b []byte) Value { return mrb.StrNewBytes(b) }
+
+// AotIsPlainStr reports an instance of String itself.
+func (mrb *MrbState) AotIsPlainStr(v Value) bool {
+	return v.tt == MrbTTString && v.basic().c == mrb.stringClass
+}
+
+// AotAppendInt appends the decimal digits of n to b.
+func AotAppendInt(b []byte, n int64) []byte { return strconv.AppendInt(b, n, 10) }
+
+// AotLocalStrSize is String#size of a local String's bytes; false when they
+// are not valid UTF-8.
+func AotLocalStrSize(b []byte) (int64, bool) {
+	for _, c := range b {
+		if c >= 0x80 {
+			if !utf8.Valid(b) {
+				return 0, false
+			}
+			return int64(utf8.RuneCount(b)), true
+		}
+	}
+	return int64(len(b)), true
+}
+
+// AotStrFromLocal makes a String of a local String's bytes.
+func (mrb *MrbState) AotStrFromLocal(b []byte, ascii bool) Value { return mrb.StrNewBytes(b) }
+
+// AotIntToS is Integer#to_s of an Integer payload.
+func (mrb *MrbState) AotIntToS(n int64) Value { return mrb.StrNew(strconv.FormatInt(n, 10)) }
+
+// AotStrLen is String#length for valid UTF-8.
+func (mrb *MrbState) AotStrLen(s Value) (int64, bool) {
+	b, ok := mrb.AotStringBytes(s)
+	if !ok {
+		return 0, false
+	}
+	return AotLocalStrSize(b)
+}
+
+// AotStrGetbyte is String#getbyte: (byte, isInt, ok).
+func (mrb *MrbState) AotStrGetbyte(s Value, idx int64) (int64, bool, bool) {
+	b, ok := mrb.AotStringBytes(s)
+	if !ok {
+		return 0, false, false
+	}
+	n := int64(len(b))
+	if idx < 0 {
+		idx += n
+	}
+	if idx < 0 || idx >= n {
+		return 0, false, true
+	}
+	return int64(b[idx]), true, true
+}
+
+// AotStrOrd is String#ord for a non-empty valid string.
+func (mrb *MrbState) AotStrOrd(s Value) (int64, bool) {
+	b, ok := mrb.AotStringBytes(s)
+	if !ok || len(b) == 0 {
+		return 0, false
+	}
+	r, sz := utf8.DecodeRune(b)
+	if r == utf8.RuneError && sz <= 1 {
+		return 0, false
+	}
+	return int64(r), true
+}
+
+func (mrb *MrbState) aotTwoStrs(a, b Value) ([]byte, []byte, bool) {
+	if a.tt != MrbTTString || b.tt != MrbTTString {
+		return nil, nil, false
+	}
+	return a.str().b, b.str().b, true
+}
+
+// AotStrStartWith is String#start_with?(prefix).
+func (mrb *MrbState) AotStrStartWith(s, prefix Value) (bool, bool) {
+	x, y, ok := mrb.aotTwoStrs(s, prefix)
+	return ok && bytes.HasPrefix(x, y), ok
+}
+
+// AotStrEndWith is String#end_with?(suffix).
+func (mrb *MrbState) AotStrEndWith(s, suffix Value) (bool, bool) {
+	x, y, ok := mrb.aotTwoStrs(s, suffix)
+	return ok && bytes.HasSuffix(x, y), ok
+}
+
+// AotStrInclude is String#include?(sub).
+func (mrb *MrbState) AotStrInclude(s, sub Value) (bool, bool) {
+	x, y, ok := mrb.aotTwoStrs(s, sub)
+	return ok && bytes.Contains(x, y), ok
+}
+
+// AotStrEq is String#== of two plain Strings while it is the builtin.
+func (mrb *MrbState) AotStrEq(a, b Value) (bool, bool) {
+	if !mrb.AotIdxOK(AotIdxStrEq, a) || b.tt != MrbTTString || b.basic().c != mrb.stringClass {
+		return false, false
+	}
+	return bytes.Equal(a.str().b, b.str().b), true
+}
+
+// AotStrConcatInPlace appends src to dst (String#<<) when dst is an unfrozen
+// String and src a String.
+func (mrb *MrbState) AotStrConcatInPlace(dst, src Value) bool {
+	if dst.tt != MrbTTString || src.tt != MrbTTString || dst.basic().frozen {
+		return false
+	}
+	d := dst.str()
+	d.b = append(d.b, src.str().b...)
+	return true
+}
+
+// AotStrASCIIOp is strip (0), downcase (1) or upcase (2) of an ASCII String.
+func (mrb *MrbState) AotStrASCIIOp(s Value, op int) (Value, bool) {
+	b, ok := mrb.AotStringBytes(s)
+	if !ok {
+		return nilValue, false
+	}
+	for _, c := range b {
+		if c >= 0x80 {
+			return nilValue, false
+		}
+	}
+	switch op {
+	case 0:
+		return mrb.StrNewBytes(bytes.Trim(b, " \t\n\v\f\r\x00")), true
+	case 1:
+		return mrb.strValue(bytes.ToLower(b)), true
+	case 2:
+		return mrb.strValue(bytes.ToUpper(b)), true
+	}
+	return nilValue, false
+}
+
+// AotStrGsubPlain is gsub(String, String) without backslash escapes.
+func (mrb *MrbState) AotStrGsubPlain(s, pat, rep Value) (Value, bool) {
+	if s.tt != MrbTTString || pat.tt != MrbTTString || rep.tt != MrbTTString {
+		return nilValue, false
+	}
+	pb, rb := pat.str().b, rep.str().b
+	if len(pb) == 0 || bytes.IndexByte(rb, '\\') >= 0 {
+		return nilValue, false
+	}
+	return mrb.strValue(bytes.ReplaceAll(s.str().b, pb, rb)), true
+}
+
+// AotStrSplitPlain is split(String) by a separator other than " " and "".
+func (mrb *MrbState) AotStrSplitPlain(s, sep Value) (Value, bool) {
+	if s.tt != MrbTTString || sep.tt != MrbTTString {
+		return nilValue, false
+	}
+	sb := sep.str().b
+	if len(sb) == 0 || len(sb) == 1 && sb[0] == ' ' {
+		return nilValue, false
+	}
+	b := s.str().b
+	if len(b) == 0 {
+		return mrb.AryNew(), true
+	}
+	parts := bytes.Split(b, sb)
+	for len(parts) > 0 && len(parts[len(parts)-1]) == 0 {
+		parts = parts[:len(parts)-1]
+	}
+	vals := make([]Value, len(parts))
+	for i, p := range parts {
+		vals[i] = mrb.StrNewBytes(p)
+	}
+	return mrb.aryValue(vals), true
+}

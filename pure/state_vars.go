@@ -145,3 +145,14 @@ func (mrb *MrbState) cvSet(ci *CallInfo, k MrbSym, v Value) {
 	}
 	mrb.ivSetBasic(&c.RBasic, k, v)
 }
+
+// DefineGlobalConst sets a top-level constant (mrb_define_global_const).
+func (mrb *MrbState) DefineGlobalConst(name string, v Value) {
+	mrb.ConstSet(mrb.objectClass, mrb.Intern(name), v)
+}
+
+// SetGV sets global variable name (with its $) to a Go value.
+func (mrb *MrbState) SetGV(name string, v any) { mrb.GVSet(mrb.Intern(name), mrb.Value(v)) }
+
+// GetGV reads global variable name (with its $).
+func (mrb *MrbState) GetGV(name string) Value { return mrb.GVGet(mrb.Intern(name)) }

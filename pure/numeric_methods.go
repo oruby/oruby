@@ -120,6 +120,7 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(fc, "inspect", func(mrb *MrbState, self Value) Value { return mrb.StrNew(FloatToS(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(fc, "to_f", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(fc, "to_i", floatToI, ArgsNone())
+	mrb.DefineMethodV(fc, "to_int", floatToI, ArgsNone())
 	mrb.DefineMethodV(fc, "truncate", floatToI, ArgsNone())
 	mrb.DefineMethodV(fc, "floor", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Floor(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(fc, "ceil", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Ceil(self.Float())) }, ArgsNone())
@@ -144,6 +145,16 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(nc, "integer?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(self.tt == MrbTTInteger || self.tt == MrbTTBigInt)
 	}, ArgsNone())
+	mrb.DefineMethodV(ic, "divmod", intDivmod, ArgsReq(1))
+	mrb.DefineMethodV(fc, "divmod", func(mrb *MrbState, self Value) Value {
+		y := mrb.GetArgsFirst()
+		switch y.tt {
+		case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
+			return mrb.floatDivmod(self.Float(), numToF(y))
+		}
+		return mrb.Raisef(mrb.typeError, "%s can't be coerced into Float", mrb.typeNameForError(y))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "digits", intDigits, ArgsOpt(1))
 	mrb.ConstSet(fc, mrb.Intern("INFINITY"), FloatValue(math.Inf(1)))
 	mrb.ConstSet(fc, mrb.Intern("NAN"), FloatValue(math.NaN()))
 	mrb.ConstSet(fc, mrb.Intern("EPSILON"), FloatValue(2.220446049250313e-16))
@@ -182,6 +193,117 @@ func intMod(mrb *MrbState, self Value) Value {
 		m.Add(m, yb)
 	}
 	return mrb.bigValue(m)
+}
+
+// intDivmod is Integer#divmod: [quotient, modulo], both floored toward -inf
+// (flodivmod for a Float divisor).
+func intDivmod(mrb *MrbState, self Value) Value {
+	y := mrb.GetArgsFirst()
+	switch y.tt {
+	case MrbTTFloat:
+		return mrb.floatDivmod(numToF(self), y.Float())
+	case MrbTTInteger, MrbTTBigInt:
+	default:
+		return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
+	}
+	if self.tt == MrbTTInteger && y.tt == MrbTTInteger && !(self.Int() == math.MinInt64 && y.Int() == -1) {
+		a, b := self.Int(), y.Int()
+		if b == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		q := floorDiv(a, b)
+		return mrb.aryValue([]Value{IntValue(q), IntValue(a - q*b)})
+	}
+	x, yb := toBig(self), toBig(y)
+	if yb.Sign() == 0 {
+		return mrb.Raise(mrb.zeroDivError, "divided by 0")
+	}
+	q, m := new(big.Int), new(big.Int)
+	q.DivMod(x, yb, m) // Euclidean: 0 <= m < |y|
+	if m.Sign() != 0 && yb.Sign() < 0 {
+		q.Sub(q, big.NewInt(1))
+		m.Add(m, yb)
+	}
+	return mrb.aryValue([]Value{mrb.bigValue(q), mrb.bigValue(m)})
+}
+
+// floatDivmod is flodivmod: [the floored quotient as an Integer, the
+// modulo with the divisor's sign].
+func (mrb *MrbState) floatDivmod(x, y float64) Value {
+	if y == 0 {
+		return mrb.Raise(mrb.zeroDivError, "divided by 0")
+	}
+	var div, mod float64
+	switch {
+	case math.IsNaN(y):
+		div, mod = y, y
+	default:
+		if x == 0 || math.IsInf(y, 0) && !math.IsInf(x, 0) {
+			mod = x
+		} else {
+			mod = math.Mod(x, y)
+		}
+		if math.IsInf(x, 0) && !math.IsInf(y, 0) {
+			div = x
+		} else {
+			div = math.Round((x - mod) / y)
+		}
+		if y*mod < 0 {
+			mod += y
+			div--
+		}
+	}
+	q := mrb.floatToInt(div)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	return mrb.aryValue([]Value{q, FloatValue(mod)})
+}
+
+// intDigits is Integer#digits(base = 10): the digits, least significant
+// first.
+func intDigits(mrb *MrbState, self Value) Value {
+	base := IntValue(10)
+	if a := mrb.GetArgs(); len(a) > 0 {
+		base = a[0]
+		if base.tt != MrbTTInteger && base.tt != MrbTTBigInt {
+			v, err := mrb.convertType(base, MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			base = v
+		}
+	}
+	bb := toBig(base)
+	if bb.Sign() < 0 {
+		return mrb.Raise(mrb.argumentError, "negative radix")
+	}
+	if bb.Cmp(big.NewInt(2)) < 0 {
+		return mrb.Raisef(mrb.argumentError, "invalid radix %s", bb.String())
+	}
+	x := toBig(self)
+	if x.Sign() < 0 {
+		return mrb.Raise(mrb.mathDomainError, "out of domain")
+	}
+	if x.Sign() == 0 {
+		return mrb.aryValue([]Value{IntValue(0)})
+	}
+	var out []Value
+	if self.tt == MrbTTInteger && base.tt == MrbTTInteger {
+		n, b := self.Int(), base.Int()
+		for n > 0 {
+			out = append(out, IntValue(n%b))
+			n /= b
+		}
+		return mrb.aryValue(out)
+	}
+	n := new(big.Int).Set(x)
+	for n.Sign() > 0 {
+		m := new(big.Int)
+		n.DivMod(n, bb, m)
+		out = append(out, mrb.bigValue(m))
+	}
+	return mrb.aryValue(out)
 }
 
 func intPow(mrb *MrbState, self Value) Value {

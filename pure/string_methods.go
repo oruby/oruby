@@ -23,6 +23,23 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "to_sym", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
 	mrb.DefineMethodV(sc, "intern", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
 	mrb.DefineMethodV(sc, "length", strLength, ArgsNone())
+	mrb.DefineMethodV(sc, "ljust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, false) }, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "rjust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, true) }, ArgsArg(1, 1))
+	// +str: self, or an unfrozen copy; -str: self, or a frozen copy
+	mrb.DefineMethodV(sc, "+@", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.StrNewBytes(self.str().b)
+		}
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "-@", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return self
+		}
+		v := mrb.StrNewBytes(self.str().b)
+		v.basic().frozen = true
+		return v
+	}, ArgsNone())
 	mrb.DefineMethodV(sc, "size", strLength, ArgsNone())
 	mrb.DefineMethodV(sc, "bytesize", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.str().b))) }, ArgsNone())
 	mrb.DefineMethodV(sc, "+", func(mrb *MrbState, self Value) Value {
@@ -169,6 +186,37 @@ func (mrb *MrbState) initString() {
 		}
 		return mrb.aryValue(out)
 	}, ArgsNone())
+}
+
+// strJust is String#ljust/#rjust: pad to width characters with padstr
+// (" " by default) on the right (ljust) or left (rjust).
+func strJust(mrb *MrbState, self Value, right bool) Value {
+	a := mrb.GetArgs()
+	width := int(a[0].Int())
+	pad := []byte(" ")
+	if len(a) > 1 {
+		if a[1].tt != MrbTTString {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(a[1]))
+		}
+		pad = a[1].str().b
+		if len(pad) == 0 {
+			return mrb.Raise(mrb.argumentError, "zero width padding")
+		}
+	}
+	b := self.str().b
+	n := width - utf8.RuneCount(b)
+	if n <= 0 {
+		return mrb.StrNewBytes(b)
+	}
+	padRunes := []rune(string(pad))
+	fill := make([]rune, n)
+	for i := range fill {
+		fill[i] = padRunes[i%len(padRunes)]
+	}
+	if right {
+		return mrb.StrNew(string(fill) + string(b))
+	}
+	return mrb.StrNew(string(b) + string(fill))
 }
 
 func strLength(mrb *MrbState, self Value) Value {

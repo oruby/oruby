@@ -74,6 +74,8 @@ upstream changes.
 | `context.go` | `Context`, `CallInfo`, `cipush`/`cipop` | `mruby.h`, `vm.c` |
 | `vm.go`, `vm_send.go`, `vm_enter.go`, `vm_unwind.go`, `vm_fast.go` | dispatch loop; sends; argument layout; return/break/raise/ensure; fast paths | `vm.c` |
 | `funcall.go`, `args.go` | `Funcall`, `Yield`, `CallProc`, `TopRun`; `GetArgs*` for Go methods | `vm.c`, `class.c` (`mrb_get_args`) |
+| `aot.go`, `aot_call.go`, `aot_core.go` | runtime of AOT-compiled code (`compiler/ -runtime pure`): definitions, calls and caches, core guards, `AotOp` | (oruby's `goaot.go`, `goaot_fast.go`) |
+| `process.go` | `Process.clock_gettime` | `mruby-process` (`clock.c`) |
 
 ### The VM
 
@@ -135,8 +137,9 @@ Object and block code (`BenchmarkObjects`, `BenchmarkBlocks`), against MRI
 | | first measured | now | MRI 4.1 |
 |---|---|---|---|
 | Objects (20k `Point#+`: `new`, ivars, `attr_reader`) | 5.06 ms, 120k allocs | 2.63 ms, 20k allocs | 1.18 ms |
-| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.72 ms, 67 allocs | 0.41 ms | The gains so far, measured with
-`go test -bench . ./pure/`:
+| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.72 ms, 67 allocs | 0.41 ms |
+
+The gains so far, measured with `go test -bench . ./pure/`:
 
 | Step | Fib25 | DeepDispatch |
 |------|-------|--------------|
@@ -449,12 +452,278 @@ What remains, in order of the gap to MRI:
 1. **Per-call overhead.** About 130 ns per Objects iteration against MRI's
    59. The `vmExec` function is large enough that adding code to a hot
    case slows other cases by a few percent, so further fast paths go into
-   helpers or decoded forms. The next step is beyond the interpreter: the
-   AOT compiler targeting `pure`.
+   helpers or decoded forms. The next step was beyond the interpreter: the
+   AOT compiler targeting `pure` (done, below).
 2. **Blocks yielded from Go** (`Array#each`, `times`), 1.9× MRI: each yield
    is a nested `vmExec`.
-3. **`Value` size**The larger speedup is the AOT compiler (`compiler/`). Once it targets this
-runtime, compiled code calls Go functions directly instead of crossing cgo.
+3. **`Value` size**: 24 bytes (pointer, payload, tag) against C mruby's 16.
+   Large Arrays cost more to grow, zero and scan; the AOT suite's
+   `inject_sum` (an Array of 300k Integers filled one push at a time)
+   spends most of its time there.
+
+The larger speedup is the AOT compiler, which now targets this runtime: see
+the next section.
+
+## The AOT compiler on this runtime (done)
+
+`compiler/` compiles Ruby to Go code that runs on `pure`, built with
+`CGO_ENABLED=0`:
+
+```sh
+oruby-compiler -runtime pure -bundle=false -build app app.rb
+oruby-compiler -runtime pure -bundle=false -pkg app -o app/gen.go app.rb  # a package with Run(mrb)
+```
+
+**One code generator, runtime chosen by the import.** The generated code is
+the cgo build's, byte for byte, except its import line:
+`oruby "github.com/oruby/oruby/pure"`. This package exports every name that
+code uses (about 250: the `Aot*` runtime, `AotCore*`/`AotIdx*` slots,
+`AotOp*` codes, `MrbOpen`, `NilValue`, …) with the cgo package's signatures.
+There is no interface between them, so no indirect call per operation, and
+the 4k lines of templates in `codegen.go` stay one copy. `CodeGenOptions.Runtime`
+(`RuntimeCgo`, the default, or `RuntimePure`) changes only:
+
+- the import line and the `main()` preamble (no `gem/stdlib`, no signal
+  handlers);
+- no shadow frames (`AotFramePush` and its `defer`): backtraces show the
+  VM's frames only;
+- it refuses what this runtime does not have yet: bundles (`require` of other
+  files), the debugger hooks, `goext/` Go extensions, embedded directories.
+
+For the cgo runtime the output is unchanged: the generated code of 40
+programs (pure's test programs, the benchmarks and `bench/aot/suite.rb`) in
+all three emit modes (one file, bundle, package directory) is byte-identical
+to the previous compiler's.
+
+**Source goes through mrbc.** For `-runtime pure`, `.rb` files are compiled
+by mruby's `mrbc` (`compiler.MrbcCompile`; `-mrbc`, `$ORUBY_MRBC`, or the
+tree's `mruby/build/host/bin/mrbc`), not by the cgo compiler with oruby's
+source rewrites (`prism.go`), whose helpers (`Kernel.__oruby_*`) exist only in
+the cgo build. Compiled and interpreted code start from the same bytecode,
+so the interpreter is the reference for the compiled code.
+
+**The runtime** (`aot.go`, `aot_call.go`, `aot_core.go`):
+
+- **Errors** follow this package's protocol: the exception is pending in
+  `mrb.exc` while compiled code returns it as a Go error frame by frame
+  (`AotErr`); a Go method returning to the VM leaves it pending.
+  `Funcall`/`CallProc` take the exception, so their errors are made pending
+  again (`aotPend`). A break or non-local return crossing compiled frames is
+  an exception of a hidden class (`aotUnwind`, carrying its target and value);
+  VM breaks (`RBreak`) cross compiled frames as they cross Go methods.
+- **Compiled methods are Go methods** (`Method.Func` is a trampoline,
+  `Method.aot` the compiled function). The VM calls them as any Go method,
+  frameless at a fast call site. A method that needs `super` context
+  (`needCtx`) asks for a frame (`needsFrame`) and reads its name and owner
+  from it.
+- **Calls from compiled code** look the method up through the site's
+  `AotIC`, or the state's 512-entry method cache for a site without one. A
+  cache entry (`aotEntry`) holds the method, its owner, and what can be
+  called directly: a compiled method (its fixed-arity entry, no frame, Go
+  recursion), or a Go method that runs frameless with 0–2 arguments
+  (`goArgc`). Arguments go in a per-state buffer, not a slice per call.
+  `Class#new` allocates and calls `initialize` directly, cached per site.
+  Anything else (bytecode, blocks, keywords, Go methods that inspect their
+  frame) pushes a `cinfoDirect` frame as `Funcall` does. Direct calls are
+  counted: past 10000 nested ones, `SystemStackError` (Go's stack would
+  otherwise grow to its fatal limit).
+- **Compiled blocks** are Procs with a Go body (`RProc.aot`). The VM and Go
+  iterators yield to them as to any Go proc; compiled code calls their
+  function directly. `define_method` marks the method copy
+  (`procMethodBody`) and `instance_eval`/`instance_exec` the scope copy
+  (`procScope`), so the body knows its `self`, `def` target and `super`.
+- **Guards.** `AotCoreOK`/`AotIdxOK` check that the receiver is an exact
+  instance of the core class and that the builtin is still the method in
+  force: the class serial at which it was last confirmed, else a lookup
+  compared by Go function identity. `AotCompiledMethodOK` does the same for
+  typed fast paths. `noteRedefinition` gained two flags for the operators
+  compiled code also runs inline: Integer `% & | ^ << >> ** <=>`
+  (`bopIntBits`) and `Array#<<`/`push` (`bopAryPush`).
+- **Constants** are cached per lexical scope and name, valid while
+  `constSerial` is unchanged.
+- GC, arena, write-barrier and hook calls are no-ops; Go's collector does
+  that work.
+
+**Tests.** `TestAOTPrograms` (`aot_test.go`) builds the compiler (cgo), compiles
+every `runTests` program and the benchmark programs into one binary with
+`CGO_ENABLED=0`, and checks that each prints what the interpreter test
+expects (checked against MRI). Every program added to `runTests` is
+therefore also checked compiled. `-short` skips it. `aot-calls` covers the call
+paths: `Class#new` with 0–2 arguments and `super` in `initialize`, a typed
+recursive method redefined with `define_method` (its alias must call the new
+one), private and protected calls, `method_missing`, `define_method` and
+`instance_eval` blocks, lambda arity, keywords, `block_given?`, `break`.
+Each of these was broken on purpose, one at a time, and the test failed:
+`initialize` skipped, `break` not caught, `super` searching from the method's own
+class, the compiled-method guard ignoring a redefinition, visibility not
+checked. The first version of the test missed three of the five.
+
+Differential fuzzing with the compiler's generator
+(`scripts/fuzz_aot_gen.rb`: loops, inlined blocks, local
+arrays/strings/hashes, overflow edges) runs each program interpreted and
+compiled; 40 seeds of 40 methods each now agree. It found one difference:
+the `IndexError` of an Array store below
+index 0. Both sides were wrong; both now say what MRI says (`index -5 too small
+for array; minimum: -2`), tested by `array-store-index-error`.
+
+**Speed.** `PURE_AOT_BENCH=1 go test -run TestAOTBenchmarks -v ./pure/`, the
+benchmark programs interpreted and compiled, one run each:
+
+| | interpreted | compiled | |
+|---|---|---|---|
+| Fib25 | 5.84 ms | 0.46 ms | 12.6× |
+| DeepDispatch | 3.51 ms | 0.98 ms | 3.6× |
+| Objects | 2.61 ms, 20k allocs | 1.28 ms, 20k allocs | 2.0× |
+| Blocks | 0.73 ms | 0.13 ms | 5.6× |
+
+The compiler's suite (`bench/aot/suite.rb`; it needed `Process.clock_gettime`,
+`String#ljust`/`rjust`/`+@`/`-@`, now in `process.go` and
+`string_methods.go`), all results identical, in ms:
+
+| | pure interpreted | pure compiled | cgo compiled | MRI 4.1 |
+|---|---|---|---|---|
+| fib(27) | 14 | 2 | 2 | 10 |
+| sieve 2M | 206 | 20 | 18 | 115 |
+| times_push | 20 | 2 | 2 | 7 |
+| range_sum | 14 | 1 | 1 | 6 |
+| map_select | 44 | 4 | 4 | 18 |
+| inject_sum | 25 | 14 → 5 | 2 | 15 |
+| each_with_index | 36 | 15 → 8 | 2 | 19 |
+| str_build | 39 | 10 | 12 | 20 |
+| str_interp | 44 | 8 | 9 | 21 |
+| string param | 40 | 15 | 17 | 27 |
+| hash_count | 44 | 3 | 3 | 17 |
+| hash_sym | 70 | 2 | 2 | 18 |
+| word count | 52 | 6 | 6 | 20 |
+
+Compiled code is as fast as the cgo build's, or faster where it calls
+runtime helpers that cross cgo there. The exceptions were `inject_sum` and
+`each_with_index` (14 and 15 ms), which fill a 300k-element Array one push at
+a time in a loop that is not typed. Three changes brought them to 4–5 and
+7–8 ms:
+
+- **Arrays double their capacity** when a push finds them full
+  (`aryPush`/`aryCat`/`aryExpand` in `array.go`, as mruby's
+  `ary_expand_capa`). Go's `append` grows a large slice by about 1.25×,
+  and every new backing array comes from fresh pages (`madvise` was a third
+  of the profile). Filling 300k Values took 3.1 ms, 33 allocations and 41 MB;
+  doubling takes 1.8 ms, 17 and 25 MB; one exact allocation 0.76 ms. Go
+  zeroes memory that holds pointers whatever its capacity, so a capacity
+  saves the copies, not the zeroing.
+- **Compiled loops reserve** (`emitPushReserve` in `codegen.go`,
+  `AotAryReserve`): before an inlined `times`, `upto`/`downto`, or `each` over
+  an Array or Integer Range, whose block pushes onto an outer variable exactly
+  once (one `<<`/`push`, no jump, `break` or `next`, the variable not assigned),
+  the Array gets room for that many elements, at most 1M per loop. Only for
+  the pure runtime, so cgo output stays the same.
+- **`Array#<<` is appended directly** by compiled calls (`methodAryPush`):
+  no Go-method call, frame or `recover`. A frozen Array, a subclass's or
+  singleton's own `<<`, or a redefinition take the normal call.
+
+`array-growth-first-last` tests all three (pushes, splats, stores past the
+end, the frozen/subclass/singleton/redefined cases), checked against MRI. It
+fails when the reservation changes the length or the frozen check is dropped.
+It also found that `Array#first(n)`/`#last(n)` ignored `n`, now fixed.
+
+What remains of `each_with_index` is the generic inlined loop (no typed form
+for it in the code generator): each iteration clears a 12-register file of
+24-byte Values. The cgo build gets the same code.
+
+How the call path got here (Objects / DeepDispatch, compiled):
+
+| Step | Objects | DeepDispatch |
+|---|---|---|
+| first version (Method copies, `[]Value` per call, `Class#new` through `classNew`) | 3.16 ms, 60k allocs | 1.40 ms |
+| argument buffer, method cache, `Class#new` direct | 1.95 ms, 20k allocs | 1.39 ms |
+| cache entries by pointer, compiled method precomputed | 1.69 ms | 0.98 ms |
+| `initialize` cached per `Class#new` site | 1.28 ms | 0.98 ms |
+
+**Hashes by key kind (done).** Nearly every Hash holds one kind of key:
+Symbols (keyword arguments, options, literals), Strings (headers, params,
+JSON objects), or Integers (ids, counters). `hash.go` keeps the entries in one
+insertion-ordered slice and finds keys by the kind the Hash has held:
+
+- **Symbols or Integers only:** up to 8 entries, a scan comparing the
+  8-byte payload; beyond that, an index keyed by it (`numIdx`).
+- **Strings only:** a scan comparing the bytes, then an index keyed by Go
+  string (`strIdx`). A lookup converts without allocating. Frozen keys are
+  stored as they are; unfrozen ones are still copied and frozen.
+- **Anything else (mixed):** each entry's key (`hashKey`) is stored beside
+  it, so a user's `#hash` runs once per key and `dup` calls none, as MRI's.
+  A scan of those, then an index with collisions chained in a slice.
+- A Hash becomes mixed, for good, when a key of another kind arrives.
+- A deleted entry's key becomes undef until the slice is compacted (more
+  than 8 deleted and over half the slice).
+- The indexes live in a side struct (`ix`), so a small Hash is one 96-byte
+  object plus its entries. A Hash literal of n pairs is sized for n.
+
+An initial capacity was measured and rejected: Go's map already starts with
+one group of 8 slots, so a hint of 8 changes nothing, and 32 makes a 2-key
+Hash 2.4× slower and 6× larger. Most Ruby Hashes are small. The one place a
+size hint is used is an index when it is built (at least 16).
+
+Before → after (`go test -bench Hash ./pure/`):
+
+| | before | after |
+|---|---|---|
+| new Hash + 2 Integer keys | 197 ns, 9 allocs | 34 ns, 1 |
+| new Hash + 8 keys | 611 ns, 19 allocs | 113 ns, 2 |
+| 10,000 Integer keys | 1.32 ms, 10,133 allocs | 0.51 ms, 92 |
+| get + set of an existing Integer key | 48 ns | 12 ns |
+| get by String key | 25 ns + 1 alloc | 5–9 ns, none |
+
+Programs, in ms (`BenchmarkHashSymbols`: an options Hash per call;
+`BenchmarkHashStrings`: word counting; the suite's hash lines, interpreted):
+
+| | before | after | compiled | MRI 4.1 |
+|---|---|---|---|---|
+| HashSymbols | 9.8 | 3.1 | 1.95 | 1.55 |
+| HashStrings | 3.0 | 2.0 | 0.83 | 1.31 |
+| hash_count | 44 | 30 | 3 | 17 |
+| hash_sym | 70 | 36 | 2 | 18 |
+| word count | 52 | 34 | 6 | 20 |
+
+What is left in HashSymbols is the interpreter's per-instruction cost and
+two allocations per literal, not the Hash.
+
+`hash-kinds` tests each kind past the scan size, deletion and re-adding,
+compaction, String key copying, kind switches (Symbol → mixed, Integer →
+mixed, a Symbol Hash given an Integer), keys with their own `#hash`/`#eql?`
+(colliding), Integer vs equal Float keys, Bigint and Array keys, defaults,
+`dup` (counting `#hash` calls), `clear` (added) and keywords. It is checked
+against MRI. Ten deliberate breaks were tried; nine failed the test. The
+tenth, a Symbol scan ignoring the key's type, cannot be observed: in a
+Symbol Hash it only rules out deleted entries, whose payload no Symbol has.
+
+The test found two bugs from the AOT work. A compiled `def hash` was not
+taken for a user `#hash`, since the check looked for a bytecode body.
+`inherited` and `method_missing` hooks had the same problem. A single
+predicate, `Method.rubyCode`, now answers "written in Ruby, compiled or not"
+for all three, tested by `ruby-hooks-compiled`. It also found an interpreter
+gap: a private method called with a receiver now goes to a Ruby
+`method_missing`, as in MRI.
+
+Differential fuzzing of the interpreter against MRI (the 40 fuzz programs)
+found that Bigint division by a negative number rounded the wrong way:
+`big.Int.DivMod` is Euclidean, and floor division is one less there, not one
+more. Fixed and tested by `bigint-floor-division`. The remaining
+differences were three missing methods, now ported (`Array#sum` as MRI's
+`rb_ary_sum` with Kahan-Babuska summation, `Integer#divmod`, `Integer#digits`,
+plus `Float#divmod`, `Float#to_int` and `Math::DomainError`; test
+`divmod-digits-sum`). The 40 fuzz programs now print exactly what MRI prints,
+interpreted (from 1771 differing lines) and compiled.
+
+**Not done yet:**
+
+- `require`: one file per program (the compiler rejects bundles for this runtime).
+- Backtraces through compiled frames (no shadow frames).
+- `goext/` intrinsics (`AotIntrinsicOK` is false: the call goes the normal way).
+- The compiler's own behavior tests (`compiler/aot_behavior_test.go`) use
+  `eval`, `require`, fibers and threads, which the runtime lacks; they run
+  on the cgo runtime only.
+- Interpreter → compiled calls go through the Go-method trampoline
+  (`GetArgs`); an invoker that passes the registers straight to the
+  fixed-arity entry would save a few ns per call.
 
 ## Bytecode compatibility and extension
 
@@ -596,8 +865,9 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
    and `kernel.c`, guided by test failures.
 2. **The `rt` facade**, then porting `gem/*` behind `oruby_pure`, so json,
    yaml and the rest run without cgo.
-3. **Speed:** predecoding, inline caches, a smaller `Value`. Then point
-   `compiler/` (AOT) at `pure`.
+3. **Speed:** predecoding, inline caches (done), a smaller `Value`.
+   `compiler/` (AOT) targets `pure` (done, one file per program); next,
+   `require` so it can compile bundles.
 4. **Prism through wazero or ccgo, plus `codegen.go`**, giving runtime
    `eval`, `require` of `.rb` files, ERB and YAML code without cgo.
 5. **The C-API bridge** over handles.

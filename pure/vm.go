@@ -645,10 +645,10 @@ func (mrb *MrbState) vmExec() (result Value) {
 					goto raise
 				}
 				ary := regs[ra].ary()
-				ary.a = append(ary.a, splat.ary().a...)
+				ary.a = aryCat(ary.a, splat.ary().a)
 			case OpARYPUSH:
 				ary := regs[ra].ary()
-				ary.a = append(ary.a, regs[ra+1:ra+1+int(b)]...)
+				ary.a = aryCat(ary.a, regs[ra+1:ra+1+int(b)])
 			case OpARYSPLAT:
 				v, err := mrb.splat(regs[ra])
 				if err != nil {
@@ -691,7 +691,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				dst.str().b = append(dst.str().b, s...)
 			case OpHASH:
-				h := newHash(mrb)
+				h := newHashCap(mrb, int(b))
 				for i := 0; i < int(b); i++ {
 					h.set(mrb, regs[ra+2*i], regs[ra+2*i+1])
 				}

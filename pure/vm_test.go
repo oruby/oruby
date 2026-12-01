@@ -315,6 +315,321 @@ p r
 t = "x".dup.freeze
 begin; def t.x = 1; rescue => e; p e; end
 `, "[\"base\", \"base2\", \"kid\", \"base-shout\", \"loud\", false, \"late\", true, \"louder\", \"single\", \"kid\", \"base2\", \"undef\", \"q+p\", \"q+p\"]\n#<FrozenError: can't modify frozen String: \"x\">\n"},
+	// Process.clock_gettime (process.go), String#ljust/#rjust/#+@/#-@: what
+	// the compiler's benchmark suite needs
+	{"process-clock-and-string-padding", `
+r = []
+t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+t2 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+r << (t2 >= t1) << t1.class << Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond).class
+r << (Process.clock_gettime(Process::CLOCK_REALTIME) > 1_700_000_000)
+r << "ab".ljust(5) << "ab".rjust(5, "xy") << "ab".ljust(1) << "é".rjust(3, ".") << "ab".ljust(6, "123")
+r << (begin; "a".ljust(3, ""); rescue ArgumentError => e; e.message; end)
+s = "lit".freeze
+r << (+s).frozen? << (+s).equal?(s) << (-s).equal?(s)
+u = +"x"
+r << (+u).equal?(u) << (-u).frozen? << (-u).equal?(u)
+p r
+`, "[true, Float, Integer, true, \"ab   \", \"xyxab\", \"ab\", \"..\u00e9\", \"ab1231\", \"zero width padding\", false, false, true, true, true, false]\n"},
+	// calls the AOT compiler's code makes (aot_call.go), run compiled by
+	// TestAOTPrograms: Class#new with 0-2 arguments and super in initialize,
+	// a typed recursive method redefined (its alias still calls the new one),
+	// private/protected checks, method_missing, define_method and
+	// instance_eval blocks, lambda arity, keywords, block_given?, break
+	{"aot-calls", `
+r = []
+class V
+  attr_reader :a, :b
+  def initialize(a = 0, b = 0)
+    @a = a
+    @b = b
+  end
+  def to_s = "V(#{@a},#{@b})"
+end
+r << V.new.to_s << V.new(1).to_s << V.new(1, 2).to_s
+class W < V
+  def initialize(x, y)
+    super(x * 10, y * 10)
+  end
+end
+r << W.new(1, 2).to_s << W.new(3, 4).b
+class P2
+  def initialize(x, y) = (@s = x + y)
+  def s = @s
+end
+r << P2.new(2, 3).s << P2.new(4, 5).s
+def f(n) = n == 0 ? 0 : 1 + f(n - 1)
+r << f(5)
+alias old_f f
+Object.send(:define_method, :f) { |n| 100 }
+r << old_f(5) << f(1)
+class Vis
+  def pub = priv + prot(self)
+  def prot(o) = o.prot_i
+  def call_self = self.priv
+  protected def prot_i = 2
+  private def priv = 1
+end
+v = Vis.new
+r << v.pub << v.call_self
+r << (begin; v.priv; rescue NoMethodError => e; e.message; end)
+r << (begin; v.prot_i; rescue NoMethodError => e; e.message; end)
+class Ghost
+  def method_missing(name, *args) = "mm:#{name}:#{args.size}"
+  def respond_to_missing?(n, p = false) = true
+end
+g = Ghost.new
+r << g.anything << g.other(1, 2)
+class Dm
+  define_method(:dbl) { |x| x * 2 }
+  [:up, :down].each { |n| define_method(n) { n } }
+end
+r << Dm.new.dbl(21) << Dm.new.up << Dm.new.down
+o = Object.new
+r << o.instance_eval { equal?(o) }
+lam = ->(a, b) { a + b }
+r << lam.call(1, 2) << (begin; lam.call(1); rescue ArgumentError => e; e.message; end)
+def kw(a, b: 2, **rest) = [a, b, rest]
+r << kw(1) << kw(1, b: 3) << kw(1, c: 4)
+def blk_given = block_given?
+r << blk_given << blk_given {}
+r << [1, 2, 3].each { |x| break x * 10 if x == 2 }
+r << V.new(7).a.then { |x| x + 1 }
+p r
+`, "[\"V(0,0)\", \"V(1,0)\", \"V(1,2)\", \"V(10,20)\", 40, 5, 9, 5, 101, 100, 3, 1, \"private method 'priv' called for an instance of Vis\", \"protected method 'prot_i' called for an instance of Vis\", \"mm:anything:0\", \"mm:other:2\", 42, :up, :down, true, 3, \"wrong number of arguments (given 1, expected 2)\", [1, 2, {}], [1, 3, {}], [1, 2, {c: 4}], false, true, 20, 8]\n"},
+	// the IndexError of a store below the start of an Array, as MRI words
+	// it; from Array#[]= and from compiled code (AotOpArySet)
+	{"array-store-index-error", `
+r = []
+[[], [1, 2]].each do |a|
+  begin; a[-5] = 1; rescue IndexError => e; r << e.message; end
+end
+def st(a, i) = (a[i] = 0)
+begin; st([], -1); rescue IndexError => e; r << e.message; end
+p r
+`, "[\"index -5 too small for array; minimum: 0\", \"index -5 too small for array; minimum: -2\", \"index -1 too small for array; minimum: 0\"]\n"},
+	// Arrays grown by pushes, splats and stores past the end (capacity
+	// doubles: array.go aryPush/aryCat/aryExpand; compiled loops reserve:
+	// AotAryReserve), interpreted and compiled; Array#first/#last with a
+	// count; Array#<< appended directly by compiled code (methodAryPush)
+	// except on a frozen Array, a subclass's or singleton's own <<, or once
+	// Array#<< is redefined
+	{"array-growth-first-last", `
+r = []
+a = []
+1000.times { |i| a << i }
+b = []
+300.times { |i| b.push(i, -i) }
+c = []
+50.times { |i| c[i] = i * 2 }
+c[60] = :gap
+d = [*a.first(3), *b.last(2), 7]
+e = [0]
+40.times { e = [*e, e.size] }
+r << a.size << a.inject(0) { |s, x| s + x } << a[999] << b.size << b[-1] << b[598]
+r << c.size << c[55] << c[60] << c[49] << d << e.size << e.last
+f = []
+f << 1 << 2 << 3
+g = f.dup
+g << 4
+r << f << g
+p r
+r2 = []
+h = [1, 2, 3]
+r2 << h.first(0) << h.first(5) << h.last(2) << h.last(9) << h.first << h.last << [].first << [].last(1)
+r2 << (begin; h.first(-1); rescue ArgumentError => e; e.message; end)
+p r2
+r3 = []
+fr = [1].freeze
+r3 << (begin; fr << 2; rescue FrozenError => e; e.class; end)
+class DblA < Array
+  def <<(x) = super(x * 2)
+end
+da = DblA.new
+3.times { |i| da << i }
+r3 << da.to_a
+sa = []
+def sa.<<(x) = push(:s)
+2.times { |i| sa << i }
+r3 << sa
+class Array
+  alias old_push <<
+  def <<(x) = old_push(x.is_a?(Integer) ? x + 100 : x)
+end
+na = []
+3.times { |i| na << i }
+r3 << na
+p r3
+`, "[1000, 499500, 999, 600, -299, 299, 61, nil, :gap, 98, [0, 1, 2, 299, -299, 7], 41, 40, [1, 2, 3], [1, 2, 3, 4]]\n[[], [1, 2, 3], [2, 3], [1, 2, 3], 1, 3, nil, [], \"negative array size\"]\n[FrozenError, [0, 2, 4], [:s, :s], [100, 101, 102]]\n"},
+	// Hashes by key kind (hash.go): Symbol, Integer and String keys past
+	// the scan size, deletion and re-adding, compaction, a String key copied unless
+	// frozen, a Symbol Hash becoming mixed, keys with their own #hash and
+	// #eql? (colliding), Array keys, defaults, dup (no #hash calls),
+	// clear, keywords
+	{"hash-kinds", `
+r = []
+# Symbol keys past the scan size, deletion keeps order, re-adding moves to the end
+h = {}
+20.times { |i| h[:"k#{i}"] = i }
+h.delete(:k3)
+h.delete(:k15)
+h[:k3] = 33
+r << h.size << h[:k3] << h[:k15] << h.key?(:k15) << h.keys.first(4) << h.keys.last(2) << h["k1"]
+# String keys: an unfrozen key is copied, a frozen one kept; lookups by content
+s = "abc"
+g = {s => 1}
+s << "d"
+r << g["abc"] << g["abcd"] << g.keys.first.frozen?
+f = "lit".freeze
+g[f] = 2
+r << g.keys.last.equal?(f)
+12.times { |i| g["w#{i}"] = i }
+g.delete("w4")
+r << g.size << g["w11"] << g["w4"] << g[:w11] << g.keys[2, 3]
+# a Symbol Hash given a String key becomes mixed; both still found, order kept
+m = {a: 1, b: 2}
+m["a"] = 3
+m[1] = 4
+m[1.0] = 5
+m[nil] = 6
+r << m[:a] << m["a"] << m[1] << m[1.0] << m[nil] << m.keys
+10.times { |i| m[:"x#{i}"] = i }
+m.delete(:b)
+r << m.size << m[:x9] << m[:b] << m.keys.first(4)
+# objects with their own #hash and #eql?, and colliding hashes
+class P
+  attr_reader :v
+  def initialize(v) = (@v = v)
+  def hash = 7
+  def eql?(o) = o.is_a?(P) && o.v == v
+end
+ph = {}
+ph[P.new(1)] = :one
+ph[P.new(2)] = :two
+ph[P.new(1)] = :uno
+r << ph.size << ph[P.new(1)] << ph[P.new(2)] << ph[P.new(3)]
+ph.delete(P.new(1))
+r << ph.size << ph[P.new(1)] << ph[P.new(2)]
+# Array keys, defaults
+ah = {[1, 2] => :a}
+r << ah[[1, 2]] << ah[[2, 1]]
+dh = Hash.new(0)
+"abracadabra".each_char { |c| dh[c] += 1 }
+r << dh["a"] << dh["z"] << dh.size
+ph2 = Hash.new { |hh, k| hh[k] = k * 2 }
+r << ph2[:x.to_s] << ph2.size
+# many deletions (compaction), then more inserts, order and lookups
+c = {}
+40.times { |i| c[i.to_s] = i }
+30.times { |i| c.delete(i.to_s) }
+r << c.size << c.keys.first(3) << c["35"] << c["5"]
+c["new"] = 1
+r << c.keys.last << c.size
+# dup is independent; clear and reuse
+d = c.dup
+d.delete("39")
+d["z"] = 0
+r << c.size << d.size << c.key?("39") << d.key?("39")
+c.clear
+c[:fresh] = 1
+r << c.size << c[:fresh] << c.keys
+# keyword arguments through a Hash of many keys
+def kw(**o) = o.keys.size
+opts = {}
+12.times { |i| opts[:"o#{i}"] = i }
+r << kw(**opts) << kw(a: 1, b: 2)
+# each and values after deletions
+e = {}
+10.times { |i| e[:"e#{i}"] = i }
+[1, 5, 9].each { |i| e.delete(:"e#{i}") }
+acc = []
+e.each { |k, v| acc << v }
+r << acc << e.values.size
+p r
+r2 = []
+ih = {}
+30.times { |i| ih[i * 3] = i }
+ih.delete(9)
+r2 << ih.size << ih[27] << ih[9] << ih[28] << ih.keys.first(4) << ih[-3]
+ih[:sym] = 1
+ih[2.0] = 2
+r2 << ih[:sym] << ih[2.0] << ih[3] << ih[6.0] << ih.size
+sm = {1 => :a, -1 => :b}
+r2 << sm[1] << sm[-1] << sm[1.0] << sm[2]
+bh = {2**70 => :big, 1 => :one}
+r2 << bh[2**70] << bh[1] << bh[2**71]
+p r2
+r3 = []
+s2 = {a: 1, b: 2}
+s2[5] = :five
+r3 << s2[:a] << s2[:b] << s2[5] << s2.keys
+class HC
+  @@n = 0
+  def self.n = @@n
+  def hash
+    @@n += 1
+    1
+  end
+  def eql?(o) = equal?(o)
+end
+x1 = HC.new
+x2 = HC.new
+hc = {x1 => 1, x2 => 2}
+before = HC.n
+hc2 = hc.dup
+r3 << (HC.n - before) << hc2[x2] << hc2.size
+p r3
+`, "[19, 33, nil, false, [:k0, :k1, :k2, :k4], [:k19, :k3], nil, 1, nil, true, true, 13, 11, nil, nil, [\"w0\", \"w1\", \"w2\"], 1, 3, 4, 5, 6, [:a, :b, \"a\", 1, 1.0, nil], 15, 9, nil, [:a, \"a\", 1, 1.0], 2, :uno, :two, nil, 1, nil, :two, :a, nil, 5, 0, 5, \"xx\", 1, 10, [\"30\", \"31\", \"32\"], 35, nil, \"new\", 11, 11, 11, true, false, 1, 1, [:fresh], 12, 2, [0, 2, 3, 4, 6, 7, 8], 7]\n[29, 9, nil, nil, [0, 3, 6, 12], nil, 1, 2, 1, nil, 31, :a, :b, nil, nil, :big, :one, nil]\n[1, 2, :five, [:a, :b, 5], 0, 2, 2]\n"},
+	// hooks written in Ruby are found whether the method is bytecode or
+	// compiled (Method.rubyCode): .inherited, method_missing for a private
+	// method called with a receiver
+	{"ruby-hooks-compiled", `
+r = []
+class Base
+  def self.inherited(k)
+    (@subs ||= []) << k.name
+    super
+  end
+  def self.subs = @subs
+end
+class Sub1 < Base; end
+class Sub2 < Base; end
+r << Base.subs
+class Shy
+  def method_missing(name, *a) = "mm:#{name}"
+  private def hidden = :secret
+  def peek = hidden
+end
+r << Shy.new.hidden << Shy.new.peek
+p r
+`, "[[\"Sub1\", \"Sub2\"], \"mm:hidden\", :secret]\n"},
+	// Bigint division and modulo floor toward -inf for every sign
+	// (bigint.go; found by differential fuzzing against MRI)
+	{"bigint-floor-division", `
+b = 2**64
+p [b / 3, b / -3, -b / 3, -b / -3, b / 4, b / -4, -b / -4]
+p [b % 3, b % -3, -b % 3, -b % -3]
+p [9223372036854775808 / -3, -9223372036854775809 / 2]
+`, "[6148914691236517205, -6148914691236517206, -6148914691236517206, 6148914691236517205, 4611686018427387904, -4611686018427387904, 4611686018427387904]\n[1, -2, 2, -1]\n[-3074457345618258603, -4611686018427387905]\n"},
+	// Integer#divmod/#digits, Float#divmod/#to_int, Array#sum (exact, then
+	// Kahan-Babuska, then #+), Math::DomainError: what the AOT fuzzer uses
+	{"divmod-digits-sum", `
+def t(l); r = yield; puts "#{l} = #{r.inspect}"; rescue => e; puts "#{l} raised #{e.class}: #{e.message}"; end
+t("7.divmod(2.0)") { 7.divmod(2.0) }; t("7.divmod(-2.5)") { 7.divmod(-2.5) }; t("-7.divmod(2)") { -7.divmod(2) }
+t("7.divmod(0)") { 7.divmod(0) }; t("7.divmod(0.0)") { 7.divmod(0.0) }; t("(2**64).divmod(-3)") { (2**64).divmod(-3) }
+t("7.divmod(2**64)") { 7.divmod(2**64) }; t("-7.divmod(2**64)") { -7.divmod(2**64) }; t("7.divmod(nil)") { 7.divmod(nil) }
+t("7.5.divmod(2)") { 7.5.divmod(2) }; t("-9223372036854775808.divmod(-1)") { -9223372036854775808.divmod(-1) }
+t("-7.5.divmod(2)") { -7.5.divmod(2) }; t("1e30.divmod(7)") { 1e30.divmod(7) }; t("(0.0/0).divmod(1)") { (0.0/0).divmod(1) }; t("7.divmod(1.0/0)") { 7.divmod(1.0/0) }
+t("0.digits") { 0.digits }; t("-1.digits") { -1.digits }; t("255.digits(16)") { 255.digits(16) }; t("5.digits(1)") { 5.digits(1) }
+t("5.digits(-2)") { 5.digits(-2) }; t("5.digits(0)") { 5.digits(0) }; t("(2**64).digits(2**33)") { (2**64).digits(2**33) }; t("10.digits(2**64)") { 10.digits(2**64) }; t("5.digits(2.5)") { 5.digits(2.5) }
+t("(2**70).digits.size") { [(2**70).digits.size, (2**70).digits.first(3), 1234.digits(100)] }
+t("Math::DomainError") { [Math::DomainError.ancestors.include?(ArgumentError), Math::DomainError.name] }
+t("sum") { [[1, 2].sum(10), [0.1, 0.2, 0.3].sum, [0.1, 0.2, 0.3].sum(0.0), [1, 0.1, 0.2].sum, [3.0, 1e100, -1e100].sum, [1.0/0, -1.0/0].sum, [Float::NAN, 1.0].sum.nan?, ["a", "b"].sum(""), [[1], [2]].sum([]), [1, 2].sum { |x| x * 10 }, [2**64, -1].sum, [1, 2.5, 3].sum] }
+t("sum2") { [[].sum, [].sum(0.0), [9223372036854775807, 1].sum, [2**64, 0.5].sum, [0.1, 2**64, 0.2].sum, [1, 2].sum(2**70)] }
+t("sum err") { ["a"].sum }; t("sum nil") { [1, nil].sum }; t("sum float then str") { [1.0, "a"].sum }
+t("sum mut") { a = [1, 2, 3]; a.sum { |x| a << 9 if a.size < 5; x } }
+t("sum break") { [1, 2, 3].sum { |x| break :out if x == 2; x } }
+`, "7.divmod(2.0) = [3, 1.0]\n7.divmod(-2.5) = [-3, -0.5]\n-7.divmod(2) = [-4, 1]\n7.divmod(0) raised ZeroDivisionError: divided by 0\n7.divmod(0.0) raised ZeroDivisionError: divided by 0\n(2**64).divmod(-3) = [-6148914691236517206, -2]\n7.divmod(2**64) = [0, 7]\n-7.divmod(2**64) = [-1, 18446744073709551609]\n7.divmod(nil) raised TypeError: nil can't be coerced into Integer\n7.5.divmod(2) = [3, 1.5]\n-9223372036854775808.divmod(-1) = [9223372036854775808, 0]\n-7.5.divmod(2) = [-4, 0.5]\n1e30.divmod(7) = [142857142857142852444009529344, 5.0]\n(0.0/0).divmod(1) raised FloatDomainError: NaN\n7.divmod(1.0/0) = [0, 7.0]\n0.digits = [0]\n-1.digits raised Math::DomainError: out of domain\n255.digits(16) = [15, 15]\n5.digits(1) raised ArgumentError: invalid radix 1\n5.digits(-2) raised ArgumentError: negative radix\n5.digits(0) raised ArgumentError: invalid radix 0\n(2**64).digits(2**33) = [0, 2147483648]\n10.digits(2**64) = [10]\n5.digits(2.5) = [1, 0, 1]\n(2**70).digits.size = [22, [4, 2, 4], [34, 12]]\nMath::DomainError = [false, \"Math::DomainError\"]\nsum = [13, 0.6, 0.6, 1.3, 3.0, NaN, true, \"ab\", [1, 2], 30, 18446744073709551615, 6.5]\nsum2 = [0, 0.0, 9223372036854775808, 1.8446744073709552e+19, 1.8446744073709552e+19, 1180591620717411303427]\nsum err raised TypeError: String can't be coerced into Integer\nsum nil raised TypeError: nil can't be coerced into Integer\nsum float then str raised TypeError: String can't be coerced into Float\nsum mut = 24\nsum break = :out\n"},
 	{"fib", `def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(20)`, "6765\n"},
 	{"literals", `p 1, -3, 300, 70000, 1.5, 1e100, :s, "a\n", nil, true, [1, [2]], {a: 1, "b" => 2}, 1..3`,
 		"1\n-3\n300\n70000\n1.5\n1.0e+100\n:s\n\"a\\n\"\nnil\ntrue\n[1, [2]]\n{a: 1, \"b\" => 2}\n1..3\n"},

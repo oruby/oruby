@@ -52,7 +52,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 				regs[kidx] = v
 			}
 		} else if nk > 0 {
-			h := newHash(mrb)
+			h := newHashCap(mrb, nk)
 			for i := 0; i < nk; i++ {
 				h.set(mrb, regs[kidx+2*i], regs[kidx+2*i+1])
 			}
@@ -97,7 +97,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		site.invoke, site.skipEnter = pickInvoker(kind, cc, withBlock, m)
 		site.argc = uint8(cc)
 		site.inlineIrep = site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
-		site.inlineGo = site.invoke != nil && m.Func != nil && m.special == methodPlain && !m.needsFrame
+		site.inlineGo = site.invoke != nil && m.frameless()
 		site.picked = true
 	}
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
@@ -114,6 +114,18 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		nci.tc = owner
 	} else if m.Vis != VisPublic && kind == sendNormal || m.Vis != VisPublic && kind == sendOp && !recv.Identical(regs[0]) {
 		if m.Vis == VisPrivate || !mrb.IsKindOf(ci.selfValue(c), realOwner(owner)) {
+			// a call that breaks visibility goes to a method_missing written
+			// in Ruby, as MRI's; the builtin one raises the NoMethodError below
+			if mm, _ := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing); mm.Defined() && mm.rubyCode() {
+				var err error
+				m, owner, err = mrb.prepareMissing(nci, recv, mid, false)
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					return stRaise
+				}
+				nci.tc = owner
+				return mrb.vmInvoke(nci, m, recv)
+			}
 			what := "private"
 			if m.Vis == VisProtected {
 				what = "protected"
@@ -275,6 +287,9 @@ func (mrb *MrbState) vmCallProc(ci *CallInfo, p *RProc, nargs int) int {
 	ci.proc = p
 	if p.isGo() {
 		c.stackExtend(ci.base, nargs+1)
+		if p.aot != nil {
+			c.stack[ci.base] = p.aot.self
+		}
 		res := mrb.callGo(p.fn, c.stack[ci.base])
 		if mrb.exc != nil {
 			return stRaise
@@ -337,5 +352,17 @@ func (mrb *MrbState) noteRedefinition(target *RClass, mid MrbSym) {
 	switch mrb.Name(mid) {
 	case "+", "-", "*", "/", "==", "<", "<=", ">", ">=", "[]", "[]=":
 		mrb.bopRedefined = true
+	case "%", "&", "|", "^", "<<", ">>", "**", "<=>":
+		// compiled code evaluates these inline on Integers (aot.go)
+		if target == mrb.integerClass {
+			mrb.bopIntBits = true
+		}
+		if target == mrb.arrayClass && mrb.Name(mid) == "<<" {
+			mrb.bopAryPush = true
+		}
+	case "push":
+		if target == mrb.arrayClass {
+			mrb.bopAryPush = true
+		}
 	}
 }

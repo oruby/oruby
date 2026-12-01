@@ -30,6 +30,8 @@ type Options struct {
 	OrbProjectOnly bool         // Leave entries under gems/ in bundled Ruby bytecode
 	OrbVMFiles     []string     // Additional ORB paths to load through the Ruby VM
 	NoFormat       bool         // Skip go/format on generated code (faster for throwaway -build)
+	Runtime        string       // "" or RuntimeCgo: the cgo root package; RuntimePure: github.com/oruby/oruby/pure
+	Mrbc           string       // RuntimePure: the mrbc that compiles Ruby source (found when empty, see mrbcPath)
 }
 
 // Compiler coordinates parsing Ruby code or mruby bytecode and producing Go code.
@@ -87,6 +89,7 @@ func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, i
 
 	codegen := NewCodeGen(CodeGenOptions{
 		PackageName: c.opts.PackageName,
+		Runtime:     c.opts.Runtime,
 		Standalone:  c.opts.Standalone,
 		EmbedDirs:   c.opts.EmbedDirs,
 		Debug:       c.opts.Debug,
@@ -123,6 +126,9 @@ func (c *Compiler) CompileFile(mrb *oruby.MrbState, filePath string) (string, er
 	if IsRiteBinary(data) {
 		return c.CompileBytecode(mrb, data)
 	}
+	if c.pureRuntime() {
+		return c.compilePureSource(mrb, filePath, string(data))
+	}
 	cxt := mrb.MrbCcontextNew()
 	defer cxt.Free()
 	cxt.SetNoExec(true)
@@ -143,6 +149,19 @@ func (c *Compiler) CompileFile(mrb *oruby.MrbState, filePath string) (string, er
 
 // CompileRuby parses and compiles Ruby source code into Go code.
 func (c *Compiler) CompileRuby(mrb *oruby.MrbState, code string) (string, error) {
+	if c.pureRuntime() {
+		f, err := os.CreateTemp("", "oruby-src-*.rb")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(f.Name())
+		_, err = f.WriteString(code)
+		f.Close()
+		if err != nil {
+			return "", err
+		}
+		return c.compilePureSource(mrb, f.Name(), code)
+	}
 	cxt := mrb.MrbCcontextNew()
 	defer cxt.Free()
 	cxt.SetNoExec(true)
@@ -170,6 +189,9 @@ func (c *Compiler) CompileBundle(mrb *oruby.MrbState, entryFile string, loadPath
 // files (e.g. spec files loaded dynamically with Kernel#load) into one bundle.
 // Extra files which fail to parse are skipped; see Skipped.
 func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extra []string, loadPaths []string) (string, error) {
+	if c.pureRuntime() {
+		return "", errPureBundle
+	}
 	resolver := NewDependencyResolver(mrb, loadPaths)
 	resolver.Progress = c.opts.Progress
 	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
@@ -192,6 +214,7 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 
 	codegen := NewCodeGen(CodeGenOptions{
 		PackageName: c.opts.PackageName,
+		Runtime:     c.opts.Runtime,
 		Standalone:  c.opts.Standalone,
 		EmbedDirs:   c.opts.EmbedDirs,
 		Debug:       c.opts.Debug,
@@ -214,6 +237,9 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 // dependencies, and writes a multi-file Go package (aot_runtime.go +
 // aot_mod_NNN.go) into outDir. It returns the sorted list of written file paths.
 func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extra []string, loadPaths []string, outDir string) ([]string, error) {
+	if c.pureRuntime() {
+		return nil, errPureBundle
+	}
 	resolver := NewDependencyResolver(mrb, loadPaths)
 	resolver.Progress = c.opts.Progress
 	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
@@ -236,6 +262,7 @@ func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extr
 
 	codegen := NewCodeGen(CodeGenOptions{
 		PackageName: c.opts.PackageName,
+		Runtime:     c.opts.Runtime,
 		Standalone:  c.opts.Standalone,
 		EmbedDirs:   c.opts.EmbedDirs,
 		Debug:       c.opts.Debug,

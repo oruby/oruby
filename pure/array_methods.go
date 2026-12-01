@@ -4,6 +4,8 @@
 package pure
 
 import (
+	"math"
+	"math/big"
 	"sort"
 	"strings"
 )
@@ -41,10 +43,10 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		a := self.ary()
-		a.a = append(a.a, mrb.GetArgs()...)
+		a.a = aryCat(a.a, mrb.GetArgs())
 		return self
 	}
-	mrb.DefineMethodV(ac, "<<", push, ArgsReq(1))
+	mrb.DefineMethodRaw(ac, mrb.Intern("<<"), Method{Func: push, Aspec: ArgsReq(1), special: methodAryPush})
 	mrb.DefineMethodV(ac, "push", push, ArgsAny())
 	mrb.DefineMethodV(ac, "append", push, ArgsAny())
 	mrb.DefineMethodV(ac, "pop", func(mrb *MrbState, self Value) Value {
@@ -84,14 +86,14 @@ func (mrb *MrbState) initArray() {
 		if i < 0 {
 			i += len(self.ary().a)
 			if i < 0 {
-				return mrb.Raisef(mrb.indexError, "index %d too small for array", a[0].Int())
+				return mrb.RaiseError(mrb.aryIndexTooSmall(a[0].Int(), len(self.ary().a)))
 			}
 		}
 		mrb.arySet(self.ary(), i, a[1])
 		return a[1]
 	}, ArgsAny())
-	mrb.DefineMethodV(ac, "first", func(mrb *MrbState, self Value) Value { return aryEntry(self.ary().a, 0) }, ArgsOpt(1))
-	mrb.DefineMethodV(ac, "last", func(mrb *MrbState, self Value) Value { return aryEntry(self.ary().a, -1) }, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "first", func(mrb *MrbState, self Value) Value { return aryFirstLast(mrb, self, false) }, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "last", func(mrb *MrbState, self Value) Value { return aryFirstLast(mrb, self, true) }, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "each", func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
 		for i := 0; i < len(self.ary().a); i++ {
@@ -144,6 +146,7 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "select", sel(true), ArgsNone())
 	mrb.DefineMethodV(ac, "filter", sel(true), ArgsNone())
 	mrb.DefineMethodV(ac, "reject", sel(false), ArgsNone())
+	mrb.DefineMethodV(ac, "sum", arySum, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "inject", func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
 		a := self.ary().a
@@ -317,6 +320,149 @@ func (mrb *MrbState) initArray() {
 		return mrb.aryValue(out)
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "dup", func(mrb *MrbState, self Value) Value { return mrb.AryNewFrom(self.ary().a) }, ArgsNone())
+}
+
+// arySum is Array#sum(init = 0) { |e| ... } as MRI's rb_ary_sum: Integers
+// are added exactly while the sum and the elements are Integers; from the
+// first Float (or a Float init) on, Floats and Integers are added with
+// Kahan-Babuska compensated summation; anything else is added with #+.
+func arySum(mrb *MrbState, self Value) Value {
+	v := IntValue(0)
+	if a := mrb.GetArgs(); len(a) > 0 {
+		v = a[0]
+	}
+	blk := mrb.GetArgsBlock()
+	i := 0
+	var pending Value // an element read but not yet added
+	have := false
+	next := func() (Value, bool) {
+		if have {
+			have = false
+			return pending, true
+		}
+		a := self.ary().a // the block may change the Array
+		if i >= len(a) {
+			return nilValue, false
+		}
+		e := a[i]
+		i++
+		if !blk.IsNil() {
+			r, err := mrb.Yield(blk, e)
+			if err != nil {
+				mrb.RaiseError(err)
+				return nilValue, false
+			}
+			e = r
+		}
+		return e, true
+	}
+	isInt := func(x Value) bool { return x.tt == MrbTTInteger || x.tt == MrbTTBigInt }
+	if isInt(v) {
+		for {
+			e, ok := next()
+			if !ok {
+				if mrb.exc != nil {
+					return nilValue
+				}
+				return v
+			}
+			if !isInt(e) {
+				pending, have = e, true
+				break
+			}
+			if v.tt == MrbTTInteger && e.tt == MrbTTInteger {
+				if z, ok := intAddSub(OpADD, v.Int(), e.Int()); ok {
+					v = IntValue(z)
+					continue
+				}
+			}
+			v = mrb.bigValue(new(big.Int).Add(toBig(v), toBig(e)))
+		}
+	}
+	if v.tt == MrbTTFloat || have && pending.tt == MrbTTFloat {
+		f, c := numToF(v), 0.0
+		for {
+			e, ok := next()
+			if !ok {
+				if mrb.exc != nil {
+					return nilValue
+				}
+				return FloatValue(f + c)
+			}
+			var x float64
+			switch e.tt {
+			case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
+				x = numToF(e)
+			default:
+				pending, have = e, true
+				v = FloatValue(f) // as MRI: the compensation is dropped here
+			}
+			if have {
+				break
+			}
+			switch {
+			case math.IsNaN(f):
+			case math.IsNaN(x):
+				f = x
+			case math.IsInf(x, 0):
+				if math.IsInf(f, 0) && math.Signbit(x) != math.Signbit(f) {
+					f = math.NaN()
+				} else {
+					f = x
+				}
+			case math.IsInf(f, 0):
+			default:
+				t := f + x
+				if math.Abs(f) >= math.Abs(x) {
+					c += (f - t) + x
+				} else {
+					c += (x - t) + f
+				}
+				f = t
+			}
+		}
+	}
+	for {
+		e, ok := next()
+		if !ok {
+			if mrb.exc != nil {
+				return nilValue
+			}
+			return v
+		}
+		r, err := mrb.FuncallArgv(v, mrb.sym.add, []Value{e}, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		v = r
+	}
+}
+
+// aryFirstLast is Array#first / #last: the element, or with a count n a new
+// Array of the first (last) n elements.
+func aryFirstLast(mrb *MrbState, self Value, last bool) Value {
+	a := self.ary().a
+	args := mrb.GetArgs()
+	if len(args) == 0 {
+		if last {
+			return aryEntry(a, -1)
+		}
+		return aryEntry(a, 0)
+	}
+	if args[0].tt != MrbTTInteger {
+		return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
+	}
+	n := args[0].Int()
+	if n < 0 {
+		return mrb.Raise(mrb.argumentError, "negative array size")
+	}
+	if n > int64(len(a)) {
+		n = int64(len(a))
+	}
+	if last {
+		return mrb.AryNewFrom(a[len(a)-int(n):])
+	}
+	return mrb.AryNewFrom(a[:n])
 }
 
 func aryAref(mrb *MrbState, self Value) Value {

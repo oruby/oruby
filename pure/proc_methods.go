@@ -11,11 +11,7 @@ func (mrb *MrbState) initProc() {
 		if b := mrb.GetArgsBlock(); b.tt == MrbTTProc {
 			blk = b.proc()
 		}
-		recv := nilValue
-		if p.env != nil {
-			recv = p.env.get(0)
-		}
-		v, err := mrb.CallProc(p, recv, append([]Value(nil), mrb.GetArgs()...), blk)
+		v, err := mrb.CallProc(p, procSelf(p), append([]Value(nil), mrb.GetArgs()...), blk)
 		if err != nil {
 			// a break out of a lambda or proc called with #call ends here
 			if re, ok := err.(*RubyError); ok && re.exc.tt == MrbTTBreak {

@@ -28,7 +28,53 @@ func (mrb *MrbState) aryValue(a []Value) Value {
 // AryPush appends v (mrb_ary_push).
 func (mrb *MrbState) AryPush(ary, v Value) {
 	a := ary.ary()
-	a.a = append(a.a, v)
+	a.a = aryPush(a.a, v)
+}
+
+// aryPush appends v to an Array's elements, doubling the capacity when they
+// are full (ary_expand_capa). Go's append grows a large slice by about 1.25x,
+// so an Array filled one push at a time would be copied into a new block (of
+// fresh pages) several times as often: 300k pushes took 3.1 ms, 33
+// allocations and 41 MB; doubling takes 1.8 ms, 17 and 25 MB.
+func aryPush(a []Value, v Value) []Value {
+	if len(a) == cap(a) {
+		a = aryExpand(a, 1)
+	}
+	return append(a, v)
+}
+
+// aryCat appends vals as aryPush does.
+func aryCat(a []Value, vals []Value) []Value {
+	if len(a)+len(vals) > cap(a) {
+		a = aryExpand(a, len(vals))
+	}
+	return append(a, vals...)
+}
+
+// aryExpand returns a with room for n more elements: double the capacity
+// (at least 4), or more if n needs it.
+func aryExpand(a []Value, n int) []Value {
+	c := 2 * cap(a)
+	if c < 4 {
+		c = 4
+	}
+	for c < len(a)+n {
+		c *= 2
+	}
+	na := make([]Value, len(a), c)
+	copy(na, a)
+	return na
+}
+
+// aryReserve makes room for n more elements of ary without changing it, so
+// that the next n pushes do not reallocate (compiled loops whose push count is
+// known up front: AotAryReserve).
+func aryReserve(a *RArray, n int) {
+	if n > 0 && len(a.a)+n > cap(a.a) {
+		na := make([]Value, len(a.a), len(a.a)+n)
+		copy(na, a.a)
+		a.a = na
+	}
 }
 
 func aryEntry(a []Value, i int) Value {
@@ -48,9 +94,7 @@ func (mrb *MrbState) arySet(a *RArray, i int, v Value) {
 			a.a = a.a[:i+1]
 			clear(a.a[n:i])
 		} else {
-			na := make([]Value, i+1, (i+1)*3/2+4)
-			copy(na, a.a)
-			a.a = na
+			a.a = aryExpand(a.a, i+1-len(a.a))[:i+1]
 		}
 	}
 	a.a[i] = v
@@ -78,4 +122,10 @@ func (mrb *MrbState) splat(v Value) (Value, error) {
 		}
 	}
 	return mrb.AryNewFrom([]Value{v}), nil
+}
+
+// aryIndexTooSmall is the IndexError of a store at negative index i into an
+// Array of n elements (as MRI words it: the minimum is -n).
+func (mrb *MrbState) aryIndexTooSmall(i int64, n int) error {
+	return mrb.errorf(mrb.indexError, "index %d too small for array; minimum: %d", i, -n)
 }

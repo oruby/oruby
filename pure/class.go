@@ -30,6 +30,9 @@ type Method struct {
 	// needsFrame: a Go method that inspects call frames itself (Class#new's
 	// generic path, block_given?), which a call site must not run frameless
 	needsFrame bool
+	// aot is the compiled method behind Func (aot.go), which compiled code
+	// calls directly
+	aot *aotMethod
 }
 
 // Method.special values.
@@ -38,7 +41,20 @@ const (
 	methodClassNew         // Class#new
 	methodAttrReader       // attr_reader: returns @attr
 	methodAttrWriter       // attr_writer: sets @attr
+	methodAryPush          // Array#<< (compiled code appends directly: aot_call.go)
 )
+
+// frameless reports whether m is a Go method a call site may run without a
+// frame: a plain one (Array#<< is marked only so compiled code can append
+// directly; for everyone else it is plain).
+func (m Method) frameless() bool {
+	return m.Func != nil && !m.needsFrame && (m.special == methodPlain || m.special == methodAryPush)
+}
+
+// rubyCode reports whether m was written in Ruby: bytecode, a block, or
+// compiled Ruby (m.aot), not a builtin Go method. Hooks and overrides of
+// builtins (#hash, #method_missing, .inherited) are looked for this way.
+func (m Method) rubyCode() bool { return m.Proc != nil || m.aot != nil }
 
 // Defined reports whether the method has a body.
 func (m Method) Defined() bool { return !m.undef && (m.Proc != nil || m.Func != nil) }
@@ -515,7 +531,7 @@ func (mrb *MrbState) defineClassVM(outer Value, super Value, id MrbSym) (*RClass
 	}
 	c := mrb.newClass(sc)
 	mrb.nameClass(c, oc, id)
-	if m, _ := mrb.FindMethod(mrb.ClassOf(sc.Value()), mrb.sym.inherited); m.Defined() && m.Func == nil {
+	if m, _ := mrb.FindMethod(mrb.ClassOf(sc.Value()), mrb.sym.inherited); m.Defined() && m.rubyCode() {
 		if _, err := mrb.Funcall(sc.Value(), "inherited", c.Value()); err != nil {
 			return nil, err
 		}

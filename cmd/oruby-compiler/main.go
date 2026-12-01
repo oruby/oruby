@@ -36,6 +36,8 @@ var (
 	gemsFlag   = flag.String("gems", compiler.GemsAll, "Gems to link: all, core (without the web gems: HTTP, Rack, sockets, TLS, open-uri; about 7 MB smaller) or auto (core unless the program requires them)")
 	stripFlag  = flag.Bool("strip", false, "Strip symbols and DWARF from the binary (about 8 MB smaller; Go debuggers need them)")
 	fastFlag   = flag.Bool("fast", false, "Faster compilation by disabling Go SSA optimization and inlining (-gcflags=all=-N -l)")
+	runtimeF   = flag.String("runtime", compiler.RuntimeCgo, "Runtime of the generated code: cgo (mruby in C) or pure (the Go port, github.com/oruby/oruby/pure; builds with CGO_ENABLED=0, one file, no bundling)")
+	mrbcF      = flag.String("mrbc", "", "mrbc that compiles Ruby source for -runtime pure (default: $ORUBY_MRBC, the oruby tree's mruby/build/host/bin/mrbc, or PATH)")
 	progressF  = flag.String("progress", "auto", "Progress reporting on stderr: auto (when stderr is a terminal), on, off")
 )
 
@@ -158,8 +160,18 @@ func main() {
 	defer mrb.Close()
 
 	var irep oruby.MrbIrep
+	rubySrc := rubyCode // the source, for inline RBS comments, when rubyCode becomes bytecode
 	isOrb := oruby.IsOrbBinary(rubyCode)
 	if !isOrb {
+		if *runtimeF == compiler.RuntimePure && !compiler.IsRiteBinary(rubyCode) {
+			// the bytecode the pure interpreter runs: mrbc's, without oruby's rewrites
+			if inputPath == "-" {
+				log.Fatal("runtime pure: give a file name, not stdin")
+			}
+			if rubyCode, err = compiler.MrbcCompile(*mrbcF, inputPath); err != nil {
+				log.Fatalf("%v\n", err)
+			}
+		}
 		if compiler.IsRiteBinary(rubyCode) {
 			irep, err = mrb.ReadIrep(rubyCode)
 			if err != nil {
@@ -246,6 +258,9 @@ func main() {
 		}
 	}
 
+	if *runtimeF == compiler.RuntimePure {
+		*bundle = false // the pure runtime has no require yet: one file
+	}
 	standalone := (*buildBin != "") || (*pkgName == "main")
 	noFormat := (*buildBin != "") && (*outFile == "") && (*outDir == "")
 	comp := compiler.New(compiler.Options{
@@ -259,6 +274,7 @@ func main() {
 		Progress:    prog.Report,
 		GroupSize:   *pkgSize,
 		NoFormat:    noFormat,
+		Runtime:     *runtimeF,
 	})
 
 	var goSrc string
@@ -341,8 +357,8 @@ func main() {
 		if rerr != nil {
 			log.Fatalf("RBS error: %v\n", rerr)
 		}
-		if !isOrb && !compiler.IsRiteBinary(rubyCode) {
-			rbsEnv.Merge(compiler.ExtractInlineRBS(string(rubyCode), inputPath))
+		if !isOrb && !compiler.IsRiteBinary(rubySrc) {
+			rbsEnv.Merge(compiler.ExtractInlineRBS(string(rubySrc), inputPath))
 		}
 		codegen := compiler.NewCodeGen(compiler.CodeGenOptions{
 			PackageName: *pkgName,
@@ -352,6 +368,7 @@ func main() {
 			GoExts:      selectedGoExts,
 			RBS:         rbsEnv,
 			CheckRBS:    *checkRBS,
+			Runtime:     *runtimeF,
 		})
 		goSrc, err = codegen.Generate(unit)
 		for _, d := range codegen.Diagnostics() {
@@ -491,10 +508,14 @@ func main() {
 		}
 		buildCmd := exec.Command("go", append(buildArgs, ".")...)
 		buildCmd.Dir = tmpDir
+		buildCmd.Env = os.Environ()
+		if *runtimeF == compiler.RuntimePure {
+			buildCmd.Env = append(buildCmd.Env, "CGO_ENABLED=0")
+		}
 		if *target != "" {
 			parts := strings.Split(*target, "/")
 			if len(parts) == 2 {
-				buildCmd.Env = append(os.Environ(), "GOOS="+parts[0], "GOARCH="+parts[1])
+				buildCmd.Env = append(buildCmd.Env, "GOOS="+parts[0], "GOARCH="+parts[1])
 			}
 		}
 		endBuild := prog.Stage("go build")

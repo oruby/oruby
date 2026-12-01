@@ -161,11 +161,7 @@ func (mrb *MrbState) Yield(blk Value, args ...Value) (Value, error) {
 		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
 	}
 	p := blk.proc()
-	self := nilValue
-	if p.env != nil {
-		self = p.env.get(0)
-	}
-	return mrb.CallProc(p, self, args, nil)
+	return mrb.CallProc(p, procSelf(p), args, nil)
 }
 
 // CallProc calls proc p with self and args (mrb_yield_with_class).

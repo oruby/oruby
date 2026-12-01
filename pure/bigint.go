@@ -53,12 +53,11 @@ func (mrb *MrbState) bigArith(op Opcode, x, y *big.Int) Value {
 		}
 		var m big.Int
 		z.DivMod(x, y, &m)
-		// DivMod is Euclidean; Ruby floors toward -inf
+		// DivMod is Euclidean (0 <= m < |y|); Ruby floors toward -inf: for a
+		// negative divisor and a remainder, the quotient is one less
 		if m.Sign() != 0 && y.Sign() < 0 {
-			z.Add(z, big.NewInt(1))
-			m.Add(&m, y)
+			z.Sub(z, big.NewInt(1))
 		}
-		_ = m
 	}
 	return mrb.bigValue(z)
 }

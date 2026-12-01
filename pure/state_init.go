@@ -82,5 +82,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initRange()
 	mrb.initProc()
 	mrb.initException()
+	mrb.initProcess()
+	mrb.initMath()
 	mrb.bopRedefined = false
 }

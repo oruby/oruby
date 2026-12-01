@@ -32,6 +32,13 @@ func (mrb *MrbState) initHash() {
 		}
 		return h.ifnone
 	}, ArgsReq(1))
+	mrb.DefineMethodV(hc, "clear", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.RaiseError(mrb.frozenErr(self))
+		}
+		self.hash().clear()
+		return self
+	}, ArgsNone())
 	mrb.DefineMethodV(hc, "[]=", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
