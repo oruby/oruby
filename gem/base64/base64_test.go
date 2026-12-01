@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package base64
 
 import (

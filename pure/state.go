@@ -64,8 +64,11 @@ type MrbState struct {
 	stopIteration    *RClass
 	notImpError      *RClass
 	scriptError      *RClass
+	loadError        *RClass
 	floatDomainError *RClass
 	mathDomainError  *RClass
+
+	features map[string]interface{}
 
 	// classSerial hands out RClass.serial values (methodsChanged).
 	classSerial uint32
@@ -99,6 +102,7 @@ func Open() *MrbState {
 		SymbolTable: newSymbolTable(),
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
+		features:    make(map[string]interface{}),
 	}
 	mrb.rootShape = newRootShape()
 	mrb.sym.intern(mrb.SymbolTable)
@@ -106,6 +110,7 @@ func Open() *MrbState {
 	mrb.rootC = newContext()
 	mrb.c = mrb.rootC
 	mrb.initCore()
+	mrb.initGems()
 	return mrb
 }
 

@@ -64,6 +64,7 @@ func (m Method) Defined() bool { return !m.undef && (m.Proc != nil || m.Func != 
 // mt is the module's own table.
 type RClass struct {
 	RBasic
+	mrb   *MrbState
 	mt    *methodTable
 	super *RClass
 	name  string // set when assigned to a constant (classname cache)
@@ -117,7 +118,7 @@ type MrbFuncV func(mrb *MrbState, self Value) Value
 type MrbFuncT func(mrb *MrbState, self Value) MrbValue
 
 func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
-	c := &RClass{super: super, mt: newMethodTable(), serial: mrb.newSerial()}
+	c := &RClass{mrb: mrb, super: super, mt: newMethodTable(), serial: mrb.newSerial()}
 	c.tt = tt
 	c.c = klass
 	if super != nil && tt != MrbTTIClass {
@@ -358,11 +359,38 @@ func (mrb *MrbState) DefineClassMethodV(c *RClass, name string, f MrbFuncV, aspe
 	mrb.DefineMethodV(mrb.singletonClassOf(&c.RBasic), name, f, aspec)
 }
 
+// DefineClassMethod defines a singleton method on a class with MrbFuncT.
+func (mrb *MrbState) DefineClassMethod(c *RClass, name string, f MrbFuncT, aspec MrbAspec) {
+	mrb.DefineClassMethodV(c, name, adaptFuncT(f), aspec)
+}
+
 // DefineModuleFunctionV defines a private instance method and a singleton
 // method (mrb_define_module_function).
 func (mrb *MrbState) DefineModuleFunctionV(c *RClass, name string, f MrbFuncV, aspec MrbAspec) {
 	mrb.DefineClassMethodV(c, name, f, aspec)
 	mrb.DefineMethodRaw(c, mrb.Intern(name), Method{Func: f, Aspec: aspec, Vis: VisPrivate})
+}
+
+// DefineModuleFunction defines a private instance method and a singleton
+// method with MrbFuncT.
+func (mrb *MrbState) DefineModuleFunction(c *RClass, name string, f MrbFuncT, aspec MrbAspec) {
+	mrb.DefineModuleFunctionV(c, name, adaptFuncT(f), aspec)
+}
+
+func (c *RClass) DefineMethod(name string, f MrbFuncT, aspec MrbAspec) {
+	c.mrb.DefineMethod(c, name, f, aspec)
+}
+
+func (c *RClass) DefineClassMethod(name string, f MrbFuncT, aspec MrbAspec) {
+	c.mrb.DefineClassMethod(c, name, f, aspec)
+}
+
+func (c *RClass) DefineModuleFunction(name string, f MrbFuncT, aspec MrbAspec) {
+	c.mrb.DefineModuleFunction(c, name, f, aspec)
+}
+
+func (c *RClass) DefineConst(name string, v Value) {
+	c.mrb.ConstSet(c, c.mrb.Intern(name), v)
 }
 
 const (

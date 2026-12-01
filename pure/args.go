@@ -51,7 +51,12 @@ func (mrb *MrbState) GetArgsFirst() Value {
 }
 
 // GetArgsCount returns the number of positional arguments.
-func (mrb *MrbState) GetArgsCount() int { return len(mrb.GetArgs()) }
+func (mrb *MrbState) GetArgsCount() int {
+	if mrb.frameless() {
+		return len(mrb.fl.args)
+	}
+	return len(mrb.frameArgs(mrb.goFrame()))
+}
 
 // GetArgsKw returns the keyword argument hash, or nil.
 func (mrb *MrbState) GetArgsKw() Value {
@@ -76,3 +81,62 @@ func (mrb *MrbState) GetArgsBlock() Value {
 
 // BlockGiven reports whether the running Go method got a block.
 func (mrb *MrbState) BlockGiven() bool { return !mrb.GetArgsBlock().IsNil() }
+
+// HashRef is a Value-compatible handle to an RHash for oruby's gem API.
+type HashRef struct {
+	mrb *MrbState
+	h   *RHash
+}
+
+func (hr HashRef) Value() Value {
+	if hr.h == nil {
+		return nilValue
+	}
+	return hr.h.Value()
+}
+
+func (hr HashRef) Size(_ Value) int {
+	if hr.h == nil {
+		return 0
+	}
+	return hr.h.size()
+}
+
+func (hr HashRef) EmptyP() bool { return hr.h == nil || hr.h.size() == 0 }
+
+func (hr HashRef) KeyP(k Value) bool {
+	if hr.h == nil {
+		return false
+	}
+	_, ok := hr.h.get(hr.mrb, k)
+	return ok
+}
+
+func (hr HashRef) Get(k Value) Value {
+	if hr.h == nil {
+		return nilValue
+	}
+	v, ok := hr.h.get(hr.mrb, k)
+	if !ok {
+		return hr.h.ifnone
+	}
+	return v
+}
+
+// KeywordArgs returns the keyword argument hash passed to the current Go method.
+func (mrb *MrbState) KeywordArgs() HashRef {
+	kw := mrb.GetArgsKw()
+	if kw.Type() != MrbTTHash {
+		return HashRef{mrb: mrb}
+	}
+	return HashRef{mrb: mrb, h: kw.hash()}
+}
+
+func (mrb *MrbState) ArgsReq(n int) MrbAspec    { return ArgsReq(uint32(n)) }
+func (mrb *MrbState) ArgsOpt(n int) MrbAspec    { return ArgsOpt(uint32(n)) }
+func (mrb *MrbState) ArgsArg(r, o int) MrbAspec { return ArgsArg(uint32(r), uint32(o)) }
+func (mrb *MrbState) ArgsNone() MrbAspec        { return ArgsNone() }
+func (mrb *MrbState) ArgsAny() MrbAspec         { return ArgsAny() }
+func (mrb *MrbState) ArgsRest() MrbAspec        { return ArgsRest() }
+func (mrb *MrbState) ArgsBlock() MrbAspec       { return ArgsBlock() }
+func (mrb *MrbState) ArgsKey(n, d int) MrbAspec { return ArgsKey(uint32(n), d != 0) }

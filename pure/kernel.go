@@ -27,6 +27,17 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "proc", kernelLambda, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "format", kernelFormat, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "sprintf", kernelFormat, ArgsAny())
+	mrb.DefineModuleFunctionV(k, "require", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		ok, err := mrb.Require(v.String())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(ok)
+	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "__ENCODING__", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew("UTF-8")
 	}, ArgsNone())

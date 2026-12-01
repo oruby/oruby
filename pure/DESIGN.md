@@ -886,8 +886,7 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
 1. **mrblib on `pure` (core done)**, then mruby's `test/t` pass rate. This is mostly
    porting C primitives from `string.c`, `array.c`, `hash.c`, `numeric.c`
    and `kernel.c`, guided by test failures.
-2. **The `rt` facade**, then porting `gem/*` behind `oruby_pure`, so json,
-   yaml and the rest run without cgo.
+2. **The `rt` facade (done)** (`rt/cgo.go`, `rt/pure.go`) and `pure/gems.go` (`Gem`/`LazyGem`/`Resolve`/`Require` + `Kernel#require` + `LoadError`); `gem/base64` now builds and passes on both cgo and `CGO_ENABLED=0 -tags oruby_pure`. Next: port `digest`, `json`, `strscan`, `regexp`, `time`, `zlib` behind `oruby_pure`.
 3. **Speed:** predecoding, inline caches (done), a smaller `Value` (done).
    `compiler/` (AOT) targets `pure` (done, one file per program); next,
    `require` so it can compile bundles.
