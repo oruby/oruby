@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 // oruby regex options
@@ -18,8 +18,8 @@ const (
 )
 
 func init() {
-	oruby.RegisterRegexpRangeValidator(validateLiteralRange)
-	oruby.Gem("regexp", func(mrb *oruby.MrbState) interface{} {
+	rt.RegisterRegexpRangeValidator(validateLiteralRange)
+	rt.Gem("regexp", func(mrb *rt.MrbState) interface{} {
 		// StringScanner is provided by stdlib gem (require "strscan")
 
 		data := mrb.DefineGoClass("MatchData", &MatchData{})
@@ -94,10 +94,10 @@ func init() {
 		cls.DefineClassMethodV("last_match", regexLastMatch, mrb.ArgsOpt(1))
 		// re.__match_raw(str): a MatchData or nil, leaving $~ alone (for
 		// core Ruby, whose frames are its callers', go-mrb.c)
-		cls.DefineMethod("__match_raw", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		cls.DefineMethod("__match_raw", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			arg := mrb.GetArgsFirst()
 			re := regexpOf(mrb, self)
-			if re == nil || arg.Type() != oruby.MrbTTString {
+			if re == nil || arg.Type() != rt.MrbTTString {
 				return mrb.NilValue()
 			}
 			s := rstr(arg)
@@ -109,7 +109,7 @@ func init() {
 				return mrb.NilValue()
 			}
 			md := newMatchValue(mrb, re, s, result)
-			_ = mrb.IVSet(md, oruby.IvSym_regexp, self)
+			_ = mrb.IVSet(md, mrb.Intern("@regexp"), self)
 			if m, ok := mrb.Data(md).(*MatchData); ok {
 				m.enc = encName(mrb, strEnc(mrb, arg))
 			}
@@ -123,7 +123,7 @@ func init() {
 		cls.DefineClassMethod("linear_time?", regexLinearTime, mrb.ArgsArg(1, 1))
 		mrb.DefineClassUnder(cls, "TimeoutError", mrb.ERegexpError())
 
-		mrb.DefineGlobalConst("Regexp", cls)
+		mrb.DefineGlobalConst("Regexp", cls.Value())
 
 		initString(mrb)
 		return nil
@@ -136,7 +136,7 @@ func newRegexpGo(source string) (*Regexp, error) {
 	return compileRuby(source, 0)
 }
 
-func raiseRegexpError(mrb *oruby.MrbState, err error) oruby.MrbValue {
+func raiseRegexpError(mrb *rt.MrbState, err error) rt.MrbValue {
 	msg := err.Error()
 	if re, ok := err.(*RegexpError); ok {
 		msg = re.msg
@@ -146,11 +146,11 @@ func raiseRegexpError(mrb *oruby.MrbState, err error) oruby.MrbValue {
 
 // rubyOptions converts a Ruby options argument: Integer, String ("mix"),
 // true (IGNORECASE) or nil/false (none).
-func rubyOptions(mrb *oruby.MrbState, v oruby.Value) int {
+func rubyOptions(mrb *rt.MrbState, v rt.Value) int {
 	switch v.Type() {
-	case oruby.MrbTTFixnum:
-		return oruby.MrbFixnum(v) & (IgnoreCase | Extended | Multiline | 16 | 32)
-	case oruby.MrbTTString:
+	case rt.MrbTTFixnum:
+		return rt.MrbFixnum(v) & (IgnoreCase | Extended | Multiline | 16 | 32)
+	case rt.MrbTTString:
 		opts := 0
 		for _, c := range mrb.String(v) {
 			switch c {
@@ -163,7 +163,7 @@ func rubyOptions(mrb *oruby.MrbState, v oruby.Value) int {
 			}
 		}
 		return opts
-	case oruby.MrbTTFalse:
+	case rt.MrbTTFalse:
 		return 0
 	}
 	if v.IsNil() {
@@ -172,11 +172,11 @@ func rubyOptions(mrb *oruby.MrbState, v oruby.Value) int {
 	return IgnoreCase
 }
 
-func regexCompile(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func regexCompile(mrb *rt.MrbState, self rt.Value) rt.Value {
 	args, block := mrb.GetArgsWithBlock()
 	if kw := mrb.KeywordArgsValue(); !kw.IsNil() {
 		list := mrb.AryNewFromValues(args.Slice()...)
-		ret, err := mrb.Funcall(self, oruby.Sym___oruby_compile_keywords, list, kw, block)
+		ret, err := rt.Funcall(mrb, self, "__oruby_compile_keywords", list, kw, block)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -190,7 +190,7 @@ func regexCompile(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if !block.IsNil() {
 		call = append(call, block.Value())
 	}
-	ret, err := mrb.FuncallWithBlock(self, oruby.Sym_new, call...)
+	ret, err := rt.FuncallWithBlock(mrb, self, "new", call...)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -198,28 +198,28 @@ func regexCompile(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 }
 
 // regexSource is Regexp#source, in the regexp's encoding
-func regexSource(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexSource(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if regexpOf(mrb, self) == nil {
 		return mrb.Raise(mrb.ETypeError(), "uninitialized Regexp")
 	}
-	return mrb.IVGet(self, oruby.IvSym_source)
+	return mrb.IVGet(self, mrb.Intern("@source"))
 }
 
 // regexTilde is Regexp#~: self =~ $_
-func regexTilde(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexTilde(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	line := mrb.GVGet(mrb.Intern("$_"))
-	if line.Type() != oruby.MrbTTString {
+	if line.Type() != rt.MrbTTString {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
 	}
-	ret, err := mrb.Funcall(self, mrb.Intern("=~"), line)
+	ret, err := rt.Funcall(mrb, self, "=~", line)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	return ret
 }
 
-func regexLinearTime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexLinearTime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	source := args.Item(0)
 
@@ -230,8 +230,8 @@ func regexLinearTime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			mrb.Call(mrb.ModuleGet("Kernel").Value(), "warn", mrb.StrNew("warning: flags ignored"))
 		}
 	} else {
-		if source.Type() != oruby.MrbTTString {
-			if !mrb.RespondTo(source, oruby.Sym_to_str) {
+		if source.Type() != rt.MrbTTString {
+			if !mrb.RespondTo(source, mrb.Intern("to_str")) {
 				return mrb.Raise(mrb.ETypeError(), "no implicit conversion into String")
 			}
 			source = mrb.Call(source, "to_str")
@@ -245,7 +245,7 @@ func regexLinearTime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		r = compiled
 	}
 
-	return oruby.Bool(r != nil && !hasBackref(r.source))
+	return rt.Bool(r != nil && !hasBackref(r.source))
 }
 
 // hasBackref: whether a pattern uses a back-reference (\1..\9, \k<name>),
@@ -272,13 +272,13 @@ func hasBackref(src string) bool {
 }
 
 // regexAfterInit is called when a Go-created *Regexp is passed to oruby
-func regexAfterInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexAfterInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	r, ok := mrb.Data(self).(*Regexp)
 	if !ok {
 		return self
 	}
-	_ = mrb.IVSet(self, oruby.IvSym_source, mrb.StrNew(r.source))
-	_ = mrb.IVSet(self, oruby.IvSym_options, mrb.FixnumValue(r.options))
+	_ = mrb.IVSet(self, mrb.Intern("@source"), mrb.StrNew(r.source))
+	_ = mrb.IVSet(self, mrb.Intern("@options"), rt.MrbFixnumValue(r.options))
 	return self
 }
 
@@ -287,7 +287,7 @@ func regexAfterInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // #to_str) is compiled with the options (Integer, "imx" or truthy) and the
 // encoding letter of a literal (Regexp.compile's third argument). A Regexp
 // is frozen (an instance of a subclass is not).
-func regexInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if regexpOf(mrb, self) != nil {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
@@ -301,19 +301,20 @@ func regexInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	var timeout time.Duration
 	if kw := mrb.KeywordArgsValue(); !kw.IsNil() {
 		key := mrb.SymbolValue(mrb.Intern("timeout"))
-		for _, k := range oruby.RArraySlice(mrb.HashKeys(kw).Value()) {
+		for _, k := range rt.RArraySlice(mrb.HashKeys(kw).Value()) {
 			if !k.IsSymbol() || k.Symbol() != key.Symbol() {
-				return mrb.Raise(mrb.EArgumentError(), "unknown keyword: "+mrb.String(mrb.Inspect(k)))
+				iv, _ := rt.Funcall(mrb, k, "inspect")
+				return mrb.Raise(mrb.EArgumentError(), "unknown keyword: "+iv.String())
 			}
 		}
-		var exc oruby.MrbValue
+		var exc rt.MrbValue
 		timeout, exc = regexpTimeoutArg(mrb, mrb.HashGet(kw, key))
 		if exc != nil {
 			return exc
 		}
 	}
 
-	if other, ok := mrb.Data(source).(*Regexp); ok && source.Type() == oruby.MrbTTCData {
+	if other, ok := mrb.Data(source).(*Regexp); ok && source.Type() == rt.MrbTTCData {
 		if args.Len() > 1 && !args.Item(1).IsNil() {
 			warn(mrb, "flags ignored")
 		}
@@ -335,7 +336,7 @@ func regexInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			opts = o
 		}
 		var lit byte
-		if l := args.ItemDef(2, mrb.NilValue()).Value(); l.Type() == oruby.MrbTTString && len(rstr(l)) > 0 {
+		if l := args.ItemDef(2, mrb.NilValue()).Value(); l.Type() == rt.MrbTTString && len(rstr(l)) > 0 {
 			lit = rstr(l)[0] | 0x20
 		}
 		if _, msg := unicodeEscapes(src); msg != "" {
@@ -359,64 +360,64 @@ func regexInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	r.timeout = timeout
 	mrb.DataSetInterface(self, r)
-	_ = mrb.IVSet(self, oruby.IvSym_source, sourceValue(mrb, src, enc))
-	_ = mrb.IVSet(self, oruby.IvSym_options, mrb.FixnumValue(opts))
+	_ = mrb.IVSet(self, mrb.Intern("@source"), sourceValue(mrb, src, enc))
+	_ = mrb.IVSet(self, mrb.Intern("@options"), rt.MrbFixnumValue(opts))
 	if mrb.ObjClass(self).Name() == "Regexp" {
 		self.Freeze()
 	}
 	return self
 }
 
-func regexInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func regexInitCopy(mrb *rt.MrbState, self rt.Value) rt.Value {
 	src := mrb.GetArgsFirst()
 	if r, ok := mrb.Data(src).(*Regexp); ok {
 		// compiled patterns are immutable and safe to share
 		mrb.DataSetInterface(self, r)
-		_ = mrb.IVSet(self, oruby.IvSym_source, sourceValue(mrb, r.source, regexpEncName(mrb, src)))
-		_ = mrb.IVSet(self, oruby.IvSym_options, mrb.FixnumValue(r.options))
+		_ = mrb.IVSet(self, mrb.Intern("@source"), sourceValue(mrb, r.source, regexpEncName(mrb, src)))
+		_ = mrb.IVSet(self, mrb.Intern("@options"), rt.MrbFixnumValue(r.options))
 	}
 	return self
 }
 
-func regexpOf(mrb *oruby.MrbState, self oruby.Value) *Regexp {
+func regexpOf(mrb *rt.MrbState, self rt.Value) *Regexp {
 	r, _ := mrb.Data(self).(*Regexp)
 	return r
 }
 
-func matchDataInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func matchDataInitCopy(mrb *rt.MrbState, self rt.Value) rt.Value {
 	src := mrb.GetArgsFirst()
 	if m, ok := mrb.Data(src).(*MatchData); ok {
 		cp := *m
 		mrb.DataSetInterface(self, &cp)
-		if v := mrb.IVGet(src, oruby.IvSym_regexp); !v.IsNil() {
-			_ = mrb.IVSet(self, oruby.IvSym_regexp, v)
+		if v := mrb.IVGet(src, mrb.Intern("@regexp")); !v.IsNil() {
+			_ = mrb.IVSet(self, mrb.Intern("@regexp"), v)
 		}
 	}
 	return self
 }
 
-func matchDataGetIndex(mrb *oruby.MrbState, m *MatchData, idx oruby.Value) oruby.Value {
+func matchDataGetIndex(mrb *rt.MrbState, m *MatchData, idx rt.Value) rt.Value {
 	s := ""
 	switch idx.Type() {
-	case oruby.MrbTTSymbol:
+	case rt.MrbTTSymbol:
 		s = mrb.SymString(idx.Symbol())
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		s = rstr(idx)
-	case oruby.MrbTTRange:
+	case rt.MrbTTRange:
 		return mrb.Call(mdToA(mrb, m, 0), "[]", idx)
-	case oruby.MrbTTFixnum:
-		return mdGroup(mrb, m, oruby.MrbFixnum(idx))
+	case rt.MrbTTFixnum:
+		return mdGroup(mrb, m, rt.MrbFixnum(idx))
 	default:
-		if mrb.RespondTo(idx, oruby.Sym_to_int) {
-			toI, err := mrb.Funcall(idx, oruby.Sym_to_int)
+		if mrb.RespondTo(idx, mrb.Intern("to_int")) {
+			toI, err := rt.Funcall(mrb, idx, "to_int")
 			if err != nil {
 				return mrb.RaiseError(err).Value()
 			}
-			if toI.Type() != oruby.MrbTTFixnum {
+			if toI.Type() != rt.MrbTTFixnum {
 				cname := mrb.ClassName(mrb.ObjClass(idx))
 				return mrb.ETypeError().Raisef("can't convert %s into Integer (%s#to_int gives %s)", cname, cname, mrb.ClassName(mrb.ObjClass(toI.Value()))).Value()
 			}
-			return mdGroup(mrb, m, oruby.MrbFixnum(toI.Value()))
+			return mdGroup(mrb, m, rt.MrbFixnum(toI.Value()))
 		}
 		return mrb.NilValue()
 	}
@@ -440,15 +441,15 @@ func matchDataGetIndex(mrb *oruby.MrbState, m *MatchData, idx oruby.Value) oruby
 }
 
 // MatchData#[](i) / (name) / (range) / (start, len)
-func matchDataIndex(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func matchDataIndex(mrb *rt.MrbState, self rt.Value) rt.Value {
 	data := mrb.Data(self).(*MatchData)
 	args := mrb.GetArgs()
 	if args.Len() == 2 {
-		start, err := mrb.Funcall(mrb.KernelModule().Value(), mrb.Intern("__to_int"), args.Item(0))
+		start, err := rt.Funcall(mrb, mrb.KernelModule().Value(), "__to_int", args.Item(0))
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		n, err := mrb.Funcall(mrb.KernelModule().Value(), mrb.Intern("__to_int"), args.Item(1))
+		n, err := rt.Funcall(mrb, mrb.KernelModule().Value(), "__to_int", args.Item(1))
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -457,21 +458,21 @@ func matchDataIndex(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return matchDataGetIndex(mrb, data, args.Item(0))
 }
 
-func matchDataRegexp(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-	if v := mrb.IVGet(self, oruby.IvSym_regexp); !v.IsNil() {
+func matchDataRegexp(mrb *rt.MrbState, self rt.Value) rt.Value {
+	if v := mrb.IVGet(self, mrb.Intern("@regexp")); !v.IsNil() {
 		return v
 	}
 	data := mrb.Data(self).(*MatchData)
 	return mrb.Value(data.r)
 }
 
-func matchGoValuesAt(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchGoValuesAt(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	data := mrb.Data(self).(*MatchData)
 	args := mrb.GetArgs()
 	values := mrb.AryNewCapa(args.Len())
 	for i := 0; i < args.Len(); i++ {
 		value := matchDataGetIndex(mrb, data, args.Item(i))
-		values.Push(value)
+		mrb.AryPush(values, value)
 	}
 
 	return values
@@ -491,7 +492,7 @@ func optionFlags(options int) (on, off string) {
 	return on, off
 }
 
-func ivString(mrb *oruby.MrbState, self oruby.Value, name string) string {
+func ivString(mrb *rt.MrbState, self rt.Value, name string) string {
 	if v := mrb.IVGet(self, mrb.Intern(name)); !v.IsNil() {
 		return mrb.String(v)
 	}
@@ -501,9 +502,9 @@ func ivString(mrb *oruby.MrbState, self oruby.Value, name string) string {
 	return ""
 }
 
-func ivOptions(mrb *oruby.MrbState, self oruby.Value) int {
-	if v := mrb.IVGet(self, oruby.IvSym_options); v.Type() == oruby.MrbTTFixnum {
-		return oruby.MrbFixnum(v)
+func ivOptions(mrb *rt.MrbState, self rt.Value) int {
+	if v := mrb.IVGet(self, mrb.Intern("@options")); v.Type() == rt.MrbTTFixnum {
+		return rt.MrbFixnum(v)
 	}
 	if r := regexpOf(mrb, self); r != nil {
 		return r.options
@@ -512,7 +513,7 @@ func ivOptions(mrb *oruby.MrbState, self oruby.Value) int {
 }
 
 // regexToS returns (?flags-flags:source), as Regexp#to_s
-func regexToS(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexToS(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	src, opts := regexToSOptions(ivString(mrb, self, "@source"), ivOptions(mrb, self))
 	on, off := optionFlags(opts)
 	s := "(?" + on
@@ -544,7 +545,7 @@ func escapeSlashes(src string) string {
 	return b.String()
 }
 
-func regexInspect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	opts := ivOptions(mrb, self)
 	on, _ := optionFlags(opts)
 	if opts&NoEncoding != 0 {
@@ -553,25 +554,25 @@ func regexInspect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StringValue("/" + escapeSlashes(ivString(mrb, self, "@source")) + "/" + on)
 }
 
-func regexOptions(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func regexOptions(mrb *rt.MrbState, self rt.Value) rt.Value {
 	if regexpOf(mrb, self) == nil {
 		return mrb.Raise(mrb.ETypeError(), "uninitialized Regexp")
 	}
-	return mrb.FixnumValue(ivOptions(mrb, self))
+	return rt.MrbFixnumValue(ivOptions(mrb, self))
 }
 
-func regexHash(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func regexHash(mrb *rt.MrbState, self rt.Value) rt.Value {
 	h := 0
 	for _, c := range ivString(mrb, self, "@source") {
 		h = h*31 + int(c)
 	}
 	// the matching options only, as MRI's rb_reg_hash (//n hashes as //)
-	return mrb.FixnumValue(h ^ ivOptions(mrb, self)&(IgnoreCase|Extended|Multiline))
+	return rt.MrbFixnumValue(h ^ ivOptions(mrb, self)&(IgnoreCase|Extended|Multiline))
 }
 
-func regexMatchOperator(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexMatchOperator(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	ret := regexMatch(mrb, self)
-	if ret.Value().IsNil() || ret.Value().Type() != oruby.MrbTTCData {
+	if ret.Value().IsNil() || ret.Value().Type() != rt.MrbTTCData {
 		return ret
 	}
 	data, ok := mrb.Data(ret.Value()).(*MatchData)
@@ -579,7 +580,7 @@ func regexMatchOperator(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return ret
 	}
 	idx := data.byteBegin(0)
-	return mrb.FixnumValue(regexpCharIndex(data.s, idx, data.enc))
+	return rt.MrbFixnumValue(regexpCharIndex(data.s, idx, data.enc))
 }
 
 // charIndex converts a byte offset to a character index
@@ -627,17 +628,17 @@ func byteIndex(s string, pos int) (int, bool) {
 
 // setLastMatch sets $~, which is frame-local (go-mrb.c's svar_set): the
 // caller's, a Go method's frame being passed through
-func setLastMatch(mrb *oruby.MrbState, matchData oruby.Value) {
+func setLastMatch(mrb *rt.MrbState, matchData rt.Value) {
 	mrb.GVSet(mrb.Intern("$~"), matchData)
 }
 
-func newMatchValue(mrb *oruby.MrbState, re *Regexp, s string, result []int) oruby.Value {
+func newMatchValue(mrb *rt.MrbState, re *Regexp, s string, result []int) rt.Value {
 	m := NewMatchData(re, s, result, 0)
-	return mrb.DataWrapInterface(mrb.ClassGetID(oruby.Sym_MatchData), m).Value()
+	return mrb.DataWrapInterface(mrb.ClassGetID(mrb.Intern("MatchData")), m).Value()
 }
 
 // doMatch matches at byte offset pos and sets $~; returns nil value on no match
-func doMatch(mrb *oruby.MrbState, re *Regexp, s string, pos int, encoding ...string) oruby.MrbValue {
+func doMatch(mrb *rt.MrbState, re *Regexp, s string, pos int, encoding ...string) rt.MrbValue {
 	result, err := re.findErr(s, pos, encoding...)
 	if err != nil {
 		return raiseTimeout(mrb, err)
@@ -654,7 +655,7 @@ func doMatch(mrb *oruby.MrbState, re *Regexp, s string, pos int, encoding ...str
 	return matchData
 }
 
-func raiseTimeout(mrb *oruby.MrbState, err error) oruby.MrbValue {
+func raiseTimeout(mrb *rt.MrbState, err error) rt.MrbValue {
 	cls := mrb.ClassGet("Regexp")
 	if cls.ConstDefinedAt("TimeoutError") {
 		return mrb.Raise(mrb.ClassPtr(cls.ConstGet("TimeoutError")), err.Error())
@@ -663,27 +664,27 @@ func raiseTimeout(mrb *oruby.MrbState, err error) oruby.MrbValue {
 }
 
 // subject returns the string to match: String, Symbol or nil (no match)
-func subject(mrb *oruby.MrbState, v oruby.Value) (string, oruby.Value, bool) {
+func subject(mrb *rt.MrbState, v rt.Value) (string, rt.Value, bool) {
 	switch v.Type() {
-	case oruby.MrbTTSymbol:
-		return mrb.SymString(oruby.MrbSymbol(v)), v, true
-	case oruby.MrbTTString:
+	case rt.MrbTTSymbol:
+		return mrb.SymString(rt.MrbSymbol(v)), v, true
+	case rt.MrbTTString:
 		return rstr(v), v, true
 	}
 	if v.IsNil() {
-		return "", oruby.Nil, false
+		return "", rt.Nil, false
 	}
-	if mrb.RespondTo(v, oruby.Sym_to_str) {
-		if s, err := mrb.Funcall(v, oruby.Sym_to_str); err == nil && s.Type() == oruby.MrbTTString {
+	if mrb.RespondTo(v, mrb.Intern("to_str")) {
+		if s, err := rt.Funcall(mrb, v, "to_str"); err == nil && s.Type() == rt.MrbTTString {
 			return rstr(s), s.Value(), true
 		}
 		mrb.ExcClear()
 	}
 	mrb.Raise(mrb.ETypeError(), "no implicit conversion into String")
-	return "", oruby.Nil, false
+	return "", rt.Nil, false
 }
 
-func regexMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithBlock()
 	if r, ok := mrb.Data(self).(*Regexp); !ok || r == nil {
 		return mrb.ETypeError().Raisef("uninitialized Regexp")
@@ -700,7 +701,7 @@ func regexMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if !ok {
 		return mrb.Exc().Value()
 	}
-	pos, ok := regexpByteIndex(s, oruby.MrbFixnum(args.ItemDef(1, oruby.MrbFixnumValue(0))), enc)
+	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
@@ -714,20 +715,24 @@ func regexMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if mrb.HasExc() {
 		return matchData
 	}
-	if !matchData.Value().IsNil() && matchData.Value().Type() == oruby.MrbTTCData {
-		_ = mrb.IVSet(matchData.Value(), oruby.IvSym_regexp, self)
+	if !matchData.Value().IsNil() && matchData.Value().Type() == rt.MrbTTCData {
+		_ = mrb.IVSet(matchData.Value(), mrb.Intern("@regexp"), self)
 		if subjectValue.IsString() && enc == "UTF-8" {
 			mrb.Data(matchData.Value()).(*MatchData).enc = encName(mrb, strEnc(mrb, subjectValue))
 		}
 	}
 
 	if !block.IsNil() && !matchData.Value().IsNil() {
-		return mrb.Yield(block, matchData)
+		v, err := rt.Yield1(mrb, block, matchData)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
 	}
 	return matchData
 }
 
-func regexEqual(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func regexEqual(mrb *rt.MrbState, self rt.Value) rt.Value {
 	dest := mrb.GetArgsFirst()
 	if _, ok := mrb.Data(dest).(*Regexp); !ok {
 		return mrb.FalseValue()
@@ -740,28 +745,28 @@ func regexEqual(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		regexpEncName(mrb, self) == regexpEncName(mrb, dest))
 }
 
-func regexCasefold(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-	return oruby.Bool(ivOptions(mrb, self)&IgnoreCase != 0)
+func regexCasefold(mrb *rt.MrbState, self rt.Value) rt.Value {
+	return rt.Bool(ivOptions(mrb, self)&IgnoreCase != 0).Value()
 }
 
 // regexCaseEq is Regexp#===: like =~ but returns true/false (sets $~)
-func regexCaseEq(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexCaseEq(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	dest := mrb.GetArgsFirst()
 	var s string
 	switch dest.Type() {
-	case oruby.MrbTTSymbol:
-		s = mrb.SymString(oruby.MrbSymbol(dest))
-	case oruby.MrbTTString:
+	case rt.MrbTTSymbol:
+		s = mrb.SymString(rt.MrbSymbol(dest))
+	case rt.MrbTTString:
 		s = rstr(dest)
 	default:
-		if dest.IsNil() || !mrb.RespondTo(dest, oruby.Sym_to_str) {
+		if dest.IsNil() || !mrb.RespondTo(dest, mrb.Intern("to_str")) {
 			setLastMatch(mrb, mrb.NilValue())
-			return oruby.False
+			return rt.False
 		}
-		v, err := mrb.Funcall(dest, oruby.Sym_to_str)
-		if err != nil || v.Type() != oruby.MrbTTString {
+		v, err := rt.Funcall(mrb, dest, "to_str")
+		if err != nil || v.Type() != rt.MrbTTString {
 			mrb.ExcClear()
-			return oruby.False
+			return rt.False
 		}
 		s = rstr(v)
 		dest = v.Value()
@@ -774,35 +779,35 @@ func regexCaseEq(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if mrb.HasExc() {
 		return mrb.Exc().Value()
 	}
-	return oruby.Bool(!md.Value().IsNil())
+	return rt.Bool(!md.Value().IsNil())
 }
 
 // regexEqualMatch is Regexp#match?: does not set $~
-func regexEqualMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexEqualMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	s, subjectValue, ok := subject(mrb, args.Item(0))
 	if !ok {
 		if mrb.HasExc() {
 			return mrb.Exc().Value()
 		}
-		return oruby.False
+		return rt.False
 	}
 	enc, ok := matchEncoding(mrb, self, subjectValue)
 	if !ok {
 		return mrb.Exc().Value()
 	}
-	pos, ok := regexpByteIndex(s, oruby.MrbFixnum(args.ItemDef(1, oruby.MrbFixnumValue(0))), enc)
+	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
-		return oruby.False
+		return rt.False
 	}
 	m, err := regexpOf(mrb, self).findErr(s, pos, enc)
 	if err != nil {
 		return raiseTimeout(mrb, err)
 	}
-	return oruby.Bool(m != nil)
+	return rt.Bool(m != nil)
 }
 
-func regexNamedCaptures(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexNamedCaptures(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	names := regexpOf(mrb, self).subexpNames()
 	ret := mrb.HashNewCapa(len(names))
 	for idx, name := range names {
@@ -810,17 +815,17 @@ func regexNamedCaptures(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			continue
 		}
 		key := mrb.StringValue(name)
-		ary := ret.Get(key)
+		ary := mrb.HashGet(ret, key)
 		if ary.IsNil() {
 			ary = mrb.AryNew().Value()
-			ret.Set(key, ary)
+			mrb.HashSet(ret, key, ary)
 		}
-		mrb.AryPush(ary, mrb.FixnumValue(idx))
+		mrb.AryPush(ary, rt.MrbFixnumValue(idx))
 	}
 	return ret
 }
 
-func regexNames(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexNames(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	names := regexpOf(mrb, self).subexpNames()
 	ret := mrb.AryNewCapa(len(names))
 	seen := map[string]bool{}
@@ -829,12 +834,12 @@ func regexNames(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			continue
 		}
 		seen[name] = true
-		ret.Push(mrb.StringValue(name))
+		mrb.AryPush(ret, mrb.StringValue(name))
 	}
 	return ret
 }
 
-func regexTryConvert(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func regexTryConvert(mrb *rt.MrbState, self rt.Value) rt.Value {
 	arg := mrb.GetArgsFirst()
 	if arg.IsNil() {
 		return arg
@@ -843,26 +848,26 @@ func regexTryConvert(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return arg
 	}
 
-	toRegexp := oruby.Sym_to_regexp
+	toRegexp := mrb.Intern("to_regexp")
 	if !mrb.RespondTo(arg, toRegexp) {
 		return mrb.NilValue()
 	}
 
-	ret, err := mrb.Funcall(arg, toRegexp)
+	ret, err := rt.Funcall(mrb, arg, "to_regexp")
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	if ret.IsNil() {
 		return ret
 	}
-	if _, ok := mrb.Data(ret).(*Regexp); !ok || ret.Type() != oruby.MrbTTCData {
+	if _, ok := mrb.Data(ret).(*Regexp); !ok || ret.Type() != rt.MrbTTCData {
 		cname := mrb.ClassName(mrb.ObjClass(arg))
 		return mrb.ETypeError().Raisef("can't convert %s into Regexp (%s#to_regexp gives %s)", cname, cname, mrb.ClassName(mrb.ObjClass(ret.Value())))
 	}
 	return ret
 }
 
-func regexLastMatch(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func regexLastMatch(mrb *rt.MrbState, self rt.Value) rt.Value {
 	matchValue := mrb.GVGet(mrb.Intern("$~")) // the caller's (frame-local)
 	m, ok := mrb.Data(matchValue).(*MatchData)
 	if !ok {
@@ -874,20 +879,20 @@ func regexLastMatch(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return matchValue
 	}
 	switch arg.Type() {
-	case oruby.MrbTTFixnum, oruby.MrbTTString, oruby.MrbTTSymbol:
+	case rt.MrbTTFixnum, rt.MrbTTString, rt.MrbTTSymbol:
 	default:
-		if !mrb.RespondTo(arg, oruby.Sym_to_int) {
+		if !mrb.RespondTo(arg, mrb.Intern("to_int")) {
 			return mrb.ETypeError().Raisef("no implicit conversion of %s into Integer", mrb.ClassName(mrb.ObjClass(arg)))
 		}
 	}
 	return matchDataGetIndex(mrb, m, arg)
 }
 
-func regexTimeout(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexTimeout(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return regexpTimeoutValue(mrb, MatchTimeout())
 }
 
-func regexInstanceTimeout(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexInstanceTimeout(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	r := regexpOf(mrb, self)
 	if r == nil {
 		return mrb.Raise(mrb.ETypeError(), "uninitialized Regexp")
@@ -895,14 +900,14 @@ func regexInstanceTimeout(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue 
 	return regexpTimeoutValue(mrb, r.timeout)
 }
 
-func regexpTimeoutValue(mrb *oruby.MrbState, d time.Duration) oruby.MrbValue {
+func regexpTimeoutValue(mrb *rt.MrbState, d time.Duration) rt.MrbValue {
 	if d <= 0 {
 		return mrb.NilValue()
 	}
 	return mrb.FloatValue(d.Seconds())
 }
 
-func regexSetTimeout(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexSetTimeout(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	v := mrb.GetArgsFirst()
 	d, exc := regexpTimeoutArg(mrb, v)
 	if exc != nil {
@@ -912,12 +917,12 @@ func regexSetTimeout(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return v
 }
 
-func regexpTimeoutArg(mrb *oruby.MrbState, v oruby.Value) (time.Duration, oruby.MrbValue) {
+func regexpTimeoutArg(mrb *rt.MrbState, v rt.Value) (time.Duration, rt.MrbValue) {
 	var seconds float64
 	switch v.Type() {
-	case oruby.MrbTTFixnum:
-		seconds = float64(oruby.MrbFixnum(v))
-	case oruby.MrbTTFloat:
+	case rt.MrbTTFixnum:
+		seconds = float64(rt.MrbFixnum(v))
+	case rt.MrbTTFloat:
 		seconds = v.Float64()
 	default:
 		if v.IsNil() {
@@ -926,14 +931,15 @@ func regexpTimeoutArg(mrb *oruby.MrbState, v oruby.Value) (time.Duration, oruby.
 		if !mrb.ObjIsKindOf(v, mrb.ClassGet("Numeric")) {
 			return 0, mrb.Raise(mrb.ETypeError(), "timeout must be a Numeric or nil")
 		}
-		number, err := mrb.Funcall(v, mrb.Intern("to_f"))
+		number, err := rt.Funcall(mrb, v, "to_f")
 		if err != nil {
 			return 0, mrb.RaiseError(err)
 		}
 		seconds = number.Float64()
 	}
 	if seconds <= 0 {
-		return 0, mrb.Raise(mrb.EArgumentError(), "invalid timeout: "+mrb.String(mrb.Inspect(v)))
+		iv, _ := rt.Funcall(mrb, v, "inspect")
+		return 0, mrb.Raise(mrb.EArgumentError(), "invalid timeout: "+iv.String())
 	}
 	nanos := seconds * float64(time.Second)
 	if math.IsNaN(nanos) {
@@ -946,17 +952,17 @@ func regexpTimeoutArg(mrb *oruby.MrbState, v oruby.Value) (time.Duration, oruby.
 }
 
 // matchDataPos adapts a group-position accessor; the group is an index or name
-func matchDataPos(f func(m *MatchData, i int) (interface{}, error)) oruby.MrbFuncT {
-	return func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func matchDataPos(f func(m *MatchData, i int) (interface{}, error)) rt.MrbFuncT {
+	return func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		m := mrb.Data(self).(*MatchData)
 		arg := mrb.GetArgsFirst()
 		idx := -1
 		switch arg.Type() {
-		case oruby.MrbTTFixnum:
-			idx = oruby.MrbFixnum(arg)
-		case oruby.MrbTTString, oruby.MrbTTSymbol:
+		case rt.MrbTTFixnum:
+			idx = rt.MrbFixnum(arg)
+		case rt.MrbTTString, rt.MrbTTSymbol:
 			name := mrb.String(arg)
-			if arg.Type() == oruby.MrbTTSymbol {
+			if arg.Type() == rt.MrbTTSymbol {
 				name = mrb.SymString(arg.Symbol())
 			}
 			for i, n := range m.names {
@@ -968,16 +974,16 @@ func matchDataPos(f func(m *MatchData, i int) (interface{}, error)) oruby.MrbFun
 				return mrb.Raise(mrb.EIndexError(), "undefined group name reference: "+name)
 			}
 		default:
-			if mrb.RespondTo(arg, oruby.Sym_to_int) {
-				v, err := mrb.Funcall(arg, oruby.Sym_to_int)
+			if mrb.RespondTo(arg, mrb.Intern("to_int")) {
+				v, err := rt.Funcall(mrb, arg, "to_int")
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
-				if v.Type() != oruby.MrbTTFixnum {
+				if v.Type() != rt.MrbTTFixnum {
 					cname := mrb.ClassName(mrb.ObjClass(arg))
 					return mrb.ETypeError().Raisef("can't convert %s into Integer (%s#to_int gives %s)", cname, cname, mrb.ClassName(mrb.ObjClass(v.Value())))
 				}
-				idx = oruby.MrbFixnum(v.Value())
+				idx = rt.MrbFixnum(v.Value())
 			} else {
 				return mrb.ETypeError().Raisef("no implicit conversion of %s into Integer", mrb.ClassName(mrb.ObjClass(arg)))
 			}
@@ -999,13 +1005,13 @@ func isASCII(s string) bool {
 	return true
 }
 
-func encodingConst(mrb *oruby.MrbState, name string) oruby.MrbValue {
+func encodingConst(mrb *rt.MrbState, name string) rt.MrbValue {
 	obj := mrb.ObjectClass()
 	if !obj.ConstDefinedAt("Encoding") {
 		return mrb.NilValue()
 	}
 	encv := obj.ConstGet("Encoding")
-	if encv.Type() != oruby.MrbTTClass && encv.Type() != oruby.MrbTTModule {
+	if encv.Type() != rt.MrbTTClass && encv.Type() != rt.MrbTTModule {
 		return mrb.NilValue()
 	}
 	enc := mrb.ClassPtr(encv)
@@ -1016,17 +1022,17 @@ func encodingConst(mrb *oruby.MrbState, name string) oruby.MrbValue {
 }
 
 // regexEncoding is Regexp#encoding
-func regexEncoding(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexEncoding(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return findEncoding(mrb, regexpEncName(mrb, self))
 }
 
-func regexFixedEncoding(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func regexFixedEncoding(mrb *rt.MrbState, self rt.Value) rt.Value {
 	if r := regexpOf(mrb, self); r != nil && r.enc != "" {
-		return oruby.Bool(ivOptions(mrb, self)&FixedEncoding != 0)
+		return rt.Bool(ivOptions(mrb, self)&FixedEncoding != 0).Value()
 	}
 	opts := ivOptions(mrb, self)
 	if opts&NoEncoding != 0 {
-		return oruby.False
+		return rt.False.Value()
 	}
-	return oruby.Bool(opts&FixedEncoding != 0 || !isASCII(ivString(mrb, self, "@source")))
+	return rt.Bool(opts&FixedEncoding != 0 || !isASCII(ivString(mrb, self, "@source"))).Value()
 }

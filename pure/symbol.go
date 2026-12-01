@@ -30,6 +30,16 @@ func (t *SymbolTable) Intern(name string) MrbSym {
 	return s
 }
 
+// SymString returns the name of sym.
+func (mrb *MrbState) SymString(sym MrbSym) string {
+	return mrb.Name(sym)
+}
+
+// SymName returns the name of sym.
+func (mrb *MrbState) SymName(sym MrbSym) string {
+	return mrb.Name(sym)
+}
+
 // InternBytes interns a byte slice; the bytes are copied.
 func (t *SymbolTable) InternBytes(b []byte) MrbSym {
 	if s, ok := t.ids[string(b)]; ok { // no allocation for the lookup

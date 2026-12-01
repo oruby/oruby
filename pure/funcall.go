@@ -75,6 +75,24 @@ func (mrb *MrbState) Funcall(self Value, name string, args ...Value) (Value, err
 	return mrb.FuncallArgv(self, mrb.Intern(name), args, nil)
 }
 
+// FuncallWithBlock calls a method by name; if the last arg is a Proc Value it
+// is passed as the block.
+func (mrb *MrbState) FuncallWithBlock(self Value, name string, args ...any) (Value, error) {
+	var blk *RProc
+	n := len(args)
+	if n > 0 {
+		if v, ok := args[n-1].(Value); ok && v.Type() == MrbTTProc {
+			blk = v.proc()
+			args = args[:n-1]
+		}
+	}
+	vals := make([]Value, len(args))
+	for i, a := range args {
+		vals[i] = mrb.Value(a)
+	}
+	return mrb.FuncallArgv(self, mrb.Intern(name), vals, blk)
+}
+
 // FuncallArgv calls method mid with args and an optional block
 // (mrb_funcall_with_block). An exception comes back as a *RubyError.
 func (mrb *MrbState) FuncallArgv(self Value, mid MrbSym, args []Value, blk *RProc) (Value, error) {

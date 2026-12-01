@@ -33,6 +33,41 @@ func (s ValueSlice) Item(i int) Value {
 	return s[i]
 }
 
+func (s ValueSlice) ItemDef(i int, def Value) Value {
+	if i >= 0 && i < len(s) {
+		return s[i]
+	}
+	return def
+}
+
+func (s ValueSlice) ItemDefInt(i, def int) int {
+	if i >= 0 && i < len(s) && s[i].IsInt() {
+		return int(s[i].Int())
+	}
+	return def
+}
+
+// GetArgsWithBlock returns positional arguments and the block argument.
+func (mrb *MrbState) GetArgsWithBlock() (ValueSlice, Value) {
+	return mrb.GetArgs(), mrb.GetArgsBlock()
+}
+
+// KeywordArgsValue returns the keyword arguments hash for the current frame, or nil.
+func (mrb *MrbState) KeywordArgsValue() Value {
+	if mrb.frameless() {
+		return nilValue
+	}
+	ci := mrb.goFrame()
+	if !ci.kw {
+		return nilValue
+	}
+	kw := mrb.c.stack[ci.base+mrb.kwIndex(ci)]
+	if kw.Type() != MrbTTHash {
+		return nilValue
+	}
+	return kw
+}
+
 // GetArgs returns the positional arguments. A keyword hash the method does
 // not take is the last positional argument.
 func (mrb *MrbState) GetArgs() ValueSlice {
@@ -57,6 +92,23 @@ func (mrb *MrbState) GetArgsFirst() Value {
 		return nilValue
 	}
 	return a[0]
+}
+
+// GetArgs2 returns the first two arguments, or nil (or defaults if given).
+func (mrb *MrbState) GetArgs2(defaults ...any) (Value, Value) {
+	a := mrb.GetArgs()
+	v1, v2 := nilValue, nilValue
+	if len(a) > 0 {
+		v1 = a[0]
+	} else if len(defaults) > 0 {
+		v1 = mrb.Value(defaults[0])
+	}
+	if len(a) > 1 {
+		v2 = a[1]
+	} else if len(defaults) > 1 {
+		v2 = mrb.Value(defaults[1])
+	}
+	return v1, v2
 }
 
 // GetArgsCount returns the number of positional arguments.

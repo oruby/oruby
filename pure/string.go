@@ -6,7 +6,42 @@ package pure
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
+
+const (
+	strFlagBinary = 16
+
+	StrASCII  = 1
+	StrValid  = 2
+	StrBroken = 3
+	StrBytes  = 4
+)
+
+// StrBinary reports whether s has the binary encoding flag.
+func StrBinary(s Value) bool {
+	return s.Type() == MrbTTString && s.str().flags&strFlagBinary != 0
+}
+
+// StrCoderange returns the coderange of s (StrASCII, StrValid, StrBroken, or StrBytes).
+func (mrb *MrbState) StrCoderange(v Value) int {
+	if v.Type() != MrbTTString {
+		return StrBytes
+	}
+	if StrBinary(v) {
+		return StrBytes
+	}
+	b := v.str().b
+	for _, c := range b {
+		if c >= 0x80 {
+			if utf8.Valid(b) {
+				return StrValid
+			}
+			return StrBroken
+		}
+	}
+	return StrASCII
+}
 
 // RString is a String: mutable bytes plus flags (struct RString). Encoding
 // is UTF-8 unless the binary flag is set.
@@ -19,6 +54,9 @@ func (s *RString) Value() Value { return objValue(&s.RBasic) }
 
 // StrNew makes a String (mrb_str_new_cstr).
 func (mrb *MrbState) StrNew(s string) Value { return mrb.strValue([]byte(s)) }
+
+// StrNewUSASCII makes a String (mrb_str_new_cstr).
+func (mrb *MrbState) StrNewUSASCII(s string) Value { return mrb.strValue([]byte(s)) }
 
 // StrNewBytes makes a String from a copy of b (mrb_str_new).
 func (mrb *MrbState) StrNewBytes(b []byte) Value {

@@ -29,6 +29,13 @@ type RProc struct {
 
 func (p *RProc) Value() Value { return objValue(&p.RBasic) }
 
+// ProcNewCFunc wraps a Go MrbFuncT as a Proc (mrb_proc_new_cfunc).
+func (mrb *MrbState) ProcNewCFunc(f MrbFuncT) *RProc {
+	p := &RProc{fn: adaptFuncT(f)}
+	p.tt, p.c = MrbTTProc, mrb.procClass
+	return p
+}
+
 // Irep returns the bytecode body (nil for a Go proc).
 func (p *RProc) Irep() *Irep { return p.irep }
 

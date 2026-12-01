@@ -11,12 +11,33 @@ type RArray struct {
 
 func (a *RArray) Value() Value { return objValue(&a.RBasic) }
 
+// RArraySlice returns the backing slice of an Array Value, or nil.
+func RArraySlice(v Value) []Value {
+	if v.Type() != MrbTTArray {
+		return nil
+	}
+	return v.ary().a
+}
+
 // AryNew makes an empty Array (mrb_ary_new).
 func (mrb *MrbState) AryNew() Value { return mrb.aryValue(nil) }
+
+// AryNewCapa makes an empty Array with initial capacity capa (mrb_ary_new_capa).
+func (mrb *MrbState) AryNewCapa(capa int) Value {
+	if capa <= 0 {
+		return mrb.aryValue(nil)
+	}
+	return mrb.aryValue(make([]Value, 0, capa))
+}
 
 // AryNewFrom makes an Array of a copy of vals (mrb_ary_new_from_values).
 func (mrb *MrbState) AryNewFrom(vals []Value) Value {
 	return mrb.aryValue(append([]Value(nil), vals...))
+}
+
+// AryNewFromValues makes an Array from variadic vals (mrb_ary_new_from_values).
+func (mrb *MrbState) AryNewFromValues(vals ...Value) Value {
+	return mrb.AryNewFrom(vals)
 }
 
 func (mrb *MrbState) aryValue(a []Value) Value {

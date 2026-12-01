@@ -22,6 +22,14 @@ func (b *RBasic) Class() *RClass { return b.c }
 // Frozen reports the frozen flag.
 func (b *RBasic) Frozen() bool { return b.frozen }
 
+// CheckFrozen returns a FrozenError if v is frozen.
+func (mrb *MrbState) CheckFrozen(v Value) error {
+	if b := v.basic(); b != nil && b.frozen {
+		return mrb.errorf(mrb.frozenError, "can't modify frozen %s", mrb.ClassName(mrb.ClassOf(v)))
+	}
+	return nil
+}
+
 func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
 	if o.iv == nil {
 		o.iv = &ivTable{}
@@ -45,6 +53,24 @@ func (mrb *MrbState) IVGet(v Value, k MrbSym) Value {
 	}
 	x, _ := b.iv.get(k)
 	return x
+}
+
+// IVForEach iterates over v's instance variables in insertion order.
+func (mrb *MrbState) IVForEach(v Value, fn func(MrbSym, Value) bool) {
+	b := v.basic()
+	if b == nil || b.iv == nil || b.iv.shape == nil || b.iv.shape.n == 0 {
+		return
+	}
+	n := b.iv.shape.n
+	keys := make([]MrbSym, n)
+	for s := b.iv.shape; s != nil && s.n > 0; s = s.parent {
+		keys[s.n-1] = s.key
+	}
+	for i := 0; i < n && i < len(b.iv.vals); i++ {
+		if !fn(keys[i], b.iv.vals[i]) {
+			return
+		}
+	}
 }
 
 // IVSet writes an instance variable (mrb_iv_set).

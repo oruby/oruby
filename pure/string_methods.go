@@ -243,6 +243,9 @@ func (mrb *MrbState) initString() {
 	}
 	mrb.DefineMethodV(sc, "[]", aref, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "slice", aref, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "slice!", strSliceBang, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "partition", strPartition, ArgsReq(1))
+	mrb.DefineMethodV(sc, "rpartition", strRpartition, ArgsReq(1))
 	mrb.DefineMethodV(sc, "[]=", strAset, ArgsArg(2, 1))
 	mrb.DefineMethodV(sc, "capitalize", func(mrb *MrbState, self Value) Value {
 		r := []rune(strings.ToLower(self.String()))
@@ -660,4 +663,59 @@ func strConcat(mrb *MrbState, self Value) Value {
 		}
 	}
 	return self
+}
+
+func strPartition(mrb *MrbState, self Value) Value {
+	sepV, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	b := self.str().b
+	sep := sepV.str().b
+	idx := bytes.Index(b, sep)
+	if idx < 0 {
+		return mrb.AryNewFromValues(mrb.StrNewBytes(b), mrb.StrNew(""), mrb.StrNew(""))
+	}
+	return mrb.AryNewFromValues(
+		mrb.StrNewBytes(b[:idx]),
+		mrb.StrNewBytes(sep),
+		mrb.StrNewBytes(b[idx+len(sep):]),
+	)
+}
+
+func strRpartition(mrb *MrbState, self Value) Value {
+	sepV, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	b := self.str().b
+	sep := sepV.str().b
+	idx := bytes.LastIndex(b, sep)
+	if idx < 0 {
+		return mrb.AryNewFromValues(mrb.StrNew(""), mrb.StrNew(""), mrb.StrNewBytes(b))
+	}
+	return mrb.AryNewFromValues(
+		mrb.StrNewBytes(b[:idx]),
+		mrb.StrNewBytes(sep),
+		mrb.StrNewBytes(b[idx+len(sep):]),
+	)
+}
+
+func strSliceBang(mrb *MrbState, self Value) Value {
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(err)
+	}
+	a := mrb.GetArgs()
+	res, err := mrb.Funcall(self, "slice", a...)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if res.IsNil() {
+		return nilValue
+	}
+	asetArgs := append(append([]Value(nil), a...), mrb.StrNew(""))
+	if _, err := mrb.Funcall(self, "[]=", asetArgs...); err != nil {
+		return mrb.RaiseError(err)
+	}
+	return res
 }

@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 var matchTimeout atomic.Int64
@@ -468,7 +468,7 @@ func QuoteMeta(s string) string {
 
 // rstr returns the bytes of a Ruby String; unlike the C-string accessors it
 // accepts strings containing NUL bytes.
-func rstr(v oruby.MrbValue) string { return v.Value().String() }
+func rstr(v rt.MrbValue) string { return v.Value().String() }
 
 // SourceOptions returns the Ruby source and options of the Go value behind a
 // Ruby Regexp (mrb.Data(regexpValue)); ok is false for other values.

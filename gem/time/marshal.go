@@ -5,21 +5,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 // Time#_dump and Time._load in MRI's layout (time_mdump / time_mload), so a
 // Marshal dump of a Time reads the same in MRI and oruby: 8 bytes of the UTC
 // broken-down time, and instance variables on the String for what they do
 // not hold (offset, zone, nanoseconds, a year outside 1900..67435).
-func initMarshal(mrb *oruby.MrbState, t oruby.RClass) {
+func initMarshal(mrb *rt.MrbState, t rt.RClass) {
 	t.DefineMethodV("_dump", timeDump, mrb.ArgsOpt(1))
 	t.DefineClassMethod("_load", timeLoad, mrb.ArgsReq(1))
 	// private, as in MRI: Marshal calls them
-	mrb.LoadString("class Time; private :_dump; class << self; private :_load; end; end")
+	_, _ = rt.Funcall(mrb, t.Value(), "private", mrb.Intern("_dump"))
+	if sc := rt.SingletonClass(mrb, t.Value()); !sc.IsNil() {
+		_, _ = rt.Funcall(mrb, sc.Value(), "private", mrb.Intern("_load"))
+	}
 }
 
-func timeDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func timeDump(mrb *rt.MrbState, self rt.Value) rt.Value {
 	t := getTime(mrb, self)
 	u := t.UTC()
 	year := u.Year()
@@ -41,7 +44,7 @@ func timeDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	binary.LittleEndian.PutUint32(buf, p)
 	binary.LittleEndian.PutUint32(buf[4:], s)
 	str := mrb.BytesValue(buf)
-	if _, err := mrb.Funcall(str, oruby.Sym_force_encoding, "ASCII-8BIT"); err != nil {
+	if _, err := rt.Funcall(mrb, str, "force_encoding", "ASCII-8BIT"); err != nil {
 		return mrb.RaiseError(err)
 	}
 
@@ -50,7 +53,7 @@ func timeDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	}
 	var err error
 	// the Time's own instance variables come first
-	mrb.IVForEach(self, func(name oruby.MrbSym, v oruby.Value) bool {
+	mrb.IVForEach(self, func(name rt.MrbSym, v rt.Value) bool {
 		if n := mrb.SymName(name); !strings.HasPrefix(n, "__") && !strings.HasPrefix(n, "@__") {
 			err = mrb.IVSet(str, name, v)
 		}
@@ -72,7 +75,7 @@ func timeDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 			bcd = bcd[:1]
 		}
 		sm := mrb.BytesValue(bcd)
-		mrb.Funcall(sm, oruby.Sym_force_encoding, "ASCII-8BIT")
+		_, _ = rt.Funcall(mrb, sm, "force_encoding", "ASCII-8BIT")
 		if err := mrb.IVSet(str, mrb.Intern("submicro"), sm); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -85,19 +88,19 @@ func timeDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	}
 	// a timezone object is dumped by its #name (MRI: none, NoMethodError)
 	if tz := mrb.IVGet(self, mrb.Intern("@__tz")); !tz.IsNil() {
-		name, err := mrb.Funcall(tz, mrb.Intern("name"))
+		name, err := rt.Funcall(mrb, tz, "name")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		zone = mrb.String(name)
 		z := mrb.StrNew(zone)
-		mrb.Funcall(z, oruby.Sym_force_encoding, "US-ASCII")
+		_, _ = rt.Funcall(mrb, z, "force_encoding", "US-ASCII")
 		if err := mrb.IVSet(str, mrb.Intern("zone"), z); err != nil {
 			return mrb.RaiseError(err)
 		}
 	} else if timeKind(t) != 2 && zone != "" {
 		z := mrb.StrNew(zone)
-		mrb.Funcall(z, oruby.Sym_force_encoding, "US-ASCII")
+		_, _ = rt.Funcall(mrb, z, "force_encoding", "US-ASCII")
 		if err := mrb.IVSet(str, mrb.Intern("zone"), z); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -111,9 +114,9 @@ func timeDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 }
 
 // timeLoad is Time._load(str); self is Time or the subclass dumped
-func timeLoad(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeLoad(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	str := mrb.GetArgsFirst()
-	if str.Type() != oruby.MrbTTString {
+	if str.Type() != rt.MrbTTString {
 		return mrb.Raise(mrb.ETypeError(), "no implicit conversion into String")
 	}
 	data := []byte(mrb.String(str))
@@ -123,7 +126,7 @@ func timeLoad(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	p := binary.LittleEndian.Uint32(data)
 	s := binary.LittleEndian.Uint32(data[4:])
 
-	iv := func(name string) oruby.Value { return mrb.IVGet(str, mrb.Intern(name)) }
+	iv := func(name string) rt.Value { return mrb.IVGet(str, mrb.Intern(name)) }
 	var t time.Time
 	utc := false
 	if p&(1<<31) == 0 {
@@ -133,26 +136,26 @@ func timeLoad(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		utc = p>>30&1 == 1
 		year := int(p>>14&0xffff) + 1900
 		if y := iv("year"); y.IsInteger() {
-			year = y.Int()
+			year = rt.MrbFixnum(y)
 		}
 		nsec := int(s&0xfffff) * 1000
 		if num := iv("nano_num"); num.IsInteger() {
 			den := 1
-			if d := iv("nano_den"); d.IsInteger() && d.Int() != 0 {
-				den = d.Int()
+			if d := iv("nano_den"); d.IsInteger() && rt.MrbFixnum(d) != 0 {
+				den = rt.MrbFixnum(d)
 			}
-			nsec += num.Int() / den
+			nsec += rt.MrbFixnum(num) / den
 		}
 		t = time.Date(year, time.Month(p>>10&0xf+1), int(p>>5&0x1f), int(p&0x1f),
 			int(s>>26&0x3f), int(s>>20&0x3f), nsec, time.UTC)
 	}
 	if !utc {
 		zone, off := "", 0
-		if z := iv("zone"); z.Type() == oruby.MrbTTString {
+		if z := iv("zone"); z.Type() == rt.MrbTTString {
 			zone = mrb.String(z)
 		}
 		if o := iv("offset"); o.IsInteger() {
-			off = o.Int()
+			off = rt.MrbFixnum(o)
 		}
 		local := t.In(localLocation())
 		lz, loff := local.Zone()
@@ -166,14 +169,14 @@ func timeLoad(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 
-	v, err := mrb.Funcall(self, oruby.Sym_allocate)
+	v, err := rt.Funcall(mrb, self, "allocate")
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	mrb.DataSetInterface(v, t)
 	// a zone name the class knows (find_timezone) becomes its timezone
-	if z := iv("zone"); z.Type() == oruby.MrbTTString && !utc && mrb.RespondTo(self, mrb.Intern("find_timezone")) {
-		tz, err := mrb.Funcall(self, mrb.Intern("find_timezone"), z)
+	if z := iv("zone"); z.Type() == rt.MrbTTString && !utc && mrb.RespondTo(self, mrb.Intern("find_timezone")) {
+		tz, err := rt.Funcall(mrb, self, "find_timezone", z)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -182,7 +185,7 @@ func timeLoad(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 	// the other instance variables are the Time's own
-	mrb.IVForEach(str, func(name oruby.MrbSym, val oruby.Value) bool {
+	mrb.IVForEach(str, func(name rt.MrbSym, val rt.Value) bool {
 		switch mrb.SymName(name) {
 		case "offset", "zone", "nano_num", "nano_den", "submicro", "year":
 		default:

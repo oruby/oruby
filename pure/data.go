@@ -22,6 +22,13 @@ func (d *RData) Value() Value { return objValue(&d.RBasic) }
 // MrbSetInstanceTT sets the instance type tag of class c (MRB_SET_INSTANCE_TT).
 func MrbSetInstanceTT(c *RClass, tt Type) { c.instTT = tt }
 
+// DataWrapInterface wraps a Go value in a new RData instance of class c.
+func (mrb *MrbState) DataWrapInterface(c *RClass, data any) *RData {
+	d := &RData{Data: data}
+	d.tt, d.c = MrbTTCData, c
+	return d
+}
+
 // DataSetInterface attaches a Go value to an RData object.
 func (mrb *MrbState) DataSetInterface(v Value, data interface{}) {
 	if v.Type() == MrbTTCData {
@@ -35,4 +42,9 @@ func (mrb *MrbState) DataGetInterface(v Value) interface{} {
 		return nil
 	}
 	return v.data().Data
+}
+
+// Data returns the Go value stored in v (or nil if v is not CData).
+func (mrb *MrbState) Data(v Value) any {
+	return mrb.DataGetInterface(v)
 }

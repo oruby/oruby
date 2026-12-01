@@ -374,6 +374,13 @@ func (mrb *MrbState) DefineClassMethod(c *RClass, name string, f MrbFuncT, aspec
 	mrb.DefineClassMethodV(c, name, adaptFuncT(f), aspec)
 }
 
+// DefineSingletonMethod defines a singleton method on obj with MrbFuncT.
+func (mrb *MrbState) DefineSingletonMethod(obj Value, name string, f MrbFuncT, aspec MrbAspec) {
+	if sc, err := mrb.SingletonClass(obj); err == nil {
+		mrb.DefineMethodV(sc, name, adaptFuncT(f), aspec)
+	}
+}
+
 // DefineModuleFunctionV defines a private instance method and a singleton
 // method (mrb_define_module_function).
 func (mrb *MrbState) DefineModuleFunctionV(c *RClass, name string, f MrbFuncV, aspec MrbAspec) {
@@ -399,8 +406,20 @@ func (c *RClass) DefineMethod(name string, f MrbFuncT, aspec MrbAspec) {
 	c.mrb.DefineMethod(c, name, f, aspec)
 }
 
+func (c *RClass) DefineMethodV(name string, f MrbFuncV, aspec MrbAspec) {
+	c.mrb.DefineMethodV(c, name, f, aspec)
+}
+
 func (c *RClass) DefineClassMethod(name string, f MrbFuncT, aspec MrbAspec) {
 	c.mrb.DefineClassMethod(c, name, f, aspec)
+}
+
+func (c *RClass) DefineClassMethodV(name string, f MrbFuncV, aspec MrbAspec) {
+	c.mrb.DefineClassMethodV(c, name, f, aspec)
+}
+
+func (c *RClass) UndefMethod(name string) {
+	c.mrb.UndefMethod(c, c.mrb.Intern(name))
 }
 
 func (c *RClass) DefineModuleFunction(name string, f MrbFuncT, aspec MrbAspec) {
@@ -409,6 +428,97 @@ func (c *RClass) DefineModuleFunction(name string, f MrbFuncT, aspec MrbAspec) {
 
 func (c *RClass) DefineConst(name string, v Value) {
 	c.mrb.ConstSet(c, c.mrb.Intern(name), v)
+}
+
+func (c *RClass) Const(name string, v any) {
+	c.mrb.ConstSet(c, c.mrb.Intern(name), c.mrb.Value(v))
+}
+
+func (c *RClass) ConstGet(name string) Value {
+	if c == nil {
+		return nilValue
+	}
+	v := c.mrb.constGetOpt(c, c.mrb.Intern(name))
+	if v.IsUndef() {
+		return nilValue
+	}
+	return v
+}
+
+func (c *RClass) Raise(msg string) Value {
+	return c.mrb.Raise(c, msg)
+}
+
+func (c *RClass) Raisef(format string, args ...any) Value {
+	return c.mrb.Raisef(c, format, args...)
+}
+
+func (c *RClass) RegisterGoClass(_ any) {}
+func (c *RClass) AttachType(_ any)      {}
+func (c *RClass) Include(mod *RClass)   { c.mrb.IncludeModule(c, mod) }
+
+func (mrb *MrbState) ObjIsKindOf(v Value, c *RClass) bool {
+	if c == nil {
+		return false
+	}
+	for x := mrb.ClassOf(v); x != nil; x = x.super {
+		if x == c {
+			return true
+		}
+		if x.tt == MrbTTIClass && x.c == c {
+			return true
+		}
+	}
+	return false
+}
+
+func (mrb *MrbState) DefineGoClass(name string, _ ...any) *RClass {
+	c := mrb.DefineClass(name, mrb.objectClass)
+	MrbSetInstanceTT(c, MrbTTCData)
+	return c
+}
+
+func (c *RClass) New(args ...Value) (Value, error) {
+	return c.mrb.Funcall(c.Value(), "new", args...)
+}
+
+func (c *RClass) ConstDefinedAt(name string) bool {
+	if c == nil {
+		return false
+	}
+	_, ok := c.iv.get(c.mrb.Intern(name))
+	return ok
+}
+
+func (mrb *MrbState) ClassPtr(v Value) *RClass {
+	return v.Class()
+}
+
+func (mrb *MrbState) ObjNew(c *RClass, args ...Value) (Value, error) {
+	return c.New(args...)
+}
+
+func (mrb *MrbState) ClassGetUnder(outer *RClass, name string) *RClass {
+	if outer == nil {
+		return nil
+	}
+	return mrb.constGetOpt(outer, mrb.Intern(name)).Class()
+}
+
+func (mrb *MrbState) ClassGetID(id MrbSym) *RClass {
+	return mrb.constGetOpt(mrb.objectClass, id).Class()
+}
+
+func (mrb *MrbState) ClassGet(name string) *RClass {
+	return mrb.ClassGetID(mrb.Intern(name))
+}
+
+func (mrb *MrbState) ModuleGet(name string) *RClass {
+	return mrb.ClassGet(name)
+}
+
+func (mrb *MrbState) EncodingClass() *RClass {
+	return mrb.ClassGet("Encoding")
 }
 
 func (c *RClass) DefineAlias(newName, oldName string) {

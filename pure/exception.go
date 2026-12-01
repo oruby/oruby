@@ -123,7 +123,70 @@ func (mrb *MrbState) errExc(err error) *RBasic {
 	if re, ok := err.(*RubyError); ok && re.exc != nil {
 		return re.exc
 	}
+	if te, ok := err.(*TypedError); ok {
+		cls := mrb.runtimeError
+		if te.Class != "" {
+			if c := mrb.constGetOpt(mrb.objectClass, mrb.Intern(te.Class)); c.Class() != nil {
+				cls = c.Class()
+			}
+		}
+		return mrb.newExc(cls, te.Msg).basic()
+	}
 	return mrb.newExc(mrb.runtimeError, err.Error()).basic()
+}
+
+// TypedError is a Go error that maps to a named Ruby exception class when
+// passed to (*MrbState).RaiseError.
+type TypedError struct {
+	Class string
+	Msg   string
+}
+
+func (e *TypedError) Error() string {
+	if e.Class == "" {
+		return e.Msg
+	}
+	return e.Class + ": " + e.Msg
+}
+
+func ETypeError(format string, args ...any) error {
+	return &TypedError{Class: "TypeError", Msg: fmt.Sprintf(format, args...)}
+}
+
+func EArgumentError(format string, args ...any) error {
+	return &TypedError{Class: "ArgumentError", Msg: fmt.Sprintf(format, args...)}
+}
+
+func EFloatDomainError(format string, args ...any) error {
+	return &TypedError{Class: "FloatDomainError", Msg: fmt.Sprintf(format, args...)}
+}
+
+func ERangeError(format string, args ...any) error {
+	return &TypedError{Class: "RangeError", Msg: fmt.Sprintf(format, args...)}
+}
+
+func ERuntimeError(format string, args ...any) error {
+	return &TypedError{Class: "RuntimeError", Msg: fmt.Sprintf(format, args...)}
+}
+
+// ERegexpError returns RegexpError, defining it under Object if needed.
+func (mrb *MrbState) ERegexpError() *RClass {
+	if c := mrb.constGetOpt(mrb.objectClass, mrb.Intern("RegexpError")).Class(); c != nil {
+		return c
+	}
+	return mrb.DefineClass("RegexpError", mrb.standardError)
+}
+
+func (mrb *MrbState) EFloatDomainError() *RClass {
+	return mrb.floatDomainError
+}
+
+func (mrb *MrbState) TypeName(v Value) string {
+	return mrb.typeNameForError(v)
+}
+
+func (mrb *MrbState) ArgnumError(given, min, max int) Value {
+	return mrb.RaiseError(mrb.argnumErrorRange(given, min, max))
 }
 
 // takeError returns the pending exception as an error and clears it.

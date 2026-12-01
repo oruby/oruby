@@ -3,7 +3,7 @@ package regexp
 import (
 	"fmt"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 // MatchData helper struct
@@ -267,13 +267,13 @@ func (m *MatchData) hasNames() bool {
 // mdStr is s, a part of the subject, in the subject's encoding (as MRI's
 // MatchData strings are): as it is for UTF-8, tagged by force_encoding for
 // another
-func mdStr(mrb *oruby.MrbState, m *MatchData, s string) oruby.Value {
+func mdStr(mrb *rt.MrbState, m *MatchData, s string) rt.Value {
 	v := mrb.StrNew(s)
 	if m.enc == "" || m.enc == "UTF-8" {
 		return v
 	}
 	if m.enc == "ASCII-8BIT" {
-		if binary, err := mrb.Funcall(v, oruby.Sym_b); err == nil {
+		if binary, err := rt.Funcall(mrb, v, "b"); err == nil {
 			return binary.Value()
 		}
 	}
@@ -282,42 +282,42 @@ func mdStr(mrb *oruby.MrbState, m *MatchData, s string) oruby.Value {
 }
 
 // mdGroup is group i, or nil
-func mdGroup(mrb *oruby.MrbState, m *MatchData, i int) oruby.Value {
+func mdGroup(mrb *rt.MrbState, m *MatchData, i int) rt.Value {
 	if s, isNil := m.toString(i); !isNil {
 		return mdStr(mrb, m, s)
 	}
-	return oruby.Nil
+	return rt.Nil
 }
 
-func mdToA(mrb *oruby.MrbState, m *MatchData, from int) oruby.Value {
+func mdToA(mrb *rt.MrbState, m *MatchData, from int) rt.Value {
 	n := m.Size()
 	ary := mrb.AryNewCapa(n - from)
 	for i := from; i < n; i++ {
-		ary.Push(mdGroup(mrb, m, i))
+		mrb.AryPush(ary, mdGroup(mrb, m, i))
 	}
 	return ary.Value()
 }
 
-func matchDataToA(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func matchDataToA(mrb *rt.MrbState, self rt.Value) rt.Value {
 	return mdToA(mrb, mrb.Data(self).(*MatchData), 0)
 }
 
-func matchDataCaptures(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func matchDataCaptures(mrb *rt.MrbState, self rt.Value) rt.Value {
 	return mdToA(mrb, mrb.Data(self).(*MatchData), 1)
 }
 
-func matchDataPreMatch(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func matchDataPreMatch(mrb *rt.MrbState, self rt.Value) rt.Value {
 	m := mrb.Data(self).(*MatchData)
 	return mdStr(mrb, m, m.PreMatch())
 }
 
-func matchDataPostMatch(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func matchDataPostMatch(mrb *rt.MrbState, self rt.Value) rt.Value {
 	m := mrb.Data(self).(*MatchData)
 	return mdStr(mrb, m, m.PostMatch())
 }
 
 // MatchData#string: the subject, frozen, one object per MatchData
-func matchDataString(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func matchDataString(mrb *rt.MrbState, self rt.Value) rt.Value {
 	sym := mrb.Intern("__oruby_string")
 	if v := mrb.IVGet(self, sym); !v.IsNil() {
 		return v

@@ -8,8 +8,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed uri.rb
@@ -27,7 +27,7 @@ var (
 )
 
 func init() {
-	oruby.LazyGem("uri", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("uri", func(mrb *rt.MrbState) interface{} {
 		mod := mrb.DefineModule("URI")
 		mod.DefineClassMethod("__split", uriSplit, mrb.ArgsReq(1))
 		mod.DefineClassMethod("__merge", uriMerge, mrb.ArgsReq(2))
@@ -39,11 +39,11 @@ func init() {
 	})
 	for _, name := range []string{"uri/common", "uri/generic", "uri/http", "uri/https", "uri/ftp", "uri/ldap",
 		"uri/ldaps", "uri/mailto", "uri/file", "uri/ws", "uri/wss", "uri/rfc2396_parser", "uri/rfc3986_parser"} {
-		oruby.GemAlias(name, "uri")
+		rt.GemAlias(name, "uri")
 	}
 }
 
-func strArg(mrb *oruby.MrbState, v oruby.Value) (string, oruby.MrbValue) {
+func strArg(mrb *rt.MrbState, v rt.Value) (string, rt.MrbValue) {
 	s, err := rb.Str(mrb, v)
 	if err != nil {
 		return "", rb.TypeError(mrb, err)
@@ -51,7 +51,7 @@ func strArg(mrb *oruby.MrbState, v oruby.Value) (string, oruby.MrbValue) {
 	return s, nil
 }
 
-func strOrNil(mrb *oruby.MrbState, s string, present bool) oruby.Value {
+func strOrNil(mrb *rt.MrbState, s string, present bool) rt.Value {
 	if !present {
 		return mrb.NilValue()
 	}
@@ -60,7 +60,7 @@ func strOrNil(mrb *oruby.MrbState, s string, present bool) oruby.Value {
 
 // uriSplit returns [scheme, userinfo, host, port, registry, path, opaque,
 // query, fragment] or nil when str is not a valid URI reference
-func uriSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func uriSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	str, exc := strArg(mrb, mrb.GetArgsFirst())
 	if exc != nil {
 		return exc
@@ -109,11 +109,11 @@ func uriSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 	ary := mrb.AryNew()
-	ary.Push(strOrNil(mrb, scheme, hasScheme))
-	ary.Push(strOrNil(mrb, userinfo, hasUser))
-	ary.Push(strOrNil(mrb, host, hasHost))
-	ary.Push(strOrNil(mrb, port, hasPort))
-	ary.Push(mrb.NilValue()) // registry
+	mrb.AryPush(ary, strOrNil(mrb, scheme, hasScheme))
+	mrb.AryPush(ary, strOrNil(mrb, userinfo, hasUser))
+	mrb.AryPush(ary, strOrNil(mrb, host, hasHost))
+	mrb.AryPush(ary, strOrNil(mrb, port, hasPort))
+	mrb.AryPush(ary, mrb.NilValue()) // registry
 	// opaque: scheme without authority and path not starting with "/"
 	if hasScheme && !hasAuth && path != "" && !strings.HasPrefix(path, "/") {
 		opaque := path
@@ -123,23 +123,23 @@ func uriSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if !rePchar.MatchString(path) {
 			return mrb.NilValue()
 		}
-		ary.Push(mrb.NilValue())
-		ary.Push(mrb.StrNew(opaque))
-		ary.Push(mrb.NilValue())
+		mrb.AryPush(ary, mrb.NilValue())
+		mrb.AryPush(ary, mrb.StrNew(opaque))
+		mrb.AryPush(ary, mrb.NilValue())
 	} else {
 		if !rePchar.MatchString(path) {
 			return mrb.NilValue()
 		}
-		ary.Push(mrb.StrNew(path))
-		ary.Push(mrb.NilValue())
-		ary.Push(strOrNil(mrb, query, hasQuery))
+		mrb.AryPush(ary, mrb.StrNew(path))
+		mrb.AryPush(ary, mrb.NilValue())
+		mrb.AryPush(ary, strOrNil(mrb, query, hasQuery))
 	}
-	ary.Push(strOrNil(mrb, fragment, hasFrag))
+	mrb.AryPush(ary, strOrNil(mrb, fragment, hasFrag))
 	return ary
 }
 
 // uriMerge resolves reference against base (RFC 3986 section 5.2)
-func uriMerge(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func uriMerge(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	base, err1 := url.Parse(args.Item(0).String())
 	ref, err2 := url.Parse(args.Item(1).String())
@@ -151,7 +151,7 @@ func uriMerge(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // uriValid checks component against RFC 3986 syntax
-func uriValid(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func uriValid(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	kind, v := args.Item(0).String(), args.Item(1).String()
 	var ok bool
@@ -177,7 +177,7 @@ const hexDigits = "0123456789ABCDEF"
 // uriEscape percent-encodes bytes not in the given unreserved set.
 // mode: "www" (application/x-www-form-urlencoded, space as +),
 // "component" (RFC 3986 unreserved), or a set of extra safe characters
-func uriEscape(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func uriEscape(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	s, exc := strArg(mrb, args.Item(0))
 	if exc != nil {
@@ -208,7 +208,7 @@ func uriEscape(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // uriUnescape decodes %XX (and + as space when plus is true)
-func uriUnescape(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func uriUnescape(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	s, exc := strArg(mrb, args.Item(0))
 	if exc != nil {

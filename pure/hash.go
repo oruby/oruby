@@ -98,6 +98,14 @@ func newHashCap(mrb *MrbState, n int) *RHash {
 // HashNew makes an empty Hash (mrb_hash_new).
 func (mrb *MrbState) HashNew() Value { return newHash(mrb).Value() }
 
+func (mrb *MrbState) HashNewCapa(capa int) Value {
+	h := newHash(mrb)
+	if capa > 0 {
+		h.ents = make([]hashEntry, 0, capa)
+	}
+	return h.Value()
+}
+
 func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
 	return mrb.keyOfSeen(k, nil)
 }
@@ -513,4 +521,18 @@ func (mrb *MrbState) HashDeleteKey(h, k Value) Value {
 	}
 	v, _ := h.hash().delete(mrb, k)
 	return v
+}
+
+func (mrb *MrbState) HashKeys(h Value) Value {
+	if h.Type() != MrbTTHash {
+		return mrb.AryNew()
+	}
+	rh := h.hash()
+	keys := make([]Value, 0, rh.nlive)
+	for _, e := range rh.ents {
+		if !e.k.IsUndef() {
+			keys = append(keys, e.k)
+		}
+	}
+	return mrb.AryNewFrom(keys)
 }

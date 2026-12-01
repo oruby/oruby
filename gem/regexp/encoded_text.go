@@ -9,7 +9,7 @@ import (
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 type regexpText struct {
@@ -167,8 +167,8 @@ func regexpPatternText(src, enc string) string {
 	return result.String()
 }
 
-func regexpSubjectEncoding(mrb *oruby.MrbState, v oruby.Value) string {
-	if v.IsString() && mrb.StrCoderange(v) == oruby.StrBytes {
+func regexpSubjectEncoding(mrb *rt.MrbState, v rt.Value) string {
+	if v.IsString() && mrb.StrCoderange(v) == rt.StrBytes {
 		name := encName(mrb, strEnc(mrb, v))
 		if name != "UTF-8" {
 			return name

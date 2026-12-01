@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 var (
@@ -87,12 +87,12 @@ func zoneFor(mode, off int) *time.Location {
 // civilFixnums reads n civil fields (year, mon, day, hour, min, sec, usec)
 // from a, starting at from: Fixnums, or nil after the year for the default.
 // It is false when one is anything else or out of MRI's ranges.
-func civilFixnums(a oruby.RArgs, from, n, mode int) (time.Time, bool) {
+func civilFixnums(a rt.RArgs, from, n, mode int) (time.Time, bool) {
 	f := [7]int64{0, 1, 1, 0, 0, 0, 0}
 	for i := 0; i < n && from+i < a.Len(); i++ {
 		v := a.Item(from + i)
 		switch {
-		case v.Type() == oruby.MrbTTFixnum:
+		case v.Type() == rt.MrbTTFixnum:
 			f[i] = v.Int64()
 		case i > 0 && v.IsNil():
 		default:
@@ -123,31 +123,31 @@ func timeKind(t time.Time) int {
 	return 1
 }
 
-func initTZ(mrb *oruby.MrbState, t oruby.RClass) {
+func initTZ(mrb *rt.MrbState, t rt.RClass) {
 	// Time.__make(sec, nsec, mode, off): the instant in a zone
-	t.DefineClassMethodV("__make", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineClassMethodV("__make", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		a := mrb.GetArgs()
-		tm := time.Unix(int64(a.Item(0).Int()), int64(a.Item(1).Int())).In(zoneFor(a.Item(2).Int(), a.Item(3).Int()))
-		return mrb.DataValue(tm)
+		tm := time.Unix(a.Item(0).Int64(), a.Item(1).Int64()).In(zoneFor(rt.MrbFixnum(a.Item(2)), rt.MrbFixnum(a.Item(3))))
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), tm).Value()
 	}, mrb.ArgsReq(4))
 	// Fast paths for 26_time.rb, on the Go value alone: a timezone object,
 	// a Rational offset or a sub-nanosecond fraction (ivars) is its own.
 
 	// time.__sec_i, __ns, __kind: whole seconds, nanoseconds, zone kind
-	t.DefineMethodV("__sec_i", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-		return oruby.Int64(getTime(mrb, self).Unix())
+	t.DefineMethodV("__sec_i", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+		return rt.Int64(getTime(mrb, self).Unix())
 	}, mrb.ArgsNone())
-	t.DefineMethodV("__ns", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-		return oruby.Int64(int64(getTime(mrb, self).Nanosecond()))
+	t.DefineMethodV("__ns", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+		return rt.Int64(int64(getTime(mrb, self).Nanosecond()))
 	}, mrb.ArgsNone())
-	t.DefineMethodV("__kind", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-		return mrb.FixnumValue(timeKind(getTime(mrb, self)))
+	t.DefineMethodV("__kind", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+		return rt.MrbFixnumValue(timeKind(getTime(mrb, self)))
 	}, mrb.ArgsNone())
 	// time.__add_i(n): a Time n (a Fixnum) seconds later in self's zone, or
 	// nil for a huge n
-	t.DefineMethodV("__add_i", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__add_i", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		v := mrb.GetArgsFirst()
-		if v.Type() != oruby.MrbTTFixnum {
+		if v.Type() != rt.MrbTTFixnum {
 			return mrb.NilValue()
 		}
 		n := v.Int64()
@@ -155,11 +155,11 @@ func initTZ(mrb *oruby.MrbState, t oruby.RClass) {
 			return mrb.NilValue()
 		}
 		tm := getTime(mrb, self)
-		return mrb.DataValue(time.Unix(tm.Unix()+n, int64(tm.Nanosecond())).In(tm.Location()))
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), time.Unix(tm.Unix()+n, int64(tm.Nanosecond())).In(tm.Location())).Value()
 	}, mrb.ArgsReq(1))
 	// time.__diff(other): self - other in seconds, the exact difference
 	// rounded once (MRI's)
-	t.DefineMethodV("__diff", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__diff", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		a := getTime(mrb, self)
 		b, err := getTimeCheck(mrb, mrb.GetArgsFirst())
 		if err != nil {
@@ -180,7 +180,7 @@ func initTZ(mrb *oruby.MrbState, t oruby.RClass) {
 		return mrb.FloatValue(f)
 	}, mrb.ArgsReq(1))
 	// time.__cmp(other): -1, 0 or 1 by seconds and nanoseconds
-	t.DefineMethodV("__cmp", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__cmp", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		a := getTime(mrb, self)
 		b, err := getTimeCheck(mrb, mrb.GetArgsFirst())
 		if err != nil {
@@ -190,52 +190,52 @@ func initTZ(mrb *oruby.MrbState, t oruby.RClass) {
 		an, bn := a.Nanosecond(), b.Nanosecond()
 		switch {
 		case as < bs || (as == bs && an < bn):
-			return mrb.FixnumValue(-1)
+			return rt.MrbFixnumValue(-1)
 		case as > bs || an > bn:
-			return mrb.FixnumValue(1)
+			return rt.MrbFixnumValue(1)
 		}
-		return mrb.FixnumValue(0)
+		return rt.MrbFixnumValue(0)
 	}, mrb.ArgsReq(1))
 	// time.__hash: of seconds and nanoseconds (eql? Times have both equal)
-	t.DefineMethodV("__hash", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__hash", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		tm := getTime(mrb, self)
 		h := uint64(tm.Unix())*0x9E3779B97F4A7C15 ^ uint64(tm.Nanosecond())*0xC2B2AE3D27D4EB4F
-		return oruby.Int64(int64(h >> 2))
+		return rt.Int64(int64(h >> 2))
 	}, mrb.ArgsNone())
 	// time.__getutc: a new Time of self's instant in UTC
-	t.DefineMethodV("__getutc", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-		return mrb.DataValue(getTime(mrb, self).UTC())
+	t.DefineMethodV("__getutc", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), getTime(mrb, self).UTC()).Value()
 	}, mrb.ArgsNone())
 	// time.__utc!: self in UTC
-	t.DefineMethodV("__utc!", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__utc!", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		setTime(mrb, self, getTime(mrb, self).UTC())
 		return self
 	}, mrb.ArgsNone())
 	// Time.__at_i(sec): Time.at(a Fixnum) in the local zone
-	t.DefineClassMethodV("__at_i", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineClassMethodV("__at_i", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		v := mrb.GetArgsFirst()
-		if v.Type() != oruby.MrbTTFixnum {
+		if v.Type() != rt.MrbTTFixnum {
 			return mrb.NilValue()
 		}
-		return mrb.DataValue(time.Unix(v.Int64(), 0).In(localLocation()))
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), time.Unix(v.Int64(), 0).In(localLocation())).Value()
 	}, mrb.ArgsReq(1))
 	// Time.__civil_i(mode, y[, mon, d, h, mi, s, usec]): Time.utc (mode 0)
 	// or Time.local (1) of Fixnum (or nil) fields; nil for anything else,
 	// out of range ones too, which 26_time.rb converts or raises on
-	t.DefineClassMethodV("__civil_i", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineClassMethodV("__civil_i", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		a := mrb.GetArgs()
 		if a.Len() < 2 || a.Len() > 8 {
 			return mrb.NilValue()
 		}
-		tm, ok := civilFixnums(a, 1, 7, a.Item(0).Int())
+		tm, ok := civilFixnums(a, 1, 7, rt.MrbFixnum(a.Item(0)))
 		if !ok {
 			return mrb.NilValue()
 		}
-		return mrb.DataValue(tm)
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), tm).Value()
 	}, mrb.ArgsAny())
 	// time.__civil_set(y[, mon, d, h, mi, s]): Time.new's local fields in
 	// self, as __civil_i; nil when not all Fixnums in range
-	t.DefineMethodV("__civil_set", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__civil_set", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		a := mrb.GetArgs()
 		if a.Len() < 1 || a.Len() > 6 {
 			return mrb.NilValue()
@@ -250,14 +250,14 @@ func initTZ(mrb *oruby.MrbState, t oruby.RClass) {
 
 	// Time.__now: Time.now in the local zone, as __make(sec, nsec, 1, 0)
 	// builds it (Round(0) drops the monotonic reading __make's times lack)
-	t.DefineClassMethodV("__now", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-		return mrb.DataValue(time.Now().Round(0).In(localLocation()))
+	t.DefineClassMethodV("__now", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), time.Now().Round(0).In(localLocation())).Value()
 	}, mrb.ArgsNone())
 	// time.__fmt(kind, digits): to_s (0), inspect (1) or xmlschema(digits)
 	// (2), US-ASCII, for a year in 0..9999 and a whole-minute offset; nil
 	// for the others, which 26_time.rb formats (as it does a timezone
 	// object's or a Rational offset's Time)
-	t.DefineMethodV("__fmt", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__fmt", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		a := mrb.GetArgs()
 		kind, digits := a.Item(0).Int(), a.Item(1).Int()
 		tm := getTime(mrb, self)
@@ -306,11 +306,11 @@ func initTZ(mrb *oruby.MrbState, t oruby.RClass) {
 		return mrb.StrNewUSASCII(string(b))
 	}, mrb.ArgsReq(2))
 	// Time.__civil(y, mon, d, h, mi, s, nsec, mode, off[, isdst]): wall time in a zone
-	t.DefineClassMethodV("__civil", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineClassMethodV("__civil", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		a := mrb.GetArgs()
-		y, mon, d := a.Item(0).Int(), time.Month(a.Item(1).Int()), a.Item(2).Int()
-		h, mi, s, nsec := a.Item(3).Int(), a.Item(4).Int(), a.Item(5).Int(), a.Item(6).Int()
-		mode, off := a.Item(7).Int(), a.Item(8).Int()
+		y, mon, d := rt.MrbFixnum(a.Item(0)), time.Month(rt.MrbFixnum(a.Item(1))), rt.MrbFixnum(a.Item(2))
+		h, mi, s, nsec := rt.MrbFixnum(a.Item(3)), rt.MrbFixnum(a.Item(4)), rt.MrbFixnum(a.Item(5)), rt.MrbFixnum(a.Item(6))
+		mode, off := rt.MrbFixnum(a.Item(7)), rt.MrbFixnum(a.Item(8))
 		loc := zoneFor(mode, off)
 		tm := time.Date(y, mon, d, h, mi, s, nsec, loc)
 		if a.Len() >= 10 && !a.Item(9).IsNil() && mode == 1 {
@@ -326,28 +326,28 @@ func initTZ(mrb *oruby.MrbState, t oruby.RClass) {
 				}
 			}
 		}
-		return mrb.DataValue(tm)
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), tm).Value()
 	}, mrb.ArgsArg(9, 1))
 	// time.__parts => [sec, nsec, kind, utc_offset, zone abbreviation]
-	t.DefineMethod("__parts", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	t.DefineMethod("__parts", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		tm := getTime(mrb, self)
 		name, off := tm.Zone()
 		ary := mrb.AryNew()
-		ary.Push(mrb.FixnumValue(int(tm.Unix())))
-		ary.Push(mrb.FixnumValue(tm.Nanosecond()))
-		ary.Push(mrb.FixnumValue(timeKind(tm)))
-		ary.Push(mrb.FixnumValue(off))
-		ary.Push(mrb.StrNew(name))
+		mrb.AryPush(ary, rt.Int64(tm.Unix()))
+		mrb.AryPush(ary, rt.MrbFixnumValue(tm.Nanosecond()))
+		mrb.AryPush(ary, rt.MrbFixnumValue(timeKind(tm)))
+		mrb.AryPush(ary, rt.MrbFixnumValue(off))
+		mrb.AryPush(ary, mrb.StrNew(name))
 		return ary
 	}, mrb.ArgsNone())
 	// time.__at(sec, nsec): a Time at that instant in self's own zone
-	t.DefineMethodV("__at", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__at", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		a := mrb.GetArgs()
 		loc := getTime(mrb, self).Location()
-		return mrb.DataValue(time.Unix(int64(a.Item(0).Int()), int64(a.Item(1).Int())).In(loc))
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), time.Unix(a.Item(0).Int64(), a.Item(1).Int64()).In(loc)).Value()
 	}, mrb.ArgsReq(2))
 	// time.__set(other): replace self's instant and zone
-	t.DefineMethodV("__set", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("__set", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		setTime(mrb, self, getTime(mrb, mrb.GetArgsFirst()))
 		return self
 	}, mrb.ArgsReq(1))

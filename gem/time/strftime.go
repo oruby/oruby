@@ -3,9 +3,9 @@ package time
 import (
 	"time"
 
-	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/gem/internal/strftime"
+	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 // Fields returns strftime fields of t
@@ -23,7 +23,7 @@ func Fields(t time.Time) *strftime.Fields {
 	}
 }
 
-func timeStrftime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeStrftime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	t, err := getTimeCheck(mrb, self)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -35,11 +35,11 @@ func timeStrftime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(strftime.Format(format, Fields(t)))
 }
 
-func timeUTCOffset(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func timeUTCOffset(mrb *rt.MrbState, self rt.Value) rt.Value {
 	t, err := getTimeCheck(mrb, self)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	_, off := t.Zone()
-	return mrb.FixnumValue(off)
+	return rt.MrbFixnumValue(off)
 }

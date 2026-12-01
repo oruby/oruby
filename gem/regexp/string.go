@@ -7,18 +7,18 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed string_ext.rb
 var stringExtRb []byte
 
-func initString(mrb *oruby.MrbState) {
+func initString(mrb *rt.MrbState) {
 	str := mrb.StringClass()
 	for _, m := range []struct {
 		name, old string
-		f         oruby.MrbFuncT
+		f         rt.MrbFuncT
 	}{{"rindex", "old_rindex", stringRindex}, {"byteindex", "old_byteindex", stringByteindex},
 		{"byterindex", "old_byterindex", stringByterindex}} {
 		if mrb.RespondTo(mrb.StrNew(""), mrb.Intern(m.name)) {
@@ -57,13 +57,13 @@ var literalCache sync.Map // literalKey -> *Regexp
 
 // getRegexp returns the pattern of a Regexp argument; a String argument
 // matches literally (as in sub, gsub, scan, index, split).
-func getRegexp(mrb *oruby.MrbState, value oruby.Value) *Regexp {
+func getRegexp(mrb *rt.MrbState, value rt.Value) *Regexp {
 	switch value.Type() {
-	case oruby.MrbTTCData:
+	case rt.MrbTTCData:
 		if reg, ok := mrb.Data(value).(*Regexp); ok {
 			return reg
 		}
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		s := rstr(value)
 		key := literalKey{source: s}
 		if !isASCII(s) {
@@ -86,7 +86,7 @@ func getRegexp(mrb *oruby.MrbState, value oruby.Value) *Regexp {
 	return nil
 }
 
-func strOrNil(mrb *oruby.MrbState, s *string) oruby.MrbValue {
+func strOrNil(mrb *rt.MrbState, s *string) rt.MrbValue {
 	if s == nil {
 		return mrb.NilValue()
 	}
@@ -99,7 +99,7 @@ func strOrNil(mrb *oruby.MrbState, s *string) oruby.MrbValue {
 // trailing empty strings, a negative one keeps them; with a block each
 // piece is yielded and self returned. The pieces are Strings (not of a
 // subclass) in self's encoding.
-func stringSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithBlock()
 	if args.Len() > 2 {
 		return mrb.ArgnumError(args.Len(), 0, 2)
@@ -118,10 +118,10 @@ func stringSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 
 	// self's encoding, for the pieces (UTF-8 strings need nothing)
-	var enc oruby.MrbValue
+	var enc rt.MrbValue
 	isUTF8 := true
-	if bin, err := mrb.Funcall(self, mrb.Intern("__encoding_binary?")); err == nil && bin.Bool() {
-		if e, err := mrb.Funcall(self, oruby.Sym_encoding); err == nil {
+	if bin, err := rt.Funcall(mrb, self, "__encoding_binary?"); err == nil && bin.Bool() {
+		if e, err := rt.Funcall(mrb, self, "encoding"); err == nil {
 			enc, isUTF8 = e, false
 		}
 	}
@@ -132,15 +132,17 @@ func stringSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	emit := func(piece string) {
 		v := mrb.StrNew(piece)
 		if !isUTF8 {
-			_, _ = mrb.Funcall(v, oruby.Sym_force_encoding, enc)
+			_, _ = rt.Funcall(mrb, v, "force_encoding", enc.Value())
 		}
 		if withBlock {
-			mrb.Yield(block, v)
+			if _, err := rt.Yield1(mrb, block, v); err != nil {
+				mrb.RaiseError(err)
+			}
 		} else {
-			result.Push(v)
+			mrb.AryPush(result, v)
 		}
 	}
-	done := func() oruby.MrbValue {
+	done := func() rt.MrbValue {
 		if withBlock {
 			return self
 		}
@@ -170,18 +172,18 @@ func stringSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 		emit(s[beg : beg+n])
 	}
-	brokenErr := func() oruby.MrbValue {
+	brokenErr := func() rt.MrbValue {
 		name := "UTF-8"
 		if !isUTF8 {
-			name = mrb.String(enc)
+			name = mrb.String(enc.Value())
 		}
 		return mrb.EArgumentError().Raise("invalid byte sequence in " + name)
 	}
-	valid := func(str oruby.Value, utf8Str bool) bool {
+	valid := func(str rt.Value, utf8Str bool) bool {
 		if utf8Str {
 			return utf8.ValidString(mrb.String(str))
 		}
-		v, err := mrb.Funcall(str, oruby.SymQ_valid_encoding)
+		v, err := rt.Funcall(mrb, str, "valid_encoding?")
 		return err != nil || v.Bool()
 	}
 	charLen := func(i int) int {
@@ -198,8 +200,8 @@ func stringSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			// MRI: a deprecation warning, through Kernel#warn
 			if mrb.ObjectClass().ConstDefinedAt("Warning") {
 				w := mrb.ObjectClass().ConstGet("Warning")
-				if on, err := mrb.Funcall(w, oruby.OpSym_aref, mrb.SymbolValue(mrb.Intern("deprecated"))); err == nil && on.Bool() {
-					_, _ = mrb.Funcall(mrb.KernelModule().Value(), mrb.Intern("warn"), "warning: $; is set to non-nil value")
+				if on, err := rt.Funcall(mrb, w, "[]", mrb.SymbolValue(mrb.Intern("deprecated"))); err == nil && on.Bool() {
+					_, _ = rt.Funcall(mrb, mrb.KernelModule().Value(), "warn", mrb.StrNew("warning: $; is set to non-nil value"))
 				}
 			}
 			pattern = fs
@@ -209,14 +211,14 @@ func stringSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	mode := "awk"
 	spat := ""
 	if !pattern.IsNil() {
-		if r, ok := mrb.Data(pattern).(*Regexp); ok && pattern.Type() == oruby.MrbTTCData {
+		if r, ok := mrb.Data(pattern).(*Regexp); ok && pattern.Type() == rt.MrbTTCData {
 			re, mode = r, "regexp"
 		} else {
 			if !pattern.IsString() {
-				if !mrb.RespondTo(pattern, oruby.Sym_to_str) {
+				if !mrb.RespondTo(pattern, mrb.Intern("to_str")) {
 					return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(pattern)))
 				}
-				p, err := mrb.Funcall(pattern, oruby.Sym_to_str)
+				p, err := rt.Funcall(mrb, pattern, "to_str")
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -383,48 +385,48 @@ func stringSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // splitLimit is NUM2INT of the limit
-func splitLimit(mrb *oruby.MrbState, v oruby.Value) (int, error) {
+func splitLimit(mrb *rt.MrbState, v rt.Value) (int, error) {
 	var n int64
 	switch {
 	case v.IsInteger():
 		n = v.Int64()
-	case v.Type() == oruby.MrbTTFloat:
+	case v.Type() == rt.MrbTTFloat:
 		n = int64(v.Float64())
 	case v.IsNil():
-		return 0, oruby.ETypeError("no implicit conversion from nil to integer")
-	case mrb.RespondTo(v, oruby.Sym_to_int):
-		r, err := mrb.Funcall(v, oruby.Sym_to_int)
+		return 0, rt.ETypeError("no implicit conversion from nil to integer")
+	case mrb.RespondTo(v, mrb.Intern("to_int")):
+		r, err := rt.Funcall(mrb, v, "to_int")
 		if err != nil {
 			return 0, err
 		}
 		if !r.IsInteger() {
-			return 0, oruby.ETypeError("can't convert %s to Integer", mrb.ClassName(mrb.ObjClass(v)))
+			return 0, rt.ETypeError("can't convert %s to Integer", mrb.ClassName(mrb.ObjClass(v)))
 		}
 		n = r.Int64()
 	default:
-		return 0, oruby.ETypeError("no implicit conversion of %s into Integer", mrb.ClassName(mrb.ObjClass(v)))
+		return 0, rt.ETypeError("no implicit conversion of %s into Integer", mrb.ClassName(mrb.ObjClass(v)))
 	}
-	if v.Type() == oruby.MrbTTBigInt || n > 2147483647 || n < -2147483648 {
-		return 0, oruby.ERangeError("integer %d too big to convert to 'int'", n)
+	if v.Type() == rt.MrbTTBigInt || n > 2147483647 || n < -2147483648 {
+		return 0, rt.ERangeError("integer %d too big to convert to 'int'", n)
 	}
 	return int(n), nil
 }
 
-func stringSlice(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringSlice(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return sliceWith(mrb, self, "old_slice")
 }
 
-func stringAref(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringAref(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return sliceWith(mrb, self, "old_aref")
 }
 
 // sliceWith implements String#slice / String#[] for Regexp arguments and
 // delegates other argument types to the original method
-func sliceWith(mrb *oruby.MrbState, self oruby.Value, old string) oruby.MrbValue {
+func sliceWith(mrb *rt.MrbState, self rt.Value, old string) rt.MrbValue {
 	args := mrb.GetArgs()
 	pattern := args.Item(0)
 	r, ok := mrb.Data(pattern).(*Regexp)
-	if pattern.Type() != oruby.MrbTTCData || !ok {
+	if pattern.Type() != rt.MrbTTCData || !ok {
 		if args.Len() == 1 {
 			return mrb.Call(self, old, pattern)
 		}
@@ -434,14 +436,14 @@ func sliceWith(mrb *oruby.MrbState, self oruby.Value, old string) oruby.MrbValue
 	capture := args.ItemDef(1, mrb.NilValue())
 	if hasCap {
 		switch capture.Type() {
-		case oruby.MrbTTFixnum, oruby.MrbTTString, oruby.MrbTTSymbol:
+		case rt.MrbTTFixnum, rt.MrbTTString, rt.MrbTTSymbol:
 		default:
-			if !capture.IsNil() && mrb.RespondTo(capture, oruby.Sym_to_int) {
-				toI, err := mrb.Funcall(capture, oruby.Sym_to_int)
+			if !capture.IsNil() && mrb.RespondTo(capture, mrb.Intern("to_int")) {
+				toI, err := rt.Funcall(mrb, capture, "to_int")
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
-				if toI.Type() != oruby.MrbTTFixnum {
+				if toI.Type() != rt.MrbTTFixnum {
 					cname := mrb.ClassName(mrb.ObjClass(capture))
 					return mrb.ETypeError().Raisef("can't convert %s into Integer (%s#to_int gives %s)", cname, cname, mrb.ClassName(mrb.ObjClass(toI.Value())))
 				}
@@ -452,7 +454,7 @@ func sliceWith(mrb *oruby.MrbState, self oruby.Value, old string) oruby.MrbValue
 		}
 	}
 	matchData := doMatch(mrb, r, mrb.String(self), 0, regexpSubjectEncoding(mrb, self))
-	if matchData.Value().Type() != oruby.MrbTTCData {
+	if matchData.Value().Type() != rt.MrbTTCData {
 		return matchData
 	}
 	m := mrb.Data(matchData.Value()).(*MatchData)
@@ -460,8 +462,8 @@ func sliceWith(mrb *oruby.MrbState, self oruby.Value, old string) oruby.MrbValue
 	if !hasCap {
 		return mdGroup(mrb, m, 0)
 	}
-	if capture.Type() == oruby.MrbTTFixnum {
-		i := oruby.MrbFixnum(capture)
+	if capture.Type() == rt.MrbTTFixnum {
+		i := rt.MrbFixnum(capture)
 		if i < 0 && i+m.Size() <= 0 {
 			return mrb.NilValue()
 		}
@@ -538,19 +540,19 @@ func expandReplacement(replace string, m *MatchData) string {
 
 // replacer produces the replacement for one match and its encoding (Nil
 // for UTF-8), or an exception value
-type replacer func(md oruby.Value, m *MatchData) (string, oruby.Value, oruby.MrbValue)
+type replacer func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue)
 
 // strEnc is v's Encoding, Nil for UTF-8 (the common case, without a call)
-func strEnc(mrb *oruby.MrbState, v oruby.Value) oruby.Value {
-	if v.Type() == oruby.MrbTTString && !oruby.StrBinary(v) {
-		return oruby.Nil // UTF-8 (or US-ASCII, as compatible here)
+func strEnc(mrb *rt.MrbState, v rt.Value) rt.Value {
+	if v.Type() == rt.MrbTTString && !rt.StrBinary(v) {
+		return rt.Nil // UTF-8 (or US-ASCII, as compatible here)
 	}
-	if bin, err := mrb.Funcall(v, oruby.SymQ___encoding_binary); err == nil && bin.Bool() {
-		if e, err := mrb.Funcall(v, oruby.Sym_encoding); err == nil {
+	if bin, err := rt.Funcall(mrb, v, "__encoding_binary?"); err == nil && bin.Bool() {
+		if e, err := rt.Funcall(mrb, v, "encoding"); err == nil {
 			return e.Value()
 		}
 	}
-	return oruby.Nil
+	return rt.Nil
 }
 
 // encBuf assembles a substitution as MRI's rb_enc_cr_str_buf_cat: an
@@ -559,18 +561,18 @@ func strEnc(mrb *oruby.MrbState, v oruby.Value) oruby.Value {
 // otherwise
 type encBuf struct {
 	b     strings.Builder
-	enc   oruby.Value // Nil: UTF-8
+	enc   rt.Value // Nil: UTF-8
 	ascii bool
 }
 
-func sameEnc(a, b oruby.Value) bool {
+func sameEnc(a, b rt.Value) bool {
 	if a.IsNil() || b.IsNil() {
 		return a.IsNil() == b.IsNil()
 	}
 	return a.Pointer() == b.Pointer()
 }
 
-func encName(mrb *oruby.MrbState, e oruby.Value) string {
+func encName(mrb *rt.MrbState, e rt.Value) string {
 	if e.IsNil() {
 		return "UTF-8"
 	}
@@ -581,7 +583,7 @@ func encName(mrb *oruby.MrbState, e oruby.Value) string {
 	return name
 }
 
-func (e *encBuf) add(mrb *oruby.MrbState, s string, enc oruby.Value) oruby.MrbValue {
+func (e *encBuf) add(mrb *rt.MrbState, s string, enc rt.Value) rt.MrbValue {
 	if len(s) == 0 {
 		return nil
 	}
@@ -599,67 +601,70 @@ func (e *encBuf) add(mrb *oruby.MrbState, s string, enc oruby.Value) oruby.MrbVa
 }
 
 // implicitStr is MRI's rb_str_to_str: a String, or #to_str's String
-func implicitStr(mrb *oruby.MrbState, v oruby.Value) (oruby.Value, oruby.MrbValue) {
-	if v.Type() == oruby.MrbTTString {
+func implicitStr(mrb *rt.MrbState, v rt.Value) (rt.Value, rt.MrbValue) {
+	if v.Type() == rt.MrbTTString {
 		return v, nil
 	}
 	cname := mrb.ClassName(mrb.ObjClass(v))
 	if v.IsNil() {
 		cname = "nil"
 	}
-	if !mrb.RespondTo(v, oruby.Sym_to_str) {
-		return oruby.Nil, mrb.ETypeError().Raisef("no implicit conversion of %s into String", cname)
+	if !mrb.RespondTo(v, mrb.Intern("to_str")) {
+		return rt.Nil, mrb.ETypeError().Raisef("no implicit conversion of %s into String", cname)
 	}
-	r, err := mrb.Funcall(v, oruby.Sym_to_str)
+	r, err := rt.Funcall(mrb, v, "to_str")
 	if err != nil {
-		return oruby.Nil, mrb.RaiseError(err)
+		return rt.Nil, mrb.RaiseError(err)
 	}
-	if r.Type() != oruby.MrbTTString {
-		return oruby.Nil, mrb.ETypeError().Raisef("can't convert %s into String (%s#to_str gives %s)", cname, cname, mrb.ClassName(mrb.ObjClass(r.Value())))
+	if r.Type() != rt.MrbTTString {
+		return rt.Nil, mrb.ETypeError().Raisef("can't convert %s into String (%s#to_str gives %s)", cname, cname, mrb.ClassName(mrb.ObjClass(r.Value())))
 	}
 	return r.Value(), nil
 }
 
 // valueEnc: a non-ASCII replacement's encoding
-func valueEnc(mrb *oruby.MrbState, v oruby.Value, s string) oruby.Value {
+func valueEnc(mrb *rt.MrbState, v rt.Value, s string) rt.Value {
 	if isASCII(s) {
-		return oruby.Nil
+		return rt.Nil
 	}
 	return strEnc(mrb, v)
 }
 
 // needsMatch: the replacer looks at each match's MatchData (a block sees $~)
-func needsMatch(replace, block oruby.Value) bool {
-	return !block.IsNil() || replace.Type() == oruby.MrbTTHash
+func needsMatch(replace, block rt.Value) bool {
+	return !block.IsNil() || replace.Type() == rt.MrbTTHash
 }
 
-func makeReplacer(mrb *oruby.MrbState, self, replace, block, selfEnc oruby.Value) (replacer, oruby.MrbValue) {
+func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (replacer, rt.MrbValue) {
 	switch {
 	case !block.IsNil():
 		size := mrb.Call(self, "bytesize").Int()
-		return func(md oruby.Value, m *MatchData) (string, oruby.Value, oruby.MrbValue) {
+		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
 			setLastMatch(mrb, md)
-			ret := mrb.Yield(block, mrb.StrNew(m.ToS()))
+			ret, err := rt.Yield1(mrb, block, mrb.StrNew(m.ToS()))
+			if err != nil {
+				return "", rt.Nil, mrb.RaiseError(err)
+			}
 			if mrb.HasExc() {
-				return "", oruby.Nil, ret
+				return "", rt.Nil, ret
 			}
 			// MRI's str_mod_check: the block may not resize self
 			if mrb.Call(self, "bytesize").Int() != size {
-				return "", oruby.Nil, mrb.ERuntimeError().Raisef("string modified")
+				return "", rt.Nil, mrb.ERuntimeError().Raisef("string modified")
 			}
-			if ret.Type() != oruby.MrbTTString {
+			if ret.Type() != rt.MrbTTString {
 				ret = mrb.Call(ret, "to_s")
 			}
 			str := mrb.String(ret)
 			return str, valueEnc(mrb, ret, str), nil
 		}, nil
-	case replace.Type() == oruby.MrbTTHash:
-		return func(md oruby.Value, m *MatchData) (string, oruby.Value, oruby.MrbValue) {
+	case replace.Type() == rt.MrbTTHash:
+		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
 			v := mrb.Call(replace, "[]", mrb.StrNew(m.ToS()))
 			if v.IsNil() {
-				return "", oruby.Nil, nil
+				return "", rt.Nil, nil
 			}
-			if v.Type() != oruby.MrbTTString {
+			if v.Type() != rt.MrbTTString {
 				v = mrb.Call(v, "to_s")
 			}
 			str := mrb.String(v)
@@ -676,14 +681,14 @@ func makeReplacer(mrb *oruby.MrbState, self, replace, block, selfEnc oruby.Value
 		if !isASCII(str) {
 			enc = strEnc(mrb, rs)
 		}
-		return func(md oruby.Value, m *MatchData) (string, oruby.Value, oruby.MrbValue) {
+		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
 			return expandReplacement(str, m), enc, nil
 		}, nil
 	}
 }
 
 // substitute replaces the first (all=false) or every match of re in s
-func substitute(mrb *oruby.MrbState, re *Regexp, s string, all bool, rep replacer, selfEnc oruby.Value, eachMatch bool) (oruby.MrbValue, bool, oruby.MrbValue) {
+func substitute(mrb *rt.MrbState, re *Regexp, s string, all bool, rep replacer, selfEnc rt.Value, eachMatch bool) (rt.MrbValue, bool, rt.MrbValue) {
 	var matches [][]int
 	enc := encName(mrb, selfEnc)
 	if all {
@@ -703,7 +708,7 @@ func substitute(mrb *oruby.MrbState, re *Regexp, s string, all bool, rep replace
 		return b.result(mrb), false, nil
 	}
 	last := 0
-	md := oruby.Nil
+	md := rt.Nil
 	var data *MatchData
 	for _, m := range matches {
 		data = NewMatchData(re, s, m, 0)
@@ -711,7 +716,7 @@ func substitute(mrb *oruby.MrbState, re *Regexp, s string, all bool, rep replace
 		// a MatchData object for each match only when the replacement sees
 		// it; $~ is the last one
 		if eachMatch {
-			md = mrb.DataWrapInterface(mrb.ClassGetID(oruby.Sym_MatchData), data).Value()
+			md = mrb.DataWrapInterface(mrb.ClassGetID(mrb.Intern("MatchData")), data).Value()
 		}
 		repl, enc, exc := rep(md, data)
 		if exc != nil {
@@ -729,22 +734,22 @@ func substitute(mrb *oruby.MrbState, re *Regexp, s string, all bool, rep replace
 		return nil, false, exc
 	}
 	if !eachMatch {
-		md = mrb.DataWrapInterface(mrb.ClassGetID(oruby.Sym_MatchData), data).Value()
+		md = mrb.DataWrapInterface(mrb.ClassGetID(mrb.Intern("MatchData")), data).Value()
 	}
 	setLastMatch(mrb, md)
 	return b.result(mrb), true, nil
 }
 
 // result is the String, in the encoding reached
-func (e *encBuf) result(mrb *oruby.MrbState) oruby.MrbValue {
+func (e *encBuf) result(mrb *rt.MrbState) rt.MrbValue {
 	v := mrb.StrNew(e.b.String())
 	if !e.enc.IsNil() {
-		_, _ = mrb.Funcall(v, oruby.Sym_force_encoding, e.enc)
+		_, _ = rt.Funcall(mrb, v, "force_encoding", e.enc)
 	}
 	return v
 }
 
-func doSubst(mrb *oruby.MrbState, self oruby.Value, all bool, name string) (oruby.MrbValue, bool) {
+func doSubst(mrb *rt.MrbState, self rt.Value, all bool, name string) (rt.MrbValue, bool) {
 	args, block := mrb.GetArgsWithBlock()
 	pattern := args.Item(0)
 	replace := args.ItemDef(1, mrb.NilValue()).Value()
@@ -759,14 +764,14 @@ func doSubst(mrb *oruby.MrbState, self oruby.Value, all bool, name string) (orub
 	if r == nil && !pattern.IsString() {
 		// MRI's get_pat_quoted: a pattern other than a Regexp is a String
 		// by #to_str
-		if !mrb.RespondTo(pattern, oruby.Sym_to_str) {
+		if !mrb.RespondTo(pattern, mrb.Intern("to_str")) {
 			return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(pattern))), false
 		}
-		p, err := mrb.Funcall(pattern, oruby.Sym_to_str)
+		p, err := rt.Funcall(mrb, pattern, "to_str")
 		if err != nil {
 			return mrb.RaiseError(err), false
 		}
-		if p.Type() != oruby.MrbTTString {
+		if p.Type() != rt.MrbTTString {
 			return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(pattern))), false
 		}
 		pattern = p.Value()
@@ -777,10 +782,10 @@ func doSubst(mrb *oruby.MrbState, self oruby.Value, all bool, name string) (orub
 		if all {
 			old = "old_gsub"
 		}
-		ret, _ := mrb.FuncallWithBlock(self, mrb.Intern(old), pattern, replace, block)
+		ret, _ := rt.FuncallWithBlock(mrb, self, old, pattern, replace, block)
 		return ret, false
 	}
-	if oruby.StrBinary(self) && mrb.RespondTo(self, oruby.SymQ_valid_encoding) || !oruby.StrBinary(self) && !utf8.ValidString(rstr(self)) {
+	if rt.StrBinary(self) && mrb.RespondTo(self, mrb.Intern("valid_encoding?")) || !rt.StrBinary(self) && !utf8.ValidString(rstr(self)) {
 		if valid := mrb.Call(self, "valid_encoding?"); !valid.IsNil() && !valid.Bool() {
 			enc := mrb.Call(self, "encoding")
 			encName := "UTF-8"
@@ -799,7 +804,7 @@ func doSubst(mrb *oruby.MrbState, self oruby.Value, all bool, name string) (orub
 			// an enumerator without a size, as MRI
 			e := mrb.Call(self, "to_enum", mrb.Intern(name), pattern)
 			// a size block that answers nil (a nil one means "none set")
-			_ = mrb.IVSet(e, mrb.Intern("@size_block"), mrb.ProcNewCFunc(func(*oruby.MrbState, oruby.Value) oruby.MrbValue { return oruby.Nil }).Value())
+			_ = mrb.IVSet(e, mrb.Intern("@size_block"), mrb.ProcNewCFunc(func(*rt.MrbState, rt.Value) rt.MrbValue { return rt.Nil }).Value())
 			return e, false
 		}
 		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments (given 1, expected 2)"), false
@@ -820,12 +825,12 @@ func doSubst(mrb *oruby.MrbState, self oruby.Value, all bool, name string) (orub
 	return res, matched
 }
 
-func stringSub(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringSub(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	res, _ := doSubst(mrb, self, false, "sub")
 	return res
 }
 
-func stringSubBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringSubBang(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err := mrb.CheckFrozen(self); err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -842,17 +847,17 @@ func stringSubBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if enc.IsNil() {
 			enc = mrb.Call(mrb.EncodingClass().Value(), "find", mrb.StrNew("UTF-8")).Value()
 		}
-		_, _ = mrb.Funcall(self, oruby.Sym_force_encoding, enc)
+		_, _ = rt.Funcall(mrb, self, "force_encoding", enc)
 	}
 	return self
 }
 
-func stringGsub(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringGsub(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	res, _ := doSubst(mrb, self, true, "gsub")
 	return res
 }
 
-func stringGsubBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringGsubBang(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err := mrb.CheckFrozen(self); err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -861,7 +866,7 @@ func stringGsubBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return res
 	}
 	if !modified {
-		if res.Value().Type() != oruby.MrbTTString {
+		if res.Value().Type() != rt.MrbTTString {
 			return res // enumerator
 		}
 		return mrb.NilValue()
@@ -872,28 +877,28 @@ func stringGsubBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if enc.IsNil() {
 			enc = mrb.Call(mrb.EncodingClass().Value(), "find", mrb.StrNew("UTF-8")).Value()
 		}
-		_, _ = mrb.Funcall(self, oruby.Sym_force_encoding, enc)
+		_, _ = rt.Funcall(mrb, self, "force_encoding", enc)
 	}
 	return self
 }
 
 // patternRegexp converts the argument of match/match?: a String is compiled
 // as a regexp (not escaped)
-func patternRegexp(mrb *oruby.MrbState, v oruby.Value) (*Regexp, oruby.Value, oruby.MrbValue) {
-	if r, ok := mrb.Data(v).(*Regexp); ok && v.Type() == oruby.MrbTTCData {
+func patternRegexp(mrb *rt.MrbState, v rt.Value) (*Regexp, rt.Value, rt.MrbValue) {
+	if r, ok := mrb.Data(v).(*Regexp); ok && v.Type() == rt.MrbTTCData {
 		return r, v, nil
 	}
-	if v.Type() == oruby.MrbTTString {
+	if v.Type() == rt.MrbTTString {
 		obj, err := mrb.ObjNew(mrb.ClassGet("Regexp"), v)
 		if err != nil {
-			return nil, oruby.Nil, mrb.RaiseError(err)
+			return nil, rt.Nil, mrb.RaiseError(err)
 		}
 		return mrb.Data(obj.Value()).(*Regexp), obj.Value(), nil
 	}
-	return nil, oruby.Nil, mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(v)))
+	return nil, rt.Nil, mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(v)))
 }
 
-func stringIsMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringIsMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	re, reValue, exc := patternRegexp(mrb, args.Item(0))
 	if exc != nil {
@@ -904,9 +909,9 @@ func stringIsMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	s := mrb.String(self)
 	enc := regexpSubjectEncoding(mrb, self)
-	pos, ok := regexpByteIndex(s, args.ItemDef(1, mrb.FixnumValue(0)).Int(), enc)
+	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
-		return oruby.False
+		return rt.False
 	}
 	m, err := re.findErr(s, pos, enc)
 	if err != nil {
@@ -915,14 +920,14 @@ func stringIsMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(m != nil)
 }
 
-func stringMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithBlock()
 	re, reValue, exc := patternRegexp(mrb, args.Item(0))
 	if exc != nil {
 		return exc
 	}
 	// a Regexp subclass: its own #match (rb_str_match_m calls it)
-	if args.Item(0).Type() == oruby.MrbTTCData && mrb.ObjClass(reValue).Value().Pointer() != mrb.ClassGet("Regexp").Value().Pointer() {
+	if args.Item(0).Type() == rt.MrbTTCData && mrb.ObjClass(reValue).Value().Pointer() != mrb.ClassGet("Regexp").Value().Pointer() {
 		vals := []interface{}{self}
 		if args.Len() > 1 {
 			vals = append(vals, args.Item(1))
@@ -930,7 +935,7 @@ func stringMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if !block.IsNil() {
 			vals = append(vals, block)
 		}
-		v, err := mrb.FuncallWithBlock(reValue, mrb.Intern("match"), vals...)
+		v, err := rt.FuncallWithBlock(mrb, reValue, "match", vals...)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -941,29 +946,33 @@ func stringMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	s := mrb.String(self)
 	enc := regexpSubjectEncoding(mrb, self)
-	pos, ok := regexpByteIndex(s, args.ItemDef(1, mrb.FixnumValue(0)).Int(), enc)
+	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
 	}
 	md := doMatch(mrb, re, s, pos, enc)
-	if !md.Value().IsNil() && md.Value().Type() == oruby.MrbTTCData {
-		_ = mrb.IVSet(md.Value(), oruby.IvSym_regexp, reValue)
+	if !md.Value().IsNil() && md.Value().Type() == rt.MrbTTCData {
+		_ = mrb.IVSet(md.Value(), mrb.Intern("@regexp"), reValue)
 		if m, ok := mrb.Data(md.Value()).(*MatchData); ok {
 			m.enc = encName(mrb, strEnc(mrb, self))
 		}
 		if !block.IsNil() {
-			return mrb.Yield(block, md)
+			v, err := rt.Yield1(mrb, block, md)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
 		}
 	}
 	return md
 }
 
-func stringMatchEqual(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringMatchEqual(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	re, ok := mrb.Data(arg).(*Regexp)
-	if arg.Type() != oruby.MrbTTCData || !ok {
-		if arg.Type() == oruby.MrbTTString {
+	if arg.Type() != rt.MrbTTCData || !ok {
+		if arg.Type() == rt.MrbTTString {
 			return mrb.Raise(mrb.ETypeError(), "wrong argument type String (expected Regexp)")
 		}
 		return mrb.Call(arg, "=~", self)
@@ -973,20 +982,20 @@ func stringMatchEqual(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	s := mrb.String(self)
 	md := doMatch(mrb, re, s, 0, regexpSubjectEncoding(mrb, self))
-	if md.Value().IsNil() || md.Value().Type() != oruby.MrbTTCData {
+	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
 		return md
 	}
 	data := mrb.Data(md.Value()).(*MatchData)
 	data.enc = encName(mrb, strEnc(mrb, self))
 	idx := data.byteBegin(0)
-	return mrb.FixnumValue(regexpCharIndex(s, idx, data.enc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, idx, data.enc))
 }
 
-func stringIndex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	arg := args.Item(0)
 	re, ok := mrb.Data(arg).(*Regexp)
-	if arg.Type() != oruby.MrbTTCData || !ok {
+	if arg.Type() != rt.MrbTTCData || !ok {
 		if args.Len() > 1 {
 			return mrb.Call(self, "old_index", arg, args.Item(1))
 		}
@@ -997,22 +1006,22 @@ func stringIndex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	s := rstr(self)
 	enc := regexpSubjectEncoding(mrb, self)
-	pos, ok := regexpByteIndex(s, oruby.MrbFixnum(args.ItemDef(1, mrb.FixnumValue(0))), enc)
+	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
 	}
 	md := doMatch(mrb, re, s, pos, enc)
-	if md.Value().IsNil() || md.Value().Type() != oruby.MrbTTCData {
+	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
 		return md
 	}
 	data := mrb.Data(md.Value()).(*MatchData)
 	data.enc = encName(mrb, strEnc(mrb, self))
 	idx := data.byteBegin(0)
-	return mrb.FixnumValue(regexpCharIndex(s, idx, data.enc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, idx, data.enc))
 }
 
-func stringScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringScan(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithBlock()
 	arg := args.Item(0)
 	r := getRegexp(mrb, arg)
@@ -1035,19 +1044,19 @@ func stringScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 
 	groups := r.numSubexp() > 0
-	var md oruby.Value
+	var md rt.Value
 	enc := encName(mrb, strEnc(mrb, self))
 	for i, result := range results {
 		m := NewMatchData(r, s, result, 0)
 		m.enc = enc
-		var item oruby.MrbValue
+		var item rt.MrbValue
 		if groups {
 			caps := mrb.AryNew()
 			for _, c := range m.Captures() {
 				if c == nil {
-					caps.Push(mrb.NilValue())
+					mrb.AryPush(caps, mrb.NilValue())
 				} else {
-					caps.Push(mdStr(mrb, m, c.(string)))
+					mrb.AryPush(caps, mdStr(mrb, m, c.(string)))
 				}
 			}
 			item = caps
@@ -1055,9 +1064,12 @@ func stringScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			item = mdStr(mrb, m, s[result[0]:result[1]])
 		}
 		if !block.IsNil() {
-			md = mrb.NewInstance("MatchData", m).Value()
+			md = mrb.DataWrapInterface(mrb.ClassGet("MatchData"), m).Value()
 			setLastMatch(mrb, md)
-			v := mrb.Yield(block, item)
+			v, err := rt.Yield1(mrb, block, item)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
 			if mrb.HasExc() {
 				return v
 			}
@@ -1065,9 +1077,9 @@ func stringScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			// without a block only the last match is observable ($~): the
 			// others need no MatchData object
 			if i == len(results)-1 {
-				md = mrb.NewInstance("MatchData", m).Value()
+				md = mrb.DataWrapInterface(mrb.ClassGet("MatchData"), m).Value()
 			}
-			ret.Push(item)
+			mrb.AryPush(ret, item.Value())
 		}
 	}
 
@@ -1080,20 +1092,20 @@ func stringScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // stringRindex is String#rindex(regexp, pos): the last match starting at or
 // before character pos
-func stringRindex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringRindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return reverseSearch(mrb, self, "old_rindex", false)
 }
 
 // stringByterindex is String#byterindex(regexp, pos) with byte offsets
-func stringByterindex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringByterindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return reverseSearch(mrb, self, "old_byterindex", true)
 }
 
-func reverseSearch(mrb *oruby.MrbState, self oruby.Value, old string, bytes bool) oruby.MrbValue {
+func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.MrbValue {
 	args := mrb.GetArgs()
 	arg := args.Item(0)
 	re, ok := mrb.Data(arg).(*Regexp)
-	if arg.Type() != oruby.MrbTTCData || !ok {
+	if arg.Type() != rt.MrbTTCData || !ok {
 		if args.Len() > 1 {
 			return mrb.Call(self, old, arg, args.Item(1))
 		}
@@ -1110,7 +1122,7 @@ func reverseSearch(mrb *oruby.MrbState, self oruby.Value, old string, bytes bool
 		if args.Item(1).IsNil() {
 			return mrb.ETypeError().Raisef("no implicit conversion from nil to integer")
 		}
-		n := oruby.MrbFixnum(args.Item(1))
+		n := rt.MrbFixnum(args.Item(1))
 		if bytes {
 			if n < 0 {
 				n += len(s)
@@ -1162,9 +1174,9 @@ func reverseSearch(mrb *oruby.MrbState, self oruby.Value, old string, bytes bool
 			mrb.Data(md).(*MatchData).enc = enc
 			setLastMatch(mrb, md)
 			if bytes {
-				return mrb.FixnumValue(p)
+				return rt.MrbFixnumValue(p)
 			}
-			return mrb.FixnumValue(regexpCharIndex(s, p, enc))
+			return rt.MrbFixnumValue(regexpCharIndex(s, p, enc))
 		}
 		if p == 0 {
 			break
@@ -1176,11 +1188,11 @@ func reverseSearch(mrb *oruby.MrbState, self oruby.Value, old string, bytes bool
 }
 
 // stringByteindex is String#byteindex(regexp, pos) with byte offsets
-func stringByteindex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stringByteindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	arg := args.Item(0)
 	re, ok := mrb.Data(arg).(*Regexp)
-	if arg.Type() != oruby.MrbTTCData || !ok {
+	if arg.Type() != rt.MrbTTCData || !ok {
 		if args.Len() > 1 {
 			return mrb.Call(self, "old_byteindex", arg, args.Item(1))
 		}
@@ -1190,7 +1202,7 @@ func stringByteindex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	enc := regexpSubjectEncoding(mrb, self)
 	pos := 0
 	if args.Len() > 1 {
-		pos = oruby.MrbFixnum(args.Item(1))
+		pos = rt.MrbFixnum(args.Item(1))
 		if pos < 0 {
 			pos += len(s)
 		}
@@ -1214,8 +1226,8 @@ func stringByteindex(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	md := newMatchValue(mrb, re, s, result)
 	mrb.Data(md).(*MatchData).enc = enc
 	setLastMatch(mrb, md)
-	if md.Value().IsNil() || md.Value().Type() != oruby.MrbTTCData {
+	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
 		return md
 	}
-	return mrb.FixnumValue(mrb.Data(md.Value()).(*MatchData).byteBegin(0))
+	return rt.MrbFixnumValue(mrb.Data(md.Value()).(*MatchData).byteBegin(0))
 }

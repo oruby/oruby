@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 // Regexp encodings, as MRI's re.c (rb_reg_initialize_str, rb_reg_preprocess,
@@ -15,30 +15,30 @@ import (
 
 // findEncoding is Encoding.find(name); Nil without MRI's Encoding (the
 // regexp gem without core_ext)
-func findEncoding(mrb *oruby.MrbState, name string) oruby.Value {
+func findEncoding(mrb *rt.MrbState, name string) rt.Value {
 	if !mrb.ObjectClass().ConstDefinedAt("Encoding") {
-		return oruby.Nil
+		return rt.Nil
 	}
 	enc := mrb.EncodingClass().Value()
-	if !mrb.RespondTo(enc, oruby.Sym_find) {
-		return oruby.Nil
+	if !mrb.RespondTo(enc, mrb.Intern("find")) {
+		return rt.Nil
 	}
-	v, err := mrb.Funcall(enc, oruby.Sym_find, mrb.StrNew(name))
+	v, err := rt.Funcall(mrb, enc, "find", mrb.StrNew(name))
 	if err != nil {
 		mrb.ExcClear()
-		return oruby.Nil
+		return rt.Nil
 	}
 	return v.Value()
 }
 
 // forceEncoding tags v with the named encoding (none: left as is)
-func forceEncoding(mrb *oruby.MrbState, v oruby.Value, name string) {
+func forceEncoding(mrb *rt.MrbState, v rt.Value, name string) {
 	if enc := findEncoding(mrb, name); !enc.IsNil() {
-		_, _ = mrb.Funcall(v, oruby.Sym_force_encoding, enc)
+		_, _ = rt.Funcall(mrb, v, "force_encoding", enc)
 	}
 }
 
-func asciiCompatible(mrb *oruby.MrbState, enc oruby.Value) bool {
+func asciiCompatible(mrb *rt.MrbState, enc rt.Value) bool {
 	if enc.IsNil() || !mrb.RespondTo(enc, mrb.Intern("ascii_compatible?")) {
 		return true
 	}
@@ -129,7 +129,7 @@ func unicodeEscapes(src string) (nonASCII bool, errMsg string) {
 
 // regexpEncoding gives a new regexp's encoding name and options: src in
 // srcEnc (Nil: UTF-8), lit the encoding letter of a literal (/u /e /s /n)
-func regexpEncoding(mrb *oruby.MrbState, src string, srcEnc oruby.Value, opts int, lit byte) (string, int) {
+func regexpEncoding(mrb *rt.MrbState, src string, srcEnc rt.Value, opts int, lit byte) (string, int) {
 	switch lit {
 	case 'u':
 		return "UTF-8", opts | FixedEncoding
@@ -166,7 +166,7 @@ func regexpEncoding(mrb *oruby.MrbState, src string, srcEnc oruby.Value, opts in
 }
 
 // regexpEncName is self's encoding name (a Go-made Regexp: from its source)
-func regexpEncName(mrb *oruby.MrbState, self oruby.Value) string {
+func regexpEncName(mrb *rt.MrbState, self rt.Value) string {
 	r := regexpOf(mrb, self)
 	if r != nil && r.enc != "" {
 		return r.enc
@@ -186,7 +186,7 @@ func regexpEncName(mrb *oruby.MrbState, self oruby.Value) string {
 }
 
 // sourceValue is the source String, in the regexp's encoding
-func sourceValue(mrb *oruby.MrbState, src, enc string) oruby.Value {
+func sourceValue(mrb *rt.MrbState, src, enc string) rt.Value {
 	if enc == "US-ASCII" && isASCII(src) {
 		return mrb.StrNewUSASCII(src)
 	}
@@ -198,11 +198,11 @@ func sourceValue(mrb *oruby.MrbState, src, enc string) oruby.Value {
 }
 
 // verbose: $VERBOSE is true (rb_warning)
-func verbose(mrb *oruby.MrbState) bool {
-	return mrb.GVGet(mrb.Intern("$VERBOSE")).Type() == oruby.MrbTTTrue
+func verbose(mrb *rt.MrbState) bool {
+	return mrb.GVGet(mrb.Intern("$VERBOSE")).Type() == rt.MrbTTTrue
 }
 
-func warn(mrb *oruby.MrbState, msg string) {
+func warn(mrb *rt.MrbState, msg string) {
 	if mrb.GVGet(mrb.Intern("$VERBOSE")).IsNil() {
 		return
 	}
@@ -212,11 +212,11 @@ func warn(mrb *oruby.MrbState, msg string) {
 // regexpOptArg is the options argument of Regexp.new (MRI's
 // reg_extract_args): an Integer, a String of "imx", else ignorecase when
 // truthy (with a warning in verbose mode for anything but true)
-func regexpOptArg(mrb *oruby.MrbState, v oruby.Value) (int, oruby.MrbValue) {
+func regexpOptArg(mrb *rt.MrbState, v rt.Value) (int, rt.MrbValue) {
 	switch v.Type() {
-	case oruby.MrbTTFixnum:
-		return oruby.MrbFixnum(v) & (IgnoreCase | Extended | Multiline | FixedEncoding | NoEncoding), nil
-	case oruby.MrbTTString:
+	case rt.MrbTTFixnum:
+		return rt.MrbFixnum(v) & (IgnoreCase | Extended | Multiline | FixedEncoding | NoEncoding), nil
+	case rt.MrbTTString:
 		s := mrb.String(v)
 		opts := 0
 		for i := 0; i < len(s); i++ {
@@ -232,27 +232,28 @@ func regexpOptArg(mrb *oruby.MrbState, v oruby.Value) (int, oruby.MrbValue) {
 			}
 		}
 		return opts, nil
-	case oruby.MrbTTFalse:
+	case rt.MrbTTFalse:
 		return 0, nil
-	case oruby.MrbTTTrue:
+	case rt.MrbTTTrue:
 		return IgnoreCase, nil
 	}
 	if v.IsNil() {
 		return 0, nil
 	}
 	if verbose(mrb) {
-		warn(mrb, "expected true or false as ignorecase: "+mrb.String(mrb.Inspect(v)))
+		iv, _ := rt.Funcall(mrb, v, "inspect")
+		warn(mrb, "expected true or false as ignorecase: "+iv.String())
 	}
 	return IgnoreCase, nil
 }
 
 // regexQuote is Regexp.escape / Regexp.quote: US-ASCII when the result is
 // ASCII-only, otherwise the argument's encoding
-func regexQuote(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	var s string
-	enc := oruby.Nil
-	if arg.Type() == oruby.MrbTTSymbol {
+	enc := rt.Nil
+	if arg.Type() == rt.MrbTTSymbol {
 		s = mrb.SymString(arg.Symbol())
 	} else {
 		v, exc := implicitStr(mrb, arg)
@@ -267,17 +268,17 @@ func regexQuote(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	case isASCII(q) && asciiCompatible(mrb, enc):
 		forceEncoding(mrb, res.Value(), "US-ASCII")
 	case !enc.IsNil():
-		_, _ = mrb.Funcall(res, oruby.Sym_force_encoding, enc)
+		_, _ = rt.Funcall(mrb, res, "force_encoding", enc)
 	}
 	return res
 }
 
 // regexUnion is Regexp.union, as MRI's rb_reg_s_union: strings escaped,
 // regexps by #to_s; the encodings of the parts must agree
-func regexUnion(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func regexUnion(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
-	if len(args) == 1 && args[0].Type() == oruby.MrbTTArray {
-		args = oruby.RArraySlice(args[0])
+	if len(args) == 1 && args[0].Type() == rt.MrbTTArray {
+		args = rt.RArraySlice(args[0])
 	}
 	cls := mrb.ClassPtr(self)
 	if len(args) == 0 {
@@ -307,7 +308,7 @@ func regexUnion(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	var b strings.Builder
 	incompat, fixed := "", ""
 	asciiOnly := false
-	conflict := func(a, b string) oruby.MrbValue {
+	conflict := func(a, b string) rt.MrbValue {
 		return mrb.Raise(mrb.EArgumentError(), "incompatible encodings: "+a+" and "+b)
 	}
 	for i, a := range args {
@@ -317,7 +318,7 @@ func regexUnion(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if v := regexTryConvertValue(mrb, a); !v.IsNil() {
 			a = v
 		}
-		if _, ok := mrb.Data(a).(*Regexp); ok && a.Type() == oruby.MrbTTCData {
+		if _, ok := mrb.Data(a).(*Regexp); ok && a.Type() == rt.MrbTTCData {
 			name := regexpEncName(mrb, a)
 			switch {
 			case !asciiCompatible(mrb, findEncoding(mrb, name)):
@@ -390,37 +391,37 @@ func regexUnion(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // regexQuoteValue quotes a String (or Symbol) keeping its encoding
-func regexQuoteValue(mrb *oruby.MrbState, v oruby.Value) oruby.Value {
-	if v.Type() == oruby.MrbTTSymbol {
+func regexQuoteValue(mrb *rt.MrbState, v rt.Value) rt.Value {
+	if v.Type() == rt.MrbTTSymbol {
 		return mrb.StrNew(QuoteMeta(mrb.SymString(v.Symbol()))).Value()
 	}
 	sv, exc := implicitStr(mrb, v)
 	if exc != nil {
-		return oruby.Nil
+		return rt.Nil
 	}
 	q := mrb.StrNew(QuoteMeta(mrb.String(sv))).Value()
 	if enc := strEnc(mrb, sv); !enc.IsNil() {
-		_, _ = mrb.Funcall(q, oruby.Sym_force_encoding, enc)
+		_, _ = rt.Funcall(mrb, q, "force_encoding", enc)
 	}
 	return q
 }
 
 // regexTryConvertValue: v by #to_regexp, Nil when it has none
-func regexTryConvertValue(mrb *oruby.MrbState, v oruby.Value) oruby.Value {
-	if _, ok := mrb.Data(v).(*Regexp); ok && v.Type() == oruby.MrbTTCData {
+func regexTryConvertValue(mrb *rt.MrbState, v rt.Value) rt.Value {
+	if _, ok := mrb.Data(v).(*Regexp); ok && v.Type() == rt.MrbTTCData {
 		return v
 	}
-	if v.Type() == oruby.MrbTTString || !mrb.RespondTo(v, oruby.Sym_to_regexp) {
-		return oruby.Nil
+	if v.Type() == rt.MrbTTString || !mrb.RespondTo(v, mrb.Intern("to_regexp")) {
+		return rt.Nil
 	}
-	r, err := mrb.Funcall(v, oruby.Sym_to_regexp)
+	r, err := rt.Funcall(mrb, v, "to_regexp")
 	if err != nil {
-		return oruby.Nil
+		return rt.Nil
 	}
-	if _, ok := mrb.Data(r).(*Regexp); ok && r.Type() == oruby.MrbTTCData {
+	if _, ok := mrb.Data(r).(*Regexp); ok && r.Type() == rt.MrbTTCData {
 		return r.Value()
 	}
-	return oruby.Nil
+	return rt.Nil
 }
 
 // regexToSOptions folds leading (?flags-flags:...) groups spanning the whole
@@ -466,7 +467,7 @@ func regexToSOptions(src string, options int) (string, int) {
 	return src, options
 }
 
-func matchCheck(mrb *oruby.MrbState, self, str oruby.Value) bool {
+func matchCheck(mrb *rt.MrbState, self, str rt.Value) bool {
 	_, ok := matchEncoding(mrb, self, str)
 	return ok
 }
@@ -476,8 +477,8 @@ func matchCheck(mrb *oruby.MrbState, self, str oruby.Value) bool {
 // Encoding::CompatibilityError for encodings that cannot meet, the warning
 // for a /n regexp against a non-ASCII UTF-8 string. False when it raised.
 // A plain UTF-8 subject costs one read of its cached coderange.
-func matchEncoding(mrb *oruby.MrbState, self, str oruby.Value) (string, bool) {
-	if str.Type() != oruby.MrbTTString {
+func matchEncoding(mrb *rt.MrbState, self, str rt.Value) (string, bool) {
+	if str.Type() != rt.MrbTTString {
 		return "UTF-8", true
 	}
 	cr := mrb.StrCoderange(str)
@@ -494,16 +495,16 @@ func matchEncoding(mrb *oruby.MrbState, self, str oruby.Value) (string, bool) {
 	}
 	r := regexpOf(mrb, self)
 	switch cr {
-	case oruby.StrASCII:
+	case rt.StrASCII:
 		// only a regexp of a fixed encoding that is not ASCII compatible refuses it
 		if r != nil && r.enc != "" && !asciiCompatibleName(r.enc) {
 			return compat(r.enc, "UTF-8")
 		}
 		return "UTF-8", true
-	case oruby.StrBroken:
+	case rt.StrBroken:
 		mrb.Raise(mrb.EArgumentError(), "invalid byte sequence in UTF-8")
 		return "", false
-	case oruby.StrValid:
+	case rt.StrValid:
 		opts := ivOptions(mrb, self)
 		renc := regexpEncName(mrb, self)
 		if (opts&FixedEncoding != 0 || !asciiCompatibleName(renc)) && renc != "UTF-8" {
@@ -513,7 +514,7 @@ func matchEncoding(mrb *oruby.MrbState, self, str oruby.Value) (string, bool) {
 			warn(mrb, "historical binary regexp match /.../n against UTF-8 string")
 		}
 		return "UTF-8", true
-	case oruby.StrBytes:
+	case rt.StrBytes:
 		senc := regexpSubjectEncoding(mrb, str)
 		renc := regexpEncName(mrb, self)
 		if senc == renc {

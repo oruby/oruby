@@ -94,6 +94,36 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 	return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(k))
 }
 
+func (mrb *MrbState) vmConstDefined(ci *CallInfo, k MrbSym) bool {
+	var cref *RClass
+	for p := ci.proc; p != nil; p = p.upper {
+		if !p.isScope() {
+			continue
+		}
+		tc := p.targetClass()
+		if tc == nil {
+			continue
+		}
+		if cref == nil {
+			cref = tc
+		}
+		if tc == mrb.objectClass {
+			break
+		}
+		if _, ok := tc.iv.get(k); ok {
+			return true
+		}
+	}
+	if cref == nil {
+		cref = mrb.objectClass
+	}
+	if v := mrb.constGetOpt(cref, k); !v.IsUndef() {
+		return true
+	}
+	_, ok := mrb.objectClass.iv.get(k)
+	return ok
+}
+
 // crefClass is the class a `def` or a constant assignment in the frame
 // targets (mrb_vm_cref_class / check_target_class).
 func (mrb *MrbState) crefClass(ci *CallInfo) *RClass {

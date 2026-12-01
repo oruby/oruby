@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 // Ruby 4.1's lib/time.rb (Time.parse, strptime, rfc3339, #rfc2822, #httpdate)
@@ -17,12 +17,12 @@ var timeRb []byte
 func init() {
 	// require "time" is MRI's time.rb over the core Time ("time/core", which
 	// core_ext loads at startup)
-	oruby.LazyGem("time", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("time", func(mrb *rt.MrbState) interface{} {
 		mrb.Require("time/core")
 		rb.LoadRuby(mrb, "time.rb", timeRb)
 		return nil
 	})
-	oruby.Gem("time/core", func(mrb *oruby.MrbState) interface{} {
+	rt.Gem("time/core", func(mrb *rt.MrbState) interface{} {
 		t := mrb.DefineClass("Time", mrb.ObjectClass())
 		t.RegisterGoClass(&time.Time{})
 		t.AttachType(time.Time{})
@@ -93,17 +93,17 @@ func init() {
 	})
 }
 
-func timeNow(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func timeNow(mrb *rt.MrbState, self rt.Value) rt.Value {
 	return timeValue(mrb, self, time.Now())
 }
 
-func timeAt(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func timeAt(mrb *rt.MrbState, self rt.Value) rt.Value {
 	args := mrb.GetArgs()
-	arg1 := args.ItemDef(0, mrb.FixnumValue(0))
-	arg2 := args.ItemDef(1, mrb.FixnumValue(0))
+	arg1 := args.ItemDef(0, rt.MrbFixnumValue(0))
+	arg2 := args.ItemDef(1, rt.MrbFixnumValue(0))
 
 	switch arg1.Type() {
-	case oruby.MrbTTFixnum:
+	case rt.MrbTTFixnum:
 		if arg2.IsFloat() && (math.IsNaN(arg2.Float64()) || math.IsInf(arg2.Float64(), 0)) {
 			return mrb.Raise(mrb.EFloatDomainError(), "value out of range")
 		}
@@ -111,7 +111,7 @@ func timeAt(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		t := time.Unix(arg1.Int64(), int64(arg2.Float64()*1000))
 		return timeValue(mrb, self, t)
 
-	case oruby.MrbTTFloat:
+	case rt.MrbTTFloat:
 		f := arg1.Float64()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return mrb.Raise(mrb.EFloatDomainError(), "value out of range")
@@ -120,7 +120,7 @@ func timeAt(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		t := time.Unix(int64(f), int64(f2)*1000)
 		return timeValue(mrb, self, t)
 
-	case oruby.MrbTTCData:
+	case rt.MrbTTCData:
 		switch t := mrb.Data(arg1).(type) {
 		case *time.Time:
 			return timeValue(mrb, self, *t)
@@ -131,60 +131,60 @@ func timeAt(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return mrb.ETypeError().Raisef("can't convert %v into an exact number", mrb.TypeName(arg1))
 }
 
-func timeCreate(mrb *oruby.MrbState, args oruby.RArgs, loc *time.Location) (time.Time, error) {
+func timeCreate(mrb *rt.MrbState, args rt.RArgs, loc *time.Location) (time.Time, error) {
 	if args.Len() == 0 {
 		return time.Now().UTC(), nil
 	}
 
 	if args.Item(0).IsNil() {
-		return time.Time{}, oruby.ETypeError("no implicit conversion of nil into Integer")
+		return time.Time{}, rt.ETypeError("no implicit conversion of nil into Integer")
 	}
 
 	var y, m, d, hh, mm, ss int
 	var ns int64
-	var mV, ssV, msV oruby.Value
+	var mV, ssV, msV rt.Value
 
 	if args.Len() == 10 {
 		ssV = args.Item(0)
 		mm = args.ItemDefInt(1, 0)
 		hh = args.ItemDefInt(2, 0)
 		d = args.ItemDefInt(3, 1)
-		mV = args.ItemDef(4, mrb.FixnumValue(0))
+		mV = args.ItemDef(4, rt.MrbFixnumValue(0))
 		y = args.ItemDefInt(5, 0)
 		msV = mrb.FloatValue(0)
 
-		ss = ssV.Int()
+		ss = rt.MrbFixnum(ssV)
 		ns = 0
 	} else {
 		y = args.ItemDefInt(0, 0)
-		mV = args.ItemDef(1, mrb.FixnumValue(0))
+		mV = args.ItemDef(1, rt.MrbFixnumValue(0))
 		d = args.ItemDefInt(2, 1)
 		hh = args.ItemDefInt(3, 0)
 		mm = args.ItemDefInt(4, 0)
-		ssV = args.ItemDef(5, mrb.FixnumValue(0))
+		ssV = args.ItemDef(5, rt.MrbFixnumValue(0))
 		msV = args.ItemDef(6, mrb.FloatValue(0))
 
 		if ssV.IsInteger() {
-			ss = ssV.Int()
+			ss = rt.MrbFixnum(ssV)
 			if msV.IsInteger() {
 				ns = msV.Int64() * 1000
 			} else if msV.IsFloat() {
 				ms := msV.Float64()
 				if math.IsNaN(ms) || math.IsInf(ms, 0) {
-					return time.Time{}, oruby.EFloatDomainError("value out of range")
+					return time.Time{}, rt.EFloatDomainError("value out of range")
 				}
 				ns = int64(ms*1000) - int64(ms)*1000
 			} else if fl, err := mrb.Float(msV); err == nil {
 				ms := fl.Float64()
 				if math.IsNaN(ms) || math.IsInf(ms, 0) {
-					return time.Time{}, oruby.EFloatDomainError("value out of range")
+					return time.Time{}, rt.EFloatDomainError("value out of range")
 				}
 				ns = int64(ms*1000) - int64(ms)*1000
 			}
 		} else if ssV.IsFloat() {
 			f := ssV.Float64()
 			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return time.Time{}, oruby.EFloatDomainError("value out of range")
+				return time.Time{}, rt.EFloatDomainError("value out of range")
 			}
 
 			ss = int(f)
@@ -220,21 +220,21 @@ func timeCreate(mrb *oruby.MrbState, args oruby.RArgs, loc *time.Location) (time
 		case "dec":
 			m = 12
 		default:
-			return time.Time{}, oruby.ETypeError("mon out of range")
+			return time.Time{}, rt.ETypeError("mon out of range")
 		}
 	} else {
-		m = mV.Int()
+		m = rt.MrbFixnum(mV)
 		if m == 0 {
 			m = 1
 		} else if m < 0 || m > 12 {
-			return time.Time{}, oruby.EArgumentError("month out of range")
+			return time.Time{}, rt.EArgumentError("month out of range")
 		}
 	}
 
 	return time.Date(y, time.Month(m), d, hh, mm, ss, int(ns), loc), nil
 }
 
-func timeNewUTC(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func timeNewUTC(mrb *rt.MrbState, self rt.Value) rt.Value {
 	t, err := timeCreate(mrb, mrb.GetArgs(), time.UTC)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -243,7 +243,7 @@ func timeNewUTC(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return timeValue(mrb, self, t)
 }
 
-func timeNewLocal(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func timeNewLocal(mrb *rt.MrbState, self rt.Value) rt.Value {
 	t, err := timeCreate(mrb, mrb.GetArgs(), time.Local)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -252,7 +252,7 @@ func timeNewLocal(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return timeValue(mrb, self, t)
 }
 
-func timeInit(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func timeInit(mrb *rt.MrbState, self rt.Value) rt.Value {
 	t, err := timeCreate(mrb, mrb.GetArgs(), time.Local)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -261,7 +261,7 @@ func timeInit(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	return self
 }
 
-func timeInitCopy(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func timeInitCopy(mrb *rt.MrbState, self rt.Value) rt.Value {
 	arg := mrb.GetArgsFirst()
 
 	switch t := mrb.Data(arg).(type) {

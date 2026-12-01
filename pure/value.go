@@ -114,13 +114,26 @@ func (v Value) Truthy() bool { return v.p != nil && v.p != pFalse }
 func (v Value) IsUndef() bool { return v.p == pUndef }
 
 // IsInt reports whether v is an Integer.
-func (v Value) IsInt() bool { return v.p == pInt }
+func (v Value) IsInt() bool     { return v.p == pInt }
+func (v Value) IsInteger() bool { return v.p == pInt || v.Type() == MrbTTBigInt }
 
 // IsFloat reports whether v is a Float.
 func (v Value) IsFloat() bool { return v.p == pFloat }
 
 // IsSym reports whether v is a Symbol.
 func (v Value) IsSym() bool { return v.p == pSym }
+
+func (v Value) IsSymbol() bool { return v.p == pSym }
+func (v Value) IsString() bool { return v.Type() == MrbTTString }
+func (v Value) IsArray() bool  { return v.Type() == MrbTTArray }
+
+// Freeze marks a heap value as frozen and returns it.
+func (v Value) Freeze() Value {
+	if b := v.basic(); b != nil {
+		b.frozen = true
+	}
+	return v
+}
 
 // Immediate reports whether v carries no heap object.
 func (v Value) Immediate() bool { return v.p == nil || (*RBasic)(v.p).tt <= MrbTTCptr }

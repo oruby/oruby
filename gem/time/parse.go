@@ -6,35 +6,35 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
-func initParse(mrb *oruby.MrbState, t oruby.RClass) {
+func initParse(mrb *rt.MrbState, t rt.RClass) {
 	t.DefineClassMethod("rfc2822", timeParseRFC2822, mrb.ArgsReq(1))
 	t.DefineClassMethod("httpdate", timeParseHTTPDate, mrb.ArgsReq(1))
 	t.DefineClassMethod("xmlschema", timeParseXMLSchema, mrb.ArgsReq(1))
-	sc := mrb.SingletonClass(t.Value())
+	sc := rt.SingletonClass(mrb, t.Value())
 	sc.DefineAlias("rfc822", "rfc2822")
 	sc.DefineAlias("iso8601", "xmlschema")
-	t.DefineMethodV("to_time", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("to_time", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		return self
 	}, mrb.ArgsNone())
-	t.DefineMethodV("to_date", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("to_date", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		if _, err := mrb.Resolve("date"); err != nil {
 			return mrb.RaiseError(err)
 		}
-		v, err := mrb.Funcall(self, mrb.Intern("to_date"))
+		v, err := rt.Funcall(mrb, self, "to_date")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return v
 	}, mrb.ArgsNone())
-	t.DefineMethodV("to_datetime", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	t.DefineMethodV("to_datetime", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		if _, err := mrb.Resolve("date"); err != nil {
 			return mrb.RaiseError(err)
 		}
-		v, err := mrb.Funcall(self, mrb.Intern("to_datetime"))
+		v, err := rt.Funcall(mrb, self, "to_datetime")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -103,7 +103,7 @@ func parseZoneOffset(z string) (*time.Location, bool) {
 	return nil, false
 }
 
-func timeParseRFC2822(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeParseRFC2822(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s, err := rb.Str(mrb, mrb.GetArgsFirst())
 	if err != nil {
 		return rb.TypeError(mrb, err)
@@ -136,7 +136,7 @@ func timeParseRFC2822(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return timeValue(mrb, self, tm)
 }
 
-func timeParseHTTPDate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeParseHTTPDate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s, err := rb.Str(mrb, mrb.GetArgsFirst())
 	if err != nil {
 		return rb.TypeError(mrb, err)
@@ -176,7 +176,7 @@ func timeParseHTTPDate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Raisef(mrb.EArgumentError(), "not RFC 2616 compliant date: %q", s)
 }
 
-func timeParseXMLSchema(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func timeParseXMLSchema(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s, err := rb.Str(mrb, mrb.GetArgsFirst())
 	if err != nil {
 		return rb.TypeError(mrb, err)

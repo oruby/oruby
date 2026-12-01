@@ -18,6 +18,29 @@ func floorDiv(a, b int64) int64 {
 	return q
 }
 
+// Float converts v to a Float Value (mrb_Float).
+func (mrb *MrbState) Float(v Value) (Value, error) {
+	switch v.Type() {
+	case MrbTTFloat:
+		return v, nil
+	case MrbTTInteger:
+		return FloatValue(float64(v.Int())), nil
+	case MrbTTBigInt:
+		f, _ := new(big.Float).SetInt(v.bigint().b).Float64()
+		return FloatValue(f), nil
+	}
+	if mrb.RespondTo(v, mrb.Intern("to_f")) {
+		r, err := mrb.Funcall(v, "to_f")
+		if err != nil {
+			return nilValue, err
+		}
+		if r.Type() == MrbTTFloat {
+			return r, nil
+		}
+	}
+	return nilValue, ETypeError("can't convert %s into Float", mrb.typeNameForError(v))
+}
+
 // FloatToS formats a Float as Ruby's Float#to_s does (flo_to_s).
 func FloatToS(f float64) string {
 	switch {

@@ -4,15 +4,15 @@ import (
 	_ "embed"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed env.rb
 var envRb []byte
 
 func init() {
-	oruby.Gem("env", func(mrb *oruby.MrbState) interface{} {
+	rt.Gem("env", func(mrb *rt.MrbState) interface{} {
 		//env := mrb.HashNew().RValue
 		//env := mrb.ClassNew(mrb.HashClass())
 		env, _ := mrb.ObjectClass().New()
@@ -28,65 +28,65 @@ func init() {
 		mrb.DefineSingletonMethod(env, "clear", envClear, mrb.ArgsNone())
 		mrb.DefineSingletonMethod(env, "to_s", envToS, mrb.ArgsNone())
 
-		mrb.ConstSet(mrb.ObjectClass(), oruby.Sym_ENV, env) // Object::ENV, as MRI
+		mrb.ConstSet(mrb.ObjectClass(), mrb.Intern("ENV"), env) // Object::ENV, as MRI
 		//mrb.DefineGlobalConst("ENV", env)
 		rb.LoadRuby(mrb, "env.rb", envRb)
 		return nil
 	})
 }
 
-func envValues(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func envValues(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	env := sysEnviron()
 	ret := mrb.AryNewCapa(len(env))
 	for _, s := range env {
 		kv := strings.SplitN(s, "=", 2)
-		ret.PushString(kv[1])
+		mrb.AryPush(ret, mrb.StrNew(kv[1]))
 	}
 	return ret
 }
 
-func envKeys(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func envKeys(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	env := sysEnviron()
 	ret := mrb.AryNewCapa(len(env))
 	for _, s := range env {
 		kv := strings.SplitN(s, "=", 2)
-		ret.PushString(kv[0])
+		mrb.AryPush(ret, mrb.StrNew(kv[0]))
 	}
 	return ret
 }
 
-func envPairs(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func envPairs(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	env := sysEnviron()
 	ret := mrb.AryNewCapa(len(env))
 	arena := mrb.GCArenaSave()
 	for _, entry := range env {
 		key, value, ok := strings.Cut(entry, "=")
 		if ok {
-			ret.Push(mrb.AryNewFromValues(mrb.StrNew(key), mrb.StrNew(value)))
+			mrb.AryPush(ret, mrb.AryNewFromValues(mrb.StrNew(key), mrb.StrNew(value)))
 			mrb.GCArenaRestore(arena)
 		}
 	}
 	return ret
 }
 
-func envIsEmpty(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	return oruby.Bool(len(sysEnviron()) == 0)
+func envIsEmpty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return rt.Bool(len(sysEnviron()) == 0)
 }
 
-func envSize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	return oruby.Int(len(sysEnviron()))
+func envSize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return rt.Int(len(sysEnviron()))
 }
 
-func envToS(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func envToS(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.StrNew("ENV")
 }
 
-func envClear(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func envClear(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	sysClearenv()
 	return self
 }
 
-func envSetKey(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func envSetKey(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	k, v := mrb.GetArgs2()
 
 	if v.IsNil() {
@@ -103,7 +103,7 @@ func envSetKey(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return v
 }
 
-func envGetKey(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func envGetKey(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	k := mrb.GetArgsFirst()
 	v, exists := sysLookupEnv(mrb.String(k))
 	if !exists {
@@ -112,7 +112,7 @@ func envGetKey(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(v)
 }
 
-func envDelete(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func envDelete(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	k := mrb.GetArgsFirst()
 	key := mrb.String(k)
 	v, exists := sysLookupEnv(key)

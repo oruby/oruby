@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix || oruby_pure
 
 package env
 

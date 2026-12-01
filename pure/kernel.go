@@ -63,6 +63,153 @@ func (mrb *MrbState) initKernel() {
 		mrb.DefineMethodRaw(c, mr, m)
 	}
 	mrb.DefineMethodV(k, "__oruby_rescue_splat", kernelOrubyRescueSplat, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "__defined_const?", kernelDefinedConst, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "__defined_const_path?", kernelDefinedConstPath, ArgsReq(2))
+	mrb.DefineModuleFunctionV(k, "__defined_yield?", kernelDefinedYield, ArgsNone())
+	mrb.DefineClassMethodV(k, "__oruby_ary_of", kernelOrubyAryOf, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_masgn_ary", kernelOrubyMasgnAry, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_to_ary", kernelOrubyToAry, ArgsReq(2))
+	mrb.DefineClassMethodV(k, "__oruby_masgn", kernelOrubyMasgn, ArgsReq(2))
+	mrb.DefineClassMethodV(k, "__oruby_relit", kernelOrubyRelit, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_relit_set", kernelOrubyRelitSet, ArgsReq(2))
+	dy := mrb.Intern("__defined_yield?")
+	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
+		m := c.mt.m[dy]
+		m.needsFrame = true
+		mrb.DefineMethodRaw(c, dy, m)
+	}
+}
+
+func kernelDefinedConst(mrb *MrbState, self Value) Value {
+	sym := mrb.symArg(mrb.GetArgsFirst())
+	if sym == 0 {
+		return nilValue
+	}
+	var ci *CallInfo
+	if mrb.frameless() {
+		ci = mrb.c.cis[mrb.c.ci]
+	} else if mrb.c.ci > 0 {
+		ci = mrb.c.cis[mrb.c.ci-1]
+	}
+	if ci != nil && ci.proc != nil && mrb.vmConstDefined(ci, sym) {
+		return mrb.StrNew("constant")
+	}
+	return nilValue
+}
+
+func kernelDefinedConstPath(mrb *MrbState, self Value) Value {
+	mod, symVal := mrb.GetArgs2()
+	sym := mrb.symArg(symVal)
+	if sym == 0 {
+		return nilValue
+	}
+	if mod.Class() != nil && !mrb.constGetOpt(mod.Class(), sym).IsUndef() {
+		return mrb.StrNew("constant")
+	}
+	return nilValue
+}
+
+func kernelDefinedYield(mrb *MrbState, self Value) Value {
+	if kernelBlockGiven(mrb, self).Bool() {
+		return mrb.StrNew("yield")
+	}
+	return nilValue
+}
+
+func kernelOrubyAryOf(mrb *MrbState, self Value) Value {
+	obj := mrb.GetArgsFirst()
+	if obj.Type() == MrbTTArray {
+		return obj
+	}
+	if mrb.RespondTo(obj, mrb.Intern("to_ary")) {
+		res, err := mrb.Funcall(obj, "to_ary")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if res.IsNil() {
+			return mrb.AryNewFromValues(obj)
+		}
+		if res.Type() != MrbTTArray {
+			return mrb.Raisef(mrb.typeError, "can't convert %s to Array (%s#to_ary gives %s)",
+				mrb.ClassName(mrb.ClassOf(obj)), mrb.ClassName(mrb.ClassOf(obj)), mrb.ClassName(mrb.ClassOf(res)))
+		}
+		return res
+	}
+	return mrb.AryNewFromValues(obj)
+}
+
+func kernelOrubyMasgnAry(mrb *MrbState, self Value) Value {
+	obj := mrb.GetArgsFirst()
+	if obj.Type() == MrbTTArray {
+		return obj
+	}
+	return kernelOrubyAryOf(mrb, self)
+}
+
+func kernelMasgnTable(mrb *MrbState) Value {
+	sym := mrb.Intern("@__oruby_masgn")
+	k := mrb.kernelModule.Value()
+	h := mrb.IVGet(k, sym)
+	if h.Type() != MrbTTHash {
+		h = mrb.HashNew().Value()
+		_ = mrb.IVSet(k, sym, h)
+	}
+	return h
+}
+
+func kernelOrubyToAry(mrb *MrbState, self Value) Value {
+	site, obj := mrb.GetArgs2()
+	mrb.HashSet(kernelMasgnTable(mrb), site, obj)
+	if obj.Type() == MrbTTArray {
+		return obj
+	}
+	if mrb.RespondTo(obj, mrb.Intern("to_ary")) {
+		res, err := mrb.Funcall(obj, "to_ary")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if res.IsNil() {
+			return mrb.AryNewFromValues(obj)
+		}
+		if res.Type() != MrbTTArray {
+			cn := mrb.ClassName(mrb.ClassOf(obj))
+			return mrb.Raisef(mrb.typeError, "can't convert %s to Array (%s#to_ary gives %s)",
+				cn, cn, mrb.ClassName(mrb.ClassOf(res)))
+		}
+		return res
+	}
+	return mrb.AryNewFromValues(obj)
+}
+
+func kernelOrubyMasgn(mrb *MrbState, self Value) Value {
+	site, _ := mrb.GetArgs2()
+	return mrb.HashDeleteKey(kernelMasgnTable(mrb), site)
+}
+
+func kernelRelitTable(mrb *MrbState) Value {
+	sym := mrb.Intern("@__oruby_relit")
+	k := mrb.kernelModule.Value()
+	h := mrb.IVGet(k, sym)
+	if h.Type() != MrbTTHash {
+		h = mrb.HashNew().Value()
+		_ = mrb.IVSet(k, sym, h)
+	}
+	return h
+}
+
+func kernelOrubyRelit(mrb *MrbState, self Value) Value {
+	id := mrb.GetArgsFirst()
+	v := mrb.HashGet(kernelRelitTable(mrb), id)
+	if v.IsUndef() {
+		return nilValue
+	}
+	return v
+}
+
+func kernelOrubyRelitSet(mrb *MrbState, self Value) Value {
+	id, val := mrb.GetArgs2()
+	mrb.HashSet(kernelRelitTable(mrb), id, val)
+	return val
 }
 
 func kernelOrubyRescueSplat(mrb *MrbState, self Value) Value {
