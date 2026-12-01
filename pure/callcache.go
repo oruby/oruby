@@ -25,6 +25,9 @@ type callCache struct {
 	// inlineIrep: invoke is invokeIrep, which the dispatch loop does itself
 	// for SEND/SSEND (vm.go), without a call
 	inlineIrep bool
+	// inlineGo: invoke is invokeGo for a method that runs frameless, which
+	// the dispatch loop calls itself for SEND/SSEND
+	inlineGo bool
 
 	// state of the special invokers (Class#new, attr_*), apart so that the
 	// fields every send reads stay within two cache lines

@@ -382,12 +382,42 @@ The Ruby-iterator variant went from 2.08 to 1.89 ms.
 `TestRunPrograms/block-self` (a block run by another object's method, and
 nested) fails if `self` is not taken from the env.
 
+**Go methods called without a frame (done).** At a fast call site (cache
+hit, positional arguments only, no block), a Go method runs without a frame
+of its own, as MRI calls C methods: it reads its arguments in place from the
+caller's registers.
+
+- `GetArgs*` check `mrb.fl` (`framelessCall`: the caller's frame index and
+  the argument slice). It applies while that frame is current, so Ruby code
+  the method calls pushes frames above it, and their Go methods read their
+  own. A frameless call has no block or keywords, so `GetArgsBlock` and
+  `GetArgsKw` answer nil.
+- So any Go method that reads its arguments only through `GetArgs*` runs
+  frameless unchanged, gem methods written against the public API
+  included.
+- The two methods that inspect frames themselves are marked `needsFrame`:
+  `Class#new`'s generic path and `block_given?`.
+- SEND/SSEND call it through `callGoSite`, without the invoker and the
+  status trip. Calling it in the loop's own code was 9% faster for
+  Go-call-heavy code, but made the other benchmarks 2–4% slower (the size
+  of the hot `SEND` case), so the body sits in a helper.
+- The Ruby-iterator variant went 1.89 → 1.74 ms; the other benchmarks are
+  within noise. `TestRunPrograms/frameless-go-calls` (checked against MRI)
+  covers:
+  - callbacks into Ruby and nesting (`join` → user `to_s` → `size`);
+  - a default proc writing the Hash;
+  - a raise;
+  - an arity error (framed path);
+  - `block_given?` in a block of a method that got one. It fails without
+    `needsFrame`.
+
 What remains, in order of the gap to MRI:
 
 1. **Per-instruction and per-call overhead.** About 138 ns per Objects
-   iteration against MRI's 59. No single hotspot is left; next:
-   - **cheaper Go method calls** for core builtins such as `Array#size` and
-     `#[]`, which still push a frame;
+   iteration against MRI's 59. No single hotspot is left. The `vmExec`
+   function is large enough that adding code to a hot case slows other
+   cases by a few percent, so further fast paths go into helpers or
+   decoded forms. Next:
    - **more fused decoded forms;**
    - **beyond the interpreter, the AOT compiler.**
 2. **Blocks yielded from Go** (`Array#each`, `times`), 1.9× MRI: each yield

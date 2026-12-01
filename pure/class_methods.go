@@ -143,7 +143,7 @@ func (mrb *MrbState) initModuleAndClass() {
 
 	// Class
 	cc := mrb.classClass
-	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew})
+	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, needsFrame: true})
 	mrb.DefineMethodV(cc, "allocate", func(mrb *MrbState, self Value) Value { return mrb.allocObject(self.class()) }, ArgsNone())
 	mrb.DefineMethodV(cc, "superclass", func(mrb *MrbState, self Value) Value {
 		s := realClass(self.class().super)

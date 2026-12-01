@@ -114,6 +114,21 @@ func invokeIrep(mrb *MrbState, cc *callCache, a int, recv Value) int {
 func invokeGo(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	c := mrb.c
 	argc := int(cc.argc)
+	if !cc.m.needsFrame {
+		// no frame: the method reads its arguments where the caller put
+		// them (GetArgs and friends check mrb.fl), as C methods are called
+		// in MRI. There is no block and no keyword hash at such a site.
+		base := c.cis[c.ci].base + a
+		saved := mrb.fl
+		mrb.fl = framelessCall{c: c, ci: c.ci, args: c.stack[base+1 : base+1+argc], active: true}
+		res := mrb.callGo(cc.m.Func, recv)
+		mrb.fl = saved
+		if mrb.exc != nil {
+			return stRaise
+		}
+		mrb.c.stack[base] = res
+		return stNext
+	}
 	c.stack[c.cis[c.ci].base+a+argc+1] = nilValue // no block
 	ci, ok := mrb.pushFrame(a, cc.owner, nil, cc.name(), argc)
 	if !ok {
@@ -242,4 +257,21 @@ func invokeAttrWriter(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	}
 	c.stack[base] = v
 	return stNext
+}
+
+// callGoSite runs a frameless Go method for a SEND/SSEND site whose cache
+// matches the receiver (hit), from the dispatch loop. Kept out of vmExec:
+// code added to the loop's hot cases costs every program a few percent.
+func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, bool) {
+	recv := regs[ra]
+	cls := mrb.ClassOf(recv)
+	if site.cls != cls || site.serial != cls.serial {
+		return nilValue, false
+	}
+	c := mrb.c
+	saved := mrb.fl
+	mrb.fl = framelessCall{c: c, ci: c.ci, args: regs[ra+1 : ra+1+int(site.argc)], active: true}
+	res := mrb.callGo(site.m.Func, recv)
+	mrb.fl = saved
+	return res, true
 }

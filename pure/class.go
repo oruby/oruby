@@ -27,6 +27,9 @@ type Method struct {
 	special uint8
 	// attr is the instance variable of an attr_reader/attr_writer
 	attr MrbSym
+	// needsFrame: a Go method that inspects call frames itself (Class#new's
+	// generic path, block_given?), which a call site must not run frameless
+	needsFrame bool
 }
 
 // Method.special values.

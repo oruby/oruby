@@ -10,6 +10,31 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// Go methods called without a frame (args.go framelessCall): calling
+	// back into Ruby and nesting, a raise, an arity error (framed path),
+	// block_given? (needs a frame)
+	{"frameless-go-calls", `
+class K
+  def to_s = "k#{[1, 2].size}"
+  def ==(o) = true
+end
+r = []
+2.times do
+  r << [K.new, K.new].join("-")
+  r << ([K.new] == [1])
+end
+h = Hash.new { |hh, k| hh[k] = k * 2 }
+r << h[3] << h[3] << h.size
+f = {a: 1}.freeze
+r << (begin; f[:b] = 2; rescue FrozenError => e; e.class; end)
+r << (begin; [].first(1, 2); rescue ArgumentError => e; e.message; end)
+def bg = block_given?
+r << bg << bg {} << bg
+def bg3 = [1].map { block_given? }.first
+r << bg3 {} << bg3
+r << nil.nil? << 1.nil? << [1, 2, 3][1] << "ab".size << [].empty?
+p r
+`, "[\"k2-k2\", true, \"k2-k2\", true, 6, 6, 1, FrozenError, \"wrong number of arguments (given 2, expected 0..1)\", false, true, false, true, false, true, false, 2, 2, true]\n"},
 	// a block's self is its creator's, not the yielding method's receiver
 	// (OP_BLKCALL pushed in the loop takes self from the block's env)
 	{"block-self", `

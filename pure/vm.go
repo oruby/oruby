@@ -270,6 +270,19 @@ func (mrb *MrbState) vmExec() (result Value) {
 					kind = sendSelf
 				}
 				site := &cd.sites[in.x]
+				// a cached Go method that runs frameless: call it here
+				// (invokeGo without the status trip)
+				if site.inlineGo {
+					if res, hit := mrb.callGoSite(site, regs, ra); hit {
+						if mrb.exc != nil {
+							goto raise
+						}
+						regs = c.stack[ci.base:] // the method may have run Ruby code
+						regs[ra] = res
+						pc = npc
+						continue
+					}
+				}
 				// a cached bytecode method: push its frame and continue in it
 				// here (invokeIrep without the call and the status trip)
 				if site.inlineIrep && c.ci+1 < len(c.cis) {

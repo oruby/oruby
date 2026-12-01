@@ -20,6 +20,8 @@ type MrbState struct {
 	rootShape *shape
 	// sym holds the names the interpreter uses while running.
 	sym knownSyms
+	// fl is the frameless Go method call in progress, if any (args.go)
+	fl framelessCall
 	// constSerial changes whenever a constant lookup could answer
 	// differently (a constant set, a module included); GETCONST caches
 	// compare it.

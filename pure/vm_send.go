@@ -97,6 +97,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		site.invoke, site.skipEnter = pickInvoker(kind, cc, withBlock, m)
 		site.argc = uint8(cc)
 		site.inlineIrep = site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
+		site.inlineGo = site.invoke != nil && m.Func != nil && m.special == methodPlain && !m.needsFrame
 		site.picked = true
 	}
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)

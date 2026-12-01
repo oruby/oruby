@@ -15,6 +15,13 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "p", kernelP, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "raise", kernelRaise, ArgsOpt(2))
 	mrb.DefineModuleFunctionV(k, "block_given?", kernelBlockGiven, ArgsNone())
+	// block_given? reads its caller's frame, so it needs a frame of its own
+	bg := mrb.Intern("block_given?")
+	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
+		m := c.mt.m[bg]
+		m.needsFrame = true
+		mrb.DefineMethodRaw(c, bg, m)
+	}
 	mrb.DefineModuleFunctionV(k, "loop", kernelLoop, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "lambda", kernelLambda, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "proc", kernelLambda, ArgsNone())
