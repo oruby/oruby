@@ -1,0 +1,453 @@
+// RClass, method tables, lookup, singleton and include classes.
+// Port of: src/class.c, include/mruby/class.h
+
+package pure
+
+// Method visibility, as mrb_method_t flags.
+const (
+	VisPublic    uint8 = 0
+	VisPrivate   uint8 = 1
+	VisProtected uint8 = 2
+)
+
+// Method is a method table entry (mrb_method_t): a bytecode proc or a Go
+// function. The zero Method is "undefined" (MRB_METHOD_UNDEF).
+type Method struct {
+	Proc  *RProc
+	Func  MrbFuncV
+	Aspec MrbAspec
+	Vis   uint8
+	undef bool // `undef_method` marker: stops the lookup
+}
+
+// Defined reports whether the method has a body.
+func (m Method) Defined() bool { return !m.undef && (m.Proc != nil || m.Func != nil) }
+
+// RClass is a class, module, singleton class or include-class
+// (struct RClass). For an ICLASS, RBasic.c is the module it stands for and
+// mt is the module's own table.
+type RClass struct {
+	RBasic
+	mt    *methodTable
+	super *RClass
+	name  string // set when assigned to a constant (classname cache)
+	// attached is the object a singleton class belongs to.
+	attached Value
+}
+
+func (c *RClass) Value() Value { return objValue(&c.RBasic) }
+
+// Super returns the superclass link (including ICLASSes).
+func (c *RClass) Super() *RClass { return c.super }
+
+type methodTable struct {
+	m map[MrbSym]Method
+}
+
+func newMethodTable() *methodTable { return &methodTable{m: make(map[MrbSym]Method)} }
+
+// MrbFuncV is a method implemented in Go. It reads its arguments with the
+// GetArgs* family and returns the result. To raise, it returns
+// mrb.Raise(...): the exception is recorded in the state and the VM unwinds
+// once the function returns (mruby's cfunc epilogue).
+type MrbFuncV func(mrb *MrbState, self Value) Value
+
+// MrbFuncT is oruby's method signature, kept for source compatibility.
+type MrbFuncT func(mrb *MrbState, self Value) MrbValue
+
+type mcacheKey struct {
+	c   *RClass
+	mid MrbSym
+}
+
+type mcacheEntry struct {
+	m     Method
+	owner *RClass
+}
+
+func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
+	c := &RClass{super: super, mt: newMethodTable()}
+	c.tt = tt
+	c.c = klass
+	return c
+}
+
+// singletonClassOf returns the singleton class of a class or module,
+// creating it (prepare_singleton_class). A class's singleton class inherits
+// from its superclass's singleton class, so class methods are inherited.
+func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
+	if o.c != nil && o.c.tt == MrbTTSClass && o.c.attached.p == unsafePointer(o) {
+		return o.c
+	}
+	var super *RClass
+	switch o.tt {
+	case MrbTTClass:
+		k := (*RClass)(unsafePointer(o))
+		s := k.super
+		for s != nil && s.tt == MrbTTIClass {
+			s = s.super
+		}
+		if s != nil {
+			super = mrb.singletonClassOf(&s.RBasic)
+		} else {
+			super = mrb.classClass
+		}
+	case MrbTTSClass:
+		// singleton of a singleton class: its super is Class's chain
+		super = mrb.classClass
+	default:
+		super = o.c
+	}
+	sc := mrb.allocClass(MrbTTSClass, mrb.classClass, super)
+	sc.attached = objValue(o)
+	if o.tt == MrbTTClass || o.tt == MrbTTSClass {
+		// the singleton class of a class is itself an instance of Class's
+		// singleton chain; keep it simple: Class
+		sc.c = mrb.classClass
+	}
+	o.c = sc
+	mrb.clearMethodCache()
+	return sc
+}
+
+// SingletonClass returns v's singleton class (mrb_singleton_class).
+func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
+	switch v.tt {
+	case MrbTTFalse, MrbTTTrue:
+		if v.IsNil() {
+			return mrb.nilClass, nil
+		}
+		if v.tt == MrbTTTrue {
+			return mrb.trueClass, nil
+		}
+		return mrb.falseClass, nil
+	case MrbTTInteger, MrbTTFloat, MrbTTSymbol, MrbTTCptr, MrbTTBigInt:
+		return nil, mrb.errorf(mrb.typeError, "can't define singleton")
+	}
+	return mrb.singletonClassOf(v.basic()), nil
+}
+
+// ClassOf returns the class used for method lookup on v (mrb_class).
+func (mrb *MrbState) ClassOf(v Value) *RClass {
+	switch v.tt {
+	case MrbTTFalse:
+		if v.n == 0 {
+			return mrb.nilClass
+		}
+		return mrb.falseClass
+	case MrbTTTrue:
+		return mrb.trueClass
+	case MrbTTSymbol:
+		return mrb.symbolClass
+	case MrbTTInteger:
+		return mrb.integerClass
+	case MrbTTFloat:
+		return mrb.floatClass
+	case MrbTTCptr, MrbTTUndef, MrbTTFree:
+		return mrb.objectClass
+	}
+	return v.basic().c
+}
+
+// ObjClass returns v's real class, skipping singleton and include classes
+// (mrb_obj_class).
+func (mrb *MrbState) ObjClass(v Value) *RClass {
+	return realClass(mrb.ClassOf(v))
+}
+
+func realClass(c *RClass) *RClass {
+	for c != nil && (c.tt == MrbTTSClass || c.tt == MrbTTIClass) {
+		c = c.super
+	}
+	return c
+}
+
+// newClass makes an anonymous class (mrb_class_new).
+func (mrb *MrbState) newClass(super *RClass) *RClass {
+	c := mrb.allocClass(MrbTTClass, mrb.classClass, super)
+	if super != nil {
+		// make the singleton chain follow the superclass
+		mrb.singletonClassOf(&c.RBasic)
+	}
+	return c
+}
+
+func (mrb *MrbState) newModule() *RClass {
+	return mrb.allocClass(MrbTTModule, mrb.moduleClass, nil)
+}
+
+// DefineClass defines (or reopens) a top-level class (mrb_define_class).
+func (mrb *MrbState) DefineClass(name string, super *RClass) *RClass {
+	return mrb.DefineClassUnder(mrb.objectClass, name, super)
+}
+
+// DefineClassUnder defines (or reopens) outer::name.
+func (mrb *MrbState) DefineClassUnder(outer *RClass, name string, super *RClass) *RClass {
+	id := mrb.Intern(name)
+	if v, ok := outer.iv.get(id); ok && v.tt == MrbTTClass {
+		return v.class()
+	}
+	if super == nil {
+		super = mrb.objectClass
+	}
+	c := mrb.newClass(super)
+	mrb.nameClass(c, outer, id)
+	return c
+}
+
+// DefineModule defines (or reopens) a top-level module (mrb_define_module).
+func (mrb *MrbState) DefineModule(name string) *RClass {
+	return mrb.DefineModuleUnder(mrb.objectClass, name)
+}
+
+// DefineModuleUnder defines (or reopens) outer::name.
+func (mrb *MrbState) DefineModuleUnder(outer *RClass, name string) *RClass {
+	id := mrb.Intern(name)
+	if v, ok := outer.iv.get(id); ok && v.tt == MrbTTModule {
+		return v.class()
+	}
+	m := mrb.newModule()
+	mrb.nameClass(m, outer, id)
+	return m
+}
+
+func (mrb *MrbState) nameClass(c *RClass, outer *RClass, id MrbSym) {
+	if outer == nil || outer == mrb.objectClass {
+		c.name = mrb.Name(id)
+	} else {
+		c.name = mrb.ClassName(outer) + "::" + mrb.Name(id)
+	}
+	mrb.ivSetBasic(&outer.RBasic, id, c.Value())
+}
+
+// ClassName returns a class's path name ("" for an anonymous class).
+func (mrb *MrbState) ClassName(c *RClass) string {
+	if c == nil {
+		return ""
+	}
+	if c.tt == MrbTTSClass {
+		return "#<Class:" + mrb.inspectString(c.attached) + ">"
+	}
+	if c.tt == MrbTTIClass {
+		return mrb.ClassName(c.c)
+	}
+	if c.name == "" {
+		kind := "Class"
+		if c.tt == MrbTTModule {
+			kind = "Module"
+		}
+		return "#<" + kind + ":0x" + hexPtr(unsafePointer(&c.RBasic)) + ">"
+	}
+	return c.name
+}
+
+// DefineMethodV defines a Go method (mrb_define_method).
+func (mrb *MrbState) DefineMethodV(c *RClass, name string, f MrbFuncV, aspec MrbAspec) {
+	mrb.DefineMethodRaw(c, mrb.Intern(name), Method{Func: f, Aspec: aspec})
+}
+
+// DefineMethod defines a Go method with oruby's MrbFuncT signature.
+func (mrb *MrbState) DefineMethod(c *RClass, name string, f MrbFuncT, aspec MrbAspec) {
+	mrb.DefineMethodV(c, name, adaptFuncT(f), aspec)
+}
+
+func adaptFuncT(f MrbFuncT) MrbFuncV {
+	return func(mrb *MrbState, self Value) Value {
+		r := f(mrb, self)
+		if r == nil {
+			return nilValue
+		}
+		return r.Value()
+	}
+}
+
+// DefineClassMethodV defines a singleton method on a class.
+func (mrb *MrbState) DefineClassMethodV(c *RClass, name string, f MrbFuncV, aspec MrbAspec) {
+	mrb.DefineMethodV(mrb.singletonClassOf(&c.RBasic), name, f, aspec)
+}
+
+// DefineModuleFunctionV defines a private instance method and a singleton
+// method (mrb_define_module_function).
+func (mrb *MrbState) DefineModuleFunctionV(c *RClass, name string, f MrbFuncV, aspec MrbAspec) {
+	mrb.DefineClassMethodV(c, name, f, aspec)
+	mrb.DefineMethodRaw(c, mrb.Intern(name), Method{Func: f, Aspec: aspec, Vis: VisPrivate})
+}
+
+// DefineMethodRaw adds m to c's method table (mrb_define_method_raw).
+func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
+	if c.mt == nil {
+		c.mt = newMethodTable()
+	}
+	c.mt.m[mid] = m
+	mrb.clearMethodCache()
+}
+
+// UndefMethod makes mid undefined in c (mrb_undef_method_id).
+func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
+	if c.mt == nil {
+		c.mt = newMethodTable()
+	}
+	c.mt.m[mid] = Method{undef: true}
+	mrb.clearMethodCache()
+}
+
+// AliasMethod copies old as name in c (mrb_alias_method).
+func (mrb *MrbState) AliasMethod(c *RClass, name, old MrbSym) error {
+	m, _ := mrb.FindMethod(c, old)
+	if !m.Defined() {
+		return mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(old), mrb.ClassName(c))
+	}
+	mrb.DefineMethodRaw(c, name, m)
+	return nil
+}
+
+func (mrb *MrbState) clearMethodCache() {
+	if len(mrb.mcache) > 0 {
+		clear(mrb.mcache)
+	}
+}
+
+// FindMethod looks mid up from c along the superclass chain
+// (mrb_vm_find_method). It returns the method and the class (or ICLASS)
+// whose table holds it.
+func (mrb *MrbState) FindMethod(c *RClass, mid MrbSym) (Method, *RClass) {
+	key := mcacheKey{c, mid}
+	if e, ok := mrb.mcache[key]; ok {
+		return e.m, e.owner
+	}
+	for k := c; k != nil; k = k.super {
+		if k.mt == nil {
+			continue
+		}
+		if m, ok := k.mt.m[mid]; ok {
+			if m.undef {
+				break
+			}
+			mrb.mcache[key] = mcacheEntry{m, k}
+			return m, k
+		}
+	}
+	mrb.mcache[key] = mcacheEntry{}
+	return Method{}, nil
+}
+
+// RespondTo reports whether v has a method mid (mrb_respond_to).
+func (mrb *MrbState) RespondTo(v Value, mid MrbSym) bool {
+	m, _ := mrb.FindMethod(mrb.ClassOf(v), mid)
+	return m.Defined()
+}
+
+// IncludeModule inserts m (and the modules it includes) above c
+// (mrb_include_module).
+func (mrb *MrbState) IncludeModule(c, m *RClass) {
+	ins := c
+	var mods []*RClass
+	for k := m; k != nil; k = k.super {
+		if k.tt == MrbTTIClass {
+			mods = append(mods, k.c)
+		} else if k.tt == MrbTTModule {
+			mods = append(mods, k)
+		}
+	}
+	for _, mod := range mods {
+		if mrb.includes(c, mod) {
+			continue
+		}
+		ic := mrb.allocClass(MrbTTIClass, mod, ins.super)
+		ic.mt = mod.mt
+		ic.iv = mod.iv
+		ins.super = ic
+		ins = ic
+	}
+	mrb.clearMethodCache()
+}
+
+func (mrb *MrbState) includes(c, mod *RClass) bool {
+	for k := c; k != nil; k = k.super {
+		if k == mod || (k.tt == MrbTTIClass && k.c == mod) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsKindOf reports whether v is an instance of c or of a subclass, or
+// includes module c (mrb_obj_is_kind_of).
+func (mrb *MrbState) IsKindOf(v Value, c *RClass) bool {
+	return mrb.includes(mrb.ClassOf(v), c)
+}
+
+// Ancestors lists c's ancestry (Module#ancestors).
+func (mrb *MrbState) Ancestors(c *RClass) []*RClass {
+	var r []*RClass
+	for k := c; k != nil; k = k.super {
+		switch k.tt {
+		case MrbTTIClass:
+			r = append(r, k.c)
+		case MrbTTSClass:
+		default:
+			r = append(r, k)
+		}
+	}
+	return r
+}
+
+// defineClassVM implements OP_CLASS (mrb_vm_define_class).
+func (mrb *MrbState) defineClassVM(outer Value, super Value, id MrbSym) (*RClass, error) {
+	oc := outer.Class()
+	if oc == nil {
+		return nil, mrb.errorf(mrb.typeError, "%s is not a class/module", mrb.inspectString(outer))
+	}
+	var sc *RClass
+	if !super.IsNil() {
+		if super.tt != MrbTTClass {
+			return nil, mrb.errorf(mrb.typeError, "superclass must be a Class (%s given)", mrb.inspectString(super))
+		}
+		sc = super.class()
+	}
+	if v, ok := oc.iv.get(id); ok {
+		if v.tt != MrbTTClass {
+			return nil, mrb.errorf(mrb.typeError, "%s is not a class", mrb.Name(id))
+		}
+		c := v.class()
+		if sc != nil && realClass(c.super) != sc {
+			return nil, mrb.errorf(mrb.typeError, "superclass mismatch for class %s", mrb.Name(id))
+		}
+		return c, nil
+	}
+	if sc == nil {
+		sc = mrb.objectClass
+	}
+	c := mrb.newClass(sc)
+	mrb.nameClass(c, oc, id)
+	if m, _ := mrb.FindMethod(mrb.ClassOf(sc.Value()), mrb.Intern("inherited")); m.Defined() && m.Func == nil {
+		if _, err := mrb.Funcall(sc.Value(), "inherited", c.Value()); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+// defineModuleVM implements OP_MODULE (mrb_vm_define_module).
+func (mrb *MrbState) defineModuleVM(outer Value, id MrbSym) (*RClass, error) {
+	oc := outer.Class()
+	if oc == nil {
+		return nil, mrb.errorf(mrb.typeError, "%s is not a class/module", mrb.inspectString(outer))
+	}
+	if v, ok := oc.iv.get(id); ok {
+		if v.tt != MrbTTModule {
+			return nil, mrb.errorf(mrb.typeError, "%s is not a module", mrb.Name(id))
+		}
+		return v.class(), nil
+	}
+	m := mrb.newModule()
+	mrb.nameClass(m, oc, id)
+	return m, nil
+}
+
+func realOwner(c *RClass) *RClass {
+	if c != nil && c.tt == MrbTTIClass {
+		return c.c
+	}
+	return c
+}

@@ -1,0 +1,272 @@
+// Argument layout.
+// Port of: src/vm.c (vm_op_enter, OP_ARGARY, OP_APOST, OP_BLKPUSH)
+
+package pure
+
+// enterKwpos is the register of the keyword dictionary, from the frame's
+// OP_ENTER (enter_kwpos).
+func enterKwpos(ir *Irep) int {
+	if len(ir.Iseq) < 4 || Opcode(ir.Iseq[0]) != OpENTER {
+		return 1
+	}
+	a := MrbAspec(uint32(ir.Iseq[1])<<16 | uint32(ir.Iseq[2])<<8 | uint32(ir.Iseq[3]))
+	return a.req() + a.opt() + a.rest() + a.post() + 1
+}
+
+// vmBlkpush reads the block of the method frame `lv` levels out
+// (OP_BLKPUSH, 16=m5:r1:m5:d1:lv4).
+func (mrb *MrbState) vmBlkpush(ci *CallInfo, regs []Value, b uint16) (Value, error) {
+	m1 := int(b>>11) & 0x3f
+	r := int(b>>10) & 1
+	m2 := int(b>>5) & 0x1f
+	kd := int(b>>4) & 1
+	lv := int(b) & 0xf
+	off := m1 + r + m2 + kd
+	var v Value
+	if lv == 0 {
+		v = regs[1+off]
+	} else {
+		e := uvenv(ci, lv-1)
+		if e == nil || e.n <= off+1 {
+			return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
+		}
+		v = e.get(1 + off)
+	}
+	if v.IsNil() {
+		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
+	}
+	return v, nil
+}
+
+// vmArgary implements OP_ARGARY: the arguments of the method frame `lv`
+// levels out, for a zsuper.
+func (mrb *MrbState) vmArgary(ci *CallInfo, regs []Value, a int, b uint16) error {
+	m1 := int(b>>11) & 0x3f
+	r := int(b>>10) & 1
+	m2 := int(b>>5) & 0x1f
+	kd := int(b>>4) & 1
+	lv := int(b) & 0xf
+	if ci.mid == 0 || ci.tc == nil {
+		return mrb.errorf(mrb.noMethodError, "super called outside of method")
+	}
+	get := func(i int) Value { return regs[1+i] }
+	if lv != 0 {
+		e := uvenv(ci, lv-1)
+		if e == nil || e.n <= m1+r+m2+kd+1 {
+			return mrb.errorf(mrb.noMethodError, "super called outside of method")
+		}
+		get = func(i int) Value { return e.get(1 + i) }
+	}
+	var out []Value
+	for i := 0; i < m1; i++ {
+		out = append(out, get(i))
+	}
+	if r != 0 {
+		if rest := get(m1); rest.tt == MrbTTArray {
+			out = append(out, rest.ary().a...)
+		}
+	}
+	for i := 0; i < m2; i++ {
+		out = append(out, get(m1+r+i))
+	}
+	ary := mrb.AryNewFrom(out)
+	if kd != 0 {
+		k, blk := get(m1+r+m2), get(m1+r+m2+1)
+		regs[a] = ary
+		regs[a+1] = k
+		regs[a+2] = blk
+	} else {
+		blk := get(m1 + r + m2)
+		regs[a] = ary
+		regs[a+1] = blk
+	}
+	return nil
+}
+
+// vmEnter lays the arguments of the current frame out as the method's
+// aspec says (vm_op_enter).
+func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
+	c := mrb.c
+	ir := ci.proc.irep
+	c.stackExtend(ci.base, int(ir.Nregs))
+	regs := c.stack[ci.base:]
+	argc := int(ci.n)
+	m1 := a.req()
+
+	// fast path: required arguments only
+	if a&^0x7c0001 == 0 && argc < 15 && ci.proc.strict() {
+		given := argc
+		if ci.kw {
+			given++
+		}
+		if given != m1 {
+			return mrb.argnumError(given, m1)
+		}
+		pos := m1 + 2
+		if int(ir.Nlocals) > pos {
+			clear(regs[pos:ir.Nlocals])
+		}
+		return nil
+	}
+
+	o, r, m2 := a.opt(), a.rest(), a.post()
+	kd := 0
+	if a.key() > 0 || a.kdict() != 0 {
+		kd = 1
+	}
+	ln := m1 + o + r + m2
+	blk := regs[ciBidx(ci)]
+	if a.noblock() && !blk.IsNil() {
+		return mrb.errorf(mrb.argumentError, "no block accepted")
+	}
+	kdict := nilValue
+	if ci.kw {
+		kdict = regs[mrb.kwIndex(ci)]
+	}
+	if kd == 0 {
+		if kdict.tt == MrbTTHash && kdict.hash().size() > 0 {
+			switch {
+			case argc < 14:
+				regs[argc+1] = kdict
+				ci.n++
+				argc++
+			case argc == 14:
+				regs[1] = mrb.AryNewFrom(append([]Value(nil), regs[1:argc+2]...))
+				argc = 15
+				ci.n = 15
+			default:
+				ary := regs[1].ary()
+				ary.a = append(ary.a, kdict)
+			}
+		}
+		kdict = nilValue
+		ci.kw = false
+	}
+
+	argv := regs[1:]
+	packed := false
+	if argc == 15 {
+		argv = regs[1].ary().a
+		argc = len(argv)
+		packed = true
+	}
+	if ci.proc.strict() {
+		if argc < m1+m2 || (r == 0 && argc > ln) {
+			if r != 0 || o > 0 {
+				hi := ln
+				if r != 0 {
+					hi = -1
+				}
+				return mrb.argnumErrorRange(argc, m1+m2, hi)
+			}
+			return mrb.argnumError(argc, m1+m2)
+		}
+	} else if ln > 1 && argc == 1 && argv[0].tt == MrbTTArray {
+		argv = argv[0].ary().a
+		argc = len(argv)
+		packed = true
+	}
+	// the source may alias the registers being written: copy it first
+	src := append([]Value(nil), argv[:argc]...)
+	_ = packed
+
+	if argc < ln {
+		mlen := m2
+		if argc < m1+m2 {
+			if m1 < argc {
+				mlen = argc - m1
+			} else {
+				mlen = 0
+			}
+		}
+		head := argc - mlen
+		copy(regs[1:], src[:head])
+		if argc < m1 {
+			clear(regs[argc+1 : m1+1])
+		}
+		if mlen > 0 {
+			copy(regs[ln-m2+1:], src[argc-mlen:])
+		}
+		if mlen < m2 {
+			clear(regs[ln-m2+mlen+1 : ln+1])
+		}
+		// unfilled optionals stay for their initializers; clear them
+		if head < m1+o {
+			lo := head + 1
+			if lo < m1+1 {
+				lo = m1 + 1
+			}
+			if lo <= m1+o {
+				clear(regs[lo : m1+o+1])
+			}
+		}
+		if r != 0 {
+			regs[m1+o+1] = mrb.AryNew()
+		}
+		if o > 0 && argc > m1+m2 {
+			ci.pc += (argc - m1 - m2) * 3
+		}
+	} else {
+		copy(regs[1:], src[:m1+o])
+		rnum := 0
+		if r != 0 {
+			rnum = argc - m1 - o - m2
+			regs[m1+o+1] = mrb.AryNewFrom(append([]Value(nil), src[m1+o:m1+o+rnum]...))
+		}
+		if m2 > 0 && argc-m2 > m1 {
+			copy(regs[m1+o+r+1:], src[m1+o+rnum:m1+o+rnum+m2])
+		}
+		ci.pc += o * 3
+	}
+
+	kwPos := ln + kd
+	blkPos := kwPos + 1
+	regs[blkPos] = blk
+	if kd != 0 {
+		if kdict.IsNil() {
+			kdict = newHash(mrb).Value()
+		} else {
+			// the callee deletes keys as it reads them (OP_KARG)
+			kdict = mrb.hashDup(kdict)
+		}
+		regs[kwPos] = kdict
+		ci.kw = true
+	}
+	if ln < callMaxArgs {
+		ci.n = uint8(ln)
+	} else {
+		ci.n = callMaxArgs
+	}
+	if int(ir.Nlocals) > blkPos+1 {
+		clear(regs[blkPos+1 : ir.Nlocals])
+	}
+	return nil
+}
+
+// vmApost implements OP_APOST: *R[a],R[a+1]..R[a+c] = R[a][pre..].
+func (mrb *MrbState) vmApost(v Value, regs []Value, pre, post int) Value {
+	var src []Value
+	if v.tt == MrbTTArray {
+		src = append([]Value(nil), v.ary().a...)
+	} else {
+		src = []Value{v}
+	}
+	n := len(src)
+	var rest Value
+	if n > pre+post {
+		rest = mrb.AryNewFrom(append([]Value(nil), src[pre:n-post]...))
+		for i := 0; i < post; i++ {
+			regs[1+i] = src[n-post+i]
+		}
+	} else {
+		rest = mrb.AryNew()
+		i := 0
+		for ; i+pre < n; i++ {
+			regs[1+i] = src[pre+i]
+		}
+		for ; i < post; i++ {
+			regs[1+i] = nilValue
+		}
+	}
+	return rest
+}

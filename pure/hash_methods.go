@@ -1,0 +1,154 @@
+// Ruby methods of Hash.
+// Port of: src/hash.c, mrbgems/mruby-hash-ext
+
+package pure
+
+import "strings"
+
+func (mrb *MrbState) initHash() {
+	hc := mrb.hashClass
+	mrb.DefineMethodV(hc, "initialize", func(mrb *MrbState, self Value) Value {
+		h := self.hash()
+		if a := mrb.GetArgs(); len(a) > 0 {
+			h.ifnone = a[0]
+		}
+		if b := mrb.GetArgsBlock(); b.tt == MrbTTProc {
+			h.defProc = b.proc()
+		}
+		return self
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(hc, "[]", func(mrb *MrbState, self Value) Value {
+		k := mrb.GetArgsFirst()
+		h := self.hash()
+		if v, ok := h.get(mrb, k); ok {
+			return v
+		}
+		if h.defProc != nil {
+			v, err := mrb.CallProc(h.defProc, nilValue, []Value{self, k}, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		return h.ifnone
+	}, ArgsReq(1))
+	mrb.DefineMethodV(hc, "[]=", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.RaiseError(mrb.frozenErr(self))
+		}
+		a := mrb.GetArgs()
+		self.hash().set(mrb, a[0], a[1])
+		return a[1]
+	}, ArgsReq(2))
+	mrb.DefineMethodV(hc, "fetch", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if v, ok := self.hash().get(mrb, a[0]); ok {
+			return v
+		}
+		if len(a) > 1 {
+			return a[1]
+		}
+		if b := mrb.GetArgsBlock(); !b.IsNil() {
+			v, _ := mrb.yieldOrRaise(b, a[0])
+			return v
+		}
+		return mrb.Raisef(mrb.keyError, "key not found: %s", mrb.inspectString(a[0]))
+	}, ArgsArg(1, 1))
+	mrb.DefineMethodV(hc, "key?", func(mrb *MrbState, self Value) Value {
+		_, ok := self.hash().get(mrb, mrb.GetArgsFirst())
+		return BoolValue(ok)
+	}, ArgsReq(1))
+	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("has_key?")), SymbolValue(mrb.Intern("key?")))
+	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("include?")), SymbolValue(mrb.Intern("key?")))
+	mrb.DefineMethodV(hc, "delete", func(mrb *MrbState, self Value) Value {
+		v, _ := self.hash().delete(mrb, mrb.GetArgsFirst())
+		return v
+	}, ArgsReq(1))
+	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(self.hash().size())) }
+	mrb.DefineMethodV(hc, "size", size, ArgsNone())
+	mrb.DefineMethodV(hc, "length", size, ArgsNone())
+	mrb.DefineMethodV(hc, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(self.hash().size() == 0) }, ArgsNone())
+	mrb.DefineMethodV(hc, "keys", func(mrb *MrbState, self Value) Value {
+		var out []Value
+		self.hash().each(func(k, v Value) bool { out = append(out, k); return true })
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "values", func(mrb *MrbState, self Value) Value {
+		var out []Value
+		self.hash().each(func(k, v Value) bool { out = append(out, v); return true })
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	each := func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		var err error
+		self.hash().each(func(k, v Value) bool {
+			_, err = mrb.Yield(blk, mrb.aryValue([]Value{k, v}))
+			return err == nil
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
+	}
+	mrb.DefineMethodV(hc, "each", each, ArgsNone())
+	mrb.DefineMethodV(hc, "each_pair", each, ArgsNone())
+	mrb.DefineMethodV(hc, "to_h", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(hc, "to_hash", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	inspect := func(mrb *MrbState, self Value) Value {
+		var sb strings.Builder
+		sb.WriteByte('{')
+		first := true
+		var err error
+		self.hash().each(func(k, v Value) bool {
+			if !first {
+				sb.WriteString(", ")
+			}
+			first = false
+			if k.tt == MrbTTSymbol && symbolSimple(mrb.Name(k.Sym())) && !strings.HasSuffix(mrb.Name(k.Sym()), "=") {
+				sb.WriteString(mrb.Name(k.Sym()) + ": ")
+			} else if k.tt == MrbTTSymbol {
+				sb.WriteString(StrInspect([]byte(mrb.Name(k.Sym()))) + ": ")
+			} else {
+				var s string
+				if s, err = mrb.Inspect(k); err != nil {
+					return false
+				}
+				sb.WriteString(s + " => ")
+			}
+			var s string
+			if s, err = mrb.Inspect(v); err != nil {
+				return false
+			}
+			sb.WriteString(s)
+			return true
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		sb.WriteByte('}')
+		return mrb.StrNew(sb.String())
+	}
+	mrb.DefineMethodV(hc, "inspect", inspect, ArgsNone())
+	mrb.DefineMethodV(hc, "to_s", inspect, ArgsNone())
+	mrb.DefineMethodV(hc, "==", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.tt != MrbTTHash || o.hash().size() != self.hash().size() {
+			return falseValue
+		}
+		eq := true
+		self.hash().each(func(k, v Value) bool {
+			w, ok := o.hash().get(mrb, k)
+			if !ok {
+				eq = false
+				return false
+			}
+			r, err := mrb.Funcall(v, "==", w)
+			if err != nil || !r.Truthy() {
+				eq = false
+				return false
+			}
+			return true
+		})
+		return BoolValue(eq)
+	}, ArgsReq(1))
+}

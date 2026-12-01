@@ -1,0 +1,192 @@
+// Context and CallInfo: value stack and call frames.
+// Port of: include/mruby.h (mrb_context, mrb_callinfo), src/vm.c (cipush, cipop)
+
+package pure
+
+// CallInfo is one call frame (mrb_callinfo).
+type CallInfo struct {
+	n    uint8 // positional argument count; 15 = packed in an Array
+	kw   bool  // keyword arguments are present (a Hash after the positionals)
+	cci  uint8 // how the frame was entered (cinfo*)
+	vis  uint8
+	mid  MrbSym
+	proc *RProc
+	blk  *RProc
+	base int // stack index of R0 (self)
+	pc   int
+	env  *REnv
+	tc   *RClass // target class: where the method was found (for super)
+	acc  int     // register of the caller that receives the result
+}
+
+// How a frame was entered (CINFO_*).
+const (
+	cinfoNone    = 0 // a call from bytecode, in the same VM loop
+	cinfoSkip    = 1 // a new top-level run on an existing stack
+	cinfoDirect  = 2 // a call from Go (Funcall, Yield): the VM loop returns to Go
+	cinfoResumed = 3
+)
+
+// callMaxArgs is CALL_MAXARGS: n or k == 15 means "packed".
+const callMaxArgs = 15
+
+// Context is an execution context: a value stack and a frame stack
+// (struct mrb_context). The root context runs the program; each Fiber has
+// its own.
+type Context struct {
+	stack  []Value
+	cis    []*CallInfo // frames; pointers stay valid when the slice grows
+	ci     int         // index of the current frame
+	prev   *Context
+	status FiberState
+	vmexec bool
+	fib    *RFiber
+}
+
+func newContext() *Context {
+	c := &Context{stack: make([]Value, 128), cis: make([]*CallInfo, 32)}
+	for i := range c.cis {
+		c.cis[i] = &CallInfo{}
+	}
+	return c
+}
+
+// CI returns the current frame.
+func (c *Context) CI() *CallInfo { return c.cis[c.ci] }
+
+// stackExtend makes room for n registers above the current frame's base
+// (stack_extend). Registers are index-addressed, so growing moves nothing
+// that needs fixing.
+func (c *Context) stackExtend(base, n int) {
+	need := base + n
+	if need <= len(c.stack) {
+		return
+	}
+	size := len(c.stack) * 2
+	for size < need {
+		size *= 2
+	}
+	ns := make([]Value, size)
+	copy(ns, c.stack)
+	c.stack = ns
+}
+
+// cipush pushes a frame whose R0 is the caller's R[a]
+// (cipush(mrb, push_stacks, cci, target_class, proc, blk, mid, argc)).
+func (mrb *MrbState) cipush(a int, cci uint8, tc *RClass, proc *RProc, blk *RProc, mid MrbSym, argc uint16) (*CallInfo, bool) {
+	c := mrb.c
+	prev := c.cis[c.ci]
+	if c.ci+1 >= len(c.cis) {
+		if len(c.cis) >= maxCallDepth {
+			mrb.exc = mrb.newExc(mrb.makeSysStackError(), "stack level too deep").basic()
+			return prev, false
+		}
+		n := len(c.cis)
+		c.cis = append(c.cis, make([]*CallInfo, n)...)
+		for i := n; i < len(c.cis); i++ {
+			c.cis[i] = &CallInfo{}
+		}
+	}
+	c.ci++
+	ci := c.cis[c.ci]
+	*ci = CallInfo{
+		mid:  mid,
+		proc: proc,
+		blk:  blk,
+		base: prev.base + a,
+		n:    uint8(argc & 0xf),
+		kw:   argc>>4 != 0,
+		cci:  cci,
+		tc:   tc,
+		acc:  a,
+	}
+	return ci, true
+}
+
+// cipop pops the current frame, closing its env (cipop).
+func (mrb *MrbState) cipop() *CallInfo {
+	c := mrb.c
+	ci := c.cis[c.ci]
+	if ci.env != nil {
+		ci.env.unshare()
+	}
+	if ci.blk != nil && !ci.blk.strict() && c.ci > 0 && ci.blk.env != nil && ci.blk.env == c.cis[c.ci-1].env {
+		ci.blk.flags |= procOrphan
+	}
+	ci.env = nil
+	ci.blk = nil
+	ci.proc = nil
+	c.ci--
+	return c.cis[c.ci]
+}
+
+// bidxOf is mrb_bidx: the register of the block from n/k.
+func bidxOf(n, k int) int {
+	if n == callMaxArgs {
+		n = 1
+	}
+	if k == callMaxArgs {
+		n++
+	} else {
+		n += k * 2
+	}
+	return n + 1
+}
+
+// ciBidx is ci_bidx: the block register of a frame.
+func ciBidx(ci *CallInfo) int {
+	n := int(ci.n)
+	if n == callMaxArgs {
+		n = 1
+	}
+	if ci.kw {
+		n++
+	}
+	return n + 1
+}
+
+// frameTop is the number of registers a frame uses (mrb_ci_nregs).
+func frameTop(ci *CallInfo) int {
+	if ci.proc != nil && ci.proc.irep != nil {
+		n := int(ci.proc.irep.Nregs)
+		if b := ciBidx(ci) + 1; b > n {
+			n = b
+		}
+		return n
+	}
+	return ciBidx(ci) + 1
+}
+
+func (ci *CallInfo) selfValue(c *Context) Value { return c.stack[ci.base] }
+
+func (mrb *MrbState) ciArgc(ci *CallInfo) int {
+	if ci.n == callMaxArgs {
+		v := mrb.c.stack[ci.base+1]
+		if v.tt == MrbTTArray {
+			return len(v.ary().a)
+		}
+		return 0
+	}
+	return int(ci.n)
+}
+
+// kwIndex is the register of the keyword hash of a frame (mrb_ci_kidx).
+func (mrb *MrbState) kwIndex(ci *CallInfo) int {
+	if ci.n == callMaxArgs {
+		return 2
+	}
+	return int(ci.n) + 1
+}
+
+// frameArgs returns the positional arguments of a frame, unpacking a
+// packed Array.
+func (mrb *MrbState) frameArgs(ci *CallInfo) []Value {
+	regs := mrb.c.stack[ci.base:]
+	if ci.n == callMaxArgs {
+		if regs[1].tt == MrbTTArray {
+			return regs[1].ary().a
+		}
+		return nil
+	}
+	return regs[1 : 1+int(ci.n)]
+}

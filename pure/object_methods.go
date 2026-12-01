@@ -1,0 +1,243 @@
+// Ruby methods of BasicObject, Object (Kernel instance methods) and main.
+// Port of: src/kernel.c, src/object.c
+
+package pure
+
+import "strings"
+
+func (mrb *MrbState) initObject() {
+	bo := mrb.basicObjectClass
+	mrb.DefineMethodV(bo, "initialize", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
+	mrb.DefineMethodV(bo, "==", objEqual, ArgsReq(1))
+	mrb.DefineMethodV(bo, "equal?", objEqual, ArgsReq(1))
+	mrb.DefineMethodV(bo, "!", func(mrb *MrbState, self Value) Value { return BoolValue(!self.Truthy()) }, ArgsNone())
+	mrb.DefineMethodV(bo, "!=", objNotEqual, ArgsReq(1))
+	mrb.DefineMethodV(bo, "__id__", objID, ArgsNone())
+	mrb.DefineMethodV(bo, "__send__", objSend, ArgsAny())
+	mrb.DefineMethodV(bo, "instance_eval", objInstanceEval, ArgsAny())
+
+	k := mrb.kernelModule
+	mrb.DefineMethodV(k, "class", func(mrb *MrbState, self Value) Value { return mrb.ObjClass(self).Value() }, ArgsNone())
+	mrb.DefineMethodV(k, "singleton_class", func(mrb *MrbState, self Value) Value {
+		c, err := mrb.SingletonClass(self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return c.Value()
+	}, ArgsNone())
+	mrb.DefineMethodV(k, "eql?", objEqual, ArgsReq(1))
+	mrb.DefineMethodV(k, "===", objCaseEq, ArgsReq(1))
+	mrb.DefineMethodV(k, "=~", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsReq(1))
+	mrb.DefineMethodV(k, "hash", objID, ArgsNone())
+	mrb.DefineMethodV(k, "object_id", objID, ArgsNone())
+	mrb.DefineMethodV(k, "send", objSend, ArgsAny())
+	mrb.DefineMethodV(k, "public_send", objSend, ArgsAny())
+	mrb.DefineMethodV(k, "nil?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsNil()) }, ArgsNone())
+	mrb.DefineMethodV(k, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.anyToS(self)) }, ArgsNone())
+	mrb.DefineMethodV(k, "inspect", objInspect, ArgsNone())
+	mrb.DefineMethodV(k, "is_a?", objIsA, ArgsReq(1))
+	mrb.DefineMethodV(k, "kind_of?", objIsA, ArgsReq(1))
+	mrb.DefineMethodV(k, "instance_of?", func(mrb *MrbState, self Value) Value {
+		return BoolValue(mrb.ObjClass(self) == mrb.GetArgsFirst().Class())
+	}, ArgsReq(1))
+	mrb.DefineMethodV(k, "respond_to?", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgsFirst()
+		var mid MrbSym
+		if a.tt == MrbTTSymbol {
+			mid = a.Sym()
+		} else {
+			mid = mrb.InternBytes(a.Bytes())
+		}
+		m, _ := mrb.FindMethod(mrb.ClassOf(self), mid)
+		return BoolValue(m.Defined() && m.Vis == VisPublic)
+	}, ArgsArg(1, 1))
+	mrb.DefineMethodV(k, "frozen?", func(mrb *MrbState, self Value) Value {
+		return BoolValue(self.Immediate() || self.basic().frozen)
+	}, ArgsNone())
+	mrb.DefineMethodV(k, "freeze", func(mrb *MrbState, self Value) Value {
+		if b := self.basic(); b != nil {
+			b.frozen = true
+		}
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(k, "dup", objDup, ArgsNone())
+	mrb.DefineMethodV(k, "clone", objDup, ArgsNone())
+	mrb.DefineMethodV(k, "itself", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(k, "tap", func(mrb *MrbState, self Value) Value {
+		if _, err := mrb.Yield(mrb.GetArgsBlock(), self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(k, "then", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.Yield(mrb.GetArgsBlock(), self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsNone())
+	mrb.DefineMethodV(k, "instance_variable_get", func(mrb *MrbState, self Value) Value {
+		return mrb.IVGet(self, mrb.symArg(mrb.GetArgsFirst()))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(k, "instance_variable_set", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if err := mrb.IVSet(self, mrb.symArg(a[0]), a[1]); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return a[1]
+	}, ArgsReq(2))
+	mrb.DefineMethodV(k, "instance_variables", func(mrb *MrbState, self Value) Value {
+		var out []Value
+		if b := self.basic(); b != nil && b.iv != nil {
+			for _, s := range b.iv.keys {
+				if strings.HasPrefix(mrb.Name(s), "@") {
+					out = append(out, SymbolValue(s))
+				}
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(k, "method_missing", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		return mrb.RaiseError(mrb.noMethodErr(self, a[0].Sym()))
+	}, ArgsAny())
+	mrb.DefineMethodV(k, "extend", func(mrb *MrbState, self Value) Value {
+		sc, err := mrb.SingletonClass(self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		for _, m := range mrb.GetArgs() {
+			mrb.IncludeModule(sc, m.Class())
+		}
+		return self
+	}, ArgsAny())
+	// BasicObject#method_missing is the default the VM recognises
+	mrb.DefineMethodRaw(bo, mrb.Intern("method_missing"), Method{Func: func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		return mrb.RaiseError(mrb.noMethodErr(self, a[0].Sym()))
+	}, Aspec: ArgsAny(), Vis: VisPrivate})
+	mrb.UndefMethod(k, mrb.Intern("method_missing"))
+	delete(k.mt.m, mrb.Intern("method_missing"))
+
+	// main's to_s/inspect
+	sc := mrb.singletonClassOf(mrb.topSelf.basic())
+	mrb.DefineMethodV(sc, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew("main") }, ArgsNone())
+	mrb.DefineMethodV(sc, "inspect", func(mrb *MrbState, self Value) Value { return mrb.StrNew("main") }, ArgsNone())
+
+}
+
+func objEqual(mrb *MrbState, self Value) Value {
+	return BoolValue(self.Identical(mrb.GetArgsFirst()))
+}
+
+func objNotEqual(mrb *MrbState, self Value) Value {
+	v, err := mrb.Funcall(self, "==", mrb.GetArgsFirst())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return BoolValue(!v.Truthy())
+}
+
+func objCaseEq(mrb *MrbState, self Value) Value {
+	v, err := mrb.Funcall(self, "==", mrb.GetArgsFirst())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return BoolValue(v.Truthy())
+}
+
+func objID(mrb *MrbState, self Value) Value {
+	if self.Immediate() {
+		return IntValue(int64(self.n)*2 + int64(self.tt))
+	}
+	return IntValue(int64(uintptr(self.p) >> 3))
+}
+
+func objSend(mrb *MrbState, self Value) Value {
+	args := mrb.GetArgs()
+	if len(args) == 0 {
+		return mrb.Raise(mrb.argumentError, "no method name given")
+	}
+	var blk *RProc
+	if b := mrb.GetArgsBlock(); b.tt == MrbTTProc {
+		blk = b.proc()
+	}
+	v, err := mrb.FuncallArgv(self, mrb.symArg(args[0]), args[1:], blk)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return v
+}
+
+// objInstanceEval runs the block with self as receiver and, for a class,
+// as the definee (instance_eval / class_eval with a block).
+func objInstanceEval(mrb *MrbState, self Value) Value {
+	blk := mrb.GetArgsBlock()
+	if blk.tt != MrbTTProc {
+		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1..3)")
+	}
+	tc := self.Class()
+	if tc == nil {
+		if sc, err := mrb.SingletonClass(self); err == nil {
+			tc = sc
+		}
+	}
+	v, err := mrb.CallProcUnder(blk.proc(), self, tc, []Value{self})
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return v
+}
+
+func objInspect(mrb *MrbState, self Value) Value {
+	b := self.basic()
+	if b == nil || b.iv == nil || len(b.iv.keys) == 0 || self.tt != MrbTTObject {
+		s, err := mrb.objAsString(self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.StrNewBytes(s)
+	}
+	var sb strings.Builder
+	sb.WriteString("#<")
+	sb.WriteString(mrb.ClassName(mrb.ObjClass(self)))
+	for i, k := range b.iv.keys {
+		if i == 0 {
+			sb.WriteByte(' ')
+		} else {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(mrb.Name(k))
+		sb.WriteByte('=')
+		sb.WriteString(mrb.inspectString(b.iv.vals[i]))
+	}
+	sb.WriteByte('>')
+	return mrb.StrNew(sb.String())
+}
+
+func objIsA(mrb *MrbState, self Value) Value {
+	c := mrb.GetArgsFirst().Class()
+	if c == nil {
+		return mrb.Raise(mrb.typeError, "class or module required")
+	}
+	return BoolValue(mrb.IsKindOf(self, c))
+}
+
+func objDup(mrb *MrbState, self Value) Value {
+	switch self.tt {
+	case MrbTTString:
+		return mrb.StrNewBytes(self.str().b)
+	case MrbTTArray:
+		return mrb.AryNewFrom(self.ary().a)
+	case MrbTTHash:
+		return mrb.hashDup(self)
+	case MrbTTObject:
+		o := &RObject{}
+		o.tt, o.c = MrbTTObject, mrb.ObjClass(self)
+		if src := self.basic().iv; src != nil {
+			o.iv = &ivTable{keys: append([]MrbSym(nil), src.keys...), vals: append([]Value(nil), src.vals...)}
+		}
+		return o.Value()
+	}
+	return self
+}

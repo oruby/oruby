@@ -1,0 +1,145 @@
+// Global variables, constants and class variables.
+// Port of: src/variable.c
+
+package pure
+
+// GVGet reads a global variable (mrb_gv_get).
+func (mrb *MrbState) GVGet(k MrbSym) Value {
+	x, _ := mrb.globals.get(k)
+	return x
+}
+
+// GVSet writes a global variable (mrb_gv_set).
+func (mrb *MrbState) GVSet(k MrbSym, v Value) { mrb.globals.set(k, v) }
+
+// ConstSet sets c::k (mrb_const_set); a class assigned to a constant takes
+// its name.
+func (mrb *MrbState) ConstSet(c *RClass, k MrbSym, v Value) {
+	if vc := v.Class(); vc != nil && vc.name == "" && vc.tt != MrbTTSClass {
+		if c == mrb.objectClass {
+			vc.name = mrb.Name(k)
+		} else {
+			vc.name = mrb.ClassName(c) + "::" + mrb.Name(k)
+		}
+	}
+	mrb.ivSetBasic(&c.RBasic, k, v)
+}
+
+// constGetOpt looks k up in c and its ancestors, then Object; undef if not
+// found.
+func (mrb *MrbState) constGetOpt(c *RClass, k MrbSym) Value {
+	for x := c; x != nil; x = x.super {
+		if v, ok := x.iv.get(k); ok {
+			return v
+		}
+	}
+	if c != nil && c.tt == MrbTTModule || c != nil && c.tt == MrbTTSClass {
+		if v, ok := mrb.objectClass.iv.get(k); ok {
+			return v
+		}
+	}
+	return undefValue
+}
+
+// ConstGet reads c::k (mrb_const_get), raising NameError when missing.
+func (mrb *MrbState) ConstGet(c *RClass, k MrbSym) (Value, error) {
+	v := mrb.constGetOpt(c, k)
+	if v.IsUndef() {
+		return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.constPath(c, k))
+	}
+	return v, nil
+}
+
+func (mrb *MrbState) constPath(c *RClass, k MrbSym) string {
+	if c == nil || c == mrb.objectClass {
+		return mrb.Name(k)
+	}
+	return mrb.ClassName(c) + "::" + mrb.Name(k)
+}
+
+// vmConstGet resolves a bare constant from the running frame: the lexical
+// scopes (each scope proc's class, innermost first), then the ancestry of
+// the innermost one, then Object (mrb_vm_const_get).
+func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
+	var cref *RClass
+	for p := ci.proc; p != nil; p = p.upper {
+		if !p.isScope() {
+			continue
+		}
+		tc := p.targetClass()
+		if tc == nil {
+			continue
+		}
+		if cref == nil {
+			cref = tc
+		}
+		if v, ok := tc.iv.get(k); ok {
+			return v, nil
+		}
+		if tc == mrb.objectClass {
+			break
+		}
+	}
+	if cref == nil {
+		cref = mrb.objectClass
+	}
+	if v := mrb.constGetOpt(cref, k); !v.IsUndef() {
+		return v, nil
+	}
+	if v, ok := mrb.objectClass.iv.get(k); ok {
+		return v, nil
+	}
+	return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(k))
+}
+
+// crefClass is the class a `def` or a constant assignment in the frame
+// targets (mrb_vm_cref_class / check_target_class).
+func (mrb *MrbState) crefClass(ci *CallInfo) *RClass {
+	for p := ci.proc; p != nil; p = p.upper {
+		if p.isScope() {
+			if tc := p.targetClass(); tc != nil {
+				return tc
+			}
+		}
+	}
+	if ci.tc != nil {
+		return ci.tc
+	}
+	return mrb.objectClass
+}
+
+// classVarBase finds the class whose class variables the frame uses.
+func (mrb *MrbState) classVarBase(ci *CallInfo) *RClass {
+	c := mrb.crefClass(ci)
+	for c != nil && (c.tt == MrbTTSClass || c.tt == MrbTTIClass) {
+		if c.tt == MrbTTSClass {
+			if ac := c.attached.Class(); ac != nil {
+				c = ac
+				continue
+			}
+		}
+		c = c.super
+	}
+	return c
+}
+
+func (mrb *MrbState) cvGet(ci *CallInfo, k MrbSym) (Value, error) {
+	c := mrb.classVarBase(ci)
+	for x := c; x != nil; x = x.super {
+		if v, ok := x.iv.get(k); ok {
+			return v, nil
+		}
+	}
+	return nilValue, mrb.errorf(mrb.nameError, "uninitialized class variable %s in %s", mrb.Name(k), mrb.ClassName(c))
+}
+
+func (mrb *MrbState) cvSet(ci *CallInfo, k MrbSym, v Value) {
+	c := mrb.classVarBase(ci)
+	for x := c; x != nil; x = x.super {
+		if _, ok := x.iv.get(k); ok {
+			x.iv.set(k, v)
+			return
+		}
+	}
+	mrb.ivSetBasic(&c.RBasic, k, v)
+}

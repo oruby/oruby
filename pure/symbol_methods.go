@@ -1,0 +1,25 @@
+// Ruby methods of Symbol.
+// Port of: src/symbol.c, mrbgems/mruby-symbol-ext
+
+package pure
+
+import "strings"
+
+func (mrb *MrbState) initSymbol() {
+	sy := mrb.symbolClass
+	mrb.DefineMethodV(sy, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.Name(self.Sym())) }, ArgsNone())
+	mrb.DefineMethodV(sy, "id2name", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.Name(self.Sym())) }, ArgsNone())
+	mrb.DefineMethodV(sy, "inspect", func(mrb *MrbState, self Value) Value {
+		return mrb.StrNew(symInspect(mrb.Name(self.Sym())))
+	}, ArgsNone())
+	mrb.DefineMethodV(sy, "to_sym", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(sy, "to_proc", func(mrb *MrbState, self Value) Value { return mrb.symbolProc(self.Sym()).Value() }, ArgsNone())
+	mrb.DefineMethodV(sy, "length", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.Name(self.Sym())))) }, ArgsNone())
+	mrb.DefineMethodV(sy, "<=>", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.tt != MrbTTSymbol {
+			return nilValue
+		}
+		return IntValue(int64(strings.Compare(mrb.Name(self.Sym()), mrb.Name(o.Sym()))))
+	}, ArgsReq(1))
+}

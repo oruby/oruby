@@ -1,0 +1,322 @@
+// Method and block calls from bytecode.
+// Port of: src/vm.c (OP_SEND, OP_SUPER, OP_BLKCALL, vm_call_proc, prepare_missing)
+
+package pure
+
+// send kinds: how a call site was written, for visibility checks.
+const (
+	sendNormal = iota // recv.m (SEND*)
+	sendSelf          // m / self.m (SSEND*, SUPER): private allowed
+	sendOp            // an operator instruction's fallback
+)
+
+// vmSend calls method mid on R[a] with the argument layout cc (n | k<<4)
+// (OP_SEND & co., L_SENDB_SYM).
+func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bool) int {
+	return mrb.vmSendFrom(kind, a, mid, cc, withBlock, nil)
+}
+
+func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBlock bool, superFrom *RClass) int {
+	c := mrb.c
+	ci := c.cis[c.ci]
+	regs := c.stack[ci.base:]
+	var bidx int
+	if cc < callMaxArgs {
+		bidx = a + int(cc) + 1
+	} else {
+		n := int(cc & 0xf)
+		nk := int(cc>>4) & 0xf
+		bidx = a + bidxOf(n, nk)
+		kidx := a + 1
+		if n == callMaxArgs {
+			kidx++
+		} else {
+			kidx += n
+		}
+		if nk == callMaxArgs {
+			if regs[kidx].tt != MrbTTHash {
+				v, err := mrb.convertType(regs[kidx], MrbTTHash, "Hash", "to_hash")
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					return stRaise
+				}
+				regs = c.stack[ci.base:]
+				regs[kidx] = v
+			}
+		} else if nk > 0 {
+			h := newHash(mrb)
+			for i := 0; i < nk; i++ {
+				h.set(mrb, regs[kidx+2*i], regs[kidx+2*i+1])
+			}
+			blkv := regs[bidx]
+			regs[kidx] = h.Value()
+			cc = uint16(n) | callMaxArgs<<4
+			nb := a + bidxOf(n, callMaxArgs)
+			regs[nb] = blkv
+			bidx = nb
+		}
+	}
+	var blk *RProc
+	if !withBlock {
+		regs[bidx] = nilValue
+	} else {
+		bv := regs[bidx]
+		if !bv.IsNil() && bv.tt != MrbTTProc {
+			v, err := mrb.toProc(bv)
+			if err != nil {
+				mrb.exc = mrb.errExc(err)
+				return stRaise
+			}
+			regs = c.stack[ci.base:]
+			regs[bidx] = v
+			bv = v
+		}
+		if bv.tt == MrbTTProc {
+			blk = bv.proc()
+		}
+	}
+
+	recv := regs[a]
+	var cls *RClass
+	if superFrom != nil {
+		cls = superFrom
+	} else {
+		cls = mrb.ClassOf(recv)
+	}
+	m, owner := mrb.FindMethod(cls, mid)
+	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
+	if !ok {
+		return stRaise
+	}
+	if !m.Defined() {
+		var err error
+		m, owner, err = mrb.prepareMissing(nci, recv, mid, superFrom != nil)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+		nci.tc = owner
+	} else if m.Vis != VisPublic && kind == sendNormal || m.Vis != VisPublic && kind == sendOp && !recv.Identical(regs[0]) {
+		if m.Vis == VisPrivate || !mrb.IsKindOf(ci.selfValue(c), realOwner(owner)) {
+			what := "private"
+			if m.Vis == VisProtected {
+				what = "protected"
+			}
+			mrb.exc = mrb.newExc(mrb.noMethodError, what+" method '"+mrb.Name(mid)+"' called for "+mrb.describeForError(recv)).basic()
+			return stRaise
+		}
+	}
+	return mrb.vmInvoke(nci, m, recv)
+}
+
+// vmInvoke runs method m in the frame just pushed: a bytecode method
+// becomes the current frame; a Go method runs to completion.
+func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
+	c := mrb.c
+	if m.Proc != nil && !m.Proc.isGo() {
+		p := m.Proc
+		ci.proc = p
+		ir := p.irep
+		n := int(ir.Nregs)
+		if n < 4 {
+			n = 4
+		}
+		c.stackExtend(ci.base, n)
+		ci.pc = 0
+		return stJump
+	}
+	fn := m.Func
+	if fn == nil && m.Proc != nil {
+		fn = m.Proc.fn
+		ci.proc = m.Proc
+	}
+	if m.Func != nil {
+		if err := mrb.checkArgc(ci, m.Aspec); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	c.stackExtend(ci.base, ciBidx(ci)+1)
+	res := mrb.callGo(fn, recv)
+	if mrb.exc != nil {
+		return stRaise
+	}
+	c = mrb.c
+	cur := c.cis[c.ci]
+	c.stack[cur.base] = res
+	mrb.cipop()
+	return stNext
+}
+
+// callGo runs a Go method, turning a Go panic into a Ruby exception.
+func (mrb *MrbState) callGo(fn MrbFuncV, self Value) (res Value) {
+	defer func() {
+		if r := recover(); r != nil {
+			if re, ok := r.(*RubyError); ok {
+				mrb.exc = re.exc
+			} else {
+				mrb.exc = mrb.newExc(mrb.runtimeError, "Go panic: "+toString(r)).basic()
+			}
+			res = nilValue
+		}
+	}()
+	return fn(mrb, self)
+}
+
+// checkArgc checks a Go method's argument count against its aspec
+// (check_argument_count).
+func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
+	argc := mrb.ciArgc(ci)
+	if ci.kw && aspec.key() == 0 && aspec.kdict() == 0 {
+		argc++
+	}
+	lo := aspec.req() + aspec.post()
+	hi := lo + aspec.opt()
+	if aspec.rest() != 0 {
+		hi = -1
+	}
+	if argc < lo || (hi >= 0 && argc > hi) {
+		return mrb.argnumErrorRange(argc, lo, hi)
+	}
+	return nil
+}
+
+// prepareMissing rewrites the frame to call method_missing(mid, *args)
+// (prepare_missing).
+func (mrb *MrbState) prepareMissing(ci *CallInfo, recv Value, mid MrbSym, isSuper bool) (Method, *RClass, error) {
+	mm := mrb.Intern("method_missing")
+	m, owner := mrb.FindMethod(mrb.ClassOf(recv), mm)
+	if !m.Defined() || m.Func != nil && owner == mrb.basicObjectClass {
+		if isSuper {
+			return Method{}, nil, mrb.errorf(mrb.noMethodError, "super: no superclass method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv))
+		}
+		return Method{}, nil, mrb.noMethodErr(recv, mid)
+	}
+	c := mrb.c
+	regs := c.stack[ci.base:]
+	args := mrb.frameArgs(ci)
+	kw := nilValue
+	if ci.kw {
+		kw = regs[mrb.kwIndex(ci)]
+	}
+	blk := regs[ciBidx(ci)]
+	all := make([]Value, 0, len(args)+1)
+	all = append(all, SymbolValue(mid))
+	all = append(all, args...)
+	c.stackExtend(ci.base, 4)
+	regs = c.stack[ci.base:]
+	regs[1] = mrb.AryNewFrom(all)
+	ci.n = callMaxArgs
+	if ci.kw {
+		regs[2] = kw
+		regs[3] = blk
+	} else {
+		regs[2] = blk
+	}
+	ci.mid = mm
+	return m, owner, nil
+}
+
+// vmBlkCall implements OP_BLKCALL: call the block in R[a] with b arguments.
+func (mrb *MrbState) vmBlkCall(a, argc int) int {
+	c := mrb.c
+	ci := c.cis[c.ci]
+	v := c.stack[ci.base+a]
+	if v.tt != MrbTTProc {
+		mrb.exc = mrb.newExc(mrb.typeError, "wrong type "+mrb.ClassName(mrb.ObjClass(v))+" (expected Proc)").basic()
+		return stRaise
+	}
+	nci, ok := mrb.cipush(a, cinfoNone, nil, nil, nil, 0, uint16(argc))
+	if !ok {
+		return stRaise
+	}
+	return mrb.vmCallProc(nci, v.proc(), argc+1)
+}
+
+// vmCallSelfProc implements OP_CALL: run the proc in R0 in place.
+func (mrb *MrbState) vmCallSelfProc() int {
+	c := mrb.c
+	ci := c.cis[c.ci]
+	v := c.stack[ci.base]
+	if v.tt != MrbTTProc {
+		mrb.exc = mrb.newExc(mrb.typeError, "wrong type (expected Proc)").basic()
+		return stRaise
+	}
+	return mrb.vmCallProc(ci, v.proc(), ciBidx(ci)+1)
+}
+
+// vmCallProc enters proc p in frame ci, whose arguments are in place
+// (vm_call_proc).
+func (mrb *MrbState) vmCallProc(ci *CallInfo, p *RProc, nargs int) int {
+	c := mrb.c
+	if p.env != nil {
+		ci.mid = p.env.mid
+	}
+	ci.tc = p.targetClass()
+	ci.proc = p
+	if p.isGo() {
+		c.stackExtend(ci.base, nargs+1)
+		res := mrb.callGo(p.fn, c.stack[ci.base])
+		if mrb.exc != nil {
+			return stRaise
+		}
+		cur := c.cis[c.ci]
+		if cur.cci == cinfoSkip || cur.cci == cinfoDirect {
+			// not reached from bytecode
+		}
+		c.stack[cur.base] = res
+		mrb.cipop()
+		return stNext
+	}
+	ir := p.irep
+	if nargs < int(ir.Nregs) {
+		c.stackExtend(ci.base, int(ir.Nregs))
+		clear(c.stack[ci.base+nargs : ci.base+int(ir.Nregs)])
+	}
+	if p.env != nil {
+		c.stack[ci.base] = p.env.get(0)
+	}
+	ci.pc = 0
+	return stJump
+}
+
+// vmSuper implements OP_SUPER.
+func (mrb *MrbState) vmSuper(a int, b uint16) int {
+	c := mrb.c
+	ci := c.cis[c.ci]
+	tc := ci.tc
+	mid := ci.mid
+	if mid == 0 || tc == nil {
+		mrb.exc = mrb.newExc(mrb.noMethodError, "super called outside of method").basic()
+		return stRaise
+	}
+	recv := c.stack[ci.base]
+	c.stack[ci.base+a] = recv
+	return mrb.vmSendFrom(sendSelf, a, mid, b, true, tc.super)
+}
+
+func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *CallInfo) {
+	vis := VisPublic
+	if target == mrb.objectClass && ci.proc != nil && ci.proc.upper == nil {
+		// a top-level def is private, as in CRuby
+		vis = VisPrivate
+	}
+	if mid == mrb.Intern("initialize") || mid == mrb.Intern("initialize_copy") || mid == mrb.Intern("respond_to_missing?") {
+		vis = VisPrivate
+	}
+	mrb.DefineMethodRaw(target, mid, Method{Proc: p, Vis: vis})
+	mrb.noteRedefinition(target, mid)
+}
+
+// noteRedefinition turns off the arithmetic fast paths once a core numeric
+// operator is redefined (mrb->bop_redefined).
+func (mrb *MrbState) noteRedefinition(target *RClass, mid MrbSym) {
+	if target != mrb.integerClass && target != mrb.floatClass && target != mrb.stringClass &&
+		target != mrb.arrayClass && target != mrb.hashClass && target != mrb.symbolClass {
+		return
+	}
+	switch mrb.Name(mid) {
+	case "+", "-", "*", "/", "==", "<", "<=", ">", ">=", "[]", "[]=":
+		mrb.bopRedefined = true
+	}
+}

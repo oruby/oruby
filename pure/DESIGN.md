@@ -1,0 +1,285 @@
+# oruby/pure: mruby in Go
+
+`pure` is the beginning of a pure Go port of mruby. It runs the bytecode
+mruby's own `mrbc` writes (RITE `0400`). It builds with `CGO_ENABLED=0` and
+cross-compiles, `js/wasm` included. This file covers what the port takes,
+what exists now, and the order to do the rest.
+
+## Verdict
+
+The port is worth doing, and bytecode is the right place to split it:
+
+- **The RITE format is self-contained.** A `.mrb` stores symbols by name and
+  literals by value. Nothing in it depends on presym ids, pointer layout or
+  boxing. `TestLoadDumpRoundTrip` loads mrbc output and writes it back
+  **byte for byte**, with and without debug info.
+- **Bytecode splits the work into parts that can be tested apart.** The VM
+  can be finished and checked against `mrbc` output before any compiler
+  work starts. A Go compiler can then be checked by comparing its ireps
+  with `mrbc`'s over the same corpus.
+- **Go removes whole subsystems instead of porting them:** `gc.c`, the arena,
+  write barriers, `mempool`, `khash`, `setjmp`/`longjmp` (`throw.h`), the
+  three boxing variants and presym.
+- **oruby's Go gems are already Go.** json, yaml, zlib, regexp, time,
+  sqlite and the other `gem/*` packages are cgo only because they call the
+  cgo API. Behind a shared API (below), they become cgo-free.
+
+## Size of the job
+
+| Area | C today | In Go |
+|------|---------|-------|
+| VM (`vm.c`) | 5.3k lines | **ported** (`vm*.go`, 2.0k) except fibers and refinements |
+| Loader/dumper (`load.c`, `dump.c`, `debug.c`) | 2.1k | **ported** (`rite_reader.go`, `rite_writer.go`, `irep.go`) |
+| Disassembler (`codedump.c`) | 0.7k | **ported** (`disasm.go`) |
+| Object model (`class.c`, `variable.c`, `object.c`, `proc.c`, `kernel.c`) | 10.3k | core done (`class.go`, `basic.go`, `object.go`, `proc.go`, `state_vars.go`); details pending |
+| Core types (`string.c`, `array.c`, `hash.c`, `numeric.c`, `range.c`, `symbol.c`, `error.c`) | 17.0k | subset (`*_methods.go`); Go stdlib (`strconv`, `math/big`, `unicode/utf8`) covers much |
+| GC (`gc.c`, `mempool.c`, `allocf.c`) | 3.1k | **not needed** (Go GC) |
+| mrblib (Ruby) | 10.4k lines Ruby | **runs as is**: compile with mrbc, load the `.mrb` |
+| mrbgems C (excluding compiler) | 54k | mostly Go stdlib; many gems are mostly mrblib Ruby |
+| Compiler: `codegen.c` + support | 12k | to port (see Parser) |
+| Parser: Prism | 24k C plus generated code | keep upstream C, without cgo (see Parser) |
+
+## What exists now (`pure/`)
+
+Files are organized the Go way: one file per type, named after it. A type's
+file holds the struct and its Go API; the Ruby-visible methods of the class
+go in `<type>_methods.go`. `MrbState` is the exception and spans several
+files by topic. Each file starts with a `// Port of:` line naming the mruby
+sources it follows, so `grep "Port of:.*hash.c"` finds the Go side when
+upstream changes.
+
+| File | Type / topic | Port of |
+|------|--------------|---------|
+| `value.go` | `Value`, `Type`; the zero `Value` is nil, `MRB_NO_BOXING` layout | `value.h`, `boxing_no.h` |
+| `basic.go` | `RBasic` (object header), instance variables | `object.h`, `variable.c` |
+| `object.go`, `object_methods.go` | `RObject`; `BasicObject`/`Object`/`Kernel` instance methods | `object.c`, `kernel.c` |
+| `kernel.go` | `Kernel` module functions (`puts`, `p`, `raise`, `loop`, …) | `kernel.c` |
+| `class.go`, `class_methods.go` | `RClass`, `Method`, method table and cache, singleton and include classes; `Module`/`Class` methods | `class.c` |
+| `aspec.go` | `MrbAspec`, `ArgsReq` & co. | `mruby.h`, `proc.h` |
+| `proc.go`, `proc_methods.go` | `RProc`, `REnv`, closures | `proc.c` |
+| `string.go`, `array.go`, `hash.go`, `range.go` (+ `_methods.go`) | `RString`, `RArray`, `RHash`, `RRange` | `string.c`, `array.c`, `hash.c`, `range.c` |
+| `numeric.go`, `numeric_methods.go`, `bigint.go` | Integer/Float arithmetic, `RBigint` (`math/big`) | `numeric.c`, `mruby-bigint` |
+| `symbol.go`, `symbol_methods.go`, `nil_bool_methods.go` | `MrbSym`, `SymbolTable`; Symbol, nil, true, false | `symbol.c`, `object.c` |
+| `exception.go`, `exception_methods.go` | `RException`, `RubyError`, `Raise*`, backtraces | `error.c`, `backtrace.c` |
+| `data.go`, `fiber.go` | `RData`, `RFiber` (stub) | `data.h`, `mruby-fiber` |
+| `opcode.go` | `Opcode`, `OpTable`, `Insn`, `Decode`; a test checks it against `ops.h` | `ops.h`, `opcode.h` |
+| `irep.go` | `Irep`, pool, catch table, debug info, line lookup | `irep.h`, `debug.c` |
+| `rite_reader.go`, `rite_writer.go` | `.mrb` IREP/DBG/LVAR sections; byte-exact round trip | `load.c`, `dump.c` |
+| `disasm.go` | an `mrbc -v` style listing | `codedump.c` |
+| `state.go`, `state_init.go`, `state_vars.go` | `MrbState`, core class bootstrap, globals/constants/class variables | `mruby.h`, `state.c`, `init.c`, `variable.c` |
+| `context.go` | `Context`, `CallInfo`, `cipush`/`cipop` | `mruby.h`, `vm.c` |
+| `vm.go`, `vm_send.go`, `vm_enter.go`, `vm_unwind.go`, `vm_fast.go` | dispatch loop; sends; argument layout; return/break/raise/ensure; fast paths | `vm.c` |
+| `funcall.go`, `args.go` | `Funcall`, `Yield`, `CallProc`, `TopRun`; `GetArgs*` for Go methods | `vm.c`, `class.c` (`mrb_get_args`) |
+
+### The VM
+
+- It runs every opcode in `ops.h`. A Ruby→Ruby call pushes a frame and
+  stays in the same loop, with no Go recursion, as `vm.c` does.
+- Catch handlers follow `vm.c`'s protocol. `rescue`, `ensure`, `retry`,
+  `return` and `break` through `ensure` (the RBreak tags BREAK, JUMP and
+  STOP) all work.
+- `break`, `next` and `return` work from blocks, including across Go
+  methods: `[..].each { break }`, where `each` is written in Go.
+- Arguments: optional, rest, post, keyword, `**kw` and block arguments.
+  Packed argument lists (n=15, k=15), `method_missing`, `super`/zsuper
+  (`ARGARY`), and Integer → Bigint overflow (`math/big`).
+- **Where vm.c longjmps, this code returns a status.** A Go method raises
+  with `return mrb.Raise(...)`: the exception is held as pending and the
+  loop unwinds once the method returns, like mruby's cfunc epilogue. Go
+  calling Ruby (`Funcall`, `Yield`) pushes a frame marked `cinfoDirect`.
+  The nested loop returns when that frame returns, or when an exception or
+  break unwinds past it, and the error comes back as a Go `error`.
+- Registers are addressed by index into the context stack. `REnv` reads
+  live slots through `(context, base)`, so growing the stack never needs
+  the `envadjust` fix-up.
+- A Go panic in a method becomes a Ruby `RuntimeError`.
+
+### Tests (`*_test.go`)
+
+The tests compile Ruby with the submodule's `mrbc`, then load and run the
+result. They cover classes, `super`, modules, constants, arguments, blocks,
+break/next/return, exceptions, `retry`, loops, bigints, floats, `send`,
+`method_missing`, singleton methods, hashes and strings. Every expected
+output has been checked against MRI 4.1 (mise `4.1.0-preview1`, the
+reference; not the `ruby` on PATH). The test uses that binary by default,
+and `RUBY` overrides it:
+
+```sh
+PURE_CHECK_MRI=1 go test ./pure/
+```
+
+Opcode and type-tag tables are checked against the C headers.
+
+### Speed (first cut, not tuned)
+
+fib(27), Apple M-series, timed inside the process:
+
+| Runtime | Time |
+|---------|------|
+| C mruby (same `.mrb`) | ~10 ms |
+| MRI 4.1.0-preview1 (interpreter; this build has no YJIT) | ~10 ms |
+| `pure` (same `.mrb`) | ~75 ms |
+
+`pure` is about 7–8× slower than both for now.
+
+The known costs, in the order to fix them:
+
+1. Operands are decoded every time an instruction runs. Predecoding each
+   irep once into a fixed-width `[]Insn` would remove this. Compatibility
+   is decided at load time, so this changes nothing on the format side.
+2. The method cache is one global map, emptied on every definition. It
+   should become per-call-site inline caches (keyed by irep and pc) with a
+   class serial.
+3. `regs` is resliced on every instruction.
+4. `vmExec` uses a `defer`, and `cipush` zeroes a whole struct.
+5. `Value` is 24 bytes. It could be 16 (pointer plus payload, with the tag
+   moved into the payload for immediates).
+
+The larger speedup is the AOT compiler (`compiler/`). Once it targets this
+runtime, compiled code calls Go functions directly instead of crossing cgo.
+
+## Bytecode compatibility and extension
+
+- **Loading** accepts RITE major `04` and any minor up to `00`, the same
+  rule as `load.c`. The reader stops at an unknown section, as C does. That
+  means an extra section placed before `END` (for example `ORBX`, holding
+  type hints for the AOT compiler or a source hash) **is ignored by C mruby
+  as well**. Extension data can travel in a `.mrb` that vanilla mruby still
+  runs.
+- **oruby's `mrbc` already extends in-band.** Its compat patches emit
+  `OP_DEBUG a, ORUBY_CHILLED_DEBUG_TAG, c` for chilled string literals, and
+  `SSEND … n=0` for a call that looks like a variable. In `pure`, each
+  `OP_DEBUG` tag goes to the handler registered for it
+  (`RegisterDebugTag`); a tag with no handler is a NOP. Vanilla mruby
+  prints these instructions, because `MRB_USE_DEBUG_HOOK` is off there.
+- **New instructions:** bytes 109–255 are free.
+  `RegisterOpcode(op, name, format, hook)` adds one, with
+  `EXT1`/`EXT2`/`EXT3` decoding included. C mruby cannot run such code. So
+  emit new opcodes only into binaries meant for `pure`, marked by the
+  header's compiler name, and keep portable hints in `OP_DEBUG` tags or an
+  extra section.
+
+## The four areas
+
+### 1. Parser (and compiler)
+
+mruby master parses with Prism (`mrbgems/mruby-compiler`), then generates
+code in `codegen.c` (7.5k lines, about 400 `PM_*` node cases). The plan,
+in order of payoff:
+
+1. **Now: mrbc as the build tool.** `.mrb` is the unit you ship: `oruby
+   build` already produces bytecode, so `pure` runs those programs as they
+   are. What is missing is runtime `eval`, `require "x.rb"`, ERB and YAML
+   code; those need the next steps.
+2. **Prism without cgo, from upstream C. Two options:**
+   - Prism's WASM build (its JavaScript binding uses one) run by `wazero`,
+     a pure Go WASM runtime.
+   - Prism transpiled to Go with `modernc.org/ccgo`, the tool behind
+     cgo-free SQLite.
+
+   Either way Prism stays upstream's code, so its Ruby semantics are exact.
+   The AST crosses over in Prism's serialization format. A Go deserializer
+   gets generated from `config.yml`, the same way Prism generates its
+   Java, JS and Rust deserializers. (`go-prism-serialize.c` already
+   compiles that serializer into libmruby.)
+3. **Port `codegen.c` to Go**, including oruby's codegen patches from
+   `scripts/mruby_vm_compat.rb`. Acceptance test: **identical ireps** to
+   `mrbc`'s for the ruby/spec and mruby test corpora, compared with
+   `DumpIrep`. The rewrites `prism.go` does today on source text (flip-flops,
+   `A::B ||=`, …) can become AST cases in the Go codegen instead.
+4. A native Go Prism port (24k lines plus templates) is optional and late.
+   Step 2 already makes the stack pure Go.
+
+### 2. VM runner
+
+Next steps, in order:
+
+1. **Run mruby's own mrblib.** Compile `mruby/mrblib/*.rb` and the mrblib
+   of each gem in the gembox with mrbc, embed the `.mrb` with `go:embed`,
+   and load it at `Open()`. That gives Enumerable, Comparable, most of
+   Array/Hash/String/Kernel in Ruby, and 10k lines of Ruby for free. The
+   C primitives those files call are the actual porting list.
+2. **Run mruby's test suite** (`mruby/test/t/*.rb` with `test/assert.rb`)
+   through mrbc and `pure`, to track a pass rate. Then run ruby/spec
+   through `scripts/spec_run.rb` the same way oruby does today.
+3. **Fibers.** The loop is not recursive for Ruby→Ruby calls, so a fiber
+   whose stack holds no Go frames is just a `Context` switch. A fiber that
+   yields from inside a Go method's `Yield` needs its own goroutine.
+   oruby's `fiber_go.go` already does goroutine fibers.
+4. **Smaller items:**
+   - default visibility after a bare `private`
+   - frame-local `$~`/`$_` (svars)
+   - refinements
+   - per-operator redefinition flags; one flag today
+   - constant inline cache
+   - interrupts for signals and `Timeout` (an atomic flag checked at
+     backward jumps and sends; `GoContext()` stays as it is)
+   - the call-depth limit
+   - `ObjectSpace` (a weak registry), finalizers (`runtime.AddCleanup`),
+     `WeakMap` (the `weak` package)
+5. **Speed**: the list above.
+
+### 3. Go package API
+
+`pure` uses oruby's names: `MrbState`, `Value`, `MrbSym`, `MrbAspec`,
+`ArgsReq`/`ArgsOpt`/…, `DefineClass`, `DefineMethod` (taking `MrbFuncT`),
+`DefineMethodV` (taking `MrbFuncV`), `Funcall`, `Yield`, `GetArgs*`,
+`Raise`/`RaiseError`, `IVGet`/`IVSet`, `ConstGet`/`ConstSet`, `ClassOf`,
+`RespondTo`. The usual gem pattern, `return mrb.Raise(mrb.EArgumentError(),
+msg)`, works unchanged. Differences that are inherent:
+
+- A class is `*RClass`, not a struct wrapping a C pointer.
+- Nothing is kept alive by hand: no `mrbProcs`/`classmap` pinning maps.
+- `MrbState` is still not goroutine-safe. `Inject` comes back as a channel
+  the loop polls at safe points.
+
+**To make one gem source build on both backends:**
+
+- Add a thin facade package, `rt`, holding type aliases and wrappers, with
+  one implementation per backend: the cgo root package by default, and
+  `pure` under build tag `oruby_pure`.
+- Gems import `rt`, not the root package.
+
+The 50 most-used calls cover nearly all gem code (counted over `gem/` and
+`goext/`). The top ones: `NilValue` 1003, `ArgsNone` 916, `Intern` 911,
+`StrNew` 794, `ArgsReq` 794, `Raise` 584, `Funcall` 572, `RaiseError` 523,
+`GetArgsFirst` 475, `Eval` 475, `GetArgs` 449. Port the gems in the order
+`make test` lists them, and use each gem's existing `_test.go` as its
+acceptance test.
+
+### 4. C API (later)
+
+Today `gem/capi` implements MRI's `ruby.h` over mruby's C API. Its headers
+are oruby's own, and `RSTRING_PTR` and the like are already **function
+calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
+
+- **`rb_*` functions** become cgo `//export` functions that call `pure`.
+  C extensions need cgo regardless; only programs that load them pay
+  for it.
+- **A `VALUE` keeps the word encoding it has now** (MRI immediates for
+  Fixnum, Symbol, nil, true and false). A heap object becomes a **handle**,
+  an index into a table, because cgo rules forbid storing Go pointers in C
+  memory.
+  - Handles made during one C call are freed when it returns, like JNI
+    local references.
+  - `rb_gc_register_address`, `rb_global_variable` and `dmark` turn
+    handles into global references.
+- **String and array memory** given to C is pinned with `runtime.Pinner`
+  for the length of the call. `RARRAY_PTR_USE` keeps its write-back
+  semantics.
+- **Not planned:** bridging *mruby's* `mruby.h` (C mrbgems) to `pure`.
+  Released Ruby gems ship MRI extensions, and the MRI layer is what
+  oruby already maintains.
+
+## Suggested order
+
+1. **mrblib on `pure`**, then mruby's `test/t` pass rate. This is mostly
+   porting C primitives from `string.c`, `array.c`, `hash.c`, `numeric.c`
+   and `kernel.c`, guided by test failures.
+2. **The `rt` facade**, then porting `gem/*` behind `oruby_pure`, so json,
+   yaml and the rest run without cgo.
+3. **Speed:** predecoding, inline caches, a smaller `Value`. Then point
+   `compiler/` (AOT) at `pure`.
+4. **Prism through wazero or ccgo, plus `codegen.go`**, giving runtime
+   `eval`, `require` of `.rb` files, ERB and YAML code without cgo.
+5. **The C-API bridge** over handles.

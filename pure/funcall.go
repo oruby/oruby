@@ -1,0 +1,232 @@
+// Running bytecode and calling Ruby from Go.
+// Port of: src/vm.c (mrb_funcall, mrb_yield, mrb_top_run), src/load.c (mrb_load_irep)
+
+package pure
+
+import (
+	"fmt"
+	"os"
+)
+
+// LoadIrepBytes reads a .mrb image and runs it at the top level
+// (mrb_load_irep_buf).
+func (mrb *MrbState) LoadIrepBytes(bin []byte) (Value, error) {
+	lb, err := ReadIrep(mrb.SymbolTable, bin)
+	if err != nil {
+		return nilValue, err
+	}
+	return mrb.RunIrep(lb.Irep)
+}
+
+// LoadIrepFile reads and runs a .mrb file.
+func (mrb *MrbState) LoadIrepFile(path string) (Value, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nilValue, err
+	}
+	return mrb.LoadIrepBytes(b)
+}
+
+// RunIrep runs a top-level irep with self = main (mrb_top_run).
+func (mrb *MrbState) RunIrep(ir *Irep) (Value, error) {
+	p := mrb.procAlloc(ir)
+	p.tc = mrb.objectClass
+	p.flags |= procScope
+	return mrb.TopRun(p, mrb.topSelf)
+}
+
+// TopRun runs proc p with the given self as a top-level program.
+func (mrb *MrbState) TopRun(p *RProc, self Value) (Value, error) {
+	c := mrb.c
+	var ci *CallInfo
+	saved := c.ci
+	if c.ci == 0 && c.cis[0].proc == nil {
+		ci = c.cis[0]
+		*ci = CallInfo{proc: p, tc: mrb.objectClass}
+	} else {
+		var ok bool
+		ci, ok = mrb.cipush(frameTop(c.cis[c.ci]), cinfoSkip, mrb.objectClass, p, nil, 0, 0)
+		if !ok {
+			return nilValue, mrb.takeError()
+		}
+	}
+	n := int(p.irep.Nregs)
+	c.stackExtend(ci.base, n+1)
+	clear(c.stack[ci.base : ci.base+n])
+	c.stack[ci.base] = self
+	ci.pc = 0
+	v := mrb.vmExec()
+	if saved == 0 {
+		// the root frame stays for the next run, emptied
+		c.ci = 0
+		c.cis[0].proc = nil
+		c.cis[0].env = nil
+	} else {
+		c.ci = saved
+	}
+	if err := mrb.takeError(); err != nil {
+		return nilValue, err
+	}
+	return v, nil
+}
+
+// Funcall calls a method by name (mrb_funcall).
+func (mrb *MrbState) Funcall(self Value, name string, args ...Value) (Value, error) {
+	return mrb.FuncallArgv(self, mrb.Intern(name), args, nil)
+}
+
+// FuncallArgv calls method mid with args and an optional block
+// (mrb_funcall_with_block). An exception comes back as a *RubyError.
+func (mrb *MrbState) FuncallArgv(self Value, mid MrbSym, args []Value, blk *RProc) (Value, error) {
+	m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	c := mrb.c
+	saved := c.ci
+	cur := c.cis[c.ci]
+	argc := len(args)
+	cc := uint16(argc)
+	if argc >= callMaxArgs {
+		cc = callMaxArgs
+	}
+	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, owner, nil, blk, mid, cc)
+	if !ok {
+		c.ci = saved
+		return nilValue, mrb.takeError()
+	}
+	c.stackExtend(ci.base, argc+3)
+	regs := c.stack[ci.base:]
+	regs[0] = self
+	blkv := nilValue
+	if blk != nil {
+		blkv = blk.Value()
+	}
+	if cc == callMaxArgs {
+		regs[1] = mrb.AryNewFrom(append([]Value(nil), args...))
+		regs[2] = blkv
+	} else {
+		copy(regs[1:], args)
+		regs[argc+1] = blkv
+	}
+	if !m.Defined() {
+		var err error
+		m, owner, err = mrb.prepareMissing(ci, self, mid, false)
+		if err != nil {
+			c.ci = saved
+			return nilValue, err
+		}
+		ci.tc = owner
+	}
+	return mrb.runFrame(ci, m, self, saved)
+}
+
+// runFrame runs method m in the frame ci that Go pushed.
+func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Value, error) {
+	c := mrb.c
+	if m.Proc != nil && !m.Proc.isGo() {
+		ci.proc = m.Proc
+		n := int(m.Proc.irep.Nregs)
+		c.stackExtend(ci.base, n+1)
+		ci.pc = 0
+		v := mrb.vmExec()
+		mrb.c.ci = saved
+		if err := mrb.takeError(); err != nil {
+			return nilValue, err
+		}
+		return v, nil
+	}
+	fn := m.Func
+	if fn == nil {
+		fn = m.Proc.fn
+		ci.proc = m.Proc
+	}
+	if m.Func != nil {
+		if err := mrb.checkArgc(ci, m.Aspec); err != nil {
+			c.ci = saved
+			return nilValue, err
+		}
+	}
+	v := mrb.callGo(fn, self)
+	mrb.c.ci = saved
+	if err := mrb.takeError(); err != nil {
+		return nilValue, err
+	}
+	return v, nil
+}
+
+// Yield calls a block with args (mrb_yield_argv).
+func (mrb *MrbState) Yield(blk Value, args ...Value) (Value, error) {
+	if blk.tt != MrbTTProc {
+		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
+	}
+	p := blk.proc()
+	self := nilValue
+	if p.env != nil {
+		self = p.env.get(0)
+	}
+	return mrb.CallProc(p, self, args, nil)
+}
+
+// CallProc calls proc p with self and args (mrb_yield_with_class).
+func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (Value, error) {
+	c := mrb.c
+	saved := c.ci
+	cur := c.cis[c.ci]
+	argc := len(args)
+	cc := uint16(argc)
+	if argc >= callMaxArgs {
+		cc = callMaxArgs
+	}
+	mid := MrbSym(0)
+	if p.env != nil {
+		mid = p.env.mid
+	}
+	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, p.targetClass(), p, blk, mid, cc)
+	if !ok {
+		c.ci = saved
+		return nilValue, mrb.takeError()
+	}
+	n := argc + 3
+	if p.irep != nil && int(p.irep.Nregs) > n {
+		n = int(p.irep.Nregs)
+	}
+	c.stackExtend(ci.base, n)
+	regs := c.stack[ci.base : ci.base+n]
+	clear(regs)
+	regs[0] = self
+	blkv := nilValue
+	if blk != nil {
+		blkv = blk.Value()
+	}
+	if cc == callMaxArgs {
+		regs[1] = mrb.AryNewFrom(append([]Value(nil), args...))
+		regs[2] = blkv
+	} else {
+		copy(regs[1:], args)
+		regs[argc+1] = blkv
+	}
+	if p.isGo() {
+		v := mrb.callGo(p.fn, self)
+		mrb.c.ci = saved
+		if err := mrb.takeError(); err != nil {
+			return nilValue, err
+		}
+		return v, nil
+	}
+	ci.pc = 0
+	v := mrb.vmExec()
+	mrb.c.ci = saved
+	if err := mrb.takeError(); err != nil {
+		return nilValue, err
+	}
+	return v, nil
+}
+
+func toString(v any) string { return fmt.Sprint(v) }
+
+func (mrb *MrbState) yieldOrRaise(blk Value, args ...Value) (Value, bool) {
+	v, err := mrb.Yield(blk, args...)
+	if err != nil {
+		mrb.RaiseError(err)
+		return nilValue, false
+	}
+	return v, true
+}

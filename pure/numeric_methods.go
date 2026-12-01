@@ -1,0 +1,249 @@
+// Ruby methods of Integer, Float and Numeric.
+// Port of: src/numeric.c, mrbgems/mruby-numeric-ext
+
+package pure
+
+import (
+	"math"
+	"math/big"
+	"strconv"
+)
+
+func (mrb *MrbState) initNumeric() {
+	ic, fc, nc := mrb.integerClass, mrb.floatClass, mrb.numericClass
+	for _, op := range []Opcode{OpADD, OpSUB, OpMUL, OpDIV} {
+		op := op
+		f := func(mrb *MrbState, self Value) Value { return mrb.numArith(op, self, mrb.GetArgsFirst()) }
+		mrb.DefineMethodV(ic, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
+		mrb.DefineMethodV(fc, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
+	}
+	for _, op := range []Opcode{OpEQ, OpLT, OpLE, OpGT, OpGE} {
+		op := op
+		f := func(mrb *MrbState, self Value) Value {
+			o := mrb.GetArgsFirst()
+			if v, ok := mrb.numCompare(op, self, o); ok {
+				return v
+			}
+			if op == OpEQ {
+				return falseValue
+			}
+			return mrb.Raisef(mrb.argumentError, "comparison of %s with %s failed",
+				mrb.ClassName(mrb.ObjClass(self)), mrb.inspectString(o))
+		}
+		mrb.DefineMethodV(ic, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
+		mrb.DefineMethodV(fc, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
+	}
+	cmp := func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		lt, ok1 := mrb.numCompare(OpLT, self, o)
+		eq, ok2 := mrb.numCompare(OpEQ, self, o)
+		if !ok1 || !ok2 {
+			return nilValue
+		}
+		switch {
+		case lt.Truthy():
+			return IntValue(-1)
+		case eq.Truthy():
+			return IntValue(0)
+		}
+		if self.tt == MrbTTFloat && math.IsNaN(self.Float()) || o.tt == MrbTTFloat && math.IsNaN(o.Float()) {
+			return nilValue
+		}
+		return IntValue(1)
+	}
+	mrb.DefineMethodV(ic, "<=>", cmp, ArgsReq(1))
+	mrb.DefineMethodV(fc, "<=>", cmp, ArgsReq(1))
+	mrb.DefineMethodV(ic, "eql?", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.tt != MrbTTInteger && o.tt != MrbTTBigInt {
+			return falseValue
+		}
+		return BoolValue(toBig(self).Cmp(toBig(o)) == 0)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "%", intMod, ArgsReq(1))
+	mrb.DefineMethodV(ic, "modulo", intMod, ArgsReq(1))
+	mrb.DefineMethodV(ic, "**", intPow, ArgsReq(1))
+	mrb.DefineMethodV(ic, "-@", func(mrb *MrbState, self Value) Value { return mrb.numArith(OpSUB, IntValue(0), self) }, ArgsNone())
+	mrb.DefineMethodV(ic, "&", intBitop('&'), ArgsReq(1))
+	mrb.DefineMethodV(ic, "|", intBitop('|'), ArgsReq(1))
+	mrb.DefineMethodV(ic, "^", intBitop('^'), ArgsReq(1))
+	mrb.DefineMethodV(ic, "<<", intBitop('<'), ArgsReq(1))
+	mrb.DefineMethodV(ic, ">>", intBitop('>'), ArgsReq(1))
+	mrb.DefineMethodV(ic, "to_s", intToS, ArgsOpt(1))
+	mrb.DefineMethodV(ic, "inspect", intToS, ArgsOpt(1))
+	mrb.DefineMethodV(ic, "to_i", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(ic, "to_f", func(mrb *MrbState, self Value) Value {
+		f, _ := new(big.Float).SetInt(toBig(self)).Float64()
+		return FloatValue(f)
+	}, ArgsNone())
+	mrb.DefineMethodV(ic, "chr", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes([]byte{byte(self.Int())}) }, ArgsNone())
+	mrb.DefineMethodV(ic, "hash", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(ic, "times", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		for i := int64(0); i < self.Int(); i++ {
+			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(ic, "upto", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		to := mrb.GetArgsFirst().Int()
+		for i := self.Int(); i <= to; i++ {
+			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "downto", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		to := mrb.GetArgsFirst().Int()
+		for i := self.Int(); i >= to; i-- {
+			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "succ", func(mrb *MrbState, self Value) Value { return mrb.numArith(OpADD, self, IntValue(1)) }, ArgsNone())
+	mrb.DefineMethodV(ic, "pred", func(mrb *MrbState, self Value) Value { return mrb.numArith(OpSUB, self, IntValue(1)) }, ArgsNone())
+	mrb.DefineMethodV(ic, "even?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 0) }, ArgsNone())
+	mrb.DefineMethodV(ic, "odd?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 1) }, ArgsNone())
+	mrb.DefineMethodV(ic, "zero?", func(mrb *MrbState, self Value) Value { return BoolValue(self.tt == MrbTTInteger && self.Int() == 0) }, ArgsNone())
+	mrb.DefineMethodV(ic, "abs", func(mrb *MrbState, self Value) Value {
+		return mrb.bigValue(new(big.Int).Abs(toBig(self)))
+	}, ArgsNone())
+
+	mrb.DefineMethodV(fc, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(FloatToS(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "inspect", func(mrb *MrbState, self Value) Value { return mrb.StrNew(FloatToS(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "to_f", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(fc, "to_i", floatToI, ArgsNone())
+	mrb.DefineMethodV(fc, "truncate", floatToI, ArgsNone())
+	mrb.DefineMethodV(fc, "floor", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Floor(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "ceil", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Ceil(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "round", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Round(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "nan?", func(mrb *MrbState, self Value) Value { return BoolValue(math.IsNaN(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "-@", func(mrb *MrbState, self Value) Value { return FloatValue(-self.Float()) }, ArgsNone())
+	mrb.DefineMethodV(fc, "%", func(mrb *MrbState, self Value) Value {
+		x, y := self.Float(), mrb.GetArgsFirst().Float()
+		m := math.Mod(x, y)
+		if m != 0 && (m < 0) != (y < 0) {
+			m += y
+		}
+		return FloatValue(m)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(fc, "**", func(mrb *MrbState, self Value) Value {
+		return FloatValue(math.Pow(self.Float(), mrb.GetArgsFirst().Float()))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(fc, "eql?", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		return BoolValue(o.tt == MrbTTFloat && o.Float() == self.Float())
+	}, ArgsReq(1))
+	mrb.DefineMethodV(nc, "integer?", func(mrb *MrbState, self Value) Value {
+		return BoolValue(self.tt == MrbTTInteger || self.tt == MrbTTBigInt)
+	}, ArgsNone())
+	mrb.ConstSet(fc, mrb.Intern("INFINITY"), FloatValue(math.Inf(1)))
+	mrb.ConstSet(fc, mrb.Intern("NAN"), FloatValue(math.NaN()))
+	mrb.ConstSet(fc, mrb.Intern("EPSILON"), FloatValue(2.220446049250313e-16))
+}
+
+func intMod(mrb *MrbState, self Value) Value {
+	y := mrb.GetArgsFirst()
+	if self.tt == MrbTTInteger && y.tt == MrbTTInteger {
+		b := y.Int()
+		if b == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		m := self.Int() % b
+		if m != 0 && (m < 0) != (b < 0) {
+			m += b
+		}
+		return IntValue(m)
+	}
+	if y.tt == MrbTTFloat {
+		x, f := numToF(self), y.Float()
+		m := math.Mod(x, f)
+		if m != 0 && (m < 0) != (f < 0) {
+			m += f
+		}
+		return FloatValue(m)
+	}
+	yb := toBig(y)
+	if yb == nil {
+		return mrb.Raise(mrb.typeError, "Integer can't be coerced")
+	}
+	if yb.Sign() == 0 {
+		return mrb.Raise(mrb.zeroDivError, "divided by 0")
+	}
+	m := new(big.Int).Mod(toBig(self), yb) // Euclidean, >= 0
+	if m.Sign() != 0 && yb.Sign() < 0 {
+		m.Add(m, yb)
+	}
+	return mrb.bigValue(m)
+}
+
+func intPow(mrb *MrbState, self Value) Value {
+	y := mrb.GetArgsFirst()
+	switch y.tt {
+	case MrbTTFloat:
+		return FloatValue(math.Pow(numToF(self), y.Float()))
+	case MrbTTInteger:
+		e := y.Int()
+		if e < 0 {
+			return FloatValue(math.Pow(numToF(self), float64(e)))
+		}
+		return mrb.bigValue(new(big.Int).Exp(toBig(self), big.NewInt(e), nil))
+	}
+	return mrb.Raise(mrb.typeError, "Integer can't be coerced")
+}
+
+func intBitop(op byte) MrbFuncV {
+	return func(mrb *MrbState, self Value) Value {
+		y := mrb.GetArgsFirst()
+		yb := toBig(y)
+		if yb == nil {
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
+		}
+		x := toBig(self)
+		z := new(big.Int)
+		switch op {
+		case '&':
+			z.And(x, yb)
+		case '|':
+			z.Or(x, yb)
+		case '^':
+			z.Xor(x, yb)
+		case '<':
+			if yb.Sign() >= 0 {
+				z.Lsh(x, uint(yb.Int64()))
+			} else {
+				z.Rsh(x, uint(-yb.Int64()))
+			}
+		case '>':
+			if yb.Sign() >= 0 {
+				z.Rsh(x, uint(yb.Int64()))
+			} else {
+				z.Lsh(x, uint(-yb.Int64()))
+			}
+		}
+		return mrb.bigValue(z)
+	}
+}
+
+func intToS(mrb *MrbState, self Value) Value {
+	base := 10
+	if a := mrb.GetArgs(); len(a) > 0 {
+		base = int(a[0].Int())
+		if base < 2 || base > 36 {
+			return mrb.Raisef(mrb.argumentError, "invalid radix %d", base)
+		}
+	}
+	if self.tt == MrbTTInteger {
+		return mrb.StrNew(strconv.FormatInt(self.Int(), base))
+	}
+	return mrb.StrNew(toBig(self).Text(base))
+}
+
+func floatToI(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Trunc(self.Float())) }

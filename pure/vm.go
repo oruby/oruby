@@ -1,0 +1,665 @@
+// The RiteVM interpreter loop, executing mruby bytecode as mrbc writes it.
+// Frames, registers and the catch-handler protocol follow vm.c; where vm.c
+// longjmps, this loop returns a status and the caller continues unwinding:
+//
+//   - a Ruby-to-Ruby call pushes a frame and keeps looping (no Go recursion);
+//   - a Go method is called directly; a raise in it is a pending exception
+//     (mrb.exc) that the loop unwinds once it returns;
+//   - Go calling Ruby (Funcall, Yield) pushes a frame marked cinfoDirect and
+//     runs a nested loop, which returns when that frame returns or an
+//     exception or break unwinds past it.
+//
+// The send, argument, unwind and fast-path helpers are in vm_*.go.
+// Port of: src/vm.c (mrb_vm_exec)
+
+package pure
+
+// OpHook implements an extension opcode (a byte >= NumOpcodes).
+type OpHook func(mrb *MrbState, ci *CallInfo, regs []Value, in Insn) error
+
+// DebugHook handles OP_DEBUG a,b,c whose b is the registered tag; oruby's
+// compiler emits tagged OP_DEBUG as an in-band extension (chilled strings).
+type DebugHook func(mrb *MrbState, ci *CallInfo, regs []Value, a uint32, c uint16) error
+
+type extOp struct {
+	name string
+	fmt  OperandFormat
+	hook OpHook
+}
+
+// RegisterOpcode adds an extension instruction. mruby's own opcodes cannot
+// be replaced; a compiler that emits op must agree on its operand format.
+func (mrb *MrbState) RegisterOpcode(op Opcode, name string, f OperandFormat, h OpHook) bool {
+	if op < NumOpcodes || h == nil {
+		return false
+	}
+	if mrb.opHooks == nil {
+		mrb.opHooks = make(map[Opcode]extOp)
+	}
+	mrb.opHooks[op] = extOp{name, f, h}
+	return true
+}
+
+// RegisterDebugTag routes OP_DEBUG instructions with b == tag to h.
+func (mrb *MrbState) RegisterDebugTag(tag uint16, h DebugHook) {
+	if mrb.debugHooks == nil {
+		mrb.debugHooks = make(map[uint16]DebugHook)
+	}
+	mrb.debugHooks[tag] = h
+}
+
+// loop statuses of the helpers the interpreter delegates to
+const (
+	stNext  = iota // continue with the next instruction of the current frame
+	stJump         // the current frame changed (pushed, popped, or pc moved)
+	stRaise        // mrb.exc holds an exception or break: unwind
+	stDone         // leave the loop (returned to Go, or unwound past it)
+)
+
+// fetch0 is fetch for an instruction without an OP_EXTn prefix.
+func fetch0(iseq []byte, pc int, f OperandFormat) (a uint32, b, c uint16, next int) {
+	switch f {
+	case FmtZ:
+		return 0, 0, 0, pc
+	case FmtB:
+		return uint32(iseq[pc]), 0, 0, pc + 1
+	case FmtBB:
+		return uint32(iseq[pc]), uint16(iseq[pc+1]), 0, pc + 2
+	case FmtBBB:
+		return uint32(iseq[pc]), uint16(iseq[pc+1]), uint16(iseq[pc+2]), pc + 3
+	case FmtBS:
+		return uint32(iseq[pc]), uint16(iseq[pc+1])<<8 | uint16(iseq[pc+2]), 0, pc + 3
+	case FmtBSS:
+		return uint32(iseq[pc]), uint16(iseq[pc+1])<<8 | uint16(iseq[pc+2]),
+			uint16(iseq[pc+3])<<8 | uint16(iseq[pc+4]), pc + 5
+	case FmtS:
+		return uint32(iseq[pc])<<8 | uint32(iseq[pc+1]), 0, 0, pc + 2
+	case FmtW:
+		return uint32(iseq[pc])<<16 | uint32(iseq[pc+1])<<8 | uint32(iseq[pc+2]), 0, 0, pc + 3
+	}
+	return 0, 0, 0, -1
+}
+
+// vmExec runs the current frame until it returns past a Go boundary
+// (cinfoDirect/cinfoSkip frame) or the root, or an exception escapes. The
+// result is the returned value; an escaping exception stays in mrb.exc.
+func (mrb *MrbState) vmExec() (result Value) {
+	c := mrb.c
+	ci := c.cis[c.ci]
+	irep := ci.proc.irep
+	var st int
+
+	// a Go panic in a method becomes a Ruby exception at the boundary
+	mrb.callDepth++
+	defer func() { mrb.callDepth-- }()
+
+	for {
+		iseq := irep.Iseq
+		pc := ci.pc
+		if pc >= len(iseq) {
+			// ran off the end (no RETURN): behave as RETNIL
+			st, result = mrb.vmReturn(c.ci, nilValue)
+			goto status
+		}
+		{
+			op := Opcode(iseq[pc])
+			pc++
+			var ext uint8
+			if op >= OpEXT1 && op <= OpEXT3 {
+				ext = uint8(op-OpEXT1) + 1
+				op = Opcode(iseq[pc])
+				pc++
+			}
+			var a uint32
+			var b, cc uint16
+			if op < NumOpcodes {
+				if ext == 0 {
+					a, b, cc, pc = fetch0(iseq, pc, OpTable[op].Format)
+				} else {
+					a, b, cc, pc = fetch(iseq, pc, OpTable[op].Format, ext)
+				}
+			} else if x, ok := mrb.opHooks[op]; ok {
+				a, b, cc, pc = fetch(iseq, pc, x.fmt, ext)
+			} else {
+				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), "unknown opcode "+op.String()).basic()
+				goto raise
+			}
+			if pc < 0 {
+				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), "truncated instruction").basic()
+				goto raise
+			}
+			ci.pc = pc
+			regs := c.stack[ci.base:]
+			ra := int(a)
+
+			switch op {
+			case OpNOP:
+			case OpMOVE:
+				regs[ra] = regs[b]
+			case OpLOADL:
+				p := &irep.Pool[b]
+				switch p.Type {
+				case PoolInt32, PoolInt64:
+					regs[ra] = IntValue(p.Int)
+				case PoolFloat:
+					regs[ra] = FloatValue(p.Float)
+				case PoolBigint:
+					regs[ra] = mrb.bigValue(p.BigInt())
+				default:
+					regs[ra] = nilValue
+				}
+			case OpLOADI8:
+				regs[ra] = IntValue(int64(b))
+			case OpLOADINEG:
+				regs[ra] = IntValue(-int64(b))
+			case OpLOADI__1, OpLOADI_0, OpLOADI_1, OpLOADI_2, OpLOADI_3, OpLOADI_4, OpLOADI_5, OpLOADI_6, OpLOADI_7:
+				regs[ra] = IntValue(int64(op) - int64(OpLOADI_0))
+			case OpLOADI16:
+				regs[ra] = IntValue(int64(int16(b)))
+			case OpLOADI32:
+				regs[ra] = IntValue(int64(int32(uint32(b)<<16 | uint32(cc))))
+			case OpLOADSYM:
+				regs[ra] = SymbolValue(irep.Syms[b])
+			case OpLOADNIL:
+				regs[ra] = nilValue
+			case OpLOADSELF:
+				regs[ra] = regs[0]
+			case OpLOADTRUE:
+				regs[ra] = trueValue
+			case OpLOADFALSE:
+				regs[ra] = falseValue
+			case OpGETGV, OpGETSV:
+				regs[ra] = mrb.GVGet(irep.Syms[b])
+			case OpSETGV, OpSETSV:
+				mrb.GVSet(irep.Syms[b], regs[ra])
+			case OpGETIV:
+				regs[ra] = mrb.IVGet(regs[0], irep.Syms[b])
+			case OpSETIV:
+				if err := mrb.IVSet(regs[0], irep.Syms[b], regs[ra]); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+			case OpGETCV:
+				v, err := mrb.cvGet(ci, irep.Syms[b])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				regs[ra] = v
+			case OpSETCV:
+				mrb.cvSet(ci, irep.Syms[b], regs[ra])
+			case OpGETCONST:
+				v, err := mrb.vmConstGet(ci, irep.Syms[b])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				regs[ra] = v
+			case OpSETCONST:
+				mrb.ConstSet(mrb.crefClass(ci), irep.Syms[b], regs[ra])
+			case OpGETMCNST:
+				cls := regs[ra].Class()
+				if cls == nil {
+					mrb.exc = mrb.newExc(mrb.typeError, mrb.inspectString(regs[ra])+" is not a class/module").basic()
+					goto raise
+				}
+				v, err := mrb.ConstGet(cls, irep.Syms[b])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				regs[ra] = v
+			case OpSETMCNST:
+				cls := regs[ra+1].Class()
+				if cls == nil {
+					mrb.exc = mrb.newExc(mrb.typeError, mrb.inspectString(regs[ra+1])+" is not a class/module").basic()
+					goto raise
+				}
+				mrb.ConstSet(cls, irep.Syms[b], regs[ra])
+			case OpGETUPVAR:
+				if e := uvenv(ci, int(cc)); e != nil {
+					regs[ra] = e.get(int(b))
+				} else {
+					regs[ra] = nilValue
+				}
+			case OpSETUPVAR:
+				if e := uvenv(ci, int(cc)); e != nil {
+					e.set(int(b), regs[ra])
+				}
+			case OpGETIDX:
+				if v, ok := mrb.fastAref(regs[ra], regs[ra+1]); ok {
+					regs[ra] = v
+					break
+				}
+				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false)
+				goto status
+			case OpGETIDX0:
+				if v, ok := mrb.fastAref(regs[b], IntValue(0)); ok {
+					regs[ra] = v
+					break
+				}
+				regs[ra] = regs[b]
+				regs[ra+1] = IntValue(0)
+				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false)
+				goto status
+			case OpSETIDX:
+				if mrb.fastAset(regs[ra], regs[ra+1], regs[ra+2]) {
+					break
+				}
+				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false)
+				goto status
+			case OpJMP:
+				ci.pc = pc + int(int16(a))
+			case OpJMPIF:
+				if regs[ra].Truthy() {
+					ci.pc = pc + int(int16(b))
+				}
+			case OpJMPNOT:
+				if !regs[ra].Truthy() {
+					ci.pc = pc + int(int16(b))
+				}
+			case OpJMPNIL:
+				if regs[ra].IsNil() {
+					ci.pc = pc + int(int16(b))
+				}
+			case OpJMPUW:
+				st = mrb.vmJumpUW(pc + int(int16(a)))
+				goto status
+			case OpEXCEPT:
+				regs[ra] = objValue(mrb.exc)
+				mrb.exc = nil
+			case OpRESCUE:
+				ec := regs[b].Class()
+				if ec == nil {
+					mrb.exc = mrb.newExc(mrb.typeError, "class or module required for rescue clause").basic()
+					goto raise
+				}
+				ex := regs[ra]
+				regs[b] = BoolValue(ex.tt != MrbTTBreak && mrb.IsKindOf(ex, ec))
+			case OpRAISEIF:
+				v := regs[ra]
+				if v.IsNil() {
+					mrb.exc = nil
+					break
+				}
+				mrb.exc = v.basic()
+				if v.tt == MrbTTBreak {
+					st, result = mrb.dispatchBreak()
+					goto status
+				}
+				goto raise
+			case OpMATCHERR:
+				if !regs[ra].Truthy() {
+					mrb.exc = mrb.newExc(mrb.errClass("NoMatchingPatternError", mrb.standardError), "pattern not matched").basic()
+					goto raise
+				}
+			case OpSSEND, OpSSENDB:
+				regs[ra] = regs[0]
+				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], cc, op == OpSSENDB)
+				goto status
+			case OpSSEND0:
+				regs[ra] = regs[0]
+				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], 0, false)
+				goto status
+			case OpSEND, OpSENDB:
+				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], cc, op == OpSENDB)
+				goto status
+			case OpSEND0:
+				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], 0, false)
+				goto status
+			case OpCALL:
+				st = mrb.vmCallSelfProc()
+				goto status
+			case OpBLKCALL:
+				st = mrb.vmBlkCall(ra, int(b))
+				goto status
+			case OpSUPER:
+				st = mrb.vmSuper(ra, b)
+				goto status
+			case OpARGARY:
+				if err := mrb.vmArgary(ci, regs, ra, b); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+			case OpENTER:
+				if err := mrb.vmEnter(ci, MrbAspec(a)); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+			case OpKEY_P:
+				kd := regs[enterKwpos(irep)]
+				ok := false
+				if kd.tt == MrbTTHash {
+					_, ok = kd.hash().get(mrb, SymbolValue(irep.Syms[b]))
+				}
+				regs[ra] = BoolValue(ok)
+			case OpKARG:
+				k := SymbolValue(irep.Syms[b])
+				kd := regs[enterKwpos(irep)]
+				if kd.tt != MrbTTHash {
+					mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
+					goto raise
+				}
+				v, ok := kd.hash().delete(mrb, k)
+				if !ok {
+					mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
+					goto raise
+				}
+				regs[ra] = v
+			case OpKEYEND:
+				kd := regs[enterKwpos(irep)]
+				if kd.tt == MrbTTHash && kd.hash().size() > 0 {
+					aspec := MrbAspec(uint32(iseq[1])<<16 | uint32(iseq[2])<<8 | uint32(iseq[3]))
+					if aspec.kdict() != 0 {
+						mrb.exc = mrb.newExc(mrb.argumentError, "no keywords accepted").basic()
+					} else {
+						mrb.exc = mrb.newExc(mrb.argumentError, "unknown keyword: "+mrb.inspectString(kd.hash().keyAt(0))).basic()
+					}
+					goto raise
+				}
+			case OpRETURN:
+				st, result = mrb.vmReturn(c.ci, regs[ra])
+				goto status
+			case OpRETSELF:
+				st, result = mrb.vmReturn(c.ci, regs[0])
+				goto status
+			case OpRETNIL:
+				st, result = mrb.vmReturn(c.ci, nilValue)
+				goto status
+			case OpRETTRUE:
+				st, result = mrb.vmReturn(c.ci, trueValue)
+				goto status
+			case OpRETFALSE:
+				st, result = mrb.vmReturn(c.ci, falseValue)
+				goto status
+			case OpRETURN_BLK:
+				st, result = mrb.vmReturnBlk(ra)
+				goto status
+			case OpBREAK:
+				st, result = mrb.vmBreak(ra)
+				goto status
+			case OpBLKPUSH:
+				v, err := mrb.vmBlkpush(ci, regs, b)
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				regs[ra] = v
+			case OpADD, OpSUB, OpMUL, OpDIV:
+				if v, ok := mrb.fastArith(op, regs[ra], regs[ra+1]); ok {
+					regs[ra] = v
+					if mrb.exc != nil {
+						goto raise
+					}
+					break
+				}
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false)
+				goto status
+			case OpADDI, OpSUBI:
+				aop := OpADD
+				if op == OpSUBI {
+					aop = OpSUB
+				}
+				if v, ok := mrb.fastArith(aop, regs[ra], IntValue(int64(b))); ok {
+					regs[ra] = v
+					break
+				}
+				regs[ra+1] = IntValue(int64(b))
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false)
+				goto status
+			case OpADDILV, OpSUBILV:
+				aop := OpADD
+				if op == OpSUBILV {
+					aop = OpSUB
+				}
+				if v, ok := mrb.fastArith(aop, regs[ra], IntValue(int64(cc))); ok {
+					regs[ra] = v
+					break
+				}
+				v, err := mrb.FuncallArgv(regs[ra], arithSym(mrb, aop), []Value{IntValue(int64(cc))}, nil)
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				c.stack[ci.base+ra] = v
+			case OpEQ, OpLT, OpLE, OpGT, OpGE:
+				if v, ok := mrb.fastCompare(op, regs[ra], regs[ra+1]); ok {
+					regs[ra] = v
+					break
+				}
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false)
+				goto status
+			case OpARRAY:
+				regs[ra] = mrb.AryNewFrom(regs[ra : ra+int(b)])
+			case OpARRAY2:
+				regs[ra] = mrb.AryNewFrom(regs[b : int(b)+int(cc)])
+			case OpARYCAT:
+				if regs[ra].IsNil() {
+					regs[ra] = mrb.AryNew()
+				}
+				splat, err := mrb.splat(regs[ra+1])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				if regs[ra].tt != MrbTTArray {
+					mrb.exc = mrb.newExc(mrb.typeError, "expected Array").basic()
+					goto raise
+				}
+				ary := regs[ra].ary()
+				ary.a = append(ary.a, splat.ary().a...)
+			case OpARYPUSH:
+				ary := regs[ra].ary()
+				ary.a = append(ary.a, regs[ra+1:ra+1+int(b)]...)
+			case OpARYSPLAT:
+				v, err := mrb.splat(regs[ra])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				regs[ra] = v
+			case OpAREF:
+				v := regs[b]
+				if v.tt == MrbTTArray {
+					regs[ra] = aryEntry(v.ary().a, int(cc))
+				} else if cc == 0 {
+					regs[ra] = v
+				} else {
+					regs[ra] = nilValue
+				}
+			case OpASET:
+				ary := regs[b].ary()
+				mrb.arySet(ary, int(cc), regs[ra])
+			case OpAPOST:
+				regs[ra] = mrb.vmApost(regs[ra], regs[ra:], int(b), int(cc))
+			case OpINTERN:
+				regs[ra] = SymbolValue(mrb.InternBytes(regs[ra].Bytes()))
+			case OpSYMBOL:
+				regs[ra] = SymbolValue(mrb.InternBytes(irep.Pool[b].Str))
+			case OpSTRING:
+				regs[ra] = mrb.StrNewBytes(irep.Pool[b].Str)
+			case OpSTRCAT:
+				s, err := mrb.objAsString(regs[ra+1])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				regs = c.stack[ci.base:]
+				dst := regs[ra]
+				if dst.tt != MrbTTString {
+					mrb.exc = mrb.newExc(mrb.typeError, "expected String").basic()
+					goto raise
+				}
+				dst.str().b = append(dst.str().b, s...)
+			case OpHASH:
+				h := newHash(mrb)
+				for i := 0; i < int(b); i++ {
+					h.set(mrb, regs[ra+2*i], regs[ra+2*i+1])
+				}
+				regs[ra] = h.Value()
+			case OpHASHADD:
+				h := regs[ra].hash()
+				for i := 0; i < int(b); i++ {
+					h.set(mrb, regs[ra+1+2*i], regs[ra+2+2*i])
+				}
+			case OpHASHCAT:
+				src := regs[ra+1]
+				if src.IsNil() {
+					break
+				}
+				if src.tt != MrbTTHash {
+					v, err := mrb.convertType(src, MrbTTHash, "Hash", "to_hash")
+					if err != nil {
+						mrb.exc = mrb.errExc(err)
+						goto raise
+					}
+					src = v
+					regs = c.stack[ci.base:]
+				}
+				h := regs[ra].hash()
+				src.hash().each(func(k, v Value) bool { h.set(mrb, k, v); return true })
+			case OpLAMBDA, OpBLOCK, OpMETHOD:
+				flags := opLLambda
+				if op == OpBLOCK {
+					flags = opLBlock
+				} else if op == OpMETHOD {
+					flags = opLMethod
+				}
+				regs[ra] = mrb.makeProc(ci, irep.Reps[b], flags).Value()
+			case OpRANGE_INC, OpRANGE_EXC:
+				regs[ra] = mrb.RangeNew(regs[ra], regs[ra+1], op == OpRANGE_EXC)
+			case OpOCLASS:
+				regs[ra] = mrb.objectClass.Value()
+			case OpCLASS:
+				base := regs[ra]
+				if base.IsNil() {
+					base = mrb.crefClass(ci).Value()
+				}
+				k, err := mrb.defineClassVM(base, regs[ra+1], irep.Syms[b])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				c.stack[ci.base+ra] = k.Value()
+			case OpMODULE:
+				base := regs[ra]
+				if base.IsNil() {
+					base = mrb.crefClass(ci).Value()
+				}
+				k, err := mrb.defineModuleVM(base, irep.Syms[b])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				regs[ra] = k.Value()
+			case OpEXEC:
+				cls := regs[ra].Class()
+				p := mrb.procAlloc(irep.Reps[b])
+				p.upper = ci.proc
+				p.tc = cls
+				p.flags |= procScope | procCref
+				nci, ok := mrb.cipush(ra, cinfoNone, cls, p, nil, 0, 0)
+				if !ok {
+					goto raise
+				}
+				nir := p.irep
+				c.stackExtend(nci.base, int(nir.Nregs))
+				clear(c.stack[nci.base+1 : nci.base+int(nir.Nregs)])
+				nci.pc = 0
+				st = stJump
+				goto status
+			case OpDEF:
+				target := regs[ra].Class()
+				p := regs[ra+1].proc()
+				mid := irep.Syms[b]
+				mrb.defineMethodVM(target, mid, p, ci)
+				regs[ra] = SymbolValue(mid)
+			case OpTDEF:
+				target := mrb.crefClass(ci)
+				mid := irep.Syms[b]
+				p := mrb.makeProc(ci, irep.Reps[cc], opLMethod)
+				mrb.defineMethodVM(target, mid, p, ci)
+				regs[ra] = SymbolValue(mid)
+			case OpSDEF:
+				sc, err := mrb.SingletonClass(regs[ra])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				mid := irep.Syms[b]
+				p := mrb.makeProc(ci, irep.Reps[cc], opLMethod)
+				mrb.DefineMethodRaw(sc, mid, Method{Proc: p})
+				regs[ra] = SymbolValue(mid)
+			case OpALIAS:
+				if err := mrb.AliasMethod(mrb.crefClass(ci), irep.Syms[a], irep.Syms[b]); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+			case OpUNDEF:
+				mrb.UndefMethod(mrb.crefClass(ci), irep.Syms[a])
+			case OpSCLASS:
+				sc, err := mrb.SingletonClass(regs[ra])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				regs[ra] = sc.Value()
+			case OpTCLASS:
+				regs[ra] = mrb.crefClass(ci).Value()
+			case OpDEBUG:
+				if h, ok := mrb.debugHooks[b]; ok {
+					if err := h(mrb, ci, regs, a, cc); err != nil {
+						mrb.exc = mrb.errExc(err)
+						goto raise
+					}
+				}
+			case OpERR:
+				mrb.exc = mrb.newExc(mrb.localJumpError, string(irep.Pool[a].Str)).basic()
+				goto raise
+			case OpSTOP:
+				st, result = mrb.vmStop()
+				goto status
+			default:
+				x := mrb.opHooks[op]
+				in := Insn{Op: op, A: a, B: b, C: cc, Ext: ext, Next: pc}
+				if err := x.hook(mrb, ci, regs, in); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				if mrb.exc != nil {
+					goto raise
+				}
+			}
+			continue
+		}
+
+	status:
+		switch st {
+		case stNext, stJump:
+			c = mrb.c
+			ci = c.cis[c.ci]
+			irep = ci.proc.irep
+			continue
+		case stDone:
+			return result
+		case stRaise:
+			goto raise
+		}
+
+	raise:
+		if mrb.exc != nil && mrb.exc.tt == MrbTTBreak {
+			st, result = mrb.dispatchBreak()
+		} else {
+			st = mrb.vmUnwindRaise()
+		}
+		if st == stDone {
+			return nilValue
+		}
+		if st == stRaise {
+			goto raise
+		}
+		c = mrb.c
+		ci = c.cis[c.ci]
+		irep = ci.proc.irep
+	}
+}

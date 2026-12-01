@@ -1,0 +1,272 @@
+package pure
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var runTests = []struct{ name, src, want string }{
+	{"fib", `def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(20)`, "6765\n"},
+	{"literals", `p 1, -3, 300, 70000, 1.5, 1e100, :s, "a\n", nil, true, [1, [2]], {a: 1, "b" => 2}, 1..3`,
+		"1\n-3\n300\n70000\n1.5\n1.0e+100\n:s\n\"a\\n\"\nnil\ntrue\n[1, [2]]\n{a: 1, \"b\" => 2}\n1..3\n"},
+	{"bigint", `x = 2**64; p x, x * x, 10**20 / 3, -(2**70) / 7`,
+		"18446744073709551616\n340282366920938463463374607431768211456\n33333333333333333333\n-168655945816773043347\n"},
+	{"overflow", `p 9223372036854775807 + 1, -9223372036854775808 - 1, 3037000500 * 3037000500`,
+		"9223372036854775808\n-9223372036854775809\n9223372037000250000\n"},
+	{"class", `
+class Animal
+  attr_reader :name
+  def initialize(name) = @name = name
+  def to_s = "#{self.class.name}(#{@name})"
+  def speak = "..."
+end
+class Dog < Animal
+  def speak = "Woof from #{name}, not #{super}"
+end
+d = Dog.new("Rex")
+puts d, d.speak, Dog.superclass, Dog.ancestors.include?(Kernel)
+`, "Dog(Rex)\nWoof from Rex, not ...\nAnimal\ntrue\n"},
+	{"args", `
+def m(a, b = 2, *r, c, k: 5, **o, &blk) = [a, b, r, c, k, o, blk&.call]
+p m(1, 9)
+p m(1, 2, 3, 4, 5, k: 6, z: 7) { :b }
+def opt(a, b = a * 2, c = b + 1) = [a, b, c]
+p opt(1), opt(1, 5), opt(1, 5, 0)
+`, "[1, 2, [], 9, 5, {}, nil]\n[1, 2, [3, 4], 5, 6, {z: 7}, :b]\n[1, 2, 3]\n[1, 5, 6]\n[1, 5, 0]\n"},
+	{"blocks", `
+def twice = [yield(1), yield(2)]
+p twice { |x| x * 10 }
+a = []
+[1, 2, 3].each { |x| a << x * x }
+p a, (1..4).to_a.map { _1 + 1 }
+sum = 0
+3.times { |i| sum += i }
+p sum
+p [[1, 2], [3, 4]].map { |x, y| x + y }
+counter = 0
+inc = -> { counter += 1 }
+inc.(); inc.call
+p counter
+`, "[10, 20]\n[1, 4, 9]\n[2, 3, 4, 5]\n3\n[3, 7]\n2\n"},
+	{"break-next-return", `
+r = [1, 2, 3, 4].each { |x| break x * 100 if x == 3 }
+p r
+p [1, 2, 3].map { |x| next 0 if x == 2; x }
+def find = [5, 6, 7].each { |x| return x if x > 5 }
+p find
+def yb = yield
+p(yb { break 42 })
+`, "300\n[1, 0, 3]\n6\n42\n"},
+	{"exceptions", `
+class MyErr < StandardError; end
+def f
+  raise MyErr, "boom"
+rescue ArgumentError
+  :wrong
+rescue MyErr => e
+  "caught #{e.message} #{e.class}"
+ensure
+  puts "ensure"
+end
+puts f
+begin
+  [1].each { |x| raise "in block" }
+rescue => e
+  p e
+end
+def g
+  return 1
+ensure
+  puts "g-ensure"
+end
+p g
+x = begin; no_such_method_xyz(1); rescue NoMethodError => e; e.class; end
+p x
+begin; nil.foo; rescue NoMethodError => e; puts e.message; end
+begin; 1 / 0; rescue ZeroDivisionError => e; puts e.message; end
+p((begin; raise "a"; rescue; retry_ok = true; end))
+`, "ensure\ncaught boom MyErr\n#<RuntimeError: in block>\ng-ensure\n1\nNoMethodError\nundefined method 'foo' for nil\ndivided by 0\ntrue\n"},
+	{"loops", `
+i = 0
+while i < 5
+  i += 1
+  next if i == 2
+  break if i == 4
+end
+p i
+r = 0
+for k in 1..3 do r += k end
+p r
+x = 0
+begin
+  x += 1
+  raise "e" if x < 3
+rescue
+  retry
+end
+p x
+p (loop do break :out end)
+`, "4\n6\n3\n:out\n"},
+	{"modules-consts", `
+module Greet
+  HELLO = "hi"
+  def greet = "#{HELLO} #{name}"
+end
+class P
+  include Greet
+  def name = "pat"
+end
+p P.new.greet, Greet::HELLO, P.include?(Greet)
+module Outer; X = 1; class Inner; def x = X; end; end
+p Outer::Inner.new.x
+`, "\"hi pat\"\n\"hi\"\ntrue\n1\n"},
+	{"strings-hashes", `
+s = "abc"
+s << "def"
+p s.length, s.upcase, s.reverse, "#{s}-#{1 + 1}", "x" * 3
+h = Hash.new(0)
+"a b a c a".split.each { |w| h[w] += 1 }
+p h, h.keys, h["a"], h.fetch("b")
+p [3, 1, 2].sort, [1, 2, 3].inject(:+), [1, 2, 3].reduce { |a, b| a * b }
+`, "6\n\"ABCDEF\"\n\"fedcba\"\n\"abcdef-2\"\n\"xxx\"\n{\"a\" => 3, \"b\" => 1, \"c\" => 1}\n[\"a\", \"b\", \"c\"]\n3\n1\n[1, 2, 3]\n6\n6\n"},
+	{"method-missing-send", `
+class Dyn
+  def method_missing(name, *args) = "#{name}:#{args.inspect}"
+  def respond_to_missing?(n, p = false) = true
+end
+p Dyn.new.hello(1, 2)
+p 5.send(:+, 3), [1, 2].map(&:to_s)
+`, "\"hello:[1, 2]\"\n8\n[\"1\", \"2\"]\n"},
+	{"singleton-and-class-methods", `
+class K
+  def self.make = new
+  class << self
+    def kind = :k
+  end
+end
+o = Object.new
+def o.hi = :hi
+p K.make.class, K.kind, o.hi
+`, "K\n:k\n:hi\n"},
+	{"floats", `p 0.1 + 0.2, 1.0 / 3, 2.0 ** 0.5, 1e16, 1e15, 0.0001, 0.00001, -0.0, 7 / 2, -7 / 2, 7 % -3, 10.0.to_i`,
+		"0.30000000000000004\n0.3333333333333333\n1.4142135623730951\n1.0e+16\n1.0e+15\n0.0001\n1.0e-05\n-0.0\n3\n-4\n-2\n10\n"},
+}
+
+func TestRunPrograms(t *testing.T) {
+	for _, tc := range runTests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := run(t, tc.src)
+			if err != nil {
+				t.Fatalf("error: %v\noutput so far:\n%s", err, got)
+			}
+			if got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestExpectationsMatchMRI runs the programs under MRI 4.1, the reference
+// (opt-in with PURE_CHECK_MRI=1; RUBY overrides the binary), so the
+// expected outputs are CRuby's, not ours. Not the `ruby` on PATH.
+func TestExpectationsMatchMRI(t *testing.T) {
+	if os.Getenv("PURE_CHECK_MRI") == "" {
+		t.Skip("set PURE_CHECK_MRI=1 (and RUBY) to compare with MRI")
+	}
+	ruby := os.Getenv("RUBY")
+	if ruby == "" {
+		home, _ := os.UserHomeDir()
+		ruby = filepath.Join(home, ".local/share/mise/installs/ruby/4.1.0-preview1/bin/ruby")
+	}
+	if _, err := os.Stat(ruby); err != nil {
+		t.Skipf("MRI 4.1 not found at %s (set RUBY)", ruby)
+	}
+	for _, tc := range runTests {
+		out, err := exec.Command(ruby, "-e", tc.src).CombinedOutput()
+		if err != nil || string(out) != tc.want {
+			t.Errorf("%s: MRI says (%v):\n%s\nwant:\n%s", tc.name, err, out, tc.want)
+		}
+	}
+}
+
+func TestUncaughtException(t *testing.T) {
+	_, err := run(t, "def f = raise(ArgumentError, 'bad')\nf")
+	if err == nil || err.Error() != "bad (ArgumentError)" {
+		t.Fatalf("err = %v", err)
+	}
+	re := err.(*RubyError)
+	bt := re.Exception().exc().backtrace
+	if bt.tt != MrbTTArray || len(bt.ary().a) < 2 || !strings.Contains(bt.ary().a[0].String(), "t.rb:1") {
+		t.Errorf("backtrace = %v", bt.Array())
+	}
+}
+
+func TestGoMethodsAndCallbacks(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	var out bytes.Buffer
+	mrb.Stdout = &out
+	calc := mrb.DefineClass("Calc", nil)
+	mrb.DefineMethodV(calc, "twice", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.Yield(mrb.GetArgsBlock(), mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.numArith(OpMUL, v, IntValue(2))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(calc, "fail", func(mrb *MrbState, self Value) Value {
+		return mrb.Raise(mrb.EArgumentError(), "from Go")
+	}, ArgsNone())
+	bin := compile(t, `
+c = Calc.new
+p c.twice(20) { |x| x + 1 }
+p c.twice(1) { |x| break :broke }
+begin; c.fail; rescue ArgumentError => e; p e.message; end
+begin; c.twice; rescue ArgumentError => e; p e.message; end
+def ruby_side(a, b) = a * b
+`, false)
+	if _, err := mrb.LoadIrepBytes(bin); err != nil {
+		t.Fatal(err)
+	}
+	want := "42\n:broke\n\"from Go\"\n\"wrong number of arguments (given 0, expected 1)\"\n"
+	if out.String() != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
+	}
+	v, err := mrb.Funcall(mrb.TopSelf(), "ruby_side", IntValue(6), IntValue(7))
+	if err != nil || v.Int() != 42 {
+		t.Errorf("Funcall = %v, %v", v.Int(), err)
+	}
+}
+
+func TestExtensionOpcodeAndDebugTag(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	// a hand-assembled irep: R1 = 41; EXTOP R1 (R1 += 1); RETURN R1
+	const opInc = Opcode(200)
+	ok := mrb.RegisterOpcode(opInc, "INC", FmtB, func(mrb *MrbState, ci *CallInfo, regs []Value, in Insn) error {
+		regs[in.A] = IntValue(regs[in.A].Int() + 1)
+		return nil
+	})
+	if !ok || mrb.RegisterOpcode(OpADD, "X", FmtB, nil) {
+		t.Fatal("RegisterOpcode")
+	}
+	seen := false
+	mrb.RegisterDebugTag(7, func(mrb *MrbState, ci *CallInfo, regs []Value, a uint32, c uint16) error {
+		seen = a == 1 && c == 3
+		return nil
+	})
+	ir := &Irep{Nlocals: 1, Nregs: 3, Iseq: []byte{
+		byte(OpLOADI8), 1, 41,
+		byte(opInc), 1,
+		byte(OpDEBUG), 1, 7, 3,
+		byte(OpRETURN), 1,
+	}}
+	v, err := mrb.RunIrep(ir)
+	if err != nil || v.Int() != 42 || !seen {
+		t.Fatalf("v=%d err=%v seen=%v", v.Int(), err, seen)
+	}
+}

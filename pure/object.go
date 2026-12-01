@@ -1,0 +1,150 @@
+// RObject and the conversions every object supports.
+// Port of: src/object.c, include/mruby/object.h
+
+package pure
+
+// RObject is a plain object (struct RObject).
+type RObject struct {
+	RBasic
+}
+
+func (o *RObject) Value() Value { return objValue(&o.RBasic) }
+
+// Instantiate allocates an instance of c and calls initialize (Class#new).
+func (mrb *MrbState) allocObject(c *RClass) Value {
+	switch {
+	case mrb.includes(c, mrb.exceptionClass):
+		e := &RException{}
+		e.tt, e.c = MrbTTException, c
+		return e.Value()
+	case mrb.includes(c, mrb.stringClass):
+		s := &RString{}
+		s.tt, s.c = MrbTTString, c
+		return s.Value()
+	case mrb.includes(c, mrb.arrayClass):
+		a := &RArray{}
+		a.tt, a.c = MrbTTArray, c
+		return a.Value()
+	case mrb.includes(c, mrb.hashClass):
+		h := newHash(mrb)
+		h.c = c
+		return h.Value()
+	}
+	o := &RObject{}
+	o.tt, o.c = MrbTTObject, c
+	return o.Value()
+}
+
+// eql is Object#eql? for hash keys.
+func (mrb *MrbState) eql(a, b Value) bool {
+	if a.Identical(b) {
+		return true
+	}
+	if a.tt != b.tt {
+		return false
+	}
+	switch a.tt {
+	case MrbTTString:
+		return string(a.str().b) == string(b.str().b)
+	case MrbTTArray:
+		x, y := a.ary().a, b.ary().a
+		if len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !mrb.eql(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case MrbTTFloat:
+		return a.Float() == b.Float()
+	}
+	if v, err := mrb.Funcall(a, "eql?", b); err == nil {
+		return v.Truthy()
+	}
+	return false
+}
+
+// convertType calls method to convert v to type tt (mrb_convert_type).
+func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value, error) {
+	if v.tt == tt {
+		return v, nil
+	}
+	if !mrb.RespondTo(v, mrb.Intern(method)) {
+		return nilValue, mrb.errorf(mrb.typeError, "no implicit conversion of %s into %s", mrb.typeNameForError(v), tname)
+	}
+	r, err := mrb.Funcall(v, method)
+	if err != nil {
+		return nilValue, err
+	}
+	if r.tt != tt {
+		return nilValue, mrb.errorf(mrb.typeError, "can't convert %s to %s", mrb.ClassName(mrb.ObjClass(v)), tname)
+	}
+	return r, nil
+}
+
+func (mrb *MrbState) typeNameForError(v Value) string {
+	switch {
+	case v.IsNil():
+		return "nil"
+	case v.tt == MrbTTTrue:
+		return "true"
+	case v.IsFalse():
+		return "false"
+	}
+	return mrb.ClassName(mrb.ObjClass(v))
+}
+
+// objAsString is the to_s of string interpolation (mrb_obj_as_string).
+func (mrb *MrbState) objAsString(v Value) ([]byte, error) {
+	if v.tt == MrbTTString {
+		return v.str().b, nil
+	}
+	r, err := mrb.Funcall(v, "to_s")
+	if err != nil {
+		return nil, err
+	}
+	if r.tt == MrbTTString {
+		return r.str().b, nil
+	}
+	return []byte(mrb.anyToS(v)), nil
+}
+
+// ToS returns v.to_s as a Go string.
+func (mrb *MrbState) ToS(v Value) (string, error) {
+	b, err := mrb.objAsString(v)
+	return string(b), err
+}
+
+// Inspect returns v.inspect as a Go string.
+func (mrb *MrbState) Inspect(v Value) (string, error) {
+	r, err := mrb.Funcall(v, "inspect")
+	if err != nil {
+		return "", err
+	}
+	if r.tt == MrbTTString {
+		return r.String(), nil
+	}
+	return mrb.anyToS(v), nil
+}
+
+// inspectString is Inspect for messages: errors become the default form.
+func (mrb *MrbState) inspectString(v Value) string {
+	if v.tt == MrbTTUndef {
+		return "undef"
+	}
+	if s, err := mrb.Inspect(v); err == nil {
+		return s
+	}
+	return mrb.anyToS(v)
+}
+
+// anyToS is Kernel#to_s's default "#<Foo>" (mrb_any_to_s).
+func (mrb *MrbState) anyToS(v Value) string {
+	c := mrb.ObjClass(v)
+	if v.Immediate() {
+		return "#<" + mrb.ClassName(c) + ">"
+	}
+	return "#<" + mrb.ClassName(c) + ":0x" + hexPtr(v.p) + ">"
+}

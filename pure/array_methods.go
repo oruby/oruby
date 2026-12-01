@@ -1,0 +1,368 @@
+// Ruby methods of Array.
+// Port of: src/array.c, mrbgems/mruby-array-ext
+
+package pure
+
+import (
+	"sort"
+	"strings"
+)
+
+func (mrb *MrbState) initArray() {
+	ac := mrb.arrayClass
+	mrb.DefineMethodV(ac, "initialize", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if len(a) == 0 {
+			return self
+		}
+		n := int(a[0].Int())
+		fill := nilValue
+		if len(a) > 1 {
+			fill = a[1]
+		}
+		blk := mrb.GetArgsBlock()
+		out := make([]Value, n)
+		for i := range out {
+			if !blk.IsNil() {
+				v, ok := mrb.yieldOrRaise(blk, IntValue(int64(i)))
+				if !ok {
+					return nilValue
+				}
+				out[i] = v
+			} else {
+				out[i] = fill
+			}
+		}
+		self.ary().a = out
+		return self
+	}, ArgsOpt(2))
+	push := func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.RaiseError(mrb.frozenErr(self))
+		}
+		a := self.ary()
+		a.a = append(a.a, mrb.GetArgs()...)
+		return self
+	}
+	mrb.DefineMethodV(ac, "<<", push, ArgsReq(1))
+	mrb.DefineMethodV(ac, "push", push, ArgsAny())
+	mrb.DefineMethodV(ac, "append", push, ArgsAny())
+	mrb.DefineMethodV(ac, "pop", func(mrb *MrbState, self Value) Value {
+		a := self.ary()
+		if len(a.a) == 0 {
+			return nilValue
+		}
+		v := a.a[len(a.a)-1]
+		a.a = a.a[:len(a.a)-1]
+		return v
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "shift", func(mrb *MrbState, self Value) Value {
+		a := self.ary()
+		if len(a.a) == 0 {
+			return nilValue
+		}
+		v := a.a[0]
+		a.a = append([]Value(nil), a.a[1:]...)
+		return v
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "unshift", func(mrb *MrbState, self Value) Value {
+		a := self.ary()
+		a.a = append(append([]Value(nil), mrb.GetArgs()...), a.a...)
+		return self
+	}, ArgsAny())
+	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.ary().a))) }
+	mrb.DefineMethodV(ac, "size", size, ArgsNone())
+	mrb.DefineMethodV(ac, "length", size, ArgsNone())
+	mrb.DefineMethodV(ac, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(len(self.ary().a) == 0) }, ArgsNone())
+	mrb.DefineMethodV(ac, "[]", aryAref, ArgsArg(1, 1))
+	mrb.DefineMethodV(ac, "[]=", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if len(a) != 2 || a[0].tt != MrbTTInteger {
+			return mrb.Raise(mrb.notImpError, "Array#[]= with a range or length is not ported yet")
+		}
+		i := int(a[0].Int())
+		if i < 0 {
+			i += len(self.ary().a)
+			if i < 0 {
+				return mrb.Raisef(mrb.indexError, "index %d too small for array", a[0].Int())
+			}
+		}
+		mrb.arySet(self.ary(), i, a[1])
+		return a[1]
+	}, ArgsAny())
+	mrb.DefineMethodV(ac, "first", func(mrb *MrbState, self Value) Value { return aryEntry(self.ary().a, 0) }, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "last", func(mrb *MrbState, self Value) Value { return aryEntry(self.ary().a, -1) }, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "each", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		for i := 0; i < len(self.ary().a); i++ {
+			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i]); !ok {
+				return nilValue
+			}
+		}
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "each_with_index", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		for i := 0; i < len(self.ary().a); i++ {
+			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i], IntValue(int64(i))); !ok {
+				return nilValue
+			}
+		}
+		return self
+	}, ArgsNone())
+	mapf := func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		var out []Value
+		for i := 0; i < len(self.ary().a); i++ {
+			v, ok := mrb.yieldOrRaise(blk, self.ary().a[i])
+			if !ok {
+				return nilValue
+			}
+			out = append(out, v)
+		}
+		return mrb.aryValue(out)
+	}
+	mrb.DefineMethodV(ac, "map", mapf, ArgsNone())
+	mrb.DefineMethodV(ac, "collect", mapf, ArgsNone())
+	sel := func(keep bool) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			blk := mrb.GetArgsBlock()
+			var out []Value
+			for i := 0; i < len(self.ary().a); i++ {
+				e := self.ary().a[i]
+				v, ok := mrb.yieldOrRaise(blk, e)
+				if !ok {
+					return nilValue
+				}
+				if v.Truthy() == keep {
+					out = append(out, e)
+				}
+			}
+			return mrb.aryValue(out)
+		}
+	}
+	mrb.DefineMethodV(ac, "select", sel(true), ArgsNone())
+	mrb.DefineMethodV(ac, "filter", sel(true), ArgsNone())
+	mrb.DefineMethodV(ac, "reject", sel(false), ArgsNone())
+	mrb.DefineMethodV(ac, "inject", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		a := self.ary().a
+		args := mrb.GetArgs()
+		var acc Value
+		i := 0
+		if len(args) > 0 && args[0].tt != MrbTTSymbol {
+			acc = args[0]
+		} else if len(a) > 0 {
+			acc = a[0]
+			i = 1
+		}
+		var op MrbSym
+		if len(args) > 0 && args[len(args)-1].tt == MrbTTSymbol {
+			op = args[len(args)-1].Sym()
+		}
+		for ; i < len(self.ary().a); i++ {
+			e := self.ary().a[i]
+			var v Value
+			var err error
+			if op != 0 {
+				v, err = mrb.FuncallArgv(acc, op, []Value{e}, nil)
+			} else {
+				v, err = mrb.Yield(blk, acc, e)
+			}
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			acc = v
+		}
+		return acc
+	}, ArgsOpt(2))
+	mrb.Funcall(ac.Value(), "alias_method", SymbolValue(mrb.Intern("reduce")), SymbolValue(mrb.Intern("inject")))
+	mrb.DefineMethodV(ac, "join", func(mrb *MrbState, self Value) Value {
+		sep := ""
+		if a := mrb.GetArgs(); len(a) > 0 && a[0].tt == MrbTTString {
+			sep = a[0].String()
+		}
+		var sb strings.Builder
+		var join func(v Value) error
+		first := true
+		join = func(v Value) error {
+			for _, e := range v.ary().a {
+				if e.tt == MrbTTArray {
+					if err := join(e); err != nil {
+						return err
+					}
+					continue
+				}
+				if !first {
+					sb.WriteString(sep)
+				}
+				first = false
+				s, err := mrb.objAsString(e)
+				if err != nil {
+					return err
+				}
+				sb.Write(s)
+			}
+			return nil
+		}
+		if err := join(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.StrNew(sb.String())
+	}, ArgsOpt(1))
+	inspect := func(mrb *MrbState, self Value) Value {
+		var sb strings.Builder
+		sb.WriteByte('[')
+		for i, e := range self.ary().a {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			if e.Identical(self) {
+				sb.WriteString("[...]")
+				continue
+			}
+			s, err := mrb.Inspect(e)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			sb.WriteString(s)
+		}
+		sb.WriteByte(']')
+		return mrb.StrNew(sb.String())
+	}
+	mrb.DefineMethodV(ac, "inspect", inspect, ArgsNone())
+	mrb.DefineMethodV(ac, "to_s", inspect, ArgsNone())
+	mrb.DefineMethodV(ac, "to_a", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(ac, "==", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.tt != MrbTTArray {
+			return falseValue
+		}
+		x, y := self.ary().a, o.ary().a
+		if len(x) != len(y) {
+			return falseValue
+		}
+		for i := range x {
+			v, err := mrb.Funcall(x[i], "==", y[i])
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !v.Truthy() {
+				return falseValue
+			}
+		}
+		return trueValue
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "eql?", func(mrb *MrbState, self Value) Value { return BoolValue(mrb.eql(self, mrb.GetArgsFirst())) }, ArgsReq(1))
+	mrb.DefineMethodV(ac, "hash", func(mrb *MrbState, self Value) Value {
+		k, _ := mrb.keyOf(self)
+		var h uint64 = 14695981039346656037
+		for _, c := range []byte(k.s) {
+			h ^= uint64(c)
+			h *= 1099511628211
+		}
+		return IntValue(int64(h >> 2))
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "include?", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		for _, e := range self.ary().a {
+			v, err := mrb.Funcall(e, "==", o)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if v.Truthy() {
+				return trueValue
+			}
+		}
+		return falseValue
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "+", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.tt != MrbTTArray {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Array", mrb.typeNameForError(o))
+		}
+		return mrb.aryValue(append(append([]Value(nil), self.ary().a...), o.ary().a...))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "reverse", func(mrb *MrbState, self Value) Value {
+		a := self.ary().a
+		out := make([]Value, len(a))
+		for i, e := range a {
+			out[len(a)-1-i] = e
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "sort", func(mrb *MrbState, self Value) Value {
+		out := append([]Value(nil), self.ary().a...)
+		blk := mrb.GetArgsBlock()
+		var ferr error
+		sort.SliceStable(out, func(i, j int) bool {
+			if ferr != nil {
+				return false
+			}
+			var r Value
+			if blk.IsNil() {
+				r, ferr = mrb.Funcall(out[i], "<=>", out[j])
+			} else {
+				r, ferr = mrb.Yield(blk, out[i], out[j])
+			}
+			if ferr == nil && r.IsNil() {
+				ferr = mrb.errorf(mrb.argumentError, "comparison of %s with %s failed",
+					mrb.ClassName(mrb.ObjClass(out[i])), mrb.inspectString(out[j]))
+			}
+			return r.Int() < 0
+		})
+		if ferr != nil {
+			return mrb.RaiseError(ferr)
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "dup", func(mrb *MrbState, self Value) Value { return mrb.AryNewFrom(self.ary().a) }, ArgsNone())
+}
+
+func aryAref(mrb *MrbState, self Value) Value {
+	a := mrb.GetArgs()
+	ary := self.ary().a
+	switch {
+	case len(a) == 1 && a[0].tt == MrbTTInteger:
+		return aryEntry(ary, int(a[0].Int()))
+	case len(a) == 2 && a[0].tt == MrbTTInteger:
+		i, n := int(a[0].Int()), int(a[1].Int())
+		if i < 0 {
+			i += len(ary)
+		}
+		if i < 0 || i > len(ary) || n < 0 {
+			return nilValue
+		}
+		if i+n > len(ary) {
+			n = len(ary) - i
+		}
+		return mrb.AryNewFrom(ary[i : i+n])
+	case len(a) == 1 && a[0].tt == MrbTTRange:
+		r := a[0].rng()
+		i, j := int(r.beg.Int()), int(r.end.Int())
+		if r.end.IsNil() {
+			j = len(ary) - 1
+		} else {
+			if j < 0 {
+				j += len(ary)
+			}
+			if r.excl {
+				j--
+			}
+		}
+		if i < 0 {
+			i += len(ary)
+		}
+		if i < 0 || i > len(ary) {
+			return nilValue
+		}
+		if j >= len(ary) {
+			j = len(ary) - 1
+		}
+		if j < i {
+			return mrb.AryNew()
+		}
+		return mrb.AryNewFrom(ary[i : j+1])
+	}
+	return mrb.Raise(mrb.typeError, "no implicit conversion into Integer")
+}

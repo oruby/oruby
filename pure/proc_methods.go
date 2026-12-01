@@ -1,0 +1,46 @@
+// Ruby methods of Proc.
+// Port of: src/proc.c, mrbgems/mruby-proc-ext
+
+package pure
+
+func (mrb *MrbState) initProc() {
+	pc := mrb.procClass
+	call := func(mrb *MrbState, self Value) Value {
+		p := self.proc()
+		var blk *RProc
+		if b := mrb.GetArgsBlock(); b.tt == MrbTTProc {
+			blk = b.proc()
+		}
+		recv := nilValue
+		if p.env != nil {
+			recv = p.env.get(0)
+		}
+		v, err := mrb.CallProc(p, recv, append([]Value(nil), mrb.GetArgs()...), blk)
+		if err != nil {
+			// a break out of a lambda or proc called with #call ends here
+			if re, ok := err.(*RubyError); ok && re.exc.tt == MrbTTBreak {
+				return (*RBreak)(unsafePointer(re.exc)).val
+			}
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	mrb.DefineMethodV(pc, "call", call, ArgsAny())
+	mrb.DefineMethodV(pc, "[]", call, ArgsAny())
+	mrb.DefineMethodV(pc, "yield", call, ArgsAny())
+	mrb.DefineMethodV(pc, "===", call, ArgsAny())
+	mrb.DefineMethodV(pc, "to_proc", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(pc, "lambda?", func(mrb *MrbState, self Value) Value { return BoolValue(self.proc().strict()) }, ArgsNone())
+	mrb.DefineMethodV(pc, "arity", func(mrb *MrbState, self Value) Value {
+		p := self.proc()
+		if p.irep == nil || len(p.irep.Iseq) < 4 || Opcode(p.irep.Iseq[0]) != OpENTER {
+			return IntValue(-1)
+		}
+		a := MrbAspec(uint32(p.irep.Iseq[1])<<16 | uint32(p.irep.Iseq[2])<<8 | uint32(p.irep.Iseq[3]))
+		req := a.req() + a.post()
+		if a.rest() != 0 || (p.strict() && a.opt() > 0) {
+			return IntValue(int64(-req - 1))
+		}
+		return IntValue(int64(req))
+	}, ArgsNone())
+}
