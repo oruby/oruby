@@ -886,18 +886,18 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
 1. **mrblib on `pure` (core done)**, then mruby's `test/t` pass rate. This is mostly
    porting C primitives from `string.c`, `array.c`, `hash.c`, `numeric.c`
    and `kernel.c`, guided by test failures.
-2. **The `rt` facade & stdlib gem waves 1–3 (done)** (`rt/cgo.go`, `rt/pure.go`, `pure/gems.go`, `pure/orb.go`):
-   - `gem/base64`, `gem/digest`, `gem/zlibgo`, `gem/json`, `gem/env`, `gem/regexp`, `gem/regexp/full`, `gem/uri`, `gem/time` (including full `Time.parse`), `gem/date`, `gem/strscan`, `gem/erubi`, `gem/rack` (`oruby/rack`), `gem/http`, and `gem/rb` (using `precompiled.orb` via pure-Go `.orb` reader) all build and pass on both cgo and `CGO_ENABLED=0 -tags oruby_pure`.
-   - Next: `io`, `yaml`, etc.
+2. **The `rt` facade & stdlib gem waves 1–4 (done)** (`rt/cgo.go`, `rt/pure.go`, `pure/gems.go`, `pure/orb.go`):
+   - `gem/base64`, `gem/digest`, `gem/zlibgo`, `gem/json`, `gem/env`, `gem/regexp`, `gem/regexp/full`, `gem/uri`, `gem/time` (including full `Time.parse`), `gem/date`, `gem/strscan`, `gem/erubi`, `gem/rack` (`oruby/rack`), `gem/http`, `gem/yaml`, `gem/bigdecimal`, `gem/racc`, and `gem/rb` (using `precompiled.orb` via pure-Go `.orb` reader) — all 16 dual-backend stdlib gems + `gem/rb` build and pass on both cgo and `CGO_ENABLED=0 -tags oruby_pure`.
+   - Next: `io`, etc.
 3. **Speed, AOT bundles & `oruby build --runtime=pure` (done)**:
-   - Predecoding, inline caches, smaller `Value`, `-runtime pure -bundle` multi-file `require` / `require_relative` (verified by `TestAOTBundle`), `oruby build --target=native --runtime=pure` (`runtime: pure` in `oruby.yml`, verified by `TestBuildNativePure`), zero-alloc `JSON.generate` (`gem/json/json_pure.go`), and AOT `Digest::SHA256.hexdigest` intrinsic (`pure/aot_core.go`, `compiler/intrinsics.go`).
+   - Predecoding, inline caches, smaller `Value`, `-runtime pure -bundle` multi-file `require` / `require_relative` (verified by `TestAOTBundle`), `oruby build --target=native --runtime=pure` (`runtime: pure` in `oruby.yml`, verified by `TestBuildNativePure`), `oruby build --target=exe --runtime=pure` (verified by `TestBuildExePure`), direct recursive-descent `JSON.parse` + zero-copy `JSON.generate` (`StrNewOwned` in `gem/json/json_pure.go`), and AOT `Digest::SHA256.hexdigest` + `Base64.strict_encode64` / `strict_decode64` intrinsics (`pure/aot_core.go`, `compiler/intrinsics.go`).
    - Vertical slice `bench/pure_http/` (`CGO_ENABLED=0 -tags oruby_pure -ldflags="-s -w" -trimpath` over Go `net/http` + pooled `pure.MrbState` workers + AOT-bundled Ruby `handle_request` using `json` + `digest`):
-     - **Binary size:** `8,578,610` bytes (`8.2 MiB`)
-     - **In-proc (`1` worker):** `1,036,643.8 calls/s` (up **2.65x** from `391,238.5 calls/s`; MRI 4.1 interpreter-only `1-thread`: `1,413,691.5 calls/s`)
+     - **Binary size:** `8,595,074` bytes (`8.2 MiB`)
+     - **In-proc (`1` worker):** `1,188,378.8 calls/s` (up **3.04x** from `391,238.5 calls/s`; MRI 4.1 interpreter-only `1-thread`: `1,413,691.5 calls/s`)
      - **HTTP loopback (`GOMAXPROCS=10`, 10 workers):**
-       - `c=1`: `32,074.6 req/s` (`p50=27us`, `p99=102us`) vs MRI 4.1 raw `TCPServer`: `53,906.4 req/s` (`p50=18us`, `p99=28us`)
-       - `c=8`: `96,778.6 req/s` (`p50=71us`, `p99=278us`, **1.66x** MRI) vs MRI 4.1 raw `TCPServer`: `58,348.5 req/s` (`p50=133us`, `p99=248us`, GVL-bound)
-       - `c=32`: `124,836.3 req/s` (`p50=188us`, `p99=1,469us`; `143,630.4 req/s` before intrinsic changes)
+       - `c=1`: `30,556.2 req/s` (`p50=31us`, `p99=75us`) vs MRI 4.1 raw `TCPServer`: `53,906.4 req/s` (`p50=18us`, `p99=28us`)
+       - `c=8`: `104,792.9 req/s` (`p50=69us`, `p99=224us`, **1.80x** MRI) vs MRI 4.1 raw `TCPServer`: `58,348.5 req/s` (`p50=133us`, `p99=248us`, GVL-bound)
+       - `c=32`: `149,721.5 req/s` (`p50=169us`, `p99=991us`)
 4. **Prism through wazero or ccgo, plus `codegen.go`**, giving runtime
    `eval`, `require` of `.rb` files, ERB and YAML code without cgo.
 5. **The C-API bridge** over handles.

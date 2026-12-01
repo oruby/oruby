@@ -551,3 +551,17 @@ func RHashEntries(h Value) [][2]Value {
 	}
 	return out
 }
+
+func (mrb *MrbState) HashSize(h Value) int {
+	if h.Type() != MrbTTHash {
+		return 0
+	}
+	return h.hash().nlive
+}
+
+func (h HashRef) Keys() Value {
+	if h.mrb == nil {
+		return nilValue
+	}
+	return h.mrb.HashKeys(h.Value())
+}

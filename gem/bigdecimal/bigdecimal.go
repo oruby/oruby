@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 // core.rb is the Ruby half of bigdecimal.so (the C extension in MRI); lib/
@@ -664,13 +664,13 @@ func (d *decimal) truncInt() *big.Int {
 // -- Ruby binding ----------------------------------------------------------
 
 func init() {
-	oruby.LazyGem("bigdecimal.so", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("bigdecimal.so", func(mrb *rt.MrbState) interface{} {
 		cls := rb.DataClass(mrb.DefineClass("BigDecimal", mrb.ClassGet("Numeric")))
 		cls.DefineClassMethod("__new", bdNew, mrb.ArgsReq(3))
-		m := func(name string, n uint32, f oruby.MrbFuncT) { cls.DefineMethod(name, f, mrb.ArgsReq(n)) }
+		m := func(name string, n uint32, f rt.MrbFuncT) { cls.DefineMethod(name, f, rt.ArgsReq(n)) }
 		m("__add", 1, binop(add))
 		// __add_prec(other, digits, subtract)
-		m("__add_prec", 3, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("__add_prec", 3, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			a := mrb.GetArgs().Slice()
 			b := get(mrb, a[0])
 			if a[2].Bool() {
@@ -686,22 +686,22 @@ func init() {
 		m("__round_sig", 2, bdRoundSig)
 		m("__sqrt", 1, bdSqrt)
 		m("__to_s", 1, bdToS)
-		m("__kind", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("__kind", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			k := []string{"finite", "nan", "infinity"}[d.kind]
 			return mrb.StrNew(k)
 		})
-		m("__neg", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("__neg", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return mrb.BoolValue(get(mrb, self).neg)
 		})
-		m("__zero", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("__zero", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return mrb.BoolValue(get(mrb, self).isZero())
 		})
-		m("negate", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("negate", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return wrap(mrb, negate(get(mrb, self)))
 		})
 		// x * 10**n, exactly (the library's Ruby scales with it)
-		m("__decimal_shift", 1, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("__decimal_shift", 1, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			if d.kind != kFinite || d.isZero() {
 				return self
@@ -712,20 +712,20 @@ func init() {
 			}
 			return wrap(mrb, newFinite(d.neg, d.coef, d.exp+n))
 		})
-		m("exponent", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-			return mrb.FixnumValue(int(get(mrb, self).exponent()))
+		m("exponent", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			return rt.MrbFixnumValue(int(get(mrb, self).exponent()))
 		})
-		m("n_significant_digits", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("n_significant_digits", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			if d.kind != kFinite || d.isZero() {
-				return mrb.FixnumValue(0)
+				return rt.MrbFixnumValue(0)
 			}
-			return mrb.FixnumValue(int(d.digits()))
+			return rt.MrbFixnumValue(int(d.digits()))
 		})
-		m("precision", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("precision", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			if d.kind != kFinite || d.isZero() {
-				return mrb.FixnumValue(0)
+				return rt.MrbFixnumValue(0)
 			}
 			p := d.digits() + d.exp
 			if d.exp < 0 {
@@ -734,33 +734,33 @@ func init() {
 					p = d.digits() - e
 				}
 			}
-			return mrb.FixnumValue(int(p))
+			return rt.MrbFixnumValue(int(p))
 		})
-		m("scale", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("scale", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			if d.kind != kFinite || d.isZero() || d.exp >= 0 {
-				return mrb.FixnumValue(0)
+				return rt.MrbFixnumValue(0)
 			}
-			return mrb.FixnumValue(int(-d.exp))
+			return rt.MrbFixnumValue(int(-d.exp))
 		})
-		m("__digits", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("__digits", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			if d.kind != kFinite || d.isZero() {
 				return mrb.StrNew("0")
 			}
 			return mrb.StrNew(d.coef.String())
 		})
-		m("to_f", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("to_f", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return mrb.FloatValue(get(mrb, self).toFloat())
 		})
-		m("__int_str", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("__int_str", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			if d.kind != kFinite {
 				return mrb.NilValue()
 			}
 			return mrb.StrNew(d.truncInt().String())
 		})
-		m("__rational", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("__rational", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			num := new(big.Int).Set(d.coef)
 			den := big.NewInt(1)
@@ -774,7 +774,7 @@ func init() {
 			}
 			return mrb.Value([]string{num.String(), den.String()})
 		})
-		m("hash", 0, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		m("hash", 0, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			d := get(mrb, self)
 			h := int64(d.kind)*1000003 + d.exp*31
 			for _, b := range d.coef.Bytes() {
@@ -783,7 +783,7 @@ func init() {
 			if d.neg {
 				h = -h
 			}
-			return mrb.FixnumValue(int(h))
+			return rt.MrbFixnumValue(int(h))
 		})
 		cls.DefineClassMethod("__from_float", bdFromFloat, mrb.ArgsReq(2))
 		cls.DefineClassMethod("__log", bdLog, mrb.ArgsReq(2))
@@ -798,16 +798,16 @@ func init() {
 			panic(err)
 		}
 		name := f
-		oruby.LazyGem(name, func(mrb *oruby.MrbState) interface{} {
+		rt.LazyGem(name, func(mrb *rt.MrbState) interface{} {
 			if err := rb.LoadRubyE(mrb, "<internal:"+name+".rb>", src); err != nil {
-				return &oruby.InitError{Err: err} // require raises it
+				return &rt.InitError{Err: err} // require raises it
 			}
 			return nil
 		})
 	}
 }
 
-func get(mrb *oruby.MrbState, v oruby.Value) *decimal {
+func get(mrb *rt.MrbState, v rt.Value) *decimal {
 	d, ok := rb.Get[*decimal](mrb, v)
 	if !ok || d == nil {
 		return nan()
@@ -818,14 +818,14 @@ func get(mrb *oruby.MrbState, v oruby.Value) *decimal {
 // wrap makes d a BigDecimal: one beyond the exponent range is Infinity or
 // 0, a FloatDomainError where BigDecimal.mode has EXCEPTION_OVERFLOW or
 // EXCEPTION_UNDERFLOW on. BigDecimal.limit is the Ruby side's (core.rb).
-func wrap(mrb *oruby.MrbState, d *decimal) oruby.Value { return wrapMode(mrb, d, true) }
+func wrap(mrb *rt.MrbState, d *decimal) rt.Value { return wrapMode(mrb, d, true) }
 
 // wrapQuiet is wrap for a value read from a string: beyond the exponent
 // range it is Infinity or 0, as MRI's, except that an overflow raises
 // "exponent overflow" under EXCEPTION_OVERFLOW (an underflow never does)
-func wrapQuiet(mrb *oruby.MrbState, d *decimal) oruby.Value { return wrapMode(mrb, d, false) }
+func wrapQuiet(mrb *rt.MrbState, d *decimal) rt.Value { return wrapMode(mrb, d, false) }
 
-func wrapMode(mrb *oruby.MrbState, d *decimal, raise bool) oruby.Value {
+func wrapMode(mrb *rt.MrbState, d *decimal, raise bool) rt.Value {
 	if d.kind == kFinite && !d.isZero() {
 		// an exponent that saturated (satAdd) is out of range however
 		// its digits place it
@@ -840,7 +840,7 @@ func wrapMode(mrb *oruby.MrbState, d *decimal, raise bool) oruby.Value {
 			}
 			if raise {
 				cls := mrb.ClassGet("BigDecimal")
-				if v, err := mrb.Funcall(cls.Value(), mrb.Intern("__exc?"), mrb.FixnumValue(flag)); err == nil && v.Value().Bool() {
+				if v, err := rt.Funcall(mrb, cls.Value(), "__exc?", rt.MrbFixnumValue(flag)); err == nil && v.Value().Bool() {
 					return mrb.Raise(mrb.ClassGet("FloatDomainError"), msg).Value()
 				}
 			}
@@ -852,22 +852,18 @@ func wrapMode(mrb *oruby.MrbState, d *decimal, raise bool) oruby.Value {
 		}
 	}
 	cls := mrb.ClassGet("BigDecimal")
-	obj, err := mrb.ObjNew(cls)
-	if err != nil {
-		return mrb.NilValue()
-	}
-	rb.Set(mrb, obj.Value(), d)
-	return mrb.ObjFreeze(obj.Value()) // every BigDecimal is frozen, as MRI's
+	obj := mrb.DataWrapInterface(cls, d).Value()
+	return mrb.ObjFreeze(obj) // every BigDecimal is frozen, as MRI's
 }
 
-func binop(f func(a, b *decimal) *decimal) oruby.MrbFuncT {
-	return func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func binop(f func(a, b *decimal) *decimal) rt.MrbFuncT {
+	return func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return wrap(mrb, f(get(mrb, self), get(mrb, mrb.GetArgsFirst())))
 	}
 }
 
 // __new(value_string_or_int, prec, strict)
-func bdNew(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bdNew(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	s, err := rb.Str(mrb, a[0])
 	if err != nil {
@@ -883,7 +879,7 @@ func bdNew(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return wrapQuiet(mrb, d)
 }
 
-func bdDiv(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bdDiv(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	x, y := get(mrb, self), get(mrb, a[0])
 	prec := a[1].Int64()
@@ -893,25 +889,25 @@ func bdDiv(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return wrap(mrb, div(x, y, prec, int(a[2].Int64())))
 }
 
-func bdCmp(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bdCmp(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	c, ok := cmp(get(mrb, self), get(mrb, mrb.GetArgsFirst()))
 	if !ok {
 		return mrb.NilValue()
 	}
-	return mrb.FixnumValue(c)
+	return rt.MrbFixnumValue(c)
 }
 
-func bdRound(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bdRound(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	return wrap(mrb, roundPos(get(mrb, self), a[0].Int64(), int(a[1].Int64())))
 }
 
-func bdRoundSig(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bdRoundSig(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	return wrap(mrb, roundSig(get(mrb, self), a[0].Int64(), int(a[1].Int64())))
 }
 
-func bdSqrt(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bdSqrt(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	n := mrb.GetArgsFirst().Int64()
 	d := get(mrb, self)
 	if n <= 0 {
@@ -923,17 +919,17 @@ func bdSqrt(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return wrap(mrb, sqrt(d, n))
 }
 
-func bdToS(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bdToS(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := mrb.StrNew(get(mrb, self).toS(mrb.GetArgsFirst().String()))
 	// US-ASCII as MRI's; the Encoding object skips Encoding.find by name
 	enc := mrb.EncodingClass().ConstGet("US_ASCII")
-	if _, err := mrb.Funcall(s, oruby.Sym_force_encoding, enc); err != nil {
+	if _, err := rt.Funcall(mrb, s, "force_encoding", enc); err != nil {
 		return mrb.RaiseError(err)
 	}
 	return s
 }
 
-func bdFromFloat(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func bdFromFloat(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	f := a[0].Float64()
 	prec := a[1].Int64()
@@ -987,7 +983,7 @@ func bigFloatLnNear1(z *big.Float, precBits uint) *big.Float {
 	return sum.Mul(sum, two)
 }
 
-func bdLog(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func bdLog(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	d := get(mrb, a[0])
 	prec := a[1].Int64()

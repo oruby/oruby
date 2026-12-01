@@ -30,6 +30,9 @@ type ValueSlice []Value
 func (s ValueSlice) Slice() []Value { return s }
 func (s ValueSlice) Len() int       { return len(s) }
 func (s ValueSlice) Item(i int) Value {
+	if i < 0 || i >= len(s) {
+		return nilValue
+	}
 	return s[i]
 }
 

@@ -71,6 +71,19 @@ func (mrb *MrbState) initCore() {
 	mrb.DefineClass("NoMatchingPatternError", mrb.standardError)
 	mrb.DefineClass("SystemStackError", mrb.exceptionClass)
 
+	threadCls := mrb.DefineClass("Thread", mrb.objectClass)
+	curThread := mrb.allocObject(threadCls)
+	_ = mrb.SetIV(curThread, "@__locals", mrb.HashNew())
+	threadCls.DefineClassMethod("current", func(mrb *MrbState, _ Value) MrbValue { return curThread }, ArgsNone())
+	threadCls.DefineMethod("[]", func(mrb *MrbState, self Value) MrbValue {
+		return mrb.HashGet(mrb.GetIV(self, "@__locals"), mrb.GetArgsFirst())
+	}, ArgsReq(1))
+	threadCls.DefineMethod("[]=", func(mrb *MrbState, self Value) MrbValue {
+		k, v := mrb.GetArgs2()
+		mrb.HashSet(mrb.GetIV(self, "@__locals"), k, v)
+		return v
+	}, ArgsReq(2))
+
 	mrb.initKernel()
 	mrb.initObject()
 	mrb.DefineGlobalConst("RUBY_VERSION", mrb.StrNew("4.1.0"))

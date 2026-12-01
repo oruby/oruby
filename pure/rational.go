@@ -40,6 +40,7 @@ func (mrb *MrbState) toRat(v Value) (*big.Rat, bool) {
 }
 
 func (mrb *MrbState) initRational() {
+	mrb.DefineClass("Complex", mrb.numericClass)
 	rc := mrb.DefineClass("Rational", mrb.numericClass)
 	mrb.rationalClass = rc
 

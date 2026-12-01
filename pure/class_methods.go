@@ -156,6 +156,30 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "public", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPublic) }, ArgsAny())
 	mrb.DefineMethodV(mc, "protected", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisProtected) }, ArgsAny())
 	mrb.DefineMethodV(mc, "private_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
+	mrb.DefineMethodV(mc, "private_class_method", func(mrb *MrbState, self Value) Value {
+		sc := mrb.singletonClassOf(self.basic())
+		for _, a := range mrb.GetArgs() {
+			mid := mrb.symArg(a)
+			m, _ := mrb.FindMethod(sc, mid)
+			if m.undef && self.Type() == MrbTTModule {
+				if im, ok := self.class().mt.m[mid]; ok && !im.undef {
+					im.Vis = VisPrivate
+					mrb.DefineMethodRaw(sc, mid, im)
+					continue
+				}
+			}
+			if m.undef {
+				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(sc)))
+			}
+			m.Vis = VisPrivate
+			mrb.DefineMethodRaw(sc, mid, m)
+		}
+		return self
+	}, ArgsAny())
+	mrb.DefineMethodV(mc, "public_class_method", func(mrb *MrbState, self Value) Value {
+		modSetVis(mrb, mrb.singletonClassOf(self.basic()).Value(), VisPublic)
+		return self
+	}, ArgsAny())
 	mrb.DefineMethodV(mc, "module_function", func(mrb *MrbState, self Value) Value {
 		for _, a := range mrb.GetArgs() {
 			mid := mrb.symArg(a)

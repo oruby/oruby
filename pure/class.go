@@ -517,6 +517,10 @@ func (mrb *MrbState) ClassGet(name string) *RClass {
 	return mrb.ClassGetID(mrb.Intern(name))
 }
 
+func (mrb *MrbState) ClassDefined(name string) bool {
+	return !mrb.constGetOpt(mrb.objectClass, mrb.Intern(name)).IsUndef()
+}
+
 func (mrb *MrbState) ModuleGet(name string) *RClass {
 	return mrb.ClassGet(name)
 }

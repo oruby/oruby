@@ -71,6 +71,19 @@ func (mrb *MrbState) AryRef(ary Value, idx int) Value {
 	return mrb.AryEntry(ary, idx)
 }
 
+func (mrb *MrbState) AryPop(ary Value) Value {
+	if ary.Type() != MrbTTArray {
+		return nilValue
+	}
+	a := ary.ary()
+	if len(a.a) == 0 {
+		return nilValue
+	}
+	v := a.a[len(a.a)-1]
+	a.a = a.a[:len(a.a)-1]
+	return v
+}
+
 // aryPush appends v to an Array's elements, doubling the capacity when they
 // are full (ary_expand_capa). Go's append grows a large slice by about 1.25x,
 // so an Array filled one push at a time would be copied into a new block (of

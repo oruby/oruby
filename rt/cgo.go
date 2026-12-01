@@ -7,16 +7,17 @@ package rt
 import "github.com/oruby/oruby"
 
 type (
-	MrbState = oruby.MrbState
-	Value    = oruby.Value
-	MrbValue = oruby.MrbValue
-	RClass   = oruby.RClass
-	RHash    = oruby.RHash
-	MrbAspec = oruby.MrbAspec
-	MrbFuncT = oruby.MrbFuncT
-	MrbSym   = oruby.MrbSym
-	Type     = oruby.Type
-	RArgs    = oruby.RArgs
+	MrbState  = oruby.MrbState
+	Value     = oruby.Value
+	MrbValue  = oruby.MrbValue
+	RClass    = oruby.RClass
+	RHash     = oruby.RHash
+	MrbAspec  = oruby.MrbAspec
+	MrbFuncT  = oruby.MrbFuncT
+	MrbSym    = oruby.MrbSym
+	Type      = oruby.Type
+	RArgs     = oruby.RArgs
+	InitError = oruby.InitError
 )
 
 const (
@@ -119,3 +120,4 @@ func SingletonClass(mrb *MrbState, v Value) RClass {
 func Require(mrb *MrbState, name string) (bool, error) {
 	return mrb.Require(name), nil
 }
+func IsOrbVirtualPath(p string) bool { return oruby.IsOrbVirtualPath(p) }

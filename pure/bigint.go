@@ -78,6 +78,11 @@ func (mrb *MrbState) Int64Value(n int64) Value {
 	return IntValue(n)
 }
 
+// BigIntValue wraps a *big.Int as an Integer (Fixnum or Bigint) Value.
+func (mrb *MrbState) BigIntValue(z *big.Int) Value {
+	return mrb.bigValue(z)
+}
+
 // AsInt64 extracts an int64 from an Integer Value.
 func (mrb *MrbState) AsInt64(v Value) (int64, error) {
 	switch v.Type() {

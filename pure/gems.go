@@ -10,6 +10,17 @@ import (
 	"sync"
 )
 
+type InitError struct {
+	Err error
+}
+
+func (e *InitError) Error() string {
+	if e == nil || e.Err == nil {
+		return ""
+	}
+	return e.Err.Error()
+}
+
 var (
 	gemsMu   sync.RWMutex
 	gems     = make(map[string]func(*MrbState) interface{})

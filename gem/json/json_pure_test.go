@@ -57,5 +57,14 @@ rescue JSON::ParserError
   bad = true
 end
 raise "err" unless bad
+u = JSON.parse('{"ch":"\u0041","em":"\uD83D\uDE00","f":1.5}')
+raise "uni" unless u["ch"] == "A" && u["em"] == "😀" && u["f"] == 1.5
+trailing = false
+begin
+  JSON.parse('1 2')
+rescue JSON::ParserError
+  trailing = true
+end
+raise "trailing" unless trailing
 `)
 }

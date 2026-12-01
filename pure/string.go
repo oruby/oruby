@@ -66,6 +66,11 @@ func (mrb *MrbState) StrNewBytes(b []byte) Value {
 	return mrb.strValue(append([]byte(nil), b...))
 }
 
+// StrNewOwned makes a String taking ownership of b without copying.
+func (mrb *MrbState) StrNewOwned(b []byte) Value {
+	return mrb.strValue(b)
+}
+
 // strValue makes a String owning b.
 func (mrb *MrbState) strValue(b []byte) Value {
 	s := &RString{b: b}

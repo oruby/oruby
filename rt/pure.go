@@ -7,16 +7,17 @@ package rt
 import "github.com/oruby/oruby/pure"
 
 type (
-	MrbState = pure.MrbState
-	Value    = pure.Value
-	MrbValue = pure.MrbValue
-	RClass   = *pure.RClass
-	RHash    = pure.HashRef
-	MrbAspec = pure.MrbAspec
-	MrbFuncT = pure.MrbFuncT
-	MrbSym   = pure.MrbSym
-	Type     = pure.Type
-	RArgs    = pure.ValueSlice
+	MrbState  = pure.MrbState
+	Value     = pure.Value
+	MrbValue  = pure.MrbValue
+	RClass    = *pure.RClass
+	RHash     = pure.HashRef
+	MrbAspec  = pure.MrbAspec
+	MrbFuncT  = pure.MrbFuncT
+	MrbSym    = pure.MrbSym
+	Type      = pure.Type
+	RArgs     = pure.ValueSlice
+	InitError = pure.InitError
 )
 
 const (
@@ -123,3 +124,4 @@ func SingletonClass(mrb *MrbState, v Value) RClass {
 func Require(mrb *MrbState, name string) (bool, error) {
 	return mrb.Require(name)
 }
+func IsOrbVirtualPath(p string) bool { return pure.IsOrbVirtualPath(p) }

@@ -6,6 +6,7 @@ package pure
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"math"
 	"math/big"
@@ -1552,4 +1553,41 @@ func (mrb *MrbState) AotDigestSHA256Hex(recv, arg Value) (Value, bool) {
 	var dst [64]byte
 	hex.Encode(dst[:], sum[:])
 	return mrb.StrNewBytes(dst[:]), true
+}
+
+func (mrb *MrbState) aotBase64Unmodified(recv Value, name string) bool {
+	if recv.Type() != MrbTTModule {
+		return false
+	}
+	c := recv.Class()
+	if c == nil || mrb.ClassName(c) != "Base64" {
+		return false
+	}
+	m, _ := mrb.FindMethod(mrb.ClassOf(recv), mrb.Intern(name))
+	return !m.undef && m.Func != nil
+}
+
+// AotBase64StrictEncode computes Base64.strict_encode64(str) directly in Go.
+func (mrb *MrbState) AotBase64StrictEncode(recv, arg Value) (Value, bool) {
+	if arg.Type() != MrbTTString || !mrb.aotBase64Unmodified(recv, "strict_encode64") {
+		return nilValue, false
+	}
+	src := arg.str().b
+	dst := make([]byte, base64.StdEncoding.EncodedLen(len(src)))
+	base64.StdEncoding.Encode(dst, src)
+	return mrb.strValue(dst), true
+}
+
+// AotBase64StrictDecode computes Base64.strict_decode64(str) directly in Go.
+func (mrb *MrbState) AotBase64StrictDecode(recv, arg Value) (Value, bool) {
+	if arg.Type() != MrbTTString || !mrb.aotBase64Unmodified(recv, "strict_decode64") {
+		return nilValue, false
+	}
+	src := arg.str().b
+	dst := make([]byte, base64.StdEncoding.DecodedLen(len(src)))
+	n, err := base64.StdEncoding.Strict().Decode(dst, src)
+	if err != nil {
+		return nilValue, false
+	}
+	return mrb.strValue(dst[:n]), true
 }

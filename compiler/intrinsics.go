@@ -417,6 +417,18 @@ func (g *CodeGen) emitCoreStdlibIntrinsic(e *unitEmitter, idx int, a uint32, rec
 		e.w("\tif _v, _ok := mrb.AotDigestSHA256Hex(%s, %s); _ok {\n\t\tr[%d] = _v\n", recv, list[0], a)
 		e.w("\t} else {\n\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t%s\n\t}\n", a, recv, symVar, list[0], e.errChk(idx))
 		return true
+
+	case "strict_encode64", "strict_decode64":
+		if !g.pure() || n != 1 {
+			return false
+		}
+		helper := "AotBase64StrictEncode"
+		if symName == "strict_decode64" {
+			helper = "AotBase64StrictDecode"
+		}
+		e.w("\tif _v, _ok := mrb.%s(%s, %s); _ok {\n\t\tr[%d] = _v\n", helper, recv, list[0], a)
+		e.w("\t} else {\n\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t%s\n\t}\n", a, recv, symVar, list[0], e.errChk(idx))
+		return true
 	}
 	return false
 }

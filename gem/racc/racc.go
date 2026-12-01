@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed cparse.rb
@@ -29,13 +29,13 @@ const (
 )
 
 func init() {
-	oruby.LazyGem("racc/cparse", initCparse)
-	oruby.LazyGem("racc/info", initInfo)
-	oruby.LazyGem("racc/parser", initParser)
-	oruby.GemAlias("racc", "racc/parser")
+	rt.LazyGem("racc/cparse", initCparse)
+	rt.LazyGem("racc/info", initInfo)
+	rt.LazyGem("racc/parser", initParser)
+	rt.GemAlias("racc", "racc/parser")
 }
 
-func initInfo(mrb *oruby.MrbState) any {
+func initInfo(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("Racc")
 	mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew(raccVersion))
 	mrb.ConstSet(mod, mrb.Intern("Version"), mrb.StrNew(raccVersion))
@@ -43,14 +43,14 @@ func initInfo(mrb *oruby.MrbState) any {
 	return nil
 }
 
-func initParser(mrb *oruby.MrbState) any {
+func initParser(mrb *rt.MrbState) any {
 	initInfo(mrb)
 	initCparse(mrb)
 	rb.LoadRuby(mrb, "<internal:racc/parser>", parserRb)
 	return nil
 }
 
-func initCparse(mrb *oruby.MrbState) any {
+func initCparse(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("Racc")
 	parserCls := mrb.DefineClassUnder(mod, "Parser", mrb.ObjectClass())
 
@@ -77,7 +77,7 @@ func initCparse(mrb *oruby.MrbState) any {
 // ---------------------------------------------------------------------------
 
 type cparseParams struct {
-	parser        oruby.Value
+	parser        rt.Value
 	lexIsIterator bool
 	lexMidName    string
 
@@ -93,22 +93,22 @@ type cparseParams struct {
 	gotoPointer []optInt
 
 	ntBase      int64
-	reduceTable oruby.Value
-	tokenTable  oruby.Value
+	reduceTable rt.Value
+	tokenTable  rt.Value
 	shiftN      int64
 	reduceN     int64
 	useResVar   bool
 
 	// Parser stacks & state
-	state     oruby.Value
+	state     rt.Value
 	curstate  int64
-	vstack    oruby.Value
-	tstack    oruby.Value
+	vstack    rt.Value
+	tstack    rt.Value
 	t         int64
 	errstatus int64
 	nerr      int64
 
-	retval   oruby.Value
+	retval   rt.Value
 	fin      int
 	debug    bool
 	sysDebug bool
@@ -120,11 +120,11 @@ type optInt struct {
 	val   int64
 }
 
-func extractOptIntSlice(mrb *oruby.MrbState, ary oruby.Value) ([]optInt, error) {
+func extractOptIntSlice(mrb *rt.MrbState, ary rt.Value) ([]optInt, error) {
 	if !ary.IsArray() {
-		return nil, oruby.ETypeError("expected Array, got %s", mrb.ClassOf(ary).Name())
+		return nil, rt.ETypeError("expected Array, got %s", mrb.ClassOf(ary).Name())
 	}
-	n := oruby.RArrayLen(ary)
+	n := rt.RArrayLen(ary)
 	out := make([]optInt, n)
 	for i := 0; i < n; i++ {
 		e := mrb.AryRef(ary, i)
@@ -135,11 +135,11 @@ func extractOptIntSlice(mrb *oruby.MrbState, ary oruby.Value) ([]optInt, error) 
 	return out, nil
 }
 
-func extractIntSlice(mrb *oruby.MrbState, ary oruby.Value) ([]int64, error) {
+func extractIntSlice(mrb *rt.MrbState, ary rt.Value) ([]int64, error) {
 	if !ary.IsArray() {
-		return nil, oruby.ETypeError("expected Array, got %s", mrb.ClassOf(ary).Name())
+		return nil, rt.ETypeError("expected Array, got %s", mrb.ClassOf(ary).Name())
 	}
-	n := oruby.RArrayLen(ary)
+	n := rt.RArrayLen(ary)
 	out := make([]int64, n)
 	for i := 0; i < n; i++ {
 		e := mrb.AryRef(ary, i)
@@ -165,7 +165,7 @@ func intAt(s []int64, idx int64) int64 {
 	return s[idx]
 }
 
-func newParams(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func newParams(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	parser := args.Item(0)
 	arg := args.Item(1)
@@ -176,7 +176,7 @@ func newParams(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if !arg.IsArray() {
 		return mrb.ETypeError().Raise("Racc_arg must be an Array")
 	}
-	argLen := oruby.RArrayLen(arg)
+	argLen := rt.RArrayLen(arg)
 	if argLen < 13 || argLen > 14 {
 		return mrb.ERuntimeError().Raisef("[Racc Bug] wrong arg.size %d", argLen)
 	}
@@ -291,12 +291,12 @@ func newParams(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return obj
 }
 
-func getParams(mrb *oruby.MrbState, self oruby.Value) *cparseParams {
+func getParams(mrb *rt.MrbState, self rt.Value) *cparseParams {
 	p, _ := rb.Get[*cparseParams](mrb, self)
 	return p
 }
 
-func paramsParseAll(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func paramsParseAll(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	p := getParams(mrb, self)
 	if err := p.parseMain(mrb, mrb.NilValue(), mrb.NilValue(), false); err != nil {
 		return mrb.RaiseError(err)
@@ -304,7 +304,7 @@ func paramsParseAll(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return p.retval
 }
 
-func paramsParseInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func paramsParseInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	p := getParams(mrb, self)
 	if err := p.parseMain(mrb, mrb.NilValue(), mrb.NilValue(), false); err != nil {
 		return mrb.RaiseError(err)
@@ -312,7 +312,7 @@ func paramsParseInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func paramsFeedToken(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func paramsFeedToken(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	p := getParams(mrb, self)
 	if p.fin != finNone {
 		return mrb.EArgumentError().Raise("extra token after EndOfToken")
@@ -327,20 +327,20 @@ func paramsFeedToken(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func paramsShouldBreak(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func paramsShouldBreak(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	p := getParams(mrb, self)
 	return mrb.BoolValue(p.fin != finNone && p.fin != finAccept)
 }
 
-func paramsFinished(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func paramsFinished(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.BoolValue(getParams(mrb, self).fin != finNone)
 }
 
-func paramsRetval(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func paramsRetval(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return getParams(mrb, self).retval
 }
 
-func (p *cparseParams) extractUserToken(mrb *oruby.MrbState, raw oruby.Value) (oruby.Value, oruby.Value, error) {
+func (p *cparseParams) extractUserToken(mrb *rt.MrbState, raw rt.Value) (rt.Value, rt.Value, error) {
 	if raw.IsNil() {
 		return mrb.FalseValue(), mrb.StrNew("$"), nil
 	}
@@ -349,20 +349,20 @@ func (p *cparseParams) extractUserToken(mrb *oruby.MrbState, raw oruby.Value) (o
 		action = "yielded"
 	}
 	if !raw.IsArray() {
-		return mrb.NilValue(), mrb.NilValue(), oruby.ETypeError("%s() %s %s (must be Array[2])", p.lexMidName, action, mrb.ClassOf(raw).Name())
+		return mrb.NilValue(), mrb.NilValue(), rt.ETypeError("%s() %s %s (must be Array[2])", p.lexMidName, action, mrb.ClassOf(raw).Name())
 	}
-	n := oruby.RArrayLen(raw)
+	n := rt.RArrayLen(raw)
 	if n != 2 {
-		return mrb.NilValue(), mrb.NilValue(), oruby.EArgumentError("%s() %s wrong size of array (%d for 2)", p.lexMidName, action, n)
+		return mrb.NilValue(), mrb.NilValue(), rt.EArgumentError("%s() %s wrong size of array (%d for 2)", p.lexMidName, action, n)
 	}
 	return mrb.AryRef(raw, 0), mrb.AryRef(raw, 1), nil
 }
 
-func (p *cparseParams) shift(mrb *oruby.MrbState, act int64, tok int64, val oruby.Value) error {
+func (p *cparseParams) shift(mrb *rt.MrbState, act int64, tok int64, val rt.Value) error {
 	mrb.AryPush(p.vstack, val)
 	if p.debug {
 		mrb.AryPush(p.tstack, mrb.Int64Value(tok))
-		if _, err := mrb.Funcall(p.parser, mrb.Intern("racc_shift"), mrb.Int64Value(tok), p.tstack, p.vstack); err != nil {
+		if _, err := rt.Funcall(mrb, p.parser, "racc_shift", mrb.Int64Value(tok), p.tstack, p.vstack); err != nil {
 			return err
 		}
 	}
@@ -371,19 +371,19 @@ func (p *cparseParams) shift(mrb *oruby.MrbState, act int64, tok int64, val orub
 	return nil
 }
 
-func (p *cparseParams) reduce(mrb *oruby.MrbState, act int64) (int, error) {
+func (p *cparseParams) reduce(mrb *rt.MrbState, act int64) (int, error) {
 	ruleno := int(-act * 3)
-	reduceLen := mrb.AryRef(p.reduceTable, ruleno).Int()
+	reduceLen := rt.MrbFixnum(mrb.AryRef(p.reduceTable, ruleno))
 	reduceTo := mrb.AryRef(p.reduceTable, ruleno+1).Int64()
 	methodID := mrb.AryRef(p.reduceTable, ruleno+2)
 	if !methodID.IsSymbol() {
-		return 0, oruby.ETypeError("not symbol")
+		return 0, rt.ETypeError("not symbol")
 	}
 	midSym := methodID.Symbol()
 	noReduce := midSym == mrb.Intern("_reduce_none")
 
-	var tmp oruby.Value
-	var tmpV, tmpT oruby.Value
+	var tmp rt.Value
+	var tmpV, tmpT rt.Value
 
 	if reduceLen == 0 {
 		tmp = mrb.NilValue()
@@ -394,7 +394,7 @@ func (p *cparseParams) reduce(mrb *oruby.MrbState, act int64) (int, error) {
 			tmpT = mrb.AryNew().Value()
 		}
 	} else {
-		vLen := oruby.RArrayLen(p.vstack)
+		vLen := rt.RArrayLen(p.vstack)
 		start := vLen - reduceLen
 		if start < 0 {
 			start = 0
@@ -413,7 +413,7 @@ func (p *cparseParams) reduce(mrb *oruby.MrbState, act int64) (int, error) {
 			mrb.AryPop(p.vstack)
 		}
 		if p.debug {
-			tLen := oruby.RArrayLen(p.tstack)
+			tLen := rt.RArrayLen(p.tstack)
 			tStart := tLen - reduceLen
 			if tStart < 0 {
 				tStart = 0
@@ -434,9 +434,8 @@ func (p *cparseParams) reduce(mrb *oruby.MrbState, act int64) (int, error) {
 
 	if !noReduce {
 		paramsCls := rb.ClassPath(mrb, "Racc::CparseParams")
-		resPair, err := mrb.Funcall(
-			paramsCls,
-			mrb.Intern("__call_action"),
+		resPair, err := rt.Funcall(mrb,
+			paramsCls.Value(), "__call_action",
 			p.parser,
 			methodID,
 			mrb.BoolValue(p.useResVar),
@@ -450,10 +449,10 @@ func (p *cparseParams) reduce(mrb *oruby.MrbState, act int64) (int, error) {
 		p.errstatus = mrb.IVGet(p.parser, mrb.Intern("@racc_error_status")).Int64()
 		if resPair.IsInt() {
 			// Thrown :racc_jump code (1 = yyerror, 2 = yyaccept)
-			return resPair.Int(), nil
+			return rt.MrbFixnum(resPair), nil
 		}
-		if resPair.IsArray() && oruby.RArrayLen(resPair) >= 2 {
-			code := mrb.AryRef(resPair, 0).Int()
+		if resPair.IsArray() && rt.RArrayLen(resPair) >= 2 {
+			code := rt.MrbFixnum(mrb.AryRef(resPair, 0))
 			if code != 0 {
 				return code, nil
 			}
@@ -466,12 +465,12 @@ func (p *cparseParams) reduce(mrb *oruby.MrbState, act int64) (int, error) {
 	mrb.AryPush(p.vstack, tmp)
 	if p.debug {
 		mrb.AryPush(p.tstack, mrb.Int64Value(reduceTo))
-		if _, err := mrb.Funcall(p.parser, mrb.Intern("racc_reduce"), tmpT, mrb.Int64Value(reduceTo), p.tstack, p.vstack); err != nil {
+		if _, err := rt.Funcall(mrb, p.parser, "racc_reduce", tmpT, mrb.Int64Value(reduceTo), p.tstack, p.vstack); err != nil {
 			return 0, err
 		}
 	}
 
-	sLen := oruby.RArrayLen(p.state)
+	sLen := rt.RArrayLen(p.state)
 	if sLen == 0 {
 		return 0, errors.New("state stack unexpectedly empty")
 	}
@@ -499,7 +498,7 @@ func (p *cparseParams) reduce(mrb *oruby.MrbState, act int64) (int, error) {
 	return 0, nil
 }
 
-func (p *cparseParams) parseMain(mrb *oruby.MrbState, tok, val oruby.Value, resume bool) error {
+func (p *cparseParams) parseMain(mrb *rt.MrbState, tok, val rt.Value, resume bool) error {
 	var i int64
 	var act int64
 	readNext := true
@@ -522,12 +521,12 @@ func (p *cparseParams) parseMain(mrb *oruby.MrbState, tok, val oruby.Value, resu
 		if readNext && p.t != finalToken {
 			if p.lexIsIterator {
 				if p.fin != finNone {
-					return oruby.EArgumentError("token given after EOF")
+					return rt.EArgumentError("token given after EOF")
 				}
 				p.savedI = i
 				return nil
 			}
-			raw, err := mrb.Funcall(p.parser, mrb.Intern("next_token"))
+			raw, err := rt.Funcall(mrb, p.parser, "next_token")
 			if err != nil {
 				return err
 			}
@@ -542,7 +541,7 @@ func (p *cparseParams) parseMain(mrb *oruby.MrbState, tok, val oruby.Value, resu
 	convertToken:
 		{
 			// Use Ruby Hash#[] to avoid MRB_NO_BOXING symbol padding issues in HashGet
-			tv, err := mrb.Funcall(p.tokenTable, mrb.Intern("[]"), tok)
+			tv, err := rt.Funcall(mrb, p.tokenTable, "[]", tok)
 			if err != nil {
 				return err
 			}
@@ -552,7 +551,7 @@ func (p *cparseParams) parseMain(mrb *oruby.MrbState, tok, val oruby.Value, resu
 				p.t = tv.Int64()
 			}
 			if p.debug {
-				if _, err := mrb.Funcall(p.parser, mrb.Intern("racc_read_token"), mrb.Int64Value(p.t), tok, val); err != nil {
+				if _, err := rt.Funcall(mrb, p.parser, "racc_read_token", mrb.Int64Value(p.t), tok, val); err != nil {
 					return err
 				}
 			}
@@ -611,7 +610,7 @@ func (p *cparseParams) parseMain(mrb *oruby.MrbState, tok, val oruby.Value, resu
 
 	errorRecovered:
 		if p.debug {
-			if _, err := mrb.Funcall(p.parser, mrb.Intern("racc_next_state"), mrb.Int64Value(p.curstate), p.state); err != nil {
+			if _, err := rt.Funcall(mrb, p.parser, "racc_next_state", mrb.Int64Value(p.curstate), p.state); err != nil {
 				return err
 			}
 		}
@@ -620,7 +619,7 @@ func (p *cparseParams) parseMain(mrb *oruby.MrbState, tok, val oruby.Value, resu
 	errorLabel:
 		if p.errstatus == 0 {
 			p.nerr++
-			if _, err := mrb.Funcall(p.parser, mrb.Intern("on_error"), mrb.Int64Value(p.t), val, p.vstack); err != nil {
+			if _, err := rt.Funcall(mrb, p.parser, "on_error", mrb.Int64Value(p.t), val, p.vstack); err != nil {
 				return err
 			}
 		}
@@ -650,17 +649,17 @@ func (p *cparseParams) parseMain(mrb *oruby.MrbState, tok, val oruby.Value, resu
 					}
 				}
 			}
-			if oruby.RArrayLen(p.state) <= 1 {
+			if rt.RArrayLen(p.state) <= 1 {
 				p.retval = mrb.NilValue()
 				p.fin = finCantPop
 				return nil
 			}
 			mrb.AryPop(p.state)
 			mrb.AryPop(p.vstack)
-			p.curstate = mrb.AryRef(p.state, oruby.RArrayLen(p.state)-1).Int64()
+			p.curstate = mrb.AryRef(p.state, rt.RArrayLen(p.state)-1).Int64()
 			if p.debug {
 				mrb.AryPop(p.tstack)
-				if _, err := mrb.Funcall(p.parser, mrb.Intern("racc_e_pop"), p.state, p.tstack, p.vstack); err != nil {
+				if _, err := rt.Funcall(mrb, p.parser, "racc_e_pop", p.state, p.tstack, p.vstack); err != nil {
 					return err
 				}
 			}
@@ -691,11 +690,11 @@ func (p *cparseParams) parseMain(mrb *oruby.MrbState, tok, val oruby.Value, resu
 
 acceptLabel:
 	if p.debug {
-		if _, err := mrb.Funcall(p.parser, mrb.Intern("racc_accept")); err != nil {
+		if _, err := rt.Funcall(mrb, p.parser, "racc_accept"); err != nil {
 			return err
 		}
 	}
-	if oruby.RArrayLen(p.vstack) > 0 {
+	if rt.RArrayLen(p.vstack) > 0 {
 		p.retval = mrb.AryRef(p.vstack, 0)
 	} else {
 		p.retval = mrb.NilValue()

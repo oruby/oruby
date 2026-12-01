@@ -256,7 +256,59 @@ func (mrb *MrbState) initString() {
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "freeze", func(mrb *MrbState, self Value) Value { self.basic().frozen = true; return self }, ArgsNone())
 	mrb.DefineMethodV(sc, "dup", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes(self.str().b) }, ArgsNone())
-	mrb.DefineMethodV(sc, "b", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes(self.str().b) }, ArgsNone())
+	mrb.DefineMethodV(sc, "b", func(mrb *MrbState, self Value) Value {
+		v := mrb.StrNewBytes(self.str().b)
+		v.basic().flags |= strFlagBinary
+		return v
+	}, ArgsNone())
+	encCls := mrb.DefineClass("Encoding", mrb.objectClass)
+	mrb.DefineClassUnder(encCls, "CompatibilityError", mrb.standardError)
+	encObj := func(name string, ascii bool) Value {
+		o := mrb.allocObject(encCls)
+		_ = mrb.SetIV(o, "@name", mrb.StrNew(name))
+		_ = mrb.SetIV(o, "@ascii", BoolValue(ascii))
+		return o
+	}
+	utf8Enc := encObj("UTF-8", true)
+	binEnc := encObj("ASCII-8BIT", true)
+	usAsciiEnc := encObj("US-ASCII", true)
+	encCls.Const("UTF_8", utf8Enc)
+	encCls.Const("ASCII_8BIT", binEnc)
+	encCls.Const("BINARY", binEnc)
+	encCls.Const("US_ASCII", usAsciiEnc)
+	encCls.DefineMethod("name", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
+	encCls.DefineMethod("to_s", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
+	encCls.DefineMethod("ascii_compatible?", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@ascii") }, ArgsNone())
+	encCls.DefineClassMethod("find", func(mrb *MrbState, _ Value) MrbValue {
+		s := strings.ToUpper(mrb.GetArgsFirst().String())
+		switch s {
+		case "ASCII-8BIT", "BINARY":
+			return binEnc
+		case "US-ASCII":
+			return usAsciiEnc
+		default:
+			return utf8Enc
+		}
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "encoding", func(mrb *MrbState, self Value) Value {
+		if StrBinary(self) {
+			return binEnc
+		}
+		return utf8Enc
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "force_encoding", func(mrb *MrbState, self Value) Value {
+		arg := mrb.GetArgsFirst()
+		name := strings.ToUpper(arg.String())
+		if arg.Type() == MrbTTObject {
+			name = strings.ToUpper(mrb.GetIV(arg, "@name").String())
+		}
+		if name == "ASCII-8BIT" || name == "BINARY" {
+			self.basic().flags |= strFlagBinary
+		} else {
+			self.basic().flags &^= strFlagBinary
+		}
+		return self
+	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "unpack1", func(mrb *MrbState, self Value) Value {
 		tpl := mrb.GetArgsFirst().String()
 		b := self.str().b

@@ -34,6 +34,27 @@ func IsOrbBinary(data []byte) bool {
 	return len(data) >= 4 && data[0] == 'O' && data[1] == 'R' && data[2] == 'B' && data[3] == 0
 }
 
+func IsOrbVirtualPath(p string) bool {
+	return strings.HasPrefix(p, "/@orb/") || strings.HasPrefix(p, OrbVirtualRoot+"/")
+}
+
+func (mrb *MrbState) OrbReadAsset(p string) ([]byte, bool) {
+	if len(mrb.orbs) == 0 {
+		return nil, false
+	}
+	s := strings.ReplaceAll(p, "\\", "/")
+	for _, prefix := range []string{"/@orb/0/", "/@orb/", OrbVirtualRoot + "/0/", OrbVirtualRoot + "/"} {
+		s = strings.TrimPrefix(s, prefix)
+	}
+	s = NormalizeOrbPath(s)
+	for _, orb := range mrb.orbs {
+		if e, ok := orb.Lookup(s); ok {
+			return orb.EntryData(e), true
+		}
+	}
+	return nil, false
+}
+
 func NormalizeOrbPath(p string) string {
 	p = strings.ReplaceAll(p, "\\", "/")
 	p = strings.TrimPrefix(p, "./")

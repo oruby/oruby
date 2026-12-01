@@ -955,7 +955,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 
 	// exe: the bundle runs where ORuby is not installed, with its libraries
-	if strings.EqualFold(cfg.Target, "exe") {
+	if strings.EqualFold(cfg.Target, "exe") && !strings.EqualFold(cfg.Runtime, "pure") {
 		if err := packStdlib(builder, packFileWithVirtual); err != nil {
 			return exitFailure("%s build: %v\n", prog, err)
 		}
@@ -981,6 +981,13 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	// and the bundle embedded (binary.go)
 	if strings.EqualFold(cfg.Target, "exe") {
 		exe := strings.TrimSuffix(absOut, filepath.Ext(absOut))
+		if strings.EqualFold(cfg.Runtime, "pure") {
+			if err := buildPureExe(mrb, prog, projectDir, cfg, pol, absOut, exe, verbose); err != nil {
+				return exitFailure("%s build: %v\n", prog, err)
+			}
+			fmt.Printf("Built pure executable %s\n", exe)
+			return 0
+		}
 		if err := buildProjectBinary(prog, projectDir, cfg, cfg.Gems.Groups, pol, absOut, exe, verbose); err != nil {
 			return exitFailure("%s build: %v\n", prog, err)
 		}

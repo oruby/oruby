@@ -381,3 +381,38 @@ puts JSON.generate({"msg" => msg, "sha" => Digest::SHA256.hexdigest(msg)})
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 }
+
+func TestBuildExePure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "app.rb"), []byte(`require "json"
+require "base64"
+
+puts JSON.generate({"b64" => Base64.strict_encode64("pure-exe")})
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORUBY_SRC", root)
+
+	orbOut := filepath.Join(dir, "app.orb")
+	if code := runBuildSubcommand(mrb, "oruby", []string{"--target=exe", "--runtime=pure", "--no-gems", "-o", orbOut, dir}); code != 0 {
+		t.Fatalf("oruby build --target=exe --runtime=pure failed with code %d", code)
+	}
+
+	exe := filepath.Join(dir, "app")
+	out, err := exec.Command(exe).CombinedOutput()
+	if err != nil {
+		t.Fatalf("pure exe failed: %v\n%s", err, out)
+	}
+	want := `{"b64":"cHVyZS1leGU="}` + "\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}

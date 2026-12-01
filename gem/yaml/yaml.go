@@ -8,8 +8,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 	yamllib "go.yaml.in/yaml/v3"
 )
 
@@ -28,11 +28,11 @@ type yamlSyntaxError struct{ err error }
 func (e yamlSyntaxError) Error() string { return e.err.Error() }
 
 func init() {
-	oruby.LazyGem("yaml", initYAML)
-	oruby.GemAlias("psych", "yaml")
+	rt.LazyGem("yaml", initYAML)
+	rt.GemAlias("psych", "yaml")
 }
 
-func initYAML(mrb *oruby.MrbState) interface{} {
+func initYAML(mrb *rt.MrbState) interface{} {
 	psych := mrb.DefineModule("Psych")
 	psych.Const("VERSION", "5.2.0")
 	psychErr := mrb.DefineClassUnder(psych, "Exception", mrb.ClassGet("RuntimeError"))
@@ -54,22 +54,22 @@ func initYAML(mrb *oruby.MrbState) interface{} {
 	psych.DefineClassMethod("dump_stream", yamlDumpStream, mrb.ArgsRest())
 	nodesMod := mrb.DefineModuleUnder(psych, "Nodes")
 	docCls := mrb.DefineClassUnder(nodesMod, "Document", mrb.ObjectClass())
-	docCls.DefineMethod("to_ruby", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("to_ruby", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.GetIV(self, "@__value")
 	}, mrb.ArgsNone())
-	docCls.DefineMethod("root", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("root", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return self
 	}, mrb.ArgsNone())
 	mrb.ObjectClass().DefineMethod("to_yaml", yamlToYAML, mrb.ArgsOpt(1))
-	mrb.ConstSet(mrb.ObjectClass(), oruby.Sym_YAML, psych)
-	if _, err := mrb.LoadString(psychTimestampRb); err != nil {
+	mrb.ConstSet(mrb.ObjectClass(), mrb.Intern("YAML"), psych.Value())
+	if err := initPsychRuby(mrb, psych); err != nil {
 		return err
 	}
 	return nil
 }
 
-func yamlLoadMode(mode int) oruby.MrbFuncT {
-	return func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func yamlLoadMode(mode int) rt.MrbFuncT {
+	return func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		o, exc := parseLoadOpts(mrb, mode)
 		if exc != nil {
 			return exc
@@ -82,8 +82,8 @@ func yamlLoadMode(mode int) oruby.MrbFuncT {
 	}
 }
 
-func yamlLoadFileMode(mode int) oruby.MrbFuncT {
-	return func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func yamlLoadFileMode(mode int) rt.MrbFuncT {
+	return func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		o, exc := parseLoadOpts(mrb, mode)
 		if exc != nil {
 			return exc
@@ -92,15 +92,15 @@ func yamlLoadFileMode(mode int) oruby.MrbFuncT {
 		var filename string
 		if path.IsString() {
 			filename = mrb.String(path)
-		} else if mrb.RespondTo(path, oruby.Sym_to_path) {
-			if p, err := mrb.Funcall(path, oruby.Sym_to_path); err == nil && p.IsString() {
+		} else if mrb.RespondTo(path, mrb.Intern("to_path")) {
+			if p, err := rt.Funcall(mrb, path, "to_path"); err == nil && p.IsString() {
 				filename = mrb.String(p)
 			}
 		}
 		if filename == "" {
 			return mrb.Raise(mrb.ExcGet("TypeError"), "YAML filename must be a String")
 		}
-		if oruby.IsOrbVirtualPath(filename) {
+		if rt.IsOrbVirtualPath(filename) {
 			data, ok := mrb.OrbReadAsset(filename)
 			if !ok {
 				return mrb.Raise(rb.ClassPath(mrb, "Psych::Exception"), "open "+filename+": no such file or directory")
@@ -121,7 +121,7 @@ func yamlLoadFileMode(mode int) oruby.MrbFuncT {
 }
 
 // loadYAMLText: the first document of text, as o's load makes it
-func loadYAMLText(mrb *oruby.MrbState, text string, o *loadOpts) oruby.MrbValue {
+func loadYAMLText(mrb *rt.MrbState, text string, o *loadOpts) rt.MrbValue {
 	if len(text) > maxYAMLBytes {
 		return mrb.Raise(mrb.EArgumentError(), "YAML input exceeds size limit")
 	}
@@ -147,12 +147,12 @@ func loadYAMLText(mrb *oruby.MrbState, text string, o *loadOpts) oruby.MrbValue 
 	return v
 }
 
-func yamlReadSource(mrb *oruby.MrbState, source oruby.Value) (string, oruby.MrbValue) {
+func yamlReadSource(mrb *rt.MrbState, source rt.Value) (string, rt.MrbValue) {
 	if source.IsString() {
 		return mrb.String(source), nil
 	}
-	if mrb.RespondTo(source, oruby.Sym_read) {
-		v, err := mrb.Funcall(source, oruby.Sym_read)
+	if mrb.RespondTo(source, mrb.Intern("read")) {
+		v, err := rt.Funcall(mrb, source, "read")
 		if err != nil {
 			return "", mrb.RaiseError(err)
 		}
@@ -164,7 +164,7 @@ func yamlReadSource(mrb *oruby.MrbState, source oruby.Value) (string, oruby.MrbV
 	return "", mrb.Raise(mrb.ExcGet("TypeError"), fmt.Sprintf("YAML source must be a String, got %s", rb.TypeName(mrb, source)))
 }
 
-func yamlLoadStream(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func yamlLoadStream(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	o, exc := parseLoadOpts(mrb, modeUnsafe)
 	if exc != nil {
 		return exc
@@ -192,12 +192,12 @@ func yamlLoadStream(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 			return raiseYAML(mrb, err)
 		}
 		if !blk.IsNil() {
-			mrb.Yield(blk, rv)
-			if e := mrb.Exc(); e != nil {
-				return e.Value()
+			_, _ = rt.Yield1(mrb, blk, rv)
+			if mrb.HasExc() {
+				return mrb.Exc().Value()
 			}
 		} else {
-			out.Push(rv)
+			mrb.AryPush(out, rv)
 		}
 	}
 	if !blk.IsNil() {
@@ -206,13 +206,13 @@ func yamlLoadStream(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	return out
 }
 
-func yamlParseText(mrb *oruby.MrbState, text string) oruby.MrbValue {
+func yamlParseText(mrb *rt.MrbState, text string) rt.MrbValue {
 	if strings.TrimSpace(text) == "" {
 		return mrb.FalseValue()
 	}
 	o, _ := parseLoadOpts(mrb, modeUnsafe)
 	val := loadYAMLText(mrb, text, o)
-	if mrb.Exc() != nil {
+	if mrb.HasExc() {
 		return val
 	}
 	docCls := rb.ClassPath(mrb, "Psych::Nodes::Document")
@@ -224,7 +224,7 @@ func yamlParseText(mrb *oruby.MrbState, text string) oruby.MrbValue {
 	return doc
 }
 
-func yamlParse(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func yamlParse(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	text, exc := yamlReadSource(mrb, mrb.GetArgsFirst())
 	if exc != nil {
 		return exc
@@ -232,20 +232,20 @@ func yamlParse(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	return yamlParseText(mrb, text)
 }
 
-func yamlParseFile(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func yamlParseFile(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	path := mrb.GetArgsFirst()
 	var filename string
 	if path.IsString() {
 		filename = mrb.String(path)
-	} else if mrb.RespondTo(path, oruby.Sym_to_path) {
-		if p, err := mrb.Funcall(path, oruby.Sym_to_path); err == nil && p.IsString() {
+	} else if mrb.RespondTo(path, mrb.Intern("to_path")) {
+		if p, err := rt.Funcall(mrb, path, "to_path"); err == nil && p.IsString() {
 			filename = mrb.String(p)
 		}
 	}
 	if filename == "" {
 		return mrb.Raise(mrb.ExcGet("TypeError"), "YAML filename must be a String")
 	}
-	if oruby.IsOrbVirtualPath(filename) {
+	if rt.IsOrbVirtualPath(filename) {
 		data, ok := mrb.OrbReadAsset(filename)
 		if !ok {
 			return mrb.Raise(rb.ClassPath(mrb, "Psych::Exception"), "open "+filename+": no such file or directory")
@@ -259,26 +259,26 @@ func yamlParseFile(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	return yamlParseText(mrb, string(data))
 }
 
-func yamlDumpStream(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func yamlDumpStream(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	items := mrb.GetArgs().Slice()
 	var buf bytes.Buffer
 	psych := mrb.ModuleGet("Psych")
 	for _, it := range items {
 		d := mrb.Call(psych, "dump", it)
-		if e := mrb.Exc(); e != nil {
-			return e.Value()
+		if mrb.HasExc() {
+			return mrb.Exc().Value()
 		}
 		buf.Write(d.Bytes())
 	}
 	return mrb.BytesValue(buf.Bytes())
 }
 
-func yamlDump(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func yamlDump(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	node, err := (&renc{mrb: mrb, nodes: map[uintptr]*yamllib.Node{}}).encode(args.Item(0), 0)
 	if err != nil {
-		if e := mrb.Exc(); e != nil {
-			return e.Value()
+		if mrb.HasExc() {
+			return mrb.Exc().Value()
 		}
 		return mrb.Raise(mrb.ExcGet("TypeError"), err.Error())
 	}
@@ -299,17 +299,17 @@ func yamlDump(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		prefix = "---\n"
 	}
 	document := mrb.BytesValue(append([]byte(prefix), encoded...))
-	if output := args.Item(1); !output.IsNil() && output.Type() != oruby.MrbTTHash {
+	if output := args.Item(1); !output.IsNil() && output.Type() != rt.MrbTTHash {
 		mrb.Call(output, "write", document)
-		if exc := mrb.Exc(); exc != nil {
-			return exc.Value()
+		if mrb.HasExc() {
+			return mrb.Exc().Value()
 		}
 		return output
 	}
 	return document
 }
 
-func yamlToYAML(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func yamlToYAML(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	if args.Len() == 0 {
 		return mrb.Call(mrb.ModuleGet("Psych"), "dump", self)

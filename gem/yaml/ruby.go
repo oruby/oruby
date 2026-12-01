@@ -16,8 +16,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 	yamllib "go.yaml.in/yaml/v3"
 )
 
@@ -34,7 +34,7 @@ type loadOpts struct {
 	freeze         bool
 	permitted      map[string]bool // class names a safe load may make
 	permittedSyms  map[string]bool // nil: any Symbol (when Symbol is permitted)
-	fallback       oruby.Value
+	fallback       rt.Value
 	hasFallback    bool
 }
 
@@ -55,7 +55,7 @@ type rubyError struct{}
 func (rubyError) Error() string { return "ruby exception" }
 
 // parseLoadOpts reads a load method's keywords as Psych's
-func parseLoadOpts(mrb *oruby.MrbState, mode int) (*loadOpts, oruby.MrbValue) {
+func parseLoadOpts(mrb *rt.MrbState, mode int) (*loadOpts, rt.MrbValue) {
 	o := &loadOpts{mode: mode, permitted: map[string]bool{}}
 	if mode == modeUnsafe {
 		o.aliases = true
@@ -68,11 +68,11 @@ func parseLoadOpts(mrb *oruby.MrbState, mode int) (*loadOpts, oruby.MrbValue) {
 		return o, nil
 	}
 	keys := kw.Keys()
-	for i := 0; i < keys.Len(); i++ {
-		k := keys.Item(i)
+	for i := 0; i < rt.RArrayLen(keys.Value()); i++ {
+		k := mrb.AryRef(keys.Value(), i)
 		v := kw.Get(k)
 		name := ""
-		if k.Type() == oruby.MrbTTSymbol {
+		if k.Type() == rt.MrbTTSymbol {
 			name = mrb.SymName(k.Symbol())
 		}
 		switch name {
@@ -91,7 +91,7 @@ func parseLoadOpts(mrb *oruby.MrbState, mode int) (*loadOpts, oruby.MrbValue) {
 			}
 			o.permitted = map[string]bool{}
 			if v.IsArray() {
-				for _, c := range oruby.RArraySlice(v) {
+				for _, c := range rt.RArraySlice(v) {
 					if c.IsString() {
 						o.permitted[mrb.String(c)] = true
 					} else if n := mrb.Call(c, "name"); n.IsString() {
@@ -100,10 +100,10 @@ func parseLoadOpts(mrb *oruby.MrbState, mode int) (*loadOpts, oruby.MrbValue) {
 				}
 			}
 		case "permitted_symbols":
-			if v.IsArray() && len(oruby.RArraySlice(v)) > 0 {
+			if v.IsArray() && len(rt.RArraySlice(v)) > 0 {
 				o.permittedSyms = map[string]bool{}
-				for _, s := range oruby.RArraySlice(v) {
-					if s.Type() == oruby.MrbTTSymbol {
+				for _, s := range rt.RArraySlice(v) {
+					if s.Type() == rt.MrbTTSymbol {
 						o.permittedSyms[mrb.SymName(s.Symbol())] = true
 					} else if s.IsString() {
 						o.permittedSyms[mrb.String(s)] = true
@@ -118,11 +118,11 @@ func parseLoadOpts(mrb *oruby.MrbState, mode int) (*loadOpts, oruby.MrbValue) {
 }
 
 // raiseYAML raises err as Psych does
-func raiseYAML(mrb *oruby.MrbState, err error) oruby.MrbValue {
+func raiseYAML(mrb *rt.MrbState, err error) rt.MrbValue {
 	switch e := err.(type) {
 	case rubyError:
-		if exc := mrb.Exc(); exc != nil {
-			return exc.Value()
+		if mrb.HasExc() {
+			return mrb.Exc().Value()
 		}
 		return mrb.Raise(mrb.ERuntimeError(), "YAML load failed")
 	case disallowedError:
@@ -136,15 +136,15 @@ func raiseYAML(mrb *oruby.MrbState, err error) oruby.MrbValue {
 }
 
 type rdec struct {
-	mrb     *oruby.MrbState
+	mrb     *rt.MrbState
 	o       *loadOpts
-	anchors map[*yamllib.Node]oruby.Value
+	anchors map[*yamllib.Node]rt.Value
 	nodes   int
 	bytes   int
 }
 
-func newDecoder(mrb *oruby.MrbState, o *loadOpts) *rdec {
-	return &rdec{mrb: mrb, o: o, anchors: map[*yamllib.Node]oruby.Value{}}
+func newDecoder(mrb *rt.MrbState, o *loadOpts) *rdec {
+	return &rdec{mrb: mrb, o: o, anchors: map[*yamllib.Node]rt.Value{}}
 }
 
 func (d *rdec) allow(class string) error {
@@ -155,30 +155,30 @@ func (d *rdec) allow(class string) error {
 }
 
 // call runs a Ruby method, a pending exception becoming rubyError
-func (d *rdec) call(recv oruby.MrbValue, name string, args ...any) (oruby.Value, error) {
+func (d *rdec) call(recv rt.MrbValue, name string, args ...any) (rt.Value, error) {
 	v := d.mrb.Call(recv, name, args...)
-	if d.mrb.Exc() != nil {
+	if d.mrb.HasExc() {
 		return v, rubyError{}
 	}
 	return v, nil
 }
 
-func (d *rdec) constant(path string) (oruby.Value, error) {
+func (d *rdec) constant(path string) (rt.Value, error) {
 	v, err := d.call(d.mrb.ObjectClass().Value(), "const_get", path)
 	return v, err
 }
 
-func (d *rdec) symbol(name string) (oruby.Value, error) {
+func (d *rdec) symbol(name string) (rt.Value, error) {
 	if err := d.allow("Symbol"); err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if d.o.mode != modeUnsafe && d.o.permittedSyms != nil && !d.o.permittedSyms[name] {
-		return oruby.Nil, disallowedError{"Symbol(" + strconv.Quote(name) + ")"}
+		return rt.Nil, disallowedError{"Symbol(" + strconv.Quote(name) + ")"}
 	}
 	return d.mrb.SymbolValue(d.mrb.Intern(name)), nil
 }
 
-func (d *rdec) str(s string) oruby.Value {
+func (d *rdec) str(s string) rt.Value {
 	v := d.mrb.StrNew(s)
 	if d.o.freeze {
 		d.mrb.Call(v, "freeze")
@@ -186,39 +186,39 @@ func (d *rdec) str(s string) oruby.Value {
 	return v
 }
 
-func (d *rdec) done(v oruby.Value) oruby.Value {
+func (d *rdec) done(v rt.Value) rt.Value {
 	if d.o.freeze {
 		d.mrb.Call(v, "freeze")
 	}
 	return v
 }
 
-func (d *rdec) decode(node *yamllib.Node, depth int) (oruby.Value, error) {
+func (d *rdec) decode(node *yamllib.Node, depth int) (rt.Value, error) {
 	d.nodes++
 	if depth > maxYAMLDepth || d.nodes > maxYAMLNodes {
-		return oruby.Nil, unsafeYAMLError{message: "YAML structure exceeds safety limits"}
+		return rt.Nil, unsafeYAMLError{message: "YAML structure exceeds safety limits"}
 	}
 	switch node.Kind {
 	case yamllib.DocumentNode:
 		if len(node.Content) == 0 {
-			return oruby.Nil, nil
+			return rt.Nil, nil
 		}
 		return d.decode(node.Content[0], depth)
 	case yamllib.AliasNode:
 		if !d.o.aliases {
-			return oruby.Nil, aliasError{}
+			return rt.Nil, aliasError{}
 		}
 		if v, ok := d.anchors[node.Alias]; ok {
 			return v, nil
 		}
 		if node.Alias == nil {
-			return oruby.Nil, yamlSyntaxError{err: fmt.Errorf("YAML alias has no target")}
+			return rt.Nil, yamlSyntaxError{err: fmt.Errorf("YAML alias has no target")}
 		}
 		return d.decode(node.Alias, depth+1)
 	case yamllib.ScalarNode:
 		d.bytes += len(node.Value)
 		if d.bytes > maxYAMLBytes {
-			return oruby.Nil, unsafeYAMLError{message: "expanded YAML exceeds size limit"}
+			return rt.Nil, unsafeYAMLError{message: "expanded YAML exceeds size limit"}
 		}
 		v, err := d.scalar(node)
 		if err == nil && node.Anchor != "" {
@@ -230,20 +230,20 @@ func (d *rdec) decode(node *yamllib.Node, depth int) (oruby.Value, error) {
 	case yamllib.MappingNode:
 		return d.mapping(node, depth)
 	}
-	return oruby.Nil, unsafeYAMLError{message: fmt.Sprintf("YAML node kind %d is not supported", node.Kind)}
+	return rt.Nil, unsafeYAMLError{message: fmt.Sprintf("YAML node kind %d is not supported", node.Kind)}
 }
 
-func (d *rdec) scalar(node *yamllib.Node) (oruby.Value, error) {
+func (d *rdec) scalar(node *yamllib.Node) (rt.Value, error) {
 	mrb := d.mrb
 	tag := node.ShortTag()
 	val := node.Value
 	switch tag {
 	case "!!null":
-		return oruby.Nil, nil
+		return rt.Nil, nil
 	case "!!bool":
 		var b bool
 		if err := node.Decode(&b); err != nil {
-			return oruby.Nil, yamlSyntaxError{err: err}
+			return rt.Nil, yamlSyntaxError{err: err}
 		}
 		return mrb.BoolValue(b), nil
 	case "!!int":
@@ -265,7 +265,7 @@ func (d *rdec) scalar(node *yamllib.Node) (oruby.Value, error) {
 	case "!!binary", "!binary":
 		b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(val), ""))
 		if err != nil {
-			return oruby.Nil, yamlSyntaxError{err: err}
+			return rt.Nil, yamlSyntaxError{err: err}
 		}
 		return d.done(mrb.BytesValue(b)), nil
 	case "!!timestamp":
@@ -274,7 +274,7 @@ func (d *rdec) scalar(node *yamllib.Node) (oruby.Value, error) {
 			cls = "Date"
 		}
 		if err := d.allow(cls); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return d.call(mrb.ModuleGet("Psych").Value(), "__oruby_timestamp", val)
 	case "!!str", "!str", "!", "tag:yaml.org,2002:str":
@@ -291,7 +291,7 @@ func (d *rdec) scalar(node *yamllib.Node) (oruby.Value, error) {
 		return d.symbol(val)
 	case "!ruby/regexp":
 		if err := d.allow("Regexp"); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		src, opts := val, ""
 		if strings.HasPrefix(val, "/") {
@@ -313,12 +313,12 @@ func (d *rdec) scalar(node *yamllib.Node) (oruby.Value, error) {
 		return d.call(mrb.ClassGet("Regexp").Value(), "new", src, flags)
 	case "!ruby/class", "!ruby/module":
 		if err := d.allow(map[string]string{"!ruby/class": "Class", "!ruby/module": "Module"}[tag]); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return d.constant(val)
 	case "!ruby/range":
 		if err := d.allow("Range"); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		excl := strings.Contains(val, "...")
 		sep := ".."
@@ -337,11 +337,11 @@ func (d *rdec) scalar(node *yamllib.Node) (oruby.Value, error) {
 		// an object written as a scalar: its class, allocated
 		cls := strings.TrimPrefix(strings.TrimPrefix(tag, "!ruby/object:"), "!ruby/struct:")
 		if err := d.allow(cls); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		k, err := d.constant(cls)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return d.call(k, "allocate")
 	}
@@ -349,7 +349,7 @@ func (d *rdec) scalar(node *yamllib.Node) (oruby.Value, error) {
 	return d.str(val), nil
 }
 
-func (d *rdec) sequence(node *yamllib.Node, depth int) (oruby.Value, error) {
+func (d *rdec) sequence(node *yamllib.Node, depth int) (rt.Value, error) {
 	ary := d.mrb.AryNew()
 	if node.Anchor != "" {
 		d.anchors[node] = ary.Value()
@@ -357,15 +357,15 @@ func (d *rdec) sequence(node *yamllib.Node, depth int) (oruby.Value, error) {
 	for _, child := range node.Content {
 		v, err := d.decode(child, depth+1)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
-		ary.Push(v)
+		d.mrb.AryPush(ary, v)
 	}
 	return d.done(ary.Value()), nil
 }
 
 // pairs decodes a mapping's keys and values in order, merge keys applied
-func (d *rdec) pairs(node *yamllib.Node, depth int, h oruby.Value) error {
+func (d *rdec) pairs(node *yamllib.Node, depth int, h rt.Value) error {
 	if len(node.Content)%2 != 0 {
 		return yamlSyntaxError{err: fmt.Errorf("mapping has an unmatched key")}
 	}
@@ -376,12 +376,12 @@ func (d *rdec) pairs(node *yamllib.Node, depth int, h oruby.Value) error {
 			if err != nil {
 				return err
 			}
-			merge := []oruby.Value{v}
+			merge := []rt.Value{v}
 			if v.IsArray() {
-				merge = oruby.RArraySlice(v)
+				merge = rt.RArraySlice(v)
 			}
 			for _, m := range merge {
-				if m.Type() == oruby.MrbTTHash {
+				if m.Type() == rt.MrbTTHash {
 					d.mrb.Call(h, "update", m)
 				}
 			}
@@ -403,7 +403,7 @@ func (d *rdec) pairs(node *yamllib.Node, depth int, h oruby.Value) error {
 	return nil
 }
 
-func (d *rdec) mapping(node *yamllib.Node, depth int) (oruby.Value, error) {
+func (d *rdec) mapping(node *yamllib.Node, depth int) (rt.Value, error) {
 	mrb := d.mrb
 	tag := node.ShortTag()
 	switch {
@@ -413,16 +413,16 @@ func (d *rdec) mapping(node *yamllib.Node, depth int) (oruby.Value, error) {
 			d.anchors[node] = h
 		}
 		if err := d.pairs(node, depth, h); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return d.done(h), nil
 	case tag == "!ruby/range":
 		if err := d.allow("Range"); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		h, err := d.fields(node, depth)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return d.call(mrb.ClassGet("Range").Value(), "new", mrb.HashGet(h, mrb.StrNew("begin")),
 			mrb.HashGet(h, mrb.StrNew("end")), mrb.HashGet(h, mrb.StrNew("excl")).Bool())
@@ -437,15 +437,15 @@ func (d *rdec) mapping(node *yamllib.Node, depth int) (oruby.Value, error) {
 	case strings.HasPrefix(tag, "!ruby/hash:"):
 		cls := strings.TrimPrefix(tag, "!ruby/hash:")
 		if err := d.allow(cls); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		k, err := d.constant(cls)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		h, err := d.call(k, "new")
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		if node.Anchor != "" {
 			d.anchors[node] = h
@@ -457,7 +457,7 @@ func (d *rdec) mapping(node *yamllib.Node, depth int) (oruby.Value, error) {
 }
 
 // fields: a tagged mapping's entries as a plain Hash
-func (d *rdec) fields(node *yamllib.Node, depth int) (oruby.Value, error) {
+func (d *rdec) fields(node *yamllib.Node, depth int) (rt.Value, error) {
 	h := d.mrb.HashNew().Value()
 	saved := d.o.symbolizeNames
 	d.o.symbolizeNames = false
@@ -466,35 +466,35 @@ func (d *rdec) fields(node *yamllib.Node, depth int) (oruby.Value, error) {
 	return h, err
 }
 
-func (d *rdec) object(node *yamllib.Node, depth int, cls string) (oruby.Value, error) {
+func (d *rdec) object(node *yamllib.Node, depth int, cls string) (rt.Value, error) {
 	mrb := d.mrb
 	if err := d.allow(cls); err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	k, err := d.constant(cls)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if cls == "OpenStruct" {
 		h, err := d.fields(node, depth)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
-		if t := mrb.HashGet(h, mrb.StrNew("table")); t.Type() == oruby.MrbTTHash && mrb.HashSize(h) == 1 {
+		if t := mrb.HashGet(h, mrb.StrNew("table")); t.Type() == rt.MrbTTHash && mrb.HashSize(h) == 1 {
 			h = t // the old form: table: {:name => value}
 		}
 		return d.call(k, "new", h)
 	}
 	obj, err := d.call(k, "allocate")
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if node.Anchor != "" {
 		d.anchors[node] = obj
 	}
 	h, err := d.fields(node, depth)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if mrb.RespondTo(obj, mrb.Intern("init_with")) {
 		// Psych's coder protocol, with the map only
@@ -502,83 +502,84 @@ func (d *rdec) object(node *yamllib.Node, depth int, cls string) (oruby.Value, e
 		return obj, err
 	}
 	keys := mrb.HashKeys(h)
-	for i := 0; i < keys.Len(); i++ {
-		key := keys.Item(i)
+	for i := 0; i < rt.RArrayLen(keys.Value()); i++ {
+		key := mrb.AryRef(keys.Value(), i)
 		if _, err := d.call(obj, "instance_variable_set", "@"+mrb.Call(key, "to_s").String(), mrb.HashGet(h, key)); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 	}
 	return obj, nil
 }
 
-func (d *rdec) structValue(node *yamllib.Node, depth int, cls string) (oruby.Value, error) {
+func (d *rdec) structValue(node *yamllib.Node, depth int, cls string) (rt.Value, error) {
 	mrb := d.mrb
 	allowName := cls
 	if allowName == "" {
 		allowName = "Struct"
 	}
 	if err := d.allow(allowName); err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	h, err := d.fields(node, depth)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	keys := mrb.HashKeys(h)
-	var k oruby.Value
+	klen := rt.RArrayLen(keys.Value())
+	var k rt.Value
 	if cls == "" {
-		syms := make([]any, 0, keys.Len())
-		for i := 0; i < keys.Len(); i++ {
-			syms = append(syms, mrb.Call(keys.Item(i), "to_sym"))
+		syms := make([]any, 0, klen)
+		for i := 0; i < klen; i++ {
+			syms = append(syms, mrb.Call(mrb.AryRef(keys.Value(), i), "to_sym"))
 		}
 		if k, err = d.call(mrb.ClassGet("Struct").Value(), "new", syms...); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 	} else if k, err = d.constant(cls); err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	obj, err := d.call(k, "new") // members nil (mruby's allocate has no slots)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	for i := 0; i < keys.Len(); i++ {
-		key := keys.Item(i)
+	for i := 0; i < klen; i++ {
+		key := mrb.AryRef(keys.Value(), i)
 		if _, err := d.call(obj, "[]=", mrb.Call(key, "to_sym"), mrb.HashGet(h, key)); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 	}
 	return obj, nil
 }
 
-func (d *rdec) exception(node *yamllib.Node, depth int, cls string) (oruby.Value, error) {
+func (d *rdec) exception(node *yamllib.Node, depth int, cls string) (rt.Value, error) {
 	mrb := d.mrb
 	if cls == "" {
 		cls = "Exception"
 	}
 	if err := d.allow(cls); err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	k, err := d.constant(cls)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	h, err := d.fields(node, depth)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	msg := mrb.HashGet(h, mrb.StrNew("message"))
-	var e oruby.Value
+	var e rt.Value
 	if msg.IsNil() {
 		e, err = d.call(k, "new")
 	} else {
 		e, err = d.call(k, "new", msg)
 	}
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if bt := mrb.HashGet(h, mrb.StrNew("backtrace")); !bt.IsNil() {
 		if _, err := d.call(e, "set_backtrace", bt); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 	}
 	return e, nil
@@ -587,7 +588,7 @@ func (d *rdec) exception(node *yamllib.Node, depth int, cls string) (oruby.Value
 // ---- dump ----
 
 type renc struct {
-	mrb    *oruby.MrbState
+	mrb    *rt.MrbState
 	nodes  map[uintptr]*yamllib.Node
 	anchor int
 }
@@ -598,7 +599,7 @@ func scalar(tag, value string) *yamllib.Node {
 
 // composite: the node a repeated object becomes, an anchor on its first
 // occurrence and aliases after (cycles too); register before the children
-func (e *renc) composite(v oruby.Value, n *yamllib.Node) (*yamllib.Node, bool) {
+func (e *renc) composite(v rt.Value, n *yamllib.Node) (*yamllib.Node, bool) {
 	p := v.Pointer()
 	if first, ok := e.nodes[p]; ok {
 		if first.Anchor == "" {
@@ -611,7 +612,7 @@ func (e *renc) composite(v oruby.Value, n *yamllib.Node) (*yamllib.Node, bool) {
 	return n, false
 }
 
-func (e *renc) className(v oruby.Value) (string, error) {
+func (e *renc) className(v rt.Value) (string, error) {
 	name := e.mrb.Call(e.mrb.Call(v, "class"), "name")
 	if !name.IsString() {
 		return "", fmt.Errorf("can't dump anonymous class: %s", e.mrb.Call(e.mrb.Call(v, "class"), "inspect").String())
@@ -619,11 +620,11 @@ func (e *renc) className(v oruby.Value) (string, error) {
 	return name.String(), nil
 }
 
-func (e *renc) mapNode(tag string, v oruby.Value) (*yamllib.Node, bool) {
+func (e *renc) mapNode(tag string, v rt.Value) (*yamllib.Node, bool) {
 	return e.composite(v, &yamllib.Node{Kind: yamllib.MappingNode, Tag: tag})
 }
 
-func (e *renc) addPair(n *yamllib.Node, key string, v oruby.Value, depth int) error {
+func (e *renc) addPair(n *yamllib.Node, key string, v rt.Value, depth int) error {
 	vn, err := e.encode(v, depth+1)
 	if err != nil {
 		return err
@@ -632,9 +633,9 @@ func (e *renc) addPair(n *yamllib.Node, key string, v oruby.Value, depth int) er
 	return nil
 }
 
-func (e *renc) ivars(n *yamllib.Node, v oruby.Value, depth int) error {
+func (e *renc) ivars(n *yamllib.Node, v rt.Value, depth int) error {
 	names := e.mrb.Call(v, "instance_variables")
-	for _, s := range oruby.RArraySlice(names) {
+	for _, s := range rt.RArraySlice(names) {
 		name := e.mrb.SymName(s.Symbol())
 		if strings.HasPrefix(name, "@__") {
 			continue // oruby's own
@@ -646,26 +647,26 @@ func (e *renc) ivars(n *yamllib.Node, v oruby.Value, depth int) error {
 	return nil
 }
 
-func (e *renc) is(v oruby.Value, cls string) bool {
+func (e *renc) is(v rt.Value, cls string) bool {
 	return e.mrb.ClassDefined(cls) && e.mrb.ObjIsKindOf(v, e.mrb.ClassGet(cls))
 }
 
-func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
+func (e *renc) encode(v rt.Value, depth int) (*yamllib.Node, error) {
 	mrb := e.mrb
 	if depth > maxYAMLDepth {
 		return nil, fmt.Errorf("Ruby value exceeds YAML nesting limit")
 	}
 	switch v.Type() {
-	case oruby.MrbTTFalse:
+	case rt.MrbTTFalse:
 		if v.IsNil() {
 			return scalar("!!null", ""), nil // empty, as Psych writes it
 		}
 		return scalar("!!bool", "false"), nil
-	case oruby.MrbTTTrue:
+	case rt.MrbTTTrue:
 		return scalar("!!bool", "true"), nil
-	case oruby.MrbTTInteger:
+	case rt.MrbTTInteger:
 		return scalar("!!int", strconv.FormatInt(v.Int64(), 10)), nil
-	case oruby.MrbTTFloat:
+	case rt.MrbTTFloat:
 		f := v.Float64()
 		switch {
 		case math.IsNaN(f):
@@ -676,11 +677,11 @@ func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
 			return scalar("!!float", "-.inf"), nil
 		}
 		return scalar("!!float", mrb.Call(v, "to_s").String()), nil
-	case oruby.MrbTTSymbol:
+	case rt.MrbTTSymbol:
 		return scalar("!!str", ":"+mrb.SymName(v.Symbol())), nil
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		s := mrb.String(v)
-		if oruby.StrBinary(v) && !utf8.ValidString(s) {
+		if rt.StrBinary(v) && !utf8.ValidString(s) {
 			n := scalar("!binary", base64.StdEncoding.EncodeToString([]byte(s)))
 			n.Style = yamllib.LiteralStyle
 			return n, nil
@@ -695,12 +696,12 @@ func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
 			}
 		}
 		return n, nil
-	case oruby.MrbTTArray:
+	case rt.MrbTTArray:
 		n, alias := e.composite(v, &yamllib.Node{Kind: yamllib.SequenceNode, Tag: "!!seq"})
 		if alias {
 			return n, nil
 		}
-		for _, item := range oruby.RArraySlice(v) {
+		for _, item := range rt.RArraySlice(v) {
 			c, err := e.encode(item, depth+1)
 			if err != nil {
 				return nil, err
@@ -708,13 +709,13 @@ func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
 			n.Content = append(n.Content, c)
 		}
 		return n, nil
-	case oruby.MrbTTHash:
+	case rt.MrbTTHash:
 		n, alias := e.composite(v, &yamllib.Node{Kind: yamllib.MappingNode, Tag: "!!map"})
 		if alias {
 			return n, nil
 		}
-		for _, pair := range oruby.RHashEntries(v) {
-			if pair[0].Type() == oruby.MrbTTUndef {
+		for _, pair := range rt.RHashEntries(v) {
+			if pair[0].Type() == rt.MrbTTUndef {
 				continue
 			}
 			kn, err := e.encode(pair[0], depth+1)
@@ -728,13 +729,13 @@ func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
 			n.Content = append(n.Content, kn, vn)
 		}
 		return n, nil
-	case oruby.MrbTTClass, oruby.MrbTTModule:
+	case rt.MrbTTClass, rt.MrbTTModule:
 		name := mrb.Call(v, "name")
 		if !name.IsString() {
 			return nil, fmt.Errorf("can't dump anonymous class: %s", mrb.Call(v, "inspect").String())
 		}
 		tag := "!ruby/class"
-		if v.Type() == oruby.MrbTTModule {
+		if v.Type() == rt.MrbTTModule {
 			tag = "!ruby/module"
 		}
 		n := scalar(tag, name.String())
@@ -777,7 +778,7 @@ func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
 		if alias {
 			return n, nil
 		}
-		for _, m := range oruby.RArraySlice(mrb.Call(v, "members")) {
+		for _, m := range rt.RArraySlice(mrb.Call(v, "members")) {
 			if err := e.addPair(n, mrb.SymName(m.Symbol()), mrb.Call(v, "[]", m), depth); err != nil {
 				return nil, err
 			}
@@ -805,7 +806,7 @@ func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
 			return n, nil
 		}
 		h := mrb.Call(v, "to_h")
-		for _, pair := range oruby.RHashEntries(h) {
+		for _, pair := range rt.RHashEntries(h) {
 			if err := e.addPair(n, mrb.Call(pair[0], "to_s").String(), pair[1], depth); err != nil {
 				return nil, err
 			}
@@ -819,7 +820,7 @@ func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
 		n := &yamllib.Node{Kind: yamllib.MappingNode, Tag: "!ruby/object:" + cls, Style: yamllib.FlowStyle}
 		return n, nil
 	}
-	if v.Type() == oruby.MrbTTObject {
+	if v.Type() == rt.MrbTTObject {
 		cls, err := e.className(v)
 		if err != nil {
 			return nil, err
@@ -835,10 +836,10 @@ func (e *renc) encode(v oruby.Value, depth int) (*yamllib.Node, error) {
 		if mrb.RespondTo(v, mrb.Intern("encode_with")) {
 			// Psych's coder protocol, as a Hash
 			coder := mrb.HashNew().Value()
-			if mrb.Call(v, "encode_with", coder); mrb.Exc() != nil {
+			if mrb.Call(v, "encode_with", coder); mrb.HasExc() {
 				return nil, rubyError{}
 			}
-			for _, pair := range oruby.RHashEntries(coder) {
+			for _, pair := range rt.RHashEntries(coder) {
 				if err := e.addPair(n, mrb.Call(pair[0], "to_s").String(), pair[1], depth); err != nil {
 					return nil, err
 				}
