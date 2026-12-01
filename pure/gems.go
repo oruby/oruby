@@ -128,6 +128,26 @@ func (mrb *MrbState) Require(name string) (bool, error) {
 	return mrb.Resolve(name)
 }
 
+func (mrb *MrbState) FeatureAdd(name string) {
+	if mrb.features != nil {
+		mrb.features[name] = nil
+	}
+}
+
+func (mrb *MrbState) GemAvailable(name string) bool {
+	gemsMu.RLock()
+	defer gemsMu.RUnlock()
+	if _, ok := gems[name]; ok {
+		return true
+	}
+	_, ok := lazyGems[name]
+	return ok
+}
+
+func (mrb *MrbState) MountOrbBytes(_ string, _ []byte) (*OrbFile, error) {
+	return nil, nil
+}
+
 func (mrb *MrbState) initGems() {
 	for _, name := range sortedGemNames() {
 		if _, err := mrb.Resolve(name); err != nil {

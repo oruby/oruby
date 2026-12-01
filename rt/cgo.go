@@ -15,6 +15,23 @@ type (
 	MrbAspec = oruby.MrbAspec
 	MrbFuncT = oruby.MrbFuncT
 	MrbSym   = oruby.MrbSym
+	Type     = oruby.Type
+)
+
+const (
+	MrbTTFalse   = oruby.MrbTTFalse
+	MrbTTTrue    = oruby.MrbTTTrue
+	MrbTTSymbol  = oruby.MrbTTSymbol
+	MrbTTFloat   = oruby.MrbTTFloat
+	MrbTTInteger = oruby.MrbTTInteger
+	MrbTTObject  = oruby.MrbTTObject
+	MrbTTClass   = oruby.MrbTTClass
+	MrbTTModule  = oruby.MrbTTModule
+	MrbTTHash    = oruby.MrbTTHash
+	MrbTTCData   = oruby.MrbTTCData
+	MrbTTArray   = oruby.MrbTTArray
+	MrbTTString  = oruby.MrbTTString
+	MrbTTBigInt  = oruby.MrbTTBigInt
 )
 
 func MrbOpen() *MrbState { return oruby.MrbOpen() }

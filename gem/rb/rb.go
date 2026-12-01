@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 // Package rb contains helpers shared by the Go implemented standard library
 // gems (digest, uri, date, ...).
 package rb

@@ -189,10 +189,8 @@ func (c *Compiler) CompileBundle(mrb *oruby.MrbState, entryFile string, loadPath
 // files (e.g. spec files loaded dynamically with Kernel#load) into one bundle.
 // Extra files which fail to parse are skipped; see Skipped.
 func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extra []string, loadPaths []string) (string, error) {
-	if c.pureRuntime() {
-		return "", errPureBundle
-	}
 	resolver := NewDependencyResolver(mrb, loadPaths)
+	resolver.pureRuntime, resolver.mrbc = c.pureRuntime(), c.opts.Mrbc
 	resolver.Progress = c.opts.Progress
 	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
 	modules, skipped, err := resolver.ResolveWith(entryFile, extra)
@@ -237,10 +235,8 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 // dependencies, and writes a multi-file Go package (aot_runtime.go +
 // aot_mod_NNN.go) into outDir. It returns the sorted list of written file paths.
 func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extra []string, loadPaths []string, outDir string) ([]string, error) {
-	if c.pureRuntime() {
-		return nil, errPureBundle
-	}
 	resolver := NewDependencyResolver(mrb, loadPaths)
+	resolver.pureRuntime, resolver.mrbc = c.pureRuntime(), c.opts.Mrbc
 	resolver.Progress = c.opts.Progress
 	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
 	modules, skipped, err := resolver.ResolveWith(entryFile, extra)

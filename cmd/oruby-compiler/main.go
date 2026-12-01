@@ -36,7 +36,7 @@ var (
 	gemsFlag   = flag.String("gems", compiler.GemsAll, "Gems to link: all, core (without the web gems: HTTP, Rack, sockets, TLS, open-uri; about 7 MB smaller) or auto (core unless the program requires them)")
 	stripFlag  = flag.Bool("strip", false, "Strip symbols and DWARF from the binary (about 8 MB smaller; Go debuggers need them)")
 	fastFlag   = flag.Bool("fast", false, "Faster compilation by disabling Go SSA optimization and inlining (-gcflags=all=-N -l)")
-	runtimeF   = flag.String("runtime", compiler.RuntimeCgo, "Runtime of the generated code: cgo (mruby in C) or pure (the Go port, github.com/oruby/oruby/pure; builds with CGO_ENABLED=0, one file, no bundling)")
+	runtimeF   = flag.String("runtime", compiler.RuntimeCgo, "Runtime of the generated code: cgo (mruby in C) or pure (the Go port, github.com/oruby/oruby/pure; builds with CGO_ENABLED=0)")
 	mrbcF      = flag.String("mrbc", "", "mrbc that compiles Ruby source for -runtime pure (default: $ORUBY_MRBC, the oruby tree's mruby/build/host/bin/mrbc, or PATH)")
 	progressF  = flag.String("progress", "auto", "Progress reporting on stderr: auto (when stderr is a terminal), on, off")
 )
@@ -258,9 +258,6 @@ func main() {
 		}
 	}
 
-	if *runtimeF == compiler.RuntimePure {
-		*bundle = false // the pure runtime has no require yet: one file
-	}
 	standalone := (*buildBin != "") || (*pkgName == "main")
 	noFormat := (*buildBin != "") && (*outFile == "") && (*outDir == "")
 	comp := compiler.New(compiler.Options{

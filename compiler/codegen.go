@@ -128,8 +128,6 @@ func (g *CodeGen) checkRuntime(isBundle bool) error {
 		return fmt.Errorf("unknown runtime %q (want %q or %q)", g.opts.Runtime, RuntimeCgo, RuntimePure)
 	}
 	switch {
-	case isBundle:
-		return errPureBundle
 	case g.opts.Debug:
 		return fmt.Errorf("runtime pure: no debug hooks")
 	case len(g.opts.GoExts) > 0:

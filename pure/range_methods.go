@@ -31,6 +31,7 @@ func (mrb *MrbState) initRange() {
 	}, ArgsNone())
 	mrb.DefineMethodV(rc, "include?", rangeInclude, ArgsReq(1))
 	mrb.DefineMethodV(rc, "member?", rangeInclude, ArgsReq(1))
+	mrb.DefineMethodV(rc, "cover?", rangeInclude, ArgsReq(1))
 	mrb.DefineMethodV(rc, "===", rangeInclude, ArgsReq(1))
 	inspect := func(mrb *MrbState, self Value) Value {
 		r := self.rng()

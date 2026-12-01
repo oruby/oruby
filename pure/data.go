@@ -18,3 +18,21 @@ type RData struct {
 }
 
 func (d *RData) Value() Value { return objValue(&d.RBasic) }
+
+// MrbSetInstanceTT sets the instance type tag of class c (MRB_SET_INSTANCE_TT).
+func MrbSetInstanceTT(c *RClass, tt Type) { c.instTT = tt }
+
+// DataSetInterface attaches a Go value to an RData object.
+func (mrb *MrbState) DataSetInterface(v Value, data interface{}) {
+	if v.Type() == MrbTTCData {
+		v.data().Data = data
+	}
+}
+
+// DataGetInterface returns the Go value attached to an RData object.
+func (mrb *MrbState) DataGetInterface(v Value) interface{} {
+	if v.Type() != MrbTTCData {
+		return nil
+	}
+	return v.data().Data
+}

@@ -292,6 +292,19 @@ func (v Value) Array() []Value {
 	return nil
 }
 
+// Len returns the length of an Array, String, or Hash value.
+func (v Value) Len() int {
+	switch v.Type() {
+	case MrbTTArray:
+		return len(v.ary().a)
+	case MrbTTString:
+		return len(v.str().b)
+	case MrbTTHash:
+		return v.hash().size()
+	}
+	return 0
+}
+
 // Proc returns the Proc of v, or nil.
 func (v Value) Proc() *RProc {
 	if v.Type() == MrbTTProc {

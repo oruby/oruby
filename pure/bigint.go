@@ -5,7 +5,10 @@
 
 package pure
 
-import "math/big"
+import (
+	"math"
+	"math/big"
+)
 
 // RBigint is an Integer beyond int64 (mruby-bigint's struct RBigint).
 type RBigint struct {
@@ -25,6 +28,14 @@ func (mrb *MrbState) bigValue(z *big.Int) Value {
 	b.tt, b.c = MrbTTBigInt, mrb.integerClass
 	b.frozen = true
 	return objValue(&b.RBasic)
+}
+
+// Uint64Value converts an unsigned 64-bit integer to Integer or BigInt.
+func (mrb *MrbState) Uint64Value(v uint64) Value {
+	if v <= math.MaxInt64 {
+		return IntValue(int64(v))
+	}
+	return mrb.bigValue(new(big.Int).SetUint64(v))
 }
 
 func toBig(v Value) *big.Int {

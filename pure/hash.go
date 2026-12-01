@@ -498,3 +498,19 @@ func (mrb *MrbState) HashGet(h, k Value) Value {
 	v, _ := h.hash().get(mrb, k)
 	return v
 }
+
+func (mrb *MrbState) HashKeyP(h, k Value) bool {
+	if h.Type() != MrbTTHash {
+		return false
+	}
+	_, ok := h.hash().get(mrb, k)
+	return ok
+}
+
+func (mrb *MrbState) HashDeleteKey(h, k Value) Value {
+	if h.Type() != MrbTTHash {
+		return nilValue
+	}
+	v, _ := h.hash().delete(mrb, k)
+	return v
+}

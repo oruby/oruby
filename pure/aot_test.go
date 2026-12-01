@@ -241,3 +241,119 @@ func TestAOTBenchmarks(t *testing.T) {
 	}
 	t.Logf("\n%s", out)
 }
+
+func TestAOTBundle(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping AOT bundle test in -short mode")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrbc, err := filepath.Abs(filepath.Join(mrubyDir, "build/host/bin/mrbc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mrbc); err != nil {
+		t.Skip("mrbc not built (run make)")
+	}
+
+	dir := t.TempDir()
+	orc := filepath.Join(dir, "oruby-compiler")
+	buildOrc := exec.Command("go", "build", "-o", orc, "./cmd/oruby-compiler")
+	buildOrc.Dir = root
+	buildOrc.Env = append(os.Environ(), "CGO_ENABLED=1")
+	if out, err := buildOrc.CombinedOutput(); err != nil {
+		t.Skipf("cannot build oruby-compiler (needs cgo and libmruby, `make`): %v\n%s", err, out)
+	}
+
+	if err := os.MkdirAll(filepath.Join(dir, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lib", "helper.rb"), []byte(`module Helper
+  def self.greet(name)
+    "hello, #{name}"
+  end
+end
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainRB := filepath.Join(dir, "main.rb")
+	if err := os.WriteFile(mainRB, []byte(`require_relative "lib/helper"
+require "json"
+require "base64"
+require "digest"
+
+msg = Helper.greet("pure")
+payload = JSON.generate({
+  "msg" => msg,
+  "b64" => Base64.strict_encode64(msg),
+  "sha" => Digest::SHA256.hexdigest(msg)
+})
+parsed = JSON.parse(payload)
+puts "#{parsed["msg"]}|#{parsed["b64"]}|#{parsed["sha"]}"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	appDir := filepath.Join(dir, "app")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gen := exec.Command(orc, "-runtime", "pure", "-bundle", "-mrbc", mrbc, "-progress", "off",
+		"-pkg", "app", "-o", filepath.Join(appDir, "gen.go"), mainRB)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("oruby-compiler failed: %v\n%s", err, out)
+	}
+
+	mainDir := filepath.Join(dir, "main")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mainGo := `package main
+
+import (
+	"fmt"
+	"os"
+
+	"aotbundle/app"
+	_ "github.com/oruby/oruby/gem/base64"
+	_ "github.com/oruby/oruby/gem/digest"
+	_ "github.com/oruby/oruby/gem/json"
+	"github.com/oruby/oruby/pure"
+)
+
+func main() {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := app.Run(mrb); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(mainDir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goMod := fmt.Sprintf("module aotbundle\n\ngo 1.24.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => %s\n", root)
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(dir, "bundlebin")
+	buildBin := exec.Command("go", "build", "-tags", "oruby_pure", "-trimpath", "-o", bin, "./main")
+	buildBin.Dir = dir
+	buildBin.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := buildBin.CombinedOutput(); err != nil {
+		t.Fatalf("go build bundlebin failed: %v\n%s", err, out)
+	}
+
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("bundlebin failed: %v\n%s", err, out)
+	}
+	want := "hello, pure|aGVsbG8sIHB1cmU=|0d4b1a635008a282d8d3458845c56906b90916fc7d1b2cb609d6bf73e8005fba\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}

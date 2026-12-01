@@ -15,6 +15,23 @@ type (
 	MrbAspec = pure.MrbAspec
 	MrbFuncT = pure.MrbFuncT
 	MrbSym   = pure.MrbSym
+	Type     = pure.Type
+)
+
+const (
+	MrbTTFalse   = pure.MrbTTFalse
+	MrbTTTrue    = pure.MrbTTTrue
+	MrbTTSymbol  = pure.MrbTTSymbol
+	MrbTTFloat   = pure.MrbTTFloat
+	MrbTTInteger = pure.MrbTTInteger
+	MrbTTObject  = pure.MrbTTObject
+	MrbTTClass   = pure.MrbTTClass
+	MrbTTModule  = pure.MrbTTModule
+	MrbTTHash    = pure.MrbTTHash
+	MrbTTCData   = pure.MrbTTCData
+	MrbTTArray   = pure.MrbTTArray
+	MrbTTString  = pure.MrbTTString
+	MrbTTBigInt  = pure.MrbTTBigInt
 )
 
 func MrbOpen() *MrbState { return pure.Open() }

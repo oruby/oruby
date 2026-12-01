@@ -33,6 +33,8 @@ type DependencyResolver struct {
 	visited        map[string]*ModuleUnit
 	orbProjectOnly bool
 	orbVMFiles     []string
+	pureRuntime    bool
+	mrbc           string
 	Progress       ProgressFunc // optional; reports each extra file as it is resolved
 
 	// Features are the names the files require (require, autoload), found or
@@ -127,6 +129,15 @@ func (r *DependencyResolver) resolveRecursive(absPath, rootDir string, list *[]*
 	isBytecode := IsRiteBinary(content)
 	if isBytecode {
 		irep, err = r.mrb.ReadIrep(content)
+		if err != nil {
+			return fmt.Errorf("reading bytecode %s: %w", absPath, err)
+		}
+	} else if r.pureRuntime {
+		bc, err := MrbcCompile(r.mrbc, absPath)
+		if err != nil {
+			return err
+		}
+		irep, err = r.mrb.ReadIrep(bc)
 		if err != nil {
 			return fmt.Errorf("reading bytecode %s: %w", absPath, err)
 		}

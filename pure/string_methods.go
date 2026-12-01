@@ -5,6 +5,7 @@ package pure
 
 import (
 	"bytes"
+	"encoding/hex"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -252,6 +253,21 @@ func (mrb *MrbState) initString() {
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "freeze", func(mrb *MrbState, self Value) Value { self.basic().frozen = true; return self }, ArgsNone())
 	mrb.DefineMethodV(sc, "dup", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes(self.str().b) }, ArgsNone())
+	mrb.DefineMethodV(sc, "b", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes(self.str().b) }, ArgsNone())
+	mrb.DefineMethodV(sc, "unpack1", func(mrb *MrbState, self Value) Value {
+		tpl := mrb.GetArgsFirst().String()
+		b := self.str().b
+		switch tpl {
+		case "H*":
+			return mrb.StrNew(hex.EncodeToString(b))
+		case "C":
+			if len(b) == 0 {
+				return nilValue
+			}
+			return IntValue(int64(b[0]))
+		}
+		return mrb.Raisef(mrb.notImpError, "String#unpack1(%q) is not ported yet", tpl)
+	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "each_char", func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
 		for _, r := range self.String() {

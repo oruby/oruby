@@ -84,6 +84,3 @@ func (c *Compiler) compilePureSource(mrb *oruby.MrbState, path, src string) (str
 }
 
 func (c *Compiler) pureRuntime() bool { return c.opts.Runtime == RuntimePure }
-
-// errPureBundle is what bundling (require resolution) answers for the pure runtime.
-var errPureBundle = fmt.Errorf("runtime pure: one file only (it has no require yet); compile without bundling")

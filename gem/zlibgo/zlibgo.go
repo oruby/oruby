@@ -15,7 +15,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/oruby/oruby"
+	oruby "github.com/oruby/oruby/rt"
 	"github.com/oruby/oruby/gem/rb"
 )
 
@@ -56,7 +56,7 @@ func zlibAdler32(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	return mrb.FixnumValue(int(adlerUpdate(uint32(a[1].Int64()), data)))
+	return mrb.Value(int64(adlerUpdate(uint32(a[1].Int64()), data)))
 }
 
 func adlerUpdate(adler uint32, p []byte) uint32 {
@@ -75,7 +75,7 @@ func zlibCrc32(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	return mrb.FixnumValue(int(crc32.Update(uint32(a[1].Int64()), crc32.IEEETable, data)))
+	return mrb.Value(int64(crc32.Update(uint32(a[1].Int64()), crc32.IEEETable, data)))
 }
 
 func zlibAdler32Combine(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -99,7 +99,7 @@ func zlibAdler32Combine(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	if sum2 >= base {
 		sum2 -= base
 	}
-	return mrb.FixnumValue(int(sum1 | sum2<<16))
+	return mrb.Value(int64(sum1 | sum2<<16))
 }
 
 func gf2Times(mat []uint32, vec uint32) uint32 {
@@ -122,7 +122,7 @@ func zlibCrc32Combine(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	a := mrb.GetArgs().Slice()
 	crc1, crc2, len2 := uint32(a[0].Int64()), uint32(a[1].Int64()), a[2].Int64()
 	if len2 <= 0 {
-		return mrb.FixnumValue(int(crc1))
+		return mrb.Value(int64(crc1))
 	}
 	even, odd := make([]uint32, 32), make([]uint32, 32)
 	odd[0] = 0xedb88320
@@ -151,7 +151,7 @@ func zlibCrc32Combine(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 			break
 		}
 	}
-	return mrb.FixnumValue(int(crc1 ^ crc2))
+	return mrb.Value(int64(crc1 ^ crc2))
 }
 
 func zlibCrcTable(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -296,7 +296,10 @@ func (s *stream) writer() (flusher, error) {
 
 func binary(mrb *oruby.MrbState, b []byte) oruby.MrbValue {
 	v := mrb.BytesValue(b)
-	return mrb.Call(v, "force_encoding", mrb.StrNew("ASCII-8BIT"))
+	if mrb.RespondTo(v, mrb.Intern("force_encoding")) {
+		return mrb.Call(v, "force_encoding", mrb.StrNew("ASCII-8BIT"))
+	}
+	return v
 }
 
 // __write(str) -> deflate: nil; inflate: newly produced output
@@ -520,7 +523,7 @@ func streamState(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if exc != nil {
 		return exc
 	}
-	unused := oruby.Nil
+	unused := mrb.NilValue()
 	if len(s.unused) > 0 {
 		unused = binary(mrb, s.unused).Value()
 	}

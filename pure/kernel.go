@@ -38,6 +38,20 @@ func (mrb *MrbState) initKernel() {
 		}
 		return BoolValue(ok)
 	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "require_relative", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", v.String())
+	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "load", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", v.String())
+	}, ArgsArg(1, 1))
 	mrb.DefineModuleFunctionV(k, "__ENCODING__", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew("UTF-8")
 	}, ArgsNone())

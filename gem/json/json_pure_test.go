@@ -1,0 +1,61 @@
+//go:build oruby_pure
+
+package json
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	oruby "github.com/oruby/oruby/rt"
+)
+
+func evalJSONPure(t *testing.T, code string) {
+	t.Helper()
+	mrbc, err := filepath.Abs("../../mruby/build/host/bin/mrbc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mrbc); err != nil {
+		t.Skip("mrbc not built (run make)")
+	}
+	dir := t.TempDir()
+	rb := filepath.Join(dir, "t.rb")
+	out := filepath.Join(dir, "t.mrb")
+	if err := os.WriteFile(rb, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.Command(mrbc, "-o", out, rb).CombinedOutput(); err != nil {
+		t.Fatalf("mrbc: %v\n%s", err, b)
+	}
+	bin, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	if _, err := mrb.LoadIrepBytes(bin); err != nil {
+		t.Fatalf("%v\ncode:\n%s", err, code)
+	}
+}
+
+func TestJSONPure(t *testing.T) {
+	evalJSONPure(t, `
+require "json"
+h = JSON.parse('{"a":1,"b":[true,null,"hi"]}')
+raise "parse" unless h["a"] == 1 && h["b"] == [true, nil, "hi"]
+hs = JSON.parse('{"a":1}', symbolize_names: true)
+raise "sym" unless hs[:a] == 1
+s = JSON.generate({x: [1, 2], ok: true})
+raise "gen" unless s == '{"x":[1,2],"ok":true}'
+raise "to_json" unless [1, "a"].to_json == '[1,"a"]'
+bad = false
+begin
+  JSON.parse("{bad")
+rescue JSON::ParserError
+  bad = true
+end
+raise "err" unless bad
+`)
+}

@@ -11,7 +11,7 @@ import (
 	"encoding"
 	"hash"
 
-	"github.com/oruby/oruby"
+	oruby "github.com/oruby/oruby/rt"
 	"github.com/oruby/oruby/gem/rb"
 )
 
@@ -126,7 +126,7 @@ func digestLength(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if st == nil {
 		return exc
 	}
-	return mrb.FixnumValue(st.h.Size())
+	return mrb.Value(st.h.Size())
 }
 
 func digestBlockLength(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
@@ -134,11 +134,14 @@ func digestBlockLength(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if st == nil {
 		return exc
 	}
-	return mrb.FixnumValue(st.h.BlockSize())
+	return mrb.Value(st.h.BlockSize())
 }
 
 // binary returns ASCII-8BIT String
 func binary(mrb *oruby.MrbState, b []byte) oruby.Value {
 	v := mrb.BytesValue(b)
-	return mrb.Call(v, "force_encoding", mrb.StrNew("ASCII-8BIT"))
+	if mrb.RespondTo(v, mrb.Intern("force_encoding")) {
+		return mrb.Call(v, "force_encoding", mrb.StrNew("ASCII-8BIT"))
+	}
+	return v
 }

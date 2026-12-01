@@ -24,9 +24,18 @@ func (mrb *MrbState) frameless() bool {
 	return mrb.fl.active && mrb.fl.ci == mrb.c.ci && mrb.fl.c == mrb.c
 }
 
+// ValueSlice is []Value with Slice/Len/Item helpers matching oruby's RArgs.
+type ValueSlice []Value
+
+func (s ValueSlice) Slice() []Value { return s }
+func (s ValueSlice) Len() int       { return len(s) }
+func (s ValueSlice) Item(i int) Value {
+	return s[i]
+}
+
 // GetArgs returns the positional arguments. A keyword hash the method does
 // not take is the last positional argument.
-func (mrb *MrbState) GetArgs() []Value {
+func (mrb *MrbState) GetArgs() ValueSlice {
 	if mrb.frameless() {
 		return mrb.fl.args
 	}

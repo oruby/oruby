@@ -45,6 +45,10 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 		h := newHash(mrb)
 		h.c = c
 		return h.Value()
+	case MrbTTCData:
+		d := &RData{}
+		d.tt, d.c = MrbTTCData, c
+		return d.Value()
 	}
 	return newObject(c, int(realClassOrSelf(c).ivHint))
 }

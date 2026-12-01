@@ -99,6 +99,15 @@ type resolvedMethod struct {
 
 func (c *RClass) Value() Value { return objValue(&c.RBasic) }
 
+func (c *RClass) IsNil() bool { return c == nil }
+
+func (c *RClass) Name() string {
+	if c == nil {
+		return ""
+	}
+	return c.mrb.ClassName(c)
+}
+
 // Super returns the superclass link (including ICLASSes).
 func (c *RClass) Super() *RClass { return c.super }
 
@@ -122,6 +131,7 @@ func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
 	c.tt = tt
 	c.c = klass
 	if super != nil && tt != MrbTTIClass {
+		c.instTT = super.instTT
 		super.addDependent(c)
 	}
 	return c
@@ -377,6 +387,14 @@ func (mrb *MrbState) DefineModuleFunction(c *RClass, name string, f MrbFuncT, as
 	mrb.DefineModuleFunctionV(c, name, adaptFuncT(f), aspec)
 }
 
+// DefineModuleFunctionID defines a private instance method and a singleton
+// method by symbol ID.
+func (mrb *MrbState) DefineModuleFunctionID(c *RClass, id MrbSym, f MrbFuncT, aspec MrbAspec) {
+	fv := adaptFuncT(f)
+	mrb.DefineMethodRaw(mrb.singletonClassOf(&c.RBasic), id, Method{Func: fv, Aspec: aspec})
+	mrb.DefineMethodRaw(c, id, Method{Func: fv, Aspec: aspec, Vis: VisPrivate})
+}
+
 func (c *RClass) DefineMethod(name string, f MrbFuncT, aspec MrbAspec) {
 	c.mrb.DefineMethod(c, name, f, aspec)
 }
@@ -391,6 +409,10 @@ func (c *RClass) DefineModuleFunction(name string, f MrbFuncT, aspec MrbAspec) {
 
 func (c *RClass) DefineConst(name string, v Value) {
 	c.mrb.ConstSet(c, c.mrb.Intern(name), v)
+}
+
+func (c *RClass) DefineAlias(newName, oldName string) {
+	_ = c.mrb.AliasMethod(c, c.mrb.Intern(newName), c.mrb.Intern(oldName))
 }
 
 const (

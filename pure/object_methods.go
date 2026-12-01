@@ -38,6 +38,13 @@ func (mrb *MrbState) initObject() {
 		}
 		return c.Value()
 	}, ArgsNone())
+	mrb.DefineMethodV(k, "define_singleton_method", func(mrb *MrbState, self Value) Value {
+		sc, err := mrb.SingletonClass(self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return modDefineMethod(mrb, sc.Value())
+	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(k, "eql?", objEqual, ArgsReq(1))
 	mrb.DefineMethodV(k, "===", objCaseEq, ArgsReq(1))
 	mrb.DefineMethodV(k, "=~", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsReq(1))

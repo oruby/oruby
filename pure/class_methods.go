@@ -155,6 +155,7 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "private", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPrivate) }, ArgsAny())
 	mrb.DefineMethodV(mc, "public", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPublic) }, ArgsAny())
 	mrb.DefineMethodV(mc, "protected", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisProtected) }, ArgsAny())
+	mrb.DefineMethodV(mc, "private_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
 	mrb.DefineMethodV(mc, "module_function", func(mrb *MrbState, self Value) Value {
 		for _, a := range mrb.GetArgs() {
 			mid := mrb.symArg(a)
