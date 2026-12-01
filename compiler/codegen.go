@@ -130,8 +130,6 @@ func (g *CodeGen) checkRuntime(isBundle bool) error {
 	switch {
 	case g.opts.Debug:
 		return fmt.Errorf("runtime pure: no debug hooks")
-	case len(g.opts.GoExts) > 0:
-		return fmt.Errorf("runtime pure: no Go extensions (goext)")
 	case len(g.opts.EmbedDirs) > 0:
 		return fmt.Errorf("runtime pure: no embedded directories")
 	}

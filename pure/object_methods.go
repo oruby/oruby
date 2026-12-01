@@ -122,12 +122,18 @@ func (mrb *MrbState) initObject() {
 		return mrb.RaiseError(mrb.noMethodErr(self, a[0].Sym()))
 	}, ArgsAny())
 	mrb.DefineMethodV(k, "extend", func(mrb *MrbState, self Value) Value {
-		sc, err := mrb.SingletonClass(self)
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		for _, m := range mrb.GetArgs() {
-			mrb.IncludeModule(sc, m.Class())
+		args := mrb.GetArgs()
+		for i := len(args) - 1; i >= 0; i-- {
+			m := args[i]
+			if m.Type() != MrbTTModule {
+				return mrb.Raise(mrb.typeError, "wrong argument type (expected Module)")
+			}
+			if _, err := mrb.Funcall(m, "extend_object", self); err != nil {
+				return mrb.RaiseError(err)
+			}
+			if _, err := mrb.Funcall(m, "extended", self); err != nil {
+				return mrb.RaiseError(err)
+			}
 		}
 		return self
 	}, ArgsAny())

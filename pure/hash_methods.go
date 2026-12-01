@@ -17,6 +17,50 @@ func (mrb *MrbState) initHash() {
 		}
 		return self
 	}, ArgsOpt(1))
+	mrb.DefineMethodV(hc, "default", func(mrb *MrbState, self Value) Value {
+		h := self.hash()
+		if args := mrb.GetArgs(); len(args) > 0 && h.defProc != nil {
+			v, err := mrb.CallProc(h.defProc, nilValue, []Value{self, args[0]}, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		return h.ifnone
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(hc, "default=", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.RaiseError(mrb.frozenErr(self))
+		}
+		v := mrb.GetArgsFirst()
+		h := self.hash()
+		h.ifnone = v
+		h.defProc = nil
+		return v
+	}, ArgsReq(1))
+	mrb.DefineMethodV(hc, "default_proc", func(mrb *MrbState, self Value) Value {
+		if dp := self.hash().defProc; dp != nil {
+			return dp.Value()
+		}
+		return nilValue
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "default_proc=", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.RaiseError(mrb.frozenErr(self))
+		}
+		v := mrb.GetArgsFirst()
+		h := self.hash()
+		if v.IsNil() {
+			h.defProc = nil
+			return nilValue
+		}
+		if v.Type() != MrbTTProc {
+			return mrb.Raise(mrb.typeError, "wrong default_proc type (expected Proc)")
+		}
+		h.defProc = v.proc()
+		h.ifnone = nilValue
+		return v
+	}, ArgsReq(1))
 	mrb.DefineMethodV(hc, "[]", func(mrb *MrbState, self Value) Value {
 		k := mrb.GetArgsFirst()
 		h := self.hash()
@@ -139,6 +183,65 @@ func (mrb *MrbState) initHash() {
 		}
 		return self
 	}, ArgsAny())
+	hashMergeInto := func(mrb *MrbState, self Value, args []Value, blk Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+		}
+		h := self.hash()
+		var err error
+		for _, other := range args {
+			if other.Type() != MrbTTHash {
+				other, err = mrb.convertType(other, MrbTTHash, "Hash", "to_hash")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			other.hash().each(func(k, v Value) bool {
+				if !blk.IsNil() {
+					if old, ok := h.get(mrb, k); ok {
+						v, err = mrb.Yield(blk, k, old, v)
+						if err != nil {
+							return false
+						}
+					}
+				}
+				h.set(mrb, k, v)
+				return true
+			})
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}
+	mrb.DefineMethodV(hc, "merge!", func(mrb *MrbState, self Value) Value {
+		return hashMergeInto(mrb, self, mrb.GetArgs(), mrb.GetArgsBlock())
+	}, ArgsAny())
+	mrb.AliasMethod(hc, mrb.Intern("update"), mrb.Intern("merge!"))
+	mrb.DefineMethodV(hc, "merge", func(mrb *MrbState, self Value) Value {
+		dup := mrb.hashDup(self)
+		return hashMergeInto(mrb, dup, mrb.GetArgs(), mrb.GetArgsBlock())
+	}, ArgsAny())
+	mrb.DefineMethodV(hc, "replace", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+		}
+		other, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTHash, "Hash", "to_hash")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		h := self.hash()
+		h.clear()
+		oh := other.hash()
+		h.ifnone = oh.ifnone
+		h.defProc = oh.defProc
+		oh.each(func(k, v Value) bool {
+			h.set(mrb, k, v)
+			return true
+		})
+		return self
+	}, ArgsReq(1))
+	mrb.AliasMethod(hc, mrb.Intern("store"), mrb.Intern("[]="))
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(self.hash().size())) }
 	mrb.DefineMethodV(hc, "size", size, ArgsNone())
 	mrb.DefineMethodV(hc, "length", size, ArgsNone())

@@ -250,6 +250,9 @@ func resolveProjectExtensions(prog, projectDir string, cfg *OrubyConfig, groups 
 			}
 		}
 	}
+	if pol != nil && len(pol.ExplicitGo) > 0 && len(gems) == 0 {
+		preselectedGo = append(preselectedGo, pol.ExplicitGo...)
+	}
 	orubyBin := filepath.Join(oruby.InstallPrefix(), "bin", "oruby")
 	exts, goExts, errs := projectExtensionsWithPolicy(orubyBin, gems, work, pol, preselectedGo, verbose)
 	for _, e := range errs {
@@ -295,15 +298,24 @@ func buildPureExe(mrb *oruby.MrbState, prog, projectDir string, cfg *OrubyConfig
 	if err := buildNativeProject(mrb, prog, projectDir, cfg, pol, orbPath, work, verbose); err != nil {
 		return err
 	}
+	cgoEnabled := "0"
+	if _, goExts, err := resolveProjectExtensions(prog, projectDir, cfg, cfg.Gems.Groups, work, pol, false); err == nil {
+		for _, ge := range goExts {
+			if !ge.PureGo {
+				cgoEnabled = "1"
+				break
+			}
+		}
+	}
 	cmd := exec.Command("go", "build", "-tags", "oruby_pure", "-ldflags=-s -w", "-trimpath", "-o", exeOut, "./main")
 	cmd.Dir = work
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED="+cgoEnabled, "GOFLAGS=-mod=mod", "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if verbose && len(out) > 0 {
 		os.Stderr.Write(out)
 	}
 	if err != nil {
-		return fmt.Errorf("CGO_ENABLED=0 go build failed: %w\n%s", err, out)
+		return fmt.Errorf("CGO_ENABLED=%s go build failed: %w\n%s", cgoEnabled, err, out)
 	}
 	return nil
 }
@@ -407,6 +419,9 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 			"github.com/oruby/oruby/gem/zlibgo",
 		} {
 			fmt.Fprintf(&g, "\t_ %q\n", imp)
+		}
+		for _, ge := range goExts {
+			fmt.Fprintf(&g, "\t_ %q\n", ge.ImportPath)
 		}
 		g.WriteString(")\n")
 		if err := os.WriteFile(zzPath, g.Bytes(), 0o644); err != nil {

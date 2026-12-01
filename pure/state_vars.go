@@ -25,6 +25,32 @@ func (mrb *MrbState) ConstSet(c *RClass, k MrbSym, v Value) {
 	mrb.ivSetBasic(&c.RBasic, k, v)
 }
 
+// SetAutoload registers a lazy require path for c::k.
+func (mrb *MrbState) SetAutoload(c *RClass, k MrbSym, path string) {
+	if c == nil {
+		c = mrb.objectClass
+	}
+	if mrb.autoloads == nil {
+		mrb.autoloads = make(map[*RClass]map[MrbSym]string)
+	}
+	if mrb.autoloads[c] == nil {
+		mrb.autoloads[c] = make(map[MrbSym]string)
+	}
+	mrb.autoloads[c][k] = path
+}
+
+// GetAutoload returns the registered autoload path for c::k, if any.
+func (mrb *MrbState) GetAutoload(c *RClass, k MrbSym) (string, bool) {
+	if c == nil {
+		c = mrb.objectClass
+	}
+	if mrb.autoloads == nil {
+		return "", false
+	}
+	p, ok := mrb.autoloads[c][k]
+	return p, ok
+}
+
 // constGetOpt looks k up in c and its ancestors, then Object; undef if not
 // found.
 func (mrb *MrbState) constGetOpt(c *RClass, k MrbSym) Value {
@@ -32,10 +58,32 @@ func (mrb *MrbState) constGetOpt(c *RClass, k MrbSym) Value {
 		if v, ok := x.iv.get(k); ok {
 			return v
 		}
+		if mrb.autoloads != nil {
+			if am := mrb.autoloads[x]; am != nil {
+				if p, ok := am[k]; ok {
+					delete(am, k)
+					_, _ = mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p))
+					if v, ok := x.iv.get(k); ok {
+						return v
+					}
+				}
+			}
+		}
 	}
 	if c != nil && c.tt == MrbTTModule || c != nil && c.tt == MrbTTSClass {
 		if v, ok := mrb.objectClass.iv.get(k); ok {
 			return v
+		}
+		if mrb.autoloads != nil {
+			if am := mrb.autoloads[mrb.objectClass]; am != nil {
+				if p, ok := am[k]; ok {
+					delete(am, k)
+					_, _ = mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p))
+					if v, ok := mrb.objectClass.iv.get(k); ok {
+						return v
+					}
+				}
+			}
 		}
 	}
 	return undefValue

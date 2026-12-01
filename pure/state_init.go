@@ -111,6 +111,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initArray()
 	mrb.initHash()
 	mrb.initRange()
+	mrb.initSet()
 	mrb.initProc()
 	mrb.initProcess()
 	mrb.initMath()

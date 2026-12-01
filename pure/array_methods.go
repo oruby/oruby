@@ -13,6 +13,73 @@ import (
 
 func (mrb *MrbState) initArray() {
 	ac := mrb.arrayClass
+	mrb.DefineMethodV(ac, "compact", func(mrb *MrbState, self Value) Value {
+		var out []Value
+		for _, v := range self.ary().a {
+			if !v.IsNil() {
+				out = append(out, v)
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "compact!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		a := self.ary()
+		n := 0
+		for _, v := range a.a {
+			if !v.IsNil() {
+				a.a[n] = v
+				n++
+			}
+		}
+		if n == len(a.a) {
+			return nilValue
+		}
+		a.a = a.a[:n]
+		return self
+	}, ArgsNone())
+	flattenDepth := func(mrb *MrbState) (int, error) {
+		args := mrb.GetArgs()
+		if len(args) == 0 || args[0].IsNil() {
+			return -1, nil
+		}
+		iv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, err
+		}
+		return int(iv.Int()), nil
+	}
+	mrb.DefineMethodV(ac, "flatten", func(mrb *MrbState, self Value) Value {
+		depth, err := flattenDepth(mrb)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		out, _, err := aryFlatten(mrb, self.ary().a, depth, map[*RArray]bool{self.ary(): true})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.aryValue(out)
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "flatten!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		depth, err := flattenDepth(mrb)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		out, changed, err := aryFlatten(mrb, self.ary().a, depth, map[*RArray]bool{self.ary(): true})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !changed {
+			return nilValue
+		}
+		self.ary().a = out
+		return self
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "initialize", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		if len(a) == 0 {
@@ -73,6 +140,8 @@ func (mrb *MrbState) initArray() {
 		a.a = append(append([]Value(nil), mrb.GetArgs()...), a.a...)
 		return self
 	}, ArgsAny())
+	mrb.AliasMethod(ac, mrb.Intern("prepend"), mrb.Intern("unshift"))
+	mrb.AliasMethod(ac, mrb.Intern("append"), mrb.Intern("push"))
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.ary().a))) }
 	mrb.DefineMethodV(ac, "size", size, ArgsNone())
 	mrb.DefineMethodV(ac, "length", size, ArgsNone())
@@ -411,6 +480,44 @@ func (mrb *MrbState) initArray() {
 		ary.a = append(ary.a[:i], ary.a[i+1:]...)
 		return v
 	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "delete", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Array")
+		}
+		target := mrb.GetArgsFirst()
+		ary := self.ary()
+		deleted := nilValue
+		found := false
+		out := ary.a[:0]
+		for _, v := range ary.a {
+			eq := v.Identical(target)
+			if !eq {
+				res, err := mrb.Funcall(v, "==", target)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				eq = res.Truthy()
+			}
+			if eq {
+				deleted = v
+				found = true
+				continue
+			}
+			out = append(out, v)
+		}
+		ary.a = out
+		if found {
+			return deleted
+		}
+		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+			res, err := mrb.Yield(blk)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return res
+		}
+		return nilValue
+	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "__svalue", func(mrb *MrbState, self Value) Value {
 		return arySvalue(self)
 	}, ArgsNone())
@@ -707,4 +814,52 @@ func aryAref(mrb *MrbState, self Value) Value {
 		return mrb.AryNewFrom(ary[i : j+1])
 	}
 	return mrb.Raise(mrb.typeError, "no implicit conversion into Integer")
+}
+
+func aryFlatten(mrb *MrbState, items []Value, depth int, seen map[*RArray]bool) ([]Value, bool, error) {
+	if depth == 0 {
+		out := make([]Value, len(items))
+		copy(out, items)
+		return out, false, nil
+	}
+	out := make([]Value, 0, len(items))
+	changed := false
+	for _, v := range items {
+		var sub *RArray
+		if v.Type() == MrbTTArray {
+			sub = v.ary()
+		} else if mrb.RespondTo(v, mrb.Intern("to_ary")) {
+			res, err := mrb.Funcall(v, "to_ary")
+			if err != nil {
+				return nil, false, err
+			}
+			if !res.IsNil() {
+				if res.Type() != MrbTTArray {
+					return nil, false, mrb.errorf(mrb.typeError, "can't convert %s to Array (%s#to_ary gives %s)",
+						mrb.typeNameForError(v), mrb.typeNameForError(v), mrb.typeNameForError(res))
+				}
+				sub = res.ary()
+			}
+		}
+		if sub == nil {
+			out = append(out, v)
+			continue
+		}
+		if seen[sub] {
+			return nil, false, mrb.errorf(mrb.argumentError, "tried to flatten recursive array")
+		}
+		seen[sub] = true
+		nextDepth := depth
+		if nextDepth > 0 {
+			nextDepth--
+		}
+		flat, _, err := aryFlatten(mrb, sub.a, nextDepth, seen)
+		delete(seen, sub)
+		if err != nil {
+			return nil, false, err
+		}
+		out = append(out, flat...)
+		changed = true
+	}
+	return out, changed, nil
 }

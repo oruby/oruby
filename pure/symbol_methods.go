@@ -8,6 +8,11 @@ import "strings"
 func (mrb *MrbState) initSymbol() {
 	sy := mrb.symbolClass
 	mrb.DefineMethodV(sy, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.Name(self.Sym())) }, ArgsNone())
+	mrb.DefineMethodV(sy, "name", func(mrb *MrbState, self Value) Value {
+		v := mrb.StrNew(mrb.Name(self.Sym()))
+		v.basic().frozen = true
+		return v
+	}, ArgsNone())
 	mrb.DefineMethodV(sy, "id2name", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.Name(self.Sym())) }, ArgsNone())
 	mrb.DefineMethodV(sy, "inspect", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew(symInspect(mrb.Name(self.Sym())))
@@ -15,6 +20,8 @@ func (mrb *MrbState) initSymbol() {
 	mrb.DefineMethodV(sy, "to_sym", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(sy, "to_proc", func(mrb *MrbState, self Value) Value { return mrb.symbolProc(self.Sym()).Value() }, ArgsNone())
 	mrb.DefineMethodV(sy, "length", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.Name(self.Sym())))) }, ArgsNone())
+	mrb.DefineMethodV(sy, "size", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.Name(self.Sym())))) }, ArgsNone())
+	mrb.DefineMethodV(sy, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(len(mrb.Name(self.Sym())) == 0) }, ArgsNone())
 	mrb.DefineMethodV(sy, "<=>", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if !o.IsSym() {

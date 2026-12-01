@@ -101,7 +101,8 @@ type MrbState struct {
 	// evalCompiler compiles Ruby source strings to RITE bytecode for eval/class_eval/instance_eval
 	evalCompiler EvalCompiler
 
-	classmap map[reflect.Type]*RClass
+	classmap  map[reflect.Type]*RClass
+	autoloads map[*RClass]map[MrbSym]string
 }
 
 // GCDisabled reports whether GC is disabled (Go manages GC in pure runtime).

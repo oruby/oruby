@@ -161,6 +161,34 @@ func (mrb *MrbState) initConcurrency() {
 		return v
 	}, ArgsReq(1))
 
+	// Fiber (single-worker fiber-local storage shim for ActiveSupport/I18n)
+	fiberCls := mrb.DefineClass("Fiber", mrb.objectClass)
+	curFiber := mrb.allocObject(fiberCls)
+	_ = mrb.SetIV(curFiber, "@__storage", mrb.HashNew())
+	fiberCls.DefineClassMethodV("current", func(mrb *MrbState, _ Value) Value { return curFiber }, ArgsNone())
+	fiberCls.DefineClassMethodV("[]", func(mrb *MrbState, _ Value) Value {
+		k := mrb.symArg(mrb.GetArgsFirst())
+		return mrb.HashGet(ensureLocals(mrb, curFiber, "@__storage"), SymbolValue(k))
+	}, ArgsReq(1))
+	fiberCls.DefineClassMethodV("[]=", func(mrb *MrbState, _ Value) Value {
+		k, v := mrb.GetArgs2()
+		sym := mrb.symArg(k)
+		mrb.HashSet(ensureLocals(mrb, curFiber, "@__storage"), SymbolValue(sym), v)
+		return v
+	}, ArgsReq(2))
+	fiberCls.DefineMethodV("storage", func(mrb *MrbState, self Value) Value {
+		return ensureLocals(mrb, self, "@__storage")
+	}, ArgsNone())
+	fiberCls.DefineMethodV("storage=", func(mrb *MrbState, self Value) Value {
+		v := mrb.GetArgsFirst()
+		if v.IsNil() {
+			v = mrb.HashNew()
+		}
+		_ = mrb.SetIV(self, "@__storage", v)
+		return v
+	}, ArgsReq(1))
+	fiberCls.DefineMethodV("alive?", func(mrb *MrbState, self Value) Value { return TrueValue() }, ArgsNone())
+
 	// Mutex / Thread::Mutex (lock-free single-worker state machine)
 	mutexCls := mrb.DefineClass("Mutex", mrb.objectClass)
 	MrbSetInstanceTT(mutexCls, MrbTTCData)

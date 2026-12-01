@@ -248,13 +248,61 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "partition", strPartition, ArgsReq(1))
 	mrb.DefineMethodV(sc, "rpartition", strRpartition, ArgsReq(1))
 	mrb.DefineMethodV(sc, "[]=", strAset, ArgsArg(2, 1))
-	mrb.DefineMethodV(sc, "capitalize", func(mrb *MrbState, self Value) Value {
-		r := []rune(strings.ToLower(self.String()))
+	strCapitalize := func(s string) string {
+		r := []rune(strings.ToLower(s))
 		if len(r) > 0 {
 			r = append([]rune(strings.ToUpper(string(r[0]))), r[1:]...)
 		}
-		return mrb.StrNew(string(r))
+		return string(r)
+	}
+	mrb.DefineMethodV(sc, "capitalize", func(mrb *MrbState, self Value) Value {
+		return mrb.StrNew(strCapitalize(self.String()))
 	}, ArgsNone())
+	mrb.DefineMethodV(sc, "capitalize!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		orig := self.String()
+		next := strCapitalize(orig)
+		if next == orig {
+			return nilValue
+		}
+		self.str().b = []byte(next)
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "tr", func(mrb *MrbState, self Value) Value {
+		fromV, toV := mrb.GetArgs2()
+		fromS, err := mrb.convertType(fromV, MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		toS, err := mrb.convertType(toV, MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		out, _ := strTranslate(self.String(), fromS.String(), toS.String())
+		return mrb.StrNew(out)
+	}, ArgsReq(2))
+	mrb.DefineMethodV(sc, "tr!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		fromV, toV := mrb.GetArgs2()
+		fromS, err := mrb.convertType(fromV, MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		toS, err := mrb.convertType(toV, MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		out, changed := strTranslate(self.String(), fromS.String(), toS.String())
+		if !changed {
+			return nilValue
+		}
+		self.str().b = []byte(out)
+		return self
+	}, ArgsReq(2))
 	mrb.DefineMethodV(sc, "freeze", func(mrb *MrbState, self Value) Value { self.basic().frozen = true; return self }, ArgsNone())
 	mrb.DefineMethodV(sc, "dup", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes(self.str().b) }, ArgsNone())
 	mrb.DefineMethodV(sc, "b", func(mrb *MrbState, self Value) Value {
@@ -273,10 +321,24 @@ func (mrb *MrbState) initString() {
 	utf8Enc := encObj("UTF-8", true)
 	binEnc := encObj("ASCII-8BIT", true)
 	usAsciiEnc := encObj("US-ASCII", true)
+	gb18030Enc := encObj("GB18030", true)
+	utf16BEEnc := encObj("UTF-16BE", false)
+	utf16LEEnc := encObj("UTF-16LE", false)
+	utf32BEEnc := encObj("UTF-32BE", false)
+	utf32LEEnc := encObj("UTF-32LE", false)
+	iso88591Enc := encObj("ISO-8859-1", true)
+	win1252Enc := encObj("Windows-1252", true)
 	encCls.Const("UTF_8", utf8Enc)
 	encCls.Const("ASCII_8BIT", binEnc)
 	encCls.Const("BINARY", binEnc)
 	encCls.Const("US_ASCII", usAsciiEnc)
+	encCls.Const("GB18030", gb18030Enc)
+	encCls.Const("UTF_16BE", utf16BEEnc)
+	encCls.Const("UTF_16LE", utf16LEEnc)
+	encCls.Const("UTF_32BE", utf32BEEnc)
+	encCls.Const("UTF_32LE", utf32LEEnc)
+	encCls.Const("ISO_8859_1", iso88591Enc)
+	encCls.Const("Windows_1252", win1252Enc)
 	encCls.DefineMethod("name", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("to_s", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("ascii_compatible?", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@ascii") }, ArgsNone())
@@ -287,6 +349,20 @@ func (mrb *MrbState) initString() {
 			return binEnc
 		case "US-ASCII":
 			return usAsciiEnc
+		case "GB18030":
+			return gb18030Enc
+		case "UTF-16BE":
+			return utf16BEEnc
+		case "UTF-16LE":
+			return utf16LEEnc
+		case "UTF-32BE":
+			return utf32BEEnc
+		case "UTF-32LE":
+			return utf32LEEnc
+		case "ISO-8859-1", "LATIN1":
+			return iso88591Enc
+		case "WINDOWS-1252", "CP1252":
+			return win1252Enc
 		default:
 			return utf8Enc
 		}
@@ -816,4 +892,94 @@ func strDelete(mrb *MrbState, self Value) Value {
 		}
 	}
 	return mrb.StrNew(sb.String())
+}
+
+func expandTrRunes(s string) []rune {
+	rs := []rune(s)
+	out := make([]rune, 0, len(rs))
+	for i := 0; i < len(rs); i++ {
+		if rs[i] == '\\' && i+1 < len(rs) {
+			i++
+			out = append(out, rs[i])
+			continue
+		}
+		if i+2 < len(rs) && rs[i+1] == '-' {
+			lo, hi := rs[i], rs[i+2]
+			for c := lo; c <= hi; c++ {
+				out = append(out, c)
+			}
+			i += 2
+			continue
+		}
+		out = append(out, rs[i])
+	}
+	return out
+}
+
+func strTranslate(s, fromStr, toStr string) (string, bool) {
+	if fromStr == "" {
+		return s, false
+	}
+	negate := false
+	if len(fromStr) > 1 && fromStr[0] == '^' {
+		negate = true
+		fromStr = fromStr[1:]
+	}
+	from := expandTrRunes(fromStr)
+	to := expandTrRunes(toStr)
+
+	var sb strings.Builder
+	sb.Grow(len(s))
+	changed := false
+	if negate {
+		set := make(map[rune]bool, len(from))
+		for _, r := range from {
+			set[r] = true
+		}
+		var repl rune
+		hasRepl := len(to) > 0
+		if hasRepl {
+			repl = to[len(to)-1]
+		}
+		for _, r := range s {
+			if !set[r] {
+				if hasRepl {
+					if r != repl {
+						changed = true
+					}
+					sb.WriteRune(repl)
+				} else {
+					changed = true
+				}
+			} else {
+				sb.WriteRune(r)
+			}
+		}
+		return sb.String(), changed
+	}
+
+	mapping := make(map[rune]int, len(from))
+	for idx, r := range from {
+		mapping[r] = idx
+	}
+	for _, r := range s {
+		if idx, ok := mapping[r]; ok {
+			if len(to) == 0 {
+				changed = true
+				continue
+			}
+			ti := idx
+			if ti >= len(to) {
+				ti = len(to) - 1
+			}
+			nr := to[ti]
+			if nr != r {
+				changed = true
+			}
+			sb.WriteRune(nr)
+		} else {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String(), changed
 }

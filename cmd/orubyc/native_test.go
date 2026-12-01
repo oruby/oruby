@@ -416,3 +416,37 @@ puts JSON.generate({"b64" => Base64.strict_encode64("pure-exe")})
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 }
+
+func TestBuildExePureWithGoExt(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "app.rb"), []byte(`require "bcrypt"
+
+h = BCrypt::Password.create("secret123", cost: 4)
+puts BCrypt::Password.new(h) == "secret123"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORUBY_SRC", root)
+
+	orbOut := filepath.Join(dir, "app.orb")
+	if code := runBuildSubcommand(mrb, "oruby", []string{"--target=exe", "--runtime=pure", "--go-ext=bcrypt", "--no-gems", "-o", orbOut, dir}); code != 0 {
+		t.Fatalf("oruby build --target=exe --runtime=pure --go-ext=bcrypt failed with code %d", code)
+	}
+
+	exe := filepath.Join(dir, "app")
+	out, err := exec.Command(exe).CombinedOutput()
+	if err != nil {
+		t.Fatalf("pure exe with bcrypt failed: %v\n%s", err, out)
+	}
+	if string(out) != "true\n" {
+		t.Fatalf("got:\n%s\nwant: true\n", out)
+	}
+}

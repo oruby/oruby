@@ -6,11 +6,13 @@ package pure
 import (
 	"bytes"
 	"fmt"
+	"path/filepath"
 )
 
 func (mrb *MrbState) initKernel() {
 	k := mrb.kernelModule
 	mrb.DefineModuleFunctionV(k, "puts", kernelPuts, ArgsAny())
+	mrb.DefineModuleFunctionV(k, "warn", kernelWarn, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "print", kernelPrint, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "p", kernelP, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "raise", kernelRaise, ArgsOpt(2))
@@ -57,9 +59,51 @@ func (mrb *MrbState) initKernel() {
 		return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", v.String())
 	}, ArgsArg(1, 1))
 	mrb.DefineModuleFunctionV(k, "eval", kernelEval, ArgsArg(1, 3))
+	mrb.DefineModuleFunctionV(k, "autoload", func(mrb *MrbState, _ Value) Value {
+		name, file := mrb.GetArgs2()
+		mrb.SetAutoload(mrb.objectClass, mrb.symArg(name), file.String())
+		return nilValue
+	}, ArgsReq(2))
+	mrb.DefineModuleFunctionV(k, "autoload?", func(mrb *MrbState, _ Value) Value {
+		if p, ok := mrb.GetAutoload(mrb.objectClass, mrb.symArg(mrb.GetArgsFirst())); ok {
+			return mrb.StrNew(p)
+		}
+		return nilValue
+	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "__ENCODING__", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew("UTF-8")
 	}, ArgsNone())
+	mrb.DefineModuleFunctionV(k, "__dir__", kernelDir, ArgsNone())
+	mrb.DefineModuleFunctionV(k, "caller_locations", kernelCallerLocations, ArgsOpt(2))
+	mrb.DefineModuleFunctionV(k, "caller", kernelCaller, ArgsOpt(2))
+	for _, fnName := range []string{"__dir__", "caller_locations", "caller"} {
+		sym := mrb.Intern(fnName)
+		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
+			m := c.mt.m[sym]
+			m.needsFrame = true
+			mrb.DefineMethodRaw(c, sym, m)
+		}
+	}
+	if tv := mrb.constGetOpt(mrb.objectClass, mrb.Intern("Thread")); tv.Type() == MrbTTClass {
+		btCls := mrb.DefineClassUnder(tv.class(), "Backtrace", mrb.objectClass)
+		locCls := mrb.DefineClassUnder(btCls, "Location", mrb.objectClass)
+		locCls.DefineMethodV("path", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@path") }, ArgsNone())
+		locCls.DefineMethodV("absolute_path", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@path") }, ArgsNone())
+		locCls.DefineMethodV("lineno", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@lineno") }, ArgsNone())
+		locCls.DefineMethodV("label", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@label") }, ArgsNone())
+		locCls.DefineMethodV("base_label", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@label") }, ArgsNone())
+		locToS := func(mrb *MrbState, self Value) Value {
+			p := mrb.GetIV(self, "@path").String()
+			ln := mrb.GetIV(self, "@lineno").Int()
+			lbl := mrb.GetIV(self, "@label")
+			if lbl.IsNil() || lbl.String() == "" {
+				return mrb.StrNew(fmt.Sprintf("%s:%d", p, ln))
+			}
+			return mrb.StrNew(fmt.Sprintf("%s:%d:in '%s'", p, ln, lbl.String()))
+		}
+		locCls.DefineMethodV("to_s", locToS, ArgsNone())
+		locCls.DefineMethodV("inspect", locToS, ArgsNone())
+	}
 	mrb.DefineModuleFunctionV(k, "__method_recursive?", kernelMethodRecursiveP, ArgsArg(1, 1))
 	mr := mrb.Intern("__method_recursive?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
@@ -77,6 +121,13 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineClassMethodV(k, "__oruby_masgn", kernelOrubyMasgn, ArgsReq(2))
 	mrb.DefineClassMethodV(k, "__oruby_relit", kernelOrubyRelit, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_relit_set", kernelOrubyRelitSet, ArgsReq(2))
+	mrb.DefineClassMethodV(k, "__oruby_regexp_part", func(mrb *MrbState, _ Value) Value {
+		b, err := mrb.objAsString(mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.StrNewBytes(b)
+	}, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_kwsplat", func(mrb *MrbState, _ Value) Value {
 		obj := mrb.GetArgsFirst()
 		if obj.Type() == MrbTTHash {
@@ -349,6 +400,25 @@ func kernelPuts(mrb *MrbState, self Value) Value {
 	return nilValue
 }
 
+func kernelWarn(mrb *MrbState, self Value) Value {
+	for _, a := range mrb.GetArgs() {
+		if a.Type() == MrbTTHash {
+			continue
+		}
+		s, err := mrb.objAsString(a)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if mrb.Stderr != nil {
+			_, _ = mrb.Stderr.Write(s)
+			if len(s) == 0 || s[len(s)-1] != '\n' {
+				_, _ = mrb.Stderr.Write([]byte{'\n'})
+			}
+		}
+	}
+	return nilValue
+}
+
 func kernelPrint(mrb *MrbState, self Value) Value {
 	for _, a := range mrb.GetArgs() {
 		s, err := mrb.objAsString(a)
@@ -511,4 +581,155 @@ func kernelEval(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(err)
 	}
 	return v
+}
+
+func kernelDir(mrb *MrbState, _ Value) Value {
+	c := mrb.c
+	for i := c.ci - 1; i >= 0; i-- {
+		ci := c.cis[i]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		ir := ci.proc.irep
+		pc := ci.pc - 1
+		if ir.code != nil {
+			pc = ir.code.byteAddr(pc)
+		}
+		if pc < 0 {
+			pc = 0
+		}
+		file := ir.Filename(pc)
+		if file == "" || file == "(eval)" || file == "-" {
+			return nilValue
+		}
+		return mrb.StrNew(filepath.Dir(file))
+	}
+	return nilValue
+}
+
+func parseCallerArgs(mrb *MrbState) (start, length int, hasLen bool, err error) {
+	start = 1
+	args := mrb.GetArgs()
+	if len(args) >= 1 && !args[0].IsNil() {
+		iv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, 0, false, err
+		}
+		start = int(iv.Int())
+		if start < 0 {
+			return 0, 0, false, mrb.errorf(mrb.argumentError, "negative level (%d)", start)
+		}
+	}
+	if len(args) >= 2 && !args[1].IsNil() {
+		iv, err := mrb.convertType(args[1], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, 0, false, err
+		}
+		length = int(iv.Int())
+		if length < 0 {
+			return 0, 0, false, mrb.errorf(mrb.argumentError, "negative size (%d)", length)
+		}
+		hasLen = true
+	}
+	return start, length, hasLen, nil
+}
+
+func collectCallerFrames(mrb *MrbState, start, length int, hasLen bool) []struct {
+	file  string
+	line  int
+	label string
+} {
+	c := mrb.c
+	type frame struct {
+		file  string
+		line  int
+		label string
+	}
+	var frames []frame
+	for i := c.ci - 1; i >= 0; i-- {
+		ci := c.cis[i]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		ir := ci.proc.irep
+		pc := ci.pc - 1
+		if ir.code != nil {
+			pc = ir.code.byteAddr(pc)
+		}
+		if pc < 0 {
+			pc = 0
+		}
+		file := ir.Filename(pc)
+		if file == "" {
+			file = "-"
+		}
+		lbl := ""
+		if ci.mid != 0 {
+			lbl = mrb.Name(ci.mid)
+		}
+		frames = append(frames, frame{file: file, line: ir.Line(pc), label: lbl})
+	}
+	if start > len(frames) {
+		return nil
+	}
+	frames = frames[start:]
+	if hasLen && length < len(frames) {
+		frames = frames[:length]
+	}
+	out := make([]struct {
+		file  string
+		line  int
+		label string
+	}, len(frames))
+	for i, f := range frames {
+		out[i] = f
+	}
+	return out
+}
+
+func kernelCallerLocations(mrb *MrbState, _ Value) Value {
+	start, length, hasLen, err := parseCallerArgs(mrb)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	frames := collectCallerFrames(mrb, start, length, hasLen)
+	if frames == nil {
+		return nilValue
+	}
+	tv := mrb.constGetOpt(mrb.objectClass, mrb.Intern("Thread"))
+	btv := mrb.constGetOpt(tv.class(), mrb.Intern("Backtrace"))
+	locCls := mrb.constGetOpt(btv.class(), mrb.Intern("Location")).class()
+	out := make([]Value, len(frames))
+	for i, f := range frames {
+		obj := mrb.allocObject(locCls)
+		_ = mrb.SetIV(obj, "@path", mrb.StrNew(f.file))
+		_ = mrb.SetIV(obj, "@lineno", IntValue(int64(f.line)))
+		if f.label != "" {
+			_ = mrb.SetIV(obj, "@label", mrb.StrNew(f.label))
+		} else {
+			_ = mrb.SetIV(obj, "@label", nilValue)
+		}
+		out[i] = obj
+	}
+	return mrb.aryValue(out)
+}
+
+func kernelCaller(mrb *MrbState, _ Value) Value {
+	start, length, hasLen, err := parseCallerArgs(mrb)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	frames := collectCallerFrames(mrb, start, length, hasLen)
+	if frames == nil {
+		return nilValue
+	}
+	out := make([]Value, len(frames))
+	for i, f := range frames {
+		if f.label == "" {
+			out[i] = mrb.StrNew(fmt.Sprintf("%s:%d", f.file, f.line))
+		} else {
+			out[i] = mrb.StrNew(fmt.Sprintf("%s:%d:in '%s'", f.file, f.line, f.label))
+		}
+	}
+	return mrb.aryValue(out)
 }

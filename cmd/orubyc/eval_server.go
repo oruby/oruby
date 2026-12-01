@@ -124,7 +124,7 @@ func compileEvalBytes(mrb *oruby.MrbState, src []byte, filename string, line int
 	}
 
 	var buf bytes.Buffer
-	st, dumpErr := mrb.DumpIrepBinary(mrb.RProc(procVal).IRep(), 0, &buf)
+	st, dumpErr := mrb.DumpIrepBinary(mrb.RProc(procVal).IRep(), oruby.MrbDumpDebugInfo, &buf)
 	if st != oruby.MrbDumpOK || dumpErr != nil {
 		return nil, fmt.Errorf("dump irep failed (%d): %v", st, dumpErr)
 	}

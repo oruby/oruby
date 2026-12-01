@@ -67,6 +67,15 @@ func (mrb *MrbState) initModuleAndClass() {
 		return self
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "prepended", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
+	mrb.DefineMethodV(mc, "extend_object", func(mrb *MrbState, self Value) Value {
+		obj := mrb.GetArgsFirst()
+		sc, err := mrb.SingletonClass(obj)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		mrb.IncludeModule(sc, self.class())
+		return self
+	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "extended", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
 	mrb.DefineMethodV(mc, "include?", func(mrb *MrbState, self Value) Value {
 		m := mrb.GetArgsFirst().Class()
@@ -156,6 +165,18 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "public", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPublic) }, ArgsAny())
 	mrb.DefineMethodV(mc, "protected", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisProtected) }, ArgsAny())
 	mrb.DefineMethodV(mc, "private_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
+	mrb.DefineMethodV(mc, "deprecate_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
+	mrb.DefineMethodV(mc, "autoload", func(mrb *MrbState, self Value) Value {
+		name, file := mrb.GetArgs2()
+		mrb.SetAutoload(self.class(), mrb.symArg(name), file.String())
+		return nilValue
+	}, ArgsReq(2))
+	mrb.DefineMethodV(mc, "autoload?", func(mrb *MrbState, self Value) Value {
+		if p, ok := mrb.GetAutoload(self.class(), mrb.symArg(mrb.GetArgsFirst())); ok {
+			return mrb.StrNew(p)
+		}
+		return nilValue
+	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "private_class_method", func(mrb *MrbState, self Value) Value {
 		sc := mrb.singletonClassOf(self.basic())
 		for _, a := range mrb.GetArgs() {
