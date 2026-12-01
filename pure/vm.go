@@ -68,10 +68,15 @@ func (mrb *MrbState) vmExec() (result Value) {
 	// frame changes or after an instruction that can run Ruby code (and so
 	// grow and move the stack): see reentrantOps.
 	regs := c.stack[ci.base:]
+	// pc is the current instruction, kept in a local (a register): reading
+	// it back from ci.pc each time would put a store-to-load round trip on
+	// every dispatch. ci.pc is still written (helpers, callees and
+	// unwinding read it); every point that changes the frame or its pc
+	// re-reads pc from ci.pc.
+	pc := ci.pc
 	var st int
 
 	for {
-		pc := ci.pc
 		if pc >= len(cd.insns) {
 			// ran off the end (no RETURN): behave as RETNIL
 			st, result = mrb.vmReturn(c.ci, nilValue)
@@ -80,7 +85,8 @@ func (mrb *MrbState) vmExec() (result Value) {
 		{
 			in := &cd.insns[pc]
 			op, a, b, cc := in.op, in.a, in.b, in.c
-			ci.pc = pc + 1
+			npc := pc + 1
+			ci.pc = npc
 			ra := int(a)
 
 			switch op {
@@ -209,18 +215,22 @@ func (mrb *MrbState) vmExec() (result Value) {
 				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false, &cd.sites[in.x])
 				goto status
 			case OpJMP:
-				ci.pc = int(in.x)
+				npc = int(in.x)
+				ci.pc = npc
 			case OpJMPIF:
 				if regs[ra].Truthy() {
-					ci.pc = int(in.x)
+					npc = int(in.x)
+					ci.pc = npc
 				}
 			case OpJMPNOT:
 				if !regs[ra].Truthy() {
-					ci.pc = int(in.x)
+					npc = int(in.x)
+					ci.pc = npc
 				}
 			case OpJMPNIL:
 				if regs[ra].IsNil() {
-					ci.pc = int(in.x)
+					npc = int(in.x)
+					ci.pc = npc
 				}
 			case OpJMPUW:
 				st = mrb.vmJumpUW(int(in.x))
@@ -288,6 +298,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 							}
 							ci.pc = 1
 						}
+						pc = ci.pc
 						continue
 					}
 				}
@@ -304,6 +315,35 @@ func (mrb *MrbState) vmExec() (result Value) {
 				st = mrb.vmCallSelfProc()
 				goto status
 			case OpBLKCALL:
+				// a bytecode block: push its frame and continue in it here
+				// (vm_call_proc without the call and the status trip)
+				if v := regs[ra]; v.tt == MrbTTProc && v.proc().irep != nil && c.ci+1 < len(c.cis) {
+					p := v.proc()
+					argc := int(b)
+					base := ci.base + ra
+					c.ci++
+					ci = c.cis[c.ci]
+					ci.n, ci.kw, ci.cci, ci.vis = uint8(argc), false, cinfoNone, 0
+					ci.mid, ci.proc, ci.blk = 0, p, nil
+					ci.base, ci.pc, ci.env, ci.tc, ci.acc = base, 0, nil, p.targetClass(), ra
+					irep = p.irep
+					cd = irep.decoded(mrb)
+					c.stackExtend(base, int(irep.Nregs)+1)
+					regs = c.stack[base:]
+					// the block slot and the locals start nil; registers past
+					// the locals are written before they are read
+					if nl := int(irep.Nlocals); nl > argc+1 {
+						clear(regs[argc+1 : nl])
+					} else {
+						regs[argc+1] = nilValue
+					}
+					if p.env != nil {
+						ci.mid = p.env.mid
+						regs[0] = p.env.get(0)
+					}
+					pc = 0
+					continue
+				}
 				st = mrb.vmBlkCall(ra, int(b))
 				goto status
 			case OpSUPER:
@@ -319,6 +359,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
+				npc = ci.pc // vmEnter skips the initializers of given optionals
 			case OpKEY_P:
 				kd := regs[enterKwpos(irep)]
 				ok := false
@@ -376,6 +417,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					irep = ci.proc.irep
 					cd = irep.decoded(mrb)
 					regs = c.stack[ci.base:]
+					pc = ci.pc
 					continue
 				}
 				st, result = mrb.vmReturn(c.ci, v)
@@ -400,6 +442,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					irep = ci.proc.irep
 					cd = irep.decoded(mrb)
 					regs = c.stack[ci.base:]
+					pc = ci.pc
 					continue
 				}
 				st, result = mrb.vmReturn(c.ci, v)
@@ -494,10 +537,11 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				regs[ra] = v
 				if v.Truthy() == (op == opCmpJmpIf) {
-					ci.pc = int(cd.insns[pc+1].x)
+					npc = int(cd.insns[pc+1].x)
 				} else {
-					ci.pc = pc + 2
+					npc = pc + 2
 				}
+				ci.pc = npc
 			case opMoveCmpImm:
 				src := regs[b]
 				if src.tt == MrbTTInteger && !mrb.bopRedefined {
@@ -507,10 +551,11 @@ func (mrb *MrbState) vmExec() (result Value) {
 					regs[ra] = BoolValue(r)
 					regs[ra+1] = IntValue(imm)
 					if r == (cj.op == opCmpJmpIf) {
-						ci.pc = int(cd.insns[pc+3].x)
+						npc = int(cd.insns[pc+3].x)
 					} else {
-						ci.pc = pc + 4
+						npc = pc + 4
 					}
+					ci.pc = npc
 					break
 				}
 				regs[ra] = src // only the MOVE; LOADI and compare+jump follow
@@ -706,6 +751,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 						mrb.exc = mrb.errExc(err)
 						goto raise
 					}
+					npc = ci.pc // a hook may jump
 				}
 			case OpERR:
 				mrb.exc = mrb.newExc(mrb.localJumpError, string(irep.Pool[a].Str)).basic()
@@ -724,10 +770,12 @@ func (mrb *MrbState) vmExec() (result Value) {
 				if mrb.exc != nil {
 					goto raise
 				}
+				npc = ci.pc // a hook may jump
 			}
 			if reentrantOps[op] {
 				regs = c.stack[ci.base:]
 			}
+			pc = npc
 			continue
 		}
 
@@ -739,6 +787,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 			irep = ci.proc.irep
 			cd = irep.decoded(mrb)
 			regs = c.stack[ci.base:]
+			pc = ci.pc
 			continue
 		case stDone:
 			return result
@@ -763,6 +812,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 		irep = ci.proc.irep
 		cd = irep.decoded(mrb)
 		regs = c.stack[ci.base:]
+		pc = ci.pc
 	}
 }
 

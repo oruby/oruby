@@ -134,8 +134,8 @@ Object and block code (`BenchmarkObjects`, `BenchmarkBlocks`), against MRI
 
 | | first measured | now | MRI 4.1 |
 |---|---|---|---|
-| Objects (20k `Point#+`: `new`, ivars, `attr_reader`) | 5.06 ms, 120k allocs | 2.92 ms, 20k allocs | 1.18 ms |
-| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.81 ms, 67 allocs | 0.41 ms | The gains so far, measured with
+| Objects (20k `Point#+`: `new`, ivars, `attr_reader`) | 5.06 ms, 120k allocs | 2.76 ms, 20k allocs | 1.18 ms |
+| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.78 ms, 67 allocs | 0.41 ms | The gains so far, measured with
 `go test -bench . ./pure/`:
 
 | Step | Fib25 | DeepDispatch |
@@ -149,6 +149,7 @@ Object and block code (`BenchmarkObjects`, `BenchmarkBlocks`), against MRI
 | Integer fast paths inline, fast return | ~9.0 ms | ~6.0 ms |
 | local-vs-literal compare fused | ~7.55 ms | ~6.1 ms |
 | bytecode sends pushed inside the loop | ~6.8–7.1 ms | ~5.7–5.9 ms |
+| `pc` kept in a local | ~6.45 ms | ~5.15 ms |
 
 **Method lookup (done).** Symbols stay `uint32` ids: in a Go map, a
 `uint32` key looks up in 2.7–3.8 ns, a `string` key in 6.5–7.9 ns. Ruby's
@@ -345,19 +346,52 @@ reverted alone restores it, so it is attributed to code layout in the large
 - Tried and reverted: an in-place return for `cinfoNew` frames (no gain
   for Objects, about 5% slower DeepDispatch).
 
+**`pc` kept in a local (done).** The loop used to read the current
+instruction index back from `ci.pc` right after storing it: a store-to-load
+round trip through memory on every dispatch. `pc` and `npc` are now locals,
+which the compiler keeps in registers. `ci.pc` is still written, for
+helpers, callees and unwinding. Every point that can change the frame or
+its pc re-reads `pc` from `ci.pc`:
+
+- the status and raise handling;
+- the in-loop send and the fast returns;
+- `OP_ENTER`, which skips the initializers of given optionals;
+- `OP_DEBUG` and extension hooks, which may jump
+  (`TestExtensionOpcodeAndDebugTag` has a hook that does).
+
+Fib25 −9%, DeepDispatch −14%, Objects −5%.
+
+Measured and not done:
+
+- **Removing the `defer`/`recover` in `callGo`** (each Go method call): no
+  measurable gain. Go open-codes the defer.
+- **Iterators written in Ruby (mrblib) instead of Go.** `Array#each` and
+  `Integer#times` written in Ruby, as mruby's `mrblib` has them, made the
+  Blocks benchmark 2.5× *slower* (2.08 vs 0.81 ms). Per element, the Ruby
+  version runs more instructions: `i < size` is a Go method call,
+  `self[i]` an index, then `yield` (`BLKPUSH` + `BLKCALL`) and `i += 1`,
+  each paying dispatch and call cost. Moving iterators to bytecode waits
+  until a Ruby-level yield is cheaper than a yield from Go. Ruby code that
+  yields is common in libraries, so the `BLKCALL` path is worth its own
+  work.
+
+**Blocks yielded from bytecode pushed in the loop (done).** `OP_BLKCALL` on
+a bytecode block pushes the frame in the `switch` case, as `vm_call_proc`
+does: the block's `self` from its env, the block slot and locals cleared.
+The Ruby-iterator variant went from 2.08 to 1.89 ms.
+`TestRunPrograms/block-self` (a block run by another object's method, and
+nested) fails if `self` is not taken from the env.
+
 What remains, in order of the gap to MRI:
 
-1. **Per-instruction and per-call overhead.** Objects spend about 146 ns
-   per loop iteration (about 30 instructions, 4 calls, 1 allocation)
-   against MRI's 59 ns. No single hotspot is left; the next gains are
-   structural:
-   - more fused decoded forms;
-   - fewer loads per dispatch (`regs`/`ci` kept in locals the compiler
-     can keep in registers);
-   - and, beyond the interpreter, the AOT compiler.
-2. **Blocks yielded from Go** (`Array#each`, `times`), 2× MRI: each yield
-   is a nested `vmExec`. Running the core iterators as Ruby (mruby's
-   mrblib) makes a yield a `BLKCALL` in the same loop.
+1. **Per-instruction and per-call overhead.** About 138 ns per Objects
+   iteration against MRI's 59. No single hotspot is left; next:
+   - **cheaper Go method calls** for core builtins such as `Array#size` and
+     `#[]`, which still push a frame;
+   - **more fused decoded forms;**
+   - **beyond the interpreter, the AOT compiler.**
+2. **Blocks yielded from Go** (`Array#each`, `times`), 1.9× MRI: each yield
+   is a nested `vmExec`.
 3. **`Value` size**The larger speedup is the AOT compiler (`compiler/`). Once it targets this
 runtime, compiled code calls Go functions directly instead of crossing cgo.
 

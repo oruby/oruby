@@ -10,6 +10,22 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// a block's self is its creator's, not the yielding method's receiver
+	// (OP_BLKCALL pushed in the loop takes self from the block's env)
+	{"block-self", `
+class Runner
+  def run = yield(:arg)
+  def twice = [yield, yield]
+  def name = "runner"
+end
+class Owner
+  def initialize = @n = "owner"
+  def nm = "nm"
+  def go = Runner.new.run { |a| [self.class, @n, nm, a] }
+  def nested = Runner.new.twice { Runner.new.run { @n + "!" } }
+end
+p Owner.new.go, Owner.new.nested
+`, "[Owner, \"owner\", \"nm\", :arg]\n[\"owner!\", \"owner!\"]\n"},
 	// GETCONST caches (code.go constCache): a constant shadowed later by an
 	// included module and by the class's own, a missing one defined later,
 	// const_set, nested scopes
@@ -497,9 +513,17 @@ func TestExtensionOpcodeAndDebugTag(t *testing.T) {
 		seen = a == 1 && c == 3
 		return nil
 	})
+	// a hook that jumps: SKIP sets the frame's pc past the next instruction
+	const opSkip = Opcode(201)
+	mrb.RegisterOpcode(opSkip, "SKIP", FmtZ, func(mrb *MrbState, ci *CallInfo, regs []Value, in Insn) error {
+		ci.pc += 1
+		return nil
+	})
 	ir := &Irep{Nlocals: 1, Nregs: 3, Iseq: []byte{
 		byte(OpLOADI8), 1, 41,
 		byte(opInc), 1,
+		byte(opSkip),
+		byte(OpLOADI_0), 1, // skipped
 		byte(OpDEBUG), 1, 7, 3,
 		byte(OpRETURN), 1,
 	}}
