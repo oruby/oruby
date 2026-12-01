@@ -2,25 +2,16 @@
 
 package io
 
-/*
-#define _GNU_SOURCE // SEEK_DATA, SEEK_HOLE in glibc
-#include <unistd.h>
-#include <fcntl.h>
-
-// fcntl is variadic: cgo calls it through these
-static int oruby_fcntl_int(int fd, int cmd, long arg) { return fcntl(fd, cmd, arg); }
-static int oruby_getfd(int fd) { return fcntl(fd, F_GETFD); }
-static int oruby_setfd(int fd, int flags) { return fcntl(fd, F_SETFD, flags); }
-*/
-import "C"
 import (
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
-	seekData = int(C.SEEK_DATA)
-	seekHole = int(C.SEEK_HOLE)
+	seekData = unix.SEEK_DATA
+	seekHole = unix.SEEK_HOLE
 )
 
 func platformDup(f *os.File) (*os.File, error) {
@@ -32,41 +23,36 @@ func platformDup(f *os.File) (*os.File, error) {
 }
 
 func platformIsatty(f *os.File) bool {
-	return C.isatty(C.int(RawFd(f))) != 0
+	_, err := unix.IoctlGetWinsize(RawFd(f), unix.TIOCGWINSZ)
+	return err == nil
 }
 
 func closeOnExec(f *os.File) (bool, error) {
-	r, err := C.oruby_getfd(C.int(RawFd(f)))
-	if r < 0 {
+	r, err := unix.FcntlInt(uintptr(RawFd(f)), unix.F_GETFD, 0)
+	if err != nil {
 		return false, err
 	}
-	return r&C.FD_CLOEXEC != 0, nil
+	return r&unix.FD_CLOEXEC != 0, nil
 }
 
 func setCloseOnExec(f *os.File, on bool) error {
-	fd := C.int(RawFd(f))
-	r, err := C.oruby_getfd(fd)
-	if r < 0 {
+	fd := uintptr(RawFd(f))
+	r, err := unix.FcntlInt(fd, unix.F_GETFD, 0)
+	if err != nil {
 		return err
 	}
 	if on {
-		r |= C.FD_CLOEXEC
+		r |= unix.FD_CLOEXEC
 	} else {
-		r &^= C.FD_CLOEXEC
+		r &^= unix.FD_CLOEXEC
 	}
-	if s, err := C.oruby_setfd(fd, r); s < 0 {
-		return err
-	}
-	return nil
+	_, err = unix.FcntlInt(fd, unix.F_SETFD, r)
+	return err
 }
 
 // platformFcntl is fcntl(fd, cmd, arg) with an integer argument
 func platformFcntl(f *os.File, cmd, arg int) (int, error) {
-	r, err := C.oruby_fcntl_int(C.int(RawFd(f)), C.int(cmd), C.long(arg))
-	if r < 0 {
-		return 0, err
-	}
-	return int(r), nil
+	return unix.FcntlInt(uintptr(RawFd(f)), cmd, arg)
 }
 
 // rawWrite is one write(2) on fd
@@ -80,6 +66,6 @@ func rawWrite(fd uintptr, p []byte) (int, error) {
 
 // fdFlags is fcntl(fd, F_GETFL); ok false for a descriptor not open
 func fdFlags(fd int) (int, bool) {
-	r, _ := C.oruby_fcntl_int(C.int(fd), C.F_GETFL, 0)
-	return int(r), r >= 0
+	r, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	return r, err == nil
 }

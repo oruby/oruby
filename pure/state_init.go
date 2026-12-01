@@ -3,6 +3,8 @@
 
 package pure
 
+import "runtime"
+
 func (mrb *MrbState) initCore() {
 	// BasicObject, Object, Module, Class, wired by hand as mrb_init_class
 	bob := mrb.allocClass(MrbTTClass, nil, nil)
@@ -70,6 +72,24 @@ func (mrb *MrbState) initCore() {
 	mrb.DefineClass("FiberError", mrb.standardError)
 	mrb.DefineClass("NoMatchingPatternError", mrb.standardError)
 	mrb.DefineClass("SystemStackError", mrb.exceptionClass)
+	sysCallErr := mrb.DefineClass("SystemCallError", mrb.standardError)
+	errnoMod := mrb.DefineModule("Errno")
+	for _, name := range []string{
+		"EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "EBADF",
+		"EAGAIN", "ENOMEM", "EACCES", "EFAULT", "EBUSY", "EEXIST",
+		"EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE",
+		"EMFILE", "ENOTTY", "EFBIG", "ENOSPC", "ESPIPE", "EROFS",
+		"EMLINK", "EPIPE", "EDOM", "ERANGE", "EDEADLK", "ENAMETOOLONG",
+		"ENOLCK", "ENOSYS", "ENOTEMPTY", "ELOOP", "EWOULDBLOCK",
+		"EINPROGRESS", "EALREADY", "ENOTSOCK", "EDESTADDRREQ",
+		"EMSGSIZE", "EPROTOTYPE", "ENOPROTOOPT", "EPROTONOSUPPORT",
+		"EOPNOTSUPP", "EAFNOSUPPORT", "EADDRINUSE", "EADDRNOTAVAIL",
+		"ENETDOWN", "ENETUNREACH", "ECONNABORTED", "ECONNRESET",
+		"ENOBUFS", "EISCONN", "ENOTCONN", "ETIMEDOUT", "ECONNREFUSED",
+		"EHOSTUNREACH", "ECANCELED",
+	} {
+		mrb.DefineClassUnder(errnoMod, name, sysCallErr)
+	}
 
 	threadCls := mrb.DefineClass("Thread", mrb.objectClass)
 	curThread := mrb.allocObject(threadCls)
@@ -86,8 +106,10 @@ func (mrb *MrbState) initCore() {
 
 	mrb.initKernel()
 	mrb.initObject()
+	mrb.initStruct()
 	mrb.DefineGlobalConst("RUBY_VERSION", mrb.StrNew("4.1.0"))
 	mrb.DefineGlobalConst("RUBY_ENGINE", mrb.StrNew("oruby"))
+	mrb.DefineGlobalConst("RUBY_PLATFORM", mrb.StrNew(runtime.GOARCH+"-"+runtime.GOOS))
 	mrb.initModuleAndClass()
 	mrb.initException()
 	mrb.initMrblib()

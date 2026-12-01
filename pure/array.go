@@ -84,6 +84,8 @@ func (mrb *MrbState) AryPop(ary Value) Value {
 	return v
 }
 
+func (mrb *MrbState) ArrayP(v Value) bool { return v.Type() == MrbTTArray }
+
 // aryPush appends v to an Array's elements, doubling the capacity when they
 // are full (ary_expand_capa). Go's append grows a large slice by about 1.25x,
 // so an Array filled one push at a time would be copied into a new block (of

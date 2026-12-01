@@ -658,6 +658,9 @@ func main() {
 		case "build":
 			exitCode = runBuildSubcommand(mrb, os.Args[0], os.Args[2:])
 			return
+		case "--eval-server", "eval-server":
+			exitCode = runEvalServer(mrb)
+			return
 		}
 	}
 

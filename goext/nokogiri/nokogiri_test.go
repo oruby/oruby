@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package nokogiri_test
 
 import (
@@ -7,8 +9,8 @@ import (
 	_ "github.com/oruby/oruby/gem/core_ext"
 	_ "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/load"
-	_ "github.com/oruby/oruby/goext/nokogiri"
 	_ "github.com/oruby/oruby/gem/regexp"
+	_ "github.com/oruby/oruby/goext/nokogiri"
 )
 
 func evalRuby(t *testing.T, code string) oruby.RValue {

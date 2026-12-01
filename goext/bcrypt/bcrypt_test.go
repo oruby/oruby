@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package bcrypt_test
 
 import (
@@ -6,10 +8,10 @@ import (
 	gobcrypt "golang.org/x/crypto/bcrypt"
 
 	"github.com/oruby/oruby"
-	_ "github.com/oruby/oruby/goext/bcrypt"
 	_ "github.com/oruby/oruby/gem/core_ext"
 	_ "github.com/oruby/oruby/gem/load"
 	_ "github.com/oruby/oruby/gem/regexp"
+	_ "github.com/oruby/oruby/goext/bcrypt"
 )
 
 func TestBCryptPasswordAndVectors(t *testing.T) {

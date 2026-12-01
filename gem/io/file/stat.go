@@ -2,13 +2,13 @@ package file
 
 import (
 	"fmt"
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"os"
 	"runtime"
 	"time"
 )
 
-func initFileStat(mrb *oruby.MrbState, fileClass oruby.RClass) {
+func initFileStat(mrb *rt.MrbState, fileClass rt.RClass) {
 	fileStat := mrb.DefineClassUnder(fileClass, "Stat", mrb.ObjectClass())
 	fileStat.AttachType(os.Stat)
 	fileStat.Include(mrb.ModuleGet("Comparable"))
@@ -76,11 +76,11 @@ type extendedStat struct {
 	birthtime time.Time
 }
 
-func statFirst(mrb *oruby.MrbState) (os.FileInfo, error) {
+func statFirst(mrb *rt.MrbState) (os.FileInfo, error) {
 	return getStat(mrb, mrb.GetArgsFirst())
 }
 
-func statInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	info, err := statFirst(mrb)
 	if err != nil {
 		return mrb.SysFail(err)
@@ -89,7 +89,7 @@ func statInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func statComp(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statComp(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	other, err := statFirst(mrb)
 	if err != nil {
 		return mrb.NilValue()
@@ -97,17 +97,17 @@ func statComp(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 
 	if stat.ModTime().Before(other.ModTime()) {
-		return oruby.Integer(-1)
+		return rt.Integer(-1)
 	}
 
 	if stat.ModTime().After(other.ModTime()) {
-		return oruby.Integer(1)
+		return rt.Integer(1)
 	}
 
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func statAtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statAtime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	if ext.atime.IsZero() {
@@ -116,7 +116,7 @@ func statAtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Value(ext.atime)
 }
 
-func statBirthtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statBirthtime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	bt := birthtimeOf(stat, ext)
@@ -130,36 +130,36 @@ func statBirthtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Value(bt)
 }
 
-func statBlksize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statBlksize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	if ext.blksize == 0 {
 		return mrb.NilValue()
 	}
-	return oruby.Int64(ext.blksize)
+	return rt.Int64(ext.blksize)
 }
 
-func statIsBlockdev(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsBlockdev(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&os.ModeDevice != 0)
+	return rt.Bool(stat.Mode()&os.ModeDevice != 0)
 }
 
-func statBlocks(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statBlocks(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	if ext.blocks == 0 {
 		return mrb.NilValue()
 	}
 
-	return oruby.Int64(ext.blocks)
+	return rt.Int64(ext.blocks)
 }
 
-func statIsChardev(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsChardev(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&os.ModeCharDevice != 0)
+	return rt.Bool(stat.Mode()&os.ModeCharDevice != 0)
 }
 
-func statCtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statCtime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	if ext.ctime.IsZero() {
@@ -169,14 +169,14 @@ func statCtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Value(ext.ctime)
 }
 
-func statDev(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statDev(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 
-	return oruby.Int64(int64(ext.dev))
+	return rt.Int64(int64(ext.dev))
 }
 
-func statDevMajor(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statDevMajor(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	if ext.dev == 0 {
@@ -185,7 +185,7 @@ func statDevMajor(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Value(major(ext.dev))
 }
 
-func statDevMinor(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statDevMinor(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	if ext.dev == 0 {
@@ -194,17 +194,17 @@ func statDevMinor(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Value(minor(ext.dev))
 }
 
-func statIsDirectory(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsDirectory(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.IsDir())
+	return rt.Bool(stat.IsDir())
 }
 
-func statIsFile(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsFile(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode().IsRegular())
+	return rt.Bool(stat.Mode().IsRegular())
 }
 
-func statFtype(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statFtype(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	mode := stat.Mode()
 	if mode&os.ModeSymlink != 0 {
@@ -232,24 +232,24 @@ func statFtype(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew("unknown")
 }
 
-func statGid(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statGid(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	return mrb.FixnumValue(ext.gid)
+	return rt.Int(int(ext.gid))
 }
 
-func statIno(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIno(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	return mrb.Value(ext.ino)
 }
 
-func statInspect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	// times as Time#inspect shows them (fractional seconds included)
 	inspect := func(t time.Time) string {
-		if v, err := mrb.Funcall(mrb.DataValue(t), oruby.Sym_inspect); err == nil {
+		if v, err := rt.Funcall(mrb, mrb.DataValue(t), "inspect"); err == nil {
 			return v.String()
 		}
 		mrb.ExcClear()
@@ -286,207 +286,207 @@ func statInspect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	))
 }
 
-func statMode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statMode(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	if ext.mode != 0 {
-		return oruby.Integer(int(ext.mode))
+		return rt.Integer(int(ext.mode))
 	}
-	return oruby.Integer(int(stat.Mode().Perm()))
+	return rt.Integer(int(stat.Mode().Perm()))
 }
 
-func statMtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statMtime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	return mrb.Value(stat.ModTime())
 }
 
-func statNlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statNlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	return mrb.Value(ext.nlink)
 }
 
-func statIsOwned(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsOwned(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	return oruby.Bool(os.Geteuid() == ext.uid)
+	return rt.Bool(os.Geteuid() == ext.uid)
 }
 
-func statIsPipe(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsPipe(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&os.ModeNamedPipe != 0)
+	return rt.Bool(stat.Mode()&os.ModeNamedPipe != 0)
 }
 
-func statRdev(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statRdev(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	return mrb.Value(ext.rdev)
 }
 
-func statIsRdevMajor(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsRdevMajor(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if runtime.GOOS == "windows" {
 		return mrb.NilValue()
 	}
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	return mrb.FixnumValue(int(major(ext.rdev)))
+	return rt.Int(int(int(major(ext.rdev))))
 }
 
-func statIsRdevMinor(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsRdevMinor(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if runtime.GOOS == "windows" {
 		return mrb.NilValue()
 	}
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	return mrb.FixnumValue(int(minor(ext.rdev)))
+	return rt.Int(int(int(minor(ext.rdev))))
 }
 
-func statIsReadable(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsReadable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	euid := os.Geteuid()
 
 	if euid == 0 {
-		return oruby.True
+		return rt.True
 	}
 
 	perm := stat.Mode().Perm()
 
 	if euid == ext.uid {
-		return oruby.Bool((perm&0400 != 0))
+		return rt.Bool((perm&0400 != 0))
 	}
 	if os.Getegid() == ext.gid {
-		return oruby.Bool((perm&0040 != 0))
+		return rt.Bool((perm&0040 != 0))
 	}
 
-	return oruby.Bool(perm&0004 != 0)
+	return rt.Bool(perm&0004 != 0)
 }
 
-func statIsReadableReal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsReadableReal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	uid := os.Getuid()
 
 	if uid == 0 {
-		return oruby.True
+		return rt.True
 	}
 
 	perm := stat.Mode().Perm()
 
 	if uid == ext.uid {
-		return oruby.Bool((perm&0400 != 0))
+		return rt.Bool((perm&0400 != 0))
 	}
 	if os.Getgid() == ext.gid {
-		return oruby.Bool((perm&0040 != 0))
+		return rt.Bool((perm&0040 != 0))
 	}
 
-	return oruby.Bool(perm&0004 != 0)
+	return rt.Bool(perm&0004 != 0)
 }
 
-func statIsSetgid(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsSetgid(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&os.ModeSetgid != 0)
+	return rt.Bool(stat.Mode()&os.ModeSetgid != 0)
 }
 
-func statIsSetuid(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsSetuid(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&os.ModeSetuid != 0)
+	return rt.Bool(stat.Mode()&os.ModeSetuid != 0)
 }
 
-func statSize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statSize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Int64(stat.Size())
+	return rt.Int64(stat.Size())
 }
 
-func statSizeQ(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statSizeQ(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	sz := stat.Size()
 	if sz == 0 {
-		return oruby.Nil
+		return rt.Nil
 	}
-	return oruby.Int64(sz)
+	return rt.Int64(sz)
 }
 
-func statIsSocket(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsSocket(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&os.ModeSocket != 0)
+	return rt.Bool(stat.Mode()&os.ModeSocket != 0)
 }
 
-func statIsSticky(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsSticky(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&os.ModeSticky != 0)
+	return rt.Bool(stat.Mode()&os.ModeSticky != 0)
 }
 
-func statIsSymlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsSymlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&os.ModeSymlink != 0)
+	return rt.Bool(stat.Mode()&os.ModeSymlink != 0)
 }
 
-func statUid(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statUid(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	return mrb.Value(ext.uid)
 }
 
-func statIsWorldReadable(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsWorldReadable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	if stat.Mode().Perm()&0004 == 0 {
 		return mrb.NilValue()
 	}
-	return oruby.Integer(int(stat.Mode().Perm()))
+	return rt.Integer(int(stat.Mode().Perm()))
 }
 
-func statIsWorldWritable(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsWorldWritable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	if stat.Mode().Perm()&0002 == 0 {
 		return mrb.NilValue()
 	}
-	return oruby.Integer(int(stat.Mode().Perm()))
+	return rt.Integer(int(stat.Mode().Perm()))
 }
 
-func statIsWritable(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsWritable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	euid := os.Geteuid()
 
 	if euid == 0 {
-		return oruby.True
+		return rt.True
 	}
 
 	perm := stat.Mode().Perm()
 
 	if euid == ext.uid {
-		return oruby.Bool((perm&0200 != 0))
+		return rt.Bool((perm&0200 != 0))
 	}
 	if os.Getegid() == ext.gid {
-		return oruby.Bool((perm&0020 != 0))
+		return rt.Bool((perm&0020 != 0))
 	}
 
-	return oruby.Bool(perm&0002 != 0)
+	return rt.Bool(perm&0002 != 0)
 }
 
-func statIsWritableReal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsWritableReal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
 	uid := os.Getuid()
 
 	if uid == 0 {
-		return oruby.True
+		return rt.True
 	}
 
 	perm := stat.Mode().Perm()
 
 	if uid == ext.uid {
-		return oruby.Bool((perm&0200 != 0))
+		return rt.Bool((perm&0200 != 0))
 	}
 	if os.Getegid() == ext.gid {
-		return oruby.Bool((perm&0020 != 0))
+		return rt.Bool((perm&0020 != 0))
 	}
 
-	return oruby.Bool(perm&0002 != 0)
+	return rt.Bool(perm&0002 != 0)
 }
 
-func statIsZero(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsZero(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Size() == 0)
+	return rt.Bool(stat.Size() == 0)
 }

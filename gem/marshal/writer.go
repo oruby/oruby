@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unsafe"
 
-	"github.com/oruby/oruby"
 	rx "github.com/oruby/oruby/gem/regexp"
+	rt "github.com/oruby/oruby/rt"
 )
 
 const (
@@ -22,17 +22,17 @@ const (
 // every object written that is not an immediate (floats and bignums too),
 // so the links ('@' n) a load resolves name the same objects.
 type writer struct {
-	mrb       *oruby.MrbState
+	mrb       *rt.MrbState
 	buf       bytes.Buffer
 	objects   map[uintptr]int // object -> index in the object table
 	count     int             // objects in the table
-	symbols   map[oruby.MrbSym]int
+	symbols   map[rt.MrbSym]int
 	nodes     int
 	respondTo map[uintptr]bool // class -> has its own respond_to?
 }
 
 // dumpValue dumps value; a negative limit is no depth limit (MRI's -1)
-func dumpValue(mrb *oruby.MrbState, value oruby.Value, limit int) ([]byte, error) {
+func dumpValue(mrb *rt.MrbState, value rt.Value, limit int) ([]byte, error) {
 	if !mrb.GCDisabled() {
 		mrb.GCDisable()
 		defer mrb.GCEnable()
@@ -40,7 +40,7 @@ func dumpValue(mrb *oruby.MrbState, value oruby.Value, limit int) ([]byte, error
 	w := &writer{
 		mrb:       mrb,
 		objects:   make(map[uintptr]int),
-		symbols:   make(map[oruby.MrbSym]int),
+		symbols:   make(map[rt.MrbSym]int),
 		respondTo: make(map[uintptr]bool),
 	}
 	w.buf.Write([]byte{4, 8})
@@ -52,14 +52,14 @@ func dumpValue(mrb *oruby.MrbState, value oruby.Value, limit int) ([]byte, error
 
 func (w *writer) byte1(b byte) error {
 	if w.buf.Len() >= maxInputBytes {
-		return oruby.ERangeError("Marshal output exceeds size limit")
+		return rt.ERangeError("Marshal output exceeds size limit")
 	}
 	return w.buf.WriteByte(b)
 }
 
 func (w *writer) raw(b []byte) error {
 	if len(b) > maxInputBytes-w.buf.Len() {
-		return oruby.ERangeError("Marshal output exceeds size limit")
+		return rt.ERangeError("Marshal output exceeds size limit")
 	}
 	_, err := w.buf.Write(b)
 	return err
@@ -103,8 +103,8 @@ func (w *writer) bytes(data []byte) error {
 	return w.raw(data)
 }
 
-func (w *writer) remember(v oruby.Value) {
-	if v.HasBasic() {
+func (w *writer) remember(v rt.Value) {
+	if rt.HasBasic(v) {
 		w.objects[v.Pointer()] = w.count
 	}
 	w.count++
@@ -112,7 +112,7 @@ func (w *writer) remember(v oruby.Value) {
 
 // symbol is MRI's w_symbol: a symbol with a non-ASCII name carries its
 // encoding as an instance variable
-func (w *writer) symbol(sym oruby.MrbSym) error {
+func (w *writer) symbol(sym rt.MrbSym) error {
 	if id, ok := w.symbols[sym]; ok {
 		if err := w.byte1(';'); err != nil {
 			return err
@@ -172,17 +172,17 @@ func (w *writer) encoding(enc string) error {
 }
 
 type ivar struct {
-	name oruby.MrbSym
-	val  oruby.Value
+	name rt.MrbSym
+	val  rt.Value
 }
 
 // ivars lists the instance variables Marshal keeps: the @names. A String
 // also keeps names without @, which Go code sets (Time#_dump's offset and
 // zone); the runtime's own (__name, a Hash's ifnone) are not dumped.
-func (w *writer) ivars(v oruby.Value) []ivar {
+func (w *writer) ivars(v rt.Value) []ivar {
 	var list, plain []ivar
-	str := v.Type() == oruby.MrbTTString
-	w.mrb.IVForEach(v, func(name oruby.MrbSym, val oruby.Value) bool {
+	str := v.Type() == rt.MrbTTString
+	w.mrb.IVForEach(v, func(name rt.MrbSym, val rt.Value) bool {
 		n := w.mrb.SymName(name)
 		if n == "@__nil_mesg" {
 			// core_ext's mark of an exception made without a message
@@ -223,23 +223,23 @@ func (w *writer) writeIvars(enc string, list []ivar, limit int) error {
 	return nil
 }
 
-func (w *writer) object(v oruby.Value, limit int) error {
+func (w *writer) object(v rt.Value, limit int) error {
 	if limit == 0 {
-		return oruby.EArgumentError("exceed depth limit")
+		return rt.EArgumentError("exceed depth limit")
 	}
 	w.nodes++
 	if w.nodes > maxNodes {
-		return oruby.ERangeError("Marshal object graph exceeds size limit")
+		return rt.ERangeError("Marshal object graph exceeds size limit")
 	}
 	switch v.Type() {
-	case oruby.MrbTTFalse:
+	case rt.MrbTTFalse:
 		if v.IsNil() {
 			return w.byte1('0')
 		}
 		return w.byte1('F')
-	case oruby.MrbTTTrue:
+	case rt.MrbTTTrue:
 		return w.byte1('T')
-	case oruby.MrbTTInteger:
+	case rt.MrbTTInteger:
 		n := v.Int64()
 		if n >= -(1<<30) && n < 1<<30 {
 			if err := w.byte1('i'); err != nil {
@@ -250,14 +250,14 @@ func (w *writer) object(v oruby.Value, limit int) error {
 		// MRI writes it as a Bignum object, which takes a table slot
 		w.count++
 		return w.bignum(big.NewInt(n))
-	case oruby.MrbTTSymbol:
+	case rt.MrbTTSymbol:
 		return w.symbol(v.Symbol())
-	case oruby.MrbTTFloat:
+	case rt.MrbTTFloat:
 		w.count++
 		if err := w.byte1('f'); err != nil {
 			return err
 		}
-		return w.bytes([]byte(floatText(oruby.MrbFloat(v))))
+		return w.bytes([]byte(floatText(rt.MrbFloat(v))))
 	}
 	if id, ok := w.objects[v.Pointer()]; ok {
 		if err := w.byte1('@'); err != nil {
@@ -275,9 +275,9 @@ func (w *writer) object(v oruby.Value, limit int) error {
 		// [real, imaginary]
 		return w.numeric(v, limit)
 	}
-	if w.responds(v, oruby.Sym_marshal_dump) {
+	if w.responds(v, w.mrb.Intern("marshal_dump")) {
 		w.remember(v)
-		payload, err := w.mrb.Funcall(v, oruby.Sym_marshal_dump)
+		payload, err := rt.Funcall(w.mrb, v, "marshal_dump")
 		if err != nil {
 			return err
 		}
@@ -286,23 +286,23 @@ func (w *writer) object(v oruby.Value, limit int) error {
 		}
 		return w.object(payload, limit)
 	}
-	if w.responds(v, oruby.Sym__dump) {
+	if w.responds(v, w.mrb.Intern("_dump")) {
 		return w.userDump(v, limit)
 	}
 	if name := w.undumpable(v); name != "" {
-		return oruby.ETypeError("no _dump_data is defined for class %s", name)
+		return rt.ETypeError("no _dump_data is defined for class %s", name)
 	}
 
 	w.remember(v)
 	enc, list := "", []ivar(nil)
 	switch v.Type() {
-	case oruby.MrbTTObject, oruby.MrbTTException, oruby.MrbTTRange:
+	case rt.MrbTTObject, rt.MrbTTException, rt.MrbTTRange:
 		// their instance variables are part of the 'o' record
-	case oruby.MrbTTClass, oruby.MrbTTModule:
+	case rt.MrbTTClass, rt.MrbTTModule:
 		if name, err := w.classPath(w.mrb.ClassPtr(v)); err == nil && !isASCII(name) {
 			enc = "UTF-8"
 		}
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		enc = w.encodingName(v)
 		list = w.ivars(v)
 	default:
@@ -340,25 +340,25 @@ func (w *writer) object(v oruby.Value, limit int) error {
 
 // body writes v's own record, after its 'I' and before its instance
 // variables
-func (w *writer) body(v oruby.Value, limit int) error {
+func (w *writer) body(v rt.Value, limit int) error {
 	switch v.Type() {
-	case oruby.MrbTTSClass:
-		return oruby.ETypeError("singleton class can't be dumped")
-	case oruby.MrbTTClass, oruby.MrbTTModule:
+	case rt.MrbTTSClass:
+		return rt.ETypeError("singleton class can't be dumped")
+	case rt.MrbTTClass, rt.MrbTTModule:
 		c := w.mrb.ClassPtr(v)
 		name, err := w.classPath(c)
 		if err != nil {
 			return err
 		}
 		tag := byte('c')
-		if v.Type() == oruby.MrbTTModule {
+		if v.Type() == rt.MrbTTModule {
 			tag = 'm'
 		}
 		if err := w.byte1(tag); err != nil {
 			return err
 		}
 		return w.bytes([]byte(name))
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		if err := w.uclass(v, "String"); err != nil {
 			return err
 		}
@@ -366,37 +366,37 @@ func (w *writer) body(v oruby.Value, limit int) error {
 			return err
 		}
 		return w.bytes(rubyBytes(v))
-	case oruby.MrbTTArray:
+	case rt.MrbTTArray:
 		if err := w.uclass(v, "Array"); err != nil {
 			return err
 		}
-		items := oruby.RArraySlice(v)
+		items := rt.RArraySlice(v)
 		if err := w.byte1('['); err != nil {
 			return err
 		}
 		if err := w.long(int64(len(items))); err != nil {
 			return err
 		}
-		for _, item := range append([]oruby.Value(nil), items...) {
+		for _, item := range append([]rt.Value(nil), items...) {
 			if err := w.object(item, limit); err != nil {
 				return err
 			}
 		}
 		return nil
-	case oruby.MrbTTHash:
+	case rt.MrbTTHash:
 		return w.hash(v, limit)
-	case oruby.MrbTTStruct:
+	case rt.MrbTTStruct:
 		return w.structure(v, limit)
-	case oruby.MrbTTRange:
+	case rt.MrbTTRange:
 		return w.rangeObject(v, limit)
-	case oruby.MrbTTException:
+	case rt.MrbTTException:
 		return w.exception(v, limit)
-	case oruby.MrbTTObject:
+	case rt.MrbTTObject:
 		if err := w.class('o', v, true); err != nil {
 			return err
 		}
 		return w.writeIvarsBare(w.ivars(v), limit)
-	case oruby.MrbTTBigInt:
+	case rt.MrbTTBigInt:
 		z, err := w.mrb.BigInt(v)
 		if err != nil {
 			return err
@@ -406,10 +406,10 @@ func (w *writer) body(v oruby.Value, limit int) error {
 	if w.isRegexp(v) {
 		return w.regexp(v)
 	}
-	if v.Type() == oruby.MrbTTCData || v.Type() == oruby.MrbTTIStruct {
-		return oruby.ETypeError("no _dump_data is defined for class %s", w.className(v))
+	if v.Type() == rt.MrbTTCData || v.Type() == rt.MrbTTIStruct {
+		return rt.ETypeError("no _dump_data is defined for class %s", w.className(v))
 	}
-	return oruby.ETypeError("can't dump %s", w.className(v))
+	return rt.ETypeError("can't dump %s", w.className(v))
 }
 
 // writeIvarsBare: the count and the pairs, as in an 'o' record
@@ -430,7 +430,7 @@ func (w *writer) writeIvarsBare(list []ivar, limit int) error {
 
 func (w *writer) bignum(z *big.Int) error {
 	if z.BitLen() > maxInputBytes*8 {
-		return oruby.ERangeError("Marshal bignum exceeds size limit")
+		return rt.ERangeError("Marshal bignum exceeds size limit")
 	}
 	magnitude := new(big.Int).Abs(z).Bytes()
 	words := (len(magnitude) + 1) / 2
@@ -495,11 +495,11 @@ func floatText(f float64) string {
 	}
 }
 
-func (w *writer) hash(v oruby.Value, limit int) error {
+func (w *writer) hash(v rt.Value, limit int) error {
 	if err := w.uclass(v, "Hash"); err != nil {
 		return err
 	}
-	if cbi, err := w.mrb.Funcall(v, w.mrb.Intern("compare_by_identity?")); err == nil && cbi.Bool() {
+	if cbi, err := rt.Funcall(w.mrb, v, "compare_by_identity?"); err == nil && cbi.Bool() {
 		if err := w.byte1('C'); err != nil {
 			return err
 		}
@@ -507,13 +507,13 @@ func (w *writer) hash(v oruby.Value, limit int) error {
 			return err
 		}
 	}
-	if oruby.MrbRHashProcDefaultP(v) {
-		return oruby.ETypeError("can't dump hash with default proc")
+	if rt.MrbRHashProcDefaultP(v) {
+		return rt.ETypeError("can't dump hash with default proc")
 	}
-	entries := append([][2]oruby.Value(nil), oruby.RHashEntries(v)...)
+	entries := append([][2]rt.Value(nil), rt.RHashEntries(v)...)
 	live := entries[:0]
 	for _, e := range entries {
-		if e[0].Type() != oruby.MrbTTUndef {
+		if e[0].Type() != rt.MrbTTUndef {
 			live = append(live, e)
 		}
 	}
@@ -544,27 +544,27 @@ func (w *writer) hash(v oruby.Value, limit int) error {
 
 // structure writes a Struct or a Data (both T_STRUCT in MRI) from its
 // slots, whatever its accessors do
-func (w *writer) structure(v oruby.Value, limit int) error {
+func (w *writer) structure(v rt.Value, limit int) error {
 	if err := w.class('S', v, true); err != nil {
 		return err
 	}
-	members, err := w.mrb.Funcall(w.mrb.ObjClass(v), oruby.Sym_members)
+	members, err := rt.Funcall(w.mrb, w.mrb.ObjClass(v).Value(), "members")
 	if err != nil {
 		return err
 	}
-	names := append([]oruby.Value(nil), oruby.RArraySlice(members)...)
-	values := append([]oruby.Value(nil), oruby.RArraySlice(v)...)
+	names := append([]rt.Value(nil), rt.RArraySlice(members)...)
+	values := append([]rt.Value(nil), rt.RArraySlice(v)...)
 	if err := w.long(int64(len(names))); err != nil {
 		return err
 	}
 	for i, name := range names {
-		if name.Type() != oruby.MrbTTSymbol {
-			return oruby.ETypeError("struct member is not a Symbol")
+		if name.Type() != rt.MrbTTSymbol {
+			return rt.ETypeError("struct member is not a Symbol")
 		}
 		if err := w.symbol(name.Symbol()); err != nil {
 			return err
 		}
-		item := oruby.Nil
+		item := rt.Nil
 		if i < len(values) {
 			item = values[i]
 		}
@@ -575,7 +575,7 @@ func (w *writer) structure(v oruby.Value, limit int) error {
 	return nil
 }
 
-func (w *writer) rangeObject(v oruby.Value, limit int) error {
+func (w *writer) rangeObject(v rt.Value, limit int) error {
 	r, err := w.mrb.MrbRangePtr(v)
 	if err != nil {
 		return err
@@ -588,7 +588,7 @@ func (w *writer) rangeObject(v oruby.Value, limit int) error {
 	}
 	for _, f := range []struct {
 		name string
-		v    oruby.Value
+		v    rt.Value
 	}{{"excl", w.mrb.BoolValue(r.Exclusive())}, {"begin", r.Begin()}, {"end", r.End()}} {
 		if err := w.symbol(w.mrb.Intern(f.name)); err != nil {
 			return err
@@ -602,14 +602,14 @@ func (w *writer) rangeObject(v oruby.Value, limit int) error {
 
 // exception: an 'o' record with mesg and bt first, as MRI keeps them as
 // instance variables; then cause (when set) and the others
-func (w *writer) exception(v oruby.Value, limit int) error {
+func (w *writer) exception(v rt.Value, limit int) error {
 	if err := w.class('o', v, true); err != nil {
 		return err
 	}
 	mesg := w.mrb.ExcMessage(v)
 	if w.mrb.IVGet(v, w.mrb.Intern("@__nil_mesg")).Bool() {
-		mesg = oruby.Nil // made without a message: MRI dumps nil
-	} else if m, err := w.mrb.Funcall(v, oruby.Sym_message); err == nil && m.IsString() {
+		mesg = rt.Nil // made without a message: MRI dumps nil
+	} else if m, err := rt.Funcall(w.mrb, v, "message"); err == nil && m.IsString() {
 		mesg = m
 	}
 	list := []ivar{
@@ -624,19 +624,19 @@ func (w *writer) exception(v oruby.Value, limit int) error {
 }
 
 // numeric writes a Rational or a Complex as MRI's marshal_dump does
-func (w *writer) numeric(v oruby.Value, limit int) error {
+func (w *writer) numeric(v rt.Value, limit int) error {
 	w.remember(v)
-	a, b := oruby.MrbSym(0), oruby.MrbSym(0)
+	a, b := rt.MrbSym(0), rt.MrbSym(0)
 	if w.className(v) == "Rational" {
 		a, b = w.mrb.Intern("numerator"), w.mrb.Intern("denominator")
 	} else {
 		a, b = w.mrb.Intern("real"), w.mrb.Intern("imaginary")
 	}
-	x, err := w.mrb.Funcall(v, a)
+	x, err := rt.Funcall(w.mrb, v, w.mrb.SymName(a))
 	if err != nil {
 		return err
 	}
-	y, err := w.mrb.Funcall(v, b)
+	y, err := rt.Funcall(w.mrb, v, w.mrb.SymName(b))
 	if err != nil {
 		return err
 	}
@@ -644,20 +644,20 @@ func (w *writer) numeric(v oruby.Value, limit int) error {
 		return err
 	}
 	pair := w.mrb.AryNew()
-	pair.Push(x)
-	pair.Push(y)
+	rt.AryPush(w.mrb, pair.Value(), x)
+	rt.AryPush(w.mrb, pair.Value(), y)
 	return w.object(pair.Value(), limit)
 }
 
 // userDump: 'u' with the _dump String, whose instance variables (and
 // encoding) come first in the object table, then the object itself
-func (w *writer) userDump(v oruby.Value, limit int) error {
-	payload, err := w.mrb.Funcall(v, oruby.Sym__dump, limit)
+func (w *writer) userDump(v rt.Value, limit int) error {
+	payload, err := rt.Funcall(w.mrb, v, "_dump", limit)
 	if err != nil {
 		return err
 	}
-	if payload.Type() != oruby.MrbTTString {
-		return oruby.ETypeError("_dump() must return string")
+	if payload.Type() != rt.MrbTTString {
+		return rt.ETypeError("_dump() must return string")
 	}
 	enc := w.encodingName(payload)
 	if isBinary(enc) {
@@ -685,18 +685,18 @@ func (w *writer) userDump(v oruby.Value, limit int) error {
 	return nil
 }
 
-func (w *writer) isRegexp(v oruby.Value) bool {
-	if v.Type() != oruby.MrbTTCData {
+func (w *writer) isRegexp(v rt.Value) bool {
+	if v.Type() != rt.MrbTTCData {
 		return false
 	}
 	_, _, ok := rx.SourceOptions(w.mrb.Data(v))
 	return ok
 }
 
-func (w *writer) regexp(v oruby.Value) error {
+func (w *writer) regexp(v rt.Value) error {
 	source, options, ok := rx.SourceOptions(w.mrb.Data(v))
 	if !ok {
-		return oruby.ETypeError("can't dump Regexp")
+		return rt.ETypeError("can't dump Regexp")
 	}
 	if err := w.uclass(v, "Regexp"); err != nil {
 		return err
@@ -712,7 +712,7 @@ func (w *writer) regexp(v oruby.Value) error {
 
 // class is MRI's w_class: the modules the object is extended with, the
 // tag, the class name
-func (w *writer) class(tag byte, v oruby.Value, check bool) error {
+func (w *writer) class(tag byte, v rt.Value, check bool) error {
 	if err := w.extended(v, check); err != nil {
 		return err
 	}
@@ -728,7 +728,7 @@ func (w *writer) class(tag byte, v oruby.Value, check bool) error {
 
 // uclass is MRI's w_uclass: a subclass of a core class names itself with
 // 'C'
-func (w *writer) uclass(v oruby.Value, base string) error {
+func (w *writer) uclass(v rt.Value, base string) error {
 	if err := w.extended(v, true); err != nil {
 		return err
 	}
@@ -749,41 +749,41 @@ func (w *writer) uclass(v oruby.Value, base string) error {
 // extended is MRI's w_extended: an 'e' for each module the object's
 // singleton class includes; a singleton class with methods or instance
 // variables of its own can't be dumped
-func (w *writer) extended(v oruby.Value, check bool) error {
+func (w *writer) extended(v rt.Value, check bool) error {
 	sc := w.mrb.ClassOf(v)
-	if sc.Value().Type() != oruby.MrbTTSClass {
+	if sc.Value().Type() != rt.MrbTTSClass {
 		return nil
 	}
 	if check {
 		for _, m := range []string{"instance_methods", "private_instance_methods"} {
-			list, err := w.mrb.Funcall(sc, w.mrb.Intern(m), false)
+			list, err := rt.Funcall(w.mrb, sc.Value(), m, false)
 			if err != nil {
 				return err
 			}
-			if oruby.RArrayLen(list) > 0 {
-				return oruby.ETypeError("singleton can't be dumped")
+			if rt.RArrayLen(list) > 0 {
+				return rt.ETypeError("singleton can't be dumped")
 			}
 		}
 		if len(w.ivars(sc.Value())) > 0 {
-			return oruby.ETypeError("singleton can't be dumped")
+			return rt.ETypeError("singleton can't be dumped")
 		}
 	}
-	ancestors, err := w.mrb.Funcall(sc, oruby.Sym_ancestors)
+	ancestors, err := rt.Funcall(w.mrb, sc.Value(), "ancestors")
 	if err != nil {
 		return err
 	}
 	real := w.mrb.ObjClass(v).Value()
-	for _, m := range append([]oruby.Value(nil), oruby.RArraySlice(ancestors)...) {
+	for _, m := range append([]rt.Value(nil), rt.RArraySlice(ancestors)...) {
 		if m == real {
 			break
 		}
-		if m.Type() != oruby.MrbTTModule {
+		if m.Type() != rt.MrbTTModule {
 			continue
 		}
 		path := w.mrb.ClassPath(w.mrb.ClassPtr(m))
 		if path.IsNil() || strings.HasPrefix(w.mrb.String(path), "#") {
 			// MRI's w_extended calls it a class, whatever it is
-			return oruby.ETypeError("can't dump anonymous class %s", w.mrb.String(w.mrb.Inspect(m)))
+			return rt.ETypeError("can't dump anonymous class %s", w.mrb.String(rt.Inspect(w.mrb, m)))
 		}
 		name := w.mrb.String(path)
 		if err := w.byte1('e'); err != nil {
@@ -797,32 +797,32 @@ func (w *writer) extended(v oruby.Value, check bool) error {
 }
 
 // classPath is MRI's class2path: an anonymous class can't be dumped
-func (w *writer) classPath(c oruby.RClass) (string, error) {
+func (w *writer) classPath(c rt.RClass) (string, error) {
 	kind := "class"
-	if c.Value().Type() == oruby.MrbTTModule {
+	if c.Value().Type() == rt.MrbTTModule {
 		kind = "module"
 	}
 	path := w.mrb.ClassPath(c)
 	if path.IsNil() {
-		return "", oruby.ETypeError("can't dump anonymous %s %s", kind, w.mrb.String(w.mrb.Inspect(c)))
+		return "", rt.ETypeError("can't dump anonymous %s %s", kind, w.mrb.String(rt.Inspect(w.mrb, c.Value())))
 	}
 	name := w.mrb.String(path)
 	if strings.HasPrefix(name, "#") {
-		return "", oruby.ETypeError("can't dump anonymous %s %s", kind, name)
+		return "", rt.ETypeError("can't dump anonymous %s %s", kind, name)
 	}
 	return name, nil
 }
 
 // className: the name of v's real class, for messages and the special
 // cases; no method of v is called (BasicObject has none)
-func (w *writer) className(v oruby.Value) string {
+func (w *writer) className(v rt.Value) string {
 	return w.mrb.ClassName(w.mrb.ObjClass(v))
 }
 
 // undumpable names the class of a core object MRI keeps as C data with no
 // _dump_data (or as IO): those raise TypeError
-func (w *writer) undumpable(v oruby.Value) string {
-	if v.Type() == oruby.MrbTTProc {
+func (w *writer) undumpable(v rt.Value) string {
+	if v.Type() == rt.MrbTTProc {
 		return "Proc"
 	}
 	for _, name := range []string{"Method", "UnboundMethod", "Binding", "IO", "StringIO",
@@ -845,7 +845,7 @@ func (w *writer) undumpable(v oruby.Value) string {
 // responds is MRI's rb_obj_respond_to(obj, id, TRUE): an object whose class
 // defines respond_to? decides itself; otherwise its methods, private ones
 // included, do
-func (w *writer) responds(v oruby.Value, sym oruby.MrbSym) bool {
+func (w *writer) responds(v rt.Value, sym rt.MrbSym) bool {
 	c := w.mrb.ClassOf(v)
 	key := c.Value().Pointer()
 	own, ok := w.respondTo[key]
@@ -854,35 +854,35 @@ func (w *writer) responds(v oruby.Value, sym oruby.MrbSym) bool {
 		w.respondTo[key] = own
 	}
 	if own {
-		r, err := w.mrb.Funcall(v, oruby.SymQ_respond_to, w.mrb.SymbolValue(sym), true)
+		r, err := rt.Funcall(w.mrb, v, "respond_to?", w.mrb.SymbolValue(sym), true)
 		return err == nil && r.Bool()
 	}
 	return w.mrb.RespondTo(v, sym)
 }
 
 // ownRespondTo: c's respond_to? is not Kernel's
-func (w *writer) ownRespondTo(c oruby.RClass) bool {
-	m, err := w.mrb.Funcall(c, w.mrb.Intern("instance_method"), w.mrb.SymbolValue(oruby.SymQ_respond_to))
+func (w *writer) ownRespondTo(c rt.RClass) bool {
+	m, err := rt.Funcall(w.mrb, c.Value(), "instance_method", w.mrb.SymbolValue(w.mrb.Intern("respond_to?")))
 	if err != nil {
 		return false
 	}
-	owner, err := w.mrb.Funcall(m, w.mrb.Intern("owner"))
+	owner, err := rt.Funcall(w.mrb, m, "owner")
 	return err == nil && owner != w.mrb.KernelModule().Value()
 }
 
 // encodingName: the name of v's encoding, "" when it has none
-func (w *writer) encodingName(v oruby.Value) string {
-	if !w.mrb.RespondTo(v, oruby.Sym_encoding) {
+func (w *writer) encodingName(v rt.Value) string {
+	if !w.mrb.RespondTo(v, w.mrb.Intern("encoding")) {
 		return ""
 	}
-	enc, err := w.mrb.Funcall(v, oruby.Sym_encoding)
+	enc, err := rt.Funcall(w.mrb, v, "encoding")
 	if err != nil || enc.IsNil() {
 		return ""
 	}
-	if enc.Type() == oruby.MrbTTString {
+	if enc.Type() == rt.MrbTTString {
 		return w.mrb.String(enc)
 	}
-	name, err := w.mrb.Funcall(enc, oruby.Sym_name)
+	name, err := rt.Funcall(w.mrb, enc, "name")
 	if err != nil {
 		return ""
 	}
@@ -902,22 +902,22 @@ func isASCII(s string) bool {
 	return true
 }
 
-func rubyBytes(value oruby.Value) []byte {
-	ptr, n := oruby.RStringMem(value)
+func rubyBytes(value rt.Value) []byte {
+	ptr, n := rt.RStringMem(value)
 	if n == 0 {
 		return nil
 	}
 	return append([]byte(nil), unsafe.Slice(ptr, n)...)
 }
 
-func rubyByteLen(value oruby.Value) int {
-	_, n := oruby.RStringMem(value)
+func rubyByteLen(value rt.Value) int {
+	_, n := rt.RStringMem(value)
 	return n
 }
 
-func rubyBytesLimited(value oruby.Value) ([]byte, error) {
+func rubyBytesLimited(value rt.Value) ([]byte, error) {
 	if rubyByteLen(value) > maxInputBytes {
-		return nil, oruby.ERangeError("Marshal string exceeds size limit")
+		return nil, rt.ERangeError("Marshal string exceeds size limit")
 	}
 	return rubyBytes(value), nil
 }

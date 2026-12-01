@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/jacoelho/xsd"
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 	"github.com/tim-riep/go-xslt/engine"
 )
 
@@ -35,20 +35,20 @@ var (
 	reExtArgOut    = regexp.MustCompile(`(?s)<__oruby_ext_arg__>(.*?)</__oruby_ext_arg__>`)
 )
 
-func registeredXSLTExtURIs(mrb *oruby.MrbState, xsltMod oruby.RClass) map[string]oruby.Value {
-	reg, err := mrb.Funcall(xsltMod, mrb.Intern("registered_extensions"))
+func registeredXSLTExtURIs(mrb *rt.MrbState, xsltMod rt.RClass) map[string]rt.Value {
+	reg, err := rt.Funcall(mrb, xsltMod.Value(), "registered_extensions")
 	if err != nil || reg.IsNil() || !reg.IsHash() {
 		return nil
 	}
 	keys := mrb.HashKeys(reg)
-	n := oruby.RArrayLen(keys)
+	n := rt.RArrayLen(keys.Value())
 	if n == 0 {
 		return nil
 	}
-	out := make(map[string]oruby.Value, n)
+	out := make(map[string]rt.Value, n)
 	for i := 0; i < n; i++ {
 		k := mrb.AryRef(keys, i)
-		v, err := mrb.Funcall(reg, mrb.Intern("[]"), k)
+		v, err := rt.Funcall(mrb, reg, "[]", k)
 		if err == nil && !v.IsNil() {
 			out[k.String()] = v
 		}
@@ -56,7 +56,7 @@ func registeredXSLTExtURIs(mrb *oruby.MrbState, xsltMod oruby.RClass) map[string
 	return out
 }
 
-func rewriteXSLTExtensions(src string, regURIs map[string]oruby.Value) (string, bool) {
+func rewriteXSLTExtensions(src string, regURIs map[string]rt.Value) (string, bool) {
 	if len(regURIs) == 0 {
 		return src, false
 	}
@@ -110,7 +110,7 @@ func rewriteXSLTExtensions(src string, regURIs map[string]oruby.Value) (string, 
 	return out, rewrote
 }
 
-func resolveXSLTExtCalls(mrb *oruby.MrbState, out string, regURIs map[string]oruby.Value, method string) (string, error) {
+func resolveXSLTExtCalls(mrb *rt.MrbState, out string, regURIs map[string]rt.Value, method string) (string, error) {
 	if !strings.Contains(out, "<__oruby_ext_call__") {
 		return out, nil
 	}
@@ -128,7 +128,7 @@ func resolveXSLTExtCalls(mrb *oruby.MrbState, out string, regURIs map[string]oru
 			firstErr = fmt.Errorf("no XSLT extension registered for %s", uri)
 			return match
 		}
-		inst, err := mrb.Funcall(cls, mrb.Intern("new"))
+		inst, err := rt.Funcall(mrb, cls.Value(), "new")
 		if err != nil {
 			firstErr = err
 			return match
@@ -138,7 +138,7 @@ func resolveXSLTExtCalls(mrb *oruby.MrbState, out string, regURIs map[string]oru
 		for _, am := range argMatches {
 			rubyArgs = append(rubyArgs, mrb.StrNew(html.UnescapeString(am[1])))
 		}
-		res, err := mrb.Funcall(inst, mrb.Intern(fn), rubyArgs...)
+		res, err := rt.Funcall(mrb, inst, fn, rubyArgs...)
 		if err != nil {
 			firstErr = err
 			return match
@@ -188,7 +188,7 @@ func compileXSDSchema(src, filePath string) (*xsdSchemaData, error) {
 	}, nil
 }
 
-func (s *xsdSchemaData) validateXML(mrb *oruby.MrbState, xmlStr string) []domError {
+func (s *xsdSchemaData) validateXML(mrb *rt.MrbState, xmlStr string) []domError {
 	if s.useXSD11 || s.engine == nil {
 		res := engine.ValidateContext(mrb.GoContext(), engine.ValidateRequest{
 			Instance: xmlStr,
@@ -230,7 +230,7 @@ func (s *xsdSchemaData) validateXML(mrb *oruby.MrbState, xmlStr string) []domErr
 	return nil
 }
 
-func parseXSLTParams(mrb *oruby.MrbState, arg oruby.Value) (map[string]string, map[string]string) {
+func parseXSLTParams(mrb *rt.MrbState, arg rt.Value) (map[string]string, map[string]string) {
 	params := map[string]string{}
 	paramExprs := map[string]string{}
 	if arg.IsNil() {
@@ -250,7 +250,7 @@ func parseXSLTParams(mrb *oruby.MrbState, arg oruby.Value) (map[string]string, m
 		}
 	}
 	if arg.IsArray() {
-		n := oruby.RArrayLen(arg)
+		n := rt.RArrayLen(arg)
 		for i := 0; i+1 < n; i += 2 {
 			k := mrb.String(mrb.AryRef(arg, i))
 			v := mrb.String(mrb.AryRef(arg, i+1))
@@ -258,9 +258,9 @@ func parseXSLTParams(mrb *oruby.MrbState, arg oruby.Value) (map[string]string, m
 		}
 	} else if arg.IsHash() {
 		keys := mrb.HashKeys(arg)
-		for i := 0; i < oruby.RArrayLen(keys); i++ {
+		for i := 0; i < rt.RArrayLen(keys.Value()); i++ {
 			kv := mrb.AryRef(keys, i)
-			vv, err := mrb.Funcall(arg, mrb.Intern("[]"), kv)
+			vv, err := rt.Funcall(mrb, arg, "[]", kv)
 			if err != nil {
 				continue
 			}
@@ -270,13 +270,13 @@ func parseXSLTParams(mrb *oruby.MrbState, arg oruby.Value) (map[string]string, m
 	return params, paramExprs
 }
 
-func defineSchemaAndXSLT(mrb *oruby.MrbState, mod, xmlMod oruby.RClass) {
+func defineSchemaAndXSLT(mrb *rt.MrbState, mod, xmlMod rt.RClass) {
 	// -------------------------------------------------------------------------
 	// Nokogiri::XML::Schema (XSD 1.0 & 1.1)
 	// -------------------------------------------------------------------------
 	schemaCls := rb.DataClass(mrb.DefineClassUnder(xmlMod, "Schema", mrb.ObjectClass()))
 
-	schemaCls.DefineClassMethod("__compile", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	schemaCls.DefineClassMethod("__compile", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		a := mrb.GetArgs().Slice()
 		src := a[0].String()
 		filePath := ""
@@ -287,12 +287,12 @@ func defineSchemaAndXSLT(mrb *oruby.MrbState, mod, xmlMod oruby.RClass) {
 		if err != nil {
 			return rb.Raise(mrb, "Nokogiri::XML::SyntaxError", "%s", err.Error())
 		}
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, schemaCls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, schemaCls)
 		rb.Set(mrb, obj.Value(), sd)
 		return obj
 	}, mrb.ArgsArg(1, 1))
 
-	schemaCls.DefineMethod("errors", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	schemaCls.DefineMethod("errors", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if iv := mrb.IVGet(self, mrb.Intern("@errors")); !iv.IsNil() {
 			return iv
 		}
@@ -303,13 +303,13 @@ func defineSchemaAndXSLT(mrb *oruby.MrbState, mod, xmlMod oruby.RClass) {
 		return makeErrorsArray(mrb, sd.errors)
 	}, mrb.ArgsNone())
 
-	schemaCls.DefineMethod("errors=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	schemaCls.DefineMethod("errors=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		mrb.IVSet(self, mrb.Intern("@errors"), v)
 		return v
 	}, mrb.ArgsReq(1))
 
-	schemaCls.DefineMethod("__validate_xml", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	schemaCls.DefineMethod("__validate_xml", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		sd, ok := rb.Get[*xsdSchemaData](mrb, self)
 		if !ok {
 			return rb.Raise(mrb, "Nokogiri::XML::SyntaxError", "Schema not initialized")
@@ -327,19 +327,19 @@ func defineSchemaAndXSLT(mrb *oruby.MrbState, mod, xmlMod oruby.RClass) {
 	// -------------------------------------------------------------------------
 	rngCls := rb.DataClass(mrb.DefineClassUnder(xmlMod, "RelaxNG", schemaCls))
 
-	rngCls.DefineClassMethod("__compile", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	rngCls.DefineClassMethod("__compile", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		a := mrb.GetArgs().Slice()
 		src := a[0].String()
 		g, err := compileRelaxNG(src)
 		if err != nil {
 			return rb.Raise(mrb, "Nokogiri::XML::SyntaxError", "%s", err.Error())
 		}
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, rngCls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, rngCls)
 		rb.Set(mrb, obj.Value(), g)
 		return obj
 	}, mrb.ArgsArg(1, 1))
 
-	rngCls.DefineMethod("__validate_xml", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	rngCls.DefineMethod("__validate_xml", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		g, ok := rb.Get[*rngGrammar](mrb, self)
 		if !ok {
 			return rb.Raise(mrb, "Nokogiri::XML::SyntaxError", "RelaxNG schema not initialized")
@@ -356,7 +356,7 @@ func defineSchemaAndXSLT(mrb *oruby.MrbState, mod, xmlMod oruby.RClass) {
 	xsltMod := mrb.DefineModuleUnder(mod, "XSLT")
 	ssCls := rb.DataClass(mrb.DefineClassUnder(xsltMod, "Stylesheet", mrb.ObjectClass()))
 
-	ssCls.DefineClassMethod("__compile", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	ssCls.DefineClassMethod("__compile", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		a := mrb.GetArgs().Slice()
 		src := a[0].String()
 		baseDir := ""
@@ -376,19 +376,19 @@ func defineSchemaAndXSLT(mrb *oruby.MrbState, mod, xmlMod oruby.RClass) {
 				return mrb.Raise(mrb.ERuntimeError(), fmt.Sprintf("XSLT compile error (%s): %s", d.Code, d.Message))
 			}
 		}
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, ssCls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, ssCls)
 		rb.Set(mrb, obj.Value(), &xsltStylesheetData{source: rewritten, baseDir: baseDir, hasExtCall: hasExt})
 		return obj
 	}, mrb.ArgsArg(1, 1))
 
-	ssCls.DefineMethod("__apply", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	ssCls.DefineMethod("__apply", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ss, ok := rb.Get[*xsltStylesheetData](mrb, self)
 		if !ok {
 			return mrb.Raise(mrb.ERuntimeError(), "Stylesheet not initialized")
 		}
 		a := mrb.GetArgs().Slice()
 		xmlSrc := a[0].String()
-		var paramsArg oruby.Value = mrb.NilValue()
+		var paramsArg rt.Value = mrb.NilValue()
 		if len(a) >= 2 {
 			paramsArg = a[1]
 		}

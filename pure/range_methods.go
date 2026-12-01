@@ -7,11 +7,47 @@ import "math"
 
 func (mrb *MrbState) initRange() {
 	rc := mrb.rangeClass
+	mrb.DefineClassMethodV(rc, "new", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		excl := len(a) > 2 && a[2].Truthy()
+		return mrb.RangeNew(a[0], a[1], excl)
+	}, ArgsArg(2, 1))
+	mrb.DefineMethodV(rc, "initialize", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if self.Type() == MrbTTRange {
+			r := self.rng()
+			r.beg = a[0]
+			r.end = a[1]
+			r.excl = len(a) > 2 && a[2].Truthy()
+		}
+		return self
+	}, ArgsArg(2, 1))
 	mrb.DefineMethodV(rc, "first", func(mrb *MrbState, self Value) Value { return self.rng().beg }, ArgsNone())
 	mrb.DefineMethodV(rc, "begin", func(mrb *MrbState, self Value) Value { return self.rng().beg }, ArgsNone())
 	mrb.DefineMethodV(rc, "last", func(mrb *MrbState, self Value) Value { return self.rng().end }, ArgsNone())
 	mrb.DefineMethodV(rc, "end", func(mrb *MrbState, self Value) Value { return self.rng().end }, ArgsNone())
 	mrb.DefineMethodV(rc, "exclude_end?", func(mrb *MrbState, self Value) Value { return BoolValue(self.rng().excl) }, ArgsNone())
+	rangeEq := func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if other.Type() != MrbTTRange {
+			return FalseValue()
+		}
+		a, b := self.rng(), other.rng()
+		if a.excl != b.excl {
+			return FalseValue()
+		}
+		eq1, err := mrb.Funcall(a.beg, "==", b.beg)
+		if err != nil || !eq1.Truthy() {
+			return FalseValue()
+		}
+		eq2, err := mrb.Funcall(a.end, "==", b.end)
+		if err != nil || !eq2.Truthy() {
+			return FalseValue()
+		}
+		return TrueValue()
+	}
+	mrb.DefineMethodV(rc, "==", rangeEq, ArgsReq(1))
+	mrb.DefineMethodV(rc, "eql?", rangeEq, ArgsReq(1))
 	mrb.DefineMethodV(rc, "each", func(mrb *MrbState, self Value) Value {
 		r := self.rng()
 		blk := mrb.GetArgsBlock()

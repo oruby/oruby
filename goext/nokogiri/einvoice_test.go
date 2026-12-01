@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package nokogiri_test
 
 import (
@@ -11,9 +13,9 @@ import (
 	_ "github.com/oruby/oruby/gem/io/file"
 	_ "github.com/oruby/oruby/gem/load"
 	_ "github.com/oruby/oruby/gem/nethttp"
-	_ "github.com/oruby/oruby/goext/nokogiri"
 	_ "github.com/oruby/oruby/gem/regexp"
 	_ "github.com/oruby/oruby/gem/time"
+	_ "github.com/oruby/oruby/goext/nokogiri"
 )
 
 func TestEInvoiceXSDValidationAndXSLT(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"sync"
 )
 
@@ -96,6 +97,43 @@ type MrbState struct {
 
 	// aot is the state of AOT-compiled code (aot.go), nil until it runs
 	aot *aotState
+
+	// evalCompiler compiles Ruby source strings to RITE bytecode for eval/class_eval/instance_eval
+	evalCompiler EvalCompiler
+
+	classmap map[reflect.Type]*RClass
+}
+
+// GCDisabled reports whether GC is disabled (Go manages GC in pure runtime).
+func (mrb *MrbState) GCDisabled() bool { return false }
+
+// GCDisable is a no-op in pure runtime (Go manages GC).
+func (mrb *MrbState) GCDisable() bool { return false }
+
+// GCEnable is a no-op in pure runtime (Go manages GC).
+func (mrb *MrbState) GCEnable() bool { return false }
+
+// Blocking runs fn directly (pure runtime has no GVL).
+func (mrb *MrbState) Blocking(fn func()) { fn() }
+
+func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }
+
+func (mrb *MrbState) ESystemCallError() *RClass {
+	if c := mrb.constGetOpt(mrb.objectClass, mrb.Intern("SystemCallError")).Class(); c != nil {
+		return c
+	}
+	return mrb.DefineClass("SystemCallError", mrb.standardError)
+}
+
+func (mrb *MrbState) FiberScheduler() Value { return nilValue }
+
+func (mrb *MrbState) NilP(v Value) bool { return v.IsNil() }
+
+func (mrb *MrbState) GetMID() MrbSym {
+	if mrb.c == nil {
+		return 0
+	}
+	return mrb.c.cis[mrb.c.ci].mid
 }
 
 // maxCallDepth bounds frames per context (MRB_CALL_LEVEL_MAX).

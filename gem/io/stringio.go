@@ -2,14 +2,14 @@ package io
 
 import (
 	"errors"
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"io"
 	"os"
 )
 
 type stringio struct {
-	mrb    *oruby.MrbState
-	value  oruby.Value
+	mrb    *rt.MrbState
+	value  rt.Value
 	pos    int
 	closed bool
 }
@@ -54,10 +54,12 @@ func (sio *stringio) Read(p []byte) (int, error) {
 	}
 
 	v := sio.value.String()
-	copy(p, v[sio.pos:])
-
-	sio.pos += len(p)
-	return len(p), nil
+	if sio.pos >= len(v) {
+		return 0, io.EOF
+	}
+	n := copy(p, v[sio.pos:])
+	sio.pos += n
+	return n, nil
 }
 
 // Seek seeks in the buffer of this WriterSeeker instance
@@ -66,7 +68,7 @@ func (sio *stringio) Seek(offset int64, whence int) (int64, error) {
 		return 0, os.ErrClosed
 	}
 
-	l := oruby.RStringLen(sio.value)
+	l := rt.RStringLen(sio.value)
 
 	newPos, offs := 0, int(offset)
 	switch whence {
@@ -86,13 +88,15 @@ func (sio *stringio) Seek(offset int64, whence int) (int64, error) {
 	return int64(newPos), nil
 }
 
-func initStringIO(mrb *oruby.MrbState, cIO oruby.RClass) {
+func initStringIO(mrb *rt.MrbState, cIO rt.RClass) {
 	stringIO := mrb.DefineClass("StringIO", cIO)
 	stringIO.DefineClassMethod("open", sioOpen, mrb.ArgsReq(1))
 	stringIO.DefineMethod("initialize", sioInit, mrb.ArgsReq(1))
 	stringIO.DefineMethod("tty?", sioIsTty, mrb.ArgsNone())
 	stringIO.DefineMethod("fileno", sioFileno, mrb.ArgsNone())
-	stringIO.DefineMethod("fcntl", mrb.NotImplemented, mrb.ArgsNone())
+	stringIO.DefineMethodV("fcntl", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+		return mrb.Raise(mrb.ENotImplementedError(), "not implemented")
+	}, mrb.ArgsNone())
 	stringIO.DefineAlias("isatty", "tty?")
 	stringIO.DefineMethod("truncate", sioTruncate, mrb.ArgsNone())
 	stringIO.DefineMethod("size", sioSize, mrb.ArgsNone())
@@ -100,7 +104,7 @@ func initStringIO(mrb *oruby.MrbState, cIO oruby.RClass) {
 	stringIO.DefineMethod("string", sioString, mrb.ArgsReq(1))
 }
 
-func sioOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func sioOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgs().Item(0)
 	block := mrb.GetArgsBlock()
 	ret, err := mrb.ObjNew(mrb.ClassPtr(self), arg)
@@ -112,15 +116,19 @@ func sioOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return ret
 	}
 
-	return mrb.YieldCont(block, self, ret)
+	v, err := rt.Yield1(mrb, block, ret)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return v
 }
 
-func sioInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func sioInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgs().Item(0)
 
 	switch arg.Type() {
-	case oruby.MrbTTString:
-	case oruby.MrbTTFalse:
+	case rt.MrbTTString:
+	case rt.MrbTTFalse:
 		arg = mrb.StrNew("")
 	default:
 		return mrb.EArgumentError().Raisef("No implicit conversion of %v into String", mrb.TypeName(arg))
@@ -141,34 +149,34 @@ func sioInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func sioTruncate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func sioTruncate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	sio := mrb.Data(self).(*stringio)
 	if sio.closed {
-		return mrb.ESystemCallError().RaiseError(os.ErrClosed)
+		return mrb.Raise(mrb.ESystemCallError(), os.ErrClosed.Error())
 	}
 	sio.pos = 0
 	sio.mrb.StrResize(sio.value, 0)
-	return oruby.Int(0)
+	return rt.Int(0)
 }
 
-func sioSize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func sioSize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	length := mrb.GetIV(self, "@string").Len()
-	return oruby.Int(length)
+	return rt.Int(length)
 }
 
-func sioIsTty(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func sioIsTty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.FalseValue()
 }
 
-func sioFileno(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func sioFileno(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NilValue()
 }
 
-func sioString(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func sioString(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.GetIV(self, "@string")
 }
 
-func sioSetString(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func sioSetString(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	str := mrb.GetArgsFirst()
 	if !str.IsString() {
 		return mrb.ETypeError().Raisef("no implicit conversion of %v into String", mrb.TypeName(str))

@@ -204,3 +204,19 @@ func (mrb *MrbState) ArgsAny() MrbAspec         { return ArgsAny() }
 func (mrb *MrbState) ArgsRest() MrbAspec        { return ArgsRest() }
 func (mrb *MrbState) ArgsBlock() MrbAspec       { return ArgsBlock() }
 func (mrb *MrbState) ArgsKey(n, d int) MrbAspec { return ArgsKey(uint32(n), d != 0) }
+
+func (mrb *MrbState) GetAllArgs() []Value { return mrb.GetArgs() }
+
+func (mrb *MrbState) GetArgs3() (Value, Value, Value) {
+	a := mrb.GetArgs()
+	return a.Item(0), a.Item(1), a.Item(2)
+}
+
+func (mrb *MrbState) RHash(v Value) HashRef {
+	if v.Type() != MrbTTHash {
+		return HashRef{}
+	}
+	return HashRef{mrb: mrb, h: v.hash()}
+}
+
+func (h HashRef) IsNil() bool { return h.h == nil }

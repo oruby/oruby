@@ -27,6 +27,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "length", strLength, ArgsNone())
 	mrb.DefineMethodV(sc, "ljust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, false) }, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "rjust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, true) }, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "delete", strDelete, ArgsRest())
 	// +str: self, or an unfrozen copy; -str: self, or a frozen copy
 	mrb.DefineMethodV(sc, "+@", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
@@ -770,4 +771,49 @@ func strSliceBang(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(err)
 	}
 	return res
+}
+
+func strDelete(mrb *MrbState, self Value) Value {
+	args := mrb.GetArgs()
+	if len(args) == 0 {
+		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+	}
+	matchAll := func(r rune) bool {
+		for _, a := range args {
+			sel := a.String()
+			neg := false
+			if strings.HasPrefix(sel, "^") && len(sel) > 1 {
+				neg = true
+				sel = sel[1:]
+			}
+			inSet := false
+			runes := []rune(sel)
+			for i := 0; i < len(runes); i++ {
+				if i+2 < len(runes) && runes[i+1] == '-' {
+					if r >= runes[i] && r <= runes[i+2] {
+						inSet = true
+						break
+					}
+					i += 2
+				} else if r == runes[i] {
+					inSet = true
+					break
+				}
+			}
+			if neg {
+				inSet = !inSet
+			}
+			if !inSet {
+				return false
+			}
+		}
+		return true
+	}
+	var sb strings.Builder
+	for _, r := range self.String() {
+		if !matchAll(r) {
+			sb.WriteRune(r)
+		}
+	}
+	return mrb.StrNew(sb.String())
 }

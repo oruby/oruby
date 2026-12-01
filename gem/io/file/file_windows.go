@@ -1,21 +1,21 @@
 package file
 
 import (
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"os"
 	"time"
 )
 
-func fileUmask(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileUmask(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	umask := mrb.GetArgs().ItemDefInt(0, 0)
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func fileFlock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileFlock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NotImplemented(mrb, self)
 }
 
-func fileMkfifio(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileMkfifio(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NotImplemented()
 }
 
@@ -23,11 +23,11 @@ func setTimes(name string, atime, mtime time.Time, _ bool) error {
 	return os.Chtimes(name, atime, mtime)
 }
 
-func fileLutime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileLutime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return fileUtime(mrb, self)
 }
 
-func fileLchmod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileLchmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NotImplemented()
 }
 

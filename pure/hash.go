@@ -565,3 +565,39 @@ func (h HashRef) Keys() Value {
 	}
 	return h.mrb.HashKeys(h.Value())
 }
+
+func RHashProcDefaultP(v Value) bool {
+	return v.Type() == MrbTTHash && v.hash().defProc != nil
+}
+
+func (mrb *MrbState) RHashIfNone(v Value) Value {
+	if v.Type() != MrbTTHash {
+		return nilValue
+	}
+	rh := v.hash()
+	if rh.defProc != nil {
+		return objValue(&rh.defProc.RBasic)
+	}
+	return rh.ifnone
+}
+
+func (mrb *MrbState) HashDup(h Value) Value {
+	if h.Type() != MrbTTHash {
+		return mrb.HashNew()
+	}
+	nh := mrb.HashNew()
+	for _, e := range RHashEntries(h) {
+		mrb.HashSet(nh, e[0], e[1])
+	}
+	return nh
+}
+
+func (mrb *MrbState) HashFetch(h, key, def Value) Value {
+	if h.Type() != MrbTTHash {
+		return def
+	}
+	if v, ok := h.hash().get(mrb, key); ok {
+		return v
+	}
+	return def
+}

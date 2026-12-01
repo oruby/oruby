@@ -1,18 +1,14 @@
 package nokogiri
 
 import (
-	_ "embed"
 	"fmt"
 	"strings"
 	"unsafe"
 
-	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
 	_ "github.com/oruby/oruby/gem/racc"
+	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
-
-//go:embed nokogiri.rb
-var nokogiriRb []byte
 
 // Exact Nokogiri::XML::ParseOptions bit flags
 const (
@@ -38,7 +34,7 @@ const (
 )
 
 func init() {
-	oruby.LazyGem("nokogiri", initNokogiri)
+	rt.LazyGem("nokogiri", initNokogiri)
 	for _, sub := range []string{
 		"nokogiri/nokogiri",
 		"nokogiri/xml",
@@ -48,11 +44,11 @@ func init() {
 		"nokogiri/css",
 		"nokogiri/version",
 	} {
-		oruby.GemAlias(sub, "nokogiri")
+		rt.GemAlias(sub, "nokogiri")
 	}
 }
 
-func initNokogiri(mrb *oruby.MrbState) any {
+func initNokogiri(mrb *rt.MrbState) any {
 	_, _ = mrb.Resolve("racc/parser")
 	mod := mrb.DefineModule("Nokogiri")
 	mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("1.19.7"))
@@ -61,16 +57,16 @@ func initNokogiri(mrb *oruby.MrbState) any {
 	synErr := mrb.DefineClassUnder(mod, "SyntaxError", stdErr)
 
 	xmlMod := mrb.DefineModuleUnder(mod, "XML")
-	mrb.ConstSet(xmlMod, mrb.Intern("XML_C14N_1_0"), mrb.FixnumValue(xmlC14N10))
-	mrb.ConstSet(xmlMod, mrb.Intern("XML_C14N_EXCLUSIVE_1_0"), mrb.FixnumValue(xmlC14NExclusive10))
-	mrb.ConstSet(xmlMod, mrb.Intern("XML_C14N_1_1"), mrb.FixnumValue(xmlC14N11))
+	mrb.ConstSet(xmlMod, mrb.Intern("XML_C14N_1_0"), rt.Int(int(xmlC14N10)))
+	mrb.ConstSet(xmlMod, mrb.Intern("XML_C14N_EXCLUSIVE_1_0"), rt.Int(int(xmlC14NExclusive10)))
+	mrb.ConstSet(xmlMod, mrb.Intern("XML_C14N_1_1"), rt.Int(int(xmlC14N11)))
 	xmlSynErr := mrb.DefineClassUnder(xmlMod, "SyntaxError", synErr)
 	xpathMod := mrb.DefineModuleUnder(xmlMod, "XPath")
 	mrb.DefineClassUnder(xpathMod, "SyntaxError", xmlSynErr)
 
 	cssMod := mrb.DefineModuleUnder(mod, "CSS")
 	mrb.DefineClassUnder(cssMod, "SyntaxError", synErr)
-	cssMod.DefineClassMethod("__xpath_for", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	cssMod.DefineClassMethod("__xpath_for", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		sel := args[0].String()
 		prefix := "//"
@@ -114,66 +110,66 @@ func initNokogiri(mrb *oruby.MrbState) any {
 		"EXTERNAL_PARAMETER":        5,
 		"INTERNAL_PREDEFINED":       6,
 	} {
-		mrb.ConstSet(entityDeclCls, mrb.Intern(name), mrb.FixnumValue(val))
+		mrb.ConstSet(entityDeclCls, mrb.Intern(name), rt.Int(int(val)))
 	}
-	entityDeclCls.DefineMethod("external_id", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	entityDeclCls.DefineMethod("external_id", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.pubID == "" {
 			return mrb.NilValue()
 		}
 		return mrb.StrNew(n.pubID)
 	}, mrb.ArgsNone())
-	entityDeclCls.DefineMethod("system_id", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	entityDeclCls.DefineMethod("system_id", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.sysID == "" {
 			return mrb.NilValue()
 		}
 		return mrb.StrNew(n.sysID)
 	}, mrb.ArgsNone())
-	entityDeclCls.DefineMethod("entity_type", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	entityDeclCls.DefineMethod("entity_type", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.entityType == 0 {
-			return mrb.FixnumValue(1)
+			return rt.Int(int(1))
 		}
-		return mrb.FixnumValue(n.entityType)
+		return rt.Int(int(n.entityType))
 	}, mrb.ArgsNone())
-	entityDeclCls.DefineMethod("original_content", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	entityDeclCls.DefineMethod("original_content", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.StrNew(n.data)
 	}, mrb.ArgsNone())
-	entityDeclCls.DefineMethod("content", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	entityDeclCls.DefineMethod("content", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.StrNew(n.data)
 	}, mrb.ArgsNone())
 
 	elemDeclCls := mrb.DefineClassUnder(xmlMod, "ElementDecl", nodeCls)
 	rb.DataClass(elemDeclCls)
-	elemDeclCls.DefineMethod("__raw_content_spec", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	elemDeclCls.DefineMethod("__raw_content_spec", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.StrNew(n.data)
 	}, mrb.ArgsNone())
-	elemDeclCls.DefineMethod("prefix", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	elemDeclCls.DefineMethod("prefix", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.prefix == "" {
 			return mrb.NilValue()
 		}
 		return mrb.StrNew(n.prefix)
 	}, mrb.ArgsNone())
-	elemDeclCls.DefineMethod("element_type", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	elemDeclCls.DefineMethod("element_type", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		spec := strings.TrimSpace(n.data)
 		switch {
 		case spec == "EMPTY":
-			return mrb.FixnumValue(1)
+			return rt.Int(int(1))
 		case spec == "ANY":
-			return mrb.FixnumValue(2)
+			return rt.Int(int(2))
 		case strings.Contains(spec, "#PCDATA"):
-			return mrb.FixnumValue(3)
+			return rt.Int(int(3))
 		default:
-			return mrb.FixnumValue(4)
+			return rt.Int(int(4))
 		}
 	}, mrb.ArgsNone())
-	elemDeclCls.DefineMethod("attribute_nodes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	elemDeclCls.DefineMethod("attribute_nodes", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		ary := mrb.AryNew()
 		if n.parent != nil {
@@ -192,21 +188,21 @@ func initNokogiri(mrb *oruby.MrbState) any {
 
 	attrDeclCls := mrb.DefineClassUnder(xmlMod, "AttributeDecl", nodeCls)
 	rb.DataClass(attrDeclCls)
-	attrDeclCls.DefineMethod("default", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	attrDeclCls.DefineMethod("default", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.data == "" {
 			return mrb.NilValue()
 		}
 		return mrb.StrNew(n.data)
 	}, mrb.ArgsNone())
-	attrDeclCls.DefineMethod("attribute_type", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	attrDeclCls.DefineMethod("attribute_type", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.attrType == "" {
 			return mrb.NilValue()
 		}
 		return mrb.StrNew(n.attrType)
 	}, mrb.ArgsNone())
-	attrDeclCls.DefineMethod("enumeration", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	attrDeclCls.DefineMethod("enumeration", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		ary := mrb.AryNewCapa(len(n.enumVals))
 		for _, v := range n.enumVals {
@@ -265,11 +261,11 @@ func initNokogiri(mrb *oruby.MrbState) any {
 		"XINCLUDE_END":       XIncludeEnd,
 		"DOCB_DOCUMENT_NODE": DocbDocumentNode,
 	} {
-		mrb.ConstSet(nodeCls, mrb.Intern(name), mrb.FixnumValue(val))
+		mrb.ConstSet(nodeCls, mrb.Intern(name), rt.Int(int(val)))
 	}
 
 	defineNodeMethods(mrb, nodeCls, elemCls, textCls, cdataCls, commentCls, piCls, attrCls)
-	entityRefCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	entityRefCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		doc, ok := getDOMNode(mrb, args.Item(0))
 		if !ok || (doc.kind != DocumentNode && doc.kind != HTMLDocumentNode) {
@@ -287,7 +283,7 @@ func initNokogiri(mrb *oruby.MrbState) any {
 	defineSAXAndReader(mrb, xmlMod, html4Mod)
 	defineSchemaAndXSLT(mrb, mod, xmlMod)
 
-	rb.LoadRuby(mrb, "<internal:nokogiri>", nokogiriRb)
+	loadNokogiriRuby(mrb)
 	return nil
 }
 
@@ -295,7 +291,7 @@ func initNokogiri(mrb *oruby.MrbState) any {
 // Wrapping helpers
 // ---------------------------------------------------------------------------
 
-func decorateValue(mrb *oruby.MrbState, doc *domNode, val oruby.Value) {
+func decorateValue(mrb *rt.MrbState, doc *domNode, val rt.Value) {
 	if doc == nil || !doc.hasDecorators || doc.decoratorsVal.IsNil() {
 		return
 	}
@@ -303,24 +299,24 @@ func decorateValue(mrb *oruby.MrbState, doc *domNode, val oruby.Value) {
 	mrb.IVSet(val, mrb.Intern("@__nokogiri_decorators"), doc.decoratorsVal)
 	h := doc.decoratorsVal
 	keys := mrb.HashKeys(h)
-	for i := 0; i < oruby.RArrayLen(keys); i++ {
+	for i := 0; i < rt.RArrayLen(keys.Value()); i++ {
 		klass := mrb.AryRef(keys, i)
-		isA, err := mrb.Funcall(val, mrb.Intern("is_a?"), klass)
+		isA, err := rt.Funcall(mrb, val, "is_a?", klass)
 		if err != nil || !isA.Bool() {
 			continue
 		}
-		mods, err := mrb.Funcall(h, mrb.Intern("[]"), klass)
+		mods, err := rt.Funcall(mrb, h, "[]", klass)
 		if err != nil || !mods.IsArray() {
 			continue
 		}
-		for j := 0; j < oruby.RArrayLen(mods); j++ {
+		for j := 0; j < rt.RArrayLen(mods); j++ {
 			mod := mrb.AryRef(mods, j)
-			_, _ = mrb.Funcall(val, mrb.Intern("extend"), mod)
+			_, _ = rt.Funcall(mrb, val, "extend", mod)
 		}
 	}
 }
 
-func registerDocNodeVal(mrb *oruby.MrbState, doc *domNode, n *domNode, val oruby.Value) {
+func registerDocNodeVal(mrb *rt.MrbState, doc *domNode, n *domNode, val rt.Value) {
 	if doc == nil || n == nil || !doc.hasSelfVal || n.kind == AttributeNode || n.kind == NamespaceDecl {
 		return
 	}
@@ -337,7 +333,7 @@ func registerDocNodeVal(mrb *oruby.MrbState, doc *domNode, n *domNode, val oruby
 	mrb.HashSet(cache, key, val)
 }
 
-func lookupDocNodeVal(mrb *oruby.MrbState, doc *domNode, n *domNode) (oruby.Value, bool) {
+func lookupDocNodeVal(mrb *rt.MrbState, doc *domNode, n *domNode) (rt.Value, bool) {
 	if doc == nil || n == nil || !doc.hasSelfVal || n.kind == AttributeNode || n.kind == NamespaceDecl {
 		return mrb.NilValue(), false
 	}
@@ -361,7 +357,7 @@ func lookupDocNodeVal(mrb *oruby.MrbState, doc *domNode, n *domNode) (oruby.Valu
 // keepDoc makes a Ruby object that points into doc's DOM hold the document's
 // Ruby object: the Go structs refer to the document by pointer only, and
 // without this reference the GC may free the document under live nodes.
-func keepDoc(mrb *oruby.MrbState, val oruby.Value, doc *domNode) {
+func keepDoc(mrb *rt.MrbState, val rt.Value, doc *domNode) {
 	if doc == nil {
 		return
 	}
@@ -373,7 +369,7 @@ func keepDoc(mrb *oruby.MrbState, val oruby.Value, doc *domNode) {
 	}
 }
 
-func wrapNode(mrb *oruby.MrbState, n *domNode) oruby.Value {
+func wrapNode(mrb *rt.MrbState, n *domNode) rt.Value {
 	if n == nil {
 		return mrb.NilValue()
 	}
@@ -384,7 +380,7 @@ func wrapNode(mrb *oruby.MrbState, n *domNode) oruby.Value {
 	if existing, ok := lookupDocNodeVal(mrb, n.doc, n); ok {
 		return existing
 	}
-	var cls oruby.RClass
+	var cls rt.RClass
 	if n.hasClass {
 		cls = n.rbClass
 	} else {
@@ -449,7 +445,7 @@ func wrapNode(mrb *oruby.MrbState, n *domNode) oruby.Value {
 	return val
 }
 
-func wrapAttr(mrb *oruby.MrbState, a *domAttr) oruby.Value {
+func wrapAttr(mrb *rt.MrbState, a *domAttr) rt.Value {
 	if a == nil {
 		return mrb.NilValue()
 	}
@@ -471,7 +467,7 @@ func wrapAttr(mrb *oruby.MrbState, a *domAttr) oruby.Value {
 	return val
 }
 
-func wrapNS(mrb *oruby.MrbState, ns *domNS) oruby.Value {
+func wrapNS(mrb *rt.MrbState, ns *domNS) rt.Value {
 	if ns == nil {
 		return mrb.NilValue()
 	}
@@ -499,7 +495,7 @@ type nodeSetData struct {
 	nodes []*domNode
 }
 
-func wrapNodeSet(mrb *oruby.MrbState, doc *domNode, nodes []*domNode) oruby.Value {
+func wrapNodeSet(mrb *rt.MrbState, doc *domNode, nodes []*domNode) rt.Value {
 	ns := &nodeSetData{doc: doc, nodes: nodes}
 	val := mrb.DataWrapInterface(rb.ClassPath(mrb, "Nokogiri::XML::NodeSet"), ns).Value()
 	keepDoc(mrb, val, doc)
@@ -509,18 +505,18 @@ func wrapNodeSet(mrb *oruby.MrbState, doc *domNode, nodes []*domNode) oruby.Valu
 	return val
 }
 
-func getDOMNode(mrb *oruby.MrbState, v oruby.Value) (*domNode, bool) {
+func getDOMNode(mrb *rt.MrbState, v rt.Value) (*domNode, bool) {
 	return rb.Get[*domNode](mrb, v)
 }
 
-func getNodeSet(mrb *oruby.MrbState, v oruby.Value) (*nodeSetData, bool) {
+func getNodeSet(mrb *rt.MrbState, v rt.Value) (*nodeSetData, bool) {
 	return rb.Get[*nodeSetData](mrb, v)
 }
 
-func parseNodeArg(mrb *oruby.MrbState, doc *domNode, arg oruby.Value) (*domNode, error) {
+func parseNodeArg(mrb *rt.MrbState, doc *domNode, arg rt.Value) (*domNode, error) {
 	if n, ok := getDOMNode(mrb, arg); ok {
 		if n.kind == DocumentNode || n.kind == HTMLDocumentNode || n.kind == AttributeNode {
-			return nil, oruby.EArgumentError("Requires a Node, NodeSet or String argument, and cannot accept a %s.", mrb.ClassOf(arg).Name())
+			return nil, rt.EArgumentError("Requires a Node, NodeSet or String argument, and cannot accept a %s.", mrb.ClassOf(arg).Name())
 		}
 		return n, nil
 	}
@@ -537,18 +533,18 @@ func parseNodeArg(mrb *oruby.MrbState, doc *domNode, arg oruby.Value) (*domNode,
 		}
 		return frag, nil
 	}
-	return nil, oruby.EArgumentError("Requires a Node, NodeSet or String argument, and cannot accept a %s.", mrb.ClassOf(arg).Name())
+	return nil, rt.EArgumentError("Requires a Node, NodeSet or String argument, and cannot accept a %s.", mrb.ClassOf(arg).Name())
 }
 
-func makeErrorsArray(mrb *oruby.MrbState, errs []domError) oruby.Value {
+func makeErrorsArray(mrb *rt.MrbState, errs []domError) rt.Value {
 	ary := mrb.AryNewCapa(len(errs))
 	errCls := rb.ClassPath(mrb, "Nokogiri::XML::SyntaxError")
 	for _, e := range errs {
-		exc, err := mrb.Funcall(errCls, mrb.Intern("new"), mrb.StrNew(e.message))
+		exc, err := rt.Funcall(mrb, errCls.Value(), "new", mrb.StrNew(e.message))
 		if err == nil {
-			mrb.IVSet(exc, mrb.Intern("@line"), mrb.FixnumValue(e.line))
-			mrb.IVSet(exc, mrb.Intern("@column"), mrb.FixnumValue(e.column))
-			mrb.IVSet(exc, mrb.Intern("@level"), mrb.FixnumValue(e.level))
+			mrb.IVSet(exc, mrb.Intern("@line"), rt.Int(int(e.line)))
+			mrb.IVSet(exc, mrb.Intern("@column"), rt.Int(int(e.column)))
+			mrb.IVSet(exc, mrb.Intern("@level"), rt.Int(int(e.level)))
 			if e.file != "" {
 				mrb.IVSet(exc, mrb.Intern("@file"), mrb.StrNew(e.file))
 			}
@@ -562,9 +558,9 @@ func makeErrorsArray(mrb *oruby.MrbState, errs []domError) oruby.Value {
 // Nokogiri::XML::Node methods
 // ---------------------------------------------------------------------------
 
-func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls, commentCls, piCls, attrCls oruby.RClass) {
+func defineNodeMethods(mrb *rt.MrbState, nodeCls, elemCls, textCls, cdataCls, commentCls, piCls, attrCls rt.RClass) {
 	// Node.new(name, document) — Nokogiri::XML::Node.new returns XML::Element (see nokogiri.rb)
-	nodeCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		name := args.Item(0).String()
 		var doc *domNode
@@ -576,7 +572,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 			if d.kind == DocumentNode || d.kind == HTMLDocumentNode {
 				doc = d
 			} else if d.doc != nil {
-				_, _ = mrb.Funcall(mrb.TopSelf(), mrb.Intern("warn"),
+				_, _ = rt.Funcall(mrb, mrb.TopSelf(), "warn",
 					mrb.StrNew("Passing a Node as the second parameter to Node.new is deprecated. Please pass a Document instead."))
 				doc = d.doc
 			} else {
@@ -596,7 +592,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
-	attrCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	attrCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		d, ok := getDOMNode(mrb, args.Item(0))
 		if !ok || (d.kind != DocumentNode && d.kind != HTMLDocumentNode) {
@@ -611,7 +607,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return self
 	}, mrb.ArgsReq(2))
 
-	textCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	textCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		content := args.Item(0).String()
 		var doc *domNode
@@ -623,7 +619,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
-	cdataCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cdataCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		var doc *domNode
 		var content string
@@ -640,7 +636,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
-	commentCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	commentCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		var doc *domNode
 		var content string
@@ -655,7 +651,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
-	piCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	piCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		doc, _ := getDOMNode(mrb, args.Item(0))
 		name := args.Item(1).String()
@@ -669,18 +665,18 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	}, mrb.ArgsReq(2)|mrb.ArgsOpt(1))
 
 	// Identity & type
-	nodeCls.DefineMethod("node_type", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("node_type", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
-		return mrb.FixnumValue(n.kind)
+		return rt.Int(int(n.kind))
 	}, mrb.ArgsNone())
 	nodeCls.DefineAlias("type", "node_type")
 
-	nodeCls.DefineMethod("pointer_id", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("pointer_id", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.Uint64Value(uint64(uintptr(unsafe.Pointer(n))))
 	}, mrb.ArgsNone())
 
-	eqFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	eqFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n1, ok1 := getDOMNode(mrb, self)
 		n2, ok2 := getDOMNode(mrb, mrb.GetArgsFirst())
 		if !ok1 || !ok2 {
@@ -697,12 +693,12 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("==", eqFn, mrb.ArgsReq(1))
 	nodeCls.DefineMethod("eql?", eqFn, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("data_ptr?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("data_ptr?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, ok := getDOMNode(mrb, self)
 		return mrb.BoolValue(ok && n != nil)
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("<=>", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("<=>", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n1, ok1 := getDOMNode(mrb, self)
 		n2, ok2 := getDOMNode(mrb, mrb.GetArgsFirst())
 		if !ok1 || !ok2 {
@@ -712,16 +708,16 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		if !ok {
 			return mrb.NilValue()
 		}
-		return mrb.FixnumValue(cmp)
+		return rt.Int(int(cmp))
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("hash", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("hash", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.Uint64Value(uint64(uintptr(unsafe.Pointer(n))))
 	}, mrb.ArgsNone())
 
 	// Name & line & path
-	nameFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nameFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		switch n.kind {
 		case DocumentNode, HTMLDocumentNode:
@@ -741,7 +737,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("name", nameFn, mrb.ArgsNone())
 	nodeCls.DefineMethod("node_name", nameFn, mrb.ArgsNone())
 
-	setNameFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	setNameFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		s := mrb.GetArgsFirst().String()
 		n.prefix, n.name = splitQName(s)
@@ -750,30 +746,30 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("name=", setNameFn, mrb.ArgsReq(1))
 	nodeCls.DefineMethod("node_name=", setNameFn, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("line", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("line", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
-		return mrb.FixnumValue(n.line)
+		return rt.Int(int(n.line))
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("line=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("line=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		v := mrb.GetArgsFirst()
-		n.line = v.Int()
+		n.line = int(v.Int())
 		return v
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("path", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("path", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.StrNew(n.path())
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("css_path", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("css_path", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.StrNew(n.cssPath())
 	}, mrb.ArgsNone())
 
 	// Content / Text
-	textFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	textFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.StrNew(n.innerText())
 	}
@@ -781,7 +777,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("text", textFn, mrb.ArgsNone())
 	nodeCls.DefineMethod("inner_text", textFn, mrb.ArgsNone())
 
-	setContentFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	setContentFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		raw := mrb.GetArgsFirst()
 		s := ""
@@ -817,7 +813,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	attrCls.DefineMethod("value=", setContentFn, mrb.ArgsReq(1))
 
 	// Attributes
-	getAttrFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	getAttrFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		k := mrb.String(mrb.GetArgsFirst())
 		if a, ok := n.getAttr(k); ok {
@@ -829,7 +825,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("get_attribute", getAttrFn, mrb.ArgsReq(1))
 	nodeCls.DefineMethod("attr", getAttrFn, mrb.ArgsReq(1))
 
-	setAttrFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	setAttrFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		k := mrb.String(args.Item(0))
@@ -845,14 +841,14 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("[]=", setAttrFn, mrb.ArgsReq(2))
 	nodeCls.DefineMethod("set_attribute", setAttrFn, mrb.ArgsReq(2))
 
-	nodeCls.DefineMethod("key?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("key?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		_, ok := n.getAttr(mrb.String(mrb.GetArgsFirst()))
 		return mrb.BoolValue(ok)
 	}, mrb.ArgsReq(1))
 	nodeCls.DefineAlias("has_attribute?", "key?")
 
-	delAttrFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	delAttrFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if val, ok := n.removeAttr(mrb.String(mrb.GetArgsFirst())); ok {
 			return mrb.StrNew(val)
@@ -862,7 +858,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("delete", delAttrFn, mrb.ArgsReq(1))
 	nodeCls.DefineMethod("remove_attribute", delAttrFn, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("attribute", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("attribute", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if a, ok := n.getAttrByLocalName(mrb.String(mrb.GetArgsFirst())); ok {
 			return wrapAttr(mrb, a)
@@ -870,7 +866,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("attribute_with_ns", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("attribute_with_ns", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		name := mrb.String(args.Item(0))
@@ -884,7 +880,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return mrb.NilValue()
 	}, mrb.ArgsReq(2))
 
-	nodeCls.DefineMethod("namespaced_key?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("namespaced_key?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		name := mrb.String(args.Item(0))
@@ -896,7 +892,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return mrb.BoolValue(ok)
 	}, mrb.ArgsReq(2))
 
-	nodeCls.DefineMethod("attribute_nodes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("attribute_nodes", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		ary := mrb.AryNewCapa(len(n.attrs))
 		for _, a := range n.attrs {
@@ -905,7 +901,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return ary
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("attributes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("attributes", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		h := mrb.HashNewCapa(len(n.attrs))
 		for _, a := range n.attrs {
@@ -914,7 +910,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return h
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("keys", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("keys", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		ary := mrb.AryNewCapa(len(n.attrs))
 		for _, a := range n.attrs {
@@ -923,7 +919,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return ary
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("values", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("values", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		ary := mrb.AryNewCapa(len(n.attrs))
 		for _, a := range n.attrs {
@@ -933,17 +929,17 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	}, mrb.ArgsNone())
 
 	// Tree navigation
-	nodeCls.DefineMethod("document", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("document", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, n.doc)
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("parent", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("parent", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, n.parent)
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("parent=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("parent=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		v := mrb.GetArgsFirst()
 		if v.IsNil() {
@@ -958,7 +954,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return v
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("children", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("children", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		var out []*domNode
 		for c := n.first; c != nil; c = c.next {
@@ -967,7 +963,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNodeSet(mrb, n.doc, out)
 	}, mrb.ArgsNone())
 
-	elemChildrenFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	elemChildrenFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		var out []*domNode
 		for c := n.first; c != nil; c = c.next {
@@ -980,36 +976,36 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("element_children", elemChildrenFn, mrb.ArgsNone())
 	nodeCls.DefineMethod("elements", elemChildrenFn, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("first_element_child", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("first_element_child", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, n.firstElementChild())
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("last_element_child", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("last_element_child", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, n.lastElementChild())
 	}, mrb.ArgsNone())
 
-	nextSibFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nextSibFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, n.next)
 	}
 	nodeCls.DefineMethod("next_sibling", nextSibFn, mrb.ArgsNone())
 	nodeCls.DefineMethod("next", nextSibFn, mrb.ArgsNone())
 
-	prevSibFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	prevSibFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, n.prev)
 	}
 	nodeCls.DefineMethod("previous_sibling", prevSibFn, mrb.ArgsNone())
 	nodeCls.DefineMethod("previous", prevSibFn, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("next_element", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("next_element", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, n.nextElement())
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("previous_element", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("previous_element", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, n.prevElement())
 	}, mrb.ArgsNone())
@@ -1033,7 +1029,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return (existingRoot && elemCount > 0) || elemCount > 1
 	}
 
-	nodeCls.DefineMethod("__add_child", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__add_child", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		child, err := parseNodeArg(mrb, n.doc, mrb.GetArgsFirst())
 		if err != nil {
@@ -1061,7 +1057,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNode(mrb, n.appendChild(child))
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("__prepend_child", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__prepend_child", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		child, err := parseNodeArg(mrb, n.doc, mrb.GetArgsFirst())
 		if err != nil {
@@ -1089,7 +1085,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNode(mrb, n.prependChild(child))
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("__add_next_sibling", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__add_next_sibling", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		sib, err := parseNodeArg(mrb, n.doc, mrb.GetArgsFirst())
 		if err != nil {
@@ -1119,7 +1115,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNode(mrb, n.insertAfter(sib))
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("__add_previous_sibling", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__add_previous_sibling", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		sib, err := parseNodeArg(mrb, n.doc, mrb.GetArgsFirst())
 		if err != nil {
@@ -1147,7 +1143,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNode(mrb, n.insertBefore(sib))
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("__replace", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__replace", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		rep, err := parseNodeArg(mrb, n.doc, mrb.GetArgsFirst())
 		if err != nil {
@@ -1173,7 +1169,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNode(mrb, n.replaceWith(rep))
 	}, mrb.ArgsReq(1))
 
-	unlinkFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	unlinkFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		n.unlink()
 		return self
@@ -1181,7 +1177,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("unlink", unlinkFn, mrb.ArgsNone())
 	nodeCls.DefineMethod("remove", unlinkFn, mrb.ArgsNone())
 
-	dupFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dupFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		deep := true
 		args := mrb.GetArgs()
@@ -1199,7 +1195,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 			}
 		}
 		cp := n.clone(deep, targetDoc)
-		if clsVal, err := mrb.Funcall(self, mrb.Intern("class")); err == nil && !clsVal.IsNil() {
+		if clsVal, err := rt.Funcall(mrb, self, "class"); err == nil && !clsVal.IsNil() {
 			cp.rbClass = mrb.ClassPtr(clsVal)
 			cp.hasClass = true
 		}
@@ -1208,7 +1204,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	nodeCls.DefineMethod("dup", dupFn, mrb.ArgsOpt(2))
 	nodeCls.DefineMethod("__dup_node", dupFn, mrb.ArgsOpt(2))
 
-	nodeCls.DefineMethod("initialize_copy_with_args", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("initialize_copy_with_args", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		other, ok := getDOMNode(mrb, args.Item(0))
 		if !ok {
@@ -1217,7 +1213,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		deep := true
 		if args.Len() >= 2 && !args.Item(1).IsNil() {
 			if args.Item(1).IsInt() {
-				deep = args.Item(1).Int() != 0
+				deep = int(args.Item(1).Int()) != 0
 			} else {
 				deep = args.Item(1).Bool()
 			}
@@ -1234,7 +1230,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(2))
 
 	// Namespaces
-	nodeCls.DefineMethod("namespace", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("namespace", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.nsURI == "" {
 			return mrb.NilValue()
@@ -1242,7 +1238,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNS(mrb, &domNS{prefix: n.prefix, href: n.nsURI, doc: n.doc})
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("namespace=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("namespace=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		v := mrb.GetArgsFirst()
 		updateAttrNS := func(prefix, href string) {
@@ -1275,7 +1271,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return v
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("default_namespace=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("default_namespace=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		v := mrb.GetArgsFirst()
 		if v.IsNil() {
@@ -1289,7 +1285,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNS(mrb, ns)
 	}, mrb.ArgsReq(1))
 
-	nodeCls.DefineMethod("namespace_definitions", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("namespace_definitions", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		ary := mrb.AryNewCapa(len(n.nsDefs))
 		for _, ns := range n.nsDefs {
@@ -1298,7 +1294,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return ary
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("namespace_scopes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("namespace_scopes", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		scopes := n.namespaceScopes()
 		ary := mrb.AryNewCapa(len(scopes))
@@ -1308,7 +1304,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return ary
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("add_namespace_definition", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("add_namespace_definition", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		pref := ""
@@ -1324,7 +1320,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	}, mrb.ArgsReq(2))
 	nodeCls.DefineAlias("add_namespace", "add_namespace_definition")
 
-	nodeCls.DefineMethod("namespaces", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("namespaces", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		m := n.scopeNamespaces()
 		h := mrb.HashNewCapa(len(m))
@@ -1335,11 +1331,11 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	}, mrb.ArgsNone())
 
 	// Serialization
-	nodeCls.DefineMethod("__serialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__serialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		asHTML := args.Item(0).Bool()
-		indent := args.Item(1).Int()
+		indent := int(args.Item(1).Int())
 		xmlDecl := args.Item(2).Bool()
 		noEmptyTags := false
 		if args.Len() >= 4 {
@@ -1352,7 +1348,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return mrb.StrNew(n.serializeWithOpts(asHTML, indent, xmlDecl, noEmptyTags, preserveNewline))
 	}, mrb.ArgsReq(3)|mrb.ArgsOpt(2))
 
-	nodeCls.DefineMethod("canonicalize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("canonicalize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs().Slice()
 		mode := xmlC14N10
@@ -1360,14 +1356,14 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 			if !args[0].IsInt() {
 				return mrb.ETypeError().Raise("mode must be an Integer")
 			}
-			mode = args[0].Int()
+			mode = int(args[0].Int())
 		}
 		var incl []string
 		if len(args) >= 2 && !args[1].IsNil() {
 			if !args[1].IsArray() {
 				return mrb.ETypeError().Raise("inclusive_namespaces must be an Array")
 			}
-			for i := 0; i < oruby.RArrayLen(args[1]); i++ {
+			for i := 0; i < rt.RArrayLen(args[1]); i++ {
 				s, err := rb.Str(mrb, mrb.AryRef(args[1], i))
 				if err != nil {
 					return mrb.ETypeError().Raise(err.Error())
@@ -1383,7 +1379,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		var includeFn func(node, parent *domNode) (bool, error)
 		if !blk.IsNil() {
 			includeFn = func(node, parent *domNode) (bool, error) {
-				v, err := mrb.Funcall(blk, mrb.Intern("call"), wrapNode(mrb, node), wrapNode(mrb, parent))
+				v, err := rt.Funcall(mrb, blk.Value(), "call", wrapNode(mrb, node), wrapNode(mrb, parent))
 				if err != nil {
 					return false, err
 				}
@@ -1397,7 +1393,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return mrb.StrNew(out)
 	}, mrb.ArgsOpt(3)|mrb.ArgsBlock())
 
-	nodeCls.DefineMethod("__inner_html", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__inner_html", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		preserveNewline := false
@@ -1408,40 +1404,40 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 	}, mrb.ArgsOpt(1))
 
 	// XPath & CSS querying
-	nodeCls.DefineMethod("__xpath", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__xpath", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		expr := args.Item(0).String()
 		// Signature: __xpath(expr, ns_hash = nil, handler = nil, binds_hash = nil)
 		nsMap := map[string]string{}
 		vars := map[string]any{}
-		var handler oruby.Value = mrb.NilValue()
+		var handler rt.Value = mrb.NilValue()
 
-		collectHash := func(h oruby.Value, isVar bool) {
+		collectHash := func(h rt.Value, isVar bool) {
 			if h.IsNil() || !h.IsHash() {
 				return
 			}
 			keys := mrb.HashKeys(h)
-			for i := 0; i < oruby.RArrayLen(keys); i++ {
+			for i := 0; i < rt.RArrayLen(keys.Value()); i++ {
 				k := mrb.AryRef(keys, i)
-				v, err := mrb.Funcall(h, mrb.Intern("[]"), k)
+				v, err := rt.Funcall(mrb, h, "[]", k)
 				if err != nil {
 					continue
 				}
 				ks := mrb.String(k)
 				if isVar {
 					switch v.Type() {
-					case oruby.MrbTTTrue:
+					case rt.MrbTTTrue:
 						vars[ks] = true
-					case oruby.MrbTTFalse:
+					case rt.MrbTTFalse:
 						if v.IsNil() {
 							vars[ks] = ""
 						} else {
 							vars[ks] = false
 						}
-					case oruby.MrbTTInteger:
+					case rt.MrbTTInteger:
 						vars[ks] = v.Int64()
-					case oruby.MrbTTFloat:
+					case rt.MrbTTFloat:
 						vars[ks] = v.Float64()
 					default:
 						vars[ks] = mrb.String(v)
@@ -1496,7 +1492,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		}
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(3))
 
-	nodeCls.DefineMethod("do_xinclude", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("do_xinclude", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if err := doXInclude(n, ""); err != nil {
 			return rb.Raise(mrb, "Nokogiri::XML::SyntaxError", "%s", err.Error())
@@ -1504,7 +1500,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return self
 	}, mrb.ArgsOpt(1))
 
-	nodeCls.DefineMethod("internal_subset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("internal_subset", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		d := n.doc
 		if d == nil {
@@ -1525,7 +1521,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("external_subset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("external_subset", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		d := n.doc
 		if d == nil {
@@ -1539,7 +1535,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	nodeCls.DefineMethod("create_internal_subset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("create_internal_subset", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		d := n.doc
 		if d == nil {
@@ -1566,7 +1562,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNode(mrb, dt)
 	}, mrb.ArgsReq(3))
 
-	nodeCls.DefineMethod("create_external_subset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("create_external_subset", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		d := n.doc
 		if d == nil {
@@ -1593,7 +1589,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNode(mrb, dt)
 	}, mrb.ArgsReq(3))
 
-	nodeCls.DefineMethod("__css", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("__css", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		sel := args.Item(0).String()
@@ -1601,9 +1597,9 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		if args.Len() >= 2 && args.Item(1).IsHash() {
 			nsMap = map[string]string{}
 			keys := mrb.HashKeys(args.Item(1))
-			for i := 0; i < oruby.RArrayLen(keys); i++ {
+			for i := 0; i < rt.RArrayLen(keys.Value()); i++ {
 				k := mrb.AryRef(keys, i)
-				if v, err := mrb.Funcall(args.Item(1), mrb.Intern("[]"), k); err == nil {
+				if v, err := rt.Funcall(mrb, args.Item(1), "[]", k); err == nil {
 					nsMap[mrb.String(k)] = mrb.String(v)
 				}
 			}
@@ -1633,7 +1629,7 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 		return wrapNodeSet(mrb, n.doc, nodes)
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(2))
 
-	nodeCls.DefineMethod("matches?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nodeCls.DefineMethod("matches?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		sel := mrb.GetArgsFirst().String()
 		if strings.HasPrefix(sel, "/") || strings.HasPrefix(sel, "./") || strings.HasPrefix(sel, "(") {
@@ -1661,8 +1657,8 @@ func defineNodeMethods(mrb *oruby.MrbState, nodeCls, elemCls, textCls, cdataCls,
 // DTD methods
 // ---------------------------------------------------------------------------
 
-func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
-	dtdCls.DefineMethod("external_id", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func defineDTDMethods(mrb *rt.MrbState, dtdCls rt.RClass) {
+	dtdCls.DefineMethod("external_id", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.pubID == "" {
 			return mrb.NilValue()
@@ -1670,7 +1666,7 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 		return mrb.StrNew(n.pubID)
 	}, mrb.ArgsNone())
 
-	dtdCls.DefineMethod("system_id", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("system_id", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		if n.sysID == "" {
 			return mrb.NilValue()
@@ -1678,7 +1674,7 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 		return mrb.StrNew(n.sysID)
 	}, mrb.ArgsNone())
 
-	dtdCls.DefineMethod("elements", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("elements", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		h := mrb.HashNew()
 		for c := n.first; c != nil; c = c.next {
@@ -1689,7 +1685,7 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 		return h
 	}, mrb.ArgsNone())
 
-	dtdCls.DefineMethod("entities", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("entities", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		h := mrb.HashNew()
 		for c := n.first; c != nil; c = c.next {
@@ -1700,7 +1696,7 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 		return h
 	}, mrb.ArgsNone())
 
-	dtdCls.DefineMethod("attributes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("attributes", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		h := mrb.HashNew()
 		for c := n.first; c != nil; c = c.next {
@@ -1711,7 +1707,7 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 		return h
 	}, mrb.ArgsNone())
 
-	dtdCls.DefineMethod("keys", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("keys", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		ary := mrb.AryNew()
 		for c := n.first; c != nil; c = c.next {
@@ -1722,20 +1718,20 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 		return ary
 	}, mrb.ArgsNone())
 
-	dtdCls.DefineMethod("notations", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("notations", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		h := mrb.HashNew()
 		notCls := rb.ClassPath(mrb, "Nokogiri::XML::Notation")
 		for c := n.first; c != nil; c = c.next {
 			if c.kind == NotationNode {
-				var pubV, sysV oruby.Value = mrb.NilValue(), mrb.NilValue()
+				var pubV, sysV rt.Value = mrb.NilValue(), mrb.NilValue()
 				if c.pubID != "" {
 					pubV = mrb.StrNew(c.pubID)
 				}
 				if c.sysID != "" {
 					sysV = mrb.StrNew(c.sysID)
 				}
-				if obj, err := mrb.Funcall(notCls, mrb.Intern("new"), mrb.StrNew(c.name), pubV, sysV); err == nil {
+				if obj, err := rt.Funcall(mrb, notCls.Value(), "new", mrb.StrNew(c.name), pubV, sysV); err == nil {
 					mrb.HashSet(h, mrb.StrNew(c.name), obj)
 				}
 			}
@@ -1743,7 +1739,7 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 		return h
 	}, mrb.ArgsNone())
 
-	dtdCls.DefineMethod("validate", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("validate", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		target, ok := getDOMNode(mrb, mrb.GetArgsFirst())
 		if !ok {
@@ -1753,12 +1749,12 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 		return makeErrorsArray(mrb, errs)
 	}, mrb.ArgsReq(1))
 
-	dtdCls.DefineMethod("html_dtd?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("html_dtd?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.BoolValue(strings.EqualFold(n.name, "html"))
 	}, mrb.ArgsNone())
 
-	dtdCls.DefineMethod("html5_dtd?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	dtdCls.DefineMethod("html5_dtd?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, _ := getDOMNode(mrb, self)
 		return mrb.BoolValue(strings.EqualFold(n.name, "html") && n.pubID == "" && (n.sysID == "" || strings.EqualFold(n.sysID, "about:legacy-compat")))
 	}, mrb.ArgsNone())
@@ -1768,8 +1764,8 @@ func defineDTDMethods(mrb *oruby.MrbState, dtdCls oruby.RClass) {
 // Document & DocumentFragment methods
 // ---------------------------------------------------------------------------
 
-func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, html4FragCls, html5DocCls, html5FragCls oruby.RClass) {
-	docCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func defineDocumentMethods(mrb *rt.MrbState, docCls, fragCls, html4DocCls, html4FragCls, html5DocCls, html5FragCls rt.RClass) {
+	docCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if existing, ok := getDOMNode(mrb, self); ok && existing != nil && existing.kind == DocumentNode {
 			existing.selfVal = self
 			existing.hasSelfVal = true
@@ -1788,7 +1784,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return self
 	}, mrb.ArgsAny())
 
-	html4DocCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	html4DocCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if existing, ok := getDOMNode(mrb, self); ok && existing != nil && existing.kind == HTMLDocumentNode && !existing.isHTML5 {
 			existing.selfVal = self
 			existing.hasSelfVal = true
@@ -1803,7 +1799,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return self
 	}, mrb.ArgsAny())
 
-	html5DocCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	html5DocCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if existing, ok := getDOMNode(mrb, self); ok && existing != nil && existing.kind == HTMLDocumentNode && existing.isHTML5 {
 			existing.selfVal = self
 			existing.hasSelfVal = true
@@ -1818,7 +1814,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return self
 	}, mrb.ArgsAny())
 
-	docCls.DefineClassMethod("__parse_xml", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineClassMethod("__parse_xml", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		src := args.Item(0).String()
 		url := ""
@@ -1830,7 +1826,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 			if args.Item(2).IsString() {
 				enc = args.Item(2).String()
 			} else if mrb.RespondTo(args.Item(2), mrb.Intern("name")) {
-				if nv, err := mrb.Funcall(args.Item(2), mrb.Intern("name")); err == nil && nv.IsString() {
+				if nv, err := rt.Funcall(mrb, args.Item(2), "name"); err == nil && nv.IsString() {
 					enc = nv.String()
 				}
 			}
@@ -1865,13 +1861,13 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		doc.rbClass = cls
 		doc.hasClass = true
 		val := mrb.DataWrapInterface(cls, doc).Value()
-		if _, err := mrb.Funcall(val, mrb.Intern("initialize")); err != nil {
+		if _, err := rt.Funcall(mrb, val, "initialize"); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return val
 	}, mrb.ArgsReq(4))
 
-	html4DocCls.DefineClassMethod("__parse_html", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	html4DocCls.DefineClassMethod("__parse_html", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		src := args.Item(0).String()
 		url := ""
@@ -1883,7 +1879,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 			if args.Item(2).IsString() {
 				enc = args.Item(2).String()
 			} else if mrb.RespondTo(args.Item(2), mrb.Intern("name")) {
-				if nv, err := mrb.Funcall(args.Item(2), mrb.Intern("name")); err == nil && nv.IsString() {
+				if nv, err := rt.Funcall(mrb, args.Item(2), "name"); err == nil && nv.IsString() {
 					enc = nv.String()
 				}
 			}
@@ -1893,11 +1889,11 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		noblanks := (opts & poNoBlanks) != 0
 		maxErrors := -1
 		if args.Len() >= 6 && !args.Item(5).IsNil() {
-			maxErrors = args.Item(5).Int()
+			maxErrors = int(args.Item(5).Int())
 		}
 		maxTreeDepth := -1
 		if args.Len() >= 7 && !args.Item(6).IsNil() {
-			maxTreeDepth = args.Item(6).Int()
+			maxTreeDepth = int(args.Item(6).Int())
 		}
 		parseNoScriptAsText := false
 		if args.Len() >= 8 && !args.Item(7).IsNil() {
@@ -1912,34 +1908,34 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		doc.rbClass = cls
 		doc.hasClass = true
 		val := mrb.DataWrapInterface(cls, doc).Value()
-		if _, err := mrb.Funcall(val, mrb.Intern("initialize")); err != nil {
+		if _, err := rt.Funcall(mrb, val, "initialize"); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return val
 	}, mrb.ArgsReq(5)|mrb.ArgsOpt(3))
 
-	quirksModeFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	quirksModeFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		switch d.quirksMode {
 		case "":
 			return mrb.NilValue()
 		case "quirks":
-			return mrb.FixnumValue(1)
+			return rt.Int(int(1))
 		case "limited_quirks":
-			return mrb.FixnumValue(2)
+			return rt.Int(int(2))
 		default:
-			return mrb.FixnumValue(0)
+			return rt.Int(int(0))
 		}
 	}
 	html5DocCls.DefineMethod("quirks_mode", quirksModeFn, mrb.ArgsNone())
 	html5FragCls.DefineMethod("quirks_mode", quirksModeFn, mrb.ArgsNone())
 
-	html5DocCls.DefineMethod("parse_noscript_content_as_text", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	html5DocCls.DefineMethod("parse_noscript_content_as_text", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		return mrb.BoolValue(d.parseNoScriptAsText)
 	}, mrb.ArgsNone())
 
-	html5DocCls.DefineMethod("parse_noscript_content_as_text=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	html5DocCls.DefineMethod("parse_noscript_content_as_text=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		v := mrb.GetArgsFirst()
 		d.parseNoScriptAsText = v.Bool()
@@ -1947,7 +1943,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return v
 	}, mrb.ArgsReq(1))
 
-	fragCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	fragCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		var doc *domNode
 		if args.Len() >= 1 && !args.Item(0).IsNil() {
@@ -1975,7 +1971,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		if doc.isHTML {
 			defaultOpts = poRecover | poNoError | poNoWarning | poNoNet
 		}
-		var optArg oruby.Value = mrb.NilValue()
+		var optArg rt.Value = mrb.NilValue()
 		if args.Len() >= 4 && !args.Item(3).IsNil() {
 			optArg = args.Item(3)
 		}
@@ -1999,14 +1995,14 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 					cur := v
 					for !cur.IsNil() {
 						if mrb.RespondTo(cur, mrb.Intern("element?")) {
-							if isEl, err := mrb.Funcall(cur, mrb.Intern("element?")); err == nil && isEl.Bool() {
-								if nm, err := mrb.Funcall(cur, mrb.Intern("name")); err == nil && !nm.IsString() {
+							if isEl, err := rt.Funcall(mrb, cur, "element?"); err == nil && isEl.Bool() {
+								if nm, err := rt.Funcall(mrb, cur, "name"); err == nil && !nm.IsString() {
 									return mrb.ETypeError().Raise("expected String for ancestor element name")
 								}
 							}
 						}
 						if mrb.RespondTo(cur, mrb.Intern("parent")) {
-							nxt, err := mrb.Funcall(cur, mrb.Intern("parent"))
+							nxt, err := rt.Funcall(mrb, cur, "parent")
 							if err != nil {
 								break
 							}
@@ -2016,17 +2012,17 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 						}
 					}
 					if mrb.RespondTo(v, mrb.Intern("name")) {
-						if nm, err := mrb.Funcall(v, mrb.Intern("name")); err == nil && nm.IsString() {
+						if nm, err := rt.Funcall(mrb, v, "name"); err == nil && nm.IsString() {
 							ctxTag = nm.String()
 						}
 					}
 				}
 			}
 			if v := mrb.HashGet(kw, mrb.SymbolValue(mrb.Intern("max_errors"))); !v.IsNil() {
-				maxErrors = v.Int()
+				maxErrors = int(v.Int())
 			}
 			if v := mrb.HashGet(kw, mrb.SymbolValue(mrb.Intern("max_tree_depth"))); !v.IsNil() {
-				maxTreeDepth = v.Int()
+				maxTreeDepth = int(v.Int())
 				if maxTreeDepth == 0 {
 					return mrb.EArgumentError().Raise("max_tree_depth must be positive or -1")
 				}
@@ -2038,32 +2034,32 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		}
 
 		// Build ParseOptions object and yield to block if provided
-		var optsVal oruby.Value
+		var optsVal rt.Value
 		poCls := mrb.ClassGetUnder(mrb.ModuleGetUnder(mrb.ModuleGet("Nokogiri"), "XML"), "ParseOptions")
 		if !optArg.IsNil() && mrb.ObjIsKindOf(optArg, poCls) {
 			optsVal = optArg
 		} else {
 			optInt := defaultOpts
 			if !optArg.IsNil() {
-				if iv, err := mrb.Funcall(optArg, mrb.Intern("to_i")); err == nil {
-					optInt = iv.Int()
+				if iv, err := rt.Funcall(mrb, optArg, "to_i"); err == nil {
+					optInt = int(iv.Int())
 				}
 			}
 			var err error
-			optsVal, err = mrb.Funcall(poCls.Value(), mrb.Intern("new"), mrb.FixnumValue(optInt))
+			optsVal, err = rt.Funcall(mrb, poCls.Value(), "new", rt.Int(int(optInt)))
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
-			if _, err := mrb.Funcall(blk, mrb.Intern("call"), optsVal); err != nil {
+			if _, err := rt.Funcall(mrb, blk.Value(), "call", optsVal); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
 		mrb.IVSet(self, mrb.Intern("@parse_options"), optsVal)
 		optBits := defaultOpts
-		if iv, err := mrb.Funcall(optsVal, mrb.Intern("to_i")); err == nil {
-			optBits = iv.Int()
+		if iv, err := rt.Funcall(mrb, optsVal, "to_i"); err == nil {
+			optBits = int(iv.Int())
 		}
 		strict := (optBits & poRecover) == 0
 		noblanks := (optBits & poNoBlanks) != 0
@@ -2113,7 +2109,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return self
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(3)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
 
-	fragCls.DefineClassMethod("__parse_fragment", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	fragCls.DefineClassMethod("__parse_fragment", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		doc, _ := getDOMNode(mrb, args.Item(0))
 		src := args.Item(1).String()
@@ -2131,12 +2127,12 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return wrapNode(mrb, frag)
 	}, mrb.ArgsReq(3)|mrb.ArgsOpt(1))
 
-	docCls.DefineMethod("root", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("root", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		return wrapNode(mrb, d.rootElement())
 	}, mrb.ArgsNone())
 
-	docCls.DefineMethod("root=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("root=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		v := mrb.GetArgsFirst()
 		if v.IsNil() {
@@ -2159,7 +2155,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return v
 	}, mrb.ArgsReq(1))
 
-	docCls.DefineMethod("encoding", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("encoding", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, ok := getDOMNode(mrb, self)
 		if !ok || d == nil || d.encoding == "" {
 			return mrb.NilValue()
@@ -2167,7 +2163,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return mrb.StrNew(d.encoding)
 	}, mrb.ArgsNone())
 
-	docCls.DefineMethod("encoding=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("encoding=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, ok := getDOMNode(mrb, self)
 		v := mrb.GetArgsFirst()
 		if !ok || d == nil {
@@ -2181,7 +2177,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return v
 	}, mrb.ArgsReq(1))
 
-	docCls.DefineMethod("url", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("url", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		if d.url == "" {
 			return mrb.NilValue()
@@ -2189,7 +2185,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return mrb.StrNew(d.url)
 	}, mrb.ArgsNone())
 
-	docCls.DefineMethod("version", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("version", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		if d.version == "" {
 			return mrb.NilValue()
@@ -2197,7 +2193,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return mrb.StrNew(d.version)
 	}, mrb.ArgsNone())
 
-	docCls.DefineMethod("errors", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("errors", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if iv := mrb.IVGet(self, mrb.Intern("@errors")); !iv.IsNil() {
 			return iv
 		}
@@ -2205,13 +2201,13 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return makeErrorsArray(mrb, d.errors)
 	}, mrb.ArgsNone())
 
-	docCls.DefineMethod("errors=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("errors=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		mrb.IVSet(self, mrb.Intern("@errors"), v)
 		return v
 	}, mrb.ArgsReq(1))
 
-	docCls.DefineMethod("decorators", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("decorators", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		klass := mrb.GetArgsFirst()
 		if !d.hasDecorators || d.decoratorsVal.IsNil() {
@@ -2219,16 +2215,16 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 			d.hasDecorators = true
 			mrb.IVSet(self, mrb.Intern("@__nokogiri_decorators"), d.decoratorsVal)
 		}
-		cur, err := mrb.Funcall(d.decoratorsVal, mrb.Intern("[]"), klass)
+		cur, err := rt.Funcall(mrb, d.decoratorsVal, "[]", klass)
 		if err != nil || cur.IsNil() {
 			ary := mrb.AryNew()
-			_, _ = mrb.Funcall(d.decoratorsVal, mrb.Intern("[]="), klass, ary)
+			_, _ = rt.Funcall(mrb, d.decoratorsVal, "[]=", klass, ary)
 			return ary.Value()
 		}
 		return cur
 	}, mrb.ArgsReq(1))
 
-	docCls.DefineMethod("decorate", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("decorate", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		nodeVal := mrb.GetArgsFirst()
 		if d.hasDecorators {
@@ -2237,7 +2233,7 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return nodeVal
 	}, mrb.ArgsReq(1))
 
-	fragCls.DefineMethod("errors", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	fragCls.DefineMethod("errors", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if iv := mrb.IVGet(self, mrb.Intern("@errors")); !iv.IsNil() {
 			return iv
 		}
@@ -2245,13 +2241,13 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return makeErrorsArray(mrb, f.errors)
 	}, mrb.ArgsNone())
 
-	fragCls.DefineMethod("errors=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	fragCls.DefineMethod("errors=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		mrb.IVSet(self, mrb.Intern("@errors"), v)
 		return v
 	}, mrb.ArgsReq(1))
 
-	docCls.DefineMethod("collect_namespaces", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("collect_namespaces", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		m := map[string]string{}
 		d.collectNamespaces(m)
@@ -2262,19 +2258,19 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 		return h
 	}, mrb.ArgsNone())
 
-	docCls.DefineMethod("remove_namespaces!", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("remove_namespaces!", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		d.removeNamespacesRecursive()
 		return self
 	}, mrb.ArgsNone())
 
-	docCls.DefineMethod("create_entity", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	docCls.DefineMethod("create_entity", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		d, _ := getDOMNode(mrb, self)
 		args := mrb.GetArgs()
 		name := args.Item(0).String()
 		entType := 1
 		if args.Len() >= 2 && !args.Item(1).IsNil() {
-			entType = args.Item(1).Int()
+			entType = int(args.Item(1).Int())
 		}
 		pubID, sysID, content := "", "", ""
 		if args.Len() >= 3 && !args.Item(2).IsNil() {
@@ -2302,8 +2298,8 @@ func defineDocumentMethods(mrb *oruby.MrbState, docCls, fragCls, html4DocCls, ht
 // Namespace & NodeSet methods
 // ---------------------------------------------------------------------------
 
-func defineNamespaceMethods(mrb *oruby.MrbState, nsCls oruby.RClass) {
-	nsCls.DefineMethod("prefix", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func defineNamespaceMethods(mrb *rt.MrbState, nsCls rt.RClass) {
+	nsCls.DefineMethod("prefix", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := rb.Get[*domNS](mrb, self)
 		if ns.prefix == "" {
 			return mrb.NilValue()
@@ -2311,17 +2307,17 @@ func defineNamespaceMethods(mrb *oruby.MrbState, nsCls oruby.RClass) {
 		return mrb.StrNew(ns.prefix)
 	}, mrb.ArgsNone())
 
-	nsCls.DefineMethod("href", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nsCls.DefineMethod("href", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := rb.Get[*domNS](mrb, self)
 		return mrb.StrNew(ns.href)
 	}, mrb.ArgsNone())
 
-	nsCls.DefineMethod("document", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nsCls.DefineMethod("document", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := rb.Get[*domNS](mrb, self)
 		return wrapNode(mrb, ns.doc)
 	}, mrb.ArgsNone())
 
-	nsCls.DefineMethod("inspect", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nsCls.DefineMethod("inspect", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := rb.Get[*domNS](mrb, self)
 		if ns.prefix == "" {
 			return mrb.StrNew(fmt.Sprintf("#<Nokogiri::XML::Namespace:0x%x href=%q>", uintptr(unsafe.Pointer(ns)), ns.href))
@@ -2329,7 +2325,7 @@ func defineNamespaceMethods(mrb *oruby.MrbState, nsCls oruby.RClass) {
 		return mrb.StrNew(fmt.Sprintf("#<Nokogiri::XML::Namespace:0x%x prefix=%q href=%q>", uintptr(unsafe.Pointer(ns)), ns.prefix, ns.href))
 	}, mrb.ArgsNone())
 
-	nsEq := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nsEq := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns1, ok1 := rb.Get[*domNS](mrb, self)
 		ns2, ok2 := rb.Get[*domNS](mrb, mrb.GetArgsFirst())
 		if !ok1 || !ok2 {
@@ -2341,10 +2337,10 @@ func defineNamespaceMethods(mrb *oruby.MrbState, nsCls oruby.RClass) {
 	nsCls.DefineMethod("eql?", nsEq, mrb.ArgsReq(1))
 }
 
-func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
+func defineNodeSetMethods(mrb *rt.MrbState, cls rt.RClass) {
 	mrb.IncludeModule(cls, mrb.ModuleGet("Enumerable"))
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		var doc *domNode
 		var nodes []*domNode
@@ -2353,7 +2349,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		}
 		if args.Len() >= 2 && args.Item(1).IsArray() {
 			a := args.Item(1)
-			for i := 0; i < oruby.RArrayLen(a); i++ {
+			for i := 0; i < rt.RArrayLen(a); i++ {
 				if n, ok := getDOMNode(mrb, mrb.AryRef(a, i)); ok {
 					nodes = append(nodes, n)
 				}
@@ -2364,7 +2360,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return self
 	}, mrb.ArgsOpt(2))
 
-	cls.DefineMethod("initialize_copy", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize_copy", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		orig := mrb.GetArgsFirst()
 		ons, ok := getNodeSet(mrb, orig)
 		if !ok || ons == nil {
@@ -2374,16 +2370,16 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		cp := make([]*domNode, len(ons.nodes))
 		copy(cp, ons.nodes)
 		rb.Set(mrb, self, &nodeSetData{doc: ons.doc, nodes: cp})
-			keepDoc(mrb, self, ons.doc)
+		keepDoc(mrb, self, ons.doc)
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("document", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("document", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		return wrapNode(mrb, ns.doc)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("document=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("document=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		v := mrb.GetArgsFirst()
 		if v.IsNil() {
@@ -2398,26 +2394,26 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	lenFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	lenFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
-		return mrb.FixnumValue(len(ns.nodes))
+		return rt.Int(int(len(ns.nodes)))
 	}
 	cls.DefineMethod("length", lenFn, mrb.ArgsNone())
 	cls.DefineMethod("size", lenFn, mrb.ArgsNone())
 
-	cls.DefineMethod("empty?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("empty?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		return mrb.BoolValue(len(ns.nodes) == 0)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("[]", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("[]", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		args := mrb.GetArgs()
 		n := len(ns.nodes)
 		if args.Len() == 1 {
 			a0 := args.Item(0)
 			if a0.IsInt() {
-				idx := a0.Int()
+				idx := int(a0.Int())
 				if idx < 0 {
 					idx += n
 				}
@@ -2427,9 +2423,9 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 				return wrapNode(mrb, ns.nodes[idx])
 			}
 			// Range slice
-			if a0.Type() == oruby.MrbTTRange {
-				beg := mrb.Call(a0, "begin").Int()
-				end := mrb.Call(a0, "end").Int()
+			if a0.Type() == rt.MrbTTRange {
+				beg := int(mrb.Call(a0, "begin").Int())
+				end := int(mrb.Call(a0, "end").Int())
 				excl := mrb.Call(a0, "exclude_end?").Bool()
 				if beg < 0 {
 					beg += n
@@ -2455,8 +2451,8 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 			return mrb.ETypeError().Raise(fmt.Sprintf("no implicit conversion of %s into Integer", mrb.ClassOf(a0).Name()))
 		}
 		if args.Len() >= 2 {
-			start := args.Item(0).Int()
-			cnt := args.Item(1).Int()
+			start := int(args.Item(0).Int())
+			cnt := int(args.Item(1).Int())
 			if start < 0 {
 				start += n
 			}
@@ -2474,14 +2470,14 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 	cls.DefineAlias("slice", "[]")
 
-	cls.DefineMethod("dup", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("dup", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		cp := make([]*domNode, len(ns.nodes))
 		copy(cp, ns.nodes)
 		return wrapNodeSet(mrb, ns.doc, cp)
 	}, mrb.ArgsNone())
 
-	pushFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	pushFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		arg := mrb.GetArgsFirst()
 		if n, ok := getDOMNode(mrb, arg); ok {
@@ -2502,7 +2498,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 	cls.DefineMethod("push", pushFn, mrb.ArgsReq(1))
 	cls.DefineMethod("<<", pushFn, mrb.ArgsReq(1))
 
-	cls.DefineMethod("pop", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("pop", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		if len(ns.nodes) == 0 {
 			return mrb.NilValue()
@@ -2512,7 +2508,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return wrapNode(mrb, last)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("shift", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("shift", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		if len(ns.nodes) == 0 {
 			return mrb.NilValue()
@@ -2522,7 +2518,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return wrapNode(mrb, first)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("delete", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("delete", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		arg := mrb.GetArgsFirst()
 		if target, ok := getDOMNode(mrb, arg); ok {
@@ -2546,7 +2542,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return mrb.EArgumentError().Raise("expected Nokogiri::XML::Node")
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("include?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("include?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		arg := mrb.GetArgsFirst()
 		if target, ok := getDOMNode(mrb, arg); ok {
@@ -2567,7 +2563,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return mrb.FalseValue()
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("index", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("index", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		args := mrb.GetArgs()
 		blk := mrb.GetArgsBlock()
@@ -2576,12 +2572,12 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 				return mrb.NilValue()
 			}
 			for i, n := range ns.nodes {
-				res, err := mrb.Funcall(blk, mrb.Intern("call"), wrapNode(mrb, n))
+				res, err := rt.Funcall(mrb, blk.Value(), "call", wrapNode(mrb, n))
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
 				if res.Bool() {
-					return mrb.FixnumValue(i)
+					return rt.Int(int(i))
 				}
 			}
 			return mrb.NilValue()
@@ -2590,7 +2586,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		if target, ok := getDOMNode(mrb, arg); ok {
 			for i, n := range ns.nodes {
 				if n == target {
-					return mrb.FixnumValue(i)
+					return rt.Int(int(i))
 				}
 			}
 			return mrb.NilValue()
@@ -2598,14 +2594,14 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		if nsObj, ok := rb.Get[*domNS](mrb, arg); ok {
 			for i, n := range ns.nodes {
 				if n.kind == NamespaceDecl && n.prefix == nsObj.prefix && n.nsURI == nsObj.href {
-					return mrb.FixnumValue(i)
+					return rt.Int(int(i))
 				}
 			}
 		}
 		return mrb.NilValue()
 	}, mrb.ArgsOpt(1)|mrb.ArgsBlock())
 
-	cls.DefineMethod("|", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("|", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns1, _ := getNodeSet(mrb, self)
 		ns2, ok := getNodeSet(mrb, mrb.GetArgsFirst())
 		if !ok {
@@ -2629,7 +2625,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 	}, mrb.ArgsReq(1))
 	cls.DefineAlias("+", "|")
 
-	cls.DefineMethod("&", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("&", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns1, _ := getNodeSet(mrb, self)
 		ns2, ok := getNodeSet(mrb, mrb.GetArgsFirst())
 		if !ok {
@@ -2648,7 +2644,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return wrapNodeSet(mrb, ns1.doc, out)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("-", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("-", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns1, _ := getNodeSet(mrb, self)
 		ns2, ok := getNodeSet(mrb, mrb.GetArgsFirst())
 		if !ok {
@@ -2667,7 +2663,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return wrapNodeSet(mrb, ns1.doc, out)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("reverse", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("reverse", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns, _ := getNodeSet(mrb, self)
 		out := make([]*domNode, len(ns.nodes))
 		for i, n := range ns.nodes {
@@ -2676,7 +2672,7 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 		return wrapNodeSet(mrb, ns.doc, out)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("==", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("==", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ns1, _ := getNodeSet(mrb, self)
 		ns2, ok := getNodeSet(mrb, mrb.GetArgsFirst())
 		if !ok || len(ns1.nodes) != len(ns2.nodes) {
@@ -2695,9 +2691,9 @@ func defineNodeSetMethods(mrb *oruby.MrbState, cls oruby.RClass) {
 // SAX & XML::Reader
 // ---------------------------------------------------------------------------
 
-func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
+func defineSAXAndReader(mrb *rt.MrbState, xmlMod, html4Mod rt.RClass) {
 	saxMod := mrb.DefineModuleUnder(xmlMod, "SAX")
-	saxMod.DefineClassMethod("__emit", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	saxMod.DefineClassMethod("__emit", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		handler := args.Item(0)
 		src := args.Item(1).String()
@@ -2706,7 +2702,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		if args.Len() >= 4 && !args.Item(3).IsNil() {
 			recovery = args.Item(3).Bool()
 		}
-		var ctxVal oruby.Value = mrb.NilValue()
+		var ctxVal rt.Value = mrb.NilValue()
 		if args.Len() >= 5 {
 			ctxVal = args.Item(4)
 		}
@@ -2722,7 +2718,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(3)|mrb.ArgsOpt(2))
 
-	saxMod.DefineClassMethod("__emit_stream", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	saxMod.DefineClassMethod("__emit_stream", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		handler := args.Item(0)
 		src := args.Item(1).String()
@@ -2733,11 +2729,11 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 	}, mrb.ArgsReq(2))
 
 	pushStateCls := rb.DataClass(mrb.DefineClassUnder(saxMod, "PushState", mrb.ObjectClass()))
-	pushStateCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	pushStateCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		rb.Set(mrb, self, newXMLPushScanner())
 		return self
 	}, mrb.ArgsNone())
-	pushStateCls.DefineMethod("write", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	pushStateCls.DefineMethod("write", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, _ := rb.Get[*xmlPushScanner](mrb, self)
 		args := mrb.GetArgs()
 		if err := st.write(mrb, args.Item(0), args.Item(1).String()); err != nil {
@@ -2745,7 +2741,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		}
 		return mrb.NilValue()
 	}, mrb.ArgsReq(2))
-	pushStateCls.DefineMethod("finish", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	pushStateCls.DefineMethod("finish", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, _ := rb.Get[*xmlPushScanner](mrb, self)
 		if err := st.finish(mrb, mrb.GetArgsFirst()); err != nil {
 			return mrb.RaiseError(err)
@@ -2780,10 +2776,10 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		"TYPE_END_ENTITY":             16,
 		"TYPE_XML_DECLARATION":        17,
 	} {
-		mrb.ConstSet(readerCls, mrb.Intern(name), mrb.FixnumValue(val))
+		mrb.ConstSet(readerCls, mrb.Intern(name), rt.Int(int(val)))
 	}
 
-	readerCls.DefineClassMethod("from_memory", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineClassMethod("from_memory", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		srcArg := args.Item(0)
 		if srcArg.IsNil() {
@@ -2793,7 +2789,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		if srcArg.IsString() {
 			src = srcArg.String()
 		} else if mrb.RespondTo(srcArg, mrb.Intern("to_str")) {
-			sv, err := mrb.Funcall(srcArg, mrb.Intern("to_str"))
+			sv, err := rt.Funcall(mrb, srcArg, "to_str")
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -2813,34 +2809,34 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 			if args.Item(2).IsString() {
 				enc = args.Item(2).String()
 			} else if mrb.RespondTo(args.Item(2), mrb.Intern("name")) {
-				if nv, err := mrb.Funcall(args.Item(2), mrb.Intern("name")); err == nil && nv.IsString() {
+				if nv, err := rt.Funcall(mrb, args.Item(2), "name"); err == nil && nv.IsString() {
 					enc = nv.String()
 				}
 			}
 		}
 		optBits := poNoNet
 		poCls := mrb.ClassGetUnder(mrb.ModuleGetUnder(mrb.ModuleGet("Nokogiri"), "XML"), "ParseOptions")
-		var optsVal oruby.Value
+		var optsVal rt.Value
 		if args.Len() >= 4 && !args.Item(3).IsNil() {
 			if mrb.ObjIsKindOf(args.Item(3), poCls) {
 				optsVal = args.Item(3)
-			} else if iv, err := mrb.Funcall(args.Item(3), mrb.Intern("to_i")); err == nil {
-				optBits = iv.Int()
+			} else if iv, err := rt.Funcall(mrb, args.Item(3), "to_i"); err == nil {
+				optBits = int(iv.Int())
 			}
 		}
 		if optsVal.IsNil() {
-			if v, err := mrb.Funcall(poCls.Value(), mrb.Intern("new"), mrb.FixnumValue(optBits)); err == nil {
+			if v, err := rt.Funcall(mrb, poCls.Value(), "new", rt.Int(int(optBits))); err == nil {
 				optsVal = v
 			}
 		}
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
-			if _, err := mrb.Funcall(blk, mrb.Intern("call"), optsVal); err != nil {
+			if _, err := rt.Funcall(mrb, blk.Value(), "call", optsVal); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
 		if !optsVal.IsNil() {
-			if iv, err := mrb.Funcall(optsVal, mrb.Intern("to_i")); err == nil {
-				optBits = iv.Int()
+			if iv, err := rt.Funcall(mrb, optsVal, "to_i"); err == nil {
+				optBits = int(iv.Int())
 			}
 		}
 		noblanks := (optBits & poNoBlanks) != 0
@@ -2860,7 +2856,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.DataWrapInterface(readerCls, r).Value()
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(3)|mrb.ArgsBlock())
 
-	getR := func(mrb *oruby.MrbState, self oruby.Value) *xmlReader {
+	getR := func(mrb *rt.MrbState, self rt.Value) *xmlReader {
 		r, _ := rb.Get[*xmlReader](mrb, self)
 		return r
 	}
@@ -2871,7 +2867,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return &r.events[r.idx]
 	}
 
-	readerCls.DefineMethod("__set_source", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("__set_source", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		v := mrb.GetArgsFirst()
 		if r != nil {
@@ -2882,7 +2878,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	readerCls.DefineMethod("read", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("read", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		if r.idx+1 >= len(r.events) {
 			r.idx = len(r.events)
@@ -2895,15 +2891,15 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return self
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("each", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("each", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		blk := mrb.GetArgsBlock()
 		if blk.IsNil() {
-			return mrb.Call(self, "to_enum", mrb.Intern("each").Value())
+			return mrb.Call(self, "to_enum", mrb.SymbolValue(mrb.Intern("each")))
 		}
 		r := getR(mrb, self)
 		for r.idx+1 < len(r.events) {
 			r.idx++
-			if _, err := mrb.YieldE(blk, self); err != nil {
+			if _, err := rt.YieldE(mrb, blk.Value(), self); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
@@ -2914,15 +2910,15 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return self
 	}, mrb.ArgsBlock())
 
-	readerCls.DefineMethod("node_type", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("node_type", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil {
-			return mrb.FixnumValue(readerTypeNone)
+			return rt.Int(int(readerTypeNone))
 		}
-		return mrb.FixnumValue(ev.nodeType)
+		return rt.Int(int(ev.nodeType))
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("name", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("name", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil || ev.node == nil {
 			return mrb.NilValue()
@@ -2933,7 +2929,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(ev.node.name)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("local_name", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("local_name", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil || ev.node == nil {
 			return mrb.NilValue()
@@ -2941,7 +2937,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(ev.node.name)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("value", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("value", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil || ev.node == nil {
 			return mrb.NilValue()
@@ -2952,21 +2948,21 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(ev.node.data)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("depth", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("depth", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil {
-			return mrb.FixnumValue(0)
+			return rt.Int(int(0))
 		}
-		return mrb.FixnumValue(ev.depth)
+		return rt.Int(int(ev.depth))
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("self_closing?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("self_closing?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		return mrb.BoolValue(ev != nil && ev.selfClosing)
 	}, mrb.ArgsNone())
 	readerCls.DefineAlias("empty_element?", "self_closing?")
 
-	readerCls.DefineMethod("attribute", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("attribute", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		arg := mrb.GetArgsFirst()
 		if ev == nil || ev.node == nil || arg.IsNil() {
@@ -2988,7 +2984,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1))
 
-	readerCls.DefineMethod("attributes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("attributes", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		h := mrb.HashNew()
 		if ev != nil && ev.node != nil && (ev.nodeType == readerTypeElement || ev.nodeType == readerTypeEndElement) {
@@ -3010,7 +3006,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return h
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("attribute_hash", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("attribute_hash", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		h := mrb.HashNew()
 		if ev != nil && ev.node != nil && (ev.nodeType == readerTypeElement || ev.nodeType == readerTypeEndElement) {
@@ -3025,21 +3021,21 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return h
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("attribute_count", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("attribute_count", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil || ev.node == nil || ev.nodeType != readerTypeElement {
-			return mrb.FixnumValue(0)
+			return rt.Int(int(0))
 		}
-		return mrb.FixnumValue(len(ev.node.attrs) + len(ev.node.nsDefs))
+		return rt.Int(int(len(ev.node.attrs)) + len(ev.node.nsDefs))
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("attribute_at", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("attribute_at", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		arg := mrb.GetArgsFirst()
 		if ev == nil || ev.node == nil || arg.IsNil() {
 			return mrb.NilValue()
 		}
-		idx := arg.Int()
+		idx := int(arg.Int())
 		if idx < 0 {
 			return mrb.NilValue()
 		}
@@ -3053,12 +3049,12 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1))
 
-	readerCls.DefineMethod("attributes?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("attributes?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		return mrb.BoolValue(ev != nil && ev.node != nil && (len(ev.node.attrs)+len(ev.node.nsDefs)) > 0)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("namespace_uri", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("namespace_uri", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil || ev.node == nil || ev.node.nsURI == "" {
 			return mrb.NilValue()
@@ -3066,7 +3062,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(ev.node.nsURI)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("prefix", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("prefix", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil || ev.node == nil || ev.node.prefix == "" {
 			return mrb.NilValue()
@@ -3074,7 +3070,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(ev.node.prefix)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("namespaces", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("namespaces", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		h := mrb.HashNew()
 		if ev != nil && ev.node != nil && (ev.nodeType == readerTypeElement || ev.nodeType == readerTypeEndElement) {
@@ -3089,7 +3085,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return h
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("encoding", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("encoding", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		if r == nil || r.encoding == "" {
 			return mrb.NilValue()
@@ -3097,7 +3093,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(r.encoding)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("base_uri", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("base_uri", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		ev := curEv(r)
 		if r == nil || ev == nil || ev.node == nil {
@@ -3110,7 +3106,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(u)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("source", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("source", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		if r == nil {
 			return mrb.StrNew("")
@@ -3121,7 +3117,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(r.source)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("xml_version", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("xml_version", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		if r == nil || r.idx < 0 || r.doc == nil || r.doc.version == "" {
 			return mrb.NilValue()
@@ -3129,7 +3125,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(r.doc.version)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("lang", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("lang", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil || ev.node == nil {
 			return mrb.NilValue()
@@ -3142,11 +3138,11 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("default?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("default?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.FalseValue()
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("value?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("value?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := curEv(getR(mrb, self))
 		if ev == nil || ev.node == nil {
 			return mrb.FalseValue()
@@ -3157,18 +3153,18 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.BoolValue(ev.node.data != "")
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("state", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("state", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		if r == nil || r.idx < 0 {
-			return mrb.FixnumValue(0)
+			return rt.Int(int(0))
 		}
 		if r.idx >= len(r.events) {
-			return mrb.FixnumValue(3) // EOF
+			return rt.Int(int(3)) // EOF
 		}
-		return mrb.FixnumValue(1) // reading
+		return rt.Int(int(1)) // reading
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("inner_xml", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("inner_xml", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		ev := curEv(r)
 		if r != nil && !r.recover && r.doc != nil && len(r.doc.errors) > 0 {
@@ -3180,7 +3176,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(ev.node.innerHTML(false))
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("outer_xml", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("outer_xml", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		ev := curEv(r)
 		if r != nil && !r.recover && r.doc != nil && len(r.doc.errors) > 0 {
@@ -3199,7 +3195,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return mrb.StrNew(ev.node.serialize(false, 0, false))
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("errors", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("errors", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		if r == nil {
 			return mrb.AryNew()
@@ -3213,7 +3209,7 @@ func defineSAXAndReader(mrb *oruby.MrbState, xmlMod, html4Mod oruby.RClass) {
 		return makeErrorsArray(mrb, r.doc.errors)
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("errors=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("errors=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r := getR(mrb, self)
 		v := mrb.GetArgsFirst()
 		if r != nil {

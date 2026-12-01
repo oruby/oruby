@@ -121,3 +121,50 @@ func StrInspect(b []byte) string {
 	sb.WriteByte('"')
 	return sb.String()
 }
+
+func (mrb *MrbState) StrCatBytes(s Value, b []byte) Value {
+	if s.Type() == MrbTTString {
+		s.str().b = append(s.str().b, b...)
+	}
+	return s
+}
+
+func (mrb *MrbState) StrCatCstr(s Value, str string) Value {
+	if s.Type() == MrbTTString {
+		s.str().b = append(s.str().b, str...)
+	}
+	return s
+}
+
+func (mrb *MrbState) StrResize(s Value, n int) Value {
+	if s.Type() == MrbTTString {
+		rs := s.str()
+		if n < len(rs.b) {
+			rs.b = rs.b[:n]
+		} else if n > len(rs.b) {
+			grow := make([]byte, n)
+			copy(grow, rs.b)
+			rs.b = grow
+		}
+	}
+	return s
+}
+
+func (mrb *MrbState) FSPath(v Value) (string, error) {
+	if v.Type() != MrbTTString && mrb.RespondTo(v, mrb.Intern("to_path")) {
+		pv, err := mrb.Funcall(v, "to_path")
+		if err != nil {
+			return "", err
+		}
+		v = pv
+	}
+	sv, err := mrb.convertType(v, MrbTTString, "String", "to_str")
+	if err != nil {
+		return "", err
+	}
+	s := sv.String()
+	if strings.IndexByte(s, 0) >= 0 {
+		return "", EArgumentError("path name contains null byte")
+	}
+	return s, nil
+}

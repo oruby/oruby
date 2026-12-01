@@ -182,6 +182,10 @@ func (mrb *MrbState) Yield(blk Value, args ...Value) (Value, error) {
 	return mrb.CallProc(p, procSelf(p), args, nil)
 }
 
+func (mrb *MrbState) YieldArgv(blk Value, args []Value) (Value, error) {
+	return mrb.Yield(blk, args...)
+}
+
 // CallProc calls proc p with self and args (mrb_yield_with_class).
 func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (Value, error) {
 	c := mrb.c

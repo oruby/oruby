@@ -1,8 +1,8 @@
 package file
 
-import "github.com/oruby/oruby"
+import rt "github.com/oruby/oruby/rt"
 
-func initFileTest(mrb *oruby.MrbState) oruby.RClass {
+func initFileTest(mrb *rt.MrbState) rt.RClass {
 
 	f := mrb.DefineModule("FileTest")
 	proxyClassMethodToStat(f, "blockdev?", mrb.ArgsReq(1))
@@ -31,6 +31,6 @@ func initFileTest(mrb *oruby.MrbState) oruby.RClass {
 	proxyClassMethodToStat(f, "writable?", mrb.ArgsReq(1))
 	proxyClassMethodToStat(f, "writable_real?", mrb.ArgsReq(1))
 	// zero? is empty? itself (MRI's alias)
-	mrb.DefineAlias(mrb.SingletonClass(f.Value()), "zero?", "empty?")
+	mrb.DefineAlias(rt.SingletonClass(mrb, f.Value()), "zero?", "empty?")
 	return f
 }

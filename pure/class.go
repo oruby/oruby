@@ -3,7 +3,10 @@
 
 package pure
 
-import "weak"
+import (
+	"reflect"
+	"weak"
+)
 
 // Method visibility, as mrb_method_t flags.
 const (
@@ -454,9 +457,22 @@ func (c *RClass) Raisef(format string, args ...any) Value {
 }
 
 func (c *RClass) RegisterGoClass(_ any) {}
-func (c *RClass) AttachType(_ any)      {}
-func (c *RClass) SetAsGoClass(_ any)    {}
-func (c *RClass) Include(mod *RClass)   { c.mrb.IncludeModule(c, mod) }
+func (c *RClass) AttachType(v any) {
+	if c == nil || v == nil || c.mrb == nil {
+		return
+	}
+	c.instTT = MrbTTCData
+	if c.mrb.classmap == nil {
+		c.mrb.classmap = make(map[reflect.Type]*RClass)
+	}
+	t := reflect.TypeOf(v)
+	c.mrb.classmap[t] = c
+	if t.Kind() == reflect.Ptr {
+		c.mrb.classmap[t.Elem()] = c
+	}
+}
+func (c *RClass) SetAsGoClass(v any)  { c.AttachType(v) }
+func (c *RClass) Include(mod *RClass) { c.mrb.IncludeModule(c, mod) }
 func (c *RClass) DefineClassUnder(name string, super *RClass) *RClass {
 	return c.mrb.DefineClassUnder(c, name, super)
 }
@@ -507,6 +523,10 @@ func (mrb *MrbState) ClassGetUnder(outer *RClass, name string) *RClass {
 		return nil
 	}
 	return mrb.constGetOpt(outer, mrb.Intern(name)).Class()
+}
+
+func (mrb *MrbState) ModuleGetUnder(outer *RClass, name string) *RClass {
+	return mrb.ClassGetUnder(outer, name)
 }
 
 func (mrb *MrbState) ClassGetID(id MrbSym) *RClass {
@@ -777,4 +797,30 @@ func realOwner(c *RClass) *RClass {
 		return c.c
 	}
 	return c
+}
+
+func (mrb *MrbState) ObjSetClass(v Value, c *RClass) {
+	if b := v.basic(); b != nil && c != nil {
+		b.c = c
+	}
+}
+
+func (mrb *MrbState) ClassPath(c *RClass) Value {
+	if c == nil {
+		return nilValue
+	}
+	name := mrb.ClassName(c)
+	if name == "" || name[0] == '#' {
+		return nilValue
+	}
+	return mrb.StrNew(name)
+}
+
+func (mrb *MrbState) Class(v Value) *RClass { return v.Class() }
+
+func (mrb *MrbState) DefineAlias(c *RClass, newName, oldName string) {
+	if c == nil {
+		return
+	}
+	mrb.AliasMethod(c, mrb.Intern(newName), mrb.Intern(oldName))
 }

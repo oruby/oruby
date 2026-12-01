@@ -7,13 +7,13 @@ import (
 	"os/user"
 	"strings"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
-func initDir(mrb *oruby.MrbState) {
+func initDir(mrb *rt.MrbState) {
 	dirClass := mrb.DefineClass("Dir", mrb.ObjectClass())
 	dirClass.Include(mrb.ModuleGet("Enumerable"))
-	oruby.MrbSetInstanceTT(dirClass, oruby.MrbTTCData)
+	rt.MrbSetInstanceTT(dirClass, rt.MrbTTCData)
 
 	dirClass.DefineClassMethod("open", dirOpen, mrb.ArgsArg(1, 1)|mrb.ArgsKey(1, 0)|mrb.ArgsBlock())
 	dirClass.DefineClassMethod("for_fd", dirForFd, mrb.ArgsReq(1))
@@ -55,22 +55,22 @@ func initDir(mrb *oruby.MrbState) {
 	dirClass.DefineMethod("scan", dirScan, mrb.ArgsNone()|mrb.ArgsBlock())
 	dirClass.DefineClassMethod("exist?", dirExist, mrb.ArgsReq(1))
 	dirClass.DefineClassMethod("empty?", dirIsEmpty, mrb.ArgsReq(1))
-	if _, err := mrb.Eval(dirGlobRb); err != nil {
+	if err := evalFileHelper(mrb, "dir_glob", dirGlobRb); err != nil {
 		panic(err)
 	}
 }
 
-func toInt(mrb *oruby.MrbState, v oruby.Value) (int, error) {
+func toInt(mrb *rt.MrbState, v rt.Value) (int, error) {
 	if v.IsInt() {
-		return v.Int(), nil
+		return int(v.Int()), nil
 	}
-	if mrb.RespondTo(v, oruby.Sym_to_int) {
-		ret, err := mrb.Funcall(v, oruby.Sym_to_int)
+	if mrb.RespondTo(v, mrb.Intern("to_int")) {
+		ret, err := rt.Funcall(mrb, v, "to_int")
 		if err != nil {
 			return 0, err
 		}
 		if ret.IsInt() {
-			return ret.Int(), nil
+			return int(ret.Int()), nil
 		}
 		return 0, &typeError{msg: fmt.Sprintf("can't convert %s into Integer (%s#to_int gives %s)",
 			mrb.ClassName(mrb.ClassOf(v)), mrb.ClassName(mrb.ClassOf(v)), mrb.ClassName(mrb.ClassOf(ret)))}
@@ -78,27 +78,27 @@ func toInt(mrb *oruby.MrbState, v oruby.Value) (int, error) {
 	return 0, &typeError{msg: fmt.Sprintf("no implicit conversion of %s into Integer", mrb.ClassName(mrb.ClassOf(v)))}
 }
 
-func pathValueAndString(mrb *oruby.MrbState, v oruby.Value) (oruby.Value, string, error) {
+func pathValueAndString(mrb *rt.MrbState, v rt.Value) (rt.Value, string, error) {
 	if mrb.NilP(v) {
 		return mrb.NilValue(), "", &typeError{msg: "no implicit conversion of nil into String"}
 	}
 	orig := v
-	if !oruby.MrbStringP(orig) {
-		if mrb.RespondTo(orig, oruby.Sym_to_path) {
-			ret, err := mrb.Funcall(orig, oruby.Sym_to_path)
+	if !rt.MrbStringP(orig) {
+		if mrb.RespondTo(orig, mrb.Intern("to_path")) {
+			ret, err := rt.Funcall(mrb, orig, "to_path")
 			if err != nil {
 				return mrb.NilValue(), "", err
 			}
 			orig = ret
 		}
-		if !oruby.MrbStringP(orig) && mrb.RespondTo(orig, oruby.Sym_to_str) {
-			ret, err := mrb.Funcall(orig, oruby.Sym_to_str)
+		if !rt.MrbStringP(orig) && mrb.RespondTo(orig, mrb.Intern("to_str")) {
+			ret, err := rt.Funcall(mrb, orig, "to_str")
 			if err != nil {
 				return mrb.NilValue(), "", err
 			}
 			orig = ret
 		}
-		if !oruby.MrbStringP(orig) {
+		if !rt.MrbStringP(orig) {
 			return mrb.NilValue(), "", &typeError{msg: fmt.Sprintf("no implicit conversion of %s into String", mrb.ClassName(mrb.ClassOf(v)))}
 		}
 	}
@@ -106,25 +106,29 @@ func pathValueAndString(mrb *oruby.MrbState, v oruby.Value) (oruby.Value, string
 	if strings.ContainsRune(s, 0) {
 		return mrb.NilValue(), "", &argumentError{msg: "path name contains null byte"}
 	}
-	return orig, mrb.FSPath(orig), nil
+	p, err := rt.FSPath(mrb, orig)
+	if err != nil {
+		return mrb.NilValue(), "", err
+	}
+	return orig, p, nil
 }
 
-func dirEncodingOpt(mrb *oruby.MrbState) oruby.Value {
+func dirEncodingOpt(mrb *rt.MrbState) rt.Value {
 	if kw := mrb.KeywordArgs(); !kw.IsNil() {
-		if v := mrb.HashFetch(kw.Value(), mrb.SymbolValue(oruby.Sym_encoding), mrb.NilValue()); !v.IsNil() {
+		if v := mrb.HashFetch(kw.Value(), mrb.SymbolValue(mrb.Intern("encoding")), mrb.NilValue()); !v.IsNil() {
 			return v
 		}
 	}
 	if h := mrb.GetArgs().Item(1); h.IsHash() {
-		return mrb.HashFetch(h, mrb.SymbolValue(oruby.Sym_encoding), mrb.NilValue())
+		return mrb.HashFetch(h, mrb.SymbolValue(mrb.Intern("encoding")), mrb.NilValue())
 	}
 	return mrb.NilValue()
 }
 
-func resolveDirEncoding(mrb *oruby.MrbState, enc oruby.Value) (oruby.Value, bool, error) {
+func resolveDirEncoding(mrb *rt.MrbState, enc rt.Value) (rt.Value, bool, error) {
 	if !enc.IsNil() {
-		if !enc.IsData() {
-			e, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_find, enc)
+		if !(enc.Type() == rt.MrbTTCData) {
+			e, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "find", enc)
 			if err != nil {
 				return mrb.NilValue(), false, err
 			}
@@ -133,32 +137,32 @@ func resolveDirEncoding(mrb *oruby.MrbState, enc oruby.Value) (oruby.Value, bool
 		return enc, true, nil
 	}
 	// External encoding defaults to filesystem/default_external
-	if mrb.RespondTo(mrb.EncodingClass(), oruby.Sym_default_external) {
-		if e, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_default_external); err == nil && !e.IsNil() {
+	if mrb.RespondTo(mrb.EncodingClass().Value(), mrb.Intern("default_external")) {
+		if e, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "default_external"); err == nil && !e.IsNil() {
 			return e.Value(), false, nil
 		}
 	}
 	return mrb.NilValue(), false, nil
 }
 
-func encodeDirEntry(mrb *oruby.MrbState, name string, extEnc oruby.Value, explicit bool) oruby.Value {
+func encodeDirEntry(mrb *rt.MrbState, name string, extEnc rt.Value, explicit bool) rt.Value {
 	s := mrb.StrNew(name).Value()
 	if !extEnc.IsNil() {
-		_, _ = mrb.Funcall(s, oruby.Sym_force_encoding, extEnc)
+		_, _ = rt.Funcall(mrb, s, "force_encoding", extEnc)
 	}
-	if !explicit && mrb.RespondTo(mrb.EncodingClass(), oruby.Sym_default_internal) {
-		if di, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_default_internal); err == nil && !di.IsNil() {
-			converted, err := mrb.Funcall(s, mrb.Intern("encode"), di.Value())
+	if !explicit && mrb.RespondTo(mrb.EncodingClass().Value(), mrb.Intern("default_internal")) {
+		if di, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "default_internal"); err == nil && !di.IsNil() {
+			converted, err := rt.Funcall(mrb, s, "encode", di.Value())
 			if err == nil {
 				return converted.Value()
 			}
-			mrb.SetExc(nil)
+			rt.ClearExc(mrb)
 		}
 	}
 	return s
 }
 
-func dirFile(mrb *oruby.MrbState, self oruby.Value) (*os.File, error) {
+func dirFile(mrb *rt.MrbState, self rt.Value) (*os.File, error) {
 	if mrb.GetIV(self, "@closed").Bool() {
 		return nil, &ioClosedError{msg: "closed directory"}
 	}
@@ -173,14 +177,14 @@ type ioClosedError struct{ msg string }
 
 func (e *ioClosedError) Error() string { return e.msg }
 
-func raiseDirError(mrb *oruby.MrbState, err error) oruby.MrbValue {
+func raiseDirError(mrb *rt.MrbState, err error) rt.MrbValue {
 	if ce, ok := err.(*ioClosedError); ok {
 		return mrb.Raise(mrb.ClassGet("IOError"), ce.msg)
 	}
 	return raisePathError(mrb, err)
 }
 
-func dirOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithBlock()
 	var callArgs []interface{}
 	for i := 0; i < args.Len(); i++ {
@@ -189,19 +193,22 @@ func dirOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if kw := mrb.KeywordArgs(); !kw.IsNil() {
 		callArgs = append(callArgs, kw.Value())
 	}
-	ret, err := mrb.ObjNew(mrb.ClassPtr(self), callArgs...)
+	ret, err := rt.ObjNew(mrb, mrb.ClassPtr(self), callArgs...)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	if block.IsNil() {
 		return ret
 	}
-	result := mrb.Yield(block, ret)
+	result, err := rt.Yield1(mrb, block, ret)
 	dirCloseRaw(mrb, ret.Value())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
 	return result
 }
 
-func dirInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	pathVal, dir, err := pathValueAndString(mrb, mrb.GetArgsFirst())
 	if err != nil {
 		return raisePathError(mrb, err)
@@ -210,18 +217,18 @@ func dirInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	mrb.SetIV(self, "@path", pathVal)
-	mrb.SetIV(self, "@pos", 0)
-	mrb.SetIV(self, "@closed", false)
+	rt.SetIV(mrb, self, "@path", pathVal)
+	rt.SetIV(mrb, self, "@pos", rt.Int(0))
+	rt.SetIV(mrb, self, "@closed", rt.False)
 	if enc := dirEncodingOpt(mrb); !enc.IsNil() {
-		mrb.SetIV(self, "@encoding", enc)
+		rt.SetIV(mrb, self, "@encoding", enc)
 	}
 	mrb.DataSetInterface(self, f)
 
 	return self
 }
 
-func dirEntries(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirEntries(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	_, dir, err := pathValueAndString(mrb, mrb.GetArgsFirst())
 	if err != nil {
 		return raisePathError(mrb, err)
@@ -230,16 +237,16 @@ func dirEntries(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	if oruby.IsOrbVirtualPath(dir) {
+	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {
 			return mrb.SysFail(err)
 		}
 		ret := mrb.AryNewCapa(len(entries) + 2)
-		ret.Push(encodeDirEntry(mrb, ".", extEnc, explicit))
-		ret.Push(encodeDirEntry(mrb, "..", extEnc, explicit))
+		rt.AryPush(mrb, ret.Value(), encodeDirEntry(mrb, ".", extEnc, explicit))
+		rt.AryPush(mrb, ret.Value(), encodeDirEntry(mrb, "..", extEnc, explicit))
 		for _, e := range entries {
-			ret.Push(encodeDirEntry(mrb, e.Name(), extEnc, explicit))
+			rt.AryPush(mrb, ret.Value(), encodeDirEntry(mrb, e.Name(), extEnc, explicit))
 		}
 		return ret
 	}
@@ -254,15 +261,15 @@ func dirEntries(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.SysFail(err)
 	}
 	ret := mrb.AryNewCapa(len(files) + 2)
-	ret.Push(encodeDirEntry(mrb, ".", extEnc, explicit))
-	ret.Push(encodeDirEntry(mrb, "..", extEnc, explicit))
+	rt.AryPush(mrb, ret.Value(), encodeDirEntry(mrb, ".", extEnc, explicit))
+	rt.AryPush(mrb, ret.Value(), encodeDirEntry(mrb, "..", extEnc, explicit))
 	for _, name := range files {
-		ret.Push(encodeDirEntry(mrb, name, extEnc, explicit))
+		rt.AryPush(mrb, ret.Value(), encodeDirEntry(mrb, name, extEnc, explicit))
 	}
 	return ret
 }
 
-func dirDoForeach(mrb *oruby.MrbState, self oruby.Value, dir string, enc oruby.Value, skipDots bool) oruby.MrbValue {
+func dirDoForeach(mrb *rt.MrbState, self rt.Value, dir string, enc rt.Value, skipDots bool) rt.MrbValue {
 	block := mrb.GetArgsBlock()
 	if block.IsNil() {
 		args := mrb.GetArgs()
@@ -279,22 +286,19 @@ func dirDoForeach(mrb *oruby.MrbState, self oruby.Value, dir string, enc oruby.V
 		return mrb.RaiseError(err)
 	}
 	err = eachName(mrb, dir, skipDots, func(f string) error {
-		_ = mrb.Yield(block, encodeDirEntry(mrb, f, extEnc, explicit))
-		if mrb.Exc() != nil {
-			return mrb.Err()
-		}
-		return nil
+		_, yerr := rt.Yield1(mrb, block, encodeDirEntry(mrb, f, extEnc, explicit))
+		return yerr
 	})
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	if self.Type() == oruby.MrbTTClass {
+	if self.Type() == rt.MrbTTClass {
 		return mrb.NilValue()
 	}
 	return self
 }
 
-func dirForeachEnum(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirForeachEnum(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	var callArgs []interface{}
 	callArgs = append(callArgs, mrb.GetMID())
@@ -307,7 +311,7 @@ func dirForeachEnum(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Call(self, "to_enum", callArgs...)
 }
 
-func dirForeach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirForeach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if mrb.GetArgsBlock().IsNil() {
 		return dirForeachEnum(mrb, self)
 	}
@@ -318,7 +322,7 @@ func dirForeach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return dirDoForeach(mrb, self, dir, dirEncodingOpt(mrb), false)
 }
 
-func dirSEachChild(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirSEachChild(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if mrb.GetArgsBlock().IsNil() {
 		return dirForeachEnum(mrb, self)
 	}
@@ -329,7 +333,7 @@ func dirSEachChild(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return dirDoForeach(mrb, self, dir, dirEncodingOpt(mrb), true)
 }
 
-func dirChildren(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirChildren(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	_, dir, err := pathValueAndString(mrb, mrb.GetArgsFirst())
 	if err != nil {
 		return raisePathError(mrb, err)
@@ -343,7 +347,7 @@ func dirChildren(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	ret := mrb.AryNew()
 	err = eachName(mrb, dir, true, func(f string) error {
-		ret.Push(encodeDirEntry(mrb, f, extEnc, explicit))
+		rt.AryPush(mrb, ret.Value(), encodeDirEntry(mrb, f, extEnc, explicit))
 		return nil
 	})
 	if err != nil {
@@ -352,10 +356,10 @@ func dirChildren(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func dirChdir(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirChdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgs().Item(0)
 	block := mrb.GetArgsBlock()
-	ret := oruby.Int(0)
+	ret := rt.Int(0)
 	var err error
 	var dir string
 
@@ -394,7 +398,11 @@ func dirChdir(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.SysFail(err)
 	}
 
-	ret = mrb.YieldArgv(block, mrb.StrNew(dir))
+	ret, yerr := rt.YieldArgv(mrb, block.Value(), []rt.Value{mrb.StrNew(dir)})
+	if yerr != nil {
+		_ = os.Chdir(wdir)
+		return mrb.RaiseError(yerr)
+	}
 
 	if err := os.Chdir(wdir); err != nil {
 		return mrb.SysFail(err)
@@ -402,7 +410,7 @@ func dirChdir(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func dirGetwd(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirGetwd(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	dir, err := os.Getwd()
 	if err != nil {
 		return mrb.SysFail(err)
@@ -410,7 +418,7 @@ func dirGetwd(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(dir)
 }
 
-func dirMkdir(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	dir, err := pathString(mrb, args.Item(0))
 	if err != nil {
@@ -439,10 +447,10 @@ func dirMkdir(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Int(0)
+	return rt.Int(0)
 }
 
-func dirRmdir(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirRmdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	dir, err := pathString(mrb, mrb.GetArgsFirst())
 	if err != nil {
 		return raisePathError(mrb, err)
@@ -451,10 +459,10 @@ func dirRmdir(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Int(0)
+	return rt.Int(0)
 }
 
-func dirHome(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirHome(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	usr := mrb.GetArgsFirst()
 	if usr.IsNil() {
 		home, err := os.UserHomeDir()
@@ -490,17 +498,17 @@ func dirHome(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // Dir.__oruby_glob(pattern, flags, base, sort): the paths pattern matches
 // (glob.go); Dir.glob and Dir.[] (dirGlobRb) sort out the arguments
-func dirGlob(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirGlob(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs()
 	pat, flags, base, sorted := a.Item(0), a.Item(1), a.Item(2), a.Item(3)
 	b := ""
 	if base.IsString() {
 		b = mrb.String(base)
 	}
-	paths := globPatterns(mrb, []string{mrb.String(pat)}, flags.Int(), b, b != "", sorted.Bool())
+	paths := globPatterns(mrb, []string{mrb.String(pat)}, int(flags.Int()), b, b != "", sorted.Bool())
 	ret := mrb.AryNewCapa(len(paths))
 	for _, p := range paths {
-		ret.PushString(p)
+		rt.AryPush(mrb, ret.Value(), mrb.StrNew(p))
 	}
 	return ret
 }
@@ -571,7 +579,7 @@ end
 // :directory, :link, :fifo, :socket, :characterSpecial, :blockSpecial,
 // :unknown); names in the given encoding, Encoding.default_internal, or the
 // filesystem one. With a block each pair is yielded and nil returned.
-func dirSScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirSScan(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithBlock()
 	path, err := pathString(mrb, args.Item(0))
 	if err != nil {
@@ -579,14 +587,14 @@ func dirSScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	enc := mrb.NilValue()
 	if kw := mrb.KeywordArgs(); !kw.IsNil() {
-		enc = mrb.HashFetch(kw.Value(), mrb.SymbolValue(oruby.Sym_encoding), mrb.NilValue())
+		enc = mrb.HashFetch(kw.Value(), mrb.SymbolValue(mrb.Intern("encoding")), mrb.NilValue())
 	}
-	return scanDir(mrb, path, enc, block)
+	return scanDir(mrb, path, enc, block.Value())
 }
 
-func dirScan(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirScan(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	block := mrb.GetArgsBlock()
-	return scanDir(mrb, mrb.String(mrb.GetIV(self, "@path")), mrb.GetIV(self, "@encoding"), block)
+	return scanDir(mrb, mrb.String(mrb.GetIV(self, "@path")), mrb.GetIV(self, "@encoding"), block.Value())
 }
 
 func scanType(m os.FileMode) string {
@@ -609,10 +617,10 @@ func scanType(m os.FileMode) string {
 	return "unknown"
 }
 
-func scanDir(mrb *oruby.MrbState, path string, enc oruby.Value, block oruby.RProc) oruby.MrbValue {
+func scanDir(mrb *rt.MrbState, path string, enc rt.Value, block rt.Value) rt.MrbValue {
 	var entries []os.DirEntry
 	var err error
-	if oruby.IsOrbVirtualPath(path) {
+	if rt.IsOrbVirtualPath(path) {
 		entries, err = mrb.OrbReadDir(path)
 	} else {
 		entries, err = os.ReadDir(path)
@@ -623,13 +631,13 @@ func scanDir(mrb *oruby.MrbState, path string, enc oruby.Value, block oruby.RPro
 	// the names' encoding: the option, the default internal one, or none
 	// to set (UTF-8: the filesystem encoding)
 	if enc.IsNil() {
-		if mrb.RespondTo(mrb.EncodingClass(), oruby.Sym_default_internal) {
-			if e, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_default_internal); err == nil {
+		if mrb.RespondTo(mrb.EncodingClass().Value(), mrb.Intern("default_internal")) {
+			if e, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "default_internal"); err == nil {
 				enc = e.Value()
 			}
 		}
-	} else if !enc.IsData() {
-		e, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_find, enc)
+	} else if !(enc.Type() == rt.MrbTTCData) {
+		e, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "find", enc)
 		if err != nil {
 			return mrb.RaiseError(err) // an unknown encoding name, as MRI
 		}
@@ -639,11 +647,11 @@ func scanDir(mrb *oruby.MrbState, path string, enc oruby.Value, block oruby.RPro
 	for _, e := range entries {
 		name := mrb.StrNew(e.Name())
 		if !enc.IsNil() {
-			_, _ = mrb.Funcall(name, oruby.Sym_force_encoding, enc)
+			_, _ = rt.Funcall(mrb, name, "force_encoding", enc)
 		}
 		pair := mrb.AryNewFromValues(name.Value(), mrb.SymbolValue(mrb.Intern(scanType(e.Type()))))
 		if block.IsNil() {
-			ret.Push(pair.Value())
+			rt.AryPush(mrb, ret.Value(), pair.Value())
 		} else {
 			mrb.Yield(block, pair.Value())
 		}
@@ -654,34 +662,40 @@ func scanDir(mrb *oruby.MrbState, path string, enc oruby.Value, block oruby.RPro
 	return ret
 }
 
-func dirExist(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	dir := mrb.FSPath(mrb.GetArgsFirst())
-	if oruby.IsOrbVirtualPath(dir) {
+func dirExist(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	dir, err := rt.FSPath(mrb, mrb.GetArgsFirst())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if rt.IsOrbVirtualPath(dir) {
 		stat, err := mrb.OrbStat(dir)
 		if err != nil {
-			return oruby.False
+			return rt.False
 		}
-		return oruby.Bool(stat.IsDir())
+		return rt.Bool(stat.IsDir())
 	}
 	stat, err := os.Stat(dir)
 	if err != nil {
-		return oruby.False
+		return rt.False
 	}
-	return oruby.Bool(stat.IsDir())
+	return rt.Bool(stat.IsDir())
 }
 
-func dirIsEmpty(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirIsEmpty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	if strings.ContainsRune(arg.String(), 0) {
 		return mrb.EArgumentError().Raise("string contains null byte")
 	}
-	dir := mrb.FSPath(arg)
-	if oruby.IsOrbVirtualPath(dir) {
+	dir, err := rt.FSPath(mrb, arg)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		return oruby.Bool(len(entries) == 0)
+		return rt.Bool(len(entries) == 0)
 	}
 
 	f, err := os.Open(dir)
@@ -692,14 +706,14 @@ func dirIsEmpty(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	files, err := f.Readdirnames(1)
 	_ = f.Close()
 
-	return oruby.Bool(err == io.EOF && len(files) == 0)
+	return rt.Bool(err == io.EOF && len(files) == 0)
 }
 
-func dirCloseRaw(mrb *oruby.MrbState, self oruby.Value) error {
+func dirCloseRaw(mrb *rt.MrbState, self rt.Value) error {
 	if mrb.GetIV(self, "@closed").Bool() {
 		return nil
 	}
-	mrb.SetIV(self, "@closed", true)
+	rt.SetIV(mrb, self, "@closed", rt.True)
 	f, _ := mrb.Data(self).(*os.File)
 	if f != nil {
 		return f.Close()
@@ -707,18 +721,18 @@ func dirCloseRaw(mrb *oruby.MrbState, self oruby.Value) error {
 	return nil
 }
 
-func dirClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err := dirCloseRaw(mrb, self); err != nil {
 		return raiseDirErrno(mrb, err, "closedir")
 	}
 	return mrb.NilValue()
 }
 
-func dirCollectChildren(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirCollectChildren(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if _, err := dirFile(mrb, self); err != nil {
 		return raiseDirError(mrb, err)
 	}
-	ret, _ := mrb.FuncallWithBlock(mrb.ClassOf(self), oruby.Sym_children, mrb.GetIV(self, "@path"))
+	ret, _ := rt.FuncallWithBlock(mrb, mrb.ClassOf(self).Value(), "children", mrb.GetIV(self, "@path"))
 	if enc := mrb.GetIV(self, "@encoding"); !enc.IsNil() && ret.Value().IsArray() {
 		entryEncoding(mrb, ret.Value(), enc)
 	}
@@ -727,38 +741,38 @@ func dirCollectChildren(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // entryEncoding gives the names in ary encoding enc (an Encoding or a
 // name), or Encoding.default_internal when enc is nil
-func entryEncoding(mrb *oruby.MrbState, ary, enc oruby.Value) {
+func entryEncoding(mrb *rt.MrbState, ary, enc rt.Value) {
 	if enc.IsNil() {
-		if mrb.RespondTo(mrb.EncodingClass(), oruby.Sym_default_internal) {
-			if e, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_default_internal); err == nil {
+		if mrb.RespondTo(mrb.EncodingClass().Value(), mrb.Intern("default_internal")) {
+			if e, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "default_internal"); err == nil {
 				enc = e.Value()
 			}
 		}
 		if enc.IsNil() {
 			return
 		}
-	} else if !enc.IsData() {
-		e, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_find, enc)
+	} else if !(enc.Type() == rt.MrbTTCData) {
+		e, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "find", enc)
 		if err != nil {
 			return
 		}
 		enc = e.Value()
 	}
-	for i := 0; i < oruby.RArrayLen(ary); i++ {
-		_, _ = mrb.Funcall(mrb.AryEntry(ary, i), oruby.Sym_force_encoding, enc)
+	for i := 0; i < rt.RArrayLen(ary); i++ {
+		_, _ = rt.Funcall(mrb, mrb.AryEntry(ary, i), "force_encoding", enc)
 	}
 }
 
-func dirPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.GetIV(self, "@path")
 }
 
-func dirInspect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := fmt.Sprintf("#<Dir:%v>", mrb.GetIV(self, "@path"))
 	return mrb.StrNew(s)
 }
 
-func dirSetPos(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirSetPos(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	f, err := dirFile(mrb, self)
 	if err != nil {
 		return raiseDirError(mrb, err)
@@ -776,7 +790,7 @@ func dirSetPos(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return newPos
 	} else if delta < 0 {
 		dirRewind(mrb, self)
-		if mrb.Exc() != nil {
+		if rt.HasExc(mrb) {
 			return mrb.NilValue()
 		}
 		f, _ = mrb.Data(self).(*os.File)
@@ -795,30 +809,30 @@ func dirSetPos(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			}
 		}
 		if skip > 0 {
-			_, err := f.Readdirnames(skip)
+			_, err := f.Readdirnames(int(skip))
 			if err != nil && err != io.EOF {
 				return mrb.SysFail(err)
 			}
 		}
 	}
 
-	mrb.SetIV(self, "@pos", newPos)
+	rt.SetIV(mrb, self, "@pos", newPos)
 	return newPos
 }
 
-func dirSeek(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirSeek(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	dirSetPos(mrb, self)
 	return self
 }
 
-func dirTell(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirTell(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if _, err := dirFile(mrb, self); err != nil {
 		return raiseDirError(mrb, err)
 	}
 	return mrb.GetIV(self, "@pos")
 }
 
-func dirRewind(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirRewind(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	f, err := dirFile(mrb, self)
 	if err != nil {
 		return raiseDirError(mrb, err)
@@ -826,18 +840,22 @@ func dirRewind(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	pathVal := mrb.GetIV(self, "@path")
 	if !pathVal.IsNil() {
 		_ = f.Close()
-		f, err = os.Open(mrb.FSPath(pathVal))
+		p, err := rt.FSPath(mrb, pathVal)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		f, err = os.Open(p)
 		if err != nil {
 			return mrb.SysFail(err)
 		}
 		mrb.DataSetInterface(self, f)
 	}
 
-	mrb.SetIV(self, "@pos", 0)
+	rt.SetIV(mrb, self, "@pos", rt.Int(0))
 	return self
 }
 
-func dirReadOne(mrb *oruby.MrbState, self oruby.Value) (oruby.Value, bool, error) {
+func dirReadOne(mrb *rt.MrbState, self rt.Value) (rt.Value, bool, error) {
 	f, err := dirFile(mrb, self)
 	if err != nil {
 		return mrb.NilValue(), false, err
@@ -860,7 +878,7 @@ func dirReadOne(mrb *oruby.MrbState, self oruby.Value) (oruby.Value, bool, error
 		ret = files[len(files)-1]
 	}
 
-	mrb.SetIV(self, "@pos", pos+1)
+	rt.SetIV(mrb, self, "@pos", rt.Int(int(pos+1)))
 	extEnc, explicit, err := resolveDirEncoding(mrb, mrb.GetIV(self, "@encoding"))
 	if err != nil {
 		return mrb.NilValue(), false, err
@@ -868,7 +886,7 @@ func dirReadOne(mrb *oruby.MrbState, self oruby.Value) (oruby.Value, bool, error
 	return encodeDirEntry(mrb, ret, extEnc, explicit), true, nil
 }
 
-func dirRead(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	v, ok, err := dirReadOne(mrb, self)
 	if err != nil {
 		return raiseDirError(mrb, err)
@@ -879,7 +897,7 @@ func dirRead(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return v
 }
 
-func dirEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirEach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	block := mrb.GetArgsBlock()
 	if block.IsNil() {
 		return mrb.Call(self, "to_enum", mrb.GetMID())
@@ -889,7 +907,7 @@ func dirEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	if mrb.GetIV(self, "@pos").Int() > 0 {
 		dirRewind(mrb, self)
-		if mrb.Exc() != nil {
+		if rt.HasExc(mrb) {
 			return mrb.NilValue()
 		}
 	}
@@ -901,15 +919,14 @@ func dirEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if !ok {
 			break
 		}
-		_ = mrb.Yield(block, v)
-		if mrb.Exc() != nil {
-			return mrb.NilValue()
+		if _, yerr := rt.Yield1(mrb, block, v); yerr != nil {
+			return mrb.RaiseError(yerr)
 		}
 	}
 	return self
 }
 
-func dirEachChild(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirEachChild(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	block := mrb.GetArgsBlock()
 	if block.IsNil() {
 		return mrb.Call(self, "to_enum", mrb.GetMID())
@@ -919,7 +936,7 @@ func dirEachChild(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	if mrb.GetIV(self, "@pos").Int() > 0 {
 		dirRewind(mrb, self)
-		if mrb.Exc() != nil {
+		if rt.HasExc(mrb) {
 			return mrb.NilValue()
 		}
 	}
@@ -935,17 +952,16 @@ func dirEachChild(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if s == "." || s == ".." {
 			continue
 		}
-		_ = mrb.Yield(block, v)
-		if mrb.Exc() != nil {
-			return mrb.NilValue()
+		if _, yerr := rt.Yield1(mrb, block, v); yerr != nil {
+			return mrb.RaiseError(yerr)
 		}
 	}
 	return self
 }
 
-func eachName(mrb *oruby.MrbState, dir string, skipDots bool, f func(s string) error) error {
+func eachName(mrb *rt.MrbState, dir string, skipDots bool, f func(s string) error) error {
 	var names []string
-	if oruby.IsOrbVirtualPath(dir) {
+	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {
 			return err

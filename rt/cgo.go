@@ -12,6 +12,8 @@ type (
 	MrbValue  = oruby.MrbValue
 	RClass    = oruby.RClass
 	RHash     = oruby.RHash
+	RProc     = oruby.RProc
+	RubyError = oruby.RubyError
 	MrbAspec  = oruby.MrbAspec
 	MrbFuncT  = oruby.MrbFuncT
 	MrbSym    = oruby.MrbSym
@@ -30,13 +32,18 @@ const (
 	MrbTTObject    = oruby.MrbTTObject
 	MrbTTClass     = oruby.MrbTTClass
 	MrbTTModule    = oruby.MrbTTModule
+	MrbTTSClass    = oruby.MrbTTSClass
 	MrbTTHash      = oruby.MrbTTHash
 	MrbTTCData     = oruby.MrbTTCData
 	MrbTTArray     = oruby.MrbTTArray
 	MrbTTRange     = oruby.MrbTTRange
 	MrbTTString    = oruby.MrbTTString
+	MrbTTStruct    = oruby.MrbTTStruct
+	MrbTTIStruct   = oruby.MrbTTIStruct
 	MrbTTBigInt    = oruby.MrbTTBigInt
 	MrbTTException = oruby.MrbTTException
+	MrbTTProc      = oruby.MrbTTProc
+	MrbTTCptr      = oruby.MrbTTCptr
 	MrbTTUndef     = oruby.MrbTTUndef
 
 	AotIdxHashAref = oruby.AotIdxHashAref
@@ -49,6 +56,7 @@ const (
 
 var (
 	Nil   = oruby.Nil
+	True  = oruby.True
 	False = oruby.False
 )
 
@@ -91,13 +99,54 @@ func ERangeError(format string, args ...interface{}) error {
 func EIndexError(format string, args ...interface{}) error {
 	return oruby.EIndexError(format, args...)
 }
+func EError(cls, format string, args ...interface{}) error {
+	return oruby.EError(cls, format, args...)
+}
+func EFrozenError(format string, args ...interface{}) error {
+	return oruby.EFrozenError(format, args...)
+}
+func ERuntimeError(format string, args ...interface{}) error {
+	return oruby.ERuntimeError(format, args...)
+}
+func ENoMethodError(format string, args ...interface{}) error {
+	return oruby.ENoMethodError(format, args...)
+}
 
 func MrbFixnum(v MrbValue) int        { return oruby.MrbFixnum(v) }
 func MrbFixnumValue(n int) Value      { return oruby.MrbFixnumValue(n) }
+func MrbFloat(v MrbValue) float64     { return float64(oruby.MrbFloat(v)) }
 func MrbSymbol(v MrbValue) MrbSym     { return oruby.MrbSymbol(v) }
 func RArraySlice(v Value) []Value     { return oruby.RArraySlice(v) }
 func RArrayLen(v Value) int           { return oruby.RArrayLen(v) }
 func RHashEntries(v Value) [][2]Value { return oruby.RHashEntries(v) }
+func AsHash(mrb *MrbState, v Value) RHash {
+	if v.Type() != MrbTTHash {
+		return RHash{}
+	}
+	h, _ := mrb.EnsureHashType(v)
+	return h
+}
+func MrbRHashProcDefaultP(v Value) bool { return oruby.MrbRHashProcDefaultP(v) }
+func HasBasic(v Value) bool             { return v.HasBasic() }
+func IsFrozen(v Value) bool             { return v.Frozen() }
+func SetFrozen(v Value, frozen bool) {
+	if v.HasBasic() {
+		v.RBasic().SetFrozen(frozen)
+	}
+}
+func RStringLen(v Value) int               { return oruby.RStringLen(v) }
+func MrbStringP(v Value) bool              { return oruby.MrbStringP(v) }
+func RStringMem(v Value) (*byte, int)      { return oruby.RStringMem(v) }
+func AryPush(mrb *MrbState, a, v Value)    { mrb.AryPush(a, v) }
+func Inspect(mrb *MrbState, v Value) Value { return mrb.Inspect(v) }
+func ConstDefined(mrb *MrbState, c RClass, sym MrbSym) bool {
+	return mrb.ConstDefined(c, sym)
+}
+func ConstGet(mrb *MrbState, c RClass, sym MrbSym) Value {
+	return mrb.ConstGet(c, sym)
+}
+func HasExc(mrb *MrbState) bool { return mrb.Exc() != nil }
+func ClearExc(mrb *MrbState)    { mrb.SetExc(nil) }
 func MrbSetInstanceTT(c RClass, tt Type) {
 	oruby.MrbSetInstanceTT(c, tt)
 }
@@ -106,7 +155,46 @@ func RegisterRegexpRangeValidator(fn func(source string, extended bool) error) {
 	oruby.RegisterRegexpRangeValidator(fn)
 }
 func Yield1(mrb *MrbState, blk MrbValue, arg MrbValue) (Value, error) {
-	return mrb.Yield(blk, arg), nil
+	return mrb.YieldE(blk, arg)
+}
+func YieldArgv(mrb *MrbState, blk Value, args []Value) (Value, error) {
+	vals := make([]interface{}, len(args))
+	for i, a := range args {
+		vals[i] = a
+	}
+	return mrb.YieldArgv(blk, vals...), nil
+}
+func FSPath(mrb *MrbState, v Value) (string, error) {
+	return mrb.FSPath(v), nil
+}
+func GetArgsKwHash(mrb *MrbState) RHash {
+	_, kw, _ := mrb.GetAllArgs()
+	return kw
+}
+func ObjNew(mrb *MrbState, c RClass, args ...interface{}) (Value, error) {
+	v, err := mrb.ObjNew(c, args...)
+	return v.Value(), err
+}
+func SetIV(mrb *MrbState, obj Value, name string, val interface{}) {
+	mrb.SetIV(obj, name, val)
+}
+func YieldE(mrb *MrbState, blk Value, args ...interface{}) (Value, error) {
+	if len(args) == 1 {
+		if mv, ok := args[0].(MrbValue); ok {
+			return mrb.YieldE(blk, mv)
+		}
+	}
+	v := mrb.YieldArgv(blk, args...)
+	return v, mrb.Err()
+}
+func Uintptr(v Value) uintptr {
+	return v.Uintptr()
+}
+func ErrClassName(mrb *MrbState, err error) string {
+	if re, ok := err.(*oruby.RubyError); ok {
+		return re.Class
+	}
+	return ""
 }
 func Funcall(mrb *MrbState, self Value, name string, args ...interface{}) (Value, error) {
 	return mrb.Funcall(self, mrb.Intern(name), args...)

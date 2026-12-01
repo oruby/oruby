@@ -1,7 +1,7 @@
 package file
 
 import (
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"os"
 )
 
@@ -15,14 +15,14 @@ const (
 	fnmGlobNosort = 0x40
 )
 
-func initFileConsts(mrb *oruby.MrbState, cIO, fileClass oruby.RClass) oruby.RClass {
+func initFileConsts(mrb *rt.MrbState, cIO, fileClass rt.RClass) rt.RClass {
 	stdin := mrb.DataWrapInterface(cIO, os.Stdin).Value()
 	stdout := mrb.DataWrapInterface(cIO, os.Stdout).Value()
 	stderr := mrb.DataWrapInterface(cIO, os.Stderr).Value()
 
-	mrb.SetIV(stdin, "@__oruby_path", mrb.StrNew("<STDIN>"))
-	mrb.SetIV(stdout, "@__oruby_path", mrb.StrNew("<STDOUT>"))
-	mrb.SetIV(stderr, "@__oruby_path", mrb.StrNew("<STDERR>"))
+	rt.SetIV(mrb, stdin, "@__oruby_path", mrb.StrNew("<STDIN>"))
+	rt.SetIV(mrb, stdout, "@__oruby_path", mrb.StrNew("<STDOUT>"))
+	rt.SetIV(mrb, stderr, "@__oruby_path", mrb.StrNew("<STDERR>"))
 
 	mrb.DefineGlobalConst("STDIN", stdin)
 	mrb.DefineGlobalConst("STDOUT", stdout)

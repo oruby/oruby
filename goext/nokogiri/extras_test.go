@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package nokogiri_test
 
 import (
@@ -6,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/oruby/oruby"
-	_ "github.com/oruby/oruby/goext/nokogiri"
 	_ "github.com/oruby/oruby/gem/stdlib"
+	_ "github.com/oruby/oruby/goext/nokogiri"
 )
 
 func TestBuilderNamespacesAndSaveOptions(t *testing.T) {

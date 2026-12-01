@@ -7,7 +7,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 // The read buffer of an IO, as MRI's io.c keeps one (rbuf): bytes read ahead
@@ -23,8 +23,8 @@ import (
 
 const rbufChunk = 8192
 
-func rbufSym(mrb *oruby.MrbState) oruby.MrbSym { return mrb.Intern("__oruby_rbuf") }
-func rposSym(mrb *oruby.MrbState) oruby.MrbSym { return mrb.Intern("__oruby_rpos") }
+func rbufSym(mrb *rt.MrbState) rt.MrbSym { return mrb.Intern("__oruby_rbuf") }
+func rposSym(mrb *rt.MrbState) rt.MrbSym { return mrb.Intern("__oruby_rpos") }
 
 // The buffer is a String and an offset into it: taking bytes moves the
 // offset, so a byte at a time does not copy the rest; a refill or a
@@ -32,15 +32,15 @@ func rposSym(mrb *oruby.MrbState) oruby.MrbSym { return mrb.Intern("__oruby_rpos
 
 // rbufView: the unread bytes, a view into the String (valid until the next
 // change of the buffer), or nil
-func rbufView(mrb *oruby.MrbState, self oruby.Value) []byte {
+func rbufView(mrb *rt.MrbState, self rt.Value) []byte {
 	v := mrb.IVGet(self, rbufSym(mrb))
 	if !v.IsString() {
 		return nil
 	}
-	p, n := oruby.RStringMem(v)
+	p, n := rt.RStringMem(v)
 	pos := 0
 	if pv := mrb.IVGet(self, rposSym(mrb)); pv.IsInteger() {
-		pos = pv.Int()
+		pos = int(pv.Int())
 	}
 	if pos >= n {
 		return nil
@@ -49,11 +49,11 @@ func rbufView(mrb *oruby.MrbState, self oruby.Value) []byte {
 }
 
 // rbufGet: a copy of the unread bytes
-func rbufGet(mrb *oruby.MrbState, self oruby.Value) []byte {
+func rbufGet(mrb *rt.MrbState, self rt.Value) []byte {
 	return append([]byte(nil), rbufView(mrb, self)...)
 }
 
-func rbufSet(mrb *oruby.MrbState, self oruby.Value, b []byte) {
+func rbufSet(mrb *rt.MrbState, self rt.Value, b []byte) {
 	if len(b) == 0 {
 		if mrb.IVDefined(self, rbufSym(mrb)) {
 			_ = mrb.IVSet(self, rbufSym(mrb), mrb.NilValue())
@@ -62,30 +62,30 @@ func rbufSet(mrb *oruby.MrbState, self oruby.Value, b []byte) {
 		return
 	}
 	_ = mrb.IVSet(self, rbufSym(mrb), mrb.BytesValue(b))
-	_ = mrb.IVSet(self, rposSym(mrb), mrb.FixnumValue(0))
+	_ = mrb.IVSet(self, rposSym(mrb), rt.Int(int(0)))
 }
 
 // rbufTake consumes n buffered bytes
-func rbufTake(mrb *oruby.MrbState, self oruby.Value, n int) {
+func rbufTake(mrb *rt.MrbState, self rt.Value, n int) {
 	v := mrb.IVGet(self, rbufSym(mrb))
 	if !v.IsString() || n <= 0 {
 		return
 	}
-	_, size := oruby.RStringMem(v)
+	_, size := rt.RStringMem(v)
 	pos := 0
 	if pv := mrb.IVGet(self, rposSym(mrb)); pv.IsInteger() {
-		pos = pv.Int()
+		pos = int(pv.Int())
 	}
 	pos += n
 	if pos >= size {
 		rbufSet(mrb, self, nil)
 		return
 	}
-	_ = mrb.IVSet(self, rposSym(mrb), mrb.FixnumValue(pos))
+	_ = mrb.IVSet(self, rposSym(mrb), rt.Int(int(pos)))
 }
 
-func rubyBytesOf(v oruby.Value) []byte {
-	p, n := oruby.RStringMem(v)
+func rubyBytesOf(v rt.Value) []byte {
+	p, n := rt.RStringMem(v)
 	if n == 0 {
 		return nil
 	}
@@ -93,12 +93,12 @@ func rubyBytesOf(v oruby.Value) []byte {
 }
 
 // rbufLen: how many bytes are buffered
-func rbufLen(mrb *oruby.MrbState, self oruby.Value) int {
+func rbufLen(mrb *rt.MrbState, self rt.Value) int {
 	return len(rbufView(mrb, self))
 }
 
 // rbufUnread pushes b back in front of the buffered bytes
-func rbufUnread(mrb *oruby.MrbState, self oruby.Value, b []byte) {
+func rbufUnread(mrb *rt.MrbState, self rt.Value, b []byte) {
 	if len(b) == 0 {
 		return
 	}
@@ -107,7 +107,7 @@ func rbufUnread(mrb *oruby.MrbState, self oruby.Value, b []byte) {
 
 // rbufDrop forgets the read-ahead, putting the descriptor back where the
 // program is (before a write or a seek)
-func rbufDrop(mrb *oruby.MrbState, self oruby.Value) {
+func rbufDrop(mrb *rt.MrbState, self rt.Value) {
 	n := rbufLen(mrb, self)
 	if n == 0 {
 		return
@@ -120,14 +120,14 @@ func rbufDrop(mrb *oruby.MrbState, self oruby.Value) {
 
 // ResetReadBuffer discards what self has buffered (reopen gives it another
 // stream)
-func ResetReadBuffer(mrb *oruby.MrbState, self oruby.Value) { rbufSet(mrb, self, nil) }
+func ResetReadBuffer(mrb *rt.MrbState, self rt.Value) { rbufSet(mrb, self, nil) }
 
 // DropReadBuffer gives the read-ahead back to the descriptor (before another
 // IO takes it over)
-func DropReadBuffer(mrb *oruby.MrbState, self oruby.Value) { rbufDrop(mrb, self) }
+func DropReadBuffer(mrb *rt.MrbState, self rt.Value) { rbufDrop(mrb, self) }
 
 // ioBuffered is IO#__oruby_buffered?: bytes are read ahead or pushed back
-func ioBuffered(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioBuffered(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.BoolValue(rbufLen(mrb, self) > 0)
 }
 
@@ -136,40 +136,40 @@ func SetCloseOnExec(f *os.File, on bool) error { return setCloseOnExec(f, on) }
 
 // streamReader reads an IO through its buffer
 type streamReader struct {
-	mrb  *oruby.MrbState
-	self oruby.Value
+	mrb  *rt.MrbState
+	self rt.Value
 	r    io.Reader
 }
 
 // ioReader is the reader of self, or an IOError for a stream not open for
 // reading
-func ioReader(mrb *oruby.MrbState, self oruby.Value) (*streamReader, error) {
+func ioReader(mrb *rt.MrbState, self rt.Value) (*streamReader, error) {
 	data := mrb.Data(self)
 	if data == nil || isClosed(mrb, self) {
-		return nil, oruby.EError("IOError", "closed stream")
+		return nil, rt.EError("IOError", "closed stream")
 	}
 	r, ok := data.(io.Reader)
 	if !ok || r == nil || !rubyReadable(mrb, self) {
-		return nil, oruby.EError("IOError", "not opened for reading")
+		return nil, rt.EError("IOError", "not opened for reading")
 	}
 	return &streamReader{mrb, self, interruptible(mrb, r)}, nil
 }
 
 // rubyReadable asks the Ruby side (33_io_encoding.rb) about the open mode;
 // without one the descriptor decides
-func rubyReadable(mrb *oruby.MrbState, self oruby.Value) bool {
+func rubyReadable(mrb *rt.MrbState, self rt.Value) bool {
 	if !mrb.RespondTo(self, mrb.Intern("__oruby_readable?")) {
 		return true
 	}
-	v, err := mrb.Funcall(self, mrb.Intern("__oruby_readable?"))
+	v, err := rt.Funcall(mrb, self, "__oruby_readable?")
 	return err != nil || v.Bool()
 }
 
-func rubyWritable(mrb *oruby.MrbState, self oruby.Value) bool {
+func rubyWritable(mrb *rt.MrbState, self rt.Value) bool {
 	if !mrb.RespondTo(self, mrb.Intern("__oruby_writable?")) {
 		return true
 	}
-	v, err := mrb.Funcall(self, mrb.Intern("__oruby_writable?"))
+	v, err := rt.Funcall(mrb, self, "__oruby_writable?")
 	return err != nil || v.Bool()
 }
 
@@ -357,10 +357,10 @@ func mapReadErr(err error) error {
 		return err
 	}
 	if errors.Is(err, os.ErrClosed) {
-		return oruby.EError("IOError", "stream closed in another thread")
+		return rt.EError("IOError", "stream closed in another thread")
 	}
 	if errors.Is(err, syscall.EBADF) {
-		return oruby.EError("IOError", "not opened for reading")
+		return rt.EError("IOError", "not opened for reading")
 	}
 	return err
 }

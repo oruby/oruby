@@ -7,8 +7,8 @@ import (
 	"os/exec"
 
 	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
 	_ "github.com/oruby/oruby/gem/io" // the "io" gem popen extends
+	"github.com/oruby/oruby/gem/rb"
 )
 
 //go:embed popen.rb

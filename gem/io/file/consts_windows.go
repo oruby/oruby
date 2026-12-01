@@ -2,7 +2,7 @@ package file
 
 var fnmSyscase = 0x08
 
-func initPlatformConsts(consts oruby.RClass) {
+func initPlatformConsts(consts rt.RClass) {
 	consts.Const("ALT_SEPARATOR", os.PathSeparator)
 
 	consts.Const("NONBLOCK", syscall.O_NONBLOCK)

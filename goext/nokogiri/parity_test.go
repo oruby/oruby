@@ -1,11 +1,13 @@
+//go:build !oruby_pure
+
 package nokogiri_test
 
 import (
 	"testing"
 
 	"github.com/oruby/oruby"
-	_ "github.com/oruby/oruby/goext/nokogiri"
 	_ "github.com/oruby/oruby/gem/stdlib"
+	_ "github.com/oruby/oruby/goext/nokogiri"
 )
 
 func TestEncodingTranscodingParity(t *testing.T) {

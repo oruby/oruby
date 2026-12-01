@@ -8,13 +8,13 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/oruby/oruby"
 	gemIO "github.com/oruby/oruby/gem/io"
+	rt "github.com/oruby/oruby/rt"
 	"golang.org/x/sys/unix"
 )
 
-func initIOMethods(mrb *oruby.MrbState) oruby.RClass {
-	cIO := mrb.Class("IO")
+func initIOMethods(mrb *rt.MrbState) rt.RClass {
+	cIO := mrb.ClassGet("IO")
 	cIO.DefineClassMethod("sysopen", ioSysopen, mrb.ArgsArg(1, 2))
 	cIO.DefineClassMethod("_binread", ioBinreadInternal, mrb.ArgsArg(1, 2))
 	cIO.DefineClassMethod("_read", ioReadInternal, mrb.ArgsArg(1, 3))
@@ -23,7 +23,7 @@ func initIOMethods(mrb *oruby.MrbState) oruby.RClass {
 	cIO.DefineMethod("__oruby_reopen_io", ioReopenIO, mrb.ArgsReq(1))
 	cIO.DefineMethod("__oruby_reopen_path", ioReopenPath, mrb.ArgsReq(3))
 
-	_, err := mrb.Eval(`
+	err := evalFileHelper(mrb, "io_rw", `
 class IO
   def self.binread(*args)
     if args.length < 1 || args.length > 3
@@ -88,7 +88,7 @@ end
 //	this method returns int; MRI closes fd when returned variablee is GC-ed
 //	mruby Int/Fixnum is not in GC arena.
 //	mruby DATA structure does get free
-func ioSysopen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioSysopen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	path := args.Item(0)
 	mode := args.Item(1)
@@ -103,23 +103,27 @@ func ioSysopen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		flags = os.O_RDONLY
 	}
 
-	f, err := platformOpenFile(mrb.FSPath(path.Value()), flags, os.FileMode(perm))
+	p, err := rt.FSPath(mrb, path.Value())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	f, err := platformOpenFile(p, flags, os.FileMode(perm))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
 
-	return mrb.FixnumValue(int(f))
+	return rt.Int(int(int(f)))
 }
 
-func binaryStringValue(mrb *oruby.MrbState, buf []byte) oruby.Value {
+func binaryStringValue(mrb *rt.MrbState, buf []byte) rt.Value {
 	v := mrb.BytesValue(buf)
-	if mrb.RespondTo(v, oruby.Sym_force_encoding) {
+	if mrb.RespondTo(v, mrb.Intern("force_encoding")) {
 		modEnc := mrb.EncodingClass()
-		if !modEnc.IsNil() && mrb.ConstDefined(modEnc, oruby.Sym_BINARY) {
-			binEnc := mrb.ConstGet(modEnc, oruby.Sym_BINARY)
-			mrb.Funcall(v, oruby.Sym_force_encoding, binEnc)
+		if !modEnc.IsNil() && rt.ConstDefined(mrb, modEnc, mrb.Intern("BINARY")) {
+			binEnc := rt.ConstGet(mrb, modEnc, mrb.Intern("BINARY"))
+			_, _ = rt.Funcall(mrb, v, "force_encoding", binEnc)
 		} else {
-			mrb.Funcall(v, oruby.Sym_force_encoding, mrb.StringValue("ASCII-8BIT"))
+			_, _ = rt.Funcall(mrb, v, "force_encoding", mrb.StringValue("ASCII-8BIT"))
 		}
 	}
 	return v
@@ -143,7 +147,7 @@ func rwNameLenOffset(name string, offset int64, length *int64) (*os.File, error)
 	return f, nil
 }
 
-func ioBinreadInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioBinreadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rawArgs := mrb.GetArgs().Slice()
 	if len(rawArgs) < 1 {
 		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments (given 0, expected 1..3)")
@@ -179,7 +183,7 @@ func ioBinreadInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if v, ok := mrb.OrbRelativePath(name); ok {
 		name = v
 	}
-	if oruby.IsOrbVirtualPath(name) {
+	if rt.IsOrbVirtualPath(name) {
 		data, ok := mrb.OrbReadAsset(name)
 		if !ok {
 			return mrb.SysFail(&os.PathError{Op: "open", Path: name, Err: syscall.ENOENT})
@@ -233,7 +237,7 @@ func ioBinreadInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return binaryStringValue(mrb, buf[:n])
 }
 
-func ioReadInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioReadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rawArgs := mrb.GetArgs().Slice()
 	if len(rawArgs) < 1 {
 		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments (given 0, expected 1..4)")
@@ -266,11 +270,11 @@ func ioReadInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 
-	var opts oruby.Value
+	var opts rt.Value
 	if len(rawArgs) >= 4 && !rawArgs[3].IsNil() {
 		opts = rawArgs[3]
-		if opts.Type() == oruby.MrbTTHash {
-			modeVal := mrb.HashGet(opts, mrb.SymbolValue(oruby.Sym_mode))
+		if opts.Type() == rt.MrbTTHash {
+			modeVal := mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("mode")))
 			if modeVal.IsNil() {
 				modeVal = mrb.HashGet(opts, mrb.StringValue("mode"))
 			}
@@ -288,7 +292,7 @@ func ioReadInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if v, ok := mrb.OrbRelativePath(name); ok {
 		name = v
 	}
-	if oruby.IsOrbVirtualPath(name) {
+	if rt.IsOrbVirtualPath(name) {
 		data, ok := mrb.OrbReadAsset(name)
 		if !ok {
 			return mrb.SysFail(&os.PathError{Op: "open", Path: name, Err: syscall.ENOENT})
@@ -342,32 +346,32 @@ func ioReadInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 	ret := mrb.StrNew(string(buf[:n]))
 	if hasLength {
-		if mrb.RespondTo(ret, oruby.Sym_force_encoding) {
+		if mrb.RespondTo(ret, mrb.Intern("force_encoding")) {
 			modEnc := mrb.EncodingClass()
-			if !modEnc.IsNil() && mrb.ConstDefined(modEnc, oruby.Sym_BINARY) {
-				binEnc := mrb.ConstGet(modEnc, oruby.Sym_BINARY)
-				mrb.Funcall(ret, oruby.Sym_force_encoding, binEnc)
+			if !modEnc.IsNil() && rt.ConstDefined(mrb, modEnc, mrb.Intern("BINARY")) {
+				binEnc := rt.ConstGet(mrb, modEnc, mrb.Intern("BINARY"))
+				_, _ = rt.Funcall(mrb, ret, "force_encoding", binEnc)
 			}
 		}
-	} else if !opts.IsNil() && opts.Type() == oruby.MrbTTHash {
-		encVal := mrb.HashGet(opts, mrb.SymbolValue(oruby.Sym_encoding))
+	} else if !opts.IsNil() && opts.Type() == rt.MrbTTHash {
+		encVal := mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("encoding")))
 		if encVal.IsNil() {
 			encVal = mrb.HashGet(opts, mrb.StringValue("encoding"))
 		}
 		if encVal.IsNil() {
-			encVal = mrb.HashGet(opts, mrb.SymbolValue(oruby.Sym_external_encoding))
+			encVal = mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("external_encoding")))
 			if encVal.IsNil() {
 				encVal = mrb.HashGet(opts, mrb.StringValue("external_encoding"))
 			}
 		}
-		if !encVal.IsNil() && mrb.RespondTo(ret, oruby.Sym_force_encoding) {
-			mrb.Funcall(ret, oruby.Sym_force_encoding, encVal)
+		if !encVal.IsNil() && mrb.RespondTo(ret, mrb.Intern("force_encoding")) {
+			_, _ = rt.Funcall(mrb, ret, "force_encoding", encVal)
 		}
 	}
 	return ret
 }
 
-func ioBinwriteInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioBinwriteInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rawArgs := mrb.GetArgs().Slice()
 	if len(rawArgs) < 2 {
 		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments (given 0, expected 2..4)")
@@ -381,10 +385,10 @@ func ioBinwriteInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 	strVal := rawArgs[1]
 	var strBytes []byte
-	if oruby.MrbStringP(strVal) {
+	if rt.MrbStringP(strVal) {
 		strBytes = []byte(mrb.String(strVal))
 	} else {
-		s, err := mrb.Funcall(strVal, oruby.Sym_to_s)
+		s, err := rt.Funcall(mrb, strVal, "to_s")
 		if err != nil {
 			return mrb.Raise(mrb.ETypeError(), "cannot convert to string")
 		}
@@ -403,8 +407,8 @@ func ioBinwriteInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 	if len(rawArgs) >= 4 && !rawArgs[3].IsNil() {
 		opts := rawArgs[3]
-		if opts.Type() == oruby.MrbTTHash {
-			modeVal := mrb.HashGet(opts, mrb.SymbolValue(oruby.Sym_mode))
+		if opts.Type() == rt.MrbTTHash {
+			modeVal := mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("mode")))
 			if modeVal.IsNil() {
 				modeVal = mrb.HashGet(opts, mrb.StringValue("mode"))
 			}
@@ -421,20 +425,20 @@ func ioBinwriteInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 				}
 			}
 
-			flagsVal := mrb.HashGet(opts, mrb.SymbolValue(oruby.Sym_flags))
+			flagsVal := mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("flags")))
 			if flagsVal.IsNil() {
 				flagsVal = mrb.HashGet(opts, mrb.StringValue("flags"))
 			}
-			if !flagsVal.IsNil() && flagsVal.Type() == oruby.MrbTTFixnum {
-				flags |= flagsVal.Int()
+			if !flagsVal.IsNil() && flagsVal.Type() == rt.MrbTTFixnum {
+				flags |= int(flagsVal.Int())
 			}
 
-			permVal := mrb.HashGet(opts, mrb.SymbolValue(oruby.Sym_perm))
+			permVal := mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("perm")))
 			if permVal.IsNil() {
 				permVal = mrb.HashGet(opts, mrb.StringValue("perm"))
 			}
-			if !permVal.IsNil() && permVal.Type() == oruby.MrbTTFixnum {
-				perm = permVal.Int()
+			if !permVal.IsNil() && permVal.Type() == rt.MrbTTFixnum {
+				perm = int(permVal.Int())
 			}
 		}
 	}
@@ -460,25 +464,29 @@ func ioBinwriteInternal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.SysFail(err)
 	}
 
-	return mrb.FixnumValue(n)
+	return rt.Int(int(n))
 }
 
-func fileGetStream(mrb *oruby.MrbState, mode int, item oruby.Value) (interface{}, error) {
+func fileGetStream(mrb *rt.MrbState, mode int, item rt.Value) (interface{}, error) {
 	switch item.Type() {
-	case oruby.MrbTTString:
-		ret, err := os.OpenFile(mrb.FSPath(item), mode, 0666)
+	case rt.MrbTTString:
+		p, err := rt.FSPath(mrb, item)
+		if err != nil {
+			return nil, err
+		}
+		ret, err := os.OpenFile(p, mode, 0666)
 		return ret, err
-	case oruby.MrbTTCData:
+	case rt.MrbTTCData:
 		return mrb.Data(item), nil
 	}
-	return nil, oruby.EArgumentError("IO Stream or name expected")
+	return nil, rt.EArgumentError("IO Stream or name expected")
 }
 
-func fileOpenIO(mrb *oruby.MrbState, fd, mode, opt oruby.Value) (interface{}, error) {
+func fileOpenIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 	var ioObject interface{}
 
 	switch fd.Type() {
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		flags, err := parseFlags(mrb, mode, opt)
 		if err != nil {
 			return nil, err
@@ -488,50 +496,54 @@ func fileOpenIO(mrb *oruby.MrbState, fd, mode, opt oruby.Value) (interface{}, er
 			flags = os.O_RDONLY
 		}
 
-		ioObject, err = os.OpenFile(mrb.FSPath(fd), flags, 0666)
+		p, err := rt.FSPath(mrb, fd)
+		if err != nil {
+			return nil, err
+		}
+		ioObject, err = os.OpenFile(p, flags, 0666)
 		if err != nil {
 			return nil, err
 		}
 		return ioObject, nil
-	case oruby.MrbTTFixnum:
-		if f := gemIO.ClaimPipeFD(fd.Int()); f != nil {
+	case rt.MrbTTFixnum:
+		if f := gemIO.ClaimPipeFD(int(fd.Int())); f != nil {
 			return f, nil // an end of IO.pipe
 		}
 		f := os.NewFile(uintptr(fd.Int()), "fd")
 		if f == nil {
-			return nil, oruby.EArgumentError("invalid file descriptor")
+			return nil, rt.EArgumentError("invalid file descriptor")
 		}
 		return keepFD(f), nil
-	case oruby.MrbTTCptr:
-		f := os.NewFile(fd.Uintptr(), "fd")
+	case rt.MrbTTCptr:
+		f := os.NewFile(rt.Uintptr(fd), "fd")
 		if f == nil {
-			return nil, oruby.EArgumentError("invalid file descriptor")
+			return nil, rt.EArgumentError("invalid file descriptor")
 		}
 		return keepFD(f), nil
-	case oruby.MrbTTCData:
+	case rt.MrbTTCData:
 		ioObject = mrb.Data(fd)
 		switch ioObject.(type) {
 		case io.Reader, io.Writer, *os.File, *io.PipeReader, *io.PipeWriter:
 			return ioObject, nil
 		default:
-			ret, err := mrb.FuncallWithBlock(fd, oruby.Sym_to_io)
+			ret, err := rt.FuncallWithBlock(mrb, fd, "to_io")
 			if err == nil {
 				return mrb.Data(ret), nil
 			}
 		}
-	case oruby.MrbTTObject:
-		ret, err := mrb.FuncallWithBlock(fd, oruby.Sym_to_io)
+	case rt.MrbTTObject:
+		ret, err := rt.FuncallWithBlock(mrb, fd, "to_io")
 		if err == nil {
 			return mrb.Data(ret), nil
 		}
 	}
 
-	return nil, oruby.EArgumentError("First argument must be fd or IO object")
+	return nil, rt.EArgumentError("First argument must be fd or IO object")
 }
 
 // io.__oruby_reopen_io(other): self takes other's stream (MRI's io_reopen):
 // other's descriptor is duplicated onto self's, at other's position
-func ioReopenIO(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioReopenIO(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	other := mrb.GetArgsFirst()
 	f, ok := mrb.Data(self).(*os.File)
 	of, ok2 := mrb.Data(other).(*os.File)
@@ -549,7 +561,7 @@ func ioReopenIO(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if fd > 2 {
 		_ = gemIO.SetCloseOnExec(f, true)
 	}
-	mrb.SetIV(self, "@lineno", 0)
+	rt.SetIV(mrb, self, "@lineno", 0)
 	mrb.ObjSetClass(self, mrb.ObjClass(other))
 	return self
 }
@@ -558,17 +570,17 @@ func ioReopenIO(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // path (MRI's rb_io_reopen). An open IO keeps its descriptor number (the
 // file is duplicated onto it, so exec'd children see it); a closed one gets
 // the new descriptor. mode nil: the IO's own open mode.
-func ioReopenPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioReopenPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	pathV, modeV, optV := mrb.GetArgs3()
 	newPath, err := pathString(mrb, pathV)
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	if modeV.IsNil() && (optV.IsNil() || mrb.HashFetch(optV, oruby.Sym_mode, mrb.NilValue()).IsNil()) {
+	if modeV.IsNil() && (optV.IsNil() || mrb.HashFetch(optV, mrb.SymbolValue(mrb.Intern("mode")), mrb.NilValue()).IsNil()) {
 		modeV, optV = mrb.GetIV(self, "@mode"), mrb.GetIV(self, "@opt")
 	} else {
-		mrb.SetIV(self, "@mode", modeV)
-		mrb.SetIV(self, "@opt", optV)
+		rt.SetIV(mrb, self, "@mode", modeV)
+		rt.SetIV(mrb, self, "@opt", optV)
 	}
 	flags, err := parseFlags(mrb, modeV, optV)
 	if err != nil {
@@ -579,8 +591,8 @@ func ioReopenPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.SysFail(err)
 	}
 	gemIO.ResetReadBuffer(mrb, self)
-	mrb.SetIV(self, "@lineno", 0)
-	mrb.SetIV(self, "@path", pathV)
+	rt.SetIV(mrb, self, "@lineno", 0)
+	rt.SetIV(mrb, self, "@path", pathV)
 
 	f, ok := mrb.Data(self).(*os.File)
 	if ok && f != nil && !mrb.GetIV(self, "@closed").Bool() && gemIO.RawFd(f) >= 0 {
@@ -596,7 +608,7 @@ func ioReopenPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return self
 	}
 	mrb.DataSetInterface(self, nf)
-	mrb.SetIV(self, "@closed", mrb.FalseValue())
+	rt.SetIV(mrb, self, "@closed", mrb.FalseValue())
 	return self
 }
 

@@ -22,6 +22,21 @@ func (b *RBasic) Class() *RClass { return b.c }
 // Frozen reports the frozen flag.
 func (b *RBasic) Frozen() bool { return b.frozen }
 
+// ObjFrozen reports whether v is frozen (immediates are always frozen).
+func ObjFrozen(v Value) bool {
+	if v.Type() < MrbTTObject {
+		return true
+	}
+	return v.basic().frozen
+}
+
+// ObjSetFrozen sets the frozen flag on a heap object.
+func ObjSetFrozen(v Value, frozen bool) {
+	if v.Type() >= MrbTTObject {
+		v.basic().frozen = frozen
+	}
+}
+
 // CheckFrozen returns a FrozenError if v is frozen.
 func (mrb *MrbState) CheckFrozen(v Value) error {
 	if b := v.basic(); b != nil && b.frozen {
@@ -93,6 +108,19 @@ func (mrb *MrbState) IVSet(v Value, k MrbSym, x Value) error {
 	}
 	if b.frozen {
 		return mrb.frozenErr(v)
+	}
+	if b.tt == MrbTTRange {
+		switch mrb.Name(k) {
+		case "begin":
+			v.rng().beg = x
+			return nil
+		case "end":
+			v.rng().end = x
+			return nil
+		case "excl":
+			v.rng().excl = x.Truthy()
+			return nil
+		}
 	}
 	mrb.ivSetBasic(b, k, x)
 	return nil

@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 // ---------------------------------------------------------------------------
@@ -21,7 +21,7 @@ import (
 // evalXPathWithHandler evaluates XPath expressions that invoke custom Ruby
 // handler methods (e.g., `doc.xpath("//li[has_class(., 'active')]", nil, handler)`
 // or `doc.xpath("custom_fn(//p, 'foo')", handler)`).
-func evalXPathWithHandler(mrb *oruby.MrbState, ctx *domNode, expr string, nsMap map[string]string, vars map[string]any, handler oruby.Value) (oruby.Value, bool, error) {
+func evalXPathWithHandler(mrb *rt.MrbState, ctx *domNode, expr string, nsMap map[string]string, vars map[string]any, handler rt.Value) (rt.Value, bool, error) {
 	if handler.IsNil() {
 		return mrb.NilValue(), false, nil
 	}
@@ -155,7 +155,7 @@ func evalXPathWithHandler(mrb *oruby.MrbState, ctx *domNode, expr string, nsMap 
 	return mrb.NilValue(), false, nil
 }
 
-func findCustomPredicate(mrb *oruby.MrbState, s string, handler oruby.Value) (prefix, fnName, argsRaw string, neg bool, suffix string, ok bool) {
+func findCustomPredicate(mrb *rt.MrbState, s string, handler rt.Value) (prefix, fnName, argsRaw string, neg bool, suffix string, ok bool) {
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -188,7 +188,7 @@ func findCustomPredicate(mrb *oruby.MrbState, s string, handler oruby.Value) (pr
 	return "", "", "", false, "", false
 }
 
-func isXPathTruthy(mrb *oruby.MrbState, v oruby.Value) bool {
+func isXPathTruthy(mrb *rt.MrbState, v rt.Value) bool {
 	if v.IsNil() || !v.Bool() {
 		return false
 	}
@@ -196,7 +196,7 @@ func isXPathTruthy(mrb *oruby.MrbState, v oruby.Value) bool {
 		return len(ns.nodes) > 0
 	}
 	if v.IsArray() {
-		return oruby.RArrayLen(v) > 0
+		return rt.RArrayLen(v) > 0
 	}
 	if v.IsString() {
 		return v.String() != ""
@@ -210,7 +210,7 @@ func isXPathTruthy(mrb *oruby.MrbState, v oruby.Value) bool {
 	return true
 }
 
-func invokeXPathHandler(mrb *oruby.MrbState, ctx *domNode, nsMap map[string]string, vars map[string]any, handler oruby.Value, fnName, argsRaw string) (oruby.Value, error) {
+func invokeXPathHandler(mrb *rt.MrbState, ctx *domNode, nsMap map[string]string, vars map[string]any, handler rt.Value, fnName, argsRaw string) (rt.Value, error) {
 	var rubyArgs []any
 	if strings.TrimSpace(argsRaw) != "" {
 		argExprs := splitTopLevel(argsRaw, ',')
@@ -245,7 +245,7 @@ func invokeXPathHandler(mrb *oruby.MrbState, ctx *domNode, nsMap map[string]stri
 			}
 		}
 	}
-	return mrb.Funcall(handler, mrb.Intern(fnName), rubyArgs...)
+	return rt.Funcall(mrb, handler, fnName, rubyArgs...)
 }
 
 func parseTopLevelCall(s string) (name, args string, ok bool) {
@@ -872,12 +872,12 @@ func validateAgainstDTD(dtdText string, doc *domNode) []domError {
 
 // emitStreamingXMLSAX parses XML incrementally using Go's streaming xml.NewDecoder
 // for token-by-token SAX event emission without building a DOM tree.
-func emitStreamingXMLSAX(mrb *oruby.MrbState, handler oruby.Value, src string) error {
+func emitStreamingXMLSAX(mrb *rt.MrbState, handler rt.Value, src string) error {
 	call := func(name string, args ...any) error {
 		if !mrb.RespondTo(handler, mrb.Intern(name)) {
 			return nil
 		}
-		_, err := mrb.Funcall(handler, mrb.Intern(name), args...)
+		_, err := rt.Funcall(mrb, handler, name, args...)
 		return err
 	}
 	if err := call("start_document"); err != nil {
@@ -921,16 +921,16 @@ func emitStreamingXMLSAX(mrb *oruby.MrbState, handler oruby.Value, src string) e
 				mrb.AryPush(p, mrb.StrNew(a.Value))
 				mrb.AryPush(attrsAry, p)
 				if a.Name.Local != "xmlns" && a.Name.Space != "xmlns" && !attrCls.IsNil() {
-					var au oruby.Value = mrb.NilValue()
+					var au rt.Value = mrb.NilValue()
 					if a.Name.Space != "" {
 						au = mrb.StrNew(a.Name.Space)
 					}
-					if obj, err := mrb.Funcall(attrCls, mrb.Intern("new"), mrb.StrNew(a.Name.Local), mrb.NilValue(), au, mrb.StrNew(a.Value)); err == nil {
+					if obj, err := rt.Funcall(mrb, attrCls.Value(), "new", mrb.StrNew(a.Name.Local), mrb.NilValue(), au, mrb.StrNew(a.Value)); err == nil {
 						mrb.AryPush(nsAttrsAry, obj)
 					}
 				}
 			}
-			var uriVal oruby.Value = mrb.NilValue()
+			var uriVal rt.Value = mrb.NilValue()
 			if t.Name.Space != "" {
 				uriVal = mrb.StrNew(t.Name.Space)
 			}
@@ -941,7 +941,7 @@ func emitStreamingXMLSAX(mrb *oruby.MrbState, handler oruby.Value, src string) e
 				return err
 			}
 		case xml.EndElement:
-			var uriVal oruby.Value = mrb.NilValue()
+			var uriVal rt.Value = mrb.NilValue()
 			if t.Name.Space != "" {
 				uriVal = mrb.StrNew(t.Name.Space)
 			}
@@ -998,12 +998,12 @@ func (s *xmlPushScanner) lookupNS(prefix string) string {
 	return ""
 }
 
-func (s *xmlPushScanner) write(mrb *oruby.MrbState, handler oruby.Value, chunk string) error {
+func (s *xmlPushScanner) write(mrb *rt.MrbState, handler rt.Value, chunk string) error {
 	call := func(name string, args ...any) error {
 		if !mrb.RespondTo(handler, mrb.Intern(name)) {
 			return nil
 		}
-		_, err := mrb.Funcall(handler, mrb.Intern(name), args...)
+		_, err := rt.Funcall(mrb, handler, name, args...)
 		return err
 	}
 	if !s.started {
@@ -1016,12 +1016,12 @@ func (s *xmlPushScanner) write(mrb *oruby.MrbState, handler oruby.Value, chunk s
 	return s.drain(mrb, handler, call, false)
 }
 
-func (s *xmlPushScanner) finish(mrb *oruby.MrbState, handler oruby.Value) error {
+func (s *xmlPushScanner) finish(mrb *rt.MrbState, handler rt.Value) error {
 	call := func(name string, args ...any) error {
 		if !mrb.RespondTo(handler, mrb.Intern(name)) {
 			return nil
 		}
-		_, err := mrb.Funcall(handler, mrb.Intern(name), args...)
+		_, err := rt.Funcall(mrb, handler, name, args...)
 		return err
 	}
 	if !s.started {
@@ -1040,7 +1040,7 @@ func (s *xmlPushScanner) finish(mrb *oruby.MrbState, handler oruby.Value) error 
 	return nil
 }
 
-func (s *xmlPushScanner) drain(mrb *oruby.MrbState, handler oruby.Value, call func(string, ...any) error, eof bool) error {
+func (s *xmlPushScanner) drain(mrb *rt.MrbState, handler rt.Value, call func(string, ...any) error, eof bool) error {
 	attrCls := rb.ClassPath(mrb, "Nokogiri::XML::SAX::Parser::Attribute")
 	for len(s.buf) > 0 {
 		lt := strings.IndexByte(s.buf, '<')
@@ -1172,7 +1172,7 @@ func (s *xmlPushScanner) drain(mrb *oruby.MrbState, handler oruby.Value, call fu
 			s.buf = s.buf[gt+1:]
 			pref, local := splitQName(qname)
 			uri := s.lookupNS(pref)
-			var prefVal, uriVal oruby.Value = mrb.NilValue(), mrb.NilValue()
+			var prefVal, uriVal rt.Value = mrb.NilValue(), mrb.NilValue()
 			if pref != "" {
 				prefVal = mrb.StrNew(pref)
 			}
@@ -1235,20 +1235,20 @@ func (s *xmlPushScanner) drain(mrb *oruby.MrbState, handler oruby.Value, call fu
 				continue
 			}
 			ap, al := splitQName(kv[0])
-			var apVal, auVal oruby.Value = mrb.NilValue(), mrb.NilValue()
+			var apVal, auVal rt.Value = mrb.NilValue(), mrb.NilValue()
 			if ap != "" {
 				apVal = mrb.StrNew(ap)
 				if u := s.lookupNS(ap); u != "" {
 					auVal = mrb.StrNew(u)
 				}
 			}
-			if obj, err := mrb.Funcall(attrCls, mrb.Intern("new"), mrb.StrNew(al), apVal, auVal, mrb.StrNew(kv[1])); err == nil {
+			if obj, err := rt.Funcall(mrb, attrCls.Value(), "new", mrb.StrNew(al), apVal, auVal, mrb.StrNew(kv[1])); err == nil {
 				mrb.AryPush(nsAttrsAry, obj)
 			}
 		}
 		pref, local := splitQName(qname)
 		uri := s.lookupNS(pref)
-		var prefVal, uriVal oruby.Value = mrb.NilValue(), mrb.NilValue()
+		var prefVal, uriVal rt.Value = mrb.NilValue(), mrb.NilValue()
 		if pref != "" {
 			prefVal = mrb.StrNew(pref)
 		}

@@ -1,11 +1,11 @@
 package io
 
 import (
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"io"
 )
 
-func initConsts(mrb *oruby.MrbState, ioClass oruby.RClass) {
+func initConsts(mrb *rt.MrbState, ioClass rt.RClass) {
 	mrb.SetGV("$/", "\n")
 
 	ioClass.Const("SEEK_SET", io.SeekStart)

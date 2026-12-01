@@ -3,6 +3,8 @@
 
 package pure
 
+import "reflect"
+
 // RObject is a plain object (struct RObject).
 type RObject struct {
 	RBasic
@@ -12,6 +14,42 @@ type RObject struct {
 func (o *RObject) Value() Value { return objValue(&o.RBasic) }
 
 // Instantiate allocates an instance of c and calls initialize (Class#new).
+func (mrb *MrbState) ObjAlloc(tt Type, c *RClass) Value {
+	if c != nil && c.instTT == 0 && tt != 0 {
+		c.instTT = tt
+	}
+	return mrb.allocObject(c)
+}
+
+func (mrb *MrbState) ObjID(v Value) int {
+	return int(objID(mrb, v).Int())
+}
+
+func (mrb *MrbState) ObjEqual(a, b Value) bool {
+	return a.Identical(b)
+}
+
+func (mrb *MrbState) DataValue(obj any) Value {
+	if obj == nil {
+		return nilValue
+	}
+	t := reflect.TypeOf(obj)
+	cls := mrb.objectClass
+	if mrb.classmap != nil {
+		if c, ok := mrb.classmap[t]; ok && c != nil {
+			cls = c
+		} else {
+			for kt, c := range mrb.classmap {
+				if kt.Kind() == reflect.Interface && t.Implements(kt) && c != nil {
+					cls = c
+					break
+				}
+			}
+		}
+	}
+	return mrb.DataWrapInterface(cls, obj).Value()
+}
+
 func (mrb *MrbState) allocObject(c *RClass) Value {
 	// what kind of object a class makes is fixed once it exists: cache it
 	if c.instTT == 0 {
@@ -24,8 +62,18 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 			c.instTT = MrbTTArray
 		case mrb.includes(c, mrb.hashClass):
 			c.instTT = MrbTTHash
+		case mrb.includes(c, mrb.rangeClass):
+			c.instTT = MrbTTRange
 		default:
-			c.instTT = MrbTTObject
+			for s := c.super; s != nil; s = s.super {
+				if s.instTT != 0 {
+					c.instTT = s.instTT
+					break
+				}
+			}
+			if c.instTT == 0 {
+				c.instTT = MrbTTObject
+			}
 		}
 	}
 	switch c.instTT {
@@ -49,6 +97,10 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 		d := &RData{}
 		d.tt, d.c = MrbTTCData, c
 		return d.Value()
+	case MrbTTRange:
+		r := &RRange{}
+		r.tt, r.c = MrbTTRange, c
+		return objValue(&r.RBasic)
 	}
 	return newObject(c, int(realClassOrSelf(c).ivHint))
 }

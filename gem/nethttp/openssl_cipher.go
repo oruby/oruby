@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -430,7 +430,7 @@ func decodeDERBigInt(b []byte) *big.Int {
 	return n
 }
 
-func decodeDERAt(mrb *oruby.MrbState, asn1Mod oruby.RClass, data []byte, pos int) (oruby.Value, int, error) {
+func decodeDERAt(mrb *rt.MrbState, asn1Mod rt.RClass, data []byte, pos int) (rt.Value, int, error) {
 	if pos >= len(data) {
 		return mrb.NilValue(), pos, errors.New("unexpected end of ASN.1 DER")
 	}
@@ -478,16 +478,16 @@ func decodeDERAt(mrb *oruby.MrbState, asn1Mod oruby.RClass, data []byte, pos int
 	body := data[pos : pos+length]
 	nextPos := pos + length
 
-	tagClassSym := func(tc int) oruby.Value {
+	tagClassSym := func(tc int) rt.Value {
 		switch tc {
 		case 0:
-			return mrb.Intern("UNIVERSAL").Value()
+			return mrb.SymbolValue(mrb.Intern("UNIVERSAL"))
 		case 1:
-			return mrb.Intern("APPLICATION").Value()
+			return mrb.SymbolValue(mrb.Intern("APPLICATION"))
 		case 2:
-			return mrb.Intern("CONTEXT_SPECIFIC").Value()
+			return mrb.SymbolValue(mrb.Intern("CONTEXT_SPECIFIC"))
 		default:
-			return mrb.Intern("PRIVATE").Value()
+			return mrb.SymbolValue(mrb.Intern("PRIVATE"))
 		}
 	}
 
@@ -495,12 +495,12 @@ func decodeDERAt(mrb *oruby.MrbState, asn1Mod oruby.RClass, data []byte, pos int
 		switch tag {
 		case 1: // BOOLEAN
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::Boolean")
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), mrb.BoolValue(len(body) > 0 && body[0] != 0))
+			v, err := rt.Funcall(mrb, cls.Value(), "new", mrb.BoolValue(len(body) > 0 && body[0] != 0))
 			return v, nextPos, err
 		case 2: // INTEGER
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::Integer")
 			bn := newBNValue(mrb, decodeDERBigInt(body))
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), bn)
+			v, err := rt.Funcall(mrb, cls.Value(), "new", bn)
 			return v, nextPos, err
 		case 3: // BIT STRING
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::BitString")
@@ -511,19 +511,19 @@ func decodeDERAt(mrb *oruby.MrbState, asn1Mod oruby.RClass, data []byte, pos int
 				payload = body[1:]
 			}
 			sv := mrb.Call(mrb.BytesValue(payload), "force_encoding", mrb.StrNew("ASCII-8BIT"))
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), sv)
+			v, err := rt.Funcall(mrb, cls.Value(), "new", sv)
 			if err == nil {
-				mrb.SetIV(v, "@unused_bits", mrb.FixnumValue(unused))
+				mrb.SetIV(v, "@unused_bits", rt.Int(int(unused)))
 			}
 			return v, nextPos, err
 		case 4: // OCTET STRING
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::OctetString")
 			sv := mrb.Call(mrb.BytesValue(body), "force_encoding", mrb.StrNew("ASCII-8BIT"))
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), sv)
+			v, err := rt.Funcall(mrb, cls.Value(), "new", sv)
 			return v, nextPos, err
 		case 5: // NULL
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::Null")
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), mrb.NilValue())
+			v, err := rt.Funcall(mrb, cls.Value(), "new", mrb.NilValue())
 			return v, nextPos, err
 		case 6: // OBJECT IDENTIFIER
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::ObjectId")
@@ -533,19 +533,19 @@ func decodeDERAt(mrb *oruby.MrbState, asn1Mod oruby.RClass, data []byte, pos int
 			if _, err := asn1.Unmarshal(full, &oid); err == nil {
 				oidStr = oid.String()
 			}
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), mrb.StrNew(oidStr))
+			v, err := rt.Funcall(mrb, cls.Value(), "new", mrb.StrNew(oidStr))
 			return v, nextPos, err
 		case 12: // UTF8String
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::UTF8String")
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), mrb.StrNew(string(body)))
+			v, err := rt.Funcall(mrb, cls.Value(), "new", mrb.StrNew(string(body)))
 			return v, nextPos, err
 		case 19: // PrintableString
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::PrintableString")
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), mrb.StrNew(string(body)))
+			v, err := rt.Funcall(mrb, cls.Value(), "new", mrb.StrNew(string(body)))
 			return v, nextPos, err
 		case 22: // IA5String
 			cls := rb.ClassPath(mrb, "OpenSSL::ASN1::IA5String")
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), mrb.StrNew(string(body)))
+			v, err := rt.Funcall(mrb, cls.Value(), "new", mrb.StrNew(string(body)))
 			return v, nextPos, err
 		case 16, 17: // SEQUENCE, SET
 			ary := mrb.AryNew()
@@ -563,14 +563,14 @@ func decodeDERAt(mrb *oruby.MrbState, asn1Mod oruby.RClass, data []byte, pos int
 				clsName = "OpenSSL::ASN1::Set"
 			}
 			cls := rb.ClassPath(mrb, clsName)
-			v, err := mrb.Funcall(cls, mrb.Intern("new"), ary)
+			v, err := rt.Funcall(mrb, cls.Value(), "new", ary)
 			return v, nextPos, err
 		}
 	}
 
 	// Generic ASN1Data (context-specific / application / unknown universal)
 	dataCls := rb.ClassPath(mrb, "OpenSSL::ASN1::ASN1Data")
-	var val oruby.Value
+	var val rt.Value
 	if constructed {
 		ary := mrb.AryNew()
 		cpos := 0
@@ -586,15 +586,15 @@ func decodeDERAt(mrb *oruby.MrbState, asn1Mod oruby.RClass, data []byte, pos int
 	} else {
 		val = mrb.Call(mrb.BytesValue(body), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}
-	v, err := mrb.Funcall(dataCls, mrb.Intern("new"), val, mrb.FixnumValue(tag), tagClassSym(tagClass))
+	v, err := rt.Funcall(mrb, dataCls.Value(), "new", val, rt.Int(int(tag)), tagClassSym(tagClass))
 	return v, nextPos, err
 }
 
-func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, asn1Mod oruby.RClass) {
+func initOpenSSLCipherPKCS5ASN1(mrb *rt.MrbState, mod, osslErr, cipherCls, asn1Mod rt.RClass) {
 	cipherErr := rb.ClassPath(mrb, "OpenSSL::Cipher::CipherError")
 	rb.DataClass(cipherCls)
 
-	cipherCls.DefineClassMethod("ciphers", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	cipherCls.DefineClassMethod("ciphers", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		ary := mrb.AryNewCapa(len(supportedCiphers))
 		for _, c := range supportedCiphers {
 			mrb.AryPush(ary, mrb.StrNew(c))
@@ -602,7 +602,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return ary
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		name := mrb.GetArgsFirst().String()
 		c, err := newOsslCipher(name)
 		if err != nil {
@@ -612,7 +612,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return self
 	}, mrb.ArgsReq(1))
 
-	getC := func(mrb *oruby.MrbState, self oruby.Value) (*osslCipher, oruby.MrbValue) {
+	getC := func(mrb *rt.MrbState, self rt.Value) (*osslCipher, rt.MrbValue) {
 		c, ok := rb.Get[*osslCipher](mrb, self)
 		if !ok || c == nil {
 			return nil, mrb.Raise(cipherErr, "Cipher not initialized")
@@ -620,7 +620,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return c, nil
 	}
 
-	cipherCls.DefineMethod("name", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("name", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -628,7 +628,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return mrb.StrNew(c.name)
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("encrypt", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("encrypt", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -639,7 +639,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return self
 	}, mrb.ArgsOpt(2))
 
-	cipherCls.DefineMethod("decrypt", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("decrypt", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -650,7 +650,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return self
 	}, mrb.ArgsOpt(2))
 
-	cipherCls.DefineMethod("reset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("reset", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -659,15 +659,15 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return self
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("key_len", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("key_len", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
 		}
-		return mrb.FixnumValue(c.keyLen)
+		return rt.Int(int(c.keyLen))
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("key_len=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("key_len=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -677,15 +677,15 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return v
 	}, mrb.ArgsReq(1))
 
-	cipherCls.DefineMethod("iv_len", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("iv_len", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
 		}
-		return mrb.FixnumValue(c.ivLen)
+		return rt.Int(int(c.ivLen))
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("iv_len=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("iv_len=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -695,15 +695,15 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return v
 	}, mrb.ArgsReq(1))
 
-	cipherCls.DefineMethod("block_size", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("block_size", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
 		}
-		return mrb.FixnumValue(c.blockSize)
+		return rt.Int(int(c.blockSize))
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("authenticated?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("authenticated?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -711,7 +711,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return mrb.BoolValue(c.aead)
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("padding=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("padding=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -721,7 +721,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return v
 	}, mrb.ArgsReq(1))
 
-	cipherCls.DefineMethod("key=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("key=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -739,7 +739,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return v
 	}, mrb.ArgsReq(1))
 
-	cipherCls.DefineMethod("iv=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("iv=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -757,7 +757,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return v
 	}, mrb.ArgsReq(1))
 
-	cipherCls.DefineMethod("random_key", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("random_key", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -769,7 +769,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return mrb.Call(mrb.BytesValue(k), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("random_iv", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("random_iv", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -781,7 +781,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return mrb.Call(mrb.BytesValue(iv), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsNone())
 
-	cipherCls.DefineMethod("auth_data=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("auth_data=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -795,7 +795,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return v
 	}, mrb.ArgsReq(1))
 
-	cipherCls.DefineMethod("auth_tag=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("auth_tag=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -810,7 +810,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return v
 	}, mrb.ArgsReq(1))
 
-	cipherCls.DefineMethod("auth_tag", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("auth_tag", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -829,7 +829,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return mrb.Call(mrb.BytesValue(c.authTag[:tagLen]), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsOpt(1))
 
-	cipherCls.DefineMethod("update", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("update", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -845,13 +845,13 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		}
 		res := mrb.Call(mrb.BytesValue(out), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 		if len(args) >= 2 && args[1].IsString() {
-			_, _ = mrb.Funcall(args[1], mrb.Intern("replace"), res)
+			_, _ = rt.Funcall(mrb, args[1], "replace", res)
 			return args[1]
 		}
 		return res
 	}, mrb.ArgsArg(1, 1))
 
-	cipherCls.DefineMethod("final", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cipherCls.DefineMethod("final", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, exc := getC(mrb, self)
 		if exc != nil {
 			return exc
@@ -867,7 +867,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 	pkcs5Mod := mrb.DefineModuleUnder(mod, "PKCS5")
 	pkcs5Err := mrb.DefineClassUnder(pkcs5Mod, "PKCS5Error", osslErr)
 
-	pkcs5Mod.DefineClassMethod("pbkdf2_hmac", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	pkcs5Mod.DefineClassMethod("pbkdf2_hmac", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		a := mrb.GetArgs().Slice()
 		pass, err := rb.Bytes(mrb, a[0])
 		if err != nil {
@@ -882,8 +882,8 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		digestName := "SHA256"
 		if a[4].IsString() {
 			digestName = a[4].String()
-		} else if mrb.RespondTo(a[4], oruby.Sym_name) {
-			if nv, err := mrb.Funcall(a[4], oruby.Sym_name); err == nil {
+		} else if mrb.RespondTo(a[4], mrb.Intern("name")) {
+			if nv, err := rt.Funcall(mrb, a[4], "name"); err == nil {
 				digestName = nv.String()
 			}
 		}
@@ -901,7 +901,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return mrb.Call(mrb.BytesValue(dk), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsReq(5))
 
-	pkcs5Mod.DefineClassMethod("pbkdf2_hmac_sha1", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	pkcs5Mod.DefineClassMethod("pbkdf2_hmac_sha1", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		a := mrb.GetArgs().Slice()
 		pass, err := rb.Bytes(mrb, a[0])
 		if err != nil {
@@ -925,7 +925,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 	asn1Err := mrb.DefineClassUnder(asn1Mod, "ASN1Error", osslErr)
 	asn1Mod.Const("BOOLEAN", 1)
 
-	asn1Mod.DefineClassMethod("decode", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	asn1Mod.DefineClassMethod("decode", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		b, err := rb.Bytes(mrb, mrb.GetArgsFirst())
 		if err != nil {
 			return rb.TypeError(mrb, err)
@@ -937,7 +937,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return val
 	}, mrb.ArgsReq(1))
 
-	asn1Mod.DefineClassMethod("__encode_int", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	asn1Mod.DefineClassMethod("__encode_int", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		bi, err := coerceToBigInt(mrb, mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.Raise(asn1Err, err.Error())
@@ -945,7 +945,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return mrb.Call(mrb.BytesValue(encodeDERElement(0, 2, false, encodeDERBigInt(bi))), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsReq(1))
 
-	asn1Mod.DefineClassMethod("__encode_oid", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	asn1Mod.DefineClassMethod("__encode_oid", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		s := mrb.GetArgsFirst().String()
 		parts := strings.Split(s, ".")
 		oid := make(asn1.ObjectIdentifier, 0, len(parts))
@@ -963,7 +963,7 @@ func initOpenSSLCipherPKCS5ASN1(mrb *oruby.MrbState, mod, osslErr, cipherCls, as
 		return mrb.Call(mrb.BytesValue(der), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsReq(1))
 
-	asn1Mod.DefineClassMethod("__encode_elem", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	asn1Mod.DefineClassMethod("__encode_elem", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		a := mrb.GetArgs().Slice()
 		tc := int(a[0].Int64())
 		tag := int(a[1].Int64())

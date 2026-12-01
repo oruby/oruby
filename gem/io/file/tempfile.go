@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 // Tempfile as MRI 4.1's tempfile.rb (with tmpdir.rb's Dir::Tmpname.create),
@@ -31,7 +31,7 @@ import (
 
 const tmpUsable = ",-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
 
-func initTmpFile(mrb *oruby.MrbState, fileClass oruby.RClass) {
+func initTmpFile(mrb *rt.MrbState, fileClass rt.RClass) {
 	tmp := mrb.DefineClass("Tempfile", fileClass)
 	tmp.DefineClassMethod("create", tmpCreate, mrb.ArgsAny()|mrb.ArgsBlock())
 	tmp.DefineClassMethod("open", tmpOpen, mrb.ArgsAny()|mrb.ArgsBlock())
@@ -47,16 +47,16 @@ func initTmpFile(mrb *oruby.MrbState, fileClass oruby.RClass) {
 	tmp.DefineMethod("length", tmpSize, mrb.ArgsNone())
 	tmp.DefineMethod("inspect", tmpInspect, mrb.ArgsNone())
 	tmp.DefineMethod("to_s", tmpInspect, mrb.ArgsNone())
-	_, _ = mrb.Funcall(tmp.Value(), mrb.Intern("protected"), mrb.SymbolValue(mrb.Intern("_close")))
+	_, _ = rt.Funcall(mrb, tmp.Value(), "protected", mrb.SymbolValue(mrb.Intern("_close")))
 }
 
 // the tempfiles of each state not unlinked yet, removed at exit
 var (
 	tmpLiveMu sync.Mutex
-	tmpLive   = map[*oruby.MrbState]map[string]bool{}
+	tmpLive   = map[*rt.MrbState]map[string]bool{}
 )
 
-func tmpTrack(mrb *oruby.MrbState, path string) {
+func tmpTrack(mrb *rt.MrbState, path string) {
 	tmpLiveMu.Lock()
 	live, ok := tmpLive[mrb]
 	if !ok {
@@ -69,7 +69,7 @@ func tmpTrack(mrb *oruby.MrbState, path string) {
 		return
 	}
 	// one at_exit handler per state (Kernel#at_exit's list)
-	cleanup := mrb.ProcNewCFunc(func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	cleanup := mrb.ProcNewCFunc(func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		tmpLiveMu.Lock()
 		paths := tmpLive[mrb]
 		delete(tmpLive, mrb)
@@ -85,10 +85,10 @@ func tmpTrack(mrb *oruby.MrbState, path string) {
 		mrb.SetGV("$__at_exit_list__", l.Value())
 		list = l.Value()
 	}
-	_, _ = mrb.Funcall(list, mrb.Intern("push"), cleanup.Value())
+	_, _ = rt.Funcall(mrb, list, "push", cleanup.Value())
 }
 
-func tmpUntrack(mrb *oruby.MrbState, path string) {
+func tmpUntrack(mrb *rt.MrbState, path string) {
 	tmpLiveMu.Lock()
 	defer tmpLiveMu.Unlock()
 	delete(tmpLive[mrb], path)
@@ -96,12 +96,12 @@ func tmpUntrack(mrb *oruby.MrbState, path string) {
 
 // tmpAffix is String.try_convert of a prefix or suffix, its unusable
 // characters dropped
-func tmpAffix(mrb *oruby.MrbState, v oruby.Value, what string) (string, error) {
+func tmpAffix(mrb *rt.MrbState, v rt.Value, what string) (string, error) {
 	if !v.IsString() {
-		if v.IsNil() || !mrb.RespondTo(v, oruby.Sym_to_str) {
-			return "", oruby.EArgumentError("unexpected %s: %s", what, mrb.Inspect(v))
+		if v.IsNil() || !mrb.RespondTo(v, mrb.Intern("to_str")) {
+			return "", rt.EArgumentError("unexpected %s: %s", what, rt.Inspect(mrb, v))
 		}
-		s, err := mrb.Funcall(v, oruby.Sym_to_str)
+		s, err := rt.Funcall(mrb, v, "to_str")
 		if err != nil {
 			return "", err
 		}
@@ -121,10 +121,10 @@ func tmpAffix(mrb *oruby.MrbState, v oruby.Value, what string) (string, error) {
 }
 
 // tmpDir: the directory given (a path), or Dir.tmpdir
-func tmpDir(mrb *oruby.MrbState, v oruby.Value) (string, error) {
+func tmpDir(mrb *rt.MrbState, v rt.Value) (string, error) {
 	if !v.IsNil() {
-		if !v.IsString() && !mrb.RespondTo(v, oruby.Sym_to_path) && !mrb.RespondTo(v, oruby.Sym_to_str) {
-			return "", oruby.ETypeError("no implicit conversion of %s into String", mrb.ClassName(mrb.ObjClass(v)))
+		if !v.IsString() && !mrb.RespondTo(v, mrb.Intern("to_path")) && !mrb.RespondTo(v, mrb.Intern("to_str")) {
+			return "", rt.ETypeError("no implicit conversion of %s into String", mrb.ClassName(mrb.ObjClass(v)))
 		}
 		return pathString(mrb, v)
 	}
@@ -133,7 +133,7 @@ func tmpDir(mrb *oruby.MrbState, v oruby.Value) (string, error) {
 		_, _ = mrb.Resolve("tmpdir")
 	}
 	if mrb.RespondTo(dir, mrb.Intern("tmpdir")) {
-		if d, err := mrb.Funcall(dir, mrb.Intern("tmpdir")); err == nil && d.IsString() {
+		if d, err := rt.Funcall(mrb, dir, "tmpdir"); err == nil && d.IsString() {
 			return mrb.String(d), nil
 		}
 		mrb.ExcClear()
@@ -146,16 +146,12 @@ func errExists(err error) bool {
 	if errors.Is(err, os.ErrExist) {
 		return true
 	}
-	var re *oruby.RubyError
-	if errors.As(err, &re) {
-		return re.Class == "Errno::EEXIST"
-	}
-	return false
+	return strings.Contains(err.Error(), "EEXIST") || strings.Contains(err.Error(), "file exists")
 }
 
 // tmpCreateFile is Dir::Tmpname.create with the open: open gets candidate
 // paths until one is not there yet
-func tmpCreateFile(mrb *oruby.MrbState, basename, tmpdirV oruby.Value, open func(path string) error) (string, error) {
+func tmpCreateFile(mrb *rt.MrbState, basename, tmpdirV rt.Value, open func(path string) error) (string, error) {
 	prefixV, suffixV := basename, mrb.NilValue()
 	if basename.IsArray() {
 		prefixV, suffixV = mrb.AryEntry(basename, 0), mrb.AryEntry(basename, 1)
@@ -194,52 +190,52 @@ func tmpCreateFile(mrb *oruby.MrbState, basename, tmpdirV oruby.Value, open func
 		}
 		mrb.ExcClear()
 	}
-	return "", fmt.Errorf("cannot generate temporary name using '%s' under '%s'", mrb.Inspect(basename), dir)
+	return "", fmt.Errorf("cannot generate temporary name using '%s' under '%s'", rt.Inspect(mrb, basename), dir)
 }
 
 // tmpModeOpts: the Integer mode | RDWR|CREAT|EXCL and the other keyword
 // options with perm: 0600 (MRI: a String mode fails on |)
-func tmpModeOpts(mrb *oruby.MrbState, opts oruby.Value) (int, oruby.Value, error) {
+func tmpModeOpts(mrb *rt.MrbState, opts rt.Value) (int, rt.Value, error) {
 	mode := 0
 	o := mrb.HashNew().Value()
 	if opts.IsHash() {
 		o = mrb.HashDup(opts)
-		m := mrb.HashDeleteKey(o, mrb.SymbolValue(oruby.Sym_mode))
+		m := mrb.HashDeleteKey(o, mrb.SymbolValue(mrb.Intern("mode")))
 		if !m.IsNil() {
 			if !m.IsInteger() {
-				return 0, o, oruby.ENoMethodError("undefined method '|' for an instance of %s", mrb.ClassName(mrb.ObjClass(m)))
+				return 0, o, rt.ENoMethodError("undefined method '|' for an instance of %s", mrb.ClassName(mrb.ObjClass(m)))
 			}
-			mode = m.Int()
+			mode = int(m.Int())
 		}
 	}
 	mode |= os.O_RDWR | os.O_CREATE | os.O_EXCL
-	mrb.HashSet(o, mrb.SymbolValue(oruby.Sym_perm), oruby.Int(0600))
+	mrb.HashSet(o, mrb.SymbolValue(mrb.Intern("perm")), rt.Int(0600))
 	return mode, o, nil
 }
 
 // fileInitialize runs File#initialize on obj (the encodings and options of
 // the Ruby side included)
-func fileInitialize(mrb *oruby.MrbState, obj oruby.Value, args ...interface{}) error {
-	init, err := mrb.Funcall(mrb.ClassGet("File").Value(), oruby.Sym_instance_method, mrb.SymbolValue(oruby.Sym_initialize))
+func fileInitialize(mrb *rt.MrbState, obj rt.Value, args ...interface{}) error {
+	init, err := rt.Funcall(mrb, mrb.ClassGet("File").Value(), "instance_method", mrb.SymbolValue(mrb.Intern("initialize")))
 	if err != nil {
 		return err
 	}
-	_, err = mrb.Funcall(init, mrb.Intern("bind_call"), append([]interface{}{obj}, args...)...)
+	_, err = rt.Funcall(mrb, init, "bind_call", append([]interface{}{obj}, args...)...)
 	return err
 }
 
 // tmpArgs: the positional arguments and the keyword Hash (a trailing Hash)
-func tmpArgs(mrb *oruby.MrbState) (oruby.RArgs, oruby.Value, oruby.RProc) {
+func tmpArgs(mrb *rt.MrbState) (rt.RArgs, rt.Value, rt.Value) {
 	args, block := mrb.GetArgsWithBlock()
 	kw := mrb.KeywordArgs().Value()
-	return args, kw, block
+	return args, kw, block.Value()
 }
 
 // Tempfile.new(basename = "", tmpdir = nil, mode: 0, **options)
-func tmpInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, kw, block := tmpArgs(mrb)
-	if !block.IsNil() && mrb.RespondTo(mrb.KernelModule().Value(), oruby.Sym_warn) {
-		_, _ = mrb.Funcall(mrb.KernelModule().Value(), oruby.Sym_warn, "warning: Tempfile.new doesn't call the given block.")
+	if !block.IsNil() && mrb.RespondTo(mrb.KernelModule().Value(), mrb.Intern("warn")) {
+		_, _ = rt.Funcall(mrb, mrb.KernelModule().Value(), "warn", "warning: Tempfile.new doesn't call the given block.")
 	}
 	if err := tmpInitialize(mrb, self, args.Slice(), kw); err != nil {
 		return mrb.RaiseError(err)
@@ -247,9 +243,9 @@ func tmpInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func tmpInitialize(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, kw oruby.Value) error {
+func tmpInitialize(mrb *rt.MrbState, self rt.Value, args []rt.Value, kw rt.Value) error {
 	if len(args) > 2 {
-		return oruby.EArgumentError("wrong number of arguments (given %d, expected 0..2)", len(args))
+		return rt.EArgumentError("wrong number of arguments (given %d, expected 0..2)", len(args))
 	}
 	basename := mrb.StrNew("").Value()
 	tmpdirV := mrb.NilValue()
@@ -269,21 +265,21 @@ func tmpInitialize(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, kw
 	if err != nil {
 		return err
 	}
-	mrb.HashDeleteKey(opts, mrb.SymbolValue(oruby.Sym_perm))
-	mrb.SetIV(self, "@tmp_mode", mode)
-	mrb.SetIV(self, "@tmp_opts", opts)
-	mrb.SetIV(self, "@tmp_path", path)
-	mrb.SetIV(self, "@unlinked", false)
+	mrb.HashDeleteKey(opts, mrb.SymbolValue(mrb.Intern("perm")))
+	rt.SetIV(mrb, self, "@tmp_mode", mode)
+	rt.SetIV(mrb, self, "@tmp_opts", opts)
+	rt.SetIV(mrb, self, "@tmp_path", path)
+	rt.SetIV(mrb, self, "@unlinked", false)
 	tmpTrack(mrb, path)
 	return nil
 }
 
 // Tempfile.open(*args, **kw): new; with a block, it is closed (not
 // unlinked) after the block, whose value is returned
-func tmpOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, kw, block := tmpArgs(mrb)
 	// allocated and initialized here: the keywords stay keywords
-	tv, err := mrb.Funcall(self, mrb.Intern("allocate"))
+	tv, err := rt.Funcall(mrb, self, "allocate")
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -294,8 +290,8 @@ func tmpOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if block.IsNil() {
 		return t
 	}
-	result, err := mrb.YieldE(block, t)
-	_, _ = mrb.Funcall(t.Value(), oruby.Sym_close)
+	result, err := rt.YieldE(mrb, block.Value(), t)
+	_, _ = rt.Funcall(mrb, t.Value(), "close")
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -304,7 +300,7 @@ func tmpOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // Tempfile.create(basename = "", tmpdir = nil, mode: 0, anonymous: false,
 // **options): a File; with a block it is closed and removed after it
-func tmpCreate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpCreate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, kw, block := tmpArgs(mrb)
 	if args.Len() > 2 {
 		return mrb.ArgnumError(args.Len(), 0, 2)
@@ -322,10 +318,10 @@ func tmpCreate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	var file oruby.Value
+	var file rt.Value
 	fileClass := mrb.ClassGet("File").Value()
 	path, err := tmpCreateFile(mrb, basename, args.Item(1), func(p string) error {
-		f, err := mrb.Funcall(fileClass, oruby.Sym_new, p, mode, opts)
+		f, err := rt.Funcall(mrb, fileClass, "new", p, mode, opts)
 		if err == nil {
 			file = f.Value()
 		}
@@ -337,14 +333,14 @@ func tmpCreate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if anonymous {
 		// no name: unlinked now, its path the directory's
 		_ = os.Remove(path)
-		mrb.SetIV(file, "@__oruby_path", mrb.StrNew(filepath.Dir(path)+string(filepath.Separator)))
+		rt.SetIV(mrb, file, "@__oruby_path", mrb.StrNew(filepath.Dir(path)+string(filepath.Separator)))
 	}
 	if block.IsNil() {
 		return file
 	}
-	result, yerr := mrb.YieldE(block, file)
-	if closed, err := mrb.Funcall(file, oruby.SymQ_closed); err == nil && !closed.Bool() {
-		_, _ = mrb.Funcall(file, oruby.Sym_close)
+	result, yerr := rt.YieldE(mrb, block.Value(), file)
+	if closed, err := rt.Funcall(mrb, file, "closed?"); err == nil && !closed.Bool() {
+		_, _ = rt.Funcall(mrb, file, "close")
 	}
 	if !anonymous {
 		_ = os.Remove(path)
@@ -355,22 +351,22 @@ func tmpCreate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return result
 }
 
-func tmpFile(mrb *oruby.MrbState, self oruby.Value) (*os.File, bool) {
+func tmpFile(mrb *rt.MrbState, self rt.Value) (*os.File, bool) {
 	f, ok := mrb.Data(self).(*os.File)
 	return f, ok && f != nil
 }
 
-func tmpClosed(mrb *oruby.MrbState, self oruby.Value) bool {
-	c, err := mrb.Funcall(self, oruby.SymQ_closed)
+func tmpClosed(mrb *rt.MrbState, self rt.Value) bool {
+	c, err := rt.Funcall(mrb, self, "closed?")
 	return err == nil && c.Bool()
 }
 
 // _close (protected): the stream closes, the file stays
-func tmpPrivateClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpPrivateClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !tmpClosed(mrb, self) {
-		closeM, err := mrb.Funcall(mrb.ClassGet("IO").Value(), oruby.Sym_instance_method, mrb.SymbolValue(oruby.Sym_close))
+		closeM, err := rt.Funcall(mrb, mrb.ClassGet("IO").Value(), "instance_method", mrb.SymbolValue(mrb.Intern("close")))
 		if err == nil {
-			_, err = mrb.Funcall(closeM, mrb.Intern("bind_call"), self)
+			_, err = rt.Funcall(mrb, closeM, "bind_call", self)
 		}
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -380,7 +376,7 @@ func tmpPrivateClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // close(unlink_now = false)
-func tmpClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	unlink := mrb.GetArgsFirst().Bool()
 	tmpPrivateClose(mrb, self)
 	if unlink {
@@ -389,25 +385,25 @@ func tmpClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func tmpCloseBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpCloseBang(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	tmpPrivateClose(mrb, self)
 	tmpUnlink(mrb, self)
 	return mrb.NilValue()
 }
 
 // open: reopened read-write, not truncated
-func tmpReopen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpReopen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	tmpPrivateClose(mrb, self)
-	mode := mrb.GetIV(self, "@tmp_mode").Int() &^ (os.O_CREATE | os.O_EXCL | os.O_TRUNC)
+	mode := int(mrb.GetIV(self, "@tmp_mode").Int()) &^ (os.O_CREATE | os.O_EXCL | os.O_TRUNC)
 	opts := mrb.GetIV(self, "@tmp_opts")
-	mrb.SetIV(self, "@closed", false)
+	rt.SetIV(mrb, self, "@closed", rt.False)
 	if err := fileInitialize(mrb, self, mrb.GetIV(self, "@tmp_path"), mode, opts); err != nil {
 		return mrb.RaiseError(err)
 	}
 	return self
 }
 
-func tmpPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if mrb.GetIV(self, "@unlinked").Bool() {
 		return mrb.NilValue()
 	}
@@ -421,11 +417,11 @@ func tmpPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // size: of the open stream, or of the file once closed
-func tmpSize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpSize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !tmpClosed(mrb, self) {
 		if f, ok := tmpFile(mrb, self); ok {
 			if st, err := f.Stat(); err == nil {
-				return oruby.Int64(st.Size())
+				return rt.Int64(st.Size())
 			}
 		}
 	}
@@ -433,11 +429,11 @@ func tmpSize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Int64(st.Size())
+	return rt.Int64(st.Size())
 }
 
 // unlink: the file goes (a missing one is fine); path is nil after
-func tmpUnlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpUnlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if mrb.GetIV(self, "@unlinked").Bool() {
 		return mrb.NilValue()
 	}
@@ -453,11 +449,11 @@ func tmpUnlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.SysFail(err)
 	}
 	tmpUntrack(mrb, path)
-	mrb.SetIV(self, "@unlinked", true)
+	rt.SetIV(mrb, self, "@unlinked", true)
 	return mrb.TrueValue()
 }
 
-func tmpInspect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tmpInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	name := mrb.ClassName(mrb.ObjClass(self))
 	path := mrb.String(tmpPath(mrb, self).Value())
 	if tmpClosed(mrb, self) {

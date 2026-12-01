@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 // Dir.glob as MRI's dir.c does it (glob_make_pattern, glob_helper): a
@@ -164,7 +164,7 @@ func (gp globPattern) textFrom(i int) string {
 }
 
 type globber struct {
-	mrb     *oruby.MrbState
+	mrb     *rt.MrbState
 	flags   int
 	base    string // the directory relative patterns start in ("" the cwd)
 	hasBase bool
@@ -173,7 +173,7 @@ type globber struct {
 }
 
 func (g *globber) readDir(p string) ([]os.DirEntry, error) {
-	if g.mrb != nil && oruby.IsOrbVirtualPath(p) {
+	if g.mrb != nil && rt.IsOrbVirtualPath(p) {
 		return g.mrb.OrbReadDir(p)
 	}
 	f, err := os.Open(p)
@@ -189,14 +189,14 @@ func (g *globber) readDir(p string) ([]os.DirEntry, error) {
 }
 
 func (g *globber) stat(p string) (os.FileInfo, error) {
-	if g.mrb != nil && oruby.IsOrbVirtualPath(p) {
+	if g.mrb != nil && rt.IsOrbVirtualPath(p) {
 		return g.mrb.OrbStat(p)
 	}
 	return os.Stat(p)
 }
 
 func (g *globber) lstat(p string) (os.FileInfo, error) {
-	if g.mrb != nil && oruby.IsOrbVirtualPath(p) {
+	if g.mrb != nil && rt.IsOrbVirtualPath(p) {
 		return g.mrb.OrbStat(p)
 	}
 	return os.Lstat(p)
@@ -485,7 +485,7 @@ func fnmatchBraceSeg(pattern, name string, flags int) bool {
 }
 
 // globPatterns runs each pattern in turn; the results are appended
-func globPatterns(mrb *oruby.MrbState, patterns []string, flags int, base string, hasBase, sorted bool) []string {
+func globPatterns(mrb *rt.MrbState, patterns []string, flags int, base string, hasBase, sorted bool) []string {
 	g := &globber{mrb: mrb, flags: flags, base: base, hasBase: hasBase, sorted: sorted}
 	for _, p := range patterns {
 		g.run(p)

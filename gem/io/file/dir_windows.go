@@ -3,14 +3,14 @@ package file
 import (
 	"os"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
-func raiseDirErrno(mrb *oruby.MrbState, err error, op string) oruby.MrbValue {
+func raiseDirErrno(mrb *rt.MrbState, err error, op string) rt.MrbValue {
 	return mrb.SysFail(err)
 }
 
-func dirChroot(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirChroot(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NotImplemented(mrb, self)
 }
 
@@ -18,18 +18,18 @@ func dirSysRmdir(path string) error {
 	return os.Remove(path)
 }
 
-func dirFileno(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirFileno(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NotImplemented(mrb, self)
 }
 
-func dirForFd(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirForFd(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NotImplemented(mrb, self)
 }
 
-func dirSFchdir(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirSFchdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NotImplemented(mrb, self)
 }
 
-func dirChdirInst(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dirChdirInst(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.NotImplemented(mrb, self)
 }

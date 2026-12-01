@@ -169,8 +169,72 @@ func ERuntimeError(format string, args ...any) error {
 	return &TypedError{Class: "RuntimeError", Msg: fmt.Sprintf(format, args...)}
 }
 
+func (mrb *MrbState) Err() error {
+	if mrb.exc == nil {
+		return nil
+	}
+	return &RubyError{mrb: mrb, exc: mrb.exc}
+}
+
+func (mrb *MrbState) RaiseObj(obj Value) Value {
+	return mrb.RaiseValue(obj)
+}
+
+func (mrb *MrbState) ExcRaise(obj Value) Value {
+	return mrb.RaiseValue(obj)
+}
+
+func (mrb *MrbState) NotImplemented() Value {
+	return mrb.Raise(mrb.notImpError, "not implemented")
+}
+
+func (mrb *MrbState) SysFail(err error) Value {
+	if err == nil {
+		return nilValue
+	}
+	return mrb.Raise(mrb.ESystemCallError(), err.Error())
+}
+
 func EIndexError(format string, args ...any) error {
 	return &TypedError{Class: "IndexError", Msg: fmt.Sprintf(format, args...)}
+}
+
+func EError(cls, format string, args ...any) error {
+	return &TypedError{Class: cls, Msg: fmt.Sprintf(format, args...)}
+}
+
+func EFrozenError(format string, args ...any) error {
+	return &TypedError{Class: "FrozenError", Msg: fmt.Sprintf(format, args...)}
+}
+
+func (mrb *MrbState) ExcMessage(v Value) Value {
+	if v.Type() != MrbTTException {
+		return nilValue
+	}
+	return v.exc().mesg
+}
+
+func (mrb *MrbState) SetExcMessage(v, msg Value) error {
+	if v.Type() != MrbTTException {
+		return ETypeError("exception expected")
+	}
+	v.exc().mesg = msg
+	return nil
+}
+
+func (mrb *MrbState) ExcBacktrace(v Value) Value {
+	if v.Type() != MrbTTException {
+		return nilValue
+	}
+	return v.exc().backtrace
+}
+
+func (mrb *MrbState) SetExcBacktrace(v, bt Value) error {
+	if v.Type() != MrbTTException {
+		return ETypeError("exception expected")
+	}
+	v.exc().backtrace = bt
+	return nil
 }
 
 // ERegexpError returns RegexpError, defining it under Object if needed.

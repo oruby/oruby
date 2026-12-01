@@ -189,20 +189,32 @@ func objSend(mrb *MrbState, self Value) Value {
 	return v
 }
 
-// objInstanceEval runs the block with self as receiver and, for a class,
-// as the definee (instance_eval / class_eval with a block).
+// objInstanceEval runs the block or string with self as receiver and, for a
+// class, as the definee (instance_eval / class_eval / module_eval).
 func objInstanceEval(mrb *MrbState, self Value) Value {
-	blk := mrb.GetArgsBlock()
-	if blk.Type() != MrbTTProc {
-		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1..3)")
-	}
 	tc := self.Class()
 	if tc == nil {
 		if sc, err := mrb.SingletonClass(self); err == nil {
 			tc = sc
 		}
 	}
-	v, err := mrb.CallProcUnder(blk.proc(), self, tc, []Value{self})
+	blk := mrb.GetArgsBlock()
+	if blk.Type() == MrbTTProc {
+		v, err := mrb.CallProcUnder(blk.proc(), self, tc, []Value{self})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	args := mrb.GetArgs().Slice()
+	if len(args) < 1 || len(args) > 3 {
+		return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..3)", len(args))
+	}
+	src, filename, line, err := parseEvalArgs(mrb, args)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	v, err := mrb.EvalString(src, filename, line, self, tc)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

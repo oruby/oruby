@@ -2,19 +2,19 @@ package file
 
 import (
 	"errors"
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"golang.org/x/sys/unix"
 	"os"
 	"syscall"
 	"time"
 )
 
-func fileUmask(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileUmask(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) == 0 {
 		old := syscall.Umask(0)
 		syscall.Umask(old)
-		return oruby.Integer(old)
+		return rt.Integer(old)
 	}
 	if len(args) > 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 0..1)", len(args))
@@ -24,38 +24,38 @@ func fileUmask(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.RaiseError(err)
 	}
 	old := syscall.Umask(newMask)
-	return oruby.Integer(old)
+	return rt.Integer(old)
 }
 
-func fileFlock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileFlock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	f := mrb.Data(self).(*os.File)
 	lockType := mrb.GetArgsFirst().Int()
 	fd := int(f.Fd())
 
 	if lockType&syscall.LOCK_NB != 0 {
-		if err := syscall.Flock(fd, lockType); err != nil {
+		if err := syscall.Flock(fd, int(lockType)); err != nil {
 			if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-				return oruby.False
+				return rt.False
 			}
 			return mrb.SysFail(err)
 		}
-		return oruby.Integer(0)
+		return rt.Integer(0)
 	}
 	for {
-		err := syscall.Flock(fd, lockType|syscall.LOCK_NB)
+		err := syscall.Flock(fd, int(lockType)|syscall.LOCK_NB)
 		if err == nil {
-			return oruby.Integer(0)
+			return rt.Integer(0)
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
 			return mrb.SysFail(err)
 		}
-		if _, werr := mrb.ThreadWait(nil, 10*time.Millisecond, false); werr != nil {
+		if _, werr := true, waitFlock(mrb, 10*time.Millisecond); werr != nil {
 			return mrb.RaiseError(werr)
 		}
 	}
 }
 
-func fileMkfifio(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileMkfifio(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	nameV, modeV := mrb.GetArgs2("", 0666)
 	name, err := pathString(mrb, nameV)
 	if err != nil {
@@ -63,12 +63,12 @@ func fileMkfifio(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	mode := 0666
 	if !modeV.IsNil() && modeV.IsInteger() {
-		mode = modeV.Int()
+		mode = int(modeV.Int())
 	}
 	if err := syscall.Mkfifo(name, uint32(mode)); err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Int(0)
+	return rt.Int(0)
 }
 
 func platformDup(f *os.File) (*os.File, error) {
@@ -115,7 +115,7 @@ func setTimes(name string, atime, mtime time.Time, nofollow bool) error {
 	return unix.UtimesNanoAt(unix.AT_FDCWD, name, ts, flags)
 }
 
-func fileLutime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileLutime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2+)", len(args))
@@ -138,10 +138,10 @@ func fileLutime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			return mrb.SysFail(err)
 		}
 	}
-	return oruby.Integer(len(paths))
+	return rt.Integer(len(paths))
 }
 
-func fileLchmod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileLchmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 1 {
 		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments (given 0, expected 1+)")
@@ -159,7 +159,7 @@ func fileLchmod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			return mrb.SysFail(err)
 		}
 	}
-	return oruby.Integer(len(args) - 1)
+	return rt.Integer(len(args) - 1)
 }
 
 func checkFdMode(fd int, flags int) error {

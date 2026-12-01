@@ -8,24 +8,24 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 // A read that would block (a pipe, a socket, a terminal) waits in slices,
 // checking between them for a signal (Ctrl-C, SIGTERM) and for the deadline
-// of an enclosing Timeout.timeout or EvalContext (oruby.MrbState.GoContext):
+// of an enclosing Timeout.timeout or EvalContext (rt.MrbState.GoContext):
 // those then raise in Ruby, as MRI interrupts a blocking read. A regular
 // file has no deadline (reading it does not block) and is read directly.
 
 const readSlice = 100 * time.Millisecond
 
 type interruptReader struct {
-	mrb *oruby.MrbState
+	mrb *rt.MrbState
 	f   *os.File
 }
 
 // interruptible wraps r when it is a file that can wait
-func interruptible(mrb *oruby.MrbState, r io.Reader) io.Reader {
+func interruptible(mrb *rt.MrbState, r io.Reader) io.Reader {
 	if f, ok := r.(*os.File); ok {
 		return &interruptReader{mrb, f}
 	}
@@ -62,7 +62,7 @@ func (ir *interruptReader) Read(p []byte) (int, error) {
 
 // interrupted: the error a waiting call stops with (a signal, the
 // deadline of ctx), or nil to wait on
-func interrupted(mrb *oruby.MrbState, ctx context.Context) error {
+func interrupted(mrb *rt.MrbState, ctx context.Context) error {
 	if err := mrb.CheckSignals(); err != nil {
 		return err
 	}
@@ -70,7 +70,7 @@ func interrupted(mrb *oruby.MrbState, ctx context.Context) error {
 		if err := mrb.ContextErr(ctx); err != nil {
 			return err
 		}
-		return oruby.ERuntimeError("interrupted")
+		return rt.ERuntimeError("interrupted")
 	}
 	return nil
 }
@@ -78,11 +78,11 @@ func interrupted(mrb *oruby.MrbState, ctx context.Context) error {
 // interruptWriter is the writing side: a write into a full pipe or socket
 // waits in slices too
 type interruptWriter struct {
-	mrb *oruby.MrbState
+	mrb *rt.MrbState
 	f   *os.File
 }
 
-func interruptibleWriter(mrb *oruby.MrbState, w io.Writer) io.Writer {
+func interruptibleWriter(mrb *rt.MrbState, w io.Writer) io.Writer {
 	if f, ok := w.(*os.File); ok {
 		return &interruptWriter{mrb, f}
 	}
@@ -120,7 +120,7 @@ func (iw *interruptWriter) Write(p []byte) (int, error) {
 
 // writeOnce is syswrite: one write(2), what it took (part of p when the
 // descriptor takes less), waiting first while it would block, as MRI does
-func writeOnce(mrb *oruby.MrbState, f *os.File, p []byte) (int, error) {
+func writeOnce(mrb *rt.MrbState, f *os.File, p []byte) (int, error) {
 	sc, err := f.SyscallConn()
 	if err != nil {
 		return f.Write(p)

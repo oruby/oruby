@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 type byteSource interface {
@@ -19,26 +19,26 @@ type byteSource interface {
 
 // rubyReader reads from a Ruby IO (or anything with read)
 type rubyReader struct {
-	mrb    *oruby.MrbState
-	object oruby.Value
+	mrb    *rt.MrbState
+	object rt.Value
 }
 
 func (r *rubyReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	value, err := r.mrb.Funcall(r.object, oruby.Sym_read, len(p))
+	value, err := rt.Funcall(r.mrb, r.object, "read", len(p))
 	if err != nil {
 		return 0, err
 	}
 	if value.IsNil() {
 		return 0, io.EOF
 	}
-	if value.Type() != oruby.MrbTTString {
-		return 0, oruby.ETypeError("IO#read must return String or nil")
+	if value.Type() != rt.MrbTTString {
+		return 0, rt.ETypeError("IO#read must return String or nil")
 	}
 	if rubyByteLen(value) > len(p) {
-		return 0, oruby.EArgumentError("IO#read returned more bytes than requested")
+		return 0, rt.EArgumentError("IO#read returned more bytes than requested")
 	}
 	data := rubyBytes(value)
 	if len(data) == 0 {
@@ -51,24 +51,24 @@ func (r *rubyReader) Read(p []byte) (int, error) {
 // while its contents are read: a link to it then gets it as it is, and the
 // load proc and freeze: run once it is complete (r_leave).
 type reader struct {
-	mrb     *oruby.MrbState
+	mrb     *rt.MrbState
 	source  byteSource
 	fromIO  bool
-	objects []oruby.Value
+	objects []rt.Value
 	partial map[uintptr]bool
-	symbols []oruby.MrbSym
+	symbols []rt.MrbSym
 	nodes   int
 	depth   int
 	read    int64
-	proc    oruby.Value // Marshal.load(src, proc)
-	freeze  bool        // Marshal.load(src, freeze: true)
+	proc    rt.Value // Marshal.load(src, proc)
+	freeze  bool     // Marshal.load(src, freeze: true)
 }
 
-func loadValue(mrb *oruby.MrbState, source byteSource) (oruby.Value, error) {
-	return loadValueWith(mrb, source, oruby.Nil, false, false)
+func loadValue(mrb *rt.MrbState, source byteSource) (rt.Value, error) {
+	return loadValueWith(mrb, source, rt.Nil, false, false)
 }
 
-func loadValueWith(mrb *oruby.MrbState, source byteSource, proc oruby.Value, freeze, fromIO bool) (oruby.Value, error) {
+func loadValueWith(mrb *rt.MrbState, source byteSource, proc rt.Value, freeze, fromIO bool) (rt.Value, error) {
 	if !mrb.GCDisabled() {
 		mrb.GCDisable()
 		defer mrb.GCEnable()
@@ -77,19 +77,19 @@ func loadValueWith(mrb *oruby.MrbState, source byteSource, proc oruby.Value, fre
 		partial: make(map[uintptr]bool)}
 	var header [2]byte
 	if err := r.full(header[:]); err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if header[0] != 4 || header[1] > 8 {
-		return oruby.Nil, oruby.ETypeError("incompatible marshal file format (can't be read)\n\tformat version 4.8 required; %d.%d given", header[0], header[1])
+		return rt.Nil, rt.ETypeError("incompatible marshal file format (can't be read)\n\tformat version 4.8 required; %d.%d given", header[0], header[1])
 	}
 	return r.object()
 }
 
 func (r *reader) short() error {
 	if r.fromIO {
-		return oruby.EError("EOFError", "end of file reached")
+		return rt.EError("EOFError", "end of file reached")
 	}
-	return oruby.EArgumentError("marshal data too short")
+	return rt.EArgumentError("marshal data too short")
 }
 
 func (r *reader) full(data []byte) error {
@@ -97,7 +97,7 @@ func (r *reader) full(data []byte) error {
 		return nil
 	}
 	if int64(len(data)) > int64(maxInputBytes)-r.read {
-		return oruby.ERangeError("Marshal input exceeds size limit")
+		return rt.ERangeError("Marshal input exceeds size limit")
 	}
 	n, err := io.ReadFull(r.source, data)
 	r.read += int64(n)
@@ -154,7 +154,7 @@ func (r *reader) count() (int, error) {
 		return 0, err
 	}
 	if n < 0 || n > maxNodes {
-		return 0, oruby.ERangeError("Marshal item count exceeds size limit")
+		return 0, rt.ERangeError("Marshal item count exceeds size limit")
 	}
 	return int(n), nil
 }
@@ -166,7 +166,7 @@ func (r *reader) bytes() ([]byte, error) {
 		return nil, err
 	}
 	if n < 0 || n > maxInputBytes {
-		return nil, oruby.ERangeError("Marshal length exceeds size limit")
+		return nil, rt.ERangeError("Marshal length exceeds size limit")
 	}
 	data := make([]byte, n)
 	if err := r.full(data); err != nil {
@@ -176,7 +176,7 @@ func (r *reader) bytes() ([]byte, error) {
 }
 
 // symbol is MRI's r_symbol: a Symbol or a link to one
-func (r *reader) symbol() (oruby.MrbSym, error) {
+func (r *reader) symbol() (rt.MrbSym, error) {
 	tag, err := r.byte1()
 	if err != nil {
 		return 0, err
@@ -193,20 +193,20 @@ func (r *reader) symbol() (oruby.MrbSym, error) {
 		return r.symreal(ivar)
 	case ';':
 		if ivar {
-			return 0, oruby.EArgumentError("dump format error (symlink with encoding)")
+			return 0, rt.EArgumentError("dump format error (symlink with encoding)")
 		}
 		return r.symlink()
 	}
-	return 0, oruby.EArgumentError("dump format error for symbol(0x%x)", tag)
+	return 0, rt.EArgumentError("dump format error for symbol(0x%x)", tag)
 }
 
-func (r *reader) symlink() (oruby.MrbSym, error) {
+func (r *reader) symlink() (rt.MrbSym, error) {
 	id, err := r.long()
 	if err != nil {
 		return 0, err
 	}
 	if id < 0 || id >= int64(len(r.symbols)) {
-		return 0, oruby.EArgumentError("bad symbol")
+		return 0, rt.EArgumentError("bad symbol")
 	}
 	return r.symbols[id], nil
 }
@@ -214,7 +214,7 @@ func (r *reader) symlink() (oruby.MrbSym, error) {
 // symreal reads a Symbol's name, and its encoding when ivar: a name in
 // another encoding than UTF-8 is another Symbol (String#__oruby_intern_enc),
 // and one dumped without an encoding is BINARY unless it is ASCII
-func (r *reader) symreal(ivar bool) (oruby.MrbSym, error) {
+func (r *reader) symreal(ivar bool) (rt.MrbSym, error) {
 	name, err := r.bytes()
 	if err != nil {
 		return 0, err
@@ -246,17 +246,17 @@ func (r *reader) symreal(ivar bool) (oruby.MrbSym, error) {
 			switch r.mrb.SymName(key) {
 			case "E":
 			case "encoding":
-				if v.Type() == oruby.MrbTTString {
+				if v.Type() == rt.MrbTTString {
 					enc = r.mrb.String(v)
 				}
 			default:
-				return 0, oruby.EArgumentError("invalid symbol ivar")
+				return 0, rt.EArgumentError("invalid symbol ivar")
 			}
 		}
 	}
 	sym := r.mrb.Intern(string(name))
 	if enc != "" {
-		v, err := r.mrb.Funcall(r.mrb.StringValue(string(name)), r.mrb.Intern("__oruby_intern_enc"), enc)
+		v, err := rt.Funcall(r.mrb, r.mrb.StringValue(string(name)).Value(), "__oruby_intern_enc", enc)
 		if err != nil {
 			return 0, err
 		}
@@ -266,9 +266,9 @@ func (r *reader) symreal(ivar bool) (oruby.MrbSym, error) {
 	return sym, nil
 }
 
-func (r *reader) entry(v oruby.Value) oruby.Value {
+func (r *reader) entry(v rt.Value) rt.Value {
 	r.objects = append(r.objects, v)
-	if v.HasBasic() {
+	if rt.HasBasic(v) {
 		r.partial[v.Pointer()] = true
 	}
 	return v
@@ -276,13 +276,13 @@ func (r *reader) entry(v oruby.Value) oruby.Value {
 
 // prepare reserves an object-table slot for an object made later (r_prepare)
 func (r *reader) prepare() int {
-	r.objects = append(r.objects, oruby.Nil)
+	r.objects = append(r.objects, rt.Nil)
 	return len(r.objects) - 1
 }
 
-func (r *reader) entry0(v oruby.Value, idx int) oruby.Value {
+func (r *reader) entry0(v rt.Value, idx int) rt.Value {
 	r.objects[idx] = v
-	if v.HasBasic() {
+	if rt.HasBasic(v) {
 		r.partial[v.Pointer()] = true
 	}
 	return v
@@ -291,24 +291,24 @@ func (r *reader) entry0(v oruby.Value, idx int) oruby.Value {
 // leave is MRI's r_leave: a complete object is frozen for freeze: (Strings
 // deduplicated, modules left alone, no freeze method called) and given to
 // the load proc
-func (r *reader) leave(v oruby.Value, partial bool) (oruby.Value, error) {
+func (r *reader) leave(v rt.Value, partial bool) (rt.Value, error) {
 	if partial {
 		return v, nil
 	}
-	if v.HasBasic() {
+	if rt.HasBasic(v) {
 		delete(r.partial, v.Pointer())
 	}
 	if r.freeze {
 		switch v.Type() {
-		case oruby.MrbTTClass, oruby.MrbTTModule:
-		case oruby.MrbTTString:
+		case rt.MrbTTClass, rt.MrbTTModule:
+		case rt.MrbTTString:
 			// a plain String is deduplicated; one with instance variables
 			// or of a subclass is the object itself, frozen
 			if r.mrb.ClassName(r.mrb.ObjClass(v)) != "String" || r.hasIvars(v) {
 				v.Freeze()
 				break
 			}
-			d, err := r.mrb.Funcall(v, r.mrb.Intern("-@"))
+			d, err := rt.Funcall(r.mrb, v, "-@")
 			if err != nil {
 				return v, err
 			}
@@ -320,63 +320,63 @@ func (r *reader) leave(v oruby.Value, partial bool) (oruby.Value, error) {
 	return r.postProc(v)
 }
 
-func (r *reader) hasIvars(v oruby.Value) bool {
+func (r *reader) hasIvars(v rt.Value) bool {
 	found := false
-	r.mrb.IVForEach(v, func(name oruby.MrbSym, _ oruby.Value) bool {
+	r.mrb.IVForEach(v, func(name rt.MrbSym, _ rt.Value) bool {
 		found = !strings.HasPrefix(r.mrb.SymName(name), "__")
 		return !found
 	})
 	return found
 }
 
-func (r *reader) postProc(v oruby.Value) (oruby.Value, error) {
+func (r *reader) postProc(v rt.Value) (rt.Value, error) {
 	if r.proc.IsNil() {
 		return v, nil
 	}
-	return r.mrb.Funcall(r.proc, oruby.Sym_call, v)
+	return rt.Funcall(r.mrb, r.proc, "call", v)
 }
 
 // object is MRI's r_object: a complete value
-func (r *reader) object() (oruby.Value, error) {
+func (r *reader) object() (rt.Value, error) {
 	return r.object0(false, nil, nil)
 }
 
 // object0 is MRI's r_object0: ivp, when given, is set false by a value that
 // takes the 'I' instance variables itself (a _dump String's, a Regexp's);
 // extmod are the modules of an 'e' prefix still to be applied
-func (r *reader) object0(partial bool, ivp *bool, extmod *[]oruby.Value) (oruby.Value, error) {
+func (r *reader) object0(partial bool, ivp *bool, extmod *[]rt.Value) (rt.Value, error) {
 	r.nodes++
 	if r.nodes > maxNodes {
-		return oruby.Nil, oruby.ERangeError("Marshal object graph exceeds size limit")
+		return rt.Nil, rt.ERangeError("Marshal object graph exceeds size limit")
 	}
 	r.depth++
 	defer func() { r.depth-- }()
 	if r.depth > maxDepth {
-		return oruby.Nil, oruby.EArgumentError("Marshal data nests too deep")
+		return rt.Nil, rt.EArgumentError("Marshal data nests too deep")
 	}
 	tag, err := r.byte1()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	return r.objectFor(partial, ivp, extmod, tag)
 }
 
-func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]oruby.Value, tag byte) (oruby.Value, error) {
+func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]rt.Value, tag byte) (rt.Value, error) {
 	mrb := r.mrb
 	switch tag {
 	case '@':
 		id, err := r.long()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		if id < 0 || id >= int64(len(r.objects)) {
-			return oruby.Nil, oruby.EArgumentError("dump format error (unlinked)")
+			return rt.Nil, rt.EArgumentError("dump format error (unlinked)")
 		}
 		// a complete object goes to the proc again; one still being read, or
 		// one _load / marshal_load made (MRI never takes those off the
 		// partial list), does not
 		v := r.objects[id]
-		if v.HasBasic() && r.partial[v.Pointer()] {
+		if rt.HasBasic(v) && r.partial[v.Pointer()] {
 			return v, nil
 		}
 		return r.postProc(v)
@@ -385,11 +385,11 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]oruby.Value, tag b
 		ivar := true
 		v, err := r.object0(true, &ivar, extmod)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		if ivar {
 			if err := r.ivars(v); err != nil {
-				return oruby.Nil, err
+				return rt.Nil, err
 			}
 		}
 		return r.leave(v, partial)
@@ -397,26 +397,26 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]oruby.Value, tag b
 	case 'e':
 		path, err := r.symbol()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		m, err := r.pathToClass(mrb.SymName(path))
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
-		if m.Type() != oruby.MrbTTModule {
-			return oruby.Nil, oruby.EArgumentError("%s does not refer to module", mrb.SymName(path))
+		if m.Type() != rt.MrbTTModule {
+			return rt.Nil, rt.EArgumentError("%s does not refer to module", mrb.SymName(path))
 		}
-		mods := []oruby.Value{m}
+		mods := []rt.Value{m}
 		if extmod != nil {
 			mods = append(*extmod, m)
 		}
 		v, err := r.object0(true, nil, &mods)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		for i := len(mods) - 1; i >= 0; i-- {
-			if _, err := mrb.Funcall(v, oruby.Sym_extend, mods[i]); err != nil {
-				return oruby.Nil, err
+			if _, err := rt.Funcall(mrb, v, "extend", mods[i]); err != nil {
+				return rt.Nil, err
 			}
 		}
 		if extmod != nil {
@@ -428,63 +428,63 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]oruby.Value, tag b
 		return r.uclass(partial, extmod)
 
 	case '0':
-		return r.leave(oruby.Nil, false)
+		return r.leave(rt.Nil, false)
 	case 'T':
-		return r.leave(oruby.True, false)
+		return r.leave(rt.True, false)
 	case 'F':
-		return r.leave(oruby.False, false)
+		return r.leave(rt.False, false)
 	case 'i':
 		n, err := r.long()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return r.leave(mrb.Value(n), false)
 
 	case 'f':
 		data, err := r.bytes()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		f, err := parseFloat(data)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return r.leave(r.entry(mrb.FloatValue(f)), false)
 
 	case 'l':
 		z, err := r.bignum()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return r.leave(r.entry(mrb.BigIntValue(z)), false)
 
 	case '"':
 		data, err := r.bytes()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		s := mrb.BytesValue(data)
-		if _, err := mrb.Funcall(s, oruby.Sym_force_encoding, "ASCII-8BIT"); err != nil {
-			return oruby.Nil, err
+		if _, err := rt.Funcall(mrb, s, "force_encoding", "ASCII-8BIT"); err != nil {
+			return rt.Nil, err
 		}
 		return r.leave(r.entry(s), partial)
 
 	case '/':
-		return r.regexp(partial, ivp, oruby.Nil)
+		return r.regexp(partial, ivp, rt.Nil)
 
 	case '[':
 		n, err := r.count()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		a := mrb.AryNewCapa(n)
 		r.entry(a.Value())
 		for i := 0; i < n; i++ {
 			item, err := r.object()
 			if err != nil {
-				return oruby.Nil, err
+				return rt.Nil, err
 			}
-			a.Push(item)
+			rt.AryPush(r.mrb, a.Value(), item)
 		}
 		return r.leave(a.Value(), partial)
 
@@ -492,7 +492,7 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]oruby.Value, tag b
 		return r.hash(partial, tag == '}', false)
 
 	case ':':
-		var sym oruby.MrbSym
+		var sym rt.MrbSym
 		var err error
 		if ivp != nil {
 			sym, err = r.symreal(*ivp)
@@ -501,13 +501,13 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]oruby.Value, tag b
 			sym, err = r.symreal(false)
 		}
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return r.leave(mrb.SymbolValue(sym), partial)
 	case ';':
 		sym, err := r.symlink()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		return mrb.SymbolValue(sym), nil
 
@@ -525,27 +525,27 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]oruby.Value, tag b
 	case 'c', 'm', 'M':
 		data, err := r.bytes()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		name := string(data)
 		v, err := r.pathToClass(name)
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		switch {
-		case tag == 'c' && v.Type() != oruby.MrbTTClass:
-			return oruby.Nil, oruby.EArgumentError("%s does not refer to class", name)
-		case tag == 'm' && v.Type() != oruby.MrbTTModule:
-			return oruby.Nil, oruby.EArgumentError("%s does not refer to module", name)
+		case tag == 'c' && v.Type() != rt.MrbTTClass:
+			return rt.Nil, rt.EArgumentError("%s does not refer to class", name)
+		case tag == 'm' && v.Type() != rt.MrbTTModule:
+			return rt.Nil, rt.EArgumentError("%s does not refer to module", name)
 		}
 		return r.leave(r.entry(v), partial)
 	}
-	return oruby.Nil, oruby.EArgumentError("dump format error(0x%x)", tag)
+	return rt.Nil, rt.EArgumentError("dump format error(0x%x)", tag)
 }
 
 // ivars is MRI's r_ivar: E and encoding set the encoding, the others are
 // instance variables
-func (r *reader) ivars(v oruby.Value) error {
+func (r *reader) ivars(v rt.Value) error {
 	n, err := r.count()
 	if err != nil {
 		return err
@@ -560,8 +560,8 @@ func (r *reader) ivars(v oruby.Value) error {
 			return err
 		}
 		if enc, ok := r.encodingOf(key, val); ok {
-			if v.Type() == oruby.MrbTTString || r.mrb.RespondTo(v, oruby.Sym_force_encoding) {
-				if _, err := r.mrb.Funcall(v, oruby.Sym_force_encoding, enc); err != nil {
+			if v.Type() == rt.MrbTTString || r.mrb.RespondTo(v, r.mrb.Intern("force_encoding")) {
+				if _, err := rt.Funcall(r.mrb, v, "force_encoding", enc); err != nil {
 					return err
 				}
 			}
@@ -574,21 +574,21 @@ func (r *reader) ivars(v oruby.Value) error {
 	return nil
 }
 
-func (r *reader) setIvar(v oruby.Value, key oruby.MrbSym, val oruby.Value) error {
-	if v.Type() == oruby.MrbTTModule {
-		return oruby.EArgumentError("module %s can't have instance variables", r.mrb.String(r.mrb.Inspect(v)))
+func (r *reader) setIvar(v rt.Value, key rt.MrbSym, val rt.Value) error {
+	if v.Type() == rt.MrbTTModule {
+		return rt.EArgumentError("module %s can't have instance variables", r.mrb.String(rt.Inspect(r.mrb, v)))
 	}
-	if v.Frozen() {
-		return oruby.EFrozenError("can't modify frozen %s: %s", r.mrb.ClassName(r.mrb.ObjClass(v)), r.mrb.String(r.mrb.Inspect(v)))
+	if rt.IsFrozen(v) {
+		return rt.EFrozenError("can't modify frozen %s: %s", r.mrb.ClassName(r.mrb.ObjClass(v)), r.mrb.String(rt.Inspect(r.mrb, v)))
 	}
 	return r.mrb.IVSet(v, key, val)
 }
 
 // encodingOf: the encoding an E / encoding instance variable names
-func (r *reader) encodingOf(key oruby.MrbSym, val oruby.Value) (string, bool) {
+func (r *reader) encodingOf(key rt.MrbSym, val rt.Value) (string, bool) {
 	switch r.mrb.SymName(key) {
 	case "E":
-		if val.Type() == oruby.MrbTTTrue {
+		if val.Type() == rt.MrbTTTrue {
 			return "UTF-8", true
 		}
 		return "US-ASCII", true
@@ -604,14 +604,14 @@ func (r *reader) bignum() (*big.Int, error) {
 		return nil, err
 	}
 	if sign != '+' && sign != '-' {
-		return nil, oruby.EArgumentError("dump format error (bignum sign)")
+		return nil, rt.EArgumentError("dump format error (bignum sign)")
 	}
 	words, err := r.long()
 	if err != nil {
 		return nil, err
 	}
 	if words < 0 || words > maxInputBytes/2 {
-		return nil, oruby.ERangeError("Marshal bignum exceeds size limit")
+		return nil, rt.ERangeError("Marshal bignum exceeds size limit")
 	}
 	data := make([]byte, words*2)
 	if err := r.full(data); err != nil {
@@ -647,43 +647,43 @@ func parseFloat(data []byte) (float64, error) {
 		if errors.As(err, &ne) && ne.Err == strconv.ErrRange {
 			return f, nil
 		}
-		return 0, oruby.EArgumentError("invalid value for Float(): %q", data)
+		return 0, rt.EArgumentError("invalid value for Float(): %q", data)
 	}
 	return f, nil
 }
 
-func (r *reader) hash(partial, hasDefault, identity bool) (oruby.Value, error) {
+func (r *reader) hash(partial, hasDefault, identity bool) (rt.Value, error) {
 	n, err := r.count()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	h := r.mrb.HashNewCapa(n)
 	if identity {
-		if _, err := r.mrb.Funcall(h, r.mrb.Intern("compare_by_identity")); err != nil {
-			return oruby.Nil, err
+		if _, err := rt.Funcall(r.mrb, h.Value(), "compare_by_identity"); err != nil {
+			return rt.Nil, err
 		}
 	}
 	r.entry(h.Value())
 	for i := 0; i < n; i++ {
 		key, err := r.object()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		val, err := r.object()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
-		if _, err := r.mrb.Funcall(h, oruby.OpSym_aset, key, val); err != nil {
-			return oruby.Nil, err
+		if _, err := rt.Funcall(r.mrb, h.Value(), "[]=", key, val); err != nil {
+			return rt.Nil, err
 		}
 	}
 	if hasDefault {
 		def, err := r.object()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
-		if _, err := r.mrb.Funcall(h, oruby.SymE_default, def); err != nil {
-			return oruby.Nil, err
+		if _, err := rt.Funcall(r.mrb, h.Value(), "default=", def); err != nil {
+			return rt.Nil, err
 		}
 	}
 	return r.leave(h.Value(), partial)
@@ -691,22 +691,22 @@ func (r *reader) hash(partial, hasDefault, identity bool) (oruby.Value, error) {
 
 // uclass is MRI's TYPE_UCLASS: a core object (String, Array, Hash, Regexp)
 // made an instance of a user subclass in place
-func (r *reader) uclass(partial bool, extmod *[]oruby.Value) (oruby.Value, error) {
+func (r *reader) uclass(partial bool, extmod *[]rt.Value) (rt.Value, error) {
 	mrb := r.mrb
 	path, err := r.symbol()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	c, err := r.pathToClass(mrb.SymName(path))
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	if c.Type() != oruby.MrbTTClass {
-		return oruby.Nil, oruby.EArgumentError("%s does not refer to class", mrb.SymName(path))
+	if c.Type() != rt.MrbTTClass {
+		return rt.Nil, rt.EArgumentError("%s does not refer to class", mrb.SymName(path))
 	}
 	tag, err := r.byte1()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if mrb.ClassName(mrb.ClassPtr(c)) == "Hash" && (tag == '{' || tag == '}') {
 		return r.hash(partial, tag == '}', true)
@@ -717,17 +717,17 @@ func (r *reader) uclass(partial bool, extmod *[]oruby.Value) (oruby.Value, error
 	}
 	v, err := r.objectFor(partial, nil, extmod, tag)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	switch v.Type() {
-	case oruby.MrbTTString, oruby.MrbTTArray, oruby.MrbTTHash, oruby.MrbTTCData:
+	case rt.MrbTTString, rt.MrbTTArray, rt.MrbTTHash, rt.MrbTTCData:
 	default:
-		return oruby.Nil, oruby.EArgumentError("dump format error (user class)")
+		return rt.Nil, rt.EArgumentError("dump format error (user class)")
 	}
 	klass := mrb.ClassPtr(c)
-	inherits, err := mrb.Funcall(c, oruby.OpSym_le, mrb.ObjClass(v))
+	inherits, err := rt.Funcall(mrb, c, "<=", mrb.ObjClass(v))
 	if err != nil || !inherits.Bool() {
-		return oruby.Nil, oruby.EArgumentError("dump format error (user class)")
+		return rt.Nil, rt.EArgumentError("dump format error (user class)")
 	}
 	mrb.ObjSetClass(v, klass)
 	return v, nil
@@ -735,15 +735,15 @@ func (r *reader) uclass(partial bool, extmod *[]oruby.Value) (oruby.Value, error
 
 // regexp: '/' source options; the encoding instance variables go to the
 // source. A Regexp is frozen (MRI 4.1), so other instance variables raise
-func (r *reader) regexp(partial bool, ivp *bool, subclass oruby.Value) (oruby.Value, error) {
+func (r *reader) regexp(partial bool, ivp *bool, subclass rt.Value) (rt.Value, error) {
 	mrb := r.mrb
 	src, err := r.bytes()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	options, err := r.byte1()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	idx := r.prepare()
 	source := mrb.BytesValue(src)
@@ -752,20 +752,20 @@ func (r *reader) regexp(partial bool, ivp *bool, subclass oruby.Value) (oruby.Va
 		*ivp = false
 		n, err := r.count()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		for i := 0; i < n; i++ {
 			key, err := r.symbol()
 			if err != nil {
-				return oruby.Nil, err
+				return rt.Nil, err
 			}
 			val, err := r.object()
 			if err != nil {
-				return oruby.Nil, err
+				return rt.Nil, err
 			}
 			if enc, ok := r.encodingOf(key, val); ok {
-				if _, err := mrb.Funcall(source, oruby.Sym_force_encoding, enc); err != nil {
-					return oruby.Nil, err
+				if _, err := rt.Funcall(mrb, source, "force_encoding", enc); err != nil {
+					return rt.Nil, err
 				}
 				continue
 			}
@@ -773,127 +773,127 @@ func (r *reader) regexp(partial bool, ivp *bool, subclass oruby.Value) (oruby.Va
 		}
 	}
 	opts := int(options) & 0x0f
-	var v oruby.Value
+	var v rt.Value
 	if subclass.IsNil() {
-		v, err = mrb.Funcall(mrb.ClassGet("Regexp"), oruby.Sym_new, source, opts)
+		v, err = rt.Funcall(mrb, mrb.ClassGet("Regexp").Value(), "new", source, opts)
 		if err == nil {
 			v.Freeze()
 		}
 	} else {
-		v, err = mrb.Funcall(mrb.ModuleGet("Marshal"), mrb.Intern("__oruby_new_regexp"), subclass, source, opts)
+		v, err = rt.Funcall(mrb, mrb.ModuleGet("Marshal").Value(), "__oruby_new_regexp", subclass, source, opts)
 	}
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	r.entry0(v, idx)
 	for _, iv := range extra {
 		if err := r.setIvar(v, iv.name, iv.val); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 	}
 	return r.leave(v, partial)
 }
 
 // classOf reads a class name and finds the class
-func (r *reader) classOf() (oruby.Value, string, error) {
+func (r *reader) classOf() (rt.Value, string, error) {
 	path, err := r.symbol()
 	if err != nil {
-		return oruby.Nil, "", err
+		return rt.Nil, "", err
 	}
 	name := r.mrb.SymName(path)
 	c, err := r.pathToClass(name)
 	if err != nil {
-		return oruby.Nil, name, err
+		return rt.Nil, name, err
 	}
-	if c.Type() != oruby.MrbTTClass {
-		return oruby.Nil, name, oruby.EArgumentError("%s does not refer to class", name)
+	if c.Type() != rt.MrbTTClass {
+		return rt.Nil, name, rt.EArgumentError("%s does not refer to class", name)
 	}
 	return c, name, nil
 }
 
 // structure: 'S', a Struct or a Data, filled without its initialize (MRI's
 // rb_struct_initialize)
-func (r *reader) structure(partial bool) (oruby.Value, error) {
+func (r *reader) structure(partial bool) (rt.Value, error) {
 	mrb := r.mrb
 	idx := r.prepare()
 	c, name, err := r.classOf()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	n, err := r.count()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	v, err := mrb.Funcall(c, oruby.Sym_allocate)
+	v, err := rt.Funcall(mrb, c, "allocate")
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	if v.Type() != oruby.MrbTTStruct {
-		return oruby.Nil, oruby.ETypeError("class %s not a struct", name)
+	if v.Type() != rt.MrbTTStruct {
+		return rt.Nil, rt.ETypeError("class %s not a struct", name)
 	}
-	members, err := mrb.Funcall(c, oruby.Sym_members)
+	members, err := rt.Funcall(mrb, c, "members")
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	names := append([]oruby.Value(nil), oruby.RArraySlice(members)...)
+	names := append([]rt.Value(nil), rt.RArraySlice(members)...)
 	if len(names) != n {
-		return oruby.Nil, oruby.ETypeError("struct %s not compatible (struct size differs)", name)
+		return rt.Nil, rt.ETypeError("struct %s not compatible (struct size differs)", name)
 	}
 	r.entry0(v, idx)
 	values := mrb.AryNewCapa(n)
 	for i := 0; i < n; i++ {
 		slot, err := r.symbol()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		if slot != names[i].Symbol() {
-			return oruby.Nil, oruby.ETypeError("struct %s not compatible (:%s for :%s)", name, mrb.SymName(slot), mrb.SymName(names[i].Symbol()))
+			return rt.Nil, rt.ETypeError("struct %s not compatible (:%s for :%s)", name, mrb.SymName(slot), mrb.SymName(names[i].Symbol()))
 		}
 		val, err := r.object()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
-		values.Push(val)
+		rt.AryPush(r.mrb, values.Value(), val)
 	}
-	if _, err := mrb.Funcall(mrb.ModuleGet("Marshal"), mrb.Intern("__oruby_init_struct"), v, values); err != nil {
-		return oruby.Nil, err
+	if _, err := rt.Funcall(mrb, mrb.ModuleGet("Marshal").Value(), "__oruby_init_struct", v, values); err != nil {
+		return rt.Nil, err
 	}
 	return r.leave(v, partial)
 }
 
 // userLoad: 'u' class bytes, given to class._load; the 'I' instance
 // variables belong to the bytes
-func (r *reader) userLoad(partial bool, ivp *bool) (oruby.Value, error) {
+func (r *reader) userLoad(partial bool, ivp *bool) (rt.Value, error) {
 	mrb := r.mrb
 	path, err := r.symbol()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	name := mrb.SymName(path)
 	c, err := r.pathToClass(name)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	if !mrb.RespondTo(c, oruby.Sym__load) {
-		return oruby.Nil, oruby.ETypeError("class %s needs to have method '_load'", name)
+	if !mrb.RespondTo(c, r.mrb.Intern("_load")) {
+		return rt.Nil, rt.ETypeError("class %s needs to have method '_load'", name)
 	}
 	raw, err := r.bytes()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	data := mrb.BytesValue(raw)
-	if _, err := mrb.Funcall(data, oruby.Sym_force_encoding, "ASCII-8BIT"); err != nil {
-		return oruby.Nil, err
+	if _, err := rt.Funcall(mrb, data, "force_encoding", "ASCII-8BIT"); err != nil {
+		return rt.Nil, err
 	}
 	if ivp != nil && *ivp {
 		if err := r.ivars(data); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		*ivp = false
 	}
-	v, err := mrb.Funcall(c, oruby.Sym__load, data)
+	v, err := rt.Funcall(mrb, c, "_load", data)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	r.entry(v) // stays partial, as in MRI: links to it skip the proc
 	if partial {
@@ -906,37 +906,37 @@ func (r *reader) userLoad(partial bool, ivp *bool) (oruby.Value, error) {
 }
 
 // marshalLoad: 'U' class payload: allocate, extend, marshal_load(payload)
-func (r *reader) marshalLoad(extmod *[]oruby.Value) (oruby.Value, error) {
+func (r *reader) marshalLoad(extmod *[]rt.Value) (rt.Value, error) {
 	mrb := r.mrb
 	c, name, err := r.classOf()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if name == "Rational" || name == "Complex" {
 		return r.numeric(name)
 	}
-	v, err := mrb.Funcall(c, oruby.Sym_allocate)
+	v, err := rt.Funcall(mrb, c, "allocate")
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if extmod != nil {
 		for i := len(*extmod) - 1; i >= 0; i-- {
-			if _, err := mrb.Funcall(v, oruby.Sym_extend, (*extmod)[i]); err != nil {
-				return oruby.Nil, err
+			if _, err := rt.Funcall(mrb, v, "extend", (*extmod)[i]); err != nil {
+				return rt.Nil, err
 			}
 		}
 		*extmod = (*extmod)[:0]
 	}
-	if !mrb.RespondTo(v, oruby.Sym_marshal_load) {
-		return oruby.Nil, oruby.ETypeError("instance of %s needs to have method 'marshal_load'", name)
+	if !mrb.RespondTo(v, r.mrb.Intern("marshal_load")) {
+		return rt.Nil, rt.ETypeError("instance of %s needs to have method 'marshal_load'", name)
 	}
 	r.entry(v)
 	data, err := r.object()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	if _, err := mrb.Funcall(v, oruby.Sym_marshal_load, data); err != nil {
-		return oruby.Nil, err
+	if _, err := rt.Funcall(mrb, v, "marshal_load", data); err != nil {
+		return rt.Nil, err
 	}
 	if r.freeze {
 		v.Freeze()
@@ -945,114 +945,114 @@ func (r *reader) marshalLoad(extmod *[]oruby.Value) (oruby.Value, error) {
 }
 
 // numeric: a Rational or Complex from its [a, b] marshal_dump
-func (r *reader) numeric(name string) (oruby.Value, error) {
+func (r *reader) numeric(name string) (rt.Value, error) {
 	idx := r.prepare()
 	data, err := r.object()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	if data.Type() != oruby.MrbTTArray || oruby.RArrayLen(data) != 2 {
-		return oruby.Nil, oruby.EArgumentError("marshaled %s must have an array whose length is 2 but %s",
-			strings.ToLower(name), r.mrb.String(r.mrb.Inspect(data)))
+	if data.Type() != rt.MrbTTArray || rt.RArrayLen(data) != 2 {
+		return rt.Nil, rt.EArgumentError("marshaled %s must have an array whose length is 2 but %s",
+			strings.ToLower(name), r.mrb.String(rt.Inspect(r.mrb, data)))
 	}
-	pair := oruby.RArraySlice(data)
-	v, err := r.mrb.Funcall(r.mrb.KernelModule(), r.mrb.Intern(name), pair[0], pair[1])
+	pair := rt.RArraySlice(data)
+	v, err := rt.Funcall(r.mrb, r.mrb.KernelModule().Value(), name, pair[0], pair[1])
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	r.objects[idx] = v
 	return r.postProc(v)
 }
 
 // objectRecord: 'o' class ivars; Exception and Range are records too
-func (r *reader) objectRecord(partial bool) (oruby.Value, error) {
+func (r *reader) objectRecord(partial bool) (rt.Value, error) {
 	mrb := r.mrb
 	idx := r.prepare()
 	c, _, err := r.classOf()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	if isSubclass(mrb, c, "Range") {
 		return r.rangeRecord(c, idx, partial)
 	}
-	v, err := mrb.Funcall(c, oruby.Sym_allocate)
+	v, err := rt.Funcall(mrb, c, "allocate")
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	switch v.Type() {
-	case oruby.MrbTTObject, oruby.MrbTTException:
+	case rt.MrbTTObject, rt.MrbTTException:
 	default:
-		return oruby.Nil, oruby.EArgumentError("dump format error")
+		return rt.Nil, rt.EArgumentError("dump format error")
 	}
 	r.entry0(v, idx)
 	n, err := r.count()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	for i := 0; i < n; i++ {
 		key, err := r.symbol()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		val, err := r.object()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
-		if v.Type() == oruby.MrbTTException {
+		if v.Type() == rt.MrbTTException {
 			switch mrb.SymName(key) {
 			case "mesg":
 				if err := mrb.SetExcMessage(v, val); err != nil {
-					return oruby.Nil, err
+					return rt.Nil, err
 				}
 				if val.IsNil() {
 					// core_ext's mark of an exception without a message
-					_ = mrb.IVSet(v, mrb.Intern("@__nil_mesg"), oruby.True)
+					_ = mrb.IVSet(v, mrb.Intern("@__nil_mesg"), rt.True)
 				}
 				continue
 			case "bt":
 				if err := mrb.SetExcBacktrace(v, val); err != nil {
-					return oruby.Nil, err
+					return rt.Nil, err
 				}
 				continue
 			}
 		}
 		if err := r.setIvar(v, key, val); err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 	}
 	return r.leave(v, partial)
 }
 
-func isSubclass(mrb *oruby.MrbState, c oruby.Value, base string) bool {
+func isSubclass(mrb *rt.MrbState, c rt.Value, base string) bool {
 	if !mrb.ClassDefined(base) {
 		return false
 	}
-	le, err := mrb.Funcall(c, oruby.OpSym_le, mrb.ClassGet(base))
+	le, err := rt.Funcall(mrb, c, "<=", mrb.ClassGet(base))
 	return err == nil && le.Bool()
 }
 
-func (r *reader) rangeRecord(c oruby.Value, idx int, partial bool) (oruby.Value, error) {
+func (r *reader) rangeRecord(c rt.Value, idx int, partial bool) (rt.Value, error) {
 	mrb := r.mrb
 	// made first, so an endpoint that refers to the Range links to it
-	v, err := mrb.Funcall(c, oruby.Sym_allocate)
+	v, err := rt.Funcall(mrb, c, "allocate")
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
 	r.entry0(v, idx)
 	n, err := r.count()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	var begin, end oruby.Value
+	var begin, end rt.Value
 	excl := false
 	for i := 0; i < n; i++ {
 		key, err := r.symbol()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		val, err := r.object()
 		if err != nil {
-			return oruby.Nil, err
+			return rt.Nil, err
 		}
 		switch mrb.SymName(key) {
 		case "begin":
@@ -1063,55 +1063,55 @@ func (r *reader) rangeRecord(c oruby.Value, idx int, partial bool) (oruby.Value,
 			excl = val.Bool()
 		}
 	}
-	if _, err := mrb.Funcall(v, oruby.Sym_initialize, begin, end, excl); err != nil {
-		return oruby.Nil, err
+	if _, err := rt.Funcall(mrb, v, "initialize", begin, end, excl); err != nil {
+		return rt.Nil, err
 	}
 	return r.leave(v, partial)
 }
 
 // dataRecord: 'd' class data, given to _load_data
-func (r *reader) dataRecord(partial bool, extmod *[]oruby.Value) (oruby.Value, error) {
+func (r *reader) dataRecord(partial bool, extmod *[]rt.Value) (rt.Value, error) {
 	mrb := r.mrb
 	c, name, err := r.classOf()
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	v, err := mrb.Funcall(c, oruby.Sym_allocate)
+	v, err := rt.Funcall(mrb, c, "allocate")
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	if v.Type() != oruby.MrbTTCData {
-		return oruby.Nil, oruby.EArgumentError("dump format error")
+	if v.Type() != rt.MrbTTCData {
+		return rt.Nil, rt.EArgumentError("dump format error")
 	}
 	r.entry(v)
 	if !mrb.RespondTo(v, mrb.Intern("_load_data")) {
-		return oruby.Nil, oruby.ETypeError("class %s needs to have instance method '_load_data'", name)
+		return rt.Nil, rt.ETypeError("class %s needs to have instance method '_load_data'", name)
 	}
 	data, err := r.object0(partial, nil, extmod)
 	if err != nil {
-		return oruby.Nil, err
+		return rt.Nil, err
 	}
-	if _, err := mrb.Funcall(v, mrb.Intern("_load_data"), data); err != nil {
-		return oruby.Nil, err
+	if _, err := rt.Funcall(mrb, v, "_load_data", data); err != nil {
+		return rt.Nil, err
 	}
 	return r.leave(v, partial)
 }
 
 // pathToClass is MRI's rb_path_to_class
-func (r *reader) pathToClass(name string) (oruby.Value, error) {
+func (r *reader) pathToClass(name string) (rt.Value, error) {
 	current := r.mrb.ObjectClass()
-	var v oruby.Value
+	var v rt.Value
 	for _, part := range strings.Split(name, "::") {
 		if part == "" {
-			return oruby.Nil, oruby.EArgumentError("undefined class/module %s", name)
+			return rt.Nil, rt.EArgumentError("undefined class/module %s", name)
 		}
 		sym := r.mrb.Intern(part)
-		if !r.mrb.ConstDefined(current, sym) {
-			return oruby.Nil, oruby.EArgumentError("undefined class/module %s", name)
+		if !rt.ConstDefined(r.mrb, current, sym) {
+			return rt.Nil, rt.EArgumentError("undefined class/module %s", name)
 		}
-		v = r.mrb.ConstGet(current, sym)
-		if v.Type() != oruby.MrbTTClass && v.Type() != oruby.MrbTTModule {
-			return oruby.Nil, oruby.ETypeError("%s does not refer to class/module", name)
+		v = rt.ConstGet(r.mrb, current, sym)
+		if v.Type() != rt.MrbTTClass && v.Type() != rt.MrbTTModule {
+			return rt.Nil, rt.ETypeError("%s does not refer to class/module", name)
 		}
 		current = r.mrb.ClassPtr(v)
 	}

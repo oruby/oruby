@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 type typeError struct{ msg string }
@@ -27,7 +27,7 @@ type compatibilityError struct{ msg string }
 func (e *compatibilityError) Error() string { return e.msg }
 
 func init() {
-	oruby.Gem("io/file", func(mrb *oruby.MrbState) interface{} {
+	rt.Gem("io/file", func(mrb *rt.MrbState) interface{} {
 		mrb.Require("io")
 		cIO := initIOMethods(mrb)
 
@@ -104,9 +104,9 @@ func init() {
 		proxyClassMethodToStat(fileClass, "writable?", mrb.ArgsReq(1))
 		proxyClassMethodToStat(fileClass, "writable_real?", mrb.ArgsReq(1))
 		// zero? is empty? itself (MRI's alias)
-		mrb.DefineAlias(mrb.SingletonClass(fileClass.Value()), "zero?", "empty?")
+		mrb.DefineAlias(rt.SingletonClass(mrb, fileClass.Value()), "zero?", "empty?")
 
-		mrb.Eval(`
+		evalFileHelper(mrb, "file_open", `
 class File
   def self.open(*args, **kw, &block)
     f = new(*args, **kw)
@@ -145,14 +145,14 @@ end
 		proxyMethodToStat(fileClass, "mtime", mrb.ArgsNone())
 		proxyMethodToStat(fileClass, "size", mrb.ArgsNone())
 		mrb.DefineMethod(fileClass, "to_path", fileToPath, mrb.ArgsNone())
-		mrb.AliasMethod(fileClass, oruby.Sym_path, oruby.Sym_to_path)
+		mrb.AliasMethod(fileClass, mrb.Intern("path"), mrb.Intern("to_path"))
 		mrb.DefineMethod(fileClass, "truncate", fileFTruncate, mrb.ArgsReq(1))
 		return nil
 	})
 }
 
-func proxyClassMethodToStat(fileClass oruby.RClass, name string, args oruby.MrbAspec) {
-	fileClass.DefineClassMethod(name, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func proxyClassMethodToStat(fileClass rt.RClass, name string, args rt.MrbAspec) {
+	fileClass.DefineClassMethod(name, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ai := mrb.GCArenaSave()
 		defer mrb.GCArenaRestore(ai)
 
@@ -177,17 +177,17 @@ func proxyClassMethodToStat(fileClass oruby.RClass, name string, args oruby.MrbA
 			var pathErr *os.PathError
 			if strings.HasSuffix(name, "?") && (errors.As(err, &pathErr) || os.IsNotExist(err) || errors.Is(err, syscall.ENOENT)) {
 				if name == "size?" || name == "world_readable?" || name == "world_writable?" {
-					return oruby.Nil
+					return rt.Nil
 				}
-				return oruby.False
+				return rt.False
 			}
 			return mrb.SysFail(err)
 		}
 		if name == "exist?" || name == "exists?" {
-			return oruby.True
+			return rt.True
 		}
 		statClass := mrb.DataValue(stat)
-		ret, err := mrb.FuncallWithBlock(statClass, mrb.GetMID())
+		ret, err := rt.FuncallWithBlock(mrb, statClass, mrb.SymName(mrb.GetMID()))
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -196,8 +196,8 @@ func proxyClassMethodToStat(fileClass oruby.RClass, name string, args oruby.MrbA
 	}, args)
 }
 
-func proxyMethodToStat(fileClass oruby.RClass, name string, args oruby.MrbAspec) {
-	fileClass.DefineMethod(name, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func proxyMethodToStat(fileClass rt.RClass, name string, args rt.MrbAspec) {
+	fileClass.DefineMethod(name, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ai := mrb.GCArenaSave()
 		defer mrb.GCArenaRestore(ai)
 
@@ -206,7 +206,7 @@ func proxyMethodToStat(fileClass oruby.RClass, name string, args oruby.MrbAspec)
 			return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 0)", len(rawArgs))
 		}
 
-		if res, err := mrb.Funcall(self, oruby.SymQ_closed); err == nil && res.Bool() {
+		if res, err := rt.Funcall(mrb, self, "closed?"); err == nil && res.Bool() {
 			return mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
 		}
 		data := mrb.Data(self)
@@ -226,17 +226,17 @@ func proxyMethodToStat(fileClass oruby.RClass, name string, args oruby.MrbAspec)
 			var pathErr *os.PathError
 			if strings.HasSuffix(name, "?") && (errors.As(err, &pathErr) || os.IsNotExist(err) || errors.Is(err, syscall.ENOENT)) {
 				if name == "size?" || name == "world_readable?" || name == "world_writable?" {
-					return oruby.Nil
+					return rt.Nil
 				}
-				return oruby.False
+				return rt.False
 			}
 			return mrb.SysFail(err)
 		}
 		if name == "exist?" || name == "exists?" {
-			return oruby.True
+			return rt.True
 		}
 
-		ret, err := mrb.FuncallWithBlock(mrb.DataValue(stat), mrb.GetMID())
+		ret, err := rt.FuncallWithBlock(mrb, mrb.DataValue(stat), mrb.SymName(mrb.GetMID()))
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -245,7 +245,7 @@ func proxyMethodToStat(fileClass oruby.RClass, name string, args oruby.MrbAspec)
 	}, args)
 }
 
-func fileUnlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileUnlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	names := mrb.GetArgs().Slice()
 	for _, item := range names {
 		p, err := pathString(mrb, item)
@@ -256,10 +256,10 @@ func fileUnlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			return mrb.SysFail(err)
 		}
 	}
-	return oruby.Integer(len(names))
+	return rt.Integer(len(names))
 }
 
-func fileRename(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileRename(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2)", len(args))
@@ -275,10 +275,10 @@ func fileRename(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err := os.Rename(from, to); err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func fileSymlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileSymlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2)", len(args))
@@ -294,10 +294,10 @@ func fileSymlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err := os.Symlink(target, link); err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func fileLink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileLink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2)", len(args))
@@ -313,45 +313,45 @@ func fileLink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err := os.Link(target, link); err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func parseMode(mrb *oruby.MrbState, arg oruby.Value) (int, error) {
-	if arg.Type() == oruby.MrbTTBigInt {
+func parseMode(mrb *rt.MrbState, arg rt.Value) (int, error) {
+	if arg.Type() == rt.MrbTTBigInt {
 		if z, err := mrb.BigInt(arg); err == nil && z.IsUint64() {
 			return int(z.Uint64()), nil
 		}
-		return 0, oruby.ERangeError("bignum too big to convert into 'int'")
+		return 0, rt.ERangeError("bignum too big to convert into 'int'")
 	}
 	if arg.IsInt() {
-		return arg.Int(), nil
+		return int(arg.Int()), nil
 	}
-	if mrb.RespondTo(arg, oruby.Sym_to_int) {
-		v, err := mrb.Funcall(arg, oruby.Sym_to_int)
+	if mrb.RespondTo(arg, mrb.Intern("to_int")) {
+		v, err := rt.Funcall(mrb, arg, "to_int")
 		if err != nil {
 			return 0, err
 		}
-		if v.Type() == oruby.MrbTTBigInt {
+		if v.Type() == rt.MrbTTBigInt {
 			if z, err := mrb.BigInt(v); err == nil && z.IsUint64() {
 				return int(z.Uint64()), nil
 			}
-			return 0, oruby.ERangeError("bignum too big to convert into 'int'")
+			return 0, rt.ERangeError("bignum too big to convert into 'int'")
 		}
 		if v.IsInt() {
-			return v.Int(), nil
+			return int(v.Int()), nil
 		}
 	}
-	return 0, oruby.ETypeError("no implicit conversion of %s into Integer", mrb.ClassOf(arg).Name())
+	return 0, rt.ETypeError("no implicit conversion of %s into Integer", mrb.ClassOf(arg).Name())
 }
 
-func parseID(mrb *oruby.MrbState, arg oruby.Value) (int, error) {
+func parseID(mrb *rt.MrbState, arg rt.Value) (int, error) {
 	if arg.IsNil() {
 		return -1, nil
 	}
 	return parseMode(mrb, arg)
 }
 
-func fileChmod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileChmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 1 {
 		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments (given 0, expected 1+)")
@@ -370,10 +370,10 @@ func fileChmod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			return mrb.SysFail(err)
 		}
 	}
-	return oruby.Integer(len(args) - 1)
+	return rt.Integer(len(args) - 1)
 }
 
-func fileChown(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileChown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2+)", len(args))
@@ -396,10 +396,10 @@ func fileChown(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			return mrb.SysFail(err)
 		}
 	}
-	return oruby.Integer(len(args) - 2)
+	return rt.Integer(len(args) - 2)
 }
 
-func fileLchown(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileLchown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2+)", len(args))
@@ -422,10 +422,10 @@ func fileLchown(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			return mrb.SysFail(err)
 		}
 	}
-	return oruby.Integer(len(args) - 2)
+	return rt.Integer(len(args) - 2)
 }
 
-func fileReadlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileReadlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(args))
@@ -442,7 +442,7 @@ func fileReadlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return val // in the file system encoding, as MRI returns it
 }
 
-func fileIsSymlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileIsSymlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(args))
@@ -453,9 +453,9 @@ func fileIsSymlink(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	stat, err := os.Lstat(name)
 	if err != nil {
-		return oruby.False
+		return rt.False
 	}
-	return oruby.Bool(stat.Mode()&os.ModeSymlink != 0)
+	return rt.Bool(stat.Mode()&os.ModeSymlink != 0)
 }
 
 func isFileSep(c byte) bool {
@@ -492,36 +492,36 @@ func joinTwoPaths(left, right string) string {
 	return leftStripped + sep + rightStripped
 }
 
-func pathString(mrb *oruby.MrbState, v oruby.Value) (string, error) {
+func pathString(mrb *rt.MrbState, v rt.Value) (string, error) {
 	if mrb.NilP(v) {
 		return "", &typeError{msg: "no implicit conversion of nil into String"}
 	}
 	var s string
-	var orig oruby.Value = v
-	if oruby.MrbStringP(v) {
+	var orig rt.Value = v
+	if rt.MrbStringP(v) {
 		s = v.String()
-	} else if mrb.RespondTo(v, oruby.Sym_to_path) {
-		ret, err := mrb.Funcall(v, oruby.Sym_to_path)
+	} else if mrb.RespondTo(v, mrb.Intern("to_path")) {
+		ret, err := rt.Funcall(mrb, v, "to_path")
 		if err != nil {
 			return "", err
 		}
 		// rb_get_path: StringValue of what #to_path gives (its #to_str)
-		if !oruby.MrbStringP(ret) && mrb.RespondTo(ret, oruby.Sym_to_str) {
-			if ret, err = mrb.Funcall(ret, oruby.Sym_to_str); err != nil {
+		if !rt.MrbStringP(ret) && mrb.RespondTo(ret, mrb.Intern("to_str")) {
+			if ret, err = rt.Funcall(mrb, ret, "to_str"); err != nil {
 				return "", err
 			}
 		}
-		if !oruby.MrbStringP(ret) {
+		if !rt.MrbStringP(ret) {
 			return "", &typeError{msg: "no implicit conversion into String"}
 		}
 		orig = ret
 		s = ret.String()
-	} else if mrb.RespondTo(v, oruby.Sym_to_str) {
-		ret, err := mrb.Funcall(v, oruby.Sym_to_str)
+	} else if mrb.RespondTo(v, mrb.Intern("to_str")) {
+		ret, err := rt.Funcall(mrb, v, "to_str")
 		if err != nil {
 			return "", err
 		}
-		if !oruby.MrbStringP(ret) {
+		if !rt.MrbStringP(ret) {
 			return "", &typeError{msg: "no implicit conversion into String"}
 		}
 		orig = ret
@@ -530,12 +530,10 @@ func pathString(mrb *oruby.MrbState, v oruby.Value) (string, error) {
 		return "", &typeError{msg: fmt.Sprintf("no implicit conversion of %s into String", mrb.ClassOf(v).Name())}
 	}
 
-	symEncoding := oruby.Sym_encoding
-	if mrb.RespondTo(orig, symEncoding) {
-		if enc, err := mrb.Funcall(orig, symEncoding); err == nil && !mrb.NilP(enc) {
-			symAsciiCompat := oruby.SymQ_ascii_compatible
-			if mrb.RespondTo(enc, symAsciiCompat) {
-				if compat, err := mrb.Funcall(enc, symAsciiCompat); err == nil && !compat.Bool() {
+	if mrb.RespondTo(orig, mrb.Intern("encoding")) {
+		if enc, err := rt.Funcall(mrb, orig, "encoding"); err == nil && !mrb.NilP(enc) {
+			if mrb.RespondTo(enc, mrb.Intern("ascii_compatible?")) {
+				if compat, err := rt.Funcall(mrb, enc, "ascii_compatible?"); err == nil && !compat.Bool() {
 					return "", &compatibilityError{msg: "ASCII incompatible encoding"}
 				}
 			}
@@ -544,32 +542,34 @@ func pathString(mrb *oruby.MrbState, v oruby.Value) (string, error) {
 	if strings.Contains(s, "\x00") {
 		return "", &argumentError{msg: "string contains null byte"}
 	}
-	if oruby.MrbStringP(orig) {
-		s = mrb.FSPath(orig)
+	if rt.MrbStringP(orig) {
+		var fserr error
+		s, fserr = rt.FSPath(mrb, orig)
+		if fserr != nil {
+			return "", fserr
+		}
 	}
 
 	return s, nil
 }
 
-func preserveEncoding(mrb *oruby.MrbState, src oruby.Value, dst oruby.MrbValue) oruby.MrbValue {
-	symEncoding := oruby.Sym_encoding
-	symForceEnc := oruby.Sym_force_encoding
-	if oruby.MrbStringP(src) && mrb.RespondTo(src, symEncoding) {
-		if enc, err := mrb.Funcall(src, symEncoding); err == nil && !mrb.NilP(enc) {
+func preserveEncoding(mrb *rt.MrbState, src rt.Value, dst rt.Value) rt.Value {
+	if rt.MrbStringP(src) && mrb.RespondTo(src, mrb.Intern("encoding")) {
+		if enc, err := rt.Funcall(mrb, src, "encoding"); err == nil && !mrb.NilP(enc) {
 			// on macOS a non-UTF-8 path was converted to UTF-8 (pathString);
 			// the result goes back to the path's encoding, as MRI returns it
 			if runtime.GOOS == "darwin" && !isASCII(src.String()) {
-				if name, err := mrb.Funcall(enc, oruby.Sym_name); err == nil && name.String() != "UTF-8" && name.String() != "ASCII-8BIT" {
-					mrb.Funcall(dst, symForceEnc, mrb.StrNew("UTF-8"))
-					if back, err := mrb.Funcall(dst, oruby.Sym_encode, enc); err == nil && oruby.MrbStringP(back) {
-						mrb.Funcall(dst, oruby.Sym_replace, back) // in place: some callers keep dst
-						mrb.Funcall(dst, symForceEnc, enc)
+				if name, err := rt.Funcall(mrb, enc, "name"); err == nil && name.String() != "UTF-8" && name.String() != "ASCII-8BIT" {
+					_, _ = rt.Funcall(mrb, dst, "force_encoding", mrb.StrNew("UTF-8"))
+					if back, err := rt.Funcall(mrb, dst, "encode", enc); err == nil && rt.MrbStringP(back) {
+						_, _ = rt.Funcall(mrb, dst, "replace", back) // in place: some callers keep dst
+						_, _ = rt.Funcall(mrb, dst, "force_encoding", enc)
 						return dst
 					}
-					mrb.ExcClear()
+					rt.ClearExc(mrb)
 				}
 			}
-			mrb.Funcall(dst, symForceEnc, enc)
+			_, _ = rt.Funcall(mrb, dst, "force_encoding", enc)
 		}
 	}
 	return dst
@@ -584,7 +584,7 @@ func isASCII(s string) bool {
 	return true
 }
 
-func flattenFileJoin(mrb *oruby.MrbState, args []oruby.Value, seen map[int]bool) ([]string, error) {
+func flattenFileJoin(mrb *rt.MrbState, args []rt.Value, seen map[int]bool) ([]string, error) {
 	var elements []string
 
 	for _, arg := range args {
@@ -594,13 +594,13 @@ func flattenFileJoin(mrb *oruby.MrbState, args []oruby.Value, seen map[int]bool)
 				return nil, &argumentError{msg: "recursive array"}
 			}
 			seen[id] = true
-			l := oruby.RArrayLen(arg)
+			l := rt.RArrayLen(arg)
 			if l == 0 {
 				delete(seen, id)
 				elements = append(elements, "")
 				continue
 			}
-			sub := make([]oruby.Value, l)
+			sub := make([]rt.Value, l)
 			for i := 0; i < l; i++ {
 				sub[i] = mrb.AryRef(arg, i)
 			}
@@ -624,7 +624,7 @@ func flattenFileJoin(mrb *oruby.MrbState, args []oruby.Value, seen map[int]bool)
 	return elements, nil
 }
 
-func fileJoin(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileJoin(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	seen := make(map[int]bool)
 	elements, err := flattenFileJoin(mrb, args, seen)
@@ -645,12 +645,11 @@ func fileJoin(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		res = joinTwoPaths(res, elem)
 	}
 	ret := mrb.StrNew(res)
-	symEncoding := oruby.Sym_encoding
-	symForceEnc := oruby.Sym_force_encoding
+	symEncoding := mrb.Intern("encoding")
 	for _, arg := range args {
-		if oruby.MrbStringP(arg) && mrb.RespondTo(arg, symEncoding) {
-			if enc, err := mrb.Funcall(arg, symEncoding); err == nil && !mrb.NilP(enc) {
-				mrb.Funcall(ret, symForceEnc, enc)
+		if rt.MrbStringP(arg) && mrb.RespondTo(arg, symEncoding) {
+			if enc, err := rt.Funcall(mrb, arg, "encoding"); err == nil && !mrb.NilP(enc) {
+				_, _ = rt.Funcall(mrb, ret, "force_encoding", enc)
 				break
 			}
 		}
@@ -658,17 +657,17 @@ func fileJoin(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func fileExpandPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileExpandPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 1 || len(args) > 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1..2)", len(args))
 	}
 
-	if modEnc := mrb.EncodingClass(); !modEnc.IsNil() {
-		if mrb.RespondTo(modEnc, oruby.Sym_default_external) {
-			if defExt, err := mrb.Funcall(modEnc, oruby.Sym_default_external); err == nil && !mrb.NilP(defExt) {
-				if compat, err := mrb.Funcall(defExt, oruby.SymQ_ascii_compatible); err == nil && !compat.Bool() {
-					compatClass := mrb.ClassGetUnder(modEnc, "CompatibilityError")
+	if modEnc := mrb.EncodingClass().Value(); !modEnc.IsNil() {
+		if mrb.RespondTo(modEnc, mrb.Intern("default_external")) {
+			if defExt, err := rt.Funcall(mrb, modEnc, "default_external"); err == nil && !mrb.NilP(defExt) {
+				if compat, err := rt.Funcall(mrb, defExt, "ascii_compatible?"); err == nil && !compat.Bool() {
+					compatClass := mrb.ClassGetUnder(mrb.ClassPtr(modEnc), "CompatibilityError")
 					return mrb.Raise(compatClass, "ASCII incompatible encoding: "+mrb.String(defExt))
 				}
 			}
@@ -821,9 +820,9 @@ func rubyExtname(path string) string {
 	return base[lastDot:]
 }
 
-func raisePathError(mrb *oruby.MrbState, err error) oruby.MrbValue {
+func raisePathError(mrb *rt.MrbState, err error) rt.MrbValue {
 	if _, ok := err.(*compatibilityError); ok {
-		compatClass := mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError")
+		compatClass := mrb.ClassGetUnder(mrb.ClassPtr(mrb.EncodingClass().Value()), "CompatibilityError")
 		return mrb.Raise(compatClass, err.Error())
 	}
 	if _, ok := err.(*typeError); ok {
@@ -835,7 +834,7 @@ func raisePathError(mrb *oruby.MrbState, err error) oruby.MrbValue {
 	return mrb.SysFail(err)
 }
 
-func fileExtname(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileExtname(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(args))
@@ -849,7 +848,7 @@ func fileExtname(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return preserveEncoding(mrb, args[0], ret)
 }
 
-func filePath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func filePath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(args))
@@ -862,13 +861,13 @@ func filePath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return preserveEncoding(mrb, args[0], ret)
 }
 
-func getStat(mrb *oruby.MrbState, f oruby.Value) (os.FileInfo, error) {
-	if mrb.RespondTo(f, oruby.Sym_to_io) {
-		if v, err := mrb.Funcall(f, oruby.Sym_to_io); err == nil && !mrb.NilP(v) {
+func getStat(mrb *rt.MrbState, f rt.Value) (os.FileInfo, error) {
+	if mrb.RespondTo(f, mrb.Intern("to_io")) {
+		if v, err := rt.Funcall(mrb, f, "to_io"); err == nil && !mrb.NilP(v) {
 			f = v
 		}
 	}
-	if f.IsData() {
+	if f.Type() == rt.MrbTTCData {
 		if s, ok := mrb.Data(f).(os.FileInfo); ok {
 			return s, nil
 		}
@@ -882,14 +881,14 @@ func getStat(mrb *oruby.MrbState, f oruby.Value) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if oruby.IsOrbVirtualPath(s) {
+	if rt.IsOrbVirtualPath(s) {
 		return mrb.OrbStat(s)
 	}
 	fi, err := os.Stat(s)
 	return withBirth(fi, err, s, false)
 }
 
-func fileIdentical(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileIdentical(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2)", len(args))
@@ -907,7 +906,7 @@ func fileIdentical(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if _, ok := err1.(*argumentError); ok {
 			return raisePathError(mrb, err1)
 		}
-		return oruby.False
+		return rt.False
 	}
 	stat2, err2 := getStat(mrb, f2)
 	if err2 != nil {
@@ -920,10 +919,10 @@ func fileIdentical(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if _, ok := err2.(*argumentError); ok {
 			return raisePathError(mrb, err2)
 		}
-		return oruby.False
+		return rt.False
 	}
 
-	return oruby.Bool(os.SameFile(bareInfo(stat1), bareInfo(stat2)))
+	return rt.Bool(os.SameFile(bareInfo(stat1), bareInfo(stat2)))
 }
 
 func singleDirname(path string) string {
@@ -969,7 +968,7 @@ func singleDirname(path string) string {
 	return res
 }
 
-func fileDirname(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileDirname(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) == 0 || len(args) > 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1..2)", len(args))
@@ -982,13 +981,13 @@ func fileDirname(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if len(args) == 2 {
 		lArg := args[1]
 		if lArg.IsInt() {
-			level = lArg.Int()
-		} else if mrb.RespondTo(lArg, oruby.Sym_to_int) {
-			v, err := mrb.Funcall(lArg, oruby.Sym_to_int)
+			level = int(lArg.Int())
+		} else if mrb.RespondTo(lArg, mrb.Intern("to_int")) {
+			v, err := rt.Funcall(mrb, lArg, "to_int")
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			level = v.Int()
+			level = int(v.Int())
 		} else {
 			return mrb.Raisef(mrb.ETypeError(), "no implicit conversion of %s into Integer", mrb.ClassOf(lArg).Name())
 		}
@@ -1004,7 +1003,7 @@ func fileDirname(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return preserveEncoding(mrb, args[0], ret)
 }
 
-func fileSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(args))
@@ -1017,32 +1016,32 @@ func fileSplit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	base := rubyBasename(name, "")
 	retDir := preserveEncoding(mrb, args[0], mrb.StrNew(dir))
 	retBase := preserveEncoding(mrb, args[0], mrb.StrNew(base))
-	return mrb.AryNewFromValues(retDir.(oruby.Value), retBase.(oruby.Value))
+	return mrb.AryNewFromValues(retDir, retBase)
 }
 
-func parseTruncateSize(mrb *oruby.MrbState, arg oruby.Value) (int64, error) {
+func parseTruncateSize(mrb *rt.MrbState, arg rt.Value) (int64, error) {
 	if mrb.ClassOf(arg).Name() == "Bignum" {
-		return 0, oruby.ERangeError("bignum too big to convert into 'int'")
+		return 0, rt.ERangeError("bignum too big to convert into 'int'")
 	}
 	if arg.IsInt() {
-		return int64(arg.Int()), nil
+		return int64(int(arg.Int())), nil
 	}
-	if mrb.RespondTo(arg, oruby.Sym_to_int) {
-		v, err := mrb.Funcall(arg, oruby.Sym_to_int)
+	if mrb.RespondTo(arg, mrb.Intern("to_int")) {
+		v, err := rt.Funcall(mrb, arg, "to_int")
 		if err != nil {
 			return 0, err
 		}
 		if mrb.ClassOf(v).Name() == "Bignum" {
-			return 0, oruby.ERangeError("bignum too big to convert into 'int'")
+			return 0, rt.ERangeError("bignum too big to convert into 'int'")
 		}
 		if v.IsInt() {
-			return int64(v.Int()), nil
+			return int64(int(v.Int())), nil
 		}
 	}
-	return 0, oruby.ETypeError("no implicit conversion of %s into Integer", mrb.ClassOf(arg).Name())
+	return 0, rt.ETypeError("no implicit conversion of %s into Integer", mrb.ClassOf(arg).Name())
 }
 
-func fileTruncate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileTruncate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2)", len(args))
@@ -1061,10 +1060,10 @@ func fileTruncate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err := os.Truncate(name, size); err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func fileStat(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	stat, err := getStat(mrb, arg)
 	if err != nil {
@@ -1082,9 +1081,9 @@ func fileStat(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.DataValue(stat)
 }
 
-func fileLStat(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileLStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
-	if arg.IsData() {
+	if arg.Type() == rt.MrbTTCData {
 		if file, ok := mrb.Data(arg).(*os.File); ok {
 			stat, err := file.Stat()
 			if err != nil {
@@ -1098,7 +1097,7 @@ func fileLStat(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return raisePathError(mrb, err)
 	}
 	var stat os.FileInfo
-	if oruby.IsOrbVirtualPath(name) {
+	if rt.IsOrbVirtualPath(name) {
 		stat, err = mrb.OrbStat(name)
 	} else {
 		stat, err = os.Lstat(name)
@@ -1110,7 +1109,7 @@ func fileLStat(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.DataValue(stat)
 }
 
-func fileFtype(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileFtype(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rawArgs := mrb.GetArgs().Slice()
 	if len(rawArgs) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(rawArgs))
@@ -1118,7 +1117,7 @@ func fileFtype(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	arg := rawArgs[0]
 	var stat os.FileInfo
 	var err error
-	if arg.IsData() {
+	if arg.Type() == rt.MrbTTCData {
 		if file, ok := mrb.Data(arg).(*os.File); ok {
 			stat, err = file.Stat()
 		}
@@ -1128,7 +1127,7 @@ func fileFtype(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if pErr != nil {
 			return raisePathError(mrb, pErr)
 		}
-		if oruby.IsOrbVirtualPath(name) {
+		if rt.IsOrbVirtualPath(name) {
 			stat, err = mrb.OrbStat(name)
 		} else {
 			stat, err = os.Lstat(name)
@@ -1163,7 +1162,7 @@ func fileFtype(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew("unknown")
 }
 
-func fileFLStat(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileFLStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if file, ok := mrb.Data(self).(*os.File); ok {
 		stat, err := file.Stat()
 		if err != nil {
@@ -1174,11 +1173,12 @@ func fileFLStat(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Raise(mrb.ClassGet("IOError"), "uninitialized stream")
 }
 
-func fileMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	p, n, f := mrb.GetArgs3("", "", 0)
+func fileMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	a := mrb.GetArgs()
+	p, n := a.Item(0), a.Item(1)
 	name := n.String()
 	pattern := p.String()
-	flags := f.Int()
+	flags := int(a.Item(2).Int())
 
 	if flags&fnmCasefold != 0 {
 		name = strings.ToLower(name)
@@ -1193,7 +1193,7 @@ func fileMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	return oruby.Bool(ok)
+	return rt.Bool(ok)
 }
 
 func rubyBasename(path, suffix string) string {
@@ -1242,7 +1242,7 @@ func rubyBasename(path, suffix string) string {
 	return base
 }
 
-func fileBasename(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileBasename(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) == 0 || len(args) > 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1..2)", len(args))
@@ -1264,7 +1264,7 @@ func fileBasename(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return preserveEncoding(mrb, args[0], ret)
 }
 
-func fileRealpath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileRealpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rawArgs := mrb.GetArgs().Slice()
 	if len(rawArgs) < 1 || len(rawArgs) > 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1..2)", len(rawArgs))
@@ -1293,7 +1293,7 @@ func fileRealpath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 		pth = filepath.Join(dir, pth)
 	}
-	if oruby.IsOrbVirtualPath(pth) {
+	if rt.IsOrbVirtualPath(pth) {
 		cleaned := filepath.ToSlash(filepath.Clean(pth))
 		if _, err := mrb.OrbStat(cleaned); err != nil {
 			return mrb.SysFail(err)
@@ -1362,7 +1362,7 @@ func resolveRealdirpath(pth string) (string, error) {
 	return filepath.Join(absDir, basePart), nil
 }
 
-func fileRealdirpath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileRealdirpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rawArgs := mrb.GetArgs().Slice()
 	if len(rawArgs) < 1 || len(rawArgs) > 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1..2)", len(rawArgs))
@@ -1391,7 +1391,7 @@ func fileRealdirpath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 		pth = filepath.Join(dir, pth)
 	}
-	if oruby.IsOrbVirtualPath(pth) {
+	if rt.IsOrbVirtualPath(pth) {
 		cleaned := filepath.ToSlash(filepath.Clean(pth))
 		if _, err := mrb.OrbStat(cleaned); err != nil {
 			parent := filepath.ToSlash(filepath.Dir(cleaned))
@@ -1409,12 +1409,12 @@ func fileRealdirpath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	ret := mrb.StrNew(realPth)
 
 	// Check encoding
-	if oruby.MrbStringP(rawArgs[0]) {
+	if rt.MrbStringP(rawArgs[0]) {
 		src := rawArgs[0]
-		encVal, _ := mrb.Funcall(src, oruby.Sym_encoding)
+		encVal, _ := rt.Funcall(mrb, src, "encoding")
 		encName := ""
 		if !mrb.NilP(encVal) {
-			if s, err := mrb.Funcall(encVal, oruby.Sym_to_s); err == nil && oruby.MrbStringP(s) {
+			if s, err := rt.Funcall(mrb, encVal, "to_s"); err == nil && rt.MrbStringP(s) {
 				encName = s.String()
 			}
 		}
@@ -1436,7 +1436,7 @@ func fileRealdirpath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func fileExist(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileExist(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rawArgs := mrb.GetArgs().Slice()
 	if len(rawArgs) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(rawArgs))
@@ -1452,12 +1452,12 @@ func fileExist(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if _, ok := err.(*argumentError); ok {
 			return raisePathError(mrb, err)
 		}
-		return oruby.False
+		return rt.False
 	}
-	return oruby.True
+	return rt.True
 }
 
-func fileAbsolutePath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileAbsolutePath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 1 || len(args) > 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1..2)", len(args))
@@ -1507,7 +1507,7 @@ func fileAbsolutePath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return preserveEncoding(mrb, args[0], ret)
 }
 
-func fileIsAbsolutePath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileIsAbsolutePath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(args))
@@ -1517,13 +1517,13 @@ func fileIsAbsolutePath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return raisePathError(mrb, err)
 	}
 	if runtime.GOOS == "windows" {
-		return oruby.Bool(filepath.IsAbs(name))
+		return rt.Bool(filepath.IsAbs(name))
 	}
-	return oruby.Bool(strings.HasPrefix(name, "/"))
+	return rt.Bool(strings.HasPrefix(name, "/"))
 }
 
-func fileFTruncate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	if res, err := mrb.Funcall(self, oruby.SymQ_closed); err == nil && res.Bool() {
+func fileFTruncate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if res, err := rt.Funcall(mrb, self, "closed?"); err == nil && res.Bool() {
 		return mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
 	}
 	data := mrb.Data(self)
@@ -1552,10 +1552,10 @@ func fileFTruncate(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 		return mrb.SysFail(err)
 	}
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func fileFChmod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileFChmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	f := mrb.Data(self).(*os.File)
 	args := mrb.GetArgs().Slice()
 	if len(args) != 1 {
@@ -1569,10 +1569,10 @@ func fileFChmod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err := f.Chmod(os.FileMode(modeInt)); err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func fileFChown(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileFChown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	f := mrb.Data(self).(*os.File)
 	args := mrb.GetArgs().Slice()
 	if len(args) < 2 {
@@ -1591,10 +1591,10 @@ func fileFChown(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.SysFail(err)
 	}
 
-	return oruby.Integer(0)
+	return rt.Integer(0)
 }
 
-func fileToPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileToPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	data := mrb.Data(self)
 	if data == nil {
 		return mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
@@ -1604,7 +1604,7 @@ func fileToPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.Raise(mrb.ClassGet("IOError"), "uninitialized stream")
 	}
 	ivPath := mrb.GetIV(self, "@path")
-	if !mrb.NilP(ivPath) && ivPath.IsString() && oruby.IsOrbVirtualPath(ivPath.String()) {
+	if !mrb.NilP(ivPath) && ivPath.IsString() && rt.IsOrbVirtualPath(ivPath.String()) {
 		return ivPath
 	}
 	ret := mrb.StrNew(f.Name())
@@ -1614,7 +1614,7 @@ func fileToPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func openFile(mrb *oruby.MrbState, args oruby.RArgs) (*os.File, error) {
+func openFile(mrb *rt.MrbState, args rt.RArgs) (*os.File, error) {
 	if args.Len() == 0 {
 		return nil, &argumentError{msg: "wrong number of arguments (given 0, expected 1..3)"}
 	}
@@ -1622,14 +1622,14 @@ func openFile(mrb *oruby.MrbState, args oruby.RArgs) (*os.File, error) {
 		return nil, &argumentError{msg: fmt.Sprintf("wrong number of arguments (given %d, expected 1..3)", args.Len())}
 	}
 	first := args.Item(0)
-	if first.IsInt() || (!first.IsNil() && mrb.RespondTo(first, oruby.Sym_to_int)) {
-		fd := first.Int()
+	if first.IsInt() || (!first.IsNil() && mrb.RespondTo(first, mrb.Intern("to_int"))) {
+		fd := int(first.Int())
 		if !first.IsInt() {
-			v, err := mrb.Funcall(first, oruby.Sym_to_int)
+			v, err := rt.Funcall(mrb, first, "to_int")
 			if err != nil {
 				return nil, err
 			}
-			fd = v.Int()
+			fd = int(v.Int())
 		}
 		if fd < 0 {
 			return nil, syscall.EBADF
@@ -1658,16 +1658,16 @@ func openFile(mrb *oruby.MrbState, args oruby.RArgs) (*os.File, error) {
 	optFlags := 0
 	perm := 0666
 
-	var optHash oruby.Value
+	var optHash rt.Value
 	kw := mrb.KeywordArgs()
-	if !kw.IsNil() && mrb.HashSize(kw) > 0 {
+	if !kw.IsNil() && mrb.HashSize(kw.Value()) > 0 {
 		optHash = kw.Value()
 	} else if args.Len() > 0 {
 		last := args.Item(-1)
 		if last.IsHash() {
 			optHash = last
-		} else if mrb.RespondTo(last, oruby.Sym_to_hash) {
-			h, err := mrb.Funcall(last, oruby.Sym_to_hash)
+		} else if mrb.RespondTo(last, mrb.Intern("to_hash")) {
+			h, err := rt.Funcall(mrb, last, "to_hash")
 			if err == nil && h.IsHash() {
 				optHash = h
 			}
@@ -1695,7 +1695,7 @@ func openFile(mrb *oruby.MrbState, args oruby.RArgs) (*os.File, error) {
 			return nil, err
 		}
 		if args.Item(2).IsInteger() {
-			perm = args.Item(2).Int()
+			perm = int(args.Item(2).Int())
 		}
 	}
 
@@ -1705,18 +1705,18 @@ func openFile(mrb *oruby.MrbState, args oruby.RArgs) (*os.File, error) {
 	}
 	// perm: as a keyword (File.open(path, "w", perm: 0o700))
 	if !optHash.IsNil() {
-		if p := mrb.HashFetch(optHash, oruby.Sym_perm, mrb.NilValue()); p.IsInteger() {
-			perm = p.Int()
+		if p := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("perm")), mrb.NilValue()); p.IsInteger() {
+			perm = int(p.Int())
 		}
 	}
 
 	var f *os.File
 	if flags&(os.O_WRONLY|os.O_RDWR|os.O_APPEND|os.O_CREATE|os.O_TRUNC) == 0 {
 		if v, ok := mrb.OrbRelativePath(name); ok {
-			name = v // a bundle's __FILE__ (oruby.OrbRelativePath)
+			name = v // a bundle's __FILE__ (rt.OrbRelativePath)
 		}
 	}
-	if oruby.IsOrbVirtualPath(name) {
+	if rt.IsOrbVirtualPath(name) {
 		if flags&(os.O_WRONLY|os.O_RDWR|os.O_APPEND|os.O_CREATE|os.O_TRUNC) != 0 {
 			return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EROFS}
 		}
@@ -1756,7 +1756,7 @@ func openFile(mrb *oruby.MrbState, args oruby.RArgs) (*os.File, error) {
 // :textmode If the value is truth value, same as “t” in argument mode.
 // :binmode  If the value is truth value, same as “b” in argument mode.
 // :autoclose If the value is false, the fd will be kept open after this IO instance gets finalized.
-func fileOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithBlock()
 	raw := args.Slice()
 	newArgs := make([]interface{}, len(raw))
@@ -1764,50 +1764,48 @@ func fileOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		newArgs[i] = v
 	}
 	kw := mrb.KeywordArgs()
-	if !kw.IsNil() && mrb.HashSize(kw) > 0 {
+	if !kw.IsNil() && mrb.HashSize(kw.Value()) > 0 {
 		if len(raw) == 0 || !raw[len(raw)-1].IsHash() {
 			newArgs = append(newArgs, kw.Value())
 		}
 	}
-	file, err := mrb.ClassPtr(self).New(newArgs...)
+	file, err := rt.Funcall(mrb, self, "new", newArgs...)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	if mrb.Exc() != nil {
+	if rt.HasExc(mrb) {
 		return mrb.Exc()
 	}
 	if block.IsNil() {
 		return file
 	}
 
-	res := mrb.Yield(block, file)
-	blockExc := mrb.Exc()
+	res, yieldErr := rt.Yield1(mrb, block, file)
 
-	ret, err := mrb.Funcall(file, oruby.Sym_close)
+	ret, err := rt.Funcall(mrb, file, "close")
 	_ = ret
-	if blockExc != nil {
-		mrb.SetExc(blockExc)
-		return blockExc
+	if yieldErr != nil {
+		return mrb.RaiseError(yieldErr)
 	}
 
 	if err != nil {
 		if strings.Contains(err.Error(), "closed stream") {
-			mrb.ExcClear()
+			rt.ClearExc(mrb)
 		} else {
 			return mrb.RaiseError(err)
 		}
 	}
 
-	if mrb.Exc() != nil {
+	if rt.HasExc(mrb) {
 		return mrb.Exc()
 	}
 	return res
 }
 
-func fileInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithBlock()
 	if !block.IsNil() {
-		_, _ = mrb.Funcall(mrb.KernelModule(), oruby.Sym_warn, mrb.StrNew("warning: File::new() does not take block; use File::open() instead"))
+		_, _ = rt.Funcall(mrb, mrb.KernelModule().Value(), "warn", mrb.StrNew("warning: File::new() does not take block; use File::open() instead"))
 	}
 	f, err := openFile(mrb, args)
 	if err != nil {
@@ -1819,20 +1817,20 @@ func fileInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		m := args.Item(1)
 		if m.IsString() {
 			if fl, err := modestrToFlags(m.String()); err == nil {
-				mrb.SetIV(self, "@__oruby_oflags", oruby.Integer(fl))
+				rt.SetIV(mrb, self, "@__oruby_oflags", rt.Integer(fl))
 			}
 		} else if m.IsInt() {
-			mrb.SetIV(self, "@__oruby_oflags", m)
+			rt.SetIV(mrb, self, "@__oruby_oflags", m)
 		}
 	}
 	first := args.Item(0)
-	if first.IsInt() || (!first.IsNil() && mrb.RespondTo(first, oruby.Sym_to_int)) {
-		mrb.SetIV(self, "@path", mrb.NilValue())
+	if first.IsInt() || (!first.IsNil() && mrb.RespondTo(first, mrb.Intern("to_int"))) {
+		rt.SetIV(mrb, self, "@path", mrb.NilValue())
 	} else {
-		mrb.SetIV(self, "@path", first)
+		rt.SetIV(mrb, self, "@path", first)
 	}
 
-	var extEnc, intEnc oruby.Value
+	var extEnc, intEnc rt.Value
 	modeStr := ""
 	if args.Len() > 1 && args.Item(1).IsString() {
 		modeStr = args.Item(1).String()
@@ -1847,14 +1845,14 @@ func fileInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 	opt := mrb.KeywordArgs()
-	var optHash oruby.Value
-	if !opt.IsNil() && mrb.HashSize(opt) > 0 {
+	var optHash rt.Value
+	if !opt.IsNil() && mrb.HashSize(opt.Value()) > 0 {
 		optHash = opt.Value()
 	} else if args.Len() > 0 && args.Item(-1).IsHash() {
 		optHash = args.Item(-1)
 	}
 	if !optHash.IsNil() {
-		encVal := mrb.HashFetch(optHash, oruby.Sym_encoding, mrb.NilValue())
+		encVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("encoding")), mrb.NilValue())
 		if encVal.IsString() {
 			parts := strings.Split(encVal.String(), ":")
 			extEnc = findEncoding(mrb, parts[0])
@@ -1864,11 +1862,11 @@ func fileInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		} else if !encVal.IsNil() {
 			extEnc = encVal
 		}
-		extVal := mrb.HashFetch(optHash, oruby.Sym_external_encoding, mrb.NilValue())
+		extVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("external_encoding")), mrb.NilValue())
 		if !extVal.IsNil() {
 			extEnc = extVal
 		}
-		intVal := mrb.HashFetch(optHash, oruby.Sym_internal_encoding, mrb.NilValue())
+		intVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("internal_encoding")), mrb.NilValue())
 		if !intVal.IsNil() {
 			intEnc = intVal
 		}
@@ -1885,44 +1883,44 @@ func fileInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 	if !optHash.IsNil() {
-		bm := mrb.HashFetch(optHash, oruby.Sym_binmode, mrb.NilValue())
-		if bm.Type() == oruby.MrbTTTrue {
+		bm := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("binmode")), mrb.NilValue())
+		if bm.Type() == rt.MrbTTTrue {
 			isBinary = true
 		}
-		tm := mrb.HashFetch(optHash, oruby.Sym_textmode, mrb.NilValue())
-		if tm.Type() == oruby.MrbTTTrue {
+		tm := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("textmode")), mrb.NilValue())
+		if tm.Type() == rt.MrbTTTrue {
 			isBinary = false
 		}
-		flagsVal := mrb.HashFetch(optHash, oruby.Sym_flags, mrb.NilValue())
+		flagsVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("flags")), mrb.NilValue())
 		if flagsVal.IsInteger() && flagsVal.Int()&0x8000 != 0 {
 			isBinary = true
 		}
-		nl := mrb.HashFetch(optHash, oruby.Sym_newline, mrb.NilValue())
+		nl := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("newline")), mrb.NilValue())
 		if !nl.IsNil() && isBinary {
 			return mrb.Raise(mrb.EArgumentError(), "newline decorator with binary mode")
 		}
 	}
 
 	if isBinary {
-		mrb.SetIV(self, "@binmode", oruby.True)
+		rt.SetIV(mrb, self, "@binmode", rt.True)
 		if extEnc.IsNil() {
-			encClass := mrb.EncodingClass()
-			extEnc, _ = mrb.Funcall(encClass, oruby.Sym_find, mrb.StrNew("ASCII-8BIT"))
+			encClass := mrb.EncodingClass().Value()
+			extEnc, _ = rt.Funcall(mrb, encClass, "find", mrb.StrNew("ASCII-8BIT"))
 		}
 	}
 
 	if !extEnc.IsNil() {
-		mrb.SetIV(self, "@external_encoding", extEnc)
+		rt.SetIV(mrb, self, "@external_encoding", extEnc)
 	}
 	if !intEnc.IsNil() {
-		mrb.SetIV(self, "@internal_encoding", intEnc)
+		rt.SetIV(mrb, self, "@internal_encoding", intEnc)
 	}
 
 	mrb.DataSetInterface(self, f)
 	return self
 }
 
-func fileFnMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileFnMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 2 || len(args) > 3 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2..3)", len(args))
@@ -1946,17 +1944,17 @@ func fileFnMatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 	ret, err := fnmatch(name, pattern, flags)
 	if err != nil {
-		return oruby.False
+		return rt.False
 	}
 
-	return oruby.Bool(ret)
+	return rt.Bool(ret)
 }
 
-func parseTimeArg(mrb *oruby.MrbState, val oruby.Value) (time.Time, error) {
+func parseTimeArg(mrb *rt.MrbState, val rt.Value) (time.Time, error) {
 	if mrb.NilP(val) {
 		return time.Now(), nil
 	}
-	if val.IsData() {
+	if val.Type() == rt.MrbTTCData {
 		if t, ok := mrb.Data(val).(time.Time); ok {
 			return t, nil
 		}
@@ -1970,8 +1968,8 @@ func parseTimeArg(mrb *oruby.MrbState, val oruby.Value) (time.Time, error) {
 		nsec := int64((f - float64(sec)) * 1e9)
 		return time.Unix(sec, nsec), nil
 	}
-	if mrb.RespondTo(val, oruby.Sym_to_f) {
-		if fv, err := mrb.Funcall(val, oruby.Sym_to_f); err == nil {
+	if mrb.RespondTo(val, mrb.Intern("to_f")) {
+		if fv, err := rt.Funcall(mrb, val, "to_f"); err == nil {
 			if fl, err := mrb.Float(fv); err == nil {
 				f := fl.Float64()
 				sec := int64(f)
@@ -1980,15 +1978,15 @@ func parseTimeArg(mrb *oruby.MrbState, val oruby.Value) (time.Time, error) {
 			}
 		}
 	}
-	if mrb.RespondTo(val, oruby.Sym_to_i) {
-		if iv, err := mrb.Funcall(val, oruby.Sym_to_i); err == nil && iv.IsInteger() {
+	if mrb.RespondTo(val, mrb.Intern("to_i")) {
+		if iv, err := rt.Funcall(mrb, val, "to_i"); err == nil && iv.IsInteger() {
 			return time.Unix(iv.Int64(), 0), nil
 		}
 	}
 	return time.Time{}, &typeError{msg: fmt.Sprintf("can't convert %s into Time", mrb.ClassOf(val).Name())}
 }
 
-func fileUtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func fileUtime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 2 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 2+)", len(args))
@@ -2011,20 +2009,20 @@ func fileUtime(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			return mrb.SysFail(err)
 		}
 	}
-	return oruby.Integer(len(paths))
+	return rt.Integer(len(paths))
 }
 
 // findEncoding resolves an encoding named in an open mode or encoding:
 // option: "BOM|" is dropped, "-" (no conversion) and an empty name give nil,
 // and an unknown name is ignored, as MRI ignores it with a warning.
-func findEncoding(mrb *oruby.MrbState, name string) oruby.Value {
+func findEncoding(mrb *rt.MrbState, name string) rt.Value {
 	if len(name) >= 4 && strings.EqualFold(name[:4], "BOM|") {
 		name = name[4:]
 	}
 	if name == "" || name == "-" {
 		return mrb.NilValue()
 	}
-	v, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_find, mrb.StrNew(name))
+	v, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "find", mrb.StrNew(name))
 	if err != nil {
 		mrb.ExcClear()
 		return mrb.NilValue()

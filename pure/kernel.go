@@ -56,6 +56,7 @@ func (mrb *MrbState) initKernel() {
 		}
 		return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", v.String())
 	}, ArgsArg(1, 1))
+	mrb.DefineModuleFunctionV(k, "eval", kernelEval, ArgsArg(1, 3))
 	mrb.DefineModuleFunctionV(k, "__ENCODING__", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew("UTF-8")
 	}, ArgsNone())
@@ -76,6 +77,33 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineClassMethodV(k, "__oruby_masgn", kernelOrubyMasgn, ArgsReq(2))
 	mrb.DefineClassMethodV(k, "__oruby_relit", kernelOrubyRelit, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_relit_set", kernelOrubyRelitSet, ArgsReq(2))
+	mrb.DefineClassMethodV(k, "__oruby_kwsplat", func(mrb *MrbState, _ Value) Value {
+		obj := mrb.GetArgsFirst()
+		if obj.Type() == MrbTTHash {
+			return obj
+		}
+		if obj.IsNil() {
+			return mrb.HashNew()
+		}
+		if !mrb.RespondTo(obj, mrb.Intern("to_hash")) {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Hash", mrb.ClassName(mrb.ClassOf(obj)))
+		}
+		h, err := mrb.Funcall(obj, "to_hash")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if h.Type() != MrbTTHash {
+			return mrb.Raisef(mrb.typeError, "can't convert %s into Hash", mrb.ClassName(mrb.ClassOf(obj)))
+		}
+		return h
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_kwsplat_ary", func(mrb *MrbState, _ Value) Value {
+		h := mrb.GetArgsFirst()
+		if h.Type() == MrbTTHash && h.hash().nlive > 0 {
+			return mrb.AryNewFromValues(h)
+		}
+		return mrb.AryNew()
+	}, ArgsReq(1))
 	dy := mrb.Intern("__defined_yield?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
 		m := c.mt.m[dy]
@@ -448,4 +476,39 @@ func kernelFormat(mrb *MrbState, self Value) Value {
 		}
 	}
 	return mrb.StrNew(fmt.Sprintf(args[0].String(), vals...))
+}
+
+func kernelEval(mrb *MrbState, self Value) Value {
+	args := mrb.GetArgs().Slice()
+	if len(args) < 1 || len(args) > 4 {
+		return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..4)", len(args))
+	}
+	srcV, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if len(args) >= 2 && !args[1].IsNil() {
+		return mrb.Raise(mrb.notImpError, "eval with non-nil Binding is not supported in pure runtime")
+	}
+	filename := "(eval)"
+	line := 1
+	if len(args) >= 3 && !args[2].IsNil() {
+		fv, err := mrb.convertType(args[2], MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		filename = fv.String()
+	}
+	if len(args) >= 4 && !args[3].IsNil() {
+		iv, err := mrb.convertType(args[3], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		line = int(iv.Int())
+	}
+	v, err := mrb.EvalString(srcV.String(), filename, line, self, mrb.objectClass)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return v
 }

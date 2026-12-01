@@ -12,13 +12,13 @@ import (
 	"strings"
 
 	gosqlite3 "github.com/mattn/go-sqlite3"
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 func init() {
-	oruby.LazyGem("sqlite3", initSQLite3)
-	oruby.GemAlias("sqlite3/sqlite3_native", "sqlite3")
+	rt.LazyGem("sqlite3", initSQLite3)
+	rt.GemAlias("sqlite3/sqlite3_native", "sqlite3")
 }
 
 type sqliteDB struct {
@@ -89,33 +89,33 @@ var errCodeToClass = map[gosqlite3.ErrNo]string{
 	gosqlite3.ErrNotADB:     "NotADatabaseException",
 }
 
-func initSQLite3(mrb *oruby.MrbState) any {
+func initSQLite3(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("SQLite3")
 	libVer, libVerNum, _ := gosqlite3.Version()
 	mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("2.6.0"))
 	mrb.ConstSet(mod, mrb.Intern("SQLITE_VERSION"), mrb.StrNew(libVer))
-	mrb.ConstSet(mod, mrb.Intern("SQLITE_VERSION_NUMBER"), mrb.FixnumValue(libVerNum))
+	mrb.ConstSet(mod, mrb.Intern("SQLITE_VERSION_NUMBER"), rt.Int(int(libVerNum)))
 	mrb.ConstSet(mod, mrb.Intern("SQLITE_LOADED_VERSION"), mrb.StrNew(libVer))
 
-	mod.DefineClassMethod("libversion", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(libVerNum)
+	mod.DefineClassMethod("libversion", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return rt.Int(int(libVerNum))
 	}, mrb.ArgsNone())
-	mod.DefineClassMethod("sqlcipher?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mod.DefineClassMethod("sqlcipher?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.FalseValue()
 	}, mrb.ArgsNone())
-	mod.DefineClassMethod("threadsafe?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	mod.DefineClassMethod("threadsafe?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.TrueValue()
 	}, mrb.ArgsNone())
-	mod.DefineClassMethod("threadsafe", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(1)
+	mod.DefineClassMethod("threadsafe", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return rt.Int(int(1))
 	}, mrb.ArgsNone())
 
 	// Exception hierarchy
 	excBase := mrb.DefineClassUnder(mod, "Exception", mrb.ExcGet("StandardError"))
-	excBase.DefineMethod("code", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	excBase.DefineMethod("code", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.IVGet(self, mrb.Intern("@code"))
 		if v.IsNil() {
-			return mrb.FixnumValue(0)
+			return rt.Int(int(0))
 		}
 		return v
 	}, mrb.ArgsNone())
@@ -170,13 +170,13 @@ func initSQLite3(mrb *oruby.MrbState) any {
 
 	// SQLite3::ForkSafety (Rails 8.1 ActiveRecord SQLite3 adapter calls suppress_warnings!)
 	fsMod := mrb.DefineModuleUnder(mod, "ForkSafety")
-	noop := func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue { return mrb.NilValue() }
+	noop := func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue { return mrb.NilValue() }
 	fsMod.DefineClassMethod("suppress_warnings!", noop, mrb.ArgsNone())
 	fsMod.DefineClassMethod("hook!", noop, mrb.ArgsNone())
 	fsMod.DefineClassMethod("discard", noop, mrb.ArgsNone())
 
 	// SQLite3::Constants::Open and SQLite3::Pragmas
-	_, _ = mrb.Eval(`
+	loadSQLite3Ruby(mrb, `
 module SQLite3
   module Constants
     module Open
@@ -296,7 +296,7 @@ end
 	return nil
 }
 
-func raiseSQLiteError(mrb *oruby.MrbState, db *sqliteDB, err error) oruby.MrbValue {
+func raiseSQLiteError(mrb *rt.MrbState, db *sqliteDB, err error) rt.MrbValue {
 	clsName := "Exception"
 	code := 0
 	var se gosqlite3.Error
@@ -312,12 +312,12 @@ func raiseSQLiteError(mrb *oruby.MrbState, db *sqliteDB, err error) oruby.MrbVal
 	}
 	cls := rb.ClassPath(mrb, "SQLite3::"+clsName)
 	exc := mrb.ExcNew(cls, err.Error())
-	mrb.IVSet(exc, mrb.Intern("@code"), mrb.FixnumValue(code))
+	mrb.IVSet(exc, mrb.Intern("@code"), rt.Int(int(code)))
 	mrb.ExcRaise(exc)
 	return mrb.NilValue()
 }
 
-func getDB(mrb *oruby.MrbState, self oruby.Value) *sqliteDB {
+func getDB(mrb *rt.MrbState, self rt.Value) *sqliteDB {
 	d, ok := rb.Get[*sqliteDB](mrb, self)
 	if !ok || d == nil {
 		rb.Raise(mrb, "SQLite3::Exception", "uninitialized SQLite3::Database")
@@ -326,7 +326,7 @@ func getDB(mrb *oruby.MrbState, self oruby.Value) *sqliteDB {
 	return d
 }
 
-func requireOpenDB(mrb *oruby.MrbState, self oruby.Value) *sqliteDB {
+func requireOpenDB(mrb *rt.MrbState, self rt.Value) *sqliteDB {
 	d := getDB(mrb, self)
 	if d == nil {
 		return nil
@@ -338,12 +338,12 @@ func requireOpenDB(mrb *oruby.MrbState, self oruby.Value) *sqliteDB {
 	return d
 }
 
-func dbQuote(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := mrb.String(mrb.GetArgsFirst())
 	return mrb.StrNew(strings.ReplaceAll(s, "'", "''"))
 }
 
-func dbOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, blk := mrb.GetArgsWithBlock()
 	argv := make([]any, 0, args.Len()+1)
 	for i := 0; i < args.Len(); i++ {
@@ -359,17 +359,12 @@ func dbOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if blk.IsNil() {
 		return dbVal
 	}
-	res := mrb.Yield(blk, dbVal)
-	exc := mrb.Exc()
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcClear()
-	}
+	res, yerr := rt.Yield1(mrb, blk, dbVal)
 	if d, ok := rb.Get[*sqliteDB](mrb, dbVal); ok && !d.closed {
 		_ = d.close()
 	}
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcRaise(exc.Value())
-		return mrb.NilValue()
+	if yerr != nil {
+		return mrb.RaiseError(yerr)
 	}
 	return res
 }
@@ -395,7 +390,7 @@ func (d *sqliteDB) close() error {
 	return err2
 }
 
-func dbInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, blk := mrb.GetArgsWithBlock()
 	if args.Len() < 1 {
 		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments (given 0, expected 1..2)")
@@ -407,7 +402,7 @@ func dbInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			if mrb.HasExc() {
 				return mrb.NilValue()
 			}
-		} else if mrb.RespondTo(fnameVal, oruby.Sym_to_str) {
+		} else if mrb.RespondTo(fnameVal, mrb.Intern("to_str")) {
 			fnameVal = mrb.Call(fnameVal, "to_str")
 			if mrb.HasExc() {
 				return mrb.NilValue()
@@ -431,7 +426,7 @@ func dbInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			resultsAsHash = v.Bool()
 		}
 		if v := hashOpt(mrb, opts, "busy_timeout"); !v.IsNil() {
-			busyTimeout = v.Int()
+			busyTimeout = int(v.Int())
 		}
 	}
 	if kw := mrb.KeywordArgs().Value(); !kw.IsNil() && kw.IsHash() {
@@ -442,7 +437,7 @@ func dbInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			resultsAsHash = v.Bool()
 		}
 		if v := hashOpt(mrb, kw, "busy_timeout"); !v.IsNil() {
-			busyTimeout = v.Int()
+			busyTimeout = int(v.Int())
 		}
 	}
 
@@ -486,25 +481,20 @@ func dbInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	rb.Set(mrb, self, d)
 
 	if !blk.IsNil() {
-		mrb.Yield(blk, self)
-		exc := mrb.Exc()
-		if exc != nil && !exc.Value().IsNil() {
-			mrb.ExcClear()
-		}
+		_, yerr := rt.Yield1(mrb, blk, self)
 		_ = d.close()
-		if exc != nil && !exc.Value().IsNil() {
-			mrb.ExcRaise(exc.Value())
-			return mrb.NilValue()
+		if yerr != nil {
+			return mrb.RaiseError(yerr)
 		}
 	}
 	return self
 }
 
-func hashOpt(mrb *oruby.MrbState, h oruby.Value, name string) oruby.Value {
-	if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.SymbolValue(mrb.Intern(name))); err == nil && !v.IsNil() {
+func hashOpt(mrb *rt.MrbState, h rt.Value, name string) rt.Value {
+	if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern(name))); err == nil && !v.IsNil() {
 		return v
 	}
-	if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.StrNew(name)); err == nil {
+	if v, err := rt.Funcall(mrb, h, "[]", mrb.StrNew(name)); err == nil {
 		return v
 	}
 	return mrb.NilValue()
@@ -536,7 +526,7 @@ func buildDSN(filename string, readonly bool, busyTimeout int) string {
 	return "file:" + filename + "?" + q.Encode()
 }
 
-func dbClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := getDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -547,7 +537,7 @@ func dbClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func dbClosedP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbClosedP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := getDB(mrb, self)
 	if d == nil {
 		return mrb.TrueValue()
@@ -555,7 +545,7 @@ func dbClosedP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(d.closed)
 }
 
-func dbReadonlyP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbReadonlyP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -563,7 +553,7 @@ func dbReadonlyP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(d.readonly)
 }
 
-func dbFilename(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbFilename(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -585,14 +575,14 @@ func dbFilename(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(d.filename)
 }
 
-func dbEncoding(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbEncoding(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if encCls := mrb.ClassGet("Encoding"); !encCls.IsNil() {
-		return mrb.ConstGet(encCls, mrb.Intern("UTF_8"))
+		return rt.ConstGet(mrb, encCls, mrb.Intern("UTF_8"))
 	}
 	return mrb.StrNew("UTF-8")
 }
 
-func dbResultsAsHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbResultsAsHash(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := getDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -600,7 +590,7 @@ func dbResultsAsHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(d.resultsAsHash)
 }
 
-func dbSetResultsAsHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbSetResultsAsHash(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := getDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -610,28 +600,28 @@ func dbSetResultsAsHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return v
 }
 
-func dbBusyTimeout(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbBusyTimeout(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := getDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
 	}
-	return mrb.FixnumValue(d.busyTimeout)
+	return rt.Int(int(d.busyTimeout))
 }
 
-func dbSetBusyTimeout(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbSetBusyTimeout(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
 	}
-	ms := mrb.GetArgsFirst().Int()
+	ms := int(mrb.GetArgsFirst().Int())
 	if _, err := d.conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", ms)); err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
 	d.busyTimeout = ms
-	return mrb.FixnumValue(ms)
+	return rt.Int(int(ms))
 }
 
-func dbTransactionActiveP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbTransactionActiveP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -642,7 +632,7 @@ func dbTransactionActiveP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue 
 	return mrb.FalseValue()
 }
 
-func dbLastInsertRowID(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbLastInsertRowID(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -654,7 +644,7 @@ func dbLastInsertRowID(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Int64Value(id)
 }
 
-func dbChanges(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbChanges(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -666,7 +656,7 @@ func dbChanges(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Int64Value(n)
 }
 
-func dbTotalChanges(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbTotalChanges(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -678,15 +668,15 @@ func dbTotalChanges(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Int64Value(n)
 }
 
-func dbErrcode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbErrcode(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := getDB(mrb, self)
 	if d == nil {
-		return mrb.FixnumValue(0)
+		return rt.Int(int(0))
 	}
-	return mrb.FixnumValue(d.lastErrCode)
+	return rt.Int(int(d.lastErrCode))
 }
 
-func dbErrmsg(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbErrmsg(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := getDB(mrb, self)
 	if d == nil {
 		return mrb.StrNew("")
@@ -694,14 +684,14 @@ func dbErrmsg(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(d.lastErrMsg)
 }
 
-func rubyToSQL(mrb *oruby.MrbState, v oruby.Value) (any, error) {
+func rubyToSQL(mrb *rt.MrbState, v rt.Value) (any, error) {
 	if v.IsNil() {
 		return nil, nil
 	}
 	switch v.Type() {
-	case oruby.MrbTTInteger:
+	case rt.MrbTTInteger:
 		return v.Int64(), nil
-	case oruby.MrbTTBigInt:
+	case rt.MrbTTBigInt:
 		bi, err := mrb.BigInt(v)
 		if err != nil {
 			return nil, err
@@ -710,13 +700,13 @@ func rubyToSQL(mrb *oruby.MrbState, v oruby.Value) (any, error) {
 			return bi.Int64(), nil
 		}
 		return bi.String(), nil
-	case oruby.MrbTTFloat:
+	case rt.MrbTTFloat:
 		return v.Float64(), nil
-	case oruby.MrbTTTrue:
+	case rt.MrbTTTrue:
 		return int64(1), nil
-	case oruby.MrbTTFalse:
+	case rt.MrbTTFalse:
 		return int64(0), nil
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		blobCls := rb.ClassPath(mrb, "SQLite3::Blob")
 		if !blobCls.IsNil() && mrb.ObjIsKindOf(v, blobCls) {
 			return append([]byte(nil), v.Bytes()...), nil
@@ -729,14 +719,14 @@ func rubyToSQL(mrb *oruby.MrbState, v oruby.Value) (any, error) {
 			}
 		}
 		return mrb.String(v), nil
-	case oruby.MrbTTSymbol:
+	case rt.MrbTTSymbol:
 		return mrb.SymString(v.Symbol()), nil
 	default:
 		return nil, fmt.Errorf("can't prepare %s", mrb.ClassOf(v).Name())
 	}
 }
 
-func sqlToRuby(mrb *oruby.MrbState, v any) oruby.Value {
+func sqlToRuby(mrb *rt.MrbState, v any) rt.Value {
 	if v == nil {
 		return mrb.NilValue()
 	}
@@ -747,9 +737,9 @@ func sqlToRuby(mrb *oruby.MrbState, v any) oruby.Value {
 		return mrb.FloatValue(x)
 	case bool:
 		if x {
-			return mrb.FixnumValue(1)
+			return rt.Int(int(1))
 		}
-		return mrb.FixnumValue(0)
+		return rt.Int(int(0))
 	case string:
 		return mrb.StrNew(x)
 	case []byte:
@@ -760,7 +750,7 @@ func sqlToRuby(mrb *oruby.MrbState, v any) oruby.Value {
 	}
 }
 
-func extractBindArgs(mrb *oruby.MrbState, args oruby.RArgs, startIdx int) ([]any, error) {
+func extractBindArgs(mrb *rt.MrbState, args rt.RArgs, startIdx int) ([]any, error) {
 	n := args.Len() - startIdx
 	kw := mrb.KeywordArgs().Value()
 	hasKw := !kw.IsNil() && kw.IsHash() && mrb.HashKeys(kw).Len() > 0
@@ -771,7 +761,7 @@ func extractBindArgs(mrb *oruby.MrbState, args oruby.RArgs, startIdx int) ([]any
 	if n == 1 {
 		v := args.Item(startIdx)
 		if v.IsArray() {
-			alen := oruby.RArrayLen(v)
+			alen := rt.RArrayLen(v)
 			out = make([]any, alen)
 			for i := 0; i < alen; i++ {
 				sv, err := rubyToSQL(mrb, mrb.AryRef(v, i))
@@ -822,11 +812,11 @@ func extractBindArgs(mrb *oruby.MrbState, args oruby.RArgs, startIdx int) ([]any
 	return out, nil
 }
 
-func extractNamedHash(mrb *oruby.MrbState, h oruby.Value) ([]any, error) {
+func extractNamedHash(mrb *rt.MrbState, h rt.Value) ([]any, error) {
 	keys := mrb.HashKeys(h)
 	out := make([]any, 0, keys.Len())
 	for i := 0; i < keys.Len(); i++ {
-		k := keys.Item(i)
+		k := rt.RArraySlice(keys.Value())[i]
 		var name string
 		if k.IsSymbol() {
 			name = mrb.SymString(k.Symbol())
@@ -843,7 +833,7 @@ func extractNamedHash(mrb *oruby.MrbState, h oruby.Value) ([]any, error) {
 	return out, nil
 }
 
-func rowToRuby(mrb *oruby.MrbState, cols []string, vals []any, asHash bool) oruby.Value {
+func rowToRuby(mrb *rt.MrbState, cols []string, vals []any, asHash bool) rt.Value {
 	if asHash {
 		h := mrb.HashNewCapa(len(cols))
 		for i, c := range cols {
@@ -853,7 +843,7 @@ func rowToRuby(mrb *oruby.MrbState, cols []string, vals []any, asHash bool) orub
 	}
 	ary := mrb.AryNewCapa(len(cols))
 	for _, v := range vals {
-		ary.Push(sqlToRuby(mrb, v))
+		rt.AryPush(mrb, ary.Value(), sqlToRuby(mrb, v))
 	}
 	return ary.Value()
 }
@@ -870,15 +860,15 @@ func scanRowValues(rows *sql.Rows, n int) ([]any, error) {
 	return vals, nil
 }
 
-func dbExecute(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbExecute(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return dbExecuteCommon(mrb, self, false)
 }
 
-func dbExecute2(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbExecute2(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return dbExecuteCommon(mrb, self, true)
 }
 
-func dbExecuteCommon(mrb *oruby.MrbState, self oruby.Value, includeHeader bool) oruby.MrbValue {
+func dbExecuteCommon(mrb *rt.MrbState, self rt.Value, includeHeader bool) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -901,18 +891,18 @@ func dbExecuteCommon(mrb *oruby.MrbState, self oruby.Value, includeHeader bool) 
 		return raiseSQLiteError(mrb, d, err)
 	}
 
-	var result oruby.RArray
+	var result rt.Value
 	if blk.IsNil() {
-		result = mrb.AryNew()
+		result = mrb.AryNew().Value()
 	}
 
 	if includeHeader && len(cols) > 0 {
 		hdr := mrb.AryNewCapa(len(cols))
 		for _, c := range cols {
-			hdr.Push(mrb.StrNew(c))
+			rt.AryPush(mrb, hdr.Value(), mrb.StrNew(c))
 		}
 		if blk.IsNil() {
-			result.Push(hdr)
+			rt.AryPush(mrb, result.Value(), hdr.Value())
 		} else {
 			mrb.Yield(blk, hdr)
 			if mrb.HasExc() {
@@ -930,9 +920,9 @@ func dbExecuteCommon(mrb *oruby.MrbState, self oruby.Value, includeHeader bool) 
 		}
 		row := rowToRuby(mrb, cols, vals, d.resultsAsHash)
 		if blk.IsNil() {
-			result.Push(row)
+			rt.AryPush(mrb, result.Value(), row)
 		} else {
-			mrb.Yield(blk, row)
+			_, _ = rt.Yield1(mrb, blk, row.Value())
 			if mrb.HasExc() {
 				mrb.GCArenaRestore(ai)
 				return mrb.NilValue()
@@ -949,7 +939,7 @@ func dbExecuteCommon(mrb *oruby.MrbState, self oruby.Value, includeHeader bool) 
 	return mrb.NilValue()
 }
 
-func dbExecuteBatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbExecuteBatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -966,7 +956,7 @@ func dbExecuteBatch(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func dbExecuteBatch2(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbExecuteBatch2(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -982,7 +972,7 @@ func dbExecuteBatch2(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func dbQuery(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbQuery(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -1005,22 +995,17 @@ func dbQuery(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if blk.IsNil() {
 		return rsVal
 	}
-	res := mrb.Yield(blk, rsVal)
-	exc := mrb.Exc()
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcClear()
-	}
+	res, yerr := rt.Yield1(mrb, blk, rsVal)
 	if rs, ok := rb.Get[*sqliteResultSet](mrb, rsVal); ok && !rs.closed {
 		rs.close()
 	}
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcRaise(exc.Value())
-		return mrb.NilValue()
+	if yerr != nil {
+		return mrb.RaiseError(yerr)
 	}
 	return res
 }
 
-func dbGetFirstRow(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbGetFirstRow(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -1053,7 +1038,7 @@ func dbGetFirstRow(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return rowToRuby(mrb, cols, vals, d.resultsAsHash)
 }
 
-func dbGetFirstValue(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbGetFirstValue(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -1086,7 +1071,7 @@ func dbGetFirstValue(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return sqlToRuby(mrb, vals[0])
 }
 
-func dbPrepare(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbPrepare(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -1109,20 +1094,15 @@ func dbPrepare(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if blk.IsNil() {
 		return obj
 	}
-	res := mrb.Yield(blk, obj)
-	exc := mrb.Exc()
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcClear()
-	}
+	res, yerr := rt.Yield1(mrb, blk, obj)
 	s.close()
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcRaise(exc.Value())
-		return mrb.NilValue()
+	if yerr != nil {
+		return mrb.RaiseError(yerr)
 	}
 	return res
 }
 
-func dbTransaction(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbTransaction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -1144,13 +1124,10 @@ func dbTransaction(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if blk.IsNil() {
 		return mrb.TrueValue()
 	}
-	res := mrb.Yield(blk, self)
-	exc := mrb.Exc()
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcClear()
+	res, yerr := rt.Yield1(mrb, blk, self)
+	if yerr != nil {
 		_, _ = d.conn.ExecContext(context.Background(), "ROLLBACK TRANSACTION")
-		mrb.ExcRaise(exc.Value())
-		return mrb.NilValue()
+		return mrb.RaiseError(yerr)
 	}
 	if _, err := d.conn.ExecContext(context.Background(), "COMMIT TRANSACTION"); err != nil {
 		return raiseSQLiteError(mrb, d, err)
@@ -1158,7 +1135,7 @@ func dbTransaction(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return res
 }
 
-func dbCreateFunction(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func dbCreateFunction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
@@ -1186,16 +1163,20 @@ func dbCreateFunction(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		for i, a := range goArgs {
 			rbArgs[i] = sqlToRuby(mrb, a)
 		}
-		proxyObj, err := mrb.Eval(`Object.new.tap { |o|
-			def o.result=(v); @__set = true; @__res = v; end
-			def o.result; @__res; end
-			def o.__set?; @__set; end
-		}`)
+		proxyCls := mrb.ClassGetUnder(mrb.ModuleGet("SQLite3"), "FunctionProxy")
+		proxyObj, err := rt.Funcall(mrb, proxyCls.Value(), "new")
 		if err != nil {
 			return nil, err
 		}
-		allArgs := append([]any{proxyObj}, rbArgs...)
-		ret := mrb.YieldArgv(blk, allArgs...)
+		allArgs := make([]rt.Value, 0, len(rbArgs)+1)
+		allArgs = append(allArgs, proxyObj)
+		for _, a := range rbArgs {
+			allArgs = append(allArgs, mrb.Value(a))
+		}
+		ret, yerr := rt.YieldArgv(mrb, blk.Value(), allArgs)
+		if yerr != nil {
+			return nil, yerr
+		}
 		if mrb.HasExc() {
 			exc := mrb.Exc()
 			mrb.ExcClear()
@@ -1230,7 +1211,7 @@ func dbCreateFunction(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // ---- Statement ----
 
-func getStmt(mrb *oruby.MrbState, self oruby.Value) *sqliteStmt {
+func getStmt(mrb *rt.MrbState, self rt.Value) *sqliteStmt {
 	s, ok := rb.Get[*sqliteStmt](mrb, self)
 	if !ok || s == nil {
 		rb.Raise(mrb, "SQLite3::Exception", "uninitialized SQLite3::Statement")
@@ -1239,7 +1220,7 @@ func getStmt(mrb *oruby.MrbState, self oruby.Value) *sqliteStmt {
 	return s
 }
 
-func requireOpenStmt(mrb *oruby.MrbState, self oruby.Value) *sqliteStmt {
+func requireOpenStmt(mrb *rt.MrbState, self rt.Value) *sqliteStmt {
 	s := getStmt(mrb, self)
 	if s == nil {
 		return nil
@@ -1283,7 +1264,7 @@ func (s *sqliteStmt) collectBoundArgs() []any {
 	return out
 }
 
-func stmtBindParams(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtBindParams(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1295,7 +1276,7 @@ func stmtBindParams(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if v.IsHash() {
 			keys := mrb.HashKeys(v)
 			for j := 0; j < keys.Len(); j++ {
-				k := keys.Item(j)
+				k := rt.RArraySlice(keys.Value())[j]
 				var name string
 				if k.IsSymbol() {
 					name = mrb.SymString(k.Symbol())
@@ -1311,7 +1292,7 @@ func stmtBindParams(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			continue
 		}
 		if v.IsArray() && args.Len() == 1 {
-			alen := oruby.RArrayLen(v)
+			alen := rt.RArrayLen(v)
 			for j := 0; j < alen; j++ {
 				sv, err := rubyToSQL(mrb, mrb.AryRef(v, j))
 				if err != nil {
@@ -1332,7 +1313,7 @@ func stmtBindParams(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if kw := mrb.KeywordArgs().Value(); !kw.IsNil() && kw.IsHash() {
 		keys := mrb.HashKeys(kw)
 		for j := 0; j < keys.Len(); j++ {
-			k := keys.Item(j)
+			k := rt.RArraySlice(keys.Value())[j]
 			var name string
 			if k.IsSymbol() {
 				name = mrb.SymString(k.Symbol())
@@ -1349,7 +1330,7 @@ func stmtBindParams(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func stmtBindParam(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtBindParam(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1360,8 +1341,8 @@ func stmtBindParam(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.Raise(mrb.ETypeError(), err.Error())
 	}
-	if param.Type() == oruby.MrbTTInteger {
-		s.boundPos[param.Int()] = sv
+	if param.Type() == rt.MrbTTInteger {
+		s.boundPos[int(param.Int())] = sv
 	} else {
 		var name string
 		if param.IsSymbol() {
@@ -1374,7 +1355,7 @@ func stmtBindParam(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func stmtClearBindings(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtClearBindings(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1384,7 +1365,7 @@ func stmtClearBindings(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func stmtExecute(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtExecute(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1417,22 +1398,17 @@ func stmtExecute(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if blk.IsNil() {
 		return rsVal
 	}
-	res := mrb.Yield(blk, rsVal)
-	exc := mrb.Exc()
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcClear()
-	}
+	res, yerr := rt.Yield1(mrb, blk, rsVal)
 	if rs, ok := rb.Get[*sqliteResultSet](mrb, rsVal); ok && !rs.closed {
 		rs.close()
 	}
-	if exc != nil && !exc.Value().IsNil() {
-		mrb.ExcRaise(exc.Value())
-		return mrb.NilValue()
+	if yerr != nil {
+		return mrb.RaiseError(yerr)
 	}
 	return res
 }
 
-func stmtExecuteBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtExecuteBang(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1457,9 +1433,9 @@ func stmtExecuteBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return raiseSQLiteError(mrb, s.db, err)
 	}
-	var out oruby.RArray
+	var out rt.Value
 	if blk.IsNil() {
-		out = mrb.AryNew()
+		out = mrb.AryNew().Value()
 	}
 	for rows.Next() {
 		vals, err := scanRowValues(rows, len(cols))
@@ -1468,9 +1444,9 @@ func stmtExecuteBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 		row := rowToRuby(mrb, cols, vals, s.db.resultsAsHash)
 		if blk.IsNil() {
-			out.Push(row)
+			rt.AryPush(mrb, out.Value(), row)
 		} else {
-			mrb.Yield(blk, row)
+			_, _ = rt.Yield1(mrb, blk, row.Value())
 			if mrb.HasExc() {
 				return mrb.NilValue()
 			}
@@ -1485,7 +1461,7 @@ func stmtExecuteBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func stmtStep(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtStep(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1524,7 +1500,7 @@ func stmtStep(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return rowToRuby(mrb, s.activeCols, vals, false)
 }
 
-func stmtEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtEach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	blk := mrb.GetArgsBlock()
 	if blk.IsNil() {
 		return mrb.Call(self, "to_enum", mrb.SymbolValue(mrb.Intern("each")))
@@ -1537,7 +1513,7 @@ func stmtEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if row.Value().IsNil() {
 			break
 		}
-		mrb.Yield(blk, row)
+		_, _ = rt.Yield1(mrb, blk, row.Value())
 		if mrb.HasExc() {
 			return mrb.NilValue()
 		}
@@ -1545,7 +1521,7 @@ func stmtEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func stmtReset(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtReset(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1560,7 +1536,7 @@ func stmtReset(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func stmtClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1569,7 +1545,7 @@ func stmtClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func stmtClosedP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtClosedP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getStmt(mrb, self)
 	if s == nil {
 		return mrb.TrueValue()
@@ -1577,7 +1553,7 @@ func stmtClosedP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(s.closed)
 }
 
-func stmtActiveP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtActiveP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getStmt(mrb, self)
 	if s == nil {
 		return mrb.FalseValue()
@@ -1585,7 +1561,7 @@ func stmtActiveP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(!s.closed && s.activeRows != nil && !s.done)
 }
 
-func stmtDoneP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtDoneP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getStmt(mrb, self)
 	if s == nil {
 		return mrb.TrueValue()
@@ -1684,7 +1660,7 @@ func (s *sqliteStmt) ensureColumns() error {
 	return nil
 }
 
-func stmtColumnCount(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtColumnCount(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1692,10 +1668,10 @@ func stmtColumnCount(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err := s.ensureColumns(); err != nil {
 		return raiseSQLiteError(mrb, s.db, err)
 	}
-	return mrb.FixnumValue(len(s.activeCols))
+	return rt.Int(int(len(s.activeCols)))
 }
 
-func stmtColumns(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtColumns(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1711,7 +1687,7 @@ func stmtColumns(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.AryNew()
 }
 
-func stmtTypes(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func stmtTypes(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := requireOpenStmt(mrb, self)
 	if s == nil {
 		return mrb.NilValue()
@@ -1741,15 +1717,15 @@ func columnTypeNames(rows *sql.Rows) []string {
 	return out
 }
 
-func stringsToAry(mrb *oruby.MrbState, ss []string) oruby.Value {
+func stringsToAry(mrb *rt.MrbState, ss []string) rt.Value {
 	ary := mrb.AryNewCapa(len(ss))
 	for _, s := range ss {
-		ary.Push(mrb.StrNew(s))
+		rt.AryPush(mrb, ary.Value(), mrb.StrNew(s))
 	}
 	return ary.Value()
 }
 
-func newResultSetValue(mrb *oruby.MrbState, db *sqliteDB, stmt *sqliteStmt, rows *sql.Rows, ownStmt bool) (oruby.Value, error) {
+func newResultSetValue(mrb *rt.MrbState, db *sqliteDB, stmt *sqliteStmt, rows *sql.Rows, ownStmt bool) (rt.Value, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return mrb.NilValue(), err
@@ -1807,7 +1783,7 @@ func (rs *sqliteResultSet) close() {
 	}
 }
 
-func getRS(mrb *oruby.MrbState, self oruby.Value) *sqliteResultSet {
+func getRS(mrb *rt.MrbState, self rt.Value) *sqliteResultSet {
 	rs, ok := rb.Get[*sqliteResultSet](mrb, self)
 	if !ok || rs == nil {
 		rb.Raise(mrb, "SQLite3::Exception", "uninitialized SQLite3::ResultSet")
@@ -1816,7 +1792,7 @@ func getRS(mrb *oruby.MrbState, self oruby.Value) *sqliteResultSet {
 	return rs
 }
 
-func rsNextRow(mrb *oruby.MrbState, self oruby.Value, asHash bool) oruby.MrbValue {
+func rsNextRow(mrb *rt.MrbState, self rt.Value, asHash bool) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil || rs.closed || rs.eof || !rs.nexted {
 		return mrb.NilValue()
@@ -1826,7 +1802,7 @@ func rsNextRow(mrb *oruby.MrbState, self oruby.Value, asHash bool) oruby.MrbValu
 	return row
 }
 
-func rsNext(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsNext(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil {
 		return mrb.NilValue()
@@ -1834,11 +1810,11 @@ func rsNext(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return rsNextRow(mrb, self, rs.db.resultsAsHash)
 }
 
-func rsNextHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsNextHash(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return rsNextRow(mrb, self, true)
 }
 
-func rsEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsEach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil {
 		return mrb.NilValue()
@@ -1849,7 +1825,7 @@ func rsEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	for !rs.eof && !rs.closed {
 		row := rsNextRow(mrb, self, rs.db.resultsAsHash)
-		mrb.Yield(blk, row)
+		_, _ = rt.Yield1(mrb, blk, row.Value())
 		if mrb.HasExc() {
 			return mrb.NilValue()
 		}
@@ -1857,7 +1833,7 @@ func rsEach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func rsEachHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsEachHash(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil {
 		return mrb.NilValue()
@@ -1868,7 +1844,7 @@ func rsEachHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	for !rs.eof && !rs.closed {
 		row := rsNextRow(mrb, self, true)
-		mrb.Yield(blk, row)
+		_, _ = rt.Yield1(mrb, blk, row.Value())
 		if mrb.HasExc() {
 			return mrb.NilValue()
 		}
@@ -1876,7 +1852,7 @@ func rsEachHash(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func rsColumns(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsColumns(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil {
 		return mrb.NilValue()
@@ -1884,7 +1860,7 @@ func rsColumns(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return stringsToAry(mrb, rs.cols)
 }
 
-func rsTypes(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsTypes(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil {
 		return mrb.NilValue()
@@ -1892,7 +1868,7 @@ func rsTypes(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return stringsToAry(mrb, rs.types)
 }
 
-func rsEofP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsEofP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil {
 		return mrb.TrueValue()
@@ -1900,7 +1876,7 @@ func rsEofP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(rs.eof || rs.closed)
 }
 
-func rsClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil {
 		return mrb.NilValue()
@@ -1909,7 +1885,7 @@ func rsClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func rsClosedP(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func rsClosedP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	rs := getRS(mrb, self)
 	if rs == nil {
 		return mrb.TrueValue()

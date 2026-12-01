@@ -7,10 +7,10 @@ import (
 	"io"
 	"os"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
-func openLineReader(mrb *oruby.MrbState, fd oruby.Value, args oruby.RArgs, kwargs oruby.RHash, index int) (*bufio.Scanner, io.Closer, error) {
+func openLineReader(mrb *rt.MrbState, fd rt.Value, args rt.RArgs, kwargs rt.RHash, index int) (*bufio.Scanner, io.Closer, error) {
 	var sep *string
 	limit := 0
 
@@ -22,24 +22,24 @@ func openLineReader(mrb *oruby.MrbState, fd oruby.Value, args oruby.RArgs, kwarg
 
 	arg1 := args.ItemDef(index, globalSeparator)
 	arg2 := args.Item(index + 1)
-	chomp := kwargs.Get(oruby.Sym_chomp).Bool()
+	chomp := kwargs.Get(mrb.SymbolValue(mrb.Intern("chomp"))).Bool()
 
 	switch arg1.Type() {
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		tmp := arg1.String()
 		sep = &tmp
-	case oruby.MrbTTFalse:
+	case rt.MrbTTFalse:
 		if arg1.IsNil() {
 			sep = nil
 		} else {
-			return nil, nil, oruby.ETypeError("no implicit conversion of false into Integer")
+			return nil, nil, rt.ETypeError("no implicit conversion of false into Integer")
 		}
-	case oruby.MrbTTFixnum:
-		limit = arg1.Int()
+	case rt.MrbTTFixnum:
+		limit = int(arg1.Int())
 	}
 
 	if arg2.IsInteger() {
-		limit = arg2.Int()
+		limit = int(arg2.Int())
 	}
 
 	f, err := openIO(mrb, fd, mrb.NilValue(), kwargs.Value())
@@ -49,19 +49,19 @@ func openLineReader(mrb *oruby.MrbState, fd oruby.Value, args oruby.RArgs, kwarg
 
 	reader, ok := f.(io.Reader)
 	if !ok {
-		return nil, nil, oruby.EError("IOError", "IO object does not support reading")
+		return nil, nil, rt.EError("IOError", "IO object does not support reading")
 	}
 
 	lineReader := bufio.NewScanner(reader)
 	lineReader.Split(getSpliter(sep, chomp, limit))
 
-	if closer, ok := reader.(io.Closer); ok && !fd.IsData() {
+	if closer, ok := reader.(io.Closer); ok && !(fd.Type() == rt.MrbTTCData) {
 		return lineReader, closer, nil
 	}
 	return lineReader, nil, nil
 }
 
-func readLine(mrb *oruby.MrbState, fd oruby.Value, args oruby.RArgs, kwargs oruby.RHash, index int) ([]byte, error) {
+func readLine(mrb *rt.MrbState, fd rt.Value, args rt.RArgs, kwargs rt.RHash, index int) ([]byte, error) {
 	var sep *string
 	limit := 0
 
@@ -73,28 +73,28 @@ func readLine(mrb *oruby.MrbState, fd oruby.Value, args oruby.RArgs, kwargs orub
 
 	arg1 := args.ItemDef(index, globalSeparator)
 	arg2 := args.Item(index + 1)
-	chomp := kwargs.Get(oruby.Sym_chomp).Bool()
+	chomp := kwargs.Get(mrb.SymbolValue(mrb.Intern("chomp"))).Bool()
 
 	switch arg1.Type() {
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		tmp := arg1.String()
 		sep = &tmp
-	case oruby.MrbTTFalse:
+	case rt.MrbTTFalse:
 		if arg1.IsNil() {
 			sep = nil
 		} else {
-			return nil, oruby.ETypeError("no implicit conversion of false into Integer")
+			return nil, rt.ETypeError("no implicit conversion of false into Integer")
 		}
-	case oruby.MrbTTFixnum:
-		limit = arg1.Int()
+	case rt.MrbTTFixnum:
+		limit = int(arg1.Int())
 	}
 
 	if arg2.IsInteger() {
-		limit = arg2.Int()
+		limit = int(arg2.Int())
 	}
 
 	// an IO reads through its buffer (rbuf.go)
-	if fd.IsData() {
+	if fd.Type() == rt.MrbTTCData {
 		if _, isFile := mrb.Data(fd).(io.Reader); isFile {
 			sr, err := ioReader(mrb, fd)
 			if err != nil {
@@ -110,7 +110,7 @@ func readLine(mrb *oruby.MrbState, fd oruby.Value, args oruby.RArgs, kwargs orub
 	}
 	reader, ok := f.(io.Reader)
 	if !ok {
-		return nil, oruby.EError("IOError", "IO object does not support reading")
+		return nil, rt.EError("IOError", "IO object does not support reading")
 	}
 	return readLineFrom(&plainReader{reader}, sep, limit, chomp)
 }

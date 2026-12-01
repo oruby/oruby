@@ -7,8 +7,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 	"software.sslmate.com/src/go-pkcs12"
 )
 
@@ -16,29 +16,29 @@ type osslPKCS12 struct {
 	der []byte
 }
 
-func wrapPKey(mrb *oruby.MrbState, key any) oruby.Value {
+func wrapPKey(mrb *rt.MrbState, key any) rt.Value {
 	if key == nil {
 		return mrb.NilValue()
 	}
 	switch k := key.(type) {
 	case *rsa.PrivateKey:
 		cls := rb.ClassPath(mrb, "OpenSSL::PKey::RSA")
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, cls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, cls)
 		rb.Set(mrb, obj.Value(), &rsaKey{priv: k, pub: &k.PublicKey})
 		return obj.Value()
 	case *rsa.PublicKey:
 		cls := rb.ClassPath(mrb, "OpenSSL::PKey::RSA")
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, cls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, cls)
 		rb.Set(mrb, obj.Value(), &rsaKey{pub: k})
 		return obj.Value()
 	case *ecdsa.PrivateKey:
 		cls := rb.ClassPath(mrb, "OpenSSL::PKey::EC")
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, cls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, cls)
 		rb.Set(mrb, obj.Value(), &ecKey{priv: k, pub: &k.PublicKey, curve: k.Curve, curveName: canonicalCurveName(k.Curve)})
 		return obj.Value()
 	case *ecdsa.PublicKey:
 		cls := rb.ClassPath(mrb, "OpenSSL::PKey::EC")
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, cls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, cls)
 		rb.Set(mrb, obj.Value(), &ecKey{pub: k, curve: k.Curve, curveName: canonicalCurveName(k.Curve)})
 		return obj.Value()
 	default:
@@ -46,9 +46,9 @@ func wrapPKey(mrb *oruby.MrbState, key any) oruby.Value {
 	}
 }
 
-func pkixNameToRuby(mrb *oruby.MrbState, pn pkix.Name) oruby.Value {
+func pkixNameToRuby(mrb *rt.MrbState, pn pkix.Name) rt.Value {
 	nameCls := rb.ClassPath(mrb, "OpenSSL::X509::Name")
-	obj := mrb.ObjAlloc(oruby.MrbTTCData, nameCls)
+	obj := mrb.ObjAlloc(rt.MrbTTCData, nameCls)
 	xn := &x509Name{}
 	oidToKey := func(oidStr string) string {
 		switch oidStr {
@@ -87,11 +87,11 @@ func pkixNameToRuby(mrb *oruby.MrbState, pn pkix.Name) oruby.Value {
 	return obj.Value()
 }
 
-func initOpenSSLPKCS12(mrb *oruby.MrbState, mod, osslErr oruby.RClass) {
+func initOpenSSLPKCS12(mrb *rt.MrbState, mod, osslErr rt.RClass) {
 	p12Cls := rb.DataClass(mrb.DefineClassUnder(mod, "PKCS12", mrb.ObjectClass()))
 	p12Err := mrb.DefineClassUnder(p12Cls, "PKCS12Error", osslErr)
 
-	p12Cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	p12Cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		if len(args) == 0 || args[0].IsNil() {
 			rb.Set(mrb, self, &osslPKCS12{})
@@ -120,7 +120,7 @@ func initOpenSSLPKCS12(mrb *oruby.MrbState, mod, osslErr oruby.RClass) {
 		return self
 	}, mrb.ArgsOpt(2))
 
-	p12Cls.DefineClassMethod("create", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	p12Cls.DefineClassMethod("create", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		pass := ""
 		if !args[0].IsNil() {
@@ -141,7 +141,7 @@ func initOpenSSLPKCS12(mrb *oruby.MrbState, mod, osslErr oruby.RClass) {
 		}
 		var caCerts []*x509.Certificate
 		if len(args) >= 5 && args[4].IsArray() {
-			for i := 0; i < oruby.RArrayLen(args[4]); i++ {
+			for i := 0; i < rt.RArrayLen(args[4]); i++ {
 				if cc, ok := rb.Get[*x509Cert](mrb, mrb.AryRef(args[4], i)); ok && cc.parsed != nil {
 					caCerts = append(caCerts, cc.parsed)
 				}
@@ -158,7 +158,7 @@ func initOpenSSLPKCS12(mrb *oruby.MrbState, mod, osslErr oruby.RClass) {
 			return mrb.Raise(p12Err, err.Error())
 		}
 		_ = rand.Reader
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, p12Cls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, p12Cls)
 		rb.Set(mrb, obj.Value(), &osslPKCS12{der: pfx})
 		mrb.SetIV(obj.Value(), "@key", args[2])
 		mrb.SetIV(obj.Value(), "@certificate", args[3])
@@ -170,19 +170,19 @@ func initOpenSSLPKCS12(mrb *oruby.MrbState, mod, osslErr oruby.RClass) {
 		return obj
 	}, mrb.ArgsArg(4, 5))
 
-	p12Cls.DefineMethod("key", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	p12Cls.DefineMethod("key", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.GetIV(self, "@key")
 	}, mrb.ArgsNone())
 
-	p12Cls.DefineMethod("certificate", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	p12Cls.DefineMethod("certificate", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.GetIV(self, "@certificate")
 	}, mrb.ArgsNone())
 
-	p12Cls.DefineMethod("ca_certs", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	p12Cls.DefineMethod("ca_certs", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.GetIV(self, "@ca_certs")
 	}, mrb.ArgsNone())
 
-	p12Cls.DefineMethod("to_der", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	p12Cls.DefineMethod("to_der", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p, ok := rb.Get[*osslPKCS12](mrb, self)
 		if !ok || len(p.der) == 0 {
 			return mrb.Raise(p12Err, "PKCS12 not initialized")

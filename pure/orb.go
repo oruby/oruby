@@ -6,8 +6,10 @@ package pure
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
 	"path"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -129,4 +131,16 @@ func (o *OrbFile) RegisterAotFunc(vpath string, fn func(*MrbState) (Value, error
 		o.aot = make(map[string]func(*MrbState) (Value, error))
 	}
 	o.aot[NormalizeOrbPath(vpath)] = fn
+}
+
+func (mrb *MrbState) OrbStat(p string) (os.FileInfo, error) {
+	return nil, &os.PathError{Op: "stat", Path: p, Err: syscall.ENOENT}
+}
+
+func (mrb *MrbState) OrbReadDir(p string) ([]os.DirEntry, error) {
+	return nil, &os.PathError{Op: "open", Path: p, Err: syscall.ENOENT}
+}
+
+func (mrb *MrbState) OrbRelativePath(p string) (string, bool) {
+	return "", false
 }

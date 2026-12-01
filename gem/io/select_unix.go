@@ -11,13 +11,13 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"golang.org/x/sys/unix"
 )
 
 func init() { platformInit = initSelect }
 
-func initSelect(mrb *oruby.MrbState, cIO oruby.RClass) {
+func initSelect(mrb *rt.MrbState, cIO rt.RClass) {
 	cIO.DefineClassMethod("__poll", ioPoll, mrb.ArgsReq(4))
 	cIO.DefineMethod("__read_nonblock", ioReadNonblock, mrb.ArgsReq(1))
 	cIO.DefineMethod("__write_nonblock", ioWriteNonblock, mrb.ArgsReq(1))
@@ -29,14 +29,14 @@ func initSelect(mrb *oruby.MrbState, cIO oruby.RClass) {
 
 // __oruby_ioctl(cmd, arg): ioctl(2) with an Integer argument (result) or a
 // String buffer (at least 256 bytes for the call, [result, bytes] back)
-func ioIoctl(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioIoctl(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, ok := fdOf(mrb, self)
 	if !ok {
 		return RaiseIOError(mrb, "closed stream")
 	}
 	a := mrb.GetArgs().Slice()
 	cmd := uintptr(a[0].Int64())
-	if a[1].Type() == oruby.MrbTTString {
+	if a[1].Type() == rt.MrbTTString {
 		data := a[1].Bytes()
 		buf := make([]byte, max(len(data), 256))
 		copy(buf, data)
@@ -50,10 +50,10 @@ func ioIoctl(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if e != 0 {
 		return mrb.SysFail(e)
 	}
-	return mrb.FixnumValue(int(r))
+	return rt.Int(int(int(r)))
 }
 
-func fdOf(mrb *oruby.MrbState, self oruby.Value) (int, bool) {
+func fdOf(mrb *rt.MrbState, self rt.Value) (int, bool) {
 	if f, ok := mrb.Data(self).(*os.File); ok && f != nil {
 		fd := RawFd(f)
 		return fd, fd >= 0
@@ -68,7 +68,7 @@ func fdOf(mrb *oruby.MrbState, self oruby.Value) (int, bool) {
 // thread is interrupted or its context is canceled. Finish closes the pipe
 // and reports whether it consumed a wake notification, even if an application
 // descriptor was ready at the same time.
-func PollWakeFD(mrb *oruby.MrbState, ctx context.Context) (fd int, finish func() bool) {
+func PollWakeFD(mrb *rt.MrbState, ctx context.Context) (fd int, finish func() bool) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return -1, nil
@@ -99,7 +99,7 @@ func PollWakeFD(mrb *oruby.MrbState, ctx context.Context) (fd int, finish func()
 // A descriptor in more than one list is one poll entry (Darwin's poll
 // misses events of a descriptor listed twice). A wake pipe lets a Ruby
 // interrupt end the wait. Polling still rechecks descriptors closed concurrently.
-func ioPoll(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func ioPoll(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	var fds []unix.PollFd
 	slot := map[int32]int{}
@@ -109,7 +109,7 @@ func ioPoll(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		if a[kind].IsNil() {
 			continue
 		}
-		for i, v := range oruby.RArraySlice(a[kind]) {
+		for i, v := range rt.RArraySlice(a[kind]) {
 			ev := int16(unix.POLLIN)
 			if kind == 1 {
 				ev = unix.POLLOUT
@@ -252,7 +252,7 @@ func waitReady(fds []unix.PollFd, ms int) (int, error) {
 	return n, nil
 }
 
-func ioNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, ok := fdOf(mrb, self)
 	if !ok {
 		return mrb.NilValue()
@@ -263,10 +263,10 @@ func ioNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.GetArgsFirst()
 }
 
-func ioIsNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioIsNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, ok := fdOf(mrb, self)
 	if !ok {
-		return oruby.False
+		return rt.False
 	}
 	fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
 	if err != nil {
@@ -278,14 +278,14 @@ func ioIsNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // ioReaderGone reports whether nothing reads the other end of the IO (a
 // pipe whose read end is closed: POLLERR on Linux, POLLHUP on macOS), where
 // data MRI would still hold in its write buffer could no longer be written.
-func ioReaderGone(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioReaderGone(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, ok := fdOf(mrb, self)
 	if !ok || fd <= 2 {
-		return oruby.False
+		return rt.False
 	}
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
 	if n, err := unix.Poll(fds, 0); err != nil || n == 0 {
-		return oruby.False
+		return rt.False
 	}
 	return mrb.BoolValue(fds[0].Revents&(unix.POLLERR|unix.POLLHUP) != 0)
 }
@@ -316,7 +316,7 @@ func withNonblock(fd int, f func() (int, error)) (int, error) {
 }
 
 // __read_nonblock(maxlen) -> String, :wait_readable or nil at EOF
-func ioReadNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioReadNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, ok := fdOf(mrb, self)
 	if !ok {
 		return RaiseIOError(mrb, "closed stream")
@@ -335,7 +335,7 @@ func ioReadNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	n, err := withNonblock(fd, func() (int, error) { return syscall.Read(fd, buf) })
 	if err != nil {
 		if errors.Is(err, syscall.EAGAIN) {
-			return mrb.SymbolValue(oruby.Sym_wait_readable)
+			return mrb.SymbolValue(mrb.Intern("wait_readable"))
 		}
 		return mrb.SysFail(err)
 	}
@@ -346,7 +346,7 @@ func ioReadNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // __write_nonblock(str) -> Integer or :wait_writable
-func ioWriteNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioWriteNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, ok := fdOf(mrb, self)
 	if !ok {
 		return RaiseIOError(mrb, "closed stream")
@@ -356,11 +356,11 @@ func ioWriteNonblock(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	n, err := withNonblock(fd, func() (int, error) { return syscall.Write(fd, data) })
 	if err != nil {
 		if errors.Is(err, syscall.EAGAIN) {
-			return mrb.SymbolValue(oruby.Sym_wait_writable)
+			return mrb.SymbolValue(mrb.Intern("wait_writable"))
 		}
 		return mrb.SysFail(err)
 	}
-	return mrb.FixnumValue(n)
+	return rt.Int(int(n))
 }
 
 // isSocket reports whether fd is a socket; read_nonblock leaves sockets (not on Linux) in

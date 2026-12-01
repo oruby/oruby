@@ -96,3 +96,13 @@ func (mrb *MrbState) AsInt64(v Value) (int64, error) {
 	}
 	return 0, ETypeError("no implicit conversion of %s into Integer", mrb.typeNameForError(v))
 }
+
+func (mrb *MrbState) BigInt(v Value) (*big.Int, error) {
+	switch v.Type() {
+	case MrbTTInteger:
+		return big.NewInt(v.Int()), nil
+	case MrbTTBigInt:
+		return new(big.Int).Set(v.bigint().b), nil
+	}
+	return nil, ETypeError("expected Integer")
+}

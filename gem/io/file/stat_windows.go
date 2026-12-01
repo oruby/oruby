@@ -1,7 +1,7 @@
 package file
 
 import (
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"os"
 	"syscall"
 	"time"
@@ -30,18 +30,18 @@ func getExtendedStat(stat os.FileInfo) extendedStat {
 	}
 }
 
-func statIsExecutable(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsExecutable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&0111 != 0)
+	return rt.Bool(stat.Mode()&0111 != 0)
 }
 
-func statIsExecutableReal(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func statIsExecutableReal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
-	return oruby.Bool(stat.Mode()&0111 != 0)
+	return rt.Bool(stat.Mode()&0111 != 0)
 }
 
-func statIsGrpowned(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	return oruby.False
+func statIsGrpowned(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return rt.False
 }
 
 func major(dev uint64) uint32 {

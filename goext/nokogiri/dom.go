@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 // Nokogiri XML::Node type constants (matching libxml2 xmlElementType).
@@ -83,12 +83,12 @@ type domNode struct {
 	// Document-level metadata (only populated on Document / HTMLDocument / Fragment)
 	isHTML              bool
 	isHTML5             bool
-	rbClass             oruby.RClass
+	rbClass             rt.RClass
 	hasClass            bool
 	hasSelfVal          bool
-	selfVal             oruby.Value
+	selfVal             rt.Value
 	hasDecorators       bool
-	decoratorsVal       oruby.Value
+	decoratorsVal       rt.Value
 	encoding            string
 	url                 string
 	version             string

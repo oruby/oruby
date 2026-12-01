@@ -1,6 +1,5 @@
 package io
 
-import "C"
 import (
 	"bufio"
 	_ "embed"
@@ -10,13 +9,13 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 type IoData struct {
-	GetStream func(mrb *oruby.MrbState, mode int, item oruby.Value) (interface{}, error)
-	OpenIO    func(mrb *oruby.MrbState, fd, mode, opt oruby.Value) (interface{}, error)
+	GetStream func(mrb *rt.MrbState, mode int, item rt.Value) (interface{}, error)
+	OpenIO    func(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error)
 }
 
 //go:embed io_nonblock.rb
@@ -26,10 +25,10 @@ var ioNonblockRb []byte
 var ioMethodsRb []byte
 
 // platformInit adds IO.select and non-blocking IO where supported
-var platformInit func(mrb *oruby.MrbState, cIO oruby.RClass)
+var platformInit func(mrb *rt.MrbState, cIO rt.RClass)
 
 func init() {
-	oruby.Gem("io", func(mrb *oruby.MrbState) interface{} {
+	rt.Gem("io", func(mrb *rt.MrbState) interface{} {
 		cIO := mrb.DefineClass("IO", mrb.ObjectClass())
 		cIO.AttachType((*bufio.Writer)(nil))
 		cIO.AttachType((*bufio.Reader)(nil))
@@ -43,23 +42,29 @@ func init() {
 		cIO.DefineClassMethod("__oruby_copy_stream", ioCopyStream, mrb.ArgsArg(2, 2))
 		cIO.DefineClassMethod("foreach", ioForeach, mrb.ArgsArg(2, 3)|mrb.ArgsBlock())
 		cIO.DefineClassMethod("_pipe", ioPipe, mrb.ArgsOpt(3))
-		mrb.Eval(`
-class IO
-  def self.pipe(*args, &block)
-    r, w = _pipe(*args)
-    if block
-      begin
-        yield r, w
-      ensure
-        r.close rescue nil
-        w.close rescue nil
-      end
-    else
-      [r, w]
-    end
-  end
-end
-`)
+		cIO.DefineClassMethodV("pipe", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+			pair := ioPipe(mrb, self).Value()
+			if rt.HasExc(mrb) {
+				return mrb.NilValue()
+			}
+			blk := mrb.GetArgsBlock()
+			if blk.IsNil() {
+				return pair
+			}
+			elems := rt.RArraySlice(pair)
+			defer func() {
+				if len(elems) >= 2 {
+					_, _ = rt.Funcall(mrb, elems[0], "close")
+					_, _ = rt.Funcall(mrb, elems[1], "close")
+					rt.ClearExc(mrb)
+				}
+			}()
+			res, err := rt.YieldArgv(mrb, blk.Value(), elems)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return res
+		}, mrb.ArgsAny())
 		cIO.DefineClassMethod("readlines", ioSReadlines, mrb.ArgsArg(1, 3)|mrb.ArgsKey(0, 1))
 		cIO.DefineClassMethod("open", ioOpen, mrb.ArgsArg(1, 2)|mrb.ArgsBlock())
 		cIO.DefineClassMethod("for_fd", ioNew, mrb.ArgsArg(1, 2))
@@ -82,7 +87,7 @@ end
 		cIO.DefineAlias("codepoints", "each_codepoint")
 		cIO.DefineMethod("eof?", ioIsEof, mrb.ArgsNone())
 		cIO.DefineAlias("eof", "eof?")
-		cIO.DefineMethod("external_encoding", ioExternalEncoding, mrb.ArgsNone())
+		cIO.DefineMethodV("external_encoding", ioExternalEncoding, mrb.ArgsNone())
 		cIO.DefineMethod("internal_encoding", ioInternalEncoding, mrb.ArgsNone())
 		cIO.DefineMethod("__oruby_fcntl", ioFcntl, mrb.ArgsReq(2))
 		cIO.DefineMethod("__oruby_buffered?", ioBuffered, mrb.ArgsNone())
@@ -140,15 +145,15 @@ end
 	})
 }
 
-func RaiseEOF(mrb *oruby.MrbState) oruby.Value {
+func RaiseEOF(mrb *rt.MrbState) rt.Value {
 	return mrb.Raise(mrb.ExcGet("EOFError"), "end of file reached")
 }
 
-func RaiseIOError(mrb *oruby.MrbState, msg string) oruby.Value {
+func RaiseIOError(mrb *rt.MrbState, msg string) rt.Value {
 	return mrb.Raise(mrb.ExcGet("IOError"), msg)
 }
 
-func RaiseIOErrorf(mrb *oruby.MrbState, format string, args ...interface{}) oruby.Value {
+func RaiseIOErrorf(mrb *rt.MrbState, format string, args ...interface{}) rt.Value {
 	return mrb.Raisef(mrb.ExcGet("IOError"), format, args...)
 }
 
@@ -162,39 +167,39 @@ func closeStream(s interface{}, isFilePath bool) error {
 	return nil
 }
 
-func parseCopyStreamInt(mrb *oruby.MrbState, v oruby.Value) (int64, error) {
+func parseCopyStreamInt(mrb *rt.MrbState, v rt.Value) (int64, error) {
 	if v.IsInteger() {
 		return int64(v.Int()), nil
 	}
-	if mrb.RespondTo(v, oruby.Sym_to_int) {
-		res, err := mrb.Funcall(v, oruby.Sym_to_int)
+	if mrb.RespondTo(v, mrb.Intern("to_int")) {
+		res, err := rt.Funcall(mrb, v, "to_int")
 		if err != nil {
 			return 0, err
 		}
 		if res.IsInteger() {
 			return int64(res.Int()), nil
 		}
-		return 0, oruby.ETypeError("can't convert %v into Integer", mrb.TypeName(res))
+		return 0, rt.ETypeError("can't convert %v into Integer", mrb.TypeName(res))
 	}
-	return 0, oruby.ETypeError("can't convert %v into Integer", mrb.TypeName(v))
+	return 0, rt.ETypeError("can't convert %v into Integer", mrb.TypeName(v))
 }
 
-func resolveStreamArg(mrb *oruby.MrbState, v oruby.Value) (oruby.Value, error) {
-	if v.IsString() || v.IsData() {
+func resolveStreamArg(mrb *rt.MrbState, v rt.Value) (rt.Value, error) {
+	if v.IsString() || (v.Type() == rt.MrbTTCData) {
 		return v, nil
 	}
-	if mrb.RespondTo(v, oruby.Sym_to_path) {
-		res, err := mrb.Funcall(v, oruby.Sym_to_path)
+	if mrb.RespondTo(v, mrb.Intern("to_path")) {
+		res, err := rt.Funcall(mrb, v, "to_path")
 		if err != nil {
 			return v, err
 		}
 		if !res.IsString() {
-			return v, oruby.ETypeError("can't convert %v into String", mrb.TypeName(res))
+			return v, rt.ETypeError("can't convert %v into String", mrb.TypeName(res))
 		}
 		return res, nil
 	}
-	if mrb.RespondTo(v, oruby.Sym_to_io) {
-		res, err := mrb.Funcall(v, oruby.Sym_to_io)
+	if mrb.RespondTo(v, mrb.Intern("to_io")) {
+		res, err := rt.Funcall(mrb, v, "to_io")
 		if err != nil {
 			return v, err
 		}
@@ -203,7 +208,7 @@ func resolveStreamArg(mrb *oruby.MrbState, v oruby.Value) (oruby.Value, error) {
 	return v, nil
 }
 
-func ioCopyStream(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	from := args.Item(0)
 	to := args.Item(1)
@@ -309,16 +314,16 @@ func ioCopyStream(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.RaiseError(err)
 	}
 
-	return oruby.Int64(ret)
+	return rt.Int64(ret)
 }
 
-func getIOData(mrb *oruby.MrbState, ioClass oruby.RClass) *IoData {
+func getIOData(mrb *rt.MrbState, ioClass rt.RClass) *IoData {
 	return mrb.GemData("io").(*IoData)
 }
 
-func ioInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, mode, opt := mrb.GetArgs3()
-	if fd.Type() == oruby.MrbTTString {
+	if fd.Type() == rt.MrbTTString {
 		return mrb.EArgumentError().Raise("IO stream expected")
 	}
 
@@ -334,9 +339,9 @@ func ioInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func ioNew(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioNew(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, mode, opt := mrb.GetArgs3()
-	if fd.Type() == oruby.MrbTTString {
+	if fd.Type() == rt.MrbTTString {
 		return mrb.EArgumentError().Raise("IO stream expected")
 	}
 
@@ -346,7 +351,7 @@ func ioNew(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.RaiseError(err)
 	}
 
-	ret, err := mrb.ObjNew(mrb.ClassPtr(self), ioObject)
+	ret, err := mrb.DataWrapInterface(mrb.ClassPtr(self), ioObject).Value(), error(nil)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -357,7 +362,7 @@ func ioNew(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func ioOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, mode, opt := mrb.GetArgs3()
 	block := mrb.GetArgsBlock()
 
@@ -367,7 +372,7 @@ func ioOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.RaiseError(err)
 	}
 
-	ret, err := mrb.ObjNew(mrb.ClassPtr(self), ioObject)
+	ret, err := mrb.DataWrapInterface(mrb.ClassPtr(self), ioObject).Value(), error(nil)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -379,9 +384,12 @@ func ioOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return ret
 	}
 
-	obj := mrb.Yield(block, ret)
+	obj, yieldErr := rt.Yield1(mrb, block, ret)
 	if closer, ok := ioObject.(io.Closer); ok {
 		_ = closer.Close()
+	}
+	if yieldErr != nil {
+		return mrb.RaiseError(yieldErr)
 	}
 
 	return obj
@@ -392,7 +400,7 @@ func ioOpen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // pollable pipe ends) wait in pendingPipes until IO#initialize(fd) claims
 // them, so IO.pipe can make instances the way MRI does: allocate and
 // initialize, not new.
-func ioPipeFds(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioPipeFds(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return mrb.SysFail(err)
@@ -402,7 +410,7 @@ func ioPipeFds(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	pendingPipes[rfd] = r
 	pendingPipes[wfd] = w
 	pendingMu.Unlock()
-	return mrb.AryNewFromValues(oruby.Int(rfd).Value(), oruby.Int(wfd).Value())
+	return mrb.AryNewFromValues(rt.Int(rfd).Value(), rt.Int(wfd).Value())
 }
 
 var (
@@ -420,7 +428,7 @@ func ClaimPipeFD(fd int) *os.File {
 	return f
 }
 
-func ioPipe(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioPipe(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return mrb.SysFail(err)
@@ -433,7 +441,7 @@ func ioPipe(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.AryNewFromValues(rVal, wVal)
 }
 
-func ioSReadlines(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioSReadlines(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs()
 
 	reader, closer, err := openLineReader(mrb, a.Item(0), a, mrb.KeywordArgs(), 1)
@@ -443,7 +451,7 @@ func ioSReadlines(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 	ret := mrb.AryNewCapa(15)
 	for reader.Scan() {
-		ret.PushString(reader.Text())
+		rt.AryPush(mrb, ret.Value(), mrb.StrNew(reader.Text()))
 	}
 	if closer != nil {
 		_ = closer.Close()
@@ -452,8 +460,10 @@ func ioSReadlines(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return ret
 }
 
-func ioForeach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	a, kwargs, block := mrb.GetAllArgs()
+func ioForeach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	a := mrb.GetArgs()
+	kwargs := rt.GetArgsKwHash(mrb)
+	block := mrb.GetArgsBlock()
 	reader, closer, err := openLineReader(mrb, a.Item(0), a, kwargs, 1)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -462,12 +472,14 @@ func ioForeach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	lines := mrb.AryNewCapa(15)
 	for reader.Scan() {
 		if block.IsNil() {
-			lines.PushString(reader.Text())
+			rt.AryPush(mrb, lines.Value(), mrb.StrNew(reader.Text()))
 			continue
 		}
-		_ = mrb.YieldArgv(block, reader.Text())
-		if mrb.Exc() != nil {
-			return mrb.RaiseError(mrb.Err())
+		if _, err := rt.Yield1(mrb, block, mrb.StrNew(reader.Text())); err != nil {
+			if closer != nil {
+				_ = closer.Close()
+			}
+			return mrb.RaiseError(err)
 		}
 	}
 	if closer != nil {
@@ -478,7 +490,7 @@ func ioForeach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.NilValue()
 	}
 
-	ret, err := mrb.FuncallWithBlock(lines, oruby.Sym_to_enum)
+	ret, err := rt.FuncallWithBlock(mrb, lines.Value(), "to_enum")
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -488,66 +500,78 @@ func ioForeach(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 // IO#__oruby_fcntl(cmd, arg): fcntl with an integer argument (IO#fcntl,
 // io_methods.rb, checks the arguments)
-func ioFcntl(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func ioFcntl(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	cmd, arg := mrb.GetArgs2()
 	f, err := getFile(mrb, self)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	r, err := platformFcntl(f, cmd.Int(), arg.Int())
+	r, err := platformFcntl(f, int(cmd.Int()), int(arg.Int()))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	return oruby.Int(r)
+	return rt.Int(r)
 }
 
 // IO.__oruby_fd_flags(fd): the status flags of descriptor fd (F_GETFL), or
 // nil where they are not known
-func ioFdFlags(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
-	fl, ok := fdFlags(mrb.GetArgsFirst().Int())
+func ioFdFlags(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
+	fl, ok := fdFlags(int(mrb.GetArgsFirst().Int()))
 	if !ok {
 		return mrb.NilValue()
 	}
-	return oruby.Int(fl)
+	return rt.Int(fl)
 }
 
-func getStream(mrb *oruby.MrbState, mode int, item oruby.Value) (interface{}, error) {
+func getStream(mrb *rt.MrbState, mode int, item rt.Value) (interface{}, error) {
 	switch item.Type() {
-	case oruby.MrbTTCData:
+	case rt.MrbTTCData:
 		return mrb.Data(item), nil
 	}
-	return nil, oruby.EArgumentError("IO Stream or name expected")
+	return nil, rt.EArgumentError("IO Stream or name expected")
 }
 
-func openIO(mrb *oruby.MrbState, fd, mode, opt oruby.Value) (interface{}, error) {
+func openIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 	var ioObject interface{}
 
 	switch fd.Type() {
-	case oruby.MrbTTString:
-		return os.Open(mrb.FSPath(fd))
-	case oruby.MrbTTCData:
+	case rt.MrbTTString:
+		p, err := rt.FSPath(mrb, fd)
+		if err != nil {
+			return nil, err
+		}
+		return os.Open(p)
+	case rt.MrbTTCData:
 		ioObject = mrb.Data(fd)
 		switch ioObject.(type) {
 		case io.Reader, io.Writer, *os.File, *io.PipeReader, *io.PipeWriter:
 			return ioObject, nil
 		default:
-			ret, err := mrb.FuncallWithBlock(fd, oruby.Sym_to_io)
+			ret, err := rt.FuncallWithBlock(mrb, fd, "to_io")
 			if err == nil {
 				return mrb.Data(ret), nil
 			}
 		}
-	case oruby.MrbTTObject:
-		if path, err := mrb.Funcall(fd, oruby.Sym_to_path); err == nil && path.IsString() {
-			return os.Open(mrb.FSPath(path))
+	case rt.MrbTTObject:
+		if path, err := rt.Funcall(mrb, fd, "to_path"); err == nil && path.IsString() {
+			p, err := rt.FSPath(mrb, path)
+			if err != nil {
+				return nil, err
+			}
+			return os.Open(p)
 		}
-		if path, err := mrb.Funcall(fd, oruby.Sym_to_str); err == nil && path.IsString() {
-			return os.Open(mrb.FSPath(path))
+		if path, err := rt.Funcall(mrb, fd, "to_str"); err == nil && path.IsString() {
+			p, err := rt.FSPath(mrb, path)
+			if err != nil {
+				return nil, err
+			}
+			return os.Open(p)
 		}
-		ret, err := mrb.FuncallWithBlock(fd, oruby.Sym_to_io)
+		ret, err := rt.FuncallWithBlock(mrb, fd, "to_io")
 		if err == nil {
 			return mrb.Data(ret), nil
 		}
 	}
 
-	return nil, oruby.EArgumentError("First argument must be fd or IO object")
+	return nil, rt.EArgumentError("First argument must be fd or IO object")
 }

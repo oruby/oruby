@@ -7,8 +7,8 @@ import (
 	"os"
 
 	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
 	goio "github.com/oruby/oruby/gem/io"
+	"github.com/oruby/oruby/gem/rb"
 )
 
 //go:embed console.rb

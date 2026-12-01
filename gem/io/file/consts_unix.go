@@ -1,11 +1,11 @@
 package file
 
 import (
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 	"syscall"
 )
 
-func initPlatformConsts(consts oruby.RClass) {
+func initPlatformConsts(consts rt.RClass) {
 	consts.Const("ALT_SEPARATOR", nil)
 
 	consts.Const("NONBLOCK", syscall.O_NONBLOCK)

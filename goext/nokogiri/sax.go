@@ -4,23 +4,23 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 // emitSAXEvents walks a parsed DOM tree and fires standard Nokogiri::XML::SAX::Document
 // callbacks in document order.
-func emitSAXEvents(mrb *oruby.MrbState, handler oruby.Value, doc *domNode, ctxVal oruby.Value) error {
+func emitSAXEvents(mrb *rt.MrbState, handler rt.Value, doc *domNode, ctxVal rt.Value) error {
 	call := func(name string, args ...any) error {
 		if !mrb.RespondTo(handler, mrb.Intern(name)) {
 			return nil
 		}
-		_, err := mrb.Funcall(handler, mrb.Intern(name), args...)
+		_, err := rt.Funcall(mrb, handler, name, args...)
 		return err
 	}
 
 	if !doc.isHTML && doc.hasXMLDecl {
-		var verVal, encVal, standVal oruby.Value = mrb.NilValue(), mrb.NilValue(), mrb.NilValue()
+		var verVal, encVal, standVal rt.Value = mrb.NilValue(), mrb.NilValue(), mrb.NilValue()
 		if doc.version != "" {
 			verVal = mrb.StrNew(doc.version)
 		}
@@ -48,14 +48,14 @@ func emitSAXEvents(mrb *oruby.MrbState, handler oruby.Value, doc *domNode, ctxVa
 	return call("end_document")
 }
 
-func walkSAXNode(mrb *oruby.MrbState, handler oruby.Value, n *domNode, ctxVal oruby.Value, call func(string, ...any) error) error {
+func walkSAXNode(mrb *rt.MrbState, handler rt.Value, n *domNode, ctxVal rt.Value, call func(string, ...any) error) error {
 	setPos := func(line int) {
 		if !ctxVal.IsNil() {
 			if line <= 0 {
 				line = 1
 			}
-			mrb.IVSet(ctxVal, mrb.Intern("@line"), mrb.FixnumValue(line))
-			mrb.IVSet(ctxVal, mrb.Intern("@column"), mrb.FixnumValue(1))
+			mrb.IVSet(ctxVal, mrb.Intern("@line"), rt.Int(int(line)))
+			mrb.IVSet(ctxVal, mrb.Intern("@column"), rt.Int(int(1)))
 		}
 	}
 	for c := n.first; c != nil; c = c.next {
@@ -91,19 +91,19 @@ func walkSAXNode(mrb *oruby.MrbState, handler oruby.Value, n *domNode, ctxVal or
 			nsAttrsAry := mrb.AryNewCapa(len(c.attrs))
 			attrCls := rb.ClassPath(mrb, "Nokogiri::XML::SAX::Parser::Attribute")
 			for _, a := range c.attrs {
-				var ap, au oruby.Value = mrb.NilValue(), mrb.NilValue()
+				var ap, au rt.Value = mrb.NilValue(), mrb.NilValue()
 				if a.prefix != "" {
 					ap = mrb.StrNew(a.prefix)
 				}
 				if a.nsURI != "" {
 					au = mrb.StrNew(a.nsURI)
 				}
-				if obj, err := mrb.Funcall(attrCls, mrb.Intern("new"), mrb.StrNew(a.name), ap, au, mrb.StrNew(a.value)); err == nil {
+				if obj, err := rt.Funcall(mrb, attrCls.Value(), "new", mrb.StrNew(a.name), ap, au, mrb.StrNew(a.value)); err == nil {
 					mrb.AryPush(nsAttrsAry, obj)
 				}
 			}
 
-			var prefVal, uriVal oruby.Value = mrb.NilValue(), mrb.NilValue()
+			var prefVal, uriVal rt.Value = mrb.NilValue(), mrb.NilValue()
 			if c.prefix != "" {
 				prefVal = mrb.StrNew(c.prefix)
 			}
@@ -189,12 +189,12 @@ type xmlReader struct {
 	idx          int
 	source       string
 	hasSourceVal bool
-	sourceVal    oruby.Value
+	sourceVal    rt.Value
 	url          string
 	encoding     string
 	recover      bool
 	hasCustomErr bool
-	customErrs   oruby.Value
+	customErrs   rt.Value
 }
 
 func nodeBaseURI(n *domNode, docURL string) string {

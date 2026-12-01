@@ -5,7 +5,6 @@ package bcrypt
 import (
 	"bytes"
 	"crypto/rand"
-	_ "embed"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -14,12 +13,9 @@ import (
 
 	"golang.org/x/crypto/blowfish"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
-
-//go:embed bcrypt.rb
-var bcryptRb []byte
 
 const bcryptAlphabet = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -28,15 +24,15 @@ var bcEncoding = base64.NewEncoding(bcryptAlphabet).WithPadding(base64.NoPadding
 var magicCipherData = []byte("OrpheanBeholderScryDoubt")
 
 func init() {
-	oruby.LazyGem("bcrypt_ext", initBCryptExt)
-	oruby.LazyGem("bcrypt", func(mrb *oruby.MrbState) any {
+	rt.LazyGem("bcrypt_ext", initBCryptExt)
+	rt.LazyGem("bcrypt", func(mrb *rt.MrbState) any {
 		initBCryptExt(mrb)
-		rb.LoadRuby(mrb, "bcrypt.rb", bcryptRb)
+		loadBcryptRuby(mrb)
 		return nil
 	})
 }
 
-func initBCryptExt(mrb *oruby.MrbState) any {
+func initBCryptExt(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("BCrypt")
 	eng := mrb.DefineClassUnder(mod, "Engine", mrb.ObjectClass())
 	eng.DefineClassMethod("__bc_salt", bcSalt, mrb.ArgsReq(3))
@@ -45,7 +41,7 @@ func initBCryptExt(mrb *oruby.MrbState) any {
 	return nil
 }
 
-func bcRandomBytes(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bcRandomBytes(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	n := mrb.GetArgsFirst().Int()
 	if n < 0 {
 		return mrb.Raise(mrb.EArgumentError(), "negative string size")
@@ -58,7 +54,7 @@ func bcRandomBytes(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // bcSalt implements BCrypt::Engine.__bc_salt(prefix, cost, raw_salt).
-func bcSalt(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bcSalt(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	prefix, err := rb.Str(mrb, args.Item(0))
 	if err != nil {
@@ -88,7 +84,7 @@ func bcSalt(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 }
 
 // bcCrypt implements BCrypt::Engine.__bc_crypt(secret, salt).
-func bcCrypt(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func bcCrypt(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	secret, err := rb.Bytes(mrb, args.Item(0))
 	if err != nil {

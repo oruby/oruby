@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/digest"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 //go:embed net_http.rb
@@ -36,7 +36,7 @@ var netHTTPRb []byte
 var opensslRb []byte
 
 func init() {
-	oruby.LazyGem("net/http", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("net/http", func(mrb *rt.MrbState) interface{} {
 		for _, dep := range []string{"socket", "uri", "timeout", "stringio"} {
 			if _, err := mrb.Resolve(dep); err != nil {
 				return err
@@ -54,10 +54,10 @@ func init() {
 		rb.LoadRuby(mrb, "net_http.rb", netHTTPRb)
 		return nil
 	})
-	oruby.GemAlias("net/https", "net/http")
-	oruby.GemAlias("net/protocol", "net/http")
+	rt.GemAlias("net/https", "net/http")
+	rt.GemAlias("net/protocol", "net/http")
 
-	oruby.LazyGem("openssl", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("openssl", func(mrb *rt.MrbState) interface{} {
 		if _, err := mrb.Resolve("digest"); err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ type tlsSock struct {
 	closed bool
 }
 
-func sslError(mrb *oruby.MrbState, err error) oruby.MrbValue {
+func sslError(mrb *rt.MrbState, err error) rt.MrbValue {
 	cls := rb.ClassPath(mrb, "OpenSSL::SSL::SSLError")
 	if cls.IsNil() {
 		cls = rb.ClassPath(mrb, "Net::TLSSocket::Error")
@@ -87,7 +87,7 @@ func sslError(mrb *oruby.MrbState, err error) oruby.MrbValue {
 
 // __connect(fd, hostname, verify, ca_file, ca_path, timeout_s) -> Net::TLSSocket
 // wraps the connected TCP socket fd (duplicated) into a TLS client.
-func tlsConnect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tlsConnect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	f := os.NewFile(uintptr(a[0].Int64()), "tls")
 	conn, err := net.FileConn(f) // dups the descriptor
@@ -136,12 +136,12 @@ func tlsConnect(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return sslError(mrb, herr)
 	}
 	tc.SetDeadline(time.Time{})
-	obj := mrb.ObjAlloc(oruby.MrbTTCData, mrb.ClassPtr(self)).Value()
+	obj := mrb.ObjAlloc(rt.MrbTTCData, mrb.ClassPtr(self)).Value()
 	rb.Set(mrb, obj, &tlsSock{conn: tc})
 	return obj
 }
 
-func getTLS(mrb *oruby.MrbState, self oruby.Value) (*tlsSock, oruby.MrbValue) {
+func getTLS(mrb *rt.MrbState, self rt.Value) (*tlsSock, rt.MrbValue) {
 	s, ok := rb.Get[*tlsSock](mrb, self)
 	if !ok || s.closed {
 		return nil, mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
@@ -150,7 +150,7 @@ func getTLS(mrb *oruby.MrbState, self oruby.Value) (*tlsSock, oruby.MrbValue) {
 }
 
 // __tls_read(maxlen, timeout_s) -> String, nil (EOF) or :timeout
-func tlsRead(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tlsRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s, exc := getTLS(mrb, self)
 	if exc != nil {
 		return exc
@@ -173,7 +173,7 @@ func tlsRead(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
-			return mrb.SymbolValue(oruby.Sym_timeout)
+			return mrb.SymbolValue(mrb.Intern("timeout"))
 		}
 		if errors.Is(err, os.ErrClosed) || strings.Contains(err.Error(), "EOF") {
 			return mrb.NilValue()
@@ -183,7 +183,7 @@ func tlsRead(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func tlsWrite(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tlsWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s, exc := getTLS(mrb, self)
 	if exc != nil {
 		return exc
@@ -199,10 +199,10 @@ func tlsWrite(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return sslError(mrb, err)
 	}
-	return mrb.FixnumValue(n)
+	return rt.Int(int(n))
 }
 
-func tlsClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tlsClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if s, ok := rb.Get[*tlsSock](mrb, self); ok && !s.closed {
 		s.closed = true
 		s.conn.Close()
@@ -210,12 +210,12 @@ func tlsClose(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func tlsClosed(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tlsClosed(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s, ok := rb.Get[*tlsSock](mrb, self)
 	return mrb.BoolValue(!ok || s.closed)
 }
 
-func tlsPeerSubject(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tlsPeerSubject(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s, exc := getTLS(mrb, self)
 	if exc != nil {
 		return exc
@@ -227,7 +227,7 @@ func tlsPeerSubject(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(certs[0].Subject.String())
 }
 
-func tlsVersion(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func tlsVersion(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s, exc := getTLS(mrb, self)
 	if exc != nil {
 		return exc
@@ -247,19 +247,19 @@ func tlsVersion(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 const maxRandomBytes = 16 << 20
 
-func randomBytes(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func randomBytes(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	var n int64
 	switch arg.Type() {
-	case oruby.MrbTTInteger:
+	case rt.MrbTTInteger:
 		n = arg.Int64()
-	case oruby.MrbTTFloat:
+	case rt.MrbTTFloat:
 		f := arg.Float64()
 		if math.IsNaN(f) || math.IsInf(f, 0) || f >= 0x1p63 || f < -0x1p63 {
 			return mrb.Raise(mrb.ERangeError(), "float out of range of integer")
 		}
 		n = int64(f)
-	case oruby.MrbTTBigInt:
+	case rt.MrbTTBigInt:
 		return mrb.Raise(mrb.ERangeError(), "bignum too big to convert into 'long'")
 	default:
 		return mrb.Raise(mrb.ETypeError(), "no implicit conversion into Integer")
@@ -275,7 +275,7 @@ func randomBytes(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 }
 
 // OpenSSL.__hmac(algorithm, key, data) -> binary digest
-func hmacDigest(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func hmacDigest(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	var h func() hash.Hash
 	switch strings.ToUpper(strings.ReplaceAll(a[0].String(), "-", "")) {
@@ -308,7 +308,7 @@ func hmacDigest(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	return mrb.Call(v, "force_encoding", mrb.StrNew("ASCII-8BIT"))
 }
 
-func fixedLengthSecureCompare(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func fixedLengthSecureCompare(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	a, err := rb.Bytes(mrb, args[0])
 	if err != nil {
@@ -324,7 +324,7 @@ func fixedLengthSecureCompare(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue
 	return mrb.BoolValue(subtle.ConstantTimeCompare(a, b) == 1)
 }
 
-func secureCompare(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func secureCompare(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	a, err := rb.Bytes(mrb, args[0])
 	if err != nil {
@@ -339,7 +339,7 @@ func secureCompare(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	if subtle.ConstantTimeCompare(ha[:], hb[:]) != 1 {
 		return mrb.FalseValue()
 	}
-	eq, err := mrb.Funcall(args[0], mrb.Intern("=="), args[1])
+	eq, err := rt.Funcall(mrb, args[0], "==", args[1])
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

@@ -154,6 +154,11 @@ func (mrb *MrbState) initHash() {
 		self.hash().each(func(k, v Value) bool { out = append(out, v); return true })
 		return mrb.aryValue(out)
 	}, ArgsNone())
+	mrb.DefineMethodV(hc, "invert", func(mrb *MrbState, self Value) Value {
+		nh := mrb.HashNew()
+		self.hash().each(func(k, v Value) bool { mrb.HashSet(nh, v, k); return true })
+		return nh
+	}, ArgsNone())
 	each := func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
 		var err error

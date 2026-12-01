@@ -3,33 +3,31 @@ package marshal
 import (
 	"bytes"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 func init() {
-	oruby.Gem("marshal", initMarshal)
+	rt.Gem("marshal", initMarshal)
 }
 
-func initMarshal(mrb *oruby.MrbState) interface{} {
+func initMarshal(mrb *rt.MrbState) interface{} {
 	mod := mrb.DefineModule("Marshal")
 	mod.DefineClassMethodV("dump", marshalDump, mrb.ArgsArg(1, 2))
-	mod.DefineClassMethod("__oruby_load", marshalLoad, mrb.ArgsArg(1, 2))
-	if _, err := mrb.Eval(marshalRuby); err != nil {
-		panic(err)
-	}
+	mod.DefineClassMethodV("__oruby_load", marshalLoad, mrb.ArgsArg(1, 2))
+	initMarshalRuby(mrb, mod)
 	mod.Const("MAJOR_VERSION", 4)
 	mod.Const("MINOR_VERSION", 8)
 	return nil
 }
 
 // Marshal.dump(obj[, io][, limit]): a negative limit (the default) is none
-func marshalDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+func marshalDump(mrb *rt.MrbState, self rt.Value) rt.Value {
 	args := mrb.GetArgs().Slice()
-	var output oruby.Value
+	var output rt.Value
 	limit := -1
 	switch len(args) {
 	case 2:
-		if args[1].Type() == oruby.MrbTTInteger {
+		if args[1].Type() == rt.MrbTTInteger {
 			limit = int(args[1].Int())
 		} else {
 			output = args[1]
@@ -39,11 +37,11 @@ func marshalDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		limit = int(args[2].Int())
 	}
 	if !output.IsNil() {
-		if !mrb.RespondTo(output, oruby.Sym_write) {
+		if !mrb.RespondTo(output, mrb.Intern("write")) {
 			return mrb.Raise(mrb.ETypeError(), "instance of IO needed")
 		}
-		if mrb.RespondTo(output, oruby.Sym_binmode) {
-			if _, err := mrb.Funcall(output, oruby.Sym_binmode); err != nil {
+		if mrb.RespondTo(output, mrb.Intern("binmode")) {
+			if _, err := rt.Funcall(mrb, output, "binmode"); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
@@ -53,13 +51,13 @@ func marshalDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		return mrb.RaiseError(err)
 	}
 	value := mrb.BytesValue(data)
-	if mrb.RespondTo(value, oruby.Sym_force_encoding) {
+	if mrb.RespondTo(value, mrb.Intern("force_encoding")) {
 		value = mrb.Call(value, "force_encoding", "ASCII-8BIT")
 	}
 	if output.IsNil() {
 		return value
 	}
-	if _, err := mrb.Funcall(output, oruby.Sym_write, value); err != nil {
+	if _, err := rt.Funcall(mrb, output, "write", value); err != nil {
 		return mrb.RaiseError(err)
 	}
 	return output
@@ -67,17 +65,17 @@ func marshalDump(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 
 // Marshal.__oruby_load(source, proc, freeze): a String (or #to_str), or an
 // IO that has getbyte and read
-func marshalLoad(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func marshalLoad(mrb *rt.MrbState, self rt.Value) rt.Value {
 	args := mrb.GetArgs().Slice()
-	src, proc, freeze := args[0], oruby.Nil, false
+	src, proc, freeze := args[0], rt.Nil, false
 	if len(args) > 1 {
 		proc = args[1]
 	}
 	if len(args) > 2 {
 		freeze = args[2].Bool()
 	}
-	if src.Type() != oruby.MrbTTString && mrb.RespondTo(src, oruby.Sym_to_str) {
-		s, err := mrb.Funcall(src, oruby.Sym_to_str)
+	if src.Type() != rt.MrbTTString && mrb.RespondTo(src, mrb.Intern("to_str")) {
+		s, err := rt.Funcall(mrb, src, "to_str")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -86,14 +84,14 @@ func marshalLoad(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	var source byteSource
 	fromIO := false
 	switch {
-	case src.Type() == oruby.MrbTTString:
+	case src.Type() == rt.MrbTTString:
 		if rubyByteLen(src) > maxInputBytes {
 			return mrb.Raise(mrb.ERangeError(), "Marshal input exceeds size limit")
 		}
 		source = bytes.NewReader(rubyBytes(src))
-	case mrb.RespondTo(src, oruby.Sym_getbyte) && mrb.RespondTo(src, oruby.Sym_read):
-		if mrb.RespondTo(src, oruby.Sym_binmode) {
-			if _, err := mrb.Funcall(src, oruby.Sym_binmode); err != nil {
+	case mrb.RespondTo(src, mrb.Intern("getbyte")) && mrb.RespondTo(src, mrb.Intern("read")):
+		if mrb.RespondTo(src, mrb.Intern("binmode")) {
+			if _, err := rt.Funcall(mrb, src, "binmode"); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
@@ -107,33 +105,3 @@ func marshalLoad(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	return value
 }
-
-const marshalRuby = `
-  module Marshal
-    class << self
-      def load(source, proc = nil, freeze: false)
-        __oruby_load(source, proc, freeze)
-      end
-      alias restore load
-
-      # a Struct or Data filled as MRI's rb_struct_initialize does: with its
-      # base initialize, not one the class defines
-      def __oruby_init_struct(obj, values)
-        if defined?(::Data) && ::Data === obj
-          ::Data.instance_method(:initialize).bind_call(obj, **obj.class.members.zip(values).to_h)
-        elsif obj.class.respond_to?(:keyword_init?) && obj.class.keyword_init?
-          ::Struct.instance_method(:initialize).bind_call(obj, **obj.class.members.zip(values).to_h)
-        else
-          ::Struct.instance_method(:initialize).bind_call(obj, *values)
-        end
-        obj
-      end
-
-      def __oruby_new_regexp(klass, source, options)
-        obj = klass.allocate
-        ::Regexp.instance_method(:initialize).bind_call(obj, source, options)
-        obj
-      end
-    end
-  end
-`

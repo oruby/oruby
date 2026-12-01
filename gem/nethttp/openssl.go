@@ -24,8 +24,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 func hashConstructor(name string) (func() hash.Hash, bool) {
@@ -285,9 +285,9 @@ func (st *x509Store) rootPool() *x509.CertPool {
 
 // storePath is a path argument as FilePathValue takes it (#to_path, then
 // #to_str)
-func storePath(mrb *oruby.MrbState, v oruby.Value) (string, error) {
-	if !v.IsString() && mrb.RespondTo(v, oruby.Sym_to_path) {
-		p, err := mrb.Funcall(v, oruby.Sym_to_path)
+func storePath(mrb *rt.MrbState, v rt.Value) (string, error) {
+	if !v.IsString() && mrb.RespondTo(v, mrb.Intern("to_path")) {
+		p, err := rt.Funcall(mrb, v, "to_path")
 		if err != nil {
 			return "", err
 		}
@@ -322,35 +322,35 @@ func (st *x509Store) addPEMFile(path string) (int, error) {
 	return n, nil
 }
 
-func rubyTimeToGo(mrb *oruby.MrbState, v oruby.Value) (time.Time, error) {
+func rubyTimeToGo(mrb *rt.MrbState, v rt.Value) (time.Time, error) {
 	if v.IsNil() {
 		return time.Time{}, nil
 	}
-	secVal, err := mrb.Funcall(v, oruby.Sym_to_i)
+	secVal, err := rt.Funcall(mrb, v, "to_i")
 	if err != nil {
 		return time.Time{}, err
 	}
-	nsecVal, err := mrb.Funcall(v, mrb.Intern("nsec"))
+	nsecVal, err := rt.Funcall(mrb, v, "nsec")
 	if err != nil {
-		mrb.SetExc(nil)
+		rt.ClearExc(mrb)
 		return time.Unix(secVal.Int64(), 0).UTC(), nil
 	}
 	return time.Unix(secVal.Int64(), nsecVal.Int64()).UTC(), nil
 }
 
-func goTimeToRuby(mrb *oruby.MrbState, t time.Time) oruby.Value {
+func goTimeToRuby(mrb *rt.MrbState, t time.Time) rt.Value {
 	if t.IsZero() {
 		return mrb.NilValue()
 	}
 	timeCls := mrb.ClassGet("Time")
-	v, err := mrb.Funcall(timeCls, mrb.Intern("at"), t.Unix(), t.Nanosecond()/1000)
+	v, err := rt.Funcall(mrb, timeCls.Value(), "at", t.Unix(), t.Nanosecond()/1000)
 	if err != nil {
-		mrb.SetExc(nil)
+		rt.ClearExc(mrb)
 		return mrb.NilValue()
 	}
-	u, err := mrb.Funcall(v, mrb.Intern("utc"))
+	u, err := rt.Funcall(mrb, v, "utc")
 	if err != nil {
-		mrb.SetExc(nil)
+		rt.ClearExc(mrb)
 		return v.Value()
 	}
 	return u.Value()
@@ -437,12 +437,12 @@ func applyExtensions(tmpl *x509.Certificate, exts []*x509Ext) {
 	}
 }
 
-func coerceInt64(mrb *oruby.MrbState, v oruby.Value) (int64, error) {
+func coerceInt64(mrb *rt.MrbState, v rt.Value) (int64, error) {
 	if v.IsInt() {
 		return v.Int64(), nil
 	}
-	if mrb.RespondTo(v, oruby.Sym_to_int) {
-		ret, err := mrb.Funcall(v, oruby.Sym_to_int)
+	if mrb.RespondTo(v, mrb.Intern("to_int")) {
+		ret, err := rt.Funcall(mrb, v, "to_int")
 		if err != nil {
 			return 0, err
 		}
@@ -455,7 +455,7 @@ func coerceInt64(mrb *oruby.MrbState, v oruby.Value) (int64, error) {
 	return 0, fmt.Errorf("no implicit conversion of %s into Integer", mrb.ClassName(mrb.ClassOf(v)))
 }
 
-func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
+func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 	osslErr := mrb.DefineClassUnder(mod, "OpenSSLError", mrb.ClassGet("StandardError"))
 
 	// OpenSSL::Cipher + CipherError
@@ -483,7 +483,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 	// OpenSSL::KDF + KDFError + pbkdf2_hmac (pure Go)
 	kdfMod := mrb.DefineModuleUnder(mod, "KDF")
 	kdfErr := mrb.DefineClassUnder(kdfMod, "KDFError", osslErr)
-	kdfMod.DefineClassMethod("pbkdf2_hmac", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	kdfMod.DefineClassMethod("pbkdf2_hmac", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		kw := mrb.KeywordArgs().Value()
 		if !kw.IsHash() && args.Len() > 1 && args.Item(1).IsHash() {
@@ -491,7 +491,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		reqKeys := []string{"salt", "iterations", "length", "hash"}
 		var missing []string
-		vals := make([]oruby.Value, len(reqKeys))
+		vals := make([]rt.Value, len(reqKeys))
 		for i, k := range reqKeys {
 			sym := mrb.SymbolValue(mrb.Intern(k))
 			if !kw.IsHash() || !mrb.HashKeyP(kw, sym) {
@@ -508,28 +508,28 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		pass, err := rb.Bytes(mrb, args.Item(0))
 		if err != nil {
-			if mrb.Exc() != nil {
+			if rt.HasExc(mrb) {
 				return mrb.NilValue()
 			}
 			return mrb.Raise(mrb.ETypeError(), err.Error())
 		}
 		salt, err := rb.Bytes(mrb, vals[0])
 		if err != nil {
-			if mrb.Exc() != nil {
+			if rt.HasExc(mrb) {
 				return mrb.NilValue()
 			}
 			return mrb.Raise(mrb.ETypeError(), err.Error())
 		}
 		iter, err := coerceInt64(mrb, vals[1])
 		if err != nil {
-			if mrb.Exc() != nil {
+			if rt.HasExc(mrb) {
 				return mrb.NilValue()
 			}
 			return mrb.Raise(mrb.ETypeError(), err.Error())
 		}
 		keyLen, err := coerceInt64(mrb, vals[2])
 		if err != nil {
-			if mrb.Exc() != nil {
+			if rt.HasExc(mrb) {
 				return mrb.NilValue()
 			}
 			return mrb.Raise(mrb.ETypeError(), err.Error())
@@ -538,7 +538,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		var algoName string
 		digestCls := rb.ClassPath(mrb, "OpenSSL::Digest")
 		if !digestCls.IsNil() && mrb.ObjIsKindOf(hv, digestCls) {
-			nv, err := mrb.Funcall(hv, oruby.Sym_name)
+			nv, err := rt.Funcall(mrb, hv, "name")
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -567,10 +567,10 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 	pkeyErr := mrb.DefineClassUnder(pkeyMod, "PKeyError", osslErr)
 	pkeyBase := rb.DataClass(mrb.DefineClassUnder(pkeyMod, "PKey", mrb.ObjectClass()))
 	rsaCls := rb.DataClass(mrb.DefineClassUnder(pkeyMod, "RSA", pkeyBase))
-	rsaCls.DefineClassMethod("generate", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	rsaCls.DefineClassMethod("generate", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		if len(args) == 0 {
-			return mrb.Call(self, "new", mrb.FixnumValue(2048))
+			return mrb.Call(self, "new", rt.Int(int(2048)))
 		}
 		vals := make([]any, len(args))
 		for i, a := range args {
@@ -579,7 +579,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.Call(self, "new", vals...)
 	}, mrb.ArgsOpt(2))
 
-	rsaCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	rsaCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		if len(args) == 0 {
 			rb.Set(mrb, self, &rsaKey{})
@@ -625,27 +625,27 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.Raise(pkeyErr, "Neither PUB key nor PRIV key")
 	}, mrb.ArgsArg(0, 2))
 
-	rsaCls.DefineMethod("public_key", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	rsaCls.DefineMethod("public_key", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		k, ok := rb.Get[*rsaKey](mrb, self)
 		if !ok || k.pub == nil {
 			return mrb.Raise(pkeyErr, "RSA key not initialized")
 		}
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, rsaCls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, rsaCls)
 		rb.Set(mrb, obj.Value(), &rsaKey{pub: k.pub})
 		return obj
 	}, mrb.ArgsNone())
 
-	rsaCls.DefineMethod("private?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	rsaCls.DefineMethod("private?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		k, ok := rb.Get[*rsaKey](mrb, self)
 		return mrb.BoolValue(ok && k.priv != nil)
 	}, mrb.ArgsNone())
 
-	rsaCls.DefineMethod("public?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	rsaCls.DefineMethod("public?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		k, ok := rb.Get[*rsaKey](mrb, self)
 		return mrb.BoolValue(ok && k.pub != nil)
 	}, mrb.ArgsNone())
 
-	rsaCls.DefineMethod("to_der", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	rsaCls.DefineMethod("to_der", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		k, ok := rb.Get[*rsaKey](mrb, self)
 		if !ok {
 			return mrb.Raise(pkeyErr, "RSA key not initialized")
@@ -663,7 +663,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.Call(mrb.BytesValue(der), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsNone())
 
-	rsaCls.DefineMethod("to_pem", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	rsaCls.DefineMethod("to_pem", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		k, ok := rb.Get[*rsaKey](mrb, self)
 		if !ok {
 			return mrb.Raise(pkeyErr, "RSA key not initialized")
@@ -693,7 +693,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 
 	// OpenSSL::X509::Name
 	nameCls := rb.DataClass(mrb.DefineClassUnder(x509Mod, "Name", mrb.ObjectClass()))
-	nameCls.DefineClassMethod("parse", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	nameCls.DefineClassMethod("parse", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		arg := mrb.GetArgsFirst()
 		s, err := rb.Str(mrb, arg)
 		if err != nil {
@@ -706,17 +706,17 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 			}
 			return mrb.Raise(mrb.ETypeError(), err.Error())
 		}
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, nameCls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, nameCls)
 		rb.Set(mrb, obj.Value(), n)
 		return obj
 	}, mrb.ArgsArg(1, 1))
 
-	nameCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nameCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		rb.Set(mrb, self, &x509Name{})
 		return self
 	}, mrb.ArgsOpt(2))
 
-	nameCls.DefineMethod("to_s", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nameCls.DefineMethod("to_s", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, ok := rb.Get[*x509Name](mrb, self)
 		if !ok {
 			return mrb.StrNew("")
@@ -724,7 +724,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.StrNew(n.toString())
 	}, mrb.ArgsOpt(1))
 
-	nameCls.DefineMethod("to_a", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nameCls.DefineMethod("to_a", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n, ok := rb.Get[*x509Name](mrb, self)
 		out := mrb.AryNew()
 		if !ok {
@@ -732,15 +732,15 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		for _, e := range n.entries {
 			row := mrb.AryNewCapa(3)
-			row.Push(mrb.StrNew(e.key))
-			row.Push(mrb.StrNew(e.val))
-			row.Push(mrb.FixnumValue(e.asn1Type))
-			out.Push(row)
+			rt.AryPush(mrb, row.Value(), mrb.StrNew(e.key))
+			rt.AryPush(mrb, row.Value(), mrb.StrNew(e.val))
+			rt.AryPush(mrb, row.Value(), rt.Int(int(e.asn1Type)))
+			rt.AryPush(mrb, out.Value(), row.Value())
 		}
 		return out
 	}, mrb.ArgsNone())
 
-	nameCls.DefineMethod("==", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nameCls.DefineMethod("==", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		n1, ok1 := rb.Get[*x509Name](mrb, self)
 		n2, ok2 := rb.Get[*x509Name](mrb, mrb.GetArgsFirst())
 		if !ok1 || !ok2 {
@@ -751,7 +751,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 
 	// OpenSSL::X509::Extension & ExtensionFactory
 	extCls := rb.DataClass(mrb.DefineClassUnder(x509Mod, "Extension", mrb.ObjectClass()))
-	extCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	extCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		ext := &x509Ext{}
 		if len(args) >= 2 {
@@ -764,27 +764,27 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		rb.Set(mrb, self, ext)
 		return self
 	}, mrb.ArgsArg(1, 2))
-	extCls.DefineMethod("oid", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	extCls.DefineMethod("oid", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ext, _ := rb.Get[*x509Ext](mrb, self)
 		if ext == nil {
 			return mrb.StrNew("")
 		}
 		return mrb.StrNew(ext.oid)
 	}, mrb.ArgsNone())
-	extCls.DefineMethod("value", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	extCls.DefineMethod("value", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ext, _ := rb.Get[*x509Ext](mrb, self)
 		if ext == nil {
 			return mrb.StrNew("")
 		}
 		return mrb.StrNew(ext.value)
 	}, mrb.ArgsNone())
-	extCls.DefineMethod("critical?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	extCls.DefineMethod("critical?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ext, _ := rb.Get[*x509Ext](mrb, self)
 		return mrb.BoolValue(ext != nil && ext.critical)
 	}, mrb.ArgsNone())
 
 	efCls := mrb.DefineClassUnder(x509Mod, "ExtensionFactory", mrb.ObjectClass())
-	efCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	efCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		if len(args) >= 1 {
 			mrb.SetIV(self, "@subject_certificate", args[0])
@@ -794,23 +794,23 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		return self
 	}, mrb.ArgsOpt(4))
-	efCls.DefineMethod("subject_certificate=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	efCls.DefineMethod("subject_certificate=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		mrb.SetIV(self, "@subject_certificate", v)
 		return v
 	}, mrb.ArgsReq(1))
-	efCls.DefineMethod("subject_certificate", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	efCls.DefineMethod("subject_certificate", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.GetIV(self, "@subject_certificate")
 	}, mrb.ArgsNone())
-	efCls.DefineMethod("issuer_certificate=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	efCls.DefineMethod("issuer_certificate=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		mrb.SetIV(self, "@issuer_certificate", v)
 		return v
 	}, mrb.ArgsReq(1))
-	efCls.DefineMethod("issuer_certificate", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	efCls.DefineMethod("issuer_certificate", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.GetIV(self, "@issuer_certificate")
 	}, mrb.ArgsNone())
-	efCls.DefineMethod("create_extension", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	efCls.DefineMethod("create_extension", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		oid := args[0].String()
 		val := args[1].String()
@@ -825,14 +825,14 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		if ic := mrb.GetIV(self, "@issuer_certificate"); !ic.IsNil() {
 			ext.issuer, _ = rb.Get[*x509Cert](mrb, ic)
 		}
-		obj := mrb.ObjAlloc(oruby.MrbTTCData, extCls)
+		obj := mrb.ObjAlloc(rt.MrbTTCData, extCls)
 		rb.Set(mrb, obj.Value(), ext)
 		return obj
 	}, mrb.ArgsArg(2, 1))
 
 	// OpenSSL::X509::Certificate
 	certCls := rb.DataClass(mrb.DefineClassUnder(x509Mod, "Certificate", mrb.ObjectClass()))
-	certCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := &x509Cert{serial: big.NewInt(0)}
 		args := mrb.GetArgs().Slice()
 		if len(args) >= 1 && !args[0].IsNil() {
@@ -862,14 +862,14 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsOpt(1))
 
-	certCls.DefineMethod("version", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("version", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		if c == nil {
-			return mrb.FixnumValue(0)
+			return rt.Int(int(0))
 		}
-		return mrb.FixnumValue(c.version)
+		return rt.Int(int(c.version))
 	}, mrb.ArgsNone())
-	certCls.DefineMethod("version=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("version=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		v := mrb.GetArgsFirst()
 		if c != nil {
@@ -878,18 +878,18 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	certCls.DefineMethod("serial", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("serial", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		if c == nil || c.serial == nil {
-			return mrb.FixnumValue(0)
+			return rt.Int(int(0))
 		}
-		return oruby.Int64(c.serial.Int64())
+		return rt.Int64(c.serial.Int64())
 	}, mrb.ArgsNone())
-	certCls.DefineMethod("serial=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("serial=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		v := mrb.GetArgsFirst()
 		if c != nil {
-			iv, err := mrb.Funcall(v, oruby.Sym_to_i)
+			iv, err := rt.Funcall(mrb, v, "to_i")
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -898,7 +898,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	certCls.DefineMethod("subject", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("subject", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if v := mrb.GetIV(self, "@subject"); !v.IsNil() {
 			return v
 		}
@@ -909,7 +909,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
-	certCls.DefineMethod("subject=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("subject=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		n, ok := rb.Get[*x509Name](mrb, v)
@@ -923,7 +923,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	certCls.DefineMethod("issuer", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("issuer", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if v := mrb.GetIV(self, "@issuer"); !v.IsNil() {
 			return v
 		}
@@ -934,7 +934,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
-	certCls.DefineMethod("issuer=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("issuer=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		n, ok := rb.Get[*x509Name](mrb, v)
@@ -948,7 +948,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	certCls.DefineMethod("public_key", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("public_key", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if v := mrb.GetIV(self, "@public_key"); !v.IsNil() {
 			return v
 		}
@@ -959,7 +959,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
-	certCls.DefineMethod("public_key=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("public_key=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		var pub any
@@ -977,14 +977,14 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	certCls.DefineMethod("not_before", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("not_before", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		if c == nil {
 			return mrb.NilValue()
 		}
 		return goTimeToRuby(mrb, c.notBefore)
 	}, mrb.ArgsNone())
-	certCls.DefineMethod("not_before=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("not_before=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		t, err := rubyTimeToGo(mrb, v)
 		if err != nil {
@@ -996,14 +996,14 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	certCls.DefineMethod("not_after", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("not_after", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		if c == nil {
 			return mrb.NilValue()
 		}
 		return goTimeToRuby(mrb, c.notAfter)
 	}, mrb.ArgsNone())
-	certCls.DefineMethod("not_after=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("not_after=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		t, err := rubyTimeToGo(mrb, v)
 		if err != nil {
@@ -1015,7 +1015,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	certCls.DefineMethod("add_extension", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("add_extension", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		ext, ok := rb.Get[*x509Ext](mrb, v)
 		if !ok {
@@ -1027,7 +1027,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	certCls.DefineMethod("sign", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("sign", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		c, ok := rb.Get[*x509Cert](mrb, self)
 		if !ok {
@@ -1047,8 +1047,8 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		digestName := "SHA256"
 		if args[1].IsString() {
 			digestName = args[1].String()
-		} else if mrb.RespondTo(args[1], oruby.Sym_name) {
-			if nv, err := mrb.Funcall(args[1], oruby.Sym_name); err == nil {
+		} else if mrb.RespondTo(args[1], mrb.Intern("name")) {
+			if nv, err := rt.Funcall(mrb, args[1], "name"); err == nil {
 				digestName = nv.String()
 			}
 		}
@@ -1091,7 +1091,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(2))
 
-	certCls.DefineMethod("to_der", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("to_der", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, ok := rb.Get[*x509Cert](mrb, self)
 		if !ok || len(c.rawDER) == 0 {
 			return mrb.Raise(certErrCls, "certificate not signed")
@@ -1099,7 +1099,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.Call(mrb.BytesValue(c.rawDER), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsNone())
 
-	certCls.DefineMethod("to_pem", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("to_pem", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, ok := rb.Get[*x509Cert](mrb, self)
 		if !ok || len(c.rawDER) == 0 {
 			return mrb.Raise(certErrCls, "certificate not signed")
@@ -1107,7 +1107,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.StrNew(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.rawDER})))
 	}, mrb.ArgsNone())
 
-	certCls.DefineMethod("to_text", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	certCls.DefineMethod("to_text", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, ok := rb.Get[*x509Cert](mrb, self)
 		if !ok || c.parsed == nil {
 			return mrb.StrNew("Certificate:\n")
@@ -1120,12 +1120,12 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 
 	// OpenSSL::X509::Store
 	storeCls := rb.DataClass(mrb.DefineClassUnder(x509Mod, "Store", mrb.ObjectClass()))
-	storeCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	storeCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		rb.Set(mrb, self, &x509Store{lastErr: 0, lastErrText: "ok"})
 		return self
 	}, mrb.ArgsNone())
 
-	storeCls.DefineMethod("add_cert", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	storeCls.DefineMethod("add_cert", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, ok := rb.Get[*x509Store](mrb, self)
 		if !ok {
 			return mrb.Raise(storeErrCls, "store not initialized")
@@ -1139,7 +1139,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 	}, mrb.ArgsReq(1))
 
 	// add_file(path): the certificates in a PEM file
-	storeCls.DefineMethod("add_file", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	storeCls.DefineMethod("add_file", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, ok := rb.Get[*x509Store](mrb, self)
 		if !ok {
 			return mrb.Raise(storeErrCls, "store not initialized")
@@ -1156,7 +1156,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 
 	// add_path(dir): OpenSSL looks certificates up there by subject hash
 	// when it verifies; here every certificate in the directory's files
-	storeCls.DefineMethod("add_path", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	storeCls.DefineMethod("add_path", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, ok := rb.Get[*x509Store](mrb, self)
 		if !ok {
 			return mrb.Raise(storeErrCls, "store not initialized")
@@ -1174,7 +1174,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	storeCls.DefineMethod("verify", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	storeCls.DefineMethod("verify", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, ok := rb.Get[*x509Store](mrb, self)
 		if !ok {
 			return mrb.Raise(storeErrCls, "store not initialized")
@@ -1201,7 +1201,7 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 			}
 		}
 		if len(args) >= 2 && args[1].IsArray() {
-			for i := 0; i < oruby.RArrayLen(args[1]); i++ {
+			for i := 0; i < rt.RArrayLen(args[1]); i++ {
 				if ic, ok := rb.Get[*x509Cert](mrb, mrb.AryEntry(args[1], i)); ok && ic.parsed != nil {
 					intermediates.AddCert(ic.parsed)
 				}
@@ -1229,22 +1229,22 @@ func initOpenSSLGo(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.TrueValue()
 	}, mrb.ArgsArg(1, 1))
 
-	storeCls.DefineMethod("error", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	storeCls.DefineMethod("error", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, _ := rb.Get[*x509Store](mrb, self)
 		if st == nil {
-			return mrb.FixnumValue(0)
+			return rt.Int(int(0))
 		}
-		return mrb.FixnumValue(st.lastErr)
+		return rt.Int(int(st.lastErr))
 	}, mrb.ArgsNone())
 
-	storeCls.DefineMethod("set_default_paths", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	storeCls.DefineMethod("set_default_paths", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if st, ok := rb.Get[*x509Store](mrb, self); ok {
 			st.systemRoots = true
 		}
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	storeCls.DefineMethod("error_string", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	storeCls.DefineMethod("error_string", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		st, _ := rb.Get[*x509Store](mrb, self)
 		if st == nil {
 			return mrb.StrNew("ok")

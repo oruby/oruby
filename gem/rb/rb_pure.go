@@ -53,6 +53,10 @@ func LoadRubyE(mrb *pure.MrbState, name string, src []byte) error {
 			return err
 		}
 	}
+	if mrb.EvalCompiler() != nil {
+		_, err := mrb.EvalString(string(src), name, 1, mrb.TopSelf(), mrb.ObjectClass())
+		return err
+	}
 	return fmt.Errorf("pure: %s not found in precompiled.orb", name)
 }
 

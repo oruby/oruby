@@ -3,7 +3,7 @@ package file
 import (
 	"os"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 func modestrToFlags(mode string) (int, error) {
@@ -20,7 +20,7 @@ func modestrToFlags(mode string) (int, error) {
 	case 'a':
 		flags = os.O_WRONLY | os.O_CREATE | os.O_APPEND
 	default:
-		return 0, oruby.EArgumentError("invalid access mode %v", mode)
+		return 0, rt.EArgumentError("invalid access mode %v", mode)
 	}
 
 	if len(mode) == 1 {
@@ -37,14 +37,14 @@ func modestrToFlags(mode string) (int, error) {
 			flags = (flags & ^(os.O_RDONLY | os.O_WRONLY | os.O_RDWR)) | os.O_RDWR
 		case 'x':
 			if mode[0] != 'w' {
-				return 0, oruby.EArgumentError("invalid access mode %v", mode)
+				return 0, rt.EArgumentError("invalid access mode %v", mode)
 			}
 			flags |= os.O_EXCL
 		case ':':
 			// ignore BOM
 			goto end
 		default:
-			return 0, oruby.EArgumentError("invalid access mode %v", mode)
+			return 0, rt.EArgumentError("invalid access mode %v", mode)
 		}
 	}
 
@@ -52,7 +52,7 @@ end:
 	return flags, nil
 }
 
-func modeToFlags(mrb *oruby.MrbState, mode oruby.Value) (int, error) {
+func modeToFlags(mrb *rt.MrbState, mode rt.Value) (int, error) {
 	if mode.IsNil() {
 		// Default is RDONLY
 		return 0, nil
@@ -63,14 +63,14 @@ func modeToFlags(mrb *oruby.MrbState, mode oruby.Value) (int, error) {
 
 	} else if mode.IsInteger() {
 		// mode integer: File::RDONLY|File::EXCL
-		return mode.Int(), nil
+		return int(mode.Int()), nil
 
 	} else if mode.IsHash() {
 		// mode: 'rw+', flags: File::EXCL
 		mFlags := 0
-		optMode := mrb.HashFetch(mode, oruby.Sym_mode, mrb.NilValue())
+		optMode := mrb.HashFetch(mode, mrb.SymbolValue(mrb.Intern("mode")), mrb.NilValue())
 		if optMode.IsInteger() {
-			mFlags = optMode.Int()
+			mFlags = int(optMode.Int())
 		} else if !optMode.IsNil() {
 			var err error
 			mFlags, err = modestrToFlags(optMode.String())
@@ -79,15 +79,15 @@ func modeToFlags(mrb *oruby.MrbState, mode oruby.Value) (int, error) {
 			}
 		}
 
-		fFlags := mrb.HashFetch(mode, oruby.Sym_flags, oruby.Int(0)).Int()
-		return mFlags | fFlags, nil
+		fFlags := mrb.HashFetch(mode, mrb.SymbolValue(mrb.Intern("flags")), rt.Int(0)).Int()
+		return mFlags | int(fFlags), nil
 
 	} else {
-		return 0, oruby.EArgumentError("invalid access mode %v", mrb.Inspect(mode))
+		return 0, rt.EArgumentError("invalid access mode %v", rt.Inspect(mrb, mode))
 	}
 }
 
-func parseFlags(mrb *oruby.MrbState, mode, optHash oruby.Value) (int, error) {
+func parseFlags(mrb *rt.MrbState, mode, optHash rt.Value) (int, error) {
 	flags, err := modeToFlags(mrb, mode)
 	if err != nil {
 		return 0, err
