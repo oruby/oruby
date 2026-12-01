@@ -10,6 +10,32 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// fused local arithmetic (code.go): MOVE+ADDI/SUBI, MOVE+ADD/SUB,
+	// MOVE+MOVE+compare+jump, ADDILV/SUBILV+JMP, each on Integers, at the
+	// overflow boundary, and with Float/String/Array operands (fallbacks)
+	{"fused-arithmetic", `
+def dec(n) = n - 1
+def inc(n) = n + 1
+def add(a, b) = a + b
+def sub(a, b) = a - b
+r = []
+r << dec(5) << dec(1.5) << inc(9223372036854775807) << dec(-9223372036854775808)
+r << add(1, 2) << add(1.5, 2) << add("a", "b") << add([1], [2]) << add(2**62, 2**62)
+r << sub(5, 7) << sub(-2**63, 1)
+i = 0
+i += 1 while i < 5
+f = 0.0
+f += 1 while f < 2.5
+j = 0
+k = 10
+j += 3 while j < k
+m = 10
+m -= 4 until m <= 0
+x = 1.0
+y = 2
+r << i << f << j << m << (x < y ? 1 : 0) << (y < x ? 1 : 0)
+p r
+`, "[4, 0.5, 9223372036854775808, -9223372036854775809, 3, 3.5, \"ab\", [1, 2], 9223372036854775808, -2, -9223372036854775809, 5, 3.0, 12, -2, 1, 0]\n"},
 	// Go methods called without a frame (args.go framelessCall): calling
 	// back into Ruby and nesting, a raise, an arity error (framed path),
 	// block_given? (needs a frame)

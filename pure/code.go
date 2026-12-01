@@ -50,6 +50,18 @@ const (
 	// When R[b] is an Integer (and no operator is redefined) the head does
 	// all of it; otherwise it does only the MOVE and the rest runs as usual.
 	opMoveCmpImm
+	// opMoveCmpReg heads "MOVE R[a],R[b]; MOVE R[a+1],R[c]; compare+jump"
+	// (two locals compared, `i < n`): for two Integers it does all of it,
+	// otherwise only the first MOVE.
+	opMoveCmpReg
+	// opMoveAddImm heads "MOVE R[a],R[b]; ADDI/SUBI R[a],imm" (`n - 1`).
+	opMoveAddImm
+	// opMoveArith heads "MOVE R[a],R[b]; ADD/SUB R[a-1]" (`s + x`).
+	opMoveArith
+	// opAddILvJmp / opSubILvJmp fuse "ADDILV/SUBILV; JMP" (`i += 1` at a
+	// loop's back edge). Not an Integer: the ADDILV's work, then the JMP.
+	opAddILvJmp
+	opSubILvJmp
 	numDecodedOps
 )
 
@@ -73,6 +85,12 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 				in.A, in.B, in.C, in.Next, in.Invalid = a, b, c, next, next < 0
 			}
 		}
+		if in.Op == OpNOP {
+			// dropped: a jump or handler naming its offset lands on the next
+			// instruction (indexAt), which is where a NOP would have led
+			pc = in.Next
+			continue
+		}
 		cd.addr = append(cd.addr, uint32(pc))
 		if in.Invalid {
 			cd.err = "invalid or truncated instruction " + in.Op.String()
@@ -83,6 +101,15 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 			break
 		}
 		d := dinsn{a: in.A, b: in.B, c: in.C, op: in.Op, ext: in.Ext, x: -1}
+		// a jump's offset is relative to the byte after the jump itself
+		// (not to the next decoded instruction: NOPs are dropped). Keep
+		// the target's byte offset here; it becomes an index below.
+		switch in.Op {
+		case OpJMP, OpJMPUW:
+			d.x = int32(in.Next + int(int16(in.A)))
+		case OpJMPIF, OpJMPNOT, OpJMPNIL:
+			d.x = int32(in.Next + int(int16(in.B)))
+		}
 		if isSendOp(in.Op) {
 			d.x = int32(len(cd.sites))
 			cd.sites = append(cd.sites, callCache{})
@@ -98,18 +125,11 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 	}
 	cd.addr = append(cd.addr, uint32(len(iseq)))
 
-	// jump offsets are relative to the next instruction's byte offset
+	// jump targets: byte offset -> instruction index
 	for i := range cd.insns {
-		d := &cd.insns[i]
-		if d.op == opInvalid {
-			continue
-		}
-		next := int(cd.addr[i+1])
-		switch d.op {
-		case OpJMP, OpJMPUW:
-			d.x = int32(cd.indexAt(next + int(int16(d.a))))
-		case OpJMPIF, OpJMPNOT, OpJMPNIL:
-			d.x = int32(cd.indexAt(next + int(int16(d.b))))
+		switch d := &cd.insns[i]; d.op {
+		case OpJMP, OpJMPUW, OpJMPIF, OpJMPNOT, OpJMPNIL:
+			d.x = int32(cd.indexAt(int(d.x)))
 		}
 	}
 	if len(ir.Catch) > 0 {
@@ -174,6 +194,33 @@ func fuseCompareJumps(cd *code) {
 		}
 		li.x = imm
 		mv.op = opMoveCmpImm
+	}
+	// two locals compared: MOVE; MOVE; compare+jump
+	for i := 0; i+3 < len(cd.insns); i++ {
+		m1, m2, cj := &cd.insns[i], &cd.insns[i+1], &cd.insns[i+2]
+		if m1.op == OpMOVE && m2.op == OpMOVE && m1.ext == 0 && m2.ext == 0 &&
+			(cj.op == opCmpJmpIf || cj.op == opCmpJmpNot) &&
+			m2.a == m1.a+1 && cj.a == m1.a &&
+			!entered[int32(i+1)] && !entered[int32(i+2)] && !entered[int32(i+3)] {
+			m1.op = opMoveCmpReg
+		}
+	}
+	// pairs
+	for i := 0; i+1 < len(cd.insns); i++ {
+		d, j := &cd.insns[i], &cd.insns[i+1]
+		if d.ext != 0 || j.ext != 0 || entered[int32(i+1)] {
+			continue
+		}
+		switch {
+		case d.op == OpMOVE && (j.op == OpADDI || j.op == OpSUBI) && j.a == d.a:
+			d.op = opMoveAddImm
+		case d.op == OpMOVE && (j.op == OpADD || j.op == OpSUB) && d.a == j.a+1:
+			d.op = opMoveArith
+		case d.op == OpADDILV && j.op == OpJMP:
+			d.op = opAddILvJmp
+		case d.op == OpSUBILV && j.op == OpJMP:
+			d.op = opSubILvJmp
+		}
 	}
 }
 

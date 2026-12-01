@@ -508,20 +508,10 @@ func (mrb *MrbState) vmExec() (result Value) {
 				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false, &cd.sites[in.x])
 				goto status
 			case OpADDILV, OpSUBILV:
-				aop := OpADD
-				if op == OpSUBILV {
-					aop = OpSUB
-				}
-				if v, ok := mrb.fastArith(aop, regs[ra], IntValue(int64(cc))); ok {
-					regs[ra] = v
-					break
-				}
-				v, err := mrb.FuncallArgv(regs[ra], arithSym(mrb, aop), []Value{IntValue(int64(cc))}, nil)
-				if err != nil {
+				if err := mrb.addILV(op == OpSUBILV, ra, cc); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
-				c.stack[ci.base+ra] = v
 			case OpEQ, OpLT, OpLE, OpGT, OpGE:
 				if x, y := regs[ra], regs[ra+1]; x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
 					regs[ra] = BoolValue(intCompare(op, int64(x.n), int64(y.n)))
@@ -572,6 +562,68 @@ func (mrb *MrbState) vmExec() (result Value) {
 					break
 				}
 				regs[ra] = src // only the MOVE; LOADI and compare+jump follow
+			case opMoveCmpReg:
+				x, y := regs[b], regs[cd.insns[pc+1].b]
+				if x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+					cj := &cd.insns[pc+2]
+					r := intCompare(Opcode(cj.c), int64(x.n), int64(y.n))
+					regs[ra] = BoolValue(r)
+					regs[ra+1] = y
+					if r == (cj.op == opCmpJmpIf) {
+						npc = int(cd.insns[pc+3].x)
+					} else {
+						npc = pc + 4
+					}
+					ci.pc = npc
+					break
+				}
+				regs[ra] = x // only the first MOVE
+			case opMoveAddImm:
+				src := regs[b]
+				if src.tt == MrbTTInteger && !mrb.bopRedefined {
+					ai := &cd.insns[pc+1]
+					aop := OpADD
+					if ai.op == OpSUBI {
+						aop = OpSUB
+					}
+					if z, ok := intAddSub(aop, int64(src.n), int64(ai.b)); ok {
+						regs[ra] = IntValue(z)
+						npc = pc + 2
+						ci.pc = npc
+						break
+					}
+				}
+				regs[ra] = src // only the MOVE
+			case opMoveArith:
+				x, y := regs[ra-1], regs[b]
+				if x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+					if z, ok := intAddSub(cd.insns[pc+1].op, int64(x.n), int64(y.n)); ok {
+						regs[ra-1] = IntValue(z)
+						regs[ra] = y
+						npc = pc + 2
+						ci.pc = npc
+						break
+					}
+				}
+				regs[ra] = y // only the MOVE
+			case opAddILvJmp, opSubILvJmp:
+				if x := regs[ra]; x.tt == MrbTTInteger && !mrb.bopRedefined {
+					aop := OpADD
+					if op == opSubILvJmp {
+						aop = OpSUB
+					}
+					if z, ok := intAddSub(aop, int64(x.n), int64(cc)); ok {
+						regs[ra] = IntValue(z)
+						npc = int(cd.insns[pc+1].x)
+						ci.pc = npc
+						break
+					}
+				}
+				// not an Integer: the ADDILV's work; the JMP runs next
+				if err := mrb.addILV(op == opSubILvJmp, ra, cc); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
 			case opInvalid:
 				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), cd.err).basic()
 				goto raise
@@ -838,7 +890,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 var reentrantOps = func() (t [numDecodedOps]bool) {
 	for _, op := range []Opcode{OpGETIDX, OpGETIDX0, OpSETIDX, OpKEY_P, OpKARG, OpENTER,
 		OpARYCAT, OpARYSPLAT, OpSTRCAT, OpHASH, OpHASHADD, OpHASHCAT,
-		OpADDILV, OpSUBILV, OpCLASS, OpMODULE, OpDEBUG} {
+		OpADDILV, OpSUBILV, opAddILvJmp, opSubILvJmp, OpCLASS, OpMODULE, OpDEBUG} {
 		t[op] = true
 	}
 	for op := int(NumOpcodes); op < 256; op++ {

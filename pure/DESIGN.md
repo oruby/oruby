@@ -134,8 +134,8 @@ Object and block code (`BenchmarkObjects`, `BenchmarkBlocks`), against MRI
 
 | | first measured | now | MRI 4.1 |
 |---|---|---|---|
-| Objects (20k `Point#+`: `new`, ivars, `attr_reader`) | 5.06 ms, 120k allocs | 2.76 ms, 20k allocs | 1.18 ms |
-| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.78 ms, 67 allocs | 0.41 ms | The gains so far, measured with
+| Objects (20k `Point#+`: `new`, ivars, `attr_reader`) | 5.06 ms, 120k allocs | 2.63 ms, 20k allocs | 1.18 ms |
+| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.72 ms, 67 allocs | 0.41 ms | The gains so far, measured with
 `go test -bench . ./pure/`:
 
 | Step | Fib25 | DeepDispatch |
@@ -150,6 +150,7 @@ Object and block code (`BenchmarkObjects`, `BenchmarkBlocks`), against MRI
 | local-vs-literal compare fused | ~7.55 ms | ~6.1 ms |
 | bytecode sends pushed inside the loop | ~6.8–7.1 ms | ~5.7–5.9 ms |
 | `pc` kept in a local | ~6.45 ms | ~5.15 ms |
+| NOPs dropped, local-arithmetic forms fused | ~5.85 ms | ~3.55 ms |
 
 **Method lookup (done).** Symbols stay `uint32` ids: in a Go map, a
 `uint32` key looks up in 2.7–3.8 ns, a `string` key in 6.5–7.9 ns. Ruby's
@@ -411,15 +412,45 @@ caller's registers.
   - `block_given?` in a block of a method that got one. It fails without
     `needsFrame`.
 
+**Fused instructions chosen from measured frequencies (done).** A
+temporary dispatch counter over the five benchmark programs and the 32
+test programs picked the patterns:
+
+- **`NOP`s are dropped while decoding.** A jump or handler naming a NOP's
+  offset lands on the next instruction. Jump targets are resolved from the
+  jump's own end offset (`in.Next`), not from the next decoded instruction:
+  getting that wrong broke the `while`/`until` loops, which the
+  compare-and-jump test caught.
+- **`opMoveAddImm`**: `MOVE` + `ADDI`/`SUBI` (`n - 1`).
+- **`opMoveArith`**: `MOVE` + `ADD`/`SUB` (`s + x`).
+- **`opMoveCmpReg`**: `MOVE` + `MOVE` + compare+jump (`i < n`).
+- **`opAddILvJmp`/`opSubILvJmp`**: `ADDILV`/`SUBILV` + `JMP`, the
+  back edge of `while` loops. Its non-Integer work moved into `addILV`,
+  which also shrinks `vmExec`.
+- As before, each form handles Integers fully. Otherwise it does its first
+  instruction only and lets the rest run, or for the loop form does the
+  `ADDILV` and lets the `JMP` run.
+- `TestRunPrograms/fused-arithmetic` (checked against MRI) covers Integers,
+  the Bigint overflow boundary and Float/String/Array operands. A wrong
+  result in any form, a flipped compare-jump, or a loop that doesn't jump
+  each make it fail. (Flipping only the stored boolean is not observable:
+  that register is a temporary nothing reads.)
+- Executed instructions fell 23% (1,348,079 → 1,042,048).
+  DeepDispatch −31%, Fib25 −9%, Blocks −7%, Objects −3%.
+
+After this, calls dominate what runs: `SSEND` is 32% of executed
+instructions, and the top remaining pairs straddle calls (`→ SSEND`,
+`SSEND →`, `RETURN → ENTER`), which fusion can't usefully join. The one
+sizable pattern left is `s += x` on an enclosing variable inside a block
+(`GETUPVAR` → `MOVE`+`ADD` → `SETUPVAR`, 18% of Blocks).
+
 What remains, in order of the gap to MRI:
 
-1. **Per-instruction and per-call overhead.** About 138 ns per Objects
-   iteration against MRI's 59. No single hotspot is left. The `vmExec`
-   function is large enough that adding code to a hot case slows other
-   cases by a few percent, so further fast paths go into helpers or
-   decoded forms. Next:
-   - **more fused decoded forms;**
-   - **beyond the interpreter, the AOT compiler.**
+1. **Per-call overhead.** About 130 ns per Objects iteration against MRI's
+   59. The `vmExec` function is large enough that adding code to a hot
+   case slows other cases by a few percent, so further fast paths go into
+   helpers or decoded forms. The next step is beyond the interpreter: the
+   AOT compiler targeting `pure`.
 2. **Blocks yielded from Go** (`Array#each`, `times`), 1.9× MRI: each yield
    is a nested `vmExec`.
 3. **`Value` size**The larger speedup is the AOT compiler (`compiler/`). Once it targets this

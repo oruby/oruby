@@ -236,3 +236,25 @@ func intCompare(op Opcode, a, b int64) bool {
 	}
 	return a == b
 }
+
+// addILV is OP_ADDILV/OP_SUBILV beyond Integers: R[a] = R[a] +/- imm for
+// Floats, else the operator method called from Go (R[a] is a local, so the
+// call cannot be laid out over the registers above it).
+func (mrb *MrbState) addILV(sub bool, a int, imm uint16) error {
+	aop := OpADD
+	if sub {
+		aop = OpSUB
+	}
+	c := mrb.c
+	base := c.cis[c.ci].base
+	if v, ok := mrb.fastArith(aop, c.stack[base+a], IntValue(int64(imm))); ok {
+		c.stack[base+a] = v
+		return nil
+	}
+	v, err := mrb.FuncallArgv(c.stack[base+a], arithSym(mrb, aop), []Value{IntValue(int64(imm))}, nil)
+	if err != nil {
+		return err
+	}
+	c.stack[c.cis[c.ci].base+a] = v
+	return nil
+}
