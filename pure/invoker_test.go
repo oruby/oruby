@@ -92,13 +92,16 @@ func TestCompareJumpFused(t *testing.T) {
 	if _, err := mrb.RunIrep(lb.Irep); err != nil {
 		t.Fatal(err)
 	}
-	fused := 0
+	fused, heads := 0, 0
 	var walk func(ir *Irep)
 	walk = func(ir *Irep) {
 		if ir.code != nil {
 			for _, in := range ir.code.insns {
 				if in.op == opCmpJmpIf || in.op == opCmpJmpNot {
 					fused++
+				}
+				if in.op == opMoveCmpImm {
+					heads++
 				}
 			}
 		}
@@ -109,5 +112,8 @@ func TestCompareJumpFused(t *testing.T) {
 	walk(lb.Irep)
 	if fused < 2 {
 		t.Fatalf("fused %d compare+jump pairs, want 2 (the while and the ternary)", fused)
+	}
+	if heads < 1 {
+		t.Fatalf("no MOVE+LOADI+compare+jump head for `n < 2`")
 	}
 }

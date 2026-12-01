@@ -207,3 +207,32 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 	}
 	return false
 }
+
+// intAddSub adds or subtracts two Integers, reporting overflow (then the
+// caller takes the Bigint path). Small enough to inline into the loop.
+func intAddSub(op Opcode, a, b int64) (int64, bool) {
+	if op == OpADD {
+		z := a + b
+		return z, (z > a) == (b > 0) || b == 0
+	}
+	if op == OpSUB {
+		z := a - b
+		return z, (z < a) == (b > 0) || b == 0
+	}
+	return 0, false
+}
+
+// intCompare is OP_EQ/LT/LE/GT/GE on two Integers.
+func intCompare(op Opcode, a, b int64) bool {
+	switch op {
+	case OpLT:
+		return a < b
+	case OpLE:
+		return a <= b
+	case OpGT:
+		return a > b
+	case OpGE:
+		return a >= b
+	}
+	return a == b
+}

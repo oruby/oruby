@@ -122,9 +122,9 @@ fib(27), Apple M-series, timed inside the process:
 | C mruby (same `.mrb`) | ~10 ms |
 | MRI 4.1.0-preview1 (interpreter; this build has no YJIT) | ~9 ms |
 | `pure`, first cut | ~75 ms |
-| `pure`, now (warm; the first run is 51 ms) | ~29.5 ms |
+| `pure`, now (warm; the first run is 42 ms) | ~19 ms |
 
-`pure` is about 3× slower than both. The gains so far, measured with
+`pure` is about 2× slower than both. The gains so far, measured with
 `go test -bench . ./pure/`:
 
 | Step | Fib25 | DeepDispatch |
@@ -135,6 +135,8 @@ fib(27), Apple M-series, timed inside the process:
 | `regs` kept between instructions, no `defer` | 15.4 ms | 8.45 ms |
 | cached invokers (fast call path) | 13.0 ms | 7.25 ms |
 | compare + jump fused | ~12.2 ms | ~7.1 ms |
+| Integer fast paths inline, fast return | ~9.0 ms | ~6.0 ms |
+| local-vs-literal compare fused | ~7.55 ms | ~6.1 ms |
 
 **Method lookup (done).** Symbols stay `uint32` ids: in a Go map, a
 `uint32` key looks up in 2.7–3.8 ns, a `string` key in 6.5–7.9 ns. Ruby's
@@ -228,15 +230,38 @@ from 256 up (`Opcode` is a `uint16`; bytecode opcodes are bytes).
   fused jump is inverted or the fallback skips the jump.
 - `opInvalid` replaces the per-instruction "could not decode" check.
 
-What remains (call-heavy code still spends most of its time in the
-`switch` and in frame push/return):
+- `opMoveCmpImm` heads `MOVE R[a],R[b]; LOADI R[a+1],imm;
+  compare+jump`, which is a local compared with a literal (`n < 2`). When
+  `R[b]` is an Integer, the head does all four instructions: it writes the
+  same registers, then jumps. Otherwise it does only the `MOVE`, and the
+  rest runs as usual. Each `LOADI*` form is covered.
+  `TestRunPrograms/compare-local-with-literal` (checked against MRI) covers
+  Integer, Float, Bigint, String and nil locals, and fails if the head's
+  jump or literal is wrong.
 
-1. **More decoded forms.** For example `MOVE`+`LOADI`+compare (`n < 2`
-   with a literal), `GETIV` with a shape-style cached slot, and
-   `RETURN` of a register into the caller.
-2. **The return path** (`vmReturn` + `cipop`): a fast return for a
-   frame with no env, no ensure and `cinfoNone`.
-3. **`Value` size**: 24 bytes; 16 is possible. A micro-benchmark showed
+**Integer fast paths inline, fast return (done).**
+
+- `ADD/SUB/ADDI/SUBI` and the comparisons handle Integer–Integer in the
+  `switch` case itself (`intAddSub`, `intCompare`, which Go inlines). They
+  call `fastArith`/`fastCompare` only for Floats, overflow and the rest.
+- `OP_RETURN` (and `RETSELF/RETNIL/RETTRUE/RETFALSE`) pops a plain frame
+  in place: one called from bytecode, with no env, no block and no catch
+  handlers. Everything else goes through `vmReturn`. `RETURN` keeps a case
+  of its own, because sharing a case with the four constant returns cost
+  about 4%.
+
+What remains (Fib25: the `switch` about 72%, the send path
+`vmSend`/`invokeIrep`/`pushFrame` about 23%):
+
+1. **Bytecode sends inside the loop.** For a cache hit with a
+   bytecode-method invoker, the loop could push the frame and switch to
+   the callee in the `SEND` case itself, with no `status` round trip.
+2. **More decoded forms**, for example `GETIV`/`SETIV` with a cached
+   slot, and `SUBI` + `SSEND` argument setups.
+3. **The first run** (42 ms vs 19 ms warm): stack and frame arrays
+   growing by doubling, plus decoding; a larger initial stack or
+   preallocation would help.
+4. **`Value` size**: 24 bytes; 16 is possible. A micro-benchmark showed
    copies getting 22% faster but arithmetic 35–55% slower, so measure
    first. `Value` stays a struct: an `any` would allocate for every
    Integer and Float (8× slower integer arithmetic).

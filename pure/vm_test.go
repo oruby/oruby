@@ -10,6 +10,20 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// a local compared with a literal (code.go opMoveCmpImm): each LOADI
+	// form, both jumps, and locals that are not Integers (Float, Bigint,
+	// String, nil), which take the MOVE-only fallback
+	{"compare-local-with-literal", `
+r = []
+[3, -2, 1.5, 300, 70000, -129, "s", nil, 2**64].each do |n|
+  r << (n == 300 ? "e" : "f")
+  next unless n.is_a?(Integer) || n.is_a?(Float)
+  r << (n < 2 ? "a" : "b") << (n >= -1 ? "c" : "d")
+  r << (n > 65536 ? "g" : "h") << (n <= -128 ? "i" : "j")
+  r << "k" unless n < 0
+end
+p r
+`, "[\"f\", \"b\", \"c\", \"h\", \"j\", \"k\", \"f\", \"a\", \"d\", \"h\", \"j\", \"f\", \"a\", \"c\", \"h\", \"j\", \"k\", \"e\", \"b\", \"c\", \"h\", \"j\", \"k\", \"f\", \"b\", \"c\", \"g\", \"j\", \"k\", \"f\", \"a\", \"d\", \"h\", \"i\", \"f\", \"f\", \"f\", \"b\", \"c\", \"g\", \"j\", \"k\"]\n"},
 	// comparisons fused with the jump after them (code.go opCmpJmpIf/Not):
 	// every operator, Integer/Float/NaN, if/unless/while/until, and user
 	// classes whose operator is a method send

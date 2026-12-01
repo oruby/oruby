@@ -313,19 +313,46 @@ func (mrb *MrbState) vmExec() (result Value) {
 					goto raise
 				}
 			case OpRETURN:
-				st, result = mrb.vmReturn(c.ci, regs[ra])
+				v := regs[ra]
+				// a plain frame (called from bytecode, nothing captured, no
+				// block, no ensure) returns in place; the rest unwinds
+				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.catch) == 0 && c.ci > 0 {
+					base := ci.base
+					ci.proc = nil
+					c.ci--
+					c.stack[base] = v
+					mrb.exc = nil
+					ci = c.cis[c.ci]
+					irep = ci.proc.irep
+					cd = irep.decoded(mrb)
+					regs = c.stack[ci.base:]
+					continue
+				}
+				st, result = mrb.vmReturn(c.ci, v)
 				goto status
-			case OpRETSELF:
-				st, result = mrb.vmReturn(c.ci, regs[0])
-				goto status
-			case OpRETNIL:
-				st, result = mrb.vmReturn(c.ci, nilValue)
-				goto status
-			case OpRETTRUE:
-				st, result = mrb.vmReturn(c.ci, trueValue)
-				goto status
-			case OpRETFALSE:
-				st, result = mrb.vmReturn(c.ci, falseValue)
+			case OpRETSELF, OpRETNIL, OpRETTRUE, OpRETFALSE:
+				v := regs[0]
+				switch op {
+				case OpRETNIL:
+					v = nilValue
+				case OpRETTRUE:
+					v = trueValue
+				case OpRETFALSE:
+					v = falseValue
+				}
+				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.catch) == 0 && c.ci > 0 {
+					base := ci.base
+					ci.proc = nil
+					c.ci--
+					c.stack[base] = v
+					mrb.exc = nil
+					ci = c.cis[c.ci]
+					irep = ci.proc.irep
+					cd = irep.decoded(mrb)
+					regs = c.stack[ci.base:]
+					continue
+				}
+				st, result = mrb.vmReturn(c.ci, v)
 				goto status
 			case OpRETURN_BLK:
 				st, result = mrb.vmReturnBlk(ra)
@@ -341,6 +368,12 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				regs[ra] = v
 			case OpADD, OpSUB, OpMUL, OpDIV:
+				if x, y := regs[ra], regs[ra+1]; x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+					if z, ok := intAddSub(op, int64(x.n), int64(y.n)); ok {
+						regs[ra] = IntValue(z)
+						break
+					}
+				}
 				if v, ok := mrb.fastArith(op, regs[ra], regs[ra+1]); ok {
 					regs[ra] = v
 					if mrb.exc != nil {
@@ -354,6 +387,12 @@ func (mrb *MrbState) vmExec() (result Value) {
 				aop := OpADD
 				if op == OpSUBI {
 					aop = OpSUB
+				}
+				if x := regs[ra]; x.tt == MrbTTInteger && !mrb.bopRedefined {
+					if z, ok := intAddSub(aop, int64(x.n), int64(b)); ok {
+						regs[ra] = IntValue(z)
+						break
+					}
 				}
 				if v, ok := mrb.fastArith(aop, regs[ra], IntValue(int64(b))); ok {
 					regs[ra] = v
@@ -378,6 +417,10 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				c.stack[ci.base+ra] = v
 			case OpEQ, OpLT, OpLE, OpGT, OpGE:
+				if x, y := regs[ra], regs[ra+1]; x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+					regs[ra] = BoolValue(intCompare(op, int64(x.n), int64(y.n)))
+					break
+				}
 				if v, ok := mrb.fastCompare(op, regs[ra], regs[ra+1]); ok {
 					regs[ra] = v
 					break
@@ -386,7 +429,13 @@ func (mrb *MrbState) vmExec() (result Value) {
 				goto status
 			case opCmpJmpIf, opCmpJmpNot:
 				cop := Opcode(cc)
-				v, ok := mrb.fastCompare(cop, regs[ra], regs[ra+1])
+				var v Value
+				var ok bool
+				if x, y := regs[ra], regs[ra+1]; x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+					v, ok = BoolValue(intCompare(cop, int64(x.n), int64(y.n))), true
+				} else {
+					v, ok = mrb.fastCompare(cop, regs[ra], regs[ra+1])
+				}
 				if !ok {
 					// the operator method runs; the jump after it then runs
 					// as an instruction of its own (ci.pc is pc+1)
@@ -399,6 +448,22 @@ func (mrb *MrbState) vmExec() (result Value) {
 				} else {
 					ci.pc = pc + 2
 				}
+			case opMoveCmpImm:
+				src := regs[b]
+				if src.tt == MrbTTInteger && !mrb.bopRedefined {
+					li, cj := &cd.insns[pc+1], &cd.insns[pc+2]
+					imm := int64(li.x)
+					r := intCompare(Opcode(cj.c), int64(src.n), imm)
+					regs[ra] = BoolValue(r)
+					regs[ra+1] = IntValue(imm)
+					if r == (cj.op == opCmpJmpIf) {
+						ci.pc = int(cd.insns[pc+3].x)
+					} else {
+						ci.pc = pc + 4
+					}
+					break
+				}
+				regs[ra] = src // only the MOVE; LOADI and compare+jump follow
 			case opInvalid:
 				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), cd.err).basic()
 				goto raise

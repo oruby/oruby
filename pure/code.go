@@ -41,6 +41,13 @@ const (
 	// runs as usual after the send returns.
 	opCmpJmpIf
 	opCmpJmpNot
+	// opMoveCmpImm heads "MOVE R[a],R[b]; LOADI R[a+1],imm; R[a] cmp
+	// R[a+1] + JMPIF/JMPNOT R[a]" (a local compared with a literal). The
+	// three instructions after it stay in place: the LOADI holds imm in x,
+	// the fused compare+jump names the comparison, the jump its target.
+	// When R[b] is an Integer (and no operator is redefined) the head does
+	// all of it; otherwise it does only the MOVE and the rest runs as usual.
+	opMoveCmpImm
 	numDecodedOps
 )
 
@@ -144,6 +151,39 @@ func fuseCompareJumps(cd *code) {
 			d.c, d.op = uint16(d.op), opCmpJmpNot
 		}
 	}
+	// a local compared with a literal: MOVE; LOADI; compare+jump
+	for i := 0; i+3 < len(cd.insns); i++ {
+		mv, li, cj := &cd.insns[i], &cd.insns[i+1], &cd.insns[i+2]
+		if mv.op != OpMOVE || mv.ext != 0 || li.ext != 0 ||
+			(cj.op != opCmpJmpIf && cj.op != opCmpJmpNot) ||
+			cj.a != mv.a || li.a != mv.a+1 ||
+			entered[int32(i+1)] || entered[int32(i+2)] || entered[int32(i+3)] {
+			continue
+		}
+		imm, ok := loadiValue(li)
+		if !ok {
+			continue
+		}
+		li.x = imm
+		mv.op = opMoveCmpImm
+	}
+}
+
+// loadiValue is the Integer an OP_LOADI* instruction loads.
+func loadiValue(d *dinsn) (int32, bool) {
+	switch d.op {
+	case OpLOADI__1, OpLOADI_0, OpLOADI_1, OpLOADI_2, OpLOADI_3, OpLOADI_4, OpLOADI_5, OpLOADI_6, OpLOADI_7:
+		return int32(d.op) - int32(OpLOADI_0), true
+	case OpLOADI8:
+		return int32(d.b), true
+	case OpLOADINEG:
+		return -int32(d.b), true
+	case OpLOADI16:
+		return int32(int16(d.b)), true
+	case OpLOADI32:
+		return int32(uint32(d.b)<<16 | uint32(d.c)), true
+	}
+	return 0, false
 }
 
 // indexAt is the instruction index of byte offset b: the instruction
