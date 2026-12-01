@@ -26,6 +26,7 @@ type sqliteDB struct {
 	conn          *sql.Conn
 	rawConn       *gosqlite3.SQLiteConn
 	filename      string
+	poolKey       string
 	readonly      bool
 	resultsAsHash bool
 	busyTimeout   int
@@ -381,7 +382,11 @@ func (d *sqliteDB) close() error {
 		d.rawConn = nil
 	}
 	if d.sqlDB != nil {
-		err2 = d.sqlDB.Close()
+		if d.poolKey != "" {
+			err2 = releaseSharedDB(d.poolKey)
+		} else {
+			err2 = d.sqlDB.Close()
+		}
 		d.sqlDB = nil
 	}
 	if err1 != nil {
@@ -441,18 +446,34 @@ func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 
-	dsn := buildDSN(filename, readonly, busyTimeout)
-	sdb, err := sql.Open("sqlite3", dsn)
-	if err != nil {
-		return raiseSQLiteError(mrb, nil, err)
+	var sdb *sql.DB
+	var err error
+	var poolKey string
+	if isPooledFilename(filename) {
+		var dsn string
+		poolKey, dsn = pooledKeyAndDSN(filename, readonly, busyTimeout)
+		sdb, err = acquireSharedDB(poolKey, dsn)
+		if err != nil {
+			return raiseSQLiteError(mrb, nil, err)
+		}
+	} else {
+		dsn := buildDSN(filename, readonly, busyTimeout)
+		sdb, err = sql.Open("sqlite3", dsn)
+		if err != nil {
+			return raiseSQLiteError(mrb, nil, err)
+		}
+		sdb.SetMaxOpenConns(1)
+		sdb.SetMaxIdleConns(1)
 	}
-	sdb.SetMaxOpenConns(1)
-	sdb.SetMaxIdleConns(1)
 
 	ctx := context.Background()
 	conn, err := sdb.Conn(ctx)
 	if err != nil {
-		_ = sdb.Close()
+		if poolKey != "" {
+			_ = releaseSharedDB(poolKey)
+		} else {
+			_ = sdb.Close()
+		}
 		return raiseSQLiteError(mrb, nil, err)
 	}
 
@@ -465,7 +486,11 @@ func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	})
 	if err != nil {
 		_ = conn.Close()
-		_ = sdb.Close()
+		if poolKey != "" {
+			_ = releaseSharedDB(poolKey)
+		} else {
+			_ = sdb.Close()
+		}
 		return raiseSQLiteError(mrb, nil, err)
 	}
 
@@ -474,6 +499,7 @@ func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		conn:          conn,
 		rawConn:       rawConn,
 		filename:      filename,
+		poolKey:       poolKey,
 		readonly:      readonly,
 		resultsAsHash: resultsAsHash,
 		busyTimeout:   busyTimeout,

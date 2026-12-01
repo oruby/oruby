@@ -91,18 +91,8 @@ func (mrb *MrbState) initCore() {
 		mrb.DefineClassUnder(errnoMod, name, sysCallErr)
 	}
 
-	threadCls := mrb.DefineClass("Thread", mrb.objectClass)
-	curThread := mrb.allocObject(threadCls)
-	_ = mrb.SetIV(curThread, "@__locals", mrb.HashNew())
-	threadCls.DefineClassMethod("current", func(mrb *MrbState, _ Value) MrbValue { return curThread }, ArgsNone())
-	threadCls.DefineMethod("[]", func(mrb *MrbState, self Value) MrbValue {
-		return mrb.HashGet(mrb.GetIV(self, "@__locals"), mrb.GetArgsFirst())
-	}, ArgsReq(1))
-	threadCls.DefineMethod("[]=", func(mrb *MrbState, self Value) MrbValue {
-		k, v := mrb.GetArgs2()
-		mrb.HashSet(mrb.GetIV(self, "@__locals"), k, v)
-		return v
-	}, ArgsReq(2))
+	mrb.initConcurrency()
+	mrb.initSharedCache()
 
 	mrb.initKernel()
 	mrb.initObject()
