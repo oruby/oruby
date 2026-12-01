@@ -125,3 +125,14 @@ Rails 8.1 enables YJIT at boot (`config.yjit`), so the MRI column is a JIT numbe
 /health 130, /posts 3626, /posts.json 592, /posts/7 999, /posts/7.json 575, PATCH 418, POST 468.
 YJIT is worth about 2.9x on /posts. Against the interpreter, bytecode oruby is about 3.1x slower on
 /posts (11.4 vs 3.6 ms), not 9x; native-all is about 5.4x.
+
+### Cheap bets tried after the GC/GIV steps (no gain)
+
+- Native-all profile (`--target native-perf`, `--build-arg NATIVE_AOT_SCOPE=all NATIVE_LDFLAGS=`): flat. mrb_vm_exec 10.8%,
+  mrb_vm_find_method 5.7%, cgo bookkeeping (reentersyscall, exitsyscall, asmcgocall, cgoCheck*, DIT) about 14% in
+  small pieces, AOT call glue (aotCall*IC, aotReceiverClass, aotDirect) about 8%. No single item over 2% in Go code.
+- `GODEBUG=cgocheck=0` and `dataindependenttiming=0`: no change (19.5 vs 21.5 vs 20.0 ms, noise).
+- Caching negative method lookups in mrb_vm_find_method: no change (11.7 vs 11.4 ms). The 7.6% in that function in the
+  bytecode profile is the cache probe on hits, not misses. Reverted.
+- Remaining ideas are each worth about 1-4%: scoped constant lookup (const_get_path/const_lookup, ~4%), C ports of
+  Thread.current / regexp match? / Hash#fetch (~5% together), fewer Proc+Env allocations for block literals.

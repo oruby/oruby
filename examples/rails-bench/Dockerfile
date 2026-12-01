@@ -58,10 +58,11 @@ RUN /src/bin/oruby build --target=orb
 FROM app-build AS native-build
 ARG NATIVE_BUILD_JOBS=1
 ARG NATIVE_AOT_SCOPE=app
+ARG NATIVE_LDFLAGS="-s -w"
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CONFIGURE_ARGS=--enable-system-libraries /src/bin/oruby build --target=native --aot-scope="$NATIVE_AOT_SCOPE" --go-ext=nokogiri \
     && cd build/rails-bench_go \
-    && CGO_CFLAGS_ALLOW=.* CGO_LDFLAGS_ALLOW=.* go build -mod=mod -p "$NATIVE_BUILD_JOBS" -ldflags="-s -w" -o /out/bin/rails-bench ./main
+    && CGO_CFLAGS_ALLOW=.* CGO_LDFLAGS_ALLOW=.* go build -mod=mod -p "$NATIVE_BUILD_JOBS" -ldflags="$NATIVE_LDFLAGS" -o /out/bin/rails-bench ./main
 
 # MRI reference: the same Gemfile and sources, run by the same Ruby as the gems were built with
 FROM gems AS mri
@@ -115,3 +116,13 @@ COPY --from=orb-build /app/build/rails-bench.orb /app/rails-bench.orb
 ENV RUBYLIB=/app/native RAILS_ENV=production BENCH_TMP=/tmp
 # BOOT_DELAY ms skips boot and seeding; sampling covers the timed requests
 RUN printf '#!/bin/sh\nperf record -F 1999 -D ${BOOT_DELAY:-6000} -o /tmp/perf.data -- /src/bin/oruby-perf /app/rails-bench.orb\nperf report -i /tmp/perf.data --stdio --no-children --sort sym 2>/dev/null | grep -v "^#" | grep -v "^$" | head -${TOP:-70}\n' > /perf.sh && chmod +x /perf.sh
+
+# Native build with perf; build with --build-arg NATIVE_LDFLAGS= (unstripped):
+#   docker run --rm --privileged -e BENCH_ONLY="posts (html)" -e BENCH_N=1500 rails-bench:native-perf /perf.sh
+FROM runtime-libs AS native-perf-libs
+FROM project-gems AS native-perf
+RUN apt-get update && apt-get install -y --no-install-recommends linux-perf libffi8 libsqlite3-0 && rm -rf /var/lib/apt/lists/* \
+    && (command -v perf || ln -s "$(ls /usr/bin/perf_* | head -1)" /usr/bin/perf)
+COPY --from=native-build /out/bin/rails-bench /src/bin/rails-bench
+ENV RAILS_ENV=production BENCH_TMP=/tmp
+RUN printf '#!/bin/sh\nperf record -F 1999 -D ${BOOT_DELAY:-6000} -o /tmp/perf.data -- /src/bin/rails-bench\nperf report -i /tmp/perf.data --stdio --no-children --sort sym 2>/dev/null | grep -v "^#" | grep -v "^$" | head -${TOP:-70}\n' > /perf.sh && chmod +x /perf.sh
