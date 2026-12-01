@@ -171,6 +171,9 @@ func (mrb *MrbState) backtrace() []string {
 		}
 		ir := ci.proc.irep
 		pc := ci.pc - 1
+		if ir.code != nil {
+			pc = ir.code.byteAddr(pc) // instruction index -> byte offset
+		}
 		if pc < 0 {
 			pc = 0
 		}

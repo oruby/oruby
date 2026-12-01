@@ -56,6 +56,7 @@ upstream changes.
 | `kernel.go` | `Kernel` module functions (`puts`, `p`, `raise`, `loop`, …) | `kernel.c` |
 | `class.go`, `class_methods.go` | `RClass`, `Method`, method table, per-class lookup cache and serials, singleton and include classes; `Module`/`Class` methods | `class.c` |
 | `callcache.go` | call-site method caches | (MRI's per-call-site cache) |
+| `code.go` | instructions decoded once per irep (pc = instruction index) | (`opcode.h` FETCH_*) |
 | `aspec.go` | `MrbAspec`, `ArgsReq` & co. | `mruby.h`, `proc.h` |
 | `proc.go`, `proc_methods.go` | `RProc`, `REnv`, closures | `proc.c` |
 | `string.go`, `array.go`, `hash.go`, `range.go` (+ `_methods.go`) | `RString`, `RArray`, `RHash`, `RRange` | `string.c`, `array.c`, `hash.c`, `range.c` |
@@ -118,10 +119,19 @@ fib(27), Apple M-series, timed inside the process:
 | Runtime | Time |
 |---------|------|
 | C mruby (same `.mrb`) | ~10 ms |
-| MRI 4.1.0-preview1 (interpreter; this build has no YJIT) | ~10 ms |
-| `pure` (same `.mrb`) | ~75 ms |
+| MRI 4.1.0-preview1 (interpreter; this build has no YJIT) | ~9 ms |
+| `pure`, first cut | ~75 ms |
+| `pure`, now (warm; the first run is 65 ms) | ~41 ms |
 
-`pure` is about 7–8× slower than both for now.
+`pure` is about 4× slower than both. The gains so far, measured with
+`go test -bench . ./pure/`:
+
+| Step | Fib25 | DeepDispatch |
+|------|-------|--------------|
+| first cut | 21.0 ms | 11.2 ms |
+| method caches | 18.5 ms | 10.4 ms |
+| instructions decoded once | 15.6 ms | 8.75 ms |
+| `regs` kept between instructions, no `defer` | 15.4 ms | 8.45 ms |
 
 **Method lookup (done).** Symbols stay `uint32` ids: in a Go map, a
 `uint32` key looks up in 2.7–3.8 ns, a `string` key in 6.5–7.9 ns. Ruby's
@@ -151,18 +161,45 @@ The gain was 12% on `BenchmarkFib25` (21.0 → 18.5 ms) and 8% on
 method on `Object` or `Kernel` while the program runs visits every class:
 O(classes) for each such definition, the same trade-off MRI makes.
 
-The remaining costs, in the order to fix them (from the Fib25 profile:
-`vmExec` 42%, operand decoding `fetch0` 21%):
+**Instructions decoded once (done).** `code.go`: the first time an irep
+runs, its iseq is decoded into fixed-width 16-byte instructions, and the
+frame's pc becomes an instruction index. Everything the bytecode states in
+byte offsets is converted during that pass:
 
-1. Operands are decoded every time an instruction runs. Predecoding each
-   irep once into a fixed-width `[]Insn` would remove this. Compatibility
-   is decided at load time, so this changes nothing on the format side.
-2. `regs` is resliced on every instruction.
-3. `vmExec` uses a `defer`, and `cipush` zeroes a whole struct.
-4. `Value` is 24 bytes; 16 is possible. A micro-benchmark showed copies
-   getting 22% faster but arithmetic 35–55% slower, so measure first.
-   `Value` stays a struct: an `any` would allocate for every Integer and
-   Float (8× slower integer arithmetic).
+- jump targets become instruction indexes;
+- catch handler ranges are converted the same way;
+- `OP_ENTER`'s skip of optional-argument initializers (3 bytes per
+  parameter in `vm.c`) is counted in bytes and converted back.
+
+Line numbers and extension hooks read byte offsets from an index → byte
+table. The loaded bytecode is unchanged. Each send's call-site cache
+index is stored in its instruction.
+
+**`regs` kept between instructions (done).** The register window is
+re-derived only when the frame changes or after an instruction that can
+run Ruby code while staying in the frame (`reentrantOps` in `vm.go`: a
+key's `#hash`, conversions, `inherited`, Funcall fallbacks, hooks), since
+that code can grow and move the stack.
+`TestRunPrograms/stack-moves-inside-instruction` moves the stack inside
+`OP_HASH`; it fails if the refresh is missing.
+
+What remains (Fib25 profile: the dispatch switch about 60%, the rest the
+fixed cost of each call):
+
+1. **The call path** (`vmSendFrom`, `cipush`, `vmEnter`, `vmReturn`,
+   `cipop`): about 30% for call-heavy code. Ideas:
+   - push frames without zeroing the whole `CallInfo`;
+   - a fast path in `vmSend` for a positional-only call to a bytecode
+     method, with no block and no keywords;
+   - inline the fast path of `OP_ENTER`.
+2. **Specialized instructions in the decoded form.** Decoding could
+   rewrite, for example, `SEND` with a cached Ruby method into a variant
+   that skips the visibility and block checks. This only changes `code`,
+   not the bytecode.
+3. **`Value` size**: 24 bytes; 16 is possible. A micro-benchmark showed
+   copies getting 22% faster but arithmetic 35–55% slower, so measure
+   first. `Value` stays a struct: an `any` would allocate for every
+   Integer and Float (8× slower integer arithmetic).
 
 The larger speedup is the AOT compiler (`compiler/`). Once it targets this
 runtime, compiled code calls Go functions directly instead of crossing cgo.

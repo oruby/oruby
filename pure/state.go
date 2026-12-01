@@ -66,7 +66,6 @@ type MrbState struct {
 	// DebugHook receives OP_DEBUG instructions whose tag no extension claims.
 	debugHooks map[uint16]DebugHook
 
-	callDepth int
 	// bopRedefined turns the arithmetic/index fast paths off once a core
 	// operator is redefined (mrb->bop_redefined, one bit here).
 	bopRedefined bool

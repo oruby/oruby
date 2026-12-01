@@ -10,6 +10,23 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// a Hash key's #hash recursing deep grows (and moves) the value stack
+	// in the middle of OP_HASH: registers used afterwards must be the moved
+	// ones (vm.go reentrantOps)
+	{"stack-moves-inside-instruction", `
+class K
+  def initialize(d) = @d = d
+  def hash = deep(@d)
+  def deep(n) = n == 0 ? 1 : deep(n - 1)
+  def eql?(o) = true
+end
+a = 1
+b = 2
+h = {K.new(500) => a + b, :z => [a, b]}
+x = a + b + 10
+y = "#{K.new(300).hash}-#{x}"
+p h.size, h[:z], x, y
+`, "2\n[1, 2]\n13\n\"1-13\"\n"},
 	// call-site and per-class method caches must follow every change:
 	// redefinition, override, include, a method added to an included
 	// module, singleton methods, remove/undef, and super under an alias

@@ -56,30 +56,6 @@ const (
 	stDone         // leave the loop (returned to Go, or unwound past it)
 )
 
-// fetch0 is fetch for an instruction without an OP_EXTn prefix.
-func fetch0(iseq []byte, pc int, f OperandFormat) (a uint32, b, c uint16, next int) {
-	switch f {
-	case FmtZ:
-		return 0, 0, 0, pc
-	case FmtB:
-		return uint32(iseq[pc]), 0, 0, pc + 1
-	case FmtBB:
-		return uint32(iseq[pc]), uint16(iseq[pc+1]), 0, pc + 2
-	case FmtBBB:
-		return uint32(iseq[pc]), uint16(iseq[pc+1]), uint16(iseq[pc+2]), pc + 3
-	case FmtBS:
-		return uint32(iseq[pc]), uint16(iseq[pc+1])<<8 | uint16(iseq[pc+2]), 0, pc + 3
-	case FmtBSS:
-		return uint32(iseq[pc]), uint16(iseq[pc+1])<<8 | uint16(iseq[pc+2]),
-			uint16(iseq[pc+3])<<8 | uint16(iseq[pc+4]), pc + 5
-	case FmtS:
-		return uint32(iseq[pc])<<8 | uint32(iseq[pc+1]), 0, 0, pc + 2
-	case FmtW:
-		return uint32(iseq[pc])<<16 | uint32(iseq[pc+1])<<8 | uint32(iseq[pc+2]), 0, 0, pc + 3
-	}
-	return 0, 0, 0, -1
-}
-
 // vmExec runs the current frame until it returns past a Go boundary
 // (cinfoDirect/cinfoSkip frame) or the root, or an exception escapes. The
 // result is the returned value; an escaping exception stays in mrb.exc.
@@ -87,50 +63,28 @@ func (mrb *MrbState) vmExec() (result Value) {
 	c := mrb.c
 	ci := c.cis[c.ci]
 	irep := ci.proc.irep
+	cd := irep.decoded(mrb)
+	// regs is the frame's register window. It is re-derived only when the
+	// frame changes or after an instruction that can run Ruby code (and so
+	// grow and move the stack): see reentrantOps.
+	regs := c.stack[ci.base:]
 	var st int
 
-	// a Go panic in a method becomes a Ruby exception at the boundary
-	mrb.callDepth++
-	defer func() { mrb.callDepth-- }()
-
 	for {
-		iseq := irep.Iseq
 		pc := ci.pc
-		addr := pc // the instruction's first byte: its call-site key
-		if pc >= len(iseq) {
+		if pc >= len(cd.insns) {
 			// ran off the end (no RETURN): behave as RETNIL
 			st, result = mrb.vmReturn(c.ci, nilValue)
 			goto status
 		}
 		{
-			op := Opcode(iseq[pc])
-			pc++
-			var ext uint8
-			if op >= OpEXT1 && op <= OpEXT3 {
-				ext = uint8(op-OpEXT1) + 1
-				op = Opcode(iseq[pc])
-				pc++
-			}
-			var a uint32
-			var b, cc uint16
-			if op < NumOpcodes {
-				if ext == 0 {
-					a, b, cc, pc = fetch0(iseq, pc, OpTable[op].Format)
-				} else {
-					a, b, cc, pc = fetch(iseq, pc, OpTable[op].Format, ext)
-				}
-			} else if x, ok := mrb.opHooks[op]; ok {
-				a, b, cc, pc = fetch(iseq, pc, x.fmt, ext)
-			} else {
-				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), "unknown opcode "+op.String()).basic()
+			in := &cd.insns[pc]
+			op, a, b, cc := in.op, in.a, in.b, in.c
+			if in.ext == extInvalid {
+				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), cd.err).basic()
 				goto raise
 			}
-			if pc < 0 {
-				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), "truncated instruction").basic()
-				goto raise
-			}
-			ci.pc = pc
-			regs := c.stack[ci.base:]
+			ci.pc = pc + 1
 			ra := int(a)
 
 			switch op {
@@ -229,42 +183,44 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 			case OpGETIDX:
 				if v, ok := mrb.fastAref(regs[ra], regs[ra+1]); ok {
+					regs = c.stack[ci.base:]
 					regs[ra] = v
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, irep.callSite(addr))
+				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &cd.sites[in.x])
 				goto status
 			case OpGETIDX0:
 				if v, ok := mrb.fastAref(regs[b], IntValue(0)); ok {
+					regs = c.stack[ci.base:]
 					regs[ra] = v
 					break
 				}
 				regs[ra] = regs[b]
 				regs[ra+1] = IntValue(0)
-				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, irep.callSite(addr))
+				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &cd.sites[in.x])
 				goto status
 			case OpSETIDX:
 				if mrb.fastAset(regs[ra], regs[ra+1], regs[ra+2]) {
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false, irep.callSite(addr))
+				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false, &cd.sites[in.x])
 				goto status
 			case OpJMP:
-				ci.pc = pc + int(int16(a))
+				ci.pc = int(in.x)
 			case OpJMPIF:
 				if regs[ra].Truthy() {
-					ci.pc = pc + int(int16(b))
+					ci.pc = int(in.x)
 				}
 			case OpJMPNOT:
 				if !regs[ra].Truthy() {
-					ci.pc = pc + int(int16(b))
+					ci.pc = int(in.x)
 				}
 			case OpJMPNIL:
 				if regs[ra].IsNil() {
-					ci.pc = pc + int(int16(b))
+					ci.pc = int(in.x)
 				}
 			case OpJMPUW:
-				st = mrb.vmJumpUW(pc + int(int16(a)))
+				st = mrb.vmJumpUW(int(in.x))
 				goto status
 			case OpEXCEPT:
 				regs[ra] = objValue(mrb.exc)
@@ -296,17 +252,17 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 			case OpSSEND, OpSSENDB:
 				regs[ra] = regs[0]
-				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], cc, op == OpSSENDB, irep.callSite(addr))
+				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], cc, op == OpSSENDB, &cd.sites[in.x])
 				goto status
 			case OpSSEND0:
 				regs[ra] = regs[0]
-				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], 0, false, irep.callSite(addr))
+				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], 0, false, &cd.sites[in.x])
 				goto status
 			case OpSEND, OpSENDB:
-				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], cc, op == OpSENDB, irep.callSite(addr))
+				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], cc, op == OpSENDB, &cd.sites[in.x])
 				goto status
 			case OpSEND0:
-				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], 0, false, irep.callSite(addr))
+				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], 0, false, &cd.sites[in.x])
 				goto status
 			case OpCALL:
 				st = mrb.vmCallSelfProc()
@@ -315,7 +271,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				st = mrb.vmBlkCall(ra, int(b))
 				goto status
 			case OpSUPER:
-				st = mrb.vmSuper(ra, b, irep.callSite(addr))
+				st = mrb.vmSuper(ra, b, &cd.sites[in.x])
 				goto status
 			case OpARGARY:
 				if err := mrb.vmArgary(ci, regs, ra, b); err != nil {
@@ -333,6 +289,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				if kd.tt == MrbTTHash {
 					_, ok = kd.hash().get(mrb, SymbolValue(irep.Syms[b]))
 				}
+				regs = c.stack[ci.base:]
 				regs[ra] = BoolValue(ok)
 			case OpKARG:
 				k := SymbolValue(irep.Syms[b])
@@ -346,11 +303,12 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
 					goto raise
 				}
+				regs = c.stack[ci.base:]
 				regs[ra] = v
 			case OpKEYEND:
 				kd := regs[enterKwpos(irep)]
 				if kd.tt == MrbTTHash && kd.hash().size() > 0 {
-					aspec := MrbAspec(uint32(iseq[1])<<16 | uint32(iseq[2])<<8 | uint32(iseq[3]))
+					aspec := MrbAspec(uint32(irep.Iseq[1])<<16 | uint32(irep.Iseq[2])<<8 | uint32(irep.Iseq[3]))
 					if aspec.kdict() != 0 {
 						mrb.exc = mrb.newExc(mrb.argumentError, "no keywords accepted").basic()
 					} else {
@@ -394,7 +352,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					}
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, irep.callSite(addr))
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, &cd.sites[in.x])
 				goto status
 			case OpADDI, OpSUBI:
 				aop := OpADD
@@ -406,7 +364,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					break
 				}
 				regs[ra+1] = IntValue(int64(b))
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false, irep.callSite(addr))
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false, &cd.sites[in.x])
 				goto status
 			case OpADDILV, OpSUBILV:
 				aop := OpADD
@@ -428,7 +386,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					regs[ra] = v
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, irep.callSite(addr))
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, &cd.sites[in.x])
 				goto status
 			case OpARRAY:
 				regs[ra] = mrb.AryNewFrom(regs[ra : ra+int(b)])
@@ -458,6 +416,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
+				regs = c.stack[ci.base:]
 				regs[ra] = v
 			case OpAREF:
 				v := regs[b]
@@ -497,6 +456,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				for i := 0; i < int(b); i++ {
 					h.set(mrb, regs[ra+2*i], regs[ra+2*i+1])
 				}
+				regs = c.stack[ci.base:]
 				regs[ra] = h.Value()
 			case OpHASHADD:
 				h := regs[ra].hash()
@@ -626,14 +586,18 @@ func (mrb *MrbState) vmExec() (result Value) {
 				goto status
 			default:
 				x := mrb.opHooks[op]
-				in := Insn{Op: op, A: a, B: b, C: cc, Ext: ext, Next: pc}
-				if err := x.hook(mrb, ci, regs, in); err != nil {
+				insn := Insn{Op: op, A: a, B: b, C: cc, Ext: in.ext,
+					Addr: cd.byteAddr(pc), Next: cd.byteAddr(pc + 1)}
+				if err := x.hook(mrb, ci, regs, insn); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
 				if mrb.exc != nil {
 					goto raise
 				}
+			}
+			if reentrantOps[op] {
+				regs = c.stack[ci.base:]
 			}
 			continue
 		}
@@ -644,6 +608,8 @@ func (mrb *MrbState) vmExec() (result Value) {
 			c = mrb.c
 			ci = c.cis[c.ci]
 			irep = ci.proc.irep
+			cd = irep.decoded(mrb)
+			regs = c.stack[ci.base:]
 			continue
 		case stDone:
 			return result
@@ -666,5 +632,25 @@ func (mrb *MrbState) vmExec() (result Value) {
 		c = mrb.c
 		ci = c.cis[c.ci]
 		irep = ci.proc.irep
+		cd = irep.decoded(mrb)
+		regs = c.stack[ci.base:]
 	}
 }
+
+// reentrantOps are the instructions that can run Ruby code or Go hooks
+// without leaving the frame (a key's #hash, #to_s/#to_a/#to_hash
+// conversions, Class#inherited, a Funcall fallback, OP_DEBUG and extension
+// hooks). Such code can grow the value stack, which moves it, so the
+// interpreter re-derives regs after them. Sends, returns and raises leave
+// through `status`/`raise`, which re-derive it anyway.
+var reentrantOps = func() (t [256]bool) {
+	for _, op := range []Opcode{OpGETIDX, OpGETIDX0, OpSETIDX, OpKEY_P, OpKARG, OpENTER,
+		OpARYCAT, OpARYSPLAT, OpSTRCAT, OpHASH, OpHASHADD, OpHASHCAT,
+		OpADDILV, OpSUBILV, OpCLASS, OpMODULE, OpDEBUG} {
+		t[op] = true
+	}
+	for op := int(NumOpcodes); op < 256; op++ {
+		t[op] = true // extension opcodes run Go hooks
+	}
+	return t
+}()

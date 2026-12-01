@@ -28,12 +28,13 @@ const (
 
 // catchHandlerFind finds the innermost handler of filter's types covering
 // pc, the offset of the next instruction (catch_handler_find).
-func catchHandlerFind(ir *Irep, pc int, filter int) *CatchHandler {
-	if pc < 0 || pc > len(ir.Iseq) {
+func (mrb *MrbState) catchHandlerFind(ir *Irep, pc int, filter int) *CatchHandler {
+	cd := ir.decoded(mrb)
+	if pc < 0 || pc > len(cd.insns) {
 		return nil
 	}
-	for i := len(ir.Catch) - 1; i >= 0; i-- {
-		e := &ir.Catch[i]
+	for i := len(cd.catch) - 1; i >= 0; i-- {
+		e := &cd.catch[i]
 		if (1<<e.Type)&filter != 0 && pc > int(e.Begin) && pc <= int(e.End) {
 			return e
 		}
@@ -48,7 +49,7 @@ func (mrb *MrbState) vmReturn(returnCI int, retval Value) (int, Value) {
 	for {
 		ci := c.cis[c.ci]
 		if ci.proc != nil && ci.proc.irep != nil && len(ci.proc.irep.Catch) > 0 {
-			if h := catchHandlerFind(ci.proc.irep, ci.pc, catchFilterEnsure); h != nil {
+			if h := mrb.catchHandlerFind(ci.proc.irep, ci.pc, catchFilterEnsure); h != nil {
 				mrb.exc = mrb.newBreak(breakTagBreak, returnCI, retval)
 				ci.pc = int(h.Target)
 				c.stackExtend(ci.base, int(ci.proc.irep.Nregs))
@@ -121,7 +122,7 @@ func (mrb *MrbState) vmJumpUW(target int) int {
 	ci := c.cis[c.ci]
 	ir := ci.proc.irep
 	if len(ir.Catch) > 0 {
-		if h := catchHandlerFind(ir, ci.pc, catchFilterEnsure); h != nil {
+		if h := mrb.catchHandlerFind(ir, ci.pc, catchFilterEnsure); h != nil {
 			if target < int(h.Begin) || target > int(h.End) {
 				mrb.exc = mrb.newBreak(breakTagJump, c.ci, IntValue(int64(target)))
 				ci.pc = int(h.Target)
@@ -143,7 +144,7 @@ func (mrb *MrbState) vmStop() (int, Value) {
 		v = (*RBreak)(unsafePointer(mrb.exc)).val
 	}
 	if ir := ci.proc.irep; len(ir.Catch) > 0 {
-		if h := catchHandlerFind(ir, ci.pc, catchFilterEnsure); h != nil {
+		if h := mrb.catchHandlerFind(ir, ci.pc, catchFilterEnsure); h != nil {
 			mrb.exc = mrb.newBreak(breakTagStop, c.ci, v)
 			ci.pc = int(h.Target)
 			return stJump, nilValue
@@ -176,7 +177,7 @@ func (mrb *MrbState) vmUnwindRaise() int {
 	for {
 		ci := c.cis[c.ci]
 		if ci.proc != nil && ci.proc.irep != nil && len(ci.proc.irep.Catch) > 0 {
-			if h := catchHandlerFind(ci.proc.irep, ci.pc, catchFilterAll); h != nil {
+			if h := mrb.catchHandlerFind(ci.proc.irep, ci.pc, catchFilterAll); h != nil {
 				ci.pc = int(h.Target)
 				c.stackExtend(ci.base, int(ci.proc.irep.Nregs))
 				return stJump
