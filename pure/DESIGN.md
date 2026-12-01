@@ -134,8 +134,8 @@ Object and block code (`BenchmarkObjects`, `BenchmarkBlocks`), against MRI
 
 | | first measured | now | MRI 4.1 |
 |---|---|---|---|
-| Objects (20k `Point#+`: `new`, ivars, `attr_reader`) | 5.06 ms, 120k allocs | 3.2 ms, 40k allocs | 1.18 ms |
-| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.93 ms, 67 allocs | 0.41 ms | The gains so far, measured with
+| Objects (20k `Point#+`: `new`, ivars, `attr_reader`) | 5.06 ms, 120k allocs | 2.92 ms, 20k allocs | 1.18 ms |
+| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.81 ms, 67 allocs | 0.41 ms | The gains so far, measured with
 `go test -bench . ./pure/`:
 
 | Step | Fib25 | DeepDispatch |
@@ -314,18 +314,51 @@ reverted alone restores it, so it is attributed to code layout in the large
   raises `ArgumentError` (`BasicObject#initialize` takes no arguments), and
   `Object#inspect` shows the address (`#<O:0x… @a=1>`).
 
-What remains:
+**Inline instance-variable slots, constant cache, cheaper yields (done).**
 
-1. **Blocks yielded from Go** (`Array#each`, `times`): each yield is a
-   nested `vmExec` through `CallProc`. MRI is 2.3× faster here. Ideas:
-   - run the core iterators in Ruby, from mruby's mrblib, so a yield is a
-     bytecode `BLKCALL`;
-   - or make `CallProc` cheaper (no `clear` of the whole register window,
-     reuse of the frame).
-2. **Allocation** in object code: two per object (the object and its value
-   slice). The slice could live inside the object for small classes.
-3. **More decoded forms**, for example `SUBI` + `SSEND` argument setups.
-4. **`Value` size**The larger speedup is the AOT compiler (`compiler/`). Once it targets this
+- **One allocation per object.** As MRI's variable-width allocation embeds
+  an object's ivars, `newObject` allocates the object together with room
+  for 2, 4 or 8 values (`robj2/4/8`), chosen by the class's `ivHint`. The
+  table's slice points into those slots, and an object that outgrows them
+  moves its values to the heap on the next append. Objects went from 40k
+  to 20k allocations per run, and from 4.0 MB to 2.24 MB.
+
+  The time did not change: neither the second allocation nor the GC was
+  the cost. With `GOGC=off` the benchmark is slightly slower, and a run
+  does 0.66 collections with about 1.4 MB live. On macOS, the profiler's
+  `runtime.kevent` samples come from background runtime threads.
+- **`GETCONST` cache** (`constCache`, mruby's `MRB_CONST_CACHE`): the
+  value at `constSerial` under the innermost scope proc. The same bytecode
+  can run under different scopes, and a proc's scope chain never changes.
+  `constSerial` changes when a constant is assigned (an uppercase name in a
+  class or module table) and when a module is included. Objects went from
+  3.18 to 2.92 ms. `TestRunPrograms/constant-cache` fails if either bump
+  is missing.
+- **Constant lookup order fixed** (found by that test). The top level is
+  not a lexical scope: `Object` is searched as an ancestor, after the
+  modules a class includes, so an included module's constant shadows a
+  top-level one, as in MRI.
+- **Cheaper `CallProc`** (each yield from Go). It clears only the block's
+  locals, not its whole register window, and a plain frame entered from Go
+  returns straight to it from `OP_RETURN`. Blocks went from 0.93 to
+  0.81 ms.
+- Tried and reverted: an in-place return for `cinfoNew` frames (no gain
+  for Objects, about 5% slower DeepDispatch).
+
+What remains, in order of the gap to MRI:
+
+1. **Per-instruction and per-call overhead.** Objects spend about 146 ns
+   per loop iteration (about 30 instructions, 4 calls, 1 allocation)
+   against MRI's 59 ns. No single hotspot is left; the next gains are
+   structural:
+   - more fused decoded forms;
+   - fewer loads per dispatch (`regs`/`ci` kept in locals the compiler
+     can keep in registers);
+   - and, beyond the interpreter, the AOT compiler.
+2. **Blocks yielded from Go** (`Array#each`, `times`), 2× MRI: each yield
+   is a nested `vmExec`. Running the core iterators as Ruby (mruby's
+   mrblib) makes a yield a `BLKCALL` in the same loop.
+3. **`Value` size**The larger speedup is the AOT compiler (`compiler/`). Once it targets this
 runtime, compiled code calls Go functions directly instead of crossing cgo.
 
 ## Bytecode compatibility and extension

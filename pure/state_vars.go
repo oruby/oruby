@@ -73,11 +73,13 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 		if cref == nil {
 			cref = tc
 		}
-		if v, ok := tc.iv.get(k); ok {
-			return v, nil
-		}
+		// the top level is not a lexical scope: Object is searched as an
+		// ancestor, after the modules the class includes
 		if tc == mrb.objectClass {
 			break
+		}
+		if v, ok := tc.iv.get(k); ok {
+			return v, nil
 		}
 	}
 	if cref == nil {

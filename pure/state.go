@@ -20,6 +20,10 @@ type MrbState struct {
 	rootShape *shape
 	// sym holds the names the interpreter uses while running.
 	sym knownSyms
+	// constSerial changes whenever a constant lookup could answer
+	// differently (a constant set, a module included); GETCONST caches
+	// compare it.
+	constSerial uint32
 
 	basicObjectClass *RClass
 	objectClass      *RClass
@@ -87,6 +91,7 @@ func Open() *MrbState {
 	}
 	mrb.rootShape = newRootShape()
 	mrb.sym.intern(mrb.SymbolTable)
+	mrb.constSerial = 1
 	mrb.rootC = newContext()
 	mrb.c = mrb.rootC
 	mrb.initCore()

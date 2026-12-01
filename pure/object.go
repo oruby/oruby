@@ -46,12 +46,52 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 		h.c = c
 		return h.Value()
 	}
-	o := &RObject{}
-	o.tt, o.c = MrbTTObject, c
-	o.iv = &o.ivs
-	if n := realClassOrSelf(c).ivHint; n > 0 {
+	return newObject(c, int(realClassOrSelf(c).ivHint))
+}
+
+// Objects with their instance variables inline: one allocation holds the
+// object and room for n values, sized by the class's ivHint (as MRI's
+// variable-width allocation embeds an object's ivars). vals points into
+// the inline slots; an object that outgrows them moves its values to the
+// heap on the next append.
+type (
+	robj2 struct {
+		RObject
+		slots [2]Value
+	}
+	robj4 struct {
+		RObject
+		slots [4]Value
+	}
+	robj8 struct {
+		RObject
+		slots [8]Value
+	}
+)
+
+func newObject(c *RClass, n int) Value {
+	var o *RObject
+	switch {
+	case n == 0:
+		o = &RObject{}
+	case n <= 2:
+		x := &robj2{}
+		x.ivs.vals = x.slots[:0:2]
+		o = &x.RObject
+	case n <= 4:
+		x := &robj4{}
+		x.ivs.vals = x.slots[:0:4]
+		o = &x.RObject
+	case n <= 8:
+		x := &robj8{}
+		x.ivs.vals = x.slots[:0:8]
+		o = &x.RObject
+	default:
+		o = &RObject{}
 		o.ivs.vals = make([]Value, 0, n)
 	}
+	o.tt, o.c = MrbTTObject, c
+	o.iv = &o.ivs
 	return o.Value()
 }
 

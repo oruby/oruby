@@ -10,6 +10,34 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// GETCONST caches (code.go constCache): a constant shadowed later by an
+	// included module and by the class's own, a missing one defined later,
+	// const_set, nested scopes
+	{"constant-cache", `
+X = :top
+module M; X = :m; end
+class C; def x = X; end
+c = C.new
+r = []
+2.times { r << c.x }
+class C; include M; end
+2.times { r << c.x }
+class C; X = :c; end
+2.times { r << c.x }
+def late = (LATE rescue :missing)
+r << late
+LATE = :here
+r << late
+Object.const_set(:DYN, 5)
+def dyn = DYN
+r << dyn
+module Outer
+  V = 1
+  class In; def v = V; end
+end
+r << Outer::In.new.v
+p r
+`, "[:top, :top, :m, :m, :c, :c, :missing, :here, 5, 1]\n"},
 	// instance variables through shapes and the GETIV/SETIV/attr caches:
 	// two shapes through one site, unset variables, reflection, dup,
 	// class-level variables, frozen objects

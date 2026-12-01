@@ -12,12 +12,13 @@ import "sort"
 // the optional-argument skip of OP_ENTER. Line numbers and extension hooks
 // read byte offsets back from addr.
 type code struct {
-	insns []dinsn
-	addr  []uint32       // byte offset of each instruction, then len(Iseq)
-	catch []CatchHandler // the irep's handlers, in instruction indexes
-	sites []callCache    // call-site caches; dinsn.x of a send indexes them
-	ivc   []ivCache      // GETIV/SETIV caches; dinsn.x of those indexes them
-	err   string         // why decoding stopped early (an opInvalid insn follows)
+	insns  []dinsn
+	addr   []uint32       // byte offset of each instruction, then len(Iseq)
+	catch  []CatchHandler // the irep's handlers, in instruction indexes
+	sites  []callCache    // call-site caches; dinsn.x of a send indexes them
+	ivc    []ivCache      // GETIV/SETIV caches; dinsn.x of those indexes them
+	constc []constCache   // GETCONST caches; dinsn.x of those indexes them
+	err    string         // why decoding stopped early (an opInvalid insn follows)
 }
 
 // dinsn is one decoded instruction (16 bytes).
@@ -88,6 +89,9 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 		} else if in.Op == OpGETIV || in.Op == OpSETIV {
 			d.x = int32(len(cd.ivc))
 			cd.ivc = append(cd.ivc, ivCache{})
+		} else if in.Op == OpGETCONST {
+			d.x = int32(len(cd.constc))
+			cd.constc = append(cd.constc, constCache{})
 		}
 		cd.insns = append(cd.insns, d)
 		pc = in.Next
@@ -212,4 +216,25 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// constCache is a GETCONST instruction's cache (mruby's MRB_CONST_CACHE):
+// the value found at constSerial under the innermost scope proc. The same
+// bytecode can run under different scopes (a def inside class_eval), and a
+// proc's scope chain never changes, so (serial, scope) decides the answer.
+type constCache struct {
+	serial uint32
+	scope  *RProc
+	val    Value
+}
+
+// scopeProc is the innermost scope proc of the frame (the start of its
+// lexical constant lookup), or nil.
+func scopeProc(ci *CallInfo) *RProc {
+	for p := ci.proc; p != nil; p = p.upper {
+		if p.isScope() {
+			return p
+		}
+	}
+	return nil
 }

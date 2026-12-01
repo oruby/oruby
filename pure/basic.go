@@ -27,6 +27,9 @@ func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
 		o.iv = &ivTable{}
 	}
 	o.iv.set(mrb, k, v)
+	if (o.tt == MrbTTClass || o.tt == MrbTTModule || o.tt == MrbTTSClass) && isConstName(mrb.Name(k)) {
+		mrb.constSerial++
+	}
 	// the next instance of the class gets room for this many up front
 	if o.tt == MrbTTObject && o.c != nil && len(o.iv.vals) > int(o.c.ivHint) {
 		o.c.ivHint = uint16(len(o.iv.vals))
@@ -66,3 +69,6 @@ func (mrb *MrbState) IVDefined(v Value, k MrbSym) bool {
 	_, ok := b.iv.get(k)
 	return ok
 }
+
+// isConstName reports whether a name is a constant's (starts uppercase).
+func isConstName(s string) bool { return s != "" && s[0] >= 'A' && s[0] <= 'Z' }

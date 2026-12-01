@@ -234,13 +234,14 @@ func objDup(mrb *MrbState, self Value) Value {
 	case MrbTTHash:
 		return mrb.hashDup(self)
 	case MrbTTObject:
-		o := &RObject{}
-		o.tt, o.c = MrbTTObject, mrb.ObjClass(self)
-		o.iv = &o.ivs
-		if src := self.basic().iv; src != nil {
-			o.ivs = ivTable{shape: src.shape, vals: append([]Value(nil), src.vals...)}
+		src := self.basic().iv
+		v := newObject(mrb.ObjClass(self), src.len())
+		if src != nil {
+			t := v.obj().iv
+			t.shape = src.shape
+			t.vals = append(t.vals, src.vals...)
 		}
-		return o.Value()
+		return v
 	}
 	return self
 }

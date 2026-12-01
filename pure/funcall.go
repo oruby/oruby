@@ -193,7 +193,12 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 	}
 	c.stackExtend(ci.base, n)
 	regs := c.stack[ci.base : ci.base+n]
-	clear(regs)
+	// the block's locals start nil (OP_ENTER clears them too, but a block
+	// without parameters has no OP_ENTER); registers past the locals are
+	// temporaries the code writes before it reads them
+	if p.irep != nil && int(p.irep.Nlocals) > argc+2 {
+		clear(regs[argc+2 : p.irep.Nlocals])
+	}
 	regs[0] = self
 	blkv := nilValue
 	if blk != nil {

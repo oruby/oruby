@@ -140,11 +140,18 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case OpSETCV:
 				mrb.cvSet(ci, irep.Syms[b], regs[ra])
 			case OpGETCONST:
+				kc := &cd.constc[in.x]
+				scope := scopeProc(ci)
+				if kc.serial == mrb.constSerial && kc.scope == scope && scope != nil {
+					regs[ra] = kc.val
+					break
+				}
 				v, err := mrb.vmConstGet(ci, irep.Syms[b])
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
+				kc.serial, kc.scope, kc.val = mrb.constSerial, scope, v
 				regs[ra] = v
 			case OpSETCONST:
 				mrb.ConstSet(mrb.crefClass(ci), irep.Syms[b], regs[ra])
@@ -347,8 +354,18 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 			case OpRETURN:
 				v := regs[ra]
+				// a plain frame entered from Go (Yield, Funcall) returns
+				// straight to it
+				if ci.cci == cinfoDirect && ci.env == nil && ci.blk == nil && len(cd.catch) == 0 {
+					ci.proc = nil
+					c.ci--
+					mrb.exc = nil
+					return v
+				}
 				// a plain frame (called from bytecode, nothing captured, no
 				// block, no ensure) returns in place; the rest unwinds
+				// (cinfoNew frames too: an in-place path for them measured
+				// no gain and slowed other returns)
 				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.catch) == 0 && c.ci > 0 {
 					base := ci.base
 					ci.proc = nil

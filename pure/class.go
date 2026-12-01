@@ -451,6 +451,7 @@ func (mrb *MrbState) IncludeModule(c, m *RClass) {
 		mod.addDependent(c)
 	}
 	mrb.methodsChanged(c)
+	mrb.constSerial++ // c's constants now include mod's
 }
 
 func (mrb *MrbState) includes(c, mod *RClass) bool {
