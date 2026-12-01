@@ -6,7 +6,7 @@ package pure
 func (mrb *MrbState) initException() {
 	ec := mrb.exceptionClass
 	mrb.DefineClassMethodV(ec, "exception", func(mrb *MrbState, self Value) Value {
-		v, err := mrb.FuncallArgv(self, mrb.Intern("new"), mrb.GetArgs(), nil)
+		v, err := mrb.FuncallArgv(self, mrb.sym.new, mrb.GetArgs(), nil)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

@@ -1,5 +1,5 @@
 // RBasic, the object header, and instance variables.
-// Port of: include/mruby/object.h, src/variable.c (iv part)
+// Port of: include/mruby/object.h, src/variable.c (iv part; the table is in shape.go)
 
 package pure
 
@@ -22,56 +22,15 @@ func (b *RBasic) Class() *RClass { return b.c }
 // Frozen reports the frozen flag.
 func (b *RBasic) Frozen() bool { return b.frozen }
 
-// ivTable is an object's instance variables (and, for a class, its
-// constants and class variables), in insertion order.
-type ivTable struct {
-	keys []MrbSym
-	vals []Value
-}
-
-func (t *ivTable) get(k MrbSym) (Value, bool) {
-	if t == nil {
-		return nilValue, false
-	}
-	for i, x := range t.keys {
-		if x == k {
-			return t.vals[i], true
-		}
-	}
-	return nilValue, false
-}
-
-func (t *ivTable) set(k MrbSym, v Value) {
-	for i, x := range t.keys {
-		if x == k {
-			t.vals[i] = v
-			return
-		}
-	}
-	t.keys = append(t.keys, k)
-	t.vals = append(t.vals, v)
-}
-
-func (t *ivTable) del(k MrbSym) (Value, bool) {
-	if t == nil {
-		return nilValue, false
-	}
-	for i, x := range t.keys {
-		if x == k {
-			v := t.vals[i]
-			t.keys = append(t.keys[:i], t.keys[i+1:]...)
-			t.vals = append(t.vals[:i], t.vals[i+1:]...)
-			return v, true
-		}
-	}
-	return nilValue, false
-}
-
 func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
 	if o.iv == nil {
 		o.iv = &ivTable{}
 	}
-	o.iv.set(k, v)
+	o.iv.set(mrb, k, v)
+	// the next instance of the class gets room for this many up front
+	if o.tt == MrbTTObject && o.c != nil && len(o.iv.vals) > int(o.c.ivHint) {
+		o.c.ivHint = uint16(len(o.iv.vals))
+	}
 }
 
 // IVGet reads an instance variable (mrb_iv_get); nil when unset or v is

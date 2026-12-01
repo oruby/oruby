@@ -28,12 +28,16 @@ func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) 
 	}
 	argc := int(cc)
 	switch {
+	case m.special == methodClassNew:
+		return invokeNew, false
+	case m.special == methodAttrReader && argc == 0:
+		return invokeAttrReader, false
+	case m.special == methodAttrWriter && argc == 1:
+		return invokeAttrWriter, false
 	case m.Proc != nil && m.Proc.irep != nil:
 		return invokeIrep, enterSkippable(m.Proc, argc)
 	case m.Func != nil:
-		a := m.Aspec
-		lo := a.req() + a.post()
-		if argc < lo || (a.rest() == 0 && argc > lo+a.opt()) {
+		if !aspecFits(m.Aspec, argc) {
 			return nil, false // the generic path raises the ArgumentError
 		}
 		return invokeGo, false
@@ -133,4 +137,109 @@ func (cc *callCache) name() MrbSym {
 		return cc.m.name
 	}
 	return cc.mid
+}
+
+// aspecFits reports whether argc positional arguments satisfy a Go
+// method's argument spec (check_argument_count without keywords).
+func aspecFits(a MrbAspec, argc int) bool {
+	lo := a.req() + a.post()
+	return argc >= lo && (a.rest() != 0 || argc <= lo+a.opt())
+}
+
+// invokeNew runs Class#new: allocate the object, then run initialize in
+// this VM loop (a bytecode initialize gets a cinfoNew frame, whose return
+// leaves the object in the caller's register) or call a Go initialize
+// directly. Anything else (a block, or an initialize the arguments do not
+// fit) goes through Class#new itself.
+func invokeNew(mrb *MrbState, cc0 *callCache, a int, recv Value) int {
+	klass := recv.class()
+	argc := int(cc0.argc)
+	if cc0.ext == nil {
+		cc0.ext = &siteExt{}
+	}
+	cc := cc0.ext
+	if cc.initFor != klass || cc.initSerial != klass.serial {
+		m, owner := mrb.FindMethod(klass, mrb.sym.initialize)
+		cc.initFor, cc.initSerial, cc.initM, cc.initOwner = klass, klass.serial, m, owner
+		cc.initKind, cc.initSkip = 0, false
+		switch {
+		case m.Proc != nil && m.Proc.irep != nil:
+			cc.initKind, cc.initSkip = 1, enterSkippable(m.Proc, argc)
+		case m.Func != nil && aspecFits(m.Aspec, argc):
+			cc.initKind = 2
+		}
+	}
+	c := mrb.c
+	switch cc.initKind {
+	case 1:
+		obj := mrb.allocObject(klass)
+		regs := c.stack[c.cis[c.ci].base+a:]
+		regs[0] = obj
+		regs[argc+1] = nilValue // no block
+		p := cc.initM.Proc
+		ci, ok := mrb.pushFrame(a, cc.initOwner, p, cc.initM.name, argc)
+		if !ok {
+			return stRaise
+		}
+		ci.cci = cinfoNew
+		ir := p.irep
+		n := int(ir.Nregs)
+		if n < 4 {
+			n = 4
+		}
+		c.stackExtend(ci.base, n)
+		if cc.initSkip {
+			if pos := argc + 2; int(ir.Nlocals) > pos {
+				clear(c.stack[ci.base+pos : ci.base+int(ir.Nlocals)])
+			}
+			ci.pc = 1
+		}
+		return stJump
+	case 2:
+		obj := mrb.allocObject(klass)
+		base := c.cis[c.ci].base + a
+		c.stack[base] = obj
+		c.stack[base+argc+1] = nilValue
+		ci, ok := mrb.pushFrame(a, cc.initOwner, nil, cc.initM.name, argc)
+		if !ok {
+			return stRaise
+		}
+		c.stackExtend(ci.base, argc+2)
+		mrb.callGo(cc.initM.Func, obj)
+		if mrb.exc != nil {
+			return stRaise
+		}
+		mrb.cipop()
+		mrb.c.stack[base] = obj
+		return stNext
+	}
+	return invokeGo(mrb, cc0, a, recv)
+}
+
+// invokeAttrReader runs an attr_reader in place: no frame (mruby's attr
+// accessor fast path in OP_SEND).
+func invokeAttrReader(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	if cc.ext == nil {
+		cc.ext = &siteExt{}
+	}
+	c.stack[c.cis[c.ci].base+a] = mrb.getIV(&cc.ext.ivc, recv, cc.m.attr)
+	return stNext
+}
+
+// invokeAttrWriter runs an attr_writer in place; the call's value is the
+// argument.
+func invokeAttrWriter(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	base := c.cis[c.ci].base + a
+	v := c.stack[base+1]
+	if cc.ext == nil {
+		cc.ext = &siteExt{}
+	}
+	if err := mrb.setIV(&cc.ext.ivc, recv, cc.m.attr, v); err != nil {
+		mrb.exc = mrb.errExc(err)
+		return stRaise
+	}
+	c.stack[base] = v
+	return stNext
 }

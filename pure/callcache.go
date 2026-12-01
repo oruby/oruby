@@ -22,6 +22,28 @@ type callCache struct {
 	picked    bool
 	skipEnter bool
 	argc      uint8
+	// inlineIrep: invoke is invokeIrep, which the dispatch loop does itself
+	// for SEND/SSEND (vm.go), without a call
+	inlineIrep bool
+
+	// state of the special invokers (Class#new, attr_*), apart so that the
+	// fields every send reads stay within two cache lines
+	ext *siteExt
+}
+
+// siteExt is the extra state of a Class#new or attr_reader/attr_writer site.
+type siteExt struct {
+	// Class#new (invokeNew): the initialize of class initFor at
+	// initFor.serial, and how to run it
+	initFor    *RClass
+	initSerial uint32
+	initM      Method
+	initOwner  *RClass
+	initKind   uint8 // 0 generic (Class#new itself), 1 bytecode, 2 Go
+	initSkip   bool  // the bytecode initialize's OP_ENTER can be skipped
+
+	// attr_reader/attr_writer: the variable's slot
+	ivc ivCache
 }
 
 // isSendOp reports whether op can send a method (so gets a call site).

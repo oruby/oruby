@@ -99,7 +99,7 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
 	switch len(args) {
 	case 0:
-		if cur := mrb.GVGet(mrb.Intern("$!")); cur.tt == MrbTTException {
+		if cur := mrb.GVGet(mrb.sym.errinfo); cur.tt == MrbTTException {
 			return mrb.RaiseValue(cur)
 		}
 		return mrb.Raise(mrb.runtimeError, "unhandled exception")
@@ -109,7 +109,7 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 		}
 	}
 	// raise Class[, msg] / raise exc[, msg]: exc = arg.exception(msg)
-	ex, err := mrb.FuncallArgv(args[0], mrb.Intern("exception"), args[1:], nil)
+	ex, err := mrb.FuncallArgv(args[0], mrb.sym.exception, args[1:], nil)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

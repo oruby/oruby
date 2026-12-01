@@ -16,6 +16,7 @@ type code struct {
 	addr  []uint32       // byte offset of each instruction, then len(Iseq)
 	catch []CatchHandler // the irep's handlers, in instruction indexes
 	sites []callCache    // call-site caches; dinsn.x of a send indexes them
+	ivc   []ivCache      // GETIV/SETIV caches; dinsn.x of those indexes them
 	err   string         // why decoding stopped early (an opInvalid insn follows)
 }
 
@@ -84,6 +85,9 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 		if isSendOp(in.Op) {
 			d.x = int32(len(cd.sites))
 			cd.sites = append(cd.sites, callCache{})
+		} else if in.Op == OpGETIV || in.Op == OpSETIV {
+			d.x = int32(len(cd.ivc))
+			cd.ivc = append(cd.ivc, ivCache{})
 		}
 		cd.insns = append(cd.insns, d)
 		pc = in.Next

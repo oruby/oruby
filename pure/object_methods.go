@@ -7,7 +7,7 @@ import "strings"
 
 func (mrb *MrbState) initObject() {
 	bo := mrb.basicObjectClass
-	mrb.DefineMethodV(bo, "initialize", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
+	mrb.DefineMethodV(bo, "initialize", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
 	mrb.DefineMethodV(bo, "==", objEqual, ArgsReq(1))
 	mrb.DefineMethodV(bo, "equal?", objEqual, ArgsReq(1))
 	mrb.DefineMethodV(bo, "!", func(mrb *MrbState, self Value) Value { return BoolValue(!self.Truthy()) }, ArgsNone())
@@ -89,7 +89,7 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(k, "instance_variables", func(mrb *MrbState, self Value) Value {
 		var out []Value
 		if b := self.basic(); b != nil && b.iv != nil {
-			for _, s := range b.iv.keys {
+			for _, s := range b.iv.keys() {
 				if strings.HasPrefix(mrb.Name(s), "@") {
 					out = append(out, SymbolValue(s))
 				}
@@ -191,7 +191,7 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 
 func objInspect(mrb *MrbState, self Value) Value {
 	b := self.basic()
-	if b == nil || b.iv == nil || len(b.iv.keys) == 0 || self.tt != MrbTTObject {
+	if b == nil || b.iv.len() == 0 || self.tt != MrbTTObject {
 		s, err := mrb.objAsString(self)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -201,7 +201,9 @@ func objInspect(mrb *MrbState, self Value) Value {
 	var sb strings.Builder
 	sb.WriteString("#<")
 	sb.WriteString(mrb.ClassName(mrb.ObjClass(self)))
-	for i, k := range b.iv.keys {
+	sb.WriteString(":0x")
+	sb.WriteString(hexPtr(self.p))
+	for i, k := range b.iv.keys() {
 		if i == 0 {
 			sb.WriteByte(' ')
 		} else {
@@ -234,8 +236,9 @@ func objDup(mrb *MrbState, self Value) Value {
 	case MrbTTObject:
 		o := &RObject{}
 		o.tt, o.c = MrbTTObject, mrb.ObjClass(self)
+		o.iv = &o.ivs
 		if src := self.basic().iv; src != nil {
-			o.iv = &ivTable{keys: append([]MrbSym(nil), src.keys...), vals: append([]Value(nil), src.vals...)}
+			o.ivs = ivTable{shape: src.shape, vals: append([]Value(nil), src.vals...)}
 		}
 		return o.Value()
 	}

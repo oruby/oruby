@@ -65,7 +65,7 @@ func (mrb *MrbState) splat(v Value) (Value, error) {
 	if v.IsNil() {
 		return mrb.AryNew(), nil
 	}
-	if mrb.RespondTo(v, mrb.Intern("to_a")) {
+	if mrb.RespondTo(v, mrb.sym.toA) {
 		r, err := mrb.Funcall(v, "to_a")
 		if err != nil {
 			return nilValue, err

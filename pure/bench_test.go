@@ -55,3 +55,36 @@ end
 C.new.run(100_000)
 `)
 }
+
+// Objects: allocation, instance variables, attr_reader, a user operator.
+func BenchmarkObjects(b *testing.B) {
+	benchProgram(b, `
+class Point
+  attr_reader :x, :y
+  def initialize(x, y)
+    @x = x
+    @y = y
+  end
+  def +(o) = Point.new(@x + o.x, @y + o.y)
+  def dist2 = @x * @x + @y * @y
+end
+acc = Point.new(0, 0)
+step = Point.new(1, 2)
+i = 0
+while i < 20_000
+  acc = acc + step
+  i += 1
+end
+acc.dist2
+`)
+}
+
+// Blocks yielded from Go methods (Array#each, Integer#times).
+func BenchmarkBlocks(b *testing.B) {
+	benchProgram(b, `
+a = Array.new(1000) { |i| i }
+s = 0
+20.times { a.each { |x| s += x } }
+s
+`)
+}

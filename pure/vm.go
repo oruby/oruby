@@ -124,9 +124,9 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case OpSETGV, OpSETSV:
 				mrb.GVSet(irep.Syms[b], regs[ra])
 			case OpGETIV:
-				regs[ra] = mrb.IVGet(regs[0], irep.Syms[b])
+				regs[ra] = mrb.getIV(&cd.ivc[in.x], regs[0], irep.Syms[b])
 			case OpSETIV:
-				if err := mrb.IVSet(regs[0], irep.Syms[b], regs[ra]); err != nil {
+				if err := mrb.setIV(&cd.ivc[in.x], regs[0], irep.Syms[b], regs[ra]); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
@@ -246,19 +246,52 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.newExc(mrb.errClass("NoMatchingPatternError", mrb.standardError), "pattern not matched").basic()
 					goto raise
 				}
-			case OpSSEND, OpSSENDB:
+			case OpSEND, OpSEND0, OpSSEND, OpSSEND0:
+				kind := sendNormal
+				if op == OpSSEND || op == OpSSEND0 {
+					regs[ra] = regs[0]
+					kind = sendSelf
+				}
+				site := &cd.sites[in.x]
+				// a cached bytecode method: push its frame and continue in it
+				// here (invokeIrep without the call and the status trip)
+				if site.inlineIrep && c.ci+1 < len(c.cis) {
+					cls := mrb.ClassOf(regs[ra])
+					if site.cls == cls && site.serial == cls.serial {
+						argc := int(site.argc)
+						regs[ra+argc+1] = nilValue // no block
+						p := site.m.Proc
+						base := ci.base + ra
+						c.ci++
+						ci = c.cis[c.ci]
+						ci.n, ci.kw, ci.cci, ci.vis = uint8(argc), false, cinfoNone, 0
+						ci.mid, ci.proc, ci.blk = site.name(), p, nil
+						ci.base, ci.pc, ci.env, ci.tc, ci.acc = base, 0, nil, site.owner, ra
+						irep = p.irep
+						cd = irep.decoded(mrb)
+						n := int(irep.Nregs)
+						if n < 4 {
+							n = 4
+						}
+						c.stackExtend(base, n)
+						regs = c.stack[base:]
+						if site.skipEnter {
+							if pos := argc + 2; int(irep.Nlocals) > pos {
+								clear(regs[pos:irep.Nlocals])
+							}
+							ci.pc = 1
+						}
+						continue
+					}
+				}
+				st = mrb.vmSend(kind, ra, irep.Syms[b], cc, false, site)
+				goto status
+			case OpSSENDB:
 				regs[ra] = regs[0]
-				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], cc, op == OpSSENDB, &cd.sites[in.x])
+				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], cc, true, &cd.sites[in.x])
 				goto status
-			case OpSSEND0:
-				regs[ra] = regs[0]
-				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], 0, false, &cd.sites[in.x])
-				goto status
-			case OpSEND, OpSENDB:
-				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], cc, op == OpSENDB, &cd.sites[in.x])
-				goto status
-			case OpSEND0:
-				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], 0, false, &cd.sites[in.x])
+			case OpSENDB:
+				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], cc, true, &cd.sites[in.x])
 				goto status
 			case OpCALL:
 				st = mrb.vmCallSelfProc()

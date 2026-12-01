@@ -108,6 +108,23 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		}
 		return nil
 	}
+	// fast path for a block taking required parameters only: missing ones
+	// are nil, extra ones dropped, no copy of the arguments. A single Array
+	// given to a block with two or more parameters is spread over them
+	// (`|k, v|`), which the general path does.
+	if a&^0x7c0001 == 0 && argc < 15 && !ci.kw && !(m1 > 1 && argc == 1 && regs[1].tt == MrbTTArray) {
+		blk := regs[argc+1]
+		if argc < m1 {
+			clear(regs[argc+1 : m1+1])
+		}
+		regs[m1+1] = blk
+		ci.n = uint8(m1)
+		pos := m1 + 2
+		if int(ir.Nlocals) > pos {
+			clear(regs[pos:ir.Nlocals])
+		}
+		return nil
+	}
 
 	o, r, m2 := a.opt(), a.rest(), a.post()
 	kd := 0

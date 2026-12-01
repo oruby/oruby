@@ -11,6 +11,7 @@ import (
 func TestInvokersEngage(t *testing.T) {
 	bin := compile(t, `
 class P
+  attr_accessor :w               # attr invokers: no frame
   def add(a, b) = a + b          # bytecode, required args: ENTER skipped
   def opt(a, b = 2) = a + b      # bytecode, optional: ENTER runs
   def secret = 1
@@ -22,6 +23,9 @@ s = 0
   s += o.add(1, 2)               # fast: invokeIrep, skipEnter
   s += o.opt(1)                  # fast: invokeIrep
   s += [1, 2].size               # fast: invokeGo
+  q = P.new                      # Class#new: invokeNew
+  q.w = 4                        # attr_writer
+  s += q.w                       # attr_reader
   s += o.add(*[1, 2])            # splat: generic
   begin; o.secret; rescue NoMethodError; s += 100; end   # private: generic, raises
   begin; [].size(1); rescue ArgumentError; s += 1000; end # arity: generic, raises
@@ -39,7 +43,7 @@ p s
 	if _, err := mrb.RunIrep(lb.Irep); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "3333\n" { // MRI 4.1 prints 3333
+	if out.String() != "3345\n" { // MRI 4.1 prints 3345
 		t.Fatalf("output %q", out.String())
 	}
 	got := map[string]int{}
@@ -58,6 +62,10 @@ p s
 				switch {
 				case cc.invoke == nil:
 					got[name+":generic"]++
+				case cc.m.special == methodClassNew:
+					got[name+":new"]++
+				case cc.m.special == methodAttrReader || cc.m.special == methodAttrWriter:
+					got[name+":attr"]++
 				case cc.skipEnter:
 					got[name+":irep-skip-enter"]++
 				case cc.m.Func != nil:
@@ -73,7 +81,7 @@ p s
 		}
 	}
 	walk(lb.Irep)
-	for _, want := range []string{"add:irep-skip-enter", "opt:irep", "size:go", "add:generic", "secret:generic"} {
+	for _, want := range []string{"add:irep-skip-enter", "opt:irep", "size:go", "add:generic", "secret:generic", "new:new", "w:attr", "w=:attr"} {
 		if got[want] == 0 {
 			t.Errorf("no %s site; sites: %v", want, got)
 		}

@@ -23,7 +23,19 @@ type Method struct {
 	// name is the name the method was defined under. An alias keeps it, so
 	// `super` and __method__ in the aliased body use the original name.
 	name MrbSym
+	// special marks builtins a call site can run inline (invoker.go)
+	special uint8
+	// attr is the instance variable of an attr_reader/attr_writer
+	attr MrbSym
 }
+
+// Method.special values.
+const (
+	methodPlain      uint8 = iota
+	methodClassNew         // Class#new
+	methodAttrReader       // attr_reader: returns @attr
+	methodAttrWriter       // attr_writer: sets @attr
+)
 
 // Defined reports whether the method has a body.
 func (m Method) Defined() bool { return !m.undef && (m.Proc != nil || m.Func != nil) }
@@ -38,6 +50,11 @@ type RClass struct {
 	name  string // set when assigned to a constant (classname cache)
 	// attached is the object a singleton class belongs to.
 	attached Value
+	// instTT is the type of the objects allocObject makes for this class
+	// (0 until the first one); ivHint the most instance variables an
+	// instance has had, the capacity the next one starts with.
+	instTT Type
+	ivHint uint16
 
 	// serial changes whenever a method lookup from this class could answer
 	// differently: a method defined, removed or made undefined here or in
@@ -494,7 +511,7 @@ func (mrb *MrbState) defineClassVM(outer Value, super Value, id MrbSym) (*RClass
 	}
 	c := mrb.newClass(sc)
 	mrb.nameClass(c, oc, id)
-	if m, _ := mrb.FindMethod(mrb.ClassOf(sc.Value()), mrb.Intern("inherited")); m.Defined() && m.Func == nil {
+	if m, _ := mrb.FindMethod(mrb.ClassOf(sc.Value()), mrb.sym.inherited); m.Defined() && m.Func == nil {
 		if _, err := mrb.Funcall(sc.Value(), "inherited", c.Value()); err != nil {
 			return nil, err
 		}

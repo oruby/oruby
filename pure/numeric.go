@@ -96,7 +96,7 @@ func (mrb *MrbState) numArith(op Opcode, x, y Value) Value {
 	}
 	if y.tt != MrbTTInteger && y.tt != MrbTTFloat && y.tt != MrbTTBigInt {
 		// coerce
-		if mrb.RespondTo(y, mrb.Intern("coerce")) {
+		if mrb.RespondTo(y, mrb.sym.coerce) {
 			pair, err := mrb.Funcall(y, "coerce", x)
 			if err != nil {
 				return mrb.RaiseError(err)

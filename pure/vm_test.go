@@ -10,6 +10,114 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// instance variables through shapes and the GETIV/SETIV/attr caches:
+	// two shapes through one site, unset variables, reflection, dup,
+	// class-level variables, frozen objects
+	{"instance-variables", `
+class O
+  attr_accessor :a, :b
+  def initialize(first)
+    if first == :a
+      @a = 1
+      @b = 2
+    else
+      @b = 20
+      @a = 10
+    end
+  end
+  def sum = @a + @b
+  def c = @c
+  def set_c(v) = @c = v
+  class << self
+    attr_accessor :count
+  end
+  @count = 0
+end
+r = []
+xs = [O.new(:a), O.new(:b), O.new(:a), O.new(:b)]
+xs.each { |o| r << o.sum << o.a << o.c }
+xs.each_with_index { |o, i| o.set_c(i); o.a = o.a * 2 }
+xs.each { |o| r << o.sum << o.c }
+o = xs[1]
+o.instance_variable_set(:@d, 4)
+r << o.instance_variable_get(:@b) << o.instance_variables << o.inspect.start_with?("#<O:0x") << o.inspect.end_with?(" @b=20, @a=20, @c=1, @d=4>")
+d = o.dup
+d.a = 99
+r << o.a << d.a << d.instance_variable_get(:@d)
+O.count += 5
+r << O.count
+f = O.new(:a).freeze
+r << (begin; f.a = 1; rescue FrozenError => e; e.class; end)
+r << (begin; f.set_c(1); rescue FrozenError => e; e.class; end)
+p r
+`, "[3, 1, nil, 30, 10, nil, 3, 1, nil, 30, 10, nil, 4, 0, 40, 1, 4, 2, 40, 3, 20, [:@b, :@a, :@c, :@d], true, true, 20, 99, 4, 5, FrozenError, FrozenError]\n"},
+	// Class#new run inline (invoker.go invokeNew): initialize's result is
+	// dropped, super, optional args, raise, Go initializers (Object, String,
+	// Exception subclasses), a block (generic path), a user self.new, arity
+	// errors, and initialize redefined after the site cached it
+	{"class-new", `
+class A
+  attr_reader :v
+  def initialize(v) = (@v = v; :ignored)
+end
+class B < A
+  def initialize(v, w = 1)
+    super(v * 10)
+    @w = w
+  end
+  def sum = v + @w
+end
+class Boom; def initialize = raise(ArgumentError, "boom"); end
+class Blk; attr_reader :r; def initialize(&b) = @r = b.call; end
+class Own; def self.new(*a) = :own; end
+class MyErr < StandardError; end
+class MyStr < String; end
+r = []
+3.times do |i|
+  r << A.new(i).v << B.new(i).sum << B.new(i, 5).sum
+end
+r << A.new(1).class << Object.new.class << MyErr.new("m").message << MyStr.new("s") + "!"
+r << (begin; Boom.new; rescue ArgumentError => e; e.message; end)
+r << Blk.new { 42 }.r << Own.new(1)
+r << (begin; A.new; rescue ArgumentError => e; e.message; end)
+r << (begin; Object.new(1); rescue ArgumentError => e; e.class; end)
+def mk(k) = k.new(7)
+r << mk(A).v
+class A; def initialize(v) = @v = -v; end
+r << mk(A).v
+p r
+`, "[0, 1, 5, 1, 11, 15, 2, 21, 25, A, Object, \"m\", \"s!\", \"boom\", 42, :own, \"wrong number of arguments (given 0, expected 1)\", ArgumentError, 7, -7]\n"},
+	// block parameters (vm_enter.go fast path): missing ones nil, extra
+	// ones dropped, an Array spread over |a, b|, procs, lambdas, captures
+	{"block-arguments", `
+def y0 = yield
+def y1 = yield(1)
+def y3 = yield(1, 2, 3)
+def ya = yield([7, 8])
+r = []
+r << y0 { |a, b| [a, b] }
+r << y1 { |a, b| [a, b] }
+r << y3 { |a| a } << y3 { |a, b| [a, b] }
+r << ya { |a, b| [a, b] } << ya { |a| a }
+pr = proc { |a, b| [a, b] }
+r << pr.call(1) << pr.call(1, 2, 3) << pr.call([4, 5])
+la = ->(a, b) { [a, b] }
+r << (begin; la.call(1); rescue ArgumentError => e; e.message; end)
+n = 10
+add = proc { |x| n += x }
+add.call(5)
+r << n
+r << [1, 2, 3].map { |x| y1 { |z| x * 10 + z } }
+r << (begin; y1; rescue LocalJumpError => e; e.message; end)
+p r
+`, "[[nil, nil], [1, nil], 1, [1, 2], [7, 8], [7, 8], [1, nil], [1, 2], [4, 5], \"wrong number of arguments (given 1, expected 2)\", 15, [11, 21, 31], \"no block given (yield)\"]\n"},
+	// runaway recursion through the inline send path must still hit the
+	// frame limit and raise, not crash
+	{"stack-level-too-deep", `def f(n) = f(n + 1)
+begin; f(0); rescue SystemStackError => e; p e.class; end
+def g = g
+begin; g; rescue SystemStackError => e; p e.message; end
+`, "SystemStackError\n\"stack level too deep\"\n"},
 	// a local compared with a literal (code.go opMoveCmpImm): each LOADI
 	// form, both jumps, and locals that are not Integers (Float, Bigint,
 	// String, nil), which take the MOVE-only fallback

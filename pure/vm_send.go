@@ -96,6 +96,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		// the site holds this lookup now: choose its fast path once
 		site.invoke, site.skipEnter = pickInvoker(kind, cc, withBlock, m)
 		site.argc = uint8(cc)
+		site.inlineIrep = site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
 		site.picked = true
 	}
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
@@ -201,7 +202,7 @@ func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
 // prepareMissing rewrites the frame to call method_missing(mid, *args)
 // (prepare_missing).
 func (mrb *MrbState) prepareMissing(ci *CallInfo, recv Value, mid MrbSym, isSuper bool) (Method, *RClass, error) {
-	mm := mrb.Intern("method_missing")
+	mm := mrb.sym.methodMissing
 	m, owner := mrb.FindMethod(mrb.ClassOf(recv), mm)
 	if !m.Defined() || m.Func != nil && owner == mrb.basicObjectClass {
 		if isSuper {
@@ -318,7 +319,7 @@ func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *Ca
 		// a top-level def is private, as in CRuby
 		vis = VisPrivate
 	}
-	if mid == mrb.Intern("initialize") || mid == mrb.Intern("initialize_copy") || mid == mrb.Intern("respond_to_missing?") {
+	if mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing {
 		vis = VisPrivate
 	}
 	mrb.DefineMethodRaw(target, mid, Method{Proc: p, Vis: vis})

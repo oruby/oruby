@@ -75,7 +75,7 @@ func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
 		return hashKey{tt: MrbTTArray, s: string(sb)}, true
 	}
 	// objects with a user #hash
-	if m, owner := mrb.FindMethod(mrb.ClassOf(k), mrb.Intern("hash")); m.Defined() && m.Proc != nil && realOwner(owner) != mrb.kernelModule {
+	if m, owner := mrb.FindMethod(mrb.ClassOf(k), mrb.sym.hash); m.Defined() && m.Proc != nil && realOwner(owner) != mrb.kernelModule {
 		if v, err := mrb.Funcall(k, "hash"); err == nil && v.tt == MrbTTInteger {
 			return hashKey{tt: MrbTTObject, n: v.n, s: "#"}, false
 		}

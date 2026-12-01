@@ -61,7 +61,7 @@ func (mrb *MrbState) vmReturn(returnCI int, retval Value) (int, Value) {
 		}
 		popped := ci
 		mrb.cipop()
-		if popped.cci != cinfoNone {
+		if popped.cci != cinfoNone && popped.cci != cinfoNew {
 			mrb.exc = mrb.newBreak(breakTagBreak, returnCI, retval)
 			return stDone, nilValue
 		}
@@ -79,6 +79,9 @@ func (mrb *MrbState) vmReturn(returnCI int, retval Value) (int, Value) {
 	mrb.cipop()
 	if acc == cinfoSkip || acc == cinfoDirect {
 		return stDone, retval
+	}
+	if acc == cinfoNew {
+		return stNext, nilValue // R[a] already holds the new object (the frame's self)
 	}
 	c.stack[base] = retval
 	return stNext, nilValue

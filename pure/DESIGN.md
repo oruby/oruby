@@ -56,6 +56,7 @@ upstream changes.
 | `kernel.go` | `Kernel` module functions (`puts`, `p`, `raise`, `loop`, …) | `kernel.c` |
 | `class.go`, `class_methods.go` | `RClass`, `Method`, method table, per-class lookup cache and serials, singleton and include classes; `Module`/`Class` methods | `class.c` |
 | `callcache.go` | call-site method caches | (MRI's per-call-site cache) |
+| `shape.go` | object shapes, the variable table, `GETIV`/`SETIV` caches | (`object.h` iv shapes, `variable.c`) |
 | `code.go` | instructions decoded once per irep (pc = instruction index); fused forms | (`opcode.h` FETCH_*) |
 | `invoker.go` | cached invokers: the fast call path of a call site | (`vm.c` L_SENDB_SYM, `vm_op_enter`) |
 | `aspec.go` | `MrbAspec`, `ArgsReq` & co. | `mruby.h`, `proc.h` |
@@ -122,9 +123,19 @@ fib(27), Apple M-series, timed inside the process:
 | C mruby (same `.mrb`) | ~10 ms |
 | MRI 4.1.0-preview1 (interpreter; this build has no YJIT) | ~9 ms |
 | `pure`, first cut | ~75 ms |
-| `pure`, now (warm; the first run is 42 ms) | ~19 ms |
+| `pure`, now (warm) | ~17.5 ms |
 
-`pure` is about 2× slower than both. The gains so far, measured with
+`pure` is about 2× slower than both on this call-heavy test. A slow first
+run in a fresh process (about 36 ms) is the CPU ramping up: after a 200 ms
+busy loop the first run is as fast as the rest.
+
+Object and block code (`BenchmarkObjects`, `BenchmarkBlocks`), against MRI
+4.1 timed in-process:
+
+| | first measured | now | MRI 4.1 |
+|---|---|---|---|
+| Objects (20k `Point#+`: `new`, ivars, `attr_reader`) | 5.06 ms, 120k allocs | 3.2 ms, 40k allocs | 1.18 ms |
+| Blocks (20k yields from `Array#each`) | 1.21 ms, 21k allocs | 0.93 ms, 67 allocs | 0.41 ms | The gains so far, measured with
 `go test -bench . ./pure/`:
 
 | Step | Fib25 | DeepDispatch |
@@ -137,6 +148,7 @@ fib(27), Apple M-series, timed inside the process:
 | compare + jump fused | ~12.2 ms | ~7.1 ms |
 | Integer fast paths inline, fast return | ~9.0 ms | ~6.0 ms |
 | local-vs-literal compare fused | ~7.55 ms | ~6.1 ms |
+| bytecode sends pushed inside the loop | ~6.8–7.1 ms | ~5.7–5.9 ms |
 
 **Method lookup (done).** Symbols stay `uint32` ids: in a Go map, a
 `uint32` key looks up in 2.7–3.8 ns, a `string` key in 6.5–7.9 ns. Ruby's
@@ -250,23 +262,70 @@ from 256 up (`Opcode` is a `uint16`; bytecode opcodes are bytes).
   of its own, because sharing a case with the four constant returns cost
   about 4%.
 
-What remains (Fib25: the `switch` about 72%, the send path
-`vmSend`/`invokeIrep`/`pushFrame` about 23%):
+**Bytecode sends inside the loop (done).** For `SEND`/`SSEND` (with and
+without arguments), a cache hit whose invoker is the bytecode one pushes the
+callee frame in the `switch` case and continues there. There is no
+`vmSend` → invoker → `status` round trip. A full frame array still takes
+the generic path, which grows it or raises `SystemStackError` (tested).
 
-1. **Bytecode sends inside the loop.** For a cache hit with a
-   bytecode-method invoker, the loop could push the frame and switch to
-   the callee in the `SEND` case itself, with no `status` round trip.
-2. **More decoded forms**, for example `GETIV`/`SETIV` with a cached
-   slot, and `SUBI` + `SSEND` argument setups.
-3. **The first run** (42 ms vs 19 ms warm): stack and frame arrays
-   growing by doubling, plus decoding; a larger initial stack or
-   preallocation would help.
-4. **`Value` size**: 24 bytes; 16 is possible. A micro-benchmark showed
-   copies getting 22% faster but arithmetic 35–55% slower, so measure
-   first. `Value` stays a struct: an `any` would allocate for every
-   Integer and Float (8× slower integer arithmetic).
+Fib25 measured 6.77 ms right after this step and about 7.05 ms after the
+object work below. None of those changes touches fib's path, and none
+reverted alone restores it, so it is attributed to code layout in the large
+`vmExec` function.
 
-The larger speedup is the AOT compiler (`compiler/`). Once it targets this
+**Object and block work (done).**
+
+- **No allocation in `OP_ENTER` for blocks** taking required parameters
+  only. Missing ones become nil, extra ones are dropped, a single Array is
+  still spread over `|a, b|` by the general path. Blocks went from 1.21 to
+  0.93 ms, allocations from 21k to 67.
+- **Object shapes** (`shape.go`). A variable table, whether an object's
+  instance variables, a class's constants and class variables, or the
+  globals, is a shape plus a value slice. Shapes form a per-state tree from
+  the empty root: adding a name moves the table to the child shape. Objects
+  whose variables were set in the same order share a shape and store only
+  values.
+  - Lookup walks at most 8 parents; larger shapes build an index map.
+  - Deleting a name rebuilds the table on a fresh path, so shapes stay
+    immutable.
+  - `RObject` holds its table inline (one allocation). Its value slice is
+    presized from the largest table earlier instances of the class had
+    (`RClass.ivHint`).
+- **`GETIV`/`SETIV` caches.** Each instruction has an `ivCache`: a shape
+  and a slot, plus the last transition (from → to). A hit is a pointer
+  compare and an index; adding a known name is an append and a store.
+  Frozen objects and non-`RObject` self take the generic path.
+- **`Class#new` inline** (`invokeNew`). The object is allocated and
+  `initialize` runs in the same loop:
+  - a bytecode `initialize` gets a `cinfoNew` frame, whose return leaves
+    the object, not the method's result, in the caller's register;
+  - a Go `initialize` is called directly;
+  - with a block, the generic `Class#new` runs.
+
+  The site caches `initialize` per class and class serial.
+- **`attr_reader`/`attr_writer` without a frame.** The methods carry their
+  variable (`Method.attr`). Their invokers read or write it through the
+  shape cache, as mruby's attr fast path does.
+- **Names interned once** (`knownSyms`): operator names, `initialize`,
+  `method_missing` and the like are no longer interned on every use.
+- Rarely used call-site state moved to `siteExt`, so the fields a send
+  reads stay compact (`callCache` was 184 bytes).
+- Fixes found by the new tests, checked against MRI: `Object.new(1)`
+  raises `ArgumentError` (`BasicObject#initialize` takes no arguments), and
+  `Object#inspect` shows the address (`#<O:0x… @a=1>`).
+
+What remains:
+
+1. **Blocks yielded from Go** (`Array#each`, `times`): each yield is a
+   nested `vmExec` through `CallProc`. MRI is 2.3× faster here. Ideas:
+   - run the core iterators in Ruby, from mruby's mrblib, so a yield is a
+     bytecode `BLKCALL`;
+   - or make `CallProc` cheaper (no `clear` of the whole register window,
+     reuse of the frame).
+2. **Allocation** in object code: two per object (the object and its value
+   slice). The slice could live inside the object for small classes.
+3. **More decoded forms**, for example `SUBI` + `SSEND` argument setups.
+4. **`Value` size**The larger speedup is the AOT compiler (`compiler/`). Once it targets this
 runtime, compiled code calls Go functions directly instead of crossing cgo.
 
 ## Bytecode compatibility and extension

@@ -6,33 +6,60 @@ package pure
 // RObject is a plain object (struct RObject).
 type RObject struct {
 	RBasic
+	ivs ivTable // the instance variables, allocated with the object (RBasic.iv points here)
 }
 
 func (o *RObject) Value() Value { return objValue(&o.RBasic) }
 
 // Instantiate allocates an instance of c and calls initialize (Class#new).
 func (mrb *MrbState) allocObject(c *RClass) Value {
-	switch {
-	case mrb.includes(c, mrb.exceptionClass):
+	// what kind of object a class makes is fixed once it exists: cache it
+	if c.instTT == 0 {
+		switch {
+		case mrb.includes(c, mrb.exceptionClass):
+			c.instTT = MrbTTException
+		case mrb.includes(c, mrb.stringClass):
+			c.instTT = MrbTTString
+		case mrb.includes(c, mrb.arrayClass):
+			c.instTT = MrbTTArray
+		case mrb.includes(c, mrb.hashClass):
+			c.instTT = MrbTTHash
+		default:
+			c.instTT = MrbTTObject
+		}
+	}
+	switch c.instTT {
+	case MrbTTException:
 		e := &RException{}
 		e.tt, e.c = MrbTTException, c
 		return e.Value()
-	case mrb.includes(c, mrb.stringClass):
+	case MrbTTString:
 		s := &RString{}
 		s.tt, s.c = MrbTTString, c
 		return s.Value()
-	case mrb.includes(c, mrb.arrayClass):
+	case MrbTTArray:
 		a := &RArray{}
 		a.tt, a.c = MrbTTArray, c
 		return a.Value()
-	case mrb.includes(c, mrb.hashClass):
+	case MrbTTHash:
 		h := newHash(mrb)
 		h.c = c
 		return h.Value()
 	}
 	o := &RObject{}
 	o.tt, o.c = MrbTTObject, c
+	o.iv = &o.ivs
+	if n := realClassOrSelf(c).ivHint; n > 0 {
+		o.ivs.vals = make([]Value, 0, n)
+	}
 	return o.Value()
+}
+
+func realClassOrSelf(c *RClass) *RClass {
+	if r := realClass(c); r != nil {
+		return r
+	}
+	return c
 }
 
 // eql is Object#eql? for hash keys.

@@ -10,7 +10,7 @@ func (mrb *MrbState) GVGet(k MrbSym) Value {
 }
 
 // GVSet writes a global variable (mrb_gv_set).
-func (mrb *MrbState) GVSet(k MrbSym, v Value) { mrb.globals.set(k, v) }
+func (mrb *MrbState) GVSet(k MrbSym, v Value) { mrb.globals.set(mrb, k, v) }
 
 // ConstSet sets c::k (mrb_const_set); a class assigned to a constant takes
 // its name.
@@ -137,7 +137,7 @@ func (mrb *MrbState) cvSet(ci *CallInfo, k MrbSym, v Value) {
 	c := mrb.classVarBase(ci)
 	for x := c; x != nil; x = x.super {
 		if _, ok := x.iv.get(k); ok {
-			x.iv.set(k, v)
+			x.iv.set(mrb, k, v)
 			return
 		}
 	}

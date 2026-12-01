@@ -16,6 +16,10 @@ type MrbState struct {
 	exc      *RBasic // pending exception or RBreak
 	topSelf  Value
 	globals  ivTable
+	// rootShape is the empty shape all variable tables start from.
+	rootShape *shape
+	// sym holds the names the interpreter uses while running.
+	sym knownSyms
 
 	basicObjectClass *RClass
 	objectClass      *RClass
@@ -81,6 +85,8 @@ func Open() *MrbState {
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
 	}
+	mrb.rootShape = newRootShape()
+	mrb.sym.intern(mrb.SymbolTable)
 	mrb.rootC = newContext()
 	mrb.c = mrb.rootC
 	mrb.initCore()

@@ -55,9 +55,31 @@ func (t *SymbolTable) Name(sym MrbSym) string {
 // Len is the number of symbols, the null one included.
 func (t *SymbolTable) Len() int { return len(t.names) }
 
-func Sym_aref(mrb *MrbState) MrbSym { return mrb.Intern("[]") }
+func Sym_aref(mrb *MrbState) MrbSym { return mrb.sym.aref }
 
-func Sym_aset(mrb *MrbState) MrbSym { return mrb.Intern("[]=") }
+func Sym_aset(mrb *MrbState) MrbSym { return mrb.sym.aset }
+
+// knownSyms are names the interpreter looks up while running, interned
+// once at Open (mruby's presym, MRB_SYM): a string-keyed map lookup per use
+// would show in the profile.
+type knownSyms struct {
+	initialize, initializeCopy, respondToMissing, methodMissing MrbSym
+	aref, aset, add, sub, mul, div, eq, lt, le, gt, ge          MrbSym
+	hash, eqlP, toA, coerce, inherited, exception, new, errinfo MrbSym
+}
+
+func (k *knownSyms) intern(t *SymbolTable) {
+	*k = knownSyms{
+		initialize: t.Intern("initialize"), initializeCopy: t.Intern("initialize_copy"),
+		respondToMissing: t.Intern("respond_to_missing?"), methodMissing: t.Intern("method_missing"),
+		aref: t.Intern("[]"), aset: t.Intern("[]="), add: t.Intern("+"), sub: t.Intern("-"),
+		mul: t.Intern("*"), div: t.Intern("/"), eq: t.Intern("=="), lt: t.Intern("<"),
+		le: t.Intern("<="), gt: t.Intern(">"), ge: t.Intern(">="),
+		hash: t.Intern("hash"), eqlP: t.Intern("eql?"), toA: t.Intern("to_a"), coerce: t.Intern("coerce"),
+		inherited: t.Intern("inherited"), exception: t.Intern("exception"), new: t.Intern("new"),
+		errinfo: t.Intern("$!"),
+	}
+}
 
 // symInspect renders :name, quoting when the name is not a plain symbol.
 func symInspect(name string) string {

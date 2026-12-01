@@ -11,23 +11,23 @@ import (
 func arithSym(mrb *MrbState, op Opcode) MrbSym {
 	switch op {
 	case OpADD:
-		return mrb.Intern("+")
+		return mrb.sym.add
 	case OpSUB:
-		return mrb.Intern("-")
+		return mrb.sym.sub
 	case OpMUL:
-		return mrb.Intern("*")
+		return mrb.sym.mul
 	case OpDIV:
-		return mrb.Intern("/")
+		return mrb.sym.div
 	case OpEQ:
-		return mrb.Intern("==")
+		return mrb.sym.eq
 	case OpLT:
-		return mrb.Intern("<")
+		return mrb.sym.lt
 	case OpLE:
-		return mrb.Intern("<=")
+		return mrb.sym.le
 	case OpGT:
-		return mrb.Intern(">")
+		return mrb.sym.gt
 	case OpGE:
-		return mrb.Intern(">=")
+		return mrb.sym.ge
 	}
 	return 0
 }
@@ -148,7 +148,7 @@ func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 }
 
 func (mrb *MrbState) classDefinesEq(v Value) bool {
-	m, owner := mrb.FindMethod(mrb.ClassOf(v), mrb.Intern("=="))
+	m, owner := mrb.FindMethod(mrb.ClassOf(v), mrb.sym.eq)
 	return m.Defined() && owner != mrb.basicObjectClass && owner != mrb.kernelModule && realOwner(owner) != mrb.kernelModule
 }
 

@@ -25,6 +25,9 @@ const (
 	cinfoSkip    = 1 // a new top-level run on an existing stack
 	cinfoDirect  = 2 // a call from Go (Funcall, Yield): the VM loop returns to Go
 	cinfoResumed = 3
+	// cinfoNew: initialize run by Class#new from bytecode (invokeNew), in
+	// the same VM loop as cinfoNone; its caller gets self, not the result
+	cinfoNew = 4
 )
 
 // callMaxArgs is CALL_MAXARGS: n or k == 15 means "packed".

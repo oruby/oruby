@@ -143,7 +143,7 @@ func (mrb *MrbState) initModuleAndClass() {
 
 	// Class
 	cc := mrb.classClass
-	mrb.DefineMethodV(cc, "new", classNew, ArgsAny())
+	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew})
 	mrb.DefineMethodV(cc, "allocate", func(mrb *MrbState, self Value) Value { return mrb.allocObject(self.class()) }, ArgsNone())
 	mrb.DefineMethodV(cc, "superclass", func(mrb *MrbState, self Value) Value {
 		s := realClass(self.class().super)
@@ -185,7 +185,11 @@ func modAttrReader(mrb *MrbState, self Value) Value {
 	for _, a := range mrb.GetArgs() {
 		name := mrb.Name(mrb.symArg(a))
 		iv := mrb.Intern("@" + name)
-		mrb.DefineMethodV(c, name, func(mrb *MrbState, self Value) Value { return mrb.IVGet(self, iv) }, ArgsNone())
+		mrb.DefineMethodRaw(c, mrb.Intern(name), Method{
+			Func:    func(mrb *MrbState, self Value) Value { return mrb.IVGet(self, iv) },
+			Aspec:   ArgsNone(),
+			special: methodAttrReader, attr: iv,
+		})
 	}
 	return nilValue
 }
@@ -195,13 +199,17 @@ func modAttrWriter(mrb *MrbState, self Value) Value {
 	for _, a := range mrb.GetArgs() {
 		name := mrb.Name(mrb.symArg(a))
 		iv := mrb.Intern("@" + name)
-		mrb.DefineMethodV(c, name+"=", func(mrb *MrbState, self Value) Value {
-			v := mrb.GetArgsFirst()
-			if err := mrb.IVSet(self, iv, v); err != nil {
-				return mrb.RaiseError(err)
-			}
-			return v
-		}, ArgsReq(1))
+		mrb.DefineMethodRaw(c, mrb.Intern(name+"="), Method{
+			Func: func(mrb *MrbState, self Value) Value {
+				v := mrb.GetArgsFirst()
+				if err := mrb.IVSet(self, iv, v); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			},
+			Aspec:   ArgsReq(1),
+			special: methodAttrWriter, attr: iv,
+		})
 	}
 	return nilValue
 }
@@ -264,7 +272,7 @@ func classNew(mrb *MrbState, self Value) Value {
 			args = append(args, kw)
 		}
 	}
-	if _, err := mrb.FuncallArgv(obj, mrb.Intern("initialize"), args, blk); err != nil {
+	if _, err := mrb.FuncallArgv(obj, mrb.sym.initialize, args, blk); err != nil {
 		return mrb.RaiseError(err)
 	}
 	return obj
