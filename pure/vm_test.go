@@ -677,6 +677,19 @@ e1 = NameError.new("bad", :foo)
 e2 = NoMethodError.new("nm", :bar, [1, 2])
 p e1.name, e2.name, e2.args
 `, "true\nfalse\nfalse\ntrue\n3\n:none\n[2, 4]\n[1, 3]\n[\"A\", \"B\"]\ntrue\nfalse\n10\n20\n[[:a, 0], [:b, 1]]\n[[2, 4], [1, 3]]\n1\n3\n[1, 2, 3]\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n[0, 1]\n[2, 4, 6]\n[3, 5, 7]\n1\n\"miss:z\"\n{b: 2}\n{b: 22, c: 30}\n[:b]\n[2]\n{b: 2, c: 3}\n{a: 1}\n5\n5\n[1, 3, 5, 7]\n[1.0, 1.5, 2.0]\n[\"a\\n\", \"b\\n\", \"c\"]\n[65, 66, 67]\n\"hellX world\"\n\"heLLo worLd\"\n\"f[o][o]\"\n\"a/b\"\n\"heLLo\"\n\"heLlo\"\n\"heLLo\"\n:foo\n:bar\n[1, 2]\n"},
+	{"math", `
+def t(l); r = yield; puts "#{l} = #{r.inspect}"; rescue => e; puts "#{l} raised #{e.class}: #{e.message}"; end
+t("10.digits(1e30)") { 10.digits(1e30) }
+t("(-1).digits(1)") { (-1).digits(1) }
+t("(-1).digits(-2)") { (-1).digits(-2) }
+t("Math") { [(Math::PI * 1000).round, (Math::E * 1000).round, Math.sqrt(16), Math.cbrt(27), Math.sin(0), Math.cos(0), Math.tan(0), Math.exp(0), Math.log(Math::E), Math.log(8, 2), Math.log2(16), Math.log10(1000), Math.hypot(3, 4), Math.atan2(0, 1), Math.frexp(12.0), Math.ldexp(0.75, 4)] }
+t("Math.sqrt(-1)") { Math.sqrt(-1) }
+t("Math.log(-1)") { Math.log(-1) }
+t("Math.acos(2)") { Math.acos(2) }
+t("Math.acosh(0.5)") { Math.acosh(0.5) }
+t("Math.log(0)") { Math.log(0) }
+t("Math.sqrt(nan)") { Math.sqrt(Float::NAN).nan? }
+`, "10.digits(1e30) = [10]\n(-1).digits(1) raised Math::DomainError: out of domain\n(-1).digits(-2) raised Math::DomainError: out of domain\nMath = [3142, 2718, 4.0, 3.0, 0.0, 1.0, 0.0, 1.0, 1.0, 3.0, 4.0, 3.0, 5.0, 0.0, [0.75, 4], 12.0]\nMath.sqrt(-1) raised Math::DomainError: Numerical argument is out of domain - sqrt\nMath.log(-1) raised Math::DomainError: Numerical argument is out of domain - log\nMath.acos(2) raised Math::DomainError: Numerical argument is out of domain - acos\nMath.acosh(0.5) raised Math::DomainError: Numerical argument is out of domain - acosh\nMath.log(0) = -Infinity\nMath.sqrt(nan) = true\n"},
 	{"fib", `def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(20)`, "6765\n"},
 	{"literals", `p 1, -3, 300, 70000, 1.5, 1e100, :s, "a\n", nil, true, [1, [2]], {a: 1, "b" => 2}, 1..3`,
 		"1\n-3\n300\n70000\n1.5\n1.0e+100\n:s\n\"a\\n\"\nnil\ntrue\n[1, [2]]\n{a: 1, \"b\" => 2}\n1..3\n"},

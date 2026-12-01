@@ -135,7 +135,11 @@ func (mrb *MrbState) eql(a, b Value) bool {
 
 // convertType calls method to convert v to type tt (mrb_convert_type).
 func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value, error) {
-	if v.Type() == tt {
+	match := func(x Value) bool {
+		t := x.Type()
+		return t == tt || (tt == MrbTTInteger && t == MrbTTBigInt)
+	}
+	if match(v) {
 		return v, nil
 	}
 	if !mrb.RespondTo(v, mrb.Intern(method)) {
@@ -145,7 +149,7 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 	if err != nil {
 		return nilValue, err
 	}
-	if r.Type() != tt {
+	if !match(r) {
 		return nilValue, mrb.errorf(mrb.typeError, "can't convert %s to %s", mrb.ClassName(mrb.ObjClass(v)), tname)
 	}
 	return r, nil

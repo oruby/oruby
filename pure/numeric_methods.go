@@ -291,16 +291,16 @@ func intDigits(mrb *MrbState, self Value) Value {
 			base = v
 		}
 	}
+	x := toBig(self)
+	if x.Sign() < 0 {
+		return mrb.Raise(mrb.mathDomainError, "out of domain")
+	}
 	bb := toBig(base)
 	if bb.Sign() < 0 {
 		return mrb.Raise(mrb.argumentError, "negative radix")
 	}
 	if bb.Cmp(big.NewInt(2)) < 0 {
 		return mrb.Raisef(mrb.argumentError, "invalid radix %s", bb.String())
-	}
-	x := toBig(self)
-	if x.Sign() < 0 {
-		return mrb.Raise(mrb.mathDomainError, "out of domain")
 	}
 	if x.Sign() == 0 {
 		return mrb.aryValue([]Value{IntValue(0)})
