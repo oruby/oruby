@@ -5,8 +5,10 @@ package pure
 
 // Opcode is one RiteVM instruction (mruby/include/mruby/ops.h). The values
 // are the bytecode's: their order must match ops.h exactly, which
-// TestOpcodeTableMatchesOpsH checks against the submodule.
-type Opcode uint8
+// TestOpcodeTableMatchesOpsH checks against the submodule. Bytecode opcodes
+// are bytes (0-255); values from 256 up are the interpreter's own decoded
+// forms (code.go), which never appear in bytecode.
+type Opcode uint16
 
 // Operand formats (ops.h: Z, B, BB, BBB, BS, BSS, S, W).
 type OperandFormat uint8

@@ -24,11 +24,25 @@ type dinsn struct {
 	a    uint32 // first operand (24 bits for OP_ENTER)
 	b, c uint16
 	x    int32  // a send's call-site index; a jump's target instruction
-	op   Opcode // the opcode, or an extension byte
-	ext  uint8  // the OP_EXTn prefix it had (for extension hooks), or extInvalid
+	op   Opcode // the opcode, an extension byte, or a decoded form below
+	ext  uint8  // the OP_EXTn prefix it had (for extension hooks)
 }
 
-const extInvalid = 0xff // marks an instruction that could not be decoded
+// Decoded forms: opcodes the interpreter dispatches on that bytecode never
+// contains. Decoding rewrites instruction sequences into them; each keeps
+// the meaning of the bytecode it replaces.
+const (
+	// opInvalid marks an instruction that could not be decoded (code.err).
+	opInvalid Opcode = 0x100 + iota
+	// opCmpJmpIf / opCmpJmpNot fuse a comparison (c = OpEQ..OpGE, on R[a]
+	// and R[a+1], result into R[a]) with the OP_JMPIF / OP_JMPNOT on R[a]
+	// right after it. The jump instruction stays in place: its target is
+	// read from it, and when the comparison falls back to a method send it
+	// runs as usual after the send returns.
+	opCmpJmpIf
+	opCmpJmpNot
+	numDecodedOps
+)
 
 // decoded returns the irep's decoded code, decoding it on first use.
 func (ir *Irep) decoded(mrb *MrbState) *code {
@@ -56,7 +70,7 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 			if in.Op >= NumOpcodes {
 				cd.err = "unknown opcode " + in.Op.String()
 			}
-			cd.insns = append(cd.insns, dinsn{op: in.Op, ext: extInvalid})
+			cd.insns = append(cd.insns, dinsn{op: opInvalid})
 			break
 		}
 		d := dinsn{a: in.A, b: in.B, c: in.C, op: in.Op, ext: in.Ext, x: -1}
@@ -72,7 +86,7 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 	// jump offsets are relative to the next instruction's byte offset
 	for i := range cd.insns {
 		d := &cd.insns[i]
-		if d.ext == extInvalid {
+		if d.op == opInvalid {
 			continue
 		}
 		next := int(cd.addr[i+1])
@@ -94,7 +108,42 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 			}
 		}
 	}
+	fuseCompareJumps(cd)
 	return cd
+}
+
+// fuseCompareJumps rewrites "compare R[a]; JMPIF/JMPNOT R[a]" into one
+// decoded instruction, unless something jumps to the JMPIF/JMPNOT itself
+// (a jump target or a catch handler target): that entry would skip the
+// fused comparison.
+func fuseCompareJumps(cd *code) {
+	entered := make(map[int32]bool)
+	for _, d := range cd.insns {
+		switch d.op {
+		case OpJMP, OpJMPUW, OpJMPIF, OpJMPNOT, OpJMPNIL:
+			entered[d.x] = true
+		}
+	}
+	for _, h := range cd.catch {
+		entered[int32(h.Target)] = true
+	}
+	for i := 0; i+1 < len(cd.insns); i++ {
+		d, j := &cd.insns[i], &cd.insns[i+1]
+		switch d.op {
+		case OpEQ, OpLT, OpLE, OpGT, OpGE:
+		default:
+			continue
+		}
+		if j.a != d.a || entered[int32(i+1)] || d.ext != 0 || j.ext != 0 {
+			continue
+		}
+		switch j.op {
+		case OpJMPIF:
+			d.c, d.op = uint16(d.op), opCmpJmpIf
+		case OpJMPNOT:
+			d.c, d.op = uint16(d.op), opCmpJmpNot
+		}
+	}
 }
 
 // indexAt is the instruction index of byte offset b: the instruction

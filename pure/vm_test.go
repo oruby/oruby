@@ -10,6 +10,35 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// comparisons fused with the jump after them (code.go opCmpJmpIf/Not):
+	// every operator, Integer/Float/NaN, if/unless/while/until, and user
+	// classes whose operator is a method send
+	{"compare-and-jump", `
+class V
+  attr_reader :n
+  def initialize(n) = @n = n
+  def <(o) = n < o.n ? :yes : nil
+  def ==(o) = o.is_a?(V) && n == o.n
+end
+r = []
+[[1, 2], [2, 1], [1.5, 1], [1, 1.0], [Float::NAN, 1]].each do |a, b|
+  r << (a < b ? "lt" : "ge")
+  r << "le" if a <= b
+  r << "ne" unless a == b
+  r << (a > b ? 1 : 0)
+  r << (a >= b ? 1 : 0)
+end
+x, y = V.new(1), V.new(2)
+r << (x < y ? "vlt" : "vge") << (y < x ? "vlt" : "vge")
+r << "veq" if x == V.new(1)
+r << "vne" unless x == y
+i = 0
+i += 1 while i < 5
+j = 10
+j -= 1 until j <= 7
+r << i << j
+p r
+`, "[\"lt\", \"le\", \"ne\", 0, 0, \"ge\", \"ne\", 1, 1, \"ge\", \"ne\", 1, 1, \"ge\", \"le\", 0, 1, \"ge\", \"ne\", 0, 0, \"vlt\", \"vge\", \"veq\", \"vne\", 5, 7]\n"},
 	// a Hash key's #hash recursing deep grows (and moves) the value stack
 	// in the middle of OP_HASH: registers used afterwards must be the moved
 	// ones (vm.go reentrantOps)

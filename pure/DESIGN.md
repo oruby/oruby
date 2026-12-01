@@ -56,7 +56,8 @@ upstream changes.
 | `kernel.go` | `Kernel` module functions (`puts`, `p`, `raise`, `loop`, …) | `kernel.c` |
 | `class.go`, `class_methods.go` | `RClass`, `Method`, method table, per-class lookup cache and serials, singleton and include classes; `Module`/`Class` methods | `class.c` |
 | `callcache.go` | call-site method caches | (MRI's per-call-site cache) |
-| `code.go` | instructions decoded once per irep (pc = instruction index) | (`opcode.h` FETCH_*) |
+| `code.go` | instructions decoded once per irep (pc = instruction index); fused forms | (`opcode.h` FETCH_*) |
+| `invoker.go` | cached invokers: the fast call path of a call site | (`vm.c` L_SENDB_SYM, `vm_op_enter`) |
 | `aspec.go` | `MrbAspec`, `ArgsReq` & co. | `mruby.h`, `proc.h` |
 | `proc.go`, `proc_methods.go` | `RProc`, `REnv`, closures | `proc.c` |
 | `string.go`, `array.go`, `hash.go`, `range.go` (+ `_methods.go`) | `RString`, `RArray`, `RHash`, `RRange` | `string.c`, `array.c`, `hash.c`, `range.c` |
@@ -121,9 +122,9 @@ fib(27), Apple M-series, timed inside the process:
 | C mruby (same `.mrb`) | ~10 ms |
 | MRI 4.1.0-preview1 (interpreter; this build has no YJIT) | ~9 ms |
 | `pure`, first cut | ~75 ms |
-| `pure`, now (warm; the first run is 65 ms) | ~41 ms |
+| `pure`, now (warm; the first run is 51 ms) | ~29.5 ms |
 
-`pure` is about 4× slower than both. The gains so far, measured with
+`pure` is about 3× slower than both. The gains so far, measured with
 `go test -bench . ./pure/`:
 
 | Step | Fib25 | DeepDispatch |
@@ -132,6 +133,8 @@ fib(27), Apple M-series, timed inside the process:
 | method caches | 18.5 ms | 10.4 ms |
 | instructions decoded once | 15.6 ms | 8.75 ms |
 | `regs` kept between instructions, no `defer` | 15.4 ms | 8.45 ms |
+| cached invokers (fast call path) | 13.0 ms | 7.25 ms |
+| compare + jump fused | ~12.2 ms | ~7.1 ms |
 
 **Method lookup (done).** Symbols stay `uint32` ids: in a Go map, a
 `uint32` key looks up in 2.7–3.8 ns, a `string` key in 6.5–7.9 ns. Ruby's
@@ -183,19 +186,56 @@ that code can grow and move the stack.
 `TestRunPrograms/stack-moves-inside-instruction` moves the stack inside
 `OP_HASH`; it fails if the refresh is missing.
 
-What remains (Fib25 profile: the dispatch switch about 60%, the rest the
-fixed cost of each call):
+**Cached invokers: the fast call path (done).** `invoker.go`. When a call
+site resolves its method, it also picks an invoker for the pair. The
+choice can be made once because everything it depends on is fixed for the
+site and method:
 
-1. **The call path** (`vmSendFrom`, `cipush`, `vmEnter`, `vmReturn`,
-   `cipop`): about 30% for call-heavy code. Ideas:
-   - push frames without zeroing the whole `CallInfo`;
-   - a fast path in `vmSend` for a positional-only call to a bytecode
-     method, with no block and no keywords;
-   - inline the fast path of `OP_ENTER`.
-2. **Specialized instructions in the decoded form.** Decoding could
-   rewrite, for example, `SEND` with a cached Ruby method into a variant
-   that skips the visibility and block checks. This only changes `code`,
-   not the bytecode.
+- the instruction's argument count, with no splat, keywords or block;
+- the kind of send (for visibility);
+- the method's kind and argument spec.
+
+Per call, a cache hit costs only the class check, then
+`site.invoke(...)`. Function pointers help here but not per instruction: in
+Go a handler pointer per instruction measured 2.1× slower than the `switch`
+(15.4 vs 7.2 ms for 8M instructions). Go can't inline a call through a
+pointer or jump straight from one handler to the next, while a `switch`
+becomes a jump table with the loop state kept in registers. A send costs
+tens of nanoseconds, so one pointer call is cheap next to the generic work
+it skips.
+
+- `invokeIrep` pushes the frame by writing each field once (`pushFrame`,
+  no zeroing of the whole `CallInfo`). When the method's `OP_ENTER` takes
+  only the required arguments that came, the invoker also does `OP_ENTER`'s
+  work and starts the method at its second instruction.
+- `invokeGo` calls a Go method whose argument count the site checked when
+  it was filled.
+- Splats, keywords, blocks, `super`, `method_missing`, and private or
+  protected calls with a receiver keep the generic path.
+  `TestInvokersEngage` checks both: that the fast paths engage, and that
+  these cases stay generic (and still raise as MRI does).
+
+**Specialized instructions (first one done).** Decoding can rewrite
+instruction sequences into forms that bytecode never contains: opcodes
+from 256 up (`Opcode` is a `uint16`; bytecode opcodes are bytes).
+
+- `opCmpJmpIf` / `opCmpJmpNot` fuse `EQ/LT/LE/GT/GE R[a]` with the
+  `JMPIF/JMPNOT R[a]` after it. Fusion is skipped when a jump or a handler
+  targets the jump instruction.
+- When the comparison falls back to a method send, the jump runs
+  afterwards as its own instruction.
+- `TestRunPrograms/compare-and-jump` (checked against MRI) fails if the
+  fused jump is inverted or the fallback skips the jump.
+- `opInvalid` replaces the per-instruction "could not decode" check.
+
+What remains (call-heavy code still spends most of its time in the
+`switch` and in frame push/return):
+
+1. **More decoded forms.** For example `MOVE`+`LOADI`+compare (`n < 2`
+   with a literal), `GETIV` with a shape-style cached slot, and
+   `RETURN` of a register into the caller.
+2. **The return path** (`vmReturn` + `cipop`): a fast return for a
+   frame with no env, no ensure and `cinfoNone`.
 3. **`Value` size**: 24 bytes; 16 is possible. A micro-benchmark showed
    copies getting 22% faster but arithmetic 35–55% slower, so measure
    first. `Value` stays a struct: an `any` would allocate for every

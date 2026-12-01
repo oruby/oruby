@@ -80,10 +80,6 @@ func (mrb *MrbState) vmExec() (result Value) {
 		{
 			in := &cd.insns[pc]
 			op, a, b, cc := in.op, in.a, in.b, in.c
-			if in.ext == extInvalid {
-				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), cd.err).basic()
-				goto raise
-			}
 			ci.pc = pc + 1
 			ra := int(a)
 
@@ -388,6 +384,24 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, &cd.sites[in.x])
 				goto status
+			case opCmpJmpIf, opCmpJmpNot:
+				cop := Opcode(cc)
+				v, ok := mrb.fastCompare(cop, regs[ra], regs[ra+1])
+				if !ok {
+					// the operator method runs; the jump after it then runs
+					// as an instruction of its own (ci.pc is pc+1)
+					st = mrb.vmSend(sendOp, ra, arithSym(mrb, cop), 1, false, &cd.sites[in.x])
+					goto status
+				}
+				regs[ra] = v
+				if v.Truthy() == (op == opCmpJmpIf) {
+					ci.pc = int(cd.insns[pc+1].x)
+				} else {
+					ci.pc = pc + 2
+				}
+			case opInvalid:
+				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), cd.err).basic()
+				goto raise
 			case OpARRAY:
 				regs[ra] = mrb.AryNewFrom(regs[ra : ra+int(b)])
 			case OpARRAY2:
@@ -643,7 +657,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 // hooks). Such code can grow the value stack, which moves it, so the
 // interpreter re-derives regs after them. Sends, returns and raises leave
 // through `status`/`raise`, which re-derive it anyway.
-var reentrantOps = func() (t [256]bool) {
+var reentrantOps = func() (t [numDecodedOps]bool) {
 	for _, op := range []Opcode{OpGETIDX, OpGETIDX0, OpSETIDX, OpKEY_P, OpKARG, OpENTER,
 		OpARYCAT, OpARYSPLAT, OpSTRCAT, OpHASH, OpHASHADD, OpHASHCAT,
 		OpADDILV, OpSUBILV, OpCLASS, OpMODULE, OpDEBUG} {

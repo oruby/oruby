@@ -1,0 +1,136 @@
+// Cached invokers: the fast call path of a call site.
+// Port of: no mruby counterpart (the generic path is vm.c L_SENDB_SYM and
+// vm_op_enter); the idea is MRI's per-call-site cc->call_ handler.
+
+package pure
+
+// invoker runs the method a call site has cached, for a receiver whose
+// class matched the cache. It takes the place of vmSendFrom and returns the
+// same loop status.
+//
+// A site's invoker is chosen when the site resolves its method
+// (pickInvoker). Everything that decides it is fixed for that site and
+// method: the argument count of the instruction (no splat, no keywords, no
+// block), the kind of send (for visibility), and the method's kind and
+// argument spec. The class check before the call (vmSend) is all that is
+// left per call, so the generic path's keyword packing, block conversion,
+// visibility and arity checks, method_missing and OP_ENTER are skipped.
+type invoker func(mrb *MrbState, cc *callCache, a int, recv Value) int
+
+// pickInvoker chooses the fast path for a site that just resolved m, or nil
+// to keep the generic path. argc is the instruction's argument count field.
+func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) {
+	if withBlock || cc >= callMaxArgs || !m.Defined() {
+		return nil, false
+	}
+	if m.Vis != VisPublic && kind != sendSelf {
+		return nil, false // the generic path raises (or checks the receiver)
+	}
+	argc := int(cc)
+	switch {
+	case m.Proc != nil && m.Proc.irep != nil:
+		return invokeIrep, enterSkippable(m.Proc, argc)
+	case m.Func != nil:
+		a := m.Aspec
+		lo := a.req() + a.post()
+		if argc < lo || (a.rest() == 0 && argc > lo+a.opt()) {
+			return nil, false // the generic path raises the ArgumentError
+		}
+		return invokeGo, false
+	}
+	return nil, false
+}
+
+// enterSkippable reports whether the method's OP_ENTER would only check
+// that argc required arguments came and clear the other locals (the fast
+// path of vm_op_enter), so the invoker can do that and start after it.
+func enterSkippable(p *RProc, argc int) bool {
+	ir := p.irep
+	if !p.strict() || len(ir.Iseq) < 4 || Opcode(ir.Iseq[0]) != OpENTER {
+		return false
+	}
+	a := MrbAspec(uint32(ir.Iseq[1])<<16 | uint32(ir.Iseq[2])<<8 | uint32(ir.Iseq[3]))
+	return a&^0x7c0001 == 0 && a.req() == argc
+}
+
+// pushFrame pushes a frame for a call from bytecode with argc positional
+// arguments and no block (cipush, writing each field once).
+func (mrb *MrbState) pushFrame(a int, tc *RClass, proc *RProc, mid MrbSym, argc int) (*CallInfo, bool) {
+	c := mrb.c
+	if c.ci+1 >= len(c.cis) {
+		return mrb.cipush(a, cinfoNone, tc, proc, nil, mid, uint16(argc))
+	}
+	prev := c.cis[c.ci]
+	c.ci++
+	ci := c.cis[c.ci]
+	ci.n = uint8(argc)
+	ci.kw = false
+	ci.cci = cinfoNone
+	ci.vis = 0
+	ci.mid = mid
+	ci.proc = proc
+	ci.blk = nil
+	ci.base = prev.base + a
+	ci.pc = 0
+	ci.env = nil
+	ci.tc = tc
+	ci.acc = a
+	return ci, true
+}
+
+// invokeIrep calls a bytecode method: push the frame and continue the loop
+// in it. With cc.skipEnter it also does OP_ENTER's work and starts at the
+// method's second instruction.
+func invokeIrep(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	argc := int(cc.argc)
+	bidx := c.cis[c.ci].base + a + argc + 1
+	c.stack[bidx] = nilValue // no block
+	p := cc.m.Proc
+	ci, ok := mrb.pushFrame(a, cc.owner, p, cc.name(), argc)
+	if !ok {
+		return stRaise
+	}
+	ir := p.irep
+	n := int(ir.Nregs)
+	if n < 4 {
+		n = 4
+	}
+	c.stackExtend(ci.base, n)
+	if cc.skipEnter {
+		if pos := argc + 2; int(ir.Nlocals) > pos {
+			clear(c.stack[ci.base+pos : ci.base+int(ir.Nlocals)])
+		}
+		ci.pc = 1
+	}
+	return stJump
+}
+
+// invokeGo calls a Go method whose argument count the site already checked.
+func invokeGo(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	argc := int(cc.argc)
+	c.stack[c.cis[c.ci].base+a+argc+1] = nilValue // no block
+	ci, ok := mrb.pushFrame(a, cc.owner, nil, cc.name(), argc)
+	if !ok {
+		return stRaise
+	}
+	c.stackExtend(ci.base, argc+2)
+	res := mrb.callGo(cc.m.Func, recv)
+	if mrb.exc != nil {
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base] = res
+	mrb.cipop()
+	return stNext
+}
+
+// name is the frame's method name: the name the method was defined under
+// (an alias runs under it), else the name it was called by.
+func (cc *callCache) name() MrbSym {
+	if cc.m.name != 0 {
+		return cc.m.name
+	}
+	return cc.mid
+}

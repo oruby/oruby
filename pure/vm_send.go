@@ -13,6 +13,14 @@ const (
 // vmSend calls method mid on R[a] with the argument layout cc (n | k<<4)
 // (OP_SEND & co., L_SENDB_SYM).
 func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bool, site *callCache) int {
+	if site.invoke != nil {
+		c := mrb.c
+		recv := c.stack[c.cis[c.ci].base+a]
+		cls := mrb.ClassOf(recv)
+		if site.cls == cls && site.serial == cls.serial {
+			return site.invoke(mrb, site, a, recv)
+		}
+	}
 	return mrb.vmSendFrom(kind, a, mid, cc, withBlock, nil, site)
 }
 
@@ -84,6 +92,12 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		cls = mrb.ClassOf(recv)
 	}
 	m, owner := mrb.lookupAt(site, cls, mid)
+	if site != nil && superFrom == nil && !site.picked {
+		// the site holds this lookup now: choose its fast path once
+		site.invoke, site.skipEnter = pickInvoker(kind, cc, withBlock, m)
+		site.argc = uint8(cc)
+		site.picked = true
+	}
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
 	if !ok {
 		return stRaise

@@ -15,6 +15,13 @@ type callCache struct {
 	mid    MrbSym // super reuses one site under the names a method is called by
 	m      Method
 	owner  *RClass
+
+	// the fast call path chosen for this site and method (invoker.go);
+	// picked is set once the choice was made, nil invoke meaning "generic"
+	invoke    invoker
+	picked    bool
+	skipEnter bool
+	argc      uint8
 }
 
 // isSendOp reports whether op can send a method (so gets a call site).
