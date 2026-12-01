@@ -15,6 +15,19 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(bo, "__id__", objID, ArgsNone())
 	mrb.DefineMethodV(bo, "__send__", objSend, ArgsAny())
 	mrb.DefineMethodV(bo, "instance_eval", objInstanceEval, ArgsAny())
+	mrb.DefineMethodV(bo, "__oruby_deconstructed", func(mrb *MrbState, self Value) Value {
+		if self.Type() != MrbTTArray {
+			return mrb.Raise(mrb.typeError, "deconstruct must return Array")
+		}
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(bo, "__oruby_case_equal", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.Funcall(self, "===", mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(1))
 
 	k := mrb.kernelModule
 	mrb.DefineMethodV(k, "class", func(mrb *MrbState, self Value) Value { return mrb.ObjClass(self).Value() }, ArgsNone())
@@ -189,6 +202,20 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 	return v
 }
 
+func (mrb *MrbState) inspectPush(b *RBasic) bool {
+	for _, x := range mrb.inspecting {
+		if x == b {
+			return false
+		}
+	}
+	mrb.inspecting = append(mrb.inspecting, b)
+	return true
+}
+
+func (mrb *MrbState) inspectPop() {
+	mrb.inspecting = mrb.inspecting[:len(mrb.inspecting)-1]
+}
+
 func objInspect(mrb *MrbState, self Value) Value {
 	b := self.basic()
 	if b == nil || b.iv.len() == 0 || self.Type() != MrbTTObject {
@@ -198,6 +225,10 @@ func objInspect(mrb *MrbState, self Value) Value {
 		}
 		return mrb.StrNewBytes(s)
 	}
+	if !mrb.inspectPush(b) {
+		return mrb.StrNew("#<" + mrb.ClassName(mrb.ObjClass(self)) + ":0x" + hexPtr(self.p) + " ...>")
+	}
+	defer mrb.inspectPop()
 	var sb strings.Builder
 	sb.WriteString("#<")
 	sb.WriteString(mrb.ClassName(mrb.ObjClass(self)))

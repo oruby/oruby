@@ -5,6 +5,7 @@ package pure
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -83,6 +84,44 @@ func (mrb *MrbState) initString() {
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "upcase", func(mrb *MrbState, self Value) Value { return mrb.StrNew(strings.ToUpper(self.String())) }, ArgsNone())
 	mrb.DefineMethodV(sc, "downcase", func(mrb *MrbState, self Value) Value { return mrb.StrNew(strings.ToLower(self.String())) }, ArgsNone())
+	mrb.DefineMethodV(sc, "upcase!", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+		}
+		orig := self.String()
+		up := strings.ToUpper(orig)
+		if up == orig {
+			return nilValue
+		}
+		self.str().b = []byte(up)
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "downcase!", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+		}
+		orig := self.String()
+		lo := strings.ToLower(orig)
+		if lo == orig {
+			return nilValue
+		}
+		self.str().b = []byte(lo)
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "chop", func(mrb *MrbState, self Value) Value {
+		b := self.str().b
+		if len(b) == 0 {
+			return mrb.StrNew("")
+		}
+		if len(b) >= 2 && b[len(b)-2] == '\r' && b[len(b)-1] == '\n' {
+			return mrb.StrNewBytes(b[:len(b)-2])
+		}
+		_, sz := utf8.DecodeLastRune(b)
+		return mrb.StrNewBytes(b[:len(b)-sz])
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "to_f", func(mrb *MrbState, self Value) Value {
+		return FloatValue(strToF(self.String()))
+	}, ArgsNone())
 	mrb.DefineMethodV(sc, "reverse", func(mrb *MrbState, self Value) Value {
 		r := []rune(self.String())
 		for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
@@ -146,9 +185,42 @@ func (mrb *MrbState) initString() {
 		}
 		return IntValue(n)
 	}, ArgsOpt(1))
-	mrb.DefineMethodV(sc, "[]", func(mrb *MrbState, self Value) Value {
+	aref := func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		r := []rune(self.String())
+		if len(a) == 1 && a[0].Type() == MrbTTRange {
+			rng := a[0].rng()
+			beg := int(rng.beg.Int())
+			if beg < 0 {
+				beg += len(r)
+			}
+			if beg < 0 || beg > len(r) {
+				return nilValue
+			}
+			if rng.end.IsNil() {
+				return mrb.StrNew(string(r[beg:]))
+			}
+			end := int(rng.end.Int())
+			if end < 0 {
+				end += len(r)
+			}
+			if !rng.excl {
+				end++
+			}
+			if end < beg {
+				return mrb.StrNew("")
+			}
+			if end > len(r) {
+				end = len(r)
+			}
+			return mrb.StrNew(string(r[beg:end]))
+		}
+		if len(a) == 1 && a[0].Type() == MrbTTString {
+			if strings.Contains(self.String(), a[0].String()) {
+				return mrb.StrNewBytes(a[0].str().b)
+			}
+			return nilValue
+		}
 		if len(a) == 0 || !a[0].IsInt() {
 			return nilValue
 		}
@@ -167,7 +239,17 @@ func (mrb *MrbState) initString() {
 			n = len(r) - i
 		}
 		return mrb.StrNew(string(r[i : i+n]))
-	}, ArgsArg(1, 1))
+	}
+	mrb.DefineMethodV(sc, "[]", aref, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "slice", aref, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "[]=", strAset, ArgsArg(2, 1))
+	mrb.DefineMethodV(sc, "capitalize", func(mrb *MrbState, self Value) Value {
+		r := []rune(strings.ToLower(self.String()))
+		if len(r) > 0 {
+			r = append([]rune(strings.ToUpper(string(r[0]))), r[1:]...)
+		}
+		return mrb.StrNew(string(r))
+	}, ArgsNone())
 	mrb.DefineMethodV(sc, "freeze", func(mrb *MrbState, self Value) Value { self.basic().frozen = true; return self }, ArgsNone())
 	mrb.DefineMethodV(sc, "dup", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes(self.str().b) }, ArgsNone())
 	mrb.DefineMethodV(sc, "each_char", func(mrb *MrbState, self Value) Value {
@@ -192,6 +274,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "index", func(mrb *MrbState, self Value) Value {
 		return strIndex(mrb, self, false)
 	}, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "rindex", strRindex, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "getbyte", func(mrb *MrbState, self Value) Value {
 		i := int(mrb.GetArgsFirst().Int())
 		b := self.str().b
@@ -341,6 +424,174 @@ func strSubReplace(mrb *MrbState, self Value) Value {
 		}
 	}
 	return mrb.StrNewBytes(out)
+}
+
+func strAset(mrb *MrbState, self Value) Value {
+	if self.basic().frozen {
+		return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+	}
+	a := mrb.GetArgs()
+	val := a[len(a)-1]
+	if val.Type() != MrbTTString {
+		return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(val))
+	}
+	rep := val.String()
+	s := self.String()
+	r := []rune(s)
+	var beg, end int
+	switch {
+	case len(a) == 2 && a[0].IsInt():
+		beg = int(a[0].Int())
+		if beg < 0 {
+			beg += len(r)
+		}
+		if beg < 0 || beg >= len(r) {
+			return mrb.Raisef(mrb.indexError, "index %d out of string", int(a[0].Int()))
+		}
+		end = beg + 1
+	case len(a) == 3 && a[0].IsInt() && a[1].IsInt():
+		beg = int(a[0].Int())
+		n := int(a[1].Int())
+		if beg < 0 {
+			beg += len(r)
+		}
+		if beg < 0 || beg > len(r) {
+			return mrb.Raisef(mrb.indexError, "index %d out of string", int(a[0].Int()))
+		}
+		if n < 0 {
+			return mrb.Raisef(mrb.indexError, "negative length %d", n)
+		}
+		end = beg + n
+		if end > len(r) {
+			end = len(r)
+		}
+	case len(a) == 2 && a[0].Type() == MrbTTRange:
+		rng := a[0].rng()
+		beg = int(rng.beg.Int())
+		if beg < 0 {
+			beg += len(r)
+		}
+		if beg < 0 || beg > len(r) {
+			return mrb.Raisef(mrb.rangeError, "%s out of range", mrb.inspectString(a[0]))
+		}
+		if rng.end.IsNil() {
+			end = len(r)
+		} else {
+			end = int(rng.end.Int())
+			if end < 0 {
+				end += len(r)
+			}
+			if !rng.excl {
+				end++
+			}
+			if end < beg {
+				end = beg
+			}
+			if end > len(r) {
+				end = len(r)
+			}
+		}
+	case len(a) == 2 && a[0].Type() == MrbTTString:
+		sub := a[0].String()
+		idx := strings.Index(s, sub)
+		if idx < 0 {
+			return mrb.Raise(mrb.indexError, "string not matched")
+		}
+		self.str().b = []byte(s[:idx] + rep + s[idx+len(sub):])
+		return val
+	default:
+		return mrb.Raise(mrb.typeError, "no implicit conversion into Integer")
+	}
+	self.str().b = []byte(string(r[:beg]) + rep + string(r[end:]))
+	return val
+}
+
+func strRindex(mrb *MrbState, self Value) Value {
+	a := mrb.GetArgs()
+	if a[0].Type() != MrbTTString {
+		return mrb.Raisef(mrb.typeError, "type mismatch: %s given", mrb.typeNameForError(a[0]))
+	}
+	sub := a[0].str().b
+	b := self.str().b
+	r := []rune(string(b))
+	off := len(r)
+	if len(a) > 1 {
+		off = int(a[1].Int())
+		if off < 0 {
+			off += len(r)
+		}
+		if off < 0 {
+			return nilValue
+		}
+		if off > len(r) {
+			off = len(r)
+		}
+	}
+	boff := len(string(r[:off]))
+	if len(sub) == 0 {
+		return IntValue(int64(off))
+	}
+	end := boff + len(sub)
+	if end > len(b) {
+		end = len(b)
+	}
+	idx := bytes.LastIndex(b[:end], sub)
+	if idx < 0 || idx > boff {
+		return nilValue
+	}
+	return IntValue(int64(utf8.RuneCount(b[:idx])))
+}
+
+func strToF(s string) float64 {
+	s = strings.TrimLeft(s, " \t\n\r\f\v")
+	if s == "" {
+		return 0.0
+	}
+	i := 0
+	if s[i] == '+' || s[i] == '-' {
+		i++
+	}
+	hasDigit := false
+	for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '_') {
+		if s[i] != '_' {
+			hasDigit = true
+		}
+		i++
+	}
+	if i < len(s) && s[i] == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
+		i++
+		for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '_') {
+			if s[i] != '_' {
+				hasDigit = true
+			}
+			i++
+		}
+	}
+	if !hasDigit {
+		return 0.0
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		j := i + 1
+		if j < len(s) && (s[j] == '+' || s[j] == '-') {
+			j++
+		}
+		expDigit := false
+		for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == '_') {
+			if s[j] != '_' {
+				expDigit = true
+			}
+			j++
+		}
+		if expDigit {
+			i = j
+		}
+	}
+	clean := strings.ReplaceAll(s[:i], "_", "")
+	f, err := strconv.ParseFloat(clean, 64)
+	if err != nil {
+		return 0.0
+	}
+	return f
 }
 
 // strJust is String#ljust/#rjust: pad to width characters with padstr

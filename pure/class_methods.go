@@ -42,6 +42,31 @@ func (mrb *MrbState) initModuleAndClass() {
 		return self
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "included", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
+	mrb.DefineMethodV(mc, "prepend", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		for i := len(args) - 1; i >= 0; i-- {
+			m := args[i]
+			if m.Type() != MrbTTModule {
+				return mrb.Raise(mrb.typeError, "wrong argument type (expected Module)")
+			}
+			if _, err := mrb.Funcall(m, "prepend_features", self); err != nil {
+				return mrb.RaiseError(err)
+			}
+			if _, err := mrb.Funcall(m, "prepended", self); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}, ArgsAny())
+	mrb.DefineMethodV(mc, "prepend_features", func(mrb *MrbState, self Value) Value {
+		t := mrb.GetArgsFirst()
+		if t.Type() != MrbTTClass && t.Type() != MrbTTModule && t.Type() != MrbTTSClass {
+			return mrb.Raise(mrb.typeError, "wrong argument type (expected Class or Module)")
+		}
+		mrb.PrependModule(t.class(), self.class())
+		return self
+	}, ArgsReq(1))
+	mrb.DefineMethodV(mc, "prepended", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
 	mrb.DefineMethodV(mc, "extended", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
 	mrb.DefineMethodV(mc, "include?", func(mrb *MrbState, self Value) Value {
 		m := mrb.GetArgsFirst().Class()

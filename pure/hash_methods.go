@@ -67,10 +67,62 @@ func (mrb *MrbState) initHash() {
 	}, ArgsReq(1))
 	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("has_key?")), SymbolValue(mrb.Intern("key?")))
 	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("include?")), SymbolValue(mrb.Intern("key?")))
+	hasVal := func(mrb *MrbState, self Value) Value {
+		target := mrb.GetArgsFirst()
+		found := false
+		var err error
+		self.hash().each(func(k, v Value) bool {
+			if v.Identical(target) {
+				found = true
+				return false
+			}
+			var r Value
+			r, err = mrb.Funcall(v, "==", target)
+			if err != nil {
+				return false
+			}
+			if r.Truthy() {
+				found = true
+				return false
+			}
+			return true
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(found)
+	}
+	mrb.DefineMethodV(hc, "value?", hasVal, ArgsReq(1))
+	mrb.DefineMethodV(hc, "has_value?", hasVal, ArgsReq(1))
 	mrb.DefineMethodV(hc, "__delete", func(mrb *MrbState, self Value) Value {
 		v, _ := self.hash().delete(mrb, mrb.GetArgsFirst())
 		return v
 	}, ArgsReq(1))
+	mrb.DefineMethodV(hc, "shift", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+		}
+		h := self.hash()
+		var fk, fv Value
+		found := false
+		h.each(func(k, v Value) bool {
+			fk, fv = k, v
+			found = true
+			return false
+		})
+		if !found {
+			if h.defProc != nil {
+				v, err := mrb.CallProc(h.defProc, h.defProc.Value(), []Value{self, nilValue}, nil)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			}
+			return h.ifnone
+		}
+		h.delete(mrb, fk)
+		return mrb.aryValue([]Value{fk, fv})
+	}, ArgsNone())
 	mrb.DefineMethodV(hc, "__merge", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
 			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
@@ -119,6 +171,10 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodV(hc, "to_h", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(hc, "to_hash", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	inspect := func(mrb *MrbState, self Value) Value {
+		if !mrb.inspectPush(self.basic()) {
+			return mrb.StrNew("{...}")
+		}
+		defer mrb.inspectPop()
 		var sb strings.Builder
 		sb.WriteByte('{')
 		first := true

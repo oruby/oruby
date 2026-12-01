@@ -187,10 +187,19 @@ func (mrb *MrbState) initArray() {
 			sep = a[0].String()
 		}
 		var sb strings.Builder
+		var seen []*RArray
 		var join func(v Value) error
 		first := true
 		join = func(v Value) error {
-			for _, e := range v.ary().a {
+			ary := v.ary()
+			for _, s := range seen {
+				if s == ary {
+					return mrb.errorf(mrb.argumentError, "recursive array join")
+				}
+			}
+			seen = append(seen, ary)
+			defer func() { seen = seen[:len(seen)-1] }()
+			for _, e := range ary.a {
 				if e.Type() == MrbTTArray {
 					if err := join(e); err != nil {
 						return err
@@ -215,15 +224,15 @@ func (mrb *MrbState) initArray() {
 		return mrb.StrNew(sb.String())
 	}, ArgsOpt(1))
 	inspect := func(mrb *MrbState, self Value) Value {
+		if !mrb.inspectPush(self.basic()) {
+			return mrb.StrNew("[...]")
+		}
+		defer mrb.inspectPop()
 		var sb strings.Builder
 		sb.WriteByte('[')
 		for i, e := range self.ary().a {
 			if i > 0 {
 				sb.WriteString(", ")
-			}
-			if e.Identical(self) {
-				sb.WriteString("[...]")
-				continue
 			}
 			s, err := mrb.Inspect(e)
 			if err != nil {
@@ -295,32 +304,113 @@ func (mrb *MrbState) initArray() {
 		}
 		return mrb.aryValue(out)
 	}, ArgsNone())
+	mrb.DefineMethodV(ac, "reverse!", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Array")
+		}
+		a := self.ary().a
+		for i, j := 0, len(a)-1; i < j; i, j = i+1, j-1 {
+			a[i], a[j] = a[j], a[i]
+		}
+		return self
+	}, ArgsNone())
 	mrb.DefineMethodV(ac, "sort", func(mrb *MrbState, self Value) Value {
 		out := append([]Value(nil), self.ary().a...)
-		blk := mrb.GetArgsBlock()
-		var ferr error
-		sort.SliceStable(out, func(i, j int) bool {
-			if ferr != nil {
-				return false
-			}
-			var r Value
-			if blk.IsNil() {
-				r, ferr = mrb.Funcall(out[i], "<=>", out[j])
-			} else {
-				r, ferr = mrb.Yield(blk, out[i], out[j])
-			}
-			if ferr == nil && r.IsNil() {
-				ferr = mrb.errorf(mrb.argumentError, "comparison of %s with %s failed",
-					mrb.ClassName(mrb.ObjClass(out[i])), mrb.inspectString(out[j]))
-			}
-			return r.Int() < 0
-		})
-		if ferr != nil {
-			return mrb.RaiseError(ferr)
+		if err := mrb.arySortSlice(out, mrb.GetArgsBlock()); err != nil {
+			return mrb.RaiseError(err)
 		}
 		return mrb.aryValue(out)
 	}, ArgsNone())
+	mrb.DefineMethodV(ac, "sort!", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Array")
+		}
+		if err := mrb.arySortSlice(self.ary().a, mrb.GetArgsBlock()); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
+	}, ArgsNone())
 	mrb.DefineMethodV(ac, "dup", func(mrb *MrbState, self Value) Value { return mrb.AryNewFrom(self.ary().a) }, ArgsNone())
+	mrb.DefineMethodV(ac, "concat", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Array")
+		}
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			return self
+		}
+		var add []Value
+		for _, a := range args {
+			v, err := mrb.convertType(a, MrbTTArray, "Array", "to_ary")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			add = append(add, v.ary().a...)
+		}
+		ary := self.ary()
+		ary.a = aryCat(ary.a, add)
+		return self
+	}, ArgsAny())
+	mrb.DefineMethodV(ac, "index", func(mrb *MrbState, self Value) Value {
+		return mrb.aryIndex(self, false)
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "rindex", func(mrb *MrbState, self Value) Value {
+		return mrb.aryIndex(self, true)
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "*", func(mrb *MrbState, self Value) Value {
+		arg := mrb.GetArgsFirst()
+		if arg.Type() == MrbTTString {
+			v, err := mrb.Funcall(self, "join", arg)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		iv, err := mrb.convertType(arg, MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		n := iv.Int()
+		if n < 0 {
+			return mrb.Raise(mrb.argumentError, "negative argument")
+		}
+		a := self.ary().a
+		if n == 0 || len(a) == 0 {
+			return mrb.AryNew()
+		}
+		out := make([]Value, 0, int(n)*len(a))
+		for i := int64(0); i < n; i++ {
+			out = append(out, a...)
+		}
+		return mrb.aryValue(out)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "clear", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Array")
+		}
+		self.ary().a = self.ary().a[:0]
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "delete_at", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Array")
+		}
+		iv, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		ary := self.ary()
+		i := int(iv.Int())
+		if i < 0 {
+			i += len(ary.a)
+		}
+		if i < 0 || i >= len(ary.a) {
+			return nilValue
+		}
+		v := ary.a[i]
+		ary.a = append(ary.a[:i], ary.a[i+1:]...)
+		return v
+	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "__svalue", func(mrb *MrbState, self Value) Value {
 		return arySvalue(self)
 	}, ArgsNone())
@@ -350,6 +440,70 @@ func (mrb *MrbState) initArray() {
 		}
 		return SymbolValue(mrb.Intern("send"))
 	}, ArgsReq(1))
+}
+
+func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
+	var ferr error
+	sort.SliceStable(out, func(i, j int) bool {
+		if ferr != nil {
+			return false
+		}
+		var r Value
+		if blk.IsNil() {
+			r, ferr = mrb.Funcall(out[i], "<=>", out[j])
+		} else {
+			r, ferr = mrb.Yield(blk, out[i], out[j])
+		}
+		if ferr == nil && r.IsNil() {
+			ferr = mrb.errorf(mrb.argumentError, "comparison of %s with %s failed",
+				mrb.ClassName(mrb.ObjClass(out[i])), mrb.inspectString(out[j]))
+		}
+		return r.Int() < 0
+	})
+	return ferr
+}
+
+func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
+	args := mrb.GetArgs()
+	blk := mrb.GetArgsBlock()
+	a := self.ary().a
+	if len(args) > 0 {
+		target := args[0]
+		for k := 0; k < len(a); k++ {
+			i := k
+			if rev {
+				i = len(a) - 1 - k
+			}
+			if a[i].Identical(target) {
+				return IntValue(int64(i))
+			}
+			r, err := mrb.Funcall(a[i], "==", target)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if r.Truthy() {
+				return IntValue(int64(i))
+			}
+		}
+		return nilValue
+	}
+	if blk.IsNil() {
+		return mrb.Raise(mrb.notImpError, "Enumerator is not ported yet")
+	}
+	for k := 0; k < len(a); k++ {
+		i := k
+		if rev {
+			i = len(a) - 1 - k
+		}
+		r, err := mrb.Yield(blk, a[i])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if r.Truthy() {
+			return IntValue(int64(i))
+		}
+	}
+	return nilValue
 }
 
 func arySvalue(self Value) Value {

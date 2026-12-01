@@ -29,19 +29,8 @@ func (mrb *MrbState) initRange() {
 		}
 		return self
 	}, ArgsNone())
-	mrb.DefineMethodV(rc, "to_a", func(mrb *MrbState, self Value) Value {
-		r := self.rng()
-		end := r.end.Int()
-		if r.excl {
-			end--
-		}
-		var out []Value
-		for i := r.beg.Int(); i <= end; i++ {
-			out = append(out, IntValue(i))
-		}
-		return mrb.aryValue(out)
-	}, ArgsNone())
 	mrb.DefineMethodV(rc, "include?", rangeInclude, ArgsReq(1))
+	mrb.DefineMethodV(rc, "member?", rangeInclude, ArgsReq(1))
 	mrb.DefineMethodV(rc, "===", rangeInclude, ArgsReq(1))
 	inspect := func(mrb *MrbState, self Value) Value {
 		r := self.rng()

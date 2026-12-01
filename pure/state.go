@@ -27,6 +27,7 @@ type MrbState struct {
 	// differently (a constant set, a module included); GETCONST caches
 	// compare it.
 	constSerial uint32
+	inspecting  []*RBasic
 
 	basicObjectClass *RClass
 	objectClass      *RClass

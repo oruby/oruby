@@ -5,7 +5,17 @@ package pure
 
 func (mrb *MrbState) initProc() {
 	pc := mrb.procClass
+	mrb.DefineClassMethodV(pc, "new", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
+		}
+		return blk
+	}, ArgsAny())
 	call := func(mrb *MrbState, self Value) Value {
+		if self.Type() != MrbTTProc {
+			return mrb.Raise(mrb.typeError, "wrong argument type (expected Proc)")
+		}
 		p := self.proc()
 		var blk *RProc
 		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {

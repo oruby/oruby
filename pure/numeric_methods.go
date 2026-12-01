@@ -115,6 +115,9 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(ic, "abs", func(mrb *MrbState, self Value) Value {
 		return mrb.bigValue(new(big.Int).Abs(toBig(self)))
 	}, ArgsNone())
+	mrb.DefineMethodV(ic, "round", func(mrb *MrbState, self Value) Value { return intRound(mrb, self, 0) }, ArgsOpt(1))
+	mrb.DefineMethodV(ic, "floor", func(mrb *MrbState, self Value) Value { return intRound(mrb, self, -1) }, ArgsOpt(1))
+	mrb.DefineMethodV(ic, "ceil", func(mrb *MrbState, self Value) Value { return intRound(mrb, self, 1) }, ArgsOpt(1))
 
 	mrb.DefineMethodV(fc, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(FloatToS(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(fc, "inspect", func(mrb *MrbState, self Value) Value { return mrb.StrNew(FloatToS(self.Float())) }, ArgsNone())
@@ -132,7 +135,12 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(fc, "ceil", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Ceil(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(fc, "round", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Round(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(nc, "infinite?", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
+	mrb.DefineMethodV(nc, "finite?", func(mrb *MrbState, self Value) Value { return trueValue }, ArgsNone())
 	mrb.DefineMethodV(fc, "nan?", func(mrb *MrbState, self Value) Value { return BoolValue(math.IsNaN(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "finite?", func(mrb *MrbState, self Value) Value {
+		f := self.Float()
+		return BoolValue(!math.IsNaN(f) && !math.IsInf(f, 0))
+	}, ArgsNone())
 	mrb.DefineMethodV(fc, "infinite?", func(mrb *MrbState, self Value) Value {
 		f := self.Float()
 		switch {
@@ -386,3 +394,46 @@ func intToS(mrb *MrbState, self Value) Value {
 }
 
 func floatToI(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Trunc(self.Float())) }
+
+func intRound(mrb *MrbState, self Value, mode int) Value {
+	a := mrb.GetArgs()
+	if len(a) == 0 {
+		return self
+	}
+	nd, err := mrb.convertType(a[0], MrbTTInteger, "Integer", "to_int")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	n := nd.Int()
+	if n >= 0 {
+		return self
+	}
+	pow := new(big.Int).Exp(big.NewInt(10), big.NewInt(-n), nil)
+	x := toBig(self)
+	q, r := new(big.Int), new(big.Int)
+	q.QuoRem(x, pow, r)
+	if r.Sign() == 0 {
+		return self
+	}
+	switch mode {
+	case -1: // floor
+		if x.Sign() < 0 {
+			q.Sub(q, big.NewInt(1))
+		}
+	case 1: // ceil
+		if x.Sign() > 0 {
+			q.Add(q, big.NewInt(1))
+		}
+	default: // round half away from zero
+		absR := new(big.Int).Abs(r)
+		absR.Lsh(absR, 1)
+		if absR.Cmp(pow) >= 0 {
+			if x.Sign() >= 0 {
+				q.Add(q, big.NewInt(1))
+			} else {
+				q.Sub(q, big.NewInt(1))
+			}
+		}
+	}
+	return mrb.bigValue(q.Mul(q, pow))
+}

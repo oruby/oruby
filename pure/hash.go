@@ -99,6 +99,10 @@ func newHashCap(mrb *MrbState, n int) *RHash {
 func (mrb *MrbState) HashNew() Value { return newHash(mrb).Value() }
 
 func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
+	return mrb.keyOfSeen(k, nil)
+}
+
+func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 	switch kt := k.Type(); kt {
 	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger:
 		return hashKey{tt: kt, n: k.n}, true
@@ -113,10 +117,17 @@ func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
 	case MrbTTBigInt:
 		return hashKey{tt: kt, s: k.bigint().b.String()}, true
 	case MrbTTArray:
+		ary := k.ary()
+		for _, s := range seen {
+			if s == ary {
+				return hashKey{tt: MrbTTObject, p: k.p}, false
+			}
+		}
+		seen = append(seen, ary)
 		// structural key for arrays of plain values
 		var sb []byte
-		for _, e := range k.ary().a {
-			ek, ok := mrb.keyOf(e)
+		for _, e := range ary.a {
+			ek, ok := mrb.keyOfSeen(e, seen)
 			if !ok {
 				return hashKey{tt: MrbTTObject, p: k.p}, false
 			}

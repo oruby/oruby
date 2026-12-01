@@ -365,35 +365,57 @@ func (mrb *MrbState) DefineModuleFunctionV(c *RClass, name string, f MrbFuncV, a
 	mrb.DefineMethodRaw(c, mrb.Intern(name), Method{Func: f, Aspec: aspec, Vis: VisPrivate})
 }
 
+const (
+	classIsOrigin    uint32 = 1 << 0
+	classIsPrepended uint32 = 1 << 1
+)
+
+func originClass(c *RClass) *RClass {
+	if c.flags&classIsPrepended != 0 {
+		for k := c.super; k != nil; k = k.super {
+			if k.flags&classIsOrigin != 0 {
+				return k
+			}
+		}
+	}
+	return c
+}
+
 // DefineMethodRaw adds m to c's method table (mrb_define_method_raw).
 func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
-	if c.mt == nil {
-		c.mt = newMethodTable()
+	orig := originClass(c)
+	if orig.mt == nil {
+		orig.mt = newMethodTable()
 	}
 	if m.name == 0 {
 		m.name = mid
 	}
-	c.mt.m[mid] = m
+	orig.mt.m[mid] = m
 	mrb.methodsChanged(c)
 }
 
 // RemoveMethod deletes mid from c's own table, so the lookup goes on to the
 // ancestors (mrb_remove_method).
 func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
-	if m, ok := c.mt.m[mid]; !ok || m.undef {
+	orig := originClass(c)
+	if orig.mt == nil {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
-	delete(c.mt.m, mid)
+	if m, ok := orig.mt.m[mid]; !ok || m.undef {
+		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
+	}
+	delete(orig.mt.m, mid)
 	mrb.methodsChanged(c)
 	return nil
 }
 
 // UndefMethod makes mid undefined in c (mrb_undef_method_id).
 func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
-	if c.mt == nil {
-		c.mt = newMethodTable()
+	orig := originClass(c)
+	if orig.mt == nil {
+		orig.mt = newMethodTable()
 	}
-	c.mt.m[mid] = Method{undef: true}
+	orig.mt.m[mid] = Method{undef: true}
 	mrb.methodsChanged(c)
 }
 
@@ -450,9 +472,30 @@ func (mrb *MrbState) RespondTo(v Value, mid MrbSym) bool {
 // IncludeModule inserts m (and the modules it includes) above c
 // (mrb_include_module).
 func (mrb *MrbState) IncludeModule(c, m *RClass) {
-	ins := c
+	mrb.includeModuleAt(c, originClass(c), m)
+}
+
+// PrependModule inserts m (and the modules it includes/prepends) before c
+// (mrb_prepend_module).
+func (mrb *MrbState) PrependModule(c, m *RClass) {
+	if c.flags&classIsPrepended == 0 {
+		orig := mrb.allocClass(MrbTTIClass, c, c.super)
+		orig.mt = c.mt
+		orig.iv = c.iv
+		orig.flags |= classIsOrigin
+		c.mt = newMethodTable()
+		c.flags |= classIsPrepended
+		c.super = orig
+	}
+	mrb.includeModuleAt(c, c, m)
+}
+
+func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 	var mods []*RClass
 	for k := m; k != nil; k = k.super {
+		if k.flags&classIsPrepended != 0 {
+			continue
+		}
 		if k.tt == MrbTTIClass {
 			mods = append(mods, k.c)
 		} else if k.tt == MrbTTModule {
@@ -494,6 +537,9 @@ func (mrb *MrbState) IsKindOf(v Value, c *RClass) bool {
 func (mrb *MrbState) Ancestors(c *RClass) []*RClass {
 	var r []*RClass
 	for k := c; k != nil; k = k.super {
+		if k.flags&classIsPrepended != 0 {
+			continue
+		}
 		switch k.tt {
 		case MrbTTIClass:
 			r = append(r, k.c)

@@ -690,6 +690,22 @@ t("Math.acosh(0.5)") { Math.acosh(0.5) }
 t("Math.log(0)") { Math.log(0) }
 t("Math.sqrt(nan)") { Math.sqrt(Float::NAN).nan? }
 `, "10.digits(1e30) = [10]\n(-1).digits(1) raised Math::DomainError: out of domain\n(-1).digits(-2) raised Math::DomainError: out of domain\nMath = [3142, 2718, 4.0, 3.0, 0.0, 1.0, 0.0, 1.0, 1.0, 3.0, 4.0, 3.0, 5.0, 0.0, [0.75, 4], 12.0]\nMath.sqrt(-1) raised Math::DomainError: Numerical argument is out of domain - sqrt\nMath.log(-1) raised Math::DomainError: Numerical argument is out of domain - log\nMath.acos(2) raised Math::DomainError: Numerical argument is out of domain - acos\nMath.acosh(0.5) raised Math::DomainError: Numerical argument is out of domain - acosh\nMath.log(0) = -Infinity\nMath.sqrt(nan) = true\n"},
+	{"prepend", `
+module P1; def f = "P1>" + super; end
+module P2; def f = "P2>" + super; end
+module Inc; def f = "Inc>" + super; end
+class Base; def f = "Base"; end
+class C < Base
+  include Inc
+  prepend P1, P2
+  def f = "C>" + super
+  def g = "g"
+end
+p C.ancestors.first(6)
+p C.new.f, C.new.g
+module P1; def g = "P1g>" + super; end
+p C.new.g
+`, "[P1, P2, C, Inc, Base, Object]\n\"P1>P2>C>Inc>Base\"\n\"g\"\n\"P1g>g\"\n"},
 	{"fib", `def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(20)`, "6765\n"},
 	{"literals", `p 1, -3, 300, 70000, 1.5, 1e100, :s, "a\n", nil, true, [1, [2]], {a: 1, "b" => 2}, 1..3`,
 		"1\n-3\n300\n70000\n1.5\n1.0e+100\n:s\n\"a\\n\"\nnil\ntrue\n[1, [2]]\n{a: 1, \"b\" => 2}\n1..3\n"},

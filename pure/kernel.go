@@ -27,6 +27,9 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "proc", kernelLambda, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "format", kernelFormat, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "sprintf", kernelFormat, ArgsAny())
+	mrb.DefineModuleFunctionV(k, "__ENCODING__", func(mrb *MrbState, self Value) Value {
+		return mrb.StrNew("UTF-8")
+	}, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "__method_recursive?", kernelMethodRecursiveP, ArgsArg(1, 1))
 	mr := mrb.Intern("__method_recursive?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
@@ -34,6 +37,46 @@ func (mrb *MrbState) initKernel() {
 		m.needsFrame = true
 		mrb.DefineMethodRaw(c, mr, m)
 	}
+	mrb.DefineMethodV(k, "__oruby_rescue_splat", kernelOrubyRescueSplat, ArgsReq(1))
+}
+
+func kernelOrubyRescueSplat(mrb *MrbState, self Value) Value {
+	exc := mrb.GetArgsFirst()
+	if exc.Type() == MrbTTBreak {
+		return falseValue
+	}
+	var cands []Value
+	switch {
+	case self.Type() == MrbTTArray:
+		cands = self.ary().a
+	case self.IsNil():
+	case mrb.RespondTo(self, mrb.Intern("to_a")):
+		a, err := mrb.Funcall(self, "to_a")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if a.Type() == MrbTTArray {
+			cands = a.ary().a
+		} else {
+			cands = []Value{self}
+		}
+	default:
+		cands = []Value{self}
+	}
+	for _, cand := range cands {
+		t := cand.Type()
+		if t != MrbTTClass && t != MrbTTModule && t != MrbTTSClass {
+			return mrb.Raise(mrb.typeError, "class or module required for rescue clause")
+		}
+		r, err := mrb.Funcall(cand, "===", exc)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if r.Truthy() {
+			return trueValue
+		}
+	}
+	return falseValue
 }
 
 func kernelMethodRecursiveP(mrb *MrbState, self Value) Value {
