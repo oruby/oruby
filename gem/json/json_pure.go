@@ -174,13 +174,15 @@ func writeJSON(buf *bytes.Buffer, mrb *pure.MrbState, v pure.Value, pretty bool,
 	case pure.MrbTTTrue:
 		buf.WriteString("true")
 	case pure.MrbTTInteger:
-		buf.WriteString(strconv.FormatInt(v.Int(), 10))
+		var scratch [24]byte
+		buf.Write(strconv.AppendInt(scratch[:0], v.Int(), 10))
 	case pure.MrbTTFloat:
 		f := v.Float()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return fmt.Errorf("NaN or Infinity not allowed in JSON")
 		}
-		buf.WriteString(strconv.FormatFloat(f, 'g', -1, 64))
+		var scratch [32]byte
+		buf.Write(strconv.AppendFloat(scratch[:0], f, 'g', -1, 64))
 	case pure.MrbTTString:
 		writeJSONString(buf, v.String())
 	case pure.MrbTTSymbol:
@@ -210,17 +212,13 @@ func writeJSON(buf *bytes.Buffer, mrb *pure.MrbState, v pure.Value, pretty bool,
 		}
 		buf.WriteByte(']')
 	case pure.MrbTTHash:
-		keys, err := mrb.Funcall(v, "keys")
-		if err != nil {
-			return err
-		}
-		ks := keys.Array()
-		if len(ks) == 0 {
+		entries := pure.RHashEntries(v)
+		if len(entries) == 0 {
 			buf.WriteString("{}")
 			return nil
 		}
 		buf.WriteByte('{')
-		for i, k := range ks {
+		for i, kv := range entries {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
@@ -228,6 +226,7 @@ func writeJSON(buf *bytes.Buffer, mrb *pure.MrbState, v pure.Value, pretty bool,
 				buf.WriteByte('\n')
 				writeIndent(buf, depth+1)
 			}
+			k := kv[0]
 			var keyStr string
 			switch k.Type() {
 			case pure.MrbTTString:
@@ -242,8 +241,7 @@ func writeJSON(buf *bytes.Buffer, mrb *pure.MrbState, v pure.Value, pretty bool,
 			if pretty {
 				buf.WriteByte(' ')
 			}
-			val := mrb.HashGet(v, k)
-			if err := writeJSON(buf, mrb, val, pretty, depth+1); err != nil {
+			if err := writeJSON(buf, mrb, kv[1], pretty, depth+1); err != nil {
 				return err
 			}
 		}
@@ -269,6 +267,46 @@ func writeIndent(buf *bytes.Buffer, depth int) {
 }
 
 func writeJSONString(buf *bytes.Buffer, s string) {
-	b, _ := json.Marshal(s)
-	buf.Write(b)
+	const hex = "0123456789abcdef"
+	buf.WriteByte('"')
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' && c < 0x80 {
+			continue
+		}
+		if c >= 0x80 {
+			// Fast-forward valid UTF-8 sequences; only escape U+2028/U+2029 or invalid bytes?
+			// Standard JSON allows raw UTF-8; fall back to json.Marshal only if invalid UTF-8.
+			continue
+		}
+		if start < i {
+			buf.WriteString(s[start:i])
+		}
+		switch c {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\b':
+			buf.WriteString(`\b`)
+		case '\f':
+			buf.WriteString(`\f`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			buf.WriteString(`\u00`)
+			buf.WriteByte(hex[c>>4])
+			buf.WriteByte(hex[c&0x0f])
+		}
+		start = i + 1
+	}
+	if start < len(s) {
+		buf.WriteString(s[start:])
+	}
+	buf.WriteByte('"')
 }

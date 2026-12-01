@@ -4,14 +4,18 @@
 package pure
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"sync"
 )
 
 // MrbState is an interpreter (struct mrb_state). It is not goroutine-safe.
 type MrbState struct {
 	*SymbolTable
+	mu   sync.Mutex
+	orbs []*OrbFile
 
 	c, rootC *Context
 	exc      *RBasic // pending exception or RBreak
@@ -41,6 +45,7 @@ type MrbState struct {
 	floatClass       *RClass
 	integerClass     *RClass
 	numericClass     *RClass
+	rationalClass    *RClass
 	trueClass        *RClass
 	falseClass       *RClass
 	nilClass         *RClass
@@ -157,6 +162,14 @@ func (mrb *MrbState) EIndexError() *RClass { return mrb.indexError }
 
 func (mrb *MrbState) EKeyError() *RClass { return mrb.keyError }
 
+func (mrb *MrbState) Lock()   { mrb.mu.Lock() }
+func (mrb *MrbState) Unlock() { mrb.mu.Unlock() }
+
+func (mrb *MrbState) GoContext() context.Context       { return context.Background() }
+func (mrb *MrbState) SignalWake() <-chan struct{}      { return nil }
+func (mrb *MrbState) ContextErr(context.Context) error { return nil }
+func (mrb *MrbState) CheckSignals() error              { return nil }
+
 func (mrb *MrbState) EFrozenError() *RClass { return mrb.frozenError }
 
 func (mrb *MrbState) ENotImpError() *RClass { return mrb.notImpError }
@@ -204,6 +217,12 @@ func (mrb *MrbState) Value(x any) Value {
 		return mrb.StrNew(v)
 	case []byte:
 		return mrb.StrNewBytes(v)
+	case []int:
+		vals := make([]Value, len(v))
+		for i, n := range v {
+			vals[i] = IntValue(int64(n))
+		}
+		return mrb.aryValue(vals)
 	case []string:
 		vals := make([]Value, len(v))
 		for i, s := range v {

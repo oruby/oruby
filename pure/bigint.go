@@ -72,3 +72,22 @@ func (mrb *MrbState) bigArith(op Opcode, x, y *big.Int) Value {
 	}
 	return mrb.bigValue(z)
 }
+
+// Int64Value wraps an int64 as an Integer Value.
+func (mrb *MrbState) Int64Value(n int64) Value {
+	return IntValue(n)
+}
+
+// AsInt64 extracts an int64 from an Integer Value.
+func (mrb *MrbState) AsInt64(v Value) (int64, error) {
+	switch v.Type() {
+	case MrbTTInteger:
+		return v.Int(), nil
+	case MrbTTBigInt:
+		if v.bigint().b.IsInt64() {
+			return v.bigint().b.Int64(), nil
+		}
+		return 0, ERangeError("bignum too big to convert into `int64'")
+	}
+	return 0, ETypeError("no implicit conversion of %s into Integer", mrb.typeNameForError(v))
+}

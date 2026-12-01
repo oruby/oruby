@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 func init() {
-	oruby.LazyGem("http", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("http", func(mrb *rt.MrbState) interface{} {
 		httpMod := mrb.DefineModule("HTTP")
 
 		// Module methods
@@ -24,7 +24,7 @@ func init() {
 
 		// HTTP::Response class
 		respClass := httpMod.DefineClassUnder("Response", mrb.ObjectClass())
-		oruby.MrbSetInstanceTT(respClass, oruby.MrbTTCData)
+		rt.MrbSetInstanceTT(respClass, rt.MrbTTCData)
 		respClass.DefineMethod("initialize", mrbRespInitialize, mrb.ArgsArg(1, 2))
 		respClass.DefineMethod("status", mrbRespStatus, mrb.ArgsNone())
 		respClass.DefineMethod("headers", mrbRespHeaders, mrb.ArgsNone())
@@ -33,7 +33,7 @@ func init() {
 
 		// HTTP::Request class
 		reqClass := httpMod.DefineClassUnder("Request", mrb.ObjectClass())
-		oruby.MrbSetInstanceTT(reqClass, oruby.MrbTTCData)
+		rt.MrbSetInstanceTT(reqClass, rt.MrbTTCData)
 		reqClass.DefineMethod("method", mrbReqMethod, mrb.ArgsNone())
 		reqClass.DefineMethod("path", mrbReqPath, mrb.ArgsNone())
 		reqClass.DefineMethod("query", mrbReqQuery, mrb.ArgsNone())
@@ -43,7 +43,7 @@ func init() {
 
 		// HTTP::Server class
 		serverClass := httpMod.DefineClassUnder("Server", mrb.ObjectClass())
-		oruby.MrbSetInstanceTT(serverClass, oruby.MrbTTCData)
+		rt.MrbSetInstanceTT(serverClass, rt.MrbTTCData)
 		serverClass.DefineMethod("initialize", mrbServerInitialize, mrb.ArgsOpt(1))
 		serverClass.DefineMethod("handle", mrbServerHandle, mrb.ArgsReq(1))
 		serverClass.DefineMethod("mount", mrbServerMount, mrb.ArgsReq(2))
@@ -75,24 +75,24 @@ type ResponseData struct {
 
 // Server wraps Go net/http.Server for ORuby
 type Server struct {
-	mrb      *oruby.MrbState
+	mrb      *rt.MrbState
 	addr     string
 	mux      *http.ServeMux
 	server   *http.Server
 	listener net.Listener
 	mu       sync.Mutex
 	running  bool
-	handlers []oruby.Value
+	handlers []rt.Value
 }
 
-func mrbServerInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbServerInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	addr := ":8080"
 	if args.Len() > 0 {
 		arg := args.Item(0)
-		if arg.Type() == oruby.MrbTTInteger {
+		if arg.Type() == rt.MrbTTInteger {
 			addr = fmt.Sprintf(":%d", arg.Int())
-		} else if arg.Type() == oruby.MrbTTString {
+		} else if arg.Type() == rt.MrbTTString {
 			addr = arg.String()
 			if !strings.Contains(addr, ":") {
 				addr = ":" + addr
@@ -110,7 +110,7 @@ func mrbServerInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func mrbServerHandle(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbServerHandle(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	srv, ok := mrb.DataGetInterface(self).(*Server)
 	if !ok || srv == nil {
 		return mrb.Raise(mrb.ERuntimeError(), "HTTP::Server is uninitialized")
@@ -150,14 +150,14 @@ func mrbServerHandle(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		reqKlass := srv.mrb.ClassGetUnder(srv.mrb.ModuleGet("HTTP"), "Request")
 		reqVal := srv.mrb.DataWrapInterface(reqKlass, reqData).Value()
 
-		resVal := srv.mrb.YieldArgv(block, reqVal)
+		resVal, _ := rt.Yield1(srv.mrb, block, reqVal)
 		writeHTTPResponse(srv.mrb, w, resVal)
 	})
 
 	return self
 }
 
-func mrbServerMount(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbServerMount(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	srv, ok := mrb.DataGetInterface(self).(*Server)
 	if !ok || srv == nil {
 		return mrb.Raise(mrb.ERuntimeError(), "HTTP::Server is uninitialized")
@@ -196,7 +196,7 @@ func (s *Server) ensureListener() error {
 	return nil
 }
 
-func mrbServerStart(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbServerStart(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	srv, ok := mrb.DataGetInterface(self).(*Server)
 	if !ok || srv == nil {
 		return mrb.Raise(mrb.ERuntimeError(), "HTTP::Server is uninitialized")
@@ -213,7 +213,7 @@ func mrbServerStart(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func mrbServerStartAsync(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbServerStartAsync(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	srv, ok := mrb.DataGetInterface(self).(*Server)
 	if !ok || srv == nil {
 		return mrb.Raise(mrb.ERuntimeError(), "HTTP::Server is uninitialized")
@@ -230,7 +230,7 @@ func mrbServerStartAsync(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func mrbServerStop(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbServerStop(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	srv, ok := mrb.DataGetInterface(self).(*Server)
 	if !ok || srv == nil {
 		return mrb.Raise(mrb.ERuntimeError(), "HTTP::Server is uninitialized")
@@ -248,7 +248,7 @@ func mrbServerStop(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func mrbServerPort(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbServerPort(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	srv, ok := mrb.DataGetInterface(self).(*Server)
 	if !ok || srv == nil {
 		return mrb.Raise(mrb.ERuntimeError(), "HTTP::Server is uninitialized")
@@ -259,13 +259,13 @@ func mrbServerPort(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 
 	if srv.listener != nil {
 		if tcpAddr, ok := srv.listener.Addr().(*net.TCPAddr); ok {
-			return mrb.FixnumValue(tcpAddr.Port)
+			return rt.MrbFixnumValue(tcpAddr.Port)
 		}
 	}
 	return mrb.NilValue()
 }
 
-func mrbServerAddr(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbServerAddr(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	srv, ok := mrb.DataGetInterface(self).(*Server)
 	if !ok || srv == nil {
 		return mrb.Raise(mrb.ERuntimeError(), "HTTP::Server is uninitialized")
@@ -280,10 +280,11 @@ func mrbServerAddr(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(srv.addr)
 }
 
-func writeHTTPResponse(mrb *oruby.MrbState, w http.ResponseWriter, res oruby.Value) {
-	if exc := mrb.Exc(); exc != nil {
+func writeHTTPResponse(mrb *rt.MrbState, w http.ResponseWriter, res rt.Value) {
+	if mrb.HasExc() {
+		exc := mrb.Exc()
 		w.WriteHeader(http.StatusInternalServerError)
-		msg, _ := mrb.Funcall(exc.Value(), oruby.Sym_inspect)
+		msg, _ := rt.Funcall(mrb, exc.Value(), "inspect")
 		_, _ = w.Write([]byte("Internal Server Error: " + mrb.String(msg)))
 		mrb.ExcClear()
 		return
@@ -294,14 +295,14 @@ func writeHTTPResponse(mrb *oruby.MrbState, w http.ResponseWriter, res oruby.Val
 		return
 	}
 
-	if res.Type() == oruby.MrbTTException {
+	if res.Type() == rt.MrbTTException {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("Internal Server Error: " + mrb.String(res)))
 		return
 	}
 
 	// 1. String: text/plain 200 OK
-	if res.Type() == oruby.MrbTTString {
+	if res.Type() == rt.MrbTTString {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(res.String()))
@@ -323,19 +324,19 @@ func writeHTTPResponse(mrb *oruby.MrbState, w http.ResponseWriter, res oruby.Val
 	}
 
 	// 3. Rack style: [status, headers, body]
-	if res.Type() == oruby.MrbTTArray && oruby.RArrayLen(res) >= 3 {
+	if res.Type() == rt.MrbTTArray && rt.RArrayLen(res) >= 3 {
 		statusVal := mrb.AryRef(res, 0)
 		headersVal := mrb.AryRef(res, 1)
 		bodyVal := mrb.AryRef(res, 2)
 
 		status := http.StatusOK
-		if statusVal.Type() == oruby.MrbTTInteger {
-			status = statusVal.Int()
+		if statusVal.Type() == rt.MrbTTInteger {
+			status = rt.MrbFixnum(statusVal)
 		}
 
-		if headersVal.Type() == oruby.MrbTTHash {
+		if headersVal.Type() == rt.MrbTTHash {
 			keys := mrb.HashKeys(headersVal)
-			kcnt := oruby.RArrayLen(keys)
+			kcnt := rt.RArrayLen(keys.Value())
 			for i := 0; i < kcnt; i++ {
 				k := mrb.AryRef(keys, i)
 				v := mrb.HashGet(headersVal, k)
@@ -345,8 +346,8 @@ func writeHTTPResponse(mrb *oruby.MrbState, w http.ResponseWriter, res oruby.Val
 
 		w.WriteHeader(status)
 
-		if bodyVal.Type() == oruby.MrbTTArray {
-			bcnt := oruby.RArrayLen(bodyVal)
+		if bodyVal.Type() == rt.MrbTTArray {
+			bcnt := rt.RArrayLen(bodyVal)
 			for i := 0; i < bcnt; i++ {
 				chunk := mrb.AryRef(bodyVal, i)
 				_, _ = w.Write([]byte(mrb.String(chunk)))
@@ -363,22 +364,22 @@ func writeHTTPResponse(mrb *oruby.MrbState, w http.ResponseWriter, res oruby.Val
 }
 
 // HTTP::Request methods
-func mrbReqMethod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbReqMethod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	req := mrb.DataGetInterface(self).(*RequestData)
 	return mrb.StrNew(req.Method)
 }
 
-func mrbReqPath(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbReqPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	req := mrb.DataGetInterface(self).(*RequestData)
 	return mrb.StrNew(req.Path)
 }
 
-func mrbReqQuery(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbReqQuery(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	req := mrb.DataGetInterface(self).(*RequestData)
 	return mrb.StrNew(req.Query)
 }
 
-func mrbReqHeaders(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbReqHeaders(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	req := mrb.DataGetInterface(self).(*RequestData)
 	h := mrb.HashNewCapa(len(req.Headers))
 	for k, v := range req.Headers {
@@ -387,7 +388,7 @@ func mrbReqHeaders(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return h.Value()
 }
 
-func mrbReqHeader(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbReqHeader(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	req := mrb.DataGetInterface(self).(*RequestData)
 	key := mrb.GetArgsFirst().String()
 	for k, v := range req.Headers {
@@ -398,25 +399,25 @@ func mrbReqHeader(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.NilValue()
 }
 
-func mrbReqBody(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbReqBody(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	req := mrb.DataGetInterface(self).(*RequestData)
 	return mrb.StrNew(req.Body)
 }
 
 // HTTP::Response methods
-func mrbRespInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbRespInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	status := http.StatusOK
 	headers := make(map[string]string)
 	body := ""
 
 	if args.Len() > 0 {
-		status = args.Item(0).Int()
+		status = rt.MrbFixnum(args.Item(0))
 	}
-	if args.Len() > 1 && args.Item(1).Type() == oruby.MrbTTHash {
+	if args.Len() > 1 && args.Item(1).Type() == rt.MrbTTHash {
 		hVal := args.Item(1)
 		keys := mrb.HashKeys(hVal)
-		kcnt := oruby.RArrayLen(keys)
+		kcnt := rt.RArrayLen(keys.Value())
 		for i := 0; i < kcnt; i++ {
 			k := mrb.AryRef(keys, i)
 			v := mrb.HashGet(hVal, k)
@@ -436,12 +437,12 @@ func mrbRespInitialize(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func mrbRespStatus(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbRespStatus(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	data := mrb.DataGetInterface(self).(*ResponseData)
-	return mrb.FixnumValue(data.Status)
+	return rt.MrbFixnumValue(data.Status)
 }
 
-func mrbRespHeaders(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbRespHeaders(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	data := mrb.DataGetInterface(self).(*ResponseData)
 	h := mrb.HashNewCapa(len(data.Headers))
 	for k, v := range data.Headers {
@@ -450,13 +451,13 @@ func mrbRespHeaders(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return h.Value()
 }
 
-func mrbRespBody(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbRespBody(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	data := mrb.DataGetInterface(self).(*ResponseData)
 	return mrb.StrNew(data.Body)
 }
 
 // HTTP client helpers: HTTP.get and HTTP.post
-func mrbHTTPGet(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbHTTPGet(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	url := mrb.GetArgsFirst().String()
 
 	resp, err := http.Get(url)
@@ -483,7 +484,7 @@ func mrbHTTPGet(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.DataWrapInterface(respKlass, data).Value()
 }
 
-func mrbHTTPPost(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func mrbHTTPPost(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	url := args.Item(0).String()
 	body := args.Item(1).String()

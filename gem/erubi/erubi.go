@@ -3,7 +3,7 @@ package erubi
 import (
 	"strings"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 // eruby consts
@@ -15,7 +15,7 @@ const (
 )
 
 func init() {
-	oruby.LazyGem("erubi", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("erubi", func(mrb *rt.MrbState) interface{} {
 		erubi := mrb.DefineModule("Erubi")
 		erubi.Const("VERSION", Version)
 		erubi.Const("RANGE_ALL", mrb.RangeNew(mrb.FixnumValue(0), mrb.FixnumValue(-1), true))
@@ -25,7 +25,7 @@ func init() {
 		erubi.DefineClassMethod("h", erubiH, mrb.ArgsReq(1))
 
 		engine := mrb.DefineClassUnder(erubi, "Engine", mrb.ObjectClass())
-		engine.SetAsGoClass(NewInit)
+		initEngine(mrb, engine)
 
 		erb := mrb.DefineClass("ERB", mrb.ObjectClass())
 		erb.DefineClassMethod("version", erbVersion, mrb.ArgsNone())
@@ -43,7 +43,7 @@ var htmlRubyEscaper = strings.NewReplacer(
 )
 
 // erubiH implements Erubi.h() to escape html characters
-func erubiH(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func erubiH(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	v := mrb.GetArgsFirst()
 	s := htmlRubyEscaper.Replace(mrb.String(v))
 

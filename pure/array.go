@@ -19,6 +19,14 @@ func RArraySlice(v Value) []Value {
 	return v.ary().a
 }
 
+// RArrayLen returns the length of an Array Value (0 otherwise).
+func RArrayLen(v Value) int {
+	if v.Type() != MrbTTArray {
+		return 0
+	}
+	return len(v.ary().a)
+}
+
 // AryNew makes an empty Array (mrb_ary_new).
 func (mrb *MrbState) AryNew() Value { return mrb.aryValue(nil) }
 
@@ -57,6 +65,10 @@ func (mrb *MrbState) AryEntry(ary Value, idx int) Value {
 		return nilValue
 	}
 	return aryEntry(ary.ary().a, idx)
+}
+
+func (mrb *MrbState) AryRef(ary Value, idx int) Value {
+	return mrb.AryEntry(ary, idx)
 }
 
 // aryPush appends v to an Array's elements, doubling the capacity when they

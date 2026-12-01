@@ -536,3 +536,18 @@ func (mrb *MrbState) HashKeys(h Value) Value {
 	}
 	return mrb.AryNewFrom(keys)
 }
+
+// RHashEntries returns the live [key, value] pairs of h in insertion order.
+func RHashEntries(h Value) [][2]Value {
+	if h.Type() != MrbTTHash {
+		return nil
+	}
+	rh := h.hash()
+	out := make([][2]Value, 0, rh.nlive)
+	for _, e := range rh.ents {
+		if !e.k.IsUndef() {
+			out = append(out, [2]Value{e.k, e.v})
+		}
+	}
+	return out
+}

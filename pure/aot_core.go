@@ -5,6 +5,8 @@ package pure
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"math"
 	"math/big"
 	"strconv"
@@ -1524,4 +1526,30 @@ func (mrb *MrbState) AotStrSplitPlain(s, sep Value) (Value, bool) {
 		vals[i] = mrb.StrNewBytes(p)
 	}
 	return mrb.aryValue(vals), true
+}
+
+// AotDigestSHA256Hex computes Digest::SHA256.hexdigest(str) directly in Go when
+// recv is the unmodified Digest::SHA256 class and arg is a String.
+func (mrb *MrbState) AotDigestSHA256Hex(recv, arg Value) (Value, bool) {
+	if recv.Type() != MrbTTClass || arg.Type() != MrbTTString {
+		return nilValue, false
+	}
+	c := recv.Class()
+	if c == nil || mrb.ClassName(c) != "Digest::SHA256" {
+		return nilValue, false
+	}
+	// Fall back if Digest::SHA256's own singleton class overrides hexdigest or
+	// if the Digest::Class hexdigest method isn't present.
+	if c.c != nil && c.c.tt == MrbTTSClass {
+		if _, ok := c.c.mt.m[mrb.Intern("hexdigest")]; ok {
+			return nilValue, false
+		}
+	}
+	if !mrb.RespondTo(recv, mrb.Intern("hexdigest")) {
+		return nilValue, false
+	}
+	sum := sha256.Sum256(arg.str().b)
+	var dst [64]byte
+	hex.Encode(dst[:], sum[:])
+	return mrb.StrNewBytes(dst[:]), true
 }

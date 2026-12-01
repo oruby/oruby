@@ -1,0 +1,223 @@
+package pure
+
+import (
+	"math"
+	"math/big"
+)
+
+// RRational is a Rational number backed by *big.Rat.
+type RRational struct {
+	RBasic
+	r *big.Rat
+}
+
+func (r *RRational) Value() Value { return objValue(&r.RBasic) }
+
+func (v Value) rat() *RRational { return (*RRational)(v.p) }
+
+func (mrb *MrbState) rationalValue(r *big.Rat) Value {
+	rr := &RRational{r: new(big.Rat).Set(r)}
+	rr.tt, rr.c = MrbTTRational, mrb.rationalClass
+	return rr.Value()
+}
+
+func (mrb *MrbState) toRat(v Value) (*big.Rat, bool) {
+	switch v.Type() {
+	case MrbTTRational:
+		return new(big.Rat).Set(v.rat().r), true
+	case MrbTTInteger:
+		return new(big.Rat).SetInt64(v.Int()), true
+	case MrbTTBigInt:
+		return new(big.Rat).SetInt(v.bigint().b), true
+	case MrbTTFloat:
+		f := v.Float64()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, false
+		}
+		return new(big.Rat).SetFloat64(f), true
+	}
+	return nil, false
+}
+
+func (mrb *MrbState) initRational() {
+	rc := mrb.DefineClass("Rational", mrb.numericClass)
+	mrb.rationalClass = rc
+
+	mrb.DefineModuleFunctionV(mrb.kernelModule, "Rational", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if len(a) < 1 || len(a) > 2 {
+			return mrb.RaiseError(mrb.argnumErrorRange(len(a), 1, 2))
+		}
+		num, ok := mrb.toRat(a[0])
+		if !ok {
+			if a[0].Type() == MrbTTFloat {
+				return mrb.Raise(mrb.floatDomainError, "Infinity or NaN")
+			}
+			return mrb.Raisef(mrb.typeError, "can't convert %s into Rational", mrb.typeNameForError(a[0]))
+		}
+		if len(a) == 2 {
+			den, ok2 := mrb.toRat(a[1])
+			if !ok2 {
+				if a[1].Type() == MrbTTFloat {
+					return mrb.Raise(mrb.floatDomainError, "Infinity or NaN")
+				}
+				return mrb.Raisef(mrb.typeError, "can't convert %s into Rational", mrb.typeNameForError(a[1]))
+			}
+			if den.Sign() == 0 {
+				return mrb.Raise(mrb.zeroDivError, "divided by 0")
+			}
+			num.Quo(num, den)
+		}
+		return mrb.rationalValue(num)
+	}, ArgsArg(1, 1))
+
+	mrb.DefineMethodV(mrb.integerClass, "to_r", func(mrb *MrbState, self Value) Value {
+		r, _ := mrb.toRat(self)
+		return mrb.rationalValue(r)
+	}, ArgsNone())
+
+	mrb.DefineMethodV(mrb.floatClass, "to_r", func(mrb *MrbState, self Value) Value {
+		r, ok := mrb.toRat(self)
+		if !ok {
+			return mrb.Raise(mrb.floatDomainError, "Infinity or NaN")
+		}
+		return mrb.rationalValue(r)
+	}, ArgsNone())
+
+	mrb.DefineMethodV(rc, "numerator", func(mrb *MrbState, self Value) Value {
+		return mrb.bigValue(new(big.Int).Set(self.rat().r.Num()))
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "denominator", func(mrb *MrbState, self Value) Value {
+		return mrb.bigValue(new(big.Int).Set(self.rat().r.Denom()))
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "to_r", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(rc, "to_i", func(mrb *MrbState, self Value) Value {
+		r := self.rat().r
+		q := new(big.Int).Quo(r.Num(), r.Denom())
+		return mrb.bigValue(q)
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "truncate", func(mrb *MrbState, self Value) Value {
+		r := self.rat().r
+		q := new(big.Int).Quo(r.Num(), r.Denom())
+		return mrb.bigValue(q)
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "floor", func(mrb *MrbState, self Value) Value {
+		r := self.rat().r
+		q, rem := new(big.Int), new(big.Int)
+		q.QuoRem(r.Num(), r.Denom(), rem)
+		if rem.Sign() < 0 {
+			q.Sub(q, big.NewInt(1))
+		}
+		return mrb.bigValue(q)
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "ceil", func(mrb *MrbState, self Value) Value {
+		r := self.rat().r
+		q, rem := new(big.Int), new(big.Int)
+		q.QuoRem(r.Num(), r.Denom(), rem)
+		if rem.Sign() > 0 {
+			q.Add(q, big.NewInt(1))
+		}
+		return mrb.bigValue(q)
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "to_f", func(mrb *MrbState, self Value) Value {
+		f, _ := self.rat().r.Float64()
+		return FloatValue(f)
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "to_s", func(mrb *MrbState, self Value) Value {
+		return mrb.StrNew(self.rat().r.RatString())
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "inspect", func(mrb *MrbState, self Value) Value {
+		r := self.rat().r
+		return mrb.StrNew("(" + r.Num().String() + "/" + r.Denom().String() + ")")
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "-@", func(mrb *MrbState, self Value) Value {
+		return mrb.rationalValue(new(big.Rat).Neg(self.rat().r))
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "abs", func(mrb *MrbState, self Value) Value {
+		return mrb.rationalValue(new(big.Rat).Abs(self.rat().r))
+	}, ArgsNone())
+	mrb.DefineMethodV(rc, "==", func(mrb *MrbState, self Value) Value {
+		other, ok := mrb.toRat(mrb.GetArgsFirst())
+		if !ok {
+			return falseValue
+		}
+		return BoolValue(self.rat().r.Cmp(other) == 0)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(rc, "<=>", func(mrb *MrbState, self Value) Value {
+		other, ok := mrb.toRat(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		return IntValue(int64(self.rat().r.Cmp(other)))
+	}, ArgsReq(1))
+	for _, op := range []struct {
+		name string
+		fn   func(a, b *big.Rat) *big.Rat
+	}{
+		{"+", func(a, b *big.Rat) *big.Rat { return new(big.Rat).Add(a, b) }},
+		{"-", func(a, b *big.Rat) *big.Rat { return new(big.Rat).Sub(a, b) }},
+		{"*", func(a, b *big.Rat) *big.Rat { return new(big.Rat).Mul(a, b) }},
+	} {
+		fn := op.fn
+		mrb.DefineMethodV(rc, op.name, func(mrb *MrbState, self Value) Value {
+			rhs := mrb.GetArgsFirst()
+			if rhs.Type() == MrbTTFloat {
+				af, _ := self.rat().r.Float64()
+				bf := rhs.Float64()
+				switch op.name {
+				case "+":
+					return FloatValue(af + bf)
+				case "-":
+					return FloatValue(af - bf)
+				case "*":
+					return FloatValue(af * bf)
+				}
+			}
+			other, ok := mrb.toRat(rhs)
+			if !ok {
+				return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(rhs))
+			}
+			return mrb.rationalValue(fn(self.rat().r, other))
+		}, ArgsReq(1))
+	}
+	divFn := func(mrb *MrbState, self Value) Value {
+		rhs := mrb.GetArgsFirst()
+		if rhs.Type() == MrbTTFloat {
+			af, _ := self.rat().r.Float64()
+			return FloatValue(af / rhs.Float64())
+		}
+		other, ok := mrb.toRat(rhs)
+		if !ok {
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(rhs))
+		}
+		if other.Sign() == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		return mrb.rationalValue(new(big.Rat).Quo(self.rat().r, other))
+	}
+	mrb.DefineMethodV(rc, "/", divFn, ArgsReq(1))
+	mrb.DefineMethodV(rc, "quo", divFn, ArgsReq(1))
+	mrb.DefineMethodV(rc, "div", func(mrb *MrbState, self Value) Value {
+		other, ok := mrb.toRat(mrb.GetArgsFirst())
+		if !ok {
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(mrb.GetArgsFirst()))
+		}
+		if other.Sign() == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		qRat := new(big.Rat).Quo(self.rat().r, other)
+		q, rem := new(big.Int), new(big.Int)
+		q.QuoRem(qRat.Num(), qRat.Denom(), rem)
+		if rem.Sign() < 0 {
+			q.Sub(q, big.NewInt(1))
+		}
+		return mrb.bigValue(q)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(rc, "coerce", func(mrb *MrbState, self Value) Value {
+		other, ok := mrb.toRat(mrb.GetArgsFirst())
+		if !ok {
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(mrb.GetArgsFirst()))
+		}
+		return mrb.AryNewFromValues(mrb.rationalValue(other), self)
+	}, ArgsReq(1))
+}

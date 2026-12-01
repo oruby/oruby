@@ -455,7 +455,11 @@ func (c *RClass) Raisef(format string, args ...any) Value {
 
 func (c *RClass) RegisterGoClass(_ any) {}
 func (c *RClass) AttachType(_ any)      {}
+func (c *RClass) SetAsGoClass(_ any)    {}
 func (c *RClass) Include(mod *RClass)   { c.mrb.IncludeModule(c, mod) }
+func (c *RClass) DefineClassUnder(name string, super *RClass) *RClass {
+	return c.mrb.DefineClassUnder(c, name, super)
+}
 
 func (mrb *MrbState) ObjIsKindOf(v Value, c *RClass) bool {
 	if c == nil {

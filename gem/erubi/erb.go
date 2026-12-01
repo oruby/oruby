@@ -5,15 +5,15 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed erb.rb
 var erbRuby []byte
 
 func init() {
-	oruby.LazyGem("erb", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("erb", func(mrb *rt.MrbState) interface{} {
 		erb := mrb.DefineClass("ERB", mrb.ObjectClass())
 		erb.DefineClassMethod("version", erbVersion, mrb.ArgsNone())
 		erb.DefineMethod("initialize", erbInit, mrb.ArgsArg(1, 3))
@@ -35,17 +35,17 @@ func init() {
 		rb.LoadRuby(mrb, "erb.rb", erbRuby)
 		return nil
 	})
-	oruby.GemAlias("erb/escape", "erb")
-	oruby.GemAlias("erb/util", "erb")
+	rt.GemAlias("erb/escape", "erb")
+	rt.GemAlias("erb/util", "erb")
 }
 
-func erbURLEncode(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func erbURLEncode(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	var s string
 	if arg.IsString() {
 		s = arg.String()
 	} else {
-		sv, err := mrb.Funcall(arg, oruby.Sym_to_s)
+		sv, err := rt.Funcall(mrb, arg, "to_s")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -68,13 +68,13 @@ func erbURLEncode(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(b.String())
 }
 
-func erbHTMLEscape(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func erbHTMLEscape(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	var s string
 	if arg.IsString() {
 		s = arg.String()
 	} else {
-		sv, err := mrb.Funcall(arg, oruby.Sym_to_s)
+		sv, err := rt.Funcall(mrb, arg, "to_s")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -104,12 +104,12 @@ func erbHTMLEscape(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(b.String())
 }
 
-func erbVersion(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func erbVersion(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.StringValue("erubi.rb [2.2.0 2018-11-12]")
 }
 
-func erbInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	erb := mrb.RValue(self)
+func erbInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	erb := self
 	args := mrb.GetArgs()
 	input := args.Item(0)
 	if !input.IsString() {
@@ -119,8 +119,8 @@ func erbInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return mrb.Raise(mrb.EArgumentError(), "ERB positional options are not supported")
 	}
 	kwargs := mrb.KeywordArgs()
-	trimKey := mrb.SymbolValue(oruby.Sym_trim_mode)
-	outvarKey := mrb.SymbolValue(oruby.Sym_eoutvar)
+	trimKey := mrb.SymbolValue(mrb.Intern("trim_mode"))
+	outvarKey := mrb.SymbolValue(mrb.Intern("eoutvar"))
 	known := 0
 	if kwargs.KeyP(trimKey) {
 		known++
@@ -148,48 +148,48 @@ func erbInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if err != nil {
 		return mrb.Raise(mrb.EArgumentError(), err.Error())
 	}
-	erb.SetIV("@src", mrb.StrNew(engine.Src()))
-	erb.SetIV("@safe_level", mrb.FixnumValue(0)) //safeLevel
-	erb.SetIV("@filename", mrb.NilValue())
-	erb.SetIV("@lineno", mrb.FixnumValue(0))
+	mrb.SetIV(erb, "@src", mrb.StrNew(engine.Src()))
+	mrb.SetIV(erb, "@safe_level", rt.MrbFixnumValue(0)) //safeLevel
+	mrb.SetIV(erb, "@filename", mrb.NilValue())
+	mrb.SetIV(erb, "@lineno", rt.MrbFixnumValue(0))
 	return erb
 }
 
-func erbSrc(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	return mrb.IVGet(self, oruby.IvSym_src)
+func erbSrc(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return mrb.IVGet(self, mrb.Intern("@src"))
 }
 
-func erbResult(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	source := mrb.IVGet(self, oruby.IvSym_src)
+func erbResult(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	source := mrb.IVGet(self, mrb.Intern("@src"))
 	binding := mrb.GetArgs().Item(0)
-	filename := mrb.IVGet(self, oruby.IvSym_filename)
+	filename := mrb.IVGet(self, mrb.Intern("@filename"))
 	if filename.IsNil() {
 		filename = mrb.StringValue("(erb)").Value()
 	}
-	lineno := mrb.IVGet(self, oruby.IvSym_lineno)
+	lineno := mrb.IVGet(self, mrb.Intern("@lineno"))
 	return mrb.Call(mrb.KernelModule(), "eval", source, binding, filename, lineno)
 }
 
-func erbRun(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func erbRun(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	result := erbResult(mrb, self)
-	if exc := mrb.Exc(); exc != nil {
-		return exc.Value()
+	if mrb.HasExc() {
+		return mrb.Exc().Value()
 	}
 	mrb.Call(mrb.GetGV("$stdout"), "write", result)
-	if exc := mrb.Exc(); exc != nil {
-		return exc.Value()
+	if mrb.HasExc() {
+		return mrb.Exc().Value()
 	}
 	return mrb.NilValue()
 }
 
-func erbDefClass(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func erbDefClass(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.Raise(mrb.ENotImplementedError(), "ERB#def_class is not supported")
 }
 
-func erbDefMethod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func erbDefMethod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.Raise(mrb.ENotImplementedError(), "ERB#def_method is not supported")
 }
 
-func erbDefModule(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func erbDefModule(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.Raise(mrb.ENotImplementedError(), "ERB#def_module is not supported")
 }

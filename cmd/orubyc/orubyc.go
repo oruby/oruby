@@ -56,7 +56,8 @@ func usage(name string) {
 		"build [-c oruby.yml] [options]    compile and pack project using oruby.yml",
 		"  --target=exe                    one executable: oruby, the gems' extensions, the .orb",
 		"  --target=dev                    bin/oruby: oruby with the gems' extensions compiled in",
-		"  --target=native                 hybrid Go AOT module with C and/or Go extensions",
+		"  --target=native                 hybrid Go AOT module with C and/or Go extensions\n" +
+			"  --runtime=cgo|pure              Go runtime for --target=native (default: cgo; pure builds with CGO_ENABLED=0 -tags oruby_pure)",
 		"  --aot-scope=all|app             compile all Ruby files or project code only (native)",
 		"  --aot-vm=ORB_PATH               load one file as Ruby bytecode (native, repeatable)",
 		"  --ext-mode=c|go|auto            extension backend (default: c)",

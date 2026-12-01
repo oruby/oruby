@@ -30,6 +30,10 @@ func (mrb *MrbState) CheckFrozen(v Value) error {
 	return nil
 }
 
+func (mrb *MrbState) ObjFreeze(v Value) Value {
+	return v.Freeze()
+}
+
 func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
 	if o.iv == nil {
 		o.iv = &ivTable{}
@@ -53,6 +57,14 @@ func (mrb *MrbState) IVGet(v Value, k MrbSym) Value {
 	}
 	x, _ := b.iv.get(k)
 	return x
+}
+
+func (mrb *MrbState) GetIV(v Value, name string) Value {
+	return mrb.IVGet(v, mrb.Intern(name))
+}
+
+func (mrb *MrbState) SetIV(v Value, name string, x Value) error {
+	return mrb.IVSet(v, mrb.Intern(name), x)
 }
 
 // IVForEach iterates over v's instance variables in insertion order.

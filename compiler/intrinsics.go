@@ -409,6 +409,14 @@ func (g *CodeGen) emitCoreStdlibIntrinsic(e *unitEmitter, idx int, a uint32, rec
 		}
 		e.w("\tr[%d], err = aotOpHashKeyP(mrb, self, %s, %s, %s, %s)\n\t%s\n", a, recv, list[0], slot, symVar, e.errChk(idx))
 		return true
+
+	case "hexdigest":
+		if !g.pure() || n != 1 {
+			return false
+		}
+		e.w("\tif _v, _ok := mrb.AotDigestSHA256Hex(%s, %s); _ok {\n\t\tr[%d] = _v\n", recv, list[0], a)
+		e.w("\t} else {\n\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t%s\n\t}\n", a, recv, symVar, list[0], e.errChk(idx))
+		return true
 	}
 	return false
 }

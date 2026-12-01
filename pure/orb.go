@@ -27,6 +27,7 @@ type OrbFile struct {
 	Entries []OrbEntry
 	byPath  map[string]int
 	raw     []byte
+	aot     map[string]func(*MrbState) (Value, error)
 }
 
 func IsOrbBinary(data []byte) bool {
@@ -99,4 +100,12 @@ func (o *OrbFile) EntryData(e *OrbEntry) []byte {
 	return o.raw[e.DataOffset : e.DataOffset+e.DataSize]
 }
 
-func (o *OrbFile) RegisterAotFunc(_ string, _ func(*MrbState) (Value, error)) {}
+func (o *OrbFile) RegisterAotFunc(vpath string, fn func(*MrbState) (Value, error)) {
+	if o == nil || fn == nil {
+		return
+	}
+	if o.aot == nil {
+		o.aot = make(map[string]func(*MrbState) (Value, error))
+	}
+	o.aot[NormalizeOrbPath(vpath)] = fn
+}

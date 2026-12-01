@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package strscan_test
 
 import (

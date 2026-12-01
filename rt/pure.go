@@ -20,21 +20,25 @@ type (
 )
 
 const (
-	MrbTTFalse   = pure.MrbTTFalse
-	MrbTTTrue    = pure.MrbTTTrue
-	MrbTTSymbol  = pure.MrbTTSymbol
-	MrbTTFloat   = pure.MrbTTFloat
-	MrbTTInteger = pure.MrbTTInteger
-	MrbTTFixnum  = pure.MrbTTInteger
-	MrbTTObject  = pure.MrbTTObject
-	MrbTTClass   = pure.MrbTTClass
-	MrbTTModule  = pure.MrbTTModule
-	MrbTTHash    = pure.MrbTTHash
-	MrbTTCData   = pure.MrbTTCData
-	MrbTTArray   = pure.MrbTTArray
-	MrbTTRange   = pure.MrbTTRange
-	MrbTTString  = pure.MrbTTString
-	MrbTTBigInt  = pure.MrbTTBigInt
+	MrbTTFalse     = pure.MrbTTFalse
+	MrbTTTrue      = pure.MrbTTTrue
+	MrbTTSymbol    = pure.MrbTTSymbol
+	MrbTTFloat     = pure.MrbTTFloat
+	MrbTTInteger   = pure.MrbTTInteger
+	MrbTTFixnum    = pure.MrbTTInteger
+	MrbTTObject    = pure.MrbTTObject
+	MrbTTClass     = pure.MrbTTClass
+	MrbTTModule    = pure.MrbTTModule
+	MrbTTHash      = pure.MrbTTHash
+	MrbTTCData     = pure.MrbTTCData
+	MrbTTArray     = pure.MrbTTArray
+	MrbTTRange     = pure.MrbTTRange
+	MrbTTString    = pure.MrbTTString
+	MrbTTBigInt    = pure.MrbTTBigInt
+	MrbTTException = pure.MrbTTException
+	MrbTTUndef     = pure.MrbTTUndef
+
+	AotIdxHashAref = pure.AotIdxHashAref
 
 	StrASCII  = pure.StrASCII
 	StrValid  = pure.StrValid
@@ -83,12 +87,20 @@ func EFloatDomainError(format string, args ...interface{}) error {
 func ERangeError(format string, args ...interface{}) error {
 	return pure.ERangeError(format, args...)
 }
+func EIndexError(format string, args ...interface{}) error {
+	return pure.EIndexError(format, args...)
+}
 
-func MrbFixnum(v Value) int       { return int(v.Int()) }
-func MrbFixnumValue(n int) Value  { return pure.IntValue(int64(n)) }
-func MrbSymbol(v Value) MrbSym    { return v.Sym() }
-func RArraySlice(v Value) []Value { return pure.RArraySlice(v) }
-func StrBinary(s Value) bool      { return pure.StrBinary(s) }
+func MrbFixnum(v Value) int           { return int(v.Int()) }
+func MrbFixnumValue(n int) Value      { return pure.IntValue(int64(n)) }
+func MrbSymbol(v Value) MrbSym        { return v.Sym() }
+func RArraySlice(v Value) []Value     { return pure.RArraySlice(v) }
+func RArrayLen(v Value) int           { return pure.RArrayLen(v) }
+func RHashEntries(v Value) [][2]Value { return pure.RHashEntries(v) }
+func MrbSetInstanceTT(c RClass, tt Type) {
+	pure.MrbSetInstanceTT(c, tt)
+}
+func StrBinary(s Value) bool { return pure.StrBinary(s) }
 func RegisterRegexpRangeValidator(fn func(source string, extended bool) error) {
 }
 func Yield1(mrb *MrbState, blk MrbValue, arg MrbValue) (Value, error) {
@@ -107,4 +119,7 @@ func FuncallWithBlock(mrb *MrbState, self Value, name string, args ...interface{
 func SingletonClass(mrb *MrbState, v Value) RClass {
 	c, _ := mrb.SingletonClass(v)
 	return c
+}
+func Require(mrb *MrbState, name string) (bool, error) {
+	return mrb.Require(name)
 }

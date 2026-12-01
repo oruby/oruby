@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -323,5 +324,60 @@ func TestNativeTargetWithGoExts(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(goOut, "main", "g000")); !os.IsNotExist(err) {
 		t.Fatalf("old generated group still exists: %v", err)
+	}
+}
+
+func TestBuildNativePure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lib", "helper.rb"), []byte(`module Helper
+  def self.greet(name)
+    "hello, #{name}"
+  end
+end
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.rb"), []byte(`require_relative "lib/helper"
+require "json"
+require "digest"
+
+msg = Helper.greet("orubyc")
+puts JSON.generate({"msg" => msg, "sha" => Digest::SHA256.hexdigest(msg)})
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORUBY_SRC", root)
+
+	if code := runBuildSubcommand(mrb, "oruby", []string{"--target=native", "--runtime=pure", "--no-gems", "-o", filepath.Join(dir, "app.orb"), dir}); code != 0 {
+		t.Fatalf("oruby build --target=native --runtime=pure failed with code %d", code)
+	}
+
+	goOut := filepath.Join(dir, "app_go")
+	bin := filepath.Join(dir, "pure_app")
+	build := exec.Command("go", "build", "-tags", "oruby_pure", "-trimpath", "-o", bin, "./main")
+	build.Dir = goOut
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("CGO_ENABLED=0 go build failed: %v\n%s", err, out)
+	}
+
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("pure_app failed: %v\n%s", err, out)
+	}
+	want := `{"msg":"hello, orubyc","sha":"b3f6be79b48b6e9f6d49fd72a57b57373b985f21d2354abd45620ba721396079"}` + "\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 }

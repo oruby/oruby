@@ -52,6 +52,7 @@ func (mrb *MrbState) initNumeric() {
 		return IntValue(1)
 	}
 	mrb.DefineMethodV(ic, "<=>", cmp, ArgsReq(1))
+	mrb.DefineMethodV(ic, "div", intDiv, ArgsReq(1))
 	mrb.DefineMethodV(fc, "<=>", cmp, ArgsReq(1))
 	mrb.DefineMethodV(ic, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
@@ -436,4 +437,68 @@ func intRound(mrb *MrbState, self Value, mode int) Value {
 		}
 	}
 	return mrb.bigValue(q.Mul(q, pow))
+}
+
+func intDiv(mrb *MrbState, self Value) Value {
+	o := mrb.GetArgsFirst()
+	switch o.Type() {
+	case MrbTTInteger:
+		b := o.Int()
+		if b == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		if self.IsInt() {
+			a := self.Int()
+			if a == math.MinInt64 && b == -1 {
+				return mrb.bigValue(new(big.Int).Neg(big.NewInt(math.MinInt64)))
+			}
+			return IntValue(floorDiv(a, b))
+		}
+		q, rem := new(big.Int), new(big.Int)
+		q.QuoRem(toBig(self), big.NewInt(b), rem)
+		if rem.Sign() != 0 && (rem.Sign() < 0) != (b < 0) {
+			q.Sub(q, big.NewInt(1))
+		}
+		return mrb.bigValue(q)
+	case MrbTTBigInt:
+		y := o.bigint().b
+		if y.Sign() == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		q, rem := new(big.Int), new(big.Int)
+		q.QuoRem(toBig(self), y, rem)
+		if rem.Sign() != 0 && (rem.Sign() < 0) != (y.Sign() < 0) {
+			q.Sub(q, big.NewInt(1))
+		}
+		return mrb.bigValue(q)
+	case MrbTTFloat:
+		f := o.Float64()
+		if f == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		fv, _ := mrb.Float(self)
+		q := math.Floor(fv.Float64() / f)
+		if math.IsNaN(q) || math.IsInf(q, 0) {
+			return mrb.Raise(mrb.floatDomainError, "Infinity or NaN")
+		}
+		if q >= -9223372036854775808 && q < 9223372036854775808 {
+			return IntValue(int64(q))
+		}
+		bf, _ := new(big.Float).SetFloat64(q).Int(nil)
+		return mrb.bigValue(bf)
+	case MrbTTRational:
+		a, _ := mrb.toRat(self)
+		b := o.rat().r
+		if b.Sign() == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		qRat := new(big.Rat).Quo(a, b)
+		q, rem := new(big.Int), new(big.Int)
+		q.QuoRem(qRat.Num(), qRat.Denom(), rem)
+		if rem.Sign() < 0 {
+			q.Sub(q, big.NewInt(1))
+		}
+		return mrb.bigValue(q)
+	}
+	return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(o))
 }

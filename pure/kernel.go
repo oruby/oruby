@@ -43,7 +43,11 @@ func (mrb *MrbState) initKernel() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", v.String())
+		ok, err := mrb.Require(v.String())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(ok)
 	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "load", func(mrb *MrbState, self Value) Value {
 		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")

@@ -5,7 +5,9 @@ package time
 import (
 	"testing"
 
+	_ "github.com/oruby/oruby/gem/date"
 	_ "github.com/oruby/oruby/gem/regexp"
+	_ "github.com/oruby/oruby/gem/regexp/full"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -13,8 +15,8 @@ func TestTimePure(t *testing.T) {
 	mrb := pure.Open()
 	defer mrb.Close()
 
-	if _, err := mrb.Require("time/core"); err != nil {
-		t.Fatalf("require time/core: %v", err)
+	if _, err := mrb.Require("time"); err != nil {
+		t.Fatalf("require time: %v", err)
 	}
 
 	timeCls, err := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("Time"))
@@ -62,5 +64,14 @@ func TestTimePure(t *testing.T) {
 	diff, err := mrb.Funcall(later, "-", utc)
 	if err != nil || diff.Float64() != 90.0 {
 		t.Fatalf("later - utc = %v, %v; want 90.0", diff, err)
+	}
+
+	parsed, err := mrb.Funcall(timeCls, "parse", mrb.StrNew("2026-12-01T15:30:45Z"))
+	if err != nil {
+		t.Fatalf("Time.parse: %v", err)
+	}
+	cmpP, err := mrb.Funcall(parsed, "<=>", utc)
+	if err != nil || cmpP.Int() != 0 {
+		t.Fatalf("parsed <=> utc = %v, %v; want 0", cmpP, err)
 	}
 }

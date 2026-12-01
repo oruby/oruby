@@ -6,6 +6,7 @@ package pure
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -123,9 +124,70 @@ func (mrb *MrbState) Resolve(name string) (bool, error) {
 	return true, nil
 }
 
-// Require loads a registered Go gem by name.
+// Require loads a registered Go gem or mounted orb entry by name.
 func (mrb *MrbState) Require(name string) (bool, error) {
+	if _, ok := mrb.features[name]; ok {
+		return false, nil
+	}
+	gemsMu.RLock()
+	_, isGem := gems[name]
+	if !isGem {
+		_, isGem = lazyGems[name]
+	}
+	gemsMu.RUnlock()
+	if isGem {
+		return mrb.Resolve(name)
+	}
+	if ok, err, handled := mrb.requireFromOrbs(name); handled {
+		return ok, err
+	}
 	return mrb.Resolve(name)
+}
+
+func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
+	if len(mrb.orbs) == 0 {
+		return false, nil, false
+	}
+	p := strings.ReplaceAll(name, "\\", "/")
+	for _, prefix := range []string{"/@orb/0/", "/@orb/", OrbVirtualRoot + "/0/", OrbVirtualRoot + "/"} {
+		p = strings.TrimPrefix(p, prefix)
+	}
+	p = NormalizeOrbPath(p)
+	cands := []string{p}
+	if !strings.HasSuffix(p, ".rb") && !strings.HasSuffix(p, ".mrb") {
+		cands = append(cands, p+".rb", p+".mrb")
+	}
+	for _, orb := range mrb.orbs {
+		for _, c := range cands {
+			e, ok := orb.Lookup(c)
+			if !ok {
+				continue
+			}
+			vp := OrbVirtualRoot + "/0/" + e.Path
+			if _, loaded := mrb.features[vp]; loaded {
+				return false, nil, true
+			}
+			mrb.features[vp] = nil
+			mrb.features[name] = nil
+			if fn := orb.aot[e.Path]; fn != nil {
+				if _, err := fn(mrb); err != nil {
+					delete(mrb.features, vp)
+					delete(mrb.features, name)
+					return false, err, true
+				}
+				return true, nil, true
+			}
+			if e.DataSize > 0 {
+				if _, err := mrb.LoadIrepBytes(orb.EntryData(e)); err != nil {
+					delete(mrb.features, vp)
+					delete(mrb.features, name)
+					return false, err, true
+				}
+				return true, nil, true
+			}
+		}
+	}
+	return false, nil, false
 }
 
 func (mrb *MrbState) FeatureAdd(name string) {
@@ -144,8 +206,13 @@ func (mrb *MrbState) GemAvailable(name string) bool {
 	return ok
 }
 
-func (mrb *MrbState) MountOrbBytes(_ string, _ []byte) (*OrbFile, error) {
-	return nil, nil
+func (mrb *MrbState) MountOrbBytes(name string, data []byte) (*OrbFile, error) {
+	orb, err := ParseOrb(name, data)
+	if err != nil {
+		return nil, err
+	}
+	mrb.orbs = append(mrb.orbs, orb)
+	return orb, nil
 }
 
 func (mrb *MrbState) initGems() {

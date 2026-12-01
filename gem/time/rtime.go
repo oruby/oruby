@@ -172,9 +172,21 @@ func timeDay(mrb *rt.MrbState, self rt.Value) rt.Value {
 	return rt.MrbFixnumValue(t.Day())
 }
 
+func localOrOffset(mrb *rt.MrbState, t time.Time) time.Time {
+	a := mrb.GetArgs()
+	if a.Len() == 0 || a.Item(0).IsNil() {
+		return t.Local()
+	}
+	arg := a.Item(0)
+	if arg.IsInteger() {
+		off := rt.MrbFixnum(arg)
+		return t.In(time.FixedZone("", off))
+	}
+	return t.Local()
+}
+
 func timeGetlocal(mrb *rt.MrbState, self rt.Value) rt.Value {
-	t := getTime(mrb, self)
-	return timeValue(mrb, self, t.Local())
+	return timeValue(mrb, self, localOrOffset(mrb, getTime(mrb, self)))
 }
 
 func timeGetutc(mrb *rt.MrbState, self rt.Value) rt.Value {
@@ -188,8 +200,7 @@ func timeHour(mrb *rt.MrbState, self rt.Value) rt.Value {
 }
 
 func timeLocaltime(mrb *rt.MrbState, self rt.Value) rt.Value {
-	t := getTime(mrb, self)
-	setTime(mrb, self, t.Local())
+	setTime(mrb, self, localOrOffset(mrb, getTime(mrb, self)))
 	return self
 }
 

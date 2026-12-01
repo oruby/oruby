@@ -18,7 +18,8 @@ type OrubyConfig struct {
 	Name        string           `yaml:"name"`
 	Output      string           `yaml:"output"`
 	Entrypoint  string           `yaml:"entrypoint"`
-	Target      string           `yaml:"target"` // "orb" (default), "exe", "dev" or "native"
+	Target      string           `yaml:"target"`  // "orb" (default), "exe", "dev" or "native"
+	Runtime     string           `yaml:"runtime"` // "cgo" (default) or "pure" (for target: native)
 	Compiler    CompilerConfig   `yaml:"compiler"`
 	Gems        GemsConfig       `yaml:"gems"`
 	Extensions  ExtensionsConfig `yaml:"extensions"`
@@ -554,7 +555,7 @@ func runInitSubcommand(args []string) int {
 // runBuildSubcommand implements `oruby build` / `orubyc build`.
 func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	configFile := DefaultConfigFilename
-	var overrideOutput, overrideEntry, overrideTarget string
+	var overrideOutput, overrideEntry, overrideTarget, overrideRuntime string
 	var overrideExtMode, overrideAOTScope string
 	var overrideAOTVMFiles []string
 	var overrideGoExts, overrideCExts, overrideRBS []string
@@ -606,6 +607,13 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			}
 		case strings.HasPrefix(a, "--target="):
 			overrideTarget = strings.TrimPrefix(a, "--target=")
+		case a == "--runtime":
+			if i+1 < len(args) {
+				i++
+				overrideRuntime = args[i]
+			}
+		case strings.HasPrefix(a, "--runtime="):
+			overrideRuntime = strings.TrimPrefix(a, "--runtime=")
 		case a == "--ext-mode":
 			if i+1 < len(args) {
 				i++
@@ -697,6 +705,14 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideTarget != "" {
 		cfg.Target = overrideTarget
+	}
+	if overrideRuntime != "" {
+		cfg.Runtime = overrideRuntime
+	}
+	switch strings.ToLower(cfg.Runtime) {
+	case "", "cgo", "pure":
+	default:
+		return exitFailure("%s build: invalid runtime %q, expected cgo or pure\n", prog, cfg.Runtime)
 	}
 	if overrideExtMode != "" {
 		cfg.Extensions.Mode = overrideExtMode

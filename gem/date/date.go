@@ -10,18 +10,18 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/gem/internal/strftime"
+	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed date.rb
 var dateRb []byte
 
 func init() {
-	oruby.LazyGem("date", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("date", func(mrb *rt.MrbState) interface{} {
 		cls := mrb.DefineClass("Date", mrb.ObjectClass())
-		def := func(name string, n uint32, f oruby.MrbFuncT) { cls.DefineClassMethod(name, f, mrb.ArgsReq(n)) }
+		def := func(name string, n uint32, f rt.MrbFuncT) { cls.DefineClassMethod(name, f, rt.ArgsReq(n)) }
 		def("__civil_to_jd", 4, civilToJD)
 		def("__jd_to_civil", 2, jdToCivil)
 		def("__commercial_to_jd", 4, commercialToJD)
@@ -30,27 +30,27 @@ func init() {
 		def("__strftime", 2, dateStrftime)
 		def("__parse", 2, dateParse)
 		def("__strptime", 2, dateStrptime)
-		def("__iso8601", 1, func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+		def("__iso8601", 1, func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 			return strictParse(mrb, mrb.GetArgsFirst(), isoParsers)
 		})
-		def("__rfc3339", 1, func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+		def("__rfc3339", 1, func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 			return strictParse(mrb, mrb.GetArgsFirst(), rfc3339Parsers)
 		})
-		def("__xmlschema", 1, func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+		def("__xmlschema", 1, func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 			return strictParse(mrb, mrb.GetArgsFirst(), xmlParsers)
 		})
-		def("__rfc2822", 1, func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+		def("__rfc2822", 1, func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 			return strictParse(mrb, mrb.GetArgsFirst(), rfc2822Parsers)
 		})
-		def("__httpdate", 1, func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+		def("__httpdate", 1, func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 			return strictParse(mrb, mrb.GetArgsFirst(), httpParsers)
 		})
-		def("__zone_to_diff", 1, func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+		def("__zone_to_diff", 1, func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 			off, ok := zoneOffset(mrb.GetArgsFirst().String())
 			if !ok {
 				return mrb.NilValue()
 			}
-			return mrb.FixnumValue(int(off))
+			return rt.MrbFixnumValue(int(off))
 		})
 		rb.LoadRuby(mrb, "date.rb", dateRb)
 		return nil
@@ -184,7 +184,7 @@ func floorDiv(a, b int64) int64 {
 	return q
 }
 
-func ints(mrb *oruby.MrbState, args []oruby.Value, n int) []int64 {
+func ints(mrb *rt.MrbState, args []rt.Value, n int) []int64 {
 	out := make([]int64, n)
 	for i := 0; i < n; i++ {
 		v, _ := rb.Int(mrb, args[i])
@@ -193,63 +193,63 @@ func ints(mrb *oruby.MrbState, args []oruby.Value, n int) []int64 {
 	return out
 }
 
-func sgArg(v oruby.Value) float64 {
-	if v.Type() == oruby.MrbTTFloat {
+func sgArg(v rt.Value) float64 {
+	if v.Type() == rt.MrbTTFloat {
 		return v.Float64()
 	}
 	return float64(v.Int64())
 }
 
-func civilToJD(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func civilToJD(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	v := ints(mrb, a, 3)
 	jd, _ := cCivilToJD(v[0], v[1], v[2], sgArg(a[3]))
-	return mrb.FixnumValue(int(jd))
+	return rt.MrbFixnumValue(int(jd))
 }
 
-func jdToCivil(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func jdToCivil(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	y, m, d := cJDToCivil(a[0].Int64(), sgArg(a[1]))
 	return mrb.Value([]int{int(y), int(m), int(d)})
 }
 
-func commercialToJD(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func commercialToJD(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	v := ints(mrb, a, 3)
-	return mrb.FixnumValue(int(cCommercialToJD(v[0], v[1], v[2], sgArg(a[3]))))
+	return rt.MrbFixnumValue(int(cCommercialToJD(v[0], v[1], v[2], sgArg(a[3]))))
 }
 
-func jdToCommercial(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func jdToCommercial(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	y, w, d := cJDToCommercial(a[0].Int64(), sgArg(a[1]))
 	return mrb.Value([]int{int(y), int(w), int(d)})
 }
 
 // validCivil returns jd or nil (negative month/day count from the end)
-func validCivil(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func validCivil(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	v := ints(mrb, a, 3)
 	jd, ok := cValidCivil(v[0], v[1], v[2], sgArg(a[3]))
 	if !ok {
 		return mrb.NilValue()
 	}
-	return mrb.FixnumValue(int(jd))
+	return rt.MrbFixnumValue(int(jd))
 }
 
 // dateStrftime(format, [year, mon, mday, hour, min, sec, nsec, wday, yday,
 // offset, zone, cwyear, cweek, cwday, epoch_sec, epoch_ms])
-func dateStrftime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func dateStrftime(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	format, err := rb.Str(mrb, a[0])
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	f := mrb.RValue(a[1]).RArray()
-	get := func(i int) int64 { return f.Item(i).Int64() }
+	f := rt.RArraySlice(a[1])
+	get := func(i int) int64 { return f[i].Int64() }
 	fields := &strftime.Fields{
 		Year: get(0), Mon: int(get(1)), Day: int(get(2)), Hour: int(get(3)), Min: int(get(4)),
 		Sec: int(get(5)), Nsec: get(6), Wday: int(get(7)), Yday: int(get(8)), Offset: int(get(9)),
-		Zone: f.Item(10).String(), CWYear: get(11), CWeek: int(get(12)), CWday: int(get(13)),
+		Zone: f[10].String(), CWYear: get(11), CWeek: int(get(12)), CWday: int(get(13)),
 		Epoch: get(14), EpochMilli: get(15),
 	}
 	return mrb.StrNew(strftime.Format(format, fields))
@@ -259,7 +259,7 @@ func dateStrftime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 
 type parsed map[string]interface{}
 
-func (p parsed) toRuby(mrb *oruby.MrbState) oruby.Value {
+func (p parsed) toRuby(mrb *rt.MrbState) rt.Value {
 	h := mrb.HashNew()
 	for _, k := range []string{"year", "mon", "mday", "yday", "cwyear", "cweek", "cwday", "wday",
 		"wnum0", "wnum1", "hour", "min", "sec", "sec_fraction", "zone", "offset", "seconds", "_comp", "_bc", "leftover"} {
@@ -267,18 +267,18 @@ func (p parsed) toRuby(mrb *oruby.MrbState) oruby.Value {
 		if !ok {
 			continue
 		}
-		var rv oruby.Value
+		var rv rt.Value
 		switch x := v.(type) {
 		case int64:
-			rv = mrb.FixnumValue(int(x))
+			rv = rt.MrbFixnumValue(int(x))
 		case int:
-			rv = mrb.FixnumValue(x)
+			rv = rt.MrbFixnumValue(x)
 		case string:
 			rv = mrb.StrNew(x)
 		case bool:
 			rv = mrb.BoolValue(x)
 		case [2]int64: // rational numerator/denominator
-			r, err := mrb.Funcall(mrb.ObjectClass().Value(), oruby.Sym_Rational, mrb.FixnumValue(int(x[0])), mrb.FixnumValue(int(x[1])))
+			r, err := rt.Funcall(mrb, mrb.ObjectClass().Value(), "Rational", rt.MrbFixnumValue(int(x[0])), rt.MrbFixnumValue(int(x[1])))
 			if err != nil {
 				mrb.ExcClear()
 				continue
@@ -756,7 +756,7 @@ func parseDDD(p parsed, s string, m []int) {
 	}
 }
 
-func dateParse(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func dateParse(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	str, err := rb.Str(mrb, a[0])
 	if err != nil {
@@ -961,7 +961,7 @@ func isoTime(p parsed, m []string) {
 	isoTimePart(p, m[1], m[2], m[3], m[4], m[5])
 }
 
-func strictParse(mrb *oruby.MrbState, v oruby.Value, parsers []strictParser) oruby.MrbValue {
+func strictParse(mrb *rt.MrbState, v rt.Value, parsers []strictParser) rt.MrbValue {
 	str, err := rb.Str(mrb, v)
 	if err != nil {
 		return rb.TypeError(mrb, err)
@@ -983,7 +983,7 @@ func strictParse(mrb *oruby.MrbState, v oruby.Value, parsers []strictParser) oru
 
 var strptimeNum = regexp.MustCompile(`\A[-+]?\d+`)
 
-func dateStrptime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+func dateStrptime(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
 	str, err := rb.Str(mrb, a[0])
 	if err != nil {

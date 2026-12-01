@@ -55,6 +55,9 @@ func (s *RString) Value() Value { return objValue(&s.RBasic) }
 // StrNew makes a String (mrb_str_new_cstr).
 func (mrb *MrbState) StrNew(s string) Value { return mrb.strValue([]byte(s)) }
 
+// StrNewFrozen makes a frozen String.
+func (mrb *MrbState) StrNewFrozen(s string) Value { return mrb.StrNew(s).Freeze() }
+
 // StrNewUSASCII makes a String (mrb_str_new_cstr).
 func (mrb *MrbState) StrNewUSASCII(s string) Value { return mrb.strValue([]byte(s)) }
 

@@ -1072,7 +1072,7 @@ func initCompiledRequire(mrb *oruby.MrbState) {
 var aotPkgID = oruby.AotNextPkgID()
 
 func initSymbols(mrb *oruby.MrbState) {
-	mrb.AotInitPkg(aotPkgID, []string{"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "[]", "[]=", "each", "require_relative", "require", "handle_request", "JSON", "PureHTTP", "build_payload", "generate", "Digest", "SHA256", "hexdigest", "load", "__aot_orig_require", "__aot_orig_require_relative", "__aot_orig_load", "alias_method"}, []string{"helper", "json", "digest", "", ":", "ok", "method", "path", "id", "sig"}, 2)
+	mrb.AotInitPkg(aotPkgID, []string{"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "[]", "[]=", "each", "require_relative", "require", "handle_request", "JSON", "PureHTTP", "build_payload", "generate", "Digest", "SHA256", "hexdigest", "load", "__aot_orig_require", "__aot_orig_require_relative", "__aot_orig_load", "alias_method"}, []string{"helper", "json", "digest", "", ":", "ok", "method", "path", "id", "sig"}, 1)
 }
 
 // Mod_0_IRep_0 implements compiled irep 0 (top level)
@@ -1333,9 +1333,13 @@ func Mod_1_IRep_2_f3(mrb *oruby.MrbState, self oruby.Value, blk oruby.Value, cx 
 			goto E_ret
 		}
 	}
-	r[6], err = mrb.AotCall1IC(self, r[6], _t.Syms[23], r[7], false, &_t.ICs[1])
-	if err != nil {
-		goto E_ret
+	if _v, _ok := mrb.AotDigestSHA256Hex(r[6], r[7]); _ok {
+		r[6] = _v
+	} else {
+		r[6], err = mrb.AotCall1(self, r[6], _t.Syms[23], r[7], false)
+		if err != nil {
+			goto E_ret
+		}
 	}
 	r[5] = r[6]
 	r[6] = mrb.AotStrDup(_t.Strs[5])

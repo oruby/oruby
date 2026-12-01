@@ -17,21 +17,21 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed rack.rb
 var rackRb []byte
 
 func init() {
-	oruby.LazyGem("oruby/rack", initRack)
-	oruby.GemAlias("rack/handler/oruby", "oruby/rack")
-	oruby.GemAlias("rackup/handler/oruby", "oruby/rack")
+	rt.LazyGem("oruby/rack", initRack)
+	rt.GemAlias("rack/handler/oruby", "oruby/rack")
+	rt.GemAlias("rackup/handler/oruby", "oruby/rack")
 }
 
-func initRack(mrb *oruby.MrbState) any {
-	mrb.Require("stringio")
+func initRack(mrb *rt.MrbState) any {
+	_, _ = rt.Require(mrb, "stringio")
 
 	orubyMod := mrb.DefineModule("ORuby")
 	rackMod := mrb.DefineModuleUnder(orubyMod, "Rack")
@@ -65,31 +65,31 @@ type rackRequest struct {
 }
 
 type rackEnvKeys struct {
-	reqMethod     oruby.Value
-	scriptName    oruby.Value
-	pathInfo      oruby.Value
-	queryString   oruby.Value
-	requestURI    oruby.Value
-	serverProto   oruby.Value
-	serverName    oruby.Value
-	serverPort    oruby.Value
-	httpHost      oruby.Value
-	remoteAddr    oruby.Value
-	contentType   oruby.Value
-	contentLength oruby.Value
-	rackVersion   oruby.Value
-	rackScheme    oruby.Value
-	rackInput     oruby.Value
-	rackErrors    oruby.Value
-	rackMultiThr  oruby.Value
-	rackMultiProc oruby.Value
-	rackRunOnce   oruby.Value
-	rackHijack    oruby.Value
-	headers       map[string]oruby.Value
+	reqMethod     rt.Value
+	scriptName    rt.Value
+	pathInfo      rt.Value
+	queryString   rt.Value
+	requestURI    rt.Value
+	serverProto   rt.Value
+	serverName    rt.Value
+	serverPort    rt.Value
+	httpHost      rt.Value
+	remoteAddr    rt.Value
+	contentType   rt.Value
+	contentLength rt.Value
+	rackVersion   rt.Value
+	rackScheme    rt.Value
+	rackInput     rt.Value
+	rackErrors    rt.Value
+	rackMultiThr  rt.Value
+	rackMultiProc rt.Value
+	rackRunOnce   rt.Value
+	rackHijack    rt.Value
+	headers       map[string]rt.Value
 }
 
-func newRackEnvKeys(mrb *oruby.MrbState) *rackEnvKeys {
-	mk := func(s string) oruby.Value {
+func newRackEnvKeys(mrb *rt.MrbState) *rackEnvKeys {
+	mk := func(s string) rt.Value {
 		v := mrb.StrNewFrozen(s).Value()
 		mrb.GCRegister(v)
 		return v
@@ -115,7 +115,7 @@ func newRackEnvKeys(mrb *oruby.MrbState) *rackEnvKeys {
 		rackMultiProc: mk("rack.multiprocess"),
 		rackRunOnce:   mk("rack.run_once"),
 		rackHijack:    mk("rack.hijack?"),
-		headers:       make(map[string]oruby.Value, 16),
+		headers:       make(map[string]rt.Value, 16),
 	}
 	for _, h := range []string{"HTTP_ACCEPT", "HTTP_ACCEPT_ENCODING", "HTTP_ACCEPT_LANGUAGE", "HTTP_AUTHORIZATION", "HTTP_CONNECTION", "HTTP_COOKIE", "HTTP_USER_AGENT", "HTTP_X_FORWARDED_FOR", "HTTP_X_FORWARDED_PROTO", "HTTP_X_REQUEST_ID"} {
 		k.headers[h] = mk(h)
@@ -123,7 +123,7 @@ func newRackEnvKeys(mrb *oruby.MrbState) *rackEnvKeys {
 	return k
 }
 
-func (k *rackEnvKeys) headerKey(mrb *oruby.MrbState, name string) oruby.Value {
+func (k *rackEnvKeys) headerKey(mrb *rt.MrbState, name string) rt.Value {
 	if v, ok := k.headers[name]; ok {
 		return v
 	}
@@ -137,8 +137,8 @@ func (k *rackEnvKeys) headerKey(mrb *oruby.MrbState, name string) oruby.Value {
 }
 
 type rackServer struct {
-	mrb        *oruby.MrbState
-	app        oruby.Value
+	mrb        *rt.MrbState
+	app        rt.Value
 	keys       *rackEnvKeys
 	host       string
 	port       int
@@ -154,41 +154,41 @@ type rackServer struct {
 	stopOnce   sync.Once
 }
 
-func getSrv(mrb *oruby.MrbState, self oruby.Value) *rackServer {
+func getSrv(mrb *rt.MrbState, self rt.Value) *rackServer {
 	s, _ := rb.Get[*rackServer](mrb, self)
 	return s
 }
 
-func optString(mrb *oruby.MrbState, opts oruby.Value, key, def string) string {
+func optString(mrb *rt.MrbState, opts rt.Value, key, def string) string {
 	if opts.IsNil() || !opts.IsHash() {
 		return def
 	}
-	for _, k := range []oruby.Value{mrb.Intern(key).Value(), mrb.StrNew(key)} {
-		if v, err := mrb.Funcall(opts, mrb.Intern("[]"), k); err == nil && !v.IsNil() {
+	for _, k := range []rt.Value{mrb.SymbolValue(mrb.Intern(key)), mrb.StrNew(key)} {
+		if v, err := rt.Funcall(mrb, opts, "[]", k); err == nil && !v.IsNil() {
 			return v.String()
 		}
 	}
 	return def
 }
 
-func optInt(mrb *oruby.MrbState, opts oruby.Value, key string, def int) int {
+func optInt(mrb *rt.MrbState, opts rt.Value, key string, def int) int {
 	if opts.IsNil() || !opts.IsHash() {
 		return def
 	}
-	for _, k := range []oruby.Value{mrb.Intern(key).Value(), mrb.StrNew(key)} {
-		if v, err := mrb.Funcall(opts, mrb.Intern("[]"), k); err == nil && !v.IsNil() {
+	for _, k := range []rt.Value{mrb.SymbolValue(mrb.Intern(key)), mrb.StrNew(key)} {
+		if v, err := rt.Funcall(mrb, opts, "[]", k); err == nil && !v.IsNil() {
 			if v.IsInt() {
-				return v.Int()
+				return rt.MrbFixnum(v)
 			}
-			if iv, err := mrb.Funcall(v, mrb.Intern("to_i")); err == nil && iv.IsInt() {
-				return iv.Int()
+			if iv, err := rt.Funcall(mrb, v, "to_i"); err == nil && iv.IsInt() {
+				return rt.MrbFixnum(iv)
 			}
 		}
 	}
 	return def
 }
 
-func srvInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func srvInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	app := args.Item(0)
 	opts := mrb.NilValue()
@@ -198,7 +198,7 @@ func srvInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if kw := mrb.KeywordArgs().Value(); !kw.IsNil() && kw.IsHash() {
 		if opts.IsNil() {
 			opts = kw
-		} else if merged, err := mrb.Funcall(opts, mrb.Intern("merge"), kw); err == nil {
+		} else if merged, err := rt.Funcall(mrb, opts, "merge", kw); err == nil {
 			opts = merged
 		}
 	}
@@ -224,23 +224,23 @@ func srvInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func srvHost(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func srvHost(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.StrNew(getSrv(mrb, self).host)
 }
 
-func srvPort(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func srvPort(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getSrv(mrb, self)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.listener != nil {
 		if ta, ok := s.listener.Addr().(*net.TCPAddr); ok {
-			return mrb.FixnumValue(ta.Port)
+			return rt.MrbFixnumValue(ta.Port)
 		}
 	}
-	return mrb.FixnumValue(s.port)
+	return rt.MrbFixnumValue(s.port)
 }
 
-func srvAddr(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func srvAddr(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getSrv(mrb, self)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -250,7 +250,7 @@ func srvAddr(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.StrNew(net.JoinHostPort(s.host, fmt.Sprintf("%d", s.port)))
 }
 
-func srvRunning(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func srvRunning(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getSrv(mrb, self)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -369,16 +369,16 @@ func (s *rackServer) dispatchRuby(r *http.Request, body []byte) rackResponse {
 	return dispatchRubyWithState(s.mrb, s.app, s.keys, r, body)
 }
 
-func dispatchRubyWithState(mrb *oruby.MrbState, app oruby.Value, keys *rackEnvKeys, r *http.Request, body []byte) rackResponse {
+func dispatchRubyWithState(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Request, body []byte) rackResponse {
 	ai := mrb.GCArenaSave()
 	defer mrb.GCArenaRestore(ai)
 
 	env := buildRackEnv(mrb, keys, r, body)
-	res, err := mrb.Funcall(app, oruby.Sym_call, env)
+	res, err := rt.Funcall(mrb, app, "call", env)
 	if err != nil {
 		return rackResponse{err: err}
 	}
-	if !res.IsArray() || oruby.RArrayLen(res) < 3 {
+	if !res.IsArray() || rt.RArrayLen(res) < 3 {
 		return rackResponse{err: fmt.Errorf("rack app must return [status, headers, body]")}
 	}
 
@@ -390,7 +390,7 @@ func dispatchRubyWithState(mrb *oruby.MrbState, app oruby.Value, keys *rackEnvKe
 
 	var chunks [][]byte
 	if bodyVal.IsArray() {
-		n := oruby.RArrayLen(bodyVal)
+		n := rt.RArrayLen(bodyVal)
 		chunks = make([][]byte, 0, n)
 		for i := 0; i < n; i++ {
 			chunks = append(chunks, mrb.AryRef(bodyVal, i).Bytes())
@@ -398,12 +398,12 @@ func dispatchRubyWithState(mrb *oruby.MrbState, app oruby.Value, keys *rackEnvKe
 	} else {
 		// Collect via Ruby helper (handles #each and Rack 3 callable body + #close)
 		helper := rb.ClassPath(mrb, "ORuby::Rack")
-		collected, err := mrb.Funcall(helper, oruby.Sym___collect_body, bodyVal)
+		collected, err := rt.Funcall(mrb, helper.Value(), "__collect_body", bodyVal)
 		if err != nil {
 			return rackResponse{err: err}
 		}
 		if collected.IsArray() {
-			n := oruby.RArrayLen(collected)
+			n := rt.RArrayLen(collected)
 			chunks = make([][]byte, 0, n)
 			for i := 0; i < n; i++ {
 				chunks = append(chunks, mrb.AryRef(collected, i).Bytes())
@@ -411,27 +411,27 @@ func dispatchRubyWithState(mrb *oruby.MrbState, app oruby.Value, keys *rackEnvKe
 		}
 	}
 
-	if bodyVal.IsArray() && mrb.RespondTo(bodyVal, oruby.Sym_close) {
-		_, _ = mrb.Funcall(bodyVal, oruby.Sym_close)
+	if bodyVal.IsArray() && mrb.RespondTo(bodyVal, mrb.Intern("close")) {
+		_, _ = rt.Funcall(mrb, bodyVal, "close")
 	}
 
-	return rackResponse{status: status, headers: hdrs, body: chunks}
+	return rackResponse{status: int(status), headers: hdrs, body: chunks}
 }
 
-func rackHeaders(mrb *oruby.MrbState, value oruby.Value) http.Header {
+func rackHeaders(mrb *rt.MrbState, value rt.Value) http.Header {
 	headers := make(http.Header)
 	if !value.IsHash() {
 		return headers
 	}
 
-	set := func(key, val oruby.Value) {
+	set := func(key, val rt.Value) {
 		if val.IsNil() {
 			return
 		}
 		name := key.String()
 		if val.IsArray() {
 			// Rack 3 represents repeated headers with an array.
-			for _, part := range oruby.RArraySlice(val) {
+			for _, part := range rt.RArraySlice(val) {
 				headers.Add(name, part.String())
 			}
 		} else {
@@ -442,11 +442,11 @@ func rackHeaders(mrb *oruby.MrbState, value oruby.Value) http.Header {
 		}
 	}
 
-	if mrb.AotIdxOK(oruby.AotIdxHashAref, value) {
-		entries := oruby.RHashEntries(value)
+	if mrb.AotIdxOK(rt.AotIdxHashAref, value) {
+		entries := rt.RHashEntries(value)
 		stringKeys := true
 		for _, entry := range entries {
-			if entry[0].Type() != oruby.MrbTTUndef && !entry[0].IsString() {
+			if entry[0].Type() != rt.MrbTTUndef && !entry[0].IsString() {
 				stringKeys = false
 				break
 			}
@@ -462,21 +462,21 @@ func rackHeaders(mrb *oruby.MrbState, value oruby.Value) http.Header {
 	}
 
 	keys := mrb.HashKeys(value)
-	for i := 0; i < oruby.RArrayLen(keys); i++ {
+	for i := 0; i < rt.RArrayLen(keys.Value()); i++ {
 		key := mrb.AryRef(keys, i)
-		if val, err := mrb.Funcall(value, oruby.OpSym_aref, key); err == nil {
+		if val, err := rt.Funcall(mrb, value, "[]", key); err == nil {
 			set(key, val)
 		}
 	}
 	return headers
 }
 
-func buildRackEnv(mrb *oruby.MrbState, keys *rackEnvKeys, r *http.Request, body []byte) oruby.Value {
+func buildRackEnv(mrb *rt.MrbState, keys *rackEnvKeys, r *http.Request, body []byte) rt.Value {
 	if keys == nil {
 		keys = newRackEnvKeys(mrb)
 	}
 	env := mrb.HashNewCapa(19 + len(r.Header))
-	setStr := func(k oruby.Value, v string) {
+	setStr := func(k rt.Value, v string) {
 		mrb.HashSet(env, k, mrb.StrNew(v))
 	}
 
@@ -529,7 +529,7 @@ func buildRackEnv(mrb *oruby.MrbState, keys *rackEnvKeys, r *http.Request, body 
 		}
 	}
 
-	mrb.HashSet(env, keys.rackVersion, mrb.AryNewFromValues(mrb.FixnumValue(1), mrb.FixnumValue(3)))
+	mrb.HashSet(env, keys.rackVersion, mrb.AryNewFromValues(rt.MrbFixnumValue(1), rt.MrbFixnumValue(3)))
 
 	if r.TLS != nil {
 		setStr(keys.rackScheme, "https")
@@ -538,13 +538,14 @@ func buildRackEnv(mrb *oruby.MrbState, keys *rackEnvKeys, r *http.Request, body 
 	}
 
 	// rack.input as binary StringIO
-	sioCls := mrb.ClassGetID(oruby.Sym_StringIO)
-	bodyVal := mrb.Call(mrb.BytesValue(body), "b")
-	inputVal, err := mrb.Funcall(sioCls, oruby.Sym_new, bodyVal)
-	if err == nil {
-		mrb.HashSet(env, keys.rackInput, inputVal)
+	if sioCls := mrb.ClassGetID(mrb.Intern("StringIO")); !sioCls.IsNil() {
+		bodyVal := mrb.Call(mrb.BytesValue(body), "b")
+		inputVal, err := rt.Funcall(mrb, sioCls.Value(), "new", bodyVal)
+		if err == nil {
+			mrb.HashSet(env, keys.rackInput, inputVal)
+		}
 	}
-	mrb.HashSet(env, keys.rackErrors, mrb.GVGet(oruby.GvSym_stderr))
+	mrb.HashSet(env, keys.rackErrors, mrb.GVGet(mrb.Intern("$stderr")))
 	mrb.HashSet(env, keys.rackMultiThr, mrb.FalseValue())
 	mrb.HashSet(env, keys.rackMultiProc, mrb.FalseValue())
 	mrb.HashSet(env, keys.rackRunOnce, mrb.FalseValue())
@@ -553,7 +554,7 @@ func buildRackEnv(mrb *oruby.MrbState, keys *rackEnvKeys, r *http.Request, body 
 	return env.Value()
 }
 
-func srvStartAsync(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func srvStartAsync(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getSrv(mrb, self)
 	if err := s.listen(false); err != nil {
 		return mrb.RaiseError(err)
@@ -564,7 +565,7 @@ func srvStartAsync(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return self
 }
 
-func srvRunBlocking(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getSrv(mrb, self)
 	if err := s.listen(true); err != nil {
 		return mrb.RaiseError(err)
@@ -621,13 +622,13 @@ func (s *rackServer) shutdown() {
 	}
 }
 
-func srvStop(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func srvStop(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	getSrv(mrb, self).shutdown()
 	return self
 }
 
 // WorkerFactory creates and initializes an independent MrbState and its Rack app.
-type WorkerFactory func() (*oruby.MrbState, oruby.Value, error)
+type WorkerFactory func() (*rt.MrbState, rt.Value, error)
 
 // PoolOptions configures a multi-MrbState Rack HTTP server.
 type PoolOptions struct {
@@ -639,8 +640,8 @@ type PoolOptions struct {
 }
 
 type poolWorker struct {
-	mrb  *oruby.MrbState
-	app  oruby.Value
+	mrb  *rt.MrbState
+	app  rt.Value
 	keys *rackEnvKeys
 }
 

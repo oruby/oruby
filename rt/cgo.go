@@ -20,21 +20,25 @@ type (
 )
 
 const (
-	MrbTTFalse   = oruby.MrbTTFalse
-	MrbTTTrue    = oruby.MrbTTTrue
-	MrbTTSymbol  = oruby.MrbTTSymbol
-	MrbTTFloat   = oruby.MrbTTFloat
-	MrbTTInteger = oruby.MrbTTInteger
-	MrbTTFixnum  = oruby.MrbTTFixnum
-	MrbTTObject  = oruby.MrbTTObject
-	MrbTTClass   = oruby.MrbTTClass
-	MrbTTModule  = oruby.MrbTTModule
-	MrbTTHash    = oruby.MrbTTHash
-	MrbTTCData   = oruby.MrbTTCData
-	MrbTTArray   = oruby.MrbTTArray
-	MrbTTRange   = oruby.MrbTTRange
-	MrbTTString  = oruby.MrbTTString
-	MrbTTBigInt  = oruby.MrbTTBigInt
+	MrbTTFalse     = oruby.MrbTTFalse
+	MrbTTTrue      = oruby.MrbTTTrue
+	MrbTTSymbol    = oruby.MrbTTSymbol
+	MrbTTFloat     = oruby.MrbTTFloat
+	MrbTTInteger   = oruby.MrbTTInteger
+	MrbTTFixnum    = oruby.MrbTTFixnum
+	MrbTTObject    = oruby.MrbTTObject
+	MrbTTClass     = oruby.MrbTTClass
+	MrbTTModule    = oruby.MrbTTModule
+	MrbTTHash      = oruby.MrbTTHash
+	MrbTTCData     = oruby.MrbTTCData
+	MrbTTArray     = oruby.MrbTTArray
+	MrbTTRange     = oruby.MrbTTRange
+	MrbTTString    = oruby.MrbTTString
+	MrbTTBigInt    = oruby.MrbTTBigInt
+	MrbTTException = oruby.MrbTTException
+	MrbTTUndef     = oruby.MrbTTUndef
+
+	AotIdxHashAref = oruby.AotIdxHashAref
 
 	StrASCII  = oruby.StrASCII
 	StrValid  = oruby.StrValid
@@ -83,12 +87,20 @@ func EFloatDomainError(format string, args ...interface{}) error {
 func ERangeError(format string, args ...interface{}) error {
 	return oruby.ERangeError(format, args...)
 }
+func EIndexError(format string, args ...interface{}) error {
+	return oruby.EIndexError(format, args...)
+}
 
-func MrbFixnum(v MrbValue) int    { return oruby.MrbFixnum(v) }
-func MrbFixnumValue(n int) Value  { return oruby.MrbFixnumValue(n) }
-func MrbSymbol(v MrbValue) MrbSym { return oruby.MrbSymbol(v) }
-func RArraySlice(v Value) []Value { return oruby.RArraySlice(v) }
-func StrBinary(s Value) bool      { return oruby.StrBinary(s) }
+func MrbFixnum(v MrbValue) int        { return oruby.MrbFixnum(v) }
+func MrbFixnumValue(n int) Value      { return oruby.MrbFixnumValue(n) }
+func MrbSymbol(v MrbValue) MrbSym     { return oruby.MrbSymbol(v) }
+func RArraySlice(v Value) []Value     { return oruby.RArraySlice(v) }
+func RArrayLen(v Value) int           { return oruby.RArrayLen(v) }
+func RHashEntries(v Value) [][2]Value { return oruby.RHashEntries(v) }
+func MrbSetInstanceTT(c RClass, tt Type) {
+	oruby.MrbSetInstanceTT(c, tt)
+}
+func StrBinary(s Value) bool { return oruby.StrBinary(s) }
 func RegisterRegexpRangeValidator(fn func(source string, extended bool) error) {
 	oruby.RegisterRegexpRangeValidator(fn)
 }
@@ -103,4 +115,7 @@ func FuncallWithBlock(mrb *MrbState, self Value, name string, args ...interface{
 }
 func SingletonClass(mrb *MrbState, v Value) RClass {
 	return mrb.SingletonClass(v)
+}
+func Require(mrb *MrbState, name string) (bool, error) {
+	return mrb.Require(name), nil
 }

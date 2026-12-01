@@ -169,6 +169,10 @@ func ERuntimeError(format string, args ...any) error {
 	return &TypedError{Class: "RuntimeError", Msg: fmt.Sprintf(format, args...)}
 }
 
+func EIndexError(format string, args ...any) error {
+	return &TypedError{Class: "IndexError", Msg: fmt.Sprintf(format, args...)}
+}
+
 // ERegexpError returns RegexpError, defining it under Object if needed.
 func (mrb *MrbState) ERegexpError() *RClass {
 	if c := mrb.constGetOpt(mrb.objectClass, mrb.Intern("RegexpError")).Class(); c != nil {
@@ -183,6 +187,14 @@ func (mrb *MrbState) EFloatDomainError() *RClass {
 
 func (mrb *MrbState) TypeName(v Value) string {
 	return mrb.typeNameForError(v)
+}
+
+func (mrb *MrbState) ExcGet(name string) *RClass {
+	return mrb.ClassGet(name)
+}
+
+func (mrb *MrbState) ENotImplementedError() *RClass {
+	return mrb.notImpError
 }
 
 func (mrb *MrbState) ArgnumError(given, min, max int) Value {
