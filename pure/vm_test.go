@@ -630,6 +630,53 @@ t("sum err") { ["a"].sum }; t("sum nil") { [1, nil].sum }; t("sum float then str
 t("sum mut") { a = [1, 2, 3]; a.sum { |x| a << 9 if a.size < 5; x } }
 t("sum break") { [1, 2, 3].sum { |x| break :out if x == 2; x } }
 `, "7.divmod(2.0) = [3, 1.0]\n7.divmod(-2.5) = [-3, -0.5]\n-7.divmod(2) = [-4, 1]\n7.divmod(0) raised ZeroDivisionError: divided by 0\n7.divmod(0.0) raised ZeroDivisionError: divided by 0\n(2**64).divmod(-3) = [-6148914691236517206, -2]\n7.divmod(2**64) = [0, 7]\n-7.divmod(2**64) = [-1, 18446744073709551609]\n7.divmod(nil) raised TypeError: nil can't be coerced into Integer\n7.5.divmod(2) = [3, 1.5]\n-9223372036854775808.divmod(-1) = [9223372036854775808, 0]\n-7.5.divmod(2) = [-4, 0.5]\n1e30.divmod(7) = [142857142857142852444009529344, 5.0]\n(0.0/0).divmod(1) raised FloatDomainError: NaN\n7.divmod(1.0/0) = [0, 7.0]\n0.digits = [0]\n-1.digits raised Math::DomainError: out of domain\n255.digits(16) = [15, 15]\n5.digits(1) raised ArgumentError: invalid radix 1\n5.digits(-2) raised ArgumentError: negative radix\n5.digits(0) raised ArgumentError: invalid radix 0\n(2**64).digits(2**33) = [0, 2147483648]\n10.digits(2**64) = [10]\n5.digits(2.5) = [1, 0, 1]\n(2**70).digits.size = [22, [4, 2, 4], [34, 12]]\nMath::DomainError = [false, \"Math::DomainError\"]\nsum = [13, 0.6, 0.6, 1.3, 3.0, NaN, true, \"ab\", [1, 2], 30, 18446744073709551615, 6.5]\nsum2 = [0, 0.0, 9223372036854775808, 1.8446744073709552e+19, 1.8446744073709552e+19, 1180591620717411303427]\nsum err raised TypeError: String can't be coerced into Integer\nsum nil raised TypeError: nil can't be coerced into Integer\nsum float then str raised TypeError: String can't be coerced into Float\nsum mut = 24\nsum break = :out\n"},
+	{"mrblib", `
+p [2, 4, 6].all? { |x| x.even? }, [2, 3, 6].all? { |x| x.even? }
+p [1, 3, 5].any? { |x| x.even? }, [1, 2, 5].any? { |x| x.even? }
+p [1, 2, 3, 4].detect { |x| x > 2 }, [1, 2].find(-> { :none }) { |x| x > 5 }
+p [1, 2, 3, 4].find_all { |x| x.even? }, [1, 2, 3, 4].reject { |x| x.even? }
+p ["a", 1, "b", 2].grep(String) { |s| s.upcase }
+p [1, 2, 3].include?(2), [1, 2, 3].include?(9)
+p [1, 2, 3, 4].inject(:+), [1, 2, 3, 4].reduce(10) { |acc, x| acc + x }
+ewi = []; [:a, :b].each_with_index { |v, i| ewi << [v, i] }; p ewi
+p [1, 2, 3, 4].partition { |x| x.even? }
+p [3, 1, 2].min, [3, 1, 2].max, (1..3).entries
+p [1, 2, 3].hash == [1, 2, 3].hash, [1, 2, 3].hash != [1, 2, 4].hash
+
+class Box
+  include Comparable
+  attr_reader :v
+  def initialize(v) = @v = v
+  def <=>(o) = @v <=> o.v
+end
+a, b, c = Box.new(1), Box.new(2), Box.new(2)
+p a < b, a <= b, b == c, b > a, b >= c, b.between?(a, Box.new(3))
+
+idx = []; [:x, :y].each_index { |i| idx << i }; p idx
+arr = [1, 2, 3]; arr.collect! { |x| x * 2 }; p arr
+arr.map! { |x| x + 1 }; p arr
+
+h = {a: 1, b: 2}
+p h.delete(:a), h.delete(:z) { |k| "miss:#{k}" }, h
+p h.merge({b: 20, c: 30}) { |k, v1, v2| v1 + v2 }
+ks = []; h.each_key { |k| ks << k }; vs = []; h.each_value { |v| vs << v }; p ks, vs
+p({a: 1, b: 2, c: 3}.select { |k, v| v > 1 }, {a: 1, b: 2, c: 3}.reject { |k, v| v > 1 })
+
+p 4.next, 4.succ
+steps = []; 1.step(7, 2) { |i| steps << i }; p steps
+fsteps = []; 1.0.step(2.0, 0.5) { |f| fsteps << f }; p fsteps
+
+lines = []; "a\nb\nc".each_line { |l| lines << l }; p lines
+bytes = []; "ABC".each_byte { |x| bytes << x }; p bytes
+p "hello world".sub("o", "X"), "hello world".gsub("l", "L")
+p "foo".gsub("o", "[\\&]"), "a\\b".gsub("\\", "/")
+p "hello".gsub("l") { |m| m.upcase }
+s = "hello"; p s.sub!("l", "L"); p s.gsub!("l", "L")
+
+e1 = NameError.new("bad", :foo)
+e2 = NoMethodError.new("nm", :bar, [1, 2])
+p e1.name, e2.name, e2.args
+`, "true\nfalse\nfalse\ntrue\n3\n:none\n[2, 4]\n[1, 3]\n[\"A\", \"B\"]\ntrue\nfalse\n10\n20\n[[:a, 0], [:b, 1]]\n[[2, 4], [1, 3]]\n1\n3\n[1, 2, 3]\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n[0, 1]\n[2, 4, 6]\n[3, 5, 7]\n1\n\"miss:z\"\n{b: 2}\n{b: 22, c: 30}\n[:b]\n[2]\n{b: 2, c: 3}\n{a: 1}\n5\n5\n[1, 3, 5, 7]\n[1.0, 1.5, 2.0]\n[\"a\\n\", \"b\\n\", \"c\"]\n[65, 66, 67]\n\"hellX world\"\n\"heLLo worLd\"\n\"f[o][o]\"\n\"a/b\"\n\"heLLo\"\n\"heLlo\"\n\"heLLo\"\n:foo\n:bar\n[1, 2]\n"},
 	{"fib", `def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(20)`, "6765\n"},
 	{"literals", `p 1, -3, 300, 70000, 1.5, 1e100, :s, "a\n", nil, true, [1, [2]], {a: 1, "b" => 2}, 1..3`,
 		"1\n-3\n300\n70000\n1.5\n1.0e+100\n:s\n\"a\\n\"\nnil\ntrue\n[1, [2]]\n{a: 1, \"b\" => 2}\n1..3\n"},

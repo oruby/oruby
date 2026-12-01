@@ -67,14 +67,31 @@ func (mrb *MrbState) initHash() {
 	}, ArgsReq(1))
 	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("has_key?")), SymbolValue(mrb.Intern("key?")))
 	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("include?")), SymbolValue(mrb.Intern("key?")))
-	mrb.DefineMethodV(hc, "delete", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodV(hc, "__delete", func(mrb *MrbState, self Value) Value {
 		v, _ := self.hash().delete(mrb, mrb.GetArgsFirst())
 		return v
 	}, ArgsReq(1))
+	mrb.DefineMethodV(hc, "__merge", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+		}
+		h := self.hash()
+		for _, other := range mrb.GetArgs() {
+			if other.Type() != MrbTTHash {
+				return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Hash", mrb.typeNameForError(other))
+			}
+			other.hash().each(func(k, v Value) bool {
+				h.set(mrb, k, v)
+				return true
+			})
+		}
+		return self
+	}, ArgsAny())
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(self.hash().size())) }
 	mrb.DefineMethodV(hc, "size", size, ArgsNone())
 	mrb.DefineMethodV(hc, "length", size, ArgsNone())
 	mrb.DefineMethodV(hc, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(self.hash().size() == 0) }, ArgsNone())
+	mrb.DefineMethodV(hc, "compare_by_identity?", func(mrb *MrbState, self Value) Value { return falseValue }, ArgsNone())
 	mrb.DefineMethodV(hc, "keys", func(mrb *MrbState, self Value) Value {
 		var out []Value
 		self.hash().each(func(k, v Value) bool { out = append(out, k); return true })

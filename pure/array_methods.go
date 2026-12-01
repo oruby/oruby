@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"bytes"
 	"math"
 	"math/big"
 	"sort"
@@ -320,6 +321,47 @@ func (mrb *MrbState) initArray() {
 		return mrb.aryValue(out)
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "dup", func(mrb *MrbState, self Value) Value { return mrb.AryNewFrom(self.ary().a) }, ArgsNone())
+	mrb.DefineMethodV(ac, "__svalue", func(mrb *MrbState, self Value) Value {
+		return arySvalue(self)
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "__svalue_eq", func(mrb *MrbState, self Value) Value {
+		v := arySvalue(self)
+		other := mrb.GetArgsFirst()
+		if v.Identical(other) {
+			return trueValue
+		}
+		switch v.Type() {
+		case MrbTTFalse, MrbTTTrue, MrbTTSymbol:
+			return falseValue
+		case MrbTTInteger, MrbTTFloat:
+			if other.IsInt() || other.IsFloat() {
+				r, ok := mrb.numCompare(OpEQ, v, other)
+				if ok {
+					return r
+				}
+			}
+		case MrbTTString:
+			if other.Type() == MrbTTString {
+				m, _ := mrb.FindMethod(mrb.ClassOf(v), mrb.sym.eq)
+				if !m.rubyCode() {
+					return BoolValue(bytes.Equal(v.str().b, other.str().b))
+				}
+			}
+		}
+		return SymbolValue(mrb.Intern("send"))
+	}, ArgsReq(1))
+}
+
+func arySvalue(self Value) Value {
+	a := self.ary().a
+	switch len(a) {
+	case 0:
+		return nilValue
+	case 1:
+		return a[0]
+	default:
+		return self
+	}
 }
 
 // arySum is Array#sum(init = 0) { |e| ... } as MRI's rb_ary_sum: Integers

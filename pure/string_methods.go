@@ -186,6 +186,161 @@ func (mrb *MrbState) initString() {
 		}
 		return mrb.aryValue(out)
 	}, ArgsNone())
+	mrb.DefineMethodV(sc, "byteindex", func(mrb *MrbState, self Value) Value {
+		return strIndex(mrb, self, true)
+	}, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "index", func(mrb *MrbState, self Value) Value {
+		return strIndex(mrb, self, false)
+	}, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "getbyte", func(mrb *MrbState, self Value) Value {
+		i := int(mrb.GetArgsFirst().Int())
+		b := self.str().b
+		if i < 0 {
+			i += len(b)
+		}
+		if i < 0 || i >= len(b) {
+			return nilValue
+		}
+		return IntValue(int64(b[i]))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "byteslice", strByteslice, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "replace", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+		}
+		o := mrb.GetArgsFirst()
+		if o.Type() != MrbTTString {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(o))
+		}
+		self.str().b = append(self.str().b[:0], o.str().b...)
+		return self
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "__sub_replace", strSubReplace, ArgsReq(3))
+}
+
+func strIndex(mrb *MrbState, self Value, byBytes bool) Value {
+	a := mrb.GetArgs()
+	if a[0].Type() != MrbTTString {
+		return mrb.Raisef(mrb.typeError, "type mismatch: %s given", mrb.typeNameForError(a[0]))
+	}
+	sub := a[0].str().b
+	b := self.str().b
+	off := 0
+	if len(a) > 1 {
+		off = int(a[1].Int())
+	}
+	if byBytes {
+		if off < 0 {
+			off += len(b)
+		}
+		if off < 0 || off > len(b) {
+			return nilValue
+		}
+		idx := bytes.Index(b[off:], sub)
+		if idx < 0 {
+			return nilValue
+		}
+		return IntValue(int64(off + idx))
+	}
+	r := []rune(string(b))
+	if off < 0 {
+		off += len(r)
+	}
+	if off < 0 || off > len(r) {
+		return nilValue
+	}
+	boff := len(string(r[:off]))
+	idx := bytes.Index(b[boff:], sub)
+	if idx < 0 {
+		return nilValue
+	}
+	return IntValue(int64(off + utf8.RuneCount(b[boff:boff+idx])))
+}
+
+func strByteslice(mrb *MrbState, self Value) Value {
+	a := mrb.GetArgs()
+	b := self.str().b
+	if len(a) == 1 && a[0].Type() == MrbTTRange {
+		r := a[0].rng()
+		beg := int(r.beg.Int())
+		if beg < 0 {
+			beg += len(b)
+		}
+		if beg < 0 || beg > len(b) {
+			return nilValue
+		}
+		if r.end.IsNil() {
+			return mrb.StrNewBytes(b[beg:])
+		}
+		end := int(r.end.Int())
+		if end < 0 {
+			end += len(b)
+		}
+		if !r.excl {
+			end++
+		}
+		if end < beg {
+			return mrb.StrNew("")
+		}
+		if end > len(b) {
+			end = len(b)
+		}
+		return mrb.StrNewBytes(b[beg:end])
+	}
+	i := int(a[0].Int())
+	if i < 0 {
+		i += len(b)
+	}
+	n := 1
+	if len(a) > 1 {
+		n = int(a[1].Int())
+	}
+	if i < 0 || i > len(b) || n < 0 || (len(a) == 1 && i == len(b)) {
+		return nilValue
+	}
+	if i+n > len(b) {
+		n = len(b) - i
+	}
+	return mrb.StrNewBytes(b[i : i+n])
+}
+
+func strSubReplace(mrb *MrbState, self Value) Value {
+	a := mrb.GetArgs()
+	if a[0].Type() != MrbTTString || a[1].Type() != MrbTTString {
+		return mrb.Raise(mrb.typeError, "no implicit conversion into String")
+	}
+	rep, pat := a[0].str().b, a[1].str().b
+	found := int(a[2].Int())
+	b := self.str().b
+	if found < 0 || len(b) < found {
+		return mrb.Raise(mrb.runtimeError, "argument out of range")
+	}
+	var out []byte
+	for i := 0; i < len(rep); i++ {
+		if rep[i] != '\\' || i+1 == len(rep) {
+			out = append(out, rep[i])
+			continue
+		}
+		i++
+		switch rep[i] {
+		case '\\':
+			out = append(out, '\\')
+		case '`':
+			out = append(out, b[:found]...)
+		case '&', '0':
+			out = append(out, pat...)
+		case '\'':
+			off := found + len(pat)
+			if len(b) > off {
+				out = append(out, b[off:]...)
+			}
+		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			// no Regexp sub-group match
+		default:
+			out = append(out, '\\', rep[i])
+		}
+	}
+	return mrb.StrNewBytes(out)
 }
 
 // strJust is String#ljust/#rjust: pad to width characters with padstr

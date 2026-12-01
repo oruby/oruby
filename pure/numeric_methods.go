@@ -118,6 +118,12 @@ func (mrb *MrbState) initNumeric() {
 
 	mrb.DefineMethodV(fc, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(FloatToS(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(fc, "inspect", func(mrb *MrbState, self Value) Value { return mrb.StrNew(FloatToS(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(nc, "__coerce_step_counter", func(mrb *MrbState, self Value) Value {
+		if mrb.GetArgsFirst().IsFloat() {
+			return FloatValue(numToF(self))
+		}
+		return self
+	}, ArgsReq(1))
 	mrb.DefineMethodV(fc, "to_f", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(fc, "to_i", floatToI, ArgsNone())
 	mrb.DefineMethodV(fc, "to_int", floatToI, ArgsNone())
@@ -125,7 +131,18 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(fc, "floor", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Floor(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(fc, "ceil", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Ceil(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(fc, "round", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Round(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(nc, "infinite?", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
 	mrb.DefineMethodV(fc, "nan?", func(mrb *MrbState, self Value) Value { return BoolValue(math.IsNaN(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "infinite?", func(mrb *MrbState, self Value) Value {
+		f := self.Float()
+		switch {
+		case math.IsInf(f, 1):
+			return IntValue(1)
+		case math.IsInf(f, -1):
+			return IntValue(-1)
+		}
+		return nilValue
+	}, ArgsNone())
 	mrb.DefineMethodV(fc, "-@", func(mrb *MrbState, self Value) Value { return FloatValue(-self.Float()) }, ArgsNone())
 	mrb.DefineMethodV(fc, "%", func(mrb *MrbState, self Value) Value {
 		x, y := self.Float(), mrb.GetArgsFirst().Float()

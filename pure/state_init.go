@@ -73,6 +73,8 @@ func (mrb *MrbState) initCore() {
 	mrb.initKernel()
 	mrb.initObject()
 	mrb.initModuleAndClass()
+	mrb.initException()
+	mrb.initMrblib()
 	mrb.initNilTrueFalse()
 	mrb.initSymbol()
 	mrb.initNumeric()
@@ -81,7 +83,6 @@ func (mrb *MrbState) initCore() {
 	mrb.initHash()
 	mrb.initRange()
 	mrb.initProc()
-	mrb.initException()
 	mrb.initProcess()
 	mrb.initMath()
 	mrb.bopRedefined = false

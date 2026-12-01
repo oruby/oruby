@@ -867,7 +867,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 			st = mrb.vmUnwindRaise()
 		}
 		if st == stDone {
-			return nilValue
+			return result
 		}
 		if st == stRaise {
 			goto raise

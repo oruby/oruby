@@ -27,6 +27,35 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "proc", kernelLambda, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "format", kernelFormat, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "sprintf", kernelFormat, ArgsAny())
+	mrb.DefineModuleFunctionV(k, "__method_recursive?", kernelMethodRecursiveP, ArgsArg(1, 1))
+	mr := mrb.Intern("__method_recursive?")
+	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
+		m := c.mt.m[mr]
+		m.needsFrame = true
+		mrb.DefineMethodRaw(c, mr, m)
+	}
+}
+
+func kernelMethodRecursiveP(mrb *MrbState, self Value) Value {
+	args := mrb.GetArgs()
+	mid := mrb.symArg(args[0])
+	var arg2 Value
+	hasArg2 := len(args) > 1 && !args[1].IsNil()
+	if hasArg2 {
+		arg2 = args[1]
+	}
+	for i := mrb.c.ci - 2; i >= 0; i-- {
+		ci := mrb.c.cis[i]
+		if ci.mid == mid && self.Identical(mrb.c.stack[ci.base]) {
+			if !hasArg2 {
+				return trueValue
+			}
+			if ci.base+1 < len(mrb.c.stack) && arg2.Identical(mrb.c.stack[ci.base+1]) {
+				return trueValue
+			}
+		}
+	}
+	return falseValue
 }
 
 func (mrb *MrbState) writeOut(b []byte) {

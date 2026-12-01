@@ -3,6 +3,8 @@
 
 package pure
 
+import "math"
+
 func (mrb *MrbState) initRange() {
 	rc := mrb.rangeClass
 	mrb.DefineMethodV(rc, "first", func(mrb *MrbState, self Value) Value { return self.rng().beg }, ArgsNone())
@@ -58,6 +60,59 @@ func (mrb *MrbState) initRange() {
 	}
 	mrb.DefineMethodV(rc, "inspect", inspect, ArgsNone())
 	mrb.DefineMethodV(rc, "to_s", inspect, ArgsNone())
+	mrb.DefineMethodV(rc, "__num_to_a", rangeNumToA, ArgsNone())
+}
+
+func rangeNumToA(mrb *MrbState, self Value) Value {
+	r := self.rng()
+	beg, end, excl := r.beg, r.end, r.excl
+	if end.IsNil() {
+		return mrb.Raise(mrb.rangeError, "cannot convert endless range to an array")
+	}
+	if beg.IsInt() {
+		if end.IsFloat() {
+			var f float64
+			if excl {
+				f = math.Ceil(end.Float())
+			} else {
+				f = math.Floor(end.Float())
+			}
+			const top = -float64(math.MinInt64)
+			if f < float64(math.MinInt64) {
+				return mrb.AryNew()
+			}
+			if excl && f == top {
+				end = IntValue(math.MaxInt64)
+				excl = false
+			} else if f < top {
+				end = IntValue(int64(f))
+			} else {
+				return mrb.Raise(mrb.rangeError, "integer range too long")
+			}
+		}
+		if end.IsInt() {
+			a, b := beg.Int(), end.Int()
+			if a > b {
+				return mrb.AryNew()
+			}
+			diff, ok := intAddSub(OpSUB, b, a)
+			if !ok {
+				return mrb.Raise(mrb.rangeError, "integer range too long")
+			}
+			if !excl {
+				if diff == math.MaxInt64 {
+					return mrb.Raise(mrb.rangeError, "integer range too long")
+				}
+				diff++
+			}
+			out := make([]Value, diff)
+			for i := int64(0); i < diff; i++ {
+				out[i] = IntValue(a + i)
+			}
+			return mrb.aryValue(out)
+		}
+	}
+	return nilValue
 }
 
 func rangeInclude(mrb *MrbState, self Value) Value {

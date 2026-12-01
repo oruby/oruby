@@ -790,11 +790,18 @@ in order of payoff:
 
 Next steps, in order:
 
-1. **Run mruby's own mrblib.** Compile `mruby/mrblib/*.rb` and the mrblib
-   of each gem in the gembox with mrbc, embed the `.mrb` with `go:embed`,
-   and load it at `Open()`. That gives Enumerable, Comparable, most of
-   Array/Hash/String/Kernel in Ruby, and 10k lines of Ruby for free. The
-   C primitives those files call are the actual porting list.
+1. **Run mruby's own mrblib (core `mrblib/*.rb` done).** `pure/mrblib.go` embeds
+   `mrblib.mrb` (all 10 files of `mruby/mrblib/*.rb`, 15 KB) via `go:embed` and
+   loads it in `Open()` before `pure`'s fast Go overrides (`Array#each`/`map`/`select`,
+   `Integer#times`/`upto`/`downto`, `Hash#each`, `Range#each`/`to_a`, `Symbol#to_proc`).
+   The C primitives `mrblib` calls (`__update_hash`, `__svalue`, `__svalue_eq`,
+   `__method_recursive?`, `__delete`, `__merge`, `__coerce_step_counter`,
+   `__num_to_a`, `String#byteindex`/`index`/`getbyte`/`byteslice`/`replace`/`__sub_replace`,
+   `Numeric#infinite?`/`Float#infinite?`, `Hash#compare_by_identity?`) are ported,
+   giving `Enumerable`, `Comparable`, `NameError`/`NoMethodError`, `Hash#merge`/`delete`/`select`/`reject`,
+   `Integer#step`/`Float#step`, and `String#each_line`/`each_byte`/`sub`/`gsub`
+   (tested by `mrblib`, checked against MRI 4.1 and AOT compiled).
+   Next: gembox `mrblib` files as gems are ported.
 2. **Run mruby's test suite** (`mruby/test/t/*.rb` with `test/assert.rb`)
    through mrbc and `pure`, to track a pass rate. Then run ruby/spec
    through `scripts/spec_run.rb` the same way oruby does today.
@@ -876,7 +883,7 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
 
 ## Suggested order
 
-1. **mrblib on `pure`**, then mruby's `test/t` pass rate. This is mostly
+1. **mrblib on `pure` (core done)**, then mruby's `test/t` pass rate. This is mostly
    porting C primitives from `string.c`, `array.c`, `hash.c`, `numeric.c`
    and `kernel.c`, guided by test failures.
 2. **The `rt` facade**, then porting `gem/*` behind `oruby_pure`, so json,
