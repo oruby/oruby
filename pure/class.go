@@ -202,12 +202,12 @@ func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
 
 // SingletonClass returns v's singleton class (mrb_singleton_class).
 func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
-	switch v.tt {
+	switch v.Type() {
 	case MrbTTFalse, MrbTTTrue:
 		if v.IsNil() {
 			return mrb.nilClass, nil
 		}
-		if v.tt == MrbTTTrue {
+		if v.IsTrue() {
 			return mrb.trueClass, nil
 		}
 		return mrb.falseClass, nil
@@ -219,11 +219,15 @@ func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
 
 // ClassOf returns the class used for method lookup on v (mrb_class).
 func (mrb *MrbState) ClassOf(v Value) *RClass {
-	switch v.tt {
+	if v.p == nil {
+		return mrb.nilClass
+	}
+	b := (*RBasic)(v.p)
+	if b.c != nil {
+		return b.c
+	}
+	switch b.tt {
 	case MrbTTFalse:
-		if v.n == 0 {
-			return mrb.nilClass
-		}
 		return mrb.falseClass
 	case MrbTTTrue:
 		return mrb.trueClass
@@ -233,10 +237,8 @@ func (mrb *MrbState) ClassOf(v Value) *RClass {
 		return mrb.integerClass
 	case MrbTTFloat:
 		return mrb.floatClass
-	case MrbTTCptr, MrbTTUndef, MrbTTFree:
-		return mrb.objectClass
 	}
-	return v.basic().c
+	return mrb.objectClass
 }
 
 // ObjClass returns v's real class, skipping singleton and include classes
@@ -274,7 +276,7 @@ func (mrb *MrbState) DefineClass(name string, super *RClass) *RClass {
 // DefineClassUnder defines (or reopens) outer::name.
 func (mrb *MrbState) DefineClassUnder(outer *RClass, name string, super *RClass) *RClass {
 	id := mrb.Intern(name)
-	if v, ok := outer.iv.get(id); ok && v.tt == MrbTTClass {
+	if v, ok := outer.iv.get(id); ok && v.Type() == MrbTTClass {
 		return v.class()
 	}
 	if super == nil {
@@ -293,7 +295,7 @@ func (mrb *MrbState) DefineModule(name string) *RClass {
 // DefineModuleUnder defines (or reopens) outer::name.
 func (mrb *MrbState) DefineModuleUnder(outer *RClass, name string) *RClass {
 	id := mrb.Intern(name)
-	if v, ok := outer.iv.get(id); ok && v.tt == MrbTTModule {
+	if v, ok := outer.iv.get(id); ok && v.Type() == MrbTTModule {
 		return v.class()
 	}
 	m := mrb.newModule()
@@ -511,13 +513,13 @@ func (mrb *MrbState) defineClassVM(outer Value, super Value, id MrbSym) (*RClass
 	}
 	var sc *RClass
 	if !super.IsNil() {
-		if super.tt != MrbTTClass {
+		if super.Type() != MrbTTClass {
 			return nil, mrb.errorf(mrb.typeError, "superclass must be a Class (%s given)", mrb.inspectString(super))
 		}
 		sc = super.class()
 	}
 	if v, ok := oc.iv.get(id); ok {
-		if v.tt != MrbTTClass {
+		if v.Type() != MrbTTClass {
 			return nil, mrb.errorf(mrb.typeError, "%s is not a class", mrb.Name(id))
 		}
 		c := v.class()
@@ -546,7 +548,7 @@ func (mrb *MrbState) defineModuleVM(outer Value, id MrbSym) (*RClass, error) {
 		return nil, mrb.errorf(mrb.typeError, "%s is not a class/module", mrb.inspectString(outer))
 	}
 	if v, ok := oc.iv.get(id); ok {
-		if v.tt != MrbTTModule {
+		if v.Type() != MrbTTModule {
 			return nil, mrb.errorf(mrb.typeError, "%s is not a module", mrb.Name(id))
 		}
 		return v.class(), nil

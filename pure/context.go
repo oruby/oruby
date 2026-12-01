@@ -165,7 +165,7 @@ func (ci *CallInfo) selfValue(c *Context) Value { return c.stack[ci.base] }
 func (mrb *MrbState) ciArgc(ci *CallInfo) int {
 	if ci.n == callMaxArgs {
 		v := mrb.c.stack[ci.base+1]
-		if v.tt == MrbTTArray {
+		if v.Type() == MrbTTArray {
 			return len(v.ary().a)
 		}
 		return 0
@@ -186,7 +186,7 @@ func (mrb *MrbState) kwIndex(ci *CallInfo) int {
 func (mrb *MrbState) frameArgs(ci *CallInfo) []Value {
 	regs := mrb.c.stack[ci.base:]
 	if ci.n == callMaxArgs {
-		if regs[1].tt == MrbTTArray {
+		if regs[1].Type() == MrbTTArray {
 			return regs[1].ary().a
 		}
 		return nil

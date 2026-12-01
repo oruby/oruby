@@ -43,7 +43,7 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(k, "respond_to?", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgsFirst()
 		var mid MrbSym
-		if a.tt == MrbTTSymbol {
+		if a.IsSym() {
 			mid = a.Sym()
 		} else {
 			mid = mrb.InternBytes(a.Bytes())
@@ -148,7 +148,7 @@ func objCaseEq(mrb *MrbState, self Value) Value {
 
 func objID(mrb *MrbState, self Value) Value {
 	if self.Immediate() {
-		return IntValue(int64(self.n)*2 + int64(self.tt))
+		return IntValue(int64(self.n)*2 + int64(self.Type()))
 	}
 	return IntValue(int64(uintptr(self.p) >> 3))
 }
@@ -159,7 +159,7 @@ func objSend(mrb *MrbState, self Value) Value {
 		return mrb.Raise(mrb.argumentError, "no method name given")
 	}
 	var blk *RProc
-	if b := mrb.GetArgsBlock(); b.tt == MrbTTProc {
+	if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 		blk = b.proc()
 	}
 	v, err := mrb.FuncallArgv(self, mrb.symArg(args[0]), args[1:], blk)
@@ -173,7 +173,7 @@ func objSend(mrb *MrbState, self Value) Value {
 // as the definee (instance_eval / class_eval with a block).
 func objInstanceEval(mrb *MrbState, self Value) Value {
 	blk := mrb.GetArgsBlock()
-	if blk.tt != MrbTTProc {
+	if blk.Type() != MrbTTProc {
 		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1..3)")
 	}
 	tc := self.Class()
@@ -191,7 +191,7 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 
 func objInspect(mrb *MrbState, self Value) Value {
 	b := self.basic()
-	if b == nil || b.iv.len() == 0 || self.tt != MrbTTObject {
+	if b == nil || b.iv.len() == 0 || self.Type() != MrbTTObject {
 		s, err := mrb.objAsString(self)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -226,7 +226,7 @@ func objIsA(mrb *MrbState, self Value) Value {
 }
 
 func objDup(mrb *MrbState, self Value) Value {
-	switch self.tt {
+	switch self.Type() {
 	case MrbTTString:
 		return mrb.StrNewBytes(self.str().b)
 	case MrbTTArray:

@@ -28,7 +28,7 @@ func (mrb *MrbState) bigValue(z *big.Int) Value {
 }
 
 func toBig(v Value) *big.Int {
-	switch v.tt {
+	switch v.Type() {
 	case MrbTTInteger:
 		return big.NewInt(int64(v.n))
 	case MrbTTBigInt:

@@ -8,7 +8,7 @@ func (mrb *MrbState) initProc() {
 	call := func(mrb *MrbState, self Value) Value {
 		p := self.proc()
 		var blk *RProc
-		if b := mrb.GetArgsBlock(); b.tt == MrbTTProc {
+		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 			blk = b.proc()
 		}
 		v, err := mrb.CallProc(p, procSelf(p), append([]Value(nil), mrb.GetArgs()...), blk)

@@ -99,19 +99,19 @@ func newHashCap(mrb *MrbState, n int) *RHash {
 func (mrb *MrbState) HashNew() Value { return newHash(mrb).Value() }
 
 func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
-	switch k.tt {
+	switch kt := k.Type(); kt {
 	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger:
-		return hashKey{tt: k.tt, n: k.n}, true
+		return hashKey{tt: kt, n: k.n}, true
 	case MrbTTFloat:
 		f := k.Float()
 		if f == 0 {
 			f = 0 // -0.0 eql? 0.0
 		}
-		return hashKey{tt: k.tt, n: math.Float64bits(f)}, true
+		return hashKey{tt: kt, n: math.Float64bits(f)}, true
 	case MrbTTString:
-		return hashKey{tt: k.tt, s: string(k.str().b)}, true
+		return hashKey{tt: kt, s: string(k.str().b)}, true
 	case MrbTTBigInt:
-		return hashKey{tt: k.tt, s: k.bigint().b.String()}, true
+		return hashKey{tt: kt, s: k.bigint().b.String()}, true
 	case MrbTTArray:
 		// structural key for arrays of plain values
 		var sb []byte
@@ -132,7 +132,7 @@ func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
 	}
 	// objects with a user #hash
 	if m, owner := mrb.FindMethod(mrb.ClassOf(k), mrb.sym.hash); m.Defined() && m.rubyCode() && realOwner(owner) != mrb.kernelModule {
-		if v, err := mrb.Funcall(k, "hash"); err == nil && v.tt == MrbTTInteger {
+		if v, err := mrb.Funcall(k, "hash"); err == nil && v.IsInt() {
 			return hashKey{tt: MrbTTObject, n: v.n, s: "#"}, false
 		}
 	}
@@ -149,17 +149,17 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 	case hashEmpty:
 		return -1
 	case hashSyms:
-		if k.tt != MrbTTSymbol {
+		if !k.IsSym() {
 			return -1
 		}
 		return h.findNum(k)
 	case hashInts:
-		if k.tt != MrbTTInteger {
+		if !k.IsInt() {
 			return -1
 		}
 		return h.findNum(k)
 	case hashStrs:
-		if k.tt != MrbTTString {
+		if k.Type() != MrbTTString {
 			return -1
 		}
 		return h.findStr(k)
@@ -179,7 +179,7 @@ func (h *RHash) findNum(k Value) int {
 	}
 	for i := range h.ents {
 		// a deleted entry's key is undef, so it never matches
-		if e := &h.ents[i]; e.k.n == k.n && e.k.tt == k.tt {
+		if e := &h.ents[i]; e.k == k {
 			return i
 		}
 	}
@@ -195,7 +195,7 @@ func (h *RHash) findStr(k Value) int {
 		return -1
 	}
 	for i := range h.ents {
-		if e := &h.ents[i]; e.k.tt == MrbTTString && string(e.k.str().b) == string(b) {
+		if e := &h.ents[i]; e.k.Type() == MrbTTString && string(e.k.str().b) == string(b) {
 			return i
 		}
 	}
@@ -205,7 +205,7 @@ func (h *RHash) findStr(k Value) int {
 func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
 	if h.ix.gen == nil {
 		for i := range h.ents {
-			if h.ix.hks[i] == hk && h.ents[i].k.tt != MrbTTUndef && (exact || mrb.eql(h.ents[i].k, k)) {
+			if h.ix.hks[i] == hk && !h.ents[i].k.IsUndef() && (exact || mrb.eql(h.ents[i].k, k)) {
 				return i
 			}
 		}
@@ -216,7 +216,7 @@ func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
 		return -1
 	}
 	for ; i >= 0; i = h.ix.next[i] {
-		if e := &h.ents[i]; e.k.tt != MrbTTUndef && (exact || mrb.eql(e.k, k)) {
+		if e := &h.ents[i]; !e.k.IsUndef() && (exact || mrb.eql(e.k, k)) {
 			return int(i)
 		}
 	}
@@ -233,7 +233,7 @@ func (h *RHash) get(mrb *MrbState, k Value) (Value, bool) {
 // hashKeyCopy is the key a Hash stores for k: an unfrozen String is copied
 // and frozen.
 func (mrb *MrbState) hashKeyCopy(k Value) Value {
-	if k.tt == MrbTTString && !k.basic().frozen {
+	if k.Type() == MrbTTString && !k.basic().frozen {
 		k = mrb.StrNewBytes(k.str().b)
 		k.basic().frozen = true
 	}
@@ -242,13 +242,13 @@ func (mrb *MrbState) hashKeyCopy(k Value) Value {
 
 func (h *RHash) set(mrb *MrbState, k, v Value) {
 	switch {
-	case k.tt == MrbTTSymbol && (h.kind == hashSyms || h.kind == hashEmpty),
-		k.tt == MrbTTInteger && (h.kind == hashInts || h.kind == hashEmpty):
+	case k.IsSym() && (h.kind == hashSyms || h.kind == hashEmpty),
+		k.IsInt() && (h.kind == hashInts || h.kind == hashEmpty):
 		if i := h.findNum(k); i >= 0 {
 			h.ents[i].v = v
 			return
 		}
-		if k.tt == MrbTTSymbol {
+		if k.IsSym() {
 			h.kind = hashSyms
 		} else {
 			h.kind = hashInts
@@ -260,7 +260,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 			h.reindex(mrb)
 		}
 		return
-	case k.tt == MrbTTString && (h.kind == hashStrs || h.kind == hashEmpty):
+	case k.Type() == MrbTTString && (h.kind == hashStrs || h.kind == hashEmpty):
 		if i := h.findStr(k); i >= 0 {
 			h.ents[i].v = v
 			return
@@ -343,7 +343,7 @@ func (h *RHash) reindex(mrb *MrbState) {
 		}
 		h.ix = &hashIndex{numIdx: make(map[uint64]int32, n)}
 		for i, e := range h.ents {
-			if e.k.tt != MrbTTUndef {
+			if !e.k.IsUndef() {
 				h.ix.numIdx[e.k.n] = int32(i)
 			}
 		}
@@ -353,7 +353,7 @@ func (h *RHash) reindex(mrb *MrbState) {
 		}
 		h.ix = &hashIndex{strIdx: make(map[string]int32, n)}
 		for i, e := range h.ents {
-			if e.k.tt != MrbTTUndef {
+			if !e.k.IsUndef() {
 				h.ix.strIdx[string(e.k.str().b)] = int32(i)
 			}
 		}
@@ -363,7 +363,7 @@ func (h *RHash) reindex(mrb *MrbState) {
 			// whose hashKey runs no Ruby code
 			h.ix.hks = make([]hashKey, len(h.ents), cap(h.ents))
 			for i, e := range h.ents {
-				if e.k.tt != MrbTTUndef {
+				if !e.k.IsUndef() {
 					h.ix.hks[i], _ = mrb.keyOf(e.k)
 				}
 			}
@@ -374,7 +374,7 @@ func (h *RHash) reindex(mrb *MrbState) {
 		h.ix.gen = make(map[hashKey]int32, n)
 		h.ix.next = make([]int32, 0, cap(h.ents))
 		for i, e := range h.ents {
-			if e.k.tt == MrbTTUndef {
+			if e.k.IsUndef() {
 				h.ix.next = append(h.ix.next, -1)
 				continue
 			}
@@ -423,7 +423,7 @@ func (h *RHash) compact(mrb *MrbState) {
 		hks = make([]hashKey, 0, cap(live))
 	}
 	for i, e := range h.ents {
-		if e.k.tt != MrbTTUndef {
+		if !e.k.IsUndef() {
 			live = append(live, e)
 			if hks != nil {
 				hks = append(hks, h.ix.hks[i])
@@ -441,7 +441,7 @@ func (h *RHash) size() int { return h.nlive }
 
 func (h *RHash) keyAt(n int) Value {
 	for _, e := range h.ents {
-		if e.k.tt != MrbTTUndef {
+		if !e.k.IsUndef() {
 			if n == 0 {
 				return e.k
 			}
@@ -455,7 +455,7 @@ func (h *RHash) keyAt(n int) Value {
 // added by f are visited too.
 func (h *RHash) each(f func(k, v Value) bool) {
 	for i := 0; i < len(h.ents); i++ {
-		if e := h.ents[i]; e.k.tt != MrbTTUndef && !f(e.k, e.v) {
+		if e := h.ents[i]; !e.k.IsUndef() && !f(e.k, e.v) {
 			return
 		}
 	}
@@ -468,7 +468,7 @@ func (mrb *MrbState) hashDup(v Value) Value {
 		h.ix = &hashIndex{hks: make([]hashKey, 0, src.nlive)}
 	}
 	for i, e := range src.ents {
-		if e.k.tt != MrbTTUndef {
+		if !e.k.IsUndef() {
 			h.ents = append(h.ents, e)
 			if src.kind == hashMixed {
 				h.ix.hks = append(h.ix.hks, src.ix.hks[i])

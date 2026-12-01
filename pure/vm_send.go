@@ -42,7 +42,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			kidx += n
 		}
 		if nk == callMaxArgs {
-			if regs[kidx].tt != MrbTTHash {
+			if regs[kidx].Type() != MrbTTHash {
 				v, err := mrb.convertType(regs[kidx], MrbTTHash, "Hash", "to_hash")
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
@@ -69,7 +69,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		regs[bidx] = nilValue
 	} else {
 		bv := regs[bidx]
-		if !bv.IsNil() && bv.tt != MrbTTProc {
+		if !bv.IsNil() && bv.Type() != MrbTTProc {
 			v, err := mrb.toProc(bv)
 			if err != nil {
 				mrb.exc = mrb.errExc(err)
@@ -79,7 +79,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			regs[bidx] = v
 			bv = v
 		}
-		if bv.tt == MrbTTProc {
+		if bv.Type() == MrbTTProc {
 			blk = bv.proc()
 		}
 	}
@@ -253,7 +253,7 @@ func (mrb *MrbState) vmBlkCall(a, argc int) int {
 	c := mrb.c
 	ci := c.cis[c.ci]
 	v := c.stack[ci.base+a]
-	if v.tt != MrbTTProc {
+	if v.Type() != MrbTTProc {
 		mrb.exc = mrb.newExc(mrb.typeError, "wrong type "+mrb.ClassName(mrb.ObjClass(v))+" (expected Proc)").basic()
 		return stRaise
 	}
@@ -269,7 +269,7 @@ func (mrb *MrbState) vmCallSelfProc() int {
 	c := mrb.c
 	ci := c.cis[c.ci]
 	v := c.stack[ci.base]
-	if v.tt != MrbTTProc {
+	if v.Type() != MrbTTProc {
 		mrb.exc = mrb.newExc(mrb.typeError, "wrong type (expected Proc)").basic()
 		return stRaise
 	}

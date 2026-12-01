@@ -62,7 +62,7 @@ func (mrb *MrbState) vmArgary(ci *CallInfo, regs []Value, a int, b uint16) error
 		out = append(out, get(i))
 	}
 	if r != 0 {
-		if rest := get(m1); rest.tt == MrbTTArray {
+		if rest := get(m1); rest.Type() == MrbTTArray {
 			out = append(out, rest.ary().a...)
 		}
 	}
@@ -112,7 +112,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 	// are nil, extra ones dropped, no copy of the arguments. A single Array
 	// given to a block with two or more parameters is spread over them
 	// (`|k, v|`), which the general path does.
-	if a&^0x7c0001 == 0 && argc < 15 && !ci.kw && !(m1 > 1 && argc == 1 && regs[1].tt == MrbTTArray) {
+	if a&^0x7c0001 == 0 && argc < 15 && !ci.kw && !(m1 > 1 && argc == 1 && regs[1].Type() == MrbTTArray) {
 		blk := regs[argc+1]
 		if argc < m1 {
 			clear(regs[argc+1 : m1+1])
@@ -141,7 +141,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		kdict = regs[mrb.kwIndex(ci)]
 	}
 	if kd == 0 {
-		if kdict.tt == MrbTTHash && kdict.hash().size() > 0 {
+		if kdict.Type() == MrbTTHash && kdict.hash().size() > 0 {
 			switch {
 			case argc < 14:
 				regs[argc+1] = kdict
@@ -178,7 +178,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 			}
 			return mrb.argnumError(argc, m1+m2)
 		}
-	} else if ln > 1 && argc == 1 && argv[0].tt == MrbTTArray {
+	} else if ln > 1 && argc == 1 && argv[0].Type() == MrbTTArray {
 		argv = argv[0].ary().a
 		argc = len(argv)
 		packed = true
@@ -263,7 +263,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 // vmApost implements OP_APOST: *R[a],R[a+1]..R[a+c] = R[a][pre..].
 func (mrb *MrbState) vmApost(v Value, regs []Value, pre, post int) Value {
 	var src []Value
-	if v.tt == MrbTTArray {
+	if v.Type() == MrbTTArray {
 		src = append([]Value(nil), v.ary().a...)
 	} else {
 		src = []Value{v}

@@ -187,7 +187,7 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			st.depth--
 			return res, err
 		}
-		if e.m.special == methodAryPush && recv.tt == MrbTTArray && !recv.basic().frozen {
+		if e.m.special == methodAryPush && recv.Type() == MrbTTArray && !recv.basic().frozen {
 			// Array#<<, the builtin: append here (no frame, no Go-method call)
 			ra := recv.ary()
 			ra.a = aryPush(ra.a, a)
@@ -296,7 +296,7 @@ func (mrb *MrbState) aotStackError() error {
 
 // aotDispatch calls method m (found in owner) on recv.
 func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *RClass, args []Value, blk Value, fcall, kw bool) (Value, error) {
-	if !blk.IsNil() && blk.tt != MrbTTProc {
+	if !blk.IsNil() && blk.Type() != MrbTTProc {
 		v, err := mrb.toProc(blk)
 		if err != nil {
 			return nilValue, mrb.aotPend(err)
@@ -325,7 +325,7 @@ func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *
 // aotInvoke runs a found method m.
 func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, args []Value, blk Value, kw bool) (Value, error) {
 	if kw && len(args) > 0 {
-		if h := args[len(args)-1]; h.tt == MrbTTHash && h.hash().size() == 0 {
+		if h := args[len(args)-1]; h.Type() == MrbTTHash && h.hash().size() == 0 {
 			args, kw = args[:len(args)-1], false // **{} passes nothing
 		}
 	}
@@ -404,7 +404,7 @@ func (mrb *MrbState) aotCallFramed(recv Value, mid MrbSym, m Method, owner *RCla
 		cc |= callMaxArgs << 4
 	}
 	var bp *RProc
-	if blk.tt == MrbTTProc {
+	if blk.Type() == MrbTTProc {
 		bp = blk.proc()
 	}
 	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, owner, nil, bp, mid, cc)
@@ -473,7 +473,7 @@ func (mrb *MrbState) AotSuper(self Value, cx *AotCtx, args []Value, blk Value, k
 	if mid == 0 || owner == nil {
 		return nilValue, mrb.AotSetExc(mrb.newExc(mrb.noMethodError, "super called outside of method"))
 	}
-	if !blk.IsNil() && blk.tt != MrbTTProc {
+	if !blk.IsNil() && blk.Type() != MrbTTProc {
 		v, err := mrb.toProc(blk)
 		if err != nil {
 			return nilValue, mrb.aotPend(err)
@@ -506,7 +506,7 @@ func procSelf(p *RProc) Value {
 
 // AotYield calls block blk with args (OP_BLKCALL).
 func (mrb *MrbState) AotYield(blk Value, args []Value) (Value, error) {
-	if blk.tt != MrbTTProc {
+	if blk.Type() != MrbTTProc {
 		if blk.IsNil() {
 			return nilValue, mrb.AotSetExc(mrb.newExc(mrb.localJumpError, "no block given (yield)"))
 		}
@@ -610,7 +610,7 @@ func (mrb *MrbState) AotArgs() ([]Value, Value) {
 // AotBlockArgs spreads a single Array argument for a block with more than
 // one parameter.
 func (mrb *MrbState) AotBlockArgs(args []Value) []Value {
-	if len(args) == 1 && args[0].tt == MrbTTArray {
+	if len(args) == 1 && args[0].Type() == MrbTTArray {
 		return append([]Value(nil), args[0].ary().a...)
 	}
 	return args
@@ -636,7 +636,7 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 	}
 	kdict := nilValue
 	argc := len(args)
-	if kd == 1 && argc > 0 && args[argc-1].tt == MrbTTHash && argc > m1+m2 {
+	if kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && argc > m1+m2 {
 		kdict = mrb.hashDup(args[argc-1])
 		args = args[:argc-1]
 		argc--
@@ -649,7 +649,7 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 			}
 			return 0, mrb.AotArgnumError(argc, m1+m2, hi)
 		}
-	} else if length > 1 && argc == 1 && args[0].tt == MrbTTArray {
+	} else if length > 1 && argc == 1 && args[0].Type() == MrbTTArray {
 		args = append([]Value(nil), args[0].ary().a...)
 		argc = len(args)
 	}
@@ -725,7 +725,7 @@ func (mrb *MrbState) AotArgAry(stack []Value, b uint32) (Value, Value, Value) {
 	kd := int((b >> 4) & 0x1)
 	st := stack[1:]
 	vals := append([]Value(nil), st[:m1]...)
-	if rest == 1 && st[m1].tt == MrbTTArray {
+	if rest == 1 && st[m1].Type() == MrbTTArray {
 		vals = append(vals, st[m1].ary().a...)
 	}
 	if m2 > 0 {
@@ -755,7 +755,7 @@ func (mrb *MrbState) AotBlkPush(stack []Value, b uint32) (Value, error) {
 // reads, for a loop that makes no calls while it uses it.
 func (mrb *MrbState) AotResolvePureAccessor(recv Value, mid MrbSym) (*Value, bool) {
 	m, _ := mrb.FindMethod(mrb.ClassOf(recv), mid)
-	if m.special != methodAttrReader || recv.tt != MrbTTObject {
+	if m.special != methodAttrReader || recv.Type() != MrbTTObject {
 		return nil, false
 	}
 	t := recv.obj().iv

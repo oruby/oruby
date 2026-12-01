@@ -176,7 +176,7 @@ func (mrb *MrbState) ProcNewFunc(f MrbFuncV) *RProc {
 
 // toProc converts a block argument (&obj) with #to_proc.
 func (mrb *MrbState) toProc(v Value) (Value, error) {
-	if v.tt == MrbTTSymbol {
+	if v.IsSym() {
 		return mrb.symbolProc(v.Sym()).Value(), nil
 	}
 	r, err := mrb.convertType(v, MrbTTProc, "Proc", "to_proc")

@@ -13,7 +13,7 @@ func (mrb *MrbState) initRange() {
 	mrb.DefineMethodV(rc, "each", func(mrb *MrbState, self Value) Value {
 		r := self.rng()
 		blk := mrb.GetArgsBlock()
-		if r.beg.tt != MrbTTInteger || (r.end.tt != MrbTTInteger && !r.end.IsNil()) {
+		if !r.beg.IsInt() || (!r.end.IsInt() && !r.end.IsNil()) {
 			return mrb.Raise(mrb.notImpError, "Range#each over non-Integer is not ported yet")
 		}
 		end := r.end.Int()

@@ -382,10 +382,10 @@ func (mrb *MrbState) AotExcIsUnwind() bool {
 
 // AotIsUnwindValue reports whether v is a break or return in flight.
 func (mrb *MrbState) AotIsUnwindValue(v Value) bool {
-	if v.tt == MrbTTBreak {
+	if v.Type() == MrbTTBreak {
 		return true
 	}
-	if mrb.aot == nil || v.tt != MrbTTException {
+	if mrb.aot == nil || v.Type() != MrbTTException {
 		return false
 	}
 	c := v.basic().c

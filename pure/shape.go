@@ -159,7 +159,7 @@ type ivCache struct {
 
 // objectIVs returns the variable table of v when v is a plain object.
 func objectIVs(v Value) *ivTable {
-	if v.tt != MrbTTObject {
+	if v.Type() != MrbTTObject {
 		return nil
 	}
 	return v.obj().iv

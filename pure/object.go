@@ -107,10 +107,10 @@ func (mrb *MrbState) eql(a, b Value) bool {
 	if a.Identical(b) {
 		return true
 	}
-	if a.tt != b.tt {
+	if a.Type() != b.Type() {
 		return false
 	}
-	switch a.tt {
+	switch a.Type() {
 	case MrbTTString:
 		return string(a.str().b) == string(b.str().b)
 	case MrbTTArray:
@@ -135,7 +135,7 @@ func (mrb *MrbState) eql(a, b Value) bool {
 
 // convertType calls method to convert v to type tt (mrb_convert_type).
 func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value, error) {
-	if v.tt == tt {
+	if v.Type() == tt {
 		return v, nil
 	}
 	if !mrb.RespondTo(v, mrb.Intern(method)) {
@@ -145,7 +145,7 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 	if err != nil {
 		return nilValue, err
 	}
-	if r.tt != tt {
+	if r.Type() != tt {
 		return nilValue, mrb.errorf(mrb.typeError, "can't convert %s to %s", mrb.ClassName(mrb.ObjClass(v)), tname)
 	}
 	return r, nil
@@ -155,7 +155,7 @@ func (mrb *MrbState) typeNameForError(v Value) string {
 	switch {
 	case v.IsNil():
 		return "nil"
-	case v.tt == MrbTTTrue:
+	case v.IsTrue():
 		return "true"
 	case v.IsFalse():
 		return "false"
@@ -165,14 +165,14 @@ func (mrb *MrbState) typeNameForError(v Value) string {
 
 // objAsString is the to_s of string interpolation (mrb_obj_as_string).
 func (mrb *MrbState) objAsString(v Value) ([]byte, error) {
-	if v.tt == MrbTTString {
+	if v.Type() == MrbTTString {
 		return v.str().b, nil
 	}
 	r, err := mrb.Funcall(v, "to_s")
 	if err != nil {
 		return nil, err
 	}
-	if r.tt == MrbTTString {
+	if r.Type() == MrbTTString {
 		return r.str().b, nil
 	}
 	return []byte(mrb.anyToS(v)), nil
@@ -190,7 +190,7 @@ func (mrb *MrbState) Inspect(v Value) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if r.tt == MrbTTString {
+	if r.Type() == MrbTTString {
 		return r.String(), nil
 	}
 	return mrb.anyToS(v), nil
@@ -198,7 +198,7 @@ func (mrb *MrbState) Inspect(v Value) (string, error) {
 
 // inspectString is Inspect for messages: errors become the default form.
 func (mrb *MrbState) inspectString(v Value) string {
-	if v.tt == MrbTTUndef {
+	if v.IsUndef() {
 		return "undef"
 	}
 	if s, err := mrb.Inspect(v); err == nil {

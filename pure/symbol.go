@@ -127,7 +127,7 @@ func symbolSimple(s string) bool {
 }
 
 func (mrb *MrbState) symArg(v Value) MrbSym {
-	if v.tt == MrbTTSymbol {
+	if v.IsSym() {
 		return v.Sym()
 	}
 	return mrb.InternBytes(v.Bytes())

@@ -50,7 +50,7 @@ upstream changes.
 
 | File | Type / topic | Port of |
 |------|--------------|---------|
-| `value.go` | `Value`, `Type`; the zero `Value` is nil, `MRB_NO_BOXING` layout | `value.h`, `boxing_no.h` |
+| `value.go` | `Value`, `Type`; 16-byte `{p, n}` sentinel-pointer layout, zero `Value` is nil | `value.h`, `boxing_no.h` |
 | `basic.go` | `RBasic` (object header), instance variables | `object.h`, `variable.c` |
 | `object.go`, `object_methods.go` | `RObject`; `BasicObject`/`Object`/`Kernel` instance methods | `object.c`, `kernel.c` |
 | `kernel.go` | `Kernel` module functions (`puts`, `p`, `raise`, `loop`, …) | `kernel.c` |
@@ -126,6 +126,8 @@ fib(27), Apple M-series, timed inside the process:
 | MRI 4.1.0-preview1 (interpreter; this build has no YJIT) | ~9 ms |
 | `pure`, first cut | ~75 ms |
 | `pure`, now (warm) | ~17.5 ms |
+
+> **Benchmarking rule:** Future benchmark tables must include **MRI 4.1 + YJIT** as a column alongside the MRI 4.1 interpreter (the local `4.1.0-preview1` build has no YJIT, so a YJIT-enabled MRI 4.1 build is required for the real target bar).
 
 `pure` is about 2× slower than both on this call-heavy test. A slow first
 run in a fresh process (about 36 ms) is the CPU ramping up: after a 200 ms
@@ -456,10 +458,17 @@ What remains, in order of the gap to MRI:
    AOT compiler targeting `pure` (done, below).
 2. **Blocks yielded from Go** (`Array#each`, `times`), 1.9× MRI: each yield
    is a nested `vmExec`.
-3. **`Value` size**: 24 bytes (pointer, payload, tag) against C mruby's 16.
-   Large Arrays cost more to grow, zero and scan; the AOT suite's
-   `inject_sum` (an Array of 300k Integers filled one push at a time)
-   spends most of its time there.
+3. **`Value` size (done — 24 → 16 bytes).** `Value` is now `{p unsafe.Pointer, n uint64}`:
+   `nil` is `p == nil`; `false`, `true`, `undef`, `Integer`, `Float`, and `Symbol`
+   store a sentinel pointer into a static `immTags` `[MrbTTCptr]RBasic` table in `p`
+   and their payload in `n`, while heap objects store their pointer in `p` with `n == 0`.
+   `IsNil`/`IsInt`/`IsFloat`/`IsSym` are single pointer compares, `Type()` reads `(*RBasic)(v.p).tt`
+   uniformly, and `Identical` is `v == w`. Measured before → after (`-count 3`, Apple M4):
+   - Interpreter: `Fib25` 5.65 → **5.29 ms** (−6.4%), `DeepDispatch` 3.48 → **3.36 ms** (−3.4%),
+     `Objects` 2.55 → **2.44 ms** (−4.3%), `Blocks` 0.73 → **0.71 ms** (−3.1%),
+     `HashSymbols` 3.03 → **2.87 ms** (−5.3%), `Hash/insert-int-10000` 516 → **464 µs** (−10.0%).
+   - Compiled (`TestAOTBenchmarks`): `DeepDispatch` 0.98 → **0.87 ms**, `Objects` 1.28 → **1.20 ms**,
+     `HashSymbols` 1.95 → **1.68 ms**, `HashStrings` 0.83 → **0.77 ms**, `Blocks` 0.13 → **0.098 ms**.
 
 The larger speedup is the AOT compiler, which now targets this runtime: see
 the next section.
@@ -858,6 +867,13 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
   Released Ruby gems ship MRI extensions, and the MRI layer is what
   oruby already maintains.
 
+## Production Architecture & Concurrency
+
+- **Ultimate goal:** A Docker image that compiles a Rails application into a small native binary, handling HTTP requests with Go concurrency and free of the GVL for a major jump in concurrent request throughput.
+- **Concurrency model (Option 2 — Pooled isolated `MrbState`s):** A pool of isolated `MrbState` workers (Ractor / Puma-worker model) backed by Go-level shared, thread-safe I/O and connection pools (HTTP, DB, Redis). Future optimization: frozen / copy-on-write (or channel-shared) initialized class and constant graph so production Rails workers do not duplicate static booted state.
+- **Pure-gem compiler hints (beyond RBS):** Method-level annotations/hints on pure gems giving the AOT compiler stronger guarantees than RBS alone (purity, non-escaping, unboxed argument/return forms, no-redefinition / direct-call contracts) to strip Ruby overhead and emit minimal native Go code.
+- **Benchmarking rule:** Include **MRI 4.1 + YJIT** in benchmark tables going forward.
+
 ## Suggested order
 
 1. **mrblib on `pure`**, then mruby's `test/t` pass rate. This is mostly
@@ -865,7 +881,7 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
    and `kernel.c`, guided by test failures.
 2. **The `rt` facade**, then porting `gem/*` behind `oruby_pure`, so json,
    yaml and the rest run without cgo.
-3. **Speed:** predecoding, inline caches (done), a smaller `Value`.
+3. **Speed:** predecoding, inline caches (done), a smaller `Value` (done).
    `compiler/` (AOT) targets `pure` (done, one file per program); next,
    `require` so it can compile bundles.
 4. **Prism through wazero or ccgo, plus `codegen.go`**, giving runtime

@@ -103,7 +103,7 @@ func (mrb *MrbState) arySet(a *RArray, i int, v Value) {
 // splat converts v for `*v` (OP_ARYSPLAT): an Array copy, the result of
 // #to_a, or [v].
 func (mrb *MrbState) splat(v Value) (Value, error) {
-	if v.tt == MrbTTArray {
+	if v.Type() == MrbTTArray {
 		return mrb.AryNewFrom(v.ary().a), nil
 	}
 	if v.IsNil() {
@@ -114,7 +114,7 @@ func (mrb *MrbState) splat(v Value) (Value, error) {
 		if err != nil {
 			return nilValue, err
 		}
-		if r.tt == MrbTTArray {
+		if r.Type() == MrbTTArray {
 			return mrb.AryNewFrom(r.ary().a), nil
 		}
 		if !r.IsNil() {

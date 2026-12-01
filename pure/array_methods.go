@@ -79,7 +79,7 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "[]", aryAref, ArgsArg(1, 1))
 	mrb.DefineMethodV(ac, "[]=", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
-		if len(a) != 2 || a[0].tt != MrbTTInteger {
+		if len(a) != 2 || !a[0].IsInt() {
 			return mrb.Raise(mrb.notImpError, "Array#[]= with a range or length is not ported yet")
 		}
 		i := int(a[0].Int())
@@ -153,14 +153,14 @@ func (mrb *MrbState) initArray() {
 		args := mrb.GetArgs()
 		var acc Value
 		i := 0
-		if len(args) > 0 && args[0].tt != MrbTTSymbol {
+		if len(args) > 0 && !args[0].IsSym() {
 			acc = args[0]
 		} else if len(a) > 0 {
 			acc = a[0]
 			i = 1
 		}
 		var op MrbSym
-		if len(args) > 0 && args[len(args)-1].tt == MrbTTSymbol {
+		if len(args) > 0 && args[len(args)-1].IsSym() {
 			op = args[len(args)-1].Sym()
 		}
 		for ; i < len(self.ary().a); i++ {
@@ -182,7 +182,7 @@ func (mrb *MrbState) initArray() {
 	mrb.Funcall(ac.Value(), "alias_method", SymbolValue(mrb.Intern("reduce")), SymbolValue(mrb.Intern("inject")))
 	mrb.DefineMethodV(ac, "join", func(mrb *MrbState, self Value) Value {
 		sep := ""
-		if a := mrb.GetArgs(); len(a) > 0 && a[0].tt == MrbTTString {
+		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
 			sep = a[0].String()
 		}
 		var sb strings.Builder
@@ -190,7 +190,7 @@ func (mrb *MrbState) initArray() {
 		first := true
 		join = func(v Value) error {
 			for _, e := range v.ary().a {
-				if e.tt == MrbTTArray {
+				if e.Type() == MrbTTArray {
 					if err := join(e); err != nil {
 						return err
 					}
@@ -238,7 +238,7 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "to_a", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(ac, "==", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		if o.tt != MrbTTArray {
+		if o.Type() != MrbTTArray {
 			return falseValue
 		}
 		x, y := self.ary().a, o.ary().a
@@ -281,7 +281,7 @@ func (mrb *MrbState) initArray() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "+", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		if o.tt != MrbTTArray {
+		if o.Type() != MrbTTArray {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Array", mrb.typeNameForError(o))
 		}
 		return mrb.aryValue(append(append([]Value(nil), self.ary().a...), o.ary().a...))
@@ -356,7 +356,7 @@ func arySum(mrb *MrbState, self Value) Value {
 		}
 		return e, true
 	}
-	isInt := func(x Value) bool { return x.tt == MrbTTInteger || x.tt == MrbTTBigInt }
+	isInt := func(x Value) bool { return x.IsInt() || x.Type() == MrbTTBigInt }
 	if isInt(v) {
 		for {
 			e, ok := next()
@@ -370,7 +370,7 @@ func arySum(mrb *MrbState, self Value) Value {
 				pending, have = e, true
 				break
 			}
-			if v.tt == MrbTTInteger && e.tt == MrbTTInteger {
+			if v.IsInt() && e.IsInt() {
 				if z, ok := intAddSub(OpADD, v.Int(), e.Int()); ok {
 					v = IntValue(z)
 					continue
@@ -379,7 +379,7 @@ func arySum(mrb *MrbState, self Value) Value {
 			v = mrb.bigValue(new(big.Int).Add(toBig(v), toBig(e)))
 		}
 	}
-	if v.tt == MrbTTFloat || have && pending.tt == MrbTTFloat {
+	if v.IsFloat() || have && pending.IsFloat() {
 		f, c := numToF(v), 0.0
 		for {
 			e, ok := next()
@@ -390,7 +390,7 @@ func arySum(mrb *MrbState, self Value) Value {
 				return FloatValue(f + c)
 			}
 			var x float64
-			switch e.tt {
+			switch e.Type() {
 			case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
 				x = numToF(e)
 			default:
@@ -449,7 +449,7 @@ func aryFirstLast(mrb *MrbState, self Value, last bool) Value {
 		}
 		return aryEntry(a, 0)
 	}
-	if args[0].tt != MrbTTInteger {
+	if !args[0].IsInt() {
 		return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
 	}
 	n := args[0].Int()
@@ -469,9 +469,9 @@ func aryAref(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
 	ary := self.ary().a
 	switch {
-	case len(a) == 1 && a[0].tt == MrbTTInteger:
+	case len(a) == 1 && a[0].IsInt():
 		return aryEntry(ary, int(a[0].Int()))
-	case len(a) == 2 && a[0].tt == MrbTTInteger:
+	case len(a) == 2 && a[0].IsInt():
 		i, n := int(a[0].Int()), int(a[1].Int())
 		if i < 0 {
 			i += len(ary)
@@ -483,7 +483,7 @@ func aryAref(mrb *MrbState, self Value) Value {
 			n = len(ary) - i
 		}
 		return mrb.AryNewFrom(ary[i : i+n])
-	case len(a) == 1 && a[0].tt == MrbTTRange:
+	case len(a) == 1 && a[0].Type() == MrbTTRange:
 		r := a[0].rng()
 		i, j := int(r.beg.Int()), int(r.end.Int())
 		if r.end.IsNil() {

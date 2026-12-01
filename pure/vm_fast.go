@@ -38,7 +38,7 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 		return nilValue, false
 	}
 	switch {
-	case x.tt == MrbTTInteger && y.tt == MrbTTInteger:
+	case x.IsInt() && y.IsInt():
 		a, b := int64(x.n), int64(y.n)
 		switch op {
 		case OpADD:
@@ -72,7 +72,7 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 		// overflow: go through bigint
 		r := mrb.bigArith(op, big.NewInt(a), big.NewInt(b))
 		return r, true
-	case (x.tt == MrbTTFloat || x.tt == MrbTTInteger) && (y.tt == MrbTTFloat || y.tt == MrbTTInteger):
+	case (x.IsFloat() || x.IsInt()) && (y.IsFloat() || y.IsInt()):
 		a, b := x.Float(), y.Float()
 		switch op {
 		case OpADD:
@@ -84,7 +84,7 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 		case OpDIV:
 			return FloatValue(a / b), true
 		}
-	case op == OpADD && x.tt == MrbTTString && y.tt == MrbTTString && x.str().c == mrb.stringClass:
+	case op == OpADD && x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().c == mrb.stringClass:
 		xs, ys := x.str().b, y.str().b
 		nb := make([]byte, 0, len(xs)+len(ys))
 		nb = append(append(nb, xs...), ys...)
@@ -99,23 +99,23 @@ func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 		return nilValue, false
 	}
 	if op == OpEQ {
-		if x.Identical(y) && !(x.tt == MrbTTFloat && math.IsNaN(x.Float())) &&
+		if x.Identical(y) && !(x.IsFloat() && math.IsNaN(x.Float())) &&
 			(x.Immediate() || !mrb.classDefinesEq(x)) {
 			return trueValue, true
 		}
-		if x.tt == MrbTTSymbol {
+		if x.IsSym() {
 			return falseValue, true
 		}
-		if x.tt == MrbTTString && y.tt == MrbTTString && x.str().c == mrb.stringClass {
+		if x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().c == mrb.stringClass {
 			return BoolValue(string(x.str().b) == string(y.str().b)), true
 		}
 	}
-	isNum := func(v Value) bool { return v.tt == MrbTTInteger || v.tt == MrbTTFloat }
+	isNum := func(v Value) bool { return v.IsInt() || v.IsFloat() }
 	if !isNum(x) || !isNum(y) {
 		return nilValue, false
 	}
 	var r bool
-	if x.tt == MrbTTInteger && y.tt == MrbTTInteger {
+	if x.IsInt() && y.IsInt() {
 		a, b := int64(x.n), int64(y.n)
 		switch op {
 		case OpEQ:
@@ -157,9 +157,9 @@ func (mrb *MrbState) fastAref(recv, idx Value) (Value, bool) {
 	if mrb.bopRedefined {
 		return nilValue, false
 	}
-	switch recv.tt {
+	switch recv.Type() {
 	case MrbTTArray:
-		if recv.ary().c != mrb.arrayClass || idx.tt != MrbTTInteger {
+		if recv.ary().c != mrb.arrayClass || !idx.IsInt() {
 			return nilValue, false
 		}
 		return aryEntry(recv.ary().a, int(int64(idx.n))), true
@@ -184,9 +184,9 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 	if mrb.bopRedefined {
 		return false
 	}
-	switch recv.tt {
+	switch recv.Type() {
 	case MrbTTArray:
-		if recv.ary().c != mrb.arrayClass || idx.tt != MrbTTInteger || recv.basic().frozen {
+		if recv.ary().c != mrb.arrayClass || !idx.IsInt() || recv.basic().frozen {
 			return false
 		}
 		i := int(int64(idx.n))

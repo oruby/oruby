@@ -43,7 +43,7 @@ func kernelPuts(mrb *MrbState, self Value) Value {
 	}
 	var put func(v Value) error
 	put = func(v Value) error {
-		if v.tt == MrbTTArray {
+		if v.Type() == MrbTTArray {
 			if len(v.ary().a) == 0 {
 				buf.WriteByte('\n')
 			}
@@ -106,12 +106,12 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
 	switch len(args) {
 	case 0:
-		if cur := mrb.GVGet(mrb.sym.errinfo); cur.tt == MrbTTException {
+		if cur := mrb.GVGet(mrb.sym.errinfo); cur.Type() == MrbTTException {
 			return mrb.RaiseValue(cur)
 		}
 		return mrb.Raise(mrb.runtimeError, "unhandled exception")
 	case 1:
-		if args[0].tt == MrbTTString {
+		if args[0].Type() == MrbTTString {
 			return mrb.Raise(mrb.runtimeError, args[0].String())
 		}
 	}
@@ -120,7 +120,7 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	if ex.tt != MrbTTException {
+	if ex.Type() != MrbTTException {
 		return mrb.Raise(mrb.typeError, "exception class/object expected")
 	}
 	return mrb.RaiseValue(ex)
@@ -182,12 +182,12 @@ func kernelLambda(mrb *MrbState, self Value) Value {
 
 func kernelFormat(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
-	if len(args) == 0 || args[0].tt != MrbTTString {
+	if len(args) == 0 || args[0].Type() != MrbTTString {
 		return mrb.Raise(mrb.argumentError, "too few arguments")
 	}
 	vals := make([]any, 0, len(args)-1)
 	for _, a := range args[1:] {
-		switch a.tt {
+		switch a.Type() {
 		case MrbTTInteger:
 			vals = append(vals, a.Int())
 		case MrbTTFloat:

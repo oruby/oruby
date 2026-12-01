@@ -46,7 +46,7 @@ func (mrb *MrbState) initNumeric() {
 		case eq.Truthy():
 			return IntValue(0)
 		}
-		if self.tt == MrbTTFloat && math.IsNaN(self.Float()) || o.tt == MrbTTFloat && math.IsNaN(o.Float()) {
+		if self.IsFloat() && math.IsNaN(self.Float()) || o.IsFloat() && math.IsNaN(o.Float()) {
 			return nilValue
 		}
 		return IntValue(1)
@@ -55,7 +55,7 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(fc, "<=>", cmp, ArgsReq(1))
 	mrb.DefineMethodV(ic, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		if o.tt != MrbTTInteger && o.tt != MrbTTBigInt {
+		if !o.IsInt() && o.Type() != MrbTTBigInt {
 			return falseValue
 		}
 		return BoolValue(toBig(self).Cmp(toBig(o)) == 0)
@@ -111,7 +111,7 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(ic, "pred", func(mrb *MrbState, self Value) Value { return mrb.numArith(OpSUB, self, IntValue(1)) }, ArgsNone())
 	mrb.DefineMethodV(ic, "even?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 0) }, ArgsNone())
 	mrb.DefineMethodV(ic, "odd?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 1) }, ArgsNone())
-	mrb.DefineMethodV(ic, "zero?", func(mrb *MrbState, self Value) Value { return BoolValue(self.tt == MrbTTInteger && self.Int() == 0) }, ArgsNone())
+	mrb.DefineMethodV(ic, "zero?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsInt() && self.Int() == 0) }, ArgsNone())
 	mrb.DefineMethodV(ic, "abs", func(mrb *MrbState, self Value) Value {
 		return mrb.bigValue(new(big.Int).Abs(toBig(self)))
 	}, ArgsNone())
@@ -140,15 +140,15 @@ func (mrb *MrbState) initNumeric() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(fc, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		return BoolValue(o.tt == MrbTTFloat && o.Float() == self.Float())
+		return BoolValue(o.IsFloat() && o.Float() == self.Float())
 	}, ArgsReq(1))
 	mrb.DefineMethodV(nc, "integer?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(self.tt == MrbTTInteger || self.tt == MrbTTBigInt)
+		return BoolValue(self.IsInt() || self.Type() == MrbTTBigInt)
 	}, ArgsNone())
 	mrb.DefineMethodV(ic, "divmod", intDivmod, ArgsReq(1))
 	mrb.DefineMethodV(fc, "divmod", func(mrb *MrbState, self Value) Value {
 		y := mrb.GetArgsFirst()
-		switch y.tt {
+		switch y.Type() {
 		case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
 			return mrb.floatDivmod(self.Float(), numToF(y))
 		}
@@ -162,7 +162,7 @@ func (mrb *MrbState) initNumeric() {
 
 func intMod(mrb *MrbState, self Value) Value {
 	y := mrb.GetArgsFirst()
-	if self.tt == MrbTTInteger && y.tt == MrbTTInteger {
+	if self.IsInt() && y.IsInt() {
 		b := y.Int()
 		if b == 0 {
 			return mrb.Raise(mrb.zeroDivError, "divided by 0")
@@ -173,7 +173,7 @@ func intMod(mrb *MrbState, self Value) Value {
 		}
 		return IntValue(m)
 	}
-	if y.tt == MrbTTFloat {
+	if y.IsFloat() {
 		x, f := numToF(self), y.Float()
 		m := math.Mod(x, f)
 		if m != 0 && (m < 0) != (f < 0) {
@@ -199,14 +199,14 @@ func intMod(mrb *MrbState, self Value) Value {
 // (flodivmod for a Float divisor).
 func intDivmod(mrb *MrbState, self Value) Value {
 	y := mrb.GetArgsFirst()
-	switch y.tt {
+	switch y.Type() {
 	case MrbTTFloat:
 		return mrb.floatDivmod(numToF(self), y.Float())
 	case MrbTTInteger, MrbTTBigInt:
 	default:
 		return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
 	}
-	if self.tt == MrbTTInteger && y.tt == MrbTTInteger && !(self.Int() == math.MinInt64 && y.Int() == -1) {
+	if self.IsInt() && y.IsInt() && !(self.Int() == math.MinInt64 && y.Int() == -1) {
 		a, b := self.Int(), y.Int()
 		if b == 0 {
 			return mrb.Raise(mrb.zeroDivError, "divided by 0")
@@ -266,7 +266,7 @@ func intDigits(mrb *MrbState, self Value) Value {
 	base := IntValue(10)
 	if a := mrb.GetArgs(); len(a) > 0 {
 		base = a[0]
-		if base.tt != MrbTTInteger && base.tt != MrbTTBigInt {
+		if !base.IsInt() && base.Type() != MrbTTBigInt {
 			v, err := mrb.convertType(base, MrbTTInteger, "Integer", "to_int")
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -289,7 +289,7 @@ func intDigits(mrb *MrbState, self Value) Value {
 		return mrb.aryValue([]Value{IntValue(0)})
 	}
 	var out []Value
-	if self.tt == MrbTTInteger && base.tt == MrbTTInteger {
+	if self.IsInt() && base.IsInt() {
 		n, b := self.Int(), base.Int()
 		for n > 0 {
 			out = append(out, IntValue(n%b))
@@ -308,7 +308,7 @@ func intDigits(mrb *MrbState, self Value) Value {
 
 func intPow(mrb *MrbState, self Value) Value {
 	y := mrb.GetArgsFirst()
-	switch y.tt {
+	switch y.Type() {
 	case MrbTTFloat:
 		return FloatValue(math.Pow(numToF(self), y.Float()))
 	case MrbTTInteger:
@@ -362,7 +362,7 @@ func intToS(mrb *MrbState, self Value) Value {
 			return mrb.Raisef(mrb.argumentError, "invalid radix %d", base)
 		}
 	}
-	if self.tt == MrbTTInteger {
+	if self.IsInt() {
 		return mrb.StrNew(strconv.FormatInt(self.Int(), base))
 	}
 	return mrb.StrNew(toBig(self).Text(base))

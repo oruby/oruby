@@ -34,7 +34,7 @@ func (mrb *MrbState) GetArgs() []Value {
 	args := mrb.frameArgs(ci)
 	if ci.kw {
 		kw := mrb.c.stack[ci.base+mrb.kwIndex(ci)]
-		if kw.tt == MrbTTHash && kw.hash().size() > 0 {
+		if kw.Type() == MrbTTHash && kw.hash().size() > 0 {
 			args = append(append([]Value(nil), args...), kw)
 		}
 	}

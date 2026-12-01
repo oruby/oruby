@@ -245,7 +245,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					goto raise
 				}
 				ex := regs[ra]
-				regs[b] = BoolValue(ex.tt != MrbTTBreak && mrb.IsKindOf(ex, ec))
+				regs[b] = BoolValue(ex.Type() != MrbTTBreak && mrb.IsKindOf(ex, ec))
 			case OpRAISEIF:
 				v := regs[ra]
 				if v.IsNil() {
@@ -253,7 +253,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					break
 				}
 				mrb.exc = v.basic()
-				if v.tt == MrbTTBreak {
+				if v.Type() == MrbTTBreak {
 					st, result = mrb.dispatchBreak()
 					goto status
 				}
@@ -330,7 +330,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case OpBLKCALL:
 				// a bytecode block: push its frame and continue in it here
 				// (vm_call_proc without the call and the status trip)
-				if v := regs[ra]; v.tt == MrbTTProc && v.proc().irep != nil && c.ci+1 < len(c.cis) {
+				if v := regs[ra]; v.Type() == MrbTTProc && v.proc().irep != nil && c.ci+1 < len(c.cis) {
 					p := v.proc()
 					argc := int(b)
 					base := ci.base + ra
@@ -376,7 +376,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case OpKEY_P:
 				kd := regs[enterKwpos(irep)]
 				ok := false
-				if kd.tt == MrbTTHash {
+				if kd.Type() == MrbTTHash {
 					_, ok = kd.hash().get(mrb, SymbolValue(irep.Syms[b]))
 				}
 				regs = c.stack[ci.base:]
@@ -384,7 +384,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case OpKARG:
 				k := SymbolValue(irep.Syms[b])
 				kd := regs[enterKwpos(irep)]
-				if kd.tt != MrbTTHash {
+				if kd.Type() != MrbTTHash {
 					mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
 					goto raise
 				}
@@ -397,7 +397,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs[ra] = v
 			case OpKEYEND:
 				kd := regs[enterKwpos(irep)]
-				if kd.tt == MrbTTHash && kd.hash().size() > 0 {
+				if kd.Type() == MrbTTHash && kd.hash().size() > 0 {
 					aspec := MrbAspec(uint32(irep.Iseq[1])<<16 | uint32(irep.Iseq[2])<<8 | uint32(irep.Iseq[3]))
 					if aspec.kdict() != 0 {
 						mrb.exc = mrb.newExc(mrb.argumentError, "no keywords accepted").basic()
@@ -474,7 +474,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				regs[ra] = v
 			case OpADD, OpSUB, OpMUL, OpDIV:
-				if x, y := regs[ra], regs[ra+1]; x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+				if x, y := regs[ra], regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined {
 					if z, ok := intAddSub(op, int64(x.n), int64(y.n)); ok {
 						regs[ra] = IntValue(z)
 						break
@@ -494,7 +494,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				if op == OpSUBI {
 					aop = OpSUB
 				}
-				if x := regs[ra]; x.tt == MrbTTInteger && !mrb.bopRedefined {
+				if x := regs[ra]; x.IsInt() && !mrb.bopRedefined {
 					if z, ok := intAddSub(aop, int64(x.n), int64(b)); ok {
 						regs[ra] = IntValue(z)
 						break
@@ -513,7 +513,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					goto raise
 				}
 			case OpEQ, OpLT, OpLE, OpGT, OpGE:
-				if x, y := regs[ra], regs[ra+1]; x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+				if x, y := regs[ra], regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined {
 					regs[ra] = BoolValue(intCompare(op, int64(x.n), int64(y.n)))
 					break
 				}
@@ -527,7 +527,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				cop := Opcode(cc)
 				var v Value
 				var ok bool
-				if x, y := regs[ra], regs[ra+1]; x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+				if x, y := regs[ra], regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined {
 					v, ok = BoolValue(intCompare(cop, int64(x.n), int64(y.n))), true
 				} else {
 					v, ok = mrb.fastCompare(cop, regs[ra], regs[ra+1])
@@ -547,7 +547,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				ci.pc = npc
 			case opMoveCmpImm:
 				src := regs[b]
-				if src.tt == MrbTTInteger && !mrb.bopRedefined {
+				if src.IsInt() && !mrb.bopRedefined {
 					li, cj := &cd.insns[pc+1], &cd.insns[pc+2]
 					imm := int64(li.x)
 					r := intCompare(Opcode(cj.c), int64(src.n), imm)
@@ -564,7 +564,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs[ra] = src // only the MOVE; LOADI and compare+jump follow
 			case opMoveCmpReg:
 				x, y := regs[b], regs[cd.insns[pc+1].b]
-				if x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+				if x.IsInt() && y.IsInt() && !mrb.bopRedefined {
 					cj := &cd.insns[pc+2]
 					r := intCompare(Opcode(cj.c), int64(x.n), int64(y.n))
 					regs[ra] = BoolValue(r)
@@ -580,7 +580,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs[ra] = x // only the first MOVE
 			case opMoveAddImm:
 				src := regs[b]
-				if src.tt == MrbTTInteger && !mrb.bopRedefined {
+				if src.IsInt() && !mrb.bopRedefined {
 					ai := &cd.insns[pc+1]
 					aop := OpADD
 					if ai.op == OpSUBI {
@@ -596,7 +596,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs[ra] = src // only the MOVE
 			case opMoveArith:
 				x, y := regs[ra-1], regs[b]
-				if x.tt == MrbTTInteger && y.tt == MrbTTInteger && !mrb.bopRedefined {
+				if x.IsInt() && y.IsInt() && !mrb.bopRedefined {
 					if z, ok := intAddSub(cd.insns[pc+1].op, int64(x.n), int64(y.n)); ok {
 						regs[ra-1] = IntValue(z)
 						regs[ra] = y
@@ -607,7 +607,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				regs[ra] = y // only the MOVE
 			case opAddILvJmp, opSubILvJmp:
-				if x := regs[ra]; x.tt == MrbTTInteger && !mrb.bopRedefined {
+				if x := regs[ra]; x.IsInt() && !mrb.bopRedefined {
 					aop := OpADD
 					if op == opSubILvJmp {
 						aop = OpSUB
@@ -640,7 +640,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
-				if regs[ra].tt != MrbTTArray {
+				if regs[ra].Type() != MrbTTArray {
 					mrb.exc = mrb.newExc(mrb.typeError, "expected Array").basic()
 					goto raise
 				}
@@ -659,7 +659,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs[ra] = v
 			case OpAREF:
 				v := regs[b]
-				if v.tt == MrbTTArray {
+				if v.Type() == MrbTTArray {
 					regs[ra] = aryEntry(v.ary().a, int(cc))
 				} else if cc == 0 {
 					regs[ra] = v
@@ -685,7 +685,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				regs = c.stack[ci.base:]
 				dst := regs[ra]
-				if dst.tt != MrbTTString {
+				if dst.Type() != MrbTTString {
 					mrb.exc = mrb.newExc(mrb.typeError, "expected String").basic()
 					goto raise
 				}
@@ -707,7 +707,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				if src.IsNil() {
 					break
 				}
-				if src.tt != MrbTTHash {
+				if src.Type() != MrbTTHash {
 					v, err := mrb.convertType(src, MrbTTHash, "Hash", "to_hash")
 					if err != nil {
 						mrb.exc = mrb.errExc(err)

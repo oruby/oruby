@@ -31,7 +31,7 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "include", func(mrb *MrbState, self Value) Value {
 		for _, m := range mrb.GetArgs() {
-			if m.tt != MrbTTModule {
+			if m.Type() != MrbTTModule {
 				return mrb.Raise(mrb.typeError, "wrong argument type (expected Module)")
 			}
 			mrb.IncludeModule(self.class(), m.class())
@@ -223,7 +223,7 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 	} else {
 		body = mrb.GetArgsBlock()
 	}
-	if body.tt != MrbTTProc {
+	if body.Type() != MrbTTProc {
 		return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 	}
 	p := *body.proc()
@@ -236,7 +236,7 @@ func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 	args := mrb.GetArgs()
 	for _, a := range args {
 		names := []Value{a}
-		if a.tt == MrbTTArray {
+		if a.Type() == MrbTTArray {
 			names = a.ary().a
 		}
 		for _, n := range names {
@@ -261,14 +261,14 @@ func classNew(mrb *MrbState, self Value) Value {
 	c := self.class()
 	obj := mrb.allocObject(c)
 	var blk *RProc
-	if b := mrb.GetArgsBlock(); b.tt == MrbTTProc {
+	if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 		blk = b.proc()
 	}
 	args := append([]Value(nil), mrb.frameArgs(mrb.goFrame())...)
 	ci := mrb.goFrame()
 	if ci.kw {
 		kw := mrb.c.stack[ci.base+mrb.kwIndex(ci)]
-		if kw.tt == MrbTTHash && kw.hash().size() > 0 {
+		if kw.Type() == MrbTTHash && kw.hash().size() > 0 {
 			args = append(args, kw)
 		}
 	}

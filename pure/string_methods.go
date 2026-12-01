@@ -44,7 +44,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "bytesize", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.str().b))) }, ArgsNone())
 	mrb.DefineMethodV(sc, "+", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		if o.tt != MrbTTString {
+		if o.Type() != MrbTTString {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(o))
 		}
 		return mrb.strValue(append(append([]byte(nil), self.str().b...), o.str().b...))
@@ -60,15 +60,15 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "concat", strConcat, ArgsAny())
 	mrb.DefineMethodV(sc, "==", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		return BoolValue(o.tt == MrbTTString && bytes.Equal(self.str().b, o.str().b))
+		return BoolValue(o.Type() == MrbTTString && bytes.Equal(self.str().b, o.str().b))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		return BoolValue(o.tt == MrbTTString && bytes.Equal(self.str().b, o.str().b))
+		return BoolValue(o.Type() == MrbTTString && bytes.Equal(self.str().b, o.str().b))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "<=>", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		if o.tt != MrbTTString {
+		if o.Type() != MrbTTString {
 			return nilValue
 		}
 		return IntValue(int64(bytes.Compare(self.str().b, o.str().b)))
@@ -115,7 +115,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "split", func(mrb *MrbState, self Value) Value {
 		var parts []string
-		if a := mrb.GetArgs(); len(a) > 0 && a[0].tt == MrbTTString && a[0].String() != " " {
+		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString && a[0].String() != " " {
 			parts = strings.Split(self.String(), a[0].String())
 			for len(parts) > 0 && parts[len(parts)-1] == "" {
 				parts = parts[:len(parts)-1]
@@ -149,7 +149,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "[]", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		r := []rune(self.String())
-		if len(a) == 0 || a[0].tt != MrbTTInteger {
+		if len(a) == 0 || !a[0].IsInt() {
 			return nilValue
 		}
 		i := int(a[0].Int())
@@ -195,7 +195,7 @@ func strJust(mrb *MrbState, self Value, right bool) Value {
 	width := int(a[0].Int())
 	pad := []byte(" ")
 	if len(a) > 1 {
-		if a[1].tt != MrbTTString {
+		if a[1].Type() != MrbTTString {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(a[1]))
 		}
 		pad = a[1].str().b
@@ -228,7 +228,7 @@ func strConcat(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(mrb.frozenErr(self))
 	}
 	for _, o := range mrb.GetArgs() {
-		switch o.tt {
+		switch o.Type() {
 		case MrbTTString:
 			self.str().b = append(self.str().b, o.str().b...)
 		case MrbTTInteger:

@@ -59,11 +59,11 @@ func (mrb *MrbState) newExc(c *RClass, msg string) Value {
 func (mrb *MrbState) ExcNew(c *RClass, msg string) Value { return mrb.newExc(c, msg) }
 
 func (mrb *MrbState) excMessage(v Value) string {
-	if v.tt != MrbTTException {
+	if v.Type() != MrbTTException {
 		return ""
 	}
 	m := v.exc().mesg
-	if m.tt == MrbTTString {
+	if m.Type() == MrbTTString {
 		return m.String()
 	}
 	if m.IsNil() {
@@ -112,7 +112,7 @@ func (mrb *MrbState) RaiseError(err error) Value {
 
 // RaiseValue raises an exception object (mrb_exc_raise).
 func (mrb *MrbState) RaiseValue(exc Value) Value {
-	if exc.tt != MrbTTException {
+	if exc.Type() != MrbTTException {
 		return mrb.Raise(mrb.typeError, "exception object expected")
 	}
 	mrb.exc = exc.basic()
@@ -204,13 +204,13 @@ func (mrb *MrbState) describeForError(v Value) string {
 	switch {
 	case v.IsNil():
 		return "nil"
-	case v.tt == MrbTTTrue:
+	case v.IsTrue():
 		return "true"
 	case v.IsFalse():
 		return "false"
-	case v.tt == MrbTTClass:
+	case v.Type() == MrbTTClass:
 		return "class " + mrb.ClassName(v.class())
-	case v.tt == MrbTTModule:
+	case v.Type() == MrbTTModule:
 		return "module " + mrb.ClassName(v.class())
 	case v.IsUndef():
 		return "main"

@@ -17,7 +17,7 @@ func (mrb *MrbState) initSymbol() {
 	mrb.DefineMethodV(sy, "length", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.Name(self.Sym())))) }, ArgsNone())
 	mrb.DefineMethodV(sy, "<=>", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		if o.tt != MrbTTSymbol {
+		if !o.IsSym() {
 			return nilValue
 		}
 		return IntValue(int64(strings.Compare(mrb.Name(self.Sym()), mrb.Name(o.Sym()))))

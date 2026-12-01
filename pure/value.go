@@ -48,16 +48,38 @@ const (
 	MrbTTMaxDefine
 )
 
-// Value is an mruby value (mrb_value) in the layout of MRB_NO_BOXING, which
-// is what oruby's libmruby uses: a type tag beside a payload. Immediates
-// (nil, false, true, Integer, Float, Symbol) live in n; heap objects in p,
-// which points at a struct whose first field is RBasic.
-//
-// The zero Value is nil (MRB_TT_FALSE with a zero payload), as in mruby.
+// Value is an mruby value (mrb_value) in 16 bytes: {p, n}.
+// Immediates (nil, false, true, undef, Integer, Float, Symbol) use sentinel
+// pointers into a static RBasic table (immTags) with their payload in n;
+// nil is the zero Value (p == nil, n == 0). Heap objects store their pointer
+// in p (pointing at a struct whose first field is RBasic) and n == 0.
 type Value struct {
-	p  unsafe.Pointer
-	n  uint64
-	tt Type
+	p unsafe.Pointer
+	n uint64
+}
+
+var immTags = [MrbTTCptr]RBasic{
+	MrbTTFalse:   {tt: MrbTTFalse},
+	MrbTTTrue:    {tt: MrbTTTrue},
+	MrbTTSymbol:  {tt: MrbTTSymbol},
+	MrbTTUndef:   {tt: MrbTTUndef},
+	MrbTTFree:    {tt: MrbTTFree},
+	MrbTTFloat:   {tt: MrbTTFloat},
+	MrbTTInteger: {tt: MrbTTInteger},
+}
+
+var (
+	pFalse = unsafe.Pointer(&immTags[MrbTTFalse])
+	pTrue  = unsafe.Pointer(&immTags[MrbTTTrue])
+	pSym   = unsafe.Pointer(&immTags[MrbTTSymbol])
+	pUndef = unsafe.Pointer(&immTags[MrbTTUndef])
+	pFloat = unsafe.Pointer(&immTags[MrbTTFloat])
+	pInt   = unsafe.Pointer(&immTags[MrbTTInteger])
+)
+
+type rCptr struct {
+	RBasic
+	ptr unsafe.Pointer
 }
 
 // MrbValue is satisfied by Value and by the typed object pointers, for API
@@ -69,26 +91,43 @@ type MrbValue interface {
 func (v Value) Value() Value { return v }
 
 // Type returns the type tag.
-func (v Value) Type() Type { return v.tt }
+func (v Value) Type() Type {
+	if v.p == nil {
+		return MrbTTFalse
+	}
+	return (*RBasic)(v.p).tt
+}
 
 // IsNil reports whether v is nil.
-func (v Value) IsNil() bool { return v.tt == MrbTTFalse && v.n == 0 }
+func (v Value) IsNil() bool { return v.p == nil }
 
 // IsFalse reports whether v is false (not nil).
-func (v Value) IsFalse() bool { return v.tt == MrbTTFalse && v.n != 0 }
+func (v Value) IsFalse() bool { return v.p == pFalse }
+
+// IsTrue reports whether v is true.
+func (v Value) IsTrue() bool { return v.p == pTrue }
 
 // Truthy reports Ruby truthiness: everything but nil and false.
-func (v Value) Truthy() bool { return v.tt != MrbTTFalse }
+func (v Value) Truthy() bool { return v.p != nil && v.p != pFalse }
 
 // IsUndef reports whether v is the internal undef value.
-func (v Value) IsUndef() bool { return v.tt == MrbTTUndef }
+func (v Value) IsUndef() bool { return v.p == pUndef }
+
+// IsInt reports whether v is an Integer.
+func (v Value) IsInt() bool { return v.p == pInt }
+
+// IsFloat reports whether v is a Float.
+func (v Value) IsFloat() bool { return v.p == pFloat }
+
+// IsSym reports whether v is a Symbol.
+func (v Value) IsSym() bool { return v.p == pSym }
 
 // Immediate reports whether v carries no heap object.
-func (v Value) Immediate() bool { return v.tt <= MrbTTCptr }
+func (v Value) Immediate() bool { return v.p == nil || (*RBasic)(v.p).tt <= MrbTTCptr }
 
 // Int returns the Integer payload (0 for other types).
 func (v Value) Int() int64 {
-	if v.tt == MrbTTInteger {
+	if v.p == pInt {
 		return int64(v.n)
 	}
 	return 0
@@ -96,10 +135,10 @@ func (v Value) Int() int64 {
 
 // Float returns the Float payload, or an Integer converted to float64.
 func (v Value) Float() float64 {
-	switch v.tt {
-	case MrbTTFloat:
+	switch v.p {
+	case pFloat:
 		return math.Float64frombits(v.n)
-	case MrbTTInteger:
+	case pInt:
 		return float64(int64(v.n))
 	}
 	return 0
@@ -107,38 +146,54 @@ func (v Value) Float() float64 {
 
 // Sym returns the Symbol payload.
 func (v Value) Sym() MrbSym {
-	if v.tt == MrbTTSymbol {
+	if v.p == pSym {
 		return MrbSym(v.n)
 	}
 	return 0
 }
 
 // Ptr is the heap object, nil for immediates.
-func (v Value) Ptr() unsafe.Pointer { return v.p }
-
-func (v Value) basic() *RBasic {
-	if v.tt <= MrbTTCptr {
+func (v Value) Ptr() unsafe.Pointer {
+	if v.p == nil {
 		return nil
 	}
-	return (*RBasic)(v.p)
+	b := (*RBasic)(v.p)
+	if b.tt < MrbTTCptr {
+		return nil
+	}
+	if b.tt == MrbTTCptr {
+		return (*rCptr)(v.p).ptr
+	}
+	return v.p
+}
+
+func (v Value) basic() *RBasic {
+	if v.p == nil {
+		return nil
+	}
+	b := (*RBasic)(v.p)
+	if b.tt <= MrbTTCptr {
+		return nil
+	}
+	return b
 }
 
 // Identical is object identity (mrb_obj_eq / equal?).
 func (v Value) Identical(w Value) bool {
-	if v.tt != w.tt {
-		return false
+	if v == w {
+		return true
 	}
-	if v.tt <= MrbTTCptr {
-		return v.n == w.n && v.p == w.p
+	if v.p != nil && w.p != nil && (*RBasic)(v.p).tt == MrbTTCptr && (*RBasic)(w.p).tt == MrbTTCptr {
+		return (*rCptr)(v.p).ptr == (*rCptr)(w.p).ptr
 	}
-	return v.p == w.p
+	return false
 }
 
 var (
 	nilValue   = Value{}
-	falseValue = Value{tt: MrbTTFalse, n: 1}
-	trueValue  = Value{tt: MrbTTTrue, n: 1}
-	undefValue = Value{tt: MrbTTUndef}
+	falseValue = Value{p: pFalse, n: 1}
+	trueValue  = Value{p: pTrue, n: 1}
+	undefValue = Value{p: pUndef}
 )
 
 func NilValue() Value { return nilValue }
@@ -156,14 +211,16 @@ func BoolValue(b bool) Value {
 	return falseValue
 }
 
-func IntValue(i int64) Value { return Value{tt: MrbTTInteger, n: uint64(i)} }
+func IntValue(i int64) Value { return Value{p: pInt, n: uint64(i)} }
 
-func FloatValue(f float64) Value { return Value{tt: MrbTTFloat, n: math.Float64bits(f)} }
+func FloatValue(f float64) Value { return Value{p: pFloat, n: math.Float64bits(f)} }
 
-func SymbolValue(s MrbSym) Value { return Value{tt: MrbTTSymbol, n: uint64(s)} }
+func SymbolValue(s MrbSym) Value { return Value{p: pSym, n: uint64(s)} }
 
 // CptrValue wraps a Go pointer as an opaque value (mrb_cptr_value).
-func CptrValue(p unsafe.Pointer) Value { return Value{tt: MrbTTCptr, p: p} }
+func CptrValue(p unsafe.Pointer) Value {
+	return Value{p: unsafe.Pointer(&rCptr{RBasic: RBasic{tt: MrbTTCptr}, ptr: p})}
+}
 
 // objValue makes a Value of a heap object; o must point at a struct whose
 // first field is RBasic.
@@ -171,7 +228,7 @@ func objValue(o *RBasic) Value {
 	if o == nil {
 		return nilValue
 	}
-	return Value{p: unsafe.Pointer(o), tt: o.tt}
+	return Value{p: unsafe.Pointer(o)}
 }
 
 func (v Value) obj() *RObject { return (*RObject)(v.p) }
@@ -204,7 +261,7 @@ func (v Value) istruct() *RObject { return (*RObject)(v.p) }
 
 // Class returns the class object of v if it is a class or module, else nil.
 func (v Value) Class() *RClass {
-	switch v.tt {
+	switch v.Type() {
 	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
 		return v.class()
 	}
@@ -213,7 +270,7 @@ func (v Value) Class() *RClass {
 
 // String returns the bytes of a String value as a Go string ("" otherwise).
 func (v Value) String() string {
-	if v.tt == MrbTTString {
+	if v.Type() == MrbTTString {
 		return string(v.str().b)
 	}
 	return ""
@@ -221,7 +278,7 @@ func (v Value) String() string {
 
 // Bytes returns the bytes of a String value, aliasing its buffer.
 func (v Value) Bytes() []byte {
-	if v.tt == MrbTTString {
+	if v.Type() == MrbTTString {
 		return v.str().b
 	}
 	return nil
@@ -229,7 +286,7 @@ func (v Value) Bytes() []byte {
 
 // Array returns the elements of an Array value, aliasing its buffer.
 func (v Value) Array() []Value {
-	if v.tt == MrbTTArray {
+	if v.Type() == MrbTTArray {
 		return v.ary().a
 	}
 	return nil
@@ -237,7 +294,7 @@ func (v Value) Array() []Value {
 
 // Proc returns the Proc of v, or nil.
 func (v Value) Proc() *RProc {
-	if v.tt == MrbTTProc {
+	if v.Type() == MrbTTProc {
 		return v.proc()
 	}
 	return nil

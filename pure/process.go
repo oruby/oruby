@@ -26,7 +26,7 @@ func processClockGettime(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
 	var ns int64
 	id := a[0]
-	if id.tt == MrbTTSymbol {
+	if id.IsSym() {
 		switch mrb.Name(id.Sym()) {
 		case "CLOCK_REALTIME":
 			id = IntValue(clockRealtime)
@@ -35,15 +35,15 @@ func processClockGettime(mrb *MrbState, self Value) Value {
 		}
 	}
 	switch {
-	case id.tt == MrbTTInteger && id.Int() == clockRealtime:
+	case id.IsInt() && id.Int() == clockRealtime:
 		ns = time.Now().UnixNano()
-	case id.tt == MrbTTInteger && id.Int() == clockMonotonic:
+	case id.IsInt() && id.Int() == clockMonotonic:
 		ns = int64(time.Since(processStart))
 	default:
 		return mrb.Raisef(mrb.errClass("SystemCallError", mrb.standardError), "Invalid argument - clock_gettime(%s)", mrb.inspectString(a[0]))
 	}
 	unit := "float_second"
-	if len(a) > 1 && a[1].tt == MrbTTSymbol {
+	if len(a) > 1 && a[1].IsSym() {
 		unit = mrb.Name(a[1].Sym())
 	}
 	switch unit {

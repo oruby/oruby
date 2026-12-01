@@ -86,22 +86,22 @@ func (mrb *MrbState) numArith(op Opcode, x, y Value) Value {
 	if ok {
 		return v
 	}
-	if (x.tt == MrbTTInteger || x.tt == MrbTTBigInt) && (y.tt == MrbTTInteger || y.tt == MrbTTBigInt) {
+	if (x.IsInt() || x.Type() == MrbTTBigInt) && (y.IsInt() || y.Type() == MrbTTBigInt) {
 		return mrb.bigArith(op, toBig(x), toBig(y))
 	}
-	if x.tt == MrbTTBigInt || y.tt == MrbTTBigInt {
-		if y.tt == MrbTTFloat || x.tt == MrbTTFloat {
+	if x.Type() == MrbTTBigInt || y.Type() == MrbTTBigInt {
+		if y.IsFloat() || x.IsFloat() {
 			return mrb.numArith(op, FloatValue(numToF(x)), FloatValue(numToF(y)))
 		}
 	}
-	if y.tt != MrbTTInteger && y.tt != MrbTTFloat && y.tt != MrbTTBigInt {
+	if !y.IsInt() && !y.IsFloat() && y.Type() != MrbTTBigInt {
 		// coerce
 		if mrb.RespondTo(y, mrb.sym.coerce) {
 			pair, err := mrb.Funcall(y, "coerce", x)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			if pair.tt == MrbTTArray && len(pair.ary().a) == 2 {
+			if pair.Type() == MrbTTArray && len(pair.ary().a) == 2 {
 				r, err := mrb.FuncallArgv(pair.ary().a[0], arithSym(mrb, op), []Value{pair.ary().a[1]}, nil)
 				if err != nil {
 					return mrb.RaiseError(err)
@@ -110,7 +110,7 @@ func (mrb *MrbState) numArith(op Opcode, x, y Value) Value {
 			}
 		}
 		what := mrb.typeNameForError(y)
-		if y.tt == MrbTTString || y.tt == MrbTTArray {
+		if y.Type() == MrbTTString || y.Type() == MrbTTArray {
 			return mrb.Raisef(mrb.typeError, "%s can't be coerced into %s", what, mrb.ClassName(mrb.ObjClass(x)))
 		}
 		return mrb.Raisef(mrb.typeError, "%s can't be coerced into %s", what, mrb.ClassName(mrb.ObjClass(x)))
@@ -119,7 +119,7 @@ func (mrb *MrbState) numArith(op Opcode, x, y Value) Value {
 }
 
 func numToF(v Value) float64 {
-	switch v.tt {
+	switch v.Type() {
 	case MrbTTBigInt:
 		f, _ := new(big.Float).SetInt(v.bigint().b).Float64()
 		return f
@@ -135,7 +135,7 @@ func (mrb *MrbState) numCompare(op Opcode, x, y Value) (Value, bool) {
 	if ok {
 		return v, true
 	}
-	if (x.tt == MrbTTBigInt || y.tt == MrbTTBigInt) && (x.tt == MrbTTInteger || x.tt == MrbTTBigInt) && (y.tt == MrbTTInteger || y.tt == MrbTTBigInt) {
+	if (x.Type() == MrbTTBigInt || y.Type() == MrbTTBigInt) && (x.IsInt() || x.Type() == MrbTTBigInt) && (y.IsInt() || y.Type() == MrbTTBigInt) {
 		c := toBig(x).Cmp(toBig(y))
 		switch op {
 		case OpEQ:
@@ -150,8 +150,8 @@ func (mrb *MrbState) numCompare(op Opcode, x, y Value) (Value, bool) {
 			return BoolValue(c >= 0), true
 		}
 	}
-	if x.tt == MrbTTBigInt || y.tt == MrbTTBigInt {
-		if x.tt == MrbTTFloat || y.tt == MrbTTFloat {
+	if x.Type() == MrbTTBigInt || y.Type() == MrbTTBigInt {
+		if x.IsFloat() || y.IsFloat() {
 			return mrb.numCompare(op, FloatValue(numToF(x)), FloatValue(numToF(y)))
 		}
 	}

@@ -12,7 +12,7 @@ func (mrb *MrbState) initHash() {
 		if a := mrb.GetArgs(); len(a) > 0 {
 			h.ifnone = a[0]
 		}
-		if b := mrb.GetArgsBlock(); b.tt == MrbTTProc {
+		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 			h.defProc = b.proc()
 		}
 		return self
@@ -111,9 +111,9 @@ func (mrb *MrbState) initHash() {
 				sb.WriteString(", ")
 			}
 			first = false
-			if k.tt == MrbTTSymbol && symbolSimple(mrb.Name(k.Sym())) && !strings.HasSuffix(mrb.Name(k.Sym()), "=") {
+			if k.IsSym() && symbolSimple(mrb.Name(k.Sym())) && !strings.HasSuffix(mrb.Name(k.Sym()), "=") {
 				sb.WriteString(mrb.Name(k.Sym()) + ": ")
-			} else if k.tt == MrbTTSymbol {
+			} else if k.IsSym() {
 				sb.WriteString(StrInspect([]byte(mrb.Name(k.Sym()))) + ": ")
 			} else {
 				var s string
@@ -139,7 +139,7 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodV(hc, "to_s", inspect, ArgsNone())
 	mrb.DefineMethodV(hc, "==", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		if o.tt != MrbTTHash || o.hash().size() != self.hash().size() {
+		if o.Type() != MrbTTHash || o.hash().size() != self.hash().size() {
 			return falseValue
 		}
 		eq := true
