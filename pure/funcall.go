@@ -121,6 +121,9 @@ func (mrb *MrbState) FuncallArgv(self Value, mid MrbSym, args []Value, blk *RPro
 // runFrame runs method m in the frame ci that Go pushed.
 func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Value, error) {
 	c := mrb.c
+	if m.name != 0 && ci.mid != mrb.Intern("method_missing") {
+		ci.mid = m.name
+	}
 	if m.Proc != nil && !m.Proc.isGo() {
 		ci.proc = m.Proc
 		n := int(m.Proc.irep.Nregs)

@@ -54,7 +54,8 @@ type MrbState struct {
 	scriptError      *RClass
 	floatDomainError *RClass
 
-	mcache map[mcacheKey]mcacheEntry
+	// classSerial hands out RClass.serial values (methodsChanged).
+	classSerial uint32
 
 	// Stdout and Stderr receive Kernel#puts/print/p and warnings.
 	Stdout io.Writer
@@ -78,7 +79,6 @@ const maxCallDepth = 100000
 func Open() *MrbState {
 	mrb := &MrbState{
 		SymbolTable: newSymbolTable(),
-		mcache:      make(map[mcacheKey]mcacheEntry, 256),
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
 	}
@@ -92,7 +92,6 @@ func Open() *MrbState {
 // only drops references.
 func (mrb *MrbState) Close() {
 	mrb.c, mrb.rootC = nil, nil
-	mrb.mcache = nil
 }
 
 // TopSelf is the top-level `main` object.

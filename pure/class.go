@@ -3,6 +3,8 @@
 
 package pure
 
+import "weak"
+
 // Method visibility, as mrb_method_t flags.
 const (
 	VisPublic    uint8 = 0
@@ -18,6 +20,9 @@ type Method struct {
 	Aspec MrbAspec
 	Vis   uint8
 	undef bool // `undef_method` marker: stops the lookup
+	// name is the name the method was defined under. An alias keeps it, so
+	// `super` and __method__ in the aliased body use the original name.
+	name MrbSym
 }
 
 // Defined reports whether the method has a body.
@@ -33,6 +38,26 @@ type RClass struct {
 	name  string // set when assigned to a constant (classname cache)
 	// attached is the object a singleton class belongs to.
 	attached Value
+
+	// serial changes whenever a method lookup from this class could answer
+	// differently: a method defined, removed or made undefined here or in
+	// an ancestor, or a module included. Call-site caches compare it.
+	serial uint32
+	// resolved caches FindMethod answers for lookups that start here
+	// (dropped when serial changes).
+	resolved map[MrbSym]resolvedMethod
+	// dependents are the classes whose lookups pass through this one: its
+	// subclasses (singleton classes included) and, for a module, the
+	// classes that include it. Weak, so an anonymous or singleton class can
+	// still be collected.
+	dependents []weak.Pointer[RClass]
+}
+
+// resolvedMethod is a FindMethod answer: the method (undefined when there
+// is none) and the class or ICLASS whose table holds it.
+type resolvedMethod struct {
+	m     Method
+	owner *RClass
 }
 
 func (c *RClass) Value() Value { return objValue(&c.RBasic) }
@@ -55,21 +80,49 @@ type MrbFuncV func(mrb *MrbState, self Value) Value
 // MrbFuncT is oruby's method signature, kept for source compatibility.
 type MrbFuncT func(mrb *MrbState, self Value) MrbValue
 
-type mcacheKey struct {
-	c   *RClass
-	mid MrbSym
-}
-
-type mcacheEntry struct {
-	m     Method
-	owner *RClass
-}
-
 func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
-	c := &RClass{super: super, mt: newMethodTable()}
+	c := &RClass{super: super, mt: newMethodTable(), serial: mrb.newSerial()}
 	c.tt = tt
 	c.c = klass
+	if super != nil && tt != MrbTTIClass {
+		super.addDependent(c)
+	}
 	return c
+}
+
+func (mrb *MrbState) newSerial() uint32 {
+	mrb.classSerial++
+	return mrb.classSerial
+}
+
+func (c *RClass) addDependent(d *RClass) {
+	c.dependents = append(c.dependents, weak.Make(d))
+}
+
+// methodsChanged invalidates the lookups that pass through c: c's own and
+// those of every class depending on it, transitively (the per-class
+// version of mruby's mrb_mc_clear_by_class).
+func (mrb *MrbState) methodsChanged(c *RClass) {
+	serial := mrb.newSerial()
+	stack := []*RClass{c}
+	for len(stack) > 0 {
+		k := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if k.serial == serial {
+			continue // reached twice (a module included along two paths)
+		}
+		k.serial = serial
+		k.resolved = nil
+		live := k.dependents[:0]
+		for _, w := range k.dependents {
+			if d := w.Value(); d != nil {
+				live = append(live, w)
+				stack = append(stack, d)
+			}
+		}
+		clear(k.dependents[len(live):])
+		k.dependents = live
+	}
 }
 
 // singletonClassOf returns the singleton class of a class or module,
@@ -105,8 +158,9 @@ func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
 		// singleton chain; keep it simple: Class
 		sc.c = mrb.classClass
 	}
+	// the object's lookups now start at sc, a new class: caches keyed by
+	// the old class simply stop matching it
 	o.c = sc
-	mrb.clearMethodCache()
 	return sc
 }
 
@@ -278,8 +332,22 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	if c.mt == nil {
 		c.mt = newMethodTable()
 	}
+	if m.name == 0 {
+		m.name = mid
+	}
 	c.mt.m[mid] = m
-	mrb.clearMethodCache()
+	mrb.methodsChanged(c)
+}
+
+// RemoveMethod deletes mid from c's own table, so the lookup goes on to the
+// ancestors (mrb_remove_method).
+func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
+	if m, ok := c.mt.m[mid]; !ok || m.undef {
+		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
+	}
+	delete(c.mt.m, mid)
+	mrb.methodsChanged(c)
+	return nil
 }
 
 // UndefMethod makes mid undefined in c (mrb_undef_method_id).
@@ -288,7 +356,7 @@ func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
 		c.mt = newMethodTable()
 	}
 	c.mt.m[mid] = Method{undef: true}
-	mrb.clearMethodCache()
+	mrb.methodsChanged(c)
 }
 
 // AliasMethod copies old as name in c (mrb_alias_method).
@@ -301,20 +369,26 @@ func (mrb *MrbState) AliasMethod(c *RClass, name, old MrbSym) error {
 	return nil
 }
 
-func (mrb *MrbState) clearMethodCache() {
-	if len(mrb.mcache) > 0 {
-		clear(mrb.mcache)
-	}
-}
-
 // FindMethod looks mid up from c along the superclass chain
 // (mrb_vm_find_method). It returns the method and the class (or ICLASS)
 // whose table holds it.
+//
+// The answer is cached in c (RClass.resolved) until a change in c or an
+// ancestor; call sites add their own cache in front (callCache).
 func (mrb *MrbState) FindMethod(c *RClass, mid MrbSym) (Method, *RClass) {
-	key := mcacheKey{c, mid}
-	if e, ok := mrb.mcache[key]; ok {
-		return e.m, e.owner
+	if r, ok := c.resolved[mid]; ok {
+		return r.m, r.owner
 	}
+	r := lookupMethod(c, mid)
+	if c.resolved == nil {
+		c.resolved = make(map[MrbSym]resolvedMethod)
+	}
+	c.resolved[mid] = r
+	return r.m, r.owner
+}
+
+// lookupMethod walks the ancestry (mrb_vm_find_method without caches).
+func lookupMethod(c *RClass, mid MrbSym) resolvedMethod {
 	for k := c; k != nil; k = k.super {
 		if k.mt == nil {
 			continue
@@ -323,12 +397,10 @@ func (mrb *MrbState) FindMethod(c *RClass, mid MrbSym) (Method, *RClass) {
 			if m.undef {
 				break
 			}
-			mrb.mcache[key] = mcacheEntry{m, k}
-			return m, k
+			return resolvedMethod{m, k}
 		}
 	}
-	mrb.mcache[key] = mcacheEntry{}
-	return Method{}, nil
+	return resolvedMethod{}
 }
 
 // RespondTo reports whether v has a method mid (mrb_respond_to).
@@ -358,8 +430,10 @@ func (mrb *MrbState) IncludeModule(c, m *RClass) {
 		ic.iv = mod.iv
 		ins.super = ic
 		ins = ic
+		// a method later defined in mod changes c's lookups
+		mod.addDependent(c)
 	}
-	mrb.clearMethodCache()
+	mrb.methodsChanged(c)
 }
 
 func (mrb *MrbState) includes(c, mod *RClass) bool {

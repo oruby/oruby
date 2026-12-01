@@ -12,11 +12,11 @@ const (
 
 // vmSend calls method mid on R[a] with the argument layout cc (n | k<<4)
 // (OP_SEND & co., L_SENDB_SYM).
-func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bool) int {
-	return mrb.vmSendFrom(kind, a, mid, cc, withBlock, nil)
+func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bool, site *callCache) int {
+	return mrb.vmSendFrom(kind, a, mid, cc, withBlock, nil, site)
 }
 
-func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBlock bool, superFrom *RClass) int {
+func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBlock bool, superFrom *RClass, site *callCache) int {
 	c := mrb.c
 	ci := c.cis[c.ci]
 	regs := c.stack[ci.base:]
@@ -83,7 +83,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	} else {
 		cls = mrb.ClassOf(recv)
 	}
-	m, owner := mrb.FindMethod(cls, mid)
+	m, owner := mrb.lookupAt(site, cls, mid)
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
 	if !ok {
 		return stRaise
@@ -105,6 +105,9 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			mrb.exc = mrb.newExc(mrb.noMethodError, what+" method '"+mrb.Name(mid)+"' called for "+mrb.describeForError(recv)).basic()
 			return stRaise
 		}
+	}
+	if m.name != 0 {
+		nci.mid = m.name // an alias runs under its original name
 	}
 	return mrb.vmInvoke(nci, m, recv)
 }
@@ -281,7 +284,7 @@ func (mrb *MrbState) vmCallProc(ci *CallInfo, p *RProc, nargs int) int {
 }
 
 // vmSuper implements OP_SUPER.
-func (mrb *MrbState) vmSuper(a int, b uint16) int {
+func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 	c := mrb.c
 	ci := c.cis[c.ci]
 	tc := ci.tc
@@ -292,7 +295,7 @@ func (mrb *MrbState) vmSuper(a int, b uint16) int {
 	}
 	recv := c.stack[ci.base]
 	c.stack[ci.base+a] = recv
-	return mrb.vmSendFrom(sendSelf, a, mid, b, true, tc.super)
+	return mrb.vmSendFrom(sendSelf, a, mid, b, true, tc.super, site)
 }
 
 func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *CallInfo) {

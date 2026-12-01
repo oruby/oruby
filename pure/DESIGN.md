@@ -54,7 +54,8 @@ upstream changes.
 | `basic.go` | `RBasic` (object header), instance variables | `object.h`, `variable.c` |
 | `object.go`, `object_methods.go` | `RObject`; `BasicObject`/`Object`/`Kernel` instance methods | `object.c`, `kernel.c` |
 | `kernel.go` | `Kernel` module functions (`puts`, `p`, `raise`, `loop`, …) | `kernel.c` |
-| `class.go`, `class_methods.go` | `RClass`, `Method`, method table and cache, singleton and include classes; `Module`/`Class` methods | `class.c` |
+| `class.go`, `class_methods.go` | `RClass`, `Method`, method table, per-class lookup cache and serials, singleton and include classes; `Module`/`Class` methods | `class.c` |
+| `callcache.go` | call-site method caches | (MRI's per-call-site cache) |
 | `aspec.go` | `MrbAspec`, `ArgsReq` & co. | `mruby.h`, `proc.h` |
 | `proc.go`, `proc_methods.go` | `RProc`, `REnv`, closures | `proc.c` |
 | `string.go`, `array.go`, `hash.go`, `range.go` (+ `_methods.go`) | `RString`, `RArray`, `RHash`, `RRange` | `string.c`, `array.c`, `hash.c`, `range.c` |
@@ -122,18 +123,46 @@ fib(27), Apple M-series, timed inside the process:
 
 `pure` is about 7–8× slower than both for now.
 
-The known costs, in the order to fix them:
+**Method lookup (done).** Symbols stay `uint32` ids: in a Go map, a
+`uint32` key looks up in 2.7–3.8 ns, a `string` key in 6.5–7.9 ns. Ruby's
+cost is the walk up the ancestors, so lookups are cached at two levels:
+
+- **Call site** (`callcache.go`). Each send instruction (`SEND*`, `SUPER`,
+  and the operator and index instructions when they fall back to a send)
+  remembers the receiver class, that class's `serial`, the name and the
+  method found. A hit is three compares. Sites are numbered per `Irep` the
+  first time it sends.
+- **Class** (`RClass.resolved`). `FindMethod` caches its answer, including
+  "not found", in the receiver's class.
+- **Invalidation.** Every class has a `serial`. A method defined, removed or
+  undefined, or a module included, gives the class a new serial and drops
+  its `resolved` map. The same happens to every class that depends on it:
+  subclasses, singleton classes, and classes that include the module. These
+  dependents are held through `weak` pointers, so singleton and anonymous
+  classes can still be collected. Classes that don't depend on the change
+  keep their caches. `TestRunPrograms/method-cache-invalidation` covers
+  redefinition, override, include, a method added to an included module
+  (and a negative lookup before it), singleton methods, `remove_method`,
+  `undef_method` and `super` under an alias. It is checked against MRI and
+  fails if either cache or the module → includer link is broken.
+
+The gain was 12% on `BenchmarkFib25` (21.0 → 18.5 ms) and 8% on
+`BenchmarkDeepDispatch`. Lookup is now about 5% of the profile. Defining a
+method on `Object` or `Kernel` while the program runs visits every class:
+O(classes) for each such definition, the same trade-off MRI makes.
+
+The remaining costs, in the order to fix them (from the Fib25 profile:
+`vmExec` 42%, operand decoding `fetch0` 21%):
 
 1. Operands are decoded every time an instruction runs. Predecoding each
    irep once into a fixed-width `[]Insn` would remove this. Compatibility
    is decided at load time, so this changes nothing on the format side.
-2. The method cache is one global map, emptied on every definition. It
-   should become per-call-site inline caches (keyed by irep and pc) with a
-   class serial.
-3. `regs` is resliced on every instruction.
-4. `vmExec` uses a `defer`, and `cipush` zeroes a whole struct.
-5. `Value` is 24 bytes. It could be 16 (pointer plus payload, with the tag
-   moved into the payload for immediates).
+2. `regs` is resliced on every instruction.
+3. `vmExec` uses a `defer`, and `cipush` zeroes a whole struct.
+4. `Value` is 24 bytes; 16 is possible. A micro-benchmark showed copies
+   getting 22% faster but arithmetic 35–55% slower, so measure first.
+   `Value` stays a struct: an `any` would allocate for every Integer and
+   Float (8× slower integer arithmetic).
 
 The larger speedup is the AOT compiler (`compiler/`). Once it targets this
 runtime, compiled code calls Go functions directly instead of crossing cgo.

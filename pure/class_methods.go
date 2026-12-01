@@ -102,6 +102,24 @@ func (mrb *MrbState) initModuleAndClass() {
 		return BoolValue(m.Defined() && m.Vis != VisPrivate)
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "define_method", modDefineMethod, ArgsArg(1, 1))
+	mrb.DefineMethodV(mc, "undef_method", func(mrb *MrbState, self Value) Value {
+		for _, a := range mrb.GetArgs() {
+			mid := mrb.symArg(a)
+			if m, _ := mrb.FindMethod(self.class(), mid); !m.Defined() {
+				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
+			}
+			mrb.UndefMethod(self.class(), mid)
+		}
+		return self
+	}, ArgsAny())
+	mrb.DefineMethodV(mc, "remove_method", func(mrb *MrbState, self Value) Value {
+		for _, a := range mrb.GetArgs() {
+			if err := mrb.RemoveMethod(self.class(), mrb.symArg(a)); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}, ArgsAny())
 	mrb.DefineMethodV(mc, "alias_method", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		if err := mrb.AliasMethod(self.class(), mrb.symArg(a[0]), mrb.symArg(a[1])); err != nil {

@@ -10,6 +10,48 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// call-site and per-class method caches must follow every change:
+	// redefinition, override, include, a method added to an included
+	// module, singleton methods, remove/undef, and super under an alias
+	{"method-cache-invalidation", `
+class Base; def who = "base"; end
+class Kid < Base; end
+def ask(o) = o.who
+k = Kid.new
+r = []
+r << ask(k)
+class Base; def who = "base2"; end
+r << ask(k)
+class Kid; def who = "kid"; end
+r << ask(k)
+module Loud; def shout = "loud"; end
+class Base; def shout = "base-shout"; end
+def sh(o) = o.shout
+r << sh(k)
+class Kid; include Loud; end
+r << sh(k)
+r << k.respond_to?(:extra)
+module Loud; def extra = "late"; end
+r << k.extra << k.respond_to?(:extra)
+module Loud; def shout = "louder"; end
+r << sh(k)
+def k.who = "single"
+r << ask(k) << ask(Kid.new)
+class Kid; remove_method :who; end
+r << ask(Kid.new)
+class Kid; undef_method :who; end
+r << (begin; ask(Kid.new); rescue NoMethodError; "undef"; end)
+class P; def greet = "p"; end
+class Q < P
+  def greet = "q+" + super
+  alias_method :hello, :greet
+end
+class P; def hello = "p-hello"; end
+r << Q.new.greet << Q.new.hello
+p r
+t = "x".dup.freeze
+begin; def t.x = 1; rescue => e; p e; end
+`, "[\"base\", \"base2\", \"kid\", \"base-shout\", \"loud\", false, \"late\", true, \"louder\", \"single\", \"kid\", \"base2\", \"undef\", \"q+p\", \"q+p\"]\n#<FrozenError: can't modify frozen String: \"x\">\n"},
 	{"fib", `def fib(n) = n < 2 ? n : fib(n-1) + fib(n-2); puts fib(20)`, "6765\n"},
 	{"literals", `p 1, -3, 300, 70000, 1.5, 1e100, :s, "a\n", nil, true, [1, [2]], {a: 1, "b" => 2}, 1..3`,
 		"1\n-3\n300\n70000\n1.5\n1.0e+100\n:s\n\"a\\n\"\nnil\ntrue\n[1, [2]]\n{a: 1, \"b\" => 2}\n1..3\n"},

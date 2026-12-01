@@ -96,6 +96,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 	for {
 		iseq := irep.Iseq
 		pc := ci.pc
+		addr := pc // the instruction's first byte: its call-site key
 		if pc >= len(iseq) {
 			// ran off the end (no RETURN): behave as RETNIL
 			st, result = mrb.vmReturn(c.ci, nilValue)
@@ -231,7 +232,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					regs[ra] = v
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false)
+				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, irep.callSite(addr))
 				goto status
 			case OpGETIDX0:
 				if v, ok := mrb.fastAref(regs[b], IntValue(0)); ok {
@@ -240,13 +241,13 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 				regs[ra] = regs[b]
 				regs[ra+1] = IntValue(0)
-				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false)
+				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, irep.callSite(addr))
 				goto status
 			case OpSETIDX:
 				if mrb.fastAset(regs[ra], regs[ra+1], regs[ra+2]) {
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false)
+				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false, irep.callSite(addr))
 				goto status
 			case OpJMP:
 				ci.pc = pc + int(int16(a))
@@ -295,17 +296,17 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 			case OpSSEND, OpSSENDB:
 				regs[ra] = regs[0]
-				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], cc, op == OpSSENDB)
+				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], cc, op == OpSSENDB, irep.callSite(addr))
 				goto status
 			case OpSSEND0:
 				regs[ra] = regs[0]
-				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], 0, false)
+				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], 0, false, irep.callSite(addr))
 				goto status
 			case OpSEND, OpSENDB:
-				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], cc, op == OpSENDB)
+				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], cc, op == OpSENDB, irep.callSite(addr))
 				goto status
 			case OpSEND0:
-				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], 0, false)
+				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], 0, false, irep.callSite(addr))
 				goto status
 			case OpCALL:
 				st = mrb.vmCallSelfProc()
@@ -314,7 +315,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				st = mrb.vmBlkCall(ra, int(b))
 				goto status
 			case OpSUPER:
-				st = mrb.vmSuper(ra, b)
+				st = mrb.vmSuper(ra, b, irep.callSite(addr))
 				goto status
 			case OpARGARY:
 				if err := mrb.vmArgary(ci, regs, ra, b); err != nil {
@@ -393,7 +394,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					}
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false)
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, irep.callSite(addr))
 				goto status
 			case OpADDI, OpSUBI:
 				aop := OpADD
@@ -405,7 +406,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					break
 				}
 				regs[ra+1] = IntValue(int64(b))
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false)
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false, irep.callSite(addr))
 				goto status
 			case OpADDILV, OpSUBILV:
 				aop := OpADD
@@ -427,7 +428,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					regs[ra] = v
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false)
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, irep.callSite(addr))
 				goto status
 			case OpARRAY:
 				regs[ra] = mrb.AryNewFrom(regs[ra : ra+int(b)])
@@ -581,6 +582,10 @@ func (mrb *MrbState) vmExec() (result Value) {
 				mrb.defineMethodVM(target, mid, p, ci)
 				regs[ra] = SymbolValue(mid)
 			case OpSDEF:
+				if b := regs[ra].basic(); b != nil && b.frozen {
+					mrb.exc = mrb.errExc(mrb.frozenErr(regs[ra]))
+					goto raise
+				}
 				sc, err := mrb.SingletonClass(regs[ra])
 				if err != nil {
 					mrb.exc = mrb.errExc(err)

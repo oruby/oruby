@@ -115,6 +115,10 @@ type Irep struct {
 	Reps    []*Irep
 	Lv      []MrbSym // local variable names, len Nlocals-1 (nil when absent)
 	Debug   *DebugInfo
+
+	// call-site caches, numbered on first use (callcache.go)
+	sites     []callCache
+	siteIndex []int32 // per iseq byte: the site of the instruction there, or -1
 }
 
 // Line returns the source line of the instruction at pc, or -1
