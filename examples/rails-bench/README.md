@@ -101,3 +101,27 @@ Other endpoints after both steps: /health 331, posts.json 3350, posts/7 3292, po
 methods are the next candidates (about 1.5 ms of the request).
 
 `docker build --target orb-perf` + `docker run --privileged rails-bench:orb-perf /perf.sh` gives the C-level profile.
+
+### Native all-gems vs bytecode after the GC/GIV steps (N=300, µs per request)
+
+| endpoint | bytecode | native, app + gems |
+|---|---|---|
+| GET /health | 331 | 513 |
+| GET /posts (html) | 11362 | 19616 |
+| GET /posts.json | 3350 | 5411 |
+| GET /posts/7 (html) | 3292 | 5635 |
+| GET /posts/7.json | 2032 | 3564 |
+| PATCH /posts/7.json | 1217 | 2133 |
+| POST /posts.json | 1368 | 2421 |
+| POST comment | 1678 | 2966 |
+
+Both gained from the runtime fixes (native 23954 -> 19616 on /posts), but native is still ~1.7x SLOWER than bytecode on every
+endpoint, so compiling Rails does not pay yet: the ~8 ms of Go glue and cgo crossing is the remaining difference.
+
+### MRI runs with YJIT here
+
+Rails 8.1 enables YJIT at boot (`config.yjit`), so the MRI column is a JIT number. With
+`RubyVM::YJIT.enable` stubbed out, MRI (interpreter only) takes, in µs/req:
+/health 130, /posts 3626, /posts.json 592, /posts/7 999, /posts/7.json 575, PATCH 418, POST 468.
+YJIT is worth about 2.9x on /posts. Against the interpreter, bytecode oruby is about 3.1x slower on
+/posts (11.4 vs 3.6 ms), not 9x; native-all is about 5.4x.
