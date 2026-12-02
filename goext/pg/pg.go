@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -25,15 +24,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
-
-//go:embed pg.rb
-var pgRb []byte
-
-//go:embed types.rb
-var typesRb []byte
 
 const (
 	connectionOK  = 0
@@ -112,17 +105,17 @@ const (
 )
 
 func init() {
-	oruby.LazyGem("pg", initPG)
-	oruby.GemAlias("pg_ext", "pg")
-	oruby.GemAlias("pg/constants", "pg")
-	oruby.GemAlias("pg/exceptions", "pg")
-	oruby.GemAlias("pg/connection", "pg")
-	oruby.GemAlias("pg/result", "pg")
-	oruby.GemAlias("pg/type_map", "pg")
-	oruby.GemAlias("pg/basic_type_mapping", "pg")
+	rt.LazyGem("pg", initPG)
+	rt.GemAlias("pg_ext", "pg")
+	rt.GemAlias("pg/constants", "pg")
+	rt.GemAlias("pg/exceptions", "pg")
+	rt.GemAlias("pg/connection", "pg")
+	rt.GemAlias("pg/result", "pg")
+	rt.GemAlias("pg/type_map", "pg")
+	rt.GemAlias("pg/basic_type_mapping", "pg")
 }
 
-func initPG(mrb *oruby.MrbState) any {
+func initPG(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("PG")
 	mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("1.5.9"))
 
@@ -195,12 +188,12 @@ func initPG(mrb *oruby.MrbState) any {
 		"PGRES_POLLING_OK":              pgresPollingOK,
 		"INVALID_OID":                   0,
 	} {
-		mrb.ConstSet(consts, mrb.Intern(name), mrb.FixnumValue(val))
+		mrb.ConstSet(consts, mrb.Intern(name), rt.Integer(val))
 	}
 	mrb.IncludeModule(mod, consts)
 
-	mod.DefineClassMethod("library_version", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(160000)
+	mod.DefineClassMethod("library_version", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return rt.Integer(160000)
 	}, mrb.ArgsNone())
 	mrb.ConstSet(mod, mrb.Intern("IS_BINARY_GEM"), mrb.FalseValue())
 	mrb.ConstSet(mod, mrb.Intern("POSTGRESQL_LIB_PATH"), mrb.StrNew("/usr/lib"))
@@ -209,8 +202,8 @@ func initPG(mrb *oruby.MrbState) any {
 	defineConnection(mrb, mod, consts)
 	defineResult(mrb, mod, consts)
 
-	rb.LoadRuby(mrb, "<internal:pg>", pgRb)
-	rb.LoadRuby(mrb, "<internal:pg/types>", typesRb)
+	loadPGRuby(mrb)
+	loadPGTypesRuby(mrb)
 	return nil
 }
 
@@ -247,7 +240,7 @@ var sqlstateToClass = map[string]string{
 	"57P01": "AdminShutdown",
 }
 
-func defineErrors(mrb *oruby.MrbState, mod oruby.RClass) {
+func defineErrors(mrb *rt.MrbState, mod rt.RClass) {
 	stdErr := mrb.ExcGet("StandardError")
 	pgErr := mrb.DefineClassUnder(mod, "Error", stdErr)
 
@@ -337,21 +330,21 @@ func defineErrors(mrb *oruby.MrbState, mod oruby.RClass) {
 	mrb.ConstSet(mod, mrb.Intern("ERROR_CLASSES"), errClasses)
 }
 
-func raiseConnError(mrb *oruby.MrbState, connVal oruby.Value, clsName, msg string) oruby.MrbValue {
+func raiseConnError(mrb *rt.MrbState, connVal rt.Value, clsName, msg string) rt.MrbValue {
 	return raiseConnErrorWithResult(mrb, connVal, mrb.NilValue(), clsName, msg)
 }
 
-func raiseConnErrorWithResult(mrb *oruby.MrbState, connVal, resVal oruby.Value, clsName, msg string) oruby.MrbValue {
+func raiseConnErrorWithResult(mrb *rt.MrbState, connVal, resVal rt.Value, clsName, msg string) rt.MrbValue {
 	excCls := rb.ClassPath(mrb, clsName)
 	msgVal := mrb.StrNew(msg).Value()
 	if clsName == "PG::ConnectionBad" {
 		msgVal = mrb.Call(msgVal, "b").Value()
 	} else if !connVal.IsNil() {
 		if enc := connInternalEncoding(mrb, connVal); !enc.IsNil() {
-			_, _ = mrb.Funcall(msgVal, mrb.Intern("force_encoding"), enc)
+			_, _ = rt.Funcall(mrb, msgVal, "force_encoding", enc)
 		}
 	}
-	exc, callErr := mrb.Funcall(excCls, mrb.Intern("new"), msgVal)
+	exc, callErr := rt.Funcall(mrb, excCls.Value(), "new", msgVal)
 	if callErr != nil {
 		return mrb.Raise(excCls, msg)
 	}
@@ -361,18 +354,18 @@ func raiseConnErrorWithResult(mrb *oruby.MrbState, connVal, resVal oruby.Value, 
 	return mrb.NilValue()
 }
 
-func raisePGError(mrb *oruby.MrbState, connVal oruby.Value, err error) oruby.MrbValue {
+func raisePGError(mrb *rt.MrbState, connVal rt.Value, err error) rt.MrbValue {
 	var pgErr *pgconn.PgError
-	var resVal oruby.Value = mrb.NilValue()
+	var resVal rt.Value = mrb.NilValue()
 	excCls := rb.ClassPath(mrb, "PG::Error")
 	if errors.As(err, &pgErr) {
 		// Look up dynamically in PG::ERROR_CLASSES (respecting user modifications)
 		pgMod := mrb.ModuleGet("PG")
-		if errClasses := mrb.ConstGet(pgMod, mrb.Intern("ERROR_CLASSES")); errClasses.IsHash() {
-			if c, cerr := mrb.Funcall(errClasses, mrb.Intern("[]"), mrb.StrNew(pgErr.Code)); cerr == nil && c.IsClass() {
+		if errClasses := rt.ConstGet(mrb, pgMod, mrb.Intern("ERROR_CLASSES")); errClasses.IsHash() {
+			if c, cerr := rt.Funcall(mrb, errClasses, "[]", mrb.StrNew(pgErr.Code)); cerr == nil && c.Type() == rt.MrbTTClass {
 				excCls = mrb.ClassPtr(c)
 			} else if len(pgErr.Code) >= 2 {
-				if c2, cerr2 := mrb.Funcall(errClasses, mrb.Intern("[]"), mrb.StrNew(pgErr.Code[:2])); cerr2 == nil && c2.IsClass() {
+				if c2, cerr2 := rt.Funcall(mrb, errClasses, "[]", mrb.StrNew(pgErr.Code[:2])); cerr2 == nil && c2.Type() == rt.MrbTTClass {
 					excCls = mrb.ClassPtr(c2)
 				} else {
 					excCls = rb.ClassPath(mrb, "PG::ServerError")
@@ -395,10 +388,10 @@ func raisePGError(mrb *oruby.MrbState, connVal oruby.Value, err error) oruby.Mrb
 	msgVal := mrb.StrNew(err.Error()).Value()
 	if !connVal.IsNil() {
 		if enc := connInternalEncoding(mrb, connVal); !enc.IsNil() {
-			_, _ = mrb.Funcall(msgVal, mrb.Intern("force_encoding"), enc)
+			_, _ = rt.Funcall(mrb, msgVal, "force_encoding", enc)
 		}
 	}
-	exc, callErr := mrb.Funcall(excCls, mrb.Intern("new"), msgVal)
+	exc, callErr := rt.Funcall(mrb, excCls.Value(), "new", msgVal)
 	if callErr != nil {
 		return mrb.Raise(excCls, err.Error())
 	}
@@ -526,7 +519,7 @@ type pgConn struct {
 	activeHostAddr    string
 	activePort        uint16
 	serviceName       string
-	socketIO          oruby.Value
+	socketIO          rt.Value
 	wakeMu            sync.Mutex
 	sockFd            int
 	wakeFd            int
@@ -535,8 +528,8 @@ type pgConn struct {
 	noticeMu          sync.Mutex
 	notices           []*pgconn.Notice
 	lastErr           string
-	typeMapResults    oruby.Value
-	typeMapQueries    oruby.Value
+	typeMapResults    rt.Value
+	typeMapQueries    rt.Value
 	fieldNameSym      bool
 	asyncDone         chan []asyncRes
 	pendingRaw        []asyncRes
@@ -590,7 +583,7 @@ func (c *pgConn) drainWake() {
 	}
 }
 
-func (c *pgConn) closeSocketIO(mrb *oruby.MrbState) {
+func (c *pgConn) closeSocketIO(mrb *rt.MrbState) {
 	c.wakeMu.Lock()
 	if c.wakeFd >= 0 {
 		_ = syscall.Close(c.wakeFd)
@@ -599,7 +592,7 @@ func (c *pgConn) closeSocketIO(mrb *oruby.MrbState) {
 	c.sockFd = -1
 	c.wakeMu.Unlock()
 	if !c.socketIO.IsNil() {
-		_, _ = mrb.Funcall(c.socketIO, mrb.Intern("close"))
+		_, _ = rt.Funcall(mrb, c.socketIO, "close")
 		c.socketIO = mrb.NilValue()
 	}
 }
@@ -621,7 +614,7 @@ func (c *pgConn) pollAsyncNonBlocking() {
 	}
 }
 
-func (c *pgConn) nextStreamChunk(mrb *oruby.MrbState, self oruby.Value) (streamChunk, bool) {
+func (c *pgConn) nextStreamChunk(mrb *rt.MrbState, self rt.Value) (streamChunk, bool) {
 	if c.hasStreamPeek {
 		ch := c.streamPeek
 		c.hasStreamPeek = false
@@ -653,7 +646,7 @@ func (c *pgConn) nextStreamChunk(mrb *oruby.MrbState, self oruby.Value) (streamC
 	}
 }
 
-func (c *pgConn) drainStreamToPending(mrb *oruby.MrbState, self oruby.Value, singleStmt bool) {
+func (c *pgConn) drainStreamToPending(mrb *rt.MrbState, self rt.Value, singleStmt bool) {
 	if c.streamCh == nil && !c.hasStreamPeek {
 		return
 	}
@@ -696,7 +689,7 @@ func (c *pgConn) drainStreamToPending(mrb *oruby.MrbState, self oruby.Value, sin
 	}
 }
 
-func (c *pgConn) waitAsync(mrb *oruby.MrbState, self oruby.Value) {
+func (c *pgConn) waitAsync(mrb *rt.MrbState, self rt.Value) {
 	for c.asyncDone != nil {
 		ch := c.asyncDone
 		var got bool
@@ -774,7 +767,7 @@ func (c *pgConn) pollConnect(wait time.Duration) int {
 	}
 }
 
-func (c *pgConn) flushPipeline(mrb *oruby.MrbState, self oruby.Value, addSync bool) {
+func (c *pgConn) flushPipeline(mrb *rt.MrbState, self rt.Value, addSync bool) {
 	if len(c.pipelineQueue) == 0 && !addSync {
 		return
 	}
@@ -854,7 +847,7 @@ func (c *pgConn) cleanupCopyOnClose() {
 	c.copyOutEOF = false
 }
 
-func (c *pgConn) abortActiveCopy(mrb *oruby.MrbState) {
+func (c *pgConn) abortActiveCopy(mrb *rt.MrbState) {
 	if c.copyMode == pgresCopyIn {
 		if c.copyInW != nil {
 			_ = c.copyInW.CloseWithError(errors.New("aborted by another SQL query"))
@@ -930,12 +923,12 @@ func readAllWithFields(mrr *pgconn.MultiResultReader) ([]*pgconn.Result, error) 
 
 func checkNoNullByte(s string) error {
 	if strings.IndexByte(s, 0) >= 0 {
-		return oruby.EArgumentError("string contains null byte")
+		return rt.EArgumentError("string contains null byte")
 	}
 	return nil
 }
 
-func encodeToConn(mrb *oruby.MrbState, connVal, v oruby.Value) (string, error) {
+func encodeToConn(mrb *rt.MrbState, connVal, v rt.Value) (string, error) {
 	if !v.IsString() {
 		s := mrb.String(v)
 		return s, checkNoNullByte(s)
@@ -943,15 +936,15 @@ func encodeToConn(mrb *oruby.MrbState, connVal, v oruby.Value) (string, error) {
 	targetEnc := connInternalEncoding(mrb, connVal)
 	if !targetEnc.IsNil() {
 		targetName := ""
-		if tn, err := mrb.Funcall(targetEnc, mrb.Intern("name")); err == nil {
+		if tn, err := rt.Funcall(mrb, targetEnc, "name"); err == nil {
 			targetName = tn.String()
 		}
 		if targetName != "" && targetName != "ASCII-8BIT" && targetName != "BINARY" {
-			if encVal, err := mrb.Funcall(v, mrb.Intern("encoding")); err == nil && !encVal.IsNil() {
-				if nameVal, nerr := mrb.Funcall(encVal, mrb.Intern("name")); nerr == nil {
+			if encVal, err := rt.Funcall(mrb, v, "encoding"); err == nil && !encVal.IsNil() {
+				if nameVal, nerr := rt.Funcall(mrb, encVal, "name"); nerr == nil {
 					srcName := nameVal.String()
 					if srcName != targetName && srcName != "ASCII-8BIT" && srcName != "BINARY" {
-						if conv, cerr := mrb.Funcall(v, mrb.Intern("encode"), targetEnc); cerr == nil {
+						if conv, cerr := rt.Funcall(mrb, v, "encode", targetEnc); cerr == nil {
 							s := conv.String()
 							return s, checkNoNullByte(s)
 						}
@@ -964,22 +957,22 @@ func encodeToConn(mrb *oruby.MrbState, connVal, v oruby.Value) (string, error) {
 	return s, checkNoNullByte(s)
 }
 
-func connTargetEncoding(mrb *oruby.MrbState, connVal oruby.Value) oruby.Value {
+func connTargetEncoding(mrb *rt.MrbState, connVal rt.Value) rt.Value {
 	if connVal.IsNil() {
 		return mrb.NilValue()
 	}
-	intEnc, _ := mrb.Funcall(connVal, mrb.Intern("internal_encoding"))
+	intEnc, _ := rt.Funcall(mrb, connVal, "internal_encoding")
 	return intEnc
 }
 
-func applyResultEncoding(mrb *oruby.MrbState, strVal, intEnc oruby.Value) oruby.Value {
+func applyResultEncoding(mrb *rt.MrbState, strVal, intEnc rt.Value) rt.Value {
 	if !intEnc.IsNil() {
-		_, _ = mrb.Funcall(strVal, mrb.Intern("force_encoding"), intEnc)
+		_, _ = rt.Funcall(mrb, strVal, "force_encoding", intEnc)
 	}
 	return strVal
 }
 
-func (c *pgConn) flushNotices(mrb *oruby.MrbState, self oruby.Value) {
+func (c *pgConn) flushNotices(mrb *rt.MrbState, self rt.Value) {
 	c.noticeMu.Lock()
 	if len(c.notices) == 0 {
 		c.noticeMu.Unlock()
@@ -995,7 +988,7 @@ func (c *pgConn) flushNotices(mrb *oruby.MrbState, self oruby.Value) {
 		for _, n := range batch {
 			msg := n.Severity + ":  " + n.Message + "\n"
 			mv := applyResultEncoding(mrb, mrb.StrNew(msg).Value(), intEnc)
-			_, _ = mrb.Funcall(proc, mrb.Intern("call"), mv)
+			_, _ = rt.Funcall(mrb, proc, "call", mv)
 		}
 	}
 	recv := mrb.IVGet(self, mrb.Intern("@notice_receiver"))
@@ -1012,7 +1005,7 @@ func (c *pgConn) flushNotices(mrb *oruby.MrbState, self oruby.Value) {
 				connVal:   self,
 			}
 			rv := mrb.DataWrapInterface(resCls, r).Value()
-			_, _ = mrb.Funcall(recv, mrb.Intern("call"), rv)
+			_, _ = rt.Funcall(mrb, recv, "call", rv)
 			r.cleared = true
 			r.rows = nil
 			r.fields = nil
@@ -1020,7 +1013,7 @@ func (c *pgConn) flushNotices(mrb *oruby.MrbState, self oruby.Value) {
 	}
 }
 
-func getConn(mrb *oruby.MrbState, self oruby.Value) (*pgConn, error) {
+func getConn(mrb *rt.MrbState, self rt.Value) (*pgConn, error) {
 	c, ok := rb.Get[*pgConn](mrb, self)
 	if !ok || c == nil {
 		return nil, errors.New("PG::Connection is not initialized")
@@ -1058,9 +1051,9 @@ var libpqNonGUCParams = map[string]bool{
 	"tty":                       true,
 }
 
-func parseConnConfig(mrb *oruby.MrbState, args oruby.RArgs, kw oruby.Value) (*pgconn.Config, string, error) {
+func parseConnConfig(mrb *rt.MrbState, args rt.RArgs, kw rt.Value) (*pgconn.Config, string, error) {
 	var connStr string
-	var opts oruby.Value = mrb.NilValue()
+	var opts rt.Value = mrb.NilValue()
 	var serviceName string
 
 	// Separate optional trailing Hash from positional arguments
@@ -1070,7 +1063,7 @@ func parseConnConfig(mrb *oruby.MrbState, args oruby.RArgs, kw oruby.Value) (*pg
 		posLen--
 	}
 	if posLen > 7 {
-		return nil, "", oruby.EArgumentError("extra positional parameter %d: %s", posLen, mrb.Inspect(args.Item(7)))
+		return nil, "", rt.EArgumentError("extra positional parameter %d: %s", posLen, args.Item(7).String())
 	}
 
 	if posLen == 1 {
@@ -1108,7 +1101,7 @@ func parseConnConfig(mrb *oruby.MrbState, args oruby.RArgs, kw oruby.Value) (*pg
 	if !kw.IsNil() && kw.IsHash() {
 		if opts.IsNil() {
 			opts = kw
-		} else if merged, err := mrb.Funcall(opts, mrb.Intern("merge"), kw); err == nil {
+		} else if merged, err := rt.Funcall(mrb, opts, "merge", kw); err == nil {
 			opts = merged
 		}
 	}
@@ -1117,7 +1110,7 @@ func parseConnConfig(mrb *oruby.MrbState, args oruby.RArgs, kw oruby.Value) (*pg
 	if !opts.IsNil() && opts.IsHash() {
 		if strings.HasPrefix(connStr, "postgres://") || strings.HasPrefix(connStr, "postgresql://") {
 			connCls := rb.ClassPath(mrb, "PG::Connection")
-			if parsed, perr := mrb.Funcall(connCls, mrb.Intern("parse_connect_args"), mrb.StrNew(connStr), opts); perr == nil && parsed.IsString() {
+			if parsed, perr := rt.Funcall(mrb, connCls.Value(), "parse_connect_args", mrb.StrNew(connStr), opts); perr == nil && parsed.IsString() {
 				connStr = parsed.String()
 				opts = mrb.NilValue()
 			}
@@ -1129,10 +1122,10 @@ func parseConnConfig(mrb *oruby.MrbState, args oruby.RArgs, kw oruby.Value) (*pg
 		if connStr != "" {
 			parts = append(parts, connStr)
 		}
-		keys := mrb.HashKeys(opts)
-		for i := 0; i < oruby.RArrayLen(keys); i++ {
-			k := mrb.AryRef(keys, i)
-			v, err := mrb.Funcall(opts, mrb.Intern("[]"), k)
+		keys := mrb.HashKeys(opts).Value()
+		for i := 0; i < rt.RArrayLen(keys); i++ {
+			k := mrb.AryEntry(keys, i)
+			v, err := rt.Funcall(mrb, opts, "[]", k)
 			if err != nil || v.IsNil() {
 				continue
 			}
@@ -1147,10 +1140,10 @@ func parseConnConfig(mrb *oruby.MrbState, args oruby.RArgs, kw oruby.Value) (*pg
 			if ks == "hostaddr" {
 				// Only map hostaddr->host if host is not explicitly provided
 				hasHost := false
-				if hv, herr := mrb.Funcall(opts, mrb.Intern("key?"), mrb.Intern("host").Value()); herr == nil && hv.Bool() {
+				if hv, herr := rt.Funcall(mrb, opts, "key?", mrb.SymbolValue(mrb.Intern("host"))); herr == nil && hv.Bool() {
 					hasHost = true
 				}
-				if hv, herr := mrb.Funcall(opts, mrb.Intern("key?"), mrb.StrNew("host")); herr == nil && hv.Bool() {
+				if hv, herr := rt.Funcall(mrb, opts, "key?", mrb.StrNew("host")); herr == nil && hv.Bool() {
 					hasHost = true
 				}
 				if !hasHost {
@@ -1167,11 +1160,11 @@ func parseConnConfig(mrb *oruby.MrbState, args oruby.RArgs, kw oruby.Value) (*pg
 	// Extract service name if present in connStr
 	if serviceName == "" && strings.Contains(connStr, "service=") {
 		connCls := rb.ClassPath(mrb, "PG::Connection")
-		if parsed, perr := mrb.Funcall(connCls, mrb.Intern("conninfo_parse"), mrb.StrNew(connStr)); perr == nil && parsed.IsArray() {
-			for i := 0; i < oruby.RArrayLen(parsed); i++ {
+		if parsed, perr := rt.Funcall(mrb, connCls.Value(), "conninfo_parse", mrb.StrNew(connStr)); perr == nil && parsed.IsArray() {
+			for i := 0; i < rt.RArrayLen(parsed); i++ {
 				h := mrb.AryRef(parsed, i)
-				if kv, _ := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern("keyword").Value()); kv.IsString() && kv.String() == "service" {
-					if vv, _ := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern("val").Value()); vv.IsString() {
+				if kv, _ := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern("keyword"))); kv.IsString() && kv.String() == "service" {
+					if vv, _ := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern("val"))); vv.IsString() {
 						serviceName = vv.String()
 					}
 					break
@@ -1315,28 +1308,28 @@ func unescapeBytea(s string) ([]byte, error) {
 	return out, nil
 }
 
-func connInternalEncoding(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-	if enc, err := mrb.Funcall(self, mrb.Intern("internal_encoding")); err == nil {
+func connInternalEncoding(mrb *rt.MrbState, self rt.Value) rt.Value {
+	if enc, err := rt.Funcall(mrb, self, "internal_encoding"); err == nil {
 		return enc
 	}
 	return mrb.NilValue()
 }
 
-func extractParams(mrb *oruby.MrbState, self, paramsVal, typeMap oruby.Value) ([][]byte, []uint32, []int16, error) {
+func extractParams(mrb *rt.MrbState, self, paramsVal, typeMap rt.Value) ([][]byte, []uint32, []int16, error) {
 	if paramsVal.IsNil() {
 		return nil, nil, nil, nil
 	}
 	if !paramsVal.IsArray() {
-		return nil, nil, nil, oruby.ETypeError("params must be an Array")
+		return nil, nil, nil, rt.ETypeError("params must be an Array")
 	}
-	n := oruby.RArrayLen(paramsVal)
+	n := rt.RArrayLen(paramsVal)
 	vals := make([][]byte, n)
 	oids := make([]uint32, n)
 	fmts := make([]int16, n)
 	hasOID := false
 	useTypeMap := !typeMap.IsNil() && mrb.RespondTo(typeMap, mrb.Intern("__encode_param"))
 	if useTypeMap && mrb.RespondTo(typeMap, mrb.Intern("fit_to_query")) {
-		fitted, ferr := mrb.Funcall(typeMap, mrb.Intern("fit_to_query"), paramsVal)
+		fitted, ferr := rt.Funcall(mrb, typeMap, "fit_to_query", paramsVal)
 		if ferr != nil {
 			return nil, nil, nil, ferr
 		}
@@ -1358,11 +1351,11 @@ func extractParams(mrb *oruby.MrbState, self, paramsVal, typeMap oruby.Value) ([
 			continue
 		}
 		if useTypeMap {
-			enc, err := mrb.Funcall(typeMap, mrb.Intern("__encode_param"), item, mrb.FixnumValue(i), paramEnc)
+			enc, err := rt.Funcall(mrb, typeMap, "__encode_param", item, rt.Integer(i), paramEnc)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			if enc.IsArray() && oruby.RArrayLen(enc) >= 3 {
+			if enc.IsArray() && rt.RArrayLen(enc) >= 3 {
 				ev := mrb.AryRef(enc, 0)
 				eo := mrb.AryRef(enc, 1)
 				ef := mrb.AryRef(enc, 2)
@@ -1394,9 +1387,9 @@ func extractParams(mrb *oruby.MrbState, self, paramsVal, typeMap oruby.Value) ([
 			}
 		}
 		if item.IsHash() {
-			v, _ := mrb.Funcall(item, mrb.Intern("[]"), mrb.Intern("value").Value())
-			f, _ := mrb.Funcall(item, mrb.Intern("[]"), mrb.Intern("format").Value())
-			t, _ := mrb.Funcall(item, mrb.Intern("[]"), mrb.Intern("type").Value())
+			v, _ := rt.Funcall(mrb, item, "[]", mrb.SymbolValue(mrb.Intern("value")))
+			f, _ := rt.Funcall(mrb, item, "[]", mrb.SymbolValue(mrb.Intern("format")))
+			t, _ := rt.Funcall(mrb, item, "[]", mrb.SymbolValue(mrb.Intern("type")))
 			if !f.IsNil() {
 				fmts[i] = int16(f.Int())
 			}
@@ -1438,15 +1431,15 @@ func extractParams(mrb *oruby.MrbState, self, paramsVal, typeMap oruby.Value) ([
 			continue
 		}
 		switch item.Type() {
-		case oruby.MrbTTTrue:
+		case rt.MrbTTTrue:
 			vals[i] = []byte("true")
-		case oruby.MrbTTFalse:
+		case rt.MrbTTFalse:
 			vals[i] = []byte("false")
-		case oruby.MrbTTInteger:
+		case rt.MrbTTInteger:
 			vals[i] = []byte(strconv.FormatInt(item.Int64(), 10))
-		case oruby.MrbTTFloat:
+		case rt.MrbTTFloat:
 			vals[i] = []byte(strconv.FormatFloat(item.Float64(), 'g', -1, 64))
-		case oruby.MrbTTString:
+		case rt.MrbTTString:
 			sv, serr := encodeToConn(mrb, self, item)
 			if serr != nil {
 				return nil, nil, nil, serr
@@ -1475,7 +1468,7 @@ func extractParams(mrb *oruby.MrbState, self, paramsVal, typeMap oruby.Value) ([
 	return vals, oids, fmts, nil
 }
 
-func wrapPGResult(mrb *oruby.MrbState, connVal oruby.Value, c *pgConn, r *pgconn.Result) oruby.Value {
+func wrapPGResult(mrb *rt.MrbState, connVal rt.Value, c *pgConn, r *pgconn.Result) rt.Value {
 	resCls := rb.ClassPath(mrb, "PG::Result")
 	status := pgresCommandOK
 	if r.Err != nil {
@@ -1507,7 +1500,7 @@ func wrapPGResult(mrb *oruby.MrbState, connVal oruby.Value, c *pgConn, r *pgconn
 	val := mrb.DataWrapInterface(resCls, res).Value()
 	if !res.typeMap.IsNil() {
 		if mrb.RespondTo(res.typeMap, mrb.Intern("fit_to_result")) {
-			if fitted, ferr := mrb.Funcall(res.typeMap, mrb.Intern("fit_to_result"), val); ferr == nil && !fitted.IsNil() {
+			if fitted, ferr := rt.Funcall(mrb, res.typeMap, "fit_to_result", val); ferr == nil && !fitted.IsNil() {
 				res.typeMap = fitted
 			}
 		}
@@ -1519,18 +1512,18 @@ func wrapPGResult(mrb *oruby.MrbState, connVal oruby.Value, c *pgConn, r *pgconn
 	return val
 }
 
-func quoteIdentValue(mrb *oruby.MrbState, connVal, v oruby.Value) (oruby.Value, error) {
+func quoteIdentValue(mrb *rt.MrbState, connVal, v rt.Value) (rt.Value, error) {
 	if v.IsArray() {
-		n := oruby.RArrayLen(v)
+		n := rt.RArrayLen(v)
 		parts := make([]string, n)
-		var outEnc oruby.Value = mrb.NilValue()
+		var outEnc rt.Value = mrb.NilValue()
 		if !connVal.IsNil() {
 			outEnc = connInternalEncoding(mrb, connVal)
 		}
 		for i := 0; i < n; i++ {
 			elem := mrb.AryRef(v, i)
 			if !elem.IsString() {
-				return mrb.NilValue(), oruby.ETypeError("wrong argument type %s (expected String)", mrb.ObjClassname(elem))
+				return mrb.NilValue(), rt.ETypeError("wrong argument type %s (expected String)", mrb.ClassOf(elem).Name())
 			}
 			var s string
 			var err error
@@ -1540,7 +1533,7 @@ func quoteIdentValue(mrb *oruby.MrbState, connVal, v oruby.Value) (oruby.Value, 
 				s = elem.String()
 				err = checkNoNullByte(s)
 				if outEnc.IsNil() {
-					outEnc, _ = mrb.Funcall(elem, mrb.Intern("encoding"))
+					outEnc, _ = rt.Funcall(mrb, elem, "encoding")
 				}
 			}
 			if err != nil {
@@ -1550,30 +1543,30 @@ func quoteIdentValue(mrb *oruby.MrbState, connVal, v oruby.Value) (oruby.Value, 
 		}
 		res := mrb.StrNew(strings.Join(parts, ".")).Value()
 		if !outEnc.IsNil() {
-			_, _ = mrb.Funcall(res, mrb.Intern("force_encoding"), outEnc)
+			_, _ = rt.Funcall(mrb, res, "force_encoding", outEnc)
 		}
 		return res, nil
 	}
 	if !v.IsString() {
-		return mrb.NilValue(), oruby.ETypeError("wrong argument type %s (expected String or Array)", mrb.ObjClassname(v))
+		return mrb.NilValue(), rt.ETypeError("wrong argument type %s (expected String or Array)", mrb.ClassOf(v).Name())
 	}
 	var s string
 	var err error
-	var outEnc oruby.Value = mrb.NilValue()
+	var outEnc rt.Value = mrb.NilValue()
 	if !connVal.IsNil() {
 		s, err = encodeToConn(mrb, connVal, v)
 		outEnc = connInternalEncoding(mrb, connVal)
 	} else {
 		s = v.String()
 		err = checkNoNullByte(s)
-		outEnc, _ = mrb.Funcall(v, mrb.Intern("encoding"))
+		outEnc, _ = rt.Funcall(mrb, v, "encoding")
 	}
 	if err != nil {
 		return mrb.NilValue(), err
 	}
 	res := mrb.StrNew(escapePGIdent(s)).Value()
 	if !outEnc.IsNil() {
-		_, _ = mrb.Funcall(res, mrb.Intern("force_encoding"), outEnc)
+		_, _ = rt.Funcall(mrb, res, "force_encoding", outEnc)
 	}
 	return res, nil
 }
@@ -1700,13 +1693,13 @@ func sslAttributesMap(c *pgConn) map[string]string {
 	}
 }
 
-func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
+func defineConnection(mrb *rt.MrbState, mod, consts rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Connection", mrb.ObjectClass())
 	rb.DataClass(cls)
 	mrb.IncludeModule(cls, consts)
 
 	// Class-level escape & password helpers
-	classEscapeFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	classEscapeFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		if !v.IsString() {
 			return mrb.ETypeError().Raise("expected String")
@@ -1716,31 +1709,31 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 			return mrb.RaiseError(err)
 		}
 		out := mrb.StrNew(escapePGString(s, true)).Value()
-		if enc, err := mrb.Funcall(v, mrb.Intern("encoding")); err == nil && !enc.IsNil() {
-			_, _ = mrb.Funcall(out, mrb.Intern("force_encoding"), enc)
+		if enc, err := rt.Funcall(mrb, v, "encoding"); err == nil && !enc.IsNil() {
+			_, _ = rt.Funcall(mrb, out, "force_encoding", enc)
 		}
 		return out
 	}
 	cls.DefineClassMethod("escape_string", classEscapeFn, mrb.ArgsReq(1))
 	cls.DefineClassMethod("escape", classEscapeFn, mrb.ArgsReq(1))
-	cls.DefineClassMethod("quote_ident", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineClassMethod("quote_ident", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		res, err := quoteIdentValue(mrb, mrb.NilValue(), mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return res
 	}, mrb.ArgsReq(1))
-	cls.DefineClassMethod("escape_bytea", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineClassMethod("escape_bytea", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.StrNew(escapeBytea(mrb.GetArgsFirst().Bytes()))
 	}, mrb.ArgsReq(1))
-	cls.DefineClassMethod("unescape_bytea", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineClassMethod("unescape_bytea", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		b, err := unescapeBytea(mrb.GetArgsFirst().String())
 		if err != nil {
 			return mrb.Raise(rb.ClassPath(mrb, "PG::Error"), err.Error())
 		}
 		return mrb.Call(mrb.BytesValue(b), "b")
 	}, mrb.ArgsReq(1))
-	cls.DefineClassMethod("encrypt_password", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineClassMethod("encrypt_password", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		pw := args.Item(0)
 		usr := args.Item(1)
@@ -1751,12 +1744,12 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.StrNew("md5" + hex.EncodeToString(sum[:]))
 	}, mrb.ArgsReq(2))
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		kw := mrb.KeywordArgs().Value()
 		cfg, svcName, err := parseConnConfig(mrb, args, kw)
 		if err != nil {
-			if errors.Is(err, oruby.EArgumentError("")) || strings.Contains(err.Error(), "extra positional parameter") || strings.Contains(err.Error(), "null byte") {
+			if errors.Is(err, rt.EArgumentError("")) || strings.Contains(err.Error(), "extra positional parameter") || strings.Contains(err.Error(), "null byte") {
 				return mrb.RaiseError(err)
 			}
 			return raiseConnError(mrb, mrb.NilValue(), "PG::ConnectionBad", err.Error())
@@ -1788,11 +1781,11 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		c.conn = conn
 		rb.Set(mrb, self, c)
-		_, _ = mrb.Funcall(self, mrb.Intern("set_default_encoding"))
+		_, _ = rt.Funcall(mrb, self, "set_default_encoding")
 		return self
 	}, mrb.ArgsAny())
 
-	cls.DefineClassMethod("connect_start", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineClassMethod("connect_start", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		kw := mrb.KeywordArgs().Value()
 		blk := mrb.GetArgsBlock()
@@ -1829,14 +1822,14 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 			c.signalWake()
 		}()
 		targetCls := cls
-		if self.IsClass() {
+		if self.Type() == rt.MrbTTClass {
 			targetCls = mrb.ClassPtr(self)
 		}
 		connVal := mrb.DataWrapInterface(targetCls, c).Value()
 		if !blk.IsNil() {
-			out, yerr := mrb.YieldE(blk, connVal)
+			out, yerr := rt.YieldE(mrb, blk.Value(), connVal)
 			if !c.closed {
-				_, _ = mrb.Funcall(connVal, mrb.Intern("finish"))
+				_, _ = rt.Funcall(mrb, connVal, "finish")
 			}
 			if yerr != nil {
 				return mrb.RaiseError(yerr)
@@ -1846,20 +1839,20 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return connVal
 	}, mrb.ArgsAny())
 
-	cls.DefineMethod("connect_poll", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("connect_poll", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil {
-			return mrb.FixnumValue(pgresPollingFailed)
+			return rt.Integer(pgresPollingFailed)
 		}
 		var st int
 		mrb.Blocking(func() {
 			st = c.pollConnect(25 * time.Millisecond)
 		})
-		return mrb.FixnumValue(st)
+		return rt.Integer(st)
 	}, mrb.ArgsNone())
 
-	closeFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	closeFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -1912,7 +1905,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	cls.DefineMethod("close", closeFn, mrb.ArgsNone())
 	cls.DefineMethod("finish", closeFn, mrb.ArgsNone())
 
-	finishedFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	finishedFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil {
 			return mrb.TrueValue()
@@ -1925,22 +1918,22 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	cls.DefineMethod("finished?", finishedFn, mrb.ArgsNone())
 	cls.DefineMethod("closed?", finishedFn, mrb.ArgsNone())
 
-	cls.DefineMethod("status", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("status", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.closed {
-			return mrb.FixnumValue(connectionBad)
+			return rt.Integer(connectionBad)
 		}
 		if c.connectDone != nil {
-			return mrb.FixnumValue(connectionStarted)
+			return rt.Integer(connectionStarted)
 		}
 		if c.checkOpen() != nil {
-			return mrb.FixnumValue(connectionBad)
+			return rt.Integer(connectionBad)
 		}
-		return mrb.FixnumValue(connectionOK)
+		return rt.Integer(connectionOK)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("reset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("reset", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -1980,7 +1973,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("error_message", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("error_message", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil {
 			return mrb.Call(mrb.StrNew(""), "b")
@@ -1992,7 +1985,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return applyResultEncoding(mrb, v, connTargetEncoding(mrb, self))
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("cancel", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("cancel", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return mrb.StrNew("connection is closed")
@@ -2009,13 +2002,13 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("socket_io", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("socket_io", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.closed || (c.conn == nil && c.connectDone == nil) || (c.conn != nil && c.conn.IsClosed()) {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
 		}
 		if !c.socketIO.IsNil() {
-			if closedVal, cerr := mrb.Funcall(c.socketIO, mrb.Intern("closed?")); cerr == nil && !closedVal.Bool() {
+			if closedVal, cerr := rt.Funcall(mrb, c.socketIO, "closed?"); cerr == nil && !closedVal.Bool() {
 				return c.socketIO
 			}
 			c.closeSocketIO(mrb)
@@ -2027,7 +2020,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		_ = syscall.SetNonblock(fds[0], true)
 		_ = syscall.SetNonblock(fds[1], true)
 		ioCls := mrb.ClassGet("IO")
-		ioVal, ierr := mrb.Funcall(ioCls, mrb.Intern("for_fd"), mrb.FixnumValue(fds[0]))
+		ioVal, ierr := rt.Funcall(mrb, ioCls.Value(), "for_fd", rt.Integer(fds[0]))
 		if ierr != nil {
 			_ = syscall.Close(fds[0])
 			_ = syscall.Close(fds[1])
@@ -2049,19 +2042,19 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return ioVal
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("socket", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		ioVal, err := mrb.Funcall(self, mrb.Intern("socket_io"))
+	cls.DefineMethod("socket", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		ioVal, err := rt.Funcall(mrb, self, "socket_io")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		fno, err := mrb.Funcall(ioVal, mrb.Intern("fileno"))
+		fno, err := rt.Funcall(mrb, ioVal, "fileno")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return fno
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("check_socket", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("check_socket", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.conn == nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "PQsocket can't get socket descriptor")
@@ -2133,22 +2126,22 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("field_name_type", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("field_name_type", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		if c != nil && c.fieldNameSym {
-			return mrb.Intern("symbol").Value()
+			return mrb.SymbolValue(mrb.Intern("symbol"))
 		}
-		return mrb.Intern("string").Value()
+		return mrb.SymbolValue(mrb.Intern("string"))
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("field_name_type=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("field_name_type=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, _ := getConn(mrb, self)
 		v := mrb.GetArgsFirst()
 		if !v.IsSymbol() {
-			return mrb.EArgumentError().Raisef("invalid argument %s (expected :string or :symbol)", mrb.Inspect(v))
+			return mrb.EArgumentError().Raisef("invalid argument %s (expected :string or :symbol)", rt.Inspect(mrb, v).String())
 		}
 		switch mrb.SymName(v.Symbol()) {
 		case "symbol":
@@ -2161,19 +2154,19 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("db", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("db", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		return mrb.StrNew(c.cfg.Database)
 	}, mrb.ArgsNone())
-	cls.DefineMethod("user", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("user", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		return mrb.StrNew(c.cfg.User)
 	}, mrb.ArgsNone())
-	cls.DefineMethod("pass", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("pass", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		return mrb.StrNew(c.cfg.Password)
 	}, mrb.ArgsNone())
-	cls.DefineMethod("host", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("host", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		c.activeMu.Lock()
 		h := c.activeHost
@@ -2183,7 +2176,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		return mrb.StrNew(h)
 	}, mrb.ArgsNone())
-	cls.DefineMethod("hostaddr", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("hostaddr", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		c.activeMu.Lock()
 		h := c.activeHost
@@ -2203,7 +2196,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		return mrb.StrNew(h)
 	}, mrb.ArgsNone())
-	cls.DefineMethod("port", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("port", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		c.activeMu.Lock()
 		p := c.activePort
@@ -2211,16 +2204,16 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		if p == 0 && c.cfg != nil {
 			p = c.cfg.Port
 		}
-		return mrb.FixnumValue(int(p))
+		return rt.Integer(int(p))
 	}, mrb.ArgsNone())
-	cls.DefineMethod("__connect_timeout", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("__connect_timeout", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		if c.cfg != nil && c.cfg.ConnectTimeout > 0 {
 			return mrb.StrNew(strconv.Itoa(int(c.cfg.ConnectTimeout / time.Second)))
 		}
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
-	cls.DefineMethod("__service_name", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("__service_name", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		if c != nil && c.serviceName != "" {
 			return mrb.StrNew(c.serviceName)
@@ -2228,15 +2221,15 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("backend_pid", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("backend_pid", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
-			return mrb.FixnumValue(0)
+			return rt.Integer(0)
 		}
-		return mrb.FixnumValue(int(c.conn.PID()))
+		return rt.Integer(int(c.conn.PID()))
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("parameter_status", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("parameter_status", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return mrb.NilValue()
@@ -2248,14 +2241,14 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.StrNew(v)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("server_version", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("server_version", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
 		}
 		sv := c.conn.ParameterStatus("server_version")
 		if sv == "" {
-			return mrb.FixnumValue(0)
+			return rt.Integer(0)
 		}
 		// Parse "16.2" -> 160002 or "15.4 (Debian)" -> 150004
 		fields := strings.Fields(sv)
@@ -2265,46 +2258,46 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		if len(parts) > 1 {
 			minor, _ = strconv.Atoi(parts[1])
 		}
-		return mrb.FixnumValue(major*10000 + minor)
+		return rt.Integer(major*10000 + minor)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("protocol_version", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("protocol_version", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
 		}
-		return mrb.FixnumValue(3)
+		return rt.Integer(3)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("full_protocol_version", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("full_protocol_version", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
 		}
-		return mrb.FixnumValue(30000)
+		return rt.Integer(30000)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("transaction_status", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("transaction_status", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
-			return mrb.FixnumValue(pqtransUnknown)
+			return rt.Integer(pqtransUnknown)
 		}
 		if c.asyncDone != nil || c.streamCh != nil || c.hasStreamPeek || len(c.pendingRaw) > 0 || c.copyMode != 0 {
-			return mrb.FixnumValue(pqtransActive)
+			return rt.Integer(pqtransActive)
 		}
 		switch c.conn.TxStatus() {
 		case 'I':
-			return mrb.FixnumValue(pqtransIdle)
+			return rt.Integer(pqtransIdle)
 		case 'T':
-			return mrb.FixnumValue(pqtransInTrans)
+			return rt.Integer(pqtransInTrans)
 		case 'E':
-			return mrb.FixnumValue(pqtransInError)
+			return rt.Integer(pqtransInError)
 		default:
-			return mrb.FixnumValue(pqtransUnknown)
+			return rt.Integer(pqtransUnknown)
 		}
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("ssl_in_use?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("ssl_in_use?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2313,7 +2306,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.BoolValue(isTLS)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("ssl_attribute_names", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("ssl_attribute_names", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2329,7 +2322,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return ary
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("ssl_attribute", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("ssl_attribute", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2345,7 +2338,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("ssl_attributes", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("ssl_attributes", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2358,7 +2351,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return h
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("encrypt_password", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("encrypt_password", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		pw := args.Item(0)
 		usr := args.Item(1)
@@ -2383,7 +2376,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 	}, mrb.ArgsReq(2)|mrb.ArgsOpt(1))
 
-	instEscapeFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	instEscapeFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		s, err := encodeToConn(mrb, self, mrb.GetArgsFirst())
 		if err != nil {
@@ -2398,7 +2391,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	}
 	cls.DefineMethod("escape_string", instEscapeFn, mrb.ArgsReq(1))
 	cls.DefineMethod("escape", instEscapeFn, mrb.ArgsReq(1))
-	cls.DefineMethod("escape_literal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("escape_literal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s, err := encodeToConn(mrb, self, mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -2406,7 +2399,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		out := mrb.StrNew(escapePGLiteral(s)).Value()
 		return applyResultEncoding(mrb, out, connInternalEncoding(mrb, self))
 	}, mrb.ArgsReq(1))
-	cls.DefineMethod("escape_identifier", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("escape_identifier", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s, err := encodeToConn(mrb, self, mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -2414,14 +2407,14 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		out := mrb.StrNew(escapePGIdent(s)).Value()
 		return applyResultEncoding(mrb, out, connInternalEncoding(mrb, self))
 	}, mrb.ArgsReq(1))
-	cls.DefineMethod("quote_ident", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("quote_ident", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		res, err := quoteIdentValue(mrb, self, mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return res
 	}, mrb.ArgsReq(1))
-	cls.DefineMethod("escape_bytea", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("escape_bytea", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		out := escapeBytea(mrb.GetArgsFirst().Bytes())
 		if c != nil && c.conn != nil && !c.conn.IsClosed() && c.conn.ParameterStatus("standard_conforming_strings") == "off" {
@@ -2429,7 +2422,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		return mrb.StrNew(out)
 	}, mrb.ArgsReq(1))
-	cls.DefineMethod("unescape_bytea", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("unescape_bytea", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		b, err := unescapeBytea(mrb.GetArgsFirst().String())
 		if err != nil {
 			return raiseConnError(mrb, self, "PG::Error", err.Error())
@@ -2437,18 +2430,18 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.Call(mrb.BytesValue(b), "b")
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("type_map_for_results", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("type_map_for_results", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		if c.typeMapResults.IsNil() {
 			tmCls := rb.ClassPath(mrb, "PG::TypeMapAllStrings")
-			if v, err := mrb.Funcall(tmCls, mrb.Intern("new")); err == nil {
+			if v, err := rt.Funcall(mrb, tmCls.Value(), "new"); err == nil {
 				return v
 			}
 		}
 		return c.typeMapResults
 	}, mrb.ArgsNone())
-	cls.DefineMethod("type_map_for_results=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("type_map_for_results=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, _ := getConn(mrb, self)
@@ -2461,18 +2454,18 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		mrb.IVSet(self, mrb.Intern("@__tm_res"), v)
 		return v
 	}, mrb.ArgsReq(1))
-	cls.DefineMethod("type_map_for_queries", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("type_map_for_queries", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := getConn(mrb, self)
 		if c.typeMapQueries.IsNil() {
 			tmCls := rb.ClassPath(mrb, "PG::TypeMapAllStrings")
-			if v, err := mrb.Funcall(tmCls, mrb.Intern("new")); err == nil {
+			if v, err := rt.Funcall(mrb, tmCls.Value(), "new"); err == nil {
 				return v
 			}
 		}
 		return c.typeMapQueries
 	}, mrb.ArgsNone())
-	cls.DefineMethod("type_map_for_queries=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("type_map_for_queries=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, _ := getConn(mrb, self)
@@ -2486,19 +2479,19 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	validateTypeMapArg := func(mrb *oruby.MrbState, tm oruby.Value) error {
+	validateTypeMapArg := func(mrb *rt.MrbState, tm rt.Value) error {
 		if tm.IsNil() {
 			return nil
 		}
 		tmCls := rb.ClassPath(mrb, "PG::TypeMap")
 		if !mrb.ObjIsKindOf(tm, tmCls) {
-			return oruby.ETypeError("wrong argument type %s (expected kind of PG::TypeMap)", mrb.ObjClassname(tm))
+			return rt.ETypeError("wrong argument type %s (expected kind of PG::TypeMap)", mrb.ClassOf(tm).Name())
 		}
 		return nil
 	}
 
-	execFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	execFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -2531,7 +2524,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		if args.Len() >= 2 && !args.Item(1).IsNil() {
 			resFmt := 0
 			if args.Len() >= 3 && !args.Item(2).IsNil() {
-				resFmt = args.Item(2).Int()
+				resFmt = int(args.Item(2).Int())
 			}
 			tm := c.typeMapQueries
 			if args.Len() >= 4 && !args.Item(3).IsNil() {
@@ -2540,12 +2533,12 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 				}
 				tm = args.Item(3)
 			}
-			return execParamsImpl(mrb, self, c, sql, args.Item(1), resFmt, tm, blk)
+			return execParamsImpl(mrb, self, c, sql, args.Item(1), resFmt, tm, blk.Value())
 		}
 
 		// Handle COPY ... FROM STDIN / TO STDOUT
 		if copyMode, copyBin := detectCopySQL(sql); copyMode != 0 {
-			return startCopyExec(mrb, self, c, sql, copyMode, copyBin, blk)
+			return startCopyExec(mrb, self, c, sql, copyMode, copyBin, blk.Value())
 		}
 
 		ctx := mrb.GoContext()
@@ -2559,19 +2552,19 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 			return raisePGError(mrb, self, err)
 		}
 		c.lastErr = ""
-		var resVal oruby.Value
+		var resVal rt.Value
 		if len(results) == 0 {
 			resVal = wrapPGResult(mrb, self, c, &pgconn.Result{})
 		} else {
 			resVal = wrapPGResult(mrb, self, c, results[len(results)-1])
 		}
-		return yieldAndClearResult(mrb, resVal, blk)
+		return yieldAndClearResult(mrb, resVal, blk.Value())
 	}
 	cls.DefineMethod("exec", execFn, mrb.ArgsReq(1)|mrb.ArgsOpt(3)|mrb.ArgsBlock())
 	cls.DefineMethod("query", execFn, mrb.ArgsReq(1)|mrb.ArgsOpt(3)|mrb.ArgsBlock())
 
-	cls.DefineMethod("exec_params", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("exec_params", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -2616,17 +2609,17 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 				return raisePGError(mrb, self, err)
 			}
 			c.lastErr = ""
-			var resVal oruby.Value
+			var resVal rt.Value
 			if len(results) == 0 {
 				resVal = wrapPGResult(mrb, self, c, &pgconn.Result{})
 			} else {
 				resVal = wrapPGResult(mrb, self, c, results[len(results)-1])
 			}
-			return yieldAndClearResult(mrb, resVal, blk)
+			return yieldAndClearResult(mrb, resVal, blk.Value())
 		}
 		resFmt := 0
 		if args.Len() >= 3 && !args.Item(2).IsNil() {
-			resFmt = args.Item(2).Int()
+			resFmt = int(args.Item(2).Int())
 		}
 		tm := c.typeMapQueries
 		if args.Len() >= 4 && !args.Item(3).IsNil() {
@@ -2635,11 +2628,11 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 			}
 			tm = args.Item(3)
 		}
-		return execParamsImpl(mrb, self, c, sql, params, resFmt, tm, blk)
+		return execParamsImpl(mrb, self, c, sql, params, resFmt, tm, blk.Value())
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(3)|mrb.ArgsBlock())
 
-	cls.DefineMethod("prepare", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("prepare", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -2658,7 +2651,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		var oids []uint32
 		if args.Len() >= 3 && args.Item(2).IsArray() {
 			a := args.Item(2)
-			oids = make([]uint32, oruby.RArrayLen(a))
+			oids = make([]uint32, rt.RArrayLen(a))
 			for i := 0; i < len(oids); i++ {
 				oids[i] = uint32(mrb.AryRef(a, i).Int64())
 			}
@@ -2682,7 +2675,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return resVal
 	}, mrb.ArgsReq(2)|mrb.ArgsOpt(1))
 
-	cls.DefineMethod("describe_prepared", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("describe_prepared", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2702,7 +2695,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return resVal
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("describe_portal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("describe_portal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2731,8 +2724,8 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return wrapPGResult(mrb, self, c, res)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("exec_prepared", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("exec_prepared", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -2751,7 +2744,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		resFmt := 0
 		if args.Len() >= 3 && !args.Item(2).IsNil() {
-			resFmt = args.Item(2).Int()
+			resFmt = int(args.Item(2).Int())
 		}
 		tm := c.typeMapQueries
 		if args.Len() >= 4 && !args.Item(3).IsNil() {
@@ -2780,12 +2773,12 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		c.lastErr = ""
 		resVal := wrapPGResult(mrb, self, c, res)
-		return yieldAndClearResult(mrb, resVal, blk)
+		return yieldAndClearResult(mrb, resVal, blk.Value())
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(3)|mrb.ArgsBlock())
 
 	// Pipeline mode methods
-	cls.DefineMethod("enter_pipeline_mode", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("enter_pipeline_mode", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -2803,8 +2796,8 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("exit_pipeline_mode", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("exit_pipeline_mode", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -2822,15 +2815,15 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("pipeline_status", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("pipeline_status", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
-			return mrb.FixnumValue(pqPipelineOff)
+			return rt.Integer(pqPipelineOff)
 		}
-		return mrb.FixnumValue(c.pipelineStatus)
+		return rt.Integer(c.pipelineStatus)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("pipeline_sync", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("pipeline_sync", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2842,7 +2835,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("send_flush_request", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("send_flush_request", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2857,7 +2850,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("set_single_row_mode", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("set_single_row_mode", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -2869,7 +2862,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	startStreamParams := func(mrb *oruby.MrbState, c *pgConn, sql string, vals [][]byte, oids []uint32, fmts, resFmts []int16) {
+	startStreamParams := func(mrb *rt.MrbState, c *pgConn, sql string, vals [][]byte, oids []uint32, fmts, resFmts []int16) {
 		ctx, cancel := context.WithCancel(mrb.GoContext())
 		ch := make(chan streamChunk, 64)
 		c.streamCh = ch
@@ -2898,8 +2891,8 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 
 	// Truly asynchronous query methods (send_query* run in a Go goroutine so
 	// callers can cancel, wait_for_notify, stream single rows, or check is_busy).
-	cls.DefineMethod("send_query", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("send_query", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -2914,7 +2907,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		if args.Len() >= 2 && !args.Item(1).IsNil() {
 			resFmt := 0
 			if args.Len() >= 3 && !args.Item(2).IsNil() {
-				resFmt = args.Item(2).Int()
+				resFmt = int(args.Item(2).Int())
 			}
 			tm := c.typeMapQueries
 			if args.Len() >= 4 && !args.Item(3).IsNil() {
@@ -2986,8 +2979,8 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(3))
 
-	cls.DefineMethod("send_query_params", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("send_query_params", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -3008,7 +3001,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		resFmt := 0
 		if args.Len() >= 3 && !args.Item(2).IsNil() {
-			resFmt = args.Item(2).Int()
+			resFmt = int(args.Item(2).Int())
 		}
 		tm := c.typeMapQueries
 		if args.Len() >= 4 && !args.Item(3).IsNil() {
@@ -3037,8 +3030,8 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(2)|mrb.ArgsOpt(2))
 
-	cls.DefineMethod("send_prepare", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("send_prepare", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -3057,7 +3050,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		var oids []uint32
 		if args.Len() >= 3 && args.Item(2).IsArray() {
 			a := args.Item(2)
-			oids = make([]uint32, oruby.RArrayLen(a))
+			oids = make([]uint32, rt.RArrayLen(a))
 			for i := 0; i < len(oids); i++ {
 				oids[i] = uint32(mrb.AryRef(a, i).Int64())
 			}
@@ -3091,7 +3084,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(2)|mrb.ArgsOpt(1))
 
-	cls.DefineMethod("send_describe_prepared", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("send_describe_prepared", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -3116,7 +3109,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("send_describe_portal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("send_describe_portal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -3147,8 +3140,8 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("send_query_prepared", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("send_query_prepared", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Connection")
 		}
 		c, err := getConn(mrb, self)
@@ -3166,7 +3159,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		resFmt := 0
 		if args.Len() >= 3 && !args.Item(2).IsNil() {
-			resFmt = args.Item(2).Int()
+			resFmt = int(args.Item(2).Int())
 		}
 		tm := c.typeMapQueries
 		if args.Len() >= 4 && !args.Item(3).IsNil() {
@@ -3218,7 +3211,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1)|mrb.ArgsOpt(3))
 
-	cls.DefineMethod("is_busy", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("is_busy", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -3245,7 +3238,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.FalseValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("consume_input", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("consume_input", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection not open")
@@ -3273,7 +3266,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("block", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("block", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -3402,7 +3395,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.TrueValue()
 	}, mrb.ArgsOpt(1))
 
-	wrapAsyncRes := func(mrb *oruby.MrbState, self oruby.Value, c *pgConn, ar asyncRes) oruby.Value {
+	wrapAsyncRes := func(mrb *rt.MrbState, self rt.Value, c *pgConn, ar asyncRes) rt.Value {
 		rv := wrapPGResult(mrb, self, c, ar.res)
 		if r, gerr := getRes(mrb, rv); gerr == nil {
 			if len(ar.paramOIDs) > 0 {
@@ -3415,7 +3408,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return rv
 	}
 
-	cls.DefineMethod("get_result", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("get_result", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil {
 			return mrb.NilValue()
@@ -3455,7 +3448,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 					}
 					return mrb.NilValue()
 				}
-				var rv oruby.Value
+				var rv rt.Value
 				if chunk.isRow {
 					rv = wrapPGResult(mrb, self, c, &pgconn.Result{
 						FieldDescriptions: chunk.fields,
@@ -3476,7 +3469,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 					}
 				}
 				blk := mrb.GetArgsBlock()
-				return yieldAndClearResult(mrb, rv, blk)
+				return yieldAndClearResult(mrb, rv, blk.Value())
 			}
 			c.drainStreamToPending(mrb, self, true)
 		}
@@ -3498,10 +3491,10 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		rv := wrapAsyncRes(mrb, self, c, ar)
 		blk := mrb.GetArgsBlock()
-		return yieldAndClearResult(mrb, rv, blk)
+		return yieldAndClearResult(mrb, rv, blk.Value())
 	}, mrb.ArgsBlock())
 
-	cls.DefineMethod("get_last_result", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("get_last_result", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil {
 			return mrb.NilValue()
@@ -3574,10 +3567,10 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		rv := wrapAsyncRes(mrb, self, c, ar)
 		blk := mrb.GetArgsBlock()
-		return yieldAndClearResult(mrb, rv, blk)
+		return yieldAndClearResult(mrb, rv, blk.Value())
 	}, mrb.ArgsBlock())
 
-	cls.DefineMethod("discard_results", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("discard_results", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil {
 			return mrb.FalseValue()
@@ -3645,18 +3638,18 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	}, mrb.ArgsNone())
 
 	// COPY protocol methods
-	putCopyDataFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	putCopyDataFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
 		}
 		args := mrb.GetArgs()
 		data := args.Item(0)
-		var coder oruby.Value = mrb.NilValue()
+		var coder rt.Value = mrb.NilValue()
 		if args.Len() >= 2 && !args.Item(1).IsNil() {
 			coder = args.Item(1)
 			if !mrb.RespondTo(coder, mrb.Intern("encode")) {
-				return mrb.ETypeError().Raisef("wrong argument type %s (expected kind of PG::Coder)", mrb.ObjClassname(coder))
+				return mrb.ETypeError().Raisef("wrong argument type %s (expected kind of PG::Coder)", mrb.ClassOf(coder).Name())
 			}
 		} else {
 			coder = mrb.IVGet(self, mrb.Intern("@encoder_for_put_copy_data"))
@@ -3665,7 +3658,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 			return raiseConnError(mrb, self, "PG::Error", "no COPY in progress")
 		}
 		if !coder.IsNil() {
-			enc, cerr := mrb.Funcall(coder, mrb.Intern("encode"), data)
+			enc, cerr := rt.Funcall(mrb, coder, "encode", data)
 			if cerr != nil {
 				return mrb.RaiseError(cerr)
 			}
@@ -3690,7 +3683,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	cls.DefineMethod("sync_put_copy_data", putCopyDataFn, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 	cls.DefineMethod("async_put_copy_data", putCopyDataFn, mrb.ArgsReq(1)|mrb.ArgsOpt(1))
 
-	putCopyEndFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	putCopyEndFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -3731,7 +3724,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	cls.DefineMethod("sync_put_copy_end", putCopyEndFn, mrb.ArgsOpt(1))
 	cls.DefineMethod("async_put_copy_end", putCopyEndFn, mrb.ArgsOpt(1))
 
-	getCopyDataFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	getCopyDataFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return rb.Raise(mrb, "PG::ConnectionBad", "connection is closed")
@@ -3744,7 +3737,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		if args.Len() >= 1 && args.Item(0).Bool() {
 			asyncMode = true
 		}
-		var coder oruby.Value = mrb.NilValue()
+		var coder rt.Value = mrb.NilValue()
 		if args.Len() >= 2 && !args.Item(1).IsNil() {
 			coder = args.Item(1)
 		} else {
@@ -3779,7 +3772,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 				return mrb.NilValue()
 			}
 		}
-		var strVal oruby.Value
+		var strVal rt.Value
 		if c.copyBinary {
 			strVal = mrb.Call(mrb.BytesValue(chunk), "b").Value()
 		} else {
@@ -3787,7 +3780,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 			strVal = applyResultEncoding(mrb, mrb.BytesValue(chunk).Value(), intEnc)
 		}
 		if !coder.IsNil() {
-			dec, derr := mrb.Funcall(coder, mrb.Intern("decode"), strVal)
+			dec, derr := rt.Funcall(mrb, coder, "decode", strVal)
 			if derr != nil {
 				return mrb.RaiseError(derr)
 			}
@@ -3799,7 +3792,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	cls.DefineMethod("sync_get_copy_data", getCopyDataFn, mrb.ArgsOpt(2))
 	cls.DefineMethod("async_get_copy_data", getCopyDataFn, mrb.ArgsOpt(2))
 
-	cls.DefineMethod("notifies", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("notifies", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil {
 			return mrb.NilValue()
@@ -3808,16 +3801,16 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		case notif := <-c.notifCh:
 			intEnc := connTargetEncoding(mrb, self)
 			h := mrb.HashNewCapa(3)
-			mrb.HashSet(h, mrb.Intern("relname").Value(), applyResultEncoding(mrb, mrb.StrNew(notif.Channel).Value(), intEnc))
-			mrb.HashSet(h, mrb.Intern("be_pid").Value(), mrb.FixnumValue(int(notif.PID)))
-			mrb.HashSet(h, mrb.Intern("extra").Value(), applyResultEncoding(mrb, mrb.StrNew(notif.Payload).Value(), intEnc))
+			mrb.HashSet(h, mrb.SymbolValue(mrb.Intern("relname")), applyResultEncoding(mrb, mrb.StrNew(notif.Channel).Value(), intEnc))
+			mrb.HashSet(h, mrb.SymbolValue(mrb.Intern("be_pid")), rt.Integer(int(notif.PID)))
+			mrb.HashSet(h, mrb.SymbolValue(mrb.Intern("extra")), applyResultEncoding(mrb, mrb.StrNew(notif.Payload).Value(), intEnc))
 			return h
 		default:
 			return mrb.NilValue()
 		}
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("wait_for_notify", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("wait_for_notify", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, err := getConn(mrb, self)
 		if err != nil || c.checkOpen() != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", "connection is closed")
@@ -3937,11 +3930,11 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		intEnc := connTargetEncoding(mrb, self)
 		chanVal := applyResultEncoding(mrb, mrb.StrNew(notif.Channel).Value(), intEnc)
 		if !blk.IsNil() {
-			var payloadVal oruby.Value = mrb.NilValue()
+			var payloadVal rt.Value = mrb.NilValue()
 			if notif.Payload != "" {
 				payloadVal = applyResultEncoding(mrb, mrb.StrNew(notif.Payload).Value(), intEnc)
 			}
-			if _, yErr := mrb.YieldArgvE(blk, chanVal, mrb.FixnumValue(int(notif.PID)), payloadVal); yErr != nil {
+			if _, yErr := rt.YieldE(mrb, blk.Value(), chanVal, rt.Integer(int(notif.PID)), payloadVal); yErr != nil {
 				return mrb.RaiseError(yErr)
 			}
 		}
@@ -3949,7 +3942,7 @@ func defineConnection(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	}, mrb.ArgsOpt(1)|mrb.ArgsBlock())
 }
 
-func startCopyExec(mrb *oruby.MrbState, self oruby.Value, c *pgConn, sql string, mode int, binary bool, blk oruby.RProc) oruby.MrbValue {
+func startCopyExec(mrb *rt.MrbState, self rt.Value, c *pgConn, sql string, mode int, binary bool, blk rt.Value) rt.MrbValue {
 	ctx := mrb.GoContext()
 	if mode == pgresCopyIn {
 		pr, pw := io.Pipe()
@@ -3974,7 +3967,7 @@ func startCopyExec(mrb *oruby.MrbState, self oruby.Value, c *pgConn, sql string,
 		}
 		r := &pgResult{status: pgresCopyIn, fields: fields, typeMap: mrb.NilValue(), connVal: self}
 		rv := mrb.DataWrapInterface(resCls, r).Value()
-		return yieldAndClearResult(mrb, rv, blk)
+		return yieldAndClearResult(mrb, rv, blk.Value())
 	}
 
 	// pgresCopyOut
@@ -4045,15 +4038,15 @@ func startCopyExec(mrb *oruby.MrbState, self oruby.Value, c *pgConn, sql string,
 	resCls := rb.ClassPath(mrb, "PG::Result")
 	r := &pgResult{status: pgresCopyOut, fields: fields, typeMap: mrb.NilValue()}
 	rv := mrb.DataWrapInterface(resCls, r).Value()
-	return yieldAndClearResult(mrb, rv, blk)
+	return yieldAndClearResult(mrb, rv, blk.Value())
 }
 
-func execParamsImpl(mrb *oruby.MrbState, self oruby.Value, c *pgConn, sql string, params oruby.Value, resFmt int, typeMap oruby.Value, blk oruby.RProc) oruby.MrbValue {
+func execParamsImpl(mrb *rt.MrbState, self rt.Value, c *pgConn, sql string, params rt.Value, resFmt int, typeMap rt.Value, blk rt.Value) rt.MrbValue {
 	vals, oids, fmts, err := extractParams(mrb, self, params, typeMap)
 	if err != nil {
 		if errors.Is(err, errParamTooLarge) {
 			excCls := rb.ClassPath(mrb, "PG::UnableToSend")
-			if exc, cerr := mrb.Funcall(excCls, mrb.Intern("new"), mrb.StrNew("cannot allocate memory for output buffer")); cerr == nil {
+			if exc, cerr := rt.Funcall(mrb, excCls.Value(), "new", mrb.StrNew("cannot allocate memory for output buffer")); cerr == nil {
 				mrb.IVSet(exc, mrb.Intern("@connection"), self)
 				mrb.ExcRaise(exc)
 				return mrb.NilValue()
@@ -4078,15 +4071,15 @@ func execParamsImpl(mrb *oruby.MrbState, self oruby.Value, c *pgConn, sql string
 	}
 	c.lastErr = ""
 	resVal := wrapPGResult(mrb, self, c, res)
-	return yieldAndClearResult(mrb, resVal, blk)
+	return yieldAndClearResult(mrb, resVal, blk.Value())
 }
 
-func yieldAndClearResult(mrb *oruby.MrbState, resVal oruby.Value, blk oruby.RProc) oruby.MrbValue {
+func yieldAndClearResult(mrb *rt.MrbState, resVal rt.Value, blk rt.Value) rt.MrbValue {
 	if blk.IsNil() {
 		return resVal
 	}
-	out, err := mrb.YieldE(blk, resVal)
-	_, _ = mrb.Funcall(resVal, mrb.Intern("clear"))
+	out, err := rt.YieldE(mrb, blk.Value(), resVal)
+	_, _ = rt.Funcall(mrb, resVal, "clear")
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -4106,13 +4099,13 @@ type pgResult struct {
 	errMsg       string
 	cleared      bool
 	autoclear    bool
-	typeMap      oruby.Value
+	typeMap      rt.Value
 	fieldNameSym bool
 	fieldsCalled bool
 	paramOIDs    []uint32
-	intEnc       oruby.Value
+	intEnc       rt.Value
 	singleRow    bool
-	connVal      oruby.Value
+	connVal      rt.Value
 }
 
 func (r *pgResult) Memsize() int {
@@ -4122,18 +4115,18 @@ func (r *pgResult) Memsize() int {
 	return 1024 + len(r.fields)*64 + len(r.rows)*128
 }
 
-func internFieldName(mrb *oruby.MrbState, name string, asSym bool) oruby.Value {
+func internFieldName(mrb *rt.MrbState, name string, asSym bool) rt.Value {
 	if asSym {
 		return mrb.SymbolValue(mrb.Intern(name))
 	}
-	resCls := rb.ClassPath(mrb, "PG::Result")
+	resCls := rb.ClassPath(mrb, "PG::Result").Value()
 	cache := mrb.IVGet(resCls, mrb.Intern("@__fname_cache"))
 	if !cache.IsHash() {
 		cache = mrb.HashNew().Value()
 		mrb.IVSet(resCls, mrb.Intern("@__fname_cache"), cache)
 	}
 	key := mrb.StrNew(name)
-	if existing, err := mrb.Funcall(cache, mrb.Intern("[]"), key); err == nil && !existing.IsNil() {
+	if existing, err := rt.Funcall(mrb, cache, "[]", key); err == nil && !existing.IsNil() {
 		return existing
 	}
 	frozen := mrb.StrNewFrozen(name).Value()
@@ -4141,7 +4134,7 @@ func internFieldName(mrb *oruby.MrbState, name string, asSym bool) oruby.Value {
 	return frozen
 }
 
-func getRes(mrb *oruby.MrbState, self oruby.Value) (*pgResult, error) {
+func getRes(mrb *rt.MrbState, self rt.Value) (*pgResult, error) {
 	r, ok := rb.Get[*pgResult](mrb, self)
 	if !ok || r == nil {
 		return nil, errors.New("PG::Result is not initialized")
@@ -4156,7 +4149,7 @@ func (r *pgResult) checkNotCleared() error {
 	return nil
 }
 
-func (r *pgResult) rawCell(mrb *oruby.MrbState, row, col int) oruby.Value {
+func (r *pgResult) rawCell(mrb *rt.MrbState, row, col int) rt.Value {
 	cell := r.rows[row][col]
 	if cell == nil {
 		return mrb.NilValue()
@@ -4168,7 +4161,7 @@ func (r *pgResult) rawCell(mrb *oruby.MrbState, row, col int) oruby.Value {
 	return applyResultEncoding(mrb, raw, r.intEnc)
 }
 
-func (r *pgResult) decodeCell(mrb *oruby.MrbState, self oruby.Value, row, col int) (oruby.Value, error) {
+func (r *pgResult) decodeCell(mrb *rt.MrbState, self rt.Value, row, col int) (rt.Value, error) {
 	cell := r.rows[row][col]
 	if cell == nil {
 		return mrb.NilValue(), nil
@@ -4177,7 +4170,7 @@ func (r *pgResult) decodeCell(mrb *oruby.MrbState, self oruby.Value, row, col in
 	if !r.typeMap.IsNil() {
 		oid := int(r.fields[col].DataTypeOID)
 		fmtCode := int(r.fields[col].Format)
-		decoded, err := mrb.Funcall(r.typeMap, mrb.Intern("__decode_cell"), self, mrb.FixnumValue(row), mrb.FixnumValue(col), raw, mrb.FixnumValue(oid), mrb.FixnumValue(fmtCode))
+		decoded, err := rt.Funcall(mrb, r.typeMap, "__decode_cell", self, rt.Integer(row), rt.Integer(col), raw, rt.Integer(oid), rt.Integer(fmtCode))
 		if err != nil {
 			return mrb.NilValue(), err
 		}
@@ -4186,14 +4179,14 @@ func (r *pgResult) decodeCell(mrb *oruby.MrbState, self oruby.Value, row, col in
 	return raw, nil
 }
 
-func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
+func defineResult(mrb *rt.MrbState, mod, consts rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Result", mrb.ObjectClass())
 	rb.DataClass(cls)
 	mrb.IncludeModule(cls, mrb.ModuleGet("Enumerable"))
 	mrb.IncludeModule(cls, consts)
 
-	cls.DefineMethod("clear", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("clear", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Result")
 		}
 		r, err := getRes(mrb, self)
@@ -4205,12 +4198,12 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("__single_row?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("__single_row?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, err := getRes(mrb, self)
 		return mrb.BoolValue(err == nil && r.singleRow)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("__advance_single_row", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("__advance_single_row", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, err := getRes(mrb, self)
 		if err != nil || r.connVal.IsNil() {
 			return raiseConnError(mrb, mrb.NilValue(), "PG::NoResultError", "no result received")
@@ -4256,54 +4249,54 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("autoclear?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("autoclear?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, err := getRes(mrb, self)
 		return mrb.BoolValue(err == nil && r.autoclear)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("cleared?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("cleared?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, err := getRes(mrb, self)
 		return mrb.BoolValue(err != nil || r.cleared)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("result_status", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("result_status", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
-		return mrb.FixnumValue(r.status)
+		return rt.Integer(r.status)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("cmd_status", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("cmd_status", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		return mrb.StrNew(r.cmdTag.String())
 	}, mrb.ArgsNone())
 
-	cmdTuplesFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cmdTuplesFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		return mrb.Int64Value(r.cmdTag.RowsAffected())
 	}
 	cls.DefineMethod("cmd_tuples", cmdTuplesFn, mrb.ArgsNone())
 	cls.DefineMethod("cmdtuples", cmdTuplesFn, mrb.ArgsNone())
 
-	ntuplesFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	ntuplesFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
 		}
-		return mrb.FixnumValue(len(r.rows))
+		return rt.Integer(len(r.rows))
 	}
 	cls.DefineMethod("ntuples", ntuplesFn, mrb.ArgsNone())
 	cls.DefineMethod("num_tuples", ntuplesFn, mrb.ArgsNone())
 
-	nfieldsFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	nfieldsFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
 		}
-		return mrb.FixnumValue(len(r.fields))
+		return rt.Integer(len(r.fields))
 	}
 	cls.DefineMethod("nfields", nfieldsFn, mrb.ArgsNone())
 	cls.DefineMethod("num_fields", nfieldsFn, mrb.ArgsNone())
 
-	cls.DefineMethod("fields", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("fields", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
@@ -4316,16 +4309,16 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return ary
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("fname", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("fname", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
-		i := mrb.GetArgsFirst().Int()
+		i := int(mrb.GetArgsFirst().Int())
 		if i < 0 || i >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("invalid column number %d", i)
 		}
 		return internFieldName(mrb, r.fields[i].Name, r.fieldNameSym)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("fnumber", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("fnumber", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
@@ -4337,7 +4330,7 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		} else if v.IsString() {
 			name = v.String()
 		} else if mrb.RespondTo(v, mrb.Intern("to_str")) {
-			sv, err := mrb.Funcall(v, mrb.Intern("to_str"))
+			sv, err := rt.Funcall(mrb, v, "to_str")
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -4347,40 +4340,40 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		for i, f := range r.fields {
 			if f.Name == name {
-				return mrb.FixnumValue(i)
+				return rt.Integer(i)
 			}
 		}
-		return mrb.FixnumValue(-1)
+		return rt.Integer(-1)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("ftable", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("ftable", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
-		i := mrb.GetArgsFirst().Int()
+		i := int(mrb.GetArgsFirst().Int())
 		if i < 0 || i >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("invalid column number %d", i)
 		}
 		return mrb.Int64Value(int64(r.fields[i].TableOID))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("ftablecol", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("ftablecol", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
-		i := mrb.GetArgsFirst().Int()
+		i := int(mrb.GetArgsFirst().Int())
 		if i < 0 || i >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("invalid column number %d", i)
 		}
-		return mrb.FixnumValue(int(r.fields[i].TableAttributeNumber))
+		return rt.Integer(int(r.fields[i].TableAttributeNumber))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("field_name_type", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("field_name_type", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if r.fieldNameSym {
-			return mrb.Intern("symbol").Value()
+			return mrb.SymbolValue(mrb.Intern("symbol"))
 		}
-		return mrb.Intern("string").Value()
+		return mrb.SymbolValue(mrb.Intern("string"))
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("field_name_type=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	cls.DefineMethod("field_name_type=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Result")
 		}
 		r, _ := getRes(mrb, self)
@@ -4389,7 +4382,7 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		v := mrb.GetArgsFirst()
 		if !v.IsSymbol() {
-			return mrb.EArgumentError().Raisef("invalid argument %s (expected :string or :symbol)", mrb.Inspect(v))
+			return mrb.EArgumentError().Raisef("invalid argument %s (expected :string or :symbol)", rt.Inspect(mrb, v).String())
 		}
 		switch mrb.SymName(v.Symbol()) {
 		case "symbol":
@@ -4402,62 +4395,62 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("ftype", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("ftype", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
-		i := mrb.GetArgsFirst().Int()
+		i := int(mrb.GetArgsFirst().Int())
 		if i < 0 || i >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("invalid column number %d", i)
 		}
 		return mrb.Int64Value(int64(r.fields[i].DataTypeOID))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("fsize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("fsize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
-		i := mrb.GetArgsFirst().Int()
+		i := int(mrb.GetArgsFirst().Int())
 		if i < 0 || i >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("invalid column number %d", i)
 		}
-		return mrb.FixnumValue(int(r.fields[i].DataTypeSize))
+		return rt.Integer(int(r.fields[i].DataTypeSize))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("fmod", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("fmod", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
-		i := mrb.GetArgsFirst().Int()
+		i := int(mrb.GetArgsFirst().Int())
 		if i < 0 || i >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("invalid column number %d", i)
 		}
-		return mrb.FixnumValue(int(r.fields[i].TypeModifier))
+		return rt.Integer(int(r.fields[i].TypeModifier))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("fformat", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("fformat", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
-		i := mrb.GetArgsFirst().Int()
+		i := int(mrb.GetArgsFirst().Int())
 		if i < 0 || i >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("invalid column number %d", i)
 		}
-		return mrb.FixnumValue(int(r.fields[i].Format))
+		return rt.Integer(int(r.fields[i].Format))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("__raw_value", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("__raw_value", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
 		}
 		args := mrb.GetArgs()
-		row, col := args.Item(0).Int(), args.Item(1).Int()
+		row, col := int(args.Item(0).Int()), int(args.Item(1).Int())
 		if row < 0 || row >= len(r.rows) || col < 0 || col >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("index (%d, %d) out of range", row, col)
 		}
 		return r.rawCell(mrb, row, col)
 	}, mrb.ArgsReq(2))
 
-	cls.DefineMethod("getvalue", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("getvalue", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
 		}
 		args := mrb.GetArgs()
-		row, col := args.Item(0).Int(), args.Item(1).Int()
+		row, col := int(args.Item(0).Int()), int(args.Item(1).Int())
 		if row < 0 || row >= len(r.rows) || col < 0 || col >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("index (%d, %d) out of range", row, col)
 		}
@@ -4468,32 +4461,32 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(2))
 
-	cls.DefineMethod("getisnull", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("getisnull", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		args := mrb.GetArgs()
-		row, col := args.Item(0).Int(), args.Item(1).Int()
+		row, col := int(args.Item(0).Int()), int(args.Item(1).Int())
 		if row < 0 || row >= len(r.rows) || col < 0 || col >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("index (%d, %d) out of range", row, col)
 		}
 		return mrb.BoolValue(r.rows[row][col] == nil)
 	}, mrb.ArgsReq(2))
 
-	cls.DefineMethod("getlength", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("getlength", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		args := mrb.GetArgs()
-		row, col := args.Item(0).Int(), args.Item(1).Int()
+		row, col := int(args.Item(0).Int()), int(args.Item(1).Int())
 		if row < 0 || row >= len(r.rows) || col < 0 || col >= len(r.fields) {
 			return mrb.EArgumentError().Raisef("index (%d, %d) out of range", row, col)
 		}
-		return mrb.FixnumValue(len(r.rows[row][col]))
+		return rt.Integer(len(r.rows[row][col]))
 	}, mrb.ArgsReq(2))
 
-	tupleFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	tupleFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
 		}
-		row := mrb.GetArgsFirst().Int()
+		row := int(mrb.GetArgsFirst().Int())
 		if row < 0 || row >= len(r.rows) {
 			return mrb.EIndexError().Raisef("Index %d is out of range", row)
 		}
@@ -4508,44 +4501,44 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		}
 		return h
 	}
-	cls.DefineMethod("nparams", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("nparams", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
 		}
-		return mrb.FixnumValue(len(r.paramOIDs))
+		return rt.Integer(len(r.paramOIDs))
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("paramtype", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("paramtype", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
 		}
-		i := mrb.GetArgsFirst().Int()
+		i := int(mrb.GetArgsFirst().Int())
 		if i < 0 || i >= len(r.paramOIDs) {
 			return mrb.EArgumentError().Raisef("param index %d out of range", i)
 		}
 		return mrb.Int64Value(int64(r.paramOIDs[i]))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("binary_tuples", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("binary_tuples", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		for _, f := range r.fields {
 			if f.Format != 0 {
-				return mrb.FixnumValue(1)
+				return rt.Integer(1)
 			}
 		}
-		return mrb.FixnumValue(0)
+		return rt.Integer(0)
 	}, mrb.ArgsNone())
 
 	cls.DefineMethod("[]", tupleFn, mrb.ArgsReq(1))
 
-	cls.DefineMethod("tuple_values", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("tuple_values", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
 		}
-		row := mrb.GetArgsFirst().Int()
+		row := int(mrb.GetArgsFirst().Int())
 		if row < 0 || row >= len(r.rows) {
 			return mrb.EIndexError().Raisef("row %d out of range", row)
 		}
@@ -4560,7 +4553,7 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return ary
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("values", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("values", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
@@ -4580,7 +4573,7 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return out
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("column_values", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("column_values", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if err := r.checkNotCleared(); err != nil {
 			return rb.Raise(mrb, "PG::Error", "%s", err.Error())
@@ -4589,7 +4582,7 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		if !arg.IsInt() {
 			return mrb.ETypeError().Raise("no implicit conversion into Integer")
 		}
-		col := arg.Int()
+		col := int(arg.Int())
 		if col < 0 || col >= len(r.fields) {
 			return mrb.EIndexError().Raisef("no column %d in result", col)
 		}
@@ -4604,19 +4597,19 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 		return out
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("type_map", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("type_map", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if r.typeMap.IsNil() {
 			tmCls := rb.ClassPath(mrb, "PG::TypeMapAllStrings")
-			if v, err := mrb.Funcall(tmCls, mrb.Intern("new")); err == nil {
+			if v, err := rt.Funcall(mrb, tmCls.Value(), "new"); err == nil {
 				return v
 			}
 		}
 		return r.typeMap
 	}, mrb.ArgsNone())
 
-	setTypeMap := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		if self.Frozen() {
+	setTypeMap := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		if rt.IsFrozen(self) {
 			return mrb.EFrozenError().Raise("can't modify frozen PG::Result")
 		}
 		r, _ := getRes(mrb, self)
@@ -4629,7 +4622,7 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 			return mrb.ETypeError().Raise("wrong argument type (expected PG::TypeMap)")
 		}
 		if mrb.RespondTo(v, mrb.Intern("fit_to_result")) {
-			fitted, ferr := mrb.Funcall(v, mrb.Intern("fit_to_result"), self)
+			fitted, ferr := rt.Funcall(mrb, v, "fit_to_result", self)
 			if ferr != nil {
 				return mrb.RaiseError(ferr)
 			}
@@ -4645,14 +4638,14 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	cls.DefineMethod("type_map=", setTypeMap, mrb.ArgsReq(1))
 	cls.DefineMethod("map_types!", setTypeMap, mrb.ArgsReq(1))
 
-	errMsgFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	errMsgFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		return applyResultEncoding(mrb, mrb.StrNew(r.errMsg).Value(), r.intEnc)
 	}
 	cls.DefineMethod("error_message", errMsgFn, mrb.ArgsNone())
 	cls.DefineMethod("result_error_message", errMsgFn, mrb.ArgsNone())
 
-	errFieldFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	errFieldFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if r.pgErr == nil {
 			return mrb.NilValue()
@@ -4714,7 +4707,7 @@ func defineResult(mrb *oruby.MrbState, mod, consts oruby.RClass) {
 	cls.DefineMethod("error_field", errFieldFn, mrb.ArgsReq(1))
 	cls.DefineMethod("result_error_field", errFieldFn, mrb.ArgsReq(1))
 
-	checkFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	checkFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := getRes(mrb, self)
 		if r.status == pgresFatalError || r.status == pgresBadResponse {
 			if r.pgErr != nil {

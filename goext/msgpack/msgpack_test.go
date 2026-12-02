@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package msgpack_test
 
 import (
@@ -6,10 +8,10 @@ import (
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/core_ext"
 	_ "github.com/oruby/oruby/gem/load"
-	_ "github.com/oruby/oruby/goext/msgpack"
 	_ "github.com/oruby/oruby/gem/objspace"
 	_ "github.com/oruby/oruby/gem/time"
 	_ "github.com/oruby/oruby/gem/transcode"
+	_ "github.com/oruby/oruby/goext/msgpack"
 )
 
 func TestMessagePackVectors(t *testing.T) {

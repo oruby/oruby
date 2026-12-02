@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 func init() {
-	oruby.LazyGem("hiredis", initHiredis)
+	rt.LazyGem("hiredis", initHiredis)
 	for _, alias := range []string{
 		"hiredis/connection",
 		"hiredis/reader",
@@ -27,7 +27,7 @@ func init() {
 		"hiredis/ext/hiredis_ext",
 		"hiredis/version",
 	} {
-		oruby.GemAlias(alias, "hiredis")
+		rt.GemAlias(alias, "hiredis")
 	}
 }
 
@@ -66,7 +66,7 @@ func (r *respReader) readLine(off int) ([]byte, int, error) {
 	return r.buf[off : off+idx], off + idx + 2, nil
 }
 
-func (r *respReader) parseAt(mrb *oruby.MrbState, off int) (oruby.Value, int, error) {
+func (r *respReader) parseAt(mrb *rt.MrbState, off int) (rt.Value, int, error) {
 	if off >= len(r.buf) {
 		return mrb.FalseValue(), off, errIncomplete
 	}
@@ -85,7 +85,7 @@ func (r *respReader) parseAt(mrb *oruby.MrbState, off int) (oruby.Value, int, er
 		if err != nil {
 			return mrb.FalseValue(), off, err
 		}
-		exc, _ := mrb.Funcall(mrb.ExcGet("RuntimeError"), mrb.Intern("new"), mrb.StrNew(string(line)))
+		exc, _ := rt.Funcall(mrb, mrb.ExcGet("RuntimeError").Value(), "new", mrb.StrNew(string(line)))
 		return exc, next, nil
 
 	case ':': // Integer
@@ -189,7 +189,7 @@ func (r *respReader) parseAt(mrb *oruby.MrbState, off int) (oruby.Value, int, er
 		if iv, err := strconv.ParseInt(string(line), 10, 64); err == nil {
 			return mrb.Int64Value(iv), next, nil
 		}
-		if bi, err := mrb.Funcall(mrb.StrNew(string(line)), oruby.Sym_to_i); err == nil {
+		if bi, err := rt.Funcall(mrb, mrb.StrNew(string(line)), "to_i"); err == nil {
 			return bi, next, nil
 		}
 		return mrb.StrNew(string(line)), next, nil
@@ -207,7 +207,7 @@ func (r *respReader) parseAt(mrb *oruby.MrbState, off int) (oruby.Value, int, er
 		if end+2 > len(r.buf) {
 			return mrb.FalseValue(), off, errIncomplete
 		}
-		exc, _ := mrb.Funcall(mrb.ExcGet("RuntimeError"), mrb.Intern("new"), mrb.StrNew(string(r.buf[next:end])))
+		exc, _ := rt.Funcall(mrb, mrb.ExcGet("RuntimeError").Value(), "new", mrb.StrNew(string(r.buf[next:end])))
 		return exc, end + 2, nil
 
 	case '=': // RESP3 Verbatim String (3-byte encoding + ':' + data)
@@ -259,7 +259,7 @@ func (r *respReader) parseAt(mrb *oruby.MrbState, off int) (oruby.Value, int, er
 	}
 }
 
-func (r *respReader) gets(mrb *oruby.MrbState) (oruby.Value, bool, error) {
+func (r *respReader) gets(mrb *rt.MrbState) (rt.Value, bool, error) {
 	val, next, err := r.parseAt(mrb, r.pos)
 	if err != nil {
 		if errors.Is(err, errIncomplete) {
@@ -282,11 +282,11 @@ func (r *respReader) gets(mrb *oruby.MrbState) (oruby.Value, bool, error) {
 // RESP Command Encoder & Hiredis::Connection
 // ---------------------------------------------------------------------------
 
-func encodeRESPCommand(mrb *oruby.MrbState, ary oruby.Value) ([]byte, error) {
+func encodeRESPCommand(mrb *rt.MrbState, ary rt.Value) ([]byte, error) {
 	if !ary.IsArray() {
 		return nil, errors.New("expected Array of command arguments")
 	}
-	n := oruby.RArrayLen(ary)
+	n := rt.RArrayLen(ary)
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "*%d\r\n", n)
 	for i := 0; i < n; i++ {
@@ -295,7 +295,7 @@ func encodeRESPCommand(mrb *oruby.MrbState, ary oruby.Value) ([]byte, error) {
 		if item.IsString() {
 			raw = item.Bytes()
 		} else {
-			sv, err := mrb.Funcall(item, oruby.Sym_to_s)
+			sv, err := rt.Funcall(mrb, item, "to_s")
 			if err != nil {
 				return nil, err
 			}
@@ -326,7 +326,7 @@ func (c *hiredisConn) setDeadline() {
 	}
 }
 
-func (c *hiredisConn) flush(mrb *oruby.MrbState) error {
+func (c *hiredisConn) flush(mrb *rt.MrbState) error {
 	if c.conn == nil {
 		return errors.New("not connected")
 	}
@@ -343,7 +343,7 @@ func (c *hiredisConn) flush(mrb *oruby.MrbState) error {
 	return err
 }
 
-func (c *hiredisConn) readReply(mrb *oruby.MrbState) (oruby.Value, error) {
+func (c *hiredisConn) readReply(mrb *rt.MrbState) (rt.Value, error) {
 	if c.conn == nil {
 		return mrb.NilValue(), errors.New("not connected")
 	}
@@ -379,7 +379,7 @@ func (c *hiredisConn) readReply(mrb *oruby.MrbState) (oruby.Value, error) {
 	}
 }
 
-func initHiredis(mrb *oruby.MrbState) any {
+func initHiredis(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("Hiredis")
 	mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("0.6.3"))
 	extMod := mrb.DefineModuleUnder(mod, "Ext")
@@ -390,12 +390,12 @@ func initHiredis(mrb *oruby.MrbState) any {
 	readerCls := rb.DataClass(mrb.DefineClassUnder(extMod, "Reader", mrb.ObjectClass()))
 	mrb.ConstSet(mod, mrb.Intern("Reader"), readerCls.Value())
 
-	readerCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		rb.Set(mrb, self, &respReader{})
 		return self
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("feed", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("feed", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, ok := rb.Get[*respReader](mrb, self)
 		if !ok {
 			return mrb.Raise(mrb.ERuntimeError(), "Reader not initialized")
@@ -408,7 +408,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1))
 
-	readerCls.DefineMethod("gets", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("gets", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, ok := rb.Get[*respReader](mrb, self)
 		if !ok {
 			return mrb.Raise(mrb.ERuntimeError(), "Reader not initialized")
@@ -423,7 +423,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return val
 	}, mrb.ArgsNone())
 
-	readerCls.DefineMethod("has_data?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readerCls.DefineMethod("has_data?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		r, _ := rb.Get[*respReader](mrb, self)
 		return mrb.BoolValue(r != nil && r.hasData())
 	}, mrb.ArgsNone())
@@ -432,12 +432,12 @@ func initHiredis(mrb *oruby.MrbState) any {
 	connCls := rb.DataClass(mrb.DefineClassUnder(extMod, "Connection", mrb.ObjectClass()))
 	mrb.ConstSet(mod, mrb.Intern("Connection"), connCls.Value())
 
-	connCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		rb.Set(mrb, self, &hiredisConn{})
 		return self
 	}, mrb.ArgsNone())
 
-	getConn := func(mrb *oruby.MrbState, self oruby.Value) *hiredisConn {
+	getConn := func(mrb *rt.MrbState, self rt.Value) *hiredisConn {
 		c, _ := rb.Get[*hiredisConn](mrb, self)
 		if c == nil {
 			c = &hiredisConn{}
@@ -446,7 +446,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return c
 	}
 
-	raiseNetErr := func(mrb *oruby.MrbState, err error) oruby.MrbValue {
+	raiseNetErr := func(mrb *rt.MrbState, err error) rt.MrbValue {
 		if errors.Is(err, io.EOF) {
 			return mrb.Raise(mrb.ClassGet("EOFError"), "EOF")
 		}
@@ -457,7 +457,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return mrb.Raise(mrb.ERuntimeError(), err.Error())
 	}
 
-	connCls.DefineMethod("connect", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("connect", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := getConn(mrb, self)
 		args := mrb.GetArgs().Slice()
 		host := args[0].String()
@@ -489,7 +489,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return mrb.NilValue()
 	}, mrb.ArgsArg(2, 1))
 
-	connCls.DefineMethod("connect_unix", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("connect_unix", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := getConn(mrb, self)
 		args := mrb.GetArgs().Slice()
 		path := args[0].String()
@@ -519,12 +519,12 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return mrb.NilValue()
 	}, mrb.ArgsArg(1, 1))
 
-	connCls.DefineMethod("connected?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("connected?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := getConn(mrb, self)
 		return mrb.BoolValue(c.conn != nil)
 	}, mrb.ArgsNone())
 
-	connCls.DefineMethod("disconnect", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("disconnect", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := getConn(mrb, self)
 		if c.conn != nil {
 			_ = c.conn.Close()
@@ -533,7 +533,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	connCls.DefineMethod("timeout=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("timeout=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := getConn(mrb, self)
 		v := mrb.GetArgsFirst()
 		if v.IsNil() {
@@ -544,7 +544,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return v
 	}, mrb.ArgsReq(1))
 
-	connCls.DefineMethod("write", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("write", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := getConn(mrb, self)
 		if c.conn == nil {
 			return mrb.Raise(mrb.ERuntimeError(), "not connected")
@@ -557,7 +557,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(1))
 
-	connCls.DefineMethod("flush", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("flush", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := getConn(mrb, self)
 		if err := c.flush(mrb); err != nil {
 			return raiseNetErr(mrb, err)
@@ -565,7 +565,7 @@ func initHiredis(mrb *oruby.MrbState) any {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	connCls.DefineMethod("read", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	connCls.DefineMethod("read", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c := getConn(mrb, self)
 		val, err := c.readReply(mrb)
 		if err != nil {

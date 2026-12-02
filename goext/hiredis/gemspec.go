@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package hiredis
 
 import "github.com/oruby/oruby"
