@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,6 +24,7 @@ func init() {
 
 type sqliteDB struct {
 	sqlDB         *sql.DB
+	projections   map[string]*sql.Stmt
 	conn          *sql.Conn
 	rawConn       *gosqlite3.SQLiteConn
 	filename      string
@@ -33,19 +35,27 @@ type sqliteDB struct {
 	closed        bool
 	lastErrCode   int
 	lastErrMsg    string
+	// writer is the shared database's write-transaction semaphore (nil
+	// for a private one); writerHeld while this connection holds it
+	// (writer.go)
+	writer     chan struct{}
+	writerHeld bool
 }
 
 type sqliteStmt struct {
-	db          *sqliteDB
-	query       string
-	stmt        *sql.Stmt
-	closed      bool
-	boundPos    map[int]any    // 1-based positional binds
-	boundNamed  map[string]any // named binds (without prefix)
-	activeRows  *sql.Rows
-	activeCols  []string
-	activeTypes []string
-	done        bool
+	db         *sqliteDB
+	query      string
+	stmt       *sql.Stmt
+	closed     bool
+	boundPos   map[int]any    // 1-based positional binds
+	boundNamed map[string]any // named binds (without prefix)
+	activeRows *sql.Rows
+	// colsKey/typesKey: the names of the Arrays Statement#columns and
+	// #types last returned (kept in @__columns/@__types)
+	colsKey, typesKey []string
+	activeCols        []string
+	activeTypes       []string
+	done              bool
 }
 
 type sqliteResultSet struct {
@@ -160,6 +170,8 @@ func initSQLite3(mrb *rt.MrbState) any {
 	dbCls.DefineMethod("get_first_row", dbGetFirstRow, mrb.ArgsReq(1)|mrb.ArgsRest())
 	dbCls.DefineMethod("get_first_value", dbGetFirstValue, mrb.ArgsReq(1)|mrb.ArgsRest())
 	dbCls.DefineMethod("prepare", dbPrepare, mrb.ArgsReq(1)|mrb.ArgsBlock())
+	dbCls.DefineMethod("oruby_query_json", dbQueryJSON, mrb.ArgsReq(1)|mrb.ArgsRest())
+	dbCls.DefineMethod("oruby_query_first_json", dbQueryFirstJSON, mrb.ArgsReq(1)|mrb.ArgsRest())
 	dbCls.DefineMethod("transaction", dbTransaction, mrb.ArgsOpt(1)|mrb.ArgsBlock())
 	dbCls.DefineMethod("transaction_active?", dbTransactionActiveP, mrb.ArgsNone())
 	dbCls.DefineMethod("last_insert_row_id", dbLastInsertRowID, mrb.ArgsNone())
@@ -375,6 +387,11 @@ func (d *sqliteDB) close() error {
 		return nil
 	}
 	d.closed = true
+	for _, stmt := range d.projections {
+		_ = stmt.Close()
+	}
+	d.projections = nil
+	d.releaseWriter()
 	var err1, err2 error
 	if d.conn != nil {
 		err1 = d.conn.Close()
@@ -420,7 +437,7 @@ func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 	readonly := false
 	resultsAsHash := false
-	busyTimeout := 0
+	busyTimeout := -1 // not given: the driver's 5000 ms (0 given: no wait)
 
 	if args.Len() >= 2 && args.Item(1).IsHash() {
 		opts := args.Item(1)
@@ -449,10 +466,11 @@ func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	var sdb *sql.DB
 	var err error
 	var poolKey string
+	var writer chan struct{}
 	if isPooledFilename(filename) {
 		var dsn string
 		poolKey, dsn = pooledKeyAndDSN(filename, readonly, busyTimeout)
-		sdb, err = acquireSharedDB(poolKey, dsn)
+		sdb, writer, err = acquireSharedDB(poolKey, dsn)
 		if err != nil {
 			return raiseSQLiteError(mrb, nil, err)
 		}
@@ -498,11 +516,15 @@ func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		sqlDB:         sdb,
 		conn:          conn,
 		rawConn:       rawConn,
+		writer:        writer,
 		filename:      filename,
 		poolKey:       poolKey,
 		readonly:      readonly,
 		resultsAsHash: resultsAsHash,
-		busyTimeout:   busyTimeout,
+		busyTimeout:   max(busyTimeout, 0),
+	}
+	if busyTimeout < 0 {
+		d.busyTimeout = defaultBusyTimeout // what mattn/go-sqlite3 sets
 	}
 	rb.Set(mrb, self, d)
 
@@ -528,7 +550,7 @@ func hashOpt(mrb *rt.MrbState, h rt.Value, name string) rt.Value {
 
 func buildDSN(filename string, readonly bool, busyTimeout int) string {
 	if filename == ":memory:" || filename == "" {
-		if busyTimeout > 0 {
+		if busyTimeout >= 0 {
 			return fmt.Sprintf(":memory:?_busy_timeout=%d", busyTimeout)
 		}
 		return ":memory:"
@@ -537,7 +559,7 @@ func buildDSN(filename string, readonly bool, busyTimeout int) string {
 	if readonly {
 		q.Set("mode", "ro")
 	}
-	if busyTimeout > 0 {
+	if busyTimeout >= 0 {
 		q.Set("_busy_timeout", strconv.Itoa(busyTimeout))
 	}
 	if len(q) == 0 {
@@ -906,6 +928,10 @@ func dbExecuteCommon(mrb *rt.MrbState, self rt.Value, includeHeader bool) rt.Mrb
 		return mrb.Raise(mrb.ETypeError(), err.Error())
 	}
 
+	if err := d.beforeSQL(mrb, query); err != nil {
+		return raiseBefore(mrb, d, err)
+	}
+	defer d.afterSQL()
 	rows, err := d.conn.QueryContext(context.Background(), query, bindArgs...)
 	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
@@ -976,7 +1002,12 @@ func dbExecuteBatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.Raise(mrb.ETypeError(), err.Error())
 	}
-	if _, err := d.conn.ExecContext(context.Background(), query, bindArgs...); err != nil {
+	if err := d.beforeSQL(mrb, query); err != nil {
+		return raiseBefore(mrb, d, err)
+	}
+	_, err = d.conn.ExecContext(context.Background(), query, bindArgs...)
+	d.afterSQL()
+	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
 	return mrb.NilValue()
@@ -989,7 +1020,12 @@ func dbExecuteBatch2(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	args, blk := mrb.GetArgsWithBlock()
 	query := mrb.String(args.Item(0))
-	if _, err := d.conn.ExecContext(context.Background(), query); err != nil {
+	if err := d.beforeSQL(mrb, query); err != nil {
+		return raiseBefore(mrb, d, err)
+	}
+	_, err := d.conn.ExecContext(context.Background(), query)
+	d.afterSQL()
+	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
 	if blk.IsNil() {
@@ -1009,6 +1045,10 @@ func dbQuery(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.Raise(mrb.ETypeError(), err.Error())
 	}
+	if err := d.beforeSQL(mrb, query); err != nil {
+		return raiseBefore(mrb, d, err)
+	}
+	defer d.afterSQL()
 	rows, err := d.conn.QueryContext(context.Background(), query, bindArgs...)
 	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
@@ -1042,6 +1082,10 @@ func dbGetFirstRow(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.Raise(mrb.ETypeError(), err.Error())
 	}
+	if err := d.beforeSQL(mrb, query); err != nil {
+		return raiseBefore(mrb, d, err)
+	}
+	defer d.afterSQL()
 	rows, err := d.conn.QueryContext(context.Background(), query, bindArgs...)
 	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
@@ -1075,6 +1119,10 @@ func dbGetFirstValue(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.Raise(mrb.ETypeError(), err.Error())
 	}
+	if err := d.beforeSQL(mrb, query); err != nil {
+		return raiseBefore(mrb, d, err)
+	}
+	defer d.afterSQL()
 	rows, err := d.conn.QueryContext(context.Background(), query, bindArgs...)
 	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
@@ -1144,7 +1192,11 @@ func dbTransaction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 	beginSQL := "BEGIN " + strings.ToUpper(mode) + " TRANSACTION"
+	if err := d.beforeSQL(mrb, beginSQL); err != nil {
+		return raiseBefore(mrb, d, err)
+	}
 	if _, err := d.conn.ExecContext(context.Background(), beginSQL); err != nil {
+		d.afterSQL()
 		return raiseSQLiteError(mrb, d, err)
 	}
 	if blk.IsNil() {
@@ -1153,9 +1205,12 @@ func dbTransaction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	res, yerr := rt.Yield1(mrb, blk, self)
 	if yerr != nil {
 		_, _ = d.conn.ExecContext(context.Background(), "ROLLBACK TRANSACTION")
+		d.afterSQL()
 		return mrb.RaiseError(yerr)
 	}
-	if _, err := d.conn.ExecContext(context.Background(), "COMMIT TRANSACTION"); err != nil {
+	_, err := d.conn.ExecContext(context.Background(), "COMMIT TRANSACTION")
+	d.afterSQL()
+	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
 	return res
@@ -1412,6 +1467,10 @@ func stmtExecute(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s.activeRows = nil
 	}
 	s.done = false
+	if err := s.db.beforeSQL(mrb, s.query); err != nil {
+		return raiseBefore(mrb, s.db, err)
+	}
+	defer s.db.afterSQL() // the result set took the first step
 	rows, err := s.stmt.QueryContext(context.Background(), bindArgs...)
 	if err != nil {
 		return raiseSQLiteError(mrb, s.db, err)
@@ -1450,6 +1509,10 @@ func stmtExecuteBang(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	} else {
 		bindArgs = s.collectBoundArgs()
 	}
+	if err := s.db.beforeSQL(mrb, s.query); err != nil {
+		return raiseBefore(mrb, s.db, err)
+	}
+	defer s.db.afterSQL()
 	rows, err := s.stmt.QueryContext(context.Background(), bindArgs...)
 	if err != nil {
 		return raiseSQLiteError(mrb, s.db, err)
@@ -1495,7 +1558,13 @@ func stmtStep(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if s.done {
 		return mrb.NilValue()
 	}
+	// the statement runs in Next below: the transaction state is known
+	// when this returns
+	defer s.db.afterSQL()
 	if s.activeRows == nil {
+		if err := s.db.beforeSQL(mrb, s.query); err != nil {
+			return raiseBefore(mrb, s.db, err)
+		}
 		rows, err := s.stmt.QueryContext(context.Background(), s.collectBoundArgs()...)
 		if err != nil {
 			return raiseSQLiteError(mrb, s.db, err)
@@ -1708,7 +1777,7 @@ func stmtColumns(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 	if s.activeCols != nil {
-		return stringsToAry(mrb, s.activeCols)
+		return cachedNames(mrb, self, "@__columns", s.activeCols, &s.colsKey)
 	}
 	return mrb.AryNew()
 }
@@ -1724,7 +1793,7 @@ func stmtTypes(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 	if s.activeTypes != nil {
-		return stringsToAry(mrb, s.activeTypes)
+		return cachedNames(mrb, self, "@__types", s.activeTypes, &s.typesKey)
 	}
 	return mrb.AryNew()
 }
@@ -1741,6 +1810,24 @@ func columnTypeNames(rows *sql.Rows) []string {
 		out[i] = ct.DatabaseTypeName()
 	}
 	return out
+}
+
+// cachedNames returns the statement's Array of names, the same one while
+// the names stay the same: the sqlite3 gem memoizes Statement#columns and
+// #types, and ActiveRecord asks once per execution of a cached statement.
+// The Array is kept in an ivar of the statement (visible to both runtimes'
+// GC); key holds the names it was built from.
+func cachedNames(mrb *rt.MrbState, self rt.Value, iv string, names []string, key *[]string) rt.Value {
+	sym := mrb.Intern(iv)
+	if slices.Equal(*key, names) {
+		if v := mrb.IVGet(self, sym); v.IsArray() {
+			return v
+		}
+	}
+	v := stringsToAry(mrb, names)
+	_ = mrb.IVSet(self, sym, v)
+	*key = append((*key)[:0], names...)
+	return v
 }
 
 func stringsToAry(mrb *rt.MrbState, ss []string) rt.Value {

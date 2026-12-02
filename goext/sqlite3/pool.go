@@ -13,6 +13,10 @@ import (
 type sharedPoolEntry struct {
 	db   *sql.DB
 	refs int
+	// writer admits one write transaction at a time to the database
+	// (writer.go): writers queue here instead of sleeping in SQLite's busy
+	// handler.
+	writer chan struct{}
 }
 
 var (
@@ -38,8 +42,8 @@ func pooledKeyAndDSN(filename string, readonly bool, busyTimeout int) (key, dsn 
 		}
 	}
 	effectiveBusy := busyTimeout
-	if !readonly && effectiveBusy <= 0 {
-		effectiveBusy = 5000
+	if effectiveBusy < 0 {
+		effectiveBusy = defaultBusyTimeout
 	}
 	key = fmt.Sprintf("%s|ro=%t|busy=%d", canon, readonly, effectiveBusy)
 
@@ -49,7 +53,7 @@ func pooledKeyAndDSN(filename string, readonly bool, busyTimeout int) (key, dsn 
 	} else {
 		q.Set("_journal_mode", "WAL")
 	}
-	if effectiveBusy > 0 {
+	if effectiveBusy >= 0 {
 		q.Set("_busy_timeout", strconv.Itoa(effectiveBusy))
 	}
 	if strings.HasPrefix(filename, "file:") {
@@ -64,23 +68,26 @@ func pooledKeyAndDSN(filename string, readonly bool, busyTimeout int) (key, dsn 
 	return key, dsn
 }
 
-func acquireSharedDB(key, dsn string) (*sql.DB, error) {
+// acquireSharedDB returns the shared pool of a database file and its
+// writer semaphore (see writer.go).
+func acquireSharedDB(key, dsn string) (*sql.DB, chan struct{}, error) {
 	sharedPoolMu.Lock()
 	defer sharedPoolMu.Unlock()
 
 	if ent, ok := sharedPools[key]; ok {
 		ent.refs++
-		return ent.db, nil
+		return ent.db, ent.writer, nil
 	}
 
 	sdb, err := sql.Open("sqlite3", dsn)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sdb.SetMaxOpenConns(32)
 	sdb.SetMaxIdleConns(16)
-	sharedPools[key] = &sharedPoolEntry{db: sdb, refs: 1}
-	return sdb, nil
+	ent := &sharedPoolEntry{db: sdb, refs: 1, writer: make(chan struct{}, 1)}
+	sharedPools[key] = ent
+	return sdb, ent.writer, nil
 }
 
 func releaseSharedDB(key string) error {
