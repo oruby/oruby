@@ -130,6 +130,56 @@ func (mrb *MrbState) initSet() {
 		}
 		return self
 	}, ArgsReq(1))
+	newSetFrom := func(mrb *MrbState, self Value) Value {
+		obj := mrb.allocObject(sc)
+		nh := mrb.hashDup(getHash(mrb, self))
+		_ = mrb.SetIV(obj, "@hash", nh)
+		return obj
+	}
+	sc.DefineMethodV("dup", newSetFrom, ArgsNone())
+	mrb.AliasMethod(sc, mrb.Intern("clone"), mrb.Intern("dup"))
+	setUnion := func(mrb *MrbState, self Value) Value {
+		obj := newSetFrom(mrb, self)
+		nh := getHash(mrb, obj)
+		arr, err := mrb.Funcall(mrb.GetArgsFirst(), "to_a")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		for _, it := range RArraySlice(arr) {
+			mrb.HashSet(nh, it, TrueValue())
+		}
+		return obj
+	}
+	sc.DefineMethodV("|", setUnion, ArgsReq(1))
+	mrb.AliasMethod(sc, mrb.Intern("+"), mrb.Intern("|"))
+	sc.DefineMethodV("-", func(mrb *MrbState, self Value) Value {
+		obj := newSetFrom(mrb, self)
+		nh := getHash(mrb, obj).hash()
+		arr, err := mrb.Funcall(mrb.GetArgsFirst(), "to_a")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		for _, it := range RArraySlice(arr) {
+			nh.delete(mrb, it)
+		}
+		return obj
+	}, ArgsReq(1))
+	sc.DefineMethodV("&", func(mrb *MrbState, self Value) Value {
+		obj := mrb.allocObject(sc)
+		nh := mrb.HashNew()
+		_ = mrb.SetIV(obj, "@hash", nh)
+		sh := getHash(mrb, self).hash()
+		arr, err := mrb.Funcall(mrb.GetArgsFirst(), "to_a")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		for _, it := range RArraySlice(arr) {
+			if _, ok := sh.get(mrb, it); ok {
+				mrb.HashSet(nh, it, TrueValue())
+			}
+		}
+		return obj
+	}, ArgsReq(1))
 	sc.DefineMethodV("==", func(mrb *MrbState, self Value) Value {
 		other := mrb.GetArgsFirst()
 		if !mrb.ObjIsKindOf(other, sc) {

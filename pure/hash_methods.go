@@ -7,6 +7,44 @@ import "strings"
 
 func (mrb *MrbState) initHash() {
 	hc := mrb.hashClass
+	mrb.DefineClassMethodV(hc, "[]", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			return mrb.HashNew()
+		}
+		if len(args) == 1 {
+			a := args[0]
+			if a.Type() == MrbTTHash {
+				return mrb.hashDup(a)
+			}
+			if a.Type() == MrbTTArray {
+				h := mrb.HashNew()
+				for _, elem := range a.ary().a {
+					if elem.Type() != MrbTTArray {
+						return mrb.Raise(mrb.argumentError, "wrong element type in Hash[]")
+					}
+					pair := elem.ary().a
+					switch len(pair) {
+					case 1:
+						mrb.HashSet(h, pair[0], nilValue)
+					case 2:
+						mrb.HashSet(h, pair[0], pair[1])
+					default:
+						return mrb.Raisef(mrb.argumentError, "invalid number of elements (%d for 1..2)", len(pair))
+					}
+				}
+				return h
+			}
+		}
+		if len(args)%2 != 0 {
+			return mrb.Raise(mrb.argumentError, "odd number of arguments for Hash")
+		}
+		h := mrb.HashNew()
+		for i := 0; i < len(args); i += 2 {
+			mrb.HashSet(h, args[i], args[i+1])
+		}
+		return h
+	}, ArgsAny())
 	mrb.DefineMethodV(hc, "initialize", func(mrb *MrbState, self Value) Value {
 		h := self.hash()
 		if a := mrb.GetArgs(); len(a) > 0 {
@@ -20,7 +58,7 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodV(hc, "default", func(mrb *MrbState, self Value) Value {
 		h := self.hash()
 		if args := mrb.GetArgs(); len(args) > 0 && h.defProc != nil {
-			v, err := mrb.CallProc(h.defProc, nilValue, []Value{self, args[0]}, nil)
+			v, err := mrb.Yield(h.defProc.Value(), self, args[0])
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -68,7 +106,7 @@ func (mrb *MrbState) initHash() {
 			return v
 		}
 		if h.defProc != nil {
-			v, err := mrb.CallProc(h.defProc, nilValue, []Value{self, k}, nil)
+			v, err := mrb.Yield(h.defProc.Value(), self, k)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -246,7 +284,16 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodV(hc, "size", size, ArgsNone())
 	mrb.DefineMethodV(hc, "length", size, ArgsNone())
 	mrb.DefineMethodV(hc, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(self.hash().size() == 0) }, ArgsNone())
-	mrb.DefineMethodV(hc, "compare_by_identity?", func(mrb *MrbState, self Value) Value { return falseValue }, ArgsNone())
+	mrb.DefineMethodV(hc, "compare_by_identity", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		_ = mrb.SetIV(self, "@__cbi", TrueValue())
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "compare_by_identity?", func(mrb *MrbState, self Value) Value {
+		return BoolValue(mrb.GetIV(self, "@__cbi").Truthy())
+	}, ArgsNone())
 	mrb.DefineMethodV(hc, "keys", func(mrb *MrbState, self Value) Value {
 		var out []Value
 		self.hash().each(func(k, v Value) bool { out = append(out, k); return true })
@@ -257,10 +304,128 @@ func (mrb *MrbState) initHash() {
 		self.hash().each(func(k, v Value) bool { out = append(out, v); return true })
 		return mrb.aryValue(out)
 	}, ArgsNone())
+	mrb.DefineMethodV(hc, "values_at", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		out := make([]Value, len(args))
+		for i, k := range args {
+			out[i] = mrb.HashGet(self, k)
+		}
+		return mrb.aryValue(out)
+	}, ArgsAny())
+	mrb.DefineMethodV(hc, "slice", func(mrb *MrbState, self Value) Value {
+		nh := mrb.HashNew()
+		h := self.hash()
+		for _, k := range mrb.GetArgs() {
+			if v, ok := h.get(mrb, k); ok {
+				mrb.HashSet(nh, k, v)
+			}
+		}
+		return nh
+	}, ArgsAny())
+	mrb.DefineMethodV(hc, "except", func(mrb *MrbState, self Value) Value {
+		nh := mrb.hashDup(self)
+		h := nh.hash()
+		for _, k := range mrb.GetArgs() {
+			h.delete(mrb, k)
+		}
+		return nh
+	}, ArgsAny())
 	mrb.DefineMethodV(hc, "invert", func(mrb *MrbState, self Value) Value {
 		nh := mrb.HashNew()
 		self.hash().each(func(k, v Value) bool { mrb.HashSet(nh, v, k); return true })
 		return nh
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "transform_keys", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		nh := mrb.HashNew()
+		var err error
+		self.hash().each(func(k, v Value) bool {
+			nk := k
+			if !blk.IsNil() {
+				nk, err = mrb.Yield(blk, k)
+				if err != nil {
+					return false
+				}
+			}
+			mrb.HashSet(nh, nk, v)
+			return true
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return nh
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(hc, "transform_keys!", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.RaiseError(mrb.frozenErr(self))
+		}
+		blk := mrb.GetArgsBlock()
+		var keys, vals []Value
+		var err error
+		self.hash().each(func(k, v Value) bool {
+			nk := k
+			if !blk.IsNil() {
+				nk, err = mrb.Yield(blk, k)
+				if err != nil {
+					return false
+				}
+			}
+			keys = append(keys, nk)
+			vals = append(vals, v)
+			return true
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		h := self.hash()
+		h.clear()
+		for i := range keys {
+			h.set(mrb, keys[i], vals[i])
+		}
+		return self
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(hc, "transform_values", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		nh := mrb.HashNew()
+		var err error
+		self.hash().each(func(k, v Value) bool {
+			nv := v
+			if !blk.IsNil() {
+				nv, err = mrb.Yield(blk, v)
+				if err != nil {
+					return false
+				}
+			}
+			mrb.HashSet(nh, k, nv)
+			return true
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return nh
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "transform_values!", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.RaiseError(mrb.frozenErr(self))
+		}
+		blk := mrb.GetArgsBlock()
+		var err error
+		h := self.hash()
+		h.each(func(k, v Value) bool {
+			if !blk.IsNil() {
+				var nv Value
+				nv, err = mrb.Yield(blk, v)
+				if err != nil {
+					return false
+				}
+				h.set(mrb, k, nv)
+			}
+			return true
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
 	}, ArgsNone())
 	each := func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()

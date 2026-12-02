@@ -1,4 +1,4 @@
-//go:build oruby_slim
+//go:build oruby_slim && !oruby_pure
 
 package stdlib
 

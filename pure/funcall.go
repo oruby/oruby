@@ -97,6 +97,19 @@ func (mrb *MrbState) FuncallWithBlock(self Value, name string, args ...any) (Val
 // (mrb_funcall_with_block). An exception comes back as a *RubyError.
 func (mrb *MrbState) FuncallArgv(self Value, mid MrbSym, args []Value, blk *RProc) (Value, error) {
 	m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	return mrb.callFoundMethod(self, mid, m, owner, args, blk)
+}
+
+func (mrb *MrbState) FuncallArgvKw(self Value, mid MrbSym, args []Value, kw Value, blk *RProc) (Value, error) {
+	m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	return mrb.callFoundMethodKw(self, mid, m, owner, args, kw, blk)
+}
+
+func (mrb *MrbState) callFoundMethod(self Value, mid MrbSym, m Method, owner *RClass, args []Value, blk *RProc) (Value, error) {
+	return mrb.callFoundMethodKw(self, mid, m, owner, args, nilValue, blk)
+}
+
+func (mrb *MrbState) callFoundMethodKw(self Value, mid MrbSym, m Method, owner *RClass, args []Value, kw Value, blk *RProc) (Value, error) {
 	c := mrb.c
 	saved := c.ci
 	cur := c.cis[c.ci]
@@ -105,25 +118,35 @@ func (mrb *MrbState) FuncallArgv(self Value, mid MrbSym, args []Value, blk *RPro
 	if argc >= callMaxArgs {
 		cc = callMaxArgs
 	}
+	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
+	if hasKw {
+		cc |= callMaxArgs << 4
+	}
 	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, owner, nil, blk, mid, cc)
 	if !ok {
 		c.ci = saved
 		return nilValue, mrb.takeError()
 	}
-	c.stackExtend(ci.base, argc+3)
+	c.stackExtend(ci.base, argc+4)
 	regs := c.stack[ci.base:]
 	regs[0] = self
 	blkv := nilValue
 	if blk != nil {
 		blkv = blk.Value()
 	}
-	if cc == callMaxArgs {
+	var pos int
+	if argc >= callMaxArgs {
 		regs[1] = mrb.AryNewFrom(append([]Value(nil), args...))
-		regs[2] = blkv
+		pos = 2
 	} else {
 		copy(regs[1:], args)
-		regs[argc+1] = blkv
+		pos = argc + 1
 	}
+	if hasKw {
+		regs[pos] = kw
+		pos++
+	}
+	regs[pos] = blkv
 	if !m.Defined() {
 		var err error
 		m, owner, err = mrb.prepareMissing(ci, self, mid, false)

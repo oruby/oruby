@@ -49,10 +49,13 @@ func (p *RProc) isOrphan() bool { return p.flags&procOrphan != 0 }
 
 // targetClass is MRB_PROC_TARGET_CLASS: the env's class or the proc's own.
 func (p *RProc) targetClass() *RClass {
+	if p.tc != nil {
+		return p.tc
+	}
 	if p.env != nil {
 		return p.env.tc
 	}
-	return p.tc
+	return nil
 }
 
 // REnv holds the local variables a closure captured (struct REnv). While

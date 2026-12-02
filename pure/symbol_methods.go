@@ -22,6 +22,24 @@ func (mrb *MrbState) initSymbol() {
 	mrb.DefineMethodV(sy, "length", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.Name(self.Sym())))) }, ArgsNone())
 	mrb.DefineMethodV(sy, "size", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.Name(self.Sym())))) }, ArgsNone())
 	mrb.DefineMethodV(sy, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(len(mrb.Name(self.Sym())) == 0) }, ArgsNone())
+	mrb.DefineMethodV(sy, "start_with?", func(mrb *MrbState, self Value) Value {
+		s := mrb.Name(self.Sym())
+		for _, a := range mrb.GetArgs() {
+			if strings.HasPrefix(s, a.String()) {
+				return trueValue
+			}
+		}
+		return falseValue
+	}, ArgsAny())
+	mrb.DefineMethodV(sy, "end_with?", func(mrb *MrbState, self Value) Value {
+		s := mrb.Name(self.Sym())
+		for _, a := range mrb.GetArgs() {
+			if strings.HasSuffix(s, a.String()) {
+				return trueValue
+			}
+		}
+		return falseValue
+	}, ArgsAny())
 	mrb.DefineMethodV(sy, "<=>", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if !o.IsSym() {

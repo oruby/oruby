@@ -51,6 +51,44 @@ func (mrb *MrbState) initRange() {
 	mrb.DefineMethodV(rc, "each", func(mrb *MrbState, self Value) Value {
 		r := self.rng()
 		blk := mrb.GetArgsBlock()
+		if r.beg.Type() == MrbTTString && (r.end.IsNil() || r.end.Type() == MrbTTString) {
+			cur := r.beg.String()
+			end := ""
+			if !r.end.IsNil() {
+				end = r.end.String()
+			}
+			for {
+				if !r.end.IsNil() {
+					if len(cur) > len(end) {
+						break
+					}
+					if len(cur) == len(end) {
+						if r.excl && cur >= end {
+							break
+						}
+						if !r.excl && cur > end {
+							break
+						}
+					}
+				}
+				if _, ok := mrb.yieldOrRaise(blk, mrb.StrNew(cur)); !ok {
+					return nilValue
+				}
+				if !r.end.IsNil() && cur == end {
+					break
+				}
+				if len(cur) == 1 && cur[0] < 0xff {
+					cur = string([]byte{cur[0] + 1})
+				} else {
+					v, err := mrb.Funcall(mrb.StrNew(cur), "succ")
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					cur = v.String()
+				}
+			}
+			return self
+		}
 		if !r.beg.IsInt() || (!r.end.IsInt() && !r.end.IsNil()) {
 			return mrb.Raise(mrb.notImpError, "Range#each over non-Integer is not ported yet")
 		}

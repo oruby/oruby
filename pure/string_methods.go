@@ -154,6 +154,246 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "strip", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNewBytes(bytes.TrimSpace(self.str().b))
 	}, ArgsNone())
+	stripBang := func(trim func([]byte) []byte) func(*MrbState, Value) Value {
+		return func(mrb *MrbState, self Value) Value {
+			if err := mrb.CheckFrozen(self); err != nil {
+				return mrb.RaiseError(err)
+			}
+			orig := self.str().b
+			next := trim(orig)
+			if len(next) == len(orig) {
+				return nilValue
+			}
+			self.str().b = append([]byte(nil), next...)
+			return self
+		}
+	}
+	isAsciiSpace := func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f' || r == 0
+	}
+	trimLeftSpace := func(b []byte) []byte { return bytes.TrimLeftFunc(b, isAsciiSpace) }
+	trimRightSpace := func(b []byte) []byte { return bytes.TrimRightFunc(b, isAsciiSpace) }
+	mrb.DefineMethodV(sc, "strip!", stripBang(bytes.TrimSpace), ArgsNone())
+	mrb.DefineMethodV(sc, "lstrip", func(mrb *MrbState, self Value) Value {
+		return mrb.StrNewBytes(trimLeftSpace(self.str().b))
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "lstrip!", stripBang(trimLeftSpace), ArgsNone())
+	mrb.DefineMethodV(sc, "rstrip", func(mrb *MrbState, self Value) Value {
+		return mrb.StrNewBytes(trimRightSpace(self.str().b))
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "rstrip!", stripBang(trimRightSpace), ArgsNone())
+	strChompBytes := func(b []byte, hasSep bool, sep []byte) ([]byte, bool) {
+		if !hasSep {
+			if len(b) >= 2 && b[len(b)-2] == '\r' && b[len(b)-1] == '\n' {
+				return b[:len(b)-2], true
+			}
+			if len(b) >= 1 && (b[len(b)-1] == '\n' || b[len(b)-1] == '\r') {
+				return b[:len(b)-1], true
+			}
+			return b, false
+		}
+		if len(sep) == 0 {
+			out := b
+			for len(out) > 0 {
+				if len(out) >= 2 && out[len(out)-2] == '\r' && out[len(out)-1] == '\n' {
+					out = out[:len(out)-2]
+				} else if out[len(out)-1] == '\n' {
+					out = out[:len(out)-1]
+				} else {
+					break
+				}
+			}
+			return out, len(out) != len(b)
+		}
+		if bytes.HasSuffix(b, sep) {
+			return b[:len(b)-len(sep)], true
+		}
+		return b, false
+	}
+	mrb.DefineMethodV(sc, "chomp", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		hasSep := len(args) > 0 && !args[0].IsNil()
+		var sep []byte
+		if hasSep {
+			sv, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			sep = sv.str().b
+		}
+		out, _ := strChompBytes(self.str().b, hasSep, sep)
+		return mrb.StrNewBytes(out)
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(sc, "chomp!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		args := mrb.GetArgs()
+		hasSep := len(args) > 0 && !args[0].IsNil()
+		var sep []byte
+		if hasSep {
+			sv, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			sep = sv.str().b
+		}
+		out, changed := strChompBytes(self.str().b, hasSep, sep)
+		if !changed {
+			return nilValue
+		}
+		self.str().b = append([]byte(nil), out...)
+		return self
+	}, ArgsOpt(1))
+	splitLines := func(mrb *MrbState, self Value) ([]Value, error) {
+		sep := "\n"
+		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
+			sep = a[0].String()
+		}
+		s := self.String()
+		if s == "" {
+			return nil, nil
+		}
+		if sep == "" {
+			return []Value{self}, nil
+		}
+		var out []Value
+		for len(s) > 0 {
+			idx := strings.Index(s, sep)
+			if idx < 0 {
+				out = append(out, mrb.StrNew(s))
+				break
+			}
+			end := idx + len(sep)
+			out = append(out, mrb.StrNew(s[:end]))
+			s = s[end:]
+		}
+		return out, nil
+	}
+	mrb.DefineMethodV(sc, "lines", func(mrb *MrbState, self Value) Value {
+		lines, err := splitLines(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+			for _, ln := range lines {
+				if _, err := mrb.Yield(blk, ln); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return self
+		}
+		return mrb.aryValue(lines)
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(sc, "each_line", func(mrb *MrbState, self Value) Value {
+		lines, err := splitLines(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		blk := mrb.GetArgsBlock()
+		if blk.IsNil() {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each_line")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		for _, ln := range lines {
+			if _, err := mrb.Yield(blk, ln); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(sc, "%", func(mrb *MrbState, self Value) Value {
+		arg := mrb.GetArgsFirst()
+		var fargs []Value
+		if arg.Type() == MrbTTArray {
+			fargs = make([]Value, 1+len(arg.ary().a))
+			fargs[0] = self
+			copy(fargs[1:], arg.ary().a)
+		} else {
+			fargs = []Value{self, arg}
+		}
+		v, err := mrb.FuncallArgv(mrb.topSelf, mrb.Intern("format"), fargs, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "delete_prefix", func(mrb *MrbState, self Value) Value {
+		pre, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.StrNewBytes(bytes.TrimPrefix(self.str().b, pre.str().b))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "delete_prefix!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		pre, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !bytes.HasPrefix(self.str().b, pre.str().b) {
+			return nilValue
+		}
+		self.str().b = append([]byte(nil), self.str().b[len(pre.str().b):]...)
+		return self
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "delete_suffix", func(mrb *MrbState, self Value) Value {
+		suf, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.StrNewBytes(bytes.TrimSuffix(self.str().b, suf.str().b))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "delete_suffix!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		suf, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !bytes.HasSuffix(self.str().b, suf.str().b) {
+			return nilValue
+		}
+		self.str().b = append([]byte(nil), self.str().b[:len(self.str().b)-len(suf.str().b)]...)
+		return self
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "casecmp", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if other.Type() != MrbTTString {
+			sv, err := mrb.convertType(other, MrbTTString, "String", "to_str")
+			if err != nil {
+				return nilValue
+			}
+			other = sv
+		}
+		a, b := strings.ToLower(self.String()), strings.ToLower(other.String())
+		return IntValue(int64(strings.Compare(a, b)))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "casecmp?", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if other.Type() != MrbTTString {
+			sv, err := mrb.convertType(other, MrbTTString, "String", "to_str")
+			if err != nil {
+				return nilValue
+			}
+			other = sv
+		}
+		return BoolValue(strings.EqualFold(self.String(), other.String()))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "ascii_only?", func(mrb *MrbState, self Value) Value {
+		for _, c := range self.str().b {
+			if c >= 0x80 {
+				return falseValue
+			}
+		}
+		return trueValue
+	}, ArgsNone())
 	mrb.DefineMethodV(sc, "split", func(mrb *MrbState, self Value) Value {
 		var parts []string
 		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString && a[0].String() != " " {
@@ -311,7 +551,11 @@ func (mrb *MrbState) initString() {
 		return v
 	}, ArgsNone())
 	encCls := mrb.DefineClass("Encoding", mrb.objectClass)
-	mrb.DefineClassUnder(encCls, "CompatibilityError", mrb.standardError)
+	encErr := mrb.DefineClass("EncodingError", mrb.standardError)
+	mrb.DefineClassUnder(encCls, "CompatibilityError", encErr)
+	mrb.DefineClassUnder(encCls, "UndefinedConversionError", encErr)
+	mrb.DefineClassUnder(encCls, "InvalidByteSequenceError", encErr)
+	mrb.DefineClassUnder(encCls, "ConverterNotFoundError", encErr)
 	encObj := func(name string, ascii bool) Value {
 		o := mrb.allocObject(encCls)
 		_ = mrb.SetIV(o, "@name", mrb.StrNew(name))
@@ -328,17 +572,29 @@ func (mrb *MrbState) initString() {
 	utf32LEEnc := encObj("UTF-32LE", false)
 	iso88591Enc := encObj("ISO-8859-1", true)
 	win1252Enc := encObj("Windows-1252", true)
+	iso2022JpEnc := encObj("ISO-2022-JP", false)
+	eucJpEnc := encObj("EUC-JP", true)
+	sjisEnc := encObj("Shift_JIS", true)
+	utf7Enc := encObj("UTF-7", false)
 	encCls.Const("UTF_8", utf8Enc)
 	encCls.Const("ASCII_8BIT", binEnc)
 	encCls.Const("BINARY", binEnc)
 	encCls.Const("US_ASCII", usAsciiEnc)
+	encCls.Const("ASCII", usAsciiEnc)
 	encCls.Const("GB18030", gb18030Enc)
 	encCls.Const("UTF_16BE", utf16BEEnc)
 	encCls.Const("UTF_16LE", utf16LEEnc)
+	encCls.Const("UTF_16", utf16BEEnc)
 	encCls.Const("UTF_32BE", utf32BEEnc)
 	encCls.Const("UTF_32LE", utf32LEEnc)
+	encCls.Const("UTF_32", utf32BEEnc)
 	encCls.Const("ISO_8859_1", iso88591Enc)
 	encCls.Const("Windows_1252", win1252Enc)
+	encCls.Const("ISO_2022_JP", iso2022JpEnc)
+	encCls.Const("EUC_JP", eucJpEnc)
+	encCls.Const("Shift_JIS", sjisEnc)
+	encCls.Const("Windows_31J", sjisEnc)
+	encCls.Const("UTF_7", utf7Enc)
 	encCls.DefineMethod("name", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("to_s", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("ascii_compatible?", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@ascii") }, ArgsNone())
@@ -386,6 +642,32 @@ func (mrb *MrbState) initString() {
 		}
 		return self
 	}, ArgsReq(1))
+	strApplyEnc := func(mrb *MrbState, dst Value, args []Value) Value {
+		if len(args) > 0 && !args[0].IsNil() {
+			arg := args[0]
+			name := strings.ToUpper(arg.String())
+			if arg.Type() == MrbTTObject {
+				name = strings.ToUpper(mrb.GetIV(arg, "@name").String())
+			}
+			if name == "ASCII-8BIT" || name == "BINARY" {
+				dst.basic().flags |= strFlagBinary
+			} else {
+				dst.basic().flags &^= strFlagBinary
+			}
+		}
+		return dst
+	}
+	mrb.DefineMethodV(sc, "encode", func(mrb *MrbState, self Value) Value {
+		dup := mrb.StrNewBytes(self.str().b)
+		dup.basic().flags = self.basic().flags & strFlagBinary
+		return strApplyEnc(mrb, dup, mrb.GetArgs())
+	}, ArgsAny())
+	mrb.DefineMethodV(sc, "encode!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return strApplyEnc(mrb, self, mrb.GetArgs())
+	}, ArgsAny())
 	mrb.DefineMethodV(sc, "unpack1", func(mrb *MrbState, self Value) Value {
 		tpl := mrb.GetArgsFirst().String()
 		b := self.str().b

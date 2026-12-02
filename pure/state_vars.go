@@ -51,47 +51,59 @@ func (mrb *MrbState) GetAutoload(c *RClass, k MrbSym) (string, bool) {
 	return p, ok
 }
 
-// constGetOpt looks k up in c and its ancestors, then Object; undef if not
-// found.
 func (mrb *MrbState) constGetOpt(c *RClass, k MrbSym) Value {
+	v, _ := mrb.constGetOptErr(c, k)
+	return v
+}
+
+func (mrb *MrbState) triggerAutoload(c *RClass, k MrbSym) error {
+	if mrb.autoloads == nil {
+		return nil
+	}
+	if am := mrb.autoloads[c]; am != nil {
+		if p, ok := am[k]; ok {
+			delete(am, k)
+			_, err := mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p))
+			return err
+		}
+	}
+	return nil
+}
+
+// constGetOptErr looks k up in c and its ancestors, then Object; undef if not
+// found, returning any error raised while triggering an autoload.
+func (mrb *MrbState) constGetOptErr(c *RClass, k MrbSym) (Value, error) {
 	for x := c; x != nil; x = x.super {
 		if v, ok := x.iv.get(k); ok {
-			return v
+			return v, nil
 		}
-		if mrb.autoloads != nil {
-			if am := mrb.autoloads[x]; am != nil {
-				if p, ok := am[k]; ok {
-					delete(am, k)
-					_, _ = mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p))
-					if v, ok := x.iv.get(k); ok {
-						return v
-					}
-				}
-			}
+		if err := mrb.triggerAutoload(x, k); err != nil {
+			return undefValue, err
+		}
+		if v, ok := x.iv.get(k); ok {
+			return v, nil
 		}
 	}
 	if c != nil && c.tt == MrbTTModule || c != nil && c.tt == MrbTTSClass {
 		if v, ok := mrb.objectClass.iv.get(k); ok {
-			return v
+			return v, nil
 		}
-		if mrb.autoloads != nil {
-			if am := mrb.autoloads[mrb.objectClass]; am != nil {
-				if p, ok := am[k]; ok {
-					delete(am, k)
-					_, _ = mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p))
-					if v, ok := mrb.objectClass.iv.get(k); ok {
-						return v
-					}
-				}
-			}
+		if err := mrb.triggerAutoload(mrb.objectClass, k); err != nil {
+			return undefValue, err
+		}
+		if v, ok := mrb.objectClass.iv.get(k); ok {
+			return v, nil
 		}
 	}
-	return undefValue
+	return undefValue, nil
 }
 
 // ConstGet reads c::k (mrb_const_get), raising NameError when missing.
 func (mrb *MrbState) ConstGet(c *RClass, k MrbSym) (Value, error) {
-	v := mrb.constGetOpt(c, k)
+	v, err := mrb.constGetOptErr(c, k)
+	if err != nil {
+		return nilValue, err
+	}
 	if v.IsUndef() {
 		return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.constPath(c, k))
 	}
@@ -129,11 +141,28 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 		if v, ok := tc.iv.get(k); ok {
 			return v, nil
 		}
+		if mrb.autoloads != nil {
+			if am := mrb.autoloads[tc]; am != nil {
+				if p, ok := am[k]; ok {
+					delete(am, k)
+					if _, err := mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p)); err != nil {
+						return nilValue, err
+					}
+					if v, ok := tc.iv.get(k); ok {
+						return v, nil
+					}
+				}
+			}
+		}
 	}
 	if cref == nil {
 		cref = mrb.objectClass
 	}
-	if v := mrb.constGetOpt(cref, k); !v.IsUndef() {
+	v, err := mrb.constGetOptErr(cref, k)
+	if err != nil {
+		return nilValue, err
+	}
+	if !v.IsUndef() {
 		return v, nil
 	}
 	if v, ok := mrb.objectClass.iv.get(k); ok {

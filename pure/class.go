@@ -73,6 +73,8 @@ type RClass struct {
 	name  string // set when assigned to a constant (classname cache)
 	// attached is the object a singleton class belongs to.
 	attached Value
+
+	moduleFunc bool
 	// instTT is the type of the objects allocObject makes for this class
 	// (0 until the first one); ivHint the most instance variables an
 	// instance has had, the capacity the next one starts with.
@@ -752,6 +754,11 @@ func (mrb *MrbState) defineClassVM(outer Value, super Value, id MrbSym) (*RClass
 		}
 		sc = super.class()
 	}
+	if _, ok := oc.iv.get(id); !ok {
+		if err := mrb.triggerAutoload(oc, id); err != nil {
+			return nil, err
+		}
+	}
 	if v, ok := oc.iv.get(id); ok {
 		if v.Type() != MrbTTClass {
 			return nil, mrb.errorf(mrb.typeError, "%s is not a class", mrb.Name(id))
@@ -780,6 +787,11 @@ func (mrb *MrbState) defineModuleVM(outer Value, id MrbSym) (*RClass, error) {
 	oc := outer.Class()
 	if oc == nil {
 		return nil, mrb.errorf(mrb.typeError, "%s is not a class/module", mrb.inspectString(outer))
+	}
+	if _, ok := oc.iv.get(id); !ok {
+		if err := mrb.triggerAutoload(oc, id); err != nil {
+			return nil, err
+		}
 	}
 	if v, ok := oc.iv.get(id); ok {
 		if v.Type() != MrbTTModule {

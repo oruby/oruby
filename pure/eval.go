@@ -240,6 +240,10 @@ func (s *SubprocessEvalCompiler) Close() error {
 // EvalString compiles src via the configured EvalCompiler and executes it with
 // self as the receiver and targetClass as the definee (defaults to Object).
 func (mrb *MrbState) EvalString(src, filename string, line int, self Value, targetClass *RClass) (Value, error) {
+	return mrb.evalStringWithUpper(src, filename, line, self, targetClass, nil)
+}
+
+func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Value, targetClass *RClass, upper *RProc) (Value, error) {
 	comp := mrb.EvalCompiler()
 	if comp == nil {
 		return nilValue, errors.New("eval with string requires an EvalCompiler (set ORUBY_EVAL_COMPILER or call SetEvalCompiler)")
@@ -266,6 +270,7 @@ func (mrb *MrbState) EvalString(src, filename string, line int, self Value, targ
 	}
 	p := mrb.procAlloc(lb.Irep)
 	p.tc = targetClass
+	p.upper = upper
 	p.flags |= procScope
 	return mrb.CallProcUnder(p, self, targetClass, nil)
 }

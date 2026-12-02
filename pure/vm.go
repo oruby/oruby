@@ -153,6 +153,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					break
 				}
 				v, err := mrb.vmConstGet(ci, irep.Syms[b])
+				regs = c.stack[ci.base:]
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
@@ -168,6 +169,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					goto raise
 				}
 				v, err := mrb.ConstGet(cls, irep.Syms[b])
+				regs = c.stack[ci.base:]
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
@@ -740,7 +742,8 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
-				c.stack[ci.base+ra] = k.Value()
+				regs = c.stack[ci.base:]
+				regs[ra] = k.Value()
 			case OpMODULE:
 				base := regs[ra]
 				if base.IsNil() {
@@ -751,6 +754,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
+				regs = c.stack[ci.base:]
 				regs[ra] = k.Value()
 			case OpEXEC:
 				cls := regs[ra].Class()

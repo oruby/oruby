@@ -6,7 +6,10 @@ package pure
 import (
 	"bytes"
 	"fmt"
+	"math/rand/v2"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 func (mrb *MrbState) initKernel() {
@@ -27,8 +30,242 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "loop", kernelLoop, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "lambda", kernelLambda, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "proc", kernelLambda, ArgsNone())
+	for _, fnName := range []string{"lambda", "proc"} {
+		sym := mrb.Intern(fnName)
+		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
+			m := c.mt.m[sym]
+			m.needsFrame = true
+			mrb.DefineMethodRaw(c, sym, m)
+		}
+	}
 	mrb.DefineModuleFunctionV(k, "format", kernelFormat, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "sprintf", kernelFormat, ArgsAny())
+	mrb.DefineModuleFunctionV(k, "rand", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		if len(args) == 0 || args[0].IsNil() {
+			return FloatValue(rand.Float64())
+		}
+		a := args[0]
+		if a.IsInt() {
+			n := a.Int()
+			if n <= 0 {
+				return FloatValue(rand.Float64())
+			}
+			return IntValue(rand.Int64N(n))
+		}
+		if a.Type() == MrbTTRange {
+			r := a.rng()
+			if r.beg.IsInt() && r.end.IsInt() {
+				lo, hi := r.beg.Int(), r.end.Int()
+				if !r.excl {
+					hi++
+				}
+				if hi <= lo {
+					return nilValue
+				}
+				return IntValue(lo + rand.Int64N(hi-lo))
+			}
+		}
+		return FloatValue(rand.Float64())
+	}, ArgsOpt(1))
+	mrb.DefineModuleFunctionV(k, "srand", func(mrb *MrbState, _ Value) Value {
+		return IntValue(0)
+	}, ArgsOpt(1))
+	mrb.DefineModuleFunctionV(k, "Array", func(mrb *MrbState, _ Value) Value {
+		v := mrb.GetArgsFirst()
+		if v.IsNil() {
+			return mrb.AryNew()
+		}
+		if v.Type() == MrbTTArray {
+			return v
+		}
+		if mrb.RespondTo(v, mrb.Intern("to_ary")) {
+			r, err := mrb.Funcall(v, "to_ary")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !r.IsNil() {
+				if r.Type() != MrbTTArray {
+					return mrb.Raisef(mrb.typeError, "can't convert %s to Array", mrb.typeNameForError(v))
+				}
+				return r
+			}
+		}
+		if mrb.RespondTo(v, mrb.Intern("to_a")) {
+			r, err := mrb.Funcall(v, "to_a")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !r.IsNil() {
+				if r.Type() != MrbTTArray {
+					return mrb.Raisef(mrb.typeError, "can't convert %s to Array", mrb.typeNameForError(v))
+				}
+				return r
+			}
+		}
+		return mrb.aryValue([]Value{v})
+	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "Hash", func(mrb *MrbState, _ Value) Value {
+		v := mrb.GetArgsFirst()
+		if v.IsNil() || (v.Type() == MrbTTArray && len(v.ary().a) == 0) {
+			return mrb.HashNew()
+		}
+		if v.Type() == MrbTTHash {
+			return v
+		}
+		if mrb.RespondTo(v, mrb.Intern("to_hash")) {
+			r, err := mrb.Funcall(v, "to_hash")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if r.Type() == MrbTTHash {
+				return r
+			}
+		}
+		return mrb.Raisef(mrb.typeError, "can't convert %s into Hash", mrb.typeNameForError(v))
+	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "Integer", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		exc := true
+		if len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+			if ev, ok := args[len(args)-1].hash().get(mrb, SymbolValue(mrb.Intern("exception"))); ok {
+				exc = ev.Truthy()
+			}
+			args = args[:len(args)-1]
+		}
+		if len(args) < 1 || len(args) > 2 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..2)", len(args))
+		}
+		v := args[0]
+		base := 0
+		if len(args) == 2 {
+			bv, err := mrb.convertType(args[1], MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				if !exc {
+					return nilValue
+				}
+				return mrb.RaiseError(err)
+			}
+			base = int(bv.Int())
+		}
+		if v.Type() == MrbTTInteger {
+			return v
+		}
+		if v.Type() == MrbTTFloat {
+			return IntValue(int64(v.Float()))
+		}
+		if v.Type() == MrbTTString {
+			s := strings.TrimSpace(strings.ReplaceAll(v.String(), "_", ""))
+			if s == "" {
+				if !exc {
+					return nilValue
+				}
+				return mrb.Raisef(mrb.argumentError, "invalid value for Integer(): %q", v.String())
+			}
+			n, err := strconv.ParseInt(s, base, 64)
+			if err != nil {
+				if !exc {
+					return nilValue
+				}
+				return mrb.Raisef(mrb.argumentError, "invalid value for Integer(): %q", v.String())
+			}
+			return IntValue(n)
+		}
+		if mrb.RespondTo(v, mrb.Intern("to_int")) {
+			r, err := mrb.Funcall(v, "to_int")
+			if err != nil {
+				if !exc {
+					return nilValue
+				}
+				return mrb.RaiseError(err)
+			}
+			if r.Type() == MrbTTInteger {
+				return r
+			}
+		}
+		if mrb.RespondTo(v, mrb.Intern("to_i")) {
+			r, err := mrb.Funcall(v, "to_i")
+			if err != nil {
+				if !exc {
+					return nilValue
+				}
+				return mrb.RaiseError(err)
+			}
+			if r.Type() == MrbTTInteger {
+				return r
+			}
+		}
+		if !exc {
+			return nilValue
+		}
+		return mrb.Raisef(mrb.typeError, "can't convert %s into Integer", mrb.typeNameForError(v))
+	}, ArgsArg(1, 2))
+	mrb.DefineModuleFunctionV(k, "Float", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		exc := true
+		if len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+			if ev, ok := args[len(args)-1].hash().get(mrb, SymbolValue(mrb.Intern("exception"))); ok {
+				exc = ev.Truthy()
+			}
+			args = args[:len(args)-1]
+		}
+		if len(args) != 1 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1)", len(args))
+		}
+		v := args[0]
+		switch v.Type() {
+		case MrbTTFloat:
+			return v
+		case MrbTTInteger:
+			return FloatValue(float64(v.Int()))
+		case MrbTTString:
+			s := strings.TrimSpace(strings.ReplaceAll(v.String(), "_", ""))
+			f, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				if !exc {
+					return nilValue
+				}
+				return mrb.Raisef(mrb.argumentError, "invalid value for Float(): %q", v.String())
+			}
+			return FloatValue(f)
+		}
+		if mrb.RespondTo(v, mrb.Intern("to_f")) {
+			r, err := mrb.Funcall(v, "to_f")
+			if err != nil {
+				if !exc {
+					return nilValue
+				}
+				return mrb.RaiseError(err)
+			}
+			if r.Type() == MrbTTFloat {
+				return r
+			}
+		}
+		if !exc {
+			return nilValue
+		}
+		return mrb.Raisef(mrb.typeError, "can't convert %s into Float", mrb.typeNameForError(v))
+	}, ArgsArg(1, 1))
+	mrb.DefineModuleFunctionV(k, "String", func(mrb *MrbState, _ Value) Value {
+		v := mrb.GetArgsFirst()
+		if v.Type() == MrbTTString {
+			return v
+		}
+		if mrb.RespondTo(v, mrb.Intern("to_str")) {
+			r, err := mrb.Funcall(v, "to_str")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if r.Type() == MrbTTString {
+				return r
+			}
+		}
+		r, err := mrb.Funcall(v, "to_s")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return r
+	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "require", func(mrb *MrbState, self Value) Value {
 		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
 		if err != nil {
@@ -103,6 +340,24 @@ func (mrb *MrbState) initKernel() {
 		}
 		locCls.DefineMethodV("to_s", locToS, ArgsNone())
 		locCls.DefineMethodV("inspect", locToS, ArgsNone())
+		tv.class().DefineClassMethodV("each_caller_location", func(mrb *MrbState, _ Value) Value {
+			blk := mrb.GetArgsBlock()
+			frames := collectCallerFrames(mrb, 1, 0, false)
+			for _, f := range frames {
+				obj := mrb.allocObject(locCls)
+				_ = mrb.SetIV(obj, "@path", mrb.StrNew(f.file))
+				_ = mrb.SetIV(obj, "@lineno", IntValue(int64(f.line)))
+				if f.label != "" {
+					_ = mrb.SetIV(obj, "@label", mrb.StrNew(f.label))
+				} else {
+					_ = mrb.SetIV(obj, "@label", nilValue)
+				}
+				if _, err := mrb.Yield(blk, obj); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return nilValue
+		}, ArgsNone())
 	}
 	mrb.DefineModuleFunctionV(k, "__method_recursive?", kernelMethodRecursiveP, ArgsArg(1, 1))
 	mr := mrb.Intern("__method_recursive?")
@@ -115,12 +370,69 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "__defined_const?", kernelDefinedConst, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "__defined_const_path?", kernelDefinedConstPath, ArgsReq(2))
 	mrb.DefineModuleFunctionV(k, "__defined_yield?", kernelDefinedYield, ArgsNone())
+	mrb.DefineModuleFunctionV(k, "__defined_method?", func(mrb *MrbState, self Value) Value {
+		m, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.symArg(mrb.GetArgsFirst()))
+		if m.Defined() {
+			return mrb.StrNew("method")
+		}
+		return nilValue
+	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "__defined_ivar?", func(mrb *MrbState, self Value) Value {
+		if mrb.IVDefined(self, mrb.symArg(mrb.GetArgsFirst())) {
+			return mrb.StrNew("instance-variable")
+		}
+		return nilValue
+	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "__defined_gvar?", func(mrb *MrbState, _ Value) Value {
+		if !mrb.GVGet(mrb.symArg(mrb.GetArgsFirst())).IsNil() {
+			return mrb.StrNew("global-variable")
+		}
+		return nilValue
+	}, ArgsReq(1))
+	calleeFn := func(mrb *MrbState, _ Value) Value {
+		for i := mrb.c.ci - 1; i >= 0; i-- {
+			ci := mrb.c.cis[i]
+			if ci.proc != nil && ci.proc.irep != nil && ci.mid != 0 {
+				return SymbolValue(ci.mid)
+			}
+		}
+		return nilValue
+	}
+	mrb.DefineModuleFunctionV(k, "__callee__", calleeFn, ArgsNone())
+	mrb.DefineModuleFunctionV(k, "__method__", calleeFn, ArgsNone())
 	mrb.DefineClassMethodV(k, "__oruby_ary_of", kernelOrubyAryOf, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_bta?", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		if len(args) < 1 || mrb.c.ci <= 0 {
+			return falseValue
+		}
+		p := mrb.c.cis[mrb.c.ci-1].proc
+		if p == nil || p.strict() || args[0].Type() == MrbTTArray {
+			return falseValue
+		}
+		for i := 1; i < len(args); i++ {
+			if !args[i].IsNil() {
+				return falseValue
+			}
+		}
+		return trueValue
+	}, ArgsAny())
 	mrb.DefineClassMethodV(k, "__oruby_masgn_ary", kernelOrubyMasgnAry, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_to_ary", kernelOrubyToAry, ArgsReq(2))
 	mrb.DefineClassMethodV(k, "__oruby_masgn", kernelOrubyMasgn, ArgsReq(2))
 	mrb.DefineClassMethodV(k, "__oruby_relit", kernelOrubyRelit, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_relit_set", kernelOrubyRelitSet, ArgsReq(2))
+	mrb.DefineClassMethodV(k, "__oruby_dsym", func(mrb *MrbState, _ Value) Value {
+		return SymbolValue(mrb.InternBytes(mrb.GetArgsFirst().Bytes()))
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_dsyms", func(mrb *MrbState, _ Value) Value {
+		a := mrb.GetArgsFirst().ary().a
+		out := make([]Value, len(a))
+		for i, v := range a {
+			out[i] = SymbolValue(mrb.InternBytes(v.Bytes()))
+		}
+		return mrb.aryValue(out)
+	}, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_regexp_part", func(mrb *MrbState, _ Value) Value {
 		b, err := mrb.objAsString(mrb.GetArgsFirst())
 		if err != nil {
@@ -128,6 +440,39 @@ func (mrb *MrbState) initKernel() {
 		}
 		return mrb.StrNewBytes(b)
 	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_literal_freeze", func(mrb *MrbState, _ Value) Value {
+		str := mrb.GetArgsFirst()
+		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+			v, err := mrb.Yield(blk, str)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		if b := str.basic(); b != nil {
+			b.frozen = true
+		}
+		return str
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_plain_string?", func(mrb *MrbState, _ Value) Value {
+		return BoolValue(mrb.ClassOf(mrb.GetArgsFirst()) == mrb.stringClass)
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_frozen_string_copy", func(mrb *MrbState, _ Value) Value {
+		str := mrb.GetArgsFirst()
+		if str.Type() != MrbTTString {
+			return str
+		}
+		cp := mrb.StrNewBytes(str.str().b)
+		cp.basic().frozen = true
+		return cp
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_debug_fstring", func(mrb *MrbState, _ Value) Value {
+		str := mrb.GetArgsFirst()
+		if b := str.basic(); b != nil {
+			b.frozen = true
+		}
+		return str
+	}, ArgsReq(2))
 	mrb.DefineClassMethodV(k, "__oruby_kwsplat", func(mrb *MrbState, _ Value) Value {
 		obj := mrb.GetArgsFirst()
 		if obj.Type() == MrbTTHash {
@@ -472,11 +817,10 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 	return mrb.RaiseValue(ex)
 }
 
-func kernelBlockGiven(mrb *MrbState, self Value) Value {
-	// the block of the frame that called block_given?
+func callerBlock(mrb *MrbState) Value {
 	c := mrb.c
 	if c.ci < 1 {
-		return falseValue
+		return nilValue
 	}
 	caller := c.cis[c.ci-1]
 	// a block's frame asks about its home method's block
@@ -495,11 +839,13 @@ func kernelBlockGiven(mrb *MrbState, self Value) Value {
 		}
 	}
 	if caller.proc == nil || caller.proc.irep == nil {
-		return falseValue
+		return nilValue
 	}
-	// after OP_ENTER, n/kw describe the laid-out frame, so ci_bidx is the
-	// block's register
-	return BoolValue(!c.stack[caller.base+ciBidx(caller)].IsNil())
+	return c.stack[caller.base+ciBidx(caller)]
+}
+
+func kernelBlockGiven(mrb *MrbState, self Value) Value {
+	return BoolValue(!callerBlock(mrb).IsNil())
 }
 
 func kernelLoop(mrb *MrbState, self Value) Value {
@@ -520,7 +866,10 @@ func kernelLoop(mrb *MrbState, self Value) Value {
 
 func kernelLambda(mrb *MrbState, self Value) Value {
 	blk := mrb.GetArgsBlock()
-	if blk.IsNil() {
+	if blk.Type() != MrbTTProc {
+		blk = callerBlock(mrb)
+	}
+	if blk.Type() != MrbTTProc {
 		return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 	}
 	return blk

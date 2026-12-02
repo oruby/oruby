@@ -8,10 +8,18 @@ func (mrb *MrbState) initProc() {
 	mrb.DefineClassMethodV(pc, "new", func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
 		if blk.Type() != MrbTTProc {
+			blk = callerBlock(mrb)
+		}
+		if blk.Type() != MrbTTProc {
 			return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 		}
 		return blk
 	}, ArgsAny())
+	sc := mrb.singletonClassOf(&pc.RBasic)
+	newSym := mrb.Intern("new")
+	m := sc.mt.m[newSym]
+	m.needsFrame = true
+	mrb.DefineMethodRaw(sc, newSym, m)
 	call := func(mrb *MrbState, self Value) Value {
 		if self.Type() != MrbTTProc {
 			return mrb.Raise(mrb.typeError, "wrong argument type (expected Proc)")

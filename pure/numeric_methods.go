@@ -10,6 +10,37 @@ import (
 )
 
 func (mrb *MrbState) initNumeric() {
+	mrb.DefineMethodV(mrb.comparableModule, "clamp", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		var lo, hi Value
+		if len(args) == 1 && args[0].Type() == MrbTTRange {
+			r := args[0].rng()
+			lo, hi = r.beg, r.end
+		} else if len(args) == 2 {
+			lo, hi = args[0], args[1]
+		} else {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..2)", len(args))
+		}
+		if !lo.IsNil() {
+			c, err := mrb.Funcall(self, "<=>", lo)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if c.IsInt() && c.Int() < 0 {
+				return lo
+			}
+		}
+		if !hi.IsNil() {
+			c, err := mrb.Funcall(self, "<=>", hi)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if c.IsInt() && c.Int() > 0 {
+				return hi
+			}
+		}
+		return self
+	}, ArgsArg(1, 1))
 	ic, fc, nc := mrb.integerClass, mrb.floatClass, mrb.numericClass
 	for _, op := range []Opcode{OpADD, OpSUB, OpMUL, OpDIV} {
 		op := op
@@ -73,6 +104,7 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(ic, "to_s", intToS, ArgsOpt(1))
 	mrb.DefineMethodV(ic, "inspect", intToS, ArgsOpt(1))
 	mrb.DefineMethodV(ic, "to_i", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(ic, "to_int", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(ic, "to_f", func(mrb *MrbState, self Value) Value {
 		f, _ := new(big.Float).SetInt(toBig(self)).Float64()
 		return FloatValue(f)
@@ -113,6 +145,10 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(ic, "even?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 0) }, ArgsNone())
 	mrb.DefineMethodV(ic, "odd?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 1) }, ArgsNone())
 	mrb.DefineMethodV(ic, "zero?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsInt() && self.Int() == 0) }, ArgsNone())
+	mrb.DefineMethodV(ic, "positive?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsInt() && self.Int() > 0) }, ArgsNone())
+	mrb.DefineMethodV(ic, "negative?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsInt() && self.Int() < 0) }, ArgsNone())
+	mrb.DefineMethodV(fc, "positive?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsFloat() && self.Float() > 0) }, ArgsNone())
+	mrb.DefineMethodV(fc, "negative?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsFloat() && self.Float() < 0) }, ArgsNone())
 	mrb.DefineMethodV(ic, "abs", func(mrb *MrbState, self Value) Value {
 		return mrb.bigValue(new(big.Int).Abs(toBig(self)))
 	}, ArgsNone())

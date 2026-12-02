@@ -27,6 +27,9 @@ func (mrb *MrbState) initException() {
 		}
 		return self
 	}, ArgsOpt(1))
+	mrb.DefineMethodV(ec, "cause", func(mrb *MrbState, self Value) Value {
+		return mrb.GetIV(self, "@cause")
+	}, ArgsNone())
 	msg := func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew(mrb.excMessage(self))
 	}
@@ -47,6 +50,20 @@ func (mrb *MrbState) initException() {
 		return mrb.StrNew("#<" + cls + ": " + m + ">")
 	}, ArgsNone())
 	mrb.DefineMethodV(ec, "backtrace", func(mrb *MrbState, self Value) Value { return self.exc().backtrace }, ArgsNone())
+	mrb.DefineMethodV(ec, "set_backtrace", func(mrb *MrbState, self Value) Value {
+		bt := mrb.GetArgsFirst()
+		switch {
+		case bt.IsNil():
+			self.exc().backtrace = nilValue
+		case bt.Type() == MrbTTString:
+			self.exc().backtrace = mrb.AryNewFromValues(bt)
+		case bt.Type() == MrbTTArray:
+			self.exc().backtrace = bt
+		default:
+			return mrb.Raise(mrb.typeError, "backtrace must be Array of String")
+		}
+		return self.exc().backtrace
+	}, ArgsReq(1))
 	mrb.DefineMethodV(ec, "full_message", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew(mrb.excMessage(self) + " (" + mrb.ClassName(mrb.ObjClass(self)) + ")")
 	}, ArgsAny())

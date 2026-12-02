@@ -1,4 +1,4 @@
-//go:build darwin || linux || freebsd
+//go:build (darwin || linux || freebsd) && !oruby_pure
 
 // Package socket implements Ruby's socket library on top of Go syscall and
 // net packages. Sockets are IO objects over plain file descriptors; this file

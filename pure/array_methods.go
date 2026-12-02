@@ -166,6 +166,13 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "last", func(mrb *MrbState, self Value) Value { return aryFirstLast(mrb, self, true) }, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "each", func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
 		for i := 0; i < len(self.ary().a); i++ {
 			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i]); !ok {
 				return nilValue
@@ -173,6 +180,98 @@ func (mrb *MrbState) initArray() {
 		}
 		return self
 	}, ArgsNone())
+	mrb.DefineMethodV(ac, "reverse_each", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("reverse_each")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		for i := len(self.ary().a) - 1; i >= 0; i-- {
+			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i]); !ok {
+				return nilValue
+			}
+		}
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "__case_eqq", func(mrb *MrbState, self Value) Value {
+		target := mrb.GetArgsFirst()
+		for _, elem := range self.ary().a {
+			res, err := mrb.Funcall(elem, "===", target)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if res.Truthy() {
+				return trueValue
+			}
+		}
+		return falseValue
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "zip", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		blk := mrb.GetArgsBlock()
+		others := make([][]Value, len(args))
+		for i, a := range args {
+			if a.Type() == MrbTTArray {
+				others[i] = a.ary().a
+				continue
+			}
+			var conv Value
+			if mrb.RespondTo(a, mrb.Intern("to_ary")) {
+				v, err := mrb.Funcall(a, "to_ary")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				conv = v
+			} else if mrb.RespondTo(a, mrb.Intern("to_a")) {
+				v, err := mrb.Funcall(a, "to_a")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				conv = v
+			} else {
+				return mrb.Raise(mrb.typeError, "wrong argument type (must respond to to_ary or to_a)")
+			}
+			if conv.Type() != MrbTTArray {
+				return mrb.Raise(mrb.typeError, "to_ary/to_a must return Array")
+			}
+			others[i] = conv.ary().a
+		}
+		src := self.ary().a
+		if blk.Type() == MrbTTProc {
+			for i, v := range src {
+				row := make([]Value, 1+len(others))
+				row[0] = v
+				for j, o := range others {
+					if i < len(o) {
+						row[1+j] = o[i]
+					} else {
+						row[1+j] = nilValue
+					}
+				}
+				if _, ok := mrb.yieldOrRaise(blk, mrb.aryValue(row)); !ok {
+					return nilValue
+				}
+			}
+			return nilValue
+		}
+		out := make([]Value, len(src))
+		for i, v := range src {
+			row := make([]Value, 1+len(others))
+			row[0] = v
+			for j, o := range others {
+				if i < len(o) {
+					row[1+j] = o[i]
+				} else {
+					row[1+j] = nilValue
+				}
+			}
+			out[i] = mrb.aryValue(row)
+		}
+		return mrb.aryValue(out)
+	}, ArgsAny())
 	mrb.DefineMethodV(ac, "each_with_index", func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
 		for i := 0; i < len(self.ary().a); i++ {
@@ -315,6 +414,240 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "inspect", inspect, ArgsNone())
 	mrb.DefineMethodV(ac, "to_s", inspect, ArgsNone())
 	mrb.DefineMethodV(ac, "to_a", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(ac, "to_h", func(mrb *MrbState, self Value) Value {
+		h := mrb.HashNew()
+		blk := mrb.GetArgsBlock()
+		for _, elem := range self.ary().a {
+			pair := elem
+			if !blk.IsNil() {
+				var err error
+				pair, err = mrb.Yield(blk, elem)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			pv, err := mrb.convertType(pair, MrbTTArray, "Array", "to_ary")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			pa := pv.ary().a
+			if len(pa) != 2 {
+				return mrb.Raisef(mrb.argumentError, "wrong array length (expected 2, was %d)", len(pa))
+			}
+			mrb.HashSet(h, pa[0], pa[1])
+		}
+		return h
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.enumerableModule, "entries", func(mrb *MrbState, self Value) Value {
+		var out []Value
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			args := mrb.GetArgs()
+			if len(args) == 1 {
+				out = append(out, args[0])
+			} else {
+				out = append(out, mrb.aryValue(args))
+			}
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), mrb.GetArgs(), cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.aryValue(out)
+	}, ArgsAny())
+	mrb.DefineMethodV(mrb.enumerableModule, "group_by", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("group_by")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		h := mrb.HashNew()
+		rh := h.hash()
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			args := mrb.GetArgs()
+			var item Value
+			if len(args) == 1 {
+				item = args[0]
+			} else {
+				item = mrb.aryValue(args)
+			}
+			key, err := mrb.Yield(blk, args...)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			bucket, ok := rh.get(mrb, key)
+			if !ok {
+				bucket = mrb.AryNew()
+				rh.set(mrb, key, bucket)
+			}
+			bucket.ary().a = append(bucket.ary().a, item)
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return h
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.enumerableModule, "each_with_object", func(mrb *MrbState, self Value) Value {
+		memo := mrb.GetArgsFirst()
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each_with_object")), memo)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			args := mrb.GetArgs()
+			var item Value
+			if len(args) == 1 {
+				item = args[0]
+			} else {
+				item = mrb.aryValue(args)
+			}
+			if _, err := mrb.Yield(blk, item, memo); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return memo
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "none?", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		blk := mrb.GetArgsBlock()
+		for _, v := range self.ary().a {
+			var match bool
+			if len(args) > 0 {
+				r, err := mrb.Funcall(args[0], "===", v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				match = r.Truthy()
+			} else if !blk.IsNil() {
+				r, err := mrb.Yield(blk, v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				match = r.Truthy()
+			} else {
+				match = v.Truthy()
+			}
+			if match {
+				return falseValue
+			}
+		}
+		return trueValue
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "all?", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		blk := mrb.GetArgsBlock()
+		for _, v := range self.ary().a {
+			var match bool
+			if len(args) > 0 {
+				r, err := mrb.Funcall(args[0], "===", v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				match = r.Truthy()
+			} else if !blk.IsNil() {
+				r, err := mrb.Yield(blk, v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				match = r.Truthy()
+			} else {
+				match = v.Truthy()
+			}
+			if !match {
+				return falseValue
+			}
+		}
+		return trueValue
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "any?", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		blk := mrb.GetArgsBlock()
+		for _, v := range self.ary().a {
+			var match bool
+			if len(args) > 0 {
+				r, err := mrb.Funcall(args[0], "===", v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				match = r.Truthy()
+			} else if !blk.IsNil() {
+				r, err := mrb.Yield(blk, v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				match = r.Truthy()
+			} else {
+				match = v.Truthy()
+			}
+			if match {
+				return trueValue
+			}
+		}
+		return falseValue
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "product", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		lists := make([][]Value, 1+len(args))
+		lists[0] = self.ary().a
+		for i, a := range args {
+			av, err := mrb.convertType(a, MrbTTArray, "Array", "to_ary")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			lists[i+1] = av.ary().a
+		}
+		total := 1
+		for _, l := range lists {
+			total *= len(l)
+		}
+		blk := mrb.GetArgsBlock()
+		var res []Value
+		if blk.IsNil() {
+			res = make([]Value, 0, total)
+		}
+		if total > 0 {
+			idx := make([]int, len(lists))
+			for {
+				tuple := make([]Value, len(lists))
+				for i, l := range lists {
+					tuple[i] = l[idx[i]]
+				}
+				tv := mrb.aryValue(tuple)
+				if blk.IsNil() {
+					res = append(res, tv)
+				} else if _, err := mrb.Yield(blk, tv); err != nil {
+					return mrb.RaiseError(err)
+				}
+				pos := len(lists) - 1
+				for pos >= 0 {
+					idx[pos]++
+					if idx[pos] < len(lists[pos]) {
+						break
+					}
+					idx[pos] = 0
+					pos--
+				}
+				if pos < 0 {
+					break
+				}
+			}
+		}
+		if !blk.IsNil() {
+			return self
+		}
+		return mrb.aryValue(res)
+	}, ArgsAny())
 	mrb.DefineMethodV(ac, "==", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTArray {
@@ -334,6 +667,36 @@ func (mrb *MrbState) initArray() {
 			}
 		}
 		return trueValue
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "<=>", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.Type() != MrbTTArray {
+			return nilValue
+		}
+		x, y := self.ary().a, o.ary().a
+		n := len(x)
+		if len(y) < n {
+			n = len(y)
+		}
+		for i := 0; i < n; i++ {
+			v, err := mrb.Funcall(x[i], "<=>", y[i])
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if v.IsNil() {
+				return nilValue
+			}
+			if !v.IsInt() || v.Int() != 0 {
+				return v
+			}
+		}
+		if len(x) < len(y) {
+			return IntValue(-1)
+		}
+		if len(x) > len(y) {
+			return IntValue(1)
+		}
+		return IntValue(0)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "eql?", func(mrb *MrbState, self Value) Value { return BoolValue(mrb.eql(self, mrb.GetArgsFirst())) }, ArgsReq(1))
 	mrb.DefineMethodV(ac, "hash", func(mrb *MrbState, self Value) Value {
@@ -358,12 +721,325 @@ func (mrb *MrbState) initArray() {
 		}
 		return falseValue
 	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "filter_map", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		var out []Value
+		for _, v := range self.ary().a {
+			r, err := mrb.Yield(blk, v)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if r.Truthy() {
+				out = append(out, r)
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.enumerableModule, "filter_map", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		var out []Value
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			r, err := mrb.Yield(blk, mrb.GetArgs()...)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if r.Truthy() {
+				out = append(out, r)
+			}
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	flatAppend := func(mrb *MrbState, out *[]Value, r Value) error {
+		if r.Type() == MrbTTArray {
+			*out = append(*out, r.ary().a...)
+			return nil
+		}
+		if mrb.RespondTo(r, mrb.Intern("to_ary")) {
+			av, err := mrb.Funcall(r, "to_ary")
+			if err != nil {
+				return err
+			}
+			if !av.IsNil() && av.Type() == MrbTTArray {
+				*out = append(*out, av.ary().a...)
+				return nil
+			}
+		}
+		*out = append(*out, r)
+		return nil
+	}
+	mrb.DefineMethodV(ac, "flat_map", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		var out []Value
+		for _, v := range self.ary().a {
+			r, err := mrb.Yield(blk, v)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if err := flatAppend(mrb, &out, r); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.AliasMethod(ac, mrb.Intern("collect_concat"), mrb.Intern("flat_map"))
+	mrb.DefineMethodV(mrb.enumerableModule, "flat_map", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		var out []Value
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			r, err := mrb.Yield(blk, mrb.GetArgs()...)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if err := flatAppend(mrb, &out, r); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.AliasMethod(mrb.enumerableModule, mrb.Intern("collect_concat"), mrb.Intern("flat_map"))
+	mrb.DefineMethodV(mrb.enumerableModule, "to_h", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		h := mrb.HashNew()
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			args := mrb.GetArgs()
+			var item Value
+			if len(args) == 1 {
+				item = args[0]
+			} else {
+				item = mrb.aryValue(args)
+			}
+			pair := item
+			if !blk.IsNil() {
+				var err error
+				pair, err = mrb.Yield(blk, args...)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			pv, err := mrb.convertType(pair, MrbTTArray, "Array", "to_ary")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			pa := pv.ary().a
+			if len(pa) != 2 {
+				return mrb.Raisef(mrb.argumentError, "wrong element type (expected 2-element Array, got %d)", len(pa))
+			}
+			mrb.HashSet(h, pa[0], pa[1])
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return h
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.enumerableModule, "reverse_each", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("reverse_each")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		ary, err := mrb.Funcall(self, "to_a")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		elems := ary.ary().a
+		for i := len(elems) - 1; i >= 0; i-- {
+			if _, ok := mrb.yieldOrRaise(blk, elems[i]); !ok {
+				return nilValue
+			}
+		}
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.enumerableModule, "first", func(mrb *MrbState, self Value) Value {
+		ary, err := mrb.Funcall(self, "to_a")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return aryFirstLast(mrb, ary, false)
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(mrb.enumerableModule, "one?", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		blk := mrb.GetArgsBlock()
+		count := 0
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			ea := mrb.GetArgs()
+			var item Value
+			if len(ea) == 1 {
+				item = ea[0]
+			} else {
+				item = mrb.aryValue(ea)
+			}
+			var match bool
+			if len(args) > 0 {
+				r, err := mrb.Funcall(args[0], "===", item)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				match = r.Truthy()
+			} else if blk.Type() == MrbTTProc {
+				r, err := mrb.Yield(blk, ea...)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				match = r.Truthy()
+			} else {
+				match = item.Truthy()
+			}
+			if match {
+				count++
+			}
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(count == 1)
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(mrb.enumerableModule, "sort_by", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("sort_by")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		type pair struct {
+			key  Value
+			item Value
+		}
+		var pairs []pair
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			ea := mrb.GetArgs()
+			var item Value
+			if len(ea) == 1 {
+				item = ea[0]
+			} else {
+				item = mrb.aryValue(ea)
+			}
+			k, err := mrb.Yield(blk, ea...)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			pairs = append(pairs, pair{key: k, item: item})
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		var sortErr error
+		sort.SliceStable(pairs, func(i, j int) bool {
+			if sortErr != nil {
+				return false
+			}
+			cmp, err := mrb.Funcall(pairs[i].key, "<=>", pairs[j].key)
+			if err != nil {
+				sortErr = err
+				return false
+			}
+			if cmp.IsNil() {
+				sortErr = mrb.errorf(mrb.argumentError, "comparison failed")
+				return false
+			}
+			return cmp.Int() < 0
+		})
+		if sortErr != nil {
+			return mrb.RaiseError(sortErr)
+		}
+		out := make([]Value, len(pairs))
+		for i, p := range pairs {
+			out[i] = p.item
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
 	mrb.DefineMethodV(ac, "+", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTArray {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Array", mrb.typeNameForError(o))
 		}
 		return mrb.aryValue(append(append([]Value(nil), self.ary().a...), o.ary().a...))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "|", func(mrb *MrbState, self Value) Value {
+		ov, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTArray, "Array", "to_ary")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		seen := mrb.HashNew().hash()
+		var out []Value
+		for _, slice := range [][]Value{self.ary().a, ov.ary().a} {
+			for _, v := range slice {
+				if _, ok := seen.get(mrb, v); !ok {
+					seen.set(mrb, v, TrueValue())
+					out = append(out, v)
+				}
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "&", func(mrb *MrbState, self Value) Value {
+		ov, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTArray, "Array", "to_ary")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		other := mrb.HashNew().hash()
+		for _, v := range ov.ary().a {
+			other.set(mrb, v, TrueValue())
+		}
+		seen := mrb.HashNew().hash()
+		var out []Value
+		for _, v := range self.ary().a {
+			if _, ok := other.get(mrb, v); ok {
+				if _, dup := seen.get(mrb, v); !dup {
+					seen.set(mrb, v, TrueValue())
+					out = append(out, v)
+				}
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "-", func(mrb *MrbState, self Value) Value {
+		ov, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTArray, "Array", "to_ary")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		excl := mrb.HashNew().hash()
+		for _, v := range ov.ary().a {
+			excl.set(mrb, v, TrueValue())
+		}
+		var out []Value
+		for _, v := range self.ary().a {
+			if _, ok := excl.get(mrb, v); !ok {
+				out = append(out, v)
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "intersect?", func(mrb *MrbState, self Value) Value {
+		ov, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTArray, "Array", "to_ary")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		other := mrb.HashNew().hash()
+		for _, v := range ov.ary().a {
+			other.set(mrb, v, TrueValue())
+		}
+		for _, v := range self.ary().a {
+			if _, ok := other.get(mrb, v); ok {
+				return trueValue
+			}
+		}
+		return falseValue
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "reverse", func(mrb *MrbState, self Value) Value {
 		a := self.ary().a
@@ -518,6 +1194,81 @@ func (mrb *MrbState) initArray() {
 		}
 		return nilValue
 	}, ArgsReq(1))
+	aryFilterInPlace := func(keep bool, returnNilIfUnchanged bool) func(*MrbState, Value) Value {
+		return func(mrb *MrbState, self Value) Value {
+			if err := mrb.CheckFrozen(self); err != nil {
+				return mrb.RaiseError(err)
+			}
+			blk := mrb.GetArgsBlock()
+			ary := self.ary()
+			out := ary.a[:0]
+			changed := false
+			for _, v := range ary.a {
+				r, err := mrb.Yield(blk, v)
+				if err != nil {
+					ary.a = append(out, ary.a[len(out):]...)
+					return mrb.RaiseError(err)
+				}
+				if r.Truthy() == keep {
+					out = append(out, v)
+				} else {
+					changed = true
+				}
+			}
+			ary.a = out
+			if returnNilIfUnchanged && !changed {
+				return nilValue
+			}
+			return self
+		}
+	}
+	mrb.DefineMethodV(ac, "reject!", aryFilterInPlace(false, true), ArgsNone())
+	mrb.DefineMethodV(ac, "delete_if", aryFilterInPlace(false, false), ArgsNone())
+	mrb.DefineMethodV(ac, "select!", aryFilterInPlace(true, true), ArgsNone())
+	mrb.DefineMethodV(ac, "keep_if", aryFilterInPlace(true, false), ArgsNone())
+	aryUniq := func(mrb *MrbState, items []Value, blk Value) ([]Value, bool, error) {
+		seen := mrb.HashNew().hash()
+		out := make([]Value, 0, len(items))
+		changed := false
+		for _, v := range items {
+			key := v
+			if !blk.IsNil() {
+				var err error
+				key, err = mrb.Yield(blk, v)
+				if err != nil {
+					return nil, false, err
+				}
+			}
+			if _, ok := seen.get(mrb, key); !ok {
+				seen.set(mrb, key, TrueValue())
+				out = append(out, v)
+			} else {
+				changed = true
+			}
+		}
+		return out, changed, nil
+	}
+	mrb.DefineMethodV(ac, "uniq", func(mrb *MrbState, self Value) Value {
+		out, _, err := aryUniq(mrb, self.ary().a, mrb.GetArgsBlock())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "uniq!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		out, changed, err := aryUniq(mrb, self.ary().a, mrb.GetArgsBlock())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !changed {
+			return nilValue
+		}
+		self.ary().a = out
+		return self
+	}, ArgsNone())
 	mrb.DefineMethodV(ac, "__svalue", func(mrb *MrbState, self Value) Value {
 		return arySvalue(self)
 	}, ArgsNone())

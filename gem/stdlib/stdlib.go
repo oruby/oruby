@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 // Package stdlib registers ORuby's standard-library providers, including
 // libraries implemented in Go, Ruby sources, and other ORuby gems.
 package stdlib

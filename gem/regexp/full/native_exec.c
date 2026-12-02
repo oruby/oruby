@@ -1,3 +1,5 @@
+//go:build cgo && !oruby_pure
+
 #include "native.h"
 #include <time.h>
 #ifdef _WIN32

@@ -53,6 +53,7 @@ func (mrb *MrbState) initCore() {
 	mrb.scriptError = mrb.DefineClass("ScriptError", mrb.exceptionClass)
 	mrb.loadError = mrb.DefineClass("LoadError", mrb.scriptError)
 	mrb.notImpError = mrb.DefineClass("NotImplementedError", mrb.scriptError)
+	mrb.DefineClass("SyntaxError", mrb.scriptError)
 	mrb.DefineClass("NoMemoryError", mrb.exceptionClass)
 	mrb.DefineClass("SystemExit", mrb.exceptionClass)
 	mrb.standardError = mrb.DefineClass("StandardError", mrb.exceptionClass)
@@ -112,8 +113,124 @@ func (mrb *MrbState) initCore() {
 	mrb.initHash()
 	mrb.initRange()
 	mrb.initSet()
+	mrb.initEnumerator()
 	mrb.initProc()
+	mrb.initMethodObject()
 	mrb.initProcess()
 	mrb.initMath()
+	mrb.initGC()
+	mrb.initObjectSpace()
 	mrb.bopRedefined = false
+}
+
+func (mrb *MrbState) initObjectSpace() {
+	osMod := mrb.DefineModule("ObjectSpace")
+	osMod.DefineClassMethodV("define_finalizer", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsAny())
+	osMod.DefineClassMethodV("undefine_finalizer", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsReq(1))
+
+	type weakEntry struct{ k, v Value }
+	type weakMap struct {
+		m map[int64]weakEntry
+	}
+	getWM := func(self Value) *weakMap {
+		w, _ := mrb.DataGetInterface(self).(*weakMap)
+		if w == nil {
+			w = &weakMap{m: map[int64]weakEntry{}}
+			mrb.DataSetInterface(self, w)
+		}
+		return w
+	}
+	defineWeakMap := func(name string) {
+		cls := mrb.DefineClassUnder(osMod, name, mrb.objectClass)
+		MrbSetInstanceTT(cls, MrbTTCData)
+		cls.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
+			mrb.DataSetInterface(self, &weakMap{m: map[int64]weakEntry{}})
+			return self
+		}, ArgsNone())
+		cls.DefineMethodV("[]", func(mrb *MrbState, self Value) Value {
+			k := mrb.GetArgsFirst()
+			if e, ok := getWM(self).m[objID(mrb, k).Int()]; ok {
+				return e.v
+			}
+			return nilValue
+		}, ArgsReq(1))
+		cls.DefineMethodV("[]=", func(mrb *MrbState, self Value) Value {
+			k, v := mrb.GetArgs2()
+			getWM(self).m[objID(mrb, k).Int()] = weakEntry{k: k, v: v}
+			return v
+		}, ArgsReq(2))
+		keyP := func(mrb *MrbState, self Value) Value {
+			k := mrb.GetArgsFirst()
+			_, ok := getWM(self).m[objID(mrb, k).Int()]
+			return BoolValue(ok)
+		}
+		cls.DefineMethodV("key?", keyP, ArgsReq(1))
+		cls.DefineMethodV("include?", keyP, ArgsReq(1))
+		cls.DefineMethodV("member?", keyP, ArgsReq(1))
+		cls.DefineMethodV("delete", func(mrb *MrbState, self Value) Value {
+			k := mrb.GetArgsFirst()
+			id := objID(mrb, k).Int()
+			w := getWM(self)
+			if e, ok := w.m[id]; ok {
+				delete(w.m, id)
+				return e.v
+			}
+			return nilValue
+		}, ArgsReq(1))
+		cls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
+			return IntValue(int64(len(getWM(self).m)))
+		}, ArgsNone())
+		mrb.AliasMethod(cls, mrb.Intern("length"), mrb.Intern("size"))
+		cls.DefineMethodV("keys", func(mrb *MrbState, self Value) Value {
+			w := getWM(self)
+			out := make([]Value, 0, len(w.m))
+			for _, e := range w.m {
+				out = append(out, e.k)
+			}
+			return mrb.aryValue(out)
+		}, ArgsNone())
+		cls.DefineMethodV("values", func(mrb *MrbState, self Value) Value {
+			w := getWM(self)
+			out := make([]Value, 0, len(w.m))
+			for _, e := range w.m {
+				out = append(out, e.v)
+			}
+			return mrb.aryValue(out)
+		}, ArgsNone())
+		cls.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
+			blk := mrb.GetArgsBlock()
+			for _, e := range getWM(self).m {
+				if _, err := mrb.Yield(blk, e.k, e.v); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return self
+		}, ArgsNone())
+	}
+	defineWeakMap("WeakMap")
+	defineWeakMap("WeakKeyMap")
+}
+
+func (mrb *MrbState) initGC() {
+	gc := mrb.DefineModule("GC")
+	gc.DefineClassMethodV("start", func(mrb *MrbState, _ Value) Value {
+		runtime.GC()
+		return nilValue
+	}, ArgsAny())
+	gc.DefineClassMethodV("enable", func(mrb *MrbState, _ Value) Value { return falseValue }, ArgsNone())
+	gc.DefineClassMethodV("disable", func(mrb *MrbState, _ Value) Value { return falseValue }, ArgsNone())
+	gc.DefineClassMethodV("compact", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsNone())
+	gc.DefineClassMethodV("count", func(mrb *MrbState, _ Value) Value {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return IntValue(int64(ms.NumGC))
+	}, ArgsNone())
+	gc.DefineClassMethodV("stat", func(mrb *MrbState, _ Value) Value {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		h := mrb.HashNew()
+		mrb.HashSet(h, SymbolValue(mrb.Intern("count")), IntValue(int64(ms.NumGC)))
+		mrb.HashSet(h, SymbolValue(mrb.Intern("heap_live_slots")), IntValue(int64(ms.HeapObjects)))
+		return h
+	}, ArgsOpt(1))
 }

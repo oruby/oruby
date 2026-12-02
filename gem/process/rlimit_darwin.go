@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package process
 
 import "golang.org/x/sys/unix"

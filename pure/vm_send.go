@@ -199,7 +199,10 @@ func (mrb *MrbState) callGo(fn MrbFuncV, self Value) (res Value) {
 func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
 	argc := mrb.ciArgc(ci)
 	if ci.kw && aspec.key() == 0 && aspec.kdict() == 0 {
-		argc++
+		kw := mrb.c.stack[ci.base+ciBidx(ci)-1]
+		if kw.Type() != MrbTTHash || kw.hash().size() > 0 {
+			argc++
+		}
 	}
 	lo := aspec.req() + aspec.post()
 	hi := lo + aspec.opt()
@@ -336,6 +339,10 @@ func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *Ca
 		vis = VisPrivate
 	}
 	if mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing {
+		vis = VisPrivate
+	}
+	if target.moduleFunc {
+		mrb.DefineMethodRaw(mrb.singletonClassOf(&target.RBasic), mid, Method{Proc: p, Vis: VisPublic})
 		vis = VisPrivate
 	}
 	mrb.DefineMethodRaw(target, mid, Method{Proc: p, Vis: vis})

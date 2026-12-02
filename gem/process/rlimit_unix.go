@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !oruby_pure
 
 package process
 

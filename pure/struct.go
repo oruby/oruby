@@ -23,6 +23,7 @@ func (mrb *MrbState) initStruct() {
 		}
 
 		sub := mrb.newClass(sc)
+		mrb.DefineMethodRaw(mrb.singletonClassOf(&sub.RBasic), mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, needsFrame: true})
 		if className != "" {
 			mrb.ConstSet(sc, mrb.Intern(className), sub.Value())
 		}

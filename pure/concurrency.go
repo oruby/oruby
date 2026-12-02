@@ -14,7 +14,10 @@ func registerConcurrencyGems() {
 			// Core Thread, Mutex, Queue, SizedQueue are initialized in Open().
 			return nil
 		})
-		LazyGem("monitor", initMonitorGem)
+		LazyGem("monitor", func(mrb *MrbState) any {
+			// Monitor and MonitorMixin are initialized in Open() like MRI 4.0.
+			return nil
+		})
 		LazyGem("concurrent-ruby", initConcurrentRubyGem)
 		for _, alias := range []string{
 			"concurrent",
@@ -54,6 +57,7 @@ type pureRWLock struct {
 
 func (mrb *MrbState) initConcurrency() {
 	registerConcurrencyGems()
+	initMonitorGem(mrb)
 
 	threadErr := mrb.DefineClass("ThreadError", mrb.standardError)
 
@@ -129,6 +133,12 @@ func (mrb *MrbState) initConcurrency() {
 
 	threadCls.DefineMethodV("alive?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(mrb.GetIV(self, "@__alive").Truthy())
+	}, ArgsNone())
+	threadCls.DefineMethodV("status", func(mrb *MrbState, self Value) Value {
+		if mrb.GetIV(self, "@__alive").Truthy() {
+			return mrb.StringValue("run")
+		}
+		return FalseValue()
 	}, ArgsNone())
 	threadCls.DefineMethodV("join", func(mrb *MrbState, self Value) Value { return self }, ArgsOpt(1))
 	threadCls.DefineMethodV("kill", func(mrb *MrbState, self Value) Value {
@@ -460,10 +470,25 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 	}
 	mapCls.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
 		_ = mrb.SetIV(self, "@__h", mrb.HashNew())
+		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+			_ = mrb.SetIV(self, "@__def", blk)
+		}
 		return self
 	}, ArgsOpt(1))
 	mapCls.DefineMethodV("[]", func(mrb *MrbState, self Value) Value {
-		return mrb.HashGet(getMapHash(mrb, self), mrb.GetArgsFirst())
+		k := mrb.GetArgsFirst()
+		h := getMapHash(mrb, self)
+		if v, ok := h.hash().get(mrb, k); ok {
+			return v
+		}
+		if def := mrb.GetIV(self, "@__def"); !def.IsNil() {
+			v, err := mrb.Yield(def, self, k)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		return nilValue
 	}, ArgsReq(1))
 	mrb.AliasMethod(mapCls, mrb.Intern("get"), mrb.Intern("[]"))
 	mapCls.DefineMethodV("[]=", func(mrb *MrbState, self Value) Value {
