@@ -7,6 +7,22 @@ import "strings"
 
 const hashFlagRuby2Kw = 16
 
+// mappedKey is k's entry in mapping (nil: none).
+func mappedKey(mrb *MrbState, mapping *RHash, k Value) (Value, bool) {
+	if mapping == nil {
+		return nilValue, false
+	}
+	return mapping.get(mrb, k)
+}
+
+// transformKeysMapping is the Hash argument of transform_keys(!), or nil.
+func transformKeysMapping(mrb *MrbState) *RHash {
+	if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTHash {
+		return a[0].hash()
+	}
+	return nil
+}
+
 func (mrb *MrbState) initHash() {
 	hc := mrb.hashClass
 	mrb.DefineClassMethodV(hc, "ruby2_keywords_hash", func(mrb *MrbState, _ Value) Value {
@@ -178,7 +194,7 @@ func (mrb *MrbState) initHash() {
 		if len(a) > 1 {
 			return a[1]
 		}
-		if b := mrb.GetArgsBlock(); !b.IsNil() {
+		if b := mrb.iterBlock(); !b.IsNil() {
 			v, _ := mrb.yieldOrRaise(b, a[0])
 			return v
 		}
@@ -294,12 +310,12 @@ func (mrb *MrbState) initHash() {
 		return self
 	}
 	mrb.DefineMethodV(hc, "merge!", func(mrb *MrbState, self Value) Value {
-		return hashMergeInto(mrb, self, mrb.GetArgs(), mrb.GetArgsBlock())
+		return hashMergeInto(mrb, self, mrb.GetArgs(), mrb.iterBlock())
 	}, ArgsAny())
 	mrb.AliasMethod(hc, mrb.Intern("update"), mrb.Intern("merge!"))
 	mrb.DefineMethodV(hc, "merge", func(mrb *MrbState, self Value) Value {
 		dup := mrb.hashDup(self)
-		return hashMergeInto(mrb, dup, mrb.GetArgs(), mrb.GetArgsBlock())
+		return hashMergeInto(mrb, dup, mrb.GetArgs(), mrb.iterBlock())
 	}, ArgsAny())
 	mrb.DefineMethodV(hc, "replace", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
@@ -377,12 +393,15 @@ func (mrb *MrbState) initHash() {
 		return nh
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "transform_keys", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
+		mapping := transformKeysMapping(mrb)
 		nh := mrb.HashNew()
 		var err error
 		self.hash().each(func(k, v Value) bool {
 			nk := k
-			if !blk.IsNil() {
+			if m, ok := mappedKey(mrb, mapping, k); ok {
+				nk = m // a mapping (Ruby 3.0) wins over the block
+			} else if !blk.IsNil() {
 				nk, err = mrb.Yield(blk, k)
 				if err != nil {
 					return false
@@ -400,12 +419,15 @@ func (mrb *MrbState) initHash() {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
+		mapping := transformKeysMapping(mrb)
 		var keys, vals []Value
 		var err error
 		self.hash().each(func(k, v Value) bool {
 			nk := k
-			if !blk.IsNil() {
+			if m, ok := mappedKey(mrb, mapping, k); ok {
+				nk = m // a mapping (Ruby 3.0) wins over the block
+			} else if !blk.IsNil() {
 				nk, err = mrb.Yield(blk, k)
 				if err != nil {
 					return false
@@ -426,7 +448,7 @@ func (mrb *MrbState) initHash() {
 		return self
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(hc, "transform_values", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		nh := mrb.HashNew()
 		var err error
 		self.hash().each(func(k, v Value) bool {
@@ -449,7 +471,7 @@ func (mrb *MrbState) initHash() {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		var err error
 		h := self.hash()
 		h.each(func(k, v Value) bool {
@@ -472,7 +494,7 @@ func (mrb *MrbState) initHash() {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		if blk.Type() != MrbTTProc {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern(name)))
 			if err != nil {
@@ -518,7 +540,7 @@ func (mrb *MrbState) initHash() {
 		return hashFilterInPlace(mrb, self, "reject!", false, true)
 	}, ArgsNone())
 	each := func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		var err error
 		self.hash().each(func(k, v Value) bool {
 			_, err = mrb.Yield(blk, mrb.aryValue([]Value{k, v}))

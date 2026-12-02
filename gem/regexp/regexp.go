@@ -570,17 +570,18 @@ func regexHash(mrb *rt.MrbState, self rt.Value) rt.Value {
 	return rt.MrbFixnumValue(h ^ ivOptions(mrb, self)&(IgnoreCase|Extended|Multiline))
 }
 
+// regexMatchOperator is Regexp#=~: the match position, $~ left pending.
 func regexMatchOperator(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	ret := regexMatch(mrb, self)
-	if ret.Value().IsNil() || ret.Value().Type() != rt.MrbTTCData {
+	regx, s, subjectValue, enc, pos, ret, done := regexMatchArgs(mrb, self, mrb.GetArgs())
+	if done {
 		return ret
 	}
-	data, ok := mrb.Data(ret.Value()).(*MatchData)
-	if !ok {
+	mdEnc := matchDataEnc(mrb, subjectValue, enc)
+	result, ret, ok := matchLazy(mrb, pendingMatch{re: regx, s: s, enc: mdEnc, regexp: self, hasRegexp: true}, pos, enc)
+	if !ok || result == nil {
 		return ret
 	}
-	idx := data.byteBegin(0)
-	return rt.MrbFixnumValue(regexpCharIndex(data.s, idx, data.enc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, result[0], mdEnc))
 }
 
 // charIndex converts a byte offset to a character index
@@ -684,32 +685,49 @@ func subject(mrb *rt.MrbState, v rt.Value) (string, rt.Value, bool) {
 	return "", rt.Nil, false
 }
 
-func regexMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	args, block := mrb.GetArgsWithBlock()
+// regexMatchArgs parses the arguments of Regexp#match and #=~ (subject,
+// optional start position). done: ret is the method's result.
+func regexMatchArgs(mrb *rt.MrbState, self rt.Value, args rt.RArgs) (regx *Regexp, s string, subjectValue rt.Value, enc string, pos int, ret rt.MrbValue, done bool) {
 	if r, ok := mrb.Data(self).(*Regexp); !ok || r == nil {
-		return mrb.ETypeError().Raisef("uninitialized Regexp")
+		return nil, "", subjectValue, "", 0, mrb.ETypeError().Raisef("uninitialized Regexp"), true
 	}
 	s, subjectValue, ok := subject(mrb, args.Item(0))
 	if !ok {
 		if mrb.HasExc() {
-			return mrb.Exc().Value()
+			return nil, "", subjectValue, "", 0, mrb.Exc().Value(), true
 		}
 		setLastMatch(mrb, mrb.NilValue())
-		return mrb.NilValue()
+		return nil, "", subjectValue, "", 0, mrb.NilValue(), true
 	}
-	enc, ok := matchEncoding(mrb, self, subjectValue)
+	enc, ok = matchEncoding(mrb, self, subjectValue)
 	if !ok {
-		return mrb.Exc().Value()
+		return nil, "", subjectValue, "", 0, mrb.Exc().Value(), true
 	}
-	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
+	pos, ok = regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		setLastMatch(mrb, mrb.NilValue())
-		return mrb.NilValue()
+		return nil, "", subjectValue, "", 0, mrb.NilValue(), true
 	}
-
-	regx := regexpOf(mrb, self)
+	regx = regexpOf(mrb, self)
 	if regx == nil {
-		return mrb.Raise(mrb.ETypeError(), "uninitialized Regexp")
+		return nil, "", subjectValue, "", 0, mrb.Raise(mrb.ETypeError(), "uninitialized Regexp"), true
+	}
+	return regx, s, subjectValue, enc, pos, ret, false
+}
+
+// matchDataEnc is the encoding a MatchData of subject gets.
+func matchDataEnc(mrb *rt.MrbState, subjectValue rt.Value, enc string) string {
+	if subjectValue.IsString() && enc == "UTF-8" {
+		return encName(mrb, strEnc(mrb, subjectValue))
+	}
+	return enc
+}
+
+func regexMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	args, block := mrb.GetArgsWithBlock()
+	regx, s, subjectValue, enc, pos, ret, done := regexMatchArgs(mrb, self, args)
+	if done {
+		return ret
 	}
 	matchData := doMatch(mrb, regx, s, pos, enc)
 	if mrb.HasExc() {
@@ -717,9 +735,7 @@ func regexMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	if !matchData.Value().IsNil() && matchData.Value().Type() == rt.MrbTTCData {
 		_ = mrb.IVSet(matchData.Value(), mrb.Intern("@regexp"), self)
-		if subjectValue.IsString() && enc == "UTF-8" {
-			mrb.Data(matchData.Value()).(*MatchData).enc = encName(mrb, strEnc(mrb, subjectValue))
-		}
+		mrb.Data(matchData.Value()).(*MatchData).enc = matchDataEnc(mrb, subjectValue, enc)
 	}
 
 	if !block.IsNil() && !matchData.Value().IsNil() {
@@ -775,11 +791,11 @@ func regexCaseEq(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok {
 		return mrb.Exc().Value()
 	}
-	md := doMatch(mrb, regexpOf(mrb, self), s, 0, enc)
-	if mrb.HasExc() {
-		return mrb.Exc().Value()
+	result, ret, ok := matchLazy(mrb, pendingMatch{re: regexpOf(mrb, self), s: s, enc: enc}, 0, enc)
+	if !ok {
+		return ret
 	}
-	return rt.Bool(!md.Value().IsNil())
+	return rt.Bool(result != nil)
 }
 
 // regexEqualMatch is Regexp#match?: does not set $~

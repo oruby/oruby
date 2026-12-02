@@ -329,8 +329,379 @@ s = "lit".freeze
 r << (+s).frozen? << (+s).equal?(s) << (-s).equal?(s)
 u = +"x"
 r << (+u).equal?(u) << (-u).frozen? << (-u).equal?(u)
+d1, d2 = +"dyn", +"dyn"
+class SubS < String; end
+r << (-d1).equal?(-d2) << (-d1).equal?(-"dyn") << (-SubS.new("q")).frozen? << (-SubS.new("q")).class
+class SubA < Array; end
+iv = SubS.new("w")
+iv.instance_variable_set(:@t, 7)
+r << iv.dup.class << iv.dup.instance_variable_get(:@t) << SubA.new([1]).dup.class << ("\xff".b.dup.encoding == "\xff".b.encoding)
+class SB < String; def initialize_copy(o) = (super; @x = 1; self); end
+class AB < Array; def initialize_copy(o) = (super; @y = 2); end
+sb = SB.new("ab").dup
+r << sb << sb.instance_variable_get(:@x) << AB.new([1]).dup << AB.new([1]).dup.instance_variable_get(:@y)
+r << String.private_instance_methods(false).include?(:initialize_copy) << Object.private_instance_methods.include?(:initialize_copy)
+bstr = -"bin_test".b
+r << bstr.frozen? << bstr.encoding.name << (-"bin_test").encoding.name << :"bin_é".name.encoding.name
 p r
-`, "[true, Float, Integer, true, \"ab   \", \"xyxab\", \"ab\", \"..\u00e9\", \"ab1231\", \"zero width padding\", false, false, true, true, true, false]\n"},
+`, "[true, Float, Integer, true, \"ab   \", \"xyxab\", \"ab\", \"..\u00e9\", \"ab1231\", \"zero width padding\", false, false, true, true, true, false, true, true, true, SubS, SubS, 7, SubA, true, \"ab\", 1, [1], 2, true, true, true, \"ASCII-8BIT\", \"UTF-8\", \"UTF-8\"]\n"},
+	// argument layout without a copy of the arguments (vm_enter.go): rest
+	// and post parameters overlapping the registers they come from, empty
+	// and long rests, optionals before posts, packed (n=15) calls,
+	// keywords and auto-splatted block arguments
+	{"enter-args-in-place", `
+def rp(a, *r, b) = [a, r, b]
+def rp2(a, *r, b, c) = [a, r, b, c]
+def orp(a, o = :o, *r, b) = [a, o, r, b]
+def op(a, o = :o, p = :p, b) = [a, o, p, b]
+def rk(a, *r, b, k: 1) = [a, r, b, k]
+r = []
+r << rp(1, 2) << rp(1, 2, 3) << rp(1, 2, 3, 4, 5)
+r << rp2(1, 2, 3) << rp2(1, 2, 3, 4) << rp2(1, 2, 3, 4, 5, 6)
+r << orp(1, 2) << orp(1, 2, 3) << orp(1, 2, 3, 4) << orp(1, 2, 3, 4, 5)
+r << op(1, 2) << op(1, 2, 3) << op(1, 2, 3, 4)
+r << rk(1, 2) << rk(1, 2, 3, k: 9) << rk(1, 2, 3, 4)
+args = (1..16).to_a
+r << rp(*args) << orp(*args)
+r << [[1, 2, 3, 4]].map { |a, *m, z| [a, m, z] }
+r << [[1, 2]].map { |a, o = :o, *m, z| [a, o, m, z] }
+p r
+`, "[[1, [], 2], [1, [2], 3], [1, [2, 3, 4], 5], [1, [], 2, 3], [1, [2], 3, 4], [1, [2, 3, 4], 5, 6], [1, :o, [], 2], [1, 2, [], 3], [1, 2, [3], 4], [1, 2, [3, 4], 5], [1, :o, :p, 2], [1, 2, :p, 3], [1, 2, 3, 4], [1, [], 2, 1], [1, [2], 3, 9], [1, [2, 3], 4, 1], [1, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 16], [1, 2, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 16], [[1, [2, 3], 4]], [[1, :o, [], 2]]]\n"},
+	// Symbol#to_s/#name/#id2name and Module#name: the same frozen String
+	// each time (string.go fstring), as MRI 4.1's
+	{"name-fstrings", `
+module NmM; end
+p :abc.name.equal?(:abc.name), :abc.name.frozen?, :abc.name
+p String.name.frozen?, String.name.equal?(String.name), NmM.name, Class.new.name
+p :abc.to_s.frozen?, :abc.to_s.equal?(:abc.to_s), :abc.id2name.equal?(:abc.name)
+p((begin; :abc.to_s << "x"; rescue FrozenError => e; e.class; end))
+`, "true\ntrue\n\"abc\"\ntrue\ntrue\n\"NmM\"\nnil\ntrue\ntrue\ntrue\nFrozenError\n"},
+	// zsuper (OP_ARGARY, vm_enter.go vmArgary): the method's current
+	// arguments, required/optional/rest/post, keywords and block, also from
+	// a block inside the method (read through its env)
+	{"zsuper-argary", `
+class ZP
+  def m(a, b = 2, *r, z) = [a, b, r, z, block_given? ? yield : nil]
+  def k(a, *r, x: 1) = [a, r, x]
+  def n(a, b) = [a, b]
+  def count(*args) = args.size
+end
+class ZC < ZP
+  def m(a, b = 2, *r, z) = super
+  def k(a, *r, x: 1)
+    a = a * 10
+    super
+  end
+  def n(a, b) = [1].map { super }.first
+  def count(*args) = super
+end
+c = ZC.new
+p c.m(1, 9), c.m(1, 3, 9), c.m(1, 3, 4, 5, 9), c.m(1, 3, 4, 9) { :blk }
+p c.k(1), c.k(1, 2, 3, x: 4), c.n(5, 6)
+p c.count(*(1..20).to_a)
+class ZP
+  def m(a, b, *r, z) = [:redefined, a, b, r, z, yield]
+end
+p c.m(2, 3, 4, 8) { :new_block }
+`, "[1, 2, [], 9, nil]\n[1, 3, [], 9, nil]\n[1, 3, [4, 5], 9, nil]\n[1, 3, [4], 9, :blk]\n[10, [], 1]\n[10, [2, 3], 4]\n[5, 6]\n20\n[:redefined, 2, 3, [4], 8, :new_block]\n"},
+	// Array#initialize forms (rb_ary_initialize; compiled code calls it
+	// directly, so Array.new(ary) of a subclass copied nothing), and dup
+	// running a subclass's initialize_copy that calls super
+	{"array-new-and-subclass-dup", `
+class AB < Array; def initialize_copy(o) = (super; @y = 2); end
+a = AB.new([1])
+d = a.dup
+class AD < Array; def initialize_copy(o); p [:o, o]; super; end; end
+r = [a, d, d.class, d.instance_variable_get(:@y), AD.new([4]).dup]
+r << Array.new([5, 6]) << Array.new(2, :x) << Array.new(3) { |i| i * i } << Array.new
+r << (Array.new(-1) rescue $!.message) << (Array.new("x") rescue $!.class) << Array.new(2.0)
+r << Array.new(Struct.new(:to_ary).new([7]))
+x = [1, 2]; x.send(:initialize); r << x
+p r
+`, "[:o, [4]]\n[[1], [1], AB, 2, [4], [5, 6], [:x, :x], [0, 1, 4], [], \"negative array size\", TypeError, [nil, nil], [7], []]\n"},
+	// iterators called without a block return an Enumerator (array_methods.go
+	// enumWithoutBlock), so chains as each_with_index.map work
+	{"blockless-enumerators", `
+a = [3, 1, 2]
+r = []
+r << a.each_with_index.map { |x, i| x * i } << a.map.with_index { |x, i| [x, i] } << a.each_with_index.to_a
+r << a.map.class << a.flat_map.class << a.sort_by.with_index { |x, i| -i } << a.group_by.class
+r << a.filter_map.with_index { |x, i| x if i > 0 } << a.reverse_each.to_a << a.collect.to_a
+h = {a: 1, b: 2}
+r << h.transform_values.with_index { |v, i| v + i } << h.transform_keys(a: :x) << h.transform_keys.class
+r << h.transform_keys(&:to_s) << h.transform_keys(a: :x) { |k| k.to_s }
+r << 3.times.to_a << 1.upto(3).map { |i| i * 2 } << 3.downto(1).to_a << (1..3).each.to_a
+r << a.dup.sort_by!.class << a.each_with_object([]).class
+p r
+`, "[[0, 1, 4], [[3, 0], [1, 1], [2, 2]], [[3, 0], [1, 1], [2, 2]], Enumerator, Enumerator, [2, 1, 3], Enumerator, [1, 2], [2, 1, 3], [3, 1, 2], {a: 1, b: 3}, {x: 1, b: 2}, Enumerator, {\"a\" => 1, \"b\" => 2}, {x: 1, \"b\" => 2}, [0, 1, 2], [2, 4, 6], [3, 2, 1], [1, 2, 3], Enumerator, Enumerator]\n"},
+	// Method#parameters, also of a compiled method (the compiler's list,
+	// method_object.go aotParameters): ActiveSupport's delegate builds its
+	// methods from it
+	{"method-parameters", `
+class PM
+  def a(x, y = 1, *r, z, k:, j: 2, **o, &b) = nil
+  def n = nil
+  def an(*, **, &) = nil
+  def kc(k:, &b) = nil
+  def kd(**o, &b) = nil
+end
+p PM.instance_method(:a).parameters, PM.instance_method(:n).parameters
+p PM.new.method(:an).arity, PM.instance_method(:kc).parameters, PM.instance_method(:kd).parameters
+`, "[[:req, :x], [:opt, :y], [:rest, :r], [:req, :z], [:keyreq, :k], [:key, :j], [:keyrest, :o], [:block, :b]]\n[]\n-1\n[[:keyreq, :k], [:block, :b]]\n[[:keyrest, :o], [:block, :b]]\n"},
+	// a body's default visibility (class_methods.go setDefaultVis; compiled
+	// bodies keep it in their AotScope): a bare private/public/protected or
+	// module_function applies to the defs after it in that body only
+	{"default-visibility", `
+module MF
+  module_function
+  def a = 1
+end
+module MF
+  def b = 2
+end
+class PV
+  def pub = 1
+  private
+  def priv = 2
+  public
+  def pub2 = 3
+  protected
+  def prot = 4
+end
+class PV
+  def again = 5
+end
+p MF.a, MF.respond_to?(:b), MF.private_instance_methods(false), MF.public_instance_methods(false)
+p PV.public_method_defined?(:pub), PV.private_method_defined?(:priv), PV.public_method_defined?(:pub2)
+p PV.protected_method_defined?(:prot), PV.public_method_defined?(:again)
+`, "1\nfalse\n[:a]\n[:b]\ntrue\ntrue\ntrue\ntrue\ntrue\n"},
+	// keyword arguments without copies (vm_enter.go): a Hash vmSendFrom
+	// packs from literal k: v pairs is consumed in place (CallInfo.kwFresh);
+	// a caller's **h is copied, never changed; no keywords given and no
+	// **rest: no Hash at all (KARG/KEY_P/KEYEND take nil as empty)
+	{"kwargs-no-copies", `
+def req(a:, b: 2) = [a, b]
+def rest(a: 1, **o) = [a, o]
+def opt(a: 1) = a
+def none_ok(x, k: :d) = [x, k]
+def bad(a: 1) = a
+class KwP
+  def k(a: 1, b: 2) = [a, b]
+end
+class KwC < KwP
+  def k(a: 1, b: 2) = super
+end
+class KwMM
+  def method_missing(n, *args, **kw) = [n, args, kw]
+end
+def r2(*args) = req(*args)
+class Object
+  ruby2_keywords def r2k(*args) = req(*args)
+  # the flagged Hash in args stays the caller's: req gets a copy
+  ruby2_keywords def r2k2(*args) = [req(*args), args.last]
+end
+h = {a: 10, b: 20}
+r = []
+r << req(a: 1) << req(a: 1, b: 3) << req(**h) << h
+r << rest << rest(a: 5, z: 6) << rest(**h) << h
+r << opt << opt(a: 4) << none_ok(1) << none_ok(1, k: 2)
+r << (begin; bad(c: 1); rescue ArgumentError => e; e.message; end)
+r << (begin; req; rescue ArgumentError => e; e.message; end)
+r << KwC.new.k << KwC.new.k(b: 5) << KwMM.new.zz(1, q: 2)
+r << send(:req, a: 7) << r2k(a: 8, b: 9) << r2k2(a: 6, b: 5)
+3.times { |i| r << req(a: i) }
+o = rest(a: 1, y: 2)[1]
+o[:y] = 3
+r << rest(a: 1, y: 2)
+p r
+`, "[[1, 2], [1, 3], [10, 20], {a: 10, b: 20}, [1, {}], [5, {z: 6}], [10, {b: 20}], {a: 10, b: 20}, 1, 4, [1, :d], [1, 2], \"unknown keyword: :c\", \"missing keyword: :a\", [1, 2], [1, 5], [:zz, [1], {q: 2}], [7, 2], [8, 9], [[6, 5], {a: 6, b: 5}], [0, 2], [1, 2], [2, 2], [1, {y: 2}]]\n"},
+	// keywords passed without a Hash (vm_send.go kwUnpackTarget, CallInfo
+	// kwbuf): KARG/KEY_P/KEYEND on the pairs; a string key is unknown;
+	// private self-calls unpacked, protected calls from another object and
+	// method_missing get a Hash; define_method bodies; a keyword value that
+	// is itself a keyword call; block keyword parameters
+	{"kwargs-unpacked", `
+def kk(a: 1, b: 2) = [a, b]
+class KwPriv
+  def run = [helper(x: 3), other_one(self)]
+  def other_one(o) = o.prot(y: 4)
+  protected def prot(y: 0) = y
+  private def helper(x:) = x
+end
+class KwDm
+  define_method(:dm) { |a:, b: 5| [a, b] }
+  def method_missing(n, *a, k: 0) = [n, a, k]
+end
+def yk = yield(a: 7)
+r = []
+r << (begin; kk("a" => 1); rescue ArgumentError => e; e.message; end)
+r << KwPriv.new.run << KwDm.new.dm(a: 1) << KwDm.new.zz(1, k: 2)
+r << kk(a: kk(b: 8), b: kk(a: 6)) << yk { |a: 0| a }
+r << ->(a:, b: 2) { [a, b] }.call(a: 1) << proc { |x, k: 1| [x, k] }.call(5, k: 6) << proc { |h| h }.call(a: 1)
+r << (begin; kk(a: 1, c: 3); rescue ArgumentError => e; e.message; end)
+# a keyword method again through the same site after a keyword-free call:
+# the reused frame must not see the earlier call's keywords
+def kn(a: :none) = a
+# packed positionals (*args) with literal keywords and a block
+def kpb(*s, k: 0) = [s, k, block_given? ? yield : nil]
+def kpf(*s, &b) = kpb(*s, k: 1, &b)
+r << kpf(:x, :y) { :blk } << kpf
+kr = []
+[[1], nil, [2], nil].each { |x| kr << (x ? kn(a: x) : kn) }
+r << kr
+p r
+`, "[\"unknown keyword: \\\"a\\\"\", [3, 4], [1, 5], [:zz, [1], 2], [[1, 8], [6, 2]], 7, [1, 2], [5, 6], {a: 1}, \"unknown keyword: :c\", [[:x, :y], 1, :blk], [[], 1, nil], [[1], :none, [2], :none]]\n"},
+	{"aot-keyword-pair-dispatch", `
+class KeywordTarget
+  def nested(x:) = x
+  def call_with(pos = {}, needed:, option: nested(x: :default))
+    [pos, needed, option]
+  end
+end
+def keyword_site(target, value)
+  target.call_with({pos: value}, needed: value)
+end
+t = KeywordTarget.new
+p keyword_site(t, 4)
+p t.call_with(needed: 3, option: nil)
+p t.call_with(**{needed: 5})
+begin
+  t.call_with(needed: 0, unexpected: 1, more: 2)
+rescue ArgumentError => e
+  p e.message.include?("unexpected")
+end
+class KeywordTarget
+  def call_with(pos, **rest) = [pos, rest]
+end
+p keyword_site(t, 7)
+`, "[{pos: 4}, 4, :default]\n[{}, 3, nil]\n[{}, 5, :default]\ntrue\n[{pos: 7}, {needed: 7}]\n"},
+	// lazy blocks (proc.go escapeProc, Context.releaseEnv): a block handed
+	// straight to a call is reused with its env when its frame returns,
+	// unless something captured it: an &blk parameter, a closure made in
+	// the block or in the method it was given to, define_method, Hash.new,
+	// proc, a stored lambda. Each captured block must still work after
+	// many other blocks have run (and reused freed ones).
+	{"lazy-block-escapes", `
+class Keep
+  def kept(&b) = (@kept = b)
+  def call_kept = @kept.call
+end
+def mk(v, &b) = -> { b.call(v) }
+def churn = (1..50).map { |i| [i].map { |j| j * 2 }.sum }.sum
+def rec(n) = n.zero? ? 0 : [n].sum { |x| x + rec(n - 1) }
+def ret_from = [1, 2, 3].each { |x| return x * 10 if x == 2 }
+def ys(a) = yield(*a)
+def two = [[1].map { |x| x + 1 }, [2].map { |x| x + 2 }]
+# zsuper in a returned lambda passes the method's block from its env
+class SupP; def sup(x) = yield(x); end
+class SupC < SupP; def sup(x) = -> { super }; end
+def make_sup = SupC.new.sup(4) { |v| v * 5 }
+# &blk parameters that only hand the block on keep it lazy (code.go
+# blockParamSafe); the others capture it
+class Fw
+  def call_it(&b) = b.call(2)
+  def if_it(x, &b) = b ? b.call(x) : :none
+  def fwd_each(a, &b) = a.each(&b)
+  def fwd2(a, &b) = fwd_each(a, &b)
+  def ret_it(&b) = b
+  def keep_iv(&b)
+    @iv = b
+    :kept
+  end
+  def iv = @iv
+  def clos(&b) = -> { b.call(5) }
+  def fwd_keep(k, &b) = k.kept(&b)
+  def fwd_hash(&b) = Hash.new(&b)
+  def nest_fwd(a, &b) = [a].map { |x| [x, x + 1].map(&b) }
+  def nest_keep(&b)
+    [1].each { @nk = b }
+    :nk
+  end
+  def nk = @nk
+  def nest_lam(&b) = -> { [3, 4].map(&b) }
+  # a test of b: b || d returns it (captured); the guard and && forms
+  # overwrite the tested copy on the Proc's branch (handed on)
+  def or_it(&b) = b || :dflt
+  def guard(&b)
+    return :g unless b
+    b.call(1)
+  end
+  def and_it(&b) = b && b.call(1)
+end
+# one creating frame per case: a frame's first block is the one reused
+def fw_ret(fw) = fw.ret_it { 1 }
+def fw_clos(fw) = fw.clos { |v| v * 3 }
+def fw_iv(fw) = fw.keep_iv { 9 }
+def fw_keep(fw, k) = fw.fwd_keep(k) { 8 }
+def fw_hash(fw) = fw.fwd_hash { |h, x| x * 2 }
+def fw_nk(fw) = fw.nest_keep { 6 }
+def fw_lam(fw) = fw.nest_lam { |v| v * 10 }
+def fw_or(fw) = fw.or_it { 12 }
+def fw_make(fw, k)
+  [fw_ret(fw), fw_clos(fw), fw_iv(fw), fw_keep(fw, k), fw_hash(fw), fw_nk(fw), fw_lam(fw), fw_or(fw)]
+end
+
+r = []
+k = Keep.new
+[5].each { |v| k.kept { v * 3 } }
+l = mk(:from_mk) { |s| s }
+saved = []
+[1, 2, 3].each { |x| saved << -> { x * 100 } }
+cls = Class.new
+[:a, :b].each { |n| cls.define_method(n) { n.to_s * 2 } }
+hs = [7].map { |d| Hash.new { |h, key| key * d } }
+pr = [9].map { |q| proc { q + 1 } }
+m = Mutex.new
+syn = nil
+[4].each { |z| m.synchronize { syn = -> { z * 11 } } }
+nested = [1].map { |a| [2].map { |b| -> { a + b } } }.flatten
+sup = make_sup
+fw = Fw.new
+fwk = Keep.new
+fwacc = []
+fwr = [fw.call_it { |x| x * 7 }, fw.if_it(3) { |x| x + 1 }, fw.if_it(3), fw.fwd2([1, 2]) { |x| fwacc << x },
+       fw.nest_fwd(5) { |v| v * 2 }]
+fwm = fw_make(fw, fwk)
+churn
+r << k.call_kept << l.call << saved.map(&:call) << cls.new.a << cls.new.b
+r << hs[0][6] << pr[0].call << syn.call << nested[0].call
+r << rec(6) << ret_from << ys([1, 2]) { |a, b| a + b } << two
+ewi = []
+[1, 2, 3].each_with_index { |x, i| ewi << x * i }
+r << ewi << [3, 4].map { |x| next x * 2 if x > 3; x }
+r << [10, 20].each { |x| break x + 1 }
+churn
+r << k.call_kept << l.call << saved.map(&:call) << nested[0].call << sup.call
+r << fwr << fwacc << fwm[0].call << fwm[1].call << fw.iv.call << fwk.call_kept << fwm[4][21]
+r << fw.nk.call << fwm[6].call << fwm[7].call << fw.guard { |x| x + 1 } << fw.guard << fw.and_it { |x| x * 4 }
+p r
+`, "[15, :from_mk, [100, 200, 300], \"aa\", \"bb\", 42, 10, 44, 3, 21, 20, 3, [[2], [4]], [0, 2, 6], [3, 8], 11, 15, :from_mk, [100, 200, 300], 3, 20, [14, 4, :none, [1, 2], [[10, 12]]], [1, 2], 1, 15, 9, 8, 42, 6, [30, 40], 12, 2, :g, 4]\n"},
+	// frozen literals, "lit".-@ (prism.go's frozen_string_literal rewrite):
+	// fused into opFString (code.go), one frozen String per content, until
+	// String#-@ is redefined or a module with -@ is prepended; a literal a
+	// jump enters (the ternary's) stays STRING + send
+	{"frozen-literal-uminus", `
+def lit = "abc".-@
+def lit2 = "abc".-@
+def pick(c) = (c ? "p" : "q").-@
+r = []
+a = lit
+r << a << a.frozen? << a.equal?(lit) << a.equal?(lit2) << "abc".-@.equal?(a)
+r << (begin; a << "x"; rescue FrozenError => e; e.class; end)
+r << pick(true) << pick(false).frozen?
+u = +"abc"
+r << (-u).frozen? << u.frozen?
+class String
+  def -@ = "redef:" + self
+end
+r << lit << lit.frozen? << pick(true)
+module Up
+  def -@ = "up:" + self
+end
+String.prepend(Up)
+r << lit << lit2
+p r
+`, "[\"abc\", true, true, true, true, FrozenError, \"p\", true, true, false, \"redef:abc\", false, \"redef:p\", \"up:abc\", \"up:abc\"]\n"},
 	// calls the AOT compiler's code makes (aot_call.go), run compiled by
 	// TestAOTPrograms: Class#new with 0-2 arguments and super in initialize,
 	// a typed recursive method redefined (its alias still calls the new one),

@@ -101,3 +101,37 @@ end
 		t.Errorf("Expected OpADD in child method instructions")
 	}
 }
+
+func TestPureDecoderBlockForwarding(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	context := mrb.MrbCcontextNew()
+	defer context.Free()
+	context.SetNoExec(true)
+	proc, err := context.LoadBytes([]byte(`
+def forward(values, &block) = values.each(&block)
+def store(&block) = (@saved = block)
+def reflective(&block) = __send__(:eval, "block")
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := NewDecoderForRuntime(mrb, RuntimePure)
+	unit, err := decoder.Decode(mrb.RProc(proc).IRep())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unit.Children) != 3 {
+		t.Fatalf("got %d methods, want 3", len(unit.Children))
+	}
+	forward, store, reflective := unit.Children[0], unit.Children[1], unit.Children[2]
+	if !forward.forwardBlock {
+		t.Error("a block forwarded unchanged should remain lazy")
+	}
+	if store.forwardBlock || reflective.forwardBlock {
+		t.Error("a stored or reflectively accessed block must escape")
+	}
+	if !reflective.reflectiveEval || len(reflective.VMBytecode) == 0 {
+		t.Error("a reflective eval needs a live VM frame")
+	}
+}

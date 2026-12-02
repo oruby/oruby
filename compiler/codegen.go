@@ -340,6 +340,9 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 	buf.WriteString("\tinitSymbols(mrb)\n")
 	if isBundle {
 		buf.WriteString("\tinitCompiledRequire(mrb)\n")
+		if g.pure() {
+			buf.WriteString("\tinitCompiledEvals(mrb)\n")
+		}
 		entryKey := modules[0].FilePath
 		if entryKey == "" {
 			entryKey = modules[0].RelPath
@@ -582,6 +585,9 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 	}
 	if isBundle {
 		buf.WriteString("\tinitCompiledRequire(mrb)\n")
+		if g.pure() {
+			buf.WriteString("\tinitCompiledEvals(mrb)\n")
+		}
 		entryKey := modules[0].FilePath
 		if entryKey == "" {
 			entryKey = modules[0].RelPath
@@ -1630,9 +1636,7 @@ func aotOpConcatLit(mrb *oruby.MrbState, self, recv, proto oruby.Value, sym orub
 	if mrb.AotCoreOK(oruby.AotCoreStrConcat, recv) && mrb.AotStrConcatInPlace(recv, proto) {
 		return recv, nil
 	}
-	lit := mrb.AotStrDup(proto)
-	mrb.AotChillString(lit)
-	return aotOpConcat(mrb, self, recv, lit, sym)
+	return aotOpConcat(mrb, self, recv, mrb.AotStrDup(proto), sym)
 }
 
 func aotOpConcat(mrb *oruby.MrbState, self, recv, arg oruby.Value, sym oruby.MrbSym) (oruby.Value, error) {
@@ -1900,7 +1904,13 @@ func compiledFinish(mrb *oruby.MrbState, id string, success bool) {
 		}
 		entries.WriteString(fmt.Sprintf("\t\t%q: compiledModule{id: %q, vpath: %q, run: %s},\n", key, id, vpath, run))
 	}
+	var evalEntries bytes.Buffer
 	for _, mod := range modules {
+		if mod.Eval != nil {
+			// a recorded eval: found by its source, not required
+			fmt.Fprintf(&evalEntries, "\t\t0x%x: %s,\n", EvalKey(mod.Eval.Src, mod.Eval.File, mod.Eval.Line), g.qualFn(g.info[mod.Root].fn))
+			continue
+		}
 		id := mod.FilePath
 		if id == "" {
 			id = mod.RelPath
@@ -1933,7 +1943,30 @@ func compiledFinish(mrb *oruby.MrbState, id string, success bool) {
 	b.WriteString("\tcompiledRegistry = map[string]compiledModule{\n")
 	b.Write(entries.Bytes())
 	b.WriteString("\t}\n}\n\n")
+	if g.pure() {
+		// the recorded string evals compiled in (oruby-compiler -evals)
+		b.WriteString("// initCompiledEvals hands the compiled string evals to the runtime.\n")
+		b.WriteString("func initCompiledEvals(mrb *oruby.MrbState) {\n")
+		if evalEntries.Len() > 0 {
+			b.WriteString("\tmrb.AotSetCompiledEvals(map[uint64]oruby.AotFunc{\n")
+			b.Write(evalEntries.Bytes())
+			b.WriteString("\t})\n")
+		}
+		b.WriteString("}\n\n")
+	}
 
+	// require_relative from bytecode reaches the Kernel hook without a
+	// directory; on pure it resolves against the calling file (the cgo
+	// runtime keeps its own resolution)
+	hookDir := `""`
+	if g.pure() {
+		hookDir = `func() string {
+				if kind == 1 {
+					return mrb.AotCallerDir()
+				}
+				return ""
+			}()`
+	}
 	b.WriteString(fmt.Sprintf(`// compiledFind resolves feature to a compiled module key
 func compiledFind(mrb *oruby.MrbState, feature, dir string, relative bool) string {
 	var candidates []string
@@ -2072,7 +2105,7 @@ func initCompiledRequire(mrb *oruby.MrbState) {
 			if len(args) < 1 {
 				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
 			}
-			res, err := doCompiledRequire(mrb, self, args[0], "", kind)
+			res, err := doCompiledRequire(mrb, self, args[0], %s, kind)
 			if err != nil {
 				return mrb.AotRaiseValue(err)
 			}
@@ -2090,6 +2123,7 @@ func initCompiledRequire(mrb *oruby.MrbState) {
 		g.internSym("require_relative"), g.internSym("__aot_orig_require_relative"),
 		g.internSym("load"), g.internSym("__aot_orig_load"),
 		g.internSym("alias_method"),
+		hookDir,
 		g.internSym("require"), g.internSym("require_relative"), g.internSym("load")))
 }
 
@@ -2338,6 +2372,11 @@ func (e *unitEmitter) jump(idx, from, to int) string {
 }
 
 func (e *unitEmitter) retStmt(expr string) string {
+	if e.inf.needEnv && e.g.pure() {
+		// the result may be a register of env: read it before the env is
+		// released for reuse (AotEnvRelease)
+		return fmt.Sprintf("{ _rv := %s; env.Done = true; mrb.AotEnvRelease(env); return _rv, nil }", expr)
+	}
 	if e.inf.needEnv {
 		return fmt.Sprintf("env.Done = true; mrb.AotWB(env); return %s, nil", expr)
 	}
@@ -2566,6 +2605,12 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 	out.WriteString("\tr[0] = self\n")
 	out.WriteString("\t_ai := mrb.GCArenaSave()\n\t_ = _ai\n")
 	out.WriteString("\tvar _k int\n\t_ = _k\n")
+	if e.readOnlyKw() {
+		out.WriteString("\tvar _kwn int\n\t_ = _kwn\n")
+	}
+	if e.keywordPairs() {
+		out.WriteString("\tvar _kwstorage [28]oruby.Value\n\t_kwpairs := mrb.AotTakeKeywordPairs(_kwstorage[:])\n\t_ = _kwpairs\n")
+	}
 	if e.unwind {
 		out.WriteString("\tvar _uwk, _uwt int\n\tvar _uwv oruby.Value\n\t_, _, _ = _uwk, _uwt, _uwv\n")
 	}
@@ -2612,13 +2657,17 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		if inf.needEnv {
 			e.w("\tenv.Done = true\n")
 		}
+		release := "mrb.AotWB(env)"
+		if e.g.pure() {
+			release = "mrb.AotEnvRelease(env)"
+		}
 		if inf.retHome {
 			if inf.needEnv {
-				e.w("\tif _v, _ok := mrb.AotCatchReturn(env); _ok { mrb.AotWB(env); return _v, nil }\n")
+				e.w("\tif _v, _ok := mrb.AotCatchReturn(env); _ok { %s; return _v, nil }\n", release)
 			}
 		}
 		if inf.needEnv {
-			e.w("\tmrb.AotWB(env)\n")
+			e.w("\t%s\n", release)
 		}
 		e.w("\treturn mrb.NilValue(), mrb.AotErr()\n")
 	}
@@ -2696,6 +2745,13 @@ func (e *unitEmitter) callArgs(a uint32, c uint16) (list []string, splat string,
 	return
 }
 
+func (e *unitEmitter) argaryRegisters(operand uint16) string {
+	if level := int(operand & 0xf); level > 0 {
+		return e.upEnv(level-1) + ".R"
+	}
+	return "r[:]"
+}
+
 func (e *unitEmitter) emitBody(hasDebug bool) error {
 	u := e.u
 	g := e.g
@@ -2725,6 +2781,26 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			switch ins.Op {
 			case OpSEND, OpSEND0, OpSENDB, OpSSEND, OpSSEND0, OpSSENDB, OpSUPER, OpBLKCALL, OpCLASS, OpMODULE, OpEXEC:
 				e.w("\tmrb.AotFrameLine(_fp, %d)\n", ins.Line)
+			}
+		}
+
+		// The SUPER argument registers are temporaries. Snapshot them
+		// directly for the call instead of writing a Ruby Array to a register.
+		if g.pure() && !g.opts.Debug && !e.inline && ins.Op == OpARGARY && idx+1 < len(u.Instructions) {
+			nx := u.Instructions[idx+1]
+			argc := uint16(15)
+			if ins.B&0x10 != 0 {
+				argc = 0xff
+			}
+			if nx.Op == OpSUPER && nx.A+1 == ins.A && int(ins.A) >= u.NLocals &&
+				nx.B == argc && !e.targets[nx.Offset] {
+				if e.hasFrame && nx.Line > 0 {
+					e.w("\tmrb.AotFrameLine(_fp, %d)\n", nx.Line)
+				}
+				e.w("\tr[%d], err = mrb.AotSuperForwarded(self, cx, %s, %d)\n\t%s\n",
+					nx.A, e.argaryRegisters(ins.B), ins.B, e.errChk(idx+1))
+				idx++
+				continue
 			}
 		}
 
@@ -3812,7 +3888,48 @@ func (e *unitEmitter) foldLiteralAppend(idx int, ins Instruction, proto string) 
 	return true
 }
 
+// foldFrozenLiteral recognizes a frozen literal, "lit".-@ (prism.go's
+// frozen_string_literal rewrite): STRING, its chilled marker, then SEND0 of
+// -@ on the same register. On the pure runtime it becomes one
+// AotFStringLiteral call: the state's frozen String for the literal while
+// String#-@ is the builtin (as the interpreter's opFString), else a copy
+// sent -@.
+func (e *unitEmitter) foldFrozenLiteral(idx int, ins Instruction, proto string) bool {
+	if !e.g.pure() {
+		return false
+	}
+	insns := e.u.Instructions
+	j := idx + 1
+	skip := -1
+	if j < len(insns) && insns[j].Op == OpDEBUG && insns[j].A == ins.A && insns[j].B == oruby.AotChilledLiteralTag && insns[j].C <= 1 {
+		if e.targets[insns[j].Offset] {
+			return false
+		}
+		skip = j
+		j++
+	}
+	if j >= len(insns) || e.targets[insns[j].Offset] {
+		return false
+	}
+	send := insns[j]
+	if send.Op != OpSEND0 || send.A != ins.A || int(send.B) >= len(e.u.Syms) || e.u.Syms[send.B] != "-@" {
+		return false
+	}
+	if e.skipIns == nil {
+		e.skipIns = map[int]bool{}
+	}
+	if skip >= 0 {
+		e.skipIns[skip] = true
+	}
+	e.skipIns[j] = true
+	e.w("\tr[%d], err = mrb.AotFStringLiteral(self, %s, %s)\n\t%s\n", ins.A, proto, e.sym("-@"), e.errChk(j))
+	return true
+}
+
 func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
+	if e.skipIns[idx] {
+		return nil // folded into the instruction before it
+	}
 	u := e.u
 	g := e.g
 	a := ins.A
@@ -3820,12 +3937,10 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpNOP:
 
 	case OpDEBUG:
-		if e.skipIns[idx] {
-			break
-		}
-		if ins.B == oruby.AotChilledLiteralTag && ins.C <= 1 {
-			e.w("\tmrb.AotChillString(r[%d])\n", a)
-		}
+		// oruby's mrbc tags a chilled string literal (AotChilledLiteralTag);
+		// a compiled app is a Go app and does not chill: the literal is a
+		// plain mutable String (no deprecation warning on mutation). The
+		// tag still marks literal sequences for the folds above.
 
 	case OpENTER:
 		e.emitEnter(idx, ins)
@@ -3858,7 +3973,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 				strVal = s
 			}
 		}
-		if e.foldLiteralAppend(idx, ins, g.internStr(strVal)) {
+		if e.foldLiteralAppend(idx, ins, g.internStr(strVal)) || e.foldFrozenLiteral(idx, ins, g.internStr(strVal)) {
 			break
 		}
 		e.w("\tr[%d] = mrb.AotStrDup(%s)\n", a, g.internStr(strVal))
@@ -4014,11 +4129,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\t}\n\t%s\n", e.errChk(idx))
 
 	case OpARGARY:
-		lv := int(ins.B & 0xf)
-		stack := "r[:]"
-		if lv > 0 {
-			stack = e.upEnv(lv-1) + ".R"
-		}
+		stack := e.argaryRegisters(ins.B)
 		kd := (ins.B >> 4) & 1
 		if kd == 1 {
 			e.w("\tr[%d], r[%d], r[%d] = mrb.AotArgAry(%s, %d)\n", a, a+1, a+2, stack, ins.B)
@@ -4046,14 +4157,41 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		if e.kidx >= 0 {
 			kd = e.reg(uint32(e.kidx))
 		}
+		if e.keywordPairs() {
+			e.w("\tr[%d], _kwn = mrb.AotKeywordPairArg(_kwpairs, %s, %s, _kwn)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+			break
+		}
+		if e.readOnlyKw() {
+			// pure, no **rest: read the caller's Hash, count what was taken
+			e.w("\tr[%d], _kwn = mrb.AotKArgN(%s, %s, _kwn)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+			break
+		}
 		e.w("\tr[%d] = mrb.AotOp(oruby.AotOpKArg, %s, mrb.NilValue(), mrb.NilValue(), %s)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
 	case OpKEY_P:
 		kd := "mrb.NilValue()"
 		if e.kidx >= 0 {
 			kd = e.reg(uint32(e.kidx))
 		}
-		e.w("\tr[%d] = mrb.AotKeyP(%s, %s)\n", a, kd, e.sym(e.symAt(uint32(ins.B))))
+		if e.keywordPairs() {
+			e.w("\tr[%d] = mrb.AotKeywordPairPresent(_kwpairs, %s, %s)\n", a, kd, e.sym(e.symAt(uint32(ins.B))))
+		} else {
+			e.w("\tr[%d] = mrb.AotKeyP(%s, %s)\n", a, kd, e.sym(e.symAt(uint32(ins.B))))
+		}
 	case OpKEYEND:
+		if e.kidx >= 0 && e.readOnlyKw() {
+			var syms []string
+			for _, in := range e.u.Instructions {
+				if in.Op == OpKARG {
+					syms = append(syms, e.sym(e.symAt(uint32(in.B))))
+				}
+			}
+			if e.keywordPairs() {
+				e.w("\tmrb.AotKeywordPairsEnd(_kwpairs, r[%d], _kwn, []oruby.MrbSym{%s})\n\t%s\n", e.kidx, strings.Join(syms, ", "), e.chk(idx))
+			} else {
+				e.w("\tif mrb.AotKwExtra(r[%d], _kwn) {\n\t\tmrb.AotUnknownKw(r[%d], []oruby.MrbSym{%s})\n\t\t%s\n\t}\n", e.kidx, e.kidx, strings.Join(syms, ", "), e.chk(idx))
+			}
+			break
+		}
 		if e.kidx >= 0 {
 			e.w("\tmrb.AotOp(oruby.AotOpKeyEnd, r[%d], mrb.NilValue(), mrb.NilValue(), 0)\n\t%s\n", e.kidx, e.chk(idx))
 		}
@@ -4068,9 +4206,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			} else {
 				fast := g.fastFuncsArg(ci.fn)
 				if slot, tracked := g.trackedSlots[child]; tracked {
-					e.w("\tmrb.AotDefineMethodTrackedSig(%d, r[%d], %s, cx, %v, %s, %s%s)\n\t%s\n", slot, a, e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
+					e.w("\tmrb.AotDefineMethodTrackedSig(%d, r[%d], %s, cx, %v, %s, %s%s)\n\t%s\n", slot, a, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 				} else {
-					e.w("\tmrb.AotDefineMethodSig(r[%d], %s, cx, %v, %s, %s%s)\n\t%s\n", a, e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
+					e.w("\tmrb.AotDefineMethodSig(r[%d], %s, cx, %v, %s, %s%s)\n\t%s\n", a, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 				}
 			}
 		} else {
@@ -4095,18 +4233,18 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			if ci.vmMethod {
 				e.w("\tmrb.AotDefineVMMethod(mrb.AotDefTarget(cx), %s, cx, %q)\n\t%s\n", e.sym(symName), base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
 			} else if tracked {
-				e.w("\tmrb.AotDefineMethodTrackedSig(%d, mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", slot, e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
+				e.w("\tmrb.AotDefineMethodTrackedSig(%d, mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", slot, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			} else {
-				e.w("\tmrb.AotDefineMethodSig(mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
+				e.w("\tmrb.AotDefineMethodSig(mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			}
 		} else {
 			e.w("\t{\n\t\t_sc := mrb.AotOp(oruby.AotOpSingletonClass, r[%d], mrb.NilValue(), mrb.NilValue(), 0)\n\t\t%s\n\t\tmrb.AotDefPublic(true)\n", a, e.chk(idx))
 			if ci.vmMethod {
 				e.w("\t\tmrb.AotDefineVMMethod(_sc, %s, cx, %q)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", e.sym(symName), base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
 			} else if tracked {
-				e.w("\t\tmrb.AotDefineMethodTrackedSig(%d, _sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", slot, e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
+				e.w("\t\tmrb.AotDefineMethodTrackedSig(%d, _sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", slot, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			} else {
-				e.w("\t\tmrb.AotDefineMethodSig(_sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", e.sym(symName), ci.needCtx, ci.fn, signatureLiteral(child, true), fast, e.chk(idx))
+				e.w("\t\tmrb.AotDefineMethodSig(_sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			}
 		}
 		e.w("\tr[%d] = mrb.SymbolValue(%s)\n", a, e.sym(symName))
@@ -4303,6 +4441,57 @@ func (e *unitEmitter) emitPendingDispatch(idx int) {
 	}
 }
 
+// readOnlyKw reports whether the unit's keyword parameters are read
+// without taking them out of the Hash (pure runtime, no **rest): AotEnter
+// then passes the caller's Hash uncopied, and nil when no keywords came.
+// keywordPairMethod limits the fast path to declared keywords without a
+// keyword rest Hash or argument forwarding that could expose the Hash.
+func keywordPairMethod(u *IRepUnit) bool {
+	if len(u.Instructions) == 0 || u.Instructions[0].Op != OpENTER {
+		return false
+	}
+	a := u.Instructions[0].A
+	if aspecKey(a) == 0 || aspecKdict(a) != 0 {
+		return false
+	}
+	return !forwardsKeywordArgs(u)
+}
+
+func forwardsKeywordArgs(u *IRepUnit) bool {
+	for _, ins := range u.Instructions {
+		switch ins.Op {
+		case OpARGARY, OpSUPER:
+			return true
+		}
+	}
+	for _, child := range u.Children {
+		if forwardsKeywordArgs(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *unitEmitter) keywordPairs() bool {
+	return e.g.pure() && e.inf.kind == kindMethod && keywordPairMethod(e.u)
+}
+
+func (e *unitEmitter) methodSig(u *IRepUnit) string {
+	s := signatureLiteral(u, true)
+	if e.g.pure() && keywordPairMethod(u) {
+		return strings.TrimSuffix(s, "}") + ", KeywordPairs: true}"
+	}
+	return s
+}
+
+func (e *unitEmitter) readOnlyKw() bool {
+	if !e.g.pure() || len(e.u.Instructions) == 0 || e.u.Instructions[0].Op != OpENTER {
+		return false
+	}
+	a := e.u.Instructions[0].A
+	return (a>>2)&0x1f != 0 && (a>>1)&1 == 0
+}
+
 func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 	if e.inline {
 		return
@@ -4334,7 +4523,17 @@ func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 		e.w("\tr[%d] = blk\n", m1+1)
 		return
 	}
-	e.w("\t_k, err = mrb.AotEnter(r[:], args, blk, 0x%x, %v)\n\t%s\n", a, e.strict(), e.errChk(idx))
+	forwardBlock := e.g.pure() && e.u.forwardBlock
+	if e.keywordPairs() || forwardBlock {
+		pairs := "false"
+		if e.keywordPairs() {
+			pairs = "len(_kwpairs) != 0"
+		}
+		e.w("\t_k, err = mrb.AotEnterOptimized(r[:], args, blk, 0x%x, %v, %s, %v)\n\t%s\n",
+			a, e.strict(), pairs, forwardBlock, e.errChk(idx))
+	} else {
+		e.w("\t_k, err = mrb.AotEnter(r[:], args, blk, 0x%x, %v)\n\t%s\n", a, e.strict(), e.errChk(idx))
+	}
 	o := aspecOpt(a)
 	if o > 0 {
 		e.w("\tswitch _k {\n")
@@ -4446,9 +4645,13 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 		return
 	}
 
-	if symName == "debug" && fcall && !hasBlock && splat == "" && kw == "" {
-		e.w("\tr[%d] = mrb.TriggerDebug(\"debug\", %q, %d, %s, []oruby.Value{%s}, r[:], _locals)\n",
-			a, e.file, ins.Line, recv, strings.Join(list, ", "))
+	if symName == "debug" && fcall && !hasBlock && splat == "" && kw == "" && !g.pure() {
+		// the debugger's Kernel#debug, unless self has its own debug (a
+		// logger's: ActiveRecord::LogSubscriber#debug); the pure runtime
+		// has no breakpoint hook (a compiled app is debugged with Go tools)
+		e.w("\tif mrb.AotMethodIsKernel(self, %s) {\n\t\tr[%d] = mrb.TriggerDebug(\"debug\", %q, %d, %s, []oruby.Value{%s}, r[:], _locals)\n\t} else {\n\t\tr[%d], err = mrb.AotCall(self, self, %s, []oruby.Value{%s}, mrb.NilValue(), true, false)\n\t\t%s\n\t}\n",
+			g.internSym(symName), a, e.file, ins.Line, recv, strings.Join(list, ", "),
+			a, g.internSym(symName), strings.Join(list, ", "), e.errChk(idx))
 		return
 	}
 
@@ -4497,6 +4700,15 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 
 	generic := func(indent string) {
 		switch {
+		case g.pure() && nk > 0 && nk < 15 && splat == "":
+			icIdx := g.icCount
+			g.icCount++
+			args := "nil"
+			if len(list) > 0 {
+				args = "[]oruby.Value{" + strings.Join(list, ", ") + "}"
+			}
+			e.w("%sr[%d], err = mrb.AotCallKeywordPairs(self, %s, %s, %s, r[%d:%d], %s, %v, &_ic_%d)\n",
+				indent, a, recv, symVar, args, a+1+uint32(n), blkReg, blkExpr, fcall, icIdx)
 		case splat == "" && kw == "" && !hasBlock && n <= 2:
 			icIdx := g.icCount
 			g.icCount++

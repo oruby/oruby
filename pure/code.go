@@ -18,7 +18,19 @@ type code struct {
 	sites  []callCache    // call-site caches; dinsn.x of a send indexes them
 	ivc    []ivCache      // GETIV/SETIV caches; dinsn.x of those indexes them
 	constc []constCache   // GETCONST caches; dinsn.x of those indexes them
+	fstr   []fstrCache    // opFString caches; dinsn.x of those indexes them
 	err    string         // why decoding stopped early (an opInvalid insn follows)
+	// blkParam: whether the irep's &blk parameter keeps its block lazy
+	// (blockParamSafe): 0 not known yet, 1 yes, -1 no
+	blkParam int8
+}
+
+// fstrCache is an opFString site's frozen literal, valid while String's
+// method serial is the one it was taken under (no -@ redefined since).
+type fstrCache struct {
+	v      Value
+	mrb    *MrbState
+	serial uint32
 }
 
 // dinsn is one decoded instruction (16 bytes).
@@ -62,6 +74,13 @@ const (
 	// loop's back edge). Not an Integer: the ADDILV's work, then the JMP.
 	opAddILvJmp
 	opSubILvJmp
+	// opFString heads "STRING R[a],L[b]; SEND0 R[a],:-@", a frozen string
+	// literal (prism.go rewrites them to "lit".-@ under
+	// frozen_string_literal). While String#-@ is the builtin it loads one
+	// frozen String per site (code.fstr[x]), shared by equal literals of the
+	// state as MRI's fstring table, and skips the send; otherwise it is the
+	// STRING and the send runs.
+	opFString
 	numDecodedOps
 )
 
@@ -144,14 +163,94 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 		}
 	}
 	fuseCompareJumps(cd)
+	fuseFrozenStrings(mrb, ir, cd)
+	markLazyBlocks(cd)
 	return cd
 }
 
-// fuseCompareJumps rewrites "compare R[a]; JMPIF/JMPNOT R[a]" into one
-// decoded instruction, unless something jumps to the JMPIF/JMPNOT itself
-// (a jump target or a catch handler target): that entry would skip the
-// fused comparison.
-func fuseCompareJumps(cd *code) {
+// markLazyBlocks sets c=1 on an OP_BLOCK whose proc goes straight into the
+// call after it (SENDB/SSENDB/SUPER with that register as the block slot):
+// a lazy block (proc.go procLazy). It also sets c=1 on an OP_BLKPUSH right
+// before the OP_BLKCALL of the same register (`yield`): the block is only
+// called, not kept.
+func markLazyBlocks(cd *code) {
+	for i := 0; i+1 < len(cd.insns); i++ {
+		d, j := &cd.insns[i], &cd.insns[i+1]
+		if d.ext != 0 || j.ext != 0 {
+			continue
+		}
+		switch d.op {
+		case OpBLOCK:
+			var cc uint16
+			switch j.op {
+			case OpSENDB, OpSSENDB:
+				cc = j.c
+			case OpSUPER:
+				cc = j.b
+			default:
+				continue
+			}
+			if blockReg(int(j.a), cc) == int(d.a) {
+				d.c = 1
+			}
+		case OpBLKPUSH:
+			if j.op == OpBLKCALL && j.a == d.a {
+				d.c = 1
+			}
+		}
+	}
+}
+
+// blockReg is the block register of a send of argument layout cc at R[a].
+func blockReg(a int, cc uint16) int {
+	if cc < callMaxArgs {
+		return a + int(cc) + 1
+	}
+	return a + bidxOf(int(cc&0xf), int(cc>>4)&0xf)
+}
+
+// chilledDebugTag is the OP_DEBUG tag oruby's mrbc puts after a string
+// literal that MRI would chill (ORUBY_CHILLED_DEBUG_TAG, oruby-vm-compat.h).
+const chilledDebugTag = 0xce
+
+// fuseFrozenStrings rewrites "STRING R[a]; SEND0 R[a],:-@" into opFString,
+// also with the chilled-literal OP_DEBUG oruby's mrbc emits between them
+// (the String it would mark is the one -@ replaces), unless something
+// jumps into the sequence. The head's c is the number of instructions it
+// covers.
+func fuseFrozenStrings(mrb *MrbState, ir *Irep, cd *code) {
+	if mrb == nil {
+		return
+	}
+	var entered map[int32]bool
+	for i := 0; i+1 < len(cd.insns); i++ {
+		d := &cd.insns[i]
+		if d.op != OpSTRING || d.ext != 0 {
+			continue
+		}
+		n := 1
+		if dbg := &cd.insns[i+n]; dbg.op == OpDEBUG && dbg.a == d.a && dbg.b == chilledDebugTag && dbg.ext == 0 && i+2 < len(cd.insns) {
+			n++
+		}
+		j := &cd.insns[i+n]
+		if j.op != OpSEND0 || j.a != d.a || j.ext != 0 || int(j.b) >= len(ir.Syms) || ir.Syms[j.b] != mrb.sym.uminus {
+			continue
+		}
+		if entered == nil {
+			entered = enteredInsns(cd)
+		}
+		if entered[int32(i+1)] || entered[int32(i+n)] {
+			continue
+		}
+		d.op = opFString
+		d.c = uint16(n + 1)
+		d.x = int32(len(cd.fstr))
+		cd.fstr = append(cd.fstr, fstrCache{})
+	}
+}
+
+// enteredInsns is the set of instructions a jump or a catch handler enters.
+func enteredInsns(cd *code) map[int32]bool {
 	entered := make(map[int32]bool)
 	for _, d := range cd.insns {
 		switch d.op {
@@ -162,6 +261,15 @@ func fuseCompareJumps(cd *code) {
 	for _, h := range cd.catch {
 		entered[int32(h.Target)] = true
 	}
+	return entered
+}
+
+// fuseCompareJumps rewrites "compare R[a]; JMPIF/JMPNOT R[a]" into one
+// decoded instruction, unless something jumps to the JMPIF/JMPNOT itself
+// (a jump target or a catch handler target): that entry would skip the
+// fused comparison.
+func fuseCompareJumps(cd *code) {
+	entered := enteredInsns(cd)
 	for i := 0; i+1 < len(cd.insns); i++ {
 		d, j := &cd.insns[i], &cd.insns[i+1]
 		switch d.op {
@@ -284,4 +392,246 @@ func scopeProc(ci *CallInfo) *RProc {
 		}
 	}
 	return nil
+}
+
+// blockParamSafe reports whether the &blk parameter of irep ir only hands
+// its block on, so that the block stays lazy (proc.go escapeProc). The
+// parameter's local L (`MOVE L, <block register>` after OP_ENTER) may be
+// read only by a `MOVE X, L` (in a closure: `GETUPVAR X, L`) that is
+// immediately followed by
+//   - a send or super with X as its block slot (`m(&blk)`),
+//   - a JMPIF/JMPNOT/JMPNIL on X (`if blk`),
+//   - or argument setup into registers above X and then `SEND X :call`
+//     (`blk.call(...)`).
+//
+// Anything else that names L, a closure writing L (SETUPVAR) or reading it
+// otherwise, or an eval-like send makes it unsafe. (A closure that escapes
+// takes the block along: escapeEnv walks the method's env, L included.)
+// Decided once per irep, on the raw bytecode (fusion may hide a MOVE).
+func (mrb *MrbState) blockParamSafe(ir *Irep) bool {
+	cd := ir.decoded(mrb)
+	if cd.blkParam == 0 {
+		cd.blkParam = -1
+		if blockParamOnlyHandedOn(ir, mrb.Intern("call"), mrb.Name, false) {
+			cd.blkParam = 1
+		}
+	}
+	return cd.blkParam > 0
+}
+
+// AotBlockParamForwardOnly applies the VM analysis at compile time. Compiled
+// frames also reject reflective sends and calls on the Proc itself, since
+// they can expose a block through a redefined method.
+func AotBlockParamForwardOnly(ir *Irep, name func(MrbSym) string) bool {
+	return blockParamOnlyHandedOn(ir, 0, name, true)
+}
+
+func blockParamOnlyHandedOn(ir *Irep, call MrbSym, name func(MrbSym) string, compiled bool) bool {
+	ins, ok := rawInsns(ir)
+	if !ok || len(ins) == 0 || ins[0].Op != OpENTER {
+		return false
+	}
+	asp := MrbAspec(ins[0].A)
+	if asp&1 == 0 {
+		return false
+	}
+	kd := 0
+	if asp.key() > 0 || asp.kdict() != 0 {
+		kd = 1
+	}
+	bidx := 1 + asp.req() + asp.opt() + asp.rest() + asp.post() + kd
+	local, li := -1, -1
+	for i, in := range ins {
+		if in.Op == OpMOVE && int(in.B) == bidx {
+			local, li = int(in.A), i
+			break
+		}
+	}
+	if local < 0 {
+		return false
+	}
+	L := uint32(local)
+	for i, in := range ins {
+		if i == li {
+			continue
+		}
+		if reflectiveBlockSend(ir, in, name, compiled) {
+			return false
+		}
+		if in.A == L {
+			return false
+		}
+		if int(in.B) == local && readsRegB(in.Op) {
+			if in.Op != OpMOVE || !blockHandedOn(ir, ins, i, call) {
+				return false
+			}
+		}
+	}
+	return closuresLeaveLocal(ir.Reps, uint16(local), 0, call, name, compiled)
+}
+
+// blockHandedOn checks the use of `MOVE X, L` or `GETUPVAR X, L` at ins[i]
+// (blockParamSafe).
+func blockHandedOn(ir *Irep, ins []Insn, i int, call MrbSym) bool {
+	x := ins[i].A
+	if i+1 >= len(ins) {
+		return false
+	}
+	switch j := ins[i+1]; j.Op {
+	case OpSENDB, OpSSENDB:
+		return blockReg(int(j.A), j.C) == int(x)
+	case OpSUPER:
+		return blockReg(int(j.A), j.B) == int(x)
+	case OpJMPIF, OpJMPNOT, OpJMPNIL:
+		// a test of x: the Proc goes on with the jump of JMPIF (truthy) or
+		// the fallthrough of JMPNOT/JMPNIL, where x must be overwritten
+		// before it is read (`b || d` returns it: not handed on)
+		if j.A != x {
+			return false
+		}
+		next := j.Next
+		if j.Op == OpJMPIF {
+			next = j.Next + int(int16(j.B))
+		}
+		return regOverwrittenAt(ins, next, x)
+	}
+	// x.call(args): the arguments go to registers above x
+	for k := i + 1; k < len(ins) && k <= i+32; k++ {
+		in := ins[k]
+		if (in.Op == OpSEND || in.Op == OpSEND0) && in.A == x {
+			return int(in.B) < len(ir.Syms) && ir.Syms[in.B] == call
+		}
+		if in.A <= x || readsRegB(in.Op) && uint32(in.B) == x || isControlOp(in.Op) {
+			return false
+		}
+	}
+	return false
+}
+
+// regOverwrittenAt reports whether the code at offset addr writes register
+// x before it can read it, following JMPs (a few steps; conservative).
+func regOverwrittenAt(ins []Insn, addr int, x uint32) bool {
+	k := 0
+	for steps := 0; steps < 8; steps++ {
+		for k = 0; k < len(ins) && ins[k].Addr < addr; k++ {
+		}
+		if k == len(ins) {
+			return false
+		}
+		in := ins[k]
+		switch in.Op {
+		case OpJMP:
+			addr = in.Next + int(int16(in.A))
+			continue
+		case OpMOVE:
+			if in.A == x {
+				return uint32(in.B) != x
+			}
+		case OpLOADI__1, OpLOADI_0, OpLOADI_1, OpLOADI_2, OpLOADI_3, OpLOADI_4, OpLOADI_5,
+			OpLOADI_6, OpLOADI_7, OpLOADI8, OpLOADI16, OpLOADI32, OpLOADINEG, OpLOADL,
+			OpLOADSYM, OpLOADNIL, OpLOADSELF, OpLOADTRUE, OpLOADFALSE, OpGETGV, OpGETSV,
+			OpGETIV, OpGETCV, OpGETCONST, OpGETUPVAR, OpSTRING, OpLAMBDA, OpBLOCK, OpMETHOD:
+			if in.A == x {
+				return true
+			}
+		}
+		if in.A <= x || readsRegB(in.Op) && uint32(in.B) == x || isControlOp(in.Op) {
+			return false
+		}
+		addr = in.Next
+	}
+	return false
+}
+
+// closuresLeaveLocal reports whether the closures in reps (depth levels
+// below the method) only hand the method's local L on (blockHandedOn).
+func closuresLeaveLocal(reps []*Irep, local uint16, depth uint16, call MrbSym, name func(MrbSym) string, compiled bool) bool {
+	for _, r := range reps {
+		ins, ok := rawInsns(r)
+		if !ok {
+			return false
+		}
+		for i, in := range ins {
+			if in.Op == OpSETUPVAR && in.B == local && in.C == depth {
+				return false
+			}
+			if in.Op == OpGETUPVAR && in.B == local && in.C == depth && !blockHandedOn(r, ins, i, call) {
+				return false
+			}
+			if reflectiveBlockSend(r, in, name, compiled) {
+				return false
+			}
+		}
+		if !closuresLeaveLocal(r.Reps, local, depth+1, call, name, compiled) {
+			return false
+		}
+	}
+	return true
+}
+
+// reflectiveBlockSend reports a send that may read the caller's locals.
+func reflectiveBlockSend(ir *Irep, in Insn, name func(MrbSym) string, compiled bool) bool {
+	switch in.Op {
+	case OpSEND, OpSEND0, OpSSEND, OpSSEND0, OpSENDB, OpSSENDB:
+	default:
+		return false
+	}
+	if int(in.B) >= len(ir.Syms) {
+		return true
+	}
+	method := name(ir.Syms[in.B])
+	if compiled {
+		switch method {
+		case "send", "__send__", "public_send", "method", "public_method":
+			return true
+		}
+	}
+	return evalLikeName(method)
+}
+
+// evalLikeName reports a method that may read its caller's locals. One
+// reached through send needs no check here: eval escapes the caller's env
+// and its blocks itself (evalFromRubyCaller).
+func evalLikeName(name string) bool {
+	switch name {
+	case "eval", "instance_eval", "class_eval", "module_eval", "binding",
+		"local_variable_get", "local_variable_set", "local_variables":
+		return true
+	}
+	return false
+}
+
+// readsRegB reports opcodes whose b operand is a register they read.
+func readsRegB(op Opcode) bool {
+	switch op {
+	case OpMOVE, OpARRAY2, OpAREF, OpRESCUE:
+		return true
+	}
+	return false
+}
+
+// isControlOp reports jumps and frame exits.
+func isControlOp(op Opcode) bool {
+	switch op {
+	case OpJMP, OpJMPIF, OpJMPNOT, OpJMPNIL, OpJMPUW, OpRETURN, OpRETURN_BLK, OpBREAK, OpRAISEIF:
+		return true
+	}
+	return false
+}
+
+// rawInsns decodes ir's bytecode without NOPs; false on an extension or
+// invalid opcode.
+func rawInsns(ir *Irep) ([]Insn, bool) {
+	var ins []Insn
+	for pc := 0; pc < len(ir.Iseq); {
+		in := Decode(ir.Iseq, pc)
+		if in.Invalid || in.Op >= NumOpcodes {
+			return nil, false
+		}
+		if in.Op != OpNOP {
+			ins = append(ins, in)
+		}
+		pc = in.Next
+	}
+	return ins, true
 }

@@ -77,6 +77,9 @@ func (mrb *MrbState) pushFrame(a int, tc *RClass, proc *RProc, mid MrbSym, argc 
 	ci.base = prev.base + a
 	ci.pc = 0
 	ci.env = nil
+	ci.svar = svarSlot{}
+	ci.nkw = 0
+	ci.kwFresh = false
 	ci.tc = tc
 	ci.acc = a
 	return ci, true

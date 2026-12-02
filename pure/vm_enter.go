@@ -49,29 +49,42 @@ func (mrb *MrbState) vmArgary(ci *CallInfo, regs []Value, a int, b uint16) error
 	if ci.mid == 0 || ci.tc == nil {
 		return mrb.errorf(mrb.noMethodError, "super called outside of method")
 	}
-	get := func(i int) Value { return regs[1+i] }
+	var e *REnv
 	if lv != 0 {
-		e := uvenv(ci, lv-1)
+		e = uvenv(ci, lv-1)
 		if e == nil || e.n <= m1+r+m2+kd+1 {
 			return mrb.errorf(mrb.noMethodError, "super called outside of method")
 		}
-		get = func(i int) Value { return e.get(1 + i) }
 	}
-	var out []Value
+	get := func(i int) Value {
+		if e != nil {
+			return e.get(1 + i)
+		}
+		return regs[1+i]
+	}
+	// the arguments in one slice of the exact size (AryNewFrom keeps it)
+	var rest []Value
+	if r != 0 {
+		if v := get(m1); v.Type() == MrbTTArray {
+			rest = v.ary().a
+		}
+	}
+	out := make([]Value, 0, m1+len(rest)+m2)
 	for i := 0; i < m1; i++ {
 		out = append(out, get(i))
 	}
-	if r != 0 {
-		if rest := get(m1); rest.Type() == MrbTTArray {
-			out = append(out, rest.ary().a...)
-		}
-	}
+	out = append(out, rest...)
 	for i := 0; i < m2; i++ {
 		out = append(out, get(m1+r+i))
 	}
 	ary := mrb.AryNewFrom(out)
 	if kd != 0 {
 		k, blk := get(m1+r+m2), get(m1+r+m2+1)
+		if k.IsNil() {
+			// the method got no keywords (vmEnter leaves nil): super is
+			// passed a packed, empty Hash
+			k = newHash(mrb).Value()
+		}
 		regs[a] = ary
 		regs[a+1] = k
 		regs[a+2] = blk
@@ -92,6 +105,14 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 	regs := c.stack[ci.base:]
 	argc := int(ci.n)
 	m1 := a.req()
+	if a&1 != 0 {
+		// an &blk parameter: the block becomes a local Ruby code can keep,
+		// unless the method only hands it on (code.go blockParamSafe)
+		if blk := regs[ciBidx(ci)]; blk.Type() == MrbTTProc && !mrb.blockParamSafe(ir) {
+			mrb.noteEscape(blk, "&blk param", ci.mid)
+			escapeValue(blk)
+		}
+	}
 
 	// fast path: required arguments only
 	if a&^0x7c0001 == 0 && argc < 15 && ci.proc.strict() {
@@ -137,6 +158,8 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		return mrb.errorf(mrb.argumentError, "no block accepted")
 	}
 	kdict := nilValue
+	// kwFresh before ruby2_keywords below may take a positional Hash
+	kwFresh := ci.kw && ci.kwFresh
 	if ci.kw {
 		kdict = regs[mrb.kwIndex(ci)]
 	}
@@ -151,7 +174,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 				ci.n++
 				argc++
 			case argc == 14:
-				regs[1] = mrb.AryNewFrom(append([]Value(nil), regs[1:argc+2]...))
+				regs[1] = mrb.AryNewFrom(regs[1 : argc+2])
 				argc = 15
 				ci.n = 15
 			default:
@@ -170,7 +193,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		argc = len(argv)
 		packed = true
 	}
-	if !ci.kw && kd != 0 && argc > 0 && argv[argc-1].Type() == MrbTTHash && argv[argc-1].basic().flags&hashFlagRuby2Kw != 0 {
+	if !ci.kw && ci.nkw == 0 && kd != 0 && argc > 0 && argv[argc-1].Type() == MrbTTHash && argv[argc-1].basic().flags&hashFlagRuby2Kw != 0 {
 		kdict = argv[argc-1]
 		argc--
 		ci.kw = true
@@ -191,8 +214,12 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		argc = len(argv)
 		packed = true
 	}
-	// the source may alias the registers being written: copy it first
-	src := append([]Value(nil), argv[:argc]...)
+	// src aliases the registers being written when the arguments are not
+	// packed (argv is regs[1:]). No copy: each move below is a copy() (safe
+	// on overlap) done before anything is written over its source (the rest
+	// Array is a copy, and the clears follow the moves). Packed arguments
+	// live in an Array's storage, not in regs.
+	src := argv[:argc]
 	_ = packed
 
 	if argc < ln {
@@ -235,8 +262,9 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		copy(regs[1:], src[:m1+o])
 		rnum := 0
 		if r != 0 {
+			// rnum >= 1 here (argc >= ln), so the posts start past R[m1+o+1]
 			rnum = argc - m1 - o - m2
-			regs[m1+o+1] = mrb.AryNewFrom(append([]Value(nil), src[m1+o:m1+o+rnum]...))
+			regs[m1+o+1] = mrb.AryNewFrom(src[m1+o : m1+o+rnum])
 		}
 		if m2 > 0 && argc-m2 > m1 {
 			copy(regs[m1+o+r+1:], src[m1+o+rnum:m1+o+rnum+m2])
@@ -249,9 +277,15 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 	regs[blkPos] = blk
 	if kd != 0 {
 		if kdict.IsNil() {
-			kdict = newHash(mrb).Value()
-		} else {
-			// the callee deletes keys as it reads them (OP_KARG)
+			// no keywords given: KARG, KEY_P and KEYEND take nil as an
+			// empty Hash; only a **rest parameter needs a Hash of its own
+			if a.kdict() != 0 {
+				kdict = newHash(mrb).Value()
+			}
+		} else if !kwFresh {
+			// the callee deletes keys as it reads them (OP_KARG): a Hash
+			// the caller may hold (**h, from Go) is copied; one packed for
+			// this call (CallInfo.kwFresh) is consumed in place
 			kdict = mrb.hashDup(kdict)
 		}
 		regs[kwPos] = kdict
@@ -279,7 +313,7 @@ func (mrb *MrbState) vmApost(v Value, regs []Value, pre, post int) Value {
 	n := len(src)
 	var rest Value
 	if n > pre+post {
-		rest = mrb.AryNewFrom(append([]Value(nil), src[pre:n-post]...))
+		rest = mrb.AryNewFrom(src[pre : n-post])
 		for i := 0; i < post; i++ {
 			regs[1+i] = src[n-post+i]
 		}

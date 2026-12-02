@@ -9,6 +9,7 @@ func (mrb *MrbState) initProc() {
 		blk := mrb.GetArgsBlock()
 		if blk.Type() != MrbTTProc {
 			blk = callerBlock(mrb)
+			escapeValue(blk)
 		}
 		if blk.Type() != MrbTTProc {
 			return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
@@ -29,7 +30,8 @@ func (mrb *MrbState) initProc() {
 		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 			blk = b.proc()
 		}
-		v, err := mrb.CallProc(p, procSelf(p), append([]Value(nil), mrb.GetArgs()...), blk)
+		// the arguments go to a new frame above this one: no copy needed
+		v, err := mrb.CallProcKw(p, procSelf(p), mrb.positionalArgs(), mrb.KeywordArgsValue(), blk)
 		if err != nil {
 			// a break out of a lambda or proc called with #call ends here
 			if re, ok := err.(*RubyError); ok && re.exc.tt == MrbTTBreak {

@@ -1,0 +1,64 @@
+// Frame-local special variables: $~ (the last match).
+// Port of: src/vm.c / include/mruby.h svar handling (mrb_callinfo), as oruby's
+// go-mrb.c svar_get/svar_set; MRI's svars in the method's local env.
+
+package pure
+
+// LazyValue is a value built only when it is read: a pending $~ that
+// gem/regexp leaves after a match, so a match nobody looks at makes no
+// MatchData.
+type LazyValue interface {
+	Materialize(mrb *MrbState) Value
+}
+
+// svarSlot is a frame's $~: a value, or a LazyValue not built yet.
+type svarSlot struct {
+	v    Value
+	lazy LazyValue
+}
+
+// svarFrame is the frame whose $~ the running code sees: the nearest Ruby
+// frame (a Go method sets and reads its caller's), and for a block the
+// method frame it is written in (a block shares its method's $~, as MRI's
+// svars live in the method's local env). A block whose method has returned
+// uses its own frame.
+func (mrb *MrbState) svarFrame() *CallInfo {
+	c := mrb.c
+	i := c.ci
+	for i > 0 && (c.cis[i].proc == nil || c.cis[i].proc.irep == nil) {
+		i--
+	}
+	ci := c.cis[i]
+	for p := ci.proc; p != nil && !p.isScope() && p.env != nil; p = ci.proc {
+		j := i - 1
+		for j >= 0 && c.cis[j].env != p.env {
+			j--
+		}
+		if j < 0 {
+			break
+		}
+		i, ci = j, c.cis[j]
+	}
+	return ci
+}
+
+// LastMatch returns $~ of the running Ruby frame, building a pending match.
+func (mrb *MrbState) LastMatch() Value {
+	ci := mrb.svarFrame()
+	if l := ci.svar.lazy; l != nil {
+		ci.svar.lazy = nil
+		ci.svar.v = l.Materialize(mrb)
+	}
+	return ci.svar.v
+}
+
+// SetLastMatch sets $~ of the running Ruby frame.
+func (mrb *MrbState) SetLastMatch(v Value) {
+	mrb.svarFrame().svar = svarSlot{v: v}
+}
+
+// SetLastMatchLazy sets $~ of the running Ruby frame to a value built when
+// first read.
+func (mrb *MrbState) SetLastMatchLazy(l LazyValue) {
+	mrb.svarFrame().svar = svarSlot{lazy: l}
+}

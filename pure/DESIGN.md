@@ -920,6 +920,7 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
        - `GET /posts/1` (AR `find` + JSON): `c=1: 3,691.9 req/s` (`p50=251us`), `c=8: 14,716.3 req/s` (`p50=377us`), `c=32: 15,432.9 req/s` (`p50=1429us`, **0.98x** Puma+YJIT `15,720.0 req/s`), `err=0`
        - `POST /posts` (AR `create!` + JSON): `c=1: 2,148.9 req/s` (`p50=441us`), `c=8: 4,397.5 req/s` (`p50=437us`), `c=32: 5,154.5 req/s` (`p50=4290us`) vs Puma+YJIT `8,096.5 req/s`, `err=0`
        - Added `String#{squeeze,squeeze!}` (`pure/string_methods.go`) and `Symbol#{downcase,upcase,capitalize,swapcase}` (`pure/symbol_methods.go`).
+       - Full side-by-side table (also against Puma `-w 4`), profiling method, the three fixes of 2026-12-02 and the remaining bottlenecks: see **Rails 8.1 API benchmark** at the end of this file.
      - **`Net::HTTP` + HTTPS (`gem/nethttp/nethttp_pure_test.go`, `CGO_ENABLED=0 -tags oruby_pure`):** `Net::HTTP.get`, `Net::HTTP.post`, and `Net::HTTP.start(..., use_ssl: true)` over `Net::TLSSocket` (`crypto/tls`) + `BasicSocket#{read_nonblock,write_nonblock,wait_readable,wait_writable,fileno}`, `IO::TimeoutError`, `Kernel#{catch,throw,__implicit}`, and `Hash.try_convert`.
      - **Bounded recursive `\g<...>` pure-Go regexp fallback (`gem/regexp/calls.go`, `gem/regexp/full/native_nocgo.go`):** `TranslateFullBounded(..., 4)` unrolls recursive subexpression calls (such as `ActiveRecord::ConnectionAdapters::SQLite3::Quoting` and `Rack::Lint`) up to depth 4 in pure Go when `oruby_pure` / `!cgo` is active.
      - Core VM & Ruby additions unlocked by Rails 8.1 & `Net::HTTP`: `Enumerator`/`Enumerator::Yielder`, `Method`/`UnboundMethod`, `GC`/`ObjectSpace`/`WeakMap`, `defineClassVM`/`defineModuleVM` triggering pending `autoload`s + `regs` stack reload, lexical `cref` propagation for `class_eval`/`module_eval`/`instance_eval` strings, bare `private`/`public`/`protected` visibility tracking on `CallInfo.vis`, `RClass.AttachType` unwrapping `reflect.Func` return types, `Object#send` keyword argument forwarding (`FuncallArgvKw`), `BasicObject#instance_exec`, `Struct` subclass `new`, `Kernel#{Integer,Float,String,<=>,__callee__,__method__,respond_to_missing?,__oruby_bta?}`, `Thread#status`, `Exception#set_backtrace`, `Enumerable#{first,one?,count,sort_by,reverse_each,filter_map,flat_map,to_h,entries,group_by,each_with_object}`, `Array#zip` & `__case_eqq`, `Hash#{compare_by_identity,transform_keys,transform_values,keep_if,delete_if,select!,reject!}`, `String#{count,ord,valid_encoding?}`, `Symbol#{=~,match,match?}`, and eager `Monitor`/`MonitorMixin` initialization.
@@ -930,3 +931,704 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
 4. **Runtime `eval` / `class_eval` / `instance_eval` (coprocess bridge done; pure-Go Prism+codegen future)**:
    - Pluggable `pure.EvalCompiler` (`pure/eval.go`) + persistent `orubyc --eval-server` coprocess (`cmd/orubyc/eval_server.go`) with `sync.Map` bytecode cache (verified by `TestEvalCompilerSubprocess`). Future: swap in Prism through wazero/ccgo + pure-Go `codegen.go` behind the same `EvalCompiler` interface.
 5. **The C-API bridge** over handles.
+
+## Rails 8.1 API benchmark (`bench/pure_rails_api`, 2026-12-02)
+
+The same `ruby/app.rb` (`ActionDispatch::Routing::RouteSet` +
+`ActionController::API` + `ActiveRecord 8.1.4.1`, SQLite3 WAL) runs on
+`oruby_pure` (`rack.PurePool`, 10 isolated `pure.MrbState` workers,
+`goext/sqlite3`) and on MRI 4.0.10 + YJIT + Puma 8.1.2 (`-e production`,
+`-t 4:10`, via `ruby/config.ru`). One Go client drives both
+(`-bench` in-process for pure, `-target` for Puma), 3 s per cell, on a Mac
+mini with 4 performance + 6 efficiency cores (`GOMAXPROCS=10`). MRI 4.1
+with YJIT is not available locally (the `4.1.0-preview1` build has no YJIT,
+and the Rails gems are installed under 4.0.10), so 4.0.10 + YJIT stands in
+as in the earlier slices.
+
+Binary: `CGO_ENABLED=1 -tags oruby_pure -ldflags="-s -w" -trimpath`,
+**15,450,354 bytes (14.7 MiB)**; 10-worker boot 0.8–0.95 s.
+
+req/s, with p50 / p99 latency in µs. *Before* is this morning's build, *after*
+has the three fixes below.
+
+| Route | c | pure before | pure after | Puma+YJIT `-w 0` | Puma+YJIT `-w 4` |
+|---|---|---|---|---|---|
+| `GET /health` | 1 | 7,528 (125 / 211) | 8,014 (120 / 167) | 15,271 (61 / 182) | 13,132 (62 / 246) |
+| | 8 | 30,037 (191 / 861) | 32,413 (188 / 741) | 22,577 (341 / 715) | 46,052 (154 / 476) |
+| | 32 | 35,198 (673 / 4,399) | **38,087** (627 / 3,936) | 23,178 (1,344 / 1,974) | 56,701 (526 / 1,356) |
+| `GET /posts` (20 rows) | 1 | 2,197 (418 / 737) | 2,349 (406 / 639) | 8,351 (110 / 300) | 8,138 (109 / 368) |
+| | 8 | 9,319 (654 / 2,862) | 10,286 (538 / 2,483) | 10,011 (769 / 1,457) | 24,575 (291 / 924) |
+| | 32 | 10,245 (2,287 / 15,468) | **11,401** (2,044 / 14,321) | 10,208 (3,058 / 4,075) | 27,927 (1,074 / 2,799) |
+| `GET /posts/1` | 1 | 3,615 (262 / 551) | 3,917 (257 / 385) | 11,482 (81 / 232) | 11,380 (82 / 228) |
+| | 8 | 14,999 (365 / 2,030) | 17,220 (320 / 1,525) | 15,334 (501 / 1,124) | 34,766 (205 / 601) |
+| | 32 | 18,394 (1,297 / 8,356) | **20,730** (1,169 / 7,453) | 15,658 (1,973 / 3,028) | 41,300 (724 / 1,865) |
+| `POST /posts` | 1 | 1,815 (501 / 916) | 1,979 (483 / 805) | 7,133 (128 / 321) | 6,921 (132 / 320) |
+| | 8 | 4,454 (470 / 21,534) | **5,934** (1,202 / 5,319) | 8,275 (910 / 2,086) | 10,819 (210 / 5,592) |
+| | 32 | 4,799 (4,721 / 41,390) | **5,835** (4,873 / 18,233) | 7,434 (3,826 / 10,316) | 9,139 (1,556 / 25,135) |
+
+At c=32, pure after the fixes against single-process Puma+YJIT: `/health`
+**1.64×**, `/posts` **1.12×**, `/posts/1` **1.32×**, `POST` **0.78×**. Against
+4 Puma processes it is 0.67×, 0.41×, 0.50× and 0.64×. Pure wins only
+because it has no GVL. Per request it does 2–4× the CPU work of MRI+YJIT
+(c=1 column), so multi-process Puma beats it. **CPU per request is the
+target.**
+
+### How to profile it (and what not to trust)
+
+- **Go CPU profiles over loopback HTTP are wrong on macOS.** The process-wide
+  `SIGPROF` lands on threads coming out of syscalls and cgo calls: 52–73% of
+  samples showed up as `syscall.write` (`response.finishRequest`), about
+  85 µs per write, which `/usr/bin/time` contradicted (that time was user
+  CPU, not sys). In-process, `/posts/1` charged 70% to `sqlite3_step` via
+  `runtime.cgocall` the same way.
+- **`-inproc`** (`bench/pure_rails_api/main.go`) calls `pool.ServeHTTP`
+  directly with `httptest` recorders, with no sockets, and prints µs, allocs
+  and bytes per request. `GET /health` has no cgo, so its in-process CPU
+  profile is clean. Heap profiles are allocation-sampled and are
+  trustworthy. Diff a 1 s and a 4 s run (`pprof -diff_base`) to drop the
+  boot's allocations.
+- **`-callprof N`** with `-tags pure_callprof` (`pure/callprof_on.go`) counts
+  sends per request by `Class#method`, plus sends that found no method
+  (`MISSING`). Without the tag, `callProfEnabled` is a `false` constant and
+  the counting compiles out (Fib25 / DeepDispatch / Objects / Blocks /
+  Hash* unchanged, ±0.5%).
+
+In-process (c=1; `POST` also at c=8), before → after:
+
+| Route | µs / request | allocs / request | bytes / request |
+|---|---|---|---|
+| `GET /health` | 93.3 → 85.8 | 979 → **745** | 56.4 K → 48.9 K |
+| `GET /posts` | 341.6 → 321.0 | 3,694 → **3,000** | 225 K → 204 K |
+| `GET /posts/1` | 185.6 → 177.4 | 1,714 → **1,397** | 104 K → 94 K |
+| `POST /posts` | 402.9 → 385.1 | 2,923 → **2,369** | 181 K → 163 K |
+| `POST /posts` c=8 | 4,583 → **7,235 req/s** | | |
+
+### Fixes (2026-12-02)
+
+1. **Frozen string literals** (`code.go` `opFString`, `string.go`
+   `fstringLiteral`, `aot_core.go` `AotFStringLiteral`, compiler
+   `foldFrozenLiteral`). Under `# frozen_string_literal: true`, which almost
+   every Rails file has, prism.go rewrites each literal to `"lit".-@`.
+   oruby's mrbc compiles that to `STRING; DEBUG <chilled>; SEND0 :-@`, which
+   made two copies per evaluation where MRI makes none (46 `String#-@` per
+   `/health`). The decoder fuses the sequence into `opFString`: one frozen
+   String per content per state (MRI's fstring table), cached per site
+   under `String`'s method serial. The builtin `-@` is marked
+   `methodStrUminus`, so a redefinition or a prepended `-@` falls back to
+   `STRING` plus the send. Compiled code (`-runtime pure`) does the same
+   through one helper call. Test: `frozen-literal-uminus` (checked against
+   MRI, and it fails when the fusion or the serial guard is removed).
+   −19% allocations on `/health`.
+2. **No argument copy in `vmEnter`** (`vm_enter.go`). The general path
+   (optional, rest, post, keyword parameters) copied the arguments to a new
+   slice on every call (14% of request allocations). The moves are all
+   `copy()`s ordered before anything overwrites their source, and the rest
+   Array is a copy. Test: `enter-args-in-place` (rest/post/optional
+   overlaps, packed calls, keywords, block auto-splat).
+3. **Writer queue for shared SQLite files** (`goext/sqlite3/writer.go`).
+   Rails 8 opens write transactions with `BEGIN IMMEDIATE`. With 8 workers,
+   the second writer slept in SQLite's busy handler (1, 2, 5 … 100 ms
+   back-off) while the lock was free. A per-file Go semaphore is now taken
+   at an IMMEDIATE/EXCLUSIVE `BEGIN` and released as soon as the connection
+   is back in autocommit. After the busy timeout a writer proceeds without
+   it, so nothing can wait forever. Test: `TestSQLite3WriterQueue` (fails
+   without the release). `POST` c=8 +33% over HTTP, p99 21.5 → 5.3 ms.
+
+### Compiled apps do not chill string literals (2026-12-02)
+
+A compiled app is a Go app: it is profiled and debugged with Go tools, and
+Ruby-level debugging of compiled code will come separately (an unoptimized
+runtime that follows the Go code, or similar). The compiler therefore no
+longer emits `AotChillString`. A literal in compiled code is a plain
+mutable String, with no deprecation warning on mutation and no
+`--debug-frozen-string-literal` origin. This removes one cgo call per
+literal evaluation on the cgo runtime. oruby's `OP_DEBUG 0xce` tag stays,
+as a compile-time marker for the literal folds and type inference.
+`pure.AotChilledLiteralTag` (a dead `0x4348`) is gone. `AotChillString`
+stays as a no-op for previously generated code.
+
+### Lazy blocks (2026-12-02)
+
+**Measure bytes, not objects.** Go's GC cost follows bytes allocated. Stage
+A below (one allocation for a block's `RProc` and its frame's `REnv`, 184
+bytes in a 192-byte size class) cut allocations 12–18%, but did not move
+the time. Inline env slots, which saved the `unshare` allocation at the
+cost of bytes, were neutral, so they were dropped. At c=8, `GOGC=400` alone
+gave +20% (RSS 713 MB → 1.76 GB).
+
+**Design** (`proc.go`, `code.go`, `vm_enter.go`, `args.go`, `context.go`):
+
+- An `OP_BLOCK` whose proc goes straight into the next call (`SENDB`,
+  `SSENDB` or `SUPER` with that register as the block slot) is **lazy**
+  (`procLazy`; the decoder marks it with `c=1`). A frame's first closure is
+  allocated together with the frame's env (`procEnv`). For a lazy block,
+  `REnv.pe` points back to the pair.
+- When the frame returns, `Context.releaseEnv` clears the pair and puts it
+  on a per-context free list (64 entries). That skips both the allocation
+  and the copy of the locals. This happens only if neither the block nor
+  its env **escaped**.
+- **Escapes** (`escapeProc` marks the proc, its env, every Proc in that
+  env's slots and its `upper` chain):
+  - an `&blk` parameter, unless the method only hands the block on
+    (below)
+  - `BLKPUSH` not immediately followed by `BLKCALL` (plain `yield` does
+    not escape)
+  - `GetArgsBlock`, the default for all Go code; pure's own iterators
+    that only call the block use `iterBlock` instead: Array, Hash (not
+    `Hash.new`), `Integer#times`/`upto`/`downto`, `String#each_*`,
+    `Range#each`, `Set#each`, `catch`, `loop`, `tap`, `then`, `Mutex`,
+    `Monitor`, `Concurrent::Map` (not its `initialize`), `ReadWriteLock`
+  - `proc`/`lambda`/`Proc.new` taking the caller's block
+  - every non-lazy closure, method body or class body at creation (a
+    lambda or a `def` inside a block keeps its env or its lexical
+    parents)
+- **`&blk` parameters that only hand the block on**
+  (`MrbState.blockParamSafe`, decided once per irep on the raw
+  bytecode). The parameter's local may be read only by a `MOVE X, L` (or,
+  in a closure, `GETUPVAR X, L`) immediately followed by a send or super
+  with `X` as its block slot, a `JMPIF`/`JMPNOT`/`JMPNIL X`, or
+  `X.call(args)`. Any other mention of the local, a `SETUPVAR` of it, or an
+  eval-like send makes the parameter unsafe. A closure that forwards the
+  block and then escapes takes the block along through the env slot
+  walk.
+- **Safety net:** `-tags pure_lazycheck` poisons a pair instead of reusing
+  it. Calling a poisoned block (`vmCallProc`, the inlined `BLKCALL`,
+  `CallProc`) or reaching its env (`uvenv`) panics with "missed escape".
+  The pure tests, all 23 pure gem packages, the sqlite3/Rails tests and the
+  Rails bench run clean under it.
+- **Accounting:** with `-tags pure_callprof`, `-callprof` also prints env
+  pops (recyclable or escaped) and escape reasons per request.
+
+Test: `lazy-block-escapes` in `vm_test.go`. It covers every capture path,
+each from its own frame, since only a frame's first block is reused, and it
+churns the free list before calling the captured blocks. It is checked
+against MRI. Removing any escape rule (non-lazy closures, `GetArgsBlock`,
+`&blk`, the env slot walk, the forwarding analysis's `MOVE`, `GETUPVAR`
+and `a == L` checks) makes it fail: wrong values in the normal build, a
+"missed escape" panic under `pure_lazycheck`.
+
+Envs reused per request: `/posts/1` 88 of 102, `/posts` 217 of 274. The
+remaining escapes are mostly `fetch`-style `&blk` methods that store or
+return the block.
+
+In-process, before lazy blocks → after (bytes are deterministic; c=1
+times are noisy on this machine):
+
+| Route | bytes / request | allocs / request | c=8 req/s |
+|---|---|---|---|
+| `GET /health` | 48.9 K → **39.0 K** (−20%) | 745 → 622 | 47,759 → 48,962 |
+| `GET /posts` | 204 K → **137 K** (−33%) | 3,000 → 2,202 | 11,673 → **13,080** |
+| `GET /posts/1` | 93.8 K → **69.6 K** (−26%) | 1,397 → 1,103 | 21,825 → **24,001** |
+| `POST /posts` | 163 K → **125 K** (−23%) | 2,369 → 1,886 | 7,196 (writer queue) |
+
+A gap found on the way, unrelated to lazy blocks: a blockless enumerator
+chain (`each_with_index.map { }`) raised "no block given". It is fixed
+below, under *Gaps fixed*. (An earlier note here, that `yield` from a
+closure outliving its method fails, was wrong: that works.)
+
+### Frame-local, lazy `$~` (2026-12-02)
+
+`$1`–`$9`, `$&`, `` $` `` and `$'` were already computed on read (oruby's
+mrbc compiles them to `$~.__group(n)`, `$~.pre_match`, …). Only `$~` itself
+was eager, and in pure it was a plain global, so a helper method's `=~`
+replaced its caller's `$~`. Now (`svar.go`):
+
+- `$~` lives in a **method frame's** `CallInfo.svar`. A block shares its
+  method's `$~`; the frame is found through the block's env, as MRI keeps
+  svars in the method's local env. A Go method sets and reads its nearest
+  Ruby caller's. A block whose method has returned uses its own frame.
+  `GVGet`/`GVSet` (and so `GETGV`/`SETGV`) route `$~` there, so gem code
+  that sets `$~` became frame-local unchanged. `cipush` and the two
+  inlined-call fast paths clear the slot.
+- The slot can hold a `LazyValue`. `gem/regexp` (`lastmatch.go`,
+  `matchLazy`) leaves a pending match ({regexp, subject, offsets, encoding,
+  `@regexp`}) for `String#=~`, `Regexp#=~`, `Regexp#===` and
+  `String#index(re)`, which need only the offsets. The MatchData is built
+  when `$~`, `$1`, `Regexp.last_match` and so on are read. The cgo runtime
+  builds it at once (`lastmatch_cgo.go`), so its behaviour is unchanged.
+  `match`, `sub`/`gsub` and `scan` still build eagerly; they return or
+  yield the MatchData anyway.
+- Test: `gem/regexp` `TestLastMatchFrameLocalLazy`. Its output is MRI
+  4.1's: a called method does not replace the caller's `$~`, a block shares
+  its method's, a new frame starts with nil, repeated calls through the
+  inlined path, `=~`/`===`/`index`/named groups/`Regexp.last_match`. It
+  fails with a global `$~`, with blocks owning their own `$~`, with a
+  pending match that is never built, or without the fast-path reset.
+- `BenchmarkMatchOperator` (1,000 `=~` whose `$~` is never read): 25.9 →
+  22.9 allocations per match, 82 fewer bytes per match, about 8% faster.
+  The Rails request path makes almost no `=~` (16 `match?`, which never set
+  `$~`, and 3 `match`, which return the MatchData), so the Rails numbers do
+  not move. The remaining ~23 allocations per match are in the regexp
+  engine (regexp2 match objects) and the subject string.
+
+### Lever 1: allocations against MRI (2026-12-02)
+
+Plan (agreed): first get allocations close to MRI's, then compile Rails
+ahead of time, then add Go intrinsics for Rails hot paths.
+
+**Per request, by type.** MRI counts Ruby objects with
+`ObjectSpace.count_objects` and GC off. `/health`: 42 Arrays, 39 Strings,
+22 Hashes, 12 objects, 12 internal (Procs and envs), 9 data, 4 MatchData.
+`/posts/1`: 63, 49, 34, 18, 18, 9, 4. pure (heap-profile diff, boot
+excluded) makes about twice as many of each: every Array, String and Hash
+is a header plus a separate backing allocation, where MRI keeps small ones
+inline.
+
+**Harness fix.** `httptest.NewRequest` wraps each request in a 4 KB
+`bufio.Reader`, which counted against pure. `-inproc` now uses
+`http.NewRequest` and a status-only writer. All numbers below exclude it.
+
+Done, each with a test checked against MRI and confirmed to fail when the
+fix is removed:
+
+- **`String#split` with a regexp** probed `__encoding_binary?` by send.
+  pure has no such method, so each probe built and rescued a NoMethodError.
+  It is now an `rt.StrBinary` flag check (`gem/regexp`, both runtimes).
+- **Keyword arguments** (`vm_send.go`, `vm_enter.go`, `CallInfo.kwbuf`):
+  - Literal `k: v` pairs sent to a bytecode method with declared keywords
+    and no `**rest` are passed **without a Hash**: copied into the new
+    frame's reused `kwbuf`. `KARG`/`KEY_P`/`KEYEND` read them, with a
+    consumed-bit mask, the last of a repeated key winning, and unknown keys
+    raising as before.
+  - Go methods, `**rest`, `method_missing`, visibility failures, compiled
+    methods and `**h` splats still get a Hash packed for the call. That Hash
+    is fresh (`kwFresh`), so the callee no longer copies it.
+  - A method with keywords called without any no longer allocates an empty
+    Hash, unless it has `**rest`.
+  - Call-site fast paths are chosen from the call as written (a keyword
+    call never gets one), and they clear `nkw`.
+  - Tests: `kwargs-no-copies`, `kwargs-unpacked`. Packed `*args` plus
+    keywords plus a block is covered too: an early version put the block in
+    the wrong register, which broke ActiveSupport's `mattr_accessor`, and the
+    pure Rails tests caught it.
+- **`Proc#call` forwards keyword arguments** (`CallProcKw`). It dropped
+  them before, so `yield(a: 1)` into `{ |a: 0| }` gave 0. It also no longer
+  copies its arguments.
+- **zsuper** (`vmArgary`) builds its argument Array at the exact size. It
+  used to grow it by `append`, then copy it. Test: `zsuper-argary`.
+- **`Symbol#to_s`/`#name`/`#id2name` and `Module#name`** return the
+  state's one frozen String per content (`fstring`, shared with frozen
+  literals), as MRI 4.1 does. `Symbol#to_s` is frozen in 4.1. Test:
+  `name-fstrings`.
+- **sqlite3 `Statement#columns`/`#types`** are memoized per statement, as
+  the gem does (`@__columns`), and rebuilt only when the names change.
+  Test: `TestSQLite3StatementColumnsMemoized`.
+- **The Rack dispatcher** resolves `ORuby::Rack` once per worker, not on
+  every request.
+
+In-process, per request, from the honest baseline (harness fixed) to now:
+
+| Route | allocs | bytes | MRI objects |
+|---|---|---|---|
+| `GET /health` | 595 → 541 | 32.7 K → 30.7 K | 153 |
+| `GET /posts` | 2,175 → 2,001 | 129.8 K → 120.7 K | 532 |
+| `GET /posts/1` | 1,076 → 928 | 63.3 K → 54.9 K | 208 |
+| `POST /posts` | 1,853 → 1,632 | 119.0 K → 103.9 K | 333 |
+
+Since the start of the day (before the frozen-literal fix), `/posts/1` has
+gone from 1,714 allocations and 104 KB to 928 and 55 KB. Most of what
+remains is structural: a 16-byte `Value` (MRI: 8) and two allocations per
+Array, String or Hash. Making those inline would cut object counts but not
+bytes, which is what Go's GC cost follows. Lever 1 has reached diminishing
+returns, so lever 2 (compiled Rails) and lever 3 (Go hot paths) are next.
+
+### Lever 2: compiled Rails on pure (2026-12-02)
+
+`bench/pure_rails_api/gen_aot.sh` compiles `ruby/app.rb` and the Rails
+files it reaches into `railsaot/` (generated, ignored): 896 files, about
+1.25 M lines of Go in group packages. `-tags railsaot` plus `-aot` boots
+each worker from the bundle instead of evaluating the sources. The static
+resolver follows `require`. Files that ActiveSupport's `autoload` reaches
+are listed in `aot_add.txt`, taken from a `BENCH_TRACE_LOAD=1` run, and
+passed to `-add`. A build takes about 25 s and 0.6 GB. The binary is 68 MB.
+
+Fixed to get there. Each fix has a test checked against MRI (runTests
+entries also run compiled in `TestAOTPrograms`) or was found and confirmed
+on the Rails bench:
+
+- **The resolver compiles pure sources with oruby's rewrites**, the
+  `ParseString` path the interpreter's eval compiler uses, not plain
+  `mrbc` (`plainMrbc` keeps the old way). Before, compiled code built a
+  Regexp for every regexp literal it evaluated (11 compilations per
+  request) and ignored `frozen_string_literal`.
+- **`require_relative` from bytecode** reaching the compiled `Kernel` hook
+  resolves against the calling file (`AotCallerDir`; generated for pure
+  only).
+- **Constant lookup in compiled code** (`aotConstLookup`) triggers an
+  autoload pending in a lexical scope, as `vmConstGet` does, and returns
+  what the require raised. Before, `ActionController::API` could not see
+  `UrlFor`.
+- **Default visibility of a body**: a bare `private`/`public`/`protected`/
+  `module_function` called from a compiled class body used to set the
+  visibility of an unrelated interpreted frame, the nearest one, so later
+  `def`s there became private. Compiled bodies now keep it in their
+  `AotScope`, and bytecode in its frame (`setDefaultVis`). `module_function`
+  mode was a class flag that was never cleared, in the interpreter too; it
+  now ends with its body. Test: `default-visibility`.
+- **`Method#parameters`**: compiled methods report the compiler's list
+  (`AotSig.Params`). Interpreted methods list keyword parameters from their
+  `KEY_P`/`KARG` instructions. They used to come back as `keyrest`, and the
+  block went missing with `**rest`. ActiveSupport's `delegate` builds the
+  delegating method from these parameters, so a wrong list generated
+  `def column_for_attribute(&)`. Test: `method-parameters`.
+- **A call to a method named `debug`** was compiled as a debugger
+  breakpoint on both runtimes, which swallowed `LogSubscriber#debug`.
+  On cgo it is now a breakpoint only when `debug` is `Kernel`'s. pure has
+  no breakpoint form.
+- `oruby-compiler -module` sets the import path of `-outdir` group packages.
+
+In-process, c=1, from interpreted to compiled:
+
+| Route | interpreted | compiled | bytes per request |
+|---|---|---|---|
+| `GET /health` | 87 µs | 77 µs | 30.7 K → 60.7 K |
+| `GET /posts` | 325 µs | 310 µs | 121 K → 267 K |
+| `GET /posts/1` | 176 µs | 154 µs | 55 K → 121 K |
+| `POST /posts` | 397 µs | 338 µs | 104 K → 210 K |
+
+Compiled is 11–15% faster but allocates about twice the bytes: a heap env
+per compiled method with blocks (`AotNewEnv`), compiled block objects
+(`AotBlockSig`), argument arrays and Strings. Methods defined at run time
+from strings (`module_eval` in `delegate`, `mattr_accessor`, attribute
+methods) still run as bytecode. Next: make compiled closures and arguments
+allocate as little as the interpreter does (lazy envs, as for blocks),
+then measure at c=8 and c=32, where bytes matter more.
+
+### Lever 2, part 2: compiled code allocates less (2026-12-02)
+
+What the compiled build allocated beyond the interpreter, and the fixes:
+
+- **Compiled envs are reused** (`AotEnvRelease`, generated for pure at
+  both exits of a frame with an env). An env goes back to a per-context
+  free list by size unless a block made with it escaped. `escapeProc`
+  follows a compiled block to its `AotEnv` and up the chain, and walks the
+  registers for Procs. Lambdas escape when they are made, and an `&blk`
+  parameter escapes in `AotEnter`. `retStmt` reads the result before the
+  env is released, since it is usually one of its registers. Under
+  `pure_lazycheck`, released envs are poisoned (`R = nil`), and the
+  compiled test programs are built with the tag too.
+- **Compiled block Procs are reused with their env** (`aotBlockProc`: Proc
+  and state in one allocation, at most 32 per env so that a block made in a
+  loop is left to the GC). Under lazycheck, a reused block's function
+  panics.
+- **`AotCtx` for `super` is cached per compiled method** (`ctxFor`). It is
+  never written after it is made, and it was allocated on every call.
+- **Keyword parameters in compiled methods without `**rest` are read
+  without taking them out** (`AotKArgN`, with a count; `AotKwExtra` and
+  `AotUnknownKw` at `KEYEND`). `AotEnter` no longer copies the caller's
+  Hash for them, and leaves nil when no keywords came. With `**rest` it is
+  as before.
+- **`AotArgAry`** (compiled zsuper) builds its Array at the exact size.
+
+Each fix has a test that fails when the fix is removed: `lazy-block-escapes`
+and `kwargs-*` run compiled in `TestAOTPrograms`, normally and under
+lazycheck.
+
+Bytes per request of the compiled build, from before these fixes to now
+(interpreted in brackets): `/health` 60.7 K → 36.3 K (30.7 K), `/posts`
+267 K → 156 K (121 K), `/posts/1` 121 K → 72 K (55 K), `POST` 210 K → 136 K
+(104 K). At c=8 the compiled build leads interpreted on every route (with
+`/posts` at 13.6k against 12.4k req/s), though the machine was loaded
+(load average 9–11) for the last runs. Still compiled-only: keyword
+Hashes packed by compiled callers (`AotKwHash`) and argument arrays.
+
+### Lever 3: compiled boot-time evals (2026-12-02)
+
+What lever 3 was meant to target turned out not to pay: `render json:` is
+already one Go call (`Array#to_json` from pure's json gem), and building the
+Rack env is about 5% of allocations. What remained interpreted in the
+compiled build were the methods Rails generates at boot from strings:
+attribute readers, `delegate`, `class_attribute`, `mattr_accessor`, log
+subscribers. They run on every request.
+
+- **Recording.** `pure.EvalRecorder` receives every string eval (source,
+  file, line). The bench writes the workers' evals, without whole files
+  its loader evaluates, to `aot_evals.jsonl`
+  (`BENCH_RECORD_EVALS=file` on an `-aot` run, since the file names of
+  evals made from compiled code are those of an `-aot` run).
+- **Compiling.** `oruby-compiler -evals file.jsonl` compiles each recorded
+  source as a unit of its own (`resolveEval`: its file name and starting
+  line, with oruby's rewrites). It goes into a table keyed by `EvalKey`,
+  FNV-1a 64 of file, line and source. Units that need the VM are skipped.
+- **Running** (`eval.go`). `evalStringWithUpper` looks the key up in
+  `compiledEvals` (`AotSetCompiledEvals`, installed by the bundle's `Run`)
+  before calling the eval compiler. A hit runs the unit as the bytecode
+  would: the same `self`, `def`s into the target class (`DefTarget`; a bare
+  `private` applies inside the eval through its `AotScope`), and constants
+  from the target class and then the caller's lexical scopes.
+- Test: `TestAOTCompiledEvals`. The binary has no eval compiler, so a
+  recorded `class_eval` works only compiled. It checks `def` target, the
+  scope of `private`, singleton `def`, a constant set in the eval, a
+  constant from the caller's scope (`Outer::CX`) and the result, against
+  MRI. It fails without the lookup or without the caller's scopes.
+  Compiled methods report no `source_location` (a gap for every compiled
+  method).
+
+The Rails bench compiles 574 boot evals. In-process, all routes, from
+interpreted to compiled with evals (load average 15 during the compiled
+run, so its numbers are low):
+
+| Route | c=1 interpreted → compiled | c=8 req/s interpreted → compiled |
+|---|---|---|
+| `GET /health` | 87 µs → 68 µs | 47,403 → **59,513** (+26%) |
+| `GET /posts` | 325 µs → 264 µs | 12,439 → **15,075** (+21%) |
+| `GET /posts/1` | 176 µs → 140 µs | 21,950 → **29,413** (+34%) |
+| `POST /posts` | 397 µs → 316 µs | 6,273 → **8,696** (+39%) |
+
+MRI + YJIT in-process for comparison: 18.2 / 64.3 / 33.5 / 73.6 µs per
+request (Puma `-w 0` is one core). pure compiled is still about 3.7–4.3×
+MRI + YJIT CPU per request, against about 5× when this work started. With
+more cores it now handles more requests than single-process Puma on every
+route, `POST` included.
+
+### Where the time goes now (next steps, by expected gain)
+
+**Same work, no sockets, against MRI** (`bench/pure_rails_api/ruby/inproc_bench.rb`:
+`Rack::MockRequest` straight into the same app, as pure's `-inproc`;
+MRI counts Ruby objects, pure counts Go allocations):
+
+| Route | MRI + YJIT | MRI interpreter | pure (after the fixes above) | pure ÷ YJIT | pure ÷ interp |
+|---|---|---|---|---|---|
+| `GET /health` | 18.2 µs, 153 objs | 55.2 µs, 150 | 86.5 µs, 622 allocs | 4.8× | 1.6× |
+| `GET /posts` | 64.3 µs, 532 | 173.3 µs, 527 | 314.7 µs, 2,202 | 4.9× | 1.8× |
+| `GET /posts/1` | 33.5 µs, 208 | 102.5 µs, 205 | 175.2 µs, 1,103 | 5.2× | 1.7× |
+| `POST /posts` | 73.6 µs, 333 | 196.7 µs, 328 | 378 µs, 1,886 | 5.1× | 1.9× |
+
+Over HTTP, Puma and the loopback add about 40 µs to each MRI request,
+which hid this: MRI + YJIT does a fifth of pure's CPU per request. pure
+wins only where its cores do (no GVL, against a single Puma process). At
+equal cores, Puma with N workers wins until pure's CPU per request is at
+MRI's. pure also makes 4–5× as many allocations as MRI makes objects.
+
+
+Next steps, after levers 1–3 above (by expected gain):
+
+- **Dispatch in compiled code.** Compiled Rails still makes every Ruby call
+  through `AotCall` with a call-site cache. Calls whose receiver class is
+  known from the code, and inlining small compiled methods, would remove
+  most of that.
+- **What compiled callers still allocate:** a keyword Hash per keyword
+  call (`AotKwHash`; the interpreter passes them without one), and
+  argument Arrays.
+- **The `&blk` forwarding analysis for compiled methods** (the interpreter
+  has it: `blockParamSafe`). Compiled methods escape any `&blk` parameter
+  for now.
+- **Structural:** a 16-byte `Value` (MRI: 8), and two allocations per
+  Array, String or Hash.
+- **Deployment setting:** `GOGC`/`GOMEMLIMIT` for the server (`GOGC=400`
+  gave +20% at c=8, for about 2.5× the RSS).
+- **A clean HTTP run** (interpreted, compiled, Puma `-w 0`/`-w 4`) on a
+  quiet machine, to replace the table at the top of this section. The
+  1.25 M generated lines of `railsaot/` make an IDE index them, which
+  loaded the machine during the last runs.
+- **Open gaps:** compiled methods have no `source_location`, and frames of
+  compiled code are missing from backtraces and `caller_locations`, so
+  evals made from compiled code report `app.rb`.
+
+### Gaps fixed (2026-12-02)
+
+Each fix has a `runTests` entry checked against MRI 4.1, also run compiled.
+
+- **Iterators called without a block return an Enumerator**
+  (`enumerator.go` `enumWithoutBlock`): Array `each_with_index`, `map`,
+  `collect`, `flat_map`, `filter_map`, `group_by`, `sort_by(!)`,
+  `reverse_each`; Hash `transform_keys(!)` and `transform_values(!)`
+  (without arguments), `reject!`; Integer `times`, `upto`, `downto`;
+  Range `each`. `each_with_index.map { }`, `map.with_index`, `3.times.to_a`
+  and the like raised `LocalJumpError` before. Test:
+  `blockless-enumerators`.
+- **`transform_keys(mapping)`** (Ruby 3.0) uses the mapping, and the block
+  for keys not in it.
+- **`String#-@` interns any plain String** (`internString`): one frozen
+  String per content, shared with literals and names. Strings made at run
+  time are held through `weak` pointers, so interning them does not keep
+  them alive. A subclass instance, or a String with instance variables,
+  gets a frozen copy of its own class, as in MRI.
+- **`dup` of a String, Array or Hash keeps** a subclass's class, the
+  instance variables and a String's encoding (the `String#dup` and
+  `Array#dup` fast paths go through `Kernel#dup` for those). Test: the
+  `-@`/`dup` lines of `process-clock-and-string-padding`.
+  Only UTF-8 Strings are interned: a binary one gets a frozen copy, so
+  `-"x".b` keeps its encoding. (pure keeps two string encodings, binary
+  and UTF-8, so `:sym.name` is UTF-8 where MRI says US-ASCII.)
+- **`initialize_copy`** is defined as in MRI: private, a no-op on Kernel,
+  `replace` on String, Array and Hash, so a subclass's `initialize_copy`
+  can call `super` (`ActiveSupport::SafeBuffer` does). `dup` has already
+  copied the contents, so it skips the built-in ones (`methodInitCopyNop`):
+  a plain `dup` costs no extra call, and a Hash is not hashed again.
+- **`Array#initialize` takes all of MRI's forms:** `(array)` copies
+  (`to_ary` too), the size goes through `to_int`, and a negative size or
+  a non-Integer raises. Compiled `Class#new` calls `initialize` directly,
+  so compiled `Sub.new([1])` was `[]` before. Test:
+  `array-new-and-subclass-dup`.
+
+### Review fixes (2026-12-03)
+
+- **`&b` tested in a condition** (`code.go` `blockHandedOn`). A `JMPIF`,
+  `JMPNOT` or `JMPNIL` on the copy of `b` counted as handing the block on,
+  but `b || default` returns that copy, so `f { }` returned a block whose
+  frame was then reused. Now the block's branch (the jump of `JMPIF`, the
+  fallthrough of `JMPNOT`/`JMPNIL`, following `JMP`s) must overwrite the
+  copy before reading it (`regOverwrittenAt`). The `return x unless b`,
+  `b && b.call` and `b ? … : …` forms stay lazy. Test: `or_it`, `guard`
+  and `and_it` in `lazy-block-escapes`; under the old rule lazycheck
+  reports a missed escape.
+- **eval reached through `send`** cannot read a recycled block: eval
+  escapes the caller's env and the blocks in it (`evalFromRubyCaller`).
+  Test: `TestEvalThroughSendEscapesBlock`. A string `instance_eval` or
+  `class_eval` does not see the caller's locals yet (MRI's does).
+- **sqlite3 writer semaphore** (`goext/sqlite3/writer.go`):
+  - `Statement#execute`, `Database#query`, `#get_first_row` and
+    `#get_first_value` take and give back the writer too.
+  - A writer waits at most the busy timeout, then raises
+    `SQLite3::BusyException` (code 5) instead of a second wait in SQLite.
+  - The wait also ends on `mrb.GoContext()` (`Timeout.timeout`) and on a
+    signal.
+  - `busy_timeout: 0` means no wait. The DSN used to drop a timeout of 0,
+    so mattn's 5000 ms applied.
+
+  Test: `TestSQLite3WriterQueue`.
+- Checked and left as they are:
+  - The `opFString` cache is per irep, as the call-site, ivar and
+    constant caches are, and an irep belongs to one state (`ReadIrep`
+    per state).
+  - Chilling is a no-op in compiled code on the cgo runtime too, by
+    decision (see *Compiled apps do not chill*).
+
+### Compiled block and keyword allocations
+
+Compiled blocks share a Go entry function that reads the active Proc frame.
+This removes the allocation for the bound Go method even when the Proc was
+already being reused. The pure compiler uses the interpreter's block-use
+analysis for `&block` forwarding and keeps eager escape for reflective sends
+and calls on the Proc itself. The scoped eval server accepts caller-local
+register names so interpreted eval can read and update those live locals.
+Literal reflective eval calls in pure AOT keep their enclosing method in the
+VM tier.
+
+Literal keywords travel as pairs when the actual compiled method accepts
+declared keywords without a rest Hash or argument forwarding. Other calls
+use the normal Hash and dispatch. Keep a callee-local copy of the pairs so
+an optional argument's default expression can itself make a keyword call.
+
+In the short single-worker Rails API run on macOS ARM64, the three changes
+reduced compiled `GET /posts` from 3,101 to 2,641 Go allocations and from
+about 166 to 141 kB per request. Mean request time across the two samples
+per build was 272 µs before and 260 µs after. The follow-up allocation profile
+put Array creation first. Further work should distinguish VM argument
+packing from Arrays that Active Record returns or otherwise exposes to Ruby.
+
+### Bare super argument forwarding
+
+Pure AOT can emit one call for an adjacent `ARGARY` and `SUPER` when their
+registers and argument layouts match. It snapshots positional values
+directly into a Go slice and uses the usual super dispatch for keywords,
+blocks, and lookup. The VM still creates its rest Array, with a single
+copy of the source values.
+
+The matched macOS ARM64 Rails API runs measured 2,641 allocations per
+`GET /posts` request at baseline, 2,606 with super forwarding, and 2,561
+after removing the redundant VM copies. The final eight-worker HTTP
+smoke had zero request errors.
+
+### Active Record query specialization experiment
+
+The 20-row `GET /posts` benchmark spent about 125 µs loading models in the
+pure AOT build and 33 µs under MRI 4.0.10 + YJIT. Instrumented wall time
+split that work as follows on macOS ARM64, in µs per request.
+
+| Load stage | Pure AOT | MRI + YJIT |
+| --- | ---: | ---: |
+| Construct the relation | 19.2 | 4.8 |
+| Build the Arel tree | 7.9 | 2.0 |
+| Generate SQL and binds | 9.9 | 2.6 |
+| SQLite adapter call | 33.2 | 11.8 |
+| Instantiate records | 32.0 | 6.8 |
+| Remaining load work, including timing overhead | 22.7 | 5.2 |
+
+Using `pluck` for the same 20-row payload reduced pure AOT request time
+from about 254 to 192 µs. For a single-row request, stock `Post.find(id)`
+already uses Active Record's statement cache for eligible IDs and scopes.
+On the same connection, a scoped experiment produced these request times.
+
+| `GET /posts/1` implementation | Pure AOT | MRI + YJIT |
+| --- | ---: | ---: |
+| Stock `Post.find` | 128.5 µs | 33.5 µs |
+| Active Record fixed SQL with binds and a model result | 120.8 µs | 31.1 µs |
+| Go prepared statement, then `Post.instantiate` | 89.9 µs | — |
+| Go prepared projection into a row struct and JSON | 83.4 µs | — |
+
+A query-only loop already holding the Rails connection took about 47 µs
+for pure `Post.find` plus attribute reads, 7 µs for the Go statement plus
+Ruby model instantiation and attribute reads, and 2.3 µs for the Go
+projection and JSON. MRI + YJIT took about 10 µs for `Post.find` plus
+attribute reads. The Go modes skip parts of the Active Record query
+pipeline. These are short local measurements with different request
+harnesses for pure and MRI.
+
+The scratch prototype cached prepared statements on the leased SQLite
+connection. It used separate fixed templates for the two optional-title
+shapes and bound every ID and title. It passed output parity, missing
+rows, and transaction read-after-write and rollback checks. The route
+comparisons used the same seeded dataset and matching JSON payloads.
+
+An initial feature should expose explicit fixed projections with typed
+binds. To specialize `Model.find` transparently, guard the actual method
+and model, scope, adapter, connection, and schema before executing SQL.
+Preserve Rails type casting, STI, initialization and find callbacks,
+query-cache and notification behavior, and missing-record errors for the
+model result. Use the normal Rails path when the guards do not hold.
+
+### Prepared projections and request controls
+
+The Go SQLite adapter provides two opt-in methods for application-owned
+`SELECT` or `WITH` SQL. `oruby_query_json(sql, *binds)` returns a JSON array
+of row objects. `oruby_query_first_json(sql, *binds)` returns the first row
+as a JSON object or `nil` when no row matches. Use unique column names or
+aliases and SQL values suitable for JSON. A binary column is rejected
+unless the SQL first converts it to text. Bind values use the adapter's
+normal positional or named argument conversion.
+
+For example, with the Go SQLite adapter selected:
+
+```ruby
+Post.with_connection do |adapter|
+  db = adapter.raw_connection
+  db.oruby_query_first_json(
+    "SELECT id, title, body FROM posts WHERE id = :id LIMIT 1", {id: id}
+  )
+end
+```
+
+Statements are cached by SQL text on the leased connection, limited to 16
+cached shapes, and closed with the connection. An additional shape beyond
+that limit is prepared for the call and then closed. Separate fixed SQL
+templates can represent optional predicates. Use a different template with
+an additional bound value when the predicate is present. SQLite checks the
+statement's read-only status before execution. This is a projection API
+that uses the application's current database transaction and skips Active
+Record model instantiation, query-cache, and notification processing.
+
+Rebuild the Rails benchmark with `bench/pure_rails_api/gen_aot.sh` and select
+a mode at startup with `RAILS_BENCH_MODE`. The modes `rails-static` and
+`rack-static` serve pre-encoded JSON for the seeded `/posts` and `/posts/1`
+responses. Both use the same Go Rack pool. `rails-lease` uses the Rails
+static response and also acquires the Active Record connection.
+`projection` uses live prepared SQL on both read routes. The default
+runs the original controllers.
+
+Same-host, macOS ARM64, single-worker in-process request times in µs.
+Pure values are averages of two interleaved samples per mode.
+
+| Read path | Pure `/posts/1` | Pure `/posts` | MRI + YJIT `/posts/1` | MRI + YJIT `/posts` |
+| --- | ---: | ---: | ---: | ---: |
+| Stock Rails | 132.2 | 258.0 | 33.6 | 64.6 |
+| Pre-encoded through Rails | 68.3 | 67.0 | 18.8 | 18.2 |
+| Pre-encoded through Rails, with connection lease | 77.8 | 75.2 | 19.7 | 19.0 |
+| Pre-encoded through minimal Rack | 2.8 | 2.6 | — | — |
+| Prepared projection through Rails | 85.5 | 93.1 | — | — |
+
+The 20-row prepared projection closes most of the gap to the pure Rails
+dispatch time. The minimal Rack result places the larger remaining cost
+inside the Rails request path exercised by this fixture. The static
+responses are benchmark controls tied to the seeded routes.

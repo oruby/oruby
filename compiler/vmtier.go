@@ -37,8 +37,43 @@ func isSendOp(op Opcode) bool {
 	return ok && (strings.HasPrefix(info.Name, "SEND") || strings.HasPrefix(info.Name, "SSEND"))
 }
 
+// sendsLiteralEval recognizes reflective sends whose bytecode names eval as
+// a symbol or String. These calls require the same live frame as direct eval.
+func sendsLiteralEval(u *IRepUnit) bool {
+	for i, ins := range u.Instructions {
+		if !isSendOp(ins.Op) || ins.C&0xf == 0 || int(ins.B) >= len(u.Syms) {
+			continue
+		}
+		switch u.Syms[ins.B] {
+		case "send", "__send__", "public_send":
+		default:
+			continue
+		}
+		for j := i - 1; j >= 0; j-- {
+			arg := u.Instructions[j]
+			if arg.IsJump() || isSendOp(arg.Op) {
+				break
+			}
+			if arg.A != ins.A+1 {
+				continue
+			}
+			if arg.Op == OpLOADSYM && int(arg.B) < len(u.Syms) && u.Syms[arg.B] == "eval" {
+				return true
+			}
+			if arg.Op == OpSTRING && int(arg.B) < len(u.Pool) && u.Pool[arg.B] == "eval" {
+				return true
+			}
+			break
+		}
+	}
+	return false
+}
+
 // unitDirectVMReason checks only u.Instructions (not children) for VM-tier constructs.
 func unitDirectVMReason(u *IRepUnit) (need bool, wholeModule bool, reason string) {
+	if u.reflectiveEval {
+		reason = "reflective eval"
+	}
 	for _, ins := range u.Instructions {
 		switch {
 		case isSendOp(ins.Op):
@@ -46,9 +81,9 @@ func unitDirectVMReason(u *IRepUnit) (need bool, wholeModule bool, reason string
 			if int(ins.B) < len(u.Syms) {
 				name = u.Syms[ins.B]
 			}
-			if name == "using" || name == "ruby2_keywords" {
-				// ruby2_keywords sets a flag on the target method's irep,
-				// which is only available in the VM tier.
+			if name == "using" || (name == "ruby2_keywords" && !u.pureRuntime) {
+				// on cgo, ruby2_keywords sets a flag on the target method's
+				// irep, which is only available in the VM tier.
 				return true, true, name
 			}
 			if reason == "" && vmSendNames[name] {

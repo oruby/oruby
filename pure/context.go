@@ -5,18 +5,28 @@ package pure
 
 // CallInfo is one call frame (mrb_callinfo).
 type CallInfo struct {
-	n    uint8 // positional argument count; 15 = packed in an Array
-	kw   bool  // keyword arguments are present (a Hash after the positionals)
-	cci  uint8 // how the frame was entered (cinfo*)
-	vis  uint8
-	mid  MrbSym
-	proc *RProc
-	blk  *RProc
-	base int // stack index of R0 (self)
-	pc   int
-	env  *REnv
-	tc   *RClass // target class: where the method was found (for super)
-	acc  int     // register of the caller that receives the result
+	n  uint8 // positional argument count; 15 = packed in an Array
+	kw bool  // keyword arguments are present (a Hash after the positionals)
+	// kwFresh: that Hash was packed for this call from literal k: v pairs
+	// (vmSendFrom), so nothing else holds it and the callee may consume it
+	kwFresh bool
+	// nkw keyword pairs passed without a Hash (vmSendFrom kwUnpackTarget):
+	// kwbuf holds key, value, key, value ...; kwUsed marks the pairs
+	// OP_KARG took. kwbuf keeps its capacity from frame to frame.
+	nkw    uint8
+	kwUsed uint16
+	kwbuf  []Value
+	cci    uint8 // how the frame was entered (cinfo*)
+	vis    uint8
+	mid    MrbSym
+	proc   *RProc
+	blk    *RProc
+	base   int // stack index of R0 (self)
+	pc     int
+	env    *REnv
+	tc     *RClass // target class: where the method was found (for super)
+	acc    int     // register of the caller that receives the result
+	svar   svarSlot
 }
 
 // How a frame was entered (CINFO_*).
@@ -39,11 +49,16 @@ const callMaxArgs = 15
 type Context struct {
 	stack  []Value
 	cis    []*CallInfo // frames; pointers stay valid when the slice grows
-	ci     int         // index of the current frame
-	prev   *Context
-	status FiberState
-	vmexec bool
-	fib    *RFiber
+	freePE []*procEnv  // lazy blocks' procEnvs to reuse (proc.go releaseEnv)
+	// compiled frames' envs to reuse, by register count (AotEnvRelease),
+	// and the blocks made with them
+	freeAotEnv [64][]*AotEnv
+	freeAotBlk []*aotBlockProc
+	ci         int // index of the current frame
+	prev       *Context
+	status     FiberState
+	vmexec     bool
+	fib        *RFiber
 }
 
 func newContext() *Context {
@@ -92,6 +107,9 @@ func (mrb *MrbState) cipush(a int, cci uint8, tc *RClass, proc *RProc, blk *RPro
 	}
 	c.ci++
 	ci := c.cis[c.ci]
+	kwbuf := ci.kwbuf
+	clear(kwbuf) // the old keyword values stay unreachable
+	kwbuf = kwbuf[:0]
 	*ci = CallInfo{
 		mid:  mid,
 		proc: proc,
@@ -103,7 +121,44 @@ func (mrb *MrbState) cipush(a int, cci uint8, tc *RClass, proc *RProc, blk *RPro
 		tc:   tc,
 		acc:  a,
 	}
+	ci.kwbuf = kwbuf
 	return ci, true
+}
+
+// kwFind is the index of the last pair passed for key k (unpacked
+// keywords: a repeated key's last value wins, as in a Hash), or -1.
+func (ci *CallInfo) kwFind(k Value) int {
+	for i := int(ci.nkw) - 1; i >= 0; i-- {
+		if ci.kwbuf[2*i].Identical(k) {
+			return i
+		}
+	}
+	return -1
+}
+
+// kwTake is OP_KARG on unpacked keywords: the value for k, marking every
+// pair with that key as taken.
+func (ci *CallInfo) kwTake(k Value) (Value, bool) {
+	i := ci.kwFind(k)
+	if i < 0 {
+		return nilValue, false
+	}
+	for j := 0; j < int(ci.nkw); j++ {
+		if ci.kwbuf[2*j].Identical(k) {
+			ci.kwUsed |= 1 << j
+		}
+	}
+	return ci.kwbuf[2*i+1], true
+}
+
+// kwUnused is the first unpacked keyword no OP_KARG took (OP_KEYEND).
+func (ci *CallInfo) kwUnused() (Value, bool) {
+	for j := 0; j < int(ci.nkw); j++ {
+		if ci.kwUsed&(1<<j) == 0 {
+			return ci.kwbuf[2*j], true
+		}
+	}
+	return nilValue, false
 }
 
 // cipop pops the current frame, closing its env (cipop).
@@ -111,7 +166,10 @@ func (mrb *MrbState) cipop() *CallInfo {
 	c := mrb.c
 	ci := c.cis[c.ci]
 	if ci.env != nil {
-		ci.env.unshare()
+		if callProfEnabled {
+			callProfEnvPop(ci.env)
+		}
+		c.releaseEnv(ci.env)
 	}
 	if ci.blk != nil && !ci.blk.strict() && c.ci > 0 && ci.blk.env != nil && ci.blk.env == c.cis[c.ci-1].env {
 		ci.blk.flags |= procOrphan

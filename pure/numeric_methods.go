@@ -112,7 +112,7 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(ic, "chr", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes([]byte{byte(self.Int())}) }, ArgsNone())
 	mrb.DefineMethodV(ic, "hash", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(ic, "times", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		if blk.IsNil() {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("times")))
 			if err != nil {
@@ -128,7 +128,7 @@ func (mrb *MrbState) initNumeric() {
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ic, "upto", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		toArg := mrb.GetArgsFirst()
 		if blk.IsNil() {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("upto")), toArg)
@@ -146,7 +146,7 @@ func (mrb *MrbState) initNumeric() {
 		return self
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ic, "downto", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		toArg := mrb.GetArgsFirst()
 		if blk.IsNil() {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("downto")), toArg)

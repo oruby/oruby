@@ -13,7 +13,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		if c.name == "" {
 			return nilValue
 		}
-		return mrb.StrNew(c.name)
+		return mrb.fstring(c.name) // frozen and shared, as MRI's
 	}, ArgsNone())
 	mrb.DefineMethodV(mc, "singleton_class?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(self.Type() == MrbTTSClass)
@@ -352,8 +352,13 @@ func (mrb *MrbState) initModuleAndClass() {
 		c := self.class()
 		for _, a := range mrb.GetArgs() {
 			mid := mrb.symArg(a)
-			if m, _ := mrb.FindMethod(c, mid); m.Defined() && m.Proc != nil {
-				m.Proc.r2kw = true
+			if m, _ := mrb.FindMethod(c, mid); m.Defined() {
+				if m.Proc != nil {
+					m.Proc.r2kw = true
+				}
+				if m.aot != nil {
+					m.aot.r2kw = true
+				}
 			}
 		}
 		return nilValue
@@ -404,7 +409,7 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "module_function", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 {
-			self.class().moduleFunc = true
+			mrb.setDefaultVis(self, visModuleFunc)
 			return self
 		}
 		for _, a := range args {
@@ -566,16 +571,33 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 	return SymbolValue(mid)
 }
 
+// setDefaultVis is a bare private/public/protected/module_function: the
+// default for the defs that follow in the body that called it. A compiled
+// class body has no frame: its AotScope keeps the default (when the call
+// comes straight from that body); bytecode keeps it in its frame.
+func (mrb *MrbState) setDefaultVis(self Value, vis uint8) {
+	callerCI := mrb.c.ci - 1
+	if mrb.frameless() {
+		callerCI = mrb.c.ci
+	}
+	if st := mrb.aot; st != nil && st.scope != nil && st.scope.ctx == mrb.c && st.scope.ci == callerCI &&
+		self.Identical(st.scope.class) {
+		st.scope.vis = vis
+		return
+	}
+	for i := callerCI; i >= 0; i-- {
+		c := mrb.c.cis[i]
+		if c.proc != nil && c.proc.irep != nil {
+			c.vis = vis
+			break
+		}
+	}
+}
+
 func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 	args := mrb.GetArgs()
 	if len(args) == 0 {
-		for i := mrb.c.ci - 1; i >= 0; i-- {
-			c := mrb.c.cis[i]
-			if c.proc != nil && c.proc.irep != nil {
-				c.vis = vis
-				break
-			}
-		}
+		mrb.setDefaultVis(self, vis)
 		return self
 	}
 	for _, a := range args {

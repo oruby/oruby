@@ -133,4 +133,50 @@ func (mrb *MrbState) initEnumerator() {
 	}
 	mrb.DefineMethodV(mrb.kernelModule, "to_enum", toEnum, ArgsAny())
 	mrb.DefineMethodV(mrb.kernelModule, "enum_for", toEnum, ArgsAny())
+
+	// iterators called without a block return an Enumerator over the same
+	// call, as MRI's, so chains such as each_with_index.map work; the Hash
+	// ones only without arguments (transform_keys(mapping) needs no block)
+	enumWithoutBlock := func(c *RClass, withArgs bool, names ...string) {
+		for _, name := range names {
+			mid := mrb.Intern(name)
+			m, ok := c.mt.m[mid]
+			if !ok || m.Func == nil {
+				continue
+			}
+			inner := m.Func
+			m.Func = func(mrb *MrbState, self Value) Value {
+				if mrb.iterBlock().Type() != MrbTTProc {
+					args := mrb.GetArgs()
+					if withArgs || len(args) == 0 {
+						obj := mrb.allocObject(enumCls)
+						mrb.DataSetInterface(obj, &enumeratorData{obj: self, mid: mid, args: append([]Value(nil), args...)})
+						return obj
+					}
+				}
+				return inner(mrb, self)
+			}
+			mrb.DefineMethodRaw(c, mid, m)
+		}
+	}
+	// initialize_copy, private as in MRI: Kernel's does nothing; String's,
+	// Array's and Hash's replace the contents, for a subclass's
+	// initialize_copy that calls super (ActiveSupport::SafeBuffer). dup
+	// copies the contents itself and skips the built-in ones.
+	mrb.DefineMethodRaw(mrb.kernelModule, mrb.sym.initializeCopy, Method{
+		Func: func(mrb *MrbState, self Value) Value { return self }, Aspec: ArgsReq(1),
+		Vis: VisPrivate, special: methodInitCopyNop})
+	for _, c := range []*RClass{mrb.stringClass, mrb.arrayClass, mrb.hashClass} {
+		if m, ok := c.mt.m[mrb.Intern("replace")]; ok {
+			m.Vis = VisPrivate
+			m.special = methodInitCopyNop
+			mrb.DefineMethodRaw(c, mrb.sym.initializeCopy, m)
+		}
+	}
+	enumWithoutBlock(mrb.arrayClass, true, "each_with_index", "map", "collect", "flat_map", "filter_map",
+		"group_by", "sort_by", "sort_by!", "reverse_each")
+	enumWithoutBlock(mrb.hashClass, false, "transform_keys", "transform_keys!", "transform_values",
+		"transform_values!", "reject!")
+	enumWithoutBlock(mrb.integerClass, true, "times", "upto", "downto")
+	enumWithoutBlock(mrb.rangeClass, true, "each")
 }

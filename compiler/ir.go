@@ -7,20 +7,23 @@ import (
 
 // IRepUnit represents a compiled procedure or method block (mrb_irep).
 type IRepUnit struct {
-	Index        int            // Unit index (0 is top-level script)
-	Name         string         // Inferred or defined name (e.g. method or block)
-	File         string         // Source filename from debug info
-	NLocals      int            // Number of local variables
-	NRegs        int            // Number of virtual registers
-	Flags        int            // Irep flags
-	Locals       []string       // Local variable names (Locals[i] corresponds to r[i+1])
-	Instructions []Instruction  // Decoded instruction sequence
-	Pool         []interface{}  // Constant pool literals
-	Syms         []string       // Symbol table
-	Children     []*IRepUnit    // Nested procedures (methods, blocks)
-	Catch        []CatchHandler // begin/rescue/ensure handler table
-	VMBytecode   []byte         // RITE bytecode when this unit must run in the VM tier
-	VMReason     string         // Reason this unit requires the VM tier
+	reflectiveEval bool           // a reflective send can invoke eval in this frame
+	forwardBlock   bool           // its &block parameter is used only for forwarding
+	pureRuntime    bool           // decoded for RuntimePure
+	Index          int            // Unit index (0 is top-level script)
+	Name           string         // Inferred or defined name (e.g. method or block)
+	File           string         // Source filename from debug info
+	NLocals        int            // Number of local variables
+	NRegs          int            // Number of virtual registers
+	Flags          int            // Irep flags
+	Locals         []string       // Local variable names (Locals[i] corresponds to r[i+1])
+	Instructions   []Instruction  // Decoded instruction sequence
+	Pool           []interface{}  // Constant pool literals
+	Syms           []string       // Symbol table
+	Children       []*IRepUnit    // Nested procedures (methods, blocks)
+	Catch          []CatchHandler // begin/rescue/ensure handler table
+	VMBytecode     []byte         // RITE bytecode when this unit must run in the VM tier
+	VMReason       string         // Reason this unit requires the VM tier
 }
 
 // Catch handler types (enum mrb_catch_type)

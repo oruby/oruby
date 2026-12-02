@@ -1,6 +1,9 @@
 package pure
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 type unboundMethodData struct {
 	owner *RClass
@@ -33,7 +36,61 @@ func methodArity(m Method) int64 {
 	return int64(req)
 }
 
+// aotParameters is Method#parameters of a compiled method, from the
+// compiler's list "kind:name;kind:name" (an empty name: an anonymous
+// parameter, as [:rest]).
+func aotParameters(mrb *MrbState, params string) Value {
+	var out []Value
+	for _, p := range strings.Split(params, ";") {
+		if p == "" {
+			continue
+		}
+		kind, name, _ := strings.Cut(p, ":")
+		pair := []Value{SymbolValue(mrb.Intern(kind))}
+		if name != "" {
+			pair = append(pair, SymbolValue(mrb.Intern(name)))
+		}
+		out = append(out, mrb.aryValue(pair))
+	}
+	return mrb.AryNewFrom(out)
+}
+
+// irepKeywords are the keyword parameters of a method: the locals its
+// OP_KARGs fill, [:key, name] when an OP_KEY_P tests the key first
+// (optional), else [:keyreq, name]; required ones first, as MRI lists them.
+func irepKeywords(mrb *MrbState, ir *Irep, n int) []Value {
+	ins, ok := rawInsns(ir)
+	if !ok {
+		return nil
+	}
+	tested := map[MrbSym]bool{}
+	var req, opt []Value
+	for _, in := range ins {
+		if len(req)+len(opt) >= n || int(in.B) >= len(ir.Syms) {
+			if len(req)+len(opt) >= n {
+				break
+			}
+			continue
+		}
+		sym := ir.Syms[in.B]
+		switch in.Op {
+		case OpKEY_P:
+			tested[sym] = true
+		case OpKARG:
+			if tested[sym] {
+				opt = append(opt, mrb.aryValue([]Value{SymbolValue(mrb.Intern("key")), SymbolValue(sym)}))
+			} else {
+				req = append(req, mrb.aryValue([]Value{SymbolValue(mrb.Intern("keyreq")), SymbolValue(sym)}))
+			}
+		}
+	}
+	return append(req, opt...)
+}
+
 func methodParameters(mrb *MrbState, m Method) Value {
+	if m.aot != nil && m.aot.sigKnown {
+		return aotParameters(mrb, m.aot.params)
+	}
 	var as MrbAspec
 	var lv []MrbSym
 	if m.Proc != nil && m.Proc.irep != nil {
@@ -77,11 +134,18 @@ func methodParameters(mrb *MrbState, m Method) Value {
 	for i := 0; i < as.post(); i++ {
 		add("req")
 	}
-	if as.key() != 0 {
-		add("keyrest")
+	if as.key() != 0 && m.Proc != nil && m.Proc.irep != nil {
+		out = append(out, irepKeywords(mrb, m.Proc.irep, as.key())...)
 	}
-	if as.kdict() != 0 {
-		add("keyrest")
+	if as.key() != 0 || as.kdict() != 0 {
+		// two slots: the keyword Hash (the **rest name, or "**") and an
+		// unnamed one, then the block
+		if as.kdict() != 0 {
+			add("keyrest")
+		} else {
+			idx++
+		}
+		idx++
 	}
 	if !as.noblock() && m.Proc != nil && idx < len(lv) && lv[idx] != 0 {
 		add("block")

@@ -50,7 +50,7 @@ func (mrb *MrbState) initRange() {
 	mrb.DefineMethodV(rc, "eql?", rangeEq, ArgsReq(1))
 	mrb.DefineMethodV(rc, "each", func(mrb *MrbState, self Value) Value {
 		r := self.rng()
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		if r.beg.Type() == MrbTTString && (r.end.IsNil() || r.end.Type() == MrbTTString) {
 			cur := r.beg.String()
 			end := ""

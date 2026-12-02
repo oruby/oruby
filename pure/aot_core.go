@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 	"unsafe"
@@ -755,8 +756,10 @@ func aotConstHash(cref *AotCref, sym MrbSym) int {
 
 // aotConstLookup resolves a bare constant from scope cref: the lexical
 // classes innermost first, then the ancestry of the innermost, then Object
-// (mrb_vm_const_get, as vmConstGet does from a frame).
-func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool) {
+// (mrb_vm_const_get, as vmConstGet does from a frame). An autoload pending
+// in a lexical class or an ancestor is required on the way, as there; err
+// is what that require raised.
+func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool, error) {
 	var base *RClass
 	for c := cref; c != nil; c = c.Up {
 		tc := c.Class.Class()
@@ -770,19 +773,29 @@ func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool) {
 			break
 		}
 		if v, ok := tc.iv.get(sym); ok {
-			return v, true
+			return v, true, nil
+		}
+		if err := mrb.triggerAutoload(tc, sym); err != nil {
+			return nilValue, false, err
+		}
+		if v, ok := tc.iv.get(sym); ok {
+			return v, true, nil
 		}
 	}
 	if base == nil {
 		base = mrb.objectClass
 	}
-	if v := mrb.constGetOpt(base, sym); !v.IsUndef() {
-		return v, true
+	v, err := mrb.constGetOptErr(base, sym)
+	if err != nil {
+		return nilValue, false, err
+	}
+	if !v.IsUndef() {
+		return v, true, nil
 	}
 	if v, ok := mrb.objectClass.iv.get(sym); ok {
-		return v, true
+		return v, true, nil
 	}
-	return nilValue, false
+	return nilValue, false, nil
 }
 
 // AotConstGet looks a constant up from cx's lexical scope (pending NameError
@@ -797,7 +810,11 @@ func (mrb *MrbState) AotConstGet(cx *AotCtx, sym MrbSym) Value {
 	if e.cref == cref && e.sym == sym && e.serial == mrb.constSerial {
 		return e.val
 	}
-	v, ok := mrb.aotConstLookup(cref, sym)
+	v, ok, err := mrb.aotConstLookup(cref, sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return nilValue
+	}
 	if !ok {
 		mrb.exc = mrb.errExc(mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(sym)))
 		return nilValue
@@ -812,7 +829,12 @@ func (mrb *MrbState) AotConstPeek(cx *AotCtx, sym MrbSym) (Value, bool) {
 	if cx != nil {
 		cref = cx.Cref
 	}
-	return mrb.aotConstLookup(cref, sym)
+	v, ok, err := mrb.aotConstLookup(cref, sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return nilValue, false
+	}
+	return v, ok
 }
 
 // AotConstSet sets a constant in the innermost lexical class.
@@ -1250,6 +1272,39 @@ func (mrb *MrbState) AotKwHash(kv ...Value) Value {
 	return h.Value()
 }
 
+// AotKArgN is OP_KARG in a compiled method without **rest: the value of
+// keyword sym, read without taking it out, so the caller's Hash is neither
+// copied nor changed (AotEnter); n counts the keywords taken (AotKwExtra).
+func (mrb *MrbState) AotKArgN(kdict Value, sym MrbSym, n int) (Value, int) {
+	k := SymbolValue(sym)
+	if kdict.Type() == MrbTTHash {
+		if v, ok := kdict.hash().get(mrb, k); ok {
+			return v, n + 1
+		}
+	}
+	mrb.exc = mrb.errExc(mrb.errorf(mrb.argumentError, "missing keyword: %s", mrb.inspectString(k)))
+	return nilValue, n
+}
+
+// AotKwExtra is OP_KEYEND for AotKArgN: whether kdict has keys beyond the
+// n the method took (then AotUnknownKw raises).
+func (mrb *MrbState) AotKwExtra(kdict Value, n int) bool {
+	return kdict.Type() == MrbTTHash && kdict.hash().size() > n
+}
+
+// AotUnknownKw raises the ArgumentError naming the keys of kdict that are
+// not among the method's keywords.
+func (mrb *MrbState) AotUnknownKw(kdict Value, declared []MrbSym) {
+	var unknown []string
+	kdict.hash().each(func(k, _ Value) bool {
+		if !k.IsSym() || !slices.Contains(declared, k.Sym()) {
+			unknown = append(unknown, mrb.inspectString(k))
+		}
+		return true
+	})
+	mrb.raiseUnknownKeywords(unknown)
+}
+
 // AotHashAdd adds key/value pairs to a Hash in order.
 func (mrb *MrbState) AotHashAdd(hash Value, kv []Value) {
 	if hash.Type() != MrbTTHash {
@@ -1355,7 +1410,21 @@ func (mrb *MrbState) AotStrDup(s Value) Value {
 	return mrb.StrNewBytes(s.str().b)
 }
 
-// AotChillString marks a literal chilled (this runtime has no chilled strings).
+// AotFStringLiteral is a frozen literal ("lit".-@) in compiled code: the
+// state's frozen String for proto's bytes while String#-@ is the builtin
+// (as the interpreter's opFString), otherwise a copy of proto sent -@.
+func (mrb *MrbState) AotFStringLiteral(self, proto Value, uminus MrbSym) (Value, error) {
+	if proto.Type() == MrbTTString {
+		if v, ok := mrb.fstringLiteral(proto.str().b); ok {
+			return v, nil
+		}
+	}
+	return mrb.AotCall0(self, mrb.AotStrDup(proto), uminus, false)
+}
+
+// AotChillString does nothing: this runtime has no chilled strings, and the
+// compiler no longer emits it (a compiled app does not chill literals). Kept
+// for code generated before that (bench/pure_http/app/gen.go).
 func (mrb *MrbState) AotChillString(s Value) {}
 
 // AotBytesBinary makes a String of b.

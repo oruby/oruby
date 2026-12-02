@@ -38,14 +38,21 @@ func (mrb *MrbState) initString() {
 		}
 		return self
 	}, ArgsNone())
-	mrb.DefineMethodV(sc, "-@", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(sc, mrb.sym.uminus, Method{Func: func(mrb *MrbState, self Value) Value {
+		// rb_str_uminus: a plain UTF-8 String is interned (one frozen String per
+		// content); a subclass's, binary, or one with instance variables is frozen
+		if b := self.basic(); b.c == mrb.stringClass && b.iv == nil && b.flags&strFlagBinary == 0 {
+			return mrb.internString(self)
+		}
 		if self.basic().frozen {
 			return self
 		}
 		v := mrb.StrNewBytes(self.str().b)
+		v.basic().c = self.basic().c // a frozen copy of the subclass instance
+		v.basic().flags = self.basic().flags
 		v.basic().frozen = true
 		return v
-	}, ArgsNone())
+	}, Aspec: ArgsNone(), special: methodStrUminus})
 	mrb.DefineMethodV(sc, "size", strLength, ArgsNone())
 	mrb.DefineMethodV(sc, "bytesize", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.str().b))) }, ArgsNone())
 	mrb.DefineMethodV(sc, "+", func(mrb *MrbState, self Value) Value {
@@ -278,7 +285,7 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+		if blk := mrb.iterBlock(); !blk.IsNil() {
 			for _, ln := range lines {
 				if _, err := mrb.Yield(blk, ln); err != nil {
 					return mrb.RaiseError(err)
@@ -293,7 +300,7 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		if blk.IsNil() {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each_line")))
 			if err != nil {
@@ -616,7 +623,14 @@ func (mrb *MrbState) initString() {
 		return self
 	}, ArgsReq(2))
 	mrb.DefineMethodV(sc, "freeze", func(mrb *MrbState, self Value) Value { self.basic().frozen = true; return self }, ArgsNone())
-	mrb.DefineMethodV(sc, "dup", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes(self.str().b) }, ArgsNone())
+	mrb.DefineMethodV(sc, "dup", func(mrb *MrbState, self Value) Value {
+		if b := self.basic(); b.c != mrb.stringClass || b.iv != nil {
+			return objDup(mrb, self) // a subclass's or one with ivars: Kernel#dup
+		}
+		v := mrb.StrNewBytes(self.str().b)
+		v.basic().flags = self.basic().flags // the encoding
+		return v
+	}, ArgsNone())
 	mrb.DefineMethodV(sc, "b", func(mrb *MrbState, self Value) Value {
 		v := mrb.StrNewBytes(self.str().b)
 		v.basic().flags |= strFlagBinary
@@ -782,7 +796,7 @@ func (mrb *MrbState) initString() {
 		return mrb.Raisef(mrb.notImpError, "String#unpack1(%q) is not ported yet", tpl)
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "each_char", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		for _, r := range self.String() {
 			if _, err := mrb.Yield(blk, mrb.StrNew(string(r))); err != nil {
 				return mrb.RaiseError(err)

@@ -148,13 +148,13 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(k, "clone", objDup, ArgsNone())
 	mrb.DefineMethodV(k, "itself", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(k, "tap", func(mrb *MrbState, self Value) Value {
-		if _, err := mrb.Yield(mrb.GetArgsBlock(), self); err != nil {
+		if _, err := mrb.Yield(mrb.iterBlock(), self); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(k, "then", func(mrb *MrbState, self Value) Value {
-		v, err := mrb.Yield(mrb.GetArgsBlock(), self)
+		v, err := mrb.Yield(mrb.iterBlock(), self)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -434,7 +434,19 @@ func objDup(mrb *MrbState, self Value) Value {
 	default:
 		return self
 	}
-	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), mrb.sym.initializeCopy); m.Defined() {
+	if t := self.Type(); t == MrbTTString || t == MrbTTArray || t == MrbTTHash {
+		// the copy keeps a subclass's class, the instance variables and a
+		// String's encoding flags
+		b, sb := dup.basic(), self.basic()
+		b.c = mrb.ObjClass(self)
+		if t == MrbTTString {
+			b.flags = sb.flags
+		}
+		if sb.iv != nil {
+			b.iv = &ivTable{shape: sb.iv.shape, vals: append([]Value(nil), sb.iv.vals...)}
+		}
+	}
+	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
 		if _, err := mrb.FuncallArgv(dup, mrb.sym.initializeCopy, []Value{self}, nil); err != nil {
 			return mrb.RaiseError(err)
 		}

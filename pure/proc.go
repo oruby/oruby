@@ -11,7 +11,16 @@ const (
 	procCref   = 16384
 	// procMethodBody: the copy of a block define_method made a method body
 	procMethodBody = 32768
+	// procLazy: a block (OP_BLOCK) handed straight to the call after it.
+	// Until something captures it (procEscaped) it cannot outlive the frame
+	// that made it, which may then reuse it and its env (see escapeProc).
+	procLazy    = 1 << 17
+	procEscaped = 1 << 18
 )
+
+// envEscaped marks an REnv that may outlive its frame: a proc using it
+// escaped.
+const envEscaped = 1 << 17
 
 // RProc is a Proc: a bytecode body (irep) or a Go function, its lexically
 // enclosing proc, and either a captured environment or a target class
@@ -74,6 +83,9 @@ type REnv struct {
 	mid     MrbSym
 	tc      *RClass
 	ciIndex int // frame index while on the stack
+	// pe is the procEnv this env shares with a lazy block, if any: the
+	// pair is reused when its frame returns and neither escaped (cipop)
+	pe *procEnv
 }
 
 func (e *REnv) onStack() bool { return e.c != nil }
@@ -109,6 +121,65 @@ func (e *REnv) unshare() {
 	e.c = nil
 }
 
+// escapeProc records that p may outlive the frame that made it: something
+// other than the call it was handed to holds it (an &blk parameter, a Go
+// method that is not a plain iterator, proc/Proc.new, ...). What p reaches
+// must then outlive its frame too: its env, the procs in that env's slots
+// (a method's block slot holds the block it was given) and the procs it is
+// nested in.
+func escapeProc(p *RProc) {
+	for ; p != nil && p.flags&procEscaped == 0; p = p.upper {
+		p.flags |= procEscaped
+		escapeEnv(p.env)
+		if p.aot != nil {
+			escapeAotEnv(p.aot.env) // a compiled block: its frame's env
+		}
+	}
+}
+
+// escapeAotEnv is escapeEnv for a compiled frame's env and the ones it is
+// nested in: they are not reused (AotEnvRelease), and the procs in their
+// registers (a method's block) escape too.
+func escapeAotEnv(e *AotEnv) {
+	for ; e != nil && !e.escaped; e = e.Up {
+		e.escaped = true
+		for _, v := range e.R {
+			if v.Type() == MrbTTProc {
+				escapeProc(v.proc())
+			}
+		}
+	}
+}
+
+func escapeEnv(e *REnv) {
+	if e == nil || e.flags&envEscaped != 0 {
+		return
+	}
+	e.flags |= envEscaped
+	for i := 0; i < e.n; i++ {
+		if v := e.get(i); v.Type() == MrbTTProc {
+			escapeProc(v.proc())
+		}
+	}
+}
+
+// escapeValue is escapeProc for a block argument (nil or a Proc).
+func escapeValue(v Value) {
+	if v.Type() == MrbTTProc {
+		escapeProc(v.proc())
+	}
+}
+
+// noteEscape counts, in a -tags pure_callprof build, why a still-lazy
+// block escapes (call it before escapeValue).
+func (mrb *MrbState) noteEscape(v Value, why string, mid MrbSym) {
+	if callProfEnabled && v.Type() == MrbTTProc {
+		if p := v.proc(); p.flags&(procLazy|procEscaped) == procLazy {
+			callProfNote("escape: " + why + " " + mrb.Name(mid))
+		}
+	}
+}
+
 // Lambda flags of OP_LAMBDA/OP_BLOCK/OP_METHOD (opcode.h OP_L_*).
 const (
 	opLStrict  = 1
@@ -127,16 +198,76 @@ func uvenv(ci *CallInfo, up int) *REnv {
 			return nil
 		}
 	}
+	if lazyCheck {
+		checkLive(p)
+		checkLiveEnv(p.env)
+	}
 	return p.env
 }
 
-// makeProc builds the proc of OP_LAMBDA/OP_BLOCK/OP_METHOD/OP_TDEF.
-func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int) *RProc {
-	p := mrb.procAlloc(ir)
-	p.upper = ci.proc
-	if flags&opLCapture != 0 {
-		p.env = mrb.ciEnv(ci)
+// procEnv is a closure and the env of the frame it is made in, allocated
+// together: a frame's first block (the common case: one block per frame)
+// costs one allocation, not two.
+type procEnv struct {
+	p RProc
+	e REnv
+}
+
+// newProcEnv takes a procEnv from the context's free list (filled by
+// cipop with lazy blocks that did not escape), or allocates one.
+func (c *Context) newProcEnv() *procEnv {
+	if n := len(c.freePE); n > 0 {
+		pe := c.freePE[n-1]
+		c.freePE = c.freePE[:n-1]
+		return pe
+	}
+	return &procEnv{}
+}
+
+// maxFreePE bounds a context's free list of procEnvs.
+const maxFreePE = 64
+
+// releaseEnv ends env e when its frame returns: a lazy block's procEnv that
+// nothing captured is cleared and kept for reuse (no copy of the slots);
+// any other env keeps its slots (unshare).
+func (c *Context) releaseEnv(e *REnv) {
+	pe := e.pe
+	if pe == nil || e.flags&envEscaped != 0 || pe.p.flags&procEscaped != 0 {
+		e.unshare()
+		return
+	}
+	if lazyCheck {
+		poisonProcEnv(pe)
+		return
+	}
+	*pe = procEnv{}
+	if len(c.freePE) < maxFreePE {
+		c.freePE = append(c.freePE, pe)
+	}
+}
+
+// makeProc builds the proc of OP_LAMBDA/OP_BLOCK/OP_METHOD/OP_TDEF; lazy:
+// an OP_BLOCK whose proc goes straight to the call after it (procLazy).
+func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RProc {
+	capture := flags&opLCapture != 0
+	var p *RProc
+	if capture && ci.env == nil {
+		// the frame's first closure: with its env in one allocation
+		pe := mrb.c.newProcEnv()
+		p = &pe.p
+		mrb.procInit(p, ir)
+		p.env = mrb.envInit(ci, &pe.e)
+		if lazy {
+			pe.e.pe = pe
+		}
 	} else {
+		p = mrb.procAlloc(ir)
+		if capture {
+			p.env = ci.env
+		}
+	}
+	p.upper = ci.proc
+	if !capture {
 		// a method body: its class is the scope it is written in
 		p.tc = mrb.crefClass(ci)
 		p.flags |= procScope | procCref
@@ -144,14 +275,27 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int) *RProc {
 	if flags&opLStrict != 0 {
 		p.flags |= procStrict
 	}
+	if lazy {
+		p.flags |= procLazy
+	} else {
+		// a closure Ruby code can keep (a lambda, a block not handed
+		// straight to a call), or a method body that names its enclosing
+		// procs (cref, constants): what it reaches outlives its frame
+		escapeProc(p)
+	}
 	return p
 }
 
 func (mrb *MrbState) procAlloc(ir *Irep) *RProc {
-	p := &RProc{irep: ir}
+	p := &RProc{}
+	mrb.procInit(p, ir)
+	return p
+}
+
+func (mrb *MrbState) procInit(p *RProc, ir *Irep) {
+	p.irep = ir
 	p.tt = MrbTTProc
 	p.c = mrb.procClass
-	return p
 }
 
 // ciEnv returns the frame's env, creating it (closure_setup).
@@ -159,12 +303,17 @@ func (mrb *MrbState) ciEnv(ci *CallInfo) *REnv {
 	if ci.env != nil {
 		return ci.env
 	}
+	return mrb.envInit(ci, &REnv{})
+}
+
+// envInit sets e up as the frame's env.
+func (mrb *MrbState) envInit(ci *CallInfo, e *REnv) *REnv {
 	c := mrb.c
 	n := 0
 	if ci.proc != nil && ci.proc.irep != nil {
 		n = int(ci.proc.irep.Nlocals)
 	}
-	e := &REnv{c: c, cxt: c, base: ci.base, n: n, mid: ci.mid, tc: ci.tc}
+	e.c, e.cxt, e.base, e.n, e.mid, e.tc = c, c, ci.base, n, ci.mid, ci.tc
 	e.tt = MrbTTEnv
 	if ci.proc != nil && !ci.proc.isScope() && ci.proc.env != nil && ci.proc.env.cxt == nil {
 		e.mid = ci.proc.env.mid

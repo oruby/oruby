@@ -276,6 +276,9 @@ func (mrb *MrbState) vmExec() (result Value) {
 				// (invokeGo without the status trip)
 				if site.inlineGo {
 					if res, hit := mrb.callGoSite(site, regs, ra); hit {
+						if callProfEnabled {
+							mrb.callProfCount(site.cls, irep.Syms[b])
+						}
 						if mrb.exc != nil {
 							goto raise
 						}
@@ -290,6 +293,9 @@ func (mrb *MrbState) vmExec() (result Value) {
 				if site.inlineIrep && c.ci+1 < len(c.cis) {
 					cls := mrb.ClassOf(regs[ra])
 					if site.cls == cls && site.serial == cls.serial {
+						if callProfEnabled {
+							mrb.callProfCount(cls, irep.Syms[b])
+						}
 						argc := int(site.argc)
 						regs[ra+argc+1] = nilValue // no block
 						p := site.m.Proc
@@ -299,6 +305,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 						ci.n, ci.kw, ci.cci, ci.vis = uint8(argc), false, cinfoNone, 0
 						ci.mid, ci.proc, ci.blk = site.name(), p, nil
 						ci.base, ci.pc, ci.env, ci.tc, ci.acc = base, 0, nil, site.owner, ra
+						ci.svar, ci.nkw, ci.kwFresh = svarSlot{}, 0, false
 						irep = p.irep
 						cd = irep.decoded(mrb)
 						n := int(irep.Nregs)
@@ -334,6 +341,9 @@ func (mrb *MrbState) vmExec() (result Value) {
 				// (vm_call_proc without the call and the status trip)
 				if v := regs[ra]; v.Type() == MrbTTProc && v.proc().irep != nil && c.ci+1 < len(c.cis) {
 					p := v.proc()
+					if lazyCheck {
+						checkLive(p)
+					}
 					argc := int(b)
 					base := ci.base + ra
 					c.ci++
@@ -341,6 +351,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					ci.n, ci.kw, ci.cci, ci.vis = uint8(argc), false, cinfoNone, 0
 					ci.mid, ci.proc, ci.blk = 0, p, nil
 					ci.base, ci.pc, ci.env, ci.tc, ci.acc = base, 0, nil, p.targetClass(), ra
+					ci.svar, ci.nkw, ci.kwFresh = svarSlot{}, 0, false
 					irep = p.irep
 					cd = irep.decoded(mrb)
 					c.stackExtend(base, int(irep.Nregs)+1)
@@ -378,13 +389,25 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case OpKEY_P:
 				kd := regs[enterKwpos(irep)]
 				ok := false
-				if kd.Type() == MrbTTHash {
+				if ci.nkw > 0 {
+					ok = ci.kwFind(SymbolValue(irep.Syms[b])) >= 0
+				} else if kd.Type() == MrbTTHash {
 					_, ok = kd.hash().get(mrb, SymbolValue(irep.Syms[b]))
 				}
 				regs = c.stack[ci.base:]
 				regs[ra] = BoolValue(ok)
 			case OpKARG:
 				k := SymbolValue(irep.Syms[b])
+				if ci.nkw > 0 {
+					// keywords passed without a Hash (CallInfo.kwbuf)
+					v, ok := ci.kwTake(k)
+					if !ok {
+						mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
+						goto raise
+					}
+					regs[ra] = v
+					break
+				}
 				kd := regs[enterKwpos(irep)]
 				if kd.Type() != MrbTTHash {
 					mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
@@ -398,6 +421,13 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs = c.stack[ci.base:]
 				regs[ra] = v
 			case OpKEYEND:
+				if ci.nkw > 0 {
+					if k, ok := ci.kwUnused(); ok {
+						mrb.exc = mrb.newExc(mrb.argumentError, "unknown keyword: "+mrb.inspectString(k)).basic()
+						goto raise
+					}
+					break
+				}
 				kd := regs[enterKwpos(irep)]
 				if kd.Type() == MrbTTHash && kd.hash().size() > 0 {
 					aspec := MrbAspec(uint32(irep.Iseq[1])<<16 | uint32(irep.Iseq[2])<<8 | uint32(irep.Iseq[3]))
@@ -473,6 +503,12 @@ func (mrb *MrbState) vmExec() (result Value) {
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
+				}
+				if cc == 0 {
+					// not just `yield` (BLKPUSH+BLKCALL, code.go c=1): the
+					// block becomes a value Ruby code can keep
+					mrb.noteEscape(v, "BLKPUSH", ci.mid)
+					escapeValue(v)
 				}
 				regs[ra] = v
 			case OpADD, OpSUB, OpMUL, OpDIV:
@@ -679,6 +715,19 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs[ra] = SymbolValue(mrb.InternBytes(irep.Pool[b].Str))
 			case OpSTRING:
 				regs[ra] = mrb.StrNewBytes(irep.Pool[b].Str)
+			case opFString:
+				fc := &cd.fstr[in.x]
+				if fc.mrb != mrb || fc.serial != mrb.stringClass.serial {
+					v, ok := mrb.fstringLiteral(irep.Pool[b].Str)
+					if !ok {
+						regs[ra] = mrb.StrNewBytes(irep.Pool[b].Str) // the STRING; the send follows
+						break
+					}
+					*fc = fstrCache{v: v, mrb: mrb, serial: mrb.stringClass.serial}
+				}
+				regs[ra] = fc.v
+				npc = pc + int(cc)
+				ci.pc = npc
 			case OpSTRCAT:
 				s, err := mrb.objAsString(regs[ra+1])
 				if err != nil {
@@ -727,7 +776,9 @@ func (mrb *MrbState) vmExec() (result Value) {
 				} else if op == OpMETHOD {
 					flags = opLMethod
 				}
-				regs[ra] = mrb.makeProc(ci, irep.Reps[b], flags).Value()
+				// a block the decoder saw go straight into the next call is
+				// lazy (code.go markLazyBlocks: c=1)
+				regs[ra] = mrb.makeProc(ci, irep.Reps[b], flags, op == OpBLOCK && cc == 1).Value()
 			case OpRANGE_INC, OpRANGE_EXC:
 				regs[ra] = mrb.RangeNew(regs[ra], regs[ra+1], op == OpRANGE_EXC)
 			case OpOCLASS:
@@ -781,7 +832,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case OpTDEF:
 				target := mrb.crefClass(ci)
 				mid := irep.Syms[b]
-				p := mrb.makeProc(ci, irep.Reps[cc], opLMethod)
+				p := mrb.makeProc(ci, irep.Reps[cc], opLMethod, false)
 				mrb.defineMethodVM(target, mid, p, ci)
 				regs[ra] = SymbolValue(mid)
 			case OpSDEF:
@@ -795,7 +846,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					goto raise
 				}
 				mid := irep.Syms[b]
-				p := mrb.makeProc(ci, irep.Reps[cc], opLMethod)
+				p := mrb.makeProc(ci, irep.Reps[cc], opLMethod, false)
 				mrb.DefineMethodRaw(sc, mid, Method{Proc: p})
 				regs[ra] = SymbolValue(mid)
 			case OpALIAS:

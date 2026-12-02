@@ -5,12 +5,21 @@ package pure
 
 // GVGet reads a global variable (mrb_gv_get).
 func (mrb *MrbState) GVGet(k MrbSym) Value {
+	if k == mrb.sym.lastMatch {
+		return mrb.LastMatch() // frame-local (svar.go)
+	}
 	x, _ := mrb.globals.get(k)
 	return x
 }
 
 // GVSet writes a global variable (mrb_gv_set).
-func (mrb *MrbState) GVSet(k MrbSym, v Value) { mrb.globals.set(mrb, k, v) }
+func (mrb *MrbState) GVSet(k MrbSym, v Value) {
+	if k == mrb.sym.lastMatch {
+		mrb.SetLastMatch(v) // frame-local (svar.go)
+		return
+	}
+	mrb.globals.set(mrb, k, v)
+}
 
 // ConstSet sets c::k (mrb_const_set); a class assigned to a constant takes
 // its name.

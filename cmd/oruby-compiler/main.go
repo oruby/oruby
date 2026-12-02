@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -33,6 +34,8 @@ var (
 	checkRBS   = flag.Bool("check-rbs", false, "Fail compilation if RBS arity/return type mismatches are found")
 	verbose    = flag.Bool("v", false, "Verbose output")
 	pkgSize    = flag.Int("pkgsize", -1, "Split the bundle into Go packages of about N modules each (-1 = auto (>40 modules), 0 = one package)")
+	evalsFile  = flag.String("evals", "", "JSON lines of recorded string evals ({\"src\",\"file\",\"line\"}) to compile into the bundle (-runtime pure)")
+	modulePath = flag.String("module", "", "Go import path of the -outdir package, for its group packages gNNN (default \"app\")")
 	gemsFlag   = flag.String("gems", compiler.GemsAll, "Gems to link: all, core (without the web gems: HTTP, Rack, sockets, TLS, open-uri; about 7 MB smaller) or auto (core unless the program requires them)")
 	stripFlag  = flag.Bool("strip", false, "Strip symbols and DWARF from the binary (about 8 MB smaller; Go debuggers need them)")
 	fastFlag   = flag.Bool("fast", false, "Faster compilation by disabling Go SSA optimization and inlining (-gcflags=all=-N -l)")
@@ -270,6 +273,8 @@ func main() {
 		CheckRBS:    *checkRBS,
 		Progress:    prog.Report,
 		GroupSize:   *pkgSize,
+		ModulePath:  *modulePath,
+		Evals:       readEvals(*evalsFile),
 		NoFormat:    noFormat,
 		Runtime:     *runtimeF,
 	})
@@ -345,7 +350,7 @@ func main() {
 			}
 		}
 	} else {
-		decoder := compiler.NewDecoder(mrb)
+		decoder := compiler.NewDecoderForRuntime(mrb, *runtimeF)
 		unit, err := decoder.Decode(irep)
 		if err != nil {
 			log.Fatalf("Failed decoding bytecode: %v\n", err)
@@ -539,4 +544,29 @@ func main() {
 			fmt.Printf("Wrote Go source to %s\n", *outFile)
 		}
 	}
+}
+
+// readEvals reads -evals: one JSON object per line.
+func readEvals(path string) []compiler.EvalSource {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "reading -evals: %v\n", err)
+		os.Exit(1)
+	}
+	var out []compiler.EvalSource
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var ev compiler.EvalSource
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			fmt.Fprintf(os.Stderr, "reading -evals: %v\n", err)
+			os.Exit(1)
+		}
+		out = append(out, ev)
+	}
+	return out
 }

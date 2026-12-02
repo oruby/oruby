@@ -7,13 +7,10 @@ import "strings"
 
 func (mrb *MrbState) initSymbol() {
 	sy := mrb.symbolClass
-	mrb.DefineMethodV(sy, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.Name(self.Sym())) }, ArgsNone())
-	mrb.DefineMethodV(sy, "name", func(mrb *MrbState, self Value) Value {
-		v := mrb.StrNew(mrb.Name(self.Sym()))
-		v.basic().frozen = true
-		return v
-	}, ArgsNone())
-	mrb.DefineMethodV(sy, "id2name", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.Name(self.Sym())) }, ArgsNone())
+	// MRI 4.1: to_s, id2name and name all return the same frozen String
+	mrb.DefineMethodV(sy, "to_s", func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, ArgsNone())
+	mrb.DefineMethodV(sy, "name", func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, ArgsNone())
+	mrb.DefineMethodV(sy, "id2name", func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, ArgsNone())
 	mrb.DefineMethodV(sy, "inspect", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew(symInspect(mrb.Name(self.Sym())))
 	}, ArgsNone())

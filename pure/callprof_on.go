@@ -1,0 +1,150 @@
+//go:build pure_callprof
+
+// Per-method send counter for finding a program's hot Ruby methods
+// (build with -tags pure_callprof; without it callprof_off.go compiles the
+// counting out).
+// Port of: (none; oruby profiling aid)
+
+package pure
+
+import (
+	"fmt"
+	"io"
+	"sort"
+	"sync"
+)
+
+const callProfEnabled = true
+
+type callProfKey struct {
+	cls     *RClass
+	mid     MrbSym
+	missing bool // a send that found no method (prepareMissing)
+}
+
+type callProfEntry struct {
+	mrb *MrbState
+	n   uint64
+}
+
+var (
+	callProfMu  sync.Mutex
+	callProfTab = map[callProfKey]*callProfEntry{}
+)
+
+// callProfCount records one send of mid to an instance of cls.
+func (mrb *MrbState) callProfCount(cls *RClass, mid MrbSym) {
+	mrb.callProfAdd(callProfKey{cls: cls, mid: mid})
+}
+
+// callProfMissing records one send of mid that found no method on cls.
+func (mrb *MrbState) callProfMissing(cls *RClass, mid MrbSym) {
+	mrb.callProfAdd(callProfKey{cls: cls, mid: mid, missing: true})
+}
+
+func (mrb *MrbState) callProfAdd(k callProfKey) {
+	callProfMu.Lock()
+	e := callProfTab[k]
+	if e == nil {
+		e = &callProfEntry{mrb: mrb}
+		callProfTab[k] = e
+	}
+	e.n++
+	callProfMu.Unlock()
+}
+
+var callProfNotes = map[string]uint64{}
+
+// callProfNote counts one event by name (printed by CallProfileDump).
+func callProfNote(name string) {
+	callProfMu.Lock()
+	callProfNotes[name]++
+	callProfMu.Unlock()
+}
+
+// callProfEnvPop classifies an env whose frame returns: one with a lazy
+// block that did not escape could have been reused.
+func callProfEnvPop(e *REnv) {
+	switch {
+	case e.pe == nil:
+		callProfNote("env pop: no lazy block")
+	case e.flags&envEscaped != 0 || e.pe.p.flags&procEscaped != 0:
+		callProfNote("env pop: lazy block, escaped")
+	default:
+		callProfNote("env pop: lazy block, recyclable")
+	}
+}
+
+// CallProfileReset clears the send counts.
+func CallProfileReset() {
+	callProfMu.Lock()
+	callProfTab = map[callProfKey]*callProfEntry{}
+	callProfNotes = map[string]uint64{}
+	callProfMu.Unlock()
+}
+
+// CallProfileDump writes the top sends as "count  Class#method", with
+// counts divided by div (e.g. the number of requests); every MrbState's
+// classes of the same name are merged.
+func CallProfileDump(w io.Writer, top int, div uint64) {
+	if div == 0 {
+		div = 1
+	}
+	// naming a singleton class runs #inspect, which sends: snapshot the
+	// table and stop counting first
+	callProfMu.Lock()
+	tab := callProfTab
+	callProfTab = map[callProfKey]*callProfEntry{}
+	notes := callProfNotes
+	callProfNotes = map[string]uint64{}
+	callProfMu.Unlock()
+	noteNames := make([]string, 0, len(notes))
+	for k := range notes {
+		noteNames = append(noteNames, k)
+	}
+	sort.Strings(noteNames)
+	for _, k := range noteNames {
+		fmt.Fprintf(w, "%8.2f  [%s]\n", float64(notes[k])/float64(div), k)
+	}
+	agg := map[string]uint64{}
+	kinds := map[string]uint64{}
+	var total uint64
+	for k, e := range tab {
+		name := e.mrb.ClassName(k.cls) + "#" + e.mrb.Name(k.mid)
+		if k.missing {
+			name = "MISSING " + name
+		} else if m, _ := e.mrb.FindMethod(k.cls, k.mid); m.Defined() {
+			// how the method runs now: bytecode, compiled, or Go
+			switch {
+			case m.aot != nil:
+				name = "[aot] " + name
+			case m.Proc != nil && m.Proc.irep != nil:
+				name = "[vm]  " + name
+			default:
+				name = "[go]  " + name
+			}
+		}
+		kinds[name[:5]] += e.n
+		agg[name] += e.n
+		total += e.n
+	}
+	type row struct {
+		name string
+		n    uint64
+	}
+	rows := make([]row, 0, len(agg))
+	for n, c := range agg {
+		rows = append(rows, row{n, c})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].n > rows[j].n })
+	fmt.Fprintf(w, "sends: %.1f per unit, %d distinct\n", float64(total)/float64(div), len(rows))
+	for _, k := range []string{"[vm] ", "[aot]", "[go] "} {
+		fmt.Fprintf(w, "  %s %.1f per unit\n", k, float64(kinds[k])/float64(div))
+	}
+	for i, r := range rows {
+		if i >= top {
+			break
+		}
+		fmt.Fprintf(w, "%8.2f  %s\n", float64(r.n)/float64(div), r.name)
+	}
+}

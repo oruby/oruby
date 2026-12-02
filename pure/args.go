@@ -89,6 +89,15 @@ func (mrb *MrbState) GetArgs() ValueSlice {
 	return args
 }
 
+// positionalArgs is GetArgs without the keyword Hash, for a method that
+// takes keywords itself (KeywordArgsValue).
+func (mrb *MrbState) positionalArgs() ValueSlice {
+	if mrb.frameless() {
+		return mrb.fl.args
+	}
+	return mrb.frameArgs(mrb.goFrame())
+}
+
 // GetArgsFirst returns the first argument, or nil.
 func (mrb *MrbState) GetArgsFirst() Value {
 	a := mrb.GetArgs()
@@ -135,8 +144,22 @@ func (mrb *MrbState) GetArgsKw() Value {
 	return mrb.c.stack[ci.base+mrb.kwIndex(ci)]
 }
 
-// GetArgsBlock returns the block argument (nil Value when none).
+// GetArgsBlock returns the block argument (nil Value when none). The block
+// counts as captured (escapeProc): the method may keep it. A method that
+// only calls it while it runs uses iterBlock.
 func (mrb *MrbState) GetArgsBlock() Value {
+	blk := mrb.iterBlock()
+	if callProfEnabled && !mrb.frameless() {
+		mrb.noteEscape(blk, "Go method", mrb.goFrame().mid)
+	}
+	escapeValue(blk)
+	return blk
+}
+
+// iterBlock returns the block argument for a method that only calls it (or
+// passes it to another call) before it returns, never keeping it: an
+// iterator such as Array#each. The block stays lazy.
+func (mrb *MrbState) iterBlock() Value {
 	if mrb.frameless() {
 		return nilValue
 	}
@@ -144,8 +167,13 @@ func (mrb *MrbState) GetArgsBlock() Value {
 	return mrb.c.stack[ci.base+ciBidx(ci)]
 }
 
+// getArgsIterBlock is GetArgsWithBlock for an iterator (see iterBlock).
+func (mrb *MrbState) getArgsIterBlock() (ValueSlice, Value) {
+	return mrb.GetArgs(), mrb.iterBlock()
+}
+
 // BlockGiven reports whether the running Go method got a block.
-func (mrb *MrbState) BlockGiven() bool { return !mrb.GetArgsBlock().IsNil() }
+func (mrb *MrbState) BlockGiven() bool { return !mrb.iterBlock().IsNil() }
 
 // HashRef is a Value-compatible handle to an RHash for oruby's gem API.
 type HashRef struct {

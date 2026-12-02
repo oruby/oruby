@@ -120,7 +120,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	// self's encoding, for the pieces (UTF-8 strings need nothing)
 	var enc rt.MrbValue
 	isUTF8 := true
-	if bin, err := rt.Funcall(mrb, self, "__encoding_binary?"); err == nil && bin.Bool() {
+	if rt.StrBinary(self) {
 		if e, err := rt.Funcall(mrb, self, "encoding"); err == nil {
 			enc, isUTF8 = e, false
 		}
@@ -547,7 +547,9 @@ func strEnc(mrb *rt.MrbState, v rt.Value) rt.Value {
 	if v.Type() == rt.MrbTTString && !rt.StrBinary(v) {
 		return rt.Nil // UTF-8 (or US-ASCII, as compatible here)
 	}
-	if bin, err := rt.Funcall(mrb, v, "__encoding_binary?"); err == nil && bin.Bool() {
+	// a binary String (the flag __encoding_binary? reads; a probe by send
+	// raised NoMethodError on pure, which has no such method, each time)
+	if rt.StrBinary(v) {
 		if e, err := rt.Funcall(mrb, v, "encoding"); err == nil {
 			return e.Value()
 		}
@@ -981,14 +983,12 @@ func stringMatchEqual(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.Exc().Value()
 	}
 	s := mrb.String(self)
-	md := doMatch(mrb, re, s, 0, regexpSubjectEncoding(mrb, self))
-	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
-		return md
+	enc := encName(mrb, strEnc(mrb, self))
+	result, ret, ok := matchLazy(mrb, pendingMatch{re: re, s: s, enc: enc}, 0, regexpSubjectEncoding(mrb, self))
+	if !ok || result == nil {
+		return ret
 	}
-	data := mrb.Data(md.Value()).(*MatchData)
-	data.enc = encName(mrb, strEnc(mrb, self))
-	idx := data.byteBegin(0)
-	return rt.MrbFixnumValue(regexpCharIndex(s, idx, data.enc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, result[0], enc))
 }
 
 func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -1011,14 +1011,12 @@ func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
 	}
-	md := doMatch(mrb, re, s, pos, enc)
-	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
-		return md
+	mdEnc := encName(mrb, strEnc(mrb, self))
+	result, ret, ok := matchLazy(mrb, pendingMatch{re: re, s: s, enc: mdEnc}, pos, enc)
+	if !ok || result == nil {
+		return ret
 	}
-	data := mrb.Data(md.Value()).(*MatchData)
-	data.enc = encName(mrb, strEnc(mrb, self))
-	idx := data.byteBegin(0)
-	return rt.MrbFixnumValue(regexpCharIndex(s, idx, data.enc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, result[0], mdEnc))
 }
 
 func stringScan(mrb *rt.MrbState, self rt.Value) rt.MrbValue {

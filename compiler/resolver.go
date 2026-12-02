@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/oruby/oruby"
@@ -24,6 +25,74 @@ type ModuleUnit struct {
 	VM        bool           // runs as bytecode in the VM, not compiled to Go (see vmtier.go)
 	VMReason  string         // what in the file needs the VM
 	Bytecode  []byte         // the file's bytecode, when VM
+	Eval      *EvalSource    // a recorded string eval, not a requirable file
+}
+
+// EvalSource is a string eval recorded at run time (module_eval & co. with
+// a string), compiled into the bundle so the runtime runs it compiled when
+// the same source, file and line are evaluated (oruby-compiler -evals).
+type EvalSource struct {
+	Src  string `json:"src"`
+	File string `json:"file"`
+	Line int    `json:"line"`
+}
+
+// EvalKey identifies a recorded eval: FNV-1a 64 of file, line and source.
+// The pure runtime computes the same key (pure.AotEvalKey).
+func EvalKey(src, file string, line int) uint64 {
+	h := uint64(14695981039346656037)
+	add := func(s string) {
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= 1099511628211
+		}
+	}
+	add(file)
+	add("\x00" + strconv.Itoa(line) + "\x00")
+	add(src)
+	return h
+}
+
+// resolveEval compiles one recorded eval as a module of its own, with its
+// file name and starting line; one that needs the VM is not compiled (the
+// runtime then evaluates the source as before).
+func (r *DependencyResolver) resolveEval(ev EvalSource, idx int) (*ModuleUnit, error) {
+	cxt := r.mrb.MrbCcontextNew()
+	defer cxt.Free()
+	cxt.SetNoExec(true)
+	cxt.Filename(ev.File)
+	if ev.Line > 0 {
+		cxt.SetLineNo(ev.Line)
+	}
+	parser, err := r.mrb.ParseString(ev.Src, cxt)
+	if err != nil {
+		return nil, fmt.Errorf("parsing eval at %s:%d: %w", ev.File, ev.Line, err)
+	}
+	defer parser.Free()
+	proc, err := r.mrb.GenerateCode(parser)
+	if err != nil {
+		return nil, fmt.Errorf("generating bytecode for eval at %s:%d: %w", ev.File, ev.Line, err)
+	}
+	irep := proc.IRep()
+	unit, err := (&Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}).Decode(irep)
+	if err != nil {
+		return nil, fmt.Errorf("decoding eval at %s:%d: %w", ev.File, ev.Line, err)
+	}
+	mod := &ModuleUnit{
+		FilePath:  fmt.Sprintf("<eval:%d>", idx),
+		RelPath:   fmt.Sprintf("eval_%d.rb", idx),
+		FuncName:  fmt.Sprintf("EvalModule_%d", idx),
+		Root:      unit,
+		LoadPaths: r.loadPaths,
+		Eval:      &ev,
+	}
+	if err := r.markVM(mod, irep, nil); err != nil {
+		return nil, err
+	}
+	if mod.VM {
+		return nil, fmt.Errorf("eval at %s:%d needs the VM: %s", ev.File, ev.Line, mod.VMReason)
+	}
+	return mod, nil
 }
 
 // DependencyResolver finds and resolves all require/require_relative dependencies.
@@ -34,6 +103,7 @@ type DependencyResolver struct {
 	orbProjectOnly bool
 	orbVMFiles     []string
 	pureRuntime    bool
+	plainMrbc      bool // pure: compile .rb with plain mrbc, without oruby's rewrites
 	mrbc           string
 	Progress       ProgressFunc // optional; reports each extra file as it is resolved
 
@@ -132,7 +202,7 @@ func (r *DependencyResolver) resolveRecursive(absPath, rootDir string, list *[]*
 		if err != nil {
 			return fmt.Errorf("reading bytecode %s: %w", absPath, err)
 		}
-	} else if r.pureRuntime {
+	} else if r.pureRuntime && r.plainMrbc {
 		bc, err := MrbcCompile(r.mrbc, absPath)
 		if err != nil {
 			return err
@@ -142,7 +212,9 @@ func (r *DependencyResolver) resolveRecursive(absPath, rootDir string, list *[]*
 			return fmt.Errorf("reading bytecode %s: %w", absPath, err)
 		}
 	} else {
-		// Compile this file to IRep
+		// Compile this file to IRep, with oruby's source rewrites (as the
+		// interpreter's eval compiler does, for pure too: one Regexp per
+		// literal site, frozen_string_literal, ...)
 		cxt := r.mrb.MrbCcontextNew()
 		defer cxt.Free()
 		cxt.SetNoExec(true)
@@ -161,7 +233,7 @@ func (r *DependencyResolver) resolveRecursive(absPath, rootDir string, list *[]*
 		irep = proc.IRep()
 	}
 
-	decoder := NewDecoder(r.mrb)
+	decoder := &Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}
 	unit, err := decoder.Decode(irep)
 	if err != nil {
 		return fmt.Errorf("decoding irep for %s: %w", absPath, err)
@@ -283,7 +355,7 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		vmFiles[entry.Path] = true
 	}
 
-	decoder := NewDecoder(r.mrb)
+	decoder := &Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}
 	for _, i := range order {
 		e := &orb.Entries[i]
 		if e.Kind != oruby.OrbKindMrb && e.Kind != oruby.OrbKindRuby {

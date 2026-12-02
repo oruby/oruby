@@ -76,6 +76,7 @@ type knownSyms struct {
 	initialize, initializeCopy, respondToMissing, methodMissing MrbSym
 	aref, aset, add, sub, mul, div, eq, lt, le, gt, ge          MrbSym
 	hash, eqlP, toA, coerce, inherited, exception, new, errinfo MrbSym
+	uminus, lastMatch                                           MrbSym
 }
 
 func (k *knownSyms) intern(t *SymbolTable) {
@@ -87,7 +88,7 @@ func (k *knownSyms) intern(t *SymbolTable) {
 		le: t.Intern("<="), gt: t.Intern(">"), ge: t.Intern(">="),
 		hash: t.Intern("hash"), eqlP: t.Intern("eql?"), toA: t.Intern("to_a"), coerce: t.Intern("coerce"),
 		inherited: t.Intern("inherited"), exception: t.Intern("exception"), new: t.Intern("new"),
-		errinfo: t.Intern("$!"),
+		errinfo: t.Intern("$!"), uminus: t.Intern("-@"), lastMatch: t.Intern("$~"),
 	}
 }
 

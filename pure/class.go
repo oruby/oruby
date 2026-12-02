@@ -13,6 +13,10 @@ const (
 	VisPublic    uint8 = 0
 	VisPrivate   uint8 = 1
 	VisProtected uint8 = 2
+	// visModuleFunc is a body's default "visibility" after a bare
+	// module_function (CallInfo.vis, AotScope): later defs become a public
+	// singleton method plus a private instance method
+	visModuleFunc uint8 = 3
 )
 
 // Method is a method table entry (mrb_method_t): a bytecode proc or a Go
@@ -40,18 +44,20 @@ type Method struct {
 
 // Method.special values.
 const (
-	methodPlain      uint8 = iota
-	methodClassNew         // Class#new
-	methodAttrReader       // attr_reader: returns @attr
-	methodAttrWriter       // attr_writer: sets @attr
-	methodAryPush          // Array#<< (compiled code appends directly: aot_call.go)
+	methodPlain       uint8 = iota
+	methodClassNew          // Class#new
+	methodAttrReader        // attr_reader: returns @attr
+	methodAttrWriter        // attr_writer: sets @attr
+	methodAryPush           // Array#<< (compiled code appends directly: aot_call.go)
+	methodStrUminus         // String#-@ (a frozen literal is cached per site: opFString)
+	methodInitCopyNop       // a built-in initialize_copy: nothing left for dup (objDup) to do
 )
 
 // frameless reports whether m is a Go method a call site may run without a
-// frame: a plain one (Array#<< is marked only so compiled code can append
-// directly; for everyone else it is plain).
+// frame: a plain one (Array#<< and String#-@ are marked only so compiled
+// code and opFString can recognise them; for everyone else they are plain).
 func (m Method) frameless() bool {
-	return m.Func != nil && !m.needsFrame && (m.special == methodPlain || m.special == methodAryPush)
+	return m.Func != nil && !m.needsFrame && (m.special == methodPlain || m.special == methodAryPush || m.special == methodStrUminus)
 }
 
 // rubyCode reports whether m was written in Ruby: bytecode, a block, or
@@ -74,7 +80,6 @@ type RClass struct {
 	// attached is the object a singleton class belongs to.
 	attached Value
 
-	moduleFunc bool
 	// instTT is the type of the objects allocObject makes for this class
 	// (0 until the first one); ivHint the most instance variables an
 	// instance has had, the capacity the next one starts with.

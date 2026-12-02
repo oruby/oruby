@@ -13,6 +13,10 @@ const (
 // vmSend calls method mid on R[a] with the argument layout cc (n | k<<4)
 // (OP_SEND & co., L_SENDB_SYM).
 func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bool, site *callCache) int {
+	if callProfEnabled {
+		c := mrb.c
+		mrb.callProfCount(mrb.ClassOf(c.stack[c.cis[c.ci].base+a]), mid)
+	}
 	if site.invoke != nil {
 		c := mrb.c
 		recv := c.stack[c.cis[c.ci].base+a]
@@ -28,14 +32,16 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	c := mrb.c
 	ci := c.cis[c.ci]
 	regs := c.stack[ci.base:]
-	var bidx int
+	origCC := cc
+	var bidx, n, nk, kidx int
+	kwFresh := false
 	if cc < callMaxArgs {
 		bidx = a + int(cc) + 1
 	} else {
-		n := int(cc & 0xf)
-		nk := int(cc>>4) & 0xf
+		n = int(cc & 0xf)
+		nk = int(cc>>4) & 0xf
 		bidx = a + bidxOf(n, nk)
-		kidx := a + 1
+		kidx = a + 1
 		if n == callMaxArgs {
 			kidx++
 		} else {
@@ -51,17 +57,6 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 				regs = c.stack[ci.base:]
 				regs[kidx] = v
 			}
-		} else if nk > 0 {
-			h := newHashCap(mrb, nk)
-			for i := 0; i < nk; i++ {
-				h.set(mrb, regs[kidx+2*i], regs[kidx+2*i+1])
-			}
-			blkv := regs[bidx]
-			regs[kidx] = h.Value()
-			cc = uint16(n) | callMaxArgs<<4
-			nb := a + bidxOf(n, callMaxArgs)
-			regs[nb] = blkv
-			bidx = nb
 		}
 	}
 	var blk *RProc
@@ -92,10 +87,35 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		cls = mrb.ClassOf(recv)
 	}
 	m, owner := mrb.lookupAt(site, cls, mid)
+	unpacked := false
+	if nk > 0 && nk < callMaxArgs {
+		// literal k: v pairs: a bytecode method with declared keywords takes
+		// them without a Hash (CallInfo.kwbuf); anything else gets a Hash
+		// packed for this call
+		blkv := regs[bidx]
+		if mrb.kwUnpackTarget(m, kind) {
+			unpacked = true
+			mrb.kwScratch = append(mrb.kwScratch[:0], regs[kidx:kidx+2*nk]...)
+			cc = uint16(n)
+			bidx = a + bidxOf(n, 0) // n == 15: one packed positional Array
+		} else {
+			kwFresh = true
+			h := newHashCap(mrb, nk)
+			for i := 0; i < nk; i++ {
+				h.set(mrb, regs[kidx+2*i], regs[kidx+2*i+1])
+			}
+			regs = c.stack[ci.base:]
+			regs[kidx] = h.Value()
+			cc = uint16(n) | callMaxArgs<<4
+			bidx = a + bidxOf(n, callMaxArgs)
+		}
+		regs[bidx] = blkv
+	}
 	if site != nil && superFrom == nil && !site.picked {
-		// the site holds this lookup now: choose its fast path once
-		site.invoke, site.skipEnter = pickInvoker(kind, cc, withBlock, m)
-		site.argc = uint8(cc)
+		// the site holds this lookup now: choose its fast path once (from
+		// the call as written: a keyword call takes no fast path)
+		site.invoke, site.skipEnter = pickInvoker(kind, origCC, withBlock, m)
+		site.argc = uint8(origCC)
 		site.inlineIrep = site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
 		site.inlineGo = site.invoke != nil && m.frameless()
 		site.picked = true
@@ -103,6 +123,11 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
 	if !ok {
 		return stRaise
+	}
+	nci.kwFresh = kwFresh
+	if unpacked {
+		nci.kwbuf = append(nci.kwbuf, mrb.kwScratch...)
+		nci.nkw = uint8(nk)
 	}
 	if !m.Defined() {
 		var err error
@@ -138,6 +163,27 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		nci.mid = m.name // an alias runs under its original name
 	}
 	return mrb.vmInvoke(nci, m, recv)
+}
+
+// kwUnpackTarget reports whether method m, sent as kind, takes literal
+// keyword arguments without a Hash: a bytecode method (not Go, not
+// compiled) whose OP_ENTER declares keywords and no **rest, reached
+// without a visibility failure (which goes to method_missing with the
+// arguments packed).
+func (mrb *MrbState) kwUnpackTarget(m Method, kind int) bool {
+	p := m.Proc
+	if p == nil || p.irep == nil || p.isGo() || m.Func != nil || m.aot != nil || m.undef {
+		return false
+	}
+	if m.Vis != VisPublic && kind != sendSelf {
+		return false
+	}
+	cd := p.irep.decoded(mrb)
+	if len(cd.insns) == 0 || cd.insns[0].op != OpENTER {
+		return false
+	}
+	asp := MrbAspec(cd.insns[0].a)
+	return asp.key() > 0 && asp.kdict() == 0
 }
 
 // vmInvoke runs method m in the frame just pushed: a bytecode method
@@ -219,6 +265,9 @@ func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
 // (prepare_missing).
 func (mrb *MrbState) prepareMissing(ci *CallInfo, recv Value, mid MrbSym, isSuper bool) (Method, *RClass, error) {
 	mm := mrb.sym.methodMissing
+	if callProfEnabled {
+		mrb.callProfMissing(mrb.ClassOf(recv), mid)
+	}
 	m, owner := mrb.FindMethod(mrb.ClassOf(recv), mm)
 	if !m.Defined() || m.Func != nil && owner == mrb.basicObjectClass {
 		if isSuper {
@@ -282,6 +331,9 @@ func (mrb *MrbState) vmCallSelfProc() int {
 // vmCallProc enters proc p in frame ci, whose arguments are in place
 // (vm_call_proc).
 func (mrb *MrbState) vmCallProc(ci *CallInfo, p *RProc, nargs int) int {
+	if lazyCheck {
+		checkLive(p)
+	}
 	c := mrb.c
 	if p.env != nil {
 		ci.mid = p.env.mid
@@ -329,6 +381,9 @@ func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 	}
 	recv := c.stack[ci.base]
 	c.stack[ci.base+a] = recv
+	if callProfEnabled {
+		mrb.callProfCount(tc, mid) // counted under the class that calls super
+	}
 	return mrb.vmSendFrom(sendSelf, a, mid, b, true, tc.super, site)
 }
 
@@ -341,7 +396,7 @@ func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *Ca
 	if mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing {
 		vis = VisPrivate
 	}
-	if target.moduleFunc {
+	if vis == visModuleFunc {
 		mrb.DefineMethodRaw(mrb.singletonClassOf(&target.RBasic), mid, Method{Proc: p, Vis: VisPublic})
 		vis = VisPrivate
 	}

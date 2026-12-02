@@ -29,6 +29,7 @@ type Options struct {
 	ModulePath     string       // Go module path of the output package (default "app")
 	OrbProjectOnly bool         // Leave entries under gems/ in bundled Ruby bytecode
 	OrbVMFiles     []string     // Additional ORB paths to load through the Ruby VM
+	Evals          []EvalSource // recorded string evals compiled into the bundle (pure)
 	NoFormat       bool         // Skip go/format on generated code (faster for throwaway -build)
 	Runtime        string       // "" or RuntimeCgo: the cgo root package; RuntimePure: github.com/oruby/oruby/pure
 	Mrbc           string       // RuntimePure: the mrbc that compiles Ruby source (found when empty, see mrbcPath)
@@ -77,7 +78,7 @@ func (c *Compiler) CompileIrep(mrb *oruby.MrbState, irep oruby.MrbIrep) (string,
 }
 
 func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, inline *RBSEnv) (string, error) {
-	decoder := NewDecoder(mrb)
+	decoder := NewDecoderForRuntime(mrb, c.opts.Runtime)
 	unit, err := decoder.Decode(irep)
 	if err != nil {
 		return "", fmt.Errorf("decoding irep: %w", err)
@@ -180,6 +181,29 @@ func (c *Compiler) CompileRuby(mrb *oruby.MrbState, code string) (string, error)
 	return c.compileIrepWithRBS(mrb, proc.IRep(), ExtractInlineRBS(code, "<ruby>"))
 }
 
+// addEvals compiles the recorded evals (Options.Evals) as extra modules;
+// one that does not compile is skipped (it is evaluated at run time).
+func (c *Compiler) addEvals(r *DependencyResolver, modules []*ModuleUnit, skipped []error) ([]*ModuleUnit, []error) {
+	if !c.pureRuntime() {
+		return modules, skipped
+	}
+	seen := map[uint64]bool{}
+	for _, ev := range c.opts.Evals {
+		k := EvalKey(ev.Src, ev.File, ev.Line)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		mod, err := r.resolveEval(ev, len(modules))
+		if err != nil {
+			skipped = append(skipped, err)
+			continue
+		}
+		modules = append(modules, mod)
+	}
+	return modules, skipped
+}
+
 // CompileBundle resolves all required files starting from entryFile, precompiles them, and bundles them into Go source.
 func (c *Compiler) CompileBundle(mrb *oruby.MrbState, entryFile string, loadPaths []string) (string, error) {
 	return c.CompileBundleWith(mrb, entryFile, nil, loadPaths)
@@ -194,6 +218,9 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 	resolver.Progress = c.opts.Progress
 	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
 	modules, skipped, err := resolver.ResolveWith(entryFile, extra)
+	if err == nil {
+		modules, skipped = c.addEvals(resolver, modules, skipped)
+	}
 	c.Skipped = skipped
 	c.Features, c.DynamicRequire = resolver.featureList(), resolver.Dynamic
 	if err != nil {
@@ -240,6 +267,9 @@ func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extr
 	resolver.Progress = c.opts.Progress
 	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
 	modules, skipped, err := resolver.ResolveWith(entryFile, extra)
+	if err == nil {
+		modules, skipped = c.addEvals(resolver, modules, skipped)
+	}
 	c.Skipped = skipped
 	c.Features, c.DynamicRequire = resolver.featureList(), resolver.Dynamic
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sync"
 	"time"
+	"weak"
 )
 
 // MrbState is an interpreter (struct mrb_state). It is not goroutine-safe.
@@ -95,12 +96,30 @@ type MrbState struct {
 	// bopIntBits: an Integer operator compiled code also runs inline
 	// (% & | ^ << >> ** <=>) was redefined; bopAryPush: Array#<< was
 	bopIntBits, bopAryPush bool
+	strUminusSerial        uint32
+	strUminusBuiltin       bool
 
 	// aot is the state of AOT-compiled code (aot.go), nil until it runs
 	aot *aotState
 
 	// evalCompiler compiles Ruby source strings to RITE bytecode for eval/class_eval/instance_eval
 	evalCompiler EvalCompiler
+
+	// fstrings holds the state's frozen Strings by content (string.go
+	// fstring): frozen literals (opFString), Symbol#name, Module#name, as
+	// MRI's fstring table; bounded by the program's names and literals.
+	fstrings map[string]Value
+	// weakFstrings interns other plain Strings (String#-@), held weakly
+	weakFstrings      map[string]weak.Pointer[RString]
+	weakFstringsPrune int
+
+	// compiledEvals are the string evals a compiled bundle carries, by
+	// AotEvalKey (AotSetCompiledEvals)
+	compiledEvals map[uint64]AotFunc
+
+	// kwScratch carries unpacked keyword pairs from vmSendFrom to the new
+	// frame (CallInfo.kwbuf)
+	kwScratch []Value
 
 	classmap  map[reflect.Type]*RClass
 	autoloads map[*RClass]map[MrbSym]string

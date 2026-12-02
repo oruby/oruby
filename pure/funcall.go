@@ -211,6 +211,15 @@ func (mrb *MrbState) YieldArgv(blk Value, args []Value) (Value, error) {
 
 // CallProc calls proc p with self and args (mrb_yield_with_class).
 func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (Value, error) {
+	return mrb.CallProcKw(p, self, args, nilValue, blk)
+}
+
+// CallProcKw is CallProc with keyword arguments: kw is a Hash (or nil for
+// none). The callee copies it before taking keys out (vmEnter).
+func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, blk *RProc) (Value, error) {
+	if lazyCheck {
+		checkLive(p)
+	}
 	c := mrb.c
 	saved := c.ci
 	cur := c.cis[c.ci]
@@ -218,6 +227,10 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 	cc := uint16(argc)
 	if argc >= callMaxArgs {
 		cc = callMaxArgs
+	}
+	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
+	if hasKw {
+		cc |= callMaxArgs << 4
 	}
 	mid := MrbSym(0)
 	if p.env != nil {
@@ -228,7 +241,7 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 		c.ci = saved
 		return nilValue, mrb.takeError()
 	}
-	n := argc + 3
+	n := argc + 4
 	if p.irep != nil && int(p.irep.Nregs) > n {
 		n = int(p.irep.Nregs)
 	}
@@ -245,13 +258,19 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 	if blk != nil {
 		blkv = blk.Value()
 	}
-	if cc == callMaxArgs {
+	next := 1
+	if argc >= callMaxArgs {
 		regs[1] = mrb.AryNewFrom(append([]Value(nil), args...))
-		regs[2] = blkv
+		next = 2
 	} else {
 		copy(regs[1:], args)
-		regs[argc+1] = blkv
+		next = argc + 1
 	}
+	if hasKw {
+		regs[next] = kw
+		next++
+	}
+	regs[next] = blkv
 	if p.isGo() {
 		v := mrb.callGo(p.fn, self)
 		mrb.c.ci = saved

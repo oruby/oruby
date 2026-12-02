@@ -1496,3 +1496,40 @@ results.join("|")
 		t.Fatalf("compiled outcome = %+v, want %q", got, want)
 	}
 }
+
+func TestCompilerPureBareSuperArgumentPacking(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	ctx := mrb.MrbCcontextNew()
+	defer ctx.Free()
+	ctx.SetNoExec(true)
+	value, err := ctx.LoadBytes([]byte(`
+class Parent
+  def forward(first, *rest) = [first, rest]
+end
+class Child < Parent
+  def forward(first, *rest) = super
+end
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	irep := mrb.RProc(value).IRep()
+	for _, runtime := range []string{RuntimePure, RuntimeCgo} {
+		t.Run(runtime, func(t *testing.T) {
+			comp := New(Options{Runtime: runtime, PackageName: "app"})
+			source, err := comp.CompileIrep(mrb, irep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forwards := strings.Contains(source, "mrb.AotSuperForwarded(")
+			packs := strings.Contains(source, "mrb.AotArgAry(")
+			if runtime == RuntimePure && (!forwards || packs) {
+				t.Fatal("pure code should forward the arguments without packing a Ruby Array")
+			}
+			if runtime == RuntimeCgo && (forwards || !packs) {
+				t.Fatal("hybrid code should use its normal argument packing")
+			}
+		})
+	}
+}

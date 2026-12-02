@@ -5,6 +5,7 @@
 package pure
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -130,7 +131,12 @@ func buildAOT(t *testing.T, dir string) (bin, skip string, err error) {
 		_ = os.WriteFile(filepath.Join(mod, "go.sum"), sum, 0o644)
 	}
 	bin = filepath.Join(dir, "progs")
-	gob := exec.Command("go", "build", "-trimpath", "-o", bin, "./main")
+	gargs := []string{"build", "-trimpath", "-o", bin}
+	if lazyCheck {
+		// a -tags pure_lazycheck test run checks the compiled programs too
+		gargs = append(gargs, "-tags", "pure_lazycheck")
+	}
+	gob := exec.Command("go", append(gargs, "./main")...)
 	gob.Dir = mod
 	gob.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
 	if out, err := gob.CombinedOutput(); err != nil {
@@ -353,6 +359,109 @@ func main() {
 		t.Fatalf("bundlebin failed: %v\n%s", err, out)
 	}
 	want := "hello, pure|aGVsbG8sIHB1cmU=|0d4b1a635008a282d8d3458845c56906b90916fc7d1b2cb609d6bf73e8005fba\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// TestAOTCompiledEvals: a string eval recorded with oruby-compiler -evals
+// runs compiled (pure.AotSetCompiledEvals): the binary has no eval compiler,
+// so the class_eval only works through the compiled unit. It defines into
+// the target class (a bare private applies inside the eval), sees the
+// caller's lexical constants, and returns its value; output is MRI's.
+func TestAOTCompiledEvals(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping AOT eval test in -short mode")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrbc, err := filepath.Abs(filepath.Join(mrubyDir, "build/host/bin/mrbc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mrbc); err != nil {
+		t.Skip("mrbc not built (run make)")
+	}
+	dir := t.TempDir()
+	orc := filepath.Join(dir, "oruby-compiler")
+	buildOrc := exec.Command("go", "build", "-o", orc, "./cmd/oruby-compiler")
+	buildOrc.Dir = root
+	buildOrc.Env = append(os.Environ(), "CGO_ENABLED=1")
+	if out, err := buildOrc.CombinedOutput(); err != nil {
+		t.Skipf("cannot build oruby-compiler (needs cgo and libmruby, `make`): %v\n%s", err, out)
+	}
+	src := "def hi = [:hi, CX]\nprivate\ndef sec = :s\ndef self.cm = :cm\nCONST_E = 1\n:ret"
+	mainRB := filepath.Join(dir, "main.rb")
+	if err := os.WriteFile(mainRB, []byte(`class E; end
+SRC = "def hi = [:hi, CX]\nprivate\ndef sec = :s\ndef self.cm = :cm\nCONST_E = 1\n:ret"
+module Outer
+  CX = :outer_const
+  R = E.class_eval(SRC, "e.rb", 10)
+end
+p Outer::R, E.new.hi, E.private_method_defined?(:sec), E.cm, E::CONST_E, E.public_method_defined?(:hi)
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ := json.Marshal(map[string]any{"src": src, "file": "e.rb", "line": 10})
+	evals := filepath.Join(dir, "evals.jsonl")
+	if err := os.WriteFile(evals, append(ev, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(dir, "app")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gen := exec.Command(orc, "-runtime", "pure", "-mrbc", mrbc, "-progress", "off", "-pkg", "app",
+		"-evals", evals, "-o", filepath.Join(appDir, "gen.go"), mainRB)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("oruby-compiler: %v\n%s", err, out)
+	}
+	mainDir := filepath.Join(dir, "main")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mainGo := `package main
+
+import (
+	"fmt"
+	"os"
+
+	"aotevals/app"
+	"github.com/oruby/oruby/pure"
+)
+
+func main() {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := app.Run(mrb); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(mainDir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goMod := fmt.Sprintf("module aotevals\n\ngo 1.24.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => %s\n", root)
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "evalbin")
+	b := exec.Command("go", "build", "-tags", "oruby_pure", "-trimpath", "-o", bin, "./main")
+	b.Dir = dir
+	b.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := b.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	run := exec.Command(bin)
+	run.Env = append(os.Environ(), "ORUBY_EVAL_COMPILER=")
+	out, err := run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	want := ":ret\n[:hi, :outer_const]\ntrue\n:cm\n1\ntrue\n"
 	if string(out) != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}

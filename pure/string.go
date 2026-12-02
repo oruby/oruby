@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"weak"
 )
 
 const (
@@ -64,6 +65,85 @@ func (mrb *MrbState) StrNewUSASCII(s string) Value { return mrb.strValue([]byte(
 // StrNewBytes makes a String from a copy of b (mrb_str_new).
 func (mrb *MrbState) StrNewBytes(b []byte) Value {
 	return mrb.strValue(append([]byte(nil), b...))
+}
+
+func (mrb *MrbState) strUminusOK() bool {
+	if mrb.stringClass.serial != mrb.strUminusSerial {
+		m, _ := mrb.FindMethod(mrb.stringClass, mrb.sym.uminus)
+		mrb.strUminusBuiltin = m.special == methodStrUminus
+		mrb.strUminusSerial = mrb.stringClass.serial
+	}
+	return mrb.strUminusBuiltin
+}
+
+// fstringLiteral is the state's frozen String for a frozen literal's bytes
+// (MRI's fstring table), or false when String#-@ is not the builtin.
+func (mrb *MrbState) fstringLiteral(b []byte) (Value, bool) {
+	if !mrb.strUminusOK() {
+		return nilValue, false
+	}
+	if v, ok := mrb.fstrings[string(b)]; ok {
+		return v, true
+	}
+	return mrb.fstring(string(b)), true
+}
+
+// fstring is the state's one frozen String with content s (MRI's fstring
+// table): frozen literals, Symbol#name, Module#name. Only names and
+// literals go in, so it stays bounded by the program.
+func (mrb *MrbState) fstring(s string) Value {
+	if v, ok := mrb.fstrings[s]; ok {
+		return v
+	}
+	if mrb.fstrings == nil {
+		mrb.fstrings = make(map[string]Value)
+	}
+	// a String interned at run time with this content becomes the one
+	if wp, ok := mrb.weakFstrings[s]; ok {
+		if rs := wp.Value(); rs != nil {
+			delete(mrb.weakFstrings, s)
+			mrb.fstrings[s] = rs.Value()
+			return rs.Value()
+		}
+	}
+	v := mrb.StrNew(s)
+	v.basic().frozen = true
+	mrb.fstrings[s] = v
+	return v
+}
+
+// internString is String#-@ of a plain String: the state's one frozen
+// String with that content. Literals and names stay in fstrings; other
+// strings are held weakly (weakFstrings), so interning strings made at run
+// time does not keep them alive.
+func (mrb *MrbState) internString(self Value) Value {
+	key := string(self.str().b)
+	if v, ok := mrb.fstrings[key]; ok {
+		return v
+	}
+	if wp, ok := mrb.weakFstrings[key]; ok {
+		if rs := wp.Value(); rs != nil {
+			return rs.Value()
+		}
+	}
+	v := self
+	if !self.basic().frozen {
+		v = mrb.StrNewBytes(self.str().b)
+		v.basic().frozen = true
+	}
+	if mrb.weakFstrings == nil {
+		mrb.weakFstrings = make(map[string]weak.Pointer[RString])
+	}
+	if len(mrb.weakFstrings) >= mrb.weakFstringsPrune {
+		for k, wp := range mrb.weakFstrings {
+			if wp.Value() == nil {
+				delete(mrb.weakFstrings, k)
+			}
+		}
+		mrb.weakFstringsPrune = 2*len(mrb.weakFstrings) + 64
+	}
+	mrb.weakFstrings[key] = weak.Make(v.str())
+	return v
 }
 
 // StrNewOwned makes a String taking ownership of b without copying.

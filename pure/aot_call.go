@@ -330,6 +330,9 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 		}
 	}
 	if am := m.aot; am != nil {
+		if am.r2kw && kw && len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+			args[len(args)-1].basic().flags |= hashFlagRuby2Kw
+		}
 		st := mrb.aot
 		if st.depth >= aotMaxDepth {
 			return nilValue, mrb.aotStackError()
@@ -340,7 +343,7 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 			if m.name != 0 {
 				name = m.name
 			}
-			cx = &AotCtx{Cref: am.cx.Cref, Mid: name, Super: unsafe.Pointer(owner)}
+			cx = am.ctxFor(name, unsafe.Pointer(owner))
 		}
 		st.depth++
 		var res Value
@@ -541,17 +544,41 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	if cx == nil {
 		cx = mrb.aot.topCx
 	}
-	bd := &aotBlock{fn: fn, self: outerSelf, cx: cx, env: env,
+	// a block is reused with env (when it is released and nothing escaped),
+	// up to aotEnvBlocks per env: one made in a loop is left to the GC
+	track := !lambda && env != nil && len(env.blocks) < aotEnvBlocks
+	var bp *aotBlockProc
+	if c := mrb.c; track && len(c.freeAotBlk) > 0 {
+		bp = c.freeAotBlk[len(c.freeAotBlk)-1]
+		c.freeAotBlk = c.freeAotBlk[:len(c.freeAotBlk)-1]
+	} else {
+		bp = &aotBlockProc{}
+	}
+	bd := &bp.bd
+	*bd = aotBlock{fn: fn, self: outerSelf, cx: cx, env: env,
 		direct: sig.Direct && lambda && sig.Known && sig.Aspec&^(0x1f<<18) == 0, req: int(sig.Aspec >> 18 & 0x1f)}
-	p := &RProc{fn: bd.call, aot: bd}
+	p := &bp.p
+	*p = RProc{fn: callAotBlockFrame, aot: bd}
 	p.tt, p.c = MrbTTProc, mrb.procClass
+	if track {
+		env.blocks = append(env.blocks, bp)
+	}
 	if lambda {
 		p.flags |= procStrict
+		// a lambda is a value Ruby code can keep; a block goes straight to
+		// the call it is written for and escapes only through it
+		escapeProc(p)
 	}
 	if cx.Cref != nil {
 		p.tc = cx.Cref.Class.Class()
 	}
 	return p.Value()
+}
+
+// callAotBlockFrame uses the Proc already installed by the caller. Storing a bound
+// method value in the Proc would allocate even when the Proc itself is reused.
+func callAotBlockFrame(mrb *MrbState, self Value) Value {
+	return mrb.goFrame().proc.aot.call(mrb, self)
 }
 
 // call runs a compiled block the VM or a Go method called (Yield, CallProc,
@@ -595,7 +622,48 @@ func AotBlockGiven(blk Value) Value {
 
 // AotNewEnv allocates the register file of n registers blocks capture.
 func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
-	return &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(mrb.c)}
+	c := mrb.c
+	if n < len(c.freeAotEnv) {
+		if l := c.freeAotEnv[n]; len(l) > 0 {
+			env := l[len(l)-1]
+			c.freeAotEnv[n] = l[:len(l)-1]
+			env.Up, env.Root = up, unsafe.Pointer(c)
+			return env
+		}
+	}
+	return &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(c)}
+}
+
+// aotEnvBlocks bounds the blocks an env keeps for reuse.
+const aotEnvBlocks = 32
+
+// AotEnvRelease ends the env of a compiled frame that returns (generated
+// for the pure runtime after env.Done): unless a block made with it
+// escaped, it is cleared and kept for the next frame of that size, as
+// Context.releaseEnv does for bytecode.
+func (mrb *MrbState) AotEnvRelease(env *AotEnv) {
+	if env == nil || env.escaped {
+		return
+	}
+	if lazyCheck {
+		poisonAotEnv(env)
+		return
+	}
+	c := (*Context)(env.Root)
+	n := len(env.R)
+	if c == nil || n >= len(c.freeAotEnv) || len(c.freeAotEnv[n]) >= maxFreePE {
+		return
+	}
+	for _, bp := range env.blocks {
+		if len(c.freeAotBlk) < 4*maxFreePE {
+			*bp = aotBlockProc{}
+			c.freeAotBlk = append(c.freeAotBlk, bp)
+		}
+	}
+	clear(env.R)
+	clear(env.blocks)
+	*env = AotEnv{R: env.R, blocks: env.blocks[:0]}
+	c.freeAotEnv[n] = append(c.freeAotEnv[n], env)
 }
 
 // AotArgs returns the arguments of the running Go method; a keyword Hash is
@@ -619,6 +687,19 @@ func (mrb *MrbState) AotBlockArgs(args []Value) []Value {
 // AotEnter implements OP_ENTER: fills registers r from args and blk as
 // aspec says and returns how many optional arguments were given.
 func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, strict bool) (int, error) {
+	return mrb.aotEnter(r, args, blk, aspec, strict, false, true)
+}
+
+// AotEnterOptimized binds arguments for a method with literal keyword pairs
+// or a block parameter proven to be used only for forwarding.
+func (mrb *MrbState) AotEnterOptimized(r []Value, args []Value, blk Value, aspec uint32, strict, keywordPairs, forwardBlock bool) (int, error) {
+	return mrb.aotEnter(r, args, blk, aspec, strict, keywordPairs, !forwardBlock)
+}
+
+func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, strict, keywordPairs, escapeBlock bool) (int, error) {
+	if escapeBlock && aspec&1 != 0 { // an &blk parameter: the block becomes a local the code can keep
+		escapeValue(blk)
+	}
 	m1 := int((aspec >> 18) & 0x1f)
 	o := int((aspec >> 13) & 0x1f)
 	rest := int((aspec >> 12) & 0x1)
@@ -636,8 +717,13 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 	}
 	kdict := nilValue
 	argc := len(args)
-	if kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && argc > m1+m2 {
-		kdict = mrb.hashDup(args[argc-1])
+	if !keywordPairs && kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && (argc > m1+m2 || args[argc-1].basic().flags&hashFlagRuby2Kw != 0) {
+		kdict = args[argc-1]
+		if kdictFlag != 0 {
+			// **rest: the generated code takes the keywords out of a copy
+			// (without **rest it only reads them: AotKArgN)
+			kdict = mrb.hashDup(kdict)
+		}
 		args = args[:argc-1]
 		argc--
 	}
@@ -702,8 +788,8 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 		r[blkPos] = blk
 	}
 	if kd == 1 {
-		if kdict.IsNil() {
-			kdict = mrb.HashNew()
+		if kdict.IsNil() && kdictFlag != 0 {
+			kdict = mrb.HashNew() // **rest is a Hash; without it nil is no keywords
 		}
 		r[kwPos] = kdict
 	}
@@ -715,27 +801,111 @@ func (mrb *MrbState) AotApost(r []Value, a, pre, post int) {
 	r[a] = mrb.vmApost(r[a], r[a:], pre, post)
 }
 
-// AotArgAry implements OP_ARGARY: the arguments of the current method (from
-// register file stack, r[1] on) for zsuper: the Array, the keyword Hash and
-// the block.
+// AotSuperForwarded calls bare super with a snapshot of the method's current
+// arguments. The compiler uses it when only SUPER consumes ARGARY's results.
+func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b uint32) (Value, error) {
+	m1 := int((b >> 11) & 0x3f)
+	rest := int((b >> 10) & 0x1)
+	m2 := int((b >> 5) & 0x1f)
+	kd := int((b >> 4) & 0x1)
+	if rest == 0 && m2 == 0 && m1 <= 2 && (kd == 0 || stack[1+m1].Type() != MrbTTHash) &&
+		cx != nil && cx.Mid != 0 && cx.Super != nil {
+		blk := stack[1+m1+kd]
+		if blk.IsNil() || blk.Type() == MrbTTProc {
+			owner := (*RClass)(cx.Super)
+			if owner.super != nil {
+				m, found := mrb.FindMethod(owner.super, cx.Mid)
+				if m.Defined() {
+					if am := m.aot; am != nil && !am.r2kw {
+						return mrb.aotInvokeSuperFast(self, cx.Mid, m, found, am, stack[1:1+m1], blk)
+					}
+					if m.frameless() && blk.IsNil() && aspecFits(m.Aspec, m1) {
+						return mrb.aotCallGo(m.Func, self, stack[1:1+m1])
+					}
+				}
+			}
+		}
+	}
+	args, keyword, block := aotForwardedArgs(stack, b, true)
+	kw := keyword.Type() == MrbTTHash
+	if kw {
+		args = append(args, keyword)
+	}
+	return mrb.AotSuper(self, cx, args, block, kw)
+}
+
+func (mrb *MrbState) aotInvokeSuperFast(self Value, mid MrbSym, m Method, owner *RClass, am *aotMethod, args []Value, blk Value) (Value, error) {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth {
+		return nilValue, mrb.aotStackError()
+	}
+	cx := am.cx
+	if am.needCtx {
+		name := mid
+		if m.name != 0 {
+			name = m.name
+		}
+		cx = am.ctxFor(name, unsafe.Pointer(owner))
+	}
+	st.depth++
+	var res Value
+	var err error
+	if blk.IsNil() {
+		switch {
+		case len(args) == 0 && am.fn0 != nil:
+			res, err = am.fn0(mrb, self, nilValue, cx)
+		case len(args) == 1 && am.fn1 != nil:
+			res, err = am.fn1(mrb, self, nilValue, cx, args[0])
+		case len(args) == 2 && am.fn2 != nil:
+			res, err = am.fn2(mrb, self, nilValue, cx, args[0], args[1])
+		default:
+			res, err = am.fn(mrb, self, args, nilValue, cx, nil)
+		}
+	} else {
+		res, err = am.fn(mrb, self, args, blk, cx, nil)
+	}
+	st.depth--
+	return res, err
+}
+
+// AotArgAry implements OP_ARGARY when its results must be placed in registers.
 func (mrb *MrbState) AotArgAry(stack []Value, b uint32) (Value, Value, Value) {
+	args, keyword, block := aotForwardedArgs(stack, b, false)
+	array := mrb.aryValue(args)
+	if b&0x10 == 0 {
+		return array, block, nilValue
+	}
+	if keyword.IsNil() {
+		keyword = mrb.HashNew() // AotEnter leaves nil when no keywords were given.
+	}
+	return array, keyword, block
+}
+
+func aotForwardedArgs(stack []Value, b uint32, forCall bool) (args []Value, keyword, block Value) {
 	m1 := int((b >> 11) & 0x3f)
 	rest := int((b >> 10) & 0x1)
 	m2 := int((b >> 5) & 0x1f)
 	kd := int((b >> 4) & 0x1)
 	st := stack[1:]
-	vals := append([]Value(nil), st[:m1]...)
+	var restv []Value
 	if rest == 1 && st[m1].Type() == MrbTTArray {
-		vals = append(vals, st[m1].ary().a...)
+		restv = st[m1].ary().a
 	}
-	if m2 > 0 {
-		vals = append(vals, st[m1+rest:m1+rest+m2]...)
-	}
-	ary := mrb.aryValue(vals)
+	keyword = nilValue
+	size := m1 + len(restv) + m2
 	if kd == 1 {
-		return ary, st[m1+rest+m2], st[m1+rest+m2+1]
+		keyword = st[m1+rest+m2]
+		if forCall && keyword.Type() == MrbTTHash {
+			size++
+		}
 	}
-	return ary, st[m1+rest+m2], nilValue
+	if size != 0 {
+		args = make([]Value, 0, size)
+		args = append(args, st[:m1]...)
+		args = append(args, restv...)
+		args = append(args, st[m1+rest:m1+rest+m2]...)
+	}
+	return args, keyword, st[m1+rest+m2+kd]
 }
 
 // AotBlkPush implements OP_BLKPUSH: the block of the register file.

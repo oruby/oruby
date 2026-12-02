@@ -288,7 +288,7 @@ func (mrb *MrbState) initKernel() {
 	throwClass := mrb.newClass(nil)
 	catchDepth := 0
 	mrb.DefineModuleFunctionV(k, "catch", func(mrb *MrbState, _ Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		if blk.Type() != MrbTTProc {
 			return mrb.Raise(mrb.argumentError, "no block given")
 		}
@@ -1085,7 +1085,7 @@ func kernelBlockGiven(mrb *MrbState, self Value) Value {
 }
 
 func kernelLoop(mrb *MrbState, self Value) Value {
-	blk := mrb.GetArgsBlock()
+	blk := mrb.iterBlock()
 	if blk.IsNil() {
 		return mrb.Raise(mrb.argumentError, "loop without block")
 	}
@@ -1104,6 +1104,7 @@ func kernelLambda(mrb *MrbState, self Value) Value {
 	blk := mrb.GetArgsBlock()
 	if blk.Type() != MrbTTProc {
 		blk = callerBlock(mrb)
+		escapeValue(blk)
 	}
 	if blk.Type() != MrbTTProc {
 		return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
@@ -1161,16 +1162,20 @@ func kernelEval(mrb *MrbState, self Value) Value {
 		}
 		line = int(iv.Int())
 	}
-	v, err := mrb.EvalString(srcV.String(), filename, line, self, mrb.objectClass)
+	v, err := mrb.evalFromRubyCaller(srcV.String(), filename, line, self)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	return v
 }
 
-func callerFile(mrb *MrbState) string {
+func callerFile(mrb *MrbState) string { return callerFileFrom(mrb, mrb.c.ci-1) }
+
+// callerFileFrom is the source file of the nearest Ruby frame at or below
+// frame index start.
+func callerFileFrom(mrb *MrbState, start int) string {
 	c := mrb.c
-	for i := c.ci - 1; i >= 0; i-- {
+	for i := start; i >= 0; i-- {
 		ci := c.cis[i]
 		if ci.proc == nil || ci.proc.irep == nil {
 			continue

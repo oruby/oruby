@@ -86,6 +86,10 @@ type rackEnvKeys struct {
 	rackRunOnce   rt.Value
 	rackHijack    rt.Value
 	headers       map[string]rt.Value
+	// helper is ORuby::Rack, looked up once per worker (a class: rooted
+	// by its constant)
+	helper   rt.Value
+	helperOK bool
 }
 
 func newRackEnvKeys(mrb *rt.MrbState) *rackEnvKeys {
@@ -397,8 +401,10 @@ func dispatchRubyWithState(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r 
 		}
 	} else {
 		// Collect via Ruby helper (handles #each and Rack 3 callable body + #close)
-		helper := rb.ClassPath(mrb, "ORuby::Rack")
-		collected, err := rt.Funcall(mrb, helper.Value(), "__collect_body", bodyVal)
+		if !keys.helperOK {
+			keys.helper, keys.helperOK = rb.ClassPath(mrb, "ORuby::Rack").Value(), true
+		}
+		collected, err := rt.Funcall(mrb, keys.helper, "__collect_body", bodyVal)
 		if err != nil {
 			return rackResponse{err: err}
 		}

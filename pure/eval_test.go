@@ -94,3 +94,69 @@ func TestEvalCompilerSubprocess(t *testing.T) {
 		t.Fatal("expected syntax error, got nil")
 	}
 }
+
+// TestEvalThroughSendEscapesBlock: eval reached through __send__ reads an
+// &b the static analysis (blockParamSafe) took for handed on, and stores it
+// where no return escapes it. eval escapes the caller's env and the blocks
+// in it (evalFromRubyCaller); without that the Proc kept first is a recycled
+// one (a missed escape under -tags pure_lazycheck).
+func TestEvalThroughSendEscapesBlock(t *testing.T) {
+	orubyc := filepath.Join("..", "bin", "orubyc")
+	if _, err := os.Stat(orubyc); err != nil {
+		t.Skipf("bin/orubyc not built: %v", err)
+	}
+	sub := NewSubprocessEvalCompiler(orubyc)
+	defer sub.Close()
+	mrb := Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(sub)
+	v, err := mrb.EvalString(`
+		def m2(&b)
+			__send__(:eval, "$kept = b")
+			nil
+		end
+		def mk(v)
+			m2 { v }
+			nil
+		end
+		mk(41)
+		p1 = $kept
+		mk(7)
+		p2 = $kept
+		[p1.call, p2.call].inspect
+	`, "send_eval.rb", 1, mrb.TopSelf(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(v); got != "[41, 7]" {
+		t.Fatalf("got %s, want [41, 7]", got)
+	}
+}
+
+func TestEvalReadsAndWritesCallerLocals(t *testing.T) {
+	orubyc := filepath.Join("..", "bin", "orubyc")
+	if _, err := os.Stat(orubyc); err != nil {
+		t.Skipf("bin/orubyc not built: %v", err)
+	}
+	sub := NewSubprocessEvalCompiler(orubyc)
+	defer sub.Close()
+	mrb := Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(sub)
+	v, err := mrb.EvalString(`
+		def outer
+		  x = 40
+		  [1].each { |n| eval("x += n") }
+		  p = eval("-> { x }")
+		  x += 1
+		  p
+		end
+		outer.call
+	`, "eval_locals.rb", 1, mrb.TopSelf(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Int() != 42 {
+		t.Fatalf("got %v, want 42", v)
+	}
+}

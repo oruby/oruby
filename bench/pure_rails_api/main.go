@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"sync"
@@ -157,6 +159,9 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 				if err != nil {
 					return false, err
 				}
+				if traceLoad {
+					fmt.Fprintf(os.Stderr, "load (source): %s\n", abs)
+				}
 				prevFile := currentFile
 				currentFile = abs
 				_, err = mrb.EvalString(string(src), abs, 1, mrb.TopSelf(), mrb.ObjectClass())
@@ -237,7 +242,7 @@ end
 	return nil
 }
 
-func benchRoute(baseURL, method, path string, conc int, dur time.Duration) {
+func benchRoute(baseURL, method, path string, conc int, dur time.Duration, cpuProf, memProf string) {
 	tr := &http.Transport{MaxIdleConns: conc * 2, MaxIdleConnsPerHost: conc * 2}
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 	url := baseURL + path
@@ -259,6 +264,20 @@ func benchRoute(baseURL, method, path string, conc int, dur time.Duration) {
 		if r.StatusCode >= 400 {
 			log.Fatalf("warmup %s %s: status=%d", method, path, r.StatusCode)
 		}
+	}
+
+	if cpuProf != "" {
+		f, err := os.Create(cpuProf)
+		if err != nil {
+			log.Fatalf("create cpuprofile: %v", err)
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			log.Fatalf("start cpuprofile: %v", err)
+		}
+		defer func() {
+			pprof.StopCPUProfile()
+			f.Close()
+		}()
 	}
 
 	var total, errs atomic.Int64
@@ -297,6 +316,18 @@ func benchRoute(baseURL, method, path string, conc int, dur time.Duration) {
 	wg.Wait()
 	elapsed := time.Since(start)
 
+	if memProf != "" {
+		runtime.GC()
+		f, err := os.Create(memProf)
+		if err != nil {
+			log.Fatalf("create memprofile: %v", err)
+		}
+		if err := pprof.WriteHeapProfile(f); err != nil {
+			log.Fatalf("write memprofile: %v", err)
+		}
+		f.Close()
+	}
+
 	var merged []int64
 	for _, l := range allLats {
 		merged = append(merged, l...)
@@ -312,18 +343,203 @@ func benchRoute(baseURL, method, path string, conc int, dur time.Duration) {
 		method, path, conc, n, elapsed.Round(time.Millisecond), float64(n)/elapsed.Seconds(), p50, p99, errs.Load())
 }
 
-func runBenchSuite(base string, dur time.Duration) {
-	for _, c := range []int{1, 8, 32} {
-		benchRoute(base, "GET", "/health", c, dur)
+// recordEvals (BENCH_RECORD_EVALS=file) appends every distinct string eval
+// as a JSON line {"src","file","line"}: input for oruby-compiler -evals.
+func recordEvals(path string) {
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		log.Fatal(err)
 	}
-	for _, c := range []int{1, 8, 32} {
-		benchRoute(base, "GET", "/posts", c, dur)
+	pure.EvalRecorder = func(src, filename string, line int) {
+		key := fmt.Sprintf("%s\x00%d\x00%s", filename, line, src)
+		mu.Lock()
+		defer mu.Unlock()
+		if seen[key] {
+			return
+		}
+		// a file the loader evaluates is not a generated eval
+		if b, err := os.ReadFile(filename); err == nil && string(b) == src {
+			seen[key] = true
+			return
+		}
+		seen[key] = true
+		b, _ := json.Marshal(map[string]any{"src": src, "file": filename, "line": line})
+		f.Write(append(b, '\n'))
 	}
-	for _, c := range []int{1, 8, 32} {
-		benchRoute(base, "GET", "/posts/1", c, dur)
+}
+
+// traceLoad (BENCH_TRACE_LOAD=1) prints the files the loader evaluates
+// from source (with -aot: those the compiled bundle does not cover).
+var traceLoad = os.Getenv("BENCH_TRACE_LOAD") != ""
+
+// lastErrBody is the body of the last error response of benchInproc.
+var lastErrBody []byte
+
+// aotBoot runs the AOT-compiled app.rb bundle (main_aot.go, -tags railsaot).
+var aotBoot func(*pure.MrbState) (pure.Value, error)
+
+// codeWriter is a ResponseWriter that keeps only the status (the body is
+// discarded), so the harness adds little to the allocations it measures.
+type codeWriter struct {
+	h    http.Header
+	code int
+	errb []byte // the body of an error response, for diagnostics
+}
+
+func (w *codeWriter) Header() http.Header { return w.h }
+func (w *codeWriter) Write(b []byte) (int, error) {
+	if w.code >= 400 && len(w.errb) < 4096 {
+		w.errb = append(w.errb, b...)
 	}
-	for _, c := range []int{1, 8, 32} {
-		benchRoute(base, "POST", "/posts", c, dur)
+	return len(b), nil
+}
+func (w *codeWriter) WriteHeader(code int) { w.code = code }
+
+// benchInproc drives h.ServeHTTP from conc goroutines for dur, without
+// sockets, so a CPU profile shows only the request path (macOS charges
+// signal-sampled time to threads leaving syscalls, which hides it over
+// loopback HTTP). It reports req/s, wall time per request per goroutine and
+// allocations per request.
+func benchInproc(h http.Handler, method, path string, conc int, dur time.Duration, cpuProf, memProf string) {
+	doReq := func() int {
+		var body io.Reader
+		if method == "POST" {
+			body = strings.NewReader(`{"title":"bench","body":"hello"}`)
+		}
+		// http.NewRequest, not httptest.NewRequest: that one wraps every
+		// request in a 4 KB bufio.Reader, which counted against pure
+		req, err := http.NewRequest(method, "http://example.com"+path, body)
+		if err != nil {
+			log.Fatal(err)
+		}
+		req.RequestURI, req.RemoteAddr = path, "192.0.2.1:1234"
+		if method == "POST" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := &codeWriter{h: http.Header{}, code: http.StatusOK}
+		h.ServeHTTP(rec, req)
+		lastErrBody = rec.errb
+		return rec.code
+	}
+	for i := 0; i < 200; i++ {
+		if code := doReq(); code >= 400 {
+			log.Fatalf("warmup %s %s: status=%d\n%s", method, path, code, lastErrBody)
+		}
+	}
+	if cpuProf != "" {
+		f, err := os.Create(cpuProf)
+		if err != nil {
+			log.Fatalf("create cpuprofile: %v", err)
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			log.Fatalf("start cpuprofile: %v", err)
+		}
+		defer func() {
+			pprof.StopCPUProfile()
+			f.Close()
+		}()
+	}
+
+	var total, errs atomic.Int64
+	pure.CallProfileReset()
+	defer func() {
+		if *callProfTop > 0 {
+			pure.CallProfileDump(os.Stdout, *callProfTop, uint64(max(1, total.Load()+errs.Load())))
+		}
+	}()
+
+	var ms0, ms1 runtime.MemStats
+	runtime.ReadMemStats(&ms0)
+	start := time.Now()
+	stopAt := start.Add(dur)
+	var wg sync.WaitGroup
+	for g := 0; g < conc; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for time.Now().Before(stopAt) {
+				if doReq() >= 400 {
+					errs.Add(1)
+					continue
+				}
+				total.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&ms1)
+
+	if memProf != "" {
+		runtime.GC()
+		f, err := os.Create(memProf)
+		if err != nil {
+			log.Fatalf("create memprofile: %v", err)
+		}
+		if err := pprof.WriteHeapProfile(f); err != nil {
+			log.Fatalf("write memprofile: %v", err)
+		}
+		f.Close()
+	}
+
+	n := total.Load()
+	if n == 0 {
+		n = 1
+	}
+	fmt.Printf("%-4s %-14s c=%-2d: %7d reqs in %s (%9.1f req/s) | %6.1fus/req | %6d allocs/req %7d B/req | gc=%d | err=%d\n",
+		method, path, conc, total.Load(), elapsed.Round(time.Millisecond), float64(total.Load())/elapsed.Seconds(),
+		float64(elapsed.Microseconds())*float64(conc)/float64(n),
+		(ms1.Mallocs-ms0.Mallocs)/uint64(n), (ms1.TotalAlloc-ms0.TotalAlloc)/uint64(n),
+		ms1.NumGC-ms0.NumGC, errs.Load())
+}
+
+// callProfTop, when > 0, prints the top sends per request after each
+// in-process run (needs -tags pure_callprof).
+var callProfTop = flag.Int("callprof", 0, "with -inproc and -tags pure_callprof: print the top N Ruby sends per request")
+
+func runInprocSuite(h http.Handler, dur time.Duration, routeFilter string, concFilter int, cpuProf, memProf string) {
+	routes := [][2]string{
+		{"GET", "/health"},
+		{"GET", "/posts"},
+		{"GET", "/posts/1"},
+		{"POST", "/posts"},
+	}
+	concs := []int{1, 8}
+	if concFilter > 0 {
+		concs = []int{concFilter}
+	}
+	for _, rt := range routes {
+		if routeFilter != "" && routeFilter != rt[0]+" "+rt[1] {
+			continue
+		}
+		for _, c := range concs {
+			benchInproc(h, rt[0], rt[1], c, dur, cpuProf, memProf)
+			cpuProf, memProf = "", ""
+		}
+	}
+}
+
+func runBenchSuite(base string, dur time.Duration, routeFilter string, concFilter int, cpuProf, memProf string) {
+	routes := [][2]string{
+		{"GET", "/health"},
+		{"GET", "/posts"},
+		{"GET", "/posts/1"},
+		{"POST", "/posts"},
+	}
+	concs := []int{1, 8, 32}
+	if concFilter > 0 {
+		concs = []int{concFilter}
+	}
+	for _, rt := range routes {
+		if routeFilter != "" && routeFilter != rt[0]+" "+rt[1] {
+			continue
+		}
+		for _, c := range concs {
+			benchRoute(base, rt[0], rt[1], c, dur, cpuProf, memProf)
+			cpuProf, memProf = "", ""
+		}
 	}
 }
 
@@ -339,12 +555,18 @@ func main() {
 	gemsDir := flag.String("gems-dir", defaultGemsDir, "path to Rails 8.1 gems directory")
 	appPath := flag.String("app", "ruby/app.rb", "path to shared Rails app.rb")
 	addr := flag.String("addr", ":8080", "listen address")
+	routeFilter := flag.String("route", "", "optional single route filter (e.g. 'GET /posts')")
+	concFilter := flag.Int("c", 0, "optional single concurrency filter (e.g. 1 or 8)")
+	cpuProf := flag.String("cpuprofile", "", "write CPU profile to file during timed window")
+	memProf := flag.String("memprofile", "", "write heap profile to file after timed window")
+	useAOT := flag.Bool("aot", false, "boot workers from the AOT-compiled Rails bundle (build with -tags railsaot)")
+	inproc := flag.Bool("inproc", false, "call the pool's ServeHTTP directly (no sockets): CPU cost of the Rails request path")
 	flag.Parse()
 
 	if *target != "" {
 		base := strings.TrimRight(*target, "/")
 		fmt.Printf("target=%s benchmark (GOMAXPROCS=%d, dur=%s)\n", base, runtime.GOMAXPROCS(0), *dur)
-		runBenchSuite(base, *dur)
+		runBenchSuite(base, *dur, *routeFilter, *concFilter, *cpuProf, *memProf)
 		return
 	}
 
@@ -376,10 +598,29 @@ func main() {
 		log.Fatalf("initSchema: %v", err)
 	}
 
+	if p := os.Getenv("BENCH_RECORD_EVALS"); p != "" {
+		// the workers' evals only (with -aot: the file names they get there)
+		recordEvals(p)
+	}
 	bootScript := railsAPIPrelude + "\n" + string(appSrc)
+	if *useAOT && aotBoot == nil {
+		log.Fatal("-aot needs a build with -tags railsaot (and the generated railsaot/ package)")
+	}
 	pool, err := rack.NewPurePool(*workers, func(mrb *pure.MrbState) (pure.Value, error) {
 		mrb.SetEvalCompiler(comp)
 		setupARPureLoader(mrb, loadPaths)
+		if *useAOT {
+			// the stubs, then the compiled app.rb and the Rails files it requires
+			if _, err := mrb.EvalString(railsAPIPrelude, "prelude.rb", 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
+				return pure.Value{}, err
+			}
+			v, err := aotBoot(mrb)
+			if re, ok := err.(*pure.RubyError); ok {
+				bt := mrb.Call(re.Exception(), "backtrace")
+				err = fmt.Errorf("%w\nbacktrace: %s", err, mrb.Call(bt, "inspect").String())
+			}
+			return v, err
+		}
 		return mrb.EvalString(bootScript, absAppPath, 1, mrb.TopSelf(), mrb.ObjectClass())
 	})
 	if err != nil {
@@ -387,6 +628,13 @@ func main() {
 	}
 	defer pool.Close()
 	bootElapsed := time.Since(tBoot)
+
+	if *inproc {
+		fmt.Printf("pure_rails_api in-process benchmark (GOMAXPROCS=%d, workers=%d, boot=%s, dur=%s)\n",
+			runtime.GOMAXPROCS(0), *workers, bootElapsed.Round(time.Millisecond), *dur)
+		runInprocSuite(pool, *dur, *routeFilter, *concFilter, *cpuProf, *memProf)
+		return
+	}
 
 	if *bench {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -404,7 +652,7 @@ func main() {
 		base := "http://" + ln.Addr().String()
 		fmt.Printf("pure_rails_api benchmark (GOMAXPROCS=%d, workers=%d, boot=%s, dur=%s)\n",
 			runtime.GOMAXPROCS(0), *workers, bootElapsed.Round(time.Millisecond), *dur)
-		runBenchSuite(base, *dur)
+		runBenchSuite(base, *dur, *routeFilter, *concFilter, *cpuProf, *memProf)
 		return
 	}
 

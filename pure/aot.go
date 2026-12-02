@@ -6,6 +6,7 @@ package pure
 import (
 	"encoding/base64"
 	"errors"
+	"path/filepath"
 	"sync/atomic"
 	"unsafe"
 )
@@ -71,6 +72,17 @@ type AotEnv struct {
 	Root   unsafe.Pointer // *Context the frame runs in
 	Active uint64         // block literal call sites (by child index) currently running
 	Done   bool           // frame has returned
+	// escaped: a block made with this env (or an inner one) may outlive the
+	// frame (proc.go escapeProc); otherwise AotEnvRelease reuses the env
+	escaped bool
+	// blocks made with this env (AotBlockSig), reused with it
+	blocks []*aotBlockProc
+}
+
+// aotBlockProc is a compiled block's Proc and state in one allocation.
+type aotBlockProc struct {
+	p  RProc
+	bd aotBlock
 }
 
 // AotBlockCallBegin marks the call site passing block literal idx as running.
@@ -95,25 +107,42 @@ type AotSig struct {
 	Params string
 	Known  bool
 	// Direct: no break and no non-local return, so proc.call may run it from Go
-	Direct bool
+	Direct       bool
+	KeywordPairs bool // the generated prologue can consume literal keyword pairs
 }
 
 // AotScope is the method definition scope saved by AotScopePush.
 type AotScope struct {
 	private bool
+	prev    *AotScope // the enclosing compiled body's scope
+	// the class body: its class, the frame it runs above and the default
+	// visibility of its defs (a bare private & co., setDefaultVis)
+	class Value
+	ctx   *Context
+	ci    int
+	vis   uint8
 }
 
 // aotMethod is a compiled method: what a Method of kind "compiled" calls.
 type aotMethod struct {
-	fn        AotFunc
-	fn0       AotFunc0
-	fn1       AotFunc1
-	fn2       AotFunc2
-	cx        *AotCtx
-	needCtx   bool
-	acceptsKw bool
-	mid       MrbSym
-	defClass  *RClass
+	// ctxc is the last AotCtx made for a call (needCtx): reused while the
+	// method name and owner are the same (an AotCtx is never written)
+	ctxc *AotCtx
+	// params is the compiler's parameter list ("req:name;opt:x;block:b"),
+	// for Method#parameters; sigKnown when it was given
+	params       string
+	sigKnown     bool
+	fn           AotFunc
+	fn0          AotFunc0
+	fn1          AotFunc1
+	fn2          AotFunc2
+	cx           *AotCtx
+	needCtx      bool
+	acceptsKw    bool
+	keywordPairs bool
+	r2kw         bool
+	mid          MrbSym
+	defClass     *RClass
 }
 
 // aotBlock is the state of a compiled block Proc (RProc.aot).
@@ -146,8 +175,9 @@ type aotUnwind struct {
 type aotState struct {
 	breakClass, returnClass *RClass
 	topCx                   *AotCtx
-	scopePrivate            bool // the definition scope: top level defs are private
-	defPublic               bool // AotDefPublic
+	scopePrivate            bool      // the definition scope: top level defs are private
+	defPublic               bool      // AotDefPublic
+	scope                   *AotScope // the innermost compiled body running
 	intDisabled             int
 	depth                   int
 	pkgTables               []*AotPkgTables
@@ -160,6 +190,8 @@ type aotState struct {
 	symToProc               MrbSym
 	mcache                  [aotMcacheSize]aotEntry
 	argBuf                  []Value
+	keywordPairs            [2 * (callMaxArgs - 1)]Value
+	keywordPairCount        int
 }
 
 // aotMaxDepth bounds nested direct Go calls between compiled methods; deeper
@@ -170,8 +202,19 @@ const aotMaxDepth = 10000
 // regular Ruby value).
 var AotPending = undefValue
 
-// AotChilledLiteralTag is the OP_DEBUG tag of a chilled string literal.
-const AotChilledLiteralTag = 0x4348 // "CH"; this runtime does not chill strings
+// AotCallerDir is the directory of the Ruby file that called the running
+// Go method ("" when unknown): a compiled require_relative hook called
+// from bytecode resolves against it.
+func (mrb *MrbState) AotCallerDir() string {
+	start := mrb.c.ci - 1
+	if mrb.frameless() {
+		start = mrb.c.ci // no frame of its own: the current one is the caller's
+	}
+	if f := callerFileFrom(mrb, start); f != "" {
+		return filepath.Dir(f)
+	}
+	return ""
+}
 
 // AotInit prepares the state for compiled code. It can be called many times.
 func (mrb *MrbState) AotInit() {
@@ -406,8 +449,9 @@ func (mrb *MrbState) AotLocalJumpCheck() {
 // false) or the top level (private true: methods defined there are private).
 func (mrb *MrbState) AotScopePush(class Value, private bool) *AotScope {
 	mrb.AotInit()
-	s := &AotScope{private: mrb.aot.scopePrivate}
+	s := &AotScope{private: mrb.aot.scopePrivate, prev: mrb.aot.scope, class: class, ctx: mrb.c, ci: mrb.c.ci}
 	mrb.aot.scopePrivate = private
+	mrb.aot.scope = s
 	return s
 }
 
@@ -415,6 +459,7 @@ func (mrb *MrbState) AotScopePush(class Value, private bool) *AotScope {
 func (mrb *MrbState) AotScopePop(s *AotScope) {
 	if s != nil && mrb.aot != nil {
 		mrb.aot.scopePrivate = s.private
+		mrb.aot.scope = s.prev
 	}
 }
 
@@ -516,11 +561,12 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 		return nil
 	}
 	am := &aotMethod{fn: fn, fn0: fast.Fn0, fn1: fast.Fn1, fn2: fast.Fn2, cx: cx, needCtx: needCtx,
-		acceptsKw: sig.Known && sig.Aspec&0x7e != 0, mid: mid, defClass: cls}
+		acceptsKw: sig.Known && sig.Aspec&0x7e != 0, keywordPairs: sig.KeywordPairs, mid: mid, defClass: cls}
 	aspec := MrbAspec(sig.Aspec)
 	if !sig.Known {
 		aspec = ArgsAny()
 	}
+	am.params, am.sigKnown = sig.Params, sig.Known
 	vis := VisPublic
 	if !mrb.aot.defPublic {
 		if mrb.aot.scopePrivate && cls == mrb.objectClass {
@@ -530,7 +576,26 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 			vis = VisPrivate
 		}
 	}
+	modFunc := false
+	if sc := mrb.aot.scope; !mrb.aot.defPublic && sc != nil && sc.class.Class() == cls {
+		switch sc.vis {
+		case visModuleFunc:
+			modFunc = true
+		case VisPrivate, VisProtected:
+			if vis == VisPublic {
+				vis = sc.vis
+			}
+		}
+	}
 	m := Method{Func: am.trampoline, Aspec: aspec, Vis: vis, aot: am, needsFrame: needCtx}
+	if modFunc {
+		// after a bare module_function: a public singleton method too, the
+		// instance method private (as defineMethodVM)
+		sm := m
+		sm.Vis = VisPublic
+		mrb.DefineMethodRaw(mrb.singletonClassOf(&cls.RBasic), mid, sm)
+		m.Vis = VisPrivate
+	}
 	mrb.DefineMethodRaw(cls, mid, m)
 	mrb.noteRedefinition(cls, mid)
 	return am
@@ -554,6 +619,16 @@ func (mrb *MrbState) aotDefClass(target Value) *RClass {
 	return cls
 }
 
+// ctxFor is the AotCtx of a call of am as name, found in owner.
+func (am *aotMethod) ctxFor(name MrbSym, owner unsafe.Pointer) *AotCtx {
+	if c := am.ctxc; c != nil && c.Mid == name && c.Super == owner {
+		return c
+	}
+	c := &AotCtx{Cref: am.cx.Cref, Mid: name, Super: owner}
+	am.ctxc = c
+	return c
+}
+
 // trampoline runs the compiled method when the VM or a Go caller calls it as
 // a Go method.
 func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
@@ -574,7 +649,7 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 			if tc == nil {
 				tc = am.defClass
 			}
-			cx = &AotCtx{Cref: am.cx.Cref, Mid: mid, Super: unsafe.Pointer(tc)}
+			cx = am.ctxFor(mid, unsafe.Pointer(tc))
 		}
 	}
 	var res Value

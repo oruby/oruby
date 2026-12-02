@@ -253,7 +253,7 @@ func (mrb *MrbState) initConcurrency() {
 		}
 		mx.locked = true
 		defer func() { mx.locked = false }()
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		res, err := mrb.Yield(blk)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -413,7 +413,7 @@ func initMonitorGem(mrb *MrbState) any {
 		pm := getMon(mrb, self)
 		pm.depth++
 		defer func() { pm.depth-- }()
-		res, err := mrb.Yield(mrb.GetArgsBlock())
+		res, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -505,7 +505,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		if v, ok := h.hash().get(mrb, k); ok {
 			return v
 		}
-		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+		if blk := mrb.iterBlock(); !blk.IsNil() {
 			v, err := mrb.Yield(blk, k)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -525,7 +525,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 			return v
 		}
 		var val Value
-		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+		if blk := mrb.iterBlock(); !blk.IsNil() {
 			var err error
 			val, err = mrb.Yield(blk, k)
 			if err != nil {
@@ -552,7 +552,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		if cur, ok := h.hash().get(mrb, k); ok {
 			return cur
 		}
-		val, err := mrb.Yield(mrb.GetArgsBlock())
+		val, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -563,7 +563,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		k := mrb.GetArgsFirst()
 		h := getMapHash(mrb, self)
 		cur, _ := h.hash().get(mrb, k)
-		val, err := mrb.Yield(mrb.GetArgsBlock(), cur)
+		val, err := mrb.Yield(mrb.iterBlock(), cur)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -575,7 +575,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		return val
 	}, ArgsReq(1))
 	mapCls.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		h := getMapHash(mrb, self)
 		if blk.IsNil() {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each")))
@@ -621,7 +621,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		return mrb.aryValue(out)
 	}, ArgsNone())
 	mapCls.DefineMethodV("each_pair", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		for _, kv := range RHashEntries(getMapHash(mrb, self)) {
 			if _, err := mrb.Yield(blk, kv[0], kv[1]); err != nil {
 				return mrb.RaiseError(err)
@@ -630,7 +630,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		return self
 	}, ArgsNone())
 	mapCls.DefineMethodV("each_key", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		for _, kv := range RHashEntries(getMapHash(mrb, self)) {
 			if _, err := mrb.Yield(blk, kv[0]); err != nil {
 				return mrb.RaiseError(err)
@@ -639,7 +639,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		return self
 	}, ArgsNone())
 	mapCls.DefineMethodV("each_value", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		for _, kv := range RHashEntries(getMapHash(mrb, self)) {
 			if _, err := mrb.Yield(blk, kv[1]); err != nil {
 				return mrb.RaiseError(err)
@@ -743,7 +743,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 	}, ArgsReq(2))
 	afCls.DefineMethodV("update", func(mrb *MrbState, self Value) Value {
 		cur := mrb.GetIV(self, "@__val")
-		res, err := mrb.Yield(mrb.GetArgsBlock(), cur)
+		res, err := mrb.Yield(mrb.iterBlock(), cur)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -796,7 +796,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 	}, ArgsReq(2))
 	arCls.DefineMethodV("update", func(mrb *MrbState, self Value) Value {
 		cur := mrb.GetIV(self, "@__val")
-		res, err := mrb.Yield(mrb.GetArgsBlock(), cur)
+		res, err := mrb.Yield(mrb.iterBlock(), cur)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -826,7 +826,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		prev := mrb.GetIV(self, "@__val")
 		_ = mrb.SetIV(self, "@__val", mrb.GetArgsFirst())
 		defer func() { _ = mrb.SetIV(self, "@__val", prev) }()
-		res, err := mrb.Yield(mrb.GetArgsBlock())
+		res, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -875,7 +875,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		rw := getRW(mrb, self)
 		rw.readers++
 		defer func() { rw.readers-- }()
-		res, err := mrb.Yield(mrb.GetArgsBlock())
+		res, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -885,7 +885,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		rw := getRW(mrb, self)
 		rw.writers++
 		defer func() { rw.writers-- }()
-		res, err := mrb.Yield(mrb.GetArgsBlock())
+		res, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

@@ -111,7 +111,7 @@ func (mrb *MrbState) initSet() {
 		return mrb.HashKeys(getHash(mrb, self))
 	}, ArgsNone())
 	sc.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		for _, kv := range RHashEntries(getHash(mrb, self)) {
 			if _, err := mrb.Yield(blk, kv[0]); err != nil {
 				return mrb.RaiseError(err)
