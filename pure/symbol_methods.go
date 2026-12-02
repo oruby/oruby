@@ -63,6 +63,8 @@ func (mrb *MrbState) initSymbol() {
 	mrb.DefineMethodV(sy, "=~", symFwdStr("=~"), ArgsReq(1))
 	mrb.DefineMethodV(sy, "match", symFwdStr("match"), ArgsArg(1, 1))
 	mrb.DefineMethodV(sy, "match?", symFwdStr("match?"), ArgsArg(1, 1))
+	mrb.DefineMethodV(sy, "[]", symFwdStr("[]"), ArgsArg(1, 1))
+	mrb.DefineMethodV(sy, "slice", symFwdStr("slice"), ArgsArg(1, 1))
 	symCase := func(mid string) MrbFuncV {
 		return func(mrb *MrbState, self Value) Value {
 			v, err := mrb.FuncallArgv(mrb.StrNew(mrb.Name(self.Sym())), mrb.Intern(mid), mrb.GetArgs(), nil)

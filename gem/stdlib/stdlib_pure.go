@@ -86,6 +86,23 @@ func init() {
 		mrb.DefineClassUnder(rc, "SexpBuilderPP", rc)
 		return rc
 	})
+	initIOConsoleSize := func(mrb *pure.MrbState) any {
+		ioCls := mrb.ClassGet("IO")
+		if ioCls != nil {
+			ioCls.DefineClassMethod("console_size", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+				return mrb.AryNewFromValues(pure.IntValue(25), pure.IntValue(80))
+			}, pure.ArgsNone())
+			ioCls.DefineClassMethod("default_console_size", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+				return mrb.AryNewFromValues(pure.IntValue(25), pure.IntValue(80))
+			}, pure.ArgsNone())
+			ioCls.DefineClassMethod("console", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+				return pure.NilValue()
+			}, pure.ArgsOpt(1))
+		}
+		return nil
+	}
+	pure.LazyGem("io/console/size", initIOConsoleSize)
+	pure.LazyGem("io/console", initIOConsoleSize)
 
 	for _, name := range []string{
 		"delegate", "forwardable", "singleton", "tsort", "timeout",

@@ -450,3 +450,242 @@ puts BCrypt::Password.new(h) == "secret123"
 		t.Fatalf("got:\n%s\nwant: true\n", out)
 	}
 }
+
+func TestBuildExePureRailsAPI(t *testing.T) {
+	orubycBin, err := filepath.Abs(filepath.Join("..", "..", "bin", "orubyc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orubycBin); err != nil {
+		t.Skipf("bin/orubyc not built: %v", err)
+	}
+	home, _ := os.UserHomeDir()
+	gemsDir := filepath.Join(home, ".local", "share", "mise", "installs", "ruby", "4.0.10", "lib", "ruby", "gems", "4.0.0", "gems")
+	if _, err := os.Stat(filepath.Join(gemsDir, "railties-8.1.4.1", "lib")); err != nil {
+		t.Skipf("Rails 8.1 gems not found under %s", gemsDir)
+	}
+
+	dir := t.TempDir()
+	writeSkeleton := func(rel, content string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeSkeleton("oruby.yml", `entrypoint: app.rb
+include:
+  - app.rb
+`)
+	writeSkeleton("config.ru", "# Rackup entrypoint\n")
+	writeSkeleton("config/boot.rb", `module Nokogiri
+  VERSION = "1.19.7"
+  def self.uses_gumbo?; false; end
+  module XML
+    class Node; end
+    class Document < Node; end
+    class DocumentFragment < Node; end
+    class Element < Node; end
+    class Text < Node; end
+    class CDATA < Text; end
+    class Comment < Node; end
+    module SAX
+      class Document; end
+    end
+  end
+  module HTML4
+    class Document < XML::Document; end
+    class DocumentFragment < XML::DocumentFragment; end
+  end
+  HTML = HTML4
+end
+$LOADED_FEATURES << "nokogiri.rb"
+def (Kernel).require_with_nokogiri_stub(name); end
+
+module Gem
+  class Version
+    include Comparable
+    def initialize(v)
+      @version = v.to_s
+      @segments = @version.split(".").map(&:to_i)
+    end
+    def self.new(v); v.is_a?(self) ? v : super; end
+    def to_s; @version; end
+    def <=>(other)
+      other = Version.new(other) unless other.is_a?(Version)
+      @segments <=> other.instance_variable_get(:@segments)
+    end
+  end
+  def self.path; []; end
+  def self.dir; ""; end
+  def self.default_dir; ""; end
+  def self.loaded_specs; {}; end
+end
+def gem(*); true; end
+
+gems_dir = ENV.fetch("RAILS_GEMS_DIR")
+[
+  "activesupport-8.1.4.1",
+  "activemodel-8.1.4.1",
+  "activerecord-8.1.4.1",
+  "actionpack-8.1.4.1",
+  "actionview-8.1.4.1",
+  "railties-8.1.4.1",
+  "rack-3.2.8",
+  "rack-session-2.1.2",
+  "rack-test-2.3.0",
+  "rackup-2.3.1",
+  "i18n-1.15.2",
+  "tzinfo-2.0.6",
+  "concurrent-ruby-1.3.8",
+  "zeitwerk-2.8.3",
+  "thor-1.5.0",
+  "rake-13.4.2",
+  "rails-html-sanitizer-1.7.2",
+  "rails-dom-testing-2.3.0",
+  "loofah-2.25.3",
+  "crass-1.0.8",
+].each do |g|
+  lib = File.join(gems_dir, g, "lib")
+  $LOAD_PATH << lib if File.directory?(lib)
+end
+`)
+	writeSkeleton("config/application.rb", `require_relative "boot"
+require "rails"
+require "active_model/railtie"
+require "active_record/railtie"
+require "action_controller/railtie"
+
+module DemoApi
+  class Application < Rails::Application
+    config.load_defaults 8.1
+    config.api_only = true
+    config.enable_reloading = false
+    config.eager_load = false
+    config.secret_key_base = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    config.hosts.clear
+    config.logger = Logger.new(nil)
+    config.active_record.logger = nil
+  end
+end
+`)
+	writeSkeleton("config/environment.rb", `require_relative "application"
+Rails.application.initialize!
+`)
+	writeSkeleton("config/routes.rb", `Rails.application.routes.draw do
+  get "/health", to: "health#show"
+  resources :posts, only: [:index, :show, :create]
+end
+`)
+	writeSkeleton("config/database.yml", `default: &default
+  adapter: sqlite3
+  pool: 5
+  timeout: 5000
+
+production:
+  <<: *default
+  database: <%= ENV.fetch("RAILS_DB_PATH") %>
+`)
+	writeSkeleton("app/models/post.rb", `class Post < ActiveRecord::Base
+end
+`)
+	writeSkeleton("app/controllers/health_controller.rb", `class HealthController < ActionController::API
+  def show
+    render json: { status: "ok", rails: Rails.version }
+  end
+end
+`)
+	writeSkeleton("app/controllers/posts_controller.rb", `class PostsController < ActionController::API
+  def index
+    rows = Post.order(:id).map { |p| { id: p.id, title: p.title, body: p.body } }
+    render json: rows
+  end
+
+  def create
+    data = JSON.parse(request.body.read)
+    p = Post.create!(title: data["title"], body: data["body"])
+    render json: { id: p.id, title: p.title, body: p.body }, status: :created
+  end
+end
+`)
+	writeSkeleton("app.rb", `require ENV.fetch("RAILS_ENV_FILE")
+
+ActiveRecord::Schema.define do
+  create_table :posts, if_not_exists: true do |t|
+    t.string :title, null: false
+    t.text :body
+    t.timestamps
+  end
+end
+
+def call_rack(method, path, body = "")
+  env = {
+    "REQUEST_METHOD" => method,
+    "PATH_INFO" => path,
+    "SCRIPT_NAME" => "",
+    "QUERY_STRING" => "",
+    "SERVER_NAME" => "localhost",
+    "SERVER_PORT" => "80",
+    "rack.version" => [1, 3],
+    "rack.url_scheme" => "http",
+    "rack.input" => StringIO.new(body),
+    "rack.errors" => $stderr,
+  }
+  env["CONTENT_TYPE"] = "application/json" unless body.empty?
+  status, _hdr, res_body = Rails.application.call(env)
+  chunks = +""
+  res_body.each { |c| chunks << c }
+  [status, chunks]
+end
+
+h_status, h_body = call_rack("GET", "/health")
+c_status, c_body = call_rack("POST", "/posts", '{"title":"Packaged","body":"oruby build"}')
+i_status, i_body = call_rack("GET", "/posts")
+
+puts JSON.generate({
+  health_status: h_status,
+  health: JSON.parse(h_body),
+  create_status: c_status,
+  created: JSON.parse(c_body),
+  index_status: i_status,
+  posts: JSON.parse(i_body)
+})
+`)
+
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORUBY_SRC", root)
+
+	orbOut := filepath.Join(dir, "demo_api.orb")
+	exe := filepath.Join(dir, "demo_api")
+	if code := runBuildSubcommand(mrb, "oruby", []string{"--target=exe", "--runtime=pure", "--go-ext=sqlite3", "--no-gems", "-o", orbOut, dir}); code != 0 {
+		t.Fatalf("oruby build --target=exe --runtime=pure --go-ext=sqlite3 failed with code %d", code)
+	}
+
+	dbPath := filepath.Join(dir, "prod.sqlite3")
+	cmd := exec.Command(exe)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"RAILS_ENV=production",
+		"RAILS_DB_PATH="+dbPath,
+		"RAILS_GEMS_DIR="+gemsDir,
+		"RAILS_ENV_FILE="+filepath.Join(dir, "config", "environment.rb"),
+		"ORUBY_EVAL_COMPILER="+orubycBin,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("packaged Rails API pure exe failed: %v\n%s", err, out)
+	}
+	wantSub := `"health_status":200`
+	if !strings.Contains(string(out), wantSub) || !strings.Contains(string(out), `"rails":"8.1.4.1"`) || !strings.Contains(string(out), `"title":"Packaged"`) {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}

@@ -30,6 +30,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "delete", strDelete, ArgsRest())
 	mrb.DefineMethodV(sc, "squeeze", strSqueeze, ArgsAny())
 	mrb.DefineMethodV(sc, "squeeze!", strSqueezeBang, ArgsAny())
+	mrb.DefineMethodV(sc, "prepend", strPrepend, ArgsAny())
 	// +str: self, or an unfrozen copy; -str: self, or a frozen copy
 	mrb.DefineMethodV(sc, "+@", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
@@ -669,9 +670,8 @@ func (mrb *MrbState) initString() {
 	encCls.DefineMethod("name", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("to_s", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("ascii_compatible?", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@ascii") }, ArgsNone())
-	encCls.DefineClassMethod("find", func(mrb *MrbState, _ Value) MrbValue {
-		s := strings.ToUpper(mrb.GetArgsFirst().String())
-		switch s {
+	encFind := func(name string) Value {
+		switch strings.ToUpper(name) {
 		case "ASCII-8BIT", "BINARY":
 			return binEnc
 		case "US-ASCII":
@@ -693,7 +693,35 @@ func (mrb *MrbState) initString() {
 		default:
 			return utf8Enc
 		}
+	}
+	encCls.DefineClassMethod("find", func(mrb *MrbState, _ Value) MrbValue {
+		return encFind(mrb.GetArgsFirst().String())
 	}, ArgsReq(1))
+	defaultExt := utf8Enc
+	defaultInt := nilValue
+	encCls.DefineClassMethod("default_external", func(mrb *MrbState, _ Value) MrbValue { return defaultExt }, ArgsNone())
+	encCls.DefineClassMethod("default_external=", func(mrb *MrbState, _ Value) MrbValue {
+		arg := mrb.GetArgsFirst()
+		if arg.Type() == MrbTTObject {
+			defaultExt = arg
+		} else {
+			defaultExt = encFind(arg.String())
+		}
+		return defaultExt
+	}, ArgsReq(1))
+	encCls.DefineClassMethod("default_internal", func(mrb *MrbState, _ Value) MrbValue { return defaultInt }, ArgsNone())
+	encCls.DefineClassMethod("default_internal=", func(mrb *MrbState, _ Value) MrbValue {
+		arg := mrb.GetArgsFirst()
+		if arg.IsNil() {
+			defaultInt = nilValue
+		} else if arg.Type() == MrbTTObject {
+			defaultInt = arg
+		} else {
+			defaultInt = encFind(arg.String())
+		}
+		return defaultInt
+	}, ArgsReq(1))
+	encCls.DefineClassMethod("locale_charmap", func(mrb *MrbState, _ Value) MrbValue { return mrb.StrNew("UTF-8") }, ArgsNone())
 	mrb.DefineMethodV(sc, "encoding", func(mrb *MrbState, self Value) Value {
 		if StrBinary(self) {
 			return binEnc
@@ -1314,6 +1342,26 @@ func strSqueezeBang(mrb *MrbState, self Value) Value {
 		return NilValue()
 	}
 	self.str().b = []byte(out)
+	return self
+}
+
+func strPrepend(mrb *MrbState, self Value) Value {
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(err)
+	}
+	args := mrb.GetArgs()
+	if len(args) == 0 {
+		return self
+	}
+	var prefix []byte
+	for _, a := range args {
+		sv, err := mrb.convertType(a, MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		prefix = append(prefix, sv.str().b...)
+	}
+	self.str().b = append(prefix, self.str().b...)
 	return self
 }
 

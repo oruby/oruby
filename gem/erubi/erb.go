@@ -23,6 +23,30 @@ func init() {
 		erb.DefineMethod("def_class", erbDefClass, mrb.ArgsOpt(2))
 		erb.DefineMethod("def_method", erbDefMethod, mrb.ArgsArg(2, 1))
 		erb.DefineMethod("def_module", erbDefModule, mrb.ArgsOpt(1))
+		erb.DefineMethod("filename", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			return mrb.GetIV(self, "@filename")
+		}, mrb.ArgsNone())
+		erb.DefineMethod("filename=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			v := mrb.GetArgsFirst()
+			mrb.SetIV(self, "@filename", v)
+			return v
+		}, mrb.ArgsReq(1))
+		erb.DefineMethod("lineno", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			return mrb.GetIV(self, "@lineno")
+		}, mrb.ArgsNone())
+		erb.DefineMethod("lineno=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			v := mrb.GetArgsFirst()
+			mrb.SetIV(self, "@lineno", v)
+			return v
+		}, mrb.ArgsReq(1))
+		erb.DefineMethod("location=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			pair := mrb.GetArgsFirst()
+			if pair.IsArray() {
+				mrb.SetIV(self, "@filename", mrb.AryEntry(pair, 0))
+				mrb.SetIV(self, "@lineno", mrb.AryEntry(pair, 1))
+			}
+			return pair
+		}, mrb.ArgsReq(1))
 		//erubi.DefineMethod("location", erbLocation, mrb.Args);
 		//erubi.DefineMethod("make_compiler", erbMakeCompiler, mrb.Args);
 		//erubi.DefineMethod("result", erbResult, mrb.Args);

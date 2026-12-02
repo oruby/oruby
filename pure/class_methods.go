@@ -348,18 +348,35 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "protected", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisProtected) }, ArgsAny())
 	mrb.DefineMethodV(mc, "private_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
 	mrb.DefineMethodV(mc, "deprecate_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
-	mrb.DefineMethodV(mc, "ruby2_keywords", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
+	mrb.DefineMethodV(mc, "ruby2_keywords", func(mrb *MrbState, self Value) Value {
+		c := self.class()
+		for _, a := range mrb.GetArgs() {
+			mid := mrb.symArg(a)
+			if m, _ := mrb.FindMethod(c, mid); m.Defined() && m.Proc != nil {
+				m.Proc.r2kw = true
+			}
+		}
+		return nilValue
+	}, ArgsAny())
 	mrb.DefineMethodV(mc, "autoload", func(mrb *MrbState, self Value) Value {
 		name, file := mrb.GetArgs2()
 		mrb.SetAutoload(self.class(), mrb.symArg(name), file.String())
 		return nilValue
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "autoload?", func(mrb *MrbState, self Value) Value {
-		if p, ok := mrb.GetAutoload(self.class(), mrb.symArg(mrb.GetArgsFirst())); ok {
-			return mrb.StrNew(p)
+		args := mrb.GetArgs()
+		sym := mrb.symArg(args[0])
+		inherit := len(args) < 2 || (!args[1].IsNil() && !args[1].IsFalse())
+		for c := self.class(); c != nil; c = c.super {
+			if p, ok := mrb.GetAutoload(c, sym); ok {
+				return mrb.StrNew(p)
+			}
+			if !inherit {
+				break
+			}
 		}
 		return nilValue
-	}, ArgsReq(1))
+	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "private_class_method", func(mrb *MrbState, self Value) Value {
 		sc := mrb.singletonClassOf(self.basic())
 		for _, a := range mrb.GetArgs() {
@@ -429,9 +446,15 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineClassMethodV(cc, "new", func(mrb *MrbState, self Value) Value {
 		super := mrb.objectClass
 		if a := mrb.GetArgs(); len(a) > 0 {
-			super = a[0].Class()
+			if a[0].Type() != MrbTTClass {
+				return mrb.Raise(mrb.typeError, "superclass must be an instance of Class")
+			}
+			super = a[0].class()
 		}
 		c := mrb.newClass(super)
+		if _, err := mrb.Funcall(super.Value(), "inherited", c.Value()); err != nil {
+			return mrb.RaiseError(err)
+		}
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
 			if _, err := mrb.CallProcUnder(blk.proc(), c.Value(), c, nil); err != nil {
 				return mrb.RaiseError(err)
@@ -593,6 +616,9 @@ func classNew(mrb *MrbState, self Value) Value {
 		if k.Type() == MrbTTHash && k.hash().size() > 0 {
 			kw = k
 		}
+	} else if len(args) > 0 && args[len(args)-1].Type() == MrbTTHash && args[len(args)-1].basic().flags&hashFlagRuby2Kw != 0 {
+		kw = args[len(args)-1]
+		args = args[:len(args)-1]
 	}
 	if _, err := mrb.FuncallArgvKw(obj, mrb.sym.initialize, args, kw, blk); err != nil {
 		return mrb.RaiseError(err)

@@ -187,7 +187,7 @@ func proxyClassMethodToStat(fileClass rt.RClass, name string, args rt.MrbAspec) 
 			return rt.True
 		}
 		statClass := mrb.DataValue(stat)
-		ret, err := rt.FuncallWithBlock(mrb, statClass, mrb.SymName(mrb.GetMID()))
+		ret, err := rt.FuncallWithBlock(mrb, statClass, name)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

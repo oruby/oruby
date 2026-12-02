@@ -5,8 +5,29 @@ package pure
 
 import "strings"
 
+const hashFlagRuby2Kw = 16
+
 func (mrb *MrbState) initHash() {
 	hc := mrb.hashClass
+	mrb.DefineClassMethodV(hc, "ruby2_keywords_hash", func(mrb *MrbState, _ Value) Value {
+		h := mrb.GetArgsFirst()
+		if h.Type() != MrbTTHash {
+			return mrb.Raise(mrb.typeError, "no implicit conversion into Hash")
+		}
+		dup, err := mrb.Funcall(h, "dup")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		dup.basic().flags |= hashFlagRuby2Kw
+		return dup
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(hc, "ruby2_keywords_hash?", func(mrb *MrbState, _ Value) Value {
+		h := mrb.GetArgsFirst()
+		if h.Type() != MrbTTHash {
+			return mrb.Raise(mrb.typeError, "no implicit conversion into Hash")
+		}
+		return BoolValue(h.basic().flags&hashFlagRuby2Kw != 0)
+	}, ArgsReq(1))
 	mrb.DefineClassMethodV(hc, "try_convert", func(mrb *MrbState, _ Value) Value {
 		v := mrb.GetArgsFirst()
 		if v.Type() == MrbTTHash {

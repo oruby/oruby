@@ -14,6 +14,7 @@ type framelessCall struct {
 	c      *Context
 	ci     int
 	args   []Value
+	mid    MrbSym
 	active bool
 }
 

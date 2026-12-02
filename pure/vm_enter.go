@@ -142,6 +142,9 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 	}
 	if kd == 0 {
 		if kdict.Type() == MrbTTHash && kdict.hash().size() > 0 {
+			if ci.proc != nil && ci.proc.r2kw {
+				kdict.basic().flags |= hashFlagRuby2Kw
+			}
 			switch {
 			case argc < 14:
 				regs[argc+1] = kdict
@@ -166,6 +169,11 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		argv = regs[1].ary().a
 		argc = len(argv)
 		packed = true
+	}
+	if !ci.kw && kd != 0 && argc > 0 && argv[argc-1].Type() == MrbTTHash && argv[argc-1].basic().flags&hashFlagRuby2Kw != 0 {
+		kdict = argv[argc-1]
+		argc--
+		ci.kw = true
 	}
 	if ci.proc.strict() {
 		if argc < m1+m2 || (r == 0 && argc > ln) {

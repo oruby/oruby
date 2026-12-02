@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "warn", kernelWarn, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "print", kernelPrint, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "p", kernelP, ArgsAny())
-	mrb.DefineModuleFunctionV(k, "raise", kernelRaise, ArgsOpt(2))
+	mrb.DefineModuleFunctionV(k, "raise", kernelRaise, ArgsOpt(3)|ArgsKey(1, false))
 	mrb.DefineModuleFunctionV(k, "block_given?", kernelBlockGiven, ArgsNone())
 	// block_given? reads its caller's frame, so it needs a frame of its own
 	bg := mrb.Intern("block_given?")
@@ -40,6 +41,23 @@ func (mrb *MrbState) initKernel() {
 	}
 	mrb.DefineModuleFunctionV(k, "format", kernelFormat, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "sprintf", kernelFormat, ArgsAny())
+	kernelYieldSelf := func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.IsNil() {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("yield_self")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		v, err := mrb.Yield(blk, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	mrb.DefineMethodV(k, "yield_self", kernelYieldSelf, ArgsNone())
+	mrb.DefineMethodV(k, "then", kernelYieldSelf, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "rand", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 || args[0].IsNil() {
@@ -360,12 +378,75 @@ func (mrb *MrbState) initKernel() {
 		}
 		return res
 	}, ArgsArg(2, 1))
+	requireFile := func(mrb *MrbState, req, relDir string) (bool, error) {
+		if relDir == "" {
+			if _, ok := mrb.features[req]; ok {
+				return false, nil
+			}
+			if req == "nokogiri" && mrb.ClassDefined("Nokogiri") {
+				mrb.features[req] = struct{}{}
+				return false, nil
+			}
+		}
+		if mrb.EvalCompiler() != nil {
+			var candidates []string
+			if relDir != "" {
+				candidates = append(candidates, filepath.Join(relDir, req))
+				if !strings.HasSuffix(req, ".rb") {
+					candidates = append(candidates, filepath.Join(relDir, req+".rb"))
+				}
+			} else if filepath.IsAbs(req) {
+				candidates = append(candidates, req)
+				if !strings.HasSuffix(req, ".rb") {
+					candidates = append(candidates, req+".rb")
+				}
+			} else if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
+				for _, entry := range lp.ary().a {
+					dir := entry.String()
+					candidates = append(candidates, filepath.Join(dir, req))
+					if !strings.HasSuffix(req, ".rb") {
+						candidates = append(candidates, filepath.Join(dir, req+".rb"))
+					}
+				}
+			}
+			for _, p := range candidates {
+				if st, err := os.Stat(p); err == nil && !st.IsDir() {
+					abs, _ := filepath.Abs(p)
+					if _, ok := mrb.features[abs]; ok {
+						return false, nil
+					}
+					mrb.features[abs] = struct{}{}
+					if relDir == "" {
+						mrb.features[req] = struct{}{}
+					}
+					src, err := os.ReadFile(abs)
+					if err != nil {
+						return false, err
+					}
+					if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == MrbTTArray {
+						mrb.AryPush(lf, mrb.StrNew(abs))
+					}
+					if _, err := mrb.EvalString(string(src), abs, 1, mrb.topSelf, mrb.objectClass); err != nil {
+						return false, err
+					}
+					return true, nil
+				}
+			}
+		}
+		ok, err := mrb.Require(req)
+		if err == nil && ok {
+			if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == MrbTTArray {
+				mrb.AryPush(lf, mrb.StrNew(req))
+			}
+		}
+		return ok, err
+	}
 	mrb.DefineModuleFunctionV(k, "require", func(mrb *MrbState, self Value) Value {
 		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		ok, err := mrb.Require(v.String())
+		ok, err := requireFile(mrb, v.String(), "")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -376,18 +457,62 @@ func (mrb *MrbState) initKernel() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		ok, err := mrb.Require(v.String())
+		relDir := ""
+		if cf := callerFile(mrb); cf != "" {
+			relDir = filepath.Dir(cf)
+		}
+		ok, err := requireFile(mrb, v.String(), relDir)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return BoolValue(ok)
 	}, ArgsReq(1))
+	rrSym := mrb.Intern("require_relative")
+	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
+		m := c.mt.m[rrSym]
+		m.needsFrame = true
+		mrb.DefineMethodRaw(c, rrSym, m)
+	}
 	mrb.DefineModuleFunctionV(k, "load", func(mrb *MrbState, self Value) Value {
-		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		args := mrb.GetArgs()
+		v, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", v.String())
+		req := v.String()
+		if mrb.EvalCompiler() != nil {
+			var candidates []string
+			if filepath.IsAbs(req) {
+				candidates = append(candidates, req)
+			} else {
+				if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
+					for _, p := range lp.ary().a {
+						candidates = append(candidates, filepath.Join(p.String(), req))
+					}
+				}
+				candidates = append(candidates, req)
+			}
+			for _, p := range candidates {
+				if st, serr := os.Stat(p); serr == nil && !st.IsDir() {
+					abs, _ := filepath.Abs(p)
+					src, rerr := os.ReadFile(abs)
+					if rerr != nil {
+						return mrb.RaiseError(rerr)
+					}
+					scope := mrb.objectClass
+					recv := mrb.topSelf
+					if len(args) > 1 && !args[1].IsNil() && !args[1].IsFalse() {
+						scope = mrb.DefineModule("")
+						recv = scope.Value()
+					}
+					if _, eerr := mrb.EvalString(string(src), abs, 1, recv, scope); eerr != nil {
+						return mrb.RaiseError(eerr)
+					}
+					return trueValue
+				}
+			}
+		}
+		return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", req)
 	}, ArgsArg(1, 1))
 	mrb.DefineModuleFunctionV(k, "eval", kernelEval, ArgsArg(1, 3))
 	mrb.DefineModuleFunctionV(k, "autoload", func(mrb *MrbState, _ Value) Value {
@@ -494,6 +619,14 @@ func (mrb *MrbState) initKernel() {
 	}
 	mrb.DefineModuleFunctionV(k, "__callee__", calleeFn, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "__method__", calleeFn, ArgsNone())
+	for _, fnName := range []string{"__callee__", "__method__"} {
+		sym := mrb.Intern(fnName)
+		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
+			m := c.mt.m[sym]
+			m.needsFrame = true
+			mrb.DefineMethodRaw(c, sym, m)
+		}
+	}
 	mrb.DefineClassMethodV(k, "__oruby_ary_of", kernelOrubyAryOf, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_bta?", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
@@ -900,13 +1033,22 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 			return mrb.Raise(mrb.runtimeError, args[0].String())
 		}
 	}
-	// raise Class[, msg] / raise exc[, msg]: exc = arg.exception(msg)
-	ex, err := mrb.FuncallArgv(args[0], mrb.sym.exception, args[1:], nil)
+	// raise Class[, msg[, bt]] / raise exc[, msg[, bt]]: exc = arg.exception(msg)
+	excArgs := args[1:]
+	if len(args) >= 3 {
+		excArgs = args[1:2]
+	}
+	ex, err := mrb.FuncallArgv(args[0], mrb.sym.exception, excArgs, nil)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	if ex.Type() != MrbTTException {
 		return mrb.Raise(mrb.typeError, "exception class/object expected")
+	}
+	if len(args) >= 3 && !args[2].IsNil() {
+		if _, err := mrb.Funcall(ex, "set_backtrace", args[2]); err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
 	return mrb.RaiseValue(ex)
 }
@@ -1026,7 +1168,7 @@ func kernelEval(mrb *MrbState, self Value) Value {
 	return v
 }
 
-func kernelDir(mrb *MrbState, _ Value) Value {
+func callerFile(mrb *MrbState) string {
 	c := mrb.c
 	for i := c.ci - 1; i >= 0; i-- {
 		ci := c.cis[i]
@@ -1043,11 +1185,19 @@ func kernelDir(mrb *MrbState, _ Value) Value {
 		}
 		file := ir.Filename(pc)
 		if file == "" || file == "(eval)" || file == "-" {
-			return nilValue
+			return ""
 		}
-		return mrb.StrNew(filepath.Dir(file))
+		return file
 	}
-	return nilValue
+	return ""
+}
+
+func kernelDir(mrb *MrbState, _ Value) Value {
+	file := callerFile(mrb)
+	if file == "" {
+		return nilValue
+	}
+	return mrb.StrNew(filepath.Dir(file))
 }
 
 func parseCallerArgs(mrb *MrbState) (start, length int, hasLen bool, err error) {
@@ -1111,6 +1261,10 @@ func collectCallerFrames(mrb *MrbState, start, length int, hasLen bool) []struct
 			lbl = mrb.Name(ci.mid)
 		}
 		frames = append(frames, frame{file: file, line: ir.Line(pc), label: lbl})
+	}
+	if c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
+		wd, _ := os.Getwd()
+		frames = append(frames, frame{file: filepath.Join(wd, "app.rb"), line: 1, label: "<main>"})
 	}
 	if start > len(frames) {
 		return nil

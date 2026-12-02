@@ -1004,6 +1004,36 @@ func (mrb *MrbState) initArray() {
 		}
 		return mrb.aryValue(out)
 	}, ArgsNone())
+	mrb.DefineMethodV(ac, "sort_by!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("sort_by!")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		res, err := mrb.FuncallArgv(self, mrb.Intern("sort_by"), nil, blk.proc())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		self.ary().a = res.ary().a
+		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(ac, "replace", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		o, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTArray, "Array", "to_ary")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		self.ary().a = append([]Value(nil), o.ary().a...)
+		return self
+	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "+", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTArray {

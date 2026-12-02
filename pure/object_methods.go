@@ -397,13 +397,14 @@ func objIsA(mrb *MrbState, self Value) Value {
 }
 
 func objDup(mrb *MrbState, self Value) Value {
+	var dup Value
 	switch self.Type() {
 	case MrbTTString:
-		return mrb.StrNewBytes(self.str().b)
+		dup = mrb.StrNewBytes(self.str().b)
 	case MrbTTArray:
-		return mrb.AryNewFrom(self.ary().a)
+		dup = mrb.AryNewFrom(self.ary().a)
 	case MrbTTHash:
-		return mrb.hashDup(self)
+		dup = mrb.hashDup(self)
 	case MrbTTClass, MrbTTModule:
 		src := self.class()
 		clone := &RClass{
@@ -420,7 +421,7 @@ func objDup(mrb *MrbState, self Value) Value {
 		if src.iv != nil {
 			clone.iv = &ivTable{shape: src.iv.shape, vals: append([]Value(nil), src.iv.vals...)}
 		}
-		return clone.Value()
+		dup = clone.Value()
 	case MrbTTObject:
 		src := self.basic().iv
 		v := newObject(mrb.ObjClass(self), src.len())
@@ -429,7 +430,14 @@ func objDup(mrb *MrbState, self Value) Value {
 			t.shape = src.shape
 			t.vals = append(t.vals, src.vals...)
 		}
-		return v
+		dup = v
+	default:
+		return self
 	}
-	return self
+	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), mrb.sym.initializeCopy); m.Defined() {
+		if _, err := mrb.FuncallArgv(dup, mrb.sym.initializeCopy, []Value{self}, nil); err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
+	return dup
 }

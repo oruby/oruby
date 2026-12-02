@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"sync"
+	"time"
 )
 
 // MrbState is an interpreter (struct mrb_state). It is not goroutine-safe.
@@ -134,6 +135,9 @@ func (mrb *MrbState) GetMID() MrbSym {
 	if mrb.c == nil {
 		return 0
 	}
+	if mrb.frameless() && mrb.fl.mid != 0 {
+		return mrb.fl.mid
+	}
 	return mrb.c.cis[mrb.c.ci].mid
 }
 
@@ -154,6 +158,12 @@ func Open() *MrbState {
 	mrb.rootC = newContext()
 	mrb.c = mrb.rootC
 	mrb.initCore()
+	lf := mrb.AryNew()
+	mrb.SetGV("$LOADED_FEATURES", lf)
+	mrb.SetGV("$\"", lf)
+	lp := mrb.AryNew()
+	mrb.SetGV("$LOAD_PATH", lp)
+	mrb.SetGV("$:", lp)
 	mrb.initGems()
 	return mrb
 }
@@ -274,6 +284,14 @@ func (mrb *MrbState) Value(x any) Value {
 			vals[i] = mrb.Value(e)
 		}
 		return mrb.aryValue(vals)
+	case time.Time:
+		if cls := mrb.ClassGet("Time"); cls != nil {
+			return mrb.DataWrapInterface(cls, v).Value()
+		}
+	case *time.Time:
+		if cls := mrb.ClassGet("Time"); cls != nil && v != nil {
+			return mrb.DataWrapInterface(cls, *v).Value()
+		}
 	case MrbValue:
 		return v.Value()
 	}

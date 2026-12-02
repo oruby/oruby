@@ -57,4 +57,10 @@ func (mrb *MrbState) initProc() {
 		}
 		return IntValue(int64(req))
 	}, ArgsNone())
+	mrb.DefineMethodV(pc, "parameters", func(mrb *MrbState, self Value) Value {
+		return methodParameters(mrb, Method{Proc: self.proc()})
+	}, ArgsNone())
+	mrb.DefineMethodV(pc, "source_location", func(mrb *MrbState, self Value) Value {
+		return methodSourceLocation(mrb, Method{Proc: self.proc()})
+	}, ArgsNone())
 }

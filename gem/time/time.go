@@ -31,7 +31,7 @@ func init() {
 		initMarshal(mrb, t)
 		initParse(mrb, t)
 
-		t.DefineClassMethodV("at", timeAt, mrb.ArgsArg(1, 1))
+		t.DefineClassMethodV("at", timeAt, mrb.ArgsArg(1, 2))
 		t.DefineClassMethodV("gm", timeNewUTC, mrb.ArgsArg(1, 6))
 		t.DefineClassMethodV("local", timeNewLocal, mrb.ArgsArg(1, 6))
 		t.DefineClassMethodV("mktime", timeNewLocal, mrb.ArgsArg(1, 6))
@@ -68,6 +68,13 @@ func init() {
 		t.DefineMethodV("to_f", timeToF, mrb.ArgsNone())
 		t.DefineMethodV("usec", timeUsec, mrb.ArgsNone())
 		t.DefineMethodV("nsec", timeNsec, mrb.ArgsNone())
+		t.DefineMethodV("subsec", func(mrb *rt.MrbState, self rt.Value) rt.Value {
+			ns := getTime(mrb, self).Nanosecond()
+			if ns == 0 {
+				return rt.Integer(0).Value()
+			}
+			return mrb.FloatValue(float64(ns) / 1e9).Value()
+		}, mrb.ArgsNone())
 		t.DefineMethodV("utc", timeUtc, mrb.ArgsNone())
 		t.DefineMethodV("utc?", timeIsUtc, mrb.ArgsNone())
 		t.DefineMethodV("wday", timeWday, mrb.ArgsNone())
@@ -101,6 +108,21 @@ func timeAt(mrb *rt.MrbState, self rt.Value) rt.Value {
 	args := mrb.GetArgs()
 	arg1 := args.ItemDef(0, rt.MrbFixnumValue(0))
 	arg2 := args.ItemDef(1, rt.MrbFixnumValue(0))
+	unit := ""
+	if args.Len() >= 3 && !args.Item(2).IsNil() {
+		unit = mrb.String(args.Item(2))
+	}
+	subsecNsec := func(v rt.Value) int64 {
+		f := v.Float64()
+		switch unit {
+		case "nanosecond", "nsec":
+			return int64(f)
+		case "millisecond", "msec":
+			return int64(f * 1e6)
+		default:
+			return int64(f * 1e3)
+		}
+	}
 
 	switch arg1.Type() {
 	case rt.MrbTTFixnum:
@@ -108,7 +130,7 @@ func timeAt(mrb *rt.MrbState, self rt.Value) rt.Value {
 			return mrb.Raise(mrb.EFloatDomainError(), "value out of range")
 		}
 
-		t := time.Unix(arg1.Int64(), int64(arg2.Float64()*1000))
+		t := time.Unix(arg1.Int64(), subsecNsec(arg2))
 		return timeValue(mrb, self, t)
 
 	case rt.MrbTTFloat:

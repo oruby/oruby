@@ -24,7 +24,8 @@ type RProc struct {
 	env   *REnv
 	tc    *RClass
 	// aot is the compiled block behind fn (aot_call.go)
-	aot *aotBlock
+	aot  *aotBlock
+	r2kw bool
 }
 
 func (p *RProc) Value() Value { return objValue(&p.RBasic) }

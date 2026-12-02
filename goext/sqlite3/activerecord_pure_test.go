@@ -26,7 +26,7 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 
 	var loadFile func(req string, relDir string) (bool, error)
 	loadFile = func(req string, relDir string) (bool, error) {
-		if loaded[req] {
+		if relDir == "" && loaded[req] {
 			return false, nil
 		}
 		if req == "nokogiri" && mrb.ClassDefined("Nokogiri") {
@@ -60,10 +60,15 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 					return false, nil
 				}
 				loaded[abs] = true
-				loaded[req] = true
+				if relDir == "" {
+					loaded[req] = true
+				}
 				src, err := os.ReadFile(abs)
 				if err != nil {
 					return false, err
+				}
+				if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == pure.MrbTTArray {
+					mrb.AryPush(lf, mrb.StrNew(abs))
 				}
 				prevFile := currentFile
 				currentFile = abs
@@ -78,6 +83,11 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 		ok, err := mrb.Require(req)
 		if err == nil {
 			loaded[req] = true
+			if ok {
+				if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == pure.MrbTTArray {
+					mrb.AryPush(lf, mrb.StrNew(req))
+				}
+			}
 		}
 		return ok, err
 	}

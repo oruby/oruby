@@ -412,6 +412,7 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 			"github.com/oruby/oruby/gem/rack",
 			"github.com/oruby/oruby/gem/regexp",
 			"github.com/oruby/oruby/gem/regexp/full",
+			"github.com/oruby/oruby/gem/stdlib",
 			"github.com/oruby/oruby/gem/strscan",
 			"github.com/oruby/oruby/gem/time",
 			"github.com/oruby/oruby/gem/uri",

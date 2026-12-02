@@ -29,6 +29,7 @@ func registerConcurrencyGems() {
 			"concurrent/atomic/atomic_reference",
 			"concurrent/atomic/thread_local_var",
 			"concurrent/atomic/reentrant_read_write_lock",
+			"concurrent/atomic/read_write_lock",
 			"concurrent/utility/processor_counter",
 		} {
 			GemAlias(alias, "concurrent-ruby")
@@ -573,6 +574,22 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		}
 		return val
 	}, ArgsReq(1))
+	mapCls.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		h := getMapHash(mrb, self)
+		if blk.IsNil() {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		if _, err := mrb.FuncallArgv(h, mrb.Intern("each"), nil, blk.proc()); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
+	}, ArgsNone())
+	mrb.AliasMethod(mapCls, mrb.Intern("each_pair"), mrb.Intern("each"))
 	mapCls.DefineMethodV("delete", func(mrb *MrbState, self Value) Value {
 		v, _ := getMapHash(mrb, self).hash().delete(mrb, mrb.GetArgsFirst())
 		return v
@@ -818,6 +835,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 
 	// ReentrantReadWriteLock
 	rwCls := mrb.DefineClassUnder(mod, "ReentrantReadWriteLock", mrb.objectClass)
+	mod.Const("ReadWriteLock", rwCls.Value())
 	MrbSetInstanceTT(rwCls, MrbTTCData)
 	getRW := func(mrb *MrbState, self Value) *pureRWLock {
 		rw, _ := mrb.DataGetInterface(self).(*pureRWLock)

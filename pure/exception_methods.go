@@ -50,6 +50,7 @@ func (mrb *MrbState) initException() {
 		return mrb.StrNew("#<" + cls + ": " + m + ">")
 	}, ArgsNone())
 	mrb.DefineMethodV(ec, "backtrace", func(mrb *MrbState, self Value) Value { return self.exc().backtrace }, ArgsNone())
+	mrb.DefineMethodV(ec, "backtrace_locations", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
 	mrb.DefineMethodV(ec, "set_backtrace", func(mrb *MrbState, self Value) Value {
 		bt := mrb.GetArgsFirst()
 		switch {

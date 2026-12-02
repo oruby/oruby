@@ -120,7 +120,7 @@ func invokeGo(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		// in MRI. There is no block and no keyword hash at such a site.
 		base := c.cis[c.ci].base + a
 		saved := mrb.fl
-		mrb.fl = framelessCall{c: c, ci: c.ci, args: c.stack[base+1 : base+1+argc], active: true}
+		mrb.fl = framelessCall{c: c, ci: c.ci, args: c.stack[base+1 : base+1+argc], mid: cc.mid, active: true}
 		res := mrb.callGo(cc.m.Func, recv)
 		mrb.fl = saved
 		if mrb.exc != nil {
@@ -270,7 +270,7 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 	}
 	c := mrb.c
 	saved := mrb.fl
-	mrb.fl = framelessCall{c: c, ci: c.ci, args: regs[ra+1 : ra+1+int(site.argc)], active: true}
+	mrb.fl = framelessCall{c: c, ci: c.ci, args: regs[ra+1 : ra+1+int(site.argc)], mid: site.mid, active: true}
 	res := mrb.callGo(site.m.Func, recv)
 	mrb.fl = saved
 	return res, true
