@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/oruby/oruby"
 )
@@ -18,6 +20,8 @@ import (
 //
 //	[u32 BE srcLen][src bytes][u32 BE fileLen][file bytes][u32 BE line]
 //
+// When the high bit of srcLen is set, a length-prefixed JSON array of
+// lexical scopes follows line.
 // Response frame:
 //
 //	[1-byte status: 0=ok, 1=err][u32 BE payloadLen][payload bytes]
@@ -34,7 +38,9 @@ func runEvalServer(mrb *oruby.MrbState) int {
 			fmt.Fprintf(os.Stderr, "orubyc --eval-server: read srcLen: %v\n", err)
 			return 1
 		}
-		srcLen := binary.BigEndian.Uint32(hdr4[:])
+		size := binary.BigEndian.Uint32(hdr4[:])
+		scoped := size&(1<<31) != 0
+		srcLen := size &^ (1 << 31)
 		if srcLen > 64*1024*1024 {
 			fmt.Fprintf(os.Stderr, "orubyc --eval-server: src too large: %d\n", srcLen)
 			return 1
@@ -77,7 +83,26 @@ func runEvalServer(mrb *oruby.MrbState) int {
 			filename = "(eval)"
 		}
 
-		payload, compileErr := compileEvalBytes(mrb, src, filename, line)
+		var scopes [][]string
+		var compileErr error
+		if scoped {
+			if _, err := io.ReadFull(r, hdr4[:]); err != nil {
+				return 1
+			}
+			size := binary.BigEndian.Uint32(hdr4[:])
+			if size > 1024*1024 {
+				return 1
+			}
+			data := make([]byte, size)
+			if _, err := io.ReadFull(r, data); err != nil {
+				return 1
+			}
+			compileErr = json.Unmarshal(data, &scopes)
+		}
+		var payload []byte
+		if compileErr == nil {
+			payload, compileErr = compileEvalBytes(mrb, src, filename, line, scopes)
+		}
 		var status byte
 		if compileErr != nil {
 			status = 1
@@ -101,7 +126,7 @@ func runEvalServer(mrb *oruby.MrbState) int {
 	}
 }
 
-func compileEvalBytes(mrb *oruby.MrbState, src []byte, filename string, line int) ([]byte, error) {
+func compileEvalBytes(mrb *oruby.MrbState, src []byte, filename string, line int, scopes [][]string) ([]byte, error) {
 	ai := mrb.GCArenaSave()
 	defer mrb.GCArenaRestore(ai)
 
@@ -111,6 +136,13 @@ func compileEvalBytes(mrb *oruby.MrbState, src []byte, filename string, line int
 	c.SetCaptureErrors(true)
 	c.Filename(filename)
 	c.SetLineNo(line)
+	if len(scopes) > 0 {
+		upper, err := evalScopeProcs(mrb, scopes)
+		if err != nil {
+			return nil, err
+		}
+		c.SetUpper(upper)
+	}
 
 	if len(src) == 0 {
 		src = []byte("nil")
@@ -129,4 +161,42 @@ func compileEvalBytes(mrb *oruby.MrbState, src []byte, filename string, line int
 		return nil, fmt.Errorf("dump irep failed (%d): %v", st, dumpErr)
 	}
 	return buf.Bytes(), nil
+}
+
+// evalScopeProcs reconstructs the caller's lexical register names for the
+// parser and code generator. No stand-in scope is executed.
+func evalScopeProcs(mrb *oruby.MrbState, scopes [][]string) (upper oruby.RProc, err error) {
+	for i := len(scopes) - 1; i >= 0; i-- {
+		names := scopes[i]
+		var src strings.Builder
+		for j := range names {
+			fmt.Fprintf(&src, "slot%d=nil;", j)
+		}
+		src.WriteString("nil")
+		c := mrb.MrbCcontextNew()
+		c.SetNoExec(true)
+		value, err := c.LoadBytes([]byte(src.String()))
+		c.Free()
+		if err != nil {
+			return oruby.RProc{}, err
+		}
+		proc := mrb.RProc(value)
+		irep := proc.IRep()
+		if irep.NLocals() != len(names)+1 {
+			return oruby.RProc{}, fmt.Errorf("eval scope has %d registers, expected %d", irep.NLocals(), len(names)+1)
+		}
+		for j, name := range names {
+			var sym oruby.MrbSym
+			if name != "" {
+				sym = mrb.Intern(name)
+			}
+			irep.SetLv(j, sym)
+		}
+		if !upper.IsNil() {
+			proc.FlagUnset(oruby.MrbProcScope)
+			proc.SetUpper(upper)
+		}
+		upper = proc
+	}
+	return upper, nil
 }

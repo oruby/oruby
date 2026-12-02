@@ -19,6 +19,9 @@ type MrbCcontext struct {
 	mrb *MrbState
 }
 
+// SetUpper supplies the enclosing Proc for lexical variable resolution.
+func (c *MrbCcontext) SetUpper(proc RProc) { c.p.upper = proc.p }
+
 // set option helper
 func iifmb(v bool) C.mrb_bool {
 	if v {

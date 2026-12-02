@@ -354,6 +354,12 @@ func (irep MrbIrep) Lv(index int) MrbSym {
 	return MrbSym(slice[index])
 }
 
+// SetLv changes a local variable name in a newly compiled, writable irep.
+func (irep MrbIrep) SetLv(index int, sym MrbSym) {
+	names := unsafe.Slice(irep.p.lv, irep.NLocals()-1)
+	names[index] = C.mrb_sym(sym)
+}
+
 // NRegs returns number of register variables
 func (irep MrbIrep) NRegs() int {
 	return int(irep.p.nregs)
