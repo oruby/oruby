@@ -7,6 +7,26 @@ import "strings"
 
 func (mrb *MrbState) initHash() {
 	hc := mrb.hashClass
+	mrb.DefineClassMethodV(hc, "try_convert", func(mrb *MrbState, _ Value) Value {
+		v := mrb.GetArgsFirst()
+		if v.Type() == MrbTTHash {
+			return v
+		}
+		if !mrb.RespondTo(v, mrb.Intern("to_hash")) {
+			return nilValue
+		}
+		r, err := mrb.Funcall(v, "to_hash")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if r.IsNil() {
+			return nilValue
+		}
+		if r.Type() != MrbTTHash {
+			return mrb.Raisef(mrb.typeError, "can't convert %s to Hash (%s#to_hash gives %s)", mrb.typeNameForError(v), mrb.typeNameForError(v), mrb.typeNameForError(r))
+		}
+		return r
+	}, ArgsReq(1))
 	mrb.DefineClassMethodV(hc, "[]", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 {
@@ -426,6 +446,55 @@ func (mrb *MrbState) initHash() {
 			return mrb.RaiseError(err)
 		}
 		return self
+	}, ArgsNone())
+	hashFilterInPlace := func(mrb *MrbState, self Value, name string, keep, nilIfUnchanged bool) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern(name)))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		h := self.hash()
+		var toDelete []Value
+		var err error
+		h.each(func(k, v Value) bool {
+			r, yErr := mrb.Yield(blk, k, v)
+			if yErr != nil {
+				err = yErr
+				return false
+			}
+			if r.Truthy() != keep {
+				toDelete = append(toDelete, k)
+			}
+			return true
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if len(toDelete) == 0 && nilIfUnchanged {
+			return nilValue
+		}
+		for _, k := range toDelete {
+			h.delete(mrb, k)
+		}
+		return self
+	}
+	mrb.DefineMethodV(hc, "keep_if", func(mrb *MrbState, self Value) Value {
+		return hashFilterInPlace(mrb, self, "keep_if", true, false)
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "delete_if", func(mrb *MrbState, self Value) Value {
+		return hashFilterInPlace(mrb, self, "delete_if", false, false)
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "select!", func(mrb *MrbState, self Value) Value {
+		return hashFilterInPlace(mrb, self, "select!", true, true)
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "reject!", func(mrb *MrbState, self Value) Value {
+		return hashFilterInPlace(mrb, self, "reject!", false, true)
 	}, ArgsNone())
 	each := func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()

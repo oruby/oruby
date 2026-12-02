@@ -134,6 +134,7 @@ func init() {
 
 		ioError := mrb.DefineClass("IOError", mrb.EStandardErrorClass())
 		mrb.DefineClass("EOFError", ioError)
+		mrb.DefineClassUnder(cIO, "TimeoutError", ioError)
 		if platformInit != nil {
 			platformInit(mrb, cIO)
 			rb.LoadRuby(mrb, "io_nonblock.rb", ioNonblockRb)

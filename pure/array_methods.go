@@ -906,6 +906,47 @@ func (mrb *MrbState) initArray() {
 		}
 		return BoolValue(count == 1)
 	}, ArgsOpt(1))
+	mrb.DefineMethodV(mrb.enumerableModule, "count", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		blk := mrb.GetArgsBlock()
+		if len(args) == 0 && blk.Type() != MrbTTProc && self.Type() == MrbTTArray {
+			return IntValue(int64(len(self.ary().a)))
+		}
+		var n int64
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			ea := mrb.GetArgs()
+			var item Value
+			if len(ea) == 1 {
+				item = ea[0]
+			} else {
+				item = mrb.aryValue(ea)
+			}
+			if len(args) > 0 {
+				eq, err := mrb.Funcall(item, "==", args[0])
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if eq.Truthy() {
+					n++
+				}
+			} else if blk.Type() == MrbTTProc {
+				r, err := mrb.Yield(blk, ea...)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if r.Truthy() {
+					n++
+				}
+			} else {
+				n++
+			}
+			return nilValue
+		})
+		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return IntValue(n)
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(mrb.enumerableModule, "sort_by", func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
 		if blk.Type() != MrbTTProc {

@@ -29,6 +29,10 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 		if loaded[req] {
 			return false, nil
 		}
+		if req == "nokogiri" && mrb.ClassDefined("Nokogiri") {
+			loaded[req] = true
+			return false, nil
+		}
 		var candidates []string
 		if relDir != "" {
 			candidates = append(candidates, filepath.Join(relDir, req))

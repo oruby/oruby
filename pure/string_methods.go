@@ -394,6 +394,23 @@ func (mrb *MrbState) initString() {
 		}
 		return trueValue
 	}, ArgsNone())
+	mrb.DefineMethodV(sc, "valid_encoding?", func(mrb *MrbState, self Value) Value {
+		if enc := mrb.GetIV(self, "@__enc"); !enc.IsNil() {
+			name := enc.String()
+			switch name {
+			case "ASCII-8BIT", "BINARY":
+				return trueValue
+			case "US-ASCII":
+				for _, c := range self.str().b {
+					if c >= 0x80 {
+						return falseValue
+					}
+				}
+				return trueValue
+			}
+		}
+		return BoolValue(utf8.Valid(self.str().b))
+	}, ArgsNone())
 	mrb.DefineMethodV(sc, "split", func(mrb *MrbState, self Value) Value {
 		var parts []string
 		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString && a[0].String() != " " {
@@ -509,6 +526,58 @@ func (mrb *MrbState) initString() {
 		}
 		self.str().b = []byte(next)
 		return self
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "count", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+		}
+		type matcher struct {
+			negate bool
+			set    map[rune]bool
+		}
+		matchers := make([]matcher, len(args))
+		for i, a := range args {
+			sv, err := mrb.convertType(a, MrbTTString, "String", "to_str")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			sel := sv.String()
+			neg := len(sel) > 1 && sel[0] == '^'
+			if neg {
+				sel = sel[1:]
+			}
+			set := make(map[rune]bool)
+			for _, r := range expandTrRunes(sel) {
+				set[r] = true
+			}
+			matchers[i] = matcher{negate: neg, set: set}
+		}
+		var n int64
+		for _, r := range self.String() {
+			ok := true
+			for _, m := range matchers {
+				if m.set[r] == m.negate {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				n++
+			}
+		}
+		return IntValue(n)
+	}, ArgsAny())
+	mrb.DefineMethodV(sc, "ord", func(mrb *MrbState, self Value) Value {
+		b := self.str().b
+		if len(b) == 0 {
+			return mrb.Raise(mrb.argumentError, "empty string")
+		}
+		r, _ := utf8.DecodeRune(b)
+		if r == utf8.RuneError {
+			return IntValue(int64(b[0]))
+		}
+		return IntValue(int64(r))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "tr", func(mrb *MrbState, self Value) Value {
 		fromV, toV := mrb.GetArgs2()

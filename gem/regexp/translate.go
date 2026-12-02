@@ -49,6 +49,19 @@ func TranslateFull(source string, options int) (pattern string, named bool, err 
 	return translateFull(source, options, `\G`)
 }
 
+// TranslateFullBounded converts a Ruby pattern to regexp2 (.NET) syntax,
+// unrolling recursive subexpression calls up to maxRecursion levels when a
+// native engine is unavailable.
+func TranslateFullBounded(source string, options, maxRecursion int) (pattern string, named bool, err error) {
+	if maxRecursion > 0 && strings.Contains(source, `\g`) {
+		expanded, expErr := expandCallsBounded(source, options&Extended != 0, maxRecursion)
+		if expErr == nil {
+			source = expanded
+		}
+	}
+	return translateFull(source, options, `\G`)
+}
+
 // TranslateFullAtEndDistance fixes \G at a position the given number of
 // characters from the end of the haystack, independently of the search start.
 func TranslateFullAtEndDistance(source string, options, remaining int) (pattern string, named bool, err error) {

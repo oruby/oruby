@@ -401,6 +401,8 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "class_eval", objInstanceEval, ArgsAny())
 	mrb.DefineMethodV(mc, "module_eval", objInstanceEval, ArgsAny())
+	mrb.DefineMethodV(mc, "class_exec", objInstanceExec, ArgsAny())
+	mrb.DefineMethodV(mc, "module_exec", objInstanceExec, ArgsAny())
 
 	// Class
 	cc := mrb.classClass
@@ -543,6 +545,16 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 
 func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 	args := mrb.GetArgs()
+	if len(args) == 0 {
+		for i := mrb.c.ci - 1; i >= 0; i-- {
+			c := mrb.c.cis[i]
+			if c.proc != nil && c.proc.irep != nil {
+				c.vis = vis
+				break
+			}
+		}
+		return self
+	}
 	for _, a := range args {
 		names := []Value{a}
 		if a.Type() == MrbTTArray {

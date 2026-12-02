@@ -4,12 +4,15 @@ package nethttp_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	_ "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/nethttp"
+	_ "github.com/oruby/oruby/gem/socket"
+	_ "github.com/oruby/oruby/gem/stdlib"
 	_ "github.com/oruby/oruby/gem/uri"
 	"github.com/oruby/oruby/pure"
 )
@@ -107,10 +110,8 @@ func TestNetHTTPPure(t *testing.T) {
 	defer srv.Close()
 
 	mrb := pure.Open()
+	defer mrb.Close()
 	if _, err := mrb.Require("net/http"); err != nil {
-		if !pure.GemExists("socket") {
-			t.Skip("gem/socket not ported to pure yet")
-		}
 		t.Fatalf("require net/http: %v", err)
 	}
 	uriMod := mrb.ModuleGet("URI").Value()
@@ -126,5 +127,89 @@ func TestNetHTTPPure(t *testing.T) {
 	}
 	if body.String() != "hello from httptest" {
 		t.Fatalf("Net::HTTP.get got %q", body.String())
+	}
+}
+
+func TestNetHTTPPostAndHTTPSPure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, "echo:%s", string(b))
+	}))
+	defer srv.Close()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "hello over tls")
+	}))
+	defer tlsSrv.Close()
+
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := mrb.Require("net/https"); err != nil {
+		t.Fatalf("require net/https: %v", err)
+	}
+	if _, err := mrb.Require("openssl"); err != nil {
+		t.Fatalf("require openssl: %v", err)
+	}
+	uriMod := mrb.ModuleGet("URI").Value()
+	netMod := mrb.ModuleGet("Net")
+	httpCls, _ := mrb.ConstGet(netMod, mrb.Intern("HTTP"))
+	osslMod := mrb.ModuleGet("OpenSSL")
+	sslMod, _ := mrb.ConstGet(osslMod, mrb.Intern("SSL"))
+	verifyNone, _ := mrb.ConstGet(sslMod.Class(), mrb.Intern("VERIFY_NONE"))
+	if !verifyNone.IsInt() || verifyNone.Int() != 0 {
+		t.Fatalf("OpenSSL::SSL::VERIFY_NONE = %v, want 0", verifyNone)
+	}
+
+	// HTTP POST with JSON body & Content-Type header
+	u, err := mrb.Funcall(uriMod, "parse", mrb.StrNew(srv.URL))
+	if err != nil {
+		t.Fatalf("URI.parse post: %v", err)
+	}
+	hdrs := mrb.HashNew()
+	mrb.HashSet(hdrs, mrb.StrNew("Content-Type"), mrb.StrNew("application/json"))
+	resp, err := mrb.Funcall(httpCls, "post", u, mrb.StrNew(`{"ok":true}`), hdrs)
+	if err != nil {
+		t.Fatalf("Net::HTTP.post: %v", err)
+	}
+	code, _ := mrb.Funcall(resp, "code")
+	postBody, _ := mrb.Funcall(resp, "body")
+	if code.String() != "201" || postBody.String() != `echo:{"ok":true}` {
+		t.Fatalf("POST got code=%q body=%q", code.String(), postBody.String())
+	}
+
+	// HTTPS GET via Net::HTTP.start(..., use_ssl: true, verify_mode: VERIFY_NONE)
+	tu, err := mrb.Funcall(uriMod, "parse", mrb.StrNew(tlsSrv.URL))
+	if err != nil {
+		t.Fatalf("URI.parse https: %v", err)
+	}
+	tHost, _ := mrb.Funcall(tu, "host")
+	tPort, _ := mrb.Funcall(tu, "port")
+	tReqURI, _ := mrb.Funcall(tu, "request_uri")
+	opts := mrb.HashNew()
+	mrb.HashSet(opts, mrb.SymbolValue(mrb.Intern("use_ssl")), pure.TrueValue())
+	mrb.HashSet(opts, mrb.SymbolValue(mrb.Intern("verify_mode")), verifyNone)
+	blk := mrb.ProcNewFunc(func(mrb *pure.MrbState, _ pure.Value) pure.Value {
+		httpObj := mrb.GetArgsFirst()
+		r, err := mrb.Funcall(httpObj, "get", tReqURI)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		b, err := mrb.Funcall(r, "body")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return b
+	})
+	tlsBody, err := mrb.FuncallArgvKw(httpCls, mrb.Intern("start"), []pure.Value{tHost, tPort}, opts, blk)
+	if err != nil {
+		t.Fatalf("Net::HTTP.start HTTPS failed: %v", err)
+	}
+	if tlsBody.String() != "hello over tls" {
+		t.Fatalf("HTTPS body = %q, want %q", tlsBody.String(), "hello over tls")
 	}
 }

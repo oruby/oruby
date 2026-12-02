@@ -15,6 +15,7 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(bo, "__id__", objID, ArgsNone())
 	mrb.DefineMethodV(bo, "__send__", objSend, ArgsAny())
 	mrb.DefineMethodV(bo, "instance_eval", objInstanceEval, ArgsAny())
+	mrb.DefineMethodV(bo, "instance_exec", objInstanceExec, ArgsAny())
 	mrb.DefineMethodV(bo, "__oruby_deconstructed", func(mrb *MrbState, self Value) Value {
 		if self.Type() != MrbTTArray {
 			return mrb.Raise(mrb.typeError, "deconstruct must return Array")
@@ -47,6 +48,20 @@ func (mrb *MrbState) initObject() {
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(k, "eql?", objEqual, ArgsReq(1))
 	mrb.DefineMethodV(k, "===", objCaseEq, ArgsReq(1))
+	mrb.DefineMethodV(k, "<=>", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if self.Identical(other) {
+			return IntValue(0)
+		}
+		eq, err := mrb.Funcall(self, "==", other)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if eq.Truthy() {
+			return IntValue(0)
+		}
+		return nilValue
+	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "=~", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsReq(1))
 	mrb.DefineMethodV(k, "hash", objID, ArgsNone())
 	mrb.DefineMethodV(k, "object_id", objID, ArgsNone())
@@ -303,6 +318,24 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 		}
 	}
 	v, err := mrb.evalStringWithUpper(src, filename, line, self, tc, upper)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return v
+}
+
+func objInstanceExec(mrb *MrbState, self Value) Value {
+	blk := mrb.GetArgsBlock()
+	if blk.Type() != MrbTTProc {
+		return mrb.Raise(mrb.localJumpError, "no block given")
+	}
+	tc := self.Class()
+	if tc == nil {
+		if sc, err := mrb.SingletonClass(self); err == nil {
+			tc = sc
+		}
+	}
+	v, err := mrb.CallProcUnder(blk.proc(), self, tc, mrb.GetArgs().Slice())
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

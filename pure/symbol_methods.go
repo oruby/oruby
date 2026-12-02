@@ -47,4 +47,20 @@ func (mrb *MrbState) initSymbol() {
 		}
 		return IntValue(int64(strings.Compare(mrb.Name(self.Sym()), mrb.Name(o.Sym()))))
 	}, ArgsReq(1))
+	symFwdStr := func(mid string) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			var blk *RProc
+			if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
+				blk = b.proc()
+			}
+			v, err := mrb.FuncallArgv(mrb.StrNew(mrb.Name(self.Sym())), mrb.Intern(mid), mrb.GetArgs(), blk)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+	}
+	mrb.DefineMethodV(sy, "=~", symFwdStr("=~"), ArgsReq(1))
+	mrb.DefineMethodV(sy, "match", symFwdStr("match"), ArgsArg(1, 1))
+	mrb.DefineMethodV(sy, "match?", symFwdStr("match?"), ArgsArg(1, 1))
 }

@@ -266,6 +266,100 @@ func (mrb *MrbState) initKernel() {
 		}
 		return r
 	}, ArgsReq(1))
+	uncaughtThrowErr := mrb.DefineClass("UncaughtThrowError", mrb.argumentError)
+	throwClass := mrb.newClass(nil)
+	catchDepth := 0
+	mrb.DefineModuleFunctionV(k, "catch", func(mrb *MrbState, _ Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			return mrb.Raise(mrb.argumentError, "no block given")
+		}
+		args := mrb.GetArgs()
+		var tag Value
+		if len(args) > 0 {
+			tag = args[0]
+		} else {
+			tag = mrb.allocObject(mrb.objectClass)
+		}
+		catchDepth++
+		v, err := mrb.Yield(blk, tag)
+		catchDepth--
+		if err == nil {
+			return v
+		}
+		if re, ok := err.(*RubyError); ok && re.exc != nil && re.exc.c == throwClass {
+			tTag := mrb.GetIV(re.Exception(), "@__tag")
+			tVal := mrb.GetIV(re.Exception(), "@__val")
+			if eq, eqErr := mrb.Funcall(tTag, "==", tag); eqErr == nil && eq.Truthy() {
+				return tVal
+			}
+			if catchDepth == 0 {
+				return mrb.Raisef(uncaughtThrowErr, "uncaught throw %s", mrb.inspectString(tTag))
+			}
+		}
+		return mrb.RaiseError(err)
+	}, ArgsOpt(1))
+	mrb.DefineModuleFunctionV(k, "throw", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		tag := args[0]
+		val := nilValue
+		if len(args) > 1 {
+			val = args[1]
+		}
+		if catchDepth == 0 {
+			return mrb.Raisef(uncaughtThrowErr, "uncaught throw %s", mrb.inspectString(tag))
+		}
+		exc := mrb.newExc(throwClass, "uncaught throw")
+		_ = mrb.SetIV(exc.Value(), "@__tag", tag)
+		_ = mrb.SetIV(exc.Value(), "@__val", val)
+		mrb.exc = exc.basic()
+		return nilValue
+	}, ArgsArg(1, 1))
+	mrb.DefineModuleFunctionV(k, "__implicit", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		if len(args) < 2 || len(args) > 3 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 2..3)", len(args))
+		}
+		obj, klassVal := args[0], args[1]
+		klass := klassVal.Class()
+		if klass != nil && mrb.IsKindOf(obj, klass) {
+			return obj
+		}
+		var meth MrbSym
+		if len(args) == 3 {
+			meth = mrb.symArg(args[2])
+		} else {
+			switch klass {
+			case mrb.stringClass:
+				meth = mrb.Intern("to_str")
+			case mrb.integerClass:
+				meth = mrb.Intern("to_int")
+			case mrb.arrayClass:
+				meth = mrb.Intern("to_ary")
+			case mrb.hashClass:
+				meth = mrb.Intern("to_hash")
+			case mrb.symbolClass:
+				meth = mrb.Intern("to_sym")
+			case mrb.floatClass:
+				meth = mrb.Intern("to_f")
+			default:
+				if klass != nil && mrb.ClassName(klass) == "IO" {
+					meth = mrb.Intern("to_io")
+				}
+			}
+		}
+		if meth == 0 || !mrb.RespondTo(obj, meth) {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into %s", mrb.typeNameForError(obj), mrb.ClassName(klass))
+		}
+		res, err := mrb.Funcall(obj, mrb.Name(meth))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if klass != nil && !mrb.IsKindOf(res, klass) {
+			return mrb.Raisef(mrb.typeError, "can't convert %s to %s (%s#%s gives %s)", mrb.typeNameForError(obj), mrb.ClassName(klass), mrb.typeNameForError(obj), mrb.Name(meth), mrb.typeNameForError(res))
+		}
+		return res
+	}, ArgsArg(2, 1))
 	mrb.DefineModuleFunctionV(k, "require", func(mrb *MrbState, self Value) Value {
 		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
 		if err != nil {

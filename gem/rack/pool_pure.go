@@ -41,6 +41,11 @@ func NewPurePool(workers int, boot func(*pure.MrbState) (pure.Value, error)) (*P
 	}
 	for i := 0; i < workers; i++ {
 		mrb := pure.Open()
+		if _, err := mrb.Require("oruby/rack"); err != nil {
+			mrb.Close()
+			p.Close()
+			return nil, fmt.Errorf("rack pure worker %d require oruby/rack: %w", i, err)
+		}
 		app, err := boot(mrb)
 		if err != nil {
 			mrb.Close()
@@ -73,6 +78,11 @@ func (p *PurePool) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	w := <-p.ch
 	resp := dispatchRubyWithState(w.mrb, w.app, w.keys, r, body)
 	p.ch <- w
+
+	if resp.err != nil {
+		http.Error(rw, resp.err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	for k, vals := range resp.headers {
 		for _, v := range vals {

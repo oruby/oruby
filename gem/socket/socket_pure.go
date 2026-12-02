@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	_ "github.com/oruby/oruby/gem/io"
 	"github.com/oruby/oruby/pure"
@@ -23,6 +24,7 @@ type pureSocketConn struct {
 	reader   *bufio.Reader
 	listener net.Listener
 	udp      *net.UDPConn
+	file     *os.File
 	closed   bool
 	eof      bool
 }
@@ -182,6 +184,10 @@ func init() {
 			if s.udp != nil {
 				_ = s.udp.Close()
 			}
+			if s.file != nil {
+				_ = s.file.Close()
+				s.file = nil
+			}
 			return pure.NilValue()
 		}, mrb.ArgsNone())
 		basicSock.DefineMethod("closed?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
@@ -264,6 +270,104 @@ func init() {
 		basicSock.DefineMethod("readpartial", readPartialFn, mrb.ArgsArg(1, 1))
 		basicSock.DefineMethod("sysread", readPartialFn, mrb.ArgsArg(1, 1))
 		basicSock.DefineMethod("recv", readPartialFn, mrb.ArgsArg(1, 1))
+		basicSock.DefineMethod("read_nonblock", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			if s == nil || s.closed || s.conn == nil {
+				return mrb.Raise(ioErr, "closed stream")
+			}
+			args := mrb.GetArgs()
+			exc := true
+			if len(args) > 1 && args[len(args)-1].IsHash() {
+				opts := args[len(args)-1]
+				args = args[:len(args)-1]
+				ev := mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("exception")))
+				if !ev.IsNil() {
+					exc = ev.Truthy()
+				}
+			}
+			if len(args) < 1 {
+				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
+			}
+			n := int(args[0].Int())
+			var bufVal pure.Value
+			if len(args) >= 2 && !args[1].IsNil() {
+				bufVal = args[1]
+			}
+			if n <= 0 {
+				if !bufVal.IsNil() {
+					_, _ = mrb.Funcall(bufVal, "replace", mrb.StringValue(""))
+					return bufVal
+				}
+				return mrb.StringValue("")
+			}
+			buf := make([]byte, n)
+			readN, err := s.ensureReader().Read(buf)
+			if readN == 0 && err == io.EOF {
+				s.eof = true
+				if !bufVal.IsNil() {
+					_, _ = mrb.Funcall(bufVal, "replace", mrb.StringValue(""))
+				}
+				if !exc {
+					return pure.NilValue()
+				}
+				return mrb.Raise(eofErr, "end of file reached")
+			}
+			if err != nil && err != io.EOF {
+				return mrb.Raise(sockErr, err.Error())
+			}
+			data := mrb.BytesValue(buf[:readN])
+			if !bufVal.IsNil() {
+				_, _ = mrb.Funcall(bufVal, "replace", data)
+				return bufVal
+			}
+			return data
+		}, mrb.ArgsAny())
+		basicSock.DefineMethod("write_nonblock", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			if s == nil || s.closed || s.conn == nil {
+				return mrb.Raise(ioErr, "closed stream")
+			}
+			args := mrb.GetArgs()
+			if len(args) > 1 && args[len(args)-1].IsHash() {
+				args = args[:len(args)-1]
+			}
+			if len(args) < 1 {
+				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
+			}
+			n, err := s.conn.Write([]byte(mrb.String(args[0])))
+			if err != nil {
+				return mrb.Raise(sockErr, err.Error())
+			}
+			return pure.IntValue(int64(n))
+		}, mrb.ArgsAny())
+		basicSock.DefineMethod("wait_readable", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			return self
+		}, mrb.ArgsOpt(1))
+		basicSock.DefineMethod("wait_writable", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			return self
+		}, mrb.ArgsOpt(1))
+		filenoFn := func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			if s == nil || s.closed {
+				return mrb.Raise(ioErr, "closed stream")
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.file != nil {
+				return pure.IntValue(int64(s.file.Fd()))
+			}
+			if fc, ok := s.conn.(interface{ File() (*os.File, error) }); ok {
+				f, err := fc.File()
+				if err != nil {
+					return mrb.Raise(sockErr, err.Error())
+				}
+				s.file = f
+				return pure.IntValue(int64(f.Fd()))
+			}
+			return mrb.Raise(ioErr, "no file descriptor")
+		}
+		basicSock.DefineMethod("fileno", filenoFn, mrb.ArgsNone())
+		basicSock.DefineMethod("to_i", filenoFn, mrb.ArgsNone())
 		basicSock.DefineMethod("gets", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			s := getSock(self)
 			if s == nil || s.closed || s.conn == nil {
@@ -355,6 +459,23 @@ func init() {
 		pure.MrbSetInstanceTT(tcpSock, pure.MrbTTCData)
 		tcpSock.DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			args := mrb.GetArgs()
+			var timeout time.Duration
+			if len(args) > 2 && args[len(args)-1].IsHash() {
+				opts := args[len(args)-1]
+				args = args[:len(args)-1]
+				tv := mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("connect_timeout")))
+				if !tv.IsNil() {
+					var secs float64
+					if tv.IsInt() {
+						secs = float64(tv.Int())
+					} else if tv.Type() == pure.MrbTTFloat {
+						secs = tv.Float()
+					}
+					if secs > 0 {
+						timeout = time.Duration(secs * float64(time.Second))
+					}
+				}
+			}
 			if len(args) < 2 {
 				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
 			}
@@ -368,23 +489,28 @@ func init() {
 			} else {
 				port = args[1].String()
 			}
-			conn, err := net.Dial("tcp", net.JoinHostPort(host, port))
+			var conn net.Conn
+			var err error
+			if timeout > 0 {
+				conn, err = net.DialTimeout("tcp", net.JoinHostPort(host, port), timeout)
+			} else {
+				conn, err = net.Dial("tcp", net.JoinHostPort(host, port))
+			}
 			if err != nil {
 				return mrb.Raise(sockErr, err.Error())
 			}
 			mrb.DataSetInterface(self, &pureSocketConn{conn: conn})
 			return self
-		}, mrb.ArgsArg(2, 2))
+		}, mrb.ArgsAny())
 		tcpSock.DefineClassMethod("open", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			args := mrb.GetArgs()
-			vals := make([]any, len(args))
-			for i, a := range args {
-				vals[i] = a
+			sock, err := mrb.Funcall(self, "new", args...)
+			if err != nil {
+				return mrb.RaiseError(err)
 			}
-			sock := mrb.Call(self, "new", vals...)
 			if blk := mrb.GetArgsBlock(); !blk.IsNil() {
 				res, err := mrb.Yield(blk, sock.Value())
-				mrb.Call(sock, "close")
+				_, _ = mrb.Funcall(sock, "close")
 				if err != nil {
 					return mrb.RaiseError(err)
 				}

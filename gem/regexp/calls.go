@@ -134,6 +134,10 @@ func groupHeader(s string, named bool) (int, string, bool) {
 }
 
 func expandCalls(src string, extended bool) (string, error) {
+	return expandCallsBounded(src, extended, 0)
+}
+
+func expandCallsBounded(src string, extended bool, maxDepth int) (string, error) {
 	groups, calls, err := scanGroups(src, extended)
 	if err != nil {
 		return "", &RegexpError{err.Error() + ": /" + src + "/"}
@@ -171,13 +175,16 @@ func expandCalls(src string, extended bool) (string, error) {
 		return groupSpan{}, fmt.Errorf("undefined name <%s> reference", c.ref)
 	}
 
-	var inline func(g groupSpan, active map[int]bool) (string, error)
-	inline = func(g groupSpan, active map[int]bool) (string, error) {
-		if active[g.open] {
-			return "", recursiveCall(nameOrNum(g), src)
+	var inline func(g groupSpan, depth map[int]int) (string, error)
+	inline = func(g groupSpan, depth map[int]int) (string, error) {
+		if depth[g.open] > maxDepth {
+			if maxDepth == 0 {
+				return "", recursiveCall(nameOrNum(g), src)
+			}
+			return "(?!)", nil
 		}
-		active[g.open] = true
-		defer delete(active, g.open)
+		depth[g.open]++
+		defer func() { depth[g.open]-- }()
 		var b strings.Builder
 		last := g.bodyStart
 		for _, c := range calls {
@@ -188,7 +195,7 @@ func expandCalls(src string, extended bool) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			body, err := inline(target, active)
+			body, err := inline(target, depth)
 			if err != nil {
 				return "", err
 			}
@@ -210,10 +217,14 @@ func expandCalls(src string, extended bool) (string, error) {
 			}
 			return "", &RegexpError{err.Error() + ": /" + src + "/"}
 		}
+		depth := map[int]int{}
 		if c.start > target.bodyStart && c.end <= target.bodyEnd {
-			return "", recursiveCall(c.ref, src)
+			if maxDepth == 0 {
+				return "", recursiveCall(c.ref, src)
+			}
+			depth[target.open] = 1
 		}
-		body, err := inline(target, map[int]bool{})
+		body, err := inline(target, depth)
 		if err != nil {
 			if NeedsNativeSyntax(err) {
 				return "", err

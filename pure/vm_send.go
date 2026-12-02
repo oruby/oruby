@@ -333,7 +333,7 @@ func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 }
 
 func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *CallInfo) {
-	vis := VisPublic
+	vis := ci.vis
 	if target == mrb.objectClass && ci.proc != nil && ci.proc.upper == nil {
 		// a top-level def is private, as in CRuby
 		vis = VisPrivate

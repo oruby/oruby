@@ -468,6 +468,9 @@ func (c *RClass) AttachType(v any) {
 		c.mrb.classmap = make(map[reflect.Type]*RClass)
 	}
 	t := reflect.TypeOf(v)
+	if t.Kind() == reflect.Func && t.NumOut() > 0 {
+		t = t.Out(0)
+	}
 	c.mrb.classmap[t] = c
 	if t.Kind() == reflect.Ptr {
 		c.mrb.classmap[t.Elem()] = c
