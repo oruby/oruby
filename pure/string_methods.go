@@ -28,6 +28,8 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "ljust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, false) }, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "rjust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, true) }, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "delete", strDelete, ArgsRest())
+	mrb.DefineMethodV(sc, "squeeze", strSqueeze, ArgsAny())
+	mrb.DefineMethodV(sc, "squeeze!", strSqueezeBang, ArgsAny())
 	// +str: self, or an unfrozen copy; -str: self, or a frozen copy
 	mrb.DefineMethodV(sc, "+@", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
@@ -1200,14 +1202,17 @@ func strSliceBang(mrb *MrbState, self Value) Value {
 	return res
 }
 
-func strDelete(mrb *MrbState, self Value) Value {
-	args := mrb.GetArgs()
-	if len(args) == 0 {
-		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+func strBuildMatcher(mrb *MrbState, args []Value) (func(rune) bool, error) {
+	sels := make([]string, len(args))
+	for i, a := range args {
+		sv, err := mrb.convertType(a, MrbTTString, "String", "to_str")
+		if err != nil {
+			return nil, err
+		}
+		sels[i] = sv.String()
 	}
-	matchAll := func(r rune) bool {
-		for _, a := range args {
-			sel := a.String()
+	return func(r rune) bool {
+		for _, sel := range sels {
 			neg := false
 			if strings.HasPrefix(sel, "^") && len(sel) > 1 {
 				neg = true
@@ -1235,6 +1240,17 @@ func strDelete(mrb *MrbState, self Value) Value {
 			}
 		}
 		return true
+	}, nil
+}
+
+func strDelete(mrb *MrbState, self Value) Value {
+	args := mrb.GetArgs()
+	if len(args) == 0 {
+		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+	}
+	matchAll, err := strBuildMatcher(mrb, args)
+	if err != nil {
+		return mrb.RaiseError(err)
 	}
 	var sb strings.Builder
 	for _, r := range self.String() {
@@ -1243,6 +1259,62 @@ func strDelete(mrb *MrbState, self Value) Value {
 		}
 	}
 	return mrb.StrNew(sb.String())
+}
+
+func strSqueezeRun(s string, match func(rune) bool) (string, bool) {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	var prev rune
+	hasPrev := false
+	changed := false
+	for _, r := range s {
+		if hasPrev && r == prev && (match == nil || match(r)) {
+			changed = true
+			continue
+		}
+		sb.WriteRune(r)
+		prev = r
+		hasPrev = true
+	}
+	if !changed {
+		return s, false
+	}
+	return sb.String(), true
+}
+
+func strSqueeze(mrb *MrbState, self Value) Value {
+	args := mrb.GetArgs()
+	var match func(rune) bool
+	if len(args) > 0 {
+		var err error
+		match, err = strBuildMatcher(mrb, args)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
+	out, _ := strSqueezeRun(self.String(), match)
+	return mrb.StrNew(out)
+}
+
+func strSqueezeBang(mrb *MrbState, self Value) Value {
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(err)
+	}
+	args := mrb.GetArgs()
+	var match func(rune) bool
+	if len(args) > 0 {
+		var err error
+		match, err = strBuildMatcher(mrb, args)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
+	out, changed := strSqueezeRun(self.String(), match)
+	if !changed {
+		return NilValue()
+	}
+	self.str().b = []byte(out)
+	return self
 }
 
 func expandTrRunes(s string) []rune {

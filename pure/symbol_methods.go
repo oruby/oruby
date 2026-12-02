@@ -63,4 +63,17 @@ func (mrb *MrbState) initSymbol() {
 	mrb.DefineMethodV(sy, "=~", symFwdStr("=~"), ArgsReq(1))
 	mrb.DefineMethodV(sy, "match", symFwdStr("match"), ArgsArg(1, 1))
 	mrb.DefineMethodV(sy, "match?", symFwdStr("match?"), ArgsArg(1, 1))
+	symCase := func(mid string) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			v, err := mrb.FuncallArgv(mrb.StrNew(mrb.Name(self.Sym())), mrb.Intern(mid), mrb.GetArgs(), nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return SymbolValue(mrb.InternBytes(v.str().b))
+		}
+	}
+	mrb.DefineMethodV(sy, "downcase", symCase("downcase"), ArgsAny())
+	mrb.DefineMethodV(sy, "upcase", symCase("upcase"), ArgsAny())
+	mrb.DefineMethodV(sy, "capitalize", symCase("capitalize"), ArgsAny())
+	mrb.DefineMethodV(sy, "swapcase", symCase("swapcase"), ArgsAny())
 }
