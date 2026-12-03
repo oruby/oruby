@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -551,22 +550,10 @@ func readEvals(path string) []compiler.EvalSource {
 	if path == "" {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	evals, err := compiler.ReadEvalSources(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "reading -evals: %v\n", err)
 		os.Exit(1)
 	}
-	var out []compiler.EvalSource
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var ev compiler.EvalSource
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			fmt.Fprintf(os.Stderr, "reading -evals: %v\n", err)
-			os.Exit(1)
-		}
-		out = append(out, ev)
-	}
-	return out
+	return evals
 }

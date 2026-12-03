@@ -374,11 +374,34 @@ func (s *rackServer) dispatchRuby(r *http.Request, body []byte) rackResponse {
 }
 
 func dispatchRubyWithState(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Request, body []byte) rackResponse {
+	return dispatchRack(mrb, app, keys, r, body, nil)
+}
+
+// DispatchTimings measures the Rack conversion and application call for one request.
+type DispatchTimings struct {
+	Environment, Application, Response time.Duration
+}
+
+func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Request, body []byte, timing *DispatchTimings) rackResponse {
 	ai := mrb.GCArenaSave()
 	defer mrb.GCArenaRestore(ai)
 
+	var start time.Time
+	if timing != nil {
+		start = time.Now()
+	}
 	env := buildRackEnv(mrb, keys, r, body)
+	if timing != nil {
+		now := time.Now()
+		timing.Environment = now.Sub(start)
+		start = now
+	}
 	res, err := rt.Funcall(mrb, app, "call", env)
+	if timing != nil {
+		now := time.Now()
+		timing.Application = now.Sub(start)
+		start = now
+	}
 	if err != nil {
 		return rackResponse{err: err}
 	}
@@ -421,6 +444,9 @@ func dispatchRubyWithState(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r 
 		_, _ = rt.Funcall(mrb, bodyVal, "close")
 	}
 
+	if timing != nil {
+		timing.Response = time.Since(start)
+	}
 	return rackResponse{status: int(status), headers: hdrs, body: chunks}
 }
 

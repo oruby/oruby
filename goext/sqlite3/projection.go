@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	rt "github.com/oruby/oruby/rt"
@@ -18,6 +19,22 @@ import (
 const projectionCacheLimit = 16
 
 var errProjectionWrite = errors.New("JSON projection requires a read-only statement")
+
+type jsonProjection struct {
+	query  string
+	encode func(*sql.Rows) ([]byte, error)
+}
+
+var jsonProjections sync.Map
+
+// RegisterJSONProjection makes a generated encoder available to
+// SQLite3::Database#oruby_query_typed_json. Each call uses the receiver's
+// connection and the same read-only checks as the generic projection.
+func RegisterJSONProjection(name, query string, encode func(*sql.Rows) ([]byte, error)) {
+	if _, exists := jsonProjections.LoadOrStore(name, jsonProjection{query, encode}); exists {
+		panic("duplicate SQLite JSON projection: " + name)
+	}
+}
 
 func (d *sqliteDB) prepareProjection(ctx context.Context, query string) (*sql.Stmt, bool, error) {
 	if stmt := d.projections[query]; stmt != nil {
@@ -58,22 +75,43 @@ func dbQueryFirstJSON(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func dbProjectionJSON(mrb *rt.MrbState, self rt.Value, first bool) rt.MrbValue {
+	return runProjectionJSON(mrb, self, "SQL", func(query string) (jsonProjection, error) {
+		return jsonProjection{query, func(rows *sql.Rows) ([]byte, error) {
+			return projectionJSON(rows, first)
+		}}, nil
+	})
+}
+
+func dbQueryTypedJSON(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return runProjectionJSON(mrb, self, "projection name", func(name string) (jsonProjection, error) {
+		value, ok := jsonProjections.Load(name)
+		if !ok {
+			return jsonProjection{}, fmt.Errorf("unknown SQLite JSON projection %q", name)
+		}
+		return value.(jsonProjection), nil
+	})
+}
+
+func runProjectionJSON(mrb *rt.MrbState, self rt.Value, argument string, resolve func(string) (jsonProjection, error)) rt.MrbValue {
 	d := requireOpenDB(mrb, self)
 	if d == nil {
 		return mrb.NilValue()
 	}
 	args := mrb.GetArgs()
 	if !args.Item(0).IsString() {
-		return mrb.Raise(mrb.ETypeError(), "expected a SQL String")
+		return mrb.Raisef(mrb.ETypeError(), "expected a %s String", argument)
 	}
-	query := mrb.String(args.Item(0))
+	projection, err := resolve(mrb.String(args.Item(0)))
+	if err != nil {
+		return mrb.Raise(mrb.EArgumentError(), err.Error())
+	}
 	binds, err := extractBindArgs(mrb, args, 1)
 	if err != nil {
 		return mrb.Raise(mrb.ETypeError(), err.Error())
 	}
 
 	ctx := mrb.GoContext()
-	stmt, cached, err := d.prepareProjection(ctx, query)
+	stmt, cached, err := d.prepareProjection(ctx, projection.query)
 	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
@@ -85,7 +123,7 @@ func dbProjectionJSON(mrb *rt.MrbState, self rt.Value, first bool) rt.MrbValue {
 		return raiseSQLiteError(mrb, d, err)
 	}
 	defer rows.Close()
-	body, err := projectionJSON(rows, first)
+	body, err := projection.encode(rows)
 	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
@@ -110,7 +148,7 @@ func projectionJSON(rows *sql.Rows, first bool) ([]byte, error) {
 			return nil, fmt.Errorf("duplicate JSON column %q", column)
 		}
 		seen[column] = true
-		keys[i] = appendProjectionString(nil, column)
+		keys[i] = AppendProjectionString(nil, column)
 	}
 	values := make([]any, len(keys))
 	dest := make([]any, len(keys))
@@ -143,7 +181,7 @@ func projectionJSON(rows *sql.Rows, first bool) ([]byte, error) {
 			case int64:
 				body = strconv.AppendInt(body, value, 10)
 			case string:
-				body = appendProjectionString(body, value)
+				body = AppendProjectionString(body, value)
 			case bool:
 				if value {
 					body = append(body, '1')
@@ -169,7 +207,9 @@ func projectionJSON(rows *sql.Rows, first bool) ([]byte, error) {
 	return body, rows.Err()
 }
 
-func appendProjectionString(dst []byte, s string) []byte {
+// AppendProjectionString appends a string using the generic projection's
+// JSON escaping rules.
+func AppendProjectionString(dst []byte, s string) []byte {
 	// The common unescaped ASCII case can go straight into the response
 	// buffer. Marshal preserves the projection's existing escaping rules.
 	for i := 0; i < len(s); i++ {

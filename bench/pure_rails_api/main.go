@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -80,29 +81,12 @@ def gem(*); true; end
 
 const railsErubiGem = "erubi-1.13.1"
 
-var railsGemLibs = []string{
-	"activesupport-8.1.4.1",
-	"activemodel-8.1.4.1",
-	"activerecord-8.1.4.1",
-	"actionpack-8.1.4.1",
-	"actionview-8.1.4.1",
-	railsErubiGem,
-	"rack-3.2.8",
-	"rack-session-2.1.2",
-	"rack-test-2.3.0",
-	"rackup-2.3.1",
-	"i18n-1.15.2",
-	"tzinfo-2.0.6",
-	"concurrent-ruby-1.3.8",
-	"rails-html-sanitizer-1.7.2",
-	"rails-dom-testing-2.3.0",
-	"loofah-2.25.3",
-	"crass-1.0.8",
-}
+//go:embed gems.txt
+var railsGemList string
 
 func resolveLoadPaths(gemsDir string) ([]string, error) {
 	var loadPaths []string
-	for _, g := range railsGemLibs {
+	for _, g := range strings.Fields(railsGemList) {
 		lib := filepath.Join(gemsDir, g, "lib")
 		if _, err := os.Stat(lib); err == nil {
 			loadPaths = append(loadPaths, lib)
@@ -274,6 +258,29 @@ func restoreEvalCache(path string, compiler *pure.SubprocessEvalCompiler) error 
 	}
 	defer f.Close()
 	return compiler.RestoreCache(f)
+}
+
+type scopedEvalCompiler interface {
+	pure.EvalCompiler
+	CompileWithLocals(string, string, int, [][]string) ([]byte, error)
+}
+
+// compiledTemplateCheck lets a smoke run prove that Action View's templates
+// reached generated Go code, even when other Rails evals use bytecode.
+type compiledTemplateCheck struct{ scopedEvalCompiler }
+
+func (c compiledTemplateCheck) Compile(src, file string, line int) ([]byte, error) {
+	if strings.HasSuffix(file, ".erb") {
+		return nil, fmt.Errorf("missing compiled ERB method: %s", file)
+	}
+	return c.scopedEvalCompiler.Compile(src, file, line)
+}
+
+func (c compiledTemplateCheck) CompileWithLocals(src, file string, line int, locals [][]string) ([]byte, error) {
+	if strings.HasSuffix(file, ".erb") {
+		return nil, fmt.Errorf("missing compiled ERB method: %s", file)
+	}
+	return c.scopedEvalCompiler.CompileWithLocals(src, file, line, locals)
 }
 
 func serveTraining(addr string, handler http.Handler) error {
@@ -615,13 +622,36 @@ func main() {
 	memProf := flag.String("memprofile", "", "write heap profile to file after timed window")
 	useAOT := flag.Bool("aot", false, "boot workers from the AOT-compiled Rails bundle (build with -tags railsaot)")
 	inproc := flag.Bool("inproc", false, "call the pool's ServeHTTP directly (no sockets): CPU cost of the Rails request path")
+	postGoControl := flag.Bool("go-post-control", false, "benchmark a hand-written Go GET /posts/1 alongside the Rails fixture")
+	postGoGenerated := flag.Bool("go-post-generated", false, "serve the opted-in GET /posts/1 using the generated projection")
+	measureStages := flag.Bool("route-stages", false, "with -inproc, time Rack dispatch and the Rails projection")
 	flag.Parse()
+	directPost := *postGoControl || *postGoGenerated
+	if *postGoControl && *postGoGenerated {
+		log.Fatal("select one direct posts endpoint")
+	}
+	if directPost && (!*useAOT || os.Getenv("RAILS_BENCH_MODE") != "projection-endpoint") {
+		log.Fatal("direct posts endpoints require -aot and RAILS_BENCH_MODE=projection-endpoint")
+	}
+	if *postGoGenerated && prepareGeneratedPost == nil {
+		log.Fatal("-go-post-generated needs a build with the generated Rails and projection code")
+	}
 
 	if *target != "" {
 		base := strings.TrimRight(*target, "/")
 		fmt.Printf("target=%s benchmark (GOMAXPROCS=%d, dur=%s)\n", base, runtime.GOMAXPROCS(0), *dur)
 		runBenchSuite(base, *dur, *routeFilter, *concFilter, *cpuProf, *memProf)
 		return
+	}
+	var stages *routeStages
+	if *measureStages {
+		if !*inproc || directPost || os.Getenv("RAILS_BENCH_MODE") != "projection-endpoint" || os.Getenv("IBIS_JSON") != "1" {
+			log.Fatal("-route-stages requires -inproc, RAILS_BENCH_MODE=projection-endpoint and IBIS_JSON=1")
+		}
+		if err := os.Setenv("BENCH_ROUTE_STAGES", "1"); err != nil {
+			log.Fatal(err)
+		}
+		stages = new(routeStages)
 	}
 
 	loadPaths, err := resolveLoadPaths(*gemsDir)
@@ -664,6 +694,9 @@ func main() {
 		}
 	}
 
+	if os.Getenv("BENCH_EXPECT_COMPILED_TEMPLATES") == "1" {
+		comp = compiledTemplateCheck{comp.(scopedEvalCompiler)}
+	}
 	tBoot := time.Now()
 	dbPath := *database
 	if dbPath == "" {
@@ -692,6 +725,9 @@ func main() {
 		log.Fatal("-aot needs a build with -tags railsaot (and the generated railsaot/ package)")
 	}
 	pool, err := rack.NewPurePool(*workers, func(mrb *pure.MrbState) (pure.Value, error) {
+		if stages != nil {
+			stages.register(mrb)
+		}
 		mrb.SetEvalCompiler(comp)
 		setupARPureLoader(mrb, loadPaths)
 		if *useAOT {
@@ -704,6 +740,9 @@ func main() {
 				bt := mrb.Call(re.Exception(), "backtrace")
 				err = fmt.Errorf("%w\nbacktrace: %s", err, mrb.Call(bt, "inspect").String())
 			}
+			if err == nil && directPost {
+				err = checkDirectPostApp(mrb, v)
+			}
 			return v, err
 		}
 		return mrb.EvalString(bootScript, absAppPath, 1, mrb.TopSelf(), mrb.ObjectClass())
@@ -712,12 +751,36 @@ func main() {
 		log.Fatalf("NewPurePool: %v", err)
 	}
 	defer pool.Close()
+	var handler http.Handler = pool
+	if stages != nil {
+		stages.pool = pool
+		handler = stages
+		defer stages.report()
+	}
+	if directPost {
+		db, err := openPostControlDB(dbPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer db.Close()
+		db.SetMaxOpenConns(*workers)
+		prepare := preparePostControl
+		if *postGoGenerated {
+			prepare = prepareGeneratedPost
+		}
+		control, err := prepare(db, handler)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer control.stmt.Close()
+		handler = control
+	}
 	bootElapsed := time.Since(tBoot)
 
 	if *inproc {
 		fmt.Printf("pure_rails_api in-process benchmark (GOMAXPROCS=%d, workers=%d, boot=%s, dur=%s)\n",
 			runtime.GOMAXPROCS(0), *workers, bootElapsed.Round(time.Millisecond), *dur)
-		runInprocSuite(pool, *dur, *routeFilter, *concFilter, *cpuProf, *memProf)
+		runInprocSuite(handler, *dur, *routeFilter, *concFilter, *cpuProf, *memProf)
 		return
 	}
 
@@ -726,7 +789,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		srv := &http.Server{Handler: pool}
+		srv := &http.Server{Handler: handler}
 		go func() {
 			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 				log.Printf("serve: %v", err)
@@ -743,10 +806,10 @@ func main() {
 
 	log.Printf("listening on %s with %d pure.MrbState workers (boot=%s)", *addr, *workers, bootElapsed.Round(time.Millisecond))
 	if *recordCache != "" {
-		if err := serveTraining(*addr, pool); err != nil {
+		if err := serveTraining(*addr, handler); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
-	log.Fatal(http.ListenAndServe(*addr, pool))
+	log.Fatal(http.ListenAndServe(*addr, handler))
 }

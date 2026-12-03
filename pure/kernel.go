@@ -485,6 +485,30 @@ func (mrb *MrbState) initKernel() {
 			return mrb.RaiseError(err)
 		}
 		req := v.String()
+		if IsOrbVirtualPath(req) {
+			if orb, rel, ok := mrb.orbAt(req); ok {
+				if entry, ok := orb.Lookup(rel); ok {
+					wrap := len(args) > 1 && !args[1].IsNil() && !args[1].IsFalse()
+					switch {
+					case !wrap && orb.aot[entry.Path] != nil:
+						// load runs the file every time without recording a feature.
+						scope := mrb.AotScopePush(mrb.objectClass.Value(), true)
+						_, err = orb.aot[entry.Path](mrb)
+						mrb.AotScopePop(scope)
+					case entry.Kind == orbKindMrb && !wrap:
+						_, err = mrb.loadOrbIrep(orb.EntryData(entry))
+					case entry.Kind == orbKindRuby:
+						_, err = evalLoadedSource(mrb, orb.EntryData(entry), req, wrap)
+					default:
+						return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", req)
+					}
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					return trueValue
+				}
+			}
+		}
 		if mrb.EvalCompiler() != nil {
 			var candidates []string
 			if filepath.IsAbs(req) {
@@ -504,13 +528,8 @@ func (mrb *MrbState) initKernel() {
 					if rerr != nil {
 						return mrb.RaiseError(rerr)
 					}
-					scope := mrb.objectClass
-					recv := mrb.topSelf
-					if len(args) > 1 && !args[1].IsNil() && !args[1].IsFalse() {
-						scope = mrb.DefineModule("")
-						recv = scope.Value()
-					}
-					if _, eerr := mrb.EvalString(string(src), abs, 1, recv, scope); eerr != nil {
+					wrap := len(args) > 1 && !args[1].IsNil() && !args[1].IsFalse()
+					if _, eerr := evalLoadedSource(mrb, src, abs, wrap); eerr != nil {
 						return mrb.RaiseError(eerr)
 					}
 					return trueValue
@@ -802,6 +821,14 @@ func (mrb *MrbState) initKernel() {
 		m.needsFrame = true
 		mrb.DefineMethodRaw(c, dy, m)
 	}
+}
+
+func evalLoadedSource(mrb *MrbState, src []byte, filename string, wrap bool) (Value, error) {
+	if wrap {
+		scope := mrb.DefineModule("")
+		return mrb.EvalString(string(src), filename, 1, scope.Value(), scope)
+	}
+	return mrb.EvalString(string(src), filename, 1, mrb.topSelf, mrb.objectClass)
 }
 
 func kernelDefinedConst(mrb *MrbState, self Value) Value {

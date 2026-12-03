@@ -16,18 +16,24 @@ if [ ! -f "$G/erubi-1.13.1/lib/erubi.rb" ]; then
 	exit 1
 fi
 I=""
-for g in activesupport-8.1.4.1 activemodel-8.1.4.1 activerecord-8.1.4.1 actionpack-8.1.4.1 \
-	actionview-8.1.4.1 erubi-1.13.1 rack-3.2.8 rack-session-2.1.2 rack-test-2.3.0 rackup-2.3.1 i18n-1.15.2 \
-	tzinfo-2.0.6 concurrent-ruby-1.3.8 rails-html-sanitizer-1.7.2 rails-dom-testing-2.3.0 \
-	loofah-2.25.3 crass-1.0.8; do
+while read -r g; do
 	I="$I$G/$g/lib:"
-done
+done < gems.txt
 ADD=""
 while read -r f; do
 	[ -n "$f" ] && ADD="$ADD$G/$f,"
 done < aot_add.txt
-EVALS=""
-[ -f aot_evals.jsonl ] && EVALS="-evals aot_evals.jsonl"
+set --
+EVALS_FILE=${EVALS_FILE:-aot_evals.jsonl}
+if [ -f "$EVALS_FILE" ]; then
+	set -- -evals "$EVALS_FILE"
+fi
 rm -rf railsaot
 go run ../../cmd/oruby-compiler -runtime pure -pkg railsaot -outdir railsaot \
-	-module github.com/oruby/oruby/bench/pure_rails_api/railsaot -I "$I" -add "$ADD" $EVALS -progress off ruby/app.rb
+	-module github.com/oruby/oruby/bench/pure_rails_api/railsaot -I "$I" -add "$ADD" "$@" -progress off ruby/app.rb
+
+projection_file=$(mktemp .ibis-projections.XXXXXX)
+trap 'rm "$projection_file"' EXIT
+go run ../../cmd/ibis-projections projections.json > "$projection_file"
+mv "$projection_file" ibis_projections.go
+trap - EXIT

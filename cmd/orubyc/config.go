@@ -37,14 +37,16 @@ type ExtensionsConfig struct {
 }
 
 type CompilerConfig struct {
-	DebugInfo  bool     `yaml:"debug_info"`
-	RemoveLv   bool     `yaml:"remove_lv"`
-	NoExtOps   bool     `yaml:"no_ext_ops"`
-	NoOptimize bool     `yaml:"no_optimize"`
-	RBS        []string `yaml:"rbs"`
-	CheckRBS   bool     `yaml:"check_rbs"`
-	AOTScope   string   `yaml:"aot_scope,omitempty"` // all (default) or app
-	AOTVMFiles []string `yaml:"aot_vm_files,omitempty"`
+	DebugInfo       bool     `yaml:"debug_info"`
+	RemoveLv        bool     `yaml:"remove_lv"`
+	NoExtOps        bool     `yaml:"no_ext_ops"`
+	NoOptimize      bool     `yaml:"no_optimize"`
+	RBS             []string `yaml:"rbs"`
+	CheckRBS        bool     `yaml:"check_rbs"`
+	AOTScope        string   `yaml:"aot_scope,omitempty"` // all (default) or app
+	AOTVMFiles      []string `yaml:"aot_vm_files,omitempty"`
+	IbisProjections string   `yaml:"ibis_projections,omitempty"`
+	IbisEvals       string   `yaml:"ibis_evals,omitempty"`
 }
 
 type GemsConfig struct {
@@ -556,7 +558,7 @@ func runInitSubcommand(args []string) int {
 func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	configFile := DefaultConfigFilename
 	var overrideOutput, overrideEntry, overrideTarget, overrideRuntime string
-	var overrideExtMode, overrideAOTScope string
+	var overrideExtMode, overrideAOTScope, overrideIbisProjections, overrideIbisEvals string
 	var overrideAOTVMFiles []string
 	var overrideGoExts, overrideCExts, overrideRBS []string
 	var overrideCheckRBS bool
@@ -659,6 +661,16 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			}
 		case strings.HasPrefix(a, "--aot-vm="):
 			overrideAOTVMFiles = append(overrideAOTVMFiles, strings.TrimPrefix(a, "--aot-vm="))
+		case strings.HasPrefix(a, "--ibis-projections="):
+			overrideIbisProjections = strings.TrimPrefix(a, "--ibis-projections=")
+			if overrideIbisProjections == "" {
+				return exitFailure("%s build: --ibis-projections requires a JSON file\n", prog)
+			}
+		case strings.HasPrefix(a, "--ibis-evals="):
+			overrideIbisEvals = strings.TrimPrefix(a, "--ibis-evals=")
+			if overrideIbisEvals == "" {
+				return exitFailure("%s build: --ibis-evals requires a JSON lines file\n", prog)
+			}
 		case a == "--check-rbs":
 			overrideCheckRBS = true
 		case a == "--embed-public":
@@ -709,6 +721,28 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	if overrideRuntime != "" {
 		cfg.Runtime = overrideRuntime
 	}
+	isIbis := strings.EqualFold(cfg.Target, "ibis")
+	if overrideIbisProjections != "" {
+		cfg.Compiler.IbisProjections = overrideIbisProjections
+	}
+	if overrideIbisEvals != "" {
+		cfg.Compiler.IbisEvals = overrideIbisEvals
+	}
+	if !isIbis && (cfg.Compiler.IbisProjections != "" || cfg.Compiler.IbisEvals != "") {
+		return exitFailure("%s build: ibis projections and evals require --target=ibis\n", prog)
+	}
+	if cfg.Compiler.IbisProjections != "" {
+		cfg.Extensions.Go = append(cfg.Extensions.Go, "sqlite3")
+	}
+	if isIbis {
+		if cfg.Runtime != "" && !strings.EqualFold(cfg.Runtime, "pure") {
+			return exitFailure("%s build: ibis requires the pure runtime\n", prog)
+		}
+		cfg.Runtime = "pure"
+		if cfg.Compiler.AOTScope == "" {
+			cfg.Compiler.AOTScope = "app"
+		}
+	}
 	switch strings.ToLower(cfg.Runtime) {
 	case "", "cgo", "pure":
 	default:
@@ -738,8 +772,8 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	default:
 		return exitFailure("%s build: invalid AOT scope %q, expected all or app\n", prog, cfg.Compiler.AOTScope)
 	}
-	if (overrideAOTScope != "" || len(overrideAOTVMFiles) > 0) && !strings.EqualFold(cfg.Target, "native") {
-		return exitFailure("%s build: --aot-scope and --aot-vm require --target=native\n", prog)
+	if (overrideAOTScope != "" || len(overrideAOTVMFiles) > 0) && !isIbis && !strings.EqualFold(cfg.Target, "native") {
+		return exitFailure("%s build: --aot-scope and --aot-vm require --target=native or --target=ibis\n", prog)
 	}
 	if hasEmbedPublic {
 		cfg.EmbedPublic = overrideEmbedPublic
@@ -778,6 +812,14 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 		return 0
 	}
 	outPath := cfg.Output
+	if isIbis {
+		work, err := os.MkdirTemp("", "ibis-input-")
+		if err != nil {
+			return exitFailure("%s build: %v\n", prog, err)
+		}
+		defer os.RemoveAll(work)
+		outPath = filepath.Join(work, "app.orb")
+	}
 	if !filepath.IsAbs(outPath) {
 		outPath = filepath.Join(projectDir, filepath.FromSlash(outPath))
 	}
@@ -963,6 +1005,14 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if err := builder.WriteFile(absOut); err != nil {
 		return exitFailure("%s build: cannot write %s: %v\n", prog, absOut, err)
+	}
+	if isIbis {
+		dir, err := generateIbisProject(mrb, prog, projectDir, cfg, pol, absOut, overrideOutput, verbose)
+		if err != nil {
+			return exitFailure("%s build: %v\n", prog, err)
+		}
+		fmt.Printf("Generated Ibis Go project in %s\n", dir)
+		return 0
 	}
 	if mArgs.gatheredBins > 0 || mArgs.gatheredLibs > 0 {
 		outDir := filepath.Dir(cfg.Output)

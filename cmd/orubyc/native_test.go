@@ -451,7 +451,7 @@ puts BCrypt::Password.new(h) == "secret123"
 	}
 }
 
-func TestBuildExePureRailsAPI(t *testing.T) {
+func TestBuildPureRailsAPI(t *testing.T) {
 	orubycBin, err := filepath.Abs(filepath.Join("..", "..", "bin", "orubyc"))
 	if err != nil {
 		t.Fatal(err)
@@ -562,6 +562,7 @@ require "action_controller/railtie"
 module DemoApi
   class Application < Rails::Application
     config.load_defaults 8.1
+    config.root = File.expand_path("..", __dir__)
     config.api_only = true
     config.enable_reloading = false
     config.eager_load = false
@@ -600,6 +601,10 @@ end
 `)
 	writeSkeleton("app/controllers/posts_controller.rb", `class PostsController < ActionController::API
   def index
+    if ENV["IBIS_JSON"] == "1"
+      json = Post.with_connection { |c| c.raw_connection.oruby_query_typed_json("posts_list") }
+      return render body: json, content_type: "application/json"
+    end
     rows = Post.order(:id).map { |p| { id: p.id, title: p.title, body: p.body } }
     render json: rows
   end
@@ -611,8 +616,13 @@ end
   end
 end
 `)
-	writeSkeleton("app.rb", `require ENV.fetch("RAILS_ENV_FILE")
+	writeSkeleton("app.rb", `if !ENV["RAILS_ENV_FILE"].to_s.empty?
+  require ENV["RAILS_ENV_FILE"]
+else
+  require_relative "config/environment"
+end
 
+ActiveRecord::Migration.verbose = false
 ActiveRecord::Schema.define do
   create_table :posts, if_not_exists: true do |t|
     t.string :title, null: false
@@ -664,28 +674,73 @@ puts JSON.generate({
 	}
 	t.Setenv("ORUBY_SRC", root)
 
+	runRails := func(t *testing.T, exe, envFile, ibisJSON string) string {
+		t.Helper()
+		cmd := exec.Command(exe)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(),
+			"RAILS_ENV=production",
+			"RAILS_DB_PATH="+filepath.Join(t.TempDir(), "prod.sqlite3"),
+			"RAILS_GEMS_DIR="+gemsDir,
+			"RAILS_ENV_FILE="+envFile,
+			"IBIS_JSON="+ibisJSON,
+			"ORUBY_EVAL_COMPILER="+orubycBin,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("packaged Rails API failed: %v\n%s", err, out)
+		}
+		text := string(out)
+		for _, want := range []string{`"health_status":200`, `"rails":"8.1.4.1"`, `"create_status":201`, `"index_status":200`, `"title":"Packaged"`} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("missing %q in output:\n%s", want, out)
+			}
+		}
+		return text
+	}
+
 	orbOut := filepath.Join(dir, "demo_api.orb")
 	exe := filepath.Join(dir, "demo_api")
 	if code := runBuildSubcommand(mrb, "oruby", []string{"--target=exe", "--runtime=pure", "--go-ext=sqlite3", "--no-gems", "-o", orbOut, dir}); code != 0 {
 		t.Fatalf("oruby build --target=exe --runtime=pure --go-ext=sqlite3 failed with code %d", code)
 	}
+	want := runRails(t, exe, filepath.Join(dir, "config", "environment.rb"), "")
 
-	dbPath := filepath.Join(dir, "prod.sqlite3")
-	cmd := exec.Command(exe)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"RAILS_ENV=production",
-		"RAILS_DB_PATH="+dbPath,
-		"RAILS_GEMS_DIR="+gemsDir,
-		"RAILS_ENV_FILE="+filepath.Join(dir, "config", "environment.rb"),
-		"ORUBY_EVAL_COMPILER="+orubycBin,
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("packaged Rails API pure exe failed: %v\n%s", err, out)
-	}
-	wantSub := `"health_status":200`
-	if !strings.Contains(string(out), wantSub) || !strings.Contains(string(out), `"rails":"8.1.4.1"`) || !strings.Contains(string(out), `"title":"Packaged"`) {
-		t.Fatalf("unexpected output:\n%s", out)
-	}
+	t.Run("ibis", func(t *testing.T) {
+		writeSkeleton("oruby.yml", `entrypoint: app.rb
+include:
+  - app.rb
+  - app
+  - config
+  - config.ru
+`)
+		projections, err := os.ReadFile(filepath.Join(root, "bench", "pure_rails_api", "projections.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSkeleton("projections.json", string(projections))
+		project := filepath.Join(t.TempDir(), "generated")
+		if code := runBuildSubcommand(mrb, "oruby", []string{"--target=ibis", "--ibis-projections=projections.json", "--no-gems", "-o", project, dir}); code != 0 {
+			t.Fatalf("Ibis generation failed with code %d", code)
+		}
+		for _, name := range []string{"go.mod", "main/main.go", "main/ruby_app_m0.go", "main/aot_bundle.orb", "main/ibis_projections.go"} {
+			if _, err := os.Stat(filepath.Join(project, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		controllers, err := filepath.Glob(filepath.Join(project, "main", "ruby_posts_controller_m*.go"))
+		if err != nil || len(controllers) != 1 {
+			t.Fatalf("expected one generated PostsController source file, got %v (%v)", controllers, err)
+		}
+		bin := filepath.Join(t.TempDir(), "ibis")
+		build := exec.Command("go", "build", "-tags", "oruby_pure", "-o", bin, "./main")
+		build.Dir = project
+		build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("go build: %v\n%s", err, out)
+		}
+		if got := runRails(t, bin, "", "1"); got != want {
+			t.Fatalf("Ibis output differs from pure exe\ngot:\n%s\nwant:\n%s", got, want)
+		}
+	})
 }

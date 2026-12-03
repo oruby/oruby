@@ -371,6 +371,17 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 	if isPure {
 		runtimeMode = compiler.RuntimePure
 	}
+	isIbis := strings.EqualFold(cfg.Target, "ibis")
+	var evals []compiler.EvalSource
+	if path := cfg.Compiler.IbisEvals; isIbis && path != "" {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(projectDir, path)
+		}
+		evals, err = compiler.ReadEvalSources(path)
+		if err != nil {
+			return err
+		}
+	}
 	comp := compiler.New(compiler.Options{
 		PackageName:    "main",
 		Runtime:        runtimeMode,
@@ -380,15 +391,22 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		CheckRBS:       cfg.Compiler.CheckRBS,
 		OrbProjectOnly: cfg.Compiler.AOTScope == "app",
 		OrbVMFiles:     cfg.Compiler.AOTVMFiles,
+		Evals:          evals,
 		GroupSize:      -1,
 		ModulePath:     generatedModulePath + "/main",
-		NoFormat:       true,
+		SourceNames:    isIbis,
+		NoFormat:       !isIbis,
 	})
 	if _, err := comp.CompilePackageDir(mrb, orbPath, nil, nil, mainDir); err != nil {
 		return fmt.Errorf("native Go codegen failed: %w", err)
 	}
 	for _, d := range comp.RBSDiagnostics {
 		fmt.Fprintf(os.Stderr, "%s build: warning: RBS: %s\n", prog, d)
+	}
+	if isIbis {
+		for _, skipped := range comp.Skipped {
+			fmt.Fprintf(os.Stderr, "%s build: warning: %v\n", prog, skipped)
+		}
 	}
 
 	zzPath := filepath.Join(mainDir, "zz_oruby_build.go")

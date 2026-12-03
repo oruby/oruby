@@ -3,12 +3,14 @@
 package sqlite3_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
-	_ "github.com/oruby/oruby/goext/sqlite3"
+	"github.com/oruby/oruby/goext/sqlite3"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -32,8 +34,8 @@ func TestSQLite3PreparedJSONProjection(t *testing.T) {
 	}
 	db := call(cls, "new", mrb.StrNew(":memory:"))
 	defer call(db, "close")
-	sql := func(query string) { call(db, "execute", mrb.StrNew(query)) }
-	sql("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, body TEXT)")
+	execSQL := func(query string) { call(db, "execute", mrb.StrNew(query)) }
+	execSQL("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, body TEXT)")
 	title := "café <tag> \"quote\""
 	call(db, "execute", mrb.StrNew("INSERT INTO posts VALUES (?, ?, NULL)"), pure.IntValue(1), mrb.StrNew(title))
 
@@ -67,12 +69,12 @@ func TestSQLite3PreparedJSONProjection(t *testing.T) {
 	}
 	decode(call(db, "oruby_query_json", single, pure.IntValue(99)), []any{})
 
-	sql("BEGIN IMMEDIATE")
-	sql("INSERT INTO posts VALUES (2, 'inside', 'body')")
+	execSQL("BEGIN IMMEDIATE")
+	execSQL("INSERT INTO posts VALUES (2, 'inside', 'body')")
 	if call(db, "oruby_query_first_json", single, pure.IntValue(2)).IsNil() {
 		t.Fatal("projection missed the write on its connection")
 	}
-	sql("ROLLBACK")
+	execSQL("ROLLBACK")
 	if !call(db, "oruby_query_first_json", single, pure.IntValue(2)).IsNil() {
 		t.Fatal("projection saw a rolled-back row")
 	}
@@ -86,6 +88,18 @@ func TestSQLite3PreparedJSONProjection(t *testing.T) {
 	} {
 		if _, err := mrb.Funcall(db, "oruby_query_json", mrb.StrNew(query)); err == nil {
 			t.Fatalf("accepted %s", query)
+		}
+	}
+	writeProjection := t.TempDir()
+	sqlite3.RegisterJSONProjection(writeProjection, "DELETE FROM posts RETURNING id", func(*sql.Rows) ([]byte, error) {
+		return nil, fmt.Errorf("called the write projection encoder")
+	})
+	for _, tc := range []struct{ name, want string }{
+		{writeProjection, "requires SELECT or WITH"},
+		{"test_missing", "unknown SQLite JSON projection"},
+	} {
+		if _, err := mrb.Funcall(db, "oruby_query_typed_json", mrb.StrNew(tc.name)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("typed projection %s: got %v, want %q", tc.name, err, tc.want)
 		}
 	}
 	for i := 0; i < 20; i++ {

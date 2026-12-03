@@ -26,6 +26,7 @@ type CodeGenOptions struct {
 	Progress    ProgressFunc // Optional progress reporting for the analyze/emit stages
 	GroupSize   int          // GeneratePackageFiles: modules per Go package (0 = one package, <0 = auto)
 	ModulePath  string       // Go module path of the output (default "app"); group packages import as ModulePath/gNNN
+	SourceNames bool         // Name generated Go files after their Ruby source
 	NoFormat    bool         // Skip go/format on generated code
 }
 
@@ -461,6 +462,14 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 	if groupSize < 0 && len(modules) > 40 {
 		groupSize = 40
 	}
+	if groupSize < 0 && g.opts.SourceNames {
+		for _, mod := range modules {
+			if sourceGemDir(mod.RelPath) != "" {
+				groupSize = 40
+				break
+			}
+		}
+	}
 	grouped := groupSize > 0 && isBundle
 	var raws []rawModule
 	for i, mod := range modules {
@@ -489,10 +498,14 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 		modBuf.Write(bodyBuf.Bytes())
 
 		if grouped {
-			raws = append(raws, rawModule{index: i, text: modBuf.String()})
+			raw := rawModule{index: i, text: modBuf.String()}
+			if g.opts.SourceNames {
+				raw.gem = sourceGemDir(mod.RelPath)
+			}
+			raws = append(raws, raw)
 			continue
 		}
-		fileName := modFileName(i)
+		fileName := g.moduleFileName(i, mod.RelPath)
 		modText := modBuf.String()
 		if !grouped {
 			modText = rewriteTableRefs(modText)
@@ -646,6 +659,10 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 		buf.WriteString("}\n\n")
 	}
 
+	runtimeName := "aot_runtime.go"
+	if g.opts.SourceNames && g.opts.Standalone {
+		runtimeName = "main.go"
+	}
 	runtimeSrc := buf.String()
 	if len(g.groups) > 0 {
 		runtimeSrc = g.pruneMainTable(runtimeSrc)
@@ -653,15 +670,15 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 		runtimeSrc = rewriteTableRefs(runtimeSrc)
 	}
 	if g.opts.NoFormat {
-		files["aot_runtime.go"] = runtimeSrc
+		files[runtimeName] = runtimeSrc
 		return files, nil
 	}
-	g.opts.Progress.report("format", 0, 0, "aot_runtime.go")
+	g.opts.Progress.report("format", 0, 0, runtimeName)
 	formattedRuntime, err := format.Source([]byte(runtimeSrc))
 	if err != nil {
-		return nil, fmt.Errorf("formatting aot_runtime.go: %w\nSource:\n%s", err, runtimeSrc)
+		return nil, fmt.Errorf("formatting %s: %w\nSource:\n%s", runtimeName, err, runtimeSrc)
 	}
-	files["aot_runtime.go"] = string(formattedRuntime)
+	files[runtimeName] = string(formattedRuntime)
 	return files, nil
 }
 

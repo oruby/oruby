@@ -69,6 +69,21 @@ class ActionView::Template
     # Replay needs the same generated source in a fresh worker.
     @method_name ||= RAILS_BENCH_NAMES[identifier] || rails_bench_original_method_name
   end
+
+  if ENV["BENCH_RECORD_TEMPLATES"]
+    module TemplateCapture
+      def compiled_source
+        source = super
+        if RAILS_BENCH_NAMES.key?(identifier)
+          File.open(ENV.fetch("BENCH_RECORD_TEMPLATES"), "a") do |file|
+            file.puts(JSON.generate({src: source, file: identifier, line: [offset, 1].max}))
+          end
+        end
+        source
+      end
+    end
+    prepend TemplateCapture
+  end
 end
 
 RAILS_BENCH_APP = ActionDispatch::Routing::RouteSet.new
@@ -116,6 +131,28 @@ when "projection", "projection-body", "projection-endpoint"
           end
         end
       end
+    elsif ENV["BENCH_ROUTE_STAGES"] == "1"
+      def self.query_json(_sql, id = nil)
+        before_lease = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+        acquired = finished = nil
+        result = Post.with_connection do |connection|
+          db = connection.raw_connection
+          acquired = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+          body = id ? db.oruby_query_typed_json("posts_by_id", id) : db.oruby_query_typed_json("posts_list")
+          finished = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+          body
+        end
+        released = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+        BenchRouteStages.record(acquired - before_lease, finished - acquired, released - finished)
+        result
+      end
+    elsif ENV["IBIS_JSON"] == "1"
+      def self.query_json(_sql, id = nil)
+        Post.with_connection do |connection|
+          db = connection.raw_connection
+          id ? db.oruby_query_typed_json("posts_by_id", id) : db.oruby_query_typed_json("posts_list")
+        end
+      end
     else
       def self.query_json(sql, id = nil)
         Post.with_connection do |connection|
@@ -157,6 +194,17 @@ when "projection", "projection-body", "projection-endpoint"
         [200, {"content-type" => "application/json; charset=utf-8"}, [body]]
       end
     }
+    if ENV["BENCH_FIXED_POST"] == "1"
+      fixed_body = PostsProjection.first_json("1")
+      original_show = show
+      show = ->(env) {
+        if env["REQUEST_METHOD"] == "GET" && env["action_dispatch.request.path_parameters"][:id] == "1"
+          [200, {"content-type" => "application/json; charset=utf-8"}, [fixed_body]]
+        else
+          original_show.call(env)
+        end
+      }
+    end
     RAILS_BENCH_APP.draw do
       get "/health", to: "health#show"
       get "/posts_html", to: "posts_html#index"
@@ -164,6 +212,9 @@ when "projection", "projection-body", "projection-endpoint"
       get "/posts/:id", to: show, as: :post, defaults: {controller: "posts", action: "show"}
       resources :posts, only: [:create]
     end
+    # This standalone RouteSet has no outer middleware or authorization on
+    # the prepared read. Only this exact app opts into the native experiment.
+    IBIS_DIRECT_POST_APP = RAILS_BENCH_APP unless ENV["BENCH_FIXED_POST"] == "1"
   when "projection-body"
     module PostsProjection
       private

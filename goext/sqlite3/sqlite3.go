@@ -174,6 +174,7 @@ func initSQLite3(mrb *rt.MrbState) any {
 	dbCls.DefineMethod("prepare", dbPrepare, mrb.ArgsReq(1)|mrb.ArgsBlock())
 	dbCls.DefineMethod("oruby_query_json", dbQueryJSON, mrb.ArgsReq(1)|mrb.ArgsRest())
 	dbCls.DefineMethod("oruby_query_first_json", dbQueryFirstJSON, mrb.ArgsReq(1)|mrb.ArgsRest())
+	dbCls.DefineMethod("oruby_query_typed_json", dbQueryTypedJSON, mrb.ArgsReq(1)|mrb.ArgsRest())
 	dbCls.DefineMethod("transaction", dbTransaction, mrb.ArgsOpt(1)|mrb.ArgsBlock())
 	dbCls.DefineMethod("transaction_active?", dbTransactionActiveP, mrb.ArgsNone())
 	dbCls.DefineMethod("last_insert_row_id", dbCounter(lastInsertIDCounter), mrb.ArgsNone())

@@ -1,5 +1,70 @@
 # Rails routing and controller dispatch profile
 
+## Ibis direct post experiment
+
+The prepared Rails fixture mounts its post read as a Rack endpoint on a
+standalone Journey route set. This route has no middleware or authorization
+to run before the read. The direct endpoint is enabled only when that exact
+Rack application opts in through `IBIS_DIRECT_POST_APP`. It accepts a
+canonical `GET /posts/1` without query parameters, an authorization header
+or cookies. Rails still handles HEAD, noncanonical paths such as
+`/posts/%31`, requests with credentials, misses, errors and writes.
+This opt-in is specific to the fixture; an app with middleware,
+request-dependent scopes or authorization must retain those checks.
+
+The hand-written control uses the same bound SQL and Go's JSON encoder.
+The generated variant uses Ibis's SQL declaration and typed encoder.
+Both read on a separate read-only SQLite connection pool. The Rails
+comparison uses the original Active Record lease.
+
+```sh
+docker build --target ibis -f bench/pure_rails_api/Dockerfile -t oruby-ibis:route-control .
+docker run --rm --cpuset-cpus 0 oruby-ibis:route-control \
+  -aot -workers 1 -gems-dir /gems -eval-cache /out/ibis.cache \
+  -inproc -c 1 -dur 700ms -route 'GET /posts/1' -route-stages
+docker run --rm -p 127.0.0.1:18080:8080 oruby-ibis:route-control \
+  -aot -workers 1 -gems-dir /gems -eval-cache /out/ibis.cache \
+  -addr :8080 -go-post-generated
+```
+
+Use `-go-post-control` for the hand-written control or
+`-e BENCH_FIXED_POST=1` with the in-process command and without
+`-route-stages` for the fixed-response Rails route. The latter still builds
+the Rack environment, routes the request through Journey and converts the
+Rack response, with the query and JSON prepared before timing.
+
+### Request phases
+
+In one Linux ARM64 run, routing through Rails with a live query averaged
+58.1 µs in process. The same route serving a fixed body averaged 35.5 µs,
+and the native control averaged 3.6 µs. The instrumented run measured
+3.39 µs building the Rack environment, 55.04 µs in the Rails call,
+and 0.63 µs converting the response. Within that Rails call, acquiring
+the lease and raw connection took 12.45 µs, SQLite and JSON took 6.36 µs,
+and releasing the lease took 5.40 µs. The clocks add overhead and the Rails
+call includes the nested timings.
+
+### Matched HTTP results
+
+One pinned Linux ARM64 CPU per server, one keep-alive client on separate
+CPUs, and three two-second samples with rotated target order. The MRI
+comparison used the same prepared Rails route on MRI 4.1.0preview1 + YJIT
+and Puma 8.1.2. The table shows the median of the three samples.
+
+| `GET /posts/1` path | p50 | p95 | Requests/s |
+| --- | ---: | ---: | ---: |
+| Ibis, generated projection over direct Go HTTP | 25 µs | 36 µs | 32,339 |
+| Hand-written Go HTTP control | 25 µs | 36 µs | 32,046 |
+| MRI + YJIT, prepared Rails route | 40 µs | 70 µs | 18,679 |
+| Ibis, typed projection through Rails | 58 µs | 123 µs | 14,436 |
+
+The generated path passed the gate with 37.5% lower p50 and 49% lower p95
+than YJIT. Its latency matched the hand-written Go control. The direct
+paths matched the Rails status, entity headers and body for the canonical
+request, HEAD, encoded and zero-padded IDs, a query string, credential
+headers and missing records. Parsed read responses also matched YJIT.
+All four variants handled writes and had zero timed HTTP errors.
+
 ## MRI + YJIT controls
 
 The controls use the same frozen response with the Rails app called in process,

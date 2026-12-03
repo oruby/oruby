@@ -123,6 +123,37 @@ func TestRequireFromOrbLoadPaths(t *testing.T) {
 	}
 }
 
+func TestLoadMountedAOTFile(t *testing.T) {
+	const name = "config/routes.rb"
+	mrb := Open()
+	defer mrb.Close()
+	orb, err := mrb.MountOrbBytes("routes", buildTestOrb(
+		[]OrbEntry{{Path: name, Kind: orbKindMrb}},
+		[][]byte{{0}},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	orb.RegisterAotFunc(name, func(*MrbState) (Value, error) {
+		runs++
+		return nilValue, nil
+	})
+	path := orb.MountRoot + "/" + name
+	for range 2 {
+		got, err := mrb.Funcall(mrb.TopSelf(), "load", mrb.StrNew(path))
+		if err != nil || got != trueValue {
+			t.Fatalf("load %s = %v, %v, want true", path, got, err)
+		}
+	}
+	if runs != 2 {
+		t.Fatalf("load ran %d times, want 2", runs)
+	}
+	if ok, err := mrb.Require(path); err != nil || !ok || runs != 3 {
+		t.Fatalf("require after load = %v, %v, %d total runs, want true, nil, 3", ok, err, runs)
+	}
+}
+
 // TestOrbFilesystem: OrbStat, OrbReadDir and OrbRelativePath see a mounted
 // bundle as a directory tree, with the directories its entries imply.
 func TestOrbFilesystem(t *testing.T) {

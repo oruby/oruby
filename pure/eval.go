@@ -322,8 +322,8 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		}
 		return mrb.evalStringWithUpper(src, file, line, self, targetClass, upper)
 	}
-	if fn := file; fn != "" && line > 0 {
-		if _, ok := mrb.compiledEvals[AotEvalKey(src, fn, line)]; ok {
+	if file != "" {
+		if _, ok := mrb.compiledEvals[AotEvalKey(src, file, max(line, 1))]; ok {
 			return fallback()
 		}
 	}

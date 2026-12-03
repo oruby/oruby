@@ -65,6 +65,14 @@ func NewPurePool(workers int, boot func(*pure.MrbState) (pure.Value, error)) (*P
 
 // ServeHTTP dispatches r to an available pure.MrbState worker.
 func (p *PurePool) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	p.ServeHTTPWithTimings(rw, r, nil)
+}
+
+// ServeHTTPWithTimings serves one request and records its Rack dispatch phases.
+func (p *PurePool) ServeHTTPWithTimings(rw http.ResponseWriter, r *http.Request, timing *DispatchTimings) {
+	if timing != nil {
+		*timing = DispatchTimings{}
+	}
 	var body []byte
 	if r.Body != nil {
 		var err error
@@ -76,7 +84,7 @@ func (p *PurePool) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	w := <-p.ch
-	resp := dispatchRubyWithState(w.mrb, w.app, w.keys, r, body)
+	resp := dispatchRack(w.mrb, w.app, w.keys, r, body, timing)
 	p.ch <- w
 
 	if resp.err != nil {

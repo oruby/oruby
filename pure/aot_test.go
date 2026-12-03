@@ -398,13 +398,13 @@ func TestAOTCompiledEvals(t *testing.T) {
 SRC = "def hi = [:hi, CX]\nprivate\ndef sec = :s\ndef self.cm = :cm\nCONST_E = 1\n:ret"
 module Outer
   CX = :outer_const
-  R = E.class_eval(SRC, "e.rb", 10)
+  R = E.class_eval(SRC, "e.rb", -1)
 end
 p Outer::R, E.new.hi, E.private_method_defined?(:sec), E.cm, E::CONST_E, E.public_method_defined?(:hi)
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ev, _ := json.Marshal(map[string]any{"src": src, "file": "e.rb", "line": 10})
+	ev, _ := json.Marshal(map[string]any{"src": src, "file": "e.rb", "line": 1})
 	evals := filepath.Join(dir, "evals.jsonl")
 	if err := os.WriteFile(evals, append(ev, '\n'), 0o644); err != nil {
 		t.Fatal(err)
