@@ -816,11 +816,11 @@ func regexEqualMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok {
 		return rt.False
 	}
-	m, err := regexpOf(mrb, self).findErr(s, pos, enc)
+	matched, err := regexpOf(mrb, self).matches(s, pos, enc)
 	if err != nil {
 		return raiseTimeout(mrb, err)
 	}
-	return rt.Bool(m != nil)
+	return rt.Bool(matched)
 }
 
 func regexNamedCaptures(mrb *rt.MrbState, self rt.Value) rt.MrbValue {

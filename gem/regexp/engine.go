@@ -246,6 +246,23 @@ func (r *Regexp) findText(input regexpText, pos int, deadline time.Time) ([]int,
 	return input.sourceMatch(match), err
 }
 
+// matches checks for a match without collecting capture offsets when RE2
+// can answer directly.
+func (r *Regexp) matches(s string, pos int, enc string) (bool, error) {
+	if pos < 0 || pos > len(s) {
+		return false, nil
+	}
+	deadline := r.deadline()
+	input := newRegexpText(s, enc)
+	at := input.engineOffset(pos)
+	eng := r.searchEngine(input.text, at)
+	if re2, ok := eng.(*re2Engine); ok && deadline.IsZero() {
+		return re2.re.MatchString(input.text[at:]), nil
+	}
+	match, err := r.findWith(eng, input.text, at, deadline)
+	return match != nil, err
+}
+
 func (r *Regexp) deadline() time.Time {
 	d := r.timeout
 	if d == 0 {
@@ -346,15 +363,6 @@ func (r *Regexp) findAll(s string, encoding ...string) ([][]int, error) {
 		pos = end + w
 	}
 	return out, nil
-}
-
-func (r *Regexp) matchString(s string) bool {
-	eng := r.searchEngine(s, 0)
-	if re2, ok := eng.(*re2Engine); ok {
-		return re2.re.MatchString(s)
-	}
-	match, err := eng.FindAt(s, 0)
-	return err == nil && match != nil
 }
 
 // re2Engine is the Go regexp (RE2) engine.

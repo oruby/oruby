@@ -1794,3 +1794,43 @@ For the matched runs, activate Rack 3.2.8 before Puma loads and select
 ./pure_rails_api -target http://SERVER:PORT -route 'GET /posts' -c 1 -dur 2s
 ./pure_rails_api -target http://SERVER:PORT -route 'GET /posts' -c 16 -dur 2s
 ```
+
+### Interpreted work on the Rails controller path
+
+A Linux ARM64 profiling build attached the active Ruby bytecode frame's
+method, file, and line to CPU samples. On the pre-encoded `/posts/1`
+controller, the largest labels were `ActionDispatch::Request#controller_class_for`
+(8.7% of all samples), the generated `ActionView::ViewPaths#formats=`
+delegate (5.4%), and the generated `ActionController::Metal#content_type=`
+delegate (4.0%). On the stock route,
+`ActiveRecord::ConnectionAdapters::AbstractAdapter#with_raw_connection`
+was the largest labelled frame at 7.6%.
+
+Labels include the Go and compiled Ruby calls made below the bytecode
+frame. Only 0.01 s of the 0.61 s attributed to `controller_class_for` in
+the pre-encoded run was spent directly in the interpreter loop. Much of
+the work was in inflection, including regular expression predicates.
+Compiling the method body alone cannot remove that downstream work.
+
+`String#match?` and `Regexp#match?` now use a boolean search when the
+selected engine is RE2 and the search has no deadline. Engine selection
+still accounts for offsets, anchors, and the converted subject encoding.
+On the Linux host a matching inflection pattern went from 86.7 ns and
+one 16-byte allocation to 64.7 ns and zero allocations.
+
+Median wall time and allocation counts from three paired uninstrumented
+single-worker runs are below. All rows use the normal controller.
+
+| Mode and route | Before (µs) | Boolean search (µs) | Go allocations |
+| --- | ---: | ---: | ---: |
+| Pre-encoded `/posts/1` | 79.7 | 77.9 | 522 → 518 |
+| Pre-encoded `/posts` | 78.9 | 75.9 | 507 → 503 |
+| Prepared `/posts/1` | 97.2 | 96.9 | 625 → 620 |
+| Prepared `/posts` | 102.5 | 103.6 | 670 → 666 |
+| Stock `/posts/1` | 178.4 | 173.2 | 1,116 → 1,111 |
+| Stock `/posts` | 344.3 | 342.0 | 2,492 → 2,487 |
+
+Allocation reductions were consistent. Timing differences were small
+relative to the variation in these runs. The optimized AOT controller
+passed the HTTP probe for both its `before_action` response header and
+its `process_action.action_controller` notification.

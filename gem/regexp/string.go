@@ -906,20 +906,20 @@ func stringIsMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if exc != nil {
 		return exc
 	}
-	if !matchCheck(mrb, reValue, self) {
+	enc, ok := matchEncoding(mrb, reValue, self)
+	if !ok {
 		return mrb.Exc().Value()
 	}
 	s := mrb.String(self)
-	enc := regexpSubjectEncoding(mrb, self)
 	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		return rt.False
 	}
-	m, err := re.findErr(s, pos, enc)
+	matched, err := re.matches(s, pos, enc)
 	if err != nil {
 		return raiseTimeout(mrb, err)
 	}
-	return mrb.BoolValue(m != nil)
+	return mrb.BoolValue(matched)
 }
 
 func stringMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
