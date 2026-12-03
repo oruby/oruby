@@ -52,7 +52,12 @@ func TestSQLite3PreparedJSONProjection(t *testing.T) {
 	single := mrb.StrNew("SELECT id, title, body FROM posts WHERE id = ?")
 	filtered := mrb.StrNew("SELECT id, title, body FROM posts WHERE id = ? AND title = ?")
 	decode(call(db, "oruby_query_json", list), []any{row})
-	decode(call(db, "oruby_query_first_json", single, pure.IntValue(1)), row)
+	first := call(db, "oruby_query_first_json", single, pure.IntValue(1))
+	decode(first, row)
+	wantJSON := `{"id":1,"title":"café \u003ctag\u003e \"quote\"","body":null}`
+	if first.String() != wantJSON {
+		t.Fatalf("projection JSON bytes = %q, want %q", first.String(), wantJSON)
+	}
 	named := mrb.HashNew()
 	mrb.HashSet(named, mrb.SymbolValue(mrb.Intern("id")), pure.IntValue(1))
 	decode(call(db, "oruby_query_first_json", mrb.StrNew("WITH p AS (SELECT * FROM posts) SELECT id, title, body FROM p WHERE id = :id"), named), row)

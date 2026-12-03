@@ -1632,3 +1632,165 @@ The 20-row prepared projection closes most of the gap to the pure Rails
 dispatch time. The minimal Rack result places the larger remaining cost
 inside the Rails request path exercised by this fixture. The static
 responses are benchmark controls tied to the seeded routes.
+
+### Rails route and controller dispatch
+
+The same pre-encoded `GET /posts/1` response was tested through the
+following paths. These are same-host, single-worker in-process measurements
+in µs from the Rails API fixture.
+
+| Response path | Pure AOT | MRI 4.0.10 + YJIT |
+| --- | ---: | ---: |
+| Minimal Rack on the Go pool | 2.8 | — |
+| Rails route mapped to a Rack callable (`rails-route`) | 11.8 | 3.6 |
+| Controller assigns `response_body` (`rails-body`) | 59.3 | 15.7 |
+| Controller calls `render body:` (`rails-static`) | 66.6 | 18.5 |
+
+The timed controller stages were nested. On pure AOT, instance dispatch
+took about 47 µs, including 41 µs in `process_action`, 18 µs in
+`run_callbacks`, and 11 µs in the call to the action itself. Response
+finalization took about 4 µs. On MRI those stages took 14, 13, 6, 4,
+and 1 µs respectively. The timers include their own call overhead.
+A simpler controller response saved about 7 µs. Getting below that
+controller path calls for optimizing ActionController itself or selecting
+a smaller endpoint contract.
+
+Use `RAILS_BENCH_MODE=projection-endpoint` to mount the two existing
+prepared projections as Rack callables on Rails' normal journey router.
+The endpoint uses the decoded Rails path ID and the Active Record lease.
+HEAD, unsupported IDs, and missing rows use the original controller.
+POST remains on its original route. Successful endpoint reads use a
+fixed JSON response and skip ActionController callbacks, middleware
+attached to the controller, and controller instrumentation. Use
+`projection` for the rendering controller or `projection-body` for the
+direct-body controller when those hooks are part of the route contract.
+
+On the rebuilt pure benchmark, the prepared controller took 90.3 µs for
+`/posts/1` and 95.2 µs for `/posts`. The prepared Rails endpoints took
+28.8 µs and 39.9 µs respectively in paired single-worker runs. Stock
+Rails on MRI + YJIT took 32.7 µs and 64.6 µs on the same host. Go
+allocations fell from 743 to 281 and from 902 to 456. In the HTTP smoke,
+the endpoint matched stock payloads for the seeded routes and decoded IDs,
+matched stock behavior on HEAD and missing records, saw a new post created
+through the normal controller, and completed 80 concurrent reads.
+
+### Matched Linux prepared-projection benchmark
+
+The Rails API fixture runs the same prepared SQL, integer binds, connection
+lease, Journey route, and JSON fields on ORuby and MRI. MRI prepares the two
+queries on each leased SQLite connection and serializes the rows with
+`JSON.generate`. ORuby uses the Go SQLite adapter and emits JSON directly
+from the scanned columns. Each run starts with a fresh SQLite database and
+20 identical posts. The SQLite libraries were 3.39.4 for ORuby and 3.40.1
+for MRI. The stock controls use `Post.find` or materialize up to
+20 Active Record objects. The fixture's `/health` checks Rails dispatch.
+The older Rails Docker example has a separate `SELECT 42` health route.
+
+The initial HTTP comparison used Linux ARM64 under Docker Desktop, Go 1.27.4,
+MRI 4.1.0preview1, Puma 8.1.4, Rails 8.1.4.1, and Rack 3.2.8. The servers
+had one pinned vCPU and one worker, or four pinned vCPUs and four workers.
+Each Puma worker ran one request thread. The Go load client ran on separate
+vCPUs, reused HTTP connections, and warmed each route for one second.
+Values are medians across three two-second samples. The allocation
+measurements below use separate in-process runs.
+
+| Mode | One worker, `/posts/1` p50 / p95 (µs) | One worker, `/posts` p50 / p95 (µs) | Four workers, `/posts/1` req/s | Four workers, `/posts` req/s |
+| --- | ---: | ---: | ---: | ---: |
+| Pure AOT, stock | 216 / 432 | 363 / 1,116 | 17,079 | 9,179 |
+| MRI, stock | 216 / 329 | 303 / 435 | 12,037 | 8,957 |
+| MRI + YJIT, stock | 98 / 196 | 133 / 245 | 26,279 | 19,200 |
+| Pure AOT, prepared endpoint | 62 / 143 | 84 / 203 | 50,440 | 42,227 |
+| MRI, prepared endpoint | 102 / 205 | 111 / 307 | 26,051 | 25,428 |
+| MRI + YJIT, prepared endpoint | 53 / 153 | 63 / 166 | 43,547 | 38,452 |
+
+The 4-worker runs used 16 concurrent clients. The prepared endpoint gave
+pure AOT 16% higher throughput on `/posts/1` and 10% higher throughput
+on `/posts` against MRI + YJIT in this pass. The corresponding p95s were
+847 vs 824 µs and 975 vs 921 µs. With one worker the YJIT endpoint had
+lower p50 on both routes. The stock controller still trails YJIT on both
+routes. Boot to the first HTTP response was about 0.45 s with one pure
+endpoint worker and 0.65 s with one Puma/YJIT worker. Both measurements
+include Docker exec, schema seeding, and readiness polling.
+
+The Go projection encoder now appends integers, nulls, and unescaped ASCII
+strings directly to the response buffer. Other strings retain the existing
+`encoding/json` escapes. In a paired in-process rerun the 20-row endpoint
+went from 456 to 330 Go allocations per request and from 62.5 to 52.0 µs.
+The prepared controller made the same 126 fewer allocations (796 to 670).
+The controller list improved in that run and the row did not. A separate
+MRI + YJIT in-process run allocated 70 Ruby objects for the row endpoint
+and 235 for the list. The request harness and what each runtime counts as
+an allocation differ.
+
+The HTTP repeat with the scalar encoder compared three builds on the same
+prepared route. The four-worker latency includes queuing at concurrency 16.
+
+| Endpoint | One worker, `/posts/1` p50 / p95 (µs) | One worker, `/posts` p50 / p95 (µs) | Four workers, `/posts/1` req/s and p95 (µs) | Four workers, `/posts` req/s and p95 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Pure AOT, before encoding change | 68 / 178 | 101 / 232 | 28,877 / 1,580 | 27,532 / 1,626 |
+| Pure AOT, scalar encoder | 68 / 185 | 80 / 198 | 36,962 / 1,191 | 30,502 / 1,512 |
+| MRI + YJIT | 51 / 151 | 61 / 151 | 30,119 / 1,200 | 28,538 / 1,210 |
+
+Absolute HTTP rates varied between passes under Docker Desktop. Both
+passes found lower one-worker median latency with YJIT and higher
+four-worker median throughput for the fastest pure build on both routes.
+On the optimized build the four-worker list tail was still higher than
+YJIT's.
+
+The pre-encoded controller profile showed `vmExec` on 42% of sampled CPU
+stacks, with 5% spent directly in it. A per-site cache for general AOT sends
+and recompilation of 249 additional Linux-recorded eval sites each failed
+to give a repeatable controller improvement across both routes. The
+controller did not meet the 15 µs reduction target. For a general Rails
+speedup, the next measurement should identify exactly which interpreted
+methods the controller calls on each request, then target the hottest ones
+and measure callback and notification parity.
+
+The optimized binary is 78.5 MB stripped. The smoke-tested Debian-based
+prototype image (`oruby-projection:pure-bench`) is 286.7 MB as reported
+by Docker. It includes the 22.7 MB stripped
+`orubyc` eval helper and the Rails sources used by the loader. The VM and
+controller execute in Go. SQLite still calls C, and the benchmark exits
+during schema setup if the eval helper is absent. The image is a prototype
+for the Rails request path. A cgo-free deployment and compiler-free boot
+are separate gates.
+
+HTTP parity covered status and JSON for seed rows and lists, leading zeros,
+an encoded digit, and a format suffix. It also covered HEAD, invalid and
+out-of-range IDs, missing rows, a POST containing Unicode and escaped
+characters, reads following that write, and concurrent reads. JSON was
+compared after decoding, since the serializers can escape the same
+characters differently. A separate AOT HTTP probe observed a
+`before_action` header and a `process_action.action_controller` event on
+the direct-body controller. The Rack callable left both absent on a
+successful projected read. The CLI RubySpec regression check used the same
+local suite checkout and showed the same two failures and six errors in
+34,718 examples before and after. That is a gate for the existing CLI.
+Pure interpreter and AOT program tests use the suite under `pure/`.
+
+The existing ORB and hybrid images were also smoke-tested separately
+against their original in-process Rails benchmark. That fixture seeds
+50 posts and five comments per post and exercises ERB in addition to
+JSON. A 200-request sample produced these averages. The benchmark
+checked the response and ran 50 warm-up requests per route.
+
+| Runtime | `/health` (µs) | `/posts.json` (µs) | `/posts` ERB (µs) |
+| --- | ---: | ---: | ---: |
+| ORB | 398 | 4,753 | 15,409 |
+| Hybrid AOT, project only | 712 | 7,714 | 23,367 |
+| Hybrid AOT, full | 561 | 6,740 | 29,259 |
+| MRI | 74 | 311 | 1,744 |
+| MRI + YJIT | 124 | 296 | 2,153 |
+
+The HTTP driver accepts `-target` and reports p50, p95, p99, request counts,
+and errors. For example, run the pure binary with
+`RAILS_BENCH_MODE=projection-endpoint`, `-aot`, `-workers 1`, and
+`-addr :8080`. Run the same `ruby/config.ru` in Puma with
+`RAILS_BENCH_MODE=projection-endpoint` and a fresh `RAILS_BENCH_DB`.
+For the matched runs, activate Rack 3.2.8 before Puma loads and select
+`--yjit` or `--disable-yjit` on Ruby. Use the same client for each server.
+
+```sh
+./pure_rails_api -target http://SERVER:PORT -route 'GET /posts' -c 1 -dur 2s
+./pure_rails_api -target http://SERVER:PORT -route 'GET /posts' -c 16 -dur 2s
+```

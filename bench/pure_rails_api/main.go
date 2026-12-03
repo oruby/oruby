@@ -333,14 +333,15 @@ func benchRoute(baseURL, method, path string, conc int, dur time.Duration, cpuPr
 		merged = append(merged, l...)
 	}
 	sort.Slice(merged, func(i, j int) bool { return merged[i] < merged[j] })
-	p50, p99 := int64(0), int64(0)
+	p50, p95, p99 := int64(0), int64(0), int64(0)
 	if len(merged) > 0 {
 		p50 = merged[len(merged)*50/100]
+		p95 = merged[len(merged)*95/100]
 		p99 = merged[len(merged)*99/100]
 	}
 	n := total.Load()
-	fmt.Printf("%-4s %-14s c=%-2d: %7d reqs in %s (%9.1f req/s) | p50=%5dus p99=%6dus | err=%d\n",
-		method, path, conc, n, elapsed.Round(time.Millisecond), float64(n)/elapsed.Seconds(), p50, p99, errs.Load())
+	fmt.Printf("%-4s %-14s c=%-2d: %7d reqs in %s (%9.1f req/s) | p50=%5dus p95=%5dus p99=%6dus | err=%d\n",
+		method, path, conc, n, elapsed.Round(time.Millisecond), float64(n)/elapsed.Seconds(), p50, p95, p99, errs.Load())
 }
 
 // recordEvals (BENCH_RECORD_EVALS=file) appends every distinct string eval

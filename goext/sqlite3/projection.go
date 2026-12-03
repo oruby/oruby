@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -118,7 +119,7 @@ func projectionJSON(rows *sql.Rows, first bool) ([]byte, error) {
 			return nil, fmt.Errorf("duplicate JSON column %q", column)
 		}
 		seen[column] = true
-		keys[i], _ = json.Marshal(column)
+		keys[i] = appendProjectionString(nil, column)
 	}
 	values := make([]any, len(keys))
 	dest := make([]any, len(keys))
@@ -146,6 +147,12 @@ func projectionJSON(rows *sql.Rows, first bool) ([]byte, error) {
 			switch value := value.(type) {
 			case []byte:
 				return nil, fmt.Errorf("JSON column %q is binary", columns[i])
+			case nil:
+				body = append(body, "null"...)
+			case int64:
+				body = strconv.AppendInt(body, value, 10)
+			case string:
+				body = appendProjectionString(body, value)
 			case bool:
 				if value {
 					body = append(body, '1')
@@ -169,4 +176,19 @@ func projectionJSON(rows *sql.Rows, first bool) ([]byte, error) {
 		body = append(body, ']')
 	}
 	return body, rows.Err()
+}
+
+func appendProjectionString(dst []byte, s string) []byte {
+	// The common unescaped ASCII case can go straight into the response
+	// buffer. Marshal preserves the projection's existing escaping rules.
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c < ' ', c >= 0x7f, c == '"', c == '\\', c == '<', c == '>', c == '&':
+			encoded, _ := json.Marshal(s)
+			return append(dst, encoded...)
+		}
+	}
+	dst = append(dst, '"')
+	dst = append(dst, s...)
+	return append(dst, '"')
 }
