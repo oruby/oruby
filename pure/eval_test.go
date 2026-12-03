@@ -1,11 +1,72 @@
 package pure
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 )
+
+func TestEvalGeneratorsSeeStableInstanceMethods(t *testing.T) {
+	for range 2 {
+		mrb := Open()
+		t.Cleanup(mrb.Close)
+		mod := mrb.DefineModule("EvalMethodOrder")
+		for _, name := range []string{"zulu", "beta", "alpha"} {
+			mod.DefineMethodV(name, func(*MrbState, Value) Value { return nilValue }, ArgsNone())
+		}
+		for range 16 {
+			value, err := mrb.Funcall(mod.Value(), "public_instance_methods", falseValue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			methods := RArraySlice(value)
+			if len(methods) != 3 || mrb.Name(methods[0].Sym()) != "alpha" ||
+				mrb.Name(methods[1].Sym()) != "beta" || mrb.Name(methods[2].Sym()) != "zulu" {
+				t.Fatalf("public_instance_methods(false) = %v", methods)
+			}
+		}
+	}
+}
+
+func TestReadEvalCache(t *testing.T) {
+	orubyc := filepath.Join("..", "bin", "orubyc")
+	if _, err := os.Stat(orubyc); err != nil {
+		t.Skipf("bin/orubyc not built: %v", err)
+	}
+	const script = `def assigned; x = 10; eval("x += 5"); x; end; assigned`
+	run := func(compiler EvalCompiler) {
+		t.Helper()
+		mrb := Open()
+		defer mrb.Close()
+		mrb.SetEvalCompiler(compiler)
+		got, err := mrb.EvalString(script, "cached.rb", 1, mrb.TopSelf(), nil)
+		if err != nil || got.Int() != 15 {
+			t.Fatalf("scoped eval = %v, %v, want 15", got, err)
+		}
+	}
+	sub := NewSubprocessEvalCompiler(orubyc)
+	run(sub)
+	var buffer bytes.Buffer
+	if err := sub.WriteCache(&buffer); err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cache, err := ReadEvalCache(&buffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(cache)
+	if _, err := cache.Compile(script, "cached.rb", 2); err == nil {
+		t.Fatal("expected a cache miss at a different line")
+	}
+	if _, err := cache.CompileWithLocals(script, "cached.rb", 1, [][]string{{"other"}}); err == nil {
+		t.Fatal("expected a cache miss with different lexical locals")
+	}
+}
 
 type countingEvalCompiler struct {
 	inner EvalCompiler
@@ -158,5 +219,40 @@ func TestEvalReadsAndWritesCallerLocals(t *testing.T) {
 	}
 	if v.Int() != 42 {
 		t.Fatalf("got %v, want 42", v)
+	}
+}
+
+// TestClassEvalSeesCallerLocals: class_eval and instance_eval of a string
+// read and update the calling method's locals, define into the target class,
+// and run Faraday's memoized pattern, as MRI 4.1: [6, 10, 11, 8, 7, 3].
+func TestClassEvalSeesCallerLocals(t *testing.T) {
+	orubyc := filepath.Join("..", "bin", "orubyc")
+	if _, err := os.Stat(orubyc); err != nil {
+		t.Skipf("bin/orubyc not built: %v", err)
+	}
+	sub := NewSubprocessEvalCompiler(orubyc)
+	defer sub.Close()
+	mrb := Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(sub)
+	v, err := mrb.EvalString(`def m(key) = Class.new.class_eval("key + 1")
+def n(key) = Object.new.instance_eval("key * 2")
+def o(v); Class.new.class_eval("v = v + 10"); v; end
+class Opts < Struct
+  def self.memoized(key)
+    class_eval <<-RUBY, __FILE__, __LINE__ + 1
+      remove_method(key) if method_defined?(key, false)
+      def #{key}() self[:#{key}] * 2; end
+    RUBY
+  end
+end
+P = Opts.new(:a)
+P.memoized(:a)
+c = Class.new
+c.class_eval("def x = 7; K = 3")
+[m(5), n(5), o(1), P.new(4).a, c.new.x, c::K].inspect
+`, "ce.rb", 1, mrb.TopSelf(), nil)
+	if err != nil || mrb.String(v) != "[6, 10, 11, 8, 7, 3]" {
+		t.Fatalf("got %v, %v", mrb.String(v), err)
 	}
 }

@@ -434,6 +434,25 @@ func initMonitorGem(mrb *MrbState) any {
 	mrb.AliasMethod(mixin, mrb.Intern("synchronize"), mrb.Intern("mon_synchronize"))
 	mixin.DefineMethodV("mon_owned?", monOwned, ArgsNone())
 	mixin.DefineMethodV("new_cond", newCond, ArgsNone())
+	mixin.DefineMethodV("mon_locked?", monOwned, ArgsNone())
+	mrb.AliasMethod(mixin, mrb.Intern("try_mon_enter"), mrb.Intern("mon_try_enter"))
+	// private, as MRI's: mon_initialize sets the monitor up (here it starts a
+	// fresh one; it is also made on first use), mon_check_owner raises
+	// ThreadError unless the current thread holds it
+	mrb.DefineMethodRaw(mixin, mrb.Intern("mon_initialize"), Method{Func: func(mrb *MrbState, self Value) Value {
+		if self.Type() == MrbTTCData {
+			mrb.DataSetInterface(self, &pureMonitor{})
+		} else {
+			_ = mrb.SetIV(self, "@__mon_data", mrb.DataWrapInterface(monCls, &pureMonitor{}).Value())
+		}
+		return nilValue
+	}, Aspec: ArgsNone(), Vis: VisPrivate})
+	mrb.DefineMethodRaw(mixin, mrb.Intern("mon_check_owner"), Method{Func: func(mrb *MrbState, self Value) Value {
+		if getMon(mrb, self).depth <= 0 {
+			return mrb.Raise(mrb.constGetOpt(mrb.objectClass, mrb.Intern("ThreadError")).Class(), "current thread not owner")
+		}
+		return nilValue
+	}, Aspec: ArgsNone(), Vis: VisPrivate})
 
 	monCls.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
 		mrb.DataSetInterface(self, &pureMonitor{})

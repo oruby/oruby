@@ -53,27 +53,51 @@ func EvalKey(src, file string, line int) uint64 {
 	return h
 }
 
+// compileSource compiles Ruby source to an irep with oruby's rewrites, as
+// the interpreter's loader does. When code generation fails it parses once
+// more without the per-literal rewrites (frozen literals, cached regexp
+// literals): huge generated tables (aws-sdk endpoint rules, marcel's MIME
+// tables) overflow mruby's 16-bit jump offsets with them. compile.go's
+// LoadString makes the same retry. line 0 keeps the parser's first line.
+func (r *DependencyResolver) compileSource(src, filename string, line int) (oruby.MrbIrep, error) {
+	compile := func(opts *oruby.PreprocessOptions) (oruby.MrbIrep, error) {
+		cxt := r.mrb.MrbCcontextNew()
+		defer cxt.Free()
+		cxt.SetNoExec(true)
+		cxt.Filename(filename)
+		if line > 0 {
+			cxt.SetLineNo(line)
+		}
+		parser, err := r.mrb.ParseStringWith(src, cxt, opts)
+		if err != nil {
+			return oruby.MrbIrep{}, fmt.Errorf("parsing: %w", err)
+		}
+		defer parser.Free()
+		proc, err := r.mrb.GenerateCode(parser)
+		if err != nil {
+			r.mrb.ExcClear()
+			return oruby.MrbIrep{}, fmt.Errorf("generating bytecode: %w", err)
+		}
+		return proc.IRep(), nil
+	}
+	irep, err := compile(nil)
+	if err == nil || strings.HasPrefix(err.Error(), "parsing:") {
+		return irep, err
+	}
+	if fb, err2 := compile(&oruby.PreprocessOptions{NoRegexpLiterals: true, NoFrozenLiterals: true}); err2 == nil {
+		return fb, nil
+	}
+	return irep, err
+}
+
 // resolveEval compiles one recorded eval as a module of its own, with its
 // file name and starting line; one that needs the VM is not compiled (the
 // runtime then evaluates the source as before).
 func (r *DependencyResolver) resolveEval(ev EvalSource, idx int) (*ModuleUnit, error) {
-	cxt := r.mrb.MrbCcontextNew()
-	defer cxt.Free()
-	cxt.SetNoExec(true)
-	cxt.Filename(ev.File)
-	if ev.Line > 0 {
-		cxt.SetLineNo(ev.Line)
-	}
-	parser, err := r.mrb.ParseString(ev.Src, cxt)
+	irep, err := r.compileSource(ev.Src, ev.File, ev.Line)
 	if err != nil {
-		return nil, fmt.Errorf("parsing eval at %s:%d: %w", ev.File, ev.Line, err)
+		return nil, fmt.Errorf("eval at %s:%d: %w", ev.File, ev.Line, err)
 	}
-	defer parser.Free()
-	proc, err := r.mrb.GenerateCode(parser)
-	if err != nil {
-		return nil, fmt.Errorf("generating bytecode for eval at %s:%d: %w", ev.File, ev.Line, err)
-	}
-	irep := proc.IRep()
 	unit, err := (&Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}).Decode(irep)
 	if err != nil {
 		return nil, fmt.Errorf("decoding eval at %s:%d: %w", ev.File, ev.Line, err)
@@ -215,22 +239,10 @@ func (r *DependencyResolver) resolveRecursive(absPath, rootDir string, list *[]*
 		// Compile this file to IRep, with oruby's source rewrites (as the
 		// interpreter's eval compiler does, for pure too: one Regexp per
 		// literal site, frozen_string_literal, ...)
-		cxt := r.mrb.MrbCcontextNew()
-		defer cxt.Free()
-		cxt.SetNoExec(true)
-		cxt.Filename(absPath)
-
-		parser, err := r.mrb.ParseString(string(content), cxt)
+		irep, err = r.compileSource(string(content), absPath, 0)
 		if err != nil {
-			return fmt.Errorf("parsing %s: %w", absPath, err)
+			return fmt.Errorf("%s: %w", absPath, err)
 		}
-		defer parser.Free()
-
-		proc, err := r.mrb.GenerateCode(parser)
-		if err != nil {
-			return fmt.Errorf("generating bytecode for %s: %w", absPath, err)
-		}
-		irep = proc.IRep()
 	}
 
 	decoder := &Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}
@@ -378,21 +390,10 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 				return fmt.Errorf("reading bytecode for %s in %s: %w", e.Path, absOrbPath, err)
 			}
 		} else {
-			cxt := r.mrb.MrbCcontextNew()
-			cxt.SetNoExec(true)
-			cxt.Filename(virtualPath)
-			parser, perr := r.mrb.ParseString(string(payload), cxt)
-			if perr != nil {
-				cxt.Free()
-				return fmt.Errorf("parsing %s in %s: %w", e.Path, absOrbPath, perr)
+			irep, err = r.compileSource(string(payload), virtualPath, 0)
+			if err != nil {
+				return fmt.Errorf("%s in %s: %w", e.Path, absOrbPath, err)
 			}
-			proc, gerr := r.mrb.GenerateCode(parser)
-			parser.Free()
-			cxt.Free()
-			if gerr != nil {
-				return fmt.Errorf("generating bytecode for %s in %s: %w", e.Path, absOrbPath, gerr)
-			}
-			irep = proc.IRep()
 		}
 
 		unit, err := decoder.Decode(irep)

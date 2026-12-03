@@ -3,7 +3,10 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
@@ -18,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/oruby/oruby/gem/rack"
@@ -73,12 +78,15 @@ end
 def gem(*); true; end
 `
 
+const railsErubiGem = "erubi-1.13.1"
+
 var railsGemLibs = []string{
 	"activesupport-8.1.4.1",
 	"activemodel-8.1.4.1",
 	"activerecord-8.1.4.1",
 	"actionpack-8.1.4.1",
 	"actionview-8.1.4.1",
+	railsErubiGem,
 	"rack-3.2.8",
 	"rack-session-2.1.2",
 	"rack-test-2.3.0",
@@ -98,6 +106,8 @@ func resolveLoadPaths(gemsDir string) ([]string, error) {
 		lib := filepath.Join(gemsDir, g, "lib")
 		if _, err := os.Stat(lib); err == nil {
 			loadPaths = append(loadPaths, lib)
+		} else if g == railsErubiGem {
+			return nil, fmt.Errorf("Rails ERB needs %s: %w", g, err)
 		}
 	}
 	if len(loadPaths) < 6 {
@@ -202,44 +212,86 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 	}, pure.ArgsReq(1))
 }
 
-func initSchema(comp pure.EvalCompiler, loadPaths []string, dbPath string) error {
-	mrb := pure.Open()
-	defer mrb.Close()
-	mrb.SetEvalCompiler(comp)
-	setupARPureLoader(mrb, loadPaths)
-
-	schemaScript := railsAPIPrelude + fmt.Sprintf(`
-require "active_support"
-require "active_support/core_ext/object/blank"
-require "active_model"
-require "active_record"
-
-ActiveRecord::Base.logger = nil
-ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: %q, pool: 32, timeout: 5000)
-ActiveRecord::Schema.define do
-  create_table :posts do |t|
-    t.string :title, null: false
-    t.text :body
-    t.timestamps
-  end
-end
-
-class Post < ActiveRecord::Base
-end
-
-20.times do |i|
-  Post.create!(title: "seed-#{i}", body: "hello-#{i}")
-end
-`, dbPath)
-
-	if _, err := mrb.EvalString(schemaScript, "rails_schema.rb", 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
-		if re, ok := err.(*pure.RubyError); ok {
-			bt := mrb.Call(re.Exception(), "backtrace")
-			return fmt.Errorf("%w\nbacktrace: %s", err, mrb.Call(bt, "inspect").String())
-		}
+// seedFixture creates the benchmark database directly. A deployed process
+// can instead start with a database provisioned by Rails migrations.
+func seedFixture(path string) error {
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
 		return err
 	}
-	return nil
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE posts (
+		id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+		title varchar NOT NULL,
+		body text,
+		created_at datetime(6) NOT NULL,
+		updated_at datetime(6) NOT NULL
+	)`); err != nil {
+		return err
+	}
+	timestamp := time.Now().UTC().Format("2006-01-02 15:04:05.000000")
+	for i := 0; i < 20; i++ {
+		if _, err := tx.Exec("INSERT INTO posts (title, body, created_at, updated_at) VALUES (?, ?, ?, ?)",
+			fmt.Sprintf("seed-%d", i), fmt.Sprintf("hello-%d", i), timestamp, timestamp); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func writeEvalCache(path string, compiler *pure.SubprocessEvalCompiler) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".eval-cache-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	writeErr := compiler.WriteCache(tmp)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func restoreEvalCache(path string, compiler *pure.SubprocessEvalCompiler) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return compiler.RestoreCache(f)
+}
+
+func serveTraining(addr string, handler http.Handler) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	server := &http.Server{Addr: addr, Handler: handler}
+	stopped := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		stopped <- server.Shutdown(drain)
+	}()
+	err := server.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		return <-stopped
+	}
+	return err
 }
 
 func benchRoute(baseURL, method, path string, conc int, dur time.Duration, cpuProf, memProf string) {
@@ -375,9 +427,6 @@ func recordEvals(path string) {
 // from source (with -aot: those the compiled bundle does not cover).
 var traceLoad = os.Getenv("BENCH_TRACE_LOAD") != ""
 
-// lastErrBody is the body of the last error response of benchInproc.
-var lastErrBody []byte
-
 // aotBoot runs the AOT-compiled app.rb bundle (main_aot.go, -tags railsaot).
 var aotBoot func(*pure.MrbState) (pure.Value, error)
 
@@ -404,7 +453,7 @@ func (w *codeWriter) WriteHeader(code int) { w.code = code }
 // loopback HTTP). It reports req/s, wall time per request per goroutine and
 // allocations per request.
 func benchInproc(h http.Handler, method, path string, conc int, dur time.Duration, cpuProf, memProf string) {
-	doReq := func() int {
+	doReq := func() (int, []byte) {
 		var body io.Reader
 		if method == "POST" {
 			body = strings.NewReader(`{"title":"bench","body":"hello"}`)
@@ -421,12 +470,11 @@ func benchInproc(h http.Handler, method, path string, conc int, dur time.Duratio
 		}
 		rec := &codeWriter{h: http.Header{}, code: http.StatusOK}
 		h.ServeHTTP(rec, req)
-		lastErrBody = rec.errb
-		return rec.code
+		return rec.code, rec.errb
 	}
 	for i := 0; i < 200; i++ {
-		if code := doReq(); code >= 400 {
-			log.Fatalf("warmup %s %s: status=%d\n%s", method, path, code, lastErrBody)
+		if code, errBody := doReq(); code >= 400 {
+			log.Fatalf("warmup %s %s: status=%d\n%s", method, path, code, errBody)
 		}
 	}
 	if cpuProf != "" {
@@ -461,7 +509,7 @@ func benchInproc(h http.Handler, method, path string, conc int, dur time.Duratio
 		go func() {
 			defer wg.Done()
 			for time.Now().Before(stopAt) {
-				if doReq() >= 400 {
+				if code, _ := doReq(); code >= 400 {
 					errs.Add(1)
 					continue
 				}
@@ -505,6 +553,7 @@ func runInprocSuite(h http.Handler, dur time.Duration, routeFilter string, concF
 		{"GET", "/health"},
 		{"GET", "/posts"},
 		{"GET", "/posts/1"},
+		{"GET", "/posts_html"},
 		{"POST", "/posts"},
 	}
 	concs := []int{1, 8}
@@ -527,6 +576,7 @@ func runBenchSuite(base string, dur time.Duration, routeFilter string, concFilte
 		{"GET", "/health"},
 		{"GET", "/posts"},
 		{"GET", "/posts/1"},
+		{"GET", "/posts_html"},
 		{"POST", "/posts"},
 	}
 	concs := []int{1, 8, 32}
@@ -552,7 +602,10 @@ func main() {
 	target := flag.String("target", "", "run HTTP benchmark against an external target URL (e.g. http://127.0.0.1:9299)")
 	workers := flag.Int("workers", runtime.GOMAXPROCS(0), "number of pooled pure.MrbState workers")
 	dur := flag.Duration("dur", 1500*time.Millisecond, "duration per route/concurrency level")
-	orubyc := flag.String("orubyc", "../../bin/orubyc", "path to orubyc compiler")
+	orubyc := flag.String("orubyc", "../../bin/orubyc", "path to orubyc compiler used during development and training")
+	evalCache := flag.String("eval-cache", "", "load precompiled eval bytecode and run without orubyc")
+	recordCache := flag.String("record-eval-cache", "", "extend the eval cache on completion or graceful server shutdown")
+	database := flag.String("db", "", "use a provisioned SQLite database instead of a temporary fixture")
 	gemsDir := flag.String("gems-dir", defaultGemsDir, "path to Rails 8.1 gems directory")
 	appPath := flag.String("app", "ruby/app.rb", "path to shared Rails app.rb")
 	addr := flag.String("addr", ":8080", "listen address")
@@ -581,22 +634,53 @@ func main() {
 	}
 	absAppPath, _ := filepath.Abs(*appPath)
 
-	tmpDir, err := os.MkdirTemp("", "pure-rails-api-*")
-	if err != nil {
-		log.Fatal(err)
+	if *recordCache != "" && *evalCache != "" {
+		log.Fatal("-record-eval-cache cannot be combined with -eval-cache")
 	}
-	defer os.RemoveAll(tmpDir)
-	dbPath := filepath.Join(tmpDir, "rails_api.sqlite3")
-	if err := os.Setenv("RAILS_BENCH_DB", dbPath); err != nil {
-		log.Fatal(err)
+	var comp pure.EvalCompiler
+	if *evalCache != "" {
+		cache, err := os.Open(*evalCache)
+		if err != nil {
+			log.Fatal(err)
+		}
+		comp, err = pure.ReadEvalCache(cache)
+		_ = cache.Close()
+		if err != nil {
+			log.Fatal(err)
+		}
+	} else {
+		subprocess := pure.NewSubprocessEvalCompiler(*orubyc)
+		defer subprocess.Close()
+		comp = subprocess
+		if *recordCache != "" {
+			if err := restoreEvalCache(*recordCache, subprocess); err != nil {
+				log.Fatalf("restore eval cache: %v", err)
+			}
+			defer func() {
+				if err := writeEvalCache(*recordCache, subprocess); err != nil {
+					log.Fatalf("write eval cache: %v", err)
+				}
+			}()
+		}
 	}
-
-	comp := pure.NewSubprocessEvalCompiler(*orubyc)
-	defer comp.Close()
 
 	tBoot := time.Now()
-	if err := initSchema(comp, loadPaths, dbPath); err != nil {
-		log.Fatalf("initSchema: %v", err)
+	dbPath := *database
+	if dbPath == "" {
+		tmpDir, err := os.MkdirTemp("", "pure-rails-api-*")
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer os.RemoveAll(tmpDir)
+		dbPath = filepath.Join(tmpDir, "rails_api.sqlite3")
+		if err := seedFixture(dbPath); err != nil {
+			log.Fatalf("seed fixture: %v", err)
+		}
+	} else if _, err := os.Stat(dbPath); err != nil {
+		log.Fatalf("open provisioned database: %v", err)
+	}
+	if err := os.Setenv("RAILS_BENCH_DB", dbPath); err != nil {
+		log.Fatal(err)
 	}
 
 	if p := os.Getenv("BENCH_RECORD_EVALS"); p != "" {
@@ -658,5 +742,11 @@ func main() {
 	}
 
 	log.Printf("listening on %s with %d pure.MrbState workers (boot=%s)", *addr, *workers, bootElapsed.Round(time.Millisecond))
+	if *recordCache != "" {
+		if err := serveTraining(*addr, pool); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	log.Fatal(http.ListenAndServe(*addr, pool))
 }

@@ -1,12 +1,14 @@
+//go:build !oruby_pure
+
 package bcrypt_pbkdf_test
 
 import (
 	"testing"
 
 	"github.com/oruby/oruby"
-	_ "github.com/oruby/oruby/goext/bcrypt_pbkdf"
 	_ "github.com/oruby/oruby/gem/core_ext"
 	_ "github.com/oruby/oruby/gem/load"
+	_ "github.com/oruby/oruby/goext/bcrypt_pbkdf"
 )
 
 func TestBCryptPbkdfVectors(t *testing.T) {

@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package ed25519_test
 
 import (
@@ -5,8 +7,8 @@ import (
 
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/goext/ed25519"
 	_ "github.com/oruby/oruby/gem/load"
+	_ "github.com/oruby/oruby/goext/ed25519"
 )
 
 func TestEd25519(t *testing.T) {

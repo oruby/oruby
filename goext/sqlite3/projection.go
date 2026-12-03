@@ -10,13 +10,14 @@ import (
 	"strings"
 	"unicode"
 
-	gosqlite3 "github.com/mattn/go-sqlite3"
 	rt "github.com/oruby/oruby/rt"
 )
 
 // The connection owns its prepared statements. Uncached shapes are closed
 // after use, so inputs with many distinct SQL strings cannot grow the cache.
 const projectionCacheLimit = 16
+
+var errProjectionWrite = errors.New("JSON projection requires a read-only statement")
 
 func (d *sqliteDB) prepareProjection(ctx context.Context, query string) (*sql.Stmt, bool, error) {
 	if stmt := d.projections[query]; stmt != nil {
@@ -31,17 +32,7 @@ func (d *sqliteDB) prepareProjection(ctx context.Context, query string) (*sql.St
 	if !strings.EqualFold(keyword, "SELECT") && !strings.EqualFold(keyword, "WITH") {
 		return nil, false, errors.New("JSON projection requires SELECT or WITH")
 	}
-	if err := d.conn.Raw(func(conn any) error {
-		stmt, err := conn.(*gosqlite3.SQLiteConn).PrepareContext(ctx, query)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		if !stmt.(*gosqlite3.SQLiteStmt).Readonly() {
-			return errors.New("JSON projection requires a read-only statement")
-		}
-		return nil
-	}); err != nil {
+	if err := requireReadOnlySQLite(ctx, d.conn, query); err != nil {
 		return nil, false, err
 	}
 	stmt, err := d.conn.PrepareContext(ctx, query)

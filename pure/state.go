@@ -19,6 +19,17 @@ type MrbState struct {
 	*SymbolTable
 	mu   sync.Mutex
 	orbs []*OrbFile
+	// orbSourcePaths maps the file name a mounted bundle's code was compiled
+	// under (relative) to its virtual path, for absolute_path, __dir__ and
+	// require_relative (cgo: Kernel's @__oruby_source_paths)
+	orbSourcePaths map[string]string
+	// autoloading are the autoloads whose file is loading (triggerAutoload)
+	autoloading map[autoloadKey]bool
+	// atExit are the at_exit handlers, in registration order (exit.go)
+	atExit []Value
+	// constLocs are where constants were set from Ruby code (or autoloaded
+	// from), for Module#const_source_location
+	constLocs map[*RClass]map[MrbSym]srcLoc
 
 	c, rootC *Context
 	exc      *RBasic // pending exception or RBreak
@@ -41,6 +52,7 @@ type MrbState struct {
 	moduleClass      *RClass
 	classClass       *RClass
 	procClass        *RClass
+	bindingClass     *RClass
 	stringClass      *RClass
 	arrayClass       *RClass
 	hashClass        *RClass
@@ -248,10 +260,6 @@ func (mrb *MrbState) SetStdout(w io.Writer) { mrb.Stdout = w }
 // MrbOpen is Open, under the cgo package's name.
 func MrbOpen() *MrbState { return Open() }
 
-// FinishProgram ends a program that ran to its end and returns the exit
-// status (0; this runtime has no at_exit handlers yet).
-func (mrb *MrbState) FinishProgram(prog string) int { return 0 }
-
 // ReportException prints the exception that ended a program, as `ruby`
 // does, and returns the exit status.
 func (mrb *MrbState) ReportException(prog string, err error) (code int, done bool) {
@@ -260,6 +268,24 @@ func (mrb *MrbState) ReportException(prog string, err error) (code int, done boo
 			return 0, false
 		}
 		err = mrb.takeError()
+	}
+	// exit: the status, quietly; then the at_exit handlers, as after an
+	// error (exit.go)
+	if status, ok := mrb.systemExitStatus(err); ok {
+		return mrb.runAtExit(status), true
+	}
+	defer func() { code = mrb.runAtExit(code) }()
+	// MRI's error printer: "<where>: <message> (<Class>)", then the
+	// backtrace's other frames as "\tfrom <frame>"
+	if re, ok := err.(*RubyError); ok {
+		if bt, e := mrb.Funcall(re.Exception(), "backtrace"); e == nil && bt.Type() == MrbTTArray && len(bt.ary().a) > 0 {
+			frames := bt.ary().a
+			fmt.Fprintf(mrb.Stderr, "%s: %v\n", frames[0].String(), err)
+			for _, f := range frames[1:] {
+				fmt.Fprintf(mrb.Stderr, "\tfrom %s\n", f.String())
+			}
+			return 1, true
+		}
 	}
 	fmt.Fprintf(mrb.Stderr, "%s: %v\n", prog, err)
 	return 1, true

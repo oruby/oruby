@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 // Package signal implements Ruby's Signal module, SignalException and
 // Interrupt. The Ruby side (signal.rb) follows MRI's signal.c; this file
 // holds the platform signal table and the OS-level primitives, and
@@ -17,11 +19,6 @@ import (
 //go:embed signal.rb
 var signalRb []byte
 
-var signals map[string]int
-
-// names MRI lists after the canonical name of the same number
-var aliases = map[string]bool{"IOT": true, "CLD": true, "POLL": true}
-
 // how Signal.__oruby_os__ sets a signal up at the OS level
 const (
 	osCatch      = 0 // pass to Ruby, a trap handler runs
@@ -31,11 +28,6 @@ const (
 )
 
 func init() {
-	signals = make(map[string]int)
-	signals["EXIT"] = 0
-	signals["INT"] = int(syscall.SIGINT)
-	signals["KILL"] = int(syscall.SIGKILL)
-	platformInitSignals()
 
 	oruby.Gem("signal", func(mrb *oruby.MrbState) interface{} {
 		mSignal := mrb.DefineModule("Signal")

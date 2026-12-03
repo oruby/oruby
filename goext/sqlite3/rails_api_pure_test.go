@@ -1,4 +1,4 @@
-//go:build oruby_pure && cgo
+//go:build oruby_pure
 
 package sqlite3_test
 
@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,7 @@ func railsAPILoadPaths(t *testing.T) (string, []string) {
 		"activerecord-8.1.4.1",
 		"actionpack-8.1.4.1",
 		"actionview-8.1.4.1",
+		"erubi-1.13.1",
 		"rack-3.2.8",
 		"rack-session-2.1.2",
 		"rack-test-2.3.0",
@@ -334,5 +336,133 @@ routes
 	list = nil
 	if err := json.Unmarshal(bodyBytes, &list); err != nil || len(list) != goroutines*perWorker {
 		t.Fatalf("final GET /posts: err=%v len=%d want=%d", err, len(list), goroutines*perWorker)
+	}
+}
+
+func TestRailsHTMLViewERBPure(t *testing.T) {
+	orubyc, loadPaths := railsAPILoadPaths(t)
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "rails_html.sqlite3")
+	viewsDir := filepath.Join(tmpDir, "views")
+	postsDir := filepath.Join(viewsDir, "posts")
+	if err := os.MkdirAll(postsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(postsDir, "index.html.erb"), []byte(`<!DOCTYPE html>
+<html>
+<head><title>Posts</title></head>
+<body>
+  <h1>Posts</h1>
+  <p><%= link_to "Health", "/health" %></p>
+  <ul class="posts">
+    <%= render partial: "posts/post", collection: @posts, as: :post %>
+  </ul>
+</body>
+</html>
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(postsDir, "_post.html.erb"), []byte(`<li><%= link_to post.title, "/posts/#{post.id}" %>: <%= post.body %></li>
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	comp := pure.NewSubprocessEvalCompiler(orubyc)
+	defer comp.Close()
+
+	setupMrb := pure.Open()
+	setupMrb.SetEvalCompiler(comp)
+	setupARPureLoader(setupMrb, loadPaths)
+	schemaScript := railsAPIPrelude + fmt.Sprintf(`
+require "active_support"
+require "active_support/core_ext/object/blank"
+require "active_model"
+require "active_record"
+
+ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: %q)
+ActiveRecord::Schema.define do
+  create_table :posts do |t|
+    t.string :title, null: false
+    t.text :body
+    t.timestamps
+  end
+end
+
+class Post < ActiveRecord::Base; end
+Post.create!(title: "First", body: "Alpha")
+Post.create!(title: "Second", body: "Beta <b>tag</b> & more")
+`, dbPath)
+	_, err := setupMrb.EvalString(schemaScript, "html_schema.rb", 1, setupMrb.TopSelf(), setupMrb.ObjectClass())
+	setupMrb.Close()
+	if err != nil {
+		t.Fatalf("schema setup failed: %v", err)
+	}
+
+	appScript := railsAPIPrelude + fmt.Sprintf(`
+require "json"
+require "rack"
+require "active_support"
+require "active_support/core_ext/object/blank"
+require "active_model"
+require "active_record"
+require "action_controller"
+
+ActiveRecord::Base.logger = nil
+ActionController::Base.logger = nil
+ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: %q)
+
+class Post < ActiveRecord::Base; end
+
+class PostsHtmlController < ActionController::Base
+  append_view_path %q
+  layout false
+
+  def index
+    @posts = Post.order(:id).to_a
+    render template: "posts/index"
+  end
+end
+
+routes = ActionDispatch::Routing::RouteSet.new
+routes.draw do
+  get "/posts_html", to: "posts_html#index"
+end
+routes
+`, dbPath, viewsDir)
+
+	pool, err := rack.NewPurePool(2, func(mrb *pure.MrbState) (pure.Value, error) {
+		mrb.SetEvalCompiler(comp)
+		setupARPureLoader(mrb, loadPaths)
+		return mrb.EvalString(appScript, "rails_html_app.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	})
+	if err != nil {
+		t.Fatalf("NewPurePool: %v", err)
+	}
+	defer pool.Close()
+
+	srv := httptest.NewServer(pool)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/posts_html")
+	if err != nil {
+		t.Fatalf("GET /posts_html: %v", err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	body := string(bodyBytes)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /posts_html status=%d body=%s", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("Content-Type=%q, want text/html", ct)
+	}
+	for _, want := range []string{
+		`<a href="/health">Health</a>`,
+		`<li><a href="/posts/1">First</a>: Alpha</li>`,
+		`<li><a href="/posts/2">Second</a>: Beta &lt;b&gt;tag&lt;/b&gt; &amp; more</li>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("HTML body missing %q\nbody:\n%s", want, body)
+		}
 	}
 }

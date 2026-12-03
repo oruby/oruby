@@ -949,6 +949,14 @@ func (mrb *MrbState) AotDefinedConstPath(cx *AotCtx, start, path Value) Value {
 		if c == nil || !names[i].IsSym() {
 			return nilValue
 		}
+		// the last name counts while its autoload is pending (not loaded),
+		// as the interpreter's kernelDefinedConstPath
+		if i == len(names)-1 {
+			if mrb.constSourceLocation(c, names[i].Sym(), true).IsNil() {
+				return nilValue
+			}
+			break
+		}
 		v := mrb.constGetOpt(c, names[i].Sym())
 		if v.IsUndef() {
 			return nilValue

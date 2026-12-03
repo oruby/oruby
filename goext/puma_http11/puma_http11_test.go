@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package puma_http11_test
 
 import (
@@ -7,10 +9,10 @@ import (
 	_ "github.com/oruby/oruby/gem/core_ext"
 	_ "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/load"
-	_ "github.com/oruby/oruby/goext/nio4r"
-	_ "github.com/oruby/oruby/goext/puma_http11"
 	_ "github.com/oruby/oruby/gem/socket"
 	_ "github.com/oruby/oruby/gem/stdlib"
+	_ "github.com/oruby/oruby/goext/nio4r"
+	_ "github.com/oruby/oruby/goext/puma_http11"
 )
 
 func TestPumaHttpParserExactParity(t *testing.T) {

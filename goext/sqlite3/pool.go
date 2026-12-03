@@ -79,7 +79,7 @@ func acquireSharedDB(key, dsn string) (*sql.DB, chan struct{}, error) {
 		return ent.db, ent.writer, nil
 	}
 
-	sdb, err := sql.Open("sqlite3", dsn)
+	sdb, err := openSQLite(dsn)
 	if err != nil {
 		return nil, nil, err
 	}

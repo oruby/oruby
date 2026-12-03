@@ -4,8 +4,10 @@
 package pure
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"syscall"
 )
 
 // RException is an Exception (struct RException).
@@ -120,8 +122,15 @@ func (mrb *MrbState) RaiseValue(exc Value) Value {
 }
 
 func (mrb *MrbState) errExc(err error) *RBasic {
-	if re, ok := err.(*RubyError); ok && re.exc != nil {
+	// the exception itself, also from compiled code (AotError) or wrapped
+	// (%w): re-raising keeps its class, message and backtrace
+	var re *RubyError
+	if errors.As(err, &re) && re.exc != nil {
 		return re.exc
+	}
+	var ae *AotError
+	if errors.As(err, &ae) && !ae.Exc.IsNil() {
+		return ae.Exc.basic()
 	}
 	if te, ok := err.(*TypedError); ok {
 		cls := mrb.runtimeError
@@ -188,11 +197,34 @@ func (mrb *MrbState) NotImplemented() Value {
 	return mrb.Raise(mrb.notImpError, "not implemented")
 }
 
+// SysFail raises err, an OS error, as its Errno class (Errno::ENOENT for a
+// missing file), as MRI's rb_sys_fail; SystemCallError for a code pure has no
+// class for.
 func (mrb *MrbState) SysFail(err error) Value {
 	if err == nil {
 		return nilValue
 	}
+	var en syscall.Errno
+	if errors.As(err, &en) {
+		if name, ok := errnoNames[en]; ok {
+			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
+				return mrb.Raise(c.Class(), err.Error())
+			}
+		}
+	}
 	return mrb.Raise(mrb.ESystemCallError(), err.Error())
+}
+
+// errnoNames are the Errno classes of the codes an OS error carries.
+var errnoNames = map[syscall.Errno]string{
+	syscall.ENOENT: "ENOENT", syscall.EACCES: "EACCES", syscall.EEXIST: "EEXIST",
+	syscall.ENOTDIR: "ENOTDIR", syscall.EISDIR: "EISDIR", syscall.EINVAL: "EINVAL",
+	syscall.EPERM: "EPERM", syscall.EPIPE: "EPIPE", syscall.EAGAIN: "EAGAIN",
+	syscall.EBADF: "EBADF", syscall.EXDEV: "EXDEV", syscall.ENOTEMPTY: "ENOTEMPTY",
+	syscall.ENODEV: "ENODEV", syscall.ENFILE: "ENFILE", syscall.EMFILE: "EMFILE",
+	syscall.ENOSPC: "ENOSPC", syscall.EROFS: "EROFS", syscall.ESPIPE: "ESPIPE",
+	syscall.ECONNREFUSED: "ECONNREFUSED", syscall.ECONNRESET: "ECONNRESET",
+	syscall.ETIMEDOUT: "ETIMEDOUT",
 }
 
 func EIndexError(format string, args ...any) error {

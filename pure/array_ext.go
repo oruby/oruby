@@ -1,0 +1,439 @@
+// Array methods mruby keeps in C in mruby-array-ext (and core ones pure had
+// not ported): at, slice, slice!, to_ary, values_at, fetch, fetch_values,
+// insert, assoc, rassoc, rotate(!), fill, union, difference, intersection,
+// sample, shuffle(!). Behavior and messages are MRI 4.1's.
+// Port of: mrbgems/mruby-array-ext/src/array.c, MRI array.c (semantics)
+
+package pure
+
+import "math/rand/v2"
+
+// arySpan resolves [] style arguments against n elements: an index (single),
+// start and length, or a Range. ok is false when they select nothing at all
+// (an out-of-range start); a span past the end is cut to it.
+func arySpan(mrb *MrbState, n int, a []Value) (start, length int, single, ok bool, err error) {
+	switch {
+	case len(a) == 1 && a[0].Type() == MrbTTRange:
+		r := a[0].rng()
+		b, e := 0, n
+		if !r.beg.IsNil() {
+			b = int(r.beg.Int())
+		}
+		if !r.end.IsNil() {
+			e = int(r.end.Int())
+			if e < 0 {
+				e += n
+			}
+			if !r.excl {
+				e++
+			}
+		}
+		if b < 0 {
+			b += n
+		}
+		if b < 0 || b > n {
+			return 0, 0, false, false, nil
+		}
+		if e > n {
+			e = n
+		}
+		if e < b {
+			e = b
+		}
+		return b, e - b, false, true, nil
+	case len(a) == 2:
+		s, err := mrb.convertType(a[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, 0, false, false, err
+		}
+		l, err := mrb.convertType(a[1], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, 0, false, false, err
+		}
+		b, ln := int(s.Int()), int(l.Int())
+		if b < 0 {
+			b += n
+		}
+		if b < 0 || b > n || ln < 0 {
+			return 0, 0, false, false, nil
+		}
+		if b+ln > n {
+			ln = n - b
+		}
+		return b, ln, false, true, nil
+	case len(a) == 1:
+		s, err := mrb.convertType(a[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, 0, false, false, err
+		}
+		b := int(s.Int())
+		if b < 0 {
+			b += n
+		}
+		if b < 0 || b >= n {
+			return 0, 0, true, false, nil
+		}
+		return b, 1, true, true, nil
+	}
+	return 0, 0, false, false, mrb.errorf(mrb.argumentError, "wrong number of arguments (given %d, expected 1..2)", len(a))
+}
+
+func (mrb *MrbState) aryCheckFrozen(self Value) error {
+	if self.basic().frozen {
+		return mrb.frozenErr(self)
+	}
+	return nil
+}
+
+func (mrb *MrbState) initArrayExt() {
+	ac := mrb.arrayClass
+	mrb.DefineMethodV(ac, "at", func(mrb *MrbState, self Value) Value {
+		i, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return aryEntry(self.ary().a, int(i.Int()))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ac, "slice", aryAref, ArgsArg(1, 1))
+	mrb.DefineMethodV(ac, "to_ary", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(ac, "values_at", func(mrb *MrbState, self Value) Value {
+		ary := self.ary().a
+		var out []Value
+		for _, arg := range mrb.GetArgs() {
+			if arg.Type() == MrbTTRange {
+				// a Range selects its span; past the end the elements are nil
+				r := arg.rng()
+				b, e := 0, len(ary)
+				if !r.beg.IsNil() {
+					b = int(r.beg.Int())
+				}
+				if !r.end.IsNil() {
+					e = int(r.end.Int())
+					if e < 0 {
+						e += len(ary)
+					}
+					if !r.excl {
+						e++
+					}
+				}
+				if b < 0 {
+					b += len(ary)
+				}
+				if b < 0 || b > len(ary) {
+					continue
+				}
+				for i := b; i < e; i++ {
+					out = append(out, aryEntry(ary, i))
+				}
+				continue
+			}
+			i, err := mrb.convertType(arg, MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			out = append(out, aryEntry(ary, int(i.Int())))
+		}
+		return mrb.aryValue(out)
+	}, ArgsAny())
+	fetch := func(mrb *MrbState, self Value, idx Value, def Value, hasDef bool, blk Value) (Value, error) {
+		iv, err := mrb.convertType(idx, MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return nilValue, err
+		}
+		ary := self.ary().a
+		i := int(iv.Int())
+		j := i
+		if j < 0 {
+			j += len(ary)
+		}
+		if j >= 0 && j < len(ary) {
+			return ary[j], nil
+		}
+		if blk.Type() == MrbTTProc {
+			return mrb.Yield(blk, iv)
+		}
+		if hasDef {
+			return def, nil
+		}
+		return nilValue, mrb.errorf(mrb.indexError, "index %d outside of array bounds: %d...%d", i, -len(ary), len(ary))
+	}
+	mrb.DefineMethodV(ac, "fetch", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) < 1 || len(args) > 2 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..2)", len(args))
+		}
+		def, hasDef := nilValue, len(args) == 2
+		if hasDef {
+			def = args[1]
+		}
+		v, err := fetch(mrb, self, args[0], def, hasDef, mrb.GetArgsBlock())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsArg(1, 1))
+	mrb.DefineMethodV(ac, "fetch_values", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		var out []Value
+		for _, idx := range mrb.GetArgs() {
+			v, err := fetch(mrb, self, idx, nilValue, false, blk)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			out = append(out, v)
+		}
+		return mrb.aryValue(out)
+	}, ArgsAny())
+	mrb.DefineMethodV(ac, "insert", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) < 1 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+		}
+		if err := mrb.aryCheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		iv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		objs := args[1:]
+		if len(objs) == 0 {
+			return self
+		}
+		ra := self.ary()
+		n := len(ra.a)
+		i := int(iv.Int())
+		if i < 0 {
+			// -1 appends: the position after the element i counts from
+			if i+n+1 < 0 {
+				return mrb.RaiseError(mrb.errorf(mrb.indexError, "index %d too small for array; minimum: -%d", i, n+1))
+			}
+			i += n + 1
+		}
+		out := make([]Value, 0, max(n, i)+len(objs))
+		if i <= n {
+			out = append(out, ra.a[:i]...)
+		} else {
+			out = append(out, ra.a...)
+			for len(out) < i {
+				out = append(out, nilValue)
+			}
+		}
+		out = append(out, objs...)
+		if i < n {
+			out = append(out, ra.a[i:]...)
+		}
+		ra.a = out
+		return self
+	}, ArgsAny())
+	assoc := func(pos int) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			key := mrb.GetArgsFirst()
+			for _, e := range self.ary().a {
+				if e.Type() != MrbTTArray || len(e.ary().a) <= pos {
+					continue
+				}
+				eq, err := mrb.Funcall(e.ary().a[pos], "==", key)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if eq.Truthy() {
+					return e
+				}
+			}
+			return nilValue
+		}
+	}
+	mrb.DefineMethodV(ac, "assoc", assoc(0), ArgsReq(1))
+	mrb.DefineMethodV(ac, "rassoc", assoc(1), ArgsReq(1))
+	rotated := func(mrb *MrbState, a []Value, args []Value) ([]Value, error) {
+		k := 1
+		if len(args) > 0 {
+			kv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return nil, err
+			}
+			k = int(kv.Int())
+		}
+		out := make([]Value, len(a))
+		if len(a) == 0 {
+			return out, nil
+		}
+		k %= len(a)
+		if k < 0 {
+			k += len(a)
+		}
+		copy(out, a[k:])
+		copy(out[len(a)-k:], a[:k])
+		return out, nil
+	}
+	mrb.DefineMethodV(ac, "rotate", func(mrb *MrbState, self Value) Value {
+		out, err := rotated(mrb, self.ary().a, mrb.GetArgs())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.aryValue(out)
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "rotate!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.aryCheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		out, err := rotated(mrb, self.ary().a, mrb.GetArgs())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		self.ary().a = out
+		return self
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ac, "fill", func(mrb *MrbState, self Value) Value {
+		if err := mrb.aryCheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		args := mrb.GetArgs()
+		blk := mrb.GetArgsBlock()
+		var obj Value
+		if blk.Type() != MrbTTProc {
+			if len(args) == 0 {
+				return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given 0, expected 1..3)")
+			}
+			obj, args = args[0], args[1:]
+		}
+		ra := self.ary()
+		start, end := 0, len(ra.a)
+		switch {
+		case len(args) == 1 && args[0].Type() == MrbTTRange:
+			// a Range may reach past the end: the Array grows to it
+			r := args[0].rng()
+			start, end = 0, len(ra.a)
+			if !r.beg.IsNil() {
+				start = int(r.beg.Int())
+				if start < 0 {
+					start += len(ra.a)
+				}
+			}
+			if !r.end.IsNil() {
+				end = int(r.end.Int())
+				if end < 0 {
+					end += len(ra.a)
+				}
+				if !r.excl {
+					end++
+				}
+			}
+			if start < 0 {
+				return mrb.RaiseError(mrb.errorf(mrb.rangeError, "%s out of range", mrb.inspectString(args[0])))
+			}
+		case len(args) >= 1:
+			if !args[0].IsNil() {
+				s, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				start = int(s.Int())
+				if start < 0 {
+					start = max(start+len(ra.a), 0)
+				}
+			}
+			end = len(ra.a)
+			if len(args) >= 2 && !args[1].IsNil() {
+				l, err := mrb.convertType(args[1], MrbTTInteger, "Integer", "to_int")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				end = start + int(l.Int())
+			}
+		}
+		for len(ra.a) < end {
+			ra.a = append(ra.a, nilValue)
+		}
+		for i := start; i < end; i++ {
+			v := obj
+			if blk.Type() == MrbTTProc {
+				var err error
+				if v, err = mrb.Yield(blk, IntValue(int64(i))); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			ra.a[i] = v
+		}
+		return self
+	}, ArgsAny())
+	setOp := func(op string) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			acc := mrb.AryNewFrom(self.ary().a)
+			if op == "|" {
+				// union of self alone is self without duplicates
+				var err error
+				if acc, err = mrb.Funcall(acc, "|", mrb.AryNew()); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			for _, other := range mrb.GetArgs() {
+				var err error
+				if acc, err = mrb.Funcall(acc, op, other); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return acc
+		}
+	}
+	mrb.DefineMethodV(ac, "union", setOp("|"), ArgsAny())
+	mrb.DefineMethodV(ac, "difference", setOp("-"), ArgsAny())
+	mrb.DefineMethodV(ac, "intersection", setOp("&"), ArgsAny())
+	mrb.DefineMethodV(ac, "slice!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.aryCheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		ra := self.ary()
+		start, l, single, ok, err := arySpan(mrb, len(ra.a), mrb.GetArgs())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !ok {
+			return nilValue
+		}
+		removed := append([]Value(nil), ra.a[start:start+l]...)
+		ra.a = append(ra.a[:start:start], ra.a[start+l:]...)
+		if single {
+			return removed[0]
+		}
+		return mrb.aryValue(removed)
+	}, ArgsArg(1, 1))
+	shuffled := func(a []Value) []Value {
+		out := append([]Value(nil), a...)
+		rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+		return out
+	}
+	mrb.DefineMethodV(ac, "shuffle", func(mrb *MrbState, self Value) Value {
+		return mrb.aryValue(shuffled(self.ary().a))
+	}, ArgsAny())
+	mrb.DefineMethodV(ac, "shuffle!", func(mrb *MrbState, self Value) Value {
+		if err := mrb.aryCheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		self.ary().a = shuffled(self.ary().a)
+		return self
+	}, ArgsAny())
+	mrb.DefineMethodV(ac, "sample", func(mrb *MrbState, self Value) Value {
+		a := self.ary().a
+		args := mrb.GetArgs()
+		if len(args) == 0 || args[0].Type() == MrbTTHash {
+			if len(a) == 0 {
+				return nilValue
+			}
+			return a[rand.IntN(len(a))]
+		}
+		nv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if nv.Int() < 0 {
+			return mrb.Raise(mrb.argumentError, "negative sample number")
+		}
+		out := shuffled(a)
+		if n := int(nv.Int()); n < len(out) {
+			out = out[:n]
+		}
+		return mrb.aryValue(out)
+	}, ArgsAny())
+}

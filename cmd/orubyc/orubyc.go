@@ -445,7 +445,12 @@ func packSingleFileIntoOrb(mrb *oruby.MrbState, builder *oruby.OrbBuilder, inPat
 		if st != oruby.MrbDumpOK || dumpErr != nil {
 			return fmt.Errorf("dumping %s (%d): %v", inPath, st, dumpErr)
 		}
-		return builder.AddEntry(vpath, oruby.OrbKindMrb, 0, mode, buf.Bytes())
+		if err := builder.AddEntry(vpath, oruby.OrbKindMrb, 0, mode, buf.Bytes()); err != nil {
+			return err
+		}
+		// the source too: reading the file gives it (OrbReadAsset), as a gem
+		// that reads and evaluates Ruby files expects (anonymous_loader)
+		return builder.AddEntry(oruby.OrbSourcePrefix+oruby.NormalizeOrbPath(filepath.ToSlash(vpath)), oruby.OrbKindAsset, 0, mode, data)
 
 	default:
 		// Executable ruby scripts in bin/ without an extension (e.g. bin/rails)

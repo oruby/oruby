@@ -395,6 +395,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "E");
   (void)mrb_intern_lit(mrb, "EC");
   (void)mrb_intern_lit(mrb, "ECError");
+  (void)mrb_intern_lit(mrb, "EINVAL");
   (void)mrb_intern_lit(mrb, "ELoadError");
   (void)mrb_intern_lit(mrb, "ENGINE");
   (void)mrb_intern_lit(mrb, "ENV");
@@ -666,10 +667,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "RTLD_LAZY");
   (void)mrb_intern_lit(mrb, "RTLD_LOCAL");
   (void)mrb_intern_lit(mrb, "RTLD_NOW");
-  (void)mrb_intern_lit(mrb, "RUBY_ENGINE");
   (void)mrb_intern_lit(mrb, "RUBY_FREE");
-  (void)mrb_intern_lit(mrb, "RUBY_PLATFORM");
-  (void)mrb_intern_lit(mrb, "RUBY_VERSION");
   (void)mrb_intern_lit(mrb, "Racc");
   (void)mrb_intern_lit(mrb, "Racc_Runtime_Core_Id_C");
   (void)mrb_intern_lit(mrb, "Racc_Runtime_Core_Version_C");
@@ -1522,6 +1520,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "console_mode");
   (void)mrb_intern_lit(mrb, "console_mode=");
   (void)mrb_intern_lit(mrb, "console_size");
+  (void)mrb_intern_lit(mrb, "const_added");
   (void)mrb_intern_lit(mrb, "const_defined?");
   (void)mrb_intern_lit(mrb, "const_get");
   (void)mrb_intern_lit(mrb, "const_missing");
@@ -1691,6 +1690,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "errors");
   (void)mrb_intern_lit(mrb, "errors=");
   (void)mrb_intern_lit(mrb, "escape");
+  (void)mrb_intern_lit(mrb, "escapeHTML");
   (void)mrb_intern_lit(mrb, "escape_bytea");
   (void)mrb_intern_lit(mrb, "escape_html");
   (void)mrb_intern_lit(mrb, "escape_html_as_html_safe");
@@ -2331,6 +2331,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "release_read_lock");
   (void)mrb_intern_lit(mrb, "release_write_lock");
   (void)mrb_intern_lit(mrb, "relname");
+  (void)mrb_intern_lit(mrb, "remainder");
   (void)mrb_intern_lit(mrb, "remaining");
   (void)mrb_intern_lit(mrb, "remove");
   (void)mrb_intern_lit(mrb, "remove_attribute");
@@ -2445,6 +2446,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "sign_pss");
   (void)mrb_intern_lit(mrb, "sign_raw");
   (void)mrb_intern_lit(mrb, "signaled?");
+  (void)mrb_intern_lit(mrb, "signame");
   (void)mrb_intern_lit(mrb, "signature_algorithm");
   (void)mrb_intern_lit(mrb, "signo");
   (void)mrb_intern_lit(mrb, "size");
@@ -2586,6 +2588,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "transaction");
   (void)mrb_intern_lit(mrb, "transaction_active?");
   (void)mrb_intern_lit(mrb, "transaction_status");
+  (void)mrb_intern_lit(mrb, "trap");
   (void)mrb_intern_lit(mrb, "trim_mode");
   (void)mrb_intern_lit(mrb, "true?");
   (void)mrb_intern_lit(mrb, "truncate");

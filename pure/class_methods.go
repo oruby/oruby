@@ -3,7 +3,10 @@
 
 package pure
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 func (mrb *MrbState) initModuleAndClass() {
 	// Module
@@ -165,7 +168,39 @@ func (mrb *MrbState) initModuleAndClass() {
 			}
 			return trueValue
 		}
-		return BoolValue(!mrb.constGetOpt(self.class(), mrb.symArg(arg)).IsUndef())
+		// as const_source_location finds it: an autoload not yet loaded
+		// counts (MRI does not load it), inherit=false looks at self only
+		inherit := true
+		if a := mrb.GetArgs(); len(a) > 1 {
+			inherit = a[1].Truthy()
+		}
+		return BoolValue(!mrb.constSourceLocation(self.class(), mrb.symArg(arg), inherit).IsNil())
+	}, ArgsArg(1, 1))
+	// Module#const_added: private, a no-op unless overridden (constAdded)
+	mrb.DefineMethodRaw(mc, mrb.Intern("const_added"), Method{
+		Func: func(mrb *MrbState, self Value) Value { return nilValue }, Aspec: ArgsReq(1),
+		Vis: VisPrivate, special: methodConstAddedNop})
+	mrb.DefineMethodV(mc, "const_source_location", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		inherit := len(args) < 2 || args[1].Truthy()
+		name := args[0]
+		cur := self.class()
+		if name.Type() == MrbTTString && strings.Contains(name.String(), "::") {
+			path := name.String()
+			if strings.HasPrefix(path, "::") {
+				cur, path = mrb.objectClass, path[2:]
+			}
+			segs := strings.Split(path, "::")
+			for _, seg := range segs[:len(segs)-1] {
+				v := mrb.constGetOpt(cur, mrb.Intern(seg))
+				if v.IsUndef() || v.Class() == nil {
+					return nilValue
+				}
+				cur = v.Class()
+			}
+			return mrb.constSourceLocation(cur, mrb.Intern(segs[len(segs)-1]), inherit)
+		}
+		return mrb.constSourceLocation(cur, mrb.symArg(name), inherit)
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "remove_const", func(mrb *MrbState, self Value) Value {
 		k := mrb.symArg(mrb.GetArgsFirst())
@@ -189,6 +224,11 @@ func (mrb *MrbState) initModuleAndClass() {
 		seen := map[MrbSym]bool{}
 		var out []Value
 		for x := self.class(); x != nil; x = x.super {
+			// Object's constants (and its ancestors') are not listed for
+			// another class, as MRI's rb_mod_constants
+			if x == mrb.objectClass && self.class() != mrb.objectClass {
+				break
+			}
 			if x.iv != nil {
 				for _, s := range x.iv.keys() {
 					name := mrb.Name(s)
@@ -287,6 +327,11 @@ func (mrb *MrbState) initModuleAndClass() {
 				break
 			}
 		}
+		// Libraries generate methods from these lists. Keep their source
+		// reproducible across states and processes despite map iteration.
+		slices.SortFunc(out, func(a, b Value) int {
+			return strings.Compare(mrb.Name(a.Sym()), mrb.Name(b.Sym()))
+		})
 		return mrb.aryValue(out)
 	}
 	mrb.DefineMethodV(mc, "instance_methods", func(mrb *MrbState, self Value) Value {

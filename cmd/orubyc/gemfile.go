@@ -485,6 +485,24 @@ func readInstalledGemspecInfo(g *resolvedGemDir) (deps []string, requirePaths []
 	return deps, requirePaths
 }
 
+// pureStandInGems are gems standalone oruby embeds in full (its lib) but the
+// pure runtime only has a partial stand-in for (pure.MarkFallbackGem): a pure
+// build packs the bundle's copy, which require then prefers.
+var pureStandInGems = map[string]bool{"logger": true, "ostruct": true}
+
+// pureStandIn reports whether gem name must be packed for a pure build
+// although oruby embeds it.
+func (p *extPolicy) pureStandIn(name string) bool {
+	return p != nil && p.Pure && pureStandInGems[name]
+}
+
+// embeddedCovers reports whether oruby's embedded gem name stands in for
+// version v of it (v "" when unknown): it does up to its own version.
+func embeddedCovers(name, v string) bool {
+	ev, embedded := oruby.EmbeddedGemVersion(name)
+	return embedded && (v == "" || oruby.CompareGemVersions(ev, v) >= 0)
+}
+
 // shouldSkipGemForOrb reports whether gemName is provided natively by ORuby and should not be packed from RubyGems.
 func shouldSkipGemForOrb(gemName string) bool {
 	return orubyNativeGems[gemName]
@@ -699,12 +717,22 @@ unless defined?(::Gem)
       path.first || "/@orb/0"
     end
 
+    # the bundled gems, as Bundler leaves them loaded on MRI
     def self.loaded_specs
-      @loaded_specs ||= {}
+      @loaded_specs ||= Specification.all.to_h { |s| [s.name, s] }
     end
 
     def self.try_activate(*args)
       false
+    end
+
+    # as RubyGems decides them (gems test these at load time)
+    def self.win_platform?
+      RUBY_PLATFORM.match?(/mswin|mingw|cygwin|bccwin|wince|emx/)
+    end
+
+    def self.java_platform?
+      RUBY_PLATFORM == "java"
     end
 
     class LoadError < ::LoadError; end
@@ -751,6 +779,101 @@ unless defined?(::Gem)
 
     def self.ruby_version
       Version.new(RUBY_VERSION)
+    end
+
+    # the gems of the bundle, from its load path (/@orb/<n>/gems/name-version/lib)
+    class Specification
+      attr_reader :name, :version, :full_gem_path
+
+      def initialize(name, version, full_gem_path)
+        @name, @version, @full_gem_path = name, version, full_gem_path
+      end
+
+      def gem_dir = @full_gem_path
+      def full_name = "#{@name}-#{@version}"
+      def require_paths = ["lib"]
+      def full_require_paths = [File.join(@full_gem_path, "lib")]
+      def metadata = {}
+      def dependencies = []
+      def runtime_dependencies = []
+
+      def self.all
+        @all ||= $LOAD_PATH.filter_map { |p| p =~ %r{\A(/@orb/\d+/gems/([^/]+))/lib\z} && [$1, $2] }.uniq.filter_map do |path, dir|
+          m = dir.match(/\A(.+)-(\d[^-]*)\z/) or next
+          new(m[1], Version.new(m[2]), path)
+        end
+      end
+
+      def self.each(&block) = all.each(&block)
+
+      def self.find_all_by_name(name, *reqs)
+        req = Requirement.create(*reqs)
+        all.select { |s| s.name == name && req.satisfied_by?(s.version) }
+      end
+
+      def self.find_by_name(name, *reqs)
+        find_all_by_name(name, *reqs).max_by(&:version) or
+          raise MissingSpecError, "Could not find '#{name}' (#{Requirement.create(*reqs)}) among #{all.size} total gem(s)"
+      end
+    end
+
+    # version constraints as RubyGems reads them: "~> 1.2", ">= 1", "!= 2"
+    class Requirement
+      OPS = {
+        "=" => ->(v, r) { v == r }, "!=" => ->(v, r) { v != r },
+        ">" => ->(v, r) { v > r }, "<" => ->(v, r) { v < r },
+        ">=" => ->(v, r) { v >= r }, "<=" => ->(v, r) { v <= r },
+        "~>" => ->(v, r) { v >= r && v.release < r.bump }
+      }.freeze
+
+      attr_reader :requirements
+
+      def self.create(*reqs)
+        reqs = reqs.flatten.compact
+        return reqs.first if reqs.size == 1 && reqs.first.is_a?(Requirement)
+        new(*reqs)
+      end
+
+      def self.default
+        new(">= 0")
+      end
+
+      def initialize(*reqs)
+        reqs = reqs.flatten.compact
+        reqs = [">= 0"] if reqs.empty?
+        @requirements = reqs.map do |r|
+          next [r.to_s =~ /\A\s*(=|!=|>=|<=|>|<|~>)/ ? $1 : "=", Version.new(r)] if r.is_a?(Version)
+          s = r.to_s.strip
+          op = s[/\A(=|!=|>=|<=|>|<|~>)/] || "="
+          [op, Version.new(s.sub(/\A(=|!=|>=|<=|>|<|~>)\s*/, ""))]
+        end
+      end
+
+      def satisfied_by?(version)
+        version = Version.new(version) unless version.is_a?(Version)
+        @requirements.all? { |op, rv| OPS.fetch(op).call(version, rv) }
+      end
+      alias === satisfied_by?
+      alias =~ satisfied_by?
+
+      def to_s
+        @requirements.map { |op, v| "#{op} #{v}" }.join(", ")
+      end
+    end
+
+    class Version
+      # 1.2.3 of 1.2.3.pre
+      def release
+        Version.new(segments.take_while { |s| s.is_a?(Integer) }.join("."))
+      end
+
+      # the next version ~> allows below: 1.3 for 1.2.3, 2 for 1.2
+      def bump
+        s = segments.take_while { |x| x.is_a?(Integer) }
+        s.pop if s.size > 1
+        s[-1] += 1
+        Version.new(s.join("."))
+      end
     end
   end
 end
@@ -874,14 +997,14 @@ func resolveGemfileGemsWithPolicy(gemfilePath, projectRoot string, groups []stri
 		// an embedded gem (oruby.GemSpec) stands in for its versions up to
 		// its own: the locked one, else the one installed; a newer one is
 		// packed and built as a gem
-		if ev, embedded := oruby.EmbeddedGemVersion(name); embedded {
+		if _, embedded := oruby.EmbeddedGemVersion(name); embedded && !pol.pureStandIn(name) {
 			v := lockedVer
 			if v == "" {
 				if gd, ok := findGemDir(name, "", gemRoots); ok {
 					v = gd.Version
 				}
 			}
-			if v == "" || oruby.CompareGemVersions(ev, v) >= 0 {
+			if embeddedCovers(name, v) {
 				continue
 			}
 		} else if shouldSkipGemForOrb(name) {

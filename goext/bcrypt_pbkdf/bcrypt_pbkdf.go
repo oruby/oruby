@@ -10,18 +10,18 @@ import (
 
 	"golang.org/x/crypto/blowfish"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 const blockSize = 32
 
 func init() {
-	oruby.LazyGem("bcrypt_pbkdf_ext", initExt)
-	oruby.LazyGem("bcrypt_pbkdf", initGem)
+	rt.LazyGem("bcrypt_pbkdf_ext", initExt)
+	rt.LazyGem("bcrypt_pbkdf", initGem)
 }
 
-func initExt(mrb *oruby.MrbState) any {
+func initExt(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("BCryptPbkdf")
 	eng := mrb.DefineClassUnder(mod, "Engine", mrb.ObjectClass())
 	eng.DefineClassMethod("__bc_crypt_pbkdf", pbkdfMethod, mrb.ArgsReq(4))
@@ -29,7 +29,7 @@ func initExt(mrb *oruby.MrbState) any {
 	return nil
 }
 
-func hashMethod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func hashMethod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	sha2pass, err := rb.Bytes(mrb, args.Item(0))
 	if err != nil {
@@ -47,14 +47,14 @@ func hashMethod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Call(mrb.BytesValue(out), "b")
 }
 
-func initGem(mrb *oruby.MrbState) any {
+func initGem(mrb *rt.MrbState) any {
 	initExt(mrb)
 	mod := mrb.DefineModule("BCryptPbkdf")
 	mod.DefineClassMethod("key", pbkdfMethod, mrb.ArgsReq(4))
 	return nil
 }
 
-func pbkdfMethod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func pbkdfMethod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	pass, err := rb.Bytes(mrb, args.Item(0))
 	if err != nil {
@@ -74,7 +74,9 @@ func pbkdfMethod(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	key, err := deriveKey(pass, salt, int(rounds), int(keylen))
 	if err != nil {
-		return mrb.Raise(mrb.EArgumentError(), err.Error())
+		// the C extension returns nil when bcrypt_pbkdf fails: no rounds,
+		// an empty password or salt, a key length outside 1..1024
+		return mrb.NilValue()
 	}
 	return mrb.Call(mrb.BytesValue(key), "b")
 }

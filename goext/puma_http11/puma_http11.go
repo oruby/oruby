@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
 const (
@@ -29,11 +29,11 @@ const (
 )
 
 func init() {
-	oruby.LazyGem("puma/puma_http11", initPumaHTTP11)
-	oruby.GemAlias("puma_http11", "puma/puma_http11")
+	rt.LazyGem("puma/puma_http11", initPumaHTTP11)
+	rt.GemAlias("puma_http11", "puma/puma_http11")
 }
 
-func initPumaHTTP11(mrb *oruby.MrbState) any {
+func initPumaHTTP11(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("Puma")
 	stdErr := mrb.ExcGet("StandardError")
 	mrb.DefineClassUnder(mod, "HttpParserError", stdErr)
@@ -57,15 +57,15 @@ type httpParser struct {
 	phase     int
 	lineStart int
 	nread     int
-	body      oruby.Value
+	body      rt.Value
 }
 
-func getHP(mrb *oruby.MrbState, self oruby.Value) *httpParser {
+func getHP(mrb *rt.MrbState, self rt.Value) *httpParser {
 	hp, _ := rb.Get[*httpParser](mrb, self)
 	return hp
 }
 
-func (hp *httpParser) reset(mrb *oruby.MrbState, self oruby.Value) {
+func (hp *httpParser) reset(mrb *rt.MrbState, self rt.Value) {
 	hp.phase = phaseReqLine
 	hp.lineStart = 0
 	hp.nread = 0
@@ -73,19 +73,19 @@ func (hp *httpParser) reset(mrb *oruby.MrbState, self oruby.Value) {
 	mrb.IVSet(self, mrb.Intern("@__body"), hp.body)
 }
 
-func hpInit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func hpInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	hp := &httpParser{}
 	rb.Set(mrb, self, hp)
 	hp.reset(mrb, self)
 	return self
 }
 
-func hpReset(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func hpReset(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	getHP(mrb, self).reset(mrb, self)
 	return mrb.NilValue()
 }
 
-func hpFinish(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func hpFinish(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	hp := getHP(mrb, self)
 	if hp.phase != phaseDone {
 		hp.phase = phaseError
@@ -93,23 +93,23 @@ func hpFinish(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.BoolValue(hp.phase == phaseDone)
 }
 
-func hpFinished(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func hpFinished(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.BoolValue(getHP(mrb, self).phase == phaseDone)
 }
 
-func hpError(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func hpError(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.BoolValue(getHP(mrb, self).phase == phaseError)
 }
 
-func hpNread(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	return mrb.FixnumValue(getHP(mrb, self).nread)
+func hpNread(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return rt.MrbFixnumValue(getHP(mrb, self).nread)
 }
 
-func hpBody(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func hpBody(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return getHP(mrb, self).body
 }
 
-func raiseParseErr(mrb *oruby.MrbState, hp *httpParser, format string, args ...any) oruby.MrbValue {
+func raiseParseErr(mrb *rt.MrbState, hp *httpParser, format string, args ...any) rt.MrbValue {
 	hp.phase = phaseError
 	return rb.Raise(mrb, "Puma::HttpParserError", format, args...)
 }
@@ -245,11 +245,11 @@ func isOWS(c byte) bool {
 	return c == ' ' || c == '\t'
 }
 
-func setEnvStr(mrb *oruby.MrbState, env oruby.Value, k, v string) {
+func setEnvStr(mrb *rt.MrbState, env rt.Value, k, v string) {
 	mrb.HashSet(env, mrb.StrNew(k), mrb.StrNew(v))
 }
 
-func setEnvHeader(mrb *oruby.MrbState, env oruby.Value, nameBytes, valBytes []byte) error {
+func setEnvHeader(mrb *rt.MrbState, env rt.Value, nameBytes, valBytes []byte) error {
 	if len(nameBytes) == 0 || len(nameBytes) > maxFieldNameLen {
 		return fmt.Errorf("HTTP element FIELD_NAME is longer than the %d allowed length (was %d)", maxFieldNameLen, len(nameBytes))
 	}
@@ -300,7 +300,7 @@ func setEnvHeader(mrb *oruby.MrbState, env oruby.Value, nameBytes, valBytes []by
 
 	keyVal := mrb.StrNew(key)
 	valStr := string(valBytes)
-	existing, err := mrb.Funcall(env, mrb.Intern("[]"), keyVal)
+	existing, err := rt.Funcall(mrb, env, "[]", keyVal)
 	if err == nil && !existing.IsNil() && existing.IsString() {
 		mrb.HashSet(env, keyVal, mrb.StrNew(existing.String()+", "+valStr))
 	} else {
@@ -309,7 +309,7 @@ func setEnvHeader(mrb *oruby.MrbState, env oruby.Value, nameBytes, valBytes []by
 	return nil
 }
 
-func parseRequestLine(mrb *oruby.MrbState, env oruby.Value, line []byte) error {
+func parseRequestLine(mrb *rt.MrbState, env rt.Value, line []byte) error {
 	// Split on exact single SP: METHOD SP TARGET SP PROTOCOL
 	sp1 := bytes.IndexByte(line, ' ')
 	if sp1 <= 0 {
@@ -407,12 +407,12 @@ func parseRequestLine(mrb *oruby.MrbState, env oruby.Value, line []byte) error {
 	return nil
 }
 
-func hpExecute(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func hpExecute(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	hp := getHP(mrb, self)
 	args := mrb.GetArgs()
 	env := args.Item(0)
 	dataVal := args.Item(1)
-	start := args.Item(2).Int()
+	start := int(args.Item(2).Int())
 
 	if !env.IsHash() {
 		return mrb.ETypeError().Raise("expected Hash for env")
@@ -428,7 +428,7 @@ func hpExecute(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		return raiseParseErr(mrb, hp, "Invalid HTTP format, parsing fails.")
 	}
 	if hp.phase == phaseDone {
-		return mrb.FixnumValue(hp.nread)
+		return rt.MrbFixnumValue(hp.nread)
 	}
 
 	for {
@@ -452,7 +452,7 @@ func hpExecute(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 				}
 			}
 			hp.nread = len(data)
-			return mrb.FixnumValue(hp.nread)
+			return rt.MrbFixnumValue(hp.nread)
 		}
 
 		// Require strict CRLF (\r\n)
@@ -484,7 +484,7 @@ func hpExecute(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 				bodyBytes := data[nextStart:]
 				hp.body = mrb.Call(mrb.BytesValue(bodyBytes), "b")
 				mrb.IVSet(self, mrb.Intern("@__body"), hp.body)
-				return mrb.FixnumValue(hp.nread)
+				return rt.MrbFixnumValue(hp.nread)
 			}
 
 			colon := bytes.IndexByte(line, ':')

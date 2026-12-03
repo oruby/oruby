@@ -8,7 +8,7 @@ ENV["RAILS_BENCH_DB"] = File.join(Dir.mktmpdir("rails-bench"), "db.sqlite3")
 Dir.chdir(ARGV[0])
 app = Rack::Builder.parse_file("config.ru")
 app = app.first if app.is_a?(Array)
-routes = [["GET", "/health"], ["GET", "/posts"], ["GET", "/posts/1"], ["POST", "/posts"]]
+routes = [["GET", "/health"], ["GET", "/posts"], ["GET", "/posts/1"], ["GET", "/posts_html"], ["POST", "/posts"]]
 body = '{"title":"bench","body":"hello"}'
 mk = ->(m, p) { Rack::MockRequest.env_for(p, method: m, input: (m == "POST" ? body : nil), "CONTENT_TYPE" => "application/json") }
 routes.each do |m, p|

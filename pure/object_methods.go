@@ -317,7 +317,9 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 			break
 		}
 	}
-	v, err := mrb.evalStringWithUpper(src, filename, line, self, tc, upper)
+	// the caller's locals are visible, as MRI's (Faraday's memoized
+	// class_evals a string reading the calling method's local)
+	v, err := mrb.evalWithCallerLocals(src, filename, line, self, tc, upper)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

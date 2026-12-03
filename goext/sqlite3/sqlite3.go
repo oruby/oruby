@@ -1,10 +1,11 @@
 // Package sqlite3 implements Ruby's standard sqlite3 gem API backed by
-// github.com/mattn/go-sqlite3.
+// the SQLite library.
 package sqlite3
 
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	gosqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/oruby/oruby/gem/rb"
 	rt "github.com/oruby/oruby/rt"
 )
@@ -23,18 +23,18 @@ func init() {
 }
 
 type sqliteDB struct {
-	sqlDB         *sql.DB
-	projections   map[string]*sql.Stmt
-	conn          *sql.Conn
-	rawConn       *gosqlite3.SQLiteConn
-	filename      string
-	poolKey       string
-	readonly      bool
-	resultsAsHash bool
-	busyTimeout   int
-	closed        bool
-	lastErrCode   int
-	lastErrMsg    string
+	sqlDB               *sql.DB
+	projections         map[string]*sql.Stmt
+	conn                *sql.Conn
+	filename            string
+	poolKey             string
+	readonly            bool
+	resultsAsHash       bool
+	busyTimeout         int
+	closed              bool
+	functionsRegistered bool
+	lastErrCode         int
+	lastErrMsg          string
 	// writer is the shared database's write-transaction semaphore (nil
 	// for a private one); writerHeld while this connection holds it
 	// (writer.go)
@@ -56,6 +56,7 @@ type sqliteStmt struct {
 	activeCols        []string
 	activeTypes       []string
 	done              bool
+	scan              *rowScanner
 }
 
 type sqliteResultSet struct {
@@ -71,38 +72,39 @@ type sqliteResultSet struct {
 	curRow []any
 }
 
-var errCodeToClass = map[gosqlite3.ErrNo]string{
-	gosqlite3.ErrError:      "SQLException",
-	gosqlite3.ErrInternal:   "InternalException",
-	gosqlite3.ErrPerm:       "PermissionException",
-	gosqlite3.ErrAbort:      "AbortException",
-	gosqlite3.ErrBusy:       "BusyException",
-	gosqlite3.ErrLocked:     "LockedException",
-	gosqlite3.ErrNomem:      "MemoryException",
-	gosqlite3.ErrReadonly:   "ReadOnlyException",
-	gosqlite3.ErrInterrupt:  "InterruptException",
-	gosqlite3.ErrIoErr:      "IOException",
-	gosqlite3.ErrCorrupt:    "CorruptException",
-	gosqlite3.ErrNotFound:   "NotFoundException",
-	gosqlite3.ErrFull:       "FullException",
-	gosqlite3.ErrCantOpen:   "CantOpenException",
-	gosqlite3.ErrProtocol:   "ProtocolException",
-	gosqlite3.ErrEmpty:      "EmptyException",
-	gosqlite3.ErrSchema:     "SchemaChangedException",
-	gosqlite3.ErrTooBig:     "TooBigException",
-	gosqlite3.ErrConstraint: "ConstraintException",
-	gosqlite3.ErrMismatch:   "MismatchException",
-	gosqlite3.ErrMisuse:     "MisuseException",
-	gosqlite3.ErrNoLFS:      "UnsupportedException",
-	gosqlite3.ErrAuth:       "AuthorizationException",
-	gosqlite3.ErrFormat:     "FormatException",
-	gosqlite3.ErrRange:      "RangeException",
-	gosqlite3.ErrNotADB:     "NotADatabaseException",
+// SQLite primary result codes are shared by both drivers.
+var errCodeToClass = map[int]string{
+	1:  "SQLException",
+	2:  "InternalException",
+	3:  "PermissionException",
+	4:  "AbortException",
+	5:  "BusyException",
+	6:  "LockedException",
+	7:  "MemoryException",
+	8:  "ReadOnlyException",
+	9:  "InterruptException",
+	10: "IOException",
+	11: "CorruptException",
+	12: "NotFoundException",
+	13: "FullException",
+	14: "CantOpenException",
+	15: "ProtocolException",
+	16: "EmptyException",
+	17: "SchemaChangedException",
+	18: "TooBigException",
+	19: "ConstraintException",
+	20: "MismatchException",
+	21: "MisuseException",
+	22: "UnsupportedException",
+	23: "AuthorizationException",
+	24: "FormatException",
+	25: "RangeException",
+	26: "NotADatabaseException",
 }
 
 func initSQLite3(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("SQLite3")
-	libVer, libVerNum, _ := gosqlite3.Version()
+	libVer, libVerNum := sqliteVersion()
 	mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("2.6.0"))
 	mrb.ConstSet(mod, mrb.Intern("SQLITE_VERSION"), mrb.StrNew(libVer))
 	mrb.ConstSet(mod, mrb.Intern("SQLITE_VERSION_NUMBER"), rt.Int(int(libVerNum)))
@@ -174,9 +176,9 @@ func initSQLite3(mrb *rt.MrbState) any {
 	dbCls.DefineMethod("oruby_query_first_json", dbQueryFirstJSON, mrb.ArgsReq(1)|mrb.ArgsRest())
 	dbCls.DefineMethod("transaction", dbTransaction, mrb.ArgsOpt(1)|mrb.ArgsBlock())
 	dbCls.DefineMethod("transaction_active?", dbTransactionActiveP, mrb.ArgsNone())
-	dbCls.DefineMethod("last_insert_row_id", dbLastInsertRowID, mrb.ArgsNone())
-	dbCls.DefineMethod("changes", dbChanges, mrb.ArgsNone())
-	dbCls.DefineMethod("total_changes", dbTotalChanges, mrb.ArgsNone())
+	dbCls.DefineMethod("last_insert_row_id", dbCounter(lastInsertIDCounter), mrb.ArgsNone())
+	dbCls.DefineMethod("changes", dbCounter(changesCounter), mrb.ArgsNone())
+	dbCls.DefineMethod("total_changes", dbCounter(totalChangesCounter), mrb.ArgsNone())
 	dbCls.DefineMethod("errcode", dbErrcode, mrb.ArgsNone())
 	dbCls.DefineMethod("errmsg", dbErrmsg, mrb.ArgsNone())
 	dbCls.DefineMethod("create_function", dbCreateFunction, mrb.ArgsArg(2, 1)|mrb.ArgsBlock())
@@ -310,14 +312,13 @@ end
 }
 
 func raiseSQLiteError(mrb *rt.MrbState, db *sqliteDB, err error) rt.MrbValue {
-	clsName := "Exception"
-	code := 0
-	var se gosqlite3.Error
-	if errors.As(err, &se) {
-		code = int(se.Code)
-		if name, ok := errCodeToClass[se.Code]; ok {
-			clsName = name
-		}
+	code := sqliteErrorCode(err)
+	if errors.Is(err, errWriterBusy) {
+		code = 5 // SQLITE_BUSY
+	}
+	clsName := errCodeToClass[code]
+	if clsName == "" {
+		clsName = "Exception"
 	}
 	if db != nil {
 		db.lastErrCode = code
@@ -391,13 +392,23 @@ func (d *sqliteDB) close() error {
 		_ = stmt.Close()
 	}
 	d.projections = nil
-	d.releaseWriter()
 	var err1, err2 error
 	if d.conn != nil {
-		err1 = d.conn.Close()
+		autocommit, err := sqliteAutocommit(d.conn)
+		if err == nil && !autocommit {
+			_, err = d.conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+		// Returning a driver connection with an open transaction or Ruby
+		// function callbacks would leak that state to the next owner.
+		if err != nil || d.functionsRegistered {
+			_ = d.conn.Raw(func(any) error { return driver.ErrBadConn })
+			err1 = err
+		} else {
+			err1 = d.conn.Close()
+		}
 		d.conn = nil
-		d.rawConn = nil
 	}
+	d.releaseWriter()
 	if d.sqlDB != nil {
 		if d.poolKey != "" {
 			err2 = releaseSharedDB(d.poolKey)
@@ -476,7 +487,7 @@ func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	} else {
 		dsn := buildDSN(filename, readonly, busyTimeout)
-		sdb, err = sql.Open("sqlite3", dsn)
+		sdb, err = openSQLite(dsn)
 		if err != nil {
 			return raiseSQLiteError(mrb, nil, err)
 		}
@@ -495,27 +506,9 @@ func dbInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return raiseSQLiteError(mrb, nil, err)
 	}
 
-	var rawConn *gosqlite3.SQLiteConn
-	err = conn.Raw(func(driverConn any) error {
-		if sc, ok := driverConn.(*gosqlite3.SQLiteConn); ok {
-			rawConn = sc
-		}
-		return nil
-	})
-	if err != nil {
-		_ = conn.Close()
-		if poolKey != "" {
-			_ = releaseSharedDB(poolKey)
-		} else {
-			_ = sdb.Close()
-		}
-		return raiseSQLiteError(mrb, nil, err)
-	}
-
 	d := &sqliteDB{
 		sqlDB:         sdb,
 		conn:          conn,
-		rawConn:       rawConn,
 		writer:        writer,
 		filename:      filename,
 		poolKey:       poolKey,
@@ -611,11 +604,8 @@ func dbFilename(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if args.Len() > 0 && !args.Item(0).IsNil() {
 		schema = mrb.String(args.Item(0))
 	}
-	if d.rawConn != nil {
-		fn := d.rawConn.GetFilename(schema)
-		if fn != "" {
-			return mrb.StrNew(fn)
-		}
+	if filename := sqliteFilename(d.conn, schema); filename != "" {
+		return mrb.StrNew(filename)
 	}
 	if d.filename == ":memory:" {
 		return mrb.StrNew("")
@@ -674,46 +664,33 @@ func dbTransactionActiveP(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if d == nil {
 		return mrb.NilValue()
 	}
-	if d.rawConn != nil {
-		return mrb.BoolValue(!d.rawConn.AutoCommit())
-	}
-	return mrb.FalseValue()
-}
-
-func dbLastInsertRowID(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	d := requireOpenDB(mrb, self)
-	if d == nil {
-		return mrb.NilValue()
-	}
-	var id int64
-	if err := d.conn.QueryRowContext(context.Background(), "SELECT last_insert_rowid()").Scan(&id); err != nil {
+	autocommit, err := sqliteAutocommit(d.conn)
+	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
-	return mrb.Int64Value(id)
+	return mrb.BoolValue(!autocommit)
 }
 
-func dbChanges(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	d := requireOpenDB(mrb, self)
-	if d == nil {
-		return mrb.NilValue()
-	}
-	var n int64
-	if err := d.conn.QueryRowContext(context.Background(), "SELECT changes()").Scan(&n); err != nil {
-		return raiseSQLiteError(mrb, d, err)
-	}
-	return mrb.Int64Value(n)
-}
+type sqliteCounter uint8
 
-func dbTotalChanges(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	d := requireOpenDB(mrb, self)
-	if d == nil {
-		return mrb.NilValue()
+const (
+	changesCounter sqliteCounter = iota
+	totalChangesCounter
+	lastInsertIDCounter
+)
+
+func dbCounter(counter sqliteCounter) rt.MrbFuncT {
+	return func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		d := requireOpenDB(mrb, self)
+		if d == nil {
+			return mrb.NilValue()
+		}
+		value, err := sqliteCounterValue(d.conn, counter)
+		if err != nil {
+			return raiseSQLiteError(mrb, d, err)
+		}
+		return mrb.Int64Value(value)
 	}
-	var n int64
-	if err := d.conn.QueryRowContext(context.Background(), "SELECT total_changes()").Scan(&n); err != nil {
-		return raiseSQLiteError(mrb, d, err)
-	}
-	return mrb.Int64Value(n)
 }
 
 func dbErrcode(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -896,16 +873,25 @@ func rowToRuby(mrb *rt.MrbState, cols []string, vals []any, asHash bool) rt.Valu
 	return ary.Value()
 }
 
-func scanRowValues(rows *sql.Rows, n int) ([]any, error) {
-	vals := make([]any, n)
-	ptrs := make([]any, n)
-	for i := range vals {
-		ptrs[i] = &vals[i]
+type rowScanner struct {
+	values []any
+	dest   []any
+}
+
+func newRowScanner(columns int) *rowScanner {
+	s := &rowScanner{values: make([]any, columns), dest: make([]any, columns)}
+	for i := range s.values {
+		s.dest[i] = &s.values[i]
 	}
-	if err := rows.Scan(ptrs...); err != nil {
+	return s
+}
+
+func scanRowValues(rows *sql.Rows, n int) ([]any, error) {
+	s := newRowScanner(n)
+	if err := rows.Scan(s.dest...); err != nil {
 		return nil, err
 	}
-	return vals, nil
+	return s.values, nil
 }
 
 func dbExecute(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -1227,9 +1213,6 @@ func dbCreateFunction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	name := mrb.String(args.Item(0))
 	arity := args.Item(1).Int()
-	if d.rawConn == nil {
-		return raiseSQLiteError(mrb, d, errors.New("raw SQLite connection unavailable"))
-	}
 
 	// Keep the Ruby block reachable on the database object.
 	funcs := mrb.IVGet(self, mrb.Intern("@__functions"))
@@ -1269,24 +1252,10 @@ func dbCreateFunction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return rubyToSQL(mrb, ret)
 	}
 
-	var fn any
-	switch arity {
-	case 0:
-		fn = func() (any, error) { return callRuby() }
-	case 1:
-		fn = func(a any) (any, error) { return callRuby(a) }
-	case 2:
-		fn = func(a, b any) (any, error) { return callRuby(a, b) }
-	case 3:
-		fn = func(a, b, c any) (any, error) { return callRuby(a, b, c) }
-	case 4:
-		fn = func(a, b, c, e any) (any, error) { return callRuby(a, b, c, e) }
-	default:
-		fn = func(a ...any) (any, error) { return callRuby(a...) }
-	}
-	if err := d.rawConn.RegisterFunc(name, fn, false); err != nil {
+	if err := registerSQLiteFunction(d.conn, name, int(arity), callRuby); err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
+	d.functionsRegistered = true
 	return self
 }
 
@@ -1588,11 +1557,21 @@ func stmtStep(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		return mrb.NilValue()
 	}
-	vals, err := scanRowValues(s.activeRows, len(s.activeCols))
-	if err != nil {
+	scan := s.scan
+	if scan == nil || len(scan.values) != len(s.activeCols) {
+		scan = newRowScanner(len(s.activeCols))
+	}
+	if err := s.activeRows.Scan(scan.dest...); err != nil {
+		clear(scan.values)
 		return raiseSQLiteError(mrb, s.db, err)
 	}
-	return rowToRuby(mrb, s.activeCols, vals, false)
+	// A Ruby conversion can reenter this statement. Hold the scanner
+	// locally until the row has been converted.
+	s.scan = nil
+	row := rowToRuby(mrb, s.activeCols, scan.values, false)
+	clear(scan.values)
+	s.scan = scan
+	return row
 }
 
 func stmtEach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {

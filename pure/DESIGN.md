@@ -1834,3 +1834,201 @@ Allocation reductions were consistent. Timing differences were small
 relative to the variation in these runs. The optimized AOT controller
 passed the HTTP probe for both its `before_action` response header and
 its `process_action.action_controller` notification.
+
+### Compiler-free Rails fixture and cgo-free SQLite
+
+The Rails API fixture can replay an eval bytecode cache without starting
+`orubyc`. Training records the existing RITE output keyed by source digest,
+file, line, and caller locals. Replay reports a cache miss at its original
+location. The artifact covers the workload that trained it and must be
+regenerated when the application, build, or dependency inputs change.
+The fixture can read bundled Ruby source files through the cache. General
+string eval still needs a compiler when its input is absent from the cache.
+
+Rails builds delegation source from `Module#public_instance_methods`.
+Returning that method set in a stable order avoids generating a different
+eval source on every worker. Cold route order still matters. A `find`,
+list, or write can initialize different Rails methods first. Training
+merges successful compilations from fresh runs into one cache. Run it
+with the same absolute app and gem paths, SQLite backend, and route mode
+that the deployed process uses.
+
+The fixture seeds a temporary database directly through Go for benchmarks.
+Pass `-db PATH` to use a database provisioned by Rails migrations. The
+`CGO_ENABLED=0 -tags oruby_pure` build of `goext/sqlite3` uses
+`github.com/ncruces/go-sqlite3` v0.38.2. The cgo build continues to use
+`github.com/mattn/go-sqlite3`. The shim keeps transaction state, statement
+read-only checks, error classes, and Ruby SQL functions behind the same
+SQLite gem API. A pooled connection rolls back an open transaction before
+returning to the pool. Connections with Ruby SQL callbacks are discarded
+on close so the next lease starts with its own callback state.
+
+The stock Active Record SQLite adapter retains its connection lease,
+statement cache, bind handling, and instrumentation. The cgo-free
+backend reads `changes`, `total_changes`, and `last_insert_row_id` from
+the same leased connection, avoiding three kinds of bookkeeping
+`SELECT`. Statement iteration also reuses its scan buffers. The
+integration test checks the SQL notification's row and affected-row
+counts alongside CRUD and concurrency tests.
+
+From `bench/pure_rails_api`, generate the Rails bundle with the build-time
+compiler before building the static executable. For a stock fixture
+cache, exercise each cold route in a fresh process. The following trains
+the JSON read and write paths.
+
+```sh
+GEMS_DIR=/gems sh gen_aot.sh
+CGO_ENABLED=0 go build -p 2 -tags 'oruby_pure railsaot' -ldflags '-s -w' -o rails-api .
+for route in 'GET /health' 'GET /posts' 'GET /posts/1' 'POST /posts'; do
+    RAILS_BENCH_MODE=stock ./rails-api -aot -workers 1 -gems-dir /gems \
+        -orubyc ../../bin/orubyc -inproc -c 1 -route "$route" -dur 50ms \
+        -record-eval-cache rails-stock.cache
+done
+```
+
+For HTTP training, start a fresh server with the same cache output flag,
+exercise the required requests, and send SIGTERM so the server drains and
+saves the archive. Repeat with a different first request when cold
+controllers can reach different code. Run subsequent processes with
+`-eval-cache rails-stock.cache` and without the helper. A production
+deployment can use `-db PATH` to start from its migrated database.
+
+The Linux ARM64 fixture built with `CGO_ENABLED=0` and produced a
+statically linked 82.2 MB executable. The `scratch` prototype image
+(`oruby-projection:pure-static`) was 125.9 MB as reported by Docker. It
+contained the executable, Rails library sources, and the three trained
+caches, each under 0.5 MB. Four-worker HTTP checks passed in stock,
+prepared controller, and prepared endpoint modes. Each run checked
+seeded and encoded reads, HEAD, invalid and missing routes, 32 concurrent
+reads, and 12 concurrent writes, with `orubyc` absent.
+
+Three paired single-worker in-process runs on the stock controller
+isolated the connection-counter change. Timings are medians of the
+per-run mean in µs, with allocations per request in parentheses.
+
+| Route | cgo SQLite, counter queries | cgo-free SQLite, counter queries | cgo-free SQLite, direct counters |
+| --- | ---: | ---: | ---: |
+| GET `/posts/1` | 183.0 (1,109) | 183.3 (1,115) | 178.2 (1,095) |
+| GET `/posts` | 358.8 (2,447) | 362.3 (2,530) | 339.0 (2,510) |
+| POST `/posts` | 389.3 (2,115) | 398.1 (2,089) | 375.0 (2,019) |
+
+The counter optimization removed 20 allocations from each read and
+about 70 from a create. Stock Active Record still has substantial Ruby
+work after the SQLite call.
+
+## A real Rails app on pure (2026-12-03)
+
+A production Rails 8.1 app was built as a pure executable, without changing
+it: an untouched copy with its gems installed for MRI 4.1 (216 gems: pg,
+Hotwire, Active Storage with vips, Solid Queue/Cache/Cable, ActiveModel
+Serializers, Kamal). It boots on MRI 4.1. `oruby build --target=native
+--runtime=pure --aot-scope=app` (the app compiled to Go, gems as bytecode
+in the bundle) generates 442k lines that build in 11 s into a 144 MB
+cgo-free executable. It loads Bundler's stand-in and about 390 gem files,
+then stops in Rails' railtie setup (below).
+
+Fixed on the way, each with a test checked against MRI 4.1 or the gem's C
+extension, and a break check:
+
+- **C extensions with Go replacements** for pure builds. `goext/erb` is
+  erb's `erb/escape`: the same String back when nothing needs escaping,
+  the encoding kept. It is in the catalog as ExtOnly.
+- **Six goext packages ported to pure** (`rt`): nio4r, puma_http11,
+  websocket, oruby-vips, bcrypt_pbkdf and ed25519. Their Ruby glue is
+  embedded as orubyc-compiled `.mrb` on pure. Each has a pure test whose
+  expected output is MRI 4.1's with the gem's own C extension.
+  `bcrypt_pbkdf` now returns nil for invalid input, as the C extension does
+  (it raised ArgumentError).
+- **A gem registered under a name takes precedence over a GemAlias of that
+  name**, in either order (`gems.go`, `pure/gems.go`): goext/erb's
+  `erb/escape` over gem/erubi's alias to its whole `erb`.
+- **"too big jump offset"** in a build: huge generated tables
+  (aws-sdk-s3's endpoint rules, marcel's MIME tables) overflow mruby's
+  16-bit jumps once the frozen-literal rewrite adds a send per literal. The
+  compiler's `compileSource` parses once more without the per-literal
+  rewrites, as the runtime loader does. The root package gained
+  `ParseStringWith` (rewrite options) for this.
+- **Mounted bundles on pure**:
+  - `MountOrbBytes` adds the bundle's virtual load paths to `$LOAD_PATH`,
+    its lib first.
+  - `requireFromOrbs` searches them in `$LOAD_PATH` order.
+  - `require_relative` keeps the caller's directory when it falls back to
+    the bundle.
+  - Each bundle has its own mount root.
+- `RbConfig::CONFIG` on pure has `bindir`, `ruby_install_name` (the running
+  executable, as `RbConfig.ruby`) and the version keys.
+- An uncaught exception on pure prints MRI's
+  `where: message (Class)` and `from` lines.
+
+Second round (bundle as a filesystem and what it unblocked). The app now
+loads Rails, Zeitwerk loaders and most of its gems from the bundle; it
+stops in oauth2 (see Open). Each fix has a test checked against MRI 4.1
+(or the C gem, or RubyGems) and a break check:
+
+- **The bundle as a filesystem.** `OrbStat`, `OrbReadDir` and
+  `OrbRelativePath` are ported (orb.go), with the directories the entry
+  paths imply. Bundle bytecode runs under its virtual path (`loadOrbIrep`
+  relocates the debug file names and the `__FILE__` literals), so
+  `caller_locations`, `__dir__`, backtraces and Zeitwerk's `for_gem` see
+  `/@orb/<n>/...`. Rails finds engine roots, and Zeitwerk lists gem
+  directories. Tests: `TestOrbFilesystem`, `TestBundleAsFilesystem`
+  (gem/io/file), `TestOrbBytecodeRunsUnderVirtualPath`.
+- **Errors keep their class.** `errExc` finds a Ruby exception wrapped in
+  `AotError` or `%w`. Before, re-raising one from compiled code made a new
+  RuntimeError with the message as text and no backtrace.
+- **Core semantics:**
+  - `Module#const_added` (Zeitwerk's namespaces). The VM reloads its
+    registers after `SETCONST`, since a hook may move the stack:
+    `TestConstAddedLargeFrame` reproduces i18n's failure without that.
+  - `Module#const_source_location`.
+  - `const_defined?` with `inherit` and pending autoloads.
+  - An autoload stays registered after a failed load, also through a
+    lexical lookup.
+  - `defined?(A::B)` works (`__defined_const_path?` read its arguments
+    wrongly, so every path answered nil; interpreted and compiled).
+  - `Dir.scan` keeps `break`, `return` and exceptions from its block
+    (both runtimes).
+- **Missing core pieces:**
+  - The `RUBY_*` constants.
+  - `exit`, `exit!`, `abort`, `at_exit` and `SystemExit`, with MRI's
+    program end (`TestProgramExit`).
+  - `Signal` (`list`, `signame`, `trap`; pure does not deliver signals
+    yet).
+  - `Integer#size` and 19 other Integer methods.
+  - 17 Array methods mruby keeps in C (array_ext.go).
+  - `RbConfig` keys.
+- **mruby's extension gems' Ruby** (`mrbgems.mrb`): loaded after pure's Go
+  methods, adding only the missing ones. A method that needs a C helper
+  pure lacks is dropped, so the inherited one stays. About 100 methods
+  became available (Enumerable from 27 missing to 8).
+- **Builds:**
+  - The pure build links `gem/process`, `gem/socket` and `gem/signal`.
+  - The Bundler stand-in's `Gem` has `win_platform?`/`java_platform?`,
+    `Gem::Requirement`, and a `Gem::Specification` of the bundled gems,
+    which also fills `Gem.loaded_specs`.
+
+Open, in the order the app reaches them:
+
+0. **Ruby source read as data.** The bundle stores a `.rb` file as
+   bytecode, so `File.read` of it returns bytecode. anonymous_loader
+   (oauth2) evaluates `File.read(path)`. Options:
+   - pack the source next to the bytecode;
+   - let eval run a RITE string;
+   - pack source only for files read at run time.
+1. **Core methods.** About 150 are still missing in the pure executable
+   (a list from the probe: String 50, Kernel 33, Module 17, Integer,
+   Float, Hash ...).
+- (done) **Bundled files as a filesystem.** Rails finds an engine's root by
+   walking up from where its class was defined (`caller_locations`,
+   `File.directory?`, `File.exist?`, `File.realpath`). Files loaded from
+   the bundle report relative paths, and pure's File and Dir do not know
+   virtual paths. Zeitwerk, i18n and view lookup scan directories the
+   same way. cgo maps them (`@__oruby_source_paths`, orb-aware File and
+   Dir).
+2. **Rails commands:** `bin/rails runner` was taken for a rake task, since
+   the command lookup does not find its file in the bundle.
+3. **`oruby build --entry`** does not pack a file outside the project's
+   includes, and a missing entry silently runs the first module (the
+   Gemfile).
+4. **String evals** need `ORUBY_EVAL_COMPILER` (orubyc) at run time,
+   unless they are compiled in (`-evals`) or replayed from the eval cache.

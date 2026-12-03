@@ -13,30 +13,49 @@ var gems = make(map[string]func(*MrbState) interface{})
 // lazyGems are initialized on first require, not when state is created
 var lazyGems = make(map[string]func(*MrbState) interface{})
 
+// gemAliases marks lazyGems entries made by GemAlias: a gem registered
+// under the same name (the feature itself, e.g. goext/erb's erb/escape)
+// takes their place, in either registration order
+var gemAliases = make(map[string]bool)
+
 // LazyGem registers gem which is initialized by `require name` (stdlib
 // style libraries), keeping interpreter startup fast.
 func LazyGem(name string, initFn func(*MrbState) interface{}) {
 	if name == "" {
 		panic("error - empty name not allowed")
 	}
-	if _, dup := lazyGems[name]; dup {
+	if _, dup := lazyGems[name]; dup && !gemAliases[name] {
 		panic("lazy gem register called twice for gem " + name)
 	}
 	if _, dup := gems[name]; dup {
 		panic("gem register called twice for gem " + name)
 	}
+	delete(gemAliases, name)
 	lazyGems[name] = initFn
 }
 
 // GemAlias registers require name which loads (or is provided by) gem
-// target, e.g. "stringio" provided by "io".
+// target, e.g. "stringio" provided by "io". A gem registered under name
+// itself takes precedence over the alias.
 func GemAlias(name, target string) {
-	LazyGem(name, func(mrb *MrbState) interface{} {
+	if name == "" {
+		panic("error - empty name not allowed")
+	}
+	_, lazy := lazyGems[name]
+	_, eager := gems[name]
+	if eager || lazy && !gemAliases[name] {
+		return
+	}
+	if lazy {
+		panic("gem alias registered twice for " + name)
+	}
+	gemAliases[name] = true
+	lazyGems[name] = func(mrb *MrbState) interface{} {
 		if _, err := mrb.Resolve(target); err != nil {
 			panic(fmt.Sprintf("gem alias %v: %v", name, err))
 		}
 		return nil
-	})
+	}
 }
 
 // sortedGemNames returns eagerly initialized gem names in stable order

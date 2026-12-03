@@ -492,6 +492,9 @@ func ParseOrb(name string, data []byte) (*OrbFile, error) {
 			DataSize:   dSize,
 		}
 		byPath[vpath] = int(i)
+		if strings.HasPrefix(vpath, OrbSourcePrefix) {
+			continue // a compiled file's source: not a directory of the bundle
+		}
 		for parent := vpath; ; {
 			slash := strings.LastIndexByte(parent, '/')
 			if slash <= 0 {
@@ -839,6 +842,22 @@ func (mrb *MrbState) OrbLookupVirtual(p string) (*OrbEntry, *OrbFile, bool) {
 	return nil, nil, false
 }
 
+// OrbSourcePrefix is where a bundle keeps the source of a .rb file it stores
+// compiled: File.read of the file gives the source (a gem may read and eval
+// it, as anonymous_loader does), while require runs the bytecode.
+const OrbSourcePrefix = ".orb-source/"
+
+// readData is what reading entry e as a file gives: the source of a compiled
+// .rb file when the bundle has it, else the entry's payload.
+func (o *OrbFile) readData(e *OrbEntry) []byte {
+	if e.Kind == OrbKindMrb {
+		if idx, ok := o.byPath[OrbSourcePrefix+e.Path]; ok {
+			return o.EntryData(&o.Entries[idx])
+		}
+	}
+	return o.EntryData(e)
+}
+
 // OrbReadAsset reads any entry by virtual or relative path across mounted ORBs.
 // The returned bytes are read-only and valid while the state is open.
 func (mrb *MrbState) OrbReadAsset(p string) ([]byte, bool) {
@@ -854,7 +873,7 @@ func (mrb *MrbState) OrbReadAsset(p string) ([]byte, bool) {
 			rel := rest[slashIdx+1:]
 			if orb, exists := reg.byRoot[root]; exists {
 				if entry, found := orb.Lookup(rel); found && entry.Kind != OrbKindDir {
-					return orb.EntryData(entry), true
+					return orb.readData(entry), true
 				}
 				if diskPath, ok := orb.diskFallbackPath(rel); ok {
 					if data, err := os.ReadFile(diskPath); err == nil {
@@ -868,7 +887,7 @@ func (mrb *MrbState) OrbReadAsset(p string) ([]byte, bool) {
 	norm := NormalizeOrbPath(slash)
 	for _, orb := range reg.mounts {
 		if entry, found := orb.Lookup(norm); found && entry.Kind != OrbKindDir {
-			return orb.EntryData(entry), true
+			return orb.readData(entry), true
 		}
 	}
 	return nil, false
@@ -982,7 +1001,7 @@ func (mrb *MrbState) OrbStat(p string) (os.FileInfo, error) {
 		}
 		return &orbFileInfo{
 			name:    path.Base(rel),
-			size:    int64(e.DataSize),
+			size:    int64(len(orb.readData(e))),
 			mode:    mode,
 			modTime: now,
 		}, nil
@@ -997,7 +1016,7 @@ func (mrb *MrbState) OrbStat(p string) (os.FileInfo, error) {
 		}
 		return &orbFileInfo{
 			name:    path.Base(rel),
-			size:    int64(e.DataSize),
+			size:    int64(len(orb.readData(e))),
 			mode:    mode,
 			modTime: now,
 		}, nil
@@ -1074,6 +1093,9 @@ func (mrb *MrbState) OrbReadDir(p string) ([]os.DirEntry, error) {
 
 	for i := range orb.Entries {
 		e := &orb.Entries[i]
+		if strings.HasPrefix(e.Path, OrbSourcePrefix) {
+			continue
+		}
 		if prefix != "" {
 			if !strings.HasPrefix(e.Path, prefix) {
 				continue

@@ -8,7 +8,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "990b9b8892fb6930"
+const presymTable = "ff5dd7a11e8b7c9a"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -660,6 +660,7 @@ const (
 	Sym_E                                       MrbSym = C.MRB_SYM__E                                       // "E"
 	Sym_EC                                      MrbSym = C.MRB_SYM__EC                                      // "EC"
 	Sym_ECError                                 MrbSym = C.MRB_SYM__ECError                                 // "ECError"
+	Sym_EINVAL                                  MrbSym = C.MRB_SYM__EINVAL                                  // "EINVAL"
 	Sym_ELoadError                              MrbSym = C.MRB_SYM__ELoadError                              // "ELoadError"
 	Sym_ENGINE                                  MrbSym = C.MRB_SYM__ENGINE                                  // "ENGINE"
 	Sym_ENV                                     MrbSym = C.MRB_SYM__ENV                                     // "ENV"
@@ -931,10 +932,7 @@ const (
 	Sym_RTLD_LAZY                               MrbSym = C.MRB_SYM__RTLD_LAZY                               // "RTLD_LAZY"
 	Sym_RTLD_LOCAL                              MrbSym = C.MRB_SYM__RTLD_LOCAL                              // "RTLD_LOCAL"
 	Sym_RTLD_NOW                                MrbSym = C.MRB_SYM__RTLD_NOW                                // "RTLD_NOW"
-	Sym_RUBY_ENGINE                             MrbSym = C.MRB_SYM__RUBY_ENGINE                             // "RUBY_ENGINE"
 	Sym_RUBY_FREE                               MrbSym = C.MRB_SYM__RUBY_FREE                               // "RUBY_FREE"
-	Sym_RUBY_PLATFORM                           MrbSym = C.MRB_SYM__RUBY_PLATFORM                           // "RUBY_PLATFORM"
-	Sym_RUBY_VERSION                            MrbSym = C.MRB_SYM__RUBY_VERSION                            // "RUBY_VERSION"
 	Sym_Racc                                    MrbSym = C.MRB_SYM__Racc                                    // "Racc"
 	Sym_Racc_Runtime_Core_Id_C                  MrbSym = C.MRB_SYM__Racc_Runtime_Core_Id_C                  // "Racc_Runtime_Core_Id_C"
 	Sym_Racc_Runtime_Core_Version_C             MrbSym = C.MRB_SYM__Racc_Runtime_Core_Version_C             // "Racc_Runtime_Core_Version_C"
@@ -1711,6 +1709,7 @@ const (
 	Sym_console                                 MrbSym = C.MRB_SYM__console                                 // "console"
 	Sym_console_mode                            MrbSym = C.MRB_SYM__console_mode                            // "console_mode"
 	Sym_console_size                            MrbSym = C.MRB_SYM__console_size                            // "console_size"
+	Sym_const_added                             MrbSym = C.MRB_SYM__const_added                             // "const_added"
 	Sym_const_get                               MrbSym = C.MRB_SYM__const_get                               // "const_get"
 	Sym_const_missing                           MrbSym = C.MRB_SYM__const_missing                           // "const_missing"
 	Sym_const_set                               MrbSym = C.MRB_SYM__const_set                               // "const_set"
@@ -1845,6 +1844,7 @@ const (
 	Sym_error_string                            MrbSym = C.MRB_SYM__error_string                            // "error_string"
 	Sym_errors                                  MrbSym = C.MRB_SYM__errors                                  // "errors"
 	Sym_escape                                  MrbSym = C.MRB_SYM__escape                                  // "escape"
+	Sym_escapeHTML                              MrbSym = C.MRB_SYM__escapeHTML                              // "escapeHTML"
 	Sym_escape_bytea                            MrbSym = C.MRB_SYM__escape_bytea                            // "escape_bytea"
 	Sym_escape_html                             MrbSym = C.MRB_SYM__escape_html                             // "escape_html"
 	Sym_escape_html_as_html_safe                MrbSym = C.MRB_SYM__escape_html_as_html_safe                // "escape_html_as_html_safe"
@@ -2380,6 +2380,7 @@ const (
 	Sym_release_read_lock                       MrbSym = C.MRB_SYM__release_read_lock                       // "release_read_lock"
 	Sym_release_write_lock                      MrbSym = C.MRB_SYM__release_write_lock                      // "release_write_lock"
 	Sym_relname                                 MrbSym = C.MRB_SYM__relname                                 // "relname"
+	Sym_remainder                               MrbSym = C.MRB_SYM__remainder                               // "remainder"
 	Sym_remaining                               MrbSym = C.MRB_SYM__remaining                               // "remaining"
 	Sym_remove                                  MrbSym = C.MRB_SYM__remove                                  // "remove"
 	Sym_remove_attribute                        MrbSym = C.MRB_SYM__remove_attribute                        // "remove_attribute"
@@ -2479,6 +2480,7 @@ const (
 	Sym_sign                                    MrbSym = C.MRB_SYM__sign                                    // "sign"
 	Sym_sign_pss                                MrbSym = C.MRB_SYM__sign_pss                                // "sign_pss"
 	Sym_sign_raw                                MrbSym = C.MRB_SYM__sign_raw                                // "sign_raw"
+	Sym_signame                                 MrbSym = C.MRB_SYM__signame                                 // "signame"
 	Sym_signature_algorithm                     MrbSym = C.MRB_SYM__signature_algorithm                     // "signature_algorithm"
 	Sym_signo                                   MrbSym = C.MRB_SYM__signo                                   // "signo"
 	Sym_size                                    MrbSym = C.MRB_SYM__size                                    // "size"
@@ -2594,6 +2596,7 @@ const (
 	Sym_tr_s                                    MrbSym = C.MRB_SYM__tr_s                                    // "tr_s"
 	Sym_transaction                             MrbSym = C.MRB_SYM__transaction                             // "transaction"
 	Sym_transaction_status                      MrbSym = C.MRB_SYM__transaction_status                      // "transaction_status"
+	Sym_trap                                    MrbSym = C.MRB_SYM__trap                                    // "trap"
 	Sym_trim_mode                               MrbSym = C.MRB_SYM__trim_mode                               // "trim_mode"
 	Sym_truncate                                MrbSym = C.MRB_SYM__truncate                                // "truncate"
 	Sym_ttyname                                 MrbSym = C.MRB_SYM__ttyname                                 // "ttyname"

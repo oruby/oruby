@@ -162,7 +162,12 @@ func expandCallsBounded(src string, extended bool, maxDepth int) (string, error)
 				}
 			}
 			if n == 0 {
-				return groupSpan{}, recursiveCall("0", src)
+				// \g<0> calls the whole pattern: bounded, it expands as a
+				// group spanning the source (Liquid's balanced brackets)
+				if maxDepth == 0 {
+					return groupSpan{}, recursiveCall("0", src)
+				}
+				return groupSpan{num: 0, bodyStart: 0, bodyEnd: len(src), open: -1}, nil
 			}
 			if g, ok := byNum[n]; ok {
 				return g, nil

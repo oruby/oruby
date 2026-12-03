@@ -98,11 +98,10 @@ func (mrb *MrbState) initCore() {
 	mrb.initKernel()
 	mrb.initObject()
 	mrb.initStruct()
-	mrb.DefineGlobalConst("RUBY_VERSION", mrb.StrNew("4.1.0"))
-	mrb.DefineGlobalConst("RUBY_ENGINE", mrb.StrNew("oruby"))
-	mrb.DefineGlobalConst("RUBY_PLATFORM", mrb.StrNew(runtime.GOARCH+"-"+runtime.GOOS))
+	mrb.initRubyConstants()
 	mrb.initModuleAndClass()
 	mrb.initException()
+	mrb.initExit()
 	mrb.initMrblib()
 	mrb.initNilTrueFalse()
 	mrb.initSymbol()
@@ -111,6 +110,8 @@ func (mrb *MrbState) initCore() {
 	mrb.initString()
 	mrb.initPack()
 	mrb.initArray()
+	mrb.initArrayExt()
+	mrb.initIntegerExt()
 	mrb.initHash()
 	mrb.initRange()
 	mrb.initSet()
@@ -121,6 +122,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initMath()
 	mrb.initGC()
 	mrb.initObjectSpace()
+	mrb.loadMrbgems()
 	mrb.bopRedefined = false
 }
 
@@ -234,4 +236,27 @@ func (mrb *MrbState) initGC() {
 		mrb.HashSet(h, SymbolValue(mrb.Intern("heap_live_slots")), IntValue(int64(ms.HeapObjects)))
 		return h
 	}, ArgsOpt(1))
+}
+
+// initRubyConstants defines RUBY_VERSION and the other RUBY_ constants as
+// standalone oruby does (mruby.go): frozen, the same objects as Ruby::X.
+func (mrb *MrbState) initRubyConstants() {
+	platform := runtime.GOARCH + "-" + runtime.GOOS
+	rubyMod := mrb.DefineModule("Ruby")
+	for _, c := range []struct {
+		name string
+		v    any
+	}{
+		{"VERSION", "4.1.0"}, {"PLATFORM", platform}, {"ENGINE", "oruby"}, {"ENGINE_VERSION", "0.1.0"},
+		{"DESCRIPTION", "oruby 0.1.0 (4.1.0) [" + platform + "]"}, {"PATCHLEVEL", 0},
+		{"RELEASE_DATE", "2026-11-01"}, {"REVISION", "oruby"},
+		{"COPYRIGHT", "oruby - Copyright (C) Dušan D. Majkić; mruby - Copyright (C) mruby developers"},
+	} {
+		v := mrb.Value(c.v)
+		if v.Type() == MrbTTString {
+			v.basic().frozen = true
+		}
+		mrb.DefineGlobalConst("RUBY_"+c.name, v)
+		rubyMod.Const(c.name, v)
+	}
 }

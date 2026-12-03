@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html>
+<head><title>Posts</title></head>
+<body>
+  <h1>Posts</h1>
+  <p><%= link_to "Health", "/health" %></p>
+  <ul class="posts">
+    <%= render partial: "posts/post", collection: @posts, as: :post %>
+  </ul>
+</body>
+</html>

@@ -1,4 +1,4 @@
-//go:build oruby_pure && cgo
+//go:build oruby_pure
 
 package sqlite3_test
 

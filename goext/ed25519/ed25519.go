@@ -5,25 +5,20 @@ package ed25519
 import (
 	goed25519 "crypto/ed25519"
 	"crypto/rand"
-	_ "embed"
 
-	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
-//go:embed ed25519.rb
-var ed25519Rb []byte
-
 func init() {
-	oruby.LazyGem("ed25519_ref10", initRef10)
-	oruby.LazyGem("ed25519", func(mrb *oruby.MrbState) any {
+	rt.LazyGem("ed25519_ref10", initRef10)
+	rt.LazyGem("ed25519", func(mrb *rt.MrbState) any {
 		initRef10(mrb)
-		rb.LoadRuby(mrb, "ed25519.rb", ed25519Rb)
+		loadEd25519Ruby(mrb)
 		return nil
 	})
 }
 
-func initRef10(mrb *oruby.MrbState) any {
+func initRef10(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("Ed25519")
 	prov := mrb.DefineModuleUnder(mod, "Provider")
 	ref10 := mrb.DefineModuleUnder(prov, "Ref10")
@@ -35,7 +30,7 @@ func initRef10(mrb *oruby.MrbState) any {
 	return nil
 }
 
-func randomSeed(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func randomSeed(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	buf := make([]byte, goed25519.SeedSize)
 	if _, err := rand.Read(buf); err != nil {
 		return mrb.Raise(mrb.ERuntimeError(), err.Error())
@@ -43,9 +38,9 @@ func randomSeed(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Call(mrb.BytesValue(buf), "b")
 }
 
-func createKeypair(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func createKeypair(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	seedVal := mrb.GetArgsFirst()
-	if seedVal.Type() != oruby.MrbTTString {
+	if seedVal.Type() != rt.MrbTTString {
 		return mrb.ETypeError().Raisef("expected String, got %v", mrb.ClassOf(seedVal).Name())
 	}
 	seed := seedVal.Bytes()
@@ -56,14 +51,14 @@ func createKeypair(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Call(mrb.BytesValue([]byte(priv)), "b")
 }
 
-func signMessage(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func signMessage(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	kpVal := args.Item(0)
 	msgVal := args.Item(1)
-	if kpVal.Type() != oruby.MrbTTString {
+	if kpVal.Type() != rt.MrbTTString {
 		return mrb.ETypeError().Raisef("expected String, got %v", mrb.ClassOf(kpVal).Name())
 	}
-	if msgVal.Type() != oruby.MrbTTString {
+	if msgVal.Type() != rt.MrbTTString {
 		return mrb.ETypeError().Raisef("expected String, got %v", mrb.ClassOf(msgVal).Name())
 	}
 	kp := kpVal.Bytes()
@@ -74,18 +69,18 @@ func signMessage(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.Call(mrb.BytesValue(sig), "b")
 }
 
-func verifyMessage(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func verifyMessage(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	pubVal := args.Item(0)
 	sigVal := args.Item(1)
 	msgVal := args.Item(2)
-	if pubVal.Type() != oruby.MrbTTString {
+	if pubVal.Type() != rt.MrbTTString {
 		return mrb.ETypeError().Raisef("expected String, got %v", mrb.ClassOf(pubVal).Name())
 	}
-	if sigVal.Type() != oruby.MrbTTString {
+	if sigVal.Type() != rt.MrbTTString {
 		return mrb.ETypeError().Raisef("expected String, got %v", mrb.ClassOf(sigVal).Name())
 	}
-	if msgVal.Type() != oruby.MrbTTString {
+	if msgVal.Type() != rt.MrbTTString {
 		return mrb.ETypeError().Raisef("expected String, got %v", mrb.ClassOf(msgVal).Name())
 	}
 	pub := pubVal.Bytes()

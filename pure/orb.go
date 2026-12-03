@@ -8,18 +8,29 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
 	OrbVirtualRoot = "orb://"
 	orbHeaderSize  = 32
 	orbEntrySize   = 32
+
+	// go-orb.h ORB_KIND_DIR, ORB_FLAG_LOAD_PATH
+	orbKindMrb      = 1
+	orbKindRuby     = 2
+	orbKindDir      = 4
+	orbFlagLoadPath = 0x02
 )
 
 type OrbEntry struct {
 	Path       string
+	Kind       uint8
+	Flags      uint8
 	DataOffset uint64
 	DataSize   uint64
 }
@@ -30,6 +41,11 @@ type OrbFile struct {
 	byPath  map[string]int
 	raw     []byte
 	aot     map[string]func(*MrbState) (Value, error)
+	// MountRoot is the bundle's virtual root once mounted ("/@orb/<n>")
+	MountRoot string
+	// dirs are the directories the entry paths imply ("gems/x/lib" of
+	// "gems/x/lib/x.rb"), for OrbStat and OrbReadDir
+	dirs map[string]struct{}
 }
 
 func IsOrbBinary(data []byte) bool {
@@ -51,10 +67,26 @@ func (mrb *MrbState) OrbReadAsset(p string) ([]byte, bool) {
 	s = NormalizeOrbPath(s)
 	for _, orb := range mrb.orbs {
 		if e, ok := orb.Lookup(s); ok {
-			return orb.EntryData(e), true
+			return orb.readData(e), true
 		}
 	}
 	return nil, false
+}
+
+// OrbSourcePrefix is where a bundle keeps the source of a .rb file it stores
+// compiled (orb.go): File.read of the file gives the source, while require
+// runs the bytecode.
+const OrbSourcePrefix = ".orb-source/"
+
+// readData is what reading entry e as a file gives: the source of a compiled
+// .rb file when the bundle has it, else the entry's payload.
+func (o *OrbFile) readData(e *OrbEntry) []byte {
+	if e.Kind == orbKindMrb {
+		if idx, ok := o.byPath[OrbSourcePrefix+e.Path]; ok {
+			return o.EntryData(&o.Entries[idx])
+		}
+	}
+	return o.EntryData(e)
 }
 
 func NormalizeOrbPath(p string) string {
@@ -99,10 +131,67 @@ func ParseOrb(name string, data []byte) (*OrbFile, error) {
 		if dSize > 0 && (dOff < orbHeaderSize || dOff > indexOff || dSize > indexOff-dOff) {
 			return nil, fmt.Errorf("orb: entry %d (%s) payload out of bounds in %s", i, vpath, name)
 		}
-		entries[i] = OrbEntry{Path: vpath, DataOffset: dOff, DataSize: dSize}
+		entries[i] = OrbEntry{Path: vpath, Kind: eb[6], Flags: eb[7], DataOffset: dOff, DataSize: dSize}
 		byPath[vpath] = int(i)
 	}
-	return &OrbFile{Name: name, Entries: entries, byPath: byPath, raw: data}, nil
+	dirs := make(map[string]struct{})
+	for _, e := range entries {
+		if strings.HasPrefix(e.Path, OrbSourcePrefix) {
+			continue // a compiled file's source: not a directory of the bundle
+		}
+		if e.Kind == orbKindDir {
+			dirs[NormalizeOrbPath(e.Path)] = struct{}{}
+		}
+		for d := path.Dir(e.Path); d != "." && d != "/" && d != ""; d = path.Dir(d) {
+			if _, seen := dirs[d]; seen {
+				break
+			}
+			dirs[d] = struct{}{}
+		}
+	}
+	return &OrbFile{Name: name, Entries: entries, byPath: byPath, raw: data, dirs: dirs}, nil
+}
+
+// VirtualLoadPaths are the directories mounting adds to $LOAD_PATH: the
+// root, the directories flagged as load paths (or holding a flagged file)
+// and lib, as orb.go's VirtualLoadPaths.
+func (o *OrbFile) VirtualLoadPaths() []string {
+	if o == nil {
+		return nil
+	}
+	root := o.MountRoot
+	if root == "" {
+		root = "/@orb/0"
+	}
+	seen := map[string]bool{root: true}
+	out := []string{root}
+	addDir := func(rel string) {
+		if rel = NormalizeOrbPath(rel); rel == "" {
+			return
+		}
+		if vp := root + "/" + rel; !seen[vp] {
+			seen[vp] = true
+			out = append(out, vp)
+		}
+	}
+	hasLib := false
+	for i := range o.Entries {
+		e := &o.Entries[i]
+		if e.Flags&orbFlagLoadPath != 0 {
+			if e.Kind == orbKindDir {
+				addDir(e.Path)
+			} else {
+				addDir(path.Dir(e.Path))
+			}
+		}
+		if e.Path == "lib" || strings.HasPrefix(e.Path, "lib/") {
+			hasLib = true
+		}
+	}
+	if hasLib {
+		addDir("lib")
+	}
+	return out
 }
 
 func (o *OrbFile) Lookup(p string) (*OrbEntry, bool) {
@@ -133,14 +222,129 @@ func (o *OrbFile) RegisterAotFunc(vpath string, fn func(*MrbState) (Value, error
 	o.aot[NormalizeOrbPath(vpath)] = fn
 }
 
+// orbAt splits a virtual path into its mounted bundle and the path inside
+// it ("" for the root); ok is false for a path outside the mounts.
+func (mrb *MrbState) orbAt(p string) (orb *OrbFile, rel string, ok bool) {
+	slash := path.Clean(strings.ReplaceAll(p, "\\", "/"))
+	slash = strings.Replace(slash, OrbVirtualRoot+"/", "/@orb/", 1)
+	for _, o := range mrb.orbs {
+		root := o.MountRoot
+		if root == "" {
+			root = "/@orb/0"
+		}
+		if slash == root {
+			return o, "", true
+		}
+		if strings.HasPrefix(slash, root+"/") {
+			return o, NormalizeOrbPath(slash[len(root)+1:]), true
+		}
+	}
+	return nil, "", false
+}
+
+// orbFileInfo is the os.FileInfo of a bundle entry or directory.
+type orbFileInfo struct {
+	name string
+	size int64
+	dir  bool
+}
+
+func (fi *orbFileInfo) Name() string { return fi.name }
+func (fi *orbFileInfo) Size() int64  { return fi.size }
+func (fi *orbFileInfo) Mode() os.FileMode {
+	if fi.dir {
+		return os.ModeDir | 0o755
+	}
+	return 0o644
+}
+func (fi *orbFileInfo) ModTime() time.Time { return time.Unix(1700000000, 0) }
+func (fi *orbFileInfo) IsDir() bool        { return fi.dir }
+func (fi *orbFileInfo) Sys() any           { return nil }
+
+type orbDirEntry struct{ info *orbFileInfo }
+
+func (de *orbDirEntry) Name() string               { return de.info.name }
+func (de *orbDirEntry) IsDir() bool                { return de.info.dir }
+func (de *orbDirEntry) Type() os.FileMode          { return de.info.Mode().Type() }
+func (de *orbDirEntry) Info() (os.FileInfo, error) { return de.info, nil }
+
+// OrbStat stats a virtual path ("/@orb/<n>/...") in the mounted bundles:
+// an entry, a directory the entries imply, or a bundle's root (orb.go).
 func (mrb *MrbState) OrbStat(p string) (os.FileInfo, error) {
+	orb, rel, ok := mrb.orbAt(p)
+	if !ok {
+		return nil, &os.PathError{Op: "stat", Path: p, Err: syscall.ENOENT}
+	}
+	if rel == "" {
+		return &orbFileInfo{name: path.Base(orb.MountRoot), dir: true}, nil
+	}
+	if idx, found := orb.byPath[rel]; found {
+		e := &orb.Entries[idx]
+		return &orbFileInfo{name: path.Base(rel), size: int64(len(orb.readData(e))), dir: e.Kind == orbKindDir}, nil
+	}
+	if _, found := orb.dirs[rel]; found {
+		return &orbFileInfo{name: path.Base(rel), dir: true}, nil
+	}
 	return nil, &os.PathError{Op: "stat", Path: p, Err: syscall.ENOENT}
 }
 
+// OrbReadDir lists a virtual directory's children, sorted by name.
 func (mrb *MrbState) OrbReadDir(p string) ([]os.DirEntry, error) {
-	return nil, &os.PathError{Op: "open", Path: p, Err: syscall.ENOENT}
+	orb, rel, ok := mrb.orbAt(p)
+	if !ok {
+		return nil, &os.PathError{Op: "open", Path: p, Err: syscall.ENOENT}
+	}
+	if rel != "" {
+		if idx, found := orb.byPath[rel]; found && orb.Entries[idx].Kind != orbKindDir {
+			return nil, &os.PathError{Op: "readdirent", Path: p, Err: syscall.ENOTDIR}
+		}
+		if _, found := orb.dirs[rel]; !found {
+			return nil, &os.PathError{Op: "open", Path: p, Err: syscall.ENOENT}
+		}
+	}
+	prefix := ""
+	if rel != "" {
+		prefix = rel + "/"
+	}
+	children := map[string]*orbFileInfo{}
+	for i := range orb.Entries {
+		e := &orb.Entries[i]
+		if !strings.HasPrefix(e.Path, prefix) || len(e.Path) == len(prefix) || strings.HasPrefix(e.Path, OrbSourcePrefix) {
+			continue
+		}
+		rest := e.Path[len(prefix):]
+		if j := strings.IndexByte(rest, '/'); j >= 0 {
+			children[rest[:j]] = &orbFileInfo{name: rest[:j], dir: true}
+		} else if _, seen := children[rest]; !seen {
+			children[rest] = &orbFileInfo{name: rest, size: int64(e.DataSize), dir: e.Kind == orbKindDir}
+		}
+	}
+	names := make([]string, 0, len(children))
+	for n := range children {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]os.DirEntry, len(names))
+	for i, n := range names {
+		out[i] = &orbDirEntry{children[n]}
+	}
+	return out, nil
 }
 
+// OrbRelativePath is the virtual path of a mounted bundle's entry named by
+// a relative path p that is no file on disk: the file name a bundle's code
+// was compiled under, which __FILE__ gives (orb.go).
 func (mrb *MrbState) OrbRelativePath(p string) (string, bool) {
+	if p == "" || filepath.IsAbs(p) || IsOrbVirtualPath(p) || len(mrb.orbs) == 0 {
+		return "", false
+	}
+	if _, err := os.Stat(p); err == nil {
+		return "", false
+	}
+	for _, o := range mrb.orbs {
+		if e, ok := o.Lookup(p); ok && e.Kind != orbKindDir {
+			return o.MountRoot + "/" + e.Path, true
+		}
+	}
 	return "", false
 }

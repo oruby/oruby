@@ -433,7 +433,12 @@ func (mrb *MrbState) initKernel() {
 				}
 			}
 		}
-		ok, err := mrb.Require(req)
+		feature := req
+		if relDir != "" && !filepath.IsAbs(req) {
+			// require_relative: the caller's directory, a mounted bundle's too
+			feature = filepath.Join(relDir, req)
+		}
+		ok, err := mrb.Require(feature)
 		if err == nil && ok {
 			if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == MrbTTArray {
 				mrb.AryPush(lf, mrb.StrNew(req))
@@ -459,7 +464,7 @@ func (mrb *MrbState) initKernel() {
 		}
 		relDir := ""
 		if cf := callerFile(mrb); cf != "" {
-			relDir = filepath.Dir(cf)
+			relDir = filepath.Dir(mrb.orbSourcePath(cf))
 		}
 		ok, err := requireFile(mrb, v.String(), relDir)
 		if err != nil {
@@ -544,7 +549,15 @@ func (mrb *MrbState) initKernel() {
 		btCls := mrb.DefineClassUnder(tv.class(), "Backtrace", mrb.objectClass)
 		locCls := mrb.DefineClassUnder(btCls, "Location", mrb.objectClass)
 		locCls.DefineMethodV("path", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@path") }, ArgsNone())
-		locCls.DefineMethodV("absolute_path", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@path") }, ArgsNone())
+		locCls.DefineMethodV("absolute_path", func(mrb *MrbState, self Value) Value {
+			p := mrb.GetIV(self, "@path")
+			if p.Type() == MrbTTString {
+				if vp := mrb.orbSourcePath(p.String()); vp != p.String() {
+					return mrb.StrNew(vp) // code from a mounted bundle
+				}
+			}
+			return p
+		}, ArgsNone())
 		locCls.DefineMethodV("lineno", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@lineno") }, ArgsNone())
 		locCls.DefineMethodV("label", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@label") }, ArgsNone())
 		locCls.DefineMethodV("base_label", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@label") }, ArgsNone())
@@ -608,6 +621,14 @@ func (mrb *MrbState) initKernel() {
 		}
 		return nilValue
 	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "__defined_cvar?", func(mrb *MrbState, _ Value) Value {
+		if mrb.c.ci > 0 {
+			if _, err := mrb.cvGet(mrb.c.cis[mrb.c.ci-1], mrb.symArg(mrb.GetArgsFirst())); err == nil {
+				return mrb.StrNew("class variable")
+			}
+		}
+		return nilValue
+	}, ArgsReq(1))
 	calleeFn := func(mrb *MrbState, _ Value) Value {
 		for i := mrb.c.ci - 1; i >= 0; i-- {
 			ci := mrb.c.cis[i]
@@ -627,6 +648,54 @@ func (mrb *MrbState) initKernel() {
 			mrb.DefineMethodRaw(c, sym, m)
 		}
 	}
+	mrb.bindingClass = mrb.DefineClass("Binding", mrb.objectClass)
+	mrb.bindingClass.instTT = MrbTTCData
+	mrb.DefineMethodV(mrb.bindingClass, "receiver", func(mrb *MrbState, self Value) Value {
+		if bd, ok := mrb.Data(self).(*bindingData); ok {
+			return bd.self
+		}
+		return nilValue
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.bindingClass, "eval", func(mrb *MrbState, self Value) Value {
+		bd, ok := mrb.Data(self).(*bindingData)
+		if !ok {
+			return mrb.Raise(mrb.typeError, "wrong argument type (expected Binding)")
+		}
+		args := mrb.GetArgs().Slice()
+		if len(args) < 1 || len(args) > 3 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..3)", len(args))
+		}
+		srcV, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		filename := "(eval)"
+		line := 1
+		if len(args) >= 2 && !args[1].IsNil() {
+			fv, err := mrb.convertType(args[1], MrbTTString, "String", "to_str")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			filename = fv.String()
+		}
+		if len(args) >= 3 && !args[2].IsNil() {
+			iv, err := mrb.convertType(args[2], MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			line = int(iv.Int())
+		}
+		v, err := mrb.evalInBinding(bd, srcV.String(), filename, line)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsArg(1, 2))
+	mrb.DefineModuleFunctionV(k, "binding", func(mrb *MrbState, self Value) Value {
+		obj := mrb.allocObject(mrb.bindingClass)
+		mrb.DataSetInterface(obj, mrb.captureBinding(self))
+		return obj
+	}, ArgsNone())
 	mrb.DefineClassMethodV(k, "__oruby_ary_of", kernelOrubyAryOf, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_bta?", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
@@ -752,16 +821,67 @@ func kernelDefinedConst(mrb *MrbState, self Value) Value {
 	return nilValue
 }
 
+// kernelDefinedConstPath is __defined_const_path?(start, names) for
+// defined?(A::B::C) (mruby kernel.c mrb_f_defined_const_path): start is nil
+// for a path whose first name is looked up lexically from the caller, or the
+// module it is rooted at (Object for ::A::B). Each name but the last loads
+// a pending autoload; the last counts as defined while its autoload is
+// pending. A missing name or a non-module outer value answers nil.
 func kernelDefinedConstPath(mrb *MrbState, self Value) Value {
-	mod, symVal := mrb.GetArgs2()
-	sym := mrb.symArg(symVal)
-	if sym == 0 {
+	start, path := mrb.GetArgs2()
+	if path.Type() != MrbTTArray || len(path.ary().a) == 0 {
 		return nilValue
 	}
-	if mod.Class() != nil && !mrb.constGetOpt(mod.Class(), sym).IsUndef() {
-		return mrb.StrNew("constant")
+	names := append([]Value(nil), path.ary().a...)
+	for _, n := range names {
+		if !n.IsSym() {
+			return nilValue
+		}
 	}
-	return nilValue
+	outer, i := start, 0
+	if start.IsNil() {
+		var ci *CallInfo
+		if mrb.frameless() {
+			ci = mrb.c.cis[mrb.c.ci]
+		} else if mrb.c.ci > 0 {
+			ci = mrb.c.cis[mrb.c.ci-1]
+		}
+		if ci == nil || ci.proc == nil {
+			return nilValue
+		}
+		if len(names) == 1 {
+			if mrb.vmConstDefined(ci, names[0].Sym()) {
+				return mrb.StrNew("constant")
+			}
+			return nilValue
+		}
+		v, err := mrb.vmConstGet(ci, names[0].Sym())
+		if err != nil || v.IsUndef() {
+			mrb.exc = nil
+			return nilValue
+		}
+		outer, i = v, 1
+	}
+	for ; i < len(names); i++ {
+		c := outer.Class()
+		if c == nil {
+			return nilValue
+		}
+		k := names[i].Sym()
+		if i == len(names)-1 {
+			if mrb.constSourceLocation(c, k, true).IsNil() {
+				return nilValue
+			}
+			break
+		}
+		v, err := mrb.constGetOptErr(c, k)
+		if err != nil || v.IsUndef() {
+			mrb.exc = nil
+			return nilValue
+		}
+		outer = v
+	}
+	return mrb.StrNew("constant")
 }
 
 func kernelDefinedYield(mrb *MrbState, self Value) Value {
@@ -1143,8 +1263,13 @@ func kernelEval(mrb *MrbState, self Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	var bd *bindingData
 	if len(args) >= 2 && !args[1].IsNil() {
-		return mrb.Raise(mrb.notImpError, "eval with non-nil Binding is not supported in pure runtime")
+		var ok bool
+		bd, ok = mrb.Data(args[1]).(*bindingData)
+		if !ok {
+			return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Binding)", mrb.ClassName(mrb.ClassOf(args[1])))
+		}
 	}
 	filename := "(eval)"
 	line := 1
@@ -1161,6 +1286,13 @@ func kernelEval(mrb *MrbState, self Value) Value {
 			return mrb.RaiseError(err)
 		}
 		line = int(iv.Int())
+	}
+	if bd != nil {
+		v, err := mrb.evalInBinding(bd, srcV.String(), filename, line)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
 	}
 	v, err := mrb.evalFromRubyCaller(srcV.String(), filename, line, self)
 	if err != nil {
@@ -1202,7 +1334,7 @@ func kernelDir(mrb *MrbState, _ Value) Value {
 	if file == "" {
 		return nilValue
 	}
-	return mrb.StrNew(filepath.Dir(file))
+	return mrb.StrNew(filepath.Dir(mrb.orbSourcePath(file)))
 }
 
 func parseCallerArgs(mrb *MrbState) (start, length int, hasLen bool, err error) {

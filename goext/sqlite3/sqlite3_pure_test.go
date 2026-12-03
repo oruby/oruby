@@ -14,6 +14,7 @@ import (
 
 func TestSQLite3Pure(t *testing.T) {
 	mrb := pure.Open()
+	defer mrb.Close()
 	if _, err := mrb.Require("sqlite3"); err != nil {
 		t.Fatalf("require sqlite3: %v", err)
 	}
@@ -37,6 +38,12 @@ func TestSQLite3Pure(t *testing.T) {
 	if _, err := mrb.Funcall(db, "execute", mrb.StrNew("INSERT INTO items (name, score) VALUES (?, ?)"), params); err != nil {
 		t.Fatalf("execute insert: %v", err)
 	}
+	for method, want := range map[string]int64{"last_insert_row_id": 2, "changes": 1, "total_changes": 2} {
+		got, err := mrb.Funcall(db, method)
+		if err != nil || got.Int64() != want {
+			t.Fatalf("%s = %v, %v, want %d", method, got, err, want)
+		}
+	}
 
 	rows, err := mrb.Funcall(db, "execute", mrb.StrNew("SELECT id, name, score FROM items ORDER BY id"))
 	if err != nil {
@@ -57,6 +64,47 @@ func TestSQLite3Pure(t *testing.T) {
 
 	if _, err := mrb.Funcall(db, "close"); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+func TestSQLite3CloseRollsBackPooledTransaction(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := mrb.Require("sqlite3"); err != nil {
+		t.Fatal(err)
+	}
+	call := func(receiver pure.Value, method string, args ...pure.Value) pure.Value {
+		t.Helper()
+		got, err := mrb.Funcall(receiver, method, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		return got
+	}
+	dbClass, err := mrb.ConstGet(mrb.ModuleGet("SQLite3"), mrb.Intern("Database"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := mrb.StrNew(filepath.Join(t.TempDir(), "rollback.db"))
+	first := call(dbClass, "new", path)
+	// Keep the pool alive while the first connection is returned.
+	second := call(dbClass, "new", path)
+	defer call(second, "close")
+	call(first, "execute", mrb.StrNew("CREATE TABLE items (id integer)"))
+	call(first, "execute", mrb.StrNew("BEGIN IMMEDIATE"))
+	call(first, "execute", mrb.StrNew("INSERT INTO items VALUES (1)"))
+	call(first, "close")
+	third := call(dbClass, "new", path)
+	defer call(third, "close")
+	if call(third, "transaction_active?").Bool() {
+		t.Fatal("pooled connection inherited a transaction")
+	}
+	call(third, "execute", mrb.StrNew("BEGIN IMMEDIATE"))
+	call(third, "execute", mrb.StrNew("INSERT INTO items VALUES (2)"))
+	call(third, "execute", mrb.StrNew("COMMIT"))
+	got := call(second, "get_first_value", mrb.StrNew("SELECT SUM(id) FROM items"))
+	if got.Int64() != 2 {
+		t.Fatalf("sum after rollback = %v, want 2", got)
 	}
 }
 

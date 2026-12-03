@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package ed25519
 
 import "github.com/oruby/oruby"

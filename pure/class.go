@@ -44,13 +44,14 @@ type Method struct {
 
 // Method.special values.
 const (
-	methodPlain       uint8 = iota
-	methodClassNew          // Class#new
-	methodAttrReader        // attr_reader: returns @attr
-	methodAttrWriter        // attr_writer: sets @attr
-	methodAryPush           // Array#<< (compiled code appends directly: aot_call.go)
-	methodStrUminus         // String#-@ (a frozen literal is cached per site: opFString)
-	methodInitCopyNop       // a built-in initialize_copy: nothing left for dup (objDup) to do
+	methodPlain         uint8 = iota
+	methodClassNew            // Class#new
+	methodAttrReader          // attr_reader: returns @attr
+	methodAttrWriter          // attr_writer: sets @attr
+	methodAryPush             // Array#<< (compiled code appends directly: aot_call.go)
+	methodStrUminus           // String#-@ (a frozen literal is cached per site: opFString)
+	methodInitCopyNop         // a built-in initialize_copy: nothing left for dup (objDup) to do
+	methodConstAddedNop       // Module#const_added: no hook to call (constAdded)
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -331,6 +332,8 @@ func (mrb *MrbState) nameClass(c *RClass, outer *RClass, id MrbSym) {
 		c.name = mrb.ClassName(outer) + "::" + mrb.Name(id)
 	}
 	mrb.ivSetBasic(&outer.RBasic, id, c.Value())
+	mrb.noteConstLocation(outer, id)
+	mrb.constAdded(outer, id)
 }
 
 // ClassName returns a class's path name ("" for an anonymous class).

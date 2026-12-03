@@ -420,7 +420,22 @@ func (mrb *MrbState) ParseFile(fileName string, context *MrbCcontext) (MrbParser
 
 // ParseString to oruby parser state
 func (mrb *MrbState) ParseString(s string, context *MrbCcontext) (MrbParserState, error) {
-	buf, err := preprocessRuby(mrb, []byte(s), &PreprocessOptions{Filename: context.filename()})
+	return mrb.ParseStringWith(s, context, nil)
+}
+
+// ParseStringWith is ParseString with source-rewrite options (nil: the
+// defaults). opts.Filename defaults to the context's file name. A caller
+// whose code generation fails with "too big jump offset" can parse again
+// with NoRegexpLiterals and NoFrozenLiterals, as LoadString does.
+func (mrb *MrbState) ParseStringWith(s string, context *MrbCcontext, opts *PreprocessOptions) (MrbParserState, error) {
+	o := PreprocessOptions{}
+	if opts != nil {
+		o = *opts
+	}
+	if o.Filename == "" {
+		o.Filename = context.filename()
+	}
+	buf, err := preprocessRuby(mrb, []byte(s), &o)
 	if err != nil {
 		return MrbParserState{nil}, err
 	}

@@ -1,0 +1,227 @@
+// Integer methods pure had not ported (MRI 4.1 semantics): truncate,
+// magnitude, ord, ~, [], bit_length, gcd, lcm, gcdlcm, pow, remainder,
+// fdiv, coerce, numerator, denominator, allbits?, anybits?, nobits?,
+// ceildiv. mruby's extension gems' Ruby (mrbgems.mrb) relies on some of them
+// (Array#bsearch_index calls Integer#truncate).
+// Port of: none (MRI numeric.c, bignum.c semantics)
+
+package pure
+
+import (
+	"math/big"
+	"math/bits"
+)
+
+func (mrb *MrbState) initIntegerExt() {
+	ic := mrb.integerClass
+	bigOf := func(mrb *MrbState, v Value) (*big.Int, error) { return mrb.BigInt(v) }
+	norm := func(mrb *MrbState, z *big.Int) Value {
+		if z.IsInt64() {
+			return IntValue(z.Int64())
+		}
+		return mrb.BigIntValue(z)
+	}
+	intArg := func(mrb *MrbState, v Value) (*big.Int, error) {
+		iv, err := mrb.convertType(v, MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return nil, err
+		}
+		return mrb.BigInt(iv)
+	}
+	mrb.DefineMethodV(ic, "truncate", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			return self
+		}
+		nd, err := intArg(mrb, args[0])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if nd.Sign() >= 0 {
+			return self
+		}
+		z, _ := bigOf(mrb, self)
+		p := new(big.Int).Exp(big.NewInt(10), new(big.Int).Neg(nd), nil)
+		q := new(big.Int).Quo(z, p) // toward zero
+		return norm(mrb, q.Mul(q, p))
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(ic, "magnitude", func(mrb *MrbState, self Value) Value {
+		z, _ := bigOf(mrb, self)
+		return norm(mrb, z.Abs(z))
+	}, ArgsNone())
+	mrb.DefineMethodV(ic, "ord", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(ic, "numerator", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(ic, "denominator", func(mrb *MrbState, self Value) Value { return IntValue(1) }, ArgsNone())
+	mrb.DefineMethodV(ic, "~", func(mrb *MrbState, self Value) Value {
+		z, _ := bigOf(mrb, self)
+		return norm(mrb, z.Not(z))
+	}, ArgsNone())
+	mrb.DefineMethodV(ic, "[]", func(mrb *MrbState, self Value) Value {
+		n, err := intArg(mrb, mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		z, _ := bigOf(mrb, self)
+		if n.Sign() < 0 {
+			return IntValue(0)
+		}
+		if !n.IsInt64() || n.Int64() > 1<<30 {
+			if z.Sign() < 0 {
+				return IntValue(1)
+			}
+			return IntValue(0)
+		}
+		// two's complement bit, as MRI's Integer#[]
+		if z.Sign() >= 0 {
+			return IntValue(int64(z.Bit(int(n.Int64()))))
+		}
+		t := new(big.Int).Not(z) // -z-1 >= 0: bit of z is the inverse
+		return IntValue(int64(1 - t.Bit(int(n.Int64()))))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "bit_length", func(mrb *MrbState, self Value) Value {
+		if self.IsInt() {
+			v := self.Int()
+			if v < 0 {
+				v = ^v
+			}
+			return IntValue(int64(bits.Len64(uint64(v))))
+		}
+		z, _ := bigOf(mrb, self)
+		if z.Sign() < 0 {
+			z.Not(z)
+		}
+		return IntValue(int64(z.BitLen()))
+	}, ArgsNone())
+	gcd := func(mrb *MrbState, self Value) (*big.Int, *big.Int, *big.Int, error) {
+		o, err := mrb.BigInt(mrb.GetArgsFirst())
+		if err != nil || mrb.GetArgsFirst().Type() != MrbTTInteger && mrb.GetArgsFirst().Type() != MrbTTBigInt {
+			return nil, nil, nil, mrb.errorf(mrb.typeError, "not an integer")
+		}
+		z, _ := bigOf(mrb, self)
+		g := new(big.Int).GCD(nil, nil, new(big.Int).Abs(z), new(big.Int).Abs(o))
+		return z, o, g, nil
+	}
+	lcmOf := func(z, o, g *big.Int) *big.Int {
+		if g.Sign() == 0 {
+			return new(big.Int)
+		}
+		l := new(big.Int).Mul(new(big.Int).Abs(z), new(big.Int).Abs(o))
+		return l.Quo(l, g)
+	}
+	mrb.DefineMethodV(ic, "gcd", func(mrb *MrbState, self Value) Value {
+		_, _, g, err := gcd(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return norm(mrb, g)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "lcm", func(mrb *MrbState, self Value) Value {
+		z, o, g, err := gcd(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return norm(mrb, lcmOf(z, o, g))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "gcdlcm", func(mrb *MrbState, self Value) Value {
+		z, o, g, err := gcd(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.aryValue([]Value{norm(mrb, g), norm(mrb, lcmOf(z, o, g))})
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "pow", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) < 2 {
+			v, err := mrb.Funcall(self, "**", args...)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		e, err := intArg(mrb, args[0])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		m, err := intArg(mrb, args[1])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if e.Sign() < 0 {
+			return mrb.Raise(mrb.rangeError, "Integer#pow() 2nd argument not allowed to be negative when 3rd argument specified")
+		}
+		if m.Sign() == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		z, _ := bigOf(mrb, self)
+		r := new(big.Int).Exp(z, e, new(big.Int).Abs(m))
+		// the result has the modulus's sign, as MRI's
+		if r.Sign() != 0 && m.Sign() < 0 {
+			r.Add(r, m)
+		}
+		return norm(mrb, r)
+	}, ArgsArg(1, 1))
+	mrb.DefineMethodV(ic, "remainder", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.Type() != MrbTTInteger && o.Type() != MrbTTBigInt {
+			v, err := mrb.Funcall(FloatValue(numToF(self)), "remainder", o)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		ob, _ := mrb.BigInt(o)
+		if ob.Sign() == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		z, _ := bigOf(mrb, self)
+		return norm(mrb, new(big.Int).Rem(z, ob))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "fdiv", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.Funcall(FloatValue(numToF(self)), "/", mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "coerce", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.Type() == MrbTTInteger || o.Type() == MrbTTBigInt {
+			return mrb.aryValue([]Value{o, self})
+		}
+		f, err := mrb.Funcall(o, "to_f")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.aryValue([]Value{f, FloatValue(numToF(self))})
+	}, ArgsReq(1))
+	bitsTest := func(test func(z, m *big.Int) bool) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			m, err := intArg(mrb, mrb.GetArgsFirst())
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			z, _ := bigOf(mrb, self)
+			return BoolValue(test(z, m))
+		}
+	}
+	and := func(z, m *big.Int) *big.Int { return new(big.Int).And(z, m) }
+	mrb.DefineMethodV(ic, "allbits?", bitsTest(func(z, m *big.Int) bool { return and(z, m).Cmp(m) == 0 }), ArgsReq(1))
+	mrb.DefineMethodV(ic, "anybits?", bitsTest(func(z, m *big.Int) bool { return and(z, m).Sign() != 0 }), ArgsReq(1))
+	mrb.DefineMethodV(ic, "nobits?", bitsTest(func(z, m *big.Int) bool { return and(z, m).Sign() == 0 }), ArgsReq(1))
+	mrb.DefineMethodV(ic, "ceildiv", func(mrb *MrbState, self Value) Value {
+		// -(-self).div(other), as MRI's Integer#ceildiv
+		n, err := mrb.Funcall(self, "-@")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		q, err := mrb.Funcall(n, "div", mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		r, err := mrb.Funcall(q, "-@")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return r
+	}, ArgsReq(1))
+}

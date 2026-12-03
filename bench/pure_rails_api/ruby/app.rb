@@ -9,6 +9,7 @@ require "action_controller/api"
 
 ActiveRecord::Base.logger = nil
 ActionController::API.logger = nil
+ActionController::Base.logger = nil
 
 db_path = ENV.fetch("RAILS_BENCH_DB")
 ActiveRecord::Base.establish_connection(
@@ -45,9 +46,35 @@ class PostsController < ActionController::API
   end
 end
 
+class PostsHtmlController < ActionController::Base
+  VIEWS_DIR = File.expand_path("views", __dir__).freeze
+  append_view_path VIEWS_DIR
+  layout false
+
+  def index
+    @posts = Post.order(id: :desc).limit(20).to_a
+    render template: "posts/index"
+  end
+end
+
+class ActionView::Template
+  RAILS_BENCH_NAMES = {
+    File.join(PostsHtmlController::VIEWS_DIR, "posts/index.html.erb") => "_rails_bench_posts_index",
+    File.join(PostsHtmlController::VIEWS_DIR, "posts/_post.html.erb") => "_rails_bench_posts_post"
+  }.freeze
+
+  alias_method :rails_bench_original_method_name, :method_name
+
+  def method_name
+    # Replay needs the same generated source in a fresh worker.
+    @method_name ||= RAILS_BENCH_NAMES[identifier] || rails_bench_original_method_name
+  end
+end
+
 RAILS_BENCH_APP = ActionDispatch::Routing::RouteSet.new
 RAILS_BENCH_APP.draw do
   get "/health", to: "health#show"
+  get "/posts_html", to: "posts_html#index"
   resources :posts, only: [:index, :show, :create]
 end
 
@@ -132,6 +159,7 @@ when "projection", "projection-body", "projection-endpoint"
     }
     RAILS_BENCH_APP.draw do
       get "/health", to: "health#show"
+      get "/posts_html", to: "posts_html#index"
       get "/posts", to: index, defaults: {controller: "posts", action: "index"}
       get "/posts/:id", to: show, as: :post, defaults: {controller: "posts", action: "show"}
       resources :posts, only: [:create]
@@ -177,6 +205,7 @@ when "rails-static", "rails-lease", "rack-static", "rails-route", "rails-body"
     show = ->(*) { [200, {"content-type" => "application/json"}, [POSTS_FIRST_JSON]] }
     RAILS_BENCH_APP.draw do
       get "/health", to: "health#show"
+      get "/posts_html", to: "posts_html#index"
       get "/posts", to: index
       get "/posts/:id", to: show
     end

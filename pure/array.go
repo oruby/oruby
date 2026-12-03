@@ -60,6 +60,12 @@ func (mrb *MrbState) AryPush(ary, v Value) {
 	a.a = aryPush(a.a, v)
 }
 
+// AryUnshift prepends v (mrb_ary_unshift).
+func (mrb *MrbState) AryUnshift(ary, v Value) {
+	a := ary.ary()
+	a.a = append([]Value{v}, a.a...)
+}
+
 func (mrb *MrbState) AryEntry(ary Value, idx int) Value {
 	if ary.Type() != MrbTTArray {
 		return nilValue

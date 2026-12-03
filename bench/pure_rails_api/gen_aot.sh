@@ -11,9 +11,13 @@
 set -e
 cd "$(dirname "$0")"
 G=${GEMS_DIR:-$HOME/.local/share/mise/installs/ruby/4.0.10/lib/ruby/gems/4.0.0/gems}
+if [ ! -f "$G/erubi-1.13.1/lib/erubi.rb" ]; then
+	echo "Rails ERB needs erubi-1.13.1 under $G" >&2
+	exit 1
+fi
 I=""
 for g in activesupport-8.1.4.1 activemodel-8.1.4.1 activerecord-8.1.4.1 actionpack-8.1.4.1 \
-	actionview-8.1.4.1 rack-3.2.8 rack-session-2.1.2 rack-test-2.3.0 rackup-2.3.1 i18n-1.15.2 \
+	actionview-8.1.4.1 erubi-1.13.1 rack-3.2.8 rack-session-2.1.2 rack-test-2.3.0 rackup-2.3.1 i18n-1.15.2 \
 	tzinfo-2.0.6 concurrent-ruby-1.3.8 rails-html-sanitizer-1.7.2 rails-dom-testing-2.3.0 \
 	loofah-2.25.3 crass-1.0.8; do
 	I="$I$G/$g/lib:"

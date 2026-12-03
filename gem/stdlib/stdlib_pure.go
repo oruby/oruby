@@ -273,6 +273,24 @@ func init() {
 		mrb.HashSet(cfg, mrb.StringValue("EXEEXT"), mrb.StringValue(""))
 		mrb.HashSet(cfg, mrb.StringValue("DLEXT"), mrb.StringValue("bundle"))
 		mrb.HashSet(cfg, mrb.StringValue("RUBY_SO_NAME"), mrb.StringValue("oruby"))
+		// RbConfig.ruby is the running executable, so bindir and
+		// ruby_install_name name it too (File.join(bindir, ruby_install_name
+		// + EXEEXT), as rake's FileUtils::RUBY builds it)
+		exe, _ := os.Executable()
+		for k, v := range map[string]string{
+			"bindir":            filepath.Dir(exe),
+			"ruby_install_name": filepath.Base(exe),
+			"RUBY_INSTALL_NAME": filepath.Base(exe),
+			"RUBY_BASE_NAME":    "oruby",
+			"ruby_version":      "4.1.0",
+			"MAJOR":             "4",
+			"MINOR":             "1",
+			"TEENY":             "0",
+			"PATCHLEVEL":        "-1",
+			"arch":              runtime.GOARCH + "-" + runtime.GOOS,
+		} {
+			mrb.HashSet(cfg, mrb.StringValue(k), mrb.StringValue(v))
+		}
 		rc.Const("CONFIG", cfg)
 		rc.DefineClassMethod("ruby", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			exe, _ := os.Executable()
@@ -295,6 +313,9 @@ func init() {
 		}, mrb.ArgsNone())
 		return etc
 	})
+	// partial stand-ins: an app bundle's logger and ostruct gems win
+	pure.MarkFallbackGem("logger")
+	pure.MarkFallbackGem("ostruct")
 	pure.LazyGem("logger", func(mrb *pure.MrbState) any {
 		cls := mrb.DefineClass("Logger", mrb.ObjectClass())
 		cls.Const("DEBUG", pure.IntValue(0))

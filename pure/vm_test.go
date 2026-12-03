@@ -2,6 +2,7 @@ package pure
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -419,6 +420,122 @@ r << Array.new(Struct.new(:to_ary).new([7]))
 x = [1, 2]; x.send(:initialize); r << x
 p r
 `, "[:o, [4]]\n[[1], [1], AB, 2, [4], [5, 6], [:x, :x], [0, 1, 4], [], \"negative array size\", TypeError, [nil, nil], [7], []]\n"},
+	// Module#const_added after a constant is defined (assignment, class
+	// before inherited and its body, module, const_set, autoload; not a
+	// reopened class): Zeitwerk defines a namespace's autoloads from it
+	{"const-added", `
+$log = []
+class Base
+  def self.inherited(k) = ($log << [:inherited, k.name])
+end
+module M
+  def self.const_added(n) = ($log << [:added, n, const_defined?(n, false)])
+  X = 1
+  class C < Base; $log << :body; end
+  module D; end
+  const_set(:E, 2)
+  autoload :F, "nope"
+  class C; end
+  X2 = X
+end
+p $log
+p Module.private_instance_methods(false).include?(:const_added)
+autoload :Lz, "nope"
+module Mx; Y = 1; end
+class Kx; include Mx; end
+p [Object.const_defined?(:Lz), Kx.const_defined?(:Y), Kx.const_defined?(:Y, false), Kx.const_defined?(:String), Kx.const_defined?(:String, false), Mx.const_defined?(:String), Object.const_defined?("Mx::Y"), Object.const_defined?(:Nope)]
+`, "[[:added, :X, true], [:added, :C, true], [:inherited, \"M::C\"], :body, [:added, :D, true], [:added, :E, true], [:added, :F, true], [:added, :X2, true]]\ntrue\n[true, true, false, true, false, true, true, false]\n"},
+	// exit, abort and SystemExit as MRI's (exit.go)
+	{"exit-and-abort", `
+r = []
+begin; exit; rescue SystemExit => e; r << [e.status, e.success?, e.message]; end
+begin; exit(false); rescue SystemExit => e; r << [e.status, e.success?]; end
+begin; exit(3); rescue SystemExit => e; r << e.status; end
+begin; abort; rescue SystemExit => e; r << [e.status, e.message]; end
+r << (exit("x") rescue $!.class)
+r << [SystemExit.new.status, SystemExit.new(false).success?, SystemExit.new(2, "m").message, SystemExit.new("only msg").message, SystemExit.new("only msg").status]
+p r
+`, "[[0, true, \"exit\"], [1, false], 3, [1, \"exit\"], TypeError, [0, false, \"m\", \"only msg\", 0]]\n"},
+	// an autoload stays registered after its file fails to load: the next
+	// lookup tries again, lexically or by path, and autoload? still names it
+	{"autoload-retry", `
+module SC; end
+SC.autoload(:Configuration, "nope_sc_cfg")
+$r = []
+module SC
+  $r << (begin; Configuration; rescue LoadError, NameError => e; e.class; end)
+end
+$r << (begin; SC::Configuration; rescue LoadError, NameError => e; e.class; end)
+$r << SC.autoload?(:Configuration)
+p $r
+`, "[LoadError, LoadError, \"nope_sc_cfg\"]\n"},
+	// Integer#size (concurrent-ruby reads it at load time)
+	{"integer-size", `
+p [1.size, (-1).size, (2**62).size, (2**63).size, (2**64).size, (2**128).size, (-(2**100)).size, (2**63 - 1).size]
+`, "[8, 8, 8, 8, 9, 17, 13, 8]\n"},
+	// methods from mruby's extension gems' Ruby (mrbgems.mrb, loaded after
+	// pure's Go methods, adding only missing ones)
+	{"ext-gem-methods", `
+a = [3, 1, 4, 1, 5, 9, 2, 6]
+r = []
+r << a.each_slice(3).to_a << a.each_cons(7).to_a.size << a.tally << a.sum << a.min_by { -_1 } << a.max_by { -_1 }
+r << a.minmax_by { _1 % 5 } << a.zip(a.reverse).first(2) << a.uniq << a.take_while { _1 < 4 } << a.drop(5)
+r << a.none? { _1 > 9 } << a.grep_v(1..3) << a.filter(&:even?) << a.find_index(5) << a.drop_while { _1 < 4 }
+r << (1..6).each_slice(2).map(&:sum) << {a: 1, b: nil}.filter { |k, v| v } << {a: {b: 2}}.dig(:a, :b)
+r << "hello".chars.tally.max_by(&:last) << [[1, 2], [3, 4]].sum([]) << (1..4).sum { _1 * 2 }
+p r
+`, "[[[3, 1, 4], [1, 5, 9], [2, 6]], 2, {3 => 1, 1 => 2, 4 => 1, 5 => 1, 9 => 1, 2 => 1, 6 => 1}, 31, 9, 1, [5, 4], [[3, 6], [1, 2]], [3, 1, 4, 5, 9, 2, 6], [3, 1], [9, 2, 6], true, [4, 5, 9, 6], [4, 2, 6], 4, [4, 1, 5, 9, 2, 6], [3, 7, 11], {a: 1}, 2, [\"l\", 2], [1, 2, 3, 4], 20]\n"},
+	// Array methods mruby keeps in C (array_ext.go)
+	{"array-ext", `
+a = [1, 2, 3, 4, 5]
+r = []
+r << a.at(1) << a.at(-1) << a.at(9) << a.slice(1, 2) << a.slice(1..) << a.to_ary.equal?(a)
+r << a.values_at(0, 2, 9, -1) << a.values_at(1..2, 4..6) << a.fetch(1) << a.fetch(9, :d) << a.fetch(9) { |i| i * 2 }
+r << (a.fetch(9) rescue [$!.class, $!.message]) << a.fetch_values(0, 2) << (a.fetch_values(9) rescue $!.class)
+b = [1, 2, 3]; r << b.insert(1, :x, :y) << [1, 2].insert(-1, 9) << [1, 2].insert(-2, 9) << [1].insert(3, 7) << (b.insert(-9, 0) rescue [$!.class, $!.message])
+h = [[:a, 1], [:b, 2], :c]; r << h.assoc(:b) << h.rassoc(1) << h.assoc(:z)
+r << a.rotate << a.rotate(2) << a.rotate(-1) << [].rotate << (c = [1, 2, 3]; c.rotate!(1); c)
+r << [1, 2, 3].fill(0) << [1, 2, 3, 4].fill(0, 2) << [1, 2, 3, 4].fill(0, 1, 2) << [1, 2, 3].fill { |i| i * i } << [1, 2, 3, 4].fill(9, 1..2)
+r << [1, 2].union([2, 3], [4]) << [1, 2, 3, 2].difference([2], [3]) << [1, 2, 3, 2].intersection([2, 3], [3, 2])
+d = [1, 2, 3, 4, 5]; r << d.slice!(1) << d << d.slice!(1, 2) << d << d.slice!(9) << [1, 2, 3].slice!(1..)
+r << a.sample.class << a.sample(3).size << a.sample(9).sort << [].sample << a.shuffle.sort << (e = [3, 1, 2]; e.shuffle!; e.sort)
+p r
+`, "[2, 5, nil, [2, 3], [2, 3, 4, 5], true, [1, 3, nil, 5], [2, 3, 5, nil, nil], 2, :d, 18, [IndexError, \"index 9 outside of array bounds: -5...5\"], [1, 3], IndexError, [1, :x, :y, 2, 3], [1, 2, 9], [1, 9, 2], [1, nil, nil, 7], [IndexError, \"index -9 too small for array; minimum: -6\"], [:b, 2], [:a, 1], nil, [2, 3, 4, 5, 1], [3, 4, 5, 1, 2], [5, 1, 2, 3, 4], [], [2, 3, 1], [0, 0, 0], [1, 2, 0, 0], [1, 0, 0, 4], [0, 1, 4], [1, 9, 9, 4], [1, 2, 3, 4], [1], [2, 3], 2, [1, 5], [3, 4], [1, 5], nil, [2, 3], Integer, 3, [1, 2, 3, 4, 5], nil, [1, 2, 3, 4, 5], [1, 2, 3]]\n"},
+	// defined?(A::B::C): a pending autoload counts for the last name,
+	// a missing or non-module segment answers nil (kernelDefinedConstPath)
+	{"defined-const-path", `
+module R; autoload :T, "nope_t"; X = 1; module In; end; end
+p [defined?(R::T), defined?(R::X), defined?(R::Z), defined?(R::In::Nope), defined?(::R::X), defined?(R::X::Y), defined?(Nope::X), defined?(R::In)]
+`, "[\"constant\", \"constant\", nil, nil, \"constant\", nil, nil, \"constant\"]\n"},
+	// Integer methods pure had not ported (integer_ext.go); the extension
+	// gems' Array#bsearch_index uses truncate
+	{"integer-ext", `
+p [7.truncate, 1234.truncate(-2), -1234.truncate(-2), 5.truncate(2), -7.magnitude, 65.ord, ~5, 5[0], 5[1], 6.bit_length, (-1).bit_length, 12.gcd(18), 4.lcm(6), 12.gcdlcm(18), 3.pow(4), 3.pow(4, 5), 7.remainder(3), -7.remainder(3), 7.fdiv(2), 1.coerce(2.5), 3.numerator, 3.denominator, 0b1010.allbits?(0b10), 0b1010.anybits?(0b101), 0b1010.nobits?(0b101), 10.ceildiv(3)]
+p [[1, 3, 5, 7].bsearch_index { _1 >= 4 }, [1, 3, 5, 7].bsearch { _1 >= 4 }, (-6)[1], (2**70)[70], (2**70).bit_length]
+`, "[7, 1200, -1200, 5, 7, 65, -6, 1, 0, 3, 0, 6, 12, [6, 36], 81, 1, 1, -1, 3.5, [2.5, 1.0], 3, 1, true, false, true, 4]\n[2, 5, 1, 1, 71]\n"},
+	// Struct.new on a Struct subclass makes a subclass of it (Faraday::Options)
+	{"struct-subclass-new", `
+class Opts < Struct; def self.m = :m; def hi = :hi; end
+K = Opts.new(:a, :b)
+x = K.new(1, 2)
+p [K.superclass, K.m, x.a, x.hi, x.to_a, K.members, Struct.new(:z).superclass]
+`, "[Opts, :m, 1, :hi, [1, 2], [:a, :b], Struct]\n"},
+	// MonitorMixin's mon_initialize and friends (the logger gem's LogDevice)
+	{"monitor-mixin", `
+require "monitor"
+class LD; include MonitorMixin; def initialize; mon_initialize; end; end
+d = LD.new
+r = [d.mon_locked?, d.try_mon_enter, d.mon_locked?, d.mon_owned?]
+d.mon_exit
+r << d.mon_locked? << d.mon_synchronize { :in } << (d.send(:mon_check_owner) rescue $!.class) << MonitorMixin.private_instance_methods(false).include?(:mon_initialize) << MonitorMixin.private_instance_methods(false).include?(:mon_check_owner)
+p r
+`, "[false, true, true, true, false, :in, ThreadError, true, true]\n"},
+	// Float's constants (dentaku reads Float::DIG)
+	{"float-constants", `
+p Float.constants.sort.map { |c| [c, Float.const_get(c)] }
+module Mx; A = 1; end; class Cx; include Mx; B = 2; end; class Dx < Cx; C = 3; end
+p [Dx.constants.sort, Dx.constants(false), Mx.constants, Object.constants.include?(:String), Comparable.constants]
+`, "[[:DIG, 15], [:EPSILON, 2.220446049250313e-16], [:INFINITY, Infinity], [:MANT_DIG, 53], [:MAX, 1.7976931348623157e+308], [:MAX_10_EXP, 308], [:MAX_EXP, 1024], [:MIN, 2.2250738585072014e-308], [:MIN_10_EXP, -307], [:MIN_EXP, -1021], [:NAN, NaN], [:RADIX, 2]]\n[[:A, :B, :C], [:C], [:A], true, []]\n"},
 	// iterators called without a block return an Enumerator (array_methods.go
 	// enumWithoutBlock), so chains as each_with_index.map work
 	{"blockless-enumerators", `
@@ -1257,6 +1374,108 @@ func TestExpectationsMatchMRI(t *testing.T) {
 		if err != nil || string(out) != tc.want {
 			t.Errorf("%s: MRI says (%v):\n%s\nwant:\n%s", tc.name, err, out, tc.want)
 		}
+	}
+}
+
+// TestRubyConstants: RUBY_ constants as standalone oruby's (mruby.go):
+// oruby's values (not MRI's), frozen, the same objects as Ruby::X.
+func TestRubyConstants(t *testing.T) {
+	got, err := run(t, `p [RUBY_DESCRIPTION.start_with?("oruby 0.1.0 (4.1.0) ["), RUBY_ENGINE, RUBY_ENGINE_VERSION, RUBY_VERSION, RUBY_PATCHLEVEL, RUBY_RELEASE_DATE, RUBY_REVISION]
+p [RUBY_DESCRIPTION.frozen?, RUBY_VERSION.equal?(Ruby::VERSION), Ruby::ENGINE, RUBY_COPYRIGHT.start_with?("oruby - Copyright")]`)
+	want := "[true, \"oruby\", \"0.1.0\", \"4.1.0\", 0, \"2026-11-01\", \"oruby\"]\n[true, true, \"oruby\", true]\n"
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+// TestConstSourceLocation: where constants were set from Ruby code (class,
+// module, assignment, const_set, a pending autoload), [] for core ones,
+// nil for missing ones, as MRI 4.1. Interpreted only: compiled code has no
+// Ruby frames to take a location from.
+func TestConstSourceLocation(t *testing.T) {
+	got, err := run(t, `module Outer
+  X = 1
+  class Inner
+  end
+  module Mixin
+    Y = 2
+  end
+end
+class Kid
+  include Outer::Mixin
+end
+Outer.const_set(:Z, 3)
+autoload :Lazy, "nope/lazy"
+r = []
+r << Outer.const_source_location(:X) << Object.const_source_location("Outer::Inner") << Object.const_source_location(:Outer)
+r << Kid.const_source_location(:Y) << Kid.const_source_location(:Y, false) << Outer.const_source_location(:Z)
+r << Object.const_source_location(:String) << Object.const_source_location(:Nope) << Object.const_source_location("Outer::Nope")
+r << Object.const_source_location(:Lazy) << Outer::Inner.const_source_location(:String)
+puts r.map { |l| l && !l.empty? ? [l[0] == __FILE__, l[1]] : l }.inspect`)
+	want := "[[true, 2], [true, 3], [true, 1], [true, 6], nil, [true, 12], [], nil, nil, [true, 13], []]\n"
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v\nwant %q", got, err, want)
+	}
+}
+
+// TestProgramExit: how a program ends, as MRI 4.1: an uncaught error is
+// reported, then the at_exit handlers run, the last registered first;
+// exit gives its status quietly; an exit in a handler sets the status.
+func TestProgramExit(t *testing.T) {
+	for _, tc := range []struct {
+		src, out, errHas string
+		code             int
+	}{
+		{`at_exit { puts "ae1" }; at_exit { puts "ae2" }; raise "boom"`, "ae2\nae1\n", "boom (RuntimeError)", 1},
+		{`at_exit { puts "ae" }; exit 4`, "ae\n", "", 4},
+		{`at_exit { exit 7 }; puts "main"`, "main\n", "", 7},
+	} {
+		bin := compile(t, tc.src, true)
+		mrb := Open()
+		var out, errOut bytes.Buffer
+		mrb.Stdout, mrb.Stderr = &out, &errOut
+		_, err := mrb.LoadIrepBytes(bin)
+		code := 0
+		if err != nil {
+			code, _ = mrb.ReportException("t", err)
+		} else {
+			code = mrb.FinishProgram("t")
+		}
+		mrb.Close()
+		if out.String() != tc.out || code != tc.code || !strings.Contains(errOut.String(), tc.errHas) || tc.errHas == "" && errOut.Len() > 0 {
+			t.Errorf("%s: out %q stderr %q code %d; want out %q, stderr with %q, code %d", tc.src, out.String(), errOut.String(), code, tc.out, tc.errHas, tc.code)
+		}
+	}
+}
+
+// TestConstAddedLargeFrame: a const_added hook that runs Ruby while a class
+// body with a large frame (a big literal) sets a constant: the VM reloads its
+// registers after SETCONST (the hook can move the stack). Without that the
+// class body's self read as the Hash (i18n's transliterator). MRI 4.1:
+// [true, true, 120].
+func TestConstAddedLargeFrame(t *testing.T) {
+	var pairs []string
+	for i := 0; i < 120; i++ {
+		pairs = append(pairs, fmt.Sprintf("%q => %d", fmt.Sprintf("k%d", i), i))
+	}
+	got, err := run(t, `
+def deep(n) = n == 0 ? 0 : deep(n - 1) + 1
+module Hook
+  def const_added(n)
+    deep(50)
+    super
+  end
+end
+Module.prepend(Hook)
+class Foo
+  BIG = {`+strings.Join(pairs, ", ")+`}.freeze
+  def a = 1
+  private
+  def x = 1
+end
+p [Foo.private_method_defined?(:x), Foo.public_method_defined?(:a), Foo::BIG.size]`)
+	if err != nil || got != "[true, true, 120]\n" {
+		t.Fatalf("got %q, %v", got, err)
 	}
 }
 

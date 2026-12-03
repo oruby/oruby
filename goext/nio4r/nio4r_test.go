@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package nio4r_test
 
 import (
@@ -7,9 +9,9 @@ import (
 	_ "github.com/oruby/oruby/gem/core_ext"
 	_ "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/load"
-	_ "github.com/oruby/oruby/goext/nio4r"
 	_ "github.com/oruby/oruby/gem/socket"
 	_ "github.com/oruby/oruby/gem/stdlib"
+	_ "github.com/oruby/oruby/goext/nio4r"
 )
 
 func TestNIOSelectorPipeAndWakeup(t *testing.T) {

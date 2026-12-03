@@ -22,10 +22,16 @@ func (mrb *MrbState) initStruct() {
 			memberVals = append(memberVals, SymbolValue(sym))
 		}
 
-		sub := mrb.newClass(sc)
+		// a subclass of the receiver: Struct, or a Struct subclass whose
+		// class methods the new class inherits (Faraday::Options)
+		parent := self.class()
+		if parent == nil {
+			parent = sc
+		}
+		sub := mrb.newClass(parent)
 		mrb.DefineMethodRaw(mrb.singletonClassOf(&sub.RBasic), mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, needsFrame: true})
 		if className != "" {
-			mrb.ConstSet(sc, mrb.Intern(className), sub.Value())
+			mrb.ConstSet(parent, mrb.Intern(className), sub.Value())
 		}
 		mrb.ConstSet(sub, mrb.Intern("__members__"), mrb.AryNewFromValues(memberVals...))
 

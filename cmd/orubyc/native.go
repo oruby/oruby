@@ -337,6 +337,9 @@ type extPolicy struct {
 	GoSet      map[string]compiler.GoExtSpec // canonical gem name -> explicitly selected Go ext
 	CSet       map[string]bool               // lowercase/canonical gem name -> explicitly forced C ext
 	ExplicitGo []compiler.GoExtSpec          // sorted explicit extensions.go specs
+	// Pure: the build is for the pure runtime, which has only stand-ins for
+	// some of the gems standalone oruby embeds (pureStandInGems)
+	Pure bool
 }
 
 func newExtPolicy(cfg ExtensionsConfig) (*extPolicy, error) {

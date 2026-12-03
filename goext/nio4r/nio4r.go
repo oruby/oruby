@@ -10,16 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
 	goio "github.com/oruby/oruby/gem/io"
+	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
 
-//go:embed nio4r.rb
-var nio4rRb []byte
-
 func init() {
-	oruby.LazyGem("nio4r_ext", initNIO)
+	rt.LazyGem("nio4r_ext", initNIO)
 	for _, alias := range []string{
 		"nio",
 		"nio4r",
@@ -28,11 +25,11 @@ func init() {
 		"nio/monitor",
 		"nio/bytebuffer",
 	} {
-		oruby.GemAlias(alias, "nio4r_ext")
+		rt.GemAlias(alias, "nio4r_ext")
 	}
 }
 
-func initNIO(mrb *oruby.MrbState) any {
+func initNIO(mrb *rt.MrbState) any {
 	mrb.Require("io")
 
 	mod := mrb.DefineModule("NIO")
@@ -43,7 +40,7 @@ func initNIO(mrb *oruby.MrbState) any {
 	defineMonitor(mrb, mod)
 	defineByteBuffer(mrb, mod)
 
-	rb.LoadRuby(mrb, "<internal:nio4r>", nio4rRb)
+	loadNIORuby(mrb)
 	return nil
 }
 
@@ -52,46 +49,46 @@ func initNIO(mrb *oruby.MrbState) any {
 // ---------------------------------------------------------------------------
 
 type nioMonitor struct {
-	ioVal   oruby.Value
-	selVal  oruby.Value
+	ioVal   rt.Value
+	selVal  rt.Value
 	sel     *nioSelector
 	fd      int
 	wantR   bool
 	wantW   bool
 	readyR  bool
 	readyW  bool
-	value   oruby.Value
+	value   rt.Value
 	closed  bool
-	selfVal oruby.Value
+	selfVal rt.Value
 }
 
-func (m *nioMonitor) interestsSym(mrb *oruby.MrbState) oruby.Value {
+func (m *nioMonitor) interestsSym(mrb *rt.MrbState) rt.Value {
 	switch {
 	case m.wantR && m.wantW:
-		return mrb.Intern("rw").Value()
+		return mrb.SymbolValue(mrb.Intern("rw"))
 	case m.wantR:
-		return mrb.Intern("r").Value()
+		return mrb.SymbolValue(mrb.Intern("r"))
 	case m.wantW:
-		return mrb.Intern("w").Value()
+		return mrb.SymbolValue(mrb.Intern("w"))
 	default:
 		return mrb.NilValue()
 	}
 }
 
-func (m *nioMonitor) readinessSym(mrb *oruby.MrbState) oruby.Value {
+func (m *nioMonitor) readinessSym(mrb *rt.MrbState) rt.Value {
 	switch {
 	case m.readyR && m.readyW:
-		return mrb.Intern("rw").Value()
+		return mrb.SymbolValue(mrb.Intern("rw"))
 	case m.readyR:
-		return mrb.Intern("r").Value()
+		return mrb.SymbolValue(mrb.Intern("r"))
 	case m.readyW:
-		return mrb.Intern("w").Value()
+		return mrb.SymbolValue(mrb.Intern("w"))
 	default:
 		return mrb.NilValue()
 	}
 }
 
-func parseInterests(mrb *oruby.MrbState, v oruby.Value) (bool, bool, error) {
+func parseInterests(mrb *rt.MrbState, v rt.Value) (bool, bool, error) {
 	if !v.IsSymbol() {
 		return false, false, errors.New("interests must be :r, :w, or :rw")
 	}
@@ -108,13 +105,13 @@ func parseInterests(mrb *oruby.MrbState, v oruby.Value) (bool, bool, error) {
 	}
 }
 
-func extractFD(mrb *oruby.MrbState, ioVal oruby.Value) (int, error) {
+func extractFD(mrb *rt.MrbState, ioVal rt.Value) (int, error) {
 	if f, ok := mrb.Data(ioVal).(*os.File); ok {
 		return goio.RawFd(f), nil
 	}
 	target := ioVal
 	if mrb.RespondTo(target, mrb.Intern("to_io")) {
-		v, err := mrb.Funcall(target, mrb.Intern("to_io"))
+		v, err := rt.Funcall(mrb, target, "to_io")
 		if err != nil {
 			return -1, err
 		}
@@ -124,13 +121,13 @@ func extractFD(mrb *oruby.MrbState, ioVal oruby.Value) (int, error) {
 		}
 	}
 	if mrb.RespondTo(target, mrb.Intern("fileno")) {
-		v, err := mrb.Funcall(target, mrb.Intern("fileno"))
+		v, err := rt.Funcall(mrb, target, "fileno")
 		if err != nil {
 			return -1, err
 		}
-		return v.Int(), nil
+		return int(v.Int()), nil
 	}
-	return -1, oruby.ETypeError("cannot convert %s to IO", mrb.ClassOf(ioVal).Name())
+	return -1, rt.ETypeError("cannot convert %s to IO", mrb.ClassOf(ioVal).Name())
 }
 
 type nioSelector struct {
@@ -140,17 +137,17 @@ type nioSelector struct {
 	closed   bool
 }
 
-func getSel(mrb *oruby.MrbState, self oruby.Value) *nioSelector {
+func getSel(mrb *rt.MrbState, self rt.Value) *nioSelector {
 	s, _ := rb.Get[*nioSelector](mrb, self)
 	return s
 }
 
-func getMon(mrb *oruby.MrbState, self oruby.Value) *nioMonitor {
+func getMon(mrb *rt.MrbState, self rt.Value) *nioMonitor {
 	m, _ := rb.Get[*nioMonitor](mrb, self)
 	return m
 }
 
-func syncSelectorRefs(mrb *oruby.MrbState, selVal oruby.Value, s *nioSelector) {
+func syncSelectorRefs(mrb *rt.MrbState, selVal rt.Value, s *nioSelector) {
 	ary := mrb.AryNewCapa(len(s.monitors))
 	for _, mon := range s.monitors {
 		mrb.AryPush(ary, mon.selfVal)
@@ -158,17 +155,17 @@ func syncSelectorRefs(mrb *oruby.MrbState, selVal oruby.Value, s *nioSelector) {
 	mrb.IVSet(selVal, mrb.Intern("@__monitors"), ary)
 }
 
-func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
+func defineSelector(mrb *rt.MrbState, mod rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Selector", mrb.ObjectClass())
 	rb.DataClass(cls)
 
-	cls.DefineClassMethod("backends", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineClassMethod("backends", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ary := mrb.AryNewCapa(1)
-		mrb.AryPush(ary, mrb.Intern("poll").Value())
+		mrb.AryPush(ary, mrb.SymbolValue(mrb.Intern("poll")))
 		return ary
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		if args.Len() >= 1 && !args.Item(0).IsNil() {
 			bv := args.Item(0)
@@ -189,11 +186,11 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsOpt(1))
 
-	cls.DefineMethod("backend", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.Intern("poll").Value()
+	cls.DefineMethod("backend", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return mrb.SymbolValue(mrb.Intern("poll"))
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("closed?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("closed?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := getSel(mrb, self)
 		s.mu.Lock()
 		c := s.closed
@@ -201,7 +198,7 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.BoolValue(c)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("empty?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("empty?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := getSel(mrb, self)
 		s.mu.Lock()
 		e := len(s.monitors) == 0
@@ -209,7 +206,7 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.BoolValue(e)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("close", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("close", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := getSel(mrb, self)
 		s.mu.Lock()
 		if !s.closed {
@@ -226,7 +223,7 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("wakeup", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("wakeup", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := getSel(mrb, self)
 		s.mu.Lock()
 		if s.closed {
@@ -239,7 +236,7 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("register", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("register", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := getSel(mrb, self)
 		s.mu.Lock()
 		if s.closed {
@@ -289,10 +286,10 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 		return monVal
 	}, mrb.ArgsReq(2))
 
-	cls.DefineMethod("deregister", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("deregister", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := getSel(mrb, self)
 		ioVal := mrb.GetArgsFirst()
-		var removed oruby.Value = mrb.NilValue()
+		var removed rt.Value = mrb.NilValue()
 		s.mu.Lock()
 		for i, m := range s.monitors {
 			if mrb.ObjEqual(m.ioVal, ioVal) {
@@ -307,7 +304,7 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 		return removed
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("registered?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("registered?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := getSel(mrb, self)
 		ioVal := mrb.GetArgsFirst()
 		s.mu.Lock()
@@ -320,7 +317,7 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.FalseValue()
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("select", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("select", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := getSel(mrb, self)
 		args := mrb.GetArgs()
 		blk := mrb.GetArgsBlock()
@@ -404,32 +401,32 @@ func defineSelector(mrb *oruby.MrbState, mod oruby.RClass) {
 				mons[i].readyR = e.readyR
 				mons[i].readyW = e.readyW
 				count++
-				if _, yErr := mrb.YieldE(blk, mons[i].selfVal); yErr != nil {
+				if _, yErr := rt.YieldE(mrb, blk.Value(), mons[i].selfVal); yErr != nil {
 					return mrb.RaiseError(yErr)
 				}
 			}
 		}
-		return mrb.FixnumValue(count)
+		return rt.MrbFixnumValue(count)
 	}, mrb.ArgsOpt(1)|mrb.ArgsBlock())
 }
 
-func defineMonitor(mrb *oruby.MrbState, mod oruby.RClass) {
+func defineMonitor(mrb *rt.MrbState, mod rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Monitor", mrb.ObjectClass())
 	rb.DataClass(cls)
 
-	cls.DefineMethod("io", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("io", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return getMon(mrb, self).ioVal
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("selector", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("selector", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return getMon(mrb, self).selVal
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("interests", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("interests", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return getMon(mrb, self).interestsSym(mrb)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("interests=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("interests=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		mon := getMon(mrb, self)
 		if mon.closed {
 			return mrb.Raise(mrb.ExcGet("EOFError"), "monitor is closed")
@@ -447,7 +444,7 @@ func defineMonitor(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("add_interest", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("add_interest", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		mon := getMon(mrb, self)
 		r, w, err := parseInterests(mrb, mrb.GetArgsFirst())
 		if err != nil {
@@ -458,7 +455,7 @@ func defineMonitor(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mon.interestsSym(mrb)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("remove_interest", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("remove_interest", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		mon := getMon(mrb, self)
 		r, w, err := parseInterests(mrb, mrb.GetArgsFirst())
 		if err != nil {
@@ -473,36 +470,36 @@ func defineMonitor(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mon.interestsSym(mrb)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("readiness", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("readiness", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return getMon(mrb, self).readinessSym(mrb)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("readable?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("readable?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getMon(mrb, self).readyR)
 	}, mrb.ArgsNone())
 
-	writableFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	writableFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getMon(mrb, self).readyW)
 	}
 	cls.DefineMethod("writable?", writableFn, mrb.ArgsNone())
 	cls.DefineMethod("writeable?", writableFn, mrb.ArgsNone())
 
-	cls.DefineMethod("value", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("value", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return getMon(mrb, self).value
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("value=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("value=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		getMon(mrb, self).value = v
 		mrb.IVSet(self, mrb.Intern("@__val"), v)
 		return v
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("closed?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("closed?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getMon(mrb, self).closed)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("close", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("close", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		mon := getMon(mrb, self)
 		dereg := true
 		args := mrb.GetArgs()
@@ -512,7 +509,7 @@ func defineMonitor(mrb *oruby.MrbState, mod oruby.RClass) {
 		if !mon.closed {
 			mon.closed = true
 			if dereg && mon.sel != nil {
-				_, _ = mrb.Funcall(mon.selVal, mrb.Intern("deregister"), mon.ioVal)
+				_, _ = rt.Funcall(mrb, mon.selVal, "deregister", mon.ioVal)
 			}
 		}
 		return mrb.NilValue()
@@ -530,12 +527,12 @@ type nioByteBuffer struct {
 	mark int
 }
 
-func getBB(mrb *oruby.MrbState, self oruby.Value) *nioByteBuffer {
+func getBB(mrb *rt.MrbState, self rt.Value) *nioByteBuffer {
 	b, _ := rb.Get[*nioByteBuffer](mrb, self)
 	return b
 }
 
-func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
+func defineByteBuffer(mrb *rt.MrbState, mod rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "ByteBuffer", mrb.ObjectClass())
 	rb.DataClass(cls)
 	mrb.IncludeModule(cls, mrb.ModuleGet("Enumerable"))
@@ -545,11 +542,11 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 	mrb.DefineClassUnder(cls, "UnderflowError", stdErr)
 	mrb.DefineClassUnder(cls, "MarkUnsetError", stdErr)
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		capVal := mrb.GetArgsFirst()
 		if !capVal.IsInt() {
 			if mrb.RespondTo(capVal, mrb.Intern("to_int")) {
-				iv, err := mrb.Funcall(capVal, mrb.Intern("to_int"))
+				iv, err := rt.Funcall(mrb, capVal, "to_int")
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -561,7 +558,7 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 				return mrb.ETypeError().Raisef("no implicit conversion of %s into Integer", mrb.ClassOf(capVal).Name())
 			}
 		}
-		capN := capVal.Int()
+		capN := int(capVal.Int())
 		if capN < 0 {
 			return mrb.EArgumentError().Raise("capacity must be non-negative")
 		}
@@ -575,7 +572,7 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("clear", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("clear", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		bb.pos = 0
 		bb.lim = len(bb.buf)
@@ -583,13 +580,13 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("position", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(getBB(mrb, self).pos)
+	cls.DefineMethod("position", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return rt.MrbFixnumValue(getBB(mrb, self).pos)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("position=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("position=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
-		p := mrb.GetArgsFirst().Int()
+		p := int(mrb.GetArgsFirst().Int())
 		if p < 0 || p > bb.lim {
 			return mrb.EArgumentError().Raisef("position %d out of range 0..%d", p, bb.lim)
 		}
@@ -597,16 +594,16 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		if bb.mark > p {
 			bb.mark = -1
 		}
-		return mrb.FixnumValue(p)
+		return rt.MrbFixnumValue(p)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("limit", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(getBB(mrb, self).lim)
+	cls.DefineMethod("limit", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return rt.MrbFixnumValue(getBB(mrb, self).lim)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("limit=", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("limit=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
-		l := mrb.GetArgsFirst().Int()
+		l := int(mrb.GetArgsFirst().Int())
 		if l < 0 || l > len(bb.buf) {
 			return mrb.EArgumentError().Raisef("limit %d out of range 0..%d", l, len(bb.buf))
 		}
@@ -617,26 +614,26 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		if bb.mark > l {
 			bb.mark = -1
 		}
-		return mrb.FixnumValue(l)
+		return rt.MrbFixnumValue(l)
 	}, mrb.ArgsReq(1))
 
-	capFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(len(getBB(mrb, self).buf))
+	capFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return rt.MrbFixnumValue(len(getBB(mrb, self).buf))
 	}
 	cls.DefineMethod("capacity", capFn, mrb.ArgsNone())
 	cls.DefineMethod("size", capFn, mrb.ArgsNone())
 
-	cls.DefineMethod("remaining", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("remaining", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
-		return mrb.FixnumValue(bb.lim - bb.pos)
+		return rt.MrbFixnumValue(bb.lim - bb.pos)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("full?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("full?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		return mrb.BoolValue(bb.pos == bb.lim)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("flip", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("flip", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		bb.lim = bb.pos
 		bb.pos = 0
@@ -644,20 +641,20 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("rewind", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("rewind", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		bb.pos = 0
 		bb.mark = -1
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("mark", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("mark", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		bb.mark = bb.pos
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("reset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("reset", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		if bb.mark < 0 {
 			return rb.Raise(mrb, "NIO::ByteBuffer::MarkUnsetError", "mark has not been set")
@@ -666,7 +663,7 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("compact", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("compact", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		rem := bb.lim - bb.pos
 		copy(bb.buf[:rem], bb.buf[bb.pos:bb.lim])
@@ -676,22 +673,22 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("[]", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("[]", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
-		idx := mrb.GetArgsFirst().Int()
+		idx := int(mrb.GetArgsFirst().Int())
 		if idx < 0 || idx >= bb.lim {
 			return mrb.EArgumentError().Raisef("index %d out of range", idx)
 		}
-		return mrb.FixnumValue(int(bb.buf[idx]))
+		return rt.MrbFixnumValue(int(bb.buf[idx]))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("get", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("get", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		args := mrb.GetArgs()
 		rem := bb.lim - bb.pos
 		n := rem
 		if args.Len() >= 1 && !args.Item(0).IsNil() {
-			n = args.Item(0).Int()
+			n = int(args.Item(0).Int())
 			if n < 0 {
 				return mrb.EArgumentError().Raise("negative length")
 			}
@@ -704,7 +701,7 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return out
 	}, mrb.ArgsOpt(1))
 
-	cls.DefineMethod("<<", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("<<", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		str := mrb.GetArgsFirst()
 		if !str.IsString() {
@@ -719,21 +716,21 @@ func defineByteBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("each", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("each", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		blk := mrb.GetArgsBlock()
 		if blk.IsNil() {
-			return mrb.Call(self, "to_enum", mrb.Intern("each").Value())
+			return mrb.Call(self, "to_enum", mrb.SymbolValue(mrb.Intern("each")))
 		}
 		bb := getBB(mrb, self)
 		for i := bb.pos; i < bb.lim; i++ {
-			if _, err := mrb.YieldE(blk, mrb.FixnumValue(int(bb.buf[i]))); err != nil {
+			if _, err := rt.YieldE(mrb, blk.Value(), rt.MrbFixnumValue(int(bb.buf[i]))); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
 		return self
 	}, mrb.ArgsBlock())
 
-	cls.DefineMethod("inspect", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("inspect", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		bb := getBB(mrb, self)
 		return mrb.StrNew(fmt.Sprintf("#<NIO::ByteBuffer:%p @position=%d @limit=%d @capacity=%d>", bb, bb.pos, bb.lim, len(bb.buf)))
 	}, mrb.ArgsNone())

@@ -1,4 +1,4 @@
-//go:build oruby_pure && cgo
+//go:build oruby_pure
 
 package sqlite3_test
 
@@ -191,8 +191,18 @@ end
 p1 = Post.create!(title: "Hello Pure", body: "ActiveRecord 8.1 on ORuby Pure")
 p2 = Post.create!(title: "Second", body: "SQLite3 WAL")
 c1 = Post.where(title: "Hello Pure").count
-found = Post.find(p1.id)
-found.update!(body: "Updated body")
+events = []
+subscription = ActiveSupport::Notifications.subscribe("sql.active_record") do |_, _, _, _, payload|
+  events << [payload[:name], payload[:row_count], payload[:affected_rows]]
+end
+begin
+  found = Post.find(p1.id)
+  found.update!(body: "Updated body")
+ensure
+  ActiveSupport::Notifications.unsubscribe(subscription)
+end
+raise "incorrect load payload: #{events.inspect}" unless events.include?(["Post Load", 1, 0])
+raise "incorrect update payload: #{events.inspect}" unless events.include?(["Post Update", 0, 1])
 p2.destroy!
 [Post.count, found.title, Post.find(p1.id).body, c1]
 `

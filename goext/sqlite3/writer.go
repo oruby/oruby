@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	gosqlite3 "github.com/mattn/go-sqlite3"
 	rt "github.com/oruby/oruby/rt"
 )
 
@@ -35,7 +34,7 @@ var errWriterBusy = errors.New("database is locked")
 
 // beforeSQL takes the writer semaphore when q begins a write transaction.
 func (d *sqliteDB) beforeSQL(mrb *rt.MrbState, q string) error {
-	if d.writer == nil || d.writerHeld || d.rawConn == nil || !beginsWriteTxn(q) {
+	if d.writer == nil || d.writerHeld || d.conn == nil || !beginsWriteTxn(q) {
 		return nil
 	}
 	select {
@@ -70,15 +69,18 @@ func (d *sqliteDB) beforeSQL(mrb *rt.MrbState, q string) error {
 // raiseBefore raises the error of beforeSQL.
 func raiseBefore(mrb *rt.MrbState, d *sqliteDB, err error) rt.MrbValue {
 	if errors.Is(err, errWriterBusy) {
-		return raiseSQLiteError(mrb, d, gosqlite3.Error{Code: gosqlite3.ErrBusy})
+		return raiseSQLiteError(mrb, d, err)
 	}
 	return mrb.RaiseError(err)
 }
 
 // afterSQL gives the writer semaphore back once the transaction is over.
 func (d *sqliteDB) afterSQL() {
-	if d.writerHeld && (d.rawConn == nil || d.rawConn.AutoCommit()) {
-		d.releaseWriter()
+	if d.writerHeld {
+		autocommit, err := sqliteAutocommit(d.conn)
+		if err != nil || autocommit {
+			d.releaseWriter()
+		}
 	}
 }
 

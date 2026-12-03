@@ -2,6 +2,7 @@ package io
 
 import (
 	"bufio"
+	"bytes"
 	_ "embed"
 	"errors"
 	"io"
@@ -40,7 +41,7 @@ func init() {
 
 		// Not implemented: select and popen with fork command '-')
 		cIO.DefineClassMethod("__oruby_copy_stream", ioCopyStream, mrb.ArgsArg(2, 2))
-		cIO.DefineClassMethod("foreach", ioForeach, mrb.ArgsArg(2, 3)|mrb.ArgsBlock())
+		cIO.DefineClassMethod("foreach", ioForeach, mrb.ArgsArg(1, 3)|mrb.ArgsBlock())
 		cIO.DefineClassMethod("_pipe", ioPipe, mrb.ArgsOpt(3))
 		cIO.DefineClassMethodV("pipe", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 			pair := ioPipe(mrb, self).Value()
@@ -447,7 +448,7 @@ func ioSReadlines(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 	reader, closer, err := openLineReader(mrb, a.Item(0), a, mrb.KeywordArgs(), 1)
 	if err != nil {
-		return mrb.RaiseError(err)
+		return raiseOpenErr(mrb, err)
 	}
 
 	ret := mrb.AryNewCapa(15)
@@ -467,7 +468,7 @@ func ioForeach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	block := mrb.GetArgsBlock()
 	reader, closer, err := openLineReader(mrb, a.Item(0), a, kwargs, 1)
 	if err != nil {
-		return mrb.RaiseError(err)
+		return raiseOpenErr(mrb, err)
 	}
 
 	lines := mrb.AryNewCapa(15)
@@ -532,6 +533,33 @@ func getStream(mrb *rt.MrbState, mode int, item rt.Value) (interface{}, error) {
 	return nil, rt.EArgumentError("IO Stream or name expected")
 }
 
+// raiseOpenErr raises err: an OS error as its Errno (Errno::ENOENT), as
+// File.read does, anything else as is.
+func raiseOpenErr(mrb *rt.MrbState, err error) rt.MrbValue {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return mrb.SysFail(err)
+	}
+	return mrb.RaiseError(err)
+}
+
+// openPath opens a path to read, a mounted bundle's file too (as File.read
+// does: a virtual path, or the relative name a bundle's code was compiled
+// under); a compiled .rb file reads as its source (OrbReadAsset).
+func openPath(mrb *rt.MrbState, p string) (interface{}, error) {
+	if v, ok := mrb.OrbRelativePath(p); ok {
+		p = v
+	}
+	if rt.IsOrbVirtualPath(p) {
+		data, ok := mrb.OrbReadAsset(p)
+		if !ok {
+			return nil, &os.PathError{Op: "open", Path: p, Err: syscall.ENOENT}
+		}
+		return bytes.NewReader(data), nil
+	}
+	return os.Open(p)
+}
+
 func openIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 	var ioObject interface{}
 
@@ -541,7 +569,7 @@ func openIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
-		return os.Open(p)
+		return openPath(mrb, p)
 	case rt.MrbTTCData:
 		ioObject = mrb.Data(fd)
 		switch ioObject.(type) {
@@ -559,14 +587,14 @@ func openIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 			if err != nil {
 				return nil, err
 			}
-			return os.Open(p)
+			return openPath(mrb, p)
 		}
 		if path, err := rt.Funcall(mrb, fd, "to_str"); err == nil && path.IsString() {
 			p, err := rt.FSPath(mrb, path)
 			if err != nil {
 				return nil, err
 			}
-			return os.Open(p)
+			return openPath(mrb, p)
 		}
 		ret, err := rt.FuncallWithBlock(mrb, fd, "to_io")
 		if err == nil {

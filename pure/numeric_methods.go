@@ -84,6 +84,21 @@ func (mrb *MrbState) initNumeric() {
 	}
 	mrb.DefineMethodV(ic, "<=>", cmp, ArgsReq(1))
 	mrb.DefineMethodV(ic, "div", intDiv, ArgsReq(1))
+	// Integer#size: the machine word for one that fits it, else the bytes
+	// its magnitude needs (MRI 4.1: (2**64).size == 9)
+	mrb.DefineMethodV(ic, "size", func(mrb *MrbState, self Value) Value {
+		if self.IsInt() {
+			return IntValue(8)
+		}
+		z, err := mrb.BigInt(self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if n := (z.BitLen() + 7) / 8; n > 8 {
+			return IntValue(int64(n))
+		}
+		return IntValue(8)
+	}, ArgsNone())
 	mrb.DefineMethodV(fc, "<=>", cmp, ArgsReq(1))
 	mrb.DefineMethodV(ic, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
@@ -243,6 +258,16 @@ func (mrb *MrbState) initNumeric() {
 	mrb.ConstSet(fc, mrb.Intern("INFINITY"), FloatValue(math.Inf(1)))
 	mrb.ConstSet(fc, mrb.Intern("NAN"), FloatValue(math.NaN()))
 	mrb.ConstSet(fc, mrb.Intern("EPSILON"), FloatValue(2.220446049250313e-16))
+	// the IEEE 754 double's limits, as MRI's float.h-derived constants
+	mrb.ConstSet(fc, mrb.Intern("MAX"), FloatValue(math.MaxFloat64))
+	mrb.ConstSet(fc, mrb.Intern("MIN"), FloatValue(2.2250738585072014e-308))
+	mrb.ConstSet(fc, mrb.Intern("DIG"), IntValue(15))
+	mrb.ConstSet(fc, mrb.Intern("MANT_DIG"), IntValue(53))
+	mrb.ConstSet(fc, mrb.Intern("RADIX"), IntValue(2))
+	mrb.ConstSet(fc, mrb.Intern("MAX_EXP"), IntValue(1024))
+	mrb.ConstSet(fc, mrb.Intern("MIN_EXP"), IntValue(-1021))
+	mrb.ConstSet(fc, mrb.Intern("MAX_10_EXP"), IntValue(308))
+	mrb.ConstSet(fc, mrb.Intern("MIN_10_EXP"), IntValue(-307))
 }
 
 func intMod(mrb *MrbState, self Value) Value {

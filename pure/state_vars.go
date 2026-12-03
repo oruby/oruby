@@ -32,6 +32,117 @@ func (mrb *MrbState) ConstSet(c *RClass, k MrbSym, v Value) {
 		}
 	}
 	mrb.ivSetBasic(&c.RBasic, k, v)
+	mrb.noteConstLocation(c, k)
+	mrb.constAdded(c, k)
+}
+
+// constAdded calls c.const_added(k) after a constant is defined in c (set,
+// class or module defined, const_set, autoload), as MRI does, when it is
+// overridden (Zeitwerk sets up a namespace's autoloads from it). An
+// exception it raises is left pending.
+func (mrb *MrbState) constAdded(c *RClass, k MrbSym) {
+	if c == nil || c.tt == MrbTTSClass {
+		return
+	}
+	sym := mrb.Intern("const_added")
+	m, _ := mrb.FindMethod(mrb.ClassOf(c.Value()), sym)
+	if !m.Defined() || m.special == methodConstAddedNop {
+		return
+	}
+	if _, err := mrb.FuncallArgv(c.Value(), sym, []Value{SymbolValue(k)}, nil); err != nil {
+		mrb.exc = mrb.errExc(err)
+	}
+}
+
+// srcLoc is a file and line of Ruby source.
+type srcLoc struct {
+	file string
+	line int
+}
+
+// rubyLocation is the file and line of the innermost Ruby frame (a bundle
+// file by its virtual path); ok is false outside Ruby code (core setup).
+func (mrb *MrbState) rubyLocation() (loc srcLoc, ok bool) {
+	c := mrb.c
+	if c == nil {
+		return loc, false
+	}
+	for i := c.ci; i >= 0; i-- {
+		ci := c.cis[i]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		ir := ci.proc.irep
+		pc := ci.pc - 1
+		if ir.code != nil {
+			pc = ir.code.byteAddr(pc)
+		}
+		if pc < 0 {
+			pc = 0
+		}
+		file := ir.Filename(pc)
+		if file == "" {
+			return loc, false
+		}
+		return srcLoc{mrb.orbSourcePath(file), ir.Line(pc)}, true
+	}
+	return loc, false
+}
+
+// noteConstLocation records where c::k is being set, for
+// const_source_location.
+func (mrb *MrbState) noteConstLocation(c *RClass, k MrbSym) {
+	loc, ok := mrb.rubyLocation()
+	if !ok {
+		return
+	}
+	if mrb.constLocs == nil {
+		mrb.constLocs = make(map[*RClass]map[MrbSym]srcLoc)
+	}
+	if mrb.constLocs[c] == nil {
+		mrb.constLocs[c] = make(map[MrbSym]srcLoc)
+	}
+	mrb.constLocs[c][k] = loc
+}
+
+// constSourceLocation is Module#const_source_location for one name in c:
+// [file, line] where it was set (or autoloaded from), [] when it was not
+// set from Ruby code, nil when c (and with inherit its ancestors, then
+// Object) has no such constant.
+func (mrb *MrbState) constSourceLocation(c *RClass, k MrbSym, inherit bool) Value {
+	found := func(x *RClass) Value {
+		owner := x
+		if x.tt == MrbTTIClass && x.c != nil {
+			owner = x.c
+		}
+		if loc, ok := mrb.constLocs[owner][k]; ok {
+			return mrb.aryValue([]Value{mrb.StrNew(loc.file), IntValue(int64(loc.line))})
+		}
+		return mrb.aryValue(nil)
+	}
+	has := func(x *RClass) bool {
+		if _, ok := x.iv.get(k); ok {
+			return true
+		}
+		owner := x
+		if x.tt == MrbTTIClass && x.c != nil {
+			owner = x.c
+		}
+		_, ok := mrb.autoloads[owner][k]
+		return ok
+	}
+	for x := c; x != nil; x = x.super {
+		if has(x) {
+			return found(x)
+		}
+		if !inherit {
+			return nilValue
+		}
+	}
+	if c.tt == MrbTTModule && has(mrb.objectClass) {
+		return found(mrb.objectClass)
+	}
+	return nilValue
 }
 
 // SetAutoload registers a lazy require path for c::k.
@@ -39,6 +150,8 @@ func (mrb *MrbState) SetAutoload(c *RClass, k MrbSym, path string) {
 	if c == nil {
 		c = mrb.objectClass
 	}
+	mrb.noteConstLocation(c, k)
+	defer mrb.constAdded(c, k)
 	if mrb.autoloads == nil {
 		mrb.autoloads = make(map[*RClass]map[MrbSym]string)
 	}
@@ -71,12 +184,33 @@ func (mrb *MrbState) triggerAutoload(c *RClass, k MrbSym) error {
 	}
 	if am := mrb.autoloads[c]; am != nil {
 		if p, ok := am[k]; ok {
-			delete(am, k)
+			// MRI's autoload: the registration stays while the file loads
+			// (a lookup from inside it does not load it again) and after a
+			// failed load (the next lookup tries again); it goes once the
+			// file has loaded
+			key := autoloadKey{c, k}
+			if mrb.autoloading[key] {
+				return nil
+			}
+			if mrb.autoloading == nil {
+				mrb.autoloading = make(map[autoloadKey]bool)
+			}
+			mrb.autoloading[key] = true
 			_, err := mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p))
+			delete(mrb.autoloading, key)
+			if err == nil && am[k] == p {
+				delete(am, k)
+			}
 			return err
 		}
 	}
 	return nil
+}
+
+// autoloadKey is one autoload registration (c::k).
+type autoloadKey struct {
+	c *RClass
+	k MrbSym
 }
 
 // constGetOptErr looks k up in c and its ancestors, then Object; undef if not
@@ -150,18 +284,11 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 		if v, ok := tc.iv.get(k); ok {
 			return v, nil
 		}
-		if mrb.autoloads != nil {
-			if am := mrb.autoloads[tc]; am != nil {
-				if p, ok := am[k]; ok {
-					delete(am, k)
-					if _, err := mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p)); err != nil {
-						return nilValue, err
-					}
-					if v, ok := tc.iv.get(k); ok {
-						return v, nil
-					}
-				}
-			}
+		if err := mrb.triggerAutoload(tc, k); err != nil {
+			return nilValue, err
+		}
+		if v, ok := tc.iv.get(k); ok {
+			return v, nil
 		}
 	}
 	if cref == nil {

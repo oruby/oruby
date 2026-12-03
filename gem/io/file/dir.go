@@ -652,8 +652,9 @@ func scanDir(mrb *rt.MrbState, path string, enc rt.Value, block rt.Value) rt.Mrb
 		pair := mrb.AryNewFromValues(name.Value(), mrb.SymbolValue(mrb.Intern(scanType(e.Type()))))
 		if block.IsNil() {
 			rt.AryPush(mrb, ret.Value(), pair.Value())
-		} else {
-			mrb.Yield(block, pair.Value())
+		} else if _, yerr := rt.YieldE(mrb, block, pair.Value()); yerr != nil {
+			// break, a non-local return or an exception in the block
+			return mrb.RaiseError(yerr)
 		}
 	}
 	if !block.IsNil() {

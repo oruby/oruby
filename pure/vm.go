@@ -162,6 +162,12 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs[ra] = v
 			case OpSETCONST:
 				mrb.ConstSet(mrb.crefClass(ci), irep.Syms[b], regs[ra])
+				// a const_added hook ran Ruby: the stack may have moved, and
+				// an exception it raised is pending
+				regs = c.stack[ci.base:]
+				if mrb.exc != nil {
+					goto raise
+				}
 			case OpGETMCNST:
 				cls := regs[ra].Class()
 				if cls == nil {
@@ -182,6 +188,10 @@ func (mrb *MrbState) vmExec() (result Value) {
 					goto raise
 				}
 				mrb.ConstSet(cls, irep.Syms[b], regs[ra])
+				regs = c.stack[ci.base:]
+				if mrb.exc != nil {
+					goto raise
+				}
 			case OpGETUPVAR:
 				if e := uvenv(ci, int(cc)); e != nil {
 					regs[ra] = e.get(int(b))

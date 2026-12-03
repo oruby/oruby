@@ -752,6 +752,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	if err != nil {
 		return exitFailure("%s build: %v\n", prog, err)
 	}
+	pol.Pure = strings.EqualFold(cfg.Runtime, "pure")
 
 	// target: orb produces a bytecode archive for stock standalone oruby and
 	// cannot link Go extensions from goext/.
