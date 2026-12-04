@@ -1254,7 +1254,7 @@ func (mrb *MrbState) aotHashGet(hv, key Value) (Value, error) {
 		return v, nil
 	}
 	if h.defProc != nil {
-		return mrb.CallProc(h.defProc, nilValue, []Value{hv, key}, nil)
+		return mrb.Yield(h.defProc.Value(), hv, key)
 	}
 	return h.ifnone, nil
 }

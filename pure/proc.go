@@ -14,8 +14,9 @@ const (
 	// procLazy: a block (OP_BLOCK) handed straight to the call after it.
 	// Until something captures it (procEscaped) it cannot outlive the frame
 	// that made it, which may then reuse it and its env (see escapeProc).
-	procLazy    = 1 << 17
-	procEscaped = 1 << 18
+	procLazy       = 1 << 17
+	procEscaped    = 1 << 18
+	procEvalTarget = 1 << 19 // class_eval/instance_eval block: changes def target, not lexical scope
 )
 
 // envEscaped marks an REnv that may outlive its frame: a proc using it
@@ -27,11 +28,12 @@ const envEscaped = 1 << 17
 // (struct RProc; mruby keeps env and target class in one union).
 type RProc struct {
 	RBasic
-	irep  *Irep
-	fn    MrbFuncV
-	upper *RProc
-	env   *REnv
-	tc    *RClass
+	irep        *Irep
+	fn          MrbFuncV
+	upper       *RProc
+	env         *REnv
+	refinements []*RClass
+	tc          *RClass
 	// aot is the compiled block behind fn (aot_call.go)
 	aot  *aotBlock
 	r2kw bool
@@ -267,9 +269,10 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RPr
 		}
 	}
 	p.upper = ci.proc
+	p.refinements = ci.refinementScope()
 	if !capture {
 		// a method body: its class is the scope it is written in
-		p.tc = mrb.crefClass(ci)
+		p.tc = mrb.lexicalClass(ci)
 		p.flags |= procScope | procCref
 	}
 	if flags&opLStrict != 0 {
@@ -377,6 +380,9 @@ func (mrb *MrbState) CallProcUnder(p *RProc, self Value, tc *RClass, args []Valu
 	// a copy of the proc whose scope is tc: `def` inside defines there
 	q := *p
 	q.flags |= procScope
+	if !p.isScope() {
+		q.flags |= procEvalTarget
+	}
 	q.tc = tc
 	return mrb.CallProc(&q, self, args, nil)
 }

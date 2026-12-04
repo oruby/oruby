@@ -27,6 +27,7 @@ type CallInfo struct {
 	tc     *RClass // target class: where the method was found (for super)
 	acc    int     // register of the caller that receives the result
 	svar   svarSlot
+	using  []*RClass
 }
 
 // How a frame was entered (CINFO_*).
@@ -59,6 +60,8 @@ type Context struct {
 	status     FiberState
 	vmexec     bool
 	fib        *RFiber
+	thread     *rubyThread
+	catchDepth int
 }
 
 func newContext() *Context {

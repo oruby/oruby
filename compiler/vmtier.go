@@ -81,7 +81,7 @@ func unitDirectVMReason(u *IRepUnit) (need bool, wholeModule bool, reason string
 			if int(ins.B) < len(u.Syms) {
 				name = u.Syms[ins.B]
 			}
-			if name == "using" || (name == "ruby2_keywords" && !u.pureRuntime) {
+			if name == "using" || (name == "refine" && u.pureRuntime) || (name == "ruby2_keywords" && !u.pureRuntime) {
 				// on cgo, ruby2_keywords sets a flag on the target method's
 				// irep, which is only available in the VM tier.
 				return true, true, name

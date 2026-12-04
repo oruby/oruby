@@ -120,6 +120,8 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 	if err != nil {
 		return err
 	}
+	const arithmeticSequence = "gem/core_ext/ruby/23_step.rb"
+	paths = append(paths, filepath.FromSlash(arithmeticSequence))
 	sort.Strings(paths)
 
 	drbSiblings := strings.NewReplacer(
@@ -148,7 +150,11 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}
-		if err := builder.AddEntry(sum, oruby.OrbKindMrb, 0, 0644, mrbBytes); err != nil {
+		key := sum
+		if slash == arithmeticSequence {
+			key = "core_ext/23_step.rb"
+		}
+		if err := builder.AddEntry(key, oruby.OrbKindMrb, 0, 0644, mrbBytes); err != nil {
 			return err
 		}
 	}

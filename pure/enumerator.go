@@ -175,7 +175,7 @@ func (mrb *MrbState) initEnumerator() {
 	}
 	enumWithoutBlock(mrb.arrayClass, true, "each_with_index", "map", "collect", "flat_map", "filter_map",
 		"group_by", "sort_by", "sort_by!", "reverse_each")
-	enumWithoutBlock(mrb.hashClass, false, "transform_keys", "transform_keys!", "transform_values",
+	enumWithoutBlock(mrb.hashClass, false, "each", "each_pair", "transform_keys", "transform_keys!", "transform_values",
 		"transform_values!", "reject!")
 	enumWithoutBlock(mrb.integerClass, true, "times", "upto", "downto")
 	enumWithoutBlock(mrb.rangeClass, true, "each")

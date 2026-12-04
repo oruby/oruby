@@ -98,6 +98,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initKernel()
 	mrb.initObject()
 	mrb.initStruct()
+	mrb.initDataClass()
 	mrb.initRubyConstants()
 	mrb.initModuleAndClass()
 	mrb.initException()

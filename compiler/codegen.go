@@ -194,6 +194,24 @@ func (g *CodeGen) internStr(val string) string {
 	return v
 }
 
+// GenerateIrep preserves the bytecode when a standalone file needs a
+// lexical VM scope shared by several methods, as with refinements.
+func (g *CodeGen) GenerateIrep(mrb *oruby.MrbState, irep oruby.MrbIrep) (string, error) {
+	unit, err := NewDecoderForRuntime(mrb, g.opts.Runtime).Decode(irep)
+	if err != nil {
+		return "", fmt.Errorf("decoding irep: %w", err)
+	}
+	if _, whole, _ := subtreeNeedsVM(unit); !whole {
+		return g.Generate(unit)
+	}
+	mod := &ModuleUnit{RelPath: "main.rb", FuncName: "IRep_0", Root: unit}
+	resolver := &DependencyResolver{mrb: mrb}
+	if err := resolver.markVM(mod, irep, nil); err != nil {
+		return "", err
+	}
+	return g.GenerateBundle([]*ModuleUnit{mod})
+}
+
 // Generate produces formatted Go source code from the root IRepUnit.
 func (g *CodeGen) Generate(root *IRepUnit) (string, error) {
 	return g.GenerateBundle([]*ModuleUnit{{

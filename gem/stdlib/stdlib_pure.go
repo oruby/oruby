@@ -70,6 +70,19 @@ func secureBytesPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 }
 
 func init() {
+	pure.Gem("arithmetic_sequence", func(mrb *pure.MrbState) any {
+		return rb.LoadPrecompiled(mrb, "core_ext/23_step.rb")
+	})
+	pure.LazyGem("open3", func(mrb *pure.MrbState) any {
+		if _, err := mrb.Require("io"); err != nil {
+			return err
+		}
+		mod := mrb.DefineModule("Open3")
+		mod.DefineClassMethod("__spawn", open3Spawn, mrb.ArgsReq(4))
+		mod.DefineClassMethod("__capture", open3Capture, mrb.ArgsReq(6))
+		loadPureRuby(mrb, "open3")
+		return nil
+	})
 	// Rails can enter Concurrent::Map recursively on the same fiber.
 	pure.LazyGem("concurrent/collection/map/synchronized_map_backend", func(mrb *pure.MrbState) any {
 		const name = "concurrent_sync_map.rb"
@@ -419,6 +432,7 @@ func init() {
 		cls.DefineMethod("close", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue { return pure.NilValue() }, mrb.ArgsNone())
 		return cls
 	})
+	pure.MarkFallbackGem("ipaddr")
 	pure.LazyGem("ipaddr", func(mrb *pure.MrbState) any {
 		cls := mrb.DefineClass("IPAddr", mrb.ObjectClass())
 		cls.DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {

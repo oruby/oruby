@@ -1,9 +1,17 @@
 package pure
 
 import (
+	"hash/maphash"
 	"math"
 	"math/big"
+	"regexp"
+	"strings"
 )
+
+const rationalDecimal = `(?:[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?`
+
+var rationalPrefix = regexp.MustCompile(`^[\t\n\v\f\r ]*([+-]?` + rationalDecimal + `)(?:/(` + rationalDecimal + `))?`)
+var rationalHashSeed = maphash.MakeSeed()
 
 // RRational is a Rational number backed by *big.Rat.
 type RRational struct {
@@ -85,6 +93,28 @@ func (mrb *MrbState) initRational() {
 		return mrb.rationalValue(r)
 	}, ArgsNone())
 
+	mrb.DefineMethodV(mrb.stringClass, "to_r", func(mrb *MrbState, self Value) Value {
+		r := new(big.Rat)
+		parts := rationalPrefix.FindStringSubmatch(self.String())
+		if parts == nil {
+			return mrb.rationalValue(r)
+		}
+		if _, ok := r.SetString(strings.ReplaceAll(parts[1], "_", "")); !ok {
+			return mrb.Raise(mrb.rangeError, "rational exponent out of range")
+		}
+		if parts[2] != "" {
+			d, ok := new(big.Rat).SetString(strings.ReplaceAll(parts[2], "_", ""))
+			if !ok {
+				return mrb.Raise(mrb.rangeError, "rational exponent out of range")
+			}
+			if d.Sign() == 0 {
+				return mrb.Raise(mrb.zeroDivError, "divided by 0")
+			}
+			r.Quo(r, d)
+		}
+		return mrb.rationalValue(r)
+	}, ArgsNone())
+
 	mrb.DefineMethodV(rc, "numerator", func(mrb *MrbState, self Value) Value {
 		return mrb.bigValue(new(big.Int).Set(self.rat().r.Num()))
 	}, ArgsNone())
@@ -144,6 +174,13 @@ func (mrb *MrbState) initRational() {
 		}
 		return BoolValue(self.rat().r.Cmp(other) == 0)
 	}, ArgsReq(1))
+	mrb.DefineMethodV(rc, "eql?", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		return BoolValue(other.Type() == MrbTTRational && self.rat().r.Cmp(other.rat().r) == 0)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(rc, "hash", func(mrb *MrbState, self Value) Value {
+		return IntValue(int64(maphash.String(rationalHashSeed, self.rat().r.RatString()) >> 2))
+	}, ArgsNone())
 	mrb.DefineMethodV(rc, "<=>", func(mrb *MrbState, self Value) Value {
 		other, ok := mrb.toRat(mrb.GetArgsFirst())
 		if !ok {

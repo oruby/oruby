@@ -31,6 +31,7 @@ type MrbState struct {
 	// from), for Module#const_source_location
 	constLocs map[*RClass]map[MrbSym]srcLoc
 
+	threads  threadScheduler
 	fibers   map[*RFiber]struct{}
 	c, rootC *Context
 	exc      *RBasic // pending exception or RBreak
@@ -148,9 +149,6 @@ func (mrb *MrbState) GCDisable() bool { return false }
 // GCEnable is a no-op in pure runtime (Go manages GC).
 func (mrb *MrbState) GCEnable() bool { return false }
 
-// Blocking runs fn directly (pure runtime has no GVL).
-func (mrb *MrbState) Blocking(fn func()) { fn() }
-
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }
 
 func (mrb *MrbState) ESystemCallError() *RClass {
@@ -204,6 +202,7 @@ func Open() *MrbState {
 // Close releases the interpreter (mrb_close), stopping parked fiber workers
 // before dropping the execution contexts. Ruby objects are garbage-collected.
 func (mrb *MrbState) Close() {
+	mrb.closeThreads()
 	mrb.closeFibers()
 	mrb.c, mrb.rootC = nil, nil
 }

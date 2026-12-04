@@ -60,6 +60,17 @@ func LoadRubyE(mrb *pure.MrbState, name string, src []byte) error {
 	return fmt.Errorf("pure: %s not found in precompiled.orb", name)
 }
 
+// LoadPrecompiled evaluates a named bytecode entry in the shared ORB.
+func LoadPrecompiled(mrb *pure.MrbState, name string) error {
+	if orb := getPrecompiledOrb(); orb != nil {
+		if entry, ok := orb.Lookup(name); ok {
+			_, err := mrb.LoadIrepBytes(orb.EntryData(entry))
+			return err
+		}
+	}
+	return fmt.Errorf("pure: %s not found in precompiled.orb", name)
+}
+
 // DataClass makes instances of c carry Go data (see Get/Set).
 func DataClass(c *pure.RClass) *pure.RClass {
 	pure.MrbSetInstanceTT(c, pure.MrbTTCData)

@@ -17,7 +17,7 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 		c := mrb.c
 		mrb.callProfCount(mrb.ClassOf(c.stack[c.cis[c.ci].base+a]), mid)
 	}
-	if site.invoke != nil {
+	if site.invoke != nil && len(mrb.c.CI().refinementScope()) == 0 {
 		c := mrb.c
 		recv := c.stack[c.cis[c.ci].base+a]
 		cls := mrb.ClassOf(recv)
@@ -86,7 +86,18 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	} else {
 		cls = mrb.ClassOf(recv)
 	}
-	m, owner := mrb.lookupAt(site, cls, mid)
+	scope := ci.refinementScope()
+	var m Method
+	var owner *RClass
+	if len(scope) != 0 {
+		var skip *RClass
+		if superFrom != nil && ci.tc != nil && ci.tc.refinedTarget != nil {
+			skip = ci.tc
+		}
+		m, owner = lookupRefinedMethod(scope, cls, mid, skip)
+	} else {
+		m, owner = mrb.lookupAt(site, cls, mid)
+	}
 	unpacked := false
 	if nk > 0 && nk < callMaxArgs {
 		// literal k: v pairs: a bytecode method with declared keywords takes
@@ -111,7 +122,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		}
 		regs[bidx] = blkv
 	}
-	if site != nil && superFrom == nil && !site.picked {
+	if site != nil && superFrom == nil && len(scope) == 0 && !site.picked {
 		// the site holds this lookup now: choose its fast path once (from
 		// the call as written: a keyword call takes no fast path)
 		site.invoke, site.skipEnter = pickInvoker(kind, origCC, withBlock, m)
@@ -384,7 +395,11 @@ func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 	if callProfEnabled {
 		mrb.callProfCount(tc, mid) // counted under the class that calls super
 	}
-	return mrb.vmSendFrom(sendSelf, a, mid, b, true, tc.super, site)
+	parent := tc.super
+	if tc.refinedTarget != nil {
+		parent = tc.refinedTarget
+	}
+	return mrb.vmSendFrom(sendSelf, a, mid, b, true, parent, site)
 }
 
 func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *CallInfo) {

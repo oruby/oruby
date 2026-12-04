@@ -79,11 +79,6 @@ func (c *Compiler) CompileIrep(mrb *oruby.MrbState, irep oruby.MrbIrep) (string,
 }
 
 func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, inline *RBSEnv) (string, error) {
-	decoder := NewDecoderForRuntime(mrb, c.opts.Runtime)
-	unit, err := decoder.Decode(irep)
-	if err != nil {
-		return "", fmt.Errorf("decoding irep: %w", err)
-	}
 	rbsEnv, err := c.buildRBSEnv(mrb, inline)
 	if err != nil {
 		return "", err
@@ -104,7 +99,7 @@ func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, i
 		NoFormat:    c.opts.NoFormat,
 	})
 
-	out, err := codegen.Generate(unit)
+	out, err := codegen.GenerateIrep(mrb, irep)
 	c.RBSDiagnostics = codegen.Diagnostics()
 	c.TypedMethods = codegen.TypedMethods()
 	return out, err

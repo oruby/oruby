@@ -72,7 +72,9 @@ func (mrb *MrbState) initHash() {
 		if len(args) == 1 {
 			a := args[0]
 			if a.Type() == MrbTTHash {
-				return mrb.hashDup(a)
+				h := mrb.hashDup(a)
+				h.hash().ifnone, h.hash().defProc = nilValue, nil
+				return h
 			}
 			if a.Type() == MrbTTArray {
 				h := mrb.HashNew()
@@ -538,6 +540,37 @@ func (mrb *MrbState) initHash() {
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "reject!", func(mrb *MrbState, self Value) Value {
 		return hashFilterInPlace(mrb, self, "reject!", false, true)
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "compact", func(mrb *MrbState, self Value) Value {
+		src := self.hash()
+		out := newHashCap(mrb, src.nlive)
+		src.each(func(k, v Value) bool {
+			if !v.IsNil() {
+				out.set(mrb, k, v)
+			}
+			return true
+		})
+		return out.Value()
+	}, ArgsNone())
+	mrb.DefineMethodV(hc, "compact!", func(mrb *MrbState, self Value) Value {
+		if self.basic().frozen {
+			return mrb.RaiseError(mrb.frozenErr(self))
+		}
+		var keys []Value
+		h := self.hash()
+		h.each(func(k, v Value) bool {
+			if v.IsNil() {
+				keys = append(keys, k)
+			}
+			return true
+		})
+		if len(keys) == 0 {
+			return nilValue
+		}
+		for _, k := range keys {
+			h.delete(mrb, k)
+		}
+		return self
 	}, ArgsNone())
 	each := func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()

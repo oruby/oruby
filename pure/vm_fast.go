@@ -237,6 +237,31 @@ func intCompare(op Opcode, a, b int64) bool {
 	return a == b
 }
 
+func (mrb *MrbState) vmFastArith(ci *CallInfo, op Opcode, x, y Value) (Value, bool) {
+	if len(ci.refinementScope()) != 0 {
+		return nilValue, false
+	}
+	return mrb.fastArith(op, x, y)
+}
+
+func (mrb *MrbState) vmFastCompare(ci *CallInfo, op Opcode, x, y Value) (Value, bool) {
+	if len(ci.refinementScope()) != 0 {
+		return nilValue, false
+	}
+	return mrb.fastCompare(op, x, y)
+}
+
+func (mrb *MrbState) vmFastAref(ci *CallInfo, recv, index Value) (Value, bool) {
+	if len(ci.refinementScope()) != 0 {
+		return nilValue, false
+	}
+	return mrb.fastAref(recv, index)
+}
+
+func (mrb *MrbState) vmFastAset(ci *CallInfo, recv, index, value Value) bool {
+	return len(ci.refinementScope()) == 0 && mrb.fastAset(recv, index, value)
+}
+
 // addILV is OP_ADDILV/OP_SUBILV beyond Integers: R[a] = R[a] +/- imm for
 // Floats, else the operator method called from Go (R[a] is a local, so the
 // call cannot be laid out over the registers above it).
@@ -246,12 +271,22 @@ func (mrb *MrbState) addILV(sub bool, a int, imm uint16) error {
 		aop = OpSUB
 	}
 	c := mrb.c
-	base := c.cis[c.ci].base
-	if v, ok := mrb.fastArith(aop, c.stack[base+a], IntValue(int64(imm))); ok {
+	ci := c.cis[c.ci]
+	base := ci.base
+	if v, ok := mrb.vmFastArith(ci, aop, c.stack[base+a], IntValue(int64(imm))); ok {
 		c.stack[base+a] = v
 		return nil
 	}
-	v, err := mrb.FuncallArgv(c.stack[base+a], arithSym(mrb, aop), []Value{IntValue(int64(imm))}, nil)
+	recv, name := c.stack[base+a], arithSym(mrb, aop)
+	arg := []Value{IntValue(int64(imm))}
+	var v Value
+	var err error
+	if scope := ci.refinementScope(); len(scope) > 0 {
+		method, owner := lookupRefinedMethod(scope, mrb.ClassOf(recv), name, nil)
+		v, err = mrb.callFoundMethod(recv, name, method, owner, arg, nil)
+	} else {
+		v, err = mrb.FuncallArgv(recv, name, arg, nil)
+	}
 	if err != nil {
 		return err
 	}

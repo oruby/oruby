@@ -184,7 +184,9 @@ func (mrb *MrbState) Require(name string) (bool, error) {
 		// a stand-in for a library a mounted bundle may carry: the bundle's
 		// own copy wins (a newer bundled gem wins, as for oruby's own gems)
 		if ok, err, handled := mrb.requireFromOrbs(name); handled {
-			mrb.features[name] = nil
+			if err == nil {
+				mrb.features[name] = nil
+			}
 			return ok, err
 		}
 	}

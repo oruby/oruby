@@ -520,6 +520,42 @@ K = Opts.new(:a, :b)
 x = K.new(1, 2)
 p [K.superclass, K.m, x.a, x.hi, x.to_a, K.members, Struct.new(:z).superclass]
 `, "[Opts, :m, 1, :hi, [1, 2], [:a, :b], Struct]\n"},
+	{"struct-super-initialize", `
+Field = Struct.new(:name, :options, :block) do
+  def initialize(*)
+    super
+    self.name = name.to_s.upcase
+  end
+end
+class InheritedField < Field; end
+field = Field.new(:name, {if: :active})
+p [field.name, field.options[:if], field.block]
+p InheritedField.new(:name, {}, :block).to_a
+`, "[\"NAME\", :active, nil]\n[\"NAME\", {}, :block]\n"},
+	{"data-record", `
+Result = Data.define(:created, :skipped) do
+  def total = created + skipped
+end
+first = Result.new(2, 5)
+second = Result[skipped: 4, created: 3]
+p [first.total, first.frozen?, second.created, second.skipped, second.respond_to?(:created=)]
+p [first.to_h[:created], Result.members]
+p (Result.new(1) rescue $!.class)
+`, "[7, true, 3, 4, false]\n[2, [:created, :skipped]]\nArgumentError\n"},
+	{"string-to-rational", `
+p ["0.6.8".to_r, " -1_2.5e-1suffix".to_r, "1/2.3".to_r, "none".to_r]
+p ("1/0".to_r rescue $!.class)
+key = "2/4".to_r
+p [{key => :found}.fetch(0.5r), key.eql?(0.5r), key.hash == 0.5r.hash, key.eql?(0.5)]
+`, "[(3/5), (-5/4), (10/23), (0/1)]\nZeroDivisionError\n[:found, true, true, false]\n"},
+	{"string-dump", `
+p ["é😀".dump == '"\u00E9\u{1F600}"', "\xff".b.dump == '"\xFF"'.b]
+p ["\x00\b".dump == '"\x00\b"', '#{foo}'.dump == '"\#{foo}"']
+p ["é😀".length, "é😀".b.length, "é😀".b.size]
+`, "[true, true]\n[true, true]\n[2, 6, 6]\n"},
+	{"format-inspect", `
+p ["token == %p" % [:T_NUMBER], "%p.include?" % [[:T_QUOTED, :T_LITERAL]], "%p %04d" % [:x, 12]]
+`, "[\"token == :T_NUMBER\", \"[:T_QUOTED, :T_LITERAL].include?\", \":x 0012\"]\n"},
 	// MonitorMixin's mon_initialize and friends (the logger gem's LogDevice)
 	{"monitor-mixin", `
 require "monitor"
@@ -564,11 +600,118 @@ end
 p monitor.synchronize { probe.resume }
 Fiber.new { Fiber.yield(:parked) }.resume
 `, "[false, true, false, :child]\n[12, :child]\n[true, :root]\n:ensured\n\"fiber failure\"\nfalse\nFiberError\n[:nested, :returned, false]\n[true, false, false, false, nil, :shared]\n"},
+	{"ruby-threads-and-queues", `
+request = Queue.new
+response = Queue.new
+worker = Thread.new do
+  Thread.current.thread_variable_set(:role, :worker)
+  Fiber.new { response << request.pop * 2 }.resume
+  [Thread.current == Thread.main, Thread.current.thread_variable_get(:role)]
+end
+p [worker.alive?, Thread.list.include?(worker)]
+request << 21
+p response.pop(timeout: 1)
+p worker.value
+p [worker.join == worker, worker.alive?, Queue.new.pop(timeout: 0)]
+mutex, cv = Mutex.new, ConditionVariable.new
+ready = false
+reader = Thread.new do
+  mutex.synchronize { cv.wait(mutex) until ready }
+  :signaled
+end
+Thread.pass
+mutex.synchronize { ready = true; cv.signal }
+p reader.value
+stopping = Queue.new
+entered = Queue.new
+t = Thread.new do
+  begin
+    entered << true
+    Queue.new.pop
+  ensure
+    stopping << :ensured
+  end
+end
+entered.pop
+t.kill.join
+p stopping.pop(timeout: 1)
+`, "[true, true]\n42\n[false, :worker]\n[true, false, nil]\n:signaled\n:ensured\n"},
 	{"singleton-class-attached-object", `
 o = Object.new
 p [o.singleton_class.attached_object.equal?(o), String.singleton_class.attached_object,
    (String.attached_object rescue [$!.class, $!.message])]
 `, "[true, String, [TypeError, \"'String' is not a singleton class\"]]\n"},
+	{"exception-detailed-message", `
+e = ArgumentError.new("first\nsecond")
+p e.detailed_message
+p e.detailed_message(highlight: false, extra: true)
+p RuntimeError.new("").detailed_message
+`, "\"first (ArgumentError)\\nsecond\"\n\"first (ArgumentError)\\nsecond\"\n\"unhandled exception\"\n"},
+	{"hash-dup-default-proc", `
+class HashDefaults
+  def initialize
+    @value = :default
+  end
+  def build
+    Hash.new { |h,k| h[k] = [@value, k] }
+  end
+end
+original = HashDefaults.new.build
+duplicate = original.dup
+p [duplicate[:missing], original.empty?, Hash[original][:missing], Hash.new(:value).dup[:missing]]
+p({missing: nil, keep: false}.compact.each_pair.to_a)
+`, "[[:default, :missing], true, nil, :value]\n[[:keep, false]]\n"},
+	{"lexical-refinements", `
+class RefinementTarget
+  def original; :base; end
+end
+module LocalRefinements
+  refine RefinementTarget do
+    def original; [super, :refined]; end
+    private
+    def helper; :private_helper; end
+  end
+  refine Integer do
+    def +(x); [self, x]; end
+  end
+end
+module Outside
+  def self.read; RefinementTarget.new.original; end
+end
+module Within
+  def self.before; RefinementTarget.new.original; end
+  using LocalRefinements
+  def self.after; RefinementTarget.new.original; end
+  def self.sum; 1 + 2; end
+  module Behavior
+    def call_helper; helper; end
+  end
+end
+class RefinementChild < RefinementTarget
+  include Within::Behavior
+end
+p [Outside.read, Within.before, Within.after, Within.sum, RefinementChild.new.call_helper]
+p RefinementTarget.new.original
+`, "[:base, :base, [:base, :refined], [1, 2], :private_helper]\n:base\n"},
+	{"class-eval-block-lexical-namespace", `
+module HookNamespace
+  VALUE = :lexical
+  INSTALL = proc do
+    module Extension
+      VALUE = HookNamespace::VALUE
+    end
+    def hook_value; Extension::VALUE; end
+  end
+  def self.install(receiver)
+    receiver.class_eval(&INSTALL)
+  end
+end
+class HookReceiver
+  VALUE = :dynamic
+end
+HookNamespace.install(HookReceiver)
+p [HookNamespace::Extension::VALUE, HookReceiver.const_defined?(:Extension, false), HookReceiver.new.hook_value]
+`, "[:lexical, false, :lexical]\n"},
 	{"integer-chr-and-string-upto", `
 p [233.chr(Encoding::UTF_8), 255.chr.unpack1("H*"), 65.chr("US-ASCII"), (256.chr rescue $!.class), ((2**64).chr rescue $!.class)]
 a = []

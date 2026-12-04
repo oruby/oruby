@@ -124,6 +124,8 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 		return hashKey{tt: kt, s: string(k.str().b)}, true
 	case MrbTTBigInt:
 		return hashKey{tt: kt, s: k.bigint().b.String()}, true
+	case MrbTTRational:
+		return hashKey{tt: kt, s: k.rat().r.RatString()}, true
 	case MrbTTArray:
 		ary := k.ary()
 		for _, s := range seen {
@@ -495,6 +497,7 @@ func (mrb *MrbState) hashDup(v Value) Value {
 		}
 	}
 	h.nlive, h.kind = src.nlive, src.kind
+	h.ifnone, h.defProc = src.ifnone, src.defProc
 	h.reindex(mrb)
 	return h.Value()
 }
@@ -585,11 +588,7 @@ func (mrb *MrbState) HashDup(h Value) Value {
 	if h.Type() != MrbTTHash {
 		return mrb.HashNew()
 	}
-	nh := mrb.HashNew()
-	for _, e := range RHashEntries(h) {
-		mrb.HashSet(nh, e[0], e[1])
-	}
-	return nh
+	return mrb.hashDup(h)
 }
 
 func (mrb *MrbState) HashFetch(h, key, def Value) Value {

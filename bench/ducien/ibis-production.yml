@@ -1,0 +1,9 @@
+entrypoint: ibis_production.rb
+embed_public: true
+include: [app, config, db, lib, public, Gemfile, Gemfile.lock, config.ru, ibis_production.rb]
+gems:
+  groups: [default, production]
+extensions:
+  mode: auto
+filters:
+  exclude: ['config/certs/**', 'config/**/*.key']

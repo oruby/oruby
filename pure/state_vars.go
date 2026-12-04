@@ -266,7 +266,7 @@ func (mrb *MrbState) constPath(c *RClass, k MrbSym) string {
 func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 	var cref *RClass
 	for p := ci.proc; p != nil; p = p.upper {
-		if !p.isScope() {
+		if !p.isScope() || p.flags&procEvalTarget != 0 {
 			continue
 		}
 		tc := p.targetClass()
@@ -310,7 +310,7 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 func (mrb *MrbState) vmConstDefined(ci *CallInfo, k MrbSym) bool {
 	var cref *RClass
 	for p := ci.proc; p != nil; p = p.upper {
-		if !p.isScope() {
+		if !p.isScope() || p.flags&procEvalTarget != 0 {
 			continue
 		}
 		tc := p.targetClass()
@@ -335,6 +335,19 @@ func (mrb *MrbState) vmConstDefined(ci *CallInfo, k MrbSym) bool {
 	}
 	_, ok := mrb.objectClass.iv.get(k)
 	return ok
+}
+
+// lexicalClass is the class a bare class/module statement or constant
+// assignment belongs to. A class_eval block keeps its lexical nesting.
+func (mrb *MrbState) lexicalClass(ci *CallInfo) *RClass {
+	for p := ci.proc; p != nil; p = p.upper {
+		if p.isScope() && p.flags&procEvalTarget == 0 {
+			if tc := p.targetClass(); tc != nil {
+				return tc
+			}
+		}
+	}
+	return mrb.objectClass
 }
 
 // crefClass is the class a `def` or a constant assignment in the frame

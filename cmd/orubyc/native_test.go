@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,10 +9,96 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/compiler"
 )
+
+func TestIbisBundledExecutor(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gemHome := filepath.Join(home, ".local", "share", "mise", "installs", "ruby", "4.0.10", "lib", "ruby", "gems", "4.0.0")
+	if _, err := os.Stat(filepath.Join(gemHome, "gems", "concurrent-ruby-1.3.8", "lib")); err != nil {
+		t.Skipf("concurrent-ruby 1.3.8 unavailable: %v", err)
+	}
+	t.Setenv("GEM_HOME", gemHome)
+	t.Setenv("GEM_PATH", gemHome)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORUBY_SRC", root)
+	compiler := filepath.Join(root, "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+
+	dir := t.TempDir()
+	for name, contents := range map[string]string{
+		"oruby.yml":    "entrypoint: app.rb\ninclude: [app.rb]\n",
+		"Gemfile":      "gem 'concurrent-ruby'\ngem 'pg'\n",
+		"Gemfile.lock": "GEM\n  specs:\n    concurrent-ruby (1.3.8)\n    pg (1.7.0)\n\nDEPENDENCIES\n  concurrent-ruby\n  pg\n",
+		"app.rb": `
+require "bundler/setup"
+require "concurrent"
+gem "pg", "~> 1.1"
+raise "wrong Go extension version" unless Gem.loaded_specs.fetch("pg").version.to_s == "1.5.9"
+require "ipaddr"
+range = IPAddr.new("192.0.2.0/24").to_range
+raise "incorrect IP range" unless range.begin.to_s == "192.0.2.0" && range.end.to_s == "192.0.2.255"
+results = Queue.new
+pool = Concurrent::FixedThreadPool.new(2)
+4.times do |i|
+  raise "post rejected" unless pool.post(i) { |n| results << n * n }
+end
+got = 4.times.map { results.pop(timeout: 2) }
+raise "incorrect results: #{got.inspect}" unless got.sort == [0, 1, 4, 9]
+pool.shutdown
+raise "shutdown timed out" unless pool.wait_for_termination(2)
+raise "incorrect completion count" unless pool.completed_task_count == 4
+puts "executor completed"
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	work := t.TempDir()
+	project, bin := filepath.Join(work, "project"), filepath.Join(work, "app")
+	if code := runBuildSubcommand(mrb, "oruby", []string{"--target=ibis", "--go-ext=pg", "-o", project, dir}); code != 0 {
+		t.Fatalf("Ibis generation failed with code %d", code)
+	}
+	bundle, err := oruby.ReadOrbFile(filepath.Join(project, "main", "aot_bundle.orb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bundle.Lookup(".oruby/stdlib/rubygems/deprecate.rb"); !ok {
+		t.Fatal("missing bundled RubyGems support")
+	}
+	if _, ok := bundle.Lookup("lib/rubygems/deprecate.rb"); ok {
+		t.Fatal("bundled RubyGems support leaked into the Rails autoload root")
+	}
+	build := exec.Command("go", "build", "-tags", "oruby_pure", "-o", bin, "./main")
+	build.Dir = project
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building Ibis: %v\n%s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	run := exec.CommandContext(ctx, bin)
+	run.Dir = work
+	run.Env = append(os.Environ(), "ORUBY_EVAL_COMPILER="+compiler)
+	out, err := run.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "executor completed\n") {
+		t.Fatalf("running bundled executor: %v\n%s", err, out)
+	}
+}
 
 func TestShellSplit(t *testing.T) {
 	got := shellSplit(`-I. -DRUBY_EXTCONF_H=\"extconf.h\" -DA='x y'  "-Ia b" -O2`)

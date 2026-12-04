@@ -13,6 +13,7 @@ type RFiber struct {
 	body         *RProc
 	storage      Value
 	threadLocals Value
+	thread       *rubyThread
 	blocking     bool
 	in           chan fiberInput
 	out          chan fiberResult
@@ -230,16 +231,19 @@ func fiberInitialize(mrb *MrbState, self Value) Value {
 	}
 	f.storage, f.body = storage, body.proc()
 	f.cxt = newContext()
-	f.cxt.fib = f
+	f.cxt.fib, f.cxt.thread = f, mrb.c.thread
+	f.thread = mrb.c.thread
 	return self
 }
 
 func fiberResume(mrb *MrbState, self Value) Value {
 	f, caller := self.fiber(), mrb.c.fib
 	switch {
+	case f.cxt != nil && f.cxt.thread != mrb.c.thread:
+		return mrb.Raise(mrb.fiberError, "fiber called across threads")
 	case f == caller:
 		return mrb.Raise(mrb.fiberError, "attempt to resume the current fiber")
-	case f.status == FiberResumed && f.cxt == mrb.rootC:
+	case f.status == FiberResumed && f == mrb.c.thread.fiber:
 		return mrb.Raise(mrb.fiberError, "attempt to resume a resuming fiber")
 	case f.status == FiberRunning || f.status == FiberResumed:
 		return mrb.Raise(mrb.fiberError, "attempt to resume a resumed fiber (double resume)")
@@ -264,6 +268,9 @@ func fiberResume(mrb *MrbState, self Value) Value {
 	caller.status = FiberRunning
 	if f.status == FiberTerminated {
 		delete(mrb.fibers, f)
+	}
+	if err := mrb.checkThreadStop(); err != nil {
+		return mrb.RaiseError(err)
 	}
 	if result.err != nil {
 		return mrb.RaiseError(result.err)

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -286,7 +287,6 @@ func (mrb *MrbState) initKernel() {
 	}, ArgsReq(1))
 	uncaughtThrowErr := mrb.DefineClass("UncaughtThrowError", mrb.argumentError)
 	throwClass := mrb.newClass(nil)
-	catchDepth := 0
 	mrb.DefineModuleFunctionV(k, "catch", func(mrb *MrbState, _ Value) Value {
 		blk := mrb.iterBlock()
 		if blk.Type() != MrbTTProc {
@@ -299,9 +299,10 @@ func (mrb *MrbState) initKernel() {
 		} else {
 			tag = mrb.allocObject(mrb.objectClass)
 		}
-		catchDepth++
+		c := mrb.c
+		c.catchDepth++
 		v, err := mrb.Yield(blk, tag)
-		catchDepth--
+		c.catchDepth--
 		if err == nil {
 			return v
 		}
@@ -311,7 +312,7 @@ func (mrb *MrbState) initKernel() {
 			if eq, eqErr := mrb.Funcall(tTag, "==", tag); eqErr == nil && eq.Truthy() {
 				return tVal
 			}
-			if catchDepth == 0 {
+			if mrb.c.catchDepth == 0 {
 				return mrb.Raisef(uncaughtThrowErr, "uncaught throw %s", mrb.inspectString(tTag))
 			}
 		}
@@ -324,7 +325,7 @@ func (mrb *MrbState) initKernel() {
 		if len(args) > 1 {
 			val = args[1]
 		}
-		if catchDepth == 0 {
+		if mrb.c.catchDepth == 0 {
 			return mrb.Raisef(uncaughtThrowErr, "uncaught throw %s", mrb.inspectString(tag))
 		}
 		exc := mrb.newExc(throwClass, "uncaught throw")
@@ -1272,26 +1273,60 @@ func kernelLambda(mrb *MrbState, self Value) Value {
 	return blk
 }
 
+var inspectFormatDirective = regexp.MustCompile(`%%|%[+\-# 0]*[0-9]*(?:\.[0-9]*)?(?:\[[0-9]+\])?p`)
+
 func kernelFormat(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
 	if len(args) == 0 || args[0].Type() != MrbTTString {
 		return mrb.Raise(mrb.argumentError, "too few arguments")
 	}
+	format := args[0].String()
+	// fmt needs plain positional integers when a width or precision uses *.
+	inspect := false
+	if strings.ContainsRune(format, 'p') && !strings.ContainsRune(format, '*') {
+		format = inspectFormatDirective.ReplaceAllStringFunc(format, func(directive string) string {
+			if directive == "%%" {
+				return directive
+			}
+			// fmt handles %p before checking the Formatter interface.
+			inspect = true
+			return directive[:len(directive)-1] + "P"
+		})
+	}
 	vals := make([]any, 0, len(args)-1)
 	for _, a := range args[1:] {
+		var value any
 		switch a.Type() {
 		case MrbTTInteger:
-			vals = append(vals, a.Int())
+			value = a.Int()
 		case MrbTTFloat:
-			vals = append(vals, a.Float())
+			value = a.Float()
 		case MrbTTString:
-			vals = append(vals, a.String())
+			value = a.String()
 		default:
-			s, _ := mrb.ToS(a)
-			vals = append(vals, s)
+			value, _ = mrb.ToS(a)
 		}
+		if inspect {
+			value = formatArgument{mrb, a, value}
+		}
+		vals = append(vals, value)
 	}
-	return mrb.StrNew(fmt.Sprintf(args[0].String(), vals...))
+	return mrb.StrNew(fmt.Sprintf(format, vals...))
+}
+
+type formatArgument struct {
+	mrb   *MrbState
+	ruby  Value
+	value any
+}
+
+func (arg formatArgument) Format(state fmt.State, verb rune) {
+	value := arg.value
+	if verb == 'P' {
+		value = arg.mrb.inspectString(arg.ruby)
+		verb = 's'
+	}
+	fmt.Fprintf(state, fmt.FormatString(state, verb), value)
 }
 
 func kernelEval(mrb *MrbState, self Value) Value {

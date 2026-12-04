@@ -1,0 +1,516 @@
+package pure
+
+import (
+	"math"
+	"reflect"
+	"runtime"
+	"slices"
+	"time"
+)
+
+// The interpreter has one owner at a time. A runnable Ruby thread receives
+// the interpreter on its channel and returns it at a Ruby scheduling point.
+// A parked goroutine keeps its Go stack while another thread runs Ruby.
+type rubyThread struct {
+	obj    Value
+	fiber  *RFiber
+	stack  fiberStack
+	turn   chan struct{}
+	wait   *threadWait
+	result Value
+	err    error
+	dead   bool
+	stop   bool
+}
+
+type threadWait struct {
+	ready    func() bool
+	deadline time.Time
+	event    <-chan struct{}
+}
+
+type threadScheduler struct {
+	main      *rubyThread
+	live      []*rubyThread
+	closing   bool
+	stopClass *RClass
+}
+
+func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
+	threadCls := mrb.DefineClass("Thread", mrb.objectClass)
+	MrbSetInstanceTT(threadCls, MrbTTCData)
+	main := mrb.allocObject(threadCls)
+	t := &rubyThread{obj: main, fiber: mrb.c.fib}
+	mrb.DataSetInterface(main, t)
+	mrb.c.thread, mrb.c.fib.thread = t, t
+	mrb.threads.main = t
+
+	threadCls.DefineClassMethodV("current", func(mrb *MrbState, _ Value) Value {
+		return mrb.c.thread.obj
+	}, ArgsNone())
+	threadCls.DefineClassMethodV("main", func(mrb *MrbState, _ Value) Value {
+		return mrb.threads.main.obj
+	}, ArgsNone())
+	threadCls.DefineClassMethodV("list", func(mrb *MrbState, _ Value) Value {
+		if len(mrb.threads.live) == 0 {
+			return mrb.AryNewFromValues(mrb.threads.main.obj)
+		}
+		result := mrb.AryNewCapa(len(mrb.threads.live))
+		for _, t := range mrb.threads.live {
+			mrb.AryPush(result, t.obj)
+		}
+		return result
+	}, ArgsNone())
+	threadCls.DefineClassMethodV("pass", func(mrb *MrbState, _ Value) Value {
+		return mrb.RaiseError(mrb.passThread())
+	}, ArgsNone())
+
+	mrb.DefineMethodRaw(threadCls, mrb.Intern("initialize"), Method{Func: threadStart, Aspec: ArgsRest() | ArgsKey(0, true) | ArgsBlock(), Vis: VisPrivate})
+	start := func(mrb *MrbState, self Value) Value {
+		return threadStart(mrb, mrb.allocObject(self.class()))
+	}
+	threadCls.DefineClassMethodV("start", start, ArgsRest()|ArgsKey(0, true)|ArgsBlock())
+	threadCls.DefineClassMethodV("fork", start, ArgsRest()|ArgsKey(0, true)|ArgsBlock())
+	ensureLocals := func(mrb *MrbState, self Value, ivar string) Value {
+		h := mrb.GetIV(self, ivar)
+		if h.Type() != MrbTTHash {
+			h = mrb.HashNew()
+			_ = mrb.SetIV(self, ivar, h)
+		}
+		return h
+	}
+	threadLocals := func(mrb *MrbState, self Value) Value {
+		thread := mrb.rubyThread(self)
+		if thread == nil {
+			return ensureLocals(mrb, self, "@__locals")
+		}
+		fiber := thread.fiber
+		if thread == mrb.c.thread {
+			fiber = mrb.c.fib
+		} else if thread.stack.context != nil {
+			fiber = thread.stack.context.fib
+		}
+		if fiber == nil {
+			return ensureLocals(mrb, self, "@__locals")
+		}
+		if !fiber.threadLocals.IsHash() {
+			fiber.threadLocals = mrb.HashNew()
+		}
+		return fiber.threadLocals
+	}
+
+	threadCls.DefineMethodV("[]", func(mrb *MrbState, self Value) Value {
+		k := mrb.symArg(mrb.GetArgsFirst())
+		return mrb.HashGet(threadLocals(mrb, self), SymbolValue(k))
+	}, ArgsReq(1))
+	threadCls.DefineMethodV("[]=", func(mrb *MrbState, self Value) Value {
+		k, v := mrb.GetArgs2()
+		sym := mrb.symArg(k)
+		mrb.HashSet(threadLocals(mrb, self), SymbolValue(sym), v)
+		return v
+	}, ArgsReq(2))
+	threadCls.DefineMethodV("key?", func(mrb *MrbState, self Value) Value {
+		k := mrb.symArg(mrb.GetArgsFirst())
+		_, ok := threadLocals(mrb, self).hash().get(mrb, SymbolValue(k))
+		return BoolValue(ok)
+	}, ArgsReq(1))
+	threadCls.DefineMethodV("keys", func(mrb *MrbState, self Value) Value {
+		return mrb.HashKeys(threadLocals(mrb, self))
+	}, ArgsNone())
+
+	threadCls.DefineMethodV("thread_variable_get", func(mrb *MrbState, self Value) Value {
+		k := mrb.symArg(mrb.GetArgsFirst())
+		return mrb.HashGet(ensureLocals(mrb, self, "@__tvars"), SymbolValue(k))
+	}, ArgsReq(1))
+	threadCls.DefineMethodV("thread_variable_set", func(mrb *MrbState, self Value) Value {
+		k, v := mrb.GetArgs2()
+		sym := mrb.symArg(k)
+		mrb.HashSet(ensureLocals(mrb, self, "@__tvars"), SymbolValue(sym), v)
+		return v
+	}, ArgsReq(2))
+	threadCls.DefineMethodV("thread_variable?", func(mrb *MrbState, self Value) Value {
+		k := mrb.symArg(mrb.GetArgsFirst())
+		_, ok := ensureLocals(mrb, self, "@__tvars").hash().get(mrb, SymbolValue(k))
+		return BoolValue(ok)
+	}, ArgsReq(1))
+	threadCls.DefineMethodV("thread_variables", func(mrb *MrbState, self Value) Value {
+		return mrb.HashKeys(ensureLocals(mrb, self, "@__tvars"))
+	}, ArgsNone())
+
+	threadCls.DefineMethodV("alive?", func(mrb *MrbState, self Value) Value {
+		t := mrb.rubyThread(self)
+		return BoolValue(t != nil && !t.dead)
+	}, ArgsNone())
+	threadCls.DefineMethodV("status", func(mrb *MrbState, self Value) Value {
+		t := mrb.rubyThread(self)
+		switch {
+		case t == nil || (t.dead && t.err == nil):
+			return FalseValue()
+		case t.dead:
+			return nilValue
+		case t.wait != nil:
+			return mrb.StrNew("sleep")
+		default:
+			return mrb.StrNew("run")
+		}
+	}, ArgsNone())
+	threadCls.DefineMethodV("join", threadJoin, ArgsOpt(1))
+	threadCls.DefineMethodV("value", func(mrb *MrbState, self Value) Value {
+		t, err := mrb.joinThread(self, time.Time{})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return t.result
+	}, ArgsNone())
+	stop := func(mrb *MrbState, self Value) Value {
+		t := mrb.rubyThread(self)
+		if t == nil || t.dead {
+			return self
+		}
+		if t == mrb.threads.main {
+			return mrb.Raise(threadErr, "cannot terminate the main thread")
+		}
+		t.stop = true
+		if t == mrb.c.thread {
+			return mrb.RaiseError(mrb.checkThreadStop())
+		}
+		return self
+	}
+	threadCls.DefineMethodV("kill", stop, ArgsNone())
+	mrb.AliasMethod(threadCls, mrb.Intern("exit"), mrb.Intern("kill"))
+	mrb.AliasMethod(threadCls, mrb.Intern("terminate"), mrb.Intern("kill"))
+	threadCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@__name") }, ArgsNone())
+	threadCls.DefineMethodV("name=", func(mrb *MrbState, self Value) Value {
+		v := mrb.GetArgsFirst()
+		_ = mrb.SetIV(self, "@__name", v)
+		return v
+	}, ArgsReq(1))
+	threadCls.DefineMethodV("report_on_exception", func(mrb *MrbState, self Value) Value {
+		return BoolValue(mrb.GetIV(self, "@__report_exc").Truthy())
+	}, ArgsNone())
+	threadCls.DefineMethodV("report_on_exception=", func(mrb *MrbState, self Value) Value {
+		v := mrb.GetArgsFirst()
+		_ = mrb.SetIV(self, "@__report_exc", v)
+		return v
+	}, ArgsReq(1))
+	threadCls.DefineMethodV("abort_on_exception", func(mrb *MrbState, self Value) Value {
+		return BoolValue(mrb.GetIV(self, "@__abort_exc").Truthy())
+	}, ArgsNone())
+	threadCls.DefineMethodV("abort_on_exception=", func(mrb *MrbState, self Value) Value {
+		v := mrb.GetArgsFirst()
+		_ = mrb.SetIV(self, "@__abort_exc", v)
+		return v
+	}, ArgsReq(1))
+
+	mrb.DefineModuleFunctionV(mrb.kernelModule, "sleep", threadSleep, ArgsOpt(1))
+	return threadCls
+}
+
+func (mrb *MrbState) rubyThread(v Value) *rubyThread {
+	if v.Type() != MrbTTCData {
+		return nil
+	}
+	t, _ := mrb.DataGetInterface(v).(*rubyThread)
+	return t
+}
+
+func threadStart(mrb *MrbState, self Value) Value {
+	body := mrb.GetArgsBlock()
+	if body.IsNil() {
+		return mrb.Raise(mrb.ClassGet("ThreadError"), "must be called with a block")
+	}
+	if mrb.rubyThread(self) != nil || mrb.threads.closing {
+		return mrb.Raise(mrb.ClassGet("ThreadError"), "cannot start thread")
+	}
+	args, kw := slices.Clone(mrb.positionalArgs()), mrb.KeywordArgsValue()
+	storage := mrb.c.fib.storage
+	if storage.IsHash() {
+		storage = mrb.HashDup(storage)
+	}
+	c := newContext()
+	fiber := mrb.allocObject(mrb.ClassGet("Fiber")).fiber()
+	fiber.cxt, fiber.status, fiber.blocking, fiber.storage = c, FiberRunning, true, storage
+	t := &rubyThread{obj: self, fiber: fiber, turn: make(chan struct{}), stack: fiberStack{context: c}}
+	c.fib, c.thread, fiber.thread = fiber, t, t
+	mrb.DataSetInterface(self, t)
+	s := &mrb.threads
+	if len(s.live) == 0 {
+		s.stopClass = mrb.newClass(nil)
+		s.main.turn = make(chan struct{})
+		s.live = append(s.live, s.main)
+	}
+	s.live = append(s.live, t)
+	go mrb.runThread(t, body.proc(), args, kw)
+	return self
+}
+
+func (mrb *MrbState) runThread(t *rubyThread, body *RProc, args []Value, kw Value) {
+	<-t.turn
+	mrb.setFiberStack(t.stack)
+	t.stack = fiberStack{}
+	defer func() {
+		if panicked := recover(); panicked != nil {
+			t.err = mrb.errorf(mrb.runtimeError, "Go panic: %s", toString(panicked))
+		}
+		if re, ok := t.err.(*RubyError); ok && re.exc != nil && re.exc.c == mrb.threads.stopClass {
+			t.err = nil
+		}
+		next := mrb.threads.finish(t)
+		next.turn <- struct{}{}
+	}()
+	if t.err = mrb.checkThreadStop(); t.err != nil {
+		return
+	}
+	t.result, t.err = mrb.CallProcKw(body, procSelf(body), args, kw, nil)
+}
+
+func (s *threadScheduler) finish(t *rubyThread) *rubyThread {
+	t.dead = true
+	t.fiber.status = FiberTerminated
+	t.fiber.cxt = nil
+	index := slices.Index(s.live, t)
+	s.live = slices.Delete(s.live, index, index+1)
+	for {
+		next, deadline := s.next(index)
+		if next != nil {
+			return next
+		}
+		if !s.await(deadline) {
+			// The main thread will report the deadlock from its wait.
+			return s.main
+		}
+	}
+}
+
+func (s *threadScheduler) next(start int) (*rubyThread, time.Time) {
+	var earliest time.Time
+	now := time.Now()
+	for i := range s.live {
+		t := s.live[(start+i)%len(s.live)]
+		w := t.wait
+		if w == nil || w.isReady() || t.stop && (w.event == nil || s.closing) {
+			return t, time.Time{}
+		}
+		if !w.deadline.IsZero() {
+			if !now.Before(w.deadline) {
+				return t, time.Time{}
+			}
+			if earliest.IsZero() || w.deadline.Before(earliest) {
+				earliest = w.deadline
+			}
+		}
+	}
+	return nil, earliest
+}
+
+func (w *threadWait) isReady() bool {
+	if w.ready != nil && w.ready() {
+		return true
+	}
+	select {
+	case <-w.event:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *threadScheduler) await(deadline time.Time) bool {
+	var cases []reflect.SelectCase
+	for _, t := range s.live {
+		if t.wait != nil && t.wait.event != nil {
+			cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(t.wait.event)})
+		}
+	}
+	if len(cases) == 0 {
+		if deadline.IsZero() {
+			return false
+		}
+		time.Sleep(time.Until(deadline))
+		return true
+	}
+	if !deadline.IsZero() {
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
+		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(timer.C)})
+	}
+	reflect.Select(cases)
+	return true
+}
+
+func (mrb *MrbState) switchThread(current, next *rubyThread) error {
+	current.stack = mrb.fiberStack()
+	next.turn <- struct{}{}
+	<-current.turn
+	mrb.setFiberStack(current.stack)
+	current.stack = fiberStack{}
+	return mrb.checkThreadStop()
+}
+
+// Thread.pass yields a scheduling opportunity to an already runnable thread.
+func (mrb *MrbState) passThread() error {
+	s := &mrb.threads
+	if len(s.live) > 1 {
+		current := mrb.c.thread
+		if next, _ := s.next(slices.Index(s.live, current) + 1); next != current {
+			return mrb.switchThread(current, next)
+		}
+	}
+	return nil
+}
+
+func (mrb *MrbState) waitThread(ready func() bool, deadline time.Time) (bool, error) {
+	return mrb.waitThreadFor(threadWait{ready: ready, deadline: deadline})
+}
+
+func (mrb *MrbState) waitThreadFor(w threadWait) (bool, error) {
+	s, current := &mrb.threads, mrb.c.thread
+	if w.isReady() {
+		return true, nil
+	}
+	current.wait = &w
+	defer func() { current.wait = nil }()
+	for {
+		if w.isReady() {
+			return true, nil
+		}
+		if !w.deadline.IsZero() && !time.Now().Before(w.deadline) {
+			return false, nil
+		}
+		next, earliest := s.next(slices.Index(s.live, current) + 1)
+		if next != nil && next != current {
+			if err := mrb.switchThread(current, next); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if len(s.live) == 0 {
+			earliest = w.deadline
+		}
+		if !s.await(earliest) {
+			return false, mrb.errorf(mrb.ClassGet("ThreadError"), "no runnable threads")
+		}
+	}
+}
+
+// Blocking runs a Go-only operation while other Ruby threads can run. The
+// caller must read or mutate Ruby state outside fn, as with ORuby's GVL.
+func (mrb *MrbState) Blocking(fn func()) {
+	if len(mrb.threads.live) <= 1 || mrb.threads.closing {
+		fn()
+		return
+	}
+	done := make(chan struct{})
+	var panicked any
+	go func() {
+		defer func() {
+			panicked = recover()
+			close(done)
+		}()
+		fn()
+	}()
+	if _, err := mrb.waitThreadFor(threadWait{event: done}); err != nil {
+		panic(err)
+	}
+	if panicked != nil {
+		panic(panicked)
+	}
+}
+
+func (mrb *MrbState) checkThreadStop() error {
+	if t := mrb.c.thread; t != nil && t.stop {
+		if mrb.threads.closing {
+			runtime.Goexit()
+		}
+		t.stop = false
+		return mrb.errorf(mrb.threads.stopClass, "thread terminated")
+	}
+	return nil
+}
+
+func (mrb *MrbState) closeThreads() {
+	s := &mrb.threads
+	s.closing = true
+	for _, t := range s.live {
+		if t != s.main {
+			t.stop = true
+		}
+	}
+	for len(s.live) > 1 {
+		_ = mrb.passThread()
+	}
+}
+
+func (mrb *MrbState) joinThread(self Value, deadline time.Time) (*rubyThread, error) {
+	t := mrb.rubyThread(self)
+	switch {
+	case t == nil:
+		return nil, mrb.errorf(mrb.ClassGet("ThreadError"), "uninitialized thread")
+	case t == mrb.c.thread:
+		return nil, mrb.errorf(mrb.ClassGet("ThreadError"), "Target thread must not be current thread")
+	}
+	ok, err := mrb.waitThread(func() bool { return t.dead }, deadline)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return t, t.err
+}
+
+func threadJoin(mrb *MrbState, self Value) Value {
+	deadline, err := mrb.threadDeadline(mrb.GetArgsFirst())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	t, err := mrb.joinThread(self, deadline)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if t == nil {
+		return nilValue
+	}
+	return self
+}
+
+func (mrb *MrbState) threadDeadline(timeout Value) (time.Time, error) {
+	if timeout.IsNil() {
+		return time.Time{}, nil
+	}
+	if !timeout.IsInteger() && !timeout.IsFloat() {
+		return time.Time{}, mrb.errorf(mrb.typeError, "timeout must be numeric")
+	}
+	n := threadSeconds(timeout)
+	if math.IsNaN(n) || math.IsInf(n, 0) || n >= float64(math.MaxInt64)/float64(time.Second) {
+		return time.Time{}, mrb.errorf(mrb.rangeError, "timeout out of range")
+	}
+	return time.Now().Add(time.Duration(math.Max(n, 0) * float64(time.Second))), nil
+}
+
+func threadSleep(mrb *MrbState, _ Value) Value {
+	started := time.Now()
+	timeout := mrb.GetArgsFirst()
+	if mrb.GetArgsCount() != 0 && timeout.IsNil() {
+		return mrb.Raise(mrb.typeError, "can't convert NilClass into time interval")
+	}
+	if (timeout.IsInteger() || timeout.IsFloat()) && threadSeconds(timeout) < 0 {
+		return mrb.Raise(mrb.argumentError, "time interval must not be negative")
+	}
+	deadline, err := mrb.threadDeadline(timeout)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if err := mrb.passThread(); err != nil {
+		return mrb.RaiseError(err)
+	}
+	if _, err := mrb.waitThread(nil, deadline); err != nil {
+		return mrb.RaiseError(err)
+	}
+	return IntValue(int64(time.Since(started).Round(time.Second) / time.Second))
+}
+
+func threadSeconds(v Value) float64 {
+	if v.Type() == MrbTTBigInt {
+		n, _ := toBig(v).Float64()
+		return n
+	}
+	return v.Float()
+}

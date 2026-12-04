@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestConcurrencyShims(t *testing.T) {
@@ -16,22 +17,42 @@ func TestConcurrencyShims(t *testing.T) {
 	defer sub.Close()
 
 	mrb := Open()
+	defer mrb.Close()
 	mrb.SetEvalCompiler(sub)
+	gate := make(chan struct{})
+	mrb.KernelModule().DefineModuleFunction("wait_on_go", func(mrb *MrbState, _ Value) MrbValue {
+		var signaled bool
+		mrb.Blocking(func() {
+			select {
+			case <-gate:
+				signaled = true
+			case <-time.After(time.Second):
+			}
+		})
+		return BoolValue(signaled)
+	}, ArgsNone())
+	mrb.KernelModule().DefineModuleFunction("signal_go", func(_ *MrbState, _ Value) MrbValue {
+		close(gate)
+		return nilValue
+	}, ArgsNone())
 
 	v, err := mrb.EvalString(`
 		require "thread"
 		require "monitor"
 		require "concurrent-ruby"
 
-		# Thread locals & inert Thread.new
+		# Thread locals, a real worker, and join
 		Thread.current[:req_id] = "abc"
 		raise "thread local" unless Thread.current[:req_id] == "abc" && Thread.current.key?(:req_id)
 		Thread.current.thread_variable_set(:tv, 42)
 		raise "tvar" unless Thread.current.thread_variable_get(:tv) == 42
 		raise "list" unless Thread.list.length == 1 && Thread.main == Thread.current
 		t = Thread.new { 123 }
-		raise "inert thread" if t.alive?
-		raise "join" unless t.join == t
+		raise "worker not alive" unless t.alive?
+		raise "join" unless t.join == t && t.value == 123 && !t.alive?
+		worker = Thread.new { signal_go }
+		raise "Go wait prevented the Ruby worker from running" unless wait_on_go
+		worker.join
 
 		# Mutex & double-lock ThreadError
 		mx = Mutex.new

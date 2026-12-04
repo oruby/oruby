@@ -4,7 +4,7 @@
 package pure
 
 import (
-	"strconv"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 	"weak"
@@ -160,10 +160,19 @@ func (mrb *MrbState) strValue(b []byte) Value {
 
 // StrInspect quotes a string as String#inspect does.
 func StrInspect(b []byte) string {
+	return quoteRubyString(b, false, false)
+}
+
+func quoteRubyString(b []byte, dump, binary bool) string {
 	var sb strings.Builder
 	sb.WriteByte('"')
-	s := string(b)
-	for i, r := range s {
+	for len(b) > 0 {
+		r, n := utf8.DecodeRune(b)
+		if binary {
+			r, n = rune(b[0]), 1
+		}
+		c := b[0]
+		b = b[n:]
 		switch r {
 		case '"', '\\':
 			sb.WriteByte('\\')
@@ -180,20 +189,25 @@ func StrInspect(b []byte) string {
 			sb.WriteString(`\v`)
 		case '\a':
 			sb.WriteString(`\a`)
+		case '\b':
+			sb.WriteString(`\b`)
 		case 0x1b:
 			sb.WriteString(`\e`)
 		case '#':
-			if i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '$' || s[i+1] == '@') {
+			if len(b) > 0 && (b[0] == '{' || b[0] == '$' || b[0] == '@') {
 				sb.WriteString(`\#`)
 			} else {
 				sb.WriteByte('#')
 			}
 		default:
-			if r == 0xFFFD && i < len(s) && s[i] != 0xEF {
-				sb.WriteString(`\x` + strings.ToUpper(strconv.FormatUint(uint64(s[i]), 16)))
-			} else if r < 0x20 || r == 0x7f {
-				sb.WriteString(`\x` + strings.ToUpper(strconv.FormatUint(uint64(r), 16)))
-			} else {
+			switch {
+			case r == utf8.RuneError && n == 1, binary && c >= 0x80, r < 0x20, r == 0x7f:
+				fmt.Fprintf(&sb, "\\x%02X", c)
+			case dump && r > 0xffff:
+				fmt.Fprintf(&sb, "\\u{%X}", r)
+			case dump && r > 0x7f:
+				fmt.Fprintf(&sb, "\\u%04X", r)
+			default:
 				sb.WriteRune(r)
 			}
 		}

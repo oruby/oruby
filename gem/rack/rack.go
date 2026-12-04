@@ -611,28 +611,52 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	ctx := mrb.GoContext()
 	sigWake := mrb.SignalWake()
 
+	const (
+		request = iota
+		stopping
+		canceled
+		signaled
+		finished
+	)
 	for {
-		select {
-		case req := <-s.reqCh:
+		var event int
+		var req rackRequest
+		var serveErr error
+		mrb.Blocking(func() {
+			select {
+			case req = <-s.reqCh:
+				event = request
+			case <-s.stopCh:
+				event = stopping
+			case <-ctx.Done():
+				event = canceled
+			case <-sigWake:
+				event = signaled
+			case serveErr = <-serveDone:
+				event = finished
+			}
+		})
+		switch event {
+		case request:
 			resp := s.dispatchRuby(req.r, req.body)
 			req.respCh <- resp
-		case <-s.stopCh:
+		case stopping:
 			s.shutdown()
 			return self
-		case <-ctx.Done():
+		case canceled:
 			s.shutdown()
 			if err := mrb.ContextErr(ctx); err != nil {
 				return mrb.RaiseError(err)
 			}
 			return self
-		case <-sigWake:
+		case signaled:
 			if err := mrb.CheckSignals(); err != nil {
 				s.shutdown()
 				return mrb.RaiseError(err)
 			}
-		case err := <-serveDone:
-			if err != nil && err != http.ErrServerClosed {
-				return mrb.RaiseError(err)
+		case finished:
+			if serveErr != nil && serveErr != http.ErrServerClosed {
+				return mrb.RaiseError(serveErr)
 			}
 			return self
 		}

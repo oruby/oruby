@@ -10,6 +10,7 @@ import (
 
 func (mrb *MrbState) initModuleAndClass() {
 	// Module
+	mrb.initRefinements()
 	mc := mrb.moduleClass
 	mrb.DefineMethodV(mc, "name", func(mrb *MrbState, self Value) Value {
 		c := self.class()

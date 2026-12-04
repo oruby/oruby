@@ -79,7 +79,9 @@ type RClass struct {
 	super *RClass
 	name  string // set when assigned to a constant (classname cache)
 	// attached is the object a singleton class belongs to.
-	attached Value
+	attached      Value
+	refinements   map[*RClass]*RClass
+	refinedTarget *RClass
 
 	// instTT is the type of the objects allocObject makes for this class
 	// (0 until the first one); ivHint the most instance variables an

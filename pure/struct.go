@@ -5,6 +5,27 @@ import "fmt"
 func (mrb *MrbState) initStruct() {
 	sc := mrb.DefineClass("Struct", mrb.objectClass)
 	mrb.IncludeModule(sc, mrb.enumerableModule)
+	membersSym := mrb.Intern("__members__")
+
+	sc.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
+		memberList, err := mrb.ConstGet(mrb.ObjClass(self), membersSym)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		members := RArraySlice(memberList)
+		vals := mrb.GetArgs()
+		if len(vals) > len(members) {
+			return mrb.Raise(mrb.argumentError, "struct size differs")
+		}
+		for i, name := range members {
+			val := nilValue
+			if i < len(vals) {
+				val = vals[i]
+			}
+			_ = mrb.IVSet(self, mrb.symArg(name), val)
+		}
+		return self
+	}, ArgsAny())
 
 	sc.DefineClassMethodV("new", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
@@ -33,27 +54,12 @@ func (mrb *MrbState) initStruct() {
 		if className != "" {
 			mrb.ConstSet(parent, mrb.Intern(className), sub.Value())
 		}
-		mrb.ConstSet(sub, mrb.Intern("__members__"), mrb.AryNewFromValues(memberVals...))
+		mrb.ConstSet(sub, membersSym, mrb.AryNewFromValues(memberVals...))
 
 		sub.DefineClassMethodV("members", func(mrb *MrbState, self Value) Value {
-			v, _ := mrb.ConstGet(self.class(), mrb.Intern("__members__"))
+			v, _ := mrb.ConstGet(self.class(), membersSym)
 			return mrb.AryNewFromValues(RArraySlice(v)...)
 		}, ArgsNone())
-
-		sub.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
-			vals := mrb.GetArgs()
-			if len(vals) > len(members) {
-				return mrb.Raise(mrb.argumentError, "struct size differs")
-			}
-			for i, sym := range members {
-				val := nilValue
-				if i < len(vals) {
-					val = vals[i]
-				}
-				_ = mrb.IVSet(self, sym, val)
-			}
-			return self
-		}, ArgsAny())
 
 		for _, sym := range members {
 			s := sym

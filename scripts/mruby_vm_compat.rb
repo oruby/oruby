@@ -1254,7 +1254,71 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "  mrb_mod_cv_set(mrb, oruby_cv_class(mrb), sym, v);\n")
   end
 
+  def self.large_branches(source)
+    replace(source, "  if (pc == JMPLINK_START) {\n    pc = 0;\n  }", <<~'C'.chomp.gsub(/^/, "  "))
+      if (pc == JMPLINK_START) {
+        /* The end of a pending jump chain is encoded as a zero offset. */
+        gen_S(s, 0);
+        return;
+      }
+    C
+    replace(source, "uint32_t prev_link = (next_addr == 0) ? JMPLINK_START : (uint32_t)next_addr;",
+      "uint32_t prev_link = (prev_offset == 0) ? JMPLINK_START : (uint32_t)next_addr;")
+    replace(source, "static void\ncodegen(mrc_codegen_scope *s, mrc_node *tree, int val)\n", <<~'C')
+      static mrc_bool
+      split_statement_if(const pm_if_node_t *node)
+      {
+        /* Source size is a conservative heuristic for emitted jump distance. */
+        return !node->subsequent && node->statements &&
+          node->statements->body.size > 1 && node->base.location.length > 3800;
+      }
+
+      static void
+      codegen_split_if(mrc_codegen_scope *s, const pm_if_node_t *node, int parent)
+      {
+        int rlev = s->rlev;
+        if (++s->rlev > MRC_CODEGEN_LEVEL_MAX) {
+          codegen_error(s, "too complex expression");
+        }
+        uint16_t guard = cursp();
+        uint32_t skip = JMPLINK_START;
+        if (parent >= 0) {
+          genop_1(s, OP_LOADNIL, guard);
+          skip = genjmp2_0(s, OP_JMPNOT, parent, 1);
+        }
+        codegen(s, node->predicate, VAL);
+        dispatch(s, skip);
+        const pm_node_list_t *body = &node->statements->body;
+        for (size_t i = 0; i < body->size; i++) {
+          mrc_node *statement = body->nodes[i];
+          if (nint(statement) == PM_IF_NODE && split_statement_if((pm_if_node_t *)statement)) {
+            codegen_split_if(s, (pm_if_node_t *)statement, guard);
+          }
+          else {
+            skip = genjmp2_0(s, OP_JMPNOT, guard, 1);
+            codegen(s, statement, NOVAL);
+            dispatch(s, skip);
+          }
+        }
+        pop();
+        s->rlev = rlev;
+      }
+
+      static void
+      codegen(mrc_codegen_scope *s, mrc_node *tree, int val)
+    C
+    replace(source, "        CAST(if);\n        predicate = (mrc_node *)cast->predicate;", <<~'C'.chomp.gsub(/^/, "        "))
+      CAST(if);
+      if (!val && split_statement_if(cast)) {
+        codegen_split_if(s, cast, -1);
+        break;
+      }
+      predicate = (mrc_node *)cast->predicate;
+    C
+  end
+
   def self.implicit_rest(source)
+    large_branches(source)
     source.gsub!('#include "../include/', '#include "')
     replace(source, '#include <assert.h>', "#include <assert.h>\n#include <stdatomic.h>\n#define MRC_TARGET_MRUBY 1\n#include <mruby.h>\n#include \"oruby-vm-compat.h\"\n\nstatic _Atomic int oruby_chilled_options;\nvoid oruby_compiler_literal_options(int options) { atomic_store(&oruby_chilled_options, options); }")
     replace(source, '              genop_3(s, OP_SEND, cursp(), new_sym(s, MRC_OPSYM_2(eqq)), 1);', <<~'C'.chomp.gsub(/^/, "              "))

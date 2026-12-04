@@ -1079,7 +1079,7 @@ func packGemfileGemsWithPolicy(
 	args *mrbcArgs,
 	packFileWithVirtual func(inPath, vpath string) error,
 ) ([]*resolvedGemDir, error) {
-	entries, resolved, _, err := resolveGemfileGemsWithPolicy(gemfilePath, projectRoot, groups, pol, args != nil && args.verbose)
+	entries, resolved, goExts, err := resolveGemfileGemsWithPolicy(gemfilePath, projectRoot, groups, pol, args != nil && args.verbose)
 	if err != nil {
 		return nil, err
 	}
@@ -1092,6 +1092,18 @@ func packGemfileGemsWithPolicy(
 	}
 	projectBinDir := filepath.Join(projectRoot, "bin")
 	projectLibDir := filepath.Join(projectRoot, "lib")
+
+	if pol != nil && pol.Pure {
+		for _, spec := range goExts {
+			if !spec.ExtOnly && spec.Version != "" {
+				// The Go replacement has no Ruby lib tree to pack. Its
+				// version still participates in Bundler's gem activation.
+				if err := builder.AddDir("gems/"+spec.Gem+"-"+spec.Version+"/lib", true); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 
 	for _, g := range resolved {
 		gemVirtBase := "gems/" + g.Name + "-" + g.Version
@@ -1168,10 +1180,21 @@ func packGemfileGemsWithPolicy(
 		}
 	}
 
-	// Pack virtual bundler/setup.rb, bundler.rb, and bootsnap/setup.rb into the bundle's lib/
-	_ = builder.AddDir("lib", true)
+	if err := builder.AddDir("lib", true); err != nil {
+		return nil, err
+	}
+	supportDir := "lib"
+	if pol != nil && pol.Pure {
+		// Rails can eager load the project's lib directory with Zeitwerk.
+		// Keep runtime support files outside that application namespace.
+		supportDir = ".oruby/stdlib"
+		if err := builder.AddDir(supportDir, true); err != nil {
+			return nil, err
+		}
+	}
 	bundlerSrc := generateBundlerSetupSource(entries)
-	packVirtualRuby := func(vpath string, src []byte) error {
+	packVirtualRuby := func(feature string, src []byte) error {
+		vpath := supportDir + "/" + feature
 		ai := mrb.GCArenaSave()
 		defer mrb.GCArenaRestore(ai)
 		procVal, err := compileInputToProc(mrb, vpath, src, args)
@@ -1197,9 +1220,9 @@ func packGemfileGemsWithPolicy(
 			if err != nil {
 				return err
 			}
-			return packVirtualRuby("lib/"+filepath.ToSlash(feature), source)
+			return packVirtualRuby(filepath.ToSlash(feature), source)
 		}
-		for _, feature := range []string{"rubygems/deprecate.rb", "shellwords.rb", "did_you_mean.rb"} {
+		for _, feature := range []string{"rubygems/deprecate.rb", "shellwords.rb", "did_you_mean.rb", "ipaddr.rb"} {
 			if err := packStdlibFeature(feature); err != nil {
 				return nil, err
 			}
@@ -1216,19 +1239,19 @@ func packGemfileGemsWithPolicy(
 		}); err != nil {
 			return nil, err
 		}
-		if err := packVirtualRuby("lib/rubygems.rb", []byte("require \"bundler/setup\" unless defined?(Gem::Specification)\n")); err != nil {
+		if err := packVirtualRuby("rubygems.rb", []byte("require \"bundler/setup\" unless defined?(Gem::Specification)\n")); err != nil {
 			return nil, err
 		}
 		bundlerSrc = append(bundlerSrc, []byte("\nrequire \"rubygems/deprecate\" unless defined?(Gem::Deprecate)\n")...)
 	}
 
-	if err := packVirtualRuby("lib/bundler/setup.rb", bundlerSrc); err != nil {
+	if err := packVirtualRuby("bundler/setup.rb", bundlerSrc); err != nil {
 		return nil, err
 	}
-	if err := packVirtualRuby("lib/bundler.rb", bundlerSrc); err != nil {
+	if err := packVirtualRuby("bundler.rb", bundlerSrc); err != nil {
 		return nil, err
 	}
-	if err := packVirtualRuby("lib/bootsnap/setup.rb", []byte("# bootsnap no-op inside .orb bundle\n")); err != nil {
+	if err := packVirtualRuby("bootsnap/setup.rb", []byte("# bootsnap no-op inside .orb bundle\n")); err != nil {
 		return nil, err
 	}
 	return resolved, nil

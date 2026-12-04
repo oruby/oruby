@@ -3,10 +3,12 @@
 package process
 
 import (
+	"errors"
 	"os"
 	"syscall"
 	"time"
 
+	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -125,6 +127,56 @@ func init() {
 		}, mrb.ArgsNone())
 
 		statusCls := mrb.DefineClassUnder(proc, "Status", mrb.ObjectClass())
+		statusCls.DefineClassMethod("__oruby_for", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+			pid, raw := mrb.GetArgs2()
+			return processStatus(mrb, statusCls, pid.Int(), syscall.WaitStatus(raw.Int()))
+		}, mrb.ArgsReq(2))
+		waiterCls := mrb.DefineClassUnder(proc, "Waiter", mrb.ClassGet("Thread"))
+		waiterCls.DefineMethod("pid", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			return mrb.GetIV(self, "@pid")
+		}, mrb.ArgsNone())
+		proc.DefineModuleFunction("detach", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+			pid, err := rb.Int(mrb, mrb.GetArgsFirst())
+			if err != nil {
+				return rb.TypeError(mrb, err)
+			}
+			type waitResult struct {
+				raw syscall.WaitStatus
+				err error
+			}
+			completion := make(chan waitResult, 1)
+			body := mrb.ProcNewCFunc(func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+				var result waitResult
+				mrb.Blocking(func() { result = <-completion })
+				if errors.Is(result.err, syscall.ECHILD) {
+					return mrb.NilValue()
+				}
+				if result.err != nil {
+					return mrb.RaiseError(result.err)
+				}
+				return processStatus(mrb, statusCls, pid, result.raw)
+			})
+			result, err := mrb.FuncallWithBlock(waiterCls.Value(), "new", body.Value())
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			_ = mrb.SetIV(result, "@pid", pure.IntValue(pid))
+			go func() {
+				var r waitResult
+				if pid <= 0 || int64(int(pid)) != pid {
+					r.err = syscall.ECHILD
+				} else {
+					for {
+						_, r.err = syscall.Wait4(int(pid), &r.raw, 0, nil)
+						if !errors.Is(r.err, syscall.EINTR) {
+							break
+						}
+					}
+				}
+				completion <- r
+			}()
+			return result
+		}, mrb.ArgsReq(1))
 		statusCls.DefineMethod("exitstatus", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			return mrb.GetIV(self, "@exitstatus")
 		}, mrb.ArgsNone())
@@ -145,6 +197,9 @@ func init() {
 			return mrb.GetIV(self, "@pid")
 		}, mrb.ArgsNone())
 		statusCls.DefineMethod("to_i", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			if raw := mrb.GetIV(self, "@raw"); raw.IsInt() {
+				return raw
+			}
 			es := mrb.GetIV(self, "@exitstatus")
 			if es.IsInt() {
 				return pure.IntValue(es.Int() << 8)
@@ -154,4 +209,17 @@ func init() {
 
 		return proc
 	})
+}
+
+func processStatus(mrb *pure.MrbState, cls *pure.RClass, pid int64, raw syscall.WaitStatus) pure.Value {
+	obj := mrb.Call(cls, "allocate")
+	_ = mrb.SetIV(obj, "@pid", pure.IntValue(pid))
+	_ = mrb.SetIV(obj, "@raw", pure.IntValue(int64(raw)))
+	if raw.Exited() {
+		_ = mrb.SetIV(obj, "@exitstatus", pure.IntValue(int64(raw.ExitStatus())))
+	}
+	if raw.Signaled() {
+		_ = mrb.SetIV(obj, "@termsig", pure.IntValue(int64(raw.Signal())))
+	}
+	return obj.Freeze()
 }

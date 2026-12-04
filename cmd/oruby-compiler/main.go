@@ -349,11 +349,6 @@ func main() {
 			}
 		}
 	} else {
-		decoder := compiler.NewDecoderForRuntime(mrb, *runtimeF)
-		unit, err := decoder.Decode(irep)
-		if err != nil {
-			log.Fatalf("Failed decoding bytecode: %v\n", err)
-		}
 		rbsEnv, rerr := compiler.LoadRBSPaths(mrb, rbsPaths)
 		if rerr != nil {
 			log.Fatalf("RBS error: %v\n", rerr)
@@ -371,7 +366,7 @@ func main() {
 			CheckRBS:    *checkRBS,
 			Runtime:     *runtimeF,
 		})
-		goSrc, err = codegen.Generate(unit)
+		goSrc, err = codegen.GenerateIrep(mrb, irep)
 		for _, d := range codegen.Diagnostics() {
 			fmt.Fprintf(os.Stderr, "warning: RBS: %s\n", d)
 		}

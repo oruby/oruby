@@ -3,12 +3,67 @@
 package stdlib_test
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
 	_ "github.com/oruby/oruby/gem/stdlib"
 	"github.com/oruby/oruby/pure"
 )
+
+func TestOpen3Pure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`
+require "open3"
+out, err, status = Open3.capture3({ "OPEN3_TEST" => "value" }, "/bin/sh", "-c",
+  'printf "%s" "$OPEN3_TEST"; printf diagnostic >&2; exit 7')
+raise "capture" unless out == "value" && err == "diagnostic" && status.exitstatus == 7
+out, status = Open3.capture2e("/bin/sh", "-c", "printf stdout; printf stderr >&2")
+raise "merge" unless out == "stdoutstderr" && status.success?
+Open3.popen3("/bin/sh", "-c", "cat; printf problem >&2; exit 4") do |input, output, errors, waiter|
+  input.write("echo")
+  input.close
+  raise "pipes" unless output.read == "echo" && errors.read == "problem"
+  raise "waiter" unless waiter.is_a?(Thread) && waiter.value.exitstatus == 4 &&
+    waiter.value.pid == waiter.pid
+end
+true
+`, "open3_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil || !v.IsTrue() {
+		t.Fatalf("Open3: %v (%v)", v, err)
+	}
+}
+
+func TestRationalArithmeticSequencePure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`
+sequence = (0.0r..1.0r) % 0.1r
+values = sequence.to_a
+[sequence.class, values.length, values[1], values[-1]].inspect
+`, "arithmetic_sequence_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(v); got != "[Enumerator::ArithmeticSequence, 11, (1/10), (1/1)]" {
+		t.Fatalf("arithmetic sequence returned %s", got)
+	}
+}
 
 func TestStdlibPure(t *testing.T) {
 	mrb := pure.Open()

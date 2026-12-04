@@ -1698,6 +1698,22 @@ func defineConnection(mrb *rt.MrbState, mod, consts rt.RClass) {
 	rb.DataClass(cls)
 	mrb.IncludeModule(cls, consts)
 
+	cls.DefineClassMethod("conndefaults_hash", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
+		h := mrb.HashNew().Value()
+		for _, key := range []string{
+			"service", "user", "password", "passfile", "connect_timeout",
+			"dbname", "host", "hostaddr", "port", "client_encoding", "options",
+			"application_name", "fallback_application_name", "keepalives",
+			"keepalives_idle", "keepalives_interval", "keepalives_count", "tcp_user_timeout",
+			"sslmode", "sslcompression", "sslcert", "sslkey", "sslrootcert",
+			"sslcrl", "sslcrldir", "gssencmode", "krbsrvname", "gsslib",
+			"target_session_attrs", "replication", "ssl_min_protocol_version", "ssl_max_protocol_version",
+		} {
+			mrb.HashSet(h, mrb.SymbolValue(mrb.Intern(key)), mrb.NilValue())
+		}
+		return h
+	}, mrb.ArgsNone())
+
 	// Class-level escape & password helpers
 	classEscapeFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()

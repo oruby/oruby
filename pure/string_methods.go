@@ -6,6 +6,7 @@ package pure
 import (
 	"bytes"
 	"encoding/hex"
+	"math/big"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,6 +23,11 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "to_s", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(sc, "to_str", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(sc, "inspect", func(mrb *MrbState, self Value) Value { return mrb.StrNew(StrInspect(self.str().b)) }, ArgsNone())
+	mrb.DefineMethodV(sc, "dump", func(mrb *MrbState, self Value) Value {
+		out := mrb.StrNew(quoteRubyString(self.str().b, true, StrBinary(self)))
+		out.str().flags |= self.str().flags & strFlagBinary
+		return out
+	}, ArgsNone())
 	mrb.DefineMethodV(sc, "to_sym", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
 	mrb.DefineMethodV(sc, "intern", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
 	mrb.DefineMethodV(sc, "length", strLength, ArgsNone())
@@ -454,6 +460,34 @@ func (mrb *MrbState) initString() {
 		}
 		return IntValue(n)
 	}, ArgsOpt(1))
+	mrb.DefineMethodV(sc, "hex", func(mrb *MrbState, self Value) Value {
+		s := strings.TrimLeft(self.String(), " \t\r\n\f\v")
+		sign := ""
+		if len(s) != 0 && (s[0] == '-' || s[0] == '+') {
+			sign, s = s[:1], s[1:]
+		}
+		if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+			s = s[2:]
+		}
+		isDigit := func(c byte) bool {
+			return c >= '0' && c <= '9' || (c|0x20) >= 'a' && (c|0x20) <= 'f'
+		}
+		i := 0
+		for i < len(s) {
+			if !isDigit(s[i]) && !(s[i] == '_' && i > 0 && i+1 < len(s) && isDigit(s[i+1])) {
+				break
+			}
+			i++
+		}
+		digits := sign + strings.ReplaceAll(s[:i], "_", "")
+		if n, err := strconv.ParseInt(digits, 16, 64); err == nil {
+			return IntValue(n)
+		}
+		if n, ok := new(big.Int).SetString(digits, 16); ok {
+			return mrb.bigValue(n)
+		}
+		return IntValue(0)
+	}, ArgsNone())
 	aref := func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		r := []rune(self.String())
@@ -1169,6 +1203,9 @@ func strJust(mrb *MrbState, self Value, right bool) Value {
 }
 
 func strLength(mrb *MrbState, self Value) Value {
+	if StrBinary(self) {
+		return IntValue(int64(len(self.str().b)))
+	}
 	return IntValue(int64(utf8.RuneCount(self.str().b)))
 }
 

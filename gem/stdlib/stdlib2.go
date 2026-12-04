@@ -5,10 +5,7 @@ package stdlib
 import (
 	"html"
 	"math/big"
-	"os"
-	"os/exec"
 	"strings"
-	"syscall"
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
@@ -70,7 +67,8 @@ func init() {
 			return err
 		}
 		mod := mrb.DefineModule("Open3")
-		mod.DefineClassMethod("__spawn", open3Spawn, mrb.ArgsReq(5))
+		mod.DefineClassMethod("__spawn", open3Spawn, mrb.ArgsReq(4))
+		mod.DefineClassMethod("__capture", open3Capture, mrb.ArgsReq(6))
 		load(mrb, "open3")
 		return nil
 	})
@@ -95,121 +93,6 @@ func probablyPrime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		return oruby.False
 	}
 	return mrb.BoolValue(n.ProbablyPrime(20))
-}
-
-// Open3.__spawn(env, argv, chdir, merge_err, stdin_mode)
-// argv: [cmd] runs through /bin/sh when it is a single string with shell
-// metacharacters, otherwise exec'ed directly.
-// Returns [pid, stdin_w_fd, stdout_r_fd, stderr_r_fd_or_nil]
-func open3Spawn(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
-	a := mrb.GetArgs().Slice()
-	env := os.Environ()
-	if !a[0].IsNil() {
-		h := mrb.HashKeys(a[0])
-		over := map[string]*string{}
-		for i := 0; i < h.Len(); i++ {
-			k := mrb.AryEntry(h, i)
-			v := mrb.HashGet(a[0], k)
-			key := mrb.String(k)
-			if v.IsNil() {
-				over[key] = nil
-			} else {
-				s := mrb.String(v)
-				over[key] = &s
-			}
-		}
-		var out []string
-		for _, kv := range env {
-			k := kv[:strings.IndexByte(kv, '=')]
-			if _, ok := over[k]; !ok {
-				out = append(out, kv)
-			}
-		}
-		for k, v := range over {
-			if v != nil {
-				out = append(out, k+"="+*v)
-			}
-		}
-		env = out
-	}
-	var argv []string
-	for _, v := range oruby.RArraySlice(a[1]) {
-		if v.Type() == oruby.MrbTTArray { // [cmd, argv0]
-			argv = append(argv, mrb.String(mrb.AryEntry(v, 0)))
-			continue
-		}
-		argv = append(argv, mrb.String(v))
-	}
-	if len(argv) == 0 {
-		return rb.Raise(mrb, "ArgumentError", "wrong number of arguments (given 0, expected 1+)")
-	}
-	if len(argv) == 1 && strings.ContainsAny(argv[0], "*?{}[]<>()~&|\\$;'`\"\n# ") {
-		argv = []string{"/bin/sh", "-c", argv[0]}
-	}
-	path := argv[0]
-	if !strings.Contains(path, "/") {
-		p, err := exec.LookPath(path)
-		if err != nil {
-			return rb.Raise(mrb, "Errno::ENOENT", "No such file or directory - %s", path)
-		}
-		path = p
-	}
-	pipe := func() (int, int, error) {
-		var p [2]int
-		if err := syscall.Pipe(p[:]); err != nil {
-			return 0, 0, err
-		}
-		syscall.CloseOnExec(p[0])
-		syscall.CloseOnExec(p[1])
-		return p[0], p[1], nil
-	}
-	inR, inW, err := pipe()
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	outR, outW, err := pipe()
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	errR, errW := -1, -1
-	merge := a[3].Bool()
-	if !merge {
-		errR, errW, err = pipe()
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-	}
-	childErr := errW
-	if merge {
-		childErr = outW
-	}
-	dir := ""
-	if !a[2].IsNil() {
-		dir = mrb.String(a[2])
-	}
-	pid, err := syscall.ForkExec(path, argv, &syscall.ProcAttr{
-		Dir:   dir,
-		Env:   env,
-		Files: []uintptr{uintptr(inR), uintptr(outW), uintptr(childErr)},
-	})
-	syscall.Close(inR)
-	syscall.Close(outW)
-	if errW >= 0 {
-		syscall.Close(errW)
-	}
-	if err != nil {
-		syscall.Close(inW)
-		syscall.Close(outR)
-		if errR >= 0 {
-			syscall.Close(errR)
-		}
-		return mrb.RaiseError(err)
-	}
-	var errFd interface{}
-	if errR >= 0 {
-		errFd = errR
-	}
-	return mrb.Value([]interface{}{pid, inW, outR, errFd})
 }
 
 // CGI.__escape(str, space_as_plus)

@@ -3,6 +3,8 @@
 
 package pure
 
+import "strings"
+
 func (mrb *MrbState) initException() {
 	ec := mrb.exceptionClass
 	mrb.DefineClassMethodV(ec, "exception", func(mrb *MrbState, self Value) Value {
@@ -41,6 +43,7 @@ func (mrb *MrbState) initException() {
 		return v
 	}, ArgsNone())
 	mrb.DefineMethodV(ec, "to_s", msg, ArgsNone())
+	mrb.DefineMethodV(ec, "detailed_message", exceptionDetailedMessage, ArgsKey(0, true))
 	mrb.DefineMethodV(ec, "inspect", func(mrb *MrbState, self Value) Value {
 		cls := mrb.ClassName(mrb.ObjClass(self))
 		m := mrb.excMessage(self)
@@ -68,4 +71,54 @@ func (mrb *MrbState) initException() {
 	mrb.DefineMethodV(ec, "full_message", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew(mrb.excMessage(self) + " (" + mrb.ClassName(mrb.ObjClass(self)) + ")")
 	}, ArgsAny())
+	mrb.DefineMethodV(mrb.loadError, "path", func(mrb *MrbState, self Value) Value {
+		return mrb.GetIV(self, "@path")
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.loadError, "path=", func(mrb *MrbState, self Value) Value {
+		path := mrb.GetArgsFirst()
+		if err := mrb.SetIV(self, "@path", path); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return path
+	}, ArgsReq(1))
+}
+
+func exceptionDetailedMessage(mrb *MrbState, self Value) Value {
+	highlight := FalseValue()
+	key := SymbolValue(mrb.Intern("highlight"))
+	if kw := mrb.KeywordArgsValue(); kw.IsHash() && mrb.HashKeyP(kw, key) {
+		highlight = mrb.HashGet(kw, key)
+	}
+	if !highlight.IsFalse() && !highlight.IsTrue() {
+		return mrb.Raisef(mrb.argumentError, "expected true or false as highlight: %s", mrb.inspectString(highlight))
+	}
+	message, err := mrb.Funcall(self, "message")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	text := mrb.String(message)
+	cls := mrb.ObjClass(self)
+	name := mrb.ClassName(cls)
+	if text == "" {
+		if cls == mrb.runtimeError && !self.exc().mesg.IsNil() {
+			name = "unhandled exception"
+		}
+		if highlight.IsTrue() {
+			name = "\x1b[1;4m" + name + "\x1b[m"
+		}
+		return mrb.StrNew(name)
+	}
+	if cls.name == "" {
+		return mrb.StrNew(text)
+	}
+	lines := strings.Split(text, "\n")
+	if highlight.IsTrue() {
+		lines[0] = "\x1b[1m" + lines[0] + " (\x1b[1;4m" + name + "\x1b[m\x1b[1m)\x1b[m"
+		for i := 1; i < len(lines); i++ {
+			lines[i] = "\x1b[1m" + lines[i] + "\x1b[m"
+		}
+	} else {
+		lines[0] += " (" + name + ")"
+	}
+	return mrb.StrNew(strings.Join(lines, "\n"))
 }
