@@ -726,6 +726,11 @@ unless defined?(::Gem)
       false
     end
 
+    def self.location_of_caller(depth = 1)
+      location = caller_locations(depth + 1, 1).first
+      location ? [location.path, location.lineno] : [nil, 0]
+    end
+
     # as RubyGems decides them (gems test these at load time)
     def self.win_platform?
       RUBY_PLATFORM.match?(/mswin|mingw|cygwin|bccwin|wince|emx/)
@@ -875,6 +880,14 @@ unless defined?(::Gem)
         Version.new(s.join("."))
       end
     end
+  end
+
+  module Kernel
+    def gem(name, *requirements)
+      Gem::Specification.find_by_name(name, *requirements)
+      false
+    end
+    module_function :gem
   end
 end
 `)
@@ -1171,6 +1184,27 @@ func packGemfileGemsWithPolicy(
 			return builder.AddEntry(vpath, oruby.OrbKindRuby, 0, 0644, src)
 		}
 		return builder.AddEntry(vpath, oruby.OrbKindMrb, 0, 0644, buf.Bytes())
+	}
+
+	if pol != nil && pol.Pure {
+		root, err := orubySourceRoot()
+		if err != nil {
+			return nil, err
+		}
+		stdlib := filepath.Join(root, "lib", "oruby", oruby.RubyVersion)
+		for _, feature := range []string{"rubygems/deprecate.rb", "shellwords.rb"} {
+			source, err := os.ReadFile(filepath.Join(stdlib, feature))
+			if err != nil {
+				return nil, err
+			}
+			if err := packVirtualRuby("lib/"+feature, source); err != nil {
+				return nil, err
+			}
+		}
+		if err := packVirtualRuby("lib/rubygems.rb", []byte("require \"bundler/setup\" unless defined?(Gem::Specification)\n")); err != nil {
+			return nil, err
+		}
+		bundlerSrc = append(bundlerSrc, []byte("\nrequire \"rubygems/deprecate\" unless defined?(Gem::Deprecate)\n")...)
 	}
 
 	if err := packVirtualRuby("lib/bundler/setup.rb", bundlerSrc); err != nil {

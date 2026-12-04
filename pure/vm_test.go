@@ -530,6 +530,22 @@ d.mon_exit
 r << d.mon_locked? << d.mon_synchronize { :in } << (d.send(:mon_check_owner) rescue $!.class) << MonitorMixin.private_instance_methods(false).include?(:mon_initialize) << MonitorMixin.private_instance_methods(false).include?(:mon_check_owner)
 p r
 `, "[false, true, true, true, false, :in, ThreadError, true, true]\n"},
+	{"integer-chr-and-string-upto", `
+p [233.chr(Encoding::UTF_8), 255.chr.unpack1("H*"), 65.chr("US-ASCII"), (256.chr rescue $!.class), ((2**64).chr rescue $!.class)]
+a = []
+"a".upto("c") { |c| a << c }
+p a
+`, "[\"é\", \"ff\", \"A\", RangeError, RangeError]\n[\"a\", \"b\", \"c\"]\n"},
+	{"defined-super", `
+class Parent
+  def inherited_method; end
+end
+class Child < Parent
+  def inherited_method; defined?(super); end
+  def own_method; defined?(super); end
+end
+p [Child.new.inherited_method, Child.new.own_method]
+`, "[\"super\", nil]\n"},
 	// Float's constants (dentaku reads Float::DIG)
 	{"float-constants", `
 p Float.constants.sort.map { |c| [c, Float.const_get(c)] }

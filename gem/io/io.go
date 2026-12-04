@@ -141,6 +141,16 @@ func init() {
 			rb.LoadRuby(mrb, "io_nonblock.rb", ioNonblockRb)
 		}
 		rb.LoadRuby(mrb, "<internal:io>", ioMethodsRb)
+		mrb.KernelModule().DefineMethod("display", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			port := mrb.GVGet(mrb.Intern("$stdout"))
+			if args := mrb.GetArgs(); args.Len() != 0 {
+				port = args.Item(0)
+			}
+			if _, err := rt.Funcall(mrb, port, "write", self); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.NilValue()
+		}, mrb.ArgsOpt(1))
 		// StringIO is provided by stdlib gem (require "stringio")
 
 		return &IoData{getStream, openIO}

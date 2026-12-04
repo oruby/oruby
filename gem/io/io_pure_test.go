@@ -14,6 +14,7 @@ import (
 
 func TestIOPure(t *testing.T) {
 	mrb := pure.Open()
+	defer mrb.Close()
 	if _, err := mrb.Require("stringio"); err != nil {
 		t.Fatalf("require stringio: %v", err)
 	}
@@ -50,6 +51,10 @@ func TestIOPure(t *testing.T) {
 		t.Fatalf("pipe write: %v", err)
 	}
 	_, _ = mrb.Funcall(rw[1], "close")
+	ready, err := mrb.Funcall(mrb.KernelModule().Value(), "select", mrb.AryNewFromValues(rw[0]), mrb.NilValue(), mrb.NilValue(), pure.IntValue(0))
+	if err != nil || !ready.IsArray() {
+		t.Fatalf("Kernel.select on readable pipe: %v, %v", ready, err)
+	}
 	got, err := mrb.Funcall(rw[0], "read")
 	if err != nil || got.String() != "ping" {
 		t.Fatalf("pipe read: %q err=%v", got.String(), err)
@@ -93,6 +98,10 @@ func TestIOPure(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("Dir.entries missing hello.txt: %v", ents)
+	}
+	display, err := mrb.Funcall(mrb.StrNew("display"), "display", sio)
+	if err != nil || !display.IsNil() {
+		t.Fatalf("Kernel#display: %v, %v", display, err)
 	}
 	_ = os.Remove(fpath)
 }

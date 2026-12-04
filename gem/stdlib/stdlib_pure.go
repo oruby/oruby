@@ -229,40 +229,11 @@ func init() {
 		return nil
 	})
 	pure.LazyGem("fileutils", func(mrb *pure.MrbState) any {
-		_, _ = mrb.Require("io/file")
-		fu := mrb.DefineModule("FileUtils")
-		fu.DefineModuleFunction("mkdir_p", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			for _, a := range mrb.GetArgs() {
-				if a.Type() == pure.MrbTTString {
-					if err := os.MkdirAll(a.String(), 0o755); err != nil {
-						return mrb.RaiseError(err)
-					}
-				}
-			}
-			return pure.NilValue()
-		}, mrb.ArgsAny())
-		fu.DefineModuleFunction("rm_rf", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			for _, a := range mrb.GetArgs() {
-				if a.Type() == pure.MrbTTString {
-					_ = os.RemoveAll(a.String())
-				}
-			}
-			return pure.NilValue()
-		}, mrb.ArgsAny())
-		fu.DefineModuleFunction("touch", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			for _, a := range mrb.GetArgs() {
-				if a.Type() == pure.MrbTTString {
-					p := a.String()
-					_ = os.MkdirAll(filepath.Dir(p), 0o755)
-					f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o644)
-					if err == nil {
-						_ = f.Close()
-					}
-				}
-			}
-			return pure.NilValue()
-		}, mrb.ArgsAny())
-		return fu
+		if _, err := mrb.Require("io/file"); err != nil {
+			return err
+		}
+		loadPureRuby(mrb, "fileutils")
+		return mrb.ModuleGet("FileUtils")
 	})
 	pure.LazyGem("rbconfig", func(mrb *pure.MrbState) any {
 		rc := mrb.DefineModule("RbConfig")

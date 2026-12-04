@@ -250,7 +250,7 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 		orb := cd.orb
 		{
 			e, ok := orb.Lookup(cd.rel)
-			if !ok {
+			if !ok || (e.Kind != orbKindMrb && e.Kind != orbKindRuby) {
 				continue
 			}
 			root := orb.MountRoot
@@ -271,14 +271,18 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 				}
 				return true, nil, true
 			}
-			if e.DataSize > 0 {
-				if _, err := mrb.loadOrbIrep(orb.EntryData(e)); err != nil {
-					delete(mrb.features, vp)
-					delete(mrb.features, name)
-					return false, err, true
-				}
-				return true, nil, true
+			var err error
+			if e.Kind == orbKindRuby {
+				_, err = mrb.EvalString(string(orb.EntryData(e)), vp, 1, mrb.topSelf, mrb.objectClass)
+			} else {
+				_, err = mrb.loadOrbIrep(orb.EntryData(e))
 			}
+			if err != nil {
+				delete(mrb.features, vp)
+				delete(mrb.features, name)
+				return false, err, true
+			}
+			return true, nil, true
 		}
 	}
 	return false, nil, false

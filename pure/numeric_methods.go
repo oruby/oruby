@@ -7,6 +7,8 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 func (mrb *MrbState) initNumeric() {
@@ -124,7 +126,7 @@ func (mrb *MrbState) initNumeric() {
 		f, _ := new(big.Float).SetInt(toBig(self)).Float64()
 		return FloatValue(f)
 	}, ArgsNone())
-	mrb.DefineMethodV(ic, "chr", func(mrb *MrbState, self Value) Value { return mrb.StrNewBytes([]byte{byte(self.Int())}) }, ArgsNone())
+	mrb.DefineMethodV(ic, "chr", integerChr, ArgsOpt(1))
 	mrb.DefineMethodV(ic, "hash", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(ic, "times", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
@@ -268,6 +270,53 @@ func (mrb *MrbState) initNumeric() {
 	mrb.ConstSet(fc, mrb.Intern("MIN_EXP"), IntValue(-1021))
 	mrb.ConstSet(fc, mrb.Intern("MAX_10_EXP"), IntValue(308))
 	mrb.ConstSet(fc, mrb.Intern("MIN_10_EXP"), IntValue(-307))
+}
+
+func integerChr(mrb *MrbState, self Value) Value {
+	if self.Type() == MrbTTBigInt {
+		return mrb.Raisef(mrb.rangeError, "bignum out of char range")
+	}
+	n := self.Int()
+	rangeError := func() Value {
+		return mrb.Raisef(mrb.rangeError, "%d out of char range", n)
+	}
+	if n < 0 || n > utf8.MaxRune {
+		return rangeError()
+	}
+	encoding := ""
+	if args := mrb.GetArgs(); len(args) != 0 {
+		value := args[0]
+		if mrb.ClassOf(value) == mrb.ClassGet("Encoding") {
+			value = mrb.GetIV(value, "@name")
+		}
+		name, err := mrb.convertType(value, MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		encoding = strings.ToUpper(name.String())
+	}
+	switch encoding {
+	case "UTF-8", "UTF8":
+		if !utf8.ValidRune(rune(n)) {
+			return rangeError()
+		}
+		return mrb.StrNew(string(rune(n)))
+	case "US-ASCII", "ASCII":
+		if n > 127 {
+			return rangeError()
+		}
+	case "", "ASCII-8BIT", "BINARY":
+		if n > 255 {
+			return rangeError()
+		}
+	default:
+		return mrb.Raisef(mrb.argumentError, "unsupported encoding: %s", encoding)
+	}
+	str := mrb.StrNewBytes([]byte{byte(n)})
+	if encoding == "ASCII-8BIT" || encoding == "BINARY" || n > 127 {
+		str.basic().flags |= strFlagBinary
+	}
+	return str
 }
 
 func intMod(mrb *MrbState, self Value) Value {

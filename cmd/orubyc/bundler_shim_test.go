@@ -52,8 +52,9 @@ s = Gem::Specification.find_by_name("oauth2", "~> 2.0")
 missing = ->(*a) { begin; Gem::Specification.find_by_name(*a); :found; rescue Gem::MissingSpecError => e; e.class; end }
 [s.name, s.version.to_s, s.full_gem_path, Gem::Specification.all.map(&:name).sort,
  missing.("oauth2", "~> 3.0"), missing.("auth-sanitizer"),
- Gem.loaded_specs["rack"].version.to_s].inspect`)
-	want := `["oauth2", "2.1.0", "/@orb/0/gems/oauth2-2.1.0", ["oauth2", "rack"], Gem::MissingSpecError, Gem::MissingSpecError, "3.2.8"]`
+ Gem.loaded_specs["rack"].version.to_s, gem("rack", "~> 3.2"),
+ (begin; gem("rack", "< 3"); rescue Gem::MissingSpecError => e; e.class; end)].inspect`)
+	want := `["oauth2", "2.1.0", "/@orb/0/gems/oauth2-2.1.0", ["oauth2", "rack"], Gem::MissingSpecError, Gem::MissingSpecError, "3.2.8", false, Gem::MissingSpecError]`
 	if err != nil || mrb.String(v) != want {
 		t.Fatalf("got  %v, %v\nwant %s", mrb.String(v), err, want)
 	}

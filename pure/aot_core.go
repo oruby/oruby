@@ -977,14 +977,17 @@ func (mrb *MrbState) AotDefinedCVar(cx *AotCtx, self, sym Value) Value {
 
 // AotDefinedSuper is defined?(super).
 func (mrb *MrbState) AotDefinedSuper(cx *AotCtx) Value {
-	if cx == nil || cx.Super == nil || cx.Mid == 0 {
+	if cx == nil {
 		return nilValue
 	}
-	owner := (*RClass)(cx.Super)
-	if owner.super == nil {
+	return mrb.definedSuper((*RClass)(cx.Super), cx.Mid)
+}
+
+func (mrb *MrbState) definedSuper(owner *RClass, mid MrbSym) Value {
+	if owner == nil || owner.super == nil || mid == 0 {
 		return nilValue
 	}
-	m, _ := mrb.FindMethod(owner.super, cx.Mid)
+	m, _ := mrb.FindMethod(owner.super, mid)
 	return mrb.aotDefinedStr(m.Defined(), "super")
 }
 

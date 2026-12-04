@@ -89,7 +89,8 @@ func TestRequireFromOrbLoadPaths(t *testing.T) {
 		{Path: "gems/g/lib/zz_b.rb", Kind: 2},
 		{Path: "app/zz_c.rb", Kind: 2},
 		{Path: "app/zz_d.rb", Kind: 2},
-	}, [][]byte{[]byte("1"), nil, []byte("1"), []byte("1"), []byte("1")})
+		{Path: "lib/source_only.rb", Kind: orbKindRuby},
+	}, [][]byte{[]byte("1"), nil, []byte("1"), []byte("1"), []byte("1"), []byte("$source_only_file = __FILE__")})
 	mrb := Open()
 	defer mrb.Close()
 	orb, err := mrb.MountOrbBytes("t", img)
@@ -120,6 +121,15 @@ func TestRequireFromOrbLoadPaths(t *testing.T) {
 	}
 	if runs["app/zz_d.rb"] != 1 {
 		t.Fatalf("require_relative did not run app/zz_d.rb: %v", runs)
+	}
+	if loaded, err := mrb.Require("source_only"); err != nil || !loaded {
+		t.Fatalf("require source-only ORB entry: %t, %v", loaded, err)
+	}
+	if got := mrb.GetGV("$source_only_file").String(); got != "/@orb/0/lib/source_only.rb" {
+		t.Fatalf("source-only __FILE__ = %q", got)
+	}
+	if loaded, err := mrb.Require("source_only"); err != nil || loaded {
+		t.Fatalf("repeat require of source-only ORB entry: %t, %v", loaded, err)
 	}
 }
 

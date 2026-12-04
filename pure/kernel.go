@@ -621,6 +621,7 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "__defined_const?", kernelDefinedConst, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "__defined_const_path?", kernelDefinedConstPath, ArgsReq(2))
 	mrb.DefineModuleFunctionV(k, "__defined_yield?", kernelDefinedYield, ArgsNone())
+	mrb.DefineModuleFunctionV(k, "__defined_super?", kernelDefinedSuper, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "__defined_method?", func(mrb *MrbState, self Value) Value {
 		m, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.symArg(mrb.GetArgsFirst()))
 		if m.Defined() {
@@ -829,6 +830,18 @@ func evalLoadedSource(mrb *MrbState, src []byte, filename string, wrap bool) (Va
 		return mrb.EvalString(string(src), filename, 1, scope.Value(), scope)
 	}
 	return mrb.EvalString(string(src), filename, 1, mrb.topSelf, mrb.objectClass)
+}
+
+func kernelDefinedSuper(mrb *MrbState, _ Value) Value {
+	i := mrb.c.ci
+	if !mrb.frameless() {
+		i--
+	}
+	if i < 0 {
+		return nilValue
+	}
+	caller := mrb.c.cis[i]
+	return mrb.definedSuper(caller.tc, caller.mid)
 }
 
 func kernelDefinedConst(mrb *MrbState, self Value) Value {

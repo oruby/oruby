@@ -59,6 +59,8 @@ func TestRubyOnlyConstructs(t *testing.T) {
           s.gsub("\xA9".b, "x").bytes`, `[195, 120]`},
 		{`r = Regexp.compile("x", timeout: 0.25)
           [r.timeout, r.dup.timeout, Regexp.new(r).timeout]`, `[0.25, 0.25, nil]`},
+		{`r = Regexp.new(/(\A|_)(.)/, timeout: 0.25)
+          "entra_id".gsub(r) { Regexp.last_match(2).upcase }`, `"EntraId"`},
 	}
 	for _, c := range cases {
 		if got := eval(t, c.code); got != c.want {

@@ -43,6 +43,15 @@ func TestStdlibPure(t *testing.T) {
 			t.Fatalf("require %q failed: %v", feat, err)
 		}
 	}
+	fileutils := mrb.ModuleGet("FileUtils").Value()
+	commands, err := mrb.Funcall(fileutils, "commands")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasMkdir, err := mrb.Funcall(commands, "include?", mrb.StrNew("mkdir_p"))
+	if err != nil || !hasMkdir.IsTrue() {
+		t.Fatalf("FileUtils.commands should include mkdir_p: %v (%v)", hasMkdir, err)
+	}
 	// RbConfig::CONFIG names the running executable as RbConfig.ruby does
 	// (rake's FileUtils::RUBY = File.join(bindir, ruby_install_name + EXEEXT))
 	rc := mrb.ModuleGet("RbConfig")

@@ -343,7 +343,7 @@ func (r *Regexp) findAll(s string, encoding ...string) ([][]int, error) {
 	var out [][]int
 	pos := 0
 	for pos <= len(s) {
-		m, err := r.findWith(eng, s, pos, deadline)
+		m, err := r.findWith(r.searchEngine(s, pos), s, pos, deadline)
 		if err != nil {
 			return out, err
 		}
