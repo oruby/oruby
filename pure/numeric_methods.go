@@ -210,7 +210,29 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(fc, "truncate", floatToI, ArgsNone())
 	mrb.DefineMethodV(fc, "floor", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Floor(self.Float())) }, ArgsNone())
 	mrb.DefineMethodV(fc, "ceil", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Ceil(self.Float())) }, ArgsNone())
-	mrb.DefineMethodV(fc, "round", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Round(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "round", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		f := self.Float()
+		if len(args) == 0 {
+			return mrb.floatToInt(math.Round(f))
+		}
+		if !args[0].IsInt() {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
+		}
+		ndigits := args[0].Int64()
+		if ndigits == 0 {
+			return mrb.floatToInt(math.Round(f))
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) || ndigits >= 308 {
+			return self
+		}
+		if ndigits > 0 {
+			pow := math.Pow10(int(ndigits))
+			return FloatValue(math.Round(f*pow) / pow)
+		}
+		pow := math.Pow10(int(-ndigits))
+		return mrb.floatToInt(math.Round(f/pow) * pow)
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(nc, "infinite?", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
 	mrb.DefineMethodV(nc, "finite?", func(mrb *MrbState, self Value) Value { return trueValue }, ArgsNone())
 	mrb.DefineMethodV(fc, "nan?", func(mrb *MrbState, self Value) Value { return BoolValue(math.IsNaN(self.Float())) }, ArgsNone())

@@ -50,3 +50,38 @@ func TestMarshalPure(t *testing.T) {
 		t.Fatal("expected error for invalid marshal header")
 	}
 }
+
+func TestMarshalStructPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+
+	structCls := mrb.ClassGet("Struct")
+	pairClsVal, err := mrb.Funcall(structCls.Value(), "new", mrb.SymbolValue(mrb.Intern("a")), mrb.SymbolValue(mrb.Intern("b")))
+	if err != nil {
+		t.Fatalf("Struct.new: %v", err)
+	}
+	mrb.DefineGlobalConst("MarshalPair", pairClsVal)
+
+	inst, err := mrb.Funcall(pairClsVal, "new", pure.IntValue(7), mrb.StrNew("ok"))
+	if err != nil {
+		t.Fatalf("MarshalPair.new: %v", err)
+	}
+
+	marshalMod := mrb.ModuleGet("Marshal").Value()
+	dumped, err := mrb.Funcall(marshalMod, "dump", inst)
+	if err != nil {
+		t.Fatalf("Marshal.dump(struct): %v", err)
+	}
+	if len(dumped.Bytes()) < 3 || dumped.Bytes()[2] != 'S' {
+		t.Fatalf("expected 'S' struct tag in marshal stream, got %x", dumped.Bytes())
+	}
+
+	loaded, err := mrb.Funcall(marshalMod, "load", dumped)
+	if err != nil {
+		t.Fatalf("Marshal.load(struct): %v", err)
+	}
+	eq, err := mrb.Funcall(inst, "==", loaded)
+	if err != nil || !eq.Bool() {
+		t.Fatalf("struct round-trip mismatch: eq=%v err=%v", eq, err)
+	}
+}

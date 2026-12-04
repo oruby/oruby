@@ -34,6 +34,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "ljust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, false) }, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "rjust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, true) }, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "delete", strDelete, ArgsRest())
+	mrb.DefineMethodV(sc, "delete!", strDeleteBang, ArgsRest())
 	mrb.DefineMethodV(sc, "squeeze", strSqueeze, ArgsAny())
 	mrb.DefineMethodV(sc, "squeeze!", strSqueezeBang, ArgsAny())
 	mrb.DefineMethodV(sc, "prepend", strPrepend, ArgsAny())
@@ -1322,6 +1323,19 @@ func strBuildMatcher(mrb *MrbState, args []Value) (func(rune) bool, error) {
 	}, nil
 }
 
+func strDeleteRun(s string, matchAll func(rune) bool) (string, bool) {
+	var sb strings.Builder
+	changed := false
+	for _, r := range s {
+		if !matchAll(r) {
+			sb.WriteRune(r)
+		} else {
+			changed = true
+		}
+	}
+	return sb.String(), changed
+}
+
 func strDelete(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
 	if len(args) == 0 {
@@ -1331,13 +1345,28 @@ func strDelete(mrb *MrbState, self Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	var sb strings.Builder
-	for _, r := range self.String() {
-		if !matchAll(r) {
-			sb.WriteRune(r)
-		}
+	out, _ := strDeleteRun(self.String(), matchAll)
+	return mrb.StrNew(out)
+}
+
+func strDeleteBang(mrb *MrbState, self Value) Value {
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(err)
 	}
-	return mrb.StrNew(sb.String())
+	args := mrb.GetArgs()
+	if len(args) == 0 {
+		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+	}
+	matchAll, err := strBuildMatcher(mrb, args)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	out, changed := strDeleteRun(self.String(), matchAll)
+	if !changed {
+		return nilValue
+	}
+	self.str().b = []byte(out)
+	return self
 }
 
 func strSqueezeRun(s string, match func(rune) bool) (string, bool) {

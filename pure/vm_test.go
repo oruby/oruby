@@ -1572,6 +1572,33 @@ rescue ArgumentError => e
 end
 p r
 `, "[5, [], [3, 4], [1, 2], 1, [], [2, 3], [4, 5], [1], [1], ArgumentError, ArgumentError]\n"},
+	{"array-class-bracket", `
+class MyAry < Array; end
+a = Array[]
+b = Array[1, 2, 3]
+c = MyAry[1, 2]
+p [a, b, c, c.class == MyAry]
+`, "[[], [1, 2, 3], [1, 2], true]\n"},
+	{"module-function-private", `
+module M
+  private
+  def foo(x) = x + 1
+  module_function :foo
+end
+p M.foo(41)
+`, "42\n"},
+	{"float-round-ndigits", `
+p [1.6.round, 1.234.round(1), 1.236.round(2), 123.4.round(-1)]
+`, "[2, 1.2, 1.24, 120]\n"},
+	{"string-delete-bang", `
+s1 = +"a=b="
+r1 = s1.delete!("=")
+s2 = +"abc"
+r2 = s2.delete!("=")
+s3 = +"hello"
+r3 = s3.delete!("l")
+p [r1, s1, r2, s2, r3, s3]
+`, "[\"ab\", \"ab\", nil, \"abc\", \"heo\", \"heo\"]\n"},
 }
 
 func TestRunPrograms(t *testing.T) {

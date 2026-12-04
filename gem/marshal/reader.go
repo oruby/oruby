@@ -828,7 +828,7 @@ func (r *reader) structure(partial bool) (rt.Value, error) {
 	if err != nil {
 		return rt.Nil, err
 	}
-	if v.Type() != rt.MrbTTStruct {
+	if !isStructObject(mrb, v) {
 		return rt.Nil, rt.ETypeError("class %s not a struct", name)
 	}
 	members, err := rt.Funcall(mrb, c, "members")
@@ -859,6 +859,18 @@ func (r *reader) structure(partial bool) (rt.Value, error) {
 		return rt.Nil, err
 	}
 	return r.leave(v, partial)
+}
+
+func isStructObject(mrb *rt.MrbState, v rt.Value) bool {
+	if v.Type() == rt.MrbTTStruct {
+		return true
+	}
+	if v.Type() == rt.MrbTTObject {
+		if sc := mrb.ClassGet("Struct"); !sc.IsNil() && mrb.ObjIsKindOf(v, sc) {
+			return true
+		}
+	}
+	return false
 }
 
 // userLoad: 'u' class bytes, given to class._load; the 'I' instance

@@ -461,6 +461,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		for _, a := range args {
 			mid := mrb.symArg(a)
 			m, _ := mrb.FindMethod(self.class(), mid)
+			m.Vis = VisPublic
 			mrb.DefineMethodRaw(mrb.singletonClassOf(self.basic()), mid, m)
 			m.Vis = VisPrivate
 			mrb.DefineMethodRaw(self.class(), mid, m)

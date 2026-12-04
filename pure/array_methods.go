@@ -13,6 +13,18 @@ import (
 
 func (mrb *MrbState) initArray() {
 	ac := mrb.arrayClass
+	mrb.DefineClassMethodV(ac, "[]", func(mrb *MrbState, self Value) Value {
+		cls := self.Class()
+		if cls == nil {
+			cls = mrb.arrayClass
+		}
+		args := mrb.GetArgs()
+		a := &RArray{
+			RBasic: RBasic{tt: MrbTTArray, c: cls},
+			a:      append([]Value(nil), args...),
+		}
+		return a.Value()
+	}, ArgsAny())
 	mrb.DefineMethodV(ac, "compact", func(mrb *MrbState, self Value) Value {
 		var out []Value
 		for _, v := range self.ary().a {

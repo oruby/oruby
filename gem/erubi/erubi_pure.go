@@ -2,7 +2,14 @@
 
 package erubi
 
-import "github.com/oruby/oruby/rt"
+import (
+	"github.com/oruby/oruby/pure"
+	"github.com/oruby/oruby/rt"
+)
+
+func init() {
+	pure.MarkFallbackGem("erubi")
+}
 
 func initEngine(mrb *rt.MrbState, engine rt.RClass) {
 	rt.MrbSetInstanceTT(engine, rt.MrbTTCData)
