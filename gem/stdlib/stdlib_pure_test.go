@@ -145,3 +145,65 @@ func TestStdlibPure(t *testing.T) {
 		t.Fatalf("CGI.escapeHTML = %q", esc)
 	}
 }
+
+func TestFileUtilsPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+
+	if _, err := mrb.Require("fileutils"); err != nil {
+		t.Fatalf("require fileutils: %v", err)
+	}
+
+	fu := mrb.ModuleGet("FileUtils").Value()
+	dir := filepath.Join(t.TempDir(), "nested", "dir")
+	if _, err := mrb.Funcall(fu, "mkdir_p", mrb.StrNew(dir)); err != nil {
+		t.Fatalf("FileUtils.mkdir_p: %v", err)
+	}
+
+	src := filepath.Join(dir, "a.txt")
+	dst := filepath.Join(dir, "b.txt")
+	if _, err := mrb.Funcall(fu, "touch", mrb.StrNew(src)); err != nil {
+		t.Fatalf("FileUtils.touch: %v", err)
+	}
+	if _, err := mrb.Funcall(fu, "cp", mrb.StrNew(src), mrb.StrNew(dst)); err != nil {
+		t.Fatalf("FileUtils.cp: %v", err)
+	}
+	if _, err := os.Stat(src); err != nil {
+		t.Fatalf("stat %s: %v", src, err)
+	}
+	if _, err := os.Stat(dst); err != nil {
+		t.Fatalf("stat %s: %v", dst, err)
+	}
+
+	parent := filepath.Dir(dir)
+	if _, err := mrb.Funcall(fu, "rm_r", mrb.StrNew(parent)); err != nil {
+		t.Fatalf("FileUtils.rm_r: %v", err)
+	}
+	if _, err := os.Stat(parent); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be removed, stat err = %v", parent, err)
+	}
+}
+
+func TestFileUtilsOrbExternalPathPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+
+	if _, err := mrb.Require("fileutils"); err != nil {
+		t.Fatalf("require fileutils: %v", err)
+	}
+	appRoot := t.TempDir()
+	mrb.SetOrbAppRoot(appRoot)
+
+	fu := mrb.ModuleGet("FileUtils").Value()
+	if _, err := mrb.Funcall(fu, "mkdir_p", mrb.StrNew("/@orb/0/tmp/sub")); err != nil {
+		t.Fatalf("FileUtils.mkdir_p(/@orb/0/tmp/sub): %v", err)
+	}
+	if _, err := mrb.Funcall(fu, "touch", mrb.StrNew("/@orb/0/tmp/sub/secret.txt")); err != nil {
+		t.Fatalf("FileUtils.touch(/@orb/0/tmp/sub/secret.txt): %v", err)
+	}
+
+	realFile := filepath.Join(appRoot, "tmp", "sub", "secret.txt")
+	if _, err := os.Stat(realFile); err != nil {
+		t.Fatalf("expected %s to exist on disk: %v", realFile, err)
+	}
+}

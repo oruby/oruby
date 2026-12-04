@@ -129,3 +129,54 @@ func BenchmarkMatchOperator(b *testing.B) {
 		}
 	}
 }
+
+func TestMatchDataMethodsPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := mrb.Require("regexp"); err != nil {
+		t.Fatalf("require regexp: %v", err)
+	}
+
+	reCls := mrb.ClassGet("Regexp")
+	re, err := mrb.Funcall(reCls.Value(), "new", mrb.StrNew(`(?<id>\d+)-(?<sub>\w+)?`))
+	if err != nil {
+		t.Fatalf("Regexp.new: %v", err)
+	}
+	md, err := mrb.Funcall(re, "match", mrb.StrNew("42-"))
+	if err != nil || md.IsNil() {
+		t.Fatalf("match: %v, %v", md, err)
+	}
+
+	size, err := mrb.Funcall(md, "size")
+	if err != nil || size.Int() != 3 {
+		t.Fatalf("size = %v, %v; want 3", size, err)
+	}
+	length, err := mrb.Funcall(md, "length")
+	if err != nil || length.Int() != 3 {
+		t.Fatalf("length = %v, %v; want 3", length, err)
+	}
+	tos, err := mrb.Funcall(md, "to_s")
+	if err != nil || tos.String() != "42-" {
+		t.Fatalf("to_s = %v, %v; want 42-", tos, err)
+	}
+	names, err := mrb.Funcall(md, "names")
+	if err != nil || len(pure.RArraySlice(names)) != 2 {
+		t.Fatalf("names = %v, %v", names, err)
+	}
+	nc, err := mrb.Funcall(md, "named_captures")
+	if err != nil || mrb.HashGet(nc, mrb.StrNew("id")).String() != "42" || !mrb.HashGet(nc, mrb.StrNew("sub")).IsNil() {
+		t.Fatalf("named_captures = %v, %v", nc, err)
+	}
+	insp, err := mrb.Funcall(md, "inspect")
+	if err != nil || insp.String() == "" {
+		t.Fatalf("inspect = %v, %v", insp, err)
+	}
+	eq, err := mrb.Funcall(md, "==", md)
+	if err != nil || !eq.IsTrue() {
+		t.Fatalf("== self = %v, %v", eq, err)
+	}
+	eql, err := mrb.Funcall(md, "eql?", md)
+	if err != nil || !eql.IsTrue() {
+		t.Fatalf("eql? self = %v, %v", eql, err)
+	}
+}

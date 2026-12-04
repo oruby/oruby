@@ -98,3 +98,27 @@ func TestIsTimeDST(t *testing.T) {
 	dst = time.Date(2012, time.July, 23, 0, 0, 0, 0, loc)
 	assert.Expect(t, isDST(dst), "%v should be dst", dst)
 }
+
+func TestTimeSubclass(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	assert.AssertCode(t, mrb, `
+	assert('Time subclass constructors') do
+		class MyTime < Time
+			def tag; :ok; end
+		end
+		assert_equal(MyTime, MyTime.at(1000).class)
+		assert_equal(:ok, MyTime.at(1000).tag)
+		assert_equal(MyTime, MyTime.at(1000.5).class)
+		assert_equal(MyTime, MyTime.at(Time.at(1000)).class)
+		assert_equal(MyTime, MyTime.now.class)
+		assert_equal(MyTime, MyTime.utc(2020, 1, 1).class)
+		assert_equal(MyTime, MyTime.local(2020, 1, 1).class)
+		assert_equal(MyTime, MyTime.at(1000).getutc.class)
+		assert_equal(MyTime, MyTime.at(1000).getlocal.class)
+		assert_equal(Time, (MyTime.at(1000) + 10).class)
+		assert_equal(Time, (MyTime.at(1000) - 10).class)
+	end
+	`)
+}

@@ -348,3 +348,122 @@ func (mrb *MrbState) OrbRelativePath(p string) (string, bool) {
 	}
 	return "", false
 }
+
+// SetOrbAppRoot sets the real-filesystem app root used by OrbExternalPath
+// for externalized subdirectories (tmp, log, public, storage) under /@orb/<n>/.
+func (mrb *MrbState) SetOrbAppRoot(dir string) {
+	mrb.orbAppRoot = dir
+}
+
+func dirHasAppMarker(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	for _, name := range []string{"tmp", "log", "public", "storage", "config.ru"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (mrb *MrbState) orbAppRootDir() string {
+	if mrb.orbAppRoot != "" {
+		return mrb.orbAppRoot
+	}
+	if env := os.Getenv("ORUBY_APP_ROOT"); env != "" {
+		return env
+	}
+	cwd, cwdErr := os.Getwd()
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		exeDir := filepath.Dir(exe)
+		tmpDir := filepath.Clean(os.TempDir())
+		isTest := strings.HasSuffix(exe, ".test") || (tmpDir != "" && strings.HasPrefix(filepath.Clean(exeDir), tmpDir))
+		if isTest {
+			if cwdErr == nil && cwd != "" {
+				return cwd
+			}
+			return exeDir
+		}
+		if dirHasAppMarker(exeDir) {
+			return exeDir
+		}
+		if cwdErr == nil && dirHasAppMarker(cwd) {
+			return cwd
+		}
+		return exeDir
+	}
+	if cwdErr == nil && cwd != "" {
+		return cwd
+	}
+	return "."
+}
+
+func stripOrbVirtualRel(p string) (string, bool) {
+	if !IsOrbVirtualPath(p) {
+		return "", false
+	}
+	slash := path.Clean(strings.ReplaceAll(p, "\\", "/"))
+	slash = strings.Replace(slash, OrbVirtualRoot+"/", "/@orb/", 1)
+	if !strings.HasPrefix(slash, "/@orb/") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(slash, "/@orb/")
+	if rest == "" {
+		return "", false
+	}
+	// Strip numeric mount index ("0/...") if present.
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		head := rest[:i]
+		isDigits := len(head) > 0
+		for j := 0; j < len(head); j++ {
+			if head[j] < '0' || head[j] > '9' {
+				isDigits = false
+				break
+			}
+		}
+		if isDigits {
+			rest = rest[i+1:]
+		}
+	} else {
+		isDigits := true
+		for j := 0; j < len(rest); j++ {
+			if rest[j] < '0' || rest[j] > '9' {
+				isDigits = false
+				break
+			}
+		}
+		if isDigits {
+			return "", false
+		}
+	}
+	rel := path.Clean(rest)
+	if rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	return rel, true
+}
+
+// OrbExternalPath maps virtual paths under /@orb/<n>/{tmp,log,public,storage}
+// to the real filesystem app root so Rails can read and write them outside the
+// read-only embedded bundle. For "public", embedded files take precedence if present.
+func (mrb *MrbState) OrbExternalPath(p string) (string, bool) {
+	rel, ok := stripOrbVirtualRel(p)
+	if !ok {
+		return "", false
+	}
+	top := rel
+	if i := strings.IndexByte(rel, '/'); i >= 0 {
+		top = rel[:i]
+	}
+	switch top {
+	case "tmp", "log", "storage":
+	case "public":
+		if _, err := mrb.OrbStat(p); err == nil {
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	return filepath.Join(mrb.orbAppRootDir(), filepath.FromSlash(rel)), true
+}

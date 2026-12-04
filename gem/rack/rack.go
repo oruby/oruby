@@ -5,6 +5,7 @@ package rack
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -382,6 +383,21 @@ type DispatchTimings struct {
 	Environment, Application, Response time.Duration
 }
 
+func logRackError(mrb *rt.MrbState, err error) {
+	fmt.Fprintf(os.Stderr, "rack error: %v\n", err)
+	var exc interface{ Exception() rt.Value }
+	if !errors.As(err, &exc) {
+		return
+	}
+	bt, berr := rt.Funcall(mrb, exc.Exception(), "backtrace")
+	if berr != nil || !bt.IsArray() {
+		return
+	}
+	for _, frame := range rt.RArraySlice(bt) {
+		fmt.Fprintf(os.Stderr, "\tfrom %s\n", frame.String())
+	}
+}
+
 func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Request, body []byte, timing *DispatchTimings) rackResponse {
 	ai := mrb.GCArenaSave()
 	defer mrb.GCArenaRestore(ai)
@@ -403,6 +419,7 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Req
 		start = now
 	}
 	if err != nil {
+		logRackError(mrb, err)
 		return rackResponse{err: err}
 	}
 	if !res.IsArray() || rt.RArrayLen(res) < 3 {
@@ -429,6 +446,7 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Req
 		}
 		collected, err := rt.Funcall(mrb, keys.helper, "__collect_body", bodyVal)
 		if err != nil {
+			logRackError(mrb, err)
 			return rackResponse{err: err}
 		}
 		if collected.IsArray() {

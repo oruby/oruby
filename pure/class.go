@@ -529,6 +529,10 @@ func (mrb *MrbState) ClassPtr(v Value) *RClass {
 	return v.Class()
 }
 
+func (mrb *MrbState) ClassReal(c *RClass) *RClass {
+	return realClassOrSelf(c)
+}
+
 func (mrb *MrbState) ObjNew(c *RClass, args ...Value) (Value, error) {
 	return c.New(args...)
 }
@@ -682,6 +686,9 @@ func (mrb *MrbState) IncludeModule(c, m *RClass) {
 // (mrb_prepend_module).
 func (mrb *MrbState) PrependModule(c, m *RClass) {
 	if c.flags&classIsPrepended == 0 {
+		if c.mt == nil {
+			c.mt = newMethodTable()
+		}
 		orig := mrb.allocClass(MrbTTIClass, c, c.super)
 		orig.mt = c.mt
 		orig.iv = c.iv
@@ -709,9 +716,13 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 		if mrb.includes(c, mod) {
 			continue
 		}
+		orig := originClass(mod)
+		if orig.mt == nil {
+			orig.mt = newMethodTable()
+		}
 		ic := mrb.allocClass(MrbTTIClass, mod, ins.super)
-		ic.mt = mod.mt
-		ic.iv = mod.iv
+		ic.mt = orig.mt
+		ic.iv = orig.iv
 		ins.super = ic
 		ins = ic
 		// a method later defined in mod changes c's lookups

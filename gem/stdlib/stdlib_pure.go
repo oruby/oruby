@@ -253,13 +253,6 @@ func init() {
 		loadPureRuby(mrb, "pathname")
 		return nil
 	})
-	pure.LazyGem("fileutils", func(mrb *pure.MrbState) any {
-		if _, err := mrb.Require("io/file"); err != nil {
-			return err
-		}
-		loadPureRuby(mrb, "fileutils")
-		return mrb.ModuleGet("FileUtils")
-	})
 	pure.LazyGem("rbconfig", func(mrb *pure.MrbState) any {
 		rc := mrb.DefineModule("RbConfig")
 		cfg := mrb.HashNew()

@@ -41,8 +41,7 @@ func setTime(mrb *rt.MrbState, v rt.Value, t time.Time) {
 	}
 }
 
-func timeValue(mrb *rt.MrbState, self rt.Value, t time.Time) rt.Value {
-	cls := mrb.ClassGet("Time")
+func timeValueClass(mrb *rt.MrbState, cls rt.RClass, self rt.Value, t time.Time) rt.Value {
 	switch mrb.Data(self).(type) {
 	case time.Time:
 		return mrb.DataWrapInterface(cls, t).Value()
@@ -51,6 +50,14 @@ func timeValue(mrb *rt.MrbState, self rt.Value, t time.Time) rt.Value {
 	}
 
 	return mrb.DataWrapInterface(cls, t).Value()
+}
+
+func timeValue(mrb *rt.MrbState, self rt.Value, t time.Time) rt.Value {
+	cls := mrb.ClassGet("Time")
+	if self.Type() == rt.MrbTTClass {
+		cls = mrb.ClassPtr(self)
+	}
+	return timeValueClass(mrb, cls, self, t)
 }
 
 func timeEq(mrb *rt.MrbState, self rt.Value) rt.Value {
@@ -186,12 +193,12 @@ func localOrOffset(mrb *rt.MrbState, t time.Time) time.Time {
 }
 
 func timeGetlocal(mrb *rt.MrbState, self rt.Value) rt.Value {
-	return timeValue(mrb, self, localOrOffset(mrb, getTime(mrb, self)))
+	return timeValueClass(mrb, mrb.ClassReal(mrb.ClassOf(self)), self, localOrOffset(mrb, getTime(mrb, self)))
 }
 
 func timeGetutc(mrb *rt.MrbState, self rt.Value) rt.Value {
 	t := getTime(mrb, self)
-	return timeValue(mrb, self, t.UTC())
+	return timeValueClass(mrb, mrb.ClassReal(mrb.ClassOf(self)), self, t.UTC())
 }
 
 func timeHour(mrb *rt.MrbState, self rt.Value) rt.Value {

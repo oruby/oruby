@@ -19,6 +19,9 @@ type MrbState struct {
 	*SymbolTable
 	mu   sync.Mutex
 	orbs []*OrbFile
+	// orbAppRoot overrides the real-filesystem app root for externalized
+	// Rails subdirectories (tmp, log, public, storage) under /@orb/<n>/.
+	orbAppRoot string
 	// orbSourcePaths maps the file name a mounted bundle's code was compiled
 	// under (relative) to its virtual path, for absolute_path, __dir__ and
 	// require_relative (cgo: Kernel's @__oruby_source_paths)

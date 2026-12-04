@@ -107,6 +107,7 @@ func ioSysopen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	p = resolveOrbPath(mrb, p)
 	f, err := platformOpenFile(p, flags, os.FileMode(perm))
 	if err != nil {
 		return mrb.SysFail(err)
@@ -183,6 +184,7 @@ func ioBinreadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if v, ok := mrb.OrbRelativePath(name); ok {
 		name = v
 	}
+	name = resolveOrbPath(mrb, name)
 	if rt.IsOrbVirtualPath(name) {
 		data, ok := mrb.OrbReadAsset(name)
 		if !ok {
@@ -292,6 +294,7 @@ func ioReadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if v, ok := mrb.OrbRelativePath(name); ok {
 		name = v
 	}
+	name = resolveOrbPath(mrb, name)
 	if rt.IsOrbVirtualPath(name) {
 		data, ok := mrb.OrbReadAsset(name)
 		if !ok {
@@ -474,6 +477,7 @@ func fileGetStream(mrb *rt.MrbState, mode int, item rt.Value) (interface{}, erro
 		if err != nil {
 			return nil, err
 		}
+		p = resolveOrbPath(mrb, p)
 		ret, err := os.OpenFile(p, mode, 0666)
 		return ret, err
 	case rt.MrbTTCData:
@@ -500,6 +504,7 @@ func fileOpenIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
+		p = resolveOrbPath(mrb, p)
 		ioObject, err = os.OpenFile(p, flags, 0666)
 		if err != nil {
 			return nil, err
@@ -586,6 +591,7 @@ func ioReopenPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	newPath = resolveOrbPath(mrb, newPath)
 	nf, err := os.OpenFile(newPath, flags, 0666)
 	if err != nil {
 		return mrb.SysFail(err)

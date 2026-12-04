@@ -213,7 +213,7 @@ func dirInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	f, err := os.Open(dir)
+	f, err := os.Open(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -237,6 +237,7 @@ func dirEntries(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {
@@ -250,7 +251,7 @@ func dirEntries(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		return ret
 	}
-	f, err := os.Open(dir)
+	f, err := os.Open(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -443,7 +444,7 @@ func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if perm&04000 != 0 {
 		mode |= os.ModeSetuid
 	}
-	err = os.Mkdir(dir, mode)
+	err = os.Mkdir(resolveOrbPath(mrb, dir), mode)
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -455,7 +456,7 @@ func dirRmdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	err = dirSysRmdir(dir)
+	err = dirSysRmdir(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -620,6 +621,7 @@ func scanType(m os.FileMode) string {
 func scanDir(mrb *rt.MrbState, path string, enc rt.Value, block rt.Value) rt.MrbValue {
 	var entries []os.DirEntry
 	var err error
+	path = resolveOrbPath(mrb, path)
 	if rt.IsOrbVirtualPath(path) {
 		entries, err = mrb.OrbReadDir(path)
 	} else {
@@ -668,6 +670,7 @@ func dirExist(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		stat, err := mrb.OrbStat(dir)
 		if err != nil {
@@ -691,6 +694,7 @@ func dirIsEmpty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {
@@ -699,7 +703,7 @@ func dirIsEmpty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return rt.Bool(len(entries) == 0)
 	}
 
-	f, err := os.Open(dir)
+	f, err := os.Open(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -845,7 +849,7 @@ func dirRewind(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		f, err = os.Open(p)
+		f, err = os.Open(resolveOrbPath(mrb, p))
 		if err != nil {
 			return mrb.SysFail(err)
 		}
@@ -962,6 +966,7 @@ func dirEachChild(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 func eachName(mrb *rt.MrbState, dir string, skipDots bool, f func(s string) error) error {
 	var names []string
+	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {

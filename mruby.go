@@ -109,6 +109,7 @@ type MrbState struct {
 	mainRoot *fiberUnit // the main thread's own context, before the first Thread.new
 
 	aotBuiltinIsA C.mrb_method_t // captured before application methods can replace Kernel#is_a?
+	orbAppRoot    string         // overrides real-filesystem app root for externalized /@orb/<n>/{tmp,log,public,storage}
 }
 
 // coreMu serializes writes to go-mrb.c's process-wide tables (virtual
@@ -165,6 +166,7 @@ func NewCore() (*MrbState, error) {
 		nil,
 		nil,
 		C.mrb_method_t{},
+		"",
 	}
 
 	mrb.matrix[0] = make([]interface{}, 500)

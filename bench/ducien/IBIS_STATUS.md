@@ -25,32 +25,32 @@ This commit saves the pure runtime and compiler compatibility fixes discovered w
 
 ---
 
-## 2. Exact Current Blocker
+## 2. Current Status: Production Boot + `/up` 200 Working
 
-Production boot now gets past Bundler, gem loading, `aws-sdk-s3` endpoint provider, Zeitwerk eager loading, service classes (`Data.define`), and `net-imap` parser generation.
+The following fixes unblocked full production boot and `GET /up` HTTP 200:
+- `gem/time/rtime.go`, `pure/class.go`: Preserved `Time` subclasses in `Time.at`, `now`, `utc`, `local`, `getutc`, `getlocal` (fixes `TZInfo::TimeWithOffset`).
+- `gem/stdlib/fileutils.go`: Ported `FileUtils` Go helpers (`__mkdir_p`, `__rm_r`, `__cp`, `__mv`, etc.) to `rt` for `pure`.
+- `pure/orb.go`, `orb.go`, `gem/io/file/*`, `gem/stdlib/fileutils.go`: Added `OrbExternalPath` + `SetOrbAppRoot` so `/@orb/<n>/{tmp,log,public,storage}` map to the real app directory outside the read-only bundle (`embed_public: false`).
+- `gem/regexp/matchdata.go`, `gem/regexp/regexp.go`: Registered `MatchData` methods (`size`, `length`, `to_s`, `names`, `named_captures`, `inspect`, `==`, `eql?`) explicitly for `pure`.
+- `pure/class.go`: Fixed `PrependModule`/`includeModuleAt` so modules that `prepend` keep their methods when included into classes (`ActionDispatch::RequestCookieMethods#have_cookie_jar?`).
+- `pure/array_methods.go`: Added optional count argument to `Array#pop(n)` and `Array#shift(n)` (`ActiveSupport::TaggedLogging#pop_tags`).
+- `gem/rack/rack.go`: Added Ruby backtrace logging on Rack request errors.
 
-It stops in Rails finisher -> `TZInfo.eager_load!`:
-```
-/@orb/0/gems/tzinfo-2.0.6/lib/tzinfo/timestamp_with_offset.rb:63:in 'to_time':
-  undefined method 'set_timezone_offset' for an instance of Time (NoMethodError)
-```
-
-**Root cause:** `TZInfo::TimeWithOffset < Time`, and `timeAt` (`Time.at`) in `gem/time/time.go:34` always allocates/returns a plain `Time` instead of an instance of the receiver subclass `self`.
+`GET /up` now returns **HTTP 200** (`<!DOCTYPE html><html><body style="background-color: green"></body></html>`), and `GET /` returns **HTTP 302** -> `https://ducien.com/en`.
 
 ---
 
 ## 3. Known Next Gaps & Roadmap
 
 ### Immediate Compatibility (Phase 0)
-1. Fix `Time.at` (and check `Time.now` / `Time.utc` / `Time.local` / `Time.new`) to respect `Time` subclasses in `gem/time/time.go`.
-2. Continue through production boot until `/up` returns HTTP 200, then test `/en` and a DB-backed endpoint.
-3. Address remaining known runtime gaps as encountered:
+1. Benchmark `/up` and real ERB/DB-backed routes (`/en/about`, `/en/privacy`, etc.) against MRI 4.0.10 + YJIT.
+2. Address remaining known runtime gaps as encountered:
    - `IPAddr#to_range`
    - `Fiber#transfer`
    - Solid Cache / Solid Queue on `pure/thread.go` (`Concurrent::FixedThreadPool`)
    - Pure signal delivery
    - Compiled `source_location` and backtraces
-4. **Correctness gate:** Run Ducien's own `test/` suite under Ibis and diff against MRI.
+3. **Correctness gate:** Run Ducien's own `test/` suite under Ibis and diff against MRI.
 
 ### Architecture Direction
 - **Current `--target=ibis`:** Native AOT exported as a Go module (transliterated register machine, app-only compiled, Rails/gems interpreted in `.orb`).

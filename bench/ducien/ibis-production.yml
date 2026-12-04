@@ -1,6 +1,6 @@
 entrypoint: ibis_production.rb
-embed_public: true
-include: [app, config, db, lib, public, Gemfile, Gemfile.lock, config.ru, ibis_production.rb]
+embed_public: false
+include: [app, config, db, lib, Gemfile, Gemfile.lock, config.ru, ibis_production.rb]
 gems:
   groups: [default, production]
 extensions:

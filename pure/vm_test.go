@@ -1536,6 +1536,42 @@ p K.make.class, K.kind, o.hi
 `, "K\n:k\n:hi\n"},
 	{"floats", `p 0.1 + 0.2, 1.0 / 3, 2.0 ** 0.5, 1e16, 1e15, 0.0001, 0.00001, -0.0, 7 / 2, -7 / 2, 7 % -3, 10.0.to_i`,
 		"0.30000000000000004\n0.3333333333333333\n1.4142135623730951\n1.0e+16\n1.0e+15\n0.0001\n1.0e-05\n-0.0\n3\n-4\n-2\n10\n"},
+	{"include-prepended-module", `
+module M
+  def a; :a; end
+  prepend Module.new {
+    def p_m; :p; end
+    def a; [:prep, super]; end
+  }
+  def b; :b; end
+end
+class C
+  include M
+end
+module M
+  def c; :c; end
+end
+x = C.new
+p [x.a, x.b, x.p_m, x.c]
+`, "[[:prep, :a], :b, :p, :c]\n"},
+	{"array-pop-shift-n", `
+a = [1, 2, 3, 4, 5]
+r = [a.pop, a.pop(0), a.pop(2), a.dup]
+b = [1, 2, 3, 4, 5]
+r << b.shift << b.shift(0) << b.shift(2) << b.dup
+r << [1].pop(10) << [1].shift(10)
+begin
+  [1].pop(-1)
+rescue ArgumentError => e
+  r << e.class
+end
+begin
+  [1].shift(-1)
+rescue ArgumentError => e
+  r << e.class
+end
+p r
+`, "[5, [], [3, 4], [1, 2], 1, [], [2, 3], [4, 5], [1], [1], ArgumentError, ArgumentError]\n"},
 }
 
 func TestRunPrograms(t *testing.T) {

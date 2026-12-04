@@ -328,3 +328,51 @@ func matchDataString(mrb *rt.MrbState, self rt.Value) rt.Value {
 	_ = mrb.IVSet(self, sym, v)
 	return v
 }
+
+func matchDataSize(mrb *rt.MrbState, self rt.Value) rt.Value {
+	return rt.Int(mrb.Data(self).(*MatchData).Size()).Value()
+}
+
+func matchDataToS(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := mrb.Data(self).(*MatchData)
+	return mdStr(mrb, m, m.ToS())
+}
+
+func matchDataNames(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := mrb.Data(self).(*MatchData)
+	names := m.Names()
+	ary := mrb.AryNewCapa(len(names))
+	for _, n := range names {
+		mrb.AryPush(ary, mrb.StrNew(n).Value())
+	}
+	return ary.Value()
+}
+
+func matchDataNamedCaptures(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := mrb.Data(self).(*MatchData)
+	h := mrb.HashNew()
+	for k, v := range m.NamedCaptures() {
+		key := mrb.StrNew(k).Value()
+		if v == nil {
+			mrb.HashSet(h, key, mrb.NilValue().Value())
+		} else {
+			mrb.HashSet(h, key, mdStr(mrb, m, v.(string)))
+		}
+	}
+	return h.Value()
+}
+
+func matchDataInspect(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := mrb.Data(self).(*MatchData)
+	return mrb.StrNew(m.Inspect()).Value()
+}
+
+func matchDataEqual(mrb *rt.MrbState, self rt.Value) rt.Value {
+	other := mrb.GetArgsFirst()
+	m := mrb.Data(self).(*MatchData)
+	m2, ok := mrb.Data(other).(*MatchData)
+	if !ok {
+		return rt.False
+	}
+	return rt.Bool(m.IsEqual(m2))
+}

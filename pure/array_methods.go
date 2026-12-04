@@ -152,22 +152,55 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "append", push, ArgsAny())
 	mrb.DefineMethodV(ac, "pop", func(mrb *MrbState, self Value) Value {
 		a := self.ary()
-		if len(a.a) == 0 {
-			return nilValue
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			if len(a.a) == 0 {
+				return nilValue
+			}
+			v := a.a[len(a.a)-1]
+			a.a = a.a[:len(a.a)-1]
+			return v
 		}
-		v := a.a[len(a.a)-1]
-		a.a = a.a[:len(a.a)-1]
-		return v
-	}, ArgsNone())
+		if !args[0].IsInt() {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
+		}
+		n := args[0].Int64()
+		if n < 0 {
+			return mrb.Raise(mrb.argumentError, "negative array size")
+		}
+		if int(n) > len(a.a) {
+			n = int64(len(a.a))
+		}
+		split := len(a.a) - int(n)
+		out := append([]Value(nil), a.a[split:]...)
+		a.a = a.a[:split]
+		return mrb.AryNewFromValues(out...)
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "shift", func(mrb *MrbState, self Value) Value {
 		a := self.ary()
-		if len(a.a) == 0 {
-			return nilValue
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			if len(a.a) == 0 {
+				return nilValue
+			}
+			v := a.a[0]
+			a.a = append([]Value(nil), a.a[1:]...)
+			return v
 		}
-		v := a.a[0]
-		a.a = append([]Value(nil), a.a[1:]...)
-		return v
-	}, ArgsNone())
+		if !args[0].IsInt() {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
+		}
+		n := args[0].Int64()
+		if n < 0 {
+			return mrb.Raise(mrb.argumentError, "negative array size")
+		}
+		if int(n) > len(a.a) {
+			n = int64(len(a.a))
+		}
+		out := append([]Value(nil), a.a[:int(n)]...)
+		a.a = append([]Value(nil), a.a[int(n):]...)
+		return mrb.AryNewFromValues(out...)
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "unshift", func(mrb *MrbState, self Value) Value {
 		a := self.ary()
 		a.a = append(append([]Value(nil), mrb.GetArgs()...), a.a...)

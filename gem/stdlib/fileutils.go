@@ -1,9 +1,8 @@
-//go:build !oruby_pure
-
 package stdlib
 
 import (
 	"bytes"
+	_ "embed"
 	"errors"
 	"io"
 	"io/fs"
@@ -13,38 +12,51 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
+//go:embed ruby/fileutils.rb
+var fileutilsRb []byte
+
 func init() {
-	oruby.LazyGem("fileutils", func(mrb *oruby.MrbState) interface{} {
+	rt.LazyGem("fileutils", func(mrb *rt.MrbState) interface{} {
+		if _, err := rt.Require(mrb, "io/file"); err != nil {
+			return err
+		}
 		mod := mrb.DefineModule("FileUtils")
-		def := func(name string, n int, f func(args []oruby.Value) error) {
-			mod.DefineClassMethod(name, func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		def := func(name string, n int, f func(args []rt.Value) error) {
+			mod.DefineClassMethod(name, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 				if err := f(mrb.GetArgs().Slice()); err != nil {
 					return mrb.RaiseError(err)
 				}
 				return mrb.NilValue()
-			}, mrb.ArgsReq(uint32(n)))
+			}, rt.ArgsReq(uint32(n)))
 		}
-		str := func(v oruby.Value) string { return v.String() }
-		def("__mkdir", 2, func(a []oruby.Value) error { return os.Mkdir(str(a[0]), fs.FileMode(a[1].Int())) })
-		def("__mkdir_p", 2, func(a []oruby.Value) error { return os.MkdirAll(str(a[0]), fs.FileMode(a[1].Int())) })
-		def("__rmdir", 1, func(a []oruby.Value) error { return syscall.Rmdir(str(a[0])) })
-		def("__rm", 1, func(a []oruby.Value) error { return syscall.Unlink(str(a[0])) })
-		def("__rm_r", 1, func(a []oruby.Value) error {
+		str := func(v rt.Value) string {
+			s := v.String()
+			if real, ok := mrb.OrbExternalPath(s); ok {
+				return real
+			}
+			return s
+		}
+		def("__mkdir", 2, func(a []rt.Value) error { return os.Mkdir(str(a[0]), fs.FileMode(a[1].Int())) })
+		def("__mkdir_p", 2, func(a []rt.Value) error { return os.MkdirAll(str(a[0]), fs.FileMode(a[1].Int())) })
+		def("__rmdir", 1, func(a []rt.Value) error { return syscall.Rmdir(str(a[0])) })
+		def("__rm", 1, func(a []rt.Value) error { return syscall.Unlink(str(a[0])) })
+		def("__rm_r", 1, func(a []rt.Value) error {
 			if _, err := os.Lstat(str(a[0])); err != nil {
 				return err
 			}
 			return os.RemoveAll(str(a[0]))
 		})
-		def("__cp", 3, func(a []oruby.Value) error { return copyFile(str(a[0]), str(a[1]), a[2].Bool()) })
-		def("__cp_r", 4, func(a []oruby.Value) error { return copyTree(str(a[0]), str(a[1]), a[2].Bool(), a[3].Bool()) })
-		def("__mv", 2, func(a []oruby.Value) error { return moveFile(str(a[0]), str(a[1])) })
-		def("__ln", 2, func(a []oruby.Value) error { return os.Link(str(a[0]), str(a[1])) })
-		def("__ln_s", 2, func(a []oruby.Value) error { return os.Symlink(str(a[0]), str(a[1])) })
-		def("__chmod", 2, func(a []oruby.Value) error { return chmodFile(str(a[1]), a[0]) })
-		def("__touch", 2, func(a []oruby.Value) error {
+		def("__cp", 3, func(a []rt.Value) error { return copyFile(str(a[0]), str(a[1]), a[2].Bool()) })
+		def("__cp_r", 4, func(a []rt.Value) error { return copyTree(str(a[0]), str(a[1]), a[2].Bool(), a[3].Bool()) })
+		def("__mv", 2, func(a []rt.Value) error { return moveFile(str(a[0]), str(a[1])) })
+		def("__ln", 2, func(a []rt.Value) error { return os.Link(str(a[0]), str(a[1])) })
+		def("__ln_s", 2, func(a []rt.Value) error { return os.Symlink(str(a[0]), str(a[1])) })
+		def("__chmod", 2, func(a []rt.Value) error { return chmodFile(str(a[1]), a[0]) })
+		def("__touch", 2, func(a []rt.Value) error {
 			name := str(a[0])
 			t := time.Now()
 			if !a[1].IsNil() {
@@ -59,18 +71,18 @@ func init() {
 			}
 			return os.Chtimes(name, t, t)
 		})
-		mod.DefineClassMethod("__identical", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+		mod.DefineClassMethod("__identical", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			args := mrb.GetArgs()
-			a, err1 := os.ReadFile(args.Item(0).String())
-			b, err2 := os.ReadFile(args.Item(1).String())
+			a, err1 := os.ReadFile(str(args.Item(0)))
+			b, err2 := os.ReadFile(str(args.Item(1)))
 			return mrb.BoolValue(err1 == nil && err2 == nil && bytes.Equal(a, b))
-		}, mrb.ArgsReq(2))
-		load(mrb, "fileutils")
-		return nil
+		}, rt.ArgsReq(2))
+		rb.LoadRuby(mrb, "fileutils.rb", fileutilsRb)
+		return mod
 	})
 }
 
-func chmodFile(path string, mode oruby.Value) error {
+func chmodFile(path string, mode rt.Value) error {
 	if mode.IsInteger() {
 		return os.Chmod(path, fs.FileMode(mode.Int()))
 	}

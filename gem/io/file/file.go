@@ -252,7 +252,7 @@ func fileUnlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := os.Remove(p); err != nil {
+		if err := os.Remove(resolveOrbPath(mrb, p)); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -272,7 +272,7 @@ func fileRename(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	if err := os.Rename(from, to); err != nil {
+	if err := os.Rename(resolveOrbPath(mrb, from), resolveOrbPath(mrb, to)); err != nil {
 		return mrb.SysFail(err)
 	}
 	return rt.Integer(0)
@@ -291,7 +291,7 @@ func fileSymlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	if err := os.Symlink(target, link); err != nil {
+	if err := os.Symlink(resolveOrbPath(mrb, target), resolveOrbPath(mrb, link)); err != nil {
 		return mrb.SysFail(err)
 	}
 	return rt.Integer(0)
@@ -310,7 +310,7 @@ func fileLink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	if err := os.Link(target, link); err != nil {
+	if err := os.Link(resolveOrbPath(mrb, target), resolveOrbPath(mrb, link)); err != nil {
 		return mrb.SysFail(err)
 	}
 	return rt.Integer(0)
@@ -366,7 +366,7 @@ func fileChmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := os.Chmod(p, mode); err != nil {
+		if err := os.Chmod(resolveOrbPath(mrb, p), mode); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -434,7 +434,7 @@ func fileReadlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	ret, err := os.Readlink(name)
+	ret, err := os.Readlink(resolveOrbPath(mrb, name))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -451,7 +451,7 @@ func fileIsSymlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	stat, err := os.Lstat(name)
+	stat, err := os.Lstat(resolveOrbPath(mrb, name))
 	if err != nil {
 		return rt.False
 	}
@@ -490,6 +490,16 @@ func joinTwoPaths(left, right string) string {
 	}
 
 	return leftStripped + sep + rightStripped
+}
+
+func resolveOrbPath(mrb *rt.MrbState, p string) string {
+	if mrb == nil {
+		return p
+	}
+	if real, ok := mrb.OrbExternalPath(p); ok {
+		return real
+	}
+	return p
 }
 
 func pathString(mrb *rt.MrbState, v rt.Value) (string, error) {
@@ -881,6 +891,7 @@ func getStat(mrb *rt.MrbState, f rt.Value) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	s = resolveOrbPath(mrb, s)
 	if rt.IsOrbVirtualPath(s) {
 		return mrb.OrbStat(s)
 	}
@@ -1057,7 +1068,7 @@ func fileTruncate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if size < 0 {
 		return mrb.SysFail(syscall.EINVAL)
 	}
-	if err := os.Truncate(name, size); err != nil {
+	if err := os.Truncate(resolveOrbPath(mrb, name), size); err != nil {
 		return mrb.SysFail(err)
 	}
 	return rt.Integer(0)
@@ -1096,7 +1107,9 @@ func fileLStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
+	name = resolveOrbPath(mrb, name)
 	var stat os.FileInfo
+	name = resolveOrbPath(mrb, name)
 	if rt.IsOrbVirtualPath(name) {
 		stat, err = mrb.OrbStat(name)
 	} else {
@@ -1127,7 +1140,9 @@ func fileFtype(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if pErr != nil {
 			return raisePathError(mrb, pErr)
 		}
-		if rt.IsOrbVirtualPath(name) {
+		name = resolveOrbPath(mrb, name)
+		name = resolveOrbPath(mrb, name)
+	if rt.IsOrbVirtualPath(name) {
 			stat, err = mrb.OrbStat(name)
 		} else {
 			stat, err = os.Lstat(name)
@@ -1293,6 +1308,7 @@ func fileRealpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		pth = filepath.Join(dir, pth)
 	}
+	pth = resolveOrbPath(mrb, pth)
 	if rt.IsOrbVirtualPath(pth) {
 		cleaned := filepath.ToSlash(filepath.Clean(pth))
 		if _, err := mrb.OrbStat(cleaned); err != nil {
@@ -1391,6 +1407,7 @@ func fileRealdirpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		pth = filepath.Join(dir, pth)
 	}
+	pth = resolveOrbPath(mrb, pth)
 	if rt.IsOrbVirtualPath(pth) {
 		cleaned := filepath.ToSlash(filepath.Clean(pth))
 		if _, err := mrb.OrbStat(cleaned); err != nil {
@@ -1716,6 +1733,7 @@ func openFile(mrb *rt.MrbState, args rt.RArgs) (*os.File, error) {
 			name = v // a bundle's __FILE__ (rt.OrbRelativePath)
 		}
 	}
+	name = resolveOrbPath(mrb, name)
 	if rt.IsOrbVirtualPath(name) {
 		if flags&(os.O_WRONLY|os.O_RDWR|os.O_APPEND|os.O_CREATE|os.O_TRUNC) != 0 {
 			return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EROFS}

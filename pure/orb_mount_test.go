@@ -321,3 +321,34 @@ func TestFallbackGemPrefersBundle(t *testing.T) {
 		t.Fatalf("without a bundle: Go %d runs", goRuns)
 	}
 }
+
+func TestOrbExternalPath(t *testing.T) {
+	img := buildTestOrb([]OrbEntry{
+		{Path: "app/models/user.rb", Kind: orbKindRuby},
+		{Path: "public/embedded.txt", Kind: orbKindRuby},
+	}, [][]byte{[]byte("class User; end\n"), []byte("embedded\n")})
+
+	mrb := Open()
+	defer mrb.Close()
+	if _, err := mrb.MountOrbBytes("ext", img); err != nil {
+		t.Fatal(err)
+	}
+	appRoot := t.TempDir()
+	mrb.SetOrbAppRoot(appRoot)
+
+	for _, rel := range []string{"tmp/local_secret.txt", "log/production.log", "public/index.html", "storage/db.sqlite3"} {
+		vp := "/@orb/0/" + rel
+		got, ok := mrb.OrbExternalPath(vp)
+		want := filepath.Join(appRoot, filepath.FromSlash(rel))
+		if !ok || got != want {
+			t.Fatalf("OrbExternalPath(%q) = (%q, %v); want (%q, true)", vp, got, ok, want)
+		}
+	}
+
+	if got, ok := mrb.OrbExternalPath("/@orb/0/app/models/user.rb"); ok {
+		t.Fatalf("OrbExternalPath(app/models/user.rb) = (%q, true); want false", got)
+	}
+	if got, ok := mrb.OrbExternalPath("/@orb/0/public/embedded.txt"); ok {
+		t.Fatalf("OrbExternalPath(public/embedded.txt) = (%q, true); want false when present in orb", got)
+	}
+}
