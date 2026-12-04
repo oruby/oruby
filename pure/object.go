@@ -93,6 +93,10 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 		h := newHash(mrb)
 		h.c = c
 		return h.Value()
+	case MrbTTFiber:
+		f := &RFiber{}
+		f.tt, f.c = MrbTTFiber, c
+		return objValue(&f.RBasic)
 	case MrbTTCData:
 		d := &RData{}
 		d.tt, d.c = MrbTTCData, c

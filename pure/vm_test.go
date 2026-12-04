@@ -530,6 +530,45 @@ d.mon_exit
 r << d.mon_locked? << d.mon_synchronize { :in } << (d.send(:mon_check_owner) rescue $!.class) << MonitorMixin.private_instance_methods(false).include?(:mon_initialize) << MonitorMixin.private_instance_methods(false).include?(:mon_check_owner)
 p r
 `, "[false, true, true, true, false, :in, ThreadError, true, true]\n"},
+	{"fiber-channel-handoff", `
+require "monitor"
+root = Fiber.current
+Fiber[:key] = :root
+mutex = Mutex.new
+f = Fiber.new do |n, scale:|
+  Fiber[:key] = :child
+  p [Fiber.current == root, Thread.current == Thread.main, mutex.owned?, Fiber[:key]]
+  begin
+    x = Fiber.yield(n * scale, Fiber[:key])
+    raise "fiber failure" if x == :fail
+    x
+  ensure
+    p :ensured
+  end
+end
+p mutex.synchronize { f.resume(3, scale: 4) }
+p [f.alive?, Fiber[:key]]
+begin; f.resume(:fail); rescue RuntimeError => e; p e.message; end
+p f.alive?
+begin; f.resume; rescue FiberError => e; p e.class; end
+a = Fiber.new { Fiber.yield(:nested); :returned }
+b = Fiber.new { Fiber.yield(a.resume); a.resume }
+p [b.resume, b.resume, a.alive?]
+monitor = Monitor.new
+Thread.current[:local] = :root
+Thread.current.thread_variable_set(:shared, :shared)
+probe = Fiber.new do
+  [monitor.mon_locked?, monitor.mon_owned?, monitor.try_enter, Fiber.blocking?,
+   Thread.current[:local], Thread.current.thread_variable_get(:shared)]
+end
+p monitor.synchronize { probe.resume }
+Fiber.new { Fiber.yield(:parked) }.resume
+`, "[false, true, false, :child]\n[12, :child]\n[true, :root]\n:ensured\n\"fiber failure\"\nfalse\nFiberError\n[:nested, :returned, false]\n[true, false, false, false, nil, :shared]\n"},
+	{"singleton-class-attached-object", `
+o = Object.new
+p [o.singleton_class.attached_object.equal?(o), String.singleton_class.attached_object,
+   (String.attached_object rescue [$!.class, $!.message])]
+`, "[true, String, [TypeError, \"'String' is not a singleton class\"]]\n"},
 	{"integer-chr-and-string-upto", `
 p [233.chr(Encoding::UTF_8), 255.chr.unpack1("H*"), 65.chr("US-ASCII"), (256.chr rescue $!.class), ((2**64).chr rescue $!.class)]
 a = []

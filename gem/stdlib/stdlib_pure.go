@@ -70,6 +70,18 @@ func secureBytesPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 }
 
 func init() {
+	// Rails can enter Concurrent::Map recursively on the same fiber.
+	pure.LazyGem("concurrent/collection/map/synchronized_map_backend", func(mrb *pure.MrbState) any {
+		const name = "concurrent_sync_map.rb"
+		src, err := rubyFSPure.ReadFile("ruby/" + name)
+		if err != nil {
+			return err
+		}
+		if err := rb.LoadRubyE(mrb, name, src); err != nil {
+			return err
+		}
+		return nil
+	})
 	for _, name := range []string{
 		"fiber", "enumerator", "rational", "continuation",
 		"thread.rb", "io/nonblock", "io/wait", "English", "mutex_m",

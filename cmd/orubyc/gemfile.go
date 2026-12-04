@@ -1192,14 +1192,29 @@ func packGemfileGemsWithPolicy(
 			return nil, err
 		}
 		stdlib := filepath.Join(root, "lib", "oruby", oruby.RubyVersion)
-		for _, feature := range []string{"rubygems/deprecate.rb", "shellwords.rb"} {
+		packStdlibFeature := func(feature string) error {
 			source, err := os.ReadFile(filepath.Join(stdlib, feature))
 			if err != nil {
+				return err
+			}
+			return packVirtualRuby("lib/"+filepath.ToSlash(feature), source)
+		}
+		for _, feature := range []string{"rubygems/deprecate.rb", "shellwords.rb", "did_you_mean.rb"} {
+			if err := packStdlibFeature(feature); err != nil {
 				return nil, err
 			}
-			if err := packVirtualRuby("lib/"+feature, source); err != nil {
-				return nil, err
+		}
+		if err := filepath.WalkDir(filepath.Join(stdlib, "did_you_mean"), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || filepath.Ext(p) != ".rb" {
+				return err
 			}
+			feature, err := filepath.Rel(stdlib, p)
+			if err != nil {
+				return err
+			}
+			return packStdlibFeature(feature)
+		}); err != nil {
+			return nil, err
 		}
 		if err := packVirtualRuby("lib/rubygems.rb", []byte("require \"bundler/setup\" unless defined?(Gem::Specification)\n")); err != nil {
 			return nil, err

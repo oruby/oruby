@@ -65,7 +65,7 @@ upstream changes.
 | `numeric.go`, `numeric_methods.go`, `bigint.go` | Integer/Float arithmetic, `RBigint` (`math/big`) | `numeric.c`, `mruby-bigint` |
 | `symbol.go`, `symbol_methods.go`, `nil_bool_methods.go` | `MrbSym`, `SymbolTable`; Symbol, nil, true, false | `symbol.c`, `object.c` |
 | `exception.go`, `exception_methods.go` | `RException`, `RubyError`, `Raise*`, backtraces | `error.c`, `backtrace.c` |
-| `data.go`, `fiber.go` | `RData`, `RFiber` (stub) | `data.h`, `mruby-fiber` |
+| `data.go`, `fiber.go` | `RData`, `RFiber` with a channel handoff between Go goroutines | `data.h`, `mruby-fiber` |
 | `opcode.go` | `Opcode`, `OpTable`, `Insn`, `Decode`; a test checks it against `ops.h` | `ops.h`, `opcode.h` |
 | `irep.go` | `Irep`, pool, catch table, debug info, line lookup | `irep.h`, `debug.c` |
 | `rite_reader.go`, `rite_writer.go` | `.mrb` IREP/DBG/LVAR sections; byte-exact round trip | `load.c`, `dump.c` |

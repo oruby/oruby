@@ -31,6 +31,7 @@ type MrbState struct {
 	// from), for Module#const_source_location
 	constLocs map[*RClass]map[MrbSym]srcLoc
 
+	fibers   map[*RFiber]struct{}
 	c, rootC *Context
 	exc      *RBasic // pending exception or RBreak
 	topSelf  Value
@@ -82,6 +83,7 @@ type MrbState struct {
 	keyError         *RClass
 	frozenError      *RClass
 	stopIteration    *RClass
+	fiberError       *RClass
 	notImpError      *RClass
 	scriptError      *RClass
 	loadError        *RClass
@@ -199,9 +201,10 @@ func Open() *MrbState {
 	return mrb
 }
 
-// Close releases the interpreter (mrb_close). Objects are Go-collected; this
-// only drops references.
+// Close releases the interpreter (mrb_close), stopping parked fiber workers
+// before dropping the execution contexts. Ruby objects are garbage-collected.
 func (mrb *MrbState) Close() {
+	mrb.closeFibers()
 	mrb.c, mrb.rootC = nil, nil
 }
 

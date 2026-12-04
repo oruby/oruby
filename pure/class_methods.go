@@ -473,6 +473,12 @@ func (mrb *MrbState) initModuleAndClass() {
 
 	// Class
 	cc := mrb.classClass
+	mrb.DefineMethodV(cc, "attached_object", func(mrb *MrbState, self Value) Value {
+		if self.Type() != MrbTTSClass {
+			return mrb.Raisef(mrb.typeError, "'%s' is not a singleton class", mrb.ClassName(self.class()))
+		}
+		return self.class().attached
+	}, ArgsNone())
 	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, needsFrame: true})
 	mrb.DefineMethodV(cc, "allocate", func(mrb *MrbState, self Value) Value { return mrb.allocObject(self.class()) }, ArgsNone())
 	mrb.DefineMethodV(cc, "superclass", func(mrb *MrbState, self Value) Value {

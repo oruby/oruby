@@ -9,7 +9,7 @@ module Forwardable
 
   def instance_delegate(hash)
     hash.each do |methods, accessor|
-      unless defined?(methods.each)
+      unless methods.respond_to?(:each)
         def_instance_delegator(accessor, methods)
       else
         methods.each { |method| def_instance_delegator(accessor, method) }
@@ -52,7 +52,7 @@ end
 module SingleForwardable
   def single_delegate(hash)
     hash.each do |methods, accessor|
-      unless defined?(methods.each)
+      unless methods.respond_to?(:each)
         def_single_delegator(accessor, methods)
       else
         methods.each { |method| def_single_delegator(accessor, method) }
