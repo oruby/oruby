@@ -7,6 +7,75 @@
 #include <mruby/debug.h>
 #include <mruby/internal.h>
 
+static void
+relocate_orb_irep(mrb_state *mrb, mrb_irep *irep, mrb_sym from, mrb_sym to,
+                  const char *source_path, size_t source_len, const char *path, size_t path_len)
+{
+  if (irep->debug_info) {
+    for (uint16_t i = 0; i < irep->debug_info->flen; i++) {
+      mrb_irep_debug_info_file *file = irep->debug_info->files[i];
+      if (file->filename_sym == from) file->filename_sym = to;
+    }
+  }
+  mrb_irep_pool *pool = (mrb_irep_pool*)irep->pool;
+  for (uint16_t i = 0; i < irep->plen; i++) {
+    mrb_irep_pool *value = &pool[i];
+    if ((value->tt & IREP_TT_NFLAG) || (value->tt >> 2) != source_len ||
+        memcmp(value->u.str, source_path, source_len) != 0) continue;
+    char *replacement = (char*)mrb_malloc(mrb, path_len + 1);
+    memcpy(replacement, path, path_len + 1);
+    if (!(value->tt & IREP_TT_SFLAG)) mrb_free(mrb, (void*)value->u.str);
+    value->u.str = replacement;
+    value->tt = (uint32_t)(path_len << 2) | IREP_TT_STR;
+  }
+  for (uint16_t i = 0; i < irep->rlen; i++) {
+    relocate_orb_irep(mrb, (mrb_irep*)irep->reps[i], from, to, source_path, source_len, path, path_len);
+  }
+}
+
+void
+oruby_relocate_orb_proc(mrb_state *mrb, struct RProc *proc, const char *source, const char *path)
+{
+  if (strcmp(source, path) == 0) return;
+  /* Keep the symbols reachable while replacing string pool entries. */
+  int arena = mrb_gc_arena_save(mrb);
+  mrb_value names = mrb_ary_new_capa(mrb, 2);
+  mrb_sym from = mrb_intern_cstr(mrb, source);
+  mrb_ary_push(mrb, names, mrb_symbol_value(from));
+  mrb_sym to = mrb_intern_cstr(mrb, path);
+  mrb_ary_push(mrb, names, mrb_symbol_value(to));
+  relocate_orb_irep(mrb, (mrb_irep*)proc->body.irep, from, to, source, strlen(source), path, strlen(path));
+  mrb_gc_arena_restore(mrb, arena);
+}
+
+typedef struct {
+  const void *buffer;
+  size_t length;
+  mrb_ccontext *context;
+  const char *source_path;
+} orb_irep_load;
+
+static mrb_value
+load_orb_irep_body(mrb_state *mrb, void *data)
+{
+  orb_irep_load *load = (orb_irep_load*)data;
+  mrb_ccontext context = *load->context;
+  context.no_exec = TRUE;
+  mrb_value value = mrb_load_irep_buf_cxt(mrb, load->buffer, load->length, &context);
+  if (!mrb_proc_p(value)) return value;
+  struct RProc *proc = mrb_proc_ptr(value);
+  oruby_relocate_orb_proc(mrb, proc, load->source_path, context.filename);
+  return load->context->no_exec ? value : mrb_load_proc(mrb, proc);
+}
+
+int
+oruby_load_orb_irep(mrb_state *mrb, const void *buffer, size_t length,
+                   mrb_ccontext *context, const char *source_path, mrb_value *result)
+{
+  orb_irep_load load = {buffer, length, context, source_path};
+  return _go_mrb_protect(mrb, load_orb_irep_body, &load, result);
+}
+
 // Go-C-Go proxy callback functions
 // ret values are allocated on C side
 

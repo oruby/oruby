@@ -488,7 +488,16 @@ func packStdlib(builder *oruby.OrbBuilder, pack func(inPath, vpath string) error
 		if rel == "." {
 			return nil
 		}
-		top := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
+		rel = filepath.ToSlash(rel)
+		// Gems such as rqrcode_core use Gem::Deprecate with the bundled
+		// RubyGems substitute too.
+		if rel == "rubygems/deprecate.rb" {
+			return pack(p, "stdlib/"+rel)
+		}
+		if rel == "rubygems" {
+			return nil
+		}
+		top := strings.SplitN(rel, "/", 2)[0]
 		if skip[top] {
 			if d.IsDir() {
 				return filepath.SkipDir
@@ -498,6 +507,6 @@ func packStdlib(builder *oruby.OrbBuilder, pack func(inPath, vpath string) error
 		if d.IsDir() {
 			return nil
 		}
-		return pack(p, "stdlib/"+filepath.ToSlash(rel))
+		return pack(p, "stdlib/"+rel)
 	})
 }

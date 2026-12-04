@@ -1093,14 +1093,12 @@ func packGemfileGemsWithPolicy(
 	projectBinDir := filepath.Join(projectRoot, "bin")
 	projectLibDir := filepath.Join(projectRoot, "lib")
 
-	if pol != nil && pol.Pure {
-		for _, spec := range goExts {
-			if !spec.ExtOnly && spec.Version != "" {
-				// The Go replacement has no Ruby lib tree to pack. Its
-				// version still participates in Bundler's gem activation.
-				if err := builder.AddDir("gems/"+spec.Gem+"-"+spec.Version+"/lib", true); err != nil {
-					return nil, err
-				}
+	for _, spec := range goExts {
+		if !spec.ExtOnly && spec.Version != "" {
+			// The Go replacement has no Ruby lib tree to pack. Its
+			// version still participates in Bundler's gem activation.
+			if err := builder.AddDir("gems/"+spec.Gem+"-"+spec.Version+"/lib", true); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -1183,14 +1181,11 @@ func packGemfileGemsWithPolicy(
 	if err := builder.AddDir("lib", true); err != nil {
 		return nil, err
 	}
-	supportDir := "lib"
-	if pol != nil && pol.Pure {
-		// Rails can eager load the project's lib directory with Zeitwerk.
-		// Keep runtime support files outside that application namespace.
-		supportDir = ".oruby/stdlib"
-		if err := builder.AddDir(supportDir, true); err != nil {
-			return nil, err
-		}
+	// Rails can eager load the project's lib directory with Zeitwerk.
+	// Keep generated runtime support files outside that application namespace.
+	const supportDir = oruby.OrbSupportDir
+	if err := builder.AddDir(supportDir, true); err != nil {
+		return nil, err
 	}
 	bundlerSrc := generateBundlerSetupSource(entries)
 	packVirtualRuby := func(feature string, src []byte) error {
@@ -1239,12 +1234,22 @@ func packGemfileGemsWithPolicy(
 		}); err != nil {
 			return nil, err
 		}
-		if err := packVirtualRuby("rubygems.rb", []byte("require \"bundler/setup\" unless defined?(Gem::Specification)\n")); err != nil {
-			return nil, err
-		}
 		bundlerSrc = append(bundlerSrc, []byte("\nrequire \"rubygems/deprecate\" unless defined?(Gem::Deprecate)\n")...)
+	} else {
+		bundlerSrc = append(bundlerSrc, []byte(`
+unless defined?(Gem::Deprecate)
+  begin
+    require "rubygems/deprecate"
+  rescue LoadError
+    # A standalone ORB may be used without the installed RubyGems libraries.
+  end
+end
+`)...)
 	}
 
+	if err := packVirtualRuby("rubygems.rb", []byte("require \"bundler/setup\" unless defined?(Gem::Specification)\n")); err != nil {
+		return nil, err
+	}
 	if err := packVirtualRuby("bundler/setup.rb", bundlerSrc); err != nil {
 		return nil, err
 	}

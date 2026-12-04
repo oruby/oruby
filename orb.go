@@ -52,6 +52,9 @@ const (
 	OrbHdrDebugInfo uint16 = C.ORB_HDR_DEBUG_INFO
 )
 
+// OrbSupportDir holds generated runtime support outside the application lib directory.
+const OrbSupportDir = ".oruby/stdlib"
+
 // OrbHeader represents the 32-byte fixed header of an .orb file.
 type OrbHeader struct {
 	Magic         [4]byte
@@ -789,8 +792,12 @@ func (mrb *MrbState) MountOrb(orb *OrbFile) (*OrbFile, error) {
 				existing[mrb.String(ev)] = true
 			}
 		}
+		support := cp.MountRoot + "/" + OrbSupportDir
+		var hasSupport bool
 		for _, vp := range cp.VirtualLoadPaths() {
-			if !existing[vp] {
+			if vp == support {
+				hasSupport = true
+			} else if !existing[vp] {
 				mrb.AryPush(lpv, mrb.StrNew(vp))
 			}
 		}
@@ -799,6 +806,9 @@ func (mrb *MrbState) MountOrb(orb *OrbFile) (*OrbFile, error) {
 		vlib := cp.MountRoot + "/lib"
 		if existing[vlib] || cp.hasLibDir() {
 			mrb.AryUnshift(lpv, mrb.StrNew(vlib))
+		}
+		if hasSupport && !existing[support] {
+			mrb.AryUnshift(lpv, mrb.StrNew(support))
 		}
 	}
 	return &cp, nil
@@ -1214,7 +1224,7 @@ func (mrb *MrbState) ExecuteOrbEntry(orb *OrbFile, entry *OrbEntry, cxt *MrbCcon
 	data := orb.EntryData(entry)
 	switch entry.Kind {
 	case OrbKindMrb:
-		return mrb.LoadIrepCxt(data, cxt)
+		return mrb.loadOrbIrep(data, cxt, entry.Path)
 	case OrbKindRuby:
 		return mrb.LoadBytesCxt(data, cxt)
 	default:
@@ -1288,7 +1298,7 @@ func (mrb *MrbState) ExecuteOrbEntryWrapped(orb *OrbFile, entry *OrbEntry, mod, 
 	data := orb.EntryData(entry)
 	switch entry.Kind {
 	case OrbKindMrb:
-		return mrb.LoadIrepBytesWrapped(data, cxt, mrb.ClassPtr(mod), self)
+		return mrb.loadIrepBytesWrapped(data, cxt, mrb.ClassPtr(mod), self, entry.Path)
 	case OrbKindRuby:
 		return mrb.LoadBytesWrapped(data, cxt, mrb.ClassPtr(mod), self)
 	default:

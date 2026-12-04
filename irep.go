@@ -213,6 +213,21 @@ func (mrb *MrbState) LoadIrepCxt(buffer []byte, context *MrbCcontext) (Value, er
 	return mrb.protectedResult(v, status)
 }
 
+func (mrb *MrbState) loadOrbIrep(buffer []byte, context *MrbCcontext, sourcePath string) (Value, error) {
+	if rite, ok := ExtractRiteBinary(buffer); ok {
+		buffer = rite
+	}
+	if len(buffer) == 0 {
+		return mrb.LoadIrepCxt(buffer, context)
+	}
+	source := C.CString(sourcePath)
+	defer C.free(unsafe.Pointer(source))
+	var result C.mrb_value
+	status := C.oruby_load_orb_irep(mrb.p, unsafe.Pointer(&buffer[0]), C.size_t(len(buffer)), context.p, source, &result)
+	runtime.KeepAlive(buffer)
+	return mrb.protectedResult(Value{result}, status)
+}
+
 // LoadStaticIrepCxt loads compiled bytecode directly from static/immortal
 // memory (such as //go:embed slices) without copying into the mruby heap.
 func (mrb *MrbState) LoadStaticIrepCxt(buffer []byte, context *MrbCcontext) (Value, error) {

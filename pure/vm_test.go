@@ -1599,6 +1599,23 @@ s3 = +"hello"
 r3 = s3.delete!("l")
 p [r1, s1, r2, s2, r3, s3]
 `, "[\"ab\", \"ab\", nil, \"abc\", \"heo\", \"heo\"]\n"},
+	{"string-setbyte", `
+s = +"abc"
+r = [s.setbyte(1, 66), s.setbyte(-1, 67), s]
+begin
+  s.setbyte(3, 68)
+rescue IndexError => e
+  r << e.class
+end
+p r
+`, "[66, 67, \"aBC\", IndexError]\n"},
+	{"interpolated-string-source-encoding", `
+ascii = +"abc"
+unicode = +"é"
+binary = Encoding::BINARY
+p [Kernel.__oruby_dstr_enc(ascii, binary).equal?(ascii), ascii.encoding.name]
+p [Kernel.__oruby_dstr_enc(unicode, binary).equal?(unicode), unicode.encoding.name]
+`, "[true, \"ASCII-8BIT\"]\n[true, \"UTF-8\"]\n"},
 }
 
 func TestRunPrograms(t *testing.T) {

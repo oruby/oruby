@@ -592,23 +592,32 @@ func (mrb *MrbState) LoadBytesWrapped(buf []byte, context *MrbCcontext, klass RC
 	if err != nil {
 		return mrb.NilValue(), err
 	}
-	return mrb.loadWrapped(buf, context, klass, self, false)
+	return mrb.loadWrapped(buf, context, klass, self, false, "")
 }
 
 // LoadIrepBytesWrapped runs bytecode with self in klass's scope.
 func (mrb *MrbState) LoadIrepBytesWrapped(buf []byte, context *MrbCcontext, klass RClass, self MrbValue) (Value, error) {
+	return mrb.loadIrepBytesWrapped(buf, context, klass, self, "")
+}
+
+func (mrb *MrbState) loadIrepBytesWrapped(buf []byte, context *MrbCcontext, klass RClass, self MrbValue, orbPath string) (Value, error) {
 	if len(buf) == 0 {
 		return nilValue, errors.New("empty bytecode")
 	}
 	if rite, ok := ExtractRiteBinary(buf); ok {
 		buf = rite
 	}
-	return mrb.loadWrapped(buf, context, klass, self, true)
+	return mrb.loadWrapped(buf, context, klass, self, true, orbPath)
 }
 
-func (mrb *MrbState) loadWrapped(buf []byte, context *MrbCcontext, klass RClass, self MrbValue, bytecode bool) (Value, error) {
+func (mrb *MrbState) loadWrapped(buf []byte, context *MrbCcontext, klass RClass, self MrbValue, bytecode bool, orbPath string) (Value, error) {
 	var result C.mrb_value
-	status := C._mrb_load_wrapped(mrb.p, (*C.char)(unsafe.Pointer(unsafe.SliceData(buf))), C.size_t(len(buf)), context.p, klass.p, self.Value().v, iifmb(bytecode), &result)
+	var source *C.char
+	if orbPath != "" {
+		source = C.CString(orbPath)
+		defer C.free(unsafe.Pointer(source))
+	}
+	status := C._mrb_load_wrapped(mrb.p, (*C.char)(unsafe.Pointer(unsafe.SliceData(buf))), C.size_t(len(buf)), context.p, klass.p, self.Value().v, iifmb(bytecode), source, &result)
 	runtime.KeepAlive(buf)
 	return mrb.protectedResult(Value{result}, status)
 }

@@ -1469,11 +1469,14 @@ func (mrb *MrbState) AotStrFromLocal(b []byte, ascii bool) Value { return mrb.St
 // AotIntToS is Integer#to_s of an Integer payload.
 func (mrb *MrbState) AotIntToS(n int64) Value { return mrb.StrNew(strconv.FormatInt(n, 10)) }
 
-// AotStrLen is String#length for valid UTF-8.
+// AotStrLen is String#length for binary or valid UTF-8 strings.
 func (mrb *MrbState) AotStrLen(s Value) (int64, bool) {
 	b, ok := mrb.AotStringBytes(s)
 	if !ok {
 		return 0, false
+	}
+	if StrBinary(s) {
+		return int64(len(b)), true
 	}
 	return AotLocalStrSize(b)
 }

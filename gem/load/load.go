@@ -1087,8 +1087,10 @@ func upstreamLib(mrb *oruby.MrbState, feature string) string {
 	}
 	if mrb != nil && len(mrb.MountedOrbs()) > 0 {
 		for _, orb := range mrb.MountedOrbs() {
-			if e, ok := orb.Lookup("lib/" + name); ok && (e.Kind == oruby.OrbKindMrb || e.Kind == oruby.OrbKindRuby) {
-				return orb.VirtualPath(e)
+			for _, dir := range []string{oruby.OrbSupportDir + "/", "lib/"} {
+				if e, ok := orb.Lookup(dir + name); ok && (e.Kind == oruby.OrbKindMrb || e.Kind == oruby.OrbKindRuby) {
+					return orb.VirtualPath(e)
+				}
 			}
 		}
 	}

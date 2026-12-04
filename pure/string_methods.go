@@ -864,6 +864,29 @@ func (mrb *MrbState) initString() {
 		}
 		return IntValue(int64(b[i]))
 	}, ArgsReq(1))
+	mrb.DefineMethodV(sc, "setbyte", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		args := mrb.GetArgs()
+		if !args[0].IsInt() {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
+		}
+		if !args[1].IsInt() {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[1]))
+		}
+		orig := int(args[0].Int64())
+		b := self.str().b
+		i := orig
+		if i < 0 {
+			i += len(b)
+		}
+		if i < 0 || i >= len(b) {
+			return mrb.Raisef(mrb.indexError, "index %d out of string", orig)
+		}
+		b[i] = byte(args[1].Int64() & 0xff)
+		return args[1]
+	}, ArgsReq(2))
 	mrb.DefineMethodV(sc, "byteslice", strByteslice, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "replace", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {

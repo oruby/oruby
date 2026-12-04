@@ -16,6 +16,15 @@ import (
 
 func (mrb *MrbState) initKernel() {
 	k := mrb.kernelModule
+	k.DefineClassMethodV("__oruby_dstr_enc", func(mrb *MrbState, self Value) Value {
+		value, encoding := mrb.GetArgs2()
+		if value.IsString() && bytes.IndexFunc(value.Bytes(), func(r rune) bool { return r >= 128 }) == -1 {
+			if _, err := mrb.Funcall(value, "force_encoding", encoding); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return value
+	}, ArgsReq(2))
 	mrb.DefineModuleFunctionV(k, "puts", kernelPuts, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "warn", kernelWarn, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "print", kernelPrint, ArgsAny())

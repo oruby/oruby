@@ -84,6 +84,9 @@ func (p RProc) IsNil() bool { return p.p == nil }
 // IsCFunc returns true if proc is native C or Go function
 func (p RProc) IsCFunc() bool { return int(C._MRB_PROC_CFUNC_P(p.p)) != 0 }
 
+// IsAlias reports whether Upper points at the aliased method body.
+func (p RProc) IsAlias() bool { return (C._mrb_rproc_flags(p.p) & C.MRB_PROC_ALIAS) != 0 }
+
 // Strict is strict
 func (p RProc) Strict() bool { return int(C._MRB_PROC_STRICT_P(p.p)) != 0 }
 

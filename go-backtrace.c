@@ -585,23 +585,30 @@ static mrb_value bt_location(mrb_state *mrb, struct RClass *cls, const bt_frame 
   mrb_value label = bt_full_label(mrb, f);
   int32_t line;
   const char *file = bt_file_line(mrb, f, &line);
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__path__),
-                       file ? mrb_str_new_cstr(mrb, file) : mrb_str_new_lit(mrb, "(unknown)"));
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__lineno__), mrb_fixnum_value(line));
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__label__), label);
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__base_label__), bt_base_label(mrb, f));
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__to_s__), bt_string_at(mrb, file, line, label));
-  /* An internal frame is shown at its caller's position. Capture the
-     source path alongside its display name for absolute_path. */
+  mrb_value display = mrb_nil_value();
   mrb_value absolute = mrb_bool_value(!f->eval && file && !bt_internal_file(file));
   if (mrb_test(absolute)) {
     mrb_value paths = mrb_iv_get(mrb, mrb_obj_value(mrb->kernel_module), MRB_SYM(__oruby_source_paths));
     mrb_sym name = mrb_intern_check_cstr(mrb, file);
     if (name && mrb_hash_p(paths)) {
       mrb_value path = mrb_hash_get(mrb, paths, mrb_symbol_value(name));
-      if (mrb_string_p(path)) absolute = path;
+      if (mrb_string_p(path)) {
+        /* Loaders derive their root from Location#path. The compiled
+           relative filename belongs to the mounted archive. */
+        absolute = path;
+        display = path;
+        file = RSTRING_PTR(path);
+      }
     }
   }
+  if (mrb_nil_p(display)) {
+    display = file ? mrb_str_new_cstr(mrb, file) : mrb_str_new_lit(mrb, "(unknown)");
+  }
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__path__), display);
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__lineno__), mrb_fixnum_value(line));
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__label__), label);
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__base_label__), bt_base_label(mrb, f));
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__to_s__), bt_string_at(mrb, file, line, label));
   mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__abs__), absolute);
   /* the instruction the frame was at, for #source_range (go-srcrange.c) */
   if (f->irep) {

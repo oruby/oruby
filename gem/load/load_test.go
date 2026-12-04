@@ -335,7 +335,14 @@ func TestRequireAndLoadOrbBundle(t *testing.T) {
 	_ = b.AddEntry("lib/orb_formatter.rb", oruby.OrbKindMrb, 0, 0644,
 		compileTestRite(t, mrb, "lib/orb_formatter.rb", `module OrbFormatter; def self.tag(s) = "[#{s}]"; end`))
 	_ = b.AddEntry("models/account.rb", oruby.OrbKindMrb, 0, 0644,
-		compileTestRite(t, mrb, "models/account.rb", `require "orb_formatter"; class OrbAccount; def label = OrbFormatter.tag("acct"); end`))
+		compileTestRite(t, mrb, "models/account.rb", `
+require "orb_formatter"
+class OrbAccount
+  def label = OrbFormatter.tag("acct")
+  def source_file = __FILE__
+end
+$orb_account_location = caller_locations(0, 1).first
+`))
 	_ = b.AddEntry("boot.rb", oruby.OrbKindMrb, 0, 0644,
 		compileTestRite(t, mrb, "boot.rb", `require_relative "models/account"; $orb_boot_count = ($orb_boot_count || 0) + 1; $orb_label = OrbAccount.new.label`))
 	b.SetEntrypoint("boot.rb")
@@ -351,13 +358,14 @@ func TestRequireAndLoadOrbBundle(t *testing.T) {
 	  r2 = require ` + orbArg + `
 	  r3 = require "orb_formatter"
 	  l1 = load ` + orbArg + `
-	  [r1, r2, r3, l1, $orb_boot_count, $orb_label]
+	  [r1, r2, r3, l1, $orb_boot_count, $orb_label, $orb_account_location.path,
+	   $orb_account_location.absolute_path, OrbAccount.new.source_file]
 	`
 	got, err := mrb.Eval(code)
 	if err != nil {
 		t.Fatalf("Eval failed: %v", err)
 	}
-	want := `[true, false, false, true, 2, "[acct]"]`
+	want := `[true, false, false, true, 2, "[acct]", "/@orb/0/models/account.rb", "/@orb/0/models/account.rb", "/@orb/0/models/account.rb"]`
 	if s := mrb.String(mrb.Call(got, "inspect")); s != want {
 		t.Fatalf("got %s, want %s", s, want)
 	}

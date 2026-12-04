@@ -660,7 +660,9 @@ static void _mrb_clone_unfreeze(mrb_value v) {
 // Kernel#load(file, wrap): the code compiles with the wrap module as its
 // target class (methods, constants, class bodies) and runs with self (a
 // copy of main extended with it)
-typedef struct { const char *source; size_t length; mrb_ccontext *context; struct RClass *klass; mrb_value self; mrb_bool bytecode; } _go_mrb_load_wrap_data;
+typedef struct { const char *source; size_t length; mrb_ccontext *context; struct RClass *klass; mrb_value self; mrb_bool bytecode; const char *orb_path; } _go_mrb_load_wrap_data;
+
+void oruby_relocate_orb_proc(mrb_state *mrb, struct RProc *proc, const char *source, const char *path);
 
 static mrb_value
 _go_mrb_load_wrap_body(mrb_state *mrb, void *data) {
@@ -671,6 +673,7 @@ _go_mrb_load_wrap_body(mrb_state *mrb, void *data) {
     mrb_load_nstring_cxt(mrb, w->source, w->length, w->context);
   if (!mrb_proc_p(pv)) return pv; /* a syntax error: mrb->exc */
   struct RProc *proc = mrb_proc_ptr(pv);
+  if (w->orb_path) oruby_relocate_orb_proc(mrb, proc, w->orb_path, w->context->filename);
   struct RProc *root = mrb_proc_new(mrb, NULL);
   root->upper = NULL;
   MRB_PROC_SET_TARGET_CLASS(root, mrb->object_class);
@@ -682,8 +685,8 @@ _go_mrb_load_wrap_body(mrb_state *mrb, void *data) {
 }
 
 static int
-_mrb_load_wrapped(mrb_state *mrb, const char *source, size_t length, mrb_ccontext *context, struct RClass *klass, mrb_value self, mrb_bool bytecode, mrb_value *result) {
-  _go_mrb_load_wrap_data w = { source, length, context, klass, self, bytecode };
+_mrb_load_wrapped(mrb_state *mrb, const char *source, size_t length, mrb_ccontext *context, struct RClass *klass, mrb_value self, mrb_bool bytecode, const char *orb_path, mrb_value *result) {
+  _go_mrb_load_wrap_data w = { source, length, context, klass, self, bytecode, orb_path };
   return _go_mrb_protect(mrb, _go_mrb_load_wrap_body, &w, result);
 }
 
@@ -722,6 +725,9 @@ _mrb_load_irep_buf_cxt(mrb_state *mrb, const void *buffer, size_t length, mrb_cc
   _go_mrb_load_irep_data load = { buffer, length, context };
   return _go_mrb_protect(mrb, _go_mrb_load_irep_body, &load, result);
 }
+
+int oruby_load_orb_irep(mrb_state *mrb, const void *buffer, size_t length,
+                        mrb_ccontext *context, const char *source_path, mrb_value *result);
 
 static mrb_value
 _go_mrb_load_static_irep_body(mrb_state *mrb, void *data) {
