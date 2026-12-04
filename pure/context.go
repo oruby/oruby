@@ -62,6 +62,9 @@ type Context struct {
 	fib        *RFiber
 	thread     *rubyThread
 	catchDepth int
+	hashEql    []hashEqlPair
+	hashing    []*RHash
+	hashCycle  bool
 }
 
 func newContext() *Context {

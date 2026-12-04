@@ -11,6 +11,50 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	{"structural-hash-keys", `
+a = {name: "book", count: 1}
+b = {count: 1, name: "book"}
+c = {name: "book", count: 1.0}
+p [a.eql?(b), a.hash == b.hash, a.eql?(c), a.eql?([])]
+h = {a => :first}
+p [h[b], h[c]]
+h[b] = :updated
+p [h.size, h[a]]
+
+x, y = {}, {}
+x[:self], y[:self] = x, y
+p [x.eql?(y), x.hash == y.hash, {x => :cycle}[y]]
+y[:extra] = true
+p x.eql?(y)
+
+class CustomEqualityHash < Hash; end
+a = CustomEqualityHash.new
+b = CustomEqualityHash.new
+a[:a] = b[:a] = 1
+h = {a => :first}
+p h[b]
+class CustomEqualityHash
+  def eql?(other) = false
+end
+p [h[a], h[b]]
+
+class CollidingHash < Hash
+  def hash = 7
+end
+a, b, c = CollidingHash.new, CollidingHash.new, CollidingHash.new
+a[:n], b[:n], c[:n] = 1, 2, 1
+h = {a => :first, b => :second}
+p [h.size, h[c], h[b]]
+
+class NestedEquality
+  def eql?(other) = raise("custom equality")
+end
+begin
+  {a: NestedEquality.new}.eql?({a: NestedEquality.new})
+rescue RuntimeError => e
+  p e.message
+end
+`, "[true, true, false, false]\n[:first, nil]\n[1, :updated]\n[true, true, :cycle]\nfalse\n:first\n[:first, nil]\n[2, :first, :second]\n\"custom equality\"\n"},
 	// fused local arithmetic (code.go): MOVE+ADDI/SUBI, MOVE+ADD/SUB,
 	// MOVE+MOVE+compare+jump, ADDILV/SUBILV+JMP, each on Integers, at the
 	// overflow boundary, and with Float/String/Array operands (fallbacks)

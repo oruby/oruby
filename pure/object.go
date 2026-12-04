@@ -187,10 +187,26 @@ func (mrb *MrbState) eql(a, b Value) bool {
 	case MrbTTFloat:
 		return a.Float() == b.Float()
 	}
-	if v, err := mrb.Funcall(a, "eql?", b); err == nil {
-		return v.Truthy()
+	equal, err := mrb.callEql(a, b)
+	return err == nil && equal
+}
+
+// callEql performs Ruby equality, skipping the call frame only after lookup
+// identifies a builtin we can call directly.
+func (mrb *MrbState) callEql(a, b Value) (bool, error) {
+	if a.Identical(b) {
+		return true, nil
 	}
-	return false
+	mid := mrb.sym.eqlP
+	m, owner := mrb.FindMethod(mrb.ClassOf(a), mid)
+	switch m.special {
+	case methodIdentityEql:
+		return false, nil
+	case methodHashEql:
+		return mrb.hashEql(a, b)
+	}
+	v, err := mrb.callFoundMethod(a, mid, m, owner, []Value{b}, nil)
+	return v.Truthy(), err
 }
 
 // convertType calls method to convert v to type tt (mrb_convert_type).

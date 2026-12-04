@@ -57,6 +57,10 @@ type hashEntry struct {
 	k, v Value
 }
 
+type hashEqlPair struct {
+	left, right *RHash
+}
+
 // Hash key kinds (RHash.kind).
 const (
 	hashEmpty uint8 = iota
@@ -152,12 +156,84 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 		return hashKey{tt: MrbTTArray, s: string(sb)}, true
 	}
 	// objects with a user #hash
-	if m, owner := mrb.FindMethod(mrb.ClassOf(k), mrb.sym.hash); m.Defined() && m.rubyCode() && realOwner(owner) != mrb.kernelModule {
-		if v, err := mrb.Funcall(k, "hash"); err == nil && v.IsInt() {
+	mid := mrb.sym.hash
+	m, owner := mrb.FindMethod(mrb.ClassOf(k), mid)
+	if m.special == methodHashDigest {
+		if n, err := mrb.hashDigest(k.hash()); err == nil {
+			return hashKey{tt: MrbTTObject, n: uint64(n), s: "#"}, false
+		}
+	} else if m.Defined() && (m.rubyCode() || k.Type() == MrbTTHash) && realOwner(owner) != mrb.kernelModule {
+		if v, err := mrb.callFoundMethod(k, mid, m, owner, nil, nil); err == nil && v.IsInt() {
 			return hashKey{tt: MrbTTObject, n: v.n, s: "#"}, false
 		}
 	}
 	return hashKey{tt: MrbTTObject, p: k.p}, true
+}
+
+func (mrb *MrbState) hashDigest(h *RHash) (int64, error) {
+	c := mrb.c
+	for _, active := range c.hashing {
+		if h == active {
+			c.hashCycle = true
+			return 0, nil
+		}
+	}
+	n := len(c.hashing)
+	c.hashing = append(c.hashing, h)
+	defer func() {
+		c.hashing[n] = nil
+		c.hashing = c.hashing[:n]
+		if n == 0 {
+			c.hashCycle = false
+		}
+	}()
+	digest := uint64(h.nlive)
+	for i := 0; i < len(h.ents); i++ {
+		e := h.ents[i]
+		if e.k.IsUndef() {
+			continue
+		}
+		key, err := mrb.hashMemberDigest(e.k)
+		if err != nil {
+			return 0, err
+		}
+		value, err := mrb.hashMemberDigest(e.v)
+		if err != nil {
+			return 0, err
+		}
+		// Keep the same entry mix as the core extension's Hash#hash.
+		digest += key ^ (value * 31)
+	}
+	if c.hashCycle {
+		return 0, nil
+	}
+	return int64(digest & 0x3fffffff), nil
+}
+
+func (mrb *MrbState) hashMemberDigest(v Value) (uint64, error) {
+	mid := mrb.sym.hash
+	m, owner := mrb.FindMethod(mrb.ClassOf(v), mid)
+	if m.special == methodHashDigest {
+		n, err := mrb.hashDigest(v.hash())
+		return uint64(n), err
+	}
+	result, err := mrb.callFoundMethod(v, mid, m, owner, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	result, err = mrb.convertType(result, MrbTTInteger, "Integer", "to_int")
+	if err != nil {
+		return 0, err
+	}
+	if result.Type() == MrbTTBigInt {
+		n := result.bigint().b
+		bits := n.Uint64()
+		if n.Sign() < 0 {
+			bits = -bits
+		}
+		return bits, nil
+	}
+	return result.n, nil
 }
 
 func unsafeBytes(n uint64) []byte {
@@ -249,6 +325,71 @@ func (h *RHash) get(mrb *MrbState, k Value) (Value, bool) {
 		return h.ents[i].v, true
 	}
 	return nilValue, false
+}
+
+func (mrb *MrbState) hashEql(a, b Value) (bool, error) {
+	if a.Identical(b) {
+		return true, nil
+	}
+	if a.Type() != MrbTTHash || b.Type() != MrbTTHash {
+		return false, nil
+	}
+	left, right := a.hash(), b.hash()
+	if left.nlive != right.nlive {
+		return false, nil
+	}
+	if left.nlive == 0 {
+		return true, nil
+	}
+	byIdentity := false
+	if left.iv != nil || right.iv != nil {
+		mode := mrb.Intern("@__cbi")
+		byIdentity = mrb.IVGet(a, mode).Truthy()
+		if byIdentity != mrb.IVGet(b, mode).Truthy() {
+			return false, nil
+		}
+	}
+
+	// Recursive pairs are equal until another entry proves otherwise. Keep
+	// the active pairs on the current fiber so Ruby callbacks can reenter.
+	c := mrb.c
+	pair := hashEqlPair{left, right}
+	for _, active := range c.hashEql {
+		if pair == active {
+			return true, nil
+		}
+	}
+	n := len(c.hashEql)
+	c.hashEql = append(c.hashEql, pair)
+	defer func() {
+		c.hashEql[n] = hashEqlPair{}
+		c.hashEql = c.hashEql[:n]
+	}()
+	for i := 0; i < len(left.ents); i++ {
+		e := left.ents[i]
+		if e.k.IsUndef() {
+			continue
+		}
+		var v Value
+		var ok bool
+		if byIdentity {
+			for _, entry := range right.ents {
+				if e.k.Identical(entry.k) {
+					v, ok = entry.v, true
+					break
+				}
+			}
+		} else {
+			v, ok = right.get(mrb, e.k)
+		}
+		if !ok {
+			return false, nil
+		}
+		if equal, err := mrb.callEql(e.v, v); err != nil || !equal {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // hashKeyCopy is the key a Hash stores for k: an unfrozen String is copied

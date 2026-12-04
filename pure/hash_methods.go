@@ -628,6 +628,8 @@ func (mrb *MrbState) initHash() {
 	}
 	mrb.DefineMethodV(hc, "inspect", inspect, ArgsNone())
 	mrb.DefineMethodV(hc, "to_s", inspect, ArgsNone())
+	mrb.DefineMethodRaw(hc, mrb.sym.eqlP, Method{Func: hashEqlMethod, Aspec: ArgsReq(1), special: methodHashEql})
+	mrb.DefineMethodRaw(hc, mrb.sym.hash, Method{Func: hashDigestMethod, Aspec: ArgsNone(), special: methodHashDigest})
 	mrb.DefineMethodV(hc, "==", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTHash || o.hash().size() != self.hash().size() {
@@ -649,4 +651,20 @@ func (mrb *MrbState) initHash() {
 		})
 		return BoolValue(eq)
 	}, ArgsReq(1))
+}
+
+func hashEqlMethod(mrb *MrbState, self Value) Value {
+	equal, err := mrb.hashEql(self, mrb.GetArgsFirst())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return BoolValue(equal)
+}
+
+func hashDigestMethod(mrb *MrbState, self Value) Value {
+	digest, err := mrb.hashDigest(self.hash())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return IntValue(digest)
 }

@@ -52,13 +52,22 @@ const (
 	methodStrUminus           // String#-@ (a frozen literal is cached per site: opFString)
 	methodInitCopyNop         // a built-in initialize_copy: nothing left for dup (objDup) to do
 	methodConstAddedNop       // Module#const_added: no hook to call (constAdded)
+	methodIdentityEql         // Kernel#eql? compares object identity
+	methodHashEql             // Hash#eql? compares entries
+	methodHashDigest          // Hash#hash hashes entries
 )
 
 // frameless reports whether m is a Go method a call site may run without a
-// frame: a plain one (Array#<< and String#-@ are marked only so compiled
-// code and opFString can recognise them; for everyone else they are plain).
+// frame, including builtins marked for direct calls by other runtime paths.
 func (m Method) frameless() bool {
-	return m.Func != nil && !m.needsFrame && (m.special == methodPlain || m.special == methodAryPush || m.special == methodStrUminus)
+	if m.Func == nil || m.needsFrame {
+		return false
+	}
+	switch m.special {
+	case methodPlain, methodAryPush, methodStrUminus, methodIdentityEql, methodHashEql, methodHashDigest:
+		return true
+	}
+	return false
 }
 
 // rubyCode reports whether m was written in Ruby: bytecode, a block, or

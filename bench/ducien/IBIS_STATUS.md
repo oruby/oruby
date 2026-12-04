@@ -96,3 +96,29 @@ The performance baseline continues to use the existing production Ibis build.
   ```
 - **Run Ibis:** From `/tmp/ducien-ibis-dev/app` with `RAILS_ENV=production RAILS_WITHOUT_SSL=1 RAILS_LOG_LEVEL=warn RAILS_MAX_THREADS=1 SECRET_KEY_BASE_DUMMY=1 AWS_EC2_METADATA_DISABLED=true AWS_REGION=us-east-1 B2_REGION=us-east-1 B2_ENDPOINT=127.0.0.1:9 B2_ACCESS_KEY_ID=local-benchmark B2_SECRET_ACCESS_KEY=local-benchmark B2_BUCKET=bench-only PORT=45482 ORUBY_EVAL_COMPILER=/tmp/ducien-ibis-dev/orubyc`.
 - **Compare** using `bench/ducien/puma.rb` (port `45481`, `RUBY_YJIT_ENABLE=1`) and `python3 bench/ducien/bench.py 45481 45482`. Add `--path /en/privacy --host ducien.com --mask-csrf --warmup 30 --samples 200` for the ERB page.
+
+## Structural Hash comparison in the pure runtime
+
+Pure now supplies structural `Hash#eql?` and `Hash#hash`. Mixed-key
+comparisons use the direct path when method lookup resolves to the
+builtin identity or structural comparison. Custom `eql?` methods and
+later redefinitions go through Ruby dispatch. The focused Ruby fixture
+matched MRI for order-independent hashing, recursive Hashes, colliding
+custom hashes, exceptions from nested equality, and redefinitions.
+
+The Linux ARM64 A/B build kept the explicit-receiver `defined?` helper
+in both binaries. Each process warmed up with 100 requests per route,
+followed by three rounds of 300 sequential keep-alive requests. Both
+routes returned HTTP 200 and byte-identical HTML after masking CSRF
+tokens.
+
+| Route | Baseline p50 | Updated p50 | Baseline p95 | Updated p95 | Baseline req/s | Updated req/s |
+|---|---:|---:|---:|---:|---:|---:|
+| `/en/privacy` | 4.19 ms | 3.26 ms | 4.70 ms | 3.74 ms | 231 | 293 |
+| `/en/about` | 6.60 ms | 3.27 ms | 7.81 ms | 3.74 ms | 142 | 292 |
+
+A repeat on the same processes reversed the test order. Updated medians
+stayed at 3.28 ms for privacy and 3.25 ms for about. Baseline medians
+rose to 8.22 ms and 10.47 ms. The table reports the first run because
+the size of the difference varied with time in the same processes.
+The benchmark logs are under `/tmp/ducien-ibis-hash`.
