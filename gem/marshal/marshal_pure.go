@@ -4,6 +4,10 @@ package marshal
 
 import rt "github.com/oruby/oruby/rt"
 
+func loadedString(mrb *rt.MrbState, data []byte) rt.Value {
+	return mrb.StrNewOwned(data)
+}
+
 func initMarshalRuby(mrb *rt.MrbState, mod rt.RClass) {
 	loadFn := func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		args := mrb.GetArgs().Slice()

@@ -4,6 +4,10 @@ package marshal
 
 import rt "github.com/oruby/oruby/rt"
 
+func loadedString(mrb *rt.MrbState, data []byte) rt.Value {
+	return mrb.BytesValue(data)
+}
+
 func initMarshalRuby(mrb *rt.MrbState, _ rt.RClass) {
 	if _, err := mrb.Eval(marshalRuby); err != nil {
 		panic(err)

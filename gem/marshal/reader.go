@@ -60,6 +60,7 @@ type reader struct {
 	nodes   int
 	depth   int
 	read    int64
+	scratch [8]byte  // reused by header, tag, and integer reads
 	proc    rt.Value // Marshal.load(src, proc)
 	freeze  bool     // Marshal.load(src, freeze: true)
 }
@@ -75,8 +76,8 @@ func loadValueWith(mrb *rt.MrbState, source byteSource, proc rt.Value, freeze, f
 	}
 	r := &reader{mrb: mrb, source: source, fromIO: fromIO, proc: proc, freeze: freeze,
 		partial: make(map[uintptr]bool)}
-	var header [2]byte
-	if err := r.full(header[:]); err != nil {
+	header := r.scratch[:2]
+	if err := r.full(header); err != nil {
 		return rt.Nil, err
 	}
 	if header[0] != 4 || header[1] > 8 {
@@ -111,9 +112,8 @@ func (r *reader) full(data []byte) error {
 }
 
 func (r *reader) byte1() (byte, error) {
-	var b [1]byte
-	err := r.full(b[:])
-	return b[0], err
+	err := r.full(r.scratch[:1])
+	return r.scratch[0], err
 }
 
 // long is MRI's r_long
@@ -136,16 +136,18 @@ func (r *reader) long() (int64, error) {
 	if negative {
 		length = -length
 	}
-	var data [8]byte
+	data := r.scratch[:]
+	fill := byte(0)
 	if negative {
-		for i := range data {
-			data[i] = 0xff
-		}
+		fill = 0xff
+	}
+	for i := range data {
+		data[i] = fill
 	}
 	if err := r.full(data[:length]); err != nil {
 		return 0, err
 	}
-	return int64(binary.LittleEndian.Uint64(data[:])), nil
+	return int64(binary.LittleEndian.Uint64(data)), nil
 }
 
 func (r *reader) count() (int, error) {
@@ -463,7 +465,8 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]rt.Value, tag byte
 		if err != nil {
 			return rt.Nil, err
 		}
-		s := mrb.BytesValue(data)
+		// bytes returned a private buffer that the loaded String can own.
+		s := loadedString(mrb, data)
 		if _, err := rt.Funcall(mrb, s, "force_encoding", "ASCII-8BIT"); err != nil {
 			return rt.Nil, err
 		}

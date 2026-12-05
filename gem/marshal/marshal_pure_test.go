@@ -3,12 +3,44 @@
 package marshal_test
 
 import (
+	"bytes"
 	"testing"
 
 	_ "github.com/oruby/oruby/gem/marshal"
 	_ "github.com/oruby/oruby/gem/regexp"
 	"github.com/oruby/oruby/pure"
 )
+
+func TestMarshalLoadedStringsOwnTheirBytes(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	marshal := mrb.ModuleGet("Marshal").Value()
+	value := mrb.AryNewFromValues(
+		mrb.StrNew("first"), mrb.StrNew("second"),
+		pure.IntValue(-65536), pure.IntValue(128), pure.IntValue(65536),
+	)
+	dumped, err := mrb.Funcall(marshal, "dump", value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := bytes.Clone(dumped.Bytes())
+	loaded, err := mrb.Funcall(marshal, "load", dumped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := loaded.Array()
+	if len(items) != 5 || items[2].Int() != -65536 || items[3].Int() != 128 || items[4].Int() != 65536 {
+		t.Fatalf("incorrect decoded values: %v", items)
+	}
+	items[0].Bytes()[0] = 'F'
+	if items[1].String() != "second" || !bytes.Equal(dumped.Bytes(), before) {
+		t.Fatal("editing one loaded string changed another string or the serialized input")
+	}
+	clear(dumped.Bytes())
+	if items[0].String() != "First" || items[1].String() != "second" {
+		t.Fatal("editing the serialized input changed the decoded strings")
+	}
+}
 
 func TestMarshalPure(t *testing.T) {
 	mrb := pure.Open()

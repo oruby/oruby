@@ -122,3 +122,91 @@ stayed at 3.28 ms for privacy and 3.25 ms for about. Baseline medians
 rose to 8.22 ms and 10.47 ms. The table reports the first run because
 the size of the difference varied with time in the same processes.
 The benchmark logs are under `/tmp/ducien-ibis-hash`.
+
+## Coverage of warmed Ruby basic blocks
+
+The probe recorded decoded instruction counts and the immediate
+caller of each Ruby body on the stack. It grouped instructions into
+basic blocks using the decoded jump and catch targets. Five marked
+requests per route followed 350 warm-up requests. A body label used its
+owner, method name, source location and bytecode shape. About 25 labels
+per request could combine distinct bodies with matching metadata. Go
+send counts cover the generic send path and cached Go sites.
+
+| Coverage estimate | `/en/privacy` | `/en/about` |
+|---|---:|---:|
+| Dispatches per request | 85,482 | 82,641 |
+| Distinct body labels across five requests | 2,254 | 2,212 |
+| Basic blocks executed across five requests | 6,437 | 6,306 |
+| Hottest single body | 2.3% | 1.9% |
+| Hottest 16 bodies, even if disconnected | 17.0% | 15.3% |
+| Hottest 32 bodies, even if disconnected | 24.3% | 22.3% |
+| Best connected candidate found with 16 bodies | 6.1% | 5.4% |
+| Best connected candidate found with 32 bodies | 8.5% | 7.7% |
+
+The connected search used the 100 hottest shared root candidates and a
+budget of up to 8 KiB of raw Ruby bytecode. It scored the root's own
+dispatches and dispatches reached through recorded direct edges among
+the chosen Ruby bodies. The search was greedy. Ruby callbacks reached
+through a Go frame were separate edges, and the reported shares are
+estimates of candidate coverage. The best 32-body candidate began in the
+public-page layout and used 5.1 KiB of raw bytecode before Go generation.
+Counting all calls into those same 32 bodies raised coverage to 11.5%
+and 10.1%. This candidate was below the 20% trial target, so the study
+continued with heap profiles.
+
+I18n's methods and blocks accounted for 12.6% of dispatches on privacy
+and 9.9% on about. The busiest privacy body was `I18n::Base#config`.
+Its most frequent probed sends were `respond_to?`, `Fiber.current`,
+and `!`. Other hot blocks included
+`Concurrent::Collection::NonConcurrentMapBackend#[]`,
+`Rack::Request::Env#get_header`, and the regexp arm of
+`String#blank?`. Both routes returned matching masked HTML.
+
+### Marshal cache-load allocations
+
+Separate differential Go heap profiles each covered 1,200 unmarked warm
+requests at a 16 KiB sampling rate. New Hash wrappers, Array wrappers,
+and growing string buffers led the flat profiles. The initial Ruby-frame
+counters attributed 507 String wrapper constructions per request on
+both routes to `ActiveSupport::Cache::SerializerWithFallback#marshal_load`.
+After the separate encoding and Hash dispatch changes in the benchmark workspace,
+the same counter recorded 240 constructors per route. The counts include
+work inside Go callbacks called from that Ruby frame.
+
+Marshal now reuses eight bytes per reader for the header, object tags,
+and variable-width integers. The pure backend also lets a loaded String
+take ownership of the buffer the reader filled for it. This removes the
+second copy and preserves independent mutable values. The cgo backend
+still copies string bytes into mruby. The regression covers independent
+decoded strings and alternating positive and negative integer widths.
+
+| Route | Estimated bytes/request change | Estimated allocation count/request | Initial p50 | Reversed p50 |
+|---|---:|---:|---:|---:|
+| `/en/privacy` | +0.4% | 12,556 → 12,480 | 2.435 → 2.407 ms | 2.446 → 2.423 ms |
+| `/en/about` | −0.3% | 12,501 → 12,415 | 2.447 → 2.418 ms | 2.483 → 2.440 ms |
+
+Timing used three alternating rounds of 1,000 requests per process and
+route after 300 warm-up requests. Both versions included the existing
+Marshal encoding and Hash dispatch changes. Both servers ran on the
+same two Linux guest CPUs and the load driver used a separate CPU.
+Fresh processes swapped ports and route order in the repeat. Median
+latency fell by 0.9–1.7% across the comparisons. Tail latency varied.
+The sampled allocation count fell by about 76 and 86 objects per request
+while the change in allocated bytes stayed within 0.5%. Both routes
+matched the reference HTML after masking the CSRF token.
+
+The probe, analysis script, heap profiles and timing logs are under
+`/private/tmp/oruby-ibis-linux-profile/hot-blocks`. The cgo-free profiling
+build took 68.2 seconds with one package at a time and two Go threads.
+The isolated baseline build and cached reader rebuild took 66.3 and
+3.4 seconds. The Mac's swap-out counter held steady. The isolated
+results and overlays are in the `isolated` subdirectory.
+
+In the focused benchmark, the pure runtime loaded a 512-entry string
+Hash. Both versions used the existing Marshal encoding and Hash
+dispatch changes. Across five 600 ms samples, the median load time
+fell from 269 to 232 µs (14%), allocated bytes from 312,066 to
+280,464 (10%), and allocations from 13,868 to 5,673 (59%). This
+benchmark isolates decoding and is more allocation-heavy than a
+complete Rails request.
