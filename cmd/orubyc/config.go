@@ -43,6 +43,7 @@ type CompilerConfig struct {
 	NoExtOps            bool     `yaml:"no_ext_ops"`
 	NoOptimize          bool     `yaml:"no_optimize"`
 	NoOrbSource         bool     `yaml:"no_orb_source,omitempty"`
+	OrbSourceKeep       []string `yaml:"orb_source_keep,omitempty"`
 	RBS                 []string `yaml:"rbs"`
 	CheckRBS            bool     `yaml:"check_rbs"`
 	AOTScope            string   `yaml:"aot_scope,omitempty"` // all (default) or app
@@ -568,7 +569,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	var overrideOutput, overrideEntry, overrideTarget, overrideRuntime string
 	var overrideExtMode, overrideAOTScope, overrideIbisProjections, overrideIbisEvals string
 	var overrideAOTVMFiles []string
-	var overrideGoExts, overrideCExts, overrideRBS, overrideIbisSnapshotMethods []string
+	var overrideGoExts, overrideCExts, overrideRBS, overrideIbisSnapshotMethods, overrideOrbSourceKeep []string
 	var overrideIbisSnapshot, overrideIbisSnapshotProfile, overrideIbisTypeFeedback, overrideIbisDir string
 	var overrideIbisSnapshotTop int
 	var overrideCheckRBS bool
@@ -712,6 +713,8 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			overrideNoGems = true
 		case a == "--no-orb-source":
 			overrideNoOrbSource = true
+		case strings.HasPrefix(a, "--orb-source-keep="):
+			overrideOrbSourceKeep = appendCSV(overrideOrbSourceKeep, strings.TrimPrefix(a, "--orb-source-keep="))
 		case a == "-v" || a == "--verbose":
 			verbose = true
 		case !strings.HasPrefix(a, "-"):
@@ -779,6 +782,9 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideNoOrbSource {
 		cfg.Compiler.NoOrbSource = true
+	}
+	if len(overrideOrbSourceKeep) > 0 {
+		cfg.Compiler.OrbSourceKeep = append(cfg.Compiler.OrbSourceKeep, overrideOrbSourceKeep...)
 	}
 	if overrideIbisDir != "" {
 		cfg.Compiler.IbisDir = overrideIbisDir

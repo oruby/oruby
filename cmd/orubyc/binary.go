@@ -394,6 +394,7 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		BoundedOrbAOT:    isIbis && cfg.Compiler.AOTScope == "all",
 		PureSourceFrames: isIbis && cfg.Compiler.AOTScope == "all",
 		NoOrbSource:      cfg.Compiler.NoOrbSource,
+		OrbSourceKeep:    cfg.Compiler.OrbSourceKeep,
 		Progress: func(stage string, _, _ int, item string) {
 			if stage == "vm" {
 				fmt.Fprintf(os.Stderr, "%s build: keeping %s in the ORB (AOT size budget)\n", prog, item)

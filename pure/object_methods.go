@@ -265,11 +265,18 @@ func objID(mrb *MrbState, self Value) Value {
 
 func objSend(mrb *MrbState, self Value) Value {
 	var args []Value
+	var argBuf [8]Value
 	kw := nilValue
 	if mrb.frameless() {
 		args = mrb.fl.args
 	} else if ci := mrb.goFrame(); ci != nil {
-		args = append([]Value(nil), mrb.frameArgs(ci)...)
+		fa := mrb.frameArgs(ci)
+		if len(fa) <= len(argBuf) {
+			copy(argBuf[:], fa)
+			args = argBuf[:len(fa)]
+		} else {
+			args = append([]Value(nil), fa...)
+		}
 		if ci.kw {
 			k := mrb.c.stack[ci.base+mrb.kwIndex(ci)]
 			if k.Type() == MrbTTHash && k.hash().size() > 0 {
@@ -286,7 +293,44 @@ func objSend(mrb *MrbState, self Value) Value {
 	if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 		blk = b.proc()
 	}
-	v, err := mrb.FuncallArgvKw(self, mrb.symArg(args[0]), args[1:], kw, blk)
+	mid := mrb.symArg(args[0])
+	callArgs := args[1:]
+	m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	if m.Defined() {
+		if m.attr != 0 && kw.IsNil() && blk == nil {
+			if len(callArgs) == 0 {
+				var ic ivCache
+				return mrb.getIV(&ic, self, m.attr)
+			}
+			if len(callArgs) == 1 {
+				var ic ivCache
+				if err := mrb.setIV(&ic, self, m.attr, callArgs[0]); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return callArgs[0]
+			}
+		}
+		if m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+			(kw.IsNil() || m.Proc.snapshot.acceptsKw) &&
+			(blk == nil || m.Proc.snapshot.acceptsBlock) &&
+			len(callArgs) >= m.Proc.snapshot.minArity && len(callArgs) <= m.Proc.snapshot.maxArity {
+			if v, ok := m.Proc.snapshot.spec(mrb, m.Proc, self, callArgs, kw, blk); ok {
+				if mrb.exc != nil {
+					return nilValue
+				}
+				return v
+			}
+		}
+		if kw.IsNil() && blk == nil {
+			if v, err, ok := mrb.TryCallGoDirect(self, mid, m, callArgs); ok {
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			}
+		}
+	}
+	v, err := mrb.callFoundMethodKw(self, mid, m, owner, callArgs, kw, blk)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -345,7 +389,7 @@ func objInstanceExec(mrb *MrbState, self Value) Value {
 			tc = sc
 		}
 	}
-	v, err := mrb.CallProcUnder(blk.proc(), self, tc, mrb.GetArgs().Slice())
+	v, err := mrb.CallProcUnder(blk.proc(), self, tc, mrb.positionalArgs())
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

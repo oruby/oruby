@@ -58,6 +58,31 @@ func (mrb *MrbState) constAdded(c *RClass, k MrbSym) {
 type srcLoc struct {
 	file string
 	line int
+	ir   *Irep
+	pc   int
+}
+
+func (mrb *MrbState) rawRubyLocation() (loc srcLoc, ok bool) {
+	c := mrb.c
+	if c == nil {
+		return loc, false
+	}
+	for i := c.ci; i >= 0; i-- {
+		ci := c.cis[i]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		ir := ci.proc.irep
+		pc := ci.pc - 1
+		if cd := mrb.irepCode(ir); cd != nil {
+			pc = cd.byteAddr(pc)
+		}
+		if pc < 0 {
+			pc = 0
+		}
+		return srcLoc{ir: ir, pc: pc}, true
+	}
+	return loc, false
 }
 
 // rubyLocation is the file and line of the innermost Ruby frame (a bundle
@@ -84,15 +109,15 @@ func (mrb *MrbState) rubyLocation() (loc srcLoc, ok bool) {
 		if file == "" {
 			return loc, false
 		}
-		return srcLoc{mrb.orbSourcePath(file), ir.Line(pc)}, true
+		return srcLoc{file: mrb.orbSourcePath(file), line: ir.Line(pc)}, true
 	}
 	return loc, false
 }
 
 // noteConstLocation records where c::k is being set, for
-// const_source_location.
+// const_source_location, without eagerly decoding DBG line tables at boot.
 func (mrb *MrbState) noteConstLocation(c *RClass, k MrbSym) {
-	loc, ok := mrb.rubyLocation()
+	loc, ok := mrb.rawRubyLocation()
 	if !ok {
 		return
 	}
@@ -116,7 +141,16 @@ func (mrb *MrbState) constSourceLocation(c *RClass, k MrbSym, inherit bool) Valu
 			owner = x.c
 		}
 		if loc, ok := mrb.constLocs[owner][k]; ok {
-			return mrb.aryValue([]Value{mrb.StrNew(loc.file), IntValue(int64(loc.line))})
+			file, line := loc.file, loc.line
+			if file == "" && loc.ir != nil {
+				file = loc.ir.Filename(loc.pc)
+				if file == "" {
+					return mrb.aryValue(nil)
+				}
+				file = mrb.orbSourcePath(file)
+				line = loc.ir.Line(loc.pc)
+			}
+			return mrb.aryValue([]Value{mrb.StrNew(file), IntValue(int64(line))})
 		}
 		return mrb.aryValue(nil)
 	}

@@ -251,8 +251,9 @@ func (mrb *MrbState) initArray() {
 			}
 			return v
 		}
-		for i := 0; i < len(self.ary().a); i++ {
-			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i]); !ok {
+		ary := self.ary()
+		for i := 0; i < len(ary.a); i++ {
+			if _, ok := mrb.yield1OrRaise(blk, ary.a[i]); !ok {
 				return nilValue
 			}
 		}

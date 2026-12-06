@@ -104,7 +104,7 @@ func (mrb *MrbState) initHeap() {
 	mrb.objs = make([]*RBasic, 1, 256) // slot 0 unused
 	stateObjs[sid] = mrb.objs
 	mrb.gcArena = make([]uint32, 0, 4096)
-	mrb.gcThreshold = 262144
+	mrb.gcThreshold = 524288
 }
 
 func (mrb *MrbState) closeHeap() {
@@ -692,10 +692,10 @@ func (mrb *MrbState) FullGC() {
 		mrb.gcFree = nf
 	}
 	mrb.gcAllocSinceGC = 0
-	if thr := mrb.gcLive * 4; thr > 262144 {
+	if thr := mrb.gcLive * 4; thr > 524288 {
 		mrb.gcThreshold = thr
 	} else {
-		mrb.gcThreshold = 262144
+		mrb.gcThreshold = 524288
 	}
 }
 

@@ -278,7 +278,12 @@ func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, bl
 	}
 	regs[next] = blkv
 	if p.isGo() {
-		v := mrb.callGoRecover(p.fn, self)
+		var v Value
+		if p.aot != nil {
+			v = p.aot.call(mrb, self)
+		} else {
+			v = mrb.callGoRecover(p.fn, self)
+		}
 		mrb.c.ci = saved
 		if err := mrb.takeError(); err != nil {
 			return nilValue, err
@@ -351,6 +356,22 @@ func toString(v any) string { return fmt.Sprint(v) }
 
 func (mrb *MrbState) yieldOrRaise(blk Value, args ...Value) (Value, bool) {
 	v, err := mrb.Yield(blk, args...)
+	if err != nil {
+		mrb.RaiseError(err)
+		return nilValue, false
+	}
+	return v, true
+}
+
+func (mrb *MrbState) yield1OrRaise(blk Value, arg Value) (Value, bool) {
+	if blk.Type() != MrbTTProc {
+		mrb.RaiseError(mrb.errorf(mrb.localJumpError, "no block given (yield)"))
+		return nilValue, false
+	}
+	p := blk.proc()
+	var one [1]Value
+	one[0] = arg
+	v, err := mrb.CallProcKw(p, procSelf(p), one[:], nilValue, nil)
 	if err != nil {
 		mrb.RaiseError(err)
 		return nilValue, false

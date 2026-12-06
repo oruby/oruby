@@ -34,6 +34,7 @@ type Options struct {
 	BoundedOrbAOT    bool         // Keep oversized ORB entries in the VM and shard large Go packages
 	PureSourceFrames bool         // Record source frames for caller_locations in pure AOT bundles
 	NoOrbSource      bool         // Omit .orb-source/ Ruby source entries from embedded aot_bundle.orb
+	OrbSourceKeep    []string     // Substrings of .orb-source/ paths to retain even when NoOrbSource is true
 	Evals            []EvalSource // recorded string evals compiled into the bundle (pure)
 	NoFormat         bool         // Skip go/format on generated code (faster for throwaway -build)
 	Runtime          string       // "" or RuntimeCgo: the cgo root package; RuntimePure: github.com/oruby/oruby/pure
@@ -103,6 +104,7 @@ func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, i
 		NoFormat:         c.opts.NoFormat,
 		pureSourceFrames: c.opts.PureSourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
+		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
 
 	out, err := codegen.GenerateIrep(mrb, irep)
@@ -265,6 +267,7 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 		NoFormat:         c.opts.NoFormat,
 		pureSourceFrames: c.opts.PureSourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
+		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
 
 	out, err := codegen.GenerateBundle(modules)
@@ -322,6 +325,7 @@ func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extr
 		maxGroupBytes:    maxGroupBytes,
 		pureSourceFrames: c.opts.PureSourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
+		orbSourceKeep:    c.opts.OrbSourceKeep,
 		NoFormat:         c.opts.NoFormat,
 	})
 
