@@ -268,7 +268,7 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, tfPath, out string, selecto
 			return fmt.Errorf("Ibis snapshot: specializing %s: %w", selector, specErr)
 		} else if specOK {
 			code = specCode
-			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotSpec(%q, %q, %v, %d, %d, %v, %v, captured, SpecRun)", owner, method.Name, isSingleton, minArity, maxArity, acceptsKw, acceptsBlock)
+			install = fmt.Sprintf("return mrb.AotAttachSnapshotSpec(%q, %q, %v, %d, %d, %v, %v, captured, NewSpecRun(mrb))", owner, method.Name, isSingleton, minArity, maxArity, acceptsKw, acceptsBlock)
 		} else if tfPath != "" {
 			fmt.Fprintf(os.Stderr, "Ibis snapshot: skipping %s (not frameless-specializable)\n", selector)
 			continue

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -614,6 +615,8 @@ func srvStartAsync(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err := s.listen(false); err != nil {
 		return mrb.RaiseError(err)
 	}
+	runtime.GC()
+	debug.FreeOSMemory()
 	go func() {
 		_ = s.server.Serve(s.listener)
 	}()
@@ -625,6 +628,8 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err := s.listen(true); err != nil {
 		return mrb.RaiseError(err)
 	}
+	runtime.GC()
+	debug.FreeOSMemory()
 
 	serveDone := make(chan error, 1)
 	go func() {
@@ -763,7 +768,10 @@ func NewPoolServer(opts PoolOptions, factory WorkerFactory) (*PoolServer, error)
 		w := &poolWorker{mrb: mrb, app: app, keys: newRackEnvKeys(mrb)}
 		p.workers = append(p.workers, w)
 		p.pool <- w
+		runtime.GC()
 	}
+	runtime.GC()
+	debug.FreeOSMemory()
 	ln, err := net.Listen("tcp", net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port)))
 	if err != nil {
 		_ = p.Stop()
