@@ -17,8 +17,13 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 		return "", 0, 0, false, false, false, err
 	}
 	ir := image.Irep
-	if ir == nil || len(ir.Reps) != 0 {
+	if ir == nil {
 		return "", 0, 0, false, false, false, nil
+	}
+	for _, rep := range ir.Reps {
+		if repCapturesOuter(rep) {
+			return "", 0, 0, false, false, false, nil
+		}
 	}
 	var insns []pure.Insn
 	for pc := 0; pc < len(ir.Iseq); {
@@ -215,6 +220,10 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 				return "", 0, 0, false, false, false, nil
 			}
 			fmt.Fprintf(&b, "\tr[%d] = pure.SpecString(mrb, %q)\n", a, string(ir.Pool[ins.B].Str))
+		case pure.OpBLOCK:
+			fmt.Fprintf(&b, "\tr[%d] = pure.SpecMakeBlock(mrb, self, proc, %d, false)\n", a, ins.B)
+		case pure.OpLAMBDA:
+			fmt.Fprintf(&b, "\tr[%d] = pure.SpecMakeBlock(mrb, self, proc, %d, true)\n", a, ins.B)
 		case pure.OpSTRCAT:
 			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecStrCat(mrb, r[%d], r[%d]); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n", a, a+1, excAction(ins.Addr), a)
 			dirty = true
@@ -550,7 +559,8 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 	if nregs < kwpos+3 {
 		nregs = kwpos + 3
 	}
-	fmt.Fprintf(&hdr, "func SpecRun(mrb *pure.MrbState, self pure.Value, args []pure.Value, kw pure.Value, blk *pure.RProc) (pure.Value, bool) {\n")
+	fmt.Fprintf(&hdr, "func SpecRun(mrb *pure.MrbState, proc *pure.RProc, self pure.Value, args []pure.Value, kw pure.Value, blk *pure.RProc) (pure.Value, bool) {\n")
+	fmt.Fprintf(&hdr, "\t_ = proc\n")
 	fmt.Fprintf(&hdr, "\t_ = blk\n")
 	fmt.Fprintf(&hdr, "\tvar r [%d]pure.Value\n", nregs)
 	fmt.Fprintf(&hdr, "\tr[0] = self\n")
@@ -600,4 +610,31 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 		return "", 0, 0, false, false, false, fmt.Errorf("formatting specialized snapshot: %w\n%s", err, hdr.String())
 	}
 	return string(formatted), minArity, maxArity, acceptsKw, acceptsBlock, true, nil
+}
+
+func repCapturesOuter(rep *pure.Irep) bool {
+	if rep == nil {
+		return true
+	}
+	for pc := 0; pc < len(rep.Iseq); {
+		in := pure.Decode(rep.Iseq, pc)
+		if in.Invalid {
+			return true
+		}
+		switch in.Op {
+		case pure.OpGETUPVAR, pure.OpSETUPVAR, pure.OpRETURN_BLK, pure.OpBREAK, pure.OpARGARY, pure.OpSUPER:
+			return true
+		case pure.OpBLKPUSH:
+			if in.B&0xf != 0 {
+				return true
+			}
+		}
+		pc = in.Next
+	}
+	for _, child := range rep.Reps {
+		if repCapturesOuter(child) {
+			return true
+		}
+	}
+	return false
 }

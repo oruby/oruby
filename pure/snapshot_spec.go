@@ -2,7 +2,7 @@ package pure
 
 // SnapshotSpecFunc runs a type-specialized frameless Go body for a Ruby method.
 // Returning (_, false) side-exits cleanly to invokeIrep with zero side effects.
-type SnapshotSpecFunc func(mrb *MrbState, self Value, args []Value, kw Value, blk *RProc) (Value, bool)
+type SnapshotSpecFunc func(mrb *MrbState, proc *RProc, self Value, args []Value, kw Value, blk *RProc) (Value, bool)
 
 // SpecGetIV reads an instance variable using a per-site ivCache.
 func SpecGetIV(mrb *MrbState, self Value, sym MrbSym, ic *IVCache) Value {
@@ -163,7 +163,7 @@ func specInvokeCached(mrb *MrbState, recv Value, mid MrbSym, m Method, owner *RC
 		(kw.IsNil() || m.Proc.snapshot.acceptsKw) &&
 		(blk == nil || m.Proc.snapshot.acceptsBlock) &&
 		len(args) >= m.Proc.snapshot.minArity && len(args) <= m.Proc.snapshot.maxArity {
-		if val, ok := m.Proc.snapshot.spec(mrb, recv, args, kw, blk); ok {
+		if val, ok := m.Proc.snapshot.spec(mrb, m.Proc, recv, args, kw, blk); ok {
 			return val, true
 		}
 	}
@@ -624,4 +624,33 @@ func SpecGetConstOrRaise(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Va
 	}
 	ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	return v, true
+}
+
+// SpecMakeBlock creates a non-capturing RProc for OpBLOCK / OpLAMBDA inside a
+// frameless specialized snapshot method, capturing self in a closed 1-slot REnv.
+func SpecMakeBlock(mrb *MrbState, self Value, ownerProc *RProc, repIdx int, isLambda bool) Value {
+	if ownerProc == nil || ownerProc.irep == nil || repIdx < 0 || repIdx >= len(ownerProc.irep.Reps) {
+		return nilValue
+	}
+	e := &REnv{
+		cxt:  mrb.c,
+		n:    1,
+		heap: []Value{self},
+		tc:   ownerProc.targetClass(),
+	}
+	e.tt = MrbTTEnv
+	mrb.registerObj(&e.RBasic)
+
+	p := &RProc{
+		irep:        ownerProc.irep.Reps[repIdx],
+		upper:       ownerProc,
+		env:         e,
+		refinements: ownerProc.refinements,
+	}
+	p.tt, p.c = MrbTTProc, mrb.procClass
+	if isLambda {
+		p.flags = procStrict
+	}
+	mrb.registerObj(&p.RBasic)
+	return p.Value()
 }

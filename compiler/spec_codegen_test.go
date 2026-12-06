@@ -59,6 +59,10 @@ module SpecTestMod
       return :no_block unless block_given?
       with_blk(*args, &b)
     end
+
+    def double_all(arr)
+      arr.map { |x| x * 2 }
+    end
   end
 end
 c = SpecTestMod::Checker.new
@@ -70,6 +74,7 @@ c = SpecTestMod::Checker.new
 3.times { c.safe_call(1) }
 3.times { c.greet("world") }
 3.times { c.fwd({ a: 1 }, :b) { 9 } }
+3.times { c.double_all([1, 2, 3]) }
 c
 `
 	cmrb := oruby.MrbOpen()
@@ -207,5 +212,18 @@ c
 	}
 	if !strings.Contains(code8, "pure.SpecSendSplat") || !strings.Contains(code8, "pure.SpecArray") || !strings.Contains(code8, "pure.BoolValue(blk != nil)") {
 		t.Fatalf("expected SpecSendSplat, SpecArray, and block_given? inline in fwd:\n%s", code8)
+	}
+
+	m9, _ := mrb.FindMethod(cls, mrb.Intern("double_all"))
+	captured9 := pure.DumpIrep(mrb, m9.Proc.Irep(), pure.DumpDebugInfo, "")
+	code9, minA9, maxA9, _, _, ok9, err := CompileSpecializedSnapshot("spec_pkg9", "SpecTestMod::Checker", "double_all", false, mrb, captured9, tf.Methods["SpecTestMod::Checker#double_all"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok9 || minA9 != 1 || maxA9 != 1 {
+		t.Fatalf("expected double_all ok=true arity=1..1, got ok=%v arity=%d..%d", ok9, minA9, maxA9)
+	}
+	if !strings.Contains(code9, "pure.SpecMakeBlock") {
+		t.Fatalf("expected SpecMakeBlock in double_all:\n%s", code9)
 	}
 }

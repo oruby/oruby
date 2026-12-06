@@ -176,7 +176,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		m.Proc.snapshot.acceptsKw && n >= m.Proc.snapshot.minArity && n <= m.Proc.snapshot.maxArity &&
 		(blk == nil || m.Proc.snapshot.acceptsBlock) &&
 		(m.Vis == VisPublic || kind == sendSelf || (m.Vis == VisProtected && mrb.IsKindOf(ci.selfValue(c), realOwner(owner)))) {
-		if val, ok := m.Proc.snapshot.spec(mrb, recv, regs[a+1:a+1+n], regs[kidx], blk); ok {
+		if val, ok := m.Proc.snapshot.spec(mrb, m.Proc, recv, regs[a+1:a+1+n], regs[kidx], blk); ok {
 			if mrb.exc != nil {
 				return stRaise
 			}

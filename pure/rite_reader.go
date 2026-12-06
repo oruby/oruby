@@ -185,6 +185,15 @@ func (r *reader) bytes(n int) []byte {
 	return v
 }
 
+func (r *reader) bytesSlice(n int) []byte {
+	if !r.need(n) {
+		return nil
+	}
+	v := r.b[r.pos : r.pos+n : r.pos+n]
+	r.pos += n
+	return v
+}
+
 // irepRecord reads one irep and, recursively, its children
 // (read_irep_record / read_irep_record_1).
 func (r *reader) irepRecord() (*Irep, error) {
@@ -202,7 +211,7 @@ func (r *reader) irepRecord() (*Irep, error) {
 		return nil, ErrInvalidIrep
 	}
 	if ilen > 0 {
-		ir.Iseq = r.bytes(int(ilen))
+		ir.Iseq = r.bytesSlice(int(ilen))
 		if clen > 0 {
 			ir.Catch = make([]CatchHandler, clen)
 			for i := range ir.Catch {

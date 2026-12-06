@@ -130,7 +130,7 @@ func invokeIrep(mrb *MrbState, cc *callCache, a int, recv Value) int {
 func invokeSnapshotSpec(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	base := mrb.c.cis[mrb.c.ci].base + a
 	args := mrb.c.stack[base+1 : base+1+int(cc.argc)]
-	if val, ok := cc.m.Proc.snapshot.spec(mrb, recv, args, nilValue, nil); ok {
+	if val, ok := cc.m.Proc.snapshot.spec(mrb, cc.m.Proc, recv, args, nilValue, nil); ok {
 		if mrb.exc != nil {
 			return stRaise
 		}
@@ -149,7 +149,7 @@ func invokeSnapshotSpecBlock(mrb *MrbState, cc *callCache, a int, recv Value) in
 	if blkVal.Type() == MrbTTProc {
 		blk = blkVal.proc()
 	}
-	if val, ok := cc.m.Proc.snapshot.spec(mrb, recv, args, nilValue, blk); ok {
+	if val, ok := cc.m.Proc.snapshot.spec(mrb, cc.m.Proc, recv, args, nilValue, blk); ok {
 		if mrb.exc != nil {
 			return stRaise
 		}
