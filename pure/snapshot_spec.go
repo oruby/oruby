@@ -685,3 +685,38 @@ func SpecMakeBlockEnv(mrb *MrbState, ownerProc *RProc, repIdx int, isLambda bool
 	mrb.registerObj(&p.RBasic)
 	return p.Value()
 }
+
+// SpecMakeSharedBlock creates an RProc for OpBLOCK / OpLAMBDA inside a frameless
+// specialized snapshot method, sharing outer locals via a single lazily-created
+// REnv backed by sharedRegs (r[:sharedEnvSize]) so both outer SpecRun and
+// block OpGETUPVAR/OpSETUPVAR read and write the same slots.
+func SpecMakeSharedBlock(mrb *MrbState, ownerProc *RProc, repIdx int, isLambda bool, sharedRegs []Value, envSlot **REnv) Value {
+	if ownerProc == nil || ownerProc.irep == nil || repIdx < 0 || repIdx >= len(ownerProc.irep.Reps) {
+		return nilValue
+	}
+	e := *envSlot
+	if e == nil {
+		e = &REnv{
+			cxt:  mrb.c,
+			n:    len(sharedRegs),
+			heap: sharedRegs,
+			tc:   ownerProc.targetClass(),
+		}
+		e.tt = MrbTTEnv
+		mrb.registerObj(&e.RBasic)
+		*envSlot = e
+	}
+
+	p := &RProc{
+		irep:        ownerProc.irep.Reps[repIdx],
+		upper:       ownerProc,
+		env:         e,
+		refinements: ownerProc.refinements,
+	}
+	p.tt, p.c = MrbTTProc, mrb.procClass
+	if isLambda {
+		p.flags = procStrict
+	}
+	mrb.registerObj(&p.RBasic)
+	return p.Value()
+}

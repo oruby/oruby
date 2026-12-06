@@ -3,30 +3,71 @@
 
 package pure
 
+import (
+	"sync"
+	"sync/atomic"
+)
+
 // MrbSym is an interned symbol (mrb_sym). 0 is the null symbol. Symbol ids
-// are private to a State: a .mrb file stores symbols by name, so nothing in
-// the bytecode depends on the numbering (presym ids only matter to C code).
+// are private to a State (or shared across States in a SharedRuntime): a .mrb
+// file stores symbols by name, so nothing in the bytecode depends on the
+// numbering (presym ids only matter to C code).
 type MrbSym uint32
 
-// SymbolTable interns names (symbol.c). It is not goroutine-safe, as the
-// State that owns it.
+// SymbolTable interns names (symbol.c). Unshared instances are not
+// goroutine-safe; shared instances (newSharedSymbolTable) are safe for
+// concurrent Intern/Name/Check/Len across multiple MrbState workers.
 type SymbolTable struct {
-	names []string // index = sym; names[0] = "" (null symbol)
-	ids   map[string]MrbSym
+	shared   bool
+	mu       sync.RWMutex
+	namesPtr atomic.Pointer[[]string]
+	names    []string // index = sym; names[0] = "" (null symbol)
+	ids      map[string]MrbSym
 }
 
 func newSymbolTable() *SymbolTable {
 	return &SymbolTable{names: []string{""}, ids: make(map[string]MrbSym, 1024)}
 }
 
+func newSharedSymbolTable() *SymbolTable {
+	t := &SymbolTable{
+		shared: true,
+		names:  []string{""},
+		ids:    make(map[string]MrbSym, 4096),
+	}
+	ns := t.names
+	t.namesPtr.Store(&ns)
+	return t
+}
+
 // Intern returns the symbol for name, creating it on first use.
 func (t *SymbolTable) Intern(name string) MrbSym {
-	if s, ok := t.ids[name]; ok {
+	if !t.shared {
+		if s, ok := t.ids[name]; ok {
+			return s
+		}
+		s := MrbSym(len(t.names))
+		t.names = append(t.names, name)
+		t.ids[name] = s
 		return s
 	}
-	s := MrbSym(len(t.names))
+	t.mu.RLock()
+	s, ok := t.ids[name]
+	t.mu.RUnlock()
+	if ok {
+		return s
+	}
+	t.mu.Lock()
+	if s, ok = t.ids[name]; ok {
+		t.mu.Unlock()
+		return s
+	}
+	s = MrbSym(len(t.names))
 	t.names = append(t.names, name)
 	t.ids[name] = s
+	ns := t.names
+	t.namesPtr.Store(&ns)
+	t.mu.Unlock()
 	return s
 }
 
@@ -42,7 +83,16 @@ func (mrb *MrbState) SymName(sym MrbSym) string {
 
 // InternBytes interns a byte slice; the bytes are copied.
 func (t *SymbolTable) InternBytes(b []byte) MrbSym {
-	if s, ok := t.ids[string(b)]; ok { // no allocation for the lookup
+	if !t.shared {
+		if s, ok := t.ids[string(b)]; ok { // no allocation for the lookup
+			return s
+		}
+		return t.Intern(string(b))
+	}
+	t.mu.RLock()
+	s, ok := t.ids[string(b)]
+	t.mu.RUnlock()
+	if ok {
 		return s
 	}
 	return t.Intern(string(b))
@@ -50,20 +100,38 @@ func (t *SymbolTable) InternBytes(b []byte) MrbSym {
 
 // Check returns the symbol for name if it exists (mrb_intern_check).
 func (t *SymbolTable) Check(name string) (MrbSym, bool) {
+	if !t.shared {
+		s, ok := t.ids[name]
+		return s, ok
+	}
+	t.mu.RLock()
 	s, ok := t.ids[name]
+	t.mu.RUnlock()
 	return s, ok
 }
 
 // Name returns the name of sym ("" for the null symbol or an unknown id).
 func (t *SymbolTable) Name(sym MrbSym) string {
-	if int(sym) < len(t.names) {
-		return t.names[sym]
+	if !t.shared {
+		if int(sym) < len(t.names) {
+			return t.names[sym]
+		}
+		return ""
+	}
+	names := *t.namesPtr.Load()
+	if int(sym) < len(names) {
+		return names[sym]
 	}
 	return ""
 }
 
 // Len is the number of symbols, the null one included.
-func (t *SymbolTable) Len() int { return len(t.names) }
+func (t *SymbolTable) Len() int {
+	if !t.shared {
+		return len(t.names)
+	}
+	return len(*t.namesPtr.Load())
+}
 
 func Sym_aref(mrb *MrbState) MrbSym { return mrb.sym.aref }
 
@@ -75,8 +143,9 @@ func Sym_aset(mrb *MrbState) MrbSym { return mrb.sym.aset }
 type knownSyms struct {
 	initialize, initializeCopy, respondToMissing, methodMissing MrbSym
 	aref, aset, add, sub, mul, div, eq, lt, le, gt, ge          MrbSym
+	eqq, cmp, orubyCaseEqual                                    MrbSym
 	hash, eqlP, toA, coerce, inherited, exception, new, errinfo MrbSym
-	uminus, lastMatch                                           MrbSym
+	uminus, lastMatch, toS                                      MrbSym
 }
 
 func (k *knownSyms) intern(t *SymbolTable) {
@@ -86,9 +155,10 @@ func (k *knownSyms) intern(t *SymbolTable) {
 		aref: t.Intern("[]"), aset: t.Intern("[]="), add: t.Intern("+"), sub: t.Intern("-"),
 		mul: t.Intern("*"), div: t.Intern("/"), eq: t.Intern("=="), lt: t.Intern("<"),
 		le: t.Intern("<="), gt: t.Intern(">"), ge: t.Intern(">="),
+		eqq: t.Intern("==="), cmp: t.Intern("<=>"), orubyCaseEqual: t.Intern("__oruby_case_equal"),
 		hash: t.Intern("hash"), eqlP: t.Intern("eql?"), toA: t.Intern("to_a"), coerce: t.Intern("coerce"),
 		inherited: t.Intern("inherited"), exception: t.Intern("exception"), new: t.Intern("new"),
-		errinfo: t.Intern("$!"), uminus: t.Intern("-@"), lastMatch: t.Intern("$~"),
+		errinfo: t.Intern("$!"), uminus: t.Intern("-@"), lastMatch: t.Intern("$~"), toS: t.Intern("to_s"),
 	}
 }
 

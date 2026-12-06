@@ -21,12 +21,14 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 		return "", 0, 0, false, false, false, nil
 	}
 	repMaxLocal := make([]int, len(ir.Reps))
+	repMutable := make([]bool, len(ir.Reps))
 	for i, rep := range ir.Reps {
-		okRep, maxLoc := repCaptureMode(rep, int(ir.Nlocals))
+		okRep, maxLoc, mut := repCaptureMode(rep, int(ir.Nlocals))
 		if !okRep {
 			return "", 0, 0, false, false, false, nil
 		}
 		repMaxLocal[i] = maxLoc
+		repMutable[i] = mut
 	}
 	var insns []pure.Insn
 	for pc := 0; pc < len(ir.Iseq); {
@@ -177,6 +179,35 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 		dirty = true
 	}
 
+	sharedEnvSize := 0
+	for idx, ins := range insns {
+		if ins.Op != pure.OpBLOCK && ins.Op != pure.OpLAMBDA {
+			continue
+		}
+		repIdx := int(ins.B)
+		if repIdx < 0 || repIdx >= len(repMaxLocal) {
+			continue
+		}
+		maxLoc := repMaxLocal[repIdx]
+		if maxLoc < 0 {
+			continue
+		}
+		needShared := repMutable[repIdx]
+		if !needShared {
+			for _, later := range insns[idx+1:] {
+				if int(later.A) <= maxLoc && later.Op != pure.OpJMP && later.Op != pure.OpJMPIF && later.Op != pure.OpJMPNOT &&
+					later.Op != pure.OpJMPUW && later.Op != pure.OpRETURN && later.Op != pure.OpRETSELF &&
+					later.Op != pure.OpRETNIL && later.Op != pure.OpRETTRUE && later.Op != pure.OpRETFALSE {
+					needShared = true
+					break
+				}
+			}
+		}
+		if needShared && maxLoc+1 > sharedEnvSize {
+			sharedEnvSize = maxLoc + 1
+		}
+	}
+
 	for idx, ins := range insns {
 		if targets[ins.Addr] {
 			fmt.Fprintf(&b, "L_%d:\n", idx)
@@ -232,14 +263,9 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 			maxLoc := repMaxLocal[repIdx]
 			if maxLoc < 0 {
 				fmt.Fprintf(&b, "\tr[%d] = pure.SpecMakeBlock(mrb, self, proc, %d, %v)\n", a, repIdx, isLambda)
+			} else if sharedEnvSize > 0 {
+				fmt.Fprintf(&b, "\tr[%d] = pure.SpecMakeSharedBlock(mrb, proc, %d, %v, r[:%d], &_env)\n", a, repIdx, isLambda, sharedEnvSize)
 			} else {
-				for _, later := range insns[idx+1:] {
-					if int(later.A) <= maxLoc && later.Op != pure.OpJMP && later.Op != pure.OpJMPIF && later.Op != pure.OpJMPNOT &&
-						later.Op != pure.OpJMPUW && later.Op != pure.OpRETURN && later.Op != pure.OpRETSELF &&
-						later.Op != pure.OpRETNIL && later.Op != pure.OpRETTRUE && later.Op != pure.OpRETFALSE {
-						return "", 0, 0, false, false, false, nil
-					}
-				}
 				fmt.Fprintf(&b, "\tr[%d] = pure.SpecMakeBlockEnv(mrb, proc, %d, %v, r[:%d])\n", a, repIdx, isLambda, maxLoc+1)
 			}
 		case pure.OpSTRCAT:
@@ -579,6 +605,9 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 	fmt.Fprintf(&hdr, "\t_ = proc\n")
 	fmt.Fprintf(&hdr, "\t_ = blk\n")
 	fmt.Fprintf(&hdr, "\tvar r [%d]pure.Value\n", nregs)
+	if sharedEnvSize > 0 {
+		fmt.Fprintf(&hdr, "\tvar _env *pure.REnv\n")
+	}
 	fmt.Fprintf(&hdr, "\tr[0] = self\n")
 	if acceptsKw {
 		fmt.Fprintf(&hdr, "\t_kw := pure.SpecCloneKw(mrb, kw)\n")
@@ -628,39 +657,48 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 	return string(formatted), minArity, maxArity, acceptsKw, acceptsBlock, true, nil
 }
 
-func repCaptureMode(rep *pure.Irep, nlocals int) (bool, int) {
+func repCaptureMode(rep *pure.Irep, nlocals int) (bool, int, bool) {
 	if rep == nil {
-		return false, -1
+		return false, -1, false
 	}
 	maxLocal := -1
+	mutable := false
 	for pc := 0; pc < len(rep.Iseq); {
 		in := pure.Decode(rep.Iseq, pc)
 		if in.Invalid {
-			return false, -1
+			return false, -1, false
 		}
 		switch in.Op {
-		case pure.OpSETUPVAR, pure.OpRETURN_BLK, pure.OpBREAK, pure.OpARGARY, pure.OpSUPER:
-			return false, -1
+		case pure.OpRETURN_BLK, pure.OpBREAK, pure.OpARGARY, pure.OpSUPER:
+			return false, -1, false
 		case pure.OpGETUPVAR:
 			if in.C != 0 || int(in.B) >= nlocals {
-				return false, -1
+				return false, -1, false
 			}
 			if int(in.B) > maxLocal {
 				maxLocal = int(in.B)
 			}
+		case pure.OpSETUPVAR:
+			if in.C != 0 || int(in.B) >= nlocals {
+				return false, -1, false
+			}
+			if int(in.B) > maxLocal {
+				maxLocal = int(in.B)
+			}
+			mutable = true
 		case pure.OpBLKPUSH:
 			if in.B&0xf != 0 {
-				return false, -1
+				return false, -1, false
 			}
 		}
 		pc = in.Next
 	}
 	for _, child := range rep.Reps {
 		if repCapturesOuter(child) {
-			return false, -1
+			return false, -1, false
 		}
 	}
-	return true, maxLocal
+	return true, maxLocal, mutable
 }
 
 func repCapturesOuter(rep *pure.Irep) bool {

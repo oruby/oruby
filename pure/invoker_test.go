@@ -49,12 +49,12 @@ p s
 	got := map[string]int{}
 	var walk func(ir *Irep)
 	walk = func(ir *Irep) {
-		if ir.code != nil {
-			for i, in := range ir.code.insns {
+		if cd := mrb.irepCode(ir); cd != nil {
+			for i, in := range cd.insns {
 				if !isSendOp(in.op) || in.x < 0 {
 					continue
 				}
-				cc := &ir.code.sites[in.x]
+				cc := &cd.sites[in.x]
 				if !cc.picked {
 					continue
 				}
@@ -146,8 +146,8 @@ func TestCompareJumpFused(t *testing.T) {
 	fused, heads := 0, 0
 	var walk func(ir *Irep)
 	walk = func(ir *Irep) {
-		if ir.code != nil {
-			for _, in := range ir.code.insns {
+		if cd := mrb.irepCode(ir); cd != nil {
+			for _, in := range cd.insns {
 				if in.op == opCmpJmpIf || in.op == opCmpJmpNot {
 					fused++
 				}
@@ -209,8 +209,8 @@ r2 = call_poly(objs)
 	// Verify call_poly's .val site populated a 4-way PIC (primary + 3 secondary).
 	var picLen uint8
 	for _, rep := range lb.Irep.Reps {
-		if rep.code != nil {
-			for _, s := range rep.code.sites {
+		if cd := mrb.irepCode(rep); cd != nil {
+			for _, s := range cd.sites {
 				if mrb.Name(s.mid) == "val" && s.ext != nil {
 					picLen = s.ext.picLen
 				}
@@ -259,8 +259,8 @@ c = [1, 2, 3].map(&:to_s)
 	var sawIrepBlk, sawGoBlk bool
 	var walk func(ir *Irep)
 	walk = func(ir *Irep) {
-		if ir.code != nil {
-			for _, s := range ir.code.sites {
+		if cd := mrb.irepCode(ir); cd != nil {
+			for _, s := range cd.sites {
 				switch mrb.Name(s.mid) {
 				case "twice":
 					if s.invoke != nil {

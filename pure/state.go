@@ -17,8 +17,12 @@ import (
 // MrbState is an interpreter (struct mrb_state). It is not goroutine-safe.
 type MrbState struct {
 	*SymbolTable
-	mu   sync.Mutex
-	orbs []*OrbFile
+	shared     *SharedRuntime
+	nextIrepID uint32
+	irepCodes  []*code
+	irepGCGen  []uint32
+	mu         sync.Mutex
+	orbs       []*OrbFile
 	// orbAppRoot overrides the real-filesystem app root for externalized
 	// Rails subdirectories (tmp, log, public, storage) under /@orb/<n>/.
 	orbAppRoot string
@@ -193,15 +197,28 @@ const maxCallDepth = 100000
 
 // Open creates an interpreter with the core classes (mrb_open).
 func Open() *MrbState {
+	return openWithShared(nil)
+}
+
+func openWithShared(shared *SharedRuntime) *MrbState {
+	syms := newSymbolTable()
+	if shared != nil {
+		syms = shared.syms
+	}
 	mrb := &MrbState{
-		SymbolTable: newSymbolTable(),
+		SymbolTable: syms,
+		shared:      shared,
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
 		features:    make(map[string]interface{}),
 	}
 	mrb.initHeap()
 	mrb.rootShape = newRootShape()
-	mrb.sym.intern(mrb.SymbolTable)
+	if shared != nil {
+		mrb.sym = shared.knownSyms
+	} else {
+		mrb.sym.intern(mrb.SymbolTable)
+	}
 	mrb.constSerial = 1
 	mrb.rootC = newContext()
 	mrb.c = mrb.rootC
@@ -214,6 +231,62 @@ func Open() *MrbState {
 	mrb.SetGV("$:", lp)
 	mrb.initGems()
 	return mrb
+}
+
+func (mrb *MrbState) allocIrepID() uint32 {
+	if mrb.shared != nil {
+		return mrb.shared.nextIrepID.Add(1)
+	}
+	mrb.nextIrepID++
+	return mrb.nextIrepID
+}
+
+func (mrb *MrbState) irepCode(ir *Irep) *code {
+	if ir == nil {
+		return nil
+	}
+	id := ir.id
+	if id == 0 || int(id) >= len(mrb.irepCodes) {
+		return nil
+	}
+	return mrb.irepCodes[id]
+}
+
+func (mrb *MrbState) setIrepCode(ir *Irep, cd *code) {
+	if ir == nil {
+		return
+	}
+	id := ir.id
+	if id == 0 {
+		id = mrb.allocIrepID()
+		ir.id = id
+	}
+	if int(id) >= len(mrb.irepCodes) {
+		newLen := int(id) + 1
+		if cap(mrb.irepCodes) >= newLen {
+			mrb.irepCodes = mrb.irepCodes[:newLen]
+		} else {
+			grow := newLen * 2
+			if grow < 256 {
+				grow = 256
+			}
+			nb := make([]*code, newLen, grow)
+			copy(nb, mrb.irepCodes)
+			mrb.irepCodes = nb
+		}
+	}
+	mrb.irepCodes[id] = cd
+}
+
+func (mrb *MrbState) clearIrepCode(ir *Irep) {
+	if ir == nil {
+		return
+	}
+	id := ir.id
+	if id == 0 || int(id) >= len(mrb.irepCodes) {
+		return
+	}
+	mrb.irepCodes[id] = nil
 }
 
 // Close releases the interpreter (mrb_close), stopping parked fiber workers

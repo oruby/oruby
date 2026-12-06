@@ -41,7 +41,16 @@ func (mrb *MrbState) initMrblib() {
 		}
 		return v
 	}, ArgsReq(1))
-	if _, err := mrb.LoadIrepBytes(mrblibBytes); err != nil {
+	if mrb.shared != nil {
+		ir, err := mrb.shared.getOrLoadIrep("<mrblib>", mrblibBytes, nil)
+		if err != nil {
+			panic("pure: load mrblib.mrb: " + err.Error())
+		}
+		if _, err := mrb.RunIrep(ir); err != nil {
+			panic("pure: load mrblib.mrb: " + err.Error())
+		}
+		mrb.clearIrepCode(ir)
+	} else if _, err := mrb.LoadIrepBytes(mrblibBytes); err != nil {
 		panic("pure: load mrblib.mrb: " + err.Error())
 	}
 }
@@ -62,7 +71,16 @@ func (mrb *MrbState) loadMrbgems() {
 			}
 		}
 	}
-	if _, err := mrb.LoadIrepBytes(mrbgemsBytes); err != nil {
+	if mrb.shared != nil {
+		ir, err := mrb.shared.getOrLoadIrep("<mrbgems>", mrbgemsBytes, nil)
+		if err != nil {
+			panic("pure: load mrbgems.mrb: " + err.Error())
+		}
+		if _, err := mrb.RunIrep(ir); err != nil {
+			panic("pure: load mrbgems.mrb: " + err.Error())
+		}
+		mrb.clearIrepCode(ir)
+	} else if _, err := mrb.LoadIrepBytes(mrbgemsBytes); err != nil {
 		panic("pure: load mrbgems.mrb: " + err.Error())
 	}
 	for i, c := range classes {

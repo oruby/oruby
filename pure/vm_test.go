@@ -1873,12 +1873,14 @@ p [Foo.private_method_defined?(:x), Foo.public_method_defined?(:a), Foo::BIG.siz
 }
 
 func TestUncaughtException(t *testing.T) {
-	_, err := run(t, "def f = raise(ArgumentError, 'bad')\nf")
+	mrb := Open()
+	defer mrb.Close()
+	_, err := mrb.LoadIrepBytes(compile(t, "def f = raise(ArgumentError, 'bad')\nf", true))
 	if err == nil || err.Error() != "bad (ArgumentError)" {
 		t.Fatalf("err = %v", err)
 	}
 	re := err.(*RubyError)
-	bt := re.Exception().exc().backtrace
+	bt := mrb.ExcBacktrace(re.Exception())
 	if bt.Type() != MrbTTArray || len(bt.ary().a) < 2 || !strings.Contains(bt.ary().a[0].String(), "t.rb:1") {
 		t.Errorf("backtrace = %v", bt.Array())
 	}

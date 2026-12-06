@@ -31,10 +31,10 @@ type SiteTypeFeedback struct {
 // CollectMethodTypeFeedback extracts warmed call-site feedback from ir.code.
 func (mrb *MrbState) CollectMethodTypeFeedback(ir *Irep) MethodTypeFeedback {
 	var out MethodTypeFeedback
-	if ir == nil || ir.code == nil {
+	cd := mrb.irepCode(ir)
+	if cd == nil {
 		return out
 	}
-	cd := ir.code
 	for pc, in := range cd.insns {
 		if in.x < 0 || int(in.x) >= len(cd.sites) {
 			continue
@@ -105,7 +105,7 @@ func (mrb *MrbState) CollectAllTypeFeedback() TypeFeedback {
 			return
 		}
 		for mid, m := range c.mt.m {
-			if m.Proc == nil || m.Proc.irep == nil || m.Proc.irep.code == nil {
+			if m.Proc == nil || mrb.irepCode(m.Proc.irep) == nil {
 				continue
 			}
 			fb := mrb.CollectMethodTypeFeedback(m.Proc.irep)

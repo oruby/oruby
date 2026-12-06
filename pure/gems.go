@@ -311,17 +311,44 @@ func (mrb *MrbState) GemAvailable(name string) bool {
 // debug info and in its __FILE__ literals, as a required file's full path
 // is in MRI (caller_locations' path, Zeitwerk's for_gem, backtraces).
 func (mrb *MrbState) loadOrbIrep(bin []byte) (Value, error) {
-	lb, err := ReadIrep(mrb.SymbolTable, bin)
-	if err != nil {
-		return nilValue, err
-	}
-	if old := lb.Irep.FirstFilename(); old != "" {
-		if vp := mrb.orbSourcePath(old); vp != old {
-			relocateIrep(lb.Irep, old, vp)
+	var ir *Irep
+	if mrb.shared != nil {
+		scope := ""
+		switch len(mrb.orbs) {
+		case 0:
+			scope = "orb:0"
+		case 1:
+			scope = "orb:1"
+		case 2:
+			scope = "orb:2"
+		default:
+			scope = fmt.Sprintf("orb:%d", len(mrb.orbs))
 		}
+		var err error
+		ir, err = mrb.shared.getOrLoadIrep(scope, bin, func(loaded *Irep) {
+			if old := loaded.FirstFilename(); old != "" {
+				if vp := mrb.orbSourcePath(old); vp != old {
+					relocateIrep(loaded, old, vp)
+				}
+			}
+		})
+		if err != nil {
+			return nilValue, err
+		}
+	} else {
+		lb, err := ReadIrep(mrb.SymbolTable, bin)
+		if err != nil {
+			return nilValue, err
+		}
+		if old := lb.Irep.FirstFilename(); old != "" {
+			if vp := mrb.orbSourcePath(old); vp != old {
+				relocateIrep(lb.Irep, old, vp)
+			}
+		}
+		ir = lb.Irep
 	}
-	res, err := mrb.RunIrep(lb.Irep)
-	lb.Irep.code = nil
+	res, err := mrb.RunIrep(ir)
+	mrb.clearIrepCode(ir)
 	return res, err
 }
 
@@ -363,7 +390,13 @@ func (mrb *MrbState) orbSourcePath(file string) string {
 // virtual load paths to $LOAD_PATH, its lib first, so the bundle's packed
 // bundler/setup is the one required (orb.go's MountOrb).
 func (mrb *MrbState) MountOrbBytes(name string, data []byte) (*OrbFile, error) {
-	orb, err := ParseOrb(name, data)
+	var orb *OrbFile
+	var err error
+	if mrb.shared != nil {
+		orb, err = mrb.shared.getOrParseOrb(name, data)
+	} else {
+		orb, err = ParseOrb(name, data)
+	}
 	if err != nil {
 		return nil, err
 	}

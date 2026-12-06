@@ -6,11 +6,25 @@ package pure
 
 import "sort"
 
-// code is an irep's instruction sequence decoded for the interpreter. The
-// frame's pc (CallInfo.pc) indexes insns. Everything the bytecode states in
-// byte offsets is converted here: jump targets, catch handler ranges, and
-// the optional-argument skip of OP_ENTER. Line numbers and extension hooks
-// read byte offsets back from addr.
+// decodedCode is the immutable decoded instruction stream of an irep,
+// shared across all MrbState workers in a SharedRuntime.
+type decodedCode struct {
+	insns     []dinsn
+	addr      []uint32
+	catch     []CatchHandler
+	err       string
+	numSites  int
+	numIvc    int
+	numConstc int
+	numFstr   int
+}
+
+// code is an irep's instruction sequence decoded for the interpreter, plus
+// per-MrbState mutable call-site / iv / const / fstring caches. The frame's
+// pc (CallInfo.pc) indexes insns. Everything the bytecode states in byte
+// offsets is converted here: jump targets, catch handler ranges, and the
+// optional-argument skip of OP_ENTER. Line numbers and extension hooks read
+// byte offsets back from addr.
 type code struct {
 	insns  []dinsn
 	addr   []uint32       // byte offset of each instruction, then len(Iseq)
@@ -89,22 +103,81 @@ const (
 	numDecodedOps
 )
 
-// decoded returns the irep's decoded code, decoding it on first use.
+// decoded returns the irep's per-state decoded code, decoding it on first use.
 func (ir *Irep) decoded(mrb *MrbState) *code {
-	if ir.code == nil {
-		ir.code = decodeIrep(mrb, ir)
+	if cd := mrb.irepCode(ir); cd != nil {
+		return cd
 	}
-	return ir.code
+	var uminus MrbSym
+	var hooks map[Opcode]extOp
+	if mrb != nil {
+		uminus = mrb.sym.uminus
+		hooks = mrb.opHooks
+	}
+	var cd *code
+	if len(hooks) == 0 {
+		sc := ir.getSharedCode(uminus)
+		cd = &code{
+			insns: sc.insns,
+			addr:  sc.addr,
+			catch: sc.catch,
+			err:   sc.err,
+		}
+		if sc.numSites > 0 {
+			cd.sites = make([]callCache, sc.numSites)
+		}
+		if sc.numIvc > 0 {
+			cd.ivc = make([]ivCache, sc.numIvc)
+		}
+		if sc.numConstc > 0 {
+			cd.constc = make([]constCache, sc.numConstc)
+		}
+		if sc.numFstr > 0 {
+			cd.fstr = make([]fstrCache, sc.numFstr)
+		}
+	} else {
+		sc := decodeIrepShared(hooks, uminus, ir)
+		cd = &code{
+			insns: sc.insns,
+			addr:  sc.addr,
+			catch: sc.catch,
+			err:   sc.err,
+		}
+		if sc.numSites > 0 {
+			cd.sites = make([]callCache, sc.numSites)
+		}
+		if sc.numIvc > 0 {
+			cd.ivc = make([]ivCache, sc.numIvc)
+		}
+		if sc.numConstc > 0 {
+			cd.constc = make([]constCache, sc.numConstc)
+		}
+		if sc.numFstr > 0 {
+			cd.fstr = make([]fstrCache, sc.numFstr)
+		}
+	}
+	if mrb != nil {
+		mrb.setIrepCode(ir, cd)
+	}
+	return cd
 }
 
-func decodeIrep(mrb *MrbState, ir *Irep) *code {
+func (ir *Irep) getSharedCode(uminus MrbSym) *decodedCode {
+	ir.decodeOnce.Do(func() {
+		ir.sharedCode = decodeIrepShared(nil, uminus, ir)
+	})
+	return ir.sharedCode
+}
+
+func decodeIrepShared(opHooks map[Opcode]extOp, uminus MrbSym, ir *Irep) *decodedCode {
+	sc := &decodedCode{}
 	cd := &code{}
 	iseq := ir.Iseq
 	for pc := 0; pc < len(iseq); {
 		in := Decode(iseq, pc)
 		if in.Op >= NumOpcodes {
 			// an extension opcode: its operand format comes from the hook
-			if x, ok := mrb.opHooks[in.Op]; ok {
+			if x, ok := opHooks[in.Op]; ok {
 				a, b, c, next := fetch(iseq, in.Addr+1+boolInt(in.Ext != 0), x.fmt, in.Ext)
 				in.A, in.B, in.C, in.Next, in.Invalid = a, b, c, next, next < 0
 			}
@@ -135,14 +208,14 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 			d.x = int32(in.Next + int(int16(in.B)))
 		}
 		if isSendOp(in.Op) {
-			d.x = int32(len(cd.sites))
-			cd.sites = append(cd.sites, callCache{})
+			d.x = int32(sc.numSites)
+			sc.numSites++
 		} else if in.Op == OpGETIV || in.Op == OpSETIV {
-			d.x = int32(len(cd.ivc))
-			cd.ivc = append(cd.ivc, ivCache{})
+			d.x = int32(sc.numIvc)
+			sc.numIvc++
 		} else if in.Op == OpGETCONST {
-			d.x = int32(len(cd.constc))
-			cd.constc = append(cd.constc, constCache{})
+			d.x = int32(sc.numConstc)
+			sc.numConstc++
 		}
 		cd.insns = append(cd.insns, d)
 		pc = in.Next
@@ -168,12 +241,16 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 		}
 	}
 	fuseCompareJumps(cd)
-	fuseFrozenStrings(mrb, ir, cd)
+	sc.numFstr = fuseFrozenStrings(uminus, ir, cd)
 	markLazyBlocks(cd)
 	fuseMoves(cd)
 	fuseMoveSends(cd)
 	coalesceReturns(ir, cd)
-	return cd
+	sc.insns = cd.insns
+	sc.addr = cd.addr
+	sc.catch = cd.catch
+	sc.err = cd.err
+	return sc
 }
 
 func coalesceReturns(ir *Irep, cd *code) {
@@ -286,10 +363,11 @@ const chilledDebugTag = 0xce
 // (the String it would mark is the one -@ replaces), unless something
 // jumps into the sequence. The head's c is the number of instructions it
 // covers.
-func fuseFrozenStrings(mrb *MrbState, ir *Irep, cd *code) {
-	if mrb == nil {
-		return
+func fuseFrozenStrings(uminus MrbSym, ir *Irep, cd *code) int {
+	if uminus == 0 {
+		return 0
 	}
+	numFstr := 0
 	var entered map[int32]bool
 	for i := 0; i+1 < len(cd.insns); i++ {
 		d := &cd.insns[i]
@@ -301,7 +379,7 @@ func fuseFrozenStrings(mrb *MrbState, ir *Irep, cd *code) {
 			n++
 		}
 		j := &cd.insns[i+n]
-		if j.op != OpSEND0 || j.a != d.a || j.ext != 0 || int(j.b) >= len(ir.Syms) || ir.Syms[j.b] != mrb.sym.uminus {
+		if j.op != OpSEND0 || j.a != d.a || j.ext != 0 || int(j.b) >= len(ir.Syms) || ir.Syms[j.b] != uminus {
 			continue
 		}
 		if entered == nil {
@@ -312,9 +390,10 @@ func fuseFrozenStrings(mrb *MrbState, ir *Irep, cd *code) {
 		}
 		d.op = opFString
 		d.c = uint16(n + 1)
-		d.x = int32(len(cd.fstr))
-		cd.fstr = append(cd.fstr, fstrCache{})
+		d.x = int32(numFstr)
+		numFstr++
 	}
+	return numFstr
 }
 
 // enteredInsns is the set of instructions a jump or a catch handler enters.

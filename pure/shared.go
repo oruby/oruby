@@ -1,0 +1,122 @@
+package pure
+
+import (
+	"sync"
+	"sync/atomic"
+	"unsafe"
+)
+
+type irepCacheKey struct {
+	scope string
+	ptr   *byte
+	n     int
+}
+
+type orbCacheKey struct {
+	name string
+	ptr  *byte
+	n    int
+}
+
+// SharedRuntime holds immutable, thread-safe runtime structures (SymbolTable,
+// parsed OrbFile indexes, and decoded Irep trees) shared across multiple
+// MrbState workers in a PoolServer.
+type SharedRuntime struct {
+	syms       *SymbolTable
+	knownSyms  knownSyms
+	nextIrepID atomic.Uint32
+
+	irepMu    sync.RWMutex
+	irepCache map[irepCacheKey]*Irep
+
+	orbMu    sync.RWMutex
+	orbCache map[orbCacheKey]*OrbFile
+}
+
+// NewSharedRuntime creates a SharedRuntime for sharing SymbolTable, OrbFile
+// indexes, and immutable Irep trees across multiple MrbState workers.
+func NewSharedRuntime() *SharedRuntime {
+	syms := newSharedSymbolTable()
+	var ks knownSyms
+	ks.intern(syms)
+	return &SharedRuntime{
+		syms:      syms,
+		knownSyms: ks,
+		irepCache: make(map[irepCacheKey]*Irep, 4096),
+		orbCache:  make(map[orbCacheKey]*OrbFile, 8),
+	}
+}
+
+// OpenShared creates an MrbState that shares SymbolTable and immutable Irep
+// trees with other states created from the same SharedRuntime. If shared is
+// nil, it behaves like Open().
+func OpenShared(shared *SharedRuntime) *MrbState {
+	if shared == nil {
+		return Open()
+	}
+	return openWithShared(shared)
+}
+
+func (s *SharedRuntime) assignIrepIDs(ir *Irep) {
+	if ir == nil {
+		return
+	}
+	if ir.id == 0 {
+		ir.id = s.nextIrepID.Add(1)
+	}
+	for _, r := range ir.Reps {
+		s.assignIrepIDs(r)
+	}
+}
+
+func (s *SharedRuntime) getOrLoadIrep(scope string, bin []byte, relocate func(ir *Irep)) (*Irep, error) {
+	key := irepCacheKey{scope: scope, ptr: unsafe.SliceData(bin), n: len(bin)}
+	s.irepMu.RLock()
+	ir := s.irepCache[key]
+	s.irepMu.RUnlock()
+	if ir != nil {
+		return ir, nil
+	}
+	lb, err := ReadIrep(s.syms, bin)
+	if err != nil {
+		return nil, err
+	}
+	if relocate != nil {
+		relocate(lb.Irep)
+	}
+	s.assignIrepIDs(lb.Irep)
+
+	s.irepMu.Lock()
+	if existing := s.irepCache[key]; existing != nil {
+		s.irepMu.Unlock()
+		return existing, nil
+	}
+	s.irepCache[key] = lb.Irep
+	s.irepMu.Unlock()
+	return lb.Irep, nil
+}
+
+func (s *SharedRuntime) getOrParseOrb(name string, data []byte) (*OrbFile, error) {
+	key := orbCacheKey{name: name, ptr: unsafe.SliceData(data), n: len(data)}
+	s.orbMu.RLock()
+	cached := s.orbCache[key]
+	s.orbMu.RUnlock()
+	if cached == nil {
+		parsed, err := ParseOrb(name, data)
+		if err != nil {
+			return nil, err
+		}
+		s.orbMu.Lock()
+		if existing := s.orbCache[key]; existing != nil {
+			cached = existing
+		} else {
+			s.orbCache[key] = parsed
+			cached = parsed
+		}
+		s.orbMu.Unlock()
+	}
+	clone := *cached
+	clone.aot = nil
+	clone.MountRoot = ""
+	return &clone, nil
+}

@@ -211,3 +211,9 @@ func Require(mrb *MrbState, name string) (bool, error) {
 	return mrb.Require(name)
 }
 func IsOrbVirtualPath(p string) bool { return pure.IsOrbVirtualPath(p) }
+
+type SharedRuntime = pure.SharedRuntime
+
+func NewSharedRuntime() *SharedRuntime { return pure.NewSharedRuntime() }
+
+func OpenShared(shared *SharedRuntime) *MrbState { return pure.OpenShared(shared) }

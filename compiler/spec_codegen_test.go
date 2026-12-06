@@ -245,3 +245,69 @@ c
 		t.Fatalf("expected SpecMakeBlockEnv in add_all:\n%s", code10)
 	}
 }
+
+func TestCompileSpecializedSnapshotMutableBlocks(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+
+	src := `
+module SpecMutMod
+  class Counter
+    def sum_with_each(arr)
+      total = 0
+      arr.each { |x| total += x }
+      total
+    end
+
+    def late_write(arr)
+      offset = 1
+      fn = ->(x) { x + offset }
+      offset = 10
+      arr.map(&fn)
+    end
+
+    def make_adder(start)
+      acc = start
+      ->(d) { acc += d }
+    end
+  end
+end
+`
+	cmrb := oruby.MrbOpen()
+	defer cmrb.Close()
+	r := NewDependencyResolver(cmrb, nil)
+	irep, err := r.compileSource(src, "spec_mut.rb", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := cmrb.DumpIrep(irep, oruby.DumpDebugInfo, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mrb.LoadIrepBytes(buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	cls := mrb.ClassGetUnder(mrb.ClassGet("SpecMutMod"), "Counter")
+	for _, tc := range []struct {
+		name string
+		minA int
+		maxA int
+	}{
+		{"sum_with_each", 1, 1},
+		{"late_write", 1, 1},
+		{"make_adder", 1, 1},
+	} {
+		m, _ := mrb.FindMethod(cls, mrb.Intern(tc.name))
+		captured := pure.DumpIrep(mrb, m.Proc.Irep(), pure.DumpDebugInfo, "")
+		code, minA, maxA, _, _, ok, err := CompileSpecializedSnapshot("spec_mut_"+tc.name, "SpecMutMod::Counter", tc.name, false, mrb, captured, pure.MethodTypeFeedback{})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !ok || minA != tc.minA || maxA != tc.maxA {
+			t.Fatalf("%s: ok=%v arity=%d..%d, want true %d..%d", tc.name, ok, minA, maxA, tc.minA, tc.maxA)
+		}
+		if !strings.Contains(code, "pure.SpecMakeSharedBlock") {
+			t.Fatalf("%s: expected SpecMakeSharedBlock in:\n%s", tc.name, code)
+		}
+	}
+}

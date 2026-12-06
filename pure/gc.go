@@ -474,11 +474,30 @@ func (mrb *MrbState) FullGC() {
 	gen := mrb.gcGen
 	var markIrep func(ir *Irep)
 	markIrep = func(ir *Irep) {
-		if ir == nil || ir.gcGen == gen {
+		if ir == nil {
 			return
 		}
-		ir.gcGen = gen
-		if cd := ir.code; cd != nil {
+		if ir.id != 0 {
+			if int(ir.id) >= len(mrb.irepGCGen) {
+				newLen := int(ir.id) + 1
+				if cap(mrb.irepGCGen) >= newLen {
+					mrb.irepGCGen = mrb.irepGCGen[:newLen]
+				} else {
+					grow := newLen * 2
+					if grow < 256 {
+						grow = 256
+					}
+					nb := make([]uint32, newLen, grow)
+					copy(nb, mrb.irepGCGen)
+					mrb.irepGCGen = nb
+				}
+			}
+			if mrb.irepGCGen[ir.id] == gen {
+				return
+			}
+			mrb.irepGCGen[ir.id] = gen
+		}
+		if cd := mrb.irepCode(ir); cd != nil {
 			for i := range cd.fstr {
 				markVal(cd.fstr[i].v)
 			}

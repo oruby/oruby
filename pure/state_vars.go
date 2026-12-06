@@ -74,8 +74,8 @@ func (mrb *MrbState) rubyLocation() (loc srcLoc, ok bool) {
 		}
 		ir := ci.proc.irep
 		pc := ci.pc - 1
-		if ir.code != nil {
-			pc = ir.code.byteAddr(pc)
+		if cd := mrb.irepCode(ir); cd != nil {
+			pc = cd.byteAddr(pc)
 		}
 		if pc < 0 {
 			pc = 0

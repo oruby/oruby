@@ -714,6 +714,10 @@ func srvStop(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 // WorkerFactory creates and initializes an independent MrbState and its Rack app.
 type WorkerFactory func() (*rt.MrbState, rt.Value, error)
 
+// SharedWorkerFactory creates and initializes an MrbState worker sharing a
+// SharedRuntime (SymbolTable + immutable Irep trees) and its Rack app.
+type SharedWorkerFactory func(shared *rt.SharedRuntime) (*rt.MrbState, rt.Value, error)
+
 // PoolOptions configures a multi-MrbState Rack HTTP server.
 type PoolOptions struct {
 	Host       string
@@ -721,6 +725,7 @@ type PoolOptions struct {
 	Workers    int
 	PublicDir  string
 	HealthPath string
+	Shared     *rt.SharedRuntime
 }
 
 type poolWorker struct {
@@ -744,6 +749,14 @@ type PoolServer struct {
 
 // NewPoolServer initializes opts.Workers independent MrbState shards and binds the TCP listener.
 func NewPoolServer(opts PoolOptions, factory WorkerFactory) (*PoolServer, error) {
+	return NewSharedPoolServer(opts, func(_ *rt.SharedRuntime) (*rt.MrbState, rt.Value, error) {
+		return factory()
+	})
+}
+
+// NewSharedPoolServer initializes opts.Workers MrbState shards sharing one
+// SharedRuntime (creating one if opts.Shared is nil) and binds the TCP listener.
+func NewSharedPoolServer(opts PoolOptions, factory SharedWorkerFactory) (*PoolServer, error) {
 	if opts.Host == "" {
 		opts.Host = "127.0.0.1"
 	}
@@ -753,13 +766,17 @@ func NewPoolServer(opts PoolOptions, factory WorkerFactory) (*PoolServer, error)
 	if opts.Workers < 1 {
 		opts.Workers = 1
 	}
+	shared := opts.Shared
+	if shared == nil {
+		shared = rt.NewSharedRuntime()
+	}
 	p := &PoolServer{
 		opts:   opts,
 		pool:   make(chan *poolWorker, opts.Workers),
 		stopCh: make(chan struct{}),
 	}
 	for i := 0; i < opts.Workers; i++ {
-		mrb, app, err := factory()
+		mrb, app, err := factory(shared)
 		if err != nil {
 			_ = p.Stop()
 			return nil, err

@@ -6,15 +6,25 @@ package pure
 import (
 	"errors"
 	"fmt"
-	"strings"
+	"strconv"
 	"syscall"
 )
+
+type rawBacktraceFrame struct {
+	ir      *Irep
+	pc      int
+	aotFile string
+	aotLine int
+	label   string
+	mid     MrbSym
+}
 
 // RException is an Exception (struct RException).
 type RException struct {
 	RBasic
 	mesg      Value
 	backtrace Value
+	rawBT     []rawBacktraceFrame
 }
 
 func (e *RException) Value() Value { return objValue(&e.RBasic) }
@@ -270,14 +280,16 @@ func (mrb *MrbState) ExcBacktrace(v Value) Value {
 	if v.Type() != MrbTTException {
 		return nilValue
 	}
-	return v.exc().backtrace
+	return mrb.excBacktrace(v.exc())
 }
 
 func (mrb *MrbState) SetExcBacktrace(v, bt Value) error {
 	if v.Type() != MrbTTException {
 		return ETypeError("exception expected")
 	}
-	v.exc().backtrace = bt
+	e := v.exc()
+	e.backtrace = bt
+	e.rawBT = nil
 	return nil
 }
 
@@ -343,19 +355,100 @@ func (mrb *MrbState) argnumErrorRange(given, lo, hi int) error {
 	return mrb.errorf(mrb.argumentError, "wrong number of arguments (given %d, expected %d..%d)", given, lo, hi)
 }
 
+func (mrb *MrbState) captureRawBacktrace() []rawBacktraceFrame {
+	c := mrb.c
+	if c == nil {
+		return nil
+	}
+	start := c.ci
+	aot := len(c.aotFrames) - 1
+	for aot >= 0 && c.aotFrames[aot].ci > start {
+		aot--
+	}
+	capHint := start + 1
+	if capHint < 0 {
+		capHint = 0
+	}
+	if aot >= 0 {
+		capHint += aot + 1
+	}
+	frames := make([]rawBacktraceFrame, 0, capHint)
+	for i := start; i >= 0; i-- {
+		for aot >= 0 && c.aotFrames[aot].ci == i {
+			af := c.aotFrames[aot]
+			frames = append(frames, rawBacktraceFrame{
+				aotFile: af.file,
+				aotLine: af.line,
+				label:   af.label,
+			})
+			aot--
+		}
+		ci := c.cis[i]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		ir := ci.proc.irep
+		pc := ci.pc - 1
+		if cd := mrb.irepCode(ir); cd != nil {
+			pc = cd.byteAddr(pc)
+		}
+		pc = max(pc, 0)
+		frames = append(frames, rawBacktraceFrame{
+			ir:  ir,
+			pc:  pc,
+			mid: ci.mid,
+		})
+	}
+	return frames
+}
+
+func formatBacktraceLine(file string, line int, label string) string {
+	if file == "" {
+		file = "-"
+	}
+	var buf [128]byte
+	b := buf[:0]
+	b = append(b, file...)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, int64(line), 10)
+	if label != "" {
+		b = append(b, ":in '"...)
+		b = append(b, label...)
+		b = append(b, '\'')
+	}
+	return string(b)
+}
+
+func (mrb *MrbState) excBacktrace(e *RException) Value {
+	if e.backtrace.IsNil() && len(e.rawBT) > 0 {
+		vals := make([]Value, len(e.rawBT))
+		for i, f := range e.rawBT {
+			var file, label string
+			var line int
+			if f.ir != nil {
+				file = f.ir.Filename(f.pc)
+				line = f.ir.Line(f.pc)
+				if f.mid != 0 {
+					label = mrb.Name(f.mid)
+				}
+			} else {
+				file = f.aotFile
+				line = f.aotLine
+				label = f.label
+			}
+			vals[i] = mrb.StrNew(formatBacktraceLine(file, line, label))
+		}
+		e.backtrace = mrb.AryNewFrom(vals)
+		e.rawBT = nil
+	}
+	return e.backtrace
+}
+
 // backtraceOf builds a backtrace of the current frames, innermost first.
 func (mrb *MrbState) backtrace() []string {
 	var lines []string
 	mrb.walkSourceFrames(mrb.c.ci, func(f rubySourceFrame) bool {
-		var sb strings.Builder
-		if f.file == "" {
-			f.file = "-"
-		}
-		fmt.Fprintf(&sb, "%s:%d", f.file, f.line)
-		if f.label != "" {
-			fmt.Fprintf(&sb, ":in '%s'", f.label)
-		}
-		lines = append(lines, sb.String())
+		lines = append(lines, formatBacktraceLine(f.file, f.line, f.label))
 		return true
 	})
 	return lines

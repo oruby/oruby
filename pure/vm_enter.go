@@ -256,7 +256,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 			regs[m1+o+1] = mrb.AryNew()
 		}
 		if o > 0 && argc > m1+m2 {
-			ci.pc = skipOptInit(ir, ci.pc, argc-m1-m2)
+			ci.pc = mrb.skipOptInit(ir, ci.pc, argc-m1-m2)
 		}
 	} else {
 		copy(regs[1:], src[:m1+o])
@@ -269,7 +269,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		if m2 > 0 && argc-m2 > m1 {
 			copy(regs[m1+o+r+1:], src[m1+o+rnum:m1+o+rnum+m2])
 		}
-		ci.pc = skipOptInit(ir, ci.pc, o)
+		ci.pc = mrb.skipOptInit(ir, ci.pc, o)
 	}
 
 	kwPos := ln + kd
@@ -334,7 +334,7 @@ func (mrb *MrbState) vmApost(v Value, regs []Value, pre, post int) Value {
 // the caller supplied: OP_ENTER is followed by one 3-byte OP_JMP per
 // optional parameter (vm.c: ci->pc += n*3), counted here in bytes and
 // converted back to an instruction index.
-func skipOptInit(ir *Irep, pc, n int) int {
-	cd := ir.code
+func (mrb *MrbState) skipOptInit(ir *Irep, pc, n int) int {
+	cd := mrb.irepCode(ir)
 	return cd.indexAt(cd.byteAddr(pc) + n*3)
 }

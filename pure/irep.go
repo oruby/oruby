@@ -3,7 +3,10 @@
 
 package pure
 
-import "math/big"
+import (
+	"math/big"
+	"sync"
+)
 
 // PoolType is the type tag of a literal pool entry (irep.h irep_pool_type).
 type PoolType uint8
@@ -103,6 +106,7 @@ type DebugInfo struct {
 }
 
 type lazyDebugSection struct {
+	once         sync.Once
 	root         *Irep
 	sec          []byte
 	relocateFrom string
@@ -110,7 +114,8 @@ type lazyDebugSection struct {
 }
 
 // Irep is a compiled scope: method, block, class body or top level
-// (struct mrb_irep). Symbols are interned in the State that loaded it.
+// (struct mrb_irep). Symbols are interned in the State (or SharedRuntime)
+// that loaded it. Immutable once published to a SharedRuntime.
 type Irep struct {
 	Nlocals uint16
 	Nregs   uint16
@@ -125,24 +130,30 @@ type Irep struct {
 
 	lazyDebug *lazyDebugSection
 
-	// the decoded instructions and call-site caches, built the first time
-	// the irep runs (code.go)
-	code  *code
-	gcGen uint32
+	// id is a dense 1-based identifier for per-MrbState execution state
+	// (mrb.irepCodes[id], mrb.irepGCGen[id]). Assigned before publication
+	// when shared, or lazily on first decode/GC when private.
+	id uint32
+
+	// sharedCode holds the immutable decoded instruction stream, shared
+	// across all MrbState workers in a SharedRuntime.
+	decodeOnce sync.Once
+	sharedCode *decodedCode
 }
 
 func (ir *Irep) ensureDebug() {
-	if ir == nil || ir.Debug != nil || ir.lazyDebug == nil {
+	if ir == nil || ir.lazyDebug == nil {
 		return
 	}
 	ld := ir.lazyDebug
-	if ld.sec != nil {
-		_ = readSectionDebug(ld.sec, ld.root)
-		ld.sec = nil
-		if ld.relocateFrom != "" {
-			relocateDebugFiles(ld.root, ld.relocateFrom, ld.relocateTo)
+	ld.once.Do(func() {
+		if ld.sec != nil {
+			_ = readSectionDebug(ld.sec, ld.root)
+			if ld.relocateFrom != "" {
+				relocateDebugFiles(ld.root, ld.relocateFrom, ld.relocateTo)
+			}
 		}
-	}
+	})
 }
 
 func relocateDebugFiles(ir *Irep, from, to string) {
@@ -216,14 +227,14 @@ func (ir *Irep) FirstFilename() string {
 	if ir == nil {
 		return ""
 	}
-	if ir.Debug != nil {
-		return ir.Filename(0)
-	}
 	if ir.lazyDebug != nil {
 		if ir.lazyDebug.relocateTo != "" {
 			return ir.lazyDebug.relocateTo
 		}
 		return debugFirstFilename(ir.lazyDebug.sec)
+	}
+	if ir.Debug != nil {
+		return ir.Filename(0)
 	}
 	return ""
 }
