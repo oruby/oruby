@@ -311,3 +311,48 @@ end
 		}
 	}
 }
+
+func TestCompileSpecializedSnapshotExpandedOpcodes(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+
+	src := `
+module SpecExpMod
+  class Holder
+    @@count = 1
+    def wide_and_dirty(a, b, c, d, e, f = 1)
+      @last = a + b + c + d + e + f
+      @@count = @@count + 1
+      SpecExpMod::Holder.name.size + 1
+    end
+  end
+end
+`
+	cmrb := oruby.MrbOpen()
+	defer cmrb.Close()
+	r := NewDependencyResolver(cmrb, nil)
+	irep, err := r.compileSource(src, "spec_exp.rb", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := cmrb.DumpIrep(irep, oruby.DumpDebugInfo, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mrb.LoadIrepBytes(buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	cls := mrb.ClassGetUnder(mrb.ClassGet("SpecExpMod"), "Holder")
+	m, _ := mrb.FindMethod(cls, mrb.Intern("wide_and_dirty"))
+	captured := pure.DumpIrep(mrb, m.Proc.Irep(), pure.DumpDebugInfo, "")
+	code, minA, maxA, _, _, ok, err := CompileSpecializedSnapshot("spec_exp", "SpecExpMod::Holder", "wide_and_dirty", false, mrb, captured, pure.MethodTypeFeedback{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || minA != 5 || maxA != 6 {
+		t.Fatalf("ok=%v arity=%d..%d, want true 5..6", ok, minA, maxA)
+	}
+	if !strings.Contains(code, "pure.SpecGetCV") || !strings.Contains(code, "pure.SpecSetCV") || !strings.Contains(code, "pure.SpecGetMCnstOrRaise") {
+		t.Fatalf("expected SpecGetCV/SpecSetCV/SpecGetMCnstOrRaise in:\n%s", code)
+	}
+}

@@ -88,6 +88,11 @@ type rackEnvKeys struct {
 	rackRunOnce   rt.Value
 	rackHijack    rt.Value
 	headers       map[string]rt.Value
+	canonHeaders  map[string]rt.Value
+	rackVerVal    rt.Value
+	symStderr     rt.MrbSym
+	sioCls        rt.RClass
+	emptyInput    rt.Value
 	// helper is ORuby::Rack, looked up once per worker (a class: rooted
 	// by its constant)
 	helper   rt.Value
@@ -99,6 +104,17 @@ func newRackEnvKeys(mrb *rt.MrbState) *rackEnvKeys {
 		v := mrb.StrNewFrozen(s).Value()
 		mrb.GCRegister(v)
 		return v
+	}
+	rackVer := mrb.AryNewFromValues(rt.MrbFixnumValue(1), rt.MrbFixnumValue(3)).Value()
+	mrb.GCRegister(rackVer)
+	sioCls := mrb.ClassGetID(mrb.Intern("StringIO"))
+	var emptyInput rt.Value
+	if !sioCls.IsNil() {
+		emptyBody := mrb.Call(mrb.BytesValue(nil), "b")
+		if v, err := rt.Funcall(mrb, sioCls.Value(), "new", emptyBody); err == nil {
+			mrb.GCRegister(v)
+			emptyInput = v
+		}
 	}
 	k := &rackEnvKeys{
 		reqMethod:     mk("REQUEST_METHOD"),
@@ -122,11 +138,41 @@ func newRackEnvKeys(mrb *rt.MrbState) *rackEnvKeys {
 		rackRunOnce:   mk("rack.run_once"),
 		rackHijack:    mk("rack.hijack?"),
 		headers:       make(map[string]rt.Value, 16),
+		canonHeaders:  make(map[string]rt.Value, 16),
+		rackVerVal:    rackVer,
+		symStderr:     mrb.Intern("$stderr"),
+		sioCls:        sioCls,
+		emptyInput:    emptyInput,
 	}
-	for _, h := range []string{"HTTP_ACCEPT", "HTTP_ACCEPT_ENCODING", "HTTP_ACCEPT_LANGUAGE", "HTTP_AUTHORIZATION", "HTTP_CONNECTION", "HTTP_COOKIE", "HTTP_USER_AGENT", "HTTP_X_FORWARDED_FOR", "HTTP_X_FORWARDED_PROTO", "HTTP_X_REQUEST_ID"} {
-		k.headers[h] = mk(h)
+	for _, h := range []struct{ raw, rack string }{
+		{"Accept", "HTTP_ACCEPT"},
+		{"Accept-Encoding", "HTTP_ACCEPT_ENCODING"},
+		{"Accept-Language", "HTTP_ACCEPT_LANGUAGE"},
+		{"Authorization", "HTTP_AUTHORIZATION"},
+		{"Connection", "HTTP_CONNECTION"},
+		{"Cookie", "HTTP_COOKIE"},
+		{"User-Agent", "HTTP_USER_AGENT"},
+		{"X-Forwarded-For", "HTTP_X_FORWARDED_FOR"},
+		{"X-Forwarded-Proto", "HTTP_X_FORWARDED_PROTO"},
+		{"X-Request-Id", "HTTP_X_REQUEST_ID"},
+	} {
+		v := mk(h.rack)
+		k.headers[h.rack] = v
+		k.canonHeaders[h.raw] = v
 	}
 	return k
+}
+
+func (k *rackEnvKeys) canonHeaderKey(mrb *rt.MrbState, raw string) rt.Value {
+	if v, ok := k.canonHeaders[raw]; ok {
+		return v
+	}
+	upper := "HTTP_" + strings.ToUpper(strings.ReplaceAll(raw, "-", "_"))
+	v := k.headerKey(mrb, upper)
+	if len(k.canonHeaders) < 128 {
+		k.canonHeaders[raw] = v
+	}
+	return v
 }
 
 func (k *rackEnvKeys) headerKey(mrb *rt.MrbState, name string) rt.Value {
@@ -567,19 +613,21 @@ func buildRackEnv(mrb *rt.MrbState, keys *rackEnvKeys, r *http.Request, body []b
 	setStr(keys.remoteAddr, remoteAddr)
 
 	for k, vals := range r.Header {
-		upper := strings.ToUpper(strings.ReplaceAll(k, "-", "_"))
-		sep := ", "
-		if upper == "COOKIE" {
-			sep = "; "
+		var joined string
+		if len(vals) == 1 {
+			joined = vals[0]
+		} else if k == "Cookie" {
+			joined = strings.Join(vals, "; ")
+		} else {
+			joined = strings.Join(vals, ", ")
 		}
-		joined := strings.Join(vals, sep)
-		switch upper {
-		case "CONTENT_TYPE":
+		switch k {
+		case "Content-Type":
 			setStr(keys.contentType, joined)
-		case "CONTENT_LENGTH":
+		case "Content-Length":
 			setStr(keys.contentLength, joined)
 		default:
-			setStr(keys.headerKey(mrb, "HTTP_"+upper), joined)
+			setStr(keys.canonHeaderKey(mrb, k), joined)
 		}
 	}
 	if r.ContentLength >= 0 {
@@ -588,7 +636,7 @@ func buildRackEnv(mrb *rt.MrbState, keys *rackEnvKeys, r *http.Request, body []b
 		}
 	}
 
-	mrb.HashSet(env, keys.rackVersion, mrb.AryNewFromValues(rt.MrbFixnumValue(1), rt.MrbFixnumValue(3)))
+	mrb.HashSet(env, keys.rackVersion, keys.rackVerVal)
 
 	if r.TLS != nil {
 		setStr(keys.rackScheme, "https")
@@ -597,14 +645,16 @@ func buildRackEnv(mrb *rt.MrbState, keys *rackEnvKeys, r *http.Request, body []b
 	}
 
 	// rack.input as binary StringIO
-	if sioCls := mrb.ClassGetID(mrb.Intern("StringIO")); !sioCls.IsNil() {
+	if len(body) == 0 && !keys.emptyInput.IsNil() {
+		mrb.HashSet(env, keys.rackInput, keys.emptyInput)
+	} else if !keys.sioCls.IsNil() {
 		bodyVal := mrb.Call(mrb.BytesValue(body), "b")
-		inputVal, err := rt.Funcall(mrb, sioCls.Value(), "new", bodyVal)
+		inputVal, err := rt.Funcall(mrb, keys.sioCls.Value(), "new", bodyVal)
 		if err == nil {
 			mrb.HashSet(env, keys.rackInput, inputVal)
 		}
 	}
-	mrb.HashSet(env, keys.rackErrors, mrb.GVGet(mrb.Intern("$stderr")))
+	mrb.HashSet(env, keys.rackErrors, mrb.GVGet(keys.symStderr))
 	mrb.HashSet(env, keys.rackMultiThr, mrb.FalseValue())
 	mrb.HashSet(env, keys.rackMultiProc, mrb.FalseValue())
 	mrb.HashSet(env, keys.rackRunOnce, mrb.FalseValue())

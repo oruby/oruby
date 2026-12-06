@@ -582,6 +582,53 @@ func SpecGetMCnst(mrb *MrbState, mod Value, sym MrbSym) (Value, bool) {
 	return v, true
 }
 
+// SpecGetMCnstOrRaise looks up constant sym under mod after side effects,
+// setting mrb.exc on error/missing constant.
+func SpecGetMCnstOrRaise(mrb *MrbState, mod Value, sym MrbSym) (Value, bool) {
+	cls := mod.Class()
+	if cls == nil {
+		mrb.exc = mrb.newExc(mrb.typeError, mrb.inspectString(mod)+" is not a class/module").basic()
+		return 0, true
+	}
+	v, err := mrb.ConstGet(cls, sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return 0, true
+	}
+	return v, true
+}
+
+// SpecGetCV reads class variable sym from owner's class hierarchy.
+func SpecGetCV(mrb *MrbState, owner string, sym MrbSym) (Value, bool) {
+	cls, _ := resolveSnapshotOwner(mrb, owner)
+	if cls == nil {
+		return 0, false
+	}
+	for x := cls; x != nil; x = x.super {
+		if v, ok := x.iv.get(sym); ok {
+			return v, true
+		}
+	}
+	mrb.exc = mrb.errExc(mrb.errorf(mrb.nameError, "uninitialized class variable %s in %s", mrb.Name(sym), mrb.ClassName(cls)))
+	return 0, true
+}
+
+// SpecSetCV writes class variable sym on owner's class.
+func SpecSetCV(mrb *MrbState, owner string, sym MrbSym, val Value) bool {
+	cls, _ := resolveSnapshotOwner(mrb, owner)
+	if cls == nil {
+		return false
+	}
+	for x := cls; x != nil; x = x.super {
+		if _, ok := x.iv.get(sym); ok {
+			x.iv.set(mrb, sym, val)
+			return true
+		}
+	}
+	mrb.ivSetBasic(&cls.RBasic, sym, val)
+	return true
+}
+
 // SpecHasExc reports whether an exception is currently pending on mrb.
 func SpecHasExc(mrb *MrbState) bool {
 	return mrb.exc != nil
