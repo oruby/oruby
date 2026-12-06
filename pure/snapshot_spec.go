@@ -130,6 +130,134 @@ func SpecIntCmp(mrb *MrbState, op Opcode, x, y Value) (Value, bool) {
 	return BoolValue(intCompare(op, x.Int(), y.Int())), true
 }
 
+// SpecSetIV writes an instance variable using a per-site ivCache, returning false if frozen/immediate.
+func SpecSetIV(mrb *MrbState, self Value, sym MrbSym, val Value, ic *IVCache) bool {
+	return mrb.setIV(&ic.c, self, sym, val) == nil
+}
+
+// SpecCallCache exports callCache for generated specialized snapshot code.
+type SpecCallCache struct {
+	c callCache
+}
+
+// SpecSend invokes a method on recv using an inline callCache.
+// If the target has a specialized snapshot spec, it calls it directly in Go;
+// otherwise it calls FuncallSym and propagates any Ruby exception via mrb.exc.
+func SpecSend(mrb *MrbState, recv Value, mid MrbSym, args []Value, allowPrivate bool, cc *SpecCallCache) (Value, bool) {
+	cls := mrb.ClassOf(recv)
+	if cc.c.cls != cls || cc.c.serial != cls.serial || !cc.c.m.Defined() {
+		m, owner := mrb.FindMethod(cls, mid)
+		if !m.Defined() {
+			val, err := mrb.FuncallArgvKw(recv, mid, args, nilValue, nil)
+			if err != nil {
+				mrb.exc = mrb.errExc(err)
+				return 0, true
+			}
+			return val, true
+		}
+		cc.c.cls = cls
+		cc.c.serial = cls.serial
+		cc.c.m = m
+		cc.c.owner = owner
+		cc.c.mid = mid
+	}
+	m := cc.c.m
+	if !allowPrivate && m.Vis == VisPrivate {
+		val, err := mrb.FuncallArgvKw(recv, mid, args, nilValue, nil)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+			return 0, true
+		}
+		return val, true
+	}
+	if m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+		len(args) >= m.Proc.snapshot.minArity && len(args) <= m.Proc.snapshot.maxArity {
+		if val, ok := m.Proc.snapshot.spec(mrb, recv, args); ok {
+			return val, true
+		}
+	}
+	val, err := mrb.FuncallArgvKw(recv, mid, args, nilValue, nil)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return 0, true
+	}
+	return val, true
+}
+
+// SpecString allocates a fresh mutable Ruby String from a Go string literal.
+func SpecString(mrb *MrbState, s string) Value {
+	return mrb.StrNew(s)
+}
+
+// SpecArray allocates a Ruby Array from the given elements.
+func SpecArray(mrb *MrbState, elems ...Value) Value {
+	return mrb.AryNewFromValues(elems...)
+}
+
+// SpecHash allocates a Ruby Hash from alternating key, value arguments.
+func SpecHash(mrb *MrbState, kv ...Value) Value {
+	h := newHashCap(mrb, len(kv)/2)
+	for i := 0; i+1 < len(kv); i += 2 {
+		h.set(mrb, kv[i], kv[i+1])
+	}
+	return h.Value()
+}
+
+// SpecHashSet performs a guarded Hash#[]= write for primitive keys.
+func SpecHashSet(mrb *MrbState, recv, key, val Value) (Value, bool) {
+	if recv.Type() != MrbTTHash {
+		return 0, false
+	}
+	h := recv.hash()
+	if h.c != mrb.hashClass || h.kind == hashMixed || h.frozen {
+		return 0, false
+	}
+	if !isPrimitiveMapKey(key, mrb.stringClass) {
+		return 0, false
+	}
+	h.set(mrb, key, val)
+	return val, true
+}
+
+// SpecGetGV reads a global variable by symbol.
+func SpecGetGV(mrb *MrbState, sym MrbSym) Value {
+	return mrb.GVGet(sym)
+}
+
+// SpecAryLen returns Array#length / Array#size as a Fixnum when guarded.
+func SpecAryLen(mrb *MrbState, recv Value) (Value, bool) {
+	if recv.Type() != MrbTTArray || recv.basic().c != mrb.arrayClass {
+		return 0, false
+	}
+	return IntValue(int64(len(recv.ary().a))), true
+}
+
+// SpecStrDowncase returns an ASCII-lowercased String when recv is a plain ASCII String.
+func SpecStrDowncase(mrb *MrbState, recv Value) (Value, bool) {
+	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass {
+		return 0, false
+	}
+	b := recv.str().b
+	for _, c := range b {
+		if c >= 0x80 {
+			return 0, false
+		}
+	}
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return mrb.StrNewBytes(out), true
+}
+
+// SpecHasExc reports whether an exception is currently pending on mrb.
+func SpecHasExc(mrb *MrbState) bool {
+	return mrb.exc != nil
+}
+
 // SpecGetConst looks up a constant from owner's lexical scope, side-exiting on miss.
 func SpecGetConst(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Value, bool) {
 	if ic.cc.serial == mrb.constSerial && ic.cc.sym == sym && ic.cc.val != 0 {

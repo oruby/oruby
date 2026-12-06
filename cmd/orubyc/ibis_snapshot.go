@@ -201,11 +201,11 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, tfPath, out string, selecto
 		} else if !isSingleton && chain != (pure.AotSnapshotChainSpec{}) && method.Visibility == "public" {
 			code, err = generateSnapshotChain(pkg, chain)
 			install = fmt.Sprintf("return installChain(mrb, %q, %q, direct)", owner, method.Name)
-		} else if specCode, arity, specOK, specErr := compiler.CompileSpecializedSnapshot(pkg, owner, vm, body, tf.Methods[selector]); specErr != nil {
+		} else if specCode, minArity, maxArity, specOK, specErr := compiler.CompileSpecializedSnapshot(pkg, owner, vm, body, tf.Methods[selector]); specErr != nil {
 			return fmt.Errorf("Ibis snapshot: specializing %s: %w", selector, specErr)
 		} else if specOK {
 			code = specCode
-			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotSpec(%q, %q, %v, %d, captured, SpecRun)", owner, method.Name, isSingleton, arity)
+			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotSpec(%q, %q, %v, %d, %d, captured, SpecRun)", owner, method.Name, isSingleton, minArity, maxArity)
 		} else if tfPath != "" {
 			fmt.Fprintf(os.Stderr, "Ibis snapshot: skipping %s (not frameless-specializable)\n", selector)
 			continue

@@ -244,7 +244,97 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 
 	symDefault := mrb.Intern("default")
 	symLocale := mrb.Intern("locale")
+	symScope := mrb.Intern("scope")
+	symRaise := mrb.Intern("raise")
 	tbl := NewIbisTTLTable()
+
+	encodeStaticArg := func(m *MrbState, v Value) (string, bool) {
+		if v.IsNil() {
+			return "N", true
+		}
+		switch v.Type() {
+		case MrbTTSymbol:
+			return ":" + m.Name(v.Sym()), true
+		case MrbTTString:
+			return "s:" + v.String(), true
+		case MrbTTTrue:
+			return "T", true
+		case MrbTTFalse:
+			return "F", true
+		case MrbTTArray:
+			var sb strings.Builder
+			sb.WriteByte('[')
+			for i, el := range v.ary().a {
+				if i > 0 {
+					sb.WriteByte(',')
+				}
+				switch el.Type() {
+				case MrbTTSymbol:
+					sb.WriteByte(':')
+					sb.WriteString(m.Name(el.Sym()))
+				case MrbTTString:
+					sb.WriteString("s:")
+					sb.WriteString(el.String())
+				default:
+					return "", false
+				}
+			}
+			sb.WriteByte(']')
+			return sb.String(), true
+		default:
+			return "", false
+		}
+	}
+
+	extractKwKey := func(m *MrbState, kw Value) (string, string, bool) {
+		if kw.IsNil() || kw.Type() != MrbTTHash {
+			return "", "", true
+		}
+		h := kw.hash()
+		if h.nlive == 0 {
+			return "", "", true
+		}
+		if h.nlive > 4 || h.kind == hashMixed {
+			return "", "", false
+		}
+		var defStr, scopeStr, locOverride, raiseStr string
+		matched := 0
+		if dv, ok := h.get(m, SymbolValue(symDefault)); ok {
+			enc, ok2 := encodeStaticArg(m, dv)
+			if !ok2 || (dv.Type() != MrbTTString && dv.Type() != MrbTTSymbol) {
+				return "", "", false
+			}
+			defStr = enc
+			matched++
+		}
+		if sv, ok := h.get(m, SymbolValue(symScope)); ok {
+			enc, ok2 := encodeStaticArg(m, sv)
+			if !ok2 {
+				return "", "", false
+			}
+			scopeStr = enc
+			matched++
+		}
+		if lv, ok := h.get(m, SymbolValue(symLocale)); ok {
+			enc, ok2 := encodeStaticArg(m, lv)
+			if !ok2 || (lv.Type() != MrbTTSymbol && lv.Type() != MrbTTString) {
+				return "", "", false
+			}
+			locOverride = enc
+			matched++
+		}
+		if rv, ok := h.get(m, SymbolValue(symRaise)); ok {
+			if rv.Type() != MrbTTTrue && rv.Type() != MrbTTFalse {
+				return "", "", false
+			}
+			raiseStr, _ = encodeStaticArg(m, rv)
+			matched++
+		}
+		if matched != h.nlive {
+			return "", "", false
+		}
+		return defStr + "\x00" + scopeStr + "\x00" + raiseStr, locOverride, true
+	}
 
 	fastTranslate := func(m *MrbState, self Value) Value {
 		args := m.GetArgs()
@@ -268,47 +358,26 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 			return fallback()
 		}
 		keyVal := args[0]
-		var keyStr string
-		switch keyVal.Type() {
-		case MrbTTSymbol:
-			keyStr = ":" + m.Name(keyVal.Sym())
-		case MrbTTString:
-			keyStr = "s:" + keyVal.String()
-		default:
+		keyStr, okKey := encodeStaticArg(m, keyVal)
+		if !okKey || (keyVal.Type() != MrbTTSymbol && keyVal.Type() != MrbTTString) {
 			return fallback()
 		}
-		var defStr string
-		if !kw.IsNil() && kw.Type() == MrbTTHash {
-			h := kw.hash()
-			if h.nlive > 1 {
+		kwKey, locStr, okKw := extractKwKey(m, kw)
+		if !okKw {
+			return fallback()
+		}
+		if locStr == "" {
+			locVal, err := m.Funcall(self, "locale")
+			if err != nil {
+				return m.RaiseError(err)
+			}
+			var okLoc bool
+			locStr, okLoc = encodeStaticArg(m, locVal)
+			if !okLoc {
 				return fallback()
 			}
-			if h.nlive == 1 {
-				dv, ok := h.get(m, SymbolValue(symDefault))
-				if !ok || (dv.Type() != MrbTTString && dv.Type() != MrbTTSymbol) {
-					return fallback()
-				}
-				if dv.Type() == MrbTTSymbol {
-					defStr = ":" + m.Name(dv.Sym())
-				} else {
-					defStr = "s:" + dv.String()
-				}
-			}
 		}
-		locVal, err := m.Funcall(self, "locale")
-		if err != nil {
-			return m.RaiseError(err)
-		}
-		var locStr string
-		if locVal.Type() == MrbTTSymbol {
-			locStr = m.Name(locVal.Sym())
-		} else if locVal.Type() == MrbTTString {
-			locStr = locVal.String()
-		} else {
-			return fallback()
-		}
-		_ = symLocale
-		cacheKey := locStr + "\x00" + keyStr + "\x00" + defStr
+		cacheKey := "i18n\x00" + locStr + "\x00" + keyStr + "\x00" + kwKey
 		if v, ok := tbl.Get(cacheKey); ok {
 			return v
 		}
@@ -321,6 +390,86 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 
 	mrb.DefineMethodV(sc, "translate", fastTranslate, ArgsAny())
 	mrb.AliasMethod(sc, mrb.Intern("t"), mid)
+
+	// Also wrap ActionView::Helpers::TranslationHelper#translate / #t for static non-HTML, non-relative keys.
+	if avMod, ok := mrb.objectClass.iv.get(mrb.Intern("ActionView")); ok && avMod.Type() == MrbTTModule {
+		if hMod, ok := avMod.Class().iv.get(mrb.Intern("Helpers")); ok && hMod.Type() == MrbTTModule {
+			if thMod, ok := hMod.Class().iv.get(mrb.Intern("TranslationHelper")); ok && thMod.Type() == MrbTTModule {
+				thCls := thMod.Class()
+				thMid := mrb.Intern("translate")
+				if origTH, foundTH := mrb.FindMethod(thCls, thMid); foundTH == thCls && origTH.Defined() {
+					const origTHName = "__ibis_orig_av_translate"
+					mrb.DefineMethodRaw(thCls, mrb.Intern(origTHName), origTH)
+					if origTH.Proc != nil {
+						mrb.GCRegister(origTH.Proc.Value())
+					}
+					i18nVal := cls.Value()
+					fastAVTranslate := func(m *MrbState, self Value) Value {
+						args := m.GetArgs()
+						kw := m.GetArgsKw()
+						if !kw.IsNil() && len(args) > 0 && args[len(args)-1] == kw {
+							args = args[:len(args)-1]
+						}
+						blk := m.GetArgsBlock()
+						var blkProc *RProc
+						if blk.Type() == MrbTTProc {
+							blkProc = blk.proc()
+						}
+						fallback := func() Value {
+							res, err := m.FuncallArgvKw(self, m.Intern(origTHName), args, kw, blkProc)
+							if err != nil {
+								return m.RaiseError(err)
+							}
+							return res
+						}
+						if blkProc != nil || len(args) != 1 {
+							return fallback()
+						}
+						keyVal := args[0]
+						var rawKey string
+						switch keyVal.Type() {
+						case MrbTTSymbol:
+							rawKey = m.Name(keyVal.Sym())
+						case MrbTTString:
+							rawKey = keyVal.String()
+						default:
+							return fallback()
+						}
+						if strings.HasPrefix(rawKey, ".") || strings.HasSuffix(rawKey, "_html") || strings.HasSuffix(rawKey, ".html") {
+							return fallback()
+						}
+						kwKey, locStr, okKw := extractKwKey(m, kw)
+						if !okKw {
+							return fallback()
+						}
+						if locStr == "" {
+							locVal, err := m.Funcall(i18nVal, "locale")
+							if err != nil {
+								return m.RaiseError(err)
+							}
+							var okLoc bool
+							locStr, okLoc = encodeStaticArg(m, locVal)
+							if !okLoc {
+								return fallback()
+							}
+						}
+						keyStr, _ := encodeStaticArg(m, keyVal)
+						cacheKey := "av\x00" + locStr + "\x00" + keyStr + "\x00" + kwKey
+						if v, ok := tbl.Get(cacheKey); ok {
+							return v
+						}
+						res := fallback()
+						if m.exc == nil {
+							tbl.Set(m, cacheKey, res, ttl)
+						}
+						return res
+					}
+					mrb.DefineMethodV(thCls, "translate", fastAVTranslate, ArgsAny())
+					mrb.AliasMethod(thCls, mrb.Intern("t"), thMid)
+				}
+			}
+		}
+	}
 
 	reloadMid := mrb.Intern("reload!")
 	if origReload, foundR := mrb.FindMethod(sc, reloadMid); foundR == sc && origReload.Defined() {

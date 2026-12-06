@@ -143,15 +143,15 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	if site != nil && superFrom == nil && len(scope) == 0 && !site.picked {
 		// the site holds this lookup now: choose its fast path once (from
 		// the call as written: a keyword call takes no fast path)
-		if !withBlock && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
-			int(origCC) == m.Proc.snapshot.arity && (m.Vis == VisPublic || kind == sendSelf) {
-			site.invoke = invokeSnapshotSpec
+		if erbInv := mrb.pickErbInvoker(site.cls, mid, origCC, withBlock, m); erbInv != nil {
+			site.invoke = erbInv
 			site.skipEnter = false
 			site.argc = uint8(origCC)
 			site.inlineIrep = false
 			site.inlineGo = false
-		} else if erbInv := mrb.pickErbInvoker(site.cls, mid, origCC, withBlock, m); erbInv != nil {
-			site.invoke = erbInv
+		} else if !withBlock && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+			int(origCC) >= m.Proc.snapshot.minArity && int(origCC) <= m.Proc.snapshot.maxArity && (m.Vis == VisPublic || kind == sendSelf) {
+			site.invoke = invokeSnapshotSpec
 			site.skipEnter = false
 			site.argc = uint8(origCC)
 			site.inlineIrep = false
