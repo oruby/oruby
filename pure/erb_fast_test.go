@@ -221,3 +221,74 @@ res
 		t.Fatalf("after String#blank? override: got %v, %v", ary[24].Bool(), ary[25].Bool())
 	}
 }
+
+func TestAotErbOutputBufferHelpers(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	v, err := mrb.LoadIrepBytes(compile(t, `
+module ERB
+  module Util
+    ESC = { "&" => "&amp;", '"' => "&quot;", "'" => "&#39;", "<" => "&lt;", ">" => "&gt;" }
+    def self.unwrapped_html_escape(s)
+      out = +""
+      s.to_s.each_char { |c| out << (ESC[c] || c) }
+      out
+    end
+  end
+end
+class String
+  def html_safe? = false
+end
+module ActiveSupport
+  class SafeBuffer < String
+    def html_safe? = true
+    def to_s = self
+  end
+end
+module ActionView
+  class OutputBuffer
+    def initialize
+      @raw_buffer = +""
+    end
+    attr_reader :raw_buffer
+    def safe_append=(v)
+      @raw_buffer << v
+      self
+    end
+    def append=(v)
+      @raw_buffer << v.to_s unless v.nil?
+      self
+    end
+    def safe_expr_append=(v)
+      @raw_buffer << v.to_s unless v.nil?
+      self
+    end
+  end
+end
+ActionView::OutputBuffer.new
+`, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ic1, ic2, ic3 AotIC
+	if _, err := mrb.AotErbSafeAppendVal(v, v, mrb.StrNew("<div>"), mrb.Intern("safe_append="), &ic1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mrb.AotErbAppendVal(v, v, mrb.StrNew("<x>&"), &ic2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mrb.AotErbSafeExprAppendVal(v, v, IntValue(7), &ic3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mrb.AotErbSafeAppendVal(v, v, mrb.StrNew("</div>"), mrb.Intern("safe_append="), &ic1); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := mrb.Funcall(v, "raw_buffer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := raw.String(), "<div>&lt;x&gt;&amp;7</div>"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

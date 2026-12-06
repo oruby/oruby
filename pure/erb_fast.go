@@ -466,3 +466,68 @@ func invokeConcurrentMapSet(mrb *MrbState, cc *callCache, a int, recv Value) int
 	mrb.c.stack[base] = val
 	return stNext
 }
+
+// AotErbSafeAppendVal is the AOT fast path for ActionView::OutputBuffer#safe_append= / #safe_concat.
+func (mrb *MrbState) AotErbSafeAppendVal(self, recv, arg Value, mid MrbSym, ic *AotIC) (Value, error) {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	ef.checkString(mrb)
+	if recv.Type() == MrbTTObject && recv.basic().c == ef.outBufCls && ef.strConcatOK && arg.Type() == MrbTTString {
+		if raw, ok := erbRawBuffer(mrb, recv); ok {
+			raw.b = appendBytesSmart(raw.b, arg.str().b)
+			return recv, nil
+		}
+	}
+	return mrb.AotCall1IC(self, recv, mid, arg, false, ic)
+}
+
+// AotErbAppendVal is the AOT fast path for ActionView::OutputBuffer#append=.
+func (mrb *MrbState) AotErbAppendVal(self, recv, arg Value, ic *AotIC) (Value, error) {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	ef.checkString(mrb)
+	if recv.Type() == MrbTTObject && recv.basic().c == ef.outBufCls && ef.strConcatOK {
+		if raw, ok := erbRawBuffer(mrb, recv); ok {
+			if arg.IsNil() {
+				return recv, nil
+			}
+			if arg.Type() == MrbTTString {
+				ac := arg.basic().c
+				if ac == ef.safeBufCls && ef.checkSafeBuf(mrb) {
+					raw.b = appendBytesSmart(raw.b, arg.str().b)
+					return recv, nil
+				}
+				if ac == mrb.stringClass && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
+					appendHTMLEscaped(&raw.b, arg.str().b)
+					return recv, nil
+				}
+			}
+		}
+	}
+	return mrb.AotCall1IC(self, recv, ef.symAppend, arg, false, ic)
+}
+
+// AotErbSafeExprAppendVal is the AOT fast path for ActionView::OutputBuffer#safe_expr_append=.
+func (mrb *MrbState) AotErbSafeExprAppendVal(self, recv, arg Value, ic *AotIC) (Value, error) {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	ef.checkString(mrb)
+	if recv.Type() == MrbTTObject && recv.basic().c == ef.outBufCls && ef.strConcatOK {
+		if raw, ok := erbRawBuffer(mrb, recv); ok {
+			if arg.IsNil() {
+				return recv, nil
+			}
+			if arg.Type() == MrbTTString {
+				ac := arg.basic().c
+				if (ac == mrb.stringClass && ef.strToSOK) || (ac == ef.safeBufCls && ef.checkSafeBuf(mrb)) {
+					raw.b = appendBytesSmart(raw.b, arg.str().b)
+					return recv, nil
+				}
+			} else if arg.Type() == MrbTTInteger && arg&1 == 1 && ef.checkIntToS(mrb) {
+				raw.b = strconv.AppendInt(raw.b, arg.Int(), 10)
+				return recv, nil
+			}
+		}
+	}
+	return mrb.AotCall1IC(self, recv, ef.symSafeExprAppend, arg, false, ic)
+}

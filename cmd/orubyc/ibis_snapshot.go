@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/oruby/oruby"
@@ -23,8 +25,9 @@ type ibisSnapshot struct {
 }
 
 type ibisSnapshotDefinition struct {
-	Name    string               `json:"name"`
-	Methods []ibisSnapshotMethod `json:"instance_methods"`
+	Name             string               `json:"name"`
+	Methods          []ibisSnapshotMethod `json:"instance_methods"`
+	SingletonMethods []ibisSnapshotMethod `json:"singleton_methods"`
 }
 
 type ibisSnapshotMethod struct {
@@ -34,6 +37,83 @@ type ibisSnapshotMethod struct {
 	Visibility   string `json:"visibility"`
 	Environment  bool   `json:"environment"`
 	Body         string `json:"body"`
+}
+
+func parseCallProfileSelectors(path string, topN int) ([]string, error) {
+	if topN <= 0 {
+		topN = 100
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	type item struct {
+		sel   string
+		count float64
+	}
+	var items []item
+	seen := make(map[string]bool)
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[1] != "[vm]" {
+			continue
+		}
+		cnt, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil || cnt <= 0 {
+			continue
+		}
+		raw := fields[2]
+		var sel string
+		if rest, ok := strings.CutPrefix(raw, "#<Class:"); ok {
+			owner, method, ok2 := strings.Cut(rest, ">#")
+			if !ok2 || owner == "" || method == "" || strings.HasPrefix(owner, "0x") || strings.Contains(owner, "#<") {
+				continue
+			}
+			sel = owner + "." + method
+		} else {
+			if strings.HasPrefix(raw, "#<") || !strings.Contains(raw, "#") {
+				continue
+			}
+			sel = raw
+		}
+		if !seen[sel] {
+			seen[sel] = true
+			items = append(items, item{sel: sel, count: cnt})
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(items, func(a, b item) int {
+		if a.count > b.count {
+			return -1
+		}
+		if a.count < b.count {
+			return 1
+		}
+		return strings.Compare(a.sel, b.sel)
+	})
+	if len(items) > topN {
+		items = items[:topN]
+	}
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.sel
+	}
+	return out, nil
+}
+
+func splitSnapshotSelector(selector string) (owner, name string, singleton, ok bool) {
+	if owner, name, ok = strings.Cut(selector, "#"); ok && owner != "" && name != "" {
+		return owner, name, false, true
+	}
+	if owner, name, ok = strings.Cut(selector, "."); ok && owner != "" && name != "" {
+		return owner, name, true, true
+	}
+	return "", "", false, false
 }
 
 func generateIbisSnapshot(mrb *oruby.MrbState, path, out string, selectors []string) error {
@@ -51,15 +131,20 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, out string, selectors []str
 	}
 	methods := make(map[string]ibisSnapshotMethod)
 	for _, selector := range selectors {
-		owner, name, ok := strings.Cut(selector, "#")
-		if !ok || owner == "" || name == "" {
-			return fmt.Errorf("invalid Ibis snapshot method %q (use Owner#method)", selector)
+		if _, _, _, ok := splitSnapshotSelector(selector); !ok {
+			return fmt.Errorf("invalid Ibis snapshot method %q (use Owner#method or Owner.method)", selector)
 		}
 		methods[selector] = ibisSnapshotMethod{}
 	}
 	for _, def := range snapshot.Definitions {
 		for _, method := range def.Methods {
 			selector := def.Name + "#" + method.Name
+			if _, selected := methods[selector]; selected {
+				methods[selector] = method
+			}
+		}
+		for _, method := range def.SingletonMethods {
+			selector := def.Name + "." + method.Name
 			if _, selected := methods[selector]; selected {
 				methods[selector] = method
 			}
@@ -93,23 +178,27 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, out string, selectors []str
 			}
 		}
 
-		owner, _, _ := strings.Cut(selector, "#")
+		owner, _, isSingleton, _ := splitSnapshotSelector(selector)
 		// A selection change only adds or removes packages. Neither ordering
 		// nor changes to the captured body affect a selected method's path.
 		pkg := fmt.Sprintf("m%x", sha256.Sum256([]byte(selector)))
 		var code string
 		var install string
-		if isLeaf && method.Visibility == "public" {
+		if !isSingleton && isLeaf && method.Visibility == "public" {
 			comp := compiler.New(compiler.Options{PackageName: pkg, Runtime: compiler.RuntimePure})
 			code, err = comp.CompileBytecode(mrb, body)
 			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotLeaf(%q, %q, captured, IRep_0)", owner, method.Name)
-		} else if chain != (pure.AotSnapshotChainSpec{}) && method.Visibility == "public" {
+		} else if !isSingleton && chain != (pure.AotSnapshotChainSpec{}) && method.Visibility == "public" {
 			code, err = generateSnapshotChain(pkg, chain)
 			install = fmt.Sprintf("return installChain(mrb, %q, %q, direct)", owner, method.Name)
 		} else {
 			comp := compiler.New(compiler.Options{PackageName: pkg, Runtime: compiler.RuntimePure})
 			code, err = comp.CompileBytecode(mrb, body)
-			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotMethod(%q, %q, captured, IRep_0)", owner, method.Name)
+			if isSingleton {
+				install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotSingletonMethod(%q, %q, captured, IRep_0)", owner, method.Name)
+			} else {
+				install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotMethod(%q, %q, captured, IRep_0)", owner, method.Name)
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("Ibis snapshot: generating %s: %w", selector, err)

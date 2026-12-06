@@ -148,3 +148,52 @@ end
 		t.Fatalf("after redefinition: got %d, want 99", got)
 	}
 }
+
+func TestSnapshotSingletonMethod(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	load := func(src string) Value {
+		t.Helper()
+		v, err := mrb.LoadIrepBytes(compile(t, src, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	load(`
+module SnapshotSing
+  def self.add(a, b)
+    a + b
+  end
+end
+`)
+	mod := mrb.ClassGet("SnapshotSing")
+	sc, err := mrb.SingletonClass(mod.Value())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, _ := mrb.FindMethod(sc, mrb.Intern("add"))
+	captured := DumpIrep(mrb, orig.Proc.Irep(), DumpDebugInfo, "")
+
+	calls := 0
+	run := func(mrb *MrbState, _ Value, args []Value, _ Value, _ *AotCtx, _ *AotEnv) (Value, error) {
+		calls++
+		return IntValue(args[0].Int() + args[1].Int()), nil
+	}
+	if ok, err := mrb.AotAttachSnapshotSingletonMethod("SnapshotSing", "add", captured, run); err != nil || !ok {
+		t.Fatalf("attach singleton: %v, %v", ok, err)
+	}
+	if got := load(`SnapshotSing.add(4, 5)`).Int(); got != 9 || calls != 1 {
+		t.Fatalf("got %d (calls=%d), want 9 (calls=1)", got, calls)
+	}
+	load(`
+module SnapshotSing
+  def self.add(a, b)
+    a * b
+  end
+end
+`)
+	if got := load(`SnapshotSing.add(4, 5)`).Int(); got != 20 || calls != 1 {
+		t.Fatalf("after redefinition: got %d (calls=%d), want 20 (calls=1)", got, calls)
+	}
+}

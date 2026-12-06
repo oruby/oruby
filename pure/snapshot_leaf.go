@@ -5,6 +5,32 @@ import (
 	"strings"
 )
 
+func init() {
+	LazyGem("ibis/snapshot", func(mrb *MrbState) any {
+		snapshot := mrb.DefineModule("IbisSnapshot")
+		mrb.DefineClassMethodV(snapshot, "class_object?", func(m *MrbState, _ Value) Value {
+			return BoolValue(m.GetArgsFirst().Type() == MrbTTClass)
+		}, ArgsReq(1))
+		mrb.DefineClassMethodV(snapshot, "method_body", func(m *MrbState, _ Value) Value {
+			v := m.GetArgsFirst()
+			if v.Type() != MrbTTCData {
+				return m.Raise(m.typeError, "expected an UnboundMethod")
+			}
+			um, ok := v.data().Data.(*unboundMethodData)
+			if !ok {
+				return m.Raise(m.typeError, "expected an UnboundMethod")
+			}
+			p := um.m.Proc
+			if p == nil || p.irep == nil {
+				return nilValue
+			}
+			b := DumpIrep(m, p.irep, DumpDebugInfo, "")
+			return m.AryNewFromValues(m.StrNewBytes(b), BoolValue(p.env != nil))
+		}, ArgsReq(1))
+		return nil
+	})
+}
+
 type snapshotLeaf struct {
 	name  string
 	run   AotFunc
@@ -84,16 +110,44 @@ func (mrb *MrbState) attachSnapshotBody(owner, name string, captured []byte, fn 
 }
 
 // AotAttachSnapshotMethod attaches a compiled AOT body for a general Ruby
-// method when the live definition matches the captured bytecode.
+// instance method when the live definition matches the captured bytecode.
 func (mrb *MrbState) AotAttachSnapshotMethod(owner, name string, captured []byte, fn AotFunc) (bool, error) {
+	cls, cref := resolveSnapshotOwner(mrb, owner)
+	if cls == nil {
+		return false, nil
+	}
+	return mrb.attachSnapshotMethodOnClass(cls, cref, name, captured, fn)
+}
+
+// AotAttachSnapshotSingletonMethod attaches a compiled AOT body for a general
+// Ruby singleton/class method when the live definition matches the captured bytecode.
+func (mrb *MrbState) AotAttachSnapshotSingletonMethod(owner, name string, captured []byte, fn AotFunc) (bool, error) {
+	cls, cref := resolveSnapshotOwner(mrb, owner)
+	if cls == nil {
+		return false, nil
+	}
+	sc, err := mrb.SingletonClass(cls.Value())
+	if err != nil || sc == nil {
+		return false, err
+	}
+	return mrb.attachSnapshotMethodOnClass(sc, cref, name, captured, fn)
+}
+
+func resolveSnapshotOwner(mrb *MrbState, owner string) (*RClass, *AotCref) {
 	cls := mrb.objectClass
+	var cref *AotCref
 	for part := range strings.SplitSeq(owner, "::") {
 		v, ok := cls.iv.get(mrb.Intern(part))
 		if !ok || (v.Type() != MrbTTClass && v.Type() != MrbTTModule) {
-			return false, nil
+			return nil, nil
 		}
 		cls = v.Class()
+		cref = &AotCref{Class: cls.Value(), Up: cref}
 	}
+	return cls, cref
+}
+
+func (mrb *MrbState) attachSnapshotMethodOnClass(cls *RClass, cref *AotCref, name string, captured []byte, fn AotFunc) (bool, error) {
 	mid := mrb.Intern(name)
 	live, found := mrb.FindMethod(cls, mid)
 	proc := live.Proc
@@ -109,7 +163,10 @@ func (mrb *MrbState) AotAttachSnapshotMethod(owner, name string, captured []byte
 		return false, nil
 	}
 	mrb.AotInit()
-	cx := &AotCtx{Cref: &AotCref{Class: cls.Value()}, DefTarget: cls.Value()}
+	if cref == nil {
+		cref = &AotCref{Class: cls.Value()}
+	}
+	cx := &AotCtx{Cref: cref, DefTarget: cls.Value()}
 	am := &aotMethod{fn: fn, cx: cx, needCtx: true, mid: mid, defClass: cls}
 	if f := proc.irep.debugFile(0); f != nil {
 		am.file = f.Filename

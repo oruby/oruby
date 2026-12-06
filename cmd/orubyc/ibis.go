@@ -61,6 +61,54 @@ func generateIbisProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Orub
 			return "", err
 		}
 	}
+	ibisDir := cfg.Compiler.IbisDir
+	if ibisDir == "" {
+		ibisDir = "ibis"
+	}
+	if !filepath.IsAbs(ibisDir) {
+		ibisDir = filepath.Join(projectDir, ibisDir)
+	}
+	if info, err := os.Stat(ibisDir); err == nil && info.IsDir() {
+		entries, err := os.ReadDir(ibisDir)
+		if err != nil {
+			return "", fmt.Errorf("reading Ibis hooks directory %s: %w", ibisDir, err)
+		}
+		for _, ent := range entries {
+			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") || strings.HasSuffix(ent.Name(), "_test.go") {
+				continue
+			}
+			dst := filepath.Join(dir, "main", ent.Name())
+			if _, err := os.Stat(dst); err == nil {
+				return "", fmt.Errorf("Ibis hook %s collides with generated file", ent.Name())
+			}
+			data, err := os.ReadFile(filepath.Join(ibisDir, ent.Name()))
+			if err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(dst, data, 0o644); err != nil {
+				return "", err
+			}
+		}
+	}
+	if path := cfg.Compiler.IbisSnapshot; path != "" {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(projectDir, path)
+		}
+		selectors := append([]string(nil), cfg.Compiler.IbisSnapshotMethods...)
+		if prof := cfg.Compiler.IbisSnapshotProfile; prof != "" {
+			if !filepath.IsAbs(prof) {
+				prof = filepath.Join(projectDir, prof)
+			}
+			profSelectors, err := parseCallProfileSelectors(prof, cfg.Compiler.IbisSnapshotTop)
+			if err != nil {
+				return "", fmt.Errorf("reading Ibis snapshot profile %s: %w", prof, err)
+			}
+			selectors = append(selectors, profSelectors...)
+		}
+		if err := generateIbisSnapshot(mrb, path, filepath.Join(dir, "main"), selectors); err != nil {
+			return "", fmt.Errorf("generating Ibis methods from %s: %w", path, err)
+		}
+	}
 	// Resolve the pure dependency graph now so an ordinary go build can use
 	// the generated module without rewriting go.mod.
 	list := exec.Command("go", "list", "-mod=mod", "-deps", "-tags", "oruby_pure", "./main")

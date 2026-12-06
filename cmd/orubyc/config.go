@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/oruby/oruby"
@@ -37,16 +38,21 @@ type ExtensionsConfig struct {
 }
 
 type CompilerConfig struct {
-	DebugInfo       bool     `yaml:"debug_info"`
-	RemoveLv        bool     `yaml:"remove_lv"`
-	NoExtOps        bool     `yaml:"no_ext_ops"`
-	NoOptimize      bool     `yaml:"no_optimize"`
-	RBS             []string `yaml:"rbs"`
-	CheckRBS        bool     `yaml:"check_rbs"`
-	AOTScope        string   `yaml:"aot_scope,omitempty"` // all (default) or app
-	AOTVMFiles      []string `yaml:"aot_vm_files,omitempty"`
-	IbisProjections string   `yaml:"ibis_projections,omitempty"`
-	IbisEvals       string   `yaml:"ibis_evals,omitempty"`
+	DebugInfo           bool     `yaml:"debug_info"`
+	RemoveLv            bool     `yaml:"remove_lv"`
+	NoExtOps            bool     `yaml:"no_ext_ops"`
+	NoOptimize          bool     `yaml:"no_optimize"`
+	RBS                 []string `yaml:"rbs"`
+	CheckRBS            bool     `yaml:"check_rbs"`
+	AOTScope            string   `yaml:"aot_scope,omitempty"` // all (default) or app
+	AOTVMFiles          []string `yaml:"aot_vm_files,omitempty"`
+	IbisProjections     string   `yaml:"ibis_projections,omitempty"`
+	IbisEvals           string   `yaml:"ibis_evals,omitempty"`
+	IbisSnapshot        string   `yaml:"ibis_snapshot,omitempty"`
+	IbisSnapshotMethods []string `yaml:"ibis_snapshot_methods,omitempty"`
+	IbisSnapshotProfile string   `yaml:"ibis_snapshot_profile,omitempty"`
+	IbisSnapshotTop     int      `yaml:"ibis_snapshot_top,omitempty"`
+	IbisDir             string   `yaml:"ibis_dir,omitempty"`
 }
 
 type GemsConfig struct {
@@ -560,7 +566,9 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	var overrideOutput, overrideEntry, overrideTarget, overrideRuntime string
 	var overrideExtMode, overrideAOTScope, overrideIbisProjections, overrideIbisEvals string
 	var overrideAOTVMFiles []string
-	var overrideGoExts, overrideCExts, overrideRBS []string
+	var overrideGoExts, overrideCExts, overrideRBS, overrideIbisSnapshotMethods []string
+	var overrideIbisSnapshot, overrideIbisSnapshotProfile, overrideIbisDir string
+	var overrideIbisSnapshotTop int
 	var overrideCheckRBS bool
 	var overrideEmbedPublic, hasEmbedPublic bool
 	var overrideNoGems, verbose bool
@@ -671,6 +679,23 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			if overrideIbisEvals == "" {
 				return exitFailure("%s build: --ibis-evals requires a JSON lines file\n", prog)
 			}
+		case strings.HasPrefix(a, "--ibis-snapshot="):
+			overrideIbisSnapshot = strings.TrimPrefix(a, "--ibis-snapshot=")
+			if overrideIbisSnapshot == "" {
+				return exitFailure("%s build: --ibis-snapshot requires a JSON file\n", prog)
+			}
+		case strings.HasPrefix(a, "--ibis-snapshot-method="):
+			overrideIbisSnapshotMethods = append(overrideIbisSnapshotMethods, strings.TrimPrefix(a, "--ibis-snapshot-method="))
+		case strings.HasPrefix(a, "--ibis-snapshot-profile="):
+			overrideIbisSnapshotProfile = strings.TrimPrefix(a, "--ibis-snapshot-profile=")
+		case strings.HasPrefix(a, "--ibis-snapshot-top="):
+			n, err := strconv.Atoi(strings.TrimPrefix(a, "--ibis-snapshot-top="))
+			if err != nil || n <= 0 {
+				return exitFailure("%s build: --ibis-snapshot-top requires a positive integer\n", prog)
+			}
+			overrideIbisSnapshotTop = n
+		case strings.HasPrefix(a, "--ibis-dir="):
+			overrideIbisDir = strings.TrimPrefix(a, "--ibis-dir=")
 		case a == "--check-rbs":
 			overrideCheckRBS = true
 		case a == "--embed-public":
@@ -730,6 +755,29 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if !isIbis && (cfg.Compiler.IbisProjections != "" || cfg.Compiler.IbisEvals != "") {
 		return exitFailure("%s build: ibis projections and evals require --target=ibis\n", prog)
+	}
+	if overrideIbisSnapshot != "" {
+		cfg.Compiler.IbisSnapshot = overrideIbisSnapshot
+	}
+	if len(overrideIbisSnapshotMethods) != 0 {
+		cfg.Compiler.IbisSnapshotMethods = overrideIbisSnapshotMethods
+	}
+	if overrideIbisSnapshotProfile != "" {
+		cfg.Compiler.IbisSnapshotProfile = overrideIbisSnapshotProfile
+	}
+	if overrideIbisSnapshotTop > 0 {
+		cfg.Compiler.IbisSnapshotTop = overrideIbisSnapshotTop
+	}
+	if overrideIbisDir != "" {
+		cfg.Compiler.IbisDir = overrideIbisDir
+	}
+	hasSnapshot := cfg.Compiler.IbisSnapshot != ""
+	hasSnapshotMethods := len(cfg.Compiler.IbisSnapshotMethods) != 0 || cfg.Compiler.IbisSnapshotProfile != ""
+	if (hasSnapshot || hasSnapshotMethods) && !isIbis {
+		return exitFailure("%s build: snapshot generation requires --target=ibis\n", prog)
+	}
+	if hasSnapshot != hasSnapshotMethods {
+		return exitFailure("%s build: specify both --ibis-snapshot and at least one --ibis-snapshot-method or --ibis-snapshot-profile\n", prog)
 	}
 	if cfg.Compiler.IbisProjections != "" {
 		cfg.Extensions.Go = append(cfg.Extensions.Go, "sqlite3")
@@ -1012,6 +1060,9 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			return exitFailure("%s build: %v\n", prog, err)
 		}
 		fmt.Printf("Generated Ibis Go project in %s\n", dir)
+		if cfg.Compiler.AOTScope == "all" {
+			fmt.Println("Build from that directory with CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOMEMLIMIT=1GiB go build -p 1 -tags oruby_pure ./main")
+		}
 		return 0
 	}
 	if mArgs.gatheredBins > 0 || mArgs.gatheredLibs > 0 {

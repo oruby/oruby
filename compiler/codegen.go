@@ -4786,6 +4786,19 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 		case splat == "" && kw == "" && !hasBlock && n <= 2:
 			icIdx := g.icCount
 			g.icCount++
+			if g.pure() && !fcall && n == 1 {
+				switch symName {
+				case "safe_append=", "safe_concat":
+					e.w("%sr[%d], err = mrb.AotErbSafeAppendVal(self, %s, %s, %s, &_ic_%d)\n", indent, a, recv, list[0], symVar, icIdx)
+					return
+				case "append=":
+					e.w("%sr[%d], err = mrb.AotErbAppendVal(self, %s, %s, &_ic_%d)\n", indent, a, recv, list[0], icIdx)
+					return
+				case "safe_expr_append=":
+					e.w("%sr[%d], err = mrb.AotErbSafeExprAppendVal(self, %s, %s, &_ic_%d)\n", indent, a, recv, list[0], icIdx)
+					return
+				}
+			}
 			e.w("%sr[%d], err = mrb.AotCall%dIC(self, %s, %s%s, %v, &_ic_%d)\n",
 				indent, a, n, recv, symVar, prefixComma(list), fcall, icIdx)
 		default:
