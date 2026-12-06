@@ -25,9 +25,12 @@ type ibisSnapshot struct {
 }
 
 type ibisSnapshotDefinition struct {
-	Name             string               `json:"name"`
-	Methods          []ibisSnapshotMethod `json:"instance_methods"`
-	SingletonMethods []ibisSnapshotMethod `json:"singleton_methods"`
+	Name               string               `json:"name"`
+	Superclass         string               `json:"superclass"`
+	Ancestors          []string             `json:"ancestors"`
+	SingletonAncestors []string             `json:"singleton_ancestors"`
+	Methods            []ibisSnapshotMethod `json:"instance_methods"`
+	SingletonMethods   []ibisSnapshotMethod `json:"singleton_methods"`
 }
 
 type ibisSnapshotMethod struct {
@@ -139,27 +142,114 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, tfPath, out string, selecto
 			return err
 		}
 	}
+	defsByName := make(map[string]ibisSnapshotDefinition, len(snapshot.Definitions))
+	for _, def := range snapshot.Definitions {
+		defsByName[def.Name] = def
+	}
+	findOwnMethod := func(list []ibisSnapshotMethod, name string) (ibisSnapshotMethod, bool) {
+		for _, m := range list {
+			if m.Name == name {
+				return m, true
+			}
+		}
+		return ibisSnapshotMethod{}, false
+	}
+	resolveSelector := func(selector string) (actualSel string, m ibisSnapshotMethod, ok bool) {
+		owner, name, isSingleton, valid := splitSnapshotSelector(selector)
+		if !valid {
+			return "", ibisSnapshotMethod{}, false
+		}
+		def, exists := defsByName[owner]
+		if !exists {
+			return "", ibisSnapshotMethod{}, false
+		}
+		if !isSingleton {
+			if m, found := findOwnMethod(def.Methods, name); found && m.Kind == "ruby" {
+				return owner + "#" + name, m, true
+			}
+			for _, anc := range def.Ancestors {
+				if anc == "" || anc == owner {
+					continue
+				}
+				if adef, aok := defsByName[anc]; aok {
+					if m, found := findOwnMethod(adef.Methods, name); found && m.Kind == "ruby" {
+						return anc + "#" + name, m, true
+					}
+				}
+			}
+			return "", ibisSnapshotMethod{}, false
+		}
+		if m, found := findOwnMethod(def.SingletonMethods, name); found && m.Kind == "ruby" {
+			return owner + "." + name, m, true
+		}
+		for _, anc := range def.SingletonAncestors {
+			if anc == "" {
+				continue
+			}
+			if adef, aok := defsByName[anc]; aok {
+				if m, found := findOwnMethod(adef.Methods, name); found && m.Kind == "ruby" {
+					return anc + "#" + name, m, true
+				}
+			}
+		}
+		cur := def.Superclass
+		for cur != "" {
+			sdef, sok := defsByName[cur]
+			if !sok {
+				break
+			}
+			if m, found := findOwnMethod(sdef.SingletonMethods, name); found && m.Kind == "ruby" {
+				return cur + "." + name, m, true
+			}
+			cur = sdef.Superclass
+		}
+		return "", ibisSnapshotMethod{}, false
+	}
+
+	hasDedicatedFastInvoker := map[string]bool{
+		"ActionView::OutputBuffer#safe_append=":      true,
+		"ActionView::OutputBuffer#safe_concat":       true,
+		"ActionView::OutputBuffer#append=":           true,
+		"ActionView::OutputBuffer#concat":            true,
+		"ActionView::OutputBuffer#<<":                true,
+		"ActionView::OutputBuffer#safe_expr_append=": true,
+		"String#blank?":                              true,
+		"String#present?":                            true,
+		"String#html_safe?":                          true,
+		"String#html_safe":                           true,
+		"NilClass#present?":                          true,
+		"ActiveSupport::SafeBuffer#html_safe?":       true,
+		"Concurrent::Map#[]":                         true,
+		"Concurrent::Map#[]=":                        true,
+		"Concurrent::Map#get":                        true,
+		"Concurrent::Map#put":                        true,
+		"ActionDispatch::Request#get_header":         true,
+		"ActionDispatch::Request#set_header":         true,
+		"ActionDispatch::Request#fetch_header":       true,
+		"Rack::Request#get_header":                   true,
+		"Rack::Headers#[]":                           true,
+		"Rack::Headers#[]=":                          true,
+		"Rack::Headers#downcase_key":                 true,
+		"ERB::Util.unwrapped_html_escape":            true,
+	}
+
 	methods := make(map[string]ibisSnapshotMethod)
+	var resolvedSelectors []string
 	for _, selector := range selectors {
 		if _, _, _, ok := splitSnapshotSelector(selector); !ok {
 			return fmt.Errorf("invalid Ibis snapshot method %q (use Owner#method or Owner.method)", selector)
 		}
-		methods[selector] = ibisSnapshotMethod{}
-	}
-	for _, def := range snapshot.Definitions {
-		for _, method := range def.Methods {
-			selector := def.Name + "#" + method.Name
-			if _, selected := methods[selector]; selected {
-				methods[selector] = method
+		if actual, m, ok := resolveSelector(selector); ok {
+			if _, exists := methods[actual]; !exists {
+				methods[actual] = m
+				resolvedSelectors = append(resolvedSelectors, actual)
 			}
-		}
-		for _, method := range def.SingletonMethods {
-			selector := def.Name + "." + method.Name
-			if _, selected := methods[selector]; selected {
-				methods[selector] = method
-			}
+		} else if _, exists := methods[selector]; !exists {
+			methods[selector] = ibisSnapshotMethod{}
+			resolvedSelectors = append(resolvedSelectors, selector)
 		}
 	}
+	selectors = resolvedSelectors
 
 	vm := pure.Open()
 	defer vm.Close()
@@ -201,13 +291,13 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, tfPath, out string, selecto
 		} else if !isSingleton && chain != (pure.AotSnapshotChainSpec{}) && method.Visibility == "public" {
 			code, err = generateSnapshotChain(pkg, chain)
 			install = fmt.Sprintf("return installChain(mrb, %q, %q, direct)", owner, method.Name)
-		} else if specCode, minArity, maxArity, specOK, specErr := compiler.CompileSpecializedSnapshot(pkg, owner, vm, body, tf.Methods[selector]); specErr != nil {
+		} else if specCode, minArity, maxArity, acceptsKw, acceptsBlock, specOK, specErr := compiler.CompileSpecializedSnapshot(pkg, owner, vm, body, tf.Methods[selector]); specErr != nil {
 			return fmt.Errorf("Ibis snapshot: specializing %s: %w", selector, specErr)
 		} else if specOK {
 			code = specCode
-			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotSpec(%q, %q, %v, %d, %d, captured, SpecRun)", owner, method.Name, isSingleton, minArity, maxArity)
-		} else if tfPath != "" {
-			fmt.Fprintf(os.Stderr, "Ibis snapshot: skipping %s (not frameless-specializable)\n", selector)
+			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotSpec(%q, %q, %v, %d, %d, %v, %v, captured, SpecRun)", owner, method.Name, isSingleton, minArity, maxArity, acceptsKw, acceptsBlock)
+		} else if tfPath != "" && hasDedicatedFastInvoker[selector] {
+			fmt.Fprintf(os.Stderr, "Ibis snapshot: skipping %s (handled by dedicated Go invoker)\n", selector)
 			continue
 		} else {
 			comp := compiler.New(compiler.Options{PackageName: pkg, Runtime: compiler.RuntimePure})

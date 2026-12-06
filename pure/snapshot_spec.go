@@ -2,7 +2,7 @@ package pure
 
 // SnapshotSpecFunc runs a type-specialized frameless Go body for a Ruby method.
 // Returning (_, false) side-exits cleanly to invokeIrep with zero side effects.
-type SnapshotSpecFunc func(mrb *MrbState, self Value, args []Value) (Value, bool)
+type SnapshotSpecFunc func(mrb *MrbState, self Value, args []Value, kw Value, blk *RProc) (Value, bool)
 
 // SpecGetIV reads an instance variable using a per-site ivCache.
 func SpecGetIV(mrb *MrbState, self Value, sym MrbSym, ic *IVCache) Value {
@@ -142,8 +142,11 @@ type SpecCallCache struct {
 
 // SpecSend invokes a method on recv using an inline callCache.
 // If the target has a specialized snapshot spec, it calls it directly in Go;
-// otherwise it calls FuncallSym and propagates any Ruby exception via mrb.exc.
+// otherwise it calls FuncallArgvKw and propagates any Ruby exception via mrb.exc.
 func SpecSend(mrb *MrbState, recv Value, mid MrbSym, args []Value, allowPrivate bool, cc *SpecCallCache) (Value, bool) {
+	if recv.Type() == MrbTTProc && mid == mrb.Intern("call") {
+		return SpecYield(mrb, recv.proc(), args)
+	}
 	cls := mrb.ClassOf(recv)
 	if cc.c.cls != cls || cc.c.serial != cls.serial || !cc.c.m.Defined() {
 		m, owner := mrb.FindMethod(cls, mid)
@@ -172,7 +175,7 @@ func SpecSend(mrb *MrbState, recv Value, mid MrbSym, args []Value, allowPrivate 
 	}
 	if m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
 		len(args) >= m.Proc.snapshot.minArity && len(args) <= m.Proc.snapshot.maxArity {
-		if val, ok := m.Proc.snapshot.spec(mrb, recv, args); ok {
+		if val, ok := m.Proc.snapshot.spec(mrb, recv, args, nilValue, nil); ok {
 			return val, true
 		}
 	}
@@ -251,6 +254,170 @@ func SpecStrDowncase(mrb *MrbState, recv Value) (Value, bool) {
 		out[i] = c
 	}
 	return mrb.StrNewBytes(out), true
+}
+
+// SpecCloneKw returns a shallow copy of kw when kw is a Hash, or nilValue.
+func SpecCloneKw(mrb *MrbState, kw Value) Value {
+	if kw.Type() != MrbTTHash {
+		return nilValue
+	}
+	return mrb.HashDup(kw)
+}
+
+// SpecKwHas reports whether keyword sym is present in kw.
+func SpecKwHas(mrb *MrbState, kw Value, sym MrbSym) Value {
+	if kw.Type() != MrbTTHash {
+		return falseValue
+	}
+	_, ok := kw.hash().get(mrb, SymbolValue(sym))
+	return BoolValue(ok)
+}
+
+// SpecKwTake deletes and returns keyword sym from kw, setting ArgumentError on mrb.exc if missing.
+func SpecKwTake(mrb *MrbState, kw Value, sym MrbSym) (Value, bool) {
+	k := SymbolValue(sym)
+	if kw.Type() != MrbTTHash {
+		mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
+		return 0, false
+	}
+	v, ok := kw.hash().delete(mrb, k)
+	if !ok {
+		mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
+		return 0, false
+	}
+	return v, true
+}
+
+// SpecKwEnd validates that no unexpected keywords remain in kw.
+func SpecKwEnd(mrb *MrbState, kw Value, hasKdict bool) bool {
+	if kw.Type() != MrbTTHash || kw.hash().size() == 0 {
+		return true
+	}
+	if hasKdict {
+		mrb.exc = mrb.newExc(mrb.argumentError, "no keywords accepted").basic()
+	} else {
+		mrb.exc = mrb.newExc(mrb.argumentError, "unknown keyword: "+mrb.inspectString(kw.hash().keyAt(0))).basic()
+	}
+	return false
+}
+
+// SpecBlkPush returns the block Value for blk, or nilValue.
+func SpecBlkPush(blk *RProc) Value {
+	if blk == nil {
+		return nilValue
+	}
+	return blk.Value()
+}
+
+// SpecYield yields args to blk, setting LocalJumpError or propagating any raised exception via mrb.exc.
+func SpecYield(mrb *MrbState, blk *RProc, args []Value) (Value, bool) {
+	if blk == nil {
+		mrb.exc = mrb.newExc(mrb.localJumpError, "no block given (yield)").basic()
+		return 0, true
+	}
+	val, err := mrb.YieldArgv(blk.Value(), args)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return 0, true
+	}
+	return val, true
+}
+
+// SpecBlkCall invokes procVal (from OpBLKPUSH) with args for OpBLKCALL.
+func SpecBlkCall(mrb *MrbState, procVal Value, args []Value) (Value, bool) {
+	if procVal.Type() == MrbTTProc {
+		return SpecYield(mrb, procVal.proc(), args)
+	}
+	return SpecYield(mrb, nil, args)
+}
+
+// SpecSendKw invokes mid on recv with optional keyword hash kw and block blkVal.
+func SpecSendKw(mrb *MrbState, recv Value, mid MrbSym, args []Value, kw, blkVal Value, allowPrivate bool, cc *SpecCallCache) (Value, bool) {
+	var blk *RProc
+	if blkVal.Type() == MrbTTProc {
+		blk = blkVal.proc()
+	} else if !blkVal.IsNil() {
+		v, err := mrb.toProc(blkVal)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+			return 0, true
+		}
+		if v.Type() == MrbTTProc {
+			blk = v.proc()
+		}
+	}
+	if recv.Type() == MrbTTProc && mid == mrb.Intern("call") && kw.IsNil() {
+		return SpecYield(mrb, recv.proc(), args)
+	}
+	cls := mrb.ClassOf(recv)
+	if cc.c.cls != cls || cc.c.serial != cls.serial || !cc.c.m.Defined() {
+		m, owner := mrb.FindMethod(cls, mid)
+		if !m.Defined() {
+			val, err := mrb.FuncallArgvKw(recv, mid, args, kw, blk)
+			if err != nil {
+				mrb.exc = mrb.errExc(err)
+				return 0, true
+			}
+			return val, true
+		}
+		cc.c.cls = cls
+		cc.c.serial = cls.serial
+		cc.c.m = m
+		cc.c.owner = owner
+		cc.c.mid = mid
+	}
+	m := cc.c.m
+	if !allowPrivate && m.Vis == VisPrivate {
+		val, err := mrb.FuncallArgvKw(recv, mid, args, kw, blk)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+			return 0, true
+		}
+		return val, true
+	}
+	if m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+		(kw.IsNil() || m.Proc.snapshot.acceptsKw) &&
+		(blk == nil || m.Proc.snapshot.acceptsBlock) &&
+		len(args) >= m.Proc.snapshot.minArity && len(args) <= m.Proc.snapshot.maxArity {
+		if val, ok := m.Proc.snapshot.spec(mrb, recv, args, kw, blk); ok {
+			return val, true
+		}
+	}
+	val, err := mrb.FuncallArgvKw(recv, mid, args, kw, blk)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return 0, true
+	}
+	return val, true
+}
+
+// SpecStrCat appends src to dst for string interpolation (OpSTRCAT).
+func SpecStrCat(mrb *MrbState, dst, src Value) (Value, bool) {
+	if dst.Type() == MrbTTString && dst.basic().c == mrb.stringClass && !dst.basic().frozen {
+		if src.Type() == MrbTTString && src.basic().c == mrb.stringClass {
+			dst.str().b = appendBytesSmart(dst.str().b, src.str().b)
+			return dst, true
+		}
+	}
+	v, err := mrb.FuncallArgvKw(dst, mrb.Intern("<<"), []Value{src}, nilValue, nil)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return 0, true
+	}
+	return v, true
+}
+
+// SpecGetMCnst looks up constant sym under mod (OpGETMCNST).
+func SpecGetMCnst(mrb *MrbState, mod Value, sym MrbSym) (Value, bool) {
+	cls := mod.Class()
+	if cls == nil {
+		return 0, false
+	}
+	v, err := mrb.ConstGet(cls, sym)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // SpecHasExc reports whether an exception is currently pending on mrb.

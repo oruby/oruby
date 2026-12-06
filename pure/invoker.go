@@ -130,7 +130,7 @@ func invokeIrep(mrb *MrbState, cc *callCache, a int, recv Value) int {
 func invokeSnapshotSpec(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	base := mrb.c.cis[mrb.c.ci].base + a
 	args := mrb.c.stack[base+1 : base+1+int(cc.argc)]
-	if val, ok := cc.m.Proc.snapshot.spec(mrb, recv, args); ok {
+	if val, ok := cc.m.Proc.snapshot.spec(mrb, recv, args, nilValue, nil); ok {
 		if mrb.exc != nil {
 			return stRaise
 		}
@@ -138,6 +138,25 @@ func invokeSnapshotSpec(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		return stNext
 	}
 	return invokeIrep(mrb, cc, a, recv)
+}
+
+func invokeSnapshotSpecBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	base := mrb.c.cis[mrb.c.ci].base + a
+	argc := int(cc.argc)
+	args := mrb.c.stack[base+1 : base+1+argc]
+	blkVal := mrb.c.stack[base+1+argc]
+	var blk *RProc
+	if blkVal.Type() == MrbTTProc {
+		blk = blkVal.proc()
+	}
+	if val, ok := cc.m.Proc.snapshot.spec(mrb, recv, args, nilValue, blk); ok {
+		if mrb.exc != nil {
+			return stRaise
+		}
+		mrb.c.stack[base] = val
+		return stNext
+	}
+	return invokeIrepBlock(mrb, cc, a, recv)
 }
 
 // invokeGo calls a Go method whose argument count the site already checked.

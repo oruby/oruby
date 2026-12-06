@@ -50,6 +50,7 @@ definitions = named.map do |name, mod|
     kind: is_class ? "class" : "module",
     superclass: superclass && module_name.bind_call(superclass),
     ancestors: module_ancestors.bind_call(mod).map { |ancestor| module_name.bind_call(ancestor) },
+    singleton_ancestors: module_ancestors.bind_call(mod.singleton_class).map { |ancestor| module_name.bind_call(ancestor) },
     constants: module_constants.bind_call(mod, false).sort,
     instance_methods: ibis_capture_methods(mod, bodies),
     singleton_methods: ibis_capture_methods(mod.singleton_class, bodies)

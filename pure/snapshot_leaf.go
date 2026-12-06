@@ -39,12 +39,14 @@ func init() {
 }
 
 type snapshotLeaf struct {
-	name     string
-	run      AotFunc
-	chain    *snapshotChain
-	spec     SnapshotSpecFunc
-	minArity int
-	maxArity int
+	name         string
+	run          AotFunc
+	chain        *snapshotChain
+	spec         SnapshotSpecFunc
+	minArity     int
+	maxArity     int
+	acceptsKw    bool
+	acceptsBlock bool
 }
 
 // AotSnapshotLeafSupported checks the straight-line subset that can execute
@@ -192,7 +194,7 @@ func (mrb *MrbState) attachSnapshotMethodOnClass(cls *RClass, cref *AotCref, nam
 
 // AotAttachSnapshotSpec attaches a frameless, type-specialized Go body to a live
 // Ruby method's Proc without replacing the Proc. Side-exits fall back to invokeIrep.
-func (mrb *MrbState) AotAttachSnapshotSpec(owner, name string, singleton bool, minArity, maxArity int, captured []byte, fn SnapshotSpecFunc) (bool, error) {
+func (mrb *MrbState) AotAttachSnapshotSpec(owner, name string, singleton bool, minArity, maxArity int, acceptsKw, acceptsBlock bool, captured []byte, fn SnapshotSpecFunc) (bool, error) {
 	cls, _ := resolveSnapshotOwner(mrb, owner)
 	if cls == nil {
 		return false, nil
@@ -223,7 +225,14 @@ func (mrb *MrbState) AotAttachSnapshotSpec(owner, name string, singleton bool, m
 	if singleton {
 		label = owner + "." + name
 	}
-	proc.snapshot = &snapshotLeaf{name: label, spec: fn, minArity: minArity, maxArity: maxArity}
+	proc.snapshot = &snapshotLeaf{
+		name:         label,
+		spec:         fn,
+		minArity:     minArity,
+		maxArity:     maxArity,
+		acceptsKw:    acceptsKw,
+		acceptsBlock: acceptsBlock,
+	}
 	cls.serial++
 	return true, nil
 }

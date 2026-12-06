@@ -149,9 +149,16 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			site.argc = uint8(origCC)
 			site.inlineIrep = false
 			site.inlineGo = false
-		} else if !withBlock && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+		} else if !withBlock && origCC < callMaxArgs && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
 			int(origCC) >= m.Proc.snapshot.minArity && int(origCC) <= m.Proc.snapshot.maxArity && (m.Vis == VisPublic || kind == sendSelf) {
 			site.invoke = invokeSnapshotSpec
+			site.skipEnter = false
+			site.argc = uint8(origCC)
+			site.inlineIrep = false
+			site.inlineGo = false
+		} else if withBlock && origCC < callMaxArgs && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+			m.Proc.snapshot.acceptsBlock && int(origCC) >= m.Proc.snapshot.minArity && int(origCC) <= m.Proc.snapshot.maxArity && (m.Vis == VisPublic || kind == sendSelf) {
+			site.invoke = invokeSnapshotSpecBlock
 			site.skipEnter = false
 			site.argc = uint8(origCC)
 			site.inlineIrep = false
@@ -163,6 +170,19 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			site.inlineGo = !withBlock && site.invoke != nil && m.frameless()
 		}
 		site.picked = true
+	}
+	if nk > 0 && n < callMaxArgs && superFrom == nil && len(scope) == 0 && m.Defined() &&
+		m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+		m.Proc.snapshot.acceptsKw && n >= m.Proc.snapshot.minArity && n <= m.Proc.snapshot.maxArity &&
+		(blk == nil || m.Proc.snapshot.acceptsBlock) &&
+		(m.Vis == VisPublic || kind == sendSelf || (m.Vis == VisProtected && mrb.IsKindOf(ci.selfValue(c), realOwner(owner)))) {
+		if val, ok := m.Proc.snapshot.spec(mrb, recv, regs[a+1:a+1+n], regs[kidx], blk); ok {
+			if mrb.exc != nil {
+				return stRaise
+			}
+			mrb.c.stack[ci.base+a] = val
+			return stNext
+		}
 	}
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
 	if !ok {
@@ -216,7 +236,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 // arguments packed).
 func (mrb *MrbState) kwUnpackTarget(m Method, kind int) bool {
 	p := m.Proc
-	if p == nil || p.irep == nil || p.isGo() || m.Func != nil || m.aot != nil || m.undef {
+	if p == nil || p.irep == nil || p.isGo() || m.Func != nil || m.aot != nil || m.undef || (p.snapshot != nil && p.snapshot.spec != nil) {
 		return false
 	}
 	if m.Vis != VisPublic && kind != sendSelf && kind != sendCaseEq {
