@@ -140,9 +140,52 @@ type SpecCallCache struct {
 	c callCache
 }
 
+func specInvokeCached(mrb *MrbState, recv Value, mid MrbSym, m Method, owner *RClass, args []Value, kw Value, blk *RProc, cc *SpecCallCache) (Value, bool) {
+	if m.attr != 0 && kw.IsNil() && blk == nil {
+		if len(args) == 0 {
+			if cc.c.ext == nil {
+				cc.c.ext = &siteExt{}
+			}
+			return mrb.getIV(&cc.c.ext.ivc, recv, m.attr), true
+		}
+		if len(args) == 1 {
+			if cc.c.ext == nil {
+				cc.c.ext = &siteExt{}
+			}
+			if err := mrb.setIV(&cc.c.ext.ivc, recv, m.attr, args[0]); err != nil {
+				mrb.exc = mrb.errExc(err)
+				return 0, true
+			}
+			return args[0], true
+		}
+	}
+	if m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+		(kw.IsNil() || m.Proc.snapshot.acceptsKw) &&
+		(blk == nil || m.Proc.snapshot.acceptsBlock) &&
+		len(args) >= m.Proc.snapshot.minArity && len(args) <= m.Proc.snapshot.maxArity {
+		if val, ok := m.Proc.snapshot.spec(mrb, recv, args, kw, blk); ok {
+			return val, true
+		}
+	}
+	if m.Func != nil && !m.needsFrame && kw.IsNil() && blk == nil && aspecFits(m.Aspec, len(args)) {
+		c := mrb.c
+		saved := mrb.fl
+		mrb.fl = framelessCall{c: c, ci: c.ci, args: args, mid: mid, active: true}
+		res := mrb.callGo(m.Func, recv)
+		mrb.fl = saved
+		return res, true
+	}
+	val, err := mrb.callFoundMethodKw(recv, mid, m, owner, args, kw, blk)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return 0, true
+	}
+	return val, true
+}
+
 // SpecSend invokes a method on recv using an inline callCache.
-// If the target has a specialized snapshot spec, it calls it directly in Go;
-// otherwise it calls FuncallArgvKw and propagates any Ruby exception via mrb.exc.
+// If the target is an attr_reader/writer, frameless Go method, or SnapshotSpec,
+// it inlines directly in Go without pushing a Ruby frame.
 func SpecSend(mrb *MrbState, recv Value, mid MrbSym, args []Value, allowPrivate bool, cc *SpecCallCache) (Value, bool) {
 	if recv.Type() == MrbTTProc && mid == mrb.Intern("call") {
 		return SpecYield(mrb, recv.proc(), args)
@@ -173,18 +216,7 @@ func SpecSend(mrb *MrbState, recv Value, mid MrbSym, args []Value, allowPrivate 
 		}
 		return val, true
 	}
-	if m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
-		len(args) >= m.Proc.snapshot.minArity && len(args) <= m.Proc.snapshot.maxArity {
-		if val, ok := m.Proc.snapshot.spec(mrb, recv, args, nilValue, nil); ok {
-			return val, true
-		}
-	}
-	val, err := mrb.FuncallArgvKw(recv, mid, args, nilValue, nil)
-	if err != nil {
-		mrb.exc = mrb.errExc(err)
-		return 0, true
-	}
-	return val, true
+	return specInvokeCached(mrb, recv, mid, m, cc.c.owner, args, nilValue, nil, cc)
 }
 
 // SpecString allocates a fresh mutable Ruby String from a Go string literal.
@@ -225,6 +257,11 @@ func SpecHashSet(mrb *MrbState, recv, key, val Value) (Value, bool) {
 // SpecGetGV reads a global variable by symbol.
 func SpecGetGV(mrb *MrbState, sym MrbSym) Value {
 	return mrb.GVGet(sym)
+}
+
+// SpecSetGV writes a global variable by symbol.
+func SpecSetGV(mrb *MrbState, sym MrbSym, val Value) {
+	mrb.GVSet(sym, val)
 }
 
 // SpecAryLen returns Array#length / Array#size as a Fixnum when guarded.
@@ -375,20 +412,81 @@ func SpecSendKw(mrb *MrbState, recv Value, mid MrbSym, args []Value, kw, blkVal 
 		}
 		return val, true
 	}
-	if m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
-		(kw.IsNil() || m.Proc.snapshot.acceptsKw) &&
-		(blk == nil || m.Proc.snapshot.acceptsBlock) &&
-		len(args) >= m.Proc.snapshot.minArity && len(args) <= m.Proc.snapshot.maxArity {
-		if val, ok := m.Proc.snapshot.spec(mrb, recv, args, kw, blk); ok {
-			return val, true
+	return specInvokeCached(mrb, recv, mid, m, cc.c.owner, args, kw, blk, cc)
+}
+
+// SpecPopExc returns the current pending exception and clears mrb.exc (OpEXCEPT).
+func SpecPopExc(mrb *MrbState) Value {
+	v := objValue(mrb.exc)
+	mrb.exc = nil
+	return v
+}
+
+// SpecRescueMatch checks whether exc matches rescue class/module cls (OpRESCUE).
+func SpecRescueMatch(mrb *MrbState, exc, cls Value) (Value, bool) {
+	ec := cls.Class()
+	if ec == nil {
+		mrb.exc = mrb.newExc(mrb.typeError, "class or module required for rescue clause").basic()
+		return 0, false
+	}
+	return BoolValue(exc.Type() != MrbTTBreak && mrb.IsKindOf(exc, ec)), true
+}
+
+// SpecRaiseIf sets mrb.exc when v is non-nil (OpRAISEIF). Returns true if raised.
+func SpecRaiseIf(mrb *MrbState, v Value) bool {
+	if v.IsNil() {
+		mrb.exc = nil
+		return false
+	}
+	mrb.exc = v.basic()
+	return true
+}
+
+// SpecSuper invokes the superclass method of owner#methodName on self.
+func SpecSuper(mrb *MrbState, self Value, owner, methodName string, isSingleton bool, args []Value, kw, blkVal Value, cc *SpecCallCache) (Value, bool) {
+	var blk *RProc
+	if blkVal.Type() == MrbTTProc {
+		blk = blkVal.proc()
+	} else if !blkVal.IsNil() {
+		v, err := mrb.toProc(blkVal)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+			return 0, true
+		}
+		if v.Type() == MrbTTProc {
+			blk = v.proc()
 		}
 	}
-	val, err := mrb.FuncallArgvKw(recv, mid, args, kw, blk)
-	if err != nil {
-		mrb.exc = mrb.errExc(err)
+	cls, _ := resolveSnapshotOwner(mrb, owner)
+	if cls == nil {
+		return 0, false
+	}
+	if isSingleton {
+		sc, err := mrb.SingletonClass(cls.Value())
+		if err != nil || sc == nil {
+			return 0, false
+		}
+		cls = sc
+	}
+	parent := cls.super
+	if parent == nil {
+		mrb.exc = mrb.newExc(mrb.noMethodError, "super: no superclass method '"+methodName+"'").basic()
 		return 0, true
 	}
-	return val, true
+	mid := mrb.Intern(methodName)
+	if cc.c.cls != parent || cc.c.serial != parent.serial || !cc.c.m.Defined() {
+		m, mowner := mrb.FindMethod(parent, mid)
+		if !m.Defined() {
+			mrb.exc = mrb.newExc(mrb.noMethodError, "super: no superclass method '"+methodName+"'").basic()
+			return 0, true
+		}
+		cc.c.cls = parent
+		cc.c.serial = parent.serial
+		cc.c.m = m
+		cc.c.owner = mowner
+		cc.c.mid = mid
+	}
+	return specInvokeCached(mrb, self, mid, cc.c.m, cc.c.owner, args, kw, blk, cc)
 }
 
 // SpecStrCat appends src to dst for string interpolation (OpSTRCAT).
@@ -437,6 +535,28 @@ func SpecGetConst(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Value, bo
 	v, ok, err := mrb.aotConstLookup(cref, sym)
 	if err != nil || !ok {
 		return 0, false
+	}
+	ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
+	return v, true
+}
+
+// SpecGetConstOrRaise looks up a constant after side effects, setting NameError on mrb.exc if missing.
+func SpecGetConstOrRaise(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Value, bool) {
+	if v, ok := SpecGetConst(mrb, owner, sym, ic); ok {
+		return v, true
+	}
+	_, cref := resolveSnapshotOwner(mrb, owner)
+	if cref == nil {
+		return 0, false
+	}
+	v, ok, err := mrb.aotConstLookup(cref, sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return 0, true
+	}
+	if !ok {
+		mrb.exc = mrb.newExc(mrb.nameError, "uninitialized constant "+mrb.Name(sym)).basic()
+		return 0, true
 	}
 	ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	return v, true

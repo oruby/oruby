@@ -11,13 +11,13 @@ import (
 // CompileSpecializedSnapshot compiles a Ruby method body into a frameless,
 // type-specialized Go function SpecRun(mrb, self, args, kw, blk) (Value, bool) using
 // warmed per-PC type feedback. Returning (_, false) side-exits to invokeIrep.
-func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []byte, fb pure.MethodTypeFeedback) (code string, minArity, maxArity int, acceptsKw, acceptsBlock, ok bool, err error) {
+func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool, mrb *pure.MrbState, body []byte, fb pure.MethodTypeFeedback) (code string, minArity, maxArity int, acceptsKw, acceptsBlock, ok bool, err error) {
 	image, err := pure.ReadIrep(mrb, body)
 	if err != nil {
 		return "", 0, 0, false, false, false, err
 	}
 	ir := image.Irep
-	if ir == nil || len(ir.Reps) != 0 || len(ir.Catch) != 0 {
+	if ir == nil || len(ir.Reps) != 0 {
 		return "", 0, 0, false, false, false, nil
 	}
 	var insns []pure.Insn
@@ -85,6 +85,27 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 			targets[insns[1+k].Addr] = true
 		}
 	}
+	for _, ch := range ir.Catch {
+		if _, okT := offsetToIdx[int(ch.Target)]; !okT {
+			return "", 0, 0, false, false, false, nil
+		}
+		targets[int(ch.Target)] = true
+	}
+	catchTarget := func(addr int) (int, bool) {
+		for i := len(ir.Catch) - 1; i >= 0; i-- {
+			ch := ir.Catch[i]
+			if uint32(addr) >= ch.Begin && uint32(addr) < ch.End {
+				return offsetToIdx[int(ch.Target)], true
+			}
+		}
+		return 0, false
+	}
+	excAction := func(addr int) string {
+		if tIdx, hasCatch := catchTarget(addr); hasCatch {
+			return fmt.Sprintf("goto L_%d", tIdx)
+		}
+		return "return 0, true"
+	}
 
 	ivcCount := 0
 	cicCount := 0
@@ -92,24 +113,26 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 	dirty := false
 	var b strings.Builder
 
-	emitSpecSend := func(dstReg int, recvExpr, mid string, argStart, argc int, allowPrivate bool) {
+	emitSpecSend := func(addr, dstReg int, recvExpr, mid string, argStart, argc int, allowPrivate bool) {
 		ccIdx := ccCount
 		ccCount++
 		sym := intern(mid)
+		ex := excAction(addr)
 		if argc == 0 {
-			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSend(mrb, %s, %s, nil, %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n",
-				recvExpr, sym, allowPrivate, ccIdx, dstReg)
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSend(mrb, %s, %s, nil, %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+				recvExpr, sym, allowPrivate, ccIdx, ex, dstReg)
 		} else {
-			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSend(mrb, %s, %s, r[%d:%d], %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n",
-				recvExpr, sym, argStart, argStart+argc, allowPrivate, ccIdx, dstReg)
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSend(mrb, %s, %s, r[%d:%d], %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+				recvExpr, sym, argStart, argStart+argc, allowPrivate, ccIdx, ex, dstReg)
 		}
 		dirty = true
 	}
 
-	emitSpecSendKw := func(dstReg int, recvExpr, mid string, argStart, n, nk int, hasBlock, allowPrivate bool) {
+	emitSpecSendKw := func(addr, dstReg int, recvExpr, mid string, argStart, n, nk int, hasBlock, allowPrivate bool) {
 		ccIdx := ccCount
 		ccCount++
 		sym := intern(mid)
+		ex := excAction(addr)
 		argsExpr := "nil"
 		if n > 0 {
 			argsExpr = fmt.Sprintf("r[%d:%d]", argStart, argStart+n)
@@ -128,8 +151,8 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 		if hasBlock {
 			blkExpr = fmt.Sprintf("r[%d]", bidx)
 		}
-		fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSendKw(mrb, %s, %s, %s, %s, %s, %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n",
-			recvExpr, sym, argsExpr, kwExpr, blkExpr, allowPrivate, ccIdx, dstReg)
+		fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSendKw(mrb, %s, %s, %s, %s, %s, %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+			recvExpr, sym, argsExpr, kwExpr, blkExpr, allowPrivate, ccIdx, ex, dstReg)
 		dirty = true
 	}
 
@@ -180,7 +203,7 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 			}
 			fmt.Fprintf(&b, "\tr[%d] = pure.SpecString(mrb, %q)\n", a, string(ir.Pool[ins.B].Str))
 		case pure.OpSTRCAT:
-			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecStrCat(mrb, r[%d], r[%d]); _ok { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n", a, a+1, a)
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecStrCat(mrb, r[%d], r[%d]); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n", a, a+1, excAction(ins.Addr), a)
 			dirty = true
 		case pure.OpARRAY:
 			fmt.Fprintf(&b, "\tr[%d] = pure.SpecArray(mrb, r[%d:%d]...)\n", a, a, int(a)+int(ins.B))
@@ -210,12 +233,18 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 			if !acceptsKw || int(ins.B) >= len(ir.Syms) {
 				return "", 0, 0, false, false, false, nil
 			}
-			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecKwTake(mrb, _kw, %s); _ok { r[%d] = _v } else { return 0, true }\n", intern(mrb.Name(ir.Syms[ins.B])), a)
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecKwTake(mrb, _kw, %s); _ok { r[%d] = _v } else { %s }\n", intern(mrb.Name(ir.Syms[ins.B])), a, excAction(ins.Addr))
 		case pure.OpKEYEND:
 			if !acceptsKw {
 				return "", 0, 0, false, false, false, nil
 			}
-			fmt.Fprintf(&b, "\tif !pure.SpecKwEnd(mrb, _kw, %v) { return 0, true }\n", kdict != 0)
+			fmt.Fprintf(&b, "\tif !pure.SpecKwEnd(mrb, _kw, %v) { %s }\n", kdict != 0, excAction(ins.Addr))
+		case pure.OpEXCEPT:
+			fmt.Fprintf(&b, "\tr[%d] = pure.SpecPopExc(mrb)\n", a)
+		case pure.OpRESCUE:
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecRescueMatch(mrb, r[%d], r[%d]); _ok { r[%d] = _v } else { %s }\n", a, ins.B, ins.B, excAction(ins.Addr))
+		case pure.OpRAISEIF:
+			fmt.Fprintf(&b, "\tif pure.SpecRaiseIf(mrb, r[%d]) { %s }\n", a, excAction(ins.Addr))
 		case pure.OpBLKPUSH:
 			if ins.B&0xf != 0 {
 				return "", 0, 0, false, false, false, nil
@@ -223,10 +252,11 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 			fmt.Fprintf(&b, "\tr[%d] = pure.SpecBlkPush(blk)\n", a)
 		case pure.OpBLKCALL:
 			argc := int(ins.B)
+			ex := excAction(ins.Addr)
 			if argc == 0 {
-				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecBlkCall(mrb, r[%d], nil); _ok { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n", a, a)
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecBlkCall(mrb, r[%d], nil); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n", a, ex, a)
 			} else {
-				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecBlkCall(mrb, r[%d], r[%d:%d]); _ok { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n", a, a+1, int(a)+1+argc, a)
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecBlkCall(mrb, r[%d], r[%d:%d]); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n", a, a+1, int(a)+1+argc, ex, a)
 			}
 			dirty = true
 		case pure.OpGETIV:
@@ -247,12 +277,23 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 				return "", 0, 0, false, false, false, nil
 			}
 			fmt.Fprintf(&b, "\tr[%d] = pure.SpecGetGV(mrb, %s)\n", a, intern(mrb.Name(ir.Syms[ins.B])))
-		case pure.OpGETCONST:
-			if int(ins.B) >= len(ir.Syms) || dirty {
+		case pure.OpSETGV:
+			if int(ins.B) >= len(ir.Syms) {
 				return "", 0, 0, false, false, false, nil
 			}
-			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecGetConst(mrb, %q, %s, &cic_%d); _ok { r[%d] = _v } else { return 0, false }\n",
-				owner, intern(mrb.Name(ir.Syms[ins.B])), cicCount, a)
+			fmt.Fprintf(&b, "\tpure.SpecSetGV(mrb, %s, r[%d])\n", intern(mrb.Name(ir.Syms[ins.B])), a)
+			dirty = true
+		case pure.OpGETCONST:
+			if int(ins.B) >= len(ir.Syms) {
+				return "", 0, 0, false, false, false, nil
+			}
+			if dirty {
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecGetConstOrRaise(mrb, %q, %s, &cic_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+					owner, intern(mrb.Name(ir.Syms[ins.B])), cicCount, excAction(ins.Addr), a)
+			} else {
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecGetConst(mrb, %q, %s, &cic_%d); _ok { r[%d] = _v } else { return 0, false }\n",
+					owner, intern(mrb.Name(ir.Syms[ins.B])), cicCount, a)
+			}
 			cicCount++
 		case pure.OpGETMCNST:
 			if int(ins.B) >= len(ir.Syms) || dirty {
@@ -294,8 +335,8 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 			if dirty {
 				ccIdx := ccCount
 				ccCount++
-				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecIntArith(mrb, %d, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok2 := pure.SpecSend(mrb, r[%d], %s, r[%d:%d], false, &cc_%d); _ok2 { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n",
-					ins.Op, a, a+1, a, a, intern(opSym), a+1, a+2, ccIdx, a)
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecIntArith(mrb, %d, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok2 := pure.SpecSend(mrb, r[%d], %s, r[%d:%d], false, &cc_%d); _ok2 { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+					ins.Op, a, a+1, a, a, intern(opSym), a+1, a+2, ccIdx, excAction(ins.Addr), a)
 			} else {
 				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecIntArith(mrb, %d, r[%d], r[%d]); _ok { r[%d] = _v } else { return 0, false }\n", ins.Op, a, a+1, a)
 			}
@@ -323,8 +364,8 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 			if dirty {
 				ccIdx := ccCount
 				ccCount++
-				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecIntCmp(mrb, %d, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok2 := pure.SpecSend(mrb, r[%d], %s, r[%d:%d], false, &cc_%d); _ok2 { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n",
-					ins.Op, a, a+1, a, a, intern(opSym), a+1, a+2, ccIdx, a)
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecIntCmp(mrb, %d, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok2 := pure.SpecSend(mrb, r[%d], %s, r[%d:%d], false, &cc_%d); _ok2 { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+					ins.Op, a, a+1, a, a, intern(opSym), a+1, a+2, ccIdx, excAction(ins.Addr), a)
 			} else {
 				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecIntCmp(mrb, %d, r[%d], r[%d]); _ok { r[%d] = _v } else { return 0, false }\n", ins.Op, a, a+1, a)
 			}
@@ -332,8 +373,8 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 			if dirty {
 				ccIdx := ccCount
 				ccCount++
-				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecHashGet(mrb, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok := pure.SpecAryGet(mrb, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok := pure.SpecSend(mrb, r[%d], %s, r[%d:%d], false, &cc_%d); _ok { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n",
-					a, a+1, a, a, a+1, a, a, intern("[]"), a+1, a+2, ccIdx, a)
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecHashGet(mrb, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok := pure.SpecAryGet(mrb, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok := pure.SpecSend(mrb, r[%d], %s, r[%d:%d], false, &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+					a, a+1, a, a, a+1, a, a, intern("[]"), a+1, a+2, ccIdx, excAction(ins.Addr), a)
 			} else {
 				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecHashGet(mrb, r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok := pure.SpecAryGet(mrb, r[%d], r[%d]); _ok { r[%d] = _v } else { return 0, false }\n", a, a+1, a, a, a+1, a)
 			}
@@ -345,8 +386,33 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 		case pure.OpSETIDX:
 			ccIdx := ccCount
 			ccCount++
-			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecHashSet(mrb, r[%d], r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok := pure.SpecSend(mrb, r[%d], %s, r[%d:%d], false, &cc_%d); _ok { if pure.SpecHasExc(mrb) { return 0, true }; r[%d] = _v } else { return 0, false }\n",
-				a, a+1, a+2, a, a, intern("[]="), a+1, a+3, ccIdx, a)
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecHashSet(mrb, r[%d], r[%d], r[%d]); _ok { r[%d] = _v } else if _v, _ok := pure.SpecSend(mrb, r[%d], %s, r[%d:%d], false, &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+				a, a+1, a+2, a, a, intern("[]="), a+1, a+3, ccIdx, excAction(ins.Addr), a)
+			dirty = true
+		case pure.OpSUPER:
+			argc := int(ins.B & 0xf)
+			nk := int((ins.B >> 4) & 0xf)
+			if argc >= 15 {
+				return "", 0, 0, false, false, false, nil
+			}
+			ccIdx := ccCount
+			ccCount++
+			argsExpr := "nil"
+			if argc > 0 {
+				argsExpr = fmt.Sprintf("r[%d:%d]", int(a)+1, int(a)+1+argc)
+			}
+			kidx := int(a) + 1 + argc
+			kwExpr := "pure.Value(0)"
+			bidx := kidx
+			if nk == 15 {
+				kwExpr = fmt.Sprintf("r[%d]", kidx)
+				bidx = kidx + 1
+			} else if nk > 0 {
+				kwExpr = fmt.Sprintf("pure.SpecHash(mrb, r[%d:%d]...)", kidx, kidx+2*nk)
+				bidx = kidx + 2*nk
+			}
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSuper(mrb, self, %q, %q, %v, %s, %s, r[%d], &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+				owner, methodName, isSingleton, argsExpr, kwExpr, bidx, ccIdx, excAction(ins.Addr), a)
 			dirty = true
 		case pure.OpSEND, pure.OpSEND0, pure.OpSSEND, pure.OpSSEND0, pure.OpSENDB, pure.OpSSENDB:
 			if int(ins.B) >= len(ir.Syms) {
@@ -369,7 +435,7 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 			}
 			mid := mrb.Name(ir.Syms[ins.B])
 			if hasBlock || nk > 0 {
-				emitSpecSendKw(int(a), recvExpr, mid, int(a)+1, argc, nk, hasBlock, isSelf)
+				emitSpecSendKw(ins.Addr, int(a), recvExpr, mid, int(a)+1, argc, nk, hasBlock, isSelf)
 				break
 			}
 			if argc > 4 {
@@ -417,7 +483,7 @@ func CompileSpecializedSnapshot(pkg, owner string, mrb *pure.MrbState, body []by
 				emitted = true
 			}
 			if !emitted {
-				emitSpecSend(int(a), recvExpr, mid, int(a)+1, argc, isSelf)
+				emitSpecSend(ins.Addr, int(a), recvExpr, mid, int(a)+1, argc, isSelf)
 			}
 		case pure.OpRETURN:
 			fmt.Fprintf(&b, "\treturn r[%d], true\n", a)

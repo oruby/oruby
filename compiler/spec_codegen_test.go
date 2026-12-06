@@ -13,10 +13,16 @@ func TestCompileSpecializedSnapshot(t *testing.T) {
 	mrb := pure.Open()
 	defer mrb.Close()
 
-	// Compile methods covering builtins, optional args, kwargs, **kdict, and yield/block forwarding.
+	// Compile methods covering builtins, optional args, kwargs, **kdict, yield/block forwarding, rescue, and super.
 	src := `
 module SpecTestMod
-  class Checker
+  class Base
+    def greet(x)
+      "hi " + x.to_s
+    end
+  end
+
+  class Checker < Base
     def check(h, s)
       return 0 if s.empty?
       h[:k] + 1
@@ -38,6 +44,16 @@ module SpecTestMod
     def with_blk(h, k, &b)
       h.fetch(k, &b)
     end
+
+    def safe_call(a)
+      a.missing_method
+    rescue NoMethodError
+      -1
+    end
+
+    def greet(x)
+      super(x) + "!"
+    end
   end
 end
 c = SpecTestMod::Checker.new
@@ -45,6 +61,9 @@ c = SpecTestMod::Checker.new
 3.times { c.opt_set(5) }
 3.times { c.with_kw(3, factor: 4, extra: 1) }
 3.times { c.with_yield(5) { |v| v * 2 } }
+3.times { c.with_blk({ a: 1 }, :b) { 9 } }
+3.times { c.safe_call(1) }
+3.times { c.greet("world") }
 c
 `
 	cmrb := oruby.MrbOpen()
@@ -67,7 +86,7 @@ c
 
 	m, _ := mrb.FindMethod(cls, mrb.Intern("check"))
 	captured := pure.DumpIrep(mrb, m.Proc.Irep(), pure.DumpDebugInfo, "")
-	code, minA, maxA, acceptsKw, acceptsBlk, ok, err := CompileSpecializedSnapshot("spec_pkg", "SpecTestMod::Checker", mrb, captured, tf.Methods["SpecTestMod::Checker#check"])
+	code, minA, maxA, acceptsKw, acceptsBlk, ok, err := CompileSpecializedSnapshot("spec_pkg", "SpecTestMod::Checker", "check", false, mrb, captured, tf.Methods["SpecTestMod::Checker#check"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +99,7 @@ c
 
 	m2, _ := mrb.FindMethod(cls, mrb.Intern("opt_set"))
 	captured2 := pure.DumpIrep(mrb, m2.Proc.Irep(), pure.DumpDebugInfo, "")
-	code2, minA2, maxA2, _, _, ok2, err := CompileSpecializedSnapshot("spec_pkg2", "SpecTestMod::Checker", mrb, captured2, tf.Methods["SpecTestMod::Checker#opt_set"])
+	code2, minA2, maxA2, _, _, ok2, err := CompileSpecializedSnapshot("spec_pkg2", "SpecTestMod::Checker", "opt_set", false, mrb, captured2, tf.Methods["SpecTestMod::Checker#opt_set"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +112,7 @@ c
 
 	m3, _ := mrb.FindMethod(cls, mrb.Intern("with_kw"))
 	captured3 := pure.DumpIrep(mrb, m3.Proc.Irep(), pure.DumpDebugInfo, "")
-	code3, minA3, maxA3, kw3, _, ok3, err := CompileSpecializedSnapshot("spec_pkg3", "SpecTestMod::Checker", mrb, captured3, tf.Methods["SpecTestMod::Checker#with_kw"])
+	code3, minA3, maxA3, kw3, _, ok3, err := CompileSpecializedSnapshot("spec_pkg3", "SpecTestMod::Checker", "with_kw", false, mrb, captured3, tf.Methods["SpecTestMod::Checker#with_kw"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,17 +125,11 @@ c
 
 	m4, _ := mrb.FindMethod(cls, mrb.Intern("with_yield"))
 	captured4 := pure.DumpIrep(mrb, m4.Proc.Irep(), pure.DumpDebugInfo, "")
-	code4, minA4, maxA4, _, blk4, ok4, err := CompileSpecializedSnapshot("spec_pkg4", "SpecTestMod::Checker", mrb, captured4, tf.Methods["SpecTestMod::Checker#with_yield"])
+	code4, minA4, maxA4, _, blk4, ok4, err := CompileSpecializedSnapshot("spec_pkg4", "SpecTestMod::Checker", "with_yield", false, mrb, captured4, tf.Methods["SpecTestMod::Checker#with_yield"])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !ok4 || minA4 != 1 || maxA4 != 1 || !blk4 {
-		img4, _ := pure.ReadIrep(mrb, captured4)
-		for pc := 0; img4 != nil && pc < len(img4.Irep.Iseq); {
-			in := pure.Decode(img4.Irep.Iseq, pc)
-			t.Logf("pc=%d op=%v A=%d B=%d C=%d", pc, in.Op, in.A, in.B, in.C)
-			pc = in.Next
-		}
 		t.Fatalf("expected with_yield ok=true arity=1..1 blk=true, got ok=%v arity=%d..%d blk=%v", ok4, minA4, maxA4, blk4)
 	}
 	if !strings.Contains(code4, "pure.SpecBlkPush") || !strings.Contains(code4, "pure.SpecBlkCall") {
@@ -125,7 +138,7 @@ c
 
 	m5, _ := mrb.FindMethod(cls, mrb.Intern("with_blk"))
 	captured5 := pure.DumpIrep(mrb, m5.Proc.Irep(), pure.DumpDebugInfo, "")
-	code5, minA5, maxA5, _, blk5, ok5, err := CompileSpecializedSnapshot("spec_pkg5", "SpecTestMod::Checker", mrb, captured5, tf.Methods["SpecTestMod::Checker#with_blk"])
+	code5, minA5, maxA5, _, blk5, ok5, err := CompileSpecializedSnapshot("spec_pkg5", "SpecTestMod::Checker", "with_blk", false, mrb, captured5, tf.Methods["SpecTestMod::Checker#with_blk"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,5 +147,40 @@ c
 	}
 	if !strings.Contains(code5, "r[3] = pure.SpecBlkPush(blk)") {
 		t.Fatalf("expected r[3] = pure.SpecBlkPush(blk) in with_blk:\n%s", code5)
+	}
+
+	m6, _ := mrb.FindMethod(cls, mrb.Intern("safe_call"))
+	captured6 := pure.DumpIrep(mrb, m6.Proc.Irep(), pure.DumpDebugInfo, "")
+	code6, minA6, maxA6, _, _, ok6, err := CompileSpecializedSnapshot("spec_pkg6", "SpecTestMod::Checker", "safe_call", false, mrb, captured6, tf.Methods["SpecTestMod::Checker#safe_call"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok6 || minA6 != 1 || maxA6 != 1 {
+		img6, _ := pure.ReadIrep(mrb, captured6)
+		for pc := 0; img6 != nil && pc < len(img6.Irep.Iseq); {
+			in := pure.Decode(img6.Irep.Iseq, pc)
+			t.Logf("pc=%d op=%v A=%d B=%d C=%d", pc, in.Op, in.A, in.B, in.C)
+			pc = in.Next
+		}
+		if img6 != nil {
+			t.Logf("catch=%+v", img6.Irep.Catch)
+		}
+		t.Fatalf("expected safe_call ok=true arity=1..1, got ok=%v arity=%d..%d", ok6, minA6, maxA6)
+	}
+	if !strings.Contains(code6, "pure.SpecPopExc") || !strings.Contains(code6, "pure.SpecRescueMatch") {
+		t.Fatalf("expected rescue helpers in safe_call:\n%s", code6)
+	}
+
+	m7, _ := mrb.FindMethod(cls, mrb.Intern("greet"))
+	captured7 := pure.DumpIrep(mrb, m7.Proc.Irep(), pure.DumpDebugInfo, "")
+	code7, minA7, maxA7, _, _, ok7, err := CompileSpecializedSnapshot("spec_pkg7", "SpecTestMod::Checker", "greet", false, mrb, captured7, tf.Methods["SpecTestMod::Checker#greet"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok7 || minA7 != 1 || maxA7 != 1 {
+		t.Fatalf("expected greet ok=true arity=1..1, got ok=%v arity=%d..%d", ok7, minA7, maxA7)
+	}
+	if !strings.Contains(code7, "pure.SpecSuper") {
+		t.Fatalf("expected SpecSuper in greet:\n%s", code7)
 	}
 }

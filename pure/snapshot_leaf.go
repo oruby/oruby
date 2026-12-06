@@ -159,6 +159,29 @@ func resolveSnapshotOwner(mrb *MrbState, owner string) (*RClass, *AotCref) {
 	return cls, cref
 }
 
+func irepNeedsFrame(ir *Irep) bool {
+	if ir == nil || len(ir.Reps) != 0 {
+		return true
+	}
+	for pc := 0; pc < len(ir.Iseq); {
+		in := Decode(ir.Iseq, pc)
+		if in.Invalid {
+			return true
+		}
+		switch in.Op {
+		case OpENTER:
+			asp := MrbAspec(in.A)
+			if asp.key() > 0 || asp.kdict() != 0 || in.A&1 != 0 {
+				return true
+			}
+		case OpSUPER, OpBLKPUSH, OpBLKCALL:
+			return true
+		}
+		pc = in.Next
+	}
+	return false
+}
+
 func (mrb *MrbState) attachSnapshotMethodOnClass(cls *RClass, cref *AotCref, name string, captured []byte, fn AotFunc) (bool, error) {
 	mid := mrb.Intern(name)
 	live, found := mrb.FindMethod(cls, mid)
@@ -178,15 +201,16 @@ func (mrb *MrbState) attachSnapshotMethodOnClass(cls *RClass, cref *AotCref, nam
 	if cref == nil {
 		cref = &AotCref{Class: cls.Value()}
 	}
+	needsFrame := irepNeedsFrame(image.Irep)
 	cx := &AotCtx{Cref: cref, DefTarget: cls.Value()}
-	am := &aotMethod{fn: fn, cx: cx, needCtx: true, mid: mid, defClass: cls}
+	am := &aotMethod{fn: fn, cx: cx, needCtx: needsFrame, mid: mid, defClass: cls}
 	if f := proc.irep.debugFile(0); f != nil {
 		am.file = f.Filename
 		if l := proc.irep.Line(0); l > 0 {
 			am.line = l
 		}
 	}
-	m := Method{Func: am.trampoline, Aspec: ArgsAny(), Vis: live.Vis, aot: am, needsFrame: true}
+	m := Method{Func: am.trampoline, Aspec: ArgsAny(), Vis: live.Vis, aot: am, needsFrame: needsFrame}
 	mrb.DefineMethodRaw(cls, mid, m)
 	mrb.noteRedefinition(cls, mid)
 	return true, nil

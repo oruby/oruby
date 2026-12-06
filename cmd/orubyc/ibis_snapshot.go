@@ -291,7 +291,7 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, tfPath, out string, selecto
 		} else if !isSingleton && chain != (pure.AotSnapshotChainSpec{}) && method.Visibility == "public" {
 			code, err = generateSnapshotChain(pkg, chain)
 			install = fmt.Sprintf("return installChain(mrb, %q, %q, direct)", owner, method.Name)
-		} else if specCode, minArity, maxArity, acceptsKw, acceptsBlock, specOK, specErr := compiler.CompileSpecializedSnapshot(pkg, owner, vm, body, tf.Methods[selector]); specErr != nil {
+		} else if specCode, minArity, maxArity, acceptsKw, acceptsBlock, specOK, specErr := compiler.CompileSpecializedSnapshot(pkg, owner, method.Name, isSingleton, vm, body, tf.Methods[selector]); specErr != nil {
 			return fmt.Errorf("Ibis snapshot: specializing %s: %w", selector, specErr)
 		} else if specOK {
 			code = specCode
