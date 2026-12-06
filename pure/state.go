@@ -157,8 +157,9 @@ type MrbState struct {
 	gcMarks        []uint64
 	gcGray         []uint32
 
-	erbFast   erbFastState
-	relitVals []Value
+	erbFast      erbFastState
+	relitVals    []Value
+	ibisHooksRan bool
 }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }

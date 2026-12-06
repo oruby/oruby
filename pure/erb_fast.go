@@ -14,6 +14,8 @@ type erbFastState struct {
 	safeBufCls       *RClass
 	erbUtilMod       *RClass
 	concurrentMapCls *RClass
+	adRequestCls     *RClass
+	rackHeadersCls   *RClass
 
 	strSerial       uint32
 	strConcatOK     bool
@@ -47,6 +49,8 @@ type erbFastState struct {
 	symGet            MrbSym
 	symAset           MrbSym
 	symPut            MrbSym
+	symEnv            MrbSym
+	symGetHeader      MrbSym
 }
 
 func (e *erbFastState) refresh(mrb *MrbState) {
@@ -72,6 +76,8 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symGet = mrb.Intern("get")
 		e.symAset = mrb.Intern("[]=")
 		e.symPut = mrb.Intern("put")
+		e.symEnv = mrb.Intern("@env")
+		e.symGetHeader = mrb.Intern("get_header")
 	}
 	if e.constSerial == mrb.constSerial {
 		return
@@ -81,6 +87,8 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 	e.safeBufCls = lookupNestedClass(mrb, "ActiveSupport", "SafeBuffer", MrbTTClass)
 	e.erbUtilMod = lookupNestedClass(mrb, "ERB", "Util", MrbTTModule)
 	e.concurrentMapCls = lookupNestedClass(mrb, "Concurrent", "Map", MrbTTClass)
+	e.adRequestCls = lookupNestedClass(mrb, "ActionDispatch", "Request", MrbTTClass)
+	e.rackHeadersCls = lookupNestedClass(mrb, "Rack", "Headers", MrbTTClass)
 	e.safeBufSerial = 0
 	e.erbUtilSerial = 0
 }
@@ -172,11 +180,27 @@ func (mrb *MrbState) pickErbInvoker(cls *RClass, mid MrbSym, cc uint16, withBloc
 		}
 		return nil
 	}
-	if cls == mrb.stringClass && cc == 0 && mid == ef.symBlankQ {
-		if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
-			return invokeStrBlank
+	if cls == mrb.stringClass {
+		if cc == 0 && mid == ef.symBlankQ {
+			if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
+				return invokeStrBlank
+			}
+		} else if cc == 0 && mid == ef.symHtmlSafeQ && irepReturnsConstBool(m.Proc.irep, false) {
+			return invokeRetFalse
 		}
 		return nil
+	}
+	if cls == mrb.nilClass && cc == 0 && mid == ef.symPresentQ && irepReturnsConstBool(m.Proc.irep, false) {
+		return invokeRetFalse
+	}
+	if cls == ef.safeBufCls && cc == 0 && mid == ef.symHtmlSafeQ && irepReturnsConstBool(m.Proc.irep, true) {
+		return invokeRetTrue
+	}
+	if cls == ef.adRequestCls && cc == 1 && mid == ef.symGetHeader {
+		return invokeReqGetHeader
+	}
+	if cls == ef.rackHeadersCls && cc == 1 && mid == ef.symAref {
+		return invokeRackHeadersGet
 	}
 	if cls == ef.concurrentMapCls {
 		if cc == 1 && (mid == ef.symAref || mid == ef.symGet) {
@@ -530,4 +554,76 @@ func (mrb *MrbState) AotErbSafeExprAppendVal(self, recv, arg Value, ic *AotIC) (
 		}
 	}
 	return mrb.AotCall1IC(self, recv, ef.symSafeExprAppend, arg, false, ic)
+}
+
+func invokeRetFalse(mrb *MrbState, _ *callCache, a int, _ Value) int {
+	base := mrb.c.cis[mrb.c.ci].base + a
+	mrb.c.stack[base] = falseValue
+	return stNext
+}
+
+func invokeRetTrue(mrb *MrbState, _ *callCache, a int, _ Value) int {
+	base := mrb.c.cis[mrb.c.ci].base + a
+	mrb.c.stack[base] = trueValue
+	return stNext
+}
+
+func invokeReqGetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	b := recv.basic()
+	if b.c != ef.adRequestCls || b.iv == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	ev, ok := b.iv.get(ef.symEnv)
+	if !ok || ev.Type() != MrbTTHash {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	h := ev.hash()
+	if h.c != mrb.hashClass || h.kind == hashMixed || h.defProc != nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	base := mrb.c.cis[mrb.c.ci].base + a
+	key := mrb.c.stack[base+1]
+	if !isPrimitiveMapKey(key, mrb.stringClass) {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	if v, found := h.get(mrb, key); found {
+		mrb.c.stack[base] = v
+	} else {
+		mrb.c.stack[base] = h.ifnone
+	}
+	return stNext
+}
+
+func isLowerASCIIBytes(b []byte) bool {
+	for _, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
+func invokeRackHeadersGet(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	if recv.Type() != MrbTTHash || recv.basic().c != ef.rackHeadersCls {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	h := recv.hash()
+	if h.kind == hashMixed || h.defProc != nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	base := mrb.c.cis[mrb.c.ci].base + a
+	key := mrb.c.stack[base+1]
+	if key.Type() != MrbTTString || key.basic().c != mrb.stringClass || !isLowerASCIIBytes(key.str().b) {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	if v, found := h.get(mrb, key); found {
+		mrb.c.stack[base] = v
+	} else {
+		mrb.c.stack[base] = h.ifnone
+	}
+	return stNext
 }

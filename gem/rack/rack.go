@@ -194,6 +194,11 @@ func optInt(mrb *rt.MrbState, opts rt.Value, key string, def int) int {
 }
 
 func srvInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if hr, ok := any(mrb).(interface{ RunIbisBootHooks() error }); ok {
+		if err := hr.RunIbisBootHooks(); err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
 	args := mrb.GetArgs()
 	app := args.Item(0)
 	opts := mrb.NilValue()

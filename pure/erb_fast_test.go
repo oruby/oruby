@@ -292,3 +292,71 @@ ActionView::OutputBuffer.new
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestRailsRequestHeadersAndPredicatesFast(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	v, err := mrb.LoadIrepBytes(compile(t, `
+class NilClass
+  def present? = false
+end
+class String
+  def html_safe? = false
+end
+module ActiveSupport
+  class SafeBuffer < String
+    def html_safe? = true
+  end
+end
+module ActionDispatch
+  class Request
+    def initialize(env)
+      @env = env
+    end
+    def get_header(name)
+      @env[name]
+    end
+  end
+end
+module Rack
+  class Headers < Hash
+    def [](key)
+      super(key.downcase)
+    end
+  end
+end
+
+req = ActionDispatch::Request.new({ "HTTP_HOST" => "ducien.com" })
+hdr = Rack::Headers.new
+hdr["content-type"] = "text/html"
+sb = ActiveSupport::SafeBuffer.new("ok")
+
+out = []
+3.times do
+  out << nil.present?
+  out << "x".html_safe?
+  out << sb.html_safe?
+  out << req.get_header("HTTP_HOST")
+  out << req.get_header("MISSING")
+  out << hdr["content-type"]
+  out << hdr["Content-Type"]
+end
+out
+`, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ary := v.Array()
+	if len(ary) != 21 {
+		t.Fatalf("got %d results, want 21", len(ary))
+	}
+	for i := 0; i < 3; i++ {
+		off := i * 7
+		if ary[off].Bool() || ary[off+1].Bool() || !ary[off+2].Bool() ||
+			ary[off+3].String() != "ducien.com" || !ary[off+4].IsNil() ||
+			ary[off+5].String() != "text/html" || ary[off+6].String() != "text/html" {
+			t.Fatalf("iter %d mismatch", i)
+		}
+	}
+}
