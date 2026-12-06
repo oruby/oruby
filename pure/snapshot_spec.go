@@ -468,7 +468,17 @@ func SpecSuper(mrb *MrbState, self Value, owner, methodName string, isSingleton 
 		}
 		cls = sc
 	}
-	parent := cls.super
+	var parent *RClass
+	if cls.tt == MrbTTModule {
+		for c := mrb.ClassOf(self); c != nil; c = c.super {
+			if c.tt == MrbTTIClass && c.c == cls {
+				parent = c.super
+				break
+			}
+		}
+	} else {
+		parent = cls.super
+	}
 	if parent == nil {
 		mrb.exc = mrb.newExc(mrb.noMethodError, "super: no superclass method '"+methodName+"'").basic()
 		return 0, true
@@ -489,13 +499,67 @@ func SpecSuper(mrb *MrbState, self Value, owner, methodName string, isSingleton 
 	return specInvokeCached(mrb, self, mid, cc.c.m, cc.c.owner, args, kw, blk, cc)
 }
 
+// SpecSendSplat invokes mid on recv using splatAry as positional arguments.
+func SpecSendSplat(mrb *MrbState, recv Value, mid MrbSym, splatAry, kw, blkVal Value, allowPrivate bool, cc *SpecCallCache) (Value, bool) {
+	if splatAry.Type() != MrbTTArray {
+		return 0, false
+	}
+	return SpecSendKw(mrb, recv, mid, splatAry.ary().a, kw, blkVal, allowPrivate, cc)
+}
+
+// SpecAryCat appends src to dst (or creates a new Array if dst is nil) for OpARYCAT.
+func SpecAryCat(mrb *MrbState, dst, src Value) Value {
+	if dst.IsNil() {
+		if src.Type() == MrbTTArray {
+			return mrb.AryNewFromValues(src.ary().a...)
+		}
+		v, err := mrb.splat(src)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+			return nilValue
+		}
+		return v
+	}
+	if dst.Type() == MrbTTArray {
+		if src.Type() == MrbTTArray {
+			dst.ary().a = append(dst.ary().a, src.ary().a...)
+			return dst
+		}
+		v, err := mrb.splat(src)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+			return dst
+		}
+		if v.Type() == MrbTTArray {
+			dst.ary().a = append(dst.ary().a, v.ary().a...)
+		}
+		return dst
+	}
+	return dst
+}
+
+// SpecSuperSplat invokes super using splatAry as positional arguments.
+func SpecSuperSplat(mrb *MrbState, self Value, owner, methodName string, isSingleton bool, splatAry, kw, blkVal Value, cc *SpecCallCache) (Value, bool) {
+	if splatAry.Type() != MrbTTArray {
+		return 0, false
+	}
+	return SpecSuper(mrb, self, owner, methodName, isSingleton, splatAry.ary().a, kw, blkVal, cc)
+}
+
 // SpecStrCat appends src to dst for string interpolation (OpSTRCAT).
 func SpecStrCat(mrb *MrbState, dst, src Value) (Value, bool) {
-	if dst.Type() == MrbTTString && dst.basic().c == mrb.stringClass && !dst.basic().frozen {
-		if src.Type() == MrbTTString && src.basic().c == mrb.stringClass {
-			dst.str().b = appendBytesSmart(dst.str().b, src.str().b)
-			return dst, true
+	if src.Type() != MrbTTString || src.basic().c != mrb.stringClass {
+		var err error
+		src, err = mrb.FuncallArgvKw(src, mrb.Intern("to_s"), nil, nilValue, nil)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+			return 0, true
 		}
+	}
+	if dst.Type() == MrbTTString && dst.basic().c == mrb.stringClass && !dst.basic().frozen &&
+		src.Type() == MrbTTString && src.basic().c == mrb.stringClass {
+		dst.str().b = appendBytesSmart(dst.str().b, src.str().b)
+		return dst, true
 	}
 	v, err := mrb.FuncallArgvKw(dst, mrb.Intern("<<"), []Value{src}, nilValue, nil)
 	if err != nil {

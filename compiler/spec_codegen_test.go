@@ -54,6 +54,11 @@ module SpecTestMod
     def greet(x)
       super(x) + "!"
     end
+
+    def fwd(*args, **kw, &b)
+      return :no_block unless block_given?
+      with_blk(*args, &b)
+    end
   end
 end
 c = SpecTestMod::Checker.new
@@ -64,6 +69,7 @@ c = SpecTestMod::Checker.new
 3.times { c.with_blk({ a: 1 }, :b) { 9 } }
 3.times { c.safe_call(1) }
 3.times { c.greet("world") }
+3.times { c.fwd({ a: 1 }, :b) { 9 } }
 c
 `
 	cmrb := oruby.MrbOpen()
@@ -182,5 +188,24 @@ c
 	}
 	if !strings.Contains(code7, "pure.SpecSuper") {
 		t.Fatalf("expected SpecSuper in greet:\n%s", code7)
+	}
+
+	m8, _ := mrb.FindMethod(cls, mrb.Intern("fwd"))
+	captured8 := pure.DumpIrep(mrb, m8.Proc.Irep(), pure.DumpDebugInfo, "")
+	code8, minA8, maxA8, kw8, blk8, ok8, err := CompileSpecializedSnapshot("spec_pkg8", "SpecTestMod::Checker", "fwd", false, mrb, captured8, tf.Methods["SpecTestMod::Checker#fwd"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok8 || minA8 != 0 || maxA8 != 14 || !kw8 || !blk8 {
+		img8, _ := pure.ReadIrep(mrb, captured8)
+		for pc := 0; img8 != nil && pc < len(img8.Irep.Iseq); {
+			in := pure.Decode(img8.Irep.Iseq, pc)
+			t.Logf("pc=%d op=%v A=%d B=%d C=%d", pc, in.Op, in.A, in.B, in.C)
+			pc = in.Next
+		}
+		t.Fatalf("expected fwd ok=true arity=0..14 kw=true blk=true, got ok=%v arity=%d..%d kw=%v blk=%v", ok8, minA8, maxA8, kw8, blk8)
+	}
+	if !strings.Contains(code8, "pure.SpecSendSplat") || !strings.Contains(code8, "pure.SpecArray") || !strings.Contains(code8, "pure.BoolValue(blk != nil)") {
+		t.Fatalf("expected SpecSendSplat, SpecArray, and block_given? inline in fwd:\n%s", code8)
 	}
 }

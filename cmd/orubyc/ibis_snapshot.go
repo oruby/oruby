@@ -206,33 +206,6 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, tfPath, out string, selecto
 		return "", ibisSnapshotMethod{}, false
 	}
 
-	hasDedicatedFastInvoker := map[string]bool{
-		"ActionView::OutputBuffer#safe_append=":      true,
-		"ActionView::OutputBuffer#safe_concat":       true,
-		"ActionView::OutputBuffer#append=":           true,
-		"ActionView::OutputBuffer#concat":            true,
-		"ActionView::OutputBuffer#<<":                true,
-		"ActionView::OutputBuffer#safe_expr_append=": true,
-		"String#blank?":                              true,
-		"String#present?":                            true,
-		"String#html_safe?":                          true,
-		"String#html_safe":                           true,
-		"NilClass#present?":                          true,
-		"ActiveSupport::SafeBuffer#html_safe?":       true,
-		"Concurrent::Map#[]":                         true,
-		"Concurrent::Map#[]=":                        true,
-		"Concurrent::Map#get":                        true,
-		"Concurrent::Map#put":                        true,
-		"ActionDispatch::Request#get_header":         true,
-		"ActionDispatch::Request#set_header":         true,
-		"ActionDispatch::Request#fetch_header":       true,
-		"Rack::Request#get_header":                   true,
-		"Rack::Headers#[]":                           true,
-		"Rack::Headers#[]=":                          true,
-		"Rack::Headers#downcase_key":                 true,
-		"ERB::Util.unwrapped_html_escape":            true,
-	}
-
 	methods := make(map[string]ibisSnapshotMethod)
 	var resolvedSelectors []string
 	for _, selector := range selectors {
@@ -296,8 +269,8 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, tfPath, out string, selecto
 		} else if specOK {
 			code = specCode
 			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotSpec(%q, %q, %v, %d, %d, %v, %v, captured, SpecRun)", owner, method.Name, isSingleton, minArity, maxArity, acceptsKw, acceptsBlock)
-		} else if tfPath != "" && hasDedicatedFastInvoker[selector] {
-			fmt.Fprintf(os.Stderr, "Ibis snapshot: skipping %s (handled by dedicated Go invoker)\n", selector)
+		} else if tfPath != "" {
+			fmt.Fprintf(os.Stderr, "Ibis snapshot: skipping %s (not frameless-specializable)\n", selector)
 			continue
 		} else {
 			comp := compiler.New(compiler.Options{PackageName: pkg, Runtime: compiler.RuntimePure})

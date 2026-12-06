@@ -14,6 +14,7 @@ type erbFastState struct {
 	safeBufCls       *RClass
 	erbUtilMod       *RClass
 	erbUtilSC        *RClass
+	i18nProxyCls     *RClass
 	concurrentMapCls *RClass
 	adRequestCls     *RClass
 	rackRequestCls   *RClass
@@ -60,6 +61,9 @@ type erbFastState struct {
 	symDowncaseKey    MrbSym
 	symHtmlSafe       MrbSym
 	symHtmlEscape     MrbSym
+	symXmlNameEsc     MrbSym
+	symOwnedByQ       MrbSym
+	symLookupContext  MrbSym
 }
 
 func (e *erbFastState) refresh(mrb *MrbState) {
@@ -93,6 +97,9 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symDowncaseKey = mrb.Intern("downcase_key")
 		e.symHtmlSafe = mrb.Intern("html_safe")
 		e.symHtmlEscape = mrb.Intern("html_escape")
+		e.symXmlNameEsc = mrb.Intern("xml_name_escape")
+		e.symOwnedByQ = mrb.Intern("owned_by?")
+		e.symLookupContext = mrb.Intern("@lookup_context")
 	}
 	if e.constSerial == mrb.constSerial {
 		return
@@ -106,6 +113,7 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 	} else {
 		e.erbUtilSC = nil
 	}
+	e.i18nProxyCls = lookupNestedClass(mrb, "ActionView", "I18nProxy", MrbTTClass)
 	e.concurrentMapCls = lookupNestedClass(mrb, "Concurrent", "Map", MrbTTClass)
 	e.adRequestCls = lookupNestedClass(mrb, "ActionDispatch", "Request", MrbTTClass)
 	e.rackRequestCls = lookupNestedClass(mrb, "Rack", "Request", MrbTTClass)
@@ -226,6 +234,12 @@ func (mrb *MrbState) pickErbInvoker(cls *RClass, mid MrbSym, cc uint16, withBloc
 	}
 	if cls == ef.erbUtilSC && cc == 1 && mid == ef.symUnwrappedEsc {
 		return invokeErbUnwrappedEscape
+	}
+	if cls == ef.erbUtilSC && cc == 1 && mid == ef.symXmlNameEsc {
+		return invokeErbXmlNameEscape
+	}
+	if cls == ef.i18nProxyCls && cc == 1 && mid == ef.symOwnedByQ {
+		return invokeI18nProxyOwnedBy
 	}
 	if (cls == ef.adRequestCls || cls == ef.rackRequestCls) && cc == 1 && mid == ef.symGetHeader {
 		return invokeReqGetHeader
@@ -938,5 +952,38 @@ func invokeErbUnwrappedEscape(mrb *MrbState, cc *callCache, a int, recv Value) i
 		sv.str().flags |= strFlagBinary
 	}
 	mrb.c.stack[base] = sv
+	return stNext
+}
+
+func invokeErbXmlNameEscape(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	base := mrb.c.cis[mrb.c.ci].base + a
+	arg := mrb.c.stack[base+1]
+	if arg.Type() != MrbTTString || arg.basic().c != mrb.stringClass {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	for _, c := range arg.str().b {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' || c == '.' {
+			continue
+		}
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	mrb.c.stack[base] = arg
+	return stNext
+}
+
+func invokeI18nProxyOwnedBy(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	b := recv.basic()
+	if b.c != ef.i18nProxyCls || b.iv == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	lv, ok := b.iv.get(ef.symLookupContext)
+	if !ok {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	base := mrb.c.cis[mrb.c.ci].base + a
+	arg := mrb.c.stack[base+1]
+	mrb.c.stack[base] = BoolValue(lv.Identical(arg))
 	return stNext
 }

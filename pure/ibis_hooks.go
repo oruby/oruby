@@ -404,6 +404,7 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 						mrb.GCRegister(origTH.Proc.Value())
 					}
 					i18nVal := cls.Value()
+					symVirtualPath := mrb.Intern("@virtual_path")
 					fastAVTranslate := func(m *MrbState, self Value) Value {
 						args := m.GetArgs()
 						kw := m.GetArgsKw()
@@ -435,8 +436,16 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 						default:
 							return fallback()
 						}
-						if strings.HasPrefix(rawKey, ".") || strings.HasSuffix(rawKey, "_html") || strings.HasSuffix(rawKey, ".html") {
+						if strings.HasSuffix(rawKey, "_html") || strings.HasSuffix(rawKey, ".html") {
 							return fallback()
+						}
+						vpPrefix := ""
+						if strings.HasPrefix(rawKey, ".") {
+							vp := m.IVGet(self, symVirtualPath)
+							if vp.Type() != MrbTTString {
+								return fallback()
+							}
+							vpPrefix = vp.String()
 						}
 						kwKey, locStr, okKw := extractKwKey(m, kw)
 						if !okKw {
@@ -454,7 +463,7 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 							}
 						}
 						keyStr, _ := encodeStaticArg(m, keyVal)
-						cacheKey := "av\x00" + locStr + "\x00" + keyStr + "\x00" + kwKey
+						cacheKey := "av\x00" + locStr + "\x00" + vpPrefix + "\x00" + keyStr + "\x00" + kwKey
 						if v, ok := tbl.Get(cacheKey); ok {
 							return v
 						}

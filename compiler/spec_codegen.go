@@ -33,22 +33,26 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 		return "", 0, 0, false, false, false, nil
 	}
 	aspec := insns[0].A
-	// Require req, opt, key, kdict, block (no rest or post args).
-	if aspec&^0x7fe07f != 0 {
+	// Require req, opt, rest, key, kdict, block (no post args).
+	if aspec&^0x7ff07f != 0 {
 		return "", 0, 0, false, false, false, nil
 	}
 	req := int((aspec >> 18) & 0x1f)
 	opt := int((aspec >> 13) & 0x1f)
+	rest := int((aspec >> 12) & 1)
 	key := int((aspec >> 2) & 0x1f)
 	kdict := int((aspec >> 1) & 1)
 	minArity = req
 	maxArity = req + opt
+	if rest != 0 {
+		maxArity = 14
+	}
 	acceptsKw = key > 0 || kdict != 0
 	acceptsBlock = true
-	if maxArity > 4 || len(insns) < 1+opt {
+	if req+opt > 4 || len(insns) < 1+opt {
 		return "", 0, 0, false, false, false, nil
 	}
-	kwpos := 1 + req + opt
+	kwpos := 1 + req + opt + rest
 
 	fbByPC := make(map[int]pure.SiteTypeFeedback, len(fb.Sites))
 	for _, s := range fb.Sites {
@@ -133,11 +137,11 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 		ccCount++
 		sym := intern(mid)
 		ex := excAction(addr)
-		argsExpr := "nil"
-		if n > 0 {
-			argsExpr = fmt.Sprintf("r[%d:%d]", argStart, argStart+n)
+		posRegs := n
+		if n == 15 {
+			posRegs = 1
 		}
-		kidx := argStart + n
+		kidx := argStart + posRegs
 		kwExpr := "pure.Value(0)"
 		bidx := kidx
 		if nk == 15 {
@@ -151,8 +155,17 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 		if hasBlock {
 			blkExpr = fmt.Sprintf("r[%d]", bidx)
 		}
-		fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSendKw(mrb, %s, %s, %s, %s, %s, %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
-			recvExpr, sym, argsExpr, kwExpr, blkExpr, allowPrivate, ccIdx, ex, dstReg)
+		if n == 15 {
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSendSplat(mrb, %s, %s, r[%d], %s, %s, %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+				recvExpr, sym, argStart, kwExpr, blkExpr, allowPrivate, ccIdx, ex, dstReg)
+		} else {
+			argsExpr := "nil"
+			if n > 0 {
+				argsExpr = fmt.Sprintf("r[%d:%d]", argStart, argStart+n)
+			}
+			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSendKw(mrb, %s, %s, %s, %s, %s, %v, &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+				recvExpr, sym, argsExpr, kwExpr, blkExpr, allowPrivate, ccIdx, ex, dstReg)
+		}
 		dirty = true
 	}
 
@@ -209,6 +222,9 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 			fmt.Fprintf(&b, "\tr[%d] = pure.SpecArray(mrb, r[%d:%d]...)\n", a, a, int(a)+int(ins.B))
 		case pure.OpARRAY2:
 			fmt.Fprintf(&b, "\tr[%d] = pure.SpecArray(mrb, r[%d:%d]...)\n", a, ins.B, int(ins.B)+int(ins.C))
+		case pure.OpARYCAT:
+			fmt.Fprintf(&b, "\tr[%d] = pure.SpecAryCat(mrb, r[%d], r[%d]); if pure.SpecHasExc(mrb) { %s }\n", a, a, int(a)+1, excAction(ins.Addr))
+			dirty = true
 		case pure.OpHASH:
 			fmt.Fprintf(&b, "\tr[%d] = pure.SpecHash(mrb, r[%d:%d]...)\n", a, a, int(a)+2*int(ins.B))
 		case pure.OpLOADNIL:
@@ -392,16 +408,13 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 		case pure.OpSUPER:
 			argc := int(ins.B & 0xf)
 			nk := int((ins.B >> 4) & 0xf)
-			if argc >= 15 {
-				return "", 0, 0, false, false, false, nil
-			}
 			ccIdx := ccCount
 			ccCount++
-			argsExpr := "nil"
-			if argc > 0 {
-				argsExpr = fmt.Sprintf("r[%d:%d]", int(a)+1, int(a)+1+argc)
+			posRegs := argc
+			if argc == 15 {
+				posRegs = 1
 			}
-			kidx := int(a) + 1 + argc
+			kidx := int(a) + 1 + posRegs
 			kwExpr := "pure.Value(0)"
 			bidx := kidx
 			if nk == 15 {
@@ -411,8 +424,17 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 				kwExpr = fmt.Sprintf("pure.SpecHash(mrb, r[%d:%d]...)", kidx, kidx+2*nk)
 				bidx = kidx + 2*nk
 			}
-			fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSuper(mrb, self, %q, %q, %v, %s, %s, r[%d], &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
-				owner, methodName, isSingleton, argsExpr, kwExpr, bidx, ccIdx, excAction(ins.Addr), a)
+			if argc == 15 {
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSuperSplat(mrb, self, %q, %q, %v, r[%d], %s, r[%d], &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+					owner, methodName, isSingleton, int(a)+1, kwExpr, bidx, ccIdx, excAction(ins.Addr), a)
+			} else {
+				argsExpr := "nil"
+				if argc > 0 {
+					argsExpr = fmt.Sprintf("r[%d:%d]", int(a)+1, int(a)+1+argc)
+				}
+				fmt.Fprintf(&b, "\tif _v, _ok := pure.SpecSuper(mrb, self, %q, %q, %v, %s, %s, r[%d], &cc_%d); _ok { if pure.SpecHasExc(mrb) { %s }; r[%d] = _v } else { return 0, false }\n",
+					owner, methodName, isSingleton, argsExpr, kwExpr, bidx, ccIdx, excAction(ins.Addr), a)
+			}
 			dirty = true
 		case pure.OpSEND, pure.OpSEND0, pure.OpSSEND, pure.OpSSEND0, pure.OpSENDB, pure.OpSSENDB:
 			if int(ins.B) >= len(ir.Syms) {
@@ -430,11 +452,8 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 				argc = 0
 				nk = 0
 			}
-			if argc >= 15 {
-				return "", 0, 0, false, false, false, nil
-			}
 			mid := mrb.Name(ir.Syms[ins.B])
-			if hasBlock || nk > 0 {
+			if hasBlock || nk > 0 || argc == 15 {
 				emitSpecSendKw(ins.Addr, int(a), recvExpr, mid, int(a)+1, argc, nk, hasBlock, isSelf)
 				break
 			}
@@ -445,6 +464,9 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 			emitted := false
 			fallback := "return 0, false"
 			switch {
+			case (mid == "block_given?" || mid == "iterator?") && argc == 0 && isSelf:
+				fmt.Fprintf(&b, "\tr[%d] = pure.BoolValue(blk != nil)\n", a)
+				emitted = true
 			case mid == "nil?" && argc == 0:
 				fmt.Fprintf(&b, "\tr[%d] = pure.BoolValue(%s.IsNil())\n", a, recvExpr)
 				emitted = true
@@ -538,24 +560,37 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 			fmt.Fprintf(&hdr, "\tif _kw.IsNil() { r[%d] = pure.SpecHash(mrb) } else { r[%d] = _kw }\n", kwpos, kwpos)
 		}
 	}
-	if aspec&1 != 0 {
-		blkpos := kwpos
-		if acceptsKw {
-			blkpos++
-		}
-		fmt.Fprintf(&hdr, "\tr[%d] = pure.SpecBlkPush(blk)\n", blkpos)
+	blkpos := kwpos
+	if acceptsKw {
+		blkpos++
 	}
-	if opt == 0 {
-		for i := 0; i < req; i++ {
-			fmt.Fprintf(&hdr, "\tr[%d] = args[%d]\n", i+1, i)
+	fmt.Fprintf(&hdr, "\tr[%d] = pure.SpecBlkPush(blk)\n", blkpos)
+	if rest == 0 {
+		if opt == 0 {
+			for i := 0; i < req; i++ {
+				fmt.Fprintf(&hdr, "\tr[%d] = args[%d]\n", i+1, i)
+			}
+		} else {
+			fmt.Fprintf(&hdr, "\tfor _i := 0; _i < len(args); _i++ {\n\t\tr[_i+1] = args[_i]\n\t}\n")
+			fmt.Fprintf(&hdr, "\tswitch len(args) {\n")
+			for k := 0; k <= opt; k++ {
+				fmt.Fprintf(&hdr, "\tcase %d:\n\t\tgoto L_%d\n", req+k, 1+k)
+			}
+			fmt.Fprintf(&hdr, "\tdefault:\n\t\treturn 0, false\n\t}\n")
 		}
 	} else {
-		fmt.Fprintf(&hdr, "\tfor _i := 0; _i < len(args); _i++ {\n\t\tr[_i+1] = args[_i]\n\t}\n")
-		fmt.Fprintf(&hdr, "\tswitch len(args) {\n")
-		for k := 0; k <= opt; k++ {
-			fmt.Fprintf(&hdr, "\tcase %d:\n\t\tgoto L_%d\n", req+k, 1+k)
+		posLim := req + opt
+		fmt.Fprintf(&hdr, "\t_posLim := %d\n\tif len(args) < _posLim { _posLim = len(args) }\n", posLim)
+		fmt.Fprintf(&hdr, "\tfor _i := 0; _i < _posLim; _i++ {\n\t\tr[_i+1] = args[_i]\n\t}\n")
+		fmt.Fprintf(&hdr, "\tif len(args) > %d {\n\t\tr[%d] = pure.SpecArray(mrb, args[%d:]...)\n\t} else {\n\t\tr[%d] = pure.SpecArray(mrb)\n\t}\n",
+			posLim, 1+posLim, posLim, 1+posLim)
+		if opt > 0 {
+			fmt.Fprintf(&hdr, "\tswitch _posLim {\n")
+			for k := 0; k <= opt; k++ {
+				fmt.Fprintf(&hdr, "\tcase %d:\n\t\tgoto L_%d\n", req+k, 1+k)
+			}
+			fmt.Fprintf(&hdr, "\tdefault:\n\t\treturn 0, false\n\t}\n")
 		}
-		fmt.Fprintf(&hdr, "\tdefault:\n\t\treturn 0, false\n\t}\n")
 	}
 	hdr.WriteString(b.String())
 	hdr.WriteString("\treturn mrb.NilValue(), true\n}\n")
