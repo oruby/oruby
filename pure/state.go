@@ -161,9 +161,10 @@ type MrbState struct {
 	gcMarks        []uint64
 	gcGray         []uint32
 
-	erbFast      erbFastState
-	relitVals    []Value
-	ibisHooksRan bool
+	erbFast          erbFastState
+	relitVals        []Value
+	ibisHooksRan     bool
+	initializingCore bool
 }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }
@@ -220,7 +221,9 @@ func openWithShared(shared *SharedRuntime) *MrbState {
 	mrb.constSerial = 1
 	mrb.rootC = newContext()
 	mrb.c = mrb.rootC
+	mrb.initializingCore = true
 	mrb.initCore()
+	mrb.initializingCore = false
 	lf := mrb.AryNew()
 	mrb.SetGV("$LOADED_FEATURES", lf)
 	mrb.SetGV("$\"", lf)

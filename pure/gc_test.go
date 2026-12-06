@@ -119,3 +119,27 @@ make_interned
 		t.Fatalf("post-GC intern = (%v, type=%v, %v), want dyn_abc", v2, v2.Type(), err)
 	}
 }
+
+func TestFullGCCompactsTrailingObjs(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	ai := mrb.GCArenaSave()
+	for i := 0; i < 5000; i++ {
+		_ = mrb.StrNew("temp")
+	}
+	beforeLen := len(mrb.objs)
+	mrb.GCArenaRestore(ai)
+	mrb.FullGC()
+	if len(mrb.objs) >= beforeLen {
+		t.Fatalf("expected mrb.objs to compact after FullGC: before=%d after=%d", beforeLen, len(mrb.objs))
+	}
+	// Verify subsequent allocations and GC work cleanly after compaction.
+	s := mrb.StrNew("after")
+	mrb.GCRegister(s)
+	mrb.FullGC()
+	if s.String() != "after" {
+		t.Fatalf("got %q, want after", s.String())
+	}
+	mrb.GCUnregister(s)
+}

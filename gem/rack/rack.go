@@ -200,6 +200,9 @@ func srvInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return mrb.RaiseError(err)
 		}
 	}
+	if gcer, ok := any(mrb).(interface{ FullGC() }); ok {
+		gcer.FullGC()
+	}
 	args := mrb.GetArgs()
 	app := args.Item(0)
 	opts := mrb.NilValue()
@@ -783,6 +786,9 @@ func NewSharedPoolServer(opts PoolOptions, factory SharedWorkerFactory) (*PoolSe
 		}
 		mrb.GCRegister(app)
 		w := &poolWorker{mrb: mrb, app: app, keys: newRackEnvKeys(mrb)}
+		if gcer, ok := any(mrb).(interface{ FullGC() }); ok {
+			gcer.FullGC()
+		}
 		p.workers = append(p.workers, w)
 		p.pool <- w
 		runtime.GC()

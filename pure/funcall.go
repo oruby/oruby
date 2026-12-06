@@ -189,7 +189,12 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 			return nilValue, err
 		}
 	}
-	v := mrb.callGoRecover(fn, self)
+	var v Value
+	if m.noPanic {
+		v = fn(mrb, self)
+	} else {
+		v = mrb.callGoRecover(fn, self)
+	}
 	mrb.c.ci = saved
 	if err := mrb.takeError(); err != nil {
 		return nilValue, err
@@ -304,7 +309,11 @@ func (mrb *MrbState) TryCallGoDirect(self Value, mid MrbSym, m Method, args []Va
 	}
 	saved := mrb.fl
 	mrb.fl = framelessCall{c: mrb.c, ci: mrb.c.ci, args: args, mid: name, active: true}
-	v = mrb.callGoRecover(m.Func, self)
+	if m.noPanic {
+		v = m.Func(mrb, self)
+	} else {
+		v = mrb.callGoRecover(m.Func, self)
+	}
 	mrb.fl = saved
 	if e := mrb.takeError(); e != nil {
 		return nilValue, e, true

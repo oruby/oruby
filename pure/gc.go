@@ -647,7 +647,8 @@ func (mrb *MrbState) FullGC() {
 		}
 	}
 
-	// Sweep unmarked slots and shrink over-allocated live arrays.
+	// Sweep unmarked slots, shrink over-allocated live arrays, and compact trailing free slots.
+	lastLive := uint32(0)
 	for id := uint32(1); id < uint32(n); id++ {
 		b := mrb.objs[id]
 		if b == nil {
@@ -655,18 +656,40 @@ func (mrb *MrbState) FullGC() {
 		}
 		if mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
 			mrb.objs[id] = nil
-			mrb.gcFree = append(mrb.gcFree, id)
 			mrb.gcLive--
-		} else if b.tt == MrbTTArray {
-			a := (*RArray)(unsafe.Pointer(b))
-			if len(a.a) == 0 && cap(a.a) > 0 {
-				a.a = nil
-			} else if cap(a.a) >= 16 && cap(a.a) > 2*len(a.a) {
-				nb := make([]Value, len(a.a))
-				copy(nb, a.a)
-				a.a = nb
+		} else {
+			lastLive = id
+			if b.tt == MrbTTArray {
+				a := (*RArray)(unsafe.Pointer(b))
+				if len(a.a) == 0 && cap(a.a) > 0 {
+					a.a = nil
+				} else if cap(a.a) >= 16 && cap(a.a) > 2*len(a.a) {
+					nb := make([]Value, len(a.a))
+					copy(nb, a.a)
+					a.a = nb
+				}
 			}
 		}
+	}
+	newLen := int(lastLive) + 1
+	if cap(mrb.objs) > 65536 && newLen < cap(mrb.objs)/2 {
+		nb := make([]*RBasic, newLen)
+		copy(nb, mrb.objs[:newLen])
+		mrb.objs = nb
+	} else {
+		mrb.objs = mrb.objs[:newLen]
+	}
+	stateObjs[mrb.stateID] = mrb.objs
+	mrb.gcFree = mrb.gcFree[:0]
+	for id := uint32(1); id <= lastLive; id++ {
+		if mrb.objs[id] == nil {
+			mrb.gcFree = append(mrb.gcFree, id)
+		}
+	}
+	if cap(mrb.gcFree) > 65536 && len(mrb.gcFree) < cap(mrb.gcFree)/2 {
+		nf := make([]uint32, len(mrb.gcFree))
+		copy(nf, mrb.gcFree)
+		mrb.gcFree = nf
 	}
 	mrb.gcAllocSinceGC = 0
 	if thr := mrb.gcLive * 4; thr > 262144 {

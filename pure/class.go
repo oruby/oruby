@@ -40,6 +40,9 @@ type Method struct {
 	// aot is the compiled method behind Func (aot.go), which compiled code
 	// calls directly
 	aot *aotMethod
+	// noPanic marks core Go methods defined during initCore that cannot panic,
+	// allowing Go-to-Go dispatch to skip defer recover().
+	noPanic bool
 }
 
 // Method.special values.
@@ -643,6 +646,9 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	}
 	if m.name == 0 {
 		m.name = mid
+	}
+	if mrb.initializingCore && m.Func != nil {
+		m.noPanic = true
 	}
 	orig.mt.m[mid] = m
 	mrb.methodsChanged(c)
