@@ -88,3 +88,86 @@ e = HostModel.calls
 		t.Fatalf("after_commit invalidation failed: %v %v", ary[3].String(), ary[4].Int())
 	}
 }
+
+func TestIbisZeroArgAndFastI18n(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	_, err := mrb.LoadIrepBytes(compile(t, `
+class DefaultModel
+  @calls = 0
+  def self.default
+    @calls += 1
+    "def:#{@calls}"
+  end
+  def self.calls = @calls
+end
+
+module I18n
+  @locale = :en
+  @calls = 0
+  def self.locale = @locale
+  def self.locale=(l); @locale = l; end
+  def self.calls = @calls
+  def self.reload!
+    @calls = 0
+  end
+  def self.translate(key, **opts)
+    @calls += 1
+    if opts[:name]
+      "hi #{opts[:name]}"
+    elsif opts[:default]
+      "#{@locale}:#{key}:#{opts[:default]}"
+    else
+      "#{@locale}:#{key}"
+    end
+  end
+  class << self
+    alias t translate
+  end
+end
+`, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mrb.IbisWrapZeroArgClassMethodCache("DefaultModel", "default", time.Minute, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := mrb.IbisInstallFastI18n(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := mrb.LoadIrepBytes(compile(t, `
+d1 = DefaultModel.default
+d2 = DefaultModel.default
+dc = DefaultModel.calls
+
+t1 = I18n.t(:hello)
+t2 = I18n.t(:hello)
+t3 = I18n.t(:privacy, default: "Privacy")
+t4 = I18n.t(:privacy, default: "Privacy")
+I18n.locale = :sr
+t5 = I18n.t(:hello)
+t6 = I18n.t(:greet, name: "Ana")
+c1 = I18n.calls
+I18n.reload!
+t7 = I18n.t(:hello)
+[d1, d2, dc, t1, t2, t3, t4, t5, t6, c1, t7]
+`, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ary := v.Array()
+	if ary[0].String() != "def:1" || ary[1].String() != "def:1" || ary[2].Int() != 1 {
+		t.Fatalf("0-arg cache failed: %v %v %v", ary[0].String(), ary[1].String(), ary[2].Int())
+	}
+	if ary[3].String() != "en:hello" || ary[4].String() != "en:hello" ||
+		ary[5].String() != "en:privacy:Privacy" || ary[6].String() != "en:privacy:Privacy" ||
+		ary[7].String() != "sr:hello" || ary[8].String() != "hi Ana" ||
+		ary[9].Int() != 4 || ary[10].String() != "sr:hello" {
+		t.Fatalf("fast i18n mismatch: %q %q %q %q %q %q %d %q",
+			ary[3].String(), ary[4].String(), ary[5].String(), ary[6].String(),
+			ary[7].String(), ary[8].String(), ary[9].Int(), ary[10].String())
+	}
+}

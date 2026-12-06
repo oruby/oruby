@@ -133,6 +133,9 @@ func (mrb *MrbState) closeHeap() {
 	mrb.gcReg = nil
 	mrb.gcMarks = nil
 	mrb.gcGray = nil
+	mrb.strSlab = nil
+	mrb.arySlab = nil
+	mrb.hashSlab = nil
 }
 
 func (mrb *MrbState) registerObj(b *RBasic) Value {

@@ -505,6 +505,21 @@ func (mrb *MrbState) AotErbSafeAppendVal(self, recv, arg Value, mid MrbSym, ic *
 	return mrb.AotCall1IC(self, recv, mid, arg, false, ic)
 }
 
+// AotErbSafeAppendLit is the AOT fast path for ActionView::OutputBuffer#safe_append= / #safe_concat
+// with a pre-interned package literal Value (avoiding per-call string allocation).
+func (mrb *MrbState) AotErbSafeAppendLit(self, recv, lit Value, mid MrbSym, ic *AotIC) (Value, error) {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	ef.checkString(mrb)
+	if recv.Type() == MrbTTObject && recv.basic().c == ef.outBufCls && ef.strConcatOK && lit.Type() == MrbTTString {
+		if raw, ok := erbRawBuffer(mrb, recv); ok {
+			raw.b = appendBytesSmart(raw.b, lit.str().b)
+			return recv, nil
+		}
+	}
+	return mrb.AotCall1IC(self, recv, mid, mrb.StrNewBytes(lit.str().b).Freeze(), false, ic)
+}
+
 // AotErbAppendVal is the AOT fast path for ActionView::OutputBuffer#append=.
 func (mrb *MrbState) AotErbAppendVal(self, recv, arg Value, ic *AotIC) (Value, error) {
 	ef := &mrb.erbFast

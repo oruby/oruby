@@ -3932,11 +3932,29 @@ func (e *unitEmitter) foldLiteralAppend(idx int, ins Instruction, proto string) 
 		skip = j
 		j++
 	}
+	skipFreeze := -1
+	if e.g.pure() && j < len(insns) && !e.targets[insns[j].Offset] {
+		fz := insns[j]
+		if fz.Op == OpSEND0 && fz.A == ins.A && int(fz.B) < len(e.u.Syms) {
+			fs := e.u.Syms[fz.B]
+			if fs == "freeze" || fs == "-@" {
+				skipFreeze = j
+				j++
+			}
+		}
+	}
 	if j >= len(insns) || e.targets[insns[j].Offset] {
 		return false
 	}
 	send := insns[j]
-	if send.Op != OpSEND || send.A+1 != ins.A || send.C != 1 || int(send.B) >= len(e.u.Syms) || e.u.Syms[send.B] != "<<" {
+	if send.Op != OpSEND || send.A+1 != ins.A || send.C != 1 || int(send.B) >= len(e.u.Syms) {
+		return false
+	}
+	sym := e.u.Syms[send.B]
+	if sym != "<<" && !(e.g.pure() && (sym == "safe_append=" || sym == "safe_concat")) {
+		return false
+	}
+	if skipFreeze >= 0 && sym == "<<" {
 		return false
 	}
 	if e.litArg == nil {
@@ -3946,6 +3964,9 @@ func (e *unitEmitter) foldLiteralAppend(idx int, ins Instruction, proto string) 
 	e.litArg[j] = proto
 	if skip >= 0 {
 		e.skipIns[skip] = true
+	}
+	if skipFreeze >= 0 {
+		e.skipIns[skipFreeze] = true
 	}
 	return true
 }
@@ -4789,7 +4810,11 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 			if g.pure() && !fcall && n == 1 {
 				switch symName {
 				case "safe_append=", "safe_concat":
-					e.w("%sr[%d], err = mrb.AotErbSafeAppendVal(self, %s, %s, %s, &_ic_%d)\n", indent, a, recv, list[0], symVar, icIdx)
+					if lit, ok := e.litArg[idx]; ok {
+						e.w("%sr[%d], err = mrb.AotErbSafeAppendLit(self, %s, %s, %s, &_ic_%d)\n", indent, a, recv, lit, symVar, icIdx)
+					} else {
+						e.w("%sr[%d], err = mrb.AotErbSafeAppendVal(self, %s, %s, %s, &_ic_%d)\n", indent, a, recv, list[0], symVar, icIdx)
+					}
 					return
 				case "append=":
 					e.w("%sr[%d], err = mrb.AotErbAppendVal(self, %s, %s, &_ic_%d)\n", indent, a, recv, list[0], icIdx)

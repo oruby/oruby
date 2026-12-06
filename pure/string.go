@@ -160,9 +160,19 @@ func (mrb *MrbState) StrNewOwned(b []byte) Value {
 	return mrb.strValue(b)
 }
 
+func (mrb *MrbState) allocStr() *RString {
+	if len(mrb.strSlab) == 0 {
+		mrb.strSlab = make([]RString, 256)
+	}
+	s := &mrb.strSlab[0]
+	mrb.strSlab = mrb.strSlab[1:]
+	return s
+}
+
 // strValue makes a String owning b.
 func (mrb *MrbState) strValue(b []byte) Value {
-	s := &RString{b: b}
+	s := mrb.allocStr()
+	s.b = b
 	s.tt, s.c = MrbTTString, mrb.stringClass
 	return mrb.registerObj(&s.RBasic)
 }

@@ -160,6 +160,9 @@ type MrbState struct {
 	erbFast      erbFastState
 	relitVals    []Value
 	ibisHooksRan bool
+	strSlab      []RString
+	arySlab      []RArray
+	hashSlab     []RHash
 }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }

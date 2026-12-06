@@ -48,8 +48,18 @@ func (mrb *MrbState) AryNewFromValues(vals ...Value) Value {
 	return mrb.AryNewFrom(vals)
 }
 
+func (mrb *MrbState) allocAry() *RArray {
+	if len(mrb.arySlab) == 0 {
+		mrb.arySlab = make([]RArray, 256)
+	}
+	r := &mrb.arySlab[0]
+	mrb.arySlab = mrb.arySlab[1:]
+	return r
+}
+
 func (mrb *MrbState) aryValue(a []Value) Value {
-	r := &RArray{a: a}
+	r := mrb.allocAry()
+	r.a = a
 	r.tt, r.c = MrbTTArray, mrb.arrayClass
 	return mrb.registerObj(&r.RBasic)
 }

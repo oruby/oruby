@@ -82,8 +82,17 @@ type hashKey struct {
 	v  Value
 }
 
+func (mrb *MrbState) allocHash() *RHash {
+	if len(mrb.hashSlab) == 0 {
+		mrb.hashSlab = make([]RHash, 128)
+	}
+	h := &mrb.hashSlab[0]
+	mrb.hashSlab = mrb.hashSlab[1:]
+	return h
+}
+
 func newHash(mrb *MrbState) *RHash {
-	h := &RHash{}
+	h := mrb.allocHash()
 	h.tt = MrbTTHash
 	h.c = mrb.hashClass
 	mrb.registerObj(&h.RBasic)
