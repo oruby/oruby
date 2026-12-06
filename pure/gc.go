@@ -103,7 +103,8 @@ func (mrb *MrbState) initHeap() {
 	mrb.stateID = sid
 	mrb.objs = make([]*RBasic, 1, 256) // slot 0 unused
 	stateObjs[sid] = mrb.objs
-	mrb.gcThreshold = 65536
+	mrb.gcArena = make([]uint32, 0, 4096)
+	mrb.gcThreshold = 262144
 }
 
 func (mrb *MrbState) closeHeap() {
@@ -431,6 +432,10 @@ func (mrb *MrbState) FullGC() {
 					markClass(ic.init.cls)
 					markClass(ic.init.owner)
 					markProc(ic.init.m.Proc)
+					markVal(ic.cc.val)
+					for cr := ic.cc.cref; cr != nil; cr = cr.Up {
+						markVal(cr.Class)
+					}
 				}
 			}
 		}
@@ -458,19 +463,17 @@ func (mrb *MrbState) FullGC() {
 		}
 	}
 	var reflectSeen map[uintptr]bool
-	var seenIrep map[*Irep]bool
+	mrb.gcGen++
+	if mrb.gcGen == 0 {
+		mrb.gcGen = 1
+	}
+	gen := mrb.gcGen
 	var markIrep func(ir *Irep)
 	markIrep = func(ir *Irep) {
-		if ir == nil {
+		if ir == nil || ir.gcGen == gen {
 			return
 		}
-		if seenIrep == nil {
-			seenIrep = make(map[*Irep]bool)
-		}
-		if seenIrep[ir] {
-			return
-		}
-		seenIrep[ir] = true
+		ir.gcGen = gen
 		if cd := ir.code; cd != nil {
 			for i := range cd.fstr {
 				markVal(cd.fstr[i].v)
@@ -597,11 +600,13 @@ func (mrb *MrbState) FullGC() {
 			d := (*RData)(unsafe.Pointer(b))
 			if gm, ok := d.Data.(gcMarker); ok {
 				gm.gcMark(markVal)
-			} else if d.Data != nil && typeHasValue(reflect.TypeOf(d.Data)) {
-				if reflectSeen == nil {
-					reflectSeen = make(map[uintptr]bool)
+			} else if d.Data != nil {
+				if plan := getReflectPlan(reflect.TypeOf(d.Data)); plan.hasValue {
+					if reflectSeen == nil {
+						reflectSeen = make(map[uintptr]bool)
+					}
+					markReflectWithPlan(reflect.ValueOf(d.Data), plan, markVal, reflectSeen)
 				}
-				markReflectValue(reflect.ValueOf(d.Data), markVal, reflectSeen)
 			}
 		}
 	}
@@ -631,11 +636,21 @@ func (mrb *MrbState) FullGC() {
 		}
 	}
 	mrb.gcAllocSinceGC = 0
-	if thr := mrb.gcLive * 2; thr > 65536 {
+	if thr := mrb.gcLive * 4; thr > 262144 {
 		mrb.gcThreshold = thr
 	} else {
-		mrb.gcThreshold = 65536
+		mrb.gcThreshold = 262144
 	}
+}
+
+type reflectTypePlan struct {
+	hasValue   bool
+	isValue    bool
+	kind       reflect.Kind
+	elemPlan   *reflectTypePlan
+	keyPlan    *reflectTypePlan
+	fields     []int
+	fieldPlans []*reflectTypePlan
 }
 
 var (
@@ -646,26 +661,75 @@ var (
 	rclassReflectType   = reflect.TypeOf((*RClass)(nil))
 	rprocReflectType    = reflect.TypeOf((*RProc)(nil))
 	rbasicReflectType   = reflect.TypeOf((*RBasic)(nil))
-	typeHasValueMu      sync.RWMutex
-	typeHasValueMap     = map[reflect.Type]bool{}
+	reflectPlanCache    sync.Map // reflect.Type -> *reflectTypePlan
+	reflectPlanMu       sync.Mutex
+	reflectPlanEmpty    = &reflectTypePlan{}
 )
 
-func typeHasValue(t reflect.Type) bool {
+func getReflectPlan(t reflect.Type) *reflectTypePlan {
 	if t == nil {
-		return false
+		return reflectPlanEmpty
 	}
-	typeHasValueMu.RLock()
-	has, ok := typeHasValueMap[t]
-	typeHasValueMu.RUnlock()
-	if ok {
-		return has
+	if v, ok := reflectPlanCache.Load(t); ok {
+		return v.(*reflectTypePlan)
 	}
-	seen := make(map[reflect.Type]bool)
-	has = computeTypeHasValue(t, seen)
-	typeHasValueMu.Lock()
-	typeHasValueMap[t] = has
-	typeHasValueMu.Unlock()
-	return has
+	reflectPlanMu.Lock()
+	defer reflectPlanMu.Unlock()
+	if v, ok := reflectPlanCache.Load(t); ok {
+		return v.(*reflectTypePlan)
+	}
+	building := make(map[reflect.Type]*reflectTypePlan)
+	plan := buildReflectPlan(t, building)
+	for bt, bp := range building {
+		reflectPlanCache.Store(bt, bp)
+	}
+	return plan
+}
+
+func buildReflectPlan(t reflect.Type, building map[reflect.Type]*reflectTypePlan) *reflectTypePlan {
+	if t == nil {
+		return reflectPlanEmpty
+	}
+	if v, ok := reflectPlanCache.Load(t); ok {
+		return v.(*reflectTypePlan)
+	}
+	if p, ok := building[t]; ok {
+		return p
+	}
+	if t == mrbStateReflectType || t == contextReflectType || t == irepReflectType ||
+		t == rclassReflectType || t == rprocReflectType || t == rbasicReflectType {
+		p := &reflectTypePlan{kind: t.Kind()}
+		building[t] = p
+		return p
+	}
+	if t == valueReflectType {
+		p := &reflectTypePlan{hasValue: true, isValue: true, kind: t.Kind()}
+		building[t] = p
+		return p
+	}
+	has := computeTypeHasValue(t, make(map[reflect.Type]bool))
+	p := &reflectTypePlan{hasValue: has, kind: t.Kind()}
+	building[t] = p
+	if !has {
+		return p
+	}
+	switch t.Kind() {
+	case reflect.Ptr, reflect.Slice, reflect.Array:
+		p.elemPlan = buildReflectPlan(t.Elem(), building)
+	case reflect.Map:
+		p.keyPlan = buildReflectPlan(t.Key(), building)
+		p.elemPlan = buildReflectPlan(t.Elem(), building)
+	case reflect.Struct:
+		nf := t.NumField()
+		for i := 0; i < nf; i++ {
+			fp := buildReflectPlan(t.Field(i).Type, building)
+			if fp.hasValue {
+				p.fields = append(p.fields, i)
+				p.fieldPlans = append(p.fieldPlans, fp)
+			}
+		}
+	}
+	return p
 }
 
 func computeTypeHasValue(t reflect.Type, seen map[reflect.Type]bool) bool {
@@ -705,21 +769,20 @@ func computeTypeHasValue(t reflect.Type, seen map[reflect.Type]bool) bool {
 	return false
 }
 
-func markReflectValue(rv reflect.Value, mark func(Value), seen map[uintptr]bool) {
-	if !rv.IsValid() {
+func markReflectWithPlan(rv reflect.Value, plan *reflectTypePlan, mark func(Value), seen map[uintptr]bool) {
+	if !rv.IsValid() || !plan.hasValue {
 		return
 	}
-	t := rv.Type()
-	if t == valueReflectType {
+	if plan.isValue {
 		mark(Value(rv.Uint()))
 		return
 	}
-	switch t.Kind() {
+	switch plan.kind {
 	case reflect.Interface:
 		if !rv.IsNil() {
 			el := rv.Elem()
-			if typeHasValue(el.Type()) {
-				markReflectValue(el, mark, seen)
+			if ep := getReflectPlan(el.Type()); ep.hasValue {
+				markReflectWithPlan(el, ep, mark, seen)
 			}
 		}
 	case reflect.Ptr:
@@ -731,19 +794,19 @@ func markReflectValue(rv reflect.Value, mark func(Value), seen map[uintptr]bool)
 			return
 		}
 		seen[ptr] = true
-		if typeHasValue(t.Elem()) {
-			markReflectValue(rv.Elem(), mark, seen)
+		if plan.elemPlan.hasValue {
+			markReflectWithPlan(rv.Elem(), plan.elemPlan, mark, seen)
 		}
 	case reflect.Slice, reflect.Array:
-		if t.Kind() == reflect.Slice && rv.IsNil() {
+		if plan.kind == reflect.Slice && rv.IsNil() {
 			return
 		}
-		if !typeHasValue(t.Elem()) {
+		if !plan.elemPlan.hasValue {
 			return
 		}
 		n := rv.Len()
 		for i := 0; i < n; i++ {
-			markReflectValue(rv.Index(i), mark, seen)
+			markReflectWithPlan(rv.Index(i), plan.elemPlan, mark, seen)
 		}
 	case reflect.Map:
 		if rv.IsNil() {
@@ -754,25 +817,22 @@ func markReflectValue(rv reflect.Value, mark func(Value), seen map[uintptr]bool)
 			return
 		}
 		seen[ptr] = true
-		hasK, hasV := typeHasValue(t.Key()), typeHasValue(t.Elem())
+		hasK, hasV := plan.keyPlan.hasValue, plan.elemPlan.hasValue
 		if !hasK && !hasV {
 			return
 		}
 		iter := rv.MapRange()
 		for iter.Next() {
 			if hasK {
-				markReflectValue(iter.Key(), mark, seen)
+				markReflectWithPlan(iter.Key(), plan.keyPlan, mark, seen)
 			}
 			if hasV {
-				markReflectValue(iter.Value(), mark, seen)
+				markReflectWithPlan(iter.Value(), plan.elemPlan, mark, seen)
 			}
 		}
 	case reflect.Struct:
-		nf := t.NumField()
-		for i := 0; i < nf; i++ {
-			if typeHasValue(t.Field(i).Type) {
-				markReflectValue(rv.Field(i), mark, seen)
-			}
+		for idx, fi := range plan.fields {
+			markReflectWithPlan(rv.Field(fi), plan.fieldPlans[idx], mark, seen)
 		}
 	}
 }

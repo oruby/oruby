@@ -59,8 +59,9 @@ func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, args []Value) (Value, er
 // AotIC is the inline cache of one call site (its name never changes).
 type AotIC struct {
 	aotEntry
-	ivc  ivCache  // attr_reader / attr_writer slot
-	init aotEntry // Class#new: initialize of the class last made
+	ivc  ivCache       // attr_reader / attr_writer slot
+	init aotEntry      // Class#new: initialize of the class last made
+	cc   aotConstEntry // OpGETCONST inline cache
 }
 
 // aotInit returns the lookup of initialize for instances of klass, through

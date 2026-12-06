@@ -11,23 +11,26 @@ import (
 	"strings"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/pure"
 )
 
 // CodeGenOptions specifies options for Go code generation.
 type CodeGenOptions struct {
-	PackageName string       // Name of the generated Go package (e.g. "main" or "compiled")
-	Runtime     string       // RuntimeCgo (default) or RuntimePure: the package generated code runs on
-	Standalone  bool         // Whether to include a main() entrypoint
-	EmbedDirs   []string     // Optional directory paths/patterns to embed via //go:embed (empty = disk files)
-	Debug       bool         // Emit line-stepping debug hooks for IDE / debugger integration
-	GoExts      []GoExtSpec  // Opt-in Go extensions from goext/ to link and optimize
-	RBS         *RBSEnv      // Optional RBS signatures for type-guided AOT specialization & checking
-	CheckRBS    bool         // Fail codegen if any RBS arity/return type mismatch is detected
-	Progress    ProgressFunc // Optional progress reporting for the analyze/emit stages
-	GroupSize   int          // GeneratePackageFiles: modules per Go package (0 = one package, <0 = auto)
-	ModulePath  string       // Go module path of the output (default "app"); group packages import as ModulePath/gNNN
-	SourceNames bool         // Name generated Go files after their Ruby source
-	NoFormat    bool         // Skip go/format on generated code
+	PackageName      string       // Name of the generated Go package (e.g. "main" or "compiled")
+	Runtime          string       // RuntimeCgo (default) or RuntimePure: the package generated code runs on
+	Standalone       bool         // Whether to include a main() entrypoint
+	EmbedDirs        []string     // Optional directory paths/patterns to embed via //go:embed (empty = disk files)
+	Debug            bool         // Emit line-stepping debug hooks for IDE / debugger integration
+	GoExts           []GoExtSpec  // Opt-in Go extensions from goext/ to link and optimize
+	RBS              *RBSEnv      // Optional RBS signatures for type-guided AOT specialization & checking
+	CheckRBS         bool         // Fail codegen if any RBS arity/return type mismatch is detected
+	Progress         ProgressFunc // Optional progress reporting for the analyze/emit stages
+	GroupSize        int          // GeneratePackageFiles: modules per Go package (0 = one package, <0 = auto)
+	ModulePath       string       // Go module path of the output (default "app"); group packages import as ModulePath/gNNN
+	SourceNames      bool         // Name generated Go files after their Ruby source
+	NoFormat         bool         // Skip go/format on generated code
+	maxGroupBytes    int
+	pureSourceFrames bool
 }
 
 type unitKind int
@@ -56,7 +59,8 @@ type unitInfo struct {
 	method    string    // method name (methods), or home method name
 	className string    // enclosing Ruby class/module name ("" for top-level/Object)
 	singleton bool      // true for `def self.foo` singleton methods
-	vmMethod  bool      // true when this method runs as VM bytecode (AotDefineVMMethod)
+	erbEval   bool
+	vmMethod  bool // true when this method runs as VM bytecode (AotDefineVMMethod)
 }
 
 // CodeGen translates an IRepUnit AST into Go source code.
@@ -256,6 +260,7 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 			continue
 		}
 		g.analyze(mod.Root, nil, kindTop, 0, prefix, file, "")
+		g.info[mod.Root].erbEval = mod.Eval != nil && mod.Eval.ERB
 	}
 	g.analyzeDefs(compiledModules(modules))
 	g.analyzeTypedUnits()
@@ -462,6 +467,7 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 			continue
 		}
 		g.analyze(mod.Root, nil, kindTop, 0, prefix, file, "")
+		g.info[mod.Root].erbEval = mod.Eval != nil && mod.Eval.ERB
 	}
 	g.analyzeDefs(compiledModules(modules))
 	g.analyzeTypedUnits()
@@ -544,7 +550,7 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 		if modulePath == "" {
 			modulePath = "app"
 		}
-		g.groups = planGroups(raws, groupSize, modulePath)
+		g.groups = planGroups(raws, groupSize, g.opts.maxGroupBytes, modulePath)
 		if err := g.emitGroupPackages(files, modules, raws, g.groups); err != nil {
 			return nil, err
 		}
@@ -1939,9 +1945,13 @@ func compiledFinish(mrb *oruby.MrbState, id string, success bool) {
 		}
 		entries.WriteString(fmt.Sprintf("\t\t%q: compiledModule{id: %q, vpath: %q, run: %s},\n", key, id, vpath, run))
 	}
-	var evalEntries bytes.Buffer
+	var evalEntries, erbEntries bytes.Buffer
 	for _, mod := range modules {
 		if mod.Eval != nil {
+			if mod.Eval.ERB {
+				fmt.Fprintf(&erbEntries, "\t\t%q: %s,\n", pure.AotERBKey(mod.Eval.Src, mod.Eval.File, mod.Eval.Line), g.qualFn(g.info[mod.Root].fn))
+				continue
+			}
 			// a recorded eval: found by its source, not required
 			fmt.Fprintf(&evalEntries, "\t\t0x%x: %s,\n", EvalKey(mod.Eval.Src, mod.Eval.File, mod.Eval.Line), g.qualFn(g.info[mod.Root].fn))
 			continue
@@ -1985,6 +1995,11 @@ func compiledFinish(mrb *oruby.MrbState, id string, success bool) {
 		if evalEntries.Len() > 0 {
 			b.WriteString("\tmrb.AotSetCompiledEvals(map[uint64]oruby.AotFunc{\n")
 			b.Write(evalEntries.Bytes())
+			b.WriteString("\t})\n")
+		}
+		if erbEntries.Len() > 0 {
+			b.WriteString("\tmrb.AotSetCompiledERB(map[string]oruby.AotFunc{\n")
+			b.Write(erbEntries.Bytes())
 			b.WriteString("\t})\n")
 		}
 		b.WriteString("}\n\n")
@@ -2516,7 +2531,7 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		fixed:            -1,
 		file:             inf.file,
 		mayReadMatchData: unitMayReadMatchData(unit),
-		hasFrame:         unitNeedsShadowFrame(unit) && !g.pure(), // the pure runtime keeps no shadow frames
+		hasFrame:         inf.file != "" && unitNeedsShadowFrame(unit) && (!g.pure() || g.opts.pureSourceFrames),
 	}
 	e.kidx, e.bidx = enterLayout(unit)
 	if a, ok := g.compiledArity[inf.fn]; ok {
@@ -2601,36 +2616,44 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 
 	// Prologue
 	out.WriteString("\tvar err error\n\t_ = err\n")
-	if e.hasFrame && e.file != "" {
-		btKind := 0
-		btDepth := 0
-		midExpr := "oruby.MrbSym(0)"
-		switch inf.kind {
-		case kindMethod:
-			btKind = 1
-			if inf.method != "" {
-				midExpr = e.sym(inf.method)
+	if e.hasFrame {
+		firstLine := 1
+		if len(unit.Instructions) > 0 && unit.Instructions[0].Line > 0 {
+			firstLine = unit.Instructions[0].Line
+		}
+		if g.pure() {
+			label := inf.method
+			if inf.kind == kindTop {
+				label = "<main>"
 			}
-		case kindClass:
-			btKind = 2
-		case kindTop:
-			btKind = 3
-		case kindBlock, kindLambda:
-			if inf.method != "" {
+			out.WriteString(fmt.Sprintf("\t_fp := mrb.AotSourcePush(%q, %d, %q)\n\tdefer mrb.AotSourcePop(_fp)\n", e.file, firstLine, label))
+		} else {
+			btKind := 0
+			btDepth := 0
+			midExpr := "oruby.MrbSym(0)"
+			switch inf.kind {
+			case kindMethod:
 				btKind = 1
-				midExpr = e.sym(inf.method)
-				btDepth = inf.homeDepth
-				if btDepth == 0 {
-					btDepth = 1
+				if inf.method != "" {
+					midExpr = e.sym(inf.method)
+				}
+			case kindClass:
+				btKind = 2
+			case kindTop:
+				btKind = 3
+			case kindBlock, kindLambda:
+				if inf.method != "" {
+					btKind = 1
+					midExpr = e.sym(inf.method)
+					btDepth = inf.homeDepth
+					if btDepth == 0 {
+						btDepth = 1
+					}
 				}
 			}
+			out.WriteString(fmt.Sprintf("\t_fp := mrb.AotFramePush(cx, self, mrb.AotCFile(%q), %d, %s, %d, %d)\n\tdefer mrb.AotFramePop(_fp)\n",
+				e.file, firstLine, midExpr, btDepth, btKind))
 		}
-		firstLine := int32(1)
-		if len(unit.Instructions) > 0 && unit.Instructions[0].Line > 0 {
-			firstLine = int32(unit.Instructions[0].Line)
-		}
-		out.WriteString(fmt.Sprintf("\t_fp := mrb.AotFramePush(cx, self, mrb.AotCFile(%q), %d, %s, %d, %d)\n\tdefer mrb.AotFramePop(_fp)\n",
-			e.file, firstLine, midExpr, btDepth, btKind))
 	}
 	if inf.needEnv {
 		out.WriteString(fmt.Sprintf("\tenv := mrb.AotNewEnv(%d, up)\n\tr := env.R\n", e.nregs))
@@ -2791,6 +2814,10 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 	u := e.u
 	g := e.g
 	lastDebugLine := -1
+	frameLine := "AotFrameLine"
+	if g.pure() {
+		frameLine = "AotSourceLine"
+	}
 
 	var intLoops map[int]*intLoop
 	if !g.opts.Debug && !e.inline {
@@ -2815,7 +2842,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 		if e.hasFrame && !e.inline && ins.Line > 0 {
 			switch ins.Op {
 			case OpSEND, OpSEND0, OpSENDB, OpSSEND, OpSSEND0, OpSSENDB, OpSUPER, OpBLKCALL, OpCLASS, OpMODULE, OpEXEC:
-				e.w("\tmrb.AotFrameLine(_fp, %d)\n", ins.Line)
+				e.w("\tmrb.%s(_fp, %d)\n", frameLine, ins.Line)
 			}
 		}
 
@@ -2830,7 +2857,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			if nx.Op == OpSUPER && nx.A+1 == ins.A && int(ins.A) >= u.NLocals &&
 				nx.B == argc && !e.targets[nx.Offset] {
 				if e.hasFrame && nx.Line > 0 {
-					e.w("\tmrb.AotFrameLine(_fp, %d)\n", nx.Line)
+					e.w("\tmrb.%s(_fp, %d)\n", frameLine, nx.Line)
 				}
 				e.w("\tr[%d], err = mrb.AotSuperForwarded(self, cx, %s, %d)\n\t%s\n",
 					nx.A, e.argaryRegisters(ins.B), ins.B, e.errChk(idx+1))
@@ -4259,30 +4286,33 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\tr[%d] = mrb.AotBlockSig(%s, self, cx, nil, true, %s)\n", a, e.childFn(ins.B), signatureLiteral(u.Children[ins.B], true))
 
 	case OpTDEF, OpSDEF:
-		symName := e.symAt(uint32(ins.B))
+		sym := e.sym(e.symAt(uint32(ins.B)))
+		if e.inf.erbEval {
+			sym = "cx.Mid"
+		}
 		child := u.Children[ins.C]
 		ci := g.info[child]
 		fast := g.fastFuncsArg(ci.fn)
 		slot, tracked := g.trackedSlots[child]
 		if ins.Op == OpTDEF {
 			if ci.vmMethod {
-				e.w("\tmrb.AotDefineVMMethod(mrb.AotDefTarget(cx), %s, cx, %q)\n\t%s\n", e.sym(symName), base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
+				e.w("\tmrb.AotDefineVMMethod(mrb.AotDefTarget(cx), %s, cx, %q)\n\t%s\n", sym, base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
 			} else if tracked {
-				e.w("\tmrb.AotDefineMethodTrackedSig(%d, mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", slot, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
+				e.w("\tmrb.AotDefineMethodTrackedSig(%d, mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", slot, sym, ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			} else {
-				e.w("\tmrb.AotDefineMethodSig(mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
+				e.w("\tmrb.AotDefineMethodSig(mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", sym, ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			}
 		} else {
 			e.w("\t{\n\t\t_sc := mrb.AotOp(oruby.AotOpSingletonClass, r[%d], mrb.NilValue(), mrb.NilValue(), 0)\n\t\t%s\n\t\tmrb.AotDefPublic(true)\n", a, e.chk(idx))
 			if ci.vmMethod {
-				e.w("\t\tmrb.AotDefineVMMethod(_sc, %s, cx, %q)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", e.sym(symName), base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
+				e.w("\t\tmrb.AotDefineVMMethod(_sc, %s, cx, %q)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", sym, base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
 			} else if tracked {
-				e.w("\t\tmrb.AotDefineMethodTrackedSig(%d, _sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", slot, e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
+				e.w("\t\tmrb.AotDefineMethodTrackedSig(%d, _sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", slot, sym, ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			} else {
-				e.w("\t\tmrb.AotDefineMethodSig(_sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", e.sym(symName), ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
+				e.w("\t\tmrb.AotDefineMethodSig(_sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", sym, ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			}
 		}
-		e.w("\tr[%d] = mrb.SymbolValue(%s)\n", a, e.sym(symName))
+		e.w("\tr[%d] = mrb.SymbolValue(%s)\n", a, sym)
 
 	case OpALIAS:
 		e.w("\tmrb.AotOp(oruby.AotOpAlias, mrb.AotDefTarget(cx), mrb.SymbolValue(%s), mrb.NilValue(), %s)\n\t%s\n",
@@ -4368,7 +4398,13 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\tmrb.AotOp(oruby.AotOpHashCat, r[%d], r[%d], mrb.NilValue(), 0)\n\t%s\n", a, a+1, e.chk(idx))
 
 	case OpGETCONST:
-		e.w("\tr[%d] = mrb.AotConstGet(cx, %s)\n\t%s\n", a, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+		if g.pure() {
+			icIdx := g.icCount
+			g.icCount++
+			e.w("\tr[%d] = mrb.AotConstGetIC(cx, %s, &_ic_%d)\n\t%s\n", a, e.sym(e.symAt(uint32(ins.B))), icIdx, e.chk(idx))
+		} else {
+			e.w("\tr[%d] = mrb.AotConstGet(cx, %s)\n\t%s\n", a, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+		}
 	case OpSETCONST:
 		e.w("\tmrb.AotConstSet(cx, %s, r[%d])\n\t%s\n", e.sym(e.symAt(uint32(ins.B))), a, e.chk(idx))
 	case OpGETMCNST:
@@ -4514,7 +4550,10 @@ func (e *unitEmitter) keywordPairs() bool {
 func (e *unitEmitter) methodSig(u *IRepUnit) string {
 	s := signatureLiteral(u, true)
 	if e.g.pure() && keywordPairMethod(u) {
-		return strings.TrimSuffix(s, "}") + ", KeywordPairs: true}"
+		s = strings.TrimSuffix(s, "}") + ", KeywordPairs: true}"
+	}
+	if e.inf.erbEval && u.File != "" && len(u.Instructions) > 0 {
+		s = fmt.Sprintf("%s, File: %q, Line: %d}", strings.TrimSuffix(s, "}"), u.File, u.Instructions[0].Line)
 	}
 	return s
 }

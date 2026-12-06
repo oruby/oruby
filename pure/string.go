@@ -62,9 +62,18 @@ func (mrb *MrbState) StrNewFrozen(s string) Value { return mrb.StrNew(s).Freeze(
 // StrNewUSASCII makes a String (mrb_str_new_cstr).
 func (mrb *MrbState) StrNewUSASCII(s string) Value { return mrb.strValue([]byte(s)) }
 
+func cloneBytes(src []byte) []byte {
+	if len(src) == 0 {
+		return nil
+	}
+	b := make([]byte, len(src))
+	copy(b, src)
+	return b
+}
+
 // StrNewBytes makes a String from a copy of b (mrb_str_new).
 func (mrb *MrbState) StrNewBytes(b []byte) Value {
-	return mrb.strValue(append([]byte(nil), b...))
+	return mrb.strValue(cloneBytes(b))
 }
 
 func (mrb *MrbState) strUminusOK() bool {

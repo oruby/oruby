@@ -143,10 +143,18 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	if site != nil && superFrom == nil && len(scope) == 0 && !site.picked {
 		// the site holds this lookup now: choose its fast path once (from
 		// the call as written: a keyword call takes no fast path)
-		site.invoke, site.skipEnter = pickInvoker(kind, origCC, withBlock, m)
-		site.argc = uint8(origCC)
-		site.inlineIrep = !withBlock && site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
-		site.inlineGo = !withBlock && site.invoke != nil && m.frameless()
+		if erbInv := mrb.pickErbInvoker(site.cls, mid, origCC, withBlock, m); erbInv != nil {
+			site.invoke = erbInv
+			site.skipEnter = false
+			site.argc = uint8(origCC)
+			site.inlineIrep = false
+			site.inlineGo = false
+		} else {
+			site.invoke, site.skipEnter = pickInvoker(kind, origCC, withBlock, m)
+			site.argc = uint8(origCC)
+			site.inlineIrep = !withBlock && site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
+			site.inlineGo = !withBlock && site.invoke != nil && m.frameless()
+		}
 		site.picked = true
 	}
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)

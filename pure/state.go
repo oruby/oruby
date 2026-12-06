@@ -153,8 +153,11 @@ type MrbState struct {
 	gcAllocSinceGC int
 	gcThreshold    int
 	gcDisabled     bool
+	gcGen          uint32
 	gcMarks        []uint64
 	gcGray         []uint32
+
+	erbFast erbFastState
 }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }

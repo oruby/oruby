@@ -16,12 +16,12 @@ func (mrb *MrbState) initString() {
 	sc := mrb.stringClass
 	mrb.DefineMethodV(sc, "initialize", func(mrb *MrbState, self Value) Value {
 		if a := mrb.GetArgs(); len(a) > 0 {
-			self.str().b = append([]byte(nil), a[0].Bytes()...)
+			self.str().b = cloneBytes(a[0].Bytes())
 		}
 		return self
 	}, ArgsOpt(1))
-	mrb.DefineMethodV(sc, "to_s", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
-	mrb.DefineMethodV(sc, "to_str", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodRaw(sc, mrb.Intern("to_s"), Method{Func: func(mrb *MrbState, self Value) Value { return self }, Aspec: ArgsNone(), special: methodStrToS})
+	mrb.DefineMethodRaw(sc, mrb.Intern("to_str"), Method{Func: func(mrb *MrbState, self Value) Value { return self }, Aspec: ArgsNone(), special: methodStrToS})
 	mrb.DefineMethodV(sc, "inspect", func(mrb *MrbState, self Value) Value { return mrb.StrNew(StrInspect(self.str().b)) }, ArgsNone())
 	mrb.DefineMethodV(sc, "dump", func(mrb *MrbState, self Value) Value {
 		out := mrb.StrNew(quoteRubyString(self.str().b, true, StrBinary(self)))
@@ -61,13 +61,20 @@ func (mrb *MrbState) initString() {
 		return v
 	}, Aspec: ArgsNone(), special: methodStrUminus})
 	mrb.DefineMethodV(sc, "size", strLength, ArgsNone())
-	mrb.DefineMethodV(sc, "bytesize", func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.str().b))) }, ArgsNone())
+	mrb.DefineMethodRaw(sc, mrb.Intern("bytesize"), Method{
+		Func:  func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.str().b))) },
+		Aspec: ArgsNone(), special: methodStrBytesize,
+	})
 	mrb.DefineMethodV(sc, "+", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTString {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(o))
 		}
-		return mrb.strValue(append(append([]byte(nil), self.str().b...), o.str().b...))
+		ab, ob := self.str().b, o.str().b
+		out := make([]byte, len(ab)+len(ob))
+		copy(out, ab)
+		copy(out[len(ab):], ob)
+		return mrb.strValue(out)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "*", func(mrb *MrbState, self Value) Value {
 		n := mrb.GetArgsFirst().Int()
@@ -76,23 +83,23 @@ func (mrb *MrbState) initString() {
 		}
 		return mrb.strValue(bytes.Repeat(self.str().b, int(n)))
 	}, ArgsReq(1))
-	mrb.DefineMethodV(sc, "<<", strConcat, ArgsReq(1))
-	mrb.DefineMethodV(sc, "concat", strConcat, ArgsAny())
-	mrb.DefineMethodV(sc, "==", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(sc, mrb.Intern("<<"), Method{Func: strConcat, Aspec: ArgsReq(1), special: methodStrConcat})
+	mrb.DefineMethodRaw(sc, mrb.Intern("concat"), Method{Func: strConcat, Aspec: ArgsAny(), special: methodStrConcat})
+	mrb.DefineMethodRaw(sc, mrb.sym.eq, Method{Func: func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		return BoolValue(o.Type() == MrbTTString && bytes.Equal(self.str().b, o.str().b))
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodStrEq})
 	mrb.DefineMethodV(sc, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		return BoolValue(o.Type() == MrbTTString && bytes.Equal(self.str().b, o.str().b))
 	}, ArgsReq(1))
-	mrb.DefineMethodV(sc, "<=>", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(sc, mrb.Intern("<=>"), Method{Func: func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTString {
 			return nilValue
 		}
 		return IntValue(int64(bytes.Compare(self.str().b, o.str().b)))
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodBuiltinCmp})
 	mrb.DefineMethodV(sc, "hash", func(mrb *MrbState, self Value) Value {
 		var h uint64 = 14695981039346656037
 		for _, c := range self.str().b {
@@ -148,7 +155,7 @@ func (mrb *MrbState) initString() {
 		}
 		return mrb.StrNew(string(r))
 	}, ArgsNone())
-	mrb.DefineMethodV(sc, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(len(self.str().b) == 0) }, ArgsNone())
+	mrb.DefineMethodRaw(sc, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(len(self.str().b) == 0) }, Aspec: ArgsNone(), special: methodStrEmptyP})
 	mrb.DefineMethodV(sc, "include?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(bytes.Contains(self.str().b, mrb.GetArgsFirst().Bytes()))
 	}, ArgsReq(1))
@@ -777,7 +784,7 @@ func (mrb *MrbState) initString() {
 		}
 		return utf8Enc
 	}, ArgsNone())
-	mrb.DefineMethodV(sc, "force_encoding", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(sc, mrb.Intern("force_encoding"), Method{Func: func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
 		name := strings.ToUpper(arg.String())
 		if arg.Type() == MrbTTObject {
@@ -789,7 +796,7 @@ func (mrb *MrbState) initString() {
 			self.basic().flags &^= strFlagBinary
 		}
 		return self
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodStrForceEncoding})
 	strApplyEnc := func(mrb *MrbState, dst Value, args []Value) Value {
 		if len(args) > 0 && !args[0].IsNil() {
 			arg := args[0]
@@ -1226,6 +1233,21 @@ func strJust(mrb *MrbState, self Value, right bool) Value {
 	return mrb.StrNew(string(b) + string(fill))
 }
 
+// TryBuiltinStringForceEncoding applies a cached encoding argument only when
+// the resolved method is the builtin. Overrides can retain or mutate an
+// argument, so callers should pass a fresh argument on a guard miss.
+func (mrb *MrbState) TryBuiltinStringForceEncoding(self Value, mid MrbSym, enc Value) (error, bool) {
+	if !self.IsString() {
+		return nil, false
+	}
+	method, _ := mrb.FindMethod(mrb.ClassOf(self), mid)
+	if method.special != methodStrForceEncoding {
+		return nil, false
+	}
+	_, err, ok := mrb.TryCallGoDirect(self, mid, method, []Value{enc})
+	return err, ok
+}
+
 func strLength(mrb *MrbState, self Value) Value {
 	if StrBinary(self) {
 		return IntValue(int64(len(self.str().b)))
@@ -1233,16 +1255,34 @@ func strLength(mrb *MrbState, self Value) Value {
 	return IntValue(int64(utf8.RuneCount(self.str().b)))
 }
 
+func appendBytesSmart(dst, src []byte) []byte {
+	need := len(dst) + len(src)
+	if need > cap(dst) && len(dst) >= 2048 && need < 16384 {
+		b := make([]byte, need, 16384)
+		copy(b, dst)
+		copy(b[len(dst):], src)
+		return b
+	}
+	return append(dst, src...)
+}
+
 func strConcat(mrb *MrbState, self Value) Value {
 	if self.basic().frozen {
 		return mrb.RaiseError(mrb.frozenErr(self))
 	}
-	for _, o := range mrb.GetArgs() {
+	args := mrb.GetArgs()
+	if len(args) == 1 && args[0].Type() == MrbTTString {
+		rs := self.str()
+		rs.b = appendBytesSmart(rs.b, args[0].str().b)
+		return self
+	}
+	rs := self.str()
+	for _, o := range args {
 		switch o.Type() {
 		case MrbTTString:
-			self.str().b = append(self.str().b, o.str().b...)
+			rs.b = appendBytesSmart(rs.b, o.str().b)
 		case MrbTTInteger:
-			self.str().b = utf8.AppendRune(self.str().b, rune(o.Int()))
+			rs.b = utf8.AppendRune(rs.b, rune(o.Int()))
 		default:
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(o))
 		}

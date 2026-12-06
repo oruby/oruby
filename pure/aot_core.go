@@ -843,6 +843,22 @@ func (mrb *MrbState) AotConstGet(cx *AotCtx, sym MrbSym) Value {
 	return v
 }
 
+// AotConstGetIC looks a constant up using a per-call-site inline cache.
+func (mrb *MrbState) AotConstGetIC(cx *AotCtx, sym MrbSym, ic *AotIC) Value {
+	var cref *AotCref
+	if cx != nil {
+		cref = cx.Cref
+	}
+	if ic.cc.serial == mrb.constSerial && ic.cc.cref == cref && ic.cc.sym == sym {
+		return ic.cc.val
+	}
+	v := mrb.AotConstGet(cx, sym)
+	if mrb.exc == nil {
+		ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
+	}
+	return v
+}
+
 // AotConstPeek reads a constant without raising.
 func (mrb *MrbState) AotConstPeek(cx *AotCtx, sym MrbSym) (Value, bool) {
 	var cref *AotCref

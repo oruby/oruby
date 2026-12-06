@@ -118,7 +118,8 @@ type Irep struct {
 
 	// the decoded instructions and call-site caches, built the first time
 	// the irep runs (code.go)
-	code *code
+	code  *code
+	gcGen uint32
 }
 
 // Line returns the source line of the instruction at pc, or -1

@@ -68,6 +68,7 @@ const (
 	methodHashEmptyP                // Hash#empty?
 	methodStrEmptyP                 // String#empty?
 	methodStrToS                    // String#to_s, #to_str
+	methodStrConcat                 // String#<<, #concat
 	methodStrBytesize               // String#bytesize
 	methodStrForceEncoding          // String#force_encoding
 	methodStrEq                     // String#==
