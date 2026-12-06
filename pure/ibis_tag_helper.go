@@ -336,6 +336,27 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 		})
 	}
 
+	if asCls, _ := resolveSnapshotOwner(mrb, "ActiveModel::AttributeSet"); asCls != nil {
+		symAttrs := mrb.Intern("@attributes")
+		mrb.wrapIbisMethod(asCls, "[]", func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value {
+			if len(args) != 1 || !kw.IsNil() || !blk.IsNil() {
+				return fallback()
+			}
+			b := self.basic()
+			if b == nil || b.iv == nil {
+				return fallback()
+			}
+			attrsVal, ok := b.iv.get(symAttrs)
+			if !ok || attrsVal.Type() != MrbTTHash || attrsVal.hash().c != m.hashClass {
+				return fallback()
+			}
+			if v, ok := attrsVal.hash().get(m, args[0]); ok && v.Truthy() {
+				return v
+			}
+			return fallback()
+		})
+	}
+
 	cls, _ := resolveSnapshotOwner(mrb, "ActionView::Helpers::TagHelper::TagBuilder")
 	if cls == nil {
 		return nil

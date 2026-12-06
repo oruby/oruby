@@ -654,3 +654,34 @@ func SpecMakeBlock(mrb *MrbState, self Value, ownerProc *RProc, repIdx int, isLa
 	mrb.registerObj(&p.RBasic)
 	return p.Value()
 }
+
+// SpecMakeBlockEnv creates an RProc for OpBLOCK / OpLAMBDA inside a frameless
+// specialized snapshot method, capturing a read-only snapshot of outer locals in a closed REnv.
+func SpecMakeBlockEnv(mrb *MrbState, ownerProc *RProc, repIdx int, isLambda bool, locals []Value) Value {
+	if ownerProc == nil || ownerProc.irep == nil || repIdx < 0 || repIdx >= len(ownerProc.irep.Reps) {
+		return nilValue
+	}
+	heap := make([]Value, len(locals))
+	copy(heap, locals)
+	e := &REnv{
+		cxt:  mrb.c,
+		n:    len(heap),
+		heap: heap,
+		tc:   ownerProc.targetClass(),
+	}
+	e.tt = MrbTTEnv
+	mrb.registerObj(&e.RBasic)
+
+	p := &RProc{
+		irep:        ownerProc.irep.Reps[repIdx],
+		upper:       ownerProc,
+		env:         e,
+		refinements: ownerProc.refinements,
+	}
+	p.tt, p.c = MrbTTProc, mrb.procClass
+	if isLambda {
+		p.flags = procStrict
+	}
+	mrb.registerObj(&p.RBasic)
+	return p.Value()
+}

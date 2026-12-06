@@ -383,19 +383,27 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		}
 	}
 	comp := compiler.New(compiler.Options{
-		PackageName:    "main",
-		Runtime:        runtimeMode,
-		Standalone:     true,
-		GoExts:         goExts,
-		RBSPaths:       rbsPaths,
-		CheckRBS:       cfg.Compiler.CheckRBS,
-		OrbProjectOnly: cfg.Compiler.AOTScope == "app",
-		OrbVMFiles:     cfg.Compiler.AOTVMFiles,
-		Evals:          evals,
-		GroupSize:      -1,
-		ModulePath:     generatedModulePath + "/main",
-		SourceNames:    isIbis,
-		NoFormat:       !isIbis,
+		PackageName:      "main",
+		Runtime:          runtimeMode,
+		Standalone:       true,
+		GoExts:           goExts,
+		RBSPaths:         rbsPaths,
+		CheckRBS:         cfg.Compiler.CheckRBS,
+		OrbProjectOnly:   cfg.Compiler.AOTScope == "app",
+		OrbVMFiles:       cfg.Compiler.AOTVMFiles,
+		BoundedOrbAOT:    isIbis && cfg.Compiler.AOTScope == "all",
+		PureSourceFrames: isIbis && cfg.Compiler.AOTScope == "all",
+		NoOrbSource:      cfg.Compiler.NoOrbSource,
+		Progress: func(stage string, _, _ int, item string) {
+			if stage == "vm" {
+				fmt.Fprintf(os.Stderr, "%s build: keeping %s in the ORB (AOT size budget)\n", prog, item)
+			}
+		},
+		Evals:       evals,
+		GroupSize:   -1,
+		ModulePath:  generatedModulePath + "/main",
+		SourceNames: isIbis,
+		NoFormat:    !isIbis,
 	})
 	if _, err := comp.CompilePackageDir(mrb, orbPath, nil, nil, mainDir); err != nil {
 		return fmt.Errorf("native Go codegen failed: %w", err)

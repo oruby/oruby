@@ -31,6 +31,7 @@ type CodeGenOptions struct {
 	NoFormat         bool         // Skip go/format on generated code
 	maxGroupBytes    int
 	pureSourceFrames bool
+	noOrbSource      bool
 }
 
 type unitKind int
@@ -338,7 +339,7 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 	}
 	g.emitHelpers(&buf)
 	if isBundle {
-		orbBytes, err := buildEmbeddedVirtualOrb(modules)
+		orbBytes, err := buildEmbeddedVirtualOrbWithOptions(modules, g.opts.noOrbSource)
 		if err != nil {
 			return "", err
 		}
@@ -602,7 +603,7 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 	}
 	g.emitHelpers(&buf)
 	if isBundle {
-		orbBytes, err := buildEmbeddedVirtualOrb(modules)
+		orbBytes, err := buildEmbeddedVirtualOrbWithOptions(modules, g.opts.noOrbSource)
 		if err != nil {
 			return nil, err
 		}
@@ -1807,6 +1808,10 @@ func aotOpHashKeyP(mrb *oruby.MrbState, self, recv, key oruby.Value, slot oruby.
 // VM-only entries, including Ruby source stored for consumers such as I18n.
 // Only Go-backed bytecode entries can be replaced with a placeholder.
 func buildEmbeddedVirtualOrb(modules []*ModuleUnit) ([]byte, error) {
+	return buildEmbeddedVirtualOrbWithOptions(modules, false)
+}
+
+func buildEmbeddedVirtualOrbWithOptions(modules []*ModuleUnit, noOrbSource bool) ([]byte, error) {
 	builder := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
 	backed := make(map[string]bool, len(modules))
 	for _, m := range modules {
@@ -1822,6 +1827,9 @@ func buildEmbeddedVirtualOrb(modules []*ModuleUnit) ([]byte, error) {
 	if srcOrb != nil {
 		for i := range srcOrb.Entries {
 			entry := &srcOrb.Entries[i]
+			if noOrbSource && strings.HasPrefix(entry.Path, oruby.OrbSourcePrefix) {
+				continue
+			}
 			data := srcOrb.EntryData(entry)
 			if backed[entry.Path] && entry.Kind == oruby.OrbKindMrb {
 				data = []byte{0}

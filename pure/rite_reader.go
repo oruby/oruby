@@ -307,6 +307,19 @@ func (r *reader) irepRecord() (*Irep, error) {
 	return ir, nil
 }
 
+func debugFirstFilename(sec []byte) string {
+	r := &reader{b: sec, pos: riteSectionHeaderSz}
+	n := int(r.u16())
+	if r.err != nil || n == 0 {
+		return ""
+	}
+	l := int(r.u16())
+	if r.err != nil || !r.need(l) {
+		return ""
+	}
+	return string(r.b[r.pos : r.pos+l])
+}
+
 func attachLazyDebug(ir *Irep, ld *lazyDebugSection) {
 	if ir == nil {
 		return

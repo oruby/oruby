@@ -334,7 +334,7 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 			raiseStr, _ = encodeStaticArg(m, rv)
 			matched++
 		}
-		if matched != h.nlive {
+		if matched != int(h.nlive) {
 			return "", "", false
 		}
 		return defStr + "\x00" + scopeStr + "\x00" + raiseStr, locOverride, true

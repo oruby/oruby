@@ -315,12 +315,14 @@ func (mrb *MrbState) loadOrbIrep(bin []byte) (Value, error) {
 	if err != nil {
 		return nilValue, err
 	}
-	if old := lb.Irep.Filename(0); old != "" {
+	if old := lb.Irep.FirstFilename(); old != "" {
 		if vp := mrb.orbSourcePath(old); vp != old {
 			relocateIrep(lb.Irep, old, vp)
 		}
 	}
-	return mrb.RunIrep(lb.Irep)
+	res, err := mrb.RunIrep(lb.Irep)
+	lb.Irep.code = nil
+	return res, err
 }
 
 // relocateIrep renames file from to to in ir and its children: the debug

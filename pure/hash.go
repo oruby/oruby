@@ -34,8 +34,8 @@ import (
 type RHash struct {
 	RBasic
 	ents    []hashEntry
-	nlive   int
-	dead    int
+	nlive   int32
+	dead    int32
 	kind    uint8
 	ix      *hashIndex // nil for a small Symbol, Integer or String Hash
 	ifnone  Value
@@ -506,7 +506,7 @@ func (h *RHash) reindex(mrb *MrbState) {
 	} else {
 		h.ix = nil
 	}
-	n := max(2*h.nlive, 16)
+	n := max(2*int(h.nlive), 16)
 	switch h.kind {
 	case hashSyms, hashInts:
 		if len(h.ents) <= hashScanMax {
@@ -573,7 +573,7 @@ func (h *RHash) delete(mrb *MrbState, k Value) (Value, bool) {
 	h.dead++
 	if h.nlive == 0 {
 		h.clear()
-	} else if h.dead > hashScanMax && h.dead > len(h.ents)/2 {
+	} else if h.dead > hashScanMax && int(h.dead) > len(h.ents)/2 {
 		h.compact(mrb)
 	}
 	return v, true
@@ -588,7 +588,7 @@ func (h *RHash) clear() {
 
 // compact drops deleted entries and rebuilds the index.
 func (h *RHash) compact(mrb *MrbState) {
-	live := make([]hashEntry, 0, max(h.nlive, 4))
+	live := make([]hashEntry, 0, max(int(h.nlive), 4))
 	var hks []hashKey
 	if h.kind == hashMixed {
 		hks = make([]hashKey, 0, cap(live))
@@ -608,7 +608,7 @@ func (h *RHash) compact(mrb *MrbState) {
 	h.reindex(mrb)
 }
 
-func (h *RHash) size() int { return h.nlive }
+func (h *RHash) size() int { return int(h.nlive) }
 
 func (h *RHash) keyAt(n int) Value {
 	for _, e := range h.ents {
@@ -634,7 +634,7 @@ func (h *RHash) each(f func(k, v Value) bool) {
 
 func (mrb *MrbState) hashDup(v Value) Value {
 	src := v.hash()
-	h := newHashCap(mrb, src.nlive)
+	h := newHashCap(mrb, int(src.nlive))
 	if src.kind == hashMixed {
 		h.ix = &hashIndex{hks: make([]hashKey, 0, src.nlive)}
 	}
@@ -709,7 +709,7 @@ func (mrb *MrbState) HashSize(h Value) int {
 	if h.Type() != MrbTTHash {
 		return 0
 	}
-	return h.hash().nlive
+	return int(h.hash().nlive)
 }
 
 func (h HashRef) Keys() Value {

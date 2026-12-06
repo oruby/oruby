@@ -42,6 +42,7 @@ type CompilerConfig struct {
 	RemoveLv            bool     `yaml:"remove_lv"`
 	NoExtOps            bool     `yaml:"no_ext_ops"`
 	NoOptimize          bool     `yaml:"no_optimize"`
+	NoOrbSource         bool     `yaml:"no_orb_source,omitempty"`
 	RBS                 []string `yaml:"rbs"`
 	CheckRBS            bool     `yaml:"check_rbs"`
 	AOTScope            string   `yaml:"aot_scope,omitempty"` // all (default) or app
@@ -572,7 +573,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	var overrideIbisSnapshotTop int
 	var overrideCheckRBS bool
 	var overrideEmbedPublic, hasEmbedPublic bool
-	var overrideNoGems, verbose bool
+	var overrideNoGems, overrideNoOrbSource, verbose bool
 
 	appendCSV := func(dst []string, raw string) []string {
 		for _, item := range strings.Split(raw, ",") {
@@ -709,6 +710,8 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			hasEmbedPublic = true
 		case a == "--no-gems":
 			overrideNoGems = true
+		case a == "--no-orb-source":
+			overrideNoOrbSource = true
 		case a == "-v" || a == "--verbose":
 			verbose = true
 		case !strings.HasPrefix(a, "-"):
@@ -773,6 +776,9 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideIbisSnapshotTop > 0 {
 		cfg.Compiler.IbisSnapshotTop = overrideIbisSnapshotTop
+	}
+	if overrideNoOrbSource {
+		cfg.Compiler.NoOrbSource = true
 	}
 	if overrideIbisDir != "" {
 		cfg.Compiler.IbisDir = overrideIbisDir

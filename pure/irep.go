@@ -203,10 +203,27 @@ func (ir *Irep) Line(pc int) int {
 	return -1
 }
 
-// Filename returns the source file of the instruction at pc, or "".
+// Filename returns the source line's file of the instruction at pc, or "".
 func (ir *Irep) Filename(pc int) string {
 	if f := ir.debugFile(pc); f != nil {
 		return f.Filename
+	}
+	return ""
+}
+
+// FirstFilename returns the first filename in debug info without decoding line tables.
+func (ir *Irep) FirstFilename() string {
+	if ir == nil {
+		return ""
+	}
+	if ir.Debug != nil {
+		return ir.Filename(0)
+	}
+	if ir.lazyDebug != nil {
+		if ir.lazyDebug.relocateTo != "" {
+			return ir.lazyDebug.relocateTo
+		}
+		return debugFirstFilename(ir.lazyDebug.sec)
 	}
 	return ""
 }

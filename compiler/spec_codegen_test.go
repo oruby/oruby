@@ -63,6 +63,10 @@ module SpecTestMod
     def double_all(arr)
       arr.map { |x| x * 2 }
     end
+
+    def add_all(arr, delta)
+      arr.map { |x| x + delta }
+    end
   end
 end
 c = SpecTestMod::Checker.new
@@ -75,6 +79,7 @@ c = SpecTestMod::Checker.new
 3.times { c.greet("world") }
 3.times { c.fwd({ a: 1 }, :b) { 9 } }
 3.times { c.double_all([1, 2, 3]) }
+3.times { c.add_all([1, 2, 3], 10) }
 c
 `
 	cmrb := oruby.MrbOpen()
@@ -225,5 +230,18 @@ c
 	}
 	if !strings.Contains(code9, "pure.SpecMakeBlock") {
 		t.Fatalf("expected SpecMakeBlock in double_all:\n%s", code9)
+	}
+
+	m10, _ := mrb.FindMethod(cls, mrb.Intern("add_all"))
+	captured10 := pure.DumpIrep(mrb, m10.Proc.Irep(), pure.DumpDebugInfo, "")
+	code10, minA10, maxA10, _, _, ok10, err := CompileSpecializedSnapshot("spec_pkg10", "SpecTestMod::Checker", "add_all", false, mrb, captured10, tf.Methods["SpecTestMod::Checker#add_all"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok10 || minA10 != 2 || maxA10 != 2 {
+		t.Fatalf("expected add_all ok=true arity=2..2, got ok=%v arity=%d..%d", ok10, minA10, maxA10)
+	}
+	if !strings.Contains(code10, "pure.SpecMakeBlockEnv") {
+		t.Fatalf("expected SpecMakeBlockEnv in add_all:\n%s", code10)
 	}
 }

@@ -23,6 +23,22 @@ func transformKeysMapping(mrb *MrbState) *RHash {
 	return nil
 }
 
+var hashBuiltinAref = func(mrb *MrbState, self Value) Value {
+	k := mrb.GetArgsFirst()
+	h := self.hash()
+	if v, ok := h.get(mrb, k); ok {
+		return v
+	}
+	if h.defProc != nil {
+		v, err := mrb.Yield(h.defProc.Value(), self, k)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	return h.ifnone
+}
+
 func (mrb *MrbState) initHash() {
 	hc := mrb.hashClass
 	mrb.DefineClassMethodV(hc, "ruby2_keywords_hash", func(mrb *MrbState, _ Value) Value {
@@ -158,21 +174,7 @@ func (mrb *MrbState) initHash() {
 		h.ifnone = nilValue
 		return v
 	}, ArgsReq(1))
-	mrb.DefineMethodV(hc, "[]", func(mrb *MrbState, self Value) Value {
-		k := mrb.GetArgsFirst()
-		h := self.hash()
-		if v, ok := h.get(mrb, k); ok {
-			return v
-		}
-		if h.defProc != nil {
-			v, err := mrb.Yield(h.defProc.Value(), self, k)
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			return v
-		}
-		return h.ifnone
-	}, ArgsReq(1))
+	mrb.DefineMethodRaw(hc, mrb.sym.aref, Method{Func: hashBuiltinAref, Aspec: ArgsReq(1), special: methodHashAref})
 	mrb.DefineMethodV(hc, "clear", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
@@ -202,10 +204,10 @@ func (mrb *MrbState) initHash() {
 		}
 		return mrb.Raisef(mrb.keyError, "key not found: %s", mrb.inspectString(a[0]))
 	}, ArgsArg(1, 1))
-	mrb.DefineMethodV(hc, "key?", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(hc, mrb.Intern("key?"), Method{Func: func(mrb *MrbState, self Value) Value {
 		_, ok := self.hash().get(mrb, mrb.GetArgsFirst())
 		return BoolValue(ok)
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodHashKeyP})
 	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("has_key?")), SymbolValue(mrb.Intern("key?")))
 	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("include?")), SymbolValue(mrb.Intern("key?")))
 	hasVal := func(mrb *MrbState, self Value) Value {
@@ -235,6 +237,26 @@ func (mrb *MrbState) initHash() {
 	}
 	mrb.DefineMethodV(hc, "value?", hasVal, ArgsReq(1))
 	mrb.DefineMethodV(hc, "has_value?", hasVal, ArgsReq(1))
+	// Hash#delete in Go (mrblib's is a Ruby wrapper around __delete: one
+	// bytecode frame per call; it is a single C function in MRI).
+	mrb.DefineMethodV(hc, "delete", func(mrb *MrbState, self Value) Value {
+		key := mrb.GetArgsFirst()
+		if self.basic().frozen {
+			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+		}
+		v, found := self.hash().delete(mrb, key)
+		if found {
+			return v
+		}
+		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
+			r, err := mrb.Yield(b, key)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return r
+		}
+		return nilValue
+	}, ArgsReq(1))
 	mrb.DefineMethodV(hc, "__delete", func(mrb *MrbState, self Value) Value {
 		v, _ := self.hash().delete(mrb, mrb.GetArgsFirst())
 		return v
@@ -342,7 +364,7 @@ func (mrb *MrbState) initHash() {
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(self.hash().size())) }
 	mrb.DefineMethodV(hc, "size", size, ArgsNone())
 	mrb.DefineMethodV(hc, "length", size, ArgsNone())
-	mrb.DefineMethodV(hc, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(self.hash().size() == 0) }, ArgsNone())
+	mrb.DefineMethodRaw(hc, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(self.hash().size() == 0) }, Aspec: ArgsNone(), special: methodHashEmptyP})
 	mrb.DefineMethodV(hc, "compare_by_identity", func(mrb *MrbState, self Value) Value {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
@@ -543,7 +565,7 @@ func (mrb *MrbState) initHash() {
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "compact", func(mrb *MrbState, self Value) Value {
 		src := self.hash()
-		out := newHashCap(mrb, src.nlive)
+		out := newHashCap(mrb, int(src.nlive))
 		src.each(func(k, v Value) bool {
 			if !v.IsNil() {
 				out.set(mrb, k, v)
@@ -575,10 +597,17 @@ func (mrb *MrbState) initHash() {
 	each := func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
 		var err error
-		self.hash().each(func(k, v Value) bool {
-			_, err = mrb.Yield(blk, mrb.aryValue([]Value{k, v}))
-			return err == nil
-		})
+		if hashBlockDestructuresPair(blk) {
+			self.hash().each(func(k, v Value) bool {
+				_, err = mrb.Yield(blk, k, v)
+				return err == nil
+			})
+		} else {
+			self.hash().each(func(k, v Value) bool {
+				_, err = mrb.Yield(blk, mrb.aryValue([]Value{k, v}))
+				return err == nil
+			})
+		}
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -651,6 +680,26 @@ func (mrb *MrbState) initHash() {
 		})
 		return BoolValue(eq)
 	}, ArgsReq(1))
+}
+
+// A non-lambda block with exactly two required parameters will destructure
+// the Array that Hash iteration yields, so it can receive k and v directly.
+func hashBlockDestructuresPair(blk Value) bool {
+	if blk.Type() != MrbTTProc {
+		return false
+	}
+	p := blk.proc()
+	if p.strict() {
+		return false
+	}
+	if p.aot != nil {
+		return p.aot.pairArgs
+	}
+	if p.irep == nil || len(p.irep.Iseq) < 4 {
+		return false
+	}
+	enter := Decode(p.irep.Iseq, 0)
+	return !enter.Invalid && enter.Op == OpENTER && MrbAspec(enter.A) == ArgsReq(2)
 }
 
 func hashEqlMethod(mrb *MrbState, self Value) Value {
