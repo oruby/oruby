@@ -239,42 +239,110 @@ func appendTagOptions(mrb *MrbState, dst *[]byte, options Value, escape bool, sa
 	return true
 }
 
+// wrapIbisMethod wraps name on target with a guarded Go fast path, delegating
+// unhandled cases back to the original Ruby method.
+func (mrb *MrbState) wrapIbisMethod(target *RClass, name string, fn func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value) {
+	if target == nil {
+		return
+	}
+	mid := mrb.Intern(name)
+	orig, owner := mrb.FindMethod(target, mid)
+	if !orig.Defined() {
+		return
+	}
+	mrb.DefineMethodV(target, name, func(m *MrbState, self Value) Value {
+		args := m.GetArgs()
+		kw := m.GetArgsKw()
+		if !kw.IsNil() && len(args) > 0 && args[len(args)-1] == kw {
+			args = args[:len(args)-1]
+		}
+		blk := m.GetArgsBlock()
+		var blkProc *RProc
+		if blk.Type() == MrbTTProc {
+			blkProc = blk.proc()
+		}
+		fallback := func() Value {
+			v, err := m.callFoundMethodKw(self, mid, orig, owner, args, kw, blkProc)
+			if err != nil {
+				m.exc = m.errExc(err)
+				return nilValue
+			}
+			return v
+		}
+		return fn(m, self, args, kw, blk, fallback)
+	}, ArgsAny())
+}
+
 // IbisInstallFastTagBuilder wraps ActionView::Helpers::TagHelper::TagBuilder's
-// hot tag-formatting methods with guarded Go fast paths, delegating exotic types
-// back to the original Ruby methods.
+// hot tag-formatting methods (plus TagHelper.ensure_valid_html5_tag_name,
+// ActiveSupport::SafeBuffer#html_safe?, and ActionController::RequestForgeryProtection#xor_byte_strings)
+// with guarded Go fast paths, delegating exotic types back to the original Ruby methods.
 func (mrb *MrbState) IbisInstallFastTagBuilder() error {
+	if sbCls, _ := resolveSnapshotOwner(mrb, "ActiveSupport::SafeBuffer"); sbCls != nil {
+		mrb.wrapIbisMethod(sbCls, "html_safe?", func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value {
+			if len(args) != 0 || !kw.IsNil() || !blk.IsNil() {
+				return fallback()
+			}
+			return TrueValue()
+		})
+	}
+
+	if thCls, _ := resolveSnapshotOwner(mrb, "ActionView::Helpers::TagHelper"); thCls != nil {
+		if sc, err := mrb.SingletonClass(thCls.Value()); err == nil && sc != nil {
+			mrb.wrapIbisMethod(sc, "ensure_valid_html5_tag_name", func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value {
+				if len(args) != 1 || !kw.IsNil() || !blk.IsNil() {
+					return fallback()
+				}
+				nameBytes, ok := tagNameBytes(m, args[0])
+				if !ok || len(nameBytes) == 0 {
+					return fallback()
+				}
+				c0 := nameBytes[0]
+				if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z')) {
+					return fallback()
+				}
+				for _, c := range nameBytes[1:] {
+					if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+						return fallback()
+					}
+				}
+				return nilValue
+			})
+		}
+	}
+
+	if rfpCls, _ := resolveSnapshotOwner(mrb, "ActionController::RequestForgeryProtection"); rfpCls != nil {
+		mrb.wrapIbisMethod(rfpCls, "xor_byte_strings", func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value {
+			if len(args) != 2 || !kw.IsNil() || !blk.IsNil() {
+				return fallback()
+			}
+			s1, s2 := args[0], args[1]
+			if s1.Type() != MrbTTString || s2.Type() != MrbTTString ||
+				s1.basic().c != m.stringClass || s2.basic().c != m.stringClass {
+				return fallback()
+			}
+			b1, b2 := s1.str().b, s2.str().b
+			if len(b1) > len(b2) {
+				return fallback()
+			}
+			out := make([]byte, len(b2))
+			copy(out, b2)
+			for i, v := range b1 {
+				out[i] ^= v
+			}
+			res := m.StrNewBytes(out)
+			res.str().flags |= s2.str().flags & strFlagBinary
+			return res
+		})
+	}
+
 	cls, _ := resolveSnapshotOwner(mrb, "ActionView::Helpers::TagHelper::TagBuilder")
 	if cls == nil {
 		return nil
 	}
 
 	wrap := func(name string, fn func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value) {
-		mid := mrb.Intern(name)
-		orig, owner := mrb.FindMethod(cls, mid)
-		if !orig.Defined() {
-			return
-		}
-		mrb.DefineMethodV(cls, name, func(m *MrbState, self Value) Value {
-			args := m.GetArgs()
-			kw := m.GetArgsKw()
-			if !kw.IsNil() && len(args) > 0 && args[len(args)-1] == kw {
-				args = args[:len(args)-1]
-			}
-			blk := m.GetArgsBlock()
-			var blkProc *RProc
-			if blk.Type() == MrbTTProc {
-				blkProc = blk.proc()
-			}
-			fallback := func() Value {
-				v, err := m.callFoundMethodKw(self, mid, orig, owner, args, kw, blkProc)
-				if err != nil {
-					m.exc = m.errExc(err)
-					return nilValue
-				}
-				return v
-			}
-			return fn(m, self, args, kw, blk, fallback)
-		}, ArgsAny())
+		mrb.wrapIbisMethod(cls, name, fn)
 	}
 
 	wrap("tag_options", func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value {

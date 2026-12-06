@@ -147,13 +147,15 @@ t1 = I18n.t(:hello)
 t2 = I18n.t(:hello)
 t3 = I18n.t(:privacy, default: "Privacy")
 t4 = I18n.t(:privacy, default: "Privacy")
+t3b = I18n.t(:email, default: [:fallback_sym, "Fallback"])
+t4b = I18n.t(:email, default: [:fallback_sym, "Fallback"])
 I18n.locale = :sr
 t5 = I18n.t(:hello)
 t6 = I18n.t(:greet, name: "Ana")
 c1 = I18n.calls
 I18n.reload!
 t7 = I18n.t(:hello)
-[d1, d2, dc, t1, t2, t3, t4, t5, t6, c1, t7]
+[d1, d2, dc, t1, t2, t3, t4, t5, t6, c1, t7, t3b, t4b]
 `, true))
 	if err != nil {
 		t.Fatal(err)
@@ -165,9 +167,11 @@ t7 = I18n.t(:hello)
 	if ary[3].String() != "en:hello" || ary[4].String() != "en:hello" ||
 		ary[5].String() != "en:privacy:Privacy" || ary[6].String() != "en:privacy:Privacy" ||
 		ary[7].String() != "sr:hello" || ary[8].String() != "hi Ana" ||
-		ary[9].Int() != 4 || ary[10].String() != "sr:hello" {
-		t.Fatalf("fast i18n mismatch: %q %q %q %q %q %q %d %q",
+		ary[9].Int() != 5 || ary[10].String() != "sr:hello" ||
+		ary[11].String() != ary[12].String() {
+		t.Fatalf("fast i18n mismatch: %q %q %q %q %q %q %d %q %q %q",
 			ary[3].String(), ary[4].String(), ary[5].String(), ary[6].String(),
-			ary[7].String(), ary[8].String(), ary[9].Int(), ary[10].String())
+			ary[7].String(), ary[8].String(), ary[9].Int(), ary[10].String(),
+			ary[11].String(), ary[12].String())
 	}
 }

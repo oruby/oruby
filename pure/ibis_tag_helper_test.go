@@ -9,11 +9,26 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	// Set up minimal ERB::Util, ActiveSupport::SafeBuffer, and ActionView::Helpers::TagHelper::TagBuilder.
 	asMod := mrb.DefineModule("ActiveSupport")
 	safeBufCls := mrb.DefineClassUnder(asMod, "SafeBuffer", mrb.stringClass)
+	mrb.DefineMethodV(safeBufCls, "html_safe?", func(m *MrbState, self Value) Value {
+		return FalseValue() // overridden by fast path when 0 args
+	}, ArgsAny())
 
 	avMod := mrb.DefineModule("ActionView")
 	hMod := mrb.DefineModuleUnder(avMod, "Helpers")
 	thMod := mrb.DefineModuleUnder(hMod, "TagHelper")
+	thSC, _ := mrb.SingletonClass(thMod.Value())
+	mrb.DefineMethodV(thSC, "ensure_valid_html5_tag_name", func(m *MrbState, self Value) Value {
+		return m.StrNew("ruby_tagname_fallback")
+	}, ArgsAny())
 	tbCls := mrb.DefineClassUnder(thMod, "TagBuilder", mrb.objectClass)
+
+	acMod := mrb.DefineModule("ActionController")
+	rfpMod := mrb.DefineModuleUnder(acMod, "RequestForgeryProtection")
+	mrb.DefineMethodV(rfpMod, "xor_byte_strings", func(m *MrbState, self Value) Value {
+		return m.StrNew("ruby_xor_fallback")
+	}, ArgsAny())
+	rfpHost := mrb.DefineClass("RFPHost", mrb.objectClass)
+	mrb.IncludeModule(rfpHost, rfpMod)
 
 	mrb.DefineMethodV(tbCls, "tag_options", func(m *MrbState, self Value) Value {
 		return m.StrNew("ruby_opts_fallback")
@@ -133,5 +148,34 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	}
 	if string(toRes.str().b) != `title="Say &quot;hi&quot;"` {
 		t.Fatalf("tag_option = %q", string(toRes.str().b))
+	}
+
+	// 9. SafeBuffer#html_safe?
+	hsRes, err := mrb.Funcall(safeIn, "html_safe?")
+	if err != nil || hsRes.Type() != MrbTTTrue {
+		t.Fatalf("SafeBuffer#html_safe? = %v, err=%v", hsRes, err)
+	}
+
+	// 10. TagHelper.ensure_valid_html5_tag_name
+	vnOk, err := mrb.Funcall(thMod.Value(), "ensure_valid_html5_tag_name", mrb.StrNew("div-2"))
+	if err != nil || !vnOk.IsNil() {
+		t.Fatalf("ensure_valid_html5_tag_name(div-2) = %v, err=%v", vnOk, err)
+	}
+	vnBad, err := mrb.Funcall(thMod.Value(), "ensure_valid_html5_tag_name", mrb.StrNew("bad<tag"))
+	if err != nil || string(vnBad.str().b) != "ruby_tagname_fallback" {
+		t.Fatalf("ensure_valid_html5_tag_name(bad<tag) = %v, err=%v", vnBad, err)
+	}
+
+	// 11. RequestForgeryProtection#xor_byte_strings
+	rfpObj, err := mrb.Funcall(rfpHost.Value(), "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xRes, err := mrb.Funcall(rfpObj, "xor_byte_strings", mrb.StrNewBytes([]byte{0x01, 0x02, 0x03}), mrb.StrNewBytes([]byte{0x11, 0x22, 0x33}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(xRes.str().b) != "\x10\x20\x30" {
+		t.Fatalf("xor_byte_strings = %x", xRes.str().b)
 	}
 }

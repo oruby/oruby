@@ -102,6 +102,13 @@ type DebugInfo struct {
 	Files   []*DebugFile
 }
 
+type lazyDebugSection struct {
+	root         *Irep
+	sec          []byte
+	relocateFrom string
+	relocateTo   string
+}
+
 // Irep is a compiled scope: method, block, class body or top level
 // (struct mrb_irep). Symbols are interned in the State that loaded it.
 type Irep struct {
@@ -116,15 +123,48 @@ type Irep struct {
 	Lv      []MrbSym // local variable names, len Nlocals-1 (nil when absent)
 	Debug   *DebugInfo
 
+	lazyDebug *lazyDebugSection
+
 	// the decoded instructions and call-site caches, built the first time
 	// the irep runs (code.go)
 	code  *code
 	gcGen uint32
 }
 
+func (ir *Irep) ensureDebug() {
+	if ir == nil || ir.Debug != nil || ir.lazyDebug == nil {
+		return
+	}
+	ld := ir.lazyDebug
+	if ld.sec != nil {
+		_ = readSectionDebug(ld.sec, ld.root)
+		ld.sec = nil
+		if ld.relocateFrom != "" {
+			relocateDebugFiles(ld.root, ld.relocateFrom, ld.relocateTo)
+		}
+	}
+}
+
+func relocateDebugFiles(ir *Irep, from, to string) {
+	if ir == nil {
+		return
+	}
+	if ir.Debug != nil {
+		for _, f := range ir.Debug.Files {
+			if f.Filename == from {
+				f.Filename = to
+			}
+		}
+	}
+	for _, c := range ir.Reps {
+		relocateDebugFiles(c, from, to)
+	}
+}
+
 // Line returns the source line of the instruction at pc, or -1
 // (mrb_debug_get_line).
 func (ir *Irep) Line(pc int) int {
+	ir.ensureDebug()
 	f := ir.debugFile(pc)
 	if f == nil {
 		return -1
@@ -172,6 +212,7 @@ func (ir *Irep) Filename(pc int) string {
 }
 
 func (ir *Irep) debugFile(pc int) *DebugFile {
+	ir.ensureDebug()
 	if ir == nil || ir.Debug == nil || len(ir.Debug.Files) == 0 || pc < 0 || pc >= len(ir.Iseq) {
 		return nil
 	}

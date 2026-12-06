@@ -268,6 +268,10 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 				if i > 0 {
 					sb.WriteByte(',')
 				}
+				if el.IsNil() {
+					sb.WriteByte('N')
+					continue
+				}
 				switch el.Type() {
 				case MrbTTSymbol:
 					sb.WriteByte(':')
@@ -301,7 +305,7 @@ func (mrb *MrbState) IbisInstallFastI18n(ttl time.Duration) error {
 		matched := 0
 		if dv, ok := h.get(m, SymbolValue(symDefault)); ok {
 			enc, ok2 := encodeStaticArg(m, dv)
-			if !ok2 || (dv.Type() != MrbTTString && dv.Type() != MrbTTSymbol) {
+			if !ok2 || (dv.Type() != MrbTTString && dv.Type() != MrbTTSymbol && dv.Type() != MrbTTArray && !dv.IsNil()) {
 				return "", "", false
 			}
 			defStr = enc

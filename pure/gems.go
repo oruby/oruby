@@ -326,7 +326,10 @@ func (mrb *MrbState) loadOrbIrep(bin []byte) (Value, error) {
 // relocateIrep renames file from to to in ir and its children: the debug
 // info's file names and the pool strings equal to from (__FILE__).
 func relocateIrep(ir *Irep, from, to string) {
-	if ir.Debug != nil {
+	if ir.lazyDebug != nil && ir.Debug == nil {
+		ir.lazyDebug.relocateFrom = from
+		ir.lazyDebug.relocateTo = to
+	} else if ir.Debug != nil {
 		for _, f := range ir.Debug.Files {
 			if f.Filename == from {
 				f.Filename = to
@@ -455,7 +458,20 @@ func (mrb *MrbState) Call(recv MrbValue, name string, args ...any) Value {
 			vals[i] = mrb.StrNew(fmt.Sprint(x))
 		}
 	}
-	v, err := mrb.Funcall(recv.Value(), name, vals...)
+	self := recv.Value()
+	mid := mrb.Intern(name)
+	method, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	if len(vals) == 0 && self.IsString() && mrb.exc == nil {
+		switch method.special {
+		case methodStrBytesize:
+			return IntValue(int64(len(self.str().b)))
+		case methodStrToS:
+			return self
+		case methodStrEmptyP:
+			return BoolValue(len(self.str().b) == 0)
+		}
+	}
+	v, err := mrb.callFoundMethod(self, mid, method, owner, vals, nil)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

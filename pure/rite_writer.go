@@ -158,6 +158,7 @@ func (w *writer) irepRecord(ir *Irep) {
 }
 
 func debugDefined(ir *Irep) bool {
+	ir.ensureDebug()
 	if ir.Debug == nil {
 		return false
 	}

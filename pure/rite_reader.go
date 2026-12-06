@@ -108,9 +108,7 @@ func ReadIrep(syms Interner, bin []byte) (*LoadedBinary, error) {
 			if r.Irep == nil {
 				return nil, ErrInvalidIrep
 			}
-			if err := readSectionDebug(sec, r.Irep); err != nil {
-				return nil, err
-			}
+			attachLazyDebug(r.Irep, &lazyDebugSection{root: r.Irep, sec: sec})
 		case RiteSectionLv:
 			if r.Irep == nil {
 				return nil, ErrInvalidIrep
@@ -250,7 +248,7 @@ func (r *reader) irepRecord() (*Irep, error) {
 				return nil, r.err
 			}
 			n := int(r.b[r.pos]) + 2
-			p.Type, p.Big = PoolBigint, r.bytes(n)
+			p.Type, p.Big = PoolBigint, r.bytesSlice(n)
 		case PoolFloat:
 			if !r.need(8) {
 				return nil, r.err
@@ -260,9 +258,9 @@ func (r *reader) irepRecord() (*Irep, error) {
 			r.pos += 8
 		case PoolStr:
 			n := int(r.u16())
-			s := r.bytes(n + 1) // with the NUL
+			s := r.bytesSlice(n + 1) // with the NUL
 			if s != nil {
-				s = s[:n]
+				s = s[:n:n]
 			}
 			p.Type, p.Str = PoolStr, s
 		default:
@@ -307,6 +305,16 @@ func (r *reader) irepRecord() (*Irep, error) {
 		}
 	}
 	return ir, nil
+}
+
+func attachLazyDebug(ir *Irep, ld *lazyDebugSection) {
+	if ir == nil {
+		return
+	}
+	ir.lazyDebug = ld
+	for _, c := range ir.Reps {
+		attachLazyDebug(c, ld)
+	}
 }
 
 func readSectionDebug(sec []byte, top *Irep) error {
