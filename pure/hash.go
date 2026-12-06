@@ -83,12 +83,7 @@ type hashKey struct {
 }
 
 func (mrb *MrbState) allocHash() *RHash {
-	if len(mrb.hashSlab) == 0 {
-		mrb.hashSlab = make([]RHash, 128)
-	}
-	h := &mrb.hashSlab[0]
-	mrb.hashSlab = mrb.hashSlab[1:]
-	return h
+	return &RHash{}
 }
 
 func newHash(mrb *MrbState) *RHash {

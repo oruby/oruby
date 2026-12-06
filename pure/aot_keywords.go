@@ -22,7 +22,31 @@ func (mrb *MrbState) AotCallKeywordPairs(self, recv Value, mid MrbSym, args, pai
 	if mrb.exc != nil {
 		return nilValue, mrb.AotErr()
 	}
-	return mrb.aotDispatch(self, recv, mid, entry.m, entry.owner, append(args, hash), blk, fcall, true)
+	if p := entry.m.Proc; p != nil && p.snapshot != nil && p.snapshot.spec != nil &&
+		p.snapshot.acceptsKw && (fcall || entry.vis == VisPublic) &&
+		(blk.IsNil() || blk.Type() == MrbTTProc) &&
+		len(args) >= p.snapshot.minArity && len(args) <= p.snapshot.maxArity {
+		var blkProc *RProc
+		if blk.Type() == MrbTTProc {
+			blkProc = blk.proc()
+		}
+		if val, ok := p.snapshot.spec(mrb, p, recv, args, hash, blkProc); ok {
+			if mrb.exc != nil {
+				return nilValue, mrb.AotErr()
+			}
+			return val, nil
+		}
+	}
+	var callArgs []Value
+	var argBuf [8]Value
+	if len(args) < len(argBuf) {
+		n := copy(argBuf[:], args)
+		argBuf[n] = hash
+		callArgs = argBuf[:n+1]
+	} else {
+		callArgs = append(args, hash)
+	}
+	return mrb.aotDispatch(self, recv, mid, entry.m, entry.owner, callArgs, blk, fcall, true)
 }
 
 func uniqueSymbolPairs(pairs []Value) bool {

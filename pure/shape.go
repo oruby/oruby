@@ -4,39 +4,74 @@
 
 package pure
 
+import (
+	"sync"
+	"sync/atomic"
+)
+
 // shape is one layout of a variable table: which names are in which slots.
-// Shapes form a tree per state, rooted at the empty shape: adding a name
-// moves a table to the child shape for that name, so every object whose
-// variables were set in the same order shares one shape and stores only
-// its values. A table's keys are the names on the path from its shape to
-// the root, in slot order.
+// Shapes form a tree per state (or shared across states in a SharedRuntime),
+// rooted at the empty shape: adding a name moves a table to the child shape
+// for that name, so every object whose variables were set in the same order
+// shares one shape and stores only its values. A table's keys are the names
+// on the path from its shape to the root, in slot order.
 //
 // A shape is immutable once made, so a cache keyed by a shape pointer
 // (GETIV/SETIV sites) can never see a different layout under it.
 type shape struct {
-	parent *shape
-	key    MrbSym // the name in slot n-1 (unused at the root)
-	n      int    // number of slots
-	next   map[MrbSym]*shape
-	index  map[MrbSym]int // name -> slot, built on first lookup when n > shapeScan
+	parent   *shape
+	key      MrbSym // the name in slot n-1 (unused at the root)
+	n        int    // number of slots
+	shared   bool
+	mu       sync.RWMutex
+	next     map[MrbSym]*shape
+	lookups  atomic.Uint32
+	indexPtr atomic.Pointer[map[MrbSym]int]
+	index    map[MrbSym]int // name -> slot, built after shapeIndexThreshold lookups when n > shapeScan
 }
 
 // shapeScan is the size up to which a lookup walks the parent chain; a
-// larger shape (a class with many constants) builds an index instead.
-const shapeScan = 8
+// larger shape (a class with many constants) builds an index after
+// shapeIndexThreshold lookups so intermediate shapes during bulk const_set
+// never allocate O(N^2) maps.
+const (
+	shapeScan           = 16
+	shapeIndexThreshold = 4
+)
 
-func newRootShape() *shape { return &shape{} }
+func newRootShape() *shape       { return &shape{} }
+func newSharedRootShape() *shape { return &shape{shared: true} }
 
 // child returns the shape with k added in a new last slot.
 func (s *shape) child(k MrbSym) *shape {
-	if c, ok := s.next[k]; ok {
+	if !s.shared {
+		if c, ok := s.next[k]; ok {
+			return c
+		}
+		c := &shape{parent: s, key: k, n: s.n + 1}
+		if s.next == nil {
+			s.next = make(map[MrbSym]*shape, 1)
+		}
+		s.next[k] = c
 		return c
 	}
-	c := &shape{parent: s, key: k, n: s.n + 1}
+	s.mu.RLock()
+	c, ok := s.next[k]
+	s.mu.RUnlock()
+	if ok {
+		return c
+	}
+	s.mu.Lock()
+	if c, ok = s.next[k]; ok {
+		s.mu.Unlock()
+		return c
+	}
+	c = &shape{parent: s, key: k, n: s.n + 1, shared: true}
 	if s.next == nil {
 		s.next = make(map[MrbSym]*shape, 1)
 	}
 	s.next[k] = c
+	s.mu.Unlock()
 	return c
 }
 
@@ -46,16 +81,44 @@ func (s *shape) slot(k MrbSym) int {
 		return -1
 	}
 	if s.n > shapeScan {
-		if s.index == nil {
-			s.index = make(map[MrbSym]int, s.n)
-			for x := s; x.n > 0; x = x.parent {
-				s.index[x.key] = x.n - 1
+		if !s.shared {
+			if s.index == nil && s.lookups.Add(1) >= shapeIndexThreshold {
+				s.index = make(map[MrbSym]int, s.n)
+				for x := s; x.n > 0; x = x.parent {
+					s.index[x.key] = x.n - 1
+				}
+			}
+			if s.index != nil {
+				if i, ok := s.index[k]; ok {
+					return i
+				}
+				return -1
+			}
+		} else {
+			if idxPtr := s.indexPtr.Load(); idxPtr != nil {
+				if i, ok := (*idxPtr)[k]; ok {
+					return i
+				}
+				return -1
+			}
+			if s.lookups.Add(1) >= shapeIndexThreshold {
+				s.mu.Lock()
+				if s.indexPtr.Load() == nil {
+					m := make(map[MrbSym]int, s.n)
+					for x := s; x.n > 0; x = x.parent {
+						m[x.key] = x.n - 1
+					}
+					s.indexPtr.Store(&m)
+				}
+				s.mu.Unlock()
+				if idxPtr := s.indexPtr.Load(); idxPtr != nil {
+					if i, ok := (*idxPtr)[k]; ok {
+						return i
+					}
+					return -1
+				}
 			}
 		}
-		if i, ok := s.index[k]; ok {
-			return i
-		}
-		return -1
 	}
 	for x := s; x != nil && x.n > 0; x = x.parent {
 		if x.key == k {

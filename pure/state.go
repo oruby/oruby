@@ -164,9 +164,6 @@ type MrbState struct {
 	erbFast      erbFastState
 	relitVals    []Value
 	ibisHooksRan bool
-	strSlab      []RString
-	arySlab      []RArray
-	hashSlab     []RHash
 }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }
@@ -213,10 +210,11 @@ func openWithShared(shared *SharedRuntime) *MrbState {
 		features:    make(map[string]interface{}),
 	}
 	mrb.initHeap()
-	mrb.rootShape = newRootShape()
 	if shared != nil {
+		mrb.rootShape = shared.rootShape
 		mrb.sym = shared.knownSyms
 	} else {
+		mrb.rootShape = newRootShape()
 		mrb.sym.intern(mrb.SymbolTable)
 	}
 	mrb.constSerial = 1

@@ -256,10 +256,16 @@ func (mrb *MrbState) AotInitPkg(pkgID int, syms []string, strs []string, numICs 
 		copy(grown, st.pkgTables)
 		st.pkgTables = grown
 	}
-	t := &AotPkgTables{Syms: make([]MrbSym, len(syms)), Strs: make([]Value, len(strs)), ICs: make([]AotIC, numICs)}
-	for i, s := range syms {
-		t.Syms[i] = mrb.Intern(s)
+	var tSyms []MrbSym
+	if mrb.shared != nil {
+		tSyms = mrb.shared.getOrInternPkgSyms(pkgID, syms)
+	} else {
+		tSyms = make([]MrbSym, len(syms))
+		for i, s := range syms {
+			tSyms[i] = mrb.Intern(s)
+		}
 	}
+	t := &AotPkgTables{Syms: tSyms, Strs: make([]Value, len(strs)), ICs: make([]AotIC, numICs)}
 	for i, s := range strs {
 		t.Strs[i] = mrb.StrNew(s)
 	}

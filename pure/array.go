@@ -49,12 +49,7 @@ func (mrb *MrbState) AryNewFromValues(vals ...Value) Value {
 }
 
 func (mrb *MrbState) allocAry() *RArray {
-	if len(mrb.arySlab) == 0 {
-		mrb.arySlab = make([]RArray, 256)
-	}
-	r := &mrb.arySlab[0]
-	mrb.arySlab = mrb.arySlab[1:]
-	return r
+	return &RArray{}
 }
 
 func (mrb *MrbState) aryValue(a []Value) Value {

@@ -24,6 +24,7 @@ type orbCacheKey struct {
 type SharedRuntime struct {
 	syms       *SymbolTable
 	knownSyms  knownSyms
+	rootShape  *shape
 	nextIrepID atomic.Uint32
 
 	irepMu    sync.RWMutex
@@ -31,10 +32,13 @@ type SharedRuntime struct {
 
 	orbMu    sync.RWMutex
 	orbCache map[orbCacheKey]*OrbFile
+
+	pkgSymsMu sync.RWMutex
+	pkgSyms   map[int][]MrbSym
 }
 
 // NewSharedRuntime creates a SharedRuntime for sharing SymbolTable, OrbFile
-// indexes, and immutable Irep trees across multiple MrbState workers.
+// indexes, object shapes, and immutable Irep trees across multiple MrbState workers.
 func NewSharedRuntime() *SharedRuntime {
 	syms := newSharedSymbolTable()
 	var ks knownSyms
@@ -42,8 +46,10 @@ func NewSharedRuntime() *SharedRuntime {
 	return &SharedRuntime{
 		syms:      syms,
 		knownSyms: ks,
+		rootShape: newSharedRootShape(),
 		irepCache: make(map[irepCacheKey]*Irep, 4096),
 		orbCache:  make(map[orbCacheKey]*OrbFile, 8),
+		pkgSyms:   make(map[int][]MrbSym, 32),
 	}
 }
 
@@ -94,6 +100,27 @@ func (s *SharedRuntime) getOrLoadIrep(scope string, bin []byte, relocate func(ir
 	s.irepCache[key] = lb.Irep
 	s.irepMu.Unlock()
 	return lb.Irep, nil
+}
+
+func (s *SharedRuntime) getOrInternPkgSyms(pkgID int, syms []string) []MrbSym {
+	s.pkgSymsMu.RLock()
+	cached := s.pkgSyms[pkgID]
+	s.pkgSymsMu.RUnlock()
+	if cached != nil && len(cached) == len(syms) {
+		return cached
+	}
+	interned := make([]MrbSym, len(syms))
+	for i, name := range syms {
+		interned[i] = s.syms.Intern(name)
+	}
+	s.pkgSymsMu.Lock()
+	if existing := s.pkgSyms[pkgID]; existing != nil && len(existing) == len(syms) {
+		s.pkgSymsMu.Unlock()
+		return existing
+	}
+	s.pkgSyms[pkgID] = interned
+	s.pkgSymsMu.Unlock()
+	return interned
 }
 
 func (s *SharedRuntime) getOrParseOrb(name string, data []byte) (*OrbFile, error) {

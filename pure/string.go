@@ -161,12 +161,7 @@ func (mrb *MrbState) StrNewOwned(b []byte) Value {
 }
 
 func (mrb *MrbState) allocStr() *RString {
-	if len(mrb.strSlab) == 0 {
-		mrb.strSlab = make([]RString, 256)
-	}
-	s := &mrb.strSlab[0]
-	mrb.strSlab = mrb.strSlab[1:]
-	return s
+	return &RString{}
 }
 
 // strValue makes a String owning b.

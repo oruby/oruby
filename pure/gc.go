@@ -133,9 +133,6 @@ func (mrb *MrbState) closeHeap() {
 	mrb.gcReg = nil
 	mrb.gcMarks = nil
 	mrb.gcGray = nil
-	mrb.strSlab = nil
-	mrb.arySlab = nil
-	mrb.hashSlab = nil
 }
 
 func (mrb *MrbState) registerObj(b *RBasic) Value {
@@ -650,12 +647,25 @@ func (mrb *MrbState) FullGC() {
 		}
 	}
 
-	// Sweep unmarked slots.
+	// Sweep unmarked slots and shrink over-allocated live arrays.
 	for id := uint32(1); id < uint32(n); id++ {
-		if mrb.objs[id] != nil && mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
+		b := mrb.objs[id]
+		if b == nil {
+			continue
+		}
+		if mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
 			mrb.objs[id] = nil
 			mrb.gcFree = append(mrb.gcFree, id)
 			mrb.gcLive--
+		} else if b.tt == MrbTTArray {
+			a := (*RArray)(unsafe.Pointer(b))
+			if len(a.a) == 0 && cap(a.a) > 0 {
+				a.a = nil
+			} else if cap(a.a) >= 16 && cap(a.a) > 2*len(a.a) {
+				nb := make([]Value, len(a.a))
+				copy(nb, a.a)
+				a.a = nb
+			}
 		}
 	}
 	mrb.gcAllocSinceGC = 0
