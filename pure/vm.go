@@ -60,6 +60,36 @@ const (
 // (cinfoDirect/cinfoSkip frame) or the root, or an exception escapes. The
 // result is the returned value; an escaping exception stays in mrb.exc.
 func (mrb *MrbState) vmExec() (result Value) {
+	startRaise := false
+	for {
+		var panicked bool
+		var res Value
+		savedFL := mrb.fl
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					mrb.fl = savedFL
+					if re, ok := r.(*RubyError); ok {
+						mrb.exc = re.exc
+					} else {
+						mrb.exc = mrb.newExc(mrb.runtimeError, "Go panic: "+toString(r)).basic()
+					}
+					panicked = true
+				}
+			}()
+			res = mrb.vmExecLoop(startRaise)
+		}()
+		if !panicked {
+			return res
+		}
+		if mrb.c.ci < 0 {
+			return nilValue
+		}
+		startRaise = true
+	}
+}
+
+func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 	c := mrb.c
 	ci := c.cis[c.ci]
 	irep := ci.proc.irep
@@ -78,6 +108,10 @@ func (mrb *MrbState) vmExec() (result Value) {
 	var st int
 
 	for {
+		if startRaise {
+			startRaise = false
+			goto raise
+		}
 		if pc >= len(cd.insns) {
 			// ran off the end (no RETURN): behave as RETNIL
 			st, result = mrb.vmReturn(c.ci, nilValue)

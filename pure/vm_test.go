@@ -11,6 +11,42 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	{"proc-arity-around-callback", `
+def with_renderer(renderer)
+  [renderer, yield]
+end
+
+callback = proc { |controller, action| with_renderer(controller, &action) }
+if callback.arity == 2
+  p callback.call(:controller, -> { :action })
+else
+  p callback.arity
+end
+p [proc {}.arity, proc { |a, b = 1| }.arity, proc { |a, *b, c| }.arity, ->(a, b = 1) {}.arity]
+`, "[:controller, :action]\n[0, 1, -3, -2]\n"},
+	{"hash-each-pair-arguments", `
+h = {[:array_key] => {nested: true}, :second => 2}
+separate = []
+h.each_pair do |key, value|
+  next if key == :second
+  separate << [key, value]
+end
+p separate
+
+p h.each { |key, value| break [key, value] }
+p h.each { |pair| break pair }
+p h.each { |*args| break args }
+p h.each { |(key, value)| break [key, value] }
+
+one = []
+h.each(&->(pair) { one << pair })
+p one
+begin
+  h.each(&->(key, value) {})
+rescue ArgumentError => e
+  p e.message
+end
+`, "[[[:array_key], {nested: true}]]\n[[:array_key], {nested: true}]\n[[:array_key], {nested: true}]\n[[[:array_key], {nested: true}]]\n[[:array_key], {nested: true}]\n[[[:array_key], {nested: true}], [:second, 2]]\n\"wrong number of arguments (given 1, expected 2)\"\n"},
 	{"structural-hash-keys", `
 a = {name: "book", count: 1}
 b = {count: 1, name: "book"}
@@ -772,6 +808,41 @@ class Child < Parent
 end
 p [Child.new.inherited_method, Child.new.own_method]
 `, "[\"super\", nil]\n"},
+	{"defined-method-on-receiver", `
+class DefinedReceiver
+  def visible; raise "defined? invoked the method"; end
+  protected def protected_target; end
+  private def private_target; end
+
+  def check(other)
+    [defined?(other.visible), defined?(other.protected_target), defined?(other.private_target)]
+  end
+
+  def respond_to_missing?(name, include_private)
+    raise "defined? requested private methods" if include_private
+    name == :dynamic_target
+  end
+end
+
+def bad_receiver; raise "receiver failed"; end
+obj = DefinedReceiver.new
+p [defined?(obj.visible), defined?(obj.protected_target), defined?(obj.private_target)]
+p obj.check(obj)
+p [defined?(obj.dynamic_target), defined?(obj.missing_target), defined?(bad_receiver.visible)]
+class DefinedReceiver
+  undef_method :visible
+end
+p defined?(obj.visible)
+
+module DefinedReceiverRefinement
+  refine DefinedReceiver do
+    def refined_target; end
+  end
+end
+p defined?(obj.refined_target)
+using DefinedReceiverRefinement
+p defined?(obj.refined_target)
+`, "[\"method\", nil, nil]\n[\"method\", \"method\", nil]\n[\"method\", nil, nil]\nnil\nnil\n\"method\"\n"},
 	// Float's constants (dentaku reads Float::DIG)
 	{"float-constants", `
 p Float.constants.sort.map { |c| [c, Float.const_get(c)] }
@@ -1850,6 +1921,39 @@ def ruby_side(a, b) = a * b
 	}
 }
 
+func TestMovePairPreservesOrderAndBranchEntry(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	for _, test := range []struct {
+		name string
+		cond Opcode
+		want int64
+	}{
+		{"fallthrough", OpLOADFALSE, 1},
+		{"jump-to-second-move", OpLOADTRUE, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ir := &Irep{Nlocals: 1, Nregs: 5, Iseq: []byte{
+				byte(OpLOADI_1), 1,
+				byte(OpLOADI_2), 2,
+				byte(test.cond), 3,
+				byte(OpJMPIF), 3, 0, 3,
+				byte(OpMOVE), 2, 1,
+				byte(OpMOVE), 4, 2,
+				byte(OpRETURN), 4,
+			}}
+			if got := ir.decoded(mrb).insns[4].op; got != opMovePair {
+				t.Fatalf("first MOVE decoded as %v, want opMovePair", got)
+			}
+			v, err := mrb.RunIrep(ir)
+			if err != nil || v.Int() != test.want {
+				t.Fatalf("RunIrep = %v, %v, want %d", v, err, test.want)
+			}
+		})
+	}
+}
+
 func TestExtensionOpcodeAndDebugTag(t *testing.T) {
 	mrb := Open()
 	defer mrb.Close()
@@ -1884,5 +1988,52 @@ func TestExtensionOpcodeAndDebugTag(t *testing.T) {
 	v, err := mrb.RunIrep(ir)
 	if err != nil || v.Int() != 42 || !seen {
 		t.Fatalf("v=%d err=%v seen=%v", v.Int(), err, seen)
+	}
+}
+
+func TestCoalesceReturns(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	// MOVE R[2], R[1]; RETURN R[2] (R[2] >= Nlocals=2) -> RETURN R[1]
+	irMove := &Irep{Nlocals: 2, Nregs: 3, Iseq: []byte{
+		byte(OpLOADI8), 1, 77,
+		byte(OpMOVE), 2, 1,
+		byte(OpRETURN), 2,
+	}}
+	if op := irMove.decoded(mrb).insns[1].op; op != OpRETURN {
+		t.Fatalf("decoded op = %v, want OpRETURN", op)
+	}
+	v, err := mrb.RunIrep(irMove)
+	if err != nil || v.Int() != 77 {
+		t.Fatalf("irMove = (%v, %v), want 77", v, err)
+	}
+
+	// LOADTRUE R[1]; RETURN R[1] -> RETTRUE
+	irTrue := &Irep{Nlocals: 1, Nregs: 2, Iseq: []byte{
+		byte(OpLOADTRUE), 1,
+		byte(OpRETURN), 1,
+	}}
+	if op := irTrue.decoded(mrb).insns[0].op; op != OpRETTRUE {
+		t.Fatalf("decoded op = %v, want OpRETTRUE", op)
+	}
+	v, err = mrb.RunIrep(irTrue)
+	if err != nil || !v.IsTrue() {
+		t.Fatalf("irTrue = (%v, %v), want true", v, err)
+	}
+
+	// Jump into the second instruction (RETURN) must NOT coalesce the first.
+	irJump := &Irep{Nlocals: 1, Nregs: 3, Iseq: []byte{
+		byte(OpLOADTRUE), 2,
+		byte(OpJMPIF), 2, 0, 2, // jumps to RETURN 1 (insn 3)
+		byte(OpLOADFALSE), 1,
+		byte(OpRETURN), 1,
+	}}
+	if op := irJump.decoded(mrb).insns[2].op; op != OpLOADFALSE {
+		t.Fatalf("jumped target coalesced unexpectedly: %v", op)
+	}
+	v, err = mrb.RunIrep(irJump)
+	if err != nil || !v.IsNil() {
+		t.Fatalf("irJump = (%v, %v), want nil", v, err)
 	}
 }

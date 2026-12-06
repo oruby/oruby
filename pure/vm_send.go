@@ -8,21 +8,39 @@ const (
 	sendNormal = iota // recv.m (SEND*)
 	sendSelf          // m / self.m (SSEND*, SUPER): private allowed
 	sendOp            // an operator instruction's fallback
+	sendCaseEq        // __oruby_case_equal -> === ignoring visibility
 )
 
 // vmSend calls method mid on R[a] with the argument layout cc (n | k<<4)
 // (OP_SEND & co., L_SENDB_SYM).
 func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bool, site *callCache) int {
+	if mid == mrb.sym.orubyCaseEqual {
+		kind = sendCaseEq
+		mid = mrb.sym.eqq
+	}
 	if callProfEnabled {
 		c := mrb.c
 		mrb.callProfCount(mrb.ClassOf(c.stack[c.cis[c.ci].base+a]), mid)
 	}
-	if site.invoke != nil && len(mrb.c.CI().refinementScope()) == 0 {
+	if site.picked && len(mrb.c.CI().refinementScope()) == 0 {
 		c := mrb.c
 		recv := c.stack[c.cis[c.ci].base+a]
 		cls := mrb.ClassOf(recv)
 		if site.cls == cls && site.serial == cls.serial {
-			return site.invoke(mrb, site, a, recv)
+			if site.invoke != nil {
+				return site.invoke(mrb, site, a, recv)
+			}
+		} else if site.ext != nil && site.ext.picLen > 0 {
+			for i := uint8(0); i < site.ext.picLen; i++ {
+				e := &site.ext.pic[i]
+				if e.cls == cls && e.serial == cls.serial && e.mid == site.mid {
+					swapPicEntry(site, e)
+					if site.invoke != nil {
+						return site.invoke(mrb, site, a, recv)
+					}
+					break
+				}
+			}
 		}
 	}
 	return mrb.vmSendFrom(kind, a, mid, cc, withBlock, nil, site)
@@ -127,8 +145,8 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		// the call as written: a keyword call takes no fast path)
 		site.invoke, site.skipEnter = pickInvoker(kind, origCC, withBlock, m)
 		site.argc = uint8(origCC)
-		site.inlineIrep = site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
-		site.inlineGo = site.invoke != nil && m.frameless()
+		site.inlineIrep = !withBlock && site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
+		site.inlineGo = !withBlock && site.invoke != nil && m.frameless()
 		site.picked = true
 	}
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
@@ -148,7 +166,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			return stRaise
 		}
 		nci.tc = owner
-	} else if m.Vis != VisPublic && kind == sendNormal || m.Vis != VisPublic && kind == sendOp && !recv.Identical(regs[0]) {
+	} else if kind != sendCaseEq && (m.Vis != VisPublic && kind == sendNormal || m.Vis != VisPublic && kind == sendOp && !recv.Identical(regs[0])) {
 		if m.Vis == VisPrivate || !mrb.IsKindOf(ci.selfValue(c), realOwner(owner)) {
 			// a call that breaks visibility goes to a method_missing written
 			// in Ruby, as MRI's; the builtin one raises the NoMethodError below
@@ -186,7 +204,7 @@ func (mrb *MrbState) kwUnpackTarget(m Method, kind int) bool {
 	if p == nil || p.irep == nil || p.isGo() || m.Func != nil || m.aot != nil || m.undef {
 		return false
 	}
-	if m.Vis != VisPublic && kind != sendSelf {
+	if m.Vis != VisPublic && kind != sendSelf && kind != sendCaseEq {
 		return false
 	}
 	cd := p.irep.decoded(mrb)
@@ -236,8 +254,13 @@ func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
 	return stNext
 }
 
-// callGo runs a Go method, turning a Go panic into a Ruby exception.
-func (mrb *MrbState) callGo(fn MrbFuncV, self Value) (res Value) {
+// callGo runs a Go method directly (panics are caught at the vmExec boundary).
+func (mrb *MrbState) callGo(fn MrbFuncV, self Value) Value {
+	return fn(mrb, self)
+}
+
+// callGoRecover runs a Go method from Go-to-Go dispatch, turning a Go panic into a Ruby exception.
+func (mrb *MrbState) callGoRecover(fn MrbFuncV, self Value) (res Value) {
 	defer func() {
 		if r := recover(); r != nil {
 			if re, ok := r.(*RubyError); ok {

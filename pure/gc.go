@@ -529,6 +529,12 @@ func (mrb *MrbState) FullGC() {
 						markClass(s.ext.initFor)
 						markClass(s.ext.initOwner)
 						markProc(s.ext.initM.Proc)
+						for j := uint8(0); j < s.ext.picLen; j++ {
+							pe := &s.ext.pic[j]
+							markClass(pe.cls)
+							markClass(pe.owner)
+							markProc(pe.m.Proc)
+						}
 					}
 				}
 			}

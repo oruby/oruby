@@ -34,7 +34,35 @@ type callCache struct {
 	ext *siteExt
 }
 
-// siteExt is the extra state of a Class#new or attr_reader/attr_writer site.
+type picEntry struct {
+	cls        *RClass
+	serial     uint32
+	mid        MrbSym
+	m          Method
+	owner      *RClass
+	invoke     invoker
+	picked     bool
+	skipEnter  bool
+	argc       uint8
+	inlineIrep bool
+	inlineGo   bool
+}
+
+func swapPicEntry(cc *callCache, e *picEntry) {
+	cc.cls, e.cls = e.cls, cc.cls
+	cc.serial, e.serial = e.serial, cc.serial
+	cc.mid, e.mid = e.mid, cc.mid
+	cc.m, e.m = e.m, cc.m
+	cc.owner, e.owner = e.owner, cc.owner
+	cc.invoke, e.invoke = e.invoke, cc.invoke
+	cc.picked, e.picked = e.picked, cc.picked
+	cc.skipEnter, e.skipEnter = e.skipEnter, cc.skipEnter
+	cc.argc, e.argc = e.argc, cc.argc
+	cc.inlineIrep, e.inlineIrep = e.inlineIrep, cc.inlineIrep
+	cc.inlineGo, e.inlineGo = e.inlineGo, cc.inlineGo
+}
+
+// siteExt is the extra state of a Class#new, attr_reader/attr_writer, or polymorphic site.
 type siteExt struct {
 	// Class#new (invokeNew): the initialize of class initFor at
 	// initFor.serial, and how to run it
@@ -47,6 +75,11 @@ type siteExt struct {
 
 	// attr_reader/attr_writer: the variable's slot
 	ivc ivCache
+
+	// 4-way PIC: primary entry on callCache + up to 3 secondary entries here.
+	pic     [3]picEntry
+	picLen  uint8
+	picNext uint8
 }
 
 // isSendOp reports whether op can send a method (so gets a call site).
@@ -64,12 +97,42 @@ func isSendOp(op Opcode) bool {
 // lookupAt is FindMethod behind the call-site cache cc (nil for sends that
 // come from Go).
 func (mrb *MrbState) lookupAt(cc *callCache, cls *RClass, mid MrbSym) (Method, *RClass) {
-	if cc != nil && cc.cls == cls && cc.serial == cls.serial && cc.mid == mid {
-		return cc.m, cc.owner
+	if cc != nil {
+		if cc.cls == cls && cc.serial == cls.serial && cc.mid == mid {
+			return cc.m, cc.owner
+		}
+		if cc.ext != nil {
+			for i := uint8(0); i < cc.ext.picLen; i++ {
+				e := &cc.ext.pic[i]
+				if e.cls == cls && e.serial == cls.serial && e.mid == mid {
+					swapPicEntry(cc, e)
+					return cc.m, cc.owner
+				}
+			}
+		}
 	}
 	m, owner := mrb.FindMethod(cls, mid)
 	if cc != nil {
-		*cc = callCache{cls: cls, serial: cls.serial, mid: mid, m: m, owner: owner}
+		ext := cc.ext
+		if cc.cls != nil {
+			if ext == nil {
+				ext = &siteExt{}
+			}
+			var idx uint8
+			if ext.picLen < 3 {
+				idx = ext.picLen
+				ext.picLen++
+			} else {
+				idx = ext.picNext
+				ext.picNext = (ext.picNext + 1) % 3
+			}
+			ext.pic[idx] = picEntry{
+				cls: cc.cls, serial: cc.serial, mid: cc.mid, m: cc.m, owner: cc.owner,
+				invoke: cc.invoke, picked: cc.picked, skipEnter: cc.skipEnter,
+				argc: cc.argc, inlineIrep: cc.inlineIrep, inlineGo: cc.inlineGo,
+			}
+		}
+		*cc = callCache{cls: cls, serial: cls.serial, mid: mid, m: m, owner: owner, ext: ext}
 	}
 	return m, owner
 }

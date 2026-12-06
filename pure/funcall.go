@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 )
@@ -188,7 +189,7 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 			return nilValue, err
 		}
 	}
-	v := mrb.callGo(fn, self)
+	v := mrb.callGoRecover(fn, self)
 	mrb.c.ci = saved
 	if err := mrb.takeError(); err != nil {
 		return nilValue, err
@@ -272,7 +273,7 @@ func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, bl
 	}
 	regs[next] = blkv
 	if p.isGo() {
-		v := mrb.callGo(p.fn, self)
+		v := mrb.callGoRecover(p.fn, self)
 		mrb.c.ci = saved
 		if err := mrb.takeError(); err != nil {
 			return nilValue, err
@@ -286,6 +287,55 @@ func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, bl
 		return nilValue, err
 	}
 	return v, nil
+}
+
+// TryCallGoDirect runs a resolved Go method without pushing a frame, the way
+// a cached bytecode send does (invokeGo): the method reads its positional
+// arguments from args through mrb.fl. It reports ok=false when the method or
+// the method needs the ordinary path. Callers supply positional arguments
+// only, with no block. When ok is true, err carries any Ruby error raised.
+func (mrb *MrbState) TryCallGoDirect(self Value, mid MrbSym, m Method, args []Value) (v Value, err error, ok bool) {
+	if !m.frameless() || !aspecFits(m.Aspec, len(args)) {
+		return nilValue, nil, false
+	}
+	name := mid
+	if m.name != 0 {
+		name = m.name
+	}
+	saved := mrb.fl
+	mrb.fl = framelessCall{c: mrb.c, ci: mrb.c.ci, args: args, mid: name, active: true}
+	v = mrb.callGoRecover(m.Func, self)
+	mrb.fl = saved
+	if e := mrb.takeError(); e != nil {
+		return nilValue, e, true
+	}
+	return v, nil, true
+}
+
+// eqValue performs Ruby == with guarded inline comparisons for the builtin
+// identity, string and plain-Integer definitions (the callers of == that
+// produce the most generic calls: !=, ===, Array#include?). A redefinition
+// replaces the method, misses the guard and dispatches ordinarily.
+func (mrb *MrbState) eqValue(a, b Value) (Value, error) {
+	m, owner := mrb.FindMethod(mrb.ClassOf(a), mrb.sym.eq)
+	switch m.special {
+	case methodObjEqual:
+		// identity, for any receiver whose == still resolves to it
+		return BoolValue(a.Identical(b)), nil
+	case methodStrEq:
+		if a.Type() == MrbTTString && b.Type() == MrbTTString {
+			return BoolValue(bytes.Equal(a.str().b, b.str().b)), nil
+		}
+	case methodNumEqual:
+		if a.IsInt() && b.IsInt() {
+			// plain Integers are immediates: equal exactly when identical
+			return BoolValue(a.Identical(b)), nil
+		}
+	}
+	if v, err, ok := mrb.TryCallGoDirect(a, mrb.sym.eq, m, []Value{b}); ok {
+		return v, err
+	}
+	return mrb.callFoundMethod(a, mrb.sym.eq, m, owner, []Value{b}, nil)
 }
 
 func toString(v any) string { return fmt.Sprint(v) }

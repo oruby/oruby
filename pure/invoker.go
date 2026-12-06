@@ -4,6 +4,8 @@
 
 package pure
 
+import "bytes"
+
 // invoker runs the method a call site has cached, for a receiver whose
 // class matched the cache. It takes the place of vmSendFrom and returns the
 // same loop status.
@@ -20,13 +22,25 @@ type invoker func(mrb *MrbState, cc *callCache, a int, recv Value) int
 // pickInvoker chooses the fast path for a site that just resolved m, or nil
 // to keep the generic path. argc is the instruction's argument count field.
 func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) {
-	if withBlock || cc >= callMaxArgs || !m.Defined() {
+	if cc >= callMaxArgs || !m.Defined() {
 		return nil, false
 	}
-	if m.Vis != VisPublic && kind != sendSelf {
+	if m.Vis != VisPublic && kind != sendSelf && kind != sendCaseEq {
 		return nil, false // the generic path raises (or checks the receiver)
 	}
 	argc := int(cc)
+	if withBlock {
+		switch {
+		case m.Proc != nil && m.Proc.irep != nil:
+			return invokeIrepBlock, enterSkippable(m.Proc, argc)
+		case m.Func != nil:
+			if !aspecFits(m.Aspec, argc) {
+				return nil, false
+			}
+			return invokeGoBlock, false
+		}
+		return nil, false
+	}
 	switch {
 	case m.special == methodClassNew:
 		return invokeNew, false
@@ -104,7 +118,7 @@ func invokeIrep(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		n = 4
 	}
 	c.stackExtend(ci.base, n)
-	if cc.skipEnter {
+	if cc.skipEnter && p.snapshot == nil {
 		if pos := argc + 2; int(ir.Nlocals) > pos {
 			clear(c.stack[ci.base+pos : ci.base+int(ir.Nlocals)])
 		}
@@ -137,6 +151,77 @@ func invokeGo(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	if !ok {
 		return stRaise
 	}
+	c.stackExtend(ci.base, argc+2)
+	res := mrb.callGo(cc.m.Func, recv)
+	if mrb.exc != nil {
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base] = res
+	mrb.cipop()
+	return stNext
+}
+
+// invokeIrepBlock calls a cached bytecode method with a block operand.
+func invokeIrepBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	argc := int(cc.argc)
+	bidx := c.cis[c.ci].base + a + argc + 1
+	bv := c.stack[bidx]
+	var blk *RProc
+	if !bv.IsNil() {
+		if bv.Type() != MrbTTProc {
+			kind := sendNormal
+			if cc.m.Vis != VisPublic {
+				kind = sendSelf
+			}
+			return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), true, nil, cc)
+		}
+		blk = bv.proc()
+	}
+	p := cc.m.Proc
+	ci, ok := mrb.pushFrame(a, cc.owner, p, cc.name(), argc)
+	if !ok {
+		return stRaise
+	}
+	ci.blk = blk
+	ir := p.irep
+	n := int(ir.Nregs)
+	if n < 4 {
+		n = 4
+	}
+	c.stackExtend(ci.base, n)
+	if cc.skipEnter && p.snapshot == nil {
+		if pos := argc + 2; int(ir.Nlocals) > pos {
+			clear(c.stack[ci.base+pos : ci.base+int(ir.Nlocals)])
+		}
+		ci.pc = 1
+	}
+	return stJump
+}
+
+// invokeGoBlock calls a cached Go method with a block operand.
+func invokeGoBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	argc := int(cc.argc)
+	bidx := c.cis[c.ci].base + a + argc + 1
+	bv := c.stack[bidx]
+	var blk *RProc
+	if !bv.IsNil() {
+		if bv.Type() != MrbTTProc {
+			kind := sendNormal
+			if cc.m.Vis != VisPublic {
+				kind = sendSelf
+			}
+			return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), true, nil, cc)
+		}
+		blk = bv.proc()
+	}
+	ci, ok := mrb.pushFrame(a, cc.owner, nil, cc.name(), argc)
+	if !ok {
+		return stRaise
+	}
+	ci.blk = blk
 	c.stackExtend(ci.base, argc+2)
 	res := mrb.callGo(cc.m.Func, recv)
 	if mrb.exc != nil {
@@ -270,6 +355,79 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 	cls := mrb.ClassOf(recv)
 	if site.cls != cls || site.serial != cls.serial {
 		return nilValue, false
+	}
+	switch site.m.special {
+	case methodObjNot:
+		return BoolValue(!recv.Truthy()), true
+	case methodObjNilP:
+		return BoolValue(recv.IsNil()), true
+	case methodObjEqual, methodIdentityEql:
+		return BoolValue(recv.Identical(regs[ra+1])), true
+	case methodObjIsA:
+		kc := regs[ra+1].Class()
+		if kc == nil {
+			mrb.Raise(mrb.typeError, "class or module required")
+			return nilValue, true
+		}
+		return BoolValue(mrb.IsKindOf(recv, kc)), true
+	case methodObjClass:
+		return mrb.ObjClass(recv).Value(), true
+	case methodModEqq:
+		return BoolValue(mrb.IsKindOf(regs[ra+1], recv.class())), true
+	case methodHashAref:
+		if recv.Type() == MrbTTHash {
+			h := recv.hash()
+			// Mixed keys or a default proc can run Ruby. Use the normal
+			// invoker for those calls and look up the key only once.
+			if h.kind != hashMixed && h.defProc == nil {
+				if v, ok := h.get(mrb, regs[ra+1]); ok {
+					return v, true
+				}
+				return h.ifnone, true
+			}
+		}
+	case methodHashKeyP:
+		if recv.Type() == MrbTTHash && recv.hash().kind != hashMixed {
+			_, found := recv.hash().get(mrb, regs[ra+1])
+			return BoolValue(found), true
+		}
+	case methodHashEmptyP:
+		if recv.Type() == MrbTTHash {
+			return BoolValue(recv.hash().nlive == 0), true
+		}
+	case methodStrEmptyP:
+		if recv.Type() == MrbTTString {
+			return BoolValue(len(recv.str().b) == 0), true
+		}
+	case methodStrToS:
+		if cls == mrb.stringClass {
+			return recv, true
+		}
+	case methodStrEq:
+		if recv.Type() == MrbTTString {
+			o := regs[ra+1]
+			return BoolValue(o.Type() == MrbTTString && bytes.Equal(recv.str().b, o.str().b)), true
+		}
+	case methodAryEmptyP:
+		if recv.Type() == MrbTTArray {
+			return BoolValue(len(recv.ary().a) == 0), true
+		}
+	case methodAryAref:
+		if recv.Type() == MrbTTArray && site.argc == 1 && regs[ra+1].IsInt() {
+			a := recv.ary().a
+			idx := int(regs[ra+1].Int())
+			if idx < 0 {
+				idx += len(a)
+			}
+			if idx < 0 || idx >= len(a) {
+				return nilValue, true
+			}
+			return a[idx], true
+		}
+	case methodSymName:
+		if recv.IsSym() {
+			return mrb.fstring(mrb.Name(recv.Sym())), true
+		}
 	}
 	c := mrb.c
 	saved := mrb.fl

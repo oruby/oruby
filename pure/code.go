@@ -81,6 +81,11 @@ const (
 	// state as MRI's fstring table, and skips the send; otherwise it is the
 	// STRING and the send runs.
 	opFString
+	// opMovePair executes two consecutive register copies in order.
+	opMovePair
+	// opMoveSend0 copies the receiver and dispatches the following SEND0.
+	// Branches can still enter the SEND0 directly.
+	opMoveSend0
 	numDecodedOps
 )
 
@@ -165,7 +170,70 @@ func decodeIrep(mrb *MrbState, ir *Irep) *code {
 	fuseCompareJumps(cd)
 	fuseFrozenStrings(mrb, ir, cd)
 	markLazyBlocks(cd)
+	fuseMoves(cd)
+	fuseMoveSends(cd)
+	coalesceReturns(ir, cd)
 	return cd
+}
+
+func coalesceReturns(ir *Irep, cd *code) {
+	entered := enteredInsns(cd)
+	nlocals := uint32(ir.Nlocals)
+	for i := 0; i < len(cd.insns); i++ {
+		d1 := &cd.insns[i]
+		switch d1.op {
+		case opMovePair, opMoveSend0, opMoveAddImm, opMoveArith:
+			i++
+			continue
+		case opMoveCmpImm, opMoveCmpReg:
+			i += 2
+			continue
+		}
+		if d1.op == OpMOVE && d1.ext == 0 && d1.a == uint32(d1.b) {
+			d1.op = OpNOP
+			continue
+		}
+		if i+1 >= len(cd.insns) || d1.ext != 0 || entered[int32(i+1)] {
+			continue
+		}
+		d2 := &cd.insns[i+1]
+		if d2.op != OpRETURN || d2.ext != 0 || d2.a != d1.a || d1.a < nlocals {
+			continue
+		}
+		switch d1.op {
+		case OpMOVE:
+			d1.op = OpRETURN
+			d1.a = uint32(d1.b)
+		case OpLOADNIL:
+			d1.op = OpRETNIL
+		case OpLOADTRUE:
+			d1.op = OpRETTRUE
+		case OpLOADFALSE:
+			d1.op = OpRETFALSE
+		case OpLOADSELF:
+			d1.op = OpRETSELF
+		}
+	}
+}
+
+// fuseMoves retains the second MOVE in the decoded stream so its address
+// can still be used by the interpreter. The fused head skips that dispatch.
+func fuseMoves(cd *code) {
+	for i := 0; i+1 < len(cd.insns); i++ {
+		if cd.insns[i].op == OpMOVE && cd.insns[i+1].op == OpMOVE {
+			cd.insns[i].op = opMovePair
+			i++
+		}
+	}
+}
+
+func fuseMoveSends(cd *code) {
+	for i := 0; i+1 < len(cd.insns); i++ {
+		move, send := &cd.insns[i], &cd.insns[i+1]
+		if move.op == OpMOVE && send.op == OpSEND0 && move.a == send.a {
+			move.op = opMoveSend0
+		}
+	}
 }
 
 // markLazyBlocks sets c=1 on an OP_BLOCK whose proc goes straight into the
