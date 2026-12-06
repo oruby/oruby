@@ -465,7 +465,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
-				if leaf := ci.proc.snapshot; leaf != nil {
+				if leaf := ci.proc.snapshot; leaf != nil && leaf.run != nil {
 					if callProfEnabled {
 						callProfNote("snapshot: " + leaf.name)
 					}

@@ -27,6 +27,13 @@ func init() {
 			b := DumpIrep(m, p.irep, DumpDebugInfo, "")
 			return m.AryNewFromValues(m.StrNewBytes(b), BoolValue(p.env != nil))
 		}, ArgsReq(1))
+		mrb.DefineClassMethodV(snapshot, "dump_type_feedback", func(m *MrbState, _ Value) Value {
+			path := m.GetArgsFirst().String()
+			if err := m.DumpTypeFeedback(path); err != nil {
+				return m.RaiseError(err)
+			}
+			return trueValue
+		}, ArgsReq(1))
 		return nil
 	})
 }
@@ -35,6 +42,8 @@ type snapshotLeaf struct {
 	name  string
 	run   AotFunc
 	chain *snapshotChain
+	spec  SnapshotSpecFunc
+	arity int
 }
 
 // AotSnapshotLeafSupported checks the straight-line subset that can execute
@@ -177,5 +186,43 @@ func (mrb *MrbState) attachSnapshotMethodOnClass(cls *RClass, cref *AotCref, nam
 	m := Method{Func: am.trampoline, Aspec: ArgsAny(), Vis: live.Vis, aot: am, needsFrame: true}
 	mrb.DefineMethodRaw(cls, mid, m)
 	mrb.noteRedefinition(cls, mid)
+	return true, nil
+}
+
+// AotAttachSnapshotSpec attaches a frameless, type-specialized Go body to a live
+// Ruby method's Proc without replacing the Proc. Side-exits fall back to invokeIrep.
+func (mrb *MrbState) AotAttachSnapshotSpec(owner, name string, singleton bool, arity int, captured []byte, fn SnapshotSpecFunc) (bool, error) {
+	cls, _ := resolveSnapshotOwner(mrb, owner)
+	if cls == nil {
+		return false, nil
+	}
+	if singleton {
+		sc, err := mrb.SingletonClass(cls.Value())
+		if err != nil || sc == nil {
+			return false, err
+		}
+		cls = sc
+	}
+	mid := mrb.Intern(name)
+	live, found := mrb.FindMethod(cls, mid)
+	proc := live.Proc
+	if found != cls || (live.Vis != VisPublic && live.Vis != VisPrivate) || live.name != mid ||
+		proc == nil || proc.irep == nil || proc.env != nil || len(proc.refinements) != 0 || fn == nil {
+		return false, nil
+	}
+	image, err := ReadIrep(mrb, captured)
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(DumpIrep(mrb, proc.irep, DumpNoLvar, ""), DumpIrep(mrb, image.Irep, DumpNoLvar, "")) {
+		return false, nil
+	}
+	mrb.AotInit()
+	label := owner + "#" + name
+	if singleton {
+		label = owner + "." + name
+	}
+	proc.snapshot = &snapshotLeaf{name: label, spec: fn, arity: arity}
+	cls.serial++
 	return true, nil
 }

@@ -127,6 +127,19 @@ func invokeIrep(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	return stJump
 }
 
+func invokeSnapshotSpec(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	base := mrb.c.cis[mrb.c.ci].base + a
+	args := mrb.c.stack[base+1 : base+1+int(cc.argc)]
+	if val, ok := cc.m.Proc.snapshot.spec(mrb, recv, args); ok {
+		if mrb.exc != nil {
+			return stRaise
+		}
+		mrb.c.stack[base] = val
+		return stNext
+	}
+	return invokeIrep(mrb, cc, a, recv)
+}
+
 // invokeGo calls a Go method whose argument count the site already checked.
 func invokeGo(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	c := mrb.c

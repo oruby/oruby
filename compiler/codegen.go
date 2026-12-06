@@ -2298,7 +2298,9 @@ type unitEmitter struct {
 	inf                 *unitInfo
 	b                   bytes.Buffer
 	nregs               int
-	litArg              map[int]string  // SEND `<<` instruction index -> its String literal argument (appended without a copy)
+	isERB               bool
+	litArg              map[int]string  // SEND `<<` / `safe_append=` index -> pre-interned literal Value
+	litStr              map[int]string  // SEND `safe_append=` index -> raw Go string literal
 	skipIns             map[int]bool    // instructions folded into litArg
 	targets             map[int]bool    // offsets which may get a label
 	refs                map[string]bool // referenced labels
@@ -2530,6 +2532,7 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		stubs:            make(map[string][]int),
 		fixed:            -1,
 		file:             inf.file,
+		isERB:            strings.HasSuffix(inf.file, ".erb") && inf.kind == kindMethod && g.pure(),
 		mayReadMatchData: unitMayReadMatchData(unit),
 		hasFrame:         inf.file != "" && unitNeedsShadowFrame(unit) && (!g.pure() || g.opts.pureSourceFrames),
 	}
@@ -2547,6 +2550,9 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		e.nregs = e.bidx + 1
 	}
 
+	if e.isERB {
+		e.w("\t_erbRaw, _erbBuf := mrb.AotErbRawBuf(self)\n\t_, _ = _erbRaw, _erbBuf\n")
+	}
 	for idx, ins := range unit.Instructions {
 		if ins.IsJump() && ins.Target >= 0 {
 			e.targets[ins.Target] = true
@@ -3921,7 +3927,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 // copy happens in aotOpConcatLit when the receiver is anything else (it may
 // keep its argument). An argument register is a temporary: nothing reads it
 // after the call.
-func (e *unitEmitter) foldLiteralAppend(idx int, ins Instruction, proto string) bool {
+func (e *unitEmitter) foldLiteralAppend(idx int, ins Instruction, proto, rawStr string) bool {
 	insns := e.u.Instructions
 	j := idx + 1
 	skip := -1
@@ -3959,9 +3965,11 @@ func (e *unitEmitter) foldLiteralAppend(idx int, ins Instruction, proto string) 
 	}
 	if e.litArg == nil {
 		e.litArg = map[int]string{}
+		e.litStr = map[int]string{}
 		e.skipIns = map[int]bool{}
 	}
 	e.litArg[j] = proto
+	e.litStr[j] = rawStr
 	if skip >= 0 {
 		e.skipIns[skip] = true
 	}
@@ -4056,7 +4064,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 				strVal = s
 			}
 		}
-		if e.foldLiteralAppend(idx, ins, g.internStr(strVal)) || e.foldFrozenLiteral(idx, ins, g.internStr(strVal)) {
+		if e.foldLiteralAppend(idx, ins, g.internStr(strVal), strVal) || e.foldFrozenLiteral(idx, ins, g.internStr(strVal)) {
 			break
 		}
 		e.w("\tr[%d] = mrb.AotStrDup(%s)\n", a, g.internStr(strVal))
@@ -4446,6 +4454,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		icIdx := g.icCount
 		g.icCount++
 		e.w("\tif !mrb.AotIVSetFastIC(self, %s, r[%d], &_ic_%d) {\n\t\tmrb.AotOp(oruby.AotOpIVSet, self, r[%d], mrb.NilValue(), %s)\n\t\t%s\n\t}\n", ivSym, a, icIdx, a, ivSym, e.chk(idx))
+		if e.isERB && e.symAt(uint32(ins.B)) == "@output_buffer" {
+			e.w("\t_erbRaw, _erbBuf = mrb.AotErbRawBuf(self)\n")
+		}
 	case OpGETCV:
 		e.w("\tr[%d] = mrb.AotCVGet(cx, self, %s)\n\t%s\n", a, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
 	case OpSETCV:
@@ -4671,7 +4682,7 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 	}
 	list, splat, kw, blkReg := e.callArgs(a, c)
 
-	if proto, ok := e.litArg[idx]; ok && !fcall && !hasBlock && n == 1 && nk == 0 {
+	if proto, ok := e.litArg[idx]; ok && symName == "<<" && !fcall && !hasBlock && n == 1 && nk == 0 {
 		e.w("\tr[%d], err = aotOpConcatLit(mrb, self, r[%d], %s, %s)\n\t%s\n", a, a, proto, e.sym(symName), e.errChk(idx))
 		return
 	}
@@ -4810,6 +4821,14 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 			if g.pure() && !fcall && n == 1 {
 				switch symName {
 				case "safe_append=", "safe_concat":
+					if e.isERB {
+						if rawStr, ok := e.litStr[idx]; ok {
+							lit := e.litArg[idx]
+							e.w("%sif _erbRaw != nil && %s == _erbBuf && !_erbRaw.IsFrozen() {\n%s\t_erbRaw.AppendString(%q)\n%s\tr[%d] = _erbBuf\n%s} else {\n%s\tr[%d], err = mrb.AotErbSafeAppendLit(self, %s, %s, %s, &_ic_%d)\n%s\t_erbRaw, _erbBuf = mrb.AotErbRawBuf(self)\n%s}\n",
+								indent, recv, indent, rawStr, indent, a, indent, indent, a, recv, lit, symVar, icIdx, indent, indent)
+							return
+						}
+					}
 					if lit, ok := e.litArg[idx]; ok {
 						e.w("%sr[%d], err = mrb.AotErbSafeAppendLit(self, %s, %s, %s, &_ic_%d)\n", indent, a, recv, lit, symVar, icIdx)
 					} else {
@@ -4817,6 +4836,11 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 					}
 					return
 				case "append=":
+					if e.isERB {
+						e.w("%sif _erbRaw != nil && %s == _erbBuf && !_erbRaw.IsFrozen() && mrb.AotErbAppendDirect(_erbRaw, %s) {\n%s\tr[%d] = _erbBuf\n%s} else {\n%s\tr[%d], err = mrb.AotErbAppendVal(self, %s, %s, &_ic_%d)\n%s\t_erbRaw, _erbBuf = mrb.AotErbRawBuf(self)\n%s}\n",
+							indent, recv, list[0], indent, a, indent, indent, a, recv, list[0], icIdx, indent, indent)
+						return
+					}
 					e.w("%sr[%d], err = mrb.AotErbAppendVal(self, %s, %s, &_ic_%d)\n", indent, a, recv, list[0], icIdx)
 					return
 				case "safe_expr_append=":

@@ -105,7 +105,11 @@ func generateIbisProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Orub
 			}
 			selectors = append(selectors, profSelectors...)
 		}
-		if err := generateIbisSnapshot(mrb, path, filepath.Join(dir, "main"), selectors); err != nil {
+		tfPath := cfg.Compiler.IbisTypeFeedback
+		if tfPath != "" && !filepath.IsAbs(tfPath) {
+			tfPath = filepath.Join(projectDir, tfPath)
+		}
+		if err := generateIbisSnapshot(mrb, path, tfPath, filepath.Join(dir, "main"), selectors); err != nil {
 			return "", fmt.Errorf("generating Ibis methods from %s: %w", path, err)
 		}
 	}

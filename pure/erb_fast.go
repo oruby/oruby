@@ -520,6 +520,76 @@ func (mrb *MrbState) AotErbSafeAppendLit(self, recv, lit Value, mid MrbSym, ic *
 	return mrb.AotCall1IC(self, recv, mid, mrb.StrNewBytes(lit.str().b).Freeze(), false, ic)
 }
 
+func appendStringSmart(dst []byte, src string) []byte {
+	need := len(dst) + len(src)
+	if need > cap(dst) && len(dst) >= 2048 && need < 16384 {
+		b := make([]byte, need, 16384)
+		copy(b, dst)
+		copy(b[len(dst):], src)
+		return b
+	}
+	return append(dst, src...)
+}
+
+// IsFrozen reports whether the String is frozen.
+func (s *RString) IsFrozen() bool { return s.frozen }
+
+// AppendString appends a Go string directly into s.b.
+func (s *RString) AppendString(str string) {
+	s.b = appendStringSmart(s.b, str)
+}
+
+// AotErbRawBuf resolves self's @output_buffer and its underlying *RString @raw_buffer
+// for hoisted direct-to-Go ERB writes.
+func (mrb *MrbState) AotErbRawBuf(self Value) (*RString, Value) {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	ef.checkString(mrb)
+	if !ef.strConcatOK || ef.outBufCls == nil {
+		return nil, nilValue
+	}
+	b := self.basic()
+	if b == nil || b.iv == nil {
+		return nil, nilValue
+	}
+	outBuf, ok := b.iv.get(mrb.Intern("@output_buffer"))
+	if !ok || outBuf.Type() != MrbTTObject || outBuf.basic().c != ef.outBufCls {
+		return nil, nilValue
+	}
+	raw, ok := erbRawBuffer(mrb, outBuf)
+	if !ok {
+		return nil, nilValue
+	}
+	if len(raw.b) == 0 && cap(raw.b) < 4096 {
+		raw.b = make([]byte, 0, 16384)
+	}
+	return raw, outBuf
+}
+
+// AotErbAppendDirect appends arg directly to a hoisted ERB raw buffer when safe.
+func (mrb *MrbState) AotErbAppendDirect(raw *RString, arg Value) bool {
+	if raw == nil || raw.frozen {
+		return false
+	}
+	if arg.IsNil() {
+		return true
+	}
+	if arg.Type() != MrbTTString {
+		return false
+	}
+	ef := &mrb.erbFast
+	ac := arg.basic().c
+	if ac == ef.safeBufCls && ef.checkSafeBuf(mrb) {
+		raw.b = appendBytesSmart(raw.b, arg.str().b)
+		return true
+	}
+	if ac == mrb.stringClass && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
+		appendHTMLEscaped(&raw.b, arg.str().b)
+		return true
+	}
+	return false
+}
+
 // AotErbAppendVal is the AOT fast path for ActionView::OutputBuffer#append=.
 func (mrb *MrbState) AotErbAppendVal(self, recv, arg Value, ic *AotIC) (Value, error) {
 	ef := &mrb.erbFast

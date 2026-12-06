@@ -52,6 +52,7 @@ type CompilerConfig struct {
 	IbisSnapshotMethods []string `yaml:"ibis_snapshot_methods,omitempty"`
 	IbisSnapshotProfile string   `yaml:"ibis_snapshot_profile,omitempty"`
 	IbisSnapshotTop     int      `yaml:"ibis_snapshot_top,omitempty"`
+	IbisTypeFeedback    string   `yaml:"ibis_type_feedback,omitempty"`
 	IbisDir             string   `yaml:"ibis_dir,omitempty"`
 }
 
@@ -567,7 +568,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	var overrideExtMode, overrideAOTScope, overrideIbisProjections, overrideIbisEvals string
 	var overrideAOTVMFiles []string
 	var overrideGoExts, overrideCExts, overrideRBS, overrideIbisSnapshotMethods []string
-	var overrideIbisSnapshot, overrideIbisSnapshotProfile, overrideIbisDir string
+	var overrideIbisSnapshot, overrideIbisSnapshotProfile, overrideIbisTypeFeedback, overrideIbisDir string
 	var overrideIbisSnapshotTop int
 	var overrideCheckRBS bool
 	var overrideEmbedPublic, hasEmbedPublic bool
@@ -688,6 +689,8 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			overrideIbisSnapshotMethods = append(overrideIbisSnapshotMethods, strings.TrimPrefix(a, "--ibis-snapshot-method="))
 		case strings.HasPrefix(a, "--ibis-snapshot-profile="):
 			overrideIbisSnapshotProfile = strings.TrimPrefix(a, "--ibis-snapshot-profile=")
+		case strings.HasPrefix(a, "--ibis-type-feedback="):
+			overrideIbisTypeFeedback = strings.TrimPrefix(a, "--ibis-type-feedback=")
 		case strings.HasPrefix(a, "--ibis-snapshot-top="):
 			n, err := strconv.Atoi(strings.TrimPrefix(a, "--ibis-snapshot-top="))
 			if err != nil || n <= 0 {
@@ -764,6 +767,9 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideIbisSnapshotProfile != "" {
 		cfg.Compiler.IbisSnapshotProfile = overrideIbisSnapshotProfile
+	}
+	if overrideIbisTypeFeedback != "" {
+		cfg.Compiler.IbisTypeFeedback = overrideIbisTypeFeedback
 	}
 	if overrideIbisSnapshotTop > 0 {
 		cfg.Compiler.IbisSnapshotTop = overrideIbisSnapshotTop

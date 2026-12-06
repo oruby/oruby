@@ -116,7 +116,7 @@ func splitSnapshotSelector(selector string) (owner, name string, singleton, ok b
 	return "", "", false, false
 }
 
-func generateIbisSnapshot(mrb *oruby.MrbState, path, out string, selectors []string) error {
+func generateIbisSnapshot(mrb *oruby.MrbState, path, tfPath, out string, selectors []string) error {
 	in, err := os.Open(path)
 	if err != nil {
 		return err
@@ -128,6 +128,16 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, out string, selectors []str
 	}
 	if snapshot.Version != 1 {
 		return fmt.Errorf("unsupported Ibis snapshot version %d", snapshot.Version)
+	}
+	var tf pure.TypeFeedback
+	if tfPath != "" {
+		data, err := os.ReadFile(tfPath)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &tf); err != nil {
+			return err
+		}
 	}
 	methods := make(map[string]ibisSnapshotMethod)
 	for _, selector := range selectors {
@@ -191,6 +201,14 @@ func generateIbisSnapshot(mrb *oruby.MrbState, path, out string, selectors []str
 		} else if !isSingleton && chain != (pure.AotSnapshotChainSpec{}) && method.Visibility == "public" {
 			code, err = generateSnapshotChain(pkg, chain)
 			install = fmt.Sprintf("return installChain(mrb, %q, %q, direct)", owner, method.Name)
+		} else if specCode, arity, specOK, specErr := compiler.CompileSpecializedSnapshot(pkg, owner, vm, body, tf.Methods[selector]); specErr != nil {
+			return fmt.Errorf("Ibis snapshot: specializing %s: %w", selector, specErr)
+		} else if specOK {
+			code = specCode
+			install = fmt.Sprintf("initSymbols(mrb)\nreturn mrb.AotAttachSnapshotSpec(%q, %q, %v, %d, captured, SpecRun)", owner, method.Name, isSingleton, arity)
+		} else if tfPath != "" {
+			fmt.Fprintf(os.Stderr, "Ibis snapshot: skipping %s (not frameless-specializable)\n", selector)
+			continue
 		} else {
 			comp := compiler.New(compiler.Options{PackageName: pkg, Runtime: compiler.RuntimePure})
 			code, err = comp.CompileBytecode(mrb, body)
