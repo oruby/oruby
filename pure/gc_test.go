@@ -52,3 +52,70 @@ func TestFullGCReclaimsAndPreserves(t *testing.T) {
 		t.Fatalf("closure result = %q, want %q", v.String(), "val-199")
 	}
 }
+
+func TestFullGCTracesRDataReflect(t *testing.T) {
+	type customBox struct {
+		single Value
+		list   []Value
+		m      map[string]Value
+	}
+	mrb := Open()
+	defer mrb.Close()
+
+	ai := mrb.GCArenaSave()
+	cls := mrb.DefineClass("CustomGCBox", mrb.ObjectClass())
+	MrbSetInstanceTT(cls, MrbTTCData)
+
+	s1 := mrb.StrNew("keep-single")
+	s2 := mrb.StrNew("keep-list")
+	s3 := mrb.StrNew("keep-map")
+	box := &customBox{
+		single: s1,
+		list:   []Value{s2},
+		m:      map[string]Value{"k": s3},
+	}
+	obj := mrb.DataWrapInterface(cls, box).Value()
+	mrb.GCRegister(obj)
+
+	for i := 0; i < 200; i++ {
+		_ = mrb.StrNew("trash")
+	}
+	mrb.GCArenaRestore(ai)
+	mrb.FullGC()
+
+	if s1.String() != "keep-single" || s2.String() != "keep-list" || s3.String() != "keep-map" {
+		t.Fatalf("RData children swept: %q %q %q", s1.String(), s2.String(), s3.String())
+	}
+	mrb.GCUnregister(obj)
+}
+
+func TestFullGCPurgesWeakFstrings(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	ai := mrb.GCArenaSave()
+	bin := compile(t, `
+def make_interned
+  ("dyn_" + "abc").-@
+end
+make_interned
+`, false)
+	v, err := mrb.LoadIrepBytes(bin)
+	if err != nil || v.String() != "dyn_abc" {
+		t.Fatalf("initial intern = (%v, %v)", v, err)
+	}
+
+	// Drop all references and sweep: weakFstrings must be purged.
+	mrb.GCArenaRestore(ai)
+	mrb.FullGC()
+
+	// Allocate 500 arrays to reuse freed handle IDs.
+	for i := 0; i < 500; i++ {
+		_ = mrb.AryNew()
+	}
+
+	v2, err := mrb.Funcall(mrb.TopSelf(), "make_interned")
+	if err != nil || v2.Type() != MrbTTString || v2.String() != "dyn_abc" {
+		t.Fatalf("post-GC intern = (%v, type=%v, %v), want dyn_abc", v2, v2.Type(), err)
+	}
+}

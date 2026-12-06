@@ -82,7 +82,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 		if !panicked {
 			return res
 		}
-		if mrb.c.ci < 0 {
+		if startRaise || mrb.c.ci < 0 {
 			return nilValue
 		}
 		startRaise = true
@@ -92,18 +92,16 @@ func (mrb *MrbState) vmExec() (result Value) {
 func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 	c := mrb.c
 	ci := c.cis[c.ci]
-	irep := ci.proc.irep
-	cd := irep.decoded(mrb)
-	// regs is the frame's register window. It is re-derived only when the
-	// frame changes or after an instruction that can run Ruby code (and so
-	// grow and move the stack): see reentrantOps.
-	regs := c.stack[ci.base:]
-	// pc is the current instruction, kept in a local (a register): reading
-	// it back from ci.pc each time would put a store-to-load round trip on
-	// every dispatch. ci.pc is still written (helpers, callees and
-	// unwinding read it); every point that changes the frame or its pc
-	// re-reads pc from ci.pc.
-	pc := ci.pc
+	var irep *Irep
+	var cd *code
+	var regs []Value
+	var pc int
+	if !startRaise {
+		irep = ci.proc.irep
+		cd = irep.decoded(mrb)
+		regs = c.stack[ci.base:]
+		pc = ci.pc
+	}
 	vmArena := len(mrb.gcArena)
 	var st int
 

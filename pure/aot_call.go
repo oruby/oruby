@@ -662,7 +662,10 @@ func (mrb *MrbState) AotEnvRelease(env *AotEnv) {
 	}
 	for _, bp := range env.blocks {
 		if len(c.freeAotBlk) < 4*maxFreePE {
+			pval := bp.p.val
 			*bp = aotBlockProc{}
+			bp.p.val = pval
+			bp.p.tt = MrbTTProc
 			c.freeAotBlk = append(c.freeAotBlk, bp)
 		}
 	}

@@ -5,6 +5,7 @@ package pure
 import (
 	"math"
 	"math/big"
+	"reflect"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -448,6 +449,57 @@ func (mrb *MrbState) FullGC() {
 		for i := range aot.idx {
 			markClass(aot.idx[i].cls)
 		}
+		for i := range aot.consts {
+			e := &aot.consts[i]
+			markVal(e.val)
+			for cr := e.cref; cr != nil; cr = cr.Up {
+				markVal(cr.Class)
+			}
+		}
+	}
+	var reflectSeen map[uintptr]bool
+	var seenIrep map[*Irep]bool
+	var markIrep func(ir *Irep)
+	markIrep = func(ir *Irep) {
+		if ir == nil {
+			return
+		}
+		if seenIrep == nil {
+			seenIrep = make(map[*Irep]bool)
+		}
+		if seenIrep[ir] {
+			return
+		}
+		seenIrep[ir] = true
+		if cd := ir.code; cd != nil {
+			for i := range cd.fstr {
+				markVal(cd.fstr[i].v)
+			}
+			for i := range cd.constc {
+				markVal(cd.constc[i].val)
+				markProc(cd.constc[i].scope)
+			}
+			for i := range cd.sites {
+				s := &cd.sites[i]
+				markClass(s.cls)
+				markClass(s.owner)
+				markProc(s.m.Proc)
+				if s.ext != nil {
+					markClass(s.ext.initFor)
+					markClass(s.ext.initOwner)
+					markProc(s.ext.initM.Proc)
+					for j := uint8(0); j < s.ext.picLen; j++ {
+						pe := &s.ext.pic[j]
+						markClass(pe.cls)
+						markClass(pe.owner)
+						markProc(pe.m.Proc)
+					}
+				}
+			}
+		}
+		for _, sub := range ir.Reps {
+			markIrep(sub)
+		}
 	}
 
 	// Drain gray stack.
@@ -509,39 +561,21 @@ func (mrb *MrbState) FullGC() {
 				for env := p.aot.env; env != nil; env = env.Up {
 					markVals(env.R)
 					markVal(env.Ary)
-				}
-			}
-			if p.irep != nil && p.irep.code != nil {
-				cd := p.irep.code
-				for i := range cd.fstr {
-					markVal(cd.fstr[i].v)
-				}
-				for i := range cd.constc {
-					markVal(cd.constc[i].val)
-					markProc(cd.constc[i].scope)
-				}
-				for i := range cd.sites {
-					s := &cd.sites[i]
-					markClass(s.cls)
-					markClass(s.owner)
-					markProc(s.m.Proc)
-					if s.ext != nil {
-						markClass(s.ext.initFor)
-						markClass(s.ext.initOwner)
-						markProc(s.ext.initM.Proc)
-						for j := uint8(0); j < s.ext.picLen; j++ {
-							pe := &s.ext.pic[j]
-							markClass(pe.cls)
-							markClass(pe.owner)
-							markProc(pe.m.Proc)
+					for _, bp := range env.blocks {
+						if bp != nil {
+							markBasic(&bp.p.RBasic)
 						}
 					}
 				}
 			}
+			markIrep(p.irep)
 		case MrbTTEnv:
 			e := (*REnv)(unsafe.Pointer(b))
 			markVals(e.heap)
 			markClass(e.tc)
+			if e.pe != nil {
+				markBasic(&e.pe.p.RBasic)
+			}
 		case MrbTTRange:
 			r := (*RRange)(unsafe.Pointer(b))
 			markVal(r.beg)
@@ -563,11 +597,30 @@ func (mrb *MrbState) FullGC() {
 			d := (*RData)(unsafe.Pointer(b))
 			if gm, ok := d.Data.(gcMarker); ok {
 				gm.gcMark(markVal)
+			} else if d.Data != nil && typeHasValue(reflect.TypeOf(d.Data)) {
+				if reflectSeen == nil {
+					reflectSeen = make(map[uintptr]bool)
+				}
+				markReflectValue(reflect.ValueOf(d.Data), markVal, reflectSeen)
 			}
 		}
 	}
 
 	mrb.gcGray = gray[:0]
+
+	// Drop weakFstrings entries whose RString was not marked, before sweeping
+	// frees and reuses their handle IDs.
+	for k, wp := range mrb.weakFstrings {
+		s := wp.Value()
+		if s == nil || s.val == 0 {
+			delete(mrb.weakFstrings, k)
+			continue
+		}
+		id := uint32(s.val >> 8)
+		if int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
+			delete(mrb.weakFstrings, k)
+		}
+	}
 
 	// Sweep unmarked slots.
 	for id := uint32(1); id < uint32(n); id++ {
@@ -582,5 +635,144 @@ func (mrb *MrbState) FullGC() {
 		mrb.gcThreshold = thr
 	} else {
 		mrb.gcThreshold = 65536
+	}
+}
+
+var (
+	valueReflectType    = reflect.TypeOf(Value(0))
+	mrbStateReflectType = reflect.TypeOf((*MrbState)(nil))
+	contextReflectType  = reflect.TypeOf((*Context)(nil))
+	irepReflectType     = reflect.TypeOf((*Irep)(nil))
+	rclassReflectType   = reflect.TypeOf((*RClass)(nil))
+	rprocReflectType    = reflect.TypeOf((*RProc)(nil))
+	rbasicReflectType   = reflect.TypeOf((*RBasic)(nil))
+	typeHasValueMu      sync.RWMutex
+	typeHasValueMap     = map[reflect.Type]bool{}
+)
+
+func typeHasValue(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+	typeHasValueMu.RLock()
+	has, ok := typeHasValueMap[t]
+	typeHasValueMu.RUnlock()
+	if ok {
+		return has
+	}
+	seen := make(map[reflect.Type]bool)
+	has = computeTypeHasValue(t, seen)
+	typeHasValueMu.Lock()
+	typeHasValueMap[t] = has
+	typeHasValueMu.Unlock()
+	return has
+}
+
+func computeTypeHasValue(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if t == valueReflectType {
+		return true
+	}
+	if t == mrbStateReflectType || t == contextReflectType || t == irepReflectType ||
+		t == rclassReflectType || t == rprocReflectType || t == rbasicReflectType {
+		return false
+	}
+	switch t.Kind() {
+	case reflect.Interface:
+		return true
+	case reflect.Ptr, reflect.Slice, reflect.Array:
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		return computeTypeHasValue(t.Elem(), seen)
+	case reflect.Map:
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		return computeTypeHasValue(t.Key(), seen) || computeTypeHasValue(t.Elem(), seen)
+	case reflect.Struct:
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		for i := 0; i < t.NumField(); i++ {
+			if computeTypeHasValue(t.Field(i).Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func markReflectValue(rv reflect.Value, mark func(Value), seen map[uintptr]bool) {
+	if !rv.IsValid() {
+		return
+	}
+	t := rv.Type()
+	if t == valueReflectType {
+		mark(Value(rv.Uint()))
+		return
+	}
+	switch t.Kind() {
+	case reflect.Interface:
+		if !rv.IsNil() {
+			el := rv.Elem()
+			if typeHasValue(el.Type()) {
+				markReflectValue(el, mark, seen)
+			}
+		}
+	case reflect.Ptr:
+		if rv.IsNil() {
+			return
+		}
+		ptr := rv.Pointer()
+		if seen[ptr] {
+			return
+		}
+		seen[ptr] = true
+		if typeHasValue(t.Elem()) {
+			markReflectValue(rv.Elem(), mark, seen)
+		}
+	case reflect.Slice, reflect.Array:
+		if t.Kind() == reflect.Slice && rv.IsNil() {
+			return
+		}
+		if !typeHasValue(t.Elem()) {
+			return
+		}
+		n := rv.Len()
+		for i := 0; i < n; i++ {
+			markReflectValue(rv.Index(i), mark, seen)
+		}
+	case reflect.Map:
+		if rv.IsNil() {
+			return
+		}
+		ptr := rv.Pointer()
+		if seen[ptr] {
+			return
+		}
+		seen[ptr] = true
+		hasK, hasV := typeHasValue(t.Key()), typeHasValue(t.Elem())
+		if !hasK && !hasV {
+			return
+		}
+		iter := rv.MapRange()
+		for iter.Next() {
+			if hasK {
+				markReflectValue(iter.Key(), mark, seen)
+			}
+			if hasV {
+				markReflectValue(iter.Value(), mark, seen)
+			}
+		}
+	case reflect.Struct:
+		nf := t.NumField()
+		for i := 0; i < nf; i++ {
+			if typeHasValue(t.Field(i).Type) {
+				markReflectValue(rv.Field(i), mark, seen)
+			}
+		}
 	}
 }
