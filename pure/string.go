@@ -155,7 +155,7 @@ func (mrb *MrbState) StrNewOwned(b []byte) Value {
 func (mrb *MrbState) strValue(b []byte) Value {
 	s := &RString{b: b}
 	s.tt, s.c = MrbTTString, mrb.stringClass
-	return s.Value()
+	return mrb.registerObj(&s.RBasic)
 }
 
 // StrInspect quotes a string as String#inspect does.

@@ -74,6 +74,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 	// unwinding read it); every point that changes the frame or its pc
 	// re-reads pc from ci.pc.
 	pc := ci.pc
+	vmArena := len(mrb.gcArena)
 	var st int
 
 	for {
@@ -93,13 +94,18 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case OpNOP:
 			case OpMOVE:
 				regs[ra] = regs[b]
+			case opMovePair:
+				next := &cd.insns[npc]
+				regs[ra] = regs[b]
+				regs[next.a] = regs[next.b]
+				npc++
 			case OpLOADL:
 				p := &irep.Pool[b]
 				switch p.Type {
 				case PoolInt32, PoolInt64:
-					regs[ra] = IntValue(p.Int)
+					regs[ra] = mrb.IntValue(p.Int)
 				case PoolFloat:
-					regs[ra] = FloatValue(p.Float)
+					regs[ra] = mrb.FloatValue(p.Float)
 				case PoolBigint:
 					regs[ra] = mrb.bigValue(p.BigInt())
 				default:
@@ -275,6 +281,13 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.newExc(mrb.errClass("NoMatchingPatternError", mrb.standardError), "pattern not matched").basic()
 					goto raise
 				}
+			case opMoveSend0:
+				regs[ra] = regs[b]
+				in = &cd.insns[npc]
+				op, b, cc = in.op, in.b, in.c
+				npc++
+				ci.pc = npc
+				fallthrough
 			case OpSEND, OpSEND0, OpSSEND, OpSSEND0:
 				kind := sendNormal
 				if op == OpSSEND || op == OpSSEND0 {
@@ -287,13 +300,14 @@ func (mrb *MrbState) vmExec() (result Value) {
 				if site.inlineGo {
 					if res, hit := mrb.callGoSite(site, regs, ra); hit {
 						if callProfEnabled {
-							mrb.callProfCount(site.cls, irep.Syms[b])
+							mrb.callProfCount(site.cls, site.mid)
 						}
 						if mrb.exc != nil {
 							goto raise
 						}
 						regs = c.stack[ci.base:] // the method may have run Ruby code
 						regs[ra] = res
+						mrb.gcArena = mrb.gcArena[:vmArena]
 						pc = npc
 						continue
 					}
@@ -304,7 +318,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					cls := mrb.ClassOf(regs[ra])
 					if site.cls == cls && site.serial == cls.serial {
 						if callProfEnabled {
-							mrb.callProfCount(cls, irep.Syms[b])
+							mrb.callProfCount(cls, site.mid)
 						}
 						argc := int(site.argc)
 						regs[ra+argc+1] = nilValue // no block
@@ -324,7 +338,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 						}
 						c.stackExtend(base, n)
 						regs = c.stack[base:]
-						if site.skipEnter {
+						if site.skipEnter && p.snapshot == nil {
 							if pos := argc + 2; int(irep.Nlocals) > pos {
 								clear(regs[pos:irep.Nlocals])
 							}
@@ -395,6 +409,22 @@ func (mrb *MrbState) vmExec() (result Value) {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
+				if leaf := ci.proc.snapshot; leaf != nil {
+					if callProfEnabled {
+						callProfNote("snapshot: " + leaf.name)
+					}
+					var args []Value
+					if leaf.chain != nil && leaf.chain.spec.IVar != "" {
+						args = c.stack[ci.base+1 : ci.base+2]
+					}
+					v, err := leaf.run(mrb, c.stack[ci.base], args, nilValue, mrb.AotTopCtx(), nil)
+					if err != nil {
+						mrb.exc = mrb.errExc(err)
+						goto raise
+					}
+					st, result = mrb.vmReturn(c.ci, v)
+					goto status
+				}
 				npc = ci.pc // vmEnter skips the initializers of given optionals
 			case OpKEY_P:
 				kd := regs[enterKwpos(irep)]
@@ -456,6 +486,8 @@ func (mrb *MrbState) vmExec() (result Value) {
 					ci.proc = nil
 					c.ci--
 					mrb.exc = nil
+					mrb.gcArena = mrb.gcArena[:vmArena]
+					mrb.GCProtect(v)
 					return v
 				}
 				// a plain frame (called from bytecode, nothing captured, no
@@ -468,6 +500,10 @@ func (mrb *MrbState) vmExec() (result Value) {
 					c.ci--
 					c.stack[base] = v
 					mrb.exc = nil
+					mrb.gcArena = mrb.gcArena[:vmArena]
+					if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+						mrb.FullGC()
+					}
 					ci = c.cis[c.ci]
 					irep = ci.proc.irep
 					cd = irep.decoded(mrb)
@@ -493,6 +529,10 @@ func (mrb *MrbState) vmExec() (result Value) {
 					c.ci--
 					c.stack[base] = v
 					mrb.exc = nil
+					mrb.gcArena = mrb.gcArena[:vmArena]
+					if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
+						mrb.FullGC()
+					}
 					ci = c.cis[c.ci]
 					irep = ci.proc.irep
 					cd = irep.decoded(mrb)
@@ -523,7 +563,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				regs[ra] = v
 			case OpADD, OpSUB, OpMUL, OpDIV:
 				if x, y := regs[ra], regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(ci.refinementScope()) == 0 {
-					if z, ok := intAddSub(op, int64(x.n), int64(y.n)); ok {
+					if z, ok := intAddSub(op, x.Int(), y.Int()); ok {
 						regs[ra] = IntValue(z)
 						break
 					}
@@ -543,7 +583,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					aop = OpSUB
 				}
 				if x := regs[ra]; x.IsInt() && !mrb.bopRedefined && len(ci.refinementScope()) == 0 {
-					if z, ok := intAddSub(aop, int64(x.n), int64(b)); ok {
+					if z, ok := intAddSub(aop, x.Int(), int64(b)); ok {
 						regs[ra] = IntValue(z)
 						break
 					}
@@ -562,7 +602,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				}
 			case OpEQ, OpLT, OpLE, OpGT, OpGE:
 				if x, y := regs[ra], regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(ci.refinementScope()) == 0 {
-					regs[ra] = BoolValue(intCompare(op, int64(x.n), int64(y.n)))
+					regs[ra] = BoolValue(intCompare(op, x.Int(), y.Int()))
 					break
 				}
 				if v, ok := mrb.vmFastCompare(ci, op, regs[ra], regs[ra+1]); ok {
@@ -576,7 +616,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				var v Value
 				var ok bool
 				if x, y := regs[ra], regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(ci.refinementScope()) == 0 {
-					v, ok = BoolValue(intCompare(cop, int64(x.n), int64(y.n))), true
+					v, ok = BoolValue(intCompare(cop, x.Int(), y.Int())), true
 				} else {
 					v, ok = mrb.vmFastCompare(ci, cop, regs[ra], regs[ra+1])
 				}
@@ -598,7 +638,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				if src.IsInt() && !mrb.bopRedefined && len(ci.refinementScope()) == 0 {
 					li, cj := &cd.insns[pc+1], &cd.insns[pc+2]
 					imm := int64(li.x)
-					r := intCompare(Opcode(cj.c), int64(src.n), imm)
+					r := intCompare(Opcode(cj.c), src.Int(), imm)
 					regs[ra] = BoolValue(r)
 					regs[ra+1] = IntValue(imm)
 					if r == (cj.op == opCmpJmpIf) {
@@ -614,7 +654,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 				x, y := regs[b], regs[cd.insns[pc+1].b]
 				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(ci.refinementScope()) == 0 {
 					cj := &cd.insns[pc+2]
-					r := intCompare(Opcode(cj.c), int64(x.n), int64(y.n))
+					r := intCompare(Opcode(cj.c), x.Int(), y.Int())
 					regs[ra] = BoolValue(r)
 					regs[ra+1] = y
 					if r == (cj.op == opCmpJmpIf) {
@@ -634,7 +674,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					if ai.op == OpSUBI {
 						aop = OpSUB
 					}
-					if z, ok := intAddSub(aop, int64(src.n), int64(ai.b)); ok {
+					if z, ok := intAddSub(aop, src.Int(), int64(ai.b)); ok {
 						regs[ra] = IntValue(z)
 						npc = pc + 2
 						ci.pc = npc
@@ -645,7 +685,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 			case opMoveArith:
 				x, y := regs[ra-1], regs[b]
 				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(ci.refinementScope()) == 0 {
-					if z, ok := intAddSub(cd.insns[pc+1].op, int64(x.n), int64(y.n)); ok {
+					if z, ok := intAddSub(cd.insns[pc+1].op, x.Int(), y.Int()); ok {
 						regs[ra-1] = IntValue(z)
 						regs[ra] = y
 						npc = pc + 2
@@ -660,7 +700,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					if op == opSubILvJmp {
 						aop = OpSUB
 					}
-					if z, ok := intAddSub(aop, int64(x.n), int64(cc)); ok {
+					if z, ok := intAddSub(aop, x.Int(), int64(cc)); ok {
 						regs[ra] = IntValue(z)
 						npc = int(cd.insns[pc+1].x)
 						ci.pc = npc
@@ -921,6 +961,8 @@ func (mrb *MrbState) vmExec() (result Value) {
 			pc = ci.pc
 			continue
 		case stDone:
+			mrb.gcArena = mrb.gcArena[:vmArena]
+			mrb.GCProtect(result)
 			return result
 		case stRaise:
 			goto raise
@@ -933,6 +975,8 @@ func (mrb *MrbState) vmExec() (result Value) {
 			st = mrb.vmUnwindRaise()
 		}
 		if st == stDone {
+			mrb.gcArena = mrb.gcArena[:vmArena]
+			mrb.GCProtect(result)
 			return result
 		}
 		if st == stRaise {

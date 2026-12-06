@@ -7,6 +7,16 @@ type enumeratorData struct {
 	gen  *RProc
 }
 
+func (e *enumeratorData) gcMark(mark func(Value)) {
+	mark(e.obj)
+	for _, a := range e.args {
+		mark(a)
+	}
+	if e.gen != nil {
+		mark(e.gen.Value())
+	}
+}
+
 func (mrb *MrbState) initEnumerator() {
 	enumCls := mrb.DefineClass("Enumerator", mrb.objectClass)
 	mrb.IncludeModule(enumCls, mrb.enumerableModule)

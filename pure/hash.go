@@ -5,7 +5,6 @@ package pure
 
 import (
 	"math"
-	"unsafe"
 )
 
 // RHash is an insertion-ordered Hash (struct RHash). Keys of the core
@@ -80,13 +79,14 @@ type hashKey struct {
 	tt Type
 	n  uint64
 	s  string
-	p  unsafe.Pointer
+	v  Value
 }
 
 func newHash(mrb *MrbState) *RHash {
 	h := &RHash{}
 	h.tt = MrbTTHash
 	h.c = mrb.hashClass
+	mrb.registerObj(&h.RBasic)
 	return h
 }
 
@@ -117,7 +117,7 @@ func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
 func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 	switch kt := k.Type(); kt {
 	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger:
-		return hashKey{tt: kt, n: k.n}, true
+		return hashKey{tt: kt, n: uint64(k)}, true
 	case MrbTTFloat:
 		f := k.Float()
 		if f == 0 {
@@ -134,7 +134,7 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 		ary := k.ary()
 		for _, s := range seen {
 			if s == ary {
-				return hashKey{tt: MrbTTObject, p: k.p}, false
+				return hashKey{tt: MrbTTObject, v: k}, false
 			}
 		}
 		seen = append(seen, ary)
@@ -143,14 +143,14 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 		for _, e := range ary.a {
 			ek, ok := mrb.keyOfSeen(e, seen)
 			if !ok {
-				return hashKey{tt: MrbTTObject, p: k.p}, false
+				return hashKey{tt: MrbTTObject, v: k}, false
 			}
 			sb = append(sb, byte(ek.tt))
 			sb = append(sb, unsafeBytes(ek.n)...)
 			sb = append(sb, ek.s...)
 			sb = append(sb, 0)
-			if ek.p != nil {
-				return hashKey{tt: MrbTTObject, p: k.p}, false
+			if ek.v != 0 {
+				return hashKey{tt: MrbTTObject, v: k}, false
 			}
 		}
 		return hashKey{tt: MrbTTArray, s: string(sb)}, true
@@ -164,10 +164,10 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 		}
 	} else if m.Defined() && (m.rubyCode() || k.Type() == MrbTTHash) && realOwner(owner) != mrb.kernelModule {
 		if v, err := mrb.callFoundMethod(k, mid, m, owner, nil, nil); err == nil && v.IsInt() {
-			return hashKey{tt: MrbTTObject, n: v.n, s: "#"}, false
+			return hashKey{tt: MrbTTObject, n: uint64(v.Int()), s: "#"}, false
 		}
 	}
-	return hashKey{tt: MrbTTObject, p: k.p}, true
+	return hashKey{tt: MrbTTObject, v: k}, true
 }
 
 func (mrb *MrbState) hashDigest(h *RHash) (int64, error) {
@@ -233,7 +233,7 @@ func (mrb *MrbState) hashMemberDigest(v Value) (uint64, error) {
 		}
 		return bits, nil
 	}
-	return result.n, nil
+	return uint64(result.Int()), nil
 }
 
 func unsafeBytes(n uint64) []byte {
@@ -269,7 +269,7 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 // Hash: by its payload.
 func (h *RHash) findNum(k Value) int {
 	if h.ix != nil {
-		if i, ok := h.ix.numIdx[k.n]; ok {
+		if i, ok := h.ix.numIdx[uint64(k)]; ok {
 			return int(i)
 		}
 		return -1
@@ -417,7 +417,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		}
 		i := h.push(k, v)
 		if h.ix != nil {
-			h.ix.numIdx[k.n] = int32(i)
+			h.ix.numIdx[uint64(k)] = int32(i)
 		} else if len(h.ents) > hashScanMax {
 			h.reindex(mrb)
 		}
@@ -506,7 +506,7 @@ func (h *RHash) reindex(mrb *MrbState) {
 		h.ix = &hashIndex{numIdx: make(map[uint64]int32, n)}
 		for i, e := range h.ents {
 			if !e.k.IsUndef() {
-				h.ix.numIdx[e.k.n] = int32(i)
+				h.ix.numIdx[uint64(e.k)] = int32(i)
 			}
 		}
 	case hashStrs:
@@ -554,7 +554,7 @@ func (h *RHash) delete(mrb *MrbState, k Value) (Value, bool) {
 	v := e.v
 	switch {
 	case h.ix != nil && h.ix.numIdx != nil:
-		delete(h.ix.numIdx, e.k.n)
+		delete(h.ix.numIdx, uint64(e.k))
 	case h.ix != nil && h.ix.strIdx != nil:
 		delete(h.ix.strIdx, string(e.k.str().b))
 	}

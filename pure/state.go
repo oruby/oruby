@@ -134,6 +134,7 @@ type MrbState struct {
 	// compiledEvals are the string evals a compiled bundle carries, by
 	// AotEvalKey (AotSetCompiledEvals)
 	compiledEvals map[uint64]AotFunc
+	compiledERB   map[string]AotFunc
 
 	// kwScratch carries unpacked keyword pairs from vmSendFrom to the new
 	// frame (CallInfo.kwbuf)
@@ -141,16 +142,20 @@ type MrbState struct {
 
 	classmap  map[reflect.Type]*RClass
 	autoloads map[*RClass]map[MrbSym]string
+
+	stateID        uint16
+	objs           []*RBasic
+	errToken       *byte
+	gcFree         []uint32
+	gcArena        []uint32
+	gcReg          map[uint32]int
+	gcLive         int
+	gcAllocSinceGC int
+	gcThreshold    int
+	gcDisabled     bool
+	gcMarks        []uint64
+	gcGray         []uint32
 }
-
-// GCDisabled reports whether GC is disabled (Go manages GC in pure runtime).
-func (mrb *MrbState) GCDisabled() bool { return false }
-
-// GCDisable is a no-op in pure runtime (Go manages GC).
-func (mrb *MrbState) GCDisable() bool { return false }
-
-// GCEnable is a no-op in pure runtime (Go manages GC).
-func (mrb *MrbState) GCEnable() bool { return false }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }
 
@@ -186,6 +191,7 @@ func Open() *MrbState {
 		Stderr:      os.Stderr,
 		features:    make(map[string]interface{}),
 	}
+	mrb.initHeap()
 	mrb.rootShape = newRootShape()
 	mrb.sym.intern(mrb.SymbolTable)
 	mrb.constSerial = 1
@@ -208,6 +214,7 @@ func (mrb *MrbState) Close() {
 	mrb.closeThreads()
 	mrb.closeFibers()
 	mrb.c, mrb.rootC = nil, nil
+	mrb.closeHeap()
 }
 
 // TopSelf is the top-level `main` object.

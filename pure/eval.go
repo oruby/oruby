@@ -276,7 +276,7 @@ func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Va
 		line = 1
 	}
 	if fn, ok := mrb.compiledEvals[AotEvalKey(src, filename, line)]; ok {
-		return mrb.runCompiledEval(fn, self, targetClass, upper)
+		return mrb.runCompiledEval(fn, self, targetClass, upper, 0)
 	}
 	comp := mrb.EvalCompiler()
 	if comp == nil {
@@ -284,10 +284,7 @@ func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Va
 	}
 	bin, err := comp.Compile(src, filename, line)
 	if err != nil {
-		return nilValue, &RubyError{
-			mrb: mrb,
-			exc: mrb.newExc(mrb.scriptError, err.Error()).basic(),
-		}
+		return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
 	}
 	lb, err := ReadIrep(mrb.SymbolTable, bin)
 	if err != nil {
@@ -316,6 +313,22 @@ func (mrb *MrbState) evalFromRubyCaller(src, file string, line int, self Value) 
 // string compiled into the program (compiledEvals), or a caller without
 // locals, takes evalStringWithUpper with upper.
 func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value, targetClass *RClass, upper *RProc) (Value, error) {
+	c := mrb.c
+	idx := c.ci
+	if !mrb.frameless() {
+		idx--
+	}
+	if targetClass != nil && len(mrb.compiledERB) != 0 &&
+		(upper == nil || len(upper.refinements) == 0) && (idx < 0 || len(c.cis[idx].refinementScope()) == 0) {
+		if canonical, name, ok := AotNormalizeERB(src, file); ok {
+			if fn := mrb.compiledERB[AotERBKey(canonical, file, line)]; fn != nil {
+				if callProfEnabled {
+					callProfNote("compiled ERB: " + file)
+				}
+				return mrb.runCompiledEval(fn, self, targetClass, upper, mrb.Intern(name))
+			}
+		}
+	}
 	fallback := func() (Value, error) {
 		if targetClass == nil {
 			return mrb.EvalString(src, file, line, self, mrb.objectClass)
@@ -332,11 +345,6 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 	})
 	if !ok {
 		return fallback()
-	}
-	c := mrb.c
-	idx := c.ci
-	if !mrb.frameless() {
-		idx--
 	}
 	for ; idx >= 0; idx-- {
 		ci := c.cis[idx]
@@ -362,9 +370,17 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		if !hasLocal {
 			break
 		}
+		// Method definitions in Action View templates cannot capture the
+		// caller's locals. The compiler verifies the recorded root before
+		// admitting it to the template table.
+		if EvalRecorder != nil && targetClass != nil {
+			if _, _, ok := AotNormalizeERB(src, file); ok {
+				EvalRecorder(src, file, line)
+			}
+		}
 		bin, err := comp.CompileWithLocals(src, file, line, scopes)
 		if err != nil {
-			return nilValue, &RubyError{mrb: mrb, exc: mrb.newExc(mrb.scriptError, err.Error()).basic()}
+			return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
 		}
 		lb, err := ReadIrep(mrb.SymbolTable, bin)
 		if err != nil {
@@ -455,7 +471,7 @@ func (mrb *MrbState) evalInBinding(bd *bindingData, src, file string, line int) 
 			}); ok {
 				bin, err := comp.CompileWithLocals(src, file, line, bd.scopes)
 				if err != nil {
-					return nilValue, &RubyError{mrb: mrb, exc: mrb.newExc(mrb.scriptError, err.Error()).basic()}
+					return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
 				}
 				lb, err := ReadIrep(mrb.SymbolTable, bin)
 				if err != nil {
@@ -502,7 +518,7 @@ func (mrb *MrbState) AotSetCompiledEvals(m map[uint64]AotFunc) {
 // runCompiledEval runs a compiled string eval as the bytecode would run:
 // self, defs into targetClass (public by default), and constants looked up
 // from targetClass and then the lexical scopes of upper.
-func (mrb *MrbState) runCompiledEval(fn AotFunc, self Value, targetClass *RClass, upper *RProc) (Value, error) {
+func (mrb *MrbState) runCompiledEval(fn AotFunc, self Value, targetClass *RClass, upper *RProc, mid MrbSym) (Value, error) {
 	mrb.AotInit()
 	if targetClass == nil {
 		targetClass = mrb.objectClass
@@ -520,7 +536,7 @@ func (mrb *MrbState) runCompiledEval(fn AotFunc, self Value, targetClass *RClass
 		tail.Up = &AotCref{Class: tc.Value()}
 		tail = tail.Up
 	}
-	cx := &AotCtx{Cref: cref, DefTarget: targetClass.Value()}
+	cx := &AotCtx{Cref: cref, DefTarget: targetClass.Value(), Mid: mid}
 	sc := mrb.AotScopePush(targetClass.Value(), false)
 	res, err := fn(mrb, self, nil, nilValue, cx, nil)
 	mrb.AotScopePop(sc)

@@ -7,7 +7,8 @@ import rt "github.com/oruby/oruby/rt"
 // escapeNonASCIICompatible: pure Strings are UTF-8 or binary, both ASCII
 // compatible, so the byte table always applies.
 func escapeNonASCIICompatible(*rt.MrbState, rt.Value) (rt.Value, bool, error) {
-	return rt.Value{}, false, nil
+	var zero rt.Value
+	return zero, false, nil
 }
 
 // copyEncoding gives dst the encoding of src (a new String is UTF-8).

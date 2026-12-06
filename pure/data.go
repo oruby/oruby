@@ -31,6 +31,7 @@ func MrbSetInstanceTT(c *RClass, tt Type) { c.instTT = tt }
 func (mrb *MrbState) DataWrapInterface(c *RClass, data any) *RData {
 	d := &RData{Data: data}
 	d.tt, d.c = MrbTTCData, c
+	mrb.registerObj(&d.RBasic)
 	return d
 }
 

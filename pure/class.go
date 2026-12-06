@@ -44,17 +44,37 @@ type Method struct {
 
 // Method.special values.
 const (
-	methodPlain         uint8 = iota
-	methodClassNew            // Class#new
-	methodAttrReader          // attr_reader: returns @attr
-	methodAttrWriter          // attr_writer: sets @attr
-	methodAryPush             // Array#<< (compiled code appends directly: aot_call.go)
-	methodStrUminus           // String#-@ (a frozen literal is cached per site: opFString)
-	methodInitCopyNop         // a built-in initialize_copy: nothing left for dup (objDup) to do
-	methodConstAddedNop       // Module#const_added: no hook to call (constAdded)
-	methodIdentityEql         // Kernel#eql? compares object identity
-	methodHashEql             // Hash#eql? compares entries
-	methodHashDigest          // Hash#hash hashes entries
+	methodPlain               uint8 = iota
+	methodClassNew                  // Class#new
+	methodAttrReader                // attr_reader: returns @attr
+	methodAttrWriter                // attr_writer: sets @attr
+	methodAryPush                   // Array#<< (compiled code appends directly: aot_call.go)
+	methodStrUminus                 // String#-@ (a frozen literal is cached per site: opFString)
+	methodInitCopyNop               // a built-in initialize_copy: nothing left for dup (objDup) to do
+	methodConstAddedNop             // Module#const_added: no hook to call (constAdded)
+	methodIdentityEql               // Kernel#eql? compares object identity
+	methodHashEql                   // Hash#eql? compares entries
+	methodHashDigest                // Hash#hash hashes entries
+	methodBuiltinCmp                // Integer/Float/String/Symbol#<=> (sorts compare inline: cmp_fast.go)
+	methodObjNot                    // BasicObject#!
+	methodObjNilP                   // Kernel#nil?
+	methodRespondMissingFalse       // Kernel#respond_to_missing? returns false
+	methodObjEqual                  // BasicObject#==, #equal?, Module#==
+	methodObjIsA                    // Kernel#is_a?, #kind_of?
+	methodObjClass                  // Kernel#class
+	methodModEqq                    // Module#===
+	methodHashAref                  // Hash#[]
+	methodHashKeyP                  // Hash#key?
+	methodHashEmptyP                // Hash#empty?
+	methodStrEmptyP                 // String#empty?
+	methodStrToS                    // String#to_s, #to_str
+	methodStrBytesize               // String#bytesize
+	methodStrForceEncoding          // String#force_encoding
+	methodStrEq                     // String#==
+	methodNumEqual                  // Integer#==, Float#==
+	methodAryEmptyP                 // Array#empty?
+	methodAryAref                   // Array#[]
+	methodSymName                   // Symbol#name, #id2name
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -64,7 +84,10 @@ func (m Method) frameless() bool {
 		return false
 	}
 	switch m.special {
-	case methodPlain, methodAryPush, methodStrUminus, methodIdentityEql, methodHashEql, methodHashDigest:
+	case methodPlain, methodAryPush, methodStrUminus, methodIdentityEql, methodHashEql, methodHashDigest, methodBuiltinCmp,
+		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
+		methodHashAref, methodHashKeyP, methodHashEmptyP, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
+		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName:
 		return true
 	}
 	return false
@@ -156,6 +179,7 @@ func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
 		c.instTT = super.instTT
 		super.addDependent(c)
 	}
+	mrb.registerObj(&c.RBasic)
 	return c
 }
 
@@ -198,7 +222,7 @@ func (mrb *MrbState) methodsChanged(c *RClass) {
 // creating it (prepare_singleton_class). A class's singleton class inherits
 // from its superclass's singleton class, so class methods are inherited.
 func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
-	if o.c != nil && o.c.tt == MrbTTSClass && o.c.attached.p == unsafePointer(o) {
+	if o.c != nil && o.c.tt == MrbTTSClass && o.c.attached == o.val {
 		return o.c
 	}
 	var super *RClass
@@ -252,26 +276,35 @@ func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
 
 // ClassOf returns the class used for method lookup on v (mrb_class).
 func (mrb *MrbState) ClassOf(v Value) *RClass {
-	if v.p == nil {
-		return mrb.nilClass
-	}
-	b := (*RBasic)(v.p)
-	if b.c != nil {
-		return b.c
-	}
-	switch b.tt {
-	case MrbTTFalse:
-		return mrb.falseClass
-	case MrbTTTrue:
-		return mrb.trueClass
-	case MrbTTSymbol:
-		return mrb.symbolClass
-	case MrbTTInteger:
+	if v&1 != 0 {
 		return mrb.integerClass
-	case MrbTTFloat:
+	}
+	if v&7 == 0 {
+		if v == 0 {
+			return mrb.nilClass
+		}
+		b := v.objBasic()
+		if b.c != nil {
+			return b.c
+		}
+		if b.tt == MrbTTFloat {
+			return mrb.floatClass
+		}
+		return mrb.objectClass
+	}
+	if v&3 == 2 {
 		return mrb.floatClass
 	}
-	return mrb.objectClass
+	if v&0xff == symTag {
+		return mrb.symbolClass
+	}
+	switch v {
+	case falseValue:
+		return mrb.falseClass
+	case trueValue:
+		return mrb.trueClass
+	}
+	return mrb.floatClass
 }
 
 // ObjClass returns v's real class, skipping singleton and include classes

@@ -39,16 +39,16 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 	}
 	switch {
 	case x.IsInt() && y.IsInt():
-		a, b := int64(x.n), int64(y.n)
+		a, b := x.Int(), y.Int()
 		switch op {
 		case OpADD:
 			z := a + b
-			if (z > a) == (b > 0) {
+			if fitsFixnum(z) {
 				return IntValue(z), true
 			}
 		case OpSUB:
 			z := a - b
-			if (z < a) == (b > 0) {
+			if fitsFixnum(z) {
 				return IntValue(z), true
 			}
 		case OpMUL:
@@ -56,7 +56,7 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 				return IntValue(0), true
 			}
 			z := a * b
-			if z/b == a && !(a == -1 && b == math.MinInt64) && !(b == -1 && a == math.MinInt64) {
+			if z/b == a && fitsFixnum(z) {
 				return IntValue(z), true
 			}
 		case OpDIV:
@@ -64,10 +64,10 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 				mrb.exc = mrb.newExc(mrb.zeroDivError, "divided by 0").basic()
 				return nilValue, true
 			}
-			if a == math.MinInt64 && b == -1 {
-				break
+			q := floorDiv(a, b)
+			if fitsFixnum(q) {
+				return IntValue(q), true
 			}
-			return IntValue(floorDiv(a, b)), true
 		}
 		// overflow: go through bigint
 		r := mrb.bigArith(op, big.NewInt(a), big.NewInt(b))
@@ -76,13 +76,13 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 		a, b := x.Float(), y.Float()
 		switch op {
 		case OpADD:
-			return FloatValue(a + b), true
+			return mrb.FloatValue(a + b), true
 		case OpSUB:
-			return FloatValue(a - b), true
+			return mrb.FloatValue(a - b), true
 		case OpMUL:
-			return FloatValue(a * b), true
+			return mrb.FloatValue(a * b), true
 		case OpDIV:
-			return FloatValue(a / b), true
+			return mrb.FloatValue(a / b), true
 		}
 	case op == OpADD && x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().c == mrb.stringClass:
 		xs, ys := x.str().b, y.str().b
@@ -116,7 +116,7 @@ func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 	}
 	var r bool
 	if x.IsInt() && y.IsInt() {
-		a, b := int64(x.n), int64(y.n)
+		a, b := x.Int(), y.Int()
 		switch op {
 		case OpEQ:
 			r = a == b
@@ -162,7 +162,7 @@ func (mrb *MrbState) fastAref(recv, idx Value) (Value, bool) {
 		if recv.ary().c != mrb.arrayClass || !idx.IsInt() {
 			return nilValue, false
 		}
-		return aryEntry(recv.ary().a, int(int64(idx.n))), true
+		return aryEntry(recv.ary().a, int(idx.Int())), true
 	case MrbTTHash:
 		if recv.hash().c != mrb.hashClass {
 			return nilValue, false
@@ -189,7 +189,7 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 		if recv.ary().c != mrb.arrayClass || !idx.IsInt() || recv.basic().frozen {
 			return false
 		}
-		i := int(int64(idx.n))
+		i := int(idx.Int())
 		if i < 0 {
 			i += len(recv.ary().a)
 			if i < 0 {
@@ -213,11 +213,11 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 func intAddSub(op Opcode, a, b int64) (int64, bool) {
 	if op == OpADD {
 		z := a + b
-		return z, (z > a) == (b > 0) || b == 0
+		return z, fitsFixnum(z)
 	}
 	if op == OpSUB {
 		z := a - b
-		return z, (z < a) == (b > 0) || b == 0
+		return z, fitsFixnum(z)
 	}
 	return 0, false
 }

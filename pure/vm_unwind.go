@@ -95,6 +95,7 @@ func (mrb *MrbState) newBreak(tag, ciIndex int, val Value) *RBasic {
 	}
 	b := &RBreak{tag: tag, ciIndex: ciIndex, val: val}
 	b.tt = MrbTTBreak
+	mrb.registerObj(&b.RBasic)
 	return &b.RBasic
 }
 

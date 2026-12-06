@@ -109,6 +109,8 @@ type AotSig struct {
 	// Direct: no break and no non-local return, so proc.call may run it from Go
 	Direct       bool
 	KeywordPairs bool // the generated prologue can consume literal keyword pairs
+	File         string
+	Line         int
 }
 
 // AotScope is the method definition scope saved by AotScopePush.
@@ -132,6 +134,8 @@ type aotMethod struct {
 	// for Method#parameters; sigKnown when it was given
 	params       string
 	sigKnown     bool
+	file         string
+	line         int
 	fn           AotFunc
 	fn0          AotFunc0
 	fn1          AotFunc1
@@ -147,12 +151,14 @@ type aotMethod struct {
 
 // aotBlock is the state of a compiled block Proc (RProc.aot).
 type aotBlock struct {
-	fn     AotFunc
-	self   Value
-	cx     *AotCtx
-	env    *AotEnv
-	direct bool // proc.call may run fn from Go: a lambda of required parameters only
-	req    int
+	fn       AotFunc
+	self     Value
+	cx       *AotCtx
+	env      *AotEnv
+	direct   bool // proc.call may run fn from Go: a lambda of required parameters only
+	pairArgs bool // exactly two required positional parameters
+	sigKnown bool
+	aspec    MrbAspec
 }
 
 // aotSlot is a compiled method a typed fast path relies on (AotCompiledMethodOK):
@@ -360,6 +366,7 @@ func (mrb *MrbState) aotUnwind(cls *RClass, val Value, tag unsafe.Pointer, idx i
 	e := &aotUnwind{tag: tag, idx: idx, val: val}
 	e.tt, e.c = MrbTTException, cls
 	e.mesg = mrb.StrNew("unexpected break or return")
+	mrb.registerObj(&e.RBasic)
 	mrb.exc = &e.RBasic
 	return mrb.AotErr()
 }
@@ -567,6 +574,7 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 		aspec = ArgsAny()
 	}
 	am.params, am.sigKnown = sig.Params, sig.Known
+	am.file, am.line = sig.File, sig.Line
 	vis := VisPublic
 	if !mrb.aot.defPublic {
 		if mrb.aot.scopePrivate && cls == mrb.objectClass {
@@ -764,17 +772,8 @@ func (mrb *MrbState) AotFrameLine(fp int, line int32) {}
 // AotFramePop pops shadow frames back to fp.
 func (mrb *MrbState) AotFramePop(fp int) {}
 
-// GCArenaSave returns the GC arena index (Go's collector has no arena).
-func (mrb *MrbState) GCArenaSave() int32 { return 0 }
-
-// GCArenaRestore restores the GC arena index.
-func (mrb *MrbState) GCArenaRestore(int32) {}
-
-// GCRegister keeps v alive (Go's collector already does).
-func (mrb *MrbState) GCRegister(v Value) {}
-
-// AotProtect keeps v alive in the GC arena (nothing to do).
-func (mrb *MrbState) AotProtect(v Value) {}
+// AotProtect keeps v alive in the GC arena.
+func (mrb *MrbState) AotProtect(v Value) { mrb.GCProtect(v) }
 
 // AotKeep keeps v alive across a loop back edge (nothing to do).
 func (mrb *MrbState) AotKeep(v Value) {}

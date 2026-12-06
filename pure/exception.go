@@ -29,8 +29,20 @@ func (mrb *MrbState) makeSysStackError() *RClass {
 // RubyError is a Ruby exception (or a non-local exit in flight) seen from
 // Go: what Funcall, Yield, Load and the like return when Ruby code raised.
 type RubyError struct {
-	mrb *MrbState
-	exc *RBasic
+	mrb   *MrbState
+	exc   *RBasic
+	token *byte
+}
+
+func (mrb *MrbState) rubyError(exc *RBasic) *RubyError {
+	if mrb != nil && mrb.errToken == nil {
+		mrb.errToken = new(byte)
+	}
+	var tok *byte
+	if mrb != nil {
+		tok = mrb.errToken
+	}
+	return &RubyError{mrb: mrb, exc: exc, token: tok}
 }
 
 // Exception returns the exception object.
@@ -54,7 +66,7 @@ func (mrb *MrbState) newExc(c *RClass, msg string) Value {
 	e := &RException{}
 	e.tt, e.c = MrbTTException, c
 	e.mesg = mrb.StrNew(msg)
-	return e.Value()
+	return mrb.registerObj(&e.RBasic)
 }
 
 // ExcNew makes an exception object without raising it.
@@ -81,7 +93,7 @@ func (mrb *MrbState) errorf(c *RClass, format string, args ...any) error {
 	if len(args) > 0 {
 		msg = fmt.Sprintf(format, args...)
 	}
-	return &RubyError{mrb: mrb, exc: mrb.newExc(c, msg).basic()}
+	return mrb.rubyError(mrb.newExc(c, msg).basic())
 }
 
 // Errorf is errorf for Go code building on the package.
@@ -182,7 +194,7 @@ func (mrb *MrbState) Err() error {
 	if mrb.exc == nil {
 		return nil
 	}
-	return &RubyError{mrb: mrb, exc: mrb.exc}
+	return mrb.rubyError(mrb.exc)
 }
 
 func (mrb *MrbState) RaiseObj(obj Value) Value {
@@ -302,7 +314,7 @@ func (mrb *MrbState) takeError() error {
 	if mrb.exc == nil {
 		return nil
 	}
-	e := &RubyError{mrb: mrb, exc: mrb.exc}
+	e := mrb.rubyError(mrb.exc)
 	mrb.exc = nil
 	return e
 }
@@ -333,33 +345,19 @@ func (mrb *MrbState) argnumErrorRange(given, lo, hi int) error {
 
 // backtraceOf builds a backtrace of the current frames, innermost first.
 func (mrb *MrbState) backtrace() []string {
-	c := mrb.c
 	var lines []string
-	for i := c.ci; i >= 0; i-- {
-		ci := c.cis[i]
-		if ci.proc == nil || ci.proc.irep == nil {
-			continue
-		}
-		ir := ci.proc.irep
-		pc := ci.pc - 1
-		if ir.code != nil {
-			pc = ir.code.byteAddr(pc) // instruction index -> byte offset
-		}
-		if pc < 0 {
-			pc = 0
-		}
-		file := ir.Filename(pc)
-		line := ir.Line(pc)
+	mrb.walkSourceFrames(mrb.c.ci, func(f rubySourceFrame) bool {
 		var sb strings.Builder
-		if file == "" {
-			file = "-"
+		if f.file == "" {
+			f.file = "-"
 		}
-		fmt.Fprintf(&sb, "%s:%d", file, line)
-		if ci.mid != 0 {
-			fmt.Fprintf(&sb, ":in '%s'", mrb.Name(ci.mid))
+		fmt.Fprintf(&sb, "%s:%d", f.file, f.line)
+		if f.label != "" {
+			fmt.Fprintf(&sb, ":in '%s'", f.label)
 		}
 		lines = append(lines, sb.String())
-	}
+		return true
+	})
 	return lines
 }
 

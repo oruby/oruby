@@ -28,7 +28,7 @@ func (mrb *MrbState) initCore() {
 
 	top := &RObject{}
 	top.tt, top.c = MrbTTObject, obj
-	mrb.topSelf = top.Value()
+	mrb.topSelf = mrb.registerObj(&top.RBasic)
 
 	mrb.nilClass = mrb.DefineClass("NilClass", nil)
 	mrb.trueClass = mrb.DefineClass("TrueClass", nil)
@@ -127,15 +127,24 @@ func (mrb *MrbState) initCore() {
 	mrb.bopRedefined = false
 }
 
+type weakEntry struct{ k, v Value }
+
+type weakMap struct {
+	m map[int64]weakEntry
+}
+
+func (w *weakMap) gcMark(mark func(Value)) {
+	for _, e := range w.m {
+		mark(e.k)
+		mark(e.v)
+	}
+}
+
 func (mrb *MrbState) initObjectSpace() {
 	osMod := mrb.DefineModule("ObjectSpace")
 	osMod.DefineClassMethodV("define_finalizer", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsAny())
 	osMod.DefineClassMethodV("undefine_finalizer", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsReq(1))
 
-	type weakEntry struct{ k, v Value }
-	type weakMap struct {
-		m map[int64]weakEntry
-	}
 	getWM := func(self Value) *weakMap {
 		w, _ := mrb.DataGetInterface(self).(*weakMap)
 		if w == nil {
@@ -218,11 +227,12 @@ func (mrb *MrbState) initObjectSpace() {
 func (mrb *MrbState) initGC() {
 	gc := mrb.DefineModule("GC")
 	gc.DefineClassMethodV("start", func(mrb *MrbState, _ Value) Value {
+		mrb.FullGC()
 		runtime.GC()
 		return nilValue
 	}, ArgsAny())
-	gc.DefineClassMethodV("enable", func(mrb *MrbState, _ Value) Value { return falseValue }, ArgsNone())
-	gc.DefineClassMethodV("disable", func(mrb *MrbState, _ Value) Value { return falseValue }, ArgsNone())
+	gc.DefineClassMethodV("enable", func(mrb *MrbState, _ Value) Value { return BoolValue(mrb.GCEnable()) }, ArgsNone())
+	gc.DefineClassMethodV("disable", func(mrb *MrbState, _ Value) Value { return BoolValue(mrb.GCDisable()) }, ArgsNone())
 	gc.DefineClassMethodV("compact", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsNone())
 	gc.DefineClassMethodV("count", func(mrb *MrbState, _ Value) Value {
 		var ms runtime.MemStats

@@ -23,7 +23,7 @@ func (mrb *MrbState) initArray() {
 			RBasic: RBasic{tt: MrbTTArray, c: cls},
 			a:      append([]Value(nil), args...),
 		}
-		return a.Value()
+		return mrb.registerObj(&a.RBasic)
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "compact", func(mrb *MrbState, self Value) Value {
 		var out []Value
@@ -223,8 +223,8 @@ func (mrb *MrbState) initArray() {
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.ary().a))) }
 	mrb.DefineMethodV(ac, "size", size, ArgsNone())
 	mrb.DefineMethodV(ac, "length", size, ArgsNone())
-	mrb.DefineMethodV(ac, "empty?", func(mrb *MrbState, self Value) Value { return BoolValue(len(self.ary().a) == 0) }, ArgsNone())
-	mrb.DefineMethodV(ac, "[]", aryAref, ArgsArg(1, 1))
+	mrb.DefineMethodRaw(ac, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(len(self.ary().a) == 0) }, Aspec: ArgsNone(), special: methodAryEmptyP})
+	mrb.DefineMethodRaw(ac, mrb.sym.aref, Method{Func: aryAref, Aspec: ArgsArg(1, 1), special: methodAryAref})
 	mrb.DefineMethodV(ac, "[]=", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		if len(a) != 2 || !a[0].IsInt() {
@@ -736,7 +736,7 @@ func (mrb *MrbState) initArray() {
 			return falseValue
 		}
 		for i := range x {
-			v, err := mrb.Funcall(x[i], "==", y[i])
+			v, err := mrb.eqValue(x[i], y[i])
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -789,7 +789,7 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "include?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		for _, e := range self.ary().a {
-			v, err := mrb.Funcall(e, "==", o)
+			v, err := mrb.eqValue(e, o)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -1000,7 +1000,7 @@ func (mrb *MrbState) initArray() {
 				item = mrb.aryValue(ea)
 			}
 			if len(args) > 0 {
-				eq, err := mrb.Funcall(item, "==", args[0])
+				eq, err := mrb.eqValue(item, args[0])
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -1058,21 +1058,31 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(err)
 		}
 		var sortErr error
-		sort.SliceStable(pairs, func(i, j int) bool {
-			if sortErr != nil {
-				return false
-			}
-			cmp, err := mrb.Funcall(pairs[i].key, "<=>", pairs[j].key)
-			if err != nil {
-				sortErr = err
-				return false
-			}
-			if cmp.IsNil() {
-				sortErr = mrb.errorf(mrb.argumentError, "comparison failed")
-				return false
-			}
-			return cmp.Int() < 0
-		})
+		keys := make([]Value, len(pairs))
+		for i := range pairs {
+			keys[i] = pairs[i].key
+		}
+		if kind := mrb.cmpKind(keys); kind != cmpNone {
+			sort.SliceStable(pairs, func(i, j int) bool {
+				return mrb.cmpTyped(kind, pairs[i].key, pairs[j].key) < 0
+			})
+		} else {
+			sort.SliceStable(pairs, func(i, j int) bool {
+				if sortErr != nil {
+					return false
+				}
+				cmp, err := mrb.Funcall(pairs[i].key, "<=>", pairs[j].key)
+				if err != nil {
+					sortErr = err
+					return false
+				}
+				if cmp.IsNil() {
+					sortErr = mrb.errorf(mrb.argumentError, "comparison failed")
+					return false
+				}
+				return cmp.Int() < 0
+			})
+		}
 		if sortErr != nil {
 			return mrb.RaiseError(sortErr)
 		}
@@ -1322,7 +1332,7 @@ func (mrb *MrbState) initArray() {
 		for _, v := range ary.a {
 			eq := v.Identical(target)
 			if !eq {
-				res, err := mrb.Funcall(v, "==", target)
+				res, err := mrb.eqValue(v, target)
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -1455,6 +1465,9 @@ func (mrb *MrbState) initArray() {
 }
 
 func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
+	if blk.IsNil() && mrb.sortTyped(out) {
+		return nil
+	}
 	var ferr error
 	sort.SliceStable(out, func(i, j int) bool {
 		if ferr != nil {
@@ -1489,7 +1502,7 @@ func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
 			if a[i].Identical(target) {
 				return IntValue(int64(i))
 			}
-			r, err := mrb.Funcall(a[i], "==", target)
+			r, err := mrb.eqValue(a[i], target)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}

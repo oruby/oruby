@@ -50,15 +50,12 @@ func (mrb *MrbState) initNumeric() {
 		mrb.DefineMethodV(ic, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
 		mrb.DefineMethodV(fc, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
 	}
-	for _, op := range []Opcode{OpEQ, OpLT, OpLE, OpGT, OpGE} {
+	for _, op := range []Opcode{OpLT, OpLE, OpGT, OpGE} {
 		op := op
 		f := func(mrb *MrbState, self Value) Value {
 			o := mrb.GetArgsFirst()
 			if v, ok := mrb.numCompare(op, self, o); ok {
 				return v
-			}
-			if op == OpEQ {
-				return falseValue
 			}
 			return mrb.Raisef(mrb.argumentError, "comparison of %s with %s failed",
 				mrb.ClassName(mrb.ObjClass(self)), mrb.inspectString(o))
@@ -66,6 +63,18 @@ func (mrb *MrbState) initNumeric() {
 		mrb.DefineMethodV(ic, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
 		mrb.DefineMethodV(fc, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
 	}
+	// == gets its own special so call sites (eqValue) can inline the builtin
+	// comparison for plain Integers, whose Values are equal exactly when
+	// identical; redefinitions replace the method and miss the guard.
+	numEq := func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if v, ok := mrb.numCompare(OpEQ, self, o); ok {
+			return v
+		}
+		return falseValue
+	}
+	mrb.DefineMethodRaw(ic, mrb.sym.eq, Method{Func: numEq, Aspec: ArgsReq(1), special: methodNumEqual})
+	mrb.DefineMethodRaw(fc, mrb.sym.eq, Method{Func: numEq, Aspec: ArgsReq(1), special: methodNumEqual})
 	cmp := func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		lt, ok1 := mrb.numCompare(OpLT, self, o)
@@ -84,7 +93,7 @@ func (mrb *MrbState) initNumeric() {
 		}
 		return IntValue(1)
 	}
-	mrb.DefineMethodV(ic, "<=>", cmp, ArgsReq(1))
+	mrb.DefineMethodRaw(ic, mrb.Intern("<=>"), Method{Func: cmp, Aspec: ArgsReq(1), special: methodBuiltinCmp})
 	mrb.DefineMethodV(ic, "div", intDiv, ArgsReq(1))
 	// Integer#size: the machine word for one that fits it, else the bytes
 	// its magnitude needs (MRI 4.1: (2**64).size == 9)
@@ -101,7 +110,7 @@ func (mrb *MrbState) initNumeric() {
 		}
 		return IntValue(8)
 	}, ArgsNone())
-	mrb.DefineMethodV(fc, "<=>", cmp, ArgsReq(1))
+	mrb.DefineMethodRaw(fc, mrb.Intern("<=>"), Method{Func: cmp, Aspec: ArgsReq(1), special: methodBuiltinCmp})
 	mrb.DefineMethodV(ic, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if !o.IsInt() && o.Type() != MrbTTBigInt {
@@ -387,7 +396,7 @@ func intDivmod(mrb *MrbState, self Value) Value {
 	default:
 		return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
 	}
-	if self.IsInt() && y.IsInt() && !(self.Int() == math.MinInt64 && y.Int() == -1) {
+	if self.IsInt() && y.IsInt() && !(self.Int() == fixnumMin && y.Int() == -1) {
 		a, b := self.Int(), y.Int()
 		if b == 0 {
 			return mrb.Raise(mrb.zeroDivError, "divided by 0")
@@ -604,8 +613,8 @@ func intDiv(mrb *MrbState, self Value) Value {
 		}
 		if self.IsInt() {
 			a := self.Int()
-			if a == math.MinInt64 && b == -1 {
-				return mrb.bigValue(new(big.Int).Neg(big.NewInt(math.MinInt64)))
+			if a == fixnumMin && b == -1 {
+				return mrb.bigValue(new(big.Int).Neg(big.NewInt(fixnumMin)))
 			}
 			return IntValue(floorDiv(a, b))
 		}

@@ -1,0 +1,580 @@
+// Per-state object handle table and mark-and-sweep GC for 8-byte Values.
+
+package pure
+
+import (
+	"math"
+	"math/big"
+	"runtime"
+	"sync"
+	"unsafe"
+)
+
+const maxStates = 4096
+
+var (
+	stateObjs [maxStates][]*RBasic
+	stateMu   sync.Mutex
+	stateFree []uint16
+	stateNext uint16 = 1
+
+	globalMu     sync.Mutex
+	globalObjs   = []*RBasic{nil} // id 0 unused
+	globalFloats map[uint64]Value
+	globalBigs   map[int64]Value
+)
+
+func globalObj(id uint32) *RBasic {
+	globalMu.Lock()
+	b := globalObjs[id]
+	globalMu.Unlock()
+	return b
+}
+
+func globalRegister(b *RBasic) Value {
+	id := uint32(len(globalObjs))
+	globalObjs = append(globalObjs, b)
+	v := makeObjValue(0, b.tt, id)
+	b.val = v
+	return v
+}
+
+func globalFloatValue(f float64) Value {
+	bits := math.Float64bits(f)
+	globalMu.Lock()
+	defer globalMu.Unlock()
+	if globalFloats == nil {
+		globalFloats = make(map[uint64]Value)
+	}
+	if v, ok := globalFloats[bits]; ok {
+		return v
+	}
+	rf := &RFloat{RBasic: RBasic{tt: MrbTTFloat, frozen: true}, f: f}
+	v := globalRegister(&rf.RBasic)
+	globalFloats[bits] = v
+	return v
+}
+
+func globalCptrValue(p unsafe.Pointer) Value {
+	cp := &rCptr{RBasic: RBasic{tt: MrbTTCptr}, ptr: p}
+	globalMu.Lock()
+	v := globalRegister(&cp.RBasic)
+	globalMu.Unlock()
+	return v
+}
+
+func globalBigValue(n int64) Value {
+	globalMu.Lock()
+	defer globalMu.Unlock()
+	if globalBigs == nil {
+		globalBigs = make(map[int64]Value)
+	}
+	if v, ok := globalBigs[n]; ok {
+		return v
+	}
+	b := &RBigint{RBasic: RBasic{tt: MrbTTBigInt, frozen: true}, b: big.NewInt(n)}
+	v := globalRegister(&b.RBasic)
+	globalBigs[n] = v
+	return v
+}
+
+// gcMarker is implemented by RData.Data values that hold Ruby Values.
+type gcMarker interface {
+	gcMark(mark func(Value))
+}
+
+func (mrb *MrbState) initHeap() {
+	stateMu.Lock()
+	var sid uint16
+	if n := len(stateFree); n > 0 {
+		sid = stateFree[n-1]
+		stateFree = stateFree[:n-1]
+	} else {
+		if int(stateNext) >= maxStates {
+			stateMu.Unlock()
+			panic("pure: too many concurrent MrbState instances")
+		}
+		sid = stateNext
+		stateNext++
+	}
+	stateMu.Unlock()
+
+	mrb.stateID = sid
+	mrb.objs = make([]*RBasic, 1, 256) // slot 0 unused
+	stateObjs[sid] = mrb.objs
+	mrb.gcThreshold = 65536
+}
+
+func (mrb *MrbState) closeHeap() {
+	if mrb.stateID == 0 {
+		return
+	}
+	sid := mrb.stateID
+	if mrb.errToken == nil {
+		stateMu.Lock()
+		stateObjs[sid] = nil
+		stateFree = append(stateFree, sid)
+		stateMu.Unlock()
+		mrb.objs = nil
+	} else {
+		runtime.AddCleanup(mrb.errToken, func(id uint16) {
+			stateMu.Lock()
+			stateObjs[id] = nil
+			stateFree = append(stateFree, id)
+			stateMu.Unlock()
+		}, sid)
+		mrb.errToken = nil
+	}
+	mrb.stateID = 0
+	mrb.gcFree = nil
+	mrb.gcArena = nil
+	mrb.gcReg = nil
+	mrb.gcMarks = nil
+	mrb.gcGray = nil
+}
+
+func (mrb *MrbState) registerObj(b *RBasic) Value {
+	var id uint32
+	if n := len(mrb.gcFree); n > 0 {
+		id = mrb.gcFree[n-1]
+		mrb.gcFree = mrb.gcFree[:n-1]
+		mrb.objs[id] = b
+	} else {
+		id = uint32(len(mrb.objs))
+		mrb.objs = append(mrb.objs, b)
+		stateObjs[mrb.stateID] = mrb.objs
+	}
+	v := makeObjValue(mrb.stateID, b.tt, id)
+	b.val = v
+	mrb.gcArena = append(mrb.gcArena, id)
+	mrb.gcLive++
+	mrb.gcAllocSinceGC++
+	return v
+}
+
+// GCArenaSave returns the current GC arena watermark.
+func (mrb *MrbState) GCArenaSave() int32 {
+	return int32(len(mrb.gcArena))
+}
+
+// GCArenaRestore restores the GC arena to a saved watermark.
+func (mrb *MrbState) GCArenaRestore(ai int32) {
+	if ai >= 0 && int(ai) < len(mrb.gcArena) {
+		mrb.gcArena = mrb.gcArena[:ai]
+	}
+}
+
+// GCProtect protects v from collection in the current GC arena.
+func (mrb *MrbState) GCProtect(v Value) {
+	if v != 0 && v&7 == 0 && uint16(v>>52) == mrb.stateID {
+		mrb.gcArena = append(mrb.gcArena, uint32(v>>8))
+	}
+}
+
+// GCRegister pins v as a persistent GC root until GCUnregister is called.
+func (mrb *MrbState) GCRegister(v Value) {
+	if v != 0 && v&7 == 0 && uint16(v>>52) == mrb.stateID {
+		if mrb.gcReg == nil {
+			mrb.gcReg = make(map[uint32]int)
+		}
+		mrb.gcReg[uint32(v>>8)]++
+	}
+}
+
+// GCUnregister removes one GCRegister pin on v.
+func (mrb *MrbState) GCUnregister(v Value) {
+	if v != 0 && v&7 == 0 && uint16(v>>52) == mrb.stateID && mrb.gcReg != nil {
+		id := uint32(v >> 8)
+		if n := mrb.gcReg[id]; n <= 1 {
+			delete(mrb.gcReg, id)
+		} else {
+			mrb.gcReg[id] = n - 1
+		}
+	}
+}
+
+// GCDisabled reports whether automatic GC is disabled.
+func (mrb *MrbState) GCDisabled() bool { return mrb.gcDisabled }
+
+// GCDisable disables automatic GC and returns the previous state.
+func (mrb *MrbState) GCDisable() bool {
+	prev := mrb.gcDisabled
+	mrb.gcDisabled = true
+	return prev
+}
+
+// GCEnable enables automatic GC and returns the previous state.
+func (mrb *MrbState) GCEnable() bool {
+	prev := mrb.gcDisabled
+	mrb.gcDisabled = false
+	return prev
+}
+
+// FullGC runs a mark-and-sweep collection over mrb's handle table.
+func (mrb *MrbState) FullGC() {
+	n := len(mrb.objs)
+	if n <= 1 {
+		return
+	}
+	words := (n + 63) / 64
+	if cap(mrb.gcMarks) < words {
+		mrb.gcMarks = make([]uint64, words)
+	} else {
+		mrb.gcMarks = mrb.gcMarks[:words]
+		clear(mrb.gcMarks)
+	}
+	gray := mrb.gcGray[:0]
+	sid := mrb.stateID
+
+	markID := func(id uint32) {
+		if id == 0 || int(id) >= n || mrb.objs[id] == nil {
+			return
+		}
+		w, bit := id>>6, uint64(1)<<(id&63)
+		if mrb.gcMarks[w]&bit == 0 {
+			mrb.gcMarks[w] |= bit
+			gray = append(gray, id)
+		}
+	}
+	markVal := func(v Value) {
+		if v != 0 && v&7 == 0 && uint16(v>>52) == sid {
+			markID(uint32(v >> 8))
+		}
+	}
+	markBasic := func(b *RBasic) {
+		if b != nil {
+			markVal(b.val)
+		}
+	}
+	markClass := func(c *RClass) {
+		if c != nil {
+			markVal(c.val)
+		}
+	}
+	markProc := func(p *RProc) {
+		if p != nil {
+			markVal(p.val)
+		}
+	}
+	markEnv := func(e *REnv) {
+		if e != nil {
+			markVal(e.val)
+		}
+	}
+	markVals := func(vs []Value) {
+		for _, v := range vs {
+			markVal(v)
+		}
+	}
+	markIV := func(t *ivTable) {
+		if t != nil {
+			markVals(t.vals)
+		}
+	}
+	markContext := func(c *Context) {
+		if c == nil {
+			return
+		}
+		// Compute active stack top across all frames in c.
+		top := 0
+		for i := 0; i <= c.ci && i < len(c.cis); i++ {
+			ci := c.cis[i]
+			if ci == nil {
+				continue
+			}
+			markProc(ci.proc)
+			markProc(ci.blk)
+			markEnv(ci.env)
+			markClass(ci.tc)
+			markVals(ci.kwbuf)
+			markVal(ci.svar.v)
+			for _, u := range ci.using {
+				markClass(u)
+			}
+			end := ci.base + ciBidx(ci) + 2
+			if ci.proc != nil && ci.proc.irep != nil {
+				if r := ci.base + int(ci.proc.irep.Nregs) + 2; r > end {
+					end = r
+				}
+			}
+			if end > top {
+				top = end
+			}
+		}
+		if top > len(c.stack) {
+			top = len(c.stack)
+		}
+		markVals(c.stack[:top])
+		for _, pe := range c.freePE {
+			markBasic(&pe.p.RBasic)
+			markBasic(&pe.e.RBasic)
+		}
+		for _, list := range c.freeAotEnv {
+			for _, env := range list {
+				if env != nil {
+					markVals(env.R)
+					markVal(env.Ary)
+				}
+			}
+		}
+		for _, bp := range c.freeAotBlk {
+			if bp != nil {
+				markBasic(&bp.p.RBasic)
+			}
+		}
+		if c.fib != nil {
+			markBasic(&c.fib.RBasic)
+		}
+	}
+
+	// Mark roots on MrbState.
+	markVal(mrb.topSelf)
+	markBasic(mrb.exc)
+	markIV(&mrb.globals)
+	markVals(mrb.atExit)
+	for _, v := range mrb.fstrings {
+		markVal(v)
+	}
+	markVals(mrb.kwScratch)
+	if mrb.fl.active {
+		markVals(mrb.fl.args)
+	}
+	for _, b := range mrb.inspecting {
+		markBasic(b)
+	}
+	for _, c := range []*RClass{
+		mrb.basicObjectClass, mrb.objectClass, mrb.moduleClass, mrb.classClass,
+		mrb.procClass, mrb.bindingClass, mrb.stringClass, mrb.arrayClass,
+		mrb.hashClass, mrb.rangeClass, mrb.floatClass, mrb.integerClass,
+		mrb.numericClass, mrb.rationalClass, mrb.trueClass, mrb.falseClass,
+		mrb.nilClass, mrb.symbolClass, mrb.kernelModule, mrb.comparableModule,
+		mrb.enumerableModule, mrb.exceptionClass, mrb.standardError, mrb.runtimeError,
+		mrb.argumentError, mrb.typeError, mrb.nameError, mrb.noMethodError,
+		mrb.localJumpError, mrb.zeroDivError, mrb.rangeError, mrb.indexError,
+		mrb.keyError, mrb.frozenError, mrb.stopIteration, mrb.fiberError,
+		mrb.notImpError, mrb.scriptError, mrb.loadError, mrb.floatDomainError,
+		mrb.mathDomainError,
+	} {
+		markClass(c)
+	}
+	for _, c := range mrb.classmap {
+		markClass(c)
+	}
+	for c := range mrb.autoloads {
+		markClass(c)
+	}
+	for c := range mrb.constLocs {
+		markClass(c)
+	}
+	for _, id := range mrb.gcArena {
+		markID(id)
+	}
+	for id, cnt := range mrb.gcReg {
+		if cnt > 0 {
+			markID(id)
+		}
+	}
+	markContext(mrb.rootC)
+	if mrb.c != mrb.rootC {
+		markContext(mrb.c)
+	}
+	for f := range mrb.fibers {
+		if f != nil {
+			markBasic(&f.RBasic)
+		}
+	}
+	markClass(mrb.threads.stopClass)
+	for _, th := range mrb.threads.live {
+		if th != nil {
+			markVal(th.obj)
+			markVal(th.result)
+			if re, ok := th.err.(*RubyError); ok {
+				markBasic(re.exc)
+			}
+			if th.fiber != nil {
+				markBasic(&th.fiber.RBasic)
+			}
+			markContext(th.stack.context)
+			markBasic(th.stack.exc)
+			if th.stack.frameless.active {
+				markVals(th.stack.frameless.args)
+			}
+			for _, b := range th.stack.inspecting {
+				markBasic(b)
+			}
+			markVals(th.stack.kwScratch)
+		}
+	}
+	if aot := mrb.aot; aot != nil {
+		markClass(aot.breakClass)
+		markClass(aot.returnClass)
+		markVals(aot.argBuf)
+		markVals(aot.keywordPairs[:aot.keywordPairCount])
+		if aot.topCx != nil {
+			markVal(aot.topCx.DefTarget)
+			for cr := aot.topCx.Cref; cr != nil; cr = cr.Up {
+				markVal(cr.Class)
+			}
+		}
+		for sc := aot.scope; sc != nil; sc = sc.prev {
+			markVal(sc.class)
+		}
+		for _, pt := range aot.pkgTables {
+			if pt != nil {
+				markVals(pt.Strs)
+				for i := range pt.ICs {
+					ic := &pt.ICs[i]
+					markClass(ic.cls)
+					markClass(ic.owner)
+					markProc(ic.m.Proc)
+					markClass(ic.init.cls)
+					markClass(ic.init.owner)
+					markProc(ic.init.m.Proc)
+				}
+			}
+		}
+		for i := range aot.mcache {
+			e := &aot.mcache[i]
+			markClass(e.cls)
+			markClass(e.owner)
+			markProc(e.m.Proc)
+		}
+		for i := range aot.slots {
+			markClass(aot.slots[i].cls)
+		}
+		for i := range aot.core {
+			markClass(aot.core[i].cls)
+		}
+		for i := range aot.idx {
+			markClass(aot.idx[i].cls)
+		}
+	}
+
+	// Drain gray stack.
+	for len(gray) > 0 {
+		id := gray[len(gray)-1]
+		gray = gray[:len(gray)-1]
+		b := mrb.objs[id]
+		if b == nil {
+			continue
+		}
+		markClass(b.c)
+		markIV(b.iv)
+		switch b.tt {
+		case MrbTTArray:
+			a := (*RArray)(unsafe.Pointer(b))
+			markVals(a.a)
+		case MrbTTHash:
+			h := (*RHash)(unsafe.Pointer(b))
+			for i := range h.ents {
+				markVal(h.ents[i].k)
+				markVal(h.ents[i].v)
+			}
+			markVal(h.ifnone)
+			markProc(h.defProc)
+		case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
+			c := (*RClass)(unsafe.Pointer(b))
+			markClass(c.super)
+			markVal(c.attached)
+			markClass(c.refinedTarget)
+			for k, v := range c.refinements {
+				markClass(k)
+				markClass(v)
+			}
+			if c.mt != nil {
+				for _, m := range c.mt.m {
+					markProc(m.Proc)
+				}
+			}
+			for _, rm := range c.resolved {
+				markProc(rm.m.Proc)
+				markClass(rm.owner)
+			}
+		case MrbTTProc:
+			p := (*RProc)(unsafe.Pointer(b))
+			markProc(p.upper)
+			markEnv(p.env)
+			markClass(p.tc)
+			for _, r := range p.refinements {
+				markClass(r)
+			}
+			if p.aot != nil {
+				markVal(p.aot.self)
+				if p.aot.cx != nil {
+					markVal(p.aot.cx.DefTarget)
+					for cr := p.aot.cx.Cref; cr != nil; cr = cr.Up {
+						markVal(cr.Class)
+					}
+				}
+				for env := p.aot.env; env != nil; env = env.Up {
+					markVals(env.R)
+					markVal(env.Ary)
+				}
+			}
+			if p.irep != nil && p.irep.code != nil {
+				cd := p.irep.code
+				for i := range cd.fstr {
+					markVal(cd.fstr[i].v)
+				}
+				for i := range cd.constc {
+					markVal(cd.constc[i].val)
+					markProc(cd.constc[i].scope)
+				}
+				for i := range cd.sites {
+					s := &cd.sites[i]
+					markClass(s.cls)
+					markClass(s.owner)
+					markProc(s.m.Proc)
+					if s.ext != nil {
+						markClass(s.ext.initFor)
+						markClass(s.ext.initOwner)
+						markProc(s.ext.initM.Proc)
+					}
+				}
+			}
+		case MrbTTEnv:
+			e := (*REnv)(unsafe.Pointer(b))
+			markVals(e.heap)
+			markClass(e.tc)
+		case MrbTTRange:
+			r := (*RRange)(unsafe.Pointer(b))
+			markVal(r.beg)
+			markVal(r.end)
+		case MrbTTException:
+			e := (*RException)(unsafe.Pointer(b))
+			markVal(e.mesg)
+			markVal(e.backtrace)
+		case MrbTTBreak:
+			br := (*RBreak)(unsafe.Pointer(b))
+			markVal(br.val)
+		case MrbTTFiber:
+			f := (*RFiber)(unsafe.Pointer(b))
+			markProc(f.body)
+			markVal(f.storage)
+			markVal(f.threadLocals)
+			markContext(f.cxt)
+		case MrbTTCData:
+			d := (*RData)(unsafe.Pointer(b))
+			if gm, ok := d.Data.(gcMarker); ok {
+				gm.gcMark(markVal)
+			}
+		}
+	}
+
+	mrb.gcGray = gray[:0]
+
+	// Sweep unmarked slots.
+	for id := uint32(1); id < uint32(n); id++ {
+		if mrb.objs[id] != nil && mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
+			mrb.objs[id] = nil
+			mrb.gcFree = append(mrb.gcFree, id)
+			mrb.gcLive--
+		}
+	}
+	mrb.gcAllocSinceGC = 0
+	if thr := mrb.gcLive * 2; thr > 65536 {
+		mrb.gcThreshold = thr
+	} else {
+		mrb.gcThreshold = 65536
+	}
+}

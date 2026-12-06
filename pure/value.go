@@ -1,5 +1,5 @@
 // Value and type tags.
-// Port of: include/mruby/value.h, include/mruby/boxing_no.h
+// Port of: include/mruby/value.h, include/mruby/boxing_word.h
 
 package pure
 
@@ -48,38 +48,49 @@ const (
 	MrbTTMaxDefine
 )
 
-// Value is an mruby value (mrb_value) in 16 bytes: {p, n}.
-// Immediates (nil, false, true, undef, Integer, Float, Symbol) use sentinel
-// pointers into a static RBasic table (immTags) with their payload in n;
-// nil is the zero Value (p == nil, n == 0). Heap objects store their pointer
-// in p (pointing at a struct whose first field is RBasic) and n == 0.
-type Value struct {
-	p unsafe.Pointer
-	n uint64
-}
+// Value is an 8-byte pointer-free tagged mruby value:
+//
+//   - Fixnum (63-bit signed integer): v&1 == 1, payload int64(v) >> 1.
+//   - Flonum (62-bit IEEE-754 float): v&3 == 2, exponent top3 in {3, 4}.
+//   - Special immediates: v&7 == 4
+//   - 0x00: nil
+//   - 0x04: false
+//   - 0x0c: true
+//   - 0x14: undef
+//   - 0x1c: Symbol (v&0xff == symTag, payload MrbSym(v>>8))
+//   - 0x24: +0.0, 0x2c: -0.0, 0x34: +Inf, 0x3c: -Inf, 0x44: NaN
+//   - Heap object handle: v != 0 && v&7 == 0
+//   - bits 0..2:  000
+//   - bits 3..7:  5-bit Type (MrbTT*)
+//   - bits 8..39: 32-bit handle ID (>= 1)
+//   - bits 52..63: 12-bit stateID (0 = global immortal table)
+type Value uint64
 
-var immTags = [MrbTTCptr]RBasic{
-	MrbTTFalse:   {tt: MrbTTFalse},
-	MrbTTTrue:    {tt: MrbTTTrue},
-	MrbTTSymbol:  {tt: MrbTTSymbol},
-	MrbTTUndef:   {tt: MrbTTUndef},
-	MrbTTFree:    {tt: MrbTTFree},
-	MrbTTFloat:   {tt: MrbTTFloat},
-	MrbTTInteger: {tt: MrbTTInteger},
-}
+const (
+	fixnumMin = -(int64(1) << 62)
+	fixnumMax = (int64(1) << 62) - 1
 
-var (
-	pFalse = unsafe.Pointer(&immTags[MrbTTFalse])
-	pTrue  = unsafe.Pointer(&immTags[MrbTTTrue])
-	pSym   = unsafe.Pointer(&immTags[MrbTTSymbol])
-	pUndef = unsafe.Pointer(&immTags[MrbTTUndef])
-	pFloat = unsafe.Pointer(&immTags[MrbTTFloat])
-	pInt   = unsafe.Pointer(&immTags[MrbTTInteger])
+	nilValue     = Value(0x00)
+	falseValue   = Value(0x04)
+	trueValue    = Value(0x0c)
+	undefValue   = Value(0x14)
+	symTag       = Value(0x1c)
+	posZeroValue = Value(0x24)
+	negZeroValue = Value(0x2c)
+	posInfValue  = Value(0x34)
+	negInfValue  = Value(0x3c)
+	nanValue     = Value(0x44)
 )
 
 type rCptr struct {
 	RBasic
 	ptr unsafe.Pointer
+}
+
+// RFloat is a boxed float64 for values outside the 62-bit Flonum range.
+type RFloat struct {
+	RBasic
+	f float64
 }
 
 // MrbValue is satisfied by Value and by the typed object pointers, for API
@@ -90,42 +101,107 @@ type MrbValue interface {
 
 func (v Value) Value() Value { return v }
 
+func fitsFixnum(i int64) bool { return (i<<1)>>1 == i }
+
+func makeObjValue(stateID uint16, tt Type, id uint32) Value {
+	return Value(uint64(stateID)<<52 | uint64(id)<<8 | uint64(tt&0x1f)<<3)
+}
+
+func encodeFlonum(f float64) (Value, bool) {
+	bits := math.Float64bits(f)
+	top3 := (bits >> 60) & 7
+	if top3 != 3 && top3 != 4 {
+		return 0, false
+	}
+	return Value((bits & (3 << 62)) | ((bits & ((1 << 60) - 1)) << 2) | 2), true
+}
+
+func decodeFlonum(v Value) float64 {
+	var top uint64 = 3 << 60
+	if uint64(v)&(1<<62) != 0 {
+		top = 4 << 60
+	}
+	bits := (uint64(v) & (1 << 63)) | top | ((uint64(v) >> 2) & ((1 << 60) - 1))
+	return math.Float64frombits(bits)
+}
+
+func encodeFloatImm(f float64) (Value, bool) {
+	if math.IsNaN(f) {
+		return nanValue, true
+	}
+	if f == 0 {
+		if math.Signbit(f) {
+			return negZeroValue, true
+		}
+		return posZeroValue, true
+	}
+	if math.IsInf(f, 0) {
+		if f > 0 {
+			return posInfValue, true
+		}
+		return negInfValue, true
+	}
+	return encodeFlonum(f)
+}
+
 // Type returns the type tag.
 func (v Value) Type() Type {
-	if v.p == nil {
-		return MrbTTFalse
+	if v&1 != 0 {
+		return MrbTTInteger
 	}
-	return (*RBasic)(v.p).tt
+	if v&7 == 0 {
+		if v == 0 {
+			return MrbTTFalse
+		}
+		return Type((v >> 3) & 0x1f)
+	}
+	if v&3 == 2 {
+		return MrbTTFloat
+	}
+	if v&0xff == symTag {
+		return MrbTTSymbol
+	}
+	switch v {
+	case falseValue:
+		return MrbTTFalse
+	case trueValue:
+		return MrbTTTrue
+	case undefValue:
+		return MrbTTUndef
+	}
+	return MrbTTFloat
 }
 
 // IsNil reports whether v is nil.
-func (v Value) IsNil() bool { return v.p == nil }
+func (v Value) IsNil() bool { return v == 0 }
 
 // IsFalse reports whether v is false (not nil).
-func (v Value) IsFalse() bool { return v.p == pFalse }
+func (v Value) IsFalse() bool { return v == falseValue }
 
 // IsTrue reports whether v is true.
-func (v Value) IsTrue() bool { return v.p == pTrue }
+func (v Value) IsTrue() bool { return v == trueValue }
 
 // Truthy reports Ruby truthiness: everything but nil and false.
-func (v Value) Truthy() bool { return v.p != nil && v.p != pFalse }
+func (v Value) Truthy() bool { return (v &^ falseValue) != 0 }
 
 // IsUndef reports whether v is the internal undef value.
-func (v Value) IsUndef() bool { return v.p == pUndef }
+func (v Value) IsUndef() bool { return v == undefValue }
 
-// IsInt reports whether v is an Integer.
-func (v Value) IsInt() bool     { return v.p == pInt }
-func (v Value) IsInteger() bool { return v.p == pInt || v.Type() == MrbTTBigInt }
+// IsInt reports whether v is a Fixnum Integer.
+func (v Value) IsInt() bool     { return v&1 != 0 }
+func (v Value) IsInteger() bool { return v&1 != 0 || (v != 0 && v&0xff == Value(MrbTTBigInt)<<3) }
 
 // IsFloat reports whether v is a Float.
-func (v Value) IsFloat() bool { return v.p == pFloat }
+func (v Value) IsFloat() bool {
+	return v&3 == 2 || (v&7 == 4 && v >= posZeroValue && v <= nanValue) || (v != 0 && v&0xff == Value(MrbTTFloat)<<3)
+}
 
 // IsSym reports whether v is a Symbol.
-func (v Value) IsSym() bool { return v.p == pSym }
+func (v Value) IsSym() bool { return v&0xff == symTag }
 
-func (v Value) IsSymbol() bool { return v.p == pSym }
-func (v Value) IsString() bool { return v.Type() == MrbTTString }
-func (v Value) IsArray() bool  { return v.Type() == MrbTTArray }
+func (v Value) IsSymbol() bool { return v&0xff == symTag }
+func (v Value) IsString() bool { return v != 0 && v&0xff == Value(MrbTTString)<<3 }
+func (v Value) IsArray() bool  { return v != 0 && v&0xff == Value(MrbTTArray)<<3 }
 
 // Freeze marks a heap value as frozen and returns it.
 func (v Value) Freeze() Value {
@@ -135,60 +211,84 @@ func (v Value) Freeze() Value {
 	return v
 }
 
-// Immediate reports whether v carries no heap object.
-func (v Value) Immediate() bool { return v.p == nil || (*RBasic)(v.p).tt <= MrbTTCptr }
+// Immediate reports whether v carries no mutable heap object.
+func (v Value) Immediate() bool {
+	return v == 0 || v&7 != 0 || Type((v>>3)&0x1f) <= MrbTTCptr
+}
 
 // Int returns the Integer payload (0 for other types).
 func (v Value) Int() int64 {
-	if v.p == pInt {
-		return int64(v.n)
+	if v&1 != 0 {
+		return int64(v) >> 1
 	}
 	return 0
 }
 
 // Float returns the Float payload, or an Integer converted to float64.
 func (v Value) Float() float64 {
-	switch v.p {
-	case pFloat:
-		return math.Float64frombits(v.n)
-	case pInt:
-		return float64(int64(v.n))
+	if v&3 == 2 {
+		return decodeFlonum(v)
+	}
+	if v&1 != 0 {
+		return float64(int64(v) >> 1)
+	}
+	switch v {
+	case posZeroValue:
+		return 0.0
+	case negZeroValue:
+		return math.Copysign(0.0, -1)
+	case posInfValue:
+		return math.Inf(1)
+	case negInfValue:
+		return math.Inf(-1)
+	case nanValue:
+		return math.NaN()
+	}
+	if v != 0 && v&0xff == Value(MrbTTFloat)<<3 {
+		return v.rfloat().f
 	}
 	return 0
 }
 
 // Sym returns the Symbol payload.
 func (v Value) Sym() MrbSym {
-	if v.p == pSym {
-		return MrbSym(v.n)
+	if v&0xff == symTag {
+		return MrbSym(v >> 8)
 	}
 	return 0
 }
 
+// objBasic resolves a heap handle (v != 0 && v&7 == 0) to its *RBasic.
+func (v Value) objBasic() *RBasic {
+	sid := uint16(v >> 52)
+	id := uint32(v >> 8)
+	if sid == 0 {
+		return globalObj(id)
+	}
+	return stateObjs[sid][id]
+}
+
 // Ptr is the heap object, nil for immediates.
 func (v Value) Ptr() unsafe.Pointer {
-	if v.p == nil {
+	if v == 0 || v&7 != 0 {
 		return nil
 	}
-	b := (*RBasic)(v.p)
-	if b.tt < MrbTTCptr {
+	tt := Type((v >> 3) & 0x1f)
+	if tt < MrbTTCptr {
 		return nil
 	}
-	if b.tt == MrbTTCptr {
-		return (*rCptr)(v.p).ptr
+	b := v.objBasic()
+	if tt == MrbTTCptr {
+		return (*rCptr)(unsafe.Pointer(b)).ptr
 	}
-	return v.p
+	return unsafe.Pointer(b)
 }
 
 func (v Value) basic() *RBasic {
-	if v.p == nil {
+	if v == 0 || v&7 != 0 || Type((v>>3)&0x1f) <= MrbTTCptr {
 		return nil
 	}
-	b := (*RBasic)(v.p)
-	if b.tt <= MrbTTCptr {
-		return nil
-	}
-	return b
+	return v.objBasic()
 }
 
 // Identical is object identity (mrb_obj_eq / equal?).
@@ -196,18 +296,11 @@ func (v Value) Identical(w Value) bool {
 	if v == w {
 		return true
 	}
-	if v.p != nil && w.p != nil && (*RBasic)(v.p).tt == MrbTTCptr && (*RBasic)(w.p).tt == MrbTTCptr {
-		return (*rCptr)(v.p).ptr == (*rCptr)(w.p).ptr
+	if v != 0 && w != 0 && v&0xff == Value(MrbTTCptr)<<3 && w&0xff == Value(MrbTTCptr)<<3 {
+		return (*rCptr)(unsafe.Pointer(v.objBasic())).ptr == (*rCptr)(unsafe.Pointer(w.objBasic())).ptr
 	}
 	return false
 }
-
-var (
-	nilValue   = Value{}
-	falseValue = Value{p: pFalse, n: 1}
-	trueValue  = Value{p: pTrue, n: 1}
-	undefValue = Value{p: pUndef}
-)
 
 func NilValue() Value { return nilValue }
 
@@ -224,53 +317,60 @@ func BoolValue(b bool) Value {
 	return falseValue
 }
 
-func IntValue(i int64) Value { return Value{p: pInt, n: uint64(i)} }
+func IntValue(i int64) Value { return Value((uint64(i) << 1) | 1) }
 
-func FloatValue(f float64) Value { return Value{p: pFloat, n: math.Float64bits(f)} }
+func FloatValue(f float64) Value {
+	if v, ok := encodeFloatImm(f); ok {
+		return v
+	}
+	return globalFloatValue(f)
+}
 
-func SymbolValue(s MrbSym) Value { return Value{p: pSym, n: uint64(s)} }
+func SymbolValue(s MrbSym) Value { return Value(uint64(s)<<8) | symTag }
 
 // CptrValue wraps a Go pointer as an opaque value (mrb_cptr_value).
 func CptrValue(p unsafe.Pointer) Value {
-	return Value{p: unsafe.Pointer(&rCptr{RBasic: RBasic{tt: MrbTTCptr}, ptr: p})}
+	return globalCptrValue(p)
 }
 
-// objValue makes a Value of a heap object; o must point at a struct whose
-// first field is RBasic.
+// objValue makes a Value of a registered heap object; o must point at a
+// struct whose first field is RBasic.
 func objValue(o *RBasic) Value {
 	if o == nil {
 		return nilValue
 	}
-	return Value{p: unsafe.Pointer(o)}
+	return o.val
 }
 
-func (v Value) obj() *RObject { return (*RObject)(v.p) }
+func (v Value) obj() *RObject { return (*RObject)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) class() *RClass { return (*RClass)(v.p) }
+func (v Value) class() *RClass { return (*RClass)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) str() *RString { return (*RString)(v.p) }
+func (v Value) str() *RString { return (*RString)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) ary() *RArray { return (*RArray)(v.p) }
+func (v Value) ary() *RArray { return (*RArray)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) hash() *RHash { return (*RHash)(v.p) }
+func (v Value) hash() *RHash { return (*RHash)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) proc() *RProc { return (*RProc)(v.p) }
+func (v Value) proc() *RProc { return (*RProc)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) rng() *RRange { return (*RRange)(v.p) }
+func (v Value) rng() *RRange { return (*RRange)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) exc() *RException { return (*RException)(v.p) }
+func (v Value) exc() *RException { return (*RException)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) data() *RData { return (*RData)(v.p) }
+func (v Value) data() *RData { return (*RData)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) brk() *RBreak { return (*RBreak)(v.p) }
+func (v Value) brk() *RBreak { return (*RBreak)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) bigint() *RBigint { return (*RBigint)(v.p) }
+func (v Value) bigint() *RBigint { return (*RBigint)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) env() *REnv { return (*REnv)(v.p) }
+func (v Value) env() *REnv { return (*REnv)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) fiber() *RFiber { return (*RFiber)(v.p) }
+func (v Value) fiber() *RFiber { return (*RFiber)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) istruct() *RObject { return (*RObject)(v.p) }
+func (v Value) istruct() *RObject { return (*RObject)(unsafe.Pointer(v.objBasic())) }
+
+func (v Value) rfloat() *RFloat { return (*RFloat)(unsafe.Pointer(v.objBasic())) }
 
 // Class returns the class object of v if it is a class or module, else nil.
 func (v Value) Class() *RClass {

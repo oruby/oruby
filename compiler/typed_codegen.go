@@ -71,7 +71,7 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 	if plan.Return == TypeBool {
 		retZero = "false"
 	} else if plan.ReturnsLArr || plan.ReturnsLStr || plan.ReturnsLHash {
-		retZero = "oruby.Value{}"
+		retZero = "mrb.NilValue()"
 	}
 	bail := fmt.Sprintf("return %s, false", retZero)
 

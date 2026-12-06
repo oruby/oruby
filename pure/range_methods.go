@@ -146,10 +146,10 @@ func rangeNumToA(mrb *MrbState, self Value) Value {
 				return mrb.AryNew()
 			}
 			if excl && f == top {
-				end = IntValue(math.MaxInt64)
+				end = mrb.IntValue(math.MaxInt64)
 				excl = false
 			} else if f < top {
-				end = IntValue(int64(f))
+				end = mrb.IntValue(int64(f))
 			} else {
 				return mrb.Raise(mrb.rangeError, "integer range too long")
 			}

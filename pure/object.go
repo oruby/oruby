@@ -80,15 +80,15 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 	case MrbTTException:
 		e := &RException{}
 		e.tt, e.c = MrbTTException, c
-		return e.Value()
+		return mrb.registerObj(&e.RBasic)
 	case MrbTTString:
 		s := &RString{}
 		s.tt, s.c = MrbTTString, c
-		return s.Value()
+		return mrb.registerObj(&s.RBasic)
 	case MrbTTArray:
 		a := &RArray{}
 		a.tt, a.c = MrbTTArray, c
-		return a.Value()
+		return mrb.registerObj(&a.RBasic)
 	case MrbTTHash:
 		h := newHash(mrb)
 		h.c = c
@@ -96,17 +96,17 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 	case MrbTTFiber:
 		f := &RFiber{}
 		f.tt, f.c = MrbTTFiber, c
-		return objValue(&f.RBasic)
+		return mrb.registerObj(&f.RBasic)
 	case MrbTTCData:
 		d := &RData{}
 		d.tt, d.c = MrbTTCData, c
-		return d.Value()
+		return mrb.registerObj(&d.RBasic)
 	case MrbTTRange:
 		r := &RRange{}
 		r.tt, r.c = MrbTTRange, c
-		return objValue(&r.RBasic)
+		return mrb.registerObj(&r.RBasic)
 	}
-	return newObject(c, int(realClassOrSelf(c).ivHint))
+	return mrb.newObject(c, int(realClassOrSelf(c).ivHint))
 }
 
 // Objects with their instance variables inline: one allocation holds the
@@ -129,7 +129,7 @@ type (
 	}
 )
 
-func newObject(c *RClass, n int) Value {
+func (mrb *MrbState) newObject(c *RClass, n int) Value {
 	var o *RObject
 	switch {
 	case n == 0:
@@ -152,7 +152,7 @@ func newObject(c *RClass, n int) Value {
 	}
 	o.tt, o.c = MrbTTObject, c
 	o.iv = &o.ivs
-	return o.Value()
+	return mrb.registerObj(&o.RBasic)
 }
 
 func realClassOrSelf(c *RClass) *RClass {
@@ -248,7 +248,12 @@ func (mrb *MrbState) objAsString(v Value) ([]byte, error) {
 	if v.Type() == MrbTTString {
 		return v.str().b, nil
 	}
-	r, err := mrb.Funcall(v, "to_s")
+	mid := mrb.sym.toS
+	method, owner := mrb.FindMethod(mrb.ClassOf(v), mid)
+	if v.IsSym() && method.special == methodSymName && mrb.exc == nil {
+		return mrb.fstring(mrb.Name(v.Sym())).str().b, nil
+	}
+	r, err := mrb.callFoundMethod(v, mid, method, owner, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -293,5 +298,5 @@ func (mrb *MrbState) anyToS(v Value) string {
 	if v.Immediate() {
 		return "#<" + mrb.ClassName(c) + ">"
 	}
-	return "#<" + mrb.ClassName(c) + ":0x" + hexPtr(v.p) + ">"
+	return "#<" + mrb.ClassName(c) + ":0x" + hexPtr(v.Ptr()) + ">"
 }

@@ -555,11 +555,17 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 		bp = &aotBlockProc{}
 	}
 	bd := &bp.bd
+	aspec := MrbAspec(sig.Aspec)
 	*bd = aotBlock{fn: fn, self: outerSelf, cx: cx, env: env,
-		direct: sig.Direct && lambda && sig.Known && sig.Aspec&^(0x1f<<18) == 0, req: int(sig.Aspec >> 18 & 0x1f)}
+		direct:   sig.Direct && lambda && sig.Known && aspec&^ArgsReq(31) == 0,
+		pairArgs: sig.Known && aspec == ArgsReq(2), sigKnown: sig.Known, aspec: aspec}
 	p := &bp.p
+	pval := p.val
 	*p = RProc{fn: callAotBlockFrame, aot: bd}
-	p.tt, p.c = MrbTTProc, mrb.procClass
+	p.tt, p.c, p.val = MrbTTProc, mrb.procClass, pval
+	if p.val == 0 {
+		mrb.registerObj(&p.RBasic)
+	}
 	if track {
 		env.blocks = append(env.blocks, bp)
 	}

@@ -51,7 +51,7 @@ func (mrb *MrbState) AryNewFromValues(vals ...Value) Value {
 func (mrb *MrbState) aryValue(a []Value) Value {
 	r := &RArray{a: a}
 	r.tt, r.c = MrbTTArray, mrb.arrayClass
-	return r.Value()
+	return mrb.registerObj(&r.RBasic)
 }
 
 // AryPush appends v (mrb_ary_push).

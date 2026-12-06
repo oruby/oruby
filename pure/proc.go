@@ -35,8 +35,9 @@ type RProc struct {
 	refinements []*RClass
 	tc          *RClass
 	// aot is the compiled block behind fn (aot_call.go)
-	aot  *aotBlock
-	r2kw bool
+	aot      *aotBlock
+	snapshot *snapshotLeaf
+	r2kw     bool
 }
 
 func (p *RProc) Value() Value { return objValue(&p.RBasic) }
@@ -45,6 +46,7 @@ func (p *RProc) Value() Value { return objValue(&p.RBasic) }
 func (mrb *MrbState) ProcNewCFunc(f MrbFuncT) *RProc {
 	p := &RProc{fn: adaptFuncT(f)}
 	p.tt, p.c = MrbTTProc, mrb.procClass
+	mrb.registerObj(&p.RBasic)
 	return p
 }
 
@@ -242,7 +244,10 @@ func (c *Context) releaseEnv(e *REnv) {
 		poisonProcEnv(pe)
 		return
 	}
+	pval, eval := pe.p.val, pe.e.val
 	*pe = procEnv{}
+	pe.p.val, pe.e.val = pval, eval
+	pe.p.tt, pe.e.tt = MrbTTProc, MrbTTEnv
 	if len(c.freePE) < maxFreePE {
 		c.freePE = append(c.freePE, pe)
 	}
@@ -259,6 +264,10 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RPr
 		p = &pe.p
 		mrb.procInit(p, ir)
 		p.env = mrb.envInit(ci, &pe.e)
+		if p.val == 0 {
+			mrb.registerObj(&p.RBasic)
+			mrb.registerObj(&pe.e.RBasic)
+		}
 		if lazy {
 			pe.e.pe = pe
 		}
@@ -292,6 +301,7 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RPr
 func (mrb *MrbState) procAlloc(ir *Irep) *RProc {
 	p := &RProc{}
 	mrb.procInit(p, ir)
+	mrb.registerObj(&p.RBasic)
 	return p
 }
 
@@ -306,7 +316,9 @@ func (mrb *MrbState) ciEnv(ci *CallInfo) *REnv {
 	if ci.env != nil {
 		return ci.env
 	}
-	return mrb.envInit(ci, &REnv{})
+	e := mrb.envInit(ci, &REnv{})
+	mrb.registerObj(&e.RBasic)
+	return e
 }
 
 // envInit sets e up as the frame's env.
@@ -334,6 +346,7 @@ func (mrb *MrbState) ProcNewFunc(f MrbFuncV) *RProc {
 	p := &RProc{fn: f}
 	p.tt = MrbTTProc
 	p.c = mrb.procClass
+	mrb.registerObj(&p.RBasic)
 	return p
 }
 

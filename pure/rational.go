@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"regexp"
 	"strings"
+	"unsafe"
 )
 
 const rationalDecimal = `(?:[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?`
@@ -21,12 +22,12 @@ type RRational struct {
 
 func (r *RRational) Value() Value { return objValue(&r.RBasic) }
 
-func (v Value) rat() *RRational { return (*RRational)(v.p) }
+func (v Value) rat() *RRational { return (*RRational)(unsafe.Pointer(v.objBasic())) }
 
 func (mrb *MrbState) rationalValue(r *big.Rat) Value {
 	rr := &RRational{r: new(big.Rat).Set(r)}
 	rr.tt, rr.c = MrbTTRational, mrb.rationalClass
-	return rr.Value()
+	return mrb.registerObj(&rr.RBasic)
 }
 
 func (mrb *MrbState) toRat(v Value) (*big.Rat, bool) {

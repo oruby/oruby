@@ -56,6 +56,12 @@ type pureQueue struct {
 	waiting int
 }
 
+func (q *pureQueue) gcMark(mark func(Value)) {
+	for _, v := range q.items {
+		mark(v)
+	}
+}
+
 type pureMonitor struct {
 	owner *RFiber
 	depth int

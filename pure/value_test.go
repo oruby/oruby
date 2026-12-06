@@ -31,8 +31,8 @@ func TestTypeOrderMatchesValueH(t *testing.T) {
 }
 
 func TestValueLayoutAndSentinels(t *testing.T) {
-	if sz := unsafe.Sizeof(Value{}); sz != 16 {
-		t.Fatalf("sizeof(Value) = %d, want 16", sz)
+	if sz := unsafe.Sizeof(Value(0)); sz != 8 {
+		t.Fatalf("sizeof(Value) = %d, want 8", sz)
 	}
 
 	var zero Value
@@ -62,7 +62,7 @@ func TestValueLayoutAndSentinels(t *testing.T) {
 		t.Fatalf("UndefValue failed invariants: %+v", uv)
 	}
 
-	for _, n := range []int64{0, -1, 42, math.MinInt64, math.MaxInt64} {
+	for _, n := range []int64{0, -1, 42, fixnumMin, fixnumMax} {
 		iv := IntValue(n)
 		if !iv.IsInt() || iv.Type() != MrbTTInteger || !iv.Immediate() || iv.Ptr() != nil || iv.Int() != n {
 			t.Fatalf("IntValue(%d) failed: %+v", n, iv)
@@ -72,9 +72,18 @@ func TestValueLayoutAndSentinels(t *testing.T) {
 		}
 	}
 
-	fl := FloatValue(1.5)
-	if !fl.IsFloat() || fl.Type() != MrbTTFloat || !fl.Immediate() || fl.Ptr() != nil || fl.Float() != 1.5 {
-		t.Fatalf("FloatValue(1.5) failed: %+v", fl)
+	for _, f := range []float64{0.0, math.Copysign(0.0, -1), 1.5, -2.25, 1e-50, 1e50, math.Inf(1), math.Inf(-1), math.MaxFloat64, 2.2250738585072014e-308} {
+		fl := FloatValue(f)
+		if !fl.IsFloat() || fl.Type() != MrbTTFloat || !fl.Immediate() || fl.Ptr() != nil || fl.Float() != f {
+			t.Fatalf("FloatValue(%v) failed: got %v (type=%v)", f, fl.Float(), fl.Type())
+		}
+		if math.Signbit(f) != math.Signbit(fl.Float()) {
+			t.Fatalf("FloatValue(%v) lost signbit", f)
+		}
+	}
+	nan := FloatValue(math.NaN())
+	if !nan.IsFloat() || nan.Type() != MrbTTFloat || !math.IsNaN(nan.Float()) {
+		t.Fatalf("FloatValue(NaN) failed: %v", nan)
 	}
 
 	sym := SymbolValue(42)
@@ -96,6 +105,16 @@ func TestValueLayoutAndSentinels(t *testing.T) {
 
 	mrb := Open()
 	defer mrb.Close()
+	for _, n := range []int64{math.MinInt64, math.MaxInt64, fixnumMin - 1, fixnumMax + 1} {
+		bv := mrb.IntValue(n)
+		if bv.Type() != MrbTTBigInt {
+			t.Fatalf("mrb.IntValue(%d) type = %v, want BigInt", n, bv.Type())
+		}
+		got, err := mrb.AsInt64(bv)
+		if err != nil || got != n {
+			t.Fatalf("AsInt64(%d) = (%d, %v)", n, got, err)
+		}
+	}
 	idNil := objID(mrb, NilValue()).Int()
 	idFalse := objID(mrb, FalseValue()).Int()
 	if idNil == idFalse {

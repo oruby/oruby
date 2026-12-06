@@ -6,7 +6,6 @@
 package pure
 
 import (
-	"math"
 	"math/big"
 )
 
@@ -21,18 +20,18 @@ func (mrb *MrbState) bigValue(z *big.Int) Value {
 	if z == nil {
 		return nilValue
 	}
-	if z.IsInt64() {
+	if z.IsInt64() && fitsFixnum(z.Int64()) {
 		return IntValue(z.Int64())
 	}
 	b := &RBigint{b: z}
 	b.tt, b.c = MrbTTBigInt, mrb.integerClass
 	b.frozen = true
-	return objValue(&b.RBasic)
+	return mrb.registerObj(&b.RBasic)
 }
 
 // Uint64Value converts an unsigned 64-bit integer to Integer or BigInt.
 func (mrb *MrbState) Uint64Value(v uint64) Value {
-	if v <= math.MaxInt64 {
+	if v <= uint64(fixnumMax) {
 		return IntValue(int64(v))
 	}
 	return mrb.bigValue(new(big.Int).SetUint64(v))
@@ -41,7 +40,7 @@ func (mrb *MrbState) Uint64Value(v uint64) Value {
 func toBig(v Value) *big.Int {
 	switch v.Type() {
 	case MrbTTInteger:
-		return big.NewInt(int64(v.n))
+		return big.NewInt(v.Int())
 	case MrbTTBigInt:
 		return v.bigint().b
 	}
@@ -75,7 +74,7 @@ func (mrb *MrbState) bigArith(op Opcode, x, y *big.Int) Value {
 
 // Int64Value wraps an int64 as an Integer Value.
 func (mrb *MrbState) Int64Value(n int64) Value {
-	return IntValue(n)
+	return mrb.IntValue(n)
 }
 
 // BigIntValue wraps a *big.Int as an Integer (Fixnum or Bigint) Value.

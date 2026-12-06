@@ -19,28 +19,33 @@ import (
 // --- values --------------------------------------------------------------------
 
 // AotInt is the payload of an Integer.
-func AotInt(v Value) int64 { return int64(v.n) }
+func AotInt(v Value) int64 { return v.Int() }
 
 // AotFixnum makes an Integer.
-func AotFixnum(n int64) Value { return Value{p: pInt, n: uint64(n)} }
+func AotFixnum(n int64) Value {
+	if fitsFixnum(n) {
+		return IntValue(n)
+	}
+	return globalBigValue(n)
+}
 
 // AotFloat is the payload of a Float.
-func AotFloat(v Value) float64 { return math.Float64frombits(v.n) }
+func AotFloat(v Value) float64 { return v.Float() }
 
 // AotF64 converts IEEE 754 bits (exact float literals).
 func AotF64(bits uint64) float64 { return math.Float64frombits(bits) }
 
 // AotFloatValue makes a Float.
-func (mrb *MrbState) AotFloatValue(f float64) Value { return FloatValue(f) }
+func (mrb *MrbState) AotFloatValue(f float64) Value { return mrb.FloatValue(f) }
 
 // AotIsNil reports nil.
-func (v Value) AotIsNil() bool { return v.p == nil }
+func (v Value) AotIsNil() bool { return v == 0 }
 
 // Float64 is the payload of a Float (an Integer converted).
 func (v Value) Float64() float64 { return v.Float() }
 
 // Bool is Ruby truthiness.
-func (v Value) Bool() bool { return v.p != nil && v.p != pFalse }
+func (v Value) Bool() bool { return v.Truthy() }
 
 // Int64 is the payload of an Integer.
 func (v Value) Int64() int64 { return v.Int() }
@@ -55,13 +60,28 @@ func (v Value) Pointer() uintptr { return uintptr(v.Ptr()) }
 func (v Value) IsHash() bool { return v.Type() == MrbTTHash }
 
 // NilValue & co. as methods, the cgo package's spelling.
-func (mrb *MrbState) NilValue() Value           { return nilValue }
-func (mrb *MrbState) TrueValue() Value          { return trueValue }
-func (mrb *MrbState) FalseValue() Value         { return falseValue }
-func (mrb *MrbState) BoolValue(b bool) Value    { return BoolValue(b) }
-func (mrb *MrbState) FixnumValue(n int64) Value { return IntValue(n) }
+func (mrb *MrbState) NilValue() Value        { return nilValue }
+func (mrb *MrbState) TrueValue() Value       { return trueValue }
+func (mrb *MrbState) FalseValue() Value      { return falseValue }
+func (mrb *MrbState) BoolValue(b bool) Value { return BoolValue(b) }
+func (mrb *MrbState) FixnumValue(n int64) Value {
+	if fitsFixnum(n) {
+		return IntValue(n)
+	}
+	return mrb.bigValue(big.NewInt(n))
+}
+func (mrb *MrbState) IntValue(n int64) Value {
+	if fitsFixnum(n) {
+		return IntValue(n)
+	}
+	return mrb.bigValue(big.NewInt(n))
+}
 func (mrb *MrbState) FloatValue(f float64) Value {
-	return FloatValue(f)
+	if v, ok := encodeFloatImm(f); ok {
+		return v
+	}
+	rf := &RFloat{RBasic: RBasic{tt: MrbTTFloat, c: mrb.floatClass, frozen: true}, f: f}
+	return mrb.registerObj(&rf.RBasic)
 }
 func (mrb *MrbState) SymbolValue(s MrbSym) Value { return SymbolValue(s) }
 
@@ -184,7 +204,7 @@ const (
 // class serial at which it was last confirmed to be the method in force.
 type aotCoreSlot struct {
 	cls    *RClass
-	recv   unsafe.Pointer // the receiver itself, for a module function (Math.sqrt, Array.new)
+	recv   Value // the receiver itself, for a module function (Math.sqrt, Array.new)
 	mid    MrbSym
 	fn     unsafe.Pointer
 	owner  *RClass
@@ -253,7 +273,7 @@ func (mrb *MrbState) aotInitCore() {
 		}
 		cls := mrb.ClassOf(recv.Value())
 		mrb.aotCoreReg(&st.core[id], cls, name)
-		st.core[id].recv = unsafe.Pointer(recv)
+		st.core[id].recv = recv.Value()
 	}
 	modFn(AotCoreAryNew, ac, "new")
 	modFn(AotCoreHashNew, hc, "new")
@@ -305,7 +325,7 @@ func (mrb *MrbState) AotCoreOK(id AotCoreID, recv Value) bool {
 	if s.cls == nil {
 		return false
 	}
-	if s.recv != nil && recv.p != s.recv {
+	if s.recv != 0 && recv != s.recv {
 		return false
 	}
 	if mrb.ClassOf(recv) != s.cls {
@@ -573,11 +593,11 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 			return nilValue, mrb.frozenErr(a)
 		}
 		ary := a.ary()
-		i := int(int64(c.n))
+		i := int(c.Int())
 		if i < 0 {
 			i += len(ary.a)
 			if i < 0 {
-				return nilValue, mrb.aryIndexTooSmall(int64(c.n), len(ary.a))
+				return nilValue, mrb.aryIndexTooSmall(c.Int(), len(ary.a))
 			}
 		}
 		mrb.arySet(ary, i, b)
@@ -660,7 +680,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		mrb.GVSet(sym, a)
 		return a, nil
 	case AotOpArgnumError:
-		return nilValue, mrb.argnumErrorRange(int(int64(a.n)), int(int64(b.n)), int(int64(c.n)))
+		return nilValue, mrb.argnumErrorRange(int(a.Int()), int(b.Int()), int(c.Int()))
 	case AotOpRaise:
 		if a.IsNil() {
 			mrb.exc = nil
@@ -673,7 +693,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if err != nil {
 			e := mrb.exc
 			mrb.exc = nil
-			return nilValue, &RubyError{mrb: mrb, exc: e}
+			return nilValue, mrb.rubyError(e)
 		}
 		return v, nil
 	case AotOpMethodAdded:
@@ -1394,7 +1414,7 @@ func (mrb *MrbState) AotRangeIntBounds(v Value) (beg, end int64, excl, ok bool) 
 	if !r.beg.IsInt() || !r.end.IsInt() {
 		return 0, 0, false, false
 	}
-	return int64(r.beg.n), int64(r.end.n), r.excl, true
+	return r.beg.Int(), r.end.Int(), r.excl, true
 }
 
 // --- Strings -----------------------------------------------------------------------

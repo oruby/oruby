@@ -10,6 +10,7 @@ package pure
 // table, giv).
 type RBasic struct {
 	c      *RClass
+	val    Value
 	tt     Type
 	frozen bool
 	flags  uint32

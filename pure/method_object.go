@@ -11,11 +11,30 @@ type unboundMethodData struct {
 	m     Method
 }
 
+func (u *unboundMethodData) gcMark(mark func(Value)) {
+	if u.owner != nil {
+		mark(u.owner.Value())
+	}
+	if u.m.Proc != nil {
+		mark(u.m.Proc.Value())
+	}
+}
+
 type boundMethodData struct {
 	recv  Value
 	owner *RClass
 	mid   MrbSym
 	m     Method
+}
+
+func (b *boundMethodData) gcMark(mark func(Value)) {
+	mark(b.recv)
+	if b.owner != nil {
+		mark(b.owner.Value())
+	}
+	if b.m.Proc != nil {
+		mark(b.m.Proc.Value())
+	}
 }
 
 func methodArity(m Method) int64 {
@@ -154,6 +173,9 @@ func methodParameters(mrb *MrbState, m Method) Value {
 }
 
 func methodSourceLocation(mrb *MrbState, m Method) Value {
+	if m.aot != nil && m.aot.file != "" {
+		return mrb.aryValue([]Value{mrb.StrNew(m.aot.file), IntValue(int64(m.aot.line))})
+	}
 	if m.Proc != nil && m.Proc.irep != nil {
 		f := m.Proc.irep.Filename(0)
 		ln := m.Proc.irep.Line(0)
@@ -189,7 +211,7 @@ func (mrb *MrbState) initMethodObject() {
 		if !m.Defined() {
 			return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
 		}
-		return newUnbound(realClass(owner), mid, m)
+		return newUnbound(realOwner(owner), mid, m)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "public_instance_method", func(mrb *MrbState, self Value) Value {
 		mid := mrb.symArg(mrb.GetArgsFirst())
@@ -197,7 +219,7 @@ func (mrb *MrbState) initMethodObject() {
 		if !m.Defined() || m.Vis != VisPublic {
 			return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
 		}
-		return newUnbound(realClass(owner), mid, m)
+		return newUnbound(realOwner(owner), mid, m)
 	}, ArgsReq(1))
 
 	// Kernel#method, Kernel#public_method
@@ -208,7 +230,7 @@ func (mrb *MrbState) initMethodObject() {
 		if !m.Defined() {
 			return mrb.RaiseError(mrb.noMethodErr(self, mid))
 		}
-		return newBound(self, realClass(owner), mid, m)
+		return newBound(self, realOwner(owner), mid, m)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "public_method", func(mrb *MrbState, self Value) Value {
 		mid := mrb.symArg(mrb.GetArgsFirst())
@@ -216,7 +238,7 @@ func (mrb *MrbState) initMethodObject() {
 		if !m.Defined() || m.Vis != VisPublic {
 			return mrb.RaiseError(mrb.noMethodErr(self, mid))
 		}
-		return newBound(self, realClass(owner), mid, m)
+		return newBound(self, realOwner(owner), mid, m)
 	}, ArgsReq(1))
 
 	// UnboundMethod methods
