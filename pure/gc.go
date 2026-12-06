@@ -368,6 +368,7 @@ func (mrb *MrbState) FullGC() {
 	for c := range mrb.constLocs {
 		markClass(c)
 	}
+	markVals(mrb.relitVals)
 	for _, id := range mrb.gcArena {
 		markID(id)
 	}

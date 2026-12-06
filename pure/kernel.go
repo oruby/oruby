@@ -639,6 +639,7 @@ func (mrb *MrbState) initKernel() {
 		}
 		return nilValue
 	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(k, "__defined_method_on?", kernelDefinedMethodOn, ArgsReq(2))
 	mrb.DefineModuleFunctionV(k, "__defined_ivar?", func(mrb *MrbState, self Value) Value {
 		if mrb.IVDefined(self, mrb.symArg(mrb.GetArgsFirst())) {
 			return mrb.StrNew("instance-variable")
@@ -746,7 +747,8 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineClassMethodV(k, "__oruby_masgn_ary", kernelOrubyMasgnAry, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_to_ary", kernelOrubyToAry, ArgsReq(2))
 	mrb.DefineClassMethodV(k, "__oruby_masgn", kernelOrubyMasgn, ArgsReq(2))
-	mrb.DefineClassMethodV(k, "__oruby_relit", kernelOrubyRelit, ArgsReq(1))
+	ks := mrb.singletonClassOf(&k.RBasic)
+	mrb.DefineMethodRaw(ks, mrb.Intern("__oruby_relit"), Method{Func: kernelOrubyRelit, Aspec: ArgsReq(1), special: methodOrubyRelit})
 	mrb.DefineClassMethodV(k, "__oruby_relit_set", kernelOrubyRelitSet, ArgsReq(2))
 	mrb.DefineClassMethodV(k, "__oruby_dsym", func(mrb *MrbState, _ Value) Value {
 		return SymbolValue(mrb.InternBytes(mrb.GetArgsFirst().Bytes()))
@@ -766,7 +768,7 @@ func (mrb *MrbState) initKernel() {
 		}
 		return mrb.StrNewBytes(b)
 	}, ArgsReq(1))
-	mrb.DefineClassMethodV(k, "__oruby_literal_freeze", func(mrb *MrbState, _ Value) Value {
+	mrb.DefineMethodRaw(ks, mrb.Intern("__oruby_literal_freeze"), Method{Func: func(mrb *MrbState, _ Value) Value {
 		str := mrb.GetArgsFirst()
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
 			v, err := mrb.Yield(blk, str)
@@ -779,7 +781,7 @@ func (mrb *MrbState) initKernel() {
 			b.frozen = true
 		}
 		return str
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodOrubyLiteralFreeze})
 	mrb.DefineClassMethodV(k, "__oruby_plain_string?", func(mrb *MrbState, _ Value) Value {
 		return BoolValue(mrb.ClassOf(mrb.GetArgsFirst()) == mrb.stringClass)
 	}, ArgsReq(1))
@@ -799,7 +801,7 @@ func (mrb *MrbState) initKernel() {
 		}
 		return str
 	}, ArgsReq(2))
-	mrb.DefineClassMethodV(k, "__oruby_kwsplat", func(mrb *MrbState, _ Value) Value {
+	mrb.DefineMethodRaw(ks, mrb.Intern("__oruby_kwsplat"), Method{Func: func(mrb *MrbState, _ Value) Value {
 		obj := mrb.GetArgsFirst()
 		if obj.Type() == MrbTTHash {
 			return obj
@@ -818,7 +820,7 @@ func (mrb *MrbState) initKernel() {
 			return mrb.Raisef(mrb.typeError, "can't convert %s into Hash", mrb.ClassName(mrb.ClassOf(obj)))
 		}
 		return h
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodOrubyKwsplat})
 	mrb.DefineClassMethodV(k, "__oruby_kwsplat_ary", func(mrb *MrbState, _ Value) Value {
 		h := mrb.GetArgsFirst()
 		if h.Type() == MrbTTHash && h.hash().nlive > 0 {
@@ -852,6 +854,56 @@ func kernelDefinedSuper(mrb *MrbState, _ Value) Value {
 	}
 	caller := mrb.c.cis[i]
 	return mrb.definedSuper(caller.tc, caller.mid)
+}
+
+// kernelDefinedMethodOn answers defined?(receiver.method) after the compiler
+// has evaluated the receiver. Visibility and refinements depend on the caller.
+func kernelDefinedMethodOn(mrb *MrbState, self Value) Value {
+	recv, name := mrb.GetArgs2()
+	mid := mrb.symArg(name)
+	cls := mrb.ClassOf(recv)
+	i := mrb.c.ci
+	if !mrb.frameless() {
+		i--
+	}
+	var scope []*RClass
+	if i >= 0 {
+		scope = mrb.c.cis[i].refinementScope()
+	}
+	var method Method
+	var owner *RClass
+	if len(scope) == 0 {
+		method, owner = mrb.FindMethod(cls, mid)
+	} else {
+		method, owner = lookupRefinedMethod(scope, cls, mid, nil)
+	}
+	if !method.Defined() {
+		hookName := mrb.sym.respondToMissing
+		hook, hookOwner := mrb.FindMethod(cls, hookName)
+		if hook.Defined() {
+			answer, err := mrb.callFoundMethod(recv, hookName, hook, hookOwner, []Value{SymbolValue(mid), falseValue}, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if answer.Truthy() {
+				return mrb.fstring("method")
+			}
+		}
+		return nilValue
+	}
+	if method.Vis == VisPrivate {
+		return nilValue
+	}
+	if method.Vis == VisProtected {
+		owner = realOwner(owner)
+		if owner.refinedTarget != nil {
+			owner = owner.refinedTarget
+		}
+		if !mrb.IsKindOf(self, owner) {
+			return nilValue
+		}
+	}
+	return mrb.fstring("method")
 }
 
 func kernelDefinedConst(mrb *MrbState, self Value) Value {
@@ -1024,6 +1076,15 @@ func kernelRelitTable(mrb *MrbState) Value {
 
 func kernelOrubyRelit(mrb *MrbState, self Value) Value {
 	id := mrb.GetArgsFirst()
+	if id.Type() == MrbTTInteger && id&1 == 1 {
+		idx := int(id.Int())
+		if idx >= 0 && idx < 65536 {
+			if idx < len(mrb.relitVals) && mrb.relitVals[idx] != 0 {
+				return mrb.relitVals[idx]
+			}
+			return nilValue
+		}
+	}
 	v := mrb.HashGet(kernelRelitTable(mrb), id)
 	if v.IsUndef() {
 		return nilValue
@@ -1033,6 +1094,18 @@ func kernelOrubyRelit(mrb *MrbState, self Value) Value {
 
 func kernelOrubyRelitSet(mrb *MrbState, self Value) Value {
 	id, val := mrb.GetArgs2()
+	if id.Type() == MrbTTInteger && id&1 == 1 {
+		idx := int(id.Int())
+		if idx >= 0 && idx < 65536 {
+			if idx >= len(mrb.relitVals) {
+				grown := make([]Value, idx+16)
+				copy(grown, mrb.relitVals)
+				mrb.relitVals = grown
+			}
+			mrb.relitVals[idx] = val
+			return val
+		}
+	}
 	mrb.HashSet(kernelRelitTable(mrb), id, val)
 	return val
 }
@@ -1390,27 +1463,14 @@ func callerFile(mrb *MrbState) string { return callerFileFrom(mrb, mrb.c.ci-1) }
 // callerFileFrom is the source file of the nearest Ruby frame at or below
 // frame index start.
 func callerFileFrom(mrb *MrbState, start int) string {
-	c := mrb.c
-	for i := start; i >= 0; i-- {
-		ci := c.cis[i]
-		if ci.proc == nil || ci.proc.irep == nil {
-			continue
+	var file string
+	mrb.walkSourceFrames(start, func(f rubySourceFrame) bool {
+		if f.file != "(eval)" && f.file != "-" {
+			file = f.file
 		}
-		ir := ci.proc.irep
-		pc := ci.pc - 1
-		if ir.code != nil {
-			pc = ir.code.byteAddr(pc)
-		}
-		if pc < 0 {
-			pc = 0
-		}
-		file := ir.Filename(pc)
-		if file == "" || file == "(eval)" || file == "-" {
-			return ""
-		}
-		return file
-	}
-	return ""
+		return false
+	})
+	return file
 }
 
 func kernelDir(mrb *MrbState, _ Value) Value {
@@ -1448,44 +1508,20 @@ func parseCallerArgs(mrb *MrbState) (start, length int, hasLen bool, err error) 
 	return start, length, hasLen, nil
 }
 
-func collectCallerFrames(mrb *MrbState, start, length int, hasLen bool) []struct {
-	file  string
-	line  int
-	label string
-} {
+func collectCallerFrames(mrb *MrbState, start, length int, hasLen bool) []rubySourceFrame {
 	c := mrb.c
-	type frame struct {
-		file  string
-		line  int
-		label string
-	}
-	var frames []frame
-	for i := c.ci - 1; i >= 0; i-- {
-		ci := c.cis[i]
-		if ci.proc == nil || ci.proc.irep == nil {
-			continue
+	var frames []rubySourceFrame
+	mrb.walkSourceFrames(c.ci-1, func(f rubySourceFrame) bool {
+		if f.file == "" {
+			f.file = "-"
 		}
-		ir := ci.proc.irep
-		pc := ci.pc - 1
-		if ir.code != nil {
-			pc = ir.code.byteAddr(pc)
-		}
-		if pc < 0 {
-			pc = 0
-		}
-		file := ir.Filename(pc)
-		if file == "" {
-			file = "-"
-		}
-		lbl := ""
-		if ci.mid != 0 {
-			lbl = mrb.Name(ci.mid)
-		}
-		frames = append(frames, frame{file: file, line: ir.Line(pc), label: lbl})
-	}
-	if c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
+		frames = append(frames, f)
+		return true
+	})
+	hasCompiledRoot := len(c.aotFrames) > 0 && c.aotFrames[0].ci == 0
+	if !hasCompiledRoot && c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
 		wd, _ := os.Getwd()
-		frames = append(frames, frame{file: filepath.Join(wd, "app.rb"), line: 1, label: "<main>"})
+		frames = append(frames, rubySourceFrame{file: filepath.Join(wd, "app.rb"), line: 1, label: "<main>"})
 	}
 	if start > len(frames) {
 		return nil
@@ -1494,15 +1530,10 @@ func collectCallerFrames(mrb *MrbState, start, length int, hasLen bool) []struct
 	if hasLen && length < len(frames) {
 		frames = frames[:length]
 	}
-	out := make([]struct {
-		file  string
-		line  int
-		label string
-	}, len(frames))
-	for i, f := range frames {
-		out[i] = f
+	if frames == nil {
+		return []rubySourceFrame{}
 	}
-	return out
+	return frames
 }
 
 func kernelCallerLocations(mrb *MrbState, _ Value) Value {

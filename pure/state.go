@@ -157,7 +157,8 @@ type MrbState struct {
 	gcMarks        []uint64
 	gcGray         []uint32
 
-	erbFast erbFastState
+	erbFast   erbFastState
+	relitVals []Value
 }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }

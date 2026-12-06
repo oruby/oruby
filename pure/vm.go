@@ -119,7 +119,6 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 			in := &cd.insns[pc]
 			op, a, b, cc := in.op, in.a, in.b, in.c
 			npc := pc + 1
-			ci.pc = npc
 			ra := int(a)
 
 			switch op {
@@ -170,11 +169,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 			case OpGETIV:
 				regs[ra] = mrb.getIV(&cd.ivc[in.x], regs[0], irep.Syms[b])
 			case OpSETIV:
+				ci.pc = npc
 				if err := mrb.setIV(&cd.ivc[in.x], regs[0], irep.Syms[b], regs[ra]); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
 			case OpGETCV:
+				ci.pc = npc
 				v, err := mrb.cvGet(ci, irep.Syms[b])
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
@@ -190,6 +191,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					regs[ra] = kc.val
 					break
 				}
+				ci.pc = npc
 				v, err := mrb.vmConstGet(ci, irep.Syms[b])
 				regs = c.stack[ci.base:]
 				if err != nil {
@@ -199,6 +201,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				kc.serial, kc.scope, kc.val = mrb.constSerial, scope, v
 				regs[ra] = v
 			case OpSETCONST:
+				ci.pc = npc
 				mrb.ConstSet(mrb.lexicalClass(ci), irep.Syms[b], regs[ra])
 				// a const_added hook ran Ruby: the stack may have moved, and
 				// an exception it raised is pending
@@ -207,6 +210,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					goto raise
 				}
 			case OpGETMCNST:
+				ci.pc = npc
 				cls := regs[ra].Class()
 				if cls == nil {
 					mrb.exc = mrb.newExc(mrb.typeError, mrb.inspectString(regs[ra])+" is not a class/module").basic()
@@ -220,6 +224,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				}
 				regs[ra] = v
 			case OpSETMCNST:
+				ci.pc = npc
 				cls := regs[ra+1].Class()
 				if cls == nil {
 					mrb.exc = mrb.newExc(mrb.typeError, mrb.inspectString(regs[ra+1])+" is not a class/module").basic()
@@ -241,6 +246,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					e.set(int(b), regs[ra])
 				}
 			case OpGETIDX:
+				ci.pc = npc
 				if v, ok := mrb.vmFastAref(ci, regs[ra], regs[ra+1]); ok {
 					regs = c.stack[ci.base:]
 					regs[ra] = v
@@ -249,6 +255,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &cd.sites[in.x])
 				goto status
 			case OpGETIDX0:
+				ci.pc = npc
 				if v, ok := mrb.vmFastAref(ci, regs[b], IntValue(0)); ok {
 					regs = c.stack[ci.base:]
 					regs[ra] = v
@@ -259,6 +266,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &cd.sites[in.x])
 				goto status
 			case OpSETIDX:
+				ci.pc = npc
 				if mrb.vmFastAset(ci, regs[ra], regs[ra+1], regs[ra+2]) {
 					break
 				}
@@ -283,12 +291,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					ci.pc = npc
 				}
 			case OpJMPUW:
+				ci.pc = npc
 				st = mrb.vmJumpUW(int(in.x))
 				goto status
 			case OpEXCEPT:
 				regs[ra] = objValue(mrb.exc)
 				mrb.exc = nil
 			case OpRESCUE:
+				ci.pc = npc
 				ec := regs[b].Class()
 				if ec == nil {
 					mrb.exc = mrb.newExc(mrb.typeError, "class or module required for rescue clause").basic()
@@ -297,6 +307,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				ex := regs[ra]
 				regs[b] = BoolValue(ex.Type() != MrbTTBreak && mrb.IsKindOf(ex, ec))
 			case OpRAISEIF:
+				ci.pc = npc
 				v := regs[ra]
 				if v.IsNil() {
 					mrb.exc = nil
@@ -309,6 +320,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				}
 				goto raise
 			case OpMATCHERR:
+				ci.pc = npc
 				if !regs[ra].Truthy() {
 					mrb.exc = mrb.newExc(mrb.errClass("NoMatchingPatternError", mrb.standardError), "pattern not matched").basic()
 					goto raise
@@ -321,6 +333,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				ci.pc = npc
 				fallthrough
 			case OpSEND, OpSEND0, OpSSEND, OpSSEND0:
+				ci.pc = npc
 				kind := sendNormal
 				if op == OpSSEND || op == OpSSEND0 {
 					regs[ra] = regs[0]
@@ -358,10 +371,15 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 						base := ci.base + ra
 						c.ci++
 						ci = c.cis[c.ci]
-						ci.n, ci.kw, ci.cci, ci.vis = uint8(argc), false, cinfoNone, 0
-						ci.mid, ci.proc, ci.blk = site.name(), p, nil
-						ci.base, ci.pc, ci.env, ci.tc, ci.acc = base, 0, nil, site.owner, ra
-						ci.svar, ci.nkw, ci.kwFresh = svarSlot{}, 0, false
+						*ci = CallInfo{
+							n:     uint8(argc),
+							kwbuf: ci.kwbuf[:0],
+							mid:   site.name(),
+							proc:  p,
+							base:  base,
+							tc:    site.owner,
+							acc:   ra,
+						}
 						irep = p.irep
 						cd = irep.decoded(mrb)
 						n := int(irep.Nregs)
@@ -383,16 +401,20 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				st = mrb.vmSend(kind, ra, irep.Syms[b], cc, false, site)
 				goto status
 			case OpSSENDB:
+				ci.pc = npc
 				regs[ra] = regs[0]
 				st = mrb.vmSend(sendSelf, ra, irep.Syms[b], cc, true, &cd.sites[in.x])
 				goto status
 			case OpSENDB:
+				ci.pc = npc
 				st = mrb.vmSend(sendNormal, ra, irep.Syms[b], cc, true, &cd.sites[in.x])
 				goto status
 			case OpCALL:
+				ci.pc = npc
 				st = mrb.vmCallSelfProc()
 				goto status
 			case OpBLKCALL:
+				ci.pc = npc
 				// a bytecode block: push its frame and continue in it here
 				// (vm_call_proc without the call and the status trip)
 				if v := regs[ra]; v.Type() == MrbTTProc && v.proc().irep != nil && c.ci+1 < len(c.cis) {
@@ -429,6 +451,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				st = mrb.vmBlkCall(ra, int(b))
 				goto status
 			case OpSUPER:
+				ci.pc = npc
 				st = mrb.vmSuper(ra, b, &cd.sites[in.x])
 				goto status
 			case OpARGARY:
@@ -437,6 +460,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					goto raise
 				}
 			case OpENTER:
+				ci.pc = npc
 				if err := mrb.vmEnter(ci, MrbAspec(a)); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
@@ -543,6 +567,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					pc = ci.pc
 					continue
 				}
+				ci.pc = npc
 				st, result = mrb.vmReturn(c.ci, v)
 				goto status
 			case OpRETSELF, OpRETNIL, OpRETTRUE, OpRETFALSE:
@@ -572,15 +597,18 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					pc = ci.pc
 					continue
 				}
+				ci.pc = npc
 				st, result = mrb.vmReturn(c.ci, v)
 				goto status
 			case OpRETURN_BLK:
+				ci.pc = npc
 				st, result = mrb.vmReturnBlk(ra)
 				goto status
 			case OpBREAK:
 				st, result = mrb.vmBreak(ra)
 				goto status
 			case OpBLKPUSH:
+				ci.pc = npc
 				v, err := mrb.vmBlkpush(ci, regs, b)
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
@@ -603,10 +631,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				if v, ok := mrb.vmFastArith(ci, op, regs[ra], regs[ra+1]); ok {
 					regs[ra] = v
 					if mrb.exc != nil {
+						ci.pc = npc
 						goto raise
 					}
 					break
 				}
+				ci.pc = npc
 				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, &cd.sites[in.x])
 				goto status
 			case OpADDI, OpSUBI:
@@ -625,9 +655,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					break
 				}
 				regs[ra+1] = IntValue(int64(b))
+				ci.pc = npc
 				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false, &cd.sites[in.x])
 				goto status
 			case OpADDILV, OpSUBILV:
+				ci.pc = npc
 				if err := mrb.addILV(op == OpSUBILV, ra, cc); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
@@ -641,6 +673,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					regs[ra] = v
 					break
 				}
+				ci.pc = npc
 				st = mrb.vmSend(sendOp, ra, arithSym(mrb, op), 1, false, &cd.sites[in.x])
 				goto status
 			case opCmpJmpIf, opCmpJmpNot:
@@ -655,6 +688,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				if !ok {
 					// the operator method runs; the jump after it then runs
 					// as an instruction of its own (ci.pc is pc+1)
+					ci.pc = npc
 					st = mrb.vmSend(sendOp, ra, arithSym(mrb, cop), 1, false, &cd.sites[in.x])
 					goto status
 				}
@@ -811,6 +845,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				npc = pc + int(cc)
 				ci.pc = npc
 			case OpSTRCAT:
+				ci.pc = npc
 				s, err := mrb.objAsString(regs[ra+1])
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
@@ -836,6 +871,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					h.set(mrb, regs[ra+1+2*i], regs[ra+2+2*i])
 				}
 			case OpHASHCAT:
+				ci.pc = npc
 				src := regs[ra+1]
 				if src.IsNil() {
 					break
@@ -866,6 +902,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 			case OpOCLASS:
 				regs[ra] = mrb.objectClass.Value()
 			case OpCLASS:
+				ci.pc = npc
 				base := regs[ra]
 				if base.IsNil() {
 					base = mrb.lexicalClass(ci).Value()
@@ -878,6 +915,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				regs = c.stack[ci.base:]
 				regs[ra] = k.Value()
 			case OpMODULE:
+				ci.pc = npc
 				base := regs[ra]
 				if base.IsNil() {
 					base = mrb.lexicalClass(ci).Value()
@@ -890,6 +928,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				regs = c.stack[ci.base:]
 				regs[ra] = k.Value()
 			case OpEXEC:
+				ci.pc = npc
 				cls := regs[ra].Class()
 				p := mrb.procAlloc(irep.Reps[b])
 				p.upper = ci.proc
@@ -919,6 +958,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				mrb.defineMethodVM(target, mid, p, ci)
 				regs[ra] = SymbolValue(mid)
 			case OpSDEF:
+				ci.pc = npc
 				if b := regs[ra].basic(); b != nil && b.frozen {
 					mrb.exc = mrb.errExc(mrb.frozenErr(regs[ra]))
 					goto raise
@@ -933,6 +973,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				mrb.DefineMethodRaw(sc, mid, Method{Proc: p})
 				regs[ra] = SymbolValue(mid)
 			case OpALIAS:
+				ci.pc = npc
 				if err := mrb.AliasMethod(mrb.crefClass(ci), irep.Syms[a], irep.Syms[b]); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
@@ -940,6 +981,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 			case OpUNDEF:
 				mrb.UndefMethod(mrb.crefClass(ci), irep.Syms[a])
 			case OpSCLASS:
+				ci.pc = npc
 				sc, err := mrb.SingletonClass(regs[ra])
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
@@ -950,6 +992,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				regs[ra] = mrb.crefClass(ci).Value()
 			case OpDEBUG:
 				if h, ok := mrb.debugHooks[b]; ok {
+					ci.pc = npc
 					if err := h(mrb, ci, regs, a, cc); err != nil {
 						mrb.exc = mrb.errExc(err)
 						goto raise
@@ -957,12 +1000,15 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					npc = ci.pc // a hook may jump
 				}
 			case OpERR:
+				ci.pc = npc
 				mrb.exc = mrb.newExc(mrb.localJumpError, string(irep.Pool[a].Str)).basic()
 				goto raise
 			case OpSTOP:
+				ci.pc = npc
 				st, result = mrb.vmStop()
 				goto status
 			default:
+				ci.pc = npc
 				x := mrb.opHooks[op]
 				insn := Insn{Op: op, A: a, B: b, C: cc, Ext: in.ext,
 					Addr: cd.byteAddr(pc), Next: cd.byteAddr(pc + 1)}

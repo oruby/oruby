@@ -1,18 +1,24 @@
 package pure
 
-import "strconv"
+import (
+	"strconv"
+	"unicode"
+	"unicode/utf8"
+)
 
 type erbFastState struct {
 	init        bool
 	constSerial uint32
 
-	outBufCls  *RClass
-	safeBufCls *RClass
-	erbUtilMod *RClass
+	outBufCls        *RClass
+	safeBufCls       *RClass
+	erbUtilMod       *RClass
+	concurrentMapCls *RClass
 
 	strSerial       uint32
 	strConcatOK     bool
 	strToSOK        bool
+	strEmptyOK      bool
 	strHtmlSafeNOK  bool
 	safeBufSerial   uint32
 	safeBufOK       bool
@@ -30,7 +36,17 @@ type erbFastState struct {
 	symSafeExprAppend MrbSym
 	symHtmlSafeQ      MrbSym
 	symToS            MrbSym
+	symEmptyQ         MrbSym
+	symBlankQ         MrbSym
+	symPresentQ       MrbSym
+	symBlankRe        MrbSym
 	symUnwrappedEsc   MrbSym
+	symBackend        MrbSym
+	symDefaultBlock   MrbSym
+	symAref           MrbSym
+	symGet            MrbSym
+	symAset           MrbSym
+	symPut            MrbSym
 }
 
 func (e *erbFastState) refresh(mrb *MrbState) {
@@ -45,7 +61,17 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symSafeExprAppend = mrb.Intern("safe_expr_append=")
 		e.symHtmlSafeQ = mrb.Intern("html_safe?")
 		e.symToS = mrb.Intern("to_s")
+		e.symEmptyQ = mrb.Intern("empty?")
+		e.symBlankQ = mrb.Intern("blank?")
+		e.symPresentQ = mrb.Intern("present?")
+		e.symBlankRe = mrb.Intern("BLANK_RE")
 		e.symUnwrappedEsc = mrb.Intern("unwrapped_html_escape")
+		e.symBackend = mrb.Intern("@backend")
+		e.symDefaultBlock = mrb.Intern("@default_block")
+		e.symAref = mrb.Intern("[]")
+		e.symGet = mrb.Intern("get")
+		e.symAset = mrb.Intern("[]=")
+		e.symPut = mrb.Intern("put")
 	}
 	if e.constSerial == mrb.constSerial {
 		return
@@ -54,6 +80,7 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 	e.outBufCls = lookupNestedClass(mrb, "ActionView", "OutputBuffer", MrbTTClass)
 	e.safeBufCls = lookupNestedClass(mrb, "ActiveSupport", "SafeBuffer", MrbTTClass)
 	e.erbUtilMod = lookupNestedClass(mrb, "ERB", "Util", MrbTTModule)
+	e.concurrentMapCls = lookupNestedClass(mrb, "Concurrent", "Map", MrbTTClass)
 	e.safeBufSerial = 0
 	e.erbUtilSerial = 0
 }
@@ -68,6 +95,8 @@ func (e *erbFastState) checkString(mrb *MrbState) {
 	e.strConcatOK = mc.special == methodStrConcat
 	mt, _ := mrb.FindMethod(sc, e.symToS)
 	e.strToSOK = mt.special == methodStrToS
+	me, _ := mrb.FindMethod(sc, e.symEmptyQ)
+	e.strEmptyOK = me.special == methodStrEmptyP
 	mh, _ := mrb.FindMethod(sc, e.symHtmlSafeQ)
 	e.strHtmlSafeNOK = mh.Proc != nil && mh.Proc.irep != nil && irepReturnsConstBool(mh.Proc.irep, false)
 }
@@ -127,21 +156,35 @@ func lookupNestedClass(mrb *MrbState, outerName, innerName string, wantTT Type) 
 }
 
 func (mrb *MrbState) pickErbInvoker(cls *RClass, mid MrbSym, cc uint16, withBlock bool, m Method) invoker {
-	if withBlock || cc != 1 || m.Proc == nil || m.Proc.irep == nil {
+	if withBlock || m.Proc == nil || m.Proc.irep == nil || cls == nil {
 		return nil
 	}
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
-	if cls == nil || cls != ef.outBufCls {
+	if cls == ef.outBufCls && cc == 1 {
+		switch mid {
+		case ef.symSafeAppend, ef.symSafeConcat:
+			return invokeErbSafeAppend
+		case ef.symAppend, ef.symConcat, ef.symLShift:
+			return invokeErbAppend
+		case ef.symSafeExprAppend:
+			return invokeErbSafeExprAppend
+		}
 		return nil
 	}
-	switch mid {
-	case ef.symSafeAppend, ef.symSafeConcat:
-		return invokeErbSafeAppend
-	case ef.symAppend, ef.symConcat, ef.symLShift:
-		return invokeErbAppend
-	case ef.symSafeExprAppend:
-		return invokeErbSafeExprAppend
+	if cls == mrb.stringClass && cc == 0 && mid == ef.symBlankQ {
+		if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
+			return invokeStrBlank
+		}
+		return nil
+	}
+	if cls == ef.concurrentMapCls {
+		if cc == 1 && (mid == ef.symAref || mid == ef.symGet) {
+			return invokeConcurrentMapGet
+		}
+		if cc == 2 && (mid == ef.symAset || mid == ef.symPut) {
+			return invokeConcurrentMapSet
+		}
 	}
 	return nil
 }
@@ -319,4 +362,107 @@ func invokeErbSafeExprAppend(mrb *MrbState, cc *callCache, a int, recv Value) in
 		return stNext
 	}
 	return invokeIrep(mrb, cc, a, recv)
+}
+
+func isBlankBytesCheck(b []byte) (blank, ok bool) {
+	for i := 0; i < len(b); {
+		c := b[i]
+		if c < utf8.RuneSelf {
+			switch c {
+			case ' ', '\t', '\n', '\r', '\f', '\v':
+				i++
+				continue
+			default:
+				return false, true
+			}
+		}
+		r, w := utf8.DecodeRune(b[i:])
+		if r == utf8.RuneError && w == 1 {
+			return false, false
+		}
+		if !unicode.IsSpace(r) {
+			return false, true
+		}
+		i += w
+	}
+	return true, true
+}
+
+func invokeStrBlank(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	ef := &mrb.erbFast
+	ef.checkString(mrb)
+	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || StrBinary(recv) || !ef.strEmptyOK {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	blank, ok := isBlankBytesCheck(recv.str().b)
+	if !ok {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	base := mrb.c.cis[mrb.c.ci].base + a
+	mrb.c.stack[base] = BoolValue(blank)
+	return stNext
+}
+
+func isPrimitiveMapKey(v Value, strCls *RClass) bool {
+	if v == 0 || v.IsSym() || v == trueValue || v == falseValue || (v.Type() == MrbTTInteger && v&1 == 1) {
+		return true
+	}
+	return v.Type() == MrbTTString && v.basic().c == strCls
+}
+
+func invokeConcurrentMapGet(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	b := recv.basic()
+	if b.c != ef.concurrentMapCls || b.iv == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	if db, ok := b.iv.get(ef.symDefaultBlock); ok && !db.IsNil() {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	bv, ok := b.iv.get(ef.symBackend)
+	if !ok || bv.Type() != MrbTTHash {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	h := bv.hash()
+	if h.c != mrb.hashClass || h.kind == hashMixed || h.defProc != nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	base := mrb.c.cis[mrb.c.ci].base + a
+	key := mrb.c.stack[base+1]
+	if !isPrimitiveMapKey(key, mrb.stringClass) {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	if v, found := h.get(mrb, key); found {
+		mrb.c.stack[base] = v
+	} else {
+		mrb.c.stack[base] = h.ifnone
+	}
+	return stNext
+}
+
+func invokeConcurrentMapSet(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	b := recv.basic()
+	if b.c != ef.concurrentMapCls || b.iv == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	bv, ok := b.iv.get(ef.symBackend)
+	if !ok || bv.Type() != MrbTTHash {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	h := bv.hash()
+	if h.c != mrb.hashClass || h.frozen {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	base := mrb.c.cis[mrb.c.ci].base + a
+	key := mrb.c.stack[base+1]
+	val := mrb.c.stack[base+2]
+	if !isPrimitiveMapKey(key, mrb.stringClass) {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	h.set(mrb, key, val)
+	mrb.c.stack[base] = val
+	return stNext
 }

@@ -137,3 +137,87 @@ out
 		t.Fatalf("after OutputBuffer#append= override: got %q, want %q", got, "[z]")
 	}
 }
+
+func TestStrBlankAndConcurrentMapFast(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	v, err := mrb.LoadIrepBytes(compile(t, `
+class String
+  BLANK_RE = true
+  def blank?
+    return true if empty? || self == "\u00a0 "
+    i = 0
+    while i < bytesize
+      b = getbyte(i)
+      return false unless b == 32 || b == 9 || b == 10 || b == 13
+      i += 1
+    end
+    true
+  end
+end
+
+module Concurrent
+  class Map
+    def initialize
+      @backend = {}
+    end
+    def [](k)
+      @backend[k]
+    end
+    def []=(k, v)
+      @backend[k] = v
+    end
+  end
+end
+
+res = []
+3.times do
+  res << "".blank?
+  res << " \t\n\r".blank?
+  res << "\u00a0 ".blank?
+  res << "abc".blank?
+  res << " \xff".b.blank?
+end
+
+m = Concurrent::Map.new
+3.times do |i|
+  m[:k] = i
+  m["s"] = "v#{i}"
+  res << m[:k]
+  res << m["s"]
+  res << m[:missing]
+end
+
+class String
+  def blank?
+    self == "custom"
+  end
+end
+res << "custom".blank?
+res << "   ".blank?
+
+res
+`, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ary := v.Array()
+	// First 15: 3x (true, true, true, false, false)
+	for i := 0; i < 3; i++ {
+		off := i * 5
+		if !ary[off].Bool() || !ary[off+1].Bool() || !ary[off+2].Bool() || ary[off+3].Bool() || ary[off+4].Bool() {
+			t.Fatalf("blank? iter %d mismatch: %v %v %v %v %v", i, ary[off].Bool(), ary[off+1].Bool(), ary[off+2].Bool(), ary[off+3].Bool(), ary[off+4].Bool())
+		}
+	}
+	// Next 9: 3x (i, "v#{i}", nil)
+	for i := 0; i < 3; i++ {
+		off := 15 + i*3
+		if ary[off].Int() != int64(i) || ary[off+1].String() != "v"+string(rune('0'+i)) || !ary[off+2].IsNil() {
+			t.Fatalf("Concurrent::Map iter %d mismatch", i)
+		}
+	}
+	if !ary[24].Bool() || ary[25].Bool() {
+		t.Fatalf("after String#blank? override: got %v, %v", ary[24].Bool(), ary[25].Bool())
+	}
+}

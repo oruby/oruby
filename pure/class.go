@@ -76,6 +76,9 @@ const (
 	methodAryEmptyP                 // Array#empty?
 	methodAryAref                   // Array#[]
 	methodSymName                   // Symbol#name, #id2name
+	methodOrubyRelit                // Kernel.__oruby_relit
+	methodOrubyKwsplat              // Kernel.__oruby_kwsplat
+	methodOrubyLiteralFreeze        // Kernel.__oruby_literal_freeze
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -88,7 +91,8 @@ func (m Method) frameless() bool {
 	case methodPlain, methodAryPush, methodStrUminus, methodIdentityEql, methodHashEql, methodHashDigest, methodBuiltinCmp,
 		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
-		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName:
+		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
+		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze:
 		return true
 	}
 	return false

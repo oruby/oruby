@@ -428,6 +428,29 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 		if recv.IsSym() {
 			return mrb.fstring(mrb.Name(recv.Sym())), true
 		}
+	case methodOrubyRelit:
+		arg := regs[ra+1]
+		if arg.Type() == MrbTTInteger && arg&1 == 1 {
+			idx := int(arg.Int())
+			if idx >= 0 && idx < len(mrb.relitVals) && mrb.relitVals[idx] != 0 {
+				return mrb.relitVals[idx], true
+			}
+			return nilValue, true
+		}
+	case methodOrubyKwsplat:
+		arg := regs[ra+1]
+		if arg.Type() == MrbTTHash {
+			return arg, true
+		}
+		if arg.IsNil() {
+			return mrb.HashNew(), true
+		}
+	case methodOrubyLiteralFreeze:
+		str := regs[ra+1]
+		if b := str.basic(); b != nil {
+			b.frozen = true
+		}
+		return str, true
 	}
 	c := mrb.c
 	saved := mrb.fl
