@@ -189,4 +189,5 @@ func (mrb *MrbState) initEnumerator() {
 		"transform_values!", "reject!")
 	enumWithoutBlock(mrb.integerClass, true, "times", "upto", "downto")
 	enumWithoutBlock(mrb.rangeClass, true, "each")
+	mrb.initEnumeratorLazy(enumCls, yielderCls)
 }

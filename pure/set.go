@@ -87,6 +87,21 @@ func (mrb *MrbState) initSet() {
 		}
 		return nilValue
 	}, ArgsReq(1))
+	sc.DefineMethodV("compare_by_identity", func(mrb *MrbState, self Value) Value {
+		h := getHash(mrb, self)
+		if _, err := mrb.Funcall(h, "compare_by_identity"); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
+	}, ArgsNone())
+	sc.DefineMethodV("compare_by_identity?", func(mrb *MrbState, self Value) Value {
+		h := getHash(mrb, self)
+		v, err := mrb.Funcall(h, "compare_by_identity?")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsNone())
 
 	incFn := func(mrb *MrbState, self Value) Value {
 		_, ok := getHash(mrb, self).hash().get(mrb, mrb.GetArgsFirst())
@@ -130,6 +145,53 @@ func (mrb *MrbState) initSet() {
 		}
 		return self
 	}, ArgsReq(1))
+	sc.DefineMethodV("subtract", func(mrb *MrbState, self Value) Value {
+		h := getHash(mrb, self).hash()
+		arr, err := mrb.Funcall(mrb.GetArgsFirst(), "to_a")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		for _, it := range RArraySlice(arr) {
+			h.delete(mrb, it)
+		}
+		return self
+	}, ArgsReq(1))
+	sc.DefineMethodV("delete_if", func(mrb *MrbState, self Value) Value {
+		blk := mrb.iterBlock()
+		if blk.Type() != MrbTTProc {
+			return self
+		}
+		h := getHash(mrb, self).hash()
+		for _, kv := range RHashEntries(getHash(mrb, self)) {
+			v, err := mrb.Yield(blk, kv[0])
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if v.Truthy() {
+				h.delete(mrb, kv[0])
+			}
+		}
+		return self
+	}, ArgsNone())
+	mrb.AliasMethod(sc, mrb.Intern("reject!"), mrb.Intern("delete_if"))
+	sc.DefineMethodV("keep_if", func(mrb *MrbState, self Value) Value {
+		blk := mrb.iterBlock()
+		if blk.Type() != MrbTTProc {
+			return self
+		}
+		h := getHash(mrb, self).hash()
+		for _, kv := range RHashEntries(getHash(mrb, self)) {
+			v, err := mrb.Yield(blk, kv[0])
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !v.Truthy() {
+				h.delete(mrb, kv[0])
+			}
+		}
+		return self
+	}, ArgsNone())
+	mrb.AliasMethod(sc, mrb.Intern("select!"), mrb.Intern("keep_if"))
 	newSetFrom := func(mrb *MrbState, self Value) Value {
 		obj := mrb.allocObject(sc)
 		nh := mrb.hashDup(getHash(mrb, self))
@@ -152,6 +214,7 @@ func (mrb *MrbState) initSet() {
 	}
 	sc.DefineMethodV("|", setUnion, ArgsReq(1))
 	mrb.AliasMethod(sc, mrb.Intern("+"), mrb.Intern("|"))
+	mrb.AliasMethod(sc, mrb.Intern("union"), mrb.Intern("|"))
 	sc.DefineMethodV("-", func(mrb *MrbState, self Value) Value {
 		obj := newSetFrom(mrb, self)
 		nh := getHash(mrb, obj).hash()
@@ -164,6 +227,7 @@ func (mrb *MrbState) initSet() {
 		}
 		return obj
 	}, ArgsReq(1))
+	mrb.AliasMethod(sc, mrb.Intern("difference"), mrb.Intern("-"))
 	sc.DefineMethodV("&", func(mrb *MrbState, self Value) Value {
 		obj := mrb.allocObject(sc)
 		nh := mrb.HashNew()
@@ -179,6 +243,67 @@ func (mrb *MrbState) initSet() {
 			}
 		}
 		return obj
+	}, ArgsReq(1))
+	mrb.AliasMethod(sc, mrb.Intern("intersection"), mrb.Intern("&"))
+	sc.DefineMethodV("subset?", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if !mrb.ObjIsKindOf(other, sc) {
+			return mrb.Raise(mrb.argumentError, "value must be a set")
+		}
+		oh := getHash(mrb, other).hash()
+		sh := getHash(mrb, self).hash()
+		if sh.nlive > oh.nlive {
+			return FalseValue()
+		}
+		for _, kv := range RHashEntries(getHash(mrb, self)) {
+			if _, ok := oh.get(mrb, kv[0]); !ok {
+				return FalseValue()
+			}
+		}
+		return TrueValue()
+	}, ArgsReq(1))
+	sc.DefineMethodV("superset?", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if !mrb.ObjIsKindOf(other, sc) {
+			return mrb.Raise(mrb.argumentError, "value must be a set")
+		}
+		oh := getHash(mrb, other).hash()
+		sh := getHash(mrb, self).hash()
+		if sh.nlive < oh.nlive {
+			return FalseValue()
+		}
+		for _, kv := range RHashEntries(getHash(mrb, other)) {
+			if _, ok := sh.get(mrb, kv[0]); !ok {
+				return FalseValue()
+			}
+		}
+		return TrueValue()
+	}, ArgsReq(1))
+	sc.DefineMethodV("intersect?", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if !mrb.ObjIsKindOf(other, sc) {
+			return mrb.Raise(mrb.argumentError, "value must be a set")
+		}
+		oh := getHash(mrb, other).hash()
+		for _, kv := range RHashEntries(getHash(mrb, self)) {
+			if _, ok := oh.get(mrb, kv[0]); ok {
+				return TrueValue()
+			}
+		}
+		return FalseValue()
+	}, ArgsReq(1))
+	sc.DefineMethodV("disjoint?", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if !mrb.ObjIsKindOf(other, sc) {
+			return mrb.Raise(mrb.argumentError, "value must be a set")
+		}
+		oh := getHash(mrb, other).hash()
+		for _, kv := range RHashEntries(getHash(mrb, self)) {
+			if _, ok := oh.get(mrb, kv[0]); ok {
+				return FalseValue()
+			}
+		}
+		return TrueValue()
 	}, ArgsReq(1))
 	sc.DefineMethodV("==", func(mrb *MrbState, self Value) Value {
 		other := mrb.GetArgsFirst()

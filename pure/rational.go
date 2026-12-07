@@ -12,6 +12,7 @@ import (
 const rationalDecimal = `(?:[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?`
 
 var rationalPrefix = regexp.MustCompile(`^[\t\n\v\f\r ]*([+-]?` + rationalDecimal + `)(?:/(` + rationalDecimal + `))?`)
+var rationalStrict = regexp.MustCompile(`^[\t\n\v\f\r ]*([+-]?` + rationalDecimal + `)(?:/(` + rationalDecimal + `))?[\t\n\v\f\r ]*$`)
 var rationalHashSeed = maphash.MakeSeed()
 
 // RRational is a Rational number backed by *big.Rat.
@@ -48,6 +49,41 @@ func (mrb *MrbState) toRat(v Value) (*big.Rat, bool) {
 	return nil, false
 }
 
+func (mrb *MrbState) parseRationalString(v Value) (*big.Rat, error) {
+	parts := rationalStrict.FindStringSubmatch(v.String())
+	if parts == nil {
+		return nil, mrb.errorf(mrb.argumentError, "invalid value for Rational(): %s", mrb.inspectString(v))
+	}
+	r := new(big.Rat)
+	if _, ok := r.SetString(strings.ReplaceAll(parts[1], "_", "")); !ok {
+		return nil, mrb.errorf(mrb.rangeError, "rational exponent out of range")
+	}
+	if parts[2] != "" {
+		d, ok := new(big.Rat).SetString(strings.ReplaceAll(parts[2], "_", ""))
+		if !ok {
+			return nil, mrb.errorf(mrb.rangeError, "rational exponent out of range")
+		}
+		if d.Sign() == 0 {
+			return nil, mrb.errorf(mrb.zeroDivError, "divided by 0")
+		}
+		r.Quo(r, d)
+	}
+	return r, nil
+}
+
+func (mrb *MrbState) toRatArg(v Value) (*big.Rat, error) {
+	if v.Type() == MrbTTString {
+		return mrb.parseRationalString(v)
+	}
+	if r, ok := mrb.toRat(v); ok {
+		return r, nil
+	}
+	if v.Type() == MrbTTFloat {
+		return nil, mrb.errorf(mrb.floatDomainError, "Infinity or NaN")
+	}
+	return nil, mrb.errorf(mrb.typeError, "can't convert %s into Rational", mrb.typeNameForError(v))
+}
+
 func (mrb *MrbState) initRational() {
 	mrb.DefineClass("Complex", mrb.numericClass)
 	rc := mrb.DefineClass("Rational", mrb.numericClass)
@@ -58,20 +94,14 @@ func (mrb *MrbState) initRational() {
 		if len(a) < 1 || len(a) > 2 {
 			return mrb.RaiseError(mrb.argnumErrorRange(len(a), 1, 2))
 		}
-		num, ok := mrb.toRat(a[0])
-		if !ok {
-			if a[0].Type() == MrbTTFloat {
-				return mrb.Raise(mrb.floatDomainError, "Infinity or NaN")
-			}
-			return mrb.Raisef(mrb.typeError, "can't convert %s into Rational", mrb.typeNameForError(a[0]))
+		num, err := mrb.toRatArg(a[0])
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
 		if len(a) == 2 {
-			den, ok2 := mrb.toRat(a[1])
-			if !ok2 {
-				if a[1].Type() == MrbTTFloat {
-					return mrb.Raise(mrb.floatDomainError, "Infinity or NaN")
-				}
-				return mrb.Raisef(mrb.typeError, "can't convert %s into Rational", mrb.typeNameForError(a[1]))
+			den, err2 := mrb.toRatArg(a[1])
+			if err2 != nil {
+				return mrb.RaiseError(err2)
 			}
 			if den.Sign() == 0 {
 				return mrb.Raise(mrb.zeroDivError, "divided by 0")

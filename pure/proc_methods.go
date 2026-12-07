@@ -33,9 +33,13 @@ func (mrb *MrbState) initProc() {
 		// the arguments go to a new frame above this one: no copy needed
 		v, err := mrb.CallProcKw(p, procSelf(p), mrb.positionalArgs(), mrb.KeywordArgsValue(), blk)
 		if err != nil {
-			// a break out of a lambda or proc called with #call ends here
+			// a break/return out of a lambda or targeting this frame ends here;
+			// a non-local return targeting an enclosing frame must keep unwinding.
 			if re, ok := err.(*RubyError); ok && re.exc.tt == MrbTTBreak {
-				return (*RBreak)(unsafePointer(re.exc)).val
+				b := (*RBreak)(unsafePointer(re.exc))
+				if p.strict() || b.ciIndex >= mrb.c.ci {
+					return b.val
+				}
 			}
 			return mrb.RaiseError(err)
 		}
@@ -49,10 +53,15 @@ func (mrb *MrbState) initProc() {
 	mrb.DefineMethodV(pc, "lambda?", func(mrb *MrbState, self Value) Value { return BoolValue(self.proc().strict()) }, ArgsNone())
 	mrb.DefineMethodV(pc, "arity", func(mrb *MrbState, self Value) Value {
 		p := self.proc()
-		if p.irep == nil || len(p.irep.Iseq) < 4 || Opcode(p.irep.Iseq[0]) != OpENTER {
+		var a MrbAspec
+		switch {
+		case p.aot != nil && p.aot.sigKnown:
+			a = p.aot.aspec
+		case p.irep != nil && len(p.irep.Iseq) >= 4 && Opcode(p.irep.Iseq[0]) == OpENTER:
+			a = MrbAspec(uint32(p.irep.Iseq[1])<<16 | uint32(p.irep.Iseq[2])<<8 | uint32(p.irep.Iseq[3]))
+		default:
 			return IntValue(-1)
 		}
-		a := MrbAspec(uint32(p.irep.Iseq[1])<<16 | uint32(p.irep.Iseq[2])<<8 | uint32(p.irep.Iseq[3]))
 		req := a.req() + a.post()
 		if a.rest() != 0 || (p.strict() && a.opt() > 0) {
 			return IntValue(int64(-req - 1))
