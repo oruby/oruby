@@ -26,7 +26,27 @@ type OrubyConfig struct {
 	Extensions  ExtensionsConfig `yaml:"extensions"`
 	Include     []string         `yaml:"include"`
 	EmbedPublic bool             `yaml:"embed_public"`
+	FastPath    FastPathConfig   `yaml:"fastpath,omitempty"`
 	Filters     FiltersConfig    `yaml:"filters"`
+}
+
+// FastPathConfig configures declarative Go-side HTTP fast-paths in oruby.yml
+// (health check, GuardedHTMLCache for public routes, and AuthHTMLCache for
+// authenticated read routes).
+type FastPathConfig struct {
+	Enabled      bool               `yaml:"enabled,omitempty"`
+	Health       string             `yaml:"health,omitempty"`
+	PublicRoutes []string           `yaml:"public_routes,omitempty"`
+	Auth         AuthFastPathConfig `yaml:"auth,omitempty"`
+}
+
+// AuthFastPathConfig configures authenticated Go read caching in oruby.yml.
+type AuthFastPathConfig struct {
+	Enabled       bool     `yaml:"enabled,omitempty"`
+	SessionCookie string   `yaml:"session_cookie,omitempty"`
+	AuthCookie    string   `yaml:"auth_cookie,omitempty"`
+	TTL           string   `yaml:"ttl,omitempty"`
+	Routes        []string `yaml:"routes,omitempty"`
 }
 
 // ExtensionsConfig controls whether project gems compile their upstream C
