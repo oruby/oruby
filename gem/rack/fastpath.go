@@ -82,6 +82,7 @@ type cachedHTMLPage struct {
 	headers     http.Header
 	segments    []htmlSegment
 	hasToken    bool
+	mintSession bool
 	uncacheable bool
 }
 
@@ -90,9 +91,18 @@ type cachedHTMLPage struct {
 // with fresh per-request masked CSRF tokens.
 type GuardedHTMLCache struct {
 	fallback http.Handler
+	minter   *RailsSessionMinter
 	mu       sync.RWMutex
 	pages    map[string]*cachedHTMLPage
 	fillMu   sync.Mutex
+}
+
+// SetSessionMinter enables minting Rails-compatible encrypted session cookies
+// and matching masked CSRF tokens for cached pages that emit a session cookie.
+func (c *GuardedHTMLCache) SetSessionMinter(m *RailsSessionMinter) {
+	c.mu.Lock()
+	c.minter = m
+	c.mu.Unlock()
 }
 
 // NewGuardedHTMLCache creates a GuardedHTMLCache backed by fallback.
@@ -119,13 +129,13 @@ func (c *GuardedHTMLCache) Handler(path string) FastHandler {
 		}
 		c.mu.RLock()
 		page := c.pages[path]
+		minter := c.minter
 		c.mu.RUnlock()
 		if page != nil {
-			if page.uncacheable {
+			if page.uncacheable || (page.mintSession && minter == nil) {
 				return false
 			}
-			writeCachedHTMLPage(w, page)
-			return true
+			return writeCachedHTMLPage(w, page, minter)
 		}
 		if c.fallback == nil {
 			return false
@@ -140,13 +150,16 @@ func (c *GuardedHTMLCache) populate(path string, w http.ResponseWriter, r *http.
 	defer c.fillMu.Unlock()
 
 	c.mu.RLock()
+	minter := c.minter
 	if page := c.pages[path]; page != nil {
 		c.mu.RUnlock()
 		if page.uncacheable {
 			return nil
 		}
-		writeCachedHTMLPage(w, page)
-		return page
+		if writeCachedHTMLPage(w, page, minter) {
+			return page
+		}
+		return nil
 	}
 	c.mu.RUnlock()
 
@@ -166,9 +179,20 @@ func (c *GuardedHTMLCache) populate(path string, w http.ResponseWriter, r *http.
 	w.WriteHeader(status)
 	_, _ = w.Write(rec.body.Bytes())
 
-	// Only cache clean 200 text/html responses without Set-Cookie.
+	// Only cache clean 200 text/html responses (with either no Set-Cookie, or a
+	// single session Set-Cookie when a RailsSessionMinter is configured).
 	ct := strings.ToLower(rec.header.Get("Content-Type"))
-	if status != http.StatusOK || rec.header.Get("Set-Cookie") != "" || !strings.Contains(ct, "text/html") {
+	setCookies := rec.header.Values("Set-Cookie")
+	mintSession := false
+	if len(setCookies) == 1 && minter != nil && minter.ConfigureFromSetCookie(setCookies[0]) {
+		mintSession = true
+	} else if len(setCookies) > 0 {
+		c.mu.Lock()
+		c.pages[path] = &cachedHTMLPage{uncacheable: true}
+		c.mu.Unlock()
+		return &cachedHTMLPage{uncacheable: true}
+	}
+	if status != http.StatusOK || !strings.Contains(ct, "text/html") {
 		c.mu.Lock()
 		c.pages[path] = &cachedHTMLPage{uncacheable: true}
 		c.mu.Unlock()
@@ -178,7 +202,7 @@ func (c *GuardedHTMLCache) populate(path string, w http.ResponseWriter, r *http.
 
 	hdr := make(http.Header, len(rec.header))
 	for k, vals := range rec.header {
-		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "X-Request-Id") {
+		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "X-Request-Id") || strings.EqualFold(k, "Set-Cookie") {
 			continue
 		}
 		cp := make([]string, len(vals))
@@ -187,9 +211,10 @@ func (c *GuardedHTMLCache) populate(path string, w http.ResponseWriter, r *http.
 	}
 	segs, hasTok := splitCSRFTokens(rec.body.Bytes())
 	page := &cachedHTMLPage{
-		headers:  hdr,
-		segments: segs,
-		hasToken: hasTok,
+		headers:     hdr,
+		segments:    segs,
+		hasToken:    hasTok,
+		mintSession: mintSession,
 	}
 	c.mu.Lock()
 	c.pages[path] = page
@@ -197,25 +222,46 @@ func (c *GuardedHTMLCache) populate(path string, w http.ResponseWriter, r *http.
 	return page
 }
 
-func writeCachedHTMLPage(w http.ResponseWriter, page *cachedHTMLPage) {
+func writeCachedHTMLPage(w http.ResponseWriter, page *cachedHTMLPage, minter *RailsSessionMinter) bool {
+	var setCookie string
+	var tokBytes []byte
+	if page.mintSession {
+		if minter == nil {
+			return false
+		}
+		var masked string
+		var err error
+		setCookie, masked, err = minter.Mint()
+		if err != nil {
+			return false
+		}
+		tokBytes = []byte(masked)
+	} else if page.hasToken {
+		var tok [88]byte
+		fillMaskedCSRFToken(&tok)
+		tokBytes = tok[:]
+	}
+
 	dst := w.Header()
 	for k, vals := range page.headers {
 		dst[k] = vals
 	}
+	if setCookie != "" {
+		dst.Set("Set-Cookie", setCookie)
+	}
 	w.WriteHeader(http.StatusOK)
 	if !page.hasToken && len(page.segments) == 1 {
 		_, _ = w.Write(page.segments[0].literal)
-		return
+		return true
 	}
-	var tok [88]byte
-	fillMaskedCSRFToken(&tok)
 	for _, seg := range page.segments {
 		if seg.isToken {
-			_, _ = w.Write(tok[:])
+			_, _ = w.Write(tokBytes)
 		} else if len(seg.literal) > 0 {
 			_, _ = w.Write(seg.literal)
 		}
 	}
+	return true
 }
 
 // fillMaskedCSRFToken writes an 88-byte URL-safe base64 (no padding) masked
