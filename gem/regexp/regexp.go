@@ -140,7 +140,7 @@ func init() {
 // newRegexpGo registers *Regexp as the Go type behind Ruby Regexp objects.
 // Ruby-side construction goes through regexInit.
 func newRegexpGo(source string) (*Regexp, error) {
-	return compileRuby(source, 0)
+	return compileRubyShared(source, source, "", 0)
 }
 
 func raiseRegexpError(mrb *rt.MrbState, err error) rt.MrbValue {
@@ -245,7 +245,7 @@ func regexLinearTime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		src := mrb.String(source)
 		opts := rubyOptions(mrb, args.ItemDef(1, mrb.NilValue()))
-		compiled, err := compileRuby(src, opts)
+		compiled, err := compileRubyShared(src, src, "", opts)
 		if err != nil {
 			return raiseRegexpError(mrb, err)
 		}
@@ -353,19 +353,31 @@ func regexInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 
 	pattern := regexpPatternText(src, enc)
-	r, err := compileRuby(pattern, opts&^NoEncoding)
-	if err != nil {
-		return raiseRegexpError(mrb, err)
+	var r *Regexp
+	var err error
+	if timeout == 0 {
+		r, err = compileRubyShared(src, pattern, enc, opts)
+		if err != nil {
+			return raiseRegexpError(mrb, err)
+		}
+		if r.nestedRepeat {
+			warn(mrb, "nested repeat operator '+' and '{...}': /"+src+"/")
+		}
+	} else {
+		r, err = compileRuby(pattern, opts&^NoEncoding)
+		if err != nil {
+			return raiseRegexpError(mrb, err)
+		}
+		if r.nestedRepeat {
+			warn(mrb, "nested repeat operator '+' and '{...}': /"+src+"/")
+		}
+		r.enc = enc
+		r.source, r.options = src, opts
+		if pattern != src {
+			r.pattern = pattern
+		}
+		r.timeout = timeout
 	}
-	if r.nestedRepeat {
-		warn(mrb, "nested repeat operator '+' and '{...}': /"+src+"/")
-	}
-	r.enc = enc
-	r.source, r.options = src, opts
-	if pattern != src {
-		r.pattern = pattern
-	}
-	r.timeout = timeout
 	mrb.DataSetInterface(self, r)
 	_ = mrb.IVSet(self, mrb.Intern("@source"), sourceValue(mrb, src, enc))
 	_ = mrb.IVSet(self, mrb.Intern("@options"), rt.MrbFixnumValue(opts))
