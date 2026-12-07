@@ -22,8 +22,8 @@ const (
 // Method is a method table entry (mrb_method_t): a bytecode proc or a Go
 // function. The zero Method is "undefined" (MRB_METHOD_UNDEF).
 type Method struct {
-	Proc  *RProc
-	Func  MrbFuncV
+	Proc *RProc
+	Func MrbFuncV
 	// aot is the compiled method behind Func (aot.go), which compiled code
 	// calls directly
 	aot   *aotMethod
@@ -32,8 +32,8 @@ type Method struct {
 	// `super` and __method__ in the aliased body use the original name.
 	name MrbSym
 	// attr is the instance variable of an attr_reader/attr_writer
-	attr    MrbSym
-	Vis     uint8
+	attr MrbSym
+	Vis  uint8
 	// special marks builtins a call site can run inline (invoker.go)
 	special uint8
 	flags   uint8

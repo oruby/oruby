@@ -477,16 +477,41 @@ func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *Ca
 	mrb.noteRedefinition(target, mid)
 }
 
-// noteRedefinition turns off the arithmetic fast paths once a core numeric
-// operator is redefined (mrb->bop_redefined).
+// noteRedefinition turns off the arithmetic fast paths once a core
+// operator they inline is redefined (mrb->bop_redefined). Only the pairs a
+// fast path covers count: the flag is global, and a core method that a
+// library defines in Ruby (Hash#<, String#[]=) must not send every Integer
+// comparison in the program through method dispatch.
+// bopCovers reports whether a fast path (fastArith, fastCompare, fastAref,
+// fastAset, the inline Integer opcodes, compiled code) evaluates target's
+// operator name without a method call.
+func (mrb *MrbState) bopCovers(target *RClass, name string) bool {
+	switch target {
+	case mrb.integerClass, mrb.floatClass:
+		switch name {
+		case "+", "-", "*", "/", "==", "<", "<=", ">", ">=":
+			return true
+		}
+	case mrb.stringClass:
+		return name == "+" || name == "=="
+	case mrb.arrayClass, mrb.hashClass:
+		return name == "[]" || name == "[]=" || name == "=="
+	case mrb.symbolClass:
+		return name == "=="
+	}
+	return false
+}
+
 func (mrb *MrbState) noteRedefinition(target *RClass, mid MrbSym) {
 	if target != mrb.integerClass && target != mrb.floatClass && target != mrb.stringClass &&
 		target != mrb.arrayClass && target != mrb.hashClass && target != mrb.symbolClass {
 		return
 	}
-	switch mrb.Name(mid) {
-	case "+", "-", "*", "/", "==", "<", "<=", ">", ">=", "[]", "[]=":
+	name := mrb.Name(mid)
+	if mrb.bopCovers(target, name) {
 		mrb.bopRedefined = true
+	}
+	switch name {
 	case "%", "&", "|", "^", "<<", ">>", "**", "<=>":
 		// compiled code evaluates these inline on Integers (aot.go)
 		if target == mrb.integerClass {
