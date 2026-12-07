@@ -26,6 +26,8 @@ func initString(mrb *rt.MrbState) {
 		}
 		str.DefineMethod(m.name, m.f, mrb.ArgsArg(1, 1))
 	}
+	// after string_ext.rb (deferred calls run last first)
+	defer installStartWith(mrb)
 	// core String methods: <internal:> frames pass $~ through to the caller
 	defer rb.LoadRuby(mrb, "<internal:regexp/string_ext>", stringExtRb)
 

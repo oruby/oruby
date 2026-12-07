@@ -140,9 +140,13 @@ func TestStdlibPure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConstGet CGI: %v", err)
 	}
-	esc := mrb.Call(cgiMod, "escapeHTML", "<a>&b").String()
-	if esc != "&lt;a&gt;&amp;b" {
+	esc := mrb.Call(cgiMod, "escapeHTML", `<a>&b"'`).String()
+	if esc != "&lt;a&gt;&amp;b&quot;&#39;" {
 		t.Fatalf("CGI.escapeHTML = %q", esc)
+	}
+	// MRI's five named entities and numeric references only
+	if u := mrb.Call(cgiMod, "unescapeHTML", "&quot;&#39;&#x41;&nbsp;").String(); u != `"'A&nbsp;` {
+		t.Fatalf("CGI.unescapeHTML = %q", u)
 	}
 }
 

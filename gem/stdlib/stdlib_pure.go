@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"embed"
 	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/url"
@@ -224,12 +223,8 @@ func init() {
 			}
 			return mrb.StringValue(out)
 		}, mrb.ArgsReq(2))
-		cgi.DefineClassMethod("__escape_html", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			return mrb.StringValue(html.EscapeString(mrb.GetArgsFirst().String()))
-		}, mrb.ArgsReq(1))
-		cgi.DefineClassMethod("__unescape_html", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			return mrb.StringValue(html.UnescapeString(mrb.GetArgsFirst().String()))
-		}, mrb.ArgsReq(1))
+		cgi.DefineClassMethod("__escape_html", cgiEscapeHTML, mrb.ArgsReq(1))
+		cgi.DefineClassMethod("__unescape_html", cgiUnescapeHTML, mrb.ArgsReq(1))
 		cgi.DefineClassMethod("__oruby_accept_charset", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			return mrb.StringValue("UTF-8")
 		}, mrb.ArgsNone())

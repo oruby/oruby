@@ -543,9 +543,13 @@ type pgConn struct {
 	streamPeek        streamChunk
 	hasStreamPeek     bool
 	streamCancel      context.CancelFunc
-	pipelineStatus    int
-	pipelineQueue     []pipelineCmd
-	pipelineAborted   bool
+	// internal_encoding for the client_encoding it was computed from
+	intEncFor       string
+	intEnc          rt.Value
+	intEncOK        bool
+	pipelineStatus  int
+	pipelineQueue   []pipelineCmd
+	pipelineAborted bool
 
 	// Active COPY state
 	copyMode    int // 0, pgresCopyIn, pgresCopyOut
@@ -961,8 +965,7 @@ func connTargetEncoding(mrb *rt.MrbState, connVal rt.Value) rt.Value {
 	if connVal.IsNil() {
 		return mrb.NilValue()
 	}
-	intEnc, _ := rt.Funcall(mrb, connVal, "internal_encoding")
-	return intEnc
+	return connInternalEncoding(mrb, connVal)
 }
 
 func applyResultEncoding(mrb *rt.MrbState, strVal, intEnc rt.Value) rt.Value {
@@ -1308,11 +1311,26 @@ func unescapeBytea(s string) ([]byte, error) {
 	return out, nil
 }
 
+// connInternalEncoding is the connection's #internal_encoding, which every
+// result string is tagged with; it depends only on client_encoding, so it is
+// asked once per client_encoding value.
 func connInternalEncoding(mrb *rt.MrbState, self rt.Value) rt.Value {
-	if enc, err := rt.Funcall(mrb, self, "internal_encoding"); err == nil {
-		return enc
+	c, _ := getConn(mrb, self)
+	ce := ""
+	if c != nil && c.checkOpen() == nil {
+		ce = c.conn.ParameterStatus("client_encoding")
+		if c.intEncOK && c.intEncFor == ce {
+			return c.intEnc
+		}
 	}
-	return mrb.NilValue()
+	enc, err := rt.Funcall(mrb, self, "internal_encoding")
+	if err != nil {
+		return mrb.NilValue()
+	}
+	if c != nil && ce != "" {
+		c.intEncFor, c.intEnc, c.intEncOK = ce, enc, true
+	}
+	return enc
 }
 
 func extractParams(mrb *rt.MrbState, self, paramsVal, typeMap rt.Value) ([][]byte, []uint32, []int16, error) {
