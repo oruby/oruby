@@ -63,6 +63,8 @@ type reader struct {
 	scratch [8]byte  // reused by header, tag, and integer reads
 	proc    rt.Value // Marshal.load(src, proc)
 	freeze  bool     // Marshal.load(src, freeze: true)
+	feSym   rt.MrbSym
+	encs    map[string]rt.Value
 }
 
 func loadValue(mrb *rt.MrbState, source byteSource) (rt.Value, error) {
@@ -148,6 +150,25 @@ func (r *reader) long() (int64, error) {
 		return 0, err
 	}
 	return int64(binary.LittleEndian.Uint64(data)), nil
+}
+
+// forceEncoding applies String#force_encoding to v. Encoding name strings are
+// cached per load (the ASCII-8BIT case runs for every decoded String and
+// ivar); forceEncodingCall runs the builtin without ordinary dispatch when
+// the backend can guard it.
+func (r *reader) forceEncoding(v rt.Value, name string) error {
+	if r.feSym == 0 {
+		r.feSym = r.mrb.Intern("force_encoding")
+	}
+	enc, ok := r.encs[name]
+	if !ok {
+		enc = r.mrb.StrNew(name)
+		if r.encs == nil {
+			r.encs = map[string]rt.Value{}
+		}
+		r.encs[name] = enc
+	}
+	return forceEncodingCall(r.mrb, v, r.feSym, enc)
 }
 
 func (r *reader) count() (int, error) {
@@ -467,7 +488,7 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]rt.Value, tag byte
 		}
 		// bytes returned a private buffer that the loaded String can own.
 		s := loadedString(mrb, data)
-		if _, err := rt.Funcall(mrb, s, "force_encoding", "ASCII-8BIT"); err != nil {
+		if err := r.forceEncoding(s, "ASCII-8BIT"); err != nil {
 			return rt.Nil, err
 		}
 		return r.leave(r.entry(s), partial)
@@ -564,7 +585,7 @@ func (r *reader) ivars(v rt.Value) error {
 		}
 		if enc, ok := r.encodingOf(key, val); ok {
 			if v.Type() == rt.MrbTTString || r.mrb.RespondTo(v, r.mrb.Intern("force_encoding")) {
-				if _, err := rt.Funcall(r.mrb, v, "force_encoding", enc); err != nil {
+				if err := r.forceEncoding(v, enc); err != nil {
 					return err
 				}
 			}
@@ -676,9 +697,7 @@ func (r *reader) hash(partial, hasDefault, identity bool) (rt.Value, error) {
 		if err != nil {
 			return rt.Nil, err
 		}
-		if _, err := rt.Funcall(r.mrb, h.Value(), "[]=", key, val); err != nil {
-			return rt.Nil, err
-		}
+		hashSet(r.mrb, h.Value(), key, val)
 	}
 	if hasDefault {
 		def, err := r.object()
@@ -767,7 +786,7 @@ func (r *reader) regexp(partial bool, ivp *bool, subclass rt.Value) (rt.Value, e
 				return rt.Nil, err
 			}
 			if enc, ok := r.encodingOf(key, val); ok {
-				if _, err := rt.Funcall(mrb, source, "force_encoding", enc); err != nil {
+				if err := r.forceEncoding(source, enc); err != nil {
 					return rt.Nil, err
 				}
 				continue
@@ -897,7 +916,7 @@ func (r *reader) userLoad(partial bool, ivp *bool) (rt.Value, error) {
 		return rt.Nil, err
 	}
 	data := mrb.BytesValue(raw)
-	if _, err := rt.Funcall(mrb, data, "force_encoding", "ASCII-8BIT"); err != nil {
+	if err := r.forceEncoding(data, "ASCII-8BIT"); err != nil {
 		return rt.Nil, err
 	}
 	if ivp != nil && *ivp {

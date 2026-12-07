@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/pure"
 )
 
 func TestCompiler_MultiFileBundle(t *testing.T) {
@@ -476,5 +477,131 @@ func TestEmbeddedVirtualOrbPreservesRubySource(t *testing.T) {
 	entry, ok := bundle.Lookup(locale)
 	if !ok || string(bundle.EntryData(entry)) != string(source) {
 		t.Fatal("the compiled entry lost its readable Ruby source")
+	}
+}
+
+func TestBoundedOrbAOTPreservesOversizedBytecode(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	work := t.TempDir()
+	builder := oruby.NewOrbBuilder(0)
+	var large []byte
+	for name, source := range map[string]string{
+		"app.rb":   "require_relative 'large'; require_relative 'small'; puts answer + 2",
+		"large.rb": "def answer\n n = 0\n" + strings.Repeat(" n += 1\n", orbAOTMaxCodeBytes/2) + "\n 40\nend",
+		"small.rb": "true",
+	} {
+		compiler := NewDependencyResolver(mrb, nil)
+		irep, err := compiler.compileSource(source, name, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload bytes.Buffer
+		if _, err := mrb.DumpIrep(irep, oruby.DumpDebugInfo, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if name == "large.rb" {
+			large = payload.Bytes()
+			codeBytes := orbAOTCodeBytes(irep, orbAOTMaxCodeBytes)
+			if codeBytes <= orbAOTMaxCodeBytes || len(large) > orbAOTMaxPayloadBytes {
+				t.Fatalf("fixture must exercise the nested code budget, got code %d and payload %d bytes", codeBytes, len(large))
+			}
+		}
+		if err := builder.AddEntry(name, oruby.OrbKindMrb, 0, 0o644, payload.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	builder.SetEntrypoint("app.rb")
+	archive := filepath.Join(work, "app.orb")
+	if err := builder.WriteFile(archive); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(work, "main")
+	comp := New(Options{Runtime: RuntimePure, BoundedOrbAOT: true, GroupSize: -1})
+	if _, err := comp.CompilePackageDir(mrb, archive, nil, nil, out); err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := oruby.ReadOrbFile(filepath.Join(out, "aot_bundle.orb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := embedded.Lookup("large.rb")
+	if !ok || !bytes.Equal(embedded.EntryData(entry), large) {
+		t.Fatal("embedded archive lost the oversized method's bytecode")
+	}
+	entry, ok = embedded.Lookup("small.rb")
+	if !ok || !bytes.Equal(embedded.EntryData(entry), []byte{0}) {
+		t.Fatal("small Ruby file should still be compiled to Go")
+	}
+
+	image, err := os.ReadFile(filepath.Join(out, "aot_bundle.orb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := pure.Open()
+	defer vm.Close()
+	if _, err := vm.MountOrbBytes("bounded", image); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vm.Require("/@orb/0/large.rb"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := vm.Funcall(vm.TopSelf(), "answer"); err != nil || got.Int() != 40 {
+		t.Fatalf("oversized bytecode returned %v, %v", got, err)
+	}
+}
+
+func TestPureAOTOrbCallerLocations(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	work := t.TempDir()
+	bundle := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
+	resolver := NewDependencyResolver(mrb, nil)
+	for name, source := range map[string]string{
+		"app.rb":    "require_relative 'loader'\nrequire_relative 'bridge'\nrequire_relative 'feature'\n",
+		"loader.rb": "def locate\n  caller_locations(0, 3).map { |loc| [loc.path, loc.lineno] }\nend\n",
+		"bridge.rb": "def bridge\n  locate\nend\n",
+		"feature.rb": `raise __FILE__ unless __FILE__ == "/@orb/0/feature.rb"
+actual = bridge
+expected = [["/@orb/0/loader.rb", 2], ["/@orb/0/bridge.rb", 2], ["/@orb/0/feature.rb", 2]]
+raise actual.inspect unless actual == expected
+`,
+	} {
+		irep, err := resolver.compileSource(source, name, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var code bytes.Buffer
+		if _, err := mrb.DumpIrep(irep, oruby.DumpDebugInfo, &code); err != nil {
+			t.Fatal(err)
+		}
+		if err := bundle.AddEntry(name, oruby.OrbKindMrb, 0, 0o644, code.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bundle.SetEntrypoint("app.rb")
+	orb := filepath.Join(work, "app.orb")
+	if err := bundle.WriteFile(orb); err != nil {
+		t.Fatal(err)
+	}
+	comp := New(Options{Runtime: RuntimePure, Standalone: true, PureSourceFrames: true,
+		GroupSize: 1, ModulePath: "sourceframes/main", OrbVMFiles: []string{"bridge.rb"}})
+	if _, err := comp.CompilePackageDir(mrb, orb, nil, nil, filepath.Join(work, "main")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod := "module sourceframes\n\ngo 1.27\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => " + root + "\n"
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := exec.Command("go", "run", "-p", "1", "-mod=mod", "./main")
+	run.Dir = work
+	run.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("mixed AOT/VM caller locations: %v\n%s", err, out)
 	}
 }

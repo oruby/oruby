@@ -7,10 +7,14 @@ import "strings"
 
 func (mrb *MrbState) initSymbol() {
 	sy := mrb.symbolClass
+	// Comparable supplies ordering methods. Symbol equality and case
+	// equality compare identity without dispatching to <=>.
+	mrb.DefineMethodRaw(sy, mrb.sym.eq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
+	mrb.DefineMethodRaw(sy, mrb.sym.eqq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
 	// MRI 4.1: to_s, id2name and name all return the same frozen String
-	mrb.DefineMethodV(sy, "to_s", func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, ArgsNone())
-	mrb.DefineMethodV(sy, "name", func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, ArgsNone())
-	mrb.DefineMethodV(sy, "id2name", func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, ArgsNone())
+	mrb.DefineMethodRaw(sy, mrb.sym.toS, Method{Func: func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, Aspec: ArgsNone(), special: methodSymName})
+	mrb.DefineMethodRaw(sy, mrb.Intern("name"), Method{Func: func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, Aspec: ArgsNone(), special: methodSymName})
+	mrb.DefineMethodRaw(sy, mrb.Intern("id2name"), Method{Func: func(mrb *MrbState, self Value) Value { return mrb.fstring(mrb.Name(self.Sym())) }, Aspec: ArgsNone(), special: methodSymName})
 	mrb.DefineMethodV(sy, "inspect", func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew(symInspect(mrb.Name(self.Sym())))
 	}, ArgsNone())
@@ -37,13 +41,13 @@ func (mrb *MrbState) initSymbol() {
 		}
 		return falseValue
 	}, ArgsAny())
-	mrb.DefineMethodV(sy, "<=>", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(sy, mrb.Intern("<=>"), Method{Func: func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if !o.IsSym() {
 			return nilValue
 		}
 		return IntValue(int64(strings.Compare(mrb.Name(self.Sym()), mrb.Name(o.Sym()))))
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodBuiltinCmp})
 	symFwdStr := func(mid string) MrbFuncV {
 		return func(mrb *MrbState, self Value) Value {
 			var blk *RProc

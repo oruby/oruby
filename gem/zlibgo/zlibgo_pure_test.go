@@ -49,3 +49,35 @@ c = ZlibGo::Deflate.deflate("hello world" * 10)
 raise "inflate" unless ZlibGo::Inflate.inflate(c) == ("hello world" * 10)
 `)
 }
+
+func TestZlibGoReusedInflateReader(t *testing.T) {
+	evalZlibGoPure(t, `
+require "zlibgo"
+one = "first stream" * 300
+two = "second stream" * 600
+compressed = ZlibGo.deflate(one)
+other = ZlibGo.deflate(two)
+stream = ZlibGo::Inflate.new
+out = stream.inflate(compressed.byteslice(0, 5))
+raise "interleaved inflate" unless ZlibGo.inflate(other) == two
+out << stream.inflate(compressed.byteslice(5, compressed.bytesize) + "tail")
+raise "partial inflate" unless out == one && stream.finished?
+raise "trailing input" unless stream.total_in == compressed.bytesize && stream.finish == "tail"
+
+damaged = compressed.dup
+last = damaged.bytesize - 1
+damaged.setbyte(last, damaged.getbyte(last) ^ 1)
+begin
+  ZlibGo.inflate(damaged)
+  raise "expected a checksum error"
+rescue ZlibGo::DataError
+end
+begin
+  ZlibGo.inflate(compressed.byteslice(0, 1))
+  raise "expected a truncated header error"
+rescue ZlibGo::BufError
+end
+stream.reset
+raise "state carried across readers" unless stream.inflate(other) == two
+`)
+}

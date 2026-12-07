@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/pure"
 )
 
 // ModuleUnit represents a single precompiled Ruby file.
@@ -35,6 +36,7 @@ type EvalSource struct {
 	Src  string `json:"src"`
 	File string `json:"file"`
 	Line int    `json:"line"`
+	ERB  bool   `json:"erb,omitempty"`
 }
 
 // EvalKey identifies a recorded eval: FNV-1a 64 of file, line and source.
@@ -94,6 +96,14 @@ func (r *DependencyResolver) compileSource(src, filename string, line int) (orub
 // file name and starting line; one that needs the VM is not compiled (the
 // runtime then evaluates the source as before).
 func (r *DependencyResolver) resolveEval(ev EvalSource, idx int) (*ModuleUnit, error) {
+	if ev.ERB {
+		canonical, _, ok := pure.AotNormalizeERB(ev.Src, ev.File)
+		if !ok {
+			return nil, fmt.Errorf("eval at %s:%d is not an Action View template definition", ev.File, ev.Line)
+		}
+		ev.Src = canonical
+	}
+
 	irep, err := r.compileSource(ev.Src, ev.File, ev.Line)
 	if err != nil {
 		return nil, fmt.Errorf("eval at %s:%d: %w", ev.File, ev.Line, err)
@@ -101,6 +111,14 @@ func (r *DependencyResolver) resolveEval(ev EvalSource, idx int) (*ModuleUnit, e
 	unit, err := (&Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}).Decode(irep)
 	if err != nil {
 		return nil, fmt.Errorf("decoding eval at %s:%d: %w", ev.File, ev.Line, err)
+	}
+	if ev.ERB {
+		if !isERBDefinition(unit) {
+			return nil, fmt.Errorf("eval at %s:%d needs a single template method definition", ev.File, ev.Line)
+		}
+		if observesERBMethodName(unit.Children[0]) {
+			return nil, fmt.Errorf("eval at %s:%d observes its template method name", ev.File, ev.Line)
+		}
 	}
 	mod := &ModuleUnit{
 		FilePath:  fmt.Sprintf("<eval:%d>", idx),
@@ -119,6 +137,33 @@ func (r *DependencyResolver) resolveEval(ev EvalSource, idx int) (*ModuleUnit, e
 	return mod, nil
 }
 
+// isERBDefinition verifies that the eval itself only defines the method
+// and returns its name. The body cannot access the caller's locals.
+func isERBDefinition(u *IRepUnit) bool {
+	if len(u.Children) != 1 || len(u.Catch) != 0 || len(u.Instructions) != 3 || len(u.Syms) != 1 || u.Syms[0] != pure.AotERBMethodPlaceholder {
+		return false
+	}
+	def, ret, stop := u.Instructions[0], u.Instructions[1], u.Instructions[2]
+	return def.Op == OpTDEF && def.B == 0 && def.C == 0 &&
+		ret.Op == OpRETURN && ret.A == def.A && stop.Op == OpSTOP
+}
+
+// Existing AOT code can fold __method__ to the declaration name. A template
+// whose body observes that name stays in the VM until it can use the live name.
+func observesERBMethodName(u *IRepUnit) bool {
+	for _, name := range u.Syms {
+		if name == "__method__" || name == "__callee__" {
+			return true
+		}
+	}
+	for _, child := range u.Children {
+		if observesERBMethodName(child) {
+			return true
+		}
+	}
+	return false
+}
+
 // DependencyResolver finds and resolves all require/require_relative dependencies.
 type DependencyResolver struct {
 	mrb            *oruby.MrbState
@@ -126,6 +171,7 @@ type DependencyResolver struct {
 	visited        map[string]*ModuleUnit
 	orbProjectOnly bool
 	orbVMFiles     []string
+	boundedOrbAOT  bool
 	pureRuntime    bool
 	plainMrbc      bool // pure: compile .rb with plain mrbc, without oruby's rewrites
 	mrbc           string
@@ -383,6 +429,13 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		}
 
 		payload := orb.EntryData(e)
+		if r.boundedOrbAOT && len(payload) > orbAOTMaxPayloadBytes {
+			if i == epIdx {
+				return fmt.Errorf("Ibis archive entrypoint %q exceeds the AOT size budget", e.Path)
+			}
+			r.Progress.report("vm", 0, 0, e.Path)
+			continue
+		}
 		var irep oruby.MrbIrep
 		if e.Kind == oruby.OrbKindMrb || IsRiteBinary(payload) {
 			irep, err = r.mrb.ReadIrep(payload)
@@ -396,9 +449,20 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 			}
 		}
 
+		if r.boundedOrbAOT && orbAOTCodeBytes(irep, orbAOTMaxCodeBytes) > orbAOTMaxCodeBytes {
+			if i == epIdx {
+				return fmt.Errorf("Ibis archive entrypoint %q exceeds the AOT size budget", e.Path)
+			}
+			r.Progress.report("vm", 0, 0, e.Path)
+			continue
+		}
+
 		unit, err := decoder.Decode(irep)
 		if err != nil {
 			return fmt.Errorf("decoding irep for %s in %s: %w", e.Path, absOrbPath, err)
+		}
+		if r.pureRuntime {
+			relocateOrbFileLiterals(unit, e.Path, virtualPath)
 		}
 
 		idx := *counter
@@ -424,6 +488,35 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 	}
 	r.visited[absOrbPath] = &ModuleUnit{FilePath: absOrbPath}
 	return nil
+}
+
+// Mirror the pure ORB loader's relocation of __FILE__ literals when the
+// file executes as generated Go.
+func relocateOrbFileLiterals(unit *IRepUnit, from, to string) {
+	for i, value := range unit.Pool {
+		if path, ok := value.(string); ok && path == from {
+			unit.Pool[i] = to
+		}
+	}
+	for _, child := range unit.Children {
+		relocateOrbFileLiterals(child, from, to)
+	}
+}
+
+// Bound the whole tree: one generated Ruby file can contain thousands of
+// small methods or one huge generated method. Payload size also covers pools.
+const (
+	orbAOTMaxCodeBytes    = 24 << 10
+	orbAOTMaxPayloadBytes = 256 << 10
+	orbAOTGroupBytes      = 2 << 20
+)
+
+func orbAOTCodeBytes(irep oruby.MrbIrep, budget int) int {
+	size := irep.ILen()
+	for i := 0; size <= budget && i < irep.RLen(); i++ {
+		size += orbAOTCodeBytes(irep.Reps(i), budget-size)
+	}
+	return size
 }
 
 type requireRef struct {

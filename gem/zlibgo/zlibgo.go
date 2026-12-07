@@ -13,10 +13,11 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"sync"
 	"time"
 
-	oruby "github.com/oruby/oruby/rt"
 	"github.com/oruby/oruby/gem/rb"
+	oruby "github.com/oruby/oruby/rt"
 )
 
 //go:embed zlibgo.rb
@@ -338,6 +339,38 @@ func streamWrite(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return s.inflate(mrb, data)
 }
 
+type reusableZlibReader interface {
+	io.ReadCloser
+	zlib.Resetter
+}
+
+var zlibReaders sync.Pool
+
+func openZlibReader(input *bytes.Reader) (reusableZlibReader, error) {
+	if cached := zlibReaders.Get(); cached != nil {
+		r := cached.(reusableZlibReader)
+		if err := r.Reset(input, nil); err != nil {
+			return nil, err
+		}
+		return r, nil
+	}
+	r, err := zlib.NewReader(input)
+	if err != nil {
+		return nil, err
+	}
+	return r.(reusableZlibReader), nil
+}
+
+func releaseZlibReader(r reusableZlibReader, input *bytes.Reader) {
+	err := r.Close()
+	// The inflater holds the reader until Reset. Drop its reference to
+	// the compressed input before parking it in the pool.
+	input.Reset(nil)
+	if err == nil {
+		zlibReaders.Put(r)
+	}
+}
+
 func (s *stream) inflate(mrb *oruby.MrbState, data []byte) oruby.MrbValue {
 	if s.finished {
 		s.unused = append(s.unused, data...)
@@ -375,7 +408,12 @@ func (s *stream) inflate(mrb *oruby.MrbState, data []byte) oruby.MrbValue {
 		if s.dict != nil {
 			r, err = zlib.NewReaderDict(br, s.dict)
 		} else {
-			r, err = zlib.NewReader(br)
+			var zr reusableZlibReader
+			zr, err = openZlibReader(br)
+			if err == nil {
+				defer releaseZlibReader(zr, br)
+				r = zr
+			}
 		}
 	}
 	if err != nil {

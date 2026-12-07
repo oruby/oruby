@@ -4,20 +4,23 @@ require "concurrent/collection/map/non_concurrent_map_backend"
 module Concurrent
   module Collection
     class SynchronizedMapBackend < NonConcurrentMapBackend
+      MISSING = Object.new.freeze
+      private_constant :MISSING
+
       def initialize(*args, &block)
         super
         @monitor = Monitor.new
       end
 
-      def [](key)
-        @monitor.synchronize { super }
+      def compute_if_absent(key)
+        if !MISSING.equal?(stored_value = @backend.fetch(key, MISSING))
+          stored_value
+        else
+          @monitor.synchronize { super }
+        end
       end
 
       def []=(key, value)
-        @monitor.synchronize { super }
-      end
-
-      def compute_if_absent(key)
         @monitor.synchronize { super }
       end
 
@@ -45,31 +48,7 @@ module Concurrent
         @monitor.synchronize { super }
       end
 
-      def key?(key)
-        @monitor.synchronize { super }
-      end
-
-      def delete(key)
-        @monitor.synchronize { super }
-      end
-
-      def delete_pair(key, value)
-        @monitor.synchronize { super }
-      end
-
       def clear
-        @monitor.synchronize { super }
-      end
-
-      def size
-        @monitor.synchronize { super }
-      end
-
-      def get_or_default(key, default_value)
-        @monitor.synchronize { super }
-      end
-
-      def dup
         @monitor.synchronize { super }
       end
 

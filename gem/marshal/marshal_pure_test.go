@@ -117,3 +117,92 @@ func TestMarshalStructPure(t *testing.T) {
 		t.Fatalf("struct round-trip mismatch: eq=%v err=%v", eq, err)
 	}
 }
+
+// TestMarshalReaderGuardedBuiltinCalls: the reader runs the still-installed
+// builtins (String#force_encoding) without a Ruby frame and writes Hash
+// entries through the primitive (as MRI's rb_hash_aset), but a redefined
+// force_encoding must still be seen.
+func TestMarshalReaderGuardedBuiltinCalls(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	marshal := mrb.ModuleGet("Marshal").Value()
+
+	dumped, err := mrb.Funcall(marshal, "dump", mrb.StrNew("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := mrb.Funcall(marshal, "load", dumped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.String() != "hello" {
+		t.Fatalf("loaded = %v", loaded)
+	}
+
+	feCalls := 0
+	mrb.StringClass().DefineMethodV("force_encoding", func(mrb *pure.MrbState, self pure.Value) pure.Value {
+		feCalls++
+		return self
+	}, mrb.ArgsReq(1))
+	dumped2, err := mrb.Funcall(marshal, "dump", mrb.StrNew("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded2, err := mrb.Funcall(marshal, "load", dumped2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if feCalls == 0 {
+		t.Fatal("redefined String#force_encoding was not called during load")
+	}
+	if loaded2.String() != "hi" {
+		t.Fatalf("loaded after redefinition = %v", loaded2)
+	}
+
+	asetCalls := 0
+	mrb.HashClass().DefineMethodV("[]=", func(mrb *pure.MrbState, self pure.Value) pure.Value {
+		asetCalls++
+		args := mrb.GetArgs()
+		mrb.HashSet(self, args.Item(0), args.Item(1))
+		return args.Item(1)
+	}, mrb.ArgsReq(2))
+	h := mrb.HashNew()
+	mrb.HashSet(h, mrb.StrNew("a"), pure.IntValue(1))
+	dumpedH, err := mrb.Funcall(marshal, "dump", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mrb.Funcall(marshal, "load", dumpedH); err != nil {
+		t.Fatal(err)
+	}
+	if asetCalls != 0 {
+		t.Errorf("Hash#[]= ran %d times during load, want 0 (the primitive writes entries, as MRI's rb_hash_aset)", asetCalls)
+	}
+}
+
+func TestMarshalEncodingOverrideReceivesFreshNames(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	marshal := mrb.ModuleGet("Marshal").Value()
+	input := mrb.AryNewFromValues(mrb.StrNew("first"), mrb.StrNew("second"))
+	dumped, err := mrb.Funcall(marshal, "dump", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binaryCalls := 0
+	mrb.StringClass().DefineMethodV("force_encoding", func(mrb *pure.MrbState, self pure.Value) pure.Value {
+		name := mrb.GetArgsFirst()
+		if name.String() == "ASCII-8BIT" {
+			binaryCalls++
+			name.Bytes()[0] = 'x'
+		}
+		return self
+	}, mrb.ArgsReq(1))
+	if _, err := mrb.Funcall(marshal, "load", dumped); err != nil {
+		t.Fatal(err)
+	}
+	if binaryCalls != 2 {
+		t.Fatalf("ASCII-8BIT name arrived intact on %d calls, want 2", binaryCalls)
+	}
+}

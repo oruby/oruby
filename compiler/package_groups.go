@@ -69,7 +69,7 @@ func rewriteTableRefs(s string) string {
 
 // planGroups packs the modules into packages of about size modules, keeping
 // modules that refer to each other together (a larger group when they must).
-func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
+func planGroups(raws []rawModule, size, maxBytes int, modulePath string) []groupPackage {
 	n := len(raws)
 	parent := make([]int, n)
 	for i := range parent {
@@ -91,7 +91,7 @@ func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
 	}
 	byGem := make(map[string]int)
 	for _, r := range raws {
-		if r.gem != "" {
+		if r.gem != "" && maxBytes == 0 {
 			if first, ok := byGem[r.gem]; ok {
 				join(r.index, first)
 			} else {
@@ -114,6 +114,9 @@ func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
 		}
 		comps[root] = append(comps[root], i)
 	}
+	if maxBytes > 0 {
+		return planBoundedGroups(raws, comps, order, size, maxBytes, modulePath)
+	}
 	var groups []groupPackage
 	var cur []int
 	add := func(dir string, indices []int) {
@@ -132,13 +135,7 @@ func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
 	}
 	for _, root := range order {
 		indices := comps[root]
-		gem := raws[root].gem
-		for _, i := range indices {
-			if raws[i].gem != gem {
-				gem = ""
-				break
-			}
-		}
+		gem := componentGem(raws, indices)
 		if gem != "" {
 			flush()
 			add(gem, indices)
@@ -150,6 +147,49 @@ func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
 		}
 	}
 	flush()
+	return groups
+}
+
+func componentGem(raws []rawModule, indices []int) string {
+	gem := raws[indices[0]].gem
+	for _, i := range indices[1:] {
+		if raws[i].gem != gem {
+			return ""
+		}
+	}
+	return gem
+}
+
+// Treat direct references as indivisible, then pack each gem's components
+// independently. The budget measures emitted source before formatting.
+func planBoundedGroups(raws []rawModule, comps map[int][]int, order []int, size, maxBytes int, modulePath string) []groupPackage {
+	type batch struct {
+		group int
+		bytes int
+	}
+	var groups []groupPackage
+	current := make(map[string]batch)
+	for _, root := range order {
+		indices := comps[root]
+		gem := componentGem(raws, indices)
+		var sourceBytes int
+		for _, i := range indices {
+			sourceBytes += len(raws[i].text)
+		}
+		b, ok := current[gem]
+		if !ok || len(groups[b.group].modules)+len(indices) > size || b.bytes+sourceBytes > maxBytes {
+			name := fmt.Sprintf("g%03d", len(groups))
+			dir := name
+			if gem != "" {
+				dir = gem + "/" + name
+			}
+			b = batch{group: len(groups)}
+			groups = append(groups, groupPackage{name: name, dir: dir, importPath: modulePath + "/" + dir})
+		}
+		groups[b.group].modules = append(groups[b.group].modules, indices...)
+		b.bytes += sourceBytes
+		current[gem] = b
+	}
 	return groups
 }
 

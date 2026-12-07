@@ -50,3 +50,22 @@ func initMarshalRuby(mrb *rt.MrbState, mod rt.RClass) {
 		return mrb.Call(klass, "new", source, options)
 	}, mrb.ArgsReq(3))
 }
+
+// forceEncodingCall runs String#force_encoding on v. When the resolved method
+// is still the builtin Go operation it runs without a Ruby frame (the same
+// guarded path a cached bytecode send uses); redefinitions and anything that
+// needs a frame dispatch ordinarily.
+func forceEncodingCall(mrb *rt.MrbState, v rt.Value, mid rt.MrbSym, enc rt.Value) error {
+	if err, ok := mrb.TryBuiltinStringForceEncoding(v, mid, enc); ok {
+		return err
+	}
+	_, err := mrb.FuncallArgv(v, mid, []rt.Value{mrb.StrNew(enc.String())}, nil)
+	return err
+}
+
+// hashSet writes a Hash entry through the runtime primitive, as MRI's
+// marshal does with rb_hash_aset (not through a possible Hash subclass's
+// redefined []=).
+func hashSet(mrb *rt.MrbState, h, k, v rt.Value) {
+	mrb.HashSet(h, k, v)
+}
