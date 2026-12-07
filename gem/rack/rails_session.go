@@ -1,6 +1,7 @@
 package rack
 
 import (
+	"bufio"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/pbkdf2"
@@ -11,10 +12,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"sync"
 )
+
+var randReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(rand.Reader, 4096)
+	},
+}
+
+func readCryptoRand(p []byte) error {
+	r := randReaderPool.Get().(*bufio.Reader)
+	_, err := io.ReadFull(r, p)
+	randReaderPool.Put(r)
+	return err
+}
 
 const (
 	defaultRailsCookieSalt       = "authenticated encrypted cookie"
@@ -133,7 +148,7 @@ func (m *RailsSessionMinter) Mint() (setCookieHeader string, maskedCSRF string, 
 	}
 
 	var randBuf [16 + 32 + 32 + 12]byte // sessionID(16) + rawCSRF(32) + pad(32) + iv(12)
-	if _, err := rand.Read(randBuf[:]); err != nil {
+	if err := readCryptoRand(randBuf[:]); err != nil {
 		return "", "", err
 	}
 	sidBytes := randBuf[:16]
@@ -141,43 +156,71 @@ func (m *RailsSessionMinter) Mint() (setCookieHeader string, maskedCSRF string, 
 	pad := randBuf[48:80]
 	iv := randBuf[80:92]
 
-	payload := railsSessionPayload{
-		SessionID: hex.EncodeToString(sidBytes),
-		CSRFToken: base64.RawURLEncoding.EncodeToString(rawCSRF),
-	}
-	innerJSON, err := json.Marshal(payload)
-	if err != nil {
-		return "", "", err
-	}
-	env := railsEnvelope{
-		Rails: railsEnvelopeInner{
-			Message: base64.StdEncoding.EncodeToString(innerJSON),
-			Exp:     nil,
-			Pur:     "cookie." + name,
-		},
-	}
-	plaintext, err := json.Marshal(env)
-	if err != nil {
-		return "", "", err
-	}
+	// 1. Inner JSON (109 bytes): {"session_id":"<32hex>","_csrf_token":"<43b64>"}
+	var innerBuf [109]byte
+	copy(innerBuf[:15], `{"session_id":"`)
+	hex.Encode(innerBuf[15:47], sidBytes)
+	copy(innerBuf[47:64], `","_csrf_token":"`)
+	base64.RawURLEncoding.Encode(innerBuf[64:107], rawCSRF)
+	copy(innerBuf[107:109], `"}`)
 
-	sealed := m.aead.Seal(nil, iv, plaintext, nil)
+	// 2. Envelope JSON: {"_rails":{"message":"<148b64>","exp":null,"pur":"cookie.<name>"}}
+	var ptStack [384]byte
+	pt := ptStack[:0]
+	pt = append(pt, `{"_rails":{"message":"`...)
+	msgOff := len(pt)
+	pt = pt[:msgOff+148]
+	base64.StdEncoding.Encode(pt[msgOff:msgOff+148], innerBuf[:])
+	pt = append(pt, `","exp":null,"pur":"cookie.`...)
+	pt = append(pt, name...)
+	pt = append(pt, `"}}`...)
+
+	// 3. AES-256-GCM seal into stack buffer.
+	var sealedStack [512]byte
+	sealed := m.aead.Seal(sealedStack[:0], iv, pt, nil)
 	tagOffset := len(sealed) - m.aead.Overhead()
 	ct := sealed[:tagOffset]
 	tag := sealed[tagOffset:]
 
-	rawCookie := base64.StdEncoding.EncodeToString(ct) + "--" +
-		base64.StdEncoding.EncodeToString(iv) + "--" +
-		base64.StdEncoding.EncodeToString(tag)
+	// 4. Encode ct--iv--tag and percent-escape (+, /, =) into Set-Cookie buffer.
+	var rawStack [512]byte
+	ctLen := base64.StdEncoding.EncodedLen(len(ct))
+	ivLen := base64.StdEncoding.EncodedLen(len(iv))
+	tagLen := base64.StdEncoding.EncodedLen(len(tag))
+	rawNeed := ctLen + 2 + ivLen + 2 + tagLen
+	var rawCookie []byte
+	if rawNeed <= len(rawStack) {
+		rawCookie = rawStack[:rawNeed]
+	} else {
+		rawCookie = make([]byte, rawNeed)
+	}
+	base64.StdEncoding.Encode(rawCookie[:ctLen], ct)
+	rawCookie[ctLen] = '-'
+	rawCookie[ctLen+1] = '-'
+	base64.StdEncoding.Encode(rawCookie[ctLen+2:ctLen+2+ivLen], iv)
+	rawCookie[ctLen+2+ivLen] = '-'
+	rawCookie[ctLen+2+ivLen+1] = '-'
+	base64.StdEncoding.Encode(rawCookie[ctLen+2+ivLen+2:], tag)
 
-	var sb strings.Builder
-	sb.Grow(len(name) + 1 + len(rawCookie) + 32 + len(attrs))
-	sb.WriteString(name)
-	sb.WriteByte('=')
-	sb.WriteString(url.QueryEscape(rawCookie))
+	var outStack [768]byte
+	out := outStack[:0]
+	out = append(out, name...)
+	out = append(out, '=')
+	for _, b := range rawCookie {
+		switch b {
+		case '+':
+			out = append(out, '%', '2', 'B')
+		case '/':
+			out = append(out, '%', '2', 'F')
+		case '=':
+			out = append(out, '%', '3', 'D')
+		default:
+			out = append(out, b)
+		}
+	}
 	if attrs != "" {
-		sb.WriteString("; ")
-		sb.WriteString(attrs)
+		out = append(out, ';', ' ')
+		out = append(out, attrs...)
 	}
 
 	var maskedRaw [64]byte
@@ -185,7 +228,9 @@ func (m *RailsSessionMinter) Mint() (setCookieHeader string, maskedCSRF string, 
 	for i := 0; i < 32; i++ {
 		maskedRaw[32+i] = pad[i] ^ rawCSRF[i]
 	}
-	return sb.String(), base64.StdEncoding.EncodeToString(maskedRaw[:]), nil
+	var maskedBuf [88]byte
+	base64.StdEncoding.Encode(maskedBuf[:], maskedRaw[:])
+	return string(out), string(maskedBuf[:]), nil
 }
 
 // Decrypt decrypts and parses a Rails 8.x encrypted session cookie value.

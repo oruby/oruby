@@ -3,9 +3,9 @@ package rack
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -81,9 +81,16 @@ type htmlSegment struct {
 type cachedHTMLPage struct {
 	headers     http.Header
 	segments    []htmlSegment
+	bodyLen     int
 	hasToken    bool
 	mintSession bool
 	uncacheable bool
+}
+
+var htmlBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 32*1024))
+	},
 }
 
 // GuardedHTMLCache caches public, cookie-free GET HTML responses captured from
@@ -210,9 +217,18 @@ func (c *GuardedHTMLCache) populate(path string, w http.ResponseWriter, r *http.
 		hdr[k] = cp
 	}
 	segs, hasTok := splitCSRFTokens(rec.body.Bytes())
+	bodyLen := 0
+	for _, seg := range segs {
+		if seg.isToken {
+			bodyLen += 88
+		} else {
+			bodyLen += len(seg.literal)
+		}
+	}
 	page := &cachedHTMLPage{
 		headers:     hdr,
 		segments:    segs,
+		bodyLen:     bodyLen,
 		hasToken:    hasTok,
 		mintSession: mintSession,
 	}
@@ -249,17 +265,30 @@ func writeCachedHTMLPage(w http.ResponseWriter, page *cachedHTMLPage, minter *Ra
 	if setCookie != "" {
 		dst.Set("Set-Cookie", setCookie)
 	}
-	w.WriteHeader(http.StatusOK)
 	if !page.hasToken && len(page.segments) == 1 {
-		_, _ = w.Write(page.segments[0].literal)
+		lit := page.segments[0].literal
+		dst.Set("Content-Length", strconv.Itoa(len(lit)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(lit)
 		return true
+	}
+	buf := htmlBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if buf.Cap() < page.bodyLen {
+		buf.Grow(page.bodyLen)
 	}
 	for _, seg := range page.segments {
 		if seg.isToken {
-			_, _ = w.Write(tokBytes)
+			buf.Write(tokBytes)
 		} else if len(seg.literal) > 0 {
-			_, _ = w.Write(seg.literal)
+			buf.Write(seg.literal)
 		}
+	}
+	dst.Set("Content-Length", strconv.Itoa(buf.Len()))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
+	if buf.Cap() <= 256*1024 {
+		htmlBufPool.Put(buf)
 	}
 	return true
 }
@@ -268,7 +297,7 @@ func writeCachedHTMLPage(w http.ResponseWriter, page *cachedHTMLPage, minter *Ra
 // CSRF token matching Rails' 64-byte (32-byte pad + 32-byte XOR) token length.
 func fillMaskedCSRFToken(dst *[88]byte) {
 	var raw [64]byte
-	_, _ = rand.Read(raw[:])
+	_ = readCryptoRand(raw[:])
 	base64.RawURLEncoding.Encode(dst[:], raw[:])
 }
 

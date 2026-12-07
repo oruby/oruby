@@ -116,3 +116,20 @@ func TestGuardedHTMLCacheWithRailsSessionMinter(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkRailsSessionMint(b *testing.B) {
+	minter, err := NewRailsSessionMinter(RailsSessionConfig{
+		SecretKeyBase: strings.Repeat("0123456789abcdef", 8),
+		CookieName:    "_tal_session",
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, _, err := minter.Mint(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
