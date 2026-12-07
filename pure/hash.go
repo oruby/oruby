@@ -150,20 +150,25 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 		seen = append(seen, ary)
 		// structural key for arrays of plain values
 		var sb []byte
+		structural := true
 		for _, e := range ary.a {
 			ek, ok := mrb.keyOfSeen(e, seen)
-			if !ok {
-				return hashKey{tt: MrbTTObject, v: k}, false
+			if !ok || ek.v != 0 {
+				structural = false
+				break
 			}
 			sb = append(sb, byte(ek.tt))
 			sb = append(sb, unsafeBytes(ek.n)...)
 			sb = append(sb, ek.s...)
 			sb = append(sb, 0)
-			if ek.v != 0 {
-				return hashKey{tt: MrbTTObject, v: k}, false
-			}
 		}
-		return hashKey{tt: MrbTTArray, s: string(sb)}, true
+		if structural {
+			return hashKey{tt: MrbTTArray, s: string(sb)}, true
+		}
+		// An element with its own #hash, or an object (identity): hashed
+		// from its elements and compared by eql?, as MRI. Rails' query
+		// cache keys on [sql, binds], and equal binds are different objects.
+		return hashKey{tt: MrbTTObject, n: mrb.aryDigest(ary, seen), s: "#"}, false
 	}
 	// objects with a user #hash
 	mid := mrb.sym.hash
@@ -178,6 +183,31 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 		}
 	}
 	return hashKey{tt: MrbTTObject, v: k}, true
+}
+
+// aryDigest hashes an Array that has no structural key: each element's
+// structural key, #hash, or identity, mixed in order. seen holds the
+// Arrays being hashed (a recursive one is keyed by identity).
+func (mrb *MrbState) aryDigest(ary *RArray, seen []*RArray) uint64 {
+	h := uint64(14695981039346656037)
+	mix := func(x uint64) {
+		h ^= x
+		h *= 1099511628211
+	}
+	mix(uint64(len(ary.a)))
+	for _, e := range ary.a {
+		ek, _ := mrb.keyOfSeen(e, seen)
+		if ek.v != 0 {
+			mix(uint64(ek.v))
+			continue
+		}
+		mix(uint64(ek.tt))
+		mix(ek.n)
+		for i := 0; i < len(ek.s); i++ {
+			mix(uint64(ek.s[i]))
+		}
+	}
+	return h
 }
 
 func (mrb *MrbState) hashDigest(h *RHash) (int64, error) {

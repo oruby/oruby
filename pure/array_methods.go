@@ -787,6 +787,12 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "eql?", func(mrb *MrbState, self Value) Value { return BoolValue(mrb.eql(self, mrb.GetArgsFirst())) }, ArgsReq(1))
 	mrb.DefineMethodV(ac, "hash", func(mrb *MrbState, self Value) Value {
 		k, _ := mrb.keyOf(self)
+		switch {
+		case k.tt == MrbTTObject && k.s == "#":
+			return IntValue(int64(k.n >> 2))
+		case k.tt == MrbTTObject:
+			return IntValue(int64(uint64(k.v) >> 2)) // recursive: identity
+		}
 		var h uint64 = 14695981039346656037
 		for _, c := range []byte(k.s) {
 			h ^= uint64(c)

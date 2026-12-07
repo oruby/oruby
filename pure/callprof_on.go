@@ -110,7 +110,7 @@ func CallProfileDump(w io.Writer, top int, div uint64) {
 	kinds := map[string]uint64{}
 	var total uint64
 	for k, e := range tab {
-		name := e.mrb.ClassName(k.cls) + "#" + e.mrb.Name(k.mid)
+		name := callProfClassName(e.mrb, k.cls) + "#" + e.mrb.Name(k.mid)
 		if k.missing {
 			name = "MISSING " + name
 		} else if m, _ := e.mrb.FindMethod(k.cls, k.mid); m.Defined() {
@@ -147,4 +147,16 @@ func CallProfileDump(w io.Writer, top int, div uint64) {
 		}
 		fmt.Fprintf(w, "%8.2f  %s\n", float64(r.n)/float64(div), r.name)
 	}
+}
+
+// callProfClassName names a profiled receiver class; a class that can no
+// longer be inspected (an anonymous one mid-teardown) gets a placeholder
+// instead of failing the whole report.
+func callProfClassName(mrb *MrbState, c *RClass) (name string) {
+	defer func() {
+		if recover() != nil {
+			name = fmt.Sprintf("<class %p>", c)
+		}
+	}()
+	return mrb.ClassName(c)
 }
