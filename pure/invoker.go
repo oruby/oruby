@@ -88,6 +88,7 @@ func (mrb *MrbState) pushFrame(a int, tc *RClass, proc *RProc, mid MrbSym, argc 
 	ci.mid = mid
 	ci.proc = proc
 	ci.blk = nil
+	ci.lazyP = nil
 	ci.base = prev.base + a
 	ci.pc = 0
 	ci.env = nil

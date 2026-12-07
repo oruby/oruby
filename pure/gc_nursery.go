@@ -200,6 +200,7 @@ func (mrb *MrbState) MinorGC() {
 			}
 			markProc(ci.proc)
 			markProc(ci.blk)
+			markProc(ci.lazyP)
 			markEnv(ci.env)
 			markClass(ci.tc)
 			markVals(ci.kwbuf)

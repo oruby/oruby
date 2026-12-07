@@ -258,6 +258,13 @@ func (c *Context) releaseEnv(e *REnv) {
 // an OP_BLOCK whose proc goes straight to the call after it (procLazy).
 func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RProc {
 	capture := flags&opLCapture != 0
+	if lazy && !lazyCheck {
+		if p := ci.lazyP; p != nil && p.reusableLazy(ci, ir, flags) {
+			// the call it went to has returned and kept nothing of it
+			p.flags &^= procOrphan
+			return p
+		}
+	}
 	var p *RProc
 	if capture && ci.env == nil {
 		// the frame's first closure: with its env in one allocation
@@ -290,6 +297,7 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RPr
 	}
 	if lazy {
 		p.flags |= procLazy
+		ci.lazyP = p
 	} else {
 		// a closure Ruby code can keep (a lambda, a block not handed
 		// straight to a call), or a method body that names its enclosing
@@ -297,6 +305,20 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RPr
 		escapeProc(p)
 	}
 	return p
+}
+
+// reusableLazy reports whether lazy block p, which frame ci made earlier,
+// can stand for a new closure of block ir: the same literal, still in the
+// state makeProc left it (an orphan mark aside), and not captured.
+func (p *RProc) reusableLazy(ci *CallInfo, ir *Irep, flags int) bool {
+	want := uint32(procLazy)
+	if flags&opLStrict != 0 {
+		want |= procStrict
+	}
+	scope := ci.refinementScope()
+	return p.irep == ir && p.flags&^procOrphan == want && p.env == ci.env && p.env != nil &&
+		p.env.flags&envEscaped == 0 && p.upper == ci.proc && p.tc == nil && p.fn == nil && p.aot == nil &&
+		len(p.refinements) == len(scope) && (len(scope) == 0 || &p.refinements[0] == &scope[0])
 }
 
 func (mrb *MrbState) allocProc() *RProc {

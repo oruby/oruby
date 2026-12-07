@@ -21,13 +21,16 @@ type CallInfo struct {
 	mid    MrbSym
 	proc   *RProc
 	blk    *RProc
-	base   int // stack index of R0 (self)
-	pc     int
-	env    *REnv
-	tc     *RClass // target class: where the method was found (for super)
-	acc    int     // register of the caller that receives the result
-	svar   svarSlot
-	using  []*RClass
+	// lazyP is the last lazy block this frame made (makeProc): the next
+	// OP_BLOCK of the same literal reuses it while nothing captured it
+	lazyP *RProc
+	base  int // stack index of R0 (self)
+	pc    int
+	env   *REnv
+	tc    *RClass // target class: where the method was found (for super)
+	acc   int     // register of the caller that receives the result
+	svar  svarSlot
+	using []*RClass
 }
 
 // How a frame was entered (CINFO_*).
@@ -178,14 +181,24 @@ func (mrb *MrbState) cipop() *CallInfo {
 		}
 		c.releaseEnv(ci.env)
 	}
-	if ci.blk != nil && !ci.blk.strict() && c.ci > 0 && ci.blk.env != nil && ci.blk.env == c.cis[c.ci-1].env {
-		ci.blk.flags |= procOrphan
+	if ci.blk != nil && c.ci > 0 {
+		c.dropBlock(ci)
 	}
 	ci.env = nil
 	ci.blk = nil
 	ci.proc = nil
+	ci.lazyP = nil
 	c.ci--
 	return c.cis[c.ci]
+}
+
+// dropBlock ends top frame ci's hold on its block: a block of the caller's
+// frame is now an orphan (a later break from it has no call to leave).
+func (c *Context) dropBlock(ci *CallInfo) {
+	if b := ci.blk; !b.strict() && b.env != nil && b.env == c.cis[c.ci-1].env {
+		b.flags |= procOrphan
+	}
+	ci.blk = nil
 }
 
 // bidxOf is mrb_bidx: the register of the block from n/k.

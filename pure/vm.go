@@ -435,7 +435,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					c.ci++
 					ci = c.cis[c.ci]
 					ci.n, ci.kw, ci.cci, ci.vis = uint8(argc), false, cinfoNone, 0
-					ci.mid, ci.proc, ci.blk = 0, p, nil
+					ci.mid, ci.proc, ci.blk, ci.lazyP = 0, p, nil, nil
 					ci.base, ci.pc, ci.env, ci.tc, ci.acc = base, 0, nil, p.targetClass(), ra
 					ci.svar, ci.nkw, ci.kwFresh = svarSlot{}, 0, false
 					irep = p.irep
@@ -555,11 +555,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					return v
 				}
 				// a plain frame (called from bytecode, nothing captured, no
-				// block, no ensure) returns in place; the rest unwinds
+				// ensure) returns in place; the rest unwinds
 				// (cinfoNew frames too: an in-place path for them measured
 				// no gain and slowed other returns)
-				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.sc.catch) == 0 && c.ci > 0 {
+				if ci.cci == cinfoNone && ci.env == nil && len(cd.sc.catch) == 0 && c.ci > 0 {
 					base := ci.base
+					if ci.blk != nil {
+						c.dropBlock(ci)
+					}
 					ci.proc = nil
 					c.ci--
 					c.stack[base] = v
@@ -588,8 +591,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				case OpRETFALSE:
 					v = falseValue
 				}
-				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.sc.catch) == 0 && c.ci > 0 {
+				if ci.cci == cinfoNone && ci.env == nil && len(cd.sc.catch) == 0 && c.ci > 0 {
 					base := ci.base
+					if ci.blk != nil {
+						c.dropBlock(ci)
+					}
 					ci.proc = nil
 					c.ci--
 					c.stack[base] = v
