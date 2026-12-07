@@ -136,6 +136,7 @@ func (mrb *MrbState) initFiber() {
 		}
 		if !f.storage.IsHash() {
 			f.storage = mrb.HashNew()
+			mrb.wb(&f.RBasic, f.storage)
 		}
 		mrb.HashSet(f.storage, key, v)
 		return v
@@ -162,6 +163,7 @@ func (mrb *MrbState) initFiber() {
 		f.storage = nilValue
 		if h.IsHash() {
 			f.storage = mrb.HashDup(h)
+			mrb.wb(&f.RBasic, f.storage)
 		}
 		return h
 	}, ArgsReq(1))
@@ -230,6 +232,8 @@ func fiberInitialize(mrb *MrbState, self Value) Value {
 		storage = mrb.HashDup(storage)
 	}
 	f.storage, f.body = storage, body.proc()
+	mrb.wb(&f.RBasic, f.storage)
+	mrb.wbBasic(&f.RBasic, &f.body.RBasic)
 	f.cxt = newContext()
 	f.cxt.fib, f.cxt.thread = f, mrb.c.thread
 	f.thread = mrb.c.thread

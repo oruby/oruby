@@ -188,6 +188,7 @@ func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
 		super.addDependent(c)
 	}
 	mrb.registerObj(&c.RBasic)
+	mrb.pinNursery(c.val)
 	return c
 }
 
@@ -262,6 +263,7 @@ func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
 	// the object's lookups now start at sc, a new class: caches keyed by
 	// the old class simply stop matching it
 	o.c = sc
+	mrb.wbBasic(o, &sc.RBasic)
 	return sc
 }
 
@@ -651,6 +653,10 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 		m.noPanic = true
 	}
 	orig.mt.m[mid] = m
+	if m.Proc != nil {
+		mrb.wbBasic(&orig.RBasic, &m.Proc.RBasic)
+		mrb.pinNursery(m.Proc.val)
+	}
 	mrb.methodsChanged(c)
 }
 
@@ -704,6 +710,12 @@ func (mrb *MrbState) FindMethod(c *RClass, mid MrbSym) (Method, *RClass) {
 		c.resolved = make(map[MrbSym]resolvedMethod)
 	}
 	c.resolved[mid] = r
+	if r.m.Proc != nil {
+		mrb.wbBasic(&c.RBasic, &r.m.Proc.RBasic)
+	}
+	if r.owner != nil {
+		mrb.wbBasic(&c.RBasic, &r.owner.RBasic)
+	}
 	return r.m, r.owner
 }
 
@@ -749,6 +761,7 @@ func (mrb *MrbState) PrependModule(c, m *RClass) {
 		c.mt = newMethodTable()
 		c.flags |= classIsPrepended
 		c.super = orig
+		mrb.wbBasic(&c.RBasic, &orig.RBasic)
 	}
 	mrb.includeModuleAt(c, c, m)
 }
@@ -777,6 +790,7 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 		ic.mt = orig.mt
 		ic.iv = orig.iv
 		ins.super = ic
+		mrb.wbBasic(&ins.RBasic, &ic.RBasic)
 		ins = ic
 		// a method later defined in mod changes c's lookups
 		mod.addDependent(c)
@@ -891,6 +905,7 @@ func realOwner(c *RClass) *RClass {
 func (mrb *MrbState) ObjSetClass(v Value, c *RClass) {
 	if b := v.basic(); b != nil && c != nil {
 		b.c = c
+		mrb.wbBasic(b, &c.RBasic)
 	}
 }
 

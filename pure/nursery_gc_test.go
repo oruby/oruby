@@ -1,0 +1,251 @@
+package pure
+
+import "testing"
+
+type nurseryReflectBox struct {
+	V Value
+}
+
+type nurseryCustomBox struct {
+	V Value
+}
+
+func (b *nurseryCustomBox) gcMark(mark func(Value)) {
+	mark(b.V)
+}
+
+func TestNurseryTruncatesAndPreservesEscapes(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	bin := compile(t, `
+$old_hash = {}
+$old_arr = []
+class OldHolder
+  attr_accessor :x
+end
+$old_obj = OldHolder.new
+`, false)
+	if _, err := mrb.LoadIrepBytes(bin); err != nil {
+		t.Fatal(err)
+	}
+
+	reflectCls := mrb.DefineClass("NurseryReflectBox", mrb.ObjectClass())
+	reflectBox := &nurseryReflectBox{}
+	reflectVal := mrb.DataWrapInterface(reflectCls, reflectBox).Value()
+	mrb.DefineGlobalConst("OLD_REFLECT", reflectVal)
+
+	customCls := mrb.DefineClass("NurseryCustomBox", mrb.ObjectClass())
+	customBox := &nurseryCustomBox{}
+	customVal := mrb.DataWrapInterface(customCls, customBox).Value()
+	mrb.DefineGlobalConst("OLD_CUSTOM", customVal)
+
+	mrb.BeginNursery()
+	baseLen := len(mrb.objs)
+
+	// 1. Non-escaping request allocations must truncate right back to baseLen.
+	reqBin := compile(t, `
+100.times { |i| "tmp_#{i}".upcase; [i, i + 1, { a: i }] }
+`, false)
+	for i := 0; i < 10; i++ {
+		ai := mrb.GCArenaSave()
+		if _, err := mrb.LoadIrepBytes(reqBin); err != nil {
+			t.Fatal(err)
+		}
+		mrb.GCArenaRestore(ai)
+		mrb.MinorGC()
+	}
+	if after10 := len(mrb.objs); after10 >= int(baseLen)+100 {
+		t.Fatalf("expected request objects to be reclaimed: base=%d after10=%d", baseLen, after10)
+	}
+	after10 := len(mrb.objs)
+	for i := 0; i < 10; i++ {
+		ai := mrb.GCArenaSave()
+		if _, err := mrb.LoadIrepBytes(reqBin); err != nil {
+			t.Fatal(err)
+		}
+		mrb.GCArenaRestore(ai)
+		mrb.MinorGC()
+	}
+	if len(mrb.objs) != after10 {
+		var types []Type
+		for id := after10; id < len(mrb.objs); id++ {
+			if mrb.objs[id] != nil {
+				types = append(types, mrb.objs[id].tt)
+			}
+		}
+		t.Fatalf("expected objs to stay flat: after10=%d after20=%d types=%v", after10, len(mrb.objs), types)
+	}
+
+	// 2. Escaping allocations into old Hash, Array, Object ivar, RData, and fstrings must survive MinorGC and FullGC.
+	escBin := compile(t, `
+$old_hash[:k] = "escaped_hash_val"
+$old_arr << ["escaped_arr_val"]
+$old_obj.x = "escaped_obj_val"
+("escaped_fstr_" + "1").-@
+`, false)
+	ai := mrb.GCArenaSave()
+	if _, err := mrb.LoadIrepBytes(escBin); err != nil {
+		t.Fatal(err)
+	}
+	reflectBox.V = mrb.StrNew("escaped_reflect_val")
+	customBox.V = mrb.StrNew("escaped_custom_val")
+	mrb.GCArenaRestore(ai)
+	mrb.MinorGC()
+
+	// Allocate more garbage and run MinorGC + FullGC to verify survivors stay intact.
+	ai2 := mrb.GCArenaSave()
+	if _, err := mrb.LoadIrepBytes(reqBin); err != nil {
+		t.Fatal(err)
+	}
+	mrb.GCArenaRestore(ai2)
+	mrb.MinorGC()
+	mrb.FullGC()
+
+	checkBin := compile(t, `p1 = $old_hash[:k]; p2 = $old_arr[0]; p3 = p2[0]; p4 = $old_obj.x; [p1, p3, p4]`, false)
+	v, err := mrb.LoadIrepBytes(checkBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.inspectString(v); got != `["escaped_hash_val", "escaped_arr_val", "escaped_obj_val"]` {
+		t.Fatalf("escaped values corrupted: %s", got)
+	}
+	if reflectBox.V.String() != "escaped_reflect_val" {
+		t.Fatalf("reflectBox.V = %q", reflectBox.V.String())
+	}
+	if customBox.V.String() != "escaped_custom_val" {
+		t.Fatalf("customBox.V = %q", customBox.V.String())
+	}
+}
+
+func TestNurserySoundnessRegressions(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	boot := compile(t, `
+$old_str = +"old_str"
+$old_h = {}
+$old_a = []
+$old_h_def = {}
+$old_h_proc = {}
+$old_a_rep = []
+class OldDynClass
+end
+OLD_CONST = "old_const_root"
+def lookup_new_const
+  NEW_CONST
+end
+`, false)
+	if _, err := mrb.LoadIrepBytes(boot); err != nil {
+		t.Fatal(err)
+	}
+
+	rdataCls := mrb.DefineClass("NurseryIvarData", mrb.ObjectClass())
+	rdataVal := mrb.DataWrapInterface(rdataCls, &nurseryCustomBox{}).Value()
+	mrb.DefineGlobalConst("OLD_IVAR_DATA", rdataVal)
+
+	mrb.BeginNursery()
+
+	mutate := compile(t, `
+Thread.current[:req_key] = "thread_val_" + "1"
+Fiber[:fib_key] = "fiber_val_" + "1"
+OLD_IVAR_DATA.instance_variable_set(:@tag, "data_ivar_" + "1")
+$old_str.instance_variable_set(:@tag, "str_ivar_" + "1")
+$old_h.instance_variable_set(:@tag, "hash_ivar_" + "1")
+$old_a.instance_variable_set(:@tag, "ary_ivar_" + "1")
+OldDynClass.define_method(:dyn_greet) { "hello_" + "dyn" }
+NEW_CONST = "new_const_" + "val"
+lookup_new_const
+$old_a.concat(["cat_" + "1"])
+$old_a_rep.replace(["rep_" + "1"])
+$old_h_def.default = "def_" + "val"
+$old_h_proc.default_proc = proc { |h, k| "proc_#{k}" }
+`, false)
+	ai := mrb.GCArenaSave()
+	if _, err := mrb.LoadIrepBytes(mutate); err != nil {
+		t.Fatal(err)
+	}
+	mrb.GCArenaRestore(ai)
+	mrb.MinorGC()
+
+	// Churn nursery allocations and run MinorGC again to ensure nothing live was swept.
+	churn := compile(t, `80.times { |i| "churn_#{i}" + "_x"; [i, { k: i }] }`, false)
+	for i := 0; i < 3; i++ {
+		ai2 := mrb.GCArenaSave()
+		if _, err := mrb.LoadIrepBytes(churn); err != nil {
+			t.Fatal(err)
+		}
+		mrb.GCArenaRestore(ai2)
+		mrb.MinorGC()
+	}
+
+	verify := compile(t, `
+[
+  Thread.current[:req_key],
+  Fiber[:fib_key],
+  OLD_IVAR_DATA.instance_variable_get(:@tag),
+  $old_str.instance_variable_get(:@tag),
+  $old_h.instance_variable_get(:@tag),
+  $old_a.instance_variable_get(:@tag),
+  OldDynClass.new.dyn_greet,
+  lookup_new_const,
+  $old_a[0],
+  $old_a_rep[0],
+  $old_h_def[:missing],
+  $old_h_proc[:x],
+]
+`, false)
+	v, err := mrb.LoadIrepBytes(verify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `["thread_val_1", "fiber_val_1", "data_ivar_1", "str_ivar_1", "hash_ivar_1", "ary_ivar_1", "hello_dyn", "new_const_val", "cat_1", "rep_1", "def_val", "proc_x"]`
+	if got := mrb.inspectString(v); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestNurseryFreeReuseWithEscapedTail(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	if _, err := mrb.LoadIrepBytes(compile(t, `$escape = []`, false)); err != nil {
+		t.Fatal(err)
+	}
+	mrb.BeginNursery()
+
+	// Allocate garbage first, then one escaping object at the tail so lastLive > start.
+	iter0 := compile(t, `100.times { |i| "g_#{i}" + "_x"; [i] }; $escape << ("tail_" + "1")`, false)
+	ai := mrb.GCArenaSave()
+	if _, err := mrb.LoadIrepBytes(iter0); err != nil {
+		t.Fatal(err)
+	}
+	mrb.GCArenaRestore(ai)
+	mrb.MinorGC()
+	lenAfterEscape := len(mrb.objs)
+	if len(mrb.nurseryFree) == 0 {
+		t.Fatalf("expected dead slots before tail survivor to populate nurseryFree")
+	}
+
+	// Subsequent iterations must reuse nurseryFree slots so len(mrb.objs) stays flat.
+	churn := compile(t, `80.times { |i| "c_#{i}" + "_x"; [i, i + 1] }`, false)
+	for i := 0; i < 20; i++ {
+		ai2 := mrb.GCArenaSave()
+		if _, err := mrb.LoadIrepBytes(churn); err != nil {
+			t.Fatal(err)
+		}
+		mrb.GCArenaRestore(ai2)
+		mrb.MinorGC()
+	}
+	if len(mrb.objs) != lenAfterEscape {
+		t.Fatalf("expected len(mrb.objs) to stay flat at %d, got %d", lenAfterEscape, len(mrb.objs))
+	}
+
+	v, err := mrb.LoadIrepBytes(compile(t, `$escape[0]`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.String() != "tail_1" {
+		t.Fatalf("tail survivor = %q, want tail_1", v.String())
+	}
+}

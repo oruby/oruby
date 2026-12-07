@@ -61,7 +61,9 @@ func (mrb *MrbState) TopRun(p *RProc, self Value) (Value, error) {
 		// the root frame stays for the next run, emptied
 		c.ci = 0
 		c.cis[0].proc = nil
+		c.cis[0].blk = nil
 		c.cis[0].env = nil
+		clear(c.stack[:min(len(c.stack), n+1)])
 	} else {
 		c.ci = saved
 	}

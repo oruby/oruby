@@ -290,6 +290,7 @@ func (mrb *MrbState) SetExcBacktrace(v, bt Value) error {
 	e := v.exc()
 	e.backtrace = bt
 	e.rawBT = nil
+	mrb.wb(&e.RBasic, bt)
 	return nil
 }
 
@@ -440,6 +441,7 @@ func (mrb *MrbState) excBacktrace(e *RException) Value {
 		}
 		e.backtrace = mrb.AryNewFrom(vals)
 		e.rawBT = nil
+		mrb.wb(&e.RBasic, e.backtrace)
 	}
 	return e.backtrace
 }

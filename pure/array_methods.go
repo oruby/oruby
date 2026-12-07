@@ -90,6 +90,7 @@ func (mrb *MrbState) initArray() {
 			return nilValue
 		}
 		self.ary().a = out
+		mrb.wbSlice(&self.ary().RBasic, out)
 		return self
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "initialize", func(mrb *MrbState, self Value) Value {
@@ -113,6 +114,7 @@ func (mrb *MrbState) initArray() {
 			}
 			if src.Type() == MrbTTArray {
 				self.ary().a = append([]Value(nil), src.ary().a...)
+				mrb.wbSlice(&self.ary().RBasic, self.ary().a)
 				return self
 			}
 		}
@@ -149,6 +151,7 @@ func (mrb *MrbState) initArray() {
 			}
 		}
 		self.ary().a = out
+		mrb.wbSlice(&self.ary().RBasic, out)
 		return self
 	}, ArgsOpt(2))
 	push := func(mrb *MrbState, self Value) Value {
@@ -156,7 +159,9 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		a := self.ary()
-		a.a = aryCat(a.a, mrb.GetArgs())
+		args := mrb.GetArgs()
+		a.a = aryCat(a.a, args)
+		mrb.wbSlice(&a.RBasic, args)
 		return self
 	}
 	mrb.DefineMethodRaw(ac, mrb.Intern("<<"), Method{Func: push, Aspec: ArgsReq(1), special: methodAryPush})
@@ -215,7 +220,9 @@ func (mrb *MrbState) initArray() {
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "unshift", func(mrb *MrbState, self Value) Value {
 		a := self.ary()
-		a.a = append(append([]Value(nil), mrb.GetArgs()...), a.a...)
+		args := mrb.GetArgs()
+		a.a = append(append([]Value(nil), args...), a.a...)
+		mrb.wbSlice(&a.RBasic, args)
 		return self
 	}, ArgsAny())
 	mrb.AliasMethod(ac, mrb.Intern("prepend"), mrb.Intern("unshift"))
@@ -1110,6 +1117,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(err)
 		}
 		self.ary().a = res.ary().a
+		mrb.wbSlice(&self.ary().RBasic, self.ary().a)
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "replace", func(mrb *MrbState, self Value) Value {
@@ -1121,6 +1129,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(err)
 		}
 		self.ary().a = append([]Value(nil), o.ary().a...)
+		mrb.wbSlice(&self.ary().RBasic, self.ary().a)
 		return self
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "+", func(mrb *MrbState, self Value) Value {
@@ -1259,6 +1268,7 @@ func (mrb *MrbState) initArray() {
 		}
 		ary := self.ary()
 		ary.a = aryCat(ary.a, add)
+		mrb.wbSlice(&ary.RBasic, add)
 		return self
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "index", func(mrb *MrbState, self Value) Value {
@@ -1432,6 +1442,7 @@ func (mrb *MrbState) initArray() {
 			return nilValue
 		}
 		self.ary().a = out
+		mrb.wbSlice(&self.ary().RBasic, out)
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "__svalue", func(mrb *MrbState, self Value) Value {

@@ -68,6 +68,7 @@ func (mrb *MrbState) initException() {
 			return mrb.Raise(mrb.typeError, "backtrace must be Array of String")
 		}
 		e.rawBT = nil
+		mrb.wb(&e.RBasic, e.backtrace)
 		return e.backtrace
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ec, "full_message", func(mrb *MrbState, self Value) Value {

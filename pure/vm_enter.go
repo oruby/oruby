@@ -180,6 +180,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 			default:
 				ary := regs[1].ary()
 				ary.a = append(ary.a, kdict)
+				mrb.wb(&ary.RBasic, kdict)
 			}
 		}
 		kdict = nilValue

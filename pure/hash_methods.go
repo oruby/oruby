@@ -124,9 +124,11 @@ func (mrb *MrbState) initHash() {
 		h := self.hash()
 		if a := mrb.GetArgs(); len(a) > 0 {
 			h.ifnone = a[0]
+			mrb.wb(&h.RBasic, h.ifnone)
 		}
 		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 			h.defProc = b.proc()
+			mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
 		}
 		return self
 	}, ArgsOpt(1))
@@ -149,6 +151,7 @@ func (mrb *MrbState) initHash() {
 		h := self.hash()
 		h.ifnone = v
 		h.defProc = nil
+		mrb.wb(&h.RBasic, v)
 		return v
 	}, ArgsReq(1))
 	mrb.DefineMethodV(hc, "default_proc", func(mrb *MrbState, self Value) Value {
@@ -172,6 +175,7 @@ func (mrb *MrbState) initHash() {
 		}
 		h.defProc = v.proc()
 		h.ifnone = nilValue
+		mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
 		return v
 	}, ArgsReq(1))
 	mrb.DefineMethodRaw(hc, mrb.sym.aref, Method{Func: hashBuiltinAref, Aspec: ArgsReq(1), special: methodHashAref})
@@ -354,6 +358,10 @@ func (mrb *MrbState) initHash() {
 		oh := other.hash()
 		h.ifnone = oh.ifnone
 		h.defProc = oh.defProc
+		mrb.wb(&h.RBasic, h.ifnone)
+		if h.defProc != nil {
+			mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
+		}
 		oh.each(func(k, v Value) bool {
 			h.set(mrb, k, v)
 			return true

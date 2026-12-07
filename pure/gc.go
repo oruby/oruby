@@ -133,13 +133,33 @@ func (mrb *MrbState) closeHeap() {
 	mrb.gcReg = nil
 	mrb.gcMarks = nil
 	mrb.gcGray = nil
+	mrb.nurseryBase = 0
+	mrb.nurseryStart = 0
+	mrb.nurseryFree = nil
+	mrb.nurseryWeakFstrings = nil
+	mrb.oldDataMarker = nil
+	mrb.oldDataReflect = nil
+	mrb.gcReflectSeen = nil
+	mrb.remembered = nil
+	mrb.rememberedSet = nil
+	mrb.nurseryPinned = nil
 }
 
 func (mrb *MrbState) registerObj(b *RBasic) Value {
 	var id uint32
-	if n := len(mrb.gcFree); n > 0 {
-		id = mrb.gcFree[n-1]
-		mrb.gcFree = mrb.gcFree[:n-1]
+	if mrb.nurseryStart == 0 {
+		if n := len(mrb.gcFree); n > 0 {
+			id = mrb.gcFree[n-1]
+			mrb.gcFree = mrb.gcFree[:n-1]
+			mrb.objs[id] = b
+		} else {
+			id = uint32(len(mrb.objs))
+			mrb.objs = append(mrb.objs, b)
+			stateObjs[mrb.stateID] = mrb.objs
+		}
+	} else if fn := len(mrb.nurseryFree); fn > 0 {
+		id = mrb.nurseryFree[fn-1]
+		mrb.nurseryFree = mrb.nurseryFree[:fn-1]
 		mrb.objs[id] = b
 	} else {
 		id = uint32(len(mrb.objs))
@@ -696,6 +716,9 @@ func (mrb *MrbState) FullGC() {
 		mrb.gcThreshold = thr
 	} else {
 		mrb.gcThreshold = 524288
+	}
+	if mrb.nurseryStart != 0 {
+		mrb.resetNurseryState()
 	}
 }
 

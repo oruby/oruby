@@ -572,6 +572,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		}
 		ary := a.ary()
 		ary.a = aryCat(ary.a, splat.ary().a)
+		mrb.wbSlice(&ary.RBasic, splat.ary().a)
 		return a, nil
 	case AotOpAryPush:
 		if a.Type() != MrbTTArray {
@@ -582,6 +583,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		}
 		ary := a.ary()
 		ary.a = aryPush(ary.a, b)
+		mrb.wb(&ary.RBasic, b)
 		return a, nil
 	case AotOpArySplat:
 		return mrb.splat(a)
@@ -839,6 +841,10 @@ func (mrb *MrbState) AotConstGet(cx *AotCtx, sym MrbSym) Value {
 		mrb.exc = mrb.errExc(mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(sym)))
 		return nilValue
 	}
+	mrb.pinNursery(v)
+	for cr := cref; cr != nil; cr = cr.Up {
+		mrb.pinNursery(cr.Class)
+	}
 	*e = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	return v
 }
@@ -854,6 +860,10 @@ func (mrb *MrbState) AotConstGetIC(cx *AotCtx, sym MrbSym, ic *AotIC) Value {
 	}
 	v := mrb.AotConstGet(cx, sym)
 	if mrb.exc == nil {
+		mrb.pinNursery(v)
+		for cr := cref; cr != nil; cr = cr.Up {
+			mrb.pinNursery(cr.Class)
+		}
 		ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	}
 	return v
@@ -1175,6 +1185,7 @@ func (mrb *MrbState) AotAryPushFast(ary, v Value) {
 	}
 	a := ary.ary()
 	a.a = aryPush(a.a, v)
+	mrb.wb(&a.RBasic, v)
 }
 
 func (mrb *MrbState) aotPlainAry(ary Value, mutable bool) *RArray {
@@ -1213,6 +1224,7 @@ func (mrb *MrbState) AotAryReserve(ary Value, n int64) {
 func (mrb *MrbState) AotArySetLen(ary Value, n int) {
 	a := ary.ary()
 	a.a = a.a[:n]
+	mrb.wbSlice(&a.RBasic, a.a)
 }
 
 // AotArySlice returns the elements of a plain Array (read only).

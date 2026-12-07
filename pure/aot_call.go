@@ -192,6 +192,7 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			// Array#<<, the builtin: append here (no frame, no Go-method call)
 			ra := recv.ary()
 			ra.a = aryPush(ra.a, a)
+			mrb.wb(&ra.RBasic, a)
 			return recv, nil
 		}
 		if e.goArgc&2 != 0 {

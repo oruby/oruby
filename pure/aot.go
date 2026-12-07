@@ -268,6 +268,7 @@ func (mrb *MrbState) AotInitPkg(pkgID int, syms []string, strs []string, numICs 
 	t := &AotPkgTables{Syms: tSyms, Strs: make([]Value, len(strs)), ICs: make([]AotIC, numICs)}
 	for i, s := range strs {
 		t.Strs[i] = mrb.StrNew(s)
+		mrb.pinNursery(t.Strs[i])
 	}
 	st.pkgTables[pkgID] = t
 	return t

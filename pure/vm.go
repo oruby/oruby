@@ -199,6 +199,10 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					goto raise
 				}
 				kc.serial, kc.scope, kc.val = mrb.constSerial, scope, v
+				mrb.pinNursery(v)
+				if scope != nil {
+					mrb.pinNursery(scope.val)
+				}
 				regs[ra] = v
 			case OpSETCONST:
 				ci.pc = npc
@@ -244,6 +248,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 			case OpSETUPVAR:
 				if e := uvenv(ci, int(cc)); e != nil {
 					e.set(int(b), regs[ra])
+					mrb.wb(&e.RBasic, regs[ra])
 				}
 			case OpGETIDX:
 				ci.pc = npc
@@ -800,9 +805,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				}
 				ary := regs[ra].ary()
 				ary.a = aryCat(ary.a, splat.ary().a)
+				mrb.wbSlice(&ary.RBasic, splat.ary().a)
 			case OpARYPUSH:
 				ary := regs[ra].ary()
-				ary.a = aryCat(ary.a, regs[ra+1:ra+1+int(b)])
+				pushVals := regs[ra+1 : ra+1+int(b)]
+				ary.a = aryCat(ary.a, pushVals)
+				mrb.wbSlice(&ary.RBasic, pushVals)
 			case OpARYSPLAT:
 				v, err := mrb.splat(regs[ra])
 				if err != nil {

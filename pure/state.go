@@ -147,19 +147,29 @@ type MrbState struct {
 	classmap  map[reflect.Type]*RClass
 	autoloads map[*RClass]map[MrbSym]string
 
-	stateID        uint16
-	objs           []*RBasic
-	errToken       *byte
-	gcFree         []uint32
-	gcArena        []uint32
-	gcReg          map[uint32]int
-	gcLive         int
-	gcAllocSinceGC int
-	gcThreshold    int
-	gcDisabled     bool
-	gcGen          uint32
-	gcMarks        []uint64
-	gcGray         []uint32
+	stateID             uint16
+	objs                []*RBasic
+	errToken            *byte
+	gcFree              []uint32
+	gcArena             []uint32
+	gcReg               map[uint32]int
+	gcLive              int
+	gcAllocSinceGC      int
+	gcThreshold         int
+	gcDisabled          bool
+	gcGen               uint32
+	gcMarks             []uint64
+	gcGray              []uint32
+	nurseryBase         uint32
+	nurseryStart        uint32
+	nurseryFree         []uint32
+	nurseryWeakFstrings []string
+	oldDataMarker       []uint32
+	oldDataReflect      []oldDataReflectEntry
+	gcReflectSeen       map[uintptr]bool
+	remembered          []uint32
+	rememberedSet       map[uint32]bool
+	nurseryPinned       []uint32
 
 	erbFast          erbFastState
 	relitVals        []Value

@@ -95,6 +95,7 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 		}
 		if !fiber.threadLocals.IsHash() {
 			fiber.threadLocals = mrb.HashNew()
+			mrb.wb(&fiber.RBasic, fiber.threadLocals)
 		}
 		return fiber.threadLocals
 	}

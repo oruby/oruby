@@ -55,6 +55,7 @@ func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
 		o.iv = &ivTable{}
 	}
 	o.iv.set(mrb, k, v)
+	mrb.wb(o, v)
 	if (o.tt == MrbTTClass || o.tt == MrbTTModule || o.tt == MrbTTSClass) && isConstName(mrb.Name(k)) {
 		mrb.constSerial++
 	}

@@ -112,12 +112,14 @@ func (mrb *MrbState) fstring(s string) Value {
 		if rs := wp.Value(); rs != nil {
 			delete(mrb.weakFstrings, s)
 			mrb.fstrings[s] = rs.Value()
+			mrb.pinNursery(rs.Value())
 			return rs.Value()
 		}
 	}
 	v := mrb.StrNew(s)
 	v.basic().frozen = true
 	mrb.fstrings[s] = v
+	mrb.pinNursery(v)
 	return v
 }
 
@@ -152,6 +154,9 @@ func (mrb *MrbState) internString(self Value) Value {
 		mrb.weakFstringsPrune = 2*len(mrb.weakFstrings) + 64
 	}
 	mrb.weakFstrings[key] = weak.Make(v.str())
+	if mrb.nurseryStart != 0 {
+		mrb.nurseryWeakFstrings = append(mrb.nurseryWeakFstrings, key)
+	}
 	return v
 }
 

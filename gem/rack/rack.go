@@ -281,6 +281,9 @@ func srvInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	rb.Set(mrb, self, s)
 	mrb.IVSet(self, mrb.Intern("@app"), app)
+	if nb, ok := any(mrb).(interface{ BeginNursery() }); ok {
+		nb.BeginNursery()
+	}
 	return self
 }
 
@@ -455,7 +458,12 @@ func logRackError(mrb *rt.MrbState, err error) {
 
 func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Request, body []byte, timing *DispatchTimings) rackResponse {
 	ai := mrb.GCArenaSave()
-	defer mrb.GCArenaRestore(ai)
+	defer func() {
+		mrb.GCArenaRestore(ai)
+		if mg, ok := any(mrb).(interface{ MinorGCIfNeeded(int) }); ok {
+			mg.MinorGCIfNeeded(32768)
+		}
+	}()
 
 	var start time.Time
 	if timing != nil {
@@ -838,6 +846,9 @@ func NewSharedPoolServer(opts PoolOptions, factory SharedWorkerFactory) (*PoolSe
 		w := &poolWorker{mrb: mrb, app: app, keys: newRackEnvKeys(mrb)}
 		if gcer, ok := any(mrb).(interface{ FullGC() }); ok {
 			gcer.FullGC()
+		}
+		if nb, ok := any(mrb).(interface{ BeginNursery() }); ok {
+			nb.BeginNursery()
 		}
 		p.workers = append(p.workers, w)
 		p.pool <- w

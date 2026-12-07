@@ -407,6 +407,8 @@ func (mrb *MrbState) hashKeyCopy(k Value) Value {
 }
 
 func (h *RHash) set(mrb *MrbState, k, v Value) {
+	mrb.wb(&h.RBasic, k)
+	mrb.wb(&h.RBasic, v)
 	switch {
 	case k.IsSym() && (h.kind == hashSyms || h.kind == hashEmpty),
 		k.IsInt() && (h.kind == hashInts || h.kind == hashEmpty):

@@ -224,6 +224,7 @@ func (mrb *MrbState) initArrayExt() {
 			out = append(out, ra.a[i:]...)
 		}
 		ra.a = out
+		mrb.wbSlice(&ra.RBasic, out)
 		return self
 	}, ArgsAny())
 	assoc := func(pos int) MrbFuncV {
@@ -283,6 +284,7 @@ func (mrb *MrbState) initArrayExt() {
 			return mrb.RaiseError(err)
 		}
 		self.ary().a = out
+		mrb.wbSlice(&self.ary().RBasic, out)
 		return self
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "fill", func(mrb *MrbState, self Value) Value {
@@ -355,6 +357,7 @@ func (mrb *MrbState) initArrayExt() {
 				}
 			}
 			ra.a[i] = v
+			mrb.wb(&ra.RBasic, v)
 		}
 		return self
 	}, ArgsAny())
@@ -412,6 +415,7 @@ func (mrb *MrbState) initArrayExt() {
 			return mrb.RaiseError(err)
 		}
 		self.ary().a = shuffled(self.ary().a)
+		mrb.wbSlice(&self.ary().RBasic, self.ary().a)
 		return self
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "sample", func(mrb *MrbState, self Value) Value {

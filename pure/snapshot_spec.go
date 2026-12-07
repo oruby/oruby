@@ -622,6 +622,7 @@ func SpecSetCV(mrb *MrbState, owner string, sym MrbSym, val Value) bool {
 	for x := cls; x != nil; x = x.super {
 		if _, ok := x.iv.get(sym); ok {
 			x.iv.set(mrb, sym, val)
+			mrb.wb(&x.RBasic, val)
 			return true
 		}
 	}
@@ -647,6 +648,10 @@ func SpecGetConst(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Value, bo
 	if err != nil || !ok {
 		return 0, false
 	}
+	mrb.pinNursery(v)
+	for cr := cref; cr != nil; cr = cr.Up {
+		mrb.pinNursery(cr.Class)
+	}
 	ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	return v, true
 }
@@ -668,6 +673,10 @@ func SpecGetConstOrRaise(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Va
 	if !ok {
 		mrb.exc = mrb.newExc(mrb.nameError, "uninitialized constant "+mrb.Name(sym)).basic()
 		return 0, true
+	}
+	mrb.pinNursery(v)
+	for cr := cref; cr != nil; cr = cr.Up {
+		mrb.pinNursery(cr.Class)
 	}
 	ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	return v, true

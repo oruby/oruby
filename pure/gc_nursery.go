@@ -1,0 +1,555 @@
+package pure
+
+import (
+	"reflect"
+	"unsafe"
+)
+
+func (mrb *MrbState) wb(owner *RBasic, v Value) {
+	if mrb.nurseryStart == 0 || owner == nil {
+		return
+	}
+	if v == 0 || v&7 != 0 || uint16(v>>52) != mrb.stateID {
+		return
+	}
+	vid := uint32(v >> 8)
+	if vid < mrb.nurseryStart {
+		return
+	}
+	oid := uint32(owner.val >> 8)
+	if oid == 0 || oid >= mrb.nurseryStart || uint16(owner.val>>52) != mrb.stateID {
+		return
+	}
+	if mrb.rememberedSet == nil {
+		mrb.rememberedSet = make(map[uint32]bool, 32)
+	}
+	if !mrb.rememberedSet[oid] {
+		mrb.rememberedSet[oid] = true
+		mrb.remembered = append(mrb.remembered, oid)
+	}
+}
+
+func (mrb *MrbState) wbBasic(owner, target *RBasic) {
+	if mrb.nurseryStart == 0 || target == nil {
+		return
+	}
+	mrb.wb(owner, target.val)
+}
+
+func (mrb *MrbState) wbSlice(owner *RBasic, vs []Value) {
+	if mrb.nurseryStart == 0 || owner == nil || len(vs) == 0 {
+		return
+	}
+	oid := uint32(owner.val >> 8)
+	if oid == 0 || oid >= mrb.nurseryStart || uint16(owner.val>>52) != mrb.stateID {
+		return
+	}
+	for _, v := range vs {
+		if v != 0 && v&7 == 0 && uint16(v>>52) == mrb.stateID && uint32(v>>8) >= mrb.nurseryStart {
+			if mrb.rememberedSet == nil {
+				mrb.rememberedSet = make(map[uint32]bool, 32)
+			}
+			if !mrb.rememberedSet[oid] {
+				mrb.rememberedSet[oid] = true
+				mrb.remembered = append(mrb.remembered, oid)
+			}
+			return
+		}
+	}
+}
+
+func (mrb *MrbState) pinNursery(v Value) {
+	if mrb.nurseryStart == 0 || v == 0 || v&7 != 0 || uint16(v>>52) != mrb.stateID {
+		return
+	}
+	id := uint32(v >> 8)
+	if id >= mrb.nurseryStart {
+		mrb.nurseryPinned = append(mrb.nurseryPinned, id)
+	}
+}
+
+type oldDataReflectEntry struct {
+	id   uint32
+	plan *reflectTypePlan
+}
+
+// BeginNursery compacts the heap with FullGC and sets the request-nursery
+// watermark so subsequent MinorGC calls can truncate dead request objects.
+func (mrb *MrbState) BeginNursery() {
+	mrb.FullGC()
+	mrb.resetNurseryState()
+}
+
+func (mrb *MrbState) resetNurseryState() {
+	n := uint32(len(mrb.objs))
+	mrb.nurseryBase = n
+	mrb.nurseryStart = n
+	mrb.nurseryFree = mrb.nurseryFree[:0]
+	mrb.nurseryWeakFstrings = mrb.nurseryWeakFstrings[:0]
+	mrb.remembered = mrb.remembered[:0]
+	if len(mrb.rememberedSet) > 0 {
+		clear(mrb.rememberedSet)
+	}
+	mrb.nurseryPinned = mrb.nurseryPinned[:0]
+	mrb.oldDataMarker = mrb.oldDataMarker[:0]
+	mrb.oldDataReflect = mrb.oldDataReflect[:0]
+	for id := uint32(1); id < n; id++ {
+		b := mrb.objs[id]
+		if b != nil && b.tt == MrbTTCData {
+			d := (*RData)(unsafe.Pointer(b))
+			if d.Data == nil {
+				continue
+			}
+			if _, ok := d.Data.(gcMarker); ok {
+				mrb.oldDataMarker = append(mrb.oldDataMarker, id)
+			} else if plan := getReflectPlan(reflect.TypeOf(d.Data)); plan.hasValue {
+				mrb.oldDataReflect = append(mrb.oldDataReflect, oldDataReflectEntry{id: id, plan: plan})
+			}
+		}
+	}
+}
+
+// MinorGCIfNeeded runs MinorGC only when at least minAlloc objects have been
+// allocated since the last GC.
+func (mrb *MrbState) MinorGCIfNeeded(minAlloc int) {
+	if mrb.nurseryStart != 0 && mrb.gcAllocSinceGC >= minAlloc {
+		mrb.MinorGC()
+	}
+}
+
+// MinorGC collects only objects allocated since nurseryStart (the request
+// nursery) and truncates mrb.objs back to the highest surviving slot.
+func (mrb *MrbState) MinorGC() {
+	start := mrb.nurseryStart
+	n := uint32(len(mrb.objs))
+	if start == 0 || n <= start {
+		return
+	}
+
+	nurseryLen := int(n - start)
+	words := (nurseryLen + 63) / 64
+	if cap(mrb.gcMarks) < words {
+		mrb.gcMarks = make([]uint64, words)
+	} else {
+		mrb.gcMarks = mrb.gcMarks[:words]
+		clear(mrb.gcMarks)
+	}
+	gray := mrb.gcGray[:0]
+	sid := mrb.stateID
+	sawNursery := false
+
+	markID := func(id uint32) {
+		if id < start || id >= n || mrb.objs[id] == nil {
+			return
+		}
+		sawNursery = true
+		rel := id - start
+		w, bit := rel>>6, uint64(1)<<(rel&63)
+		if mrb.gcMarks[w]&bit == 0 {
+			mrb.gcMarks[w] |= bit
+			gray = append(gray, id)
+		}
+	}
+	markVal := func(v Value) {
+		if v != 0 && v&7 == 0 && uint16(v>>52) == sid {
+			markID(uint32(v >> 8))
+		}
+	}
+	markBasic := func(b *RBasic) {
+		if b != nil {
+			markVal(b.val)
+		}
+	}
+	markClass := func(c *RClass) {
+		if c != nil {
+			markVal(c.val)
+		}
+	}
+	markProc := func(p *RProc) {
+		if p != nil {
+			markVal(p.val)
+		}
+	}
+	markEnv := func(e *REnv) {
+		if e != nil {
+			markVal(e.val)
+		}
+	}
+	markVals := func(vs []Value) {
+		for _, v := range vs {
+			markVal(v)
+		}
+	}
+	markIV := func(t *ivTable) {
+		if t != nil {
+			markVals(t.vals)
+		}
+	}
+	markContext := func(c *Context) {
+		if c == nil {
+			return
+		}
+		top := 0
+		for i := 0; i <= c.ci && i < len(c.cis); i++ {
+			ci := c.cis[i]
+			if ci == nil {
+				continue
+			}
+			markProc(ci.proc)
+			markProc(ci.blk)
+			markEnv(ci.env)
+			markClass(ci.tc)
+			markVals(ci.kwbuf)
+			markVal(ci.svar.v)
+			for _, u := range ci.using {
+				markClass(u)
+			}
+			end := ci.base + ciBidx(ci) + 2
+			if ci.proc != nil && ci.proc.irep != nil {
+				if r := ci.base + int(ci.proc.irep.Nregs) + 2; r > end {
+					end = r
+				}
+			}
+			if end > top {
+				top = end
+			}
+		}
+		if top > len(c.stack) {
+			top = len(c.stack)
+		}
+		markVals(c.stack[:top])
+		for _, pe := range c.freePE {
+			markBasic(&pe.p.RBasic)
+			markBasic(&pe.e.RBasic)
+		}
+		for _, list := range c.freeAotEnv {
+			for _, env := range list {
+				if env != nil {
+					markVals(env.R)
+					markVal(env.Ary)
+				}
+			}
+		}
+		for _, bp := range c.freeAotBlk {
+			if bp != nil {
+				markBasic(&bp.p.RBasic)
+			}
+		}
+		if c.fib != nil {
+			markBasic(&c.fib.RBasic)
+		}
+	}
+
+	var reflectSeen map[uintptr]bool
+	useReflectSeen := func() map[uintptr]bool {
+		if reflectSeen == nil {
+			if mrb.gcReflectSeen == nil {
+				mrb.gcReflectSeen = make(map[uintptr]bool, 64)
+			} else {
+				clear(mrb.gcReflectSeen)
+			}
+			reflectSeen = mrb.gcReflectSeen
+		}
+		return reflectSeen
+	}
+	scanObj := func(b *RBasic) {
+		markClass(b.c)
+		markIV(b.iv)
+		switch b.tt {
+		case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
+			c := (*RClass)(unsafe.Pointer(b))
+			markClass(c.super)
+			markVal(c.attached)
+			markClass(c.refinedTarget)
+			for k, v := range c.refinements {
+				markClass(k)
+				markClass(v)
+			}
+			if c.mt != nil {
+				for _, m := range c.mt.m {
+					markProc(m.Proc)
+				}
+			}
+			for _, rm := range c.resolved {
+				markProc(rm.m.Proc)
+				markClass(rm.owner)
+			}
+		case MrbTTArray:
+			a := (*RArray)(unsafe.Pointer(b))
+			markVals(a.a)
+		case MrbTTHash:
+			h := (*RHash)(unsafe.Pointer(b))
+			markVal(h.ifnone)
+			markProc(h.defProc)
+			for i := range h.ents {
+				e := &h.ents[i]
+				if !e.k.IsUndef() {
+					markVal(e.k)
+					markVal(e.v)
+				}
+			}
+		case MrbTTProc:
+			p := (*RProc)(unsafe.Pointer(b))
+			markProc(p.upper)
+			markEnv(p.env)
+			markClass(p.tc)
+			for _, ref := range p.refinements {
+				markClass(ref)
+			}
+			if p.aot != nil {
+				markVal(p.aot.self)
+				if p.aot.cx != nil {
+					markVal(p.aot.cx.DefTarget)
+					for cr := p.aot.cx.Cref; cr != nil; cr = cr.Up {
+						markVal(cr.Class)
+					}
+				}
+				for env := p.aot.env; env != nil; env = env.Up {
+					markVals(env.R)
+					markVal(env.Ary)
+					for _, bp := range env.blocks {
+						if bp != nil {
+							markBasic(&bp.p.RBasic)
+						}
+					}
+				}
+			}
+		case MrbTTEnv:
+			e := (*REnv)(unsafe.Pointer(b))
+			markVals(e.heap)
+			markClass(e.tc)
+			if e.pe != nil {
+				markBasic(&e.pe.p.RBasic)
+			}
+		case MrbTTRange:
+			r := (*RRange)(unsafe.Pointer(b))
+			markVal(r.beg)
+			markVal(r.end)
+		case MrbTTException:
+			e := (*RException)(unsafe.Pointer(b))
+			markVal(e.mesg)
+			markVal(e.backtrace)
+		case MrbTTBreak:
+			br := (*RBreak)(unsafe.Pointer(b))
+			markVal(br.val)
+		case MrbTTFiber:
+			f := (*RFiber)(unsafe.Pointer(b))
+			markProc(f.body)
+			markVal(f.storage)
+			markVal(f.threadLocals)
+			markContext(f.cxt)
+		case MrbTTCData:
+			d := (*RData)(unsafe.Pointer(b))
+			if gm, ok := d.Data.(gcMarker); ok {
+				gm.gcMark(markVal)
+			} else if d.Data != nil {
+				if plan := getReflectPlan(reflect.TypeOf(d.Data)); plan.hasValue {
+					markReflectWithPlan(reflect.ValueOf(d.Data), plan, markVal, useReflectSeen())
+				}
+			}
+		}
+	}
+
+	// Mark and deduplicate nurseryPinned first while gcMarks is clean.
+	keepPin := mrb.nurseryPinned[:0]
+	for _, id := range mrb.nurseryPinned {
+		if id < start || id >= n || mrb.objs[id] == nil {
+			continue
+		}
+		rel := id - start
+		w, bit := rel>>6, uint64(1)<<(rel&63)
+		if mrb.gcMarks[w]&bit == 0 {
+			mrb.gcMarks[w] |= bit
+			gray = append(gray, id)
+			keepPin = append(keepPin, id)
+		}
+	}
+	mrb.nurseryPinned = keepPin
+
+	// Mark VM/State roots (only nursery IDs are recorded in gcMarks).
+	markVal(mrb.topSelf)
+	markBasic(mrb.exc)
+	markIV(&mrb.globals)
+	markVals(mrb.atExit)
+	markVals(mrb.kwScratch)
+	if mrb.fl.active {
+		markVals(mrb.fl.args)
+	}
+	for _, b := range mrb.inspecting {
+		markBasic(b)
+	}
+	markVals(mrb.relitVals)
+	for _, id := range mrb.gcArena {
+		markID(id)
+	}
+	for id, cnt := range mrb.gcReg {
+		if cnt > 0 {
+			markID(id)
+		}
+	}
+	markContext(mrb.rootC)
+	if mrb.c != nil && mrb.c != mrb.rootC {
+		markContext(mrb.c)
+	}
+	for f := range mrb.fibers {
+		if f != nil {
+			markBasic(&f.RBasic)
+		}
+	}
+	markClass(mrb.threads.stopClass)
+	for _, th := range mrb.threads.live {
+		if th != nil {
+			markVal(th.obj)
+			markVal(th.result)
+			if re, ok := th.err.(*RubyError); ok {
+				markBasic(re.exc)
+			}
+			if th.fiber != nil {
+				markBasic(&th.fiber.RBasic)
+			}
+			markContext(th.stack.context)
+			markBasic(th.stack.exc)
+			if th.stack.frameless.active {
+				markVals(th.stack.frameless.args)
+			}
+			for _, b := range th.stack.inspecting {
+				markBasic(b)
+			}
+			markVals(th.stack.kwScratch)
+		}
+	}
+	if aot := mrb.aot; aot != nil {
+		markClass(aot.breakClass)
+		markClass(aot.returnClass)
+		markVals(aot.argBuf)
+		markVals(aot.keywordPairs[:aot.keywordPairCount])
+		if aot.topCx != nil {
+			markVal(aot.topCx.DefTarget)
+			for cr := aot.topCx.Cref; cr != nil; cr = cr.Up {
+				markVal(cr.Class)
+			}
+		}
+		for sc := aot.scope; sc != nil; sc = sc.prev {
+			markVal(sc.class)
+		}
+	}
+
+	// Scan old RData objects that may hold Go-side Ruby Values.
+	for _, id := range mrb.oldDataMarker {
+		if b := mrb.objs[id]; b != nil && b.tt == MrbTTCData {
+			d := (*RData)(unsafe.Pointer(b))
+			if gm, ok := d.Data.(gcMarker); ok {
+				gm.gcMark(markVal)
+			}
+		}
+	}
+	for _, e := range mrb.oldDataReflect {
+		if b := mrb.objs[e.id]; b != nil && b.tt == MrbTTCData {
+			d := (*RData)(unsafe.Pointer(b))
+			if d.Data != nil {
+				markReflectWithPlan(reflect.ValueOf(d.Data), e.plan, markVal, useReflectSeen())
+			}
+		}
+	}
+
+	// Scan remembered old objects mutated with nursery Values and filter in place.
+	keepRem := mrb.remembered[:0]
+	for _, id := range mrb.remembered {
+		if id < start {
+			if b := mrb.objs[id]; b != nil {
+				sawNursery = false
+				scanObj(b)
+				if sawNursery {
+					keepRem = append(keepRem, id)
+					continue
+				}
+			}
+		}
+		if mrb.rememberedSet != nil {
+			delete(mrb.rememberedSet, id)
+		}
+	}
+	mrb.remembered = keepRem
+
+	// Drain nursery gray stack.
+	for len(gray) > 0 {
+		id := gray[len(gray)-1]
+		gray = gray[:len(gray)-1]
+		if b := mrb.objs[id]; b != nil {
+			scanObj(b)
+		}
+	}
+	mrb.gcGray = gray[:0]
+
+	// Drop unmarked nursery weakFstrings entries.
+	keepWeak := mrb.nurseryWeakFstrings[:0]
+	for _, k := range mrb.nurseryWeakFstrings {
+		wp, ok := mrb.weakFstrings[k]
+		if !ok {
+			continue
+		}
+		s := wp.Value()
+		if s == nil || s.val == 0 {
+			delete(mrb.weakFstrings, k)
+			continue
+		}
+		id := uint32(s.val >> 8)
+		if id >= start {
+			rel := id - start
+			if id >= n || mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+				delete(mrb.weakFstrings, k)
+				continue
+			}
+			keepWeak = append(keepWeak, k)
+		}
+	}
+	mrb.nurseryWeakFstrings = keepWeak
+
+	// Two-phase nursery sweep keeping nurseryStart fixed:
+	// 1) Trim trailing dead/nil slots.
+	lastLive := start - 1
+	for id := n - 1; id >= start; id-- {
+		b := mrb.objs[id]
+		if b == nil {
+			continue
+		}
+		rel := id - start
+		if mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			mrb.objs[id] = nil
+			mrb.gcLive--
+		} else {
+			lastLive = id
+			break
+		}
+	}
+
+	newLen := int(lastLive) + 1
+	clear(mrb.objs[newLen:n])
+	mrb.objs = mrb.objs[:newLen]
+	stateObjs[mrb.stateID] = mrb.objs
+
+	// 2) Rebuild nurseryFree over surviving range [start, lastLive] and count live survivors.
+	mrb.nurseryFree = mrb.nurseryFree[:0]
+	liveNursery := 0
+	for id := start; id <= lastLive; id++ {
+		b := mrb.objs[id]
+		if b == nil {
+			mrb.nurseryFree = append(mrb.nurseryFree, id)
+			continue
+		}
+		rel := id - start
+		if mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			mrb.objs[id] = nil
+			mrb.gcLive--
+			mrb.nurseryFree = append(mrb.nurseryFree, id)
+		} else {
+			liveNursery++
+		}
+	}
+
+	mrb.gcAllocSinceGC = 0
+
+	if liveNursery >= 65536 {
+		mrb.FullGC()
+	}
+}

@@ -253,11 +253,13 @@ func (mrb *MrbState) setIV(ic *ivCache, self Value, name MrbSym, v Value) error 
 	}
 	if t.shape == ic.shape && t.shape != nil {
 		t.vals[ic.idx] = v
+		mrb.wb(&self.obj().RBasic, v)
 		return nil
 	}
 	if t.shape == ic.from && ic.to != nil {
 		t.vals = append(t.vals, v)
 		t.shape = ic.to
+		mrb.wb(&self.obj().RBasic, v)
 		if o := self.obj(); len(t.vals) > int(o.c.ivHint) {
 			o.c.ivHint = uint16(len(t.vals))
 		}

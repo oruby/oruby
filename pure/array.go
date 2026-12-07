@@ -63,12 +63,14 @@ func (mrb *MrbState) aryValue(a []Value) Value {
 func (mrb *MrbState) AryPush(ary, v Value) {
 	a := ary.ary()
 	a.a = aryPush(a.a, v)
+	mrb.wb(&a.RBasic, v)
 }
 
 // AryUnshift prepends v (mrb_ary_unshift).
 func (mrb *MrbState) AryUnshift(ary, v Value) {
 	a := ary.ary()
 	a.a = append([]Value{v}, a.a...)
+	mrb.wb(&a.RBasic, v)
 }
 
 func (mrb *MrbState) AryEntry(ary Value, idx int) Value {
@@ -164,6 +166,7 @@ func (mrb *MrbState) arySet(a *RArray, i int, v Value) {
 		}
 	}
 	a.a[i] = v
+	mrb.wb(&a.RBasic, v)
 }
 
 // splat converts v for `*v` (OP_ARYSPLAT): an Array copy, the result of
