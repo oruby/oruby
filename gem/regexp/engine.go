@@ -256,8 +256,11 @@ func (r *Regexp) matches(s string, pos int, enc string) (bool, error) {
 	input := newRegexpText(s, enc)
 	at := input.engineOffset(pos)
 	eng := r.searchEngine(input.text, at)
-	if re2, ok := eng.(*re2Engine); ok && deadline.IsZero() {
-		return re2.re.MatchString(input.text[at:]), nil
+	if re2, ok := eng.(*re2Engine); ok {
+		if deadline.IsZero() {
+			return re2.re.MatchString(input.text[at:]), nil
+		}
+		return re2.matchesAtDeadline(input.text[at:], deadline)
 	}
 	match, err := r.findWith(eng, input.text, at, deadline)
 	return match != nil, err
@@ -400,6 +403,19 @@ func (e *re2Engine) FindAtDeadline(s string, pos int, deadline time.Time) ([]int
 		return nil, ErrMatchTimeout
 	}
 	return offsetMatch(match, pos), nil
+}
+
+func (e *re2Engine) matchesAtDeadline(s string, deadline time.Time) (bool, error) {
+	if time.Until(deadline) <= 0 {
+		return false, ErrMatchTimeout
+	}
+	reader := &deadlineReader{deadline: deadline}
+	reader.Reset(s)
+	matched := e.re.MatchReader(reader)
+	if time.Until(deadline) <= 0 {
+		return false, ErrMatchTimeout
+	}
+	return matched, nil
 }
 
 func offsetMatch(m []int, pos int) []int {

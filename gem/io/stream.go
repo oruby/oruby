@@ -790,6 +790,8 @@ func ioRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if ext := ioExternalEncoding(mrb, self); !ext.IsNil() {
 				rt.Funcall(mrb, outbuf, "force_encoding", ext)
 			}
+		} else {
+			rt.Funcall(mrb, outbuf, "force_encoding", mrb.StrNew("ASCII-8BIT"))
 		}
 		return outbuf
 	}

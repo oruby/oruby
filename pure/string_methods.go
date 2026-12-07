@@ -432,6 +432,9 @@ func (mrb *MrbState) initString() {
 		return trueValue
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "valid_encoding?", func(mrb *MrbState, self Value) Value {
+		if StrBinary(self) {
+			return trueValue
+		}
 		if enc := mrb.GetIV(self, "@__enc"); !enc.IsNil() {
 			name := enc.String()
 			switch name {
@@ -798,6 +801,13 @@ func (mrb *MrbState) initString() {
 	encCls.DefineMethod("name", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("to_s", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("ascii_compatible?", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@ascii") }, ArgsNone())
+	encCls.DefineMethod("dummy?", func(mrb *MrbState, self Value) MrbValue {
+		switch mrb.GetIV(self, "@name").String() {
+		case "ISO-2022-JP", "UTF-7", "UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE":
+			return trueValue
+		}
+		return falseValue
+	}, ArgsNone())
 	encFind := func(name string) Value {
 		switch strings.ToUpper(name) {
 		case "ASCII-8BIT", "BINARY":
@@ -895,6 +905,78 @@ func (mrb *MrbState) initString() {
 		}
 		return strApplyEnc(mrb, self, mrb.GetArgs())
 	}, ArgsAny())
+	strScrub := func(mrb *MrbState, self Value, inplace bool) Value {
+		if inplace {
+			if err := mrb.CheckFrozen(self); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		args := mrb.GetArgs()
+		blk := mrb.GetArgsBlock()
+		var repl []byte
+		hasRepl := false
+		if len(args) > 0 && !args[0].IsNil() {
+			sv, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			repl = sv.str().b
+			if !StrBinary(sv) && !utf8.Valid(repl) {
+				return mrb.Raise(mrb.argumentError, "replacement must be valid byte sequence")
+			}
+			hasRepl = true
+		} else if blk.IsNil() {
+			repl = []byte("\uFFFD")
+			hasRepl = true
+		}
+
+		b := self.str().b
+		if StrBinary(self) || utf8.Valid(b) {
+			if inplace {
+				return self
+			}
+			dup := mrb.StrNewBytes(b)
+			dup.basic().flags |= self.basic().flags & strFlagBinary
+			return dup
+		}
+
+		out := make([]byte, 0, len(b))
+		for i := 0; i < len(b); {
+			r, size := utf8.DecodeRune(b[i:])
+			if r != utf8.RuneError || size != 1 {
+				out = append(out, b[i:i+size]...)
+				i += size
+				continue
+			}
+			if hasRepl {
+				out = append(out, repl...)
+			} else {
+				bad := mrb.StrNewBytes(b[i : i+1])
+				bad.basic().flags |= strFlagBinary
+				yv, err := mrb.Yield(blk, bad)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				sv, err := mrb.convertType(yv, MrbTTString, "String", "to_str")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				out = append(out, sv.str().b...)
+			}
+			i++
+		}
+		if inplace {
+			self.str().b = out
+			return self
+		}
+		return mrb.StrNewBytes(out)
+	}
+	mrb.DefineMethodV(sc, "scrub", func(mrb *MrbState, self Value) Value {
+		return strScrub(mrb, self, false)
+	}, ArgsOpt(1)|ArgsBlock())
+	mrb.DefineMethodV(sc, "scrub!", func(mrb *MrbState, self Value) Value {
+		return strScrub(mrb, self, true)
+	}, ArgsOpt(1)|ArgsBlock())
 	mrb.DefineMethodV(sc, "unpack1", func(mrb *MrbState, self Value) Value {
 		tpl := mrb.GetArgsFirst().String()
 		b := self.str().b
@@ -1352,10 +1434,21 @@ func strConcat(mrb *MrbState, self Value) Value {
 	if self.basic().frozen {
 		return mrb.RaiseError(mrb.frozenErr(self))
 	}
+	isASCIIOnly := func(b []byte) bool {
+		for _, c := range b {
+			if c >= 0x80 {
+				return false
+			}
+		}
+		return true
+	}
 	args := mrb.GetArgs()
 	if len(args) == 1 && args[0].Type() == MrbTTString {
 		rs := self.str()
 		rs.ensureUnshared()
+		if !StrBinary(self) && StrBinary(args[0]) && isASCIIOnly(rs.b) {
+			self.basic().flags |= strFlagBinary
+		}
 		rs.b = appendBytesSmart(rs.b, args[0].str().b)
 		return self
 	}
@@ -1364,6 +1457,9 @@ func strConcat(mrb *MrbState, self Value) Value {
 	for _, o := range args {
 		switch o.Type() {
 		case MrbTTString:
+			if !StrBinary(self) && StrBinary(o) && isASCIIOnly(rs.b) {
+				self.basic().flags |= strFlagBinary
+			}
 			rs.b = appendBytesSmart(rs.b, o.str().b)
 		case MrbTTInteger:
 			rs.b = utf8.AppendRune(rs.b, rune(o.Int()))
