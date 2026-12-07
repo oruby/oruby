@@ -307,6 +307,10 @@ type osslSSLSocket struct {
 	verifyRes int
 }
 
+func (s *osslSSLSocket) GCMark(mark func(rt.Value)) {
+	mark(s.ioVal)
+}
+
 func (s *osslSSLSocket) ensureRawConn(mrb *rt.MrbState) error {
 	if s.rawConn != nil {
 		return nil

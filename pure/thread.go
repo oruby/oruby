@@ -23,6 +23,14 @@ type rubyThread struct {
 	stop   bool
 }
 
+func (th *rubyThread) gcMark(mark func(Value)) {
+	mark(th.obj)
+	mark(th.result)
+	if th.fiber != nil {
+		mark(th.fiber.val)
+	}
+}
+
 type threadWait struct {
 	ready    func() bool
 	deadline time.Time

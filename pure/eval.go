@@ -410,6 +410,19 @@ type bindingData struct {
 	scopes [][]string
 }
 
+func (b *bindingData) gcMark(mark func(Value)) {
+	mark(b.self)
+	if b.proc != nil {
+		mark(b.proc.val)
+	}
+	if b.env != nil {
+		mark(b.env.val)
+	}
+	if b.tc != nil {
+		mark(b.tc.val)
+	}
+}
+
 func (mrb *MrbState) captureBinding(self Value) *bindingData {
 	c := mrb.c
 	idx := c.ci

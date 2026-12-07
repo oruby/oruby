@@ -28,6 +28,10 @@ type scanner struct {
 	names       []string // capture group names from Regexp (if any)
 }
 
+func (sc *scanner) GCMark(mark func(rt.Value)) {
+	mark(sc.strVal)
+}
+
 func (sc *scanner) clearMatch() {
 	sc.matched = false
 	sc.loc = nil

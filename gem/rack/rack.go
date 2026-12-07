@@ -206,6 +206,15 @@ type rackServer struct {
 	stopOnce   sync.Once
 }
 
+func (s *rackServer) GCMark(mark func(rt.Value)) {
+	mark(s.app)
+	if s.keys != nil {
+		mark(s.keys.rackVerVal)
+		mark(s.keys.emptyInput)
+		mark(s.keys.helper)
+	}
+}
+
 func getSrv(mrb *rt.MrbState, self rt.Value) *rackServer {
 	s, _ := rb.Get[*rackServer](mrb, self)
 	return s
@@ -461,7 +470,7 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Req
 	defer func() {
 		mrb.GCArenaRestore(ai)
 		if mg, ok := any(mrb).(interface{ MinorGCIfNeeded(int) }); ok {
-			mg.MinorGCIfNeeded(32768)
+			mg.MinorGCIfNeeded(131072)
 		}
 	}()
 

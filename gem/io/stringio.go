@@ -14,6 +14,10 @@ type stringio struct {
 	closed bool
 }
 
+func (sio *stringio) GCMark(mark func(rt.Value)) {
+	mark(sio.value)
+}
+
 func (sio *stringio) Write(p []byte) (int, error) {
 	if sio.closed {
 		return 0, os.ErrClosed

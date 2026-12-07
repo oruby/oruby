@@ -14,6 +14,14 @@ func (b *nurseryCustomBox) gcMark(mark func(Value)) {
 	mark(b.V)
 }
 
+type nurseryExternalBox struct {
+	V Value
+}
+
+func (b *nurseryExternalBox) GCMark(mark func(Value)) {
+	mark(b.V)
+}
+
 func TestNurseryTruncatesAndPreservesEscapes(t *testing.T) {
 	mrb := Open()
 	defer mrb.Close()
@@ -247,5 +255,37 @@ func TestNurseryFreeReuseWithEscapedTail(t *testing.T) {
 	}
 	if v.String() != "tail_1" {
 		t.Fatalf("tail survivor = %q, want tail_1", v.String())
+	}
+}
+
+func TestNurseryExternalGCMarker(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	cls := mrb.DefineClass("NurseryExternalBox", mrb.ObjectClass())
+	box := &nurseryExternalBox{}
+	val := mrb.DataWrapInterface(cls, box).Value()
+	mrb.DefineGlobalConst("OLD_EXT_BOX", val)
+
+	mrb.BeginNursery()
+	if len(mrb.oldDataReflect) != 0 {
+		t.Fatalf("expected 0 oldDataReflect entries for GCMarker, got %d", len(mrb.oldDataReflect))
+	}
+
+	ai := mrb.GCArenaSave()
+	box.V = mrb.StrNew("escaped_ext_val")
+	mrb.GCArenaRestore(ai)
+	mrb.MinorGC()
+
+	churn := compile(t, `50.times { |i| "x_#{i}" + "_y" }`, false)
+	ai2 := mrb.GCArenaSave()
+	if _, err := mrb.LoadIrepBytes(churn); err != nil {
+		t.Fatal(err)
+	}
+	mrb.GCArenaRestore(ai2)
+	mrb.MinorGC()
+
+	if box.V.String() != "escaped_ext_val" {
+		t.Fatalf("box.V = %q, want escaped_ext_val", box.V.String())
 	}
 }

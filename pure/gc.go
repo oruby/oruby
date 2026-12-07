@@ -84,6 +84,12 @@ type gcMarker interface {
 	gcMark(mark func(Value))
 }
 
+// GCMarker may be implemented by RData.Data values in external packages
+// (such as gem/*) to mark Ruby Values directly without reflection.
+type GCMarker interface {
+	GCMark(mark func(Value))
+}
+
 func (mrb *MrbState) initHeap() {
 	stateMu.Lock()
 	var sid uint16
@@ -640,6 +646,8 @@ func (mrb *MrbState) FullGC() {
 			d := (*RData)(unsafe.Pointer(b))
 			if gm, ok := d.Data.(gcMarker); ok {
 				gm.gcMark(markVal)
+			} else if gm, ok := d.Data.(GCMarker); ok {
+				gm.GCMark(markVal)
 			} else if d.Data != nil {
 				if plan := getReflectPlan(reflect.TypeOf(d.Data)); plan.hasValue {
 					if reflectSeen == nil {

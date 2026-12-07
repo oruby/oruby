@@ -102,6 +102,8 @@ func (mrb *MrbState) resetNurseryState() {
 			}
 			if _, ok := d.Data.(gcMarker); ok {
 				mrb.oldDataMarker = append(mrb.oldDataMarker, id)
+			} else if _, ok := d.Data.(GCMarker); ok {
+				mrb.oldDataMarker = append(mrb.oldDataMarker, id)
 			} else if plan := getReflectPlan(reflect.TypeOf(d.Data)); plan.hasValue {
 				mrb.oldDataReflect = append(mrb.oldDataReflect, oldDataReflectEntry{id: id, plan: plan})
 			}
@@ -342,6 +344,8 @@ func (mrb *MrbState) MinorGC() {
 			d := (*RData)(unsafe.Pointer(b))
 			if gm, ok := d.Data.(gcMarker); ok {
 				gm.gcMark(markVal)
+			} else if gm, ok := d.Data.(GCMarker); ok {
+				gm.GCMark(markVal)
 			} else if d.Data != nil {
 				if plan := getReflectPlan(reflect.TypeOf(d.Data)); plan.hasValue {
 					markReflectWithPlan(reflect.ValueOf(d.Data), plan, markVal, useReflectSeen())
@@ -440,6 +444,8 @@ func (mrb *MrbState) MinorGC() {
 			d := (*RData)(unsafe.Pointer(b))
 			if gm, ok := d.Data.(gcMarker); ok {
 				gm.gcMark(markVal)
+			} else if gm, ok := d.Data.(GCMarker); ok {
+				gm.GCMark(markVal)
 			}
 		}
 	}
