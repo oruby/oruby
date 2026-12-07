@@ -129,11 +129,21 @@ type (
 	}
 )
 
+func (mrb *MrbState) allocFreeObj() *RObject {
+	if n := len(mrb.freeObjs); n > 0 {
+		o := mrb.freeObjs[n-1]
+		mrb.freeObjs[n-1] = nil
+		mrb.freeObjs = mrb.freeObjs[:n-1]
+		return o
+	}
+	return &RObject{}
+}
+
 func (mrb *MrbState) newObject(c *RClass, n int) Value {
 	var o *RObject
 	switch {
 	case n == 0:
-		o = &RObject{}
+		o = mrb.allocFreeObj()
 	case n <= 2:
 		x := &robj2{}
 		x.ivs.vals = x.slots[:0:2]
@@ -147,7 +157,7 @@ func (mrb *MrbState) newObject(c *RClass, n int) Value {
 		x.ivs.vals = x.slots[:0:8]
 		o = &x.RObject
 	default:
-		o = &RObject{}
+		o = mrb.allocFreeObj()
 		o.ivs.vals = make([]Value, 0, n)
 	}
 	o.tt, o.c = MrbTTObject, c

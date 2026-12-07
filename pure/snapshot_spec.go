@@ -688,21 +688,20 @@ func SpecMakeBlock(mrb *MrbState, self Value, ownerProc *RProc, repIdx int, isLa
 	if ownerProc == nil || ownerProc.irep == nil || repIdx < 0 || repIdx >= len(ownerProc.irep.Reps) {
 		return nilValue
 	}
-	e := &REnv{
-		cxt:  mrb.c,
-		n:    1,
-		heap: []Value{self},
-		tc:   ownerProc.targetClass(),
-	}
+	e := mrb.allocEnv()
+	e.cxt = mrb.c
+	e.n = 1
+	e.inlineHeap[0] = self
+	e.heap = e.inlineHeap[:1]
+	e.tc = ownerProc.targetClass()
 	e.tt = MrbTTEnv
 	mrb.registerObj(&e.RBasic)
 
-	p := &RProc{
-		irep:        ownerProc.irep.Reps[repIdx],
-		upper:       ownerProc,
-		env:         e,
-		refinements: ownerProc.refinements,
-	}
+	p := mrb.allocProc()
+	p.irep = ownerProc.irep.Reps[repIdx]
+	p.upper = ownerProc
+	p.env = e
+	p.refinements = ownerProc.refinements
 	p.tt, p.c = MrbTTProc, mrb.procClass
 	if isLambda {
 		p.flags = procStrict
@@ -717,23 +716,26 @@ func SpecMakeBlockEnv(mrb *MrbState, ownerProc *RProc, repIdx int, isLambda bool
 	if ownerProc == nil || ownerProc.irep == nil || repIdx < 0 || repIdx >= len(ownerProc.irep.Reps) {
 		return nilValue
 	}
-	heap := make([]Value, len(locals))
-	copy(heap, locals)
-	e := &REnv{
-		cxt:  mrb.c,
-		n:    len(heap),
-		heap: heap,
-		tc:   ownerProc.targetClass(),
+	e := mrb.allocEnv()
+	var heap []Value
+	if len(locals) <= len(e.inlineHeap) {
+		heap = e.inlineHeap[:len(locals)]
+	} else {
+		heap = make([]Value, len(locals))
 	}
+	copy(heap, locals)
+	e.cxt = mrb.c
+	e.n = len(heap)
+	e.heap = heap
+	e.tc = ownerProc.targetClass()
 	e.tt = MrbTTEnv
 	mrb.registerObj(&e.RBasic)
 
-	p := &RProc{
-		irep:        ownerProc.irep.Reps[repIdx],
-		upper:       ownerProc,
-		env:         e,
-		refinements: ownerProc.refinements,
-	}
+	p := mrb.allocProc()
+	p.irep = ownerProc.irep.Reps[repIdx]
+	p.upper = ownerProc
+	p.env = e
+	p.refinements = ownerProc.refinements
 	p.tt, p.c = MrbTTProc, mrb.procClass
 	if isLambda {
 		p.flags = procStrict
@@ -752,23 +754,21 @@ func SpecMakeSharedBlock(mrb *MrbState, ownerProc *RProc, repIdx int, isLambda b
 	}
 	e := *envSlot
 	if e == nil {
-		e = &REnv{
-			cxt:  mrb.c,
-			n:    len(sharedRegs),
-			heap: sharedRegs,
-			tc:   ownerProc.targetClass(),
-		}
+		e = mrb.allocEnv()
+		e.cxt = mrb.c
+		e.n = len(sharedRegs)
+		e.heap = sharedRegs
+		e.tc = ownerProc.targetClass()
 		e.tt = MrbTTEnv
 		mrb.registerObj(&e.RBasic)
 		*envSlot = e
 	}
 
-	p := &RProc{
-		irep:        ownerProc.irep.Reps[repIdx],
-		upper:       ownerProc,
-		env:         e,
-		refinements: ownerProc.refinements,
-	}
+	p := mrb.allocProc()
+	p.irep = ownerProc.irep.Reps[repIdx]
+	p.upper = ownerProc
+	p.env = e
+	p.refinements = ownerProc.refinements
 	p.tt, p.c = MrbTTProc, mrb.procClass
 	if isLambda {
 		p.flags = procStrict

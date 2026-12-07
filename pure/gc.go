@@ -152,6 +152,9 @@ func (mrb *MrbState) closeHeap() {
 	mrb.freeStrs = nil
 	mrb.freeArys = nil
 	mrb.freeHashes = nil
+	mrb.freeProcs = nil
+	mrb.freeEnvs = nil
+	mrb.freeObjs = nil
 }
 
 func (mrb *MrbState) registerObj(b *RBasic) Value {
@@ -747,6 +750,18 @@ func (mrb *MrbState) FullGC() {
 	if len(mrb.freeHashes) > 0 {
 		clear(mrb.freeHashes)
 		mrb.freeHashes = mrb.freeHashes[:0]
+	}
+	if len(mrb.freeProcs) > 0 {
+		clear(mrb.freeProcs)
+		mrb.freeProcs = mrb.freeProcs[:0]
+	}
+	if len(mrb.freeEnvs) > 0 {
+		clear(mrb.freeEnvs)
+		mrb.freeEnvs = mrb.freeEnvs[:0]
+	}
+	if len(mrb.freeObjs) > 0 {
+		clear(mrb.freeObjs)
+		mrb.freeObjs = mrb.freeObjs[:0]
 	}
 }
 

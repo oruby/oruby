@@ -233,6 +233,44 @@ func (m *RailsSessionMinter) Mint() (setCookieHeader string, maskedCSRF string, 
 	return string(out), string(maskedBuf[:]), nil
 }
 
+// MaskCSRFToken masks a 32-byte raw CSRF token (encoded as URL-safe or
+// standard base64, with or without padding) into an 88-byte masked token
+// compatible with Rails 8.x authenticity_token / csrf-token verification.
+func (m *RailsSessionMinter) MaskCSRFToken(rawCSRFToken string) (string, error) {
+	if rawCSRFToken == "" {
+		return "", errors.New("rack: empty raw CSRF token")
+	}
+	rawBytes, err := decodeBase64Flexible(rawCSRFToken)
+	if err != nil {
+		return "", fmt.Errorf("rack: decode raw CSRF token: %w", err)
+	}
+	if len(rawBytes) != 32 {
+		return "", fmt.Errorf("rack: unexpected raw CSRF token length %d", len(rawBytes))
+	}
+	var pad [32]byte
+	if err := readCryptoRand(pad[:]); err != nil {
+		return "", err
+	}
+	var maskedRaw [64]byte
+	copy(maskedRaw[:32], pad[:])
+	for i := 0; i < 32; i++ {
+		maskedRaw[32+i] = pad[i] ^ rawBytes[i]
+	}
+	var maskedBuf [88]byte
+	base64.StdEncoding.Encode(maskedBuf[:], maskedRaw[:])
+	return string(maskedBuf[:]), nil
+}
+
+func decodeBase64Flexible(s string) ([]byte, error) {
+	if strings.ContainsAny(s, "-_") {
+		return base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+	}
+	if len(s)%4 != 0 {
+		return base64.RawStdEncoding.DecodeString(s)
+	}
+	return base64.StdEncoding.DecodeString(s)
+}
+
 // Decrypt decrypts and parses a Rails 8.x encrypted session cookie value.
 func (m *RailsSessionMinter) Decrypt(cookieValue string) (map[string]any, error) {
 	decoded, err := url.QueryUnescape(cookieValue)

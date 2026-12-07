@@ -79,14 +79,15 @@ func (p *RProc) targetClass() *RClass {
 // (mrb_env_unshare).
 type REnv struct {
 	RBasic
-	c       *Context // nil once closed
-	cxt     *Context // the context the env was made in (kept after closing)
-	base    int      // stack index of R0 while on the stack
-	n       int      // number of slots (irep nlocals)
-	heap    []Value  // the slots after the frame has gone
-	mid     MrbSym
-	tc      *RClass
-	ciIndex int // frame index while on the stack
+	c          *Context // nil once closed
+	cxt        *Context // the context the env was made in (kept after closing)
+	base       int      // stack index of R0 while on the stack
+	n          int      // number of slots (irep nlocals)
+	heap       []Value  // the slots after the frame has gone
+	inlineHeap [4]Value // inline storage for small closed envs (0..4 slots)
+	mid        MrbSym
+	tc         *RClass
+	ciIndex    int // frame index while on the stack
 	// pe is the procEnv this env shares with a lazy block, if any: the
 	// pair is reused when its frame returns and neither escaped (cipop)
 	pe *procEnv
@@ -298,8 +299,28 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RPr
 	return p
 }
 
+func (mrb *MrbState) allocProc() *RProc {
+	if n := len(mrb.freeProcs); n > 0 {
+		p := mrb.freeProcs[n-1]
+		mrb.freeProcs[n-1] = nil
+		mrb.freeProcs = mrb.freeProcs[:n-1]
+		return p
+	}
+	return &RProc{}
+}
+
+func (mrb *MrbState) allocEnv() *REnv {
+	if n := len(mrb.freeEnvs); n > 0 {
+		e := mrb.freeEnvs[n-1]
+		mrb.freeEnvs[n-1] = nil
+		mrb.freeEnvs = mrb.freeEnvs[:n-1]
+		return e
+	}
+	return &REnv{}
+}
+
 func (mrb *MrbState) procAlloc(ir *Irep) *RProc {
-	p := &RProc{}
+	p := mrb.allocProc()
 	mrb.procInit(p, ir)
 	mrb.registerObj(&p.RBasic)
 	return p
@@ -316,7 +337,7 @@ func (mrb *MrbState) ciEnv(ci *CallInfo) *REnv {
 	if ci.env != nil {
 		return ci.env
 	}
-	e := mrb.envInit(ci, &REnv{})
+	e := mrb.envInit(ci, mrb.allocEnv())
 	mrb.registerObj(&e.RBasic)
 	return e
 }
@@ -343,7 +364,8 @@ func (mrb *MrbState) envInit(ci *CallInfo, e *REnv) *REnv {
 
 // ProcNewFunc wraps a Go function as a Proc (mrb_proc_new_cfunc).
 func (mrb *MrbState) ProcNewFunc(f MrbFuncV) *RProc {
-	p := &RProc{fn: f}
+	p := mrb.allocProc()
+	p.fn = f
 	p.tt = MrbTTProc
 	p.c = mrb.procClass
 	mrb.registerObj(&p.RBasic)

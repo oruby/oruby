@@ -567,7 +567,7 @@ func (mrb *MrbState) MinorGC() {
 	}
 }
 
-const maxNurseryFreePool = 4096
+const maxNurseryFreePool = 16384
 
 func (mrb *MrbState) recycleNurseryObj(b *RBasic) {
 	switch b.tt {
@@ -588,6 +588,24 @@ func (mrb *MrbState) recycleNurseryObj(b *RBasic) {
 			h := (*RHash)(unsafe.Pointer(b))
 			*h = RHash{}
 			mrb.freeHashes = append(mrb.freeHashes, h)
+		}
+	case MrbTTProc:
+		if len(mrb.freeProcs) < maxNurseryFreePool {
+			p := (*RProc)(unsafe.Pointer(b))
+			*p = RProc{}
+			mrb.freeProcs = append(mrb.freeProcs, p)
+		}
+	case MrbTTEnv:
+		if len(mrb.freeEnvs) < maxNurseryFreePool {
+			e := (*REnv)(unsafe.Pointer(b))
+			*e = REnv{}
+			mrb.freeEnvs = append(mrb.freeEnvs, e)
+		}
+	case MrbTTObject:
+		if len(mrb.freeObjs) < maxNurseryFreePool {
+			o := (*RObject)(unsafe.Pointer(b))
+			*o = RObject{}
+			mrb.freeObjs = append(mrb.freeObjs, o)
 		}
 	}
 }

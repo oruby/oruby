@@ -176,6 +176,26 @@ func (mrb *MrbState) initEnumerator() {
 	mrb.DefineMethodRaw(mrb.kernelModule, mrb.sym.initializeCopy, Method{
 		Func: func(mrb *MrbState, self Value) Value { return self }, Aspec: ArgsReq(1),
 		Vis: VisPrivate, special: methodInitCopyNop})
+	mrb.DefineMethodRaw(mrb.kernelModule, mrb.Intern("initialize_dup"), Method{
+		Func: func(mrb *MrbState, self Value) Value {
+			other := mrb.GetArgsFirst()
+			if m, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
+				if _, err := mrb.FuncallArgv(self, mrb.sym.initializeCopy, []Value{other}, nil); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return self
+		}, Aspec: ArgsReq(1), Vis: VisPrivate, special: methodInitCopyNop})
+	mrb.DefineMethodRaw(mrb.kernelModule, mrb.Intern("initialize_clone"), Method{
+		Func: func(mrb *MrbState, self Value) Value {
+			other := mrb.GetArgsFirst()
+			if m, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
+				if _, err := mrb.FuncallArgv(self, mrb.sym.initializeCopy, []Value{other}, nil); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return self
+		}, Aspec: ArgsReq(1) | ArgsKey(1, false), Vis: VisPrivate, special: methodInitCopyNop})
 	for _, c := range []*RClass{mrb.stringClass, mrb.arrayClass, mrb.hashClass} {
 		if m, ok := c.mt.m[mrb.Intern("replace")]; ok {
 			m.Vis = VisPrivate

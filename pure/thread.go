@@ -402,10 +402,28 @@ func (mrb *MrbState) waitThreadFor(w threadWait) (bool, error) {
 	}
 }
 
+func (s *threadScheduler) hasOtherRunnableOrSoon(current *rubyThread, horizon time.Duration) bool {
+	for _, t := range s.live {
+		if t == nil || t == current {
+			continue
+		}
+		if t.wait == nil {
+			return true
+		}
+		if t.wait.isReady() || t.wait.event != nil {
+			return true
+		}
+		if !t.wait.deadline.IsZero() && time.Until(t.wait.deadline) <= horizon {
+			return true
+		}
+	}
+	return false
+}
+
 // Blocking runs a Go-only operation while other Ruby threads can run. The
 // caller must read or mutate Ruby state outside fn, as with ORuby's GVL.
 func (mrb *MrbState) Blocking(fn func()) {
-	if len(mrb.threads.live) <= 1 || mrb.threads.closing {
+	if len(mrb.threads.live) <= 1 || mrb.threads.closing || !mrb.threads.hasOtherRunnableOrSoon(mrb.c.thread, 50*time.Millisecond) {
 		fn()
 		return
 	}

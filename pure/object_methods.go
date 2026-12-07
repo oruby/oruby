@@ -153,7 +153,7 @@ func (mrb *MrbState) initObject() {
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(k, "dup", objDup, ArgsNone())
-	mrb.DefineMethodV(k, "clone", objDup, ArgsNone())
+	mrb.DefineMethodV(k, "clone", objClone, ArgsKey(1, false))
 	mrb.DefineMethodV(k, "itself", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(k, "tap", func(mrb *MrbState, self Value) Value {
 		if _, err := mrb.Yield(mrb.iterBlock(), self); err != nil {
@@ -450,7 +450,7 @@ func objIsA(mrb *MrbState, self Value) Value {
 	return BoolValue(mrb.IsKindOf(self, c))
 }
 
-func objDup(mrb *MrbState, self Value) Value {
+func objCopyBasic(mrb *MrbState, self Value) Value {
 	var dup Value
 	switch self.Type() {
 	case MrbTTString:
@@ -500,9 +500,107 @@ func objDup(mrb *MrbState, self Value) Value {
 			b.iv = &ivTable{shape: sb.iv.shape, vals: append([]Value(nil), sb.iv.vals...)}
 		}
 	}
+	return dup
+}
+
+func objInvokeCopyHook(mrb *MrbState, dup, self Value, hookSym MrbSym, extra ...Value) error {
+	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), hookSym); m.Defined() && m.special != methodInitCopyNop {
+		args := make([]Value, 1+len(extra))
+		args[0] = self
+		copy(args[1:], extra)
+		_, err := mrb.FuncallArgv(dup, hookSym, args, nil)
+		return err
+	}
 	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
-		if _, err := mrb.FuncallArgv(dup, mrb.sym.initializeCopy, []Value{self}, nil); err != nil {
-			return mrb.RaiseError(err)
+		_, err := mrb.FuncallArgv(dup, mrb.sym.initializeCopy, []Value{self}, nil)
+		return err
+	}
+	return nil
+}
+
+func objDup(mrb *MrbState, self Value) Value {
+	if self.Immediate() {
+		return self
+	}
+	dup := objCopyBasic(mrb, self)
+	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_dup")); err != nil {
+		return mrb.RaiseError(err)
+	}
+	return dup
+}
+
+func objClone(mrb *MrbState, self Value) Value {
+	freezeMode := 0 // 0=preserve, 1=true, -1=false
+	if kw := mrb.GetArgsKw(); !kw.IsNil() && kw.Type() == MrbTTHash {
+		h := kw.hash()
+		freezeSym := SymbolValue(mrb.Intern("freeze"))
+		v, hasFreeze := h.get(mrb, freezeSym)
+		if hasFreeze && !v.IsNil() {
+			switch v {
+			case trueValue:
+				freezeMode = 1
+			case falseValue:
+				freezeMode = -1
+			default:
+				return mrb.Raise(mrb.argumentError, "unexpected value for freeze")
+			}
+		}
+		// Reject unknown keyword arguments
+		expected := 0
+		if hasFreeze {
+			expected = 1
+		}
+		if h.size() > expected {
+			return mrb.Raise(mrb.argumentError, "unknown keyword")
+		}
+	}
+	if self.Immediate() {
+		if freezeMode == -1 {
+			return mrb.Raisef(mrb.argumentError, "can't unfreeze %s", mrb.ClassName(mrb.ClassOf(self)))
+		}
+		return self
+	}
+	dup := objCopyBasic(mrb, self)
+	sb := self.basic()
+	db := dup.basic()
+	// Clone singleton class and any extended modules (MrbTTIClass chain).
+	if sb != nil && db != nil && sb.c != nil && sb.c.tt == MrbTTSClass {
+		origClass := mrb.ObjClass(self)
+		newSC := mrb.allocClass(MrbTTSClass, sb.c.c, origClass)
+		newSC.attached = dup
+		if sb.c.mt != nil {
+			newSC.mt = &methodTable{m: make(map[MrbSym]Method, len(sb.c.mt.m))}
+			for k, m := range sb.c.mt.m {
+				newSC.mt.m[k] = m
+			}
+		}
+		// Reconstruct MrbTTIClass nodes in exact lookup order.
+		ins := newSC
+		for k := sb.c.super; k != nil && k != origClass; k = k.super {
+			if k.tt != MrbTTIClass {
+				break
+			}
+			ic := mrb.allocClass(MrbTTIClass, k.c, ins.super)
+			ic.mt = k.mt
+			ic.iv = k.iv
+			ins.super = ic
+			mrb.wbBasic(&ins.RBasic, &ic.RBasic)
+			if k.c != nil {
+				k.c.addDependent(newSC)
+			}
+			ins = ic
+		}
+		db.c = newSC
+		mrb.wbBasic(db, &newSC.RBasic)
+	}
+	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_clone")); err != nil {
+		return mrb.RaiseError(err)
+	}
+	if db != nil {
+		if freezeMode == 1 || (freezeMode == 0 && sb != nil && sb.frozen) {
+			db.frozen = true
+		} else if freezeMode == -1 {
+			db.frozen = false
 		}
 	}
 	return dup

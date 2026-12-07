@@ -173,6 +173,9 @@ type MrbState struct {
 	freeStrs            []*RString
 	freeArys            []*RArray
 	freeHashes          []*RHash
+	freeProcs           []*RProc
+	freeEnvs            []*REnv
+	freeObjs            []*RObject
 
 	erbFast          erbFastState
 	relitVals        []Value
