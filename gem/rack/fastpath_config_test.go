@@ -6,12 +6,16 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	rt "github.com/oruby/oruby/rt"
 )
 
 func TestBuildFastHandler(t *testing.T) {
@@ -112,5 +116,74 @@ func TestBuildFastHandler(t *testing.T) {
 	}
 	if rubyCalls.Load() != 3 {
 		t.Fatalf("expected 3 rubyCalls after POST invalidation, got %d", rubyCalls.Load())
+	}
+}
+
+func TestSetDefaultFastPathPoolServer(t *testing.T) {
+	SetDefaultFastPath(FastPathOptions{
+		Enabled:      true,
+		HealthPath:   "/up",
+		PublicRoutes: []string{"/cached"},
+	})
+	t.Cleanup(func() {
+		SetDefaultFastPath(FastPathOptions{})
+		SetDefaultAuthCheck(nil)
+	})
+
+	var rubyCalls atomic.Int32
+	ps, err := NewPoolServer(PoolOptions{
+		Host:    "127.0.0.1",
+		Port:    0,
+		Workers: 1,
+	}, func() (*rt.MrbState, rt.Value, error) {
+		mrb := rt.MrbOpen()
+		if _, err := rt.Funcall(mrb, mrb.TopSelf().Value(), "require", mrb.StrNew("oruby/rack")); err != nil {
+			mrb.Close()
+			return nil, mrb.NilValue(), err
+		}
+		appCls := mrb.DefineClass("DefaultFastPathApp", mrb.ObjectClass())
+		appCls.DefineMethod("call", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			rubyCalls.Add(1)
+			hdrs := mrb.HashNew()
+			mrb.HashSet(hdrs, mrb.StrNew("content-type"), mrb.StrNew("text/html"))
+			body := mrb.AryNewFromValues(mrb.StrNew("<html>from-ruby</html>"))
+			return mrb.AryNewFromValues(rt.MrbFixnumValue(200), hdrs.Value(), body.Value())
+		}, mrb.ArgsReq(1))
+		app, err := rt.Funcall(mrb, appCls.Value(), "new")
+		if err != nil {
+			mrb.Close()
+			return nil, mrb.NilValue(), err
+		}
+		return mrb, app, nil
+	})
+	if err != nil {
+		t.Fatalf("NewPoolServer: %v", err)
+	}
+	defer ps.Stop()
+	ps.Start()
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", ps.Port())
+	resp, err := http.Get(base + "/up")
+	if err != nil {
+		t.Fatalf("GET /up: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || rubyCalls.Load() != 0 {
+		t.Fatalf("/up status=%d rubyCalls=%d", resp.StatusCode, rubyCalls.Load())
+	}
+
+	for i := 0; i < 2; i++ {
+		resp, err = http.Get(base + "/cached")
+		if err != nil {
+			t.Fatalf("GET /cached #%d: %v", i, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(b) != "<html>from-ruby</html>" {
+			t.Fatalf("/cached #%d status=%d body=%q", i, resp.StatusCode, string(b))
+		}
+	}
+	if rubyCalls.Load() != 1 {
+		t.Fatalf("expected 1 rubyCall after /cached cache hit, got %d", rubyCalls.Load())
 	}
 }

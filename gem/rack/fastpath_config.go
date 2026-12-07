@@ -3,8 +3,51 @@ package rack
 import (
 	"context"
 	"net/http"
+	"slices"
+	"sync"
 	"time"
 )
+
+var (
+	defaultFastPathMu   sync.RWMutex
+	defaultFastPathOpts *FastPathOptions
+	defaultAuthCheck    AuthCheckFunc
+)
+
+// SetDefaultFastPath registers default FastPathOptions (typically from
+// generated oruby.yml initialization) used by PoolServer and Rack::Handler::ORuby
+// when no explicit FastHandler is provided. Passing Enabled: false clears it.
+func SetDefaultFastPath(opts FastPathOptions) {
+	defaultFastPathMu.Lock()
+	defer defaultFastPathMu.Unlock()
+	if !opts.Enabled {
+		defaultFastPathOpts = nil
+		return
+	}
+	cp := opts
+	cp.PublicRoutes = slices.Clone(opts.PublicRoutes)
+	cp.Auth.Routes = slices.Clone(opts.Auth.Routes)
+	defaultFastPathOpts = &cp
+}
+
+// SetDefaultAuthCheck registers the default AuthCheckFunc used when
+// BuildFastHandler is invoked via SetDefaultFastPath.
+func SetDefaultAuthCheck(fn AuthCheckFunc) {
+	defaultFastPathMu.Lock()
+	defaultAuthCheck = fn
+	defaultFastPathMu.Unlock()
+}
+
+func buildDefaultFastHandler(fallback http.Handler) (FastHandler, error) {
+	defaultFastPathMu.RLock()
+	opts := defaultFastPathOpts
+	authCheck := defaultAuthCheck
+	defaultFastPathMu.RUnlock()
+	if opts == nil || !opts.Enabled || fallback == nil {
+		return nil, nil
+	}
+	return BuildFastHandler(*opts, fallback, authCheck)
+}
 
 // AuthFastPathOptions configures authenticated HTML caching inside BuildFastHandler.
 type AuthFastPathOptions struct {

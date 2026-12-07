@@ -733,7 +733,7 @@ func main() {
 		if *useAOT {
 			// the stubs, then the compiled app.rb and the Rails files it requires
 			if _, err := mrb.EvalString(railsAPIPrelude, "prelude.rb", 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
-				return pure.Value{}, err
+				return pure.NilValue(), err
 			}
 			v, err := aotBoot(mrb)
 			if re, ok := err.(*pure.RubyError); ok {

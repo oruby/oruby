@@ -84,9 +84,12 @@ func (p *PurePool) ServeHTTPWithTimings(rw http.ResponseWriter, r *http.Request,
 	}
 
 	w := <-p.ch
-	resp := dispatchRack(w.mrb, w.app, w.keys, r, body, timing)
+	resp := dispatchRack(w.mrb, w.app, w.keys, rw, r, body, timing)
 	p.ch <- w
 
+	if resp.hijacked {
+		return
+	}
 	if resp.err != nil {
 		http.Error(rw, resp.err.Error(), http.StatusInternalServerError)
 		return

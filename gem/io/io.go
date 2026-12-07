@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -92,6 +93,30 @@ func init() {
 		cIO.DefineMethod("internal_encoding", ioInternalEncoding, mrb.ArgsNone())
 		cIO.DefineMethod("__oruby_fcntl", ioFcntl, mrb.ArgsReq(2))
 		cIO.DefineMethod("__oruby_buffered?", ioBuffered, mrb.ArgsNone())
+		cIO.DefineMethod("__oruby_readable?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			mode := mrb.GetIV(self, "@mode")
+			if mode.IsString() {
+				s := mode.String()
+				return mrb.BoolValue(strings.Contains(s, "r") || strings.Contains(s, "+"))
+			}
+			if mode.IsInteger() {
+				acc := mode.Int() & 3
+				return mrb.BoolValue(acc == 0 || acc == 2)
+			}
+			return mrb.TrueValue()
+		}, mrb.ArgsNone())
+		cIO.DefineMethod("__oruby_writable?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			mode := mrb.GetIV(self, "@mode")
+			if mode.IsString() {
+				s := mode.String()
+				return mrb.BoolValue(strings.Contains(s, "w") || strings.Contains(s, "a") || strings.Contains(s, "+"))
+			}
+			if mode.IsInteger() {
+				acc := mode.Int() & 3
+				return mrb.BoolValue(acc == 1 || acc == 2)
+			}
+			return mrb.TrueValue()
+		}, mrb.ArgsNone())
 		cIO.DefineClassMethod("__oruby_fd_flags", ioFdFlags, mrb.ArgsReq(1))
 		cIO.DefineClassMethod("__oruby_pipe_fds", ioPipeFds, mrb.ArgsNone())
 		cIO.DefineMethod("fdatasync", ioFsync, mrb.ArgsNone())

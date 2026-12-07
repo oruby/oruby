@@ -55,45 +55,61 @@ func initRack(mrb *rt.MrbState) any {
 }
 
 type rackResponse struct {
-	status  int
-	headers http.Header
-	body    [][]byte
-	err     error
+	status   int
+	headers  http.Header
+	body     [][]byte
+	err      error
+	hijacked bool
 }
 
 type rackRequest struct {
+	w      http.ResponseWriter
 	r      *http.Request
 	body   []byte
 	respCh chan rackResponse
 }
 
+type rackHijackState struct {
+	ioCls    rt.RClass
+	keyIO    rt.Value
+	hj       http.Hijacker
+	env      rt.Value
+	hijacked *bool
+	ioVal    rt.Value
+}
+
 type rackEnvKeys struct {
-	reqMethod     rt.Value
-	scriptName    rt.Value
-	pathInfo      rt.Value
-	queryString   rt.Value
-	requestURI    rt.Value
-	serverProto   rt.Value
-	serverName    rt.Value
-	serverPort    rt.Value
-	httpHost      rt.Value
-	remoteAddr    rt.Value
-	contentType   rt.Value
-	contentLength rt.Value
-	rackVersion   rt.Value
-	rackScheme    rt.Value
-	rackInput     rt.Value
-	rackErrors    rt.Value
-	rackMultiThr  rt.Value
-	rackMultiProc rt.Value
-	rackRunOnce   rt.Value
-	rackHijack    rt.Value
-	headers       map[string]rt.Value
-	canonHeaders  map[string]rt.Value
-	rackVerVal    rt.Value
-	symStderr     rt.MrbSym
-	sioCls        rt.RClass
-	emptyInput    rt.Value
+	reqMethod      rt.Value
+	scriptName     rt.Value
+	pathInfo       rt.Value
+	queryString    rt.Value
+	requestURI     rt.Value
+	serverProto    rt.Value
+	serverName     rt.Value
+	serverPort     rt.Value
+	httpHost       rt.Value
+	remoteAddr     rt.Value
+	contentType    rt.Value
+	contentLength  rt.Value
+	rackVersion    rt.Value
+	rackScheme     rt.Value
+	rackInput      rt.Value
+	rackErrors     rt.Value
+	rackMultiThr   rt.Value
+	rackMultiProc  rt.Value
+	rackRunOnce    rt.Value
+	rackHijack     rt.Value
+	rackHijackProc rt.Value
+	rackHijackIO   rt.Value
+	headers        map[string]rt.Value
+	canonHeaders   map[string]rt.Value
+	rackVerVal     rt.Value
+	symStderr      rt.MrbSym
+	sioCls         rt.RClass
+	ioCls          rt.RClass
+	emptyInput     rt.Value
+	hijackState    *rackHijackState
+	hijackProc     rt.Value
 	// helper is ORuby::Rack, looked up once per worker (a class: rooted
 	// by its constant)
 	helper   rt.Value
@@ -109,6 +125,7 @@ func newRackEnvKeys(mrb *rt.MrbState) *rackEnvKeys {
 	rackVer := mrb.AryNewFromValues(rt.MrbFixnumValue(1), rt.MrbFixnumValue(3)).Value()
 	mrb.GCRegister(rackVer)
 	sioCls := mrb.ClassGetID(mrb.Intern("StringIO"))
+	ioCls := mrb.ClassGetID(mrb.Intern("IO"))
 	var emptyInput rt.Value
 	if !sioCls.IsNil() {
 		emptyBody := mrb.Call(mrb.BytesValue(nil), "b")
@@ -117,33 +134,77 @@ func newRackEnvKeys(mrb *rt.MrbState) *rackEnvKeys {
 			emptyInput = v
 		}
 	}
+	rackHijackIO := mk("rack.hijack_io")
+	var hs *rackHijackState
+	var hijackProc rt.Value
+	if !ioCls.IsNil() {
+		hs = &rackHijackState{ioCls: ioCls, keyIO: rackHijackIO}
+		hijackProc = mrb.ProcNewCFunc(func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
+			if !hs.ioVal.IsNil() {
+				return hs.ioVal
+			}
+			if hs.hj == nil {
+				return mrb.Raise(mrb.ERuntimeError(), "rack.hijack unavailable")
+			}
+			conn, rw, err := hs.hj.Hijack()
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if rw != nil {
+				_ = rw.Flush()
+			}
+			fc, ok := conn.(interface{ File() (*os.File, error) })
+			if !ok {
+				_ = conn.Close()
+				return mrb.Raise(mrb.ERuntimeError(), "hijacked connection does not support File()")
+			}
+			f, err := fc.File()
+			_ = conn.Close()
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			ioVal := mrb.DataWrapInterface(hs.ioCls, f).Value()
+			hs.ioVal = ioVal
+			mrb.HashSet(hs.env, hs.keyIO, ioVal)
+			if hs.hijacked != nil {
+				*hs.hijacked = true
+			}
+			return ioVal
+		}).Value()
+		mrb.GCRegister(hijackProc)
+	}
 	k := &rackEnvKeys{
-		reqMethod:     mk("REQUEST_METHOD"),
-		scriptName:    mk("SCRIPT_NAME"),
-		pathInfo:      mk("PATH_INFO"),
-		queryString:   mk("QUERY_STRING"),
-		requestURI:    mk("REQUEST_URI"),
-		serverProto:   mk("SERVER_PROTOCOL"),
-		serverName:    mk("SERVER_NAME"),
-		serverPort:    mk("SERVER_PORT"),
-		httpHost:      mk("HTTP_HOST"),
-		remoteAddr:    mk("REMOTE_ADDR"),
-		contentType:   mk("CONTENT_TYPE"),
-		contentLength: mk("CONTENT_LENGTH"),
-		rackVersion:   mk("rack.version"),
-		rackScheme:    mk("rack.url_scheme"),
-		rackInput:     mk("rack.input"),
-		rackErrors:    mk("rack.errors"),
-		rackMultiThr:  mk("rack.multithread"),
-		rackMultiProc: mk("rack.multiprocess"),
-		rackRunOnce:   mk("rack.run_once"),
-		rackHijack:    mk("rack.hijack?"),
-		headers:       make(map[string]rt.Value, 16),
-		canonHeaders:  make(map[string]rt.Value, 16),
-		rackVerVal:    rackVer,
-		symStderr:     mrb.Intern("$stderr"),
-		sioCls:        sioCls,
-		emptyInput:    emptyInput,
+		reqMethod:      mk("REQUEST_METHOD"),
+		scriptName:     mk("SCRIPT_NAME"),
+		pathInfo:       mk("PATH_INFO"),
+		queryString:    mk("QUERY_STRING"),
+		requestURI:     mk("REQUEST_URI"),
+		serverProto:    mk("SERVER_PROTOCOL"),
+		serverName:     mk("SERVER_NAME"),
+		serverPort:     mk("SERVER_PORT"),
+		httpHost:       mk("HTTP_HOST"),
+		remoteAddr:     mk("REMOTE_ADDR"),
+		contentType:    mk("CONTENT_TYPE"),
+		contentLength:  mk("CONTENT_LENGTH"),
+		rackVersion:    mk("rack.version"),
+		rackScheme:     mk("rack.url_scheme"),
+		rackInput:      mk("rack.input"),
+		rackErrors:     mk("rack.errors"),
+		rackMultiThr:   mk("rack.multithread"),
+		rackMultiProc:  mk("rack.multiprocess"),
+		rackRunOnce:    mk("rack.run_once"),
+		rackHijack:     mk("rack.hijack?"),
+		rackHijackProc: mk("rack.hijack"),
+		rackHijackIO:   rackHijackIO,
+		headers:        make(map[string]rt.Value, 16),
+		canonHeaders:   make(map[string]rt.Value, 16),
+		rackVerVal:     rackVer,
+		symStderr:      mrb.Intern("$stderr"),
+		sioCls:         sioCls,
+		ioCls:          ioCls,
+		emptyInput:     emptyInput,
+		hijackState:    hs,
+		hijackProc:     hijackProc,
 	}
 	for _, h := range []struct{ raw, rack string }{
 		{"Accept", "HTTP_ACCEPT"},
@@ -190,21 +251,22 @@ func (k *rackEnvKeys) headerKey(mrb *rt.MrbState, name string) rt.Value {
 }
 
 type rackServer struct {
-	mrb        *rt.MrbState
-	app        rt.Value
-	keys       *rackEnvKeys
-	host       string
-	port       int
-	publicDir  string
-	healthPath string
-	listener   net.Listener
-	server     *http.Server
-	mu         sync.Mutex
-	running    bool
-	blocking   bool
-	reqCh      chan rackRequest
-	stopCh     chan struct{}
-	stopOnce   sync.Once
+	mrb         *rt.MrbState
+	app         rt.Value
+	keys        *rackEnvKeys
+	host        string
+	port        int
+	publicDir   string
+	healthPath  string
+	fastHandler FastHandler
+	listener    net.Listener
+	server      *http.Server
+	mu          sync.Mutex
+	running     bool
+	blocking    bool
+	reqCh       chan rackRequest
+	stopCh      chan struct{}
+	stopOnce    sync.Once
 }
 
 func (s *rackServer) GCMark(mark func(rt.Value)) {
@@ -341,6 +403,14 @@ func (s *rackServer) listen(blocking bool) error {
 	if err != nil {
 		return err
 	}
+	if s.fastHandler == nil {
+		fh, err := buildDefaultFastHandler(http.HandlerFunc(s.serveRubyHTTP))
+		if err != nil {
+			_ = ln.Close()
+			return err
+		}
+		s.fastHandler = fh
+	}
 	s.listener = ln
 	s.blocking = blocking
 	s.running = true
@@ -378,9 +448,16 @@ func serveStaticOrHealth(w http.ResponseWriter, r *http.Request, healthPath, pub
 }
 
 func (s *rackServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.fastHandler != nil && s.fastHandler(w, r) {
+		return
+	}
 	if serveStaticOrHealth(w, r, s.healthPath, s.publicDir) {
 		return
 	}
+	s.serveRubyHTTP(w, r)
+}
+
+func (s *rackServer) serveRubyHTTP(w http.ResponseWriter, r *http.Request) {
 	var body []byte
 	if r.Body != nil {
 		var err error
@@ -394,7 +471,7 @@ func (s *rackServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var resp rackResponse
 	if s.blocking {
-		req := rackRequest{r: r, body: body, respCh: make(chan rackResponse, 1)}
+		req := rackRequest{w: w, r: r, body: body, respCh: make(chan rackResponse, 1)}
 		select {
 		case s.reqCh <- req:
 		case <-s.stopCh:
@@ -413,10 +490,13 @@ func (s *rackServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		s.mrb.Lock()
-		resp = s.dispatchRuby(r, body)
+		resp = s.dispatchRuby(w, r, body)
 		s.mrb.Unlock()
 	}
 
+	if resp.hijacked {
+		return
+	}
 	if resp.err != nil {
 		http.Error(w, "Internal Server Error: "+resp.err.Error(), http.StatusInternalServerError)
 		return
@@ -438,12 +518,12 @@ func (s *rackServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *rackServer) dispatchRuby(r *http.Request, body []byte) rackResponse {
-	return dispatchRubyWithState(s.mrb, s.app, s.keys, r, body)
+func (s *rackServer) dispatchRuby(w http.ResponseWriter, r *http.Request, body []byte) rackResponse {
+	return dispatchRubyWithState(s.mrb, s.app, s.keys, w, r, body)
 }
 
-func dispatchRubyWithState(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Request, body []byte) rackResponse {
-	return dispatchRack(mrb, app, keys, r, body, nil)
+func dispatchRubyWithState(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, w http.ResponseWriter, r *http.Request, body []byte) rackResponse {
+	return dispatchRack(mrb, app, keys, w, r, body, nil)
 }
 
 // DispatchTimings measures the Rack conversion and application call for one request.
@@ -466,7 +546,7 @@ func logRackError(mrb *rt.MrbState, err error) {
 	}
 }
 
-func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Request, body []byte, timing *DispatchTimings) rackResponse {
+func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, w http.ResponseWriter, r *http.Request, body []byte, timing *DispatchTimings) rackResponse {
 	ai := mrb.GCArenaSave()
 	defer func() {
 		mrb.GCArenaRestore(ai)
@@ -479,7 +559,8 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Req
 	if timing != nil {
 		start = time.Now()
 	}
-	env := buildRackEnv(mrb, keys, r, body)
+	var hijacked bool
+	env := buildRackEnv(mrb, keys, w, r, body, &hijacked)
 	if timing != nil {
 		now := time.Now()
 		timing.Environment = now.Sub(start)
@@ -490,6 +571,9 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Req
 		now := time.Now()
 		timing.Application = now.Sub(start)
 		start = now
+	}
+	if hijacked {
+		return rackResponse{hijacked: true}
 	}
 	if err != nil {
 		logRackError(mrb, err)
@@ -594,7 +678,7 @@ func rackHeaders(mrb *rt.MrbState, value rt.Value) http.Header {
 	return headers
 }
 
-func buildRackEnv(mrb *rt.MrbState, keys *rackEnvKeys, r *http.Request, body []byte) rt.Value {
+func buildRackEnv(mrb *rt.MrbState, keys *rackEnvKeys, w http.ResponseWriter, r *http.Request, body []byte, hijacked *bool) rt.Value {
 	if keys == nil {
 		keys = newRackEnvKeys(mrb)
 	}
@@ -654,7 +738,7 @@ func buildRackEnv(mrb *rt.MrbState, keys *rackEnvKeys, r *http.Request, body []b
 		}
 	}
 
-	mrb.HashSet(env, keys.rackVersion, keys.rackVerVal)
+	mrb.HashSet(env, keys.rackVersion, mrb.AryNewFromValues(rt.MrbFixnumValue(1), rt.MrbFixnumValue(3)).Value())
 
 	if r.TLS != nil {
 		setStr(keys.rackScheme, "https")
@@ -676,7 +760,16 @@ func buildRackEnv(mrb *rt.MrbState, keys *rackEnvKeys, r *http.Request, body []b
 	mrb.HashSet(env, keys.rackMultiThr, mrb.FalseValue())
 	mrb.HashSet(env, keys.rackMultiProc, mrb.FalseValue())
 	mrb.HashSet(env, keys.rackRunOnce, mrb.FalseValue())
-	mrb.HashSet(env, keys.rackHijack, mrb.FalseValue())
+	if hj, ok := w.(http.Hijacker); ok && keys.hijackState != nil && !keys.hijackProc.IsNil() {
+		keys.hijackState.hj = hj
+		keys.hijackState.env = env.Value()
+		keys.hijackState.hijacked = hijacked
+		keys.hijackState.ioVal = mrb.NilValue()
+		mrb.HashSet(env, keys.rackHijack, mrb.TrueValue())
+		mrb.HashSet(env, keys.rackHijackProc, keys.hijackProc)
+	} else {
+		mrb.HashSet(env, keys.rackHijack, mrb.FalseValue())
+	}
 
 	return env.Value()
 }
@@ -737,7 +830,7 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		})
 		switch event {
 		case request:
-			resp := s.dispatchRuby(req.r, req.body)
+			resp := s.dispatchRuby(req.w, req.r, req.body)
 			req.respCh <- resp
 		case stopping:
 			s.shutdown()
@@ -859,12 +952,26 @@ func NewSharedPoolServer(opts PoolOptions, factory SharedWorkerFactory) (*PoolSe
 		if gcer, ok := any(mrb).(interface{ FullGC() }); ok {
 			gcer.FullGC()
 		}
+		if trimmer, ok := any(mrb).(interface{ TrimAfterBoot() }); ok {
+			trimmer.TrimAfterBoot()
+		}
 		if nb, ok := any(mrb).(interface{ BeginNursery() }); ok {
 			nb.BeginNursery()
 		}
 		p.workers = append(p.workers, w)
 		p.pool <- w
 		runtime.GC()
+	}
+	if rel, ok := any(shared).(interface{ ReleaseDecodedCode() }); ok {
+		rel.ReleaseDecodedCode()
+	}
+	if p.opts.FastHandler == nil {
+		fh, err := buildDefaultFastHandler(http.HandlerFunc(p.ServeRuby))
+		if err != nil {
+			_ = p.Stop()
+			return nil, err
+		}
+		p.opts.FastHandler = fh
 	}
 	runtime.GC()
 	debug.FreeOSMemory()
@@ -937,12 +1044,12 @@ func (p *PoolServer) closeWorkers() {
 	p.workers = nil
 }
 
-func (p *PoolServer) dispatchWorker(w *poolWorker, r *http.Request, body []byte) rackResponse {
+func (p *PoolServer) dispatchWorker(w *poolWorker, rw http.ResponseWriter, r *http.Request, body []byte) rackResponse {
 	defer func() { p.pool <- w }()
 	if p.stopped.Load() {
 		return rackResponse{status: http.StatusServiceUnavailable}
 	}
-	return dispatchRubyWithState(w.mrb, w.app, w.keys, r, body)
+	return dispatchRubyWithState(w.mrb, w.app, w.keys, rw, r, body)
 }
 
 func (p *PoolServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -985,7 +1092,10 @@ func (p *PoolServer) ServeRuby(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	resp := p.dispatchWorker(wk, r, body)
+	resp := p.dispatchWorker(wk, w, r, body)
+	if resp.hijacked {
+		return
+	}
 	if resp.err != nil {
 		http.Error(w, "Internal Server Error: "+resp.err.Error(), http.StatusInternalServerError)
 		return
