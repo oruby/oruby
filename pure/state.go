@@ -170,6 +170,9 @@ type MrbState struct {
 	remembered          []uint32
 	rememberedSet       map[uint32]bool
 	nurseryPinned       []uint32
+	freeStrs            []*RString
+	freeArys            []*RArray
+	freeHashes          []*RHash
 
 	erbFast          erbFastState
 	relitVals        []Value

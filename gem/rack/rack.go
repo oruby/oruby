@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oruby/oruby/gem/rb"
@@ -810,6 +811,7 @@ type PoolServer struct {
 	opts     PoolOptions
 	workers  []*poolWorker
 	pool     chan *poolWorker
+	stopped  atomic.Bool
 	listener net.Listener
 	server   *http.Server
 	stopCh   chan struct{}
@@ -902,6 +904,7 @@ func (p *PoolServer) Port() int {
 // If HTTP shutdown times out, worker cleanup continues after Stop returns.
 func (p *PoolServer) Stop() error {
 	p.stopOnce.Do(func() {
+		p.stopped.Store(true)
 		close(p.stopCh)
 		if p.server != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -929,22 +932,22 @@ func (p *PoolServer) closeWorkers() {
 
 func (p *PoolServer) dispatchWorker(w *poolWorker, r *http.Request, body []byte) rackResponse {
 	defer func() { p.pool <- w }()
-	// A request can acquire an idle worker as shutdown starts. Only a
-	// request that still owns a live lease can enter the Ruby state.
-	select {
-	case <-p.stopCh:
+	if p.stopped.Load() {
 		return rackResponse{status: http.StatusServiceUnavailable}
-	default:
-		return dispatchRubyWithState(w.mrb, w.app, w.keys, r, body)
 	}
+	return dispatchRubyWithState(w.mrb, w.app, w.keys, r, body)
 }
 
 func (p *PoolServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if serveStaticOrHealth(w, r, p.opts.HealthPath, p.opts.PublicDir) {
 		return
 	}
+	if p.stopped.Load() {
+		http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
+		return
+	}
 	var body []byte
-	if r.Body != nil {
+	if r.Body != nil && r.ContentLength != 0 {
 		var err error
 		body, err = io.ReadAll(r.Body)
 		_ = r.Body.Close()
@@ -956,11 +959,15 @@ func (p *PoolServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	var wk *poolWorker
 	select {
 	case wk = <-p.pool:
-	case <-p.stopCh:
-		http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
-		return
-	case <-r.Context().Done():
-		return
+	default:
+		select {
+		case wk = <-p.pool:
+		case <-p.stopCh:
+			http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
+			return
+		case <-r.Context().Done():
+			return
+		}
 	}
 	resp := p.dispatchWorker(wk, r, body)
 	if resp.err != nil {

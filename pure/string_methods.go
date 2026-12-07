@@ -16,7 +16,17 @@ func (mrb *MrbState) initString() {
 	sc := mrb.stringClass
 	mrb.DefineMethodV(sc, "initialize", func(mrb *MrbState, self Value) Value {
 		if a := mrb.GetArgs(); len(a) > 0 {
-			self.str().b = cloneBytes(a[0].Bytes())
+			arg := a[0]
+			if arg.Type() == MrbTTString && arg.basic().frozen {
+				src := arg.str().b
+				rs := self.str()
+				rs.b = src[:len(src):len(src)]
+				rs.flags |= strFlagShared
+			} else {
+				rs := self.str()
+				rs.b = cloneBytes(arg.Bytes())
+				rs.flags &^= strFlagShared
+			}
 		}
 		return self
 	}, ArgsOpt(1))
@@ -41,7 +51,10 @@ func (mrb *MrbState) initString() {
 	// +str: self, or an unfrozen copy; -str: self, or a frozen copy
 	mrb.DefineMethodV(sc, "+@", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			return mrb.StrNewBytes(self.str().b)
+			src := self.str().b
+			v := mrb.strValue(src[:len(src):len(src)])
+			v.basic().flags |= strFlagShared
+			return v
 		}
 		return self
 	}, ArgsNone())
@@ -883,7 +896,9 @@ func (mrb *MrbState) initString() {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[1]))
 		}
 		orig := int(args[0].Int64())
-		b := self.str().b
+		rs := self.str()
+		rs.ensureUnshared()
+		b := rs.b
 		i := orig
 		if i < 0 {
 			i += len(b)
@@ -903,7 +918,15 @@ func (mrb *MrbState) initString() {
 		if o.Type() != MrbTTString {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(o))
 		}
-		self.str().b = append(self.str().b[:0], o.str().b...)
+		rs := self.str()
+		if o.basic().frozen {
+			src := o.str().b
+			rs.b = src[:len(src):len(src)]
+			rs.flags |= strFlagShared
+		} else {
+			rs.ensureUnshared()
+			rs.b = append(rs.b[:0], o.str().b...)
+		}
 		return self
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "__sub_replace", strSubReplace, ArgsReq(3))
@@ -1273,10 +1296,12 @@ func strConcat(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
 	if len(args) == 1 && args[0].Type() == MrbTTString {
 		rs := self.str()
+		rs.ensureUnshared()
 		rs.b = appendBytesSmart(rs.b, args[0].str().b)
 		return self
 	}
 	rs := self.str()
+	rs.ensureUnshared()
 	for _, o := range args {
 		switch o.Type() {
 		case MrbTTString:

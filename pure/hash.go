@@ -83,6 +83,12 @@ type hashKey struct {
 }
 
 func (mrb *MrbState) allocHash() *RHash {
+	if n := len(mrb.freeHashes); n > 0 {
+		h := mrb.freeHashes[n-1]
+		mrb.freeHashes[n-1] = nil
+		mrb.freeHashes = mrb.freeHashes[:n-1]
+		return h
+	}
 	return &RHash{}
 }
 

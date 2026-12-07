@@ -169,7 +169,7 @@ func (mrb *MrbState) vmUnwindRaise() int {
 	c := mrb.c
 	if mrb.exc != nil && mrb.exc.tt == MrbTTException {
 		e := (*RException)(unsafePointer(mrb.exc))
-		if e.backtrace.IsNil() && len(e.rawBT) == 0 {
+		if !e.noBacktrace && e.backtrace.IsNil() && len(e.rawBT) == 0 {
 			e.rawBT = mrb.captureRawBacktrace()
 		}
 	}

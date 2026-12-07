@@ -11,20 +11,19 @@ import (
 )
 
 type rawBacktraceFrame struct {
-	ir      *Irep
-	pc      int
-	aotFile string
-	aotLine int
-	label   string
-	mid     MrbSym
+	ir  *Irep
+	aot *rubySourceFrame
+	pc  int32
+	mid MrbSym
 }
 
 // RException is an Exception (struct RException).
 type RException struct {
 	RBasic
-	mesg      Value
-	backtrace Value
-	rawBT     []rawBacktraceFrame
+	mesg        Value
+	backtrace   Value
+	rawBT       []rawBacktraceFrame
+	noBacktrace bool
 }
 
 func (e *RException) Value() Value { return objValue(&e.RBasic) }
@@ -376,11 +375,9 @@ func (mrb *MrbState) captureRawBacktrace() []rawBacktraceFrame {
 	frames := make([]rawBacktraceFrame, 0, capHint)
 	for i := start; i >= 0; i-- {
 		for aot >= 0 && c.aotFrames[aot].ci == i {
-			af := c.aotFrames[aot]
+			af := c.aotFrames[aot].rubySourceFrame
 			frames = append(frames, rawBacktraceFrame{
-				aotFile: af.file,
-				aotLine: af.line,
-				label:   af.label,
+				aot: &af,
 			})
 			aot--
 		}
@@ -396,7 +393,7 @@ func (mrb *MrbState) captureRawBacktrace() []rawBacktraceFrame {
 		pc = max(pc, 0)
 		frames = append(frames, rawBacktraceFrame{
 			ir:  ir,
-			pc:  pc,
+			pc:  int32(pc),
 			mid: ci.mid,
 		})
 	}
@@ -427,15 +424,15 @@ func (mrb *MrbState) excBacktrace(e *RException) Value {
 			var file, label string
 			var line int
 			if f.ir != nil {
-				file = f.ir.Filename(f.pc)
-				line = f.ir.Line(f.pc)
+				file = f.ir.Filename(int(f.pc))
+				line = f.ir.Line(int(f.pc))
 				if f.mid != 0 {
 					label = mrb.Name(f.mid)
 				}
-			} else {
-				file = f.aotFile
-				line = f.aotLine
-				label = f.label
+			} else if f.aot != nil {
+				file = f.aot.file
+				line = f.aot.line
+				label = f.aot.label
 			}
 			vals[i] = mrb.StrNew(formatBacktraceLine(file, line, label))
 		}

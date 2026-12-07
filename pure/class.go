@@ -134,13 +134,23 @@ type RClass struct {
 	// an ancestor, or a module included. Call-site caches compare it.
 	serial uint32
 	// resolved caches FindMethod answers for lookups that start here
-	// (dropped when serial changes).
-	resolved map[MrbSym]resolvedMethod
+	// (dropped when serial changes). Small classes/singletons stay in the
+	// inline array before promoting to a Go map.
+	resolvedInline    [resolvedInlineCap]resolvedEntry
+	resolvedInlineLen uint8
+	resolved          map[MrbSym]resolvedMethod
 	// dependents are the classes whose lookups pass through this one: its
 	// subclasses (singleton classes included) and, for a module, the
 	// classes that include it. Weak, so an anonymous or singleton class can
 	// still be collected.
 	dependents []weak.Pointer[RClass]
+}
+
+const resolvedInlineCap = 4
+
+type resolvedEntry struct {
+	mid MrbSym
+	r   resolvedMethod
 }
 
 // resolvedMethod is a FindMethod answer: the method (undefined when there
@@ -180,7 +190,11 @@ type MrbFuncV func(mrb *MrbState, self Value) Value
 type MrbFuncT func(mrb *MrbState, self Value) MrbValue
 
 func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
-	c := &RClass{mrb: mrb, super: super, mt: newMethodTable(), serial: mrb.newSerial()}
+	var mt *methodTable
+	if tt != MrbTTSClass {
+		mt = newMethodTable()
+	}
+	c := &RClass{mrb: mrb, super: super, mt: mt, serial: mrb.newSerial()}
 	c.tt = tt
 	c.c = klass
 	if super != nil && tt != MrbTTIClass {
@@ -188,7 +202,9 @@ func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
 		super.addDependent(c)
 	}
 	mrb.registerObj(&c.RBasic)
-	mrb.pinNursery(c.val)
+	if tt != MrbTTSClass && tt != MrbTTIClass {
+		mrb.pinNursery(c.val)
+	}
 	return c
 }
 
@@ -198,6 +214,16 @@ func (mrb *MrbState) newSerial() uint32 {
 }
 
 func (c *RClass) addDependent(d *RClass) {
+	if len(c.dependents) == cap(c.dependents) && cap(c.dependents) >= 16 {
+		live := c.dependents[:0]
+		for _, w := range c.dependents {
+			if w.Value() != nil {
+				live = append(live, w)
+			}
+		}
+		clear(c.dependents[len(live):])
+		c.dependents = live
+	}
 	c.dependents = append(c.dependents, weak.Make(d))
 }
 
@@ -215,6 +241,10 @@ func (mrb *MrbState) methodsChanged(c *RClass) {
 		}
 		k.serial = serial
 		k.resolved = nil
+		if k.resolvedInlineLen > 0 {
+			clear(k.resolvedInline[:k.resolvedInlineLen])
+			k.resolvedInlineLen = 0
+		}
 		live := k.dependents[:0]
 		for _, w := range k.dependents {
 			if d := w.Value(); d != nil {
@@ -702,14 +732,45 @@ func (mrb *MrbState) AliasMethod(c *RClass, name, old MrbSym) error {
 // The answer is cached in c (RClass.resolved) until a change in c or an
 // ancestor; call sites add their own cache in front (callCache).
 func (mrb *MrbState) FindMethod(c *RClass, mid MrbSym) (Method, *RClass) {
-	if r, ok := c.resolved[mid]; ok {
+	if c.tt == MrbTTSClass && c.mt == nil && c.super != nil && c.super.tt != MrbTTIClass {
+		return mrb.FindMethod(c.super, mid)
+	}
+	if c.resolved != nil {
+		if r, ok := c.resolved[mid]; ok {
+			return r.m, r.owner
+		}
+		r := lookupMethod(c, mid)
+		c.resolved[mid] = r
+		if r.m.Proc != nil {
+			mrb.wbBasic(&c.RBasic, &r.m.Proc.RBasic)
+		}
+		if r.owner != nil {
+			mrb.wbBasic(&c.RBasic, &r.owner.RBasic)
+		}
 		return r.m, r.owner
 	}
-	r := lookupMethod(c, mid)
-	if c.resolved == nil {
-		c.resolved = make(map[MrbSym]resolvedMethod)
+	n := int(c.resolvedInlineLen)
+	for i := 0; i < n; i++ {
+		if c.resolvedInline[i].mid == mid {
+			r := c.resolvedInline[i].r
+			return r.m, r.owner
+		}
 	}
-	c.resolved[mid] = r
+	r := lookupMethod(c, mid)
+	if n < resolvedInlineCap {
+		c.resolvedInline[n] = resolvedEntry{mid: mid, r: r}
+		c.resolvedInlineLen = uint8(n + 1)
+	} else {
+		m := make(map[MrbSym]resolvedMethod, resolvedInlineCap*2)
+		for i := 0; i < resolvedInlineCap; i++ {
+			e := c.resolvedInline[i]
+			m[e.mid] = e.r
+		}
+		clear(c.resolvedInline[:])
+		c.resolvedInlineLen = 0
+		m[mid] = r
+		c.resolved = m
+	}
 	if r.m.Proc != nil {
 		mrb.wbBasic(&c.RBasic, &r.m.Proc.RBasic)
 	}

@@ -338,6 +338,7 @@ func (mrb *MrbState) initKernel() {
 			return mrb.Raisef(uncaughtThrowErr, "uncaught throw %s", mrb.inspectString(tag))
 		}
 		exc := mrb.newExc(throwClass, "uncaught throw")
+		exc.exc().noBacktrace = true
 		_ = mrb.SetIV(exc.Value(), "@__tag", tag)
 		_ = mrb.SetIV(exc.Value(), "@__val", val)
 		mrb.exc = exc.basic()

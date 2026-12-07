@@ -12,6 +12,7 @@ import (
 
 const (
 	strFlagBinary = 16
+	strFlagShared = 32
 
 	StrASCII  = 1
 	StrValid  = 2
@@ -166,6 +167,12 @@ func (mrb *MrbState) StrNewOwned(b []byte) Value {
 }
 
 func (mrb *MrbState) allocStr() *RString {
+	if n := len(mrb.freeStrs); n > 0 {
+		s := mrb.freeStrs[n-1]
+		mrb.freeStrs[n-1] = nil
+		mrb.freeStrs = mrb.freeStrs[:n-1]
+		return s
+	}
 	return &RString{}
 }
 
@@ -235,16 +242,27 @@ func quoteRubyString(b []byte, dump, binary bool) string {
 	return sb.String()
 }
 
+func (s *RString) ensureUnshared() {
+	if s.flags&strFlagShared != 0 {
+		s.b = cloneBytes(s.b)
+		s.flags &^= strFlagShared
+	}
+}
+
 func (mrb *MrbState) StrCatBytes(s Value, b []byte) Value {
 	if s.Type() == MrbTTString {
-		s.str().b = append(s.str().b, b...)
+		rs := s.str()
+		rs.ensureUnshared()
+		rs.b = append(rs.b, b...)
 	}
 	return s
 }
 
 func (mrb *MrbState) StrCatCstr(s Value, str string) Value {
 	if s.Type() == MrbTTString {
-		s.str().b = append(s.str().b, str...)
+		rs := s.str()
+		rs.ensureUnshared()
+		rs.b = append(rs.b, str...)
 	}
 	return s
 }
@@ -258,6 +276,7 @@ func (mrb *MrbState) StrResize(s Value, n int) Value {
 			grow := make([]byte, n)
 			copy(grow, rs.b)
 			rs.b = grow
+			rs.flags &^= strFlagShared
 		}
 	}
 	return s

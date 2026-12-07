@@ -149,6 +149,9 @@ func (mrb *MrbState) closeHeap() {
 	mrb.remembered = nil
 	mrb.rememberedSet = nil
 	mrb.nurseryPinned = nil
+	mrb.freeStrs = nil
+	mrb.freeArys = nil
+	mrb.freeHashes = nil
 }
 
 func (mrb *MrbState) registerObj(b *RBasic) Value {
@@ -587,6 +590,11 @@ func (mrb *MrbState) FullGC() {
 					markProc(m.Proc)
 				}
 			}
+			for i := 0; i < int(c.resolvedInlineLen); i++ {
+				rm := c.resolvedInline[i].r
+				markProc(rm.m.Proc)
+				markClass(rm.owner)
+			}
 			for _, rm := range c.resolved {
 				markProc(rm.m.Proc)
 				markClass(rm.owner)
@@ -727,6 +735,18 @@ func (mrb *MrbState) FullGC() {
 	}
 	if mrb.nurseryStart != 0 {
 		mrb.resetNurseryState()
+	}
+	if len(mrb.freeStrs) > 0 {
+		clear(mrb.freeStrs)
+		mrb.freeStrs = mrb.freeStrs[:0]
+	}
+	if len(mrb.freeArys) > 0 {
+		clear(mrb.freeArys)
+		mrb.freeArys = mrb.freeArys[:0]
+	}
+	if len(mrb.freeHashes) > 0 {
+		clear(mrb.freeHashes)
+		mrb.freeHashes = mrb.freeHashes[:0]
 	}
 }
 

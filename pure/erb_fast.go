@@ -285,7 +285,9 @@ func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 	if rb.c != mrb.stringClass || rb.frozen {
 		return nil, false
 	}
-	return raw.str(), true
+	rawStr := raw.str()
+	rawStr.ensureUnshared()
+	return rawStr, true
 }
 
 func irepReturnsConstBool(ir *Irep, want bool) bool {
@@ -595,6 +597,7 @@ func (s *RString) IsFrozen() bool { return s.frozen }
 
 // AppendString appends a Go string directly into s.b.
 func (s *RString) AppendString(str string) {
+	s.ensureUnshared()
 	s.b = appendStringSmart(s.b, str)
 }
 
@@ -619,8 +622,8 @@ func (mrb *MrbState) AotErbRawBuf(self Value) (*RString, Value) {
 	if !ok {
 		return nil, nilValue
 	}
-	if len(raw.b) == 0 && cap(raw.b) < 4096 {
-		raw.b = make([]byte, 0, 16384)
+	if len(raw.b) == 0 && cap(raw.b) < 2048 {
+		raw.b = make([]byte, 0, 2048)
 	}
 	return raw, outBuf
 }

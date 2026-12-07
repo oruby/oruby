@@ -49,6 +49,12 @@ func (mrb *MrbState) AryNewFromValues(vals ...Value) Value {
 }
 
 func (mrb *MrbState) allocAry() *RArray {
+	if n := len(mrb.freeArys); n > 0 {
+		a := mrb.freeArys[n-1]
+		mrb.freeArys[n-1] = nil
+		mrb.freeArys = mrb.freeArys[:n-1]
+		return a
+	}
 	return &RArray{}
 }
 

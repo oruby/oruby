@@ -272,6 +272,11 @@ func (mrb *MrbState) MinorGC() {
 					markProc(m.Proc)
 				}
 			}
+			for i := 0; i < int(c.resolvedInlineLen); i++ {
+				rm := c.resolvedInline[i].r
+				markProc(rm.m.Proc)
+				markClass(rm.owner)
+			}
 			for _, rm := range c.resolved {
 				markProc(rm.m.Proc)
 				markClass(rm.owner)
@@ -521,6 +526,7 @@ func (mrb *MrbState) MinorGC() {
 		}
 		rel := id - start
 		if mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			mrb.recycleNurseryObj(b)
 			mrb.objs[id] = nil
 			mrb.gcLive--
 		} else {
@@ -545,6 +551,7 @@ func (mrb *MrbState) MinorGC() {
 		}
 		rel := id - start
 		if mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			mrb.recycleNurseryObj(b)
 			mrb.objs[id] = nil
 			mrb.gcLive--
 			mrb.nurseryFree = append(mrb.nurseryFree, id)
@@ -557,5 +564,30 @@ func (mrb *MrbState) MinorGC() {
 
 	if liveNursery >= 65536 {
 		mrb.FullGC()
+	}
+}
+
+const maxNurseryFreePool = 4096
+
+func (mrb *MrbState) recycleNurseryObj(b *RBasic) {
+	switch b.tt {
+	case MrbTTString:
+		if len(mrb.freeStrs) < maxNurseryFreePool {
+			s := (*RString)(unsafe.Pointer(b))
+			*s = RString{}
+			mrb.freeStrs = append(mrb.freeStrs, s)
+		}
+	case MrbTTArray:
+		if len(mrb.freeArys) < maxNurseryFreePool {
+			a := (*RArray)(unsafe.Pointer(b))
+			*a = RArray{}
+			mrb.freeArys = append(mrb.freeArys, a)
+		}
+	case MrbTTHash:
+		if len(mrb.freeHashes) < maxNurseryFreePool {
+			h := (*RHash)(unsafe.Pointer(b))
+			*h = RHash{}
+			mrb.freeHashes = append(mrb.freeHashes, h)
+		}
 	}
 }
