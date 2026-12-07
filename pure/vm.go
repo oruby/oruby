@@ -543,7 +543,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				v := regs[ra]
 				// a plain frame entered from Go (Yield, Funcall) returns
 				// straight to it
-				if ci.cci == cinfoDirect && ci.env == nil && ci.blk == nil && len(cd.catch) == 0 {
+				if ci.cci == cinfoDirect && ci.env == nil && ci.blk == nil && len(cd.sc.catch) == 0 {
 					ci.proc = nil
 					c.ci--
 					mrb.exc = nil
@@ -555,7 +555,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				// block, no ensure) returns in place; the rest unwinds
 				// (cinfoNew frames too: an in-place path for them measured
 				// no gain and slowed other returns)
-				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.catch) == 0 && c.ci > 0 {
+				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.sc.catch) == 0 && c.ci > 0 {
 					base := ci.base
 					ci.proc = nil
 					c.ci--
@@ -585,7 +585,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 				case OpRETFALSE:
 					v = falseValue
 				}
-				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.catch) == 0 && c.ci > 0 {
+				if ci.cci == cinfoNone && ci.env == nil && ci.blk == nil && len(cd.sc.catch) == 0 && c.ci > 0 {
 					base := ci.base
 					ci.proc = nil
 					c.ci--
@@ -784,7 +784,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) (result Value) {
 					goto raise
 				}
 			case opInvalid:
-				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), cd.err).basic()
+				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), cd.sc.err).basic()
 				goto raise
 			case OpARRAY:
 				regs[ra] = mrb.AryNewFrom(regs[ra : ra+int(b)])

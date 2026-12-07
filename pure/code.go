@@ -27,13 +27,11 @@ type decodedCode struct {
 // byte offsets back from addr.
 type code struct {
 	insns  []dinsn
-	addr   []uint32       // byte offset of each instruction, then len(Iseq)
-	catch  []CatchHandler // the irep's handlers, in instruction indexes
-	sites  []callCache    // call-site caches; dinsn.x of a send indexes them
-	ivc    []ivCache      // GETIV/SETIV caches; dinsn.x of those indexes them
-	constc []constCache   // GETCONST caches; dinsn.x of those indexes them
-	fstr   []fstrCache    // opFString caches; dinsn.x of those indexes them
-	err    string         // why decoding stopped early (an opInvalid insn follows)
+	sc     *decodedCode
+	sites  []callCache  // call-site caches; dinsn.x of a send indexes them
+	ivc    []ivCache    // GETIV/SETIV caches; dinsn.x of those indexes them
+	constc []constCache // GETCONST caches; dinsn.x of those indexes them
+	fstr   []fstrCache  // opFString caches; dinsn.x of those indexes them
 	// blkParam: whether the irep's &blk parameter keeps its block lazy
 	// (blockParamSafe): 0 not known yet, 1 yes, -1 no
 	blkParam int8
@@ -114,47 +112,27 @@ func (ir *Irep) decoded(mrb *MrbState) *code {
 		uminus = mrb.sym.uminus
 		hooks = mrb.opHooks
 	}
-	var cd *code
+	var sc *decodedCode
 	if len(hooks) == 0 {
-		sc := ir.getSharedCode(uminus)
-		cd = &code{
-			insns: sc.insns,
-			addr:  sc.addr,
-			catch: sc.catch,
-			err:   sc.err,
-		}
-		if sc.numSites > 0 {
-			cd.sites = make([]callCache, sc.numSites)
-		}
-		if sc.numIvc > 0 {
-			cd.ivc = make([]ivCache, sc.numIvc)
-		}
-		if sc.numConstc > 0 {
-			cd.constc = make([]constCache, sc.numConstc)
-		}
-		if sc.numFstr > 0 {
-			cd.fstr = make([]fstrCache, sc.numFstr)
-		}
+		sc = ir.getSharedCode(uminus)
 	} else {
-		sc := decodeIrepShared(hooks, uminus, ir)
-		cd = &code{
-			insns: sc.insns,
-			addr:  sc.addr,
-			catch: sc.catch,
-			err:   sc.err,
-		}
-		if sc.numSites > 0 {
-			cd.sites = make([]callCache, sc.numSites)
-		}
-		if sc.numIvc > 0 {
-			cd.ivc = make([]ivCache, sc.numIvc)
-		}
-		if sc.numConstc > 0 {
-			cd.constc = make([]constCache, sc.numConstc)
-		}
-		if sc.numFstr > 0 {
-			cd.fstr = make([]fstrCache, sc.numFstr)
-		}
+		sc = decodeIrepShared(hooks, uminus, ir)
+	}
+	cd := &code{
+		insns: sc.insns,
+		sc:    sc,
+	}
+	if sc.numSites > 0 {
+		cd.sites = make([]callCache, sc.numSites)
+	}
+	if sc.numIvc > 0 {
+		cd.ivc = make([]ivCache, sc.numIvc)
+	}
+	if sc.numConstc > 0 {
+		cd.constc = make([]constCache, sc.numConstc)
+	}
+	if sc.numFstr > 0 {
+		cd.fstr = make([]fstrCache, sc.numFstr)
 	}
 	if mrb != nil {
 		mrb.setIrepCode(ir, cd)
@@ -163,15 +141,22 @@ func (ir *Irep) decoded(mrb *MrbState) *code {
 }
 
 func (ir *Irep) getSharedCode(uminus MrbSym) *decodedCode {
-	ir.decodeOnce.Do(func() {
-		ir.sharedCode = decodeIrepShared(nil, uminus, ir)
-	})
-	return ir.sharedCode
+	if sc := ir.sharedCode.Load(); sc != nil {
+		return sc
+	}
+	ir.decodeMu.Lock()
+	defer ir.decodeMu.Unlock()
+	if sc := ir.sharedCode.Load(); sc != nil {
+		return sc
+	}
+	sc := decodeIrepShared(nil, uminus, ir)
+	ir.sharedCode.Store(sc)
+	return sc
 }
 
 func decodeIrepShared(opHooks map[Opcode]extOp, uminus MrbSym, ir *Irep) *decodedCode {
 	sc := &decodedCode{}
-	cd := &code{}
+	cd := &code{sc: sc}
 	iseq := ir.Iseq
 	for pc := 0; pc < len(iseq); {
 		in := Decode(iseq, pc)
@@ -188,11 +173,11 @@ func decodeIrepShared(opHooks map[Opcode]extOp, uminus MrbSym, ir *Irep) *decode
 			pc = in.Next
 			continue
 		}
-		cd.addr = append(cd.addr, uint32(pc))
+		sc.addr = append(sc.addr, uint32(pc))
 		if in.Invalid {
-			cd.err = "invalid or truncated instruction " + in.Op.String()
+			sc.err = "invalid or truncated instruction " + in.Op.String()
 			if in.Op >= NumOpcodes {
-				cd.err = "unknown opcode " + in.Op.String()
+				sc.err = "unknown opcode " + in.Op.String()
 			}
 			cd.insns = append(cd.insns, dinsn{op: opInvalid})
 			break
@@ -220,7 +205,7 @@ func decodeIrepShared(opHooks map[Opcode]extOp, uminus MrbSym, ir *Irep) *decode
 		cd.insns = append(cd.insns, d)
 		pc = in.Next
 	}
-	cd.addr = append(cd.addr, uint32(len(iseq)))
+	sc.addr = append(sc.addr, uint32(len(iseq)))
 
 	// jump targets: byte offset -> instruction index
 	for i := range cd.insns {
@@ -230,9 +215,9 @@ func decodeIrepShared(opHooks map[Opcode]extOp, uminus MrbSym, ir *Irep) *decode
 		}
 	}
 	if len(ir.Catch) > 0 {
-		cd.catch = make([]CatchHandler, len(ir.Catch))
+		sc.catch = make([]CatchHandler, len(ir.Catch))
 		for i, h := range ir.Catch {
-			cd.catch[i] = CatchHandler{
+			sc.catch[i] = CatchHandler{
 				Type:   h.Type,
 				Begin:  uint32(cd.indexAt(int(h.Begin))),
 				End:    uint32(cd.indexAt(int(h.End))),
@@ -247,9 +232,6 @@ func decodeIrepShared(opHooks map[Opcode]extOp, uminus MrbSym, ir *Irep) *decode
 	fuseMoveSends(cd)
 	coalesceReturns(ir, cd)
 	sc.insns = cd.insns
-	sc.addr = cd.addr
-	sc.catch = cd.catch
-	sc.err = cd.err
 	return sc
 }
 
@@ -405,7 +387,7 @@ func enteredInsns(cd *code) map[int32]bool {
 			entered[d.x] = true
 		}
 	}
-	for _, h := range cd.catch {
+	for _, h := range cd.sc.catch {
 		entered[int32(h.Target)] = true
 	}
 	return entered
@@ -499,7 +481,7 @@ func loadiValue(d *dinsn) (int32, bool) {
 // indexAt is the instruction index of byte offset b: the instruction
 // starting there, or the first one after it (len(insns) at the end).
 func (cd *code) indexAt(b int) int {
-	return sort.Search(len(cd.addr)-1, func(i int) bool { return int(cd.addr[i]) >= b })
+	return sort.Search(len(cd.sc.addr)-1, func(i int) bool { return int(cd.sc.addr[i]) >= b })
 }
 
 // byteAddr is the byte offset of instruction i, for line lookup.
@@ -507,10 +489,10 @@ func (cd *code) byteAddr(i int) int {
 	if i < 0 {
 		return 0
 	}
-	if i >= len(cd.addr) {
-		return int(cd.addr[len(cd.addr)-1])
+	if i >= len(cd.sc.addr) {
+		return int(cd.sc.addr[len(cd.sc.addr)-1])
 	}
-	return int(cd.addr[i])
+	return int(cd.sc.addr[i])
 }
 
 func boolInt(b bool) int {

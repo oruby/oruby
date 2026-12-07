@@ -110,7 +110,7 @@ func (mrb *MrbState) initHeap() {
 	mrb.objs = make([]*RBasic, 1, 256) // slot 0 unused
 	stateObjs[sid] = mrb.objs
 	mrb.gcArena = make([]uint32, 0, 4096)
-	mrb.gcThreshold = 524288
+	mrb.gcThreshold = 131072
 }
 
 func (mrb *MrbState) closeHeap() {
@@ -462,12 +462,14 @@ func (mrb *MrbState) FullGC() {
 					markClass(ic.cls)
 					markClass(ic.owner)
 					markProc(ic.m.Proc)
-					markClass(ic.init.cls)
-					markClass(ic.init.owner)
-					markProc(ic.init.m.Proc)
-					markVal(ic.cc.val)
-					for cr := ic.cc.cref; cr != nil; cr = cr.Up {
-						markVal(cr.Class)
+					if ic.ext != nil {
+						markClass(ic.ext.init.cls)
+						markClass(ic.ext.init.owner)
+						markProc(ic.ext.init.m.Proc)
+						markVal(ic.ext.cc.val)
+						for cr := ic.ext.cc.cref; cr != nil; cr = cr.Up {
+							markVal(cr.Class)
+						}
 					}
 				}
 			}
@@ -731,10 +733,10 @@ func (mrb *MrbState) FullGC() {
 		mrb.gcFree = nf
 	}
 	mrb.gcAllocSinceGC = 0
-	if thr := mrb.gcLive * 4; thr > 524288 {
+	if thr := mrb.gcLive; thr > 131072 {
 		mrb.gcThreshold = thr
 	} else {
-		mrb.gcThreshold = 524288
+		mrb.gcThreshold = 131072
 	}
 	if mrb.nurseryStart != 0 {
 		mrb.resetNurseryState()

@@ -35,7 +35,7 @@ func (mrb *MrbState) initKernel() {
 	bg := mrb.Intern("block_given?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
 		m := c.mt.m[bg]
-		m.needsFrame = true
+		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, bg, m)
 	}
 	mrb.DefineModuleFunctionV(k, "loop", kernelLoop, ArgsNone())
@@ -45,7 +45,7 @@ func (mrb *MrbState) initKernel() {
 		sym := mrb.Intern(fnName)
 		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
 			m := c.mt.m[sym]
-			m.needsFrame = true
+			m.flags |= methodFlagNeedsFrame
 			mrb.DefineMethodRaw(c, sym, m)
 		}
 	}
@@ -486,7 +486,7 @@ func (mrb *MrbState) initKernel() {
 	rrSym := mrb.Intern("require_relative")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
 		m := c.mt.m[rrSym]
-		m.needsFrame = true
+		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, rrSym, m)
 	}
 	mrb.DefineModuleFunctionV(k, "load", func(mrb *MrbState, self Value) Value {
@@ -571,7 +571,7 @@ func (mrb *MrbState) initKernel() {
 		sym := mrb.Intern(fnName)
 		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
 			m := c.mt.m[sym]
-			m.needsFrame = true
+			m.flags |= methodFlagNeedsFrame
 			mrb.DefineMethodRaw(c, sym, m)
 		}
 	}
@@ -625,7 +625,7 @@ func (mrb *MrbState) initKernel() {
 	mr := mrb.Intern("__method_recursive?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
 		m := c.mt.m[mr]
-		m.needsFrame = true
+		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, mr, m)
 	}
 	mrb.DefineMethodV(k, "__oruby_rescue_splat", kernelOrubyRescueSplat, ArgsReq(1))
@@ -676,7 +676,7 @@ func (mrb *MrbState) initKernel() {
 		sym := mrb.Intern(fnName)
 		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
 			m := c.mt.m[sym]
-			m.needsFrame = true
+			m.flags |= methodFlagNeedsFrame
 			mrb.DefineMethodRaw(c, sym, m)
 		}
 	}
@@ -832,7 +832,7 @@ func (mrb *MrbState) initKernel() {
 	dy := mrb.Intern("__defined_yield?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
 		m := c.mt.m[dy]
-		m.needsFrame = true
+		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, dy, m)
 	}
 }

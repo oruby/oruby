@@ -210,7 +210,11 @@ func (mrb *MrbState) attachSnapshotMethodOnClass(cls *RClass, cref *AotCref, nam
 			am.line = l
 		}
 	}
-	m := Method{Func: am.trampoline, Aspec: ArgsAny(), Vis: live.Vis, aot: am, needsFrame: needsFrame}
+	var mFlags uint8
+	if needsFrame {
+		mFlags |= methodFlagNeedsFrame
+	}
+	m := Method{Func: am.trampoline, Aspec: ArgsAny(), Vis: live.Vis, aot: am, flags: mFlags}
 	mrb.DefineMethodRaw(cls, mid, m)
 	mrb.noteRedefinition(cls, mid)
 	return true, nil

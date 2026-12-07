@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sync"
 	"time"
+	"unsafe"
 	"weak"
 )
 
@@ -304,6 +305,31 @@ func (mrb *MrbState) clearIrepCode(ir *Irep) {
 		return
 	}
 	mrb.irepCodes[id] = nil
+}
+
+// TrimAfterBoot drops boot-only per-state decoded bytecode caches and class
+// method-resolution caches once initialization is complete.
+func (mrb *MrbState) TrimAfterBoot() {
+	if mrb == nil {
+		return
+	}
+	if mrb.c == nil || mrb.c.ci <= 0 {
+		mrb.irepCodes = nil
+		mrb.irepGCGen = nil
+	}
+	for _, b := range mrb.objs {
+		if b == nil {
+			continue
+		}
+		if b.tt == MrbTTClass || b.tt == MrbTTModule || b.tt == MrbTTSClass || b.tt == MrbTTIClass {
+			c := (*RClass)(unsafe.Pointer(b))
+			c.resolved = nil
+			if c.resolvedInlineLen > 0 {
+				clear(c.resolvedInline[:c.resolvedInlineLen])
+				c.resolvedInlineLen = 0
+			}
+		}
+	}
 }
 
 // Close releases the interpreter (mrb_close), stopping parked fiber workers

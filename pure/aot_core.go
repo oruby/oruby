@@ -855,8 +855,8 @@ func (mrb *MrbState) AotConstGetIC(cx *AotCtx, sym MrbSym, ic *AotIC) Value {
 	if cx != nil {
 		cref = cx.Cref
 	}
-	if ic.cc.serial == mrb.constSerial && ic.cc.cref == cref && ic.cc.sym == sym {
-		return ic.cc.val
+	if ic.ext != nil && ic.ext.cc.serial == mrb.constSerial && ic.ext.cc.cref == cref && ic.ext.cc.sym == sym {
+		return ic.ext.cc.val
 	}
 	v := mrb.AotConstGet(cx, sym)
 	if mrb.exc == nil {
@@ -864,7 +864,7 @@ func (mrb *MrbState) AotConstGetIC(cx *AotCtx, sym MrbSym, ic *AotIC) Value {
 		for cr := cref; cr != nil; cr = cr.Up {
 			mrb.pinNursery(cr.Class)
 		}
-		ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
+		ic.ensureExt().cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	}
 	return v
 }
@@ -1049,7 +1049,7 @@ func (mrb *MrbState) AotIVGet(obj Value, sym MrbSym) Value { return mrb.IVGet(ob
 
 // AotIVGetIC reads an instance variable through the site's cache.
 func (mrb *MrbState) AotIVGetIC(obj Value, sym MrbSym, ic *AotIC) Value {
-	return mrb.getIV(&ic.ivc, obj, sym)
+	return mrb.getIV(&ic.ensureExt().ivc, obj, sym)
 }
 
 // AotIVGetShaped reads an instance variable of a plain object.
@@ -1067,7 +1067,7 @@ func (mrb *MrbState) AotIVSetFastIC(obj Value, sym MrbSym, val Value, ic *AotIC)
 	if obj.Type() != MrbTTObject || obj.obj().frozen {
 		return false
 	}
-	return mrb.setIV(&ic.ivc, obj, sym, val) == nil
+	return mrb.setIV(&ic.ensureExt().ivc, obj, sym, val) == nil
 }
 
 // AotIVSetImmediate writes an instance variable of an unfrozen plain object.
@@ -1695,7 +1695,7 @@ func (mrb *MrbState) aotBase64Unmodified(recv Value, name string) bool {
 		return false
 	}
 	m, _ := mrb.FindMethod(mrb.ClassOf(recv), mrb.Intern(name))
-	return !m.undef && m.Func != nil
+	return !m.isUndef() && m.Func != nil
 }
 
 // AotBase64StrictEncode computes Base64.strict_encode64(str) directly in Go.

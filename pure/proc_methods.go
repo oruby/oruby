@@ -19,7 +19,7 @@ func (mrb *MrbState) initProc() {
 	sc := mrb.singletonClassOf(&pc.RBasic)
 	newSym := mrb.Intern("new")
 	m := sc.mt.m[newSym]
-	m.needsFrame = true
+	m.flags |= methodFlagNeedsFrame
 	mrb.DefineMethodRaw(sc, newSym, m)
 	call := func(mrb *MrbState, self Value) Value {
 		if self.Type() != MrbTTProc {

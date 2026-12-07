@@ -3,6 +3,7 @@ package pure
 import (
 	"sync"
 	"testing"
+	"unsafe"
 )
 
 func TestSharedRuntimeConcurrent(t *testing.T) {
@@ -137,5 +138,60 @@ func TestSharedRuntimeShapesConcurrent(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Fatal(err)
+	}
+}
+
+func TestMemoryFootprintAndSharing(t *testing.T) {
+	if sz := unsafe.Sizeof(Method{}); sz > 40 {
+		t.Fatalf("sizeof(Method) = %d, want <= 40", sz)
+	}
+	if sz := unsafe.Sizeof(AotIC{}); sz > 96 {
+		t.Fatalf("sizeof(AotIC) = %d, want <= 96", sz)
+	}
+
+	shared := NewSharedRuntime()
+	bin := compile(t, `def boot_helper; 40 + 2; end; boot_helper`, false)
+
+	m1 := OpenShared(shared)
+	defer m1.Close()
+	m2 := OpenShared(shared)
+	defer m2.Close()
+
+	ir1, err := m1.loadSharedOrPrivateIrep("eval", bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir2, err := m2.loadSharedOrPrivateIrep("eval", bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ir1 != ir2 {
+		t.Fatalf("expected shared eval irep across workers")
+	}
+
+	v1, err := m1.RunIrep(ir1)
+	if err != nil || v1.Int() != 42 {
+		t.Fatalf("m1 RunIrep: %v, %v", v1, err)
+	}
+	if m1.irepCode(ir1) == nil {
+		t.Fatalf("expected irepCode populated after RunIrep")
+	}
+	if ir1.sharedCode.Load() == nil {
+		t.Fatalf("expected sharedCode populated after RunIrep")
+	}
+
+	m1.TrimAfterBoot()
+	if m1.irepCodes != nil {
+		t.Fatalf("expected irepCodes cleared after TrimAfterBoot")
+	}
+	shared.ReleaseDecodedCode()
+	if ir1.sharedCode.Load() != nil {
+		t.Fatalf("expected sharedCode cleared after ReleaseDecodedCode")
+	}
+
+	// Re-running after trim/release re-decodes cleanly on demand.
+	v2, err := m2.RunIrep(ir2)
+	if err != nil || v2.Int() != 42 {
+		t.Fatalf("m2 RunIrep after release: %v, %v", v2, err)
 	}
 }

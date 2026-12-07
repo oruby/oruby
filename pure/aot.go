@@ -627,7 +627,11 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 			}
 		}
 	}
-	m := Method{Func: am.trampoline, Aspec: aspec, Vis: vis, aot: am, needsFrame: needCtx}
+	var mFlags uint8
+	if needCtx {
+		mFlags |= methodFlagNeedsFrame
+	}
+	m := Method{Func: am.trampoline, Aspec: aspec, Vis: vis, aot: am, flags: mFlags}
 	if modFunc {
 		// after a bare module_function: a public singleton method too, the
 		// instance method private (as defineMethodVM)
@@ -720,17 +724,32 @@ func (mrb *MrbState) AotDefineVMMethod(target Value, mid MrbSym, cx *AotCtx, cod
 	if cls == nil {
 		return
 	}
-	code, err := base64.StdEncoding.DecodeString(codeBase64)
-	if err != nil || len(code) == 0 {
-		mrb.Raise(mrb.runtimeError, "invalid VM method bytecode")
-		return
+	var ir *Irep
+	if mrb.shared != nil {
+		var err error
+		ir, err = mrb.shared.getOrLoadVMMethod(codeBase64)
+		if err != nil {
+			if err.Error() == "invalid VM method bytecode" {
+				mrb.Raise(mrb.runtimeError, "invalid VM method bytecode")
+			} else {
+				mrb.RaiseError(err)
+			}
+			return
+		}
+	} else {
+		code, err := base64.StdEncoding.DecodeString(codeBase64)
+		if err != nil || len(code) == 0 {
+			mrb.Raise(mrb.runtimeError, "invalid VM method bytecode")
+			return
+		}
+		lb, err := ReadIrep(mrb.SymbolTable, code)
+		if err != nil {
+			mrb.RaiseError(err)
+			return
+		}
+		ir = lb.Irep
 	}
-	lb, err := ReadIrep(mrb.SymbolTable, code)
-	if err != nil {
-		mrb.RaiseError(err)
-		return
-	}
-	p := mrb.procAlloc(lb.Irep)
+	p := mrb.procAlloc(ir)
 	p.upper = mrb.aotScopeProcs(cx)
 	p.tc = cls
 	if cx != nil && !cx.DefTarget.IsNil() {

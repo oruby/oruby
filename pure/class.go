@@ -24,26 +24,34 @@ const (
 type Method struct {
 	Proc  *RProc
 	Func  MrbFuncV
+	// aot is the compiled method behind Func (aot.go), which compiled code
+	// calls directly
+	aot   *aotMethod
 	Aspec MrbAspec
-	Vis   uint8
-	undef bool // `undef_method` marker: stops the lookup
 	// name is the name the method was defined under. An alias keeps it, so
 	// `super` and __method__ in the aliased body use the original name.
 	name MrbSym
+	// attr is the instance variable of an attr_reader/attr_writer
+	attr    MrbSym
+	Vis     uint8
 	// special marks builtins a call site can run inline (invoker.go)
 	special uint8
-	// attr is the instance variable of an attr_reader/attr_writer
-	attr MrbSym
-	// needsFrame: a Go method that inspects call frames itself (Class#new's
-	// generic path, block_given?), which a call site must not run frameless
-	needsFrame bool
-	// aot is the compiled method behind Func (aot.go), which compiled code
-	// calls directly
-	aot *aotMethod
-	// noPanic marks core Go methods defined during initCore that cannot panic,
-	// allowing Go-to-Go dispatch to skip defer recover().
-	noPanic bool
+	flags   uint8
 }
+
+const (
+	methodFlagUndef uint8 = 1 << iota
+	// methodFlagNeedsFrame: a Go method that inspects call frames itself (Class#new's
+	// generic path, block_given?), which a call site must not run frameless
+	methodFlagNeedsFrame
+	// methodFlagNoPanic marks core Go methods defined during initCore that cannot panic,
+	// allowing Go-to-Go dispatch to skip defer recover().
+	methodFlagNoPanic
+)
+
+func (m Method) isUndef() bool      { return m.flags&methodFlagUndef != 0 }
+func (m Method) isNeedsFrame() bool { return m.flags&methodFlagNeedsFrame != 0 }
+func (m Method) isNoPanic() bool    { return m.flags&methodFlagNoPanic != 0 }
 
 // Method.special values.
 const (
@@ -87,7 +95,7 @@ const (
 // frameless reports whether m is a Go method a call site may run without a
 // frame, including builtins marked for direct calls by other runtime paths.
 func (m Method) frameless() bool {
-	if m.Func == nil || m.needsFrame {
+	if m.Func == nil || m.isNeedsFrame() {
 		return false
 	}
 	switch m.special {
@@ -107,7 +115,7 @@ func (m Method) frameless() bool {
 func (m Method) rubyCode() bool { return m.Proc != nil || m.aot != nil }
 
 // Defined reports whether the method has a body.
-func (m Method) Defined() bool { return !m.undef && (m.Proc != nil || m.Func != nil) }
+func (m Method) Defined() bool { return !m.isUndef() && (m.Proc != nil || m.Func != nil) }
 
 // RClass is a class, module, singleton class or include-class
 // (struct RClass). For an ICLASS, RBasic.c is the module it stands for and
@@ -146,7 +154,7 @@ type RClass struct {
 	dependents []weak.Pointer[RClass]
 }
 
-const resolvedInlineCap = 4
+const resolvedInlineCap = 2
 
 type resolvedEntry struct {
 	mid MrbSym
@@ -191,7 +199,7 @@ type MrbFuncT func(mrb *MrbState, self Value) MrbValue
 
 func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
 	var mt *methodTable
-	if tt != MrbTTSClass {
+	if tt != MrbTTSClass && tt != MrbTTIClass {
 		mt = newMethodTable()
 	}
 	c := &RClass{mrb: mrb, super: super, mt: mt, serial: mrb.newSerial()}
@@ -680,7 +688,7 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 		m.name = mid
 	}
 	if mrb.initializingCore && m.Func != nil {
-		m.noPanic = true
+		m.flags |= methodFlagNoPanic
 	}
 	orig.mt.m[mid] = m
 	if m.Proc != nil {
@@ -697,7 +705,7 @@ func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
 	if orig.mt == nil {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
-	if m, ok := orig.mt.m[mid]; !ok || m.undef {
+	if m, ok := orig.mt.m[mid]; !ok || m.isUndef() {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
 	delete(orig.mt.m, mid)
@@ -711,7 +719,7 @@ func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
 	if orig.mt == nil {
 		orig.mt = newMethodTable()
 	}
-	orig.mt.m[mid] = Method{undef: true}
+	orig.mt.m[mid] = Method{flags: methodFlagUndef}
 	mrb.methodsChanged(c)
 }
 
@@ -787,7 +795,7 @@ func lookupMethod(c *RClass, mid MrbSym) resolvedMethod {
 			continue
 		}
 		if m, ok := k.mt.m[mid]; ok {
-			if m.undef {
+			if m.isUndef() {
 				break
 			}
 			return resolvedMethod{m, k}

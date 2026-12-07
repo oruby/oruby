@@ -55,6 +55,7 @@ type Context struct {
 	// and the blocks made with them
 	freeAotEnv [64][]*AotEnv
 	freeAotBlk []*aotBlockProc
+	aotFrames  []aotSourceFrame
 	ci         int // index of the current frame
 	prev       *Context
 	status     FiberState

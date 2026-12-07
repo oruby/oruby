@@ -33,8 +33,8 @@ func (mrb *MrbState) catchHandlerFind(ir *Irep, pc int, filter int) *CatchHandle
 	if pc < 0 || pc > len(cd.insns) {
 		return nil
 	}
-	for i := len(cd.catch) - 1; i >= 0; i-- {
-		e := &cd.catch[i]
+	for i := len(cd.sc.catch) - 1; i >= 0; i-- {
+		e := &cd.sc.catch[i]
 		if (1<<e.Type)&filter != 0 && pc > int(e.Begin) && pc <= int(e.End) {
 			return e
 		}

@@ -401,10 +401,32 @@ module Outer
   R = E.class_eval(SRC, "e.rb", -1)
 end
 p Outer::R, E.new.hi, E.private_method_defined?(:sec), E.cm, E::CONST_E, E.public_method_defined?(:hi)
+module TemplateView; end
+TEMPLATE = "def _app_views_home_html_erb___222_333(local_assigns, output_buffer, &_); output_buffer << local_assigns[:name]; end"
+name = TemplateView.module_eval(TEMPLATE, "/app/views/home.html.erb", 0)
+view = Object.new.extend(TemplateView)
+p name, view.__send__(name, {name: "template"}, +"")
+p view.respond_to?(:__oruby_erb_template__)
+p view.method(name).source_location
+begin
+  TemplateView.module_eval(TEMPLATE.sub("local_assigns[:name]", ":changed"), "/app/views/home.html.erb", 0)
+  raise "changed template reused the compiled body"
+rescue RuntimeError => error
+  raise unless error.message.include?("requires an EvalCompiler")
+end
+module TemplateView
+  def _app_views_home_html_erb___222_333(*) = :redefined
+end
+p view.__send__(name, {name: "template"}, +"")
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ev, _ := json.Marshal(map[string]any{"src": src, "file": "e.rb", "line": 1})
+	template := "def _app_views_home_html_erb__123_456(local_assigns, output_buffer, &_); output_buffer << local_assigns[:name]; end"
+	view, _ := json.Marshal(map[string]any{"src": template, "file": "/app/views/home.html.erb", "line": 0, "erb": true})
+	duplicate, _ := json.Marshal(map[string]any{"src": strings.Replace(template, "__123_456", "___123_789", 1), "file": "/app/views/home.html.erb", "line": 0, "erb": true})
+	ev = append(append(ev, '\n'), view...)
+	ev = append(append(ev, '\n'), duplicate...)
 	evals := filepath.Join(dir, "evals.jsonl")
 	if err := os.WriteFile(evals, append(ev, '\n'), 0o644); err != nil {
 		t.Fatal(err)
@@ -461,7 +483,7 @@ func main() {
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
-	want := ":ret\n[:hi, :outer_const]\ntrue\n:cm\n1\ntrue\n"
+	want := ":ret\n[:hi, :outer_const]\ntrue\n:cm\n1\ntrue\n:_app_views_home_html_erb___222_333\n\"template\"\nfalse\n[\"/app/views/home.html.erb\", 1]\n:redefined\n"
 	if string(out) != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}

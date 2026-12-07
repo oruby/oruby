@@ -1,6 +1,8 @@
 package pure
 
 import (
+	"encoding/base64"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -75,6 +77,29 @@ func (s *SharedRuntime) assignIrepIDs(ir *Irep) {
 	}
 }
 
+func releaseIrepDecodedCode(ir *Irep) {
+	if ir == nil {
+		return
+	}
+	ir.sharedCode.Store(nil)
+	for _, r := range ir.Reps {
+		releaseIrepDecodedCode(r)
+	}
+}
+
+// ReleaseDecodedCode drops shared decoded instruction streams cached during boot
+// so only ireps executed at request time re-decode on demand.
+func (s *SharedRuntime) ReleaseDecodedCode() {
+	if s == nil {
+		return
+	}
+	s.irepMu.RLock()
+	for _, ir := range s.irepCache {
+		releaseIrepDecodedCode(ir)
+	}
+	s.irepMu.RUnlock()
+}
+
 func (s *SharedRuntime) getOrLoadIrep(scope string, bin []byte, relocate func(ir *Irep)) (*Irep, error) {
 	key := irepCacheKey{scope: scope, ptr: unsafe.SliceData(bin), n: len(bin)}
 	s.irepMu.RLock()
@@ -99,6 +124,45 @@ func (s *SharedRuntime) getOrLoadIrep(scope string, bin []byte, relocate func(ir
 	}
 	s.irepCache[key] = lb.Irep
 	s.irepMu.Unlock()
+	return lb.Irep, nil
+}
+
+func (s *SharedRuntime) getOrLoadVMMethod(codeBase64 string) (*Irep, error) {
+	key := irepCacheKey{scope: "vm", ptr: unsafe.StringData(codeBase64), n: len(codeBase64)}
+	s.irepMu.RLock()
+	ir := s.irepCache[key]
+	s.irepMu.RUnlock()
+	if ir != nil {
+		return ir, nil
+	}
+	code, err := base64.StdEncoding.DecodeString(codeBase64)
+	if err != nil || len(code) == 0 {
+		return nil, errors.New("invalid VM method bytecode")
+	}
+	lb, err := ReadIrep(s.syms, code)
+	if err != nil {
+		return nil, err
+	}
+	s.assignIrepIDs(lb.Irep)
+
+	s.irepMu.Lock()
+	if existing := s.irepCache[key]; existing != nil {
+		s.irepMu.Unlock()
+		return existing, nil
+	}
+	s.irepCache[key] = lb.Irep
+	s.irepMu.Unlock()
+	return lb.Irep, nil
+}
+
+func (mrb *MrbState) loadSharedOrPrivateIrep(scope string, bin []byte) (*Irep, error) {
+	if mrb.shared != nil {
+		return mrb.shared.getOrLoadIrep(scope, bin, nil)
+	}
+	lb, err := ReadIrep(mrb.SymbolTable, bin)
+	if err != nil {
+		return nil, err
+	}
 	return lb.Irep, nil
 }
 

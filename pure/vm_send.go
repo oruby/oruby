@@ -236,7 +236,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 // arguments packed).
 func (mrb *MrbState) kwUnpackTarget(m Method, kind int) bool {
 	p := m.Proc
-	if p == nil || p.irep == nil || p.isGo() || m.Func != nil || m.aot != nil || m.undef || (p.snapshot != nil && p.snapshot.spec != nil) {
+	if p == nil || p.irep == nil || p.isGo() || m.Func != nil || m.aot != nil || m.isUndef() || (p.snapshot != nil && p.snapshot.spec != nil) {
 		return false
 	}
 	if m.Vis != VisPublic && kind != sendSelf && kind != sendCaseEq {

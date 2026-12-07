@@ -24,10 +24,10 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsNone())
 	mrb.DefineMethodV(mc, "to_s", modToS, ArgsNone())
 	mrb.DefineMethodV(mc, "inspect", modToS, ArgsNone())
-	mrb.DefineMethodV(mc, "===", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(mc, mrb.sym.eqq, Method{Func: func(mrb *MrbState, self Value) Value {
 		return BoolValue(mrb.IsKindOf(mrb.GetArgsFirst(), self.class()))
-	}, ArgsReq(1))
-	mrb.DefineMethodV(mc, "==", objEqual, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodModEqq})
+	mrb.DefineMethodRaw(mc, mrb.sym.eq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
 	mrb.DefineMethodV(mc, "<", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst().Class()
 		if self.class() == o {
@@ -433,14 +433,14 @@ func (mrb *MrbState) initModuleAndClass() {
 		for _, a := range mrb.GetArgs() {
 			mid := mrb.symArg(a)
 			m, _ := mrb.FindMethod(sc, mid)
-			if m.undef && self.Type() == MrbTTModule {
-				if im, ok := self.class().mt.m[mid]; ok && !im.undef {
+			if m.isUndef() && self.Type() == MrbTTModule {
+				if im, ok := self.class().mt.m[mid]; ok && !im.isUndef() {
 					im.Vis = VisPrivate
 					mrb.DefineMethodRaw(sc, mid, im)
 					continue
 				}
 			}
-			if m.undef {
+			if m.isUndef() {
 				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(sc)))
 			}
 			m.Vis = VisPrivate
@@ -481,7 +481,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		}
 		return self.class().attached
 	}, ArgsNone())
-	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, needsFrame: true})
+	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, flags: methodFlagNeedsFrame})
 	mrb.DefineMethodV(cc, "allocate", func(mrb *MrbState, self Value) Value { return mrb.allocObject(self.class()) }, ArgsNone())
 	mrb.DefineMethodV(cc, "superclass", func(mrb *MrbState, self Value) Value {
 		s := realClass(self.class().super)
@@ -556,7 +556,7 @@ func (mrb *MrbState) initModuleAndClass() {
 			}
 		}
 		return m.Value()
-	}, Aspec: ArgsAny(), needsFrame: true})
+	}, Aspec: ArgsAny(), flags: methodFlagNeedsFrame})
 
 }
 

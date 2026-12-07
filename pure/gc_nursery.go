@@ -84,6 +84,7 @@ func (mrb *MrbState) resetNurseryState() {
 	n := uint32(len(mrb.objs))
 	mrb.nurseryBase = n
 	mrb.nurseryStart = n
+	mrb.gcFree = nil
 	mrb.nurseryFree = mrb.nurseryFree[:0]
 	mrb.nurseryWeakFstrings = mrb.nurseryWeakFstrings[:0]
 	mrb.remembered = mrb.remembered[:0]

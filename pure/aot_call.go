@@ -19,13 +19,13 @@ import "unsafe"
 // can be called directly (no per-call context), that method.
 type aotEntry struct {
 	cls    *RClass
+	am     *aotMethod // m.aot when callable directly, else nil
+	owner  *RClass
+	m      Method
 	serial uint32
 	mid    MrbSym
 	vis    uint8
-	goArgc uint8      // bit n: a Go method that runs frameless with n (0..2) arguments
-	am     *aotMethod // m.aot when callable directly, else nil
-	m      Method
-	owner  *RClass
+	goArgc uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
 }
 
 func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
@@ -56,12 +56,25 @@ func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, args []Value) (Value, er
 	return res, nil
 }
 
-// AotIC is the inline cache of one call site (its name never changes).
-type AotIC struct {
-	aotEntry
+// aotICExt holds the cold per-site caches (attr iv, Class#new init, const)
+// allocated lazily only for sites that actually use them.
+type aotICExt struct {
 	ivc  ivCache       // attr_reader / attr_writer slot
 	init aotEntry      // Class#new: initialize of the class last made
 	cc   aotConstEntry // OpGETCONST inline cache
+}
+
+// AotIC is the inline cache of one call site (its name never changes).
+type AotIC struct {
+	aotEntry
+	ext *aotICExt
+}
+
+func (ic *AotIC) ensureExt() *aotICExt {
+	if ic.ext == nil {
+		ic.ext = &aotICExt{}
+	}
+	return ic.ext
 }
 
 // aotInit returns the lookup of initialize for instances of klass, through
@@ -70,7 +83,7 @@ func (mrb *MrbState) aotInit(ic *AotIC, klass *RClass) *aotEntry {
 	if ic == nil {
 		return mrb.aotLookup(nil, klass, mrb.sym.initialize)
 	}
-	e := &ic.init
+	e := &ic.ensureExt().init
 	if e.cls != klass || e.serial != klass.serial {
 		e.fill(mrb, klass, mrb.sym.initialize)
 	}
@@ -168,7 +181,7 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 			if ic == nil {
 				return mrb.IVGet(recv, e.m.attr), nil
 			}
-			return mrb.getIV(&ic.ivc, recv, e.m.attr), nil
+			return mrb.getIV(&ic.ensureExt().ivc, recv, e.m.attr), nil
 		}
 	}
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, nil, nilValue, fcall, false)
@@ -213,7 +226,7 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			}
 		}
 		if e.m.special == methodAttrWriter && ic != nil {
-			if err := mrb.setIV(&ic.ivc, recv, e.m.attr, a); err != nil {
+			if err := mrb.setIV(&ic.ensureExt().ivc, recv, e.m.attr, a); err != nil {
 				return nilValue, mrb.aotPend(err)
 			}
 			return a, nil

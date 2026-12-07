@@ -167,7 +167,7 @@ func specInvokeCached(mrb *MrbState, recv Value, mid MrbSym, m Method, owner *RC
 			return val, true
 		}
 	}
-	if m.Func != nil && !m.needsFrame && kw.IsNil() && blk == nil && aspecFits(m.Aspec, len(args)) {
+	if m.Func != nil && !m.isNeedsFrame() && kw.IsNil() && blk == nil && aspecFits(m.Aspec, len(args)) {
 		c := mrb.c
 		saved := mrb.fl
 		mrb.fl = framelessCall{c: c, ci: c.ci, args: args, mid: mid, active: true}
@@ -637,8 +637,8 @@ func SpecHasExc(mrb *MrbState) bool {
 
 // SpecGetConst looks up a constant from owner's lexical scope, side-exiting on miss.
 func SpecGetConst(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Value, bool) {
-	if ic.cc.serial == mrb.constSerial && ic.cc.sym == sym && ic.cc.val != 0 {
-		return ic.cc.val, true
+	if ic.ext != nil && ic.ext.cc.serial == mrb.constSerial && ic.ext.cc.sym == sym && ic.ext.cc.val != 0 {
+		return ic.ext.cc.val, true
 	}
 	_, cref := resolveSnapshotOwner(mrb, owner)
 	if cref == nil {
@@ -652,7 +652,7 @@ func SpecGetConst(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Value, bo
 	for cr := cref; cr != nil; cr = cr.Up {
 		mrb.pinNursery(cr.Class)
 	}
-	ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
+	ic.ensureExt().cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	return v, true
 }
 
@@ -678,7 +678,7 @@ func SpecGetConstOrRaise(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Va
 	for cr := cref; cr != nil; cr = cr.Up {
 		mrb.pinNursery(cr.Class)
 	}
-	ic.cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
+	ic.ensureExt().cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
 	return v, true
 }
 

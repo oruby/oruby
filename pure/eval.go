@@ -286,14 +286,14 @@ func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Va
 	if err != nil {
 		return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
 	}
-	lb, err := ReadIrep(mrb.SymbolTable, bin)
+	ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
 	if err != nil {
 		return nilValue, err
 	}
 	if targetClass == nil {
 		targetClass = mrb.objectClass
 	}
-	p := mrb.procAlloc(lb.Irep)
+	p := mrb.procAlloc(ir)
 	p.tc = targetClass
 	p.upper = upper
 	p.flags |= procScope
@@ -382,11 +382,11 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		if err != nil {
 			return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
 		}
-		lb, err := ReadIrep(mrb.SymbolTable, bin)
+		ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
 		if err != nil {
 			return nilValue, err
 		}
-		p := mrb.procAlloc(lb.Irep)
+		p := mrb.procAlloc(ir)
 		p.upper, p.env, p.tc = ci.proc, mrb.ciEnv(ci), ci.tc
 		p.flags |= procScope
 		escapeEnv(p.env)
@@ -486,11 +486,11 @@ func (mrb *MrbState) evalInBinding(bd *bindingData, src, file string, line int) 
 				if err != nil {
 					return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
 				}
-				lb, err := ReadIrep(mrb.SymbolTable, bin)
+				ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
 				if err != nil {
 					return nilValue, err
 				}
-				p := mrb.procAlloc(lb.Irep)
+				p := mrb.procAlloc(ir)
 				p.upper, p.env, p.tc = bd.proc, bd.env, bd.tc
 				p.flags |= procScope
 				return mrb.CallProc(p, bd.self, nil, nil)

@@ -163,7 +163,7 @@ func invokeSnapshotSpecBlock(mrb *MrbState, cc *callCache, a int, recv Value) in
 func invokeGo(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	c := mrb.c
 	argc := int(cc.argc)
-	if !cc.m.needsFrame {
+	if !cc.m.isNeedsFrame() {
 		// no frame: the method reads its arguments where the caller put
 		// them (GetArgs and friends check mrb.fl), as C methods are called
 		// in MRI. There is no block and no keyword hash at such a site.

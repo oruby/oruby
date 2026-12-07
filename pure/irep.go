@@ -6,6 +6,7 @@ package pure
 import (
 	"math/big"
 	"sync"
+	"sync/atomic"
 )
 
 // PoolType is the type tag of a literal pool entry (irep.h irep_pool_type).
@@ -137,8 +138,8 @@ type Irep struct {
 
 	// sharedCode holds the immutable decoded instruction stream, shared
 	// across all MrbState workers in a SharedRuntime.
-	decodeOnce sync.Once
-	sharedCode *decodedCode
+	decodeMu   sync.Mutex
+	sharedCode atomic.Pointer[decodedCode]
 }
 
 func (ir *Irep) ensureDebug() {

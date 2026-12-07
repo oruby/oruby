@@ -91,7 +91,7 @@ func lookupRefinedMethod(scope []*RClass, start *RClass, name MrbSym, skip *RCla
 		}
 		if cls.mt != nil {
 			if method, ok := cls.mt.m[name]; ok {
-				if method.undef {
+				if method.isUndef() {
 					break
 				}
 				return method, cls

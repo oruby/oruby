@@ -192,7 +192,7 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 		}
 	}
 	var v Value
-	if m.noPanic {
+	if m.isNoPanic() {
 		v = fn(mrb, self)
 	} else {
 		v = mrb.callGoRecover(fn, self)
@@ -316,7 +316,7 @@ func (mrb *MrbState) TryCallGoDirect(self Value, mid MrbSym, m Method, args []Va
 	}
 	saved := mrb.fl
 	mrb.fl = framelessCall{c: mrb.c, ci: mrb.c.ci, args: args, mid: name, active: true}
-	if m.noPanic {
+	if m.isNoPanic() {
 		v = m.Func(mrb, self)
 	} else {
 		v = mrb.callGoRecover(m.Func, self)
