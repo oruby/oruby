@@ -45,7 +45,7 @@ func init() {
 		t.DefineMethodV("+", timePlus, mrb.ArgsReq(1))
 		t.DefineMethodV("-", timeMinus, mrb.ArgsReq(1))
 		t.DefineMethod("to_s", timeToS, mrb.ArgsNone())
-		t.DefineMethod("inspect", timeToS, mrb.ArgsNone())
+		t.DefineMethod("inspect", timeInspectSubsec, mrb.ArgsNone())
 		t.DefineMethodV("asctime", timeAsctime, mrb.ArgsNone())
 		t.DefineMethodV("ctime", timeAsctime, mrb.ArgsNone())
 		t.DefineMethodV("day", timeDay, mrb.ArgsNone())
@@ -153,64 +153,98 @@ func timeAt(mrb *rt.MrbState, self rt.Value) rt.Value {
 	return mrb.ETypeError().Raisef("can't convert %v into an exact number", mrb.TypeName(arg1))
 }
 
-func timeCreate(mrb *rt.MrbState, args rt.RArgs, loc *time.Location) (time.Time, error) {
-	if args.Len() == 0 {
+// argSlice copies the arguments of a Go method (rt.RArgs differs between
+// the runtimes) so a trailing zone or keyword Hash can be cut off
+func argSlice(a rt.RArgs) []rt.Value {
+	s := make([]rt.Value, a.Len())
+	for i := range s {
+		s[i] = a.Item(i)
+	}
+	return s
+}
+
+// timeCreate builds Time.utc/local/new's time from the civil fields in a:
+// year, mon, day, hour, min, sec, usec, or the 10 of Time#to_a
+func timeCreate(mrb *rt.MrbState, a []rt.Value, loc *time.Location) (time.Time, error) {
+	if len(a) == 0 {
 		return time.Now().UTC(), nil
 	}
 
-	if args.Item(0).IsNil() {
+	if a[0].IsNil() {
 		return time.Time{}, rt.ETypeError("no implicit conversion of nil into Integer")
+	}
+
+	at := func(i int, def rt.Value) rt.Value {
+		if i < len(a) && !a[i].IsNil() {
+			return a[i]
+		}
+		return def
+	}
+	intAt := func(i, def int) int {
+		if i < len(a) && !a[i].IsNil() {
+			return int(a[i].Int())
+		}
+		return def
 	}
 
 	var y, m, d, hh, mm, ss int
 	var ns int64
 	var mV, ssV, msV rt.Value
 
-	if args.Len() == 10 {
-		ssV = args.Item(0)
-		mm = args.ItemDefInt(1, 0)
-		hh = args.ItemDefInt(2, 0)
-		d = args.ItemDefInt(3, 1)
-		mV = args.ItemDef(4, rt.MrbFixnumValue(0))
-		y = args.ItemDefInt(5, 0)
-		msV = mrb.FloatValue(0)
+	if len(a) == 10 {
+		ssV = a[0]
+		mm = intAt(1, 0)
+		hh = intAt(2, 0)
+		d = intAt(3, 1)
+		mV = at(4, rt.MrbFixnumValue(0))
+		y = intAt(5, 0)
 
 		ss = rt.MrbFixnum(ssV)
 		ns = 0
 	} else {
-		y = args.ItemDefInt(0, 0)
-		mV = args.ItemDef(1, rt.MrbFixnumValue(0))
-		d = args.ItemDefInt(2, 1)
-		hh = args.ItemDefInt(3, 0)
-		mm = args.ItemDefInt(4, 0)
-		ssV = args.ItemDef(5, rt.MrbFixnumValue(0))
-		msV = args.ItemDef(6, mrb.FloatValue(0))
+		y = intAt(0, 0)
+		mV = at(1, rt.MrbFixnumValue(0))
+		d = intAt(2, 1)
+		hh = intAt(3, 0)
+		mm = intAt(4, 0)
+		ssV = at(5, rt.MrbFixnumValue(0))
+		msV = at(6, rt.MrbFixnumValue(0))
 
-		if ssV.IsInteger() {
+		switch {
+		case ssV.IsInteger():
 			ss = rt.MrbFixnum(ssV)
+			// usec, which may carry a fraction of a microsecond
 			if msV.IsInteger() {
 				ns = msV.Int64() * 1000
-			} else if msV.IsFloat() {
-				ms := msV.Float64()
+			} else {
+				ms := 0.0
+				if msV.IsFloat() {
+					ms = msV.Float64()
+				} else if fl, err := mrb.Float(msV); err == nil {
+					ms = fl.Float64()
+				}
 				if math.IsNaN(ms) || math.IsInf(ms, 0) {
 					return time.Time{}, rt.EFloatDomainError("value out of range")
 				}
-				ns = int64(ms*1000) - int64(ms)*1000
-			} else if fl, err := mrb.Float(msV); err == nil {
-				ms := fl.Float64()
-				if math.IsNaN(ms) || math.IsInf(ms, 0) {
-					return time.Time{}, rt.EFloatDomainError("value out of range")
-				}
-				ns = int64(ms*1000) - int64(ms)*1000
+				ns = int64(ms * 1000)
 			}
-		} else if ssV.IsFloat() {
+		case ssV.IsFloat():
 			f := ssV.Float64()
 			if math.IsNaN(f) || math.IsInf(f, 0) {
 				return time.Time{}, rt.EFloatDomainError("value out of range")
 			}
-
-			ss = int(f)
-			ns = int64(f*1000*1000) - int64(f)*1000*1000
+			// the Float's exact fraction, truncated to nanoseconds (MRI)
+			whole := math.Floor(f)
+			ss = int(whole)
+			ns = int64((f - whole) * 1e9)
+		default:
+			// a Rational (the pg decoders pass sec + Rational(frac)) or
+			// another Numeric: exact, by #to_r
+			s, n, err := exactSeconds(mrb, ssV)
+			if err != nil {
+				return time.Time{}, err
+			}
+			ss, ns = s, n
 		}
 	}
 
@@ -257,7 +291,7 @@ func timeCreate(mrb *rt.MrbState, args rt.RArgs, loc *time.Location) (time.Time,
 }
 
 func timeNewUTC(mrb *rt.MrbState, self rt.Value) rt.Value {
-	t, err := timeCreate(mrb, mrb.GetArgs(), time.UTC)
+	t, err := timeCreate(mrb, argSlice(mrb.GetArgs()), time.UTC)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -266,7 +300,7 @@ func timeNewUTC(mrb *rt.MrbState, self rt.Value) rt.Value {
 }
 
 func timeNewLocal(mrb *rt.MrbState, self rt.Value) rt.Value {
-	t, err := timeCreate(mrb, mrb.GetArgs(), time.Local)
+	t, err := timeCreate(mrb, argSlice(mrb.GetArgs()), time.Local)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -274,8 +308,46 @@ func timeNewLocal(mrb *rt.MrbState, self rt.Value) rt.Value {
 	return timeValue(mrb, self, t)
 }
 
+// timeInit is Time.new(year, mon, day, hour, min, sec, zone, in: zone)
+// and Time.new("yyyy-mm-dd hh:mm:ss[.frac][ zone]", in: zone)
 func timeInit(mrb *rt.MrbState, self rt.Value) rt.Value {
-	t, err := timeCreate(mrb, mrb.GetArgs(), time.Local)
+	a := argSlice(mrb.GetArgs())
+	var zone rt.Value
+	hasZone := false
+	// the keyword Hash (pure passes it as the last argument)
+	if n := len(a); n > 0 && a[n-1].Type() == rt.MrbTTHash {
+		in, err := rt.Funcall(mrb, a[n-1], "[]", mrb.SymbolValue(mrb.Intern("in")))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		a = a[:n-1]
+		if !in.IsNil() {
+			zone, hasZone = in, true
+		}
+	}
+	if len(a) == 7 {
+		if !a[6].IsNil() {
+			zone, hasZone = a[6], true
+		}
+		a = a[:6]
+	}
+	loc := time.Local
+	if hasZone {
+		l, err := zoneLocation(mrb, zone)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		loc = l
+	}
+	if len(a) == 1 && a[0].IsString() {
+		t, err := parseTimeNew(a[0].String(), loc)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		setTime(mrb, self, t)
+		return self
+	}
+	t, err := timeCreate(mrb, a, loc)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

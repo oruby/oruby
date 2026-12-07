@@ -3,7 +3,9 @@
 package time
 
 import (
+	"strings"
 	"testing"
+	gotime "time"
 
 	_ "github.com/oruby/oruby/gem/date"
 	_ "github.com/oruby/oruby/gem/regexp"
@@ -169,4 +171,73 @@ func TestTimeSubclassPure(t *testing.T) {
 		t.Fatalf("MyTime#-: %v", err)
 	}
 	checkClass("MyTime#-", minus, timeCls)
+}
+
+// The civil forms the pg decoders and ActiveRecord use: Rational seconds,
+// a utc_offset argument, in: and Time.new(string). A Rails timestamp lost
+// its seconds and was read as local time before.
+func TestTimeCivilPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := mrb.Require("time"); err != nil {
+		t.Fatalf("require time: %v", err)
+	}
+	local := gotime.Date(2026, 12, 7, 14, 7, 51, 0, gotime.Local)
+	timeCls, _ := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("Time"))
+	call := func(name string, args ...pure.Value) pure.Value {
+		t.Helper()
+		v, err := mrb.Funcall(timeCls, name, args...)
+		if err != nil {
+			t.Fatalf("Time.%s: %v", name, err)
+		}
+		return v
+	}
+	str := func(v pure.Value, meth string) string {
+		t.Helper()
+		s, err := mrb.Funcall(v, meth)
+		if err != nil {
+			t.Fatalf("%s: %v", meth, err)
+		}
+		return s.String()
+	}
+	iso := func(v pure.Value) string {
+		t.Helper()
+		s, err := mrb.Funcall(v, "iso8601", pure.IntValue(6))
+		if err != nil {
+			t.Fatalf("iso8601: %v", err)
+		}
+		return s.String()
+	}
+	i := pure.IntValue
+	sec, err := mrb.Funcall(mrb.KernelModule().Value(), "Rational", i(51191234), i(1000000))
+	if err != nil {
+		t.Fatalf("Rational: %v", err)
+	}
+	inUTC := mrb.HashNew()
+	mrb.HashSet(inUTC, mrb.SymbolValue(mrb.Intern("in")), mrb.StrNew("UTC"))
+
+	for _, c := range []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"utc Rational sec", iso(call("utc", i(2026), i(12), i(7), i(14), i(7), sec)), "2026-12-07T14:07:51.191234Z"},
+		{"utc Float sec", iso(call("utc", i(2026), i(12), i(7), i(14), i(7), mrb.FloatValue(51.5))), "2026-12-07T14:07:51.500000Z"},
+		{"new Rational sec", iso(call("new", i(2026), i(12), i(7), i(14), i(7), sec)), local.Format("2006-01-02T15:04:05") + ".191234" + local.Format("-07:00")},
+		{"new +00:00", str(call("new", i(2026), i(12), i(7), i(14), i(7), i(51), mrb.StrNew("+00:00")), "inspect"), "2026-12-07 14:07:51 +0000"},
+		{"new UTC", str(call("new", i(2026), i(12), i(7), i(14), i(7), i(51), mrb.StrNew("UTC")), "inspect"), "2026-12-07 14:07:51 UTC"},
+		{"new -05:30", str(call("new", i(2026), i(12), i(7), i(14), i(7), i(51), mrb.StrNew("-05:30")), "inspect"), "2026-12-07 14:07:51 -0530"},
+		{"new offset Integer", str(call("new", i(2026), i(12), i(7), i(14), i(7), i(51), i(3600)), "inspect"), "2026-12-07 14:07:51 +0100"},
+		{"new string in: UTC", str(call("new", mrb.StrNew("2026-12-07 14:07:51.191234"), inUTC), "inspect"), "2026-12-07 14:07:51.191234 UTC"},
+		{"new string local", str(call("new", mrb.StrNew("2026-12-07 14:07:51.191234")), "inspect"), local.Format("2006-01-02 15:04:05") + ".191234 " + local.Format("-0700")},
+		{"new string zone", str(call("new", mrb.StrNew("2026-12-07T14:07:51+02:00")), "inspect"), "2026-12-07 14:07:51 +0200"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %q, want %q", c.name, c.got, c.want)
+		}
+	}
+
+	if _, err := mrb.Funcall(timeCls, "new", mrb.StrNew("2026-12-07")); err == nil || !strings.Contains(err.Error(), "no time information") {
+		t.Errorf(`Time.new("2026-12-07") error = %v, want no time information`, err)
+	}
 }

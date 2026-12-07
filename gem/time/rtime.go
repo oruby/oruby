@@ -3,6 +3,7 @@ package time
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/oruby/oruby/rt"
@@ -167,6 +168,22 @@ func timeInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 func timeToS(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return timeInspect(mrb, self)
+}
+
+// timeInspectSubsec is Time#inspect: to_s with the fraction of a second,
+// when there is one, as MRI ("2026-12-07 14:07:51.191234 UTC")
+func timeInspectSubsec(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	t := getTime(mrb, self)
+	ns := t.Nanosecond()
+	if ns == 0 {
+		return timeInspect(mrb, self)
+	}
+	frac := strings.TrimRight(fmt.Sprintf("%09d", ns), "0")
+	zone := "MST"
+	if t.Location() == time.Local {
+		zone = "-0700"
+	}
+	return mrb.StrNew(t.Format("2006-01-02 15:04:05") + "." + frac + " " + t.Format(zone))
 }
 
 func timeAsctime(mrb *rt.MrbState, self rt.Value) rt.Value {
