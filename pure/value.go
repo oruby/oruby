@@ -268,6 +268,17 @@ func (v Value) objBasic() *RBasic {
 	return stateObjs[sid][id]
 }
 
+func (mrb *MrbState) objBasic(v Value) *RBasic {
+	if uint16(v>>52) == mrb.stateID {
+		return mrb.objs[uint32(v>>8)]
+	}
+	return v.objBasic()
+}
+
+func (mrb *MrbState) obj(v Value) *RObject {
+	return (*RObject)(unsafe.Pointer(mrb.objBasic(v)))
+}
+
 // Ptr is the heap object, nil for immediates.
 func (v Value) Ptr() unsafe.Pointer {
 	if v == 0 || v&7 != 0 {

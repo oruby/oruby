@@ -323,7 +323,7 @@ func (mrb *MrbState) ClassOf(v Value) *RClass {
 		if v == 0 {
 			return mrb.nilClass
 		}
-		b := v.objBasic()
+		b := mrb.objBasic(v)
 		if b.c != nil {
 			return b.c
 		}

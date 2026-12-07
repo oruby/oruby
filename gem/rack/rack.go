@@ -791,12 +791,13 @@ type SharedWorkerFactory func(shared *rt.SharedRuntime) (*rt.MrbState, rt.Value,
 
 // PoolOptions configures a multi-MrbState Rack HTTP server.
 type PoolOptions struct {
-	Host       string
-	Port       int
-	Workers    int
-	PublicDir  string
-	HealthPath string
-	Shared     *rt.SharedRuntime
+	Host        string
+	Port        int
+	Workers     int
+	PublicDir   string
+	HealthPath  string
+	FastHandler FastHandler
+	Shared      *rt.SharedRuntime
 }
 
 type poolWorker struct {
@@ -880,6 +881,12 @@ func NewSharedPoolServer(opts PoolOptions, factory SharedWorkerFactory) (*PoolSe
 	return p, nil
 }
 
+// SetFastHandler updates the PoolServer's FastHandler. Must be configured
+// before Start or called safely by the caller.
+func (p *PoolServer) SetFastHandler(h FastHandler) {
+	p.opts.FastHandler = h
+}
+
 // Start begins serving HTTP requests in a background goroutine.
 func (p *PoolServer) Start() {
 	go func() {
@@ -942,6 +949,15 @@ func (p *PoolServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if serveStaticOrHealth(w, r, p.opts.HealthPath, p.opts.PublicDir) {
 		return
 	}
+	if p.opts.FastHandler != nil && p.opts.FastHandler(w, r) {
+		return
+	}
+	p.ServeRuby(w, r)
+}
+
+// ServeRuby dispatches r directly to a pooled Ruby worker without running
+// FastHandler or static/health shortcuts.
+func (p *PoolServer) ServeRuby(w http.ResponseWriter, r *http.Request) {
 	if p.stopped.Load() {
 		http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
 		return

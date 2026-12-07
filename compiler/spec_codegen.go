@@ -534,9 +534,6 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 				emitSpecSendKw(ins.Addr, int(a), recvExpr, mid, int(a)+1, argc, nk, hasBlock, isSelf)
 				break
 			}
-			if argc > 4 {
-				return "", 0, 0, false, false, false, nil
-			}
 			fbSite, hasFB := fbByPC[idx]
 			emitted := false
 			fallback := "return 0, false"
@@ -594,6 +591,8 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 			b.WriteString("\treturn mrb.TrueValue(), true\n")
 		case pure.OpRETFALSE:
 			b.WriteString("\treturn mrb.FalseValue(), true\n")
+		case pure.OpSTOP:
+			b.WriteString("\treturn mrb.NilValue(), true\n")
 		default:
 			return "", 0, 0, false, false, false, nil
 		}

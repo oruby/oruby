@@ -230,7 +230,10 @@ func objectIVs(v Value) *ivTable {
 
 // getIV reads name from self through cache ic.
 func (mrb *MrbState) getIV(ic *ivCache, self Value, name MrbSym) Value {
-	t := objectIVs(self)
+	if self == 0 || self&7 != 0 || Type((self>>3)&0x1f) != MrbTTObject {
+		return mrb.IVGet(self, name)
+	}
+	t := mrb.obj(self).iv
 	if t == nil {
 		return mrb.IVGet(self, name)
 	}
@@ -247,26 +250,30 @@ func (mrb *MrbState) getIV(ic *ivCache, self Value, name MrbSym) Value {
 
 // setIV writes name on self through cache ic.
 func (mrb *MrbState) setIV(ic *ivCache, self Value, name MrbSym, v Value) error {
-	t := objectIVs(self)
-	if t == nil || self.obj().frozen {
+	if self == 0 || self&7 != 0 || Type((self>>3)&0x1f) != MrbTTObject {
+		return mrb.IVSet(self, name, v)
+	}
+	o := mrb.obj(self)
+	t := o.iv
+	if t == nil || o.frozen {
 		return mrb.IVSet(self, name, v)
 	}
 	if t.shape == ic.shape && t.shape != nil {
 		t.vals[ic.idx] = v
-		mrb.wb(&self.obj().RBasic, v)
+		mrb.wb(&o.RBasic, v)
 		return nil
 	}
 	if t.shape == ic.from && ic.to != nil {
 		t.vals = append(t.vals, v)
 		t.shape = ic.to
-		mrb.wb(&self.obj().RBasic, v)
-		if o := self.obj(); len(t.vals) > int(o.c.ivHint) {
+		mrb.wb(&o.RBasic, v)
+		if len(t.vals) > int(o.c.ivHint) {
 			o.c.ivHint = uint16(len(t.vals))
 		}
 		return nil
 	}
 	before := t.shape
-	mrb.ivSetBasic(&self.obj().RBasic, name, v)
+	mrb.ivSetBasic(&o.RBasic, name, v)
 	if after := t.shape; after == before {
 		ic.shape, ic.idx = after, int32(after.slot(name))
 	} else {
