@@ -187,6 +187,9 @@ func specInvokeCached(mrb *MrbState, recv Value, mid MrbSym, m Method, owner *RC
 // If the target is an attr_reader/writer, frameless Go method, or SnapshotSpec,
 // it inlines directly in Go without pushing a Ruby frame.
 func SpecSend(mrb *MrbState, recv Value, mid MrbSym, args []Value, allowPrivate bool, cc *SpecCallCache) (Value, bool) {
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
 	if recv.Type() == MrbTTProc && mid == mrb.Intern("call") {
 		return SpecYield(mrb, recv.proc(), args)
 	}

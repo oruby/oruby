@@ -311,6 +311,9 @@ func (mrb *MrbState) aotStackError() error {
 
 // aotDispatch calls method m (found in owner) on recv.
 func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *RClass, args []Value, blk Value, fcall, kw bool) (Value, error) {
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
 	if !blk.IsNil() && blk.Type() != MrbTTProc {
 		v, err := mrb.toProc(blk)
 		if err != nil {

@@ -383,6 +383,9 @@ func invokeAttrWriter(mrb *MrbState, cc *callCache, a int, recv Value) int {
 // matches the receiver (hit), from the dispatch loop. Kept out of vmExec:
 // code added to the loop's hot cases costs every program a few percent.
 func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, bool) {
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
 	recv := regs[ra]
 	cls := mrb.ClassOf(recv)
 	if site.cls != cls || site.serial != cls.serial {

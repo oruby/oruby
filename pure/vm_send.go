@@ -47,6 +47,9 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 }
 
 func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBlock bool, superFrom *RClass, site *callCache) int {
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
 	c := mrb.c
 	ci := c.cis[c.ci]
 	regs := c.stack[ci.base:]

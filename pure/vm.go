@@ -60,6 +60,9 @@ const (
 // (cinfoDirect/cinfoSkip frame) or the root, or an exception escapes. The
 // result is the returned value; an escaping exception stays in mrb.exc.
 func (mrb *MrbState) vmExec() (result Value) {
+	if rbProfEnabled {
+		rbProfRegister(mrb)
+	}
 	startRaise := false
 	for {
 		var panicked bool

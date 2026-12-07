@@ -20,7 +20,7 @@ rack = root / "gem/rack/rack.go"
 source = rack.read_text()
 old_import = '"github.com/oruby/oruby/rt"'
 new_import = old_import + '\n pureprofile "github.com/oruby/oruby/pure"'
-signature = 'func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, r *http.Request, body []byte, timing *DispatchTimings) rackResponse {'
+signature = 'func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, w http.ResponseWriter, r *http.Request, body []byte, timing *DispatchTimings) rackResponse {'
 replacement = '''var ibisProfiledOnce bool
 ''' + signature + '''
  if !ibisProfiledOnce && r.Header.Get("X-Ibis-Profile") == "1" {
