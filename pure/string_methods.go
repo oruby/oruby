@@ -511,6 +511,65 @@ func (mrb *MrbState) initString() {
 	}, ArgsNone())
 	aref := func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
+		if StrBinary(self) {
+			b := self.str().b
+			newBin := func(slice []byte) Value {
+				v := mrb.StrNewBytes(slice)
+				v.basic().flags |= strFlagBinary
+				return v
+			}
+			if len(a) == 1 && a[0].Type() == MrbTTRange {
+				rng := a[0].rng()
+				beg := int(rng.beg.Int())
+				if beg < 0 {
+					beg += len(b)
+				}
+				if beg < 0 || beg > len(b) {
+					return nilValue
+				}
+				if rng.end.IsNil() {
+					return newBin(b[beg:])
+				}
+				end := int(rng.end.Int())
+				if end < 0 {
+					end += len(b)
+				}
+				if !rng.excl {
+					end++
+				}
+				if end < beg {
+					return newBin(nil)
+				}
+				if end > len(b) {
+					end = len(b)
+				}
+				return newBin(b[beg:end])
+			}
+			if len(a) == 1 && a[0].Type() == MrbTTString {
+				if bytes.Contains(b, a[0].str().b) {
+					return newBin(a[0].str().b)
+				}
+				return nilValue
+			}
+			if len(a) == 0 || !a[0].IsInt() {
+				return nilValue
+			}
+			i := int(a[0].Int())
+			if i < 0 {
+				i += len(b)
+			}
+			n := 1
+			if len(a) > 1 {
+				n = int(a[1].Int())
+			}
+			if i < 0 || i > len(b) || n < 0 || (len(a) == 1 && i == len(b)) {
+				return nilValue
+			}
+			if i+n > len(b) {
+				n = len(b) - i
+			}
+			return newBin(b[i : i+n])
+		}
 		r := []rune(self.String())
 		if len(a) == 1 && a[0].Type() == MrbTTRange {
 			rng := a[0].rng()

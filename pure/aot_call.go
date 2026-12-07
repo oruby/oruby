@@ -524,7 +524,20 @@ func (mrb *MrbState) AotYield(blk Value, args []Value) (Value, error) {
 			return nilValue, mrb.aotStackError()
 		}
 		st.depth++
+		strict := p.strict() && p.flags&procScope == 0
+		if strict {
+			st.directStrict = append(st.directStrict, aotStrictFrame{p: p, ci: mrb.c.ci})
+		}
 		res, err := bd.fn(mrb, bd.self, args, nilValue, bd.cx, bd.env)
+		if strict {
+			st.directStrict = st.directStrict[:len(st.directStrict)-1]
+			if err != nil {
+				if v, ok := mrb.aotCatchUnwind(st.returnClass, unsafe.Pointer(p), 0); ok {
+					st.depth--
+					return v, nil
+				}
+			}
+		}
 		st.depth--
 		return res, err
 	}
@@ -615,6 +628,11 @@ func (bd *aotBlock) call(mrb *MrbState, self Value) Value {
 	}
 	res, err := bd.fn(mrb, self, args, blk, cx, bd.env)
 	if err != nil {
+		if p := ci.proc; p != nil && p.strict() && p.flags&procScope == 0 {
+			if v, ok := mrb.aotCatchUnwind(mrb.aot.returnClass, unsafe.Pointer(p), 0); ok {
+				return v
+			}
+		}
 		return mrb.AotRaiseValue(err)
 	}
 	return res

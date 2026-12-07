@@ -198,6 +198,12 @@ type aotState struct {
 	argBuf                  []Value
 	keywordPairs            [2 * (callMaxArgs - 1)]Value
 	keywordPairCount        int
+	directStrict            []aotStrictFrame
+}
+
+type aotStrictFrame struct {
+	p  *RProc
+	ci int
 }
 
 // aotMaxDepth bounds nested direct Go calls between compiled methods; deeper
@@ -411,10 +417,29 @@ func (mrb *MrbState) AotCatchBreak(env *AotEnv, idx int) (Value, bool) {
 // AotReturn raises a non-local return to method frame home.
 func (mrb *MrbState) AotReturn(val Value, home *AotEnv) error {
 	mrb.AotInit()
+	st := mrb.aot
+	if n := len(st.directStrict); n > 0 {
+		sf := st.directStrict[n-1]
+		if mrb.c.ci == sf.ci {
+			return mrb.aotUnwind(st.returnClass, val, unsafe.Pointer(sf.p), 0)
+		}
+	}
+	for i := mrb.c.ci; i >= 0; i-- {
+		p := mrb.c.cis[i].proc
+		if p == nil {
+			continue
+		}
+		if p.strict() && p.aot != nil && p.flags&procScope == 0 {
+			return mrb.aotUnwind(st.returnClass, val, unsafe.Pointer(p), 0)
+		}
+		if p.flags&procScope != 0 {
+			break
+		}
+	}
 	if home == nil || home.Done || home.Root != unsafe.Pointer(mrb.c) {
 		return mrb.AotSetExc(mrb.newExc(mrb.localJumpError, "unexpected return"))
 	}
-	return mrb.aotUnwind(mrb.aot.returnClass, val, unsafe.Pointer(home), 0)
+	return mrb.aotUnwind(st.returnClass, val, unsafe.Pointer(home), 0)
 }
 
 // AotCatchReturn takes a pending return to frame home.
