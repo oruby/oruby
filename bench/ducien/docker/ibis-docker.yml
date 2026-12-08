@@ -1,0 +1,9 @@
+entrypoint: ibis_docker.rb
+embed_public: false
+include: [app, config, db, lib, Gemfile, Gemfile.lock, config.ru, ibis_docker.rb]
+gems:
+  groups: [default, production]
+extensions:
+  mode: auto
+filters:
+  exclude: ['config/certs/**', 'config/**/*.key', 'app/assets/stylesheets/fonts/**', 'app/javascript/entrypoints/fonts/**', '**/*.map']
