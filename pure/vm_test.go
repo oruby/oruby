@@ -1841,6 +1841,80 @@ r << s.mr(*[1])
 p r
 `, `[[1, 2], [3, 4], [5, 2], [1], [], [1, 2, 3], "wrong number of arguments (given 2, expected 1)", "wrong number of arguments (given 0, expected 1)", [:x], [], [1, 2, 3], 20, [:zz, [1, 2]], [8, 9], [1], [1, 2, 3, 1], false, :redefined]
 `},
+	// a frame revisits one block literal after the callee kept the block
+	// it was given (&b, a proc or lambda that yields, Hash.new(&b)): the
+	// kept block is not the one the next visit reuses (makeProc's lazyP)
+	{"lazy-block-reuse-after-retain", `
+$kept = []
+def keep_amp(&b) = $kept << b
+def keep_proc = $kept << proc { |v| yield(v) }
+def keep_yielder = $kept << lambda { |v| yield(v) }
+def keep_hash(&b) = $kept << Hash.new(&b)
+def keep_some(i, &b) = (i.odd? ? $kept << b : b.call(i))
+def run(tag)
+  i = 0
+  while i < 3
+    case tag
+    when :amp then keep_amp { |v| [tag, i, v] }
+    when :proc then keep_proc { |v| [tag, i, v] }
+    when :yielder then keep_yielder { |v| [tag, i, v] }
+    when :hash then keep_hash { |h, k| [tag, i, k] }
+    when :some then keep_some(i) { |v| [tag, i, v] }
+    end
+    i += 1
+  end
+end
+r = []
+%i[amp proc yielder some].each do |tag|
+  $kept = []
+  run(tag)
+  r << [tag, $kept.size, $kept.map(&:object_id).uniq.size, $kept.map { |b| b.call(:x) }]
+end
+$kept = []
+run(:hash)
+r << [:hash, $kept.size, $kept.map { |h| h[:k] }, $kept.map { |h| h.default_proc.object_id }.uniq.size]
+$kept = []
+run(:amp)
+$kept[0].instance_variable_set(:@tag, 1)
+run(:amp)
+r << $kept.map { |b| b.instance_variable_get(:@tag) }
+p r
+`, `[[:amp, 3, 3, [[:amp, 3, :x], [:amp, 3, :x], [:amp, 3, :x]]], [:proc, 3, 3, [[:proc, 3, :x], [:proc, 3, :x], [:proc, 3, :x]]], [:yielder, 3, 3, [[:yielder, 3, :x], [:yielder, 3, :x], [:yielder, 3, :x]]], [:some, 1, 1, [[:some, 3, :x]]], [:hash, 3, [[:hash, 3, :k], [:hash, 3, :k], [:hash, 3, :k]], 3], [1, nil, nil, nil, nil, nil]]
+`},
+	// a call site warmed before `using` takes the refinement after it,
+	// whatever fast path it cached (inline Go, inline bytecode, block send);
+	// defined?(@x) is not a call, so refining the helper changes nothing
+	{"refinement-after-warm-site", `
+class RW
+  def go = :base
+  def blk = yield
+end
+class Object
+  def nap = :base
+end
+module RWRef
+  refine Kernel do
+    def __defined_ivar?(_) = :refined
+  end
+  refine RW do
+    def go = :refined
+    def blk = [:refined, yield]
+  end
+  refine Object do
+    def nap = :refined
+  end
+end
+o = RW.new
+r = []
+i = 0
+while i < 4
+  using RWRef if i == 2
+  r << [defined?(@x), o.go, o.blk { 1 }, nil.nap]
+  i += 1
+end
+p r
+`, `[[nil, :base, 1, :base], [nil, :base, 1, :base], [nil, :refined, [:refined, 1], :refined], [nil, :refined, [:refined, 1], :refined]]
+`},
 	// defined?(@x) answers in place (opDefinedIvar), one frozen String
 	{"defined-ivar-inline", `
 class D

@@ -21,7 +21,7 @@ type invoker func(mrb *MrbState, cc *callCache, a int, recv Value) int
 
 // pickInvoker chooses the fast path for a site that just resolved m, or nil
 // to keep the generic path. argc is the instruction's argument count field.
-func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) {
+func (mrb *MrbState) pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) {
 	if !m.Defined() {
 		return nil, false
 	}
@@ -38,7 +38,7 @@ func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) 
 	if withBlock {
 		switch {
 		case m.Proc != nil && m.Proc.irep != nil:
-			return invokeIrepBlock, enterSkippable(m.Proc, argc)
+			return invokeIrepBlock, mrb.enterSkippable(m.Proc, argc)
 		case m.Func != nil:
 			if !aspecFits(m.Aspec, argc) {
 				return nil, false
@@ -55,7 +55,7 @@ func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) 
 	case m.special == methodAttrWriter && argc == 1:
 		return invokeAttrWriter, false
 	case m.Proc != nil && m.Proc.irep != nil:
-		return invokeIrep, enterSkippable(m.Proc, argc)
+		return invokeIrep, mrb.enterSkippable(m.Proc, argc)
 	case m.Func != nil:
 		if !aspecFits(m.Aspec, argc) {
 			return nil, false // the generic path raises the ArgumentError
@@ -124,13 +124,15 @@ func invokeIrepKw(mrb *MrbState, cc *callCache, a int, recv Value) int {
 // enterSkippable reports whether the method's OP_ENTER would only check
 // that argc required arguments came and clear the other locals (the fast
 // path of vm_op_enter), so the invoker can do that and start after it.
-func enterSkippable(p *RProc, argc int) bool {
+func (mrb *MrbState) enterSkippable(p *RProc, argc int) bool {
 	ir := p.irep
 	if !p.strict() || len(ir.Iseq) < 4 || Opcode(ir.Iseq[0]) != OpENTER {
 		return false
 	}
 	a := MrbAspec(uint32(ir.Iseq[1])<<16 | uint32(ir.Iseq[2])<<8 | uint32(ir.Iseq[3]))
-	return a&^0x7c0001 == 0 && a.req() == argc
+	// an &blk parameter the method can keep is escaped by the ENTER
+	// (vmEnter): only a method that just hands its block on may skip it
+	return a&^0x7c0001 == 0 && a.req() == argc && (a&1 == 0 || mrb.blockParamSafe(ir))
 }
 
 // pushFrame pushes a frame for a call from bytecode with argc positional
@@ -362,7 +364,7 @@ func invokeNew(mrb *MrbState, cc0 *callCache, a int, recv Value) int {
 		cc.initKind, cc.initSkip = 0, false
 		switch {
 		case m.Proc != nil && m.Proc.irep != nil:
-			cc.initKind, cc.initSkip = 1, enterSkippable(m.Proc, argc)
+			cc.initKind, cc.initSkip = 1, mrb.enterSkippable(m.Proc, argc)
 		case m.Func != nil && aspecFits(m.Aspec, argc):
 			cc.initKind = 2
 		}

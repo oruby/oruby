@@ -453,9 +453,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					kind = sendSelf
 				}
 				site := &fs.cd.sites[in.x]
+				// The fast paths below hold what the site cached without a
+				// refinement scope; a `using` later in this frame, or a
+				// refined block, must look the method up again (vmSend).
+				unrefined := fs.ci.using == nil && fs.ci.proc.refinements == nil
 				// a cached Go method that runs frameless: call it here
 				// (invokeGo without the status trip)
-				if site.inlineGo {
+				if site.inlineGo && unrefined {
 					if res, hit := mrb.callGoSite(site, fs.regs, ra); hit {
 						if callProfEnabled {
 							mrb.callProfCount(site.cls, site.mid)
@@ -472,11 +476,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				// a cached bytecode method: push its frame and continue in it
 				// here (invokeIrep without the call and the status trip)
-				if site.inlineIrep && fs.c.ci+1 < len(fs.c.cis) {
+				if site.inlineIrep && unrefined && fs.c.ci+1 < len(fs.c.cis) {
 					cls := mrb.classOfFast(fs.regs[ra])
 					if site.cls == cls && site.serial == cls.serial {
 						if callProfEnabled {
 							mrb.callProfCount(cls, site.mid)
+						}
+						if rbProfEnabled {
+							rbProfPoll(mrb)
 						}
 						argc := int(site.argc)
 						fs.regs[ra+argc+1] = nilValue // no block
@@ -532,6 +539,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					if site.cls == cls && site.serial == cls.serial && (bv == nilValue || bv.Type() == MrbTTProc) {
 						if callProfEnabled {
 							mrb.callProfCount(cls, site.mid)
+						}
+						if rbProfEnabled {
+							rbProfPoll(mrb)
 						}
 						var blk *RProc
 						if bv != nilValue {

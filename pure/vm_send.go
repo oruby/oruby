@@ -22,6 +22,12 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 		c := mrb.c
 		mrb.callProfCount(mrb.ClassOf(c.stack[c.cis[c.ci].base+a]), mid)
 	}
+	if rbProfEnabled {
+		// before the cached paths, which return without vmSendFrom: every
+		// send, cached or not, can take the sample (inline sends in the
+		// VM loop poll where they push their frame)
+		rbProfPoll(mrb)
+	}
 	if site.picked && len(mrb.c.CI().refinementScope()) == 0 {
 		c := mrb.c
 		recv := c.stack[c.cis[c.ci].base+a]
@@ -167,7 +173,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			site.inlineIrep = false
 			site.inlineGo = false
 		} else {
-			site.invoke, site.skipEnter = pickInvoker(kind, origCC, withBlock, m)
+			site.invoke, site.skipEnter = mrb.pickInvoker(kind, origCC, withBlock, m)
 			site.argc = uint8(origCC)
 			// with a block that is invokeIrepBlock, which SENDB does inline
 			site.inlineIrep = site.invoke != nil && origCC < callMaxArgs && m.Proc != nil && m.Proc.irep != nil
