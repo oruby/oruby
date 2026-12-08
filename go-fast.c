@@ -295,6 +295,394 @@ static mrb_bool p_enum_blk0(mrb_state *mrb, mrb_value self, mrb_int argc, const 
   return argc == 0 && mrb_proc_p(blk) && root_fiber(mrb) && ary_plain_each(mrb, self);
 }
 
+/* ---- Enumerable over a plain Array, Hash or Integer Range ----
+   core_ext's Enumerable methods (39_enum_range.rb, 04_enumerable.rb, mruby's
+   enum.rb) are Ruby loops over #each; core_ext's Hash#each (07_hash.rb) and
+   Range#each (17_range.rb) are Ruby too. For a receiver whose #each is one of
+   our C ones, an eiter walks what that #each would yield, in the same order
+   and as it does: an Array's elements (its length read again each step), a
+   Hash's [key, value] pairs (of the keys it had at the start, skipping the
+   ones deleted since, the value read when reached), a Range's Integers. */
+enum { EK_NONE, EK_ARY, EK_HASH, EK_RANGE };
+static mrb_func_t hash_each_fn, range_each_fn; /* ours, once installed */
+
+static mrb_bool each_is(mrb_state *mrb, mrb_value self, mrb_func_t fn) {
+  if (!fn) return FALSE;
+  struct RClass *c = mrb_class(mrb, self);
+  mrb_method_t m = mrb_method_search_vm(mrb, &c, MRB_SYM(each));
+  return !MRB_METHOD_UNDEF_P(m) && MRB_METHOD_FUNC_P(m) && MRB_METHOD_FUNC(m) == fn;
+}
+static mrb_bool int_range(mrb_value self) {
+  if (!mrb_range_p(self)) return FALSE;
+  struct RRange *r = mrb_range_raw_ptr(self);
+  return RANGE_INITIALIZED_P(r) && mrb_fixnum_p(RANGE_BEG(r)) && mrb_fixnum_p(RANGE_END(r));
+}
+static int enum_kind(mrb_state *mrb, mrb_value self) {
+  if (mrb_array_p(self)) return ary_plain_each(mrb, self) ? EK_ARY : EK_NONE;
+  if (mrb_hash_p(self)) return each_is(mrb, self, hash_each_fn) ? EK_HASH : EK_NONE;
+  if (int_range(self)) return each_is(mrb, self, range_each_fn) ? EK_RANGE : EK_NONE;
+  return EK_NONE;
+}
+
+typedef struct {
+  int kind;
+  mrb_bool done, has_val;
+  mrb_bool pair2; /* a Hash's pair goes to the block as two values */
+  mrb_value src, keys;
+  mrb_value k, v, val; /* a Hash's key and value; the element */
+  mrb_int i, cur, last;
+} eiter;
+
+/* a block that takes a yielded [key, value] as it takes key, value: a proc
+   (not a lambda) of 2 or more required parameters and no keywords */
+static mrb_bool blk_pair2(mrb_value blk) {
+  if (!mrb_proc_p(blk)) return FALSE;
+  const struct RProc *p = mrb_proc_ptr(blk);
+  if (MRB_PROC_CFUNC_P(p) || MRB_PROC_STRICT_P(p)) return FALSE;
+  const mrb_irep *irep = p->body.irep;
+  if (!irep || irep->ilen < 4 || irep->iseq[0] != OP_ENTER) return FALSE;
+  mrb_aspec a = (mrb_aspec)PEEK_W(irep->iseq + 1);
+  return MRB_ASPEC_REQ(a) >= 2 && MRB_ASPEC_KEY(a) == 0 && !MRB_ASPEC_KDICT(a);
+}
+
+/* before the caller's arena save: a Hash's keys stay protected */
+static void eiter_init(mrb_state *mrb, eiter *it, mrb_value self, int kind) {
+  it->kind = kind;
+  it->src = self;
+  it->keys = mrb_nil_value();
+  it->i = 0;
+  it->done = FALSE;
+  it->has_val = FALSE;
+  it->pair2 = FALSE;
+  it->k = it->v = it->val = mrb_nil_value();
+  if (kind == EK_HASH) it->keys = mrb_hash_keys(mrb, self);
+  if (kind == EK_RANGE) {
+    struct RRange *r = mrb_range_raw_ptr(self);
+    it->cur = mrb_integer(RANGE_BEG(r));
+    it->last = mrb_integer(RANGE_END(r));
+    if (RANGE_EXCL(r)) {
+      if (it->last == MRB_INT_MIN) it->done = TRUE;
+      else it->last--;
+    }
+    if (it->cur > it->last) it->done = TRUE;
+  }
+}
+/* the next element; a Hash's pair is made when asked for (eiter_val) */
+static mrb_bool eiter_step(mrb_state *mrb, eiter *it) {
+  switch (it->kind) {
+  case EK_ARY:
+    if (it->i >= RARRAY_LEN(it->src)) return FALSE;
+    it->val = RARRAY_PTR(it->src)[it->i++];
+    it->has_val = TRUE;
+    return TRUE;
+  case EK_HASH:
+    while (it->i < RARRAY_LEN(it->keys)) {
+      mrb_value k = RARRAY_PTR(it->keys)[it->i++];
+      mrb_value v = mrb_hash_fetch(mrb, it->src, k, mrb_undef_value());
+      if (!mrb_undef_p(v)) {
+        it->k = k;
+        it->v = v;
+        it->has_val = FALSE;
+        /* the block may delete it: the pair can still be made after */
+        if (!mrb_immediate_p(v)) mrb_gc_protect(mrb, v);
+        return TRUE;
+      }
+    }
+    return FALSE;
+  case EK_RANGE:
+    if (it->done) return FALSE;
+    it->val = mrb_fixnum_value(it->cur);
+    it->has_val = TRUE;
+    if (it->cur == it->last) it->done = TRUE;
+    else it->cur++;
+    return TRUE;
+  }
+  return FALSE;
+}
+static mrb_value eiter_val(mrb_state *mrb, eiter *it) {
+  if (!it->has_val) {
+    it->val = mrb_assoc_new(mrb, it->k, it->v);
+    it->has_val = TRUE;
+  }
+  return it->val;
+}
+static mrb_bool eiter_next(mrb_state *mrb, eiter *it, mrb_value *out) {
+  if (!eiter_step(mrb, it)) return FALSE;
+  *out = eiter_val(mrb, it);
+  return TRUE;
+}
+/* yield the element, as #each yields it */
+static mrb_value eiter_yield(mrb_state *mrb, eiter *it, mrb_value blk, mrb_sym sym) {
+  if (it->pair2 && !it->has_val) {
+    mrb_value kv[2] = {it->k, it->v};
+    return mrb_yield_argv(mrb, blk, 2, kv);
+  }
+  return yield1(mrb, blk, sym, eiter_val(mrb, it));
+}
+static inline void protect2(mrb_state *mrb, int ai, mrb_value a, mrb_value b) {
+  mrb_gc_arena_restore(mrb, ai);
+  if (!mrb_immediate_p(a)) mrb_gc_protect(mrb, a);
+  if (!mrb_immediate_p(b)) mrb_gc_protect(mrb, b);
+}
+
+/* predicates: a plain receiver, on the root fiber, and ... */
+static mrb_bool p_e_blk(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 0 && mrb_proc_p(blk) && root_fiber(mrb) && enum_kind(mrb, self) != EK_NONE;
+}
+/* (#map calls the block as a proc, by its arity: a lambda goes to Ruby) */
+static mrb_bool p_e_map(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return p_blk0_proc(mrb, self, argc, argv, blk) && enum_kind(mrb, self) != EK_NONE;
+}
+/* (any?/all?/none? without a pattern, with or without a block) */
+static mrb_bool p_e_quant(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 0 && (mrb_nil_p(blk) || (mrb_proc_p(blk) && root_fiber(mrb))) && enum_kind(mrb, self) != EK_NONE;
+}
+static mrb_bool p_e_obj(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 1 && mrb_proc_p(blk) && root_fiber(mrb) && enum_kind(mrb, self) != EK_NONE;
+}
+/* (each_slice/each_cons of an Integer size: another is converted, or raises, in Ruby) */
+static mrb_bool p_e_n(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 1 && mrb_fixnum_p(argv[0]) && mrb_integer(argv[0]) > 0 && mrb_proc_p(blk) && root_fiber(mrb) &&
+         enum_kind(mrb, self) != EK_NONE;
+}
+static mrb_bool p_hash_each(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 0 && mrb_proc_p(blk) && root_fiber(mrb) && mrb_hash_p(self);
+}
+static mrb_bool p_range_each(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 0 && mrb_proc_p(blk) && root_fiber(mrb) && int_range(self);
+}
+
+static mrb_value e_each(mrb_state *mrb, mrb_value self, int kind) {
+  mrb_value blk = cur_blk(mrb);
+  mrb_sym sym = blk_sym(blk);
+  eiter it;
+  eiter_init(mrb, &it, self, kind);
+  it.pair2 = blk_pair2(blk);
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_step(mrb, &it)) {
+    eiter_yield(mrb, &it, blk, sym);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return self;
+}
+static mrb_value d_hash_each(mrb_state *mrb, mrb_value self) { return e_each(mrb, self, EK_HASH); }
+static mrb_value d_range_each(mrb_state *mrb, mrb_value self) { return e_each(mrb, self, EK_RANGE); }
+
+static mrb_value d_e_map(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb);
+  mrb_sym sym = blk_sym(blk);
+  mrb_value out = mrb_ary_new(mrb);
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  it.pair2 = blk_pair2(blk);
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_step(mrb, &it)) {
+    mrb_ary_push(mrb, out, eiter_yield(mrb, &it, blk, sym));
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return out;
+}
+
+/* select/reject (0, 1) and partition (2) */
+static mrb_value e_filter(mrb_state *mrb, mrb_value self, int mode) {
+  mrb_value blk = cur_blk(mrb), e;
+  mrb_sym sym = blk_sym(blk);
+  mrb_value t = mrb_ary_new(mrb), f = mode == 2 ? mrb_ary_new(mrb) : mrb_nil_value();
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  it.pair2 = blk_pair2(blk);
+  while (eiter_step(mrb, &it)) {
+    mrb_bool ok = mrb_test(eiter_yield(mrb, &it, blk, sym));
+    e = eiter_val(mrb, &it);
+    if (mode == 2) mrb_ary_push(mrb, ok ? t : f, e);
+    else if (ok == (mode == 0)) mrb_ary_push(mrb, t, e);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  if (mode == 2) return mrb_assoc_new(mrb, t, f);
+  return t;
+}
+static mrb_value d_e_select(mrb_state *mrb, mrb_value self) { return e_filter(mrb, self, 0); }
+static mrb_value d_e_reject(mrb_state *mrb, mrb_value self) { return e_filter(mrb, self, 1); }
+static mrb_value d_e_partition(mrb_state *mrb, mrb_value self) { return e_filter(mrb, self, 2); }
+
+static mrb_value d_e_find(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb);
+  mrb_sym sym = blk_sym(blk);
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  it.pair2 = blk_pair2(blk);
+  while (eiter_step(mrb, &it)) {
+    if (mrb_test(eiter_yield(mrb, &it, blk, sym))) return eiter_val(mrb, &it);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return mrb_nil_value();
+}
+
+/* any? (0), all? (1), none? (2) */
+static mrb_value e_quant(mrb_state *mrb, mrb_value self, int mode) {
+  mrb_value blk = cur_blk(mrb);
+  mrb_bool has_blk = mrb_proc_p(blk);
+  mrb_sym sym = has_blk ? blk_sym(blk) : 0;
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  it.pair2 = blk_pair2(blk);
+  while (eiter_step(mrb, &it)) {
+    /* (a Hash's pair is true) */
+    mrb_bool t = has_blk ? mrb_test(eiter_yield(mrb, &it, blk, sym)) : (it.kind == EK_HASH || mrb_test(it.val));
+    if (mode == 0 && t) return mrb_true_value();
+    if (mode == 1 && !t) return mrb_false_value();
+    if (mode == 2 && t) return mrb_false_value();
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return mrb_bool_value(mode != 0);
+}
+static mrb_value d_e_any(mrb_state *mrb, mrb_value self) { return e_quant(mrb, self, 0); }
+static mrb_value d_e_all(mrb_state *mrb, mrb_value self) { return e_quant(mrb, self, 1); }
+static mrb_value d_e_none(mrb_state *mrb, mrb_value self) { return e_quant(mrb, self, 2); }
+
+static mrb_value d_e_each_with_index(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb), e;
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; eiter_next(mrb, &it, &e); i++) {
+    mrb_value v[2] = {e, mrb_fixnum_value(i)};
+    mrb_yield_argv(mrb, blk, 2, v);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return self;
+}
+static mrb_value d_e_each_with_object(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb), e;
+  mrb_value memo = mrb_get_argv(mrb)[0];
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_next(mrb, &it, &e)) {
+    mrb_value v[2] = {e, memo};
+    mrb_yield_argv(mrb, blk, 2, v);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return memo;
+}
+
+static mrb_value d_e_group_by(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb), e;
+  mrb_sym sym = blk_sym(blk);
+  mrb_value h = mrb_hash_new(mrb);
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_next(mrb, &it, &e)) {
+    mrb_value k = yield1(mrb, blk, sym, e);
+    mrb_value g = mrb_hash_fetch(mrb, h, k, mrb_undef_value());
+    if (mrb_undef_p(g)) {
+      g = mrb_ary_new(mrb);
+      mrb_hash_set(mrb, h, k, g);
+    }
+    mrb_ary_push(mrb, g, e);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return h;
+}
+
+/* min_by (-1) / max_by (1): the first element of the least/greatest key */
+static mrb_value e_by(mrb_state *mrb, mrb_value self, int dir) {
+  mrb_value blk = cur_blk(mrb), e;
+  mrb_sym sym = blk_sym(blk);
+  mrb_value best = mrb_nil_value(), best_k = mrb_nil_value();
+  mrb_bool found = FALSE;
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_next(mrb, &it, &e)) {
+    mrb_value k = yield1(mrb, blk, sym, e);
+    if (!found) {
+      best = e;
+      best_k = k;
+      found = TRUE;
+    }
+    else {
+      mrb_value c = mrb_funcall_argv(mrb, k, MRB_OPSYM(cmp), 1, &best_k);
+      if (mrb_nil_p(c)) {
+        mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %C with %C failed", mrb_obj_class(mrb, k),
+                   mrb_obj_class(mrb, best_k));
+      }
+      mrb_bool better;
+      if (mrb_integer_p(c)) better = dir < 0 ? mrb_integer(c) < 0 : mrb_integer(c) > 0;
+      else {
+        mrb_value zero = mrb_fixnum_value(0);
+        better = mrb_test(mrb_funcall_argv(mrb, c, dir < 0 ? MRB_OPSYM(lt) : MRB_OPSYM(gt), 1, &zero));
+      }
+      if (better) {
+        best = e;
+        best_k = k;
+      }
+    }
+    protect2(mrb, ai, best, best_k);
+  }
+  return best;
+}
+static mrb_value d_e_min_by(mrb_state *mrb, mrb_value self) { return e_by(mrb, self, -1); }
+static mrb_value d_e_max_by(mrb_state *mrb, mrb_value self) { return e_by(mrb, self, 1); }
+
+/* each_slice(n): n at a time, a new Array each; the rest last */
+static mrb_value d_e_each_slice(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb), e;
+  mrb_sym sym = blk_sym(blk);
+  mrb_int n = mrb_integer(mrb_get_argv(mrb)[0]);
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  mrb_value buf = mrb_ary_new(mrb);
+  while (eiter_next(mrb, &it, &e)) {
+    mrb_ary_push(mrb, buf, e);
+    if (RARRAY_LEN(buf) == n) {
+      yield1(mrb, blk, sym, buf);
+      mrb_gc_arena_restore(mrb, ai);
+      buf = mrb_ary_new(mrb);
+    }
+  }
+  if (RARRAY_LEN(buf) > 0) yield1(mrb, blk, sym, buf);
+  return self;
+}
+/* each_cons(n) of Enumerable: a copy of the last n each step */
+static mrb_value d_e_each_cons(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb), e;
+  mrb_sym sym = blk_sym(blk);
+  mrb_int n = mrb_integer(mrb_get_argv(mrb)[0]);
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  mrb_value buf = mrb_ary_new(mrb);
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_next(mrb, &it, &e)) {
+    mrb_ary_push(mrb, buf, e);
+    if (RARRAY_LEN(buf) > n) mrb_ary_shift(mrb, buf);
+    if (RARRAY_LEN(buf) == n) yield1(mrb, blk, sym, mrb_ary_new_from_values(mrb, n, RARRAY_PTR(buf)));
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return self;
+}
+/* Array#each_cons (06_array.rb): self[i, n] while there are n from i */
+static mrb_bool p_ary_each_cons(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 1 && mrb_fixnum_p(argv[0]) && mrb_integer(argv[0]) > 0 && mrb_proc_p(blk) && root_fiber(mrb) &&
+         mrb_obj_class(mrb, self) == mrb->array_class;
+}
+static mrb_value d_ary_each_cons(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb);
+  mrb_sym sym = blk_sym(blk);
+  mrb_int n = mrb_integer(mrb_get_argv(mrb)[0]);
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; i + n <= RARRAY_LEN(self); i++) {
+    yield1(mrb, blk, sym, mrb_ary_new_from_values(mrb, n, RARRAY_PTR(self) + i));
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return self;
+}
+
 static mrb_bool p_int_times(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   return argc == 0 && mrb_proc_p(blk) && root_fiber(mrb) && mrb_fixnum_p(self);
 }
@@ -455,10 +843,10 @@ static mrb_value d_ary_group_by(mrb_state *mrb, mrb_value self) {
   return h;
 }
 
-/* Enumerable#inject / #reduce of an Array: a block (and an initial value),
-   or an operator Symbol (and an initial value) */
+/* Enumerable#inject / #reduce of a plain Array, Hash or Integer Range: a
+   block (and an initial value), or an operator Symbol (and an initial value) */
 static mrb_bool p_ary_inject(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
-  if (!ary_plain_each(mrb, self)) return FALSE;
+  if (enum_kind(mrb, self) == EK_NONE) return FALSE;
   if (mrb_proc_p(blk)) return argc <= 1 && root_fiber(mrb);
   if (argc == 1) return mrb_symbol_p(argv[0]);
   return argc == 2 && mrb_symbol_p(argv[1]);
@@ -469,21 +857,20 @@ static mrb_value d_ary_inject(mrb_state *mrb, mrb_value self) {
   mrb_value blk = cur_blk(mrb);
   mrb_bool by_block = mrb_proc_p(blk);
   mrb_sym op = 0;
-  mrb_value memo;
-  mrb_int i = 0;
+  mrb_value memo, e;
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
   if (by_block) {
     if (argc == 1) memo = argv[0];
-    else if (RARRAY_LEN(self) == 0) return mrb_nil_value();
-    else memo = RARRAY_PTR(self)[i++];
+    else if (!eiter_next(mrb, &it, &memo)) return mrb_nil_value();
   }
   else {
     op = mrb_symbol(argv[argc - 1]);
     if (argc == 2) memo = argv[0];
-    else if (RARRAY_LEN(self) == 0) return mrb_nil_value();
-    else memo = RARRAY_PTR(self)[i++];
+    else if (!eiter_next(mrb, &it, &memo)) return mrb_nil_value();
   }
-  for (; i < RARRAY_LEN(self); i++) {
-    mrb_value e = RARRAY_PTR(self)[i];
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_next(mrb, &it, &e)) {
     if (by_block) {
       mrb_value v[2] = {memo, e};
       memo = mrb_yield_argv(mrb, blk, 2, v);
@@ -497,90 +884,94 @@ static mrb_value d_ary_inject(mrb_state *mrb, mrb_value self) {
     else {
       memo = mrb_funcall_argv(mrb, memo, op, 1, &e);
     }
+    protect2(mrb, ai, memo, mrb_nil_value());
   }
   return memo;
 }
 
-/* Array#sum: MRI's (array.c ary_sum) for Integers and Floats (with or without
-   a block): Integers exactly, Floats by Kahan-Babuska summation, else + */
+/* Array#sum, and Enumerable#sum of a plain Hash or Integer Range: MRI's
+   (array.c ary_sum, enum.c enum_sum) for Integers and Floats (with or
+   without a block): Integers exactly, Floats by Kahan-Babuska summation,
+   else + */
 static mrb_bool p_ary_sum(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   if (argc > 1) return FALSE;
   if (!mrb_nil_p(blk) && !(mrb_proc_p(blk) && root_fiber(mrb) && ary_plain_each(mrb, self))) return FALSE;
   return argc == 0 || mrb_integer_p(argv[0]) || mrb_float_p(argv[0]);
 }
-static mrb_value d_ary_sum(mrb_state *mrb, mrb_value self) {
+/* a Hash, or a Range with a block (core_ext's closed form answers one without) */
+static mrb_bool p_e_sum(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (argc > 1 || enum_kind(mrb, self) == EK_NONE) return FALSE;
+  if (mrb_nil_p(blk) ? mrb_range_p(self) : !(mrb_proc_p(blk) && root_fiber(mrb))) return FALSE;
+  return argc == 0 || mrb_integer_p(argv[0]) || mrb_float_p(argv[0]);
+}
+static mrb_bool sum_next(mrb_state *mrb, eiter *it, mrb_value blk, mrb_sym sym, mrb_value *e) {
+  if (!eiter_next(mrb, it, e)) return FALSE;
+  if (mrb_proc_p(blk)) *e = yield1(mrb, blk, sym, *e);
+  return TRUE;
+}
+static mrb_value enum_sum(mrb_state *mrb, mrb_value self, int kind) {
   mrb_value v = mrb_get_argc(mrb) == 1 ? mrb_get_argv(mrb)[0] : mrb_fixnum_value(0);
   mrb_value blk = cur_blk(mrb);
-  mrb_bool has_blk = mrb_proc_p(blk);
-  mrb_sym sym = has_blk ? blk_sym(blk) : 0;
-  mrb_int i = 0;
-  mrb_bool have_e = FALSE;
-  mrb_value cur_e = mrb_nil_value();
+  mrb_sym sym = mrb_proc_p(blk) ? blk_sym(blk) : 0;
+  mrb_value e = mrb_nil_value();
+  mrb_bool have_e = FALSE; /* e is the next term, already through the block */
+  mrb_int n_it = 0;
+  eiter it;
+  eiter_init(mrb, &it, self, kind);
   int ai = mrb_gc_arena_save(mrb);
   /* Integers */
   if (mrb_integer_p(v) && !(mrb->bop_redefined & (1u << MRB_BOP_ADD))) {
     mrb_int n = mrb_integer(v);
-    for (; i < RARRAY_LEN(self); i++) {
-      mrb_value e = has_blk ? yield1(mrb, blk, sym, RARRAY_PTR(self)[i]) : RARRAY_PTR(self)[i];
+    while (sum_next(mrb, &it, blk, sym, &e)) {
       mrb_int r;
       if (!mrb_integer_p(e) || mrb_int_add_overflow(n, mrb_integer(e), &r)) {
-        cur_e = e;
         have_e = TRUE;
         break;
       }
       n = r;
-      if (has_blk && (i & 63) == 63) mrb_gc_arena_restore(mrb, ai);
+      if ((++n_it & 63) == 0) mrb_gc_arena_restore(mrb, ai);
     }
     v = mrb_fixnum_value(n);
   }
   /* Floats (and the Integers among them) */
-  if (i < RARRAY_LEN(self) && !have_e) {
-    cur_e = has_blk ? yield1(mrb, blk, sym, RARRAY_PTR(self)[i]) : RARRAY_PTR(self)[i];
-    have_e = TRUE;
-  }
-  if (i < RARRAY_LEN(self) && (mrb_float_p(v) || mrb_float_p(cur_e)) &&
+  if (!have_e) have_e = sum_next(mrb, &it, blk, sym, &e);
+  if (have_e && (mrb_float_p(v) || mrb_float_p(e)) && (mrb_integer_p(v) || mrb_float_p(v)) &&
       !(mrb->bop_redefined & (1u << MRB_BOP_ADD)) && !(mrb->bop_redefined & MRB_BOP_FLOAT(MRB_BOP_ADD))) {
     double f = mrb_float_p(v) ? mrb_float(v) : (double)mrb_integer(v), c = 0.0;
-    if (mrb_integer_p(v) || mrb_float_p(v)) {
-      for (; i < RARRAY_LEN(self); i++) {
-        mrb_value e;
-        if (have_e) { e = cur_e; have_e = FALSE; }
-        else e = has_blk ? yield1(mrb, blk, sym, RARRAY_PTR(self)[i]) : RARRAY_PTR(self)[i];
-        double x;
-        if (mrb_float_p(e)) x = mrb_float(e);
-        else if (mrb_integer_p(e)) x = (double)mrb_integer(e);
-        else { cur_e = e; have_e = TRUE; break; }
-        if (isnan(f)) continue;
-        if (isnan(x)) { f = x; continue; }
-        if (isinf(x)) {
-          if (isinf(f) && signbit(x) != signbit(f)) f = NAN;
-          else f = x;
-          continue;
-        }
-        if (isinf(f)) continue;
+    for (;;) {
+      double x;
+      if (mrb_float_p(e)) x = mrb_float(e);
+      else if (mrb_integer_p(e)) x = (double)mrb_integer(e);
+      else break; /* e stays the next term */
+      if (isnan(f)) {
+      }
+      else if (isnan(x)) f = x;
+      else if (isinf(x)) {
+        if (isinf(f) && signbit(x) != signbit(f)) f = NAN;
+        else f = x;
+      }
+      else if (!isinf(f)) {
         double t = f + x;
         if (fabs(f) >= fabs(x)) c += ((f - t) + x);
         else c += ((x - t) + f);
         f = t;
-        if (has_blk && (i & 63) == 63) mrb_gc_arena_restore(mrb, ai);
       }
-      f += c;
-      v = mrb_float_value(mrb, f);
+      if ((++n_it & 63) == 0) mrb_gc_arena_restore(mrb, ai);
+      if (!(have_e = sum_next(mrb, &it, blk, sym, &e))) break;
     }
+    f += c;
+    v = mrb_float_value(mrb, f);
   }
   /* the rest */
-  for (; i < RARRAY_LEN(self); i++) {
-    mrb_value e;
-    if (have_e) { e = cur_e; have_e = FALSE; }
-    else e = has_blk ? yield1(mrb, blk, sym, RARRAY_PTR(self)[i]) : RARRAY_PTR(self)[i];
+  while (have_e) {
     v = mrb_funcall_argv(mrb, v, MRB_OPSYM(add), 1, &e);
-    if (has_blk && (i & 63) == 63) {
-      mrb_gc_arena_restore(mrb, ai);
-      mrb_gc_protect(mrb, v);
-    }
+    if ((++n_it & 63) == 0) protect2(mrb, ai, v, mrb_nil_value());
+    have_e = sum_next(mrb, &it, blk, sym, &e);
   }
   return v;
 }
+static mrb_value d_ary_sum(mrb_state *mrb, mrb_value self) { return enum_sum(mrb, self, EK_ARY); }
+static mrb_value d_e_sum(mrb_state *mrb, mrb_value self) { return enum_sum(mrb, self, enum_kind(mrb, self)); }
 
 #define ORB_ENC_UTF8 0
 #define ORB_ENC_BINARY 1
@@ -1392,6 +1783,50 @@ static const fast_def fast_defs[] = {
   {"Array", 0, "inject", p_ary_inject, d_ary_inject, -1},
   {"Array", 0, "tally", p_enum_none0, d_ary_tally, -1},
   {"Array", 0, "group_by", p_enum_blk0, d_ary_group_by, -1},
+  {"Array", 0, "each_cons", p_ary_each_cons, d_ary_each_cons, -1},
+  {"Array", 0, "each_slice", p_e_n, d_e_each_slice, -1},
+  {"Array", 0, "partition", p_e_blk, d_e_partition, -1},
+  {"Array", 0, "each_with_object", p_e_obj, d_e_each_with_object, -1},
+  {"Array", 0, "min_by", p_e_blk, d_e_min_by, -1},
+  {"Array", 0, "max_by", p_e_blk, d_e_max_by, -1},
+  {"Array", 0, "any?", p_e_quant, d_e_any, -1},
+  {"Array", 0, "all?", p_e_quant, d_e_all, -1},
+  {"Array", 0, "none?", p_e_quant, d_e_none, -1},
+  /* Hash and Range: #each, and Enumerable over it */
+  {"Hash", 0, "each", p_hash_each, d_hash_each, -1},
+  {"Range", 0, "each", p_range_each, d_range_each, -1},
+  {"Hash", 0, "map", p_e_map, d_e_map, -1},
+  {"Hash", 0, "find", p_e_blk, d_e_find, -1},
+  {"Hash", 0, "any?", p_e_quant, d_e_any, -1},
+  {"Hash", 0, "all?", p_e_quant, d_e_all, -1},
+  {"Hash", 0, "none?", p_e_quant, d_e_none, -1},
+  {"Hash", 0, "sum", p_e_sum, d_e_sum, -1},
+  {"Hash", 0, "inject", p_ary_inject, d_ary_inject, -1},
+  {"Hash", 0, "each_with_index", p_e_blk, d_e_each_with_index, -1},
+  {"Hash", 0, "each_with_object", p_e_obj, d_e_each_with_object, -1},
+  {"Hash", 0, "min_by", p_e_blk, d_e_min_by, -1},
+  {"Hash", 0, "max_by", p_e_blk, d_e_max_by, -1},
+  {"Hash", 0, "partition", p_e_blk, d_e_partition, -1},
+  {"Hash", 0, "group_by", p_e_blk, d_e_group_by, -1},
+  {"Hash", 0, "each_slice", p_e_n, d_e_each_slice, -1},
+  {"Hash", 0, "each_cons", p_e_n, d_e_each_cons, -1},
+  {"Range", 0, "select", p_e_blk, d_e_select, -1},
+  {"Range", 0, "reject", p_e_blk, d_e_reject, -1},
+  {"Range", 0, "map", p_e_map, d_e_map, -1},
+  {"Range", 0, "find", p_e_blk, d_e_find, -1},
+  {"Range", 0, "any?", p_e_quant, d_e_any, -1},
+  {"Range", 0, "all?", p_e_quant, d_e_all, -1},
+  {"Range", 0, "none?", p_e_quant, d_e_none, -1},
+  {"Range", 0, "sum", p_e_sum, d_e_sum, -1},
+  {"Range", 0, "inject", p_ary_inject, d_ary_inject, -1},
+  {"Range", 0, "each_with_index", p_e_blk, d_e_each_with_index, -1},
+  {"Range", 0, "each_with_object", p_e_obj, d_e_each_with_object, -1},
+  {"Range", 0, "min_by", p_e_blk, d_e_min_by, -1},
+  {"Range", 0, "max_by", p_e_blk, d_e_max_by, -1},
+  {"Range", 0, "partition", p_e_blk, d_e_partition, -1},
+  {"Range", 0, "group_by", p_e_blk, d_e_group_by, -1},
+  {"Range", 0, "each_slice", p_e_n, d_e_each_slice, -1},
+  {"Range", 0, "each_cons", p_e_n, d_e_each_cons, -1},
   /* String, Symbol */
   {"String", 0, "[]", p_str_aref, NULL, -1},
   {"String", 0, "index", p_str_index, NULL, -1},
@@ -1454,6 +1889,14 @@ static const struct { const char *cls, *alias, *name; } fast_aliases[] = {
   {"String", "intern", "to_sym"},
   {"Hash", "update", "merge!"},
   {"Hash", "filter", "select"},
+  {"Hash", "each_pair", "each"},
+  {"Hash", "collect", "map"},
+  {"Hash", "detect", "find"},
+  {"Hash", "reduce", "inject"},
+  {"Range", "collect", "map"},
+  {"Range", "detect", "find"},
+  {"Range", "reduce", "inject"},
+  {"Range", "filter", "select"},
 };
 
 static mrb_func_t fast_builtin[FAST_N];
@@ -1528,10 +1971,13 @@ static mrb_value fast_call(mrb_state *mrb, mrb_value self, int n) {
 #define FW(b, k) static mrb_value fw_##b##_##k(mrb_state *mrb, mrb_value self) { return fast_call(mrb, self, (b) * 8 + (k)); }
 #define FW8(b) FW(b, 0) FW(b, 1) FW(b, 2) FW(b, 3) FW(b, 4) FW(b, 5) FW(b, 6) FW(b, 7)
 FW8(0) FW8(1) FW8(2) FW8(3) FW8(4) FW8(5) FW8(6) FW8(7) FW8(8) FW8(9) FW8(10) FW8(11)
+FW8(12) FW8(13) FW8(14) FW8(15) FW8(16) FW8(17)
 #define FR(b, k) fw_##b##_##k
 #define FR8(b) FR(b, 0), FR(b, 1), FR(b, 2), FR(b, 3), FR(b, 4), FR(b, 5), FR(b, 6), FR(b, 7)
 static const mrb_func_t fast_fns[] = {FR8(0), FR8(1), FR8(2), FR8(3), FR8(4), FR8(5), FR8(6), FR8(7),
-                                      FR8(8), FR8(9), FR8(10), FR8(11)};
+                                      FR8(8), FR8(9), FR8(10), FR8(11), FR8(12), FR8(13), FR8(14), FR8(15),
+                                      FR8(16), FR8(17)};
+_Static_assert(FAST_N <= (int)(sizeof(fast_fns) / sizeof(fast_fns[0])), "fast_defs has more entries than fast_fns: add FW8 blocks");
 
 static struct RClass *fast_class(mrb_state *mrb, const fast_def *d) {
   mrb_sym sym = mrb_intern_cstr(mrb, d->cls);
@@ -1619,6 +2065,8 @@ void _orb_fast_install(mrb_state *mrb) {
     mrb_define_method_raw(mrb, c, mid, m);
     if (d->slot >= 0) mrb_idx_op_rearm(mrb, (enum mrb_idx_op_slot)d->slot);
     if (d->direct == d_ary_each) ary_each_fn = fast_fns[n];
+    if (d->direct == d_hash_each) hash_each_fn = fast_fns[n];
+    if (d->direct == d_range_each) range_each_fn = fast_fns[n];
   }
   for (size_t i = 0; i < sizeof(fast_aliases) / sizeof(fast_aliases[0]); i++) {
     fast_def a = {fast_aliases[i].cls, 0, NULL, NULL, NULL, -1};

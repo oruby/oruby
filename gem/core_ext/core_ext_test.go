@@ -641,6 +641,249 @@ func TestSortByHonorsRedefinedCompare(t *testing.T) {
 	}
 }
 
+// go-fast.c's C Enumerable for a plain Array, Hash or Integer Range (and
+// Hash#each, Range#each) against the Ruby it stands in for: block shapes
+// (|kv|, |k, v|, lambdas, Symbol procs), a Hash changed while iterated,
+// break/next/raise, subclasses with their own #each, Integer limits. The
+// expected output is MRI 4.1's.
+func TestEnumerableCPathsMatchMRI(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`$out = []
+def t(name)
+  r = begin
+    yield
+  rescue Exception => e
+    e.class
+  end
+  $out << "#{name}: #{r.inspect}"
+end
+h = {a: 1, b: 2, c: 3}
+t("each kv") { o = []; h.each { |kv| o << kv }; o }
+t("each k,v") { o = []; h.each { |k, v| o << [k, v] }; o }
+t("each k,v,x") { o = []; h.each { |k, v, x| o << [k, v, x] }; o }
+t("each *a") { o = []; h.each { |*a| o << a }; o }
+t("each k,*r") { o = []; h.each { |k, *r| o << [k, r] }; o }
+t("each (k,v),x") { o = []; h.each { |(k, v), x| o << [k, v, x] }; o }
+t("each k, kw:") { o = []; h.each { |k, v, z: 1| o << [k, v, z] }; o }
+t("each lambda2") { o = []; h.each(&->(k, v) { o << k }); o }
+t("each lambda1") { o = []; h.each(&->(kv) { o << kv }); o }
+t("each sym") { h.each(&:first) }
+t("each_pair") { o = []; h.each_pair { |k, v| o << v }; o }
+t("each ret") { h.each { } .equal?(h) }
+t("each delete later") { g = h.dup; o = []; g.each { |k, v| g.delete(:c) if k == :a; o << k }; o }
+t("each modify later") { g = h.dup; o = []; g.each { |k, v| g[:c] = 30 if k == :a; o << v }; o }
+t("each break") { h.each { |k, v| break k if v == 2 } }
+t("each next") { o = []; h.each { |k, v| next if v == 2; o << k }; o }
+t("each raise") { h.each { |k, v| raise "x#{v}" } }
+t("each nil default") { g = Hash.new(5); g[:a] = nil; o = []; g.each { |k, v| o << v }; o }
+t("each cbi") { g = {}.compare_by_identity; s = "a"; g[s] = 1; g["a".dup] = 2; o = []; g.each { |k, v| o << v }; o }
+class SubH < Hash; def each; yield [:x, 9]; self; end; end
+t("sub each map") { s = SubH.new; s[:a] = 1; s.map { |k, v| [k, v] } }
+class SubH2 < Hash; end
+t("sub2 map") { s = SubH2[a: 1]; s.map { |k, v| [k, v] } }
+t("map") { h.map { |k, v| [v, k] } }
+t("map kv") { h.map { |kv| kv } }
+t("map lambda") { h.map(&->(k, v) { v }) }
+t("map sym") { h.map(&:last) }
+t("collect") { h.collect { |k, v| v * 2 } }
+t("find") { h.find { |k, v| v == 2 } }
+t("find none") { h.find { |k, v| v == 9 } }
+t("detect") { h.detect { |k, v| v > 1 } }
+t("any?") { [h.any? { |k, v| v > 2 }, h.any? { |k, v| v > 3 }, h.any?, {}.any?] }
+t("any? pat") { h.any?([:a, 1]) }
+t("all?") { [h.all? { |k, v| v > 0 }, h.all? { |k, v| v > 1 }, h.all?, {}.all?] }
+t("none?") { [h.none? { |k, v| v > 5 }, h.none? { |k, v| v > 1 }, h.none?, {}.none?] }
+t("sum") { [h.sum { |k, v| v }, h.sum(0.0) { |k, v| v }, h.sum(10) { |k, v| v * 1.5 }] }
+t("sum arr") { h.sum([]) }
+t("sum big") { {a: 2**62, b: 2**62}.sum { |k, v| v } }
+t("sum kahan") { (1..10).to_h { |i| [i, 0.1] }.sum { |k, v| v } }
+t("sum inf") { {a: Float::INFINITY, b: -Float::INFINITY}.sum { |k, v| v } }
+t("sum str") { h.sum("") { |k, v| k.to_s } }
+t("inject") { [h.inject { |a, b| [a, b].flatten }, h.inject(0) { |a, (k, v)| a + v }] }
+t("inject sym") { h.inject(:+) }
+t("inject init sym") { h.inject([], :+) }
+t("reduce") { h.reduce(1) { |a, kv| a * kv[1] } }
+t("inject empty") { [{}.inject(:+), {}.inject { }] }
+t("ewi") { o = []; h.each_with_index { |(k, v), i| o << [k, v, i] }; o }
+t("ewi kv") { o = []; h.each_with_index { |kv, i| o << [kv, i] }; o }
+t("ewo") { h.each_with_object([]) { |(k, v), m| m << v } }
+t("ewo kv") { h.each_with_object([]) { |kv, m| m << kv } }
+t("min_by") { [h.min_by { |k, v| -v }, h.max_by { |k, v| -v }, {}.min_by { }] }
+t("min_by tie") { {a: 1, b: 1}.min_by { |k, v| v } }
+t("max_by tie") { {a: 1, b: 1}.max_by { |k, v| v } }
+t("partition") { h.partition { |k, v| v.odd? } }
+t("group_by") { h.group_by { |k, v| v.odd? } }
+t("each_slice") { o = []; h.each_slice(2) { |s| o << s }; o }
+t("each_slice r") { h.each_slice(2) { } }
+t("each_slice 0") { h.each_slice(0) { } }
+t("each_slice f") { o = []; h.each_slice(2.5) { |s| o << s }; o }
+t("each_cons") { o = []; h.each_cons(2) { |s| o << s }; o }
+t("each_cons big") { o = []; h.each_cons(5) { |s| o << s }; o }
+r = (1..5)
+t("r each") { o = []; r.each { |i| o << i }; o }
+t("r each excl") { o = []; (1...5).each { |i| o << i }; o }
+t("r each empty") { o = []; (5..1).each { |i| o << i }; o }
+t("r each neg") { o = []; (-3..-1).each { |i| o << i }; o }
+t("r max") { o = []; ((2**63 - 3)..(2**63 - 1)).each { |i| o << i }; o }
+t("r max excl") { o = []; ((2**63 - 3)...(2**63 - 1)).each { |i| o << i }; o }
+t("r min") { o = []; (-2**63...(-2**63 + 2)).each { |i| o << i }; o }
+t("r ret") { r.each { }.equal?(r) }
+t("r map") { r.map { |i| i * i } }
+t("r map lambda") { r.map(&->(i) { i }) }
+t("r select") { [r.select(&:odd?), r.reject(&:odd?), r.filter { |i| i > 3 }] }
+t("r find") { r.find { |i| i > 2 } }
+t("r q") { [r.any? { |i| i > 4 }, r.all? { |i| i > 0 }, r.none? { |i| i > 9 }, r.any?, (1...1).all?] }
+t("r sum") { [r.sum, r.sum { |i| i * 2 }, r.sum(0.5) { |i| i }, (1..3).sum { |i| i / 2.0 }] }
+t("r inject") { [r.inject(:+), r.inject(:*), r.inject { |a, b| a - b }, r.inject(10, :+), r.reduce(:-)] }
+t("r inject big") { (1..30).inject(:*) }
+t("r ewi") { o = []; r.each_with_index { |a, i| o << a * i }; o }
+t("r ewo") { r.each_with_object({}) { |i, m| m[i] = 1 } }
+t("r minby") { [r.min_by { |i| (i - 3).abs }, r.max_by { |i| -i }] }
+t("r part") { r.partition(&:even?) }
+t("r gb") { r.group_by { |i| i % 2 } }
+t("r slice") { o = []; r.each_slice(2) { |a| o << a }; o }
+t("r cons") { o = []; r.each_cons(3) { |a| o << a }; o }
+class SubR < Range; def each; yield 42; self; end; end
+t("subr") { SubR.new(1, 3).map { |x| x } }
+a = [1, 2, 3, 4, 5]
+t("a cons") { o = []; a.each_cons(2) { |x, y| o << x + y }; o }
+t("a cons big") { o = []; a.each_cons(9) { |x| o << x }; o }
+t("a cons mut") { b = a.dup; o = []; b.each_cons(2) { |x| b.pop if b.size > 3; o << x }; o }
+t("a cons ret") { a.each_cons(2) { }.equal?(a) }
+t("a slice") { o = []; a.each_slice(2) { |x| o << x }; o }
+t("a part") { a.partition(&:odd?) }
+t("a ewo") { a.each_with_object([]) { |x, m| m.unshift(x) } }
+t("a by") { [a.min_by { |x| -x }, a.max_by { |x| -x }, [[1, 2], [3, 4]].min_by { |x, y| y }] }
+t("a q") { [a.any? { |x| x > 4 }, a.all?(&:positive?), a.none?(&:zero?), [nil, false].any?, [nil].all?, [].none?] }
+t("a q pat") { [a.any?(Integer), a.all?(1..5), a.none?(String)] }
+t("a q kv") { [[[1, 2]].any? { |x, y| y == 2 }, [[1, 2]].all? { |x| x == [1, 2] }] }
+class SubA < Array; def each; yield 7; self; end; end
+class Bag; include Enumerable; def each; yield 1; yield 2; end; end
+s = Struct.new(:a, :b).new(1, 2)
+t("nested") { h.map { |k, v| h.map { |k2, v2| v * v2 }.sum } }
+t("nested break") { r.map { |i| r.each { |j| break j if j > i } } }
+
+$out.join("\n")
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `each kv: [[:a, 1], [:b, 2], [:c, 3]]
+each k,v: [[:a, 1], [:b, 2], [:c, 3]]
+each k,v,x: [[:a, 1, nil], [:b, 2, nil], [:c, 3, nil]]
+each *a: [[[:a, 1]], [[:b, 2]], [[:c, 3]]]
+each k,*r: [[:a, [1]], [:b, [2]], [:c, [3]]]
+each (k,v),x: [[:a, nil, 1], [:b, nil, 2], [:c, nil, 3]]
+each k, kw:: [[:a, 1, 1], [:b, 2, 1], [:c, 3, 1]]
+each lambda2: ArgumentError
+each lambda1: [[:a, 1], [:b, 2], [:c, 3]]
+each sym: {a: 1, b: 2, c: 3}
+each_pair: [1, 2, 3]
+each ret: true
+each delete later: [:a, :b]
+each modify later: [1, 2, 30]
+each break: :b
+each next: [:a, :c]
+each raise: RuntimeError
+each nil default: [nil]
+each cbi: [1, 2]
+sub each map: [[:x, 9]]
+sub2 map: [[:a, 1]]
+map: [[1, :a], [2, :b], [3, :c]]
+map kv: [[:a, 1], [:b, 2], [:c, 3]]
+map lambda: [1, 2, 3]
+map sym: [1, 2, 3]
+collect: [2, 4, 6]
+find: [:b, 2]
+find none: nil
+detect: [:b, 2]
+any?: [true, false, true, false]
+any? pat: true
+all?: [true, false, true, true]
+none?: [true, false, false, true]
+sum: [6, 6.0, 19.0]
+sum arr: [:a, 1, :b, 2, :c, 3]
+sum big: 9223372036854775808
+sum kahan: 1.0
+sum inf: NaN
+sum str: "abc"
+inject: [[:a, 1, :b, 2, :c, 3], 6]
+inject sym: [:a, 1, :b, 2, :c, 3]
+inject init sym: [:a, 1, :b, 2, :c, 3]
+reduce: 6
+inject empty: [nil, nil]
+ewi: [[:a, 1, 0], [:b, 2, 1], [:c, 3, 2]]
+ewi kv: [[[:a, 1], 0], [[:b, 2], 1], [[:c, 3], 2]]
+ewo: [1, 2, 3]
+ewo kv: [[:a, 1], [:b, 2], [:c, 3]]
+min_by: [[:c, 3], [:a, 1], nil]
+min_by tie: [:a, 1]
+max_by tie: [:a, 1]
+partition: [[[:a, 1], [:c, 3]], [[:b, 2]]]
+group_by: {true => [[:a, 1], [:c, 3]], false => [[:b, 2]]}
+each_slice: [[[:a, 1], [:b, 2]], [[:c, 3]]]
+each_slice r: {a: 1, b: 2, c: 3}
+each_slice 0: ArgumentError
+each_slice f: [[[:a, 1], [:b, 2]], [[:c, 3]]]
+each_cons: [[[:a, 1], [:b, 2]], [[:b, 2], [:c, 3]]]
+each_cons big: []
+r each: [1, 2, 3, 4, 5]
+r each excl: [1, 2, 3, 4]
+r each empty: []
+r each neg: [-3, -2, -1]
+r max: [9223372036854775805, 9223372036854775806, 9223372036854775807]
+r max excl: [9223372036854775805, 9223372036854775806]
+r min: [-9223372036854775808, -9223372036854775807]
+r ret: true
+r map: [1, 4, 9, 16, 25]
+r map lambda: [1, 2, 3, 4, 5]
+r select: [[1, 3, 5], [2, 4], [4, 5]]
+r find: 3
+r q: [true, true, true, true, true]
+r sum: [15, 30, 15.5, 3.0]
+r inject: [15, 120, -13, 25, -13]
+r inject big: 265252859812191058636308480000000
+r ewi: [0, 2, 6, 12, 20]
+r ewo: {1 => 1, 2 => 1, 3 => 1, 4 => 1, 5 => 1}
+r minby: [3, 1]
+r part: [[2, 4], [1, 3, 5]]
+r gb: {1 => [1, 3, 5], 0 => [2, 4]}
+r slice: [[1, 2], [3, 4], [5]]
+r cons: [[1, 2, 3], [2, 3, 4], [3, 4, 5]]
+subr: [42]
+a cons: [3, 5, 7, 9]
+a cons big: []
+a cons mut: [[1, 2], [2, 3]]
+a cons ret: true
+a slice: [[1, 2], [3, 4], [5]]
+a part: [[1, 3, 5], [2, 4]]
+a ewo: [5, 4, 3, 2, 1]
+a by: [5, 1, [1, 2]]
+a q: [true, true, true, false, false, true]
+a q pat: [true, true, true]
+a q kv: [true, true]
+nested: [6, 12, 18]
+nested break: [2, 3, 4, 5, 1..5]`
+	got := v.String()
+	if got != want {
+		gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")
+		for i := 0; i < len(gl) || i < len(wl); i++ {
+			var g, w string
+			if i < len(gl) {
+				g = gl[i]
+			}
+			if i < len(wl) {
+				w = wl[i]
+			}
+			if g != w {
+				t.Errorf("got  %s\nwant %s", g, w)
+			}
+		}
+	}
+}
+
 // A TracePoint handler that calls deep enough to grow the context's callinfo
 // array (realloc) ran while the VM held the frame it had: the VM went on with
 // a stale one (mruby_vm_compat.rb's vm patch reads ci/regs again).
