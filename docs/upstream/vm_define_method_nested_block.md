@@ -1,7 +1,8 @@
 # mruby: `return` in a block nested in a `define_method` body
 
 Status: **not filed**. Found 2026-11-20; narrowed 2026-11-25 after mruby `f9b4ba50b` (#7871).
-Verified on oruby (not on plain mruby): confirm with an unmodified mruby build before submitting.
+Repro verified 2026-12-08 against mruby master a51fac84c, unmodified, default build config: `return` raises LocalJumpError, while `super()` and
+`defined?(super)` in the same kind of block work.
 
 `super` and `defined?(super)` in such a block were fixed upstream by `f9b4ba50b`
 (`proc.c`: a block made in a define_method body keeps `ci->mid`). `return` is

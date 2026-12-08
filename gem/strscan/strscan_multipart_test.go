@@ -42,7 +42,12 @@ func TestStrscanMultipartBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	outbuf := mrb.StrNew("")
+	// Rack's parser reads into String.new, a BINARY String: read(len, buf)
+	// keeps buf's encoding
+	outbuf, err := mrb.Funcall(mrb.StrNew(""), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
 	chunk, err := mrb.Funcall(sio, "read", pure.IntValue(16384), outbuf)
 	if err != nil {
 		t.Fatalf("StringIO#read(16384, outbuf) err: %v", err)

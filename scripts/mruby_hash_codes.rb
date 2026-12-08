@@ -117,8 +117,8 @@ module ORubyHashCodes
       return NULL;
     C
 
-    edit.call("static void\nea_compress(hash_entry *ea, uint32_t n_used)",
-      "static void\nea_compress(hash_entry *ea, uint32_t n_used, uint64_t *codes)")
+    edit.call("static uint32_t\nea_compress(hash_entry *ea, uint32_t n_used)",
+      "static uint32_t\nea_compress(hash_entry *ea, uint32_t n_used, uint64_t *codes)")
     edit.call("    if (r_entry != w_entry) *w_entry = *r_entry;", <<~'C'.chomp.gsub(/^/, "    "))
       if (r_entry != w_entry) {
         *w_entry = *r_entry;
@@ -126,6 +126,27 @@ module ORubyHashCodes
       }
     C
     edit.call("  ea_compress(ar_ea(h), ar_ea_n_used(h));", "  ea_compress(ar_ea(h), ar_ea_n_used(h), NULL);")
+    edit.call("      uint32_t n = ea_compress(ar_ea(h), ar_ea_n_used(h));",
+      "      uint32_t n = ea_compress(ar_ea(h), ar_ea_n_used(h), NULL);")
+    # h_repair (a hash table whose rehash raised) rebuilds the index from
+    # fresh codes. A coded table gets there only when the Ruby that rehash
+    # called switched it to codes (ht_rehash_coded rehashes a coded one):
+    # its saved codes rebuild the index then, calling no Ruby
+    edit.call(<<~'C'.chomp.gsub(/^/, "    "), <<~'C'.chomp.gsub(/^/, "    "))
+      uint32_t n = ea_compress(ea, ht_ea_n_used(h));
+      ht_set_size(h, n);
+      ht_set_ea_n_used(h, n);
+      if (n <= AR_MAX_SIZE) {
+    C
+      uint32_t n = ea_compress(ea, ht_ea_n_used(h), ht_codes(h));
+      ht_set_size(h, n);
+      ht_set_ea_n_used(h, n);
+      if (h_has_codes(h)) {
+        ht_rebuild_coded_index(mrb, h, ib_bit_for(n));
+        return;
+      }
+      if (n <= AR_MAX_SIZE) {
+    C
     edit.call("  ea_compress(ea, ht_ea_n_used(h));", "  ea_compress(ea, ht_ea_n_used(h), NULL);")
     # Both growth and tombstone compaction move a coded table's entries.
     edit.call("if (size != ht_ea_n_used(h)) ea_compress(ht_ea(h), ht_ea_n_used(h));",
@@ -133,7 +154,7 @@ module ORubyHashCodes
     edit.call("        ea_compress(ht_ea(h), ht_ea_n_used(h));",
       "        ea_compress(ht_ea(h), ht_ea_n_used(h), ht_codes(h));")
 
-    edit.call("static index_buckets_iter\nib_it_init(mrb_state *mrb, struct RHash *h, mrb_value key)", <<~'C'.chomp)
+    edit.call("static index_buckets_iter\nib_it_init_code(struct RHash *h, uint32_t hash_code)", <<~'C'.chomp)
       static inline uint64_t *
       ht_codes(const struct RHash *h)
       {
@@ -143,16 +164,17 @@ module ORubyHashCodes
       static index_buckets_iter
       ib_it_init_code(struct RHash *h, uint64_t code, mrb_bool compare_codes)
     C
-    edit.call("  it.initial_pos = ib_it_pos_for(&it, obj_hash_code(mrb, key, h));",
+    edit.call("  it.initial_pos = ib_it_pos_for(&it, hash_code);",
       "  it.code = code;\n  it.compare_codes = compare_codes;\n  it.initial_pos = ib_it_pos_for(&it, U32(code));")
+    edit.call("  return ib_it_init_code(h, obj_hash_code(mrb, key, h));", <<~'C'.chomp.gsub(/^/, "  "))
+      uint64_t code = obj_hash_code(mrb, key, h);
+      return ib_it_init_code(h, code, h_has_codes(h) && !h_identity_p(h));
+    C
+    # upstream's own callers walk or rebuild the index by bucket: no codes
+    edit.call("  index_buckets_iter it = ib_it_init_code(h, 0);", "  index_buckets_iter it = ib_it_init_code(h, 0, FALSE);")
+    edit.call("        index_buckets_iter it = ib_it_init_code(h, codes[i]);",
+      "        index_buckets_iter it = ib_it_init_code(h, codes[i], FALSE);")
     edit.call("static void\nib_it_next", <<~'C'.chomp)
-      static index_buckets_iter
-      ib_it_init(mrb_state *mrb, struct RHash *h, mrb_value key)
-      {
-        uint64_t code = obj_hash_code(mrb, key, h);
-        return ib_it_init_code(h, code, h_has_codes(h) && !h_identity_p(h));
-      }
-
       static inline mrb_bool
       ib_it_matches(mrb_state *mrb, index_buckets_iter *it, mrb_value key)
       {
@@ -373,9 +395,9 @@ module ORubyHashCodes
       static void
       h_rehash
     C
-    edit.call("  (h_size(h) == 0 ? h_clear : h_ar_p(h) ? ar_rehash : ht_rehash)(mrb, h);",
-      "  if (h_has_codes(h) && h_size(h)) ht_rehash_coded(mrb, h, h_identity_p(h));\n" \
-      "  else (h_size(h) == 0 ? h_clear : h_ar_p(h) ? ar_rehash : ht_rehash)(mrb, h);")
+    edit.call("  if (h_size(h) == 0) {\n    h_clear(mrb, h);\n  }\n  else if (h_ar_p(h)) {",
+      "  if (h_has_codes(h) && h_size(h)) {\n    ht_rehash_coded(mrb, h, h_identity_p(h));\n  }\n" \
+      "  else if (h_size(h) == 0) {\n    h_clear(mrb, h);\n  }\n  else if (h_ar_p(h)) {")
     edit.call("  h_identity_on(h);\n  h_rehash(mrb, h);",
       "  if (h_has_codes(h) && h_size(h)) ht_rehash_coded(mrb, h, TRUE);\n" \
       "  else {\n    h_identity_on(h);\n    h_rehash(mrb, h);\n  }")

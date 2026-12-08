@@ -2012,9 +2012,12 @@ static mrb_value param_pair(mrb_state *mrb, mrb_sym kind, mrb_sym name) {
 }
 
 /* Kernel.__oruby_bta?(first, others...) for ORB_BLOCK_PARAMS (prism.go):
-   whether the block's frame took one object mruby did not spread, so MRI's
-   #to_ary is tried: not a lambda's frame (a strict proc never spreads), its
-   first parameter not an Array, the others nil */
+   whether the block's frame was given one object mruby did not spread, so
+   MRI's #to_ary is tried: not a lambda's frame (a strict proc never
+   spreads), called with one positional argument (mrb_ci_given_argc: the
+   count from before OP_ENTER, so yield(obj, nil) does not count), its first
+   parameter not an Array and the others nil (an Array mruby spread counts
+   as one argument too) */
 static mrb_value block_to_ary_p(mrb_state *mrb, mrb_value self) {
   mrb_int argc;
   const mrb_value *argv;
@@ -2023,6 +2026,7 @@ static mrb_value block_to_ary_p(mrb_state *mrb, mrb_value self) {
   if (argc < 1 || ci <= mrb->c->cibase) return mrb_false_value();
   const struct RProc *p = ci[-1].proc;
   if (!p || MRB_PROC_STRICT_P(p) || mrb_array_p(argv[0])) return mrb_false_value();
+  if (mrb_ci_given_argc(mrb, &ci[-1]) != 1) return mrb_false_value();
   for (mrb_int i = 1; i < argc; i++) if (!mrb_nil_p(argv[i])) return mrb_false_value();
   return mrb_true_value();
 }

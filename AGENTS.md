@@ -8,10 +8,10 @@ ORuby (`github.com/oruby/oruby`) is a Go package that embeds [mruby](https://git
 
 ## Setup & build
 
-mruby is a git submodule (`mruby/`, tracking upstream `master` until mruby 4.1.0 is released — it carries fixes not on `stable`, such as bare `raise`/`$!`, keyword arguments in bare `super`, native `autoload` and refinements) and must be built before any Go code compiles. mruby vendors Prism as a nested submodule, so update recursively.
+mruby is a git submodule (`mruby/`, tracking upstream `master`: the `4.1.0` tag was cut from an older release branch and lacks fixes oruby needs, such as bare `raise`/`$!`, keyword arguments in bare `super`, native `autoload` and refinements) and must be built before any Go code compiles. mruby vendors Prism's C parser in its tree (no nested submodule since mruby f4f3a3f96).
 
 ```sh
-git submodule update --init --recursive      # populate mruby/ and its Prism submodule
+git submodule update --init                  # populate mruby/
 make                                          # builds mruby/build/host/lib/libmruby.a, runs check_api.rb, go build
 ```
 
@@ -52,7 +52,7 @@ v, err := mrb.Eval(`ruby code`)
 | `reflections.go`, `value.go`, `args.go` | Go ↔ mruby value conversion (reflection), `Value`/`MrbValue`, argument parsing (`GetArgs*`, `Args*` aspecs). |
 | `go-mrb.h`, `go-mrb.c` | C shims: inline wrappers for mruby macros (`_MRB_...`) and Go↔C callback trampolines. |
 | `prism.go`, `go-prism.c` | Source rewriter: parses Ruby with Prism (inside libmruby) and rewrites, by exact node span, the constructs mruby's codegen rejects or gets wrong (flip-flops, `A::B \|\|=`, gvar aliases, dynamic alias/undef, `**obj` without `#to_hash`, a brace-less Hash in an Array literal, …) into code it compiles; helpers are `Kernel.__oruby_*__` in `mruby.go`. |
-| `go-prism-serialize.c`, `scripts/gen_prism.rb`, `scripts/prism/` | MRI 4.1's bundled `Ruby::Prism` (behind `Proc`/`Method`/`UnboundMethod`/`Location#syntax_tree`) and `Ripper` (Prism's Ripper translation). `make bin` runs `gen_prism.rb`, which renders the Ruby lib of mruby's vendored Prism into `lib/oruby/4.1.0/ruby/` (generated, git-ignored) with `scripts/prism/oruby.rb` as its backend in place of `ffi.rb`; libmruby leaves Prism's serialization out (`PRISM_BUILD_MINIMAL`), so `go-prism-serialize.c` compiles it (`Kernel.__oruby_prism_*`). |
+| `go-prism-serialize.c`, `scripts/gen_prism.rb`, `scripts/prism/` | MRI 4.1's bundled `Ruby::Prism` (behind `Proc`/`Method`/`UnboundMethod`/`Location#syntax_tree`) and `Ripper` (Prism's Ripper translation). `make bin` runs `gen_prism.rb`, which renders Prism's Ruby lib, at the revision mruby vendors (its `REVISION` file; fetched once from GitHub into `mruby/build/prism-ruby-<rev>`, since mruby vendors only the C parser), into `lib/oruby/4.1.0/ruby/` (generated, git-ignored) with `scripts/prism/oruby.rb` as its backend in place of `ffi.rb`; libmruby leaves Prism's serialization out (`PRISM_BUILD_MINIMAL`), so `go-prism-serialize.c` compiles it (`Kernel.__oruby_prism_*`). |
 | `tools/gensym`, `presym_gen.go` | Presyms for oruby: gensym collects the symbol names the Go and cgo C code look up by literal (`Intern("x")`, `mrb_intern_lit(mrb, "x")`, …) into the `scripts/mruby-oruby-presym` gem, so libmruby preallocates them, then writes `presym_gen.go`, a Go constant per name (`Sym_to_s`, `SymQ_nil`, `IvSym_name`, `GvSym_stdout`, `OpSym_add`). `make` runs both steps around the libmruby build; both outputs are generated, do not edit. |
 | `signal.go`, `go-signal.c` | Asynchronous requests into Ruby: OS signals (`signal.Notify`) and `Timeout.timeout` deadlines (a Go `context.WithTimeoutCause` per block, derived from the state's current one: `mrb.GoContext()`). A goroutine marks the request and arms a one-shot `code_fetch_hook` (or the injector polls it), which raises at the VM's next instruction (`Signal.__oruby_signal__`, `Timeout.__oruby_expire`). `gem/signal` and `gem/stdlib/ruby/timeout.rb` hold the Ruby side; `cmd/oruby` installs MRI's default signal handlers (`signal.InstallDefaults`). |
 | `gems.go` | Go-gem registry: `oruby.Gem(name, initFn)`, `Resolve`, `Require`. |

@@ -786,12 +786,12 @@ func ioRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if outbuf.IsString() {
 		mrb.StrResize(outbuf, 0)
 		mrb.StrCatBytes(outbuf, buf)
+		// read(length, buf) keeps buf's encoding, as MRI's IO#read and
+		// StringIO#read
 		if l.IsNil() {
 			if ext := ioExternalEncoding(mrb, self); !ext.IsNil() {
 				rt.Funcall(mrb, outbuf, "force_encoding", ext)
 			}
-		} else {
-			rt.Funcall(mrb, outbuf, "force_encoding", mrb.StrNew("ASCII-8BIT"))
 		}
 		return outbuf
 	}

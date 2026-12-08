@@ -1,6 +1,6 @@
 # mruby: `FrozenError#receiver` is not set
 
-Status: **not filed**. Found 2026-11-21. Repro below comes from oruby notes and is **unverified against plain mruby**: confirm with an unmodified mruby build before submitting.
+Status: **not filed**. Found 2026-11-21. Repro verified 2026-12-08 against mruby master a51fac84c, unmodified, default build config: `FrozenError#receiver` does not exist there.
 
 Where: `src/error.c`, `frozen_error`.
 

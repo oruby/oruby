@@ -1,6 +1,9 @@
 # Generates MRI 4.1's bundled Ruby::Prism library for oruby from the Prism
-# sources mruby vendors (mruby/mrbgems/mruby-compiler/lib/prism), so the Ruby
-# side matches the serialization format of the parser in libmruby.
+# revision mruby vendors (mruby/mrbgems/mruby-compiler/lib/prism), so the Ruby
+# side matches the serialization format of the parser in libmruby. mruby
+# vendors only the C parser and its C templates, so Prism's Ruby lib/ and
+# templates/lib at that revision (its REVISION file) are fetched once from
+# GitHub into mruby/build/prism-ruby-<rev>.
 #
 #   ruby scripts/gen_prism.rb [OUT]     (default lib/oruby/4.1.0/ruby)
 #
@@ -18,12 +21,32 @@ require 'rbconfig'
 require 'tmpdir'
 
 root = File.expand_path('..', __dir__)
-prism = File.join(root, 'mruby/mrbgems/mruby-compiler/lib/prism')
+vendored = File.join(root, 'mruby/mrbgems/mruby-compiler/lib/prism')
 out = File.expand_path(ARGV[0] || File.join(root, 'lib/oruby/4.1.0/ruby'))
 backend = File.join(__dir__, 'prism/oruby.rb')
 ripper = File.join(__dir__, 'prism/ripper.rb')
 toplevel = File.join(__dir__, 'prism/prism.rb')
-abort "gen_prism: #{prism} is empty (git submodule update --init --recursive)" unless File.exist?(File.join(prism, 'templates/template.rb'))
+revision = File.join(vendored, 'REVISION')
+abort "gen_prism: #{revision} is missing (git submodule update --init)" unless File.exist?(revision)
+# "v2.1.0 ca15cb3d8b30144b8589e053db24c9be5a204fcf"
+rev = File.read(revision).split.last
+abort "gen_prism: no commit in #{revision}" unless rev =~ /\A\h{40}\z/
+
+# Prism's Ruby sources at that commit: lib/, config.yml and templates/
+prism = File.join(root, "mruby/build/prism-ruby-#{rev[0, 12]}")
+unless File.exist?(File.join(prism, 'templates/template.rb'))
+  Dir.mktmpdir('gen_prism_fetch') do |tmp|
+    git = ->(*args) { system('git', '-C', tmp, *args, exception: true) }
+    git.call('init', '-q')
+    git.call('fetch', '-q', '--depth', '1', 'https://github.com/ruby/prism', rev)
+    git.call('checkout', '-q', 'FETCH_HEAD', '--', 'lib', 'templates', 'config.yml')
+    FileUtils.rm_rf(File.join(tmp, '.git'))
+    FileUtils.mkdir_p(File.dirname(prism))
+    FileUtils.rm_rf(prism)
+    FileUtils.mv(tmp, prism)
+    FileUtils.mkdir_p(tmp) # for mktmpdir's cleanup
+  end
+end
 
 TEMPLATES = %w[compiler dispatcher dot_visitor dsl inspect_visitor mutation_compiler node reflection serialize visitor].freeze
 

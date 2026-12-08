@@ -593,11 +593,16 @@ static mrb_value bt_location(mrb_state *mrb, struct RClass *cls, const bt_frame 
     if (name && mrb_hash_p(paths)) {
       mrb_value path = mrb_hash_get(mrb, paths, mrb_symbol_value(name));
       if (mrb_string_p(path)) {
-        /* Loaders derive their root from Location#path. The compiled
-           relative filename belongs to the mounted archive. */
         absolute = path;
-        display = path;
-        file = RSTRING_PTR(path);
+        /* Loaders derive their root from Location#path. The compiled
+           relative filename of a file in a mounted .orb archive belongs to
+           the archive: its path is the virtual one (orb.go OrbVirtualRoot,
+           "/@orb/N/..."). A file on disk keeps the path it was given, as
+           MRI's (absolute_path is the real one). */
+        if (RSTRING_LEN(path) >= 6 && memcmp(RSTRING_PTR(path), "/@orb/", 6) == 0) {
+          display = path;
+          file = RSTRING_PTR(path);
+        }
       }
     }
   }

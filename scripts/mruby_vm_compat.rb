@@ -168,9 +168,10 @@ module ORubyVMCompat
     # sets its catch: a raise there unwinds the outer VM loop to that frame,
     # which takes it for a C boundary and jumps past the Ruby frames under it
     # (rescue and ensure never run). Its callers that nest check before they
-    # push
-    replace(source, "  if (!c->stbase) {\n    stack_init(mrb);\n  }\n  c_stack_check(mrb);\n  if (stack_keep > nregs)",
-      "  if (!c->stbase) {\n    stack_init(mrb);\n  }\n  if (stack_keep > nregs)")
+    # push. (mruby's own fix, 01d0986c1, covers only a CINFO_SKIP frame: it
+    # turns it into a CINFO_DIRECT one until mrb_vm_exec starts)
+    replace(source, "  if (cci == CINFO_SKIP) c->ci->cci = CINFO_DIRECT;\n  c_stack_check(mrb);\n  if (stack_keep > nregs)",
+      "  if (cci == CINFO_SKIP) c->ci->cci = CINFO_DIRECT;\n  if (stack_keep > nregs)")
     replace(source, '    cipush(mrb, 0, CINFO_SKIP, mrb->object_class, NULL, NULL, 0, 0);', <<~'C'.chomp.gsub(/^/, "    "))
       /* A loaded file starts its own visibility scope, like the main file. */
       mrb_bool file_scope = !MRB_PROC_CFUNC_P(proc) && MRB_PROC_CREF_P(proc);
@@ -1317,8 +1318,96 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
+  # mruby (58dafcdb7) appends a regexp literal's encoding letter to its
+  # options string: Regexp.compile("a", "in"). oruby's Regexp is MRI's,
+  # whose Regexp.new rejects any letter but i, m and x there, so the letter
+  # goes as a third argument, as before, which only a literal passes
+  def self.regexp_encoding_arg(source)
+    replace(source, "  p2[p2_len] = '\\0';\n}\n", <<~'C')
+        p2[p2_len] = '\0';
+      }
+
+      /* oruby: move the encoding letter regex_set_flags put last in p2 to p3 */
+      static void
+      oruby_regex_enc_split(pm_node_flags_t flags, char *p2, char *p3)
+      {
+        size_t len = strlen(p2);
+        p3[0] = p3[1] = '\0';
+        if (len && (flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
+                             PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J | PM_REGULAR_EXPRESSION_FLAGS_UTF_8))) {
+          p3[0] = p2[len - 1];
+          p2[len - 1] = '\0';
+        }
+      }
+    C
+    replace(source, <<~'C'.chomp.gsub(/^/, "        "), <<~'C'.chomp.gsub(/^/, "        "))
+      char p2[5];
+      regex_set_flags(cast->base.flags, p2);
+      int sym = new_sym(s, MRC_SYM_1(Regexp));
+    C
+      char p2[5], p3[2];
+      regex_set_flags(cast->base.flags, p2);
+      oruby_regex_enc_split(cast->base.flags, p2, p3);
+      int sym = new_sym(s, MRC_SYM_1(Regexp));
+    C
+    replace(source, <<~'C'.chomp.gsub(/^/, "        "), <<~'C'.chomp.gsub(/^/, "        "))
+      if (p2[0]) { /* opt */
+        off = new_lit_cstr(s, p2);
+        genop_2(s, OP_STRING, cursp(), off);
+        push();
+        argc++;
+      }
+    C
+      if (p2[0] || p3[0]) {
+        if (p2[0]) { /* opt */
+          off = new_lit_cstr(s, p2);
+          genop_2(s, OP_STRING, cursp(), off);
+        }
+        else {
+          genop_1(s, OP_LOADNIL, cursp());
+        }
+        push();
+        argc++;
+        if (p3[0]) { /* enc */
+          genop_2(s, OP_STRING, cursp(), new_lit_cstr(s, p3));
+          push();
+          argc++;
+        }
+      }
+    C
+    replace(source, <<~'C'.chomp.gsub(/^/, "        "), <<~'C'.chomp.gsub(/^/, "        "))
+      char p2[5];
+      regex_set_flags(cast->base.flags, p2);
+      if (p2[0]) { /* opt */
+        genop_2(s, OP_STRING, cursp(), new_lit_cstr(s, p2));
+        push();
+        argc++;
+      }
+    C
+      char p2[5], p3[2];
+      regex_set_flags(cast->base.flags, p2);
+      oruby_regex_enc_split(cast->base.flags, p2, p3);
+      if (p2[0] || p3[0]) {
+        if (p2[0]) { /* opt */
+          genop_2(s, OP_STRING, cursp(), new_lit_cstr(s, p2));
+        }
+        else {
+          genop_1(s, OP_LOADNIL, cursp());
+        }
+        push();
+        argc++;
+        if (p3[0]) { /* enc */
+          genop_2(s, OP_STRING, cursp(), new_lit_cstr(s, p3));
+          push();
+          argc++;
+        }
+      }
+    C
+  end
+
   def self.implicit_rest(source)
     large_branches(source)
+    regexp_encoding_arg(source)
     source.gsub!('#include "../include/', '#include "')
     replace(source, '#include <assert.h>', "#include <assert.h>\n#include <stdatomic.h>\n#define MRC_TARGET_MRUBY 1\n#include <mruby.h>\n#include \"oruby-vm-compat.h\"\n\nstatic _Atomic int oruby_chilled_options;\nvoid oruby_compiler_literal_options(int options) { atomic_store(&oruby_chilled_options, options); }")
     replace(source, '              genop_3(s, OP_SEND, cursp(), new_sym(s, MRC_OPSYM_2(eqq)), 1);', <<~'C'.chomp.gsub(/^/, "              "))
@@ -1478,11 +1567,13 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       case MRB_FIBER_RUNNING:
       case MRB_FIBER_RESUMED:
     C
-    replace(source, "    c->prev = mrb->c;\n  }\n  else {\n    old_c->status = MRB_FIBER_TRANSFERRED;\n    // c->prev = mrb->root_c;\n    c->prev = NULL;", <<~'C'.chomp.gsub(/^/, "  "))
+    replace(source, "    c->prev = mrb->c;\n  }\n  else {\n    /* a transfer runs beside the running fiber, not on top of it */\n    c->base_level = old_c->base_level;\n    old_c->status = MRB_FIBER_TRANSFERRED;\n    // c->prev = mrb->root_c;\n    c->prev = NULL;", <<~'C'.chomp.gsub(/^/, "  "))
         c->prev = old_c;
         c->fib->flags &= ~ORUBY_FIBER_TRANSFER_LINK;
       }
       else {
+        /* a transfer runs beside the running fiber, not on top of it */
+        c->base_level = old_c->base_level;
         old_c->status = MRB_FIBER_TRANSFERRED;
         mrb_bool linked = old_c->fib && (old_c->fib->flags & ORUBY_FIBER_TRANSFER_LINK);
         /* An onward transfer inherits the resumed link. Returning to that

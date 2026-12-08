@@ -1,6 +1,8 @@
 # mruby-compiler: AST inspection hook in `mrc_load_string_cxt`
 
-Status: **not filed**. Recorded 2026-11-26.
+Status: **not filed**. Recorded 2026-11-26. Re-checked 2026-12-08 against mruby
+master a51fac84c: still no hook; `mrc_parse_string_cxt` and `mrc_load_exec`
+are still static in `compile.c`.
 
 Embedders that inspect the Prism AST before code generation (such as ORuby's
 source rewriter in `go-prism.c` / `prism.go`) currently have to parse every
