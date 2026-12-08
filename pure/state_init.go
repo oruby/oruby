@@ -109,6 +109,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initNumeric()
 	mrb.initRational()
 	mrb.initString()
+	mrb.initStringSwapcase()
 	mrb.initPack()
 	mrb.initArray()
 	mrb.initArrayExt()

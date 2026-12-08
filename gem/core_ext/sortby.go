@@ -16,7 +16,15 @@ import (
 // comparison per pair: about 3 µs each, 5 s for 100,000 elements. Keys that are
 // all Integers, all Floats (no NaN) or all Strings are compared in Go; anything
 // else goes through <=> as before (ArgumentError when it answers nil).
+// The Go comparison stands in for a class's <=> only while that is still the
+// builtin one: a program that redefines Integer#<=> gets its own order.
 func initSortBy(mrb *oruby.MrbState) {
+	builtin := func(c oruby.RClass) func() bool {
+		orig := mrb.MethodSearchVM(c, oruby.OpSym_cmp)
+		return func() bool { return mrb.MethodSearchVM(c, oruby.OpSym_cmp) == orig }
+	}
+	intCmp, floatCmp, strCmp := builtin(mrb.IntegerClass()), builtin(mrb.FloatClass()), builtin(mrb.StringClass())
+	strClass := mrb.StringClass()
 	mrb.DefineMethodV(mrb.ArrayClass(), "__oruby_order", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 		args := mrb.Args()
 		if len(args) != 1 || !args[0].IsArray() {
@@ -42,11 +50,18 @@ func initSortBy(mrb *oruby.MrbState) {
 				}
 			case oruby.MrbTTString:
 				allInt, allFloat = false, false
+				// a subclass may define its own <=>
+				if mrb.ClassOf(k) != strClass {
+					allStr = false
+				}
 			default:
 				allInt, allFloat, allStr = false, false, false
 			}
 		}
 
+		allInt = allInt && intCmp()
+		allFloat = allFloat && floatCmp()
+		allStr = allStr && strCmp()
 		switch {
 		case n < 2:
 		case allInt:

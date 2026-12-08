@@ -611,3 +611,32 @@ func TestEnumerableDoesNotDefineHash(t *testing.T) {
 		t.Fatalf("Enumerable#hash check failed: %v", err)
 	}
 }
+
+// Array#sort_by compares Integer, Float and String keys in Go only while
+// their <=> is the builtin one; a redefined one, or a String subclass's own,
+// orders the keys as in CRuby.
+func TestSortByHonorsRedefinedCompare(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`
+      class SubStr < String; def <=>(o) = -super; end
+      r = [[1, 3, 2].sort_by { |x| x }]
+      class Integer; alias __o <=>; def <=>(o) = -__o(o); end
+      r << [1, 3, 2].sort_by { |x| x }
+      class Integer; alias <=> __o; end
+      class Float; alias __o <=>; def <=>(o) = -__o(o); end
+      r << [1.5, 3.5, 2.5].sort_by { |x| x }
+      class Float; alias <=> __o; end
+      r << [SubStr.new("a"), SubStr.new("c"), SubStr.new("b")].sort_by { |x| x }.map(&:to_s)
+      r << [3, 1, 2].sort_by { |x| x }
+      r
+    `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[[1, 2, 3], [3, 2, 1], [3.5, 2.5, 1.5], ["c", "b", "a"], [1, 2, 3]]`
+	if got := mrb.Inspect(v).String(); got != want {
+		t.Fatalf("sort_by gave %s, want %s", got, want)
+	}
+}

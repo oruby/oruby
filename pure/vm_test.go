@@ -1940,6 +1940,19 @@ class Integer; alias <=> __o; end
 p r
 `, `[[[:a, 1], [:b, 2], [:c, 3]], [[:a, 1], [:b, 2], [:c, 3]], {b: 2, c: 3}, {a: 1}, [2, 4, 6], [1, 4, 9, 16], [1, 2, 3], [1, 3], 1, "c", [:c, 3], 3, 5050, 0, 55.5, 3.5, 24, 6, {1 => 2, 2 => 1}, [[1, 2], [3, 4], [5]], [[1, 2], [2, 3], [3, 4]], false, false, true, 8, true, true, 3, 2, [:ensured], 2, 7, :a, ArgumentError, 3, [3, 1]]
 `},
+	// String#swapcase (string_swapcase.go): Unicode letters, :ascii, a binary
+	// String's ASCII letters only, "ß", swapcase! on an unchanged or frozen
+	// String, and Symbol#swapcase through it; expected output from MRI
+	{"string-swapcase", `
+r = []
+r << "Hello World 123".swapcase << "ÀéÎõ".swapcase << "".swapcase << "abc".swapcase(:ascii) << "Àé".swapcase(:ascii)
+s = +"aBc"; r << s.swapcase! << s << (+"123").swapcase!
+r << (begin; "aB".freeze.swapcase!; rescue => e; e.class; end)
+r << :aBc.swapcase << :Hello.swapcase << "x\xFFY".b.swapcase << "ß".swapcase
+r << (begin; "a".swapcase(:bogus); rescue => e; e.class; end)
+p r
+`, `["hELLO wORLD 123", "àÉîÕ", "", "ABC", "Àé", "AbC", "AbC", nil, FrozenError, :AbC, :hELLO, "X\xFFy", "SS", ArgumentError]
+`},
 	// a call site warmed before `using` takes the refinement after it,
 	// whatever fast path it cached (inline Go, inline bytecode, block send);
 	// defined?(@x) is not a call, so refining the helper changes nothing
