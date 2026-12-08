@@ -9,9 +9,11 @@ def oruby_hash_key_rules(build)
   upstream = File.join(MRUBY_ROOT, "src/hash.c")
   wrapper = File.join(__dir__, "mruby-overrides/hash.c")
   generated = File.join(source, "hash.c")
-  Rake::FileTask.define_task(generated => [upstream, wrapper, __FILE__, File.join(__dir__, "mruby_hash_codes.rb")]) do
+  Rake::FileTask.define_task(generated => [upstream, wrapper, __FILE__, File.join(__dir__, "mruby_hash_codes.rb"),
+                                          File.join(__dir__, "mruby_vm_compat.rb")]) do
     hash = File.binread(upstream)
     ORubyHashCodes.patch(hash)
+    ORubyVMCompat.hash_iteration(hash)
     content = File.binread(wrapper)
     ORubyVMCompat.replace(content, '#include "../../mruby/src/hash.c"', hash)
     FileUtils.mkdir_p(source)

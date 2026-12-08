@@ -14,21 +14,65 @@ class Hash
     __oruby_hash_keys.zip(__oruby_hash_values)
   end
 
+  # Adding a key while a block iterates raises, as in MRI: __oruby_iter_lock
+  # marks the Hash (go-fast.c; true when this call marked it), and the ensure
+  # unmarks it. go-fast.c's C versions do the same for a proc on the root fiber.
   def each(&block)
     return to_enum(:each) { size } unless block
     ks = __oruby_hash_keys
-    i = 0
-    len = ks.length
-    while i < len
-      k = ks[i]
-      if __oruby_hash_key_p(k)
-        yield [k, __oruby_hash_aref(k)]
+    own = __oruby_iter_lock
+    begin
+      i = 0
+      len = ks.length
+      while i < len
+        k = ks[i]
+        if __oruby_hash_key_p(k)
+          yield [k, __oruby_hash_aref(k)]
+        end
+        i += 1
       end
-      i += 1
+    ensure
+      __oruby_iter_unlock if own
     end
     self
   end
   alias each_pair each
+
+  def each_key(&block)
+    return to_enum(:each_key) { size } unless block
+    ks = __oruby_hash_keys
+    own = __oruby_iter_lock
+    begin
+      i = 0
+      len = ks.length
+      while i < len
+        k = ks[i]
+        yield k if __oruby_hash_key_p(k)
+        i += 1
+      end
+    ensure
+      __oruby_iter_unlock if own
+    end
+    self
+  end
+
+  def each_value(&block)
+    return to_enum(:each_value) { size } unless block
+    ks = __oruby_hash_keys
+    own = __oruby_iter_lock
+    begin
+      i = 0
+      len = ks.length
+      while i < len
+        k = ks[i]
+        yield __oruby_hash_aref(k) if __oruby_hash_key_p(k)
+        i += 1
+      end
+    ensure
+      __oruby_iter_unlock if own
+    end
+    self
+  end
 
   alias __orig_hash hash
   def hash

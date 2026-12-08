@@ -38,10 +38,11 @@ class NilClass
 end
 
 module Comparable
-  # rb_cmperr: a special constant or Float other is shown by #inspect
+  # rb_cmperr for a <=> that answered nil: a special constant or Float other
+  # is shown by #inspect
   def self.__cmperr(a, b)
     desc = (nil.equal?(b) || true.equal?(b) || false.equal?(b) || Integer === b || Float === b || Symbol === b) ? b.inspect : b.class
-    raise ArgumentError, "comparison of #{a.class} with #{desc} failed"
+    raise ArgumentError, "comparison of #{a.class} with #{desc} failed: comparator returned nil"
   end
 
   # rb_cmpint: a non-Integer result of <=> is placed by comparing it with 0

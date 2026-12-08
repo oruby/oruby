@@ -884,6 +884,159 @@ nested break: [2, 3, 4, 5, 1..5]`
 	}
 }
 
+// MRI's iter_lev: adding a key to a Hash a block iterates over raises (C and
+// Ruby iterators; replace, rehash and compare_by_identity too), and a Hash
+// left unchanged is iterated from its snapshot; writes and deletes mid-way
+// are seen as MRI sees them. Also MRI 4.1's coerce and comparison messages
+// for sum and min_by/max_by. The expected output is MRI 4.1's.
+func TestHashIterationAndMessagesMatchMRI(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`$out = []
+def t(name)
+  r = begin
+    yield
+  rescue Exception => e
+    "#{e.class}: #{e.message}"
+  end
+  $out << "#{name}: #{r.inspect}"
+end
+def ret_in(h) = h.each { |k, v| return k }
+h0 = {a: 1, b: 2, c: 3, d: 4}
+t("each add") { g = h0.dup; g.each { |k, v| g[:z] = 0 if k == :a }; g }
+t("each_pair add") { g = h0.dup; g.each_pair { g[:z] = 0 } }
+t("each_key add") { g = h0.dup; g.each_key { g[:z] = 0 } }
+t("each_value add") { g = h0.dup; g.each_value { g[:z] = 0 } }
+t("delete+readd") { g = h0.dup; g.each { g.delete(:a); g[:a] = 1 } }
+t("store") { g = h0.dup; g.each { g.store(:z, 1) } }
+t("merge!") { g = h0.dup; g.each { g.merge!(z: 1) } }
+t("replace") { g = h0.dup; g.each { g.replace({x: 1}) } }
+t("rehash") { g = h0.dup; g.each { g.rehash } }
+t("compare_by_identity") { g = h0.dup; g.each { g.compare_by_identity } }
+t("default proc") { g = Hash.new { |hh, k| hh[k] = 0 }; g[:a] = 1; g.each { g[:missing] } }
+t("nested") { g = h0.dup; g.each { |k, v| g.each { }; g[:q] = 1 if k == :b }; g }
+t("other each") { g = h0.dup; o = {x: 1}; g.each { o.each { g[:z] = 1 } } }
+t("map") { g = h0.dup; g.map { g[:z] = 0 } }
+t("sum") { g = h0.dup; g.sum { g[:z] = 1; 0 } }
+t("each_with_object") { g = h0.dup; g.each_with_object([]) { g[:z] = 1 } }
+t("count") { g = h0.dup; g.count { g[:z] = 1 } }
+t("lambda") { g = h0.dup; g.each(&->((k, v)) { g[:z] = 1 }) }
+t("fiber") { g = h0.dup; Fiber.new { g.each { g[:z] = 1 } }.resume }
+t("enum next") { g = h0.dup; e = g.each; e.next; g[:z] = 1 }
+t("select copy") { g = h0.dup; g.select { g[:z] = 1; true }.size }
+t("existing ok") { g = h0.dup; g.each { |k, v| g[k] = v * 10 }; g }
+t("delete ok") { g = h0.dup; g.each { |k, v| g.delete(k) }; g }
+t("after break") { g = h0.dup; g.each { break }; g[:z] = 1; g.size }
+t("after raise") { g = h0.dup; (g.each { raise "x" } rescue nil); g[:z] = 1; g.size }
+t("after return") { g = h0.dup; ret_in(g); g[:z] = 1; g.size }
+t("after throw") { g = h0.dup; catch(:t) { g.each { throw :t } }; g[:z] = 1; g.size }
+t("after failed add") { g = h0.dup; (g.each { g[:q] = 1 } rescue nil); g[:z] = 1; g.size }
+t("after nested") { g = h0.dup; g.each { g.each { } }; g[:z] = 1; g.size }
+t("after fiber") { g = h0.dup; Fiber.new { g.each { } }.resume; g[:z] = 1; g.size }
+t("dup in each") { g = h0.dup; d = nil; g.each { d = g.dup }; d[:z] = 1; d.size }
+t("write later") { g = h0.dup; o = []; g.each { |k, v| g[:c] = 30 if k == :a; o << v }; o }
+t("write later each_value") { g = h0.dup; o = []; g.each_value { |v| g[:d] = 40 if v == 1; o << v }; o }
+t("write later map") { g = h0.dup; g.map { |k, v| g[:b] = 20 if k == :a; v } }
+t("write self") { g = h0.dup; o = []; g.each { |k, v| g[k] = v + 100; o << g[k] }; o }
+t("delete later") { g = h0.dup; o = []; g.each { |k, v| g.delete(:c) if k == :a; o << k }; o }
+t("delete later each_key") { g = h0.dup; o = []; g.each_key { |k| g.delete(:d) if k == :b; o << k }; o }
+t("delete later each_value") { g = h0.dup; o = []; g.each_value { |v| g.delete(:b) if v == 1; o << v }; o }
+t("nested write") { g = h0.dup; o = []; g.each { |k, v| g.each { |k2, v2| g[:d] = 44 if k2 == :a }; o << v }; o }
+t("transform_values! in") { g = h0.dup; o = []; g.each { |k, v| g.transform_values! { |x| x * 2 } if k == :a; o << v }; o }
+t("shift") { g = h0.dup; o = []; g.each { |k, v| g.shift if k == :a; o << k }; o }
+t("sum str") { {a: "x"}.sum { |k, v| v } }
+t("sum nil") { [1, nil].sum }
+t("int + sym") { 1 + :a }
+t("float - str") { 1.5 - "x" }
+t("int * str") { 1 * "x" }
+t("big + str") { 2**70 + "x" }
+t("int <=> str") { 1 <=> "x" }
+t("int + rational") { 1 + 1r }
+t("min_by") { {a: 1, b: "x"}.min_by { |k, v| v } }
+t("max_by") { [1, 2].max_by { |x| x == 1 ? 1.5 : "x" } }
+t("min_by sym") { [1, 2].min_by { |x| x == 1 ? :a : 1 } }
+t("min_by obj") { [1, 2].min_by { |x| x == 1 ? "s" : 1 } }
+t("range min_by") { (1..2).min_by { |x| x == 1 ? 1 : "x" } }
+t("enum min_by") { [1, 2].each.min_by { |x| x == 1 ? 1 : "x" } }
+class NilCmp; include Comparable; def <=>(o) = nil; end
+t("comparable") { NilCmp.new < 1 }
+$out.join("\n")
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `each add: "RuntimeError: can't add a new key into hash during iteration"
+each_pair add: "RuntimeError: can't add a new key into hash during iteration"
+each_key add: "RuntimeError: can't add a new key into hash during iteration"
+each_value add: "RuntimeError: can't add a new key into hash during iteration"
+delete+readd: "RuntimeError: can't add a new key into hash during iteration"
+store: "RuntimeError: can't add a new key into hash during iteration"
+merge!: "RuntimeError: can't add a new key into hash during iteration"
+replace: "RuntimeError: can't replace hash during iteration"
+rehash: "RuntimeError: rehash during iteration"
+compare_by_identity: "RuntimeError: compare_by_identity during iteration"
+default proc: "RuntimeError: can't add a new key into hash during iteration"
+nested: "RuntimeError: can't add a new key into hash during iteration"
+other each: "RuntimeError: can't add a new key into hash during iteration"
+map: "RuntimeError: can't add a new key into hash during iteration"
+sum: "RuntimeError: can't add a new key into hash during iteration"
+each_with_object: "RuntimeError: can't add a new key into hash during iteration"
+count: "RuntimeError: can't add a new key into hash during iteration"
+lambda: "RuntimeError: can't add a new key into hash during iteration"
+fiber: "RuntimeError: can't add a new key into hash during iteration"
+enum next: "RuntimeError: can't add a new key into hash during iteration"
+select copy: 4
+existing ok: {a: 10, b: 20, c: 30, d: 40}
+delete ok: {}
+after break: 5
+after raise: 5
+after return: 5
+after throw: 5
+after failed add: 5
+after nested: 5
+after fiber: 5
+dup in each: 5
+write later: [1, 2, 30, 4]
+write later each_value: [1, 2, 3, 40]
+write later map: [1, 20, 3, 4]
+write self: [101, 102, 103, 104]
+delete later: [:a, :b, :d]
+delete later each_key: [:a, :b, :c]
+delete later each_value: [1, 3, 4]
+nested write: [1, 2, 3, 44]
+transform_values! in: [1, 4, 6, 8]
+shift: [:a, :b, :c, :d]
+sum str: "TypeError: String can't be coerced into Integer"
+sum nil: "TypeError: nil can't be coerced into Integer"
+int + sym: "TypeError: :a can't be coerced into Integer"
+float - str: "TypeError: String can't be coerced into Float"
+int * str: "TypeError: String can't be coerced into Integer"
+big + str: "TypeError: String can't be coerced into Integer"
+int <=> str: nil
+int + rational: (2/1)
+min_by: "ArgumentError: comparison of String with 1 failed: comparator returned nil"
+max_by: "ArgumentError: comparison of String with 1.5 failed: comparator returned nil"
+min_by sym: "ArgumentError: comparison of Integer with :a failed: comparator returned nil"
+min_by obj: "ArgumentError: comparison of Integer with String failed: comparator returned nil"
+range min_by: "ArgumentError: comparison of String with 1 failed: comparator returned nil"
+enum min_by: "ArgumentError: comparison of String with 1 failed: comparator returned nil"
+comparable: "ArgumentError: comparison of NilCmp with 1 failed: comparator returned nil"`
+	gl, wl := strings.Split(v.String(), "\n"), strings.Split(want, "\n")
+	for i := 0; i < len(gl) || i < len(wl); i++ {
+		var g, w string
+		if i < len(gl) {
+			g = gl[i]
+		}
+		if i < len(wl) {
+			w = wl[i]
+		}
+		if g != w {
+			t.Errorf("got  %s\nwant %s", g, w)
+		}
+	}
+}
+
 // A TracePoint handler that calls deep enough to grow the context's callinfo
 // array (realloc) ran while the VM held the frame it had: the VM went on with
 // a stale one (mruby_vm_compat.rb's vm patch reads ci/regs again).

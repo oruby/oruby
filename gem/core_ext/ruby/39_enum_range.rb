@@ -621,7 +621,7 @@ module Enumerable
           best = v; best_k = k; found = true
         else
           c = k <=> best_k
-          raise ArgumentError, "comparison of #{k.class} with #{best_k.class} failed" if c.nil?
+          Comparable.__cmperr(k, best_k) if c.nil?
           if c > 0
             best = v; best_k = k
           end
@@ -644,7 +644,7 @@ module Enumerable
           best = v; best_k = k; found = true
         else
           c = k <=> best_k
-          raise ArgumentError, "comparison of #{k.class} with #{best_k.class} failed" if c.nil?
+          Comparable.__cmperr(k, best_k) if c.nil?
           if c < 0
             best = v; best_k = k
           end
@@ -667,12 +667,12 @@ module Enumerable
         found = true
       else
         c1 = k <=> min_k
-        raise ArgumentError, "comparison of #{k.class} with #{min_k.class} failed" if c1.nil?
+        Comparable.__cmperr(k, min_k) if c1.nil?
         if c1 < 0
           min_v = v; min_k = k
         end
         c2 = k <=> max_k
-        raise ArgumentError, "comparison of #{k.class} with #{max_k.class} failed" if c2.nil?
+        Comparable.__cmperr(k, max_k) if c2.nil?
         if c2 > 0
           max_v = v; max_k = k
         end

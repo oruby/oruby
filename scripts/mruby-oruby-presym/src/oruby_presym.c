@@ -1102,6 +1102,8 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_io_puts");
   (void)mrb_intern_lit(mrb, "__oruby_ioctl");
   (void)mrb_intern_lit(mrb, "__oruby_it");
+  (void)mrb_intern_lit(mrb, "__oruby_iter_lock");
+  (void)mrb_intern_lit(mrb, "__oruby_iter_unlock");
   (void)mrb_intern_lit(mrb, "__oruby_joiners");
   (void)mrb_intern_lit(mrb, "__oruby_keep");
   (void)mrb_intern_lit(mrb, "__oruby_keep_main_source");

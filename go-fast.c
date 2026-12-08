@@ -46,6 +46,7 @@ typedef struct {
   fast_pred_f pred;    /* the fast path answers */
   mrb_func_t direct;   /* our own C for the fast path; NULL: the builtin */
   int slot;            /* VM inline slot (MRB_IDX_OP_*) re-armed after install, or -1 */
+  mrb_bool hiter;      /* direct iterates over a Hash receiver: hash_iter_call */
 } fast_def;
 
 /* ---- predicates ---- */
@@ -328,7 +329,7 @@ typedef struct {
   int kind;
   mrb_bool done, has_val;
   mrb_bool pair2; /* a Hash's pair goes to the block as two values */
-  mrb_value src, keys;
+  mrb_value src, keys, vals; /* a Hash's keys and values at the start */
   mrb_value k, v, val; /* a Hash's key and value; the element */
   mrb_int i, cur, last;
 } eiter;
@@ -349,13 +350,16 @@ static mrb_bool blk_pair2(mrb_value blk) {
 static void eiter_init(mrb_state *mrb, eiter *it, mrb_value self, int kind) {
   it->kind = kind;
   it->src = self;
-  it->keys = mrb_nil_value();
+  it->keys = it->vals = mrb_nil_value();
   it->i = 0;
   it->done = FALSE;
   it->has_val = FALSE;
   it->pair2 = FALSE;
   it->k = it->v = it->val = mrb_nil_value();
-  if (kind == EK_HASH) it->keys = mrb_hash_keys(mrb, self);
+  if (kind == EK_HASH) {
+    it->keys = mrb_hash_keys(mrb, self);
+    it->vals = mrb_hash_values(mrb, self);
+  }
   if (kind == EK_RANGE) {
     struct RRange *r = mrb_range_raw_ptr(self);
     it->cur = mrb_integer(RANGE_BEG(r));
@@ -367,7 +371,41 @@ static void eiter_init(mrb_state *mrb, eiter *it, mrb_value self, int kind) {
     if (it->cur > it->last) it->done = TRUE;
   }
 }
+/* a Hash iterated over (hash_iter_call) that has its keys and values of
+   the start: with a key added, replaced or rehashed raising, a size of the
+   start means none was deleted, and ORUBY_HASH_ITER_WRITTEN tells of a value
+   stored (hash.c, ORubyVMCompat.hash_iteration). Otherwise each key is
+   looked up. */
+static inline mrb_bool hash_unchanged(mrb_state *mrb, mrb_value h, mrb_int n) {
+  uint32_t f = mrb_hash_ptr(h)->flags;
+  return (f & (ORUBY_HASH_ITERATING | ORUBY_HASH_ITER_WRITTEN)) == ORUBY_HASH_ITERATING && mrb_hash_size(mrb, h) == n;
+}
+
 /* the next element; a Hash's pair is made when asked for (eiter_val) */
+/* a Hash's next pair, of the keys it had at the start (out of line: it keeps
+   eiter_step small enough to inline for Arrays and Ranges) */
+static __attribute__((noinline)) mrb_bool eiter_hash_step(mrb_state *mrb, eiter *it) {
+  while (it->i < RARRAY_LEN(it->keys)) {
+    mrb_int i = it->i++;
+    mrb_value k = RARRAY_PTR(it->keys)[i];
+    if (hash_unchanged(mrb, it->src, RARRAY_LEN(it->keys))) {
+      it->k = k;
+      it->v = RARRAY_PTR(it->vals)[i];
+      it->has_val = FALSE;
+      return TRUE;
+    }
+    mrb_value v = mrb_hash_fetch(mrb, it->src, k, mrb_undef_value());
+    if (!mrb_undef_p(v)) {
+      it->k = k;
+      it->v = v;
+      it->has_val = FALSE;
+      /* the block may delete it: the pair can still be made after */
+      if (!mrb_immediate_p(v)) mrb_gc_protect(mrb, v);
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
 static mrb_bool eiter_step(mrb_state *mrb, eiter *it) {
   switch (it->kind) {
   case EK_ARY:
@@ -376,19 +414,7 @@ static mrb_bool eiter_step(mrb_state *mrb, eiter *it) {
     it->has_val = TRUE;
     return TRUE;
   case EK_HASH:
-    while (it->i < RARRAY_LEN(it->keys)) {
-      mrb_value k = RARRAY_PTR(it->keys)[it->i++];
-      mrb_value v = mrb_hash_fetch(mrb, it->src, k, mrb_undef_value());
-      if (!mrb_undef_p(v)) {
-        it->k = k;
-        it->v = v;
-        it->has_val = FALSE;
-        /* the block may delete it: the pair can still be made after */
-        if (!mrb_immediate_p(v)) mrb_gc_protect(mrb, v);
-        return TRUE;
-      }
-    }
-    return FALSE;
+    return eiter_hash_step(mrb, it);
   case EK_RANGE:
     if (it->done) return FALSE;
     it->val = mrb_fixnum_value(it->cur);
@@ -466,6 +492,59 @@ static mrb_value e_each(mrb_state *mrb, mrb_value self, int kind) {
   return self;
 }
 static mrb_value d_hash_each(mrb_state *mrb, mrb_value self) { return e_each(mrb, self, EK_HASH); }
+/* Hash#each_key (0) / #each_value (1): the one or the other of each pair */
+static mrb_value hash_each_kv(mrb_state *mrb, mrb_value self, int which) {
+  mrb_value blk = cur_blk(mrb);
+  mrb_sym sym = blk_sym(blk);
+  eiter it;
+  eiter_init(mrb, &it, self, EK_HASH);
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_step(mrb, &it)) {
+    yield1(mrb, blk, sym, which ? it.v : it.k);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return self;
+}
+static mrb_value d_hash_each_key(mrb_state *mrb, mrb_value self) { return hash_each_kv(mrb, self, 0); }
+static mrb_value d_hash_each_value(mrb_state *mrb, mrb_value self) { return hash_each_kv(mrb, self, 1); }
+
+/* MRI's iter_lev: while a block iterates over a Hash, adding a key to it
+   raises (hash.c, ORubyVMCompat.hash_iteration). The outermost iteration
+   sets ORUBY_HASH_ITERATING and clears it however it ends; a nested one
+   over the same Hash leaves it to that one. core_ext's Ruby iterators do the
+   same with Hash#__oruby_iter_lock / __oruby_iter_unlock. */
+static mrb_value hash_iter_call(mrb_state *mrb, mrb_value self, mrb_func_t fn) {
+  if (!mrb_hash_p(self)) return fn(mrb, self);
+  struct RHash *h = mrb_hash_ptr(self);
+  if (h->flags & ORUBY_HASH_ITERATING) return fn(mrb, self);
+  h->flags |= ORUBY_HASH_ITERATING;
+  struct mrb_jmpbuf *prev = mrb->jmp, c_jmp;
+  mrb_value r = mrb_nil_value();
+  MRB_TRY(&c_jmp) {
+    mrb->jmp = &c_jmp;
+    r = fn(mrb, self);
+    mrb->jmp = prev;
+  }
+  MRB_CATCH(&c_jmp) {
+    mrb->jmp = prev;
+    h->flags &= ~(ORUBY_HASH_ITERATING | ORUBY_HASH_ITER_WRITTEN);
+    MRB_THROW(prev);
+  }
+  MRB_END_EXC(&c_jmp);
+  h->flags &= ~(ORUBY_HASH_ITERATING | ORUBY_HASH_ITER_WRITTEN);
+  return r;
+}
+/* true when this call set the flag: the caller's ensure clears it then */
+static mrb_value hash_iter_lock_m(mrb_state *mrb, mrb_value self) {
+  struct RHash *h = mrb_hash_ptr(self);
+  if (h->flags & ORUBY_HASH_ITERATING) return mrb_false_value();
+  h->flags |= ORUBY_HASH_ITERATING;
+  return mrb_true_value();
+}
+static mrb_value hash_iter_unlock_m(mrb_state *mrb, mrb_value self) {
+  mrb_hash_ptr(self)->flags &= ~(ORUBY_HASH_ITERATING | ORUBY_HASH_ITER_WRITTEN);
+  return mrb_nil_value();
+}
 static mrb_value d_range_each(mrb_state *mrb, mrb_value self) { return e_each(mrb, self, EK_RANGE); }
 
 static mrb_value d_e_map(mrb_state *mrb, mrb_value self) {
@@ -589,6 +668,16 @@ static mrb_value d_e_group_by(mrb_state *mrb, mrb_value self) {
   return h;
 }
 
+/* MRI's rb_cmperr for a <=> that answered nil: b, a special constant (or a
+   Float), by #inspect, else by its class */
+static mrb_noreturn void cmperr_nil(mrb_state *mrb, mrb_value a, mrb_value b) {
+  if (mrb_nil_p(b) || mrb_true_p(b) || mrb_false_p(b) || mrb_integer_p(b) || mrb_float_p(b) || mrb_symbol_p(b)) {
+    mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %C with %!v failed: comparator returned nil", mrb_obj_class(mrb, a), b);
+  }
+  mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %C with %C failed: comparator returned nil", mrb_obj_class(mrb, a),
+             mrb_obj_class(mrb, b));
+}
+
 /* min_by (-1) / max_by (1): the first element of the least/greatest key */
 static mrb_value e_by(mrb_state *mrb, mrb_value self, int dir) {
   mrb_value blk = cur_blk(mrb), e;
@@ -607,10 +696,7 @@ static mrb_value e_by(mrb_state *mrb, mrb_value self, int dir) {
     }
     else {
       mrb_value c = mrb_funcall_argv(mrb, k, MRB_OPSYM(cmp), 1, &best_k);
-      if (mrb_nil_p(c)) {
-        mrb_raisef(mrb, E_ARGUMENT_ERROR, "comparison of %C with %C failed", mrb_obj_class(mrb, k),
-                   mrb_obj_class(mrb, best_k));
-      }
+      if (mrb_nil_p(c)) cmperr_nil(mrb, k, best_k);
       mrb_bool better;
       if (mrb_integer_p(c)) better = dir < 0 ? mrb_integer(c) < 0 : mrb_integer(c) > 0;
       else {
@@ -1793,23 +1879,25 @@ static const fast_def fast_defs[] = {
   {"Array", 0, "all?", p_e_quant, d_e_all, -1},
   {"Array", 0, "none?", p_e_quant, d_e_none, -1},
   /* Hash and Range: #each, and Enumerable over it */
-  {"Hash", 0, "each", p_hash_each, d_hash_each, -1},
+  {"Hash", 0, "each", p_hash_each, d_hash_each, -1, 1},
   {"Range", 0, "each", p_range_each, d_range_each, -1},
-  {"Hash", 0, "map", p_e_map, d_e_map, -1},
-  {"Hash", 0, "find", p_e_blk, d_e_find, -1},
-  {"Hash", 0, "any?", p_e_quant, d_e_any, -1},
-  {"Hash", 0, "all?", p_e_quant, d_e_all, -1},
-  {"Hash", 0, "none?", p_e_quant, d_e_none, -1},
-  {"Hash", 0, "sum", p_e_sum, d_e_sum, -1},
-  {"Hash", 0, "inject", p_ary_inject, d_ary_inject, -1},
-  {"Hash", 0, "each_with_index", p_e_blk, d_e_each_with_index, -1},
-  {"Hash", 0, "each_with_object", p_e_obj, d_e_each_with_object, -1},
-  {"Hash", 0, "min_by", p_e_blk, d_e_min_by, -1},
-  {"Hash", 0, "max_by", p_e_blk, d_e_max_by, -1},
-  {"Hash", 0, "partition", p_e_blk, d_e_partition, -1},
-  {"Hash", 0, "group_by", p_e_blk, d_e_group_by, -1},
-  {"Hash", 0, "each_slice", p_e_n, d_e_each_slice, -1},
-  {"Hash", 0, "each_cons", p_e_n, d_e_each_cons, -1},
+  {"Hash", 0, "map", p_e_map, d_e_map, -1, 1},
+  {"Hash", 0, "find", p_e_blk, d_e_find, -1, 1},
+  {"Hash", 0, "any?", p_e_quant, d_e_any, -1, 1},
+  {"Hash", 0, "all?", p_e_quant, d_e_all, -1, 1},
+  {"Hash", 0, "none?", p_e_quant, d_e_none, -1, 1},
+  {"Hash", 0, "sum", p_e_sum, d_e_sum, -1, 1},
+  {"Hash", 0, "inject", p_ary_inject, d_ary_inject, -1, 1},
+  {"Hash", 0, "each_with_index", p_e_blk, d_e_each_with_index, -1, 1},
+  {"Hash", 0, "each_with_object", p_e_obj, d_e_each_with_object, -1, 1},
+  {"Hash", 0, "min_by", p_e_blk, d_e_min_by, -1, 1},
+  {"Hash", 0, "max_by", p_e_blk, d_e_max_by, -1, 1},
+  {"Hash", 0, "partition", p_e_blk, d_e_partition, -1, 1},
+  {"Hash", 0, "group_by", p_e_blk, d_e_group_by, -1, 1},
+  {"Hash", 0, "each_slice", p_e_n, d_e_each_slice, -1, 1},
+  {"Hash", 0, "each_cons", p_e_n, d_e_each_cons, -1, 1},
+  {"Hash", 0, "each_key", p_hash_each, d_hash_each_key, -1, 1},
+  {"Hash", 0, "each_value", p_hash_each, d_hash_each_value, -1, 1},
   {"Range", 0, "select", p_e_blk, d_e_select, -1},
   {"Range", 0, "reject", p_e_blk, d_e_reject, -1},
   {"Range", 0, "map", p_e_map, d_e_map, -1},
@@ -1960,7 +2048,7 @@ static mrb_value fast_call(mrb_state *mrb, mrb_value self, int n) {
     const mrb_value *argv = mrb_get_argv(mrb);
     mrb_value blk = ci->blk ? mrb_obj_value(ci->blk) : mrb_nil_value();
     if (d->pred(mrb, self, argc, argv, blk)) {
-      if (d->direct) return d->direct(mrb, self);
+      if (d->direct) return d->hiter ? hash_iter_call(mrb, self, d->direct) : d->direct(mrb, self);
       return fast_builtin[n](mrb, self);
     }
   }
@@ -2257,4 +2345,6 @@ void _orb_fast_init(mrb_state *mrb) {
   }
   mrb_define_private_method(mrb, mrb->module_class, "__oruby_implicit_c", mod_implicit_c, MRB_ARGS_REQ(2));
   mrb_define_private_method(mrb, mrb->proc_class, "__oruby_symproc_sym", proc_symproc_sym_m, MRB_ARGS_NONE());
+  mrb_define_private_method(mrb, mrb->hash_class, "__oruby_iter_lock", hash_iter_lock_m, MRB_ARGS_NONE());
+  mrb_define_private_method(mrb, mrb->hash_class, "__oruby_iter_unlock", hash_iter_unlock_m, MRB_ARGS_NONE());
 }

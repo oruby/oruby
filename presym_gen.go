@@ -8,7 +8,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "e9d3f0a513990074"
+const presymTable = "de9e999e4a55879a"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -1363,6 +1363,8 @@ const (
 	Sym___oruby_io_puts                         MrbSym = C.MRB_SYM____oruby_io_puts                         // "__oruby_io_puts"
 	Sym___oruby_ioctl                           MrbSym = C.MRB_SYM____oruby_ioctl                           // "__oruby_ioctl"
 	Sym___oruby_it                              MrbSym = C.MRB_SYM____oruby_it                              // "__oruby_it"
+	Sym___oruby_iter_lock                       MrbSym = C.MRB_SYM____oruby_iter_lock                       // "__oruby_iter_lock"
+	Sym___oruby_iter_unlock                     MrbSym = C.MRB_SYM____oruby_iter_unlock                     // "__oruby_iter_unlock"
 	Sym___oruby_joiners                         MrbSym = C.MRB_SYM____oruby_joiners                         // "__oruby_joiners"
 	Sym___oruby_keep                            MrbSym = C.MRB_SYM____oruby_keep                            // "__oruby_keep"
 	Sym___oruby_keep_main_source                MrbSym = C.MRB_SYM____oruby_keep_main_source                // "__oruby_keep_main_source"

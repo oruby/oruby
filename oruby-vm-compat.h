@@ -15,6 +15,11 @@
 /* Bit 19 is the generic ivar flag even on strings. */
 #define ORUBY_STRING_CHILLED (1u << 18)
 #define ORUBY_STRING_TEMP_LOCK (1u << 17)
+/* On a Hash: a block is iterating over it, so adding a key raises, as MRI's
+   iter_lev does (hash.c, ORubyVMCompat.hash_iteration; set by go-fast.c) */
+#define ORUBY_HASH_ITERATING (1u << 18)
+/* ... and a key it had got a value since: its iteration reads values again */
+#define ORUBY_HASH_ITER_WRITTEN (1u << 17)
 #define ORUBY_CHILLED_DEBUG_TAG 0xce
 
 /* A spare class flag on the state's Kernel module. */

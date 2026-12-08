@@ -438,6 +438,101 @@ module ORubyVMCompat
     replace(source, "  if (div == 0) div = 0.0;\n  if (mod == 0) mod = 0.0;\n", "  if (div == 0) div = 0.0;\n")
   end
 
+  # Integer/Float arithmetic with an operand that is no number and has no
+  # #coerce fails as MRI's coerce_failed ("String can't be coerced into
+  # Integer"), not with mruby's Float conversion error; <=> still answers nil,
+  # and a Numeric of another kind still goes to its #to_f. Only reached once
+  # the operand is known not to be a number mruby has.
+  def self.numeric_coerce_failed(source)
+    replace(source, "#define NUM_COERCE(mrb, x, y, op) do {\\\n", <<~'C')
+      static void
+      oruby_coerce_failed(mrb_state *mrb, mrb_value x, mrb_value y)
+      {
+        switch (mrb_type(y)) {
+        case MRB_TT_INTEGER:
+      #ifndef MRB_NO_FLOAT
+        case MRB_TT_FLOAT:
+      #endif
+      #ifdef MRB_USE_BIGINT
+        case MRB_TT_BIGINT:
+      #endif
+      #ifdef MRB_USE_RATIONAL
+        case MRB_TT_RATIONAL:
+      #endif
+      #ifdef MRB_USE_COMPLEX
+        case MRB_TT_COMPLEX:
+      #endif
+          return;
+        default:
+          break;
+        }
+        if (mrb_obj_is_kind_of(mrb, y, mrb_class_get_id(mrb, MRB_SYM(Numeric)))) return;
+        if (mrb_nil_p(y) || mrb_true_p(y) || mrb_false_p(y) || mrb_symbol_p(y)) {
+          mrb_raisef(mrb, E_TYPE_ERROR, "%!v can't be coerced into %C", y, mrb_obj_class(mrb, x));
+        }
+        mrb_raisef(mrb, E_TYPE_ERROR, "%C can't be coerced into %C", mrb_obj_class(mrb, y), mrb_obj_class(mrb, x));
+      }
+      #define NUM_COERCE(mrb, x, y, op) do {\
+    C
+    replace(source, "    if (!mrb_undef_p(coerced_)) return coerced_;\\\n  }\\\n} while (0)",
+      "    if (!mrb_undef_p(coerced_)) return coerced_;\\\n" \
+      "    if ((op) != MRB_OPSYM(cmp)) oruby_coerce_failed(mrb, x, operand_);\\\n  }\\\n} while (0)")
+  end
+
+  def self.numeric(source)
+    float_divmod(source)
+    numeric_coerce_failed(source)
+  end
+
+  # Adding a key to a Hash that a block is iterating over raises, as MRI's
+  # iter_lev check does: go-fast.c sets ORUBY_HASH_ITERATING around Hash#each
+  # and the Enumerable methods over it. A Hash without the flag pays one bit
+  # test per store; one with it, a lookup, and a store to a key it has sets
+  # ORUBY_HASH_ITER_WRITTEN (the iteration's value snapshot is stale then).
+  # hash.c has its own pipeline (mruby_hash_keys.rb), which calls this.
+  def self.hash_iteration(source)
+    replace(source, "#include <mruby/internal.h>\n", "#include <mruby/internal.h>\n#include \"oruby-vm-compat.h\"\n")
+    replace(source, "MRB_API void\nmrb_hash_set(mrb_state *mrb, mrb_value hash, mrb_value key, mrb_value val)\n{\n  hash_modify(mrb, hash);\n",
+      <<~'C')
+      static void
+      oruby_hash_iter_add_check(mrb_state *mrb, struct RHash *h, mrb_value key)
+      {
+        mrb_value v;
+        if (!h_get(mrb, h, key, &v)) {
+          mrb_raise(mrb, E_RUNTIME_ERROR, "can't add a new key into hash during iteration");
+        }
+        h->flags |= ORUBY_HASH_ITER_WRITTEN;
+      }
+
+      MRB_API void
+      mrb_hash_set(mrb_state *mrb, mrb_value hash, mrb_value key, mrb_value val)
+      {
+        hash_modify(mrb, hash);
+        if (mrb_unlikely(mrb_hash_ptr(hash)->flags & ORUBY_HASH_ITERATING)) {
+          oruby_hash_iter_add_check(mrb, mrb_hash_ptr(hash), key);
+        }
+    C
+    replace(source, "    H_CHECK_MODIFIED(mrb, h2) {h_set(mrb, h1, key, val);}",
+      "    if (mrb_unlikely(h1->flags & ORUBY_HASH_ITERATING)) oruby_hash_iter_add_check(mrb, h1, key);\n" \
+      "    H_CHECK_MODIFIED(mrb, h2) {h_set(mrb, h1, key, val);}")
+    # as in MRI, nor can its keys be replaced or rehashed: with keys only
+    # deleted, a Hash's iteration may take an unchanged size for an unchanged
+    # key set (go-fast.c hash_each_kv)
+    replace(source, "  uint32_t mask = MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT | MRB_HASH_COMPARE_BY_IDENTITY;\n  mrb_sym name;\n",
+      "  uint32_t mask = MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT | MRB_HASH_COMPARE_BY_IDENTITY;\n  mrb_sym name;\n" \
+      "  if (mrb_unlikely(h->flags & ORUBY_HASH_ITERATING)) {\n" \
+      "    mrb_raise(mrb, E_RUNTIME_ERROR, \"can't replace hash during iteration\");\n  }\n")
+    replace(source, "  hash_modify(mrb, self);\n  h_rehash(mrb, mrb_hash_ptr(self));\n",
+      "  hash_modify(mrb, self);\n" \
+      "  if (mrb_unlikely(mrb_hash_ptr(self)->flags & ORUBY_HASH_ITERATING)) {\n" \
+      "    mrb_raise(mrb, E_RUNTIME_ERROR, \"rehash during iteration\");\n  }\n" \
+      "  h_rehash(mrb, mrb_hash_ptr(self));\n")
+    replace(source, "  if (h_identity_p(h)) return self;\n  hash_modify(mrb, self);\n",
+      "  if (h_identity_p(h)) return self;\n  hash_modify(mrb, self);\n" \
+      "  if (mrb_unlikely(h->flags & ORUBY_HASH_ITERATING)) {\n" \
+      "    mrb_raise(mrb, E_RUNTIME_ERROR, \"compare_by_identity during iteration\");\n  }\n")
+  end
+
   def self.strcat_encoding_check(source)
     replace(source, "      if (mrb_string_p(ret)) {\n        mrb_str_cat_str(mrb, regs[a], ret);\n", <<~'C'.gsub(/^/, "      "))
       if (mrb_string_p(ret)) {
@@ -2498,7 +2593,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "vm" => :vm, "gc" => :gc, "state" => :state, "class" => :const_names, "refinement" => :refinement,
       "proc" => :proc_identity, "array" => :array_splat, "variable" => :variable,
       "error" => :chilled_mutation, "kernel" => :defined_queries, "object" => :kind_of_mt,
-      "symbol" => :symbol_encodings, "numeric" => :float_divmod
+      "symbol" => :symbol_encodings, "numeric" => :numeric
     }.each do |name, patch|
       original = File.join(inputs, "#{name}.c")
       generated = File.join(overrides, "#{name}.c")
