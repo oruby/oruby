@@ -1071,38 +1071,45 @@ func (mrb *MrbState) initArray() {
 		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
 			return mrb.RaiseError(err)
 		}
-		var sortErr error
 		keys := make([]Value, len(pairs))
+		items := make([]Value, len(pairs))
 		for i := range pairs {
-			keys[i] = pairs[i].key
+			keys[i], items[i] = pairs[i].key, pairs[i].item
 		}
-		if kind := mrb.cmpKind(keys); kind != cmpNone {
-			sort.SliceStable(pairs, func(i, j int) bool {
-				return mrb.cmpTyped(kind, pairs[i].key, pairs[j].key) < 0
-			})
-		} else {
-			sort.SliceStable(pairs, func(i, j int) bool {
-				if sortErr != nil {
-					return false
-				}
-				cmp, err := mrb.Funcall(pairs[i].key, "<=>", pairs[j].key)
-				if err != nil {
-					sortErr = err
-					return false
-				}
-				if cmp.IsNil() {
-					sortErr = mrb.errorf(mrb.argumentError, "comparison failed")
-					return false
-				}
-				return cmp.Int() < 0
-			})
+		out, err := mrb.sortByKeys(keys, items)
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
-		if sortErr != nil {
-			return mrb.RaiseError(sortErr)
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	// Array#sort_by in Go: without it mruby-enum-ext's Ruby Array#sort_by
+	// (mrbgems.mrb) wins over Enumerable#sort_by above, and it sorts
+	// [key, index] pairs with Array#<=>, a <=> send per comparison.
+	mrb.DefineMethodV(ac, "sort_by", func(mrb *MrbState, self Value) Value {
+		blk := mrb.iterBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("sort_by")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
 		}
-		out := make([]Value, len(pairs))
-		for i, p := range pairs {
-			out[i] = p.item
+		a := self.ary()
+		keys := make([]Value, 0, len(a.a))
+		items := make([]Value, 0, len(a.a))
+		// a.a is read again each time: the block may change the array
+		for i := 0; i < len(a.a); i++ {
+			e := a.a[i]
+			k, err := mrb.Yield(blk, e)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			keys = append(keys, k)
+			items = append(items, e)
+		}
+		out, err := mrb.sortByKeys(keys, items)
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
 		return mrb.aryValue(out)
 	}, ArgsNone())

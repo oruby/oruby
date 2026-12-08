@@ -1,0 +1,836 @@
+// Go fast paths for Enumerable methods that mruby implements in Ruby
+// (mrblib/enum.rb, mruby-enum-ext, mruby-hash-ext, mruby-array-ext).
+//
+// The Ruby versions walk #each with a Ruby block that yields to the caller's
+// block: two block calls per element, and on a Hash, a Range or an Array the
+// #each itself is Go, so the VM is entered again for every element. These
+// are what the Ruby code does, in Go, for the common forms of each call
+// (a block and no extra arguments, mostly): the block gets the values #each
+// yielded as the Ruby code passed them (`yield(*val)`), and what is kept is
+// val.__svalue (enumSvalue). Every other form (no block, a pattern, an
+// `ifnone`, an `n`) goes to the Ruby method the Go one replaced, so what it
+// answered and raised stays as it was.
+//
+// A plain Array, Hash or Integer Range whose #each is still the builtin one
+// is walked here directly (enumEachFast); anything else through its #each.
+//
+// Port of: (none; oruby optimization of mrblib/enum.rb,
+// mrbgems/mruby-enum-ext/mrblib/enum.rb, mrbgems/mruby-hash-ext/mrblib/hash.rb
+// (select, reject), mrbgems/mruby-array-ext/mrblib/array.rb (find))
+
+package pure
+
+import (
+	"bytes"
+	"math/big"
+)
+
+// enumSvalue is `val.__svalue` of the values one #each step yielded: nil,
+// the value, or an Array of them (a copy: ea is the callee's frame).
+func (mrb *MrbState) enumSvalue(ea []Value) Value {
+	switch len(ea) {
+	case 0:
+		return nilValue
+	case 1:
+		return ea[0]
+	}
+	return mrb.aryValue(append([]Value(nil), ea...))
+}
+
+// enumSvalueTruthy is enumSvalue(ea).Truthy() without the Array.
+func enumSvalueTruthy(ea []Value) bool {
+	switch len(ea) {
+	case 0:
+		return false
+	case 1:
+		return ea[0].Truthy()
+	}
+	return true
+}
+
+// enumEach calls self.each with a block that passes what each step yielded
+// to fn; fn answers false to stop the walk (as the Ruby code's `return` or
+// `break` does). The stop unwinds #each with an exception of a class no
+// `rescue` names (as Kernel#throw does), so its ensure clauses run.
+func (mrb *MrbState) enumEach(self Value, fn func(ea []Value) (bool, error)) error {
+	if mrb.enumStop == nil {
+		mrb.enumStop = mrb.newClass(nil)
+		mrb.enumEachSym = mrb.Intern("each")
+	}
+	var stop *RBasic
+	cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+		more, err := fn(mrb.GetArgs())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !more {
+			exc := mrb.newExc(mrb.enumStop, "")
+			exc.exc().noBacktrace = true
+			stop = exc.basic()
+			mrb.exc = stop
+		}
+		return nilValue
+	})
+	_, err := mrb.FuncallArgv(self, mrb.enumEachSym, nil, cb)
+	if err != nil {
+		if re, ok := err.(*RubyError); ok && stop != nil && re.exc == stop {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// builtinEach reports whether v's class answers #each with c's own Go
+// method (not one redefined in Ruby or by a subclass).
+func (mrb *MrbState) builtinEach(v Value, c *RClass) bool {
+	if mrb.enumEachSym == 0 {
+		mrb.enumEachSym = mrb.Intern("each")
+	}
+	m, owner := mrb.FindMethod(mrb.ClassOf(v), mrb.enumEachSym)
+	return owner == c && m.Func != nil && m.Proc == nil
+}
+
+// enumEachFast is enumEach, with a plain Array, Hash or Integer Range whose
+// #each is the builtin one walked here: each step yields what that #each
+// would (an element; a [key, value] Array; an Integer). For a block blk
+// that takes a Hash's pair apart (|k, v|), a step yields k and v as two
+// values, as Hash#each does: what blk gets is the same, and enumSvalue
+// makes the [key, value] Array of them where one is kept.
+func (mrb *MrbState) enumEachFast(self, blk Value, fn func(ea []Value) (bool, error)) error {
+	var one [1]Value
+	switch self.Type() {
+	case MrbTTArray:
+		if !mrb.builtinEach(self, mrb.arrayClass) {
+			break
+		}
+		a := self.ary()
+		// a.a is read again each step: the block may change the Array, as
+		// Array#each lets it
+		for i := 0; i < len(a.a); i++ {
+			one[0] = a.a[i]
+			if more, err := fn(one[:]); err != nil || !more {
+				return err
+			}
+		}
+		return nil
+	case MrbTTHash:
+		if !mrb.builtinEach(self, mrb.hashClass) {
+			break
+		}
+		var err error
+		if hashBlockDestructuresPair(blk) {
+			var two [2]Value
+			self.hash().each(func(k, v Value) bool {
+				two[0], two[1] = k, v
+				var more bool
+				more, err = fn(two[:])
+				return err == nil && more
+			})
+			return err
+		}
+		self.hash().each(func(k, v Value) bool {
+			one[0] = mrb.aryValue([]Value{k, v})
+			var more bool
+			more, err = fn(one[:])
+			return err == nil && more
+		})
+		return err
+	case MrbTTRange:
+		r := self.rng()
+		if !r.beg.IsInt() || !r.end.IsInt() || !mrb.builtinEach(self, mrb.rangeClass) {
+			break
+		}
+		end := r.end.Int()
+		if r.excl {
+			end--
+		}
+		for i := r.beg.Int(); i <= end; i++ {
+			one[0] = IntValue(i)
+			if more, err := fn(one[:]); err != nil || !more {
+				return err
+			}
+			if i == end {
+				break // end may be the largest Integer
+			}
+		}
+		return nil
+	}
+	return mrb.enumEach(self, fn)
+}
+
+// enumCompare is `a <=> b`: Integers, Floats (not NaN) and plain Strings
+// compared here while their <=> is the builtin one, anything else sent <=>.
+type enumCmp struct {
+	mrb                 *MrbState
+	intOK, fltOK, strOK bool
+}
+
+func (mrb *MrbState) newEnumCmp() enumCmp {
+	return enumCmp{mrb: mrb,
+		intOK: mrb.builtinCmp(mrb.integerClass),
+		fltOK: mrb.builtinCmp(mrb.floatClass),
+		strOK: mrb.builtinCmp(mrb.stringClass)}
+}
+
+func (c *enumCmp) cmp(a, b Value) (Value, error) {
+	mrb := c.mrb
+	switch {
+	case a.IsInt() && b.IsInt() && c.intOK:
+		x, y := a.Int(), b.Int()
+		if x < y {
+			return IntValue(-1), nil
+		} else if x > y {
+			return IntValue(1), nil
+		}
+		return IntValue(0), nil
+	case a.IsFloat() && b.IsFloat() && c.fltOK && a.Float() == a.Float() && b.Float() == b.Float():
+		x, y := a.Float(), b.Float()
+		if x < y {
+			return IntValue(-1), nil
+		} else if x > y {
+			return IntValue(1), nil
+		}
+		return IntValue(0), nil
+	case a.Type() == MrbTTString && b.Type() == MrbTTString && c.strOK &&
+		a.str().c == mrb.stringClass && b.str().c == mrb.stringClass:
+		return IntValue(int64(bytes.Compare(a.str().b, b.str().b))), nil
+	}
+	return mrb.FuncallArgv(a, mrb.sym.cmp, []Value{b}, nil)
+}
+
+// cmpFailed is the Ruby code's
+// `raise ArgumentError, "comparison of #{a.class} with #{b.class} failed"`.
+func (mrb *MrbState) enumCmpFailed(a, b Value) error {
+	return mrb.errorf(mrb.argumentError, "comparison of %s with %s failed",
+		mrb.ClassName(mrb.ObjClass(a)), mrb.ClassName(mrb.ObjClass(b)))
+}
+
+// enumSign is `cmp > 0` (op OpGT) or `cmp < 0` (op OpLT), as the VM runs it.
+func (mrb *MrbState) enumSign(cmp Value, op Opcode) (bool, error) {
+	if cmp.IsInt() {
+		if op == OpGT {
+			return cmp.Int() > 0, nil
+		}
+		return cmp.Int() < 0, nil
+	}
+	if v, ok := mrb.fastCompare(op, cmp, IntValue(0)); ok {
+		return v.Truthy(), nil
+	}
+	v, err := mrb.FuncallArgv(cmp, arithSym(mrb, op), []Value{IntValue(0)}, nil)
+	return v.Truthy(), err
+}
+
+// enumAdd is `x += y` as the VM runs it (OP_ADD).
+func (mrb *MrbState) enumAdd(x, y Value) (Value, error) {
+	if v, ok := mrb.fastArith(OpADD, x, y); ok {
+		return v, nil
+	}
+	return mrb.FuncallArgv(x, mrb.sym.add, []Value{y}, nil)
+}
+
+// enumEq is `val.__svalue_eq(obj)`, then `val.__svalue == obj` where that
+// answers :send (Enumerable#include?).
+func (mrb *MrbState) enumEq(v, other Value) (bool, error) {
+	if v.Identical(other) {
+		return true, nil
+	}
+	switch v.Type() {
+	case MrbTTFalse, MrbTTTrue, MrbTTSymbol:
+		return false, nil
+	case MrbTTInteger, MrbTTFloat:
+		if other.IsInt() || other.IsFloat() {
+			if r, ok := mrb.numCompare(OpEQ, v, other); ok {
+				return r.Truthy(), nil
+			}
+		}
+	case MrbTTString:
+		if other.Type() == MrbTTString {
+			if m, _ := mrb.FindMethod(mrb.ClassOf(v), mrb.sym.eq); !m.rubyCode() {
+				return bytes.Equal(v.str().b, other.str().b), nil
+			}
+		}
+	}
+	r, err := mrb.FuncallArgv(v, mrb.sym.eq, []Value{other}, nil)
+	return r.Truthy(), err
+}
+
+// enumFast is one Go fast path: it answers (result, true), or false for a
+// call it leaves to the Ruby method it replaced.
+type enumFast func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool)
+
+type enumFastDef struct {
+	c     *RClass
+	names []string
+	fn    enumFast
+}
+
+// raised is the (result, handled) of a fast path that raised err.
+func (mrb *MrbState) raised(err error) (Value, bool) { return mrb.RaiseError(err), true }
+
+func (mrb *MrbState) initEnumFast() {
+	en, ac, hc, rc := mrb.enumerableModule, mrb.arrayClass, mrb.hashClass, mrb.rangeClass
+	isBlk := func(blk Value) bool { return blk.Type() == MrbTTProc }
+
+	// collect / filter: what the block answers, or the elements it answers
+	// true (keep) or false (!keep) for
+	collect := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if !isBlk(blk) || len(args) > 0 {
+			return nilValue, false
+		}
+		var out []Value
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			v, err := mrb.Yield(blk, ea...)
+			out = append(out, v)
+			return true, err
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return mrb.aryValue(out), true
+	}
+	filter := func(keep bool) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if !isBlk(blk) || len(args) > 0 {
+				return nilValue, false
+			}
+			out := []Value{}
+			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+				v, err := mrb.Yield(blk, ea...)
+				if err == nil && v.Truthy() == keep {
+					out = append(out, mrb.enumSvalue(ea))
+				}
+				return true, err
+			})
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return mrb.aryValue(out), true
+		}
+	}
+	detect := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if !isBlk(blk) || len(args) > 0 {
+			return nilValue, false
+		}
+		found := nilValue
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			v, err := mrb.Yield(blk, ea...)
+			if err == nil && v.Truthy() {
+				found = mrb.enumSvalue(ea)
+				return false, nil
+			}
+			return true, err
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return found, true
+	}
+	// any? (want true), all? (want false, answer flips), none?
+	quantifier := func(stopOn, onStop bool) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if len(args) > 0 {
+				return nilValue, false
+			}
+			res := !onStop
+			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+				var t bool
+				if isBlk(blk) {
+					v, err := mrb.Yield(blk, ea...)
+					if err != nil {
+						return false, err
+					}
+					t = v.Truthy()
+				} else {
+					t = enumSvalueTruthy(ea)
+				}
+				if t == stopOn {
+					res = onStop
+					return false, nil
+				}
+				return true, nil
+			})
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return BoolValue(res), true
+		}
+	}
+	inject := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if len(args) > 2 {
+			return nilValue, false
+		}
+		var op MrbSym
+		if len(args) > 0 && args[len(args)-1].IsSym() {
+			op = args[len(args)-1].Sym()
+			args = args[:len(args)-1]
+		}
+		if (op == 0 && !isBlk(blk)) || len(args) > 1 {
+			return nilValue, false
+		}
+		first := len(args) == 0
+		result := nilValue
+		if !first {
+			result = args[0]
+		}
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			val := mrb.enumSvalue(ea)
+			if first {
+				first = false
+				result = val
+				return true, nil
+			}
+			var err error
+			switch {
+			case op == mrb.sym.add:
+				result, err = mrb.enumAdd(result, val)
+			case op != 0:
+				result, err = mrb.FuncallArgv(result, op, []Value{val}, nil)
+			default:
+				result, err = mrb.Yield(blk, result, val)
+			}
+			return true, err
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return result, true
+	}
+	sum := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if len(args) > 1 {
+			return nilValue, false
+		}
+		result := IntValue(0)
+		if len(args) == 1 {
+			result = args[0]
+		}
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			var x Value
+			if isBlk(blk) {
+				var err error
+				if x, err = mrb.Yield(blk, ea...); err != nil {
+					return false, err
+				}
+			} else {
+				x = mrb.enumSvalue(ea)
+			}
+			var err error
+			result, err = mrb.enumAdd(result, x)
+			return true, err
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return result, true
+	}
+	// min (op OpLT) / max (OpGT) without a block
+	extreme := func(op Opcode) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if isBlk(blk) || len(args) > 0 {
+				return nilValue, false
+			}
+			c := mrb.newEnumCmp()
+			first := true
+			result := nilValue
+			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+				val := mrb.enumSvalue(ea)
+				if first {
+					first = false
+					result = val
+					return true, nil
+				}
+				r, err := c.cmp(val, result)
+				if err != nil {
+					return false, err
+				}
+				if r.IsNil() {
+					return false, mrb.enumCmpFailed(val, result)
+				}
+				better, err := mrb.enumSign(r, op)
+				if better {
+					result = val
+				}
+				return true, err
+			})
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return result, true
+		}
+	}
+	minmax := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if isBlk(blk) || len(args) > 0 {
+			return nilValue, false
+		}
+		c := mrb.newEnumCmp()
+		first := true
+		lo, hi := nilValue, nilValue
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			val := mrb.enumSvalue(ea)
+			if first {
+				first = false
+				lo, hi = val, val
+				return true, nil
+			}
+			r, err := c.cmp(val, hi)
+			if err != nil {
+				return false, err
+			}
+			if r.IsNil() {
+				return false, mrb.enumCmpFailed(val, hi)
+			}
+			if gt, err := mrb.enumSign(r, OpGT); err != nil {
+				return false, err
+			} else if gt {
+				hi = val
+			}
+			if r, err = c.cmp(val, lo); err != nil {
+				return false, err
+			}
+			if r.IsNil() {
+				return false, mrb.enumCmpFailed(val, lo)
+			}
+			lt, err := mrb.enumSign(r, OpLT)
+			if lt {
+				lo = val
+			}
+			return true, err
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return mrb.aryValue([]Value{lo, hi}), true
+	}
+	// min_by (OpLT) / max_by (OpGT)
+	extremeBy := func(op Opcode) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if !isBlk(blk) || len(args) > 0 {
+				return nilValue, false
+			}
+			c := mrb.newEnumCmp()
+			first := true
+			best, bestKey := nilValue, nilValue
+			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+				key, err := mrb.Yield(blk, ea...)
+				if err != nil {
+					return false, err
+				}
+				if first {
+					first = false
+					best, bestKey = mrb.enumSvalue(ea), key
+					return true, nil
+				}
+				r, err := c.cmp(key, bestKey)
+				if err != nil {
+					return false, err
+				}
+				if r.IsNil() {
+					return false, mrb.enumCmpFailed(key, bestKey)
+				}
+				better, err := mrb.enumSign(r, op)
+				if better {
+					best, bestKey = mrb.enumSvalue(ea), key
+				}
+				return true, err
+			})
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return best, true
+		}
+	}
+	partition := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if !isBlk(blk) || len(args) > 0 {
+			return nilValue, false
+		}
+		yes, no := []Value{}, []Value{}
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			v, err := mrb.Yield(blk, ea...)
+			if err != nil {
+				return false, err
+			}
+			if v.Truthy() {
+				yes = append(yes, mrb.enumSvalue(ea))
+			} else {
+				no = append(no, mrb.enumSvalue(ea))
+			}
+			return true, nil
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return mrb.aryValue([]Value{mrb.aryValue(yes), mrb.aryValue(no)}), true
+	}
+	tally := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if len(args) > 0 {
+			return nilValue, false
+		}
+		h := mrb.HashNew()
+		rh := h.hash()
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			x := mrb.enumSvalue(ea)
+			n := int64(1)
+			// the counts are the Integers set here: `(hash[x]||0)+1`
+			if v, ok := rh.get(mrb, x); ok && v.IsInt() {
+				n = v.Int() + 1
+			}
+			rh.set(mrb, x, IntValue(n))
+			return true, nil
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return h, true
+	}
+	// each_slice (cons false) / each_cons (cons true) with a block
+	chunks := func(cons bool) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if !isBlk(blk) || len(args) != 1 {
+				return nilValue, false
+			}
+			nv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.raised(err)
+			}
+			n := nv.Int()
+			if n <= 0 {
+				if cons {
+					return mrb.Raise(mrb.argumentError, "invalid size"), true
+				}
+				return mrb.Raise(mrb.argumentError, "invalid slice size"), true
+			}
+			var buf []Value
+			err = mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+				if cons && int64(len(buf)) == n {
+					buf = buf[1:]
+				}
+				buf = append(buf, mrb.enumSvalue(ea))
+				if int64(len(buf)) != n {
+					return true, nil
+				}
+				if cons {
+					_, err := mrb.Yield(blk, mrb.aryValue(append([]Value(nil), buf...)))
+					return true, err
+				}
+				_, err := mrb.Yield(blk, mrb.aryValue(buf))
+				buf = nil
+				return true, err
+			})
+			if err == nil && !cons && len(buf) > 0 {
+				_, err = mrb.Yield(blk, mrb.aryValue(buf))
+			}
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return nilValue, true
+		}
+	}
+	eachWithIndex := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if !isBlk(blk) || len(args) > 0 {
+			return nilValue, false
+		}
+		i := int64(0)
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			_, err := mrb.Yield(blk, mrb.enumSvalue(ea), IntValue(i))
+			i++
+			return true, err
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return self, true
+	}
+	toA := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if len(args) > 0 {
+			return nilValue, false
+		}
+		out := []Value{}
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			out = append(out, mrb.enumSvalue(ea))
+			return true, nil
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return mrb.aryValue(out), true
+	}
+	include := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if len(args) != 1 {
+			return nilValue, false
+		}
+		found := false
+		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+			eq, err := mrb.enumEq(mrb.enumSvalue(ea), args[0])
+			if eq {
+				found = true
+				return false, nil
+			}
+			return true, err
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return BoolValue(found), true
+	}
+
+	// Array#find (mruby-array-ext): the length read once, a later index of a
+	// shrunk Array read as nil, as `self[idx]` reads it
+	aryFind := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if !isBlk(blk) || len(args) > 0 {
+			return nilValue, false
+		}
+		a := self.ary()
+		n := len(a.a)
+		for i := 0; i < n; i++ {
+			e := nilValue
+			if i < len(a.a) {
+				e = a.a[i]
+			}
+			v, err := mrb.Yield(blk, e)
+			if err != nil {
+				return mrb.raised(err)
+			}
+			if v.Truthy() {
+				return e, true
+			}
+		}
+		return nilValue, true
+	}
+	// Hash#select / Hash#reject (mrblib/hash.rb): a new Hash of the pairs the
+	// block answers true (keep) or false (!keep) for, given [key, value]
+	hashFilter := func(keep bool) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if !isBlk(blk) || len(args) > 0 || !mrb.builtinEach(self, mrb.hashClass) {
+				return nilValue, false
+			}
+			out := mrb.HashNew()
+			if mrb.GetIV(self, "@__cbi").Truthy() {
+				if _, err := mrb.Funcall(out, "compare_by_identity"); err != nil {
+					return mrb.raised(err)
+				}
+			}
+			oh := out.hash()
+			pair := hashBlockDestructuresPair(blk)
+			var err error
+			self.hash().each(func(k, v Value) bool {
+				var r Value
+				if pair {
+					r, err = mrb.Yield(blk, k, v)
+				} else {
+					r, err = mrb.Yield(blk, mrb.aryValue([]Value{k, v}))
+				}
+				if err != nil {
+					return false
+				}
+				if r.Truthy() == keep {
+					oh.set(mrb, k, v)
+				}
+				return true
+			})
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return out, true
+		}
+	}
+	// Range#sum of Integers without a block: the arithmetic series, while
+	// Integer#+ is the builtin one (Enumerable#sum adds with `+=`)
+	rangeSum := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		r := self.rng()
+		if isBlk(blk) || len(args) > 1 || mrb.bopRedefined || !r.beg.IsInt() || !r.end.IsInt() ||
+			!mrb.builtinEach(self, mrb.rangeClass) {
+			return sum(mrb, self, args, blk)
+		}
+		init := IntValue(0)
+		if len(args) == 1 {
+			init = args[0]
+		}
+		if !init.IsInt() && init.Type() != MrbTTBigInt {
+			return sum(mrb, self, args, blk)
+		}
+		lo, hi := r.beg.Int(), r.end.Int()
+		if r.excl {
+			if hi == lo {
+				return init, true
+			}
+			hi--
+		}
+		if hi < lo {
+			return init, true
+		}
+		n := new(big.Int).Sub(big.NewInt(hi), big.NewInt(lo))
+		n.Add(n, big.NewInt(1))
+		s := new(big.Int).Add(big.NewInt(lo), big.NewInt(hi))
+		s.Mul(s, n)
+		s.Rsh(s, 1)
+		return mrb.bigArith(OpADD, toBig(init), s), true
+	}
+
+	defs := []enumFastDef{
+		{en, []string{"map", "collect"}, collect},
+		{en, []string{"select", "filter", "find_all"}, filter(true)},
+		{en, []string{"reject"}, filter(false)},
+		{en, []string{"find", "detect"}, detect},
+		{en, []string{"any?"}, quantifier(true, true)},
+		{en, []string{"all?"}, quantifier(false, false)},
+		{en, []string{"none?"}, quantifier(true, false)},
+		{en, []string{"inject", "reduce"}, inject},
+		{en, []string{"sum"}, sum},
+		{en, []string{"min"}, extreme(OpLT)},
+		{en, []string{"max"}, extreme(OpGT)},
+		{en, []string{"minmax"}, minmax},
+		{en, []string{"min_by"}, extremeBy(OpLT)},
+		{en, []string{"max_by"}, extremeBy(OpGT)},
+		{en, []string{"partition"}, partition},
+		{en, []string{"tally"}, tally},
+		{en, []string{"each_slice"}, chunks(false)},
+		{en, []string{"each_cons"}, chunks(true)},
+		{en, []string{"each_with_index"}, eachWithIndex},
+		{en, []string{"to_a"}, toA},
+		{en, []string{"include?", "member?"}, include},
+		{ac, []string{"find"}, aryFind},
+		{hc, []string{"select", "filter"}, hashFilter(true)},
+		{hc, []string{"reject"}, hashFilter(false)},
+		{rc, []string{"sum"}, rangeSum},
+	}
+	// the Ruby methods first, before any is replaced: Range#sum's is the
+	// Ruby Enumerable#sum, not the Go one defined here
+	type slot struct {
+		c   *RClass
+		mid MrbSym
+		fn  enumFast
+		m   Method
+		own *RClass
+	}
+	var slots []slot
+	for _, d := range defs {
+		for _, name := range d.names {
+			mid := mrb.Intern(name)
+			m, owner := mrb.FindMethod(d.c, mid)
+			if !m.Defined() || m.Proc == nil || m.Proc.irep == nil {
+				continue // not Ruby (anymore): nothing to speed up
+			}
+			slots = append(slots, slot{d.c, mid, d.fn, m, owner})
+		}
+	}
+	for _, s := range slots {
+		s := s
+		mrb.DefineMethodV(s.c, mrb.Name(s.mid), func(mrb *MrbState, self Value) Value {
+			args := mrb.GetArgs()
+			blk := mrb.iterBlock()
+			if v, ok := s.fn(mrb, self, args, blk); ok {
+				return v
+			}
+			var bp *RProc
+			if blk.Type() == MrbTTProc {
+				escapeValue(blk)
+				bp = blk.proc()
+			}
+			v, err := mrb.callFoundMethod(self, s.mid, s.m, s.own, append([]Value(nil), args...), bp)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}, ArgsAny())
+	}
+}

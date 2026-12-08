@@ -124,6 +124,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initGC()
 	mrb.initObjectSpace()
 	mrb.loadMrbgems()
+	mrb.initEnumFast()
 	mrb.bopRedefined = false
 }
 

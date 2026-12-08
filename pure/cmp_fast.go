@@ -9,6 +9,8 @@ package pure
 
 import (
 	"bytes"
+	"cmp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -124,4 +126,55 @@ func (mrb *MrbState) sortTyped(vals []Value) bool {
 		sort.SliceStable(vals, func(i, j int) bool { return mrb.cmpTyped(kind, vals[i], vals[j]) < 0 })
 	}
 	return true
+}
+
+// sortByKeys returns items ordered by keys (the same length), stably: items
+// with equal keys keep their order, as cgo oruby's sort_by does
+// (gem/core_ext/sortby.go). Enumerable#sort_by and Array#sort_by share it.
+// It sorts a permutation, with Integer keys as raw int64s, keys of one other
+// builtin kind through cmpTyped, and anything else by sending <=>.
+func (mrb *MrbState) sortByKeys(keys, items []Value) ([]Value, error) {
+	n := len(keys)
+	idx := make([]int, n)
+	for i := range idx {
+		idx[i] = i
+	}
+	var sortErr error
+	switch kind := mrb.cmpKind(keys); kind {
+	case cmpNone:
+		if n < 2 {
+			break
+		}
+		slices.SortStableFunc(idx, func(i, j int) int {
+			if sortErr != nil {
+				return 0
+			}
+			c, err := mrb.Funcall(keys[i], "<=>", keys[j])
+			if err != nil {
+				sortErr = err
+				return 0
+			}
+			if c.IsNil() {
+				sortErr = mrb.errorf(mrb.argumentError, "comparison failed")
+				return 0
+			}
+			return cmp.Compare(c.Int(), 0)
+		})
+	case cmpInt:
+		v := make([]int64, n)
+		for i, k := range keys {
+			v[i] = k.Int()
+		}
+		slices.SortStableFunc(idx, func(i, j int) int { return cmp.Compare(v[i], v[j]) })
+	default:
+		slices.SortStableFunc(idx, func(i, j int) int { return mrb.cmpTyped(kind, keys[i], keys[j]) })
+	}
+	if sortErr != nil {
+		return nil, sortErr
+	}
+	out := make([]Value, n)
+	for i, j := range idx {
+		out[i] = items[j]
+	}
+	return out, nil
 }

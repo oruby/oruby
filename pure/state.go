@@ -150,9 +150,13 @@ type MrbState struct {
 	classmap  map[reflect.Type]*RClass
 	autoloads map[*RClass]map[MrbSym]string
 
-	stateID             uint16
-	objs                []*RBasic
-	errToken            *byte
+	stateID  uint16
+	objs     []*RBasic
+	errToken *byte
+	// enumStop is the class of the exception enumEach stops an #each with;
+	// enumEachSym is :each (enum_fast.go)
+	enumStop            *RClass
+	enumEachSym         MrbSym
 	gcFree              []uint32
 	gcArena             []uint32
 	gcReg               map[uint32]int

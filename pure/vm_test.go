@@ -1881,6 +1881,65 @@ r << $kept.map { |b| b.instance_variable_get(:@tag) }
 p r
 `, `[[:amp, 3, 3, [[:amp, 3, :x], [:amp, 3, :x], [:amp, 3, :x]]], [:proc, 3, 3, [[:proc, 3, :x], [:proc, 3, :x], [:proc, 3, :x]]], [:yielder, 3, 3, [[:yielder, 3, :x], [:yielder, 3, :x], [:yielder, 3, :x]]], [:some, 1, 1, [[:some, 3, :x]]], [:hash, 3, [[:hash, 3, :k], [:hash, 3, :k], [:hash, 3, :k]], 3], [1, nil, nil, nil, nil, nil]]
 `},
+	// Array#sort_by is Go (sortByKeys), not mruby-enum-ext's Ruby version,
+	// which sorted [key, index] pairs with Array#<=>: Array#<=> runs only to
+	// compare keys that are Arrays (3 times here, as in MRI), equal keys keep
+	// their order, and a redefined Integer#<=> is still honoured
+	{"array-sort-by", `
+$calls = 0
+class Array
+  alias __cmp_orig <=>
+  def <=>(o) = ($calls += 1; __cmp_orig(o))
+end
+r = []
+r << %w[bb a cc d ee f].sort_by(&:size)
+r << [[1, 9], [2, 3]].sort_by { |a, b| b }
+r << [3, 1.5, 2].sort_by { |x| x }
+r << [[2, "b"], [1, "z"], [1, "a"]].sort_by { |a| a }
+r << (begin; [1, "a"].sort_by { |x| x }; rescue ArgumentError; :arg; end)
+a = [3, 1, 2]
+r << a.sort_by { |x| a << 0 if a.size < 5; x }
+class Integer
+  alias __o <=>
+  def <=>(o) = -__o(o)
+end
+r << [1, 3, 2].sort_by { |x| x }
+class Integer
+  alias <=> __o
+end
+r << $calls
+p r
+`, `[["a", "d", "f", "bb", "cc", "ee"], [[2, 3], [1, 9]], [1.5, 2, 3], [[1, "a"], [1, "z"], [2, "b"]], :arg, [0, 0, 1, 2, 3], [3, 2, 1], 3]
+`},
+	// the Go fast paths of Enumerable methods mruby has in Ruby (enum_fast.go):
+	// a Hash's pairs for |k, v| and |kv| blocks, an early stop that runs the
+	// #each's ensure and stays inside a nested walk, throw and break through
+	// them, a redefined Integer#<=>; expected output from MRI
+	{"enum-fast-paths", `
+$log = []
+class Bag; include Enumerable; def initialize(*a) = @a = a; def each(&b) = (@a.each(&b); self); end
+class EnsureEach; include Enumerable; def each; yield 1; yield 2; yield 3; ensure; $log << :ensured; end; end
+h = {a: 1, b: 2, c: 3}
+r = []
+r << h.map { |k, v| [k, v] } << h.map { |kv| kv } << h.select { |k, v| v > 1 } << h.reject { |k, v| v > 1 }
+r << (1..6).select(&:even?) << (1..4).map { |x| x * x } << Bag.new(3, 1, 2).sort_by { |x| x }
+r << [3, 1, 2].minmax << [3, 1, 2].min << %w[b a c].max << h.min_by { |k, v| -v } << (1..9).max_by { |x| x % 4 }
+r << (1..100).sum << (1...1).sum << (1..10).sum(0.5) << [1, 2.5].sum << (1..4).inject(:*) << h.sum { |k, v| v }
+r << [1, 1, 2].tally << Bag.new(1, 2, 3, 4, 5).each_slice(2).to_a
+x = []; (1..4).each_cons(2) { |c| x << c }; r << x
+r << [nil, false].any? << [1, nil].all? << h.none? { |k, v| v > 3 } << (1..).find { |i| i * i > 50 }
+r << Bag.new(1, 2).include?(2.0) << h.include?(:a) << h.each_with_index.to_a.size
+$log = []; r << EnsureEach.new.find { |i| i == 2 } << $log
+r << Bag.new(1, 2, 3).find { |i| Bag.new(4, 5).any? { |j| j == 5 } && i == 2 }
+r << catch(:t) { Bag.new(1, 2).map { |i| throw :t, i * 7 } }
+r << h.map { |k, v| break k }
+r << (begin; [1, "a"].max; rescue ArgumentError => e; e.class; end)
+class Integer; alias __o <=>; def <=>(o) = -__o(o); end
+r << [3, 1, 2].min << [3, 1, 2].minmax
+class Integer; alias <=> __o; end
+p r
+`, `[[[:a, 1], [:b, 2], [:c, 3]], [[:a, 1], [:b, 2], [:c, 3]], {b: 2, c: 3}, {a: 1}, [2, 4, 6], [1, 4, 9, 16], [1, 2, 3], [1, 3], 1, "c", [:c, 3], 3, 5050, 0, 55.5, 3.5, 24, 6, {1 => 2, 2 => 1}, [[1, 2], [3, 4], [5]], [[1, 2], [2, 3], [3, 4]], false, false, true, 8, true, true, 3, 2, [:ensured], 2, 7, :a, ArgumentError, 3, [3, 1]]
+`},
 	// a call site warmed before `using` takes the refinement after it,
 	// whatever fast path it cached (inline Go, inline bytecode, block send);
 	// defined?(@x) is not a call, so refining the helper changes nothing
