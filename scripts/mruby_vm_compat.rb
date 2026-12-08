@@ -80,6 +80,11 @@ module ORubyVMCompat
 
   def self.vm(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/debug.h>\n#include \"oruby-vm-compat.h\"")
+    # The code-fetch hook (TracePoint, signals, Timeout) may run Ruby, whose
+    # calls can grow, and so move, the context's callinfo array and stack:
+    # the loop's cached ci and regs are read again after it.
+    replace(source, "#define CALL_CODE_HOOKS() do { insn = BYTECODE_DECODER(*ci->pc); CODE_FETCH_HOOK(mrb, irep, ci->pc, regs); } while (0)",
+      "#define CALL_CODE_HOOKS() do { insn = BYTECODE_DECODER(*ci->pc); if (mrb->code_fetch_hook) { CODE_FETCH_HOOK(mrb, irep, ci->pc, regs); ci = mrb->c->ci; regs = ci->stack; } } while (0)")
     # An alias can now resolve to a compiled C-function proc. Resolve before
     # selecting the C or bytecode path in both C entry points.
     replace(source, "mrb_exec_irep(mrb_state *mrb, mrb_value self, const struct RProc *p)\n{\n  mrb_callinfo *ci = mrb->c->ci;\n",

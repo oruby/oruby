@@ -640,3 +640,28 @@ func TestSortByHonorsRedefinedCompare(t *testing.T) {
 		t.Fatalf("sort_by gave %s, want %s", got, want)
 	}
 }
+
+// A TracePoint handler that calls deep enough to grow the context's callinfo
+// array (realloc) ran while the VM held the frame it had: the VM went on with
+// a stale one (mruby_vm_compat.rb's vm patch reads ci/regs again).
+func TestTracePointHandlerGrowsCallStack(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`
+      def __deep(n) = n == 0 ? 0 : 1 + __deep(n - 1)
+      hits = 0
+      tp = TracePoint.new(:line) { |t| hits += 1; __deep(5000) if hits == 1 }
+      x = nil
+      tp.enable do
+        x = [1, 2].map { |i| i + 1 }
+      end
+      [x, hits > 0]
+    `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.Inspect(v).String(); got != "[[2, 3], true]" {
+		t.Fatalf("got %s", got)
+	}
+}
