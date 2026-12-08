@@ -336,6 +336,9 @@ func (mrb *MrbState) vmApost(v Value, regs []Value, pre, post int) Value {
 // optional parameter (vm.c: ci->pc += n*3), counted here in bytes and
 // converted back to an instruction index.
 func (mrb *MrbState) skipOptInit(ir *Irep, pc, n int) int {
+	if n == 0 {
+		return pc
+	}
 	cd := mrb.irepCode(ir)
 	return cd.indexAt(cd.byteAddr(pc) + n*3)
 }

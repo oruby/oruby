@@ -20,7 +20,11 @@ type CallInfo struct {
 	vis    uint8
 	mid    MrbSym
 	proc   *RProc
-	blk    *RProc
+	// cd: proc's decoded code in this state, filled by the interpreter
+	// loop the first time it switches to the frame (nil: not yet); every
+	// assignment to proc resets it
+	cd  *code
+	blk *RProc
 	// lazyP is the last lazy block this frame made (makeProc): the next
 	// OP_BLOCK of the same literal reuses it while nothing captured it
 	lazyP *RProc

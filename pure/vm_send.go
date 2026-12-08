@@ -169,7 +169,11 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		} else {
 			site.invoke, site.skipEnter = pickInvoker(kind, origCC, withBlock, m)
 			site.argc = uint8(origCC)
-			site.inlineIrep = !withBlock && site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
+			// with a block that is invokeIrepBlock, which SENDB does inline
+			site.inlineIrep = site.invoke != nil && origCC < callMaxArgs && m.Proc != nil && m.Proc.irep != nil
+			if site.inlineIrep {
+				site.cd = m.Proc.irep.decoded(mrb)
+			}
 			site.inlineGo = !withBlock && site.invoke != nil && m.frameless()
 		}
 		site.picked = true
@@ -259,7 +263,7 @@ func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
 	c := mrb.c
 	if m.Proc != nil && !m.Proc.isGo() {
 		p := m.Proc
-		ci.proc = p
+		ci.proc, ci.cd = p, nil
 		ir := p.irep
 		n := int(ir.Nregs)
 		if n < 4 {
@@ -272,7 +276,7 @@ func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
 	fn := m.Func
 	if fn == nil && m.Proc != nil {
 		fn = m.Proc.fn
-		ci.proc = m.Proc
+		ci.proc, ci.cd = m.Proc, nil
 	}
 	if m.Func != nil {
 		if err := mrb.checkArgc(ci, m.Aspec); err != nil {
@@ -411,7 +415,7 @@ func (mrb *MrbState) vmCallProc(ci *CallInfo, p *RProc, nargs int) int {
 		ci.mid = p.env.mid
 	}
 	ci.tc = p.targetClass()
-	ci.proc = p
+	ci.proc, ci.cd = p, nil
 	if p.isGo() {
 		c.stackExtend(ci.base, nargs+1)
 		if p.aot != nil {

@@ -17,6 +17,11 @@ type decodedCode struct {
 	numIvc    int
 	numConstc int
 	numFstr   int
+	// reqOnly: the number of required parameters when the irep starts with
+	// an OP_ENTER that takes nothing else (no optional, rest, post,
+	// keyword or &blk parameter), else -1. A block called with arguments
+	// that need no spreading can then skip that ENTER (vm.go OpBLKCALL).
+	reqOnly int8
 }
 
 // code is an irep's instruction sequence decoded for the interpreter, plus
@@ -98,25 +103,47 @@ const (
 	// opMoveSend0 copies the receiver and dispatches the following SEND0.
 	// Branches can still enter the SEND0 directly.
 	opMoveSend0
+	// opDefinedIvar heads "LOADSELF R[a]; LOADSYM R[a+1],:@x; SSEND
+	// R[a],:__defined_ivar?,1" (prism.go's `defined?(@x)`); b is the
+	// LOADSYM's symbol, x the send's call site. While that site holds the
+	// builtin for self's class it answers in place; otherwise it is the
+	// LOADSELF and the other two run as usual.
+	opDefinedIvar
+	// opSplatSend heads "LOADNIL R[a+1]; MOVE R[a+2],R[y]; ARYCAT R[a+1];
+	// SEND/SSEND R[a] n=*" (`recv.m(*ary)`). When R[y] is an Array whose
+	// elements fit in the frame's registers (with the block slot after
+	// them) it sends them as positional arguments, with no Array made for
+	// the call, through a call site of its own (x); else it is the LOADNIL
+	// and the other three run as usual.
+	opSplatSend
 	numDecodedOps
 )
 
-// decoded returns the irep's per-state decoded code, decoding it on first use.
+// decoded returns the irep's per-state decoded code, decoding it on first
+// use. The lookup is small enough to inline at every frame switch.
 func (ir *Irep) decoded(mrb *MrbState) *code {
+	if codes := mrb.irepCodes; uint(ir.id) < uint(len(codes)) && codes[ir.id] != nil {
+		return codes[ir.id]
+	}
+	return ir.decode(mrb)
+}
+
+// decode is decoded's slow path: the first run of ir in this state.
+func (ir *Irep) decode(mrb *MrbState) *code {
 	if cd := mrb.irepCode(ir); cd != nil {
 		return cd
 	}
-	var uminus MrbSym
+	var ks *knownSyms
 	var hooks map[Opcode]extOp
 	if mrb != nil {
-		uminus = mrb.sym.uminus
+		ks = &mrb.sym
 		hooks = mrb.opHooks
 	}
 	var sc *decodedCode
 	if len(hooks) == 0 {
-		sc = ir.getSharedCode(uminus)
+		sc = ir.getSharedCode(ks)
 	} else {
-		sc = decodeIrepShared(hooks, uminus, ir)
+		sc = decodeIrepShared(hooks, ks, ir)
 	}
 	cd := &code{
 		insns: sc.insns,
@@ -140,7 +167,7 @@ func (ir *Irep) decoded(mrb *MrbState) *code {
 	return cd
 }
 
-func (ir *Irep) getSharedCode(uminus MrbSym) *decodedCode {
+func (ir *Irep) getSharedCode(ks *knownSyms) *decodedCode {
 	if sc := ir.sharedCode.Load(); sc != nil {
 		return sc
 	}
@@ -149,15 +176,22 @@ func (ir *Irep) getSharedCode(uminus MrbSym) *decodedCode {
 	if sc := ir.sharedCode.Load(); sc != nil {
 		return sc
 	}
-	sc := decodeIrepShared(nil, uminus, ir)
+	sc := decodeIrepShared(nil, ks, ir)
 	ir.sharedCode.Store(sc)
 	return sc
 }
 
-func decodeIrepShared(opHooks map[Opcode]extOp, uminus MrbSym, ir *Irep) *decodedCode {
-	sc := &decodedCode{}
+// decodeIrepShared decodes ir; ks (nil for none) names the methods some
+// decoded forms stand for, as the symbol table that loaded ir interns them.
+func decodeIrepShared(opHooks map[Opcode]extOp, ks *knownSyms, ir *Irep) *decodedCode {
+	sc := &decodedCode{reqOnly: -1}
 	cd := &code{sc: sc}
 	iseq := ir.Iseq
+	if len(iseq) >= 4 && Opcode(iseq[0]) == OpENTER {
+		if a := MrbAspec(uint32(iseq[1])<<16 | uint32(iseq[2])<<8 | uint32(iseq[3])); a&^0x7c0000 == 0 {
+			sc.reqOnly = int8(a.req())
+		}
+	}
 	for pc := 0; pc < len(iseq); {
 		in := Decode(iseq, pc)
 		if in.Op >= NumOpcodes {
@@ -226,7 +260,11 @@ func decodeIrepShared(opHooks map[Opcode]extOp, uminus MrbSym, ir *Irep) *decode
 		}
 	}
 	fuseCompareJumps(cd)
-	sc.numFstr = fuseFrozenStrings(uminus, ir, cd)
+	if ks != nil {
+		sc.numFstr = fuseFrozenStrings(ks.uminus, ir, cd)
+		fuseDefinedIvars(ks.definedIvar, ir, cd)
+	}
+	fuseSplatSends(cd)
 	markLazyBlocks(cd)
 	fuseMoves(cd)
 	fuseMoveSends(cd)
@@ -244,8 +282,11 @@ func coalesceReturns(ir *Irep, cd *code) {
 		case opMovePair, opMoveSend0, opMoveAddImm, opMoveArith:
 			i++
 			continue
-		case opMoveCmpImm, opMoveCmpReg:
+		case opMoveCmpImm, opMoveCmpReg, opDefinedIvar:
 			i += 2
+			continue
+		case opSplatSend:
+			i += 3
 			continue
 		}
 		if d1.op == OpMOVE && d1.ext == 0 && d1.a == uint32(d1.b) {
@@ -292,6 +333,54 @@ func fuseMoveSends(cd *code) {
 		if move.op == OpMOVE && send.op == OpSEND0 && move.a == send.a {
 			move.op = opMoveSend0
 		}
+	}
+}
+
+// fuseDefinedIvars marks the `defined?(@x)` sequences opDefinedIvar heads,
+// unless something jumps into them.
+func fuseDefinedIvars(definedIvar MrbSym, ir *Irep, cd *code) {
+	if definedIvar == 0 {
+		return
+	}
+	var entered map[int32]bool
+	for i := 0; i+2 < len(cd.insns); i++ {
+		d, ls, send := &cd.insns[i], &cd.insns[i+1], &cd.insns[i+2]
+		if d.op != OpLOADSELF || ls.op != OpLOADSYM || send.op != OpSSEND || d.ext|ls.ext|send.ext != 0 ||
+			ls.a != d.a+1 || send.a != d.a || send.c != 1 || int(send.b) >= len(ir.Syms) || ir.Syms[send.b] != definedIvar {
+			continue
+		}
+		if entered == nil {
+			entered = enteredInsns(cd)
+		}
+		if entered[int32(i+1)] || entered[int32(i+2)] {
+			continue
+		}
+		d.op = opDefinedIvar
+		d.b = ls.b
+		d.x = send.x
+	}
+}
+
+// fuseSplatSends marks the `recv.m(*ary)` sequences opSplatSend heads,
+// unless something jumps into them, and gives each its own call site.
+func fuseSplatSends(cd *code) {
+	var entered map[int32]bool
+	for i := 0; i+3 < len(cd.insns); i++ {
+		ln, mv, cat, send := &cd.insns[i], &cd.insns[i+1], &cd.insns[i+2], &cd.insns[i+3]
+		if ln.op != OpLOADNIL || mv.op != OpMOVE || cat.op != OpARYCAT || (send.op != OpSEND && send.op != OpSSEND) ||
+			ln.ext|mv.ext|cat.ext|send.ext != 0 || send.c != callMaxArgs ||
+			ln.a != send.a+1 || mv.a != send.a+2 || cat.a != send.a+1 {
+			continue
+		}
+		if entered == nil {
+			entered = enteredInsns(cd)
+		}
+		if entered[int32(i+1)] || entered[int32(i+2)] || entered[int32(i+3)] {
+			continue
+		}
+		ln.op = opSplatSend
+		ln.x = int32(cd.sc.numSites)
+		cd.sc.numSites++
 	}
 }
 

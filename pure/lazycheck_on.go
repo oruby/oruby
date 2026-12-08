@@ -10,9 +10,6 @@ package pure
 
 const lazyCheck = true
 
-// procDead marks a poisoned lazy block (lazyCheck only).
-const procDead = 1 << 19
-
 func poisonProcEnv(pe *procEnv) {
 	pe.p.flags |= procDead
 	pe.e.flags |= procDead

@@ -146,6 +146,7 @@ type knownSyms struct {
 	eqq, cmp, orubyCaseEqual                                    MrbSym
 	hash, eqlP, toA, coerce, inherited, exception, new, errinfo MrbSym
 	uminus, lastMatch, toS                                      MrbSym
+	definedIvar                                                 MrbSym
 }
 
 func (k *knownSyms) intern(t *SymbolTable) {
@@ -159,6 +160,7 @@ func (k *knownSyms) intern(t *SymbolTable) {
 		hash: t.Intern("hash"), eqlP: t.Intern("eql?"), toA: t.Intern("to_a"), coerce: t.Intern("coerce"),
 		inherited: t.Intern("inherited"), exception: t.Intern("exception"), new: t.Intern("new"),
 		errinfo: t.Intern("$!"), uminus: t.Intern("-@"), lastMatch: t.Intern("$~"), toS: t.Intern("to_s"),
+		definedIvar: t.Intern("__defined_ivar?"),
 	}
 }
 

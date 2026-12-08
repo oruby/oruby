@@ -90,6 +90,7 @@ const (
 	methodOrubyRelit                // Kernel.__oruby_relit
 	methodOrubyKwsplat              // Kernel.__oruby_kwsplat
 	methodOrubyLiteralFreeze        // Kernel.__oruby_literal_freeze
+	methodDefinedIvar               // Kernel#__defined_ivar? (opDefinedIvar answers inline)
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -103,7 +104,7 @@ func (m Method) frameless() bool {
 		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
-		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze:
+		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar:
 		return true
 	}
 	return false
@@ -323,6 +324,17 @@ func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
 }
 
 // ClassOf returns the class used for method lookup on v (mrb_class).
+// classOfFast is ClassOf with the common case, an object of this state
+// with a class, inline.
+func (mrb *MrbState) classOfFast(v Value) *RClass {
+	if v&7 == 0 && v != 0 && uint16(v>>52) == mrb.stateID {
+		if c := mrb.objs[uint32(v>>8)].c; c != nil {
+			return c
+		}
+	}
+	return mrb.ClassOf(v)
+}
+
 func (mrb *MrbState) ClassOf(v Value) *RClass {
 	if v&1 != 0 {
 		return mrb.integerClass

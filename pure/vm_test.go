@@ -1731,6 +1731,159 @@ binary = Encoding::BINARY
 p [Kernel.__oruby_dstr_enc(ascii, binary).equal?(ascii), ascii.encoding.name]
 p [Kernel.__oruby_dstr_enc(unicode, binary).equal?(unicode), unicode.encoding.name]
 `, "[true, \"ASCII-8BIT\"]\n[true, \"UTF-8\"]\n"},
+	// a block with required parameters only skips its OP_ENTER (vm.go
+	// OpBLKCALL): missing, extra and spread arguments, a lambda
+	{"block-enter-skip", `
+def y0 = yield
+def y1 = yield(1)
+def y2 = yield(1, 2)
+def y3 = yield(1, 2, 3)
+def ya = yield([4, 5])
+r = []
+r << y0 { |a| a }
+r << y1 { |a, b| [a, b] }
+r << y3 { |a, b| [a, b] }
+r << ya { |a, b| [a, b] }
+r << ya { |a| a }
+r << y2 { |a, b, c, d| [a, b, c, d] }
+r << y2 { |a| x = 7; [a, x] }
+r << y1 { |a| t = defined?(t); [a, t] }
+3.times { |i| r << y2 { |a, b| z ||= i; [a + b, z] } }
+l = ->(a) { a }
+r << (y2(&l) rescue $!.class)
+r << y1(&l)
+p r
+`, `[nil, [1, nil], [1, 2], [4, 5], [4, 5], [1, 2, nil, nil], [1, 7], [1, "local-variable"], [3, 0], [3, 1], [3, 2], ArgumentError, 1]
+`},
+	// SENDB to a cached bytecode method continues in the loop (vm.go):
+	// block, &proc, &:sym, a non-Proc block operand, private and singleton
+	{"sendb-inline", `
+class C
+  def m(a) = yield(a) + 1
+  def n(&b) = b
+  private def pv = yield
+  def call_pv = pv { :private_ok }
+end
+c = C.new
+r = []
+3.times { |i| r << c.m(i) { |x| x * 10 } }
+r << (c.m(1) rescue $!.class)
+blk = proc { |x| x - 1 }
+r << c.m(5, &blk)
+r << c.m(5, &:succ)
+r << c.n { 1 }.call
+r << c.call_pv
+r << (c.pv { 1 } rescue $!.class)
+o = Object.new
+def o.m(a) = yield(a) * 2
+[c, o, c].each { |x| r << x.m(2) { |v| v } }
+p r
+`, "[1, 11, 21, LocalJumpError, 5, 7, 1, :private_ok, NoMethodError, 3, 4, 3]\n"},
+	// literal keywords to a method with required and named keyword
+	// parameters take invokeIrepKw
+	{"keyword-invoker", `
+class K
+  def kw(a:, b: 2) = [a, b]
+  def kw2(x, y, a:, b: 2) = [x, y, a, b]
+  def kwonly(a: 1) = a
+end
+k = K.new
+r = []
+3.times { |i| r << k.kw(a: i) }
+r << k.kw(b: 5, a: 4)
+r << (k.kw(b: 1) rescue $!.message)
+r << (k.kw(a: 1, c: 2) rescue $!.message)
+r << k.kw2(1, 2, a: 3)
+r << k.kwonly(a: 9)
+h = {a: 7}
+r << k.kw(**h)
+r << h
+def k.kw(a:, b: 0) = a * 100 + b
+r << k.kw(a: 1, b: 1)
+p r
+`, `[[0, 2], [1, 2], [2, 2], [4, 5], "missing keyword: :a", "unknown keyword: :c", [1, 2, 3, 2], 9, [7, 2], {a: 7}, 101]
+`},
+	// recv.m(*ary) sends the elements without an Array (opSplatSend):
+	// lengths changing at one site, conversions, method_missing, no aliasing
+	{"splat-send", `
+class S
+  def m1(a) = a
+  def m2(a, b = 2) = [a, b]
+  def mr(*a) = a
+  def mk(a, k: 0) = [a, k]
+  def method_missing(n, *a) = [n, a]
+  def respond_to_missing?(*) = true
+  def self_call(x) = m2(*x)
+end
+s = S.new
+r = []
+[[1], [3, 4], [5]].each { |a| r << s.m2(*a) }
+[[1], [], [1, 2, 3]].each { |a| r << s.mr(*a) }
+r << (s.m1(*[1, 2]) rescue $!.message)
+r << (s.m1(*[]) rescue $!.message)
+o = Object.new
+def o.to_a = [:x]
+r << s.mr(*o)
+r << s.mr(*nil)
+r << s.mr(*1..3)
+big = (1..20).to_a
+r << s.mr(*big).size
+r << s.zz(*[1, 2])
+r << s.self_call([8, 9])
+a = [1]
+m = s.mr(*a)
+m << 2
+r << a
+r << [1, 2, 3].push(*a)
+r << a.equal?(s.mr(*a))
+def s.mr(*a) = :redefined
+r << s.mr(*[1])
+p r
+`, `[[1, 2], [3, 4], [5, 2], [1], [], [1, 2, 3], "wrong number of arguments (given 2, expected 1)", "wrong number of arguments (given 0, expected 1)", [:x], [], [1, 2, 3], 20, [:zz, [1, 2]], [8, 9], [1], [1, 2, 3, 1], false, :redefined]
+`},
+	// defined?(@x) answers in place (opDefinedIvar), one frozen String
+	{"defined-ivar-inline", `
+class D
+  def initialize; @x = nil; end
+  def x? = defined?(@x)
+  def y? = defined?(@y)
+  def set_y = @y = 1
+end
+d = D.new
+r = []
+3.times { r << d.x? << d.y? }
+d.set_y
+r << d.y?
+r << d.x?.frozen?
+r << d.x?.equal?(d.x?)
+r << defined?(@top)
+@top = 1
+r << defined?(@top)
+class Integer; def iv? = defined?(@a); end
+r << 5.iv?
+p r
+`, `["instance-variable", nil, "instance-variable", nil, "instance-variable", nil, "instance-variable", true, true, nil, "instance-variable", nil]
+`},
+	// blocks called from Go (CallProcKw) skip a simple ENTER
+	// (enterSimpleBlock): spread, missing and extra arguments, lambdas
+	{"go-called-block-enter", `
+r = []
+[[1, 2], [3, 4]].each { |a, b| r << [a, b] }
+[[1, 2]].each { |a| r << a }
+[5, 6].each_with_index { |a| r << a }
+[5, 6].each_with_index { |a, i, z| r << [a, i, z] }
+{k: 1}.each { |k| r << k }
+{k: 1}.each { |k, v| r << [k, v] }
+2.times { |a, b| r << [a, b] }
+r << [1].map { |x| y = x * 2; [x, y] }
+r << ([1].each(&->(a, b) {}) rescue $!.class)
+r << [7].map(&->(a) { a + 1 })
+r << [[8, 9]].map(&->(a) { a })
+r << [1, 2].inject { |s, x| s + x }
+r << [3, 4].each_slice(1).map { |a,| a }
+p r
+`, `[[1, 2], [3, 4], [1, 2], 5, 6, [5, 0, nil], [6, 1, nil], [:k, 1], [:k, 1], [0, nil], [1, nil], [[1, 2]], ArgumentError, [8], [[8, 9]], 3, [3, 4]]
+`},
 }
 
 func TestRunPrograms(t *testing.T) {

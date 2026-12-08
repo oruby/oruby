@@ -169,7 +169,7 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 		ci.mid = m.name
 	}
 	if m.Proc != nil && !m.Proc.isGo() {
-		ci.proc = m.Proc
+		ci.proc, ci.cd = m.Proc, nil
 		n := int(m.Proc.irep.Nregs)
 		c.stackExtend(ci.base, n+1)
 		ci.pc = 0
@@ -183,7 +183,7 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 	fn := m.Func
 	if fn == nil {
 		fn = m.Proc.fn
-		ci.proc = m.Proc
+		ci.proc, ci.cd = m.Proc, nil
 	}
 	if m.Func != nil {
 		if err := mrb.checkArgc(ci, m.Aspec); err != nil {
@@ -293,12 +293,49 @@ func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, bl
 		return v, nil
 	}
 	ci.pc = 0
+	if p.irep != nil && !hasKw && argc < callMaxArgs {
+		ci.cd = p.irep.decoded(mrb)
+		ci.pc = enterSimpleBlock(ci, ci.cd, p, regs, argc)
+	}
 	v := mrb.vmExec()
 	mrb.c.ci = saved
 	if err := mrb.takeError(); err != nil {
 		return nilValue, err
 	}
 	return v, nil
+}
+
+// enterSimpleBlock does the OP_ENTER of block p (frame ci, code cd) when it
+// takes required parameters only and argc positional arguments need no
+// spreading (vmEnter's fast paths), and returns the pc to start at: 1 past
+// the ENTER, or 0 to run it. regs[argc+1] is the block slot; the locals
+// past it are nil.
+func enterSimpleBlock(ci *CallInfo, cd *code, p *RProc, regs []Value, argc int) int {
+	m1 := int(cd.sc.reqOnly)
+	if m1 < 0 || p.snapshot != nil {
+		return 0
+	}
+	switch {
+	case argc == m1:
+	case p.strict():
+		return 0 // a lambda's ENTER raises the ArgumentError
+	case argc < m1:
+		if argc == 1 && regs[1].Type() == MrbTTArray {
+			return 0 // spread over the parameters by the ENTER
+		}
+		blk := regs[argc+1]
+		clear(regs[argc+1 : m1+1])
+		regs[m1+1] = blk
+		ci.n = uint8(m1)
+	default:
+		// extra arguments are dropped
+		regs[m1+1] = regs[argc+1]
+		if nl := int(p.irep.Nlocals); nl > m1+2 {
+			clear(regs[m1+2 : nl])
+		}
+		ci.n = uint8(m1)
+	}
+	return 1
 }
 
 // TryCallGoDirect runs a resolved Go method without pushing a frame, the way

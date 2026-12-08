@@ -636,27 +636,28 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "__defined_method?", func(mrb *MrbState, self Value) Value {
 		m, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.symArg(mrb.GetArgsFirst()))
 		if m.Defined() {
-			return mrb.StrNew("method")
+			return mrb.definedStr(definedMethod)
 		}
 		return nilValue
 	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "__defined_method_on?", kernelDefinedMethodOn, ArgsReq(2))
 	mrb.DefineModuleFunctionV(k, "__defined_ivar?", func(mrb *MrbState, self Value) Value {
-		if mrb.IVDefined(self, mrb.symArg(mrb.GetArgsFirst())) {
-			return mrb.StrNew("instance-variable")
-		}
-		return nilValue
+		return mrb.definedIvarOf(self, mrb.symArg(mrb.GetArgsFirst()))
 	}, ArgsReq(1))
+	if m := k.mt.m[mrb.sym.definedIvar]; m.Func != nil {
+		m.special = methodDefinedIvar
+		mrb.DefineMethodRaw(k, mrb.sym.definedIvar, m)
+	}
 	mrb.DefineModuleFunctionV(k, "__defined_gvar?", func(mrb *MrbState, _ Value) Value {
 		if !mrb.GVGet(mrb.symArg(mrb.GetArgsFirst())).IsNil() {
-			return mrb.StrNew("global-variable")
+			return mrb.definedStr(definedGvar)
 		}
 		return nilValue
 	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "__defined_cvar?", func(mrb *MrbState, _ Value) Value {
 		if mrb.c.ci > 0 {
 			if _, err := mrb.cvGet(mrb.c.cis[mrb.c.ci-1], mrb.symArg(mrb.GetArgsFirst())); err == nil {
-				return mrb.StrNew("class variable")
+				return mrb.definedStr(definedCvar)
 			}
 		}
 		return nilValue
@@ -887,7 +888,7 @@ func kernelDefinedMethodOn(mrb *MrbState, self Value) Value {
 				return mrb.RaiseError(err)
 			}
 			if answer.Truthy() {
-				return mrb.fstring("method")
+				return mrb.definedStr(definedMethod)
 			}
 		}
 		return nilValue
@@ -904,7 +905,7 @@ func kernelDefinedMethodOn(mrb *MrbState, self Value) Value {
 			return nilValue
 		}
 	}
-	return mrb.fstring("method")
+	return mrb.definedStr(definedMethod)
 }
 
 func kernelDefinedConst(mrb *MrbState, self Value) Value {
@@ -919,7 +920,7 @@ func kernelDefinedConst(mrb *MrbState, self Value) Value {
 		ci = mrb.c.cis[mrb.c.ci-1]
 	}
 	if ci != nil && ci.proc != nil && mrb.vmConstDefined(ci, sym) {
-		return mrb.StrNew("constant")
+		return mrb.definedStr(definedConst)
 	}
 	return nilValue
 }
@@ -954,7 +955,7 @@ func kernelDefinedConstPath(mrb *MrbState, self Value) Value {
 		}
 		if len(names) == 1 {
 			if mrb.vmConstDefined(ci, names[0].Sym()) {
-				return mrb.StrNew("constant")
+				return mrb.definedStr(definedConst)
 			}
 			return nilValue
 		}
@@ -984,12 +985,12 @@ func kernelDefinedConstPath(mrb *MrbState, self Value) Value {
 		}
 		outer = v
 	}
-	return mrb.StrNew("constant")
+	return mrb.definedStr(definedConst)
 }
 
 func kernelDefinedYield(mrb *MrbState, self Value) Value {
 	if kernelBlockGiven(mrb, self).Bool() {
-		return mrb.StrNew("yield")
+		return mrb.definedStr(definedYield)
 	}
 	return nilValue
 }
@@ -1582,4 +1583,35 @@ func kernelCaller(mrb *MrbState, _ Value) Value {
 		}
 	}
 	return mrb.aryValue(out)
+}
+
+// The answers of defined?, one frozen String each per state, as MRI's.
+const (
+	definedMethod = iota
+	definedIvar
+	definedGvar
+	definedCvar
+	definedConst
+	definedYield
+	numDefinedKinds
+)
+
+var definedKindNames = [numDefinedKinds]string{"method", "instance-variable", "global-variable", "class variable", "constant", "yield"}
+
+// definedStr is the state's frozen String for defined? kind k.
+func (mrb *MrbState) definedStr(k int) Value {
+	if v := mrb.definedStrs[k]; v != nilValue {
+		return v
+	}
+	v := mrb.fstring(definedKindNames[k])
+	mrb.definedStrs[k] = v
+	return v
+}
+
+// definedIvarOf is defined?(@name) on self.
+func (mrb *MrbState) definedIvarOf(self Value, name MrbSym) Value {
+	if mrb.IVDefined(self, name) {
+		return mrb.definedStr(definedIvar)
+	}
+	return nilValue
 }

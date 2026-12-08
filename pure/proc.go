@@ -17,6 +17,9 @@ const (
 	procLazy       = 1 << 17
 	procEscaped    = 1 << 18
 	procEvalTarget = 1 << 19 // class_eval/instance_eval block: changes def target, not lexical scope
+	// procDead marks a poisoned lazy block, and its env (pure_lazycheck
+	// only: lazycheck_on.go). A bit no proc or env flag uses.
+	procDead = 1 << 30
 )
 
 // envEscaped marks an REnv that may outlive its frame: a proc using it

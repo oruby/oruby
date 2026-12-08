@@ -22,11 +22,17 @@ type invoker func(mrb *MrbState, cc *callCache, a int, recv Value) int
 // pickInvoker chooses the fast path for a site that just resolved m, or nil
 // to keep the generic path. argc is the instruction's argument count field.
 func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) {
-	if cc >= callMaxArgs || !m.Defined() {
+	if !m.Defined() {
 		return nil, false
 	}
 	if m.Vis != VisPublic && kind != sendSelf && kind != sendCaseEq {
 		return nil, false // the generic path raises (or checks the receiver)
+	}
+	if cc >= callMaxArgs {
+		if !withBlock && kwInvokable(m, cc) {
+			return invokeIrepKw, false
+		}
+		return nil, false
 	}
 	argc := int(cc)
 	if withBlock {
@@ -59,6 +65,62 @@ func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) 
 	return nil, false
 }
 
+// kwInvokable reports whether a send of n positional arguments and nk
+// literal k: v pairs (cc = n | nk<<4, both under 15) can go to bytecode
+// method m through invokeIrepKw: m takes exactly n required parameters and
+// named keywords, nothing else (no optional, rest, post, **rest or &blk).
+func kwInvokable(m Method, cc uint16) bool {
+	n, nk := int(cc&0xf), int(cc>>4)&0xf
+	p := m.Proc
+	if n >= callMaxArgs || nk == 0 || nk >= callMaxArgs || cc>>8 != 0 || m.Func != nil || m.aot != nil ||
+		p == nil || p.irep == nil || p.isGo() || !p.strict() || (p.snapshot != nil && p.snapshot.spec != nil) {
+		return false
+	}
+	ir := p.irep
+	if len(ir.Iseq) < 4 || Opcode(ir.Iseq[0]) != OpENTER {
+		return false
+	}
+	a := MrbAspec(uint32(ir.Iseq[1])<<16 | uint32(ir.Iseq[2])<<8 | uint32(ir.Iseq[3]))
+	return a&^0x7c007c == 0 && a.key() > 0 && a.req() == n
+}
+
+// invokeIrepKw calls a bytecode method with literal keyword arguments
+// (kwInvokable): it does the generic path's unpacking (vmSendFrom: the
+// pairs go to CallInfo.kwbuf, no Hash) and the OP_ENTER's layout, and
+// starts after the ENTER.
+func invokeIrepKw(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	n, nk := int(cc.argc&0xf), int(cc.argc>>4)
+	p := cc.m.Proc
+	ir := p.irep
+	base := c.cis[c.ci].base + a
+	ci, ok := mrb.pushFrame(a, cc.owner, p, cc.name(), n)
+	if !ok {
+		return stRaise
+	}
+	nr := int(ir.Nregs)
+	if need := n + 2*nk + 2; need > nr {
+		nr = need
+	}
+	if nr < 4 {
+		nr = 4
+	}
+	c.stackExtend(base, nr)
+	regs := c.stack[base:]
+	clear(ci.kwbuf) // the old keyword values stay unreachable
+	ci.kwbuf = append(ci.kwbuf[:0], regs[n+1:n+1+2*nk]...)
+	ci.nkw = uint8(nk)
+	ci.kwUsed = 0
+	ci.kw = true
+	regs[n+1] = nilValue // the keyword Hash: none, the pairs are in kwbuf
+	regs[n+2] = nilValue // no block
+	if nl := int(ir.Nlocals); nl > n+3 {
+		clear(regs[n+3 : nl])
+	}
+	ci.pc = 1
+	return stJump
+}
+
 // enterSkippable reports whether the method's OP_ENTER would only check
 // that argc required arguments came and clear the other locals (the fast
 // path of vm_op_enter), so the invoker can do that and start after it.
@@ -86,7 +148,7 @@ func (mrb *MrbState) pushFrame(a int, tc *RClass, proc *RProc, mid MrbSym, argc 
 	ci.cci = cinfoNone
 	ci.vis = 0
 	ci.mid = mid
-	ci.proc = proc
+	ci.proc, ci.cd = proc, nil
 	ci.blk = nil
 	ci.lazyP = nil
 	ci.base = prev.base + a

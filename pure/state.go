@@ -132,6 +132,8 @@ type MrbState struct {
 	// fstring): frozen literals (opFString), Symbol#name, Module#name, as
 	// MRI's fstring table; bounded by the program's names and literals.
 	fstrings map[string]Value
+	// definedStrs caches the fstrings defined? answers with (definedStr)
+	definedStrs [numDefinedKinds]Value
 	// weakFstrings interns other plain Strings (String#-@), held weakly
 	weakFstrings      map[string]weak.Pointer[RString]
 	weakFstringsPrune int

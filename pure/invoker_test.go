@@ -2,6 +2,7 @@ package pure
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -280,5 +281,53 @@ c = [1, 2, 3].map(&:to_s)
 	walk(lb.Irep)
 	if !sawIrepBlk || !sawGoBlk {
 		t.Fatalf("expected cached block invokers (irep=%v, go=%v)", sawIrepBlk, sawGoBlk)
+	}
+}
+
+// A splatted call (opSplatSend) lays the elements out as positional
+// arguments only within the caller's registers: a frameless Go method that
+// calls back into Ruby pushes that frame right above them, and must still
+// read the arguments it was given.
+func TestSplatSendArgsSurviveCallback(t *testing.T) {
+	bin := compile(t, `
+class T
+  def initialize(s) = @s = s
+  def to_s
+    a, b, c, d = 1, 2, 3, 4
+    [a, b, c, d].sum.to_s + @s
+  end
+end
+def f(a) = cb_join(*a)
+def g(a) = Object.cb_join(*a)
+3.times { p f([T.new("a"), T.new("b"), T.new("c"), T.new("d")]) }
+3.times { p g([T.new("x"), T.new("y")]) }
+p f([])
+`, false)
+	mrb := Open()
+	defer mrb.Close()
+	var out bytes.Buffer
+	mrb.Stdout = &out
+	join := func(m *MrbState, _ Value) Value {
+		var s []byte
+		for _, a := range m.GetArgs() {
+			v, err := m.Funcall(a, "to_s")
+			if err != nil {
+				return m.RaiseError(err)
+			}
+			s = append(append(s, v.Bytes()...), ',')
+		}
+		return m.StrNewBytes(s)
+	}
+	mrb.DefineMethodV(mrb.ObjectClass(), "cb_join", join, ArgsAny())
+	mrb.DefineClassMethodV(mrb.ObjectClass(), "cb_join", join, ArgsAny())
+	lb, err := ReadIrep(mrb.SymbolTable, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mrb.RunIrep(lb.Irep); err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Repeat("\"10a,10b,10c,10d,\"\n", 3) + strings.Repeat("\"10x,10y,\"\n", 3) + "\"\"\n"; out.String() != want {
+		t.Fatalf("output %q, want %q", out.String(), want)
 	}
 }

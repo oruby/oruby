@@ -22,9 +22,11 @@ type callCache struct {
 	picked    bool
 	skipEnter bool
 	argc      uint8
-	// inlineIrep: invoke is invokeIrep, which the dispatch loop does itself
-	// for SEND/SSEND (vm.go), without a call
+	// inlineIrep: invoke is invokeIrep (invokeIrepBlock at a SENDB site),
+	// which the dispatch loop does itself (vm.go), without a call
 	inlineIrep bool
+	// cd: with inlineIrep, the method's decoded code in this state
+	cd *code
 	// inlineGo: invoke is invokeGo for a method that runs frameless, which
 	// the dispatch loop calls itself for SEND/SSEND
 	inlineGo bool
@@ -45,6 +47,7 @@ type picEntry struct {
 	skipEnter  bool
 	argc       uint8
 	inlineIrep bool
+	cd         *code
 	inlineGo   bool
 }
 
@@ -59,6 +62,7 @@ func swapPicEntry(cc *callCache, e *picEntry) {
 	cc.skipEnter, e.skipEnter = e.skipEnter, cc.skipEnter
 	cc.argc, e.argc = e.argc, cc.argc
 	cc.inlineIrep, e.inlineIrep = e.inlineIrep, cc.inlineIrep
+	cc.cd, e.cd = e.cd, cc.cd
 	cc.inlineGo, e.inlineGo = e.inlineGo, cc.inlineGo
 }
 
@@ -129,7 +133,7 @@ func (mrb *MrbState) lookupAt(cc *callCache, cls *RClass, mid MrbSym) (Method, *
 			ext.pic[idx] = picEntry{
 				cls: cc.cls, serial: cc.serial, mid: cc.mid, m: cc.m, owner: cc.owner,
 				invoke: cc.invoke, picked: cc.picked, skipEnter: cc.skipEnter,
-				argc: cc.argc, inlineIrep: cc.inlineIrep, inlineGo: cc.inlineGo,
+				argc: cc.argc, inlineIrep: cc.inlineIrep, cd: cc.cd, inlineGo: cc.inlineGo,
 			}
 		}
 		*cc = callCache{cls: cls, serial: cls.serial, mid: mid, m: m, owner: owner, ext: ext}
