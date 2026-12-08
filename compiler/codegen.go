@@ -2754,20 +2754,43 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		e.w("\treturn mrb.NilValue(), mrb.AotErr()\n")
 	}
 
-	// Drop labels which are never referenced
+	// Drop labels which are never referenced, and a top-level return right
+	// after a return or a goto with no label between: the bytecode's
+	// own unreachable returns and the fall-off-the-end one, which go vet
+	// reports as unreachable code
 	body := e.b.String()
 	var sb strings.Builder
+	jumped := false
 	for _, line := range strings.SplitAfter(body, "\n") {
 		if strings.HasPrefix(line, "L_") && strings.HasSuffix(line, ":\n") {
 			if !e.refs[strings.TrimSuffix(line, ":\n")] {
 				continue
 			}
 		}
+		ends := topLevelExit(line)
+		// a goto stays: it may be its label's only use
+		if jumped && ends && !strings.HasPrefix(line, "\tgoto ") {
+			continue
+		}
+		if line != "\n" {
+			jumped = ends
+		}
 		sb.WriteString(line)
 	}
 	out.WriteString(sb.String())
 	out.WriteString("}\n\n")
 	return nil
+}
+
+// topLevelExit reports whether line is a statement of the function's own
+// block (one tab in) that leaves it: a return, a goto, or retStmt's
+// "env.Done = true; ...; return x, nil".
+func topLevelExit(line string) bool {
+	if !strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "\t\t") || strings.Contains(line, "{") {
+		return false
+	}
+	return strings.HasPrefix(line, "\treturn ") || strings.HasPrefix(line, "\tgoto ") ||
+		strings.HasPrefix(line, "\tenv.Done = true; ") && strings.Contains(line, "; return ")
 }
 
 func kindName(k unitKind) string {

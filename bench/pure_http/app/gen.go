@@ -686,9 +686,7 @@ func aotOpConcatLit(mrb *oruby.MrbState, self, recv, proto oruby.Value, sym orub
 	if mrb.AotCoreOK(oruby.AotCoreStrConcat, recv) && mrb.AotStrConcatInPlace(recv, proto) {
 		return recv, nil
 	}
-	lit := mrb.AotStrDup(proto)
-	mrb.AotChillString(lit)
-	return aotOpConcat(mrb, self, recv, lit, sym)
+	return aotOpConcat(mrb, self, recv, mrb.AotStrDup(proto), sym)
 }
 
 func aotOpConcat(mrb *oruby.MrbState, self, recv, arg oruby.Value, sym oruby.MrbSym) (oruby.Value, error) {
@@ -919,6 +917,10 @@ func init() {
 	}
 }
 
+// initCompiledEvals hands the compiled string evals to the runtime.
+func initCompiledEvals(mrb *oruby.MrbState) {
+}
+
 // compiledFind resolves feature to a compiled module key
 func compiledFind(mrb *oruby.MrbState, feature, dir string, relative bool) string {
 	var candidates []string
@@ -1057,7 +1059,12 @@ func initCompiledRequire(mrb *oruby.MrbState) {
 			if len(args) < 1 {
 				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
 			}
-			res, err := doCompiledRequire(mrb, self, args[0], "", kind)
+			res, err := doCompiledRequire(mrb, self, args[0], func() string {
+				if kind == 1 {
+					return mrb.AotCallerDir()
+				}
+				return ""
+			}(), kind)
 			if err != nil {
 				return mrb.AotRaiseValue(err)
 			}
@@ -1072,7 +1079,7 @@ func initCompiledRequire(mrb *oruby.MrbState) {
 var aotPkgID = oruby.AotNextPkgID()
 
 func initSymbols(mrb *oruby.MrbState) {
-	mrb.AotInitPkg(aotPkgID, []string{"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "[]", "[]=", "each", "require_relative", "require", "handle_request", "JSON", "PureHTTP", "build_payload", "generate", "Digest", "SHA256", "hexdigest", "load", "__aot_orig_require", "__aot_orig_require_relative", "__aot_orig_load", "alias_method"}, []string{"helper", "json", "digest", "", ":", "ok", "method", "path", "id", "sig"}, 1)
+	mrb.AotInitPkg(aotPkgID, []string{"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "[]", "[]=", "each", "require_relative", "require", "handle_request", "JSON", "PureHTTP", "build_payload", "generate", "Digest", "SHA256", "hexdigest", "load", "__aot_orig_require", "__aot_orig_require_relative", "__aot_orig_load", "alias_method"}, []string{"helper", "json", "digest", "", ":", "ok", "method", "path", "id", "sig"}, 4)
 }
 
 // Mod_0_IRep_0 implements compiled irep 0 (top level)
@@ -1090,7 +1097,6 @@ func Mod_0_IRep_0(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, blk
 	r[1] = blk
 
 	r[2] = mrb.AotStrDup(_t.Strs[0])
-	mrb.AotChillString(r[2])
 	if mrb.AotMethodIsKernel(self, _t.Syms[14]) {
 		r[1], err = doCompiledRequire(mrb, self, r[2], "/Users/dmajkic/code/oruby/bench/pure_http/ruby", 1)
 	} else {
@@ -1100,7 +1106,6 @@ func Mod_0_IRep_0(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, blk
 		goto E_ret
 	}
 	r[2] = mrb.AotStrDup(_t.Strs[1])
-	mrb.AotChillString(r[2])
 	if mrb.AotMethodIsKernel(self, _t.Syms[15]) {
 		r[1], err = doCompiledRequire(mrb, self, r[2], "/Users/dmajkic/code/oruby/bench/pure_http/ruby", 0)
 	} else {
@@ -1110,7 +1115,6 @@ func Mod_0_IRep_0(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, blk
 		goto E_ret
 	}
 	r[2] = mrb.AotStrDup(_t.Strs[2])
-	mrb.AotChillString(r[2])
 	if mrb.AotMethodIsKernel(self, _t.Syms[15]) {
 		r[1], err = doCompiledRequire(mrb, self, r[2], "/Users/dmajkic/code/oruby/bench/pure_http/ruby", 0)
 	} else {
@@ -1125,8 +1129,6 @@ func Mod_0_IRep_0(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, blk
 	}
 	r[1] = mrb.SymbolValue(_t.Syms[16])
 	return r[1], nil
-	return mrb.NilValue(), nil
-	return r[0], nil
 E_ret:
 	return mrb.NilValue(), mrb.AotErr()
 }
@@ -1159,11 +1161,11 @@ func Mod_0_IRep_1_f3(mrb *oruby.MrbState, self oruby.Value, blk oruby.Value, cx 
 	r[2] = _a2
 	r[3] = _a3
 	r[4] = blk
-	r[5] = mrb.AotConstGet(cx, _t.Syms[17])
+	r[5] = mrb.AotConstGetIC(cx, _t.Syms[17], &_t.ICs[0])
 	if mrb.HasExc() {
 		goto E_ret
 	}
-	r[6] = mrb.AotConstGet(cx, _t.Syms[18])
+	r[6] = mrb.AotConstGetIC(cx, _t.Syms[18], &_t.ICs[1])
 	if mrb.HasExc() {
 		goto E_ret
 	}
@@ -1177,12 +1179,11 @@ func Mod_0_IRep_1_f3(mrb *oruby.MrbState, self oruby.Value, blk oruby.Value, cx 
 	if err != nil {
 		goto E_ret
 	}
-	r[5], err = mrb.AotCall1IC(self, r[5], _t.Syms[20], r[6], false, &_t.ICs[0])
+	r[5], err = mrb.AotCall1IC(self, r[5], _t.Syms[20], r[6], false, &_t.ICs[2])
 	if err != nil {
 		goto E_ret
 	}
 	return r[5], nil
-	return r[0], nil
 E_ret:
 	return mrb.NilValue(), mrb.AotErr()
 }
@@ -1221,8 +1222,6 @@ func Mod_1_IRep_0(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, blk
 		goto E_ret
 	}
 	return r[1], nil
-	return mrb.NilValue(), nil
-	return r[0], nil
 E_ret:
 	return mrb.NilValue(), mrb.AotErr()
 }
@@ -1256,7 +1255,6 @@ func Mod_1_IRep_1(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, blk
 	}
 	r[1] = mrb.SymbolValue(_t.Syms[19])
 	return r[1], nil
-	return r[0], nil
 E_ret:
 	return mrb.NilValue(), mrb.AotErr()
 }
@@ -1289,7 +1287,7 @@ func Mod_1_IRep_2_f3(mrb *oruby.MrbState, self oruby.Value, blk oruby.Value, cx 
 	r[2] = _a2
 	r[3] = _a3
 	r[4] = blk
-	r[6] = mrb.AotConstGet(cx, _t.Syms[21])
+	r[6] = mrb.AotConstGetIC(cx, _t.Syms[21], &_t.ICs[3])
 	if mrb.HasExc() {
 		goto E_ret
 	}
@@ -1357,7 +1355,6 @@ func Mod_1_IRep_2_f3(mrb *oruby.MrbState, self oruby.Value, blk oruby.Value, cx 
 		goto E_ret
 	}
 	return r[6], nil
-	return r[0], nil
 E_ret:
 	return mrb.NilValue(), mrb.AotErr()
 }
@@ -1367,6 +1364,7 @@ func Run(mrb *oruby.MrbState) (oruby.Value, error) {
 	mrb.AotInit()
 	initSymbols(mrb)
 	initCompiledRequire(mrb)
+	initCompiledEvals(mrb)
 	compiledBegin(mrb, "/Users/dmajkic/code/oruby/bench/pure_http/ruby/app.rb")
 	_sc := mrb.AotScopePush(mrb.ObjectClass().Value(), true)
 	res, err := Mod_0_IRep_0(mrb, mrb.TopSelf(), nil, mrb.NilValue(), mrb.AotTopCtx(), nil)
