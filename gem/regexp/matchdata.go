@@ -341,6 +341,9 @@ func matchDataToS(mrb *rt.MrbState, self rt.Value) rt.Value {
 func matchDataNames(mrb *rt.MrbState, self rt.Value) rt.Value {
 	m := mrb.Data(self).(*MatchData)
 	names := m.Names()
+	if rt.Pure {
+		return captureNames(mrb, m.names)
+	}
 	ary := mrb.AryNewCapa(len(names))
 	for _, n := range names {
 		mrb.AryPush(ary, mrb.StrNew(n).Value())
@@ -350,6 +353,21 @@ func matchDataNames(mrb *rt.MrbState, self rt.Value) rt.Value {
 
 func matchDataNamedCaptures(mrb *rt.MrbState, self rt.Value) rt.Value {
 	m := mrb.Data(self).(*MatchData)
+	if rt.Pure {
+		kwargs := mrb.KeywordArgs()
+		if !kwargs.IsNil() {
+			key := mrb.SymbolValue(mrb.Intern("symbolize_names"))
+			if mrb.HashSize(kwargs.Value()) == 1 && mrb.HashKeyP(kwargs.Value(), key) {
+				return matchNamesHash(mrb, m, mrb.HashGet(kwargs.Value(), key).Bool())
+			}
+			for _, pair := range rt.RHashEntries(kwargs.Value()) {
+				if pair[0] != key {
+					return mrb.Raisef(mrb.EArgumentError(), "unknown keyword: %s", mrb.Call(pair[0], "inspect").String())
+				}
+			}
+		}
+		return matchNamesHash(mrb, m, false)
+	}
 	h := mrb.HashNew()
 	for k, v := range m.NamedCaptures() {
 		key := mrb.StrNew(k).Value()

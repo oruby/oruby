@@ -1,0 +1,124 @@
+package mrbre
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestMatch(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, subject string
+		options, start   int
+		want             []int
+	}{
+		{`(a|\2b|())*`, "aaabbb", 0, 0, []int{0, 6, 6, 6, 6, 6}},
+		{`(?<x>a\g<x>?b)`, "xaaabbb", 0, 0, []int{1, 7, 1, 7}},
+		{`(?~ab)\Kz`, "aaabz", 0, 0, []int{4, 5}},
+		{`(?<=a|Āb)c`, "xĀbc", 0, 0, []int{4, 5}},
+		{`(k)\1`, "kK", 1, 0, []int{0, 4, 0, 1}},
+		{`\x80`, "Ā\x80", 32, 2, []int{2, 3}},
+		{`\p{Greek}+`, "cαβ", 0, 0, []int{1, 5}},
+		{`\G(\w+)`, "ab cd", 0, 2, nil},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			p, err := Compile(tc.pattern, tc.options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := p.FindAt(tc.subject, tc.start)
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeadlineAndOrigin(t *testing.T) {
+	p, err := Compile(`.(\G.)`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.FindAtDeadline("abc", 0, time.Now().Add(-time.Second)); !errors.Is(err, ErrMatchTimeout) {
+		t.Fatalf("expired deadline returned %v", err)
+	}
+	got, err := p.FindAtOrigin("abc", 0, 1, time.Time{})
+	if err != nil || !slices.Equal(got, []int{0, 2, 1, 2}) {
+		t.Fatalf("fixed search origin returned %v, %v", got, err)
+	}
+}
+
+func TestConcurrentMatch(t *testing.T) {
+	for _, source := range []string{`(a+)(b+)`, `(a|\2b|())*`} {
+		p, err := Compile(source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for worker := 0; worker < 8; worker++ {
+			wg.Go(func() {
+				for range 100 {
+					got, err := p.FindAt("aaabbb", 0)
+					if err != nil || len(got) < 2 || got[0] != 0 || got[1] != 6 {
+						t.Errorf("%s: got %v, %v", source, got, err)
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+	}
+}
+
+func BenchmarkSearch(b *testing.B) {
+	long := strings.Repeat("lorem ipsum dolor sit amet ", 200) + "needle"
+	for _, tc := range []struct {
+		name, pattern, subject string
+		flags                  int
+	}{
+		{"digits", `\A\d+\z`, "12345", 0},
+		{"folded", "NEEDLE", long, 1},
+		{"alternation", `(?:foo|bar|baz|needle)\z`, long, 0},
+		{"backreference", `(a|\2b|())*`, "aaabbb", 0},
+	} {
+		p, err := Compile(tc.pattern, tc.flags)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				ok, err := p.MatchAtDeadline(tc.subject, 0, time.Time{})
+				if !ok || err != nil {
+					b.Fatal(ok, err)
+				}
+			}
+		})
+	}
+}
+
+func TestReverseSearch(t *testing.T) {
+	for _, tc := range []struct {
+		source, subject string
+		at              int
+		want            []int
+	}{
+		{"aa", "aaa", 3, []int{1, 3}},
+		{`(a)\Ka`, "aaa", 1, []int{2, 3, 1, 2}},
+		{`(Ā)`, "ĀxĀ", 4, []int{3, 5, 3, 5}},
+		{"needle", "needle" + strings.Repeat("x", 300), 306, []int{0, 6}},
+		{"z", "aa", 2, nil},
+	} {
+		p, err := Compile(tc.source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := p.FindLastAtDeadline(tc.subject, tc.at, time.Time{})
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, %v, want %v", tc.source, got, err, tc.want)
+		}
+	}
+}

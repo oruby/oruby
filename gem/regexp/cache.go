@@ -25,7 +25,7 @@ func compileRubyShared(src, pattern, enc string, opts int) (*Regexp, error) {
 		return r, nil
 	}
 
-	r, err := compileRuby(pattern, opts&^NoEncoding)
+	r, err := compileRubySource(src, pattern, enc, opts&^NoEncoding)
 	if err != nil {
 		return nil, err
 	}

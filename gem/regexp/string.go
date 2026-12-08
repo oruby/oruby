@@ -75,12 +75,17 @@ func getRegexp(mrb *rt.MrbState, value rt.Value) *Regexp {
 			return r.(*Regexp)
 		}
 		normalized := newRegexpText(s, key.encoding).text
-		r, err := compileRuby(QuoteMeta(normalized), 0)
+		pattern := QuoteMeta(normalized)
+		source := pattern
+		if normalized != s {
+			source = quoteRegexp(s, japaneseRegexpEncoding(mrb, strEnc(mrb, value)))
+		}
+		r, err := compileRubySource(source, pattern, key.encoding, 0)
 		if err != nil {
 			return nil
 		}
 		if normalized != s {
-			r.pattern, r.source, r.enc = r.source, QuoteMeta(s), key.encoding
+			r.pattern, r.source, r.enc = pattern, source, key.encoding
 		}
 		literalCache.Store(key, r)
 		return r
@@ -320,7 +325,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		start := 0
 		lastNull := false
 		enc := regexpSubjectEncoding(mrb, self)
-		input := newRegexpText(s, enc)
+		input := re.regexpText(s, enc)
 		deadline := re.deadline()
 		for {
 			if start > len(s) {
@@ -546,12 +551,7 @@ type replacer func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue)
 
 // strEnc is v's Encoding, Nil for UTF-8 (the common case, without a call)
 func strEnc(mrb *rt.MrbState, v rt.Value) rt.Value {
-	if v.Type() == rt.MrbTTString && !rt.StrBinary(v) {
-		return rt.Nil // UTF-8 (or US-ASCII, as compatible here)
-	}
-	// a binary String (the flag __encoding_binary? reads; a probe by send
-	// raised NoMethodError on pure, which has no such method, each time)
-	if rt.StrBinary(v) {
+	if rt.StrEncoded(v) {
 		if e, err := rt.Funcall(mrb, v, "encoding"); err == nil {
 			return e.Value()
 		}
@@ -1116,7 +1116,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 	}
 	s := rstr(self)
 	enc := regexpSubjectEncoding(mrb, self)
-	input := newRegexpText(s, enc)
+	input := re.regexpText(s, enc)
 	pos := len(s)
 	if args.Len() > 1 {
 		if args.Item(1).IsNil() {
@@ -1160,7 +1160,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 			return raiseRegexpError(mrb, err)
 		}
 		find = func(pos int) ([]int, error) {
-			match, err := re.findWith(fixed, input.text, input.engineOffset(pos), deadline)
+			match, err := re.findWithText(fixed, input, input.engineOffset(pos), deadline)
 			return input.sourceMatch(match), err
 		}
 	}
@@ -1211,7 +1211,7 @@ func stringByteindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
 	}
-	input := newRegexpText(s, enc)
+	input := re.regexpText(s, enc)
 	if !input.boundary(s, pos) {
 		return mrb.Raise(mrb.EIndexError(), "offset "+strconv.Itoa(pos)+" does not land on character boundary")
 	}

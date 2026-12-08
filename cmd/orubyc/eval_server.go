@@ -147,7 +147,7 @@ func compileEvalBytes(mrb *oruby.MrbState, src []byte, filename string, line int
 	if len(src) == 0 {
 		src = []byte("nil")
 	}
-	procVal, err := c.LoadBytes(src)
+	procVal, err := c.LoadEvalBytes(src)
 	if err != nil {
 		return nil, err
 	}

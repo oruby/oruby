@@ -1218,6 +1218,8 @@ func kernelPuts(mrb *MrbState, self Value) Value {
 }
 
 func kernelWarn(mrb *MrbState, self Value) Value {
+	stderr := mrb.GVGet(mrb.Intern("$stderr"))
+	standard := mrb.constGetOpt(mrb.objectClass, mrb.Intern("STDERR"))
 	for _, a := range mrb.GetArgs() {
 		if a.Type() == MrbTTHash {
 			continue
@@ -1226,7 +1228,14 @@ func kernelWarn(mrb *MrbState, self Value) Value {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if mrb.Stderr != nil {
+		if !stderr.IsNil() && stderr != standard {
+			if len(s) == 0 || s[len(s)-1] != '\n' {
+				s = append(append([]byte(nil), s...), '\n')
+			}
+			if _, err := mrb.Funcall(stderr, "write", mrb.StrNew(string(s))); err != nil {
+				return mrb.RaiseError(err)
+			}
+		} else if mrb.Stderr != nil {
 			_, _ = mrb.Stderr.Write(s)
 			if len(s) == 0 || s[len(s)-1] != '\n' {
 				_, _ = mrb.Stderr.Write([]byte{'\n'})

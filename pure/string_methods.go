@@ -53,7 +53,7 @@ func (mrb *MrbState) initString() {
 		if self.basic().frozen {
 			src := self.str().b
 			v := mrb.strValue(src[:len(src):len(src)])
-			v.basic().flags |= strFlagShared
+			v.basic().flags |= strFlagShared | (self.str().flags & strJapaneseMask)
 			return v
 		}
 		return self
@@ -61,7 +61,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodRaw(sc, mrb.sym.uminus, Method{Func: func(mrb *MrbState, self Value) Value {
 		// rb_str_uminus: a plain UTF-8 String is interned (one frozen String per
 		// content); a subclass's, binary, or one with instance variables is frozen
-		if b := self.basic(); b.c == mrb.stringClass && b.iv == nil && b.flags&strFlagBinary == 0 {
+		if b := self.basic(); b.c == mrb.stringClass && b.iv == nil && b.flags&strEncodingMask == 0 {
 			return mrb.internString(self)
 		}
 		if self.basic().frozen {
@@ -435,6 +435,9 @@ func (mrb *MrbState) initString() {
 		if StrBinary(self) {
 			return trueValue
 		}
+		if flags := self.str().flags; flags&strJapaneseMask != 0 {
+			return BoolValue(japaneseValid(self.str().b, flags))
+		}
 		if enc := mrb.GetIV(self, "@__enc"); !enc.IsNil() {
 			name := enc.String()
 			switch name {
@@ -778,6 +781,7 @@ func (mrb *MrbState) initString() {
 	iso2022JpEnc := encObj("ISO-2022-JP", false)
 	eucJpEnc := encObj("EUC-JP", true)
 	sjisEnc := encObj("Shift_JIS", true)
+	windows31JEnc := encObj("Windows-31J", true)
 	utf7Enc := encObj("UTF-7", false)
 	encCls.Const("UTF_8", utf8Enc)
 	encCls.Const("ASCII_8BIT", binEnc)
@@ -796,7 +800,7 @@ func (mrb *MrbState) initString() {
 	encCls.Const("ISO_2022_JP", iso2022JpEnc)
 	encCls.Const("EUC_JP", eucJpEnc)
 	encCls.Const("Shift_JIS", sjisEnc)
-	encCls.Const("Windows_31J", sjisEnc)
+	encCls.Const("Windows_31J", windows31JEnc)
 	encCls.Const("UTF_7", utf7Enc)
 	encCls.DefineMethod("name", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
 	encCls.DefineMethod("to_s", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@name") }, ArgsNone())
@@ -828,6 +832,12 @@ func (mrb *MrbState) initString() {
 			return iso88591Enc
 		case "WINDOWS-1252", "CP1252":
 			return win1252Enc
+		case "SHIFT_JIS":
+			return sjisEnc
+		case "WINDOWS-31J", "CP932", "SJIS":
+			return windows31JEnc
+		case "EUC-JP", "EUCJP":
+			return eucJpEnc
 		default:
 			return utf8Enc
 		}
@@ -861,42 +871,55 @@ func (mrb *MrbState) initString() {
 	}, ArgsReq(1))
 	encCls.DefineClassMethod("locale_charmap", func(mrb *MrbState, _ Value) MrbValue { return mrb.StrNew("UTF-8") }, ArgsNone())
 	mrb.DefineMethodV(sc, "encoding", func(mrb *MrbState, self Value) Value {
-		if StrBinary(self) {
+		switch self.str().flags & strEncodingMask {
+		case strFlagBinary:
 			return binEnc
+		case strFlagShiftJIS:
+			return sjisEnc
+		case strFlagWindows31J:
+			return windows31JEnc
+		case strFlagEUCJP:
+			return eucJpEnc
+		default:
+			return utf8Enc
 		}
-		return utf8Enc
 	}, ArgsNone())
-	mrb.DefineMethodRaw(sc, mrb.Intern("force_encoding"), Method{Func: func(mrb *MrbState, self Value) Value {
-		arg := mrb.GetArgsFirst()
-		name := strings.ToUpper(arg.String())
+	encodingFlag := func(mrb *MrbState, arg Value) uint32 {
+		name := arg.String()
 		if arg.Type() == MrbTTObject {
-			name = strings.ToUpper(mrb.GetIV(arg, "@name").String())
+			name = mrb.GetIV(arg, "@name").String()
 		}
-		if name == "ASCII-8BIT" || name == "BINARY" {
-			self.basic().flags |= strFlagBinary
-		} else {
-			self.basic().flags &^= strFlagBinary
+		switch strings.ToUpper(name) {
+		case "ASCII-8BIT", "BINARY":
+			return strFlagBinary
+		case "SHIFT_JIS":
+			return strFlagShiftJIS
+		case "WINDOWS-31J", "CP932", "SJIS":
+			return strFlagWindows31J
+		case "EUC-JP", "EUCJP":
+			return strFlagEUCJP
 		}
+		return 0
+	}
+	mrb.DefineMethodRaw(sc, mrb.Intern("force_encoding"), Method{Func: func(mrb *MrbState, self Value) Value {
+		flags := encodingFlag(mrb, mrb.GetArgsFirst())
+		self.str().flags = self.str().flags&^strEncodingMask | flags
 		return self
 	}, Aspec: ArgsReq(1), special: methodStrForceEncoding})
 	strApplyEnc := func(mrb *MrbState, dst Value, args []Value) Value {
-		if len(args) > 0 && !args[0].IsNil() {
-			arg := args[0]
-			name := strings.ToUpper(arg.String())
-			if arg.Type() == MrbTTObject {
-				name = strings.ToUpper(mrb.GetIV(arg, "@name").String())
-			}
-			if name == "ASCII-8BIT" || name == "BINARY" {
-				dst.basic().flags |= strFlagBinary
-			} else {
-				dst.basic().flags &^= strFlagBinary
-			}
+		if len(args) == 0 || args[0].IsNil() {
+			return dst
 		}
+		target := encodingFlag(mrb, args[0])
+		if (dst.str().flags|target)&strJapaneseMask != 0 {
+			return mrb.transcodeJapanese(dst, target)
+		}
+		dst.str().flags = dst.str().flags&^strEncodingMask | target
 		return dst
 	}
 	mrb.DefineMethodV(sc, "encode", func(mrb *MrbState, self Value) Value {
 		dup := mrb.StrNewBytes(self.str().b)
-		dup.basic().flags = self.basic().flags & strFlagBinary
+		dup.basic().flags = self.basic().flags & strEncodingMask
 		return strApplyEnc(mrb, dup, mrb.GetArgs())
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "encode!", func(mrb *MrbState, self Value) Value {
@@ -1413,10 +1436,18 @@ func (mrb *MrbState) TryBuiltinStringForceEncoding(self Value, mid MrbSym, enc V
 }
 
 func strLength(mrb *MrbState, self Value) Value {
-	if StrBinary(self) {
-		return IntValue(int64(len(self.str().b)))
+	s := self.str()
+	if s.flags&strFlagBinary != 0 {
+		return IntValue(int64(len(s.b)))
 	}
-	return IntValue(int64(utf8.RuneCount(self.str().b)))
+	if s.flags&strJapaneseMask != 0 {
+		n := int64(0)
+		for b := s.b; len(b) > 0; n++ {
+			b = b[max(1, japaneseCharWidth(b, s.flags)):]
+		}
+		return IntValue(n)
+	}
+	return IntValue(int64(utf8.RuneCount(s.b)))
 }
 
 func appendBytesSmart(dst, src []byte) []byte {

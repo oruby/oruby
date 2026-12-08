@@ -1142,7 +1142,7 @@ func fileFtype(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		name = resolveOrbPath(mrb, name)
 		name = resolveOrbPath(mrb, name)
-	if rt.IsOrbVirtualPath(name) {
+		if rt.IsOrbVirtualPath(name) {
 			stat, err = mrb.OrbStat(name)
 		} else {
 			stat, err = os.Lstat(name)
@@ -1853,21 +1853,21 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if args.Len() > 1 && args.Item(1).IsString() {
 		modeStr = args.Item(1).String()
 	}
-	if strings.Contains(modeStr, ":") {
-		parts := strings.Split(modeStr, ":")
-		if len(parts) >= 2 {
-			extEnc = findEncoding(mrb, parts[1])
-		}
-		if len(parts) >= 3 {
-			intEnc = findEncoding(mrb, parts[2])
-		}
-	}
 	opt := mrb.KeywordArgs()
 	var optHash rt.Value
 	if !opt.IsNil() && mrb.HashSize(opt.Value()) > 0 {
 		optHash = opt.Value()
 	} else if args.Len() > 0 && args.Item(-1).IsHash() {
 		optHash = args.Item(-1)
+	}
+	if rt.Pure && modeStr == "" && !optHash.IsNil() {
+		if mode := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("mode")), mrb.NilValue()); mode.IsString() {
+			modeStr = mode.String()
+		}
+	}
+	if _, codes, ok := strings.Cut(modeStr, ":"); ok {
+		ext, internal, _ := strings.Cut(codes, ":")
+		extEnc, intEnc = findEncoding(mrb, ext), findEncoding(mrb, internal)
 	}
 	if !optHash.IsNil() {
 		encVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("encoding")), mrb.NilValue())
@@ -1887,6 +1887,14 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		intVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("internal_encoding")), mrb.NilValue())
 		if !intVal.IsNil() {
 			intEnc = intVal
+		}
+	}
+	if rt.Pure {
+		if extEnc.IsString() {
+			extEnc = findEncoding(mrb, extEnc.String())
+		}
+		if intEnc.IsString() {
+			intEnc = findEncoding(mrb, intEnc.String())
 		}
 	}
 

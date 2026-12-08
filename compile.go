@@ -162,6 +162,11 @@ func (c *MrbCcontext) LoadBytes(buf []byte) (Value, error) {
 	return c.mrb.LoadBytesCxt(buf, c)
 }
 
+// LoadEvalBytes compiles source for the pure runtime's eval sidecar.
+func (c *MrbCcontext) LoadEvalBytes(buf []byte) (Value, error) {
+	return c.mrb.loadBytesCxt(buf, c, true)
+}
+
 // MrbCcontextFree free context
 func (mrb *MrbState) MrbCcontextFree(context *MrbCcontext) {
 	C.mrb_ccontext_free(mrb.p, context.p)
@@ -529,12 +534,16 @@ func (mrb *MrbState) LoadStringCxt(s string, context *MrbCcontext) (Value, error
 
 // LoadBytesCxt loads bytes into oruby context
 func (mrb *MrbState) LoadBytesCxt(buf []byte, context *MrbCcontext) (Value, error) {
+	return mrb.loadBytesCxt(buf, context, false)
+}
+
+func (mrb *MrbState) loadBytesCxt(buf []byte, context *MrbCcontext, eval bool) (Value, error) {
 	if len(buf) == 0 {
 		return nilValue, errors.New("empty buffer")
 	}
 	orig := buf
 	fn := context.filename()
-	buf, err := preprocessRuby(mrb, buf, &PreprocessOptions{Filename: fn})
+	buf, err := preprocessRuby(mrb, buf, &PreprocessOptions{Filename: fn, pureEval: eval})
 	if err != nil {
 		return mrb.NilValue(), err
 	}

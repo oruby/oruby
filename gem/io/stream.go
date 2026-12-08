@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"strings"
 	"syscall"
 	"unicode/utf8"
 	"unsafe"
@@ -118,6 +119,46 @@ func ioExternalEncoding(mrb *rt.MrbState, self rt.Value) rt.Value {
 
 func ioInternalEncoding(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.GetIV(self, "@internal_encoding")
+}
+
+// ioSetReadEncoding configures the pure IO read path from Encoding objects
+// or names, including a single external:internal specification.
+func ioSetReadEncoding(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if err := closedCheck(mrb, self); err != nil {
+		return mrb.RaiseError(err)
+	}
+	ext, internal := mrb.GetArgs2()
+	if internal.IsHash() && !mrb.KeywordArgs().IsNil() {
+		internal = rt.Nil
+	}
+	if ext.IsString() && internal.IsNil() {
+		if name, target, ok := strings.Cut(ext.String(), ":"); ok {
+			ext = mrb.StrNew(name)
+			internal = mrb.StrNew(target)
+		}
+	}
+	enc := mrb.EncodingClass()
+	resolve := func(value rt.Value) (rt.Value, error) {
+		if value.IsNil() || mrb.ObjIsKindOf(value, enc) {
+			return value, nil
+		}
+		return rt.Funcall(mrb, enc.Value(), "find", value)
+	}
+	ext, err := resolve(ext)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if internal.IsString() && internal.String() == "-" {
+		internal = rt.Nil
+	} else {
+		internal, err = resolve(internal)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
+	rt.SetIV(mrb, self, "@external_encoding", ext)
+	rt.SetIV(mrb, self, "@internal_encoding", internal)
+	return self
 }
 
 func isClosed(mrb *rt.MrbState, self rt.Value) bool {
@@ -744,6 +785,11 @@ func ioRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return binaryStringValue(mrb, nil)
 	}
 
+	internal := rt.Nil
+	if rt.Pure && l.IsNil() {
+		internal = ioInternalEncoding(mrb, self).Value()
+	}
+
 	if scheduler := mrb.FiberScheduler(); !scheduler.IsNil() {
 		if _, file := mrb.Data(self).(*os.File); file &&
 			mrb.RespondTo(scheduler, mrb.Intern("io_read")) && mrb.RespondTo(self, mrb.Intern("__oruby_read_scheduled")) {
@@ -755,9 +801,16 @@ func ioRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 				}
 				prefix := binaryStringValue(mrb, pending)
 				rbufTake(mrb, self, len(pending))
-				value, err := rt.Funcall(mrb, self, "__oruby_read_scheduled", scheduler, request, outbuf, prefix)
+				buffer := outbuf
+				if !internal.IsNil() {
+					buffer = rt.Nil
+				}
+				value, err := rt.Funcall(mrb, self, "__oruby_read_scheduled", scheduler, request, buffer, prefix)
 				if err != nil {
 					return mrb.RaiseError(err)
+				}
+				if !internal.IsNil() && value.IsString() {
+					return ioReadTranscoded(mrb, self, value.Bytes(), outbuf, internal)
 				}
 				return value
 			}
@@ -783,6 +836,9 @@ func ioRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		return mrb.NilValue()
 	}
+	if !internal.IsNil() {
+		return ioReadTranscoded(mrb, self, buf, outbuf, internal)
+	}
 	if outbuf.IsString() {
 		mrb.StrResize(outbuf, 0)
 		mrb.StrCatBytes(outbuf, buf)
@@ -803,6 +859,29 @@ func ioRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		rt.Funcall(mrb, ret, "force_encoding", ext)
 	}
 	return ret
+}
+
+// ioReadTranscoded decodes the complete byte stream before updating outbuf.
+// Bounded reads bypass conversion because their length is measured in bytes.
+func ioReadTranscoded(mrb *rt.MrbState, self rt.Value, buf []byte, outbuf, internal rt.Value) rt.MrbValue {
+	text := mrb.BytesValue(buf)
+	if external := ioExternalEncoding(mrb, self); !external.IsNil() {
+		if _, err := rt.Funcall(mrb, text, "force_encoding", external); err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
+	if _, err := rt.Funcall(mrb, text, "encode!", internal); err != nil {
+		return mrb.RaiseError(err)
+	}
+	if outbuf.IsNil() {
+		return text
+	}
+	mrb.StrResize(outbuf, 0)
+	mrb.StrCatBytes(outbuf, text.Bytes())
+	if _, err := rt.Funcall(mrb, outbuf, "force_encoding", internal); err != nil {
+		return mrb.RaiseError(err)
+	}
+	return outbuf
 }
 
 func ioReadbyte(mrb *rt.MrbState, self rt.Value) rt.MrbValue {

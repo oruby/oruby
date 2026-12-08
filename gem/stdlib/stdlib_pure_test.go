@@ -211,3 +211,31 @@ func TestFileUtilsOrbExternalPathPure(t *testing.T) {
 		t.Fatalf("expected %s to exist on disk: %v", realFile, err)
 	}
 }
+
+func TestSecureRandomBinaryAndFloatPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := mrb.Require("securerandom"); err != nil {
+		t.Fatal(err)
+	}
+	sr := mrb.ModuleGet("SecureRandom").Value()
+	for _, method := range []string{"bytes", "random_bytes"} {
+		for size := 0; size <= 64; size++ {
+			s, err := mrb.Funcall(sr, method, pure.IntValue(int64(size)))
+			if err != nil || !pure.StrBinary(s) || mrb.Call(s, "length").Int() != int64(size) {
+				t.Fatalf("%s(%d) returned %q, %v", method, size, s.String(), err)
+			}
+		}
+	}
+	aboveHalf := false
+	for range 64 {
+		f, err := mrb.Funcall(sr, "random_number")
+		if err != nil || !f.IsFloat() || f.Float() < 0 || f.Float() >= 1 {
+			t.Fatalf("random_number = %v, %v", f, err)
+		}
+		aboveHalf = aboveHalf || f.Float() >= 0.5
+	}
+	if !aboveHalf {
+		t.Fatal("random numbers stayed below 0.5")
+	}
+}

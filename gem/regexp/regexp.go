@@ -26,6 +26,25 @@ func init() {
 		data.DefineMethodV("[]", matchDataIndex, mrb.ArgsArg(1, 1))
 		data.DefineMethodV("to_a", matchDataToA, mrb.ArgsNone())
 		data.DefineMethodV("captures", matchDataCaptures, mrb.ArgsNone())
+		if rt.Pure {
+			singleton := rt.SingletonClass(mrb, data.Value())
+			singleton.UndefMethod("allocate")
+			singleton.UndefMethod("new")
+			data.DefineMethod("match", matchDataPos(func(m *MatchData, i int) (interface{}, error) {
+				if capture, missing := m.toString(i); !missing {
+					return capture, nil
+				}
+				return nil, nil
+			}), mrb.ArgsReq(1))
+			data.DefineMethod("match_length", matchDataPos(func(m *MatchData, i int) (interface{}, error) {
+				begin, end := m.result[2*i], m.result[2*i+1]
+				if begin < 0 {
+					return nil, nil
+				}
+				return regexpCharIndex(m.s[begin:end], end-begin, m.enc), nil
+			}), mrb.ArgsReq(1))
+			data.DefineMethodV("deconstruct_keys", matchDataDeconstructKeys, mrb.ArgsReq(1))
+		}
 		data.DefineAlias("deconstruct", "captures")
 		data.DefineMethodV("pre_match", matchDataPreMatch, mrb.ArgsNone())
 		data.DefineMethodV("post_match", matchDataPostMatch, mrb.ArgsNone())
@@ -57,7 +76,11 @@ func init() {
 		data.DefineAlias("length", "size")
 		data.DefineMethodV("to_s", matchDataToS, mrb.ArgsNone())
 		data.DefineMethodV("names", matchDataNames, mrb.ArgsNone())
-		data.DefineMethodV("named_captures", matchDataNamedCaptures, mrb.ArgsNone())
+		if rt.Pure {
+			data.DefineMethodV("named_captures", matchDataNamedCaptures, mrb.ArgsKey(0, 1))
+		} else {
+			data.DefineMethodV("named_captures", matchDataNamedCaptures, mrb.ArgsNone())
+		}
 		data.DefineMethodV("inspect", matchDataInspect, mrb.ArgsNone())
 		data.DefineMethodV("==", matchDataEqual, mrb.ArgsReq(1))
 		data.DefineMethodV("eql?", matchDataEqual, mrb.ArgsReq(1))
@@ -76,6 +99,9 @@ func init() {
 		cls.DefineMethod("~", regexTilde, mrb.ArgsNone())
 		cls.UndefMethod("initialize")
 		cls.DefineMethod("initialize", regexInit, mrb.ArgsArg(1, 3)+mrb.ArgsKey(0, 1)+mrb.ArgsBlock())
+		if rt.Pure {
+			mrb.Call(cls.Value(), "private", mrb.SymbolValue(mrb.Intern("initialize")))
+		}
 		cls.DefineMethod("encoding", regexEncoding, mrb.ArgsNone())
 		cls.DefineMethodV("fixed_encoding?", regexFixedEncoding, mrb.ArgsNone())
 		cls.DefineMethod("after_init", regexAfterInit, mrb.ArgsNone())
@@ -346,10 +372,11 @@ func regexInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if l := args.ItemDef(2, mrb.NilValue()).Value(); l.Type() == rt.MrbTTString && len(rstr(l)) > 0 {
 			lit = rstr(l)[0] | 0x20
 		}
-		if _, msg := unicodeEscapes(src); msg != "" {
+		srcEnc := strEnc(mrb, sv)
+		if _, msg := unicodeEscapesIn(src, japaneseRegexpEncoding(mrb, srcEnc)); msg != "" {
 			return mrb.Raise(mrb.ERegexpError(), msg+": /"+src+"/")
 		}
-		enc, opts = regexpEncoding(mrb, src, strEnc(mrb, sv), opts, lit)
+		enc, opts = regexpEncoding(mrb, src, srcEnc, opts, lit)
 	}
 
 	pattern := regexpPatternText(src, enc)
@@ -364,7 +391,7 @@ func regexInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			warn(mrb, "nested repeat operator '+' and '{...}': /"+src+"/")
 		}
 	} else {
-		r, err = compileRuby(pattern, opts&^NoEncoding)
+		r, err = compileRubySource(src, pattern, enc, opts&^NoEncoding)
 		if err != nil {
 			return raiseRegexpError(mrb, err)
 		}
@@ -464,6 +491,10 @@ func matchDataIndex(mrb *rt.MrbState, self rt.Value) rt.Value {
 	data := mrb.Data(self).(*MatchData)
 	args := mrb.GetArgs()
 	if args.Len() == 2 {
+		if rt.Pure {
+			// Array#[] already applies the same start and length coercions.
+			return mrb.Call(mdToA(mrb, data, 0), "[]", args.Item(0), args.Item(1))
+		}
 		start, err := rt.Funcall(mrb, mrb.KernelModule().Value(), "__to_int", args.Item(0))
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -482,6 +513,11 @@ func matchDataRegexp(mrb *rt.MrbState, self rt.Value) rt.Value {
 		return v
 	}
 	data := mrb.Data(self).(*MatchData)
+	if rt.Pure {
+		re := mrb.DataWrapInterface(mrb.ClassGet("Regexp"), data.r).Value()
+		_ = mrb.IVSet(self, mrb.Intern("@regexp"), re)
+		return re
+	}
 	return mrb.Value(data.r)
 }
 
@@ -490,7 +526,28 @@ func matchGoValuesAt(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	values := mrb.AryNewCapa(args.Len())
 	for i := 0; i < args.Len(); i++ {
-		value := matchDataGetIndex(mrb, data, args.Item(i))
+		arg := args.Item(i)
+		if rt.Pure && arg.Type() == rt.MrbTTRange {
+			if err := appendMatchRange(mrb, values.Value(), data, arg); err != nil {
+				return mrb.RaiseError(err)
+			}
+			continue
+		}
+		if rt.Pure && arg.Type() != rt.MrbTTString && arg.Type() != rt.MrbTTSymbol && !arg.IsInteger() {
+			var err error
+			arg, err = matchInteger(mrb, arg)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		if rt.Pure && arg.IsInteger() && !arg.IsInt() {
+			mrb.AryPush(values, rt.Nil)
+			continue
+		}
+		value := matchDataGetIndex(mrb, data, arg)
+		if rt.Pure && rt.HasExc(mrb) {
+			return mrb.Exc()
+		}
 		mrb.AryPush(values, value)
 	}
 
@@ -676,6 +733,9 @@ func doMatch(mrb *rt.MrbState, re *Regexp, s string, pos int, encoding ...string
 }
 
 func raiseTimeout(mrb *rt.MrbState, err error) rt.MrbValue {
+	if _, ok := err.(*RegexpError); ok {
+		return raiseRegexpError(mrb, err)
+	}
 	cls := mrb.ClassGet("Regexp")
 	if cls.ConstDefinedAt("TimeoutError") {
 		return mrb.Raise(mrb.ClassPtr(cls.ConstGet("TimeoutError")), err.Error())
@@ -861,7 +921,10 @@ func regexNamedCaptures(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func regexNames(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	names := regexpOf(mrb, self).subexpNames()
+	return captureNames(mrb, regexpOf(mrb, self).subexpNames())
+}
+
+func captureNames(mrb *rt.MrbState, names []string) rt.Value {
 	ret := mrb.AryNewCapa(len(names))
 	seen := map[string]bool{}
 	for idx, name := range names {
@@ -871,7 +934,7 @@ func regexNames(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		seen[name] = true
 		mrb.AryPush(ret, mrb.StringValue(name))
 	}
-	return ret
+	return ret.Value()
 }
 
 func regexTryConvert(mrb *rt.MrbState, self rt.Value) rt.Value {
@@ -1000,9 +1063,13 @@ func matchDataPos(f func(m *MatchData, i int) (interface{}, error)) rt.MrbFuncT 
 			if arg.Type() == rt.MrbTTSymbol {
 				name = mrb.SymString(arg.Symbol())
 			}
-			for i, n := range m.names {
-				if i > 0 && n == name {
-					idx = i
+			if rt.Pure {
+				idx = m.namedIndex(name)
+			} else {
+				for i, n := range m.names {
+					if i > 0 && n == name {
+						idx = i
+					}
 				}
 			}
 			if idx < 0 {
@@ -1023,9 +1090,17 @@ func matchDataPos(f func(m *MatchData, i int) (interface{}, error)) rt.MrbFuncT 
 				return mrb.ETypeError().Raisef("no implicit conversion of %s into Integer", mrb.ClassName(mrb.ObjClass(arg)))
 			}
 		}
+		if rt.Pure && (idx < 0 || idx >= m.Size()) {
+			return mrb.Raisef(mrb.EIndexError(), "index %d out of matches", idx)
+		}
 		v, err := f(m, idx)
 		if err != nil {
 			return mrb.Raise(mrb.EIndexError(), err.Error())
+		}
+		if rt.Pure {
+			if s, ok := v.(string); ok {
+				return mdStr(mrb, m, s)
+			}
 		}
 		return mrb.Value(v)
 	}

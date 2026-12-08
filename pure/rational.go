@@ -158,6 +158,7 @@ func (mrb *MrbState) initRational() {
 		q := new(big.Int).Quo(r.Num(), r.Denom())
 		return mrb.bigValue(q)
 	}, ArgsNone())
+	rc.DefineAlias("to_int", "to_i")
 	mrb.DefineMethodV(rc, "truncate", func(mrb *MrbState, self Value) Value {
 		r := self.rat().r
 		q := new(big.Int).Quo(r.Num(), r.Denom())

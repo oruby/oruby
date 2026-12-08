@@ -144,7 +144,9 @@ func init() {
 		cIO.DefineMethod("readpartial", ioReadpartial, mrb.ArgsArg(1, 1))
 		cIO.DefineMethod("rewind", ioRewind, mrb.ArgsNone())
 		cIO.DefineMethod("seek", ioSeek, mrb.ArgsArg(1, 1))
-		//cIO.DefineMethod("set_encoding", ioSet_encoding, mrb.ArgsArg(1,2))
+		if rt.Pure {
+			cIO.DefineMethod("set_encoding", ioSetReadEncoding, mrb.ArgsArg(1, 1)+mrb.ArgsKey(0, 1))
+		}
 		//cIO.DefineMethod("set_encoding_by_bom", ioSetEncodingByBom, mrb.ArgsNone())
 		cIO.DefineMethod("stat", ioStat, mrb.ArgsNone())
 		cIO.DefineMethod("sysread", ioSysread, mrb.ArgsArg(1, 1))

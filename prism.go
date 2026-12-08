@@ -79,6 +79,9 @@ type PreprocessOptions struct {
 	// NoFrozenLiterals skips per-literal `.-@` rewrites (used as a fallback
 	// when huge generated table files overflow mruby's 16-bit jump offset).
 	NoFrozenLiterals bool
+	// pureEval keeps the sidecar's startup warnings outside a wrapped first
+	// statement without requesting cgo's anonymous-forwarding rewrites.
+	pureEval bool
 }
 
 var regexpRangeValidator func(string, bool) error
@@ -1202,7 +1205,12 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 		// MRI prints these as it parses; here the program does as it starts
 		// (a state without core_ext has no printer)
 		call := "::Kernel.__oruby_parse_warn(__FILE__, [" + strings.Join(parseWarns, ", ") + "]) if ::Kernel.respond_to?(:__oruby_parse_warn); "
-		r.add(warnAt, warnAt, func(*rewriter) string { return call })
+		build := func(*rewriter) string { return call }
+		if opts != nil && opts.pureEval {
+			r.edits = append(r.edits, edit{start: warnAt, end: warnAt, build: build, seq: -1})
+		} else {
+			r.add(warnAt, warnAt, build)
+		}
 	}
 	if len(r.edits) == 0 {
 		return src, nil

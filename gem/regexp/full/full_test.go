@@ -1,3 +1,5 @@
+//go:build cgo && !oruby_pure
+
 package full_test
 
 import (

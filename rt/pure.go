@@ -26,6 +26,9 @@ type (
 	InitError = pure.InitError
 )
 
+// Pure reports whether this build uses the pure Go VM.
+const Pure = true
+
 const (
 	MrbTTFalse     = pure.MrbTTFalse
 	MrbTTTrue      = pure.MrbTTTrue
@@ -152,7 +155,8 @@ func ClearExc(mrb *MrbState)    { mrb.ClearExc() }
 func MrbSetInstanceTT(c RClass, tt Type) {
 	pure.MrbSetInstanceTT(c, tt)
 }
-func StrBinary(s Value) bool { return pure.StrBinary(s) }
+func StrBinary(s Value) bool  { return pure.StrBinary(s) }
+func StrEncoded(s Value) bool { return pure.StrEncoded(s) }
 func RegisterRegexpRangeValidator(fn func(source string, extended bool) error) {
 }
 func Yield1(mrb *MrbState, blk MrbValue, arg MrbValue) (Value, error) {

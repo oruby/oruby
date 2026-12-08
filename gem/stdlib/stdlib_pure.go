@@ -54,10 +54,18 @@ func loadPureRuby(mrb *pure.MrbState, name string) {
 }
 
 func secureBytesPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-	n := 16
-	if a := mrb.GetArgs(); len(a) > 0 && !a[0].IsNil() {
-		n = int(a[0].Int())
+	size := mrb.GetArgsFirst()
+	if !size.IsInteger() {
+		var err error
+		size, err = mrb.Funcall(mrb.KernelModule().Value(), "__implicit", size, mrb.ClassGet("Integer").Value())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
+	if !size.IsInt() {
+		return mrb.Raise(mrb.ERangeError(), "string size too big")
+	}
+	n := size.Int()
 	if n < 0 {
 		return mrb.Raise(mrb.EArgumentError(), "negative string size")
 	}
@@ -65,7 +73,20 @@ func secureBytesPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
 		return mrb.RaiseError(err)
 	}
-	return mrb.BytesValue(buf)
+	return mrb.StrNewBinaryOwned(buf)
+}
+
+// secureIntegerPure samples the bound directly from random bytes.
+func secureIntegerPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+	n := pure.IntegerBig(mrb.GetArgsFirst())
+	if n == nil || n.Sign() <= 0 {
+		return mrb.Raise(mrb.EArgumentError(), "invalid random bound")
+	}
+	value, err := rand.Int(rand.Reader, n)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return mrb.IntValueBig(value)
 }
 
 func init() {
@@ -147,10 +168,16 @@ func init() {
 	pure.LazyGem("securerandom", func(mrb *pure.MrbState) any {
 		_, _ = mrb.Require("random/formatter")
 		mod := mrb.DefineModule("SecureRandom")
-		mod.DefineClassMethod("gen_random", secureBytesPure, mrb.ArgsOpt(1))
-		mod.DefineClassMethod("bytes", secureBytesPure, mrb.ArgsOpt(1))
+		mod.DefineClassMethod("gen_random", secureBytesPure, mrb.ArgsReq(1))
+		mod.DefineClassMethod("bytes", secureBytesPure, mrb.ArgsReq(1))
 		loadPureRuby(mrb, "securerandom")
-		return nil
+		singleton, err := mrb.SingletonClass(mod.Value())
+		if err != nil {
+			return err
+		}
+		singleton.DefineMethod("__random_int", secureIntegerPure, mrb.ArgsReq(1))
+		_, err = mrb.Funcall(singleton.Value(), "private", mrb.SymbolValue(mrb.Intern("__random_int")))
+		return err
 	})
 	pure.LazyGem("benchmark", func(mrb *pure.MrbState) any {
 		mod := mrb.DefineModule("Benchmark")

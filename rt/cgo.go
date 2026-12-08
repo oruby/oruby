@@ -22,6 +22,9 @@ type (
 	InitError = oruby.InitError
 )
 
+// Pure reports whether this build uses the pure Go VM.
+const Pure = false
+
 const (
 	MrbTTFalse     = oruby.MrbTTFalse
 	MrbTTTrue      = oruby.MrbTTTrue
@@ -150,7 +153,8 @@ func ClearExc(mrb *MrbState)    { mrb.SetExc(nil) }
 func MrbSetInstanceTT(c RClass, tt Type) {
 	oruby.MrbSetInstanceTT(c, tt)
 }
-func StrBinary(s Value) bool { return oruby.StrBinary(s) }
+func StrBinary(s Value) bool  { return oruby.StrBinary(s) }
+func StrEncoded(s Value) bool { return oruby.StrBinary(s) }
 func RegisterRegexpRangeValidator(fn func(source string, extended bool) error) {
 	oruby.RegisterRegexpRangeValidator(fn)
 }

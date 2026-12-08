@@ -37,6 +37,22 @@ func (mrb *MrbState) Uint64Value(v uint64) Value {
 	return mrb.bigValue(new(big.Int).SetUint64(v))
 }
 
+// IntegerBig returns a copy of an Integer as a big.Int.
+func IntegerBig(v Value) *big.Int {
+	if n := toBig(v); n != nil {
+		return new(big.Int).Set(n)
+	}
+	return nil
+}
+
+// IntValueBig creates a Ruby Integer from a copy of z.
+func (mrb *MrbState) IntValueBig(z *big.Int) Value {
+	if z == nil {
+		return nilValue
+	}
+	return mrb.bigValue(new(big.Int).Set(z))
+}
+
 func toBig(v Value) *big.Int {
 	switch v.Type() {
 	case MrbTTInteger:

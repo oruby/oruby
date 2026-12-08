@@ -25,15 +25,24 @@ func StrBinary(s Value) bool {
 	return s.Type() == MrbTTString && s.str().flags&strFlagBinary != 0
 }
 
+// StrEncoded reports whether a String uses byte or Japanese encoding.
+func StrEncoded(s Value) bool {
+	return s.Type() == MrbTTString && s.str().flags&strEncodingMask != 0
+}
+
 // StrCoderange returns the coderange of s (StrASCII, StrValid, StrBroken, or StrBytes).
 func (mrb *MrbState) StrCoderange(v Value) int {
 	if v.Type() != MrbTTString {
 		return StrBytes
 	}
-	if StrBinary(v) {
+	s := v.str()
+	if s.flags&strEncodingMask != 0 {
+		if s.flags&strJapaneseMask != 0 && !japaneseValid(s.b, s.flags) {
+			return StrBroken
+		}
 		return StrBytes
 	}
-	b := v.str().b
+	b := s.b
 	for _, c := range b {
 		if c >= 0x80 {
 			if utf8.Valid(b) {
@@ -164,6 +173,13 @@ func (mrb *MrbState) internString(self Value) Value {
 // StrNewOwned makes a String taking ownership of b without copying.
 func (mrb *MrbState) StrNewOwned(b []byte) Value {
 	return mrb.strValue(b)
+}
+
+// StrNewBinaryOwned makes an ASCII-8BIT String taking ownership of b.
+func (mrb *MrbState) StrNewBinaryOwned(b []byte) Value {
+	v := mrb.strValue(b)
+	v.str().flags |= strFlagBinary
+	return v
 }
 
 func (mrb *MrbState) allocStr() *RString {
