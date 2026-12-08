@@ -28,6 +28,7 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "puts", kernelPuts, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "warn", kernelWarn, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "print", kernelPrint, ArgsAny())
+	mrb.DefineModuleFunctionV(k, "printf", kernelPrintf, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "p", kernelP, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "raise", kernelRaise, ArgsOpt(3)|ArgsKey(1, false))
 	mrb.DefineModuleFunctionV(k, "block_given?", kernelBlockGiven, ArgsNone())
@@ -1368,12 +1369,51 @@ func kernelLambda(mrb *MrbState, self Value) Value {
 
 var inspectFormatDirective = regexp.MustCompile(`%%|%[+\-# 0]*[0-9]*(?:\.[0-9]*)?(?:\[[0-9]+\])?p`)
 
+func kernelPrintf(mrb *MrbState, _ Value) Value {
+	args := mrb.GetArgs()
+	if len(args) == 0 {
+		return nilValue
+	}
+	output := mrb.GetGV("$stdout")
+	explicitOutput := args[0].Type() != MrbTTString
+	if explicitOutput {
+		output, args = args[0], args[1:]
+		if len(args) == 0 {
+			return nilValue
+		}
+	}
+	format, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	text := formatString(mrb, format.String(), args[1:])
+	if output.IsNil() && !explicitOutput {
+		mrb.writeOut([]byte(text))
+	} else if _, err := mrb.Funcall(output, "write", mrb.StrNew(text)); err != nil {
+		return mrb.RaiseError(err)
+	}
+	return nilValue
+}
+
 func kernelFormat(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
 	if len(args) == 0 || args[0].Type() != MrbTTString {
 		return mrb.Raise(mrb.argumentError, "too few arguments")
 	}
-	format := args[0].String()
+	return mrb.StrNew(formatString(mrb, args[0].String(), args[1:]))
+}
+
+var integerFormatDirective = regexp.MustCompile(`%%|%[+\-# 0-9.*\[\]]*i`)
+
+func formatString(mrb *MrbState, format string, args []Value) string {
+	if strings.ContainsRune(format, 'i') {
+		format = integerFormatDirective.ReplaceAllStringFunc(format, func(directive string) string {
+			if directive == "%%" {
+				return directive
+			}
+			return directive[:len(directive)-1] + "d"
+		})
+	}
 	// fmt needs plain positional integers when a width or precision uses *.
 	inspect := false
 	if strings.ContainsRune(format, 'p') && !strings.ContainsRune(format, '*') {
@@ -1386,8 +1426,8 @@ func kernelFormat(mrb *MrbState, self Value) Value {
 			return directive[:len(directive)-1] + "P"
 		})
 	}
-	vals := make([]any, 0, len(args)-1)
-	for _, a := range args[1:] {
+	vals := make([]any, 0, len(args))
+	for _, a := range args {
 		var value any
 		switch a.Type() {
 		case MrbTTInteger:
@@ -1404,7 +1444,7 @@ func kernelFormat(mrb *MrbState, self Value) Value {
 		}
 		vals = append(vals, value)
 	}
-	return mrb.StrNew(fmt.Sprintf(format, vals...))
+	return fmt.Sprintf(format, vals...)
 }
 
 type formatArgument struct {

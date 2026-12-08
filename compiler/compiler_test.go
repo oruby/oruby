@@ -1533,3 +1533,27 @@ end
 		})
 	}
 }
+
+func TestPureStandaloneJSONLinking(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	for _, tc := range []struct {
+		source     string
+		standalone bool
+		linked     bool
+	}{
+		{`puts "hello"`, true, false},
+		{`require "json"`, true, true},
+		{`name = "json"; require name`, true, true},
+		{`require "json"`, false, false},
+	} {
+		comp := New(Options{PackageName: "main", Runtime: RuntimePure, Standalone: tc.standalone})
+		src, err := comp.CompileRuby(mrb, tc.source)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.source, err)
+		}
+		if got := strings.Contains(src, `_ "github.com/oruby/oruby/gem/json"`); got != tc.linked {
+			t.Errorf("%q standalone=%t: JSON import = %t, want %t", tc.source, tc.standalone, got, tc.linked)
+		}
+	}
+}

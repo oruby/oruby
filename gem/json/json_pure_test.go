@@ -68,3 +68,14 @@ end
 raise "trailing" unless trailing
 `)
 }
+
+func TestJSONPureFloatRepresentation(t *testing.T) {
+	evalJSONPure(t, `
+require "json"
+floats = [3.0, -0.0, 3.5, 1e6, 1e15, 1e-9, 1e-10]
+json = '[3.0,-0.0,3.5,1000000.0,1e+15,0.000000001,1e-10]'
+raise JSON.generate(floats) unless JSON.generate(floats) == json
+raise "Float type lost" unless JSON.parse(JSON.generate(3.0)).is_a?(Float)
+raise "nested Float" unless {a: 3.0}.to_json == '{"a":3.0}'
+`)
+}

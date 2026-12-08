@@ -124,6 +124,37 @@ func (g *CodeGen) runtimeImport() string {
 	return "\t\"github.com/oruby/oruby\"\n"
 }
 
+// A pure standalone program may require the Go JSON gem at run time.
+// Skip linking it for programs that do not load any features.
+func (g *CodeGen) needsPureJSON(modules []*ModuleUnit) bool {
+	if !g.opts.Standalone || !g.pure() {
+		return false
+	}
+	for _, mod := range modules {
+		if mod.VM || hasRequire(mod.Root) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRequire(unit *IRepUnit) bool {
+	if unit == nil {
+		return false
+	}
+	for _, sym := range unit.Syms {
+		if sym == "require" {
+			return true
+		}
+	}
+	for _, child := range unit.Children {
+		if hasRequire(child) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkRuntime rejects what the pure runtime does not have yet: require of
 // other files (bundles), the debugger hooks, Go extensions and embedding.
 func (g *CodeGen) checkRuntime(isBundle bool) error {
@@ -313,6 +344,9 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 	for _, pkg := range sortedIntrinsicPkgs(g.usedIntrinsics) {
 		fmt.Fprintf(&buf, "\t%s %q\n", pkg.alias, pkg.importPath)
 		aliasedPaths[pkg.importPath] = true
+	}
+	if g.needsPureJSON(modules) {
+		buf.WriteString("\t_ \"github.com/oruby/oruby/gem/json\"\n")
 	}
 	if g.opts.Standalone && !g.pure() {
 		buf.WriteString("\t_ \"github.com/oruby/oruby/gem/stdlib\"\n")
@@ -579,6 +613,9 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 	buf.WriteString(g.runtimeImport())
 	for _, grp := range g.groups {
 		fmt.Fprintf(&buf, "\t%s %q\n", grp.name, grp.importPath)
+	}
+	if g.needsPureJSON(modules) {
+		buf.WriteString("\t_ \"github.com/oruby/oruby/gem/json\"\n")
 	}
 	if g.opts.Standalone && !g.pure() {
 		buf.WriteString("\t_ \"github.com/oruby/oruby/gem/stdlib\"\n")

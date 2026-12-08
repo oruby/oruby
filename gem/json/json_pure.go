@@ -450,7 +450,16 @@ func appendJSON(buf []byte, mrb *pure.MrbState, v pure.Value, pretty bool, depth
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, fmt.Errorf("NaN or Infinity not allowed in JSON")
 		}
-		return strconv.AppendFloat(buf, f, 'g', -1, 64), nil
+		// MRI uses fixed notation in this range. Appending directly avoids
+		// allocating a temporary scientific representation for ordinary values.
+		if magnitude := math.Abs(f); magnitude >= 1e-9 && magnitude < 1e15 {
+			buf = strconv.AppendFloat(buf, f, 'f', -1, 64)
+			if f == math.Trunc(f) {
+				buf = append(buf, '.', '0')
+			}
+			return buf, nil
+		}
+		return appendRubyFloat(buf, f), nil
 	case pure.MrbTTString:
 		return appendJSONString(buf, v.String()), nil
 	case pure.MrbTTSymbol:

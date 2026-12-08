@@ -462,12 +462,15 @@ func main() {
 				if strings.Contains(*target, "arm64") {
 					arch = "arm64"
 				}
-				dockerBuildCmd := exec.Command("docker", "run", "--rm",
-					"-v", fmt.Sprintf("%s:/src", tmpDir),
-					"-w", "/src",
-					fmt.Sprintf("--platform=linux/%s", arch),
-					"golang:1.27-bullseye",
-					"sh", "-c", "go build -o /src/compiled_bin .")
+				dockerArgs := []string{"run", "--rm", "-v", fmt.Sprintf("%s:/src", tmpDir),
+					"-w", "/src", "--platform=linux/" + arch}
+				goArgs := []string{"go", "build", "-o", "/src/compiled_bin"}
+				if *runtimeF == compiler.RuntimePure {
+					dockerArgs = append(dockerArgs, "-e", "CGO_ENABLED=0")
+					goArgs = append(goArgs, "-tags", "oruby_pure")
+				}
+				dockerArgs = append(dockerArgs, "golang:1.27-bullseye")
+				dockerBuildCmd := exec.Command("docker", append(dockerArgs, append(goArgs, ".")...)...)
 				if out, err := dockerBuildCmd.CombinedOutput(); err == nil {
 					_ = os.Rename(filepath.Join(tmpDir, "compiled_bin"), absBin)
 					if *verbose {
@@ -481,6 +484,10 @@ func main() {
 		}
 
 		buildArgs := []string{"build", "-mod=mod", "-o", absBin}
+		var tags []string
+		if *runtimeF == compiler.RuntimePure {
+			tags = append(tags, "oruby_pure")
+		}
 		// the web gems are behind a build tag; the program decides (gems.go)
 		features, dynamic := comp.Features, comp.DynamicRequire
 		if !*bundle || inputPath == "-" {
@@ -489,8 +496,11 @@ func main() {
 		if slim, why := compiler.SlimBuild(*gemsFlag, features, dynamic); why != "" {
 			fmt.Fprintln(os.Stderr, "gems:", why)
 			if slim {
-				buildArgs = append(buildArgs, "-tags", "oruby_slim")
+				tags = append(tags, "oruby_slim")
 			}
+		}
+		if len(tags) > 0 {
+			buildArgs = append(buildArgs, "-tags", strings.Join(tags, ","))
 		}
 		if *stripFlag {
 			buildArgs = append(buildArgs, "-ldflags=-s -w", "-trimpath")
