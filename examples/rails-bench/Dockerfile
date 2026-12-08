@@ -42,7 +42,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 
 FROM project-gems AS sqlite-shared
 WORKDIR /extension
-RUN /src/bin/oruby /opt/gems/gems/sqlite3-2.6.0/ext/sqlite3/extconf.rb --enable-system-libraries \
+RUN /src/bin/oruby /opt/gems/gems/sqlite3-2.10.2/ext/sqlite3/extconf.rb --enable-system-libraries \
     && make \
     && install -D -m 755 sqlite3_native.so /out/sqlite3/sqlite3_native.so \
     && strip --strip-unneeded /out/sqlite3/sqlite3_native.so

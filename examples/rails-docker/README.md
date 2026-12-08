@@ -53,7 +53,7 @@ AOT routes bundled requires through the same loader as the bytecode image.
 This preserves ORuby's reentrant Concurrent::Map implementation and uses
 one record of in-progress loads during autoload. The loader gives AOT
 module execution a Ruby file frame so Rails can determine a railtie's root
-in the virtual filesystem. SQLite 2.6.0 uses `rb_pid_t` in its C
+in the virtual filesystem. sqlite3 2.10.2 uses `rb_pid_t` in its C
 extension. ORuby's C API headers provide that alias as `pid_t`. The
 ActiveSupport boot regression came from the AOT hash-membership path, which reported missing keys as
 present. It now distinguishes an absent key from a present key with a
@@ -76,7 +76,7 @@ The flag can be repeated. The equivalent project configuration is:
 compiler:
   aot_scope: all
   aot_vm_files:
-    - gems/sqlite3-2.6.0/lib/sqlite3/resultset.rb
+    - gems/sqlite3-2.10.2/lib/sqlite3/resultset.rb
 ```
 
 The native stage defaults to one concurrent Go compiler job. Set
