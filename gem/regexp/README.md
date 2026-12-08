@@ -5,18 +5,31 @@ Ruby `Regexp`, `MatchData`, and the regexp-aware `String` methods (`=~`,
 `byteindex`, `byterindex`, `sub`, `gsub`, `scan`, `split`, `partition`,
 `rpartition`, `start_with?`).
 
-## Two engines
+## Engines
 
 | Package | Engine | Imported by | Use |
 |---|---|---|---|
 | `gem/regexp` | Go `regexp` (RE2) | everything that needs regexps | embedded oruby in Go apps |
-| `gem/regexp/full` | regexp2 and mruby's native regexp engine | `gem/stdlib` (standalone ORuby, compiler) | additional Ruby syntax |
+| `gem/regexp/full` | mruby's regexp engine (cgo builds), regexp2 | `gem/stdlib` (standalone ORuby, compiler) | full Ruby syntax and semantics |
 
-Every pattern is first translated from Ruby (Onigmo) syntax. If RE2 can express
-it exactly, RE2 runs it: linear time, safe for untrusted input. Only patterns
-that need Ruby-only syntax go to the backtracking engine, and only when
+In cgo builds `gem/regexp/full` registers mruby-regexp's engine (compiled
+from the pinned mruby source, `native*.c`) as the primary engine: it
+implements Onigmo's syntax and matching rules itself, so it runs every
+pattern it accepts, and passes the ruby/spec regexp specs. It is also much
+faster than regexp2 on case-insensitive and alternation searches over long
+text. RE2 and regexp2 take only what it rejects: `\X`, the `(?a)`, `(?d)` and
+`(?u)` options, and backreferences with a nest level (`\k<name+1>`), which
+none of the engines matches as MRI does.
+
+Without cgo (`oruby_pure`), and for embedded users who import `gem/regexp`
+alone, each pattern is translated from Ruby (Onigmo) syntax. If RE2 can
+express it exactly, RE2 runs it: linear time, safe for untrusted input. Only
+patterns that need Ruby-only syntax go to regexp2, and only when
 `gem/regexp/full` is imported. Without it they raise `RegexpError` naming the
 construct, for example `lookahead (?=...) requires the full regexp engine`.
+Known differences of this path from MRI: a loop iteration that consumes
+nothing but changes a capture ends the loop (`/(a|\2b|())*/`), and
+`/i` and alternations over long text can be orders of magnitude slower.
 
 Embedded users who import `gem/regexp` alone do not link regexp2.
 
@@ -29,7 +42,7 @@ Embedded users who import `gem/regexp` alone do not link regexp2.
 - `/x` comments and whitespace; `{,n}`; `a{2}+` is a repeat of a repeat.
 - Inline option groups `(?imx-imx)` and `(?imx-imx:...)`.
 
-### Needs the full engine
+### Needs the full engine (RE2 path)
 
 Lookahead and lookbehind, atomic groups `(?>...)`, possessive quantifiers,
 backreferences `\1` and `\k<name>`, `\K`, `\G`, `\Z`, `\R`, `\X`, conditionals,

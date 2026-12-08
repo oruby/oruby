@@ -64,6 +64,23 @@ func RegisterFallback(f FallbackFunc) {
 	fallbackMu.Unlock()
 }
 
+var primary FallbackFunc
+
+// RegisterPrimary installs the engine tried first for every pattern:
+// gem/regexp/full registers mruby's regexp engine in cgo builds. RE2 and the
+// fallback then take only the patterns it rejects.
+func RegisterPrimary(f FallbackFunc) {
+	fallbackMu.Lock()
+	primary = f
+	fallbackMu.Unlock()
+}
+
+func getPrimary() FallbackFunc {
+	fallbackMu.RLock()
+	defer fallbackMu.RUnlock()
+	return primary
+}
+
 func getFallback() FallbackFunc {
 	fallbackMu.RLock()
 	defer fallbackMu.RUnlock()
@@ -150,6 +167,32 @@ func compileRuby(source string, options int) (*Regexp, error) {
 }
 
 func compileRubyNew(source string, options int) (*Regexp, error) {
+	var primaryErr error
+	if p := getPrimary(); p != nil {
+		eng, err := p(source, options)
+		if err == nil {
+			r := &Regexp{source: source, options: options, engine: eng}
+			// {n,m}+ is a repeat of a repeat, which MRI warns about
+			if strings.Contains(source, "}+") {
+				if tr, err := translate(source, options, targetFull); err == nil {
+					r.nestedRepeat = tr.nestedRepeat
+				}
+			}
+			return r, nil
+		}
+		// The primary engine lacks a few constructs (\X, (?a), \k<n+level>),
+		// which the engines below may have; its message is the one to raise
+		// for a pattern none of them takes.
+		primaryErr = err
+	}
+	r, err := compileRubyFallback(source, options)
+	if err != nil && primaryErr != nil {
+		return nil, primaryErr
+	}
+	return r, err
+}
+
+func compileRubyFallback(source string, options int) (*Regexp, error) {
 	tr, err := translate(source, options, targetRE2)
 	if err == nil {
 		re, cerr := goregexp.Compile(tr.pattern)

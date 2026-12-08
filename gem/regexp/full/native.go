@@ -13,9 +13,12 @@ import "C"
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	rx "github.com/oruby/oruby/gem/regexp"
@@ -33,6 +36,16 @@ type nativeEngine struct {
 	pattern *C.mrb_regexp_pattern
 	names   []string
 	binary  bool
+	source  string
+	options int
+}
+
+// mruby's engine implements Ruby's regexp syntax and semantics itself, so it
+// runs every pattern it accepts; RE2 and regexp2 take the rest.
+func init() {
+	rx.RegisterPrimary(func(source string, options int) (rx.Engine, error) {
+		return compileNative(source, options)
+	})
 }
 
 func compileNative(source string, options int) (*nativeEngine, error) {
@@ -71,7 +84,7 @@ func compileNative(source string, options int) (*nativeEngine, error) {
 	for _, entry := range unsafe.Slice(pattern.named_captures, int(pattern.num_named)) {
 		names[entry.group] = C.GoStringN(entry.name, C.int(entry.name_len))
 	}
-	e := &nativeEngine{pattern: pattern, names: names, binary: binary}
+	e := &nativeEngine{pattern: pattern, names: names, binary: binary, source: source, options: options}
 	runtime.AddCleanup(e, freeNativePattern, pattern)
 	return e, nil
 }
@@ -80,6 +93,59 @@ func freeNativePattern(pattern *C.mrb_regexp_pattern) {
 	native.Lock()
 	defer native.Unlock()
 	C.mrb_re_free(native.state, pattern)
+}
+
+// WithSearchOrigin returns the pattern with \G fixed at byte pos of s, for
+// String#rindex: each attempt there starts further back, while \G stays at
+// the offset rindex was given. \G becomes a lookahead for the characters
+// left after pos.
+func (e *nativeEngine) WithSearchOrigin(s string, pos int) (rx.Engine, error) {
+	n := len(s) - pos
+	if !e.binary {
+		n = utf8.RuneCountInString(s[pos:])
+	}
+	return compileNative(replaceSearchStart(e.source, endDistance(n)), e.options)
+}
+
+// endDistance is a lookahead for exactly n more characters, in repeat counts
+// the engine takes (at most 32768 each).
+func endDistance(n int) string {
+	const most = 32768
+	var b strings.Builder
+	b.WriteString("(?=")
+	if n >= most {
+		fmt.Fprintf(&b, "(?:(?m:.){%d}){%d}", most, n/most)
+	}
+	if n%most != 0 {
+		fmt.Fprintf(&b, "(?m:.){%d}", n%most)
+	}
+	b.WriteString(`\z)`)
+	return b.String()
+}
+
+// replaceSearchStart replaces each \G outside a character class with anchor.
+func replaceSearchStart(source, anchor string) string {
+	var b strings.Builder
+	class := 0
+	for i := 0; i < len(source); i++ {
+		c := source[i]
+		switch {
+		case c == '\\' && i+1 < len(source):
+			if source[i+1] == 'G' && class == 0 {
+				b.WriteString(anchor)
+			} else {
+				b.WriteString(source[i : i+2])
+			}
+			i++
+			continue
+		case c == '[':
+			class++
+		case c == ']' && class > 0:
+			class--
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func (e *nativeEngine) NumSubexp() int        { return len(e.names) - 1 }

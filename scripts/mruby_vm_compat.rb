@@ -2469,7 +2469,67 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     end
   end
 
+  # An iteration that consumed nothing but changed a capture is not empty
+  # (Onigmo's NULL_CHECK_MEMST): /(a|\2b|())*/ on "aaabbb" matches it all.
+  # Filed upstream as mruby PR #7939; drop this group once it is merged.
+  def self.regexp_empty_iteration(source)
+    replace(source, "  int *entered_in;\n  int pass;\n", <<~'C'.gsub(/^(?=.)/, "  "))
+      int *entered_in;
+      /* Per pc, a signature of each capture group's state (unmatched / non-empty /
+         empty) when the iteration that entered_at[pc] names began. An iteration
+         that ended where it began is empty only if the states are what they were
+         then (see ITER_EMPTY). */
+      int *entered_sig;
+      int pass;
+    C
+    replace(source, <<~'OLD', <<~'NEW')
+      /* Whether the loop `key` keys is at the end of an iteration that began at
+         sp: the record is this pass's and names sp. */
+      #define ITER_EMPTY(m, key, sp) \
+        ((m)->entered_at[key] == (int)((sp) - (m)->str) && (m)->entered_in[key] == (m)->pass)
+    OLD
+      /* Signature of every capture group's state (0 = unmatched, 1 = non-empty,
+         2 = empty), hashed with FNV-1a. Hashing the 3-valued state rather than raw
+         offsets avoids oscillation when a lookahead writes different non-empty spans
+         into the same group at a fixed position, while still noticing unmatched ->
+         empty, non-empty -> empty, and unmatched -> non-empty transitions. */
+      static int
+      bt_caps_sig(const bt_state *m)
+      {
+        uint32_t h = 2166136261u;
+        for (int i = 2; i + 1 < m->ncap; i += 2) {
+          int s = m->captures[i], e = m->captures[i + 1];
+          uint32_t st = (s < 0 || e < 0) ? 0u : (s == e ? 2u : 1u);
+          h = (h ^ st) * 16777619u;
+        }
+        return (int)h;
+      }
+
+      /* Whether the loop `key` keys is at the end of an iteration that began at
+         sp and left every capture group in the state it found it in: the record is
+         this pass's, names sp, and holds the same signature. */
+      #define ITER_EMPTY(m, key, sp) \
+        ((m)->entered_at[key] == (int)((sp) - (m)->str) && (m)->entered_in[key] == (m)->pass && \
+         (m)->entered_sig[key] == bt_caps_sig(m))
+    NEW
+    replace(source, "  return r != BT_OK ? r : bt_log(m, &m->entered_in[key], m->pass);\n", <<~'C'.gsub(/^(?=.)/, "  "))
+      if (r == BT_OK) r = bt_log(m, &m->entered_in[key], m->pass);
+      return r != BT_OK ? r : bt_log(m, &m->entered_sig[key], bt_caps_sig(m));
+    C
+    replace(source, "  size_t caps_n = (size_t)ncap + 2 * (size_t)pat->code_len;\n",
+      "  size_t caps_n = (size_t)ncap + 3 * (size_t)pat->code_len;\n")
+    replace(source, "  m.entered_in = m.entered_at + pat->code_len;\n", <<~'C'.gsub(/^(?=.)/, "  "))
+      m.entered_in = m.entered_at + pat->code_len;
+      m.entered_sig = m.entered_in + pat->code_len;
+    C
+    replace(source, "  memset(m.entered_in, 0, sizeof(int) * pat->code_len);\n", <<~'C'.gsub(/^(?=.)/, "  "))
+      memset(m.entered_in, 0, sizeof(int) * pat->code_len);
+      memset(m.entered_sig, 0, sizeof(int) * pat->code_len);
+    C
+  end
+
   def self.regexp_executor(source)
+    regexp_empty_iteration(source)
     replace(source, '  for (; !s.nomem && sp <= str_end; sp++) {', <<~'C'.chomp.gsub(/^/, "  "))
       for (; !s.nomem && sp <= str_end; sp++) {
         if (orb_regexp_poll()) break;
