@@ -17,7 +17,7 @@ DUCIEN=$(cd "${DUCIEN:-$ORUBY_SRC/../ducien}" && pwd)
 WORK=${WORK:-$ORUBY_SRC/tmp/ducien-docker}
 IMAGE=${IMAGE:-ducien-ibis:alpine}
 GOEXT=bcrypt,bcrypt_pbkdf,ed25519,erb,msgpack,nio4r,nokogiri,pg,puma,ruby-vips,websocket-driver
-mkdir -p "$WORK/ctx-orubyc"
+mkdir -p "$WORK/ctx-evalc"
 
 echo "== orubyc (host)"
 (cd "$ORUBY_SRC" && go build -o "$WORK/orubyc" ./cmd/orubyc)
@@ -46,13 +46,14 @@ mkdir -p "$WORK/ctx-run"
 (cd "$WORK/project" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOWORK=off \
   go build -p 2 -tags oruby_pure -ldflags '-s -w' -o "$WORK/ctx-run/ducien" ./main)
 
-echo "== static musl orubyc"
+echo "== static musl oruby-evalc"
 rsync -a --delete --exclude .git --exclude /tmp --exclude /mruby/build --exclude /bin \
   --exclude '/lib/*.a' --exclude '*.o' --exclude '*.test' --exclude /.idea --exclude /.junie \
-  --exclude '/.oruby-spec-run.*' --exclude /bench "$ORUBY_SRC/" "$WORK/ctx-orubyc/src/"
-docker build -f "$HERE/Dockerfile.orubyc" -t ducien-ibis:orubyc-builder "$WORK/ctx-orubyc"
-cid=$(docker create ducien-ibis:orubyc-builder)
-docker cp "$cid:/out/orubyc" "$WORK/ctx-run/orubyc"
+  --exclude '/.oruby-spec-run.*' --exclude /bench "$ORUBY_SRC/" "$WORK/ctx-evalc/src/"
+docker build -f "$HERE/Dockerfile.evalc" -t ducien-ibis:evalc-builder "$WORK/ctx-evalc"
+cid=$(docker create ducien-ibis:evalc-builder)
+docker cp "$cid:/out/oruby-evalc" "$WORK/ctx-run/oruby-evalc"
+rm -f "$WORK/ctx-run/orubyc"
 docker rm "$cid" >/dev/null
 
 echo "== image $IMAGE"

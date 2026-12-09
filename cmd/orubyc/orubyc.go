@@ -13,6 +13,7 @@ import (
 
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/stdlib"
+	"github.com/oruby/oruby/internal/evalserver"
 )
 
 // Extensions
@@ -671,7 +672,7 @@ func main() {
 			exitCode = runBuildSubcommand(mrb, os.Args[0], os.Args[2:])
 			return
 		case "--eval-server", "eval-server":
-			exitCode = runEvalServer(mrb)
+			exitCode = evalserver.Serve(mrb, os.Stdin, os.Stdout)
 			return
 		}
 	}

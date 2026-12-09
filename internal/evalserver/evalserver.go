@@ -1,4 +1,7 @@
-package main
+// Package evalserver is the eval compiler of the pure runtime
+// (pure.SubprocessEvalCompiler): `orubyc --eval-server` and the eval-only
+// `oruby-evalc` both run Serve.
+package evalserver
 
 import (
 	"bufio"
@@ -13,8 +16,9 @@ import (
 	"github.com/oruby/oruby"
 )
 
-// runEvalServer runs a persistent length-prefixed binary RPC server over
-// stdin/stdout that compiles Ruby source strings into RITE bytecode (.mrb).
+// Serve runs a persistent length-prefixed binary RPC server over
+// in and out (stdin/stdout) that compiles Ruby source strings into RITE
+// bytecode (.mrb).
 //
 // Request frame:
 //
@@ -25,9 +29,9 @@ import (
 // Response frame:
 //
 //	[1-byte status: 0=ok, 1=err][u32 BE payloadLen][payload bytes]
-func runEvalServer(mrb *oruby.MrbState) int {
-	r := bufio.NewReader(os.Stdin)
-	w := bufio.NewWriter(os.Stdout)
+func Serve(mrb *oruby.MrbState, in io.Reader, out io.Writer) int {
+	r := bufio.NewReader(in)
+	w := bufio.NewWriter(out)
 	var hdr4 [4]byte
 
 	for {
@@ -35,43 +39,43 @@ func runEvalServer(mrb *oruby.MrbState) int {
 			if err == io.EOF || err == io.ErrUnexpectedEOF {
 				return 0
 			}
-			fmt.Fprintf(os.Stderr, "orubyc --eval-server: read srcLen: %v\n", err)
+			fmt.Fprintf(os.Stderr, "eval-server: read srcLen: %v\n", err)
 			return 1
 		}
 		size := binary.BigEndian.Uint32(hdr4[:])
 		scoped := size&(1<<31) != 0
 		srcLen := size &^ (1 << 31)
 		if srcLen > 64*1024*1024 {
-			fmt.Fprintf(os.Stderr, "orubyc --eval-server: src too large: %d\n", srcLen)
+			fmt.Fprintf(os.Stderr, "eval-server: src too large: %d\n", srcLen)
 			return 1
 		}
 		src := make([]byte, srcLen)
 		if srcLen > 0 {
 			if _, err := io.ReadFull(r, src); err != nil {
-				fmt.Fprintf(os.Stderr, "orubyc --eval-server: read src: %v\n", err)
+				fmt.Fprintf(os.Stderr, "eval-server: read src: %v\n", err)
 				return 1
 			}
 		}
 
 		if _, err := io.ReadFull(r, hdr4[:]); err != nil {
-			fmt.Fprintf(os.Stderr, "orubyc --eval-server: read fileLen: %v\n", err)
+			fmt.Fprintf(os.Stderr, "eval-server: read fileLen: %v\n", err)
 			return 1
 		}
 		fileLen := binary.BigEndian.Uint32(hdr4[:])
 		if fileLen > 1024*1024 {
-			fmt.Fprintf(os.Stderr, "orubyc --eval-server: filename too large: %d\n", fileLen)
+			fmt.Fprintf(os.Stderr, "eval-server: filename too large: %d\n", fileLen)
 			return 1
 		}
 		fileBytes := make([]byte, fileLen)
 		if fileLen > 0 {
 			if _, err := io.ReadFull(r, fileBytes); err != nil {
-				fmt.Fprintf(os.Stderr, "orubyc --eval-server: read file: %v\n", err)
+				fmt.Fprintf(os.Stderr, "eval-server: read file: %v\n", err)
 				return 1
 			}
 		}
 
 		if _, err := io.ReadFull(r, hdr4[:]); err != nil {
-			fmt.Fprintf(os.Stderr, "orubyc --eval-server: read line: %v\n", err)
+			fmt.Fprintf(os.Stderr, "eval-server: read line: %v\n", err)
 			return 1
 		}
 		line := int(binary.BigEndian.Uint32(hdr4[:]))
@@ -101,7 +105,7 @@ func runEvalServer(mrb *oruby.MrbState) int {
 		}
 		var payload []byte
 		if compileErr == nil {
-			payload, compileErr = compileEvalBytes(mrb, src, filename, line, scopes)
+			payload, compileErr = Compile(mrb, src, filename, line, scopes)
 		}
 		var status byte
 		if compileErr != nil {
@@ -126,7 +130,9 @@ func runEvalServer(mrb *oruby.MrbState) int {
 	}
 }
 
-func compileEvalBytes(mrb *oruby.MrbState, src []byte, filename string, line int, scopes [][]string) ([]byte, error) {
+// Compile compiles src at filename:line, inside the lexical scopes given
+// innermost first, into RITE bytecode with debug info.
+func Compile(mrb *oruby.MrbState, src []byte, filename string, line int, scopes [][]string) ([]byte, error) {
 	ai := mrb.GCArenaSave()
 	defer mrb.GCArenaRestore(ai)
 

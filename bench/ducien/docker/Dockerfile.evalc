@@ -1,0 +1,11 @@
+# syntax=docker/dockerfile:1
+# Static musl oruby-evalc: the pure runtime compiles eval strings through it
+# (ORUBY_EVAL_COMPILER). It links only the root package and libmruby, not
+# orubyc's Go gems. Context: a copy of the oruby tree under src/.
+FROM golang:1.27-alpine AS evalc
+RUN apk add --no-cache build-base clang ruby ruby-rake bison readline-dev ncurses-dev ncurses-static readline-static linux-headers git
+WORKDIR /src
+COPY src/ .
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    make libmruby.a && \
+    CGO_ENABLED=1 go build -ldflags '-s -w -linkmode external -extldflags "-static"' -o /out/oruby-evalc ./cmd/oruby-evalc

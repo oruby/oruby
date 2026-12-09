@@ -1,4 +1,4 @@
-package main
+package evalserver
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ func TestCompileEvalRegexpLiteral(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 	for _, source := range []string{`/foo/`, `/(?u)\w+/`, `/(?u)\w/u`} {
-		if _, err := compileEvalBytes(mrb, []byte(source), "(eval)", 1, [][]string{{"local"}}); err != nil {
+		if _, err := Compile(mrb, []byte(source), "(eval)", 1, [][]string{{"local"}}); err != nil {
 			t.Errorf("compile eval %s: %v", source, err)
 		}
 	}
@@ -21,7 +21,7 @@ func TestCompileEvalPreservesAnonymousForwarding(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 	source := []byte(`def forward(...); target(...); end; /foo/`)
-	binary, err := compileEvalBytes(mrb, source, "(eval)", 1, [][]string{{"local"}})
+	binary, err := Compile(mrb, source, "(eval)", 1, [][]string{{"local"}})
 	if err != nil {
 		t.Fatal(err)
 	}
