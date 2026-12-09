@@ -456,7 +456,18 @@ func (mrb *MrbState) backtrace() []string {
 func (mrb *MrbState) scriptErrorClass() *RClass { return mrb.scriptError }
 
 func (mrb *MrbState) noMethodErr(recv Value, mid MrbSym) error {
-	return mrb.errorf(mrb.noMethodError, "undefined method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv))
+	return mrb.noMethodErrArgs(recv, mid, nil)
+}
+
+// noMethodErrArgs is the NoMethodError of calling mid on recv with args:
+// with #name, #receiver and #args set, as mrblib's NameError and
+// NoMethodError keep them (@name, @receiver, @args).
+func (mrb *MrbState) noMethodErrArgs(recv Value, mid MrbSym, args []Value) error {
+	exc := mrb.newExc(mrb.noMethodError, fmt.Sprintf("undefined method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv)))
+	_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(mid))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), recv)
+	_ = mrb.IVSet(exc, mrb.Intern("@args"), mrb.AryNewFrom(args))
+	return mrb.rubyError(exc.basic())
 }
 
 // describeForError renders the receiver part of a NoMethodError message

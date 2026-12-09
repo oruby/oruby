@@ -642,6 +642,10 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 	}
 	mrb.DefineMethodRaw(cls, mid, m)
 	mrb.noteRedefinition(cls, mid)
+	if err := mrb.methodAdded(cls, mid); err != nil {
+		// compiled code checks mrb.HasExc() after a definition
+		mrb.exc = mrb.errExc(err)
+	}
 	return am
 }
 

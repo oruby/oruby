@@ -901,7 +901,7 @@ func copyRowBytes(vals [][]byte) [][]byte {
 	row := make([][]byte, len(vals))
 	for i, cell := range vals {
 		if cell != nil {
-			row[i] = append([]byte(nil), cell...)
+			row[i] = append([]byte{}, cell...) // "" stays "", not NULL
 		}
 	}
 	return row
@@ -1384,7 +1384,7 @@ func extractParams(mrb *rt.MrbState, self, paramsVal, typeMap rt.Value) ([][]byt
 					if int64(len(b))+totalBytes > maxTotalParamBytes {
 						return nil, nil, nil, errParamTooLarge
 					}
-					vals[i] = append([]byte(nil), b...)
+					vals[i] = append([]byte{}, b...) // nil is NULL: "" stays non-nil
 					totalBytes += int64(len(b))
 				} else {
 					s := mrb.String(ev)
@@ -1427,7 +1427,7 @@ func extractParams(mrb *rt.MrbState, self, paramsVal, typeMap rt.Value) ([][]byt
 				if int64(len(b))+totalBytes > maxTotalParamBytes {
 					return nil, nil, nil, errParamTooLarge
 				}
-				vals[i] = append([]byte(nil), b...)
+				vals[i] = append([]byte{}, b...) // nil is NULL: "" stays non-nil
 				totalBytes += int64(len(b))
 			} else {
 				s := mrb.String(v)
@@ -1466,7 +1466,7 @@ func extractParams(mrb *rt.MrbState, self, paramsVal, typeMap rt.Value) ([][]byt
 			if int64(len(b))+totalBytes > maxTotalParamBytes {
 				return nil, nil, nil, errParamTooLarge
 			}
-			vals[i] = append([]byte(nil), b...)
+			vals[i] = append([]byte{}, b...) // nil is NULL: "" stays non-nil
 			totalBytes += int64(len(b))
 		default:
 			s := mrb.String(item)

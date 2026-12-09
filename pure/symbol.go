@@ -147,12 +147,14 @@ type knownSyms struct {
 	hash, eqlP, toA, coerce, inherited, exception, new, errinfo MrbSym
 	uminus, lastMatch, toS                                      MrbSym
 	definedIvar                                                 MrbSym
+	methodAdded, singletonMethodAdded                           MrbSym
 }
 
 func (k *knownSyms) intern(t *SymbolTable) {
 	*k = knownSyms{
 		initialize: t.Intern("initialize"), initializeCopy: t.Intern("initialize_copy"),
 		respondToMissing: t.Intern("respond_to_missing?"), methodMissing: t.Intern("method_missing"),
+		methodAdded: t.Intern("method_added"), singletonMethodAdded: t.Intern("singleton_method_added"),
 		aref: t.Intern("[]"), aset: t.Intern("[]="), add: t.Intern("+"), sub: t.Intern("-"),
 		mul: t.Intern("*"), div: t.Intern("/"), eq: t.Intern("=="), lt: t.Intern("<"),
 		le: t.Intern("<="), gt: t.Intern(">"), ge: t.Intern(">="),

@@ -690,6 +690,26 @@ func originClass(c *RClass) *RClass {
 	return c
 }
 
+// methodAdded runs the method_added hook after mid is defined on c, or
+// singleton_method_added on the object of a singleton class
+// (mrb_method_added). Only a hook written in Ruby runs: the default ones do
+// nothing, and until a program defines one (methodAddedHooks) a definition
+// does not look for it.
+func (mrb *MrbState) methodAdded(c *RClass, mid MrbSym) error {
+	if !mrb.methodAddedHooks {
+		return nil
+	}
+	recv, hook := c.Value(), mrb.sym.methodAdded
+	if c.tt == MrbTTSClass {
+		recv, hook = c.attached, mrb.sym.singletonMethodAdded
+	}
+	if m, _ := mrb.FindMethod(mrb.ClassOf(recv), hook); !m.Defined() || !m.rubyCode() {
+		return nil
+	}
+	_, err := mrb.FuncallArgv(recv, hook, []Value{SymbolValue(mid)}, nil)
+	return err
+}
+
 // DefineMethodRaw adds m to c's method table (mrb_define_method_raw).
 func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	orig := originClass(c)
@@ -702,7 +722,14 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	if mrb.initializingCore && m.Func != nil {
 		m.flags |= methodFlagNoPanic
 	}
+	// always private, as MRI's rb_method_entry_make makes them
+	if m.Vis == VisPublic && (mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing) {
+		m.Vis = VisPrivate
+	}
 	orig.mt.m[mid] = m
+	if (mid == mrb.sym.methodAdded || mid == mrb.sym.singletonMethodAdded) && m.rubyCode() {
+		mrb.methodAddedHooks = true
+	}
 	if m.Proc != nil {
 		mrb.wbBasic(&orig.RBasic, &m.Proc.RBasic)
 		mrb.pinNursery(m.Proc.val)

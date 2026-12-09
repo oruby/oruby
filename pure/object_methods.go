@@ -63,6 +63,14 @@ func (mrb *MrbState) initObject() {
 		return nilValue
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "=~", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsReq(1))
+	// Kernel#!~: !(self =~ other), with whatever #=~ self has
+	mrb.DefineMethodV(k, "!~", func(mrb *MrbState, self Value) Value {
+		r, err := mrb.FuncallArgv(self, mrb.Intern("=~"), []Value{mrb.GetArgsFirst()}, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(!r.Truthy())
+	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "hash", objID, ArgsNone())
 	mrb.DefineMethodV(k, "object_id", objID, ArgsNone())
 	mrb.DefineMethodV(k, "send", objSend, ArgsAny())

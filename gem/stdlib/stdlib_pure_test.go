@@ -239,3 +239,46 @@ func TestSecureRandomBinaryAndFloatPure(t *testing.T) {
 		t.Fatal("random numbers stayed below 0.5")
 	}
 }
+
+// TestOptionParserPure parses the way Rake (`ducien db:migrate`) does, with
+// MRI's optparse.rb (gem/stdlib/ruby/optparse.rb)
+func TestOptionParserPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("optparse"); err != nil {
+		t.Fatalf("require optparse: %v", err)
+	}
+	v, err := mrb.EvalString(`
+opts = {}
+p = OptionParser.new do |o|
+  o.banner = "rake [-f rakefile] {options} targets..."
+  o.on("--trace=[OUT]", "-t", "trace") { |v| opts[:trace] = v || true }
+  o.on("-f", "--rakefile [FILENAME]", "file") { |v| opts[:file] = v }
+  o.on("-j", "--jobs [NUMBER]", Integer, "jobs") { |v| opts[:jobs] = v }
+  o.on("-I", "--libdir LIBDIR", "lib") { |v| (opts[:lib] ||= []) << v }
+  o.on("-q", "--quiet") { opts[:quiet] = true }
+  o.on_tail("-h", "--help") { opts[:help] = true }
+end
+rest = p.parse(%w[-f Rakefile --trace -j 4 -I lib db:migrate VERSION=1])
+raise rest.inspect unless rest == %w[db:migrate VERSION=1]
+raise opts.inspect unless opts == {file: "Rakefile", trace: true, jobs: 4, lib: ["lib"]}
+begin
+  p.parse(%w[--bogus])
+  raise "no error"
+rescue OptionParser::InvalidOption => e
+  raise e.message unless e.message.include?("--bogus")
+end
+raise "help" unless p.help.include?("--rakefile")
+true
+`, "optparse_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil || !v.IsTrue() {
+		t.Fatalf("OptionParser: %v (%v)", v, err)
+	}
+}

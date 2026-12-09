@@ -56,6 +56,9 @@ func (mrb *MrbState) initCore() {
 	mrb.DefineClass("SyntaxError", mrb.scriptError)
 	mrb.DefineClass("NoMemoryError", mrb.exceptionClass)
 	mrb.DefineClass("SystemExit", mrb.exceptionClass)
+	// signals are not delivered on pure yet: the classes are there to rescue
+	signalException := mrb.DefineClass("SignalException", mrb.exceptionClass)
+	mrb.DefineClass("Interrupt", signalException)
 	mrb.standardError = mrb.DefineClass("StandardError", mrb.exceptionClass)
 	mrb.runtimeError = mrb.DefineClass("RuntimeError", mrb.standardError)
 	mrb.argumentError = mrb.DefineClass("ArgumentError", mrb.standardError)
@@ -192,6 +195,19 @@ func (mrb *MrbState) initObjectSpace() {
 			}
 			return nilValue
 		}, ArgsReq(1))
+		cls.DefineMethodV("clear", func(mrb *MrbState, self Value) Value {
+			clear(getWM(self).m)
+			return self
+		}, ArgsNone())
+		if name == "WeakKeyMap" {
+			// the key stored for k, or nil
+			cls.DefineMethodV("getkey", func(mrb *MrbState, self Value) Value {
+				if e, ok := getWM(self).m[objID(mrb, mrb.GetArgsFirst()).Int()]; ok {
+					return e.k
+				}
+				return nilValue
+			}, ArgsReq(1))
+		}
 		cls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
 			return IntValue(int64(len(getWM(self).m)))
 		}, ArgsNone())

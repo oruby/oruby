@@ -6,8 +6,10 @@ package pure
 import (
 	"bytes"
 	"fmt"
+	"math/big"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -31,6 +33,7 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "printf", kernelPrintf, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "p", kernelP, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "raise", kernelRaise, ArgsOpt(3)|ArgsKey(1, false))
+	mrb.DefineModuleFunctionV(k, "fail", kernelRaise, ArgsOpt(3)|ArgsKey(1, false))
 	mrb.DefineModuleFunctionV(k, "block_given?", kernelBlockGiven, ArgsNone())
 	// block_given? reads its caller's frame, so it needs a frame of its own
 	bg := mrb.Intern("block_given?")
@@ -386,7 +389,7 @@ func (mrb *MrbState) initKernel() {
 			return mrb.RaiseError(err)
 		}
 		if klass != nil && !mrb.IsKindOf(res, klass) {
-			return mrb.Raisef(mrb.typeError, "can't convert %s to %s (%s#%s gives %s)", mrb.typeNameForError(obj), mrb.ClassName(klass), mrb.typeNameForError(obj), mrb.Name(meth), mrb.typeNameForError(res))
+			return mrb.Raisef(mrb.typeError, "can't convert %s into %s (%s#%s gives %s)", mrb.typeNameForError(obj), mrb.ClassName(klass), mrb.typeNameForError(obj), mrb.Name(meth), mrb.typeNameForError(res))
 		}
 		return res
 	}, ArgsArg(2, 1))
@@ -490,66 +493,7 @@ func (mrb *MrbState) initKernel() {
 		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, rrSym, m)
 	}
-	mrb.DefineModuleFunctionV(k, "load", func(mrb *MrbState, self Value) Value {
-		args := mrb.GetArgs()
-		v, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		req := v.String()
-		if IsOrbVirtualPath(req) {
-			if orb, rel, ok := mrb.orbAt(req); ok {
-				if entry, ok := orb.Lookup(rel); ok {
-					wrap := len(args) > 1 && !args[1].IsNil() && !args[1].IsFalse()
-					switch {
-					case !wrap && orb.aot[entry.Path] != nil:
-						// load runs the file every time without recording a feature.
-						scope := mrb.AotScopePush(mrb.objectClass.Value(), true)
-						_, err = orb.aot[entry.Path](mrb)
-						mrb.AotScopePop(scope)
-					case entry.Kind == orbKindMrb && !wrap:
-						_, err = mrb.loadOrbIrep(orb.EntryData(entry))
-					case entry.Kind == orbKindRuby:
-						_, err = evalLoadedSource(mrb, orb.EntryData(entry), req, wrap)
-					default:
-						return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", req)
-					}
-					if err != nil {
-						return mrb.RaiseError(err)
-					}
-					return trueValue
-				}
-			}
-		}
-		if mrb.EvalCompiler() != nil {
-			var candidates []string
-			if filepath.IsAbs(req) {
-				candidates = append(candidates, req)
-			} else {
-				if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
-					for _, p := range lp.ary().a {
-						candidates = append(candidates, filepath.Join(p.String(), req))
-					}
-				}
-				candidates = append(candidates, req)
-			}
-			for _, p := range candidates {
-				if st, serr := os.Stat(p); serr == nil && !st.IsDir() {
-					abs, _ := filepath.Abs(p)
-					src, rerr := os.ReadFile(abs)
-					if rerr != nil {
-						return mrb.RaiseError(rerr)
-					}
-					wrap := len(args) > 1 && !args[1].IsNil() && !args[1].IsFalse()
-					if _, eerr := evalLoadedSource(mrb, src, abs, wrap); eerr != nil {
-						return mrb.RaiseError(eerr)
-					}
-					return trueValue
-				}
-			}
-		}
-		return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", req)
-	}, ArgsArg(1, 1))
+	mrb.DefineModuleFunctionV(k, "load", kernelLoad, ArgsArg(1, 1))
 	mrb.DefineModuleFunctionV(k, "eval", kernelEval, ArgsArg(1, 3))
 	mrb.DefineModuleFunctionV(k, "autoload", func(mrb *MrbState, _ Value) Value {
 		name, file := mrb.GetArgs2()
@@ -725,6 +669,11 @@ func (mrb *MrbState) initKernel() {
 		}
 		return v
 	}, ArgsArg(1, 2))
+	// TOPLEVEL_BINDING: main, with no locals (the program's entry is compiled
+	// and shares none)
+	top := mrb.allocObject(mrb.bindingClass)
+	mrb.DataSetInterface(top, &bindingData{self: mrb.topSelf, tc: mrb.objectClass})
+	mrb.objectClass.Const("TOPLEVEL_BINDING", top)
 	mrb.DefineModuleFunctionV(k, "binding", func(mrb *MrbState, self Value) Value {
 		obj := mrb.allocObject(mrb.bindingClass)
 		mrb.DataSetInterface(obj, mrb.captureBinding(self))
@@ -1010,7 +959,7 @@ func kernelOrubyAryOf(mrb *MrbState, self Value) Value {
 			return mrb.AryNewFromValues(obj)
 		}
 		if res.Type() != MrbTTArray {
-			return mrb.Raisef(mrb.typeError, "can't convert %s to Array (%s#to_ary gives %s)",
+			return mrb.Raisef(mrb.typeError, "can't convert %s into Array (%s#to_ary gives %s)",
 				mrb.ClassName(mrb.ClassOf(obj)), mrb.ClassName(mrb.ClassOf(obj)), mrb.ClassName(mrb.ClassOf(res)))
 		}
 		return res
@@ -1053,7 +1002,7 @@ func kernelOrubyToAry(mrb *MrbState, self Value) Value {
 		}
 		if res.Type() != MrbTTArray {
 			cn := mrb.ClassName(mrb.ClassOf(obj))
-			return mrb.Raisef(mrb.typeError, "can't convert %s to Array (%s#to_ary gives %s)",
+			return mrb.Raisef(mrb.typeError, "can't convert %s into Array (%s#to_ary gives %s)",
 				cn, cn, mrb.ClassName(mrb.ClassOf(res)))
 		}
 		return res
@@ -1367,6 +1316,87 @@ func kernelLambda(mrb *MrbState, self Value) Value {
 	return blk
 }
 
+// kernelLoad is Kernel#load: an absolute (or ./, ../) path as given, any
+// other name searched in $LOAD_PATH first and then the working directory, as
+// MRI's rb_find_file. A candidate in a bundle (/@orb/...) runs from the
+// bundle, one on disk through the eval compiler.
+func kernelLoad(mrb *MrbState, self Value) Value {
+	args := mrb.GetArgs()
+	v, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	req := v.String()
+	wrap := len(args) > 1 && !args[1].IsNil() && !args[1].IsFalse()
+	candidates := []string{req}
+	if !filepath.IsAbs(req) && !IsOrbVirtualPath(req) && !strings.HasPrefix(req, "./") && !strings.HasPrefix(req, "../") {
+		candidates = candidates[:0]
+		if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
+			for _, p := range lp.ary().a {
+				if p.Type() == MrbTTString {
+					candidates = append(candidates, path.Join(p.String(), req))
+				}
+			}
+		}
+		candidates = append(candidates, req)
+	}
+	for _, p := range candidates {
+		if IsOrbVirtualPath(p) {
+			done, err := mrb.loadOrbFile(p, wrap)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if done {
+				return trueValue
+			}
+			continue
+		}
+		if mrb.EvalCompiler() == nil {
+			continue
+		}
+		if st, serr := os.Stat(p); serr == nil && !st.IsDir() {
+			abs, _ := filepath.Abs(p)
+			src, rerr := os.ReadFile(abs)
+			if rerr != nil {
+				return mrb.RaiseError(rerr)
+			}
+			if _, eerr := evalLoadedSource(mrb, src, abs, wrap); eerr != nil {
+				return mrb.RaiseError(eerr)
+			}
+			return trueValue
+		}
+	}
+	return mrb.Raisef(mrb.loadError, "cannot load such file -- %s", req)
+}
+
+// loadOrbFile loads a bundle path for Kernel#load: compiled, bytecode or
+// source. It reports false when the bundle has no such file.
+func (mrb *MrbState) loadOrbFile(req string, wrap bool) (bool, error) {
+	orb, rel, ok := mrb.orbAt(req)
+	if !ok {
+		return false, nil
+	}
+	entry, ok := orb.Lookup(rel)
+	if !ok {
+		return false, nil
+	}
+	var err error
+	switch {
+	case !wrap && orb.aot[entry.Path] != nil:
+		// load runs the file every time without recording a feature.
+		scope := mrb.AotScopePush(mrb.objectClass.Value(), true)
+		_, err = orb.aot[entry.Path](mrb)
+		mrb.AotScopePop(scope)
+	case entry.Kind == orbKindMrb && !wrap:
+		_, err = mrb.loadOrbIrep(orb.EntryData(entry))
+	case entry.Kind == orbKindRuby:
+		_, err = evalLoadedSource(mrb, orb.EntryData(entry), req, wrap)
+	default:
+		return false, mrb.errorf(mrb.loadError, "cannot load such file -- %s", req)
+	}
+	return true, err
+}
+
 var inspectFormatDirective = regexp.MustCompile(`%%|%[+\-# 0]*[0-9]*(?:\.[0-9]*)?(?:\[[0-9]+\])?p`)
 
 func kernelPrintf(mrb *MrbState, _ Value) Value {
@@ -1386,7 +1416,10 @@ func kernelPrintf(mrb *MrbState, _ Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	text := formatString(mrb, format.String(), args[1:])
+	text, err := formatString(mrb, format.String(), args[1:])
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
 	if output.IsNil() && !explicitOutput {
 		mrb.writeOut([]byte(text))
 	} else if _, err := mrb.Funcall(output, "write", mrb.StrNew(text)); err != nil {
@@ -1400,12 +1433,16 @@ func kernelFormat(mrb *MrbState, self Value) Value {
 	if len(args) == 0 || args[0].Type() != MrbTTString {
 		return mrb.Raise(mrb.argumentError, "too few arguments")
 	}
-	return mrb.StrNew(formatString(mrb, args[0].String(), args[1:]))
+	text, err := formatString(mrb, args[0].String(), args[1:])
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return mrb.StrNew(text)
 }
 
 var integerFormatDirective = regexp.MustCompile(`%%|%[+\-# 0-9.*\[\]]*i`)
 
-func formatString(mrb *MrbState, format string, args []Value) string {
+func formatString(mrb *MrbState, format string, args []Value) (string, error) {
 	if strings.ContainsRune(format, 'i') {
 		format = integerFormatDirective.ReplaceAllStringFunc(format, func(directive string) string {
 			if directive == "%%" {
@@ -1415,51 +1452,118 @@ func formatString(mrb *MrbState, format string, args []Value) string {
 		})
 	}
 	// fmt needs plain positional integers when a width or precision uses *.
-	inspect := false
-	if strings.ContainsRune(format, 'p') && !strings.ContainsRune(format, '*') {
+	star := strings.ContainsRune(format, '*')
+	if strings.ContainsRune(format, 'p') && !star {
 		format = inspectFormatDirective.ReplaceAllStringFunc(format, func(directive string) string {
 			if directive == "%%" {
 				return directive
 			}
 			// fmt handles %p before checking the Formatter interface.
-			inspect = true
 			return directive[:len(directive)-1] + "P"
 		})
 	}
 	vals := make([]any, 0, len(args))
+	var err error
 	for _, a := range args {
-		var value any
-		switch a.Type() {
-		case MrbTTInteger:
-			value = a.Int()
-		case MrbTTFloat:
-			value = a.Float()
-		case MrbTTString:
-			value = a.String()
-		default:
-			value, _ = mrb.ToS(a)
+		if star && a.IsInt() {
+			vals = append(vals, a.Int())
+			continue
 		}
-		if inspect {
-			value = formatArgument{mrb, a, value}
-		}
-		vals = append(vals, value)
+		vals = append(vals, formatArgument{mrb, a, &err})
 	}
-	return fmt.Sprintf(format, vals...)
+	out := fmt.Sprintf(format, vals...)
+	return out, err
 }
 
+// formatArgument is a Ruby value given to fmt for a directive: converted
+// the way Ruby's sprintf converts it for the directive's kind, as fmt would
+// otherwise print a Go type's %!s(int64=1) where Ruby has "1"
 type formatArgument struct {
-	mrb   *MrbState
-	ruby  Value
-	value any
+	mrb  *MrbState
+	ruby Value
+	err  *error // the first conversion error (fmt recovers a Format's panics)
+}
+
+func (arg formatArgument) fail(err error) {
+	if *arg.err == nil {
+		*arg.err = err
+	}
 }
 
 func (arg formatArgument) Format(state fmt.State, verb rune) {
-	value := arg.value
-	if verb == 'P' {
-		value = arg.mrb.inspectString(arg.ruby)
-		verb = 's'
+	mrb, v := arg.mrb, arg.ruby
+	var value any
+	switch verb {
+	case 'P': // %p
+		value, verb = mrb.inspectString(v), 's'
+	case 'd', 'x', 'X', 'o', 'b', 'B':
+		value = arg.integer()
+	case 'f', 'e', 'E', 'g', 'G', 'a', 'A':
+		switch {
+		case v.Type() == MrbTTFloat:
+			value = v.Float()
+		case v.IsInt():
+			value = float64(v.Int())
+		default:
+			f, err := mrb.Funcall(mrb.topSelf, "Float", v)
+			if err != nil {
+				arg.fail(err)
+				return
+			}
+			value = f.Float()
+		}
+	case 'c':
+		if v.Type() == MrbTTString {
+			value, verb = string([]rune(v.String() + "\x00")[:1]), 's'
+		} else {
+			i, ok := arg.integer().(int64)
+			if !ok {
+				arg.fail(mrb.errorf(mrb.rangeError, "%s out of char range", mrb.inspectString(v)))
+				return
+			}
+			value = rune(i)
+		}
+	default: // s, and what fmt reports as a bad verb
+		if v.Type() == MrbTTString {
+			value = v.String()
+		} else {
+			str, err := mrb.ToS(v)
+			if err != nil {
+				arg.fail(err)
+				return
+			}
+			value = str
+		}
 	}
 	fmt.Fprintf(state, fmt.FormatString(state, verb), value)
+}
+
+// integer is the argument of an integer directive: an Integer, a Float
+// truncated, anything else through Kernel#Integer.
+func (arg formatArgument) integer() any {
+	mrb, v := arg.mrb, arg.ruby
+	switch {
+	case v.IsInt():
+		return v.Int()
+	case v.Type() == MrbTTBigInt:
+		return toBig(v)
+	case v.Type() == MrbTTFloat:
+		f := v.Float()
+		if f >= -9.2e18 && f <= 9.2e18 {
+			return int64(f)
+		}
+		b, _ := big.NewFloat(f).Int(nil)
+		return b
+	}
+	iv, err := mrb.Funcall(mrb.topSelf, "Integer", v)
+	if err != nil {
+		arg.fail(err)
+		return int64(0)
+	}
+	if iv.Type() == MrbTTBigInt {
+		return toBig(iv)
+	}
+	return iv.Int()
 }
 
 func kernelEval(mrb *MrbState, self Value) Value {

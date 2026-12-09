@@ -188,6 +188,9 @@ type MrbState struct {
 	relitVals        []Value
 	ibisHooksRan     bool
 	initializingCore bool
+	// methodAddedHooks: some method_added / singleton_method_added hook was
+	// defined in Ruby, so definitions look for it (methodAdded)
+	methodAddedHooks bool
 }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }

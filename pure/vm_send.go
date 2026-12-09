@@ -355,7 +355,7 @@ func (mrb *MrbState) prepareMissing(ci *CallInfo, recv Value, mid MrbSym, isSupe
 		if isSuper {
 			return Method{}, nil, mrb.errorf(mrb.noMethodError, "super: no superclass method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv))
 		}
-		return Method{}, nil, mrb.noMethodErr(recv, mid)
+		return Method{}, nil, mrb.noMethodErrArgs(recv, mid, mrb.frameArgs(ci))
 	}
 	c := mrb.c
 	regs := c.stack[ci.base:]

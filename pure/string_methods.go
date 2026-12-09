@@ -14,6 +14,9 @@ import (
 
 func (mrb *MrbState) initString() {
 	sc := mrb.stringClass
+	mrb.DefineClassMethodV(sc, "try_convert", func(mrb *MrbState, _ Value) Value {
+		return mrb.tryConvert(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "initialize", func(mrb *MrbState, self Value) Value {
 		if a := mrb.GetArgs(); len(a) > 0 {
 			arg := a[0]
@@ -41,8 +44,9 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "to_sym", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
 	mrb.DefineMethodV(sc, "intern", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
 	mrb.DefineMethodV(sc, "length", strLength, ArgsNone())
-	mrb.DefineMethodV(sc, "ljust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, false) }, ArgsArg(1, 1))
-	mrb.DefineMethodV(sc, "rjust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, true) }, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "ljust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, 'l') }, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "rjust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, 'r') }, ArgsArg(1, 1))
+	mrb.DefineMethodV(sc, "center", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, 'c') }, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "delete", strDelete, ArgsRest())
 	mrb.DefineMethodV(sc, "delete!", strDeleteBang, ArgsRest())
 	mrb.DefineMethodV(sc, "squeeze", strSqueeze, ArgsAny())
@@ -1391,15 +1395,23 @@ func strToF(s string) float64 {
 
 // strJust is String#ljust/#rjust: pad to width characters with padstr
 // (" " by default) on the right (ljust) or left (rjust).
-func strJust(mrb *MrbState, self Value, right bool) Value {
+// strJust is String#ljust (mode 'l'), #rjust ('r') and #center ('c'): the
+// fill is the pad repeated from its start on each side, a center's odd
+// character on the right
+func strJust(mrb *MrbState, self Value, mode byte) Value {
 	a := mrb.GetArgs()
-	width := int(a[0].Int())
+	wv, err := mrb.convertType(a[0], MrbTTInteger, "Integer", "to_int")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	width := int(wv.Int())
 	pad := []byte(" ")
 	if len(a) > 1 {
-		if a[1].Type() != MrbTTString {
-			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(a[1]))
+		pv, err := mrb.convertType(a[1], MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
-		pad = a[1].str().b
+		pad = pv.str().b
 		if len(pad) == 0 {
 			return mrb.Raise(mrb.argumentError, "zero width padding")
 		}
@@ -1410,14 +1422,20 @@ func strJust(mrb *MrbState, self Value, right bool) Value {
 		return mrb.StrNewBytes(b)
 	}
 	padRunes := []rune(string(pad))
-	fill := make([]rune, n)
-	for i := range fill {
-		fill[i] = padRunes[i%len(padRunes)]
+	fill := func(n int) string {
+		f := make([]rune, n)
+		for i := range f {
+			f[i] = padRunes[i%len(padRunes)]
+		}
+		return string(f)
 	}
-	if right {
-		return mrb.StrNew(string(fill) + string(b))
+	switch mode {
+	case 'r':
+		return mrb.StrNew(fill(n) + string(b))
+	case 'c':
+		return mrb.StrNew(fill(n/2) + string(b) + fill(n-n/2))
 	}
-	return mrb.StrNew(string(b) + string(fill))
+	return mrb.StrNew(string(b) + fill(n))
 }
 
 // TryBuiltinStringForceEncoding applies a cached encoding argument only when

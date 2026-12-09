@@ -104,9 +104,9 @@ func handlePGConn(conn net.Conn) {
 			}})
 			be.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})
 		case strings.Contains(lower, "echo"):
-			p0 := []byte("")
+			var p0 []byte // a NULL $1 comes back NULL, "" as ""
 			p1 := []byte("")
-			if len(params) > 0 && params[0] != nil {
+			if len(params) > 0 {
 				p0 = params[0]
 			}
 			if len(params) > 1 && params[1] != nil {
@@ -215,6 +215,10 @@ func TestPGWireProtocolAndAPI(t *testing.T) {
 			res3 = conn.exec_params("SELECT echo($1, $2)", ["hello", 77])
 			raise "exec_params a" unless res3[0]["a"] == "hello"
 			raise "exec_params b" unless res3[0]["b"] == 77
+			res3 = conn.exec_params("SELECT echo($1, $2)", ["", 1])
+			raise "exec_params empty string" unless res3[0]["a"] == "" && !res3.getisnull(0, 0)
+			res3 = conn.exec_params("SELECT echo($1, $2)", [nil, 1])
+			raise "exec_params nil" unless res3[0]["a"].nil? && res3.getisnull(0, 0)
 
 			# Prepared statement: prepare + exec_prepared
 			conn.prepare("stmt_echo", "SELECT echo($1, $2)")

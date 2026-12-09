@@ -37,6 +37,52 @@ func (mrb *MrbState) enumSvalue(ea []Value) Value {
 	return mrb.aryValue(append([]Value(nil), ea...))
 }
 
+// enumKeeper keeps what a fast path holds between the steps of a walk
+// reachable: an #each of a class other than the builtin ones may drop what
+// it yielded from the GC arena (a Go #each restoring it per element, a Ruby
+// one at its next instruction), and a Go slice or variable is no GC root.
+// The values go to the context's enumRoots, which the method running the
+// fast path truncates when it returns.
+type enumKeeper struct{ c *Context }
+
+func (mrb *MrbState) enumKeeper() enumKeeper { return enumKeeper{mrb.c} }
+
+// enumRootsMark returns the height of the context's enumRoots, for a Go
+// method using enumKeepers to release them with when it is done.
+func (mrb *MrbState) enumRootsMark() enumRootsMark {
+	return enumRootsMark{mrb.c, len(mrb.c.enumRoots)}
+}
+
+type enumRootsMark struct {
+	c *Context
+	n int
+}
+
+func (m enumRootsMark) release() {
+	clear(m.c.enumRoots[m.n:])
+	m.c.enumRoots = m.c.enumRoots[:m.n]
+}
+
+// keep roots v and returns it.
+func (k enumKeeper) keep(v Value) Value {
+	if v != 0 && v&7 == 0 {
+		k.c.enumRoots = append(k.c.enumRoots, v)
+	}
+	return v
+}
+
+// slot reserves a root for what one variable holds and replaces (inject's
+// memo): set stores v there and returns it.
+func (k enumKeeper) slot() int {
+	k.c.enumRoots = append(k.c.enumRoots, nilValue)
+	return len(k.c.enumRoots) - 1
+}
+
+func (k enumKeeper) set(i int, v Value) Value {
+	k.c.enumRoots[i] = v
+	return v
+}
+
 // enumSvalueTruthy is enumSvalue(ea).Truthy() without the Array.
 func enumSvalueTruthy(ea []Value) bool {
 	switch len(ea) {
@@ -279,9 +325,10 @@ func (mrb *MrbState) initEnumFast() {
 			return nilValue, false
 		}
 		var out []Value
+		k := mrb.enumKeeper()
 		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 			v, err := mrb.Yield(blk, ea...)
-			out = append(out, v)
+			out = append(out, k.keep(v))
 			return true, err
 		})
 		if err != nil {
@@ -295,10 +342,11 @@ func (mrb *MrbState) initEnumFast() {
 				return nilValue, false
 			}
 			out := []Value{}
+			k := mrb.enumKeeper()
 			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 				v, err := mrb.Yield(blk, ea...)
 				if err == nil && v.Truthy() == keep {
-					out = append(out, mrb.enumSvalue(ea))
+					out = append(out, k.keep(mrb.enumSvalue(ea)))
 				}
 				return true, err
 			})
@@ -316,7 +364,7 @@ func (mrb *MrbState) initEnumFast() {
 		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 			v, err := mrb.Yield(blk, ea...)
 			if err == nil && v.Truthy() {
-				found = mrb.enumSvalue(ea)
+				found = mrb.enumKeeper().keep(mrb.enumSvalue(ea))
 				return false, nil
 			}
 			return true, err
@@ -373,11 +421,13 @@ func (mrb *MrbState) initEnumFast() {
 		if !first {
 			result = args[0]
 		}
+		k := mrb.enumKeeper()
+		memo := k.slot()
 		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 			val := mrb.enumSvalue(ea)
 			if first {
 				first = false
-				result = val
+				result = k.set(memo, val)
 				return true, nil
 			}
 			var err error
@@ -389,6 +439,7 @@ func (mrb *MrbState) initEnumFast() {
 			default:
 				result, err = mrb.Yield(blk, result, val)
 			}
+			k.set(memo, result)
 			return true, err
 		})
 		if err != nil {
@@ -404,6 +455,8 @@ func (mrb *MrbState) initEnumFast() {
 		if len(args) == 1 {
 			result = args[0]
 		}
+		k := mrb.enumKeeper()
+		memo := k.slot()
 		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 			var x Value
 			if isBlk(blk) {
@@ -416,6 +469,7 @@ func (mrb *MrbState) initEnumFast() {
 			}
 			var err error
 			result, err = mrb.enumAdd(result, x)
+			k.set(memo, result)
 			return true, err
 		})
 		if err != nil {
@@ -432,11 +486,13 @@ func (mrb *MrbState) initEnumFast() {
 			c := mrb.newEnumCmp()
 			first := true
 			result := nilValue
+			k := mrb.enumKeeper()
+			best := k.slot()
 			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 				val := mrb.enumSvalue(ea)
 				if first {
 					first = false
-					result = val
+					result = k.set(best, val)
 					return true, nil
 				}
 				r, err := c.cmp(val, result)
@@ -448,7 +504,7 @@ func (mrb *MrbState) initEnumFast() {
 				}
 				better, err := mrb.enumSign(r, op)
 				if better {
-					result = val
+					result = k.set(best, val)
 				}
 				return true, err
 			})
@@ -465,11 +521,13 @@ func (mrb *MrbState) initEnumFast() {
 		c := mrb.newEnumCmp()
 		first := true
 		lo, hi := nilValue, nilValue
+		k := mrb.enumKeeper()
+		loSlot, hiSlot := k.slot(), k.slot()
 		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 			val := mrb.enumSvalue(ea)
 			if first {
 				first = false
-				lo, hi = val, val
+				lo, hi = k.set(loSlot, val), k.set(hiSlot, val)
 				return true, nil
 			}
 			r, err := c.cmp(val, hi)
@@ -482,7 +540,7 @@ func (mrb *MrbState) initEnumFast() {
 			if gt, err := mrb.enumSign(r, OpGT); err != nil {
 				return false, err
 			} else if gt {
-				hi = val
+				hi = k.set(hiSlot, val)
 			}
 			if r, err = c.cmp(val, lo); err != nil {
 				return false, err
@@ -492,7 +550,7 @@ func (mrb *MrbState) initEnumFast() {
 			}
 			lt, err := mrb.enumSign(r, OpLT)
 			if lt {
-				lo = val
+				lo = k.set(loSlot, val)
 			}
 			return true, err
 		})
@@ -510,6 +568,8 @@ func (mrb *MrbState) initEnumFast() {
 			c := mrb.newEnumCmp()
 			first := true
 			best, bestKey := nilValue, nilValue
+			k := mrb.enumKeeper()
+			bestSlot, keySlot := k.slot(), k.slot()
 			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 				key, err := mrb.Yield(blk, ea...)
 				if err != nil {
@@ -517,7 +577,7 @@ func (mrb *MrbState) initEnumFast() {
 				}
 				if first {
 					first = false
-					best, bestKey = mrb.enumSvalue(ea), key
+					best, bestKey = k.set(bestSlot, mrb.enumSvalue(ea)), k.set(keySlot, key)
 					return true, nil
 				}
 				r, err := c.cmp(key, bestKey)
@@ -529,7 +589,7 @@ func (mrb *MrbState) initEnumFast() {
 				}
 				better, err := mrb.enumSign(r, op)
 				if better {
-					best, bestKey = mrb.enumSvalue(ea), key
+					best, bestKey = k.set(bestSlot, mrb.enumSvalue(ea)), k.set(keySlot, key)
 				}
 				return true, err
 			})
@@ -544,15 +604,16 @@ func (mrb *MrbState) initEnumFast() {
 			return nilValue, false
 		}
 		yes, no := []Value{}, []Value{}
+		k := mrb.enumKeeper()
 		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 			v, err := mrb.Yield(blk, ea...)
 			if err != nil {
 				return false, err
 			}
 			if v.Truthy() {
-				yes = append(yes, mrb.enumSvalue(ea))
+				yes = append(yes, k.keep(mrb.enumSvalue(ea)))
 			} else {
-				no = append(no, mrb.enumSvalue(ea))
+				no = append(no, k.keep(mrb.enumSvalue(ea)))
 			}
 			return true, nil
 		})
@@ -600,11 +661,12 @@ func (mrb *MrbState) initEnumFast() {
 				return mrb.Raise(mrb.argumentError, "invalid slice size"), true
 			}
 			var buf []Value
+			k := mrb.enumKeeper()
 			err = mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 				if cons && int64(len(buf)) == n {
 					buf = buf[1:]
 				}
-				buf = append(buf, mrb.enumSvalue(ea))
+				buf = append(buf, k.keep(mrb.enumSvalue(ea)))
 				if int64(len(buf)) != n {
 					return true, nil
 				}
@@ -645,8 +707,9 @@ func (mrb *MrbState) initEnumFast() {
 			return nilValue, false
 		}
 		out := []Value{}
+		k := mrb.enumKeeper()
 		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
-			out = append(out, mrb.enumSvalue(ea))
+			out = append(out, k.keep(mrb.enumSvalue(ea)))
 			return true, nil
 		})
 		if err != nil {
@@ -818,7 +881,10 @@ func (mrb *MrbState) initEnumFast() {
 		mrb.DefineMethodV(s.c, mrb.Name(s.mid), func(mrb *MrbState, self Value) Value {
 			args := mrb.GetArgs()
 			blk := mrb.iterBlock()
-			if v, ok := s.fn(mrb, self, args, blk); ok {
+			roots := mrb.enumRootsMark()
+			v, ok := s.fn(mrb, self, args, blk)
+			roots.release()
+			if ok {
 				return v
 			}
 			var bp *RProc

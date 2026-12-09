@@ -241,6 +241,26 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 	return r, nil
 }
 
+// tryConvert is Array.try_convert / String.try_convert / Hash.try_convert
+// (rb_check_convert_type): v itself, v.method's result, or nil when v does
+// not respond to method or it returns nil.
+func (mrb *MrbState) tryConvert(v Value, tt Type, tname, method string) Value {
+	if v.Type() == tt {
+		return v
+	}
+	if !mrb.RespondTo(v, mrb.Intern(method)) {
+		return nilValue
+	}
+	r, err := mrb.Funcall(v, method)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if r.IsNil() || r.Type() == tt {
+		return r
+	}
+	return mrb.Raisef(mrb.typeError, "can't convert %s into %s (%s#%s gives %s)", mrb.typeNameForError(v), tname, mrb.typeNameForError(v), method, mrb.typeNameForError(r))
+}
+
 func (mrb *MrbState) typeNameForError(v Value) string {
 	switch {
 	case v.IsNil():

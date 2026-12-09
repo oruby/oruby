@@ -340,6 +340,7 @@ func (mrb *MrbState) FullGC() {
 			top = len(c.stack)
 		}
 		markVals(c.stack[:top])
+		markVals(c.enumRoots)
 		for _, pe := range c.freePE {
 			markBasic(&pe.p.RBasic)
 			markBasic(&pe.e.RBasic)

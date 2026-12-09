@@ -1,10 +1,18 @@
 #!/bin/sh
 # Builds ducien-ibis:alpine, Ducien on the pure runtime in a minimal Alpine
 # image, and runs it on :3000 against the host's PostgreSQL
-# (ducien_production* via host.docker.internal).
+# (ducien_production* via host.docker.internal, or the DATABASE_URL,
+# CACHE_DATABASE_URL, QUEUE_DATABASE_URL and CABLE_DATABASE_URL given).
+# The container runs db:prepare before it serves: it creates the databases
+# or runs pending migrations. RAILS_MASTER_KEY, when set, is passed on
+# (the image has no master.key), e.g. from 1Password:
+#
+#   op run --account QSJVSSNBT5FAXNSH4RYZ3QLQGU --env-file=.env.op -- bench/ducien/docker/build.sh
+#   # .env.op: RAILS_MASTER_KEY=op://Tal/RAILS_MASTER_KEY/password
 #
 #   bench/ducien/docker/build.sh            # build + run
 #   NO_RUN=1 bench/ducien/docker/build.sh   # build only
+#   docker run --rm ... ducien-ibis:alpine db:migrate:status   # a command
 #
 # DUCIEN (default ../ducien) is only read: the app is copied into WORK
 # (default tmp/ducien-docker), where the Docker-only files are added.
@@ -38,7 +46,11 @@ rm -rf "$WORK/project"
   PATH="$HOME/.local/share/mise/installs/ruby/4.0.10/bin:$PATH"
   GEM_HOME=$(ruby -e 'print Gem.dir')
   export PATH GEM_HOME ORUBY_SRC
-  "$WORK/orubyc" build --target=ibis --config=ibis-docker.yml --go-ext="$GOEXT" -o "$WORK/project"
+  # Seeds, migrations and tasks run once (`ducien db:prepare`): bytecode in
+  # the bundle, not compiled to Go
+  vm=$(find db/seeds db/migrate db/*_migrate db/seeds.rb lib/tasks -name '*.rb' 2>/dev/null | sed 's/^/--aot-vm=/')
+  # shellcheck disable=SC2086
+  "$WORK/orubyc" build --target=ibis --config=ibis-docker.yml --go-ext="$GOEXT" $vm -o "$WORK/project"
 ) > "$WORK/generate.log" 2>&1 || { tail -20 "$WORK/generate.log"; exit 1; }
 
 echo "== linux/arm64 binary (CGO_ENABLED=0)"
@@ -68,14 +80,15 @@ cp -R "$WORK/app/public/vite/.vite" "$WORK/ctx-run/app/public/vite/"
   JSON.parse(File.read(".vite/manifest.json")).each_value do |v|
     puts v["file"], *v["css"], *v["assets"]
   end' | sort -u | rsync -a --files-from=- . "$WORK/ctx-run/app/public/vite/")
-cp "$HERE/Dockerfile" "$WORK/ctx-run/Dockerfile"
+cp "$HERE/Dockerfile" "$HERE/docker-entrypoint.sh" "$WORK/ctx-run/"
 docker build -t "$IMAGE" "$WORK/ctx-run"
 
 [ -n "${NO_RUN:-}" ] && exit 0
 [ -s "$WORK/secret_key_base" ] || openssl rand -hex 64 > "$WORK/secret_key_base"
 docker rm -f ducien-ibis >/dev/null 2>&1 || true
 # SECRET_KEY_BASE_DUMMY does not work here (Rails writes tmp/local_secret.txt
-# under the bundle's virtual root). Add -e RAILS_MASTER_KEY=... for credentials.
+# under the bundle's virtual root). The -e NAME forms pass a variable only when it is set.
 docker run -d --name ducien-ibis -p 3000:3000 \
-  -e SECRET_KEY_BASE="$(cat "$WORK/secret_key_base")" -e DB_USER="${DB_USER:-$USER}" "$IMAGE"
+  -e SECRET_KEY_BASE="$(cat "$WORK/secret_key_base")" -e DB_USER="${DB_USER:-$USER}" \
+  -e RAILS_MASTER_KEY -e DATABASE_URL -e CACHE_DATABASE_URL -e QUEUE_DATABASE_URL -e CABLE_DATABASE_URL "$IMAGE"
 echo "http://localhost:3000"

@@ -1,9 +1,10 @@
 # Runtime image: the static pure Ducien binary, oruby-evalc for string eval, and the
-# app files it reads from disk (public/). Built by build.sh.
+# app files it reads from disk (public/). Built by build.sh. It prepares the
+# databases and serves; with arguments it runs a command (docker-entrypoint.sh).
 FROM alpine:3.22
 RUN apk add --no-cache tzdata ca-certificates && adduser -S -u 1000 rails
 COPY --chown=1000 app/ /rails/
-COPY ducien oruby-evalc /usr/local/bin/
+COPY ducien oruby-evalc docker-entrypoint.sh /usr/local/bin/
 RUN mkdir -p /rails/tmp /rails/log /rails/storage && chown -R 1000 /rails/tmp /rails/log /rails/storage
 WORKDIR /rails
 USER 1000
@@ -14,4 +15,4 @@ ENV RAILS_ENV=production RAILS_WITHOUT_SSL=1 RAILS_LOG_LEVEL=warn RAILS_LOG_TO_S
     ORUBY_EVAL_COMPILER=/usr/local/bin/oruby-evalc GOGC=50 HOST=0.0.0.0 PORT=3000 \
     EXTRA_HOSTS=localhost,127.0.0.1 ASSUME_SSL=0 DB_HOST=host.docker.internal
 EXPOSE 3000
-ENTRYPOINT ["/usr/local/bin/ducien"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

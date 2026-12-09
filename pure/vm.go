@@ -1213,6 +1213,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				mid := fs.irep.Syms[b]
 				mrb.defineMethodVM(target, mid, p, fs.ci)
 				fs.regs[ra] = SymbolValue(mid)
+				if mrb.methodAddedHooks {
+					fs.ci.pc = pc + 1
+					if err := mrb.methodAdded(target, mid); err != nil {
+						mrb.exc = mrb.errExc(err)
+						goto raise
+					}
+				}
 			case OpTDEF:
 				b, cc, ra := in.b, in.c, int(in.a)
 				target := mrb.crefClass(fs.ci)
@@ -1220,6 +1227,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				p := mrb.makeProc(fs.ci, fs.irep.Reps[cc], opLMethod, false)
 				mrb.defineMethodVM(target, mid, p, fs.ci)
 				fs.regs[ra] = SymbolValue(mid)
+				if mrb.methodAddedHooks {
+					fs.ci.pc = pc + 1
+					if err := mrb.methodAdded(target, mid); err != nil {
+						mrb.exc = mrb.errExc(err)
+						goto raise
+					}
+				}
 			case OpSDEF:
 				b, cc, ra := in.b, in.c, int(in.a)
 				fs.ci.pc = pc + 1
@@ -1236,10 +1250,19 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				p := mrb.makeProc(fs.ci, fs.irep.Reps[cc], opLMethod, false)
 				mrb.DefineMethodRaw(sc, mid, Method{Proc: p})
 				fs.regs[ra] = SymbolValue(mid)
+				if err := mrb.methodAdded(sc, mid); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
 			case OpALIAS:
 				a, b := in.a, in.b
 				fs.ci.pc = pc + 1
-				if err := mrb.AliasMethod(mrb.crefClass(fs.ci), fs.irep.Syms[a], fs.irep.Syms[b]); err != nil {
+				cref := mrb.crefClass(fs.ci)
+				if err := mrb.AliasMethod(cref, fs.irep.Syms[a], fs.irep.Syms[b]); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				if err := mrb.methodAdded(cref, fs.irep.Syms[a]); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}

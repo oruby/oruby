@@ -63,6 +63,9 @@ type Context struct {
 	freeAotEnv [64][]*AotEnv
 	freeAotBlk []*aotBlockProc
 	aotFrames  []aotSourceFrame
+	// values Go code keeps between the steps of an #each it walks
+	// (enum_fast.go): roots that an #each's own arena restore does not drop
+	enumRoots  []Value
 	ci         int // index of the current frame
 	prev       *Context
 	status     FiberState

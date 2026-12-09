@@ -28,15 +28,55 @@ func (mrb *MrbState) initModuleAndClass() {
 		return BoolValue(mrb.IsKindOf(mrb.GetArgsFirst(), self.class()))
 	}, Aspec: ArgsReq(1), special: methodModEqq})
 	mrb.DefineMethodRaw(mc, mrb.sym.eq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
-	mrb.DefineMethodV(mc, "<", func(mrb *MrbState, self Value) Value {
-		o := mrb.GetArgsFirst().Class()
-		if self.class() == o {
-			return falseValue
+	// Module#<, <=, >, >=, <=>: ancestry order; nil for unrelated modules
+	// (rb_class_inherited_p, rb_mod_cmp)
+	modArg := func(mrb *MrbState) (*RClass, bool) {
+		o := mrb.GetArgsFirst()
+		switch o.Type() {
+		case MrbTTClass, MrbTTModule, MrbTTSClass:
+			return o.Class(), true
 		}
-		return BoolValue(mrb.includes(self.class(), o))
-	}, ArgsReq(1))
-	mrb.DefineMethodV(mc, "<=", func(mrb *MrbState, self Value) Value {
-		return BoolValue(mrb.includes(self.class(), mrb.GetArgsFirst().Class()))
+		return nil, false
+	}
+	modCompare := func(name string, strict, reverse bool) {
+		mrb.DefineMethodV(mc, name, func(mrb *MrbState, self Value) Value {
+			o, ok := modArg(mrb)
+			if !ok {
+				return mrb.Raise(mrb.typeError, "compared with non class/module")
+			}
+			a, b := self.class(), o
+			if reverse {
+				a, b = b, a
+			}
+			if a == b {
+				return BoolValue(!strict)
+			}
+			if mrb.includes(a, b) {
+				return trueValue
+			}
+			if mrb.includes(b, a) {
+				return falseValue
+			}
+			return nilValue
+		}, ArgsReq(1))
+	}
+	modCompare("<", true, false)
+	modCompare("<=", false, false)
+	modCompare(">", true, true)
+	modCompare(">=", false, true)
+	mrb.DefineMethodV(mc, "<=>", func(mrb *MrbState, self Value) Value {
+		o, ok := modArg(mrb)
+		switch {
+		case !ok:
+			return nilValue
+		case self.class() == o:
+			return IntValue(0)
+		case mrb.includes(self.class(), o):
+			return IntValue(-1)
+		case mrb.includes(o, self.class()):
+			return IntValue(1)
+		}
+		return nilValue
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "include", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
@@ -112,7 +152,9 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "attr_reader", modAttrReader, ArgsAny())
 	mrb.DefineMethodV(mc, "attr_writer", modAttrWriter, ArgsAny())
 	mrb.DefineMethodV(mc, "attr_accessor", func(mrb *MrbState, self Value) Value {
-		modAttrReader(mrb, self)
+		if v := modAttrReader(mrb, self); mrb.HasExc() {
+			return v
+		}
 		return modAttrWriter(mrb, self)
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "attr", modAttrReader, ArgsAny())
@@ -181,6 +223,16 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodRaw(mc, mrb.Intern("const_added"), Method{
 		Func: func(mrb *MrbState, self Value) Value { return nilValue }, Aspec: ArgsReq(1),
 		Vis: VisPrivate, special: methodConstAddedNop})
+	// Module#method_added & co. and BasicObject#singleton_method_added & co.:
+	// private no-ops for a hook in Ruby to override and call with super
+	// (methodAdded runs only those)
+	hookNop := func(mrb *MrbState, self Value) Value { return nilValue }
+	for _, name := range []string{"method_added", "method_removed", "method_undefined"} {
+		mrb.DefineMethodRaw(mc, mrb.Intern(name), Method{Func: hookNop, Aspec: ArgsReq(1), Vis: VisPrivate})
+	}
+	for _, name := range []string{"singleton_method_added", "singleton_method_removed", "singleton_method_undefined"} {
+		mrb.DefineMethodRaw(mrb.basicObjectClass, mrb.Intern(name), Method{Func: hookNop, Aspec: ArgsReq(1), Vis: VisPrivate})
+	}
 	mrb.DefineMethodV(mc, "const_source_location", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		inherit := len(args) < 2 || args[1].Truthy()
@@ -387,6 +439,9 @@ func (mrb *MrbState) initModuleAndClass() {
 		if err := mrb.AliasMethod(self.class(), mrb.symArg(a[0]), mrb.symArg(a[1])); err != nil {
 			return mrb.RaiseError(err)
 		}
+		if err := mrb.methodAdded(self.class(), mrb.symArg(a[0])); err != nil {
+			return mrb.RaiseError(err)
+		}
 		return a[0]
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "private", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPrivate) }, ArgsAny())
@@ -572,6 +627,9 @@ func modAttrReader(mrb *MrbState, self Value) Value {
 			Aspec:   ArgsNone(),
 			special: methodAttrReader, attr: iv,
 		})
+		if err := mrb.methodAdded(c, mrb.Intern(name)); err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
 	return nilValue
 }
@@ -592,6 +650,9 @@ func modAttrWriter(mrb *MrbState, self Value) Value {
 			Aspec:   ArgsReq(1),
 			special: methodAttrWriter, attr: iv,
 		})
+		if err := mrb.methodAdded(c, mrb.Intern(name+"=")); err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
 	return nilValue
 }
@@ -610,17 +671,24 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 			switch d := mrb.DataGetInterface(body).(type) {
 			case *unboundMethodData:
 				mrb.DefineMethodRaw(self.class(), mid, d.m)
-				return SymbolValue(mid)
 			case *boundMethodData:
 				mrb.DefineMethodRaw(self.class(), mid, d.m)
-				return SymbolValue(mid)
+			default:
+				return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 			}
+			if err := mrb.methodAdded(self.class(), mid); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return SymbolValue(mid)
 		}
 		return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 	}
 	p := *body.proc()
 	p.flags |= procStrict | procMethodBody
 	mrb.DefineMethodRaw(self.class(), mid, Method{Proc: &p})
+	if err := mrb.methodAdded(self.class(), mid); err != nil {
+		return mrb.RaiseError(err)
+	}
 	return SymbolValue(mid)
 }
 

@@ -1,6 +1,6 @@
 entrypoint: ibis_docker.rb
 embed_public: false
-include: [app, config, db, lib, Gemfile, Gemfile.lock, config.ru, ibis_docker.rb]
+include: [app, config, db, lib, Gemfile, Gemfile.lock, config.ru, Rakefile, ibis_docker.rb]
 gems:
   groups: [default, production]
 extensions:
