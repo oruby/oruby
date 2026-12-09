@@ -264,6 +264,37 @@ true
 [[Interrupt, SignalException, Exception], "f", Binding]
 [true, true, false]
 `},
+		{"kernel_lambda", "Kernel#lambda makes a lambda: return, arity (AMS lookup chain)",
+			`module LC
+  L = lambda do |a, b, c|
+    return if a == 1
+    "x#{a}"
+  end
+  D = [L, L].freeze
+end
+def m; l = lambda { return 1 }; l.call; 2; end
+def each_ret; [1, 2].each { |x| l = lambda { |y| return y * 10 }; return l.call(x) }; end
+pr = proc { |a, b| [a, b] }
+l = lambda { |a, b| [a, b] }
+p LC::L.call(1, 2, 3), LC::L.call(2, 2, 3)
+p Array[*LC::D].flat_map { |f| f.call(1, 2, 3) }.compact
+p m, each_ret
+p [pr.lambda?, l.lambda?, lambda(&l).equal?(l), ->{}.lambda?, proc {}.lambda?]
+p pr.call(1), pr.call([3, 4])
+begin; l.call(1); rescue ArgumentError => e; p e.message; end
+x = 0; inc = lambda { x += 1 }; inc.call; inc.(); p x
+`,
+			`nil
+"x2"
+[]
+2
+10
+[false, true, true, true, false]
+[1, nil]
+[3, 4]
+"wrong number of arguments (given 1, expected 2)"
+2
+`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

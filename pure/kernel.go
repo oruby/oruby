@@ -44,7 +44,7 @@ func (mrb *MrbState) initKernel() {
 	}
 	mrb.DefineModuleFunctionV(k, "loop", kernelLoop, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "lambda", kernelLambda, ArgsNone())
-	mrb.DefineModuleFunctionV(k, "proc", kernelLambda, ArgsNone())
+	mrb.DefineModuleFunctionV(k, "proc", kernelProc, ArgsNone())
 	for _, fnName := range []string{"lambda", "proc"} {
 		sym := mrb.Intern(fnName)
 		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
@@ -1304,7 +1304,25 @@ func kernelLoop(mrb *MrbState, self Value) Value {
 	}
 }
 
+// kernelLambda is Kernel#lambda (proc_lambda): a block that is not a lambda
+// yet comes back as a lambda copy of it, so return and arity behave as in a
+// -> literal.
 func kernelLambda(mrb *MrbState, self Value) Value {
+	blk := kernelProc(mrb, self)
+	if blk.Type() != MrbTTProc || blk.proc().strict() {
+		return blk
+	}
+	escapeValue(blk) // the copy shares its env
+	src := blk.proc()
+	p := mrb.procAlloc(src.irep)
+	p.fn, p.upper, p.env, p.tc, p.aot, p.r2kw = src.fn, src.upper, src.env, src.tc, src.aot, src.r2kw
+	p.refinements = src.refinements
+	p.flags = src.flags&^(procLazy|procOrphan) | procStrict
+	return p.Value()
+}
+
+// kernelProc is Kernel#proc: the block itself.
+func kernelProc(mrb *MrbState, self Value) Value {
 	blk := mrb.GetArgsBlock()
 	if blk.Type() != MrbTTProc {
 		blk = callerBlock(mrb)
