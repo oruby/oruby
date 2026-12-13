@@ -180,3 +180,62 @@ func TestMatchDataMethodsPure(t *testing.T) {
 		t.Fatalf("eql? self = %v, %v", eql, err)
 	}
 }
+
+// A match in code eval'd in a Binding sets the binding's frame's $~, as in
+// MRI, whether or not that frame has locals (evalInBinding compiles the eval
+// with the binding's scopes either way). MRI 4.1's output.
+func TestLastMatchBindingEvalPure(t *testing.T) {
+	orubyc, _ := filepath.Abs("../../bin/orubyc")
+	if _, err := os.Stat(orubyc); err != nil {
+		t.Skip("bin/orubyc not built (run make bin)")
+	}
+	c := pure.NewSubprocessEvalCompiler(orubyc)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("regexp"); err != nil {
+		t.Fatalf("require regexp: %v", err)
+	}
+	v, err := mrb.EvalString(`
+def nolocals
+  binding.eval('"ab" =~ /b/')
+  $~ && $~[0]
+end
+def withlocals
+  x = 1
+  binding.eval('"ab" =~ /a/')
+  $~ && $~[0]
+end
+def viablk
+  b = nil
+  [1].each { b = binding }
+  b.eval('"cd" =~ /d/')
+  $~ && $~[0]
+end
+def kernel_eval
+  eval('"ef" =~ /f/', binding)
+  $~ && $~[0]
+end
+def plain_eval
+  eval('"ij" =~ /j/')
+  $~ && $~[0]
+end
+def plain_eval_locals
+  y = 2
+  eval('"kl" =~ /l/')
+  $~ && $~[0]
+end
+def reads
+  "mn" =~ /n/
+  [eval('$~[0]'), binding.eval('$~[0]')]
+end
+[nolocals, withlocals, viablk, kernel_eval, plain_eval, plain_eval_locals, reads].inspect
+`, "bm.rb", 1, mrb.TopSelf(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := mrb.String(v), `["b", "a", "d", "f", "j", "l", ["n", "n"]]`; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}

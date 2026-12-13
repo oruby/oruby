@@ -15,6 +15,26 @@ if ARGV.first == "test"
   # test paths name the bundled tests, not the working directory's
   ARGV[1..] = ARGV[1..].map { |a| a.start_with?("test/") || a == "test" ? File.join(__dir__, a) : a }
   require_relative "json_reporter"
+
+  # System tests attach fixture files (attach_file Rails.root.join(...)):
+  # Chrome reads them by path, and a bundled file has none on disk, so a
+  # copy under the working directory's tmp/ is what it gets.
+  module IbisExternalFiles
+    def select_file(value)
+      super(Array(value).map do |path|
+        next path unless path.to_s.start_with?("/@orb/")
+        copy = File.join(Dir.pwd, "tmp", "ibis-files", path.to_s.delete_prefix("/@orb/"))
+        FileUtils.mkdir_p(File.dirname(copy))
+        File.binwrite(copy, File.binread(path))
+        copy
+      end)
+    end
+  end
+  module Ferrum
+    class Node
+      prepend IbisExternalFiles
+    end
+  end
 end
 
 begin

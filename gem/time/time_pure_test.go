@@ -279,9 +279,13 @@ func TestTimeTvAliasesPure(t *testing.T) {
 	mrb := pure.Open()
 	defer mrb.Close()
 	mrb.SetEvalCompiler(c)
-	v, err := mrb.EvalString(`t = Time.at(1700000000, 123456789, :nsec); [t.tv_sec, t.tv_usec, t.tv_nsec].inspect`,
+	// isdst is MRI's alias of dst?; Time.utc/local take Time#to_a's ten
+	// arguments (ActiveSupport's Time#change uses both)
+	v, err := mrb.EvalString(`t = Time.at(1700000000, 123456789, :nsec); [t.tv_sec, t.tv_usec, t.tv_nsec, t.utc.isdst, t.isdst == t.dst?,
+  Time.utc(5, 4, 3, 2, 1, 2020, 9, 9, true, "X").to_s, Time.utc(2020, 1, 2, 3, 4, 5, 6, 7).to_s,
+  Time.local(5, 4, 3, 2, 1, 2020, nil, nil, false, nil).day, (Time.utc(1, 2, 3, 4, 5, 6, 7, 8, 9) rescue $!.message)].inspect`,
 		"time_tv_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
-	if err != nil || v.String() != `[1700000000, 123456, 123456789]` {
+	if err != nil || v.String() != `[1700000000, 123456, 123456789, false, true, "2020-01-02 03:04:05 UTC", "2020-01-02 03:04:05 UTC", 2, "wrong number of arguments (given 9, expected 1..8)"]` {
 		t.Fatalf("got %v, %v", v.String(), err)
 	}
 }

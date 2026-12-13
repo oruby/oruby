@@ -76,15 +76,15 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "rand", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 || args[0].IsNil() {
-			return FloatValue(rand.Float64())
+			return FloatValue(mrb.random().Float64())
 		}
 		a := args[0]
 		if a.IsInt() {
 			n := a.Int()
 			if n <= 0 {
-				return FloatValue(rand.Float64())
+				return FloatValue(mrb.random().Float64())
 			}
-			return IntValue(rand.Int64N(n))
+			return IntValue(mrb.random().Int64N(n))
 		}
 		if a.Type() == MrbTTRange {
 			r := a.rng()
@@ -96,13 +96,27 @@ func (mrb *MrbState) initKernel() {
 				if hi <= lo {
 					return nilValue
 				}
-				return IntValue(lo + rand.Int64N(hi-lo))
+				return IntValue(lo + mrb.random().Int64N(hi-lo))
 			}
 		}
-		return FloatValue(rand.Float64())
+		return FloatValue(mrb.random().Float64())
 	}, ArgsOpt(1))
+	// srand(seed = random): seeds the default generator and returns the
+	// previous seed, as MRI (Minitest prints it as --seed and shuffles the
+	// tests with it)
 	mrb.DefineModuleFunctionV(k, "srand", func(mrb *MrbState, _ Value) Value {
-		return IntValue(0)
+		mrb.random()
+		old := mrb.rngSeed
+		seed := newSeed()
+		if a := mrb.GetArgsFirst(); !a.IsNil() {
+			v, err := mrb.convertType(a, MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			seed = v.Int()
+		}
+		mrb.seedRandom(seed)
+		return IntValue(old)
 	}, ArgsOpt(1))
 	mrb.DefineModuleFunctionV(k, "Array", func(mrb *MrbState, _ Value) Value {
 		v := mrb.GetArgsFirst()
@@ -1435,8 +1449,11 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 			}
 		}
 	}
-	// the cause: cause:, else $! unless ex has one already (MRI's
-	// exc_setup_cause / setup_exception)
+	// the cause: cause:, else $! unless ex was raised before: its first
+	// raise sets the cause, nil included, so re-raising an exception in the
+	// rescue of another does not make them each other's cause (MRI's
+	// exc_setup_cause / setup_exception; Rails' ExceptionWrapper follows
+	// the causes without end otherwise)
 	causeKey := mrb.Intern("cause")
 	if causeGiven {
 		for c := cause; c.Type() == MrbTTException; c = mrb.IVGet(c, causeKey) {
@@ -1445,10 +1462,18 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 			}
 		}
 		mrb.ivSetBasic(ex.basic(), causeKey, cause)
-	} else if cur := mrb.GVGet(mrb.sym.errinfo); cur.Type() == MrbTTException && cur != ex {
-		if b := ex.basic(); b.iv == nil || !ivHas(b.iv, causeKey) {
-			mrb.ivSetBasic(b, causeKey, cur)
+	} else if b := ex.basic(); b.iv == nil || !ivHas(b.iv, causeKey) {
+		cur := mrb.GVGet(mrb.sym.errinfo)
+		if cur.Type() != MrbTTException || cur == ex {
+			cur = nilValue
 		}
+		for c := cur; c.Type() == MrbTTException; c = mrb.IVGet(c, causeKey) {
+			if c == ex {
+				cur = nilValue
+				break
+			}
+		}
+		mrb.ivSetBasic(b, causeKey, cur)
 	}
 	return mrb.RaiseValue(ex)
 }
@@ -2089,3 +2114,19 @@ func ivHas(t *ivTable, k MrbSym) bool {
 	_, ok := t.get(k)
 	return ok
 }
+
+// random is the state's default generator, seeded at random on first use.
+func (mrb *MrbState) random() *rand.Rand {
+	if mrb.rng == nil {
+		mrb.seedRandom(newSeed())
+	}
+	return mrb.rng
+}
+
+func (mrb *MrbState) seedRandom(seed int64) {
+	mrb.rngSeed = seed
+	mrb.rng = rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15))
+}
+
+// newSeed is a random seed: positive, as MRI's, and an immediate Integer
+func newSeed() int64 { return rand.Int64N(1 << 60) }

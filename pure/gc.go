@@ -427,7 +427,9 @@ func (mrb *MrbState) FullGC() {
 		markContext(mrb.c)
 	}
 	for f := range mrb.fibers {
-		if f != nil {
+		// a suspended fiber lives only while something references it (an
+		// Enumerator's @fib): an unreachable one is stopped after the sweep
+		if f != nil && f.status != FiberSuspended {
 			markBasic(&f.RBasic)
 		}
 	}
@@ -442,19 +444,17 @@ func (mrb *MrbState) FullGC() {
 			if th.fiber != nil {
 				markBasic(&th.fiber.RBasic)
 			}
-			markContext(th.stack.context)
-			markBasic(th.stack.exc)
-			if th.stack.frameless.active {
-				markVals(th.stack.frameless.args)
+			if re, ok := th.raised.(*RubyError); ok {
+				markBasic(re.exc)
 			}
-			for _, b := range th.stack.inspecting {
-				markBasic(b)
-			}
-			markVals(th.stack.kwScratch)
+			th.stack.gcMark(markVal, markBasic, markVals, markContext, markID)
 			for _, id := range th.arena {
 				markID(id)
 			}
 		}
+	}
+	for s := range mrb.parkedStacks {
+		s.gcMark(markVal, markBasic, markVals, markContext, markID)
 	}
 	if aot := mrb.aot; aot != nil {
 		markClass(aot.breakClass)
@@ -671,6 +671,9 @@ func (mrb *MrbState) FullGC() {
 			markVal(f.storage)
 			markVal(f.threadLocals)
 			markContext(f.cxt)
+			if f.parked != nil {
+				f.parked.gcMark(markVal, markBasic, markVals, markContext, markID)
+			}
 		case MrbTTCData:
 			d := (*RData)(unsafe.Pointer(b))
 			if gm, ok := d.Data.(gcMarker); ok {
@@ -689,6 +692,22 @@ func (mrb *MrbState) FullGC() {
 	}
 
 	mrb.gcGray = gray[:0]
+
+	// Suspended fibers nothing references any more: their goroutines are
+	// stopped after the sweep (stopDeadFibers), as MRI frees such a fiber.
+	var deadFibers []*RFiber
+	for f := range mrb.fibers {
+		if f == nil || f.status != FiberSuspended {
+			continue
+		}
+		if id := uint32(f.val >> 8); int(id) < n && mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
+			deadFibers = append(deadFibers, f)
+			delete(mrb.fibers, f)
+		}
+	}
+	if len(deadFibers) > 0 {
+		defer mrb.stopDeadFibers(deadFibers)
+	}
 
 	// Drop weakFstrings entries whose RString was not marked, before sweeping
 	// frees and reuses their handle IDs.
@@ -712,6 +731,9 @@ func (mrb *MrbState) FullGC() {
 			continue
 		}
 		if mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
+			if b.hasID {
+				mrb.forgetObjectID(b)
+			}
 			mrb.objs[id] = nil
 			mrb.gcLive--
 		} else {

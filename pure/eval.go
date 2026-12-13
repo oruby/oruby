@@ -2,6 +2,7 @@ package pure
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -416,8 +417,16 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 				break
 			}
 		}
-		if !hasLocal {
+		// Kernel#eval compiles against the caller's frame even without
+		// locals: its $~ is the caller's (procBindingEval below)
+		if !hasLocal && targetClass != nil {
 			break
+		}
+		if !hasLocal {
+			// a string compiled into the program runs compiled, as before
+			if _, ok := mrb.compiledEvals[AotEvalKey(src, cmp.Or(file, "(eval)"), max(line, 1))]; ok {
+				return fallback()
+			}
 		}
 		// Method definitions in Action View templates cannot capture the
 		// caller's locals. The compiler verifies the recorded root before
@@ -438,6 +447,9 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		p := mrb.procAlloc(ir)
 		p.upper, p.env, p.tc = ci.proc, mrb.ciEnv(ci), ci.tc
 		p.flags |= procScope
+		if targetClass == nil {
+			p.flags |= procBindingEval // $~ is the caller's, as MRI's eval
+		}
 		escapeEnv(p.env)
 		for outer := p.upper; outer != nil; outer = outer.upper {
 			escapeEnv(outer.env)
@@ -596,20 +608,12 @@ func (mrb *MrbState) captureBinding(self Value) *bindingData {
 }
 
 func (mrb *MrbState) evalInBinding(bd *bindingData, src, file string, line int) (Value, error) {
+	// compiled against the binding's frame even without locals, so that $~
+	// is the frame's (procBindingEval); a string compiled into the program
+	// runs compiled
 	if bd.proc != nil && bd.env != nil && len(bd.scopes) > 0 {
-		hasLocal := false
-		for _, names := range bd.scopes {
-			for _, name := range names {
-				if name != "" {
-					hasLocal = true
-					break
-				}
-			}
-			if hasLocal {
-				break
-			}
-		}
-		if hasLocal {
+		_, compiled := mrb.compiledEvals[AotEvalKey(src, cmp.Or(file, "(eval)"), max(line, 1))]
+		if !compiled {
 			if comp, ok := mrb.EvalCompiler().(interface {
 				CompileWithLocals(string, string, int, [][]string) ([]byte, error)
 			}); ok {

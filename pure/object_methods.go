@@ -12,7 +12,7 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodRaw(bo, mrb.Intern("equal?"), Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
 	mrb.DefineMethodRaw(bo, mrb.Intern("!"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(!self.Truthy()) }, Aspec: ArgsNone(), special: methodObjNot})
 	mrb.DefineMethodV(bo, "!=", objNotEqual, ArgsReq(1))
-	mrb.DefineMethodV(bo, "__id__", objID, ArgsNone())
+	mrb.DefineMethodV(bo, "__id__", objectID, ArgsNone())
 	mrb.DefineMethodV(bo, "__send__", objSend, ArgsAny())
 	mrb.DefineMethodV(bo, "instance_eval", objInstanceEval, ArgsAny())
 	mrb.DefineMethodV(bo, "instance_exec", objInstanceExec, ArgsAny())
@@ -72,7 +72,7 @@ func (mrb *MrbState) initObject() {
 		return BoolValue(!r.Truthy())
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "hash", objID, ArgsNone())
-	mrb.DefineMethodV(k, "object_id", objID, ArgsNone())
+	mrb.DefineMethodV(k, "object_id", objectID, ArgsNone())
 	mrb.DefineMethodV(k, "send", objSend, ArgsAny())
 	mrb.DefineMethodV(k, "public_send", objSend, ArgsAny())
 	mrb.DefineMethodRaw(k, mrb.Intern("nil?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(self.IsNil()) }, Aspec: ArgsNone(), special: methodObjNilP})
@@ -274,6 +274,31 @@ func objID(mrb *MrbState, self Value) Value {
 	return mrb.IntValue(int64(uintptr(self.Ptr()) >> 3))
 }
 
+// objectID is Kernel#object_id: for an object, as MRI, a small integer
+// from a counter assigned on first use (Rails stores one as a form's
+// child_index, which can end up in an int4 column); never reused.
+func objectID(mrb *MrbState, self Value) Value {
+	if self.Immediate() {
+		return objID(mrb, self)
+	}
+	b := self.basic()
+	if !b.hasID {
+		if mrb.objectIDs == nil {
+			mrb.objectIDs = make(map[*RBasic]int64)
+		}
+		mrb.lastObjectID += 8
+		mrb.objectIDs[b] = mrb.lastObjectID
+		b.hasID = true
+	}
+	return mrb.IntValue(mrb.objectIDs[b])
+}
+
+// forgetObjectID drops a freed object's object_id.
+func (mrb *MrbState) forgetObjectID(b *RBasic) {
+	delete(mrb.objectIDs, b)
+	b.hasID = false
+}
+
 func objSend(mrb *MrbState, self Value) Value {
 	var args []Value
 	var argBuf [8]Value
@@ -400,7 +425,8 @@ func objInstanceExec(mrb *MrbState, self Value) Value {
 			tc = sc
 		}
 	}
-	v, err := mrb.CallProcUnder(blk.proc(), self, tc, mrb.positionalArgs())
+	// keywords stay keywords (Capybara's selector blocks take href: & co.)
+	v, err := mrb.CallProcUnderKw(blk.proc(), self, tc, mrb.positionalArgs(), mrb.GetArgsKw())
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

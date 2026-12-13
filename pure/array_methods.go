@@ -1366,6 +1366,10 @@ func (mrb *MrbState) initArray() {
 				eq = res.Truthy()
 			}
 			if eq {
+				// the compaction below overwrites its slot while == of the
+				// later elements runs Ruby code: keep it alive for the
+				// return (ActiveRecord's merge_target_lists returns it)
+				mrb.GCProtect(v)
 				deleted = v
 				found = true
 				continue

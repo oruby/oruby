@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds tmp/ducien-test/ducien-test: Ducien with its test gems and tests
-# (test/system aside) on the pure runtime, a native binary for this machine.
+# (test/system included: Capybara, Cuprite and Puma) on the pure runtime, a native binary for this machine.
 # run.sh runs it and MRI on the same tests; compare.rb compares the results.
 #
 # DUCIEN (default ../ducien) is only read: the app is copied into WORK
@@ -47,8 +47,7 @@ rm -rf "$WORK/project"
   export PATH GEM_HOME ORUBY_SRC
   # tests, seeds, migrations and tasks: bytecode in the bundle, as MRI runs
   # them; the app and gems are compiled to Go as in the production image
-  vm=$(find db/seeds db/migrate db/*_migrate db/seeds.rb lib/tasks test -name '*.rb' -not -path 'test/system/*' \
-    -not -name application_system_test_case.rb 2>/dev/null | sed 's/^/--aot-vm=/')
+  vm=$(find db/seeds db/migrate db/*_migrate db/seeds.rb lib/tasks test -name '*.rb' 2>/dev/null | sed 's/^/--aot-vm=/')
   # shellcheck disable=SC2086
   "$WORK/orubyc" build --target=ibis --config=ibis-test.yml --go-ext="$GOEXT" $vm -o "$WORK/project"
 ) > "$WORK/generate.log" 2>&1 || { tail -20 "$WORK/generate.log"; exit 1; }

@@ -6,8 +6,6 @@
 
 package pure
 
-import "math/rand/v2"
-
 // arySpan resolves [] style arguments against n elements: an index (single),
 // start and length, or a Range. ok is false when they select nothing at all
 // (an out-of-range start); a span past the end is cut to it.
@@ -402,19 +400,19 @@ func (mrb *MrbState) initArrayExt() {
 		}
 		return mrb.aryValue(removed)
 	}, ArgsArg(1, 1))
-	shuffled := func(a []Value) []Value {
+	shuffled := func(mrb *MrbState, a []Value) []Value {
 		out := append([]Value(nil), a...)
-		rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+		mrb.random().Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
 		return out
 	}
 	mrb.DefineMethodV(ac, "shuffle", func(mrb *MrbState, self Value) Value {
-		return mrb.aryValue(shuffled(self.ary().a))
+		return mrb.aryValue(shuffled(mrb, self.ary().a))
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "shuffle!", func(mrb *MrbState, self Value) Value {
 		if err := mrb.aryCheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		self.ary().a = shuffled(self.ary().a)
+		self.ary().a = shuffled(mrb, self.ary().a)
 		mrb.wbSlice(&self.ary().RBasic, self.ary().a)
 		return self
 	}, ArgsAny())
@@ -425,7 +423,7 @@ func (mrb *MrbState) initArrayExt() {
 			if len(a) == 0 {
 				return nilValue
 			}
-			return a[rand.IntN(len(a))]
+			return a[mrb.random().IntN(len(a))]
 		}
 		nv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
 		if err != nil {
@@ -434,7 +432,7 @@ func (mrb *MrbState) initArrayExt() {
 		if nv.Int() < 0 {
 			return mrb.Raise(mrb.argumentError, "negative sample number")
 		}
-		out := shuffled(a)
+		out := shuffled(mrb, a)
 		if n := int(nv.Int()); n < len(out) {
 			out = out[:n]
 		}

@@ -634,6 +634,11 @@ func (bd *aotBlock) call(mrb *MrbState, self Value) Value {
 	cx := bd.cx
 	ci := mrb.goFrame()
 	if p := ci.proc; p != nil {
+		if p.r2kw && ci.kw && len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+			// a define_method body marked ruby2_keywords (Capybara::DSL):
+			// the keywords stay keywords when splatted on
+			args[len(args)-1].basic().flags |= hashFlagRuby2Kw
+		}
 		switch {
 		case p.flags&procMethodBody != 0:
 			// a method body (define_method): super is that method's

@@ -504,9 +504,9 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 			return recv, true
 		}
 	case methodStrEq:
-		if recv.Type() == MrbTTString {
-			o := regs[ra+1]
-			return BoolValue(o.Type() == MrbTTString && bytes.Equal(recv.str().b, o.str().b)), true
+		// a non-String argument may answer through to_str (strEqOther)
+		if o := regs[ra+1]; recv.Type() == MrbTTString && o.Type() == MrbTTString {
+			return BoolValue(bytes.Equal(recv.str().b, o.str().b)), true
 		}
 	case methodAryEmptyP:
 		if recv.Type() == MrbTTArray {

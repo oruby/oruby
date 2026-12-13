@@ -17,6 +17,9 @@ type RFiber struct {
 	blocking     bool
 	in           chan fiberInput
 	out          chan fiberResult
+	// parked is the fiber's interpreter scratch while it is suspended in
+	// Fiber.yield (a Go local of its goroutine): marked with the fiber
+	parked *fiberStack
 }
 
 // FiberState is enum mrb_fiber_state.
@@ -59,12 +62,19 @@ type fiberStack struct {
 	aotArgs     []Value
 	aotKeywords [2 * (callMaxArgs - 1)]Value
 	aotKeyCount int
+	// errinfo is $!, which MRI keeps per thread and fiber (ec->errinfo)
+	errinfo Value
+	// arena is the GC arena: each fiber has its own, as each thread does
+	// (thread.go), since a VM loop trims the arena to the height it had
+	// when it started, and a resumed fiber's loop started long before
+	arena []uint32
 }
 
 func (mrb *MrbState) fiberStack() fiberStack {
 	s := fiberStack{
 		context: mrb.c, exc: mrb.exc, frameless: mrb.fl,
 		inspecting: mrb.inspecting, kwScratch: mrb.kwScratch,
+		errinfo: mrb.GVGet(mrb.sym.errinfo), arena: mrb.gcArena,
 	}
 	if aot := mrb.aot; aot != nil {
 		s.aotScope, s.aotPrivate, s.aotPublic = aot.scope, aot.scopePrivate, aot.defPublic
@@ -74,9 +84,38 @@ func (mrb *MrbState) fiberStack() fiberStack {
 	return s
 }
 
+// gcMark marks the values a saved fiberStack holds: a switched-out thread's
+// or fiber's frames, exception and scratch, compiled calls' arguments
+// included (which live nowhere else while another one runs).
+func (s *fiberStack) gcMark(markVal func(Value), markBasic func(*RBasic), markVals func([]Value), markContext func(*Context), markID func(uint32)) {
+	for _, id := range s.arena {
+		markID(id)
+	}
+	markContext(s.context)
+	markBasic(s.exc)
+	if s.frameless.active {
+		markVals(s.frameless.args)
+	}
+	for _, b := range s.inspecting {
+		markBasic(b)
+	}
+	markVals(s.kwScratch)
+	markVals(s.aotArgs)
+	markVals(s.aotKeywords[:s.aotKeyCount])
+	markVal(s.errinfo)
+}
+
 func (mrb *MrbState) setFiberStack(s fiberStack) {
 	mrb.c, mrb.exc, mrb.fl = s.context, s.exc, s.frameless
 	mrb.inspecting, mrb.kwScratch = s.inspecting, s.kwScratch
+	if s.errinfo == 0 {
+		s.errinfo = nilValue // a new thread's or fiber's
+	}
+	mrb.GVSet(mrb.sym.errinfo, s.errinfo)
+	if s.arena == nil {
+		s.arena = make([]uint32, 0, 64) // a new fiber's
+	}
+	mrb.gcArena = s.arena
 	if aot := mrb.aot; aot != nil {
 		aot.scope, aot.scopePrivate, aot.defPublic = s.aotScope, s.aotPrivate, s.aotPublic
 		aot.depth, aot.intDisabled = s.aotDepth, s.aotDisabled
@@ -256,6 +295,11 @@ func fiberResume(mrb *MrbState, self Value) Value {
 	}
 	input := fiberInput{args: slices.Clone(mrb.positionalArgs()), kw: mrb.KeywordArgsValue()}
 	saved := mrb.fiberStack()
+	// the caller's scratch is a GC root while the fiber runs
+	if mrb.parkedStacks == nil {
+		mrb.parkedStacks = make(map[*fiberStack]struct{})
+	}
+	mrb.parkedStacks[&saved] = struct{}{}
 	caller.status = FiberResumed
 	if f.status == FiberCreated {
 		f.in, f.out = make(chan fiberInput), make(chan fiberResult)
@@ -268,6 +312,7 @@ func fiberResume(mrb *MrbState, self Value) Value {
 		f.in <- input
 	}
 	result := <-f.out
+	delete(mrb.parkedStacks, &saved)
 	mrb.setFiberStack(saved)
 	caller.status = FiberRunning
 	if f.status == FiberTerminated {
@@ -290,8 +335,10 @@ func fiberYield(mrb *MrbState, _ Value) Value {
 	value := mrb.fiberValues(mrb.GetArgs())
 	saved := mrb.fiberStack()
 	f.status = FiberSuspended
+	f.parked = &saved
 	f.out <- fiberResult{value: value}
 	input := <-f.in
+	f.parked = nil
 	mrb.setFiberStack(saved)
 	f.status = FiberRunning
 	if input.stop {
@@ -342,6 +389,18 @@ func (mrb *MrbState) closeFibers() {
 		f.in <- fiberInput{stop: true}
 		<-f.out
 		delete(mrb.fibers, f)
+	}
+	mrb.setFiberStack(saved)
+}
+
+// stopDeadFibers ends the goroutines of suspended fibers the GC freed (no
+// ensure clause runs, as when MRI frees a suspended fiber). The interpreter
+// state (its GC arena included) is the running code's again afterwards.
+func (mrb *MrbState) stopDeadFibers(dead []*RFiber) {
+	saved := mrb.fiberStack()
+	for _, f := range dead {
+		f.in <- fiberInput{stop: true}
+		<-f.out
 	}
 	mrb.setFiberStack(saved)
 }

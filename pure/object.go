@@ -21,8 +21,9 @@ func (mrb *MrbState) ObjAlloc(tt Type, c *RClass) Value {
 	return mrb.allocObject(c)
 }
 
+// ObjID is v's object_id.
 func (mrb *MrbState) ObjID(v Value) int {
-	return int(objID(mrb, v).Int())
+	return int(objectID(mrb, v).Int())
 }
 
 func (mrb *MrbState) ObjEqual(a, b Value) bool {

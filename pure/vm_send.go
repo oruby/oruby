@@ -331,6 +331,14 @@ func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
 		if kw.Type() != MrbTTHash || kw.hash().size() > 0 {
 			argc++
 		}
+	} else if !ci.kw && argc > 0 && (aspec.key() != 0 || aspec.kdict() != 0) {
+		// a trailing ruby2_keywords Hash is the keywords (the method's
+		// entry takes it so: aotEnter, vm_enter), not a positional argument
+		if args := mrb.frameArgs(ci); len(args) > 0 {
+			if h := args[len(args)-1]; h.Type() == MrbTTHash && h.basic().flags&hashFlagRuby2Kw != 0 {
+				argc--
+			}
+		}
 	}
 	lo := aspec.req() + aspec.post()
 	hi := lo + aspec.opt()

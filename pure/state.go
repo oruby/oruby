@@ -6,6 +6,7 @@ package pure
 import (
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"reflect"
 	"sync"
@@ -169,12 +170,23 @@ type MrbState struct {
 	gcArena     []uint32
 	// timeouts are the running thread's Timeout.timeout deadlines,
 	// innermost last (timeout.go); another thread's are on its rubyThread
-	timeouts            []timeoutEntry
-	timeoutNext         int64
-	gcReg               map[uint32]int
-	gcLive              int
-	gcAllocSinceGC      int
-	gcThreshold         int
+	timeouts       []timeoutEntry
+	timeoutNext    int64
+	gcReg          map[uint32]int
+	gcLive         int
+	gcAllocSinceGC int
+	gcThreshold    int
+	// rng is the default random generator (Kernel#rand, Array#shuffle,
+	// Array#sample), seeded by Kernel#srand; rngSeed its seed (newRNG)
+	rng *rand.Rand
+	// objectIDs are the object_ids handed out: MRI's sequential ids (8,
+	// 16, ...), never reused; the sweep drops a freed object's (hasID)
+	objectIDs map[*RBasic]int64
+	// parkedStacks are the saved scratch of fibers that resumed another
+	// (fiberResume): GC roots until it returns
+	parkedStacks        map[*fiberStack]struct{}
+	lastObjectID        int64
+	rngSeed             int64
 	gcDisabled          bool
 	gcGen               uint32
 	gcMarks             []uint64

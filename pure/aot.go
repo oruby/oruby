@@ -710,6 +710,11 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 	var err error
 	// GetArgs gives the keyword Hash as the last argument
 	kw := !mrb.frameless() && mrb.GetArgsKw().Type() == MrbTTHash
+	if am.r2kw && kw && len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+		// ruby2_keywords: the keywords stay keywords when splatted on
+		// (aotInvoke does the same for a compiled caller)
+		args[len(args)-1].basic().flags |= hashFlagRuby2Kw
+	}
 	if blk.IsNil() {
 		switch {
 		case len(args) == 0 && am.fn0 != nil:

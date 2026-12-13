@@ -354,6 +354,9 @@ func (mrb *MrbState) MinorGC() {
 			markVal(f.storage)
 			markVal(f.threadLocals)
 			markContext(f.cxt)
+			if f.parked != nil {
+				f.parked.gcMark(markVal, markBasic, markVals, markContext, markID)
+			}
 		case MrbTTCData:
 			d := (*RData)(unsafe.Pointer(b))
 			if gm, ok := d.Data.(gcMarker); ok {
@@ -412,7 +415,13 @@ func (mrb *MrbState) MinorGC() {
 	}
 	for f := range mrb.fibers {
 		if f != nil {
+			// an old fiber's stack and saved scratch change without a write
+			// barrier: scan them (a minor GC frees no old fiber anyway)
 			markBasic(&f.RBasic)
+			markContext(f.cxt)
+			if f.parked != nil {
+				f.parked.gcMark(markVal, markBasic, markVals, markContext, markID)
+			}
 		}
 	}
 	markClass(mrb.threads.stopClass)
@@ -426,19 +435,17 @@ func (mrb *MrbState) MinorGC() {
 			if th.fiber != nil {
 				markBasic(&th.fiber.RBasic)
 			}
-			markContext(th.stack.context)
-			markBasic(th.stack.exc)
-			if th.stack.frameless.active {
-				markVals(th.stack.frameless.args)
+			if re, ok := th.raised.(*RubyError); ok {
+				markBasic(re.exc)
 			}
-			for _, b := range th.stack.inspecting {
-				markBasic(b)
-			}
-			markVals(th.stack.kwScratch)
+			th.stack.gcMark(markVal, markBasic, markVals, markContext, markID)
 			for _, id := range th.arena {
 				markID(id)
 			}
 		}
+	}
+	for s := range mrb.parkedStacks {
+		s.gcMark(markVal, markBasic, markVals, markContext, markID)
 	}
 	if aot := mrb.aot; aot != nil {
 		markClass(aot.breakClass)
@@ -539,6 +546,9 @@ func (mrb *MrbState) MinorGC() {
 		}
 		rel := id - start
 		if mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			if b.hasID {
+				mrb.forgetObjectID(b)
+			}
 			mrb.recycleNurseryObj(b)
 			mrb.objs[id] = nil
 			mrb.gcLive--
@@ -564,6 +574,9 @@ func (mrb *MrbState) MinorGC() {
 		}
 		rel := id - start
 		if mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			if b.hasID {
+				mrb.forgetObjectID(b)
+			}
 			mrb.recycleNurseryObj(b)
 			mrb.objs[id] = nil
 			mrb.gcLive--

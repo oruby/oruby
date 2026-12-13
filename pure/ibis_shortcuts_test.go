@@ -27,9 +27,10 @@ class Integer; alias old_cmp <=>; def <=>(o); -old_cmp(o); end; end
 p [1,2,3].sort, [1,2,3].sort_by { |x| x }
 class S2 < String; def <=>(o); -super; end; end
 p [S2.new("a"), S2.new("b")].sort.map(&:to_s)
+# String#<=> asks the redefined Integer#<=>, whose -nil fails (as MRI)
 begin; [1,"a"].sort; rescue => e; p e.class; end
 `)
-	want := "[1, 2, 3]\n[1.5, 2.5]\n[\"a\", \"b\", \"c\"]\n[:a, :b, :c]\n[\"a\", \"bb\", \"ccc\"]\n[:a, :b]\n[[1, :a], [2, :b]]\n[3, 2, 1]\n[1, 2, 2.5]\nArgumentError\n[3, 2, 1]\n[3, 2, 1]\n[\"b\", \"a\"]\nArgumentError\n"
+	want := "[1, 2, 3]\n[1.5, 2.5]\n[\"a\", \"b\", \"c\"]\n[:a, :b, :c]\n[\"a\", \"bb\", \"ccc\"]\n[:a, :b]\n[[1, :a], [2, :b]]\n[3, 2, 1]\n[1, 2, 2.5]\nArgumentError\n[3, 2, 1]\n[3, 2, 1]\n[\"b\", \"a\"]\nNoMethodError\n"
 	if err != nil || got != want {
 		t.Fatalf("got %q, %v; want %q", got, err, want)
 	}

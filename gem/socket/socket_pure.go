@@ -5,6 +5,7 @@ package socket
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,23 @@ import (
 	_ "github.com/oruby/oruby/gem/io"
 	"github.com/oruby/oruby/pure"
 )
+
+// sockFail raises a socket operation's error as MRI does: an OS error as
+// its Errno class with the system's text (Errno::EPIPE "Broken pipe", which
+// Puma rescues as a client that went away), a closed connection as IOError,
+// anything else as SocketError.
+func sockFail(mrb *pure.MrbState, err error) pure.MrbValue {
+	var en syscall.Errno
+	if errors.As(err, &en) {
+		return mrb.SysFail(en)
+	}
+	if errors.Is(err, net.ErrClosed) {
+		if c := mrb.ClassGet("IOError"); c != nil {
+			return mrb.Raise(c, "closed stream")
+		}
+	}
+	return mrb.Raise(mrb.ClassGet("SocketError"), err.Error())
+}
 
 type pureSocketConn struct {
 	mu       sync.Mutex
@@ -235,7 +253,7 @@ func init() {
 				var err error
 				mrb.Blocking(func() { b, err = io.ReadAll(r) })
 				if err != nil {
-					return mrb.Raise(sockErr, err.Error())
+					return sockFail(mrb, err)
 				}
 				s.eof = true
 				return mrb.BytesValue(b)
@@ -249,7 +267,7 @@ func init() {
 				return pure.NilValue()
 			}
 			if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return mrb.BytesValue(buf[:readN])
 		}, mrb.ArgsOpt(2))
@@ -271,7 +289,7 @@ func init() {
 				return mrb.Raise(eofErr, "end of file reached")
 			}
 			if err != nil && err != io.EOF {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return mrb.BytesValue(buf[:readN])
 		}
@@ -338,7 +356,7 @@ func init() {
 				return mrb.Raise(eofErr, "end of file reached")
 			}
 			if err != nil && err != io.EOF {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			data := mrb.BytesValue(buf[:readN])
 			if !bufVal.IsNil() {
@@ -364,7 +382,7 @@ func init() {
 			var err error
 			mrb.Blocking(func() { n, err = s.conn.Write(data) })
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return pure.IntValue(int64(n))
 		}, mrb.ArgsAny())
@@ -418,7 +436,7 @@ func init() {
 			if fc, ok := holder.(interface{ File() (*os.File, error) }); ok {
 				f, err := fc.File()
 				if err != nil {
-					return mrb.Raise(sockErr, err.Error())
+					return sockFail(mrb, err)
 				}
 				s.file = f
 				return pure.IntValue(int64(f.Fd()))
@@ -440,7 +458,7 @@ func init() {
 				return pure.NilValue()
 			}
 			if err != nil && err != io.EOF {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return mrb.BytesValue(line)
 		}, mrb.ArgsOpt(2))
@@ -456,7 +474,7 @@ func init() {
 				var err error
 				mrb.Blocking(func() { n, err = s.conn.Write(b) })
 				if err != nil {
-					return mrb.Raise(sockErr, err.Error())
+					return sockFail(mrb, err)
 				}
 				total += n
 			}
@@ -477,7 +495,7 @@ func init() {
 				var err error
 				mrb.Blocking(func() { _, err = s.conn.Write([]byte(str)) })
 				if err != nil {
-					return mrb.Raise(sockErr, err.Error())
+					return sockFail(mrb, err)
 				}
 			}
 			return pure.NilValue()
@@ -611,7 +629,7 @@ func init() {
 				if v, ok := mrb.SysFailDetail(err, fmt.Sprintf("connect(2) for %q port %s", host, port)); ok {
 					return v
 				}
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			mrb.DataSetInterface(self, &pureSocketConn{conn: conn})
 			return self
@@ -660,7 +678,7 @@ func init() {
 			}
 			ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			mrb.DataSetInterface(self, &pureSocketConn{listener: ln})
 			return self
@@ -675,7 +693,7 @@ func init() {
 			var err error
 			mrb.Blocking(func() { conn, err = s.listener.Accept() })
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			obj := mrb.Call(tcpSock, "allocate")
 			mrb.DataSetInterface(obj.Value(), &pureSocketConn{conn: conn})
@@ -701,7 +719,7 @@ func init() {
 					"Resource temporarily unavailable - accept(2) would block")
 			}
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			obj := mrb.Call(tcpSock, "allocate")
 			mrb.DataSetInterface(obj.Value(), &pureSocketConn{conn: conn})
@@ -741,7 +759,7 @@ func init() {
 				if v, ok := mrb.SysFailDetail(err, "connect(2) for "+path); ok {
 					return v
 				}
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			mrb.DataSetInterface(self, &pureSocketConn{conn: conn})
 			return self
@@ -786,7 +804,7 @@ func init() {
 			}
 			ln, err := net.Listen("unix", path)
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			// MRI leaves the socket file when the server closes
 			if ul, ok := ln.(*net.UnixListener); ok {
@@ -805,7 +823,7 @@ func init() {
 			var err error
 			mrb.Blocking(func() { conn, err = s.listener.Accept() })
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			obj := mrb.Call(unixSock, "allocate")
 			mrb.DataSetInterface(obj.Value(), &pureSocketConn{conn: conn})
@@ -831,7 +849,7 @@ func init() {
 			port := int(p.Int())
 			pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(host), Port: port})
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			s.udp = pc
 			return pure.IntValue(0)
@@ -841,7 +859,7 @@ func init() {
 		sockCls.DefineClassMethod("gethostname", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			name, err := os.Hostname()
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return mrb.StringValue(name)
 		}, mrb.ArgsNone())
@@ -888,7 +906,7 @@ func init() {
 			}
 			ips, err := net.LookupIP(host)
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			out := make([]pure.Value, 0, len(ips))
 			for _, ip := range ips {
@@ -913,7 +931,7 @@ func init() {
 		sockCls.DefineClassMethod("ip_address_list", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			addrs, err := net.InterfaceAddrs()
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			var out []pure.Value
 			for _, a := range addrs {

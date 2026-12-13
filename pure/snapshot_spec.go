@@ -100,14 +100,15 @@ func SpecStrToS(mrb *MrbState, recv Value) (Value, bool) {
 
 // SpecStrEq checks String#== when builtin.
 func SpecStrEq(mrb *MrbState, recv, other Value) (Value, bool) {
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass {
+	// a non-String other may answer through to_str (strEqOther)
+	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || other.Type() != MrbTTString {
 		return 0, false
 	}
 	m, _ := mrb.FindMethod(mrb.stringClass, mrb.sym.eq)
 	if m.special != methodStrEq {
 		return 0, false
 	}
-	return BoolValue(other.Type() == MrbTTString && string(recv.str().b) == string(other.str().b)), true
+	return BoolValue(string(recv.str().b) == string(other.str().b)), true
 }
 
 // SpecIntArith performs Fixnum +, -, * when integer operators are not redefined.

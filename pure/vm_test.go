@@ -2082,6 +2082,292 @@ o[:y] = 3
 r << rest(a: 1, y: 2)
 p r
 `, "[[1, 2], [1, 3], [10, 20], {a: 10, b: 20}, [1, {}], [5, {z: 6}], [10, {b: 20}], {a: 10, b: 20}, 1, 4, [1, :d], [1, 2], \"unknown keyword: :c\", \"missing keyword: :a\", [1, 2], [1, 5], [:zz, [1], {q: 2}], [7, 2], [8, 9], [[6, 5], {a: 6, b: 5}], [0, 2], [1, 2], [2, 2], [1, {y: 2}]]\n"},
+	// String#== with a non-String asks an object with to_str (its ==, the
+	// argument first), String#<=> compares with to_str or inverts o <=> s
+	// (ActionController: media_type != Mime::Type)
+	{"string-eq-to-str", `
+class T; def to_str = "x"; def ==(o) = (o == "x"); end
+class U; def ==(o) = true; end
+class V; def <=>(o) = 1; end
+p "x" == T.new, "x" != T.new, "y" == T.new, "x" == U.new, "x".eql?(T.new)
+p ("x" <=> T.new), ("y" <=> T.new), ("x" <=> V.new), ("x" <=> 1)
+p ["a", "x"].include?(T.new), ["x"].index(T.new)
+`, "true\nfalse\nfalse\nfalse\nfalse\n0\n1\n-1\nnil\ntrue\n0\n"},
+	// ActiveJob's chain: perform_now(...) -> ruby2_keywords
+	// job_or_instantiate(*args) -> new(*args) -> ruby2_keywords
+	// initialize(*arguments); perform(*@arguments) passes the flagged Hash
+	// as keywords
+	{"ruby2-keywords-chain", `
+class J
+  def self.perform_now(...) = job_or_instantiate(...).perform_now
+  def self.job_or_instantiate(*args, &_) = args.first.is_a?(self) ? args.first : new(*args)
+  class << self; ruby2_keywords(:job_or_instantiate); end
+  def initialize(*arguments); @arguments = arguments; end
+  ruby2_keywords(:initialize)
+  def perform_now = perform(*@arguments)
+  def perform(a:, b: 2) = [a, b]
+end
+p Hash.ruby2_keywords_hash?(J.new(a: 1).instance_variable_get(:@arguments).last)
+p J.new(a: 1).perform_now
+p J.perform_now(a: 1, b: 3)
+`, "true\n[1, 2]\n[1, 3]\n"},
+	// a define_method body marked ruby2_keywords (Capybara::DSL's
+	// delegators): keywords splatted on stay keywords
+	{"ruby2-keywords-define-method", `
+class Node
+  def all(*args, wait: 1, **opts) = [args, wait, opts]
+end
+class Sess
+  def initialize = @n = Node.new
+  [:all].each do |m|
+    define_method(m) { |*args, &b| @n.send(m, *args, &b) }
+    ruby2_keywords m
+  end
+end
+module DSL
+  [:all].each do |m|
+    define_method(m) { |*args, &b| Sess.new.send(m, *args, &b) }
+    ruby2_keywords m
+  end
+end
+class Object; include DSL; end
+o = {visible: true}
+p all(:x, **o, connected: false, wait: 0)
+p all(:y)
+`, "[[:x], 0, {visible: true, connected: false}]\n[[:y], 1, {}]\n"},
+	// Capybara 3.40's delegators: def all(...) = page.method("all").call(...)
+	// and def all(...) = current_scope.all(...): the keywords stay keywords
+	{"forward-method-call-keywords", `
+class Node
+  def all(*args, wait: 1, **opts) = [args, wait, opts]
+end
+class Sess
+  def initialize = @n = Node.new
+  def cur = @n
+  def all(...)
+    @t = true
+    cur.all(...)
+  end
+end
+class Tst
+  def page = Sess.new
+  def all(...)
+    page.method("all").call(...)
+  end
+  def go(**o) = all(:x, **o, connected: false, wait: 0)
+end
+p Tst.new.go(visible: true)
+p Tst.new.all(:y)
+p Sess.new.method(:all).call(:z, wait: 5)
+n = Node.new
+p Node.instance_method(:all).bind_call(n, :q, wait: 7), n.method(:all).to_proc.call(:t, wait: 6)
+p n.method(:all).call(*[:r, Hash.ruby2_keywords_hash({wait: 8})]), n.method(:all)[:u, wait: 4]
+# keywords only, into an optional positional and **options (click_link)
+class Node; def click_link(locator = nil, **options) = [locator, options]; end
+class Sess; def click_link(...) = cur.click_link(...); end
+class Tst; def click_link(...) = page.method("click_link").call(...); end
+p Tst.new.click_link(href: "/x"), Tst.new.click_link("L", href: "/x"), Tst.new.click_link
+`, "[[:x], 0, {visible: true, connected: false}]\n[[:y], 1, {}]\n[[:z], 5, {}]\n[[:q], 7, {}]\n[[:t], 6, {}]\n[[:r], 8, {}]\n[[:u], 4, {}]\n[nil, {href: \"/x\"}]\n[\"L\", {href: \"/x\"}]\n[nil, {}]\n"},
+	// $! is restored when a rescue clause ends: an exception raised later
+	// does not get the handled one as its cause (each Puma request's
+	// RoutingError chained onto the previous one)
+	{"errinfo-restored", `
+def handled
+  begin
+    raise "a"
+  rescue => e
+    e.message
+  end
+end
+handled
+p $!
+def later = (raise "b" rescue $!)
+p later.cause
+x = [1].map { begin; raise "c"; rescue; 1; end }
+p $!, (raise "d" rescue $!).cause
+begin
+  raise "outer"
+rescue
+  begin; raise "inner"; rescue; end
+  p $!.message
+end
+p $!
+`, "nil\nnil\nnil\nnil\n\"outer\"\nnil\n"},
+	// a fiber resumed later does not trim the resumer's GC arena: each
+	// fiber has its own (a compiled method's string, rooted only there,
+	// was freed when a fiber suspended in a bytecode iterator resumed)
+	{"fiber-own-arena", `
+f = Fiber.new do
+  (1..1000).to_a.chunk_while { |a, b| Fiber.yield(Array.new(100) { |i| i.to_s }); true }.to_a
+end
+f.resume
+def junk = 20000.times { "junk" * 2 }
+def use(f)
+  s = "keep" * 3
+  f.resume
+  f.resume
+  GC.start
+  junk
+  s + "!"
+end
+p use(f), use(f)
+`, "\"keepkeepkeep!\"\n\"keepkeepkeep!\"\n"},
+	// $! belongs to the thread (and fiber): another thread's rescue does
+	// not set it, nor become the cause of an exception raised here
+	{"errinfo-per-thread", `
+q = Queue.new
+t = Thread.new do
+  begin
+    raise "in thread"
+  rescue
+    q << 1
+    sleep 0.05
+    $!.message
+  end
+end
+q.pop
+p $!
+p((raise "main" rescue $!).cause)
+p t.value
+f = Fiber.new { begin; raise "f"; rescue; Fiber.yield $!.message; end; $!.message rescue :none }
+p f.resume, $!
+`, "nil\nnil\n\"in thread\"\n\"f\"\nnil\n"},
+	// an exception's cause is set at its first raise, nil included: raising
+	// it again in another's rescue makes no cycle (Rails' ExceptionWrapper
+	// walks the causes)
+	{"raise-cause-once", `
+def chain(e) = (n = 0; c = e; (n += 1; c = c.cause) while c && n < 50; n)
+a = (raise "a" rescue $!)
+b = begin; begin; raise a; rescue; raise "b"; end; rescue => x; x; end
+c = begin; begin; raise b; rescue; raise a; end; rescue => y; y; end
+p c.equal?(a), a.cause, chain(a), chain(b)
+`, "true\nnil\n1\n2\n"},
+	// Thread#raise: raised in the target thread where it waits (Ferrum
+	// raises JavaScript errors in Thread.main), at once in the current one
+	{"thread-raise", `
+q = Queue.new
+t = Thread.new do
+  begin
+    q.pop
+  rescue => e
+    [e.class, e.message]
+  end
+end
+Thread.pass until t.status == "sleep"
+t.raise ArgumentError, "from main"
+p t.value
+m = Thread.main
+Thread.new { m.raise "to main" }.join rescue p $!.message
+begin
+  Thread.current.raise IndexError
+rescue IndexError => e
+  p e.class
+end
+`, "[ArgumentError, \"from main\"]\n\"to main\"\nIndexError\n"},
+	// object_id is MRI's small sequential id (a Rails form's child_index
+	// that ends up in an int4 column), stable and never reused after GC
+	{"object-id-sequential", `
+a = Object.new
+ids = Array.new(100) { Object.new.object_id }
+GC.start
+x = Object.new.object_id
+p a.object_id == a.__id__, a.object_id < 2**31, ids.uniq.size, ids.each_cons(2).all? { |m, n| n > m }, x > ids.max, "s".object_id != "s".object_id
+`, "true\ntrue\n100\ntrue\ntrue\ntrue\n"},
+	// srand seeds the default generator (rand, shuffle, sample) and returns
+	// the previous seed, random at start (Minitest's --seed and test order)
+	{"srand-reproducible", `
+a = srand
+b = srand(42)
+x = (1..20).to_a.shuffle
+y = [rand(100), rand, [1, 2, 3].sample]
+srand(42)
+p a > 0, b > 0, (1..20).to_a.shuffle == x, [rand(100), rand, [1, 2, 3].sample] == y, srand == 42
+`, "true\ntrue\ntrue\ntrue\ntrue\n"},
+	// Array#delete returns the deleted element alive although == of the
+	// later elements collects garbage after its slot was compacted over
+	// (ActiveRecord's merge_target_lists: memory.delete(record))
+	{"array-delete-gc", `
+class R
+  attr_reader :i
+  def initialize(i) = @i = "v#{i}"
+  def ==(o) = (GC.start; 50.times { "junk#{o}" }; o.is_a?(R) && o.i == @i)
+end
+class Holder
+  def initialize = @arr = (1..6).map { |k| R.new(k) }
+  def take(k) = @arr.delete(R.new(k))
+  def ids = @arr.map(&:i)
+end
+h = Holder.new
+GC.start
+d = h.take(1)
+GC.start
+200.times { |k| "s#{k}" * 3 }
+p d.class, d.i, h.ids
+`, "R\n\"v1\"\n[\"v2\", \"v3\", \"v4\", \"v5\", \"v6\"]\n"},
+	// instance_exec, class_exec and module_exec pass keywords to the block
+	// (Capybara's selector blocks: |locator, href: true, **|)
+	{"instance-exec-keywords", `
+blk = proc { |locator, href: true, alt: nil, **| [locator, href, alt] }
+o = Object.new
+opts = {href: "/x", alt: "a"}
+p o.instance_exec(nil, **opts, &blk), o.instance_exec(nil, href: "/y", &blk), o.instance_exec(nil, **{}, &blk)
+p o.instance_exec(nil, href: "/l", &->(locator, href: true, **) { [locator, href] })
+class C; end
+p C.class_exec(k: 2) { |k: 0| [self, k] }, C.module_exec(1, k: 3) { |a, k: 0| [a, k] }
+p o.instance_exec({a: 1}) { |h| h }
+`, "[nil, \"/x\", \"a\"]\n[nil, \"/y\", nil]\n[nil, true, nil]\n[nil, \"/l\"]\n[C, 2]\n[1, 3]\n{a: 1}\n"},
+	// Method#super_method and UnboundMethod#super_method: through an
+	// included module to the superclass, nil past the top
+	{"super-method", `
+module M; def x = :m; end
+class A; def x = :a; end
+class B < A; include M; def x = :b; end
+p B.new.method(:x).super_method.owner, B.new.method(:x).super_method.call
+p B.new.method(:x).super_method.super_method.owner, B.new.method(:x).super_method.super_method.super_method
+p B.instance_method(:x).super_method.owner, B.instance_method(:x).super_method.super_method.owner
+p A.instance_method(:x).super_method, M.instance_method(:x).super_method
+p B.new.method(:x).unbind.super_method&.owner
+`, "M\n:m\nA\nnil\nM\nA\nnil\nnil\nM\n"},
+	// ActiveJob 8.1's own shape: initialize(...) forwards with super(...)
+	// to an included module's ruby2_keywords initialize(*arguments)
+	{"ruby2-keywords-super-forward", `
+module Core
+  def initialize(*arguments); @arguments = arguments; end
+  ruby2_keywords(:initialize)
+end
+module Enq
+  private
+    def job_or_instantiate(*args, &) = args.first.is_a?(self) ? args.first : new(*args)
+    ruby2_keywords(:job_or_instantiate)
+end
+module Exe
+  def perform_now(...) = job_or_instantiate(...).perform_now
+end
+class J
+  include Core
+  extend Enq, Exe
+  def initialize(...)
+    super(...)
+    @r = 0
+  end
+  def perform_now = perform(*@arguments)
+end
+class K < J
+  def perform(a:, b: 2) = [a, b]
+end
+class L < J
+  def perform(activity:, project_id:, user_id:, date:, user_name:, description:, source: "web", ip_address: nil, api_token_id: nil, changeset: nil)
+    [activity, source, changeset]
+  end
+end
+p Hash.ruby2_keywords_hash?(K.new(a: 1).instance_variable_get(:@arguments).last)
+p K.new(a: 1).perform_now
+p K.perform_now(a: 1, b: 3)
+p L.perform_now(activity: 1, project_id: 2, user_id: 3, date: 4, user_name: 5, description: 6, source: "api", changeset: {"n" => [1, 2]})
+# through Go (the arity check before the method's entry)
+h = Hash.ruby2_keywords_hash({activity: 1, project_id: 2, user_id: 3, date: 4, user_name: 5, description: 6})
+p L.new.public_send(:perform, *[h]), L.new.method(:perform).call(*[h]), K.new.send(:perform, *[Hash.ruby2_keywords_hash({a: 9})])
+`, "true\n[1, 2]\n[1, 3]\n[1, \"api\", {\"n\" => [1, 2]}]\n[1, \"web\", nil]\n[1, \"web\", nil]\n[9, 2]\n"},
 	// keywords passed without a Hash (vm_send.go kwUnpackTarget, CallInfo
 	// kwbuf): KARG/KEY_P/KEYEND on the pairs; a string key is unknown;
 	// private self-calls unpacked, protected calls from another object and

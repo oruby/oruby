@@ -28,6 +28,9 @@ type rubyThread struct {
 	err      error
 	dead     bool
 	stop     bool
+	// raised is an exception Thread#raise sent from another thread, raised
+	// in this one when it runs next (checkThreadStop)
+	raised error
 }
 
 func (th *rubyThread) gcMark(mark func(Value)) {
@@ -35,6 +38,9 @@ func (th *rubyThread) gcMark(mark func(Value)) {
 	mark(th.result)
 	if th.fiber != nil {
 		mark(th.fiber.val)
+	}
+	if re, ok := th.raised.(*RubyError); ok && re.exc != nil {
+		mark(re.exc.val)
 	}
 }
 
@@ -55,9 +61,10 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	threadCls := mrb.DefineClass("Thread", mrb.objectClass)
 	MrbSetInstanceTT(threadCls, MrbTTCData)
 	// Thread.handle_interrupt(ExceptionClass => :immediate | :on_blocking |
-	// :never) { }: pure has no asynchronous interrupts yet (no Thread#raise,
-	// and Timeout's deadline is the cgo build's), so none is ever pending and
-	// the masks have nothing to defer: MRI's checks, then the block.
+	// :never) { }: pure's Thread#raise is delivered only where the thread
+	// switches (as a sleep or a wait would see it) and Timeout's deadline is
+	// the cgo build's, so the masks defer nothing: MRI's checks, then the
+	// block.
 	// Port of: thread.c (rb_thread_s_handle_interrupt) of MRI 4.1.
 	mrb.DefineClassMethodV(threadCls, "handle_interrupt", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
@@ -227,6 +234,21 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	threadCls.DefineMethodV("kill", stop, ArgsNone())
 	mrb.AliasMethod(threadCls, mrb.Intern("exit"), mrb.Intern("kill"))
 	mrb.AliasMethod(threadCls, mrb.Intern("terminate"), mrb.Intern("kill"))
+	// Thread#raise(...): the exception Kernel#raise would raise with these
+	// arguments, raised in the thread the next time it runs (at once in the
+	// current one). Ferrum raises a page's JavaScript errors in Thread.main.
+	threadCls.DefineMethodV("raise", func(mrb *MrbState, self Value) Value {
+		t := mrb.rubyThread(self)
+		_, err := mrb.FuncallArgvKw(nilValue, mrb.Intern("raise"), mrb.positionalArgs(), mrb.KeywordArgsValue(), nil)
+		if err == nil || t == nil || t.dead {
+			return nilValue
+		}
+		if t == mrb.c.thread {
+			return mrb.RaiseError(err)
+		}
+		t.raised = err
+		return nilValue
+	}, ArgsAny())
 	threadCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@__name") }, ArgsNone())
 	threadCls.DefineMethodV("name=", func(mrb *MrbState, self Value) Value {
 		v := mrb.GetArgsFirst()
@@ -338,7 +360,7 @@ func (s *threadScheduler) next(start int) (*rubyThread, time.Time) {
 	for i := range s.live {
 		t := s.live[(start+i)%len(s.live)]
 		w := t.wait
-		if w == nil || w.isReady() || t.stop && (w.event == nil || s.closing) {
+		if w == nil || w.isReady() || (t.stop || t.raised != nil) && (w.event == nil || s.closing) {
 			return t, time.Time{}
 		}
 		if !w.deadline.IsZero() {
@@ -495,6 +517,11 @@ func (mrb *MrbState) checkThreadStop() error {
 		}
 		t.stop = false
 		return mrb.errorf(mrb.threads.stopClass, "thread terminated")
+	}
+	if t := mrb.c.thread; t != nil && t.raised != nil {
+		err := t.raised
+		t.raised = nil
+		return err
 	}
 	return nil
 }

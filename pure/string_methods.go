@@ -159,7 +159,10 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodRaw(sc, mrb.Intern("concat"), Method{Func: strConcat, Aspec: ArgsAny(), special: methodStrConcat})
 	mrb.DefineMethodRaw(sc, mrb.sym.eq, Method{Func: func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		return BoolValue(o.Type() == MrbTTString && bytes.Equal(self.str().b, o.str().b))
+		if o.Type() == MrbTTString {
+			return BoolValue(bytes.Equal(self.str().b, o.str().b))
+		}
+		return mrb.strEqOther(self, o)
 	}, Aspec: ArgsReq(1), special: methodStrEq})
 	mrb.DefineMethodV(sc, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
@@ -168,7 +171,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodRaw(sc, mrb.Intern("<=>"), Method{Func: func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTString {
-			return nilValue
+			return mrb.strCmpOther(self, o)
 		}
 		return IntValue(int64(bytes.Compare(self.str().b, o.str().b)))
 	}, Aspec: ArgsReq(1), special: methodBuiltinCmp})
@@ -2133,4 +2136,51 @@ func strBytesplice(mrb *MrbState, self Value) Value {
 	rs.b = out
 	rs.flags &^= strFlagShared
 	return self
+}
+
+// strEqOther is String#== with a non-String o (rb_str_equal): an object
+// that responds to to_str decides, through its own ==, as MRI asks it
+// (ActionController compares a media type String with a Mime::Type).
+func (mrb *MrbState) strEqOther(self, o Value) Value {
+	if !mrb.RespondTo(o, mrb.Intern("to_str")) {
+		return falseValue
+	}
+	v, err := mrb.FuncallArgv(o, mrb.sym.eq, []Value{self}, nil)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return BoolValue(v.Truthy())
+}
+
+// strCmpOther is String#<=> with a non-String o (rb_str_cmp_m): o.to_str
+// when that gives a String, otherwise -(o <=> self) when o answers one.
+func (mrb *MrbState) strCmpOther(self, o Value) Value {
+	toStr := mrb.Intern("to_str")
+	if mrb.RespondTo(o, toStr) {
+		t, err := mrb.FuncallArgv(o, toStr, nil, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if t.Type() == MrbTTString {
+			return IntValue(int64(bytes.Compare(self.str().b, t.str().b)))
+		}
+	}
+	if !mrb.RespondTo(o, mrb.sym.cmp) {
+		return nilValue
+	}
+	r, err := mrb.FuncallArgv(o, mrb.sym.cmp, []Value{self}, nil)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if r.IsNil() {
+		return nilValue
+	}
+	if r.IsInt() {
+		return IntValue(-r.Int())
+	}
+	n, err := mrb.FuncallArgv(IntValue(0), mrb.Intern("-"), []Value{r}, nil)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return n
 }

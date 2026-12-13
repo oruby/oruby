@@ -19,6 +19,9 @@ mkdir -p "$WORK/results"
 out="$WORK/results/$engine"
 # VITE_RUBY_AUTO_BUILD: build.sh built the assets (pure cannot run Vite in
 # its embedded Rails.root)
+# HEADLESS: system tests drive Chrome without a window (Ducien's
+# capybara_setup.rb opens one, with DevTools, unless HEADLESS or CI is set)
+export HEADLESS=${HEADLESS-true}
 export RAILS_ENV=test VITE_RUBY_AUTO_BUILD=false DATABASE_URL="postgres:///$db?host=${PGHOST:-/tmp}" TEST_JSON="$out.jsonl"
 # Ducien's workflow sandbox (script/build_mruby_sandbox.sh): a file of the
 # copy, which pure's embedded Rails.root does not hold

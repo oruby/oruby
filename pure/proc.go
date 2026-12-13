@@ -17,7 +17,7 @@ const (
 	procLazy       = 1 << 17
 	procEscaped    = 1 << 18
 	procEvalTarget = 1 << 19 // class_eval/instance_eval block: changes def target, not lexical scope
-	// procBindingEval: code eval'd in a Binding; its $~ is the binding's
+	// procBindingEval: code eval'd in a Binding or by Kernel#eval; its $~ is the binding's
 	// frame's (svarFrame), as MRI's svars live in the binding's local env
 	procBindingEval = 1 << 20
 	// procDead marks a poisoned lazy block, and its env (pure_lazycheck
@@ -433,15 +433,21 @@ func (mrb *MrbState) symbolProc(mid MrbSym) *RProc {
 // CallProcUnder calls p with a different self and target class (the
 // "given class" of instance_exec/class_eval blocks).
 func (mrb *MrbState) CallProcUnder(p *RProc, self Value, tc *RClass, args []Value) (Value, error) {
+	return mrb.CallProcUnderKw(p, self, tc, args, nilValue)
+}
+
+// CallProcUnderKw is CallProcUnder with keyword arguments kw (a Hash, or
+// nil for none), as instance_exec(*args, **kw) passes them.
+func (mrb *MrbState) CallProcUnderKw(p *RProc, self Value, tc *RClass, args []Value, kw Value) (Value, error) {
 	if p.irep == nil {
 		if p.aot != nil {
 			// a compiled block: it reads the given class from its frame's proc
 			q := *p
 			q.flags |= procScope
 			q.tc = tc
-			return mrb.CallProc(&q, self, args, nil)
+			return mrb.CallProcKw(&q, self, args, kw, nil)
 		}
-		return mrb.CallProc(p, self, args, nil)
+		return mrb.CallProcKw(p, self, args, kw, nil)
 	}
 	// a copy of the proc whose scope is tc: `def` inside defines there
 	q := *p
@@ -450,5 +456,5 @@ func (mrb *MrbState) CallProcUnder(p *RProc, self Value, tc *RClass, args []Valu
 		q.flags |= procEvalTarget
 	}
 	q.tc = tc
-	return mrb.CallProc(&q, self, args, nil)
+	return mrb.CallProcKw(&q, self, args, kw, nil)
 }

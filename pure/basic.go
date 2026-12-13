@@ -13,6 +13,7 @@ type RBasic struct {
 	val    Value
 	tt     Type
 	frozen bool
+	hasID  bool // object_id assigned (MrbState.objectIDs; in the padding)
 	flags  uint32
 	iv     *ivTable
 }

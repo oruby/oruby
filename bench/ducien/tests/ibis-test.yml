@@ -6,4 +6,4 @@ gems:
 extensions:
   mode: auto
 filters:
-  exclude: ['config/certs/**', 'config/**/*.key', 'test/system/**', 'test/application_system_test_case.rb', 'app/assets/stylesheets/fonts/**', 'app/javascript/entrypoints/fonts/**', '**/*.map']
+  exclude: ['config/certs/**', 'config/**/*.key', 'app/assets/stylesheets/fonts/**', 'app/javascript/entrypoints/fonts/**', '**/*.map']

@@ -32,11 +32,11 @@ func init() {
 		initParse(mrb, t)
 
 		t.DefineClassMethodV("at", timeAt, mrb.ArgsArg(1, 2))
-		t.DefineClassMethodV("gm", timeNewUTC, mrb.ArgsArg(1, 6))
-		t.DefineClassMethodV("local", timeNewLocal, mrb.ArgsArg(1, 6))
-		t.DefineClassMethodV("mktime", timeNewLocal, mrb.ArgsArg(1, 6))
+		t.DefineClassMethodV("gm", timeNewUTC, mrb.ArgsArg(1, 9))
+		t.DefineClassMethodV("local", timeNewLocal, mrb.ArgsArg(1, 9))
+		t.DefineClassMethodV("mktime", timeNewLocal, mrb.ArgsArg(1, 9))
 		t.DefineClassMethodV("now", timeNow, mrb.ArgsNone())
-		t.DefineClassMethodV("utc", timeNewUTC, mrb.ArgsArg(1, 6))
+		t.DefineClassMethodV("utc", timeNewUTC, mrb.ArgsArg(1, 9))
 
 		t.DefineMethodV("initialize", timeInit, mrb.ArgsArg(1, 6))
 		t.DefineMethodV("initialize_copy", timeInitCopy, mrb.ArgsReq(1))
@@ -50,6 +50,7 @@ func init() {
 		t.DefineMethodV("ctime", timeAsctime, mrb.ArgsNone())
 		t.DefineMethodV("day", timeDay, mrb.ArgsNone())
 		t.DefineMethodV("dst?", timeIsDst, mrb.ArgsNone())
+		t.DefineMethodV("isdst", timeIsDst, mrb.ArgsNone()) // MRI's alias of dst?
 		t.DefineMethodV("getgm", timeGetutc, mrb.ArgsNone())
 		t.DefineMethodV("getlocal", timeGetlocal, mrb.ArgsOpt(1))
 		t.DefineMethodV("getutc", timeGetutc, mrb.ArgsNone())
@@ -292,8 +293,29 @@ func timeCreate(mrb *rt.MrbState, a []rt.Value, loc *time.Location) (time.Time, 
 	return time.Date(y, time.Month(m), d, hh, mm, ss, int(ns), loc), nil
 }
 
+// timeArgs are Time.utc/local's arguments: year, mon, day, hour, min, sec,
+// usec (and an ignored eighth), or MRI's ten of Time#to_a (sec, min, hour, day, mon, year, wday,
+// yday, isdst, zone), of which wday, yday, isdst and zone are ignored
+// (ActiveSupport's Time#change passes them).
+func timeArgs(mrb *rt.MrbState) ([]rt.Value, error) {
+	a := argSlice(mrb.GetArgs())
+	switch len(a) {
+	case 10:
+		return []rt.Value{a[5], a[4], a[3], a[2], a[1], a[0]}, nil
+	case 8:
+		return a[:7], nil // MRI ignores the eighth
+	case 9:
+		return nil, rt.EArgumentError("wrong number of arguments (given 9, expected 1..8)")
+	}
+	return a, nil
+}
+
 func timeNewUTC(mrb *rt.MrbState, self rt.Value) rt.Value {
-	t, err := timeCreate(mrb, argSlice(mrb.GetArgs()), time.UTC)
+	a, err := timeArgs(mrb)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	t, err := timeCreate(mrb, a, time.UTC)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -302,7 +324,11 @@ func timeNewUTC(mrb *rt.MrbState, self rt.Value) rt.Value {
 }
 
 func timeNewLocal(mrb *rt.MrbState, self rt.Value) rt.Value {
-	t, err := timeCreate(mrb, argSlice(mrb.GetArgs()), time.Local)
+	a, err := timeArgs(mrb)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	t, err := timeCreate(mrb, a, time.Local)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

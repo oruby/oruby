@@ -254,3 +254,49 @@ out.inspect
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }
+
+// Writing to a connection the peer closed raises Errno::EPIPE (or
+// ECONNRESET), a SystemCallError Puma rescues as a client gone away, not
+// SocketError with Go's message.
+func TestSocketWriteClosedPeerPure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			c.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("socket"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.EvalString(fmt.Sprintf(`
+s = TCPSocket.new("127.0.0.1", %d)
+sleep 0.1
+begin
+  200.times { s.write("x" * 65536) }
+  "written"
+rescue SystemCallError => e
+  [[Errno::EPIPE, Errno::ECONNRESET].include?(e.class), e.message.include?("tcp")].inspect
+end
+`, port), "epipe.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(v); got != "[true, false]" {
+		t.Fatalf("got %s", got)
+	}
+}

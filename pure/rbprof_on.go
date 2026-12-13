@@ -171,10 +171,8 @@ func rbProfName(mrb *MrbState, f rbProfFrame) (s string) {
 			s = fmt.Sprintf("<%p>#%d", f.tc, f.mid)
 		}
 	}()
+	// no ClassName: it can call into the VM, which another goroutine runs
 	cls := "?"
-	if f.tc != nil {
-		cls = mrb.ClassName(f.tc)
-	}
 	name := "<block/top>"
 	if f.mid != 0 {
 		name = mrb.Name(f.mid)
