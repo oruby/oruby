@@ -1,0 +1,60 @@
+package pure
+
+import "testing"
+
+// TestAotBlockPoolSurvivesGC: a compiled block proc reused from the pool
+// (AotBlockSig) stays alive for its frame as a new one does, and one the
+// GC freed anyway comes back from the pool with an id of its own, not with
+// the stale id another object took (a String then posed as the Proc).
+func TestAotBlockPoolSurvivesGC(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	mrb.AotInit()
+	cx := mrb.AotTopCtx()
+	var fn AotFunc = func(mrb *MrbState, self Value, args []Value, blk Value, cx *AotCtx, env *AotEnv) (Value, error) {
+		return IntValue(7), nil
+	}
+	pool := func() {
+		// a frame that made a block returns: the block goes to the pool
+		env := mrb.AotNewEnv(2, nil)
+		ai := mrb.GCArenaSave()
+		mrb.AotBlockSig(fn, nilValue, cx, env, false, AotSig{})
+		mrb.GCArenaRestore(ai)
+		env.Done = true
+		mrb.AotEnvRelease(env)
+		if len(mrb.c.freeAotBlk) == 0 {
+			t.Fatal("block not pooled")
+		}
+	}
+	call := func(v Value, what string) {
+		t.Helper()
+		if v.Type() != MrbTTProc || !mrb.objOwnsSlot(&v.proc().RBasic) {
+			t.Fatalf("%s: block value does not name its proc", what)
+		}
+		r, err := mrb.Funcall(v, "call")
+		if err != nil || r != IntValue(7) {
+			t.Fatalf("%s: call = %v, %v", what, r, err)
+		}
+	}
+
+	// 1. reused while its frame runs, then a GC: still the proc
+	pool()
+	env := mrb.AotNewEnv(2, nil)
+	ai := mrb.GCArenaSave()
+	blk := mrb.AotBlockSig(fn, nilValue, cx, env, false, AotSig{})
+	mrb.FullGC()
+	call(blk, "reused block after GC")
+	mrb.GCArenaRestore(ai)
+	env.Done = true
+	mrb.AotEnvRelease(env)
+
+	// 2. freed by a GC (nothing holds it), its id taken by new objects, then
+	// reused from the pool
+	mrb.FullGC()
+	for i := 0; i < 64; i++ {
+		mrb.StrNew("taken")
+	}
+	env = mrb.AotNewEnv(2, nil)
+	blk = mrb.AotBlockSig(fn, nilValue, cx, env, false, AotSig{})
+	call(blk, "block from the pool after its id was reused")
+}

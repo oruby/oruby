@@ -68,6 +68,10 @@ func init() {
 		t.DefineMethodV("to_f", timeToF, mrb.ArgsNone())
 		t.DefineMethodV("usec", timeUsec, mrb.ArgsNone())
 		t.DefineMethodV("nsec", timeNsec, mrb.ArgsNone())
+		// MRI's aliases (time.c): tv_sec is to_i, tv_usec usec, tv_nsec nsec
+		t.DefineMethodV("tv_sec", timeToI, mrb.ArgsNone())
+		t.DefineMethodV("tv_usec", timeUsec, mrb.ArgsNone())
+		t.DefineMethodV("tv_nsec", timeNsec, mrb.ArgsNone())
 		t.DefineMethodV("subsec", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 			ns := getTime(mrb, self).Nanosecond()
 			if ns == 0 {
@@ -138,9 +142,8 @@ func timeAt(mrb *rt.MrbState, self rt.Value) rt.Value {
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return mrb.Raise(mrb.EFloatDomainError(), "value out of range")
 		}
-		f2 := f - float64(int64(f))
-		t := time.Unix(int64(f), int64(f2)*1000)
-		return timeValue(mrb, self, t)
+		sec, ns := floatSecNsec(f)
+		return timeValue(mrb, self, time.Unix(sec, ns))
 
 	case rt.MrbTTCData:
 		switch t := mrb.Data(arg1).(type) {
@@ -234,9 +237,8 @@ func timeCreate(mrb *rt.MrbState, a []rt.Value, loc *time.Location) (time.Time, 
 				return time.Time{}, rt.EFloatDomainError("value out of range")
 			}
 			// the Float's exact fraction, truncated to nanoseconds (MRI)
-			whole := math.Floor(f)
-			ss = int(whole)
-			ns = int64((f - whole) * 1e9)
+			sec, n := floatSecNsec(f)
+			ss, ns = int(sec), n
 		default:
 			// a Rational (the pg decoders pass sec + Rational(frac)) or
 			// another Numeric: exact, by #to_r

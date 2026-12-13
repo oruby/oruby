@@ -30,7 +30,7 @@ func (mrb *MrbState) initException() {
 		return self
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ec, "cause", func(mrb *MrbState, self Value) Value {
-		return mrb.GetIV(self, "@cause")
+		return mrb.GetIV(self, "cause") // hidden, as MRI's id_cause
 	}, ArgsNone())
 	msg := func(mrb *MrbState, self Value) Value {
 		return mrb.StrNew(mrb.excMessage(self))

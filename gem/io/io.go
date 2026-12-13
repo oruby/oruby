@@ -146,6 +146,9 @@ func init() {
 		cIO.DefineMethod("seek", ioSeek, mrb.ArgsArg(1, 1))
 		if rt.Pure {
 			cIO.DefineMethod("set_encoding", ioSetReadEncoding, mrb.ArgsArg(1, 1)+mrb.ArgsKey(0, 1))
+			// cgo's come from mruby-io's io.rb, which pure does not load
+			cIO.DefineMethod("each_line", ioEachLine, mrb.ArgsOpt(2)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
+			cIO.DefineAlias("each", "each_line")
 		}
 		//cIO.DefineMethod("set_encoding_by_bom", ioSetEncodingByBom, mrb.ArgsNone())
 		cIO.DefineMethod("stat", ioStat, mrb.ArgsNone())

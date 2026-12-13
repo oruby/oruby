@@ -50,11 +50,12 @@ import (
 
 //go:embed ruby/*.rb
 //go:embed ruby/drb/*.rb ruby/drb/LICENSE.txt
+//go:embed ruby/matrix/*.rb ruby/matrix/BSDL ruby/matrix/COPYING
 var rubyFS embed.FS
 var benchmarkStart = time.Now()
 
 func load(mrb *oruby.MrbState, name string) {
-	src, err := rubyFS.ReadFile("ruby/" + name + ".rb")
+	src, err := embeddedSource(rubyFS, name)
 	if err != nil {
 		panic(err)
 	}
@@ -70,28 +71,9 @@ func init() {
 		load(mrb, "drb")
 		return nil
 	})
-	drbFiles, err := rubyFS.ReadDir("ruby/drb")
-	if err != nil {
-		panic(err)
-	}
-	for _, file := range drbFiles {
-		name := file.Name()
-		if !strings.HasSuffix(name, ".rb") {
-			continue
-		}
-		feature := "drb/" + strings.TrimSuffix(name, ".rb")
+	for _, feature := range embeddedDirFeatures(rubyFS) {
 		oruby.LazyGem(feature, func(mrb *oruby.MrbState) interface{} {
-			source, err := rubyFS.ReadFile("ruby/" + feature + ".rb")
-			if err != nil {
-				panic(err)
-			}
-			// Embedded files resolve siblings by feature name.
-			siblings := strings.NewReplacer(
-				"require_relative 'drb'", "require 'drb/drb'",
-				"require_relative 'eq'", "require 'drb/eq'",
-				"require_relative 'version'", "require 'drb/version'",
-			)
-			rb.LoadRuby(mrb, feature+".rb", []byte(siblings.Replace(string(source))))
+			load(mrb, feature)
 			return nil
 		})
 	}

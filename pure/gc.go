@@ -186,6 +186,16 @@ func (mrb *MrbState) registerObj(b *RBasic) Value {
 	return v
 }
 
+// objOwnsSlot reports whether b is still the object its id names (a freed
+// object's id may have gone to another one).
+func (mrb *MrbState) objOwnsSlot(b *RBasic) bool {
+	if b.val == 0 || uint16(b.val>>52) != mrb.stateID {
+		return false
+	}
+	id := uint32(b.val >> 8)
+	return int(id) < len(mrb.objs) && mrb.objs[id] == b
+}
+
 // GCArenaSave returns the current GC arena watermark.
 func (mrb *MrbState) GCArenaSave() int32 {
 	return int32(len(mrb.gcArena))
@@ -368,6 +378,7 @@ func (mrb *MrbState) FullGC() {
 	markBasic(mrb.exc)
 	markIV(&mrb.globals)
 	markVals(mrb.atExit)
+	markVals(mrb.finalizers)
 	for _, v := range mrb.fstrings {
 		markVal(v)
 	}
@@ -440,6 +451,9 @@ func (mrb *MrbState) FullGC() {
 				markBasic(b)
 			}
 			markVals(th.stack.kwScratch)
+			for _, id := range th.arena {
+				markID(id)
+			}
 		}
 	}
 	if aot := mrb.aot; aot != nil {
@@ -723,25 +737,27 @@ func (mrb *MrbState) FullGC() {
 		mrb.objs = mrb.objs[:newLen]
 	}
 	stateObjs[mrb.stateID] = mrb.objs
-	mrb.gcFree = mrb.gcFree[:0]
-	for id := uint32(1); id <= lastLive; id++ {
-		if mrb.objs[id] == nil {
-			mrb.gcFree = append(mrb.gcFree, id)
+	if mrb.nurseryStart != 0 {
+		// Nursery allocations use nurseryFree. Reset the watermark after compaction.
+		mrb.resetNurseryState()
+	} else {
+		mrb.gcFree = mrb.gcFree[:0]
+		for id := uint32(1); id <= lastLive; id++ {
+			if mrb.objs[id] == nil {
+				mrb.gcFree = append(mrb.gcFree, id)
+			}
 		}
-	}
-	if cap(mrb.gcFree) > 65536 && len(mrb.gcFree) < cap(mrb.gcFree)/2 {
-		nf := make([]uint32, len(mrb.gcFree))
-		copy(nf, mrb.gcFree)
-		mrb.gcFree = nf
+		if cap(mrb.gcFree) > 65536 && len(mrb.gcFree) < cap(mrb.gcFree)/2 {
+			nf := make([]uint32, len(mrb.gcFree))
+			copy(nf, mrb.gcFree)
+			mrb.gcFree = nf
+		}
 	}
 	mrb.gcAllocSinceGC = 0
 	if thr := mrb.gcLive; thr > 131072 {
 		mrb.gcThreshold = thr
 	} else {
 		mrb.gcThreshold = 131072
-	}
-	if mrb.nurseryStart != 0 {
-		mrb.resetNurseryState()
 	}
 	if len(mrb.freeStrs) > 0 {
 		clear(mrb.freeStrs)

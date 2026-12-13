@@ -23,6 +23,14 @@ func TestMatch(t *testing.T) {
 		{`\x80`, "Ā\x80", 32, 2, []int{2, 3}},
 		{`\p{Greek}+`, "cαβ", 0, 0, []int{1, 5}},
 		{`\G(\w+)`, "ab cd", 0, 2, nil},
+		// {n,m} after a lookahead (the backtracker): a failing match is linear,
+		// not a walk through every subset of the optional copies (MRI 4.1)
+		{`(?!a)[a-z0-9]{1,54}\Z`, "org214/", 0, 0, nil},
+		{`\A(?:(?!(?i)(privacy|api)\z)[A-Za-z][A-Za-z0-9\-]{1,54}[A-Za-z0-9])\Z`, "org214/", 0, 0, nil},
+		{`\A(?:(?!(?i)(privacy|api)\z)[A-Za-z][A-Za-z0-9\-]{1,54}[A-Za-z0-9])\Z`, "org214", 0, 0, []int{0, 6, -1, -1}},
+		{`(?=x)(x{1,3})(x{1,3}?)y`, "xxxxy", 0, 0, []int{0, 5, 0, 3, 3, 4}},
+		{`(?!b)(ab){0,3}c`, "zabababc", 0, 0, []int{1, 8, 5, 7}},
+		{`(?=a)a{2,4}?b`, "aaaab", 0, 0, []int{0, 5}},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
 			p, err := Compile(tc.pattern, tc.options)

@@ -57,8 +57,24 @@ func (mrb *MrbState) initNumeric() {
 			if v, ok := mrb.numCompare(op, self, o); ok {
 				return v
 			}
-			return mrb.Raisef(mrb.argumentError, "comparison of %s with %s failed",
-				mrb.ClassName(mrb.ObjClass(self)), mrb.inspectString(o))
+			// rb_num_coerce_relop: the coerced pair compared
+			a, b, ok, err := mrb.numCoerce(self, o)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !ok {
+				return mrb.Raisef(mrb.argumentError, "comparison of %s with %s failed: coercion was not possible",
+					mrb.ClassName(mrb.ObjClass(self)), mrb.cmpErrDesc(o))
+			}
+			r, err := mrb.FuncallArgv(a, arithSym(mrb, op), []Value{b}, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if r.IsNil() {
+				return mrb.Raisef(mrb.argumentError, "comparison of %s with %s failed: comparator returned nil",
+					mrb.ClassName(mrb.ObjClass(self)), mrb.cmpErrDesc(o))
+			}
+			return r
 		}
 		mrb.DefineMethodV(ic, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
 		mrb.DefineMethodV(fc, mrb.Name(arithSym(mrb, op)), f, ArgsReq(1))
@@ -71,7 +87,23 @@ func (mrb *MrbState) initNumeric() {
 		if v, ok := mrb.numCompare(OpEQ, self, o); ok {
 			return v
 		}
-		return falseValue
+		// num_equal: another kind of number decides (o == self), once per
+		// pair (a == that comes back here is false, as exec_recursive)
+		if o.IsNil() || o.IsTrue() || o.IsFalse() || o.IsSym() || o.Type() == MrbTTString {
+			return falseValue
+		}
+		for _, pr := range mrb.numEqActive {
+			if pr[0] == self && pr[1] == o {
+				return falseValue
+			}
+		}
+		mrb.numEqActive = append(mrb.numEqActive, [2]Value{self, o})
+		r, err := mrb.FuncallArgv(o, mrb.sym.eq, []Value{self}, nil)
+		mrb.numEqActive = mrb.numEqActive[:len(mrb.numEqActive)-1]
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(r.Truthy())
 	}
 	mrb.DefineMethodRaw(ic, mrb.sym.eq, Method{Func: numEq, Aspec: ArgsReq(1), special: methodNumEqual})
 	mrb.DefineMethodRaw(fc, mrb.sym.eq, Method{Func: numEq, Aspec: ArgsReq(1), special: methodNumEqual})
@@ -80,7 +112,19 @@ func (mrb *MrbState) initNumeric() {
 		lt, ok1 := mrb.numCompare(OpLT, self, o)
 		eq, ok2 := mrb.numCompare(OpEQ, self, o)
 		if !ok1 || !ok2 {
-			return nilValue
+			// rb_num_coerce_cmp: nil unless the coerced pair compares
+			a, b, ok, err := mrb.numCoerce(self, o)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !ok {
+				return nilValue
+			}
+			r, err := mrb.FuncallArgv(a, mrb.Intern("<=>"), []Value{b}, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return r
 		}
 		switch {
 		case lt.Truthy():
@@ -193,9 +237,26 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(ic, "pred", func(mrb *MrbState, self Value) Value { return mrb.numArith(OpSUB, self, IntValue(1)) }, ArgsNone())
 	mrb.DefineMethodV(ic, "even?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 0) }, ArgsNone())
 	mrb.DefineMethodV(ic, "odd?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 1) }, ArgsNone())
-	mrb.DefineMethodV(ic, "zero?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsInt() && self.Int() == 0) }, ArgsNone())
-	mrb.DefineMethodV(ic, "positive?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsInt() && self.Int() > 0) }, ArgsNone())
-	mrb.DefineMethodV(ic, "negative?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsInt() && self.Int() < 0) }, ArgsNone())
+	// the sign of a Fixnum or a Bignum (a Bignum is never zero)
+	intSign := func(v Value) int {
+		if v.IsInt() {
+			switch i := v.Int(); {
+			case i > 0:
+				return 1
+			case i < 0:
+				return -1
+			}
+			return 0
+		}
+		return toBig(v).Sign()
+	}
+	mrb.DefineMethodV(ic, "zero?", func(mrb *MrbState, self Value) Value { return BoolValue(intSign(self) == 0) }, ArgsNone())
+	mrb.DefineMethodV(ic, "positive?", func(mrb *MrbState, self Value) Value { return BoolValue(intSign(self) > 0) }, ArgsNone())
+	mrb.DefineMethodV(ic, "negative?", func(mrb *MrbState, self Value) Value { return BoolValue(intSign(self) < 0) }, ArgsNone())
+	// flo_abs: clears the sign bit, so (-0.0).abs is 0.0
+	floAbs := func(mrb *MrbState, self Value) Value { return FloatValue(math.Abs(self.Float())) }
+	mrb.DefineMethodV(fc, "abs", floAbs, ArgsNone())
+	mrb.DefineMethodV(fc, "magnitude", floAbs, ArgsNone())
 	mrb.DefineMethodV(fc, "positive?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsFloat() && self.Float() > 0) }, ArgsNone())
 	mrb.DefineMethodV(fc, "negative?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsFloat() && self.Float() < 0) }, ArgsNone())
 	mrb.DefineMethodV(ic, "abs", func(mrb *MrbState, self Value) Value {
@@ -665,4 +726,30 @@ func intDiv(mrb *MrbState, self Value) Value {
 		return mrb.bigValue(q)
 	}
 	return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(o))
+}
+
+// numCoerce is do_coerce without raising: y.coerce(x) as the pair [a, b],
+// ok false when y has no coerce or it gives no pair; an error it raises is
+// returned.
+func (mrb *MrbState) numCoerce(x, y Value) (a, b Value, ok bool, err error) {
+	if !mrb.RespondTo(y, mrb.Intern("coerce")) {
+		return nilValue, nilValue, false, nil
+	}
+	r, err := mrb.Funcall(y, "coerce", x)
+	if err != nil {
+		return nilValue, nilValue, false, err
+	}
+	if r.Type() != MrbTTArray || len(r.ary().a) != 2 {
+		return nilValue, nilValue, false, nil
+	}
+	return r.ary().a[0], r.ary().a[1], true, nil
+}
+
+// cmpErrDesc is how rb_cmperr names the other operand: special constants
+// and Floats by inspect, other objects by class.
+func (mrb *MrbState) cmpErrDesc(v Value) string {
+	if v.IsNil() || v.IsTrue() || v.IsFalse() || v.IsSym() || v.IsInt() || v.IsFloat() {
+		return mrb.inspectString(v)
+	}
+	return mrb.ClassName(mrb.ObjClass(v))
 }

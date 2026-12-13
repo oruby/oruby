@@ -484,8 +484,9 @@ class Date
     end
   end
 
+  # Comparable's: <=> for any object (ActiveSupport's coerces a Time)
   def ==(other)
-    return false unless other.is_a?(Date) || other.is_a?(Numeric)
+    return true if equal?(other)
     (self <=> other) == 0
   end
 

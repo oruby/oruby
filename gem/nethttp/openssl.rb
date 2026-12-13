@@ -200,6 +200,21 @@ module OpenSSL
       [digest(data)].pack("m0")
     end
 
+    # Digest::Instance#file: the file's bytes, read in chunks
+    def file(path)
+      File.open(path, "rb") do |f|
+        while (buf = f.read(16384)) && !buf.empty?
+          update(buf)
+        end
+      end
+      self
+    end
+
+    # Digest::Class.file: OpenSSL::Digest::MD5.file(path)
+    def self.file(path, *args)
+      new(*args).file(path)
+    end
+
     def digest_length
       @impl.digest_length
     end

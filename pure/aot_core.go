@@ -209,6 +209,10 @@ type aotCoreSlot struct {
 	fn     unsafe.Pointer
 	owner  *RClass
 	serial uint32
+	// seen is the class serial was confirmed for: methodsChanged gives a
+	// class and all classes under it one serial, so a serial alone would
+	// vouch for a subclass that redefines the method
+	seen *RClass
 }
 
 // methodIdentity identifies a method body: its Go function or its Proc.
@@ -228,7 +232,7 @@ func (mrb *MrbState) aotCoreReg(s *aotCoreSlot, cls *RClass, name string) {
 	if !m.Defined() || m.aot != nil {
 		return
 	}
-	*s = aotCoreSlot{cls: cls, mid: mid, fn: methodIdentity(m), owner: owner, serial: cls.serial}
+	*s = aotCoreSlot{cls: cls, mid: mid, fn: methodIdentity(m), owner: owner, serial: cls.serial, seen: cls}
 }
 
 func (mrb *MrbState) aotInitCore() {
@@ -302,14 +306,14 @@ func (mrb *MrbState) aotInitCore() {
 // inForce reports whether the slot's builtin is still what a lookup of its
 // name from cls (its class, or a subclass's lookup start) finds.
 func (mrb *MrbState) inForce(s *aotCoreSlot, cls *RClass) bool {
-	if cls.serial == s.serial {
+	if cls == s.seen && cls.serial == s.serial {
 		return true
 	}
 	m, owner := mrb.FindMethod(cls, s.mid)
 	if !m.Defined() || owner != s.owner || methodIdentity(m) != s.fn {
 		return false
 	}
-	s.serial = cls.serial
+	s.serial, s.seen = cls.serial, cls
 	return true
 }
 
@@ -515,7 +519,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if v, ok := mrb.objectClass.iv.get(sym); ok {
 			return v, nil
 		}
-		return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(sym))
+		return mrb.constMissing(k, sym)
 	case AotOpConstSet:
 		k, err := mrb.aotClassArg(a)
 		if err != nil {
@@ -781,6 +785,17 @@ func aotConstHash(cref *AotCref, sym MrbSym) int {
 // (mrb_vm_const_get, as vmConstGet does from a frame). An autoload pending
 // in a lexical class or an ancestor is required on the way, as there; err
 // is what that require raised.
+// aotCrefClass is the innermost class of a compiled lexical scope, the one
+// a missing constant is reported in (Object at the top level).
+func (mrb *MrbState) aotCrefClass(cref *AotCref) *RClass {
+	for c := cref; c != nil; c = c.Up {
+		if tc := c.Class.Class(); tc != nil {
+			return tc
+		}
+	}
+	return mrb.objectClass
+}
+
 func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool, error) {
 	var base *RClass
 	for c := cref; c != nil; c = c.Up {
@@ -838,8 +853,12 @@ func (mrb *MrbState) AotConstGet(cx *AotCtx, sym MrbSym) Value {
 		return nilValue
 	}
 	if !ok {
-		mrb.exc = mrb.errExc(mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(sym)))
-		return nilValue
+		// const_missing's answer is not cached: it runs for each read
+		v, err := mrb.constMissing(mrb.aotCrefClass(cref), sym)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return v
 	}
 	mrb.pinNursery(v)
 	for cr := cref; cr != nil; cr = cr.Up {
@@ -1592,13 +1611,17 @@ func (mrb *MrbState) AotStrEq(a, b Value) (bool, bool) {
 }
 
 // AotStrConcatInPlace appends src to dst (String#<<) when dst is an unfrozen
-// String and src a String.
+// String and src a String of the same encoding.
 func (mrb *MrbState) AotStrConcatInPlace(dst, src Value) bool {
 	if dst.Type() != MrbTTString || src.Type() != MrbTTString || dst.basic().frozen {
 		return false
 	}
-	d := dst.str()
-	d.b = append(d.b, src.str().b...)
+	d, o := dst.str(), src.str()
+	// differing encodings take String#<<'s rules
+	if (d.flags^o.flags)&strEncodingMask != 0 {
+		return false
+	}
+	d.b = append(d.b, o.b...)
 	return true
 }
 

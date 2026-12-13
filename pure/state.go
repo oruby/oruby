@@ -4,7 +4,6 @@
 package pure
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -35,6 +34,10 @@ type MrbState struct {
 	autoloading map[autoloadKey]bool
 	// atExit are the at_exit handlers, in registration order (exit.go)
 	atExit []Value
+	// finalizers are ObjectSpace.define_finalizer's procs and the object
+	// ids they get, run at exit after the at_exit handlers (exit.go)
+	finalizers   []Value
+	finalizerIDs []int
 	// constLocs are where constants were set from Ruby code (or autoloaded
 	// from), for Module#const_source_location
 	constLocs map[*RClass]map[MrbSym]srcLoc
@@ -44,7 +47,12 @@ type MrbState struct {
 	c, rootC *Context
 	exc      *RBasic // pending exception or RBreak
 	topSelf  Value
-	globals  ivTable
+	// numEqActive: the Integer/Float == other pairs being asked (num_equal)
+	numEqActive [][2]Value
+	// warningModule is Warning, warningOn its categories turned on (warning.go)
+	warningModule *RClass
+	warningOn     map[MrbSym]bool
+	globals       ivTable
 	// rootShape is the empty shape all variable tables start from.
 	rootShape *shape
 	// sym holds the names the interpreter uses while running.
@@ -155,10 +163,14 @@ type MrbState struct {
 	errToken *byte
 	// enumStop is the class of the exception enumEach stops an #each with;
 	// enumEachSym is :each (enum_fast.go)
-	enumStop            *RClass
-	enumEachSym         MrbSym
-	gcFree              []uint32
-	gcArena             []uint32
+	enumStop    *RClass
+	enumEachSym MrbSym
+	gcFree      []uint32
+	gcArena     []uint32
+	// timeouts are the running thread's Timeout.timeout deadlines,
+	// innermost last (timeout.go); another thread's are on its rubyThread
+	timeouts            []timeoutEntry
+	timeoutNext         int64
 	gcReg               map[uint32]int
 	gcLive              int
 	gcAllocSinceGC      int
@@ -390,11 +402,6 @@ func (mrb *MrbState) EKeyError() *RClass { return mrb.keyError }
 func (mrb *MrbState) Lock()   { mrb.mu.Lock() }
 func (mrb *MrbState) Unlock() { mrb.mu.Unlock() }
 
-func (mrb *MrbState) GoContext() context.Context       { return context.Background() }
-func (mrb *MrbState) SignalWake() <-chan struct{}      { return nil }
-func (mrb *MrbState) ContextErr(context.Context) error { return nil }
-func (mrb *MrbState) CheckSignals() error              { return nil }
-
 func (mrb *MrbState) EFrozenError() *RClass { return mrb.frozenError }
 
 func (mrb *MrbState) ENotImpError() *RClass { return mrb.notImpError }
@@ -420,8 +427,14 @@ func (mrb *MrbState) ReportException(prog string, err error) (code int, done boo
 		return mrb.runAtExit(status), true
 	}
 	defer func() { code = mrb.runAtExit(code) }()
-	// MRI's error printer: "<where>: <message> (<Class>)", then the
-	// backtrace's other frames as "\tfrom <frame>"
+	mrb.printError(prog, err)
+	return 1, true
+}
+
+// printError is MRI's error printer (error_print): "<where>: <message>
+// (<Class>)", then the backtrace's other frames as "\tfrom <frame>"; where is
+// prog when the error has no backtrace.
+func (mrb *MrbState) printError(prog string, err error) {
 	if re, ok := err.(*RubyError); ok {
 		if bt, e := mrb.Funcall(re.Exception(), "backtrace"); e == nil && bt.Type() == MrbTTArray && len(bt.ary().a) > 0 {
 			frames := bt.ary().a
@@ -429,11 +442,10 @@ func (mrb *MrbState) ReportException(prog string, err error) (code int, done boo
 			for _, f := range frames[1:] {
 				fmt.Fprintf(mrb.Stderr, "\tfrom %s\n", f.String())
 			}
-			return 1, true
+			return
 		}
 	}
 	fmt.Fprintf(mrb.Stderr, "%s: %v\n", prog, err)
-	return 1, true
 }
 
 // Value converts a Go value to a Ruby value: nil, bool, integers, floats,

@@ -21,6 +21,23 @@ type gemfileEntry struct {
 	Groups     []string
 	Require    []string // nil = default ([name]), empty = require: false
 	HasRequire bool     // true if require: option was explicitly specified
+	// Platforms from platforms:/platform: or a platforms block (nil = all)
+	Platforms []string
+}
+
+// orubyPlatform reports whether a Gemfile platforms list includes ORuby:
+// generic :ruby does; MRI-specific ones (:mri, :windows, ...) do not, as
+// such gems (debug, ...) are C extensions tied to MRI's internals.
+func orubyPlatform(platforms []string) bool {
+	if platforms == nil {
+		return true
+	}
+	for _, p := range platforms {
+		if p == "ruby" {
+			return true
+		}
+	}
+	return false
 }
 
 // lockedGemSpec represents a gem and its dependencies resolved in Gemfile.lock or GEM_PATH.
@@ -110,6 +127,9 @@ var (
 	reRequireFalse     = regexp.MustCompile(`\brequire\s*:\s*false\b|:\s*require\s*=>\s*false\b`)
 	reRequireStr       = regexp.MustCompile(`\brequire\s*:\s*["']([^"']+)["']|:\s*require\s*=>\s*["']([^"']+)["']`)
 	reRequireArr       = regexp.MustCompile(`\brequire\s*:\s*\[([^\]]*)\]|:\s*require\s*=>\s*\[([^\]]*)\]`)
+	rePlatformsInline  = regexp.MustCompile(`\bplatforms?\s*:\s*(%[iw]\[[^\]]*\]|\[[^\]]*\]|:[a-zA-Z0-9_]+)`)
+	rePlatformsBlock   = regexp.MustCompile(`^\s*platforms?\s*\(?\s*(.+?)\s*\)?\s+do\b`)
+	rePlatformWord     = regexp.MustCompile(`[a-zA-Z0-9_]+`)
 	reGroupInline      = regexp.MustCompile(`\bgroup(?:s)?\s*:\s*(\[[^\]]+\]|:[a-zA-Z0-9_]+|["'][^"']+["'])`)
 	reLockSpecHeader   = regexp.MustCompile(`^    ([a-zA-Z0-9_.-]+) \(([^)]+)\)$`)
 	reLockSpecDep      = regexp.MustCompile(`^      ([a-zA-Z0-9_.-]+)(?: \(.*\))?$`)
@@ -128,6 +148,18 @@ func parseGemfile(gemfilePath string) ([]gemfileEntry, error) {
 
 	var entries []gemfileEntry
 	var groupStack [][]string
+	// platformStack parallels groupStack: the platforms block each level is in
+	var platformStack [][]string
+	platformsOf := func(list string) []string {
+		list = strings.TrimPrefix(strings.TrimPrefix(list, "%i"), "%w")
+		return rePlatformWord.FindAllString(list, -1)
+	}
+	curPlatforms := func() []string {
+		if len(platformStack) == 0 {
+			return nil
+		}
+		return platformStack[len(platformStack)-1]
+	}
 
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -152,11 +184,17 @@ func parseGemfile(gemfilePath string) ([]gemfileEntry, error) {
 				grps = []string{"default"}
 			}
 			groupStack = append(groupStack, grps)
+			platformStack = append(platformStack, curPlatforms())
 			continue
 		}
 
 		if strings.HasSuffix(line, " do") || strings.Contains(line, " do |") {
 			// Non-group block (e.g.platforms / source)
+			plats := curPlatforms()
+			if pm := rePlatformsBlock.FindStringSubmatch(line); pm != nil {
+				plats = platformsOf(pm[1])
+			}
+			platformStack = append(platformStack, plats)
 			if len(groupStack) > 0 {
 				groupStack = append(groupStack, groupStack[len(groupStack)-1])
 			} else {
@@ -168,6 +206,9 @@ func parseGemfile(gemfilePath string) ([]gemfileEntry, error) {
 		if line == "end" {
 			if len(groupStack) > 0 {
 				groupStack = groupStack[:len(groupStack)-1]
+			}
+			if len(platformStack) > 0 {
+				platformStack = platformStack[:len(platformStack)-1]
 			}
 			continue
 		}
@@ -198,8 +239,12 @@ func parseGemfile(gemfilePath string) ([]gemfileEntry, error) {
 		}
 
 		entry := gemfileEntry{
-			Name:   name,
-			Groups: groups,
+			Name:      name,
+			Groups:    groups,
+			Platforms: curPlatforms(),
+		}
+		if pm := rePlatformsInline.FindStringSubmatch(rest); pm != nil {
+			entry.Platforms = platformsOf(pm[1])
 		}
 		if reRequireFalse.MatchString(rest) {
 			entry.HasRequire = true
@@ -636,6 +681,9 @@ module Bundler
   GEMFILE_ENTRIES = [
 `)
 	for _, e := range entries {
+		if !orubyPlatform(e.Platforms) {
+			continue // Bundler.require skips a gem for other platforms
+		}
 		var grps []string
 		for _, g := range e.Groups {
 			grps = append(grps, fmt.Sprintf("%q", g))
@@ -726,6 +774,18 @@ unless defined?(::Gem)
       false
     end
 
+    # the files matching glob, with or without .rb, on the load path, which
+    # holds every bundled gem's lib (RubyGems also searches installed gems):
+    # how Minitest and others find their plugins (minitest/*_plugin.rb)
+    def self.find_files(glob, check_load_path = true)
+      pattern = glob.end_with?(".rb") ? glob : "#{glob}.rb"
+      $LOAD_PATH.flat_map { |dir| Dir[File.join(dir.to_s, pattern)] }.uniq
+    end
+
+    def self.find_latest_files(glob, check_load_path = true)
+      find_files(glob, check_load_path)
+    end
+
     def self.location_of_caller(depth = 1)
       location = caller_locations(depth + 1, 1).first
       location ? [location.path, location.lineno] : [nil, 0]
@@ -751,6 +811,17 @@ unless defined?(::Gem)
       def self.new(v)
         return v if v.is_a?(Version)
         super
+      end
+
+      # RubyGems': a Version as it is, else a new one, "0" for nil
+      # (friendly_id compares ActiveRecord's with it)
+      def self.create(v)
+        return v if v.is_a?(Version)
+        new(v.nil? ? "0" : v)
+      end
+
+      def prerelease?
+        @version.match?(/[a-zA-Z]/)
       end
 
       def initialize(v)
@@ -1234,6 +1305,36 @@ func packGemfileGemsWithPolicy(
 		}); err != nil {
 			return nil, err
 		}
+		// Ripper: Prism's Ripper translation and the Ruby::Prism library it
+		// runs on (the parser is the eval compiler process's), for a project
+		// whose code uses them; others stay without the 1.4 MB of bytecode.
+		// It stays bytecode in an AOT build (vmSupportFiles): compiled to
+		// Go, the cold parser library would add some 28 MB to the binary.
+		vmSupportFiles = nil
+		if projectUsesRipper(projectRoot) {
+			for _, feature := range []string{"ripper.rb", "ruby/prism.rb"} {
+				if _, err := os.Stat(filepath.Join(stdlib, feature)); err != nil {
+					return nil, fmt.Errorf("the project uses Ripper, but %s is not generated (run make bin in %s)", feature, root)
+				}
+				if err := packStdlibFeature(feature); err != nil {
+					return nil, err
+				}
+				vmSupportFiles = append(vmSupportFiles, supportDir+"/"+feature)
+			}
+			if err := filepath.WalkDir(filepath.Join(stdlib, "ruby", "prism"), func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() || filepath.Ext(p) != ".rb" {
+					return err
+				}
+				feature, err := filepath.Rel(stdlib, p)
+				if err != nil {
+					return err
+				}
+				vmSupportFiles = append(vmSupportFiles, supportDir+"/"+filepath.ToSlash(feature))
+				return packStdlibFeature(feature)
+			}); err != nil {
+				return nil, err
+			}
+		}
 		bundlerSrc = append(bundlerSrc, []byte("\nrequire \"rubygems/deprecate\" unless defined?(Gem::Deprecate)\n")...)
 	} else {
 		bundlerSrc = append(bundlerSrc, []byte(`
@@ -1260,4 +1361,42 @@ end
 		return nil, err
 	}
 	return resolved, nil
+}
+
+// vmSupportFiles are the bundle's support files that an AOT build loads
+// through the VM, as --aot-vm files (set while packing a pure bundle).
+var vmSupportFiles []string
+
+// rubyUsesRipper matches Ruby code that uses Ripper or Ruby::Prism.
+var rubyUsesRipper = regexp.MustCompile(`\bRipper\b|\bRuby::Prism\b|require\s*\(?\s*["'](ripper|ruby/prism)["']`)
+
+// projectUsesRipper reports whether a Ruby file of the project (its own
+// code, not its gems or generated directories) uses Ripper or Ruby::Prism.
+func projectUsesRipper(root string) bool {
+	if root == "" {
+		return false
+	}
+	skip := map[string]bool{".git": true, "node_modules": true, "vendor": true, "tmp": true, "log": true,
+		"storage": true, "public": true, "coverage": true}
+	found := false
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || found {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			if p != root && (skip[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if ext := filepath.Ext(p); ext != ".rb" && ext != ".rake" {
+			return nil
+		}
+		if src, err := os.ReadFile(p); err == nil && rubyUsesRipper.Match(src) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }

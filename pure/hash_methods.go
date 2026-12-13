@@ -63,7 +63,8 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineClassMethodV(hc, "try_convert", func(mrb *MrbState, _ Value) Value {
 		return mrb.tryConvert(mrb.GetArgsFirst(), MrbTTHash, "Hash", "to_hash")
 	}, ArgsReq(1))
-	mrb.DefineClassMethodV(hc, "[]", func(mrb *MrbState, _ Value) Value {
+	// Hash.[]: a Hash of a Hash, of [key, value] pairs or of keys and values
+	bracket := func(mrb *MrbState) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 {
 			return mrb.HashNew()
@@ -100,6 +101,14 @@ func (mrb *MrbState) initHash() {
 		h := mrb.HashNew()
 		for i := 0; i < len(args); i += 2 {
 			mrb.HashSet(h, args[i], args[i+1])
+		}
+		return h
+	}
+	mrb.DefineClassMethodV(hc, "[]", func(mrb *MrbState, self Value) Value {
+		h := bracket(mrb)
+		// a subclass's [] makes one of it
+		if c := self.class(); c != nil && c != mrb.hashClass && h.Type() == MrbTTHash {
+			h.basic().c = c
 		}
 		return h
 	}, ArgsAny())
@@ -222,6 +231,26 @@ func (mrb *MrbState) initHash() {
 		}
 		return BoolValue(found)
 	}
+	// Hash#key(value): the first key whose value == value, or nil (rb_hash_key)
+	mrb.DefineMethodV(hc, "key", func(mrb *MrbState, self Value) Value {
+		target := mrb.GetArgsFirst()
+		key := nilValue
+		var err error
+		self.hash().each(func(k, v Value) bool {
+			if !v.Identical(target) {
+				var r Value
+				if r, err = mrb.Funcall(v, "==", target); err != nil || !r.Truthy() {
+					return err == nil
+				}
+			}
+			key = k
+			return false
+		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return key
+	}, ArgsReq(1))
 	mrb.DefineMethodV(hc, "value?", hasVal, ArgsReq(1))
 	mrb.DefineMethodV(hc, "has_value?", hasVal, ArgsReq(1))
 	// Hash#delete in Go (mrblib's is a Ruby wrapper around __delete: one
@@ -606,7 +635,7 @@ func (mrb *MrbState) initHash() {
 	}
 	mrb.DefineMethodV(hc, "each", each, ArgsNone())
 	mrb.DefineMethodV(hc, "each_pair", each, ArgsNone())
-	mrb.DefineMethodV(hc, "to_h", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	mrb.DefineMethodV(hc, "to_h", hashToH, ArgsNone())
 	mrb.DefineMethodV(hc, "to_hash", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	inspect := func(mrb *MrbState, self Value) Value {
 		if !mrb.inspectPush(self.basic()) {
@@ -675,6 +704,85 @@ func (mrb *MrbState) initHash() {
 
 // A non-lambda block with exactly two required parameters will destructure
 // the Array that Hash iteration yields, so it can receive k and v directly.
+// hashToH is Hash#to_h: self (a Hash of a subclass copied into a Hash), or
+// with a block the Hash of the [key, value] pairs it makes of each key and
+// value, which it gets as two values (rb_hash_to_h_block).
+func hashToH(mrb *MrbState, self Value) Value {
+	blk := mrb.GetArgsBlock()
+	if blk.IsNil() {
+		if mrb.ObjClass(self) == mrb.hashClass {
+			return self
+		}
+		h := mrb.HashNew()
+		self.hash().each(func(k, v Value) bool {
+			h.hash().set(mrb, k, v)
+			return true
+		})
+		return h
+	}
+	h := mrb.HashNew()
+	var err error
+	self.hash().each(func(k, v Value) bool {
+		var r Value
+		if r, err = mrb.Yield(blk, k, v); err != nil {
+			return false
+		}
+		pv := r
+		if r.Type() != MrbTTArray {
+			if mrb.RespondTo(r, mrb.Intern("to_ary")) {
+				pv, err = mrb.Funcall(r, "to_ary")
+				if err != nil {
+					return false
+				}
+			}
+			if pv.Type() != MrbTTArray {
+				err = mrb.errorf(mrb.typeError, "wrong element type %s (expected array)", mrb.typeNameForError(r))
+				return false
+			}
+		}
+		if pa := pv.ary().a; len(pa) != 2 {
+			err = mrb.errorf(mrb.argumentError, "element has wrong array length (expected 2, was %d)", len(pa))
+			return false
+		}
+		h.hash().set(mrb, pv.ary().a[0], pv.ary().a[1])
+		return true
+	})
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return h
+}
+
+// hashLambdaSpreadsPair reports whether Hash#map and #find give lambda blk
+// a [key, value] pair as two values: one taking two or more parameters
+// (MRI's rb_yield_force_blockarg). Other methods pass a lambda the pair.
+func hashLambdaSpreadsPair(blk Value) bool {
+	if blk.Type() != MrbTTProc {
+		return false
+	}
+	p := blk.proc()
+	if !p.strict() {
+		return false
+	}
+	var a MrbAspec
+	switch {
+	case p.aot != nil:
+		if !p.aot.sigKnown {
+			return false
+		}
+		a = p.aot.aspec
+	case p.irep != nil && len(p.irep.Iseq) >= 4:
+		enter := Decode(p.irep.Iseq, 0)
+		if enter.Invalid || enter.Op != OpENTER {
+			return false
+		}
+		a = MrbAspec(enter.A)
+	default:
+		return false
+	}
+	return a.req()+a.opt()+a.post() >= 2
+}
+
 func hashBlockDestructuresPair(blk Value) bool {
 	if blk.Type() != MrbTTProc {
 		return false

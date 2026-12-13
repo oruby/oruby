@@ -105,8 +105,7 @@ func timePlus(mrb *rt.MrbState, self rt.Value) rt.Value {
 			return mrb.Raise(mrb.EFloatDomainError(), "value out of range")
 		}
 
-		d := int64(f * 10e9)
-		return timeValue(mrb, self, t.Add(time.Duration(d)*time.Nanosecond))
+		return timeValue(mrb, self, t.Add(floatDuration(f)))
 	}
 
 	switch t2 := mrb.Data(v).(type) {
@@ -139,8 +138,7 @@ func timeMinus(mrb *rt.MrbState, self rt.Value) rt.Value {
 			return mrb.Raise(mrb.EFloatDomainError(), "value out of range")
 		}
 
-		d := int64(f * 10e9)
-		return timeValue(mrb, self, t.Add(time.Duration(-d)*time.Nanosecond))
+		return timeValue(mrb, self, t.Add(floatDuration(-f)))
 	}
 
 	switch t2 := mrb.Data(v).(type) {

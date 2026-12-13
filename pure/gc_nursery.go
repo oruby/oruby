@@ -112,6 +112,12 @@ func (mrb *MrbState) resetNurseryState() {
 	}
 }
 
+// CollectAfterRequest gives the nursery a chance to collect before the VM
+// triggers a full collection during a subsequent request.
+func (mrb *MrbState) CollectAfterRequest() {
+	mrb.MinorGCIfNeeded(min(131072, mrb.gcThreshold/2))
+}
+
 // MinorGCIfNeeded runs MinorGC only when at least minAlloc objects have been
 // allocated since the last GC.
 func (mrb *MrbState) MinorGCIfNeeded(minAlloc int) {
@@ -383,6 +389,7 @@ func (mrb *MrbState) MinorGC() {
 	markBasic(mrb.exc)
 	markIV(&mrb.globals)
 	markVals(mrb.atExit)
+	markVals(mrb.finalizers)
 	markVals(mrb.kwScratch)
 	if mrb.fl.active {
 		markVals(mrb.fl.args)
@@ -428,6 +435,9 @@ func (mrb *MrbState) MinorGC() {
 				markBasic(b)
 			}
 			markVals(th.stack.kwScratch)
+			for _, id := range th.arena {
+				markID(id)
+			}
 		}
 	}
 	if aot := mrb.aot; aot != nil {

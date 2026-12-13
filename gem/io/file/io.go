@@ -450,6 +450,8 @@ func ioBinwriteInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		flags |= os.O_TRUNC
 	}
 
+	// tmp/, log/ and storage/ of a bundle's app root are on disk
+	name = resolveOrbPath(mrb, name)
 	fd, err := platformOpenFile(name, flags, os.FileMode(perm))
 	if err != nil {
 		return mrb.SysFail(err)

@@ -228,7 +228,7 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 	if match(v) {
 		return v, nil
 	}
-	if !mrb.RespondTo(v, mrb.Intern(method)) {
+	if mid := mrb.Intern(method); !mrb.RespondTo(v, mid) && !mrb.respondToMissing(v, mid) {
 		return nilValue, mrb.errorf(mrb.typeError, "no implicit conversion of %s into %s", mrb.typeNameForError(v), tname)
 	}
 	r, err := mrb.Funcall(v, method)
@@ -236,9 +236,24 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 		return nilValue, err
 	}
 	if !match(r) {
-		return nilValue, mrb.errorf(mrb.typeError, "can't convert %s to %s", mrb.ClassName(mrb.ObjClass(v)), tname)
+		cname := mrb.ClassName(mrb.ObjClass(v))
+		return nilValue, mrb.errorf(mrb.typeError, "can't convert %s into %s (%s#%s gives %s)",
+			cname, tname, cname, method, mrb.ClassName(mrb.ObjClass(r)))
 	}
 	return r, nil
+}
+
+// respondToMissing is respond_to_missing?(mid, true) for an object whose
+// class defines one (rb_check_funcall's fallback: method_missing answers
+// for it); false without calling anything otherwise.
+func (mrb *MrbState) respondToMissing(v Value, mid MrbSym) bool {
+	rtm := mrb.sym.respondToMissing
+	m, owner := mrb.FindMethod(mrb.ClassOf(v), rtm)
+	if !m.Defined() || owner == mrb.kernelModule || owner == mrb.objectClass {
+		return false
+	}
+	r, err := mrb.FuncallArgv(v, rtm, []Value{mrb.SymbolValue(mid), TrueValue()}, nil)
+	return err == nil && r.Truthy()
 }
 
 // tryConvert is Array.try_convert / String.try_convert / Hash.try_convert

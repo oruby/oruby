@@ -12,15 +12,22 @@ import (
 // the interpreter on its channel and returns it at a Ruby scheduling point.
 // A parked goroutine keeps its Go stack while another thread runs Ruby.
 type rubyThread struct {
-	obj    Value
-	fiber  *RFiber
-	stack  fiberStack
-	turn   chan struct{}
-	wait   *threadWait
-	result Value
-	err    error
-	dead   bool
-	stop   bool
+	obj   Value
+	fiber *RFiber
+	stack fiberStack
+	// arena is the thread's GC arena while another thread runs: each thread
+	// has its own, as a compiled frame's objects stay alive only through it
+	// (its registers are Go locals), and another thread's VM loop trims the
+	// arena to its own height (the thread's fibers share it)
+	arena []uint32
+	// timeouts are its Timeout.timeout deadlines while another thread runs
+	timeouts []timeoutEntry
+	turn     chan struct{}
+	wait     *threadWait
+	result   Value
+	err      error
+	dead     bool
+	stop     bool
 }
 
 func (th *rubyThread) gcMark(mark func(Value)) {
@@ -47,6 +54,38 @@ type threadScheduler struct {
 func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	threadCls := mrb.DefineClass("Thread", mrb.objectClass)
 	MrbSetInstanceTT(threadCls, MrbTTCData)
+	// Thread.handle_interrupt(ExceptionClass => :immediate | :on_blocking |
+	// :never) { }: pure has no asynchronous interrupts yet (no Thread#raise,
+	// and Timeout's deadline is the cgo build's), so none is ever pending and
+	// the masks have nothing to defer: MRI's checks, then the block.
+	// Port of: thread.c (rb_thread_s_handle_interrupt) of MRI 4.1.
+	mrb.DefineClassMethodV(threadCls, "handle_interrupt", func(mrb *MrbState, self Value) Value {
+		blk := mrb.iterBlock()
+		if blk.Type() != MrbTTProc {
+			return mrb.Raisef(mrb.argumentError, "block is needed.")
+		}
+		h, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTHash, "Hash", "to_hash")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		never, onBlocking, immediate := mrb.Intern("never"), mrb.Intern("on_blocking"), mrb.Intern("immediate")
+		valid := true
+		h.hash().each(func(_, v Value) bool {
+			valid = v.IsSym() && (v.Sym() == never || v.Sym() == onBlocking || v.Sym() == immediate)
+			return valid
+		})
+		if !valid {
+			return mrb.Raisef(mrb.argumentError, "unknown mask signature")
+		}
+		v, err := mrb.Yield(blk, nilValue)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(1))
+	noPending := func(mrb *MrbState, self Value) Value { return FalseValue() }
+	mrb.DefineClassMethodV(threadCls, "pending_interrupt?", noPending, ArgsOpt(1))
+	mrb.DefineMethodV(threadCls, "pending_interrupt?", noPending, ArgsOpt(1))
 	main := mrb.allocObject(threadCls)
 	t := &rubyThread{obj: main, fiber: mrb.c.fib}
 	mrb.DataSetInterface(main, t)
@@ -257,6 +296,8 @@ func (mrb *MrbState) runThread(t *rubyThread, body *RProc, args []Value, kw Valu
 	<-t.turn
 	mrb.setFiberStack(t.stack)
 	t.stack = fiberStack{}
+	mrb.gcArena = make([]uint32, 0, 256)
+	mrb.timeouts = nil
 	defer func() {
 		if panicked := recover(); panicked != nil {
 			t.err = mrb.errorf(mrb.runtimeError, "Go panic: %s", toString(panicked))
@@ -349,10 +390,13 @@ func (s *threadScheduler) await(deadline time.Time) bool {
 
 func (mrb *MrbState) switchThread(current, next *rubyThread) error {
 	current.stack = mrb.fiberStack()
+	current.arena, current.timeouts = mrb.gcArena, mrb.timeouts
 	next.turn <- struct{}{}
 	<-current.turn
 	mrb.setFiberStack(current.stack)
 	current.stack = fiberStack{}
+	mrb.gcArena, current.arena = current.arena, nil
+	mrb.timeouts, current.timeouts = current.timeouts, nil
 	return mrb.checkThreadStop()
 }
 
@@ -528,7 +572,14 @@ func threadSleep(mrb *MrbState, _ Value) Value {
 	if err := mrb.passThread(); err != nil {
 		return mrb.RaiseError(err)
 	}
+	// a Timeout.timeout deadline ends the sleep (timeout.go)
+	if d, ok := mrb.GoContext().Deadline(); ok && (deadline.IsZero() || d.Before(deadline)) {
+		deadline = d
+	}
 	if _, err := mrb.waitThread(nil, deadline); err != nil {
+		return mrb.RaiseError(err)
+	}
+	if err := mrb.CheckSignals(); err != nil {
 		return mrb.RaiseError(err)
 	}
 	return IntValue(int64(time.Since(started).Round(time.Second) / time.Second))

@@ -24,6 +24,8 @@ type RException struct {
 	backtrace   Value
 	rawBT       []rawBacktraceFrame
 	noBacktrace bool
+	errno       int64 // SystemCallError#errno, when hasErrno
+	hasErrno    bool
 }
 
 func (e *RException) Value() Value { return objValue(&e.RBasic) }
@@ -162,6 +164,18 @@ func (mrb *MrbState) errExc(err error) *RBasic {
 		}
 		return mrb.newExc(cls, te.Msg).basic()
 	}
+	// a Go error of a system call (an *os.PathError of os.Open) is its
+	// Errno, as the cgo build's getErrorKlass maps it
+	var en syscall.Errno
+	if errors.As(err, &en) {
+		if name, ok := errnoNames[en]; ok {
+			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
+				exc := mrb.newExc(c.Class(), err.Error())
+				exc.exc().errno, exc.exc().hasErrno = int64(en), true
+				return exc.basic()
+			}
+		}
+	}
 	return mrb.newExc(mrb.runtimeError, err.Error()).basic()
 }
 
@@ -229,23 +243,38 @@ func (mrb *MrbState) SysFail(err error) Value {
 	if errors.As(err, &en) {
 		if name, ok := errnoNames[en]; ok {
 			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
-				return mrb.Raise(c.Class(), err.Error())
+				msg := err.Error()
+				if e, bare := err.(syscall.Errno); bare {
+					msg = strerror(int64(e)) // MRI's text: "No child processes"
+				}
+				exc := mrb.newExc(c.Class(), msg)
+				exc.exc().errno, exc.exc().hasErrno = int64(en), true
+				return mrb.ExcRaise(exc.Value())
 			}
 		}
 	}
 	return mrb.Raise(mrb.ESystemCallError(), err.Error())
 }
 
-// errnoNames are the Errno classes of the codes an OS error carries.
-var errnoNames = map[syscall.Errno]string{
-	syscall.ENOENT: "ENOENT", syscall.EACCES: "EACCES", syscall.EEXIST: "EEXIST",
-	syscall.ENOTDIR: "ENOTDIR", syscall.EISDIR: "EISDIR", syscall.EINVAL: "EINVAL",
-	syscall.EPERM: "EPERM", syscall.EPIPE: "EPIPE", syscall.EAGAIN: "EAGAIN",
-	syscall.EBADF: "EBADF", syscall.EXDEV: "EXDEV", syscall.ENOTEMPTY: "ENOTEMPTY",
-	syscall.ENODEV: "ENODEV", syscall.ENFILE: "ENFILE", syscall.EMFILE: "EMFILE",
-	syscall.ENOSPC: "ENOSPC", syscall.EROFS: "EROFS", syscall.ESPIPE: "ESPIPE",
-	syscall.ECONNREFUSED: "ECONNREFUSED", syscall.ECONNRESET: "ECONNRESET",
-	syscall.ETIMEDOUT: "ETIMEDOUT",
+// SysFailDetail is SysFail with MRI's "<strerror> - <detail>" message, as
+// rb_syserr_fail_str gives it ("Connection refused - connect(2) for ...").
+// An error that is no OS error raises nothing: ok is false.
+func (mrb *MrbState) SysFailDetail(err error, detail string) (Value, bool) {
+	var en syscall.Errno
+	if !errors.As(err, &en) {
+		return nilValue, false
+	}
+	name, ok := errnoNames[en]
+	if !ok {
+		return nilValue, false
+	}
+	c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name))
+	if c.Class() == nil {
+		return nilValue, false
+	}
+	exc := mrb.newExc(c.Class(), strerror(int64(en))+" - "+detail)
+	exc.exc().errno, exc.exc().hasErrno = int64(en), true
+	return mrb.ExcRaise(exc.Value()), true
 }
 
 func EIndexError(format string, args ...any) error {

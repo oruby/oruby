@@ -4,7 +4,7 @@ package full
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../../mruby/include -I${SRCDIR}/../../../mruby/build/host/include
-#cgo CFLAGS: -I${SRCDIR}/../../../mruby/mrbgems/mruby-regexp/include
+#cgo CFLAGS: -I${SRCDIR}/../../../mruby/mrbgems/mruby-regexp/include -I${SRCDIR}/../../../mruby/mrbgems/mruby-regexp/src
 #cgo CFLAGS: -DMRB_INT64 -DMRB_HIGH_PROFILE -DMRB_NO_BOXING -DMRB_SYMBOL_MAX=0 -DMRB_USE_DEBUG_HOOK -DMRB_UTF8_STRING -DMRB_USE_REFINEMENTS -DMRB_USE_GC_WEAK -DHAVE_MRUBY_REGEXP_GEM -DHAVE_MRUBY_ENCODING_GEM
 #cgo CFLAGS: -DMRB_USE_RATIONAL -DMRB_USE_SET -DMRB_USE_COERCE -DMRB_USE_BIGINT -DMRB_USE_COMPLEX
 #include "native.h"

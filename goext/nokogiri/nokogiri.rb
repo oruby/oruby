@@ -1461,14 +1461,24 @@ module Nokogiri
         xpath(*paths).first
       end
 
+      # Each node and its descendants (Nokogiri's implied "self::" and ".//"
+      # contexts). With a handler or namespaces (rails-dom-testing passes
+      # its pseudo-class context) a node matches when its parent's css,
+      # given the same extras, finds it.
       def css(*rules)
         out = NodeSet.new(document)
         rule_strs = rules.select { |r| r.is_a?(String) }
-        has_extras = rule_strs.length < rules.length
+        extras = rules - rule_strs
         each do |n|
-          if !has_extras && n.element?
+          if n.element?
             rule_strs.each do |r|
-              out << n if (n.matches?(r) rescue false) && !out.include?(n)
+              hit = if extras.empty?
+                      (n.matches?(r) rescue false)
+                    else
+                      ctx = n.parent || n.document
+                      (ctx.css(r, *extras).include?(n) rescue false)
+                    end
+              out << n if hit && !out.include?(n)
             end
           end
           out = out | n.css(*rules)

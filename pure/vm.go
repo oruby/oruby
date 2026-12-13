@@ -75,7 +75,7 @@ func (mrb *MrbState) vmExec() (result Value) {
 					if re, ok := r.(*RubyError); ok {
 						mrb.exc = re.exc
 					} else {
-						mrb.exc = mrb.newExc(mrb.runtimeError, "Go panic: "+toString(r)).basic()
+						mrb.exc = mrb.goPanicExc(r).basic()
 					}
 					panicked = true
 				}

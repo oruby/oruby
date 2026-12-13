@@ -15,7 +15,7 @@ const (
 	strFlagWindows31J
 	strFlagEUCJP
 	strJapaneseMask = strFlagShiftJIS | strFlagWindows31J | strFlagEUCJP
-	strEncodingMask = strFlagBinary | strJapaneseMask
+	strEncodingMask = strFlagBinary | strJapaneseMask | strFlagSingleByte | strSBIndexMask
 )
 
 func japaneseCodec(flags uint32) encoding.Encoding {

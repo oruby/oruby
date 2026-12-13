@@ -105,3 +105,33 @@ func TestIOPure(t *testing.T) {
 	}
 	_ = os.Remove(fpath)
 }
+
+// IO#each_line and its alias IO#each, with a block, a separator, a limit and
+// chomp:, and as an Enumerator. Results are MRI 4.1's.
+func TestIOEachLinePure(t *testing.T) {
+	compiler, _ := filepath.Abs("../../bin/orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`def pipe(s) = IO.pipe.tap { |r, w| w.write(s); w.close }.first
+out = []
+out << pipe("a\nb\nc").each_line.class
+a = []
+r = pipe("a\nbb\n\nc")
+out << r.each_line(chomp: true) { |l| a << l }.equal?(r) << a
+out << pipe("a,b,c").each(",").to_a.size
+b = []; pipe("a,b,c").each(",") { |l| b << l }; out << b
+c = []; pipe("abcdef\n").each_line(3) { |l| c << l }; out << c
+out << pipe("x\ny\n").each_line.to_a
+out.inspect
+`, "io_each_line_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	want := `[Enumerator, true, ["a", "bb", "", "c"], 3, ["a,", "b,", "c"], ["abc", "def", "\n"], ["x\n", "y\n"]]`
+	if err != nil || v.String() != want {
+		t.Fatalf("got %v, %v", v.String(), err)
+	}
+}

@@ -350,6 +350,13 @@ func writeC14NAttr(b *strings.Builder, s string) {
 // ---------------------------------------------------------------------------
 
 func cssToXPath(selector, prefix string) (string, error) {
+	return cssToXPathNS(selector, prefix, "")
+}
+
+// cssToXPathNS is cssToXPath with elemNS (when not "") as the prefix of every
+// unprefixed element name, as Nokogiri's XPathVisitor writes "xmlns:" in a
+// document whose root declares a default namespace.
+func cssToXPathNS(selector, prefix, elemNS string) (string, error) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" {
 		return "", fmt.Errorf("empty CSS selector")
@@ -360,7 +367,7 @@ func cssToXPath(selector, prefix string) (string, error) {
 	groups := splitTopLevel(selector, ',')
 	var out []string
 	for _, g := range groups {
-		xp, err := cssComplexToXPath(strings.TrimSpace(g), prefix)
+		xp, err := cssComplexToXPath(strings.TrimSpace(g), prefix, elemNS)
 		if err != nil {
 			return "", err
 		}
@@ -415,7 +422,7 @@ type cssStep struct {
 	compound   string
 }
 
-func cssComplexToXPath(sel, prefix string) (string, error) {
+func cssComplexToXPath(sel, prefix, elemNS string) (string, error) {
 	steps, err := tokenizeCSSSteps(sel)
 	if err != nil {
 		return "", err
@@ -449,6 +456,10 @@ func cssComplexToXPath(sel, prefix string) (string, error) {
 			} else {
 				b.WriteString("/following-sibling::")
 			}
+		}
+		if elemNS != "" && tag != "*" && !strings.ContainsAny(tag, ":@") {
+			b.WriteString(elemNS)
+			b.WriteByte(':')
 		}
 		b.WriteString(tag)
 		for _, p := range preds {
@@ -1005,7 +1016,7 @@ func cssPseudoToXPath(pseudo, arg string, hasArg bool, tag string, priorPreds []
 			if strings.HasPrefix(sg, ">") || strings.HasPrefix(sg, "+") || strings.HasPrefix(sg, "~") {
 				prefix = ""
 			}
-			xp, err := cssComplexToXPath(sg, prefix)
+			xp, err := cssComplexToXPath(sg, prefix, "")
 			if err != nil {
 				return "", false, err
 			}

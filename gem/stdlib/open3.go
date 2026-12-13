@@ -26,8 +26,18 @@ func raiseOpen3Error(mrb *rt.MrbState, err error) rt.MrbValue {
 	if errors.As(err, &path) && errors.Is(path.Err, exec.ErrNotFound) {
 		return rb.Raise(mrb, "Errno::ENOENT", "No such file or directory - %s", path.Path)
 	}
+	// a chdir: directory that is not there, as MRI's spawn reports it
+	var errno syscall.Errno
+	if path != nil && errors.As(path.Err, &errno) {
+		if name, ok := open3Errnos[errno]; ok {
+			msg := errno.Error()
+			return rb.Raise(mrb, "Errno::"+name, "%s - %s", strings.ToUpper(msg[:1])+msg[1:], path.Path)
+		}
+	}
 	return mrb.RaiseError(err)
 }
+
+var open3Errnos = map[syscall.Errno]string{syscall.ENOENT: "ENOENT", syscall.ENOTDIR: "ENOTDIR", syscall.EACCES: "EACCES"}
 
 func open3Command(mrb *rt.MrbState, env, command, chdir rt.Value) (*exec.Cmd, error) {
 	var argv []string
@@ -64,6 +74,14 @@ func open3Command(mrb *rt.MrbState, env, command, chdir rt.Value) (*exec.Cmd, er
 	cmd := &exec.Cmd{Path: path, Args: argv}
 	if !chdir.IsNil() {
 		cmd.Dir = mrb.String(chdir)
+		// checked here: ForkExec's bare errno would not say it was the chdir
+		if fi, err := os.Stat(cmd.Dir); err != nil {
+			errno := syscall.ENOENT
+			_ = errors.As(err, &errno)
+			return nil, &os.PathError{Op: "chdir", Path: cmd.Dir, Err: errno}
+		} else if !fi.IsDir() {
+			return nil, &os.PathError{Op: "chdir", Path: cmd.Dir, Err: syscall.ENOTDIR}
+		}
 	}
 	if !env.IsNil() {
 		overrides := map[string]rt.Value{}

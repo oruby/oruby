@@ -413,3 +413,47 @@ func TestXIncludeStreamingSAXAndXSLTRegister(t *testing.T) {
 		}
 	}
 }
+
+// NodeSet#css matches the set's own nodes as well as their descendants, also
+// with a handler argument, which rails-dom-testing's nested assert_select
+// passes (MRI's Nokogiri: the implied "self::" context)
+func TestNodeSetCSSSelfWithHandler(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	_, err := mrb.Eval(`
+		require "nokogiri"
+		frag = Nokogiri::HTML5.fragment('<div><input class="a custom" name="x"><p class="custom">t</p></div>')
+		h = Object.new
+		ns = frag.css("input")
+		raise "plain #{ns.css(".custom").size}" unless ns.css(".custom").size == 1
+		raise "handler #{ns.css(".custom", h).size}" unless ns.css(".custom", h).size == 1
+		raise "nil extra" unless ns.css(".custom", nil).size == 1
+		raise "descendant" unless frag.css("div").css("p", h).size == 1
+		raise "rule spanning the set's node" unless frag.css("div").css("div p", h).size == 1
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// In an XML document whose root declares a default namespace, CSS element
+// names are in it (Nokogiri writes xmlns:Name): Creek's css("Relationship")
+// on workbook.xml.rels.
+func TestCSSDefaultNamespaceXML(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`
+		require "nokogiri"
+		d = Nokogiri::XML(%q(<Rels xmlns="urn:r" xmlns:p="urn:p"><Rel Id="a"/><Rel Id="b"/><p:Other/></Rels>))
+		[d.css("Rel").size, d.css("Rels > Rel").map { _1["Id"] }, d.css("p|Other").size, d.root.css("Rel").size,
+		 d.css("rel").size, Nokogiri::XML("<A><Bc/></A>").css("Bc").size].inspect
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String(); got != `[2, ["a", "b"], 1, 2, 0, 1]` {
+		t.Fatalf("got %s", got)
+	}
+}

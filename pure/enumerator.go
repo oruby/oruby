@@ -4,7 +4,12 @@ type enumeratorData struct {
 	obj  Value
 	mid  MrbSym
 	args []Value
+	kw   Value // the call's keyword arguments (a Hash), or nil
 	gen  *RProc
+	// size is Enumerator.new(size)'s (a value or a callable), sizeFn the
+	// block of to_enum { size }
+	size   Value
+	sizeFn *RProc
 }
 
 func (e *enumeratorData) gcMark(mark func(Value)) {
@@ -12,9 +17,29 @@ func (e *enumeratorData) gcMark(mark func(Value)) {
 	for _, a := range e.args {
 		mark(a)
 	}
+	mark(e.kw)
 	if e.gen != nil {
 		mark(e.gen.Value())
 	}
+	mark(e.size)
+	if e.sizeFn != nil {
+		mark(e.sizeFn.Value())
+	}
+}
+
+// enumArgsKw are the running method's positional arguments and its keyword
+// Hash (nil when none), kept apart as an Enumerator calls the method again
+// with them (to_enum(:each_line, sep, chomp: true)).
+func (mrb *MrbState) enumArgsKw() ([]Value, Value) {
+	args := mrb.GetArgs()
+	kw := mrb.GetArgsKw()
+	if kw.Type() != MrbTTHash {
+		return args, nilValue
+	}
+	if n := len(args); n > 0 && args[n-1] == kw {
+		args = args[:n-1]
+	}
+	return args, kw
 }
 
 func (mrb *MrbState) initEnumerator() {
@@ -38,11 +63,14 @@ func (mrb *MrbState) initEnumerator() {
 	mrb.AliasMethod(yielderCls, mrb.Intern("<<"), mrb.Intern("yield"))
 
 	enumCls.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
-		args := mrb.GetArgs()
+		args, kw := mrb.enumArgsKw()
 		blk := mrb.GetArgsBlock()
-		d := &enumeratorData{}
+		d := &enumeratorData{kw: kw}
 		if blk.Type() == MrbTTProc {
 			d.gen = blk.proc()
+			if len(args) >= 1 {
+				d.size = args[0]
+			}
 		} else if len(args) >= 1 {
 			d.obj = args[0]
 			d.mid = mrb.Intern("each")
@@ -70,16 +98,24 @@ func (mrb *MrbState) initEnumerator() {
 		if d.gen != nil {
 			y := mrb.allocObject(yielderCls)
 			_ = mrb.SetIV(y, "@blk", blk)
-			if _, err := mrb.CallProc(d.gen, y, []Value{y}, nil); err != nil {
+			// each returns what the generator block does, as MRI's
+			v, err := mrb.CallProc(d.gen, procSelf(d.gen), []Value{y}, nil)
+			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			return self
+			return v
 		}
 		var bp *RProc
 		if blk.Type() == MrbTTProc {
 			bp = blk.proc()
 		}
-		v, err := mrb.FuncallArgv(d.obj, d.mid, d.args, bp)
+		var v Value
+		var err error
+		if d.kw.Type() == MrbTTHash {
+			v, err = mrb.FuncallArgvKw(d.obj, d.mid, d.args, d.kw, bp)
+		} else {
+			v, err = mrb.FuncallArgv(d.obj, d.mid, d.args, bp)
+		}
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -92,6 +128,65 @@ func (mrb *MrbState) initEnumerator() {
 			return self
 		}
 		return enumEach(mrb, self, blk)
+	}, ArgsNone())
+
+	// Enumerator#size: Enumerator.new(size)'s (called when it is callable),
+	// to_enum's block (called with the method's arguments), or for the
+	// iterators of Array, Hash, Struct and Range that yield each element
+	// once, the receiver's size, and Integer#times' self; otherwise nil.
+	// Port of: enumerator.c (enumerator_size) of MRI 4.1, for those sizes.
+	sizeOfEach := map[MrbSym]bool{}
+	for _, name := range []string{"each", "map", "collect", "flat_map", "collect_concat", "each_with_index",
+		"select", "filter", "reject", "filter_map", "each_entry", "each_index", "reverse_each", "each_key",
+		"each_value", "each_pair", "sort_by", "min_by", "max_by", "group_by", "partition", "find_index",
+		"select!", "filter!", "reject!", "map!", "collect!", "delete_if", "keep_if", "each_with_object"} {
+		sizeOfEach[mrb.Intern(name)] = true
+	}
+	enumCls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
+		d := getEnum(self)
+		switch {
+		case d == nil:
+			return nilValue
+		case d.gen != nil:
+			if !d.size.IsNil() && mrb.RespondTo(d.size, mrb.Intern("call")) {
+				v, err := mrb.Funcall(d.size, "call")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			}
+			return d.size
+		case d.sizeFn != nil:
+			v, err := mrb.CallProc(d.sizeFn, d.obj, d.args, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		case d.mid == mrb.Intern("times") && d.obj.IsInteger():
+			if d.obj.Int() < 0 {
+				return IntValue(0)
+			}
+			return d.obj
+		case d.mid == mrb.Intern("find_index") && len(d.args) > 0:
+			return nilValue
+		case sizeOfEach[d.mid]:
+			switch d.obj.Type() {
+			case MrbTTArray, MrbTTHash, MrbTTStruct, MrbTTRange:
+				v, err := mrb.Funcall(d.obj, "size")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			}
+			if mrb.ObjIsKindOf(d.obj, enumCls) {
+				v, err := mrb.Funcall(d.obj, "size")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			}
+		}
+		return nilValue
 	}, ArgsNone())
 
 	enumCls.DefineMethodV("with_index", func(mrb *MrbState, self Value) Value {
@@ -128,7 +223,7 @@ func (mrb *MrbState) initEnumerator() {
 	}, ArgsOpt(1))
 
 	toEnum := func(mrb *MrbState, self Value) Value {
-		args := mrb.GetArgs()
+		args, kw := mrb.enumArgsKw()
 		mid := mrb.Intern("each")
 		var rest []Value
 		if len(args) >= 1 {
@@ -137,8 +232,12 @@ func (mrb *MrbState) initEnumerator() {
 		if len(args) > 1 {
 			rest = append([]Value(nil), args[1:]...)
 		}
+		d := &enumeratorData{obj: self, mid: mid, args: rest, kw: kw}
+		if blk := mrb.GetArgsBlock(); blk.Type() == MrbTTProc {
+			d.sizeFn = blk.proc()
+		}
 		obj := mrb.allocObject(enumCls)
-		mrb.DataSetInterface(obj, &enumeratorData{obj: self, mid: mid, args: rest})
+		mrb.DataSetInterface(obj, d)
 		return obj
 	}
 	mrb.DefineMethodV(mrb.kernelModule, "to_enum", toEnum, ArgsAny())

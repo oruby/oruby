@@ -5,6 +5,8 @@ package stdlib_test
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	_ "github.com/oruby/oruby/gem/stdlib"
@@ -34,6 +36,16 @@ Open3.popen3("/bin/sh", "-c", "cat; printf problem >&2; exit 4") do |input, outp
   raise "pipes" unless output.read == "echo" && errors.read == "problem"
   raise "waiter" unless waiter.is_a?(Thread) && waiter.value.exitstatus == 4 &&
     waiter.value.pid == waiter.pid
+end
+# a chdir: that is not there is MRI's Errno::ENOENT for the directory
+[-> { Open3.capture3("true", chdir: "/nonexistent-open3") },
+ -> { Open3.popen3("true", chdir: "/nonexistent-open3") }].each do |f|
+  begin
+    f.call
+    raise "chdir did not raise"
+  rescue Errno::ENOENT => e
+    raise "chdir: #{e.message}" unless e.message == "No such file or directory - /nonexistent-open3"
+  end
 end
 true
 `, "open3_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
@@ -280,5 +292,298 @@ true
 `, "optparse_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
 	if err != nil || !v.IsTrue() {
 		t.Fatalf("OptionParser: %v (%v)", v, err)
+	}
+}
+
+// TestPathnameCorePure: Pathname needs no require (a core class in Ruby 4),
+// and open-uri, drb, matrix and getoptlong load, and StringIO is the full one.
+func TestPathnameCorePure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`
+raise "defined?" unless defined?(Pathname) == "constant"
+raise "join" unless Pathname.new("/a").join("b").to_s == "/a/b"
+require "open-uri"
+raise "open-uri" unless URI.respond_to?(:open) && defined?(OpenURI::HTTPError)
+require "drb"
+raise "drb" unless defined?(DRb::DRbObject) && defined?(DRb::DRbUndumped)
+require "matrix"
+raise "matrix" unless Vector[3, 4].r == 5.0 && Matrix[[1, 2], [3, 4]].determinant == -2
+require "getoptlong"
+raise "getoptlong" unless defined?(GetoptLong::REQUIRED_ARGUMENT)
+require "rbconfig"
+raise "rubylibdir" unless RbConfig::CONFIG["rubylibdir"].end_with?("/lib/oruby/4.1.0") && RbConfig::CONFIG["sitelibdir"].is_a?(String)
+require "stringio"
+io = StringIO.new
+io.puts "a"; io.printf("%d", 1)
+raise "stringio" unless io.string == "a\n1" && StringIO.new("x\ny").each_line.to_a == ["x\n", "y"]
+:ok
+`, "pathname_core_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.IsSym() || mrb.Name(v.Sym()) != "ok" {
+		t.Fatalf("got %v", v)
+	}
+}
+
+// Timeout.timeout on pure: the block's value, a deadline ending sleep and an
+// IO read, a given exception class and message, nesting, nil. MRI 4.1's.
+func TestTimeoutPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`require "timeout"
+out = []
+out << Timeout.timeout(1) { :done }
+t = Time.now
+out << (begin; Timeout.timeout(0.05) { sleep 2 }; rescue Timeout::Error => e; [e.class, e.message]; end)
+out << (Time.now - t < 1)
+out << (begin; Timeout.timeout(0.05, ArgumentError, "slow") { sleep 2 }; rescue ArgumentError => e; [e.class, e.message]; end)
+out << (begin; Timeout.timeout(5) { Timeout.timeout(0.05) { sleep 2 } }; rescue Timeout::Error => e; e.message; end)
+out << Timeout.timeout(0.05) { sleep 0.01; :short }
+r, w = IO.pipe
+out << (begin; Timeout.timeout(0.05) { r.read(1) }; rescue Timeout::Error => e; e.class; end)
+out << Timeout.timeout(nil) { 1 }
+out.inspect
+`, "timeout_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	want := `[:done, [Timeout::Error, "execution expired"], true, [ArgumentError, "slow"], "execution expired", :short, Timeout::Error, 1]`
+	if err != nil || v.String() != want {
+		t.Fatalf("got %v, %v", v.String(), err)
+	}
+}
+
+// An accessor that is not a method name is what MRI's Forwardable compiles
+// it as: a constant path from Object (Faraday's :'Faraday::Utils') or an
+// expression evaluated in the receiver.
+func TestForwardableAccessorKindsPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`
+require "forwardable"
+module FwdUtil
+  def self.escape(s) = "e:#{s}"
+end
+module FwdOuter
+  class Enc
+    extend Forwardable
+    def_delegators :'FwdUtil', :escape
+    def_delegator :'::FwdUtil', :escape, :esc2
+    def_delegator :@items, :size
+    def_delegator :items, :first
+    def_delegator :'items.last', :to_s, :last_s
+    attr_reader :items
+    def initialize = @items = [1, 2, 3]
+  end
+end
+module FwdSingle
+  extend SingleForwardable
+  def_delegator :'FwdUtil', :escape
+end
+e = FwdOuter::Enc.new
+[e.escape("x"), e.esc2("y"), e.size, e.first, e.last_s, FwdSingle.escape("z")].inspect
+`, "forwardable_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(v); got != `["e:x", "e:y", 3, 1, "3", "e:z"]` {
+		t.Fatalf("forwardable returned %s", got)
+	}
+}
+
+// StringIO#initialize returns self, as MRI's: Puma's IOBuffer is
+// `def initialize; super.binmode; end`.
+func TestStringIOInitializeReturnsSelfPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`
+require "stringio"
+class SIOBuffer < StringIO
+  def initialize; super.binmode; end
+end
+b = SIOBuffer.new
+b << "x"
+[b.class, b.string].inspect
+`, "stringio_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(v); got != `[SIOBuffer, "x"]` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// Dir.mktmpdir with a prefix (Ferrum's user data dir) makes the directory
+// under Dir.tmpdir.
+func TestMktmpdirPrefixPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`
+require "tmpdir"
+d = Dir.mktmpdir("ferrum_user_data_dir_")
+ok = [File.directory?(d), File.basename(d).start_with?("ferrum_user_data_dir_"), File.dirname(d) == Dir.tmpdir]
+Dir.rmdir(d)
+inner = nil
+Dir.mktmpdir { |x| inner = x; ok << File.directory?(x) }
+(ok << File.exist?(inner)).inspect
+`, "mktmpdir_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(v); got != `[true, true, true, true, false]` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// Ripper is Prism's Ripper translation over the Prism parser of the eval
+// compiler's process (Kernel.__oruby_prism_*): the same s-expressions and
+// tokens as MRI's (Ducien's ScriptLint).
+func TestRipperPrismPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	lib, _ := filepath.Abs(filepath.Join("..", "..", "lib", "oruby", "4.1.0"))
+	for _, p := range []string{compiler, filepath.Join(lib, "ripper.rb")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Skipf("needs make bin: %v", err)
+		}
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`
+$LOAD_PATH.unshift `+strconv.Quote(lib)+`
+require "ripper"
+code = "x = 1\n# c\nputs x if x > 0\nWF.step(:a) { |y| y * 2 }\n__END__\nraw\n"
+out = +""
+out << Ripper.sexp(code).inspect << "\n"
+out << Ripper.lex(code).map { |(l, c), ev, tok, _| [l, c, ev, tok] }.inspect << "\n"
+out << Ripper.sexp("def (").inspect << "\n"
+out << [Ruby::Prism.parse_success?("1 +"), Ruby::Prism::StringQuery.local?("foo")].inspect << "\n"
+`, "ripper_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[:program, [[:assign, [:var_field, [:@ident, "x", [1, 0]]], [:@int, "1", [1, 4]]], [:if_mod, [:binary, [:var_ref, [:@ident, "x", [3, 10]]], :>, [:@int, "0", [3, 14]]], [:command, [:@ident, "puts", [3, 0]], [:args_add_block, [[:var_ref, [:@ident, "x", [3, 5]]]], false]]], [:method_add_block, [:method_add_arg, [:call, [:var_ref, [:@const, "WF", [4, 0]]], [:@period, ".", [4, 2]], [:@ident, "step", [4, 3]]], [:arg_paren, [:args_add_block, [[:symbol_literal, [:symbol, [:@ident, "a", [4, 9]]]]], false]]], [:brace_block, [:block_var, [:params, [[:@ident, "y", [4, 15]]], nil, nil, nil, nil, nil, nil], false], [[:binary, [:var_ref, [:@ident, "y", [4, 18]]], :*, [:@int, "2", [4, 22]]]]]]]]
+[[1, 0, :on_ident, "x"], [1, 1, :on_sp, " "], [1, 2, :on_op, "="], [1, 3, :on_sp, " "], [1, 4, :on_int, "1"], [1, 5, :on_nl, "\n"], [2, 0, :on_comment, "# c\n"], [3, 0, :on_ident, "puts"], [3, 4, :on_sp, " "], [3, 5, :on_ident, "x"], [3, 6, :on_sp, " "], [3, 7, :on_kw, "if"], [3, 9, :on_sp, " "], [3, 10, :on_ident, "x"], [3, 11, :on_sp, " "], [3, 12, :on_op, ">"], [3, 13, :on_sp, " "], [3, 14, :on_int, "0"], [3, 15, :on_nl, "\n"], [4, 0, :on_const, "WF"], [4, 2, :on_period, "."], [4, 3, :on_ident, "step"], [4, 7, :on_lparen, "("], [4, 8, :on_symbeg, ":"], [4, 9, :on_ident, "a"], [4, 10, :on_rparen, ")"], [4, 11, :on_sp, " "], [4, 12, :on_lbrace, "{"], [4, 13, :on_sp, " "], [4, 14, :on_op, "|"], [4, 15, :on_ident, "y"], [4, 16, :on_op, "|"], [4, 17, :on_sp, " "], [4, 18, :on_ident, "y"], [4, 19, :on_sp, " "], [4, 20, :on_op, "*"], [4, 21, :on_sp, " "], [4, 22, :on_int, "2"], [4, 23, :on_sp, " "], [4, 24, :on_rbrace, "}"], [4, 25, :on_nl, "\n"], [5, 0, :on___end__, "__END__\n"]]
+nil
+[false, true]
+`
+	if got := mrb.String(v); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Enumerable#grep's match is the caller's $~ in the block (Prism's Ripper
+// translation: grep(/\Aon_/) { $'.to_sym }), through a Ruby #each too.
+func TestEnumGrepBackrefPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb.SetEvalCompiler(c)
+	out := &strings.Builder{}
+	mrb.SetStdout(out)
+	if _, err := mrb.EvalString(`p(%w[on_a foo on_bc].grep(/\Aon_(\w+)/) { $1 })
+p(%w[on_a foo on_bc].grep(/\Aon_/) { $' })
+def m; [:on_a, :foo].grep(/\Aon_/) { $'.to_sym }; end
+p m
+class E; include Enumerable; def each; yield "xa"; yield "yb"; end; end
+p(E.new.grep(/x(.)/) { $1 })
+p [1, "a", 2].grep(Integer), [1, "a", 2].grep_v(Integer) { |x| x * 2 }
+p (1..10).grep(3..4)
+"zz" =~ /(z)/
+[1].grep(Integer) { }
+p $1
+`, "grep_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), `["a", "bc"]
+["a", "bc"]
+[:a]
+["a"]
+[1, 2]
+["aa"]
+[3, 4]
+"z"
+`; got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A match in code eval'd in a block's binding is that block's $~
+// (amazing_print's Array#grep sets the caller block's $~ so).
+func TestBindingEvalBackrefPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb.SetEvalCompiler(c)
+	out := &strings.Builder{}
+	mrb.SetStdout(out)
+	if _, err := mrb.EvalString(`blk = proc { $' }
+eval("%Q/on_abc/ =~ /\\Aon_/", blk.binding)
+p blk.call
+class Foo
+  def on_x; end
+  private :on_x
+  p private_instance_methods(false)
+end
+def m
+  b = proc { $1 }
+  eval("'xy' =~ /x(y)/", b.binding)
+  b.call
+end
+p m
+`, "binding_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), `"abc"
+[:on_x]
+"y"
+`; got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }

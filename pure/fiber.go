@@ -320,6 +320,7 @@ func (mrb *MrbState) runFiber(f *RFiber, input fiberInput) {
 	var result fiberResult
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			panicStack(recovered)
 			result.err = mrb.errorf(mrb.runtimeError, "Go panic: %s", toString(recovered))
 		}
 		f.status = FiberTerminated

@@ -158,6 +158,15 @@ func (mrb *MrbState) initModuleAndClass() {
 		return modAttrWriter(mrb, self)
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "attr", modAttrReader, ArgsAny())
+	// Module#const_missing: the default raises NameError (a Ruby one, which
+	// lookups call instead, may call it with super)
+	mrb.DefineMethodV(mc, "const_missing", func(mrb *MrbState, self Value) Value {
+		name := mrb.GetArgsFirst()
+		if !name.IsSym() {
+			return mrb.Raise(mrb.typeError, "not a symbol")
+		}
+		return mrb.RaiseError(mrb.uninitializedConstant(self.class(), name.Sym()))
+	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "const_get", func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
 		if arg.Type() == MrbTTString && strings.Contains(arg.String(), "::") {
@@ -538,8 +547,14 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsNone())
 	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, flags: methodFlagNeedsFrame})
 	mrb.DefineMethodV(cc, "allocate", func(mrb *MrbState, self Value) Value { return mrb.allocObject(self.class()) }, ArgsNone())
+	// skips included modules only: a singleton class's superclass is the
+	// superclass's singleton class (A.singleton_class.superclass is
+	// #<Class:Object>), as rb_class_superclass
 	mrb.DefineMethodV(cc, "superclass", func(mrb *MrbState, self Value) Value {
-		s := realClass(self.class().super)
+		s := self.class().super
+		for s != nil && s.tt == MrbTTIClass {
+			s = s.super
+		}
 		if s == nil {
 			return nilValue
 		}
@@ -728,11 +743,18 @@ func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 		}
 		for _, n := range names {
 			mid := mrb.symArg(n)
-			m, _ := mrb.FindMethod(self.class(), mid)
+			m, owner := mrb.FindMethod(self.class(), mid)
 			if !m.Defined() {
 				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
 			}
 			m.Vis = vis
+			// an inherited method: an entry standing for it (MRI's ZSUPER),
+			// so its `super` still starts after its own owner
+			if owner != originClass(self.class()) && owner != self.class() {
+				m.flags |= methodFlagZsuper
+			} else {
+				m.flags &^= methodFlagZsuper
+			}
 			mrb.DefineMethodRaw(self.class(), mid, m)
 		}
 	}

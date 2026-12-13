@@ -1146,7 +1146,12 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "+", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTArray {
-			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Array", mrb.typeNameForError(o))
+			// an object with to_ary (an ActiveRecord relation) as MRI's rb_ary_plus
+			v, err := mrb.convertType(o, MrbTTArray, "Array", "to_ary")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			o = v
 		}
 		return mrb.aryValue(append(append([]Value(nil), self.ary().a...), o.ary().a...))
 	}, ArgsReq(1))

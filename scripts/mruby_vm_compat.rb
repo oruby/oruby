@@ -1508,6 +1508,11 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   def self.implicit_rest(source)
     large_branches(source)
     regexp_encoding_arg(source)
+    # `if x.nil?` calls #nil? as MRI does, not an OP_JMPNIL that skips it:
+    # Arel's nodes (Casted, Quoted) redefine nil?, and folded it turned
+    # where.not(col: nil) into "col != NULL"
+    replace(source, "        if (mid == sym_nil_p && n->arguments == NULL) {",
+      "        if (0 && mid == sym_nil_p && n->arguments == NULL) {")
     source.gsub!('#include "../include/', '#include "')
     replace(source, '#include <assert.h>', "#include <assert.h>\n#include <stdatomic.h>\n#define MRC_TARGET_MRUBY 1\n#include <mruby.h>\n#include \"oruby-vm-compat.h\"\n\nstatic _Atomic int oruby_chilled_options;\nvoid oruby_compiler_literal_options(int options) { atomic_store(&oruby_chilled_options, options); }")
     replace(source, '              genop_3(s, OP_SEND, cursp(), new_sym(s, MRC_OPSYM_2(eqq)), 1);', <<~'C'.chomp.gsub(/^/, "              "))
@@ -2582,6 +2587,36 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
+  # {n,m}'s optional copies nest (x(x(x)?)?)? rather than following each
+  # other (x?x?x?): each SPLIT leaves for the end of the copies, not for the
+  # next copy. Both match the same strings, but on a failing match the flat
+  # form backtracks through every subset of the copies -- `(?!a)[a-z]{1,54}\Z`
+  # (a lookahead keeps it on the backtracker) gave up on "org214/" after the
+  # step limit, which is Rails routing a /:shortcode constraint.
+  def self.regexp_compiler(source)
+    replace(source, <<~'OLD'.chomp.gsub(/^/, " " * 8), <<~'NEW'.chomp.gsub(/^/, " " * 8))
+              for (int i = lo; i < max; i++) {
+                uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
+                emit_atom_copy(c, start, atom_size);
+                patch(c, split_pos, c->code_len);
+              }
+    OLD
+              /* the SPLITs are chained through their offsets until the end of
+                 the copies is known (oruby: nested, not flat, copies) */
+              uint32_t chain = UINT32_MAX;
+              for (int i = lo; i < max; i++) {
+                uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, chain);
+                chain = split_pos;
+                emit_atom_copy(c, start, atom_size);
+              }
+              while (chain != UINT32_MAX) {
+                uint32_t next = c->pat->code[chain].offset;
+                patch(c, chain, c->code_len);
+                chain = next;
+              }
+    NEW
+  end
+
   def self.install(build)
     # The regexp fallback uses mruby's Unicode case tables, without loading
     # the mruby Regexp and MatchData classes into ORuby.
@@ -2641,6 +2676,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     if build.name == "host"
       original = File.join(MRUBY_ROOT, "mrbgems/mruby-regexp/src/re_exec.c")
       install_source(original, File.join(overrides, "regexp/re_exec.c"), :regexp_executor).invoke
+      original = File.join(MRUBY_ROOT, "mrbgems/mruby-regexp/src/re_compile.c")
+      install_source(original, File.join(overrides, "regexp/re_compile.c"), :regexp_compiler).invoke
     end
   end
 end

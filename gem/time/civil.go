@@ -44,8 +44,29 @@ func exactSeconds(mrb *rt.MrbState, v rt.Value) (int, int64, error) {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, 0, rt.EFloatDomainError("value out of range")
 	}
-	whole := math.Floor(f)
-	return int(whole), int64((f - whole) * 1e9), nil
+	sec, ns := floatSecNsec(f)
+	return int(sec), ns, nil
+}
+
+// floatSecNsec splits Float seconds f into whole seconds and nanoseconds,
+// flooring f's exact value as MRI keeps it (Time.at(1.042).nsec is 42000000,
+// t - 0.042 has nsec 957999999).
+func floatSecNsec(f float64) (int64, int64) {
+	exact := new(big.Float).SetPrec(256).SetFloat64(f)
+	whole, _ := exact.Int(nil) // toward zero
+	if exact.Sign() < 0 && new(big.Float).SetInt(whole).Cmp(exact) != 0 {
+		whole.Sub(whole, big.NewInt(1))
+	}
+	frac := new(big.Float).SetPrec(256).Sub(exact, new(big.Float).SetPrec(256).SetInt(whole))
+	frac.Mul(frac, big.NewFloat(1e9))
+	ns, _ := frac.Int64() // 0 <= frac < 1e9: toward zero floors
+	return whole.Int64(), ns
+}
+
+// floatDuration is Float seconds f as a Duration, floored to nanoseconds.
+func floatDuration(f float64) time.Duration {
+	sec, ns := floatSecNsec(f)
+	return time.Duration(sec)*time.Second + time.Duration(ns)
 }
 
 // zoneLocation is the zone of Time.new's zone argument or in: keyword: an

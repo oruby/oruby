@@ -631,7 +631,17 @@ func (w *writer) exception(v rt.Value, limit int) error {
 	if c := w.mrb.IVGet(v, w.mrb.Intern("cause")); !c.IsNil() {
 		list = append(list, ivar{w.mrb.Intern("cause"), c})
 	}
-	list = append(list, w.ivars(v)...)
+	// a NameError's receiver is not dumped (MRI keeps it outside the
+	// instance variables): it is often an object Marshal cannot write, such
+	// as an ActionView instance of an anonymous class
+	nameError := w.mrb.ClassDefined("NameError") && w.mrb.ObjIsKindOf(v, w.mrb.ClassGet("NameError"))
+	receiver := w.mrb.Intern("@receiver")
+	for _, iv := range w.ivars(v) {
+		if nameError && iv.name == receiver {
+			continue
+		}
+		list = append(list, iv)
+	}
 	return w.writeIvarsBare(list, limit)
 }
 

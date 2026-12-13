@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/oruby/oruby"
@@ -57,5 +60,43 @@ missing = ->(*a) { begin; Gem::Specification.find_by_name(*a); :found; rescue Ge
 	want := `["oauth2", "2.1.0", "/@orb/0/gems/oauth2-2.1.0", ["oauth2", "rack"], Gem::MissingSpecError, Gem::MissingSpecError, "3.2.8", false, Gem::MissingSpecError]`
 	if err != nil || mrb.String(v) != want {
 		t.Fatalf("got  %v, %v\nwant %s", mrb.String(v), err, want)
+	}
+}
+
+// TestBundlerShimGemFindFiles: Gem.find_files searches the load path, as
+// Minitest finds its plugins in a bundle.
+func TestBundlerShimGemFindFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "minitest"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"minitest/a_plugin.rb", "minitest/b_plugin.rb", "minitest/other.rb"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	if _, err := mrb.Eval(string(generateBundlerSetupSource(nil))); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.Eval(`$LOAD_PATH.unshift(` + strconv.Quote(dir) + `)
+Gem.find_files("minitest/*_plugin").map { |f| File.basename(f) }.sort.inspect`)
+	if err != nil || mrb.String(v) != `["a_plugin.rb", "b_plugin.rb"]` {
+		t.Fatalf("got %v, %v", mrb.String(v), err)
+	}
+}
+
+// Gem::Version.create and #prerelease? as RubyGems' on MRI 4.1 (friendly_id
+// calls create)
+func TestBundlerShimGemVersionCreate(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	if _, err := mrb.Eval(string(generateBundlerSetupSource(nil))); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.Eval(`v = Gem::Version.new("8.1.4.1"); [Gem::Version.create(v).equal?(v), Gem::Version.create(nil).to_s, Gem::Version.create("8.1") < v, Gem::Version.create("8.1").class, Gem::Version.new("1.0.pre").prerelease?, v.prerelease?].inspect`)
+	if err != nil || mrb.String(v) != `[true, "0", true, Gem::Version, true, false]` {
+		t.Fatalf("got %v, %v", mrb.String(v), err)
 	}
 }

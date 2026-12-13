@@ -76,29 +76,13 @@ func (mrb *MrbState) initCore() {
 	mrb.DefineClass("FiberError", mrb.standardError)
 	mrb.DefineClass("NoMatchingPatternError", mrb.standardError)
 	mrb.DefineClass("SystemStackError", mrb.exceptionClass)
-	sysCallErr := mrb.DefineClass("SystemCallError", mrb.standardError)
-	errnoMod := mrb.DefineModule("Errno")
-	for _, name := range []string{
-		"EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "EBADF",
-		"EAGAIN", "ENOMEM", "EACCES", "EFAULT", "EBUSY", "EEXIST",
-		"EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE",
-		"EMFILE", "ENOTTY", "EFBIG", "ENOSPC", "ESPIPE", "EROFS",
-		"EMLINK", "EPIPE", "EDOM", "ERANGE", "EDEADLK", "ENAMETOOLONG",
-		"ENOLCK", "ENOSYS", "ENOTEMPTY", "ELOOP", "EWOULDBLOCK",
-		"EINPROGRESS", "EALREADY", "ENOTSOCK", "EDESTADDRREQ",
-		"EMSGSIZE", "EPROTOTYPE", "ENOPROTOOPT", "EPROTONOSUPPORT",
-		"EOPNOTSUPP", "EAFNOSUPPORT", "EADDRINUSE", "EADDRNOTAVAIL",
-		"ENETDOWN", "ENETUNREACH", "ECONNABORTED", "ECONNRESET",
-		"ENOBUFS", "EISCONN", "ENOTCONN", "ETIMEDOUT", "ECONNREFUSED",
-		"EHOSTUNREACH", "ECANCELED",
-	} {
-		mrb.DefineClassUnder(errnoMod, name, sysCallErr)
-	}
+	mrb.initErrno()
 
 	mrb.initConcurrency()
 	mrb.initSharedCache()
 
 	mrb.initKernel()
+	mrb.initTimeout()
 	mrb.initObject()
 	mrb.initStruct()
 	mrb.initDataClass()
@@ -113,10 +97,14 @@ func (mrb *MrbState) initCore() {
 	mrb.initRational()
 	mrb.initString()
 	mrb.initStringSwapcase()
+	mrb.initStringSucc(mrb.stringClass)
+	mrb.initStringExtra(mrb.stringClass)
+	mrb.initWarning()
 	mrb.initPack()
 	mrb.initArray()
 	mrb.initArrayExt()
 	mrb.initIntegerExt()
+	mrb.initNumericComplex()
 	mrb.initHash()
 	mrb.initRange()
 	mrb.initSet()
@@ -127,6 +115,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initMath()
 	mrb.initGC()
 	mrb.initObjectSpace()
+	mrb.initPrism()
 	mrb.loadMrbgems()
 	mrb.initEnumFast()
 	mrb.bopRedefined = false
@@ -147,8 +136,39 @@ func (w *weakMap) gcMark(mark func(Value)) {
 
 func (mrb *MrbState) initObjectSpace() {
 	osMod := mrb.DefineModule("ObjectSpace")
-	osMod.DefineClassMethodV("define_finalizer", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsAny())
-	osMod.DefineClassMethodV("undefine_finalizer", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsReq(1))
+	// define_finalizer(obj, callable = block): the callable runs with obj's
+	// id at exit (pure runs no finalizer when the GC frees obj)
+	osMod.DefineClassMethodV("define_finalizer", func(mrb *MrbState, _ Value) Value {
+		args, blk := mrb.GetArgs(), mrb.GetArgsBlock()
+		if len(args) == 0 {
+			return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1..2)")
+		}
+		obj, fn := args[0], blk
+		if len(args) > 1 {
+			fn = args[1]
+		}
+		if !mrb.RespondTo(fn, mrb.Intern("call")) {
+			return mrb.Raisef(mrb.argumentError, "wrong type argument %s (should be callable)", mrb.typeNameForError(fn))
+		}
+		if err := mrb.CheckFrozen(obj); err != nil {
+			return mrb.RaiseError(err)
+		}
+		mrb.finalizers = append(mrb.finalizers, fn)
+		mrb.finalizerIDs = append(mrb.finalizerIDs, mrb.ObjID(obj))
+		return mrb.aryValue([]Value{IntValue(0), fn})
+	}, ArgsArg(1, 1)|ArgsBlock())
+	osMod.DefineClassMethodV("undefine_finalizer", func(mrb *MrbState, _ Value) Value {
+		obj := mrb.GetArgsFirst()
+		id := mrb.ObjID(obj)
+		fs, ids := mrb.finalizers[:0], mrb.finalizerIDs[:0]
+		for i, f := range mrb.finalizers {
+			if mrb.finalizerIDs[i] != id {
+				fs, ids = append(fs, f), append(ids, mrb.finalizerIDs[i])
+			}
+		}
+		mrb.finalizers, mrb.finalizerIDs = fs, ids
+		return obj
+	}, ArgsReq(1))
 
 	getWM := func(self Value) *weakMap {
 		w, _ := mrb.DataGetInterface(self).(*weakMap)

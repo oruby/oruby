@@ -282,9 +282,32 @@ func (mrb *MrbState) ConstGet(c *RClass, k MrbSym) (Value, error) {
 		return nilValue, err
 	}
 	if v.IsUndef() {
-		return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.constPath(c, k))
+		return mrb.constMissing(c, k)
 	}
 	return v, nil
+}
+
+// constMissing is what a failed read of base::k gives (const_missing in
+// variable.c): base's const_missing when Ruby code defines one (it may
+// answer with a value), else the NameError of the default
+// Module#const_missing.
+func (mrb *MrbState) constMissing(base *RClass, k MrbSym) (Value, error) {
+	if base == nil {
+		base = mrb.objectClass
+	}
+	if m, _ := mrb.FindMethod(mrb.ClassOf(base.Value()), mrb.sym.constMissing); m.Defined() && m.rubyCode() {
+		return mrb.FuncallArgv(base.Value(), mrb.sym.constMissing, []Value{SymbolValue(k)}, nil)
+	}
+	return nilValue, mrb.uninitializedConstant(base, k)
+}
+
+// uninitializedConstant is the NameError for a missing base::k, with the
+// name and receiver MRI gives it.
+func (mrb *MrbState) uninitializedConstant(base *RClass, k MrbSym) error {
+	exc := mrb.newExc(mrb.nameError, "uninitialized constant "+mrb.constPath(base, k))
+	_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(k))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), base.Value())
+	return mrb.rubyError(exc.basic())
 }
 
 func (mrb *MrbState) constPath(c *RClass, k MrbSym) string {
@@ -338,7 +361,7 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 	if v, ok := mrb.objectClass.iv.get(k); ok {
 		return v, nil
 	}
-	return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(k))
+	return mrb.constMissing(cref, k)
 }
 
 func (mrb *MrbState) vmConstDefined(ci *CallInfo, k MrbSym) bool {

@@ -144,6 +144,13 @@ func (mrb *MrbState) builtinEach(v Value, c *RClass) bool {
 // values, as Hash#each does: what blk gets is the same, and enumSvalue
 // makes the [key, value] Array of them where one is kept.
 func (mrb *MrbState) enumEachFast(self, blk Value, fn func(ea []Value) (bool, error)) error {
+	return mrb.enumEachFastSpread(self, blk, false, fn)
+}
+
+// enumEachFastSpread is enumEachFast; with spread, a Hash's steps yield key
+// and value as two values whatever blk takes (Hash#map and #find for a
+// lambda: hashLambdaSpreadsPair).
+func (mrb *MrbState) enumEachFastSpread(self, blk Value, spread bool, fn func(ea []Value) (bool, error)) error {
 	var one [1]Value
 	switch self.Type() {
 	case MrbTTArray:
@@ -165,7 +172,7 @@ func (mrb *MrbState) enumEachFast(self, blk Value, fn func(ea []Value) (bool, er
 			break
 		}
 		var err error
-		if hashBlockDestructuresPair(blk) {
+		if spread || hashBlockDestructuresPair(blk) {
 			var two [2]Value
 			self.hash().each(func(k, v Value) bool {
 				two[0], two[1] = k, v
@@ -326,7 +333,8 @@ func (mrb *MrbState) initEnumFast() {
 		}
 		var out []Value
 		k := mrb.enumKeeper()
-		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+		spread := self.Type() == MrbTTHash && hashLambdaSpreadsPair(blk)
+		err := mrb.enumEachFastSpread(self, blk, spread, func(ea []Value) (bool, error) {
 			v, err := mrb.Yield(blk, ea...)
 			out = append(out, k.keep(v))
 			return true, err
@@ -356,12 +364,53 @@ func (mrb *MrbState) initEnumFast() {
 			return mrb.aryValue(out), true
 		}
 	}
+	// grep, grep_v: `pattern === v` (Regexp#===: $~) in Go, so its match is
+	// the caller's $~ when the block runs, as MRI's C grep (the Ruby one
+	// left it in its own frame: `grep(/\Aon_/) { $' }` got nil)
+	grep := func(keep bool) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if len(args) != 1 || (!blk.IsNil() && !isBlk(blk)) {
+				return nilValue, false
+			}
+			pat, eqq := args[0], mrb.Intern("===")
+			target := mrb.svarFrame() // the caller's
+			out := []Value{}
+			k := mrb.enumKeeper()
+			err := mrb.enumEachFast(self, nilValue, func(ea []Value) (bool, error) {
+				sv := k.keep(mrb.enumSvalue(ea))
+				m, err := mrb.FuncallArgv(pat, eqq, []Value{sv}, nil)
+				if err != nil {
+					return false, err
+				}
+				if cur := mrb.svarFrame(); cur != target {
+					target.svar = cur.svar // matched in a Ruby #each's frame
+				}
+				if m.Truthy() != keep {
+					return true, nil
+				}
+				if blk.IsNil() {
+					out = append(out, sv)
+					return true, nil
+				}
+				v, err := mrb.Yield(blk, ea...)
+				if err == nil {
+					out = append(out, k.keep(v))
+				}
+				return true, err
+			})
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return mrb.aryValue(out), true
+		}
+	}
 	detect := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
 		if !isBlk(blk) || len(args) > 0 {
 			return nilValue, false
 		}
 		found := nilValue
-		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
+		spread := self.Type() == MrbTTHash && hashLambdaSpreadsPair(blk)
+		err := mrb.enumEachFastSpread(self, blk, spread, func(ea []Value) (bool, error) {
 			v, err := mrb.Yield(blk, ea...)
 			if err == nil && v.Truthy() {
 				found = mrb.enumKeeper().keep(mrb.enumSvalue(ea))
@@ -773,16 +822,12 @@ func (mrb *MrbState) initEnumFast() {
 				}
 			}
 			oh := out.hash()
-			pair := hashBlockDestructuresPair(blk)
 			var err error
+			// key and value as two values, whatever the block takes (a
+			// |pair| block gets the key), as rb_yield_values(2)
 			self.hash().each(func(k, v Value) bool {
 				var r Value
-				if pair {
-					r, err = mrb.Yield(blk, k, v)
-				} else {
-					r, err = mrb.Yield(blk, mrb.aryValue([]Value{k, v}))
-				}
-				if err != nil {
+				if r, err = mrb.Yield(blk, k, v); err != nil {
 					return false
 				}
 				if r.Truthy() == keep {
@@ -832,6 +877,8 @@ func (mrb *MrbState) initEnumFast() {
 	defs := []enumFastDef{
 		{en, []string{"map", "collect"}, collect},
 		{en, []string{"select", "filter", "find_all"}, filter(true)},
+		{en, []string{"grep"}, grep(true)},
+		{en, []string{"grep_v"}, grep(false)},
 		{en, []string{"reject"}, filter(false)},
 		{en, []string{"find", "detect"}, detect},
 		{en, []string{"any?"}, quantifier(true, true)},

@@ -4,6 +4,8 @@ package marshal_test
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 
 	_ "github.com/oruby/oruby/gem/marshal"
@@ -204,5 +206,29 @@ func TestMarshalEncodingOverrideReceivesFreshNames(t *testing.T) {
 	}
 	if binaryCalls != 2 {
 		t.Fatalf("ASCII-8BIT name arrived intact on %d calls, want 2", binaryCalls)
+	}
+}
+
+// A NameError's receiver is left out of the dump, as MRI's: Minitest dumps
+// a test's error, and a NoMethodError raised in an ActionView template has
+// a receiver of an anonymous class. MRI 4.1's output.
+func TestMarshalNameErrorReceiverPure(t *testing.T) {
+	compiler, _ := filepath.Abs("../../bin/orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	src, err := os.ReadFile("testdata/name_error_receiver.rb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.EvalString(string(src), "name_error_receiver.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	want := `[NoMethodError, "undefined method 'nope' fo", :nope, NameError, "m", :n, TypeError]`
+	if err != nil || v.String() != want {
+		t.Fatalf("got %v, %v, want %s", v.String(), err, want)
 	}
 }

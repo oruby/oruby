@@ -156,6 +156,7 @@ func (s *SubprocessEvalCompiler) ensureStartedLocked() error {
 		return fmt.Errorf("orubyc --eval-server stdout: %w", err)
 	}
 	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = evalServerAttr()
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -223,6 +224,51 @@ func (s *SubprocessEvalCompiler) compileLocked(src, filename string, line int, s
 		}
 	}
 
+	return s.readResponseLocked()
+}
+
+// Prism runs the Prism parser in the child process (PrismParser): the
+// request internal/evalserver describes. Unlike eval code, its results are
+// not cached.
+func (s *SubprocessEvalCompiler) Prism(op, arg int, src, opts []byte) ([]byte, error) {
+	if s.closed.Load() {
+		return nil, errors.New("eval compiler is closed")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out, err := s.prismLocked(op, arg, src, opts)
+	if err != nil && s.cmd == nil {
+		out, err = s.prismLocked(op, arg, src, opts) // the process died: once more
+		if err != nil && s.cmd == nil {
+			// an eval compiler older than Prism requests ends at one
+			return nil, fmt.Errorf("%w (%s ended: is it older than this runtime? Ripper needs a matching oruby-evalc)", err, s.binPath)
+		}
+	}
+	return out, err
+}
+
+func (s *SubprocessEvalCompiler) prismLocked(op, arg int, src, opts []byte) ([]byte, error) {
+	if err := s.ensureStartedLocked(); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 0, 16+len(src)+len(opts))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(src))|1<<30)
+	buf = append(buf, src...)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(opts)))
+	buf = append(buf, opts...)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(op))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(int32(arg)))
+	if _, err := s.stdin.Write(buf); err != nil {
+		s.stopLocked()
+		return nil, err
+	}
+	return s.readResponseLocked()
+}
+
+// readResponseLocked reads a response frame: the payload, or the error the
+// server reported.
+func (s *SubprocessEvalCompiler) readResponseLocked() ([]byte, error) {
+	var hdr [4]byte
 	status, err := s.stdout.ReadByte()
 	if err != nil {
 		s.stopLocked()
@@ -322,6 +368,9 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		(upper == nil || len(upper.refinements) == 0) && (idx < 0 || len(c.cis[idx].refinementScope()) == 0) {
 		if canonical, name, ok := AotNormalizeERB(src, file); ok {
 			if fn := mrb.compiledERB[AotERBKey(canonical, file, line)]; fn != nil {
+				if os.Getenv("IBIS_TRACE_COMPILED_ERB") == "1" {
+					fmt.Fprintln(os.Stderr, "Ibis compiled ERB:", file)
+				}
 				if callProfEnabled {
 					callProfNote("compiled ERB: " + file)
 				}
@@ -408,6 +457,9 @@ type bindingData struct {
 	env    *REnv
 	tc     *RClass
 	scopes [][]string
+	// extra holds the variables local_variable_set made: MRI keeps them in
+	// the binding, not in the frame it was taken from
+	extra map[MrbSym]Value
 }
 
 func (b *bindingData) gcMark(mark func(Value)) {
@@ -421,6 +473,85 @@ func (b *bindingData) gcMark(mark func(Value)) {
 	if b.tc != nil {
 		mark(b.tc.val)
 	}
+	for _, v := range b.extra {
+		mark(v)
+	}
+}
+
+// slot finds local name in the binding's scopes: scope 0 is proc's locals in
+// env, scope k the locals of proc.upper^k, kept in proc.upper^(k-1)'s env.
+func (b *bindingData) slot(name string) (*REnv, int, bool) {
+	env, q := b.env, b.proc
+	for _, names := range b.scopes {
+		if env == nil {
+			break
+		}
+		for i, n := range names {
+			if n == name {
+				return env, i + 1, true
+			}
+		}
+		if q == nil {
+			break
+		}
+		env, q = q.env, q.upper
+	}
+	return nil, 0, false
+}
+
+// localNames lists the binding's local variables, innermost scope first,
+// each once (Binding#local_variables).
+func (b *bindingData) localNames() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, names := range b.scopes {
+		for _, n := range names {
+			if n == "" || seen[n] || !(n[0] == '_' || n[0] >= 'a' && n[0] <= 'z' || n[0] >= 0x80) {
+				continue
+			}
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// procBinding is Proc#binding: the frame p was made in, its locals (the
+// outer procs' scopes, in p.env) and the self p runs with. A proc with no
+// bytecode (a Go or compiled one) gives a binding of its self only.
+func (mrb *MrbState) procBinding(p *RProc) *bindingData {
+	self := procSelf(p)
+	up := p.upper
+	if p.irep == nil || up == nil || up.irep == nil || p.env == nil {
+		tc := p.tc
+		if tc == nil {
+			tc = mrb.objectClass
+		}
+		return &bindingData{self: self, tc: tc}
+	}
+	var scopes [][]string
+	for q := up; q != nil && q.irep != nil; q = q.upper {
+		if q.irep.Nlocals < 1 {
+			break
+		}
+		names := make([]string, int(q.irep.Nlocals)-1)
+		for i, sym := range q.irep.Lv {
+			names[i] = mrb.Name(sym)
+		}
+		scopes = append(scopes, names)
+		if q.isScope() && q.env == nil {
+			break
+		}
+	}
+	escapeEnv(p.env)
+	for outer := up.upper; outer != nil; outer = outer.upper {
+		escapeEnv(outer.env)
+	}
+	tc := p.env.tc
+	if tc == nil {
+		tc = p.tc
+	}
+	return &bindingData{self: self, proc: up, env: p.env, tc: tc, scopes: scopes}
 }
 
 func (mrb *MrbState) captureBinding(self Value) *bindingData {
@@ -492,7 +623,7 @@ func (mrb *MrbState) evalInBinding(bd *bindingData, src, file string, line int) 
 				}
 				p := mrb.procAlloc(ir)
 				p.upper, p.env, p.tc = bd.proc, bd.env, bd.tc
-				p.flags |= procScope
+				p.flags |= procScope | procBindingEval
 				return mrb.CallProc(p, bd.self, nil, nil)
 			}
 		}

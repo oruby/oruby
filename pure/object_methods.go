@@ -148,6 +148,9 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(k, "private_methods", func(mrb *MrbState, self Value) Value {
 		return objMethods(mrb, self, func(v uint8) bool { return v == VisPrivate }, false)
 	}, ArgsOpt(1))
+	mrb.DefineMethodV(k, "protected_methods", func(mrb *MrbState, self Value) Value {
+		return objMethods(mrb, self, func(v uint8) bool { return v == VisProtected }, false)
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(k, "singleton_methods", func(mrb *MrbState, self Value) Value {
 		return objMethods(mrb, self, func(v uint8) bool { return v != VisPrivate }, true)
 	}, ArgsOpt(1))

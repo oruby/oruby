@@ -295,6 +295,61 @@ x = 0; inc = lambda { x += 1 }; inc.call; inc.(); p x
 "wrong number of arguments (given 1, expected 2)"
 2
 `},
+		{"nil_conversions_protected_methods", "NilClass#to_h & co. (regexp_parser), Object#protected_methods (amazing_print)",
+			`p nil.to_h, nil.to_f, nil.to_a, nil.to_i, (nil =~ "x")
+p nil.to_r, nil.rationalize, nil.rationalize(0.1)
+class Base; class << self; attr_accessor :features; def inherited(s); super; s.features = features.to_h.map { |k, v| [k, v.dup] }.to_h; end; end; end
+class Any < Base; end
+p Any.features
+class Q; protected def prot; end; private def priv; end; public def pub; end; end
+p Q.new.protected_methods, Q.new.private_methods.include?(:priv), Q.new.protected_methods(false)
+`,
+			`{}
+0.0
+[]
+0
+nil
+(0/1)
+(0/1)
+(0/1)
+{}
+[:prot]
+true
+[:prot]
+`},
+		{"const_missing", "const_missing hook on every failed constant read (regexp_parser version fallback), NameError name/receiver",
+			`module M
+  module_function
+  def const_missing(n)
+    n.to_s.start_with?("V") ? "fallback #{n}" : super
+  end
+end
+p M::V4_1_0, M.const_get(:V9), M.const_get("V1_2")
+module M; def self.inner; V7; end; end
+p M.inner
+begin; M::Nope; rescue NameError => e; p [e.class, e.message, e.name, e.receiver]; end
+class Base; def self.const_missing(n) = [:base, n]; end
+class Kid < Base; def self.get = Thing; end
+p Kid::Foo, Kid.get
+begin; Object.const_get(:NoSuchThing); rescue NameError => e; p [e.message, e.name, e.receiver]; end
+module Z; end
+begin; Z::Y; rescue NameError => e; p [e.message, e.name, e.receiver]; end
+module Z; def self.f = Missing; end
+begin; Z.f; rescue NameError => e; p [e.message, e.name, e.receiver]; end
+begin; UnknownTop; rescue NameError => e; p [e.message, e.name]; end
+`,
+			`"fallback V4_1_0"
+"fallback V9"
+"fallback V1_2"
+"fallback V7"
+[NameError, "uninitialized constant M::Nope", :Nope, M]
+[:base, :Foo]
+[:base, :Thing]
+["uninitialized constant NoSuchThing", :NoSuchThing, Object]
+["uninitialized constant Z::Y", :Y, Z]
+["uninitialized constant Z::Missing", :Missing, Z]
+["uninitialized constant UnknownTop", :UnknownTop]
+`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

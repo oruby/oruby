@@ -674,8 +674,11 @@ func SpecGetConstOrRaise(mrb *MrbState, owner string, sym MrbSym, ic *AotIC) (Va
 		return 0, true
 	}
 	if !ok {
-		mrb.exc = mrb.newExc(mrb.nameError, "uninitialized constant "+mrb.Name(sym)).basic()
-		return 0, true
+		v, err := mrb.constMissing(mrb.aotCrefClass(cref), sym)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return v, true
 	}
 	mrb.pinNursery(v)
 	for cr := cref; cr != nil; cr = cr.Up {

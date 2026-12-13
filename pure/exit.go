@@ -145,9 +145,17 @@ func (mrb *MrbState) runAtExit(code int) int {
 				code = status
 				continue
 			}
-			_, _ = io.WriteString(mrb.Stderr, err.Error()+"\n")
+			// printed as an uncaught error is (MRI's rb_ec_error_print)
+			mrb.printError(mrb.GVGet(mrb.Intern("$0")).String(), err)
 			code = 1
 		}
+	}
+	// then the finalizers of objects still alive, as MRI's rb_objspace_call_finalizer;
+	// an error in one is ignored
+	for len(mrb.finalizers) > 0 {
+		fn, id := mrb.finalizers[0], mrb.finalizerIDs[0]
+		mrb.finalizers, mrb.finalizerIDs = mrb.finalizers[1:], mrb.finalizerIDs[1:]
+		_, _ = mrb.Funcall(fn, "call", IntValue(int64(id)))
 	}
 	return code
 }

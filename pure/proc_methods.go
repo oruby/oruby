@@ -3,6 +3,8 @@
 
 package pure
 
+import "strings"
+
 func (mrb *MrbState) initProc() {
 	pc := mrb.procClass
 	mrb.DefineClassMethodV(pc, "new", func(mrb *MrbState, self Value) Value {
@@ -50,6 +52,14 @@ func (mrb *MrbState) initProc() {
 	mrb.DefineMethodV(pc, "yield", call, ArgsAny())
 	mrb.DefineMethodV(pc, "===", call, ArgsAny())
 	mrb.DefineMethodV(pc, "to_proc", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	// Proc#binding: the binding where the block was made (Kernel#binding of
+	// that frame), so eval(code, blk.binding) sees its locals and self
+	mrb.DefineMethodV(pc, "binding", func(mrb *MrbState, self Value) Value {
+		escapeValue(self)
+		obj := mrb.allocObject(mrb.bindingClass)
+		mrb.DataSetInterface(obj, mrb.procBinding(self.proc()))
+		return obj
+	}, ArgsNone())
 	mrb.DefineMethodV(pc, "lambda?", func(mrb *MrbState, self Value) Value { return BoolValue(self.proc().strict()) }, ArgsNone())
 	mrb.DefineMethodV(pc, "arity", func(mrb *MrbState, self Value) Value {
 		p := self.proc()
@@ -63,15 +73,57 @@ func (mrb *MrbState) initProc() {
 			return IntValue(-1)
 		}
 		req := a.req() + a.post()
-		if a.rest() != 0 || (p.strict() && a.opt() > 0) {
+		// a lambda's required keywords count as one more required argument,
+		// optional ones (or **rest) alone make it variable: rb_proc_min_max_arity
+		variable := a.rest() != 0 || (p.strict() && a.opt() > 0)
+		if p.strict() && (a.key() != 0 || a.kdict() != 0) {
+			if procHasKeyreq(mrb, p) {
+				req++
+			} else {
+				variable = true
+			}
+		}
+		if variable {
 			return IntValue(int64(-req - 1))
 		}
 		return IntValue(int64(req))
 	}, ArgsNone())
 	mrb.DefineMethodV(pc, "parameters", func(mrb *MrbState, self Value) Value {
-		return methodParameters(mrb, Method{Proc: self.proc()})
+		p := self.proc()
+		var out Value
+		if p.aot != nil && p.aot.sigKnown {
+			out = aotParameters(mrb, p.aot.params)
+		} else {
+			out = methodParameters(mrb, Method{Proc: p})
+		}
+		if !p.strict() {
+			// a proc's required parameters are optional (MRI's rb_proc_parameters)
+			req, opt := SymbolValue(mrb.Intern("req")), SymbolValue(mrb.Intern("opt"))
+			for _, pair := range out.ary().a {
+				if pa := pair.ary().a; len(pa) > 0 && pa[0] == req {
+					pa[0] = opt
+				}
+			}
+		}
+		return out
 	}, ArgsNone())
 	mrb.DefineMethodV(pc, "source_location", func(mrb *MrbState, self Value) Value {
 		return methodSourceLocation(mrb, Method{Proc: self.proc()})
 	}, ArgsNone())
+}
+
+// procHasKeyreq: p has a required keyword parameter
+func procHasKeyreq(mrb *MrbState, p *RProc) bool {
+	if p.aot != nil && p.aot.sigKnown {
+		return strings.Contains(p.aot.params, "keyreq:")
+	}
+	if p.irep == nil {
+		return false
+	}
+	for _, kv := range irepKeywords(mrb, p.irep, 1<<30) {
+		if kv.ary().a[0] == SymbolValue(mrb.Intern("keyreq")) {
+			return true
+		}
+	}
+	return false
 }

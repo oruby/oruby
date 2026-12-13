@@ -476,6 +476,26 @@ func initMonitorGem(mrb *MrbState) any {
 		}
 		return self
 	}, ArgsOpt(1))
+	// Active Record's load interlock uses wait_while even when uncontended.
+	waitWhile := func(truthy bool) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			block := mrb.iterBlock()
+			for {
+				predicate, err := mrb.Yield(block)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if predicate.Bool() != truthy {
+					return nilValue
+				}
+				if _, err := mrb.Funcall(self, "wait"); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+		}
+	}
+	cvCls.DefineMethodV("wait_while", waitWhile(true), ArgsNone())
+	cvCls.DefineMethodV("wait_until", waitWhile(false), ArgsNone())
 	signal := func(all bool) MrbFuncV {
 		return func(mrb *MrbState, self Value) Value {
 			cv, _ := mrb.DataGetInterface(self).(*rubyCondition)

@@ -62,6 +62,7 @@ func TestBase64PureCompatibility(t *testing.T) {
 			"Tm93IGlzIHRoZSB0aW1lIGZvciBhbGwgZ29vZCBjb2RlcnMKdG8gbGVhcm4g\nUnVieQ==\n"},
 		{"strict_decode64", `Base64.strict_decode64 "U2VuZCByZWluZm9yY2VtZW50cw=="`, "Send reinforcements"},
 		{"encode64 line terminator", `Base64.encode64('Send reinforcements')`, "U2VuZCByZWluZm9yY2VtZW50cw==\n"},
+		{"encode64 of empty is empty (MRI)", `Base64.encode64('')`, ""},
 		{"decode64 invalid characters", `Base64.decode64('%3D')`, "\xDC"},
 		{"decode64 missing padding", `Base64.decode64('MQ')`, "1"},
 		{"decode64 malformed padding", `Base64.decode64('M=Q==')`, "1"},

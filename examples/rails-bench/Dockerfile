@@ -101,6 +101,49 @@ COPY --from=native-build /out/bin/rails-bench /src/bin/rails-bench
 USER 65532:65532
 CMD ["/src/bin/rails-bench"]
 
+# Train on a disposable seeded database, compile the captured Rails template
+# methods, then verify the native render against the training response.
+FROM app-build AS ibis-html-build
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb \
+    && BENCH_HTML_VERIFY=/tmp/control /out/ibis-control \
+    && BENCH_HTML_VERIFY=/tmp/optimized /out/ibis \
+    && diff -r /tmp/control /tmp/optimized
+RUN --mount=type=cache,target=/root/.cache/go-build cd /src && go build -ldflags '-s -w -linkmode external -extldflags "-static"' -o /out/oruby-evalc ./cmd/oruby-evalc
+
+FROM debian:bookworm-slim AS ibis-html-runtime
+WORKDIR /app
+ENV ORUBY_EVAL_COMPILER=/usr/local/bin/oruby-evalc RAILS_ENV=production BENCH_TMP=/tmp
+# Rails discovers app models and views through its filesystem resolver.
+COPY --from=app-build /app/app/ app/
+COPY --from=app-build /app/config/ config/
+COPY --from=app-build /app/Gemfile /app/Gemfile.lock ./
+COPY --from=ibis-html-build /out/oruby-evalc /usr/local/bin/
+USER 65532:65532
+
+FROM ibis-html-runtime AS ibis-html
+COPY --from=ibis-html-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+FROM ibis-html-runtime AS ibis-html-control
+COPY --from=ibis-html-build /out/ibis-control /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+# Opt in only read-only views whose counts may share one database snapshot.
+FROM app-build AS ibis-count-build
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /src/scripts/ibis/prepare-association-counts.py app/views/posts/index.html.erb
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-html-build /tmp/control /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/batch /out/ibis && diff -r /tmp/reference /tmp/batch
+FROM ibis-html-runtime AS ibis-html-counts
+COPY --from=ibis-count-build /app/app/ app/
+COPY --from=ibis-count-build /app/config/ config/
+COPY --from=ibis-count-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
 # ORuby bytecode with an unstripped binary and perf, for C-level profiles:
 #   docker run --rm --privileged -e BENCH_ONLY="posts (html)" -e BENCH_N=1500 rails-bench:orb-perf /perf.sh
 FROM project-gems AS orb-perf-build

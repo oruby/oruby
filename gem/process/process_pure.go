@@ -5,6 +5,7 @@ package process
 import (
 	"errors"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -90,21 +91,61 @@ func init() {
 			if len(args) < 2 {
 				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
 			}
-			sig := syscall.Signal(0)
-			if args[0].IsInt() {
-				sig = syscall.Signal(args[0].Int())
+			// a signal number, or a name with or without SIG; a negative
+			// number or "-NAME" signals the process groups (MRI)
+			var sig syscall.Signal
+			group := false
+			switch v := args[0]; {
+			case v.IsInt():
+				n := v.Int()
+				if n < 0 {
+					group, n = true, -n
+				}
+				sig = syscall.Signal(n)
+			case v.IsSym() || v.IsString():
+				name := v.String()
+				if v.IsSym() {
+					name = mrb.Name(v.Sym())
+				}
+				if strings.HasPrefix(name, "-") {
+					group, name = true, name[1:]
+				}
+				name = strings.TrimPrefix(name, "SIG")
+				n, ok := signalNumber(name)
+				if !ok {
+					return mrb.Raise(mrb.EArgumentError(), "unsupported signal 'SIG"+name+"'")
+				}
+				sig = syscall.Signal(n)
+			default:
+				return mrb.Raise(mrb.EArgumentError(), "bad signal type "+mrb.String(mrb.Call(mrb.Call(v, "class"), "name")))
 			}
 			sent := 0
 			for _, p := range args[1:] {
-				if p.IsInt() {
-					if err := syscall.Kill(int(p.Int()), sig); err != nil {
-						return mrb.RaiseError(err)
-					}
-					sent++
+				if !p.IsInt() {
+					return mrb.Raise(mrb.ETypeError(), "no implicit conversion into Integer")
 				}
+				pid := int(p.Int())
+				if group {
+					pid = -pid
+				}
+				if err := syscall.Kill(pid, sig); err != nil {
+					return mrb.SysFail(err)
+				}
+				sent++
 			}
 			return pure.IntValue(int64(sent))
 		}, mrb.ArgsAny())
+		proc.DefineModuleFunction("getpgid", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+			pid := mrb.GetArgsFirst()
+			if !pid.IsInt() {
+				return mrb.Raise(mrb.ETypeError(), "no implicit conversion into Integer")
+			}
+			pg, err := syscall.Getpgid(int(pid.Int()))
+			if err != nil {
+				return mrb.SysFail(err)
+			}
+			return pure.IntValue(int64(pg))
+		}, mrb.ArgsReq(1))
 
 		tmsCls := mrb.DefineClassUnder(proc, "Tms", mrb.ObjectClass())
 		tmsCls.DefineMethod("utime", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue { return mrb.GetIV(self, "@utime") }, mrb.ArgsNone())
@@ -131,6 +172,7 @@ func init() {
 			pid, raw := mrb.GetArgs2()
 			return processStatus(mrb, statusCls, pid.Int(), syscall.WaitStatus(raw.Int()))
 		}, mrb.ArgsReq(2))
+		initExec(mrb, statusCls)
 		waiterCls := mrb.DefineClassUnder(proc, "Waiter", mrb.ClassGet("Thread"))
 		waiterCls.DefineMethod("pid", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			return mrb.GetIV(self, "@pid")
@@ -222,4 +264,21 @@ func processStatus(mrb *pure.MrbState, cls *pure.RClass, pid int64, raw syscall.
 		_ = mrb.SetIV(obj, "@termsig", pure.IntValue(int64(raw.Signal())))
 	}
 	return obj.Freeze()
+}
+
+// signalNumber is the number of signal name (without SIG), 0 being EXIT.
+func signalNumber(name string) (int64, bool) {
+	n, ok := signalNumbers[name]
+	return int64(n), ok
+}
+
+var signalNumbers = map[string]syscall.Signal{
+	"EXIT": 0, "HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "QUIT": syscall.SIGQUIT,
+	"ILL": syscall.SIGILL, "TRAP": syscall.SIGTRAP, "ABRT": syscall.SIGABRT, "IOT": syscall.SIGIOT,
+	"BUS": syscall.SIGBUS, "FPE": syscall.SIGFPE, "KILL": syscall.SIGKILL, "USR1": syscall.SIGUSR1,
+	"SEGV": syscall.SIGSEGV, "USR2": syscall.SIGUSR2, "PIPE": syscall.SIGPIPE, "ALRM": syscall.SIGALRM,
+	"TERM": syscall.SIGTERM, "CHLD": syscall.SIGCHLD, "CLD": syscall.SIGCHLD, "CONT": syscall.SIGCONT,
+	"STOP": syscall.SIGSTOP, "TSTP": syscall.SIGTSTP, "TTIN": syscall.SIGTTIN, "TTOU": syscall.SIGTTOU,
+	"URG": syscall.SIGURG, "XCPU": syscall.SIGXCPU, "XFSZ": syscall.SIGXFSZ, "VTALRM": syscall.SIGVTALRM,
+	"PROF": syscall.SIGPROF, "WINCH": syscall.SIGWINCH, "IO": syscall.SIGIO, "SYS": syscall.SIGSYS,
 }

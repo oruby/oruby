@@ -2,6 +2,38 @@ package pure
 
 import "testing"
 
+func TestCollectAfterRequestThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		full int
+		want int
+	}{
+		{"small heap", 131072, 65536},
+		{"large heap", 524288, 131072},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mrb := Open()
+			defer mrb.Close()
+			mrb.BeginNursery()
+			mrb.gcThreshold = tc.full
+			arena := mrb.GCArenaSave()
+			mrb.StrNew("temporary")
+			mrb.GCArenaRestore(arena)
+
+			mrb.gcAllocSinceGC = tc.want - 1
+			mrb.CollectAfterRequest()
+			if mrb.gcAllocSinceGC != tc.want-1 {
+				t.Fatal("collected before the request threshold")
+			}
+			mrb.gcAllocSinceGC++
+			mrb.CollectAfterRequest()
+			if mrb.gcAllocSinceGC != 0 || len(mrb.objs) != int(mrb.nurseryStart) {
+				t.Fatal("expected request collection to reclaim the temporary object")
+			}
+		})
+	}
+}
+
 type nurseryReflectBox struct {
 	V Value
 }

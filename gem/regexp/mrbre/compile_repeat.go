@@ -211,9 +211,16 @@ func (c *compiler) emitRepeat(start uint32, lo, hi int, split opcode) {
 		c.emit(reJmp, 0, loop)
 		c.patch(loop, uint32(len(c.code)))
 	} else {
+		// the optional copies nest, x(x(x)?)?, not x?x?x?: each SPLIT leaves
+		// for the end of the copies (oruby's patch of re_compile.c,
+		// regexp_compiler). The same strings match, but a failing match no
+		// longer backtracks through every subset of the copies.
+		splits := make([]uint32, 0, hi-lo)
 		for i := lo; i < hi; i++ {
-			optional := c.emit(split, 0, 0)
+			splits = append(splits, c.emit(split, 0, 0))
 			c.emitAtomCopy(start, size)
+		}
+		for _, optional := range splits {
 			c.patch(optional, uint32(len(c.code)))
 		}
 	}

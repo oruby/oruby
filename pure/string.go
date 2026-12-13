@@ -298,6 +298,19 @@ func (mrb *MrbState) StrResize(s Value, n int) Value {
 	return s
 }
 
+// pathValue converts a path argument as MRI's rb_get_path does: #to_path
+// first (a Pathname), then implicitly to a String.
+func (mrb *MrbState) pathValue(v Value) (Value, error) {
+	if v.Type() != MrbTTString && mrb.RespondTo(v, mrb.Intern("to_path")) {
+		pv, err := mrb.Funcall(v, "to_path")
+		if err != nil {
+			return nilValue, err
+		}
+		v = pv
+	}
+	return mrb.convertType(v, MrbTTString, "String", "to_str")
+}
+
 func (mrb *MrbState) FSPath(v Value) (string, error) {
 	if v.Type() != MrbTTString && mrb.RespondTo(v, mrb.Intern("to_path")) {
 		pv, err := mrb.Funcall(v, "to_path")

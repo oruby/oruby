@@ -267,4 +267,9 @@ module Kernel
   def self.__oruby_io_enum(io, meth)
     Enumerator.new { |y| io.__send__(meth) { |x| y << x } }
   end
+
+  # the same for a method that takes arguments (IO#each_line on pure)
+  def self.__oruby_io_each_enum(io, meth, args, kw)
+    Enumerator.new { |y| io.__send__(meth, *args, **kw) { |x| y << x } }
+  end
 end

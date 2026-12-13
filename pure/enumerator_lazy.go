@@ -91,7 +91,7 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 				callArgs := make([]Value, 1, 1+len(args))
 				callArgs[0] = y
 				callArgs = append(callArgs, args...)
-				_, err = mrb.CallProc(d.fn, y, callArgs, nil)
+				_, err = mrb.CallProc(d.fn, procSelf(d.fn), callArgs, nil)
 			} else {
 				err = yieldArgs(y, args)
 			}
@@ -420,6 +420,37 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 	}
 	lazyCls.DefineMethodV("grep", grepHelper(false), ArgsReq(1))
 	lazyCls.DefineMethodV("grep_v", grepHelper(true), ArgsReq(1))
+
+	// compact: the non-nil values (several yielded values count as one Array)
+	lazyCls.DefineMethodV("compact", func(mrb *MrbState, self Value) Value {
+		return newLazy(&lazyEnumData{
+			src: self,
+			step: func(mrb *MrbState, y Value, args []Value) (bool, error) {
+				if packItem(args).IsNil() {
+					return false, nil
+				}
+				return false, yieldArgs(y, args)
+			},
+		})
+	}, ArgsNone())
+
+	// tap_each: calls the block with each value, passing the value on
+	lazyCls.DefineMethodV("tap_each", func(mrb *MrbState, self Value) Value {
+		bp, ok := requireBlock(mrb)
+		if !ok {
+			return mrb.Raise(mrb.argumentError, "tried to call lazy tap_each without a block")
+		}
+		return newLazy(&lazyEnumData{
+			src: self,
+			fn:  bp,
+			step: func(mrb *MrbState, y Value, args []Value) (bool, error) {
+				if _, err := mrb.CallProc(bp, procSelf(bp), args, nil); err != nil {
+					return false, err
+				}
+				return false, yieldArgs(y, args)
+			},
+		})
+	}, ArgsNone())
 
 	lazyCls.DefineMethodV("uniq", func(mrb *MrbState, self Value) Value {
 		seen := mrb.HashNew()

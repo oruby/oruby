@@ -375,9 +375,11 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 			case len(args) == 2 && am.fn2 != nil:
 				res, err = am.fn2(mrb, recv, nilValue, cx, args[0], args[1])
 			default:
+				mrb.setEnterKw(args, false)
 				res, err = am.fn(mrb, recv, args, nilValue, cx, nil)
 			}
 		} else {
+			mrb.setEnterKw(args, kw)
 			res, err = am.fn(mrb, recv, args, blk, cx, nil)
 		}
 		st.depth--
@@ -589,13 +591,19 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	aspec := MrbAspec(sig.Aspec)
 	*bd = aotBlock{fn: fn, self: outerSelf, cx: cx, env: env,
 		direct:   sig.Direct && lambda && sig.Known && aspec&^ArgsReq(31) == 0,
-		pairArgs: sig.Known && aspec == ArgsReq(2), sigKnown: sig.Known, aspec: aspec}
+		pairArgs: sig.Known && aspec == ArgsReq(2), sigKnown: sig.Known, aspec: aspec, params: sig.Params}
 	p := &bp.p
 	pval := p.val
 	*p = RProc{fn: callAotBlockFrame, aot: bd}
 	p.tt, p.c, p.val = MrbTTProc, mrb.procClass, pval
-	if p.val == 0 {
+	if !mrb.objOwnsSlot(&p.RBasic) {
+		// new, or a pooled proc the GC freed while its frame still ran (the
+		// frame's registers are not roots): its id may be another object's
+		p.val = 0
 		mrb.registerObj(&p.RBasic)
+	} else {
+		// a reused proc is protected for this frame as a new one is
+		mrb.GCProtect(p.val)
 	}
 	if track {
 		env.blocks = append(env.blocks, bp)
@@ -697,6 +705,7 @@ func (mrb *MrbState) AotEnvRelease(env *AotEnv) {
 		return
 	}
 	for _, bp := range env.blocks {
+		// one the GC freed has a stale id: AotBlockSig registers it again
 		if len(c.freeAotBlk) < 4*maxFreePE {
 			pval := bp.p.val
 			*bp = aotBlockProc{}
@@ -741,7 +750,27 @@ func (mrb *MrbState) AotEnterOptimized(r []Value, args []Value, blk Value, aspec
 	return mrb.aotEnter(r, args, blk, aspec, strict, keywordPairs, !forwardBlock)
 }
 
+// setEnterKw records, for the compiled method called next with args, whether
+// the call passed keywords (as args' last element).
+func (mrb *MrbState) setEnterKw(args []Value, kw bool) {
+	st := mrb.aot
+	if len(args) == 0 {
+		st.enterLast = nil
+		return
+	}
+	st.enterLast, st.enterKw = &args[len(args)-1], kw
+}
+
 func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, strict, keywordPairs, escapeBlock bool) (int, error) {
+	// whether the call passed keywords, when its caller said (setEnterKw);
+	// otherwise a trailing Hash beyond the required arguments is taken
+	callKw, known := false, false
+	if st := mrb.aot; st.enterLast != nil {
+		if len(args) > 0 && st.enterLast == &args[len(args)-1] {
+			callKw, known = st.enterKw, true
+		}
+		st.enterLast = nil
+	}
 	if escapeBlock && aspec&1 != 0 { // an &blk parameter: the block becomes a local the code can keep
 		escapeValue(blk)
 	}
@@ -762,7 +791,7 @@ func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 	}
 	kdict := nilValue
 	argc := len(args)
-	if !keywordPairs && kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && (argc > m1+m2 || args[argc-1].basic().flags&hashFlagRuby2Kw != 0) {
+	if !keywordPairs && kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && (callKw || !known && argc > m1+m2 || args[argc-1].basic().flags&hashFlagRuby2Kw != 0) {
 		kdict = args[argc-1]
 		if kdictFlag != 0 {
 			// **rest: the generated code takes the keywords out of a copy
@@ -904,9 +933,11 @@ func (mrb *MrbState) aotInvokeSuperFast(self Value, mid MrbSym, m Method, owner 
 		case len(args) == 2 && am.fn2 != nil:
 			res, err = am.fn2(mrb, self, nilValue, cx, args[0], args[1])
 		default:
+			mrb.setEnterKw(args, false)
 			res, err = am.fn(mrb, self, args, nilValue, cx, nil)
 		}
 	} else {
+		mrb.setEnterKw(args, false)
 		res, err = am.fn(mrb, self, args, blk, cx, nil)
 	}
 	st.depth--

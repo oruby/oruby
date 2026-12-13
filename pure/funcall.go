@@ -58,8 +58,14 @@ func (mrb *MrbState) TopRun(p *RProc, self Value) (Value, error) {
 	ci.pc = 0
 	v := mrb.vmExec()
 	if saved == 0 {
-		// the root frame stays for the next run, emptied
+		// the root frame stays for the next run, emptied; its env is closed
+		// first, as cipop does, so an at_exit block or finalizer keeps the
+		// program's locals
 		c.ci = 0
+		if e := c.cis[0].env; e != nil {
+			e.bidx = ciBidx(c.cis[0])
+			c.releaseEnv(e)
+		}
 		c.cis[0].proc = nil
 		c.cis[0].blk = nil
 		c.cis[0].env = nil

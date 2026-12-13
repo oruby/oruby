@@ -19,7 +19,7 @@ if args.samples < 1 or args.warmup < 1:
 
 ports = args.ports
 headers = {"Host": args.host} if args.host else {}
-csrf = re.compile(rb'(<meta name="csrf-token" content=")[^"]+')
+csrf = re.compile(rb'(<meta name="csrf-token" content="|name="authenticity_token" value=")[^"]+')
 counts, timings = {}, {}
 for port in ports:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)

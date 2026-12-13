@@ -159,6 +159,7 @@ type aotBlock struct {
 	pairArgs bool // exactly two required positional parameters
 	sigKnown bool
 	aspec    MrbAspec
+	params   string // the compiler's parameter list, for Proc#parameters
 }
 
 // aotSlot is a compiled method a typed fast path relies on (AotCompiledMethodOK):
@@ -184,21 +185,26 @@ type aotState struct {
 	scopePrivate            bool      // the definition scope: top level defs are private
 	defPublic               bool      // AotDefPublic
 	scope                   *AotScope // the innermost compiled body running
-	intDisabled             int
-	depth                   int
-	pkgTables               []*AotPkgTables
-	slots                   []aotSlot
-	core                    [aotCoreCount]aotCoreSlot
-	idx                     [aotIdxCount]aotCoreSlot
-	consts                  [aotConstCacheSize]aotConstEntry
-	symSend, symSend2       MrbSym
-	symPubSend, symCall     MrbSym
-	symToProc               MrbSym
-	mcache                  [aotMcacheSize]aotEntry
-	argBuf                  []Value
-	keywordPairs            [2 * (callMaxArgs - 1)]Value
-	keywordPairCount        int
-	directStrict            []aotStrictFrame
+	// enterLast and enterKw: the call into a compiled method that is about
+	// to run (setEnterKw), so that its OP_ENTER knows whether the trailing
+	// Hash is keywords; matched by the address of the last argument
+	enterLast           *Value
+	enterKw             bool
+	intDisabled         int
+	depth               int
+	pkgTables           []*AotPkgTables
+	slots               []aotSlot
+	core                [aotCoreCount]aotCoreSlot
+	idx                 [aotIdxCount]aotCoreSlot
+	consts              [aotConstCacheSize]aotConstEntry
+	symSend, symSend2   MrbSym
+	symPubSend, symCall MrbSym
+	symToProc           MrbSym
+	mcache              [aotMcacheSize]aotEntry
+	argBuf              []Value
+	keywordPairs        [2 * (callMaxArgs - 1)]Value
+	keywordPairCount    int
+	directStrict        []aotStrictFrame
 }
 
 type aotStrictFrame struct {
@@ -702,6 +708,8 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 	}
 	var res Value
 	var err error
+	// GetArgs gives the keyword Hash as the last argument
+	kw := !mrb.frameless() && mrb.GetArgsKw().Type() == MrbTTHash
 	if blk.IsNil() {
 		switch {
 		case len(args) == 0 && am.fn0 != nil:
@@ -711,9 +719,11 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 		case len(args) == 2 && am.fn2 != nil:
 			res, err = am.fn2(mrb, self, nilValue, cx, args[0], args[1])
 		default:
+			mrb.setEnterKw(args, kw)
 			res, err = am.fn(mrb, self, args, blk, cx, nil)
 		}
 	} else {
+		mrb.setEnterKw(args, kw)
 		res, err = am.fn(mrb, self, args, blk, cx, nil)
 	}
 	if err != nil {

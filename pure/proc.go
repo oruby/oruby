@@ -17,6 +17,9 @@ const (
 	procLazy       = 1 << 17
 	procEscaped    = 1 << 18
 	procEvalTarget = 1 << 19 // class_eval/instance_eval block: changes def target, not lexical scope
+	// procBindingEval: code eval'd in a Binding; its $~ is the binding's
+	// frame's (svarFrame), as MRI's svars live in the binding's local env
+	procBindingEval = 1 << 20
 	// procDead marks a poisoned lazy block, and its env (pure_lazycheck
 	// only: lazycheck_on.go). A bit no proc or env flag uses.
 	procDead = 1 << 30
@@ -91,6 +94,9 @@ type REnv struct {
 	mid        MrbSym
 	tc         *RClass
 	ciIndex    int // frame index while on the stack
+	// bidx is the block's slot, kept when the frame returns (mruby's
+	// MRB_ENV_SET_BIDX): block_given? in a block that outlived its method
+	bidx int
 	// pe is the procEnv this env shares with a lazy block, if any: the
 	// pair is reused when its frame returns and neither escaped (cipop)
 	pe *procEnv

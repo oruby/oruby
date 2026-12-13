@@ -1610,7 +1610,7 @@ func defineNodeMethods(mrb *rt.MrbState, nodeCls, elemCls, textCls, cdataCls, co
 			if n.kind == DocumentNode || n.kind == HTMLDocumentNode {
 				prefix = "//"
 			}
-			xp, xerr := cssToXPath(sel, prefix)
+			xp, xerr := cssToXPathNS(sel, prefix, cssElemNS(n, nsMap))
 			if xerr != nil {
 				return rb.Raise(mrb, "Nokogiri::CSS::SyntaxError", "%s", xerr.Error())
 			}

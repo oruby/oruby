@@ -4,7 +4,9 @@
 package pure
 
 import (
+	"cmp"
 	"reflect"
+	"slices"
 	"weak"
 )
 
@@ -47,6 +49,12 @@ const (
 	// methodFlagNoPanic marks core Go methods defined during initCore that cannot panic,
 	// allowing Go-to-Go dispatch to skip defer recover().
 	methodFlagNoPanic
+	// methodFlagZsuper marks a visibility change of an inherited method
+	// (`private :m` in a module that only inherits m): MRI's ZSUPER entry.
+	// Lookup goes on to the method it stands for, which keeps its owner, so
+	// a `super` in its body starts after that owner, not after the module
+	// that changed the visibility; the entry gives only the visibility.
+	methodFlagZsuper
 )
 
 func (m Method) isUndef() bool      { return m.flags&methodFlagUndef != 0 }
@@ -275,7 +283,10 @@ func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
 	}
 	var super *RClass
 	switch o.tt {
-	case MrbTTClass:
+	case MrbTTClass, MrbTTSClass:
+		// a singleton class too: an object's singleton class inherits from
+		// the object's class, so its own singleton class inherits from that
+		// class's (obj.singleton_class.class_method, as MRI and mruby)
 		k := (*RClass)(unsafePointer(o))
 		s := k.super
 		for s != nil && s.tt == MrbTTIClass {
@@ -286,9 +297,6 @@ func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
 		} else {
 			super = mrb.classClass
 		}
-	case MrbTTSClass:
-		// singleton of a singleton class: its super is Class's chain
-		super = mrb.classClass
 	default:
 		super = o.c
 	}
@@ -298,6 +306,13 @@ func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
 		// the singleton class of a class is itself an instance of Class's
 		// singleton chain; keep it simple: Class
 		sc.c = mrb.classClass
+	} else if super != nil {
+		// an object's singleton class answers its class's class methods
+		// (MRI: its singleton class inherits from the class's). mruby makes
+		// that singleton class here; the class's own one, which already
+		// exists, finds the same methods without an allocation per
+		// singleton (singleton_class makes the real one when asked)
+		sc.c = mrb.singletonClassOf(&super.RBasic)
 	}
 	// the object's lookups now start at sc, a new class: caches keyed by
 	// the old class simply stop matching it
@@ -837,6 +852,13 @@ func lookupMethod(c *RClass, mid MrbSym) resolvedMethod {
 			if m.isUndef() {
 				break
 			}
+			if m.flags&methodFlagZsuper != 0 {
+				if r := lookupMethod(k.super, mid); r.owner != nil {
+					r.m.Vis = m.Vis
+					return r
+				}
+				m.flags &^= methodFlagZsuper // nothing above: the copy itself
+			}
 			return resolvedMethod{m, k}
 		}
 	}
@@ -853,6 +875,58 @@ func (mrb *MrbState) RespondTo(v Value, mid MrbSym) bool {
 // (mrb_include_module).
 func (mrb *MrbState) IncludeModule(c, m *RClass) {
 	mrb.includeModuleAt(c, originClass(c), m)
+	if c.tt == MrbTTModule {
+		mrb.propagateInclude(c, m, false)
+	}
+}
+
+// propagateInclude gives the classes and modules that already include
+// module c the module m that c just included (after c) or prepended
+// (before c), as MRI 3's and mruby's fix_include_module/fix_prepend_module:
+// lexxy prepends to ActionText::TagHelper once the view classes include it.
+func (mrb *MrbState) propagateInclude(c, m *RClass, prepend bool) {
+	for _, w := range slices.Clone(c.dependents) {
+		d := w.Value()
+		if d == nil || d == c || d.tt == MrbTTIClass {
+			continue
+		}
+		// c's prepended modules, already given to d, sit right before c's
+		// entry in d's chain; one prepended now goes before them all
+		prepended := map[*RClass]bool{}
+		for j := c.super; prepend && j != nil && j.flags&classIsOrigin == 0; j = j.super {
+			if j.tt == MrbTTIClass && j.c != m {
+				prepended[j.c] = true
+			}
+		}
+		var prev, runPrev *RClass
+		for k := d; k != nil; prev, k = k, k.super {
+			if k.tt != MrbTTIClass || k.c != c || k.flags&classIsOrigin != 0 {
+				if k.tt == MrbTTIClass && prepended[k.c] {
+					if runPrev == nil {
+						runPrev = prev
+					}
+				} else {
+					runPrev = nil
+				}
+				continue
+			}
+			if !prepend {
+				mrb.includeModuleAt(k, k, m)
+			} else if at := cmp.Or(runPrev, prev); at != nil && !mrb.includes(at, m) {
+				mrb.includeModuleAt(at, at, m)
+			}
+			// m's later methods change d's lookups
+			for j := m; j != nil; j = j.super {
+				if j.tt == MrbTTModule {
+					j.addDependent(d)
+				} else if j.tt == MrbTTIClass {
+					j.c.addDependent(d)
+				}
+			}
+			mrb.methodsChanged(d)
+			break
+		}
+	}
 }
 
 // PrependModule inserts m (and the modules it includes/prepends) before c
@@ -872,6 +946,9 @@ func (mrb *MrbState) PrependModule(c, m *RClass) {
 		mrb.wbBasic(&c.RBasic, &orig.RBasic)
 	}
 	mrb.includeModuleAt(c, c, m)
+	if c.tt == MrbTTModule {
+		mrb.propagateInclude(c, m, true)
+	}
 }
 
 func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {

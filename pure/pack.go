@@ -390,6 +390,22 @@ func aryPack(mrb *MrbState, self Value) Value {
 					out = append(out, '\n')
 				}
 			}
+		case 'M':
+			// quoted-printable, lines of at most count (72 for 0 or 1)
+			// characters. Port of: pack.c (qpencode) of MRI 4.1.
+			v, ok := nextElem()
+			if !ok {
+				return mrb.Raise(mrb.argumentError, "too few arguments")
+			}
+			sv, err := mrb.Funcall(v, "to_s")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			lineLen := count
+			if !hasCount || star || lineLen <= 1 {
+				lineLen = 72
+			}
+			out = qpEncode(out, sv.Bytes(), lineLen)
 		case 'w':
 			n := count
 			if star {
@@ -718,6 +734,12 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 			s := mrb.StrNewBytes(dec)
 			s.basic().flags |= strFlagBinary
 			push(s)
+		case 'M':
+			dec, rest := qpDecode(b[pos:])
+			pos = len(b)
+			sv := mrb.StrNewBytes(append(dec, rest...))
+			sv.basic().flags |= strFlagBinary
+			push(sv)
 		case 'w':
 			n := count
 			for k := 0; (star || k < n) && pos < len(b); k++ {
@@ -749,3 +771,86 @@ var nativeLittleEndian = func() bool {
 	var x uint16 = 0x0102
 	return *(*byte)(unsafe.Pointer(&x)) == 0x02
 }()
+
+// qpEncode appends from as quoted-printable with soft breaks after lineLen
+// characters. Port of: pack.c (qpencode) of MRI 4.1.
+func qpEncode(out, from []byte, lineLen int) []byte {
+	const hex = "0123456789ABCDEF"
+	n, prev := 0, -1
+	for _, c := range from {
+		switch {
+		case c > 126 || c < 32 && c != '\n' && c != '\t' || c == '=':
+			out = append(out, '=', hex[c>>4], hex[c&0x0f])
+			n += 3
+			prev = -1
+		case c == '\n':
+			if prev == ' ' || prev == '\t' {
+				out = append(out, '=', c)
+			}
+			out = append(out, c)
+			n = 0
+			prev = int(c)
+			continue
+		default:
+			out = append(out, c)
+			n++
+			prev = int(c)
+		}
+		if n > lineLen {
+			out = append(out, '=', '\n')
+			n = 0
+			prev = '\n'
+		}
+	}
+	if n > 0 {
+		out = append(out, '=', '\n')
+	}
+	return out
+}
+
+// qpDecode reads quoted-printable up to the first malformed escape: the
+// decoded bytes and the rest, which unpack keeps as it is. Port of: pack.c
+// (pack_unpack_internal, case 'M') of MRI 4.1.
+func qpDecode(s []byte) (dec, rest []byte) {
+	hexNum := func(c byte) int {
+		switch {
+		case c >= '0' && c <= '9':
+			return int(c - '0')
+		case c >= 'a' && c <= 'f':
+			return int(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			return int(c-'A') + 10
+		}
+		return -1
+	}
+	i, ss := 0, 0
+	for i < len(s) {
+		if s[i] == '=' {
+			if i++; i == len(s) {
+				break
+			}
+			if i+1 < len(s) && s[i] == '\r' && s[i+1] == '\n' {
+				i++
+			}
+			if s[i] != '\n' {
+				c1 := hexNum(s[i])
+				if c1 < 0 {
+					break
+				}
+				if i++; i == len(s) {
+					break
+				}
+				c2 := hexNum(s[i])
+				if c2 < 0 {
+					break
+				}
+				dec = append(dec, byte(c1<<4|c2))
+			}
+		} else {
+			dec = append(dec, s[i])
+		}
+		i++
+		ss = i
+	}
+	return dec, s[ss:]
+}

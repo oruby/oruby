@@ -124,6 +124,7 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 	paths = append(paths, filepath.FromSlash(arithmeticSequence))
 	sort.Strings(paths)
 
+	// as gem/stdlib's embeddedSiblings
 	drbSiblings := strings.NewReplacer(
 		"require_relative 'drb'", "require 'drb/drb'",
 		"require_relative 'eq'", "require 'drb/eq'",
@@ -140,6 +141,10 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 		slash := filepath.ToSlash(p)
 		if strings.HasPrefix(slash, "gem/stdlib/ruby/drb/") {
 			data = []byte(drbSiblings.Replace(string(data)))
+		}
+		// as gem/stdlib's embeddedSiblings
+		if slash == "gem/stdlib/ruby/matrix.rb" {
+			data = []byte(strings.ReplaceAll(string(data), `require_relative "matrix/version"`, `require "matrix/version"`))
 		}
 		sum := fmt.Sprintf("%x", sha256.Sum256(data))
 		if seen[sum] {

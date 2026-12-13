@@ -26,6 +26,14 @@ import (
 //
 // When the high bit of srcLen is set, a length-prefixed JSON array of
 // lexical scopes follows line.
+//
+// When bit 30 of srcLen is set, the request is a call into the Prism parser
+// libmruby carries, for the pure runtime's Ruby::Prism and Ripper (pure has
+// no C parser):
+//
+//	[u32 BE srcLen|1<<30][src bytes][u32 BE optsLen][opts bytes][u32 BE op][u32 BE arg]
+//
+// answered by the same response frame (see Prism).
 // Response frame:
 //
 //	[1-byte status: 0=ok, 1=err][u32 BE payloadLen][payload bytes]
@@ -44,7 +52,8 @@ func Serve(mrb *oruby.MrbState, in io.Reader, out io.Writer) int {
 		}
 		size := binary.BigEndian.Uint32(hdr4[:])
 		scoped := size&(1<<31) != 0
-		srcLen := size &^ (1 << 31)
+		prism := size&(1<<30) != 0
+		srcLen := size &^ (3 << 30)
 		if srcLen > 64*1024*1024 {
 			fmt.Fprintf(os.Stderr, "eval-server: src too large: %d\n", srcLen)
 			return 1
@@ -55,6 +64,18 @@ func Serve(mrb *oruby.MrbState, in io.Reader, out io.Writer) int {
 				fmt.Fprintf(os.Stderr, "eval-server: read src: %v\n", err)
 				return 1
 			}
+		}
+
+		if prism {
+			payload, err := readPrismRequest(mrb, r, src)
+			if err != nil && payload == nil {
+				fmt.Fprintf(os.Stderr, "eval-server: prism request: %v\n", err)
+				return 1
+			}
+			if writeResponse(w, payload, err) != nil {
+				return 1
+			}
+			continue
 		}
 
 		if _, err := io.ReadFull(r, hdr4[:]); err != nil {
@@ -107,27 +128,117 @@ func Serve(mrb *oruby.MrbState, in io.Reader, out io.Writer) int {
 		if compileErr == nil {
 			payload, compileErr = Compile(mrb, src, filename, line, scopes)
 		}
-		var status byte
-		if compileErr != nil {
-			status = 1
-			payload = []byte(compileErr.Error())
-		}
-		if err := w.WriteByte(status); err != nil {
-			return 1
-		}
-		binary.BigEndian.PutUint32(hdr4[:], uint32(len(payload)))
-		if _, err := w.Write(hdr4[:]); err != nil {
-			return 1
-		}
-		if len(payload) > 0 {
-			if _, err := w.Write(payload); err != nil {
-				return 1
-			}
-		}
-		if err := w.Flush(); err != nil {
+		if writeResponse(w, payload, compileErr) != nil {
 			return 1
 		}
 	}
+}
+
+// writeResponse writes a response frame: payload, or err's message.
+func writeResponse(w *bufio.Writer, payload []byte, err error) error {
+	var status byte
+	if err != nil {
+		status = 1
+		payload = []byte(err.Error())
+	}
+	if err := w.WriteByte(status); err != nil {
+		return err
+	}
+	var hdr4 [4]byte
+	binary.BigEndian.PutUint32(hdr4[:], uint32(len(payload)))
+	if _, err := w.Write(hdr4[:]); err != nil {
+		return err
+	}
+	if _, err := w.Write(payload); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
+// readPrismRequest reads the rest of a Prism request and answers it. A read
+// error comes back with a nil payload (the stream is lost); Prism's own with
+// a non-nil one.
+func readPrismRequest(mrb *oruby.MrbState, r io.Reader, src []byte) ([]byte, error) {
+	var hdr4 [4]byte
+	if _, err := io.ReadFull(r, hdr4[:]); err != nil {
+		return nil, err
+	}
+	optsLen := binary.BigEndian.Uint32(hdr4[:])
+	if optsLen > 1024*1024 {
+		return nil, fmt.Errorf("options too large: %d", optsLen)
+	}
+	opts := make([]byte, optsLen)
+	if _, err := io.ReadFull(r, opts); err != nil {
+		return nil, err
+	}
+	var hdr8 [8]byte
+	if _, err := io.ReadFull(r, hdr8[:]); err != nil {
+		return nil, err
+	}
+	op := int(binary.BigEndian.Uint32(hdr8[:4]))
+	arg := int(int32(binary.BigEndian.Uint32(hdr8[4:])))
+	out, err := Prism(mrb, op, arg, src, opts)
+	if err != nil {
+		return []byte{}, err
+	}
+	return out, nil
+}
+
+// Prism ops: the Kernel.__oruby_prism_* functions of go-prism-serialize.c.
+const (
+	PrismSerialize = 0 // 0..3: __oruby_prism_serialize(op, src, opts): the bytes
+	PrismSuccess   = 4 // __oruby_prism_success?(src, opts): 1 byte, 0 or 1
+	PrismErrors    = 5 // __oruby_prism_errors(src, opts, arg): empty for nil, else level byte + text
+	PrismQuery     = 6 // __oruby_prism_query(arg, src, opts = encoding name): 1 byte, int8
+	PrismVersion   = 7 // __oruby_prism_version: the string
+)
+
+// Prism answers a Prism request with the Prism functions of libmruby.
+func Prism(mrb *oruby.MrbState, op, arg int, src, opts []byte) ([]byte, error) {
+	ai := mrb.GCArenaSave()
+	defer mrb.GCArenaRestore(ai)
+	k := mrb.KernelModule().Value()
+	call := func(name oruby.MrbSym, args ...interface{}) (oruby.Value, error) {
+		return mrb.Funcall(k, name, args...)
+	}
+	s, o := mrb.StrNew(string(src)), mrb.StrNew(string(opts))
+	switch {
+	case op <= 3:
+		v, err := call(oruby.Sym___oruby_prism_serialize, op, s, o)
+		if err != nil {
+			return nil, err
+		}
+		return v.Bytes(), nil
+	case op == PrismSuccess:
+		v, err := call(oruby.SymQ___oruby_prism_success, s, o)
+		if err != nil {
+			return nil, err
+		}
+		if v.Bool() {
+			return []byte{1}, nil
+		}
+		return []byte{0}, nil
+	case op == PrismErrors:
+		v, err := call(oruby.Sym___oruby_prism_errors, s, o, arg)
+		if err != nil || v.IsNil() {
+			return []byte{}, err
+		}
+		level := mrb.AryRef(v, 0).Int()
+		return append([]byte{byte(int8(level))}, mrb.AryRef(v, 1).Bytes()...), nil
+	case op == PrismQuery:
+		v, err := call(oruby.Sym___oruby_prism_query, arg, s, string(opts))
+		if err != nil {
+			return nil, err
+		}
+		return []byte{byte(int8(v.Int()))}, nil
+	case op == PrismVersion:
+		v, err := call(oruby.Sym___oruby_prism_version)
+		if err != nil {
+			return nil, err
+		}
+		return v.Bytes(), nil
+	}
+	return nil, fmt.Errorf("unknown prism op %d", op)
 }
 
 // Compile compiles src at filename:line, inside the lexical scopes given

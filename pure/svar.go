@@ -21,7 +21,7 @@ type svarSlot struct {
 // frame (a Go method sets and reads its caller's), and for a block the
 // method frame it is written in (a block shares its method's $~, as MRI's
 // svars live in the method's local env). A block whose method has returned
-// uses its own frame.
+// uses its own frame. Code eval'd in a Binding sees the binding's frame's.
 func (mrb *MrbState) svarFrame() *CallInfo {
 	c := mrb.c
 	i := c.ci
@@ -29,7 +29,7 @@ func (mrb *MrbState) svarFrame() *CallInfo {
 		i--
 	}
 	ci := c.cis[i]
-	for p := ci.proc; p != nil && !p.isScope() && p.env != nil; p = ci.proc {
+	for p := ci.proc; p != nil && (!p.isScope() || p.flags&procBindingEval != 0) && p.env != nil; p = ci.proc {
 		j := i - 1
 		for j >= 0 && c.cis[j].env != p.env {
 			j--

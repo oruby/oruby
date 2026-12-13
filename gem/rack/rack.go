@@ -550,8 +550,8 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, w http.Resp
 	ai := mrb.GCArenaSave()
 	defer func() {
 		mrb.GCArenaRestore(ai)
-		if mg, ok := any(mrb).(interface{ MinorGCIfNeeded(int) }); ok {
-			mg.MinorGCIfNeeded(131072)
+		if gc, ok := any(mrb).(interface{ CollectAfterRequest() }); ok {
+			gc.CollectAfterRequest()
 		}
 	}()
 

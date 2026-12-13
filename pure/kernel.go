@@ -6,6 +6,7 @@ package pure
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/big"
 	"math/rand/v2"
 	"os"
@@ -348,6 +349,53 @@ func (mrb *MrbState) initKernel() {
 		mrb.exc = exc.basic()
 		return nilValue
 	}, ArgsArg(1, 1))
+	// Kernel.__responds?(obj, meth) and Kernel.__cname(obj): the helpers the
+	// shared Ruby libraries (io_methods.rb) use, as the cgo build's
+	// core_ext/00_convert.rb has them
+	mrb.DefineClassMethodV(k, "__responds?", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		obj, meth := args[0], mrb.symArg(args[1])
+		respondTo := mrb.Intern("respond_to?")
+		if mrb.IsKindOf(obj, mrb.kernelModule) || mrb.RespondTo(obj, respondTo) {
+			r, err := mrb.FuncallArgv(obj, respondTo, []Value{SymbolValue(meth), trueValue}, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return BoolValue(r.Truthy())
+		}
+		return BoolValue(mrb.RespondTo(obj, meth))
+	}, ArgsReq(2))
+	// rb_num2long: an Integer, a Float truncated, or #to_int
+	mrb.DefineClassMethodV(k, "__to_int", func(mrb *MrbState, _ Value) Value {
+		obj := mrb.GetArgsFirst()
+		switch {
+		case obj.IsInt() || obj.Type() == MrbTTBigInt:
+			return obj
+		case obj.IsFloat():
+			f := obj.Float()
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return mrb.Raise(mrb.floatDomainError, FloatToS(f))
+			}
+			return mrb.floatToInt(math.Trunc(f))
+		}
+		v, err := mrb.convertType(obj, MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__cname", func(mrb *MrbState, _ Value) Value {
+		obj := mrb.GetArgsFirst()
+		switch {
+		case obj.IsNil():
+			return mrb.StrNew("nil")
+		case obj.IsTrue():
+			return mrb.StrNew("true")
+		case obj.IsFalse():
+			return mrb.StrNew("false")
+		}
+		return mrb.ObjClass(obj).Value()
+	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "__implicit", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
 		if len(args) < 2 || len(args) > 3 {
@@ -462,7 +510,7 @@ func (mrb *MrbState) initKernel() {
 		return ok, err
 	}
 	mrb.DefineModuleFunctionV(k, "require", func(mrb *MrbState, self Value) Value {
-		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		v, err := mrb.pathValue(mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -473,7 +521,7 @@ func (mrb *MrbState) initKernel() {
 		return BoolValue(ok)
 	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "require_relative", func(mrb *MrbState, self Value) Value {
-		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		v, err := mrb.pathValue(mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -634,6 +682,93 @@ func (mrb *MrbState) initKernel() {
 		}
 		return nilValue
 	}, ArgsNone())
+	// local variables of the binding (Port of: proc.c bind_local_variable_*)
+	bindingOf := func(mrb *MrbState, self Value) (*bindingData, error) {
+		bd, ok := mrb.Data(self).(*bindingData)
+		if !ok {
+			return nil, mrb.errorf(mrb.typeError, "wrong argument type (expected Binding)")
+		}
+		return bd, nil
+	}
+	localName := func(mrb *MrbState, v Value) (MrbSym, error) {
+		if v.IsSym() {
+			return v.Sym(), nil
+		}
+		s, err := mrb.convertType(v, MrbTTString, "String", "to_str")
+		if err != nil {
+			return 0, mrb.errorf(mrb.typeError, "%s is not a symbol nor a string", mrb.inspectString(v))
+		}
+		return mrb.Intern(s.String()), nil
+	}
+	mrb.DefineMethodV(mrb.bindingClass, "local_variables", func(mrb *MrbState, self Value) Value {
+		bd, err := bindingOf(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		var out []Value
+		for _, n := range bd.localNames() {
+			out = append(out, SymbolValue(mrb.Intern(n)))
+		}
+		for sym := range bd.extra {
+			if _, _, ok := bd.slot(mrb.Name(sym)); !ok {
+				out = append(out, SymbolValue(sym))
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.bindingClass, "local_variable_get", func(mrb *MrbState, self Value) Value {
+		bd, err := bindingOf(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		sym, err := localName(mrb, mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if env, i, ok := bd.slot(mrb.Name(sym)); ok {
+			return env.get(i)
+		}
+		if v, ok := bd.extra[sym]; ok {
+			return v
+		}
+		exc := mrb.newExc(mrb.nameError, "local variable '"+mrb.Name(sym)+"' is not defined for "+mrb.inspectString(self))
+		_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(sym))
+		_ = mrb.IVSet(exc, mrb.Intern("@receiver"), self)
+		return mrb.RaiseError(mrb.rubyError(exc.basic()))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(mrb.bindingClass, "local_variable_set", func(mrb *MrbState, self Value) Value {
+		bd, err := bindingOf(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		args := mrb.GetArgs()
+		sym, err := localName(mrb, args[0])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if env, i, ok := bd.slot(mrb.Name(sym)); ok {
+			env.set(i, args[1])
+			return args[1]
+		}
+		if bd.extra == nil {
+			bd.extra = map[MrbSym]Value{}
+		}
+		bd.extra[sym] = args[1]
+		return args[1]
+	}, ArgsReq(2))
+	mrb.DefineMethodV(mrb.bindingClass, "local_variable_defined?", func(mrb *MrbState, self Value) Value {
+		bd, err := bindingOf(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		sym, err := localName(mrb, mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		_, _, ok := bd.slot(mrb.Name(sym))
+		_, extra := bd.extra[sym]
+		return BoolValue(ok || extra)
+	}, ArgsReq(1))
 	mrb.DefineMethodV(mrb.bindingClass, "eval", func(mrb *MrbState, self Value) Value {
 		bd, ok := mrb.Data(self).(*bindingData)
 		if !ok {
@@ -1168,6 +1303,29 @@ func kernelPuts(mrb *MrbState, self Value) Value {
 }
 
 func kernelWarn(mrb *MrbState, self Value) Value {
+	// a Warning.warn the program defines gets the message (rb_warn_m)
+	if mrb.warningWarnHook() {
+		var msg []byte
+		for _, a := range mrb.GetArgs() {
+			if a.Type() == MrbTTHash {
+				continue
+			}
+			s, err := mrb.objAsString(a)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			msg = append(msg, s...)
+			if len(s) == 0 || s[len(s)-1] != '\n' {
+				msg = append(msg, '\n')
+			}
+		}
+		if len(msg) > 0 {
+			if _, err := mrb.Funcall(mrb.warningModule.Value(), "warn", mrb.StrNew(string(msg))); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return nilValue
+	}
 	stderr := mrb.GVGet(mrb.Intern("$stderr"))
 	standard := mrb.constGetOpt(mrb.objectClass, mrb.Intern("STDERR"))
 	for _, a := range mrb.GetArgs() {
@@ -1225,33 +1383,71 @@ func kernelP(mrb *MrbState, self Value) Value {
 }
 
 func kernelRaise(mrb *MrbState, self Value) Value {
-	args := mrb.GetArgs()
-	switch len(args) {
-	case 0:
+	args := mrb.positionalArgs()
+	var cause Value = nilValue
+	causeGiven := false
+	if kw := mrb.KeywordArgsValue(); kw.Type() == MrbTTHash {
+		causeSym := SymbolValue(mrb.Intern("cause"))
+		if c, ok := kw.hash().get(mrb, causeSym); ok {
+			cause, causeGiven = c, true
+		}
+		if kw.hash().size() > 1 || !causeGiven {
+			// other keywords are a Hash argument, as before cause: existed
+			rest := mrb.HashNew()
+			kw.hash().each(func(k, v Value) bool {
+				if k != causeSym {
+					rest.hash().set(mrb, k, v)
+				}
+				return true
+			})
+			args = append(append([]Value(nil), args...), rest)
+		}
+	}
+	var ex Value
+	switch {
+	case len(args) == 0:
+		if causeGiven {
+			return mrb.Raise(mrb.argumentError, "only cause is given with no arguments")
+		}
 		if cur := mrb.GVGet(mrb.sym.errinfo); cur.Type() == MrbTTException {
 			return mrb.RaiseValue(cur)
 		}
 		return mrb.Raise(mrb.runtimeError, "unhandled exception")
-	case 1:
-		if args[0].Type() == MrbTTString {
-			return mrb.Raise(mrb.runtimeError, args[0].String())
+	case len(args) == 1 && args[0].Type() == MrbTTString:
+		ex = mrb.newExc(mrb.runtimeError, args[0].String())
+	default:
+		// raise Class[, msg[, bt]] / raise exc[, msg[, bt]]: exc = arg.exception(msg)
+		excArgs := args[1:]
+		if len(args) >= 3 {
+			excArgs = args[1:2]
+		}
+		var err error
+		ex, err = mrb.FuncallArgv(args[0], mrb.sym.exception, excArgs, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if ex.Type() != MrbTTException {
+			return mrb.Raise(mrb.typeError, "exception class/object expected")
+		}
+		if len(args) >= 3 && !args[2].IsNil() {
+			if _, err := mrb.Funcall(ex, "set_backtrace", args[2]); err != nil {
+				return mrb.RaiseError(err)
+			}
 		}
 	}
-	// raise Class[, msg[, bt]] / raise exc[, msg[, bt]]: exc = arg.exception(msg)
-	excArgs := args[1:]
-	if len(args) >= 3 {
-		excArgs = args[1:2]
-	}
-	ex, err := mrb.FuncallArgv(args[0], mrb.sym.exception, excArgs, nil)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	if ex.Type() != MrbTTException {
-		return mrb.Raise(mrb.typeError, "exception class/object expected")
-	}
-	if len(args) >= 3 && !args[2].IsNil() {
-		if _, err := mrb.Funcall(ex, "set_backtrace", args[2]); err != nil {
-			return mrb.RaiseError(err)
+	// the cause: cause:, else $! unless ex has one already (MRI's
+	// exc_setup_cause / setup_exception)
+	causeKey := mrb.Intern("cause")
+	if causeGiven {
+		for c := cause; c.Type() == MrbTTException; c = mrb.IVGet(c, causeKey) {
+			if c == ex {
+				return mrb.Raise(mrb.argumentError, "circular causes")
+			}
+		}
+		mrb.ivSetBasic(ex.basic(), causeKey, cause)
+	} else if cur := mrb.GVGet(mrb.sym.errinfo); cur.Type() == MrbTTException && cur != ex {
+		if b := ex.basic(); b.iv == nil || !ivHas(b.iv, causeKey) {
+			mrb.ivSetBasic(b, causeKey, cur)
 		}
 	}
 	return mrb.RaiseValue(ex)
@@ -1270,11 +1466,17 @@ func callerBlock(mrb *MrbState) Value {
 			e = p.env
 		}
 		if e != nil {
+			found := false
 			for i := c.ci - 1; i >= 0; i-- {
 				if c.cis[i].env == e {
-					caller = c.cis[i]
+					caller, found = c.cis[i], true
 					break
 				}
+			}
+			// the method has returned (a lambda it made, called later): its
+			// block stays in the env (mrb_f_block_given_p's env_bidx)
+			if !found && !e.onStack() && e.bidx > 0 {
+				return e.get(e.bidx)
 			}
 		}
 	}
@@ -1340,7 +1542,7 @@ func kernelProc(mrb *MrbState, self Value) Value {
 // bundle, one on disk through the eval compiler.
 func kernelLoad(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
-	v, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+	v, err := mrb.pathValue(args[0])
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -1461,6 +1663,12 @@ func kernelFormat(mrb *MrbState, self Value) Value {
 var integerFormatDirective = regexp.MustCompile(`%%|%[+\-# 0-9.*\[\]]*i`)
 
 func formatString(mrb *MrbState, format string, args []Value) (string, error) {
+	if len(args) == 1 && args[0].Type() == MrbTTHash && (strings.Contains(format, "{") || strings.Contains(format, "<")) {
+		var err error
+		if format, args, err = namedFormat(mrb, format, args[0]); err != nil {
+			return "", err
+		}
+	}
 	if strings.ContainsRune(format, 'i') {
 		format = integerFormatDirective.ReplaceAllStringFunc(format, func(directive string) string {
 			if directive == "%%" {
@@ -1785,4 +1993,99 @@ func (mrb *MrbState) definedIvarOf(self Value, name MrbSym) Value {
 		return mrb.definedStr(definedIvar)
 	}
 	return nilValue
+}
+
+// namedFormat rewrites a format's named references to positional ones, for
+// a Hash argument: %<name>d is the value formatted as %d, %{name} its to_s
+// (as %s, with the flags and width before the brace). The value is the
+// Hash's, its default for a missing key, or a KeyError when it has none.
+// Port of: sprintf.c (GETNAMEARG) of MRI 4.1.
+func namedFormat(mrb *MrbState, format string, hash Value) (string, []Value, error) {
+	var out strings.Builder
+	var args []Value
+	lookup := func(name string, brace bool) (Value, error) {
+		key := SymbolValue(mrb.Intern(name))
+		has, err := mrb.Funcall(hash, "key?", key)
+		if err != nil {
+			return nilValue, err
+		}
+		if !has.Truthy() {
+			def, err := mrb.Funcall(hash, "default", key)
+			if err != nil {
+				return nilValue, err
+			}
+			if def.IsNil() && hash.hash().defProc == nil {
+				open, closing := "<", ">"
+				if brace {
+					open, closing = "{", "}"
+				}
+				return nilValue, mrb.errorf(mrb.keyError, "key%s%s%s not found", open, name, closing)
+			}
+		}
+		return mrb.Funcall(hash, "[]", key)
+	}
+	for i := 0; i < len(format); i++ {
+		c := format[i]
+		if c != '%' {
+			out.WriteByte(c)
+			continue
+		}
+		j := i + 1
+		for j < len(format) && strings.IndexByte("-+ 0#*.123456789", format[j]) >= 0 {
+			j++
+		}
+		if j >= len(format) || format[j] != '{' && format[j] != '<' {
+			// %% or a positional directive: as it is
+			out.WriteString(format[i:j])
+			i = j - 1
+			if j < len(format) {
+				out.WriteByte(format[j])
+				i = j
+			}
+			continue
+		}
+		closing := byte('>')
+		if format[j] == '{' {
+			closing = '}'
+		}
+		end := strings.IndexByte(format[j+1:], closing)
+		if end < 0 {
+			out.WriteString(format[i:])
+			break
+		}
+		name := format[j+1 : j+1+end]
+		v, err := lookup(name, closing == '}')
+		if err != nil {
+			return "", nil, err
+		}
+		flags := format[i+1 : j]
+		k := j + 2 + end
+		if closing == '}' {
+			s, err := mrb.Funcall(v, "to_s")
+			if err != nil {
+				return "", nil, err
+			}
+			out.WriteString("%" + flags + "s")
+			args = append(args, s)
+			i = k - 1
+			continue
+		}
+		// %<name> takes its flags, width, precision and conversion after it
+		m := k
+		for m < len(format) && strings.IndexByte("-+ 0#*.0123456789", format[m]) >= 0 {
+			m++
+		}
+		if m < len(format) {
+			m++
+		}
+		out.WriteString("%" + flags + format[k:m])
+		args = append(args, v)
+		i = m - 1
+	}
+	return out.String(), args, nil
+}
+
+func ivHas(t *ivTable, k MrbSym) bool {
+	_, ok := t.get(k)
+	return ok
 }

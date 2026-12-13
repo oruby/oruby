@@ -186,6 +186,7 @@ func (mrb *MrbState) cipop() *CallInfo {
 		if callProfEnabled {
 			callProfEnvPop(ci.env)
 		}
+		ci.env.bidx = ciBidx(ci)
 		c.releaseEnv(ci.env)
 	}
 	if ci.blk != nil && c.ci > 0 {

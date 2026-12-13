@@ -314,7 +314,7 @@ func (mrb *MrbState) callGoRecover(fn MrbFuncV, self Value) (res Value) {
 			if re, ok := r.(*RubyError); ok {
 				mrb.exc = re.exc
 			} else {
-				mrb.exc = mrb.newExc(mrb.runtimeError, "Go panic: "+toString(r)).basic()
+				mrb.exc = mrb.goPanicExc(r).basic()
 			}
 			res = nilValue
 		}

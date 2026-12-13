@@ -31,9 +31,10 @@ echo "== orubyc (host)"
 (cd "$ORUBY_SRC" && go build -o "$WORK/orubyc" ./cmd/orubyc)
 
 echo "== app copy"
-rsync -a --delete --exclude .git --exclude node_modules --exclude log --exclude tmp \
-  --exclude storage --exclude ios --exclude docs --exclude private --exclude bunny-edge-script \
-  --exclude test --exclude public/vite-dev --exclude config/master.key "$DUCIEN/" "$WORK/app/"
+# Excludes are anchored (/docs): a bare name also drops app/services/docs & co.
+rsync -a --delete --exclude /.git --exclude /node_modules --exclude /log --exclude /tmp \
+  --exclude /storage --exclude /ios --exclude /docs --exclude /private --exclude /bunny-edge-script \
+  --exclude /test --exclude /public/vite-dev --exclude /config/master.key "$DUCIEN/" "$WORK/app/"
 mkdir -p "$WORK/app/ibis" "$WORK/app/log" "$WORK/app/tmp"
 cp "$HERE/ducien_db.go.in" "$WORK/app/ibis/ducien_db.go"
 cp "$HERE/ibis-docker.yml" "$HERE/ibis_docker.rb" "$WORK/app/"
@@ -59,7 +60,7 @@ mkdir -p "$WORK/ctx-run"
   go build -p 2 -tags oruby_pure -ldflags '-s -w' -o "$WORK/ctx-run/ducien" ./main)
 
 echo "== static musl oruby-evalc"
-rsync -a --delete --exclude .git --exclude /tmp --exclude /mruby/build --exclude /bin \
+rsync -a --delete --exclude /.git --exclude /tmp --exclude /mruby/build --exclude /bin \
   --exclude '/lib/*.a' --exclude '*.o' --exclude '*.test' --exclude /.idea --exclude /.junie \
   --exclude '/.oruby-spec-run.*' --exclude /bench "$ORUBY_SRC/" "$WORK/ctx-evalc/src/"
 docker build -f "$HERE/Dockerfile.evalc" -t ducien-ibis:evalc-builder "$WORK/ctx-evalc"

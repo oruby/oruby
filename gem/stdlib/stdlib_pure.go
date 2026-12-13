@@ -21,7 +21,7 @@ import (
 	_ "github.com/oruby/oruby/gem/digest"
 	_ "github.com/oruby/oruby/gem/env"
 	_ "github.com/oruby/oruby/gem/erubi"
-	_ "github.com/oruby/oruby/gem/io"
+	rbio "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/io/file"
 	_ "github.com/oruby/oruby/gem/json"
 	_ "github.com/oruby/oruby/gem/marshal"
@@ -40,13 +40,13 @@ import (
 	"github.com/oruby/oruby/pure"
 )
 
-//go:embed ruby/*.rb
+//go:embed ruby/*.rb ruby/drb/*.rb ruby/matrix/*.rb
 var rubyFSPure embed.FS
 
 var benchmarkStartPure = time.Now()
 
 func loadPureRuby(mrb *pure.MrbState, name string) {
-	src, err := rubyFSPure.ReadFile("ruby/" + name + ".rb")
+	src, err := embeddedSource(rubyFSPure, name)
 	if err != nil {
 		panic(err)
 	}
@@ -161,6 +161,39 @@ func init() {
 		})
 	}
 
+	// drb and matrix: files under ruby/drb and ruby/matrix are features
+	pure.LazyGem("drb", func(mrb *pure.MrbState) any {
+		loadPureRuby(mrb, "drb")
+		return nil
+	})
+	for _, feature := range embeddedDirFeatures(rubyFSPure) {
+		pure.LazyGem(feature, func(mrb *pure.MrbState) any {
+			loadPureRuby(mrb, feature)
+			return nil
+		})
+	}
+	// StringIO: the Ruby one of the cgo build (MRI's is C: loaded as
+	// <internal:> code, its gets sets the caller's $_), not gem/io's
+	rbio.StringIOSource = func(mrb *pure.MrbState) {
+		src, err := rubyFSPure.ReadFile("ruby/stringio.rb")
+		if err != nil {
+			panic(err)
+		}
+		rb.LoadRuby(mrb, "<internal:stringio>", src)
+	}
+	// pure-Ruby libraries the cgo build lists in stdlib2.go
+	for _, name := range []string{"matrix", "getoptlong"} {
+		pure.LazyGem(name, func(mrb *pure.MrbState) any {
+			loadPureRuby(mrb, name)
+			return nil
+		})
+	}
+	// open-uri: MRI 4.1's lib/open-uri.rb, unchanged (ruby/open-uri-mri.rb),
+	// on net/http; the cgo build's open-uri.rb is a Go-backed subset
+	pure.LazyGem("open-uri", func(mrb *pure.MrbState) any {
+		loadPureRuby(mrb, "open-uri-mri")
+		return nil
+	})
 	pure.LazyGem("random/formatter", func(mrb *pure.MrbState) any {
 		loadPureRuby(mrb, "formatter")
 		return nil
@@ -191,8 +224,9 @@ func init() {
 		_, _ = mrb.Require("io/file")
 		dir := mrb.ClassGet("Dir")
 		dir.DefineClassMethod("__mkdtemp", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			prefix, parent := mrb.GetArgs2()
-			p, err := os.MkdirTemp(parent.String(), prefix.String())
+			// __mkdtemp(dir, pattern), as tmpdir.rb and the cgo build call it
+			parent, pattern := mrb.GetArgs2()
+			p, err := os.MkdirTemp(parent.String(), pattern.String())
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -270,6 +304,12 @@ func init() {
 		}
 		return nil
 	})
+	// Pathname is a core class in Ruby 4 (defined without require): an
+	// autoload, so a program that does not use it does not load it
+	pure.Gem("pathname_core", func(mrb *pure.MrbState) any {
+		mrb.SetAutoload(mrb.ObjectClass(), mrb.Intern("Pathname"), "pathname")
+		return nil
+	})
 	pure.LazyGem("pathname", func(mrb *pure.MrbState) any {
 		_, _ = mrb.Require("io/file")
 		loadPureRuby(mrb, "pathname")
@@ -302,6 +342,32 @@ func init() {
 		} {
 			mrb.HashSet(cfg, mrb.StringValue(k), mrb.StringValue(v))
 		}
+		// the install layout's directories, as the cgo build has them
+		// (<prefix>/bin/oruby, <prefix>/lib/oruby/<ruby_version>): Rails'
+		// backtrace cleaner silences frames under rubylibdir
+		prefix := filepath.Dir(filepath.Dir(exe))
+		ver, arch := "4.1.0", runtime.GOARCH+"-"+runtime.GOOS
+		libPrefix := prefix + "/lib/oruby"
+		site, vendor := libPrefix+"/site_ruby", libPrefix+"/vendor_ruby"
+		for k, v := range map[string]string{
+			"prefix":        prefix,
+			"exec_prefix":   prefix,
+			"libdir":        prefix + "/lib",
+			"datadir":       prefix + "/share",
+			"sysconfdir":    prefix + "/etc",
+			"rubylibprefix": libPrefix,
+			"rubylibdir":    libPrefix + "/" + ver,
+			"rubyarchdir":   libPrefix + "/" + ver + "/" + arch,
+			"archdir":       libPrefix + "/" + ver + "/" + arch,
+			"sitedir":       site,
+			"sitelibdir":    site + "/" + ver,
+			"sitearchdir":   site + "/" + ver + "/" + arch,
+			"vendordir":     vendor,
+			"vendorlibdir":  vendor + "/" + ver,
+			"vendorarchdir": vendor + "/" + ver + "/" + arch,
+		} {
+			mrb.HashSet(cfg, mrb.StringValue(k), mrb.StringValue(v))
+		}
 		rc.Const("CONFIG", cfg)
 		rc.DefineClassMethod("ruby", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			exe, _ := os.Executable()
@@ -327,6 +393,8 @@ func init() {
 	// partial stand-ins: an app bundle's logger and ostruct gems win
 	pure.MarkFallbackGem("logger")
 	pure.MarkFallbackGem("ostruct")
+	// a bundle carrying Prism's Ripper translation (lib/oruby/4.1.0/ripper.rb) loads it
+	pure.MarkFallbackGem("ripper")
 	pure.LazyGem("logger", func(mrb *pure.MrbState) any {
 		cls := mrb.DefineClass("Logger", mrb.ObjectClass())
 		cls.Const("DEBUG", pure.IntValue(0))

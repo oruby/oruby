@@ -50,7 +50,20 @@ func init() {
 			}
 			return os.RemoveAll(str(a[0]))
 		})
-		def("__cp", 3, func(a []rt.Value) error { return copyFile(str(a[0]), str(a[1]), a[2].Bool()) })
+		def("__cp", 3, func(a []rt.Value) error {
+			// a file embedded in the program's bundle (an app's test fixture
+			// under Rails.root) is copied from there
+			if src := a[0].String(); rt.IsOrbVirtualPath(src) {
+				if _, ok := mrb.OrbExternalPath(src); !ok {
+					data, ok := mrb.OrbReadAsset(src)
+					if !ok {
+						return &fs.PathError{Op: "open", Path: src, Err: syscall.ENOENT}
+					}
+					return os.WriteFile(str(a[1]), data, 0o644)
+				}
+			}
+			return copyFile(str(a[0]), str(a[1]), a[2].Bool())
+		})
 		def("__cp_r", 4, func(a []rt.Value) error { return copyTree(str(a[0]), str(a[1]), a[2].Bool(), a[3].Bool()) })
 		def("__mv", 2, func(a []rt.Value) error { return moveFile(str(a[0]), str(a[1])) })
 		def("__ln", 2, func(a []rt.Value) error { return os.Link(str(a[0]), str(a[1])) })

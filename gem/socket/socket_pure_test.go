@@ -3,8 +3,12 @@
 package socket_test
 
 import (
+	"fmt"
+	"net"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	_ "github.com/oruby/oruby/gem/socket"
 	"github.com/oruby/oruby/pure"
@@ -63,5 +67,190 @@ func TestSocketPure(t *testing.T) {
 	line := mrb.Call(peer, "gets").String()
 	if line != "hello pure socket\n" {
 		t.Fatalf("got %q, want %q", line, "hello pure socket\n")
+	}
+}
+
+// TestUNIXSocketPure: a UNIXServer accepts a UNIXSocket on a path, and
+// closing it leaves the socket file, as MRI's does (drb/unix needs both).
+func TestUNIXSocketPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := mrb.Require("socket"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "s.sock")
+	srvCls, _ := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("UNIXServer"))
+	cliCls, _ := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("UNIXSocket"))
+	srv := mrb.Call(srvCls, "new", path)
+	if got := mrb.Call(srv, "path").String(); got != path {
+		t.Fatalf("server path %q", got)
+	}
+	cli := mrb.Call(cliCls, "new", path)
+	peer := mrb.Call(srv, "accept")
+	mrb.Call(cli, "puts", "over unix")
+	if line := mrb.Call(peer, "gets").String(); line != "over unix\n" {
+		t.Fatalf("got %q", line)
+	}
+	if got := mrb.Call(mrb.Call(cli, "addr"), "inspect").String(); got != `["AF_UNIX", ""]` {
+		t.Fatalf("client addr %s", got)
+	}
+	mrb.Call(peer, "close")
+	mrb.Call(cli, "close")
+	mrb.Call(srv, "close")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("socket file removed on close: %v", err)
+	}
+}
+
+// A Ruby thread waiting in accept lets the main thread connect to it: the
+// waits go through mrb.Blocking (a Ducien test hung here). MRI 4.1's output.
+func TestSocketThreadsPure(t *testing.T) {
+	compiler, _ := filepath.Abs("../../bin/orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	done := make(chan struct{})
+	var v pure.Value
+	var err error
+	go func() {
+		defer close(done)
+		v, err = mrb.EvalString(`require "socket"
+srv = TCPServer.new("127.0.0.1", 0)
+port = srv.addr[1]
+t = Thread.new { c = srv.accept; l = c.gets; c.write("echo:#{l}"); c.close; :served }
+s = TCPSocket.new("127.0.0.1", port)
+s.write("hi\n")
+r = s.read
+s.close
+[r, t.value].inspect
+`, "socket_threads_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("hung: accept kept the other threads from running")
+	}
+	if err != nil || v.String() != `["echo:hi\n", :served]` {
+		t.Fatalf("got %v, %v", v.String(), err)
+	}
+}
+
+// A refused connect is Errno::ECONNREFUSED with MRI's message, a
+// SystemCallError that Capybara's server check retries on, not SocketError.
+func TestTCPSocketRefusedPure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("socket"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.EvalString(fmt.Sprintf(`
+begin
+  TCPSocket.new("127.0.0.1", %d)
+  "connected"
+rescue SystemCallError => e
+  [e.class, e.errno == Errno::ECONNREFUSED::Errno, e.message].inspect
+end
+`, port), "refused.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`[Errno::ECONNREFUSED, true, "Connection refused - connect(2) for \"127.0.0.1\" port %d"]`, port)
+	if got := mrb.String(v); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+// TCPServer#local_address is an Addrinfo Puma's binder unpacks.
+func TestLocalAddressPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("socket"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.EvalString(`
+s = TCPServer.new("127.0.0.1", 0)
+a = s.to_io.local_address
+port = a.ip_unpack[1]
+c = TCPSocket.new("127.0.0.1", port)
+r = c.remote_address
+s.close; c.close
+[a.class, a.ip_unpack.size, port > 0, a.ipv4?, a.ipv4_loopback?, a.ipv6_loopback?, a.inspect == "#<Addrinfo: 127.0.0.1:#{port} TCP>",
+ r.ip_unpack == ["127.0.0.1", port], Addrinfo.tcp("::1", 80).inspect, Addrinfo.tcp("::1", 80).ipv6_loopback?].inspect
+`, "local_address.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[Addrinfo, 2, true, true, true, false, true, true, "#<Addrinfo: [::1]:80 TCP>", true]`
+	if got := mrb.String(v); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+// accept_nonblock, read_nonblock and wait_readable make one nonblocking
+// call each, and IO.select takes a TCPServer: what Puma's accept loop and
+// client reads use (Capybara's test server).
+func TestNonblockSocketPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("socket"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.EvalString(`
+s = TCPServer.new("127.0.0.1", 0)
+r, w = IO.pipe
+out = [IO.select([r, s], nil, nil, 0.05)]
+out << (begin; s.accept_nonblock; rescue IO::WaitReadable => e; e.message; end)
+out << s.accept_nonblock(exception: false)
+c = TCPSocket.new("127.0.0.1", s.local_address.ip_port)
+out << IO.select([r, s], nil, nil, 1).first.map(&:class)
+a = s.accept_nonblock
+out << a.read_nonblock(5, exception: false) << a.wait_readable(0.05)
+c.write "hello"
+out << a.wait_readable(1).equal?(a) << a.read_nonblock(5)
+c.close
+a.wait_readable(1)
+out << a.read_nonblock(5, exception: false)
+a.close; s.close
+out.inspect
+`, "nonblock.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[nil, "Resource temporarily unavailable - accept(2) would block", :wait_readable, [TCPServer], :wait_readable, nil, true, "hello", nil]`
+	if got := mrb.String(v); got != want {
+		t.Fatalf("got %s, want %s", got, want)
 	}
 }

@@ -248,3 +248,30 @@ func TestMrbreNativeLimits(t *testing.T) {
 	}
 	compareMrbreMatch(t, goRE, cRE, tc, "ab", 0, time.Now().Add(-time.Second))
 }
+
+// TestMrbreNestedRepeat: after a lookahead (the backtracker), {n,m}'s
+// optional copies nest in both engines, so a failing match is linear
+// instead of hitting the step limit (Rails routing a /:shortcode
+// constraint, `(?!...)[A-Za-z0-9\-]{1,54}`). Results are MRI 4.1's.
+func TestMrbreNestedRepeat(t *testing.T) {
+	for _, c := range []struct {
+		pattern, subject string
+		want             []int
+	}{
+		{`(?!a)[a-z0-9]{1,54}\Z`, "org214/", nil},
+		{`\A(?:(?!(?i)(privacy|api)\z)[A-Za-z][A-Za-z0-9\-]{1,54}[A-Za-z0-9])\Z`, "org214/", nil},
+		{`\A(?:(?!(?i)(privacy|api)\z)[A-Za-z][A-Za-z0-9\-]{1,54}[A-Za-z0-9])\Z`, "org214", []int{0, 6, -1, -1}},
+		{`(?=x)(x{1,3})(x{1,3}?)y`, "xxxxy", []int{0, 5, 0, 3, 3, 4}},
+	} {
+		tc := mrbreCase{c.pattern, 0}
+		goRE, cRE := compareMrbreCompile(t, tc)
+		if goRE == nil || cRE == nil {
+			t.Fatalf("%s: did not compile", c.pattern)
+		}
+		compareMrbreMatch(t, goRE, cRE, tc, c.subject, 0, time.Time{})
+		got, err := cRE.FindAt(c.subject, 0)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s on %q: got %v, %v, want %v", c.pattern, c.subject, got, err, c.want)
+		}
+	}
+}

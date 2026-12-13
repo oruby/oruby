@@ -136,3 +136,91 @@ YJIT is worth about 2.9x on /posts. Against the interpreter, bytecode oruby is a
   bytecode profile is the cache probe on hits, not misses. Reverted.
 - Remaining ideas are each worth about 1-4%: scoped constant lookup (const_get_path/const_lookup, ~4%), C ports of
   Thread.current / regexp match? / Hash#fetch (~5% together), fewer Proc+Env allocations for block literals.
+
+## Docker build with trained HTML templates
+
+Build the same Rails fixture twice to measure the effect of compiling its ERB
+methods. Both images use the Ibis app compiler and the same Go extensions.
+
+```sh
+for target in ibis-html ibis-html-control mri; do
+  docker build -f examples/rails-bench/Dockerfile --target "$target" -t "rails-bench:$target" .
+done
+for target in ibis-html ibis-html-control; do
+  docker run --rm --cpus=2 -e GOMAXPROCS=2 -e BENCH_N=500 \
+    -e 'BENCH_ONLY=posts (html)' "rails-bench:$target"
+done
+docker run --rm --cpus=2 -e BENCH_N=500 -e 'BENCH_ONLY=posts (html)' \
+  rails-bench:mri bundle exec ruby --yjit bench.rb
+```
+
+The builder runs the unchanged index and layout against a disposable SQLite
+database. It records the template methods Action View generates, feeds them
+back to `orubyc build --target=ibis --ibis-evals`, and links the resulting Go.
+It checks which templates the second executable selected and compares response
+bytes. A second probe varies the rows, route prefix, and helper implementation.
+The final image contains the selected app executable, Rails resolver files,
+and a small eval compiler for dynamic Ruby. Set `IBIS_TRACE_COMPILED_ERB=1`
+to see each compiled template selected during template definition.
+
+For another app, run `scripts/ibis/build-rails-html.sh OUT TRAIN [orubyc build options]`
+from its project directory with its gems available. Supply an absolute output
+directory and a training command that accepts two arguments, the executable to
+exercise and the file in which to save deterministic responses. Use the same
+app path and Rails settings in the builder and runtime. The benchmark's
+`train-html.sh` shows a one-route workload. Training covers the templates its
+requests exercise. Database reads, helper calls, and their inputs remain live.
+
+### HTML index measurements, 2026-12-13
+
+Linux/arm64 Docker on Apple M4, two CPUs, Rails 8.1.4.1, SQLite, and one
+in-process Rack client. Each process warmed the route with 50 requests before
+timing 500. The table shows mean milliseconds per request in each process.
+The MRI and two Ibis configurations rotated order across rounds. The cgo ORuby
+reference ran separately. MRI was 4.1.0-preview1 with YJIT enabled.
+
+| Runtime | Round 1 | Round 2 | Round 3 | Median of means |
+| --- | ---: | ---: | ---: | ---: |
+| MRI + YJIT | 1.516 | 1.368 | 1.392 | 1.392 |
+| Ibis control | 6.756 | 6.819 | 6.783 | 6.783 |
+| Ibis with trained index and layout | 6.781 | 6.803 | 6.786 | 6.786 |
+| cgo ORuby bytecode | 11.467 | 10.965 | 10.842 | 10.965 |
+
+The compiled templates were selected, and enabling them changed the median
+by 3 microseconds, inside the run-to-run variation. MRI and both Ibis images
+produced identical bytes for all four test bodies. Replacing the index file
+after the build produced the edited HTML and retained the compiled layout.
+An Active Record SQL notification trace on MRI counted one posts query and
+20 uncached comment-count queries on one warmed index request.
+
+### Batching association counts in an HTML loop
+
+```sh
+docker build -f examples/rails-bench/Dockerfile --target ibis-html-counts -t rails-bench:ibis-html-counts .
+docker run --rm --cpus=2 -e GOMAXPROCS=2 -e BENCH_N=500 \
+  -e 'BENCH_ONLY=posts (html)' rails-bench:ibis-html-counts
+docker run --rm -e BENCH_COUNT_SQL=batch -e BENCH_HTML_VERIFY=/tmp/bodies rails-bench:ibis-html-counts
+```
+
+The count target stages the ordinary Rails sources and runs
+`scripts/ibis/prepare-association-counts.py app/views/posts/index.html.erb`
+before training and compiling ERB. An application can opt in a read-only view
+where all counts in a render may share one database snapshot. The pass recognizes
+a direct association `.size` in a single ERB `.each` loop, either emitted
+directly or passed to `pluralize` with a literal label.
+
+For a loaded page of 2–256 persisted owners with integer keys, the pass waits
+for the first ordinary Active Record count. On Rails 8.1.4.1 with SQLite, it
+recognizes the exact bound foreign-key count in the enabled Rails query cache,
+issues a bound grouped count on the same connection, and fills cache entries
+for the page. Missing keys get zero. The remaining association readers still
+execute. Active Record retains its loaded-target, unsaved-record, zero-count
+and query-cache invalidation behavior. Each render observes the grouped counts
+as of the first count query. Scoped associations, custom readers, counter caches
+and other SQL shapes follow their ordinary paths. A disabled query cache also
+uses ordinary counts.
+
+The build checks full HTML against the unmodified view. The SQL probe counts
+uncached SELECTs on a warmed request. It expects two for the ordinary index,
+21 for the scoped association, and one for the overridden reader and empty
+index. The latter two only read the posts table.

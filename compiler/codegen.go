@@ -4730,13 +4730,25 @@ func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 
 // blockExpr returns expression of the block passed to the current method
 // (for block_given? and defined?(yield)), or "" when unknown.
+//
+// A lambda is a block here, as in MRI: block_given? in it asks about the
+// method it is in, not about a block the lambda was called with (its home,
+// for return, is the lambda itself).
 func (e *unitEmitter) blockExpr() string {
-	switch {
-	case e.inf.kind == kindMethod || e.inf.kind == kindLambda:
+	switch e.inf.kind {
+	case kindMethod:
 		return fmt.Sprintf("r[%d]", e.bidx)
-	case e.inf.kind == kindBlock && e.inf.home != nil && e.g.info[e.inf.home].kind == kindMethod:
-		_, hb := enterLayout(e.inf.home)
-		return fmt.Sprintf("%s.R[%d]", e.upEnv(e.inf.homeDepth-1), hb)
+	case kindBlock, kindLambda:
+		depth := 1
+		p := e.inf.parent
+		for p != nil && (e.g.info[p].kind == kindBlock || e.g.info[p].kind == kindLambda) {
+			depth++
+			p = e.g.info[p].parent
+		}
+		if p != nil && e.g.info[p].kind == kindMethod {
+			_, hb := enterLayout(p)
+			return fmt.Sprintf("%s.R[%d]", e.upEnv(depth-1), hb)
+		}
 	}
 	return ""
 }

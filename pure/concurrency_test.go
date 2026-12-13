@@ -80,6 +80,14 @@ func TestConcurrencyShims(t *testing.T) {
 		mres = mon.synchronize { mon.synchronize { mon.mon_owned? ? 7 : 0 } }
 		raise "mon" unless mres == 7 && !mon.mon_owned?
 
+		cv = mon.new_cond
+		raise "wait_while" unless cv.wait_while { false }.nil?
+		raise "wait_until" unless cv.wait_until { :ready }.nil?
+		calls = 0
+		def cv.wait; @waited = true; end
+		cv.wait_while { (calls += 1) == 1 }
+		raise "condition did not recheck" unless calls == 2 && cv.instance_variable_get(:@waited)
+
 		# Concurrent::Map, Hash, Array, Atomics, ThreadLocalVar, RWLock, ProcessorCounter
 		raise "ncpu" unless Concurrent.processor_count > 0
 		m = Concurrent::Map.new

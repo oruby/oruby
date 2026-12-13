@@ -542,7 +542,8 @@ func CompileSpecializedSnapshot(pkg, owner, methodName string, isSingleton bool,
 				fmt.Fprintf(&b, "\tr[%d] = pure.BoolValue(blk != nil)\n", a)
 				emitted = true
 			case mid == "nil?" && argc == 0:
-				fmt.Fprintf(&b, "\tr[%d] = pure.BoolValue(%s.IsNil())\n", a, recvExpr)
+				// guarded: a class may redefine nil? (Arel's nodes do)
+				fmt.Fprintf(&b, "\tif _v, _ok := mrb.AotNilP(%s); _ok { r[%d] = _v } else { %s }\n", recvExpr, a, fallback)
 				emitted = true
 			case mid == "!" && argc == 0:
 				fmt.Fprintf(&b, "\tr[%d] = pure.BoolValue(!%s.Truthy())\n", a, recvExpr)

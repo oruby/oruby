@@ -18,7 +18,7 @@ var mrblibBytes []byte
 // and Comparable methods beyond the core. Loaded after mrblib.mrb, before
 // pure's Go methods are defined, so a Go method of the same name wins.
 //
-//go:generate ../mruby/build/host/bin/mrbc -o mrbgems.mrb ../mruby/mrbgems/mruby-array-ext/mrblib/array.rb ../mruby/mrbgems/mruby-hash-ext/mrblib/hash.rb ../mruby/mrbgems/mruby-string-ext/mrblib/string.rb ../mruby/mrbgems/mruby-enum-ext/mrblib/enum.rb ../mruby/mrbgems/mruby-enum-ext/mrblib/array.rb ../mruby/mrbgems/mruby-numeric-ext/mrblib/numeric_ext.rb ../mruby/mrbgems/mruby-range-ext/mrblib/range.rb ../mruby/mrbgems/mruby-symbol-ext/mrblib/symbol.rb ../mruby/mrbgems/mruby-proc-ext/mrblib/proc.rb ../mruby/mrbgems/mruby-object-ext/mrblib/object.rb ../mruby/mrbgems/mruby-compar-ext/mrblib/compar.rb
+//go:generate ../mruby/build/host/bin/mrbc -o mrbgems.mrb ../mruby/mrbgems/mruby-array-ext/mrblib/array.rb ../mruby/mrbgems/mruby-hash-ext/mrblib/hash.rb ../mruby/mrbgems/mruby-string-ext/mrblib/string.rb ../mruby/mrbgems/mruby-enum-ext/mrblib/enum.rb ../mruby/mrbgems/mruby-enum-ext/mrblib/array.rb ../mruby/mrbgems/mruby-numeric-ext/mrblib/numeric_ext.rb ../mruby/mrbgems/mruby-range-ext/mrblib/range.rb ../mruby/mrbgems/mruby-symbol-ext/mrblib/symbol.rb ../mruby/mrbgems/mruby-proc-ext/mrblib/proc.rb ../mruby/mrbgems/mruby-object-ext/mrblib/object.rb ../mruby/mrbgems/mruby-compar-ext/mrblib/compar.rb enum_ext.rb
 //go:embed mrbgems.mrb
 var mrbgemsBytes []byte
 

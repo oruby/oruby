@@ -88,7 +88,11 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 		xs, ys := x.str().b, y.str().b
 		nb := make([]byte, 0, len(xs)+len(ys))
 		nb = append(append(nb, xs...), ys...)
-		return mrb.strValue(nb), true
+		v := mrb.strValue(nb)
+		if enc := x.str().flags | y.str().flags; enc&strEncodingMask != 0 {
+			v.str().flags |= strResultEnc(x.str(), y.str())
+		}
+		return v, true
 	}
 	return nilValue, false
 }
