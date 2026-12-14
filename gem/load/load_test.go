@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -374,7 +376,7 @@ $orb_account_location = caller_locations(0, 1).first
 func TestDiskBytecodeCache(t *testing.T) {
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "cache")
-	t.Setenv("ORUBY_CACHE_DIR", cacheDir)
+	useDiskCache(t, cacheDir)
 
 	scriptPath := filepath.Join(dir, "cached_mod.rb")
 	if err := os.WriteFile(scriptPath, []byte("def cached_val; 42; end\n"), 0644); err != nil {
@@ -471,5 +473,174 @@ func TestDiskBytecodeCache(t *testing.T) {
 	}
 	if mrb4.String(v) != "fixed" {
 		t.Fatalf("fixed load got %q, want fixed", mrb4.String(v))
+	}
+}
+
+// useDiskCache sets ORUBY_CACHE_DIR for the test (getDiskCache reads it
+// once per process)
+func useDiskCache(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("ORUBY_CACHE_DIR", dir)
+	diskCacheOnce = sync.Once{}
+	t.Cleanup(func() { diskCacheOnce = sync.Once{} })
+}
+
+func cacheEntries(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".mrb") && !strings.HasPrefix(d.Name(), ".tmp-") {
+			n++
+		}
+		return nil
+	})
+	return n
+}
+
+func evalIn(t *testing.T, code string) string {
+	t.Helper()
+	mrb, err := oruby.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mrb.Close()
+	v, err := mrb.Eval(code)
+	if err != nil {
+		t.Fatalf("%s: %v", code, err)
+	}
+	return mrb.String(mrb.Call(v, "inspect"))
+}
+
+// An edit that keeps the file's size and mtime is still seen (the entry
+// holds the source's hash), and replaces the file's one entry
+func TestDiskBytecodeCacheContentKeyed(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, "cache")
+	useDiskCache(t, cacheDir)
+	src := filepath.Join(dir, "same_size.rb")
+	stamp := time.Now().Add(-time.Hour)
+	write := func(code string) {
+		if err := os.WriteFile(src, []byte(code), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(src, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := `require ` + strconv.Quote(src) + `; same_size`
+	write("def same_size; 11; end\n")
+	if got := evalIn(t, req); got != "11" {
+		t.Fatalf("cold: %s", got)
+	}
+	if got := evalIn(t, req); got != "11" {
+		t.Fatalf("warm: %s", got)
+	}
+	write("def same_size; 22; end\n")
+	if got := evalIn(t, req); got != "22" {
+		t.Fatalf("edited: %s", got)
+	}
+	if n := cacheEntries(t, cacheDir); n != 1 {
+		t.Fatalf("%d cache entries, want 1", n)
+	}
+}
+
+// alias $new $old in a file loaded as bytecode still applies to the files
+// compiled after it
+func TestDiskBytecodeCacheGvarAlias(t *testing.T) {
+	dir := os.Getenv("ORUBY_TEST_CACHE_CHILD")
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	useDiskCache(t, filepath.Join(dir, "cache"))
+	a := filepath.Join(dir, "alias_a.rb")
+	b := filepath.Join(dir, "alias_b.rb")
+	if err := os.WriteFile(a, []byte("alias $oruby_cache_alias $oruby_cache_target\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, []byte("def alias_b; $oruby_cache_alias; end\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// a is cached by another process (one in this one would record the
+	// alias as it compiles a), then loaded from the cache before b is
+	// compiled
+	if os.Getenv("ORUBY_TEST_CACHE_CHILD") != "" {
+		evalIn(t, `require `+strconv.Quote(a))
+		return
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestDiskBytecodeCacheGvarAlias$")
+	child.Env = append(os.Environ(), "ORUBY_TEST_CACHE_CHILD="+dir)
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if n := cacheEntries(t, filepath.Join(dir, "cache")); n != 1 {
+		t.Fatalf("%d cache entries after the child, want 1", n)
+	}
+	got := evalIn(t, `require `+strconv.Quote(a)+`; require `+strconv.Quote(b)+`; $oruby_cache_target = :t; alias_b`)
+	if got != ":t" {
+		t.Fatalf("alias_b = %s, want :t", got)
+	}
+}
+
+func TestDiskBytecodeCacheOff(t *testing.T) {
+	dir := t.TempDir()
+	useDiskCache(t, "0")
+	src := filepath.Join(dir, "off.rb")
+	if err := os.WriteFile(src, []byte("def off_val; 1; end\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	evalIn(t, `require `+strconv.Quote(src))
+	if getDiskCache().root != "" {
+		t.Fatal("ORUBY_CACHE_DIR=0 left the cache on")
+	}
+}
+
+// A require searches an installed gem's directory through its listing,
+// and still finds a file added to it after it was listed
+func TestStableDirIndex(t *testing.T) {
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	for _, d := range []string{"specifications", "gems/idx-1.0/lib", "gems/other-2.1/lib"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lib1, lib2 := filepath.Join(root, "gems/idx-1.0/lib"), filepath.Join(root, "gems/other-2.1/lib")
+	if err := os.WriteFile(filepath.Join(lib2, "idx_one.rb"), []byte("$idx_one = 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !stableDirs.stableDir(lib1) || stableDirs.stableDir(root) {
+		t.Fatal("stable: want the gem's lib directory only")
+	}
+	stableDirs.reset()
+	mrb, err := oruby.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mrb.Close()
+	if _, err := mrb.Eval(`$LOAD_PATH.unshift(` + strconv.Quote(lib1) + `, ` + strconv.Quote(lib2) + `); require "idx_one"`); err != nil {
+		t.Fatal(err)
+	}
+	if stableDirs.mayExist(filepath.Join(lib1, "idx_two.rb")) {
+		t.Fatal("idx_two.rb listed before it exists")
+	}
+	if err := os.WriteFile(filepath.Join(lib1, "idx_two.rb"), []byte("$idx_two = 2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.Eval(`require "idx_two"; [$idx_one, $idx_two, $LOADED_FEATURES.count { _1.include?("idx_") }]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(mrb.Call(v, "inspect")); got != `[1, 2, 2]` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+func TestGemDirName(t *testing.T) {
+	for s, want := range map[string]bool{"rack-3.1.0": true, "net-http-0.6.0": true, "foo-bar": false, "lib": false, "x-1": true} {
+		if gemDirName(s) != want {
+			t.Errorf("gemDirName(%q) = %v", s, !want)
+		}
 	}
 }

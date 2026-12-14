@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var gems = make(map[string]func(*MrbState) interface{})
@@ -257,11 +258,20 @@ func AfterLoadSources(path string) (lib string, srcs []string) {
 	return "", nil
 }
 
+var realDirCache sync.Map
+
+// realDir is dir with its symlinks resolved, cached: it is asked for the
+// same library directory on every require
 func realDir(dir string) string {
-	if r, err := filepath.EvalSymlinks(dir); err == nil {
-		return r
+	if r, ok := realDirCache.Load(dir); ok {
+		return r.(string)
 	}
-	return dir
+	r := dir
+	if e, err := filepath.EvalSymlinks(dir); err == nil {
+		r = e
+	}
+	realDirCache.Store(dir, r)
+	return r
 }
 
 // cExtensionLoader loads a C extension file (gem/capi registers it)

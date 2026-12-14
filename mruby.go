@@ -419,10 +419,6 @@ module Kernel
       mod.const_set(name, mod.const_get(name).__send__(op, yield))
     end
 
-    # alias $new $old: references are rewritten when compiled (prism.go)
-    def __oruby_alias_gvar__(new_name, old_name)
-      nil
-    end
   end
 end
 `)
@@ -491,6 +487,17 @@ end
 		args := mrb.GetArgs()
 		mrb.GVSet(args.Item(0).Symbol(), args.Item(1))
 		return args.Item(1)
+	}, mrb.ArgsReq(2))
+	// alias $new $old: references are rewritten when compiled (prism.go);
+	// running it records the alias for sources compiled later, as compiling
+	// it does (a file loaded from bytecode is not compiled)
+	mrb.DefineClassMethod(mrb.KernelModule(), "__oruby_alias_gvar__", func(mrb *MrbState, self Value) MrbValue {
+		args := mrb.GetArgs()
+		nw, old := mrb.SymString(args.Item(0).Symbol()), mrb.SymString(args.Item(1).Symbol())
+		if r := resolveGvar(old); nw != r {
+			recordGvarAlias(nw, r)
+		}
+		return mrb.NilValue()
 	}, mrb.ArgsReq(2))
 	// Go CPU profile of a section of a script: Kernel.__oruby_cpuprofile(path)
 	// starts it, Kernel.__oruby_cpuprofile(nil) stops it and writes the file

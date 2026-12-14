@@ -11,6 +11,7 @@
 #   -j N     parallel jobs (default: CPU count)
 #   -t SECS  per-file timeout (default 60)
 #   -c FILE  compare with an earlier results.json and print changed files
+#   -b BIN   oruby binary to run (default bin/oruby)
 #
 # RUBY_EXE is set to the oruby binary, so specs that spawn `ruby_exe` test the
 # same build instead of the :target from the suite's default.mspec.
@@ -22,16 +23,17 @@ require 'etc'
 
 root = File.expand_path('..', __dir__)
 opts = { suite: File.expand_path('../oruby_test/spec', root), out: File.join(root, 'tmp/spec_run'),
-         jobs: Etc.nprocessors, timeout: 60, compare: nil }
+         jobs: Etc.nprocessors, timeout: 60, compare: nil, bin: nil }
 OptionParser.new do |o|
   o.on('-s DIR') { |v| opts[:suite] = File.expand_path(v) }
   o.on('-o DIR') { |v| opts[:out] = File.expand_path(v) }
   o.on('-j N', Integer) { |v| opts[:jobs] = v }
   o.on('-t SECS', Integer) { |v| opts[:timeout] = v }
   o.on('-c FILE') { |v| opts[:compare] = File.expand_path(v) }
+  o.on('-b BIN') { |v| opts[:bin] = File.expand_path(v) }
 end.parse!
 
-oruby = File.join(root, 'bin/oruby')
+oruby = opts[:bin] || File.join(root, 'bin/oruby')
 abort "#{oruby} not found; run `make bin`" unless File.executable?(oruby)
 suite = opts[:suite]
 targets = ARGV.empty? ? %w[language core library command_line security] : ARGV

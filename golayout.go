@@ -1,6 +1,7 @@
 package oruby
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -71,17 +72,8 @@ func StdlibOrb() *OrbFile {
 	stdlibOrbDir = libDir
 	stdlibOrbLoaded = true
 	stdlibOrbFile = nil
-	orbPath := filepath.Join(libDir, "rubygems.orb")
-	data, err := os.ReadFile(orbPath)
-	if err != nil {
-		return nil
-	}
-	orb, err := ParseOrb(orbPath, data)
-	if err != nil {
-		return nil
-	}
-	stdlibOrbFile = orb
-	return orb
+	stdlibOrbFile = openStdlibOrb(filepath.Join(libDir, "rubygems.orb"))
+	return stdlibOrbFile
 }
 
 var (
@@ -103,16 +95,41 @@ func StdlibExtraOrb() *OrbFile {
 	stdlibExtraDir = libDir
 	stdlibExtraLoaded = true
 	stdlibExtraFile = nil
-	orbPath := filepath.Join(libDir, "stdlib.orb")
-	data, err := os.ReadFile(orbPath)
+	stdlibExtraFile = openStdlibOrb(filepath.Join(libDir, "stdlib.orb"))
+	return stdlibExtraFile
+}
+
+// openStdlibOrb parses one of the stdlib archives, memory-mapped where the
+// platform can: its pages are the file's, shared with every process that
+// runs ORuby, not a copy on the heap. It stays mapped for the life of the
+// process (the archive is shared by every state); a rebuilt archive is a
+// new file (OrbBuilder.WriteFile renames), so the mapping keeps its data.
+func openStdlibOrb(path string) *OrbFile {
+	file, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
-	orb, err := ParseOrb(orbPath, data)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < int64(OrbHeaderSize) || int64(int(info.Size())) != info.Size() {
+		return nil
+	}
+	if data, release, err := mapOrbFile(file, int(info.Size())); err == nil && release != nil {
+		orb, err := ParseOrb(path, data)
+		if err != nil {
+			release()
+			return nil
+		}
+		return orb
+	}
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil
 	}
-	stdlibExtraFile = orb
+	orb, err := ParseOrb(path, data)
+	if err != nil {
+		return nil
+	}
 	return orb
 }
 

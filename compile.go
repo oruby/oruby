@@ -564,32 +564,45 @@ func (mrb *MrbState) loadBytesCxt(buf []byte, context *MrbCcontext, eval bool) (
 // bytecode (with debug info) without executing it. Returns (nil, false) if
 // the source has parse/codegen errors so callers can fall back to the
 // standard LoadBytesCxt error/retry path.
+// A source whose code is too big for jump offsets compiles again without
+// the regexp and frozen literal rewrites, as LoadBytesCxt does.
 func (mrb *MrbState) CompileBytesToIrep(buf []byte, filename string) ([]byte, bool) {
+	irep, ok, tooBig := mrb.compileBytesToIrep(buf, filename, nil)
+	if !ok && tooBig {
+		irep, ok, _ = mrb.compileBytesToIrep(buf, filename, &PreprocessOptions{NoRegexpLiterals: true, NoFrozenLiterals: true})
+	}
+	return irep, ok
+}
+
+func (mrb *MrbState) compileBytesToIrep(buf []byte, filename string, opts *PreprocessOptions) (irep []byte, ok, tooBig bool) {
 	c := mrb.MrbCcontextNew()
 	defer c.Free()
 	c.Filename(filename)
 	c.SetNoExec(true)
 	c.SetCaptureErrors(true)
 
-	p, err := mrb.ParseString(string(buf), c)
+	p, err := mrb.ParseStringWith(string(buf), c, opts)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	defer p.Free()
 	if p.NErr() > 0 {
-		return nil, false
+		return nil, false, false
 	}
 	proc, err := mrb.GenerateCode(p)
 	if err != nil {
+		if exc := mrb.Exc(); exc != nil {
+			tooBig = strings.Contains(mrb.String(mrb.ExcMessage(exc.Value())), "too big jump offset")
+		}
 		mrb.ExcClear()
-		return nil, false
+		return nil, false, tooBig
 	}
 	var out bytes.Buffer
 	if _, err := mrb.DumpIrep(proc.IRep(), MrbDumpDebugInfo, &out); err != nil {
 		mrb.ExcClear()
-		return nil, false
+		return nil, false, false
 	}
-	return out.Bytes(), true
+	return out.Bytes(), true, false
 }
 
 // LoadBytesWrapped compiles Ruby source and runs it with self in klass's scope.

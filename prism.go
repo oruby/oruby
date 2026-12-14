@@ -596,6 +596,46 @@ func readOnlyGvar(name string) bool {
 	return len(name) > 1 && name[1] >= '1' && name[1] <= '9'
 }
 
+// gvarAliasAdded: the aliases recorded beyond gvarAliases' seed, and
+// gvarAliasSalt their sorted text (both under gvarAliasMu)
+var (
+	gvarAliasAdded = map[string]string{}
+	gvarAliasSalt  string
+)
+
+// recordGvarAlias makes later sources compile references to nw as old (a
+// resolved name): when a source with alias $nw $old is compiled, and when
+// its code runs (Kernel.__oruby_alias_gvar__), so that one loaded as
+// bytecode records it too
+func recordGvarAlias(nw, old string) {
+	gvarAliasMu.Lock()
+	defer gvarAliasMu.Unlock()
+	if cur, ok := gvarAliases[nw]; ok && cur == old {
+		return
+	}
+	gvarAliases[nw] = old
+	gvarAliasAdded[nw] = old
+	keys := make([]string, 0, len(gvarAliasAdded))
+	for k := range gvarAliasAdded {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k + "=" + gvarAliasAdded[k] + ";")
+	}
+	gvarAliasSalt = b.String()
+}
+
+// GvarAliasSalt is the global variable aliases recorded so far beyond the
+// built-in ones (English's), "" for none: how a source compiles depends on
+// them, so a bytecode cache key includes it
+func GvarAliasSalt() string {
+	gvarAliasMu.RLock()
+	defer gvarAliasMu.RUnlock()
+	return gvarAliasSalt
+}
+
 func resolveGvar(name string) string {
 	gvarAliasMu.RLock()
 	defer gvarAliasMu.RUnlock()
@@ -699,9 +739,7 @@ func finishPreprocess(mrb *MrbState, src []byte, opts *PreprocessOptions, recs [
 				gvarBefore[nw] = gvarPrior{rc.s[0], resolveGvar(nw)}
 			}
 			if nw != old {
-				gvarAliasMu.Lock()
-				gvarAliases[nw] = old
-				gvarAliasMu.Unlock()
+				recordGvarAlias(nw, old)
 			}
 		}
 	}

@@ -434,7 +434,7 @@ func usage() {
   --copyright     print the copyright
   --version       print the version
 Environment:
-  ORUBY_CACHE_DIR  bytecode cache dir for required .rb files (1 for user cache dir)
+  ORUBY_CACHE_DIR  bytecode cache dir for required .rb files (default: the user cache dir; 0 turns it off)
 `, progName())
 }
 

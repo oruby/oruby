@@ -714,10 +714,32 @@ _mrb_load_exec(mrb_state *mrb, struct mrb_parser_state *parser, mrb_ccontext *co
   return _go_mrb_protect(mrb, _go_mrb_load_exec_body, &load, result);
 }
 
+/* a file's bytecode runs as mrb_load_exec() runs its compiled source: the
+   proc is the top of its own scope (no upper: mrb_proc_new() gave it the
+   running frame's proc, which constant lookup and backtraces would walk up
+   to, '<top (required)>' becoming the caller's method), its class is the
+   context's or Object, set on the running frame too, and the context's
+   keep_lv kept */
 static mrb_value
 _go_mrb_load_irep_body(mrb_state *mrb, void *data) {
   _go_mrb_load_irep_data *load = (_go_mrb_load_irep_data *)data;
-  return mrb_load_irep_buf_cxt(mrb, load->buffer, load->length, load->context);
+  mrb_ccontext *c = load->context;
+  mrb_bool no_exec = c && c->no_exec;
+  if (c) c->no_exec = TRUE;
+  mrb_value v = mrb_load_irep_buf_cxt(mrb, load->buffer, load->length, c);
+  if (c) c->no_exec = no_exec;
+  if (c == NULL || no_exec || !mrb_proc_p(v)) {
+    if (c == NULL && mrb_proc_p(v)) return mrb_top_run(mrb, mrb_proc_ptr(v), mrb_top_self(mrb), 0);
+    return v;
+  }
+  struct RProc *proc = mrb_proc_ptr(v);
+  struct RClass *target = c->target_class ? c->target_class : mrb->object_class;
+  mrb_int keep = 0;
+  proc->upper = NULL;
+  if (c->keep_lv) keep = c->slen + 1;
+  else c->keep_lv = TRUE;
+  if (mrb->c->ci) mrb_vm_ci_target_class_set(mrb->c->ci, target);
+  return mrb_top_run(mrb, proc, mrb_top_self(mrb), keep);
 }
 
 static int
