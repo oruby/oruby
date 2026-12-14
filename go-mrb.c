@@ -2404,48 +2404,6 @@ static mrb_value complex_oruby_new_m(mrb_state *mrb, mrb_value self) {
   return mrb_complex_new_value(mrb, r, i);
 }
 
-/* Integer#== and Float#== as MRI's num_equal: an operand that is not a
-   number is asked (obj == num). They are C methods recorded as the builtins
-   of the OP_EQ guard (as class.c's bop_arm records mruby's own), so the VM
-   keeps comparing numbers inline and compiled code keeps its integer and
-   float specialization; a later redefinition still disarms the guard. The
-   VM sends == here only for an operand it does not compare itself. */
-static mrb_func_t num_eq_orig[2];
-
-static mrb_value
-num_eq(mrb_state *mrb, mrb_value self, int i)
-{
-  mrb_value other = mrb_get_arg1(mrb);
-  if (mrb_integer_p(other) || mrb_float_p(other) ||
-      mrb_obj_is_kind_of(mrb, other, mrb->integer_class) ||
-      mrb_obj_is_kind_of(mrb, other, mrb->float_class)) {
-    return num_eq_orig[i](mrb, self);
-  }
-  if (!mrb_respond_to(mrb, other, MRB_OPSYM(eq))) return mrb_false_value();
-  return mrb_bool_value(mrb_test(mrb_funcall_argv(mrb, other, MRB_OPSYM(eq), 1, &self)));
-}
-
-static mrb_value int_eq_m(mrb_state *mrb, mrb_value self) { return num_eq(mrb, self, 0); }
-static mrb_value flo_eq_m(mrb_state *mrb, mrb_value self) { return num_eq(mrb, self, 1); }
-
-static void
-install_num_eq(mrb_state *mrb)
-{
-  struct RClass *classes[2] = {mrb->integer_class, mrb->float_class};
-  mrb_func_t fns[2] = {int_eq_m, flo_eq_m};
-  int slots[2] = {MRB_BOP_EQ, MRB_BOP_COUNT + MRB_BOP_EQ};
-  for (int i = 0; i < 2; i++) {
-    struct RClass *c = classes[i];
-    mrb_method_t m = mrb_method_search_vm(mrb, &c, MRB_OPSYM(eq));
-    if (MRB_METHOD_UNDEF_P(m) || !MRB_METHOD_CFUNC_P(m) || MRB_METHOD_CFUNC(m) == fns[i]) continue;
-    num_eq_orig[i] = MRB_METHOD_CFUNC(m);
-    mrb_define_method_id(mrb, classes[i], MRB_OPSYM(eq), fns[i], MRB_ARGS_REQ(1));
-    c = classes[i];
-    mrb->bop_builtin[slots[i]] = mrb_method_search_vm(mrb, &c, MRB_OPSYM(eq));
-    mrb->bop_redefined &= ~(1u << slots[i]);
-  }
-}
-
 /* US-ASCII without an instance variable: mruby's encoding field has two
    bits and uses 0 (UTF-8) and 1 (binary); 2 marks a string made US-ASCII
    (core_ext's String#encoding: US-ASCII while its bytes are ASCII, UTF-8
@@ -4524,7 +4482,6 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM_Q(__oruby_plain_string), plain_string_p, MRB_ARGS_REQ(1));
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_frozen_string_copy), frozen_string_copy_m, MRB_ARGS_REQ(1));
   _orb_fast_init(mrb);
-  install_num_eq(mrb);
   install_num_to_s(mrb);
   _mrb_wrap_string_encoding(mrb);
   gv_init_checked(mrb);

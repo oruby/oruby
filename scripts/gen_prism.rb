@@ -1,5 +1,5 @@
 # Generates MRI 4.1's bundled Ruby::Prism library for oruby from the Prism
-# revision mruby vendors (mruby/mrbgems/mruby-compiler/lib/prism), so the Ruby
+# revision mruby vendors (mruby/mrbgems/mruby-compiler/vendor/prism), so the Ruby
 # side matches the serialization format of the parser in libmruby. mruby
 # vendors only the C parser and its C templates, so Prism's Ruby lib/ and
 # templates/lib at that revision (its REVISION file) are fetched once from
@@ -21,7 +21,7 @@ require 'rbconfig'
 require 'tmpdir'
 
 root = File.expand_path('..', __dir__)
-vendored = File.join(root, 'mruby/mrbgems/mruby-compiler/lib/prism')
+vendored = File.join(root, 'mruby/mrbgems/mruby-compiler/vendor/prism')
 out = File.expand_path(ARGV[0] || File.join(root, 'lib/oruby/4.1.0/ruby'))
 backend = File.join(__dir__, 'prism/oruby.rb')
 ripper = File.join(__dir__, 'prism/ripper.rb')

@@ -380,7 +380,7 @@ module Kernel
     # **obj: a Hash as is, nil as no keywords, anything else by #to_hash
     def __oruby_kwsplat(obj)
       return obj if Hash === obj
-      return {} if obj.nil?
+      return {} if nil.equal?(obj) # a BasicObject has no #nil?
       c = ::Kernel.__cname(obj)
       raise TypeError, "no implicit conversion of #{c} into Hash" unless ::Kernel.__responds?(obj, :to_hash)
       h = obj.__send__(:to_hash)
@@ -2595,8 +2595,17 @@ func (mrb *MrbState) Float(val MrbValue) (Value, error) {
 	return mrb.EnsureFloatType(val)
 }
 
+// AsFloat returns val as a float64: a Float, Integer, Bignum, Rational or
+// Complex directly, another object through its to_f (mrb_as_float)
 func (mrb *MrbState) AsFloat(val MrbValue) (float64, error) {
-	v, err := mrb.EnsureFloatType(val)
+	if val.Type() == MrbTTCData {
+		v, err := mrb.Funcall(val, Sym_to_f)
+		if err != nil {
+			return 0, err
+		}
+		return v.Float64(), nil
+	}
+	v, err := mrb.protectedOp(C.GO_MRB_OP_AS_FLOAT, val)
 	if err != nil {
 		return 0, err
 	}

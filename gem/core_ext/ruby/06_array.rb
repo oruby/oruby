@@ -26,10 +26,6 @@ class Array
     h
   end
 
-  def to_ary
-    self
-  end
-
   alias __orig_cmp <=>
   def <=>(other)
     return 0 if equal?(other)

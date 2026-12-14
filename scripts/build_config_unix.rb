@@ -48,6 +48,11 @@ oruby_build = MRuby::Build.new do |conf|
   # longer stands in for it, and MRB_STACK_MAX bounds plain recursion.
   # 65535 at most: mruby keeps a fiber's base level in a uint16_t
   cc.defines << 'MRB_CALL_LEVEL_MAX=65535'
+  # No instruction check of each loaded irep (load.c): the bytecode oruby
+  # loads is its own (stdlib.orb, the disk cache, bundles), and the check
+  # costs 1.5-2.5 ms of startup per few MB of it; a .mrb of another mruby
+  # version is still refused by its header
+  cc.defines << 'MRB_NO_IREP_VERIFY'
   #   cc.option_include_path = '-I%s'
   #   cc.option_define = '-D%s'
   #   cc.compile_options = "%{flags} -MMD -o %{outfile} -c %{infile}"

@@ -47,6 +47,8 @@ oruby_build = MRuby::Build.new do |conf|
   # build compiles 8000-deep literals without overflowing; 2048 keeps a 4x
   # margin (deeper code is a SyntaxError, not a crash)
   cc.defines += %w(PRISM_DEPTH_MAXIMUM=2048 MRC_CODEGEN_LEVEL_MAX=2048)
+  # no instruction check of each loaded irep, as build_config_darwin.rb
+  cc.defines << 'MRB_NO_IREP_VERIFY'
   #   cc.option_include_path = '-I%s'
   #   cc.option_define = '-D%s'
   #   cc.compile_options = "%{flags} -MMD -o %{outfile} -c %{infile}"

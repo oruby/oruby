@@ -30,6 +30,12 @@ orb_regexp_poll(void)
   return deadline && (++polls & 255u) == 0 && orb_regexp_now() >= deadline;
 }
 
+static inline mrb_bool
+orb_regexp_expired(void)
+{
+  return deadline && orb_regexp_now() >= deadline;
+}
+
 #include "../../../mruby/build/host/oruby-core/regexp/re_exec.c"
 
 int

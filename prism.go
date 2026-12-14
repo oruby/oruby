@@ -1,7 +1,7 @@
 package oruby
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/mruby/build/prism/include -I${SRCDIR}/mruby/mrbgems/mruby-compiler/lib/prism/include
+#cgo CFLAGS: -I${SRCDIR}/mruby/build/prism/include -I${SRCDIR}/mruby/mrbgems/mruby-compiler/vendor/prism/include
 #include <stdlib.h>
 #include "go-prism.h"
 void oruby_compiler_literal_options(int);

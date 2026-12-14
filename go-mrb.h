@@ -529,6 +529,7 @@ enum {
   GO_MRB_OP_ENSURE_FLOAT,
   GO_MRB_OP_AS_INT64,
   GO_MRB_OP_AS_UINT64,
+  GO_MRB_OP_AS_FLOAT,
   GO_MRB_OP_ARY_DUP,
   GO_MRB_OP_STR_DUP_FROZEN,
 };
@@ -548,6 +549,7 @@ _go_mrb_op_body(mrb_state *mrb, void *data) {
   case GO_MRB_OP_ENSURE_FLOAT: return mrb_ensure_float_type(mrb, d->v);
   case GO_MRB_OP_AS_INT64: d->i64 = mrb_as_int64(mrb, d->v); return d->v;
   case GO_MRB_OP_AS_UINT64: d->u64 = mrb_as_uint64(mrb, d->v); return d->v;
+  case GO_MRB_OP_AS_FLOAT: return mrb_float_value(mrb, mrb_as_float(mrb, d->v));
   case GO_MRB_OP_ARY_DUP: return mrb_ary_dup(mrb, d->v);
   case GO_MRB_OP_STR_DUP_FROZEN: return mrb_str_dup_frozen(mrb, d->v);
   }

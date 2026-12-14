@@ -80,11 +80,6 @@ module ORubyVMCompat
 
   def self.vm(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/debug.h>\n#include \"oruby-vm-compat.h\"")
-    # The code-fetch hook (TracePoint, signals, Timeout) may run Ruby, whose
-    # calls can grow, and so move, the context's callinfo array and stack:
-    # the loop's cached ci and regs are read again after it.
-    replace(source, "#define CALL_CODE_HOOKS() do { insn = BYTECODE_DECODER(*ci->pc); CODE_FETCH_HOOK(mrb, irep, ci->pc, regs); } while (0)",
-      "#define CALL_CODE_HOOKS() do { insn = BYTECODE_DECODER(*ci->pc); if (mrb->code_fetch_hook) { CODE_FETCH_HOOK(mrb, irep, ci->pc, regs); ci = mrb->c->ci; regs = ci->stack; } } while (0)")
     # An alias can now resolve to a compiled C-function proc. Resolve before
     # selecting the C or bytecode path in both C entry points.
     replace(source, "mrb_exec_irep(mrb_state *mrb, mrb_value self, const struct RProc *p)\n{\n  mrb_callinfo *ci = mrb->c->ci;\n",
@@ -674,7 +669,10 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
         struct mrb_cache_entry *mc = mrb->cache;
 
         for (int i=0; i<MRB_METHOD_CACHE_SIZE; mc++,i++) {
-          if (mc->mid == id) mc->c = NULL;
+          if (mc->mid == id) {
+            static const struct mrb_cache_entry ce_zero = {0};
+            *mc = ce_zero;
+          }
         }
       }
     C
@@ -683,7 +681,10 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       {
         struct mrb_cache_entry *mc = &mrb->cache[method_cache_group(id)];
         for (size_t i = 0; i < ORUBY_MC_GROUP_SIZE; i++) {
-          if (mc[i].mid == id) mc[i].c = NULL;
+          if (mc[i].mid == id) {
+            static const struct mrb_cache_entry ce_zero = {0};
+            mc[i] = ce_zero;
+          }
         }
       }
     C
@@ -2579,12 +2580,16 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       for (; !s.nomem && sp <= str_end; sp++) {
         if (orb_regexp_poll()) break;
     C
-    replace(source, '    if (++m->steps > MRB_REGEXP_STEP_LIMIT) return BT_LIMIT;',
-      '    if (++m->steps > MRB_REGEXP_STEP_LIMIT || orb_regexp_poll()) return BT_LIMIT;')
-    replace(source, '  while (sp + plen <= str_end && sp <= start_cap) {', <<~'C'.chomp.gsub(/^/, "  "))
-      while (sp + plen <= str_end && sp <= start_cap) {
+    replace(source, '    if (++m->steps > m->step_limit) return BT_LIMIT;',
+      '    if (++m->steps > m->step_limit || orb_regexp_poll()) return BT_LIMIT;')
+    replace(source, '  while (sp <= start_cap && scan_end - sp >= plen) {', <<~'C'.chomp.gsub(/^/, "  "))
+      while (sp <= start_cap && scan_end - sp >= plen) {
         if (orb_regexp_poll()) return RE_OVER_STEP_LIMIT;
     C
+    # a backtracker trial stopped by the timeout says nothing of the
+    # pattern: it stays one the backtracker tries first
+    replace(source, '    ((mrb_regexp_pattern*)pat)->no_trial = TRUE;',
+      '    if (!orb_regexp_expired()) ((mrb_regexp_pattern*)pat)->no_trial = TRUE;')
   end
 
   # {n,m}'s optional copies nest (x(x(x)?)?)? rather than following each
@@ -2636,7 +2641,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     end
     build.cc.include_paths << inputs
     build.cc.include_paths << File.expand_path("..", __dir__)
-    build.cc.include_paths << File.join(MRUBY_ROOT, "mrbgems/mruby-compiler/lib/prism/include")
+    build.cc.include_paths << File.join(MRUBY_ROOT, "mrbgems/mruby-compiler/vendor/prism/include")
     build.cc.include_paths << File.join(MRUBY_ROOT, "build/prism/include")
     build.cc.include_paths << File.join(MRUBY_ROOT, "mrbgems/mruby-compiler/include")
     build.cc.include_paths << File.join(MRUBY_ROOT, "mrbgems/mruby-string-ext/src")
