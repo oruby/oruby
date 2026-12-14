@@ -171,6 +171,7 @@ type DependencyResolver struct {
 	visited        map[string]*ModuleUnit
 	orbProjectOnly bool
 	orbVMFiles     []string
+	orbGemFiles    []string
 	boundedOrbAOT  bool
 	pureRuntime    bool
 	plainMrbc      bool // pure: compile .rb with plain mrbc, without oruby's rewrites
@@ -413,13 +414,25 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		vmFiles[entry.Path] = true
 	}
 
+	gemFiles := make(map[string]bool, len(r.orbGemFiles))
+	for _, name := range r.orbGemFiles {
+		entry, ok := orb.Lookup(name)
+		if !ok || !strings.HasPrefix(entry.Path, "gems/") || (entry.Kind != oruby.OrbKindMrb && entry.Kind != oruby.OrbKindRuby) {
+			return fmt.Errorf("AOT gem file %q is not a Ruby gem entry in %s", name, absOrbPath)
+		}
+		if vmFiles[entry.Path] {
+			return fmt.Errorf("AOT gem file %q is also selected for the VM", name)
+		}
+		gemFiles[entry.Path] = true
+	}
+
 	decoder := &Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}
 	for _, i := range order {
 		e := &orb.Entries[i]
 		if e.Kind != oruby.OrbKindMrb && e.Kind != oruby.OrbKindRuby {
 			continue
 		}
-		if i != epIdx && (vmFiles[e.Path] || (r.orbProjectOnly && strings.HasPrefix(e.Path, "gems/"))) {
+		if i != epIdx && (vmFiles[e.Path] || (r.orbProjectOnly && strings.HasPrefix(e.Path, "gems/") && !gemFiles[e.Path])) {
 			continue
 		}
 		virtualPath := oruby.OrbVirtualRoot + "/0/" + filepath.ToSlash(e.Path)

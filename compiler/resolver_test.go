@@ -426,6 +426,31 @@ func TestCompiler_OrbProjectOnlyPreservesVMFiles(t *testing.T) {
 		t.Fatalf("expected one compiled module with runtime and archive, got %v, %v", files, err)
 	}
 
+	const gemPath = "gems/demo-1/lib/demo.rb"
+	for _, tc := range []struct {
+		name, path, vm, wantError string
+	}{
+		{"selected", gemPath, "views.rb", ""},
+		{"missing", "gems/missing.rb", "", "is not a Ruby gem entry"},
+		{"application", "views.rb", "", "is not a Ruby gem entry"},
+		{"conflict", gemPath, gemPath, "also selected for the VM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := Options{Standalone: true, OrbProjectOnly: true, OrbGemFiles: []string{tc.path}}
+			if tc.vm != "" {
+				opts.OrbVMFiles = []string{tc.vm}
+			}
+			files, err := New(opts).CompilePackageDir(mrb, archive, nil, nil, t.TempDir())
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("got %v, want %q", err, tc.wantError)
+				}
+			} else if err != nil || len(files) != 4 {
+				t.Fatalf("expected application, selected gem, runtime and archive, got %v, %v", files, err)
+			}
+		})
+	}
+
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)

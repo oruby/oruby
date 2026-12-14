@@ -144,6 +144,37 @@ COPY --from=ibis-count-build /app/config/ config/
 COPY --from=ibis-count-build /out/ibis /usr/local/bin/ibis
 ENTRYPOINT ["/usr/local/bin/ibis"]
 
+# Compile the original Action View tag helper alongside the app and its ERB.
+FROM app-build AS ibis-tag-build
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /src/scripts/ibis/prepare-association-counts.py app/views/posts/index.html.erb \
+    && printf '\ncompiler:\n  aot_scope: app\n  aot_gem_files:\n    - gems/actionview-8.1.4.1/lib/action_view/helpers/tag_helper.rb\n' >> oruby.yml
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-count-build /tmp/batch /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/tags /out/ibis && diff -r /tmp/reference /tmp/tags
+FROM ibis-html-runtime AS ibis-html-tags
+COPY --from=ibis-tag-build /app/app/ app/
+COPY --from=ibis-tag-build /app/config/ config/
+COPY --from=ibis-tag-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+# Build an independent grouped-count image with row-local path reuse.
+FROM app-build AS ibis-path-build
+COPY scripts/ibis/prepare-row-paths.py scripts/ibis/row-paths.rb /path-pass/
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /src/scripts/ibis/prepare-association-counts.py app/views/posts/index.html.erb \
+    && python3 /path-pass/prepare-row-paths.py app/views/posts/index.html.erb /opt/gems/gems/actionpack-8.1.4.1
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-count-build /tmp/batch /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/paths /out/ibis && diff -r /tmp/reference /tmp/paths
+FROM ibis-html-runtime AS ibis-html-paths
+COPY --from=ibis-path-build /app/app/ app/
+COPY --from=ibis-path-build /app/config/ config/
+COPY --from=ibis-path-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
 # ORuby bytecode with an unstripped binary and perf, for C-level profiles:
 #   docker run --rm --privileged -e BENCH_ONLY="posts (html)" -e BENCH_N=1500 rails-bench:orb-perf /perf.sh
 FROM project-gems AS orb-perf-build

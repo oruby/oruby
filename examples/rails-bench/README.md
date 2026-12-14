@@ -224,3 +224,169 @@ The build checks full HTML against the unmodified view. The SQL probe counts
 uncached SELECTs on a warmed request. It expects two for the ordinary index,
 21 for the scoped association, and one for the overridden reader and empty
 index. The latter two only read the posts table.
+
+In six Linux/arm64 Docker rounds (two CPUs, 50 warm-up requests, 750 timed
+in-process requests per round, all six runtime orders), the seeded index gave
+the following results. Times are milliseconds per request.
+
+| Runtime | Uncached reads | Median of round means | Range of round means |
+| --- | ---: | ---: | ---: |
+| MRI 4.1.0-preview1 + YJIT | 21 | 1.418 | 1.354–1.505 |
+| Ibis with compiled ERB | 21 | 6.581 | 6.456–6.865 |
+| Ibis with compiled ERB and grouped counts | 2 | 6.486 | 6.263–6.920 |
+
+Batching lowered the median by 0.095 ms (1.4%) and won four of six paired
+rounds. The overlapping ranges support a clear reduction in SQL work and
+leave the end-to-end latency gain uncertain. All six HTML response bodies
+matched MRI byte for byte.
+
+### Profiling the 19 cached association counts
+
+Mount a probe in the count image to time one method boundary per process.
+Use `PROFILE_KIND=site`, `size`, `calculate`, or `cache`.
+
+```sh
+docker run --rm --cpus=2 -e GOMAXPROCS=2 -e 'BENCH_ONLY=posts (html)' \
+  -e BENCH_N=202 -e PROFILE_KIND=site \
+  -v "$PWD/examples/rails-bench/probe/association_counts.rb:/app/config/initializers/zz_count_probe.rb:ro" \
+  rails-bench:ibis-html-counts
+```
+
+The report separates the first count, which issues the grouped query, from
+the 19 later counts. The times below are inclusive elapsed milliseconds per
+page for those 19 calls, using the median of three 200-page measurement
+windows on Linux/arm64 Docker. Each boundary was timed in a separate run.
+
+| Boundary | ms/page for later calls |
+| --- | ---: |
+| Complete template count expression, including association reader | 2.884 |
+| CollectionProxy#size | 2.413 |
+| Relation#calculate | 1.308 |
+| SQLite adapter's cache_sql | 0.383 |
+
+For the seeded fixture, `probe/association_count_lookup.rb` is a diagnostic
+initializer that lets the first count run normally, captures the grouped
+rows, and reads the remaining counts from a hash on the page relation.
+Mount it at the same initializer path **by itself** and use `BENCH_N=500`.
+This diagnostic assumes stable associations during the loop and has no
+invalidation for mid-render writes, loaded targets, or custom readers.
+
+Across three runs of 500 warmed requests per configuration, with execution
+order rotated, median mean latency was 5.908 ms for normal batched Ibis,
+2.874 ms with direct lookups, and 1.323 ms for MRI 4.1-preview1 + YJIT.
+All three produced byte-identical seeded HTML. The direct lookup saved
+3.034 ms per request on this fixture. Production use would need to validate
+association state and handle invalidation.
+
+### Profiling Rails link helpers
+
+The seeded index renders 64 anchors per page. Each of 20 rows has a title,
+Edit and Delete link. The layout and index contribute four fixed-destination
+links. Profile one boundary per process with the following command.
+Choose `link_to`, `url_target`, `content_tag` or `named_path`.
+
+```sh
+docker run --rm --cpus=2 -e GOMAXPROCS=2 -e 'BENCH_ONLY=posts (html)' \
+  -e BENCH_N=200 -e LINK_PROFILE=link_to \
+  -v "$PWD/examples/rails-bench/probe/link_to.rb:/app/config/initializers/zz_links.rb:ro" \
+  rails-bench:ibis-html-counts
+```
+
+The probe times 200 pages after warm-up with a monotonic clock. These are
+median per-page totals over three processes per boundary, in milliseconds.
+The sampled response body matched the seeded MRI reference in every run.
+
+| Measured method | Ibis, grouped counts | Ibis, diagnostic direct counts | MRI 4.1-preview1 + YJIT |
+| --- | ---: | ---: | ---: |
+| link_to | 0.908 | 0.897 | 0.251 |
+| url_target inside link_to | 0.516 | 0.462 | 0.130 |
+| content_tag for anchors | 0.393 | 0.391 | 0.116 |
+| Named route helper calls | 0.693 | 0.462 | 0.141 |
+
+The timings overlap. In particular, the title and Delete links each resolve
+`post_path` **inside** `link_to`. Edit and the four fixed links evaluate their
+named paths **before** entering `link_to`. On grouped-count Ibis, the 40
+`post_path` calls took 0.501 ms/page, the 20 `edit_post_path` calls took
+0.177 ms, and the four fixed-path calls together took about 0.016 ms.
+Building the Delete anchors, which include two Turbo data attributes, took
+0.210 ms/page in `content_tag` alone.
+
+A fixture-only experiment reused the title link's resolved path for the
+same row's Delete link. Rails still generated both anchors. With direct
+diagnostic counts and the timers removed, three alternating pairs of
+600-request runs gave median whole-page means of 2.887 ms normally and
+2.666 ms with reuse. All six seeded responses sampled before timing
+matched MRI. A separate verification on the grouped-count image matched
+all six fixture bodies, including the mounted path. Generalizing reuse
+requires guards for routing and helper overrides, custom `to_param`, and
+changes to URL options between the two calls.
+
+### Guarded per-row route path reuse
+
+The opt-in `ibis-html-paths` Docker target stages the count-optimized app
+and Action Pack 8.1.4.1. The build pass recognizes two `link_to` expressions
+targeting the same record in one ERB loop. A row-local slot holds the first
+formatted route path. On the second link, Journey can return a copy when the
+formatter, literal prefix, escaped segment, optional suffix and their supported
+encodings match. Route selection, `to_param`, escaping, helper overrides,
+mount prefixes and URL options still execute. An `ensure` restores the previous
+slot after the pair, including during exceptions and nested rendering.
+
+```sh
+for target in ibis-html-counts ibis-html-paths; do
+  docker build -f examples/rails-bench/Dockerfile --target "$target" -t "rails-bench:$target" .
+done
+sh examples/rails-bench/probe/check-row-paths.sh
+```
+
+On 2026-12-14 both Ibis images were built from one source snapshot at
+`673afc2` including the working-tree Pure VM, GC, collection and string changes.
+Each timed Docker process used two CPUs and one Rack client, warmed the route
+50 times and timed 600 requests. Values are median round means in milliseconds.
+Three rounds per configuration completed without concurrent builds. An initial
+round that overlapped a compiler build was discarded and repeated.
+
+| GET /posts configuration | Ordinary routing | Guarded path reuse |
+| --- | ---: | ---: |
+| Ibis with grouped counts | 6.081 | 6.230 |
+| Ibis with diagnostic direct counts | 2.867 | 2.839 |
+| MRI 4.1-preview1 + YJIT, ordinary Rails | 1.420 | — |
+
+The normal index had 20 path hits per page and two uncached SQL reads. The
+six existing verification bodies and the three mid-row changes (slug, named
+helper, and trailing slash) matched MRI. The slug and custom helper produced
+zero hits. The trailing slash used the matching base path and changed the final
+href. On the grouped-count workload the pass cost 0.149 ms/page. It stays
+experimental; the earlier diagnostic also bypassed route dispatch and measured
+a larger saving.
+
+### Compiling the Rails tag helper
+
+The opt-in `ibis-html-tags` Docker target adds Action View's original
+`tag_helper.rb` to the grouped-count build. In an app-scoped build, list
+individual gem paths from the ORB under `compiler.aot_gem_files` in
+`oruby.yml`. The resolver checks each path and rejects conflicts with
+`aot_vm_files`. This experiment compiles Rails' implementation of the
+tag builder. It still constructs the Turbo attributes on each call.
+
+On 2026-12-14, three rotated rounds per image used two Docker CPUs, one
+client, 50 warm-ups and 600 timed requests per process. The Delete column
+comes from separate instrumented runs, each covering 4,000 Delete anchors
+across 200 pages. All times are milliseconds per page. Parentheses give the
+range of the three run means.
+
+| Configuration | GET /posts, median (range) | Delete content_tag, median (range) |
+| --- | ---: | ---: |
+| Ibis, grouped counts | 5.948 (5.944–6.077) | 0.196 (0.193–0.201) |
+| Ibis, grouped counts + tag helper AOT | 6.133 (5.921–6.515) | 0.257 (0.256–0.259) |
+| MRI 4.1-preview1 + YJIT, ordinary Rails | 1.363 (1.332–1.369) | 0.063 (0.056–0.064) |
+
+The full-page ranges overlap, but the Delete anchors consistently cost
+more with the helper compiled. The normal index and a variant with a
+changed Turbo method, custom confirmation and an overridden
+`prefix_tag_option` matched MRI byte for byte on both Ibis images.
+The variant exercised quotes, angle brackets and ampersands on all 20 links.
+To reproduce it, mount `examples/rails-bench/probe/tag_attributes.rb` as
+`/app/config/initializers/zz_tag_attributes.rb` and set `BENCH_BODY` to a
+writable path for comparison. The tag target also compares all six existing
+HTML fixtures during the Docker build.

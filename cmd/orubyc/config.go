@@ -68,6 +68,7 @@ type CompilerConfig struct {
 	CheckRBS            bool     `yaml:"check_rbs"`
 	AOTScope            string   `yaml:"aot_scope,omitempty"` // all (default) or app
 	AOTVMFiles          []string `yaml:"aot_vm_files,omitempty"`
+	AOTGemFiles         []string `yaml:"aot_gem_files,omitempty"`
 	IbisProjections     string   `yaml:"ibis_projections,omitempty"`
 	IbisEvals           string   `yaml:"ibis_evals,omitempty"`
 	IbisSnapshot        string   `yaml:"ibis_snapshot,omitempty"`

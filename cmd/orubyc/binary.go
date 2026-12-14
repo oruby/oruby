@@ -395,6 +395,7 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		RBSPaths:         rbsPaths,
 		CheckRBS:         cfg.Compiler.CheckRBS,
 		OrbProjectOnly:   cfg.Compiler.AOTScope == "app",
+		OrbGemFiles:      cfg.Compiler.AOTGemFiles,
 		OrbVMFiles:       append(append([]string(nil), cfg.Compiler.AOTVMFiles...), vmSupportFiles...),
 		BoundedOrbAOT:    isIbis && cfg.Compiler.AOTScope == "all",
 		PureSourceFrames: isIbis && cfg.Compiler.AOTScope == "all",
