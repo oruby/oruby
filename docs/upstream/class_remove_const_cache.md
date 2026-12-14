@@ -1,6 +1,6 @@
 # mruby: `remove_const` does not clear the constant cache
 
-Status: **not filed**. Found 2026-11-20. Repro verified 2026-12-08 against mruby master a51fac84c, unmodified, default build config: it prints 1 and 5. The earlier repro here (`A::X`, `OP_GETMCNST`) gave NameError; a lexical `OP_GETCONST` read keeps the removed value every time.
+Status: **filed** as https://github.com/mruby/mruby/issues/8035 (2026-12-14), after the repro was verified again against mruby master b54d5747a, unmodified, default build config.
 
 Where: `src/class.c`, `mrb_mod_remove_const`.
 

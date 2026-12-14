@@ -1,6 +1,6 @@
 # mruby: `argnum_error` reports only the required count
 
-Status: **not filed**. Found 2026-11-20. Repro verified 2026-12-08 against mruby master a51fac84c, unmodified, default build config: it says "expected 2" and "expected 1".
+Status: **filed** as https://github.com/mruby/mruby/issues/8038 (2026-12-14), after the repro was verified again against mruby master b54d5747a, unmodified, default build config.
 
 Where: `src/vm.c`, `argnum_error`.
 

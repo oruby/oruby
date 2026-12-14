@@ -1,6 +1,6 @@
 # mruby: `Object#inspect` of a recursive object
 
-Status: **not filed**. Found 2026-11-20. Repro verified 2026-12-08 against mruby master a51fac84c, unmodified, default build config: it prints `#<C:0x... @me=-<C:0x... ...>>`.
+Status: **filed** as https://github.com/mruby/mruby/issues/8037 (2026-12-14), after the repro was verified again against mruby master b54d5747a, unmodified, default build config.
 
 Where: `src/kernel.c`, `mrb_obj_inspect`.
 

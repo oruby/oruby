@@ -2192,6 +2192,27 @@ typedef struct {
 static imp_def imps[IMP_MAX];
 static int imp_count;
 
+/* the same method found from c as from Object */
+static mrb_bool same_as_object(mrb_state *mrb, struct RClass *c, mrb_sym mid) {
+  struct RClass *o = mrb->object_class;
+  mrb_method_t a = mrb_method_search_vm(mrb, &c, mid);
+  mrb_method_t b = mrb_method_search_vm(mrb, &o, mid);
+  if (MRB_METHOD_UNDEF_P(a) || MRB_METHOD_UNDEF_P(b)) return MRB_METHOD_UNDEF_P(a) && MRB_METHOD_UNDEF_P(b);
+  if (MRB_METHOD_FUNC_P(a) != MRB_METHOD_FUNC_P(b)) return FALSE;
+  return MRB_METHOD_FUNC_P(a) ? MRB_METHOD_FUNC(a) == MRB_METHOD_FUNC(b) : MRB_METHOD_PROC(a) == MRB_METHOD_PROC(b);
+}
+
+/* Kernel.__check_implicit(a, ...) answers nil without calling anything: a
+   has no conversion method conv, and asks respond_to? as any Object does (a
+   Regexp given to String#match?, #scan, #index: the common case) */
+static mrb_bool imp_unconvertible(mrb_state *mrb, mrb_value a, mrb_sym conv) {
+  if (mrb_immediate_p(a) && !mrb_symbol_p(a)) return FALSE;
+  if (mrb_respond_to(mrb, a, conv)) return FALSE;
+  struct RClass *c = mrb_class(mrb, a);
+  /* (a BasicObject finds no respond_to?, or its own: Ruby's rules then) */
+  return same_as_object(mrb, c, MRB_SYM_Q(respond_to)) && same_as_object(mrb, c, MRB_SYM_Q(respond_to_missing));
+}
+
 static mrb_value imp_call(mrb_state *mrb, mrb_value self, int slot) {
   const imp_def *d = &imps[slot];
   mrb_int argc = mrb_get_argc(mrb);
@@ -2212,6 +2233,7 @@ static mrb_value imp_call(mrb_state *mrb, mrb_value self, int slot) {
       ((mrb_value *)mrb_get_argv(mrb))[i] = nr;
       continue;
     }
+    if (imp_unconvertible(mrb, a, d->t[i] == IMP_INT ? MRB_SYM(to_int) : MRB_SYM(to_str))) continue;
     struct RClass *k = d->t[i] == IMP_INT ? mrb->integer_class : mrb->string_class;
     mrb_value cv[2] = {a, mrb_obj_value(k)};
     mrb_value c = mrb_funcall_argv(mrb, mrb_obj_value(mrb->kernel_module), MRB_SYM(__check_implicit), 2, cv);

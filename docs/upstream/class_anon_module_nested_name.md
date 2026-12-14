@@ -1,6 +1,6 @@
 # mruby: class name of a class nested in an anonymous module
 
-Status: **not filed**. Found 2026-11-20. Repro verified 2026-12-08 against mruby master a51fac84c, unmodified, default build config. The earlier repro here (one level, `m::Inner`) does not show it: mruby names that one right; two levels are needed.
+Status: **filed** as https://github.com/mruby/mruby/issues/8040 (2026-12-14), after the repro was verified again against mruby master b54d5747a, unmodified, default build config.
 
 Where: `src/class.c`, `mrb_class_name_class`.
 

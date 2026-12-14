@@ -1894,6 +1894,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   # encodings in a process-wide table (the names are kept for good).
   def self.symbol_encodings(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <pthread.h>\n#include \"oruby-vm-compat.h\"")
+    presym_hash_find(source)
     replace(source, "#define SYM_FL_MARK     0x02  /* marked during symbol GC */\n", <<~'C')
       #define SYM_FL_MARK     0x02  /* marked during symbol GC */
       #define ORUBY_SYM_ENC_SHIFT 2
@@ -2566,6 +2567,77 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
+  # presym_find by a hash table rather than a binary search over the names
+  # sorted by length: loading bytecode interns every name of every irep's
+  # symbol table, and the binary search's memcmp of names of one length was
+  # a quarter of an mrb_open (core_ext's bytecode). The table, symbol numbers
+  # by FNV-1a of the name with linear probing, at most half full, is filled
+  # once per process from presym_name_table.
+  def self.presym_hash_find(source)
+    replace(source, <<~'C', <<~'C')
+      static mrb_sym
+      presym_find(const char *name, size_t len)
+      {
+        if (presym_length_table[presym_sorted_table[MRB_PRESYM_MAX-1]-1] < len) return 0;
+
+        mrb_sym presym_size = MRB_PRESYM_MAX;
+        for (mrb_sym start = 0; presym_size != 0; presym_size/=2) {
+          mrb_sym idx = start+presym_size/2;
+          mrb_sym sym = presym_sorted_table[idx];
+          int cmp = (int)len-(int)presym_length_table[sym-1];
+          if (cmp == 0) {
+            cmp = memcmp(name, presym_name_table[sym-1], len);
+            if (cmp == 0) return sym;
+          }
+          if (0 < cmp) {
+            start = ++idx;
+            --presym_size;
+          }
+        }
+        return 0;
+      }
+    C
+      /* ORuby: presym_find by a hash table (mruby_vm_compat.rb presym_hash_find) */
+      #define ORUBY_PRESYM_HASH_SIZE \
+        (MRB_PRESYM_MAX <= 2048 ? 4096 : MRB_PRESYM_MAX <= 4096 ? 8192 : MRB_PRESYM_MAX <= 8192 ? 16384 : \
+         MRB_PRESYM_MAX <= 16384 ? 32768 : MRB_PRESYM_MAX <= 32768 ? 65536 : 131072)
+      static uint16_t oruby_presym_hash[ORUBY_PRESYM_HASH_SIZE];
+      static pthread_once_t oruby_presym_hash_once = PTHREAD_ONCE_INIT;
+
+      static uint32_t
+      oruby_presym_fnv(const char *name, size_t len)
+      {
+        uint32_t h = 2166136261u;
+        for (size_t i = 0; i < len; i++) {
+          h = (h ^ (uint8_t)name[i]) * 16777619u;
+        }
+        return h;
+      }
+
+      static void
+      oruby_presym_hash_fill(void)
+      {
+        for (mrb_sym sym = 1; sym <= MRB_PRESYM_MAX; sym++) {
+          uint32_t i = oruby_presym_fnv(presym_name_table[sym-1], presym_length_table[sym-1]) & (ORUBY_PRESYM_HASH_SIZE-1);
+          while (oruby_presym_hash[i]) i = (i + 1) & (ORUBY_PRESYM_HASH_SIZE-1);
+          oruby_presym_hash[i] = (uint16_t)sym;
+        }
+      }
+
+      static mrb_sym
+      presym_find(const char *name, size_t len)
+      {
+        if (presym_length_table[presym_sorted_table[MRB_PRESYM_MAX-1]-1] < len) return 0;
+        pthread_once(&oruby_presym_hash_once, oruby_presym_hash_fill);
+        for (uint32_t i = oruby_presym_fnv(name, len) & (ORUBY_PRESYM_HASH_SIZE-1);; i = (i + 1) & (ORUBY_PRESYM_HASH_SIZE-1)) {
+          mrb_sym sym = oruby_presym_hash[i];
+          if (sym == 0) return 0;
+          if (presym_length_table[sym-1] == len && memcmp(name, presym_name_table[sym-1], len) == 0) return sym;
+        }
+      }
+    C
+  end
+
   def self.install_source(original, generated, patch)
     Rake::FileTask.define_task(generated => [original, __FILE__]) do
       source = File.binread(original)
@@ -2590,6 +2662,94 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     # pattern: it stays one the backtracker tries first
     replace(source, '    ((mrb_regexp_pattern*)pat)->no_trial = TRUE;',
       '    if (!orb_regexp_expired()) ((mrb_regexp_pattern*)pat)->no_trial = TRUE;')
+    regexp_lead_run(source)
+  end
+
+  # A trial that fails at a start inside a run of the characters a leading
+  # C+ / C* takes goes on from the run's end (re_lead_run): `\w+@` scanned
+  # over words otherwise walks each word again from each of its characters,
+  # quadratic in the word's length, where the Pike VM was linear (scan of
+  # `\w+@` 43% slower than before the trial came, upstream b54d5747a).
+  def self.regexp_lead_run(source)
+    replace(source, "/* What backtrack_exec() answers when a trial (see exec_range()) ran out of\n",
+      <<~'C')
+      /* ORuby: a pattern that begins with an unbounded repetition of one
+         character (C+ or C*, greedy or lazy) right at its head. An attempt
+         from a start where that character stands tries the rest of the
+         pattern at every end of the run of such characters from there; a
+         start further into the run reaches a subset of those ends, and what
+         follows the repetition answers by the text and the end alone: no
+         group holds the head, and a trial's pattern has no backreference,
+         call or atomic group (the Pike VM runs it). So once the attempt has
+         failed, the starts inside the run fail too, and the search goes on
+         from where the run ends. The pc of the repeated instruction, or 0. */
+      static uint32_t
+      re_lead_run(const mrb_regexp_pattern *pat)
+      {
+        const re_inst *c = pat->code;
+        uint32_t body;
+        if (pat->code_len < 5 || c[0].op != RE_SAVE || c[0].offset != 0) return 0;
+        if ((c[2].op == RE_SPLIT || c[2].op == RE_SPLITNG) && c[2].offset == 1) {
+          body = 1;  /* C+: C; SPLIT 1 */
+        }
+        else if ((c[1].op == RE_SPLIT || c[1].op == RE_SPLITNG) && c[1].offset == 4 &&
+                 c[3].op == RE_JMP && c[3].offset == 1) {
+          body = 2;  /* C*: SPLIT 4; C; JMP 1 */
+        }
+        else return 0;
+        switch (c[body].op) {
+        case RE_CHAR: case RE_ANY: case RE_ANY_NL: case RE_CLASS: case RE_NCLASS:
+          return body;
+        default:
+          return 0;
+        }
+      }
+
+      /* where the run of characters instruction pc takes from sp ends */
+      static const char*
+      re_lead_run_end(const mrb_regexp_pattern *pat, uint32_t pc, const char *sp,
+                      const char *str_end, mrb_bool binary)
+      {
+        re_inst in = pat->code[pc];
+        while (sp < str_end) {
+          int dlen = 1;
+          if (in.op == RE_CHAR) {
+            if ((uint8_t)*sp != in.a) break;
+          }
+          else if (in.op == RE_ANY || in.op == RE_ANY_NL) {
+            if (in.op == RE_ANY && *sp == '\n') break;
+            dlen = mrb_re_charlen(sp, str_end, binary);
+          }
+          else {
+            uint32_t cp = mrb_re_decode_char(sp, str_end, &dlen, binary);
+            mrb_bool hit = class_match(&pat->classes[in.offset], cp, dlen == 1 && (uint8_t)*sp >= 0x80);
+            if (in.op == RE_CLASS ? !hit : hit) break;
+          }
+          sp += dlen;
+        }
+        return sp;
+      }
+
+      /* What backtrack_exec() answers when a trial (see exec_range()) ran out of
+    C
+    replace(source, "  m.step_limit = trial ? trial : MRB_REGEXP_STEP_LIMIT;\n",
+      "  m.step_limit = trial ? trial : MRB_REGEXP_STEP_LIMIT;\n" \
+      "  uint32_t lead_run = trial ? re_lead_run(pat) : 0;  /* ORuby */\n")
+    replace(source, <<~'C'.gsub(/^/, "  "), <<~'C'.gsub(/^/, "  "))
+            ret = m.steps > m.step_limit ? RE_OVER_STEP_LIMIT : RE_OVER_STACK_LIMIT;
+            break;
+          }
+        }
+    C
+            ret = m.steps > m.step_limit ? RE_OVER_STEP_LIMIT : RE_OVER_STACK_LIMIT;
+            break;
+          }
+          if (lead_run) {  /* ORuby: see re_lead_run() */
+            const char *run_end = re_lead_run_end(pat, lead_run, sp, str_end, binary);
+            if (run_end > sp) sp = run_end - 1;
+          }
+        }
+    C
   end
 
   # {n,m}'s optional copies nest (x(x(x)?)?)? rather than following each

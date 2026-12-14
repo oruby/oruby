@@ -1,15 +1,14 @@
 package core_ext
 
 import (
-	"crypto/sha256"
 	"embed"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -40,6 +39,39 @@ var (
 	coreExtEntries []coreExtEntry
 )
 
+// coreExtManifest is core_ext.orb's list of the sources it was compiled
+// from (tools/genbytecode): name -> size and SHA-256
+type coreExtSource struct {
+	size int64
+	sum  string
+}
+
+func coreExtManifest(orb *oruby.OrbFile) map[string]coreExtSource {
+	e, ok := orb.Lookup("_manifest.txt")
+	if !ok {
+		return nil
+	}
+	out := map[string]coreExtSource{}
+	for _, line := range strings.Split(string(orb.EntryData(e)), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue
+		}
+		n, err := strconv.ParseInt(f[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		out[f[0]] = coreExtSource{n, f[2]}
+	}
+	return out
+}
+
+// getCoreExtEntries pairs each embedded source with its bytecode from
+// core_ext.orb. A source the orb was not compiled from (its size differs,
+// or the orb lacks it: built with go build, no make) is compiled at load.
+// The size is what this checks, from the embed.FS listing: reading the
+// sources to hash them costs a millisecond of page faults at every start;
+// TestCoreExtOrbFresh compares the hashes.
 func getCoreExtEntries() []coreExtEntry {
 	coreExtOrbOnce.Do(func() {
 		entries, err := fs.ReadDir(rubyFiles, "ruby")
@@ -47,16 +79,10 @@ func getCoreExtEntries() []coreExtEntry {
 			panic("core_ext read error: " + err.Error())
 		}
 		var orb *oruby.OrbFile
-		var orbHashes map[string]string
+		var manifest map[string]coreExtSource
 		if len(coreExtOrbBytes) > 0 {
 			if parsed, perr := oruby.ParseOrb("<internal:core_ext.orb>", coreExtOrbBytes); perr == nil {
-				if e, ok := parsed.Lookup("_manifest.json"); ok {
-					var hashes map[string]string
-					if json.Unmarshal(parsed.EntryData(e), &hashes) == nil {
-						orb = parsed
-						orbHashes = hashes
-					}
-				}
+				orb, manifest = parsed, coreExtManifest(parsed)
 			}
 		}
 		out := make([]coreExtEntry, 0, len(entries))
@@ -64,21 +90,23 @@ func getCoreExtEntries() []coreExtEntry {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".rb") {
 				continue
 			}
-			path := "ruby/" + entry.Name()
-			data, err := rubyFiles.ReadFile(path)
+			info, err := entry.Info()
 			if err != nil {
-				panic(fmt.Sprintf("core_ext read error for %s: %s", path, err))
+				panic(fmt.Sprintf("core_ext read error for %s: %s", entry.Name(), err))
 			}
-			if len(data) == 0 {
+			if info.Size() == 0 {
 				continue
 			}
-			ent := coreExtEntry{name: entry.Name(), rbBytes: data}
-			if orb != nil {
-				sum := fmt.Sprintf("%x", sha256.Sum256(data))
-				if orbHashes[entry.Name()] == sum {
-					if e, ok := orb.Lookup(entry.Name()); ok {
-						ent.mrbBytes = orb.EntryData(e)
-					}
+			ent := coreExtEntry{name: entry.Name()}
+			if src, ok := manifest[entry.Name()]; ok && src.size == info.Size() {
+				if e, ok := orb.Lookup(entry.Name()); ok {
+					ent.mrbBytes = orb.EntryData(e)
+				}
+			}
+			if ent.mrbBytes == nil {
+				path := "ruby/" + entry.Name()
+				if ent.rbBytes, err = rubyFiles.ReadFile(path); err != nil {
+					panic(fmt.Sprintf("core_ext read error for %s: %s", path, err))
 				}
 			}
 			out = append(out, ent)

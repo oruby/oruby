@@ -143,7 +143,7 @@ func init() {
 			}
 			md := newMatchValue(mrb, re, s, result)
 			_ = mrb.IVSet(md, mrb.Intern("@regexp"), self)
-			if m, ok := mrb.Data(md).(*MatchData); ok {
+			if m := matchDataOf(mrb, md); m != nil {
 				m.enc = encName(mrb, strEnc(mrb, arg))
 			}
 			return md
@@ -159,6 +159,7 @@ func init() {
 		mrb.DefineGlobalConst("Regexp", cls.Value())
 
 		initString(mrb)
+		installNativeFast(mrb, cls, mrb.StringClass())
 		return nil
 	})
 }
@@ -408,6 +409,7 @@ func regexInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	mrb.DataSetInterface(self, r)
 	_ = mrb.IVSet(self, mrb.Intern("@source"), sourceValue(mrb, src, enc))
 	_ = mrb.IVSet(self, mrb.Intern("@options"), rt.MrbFixnumValue(opts))
+	markNative(mrb, self, r)
 	if mrb.ObjClass(self).Name() == "Regexp" {
 		self.Freeze()
 	}
@@ -421,6 +423,7 @@ func regexInitCopy(mrb *rt.MrbState, self rt.Value) rt.Value {
 		mrb.DataSetInterface(self, r)
 		_ = mrb.IVSet(self, mrb.Intern("@source"), sourceValue(mrb, r.source, regexpEncName(mrb, src)))
 		_ = mrb.IVSet(self, mrb.Intern("@options"), rt.MrbFixnumValue(r.options))
+		markNative(mrb, self, r)
 	}
 	return self
 }
@@ -432,7 +435,7 @@ func regexpOf(mrb *rt.MrbState, self rt.Value) *Regexp {
 
 func matchDataInitCopy(mrb *rt.MrbState, self rt.Value) rt.Value {
 	src := mrb.GetArgsFirst()
-	if m, ok := mrb.Data(src).(*MatchData); ok {
+	if m := matchDataOf(mrb, src); m != nil {
 		cp := *m
 		mrb.DataSetInterface(self, &cp)
 		if v := mrb.IVGet(src, mrb.Intern("@regexp")); !v.IsNil() {
@@ -488,7 +491,7 @@ func matchDataGetIndex(mrb *rt.MrbState, m *MatchData, idx rt.Value) rt.Value {
 
 // MatchData#[](i) / (name) / (range) / (start, len)
 func matchDataIndex(mrb *rt.MrbState, self rt.Value) rt.Value {
-	data := mrb.Data(self).(*MatchData)
+	data := matchDataOf(mrb, self)
 	args := mrb.GetArgs()
 	if args.Len() == 2 {
 		if rt.Pure {
@@ -512,7 +515,7 @@ func matchDataRegexp(mrb *rt.MrbState, self rt.Value) rt.Value {
 	if v := mrb.IVGet(self, mrb.Intern("@regexp")); !v.IsNil() {
 		return v
 	}
-	data := mrb.Data(self).(*MatchData)
+	data := matchDataOf(mrb, self)
 	if rt.Pure {
 		re := mrb.DataWrapInterface(mrb.ClassGet("Regexp"), data.r).Value()
 		_ = mrb.IVSet(self, mrb.Intern("@regexp"), re)
@@ -522,7 +525,7 @@ func matchDataRegexp(mrb *rt.MrbState, self rt.Value) rt.Value {
 }
 
 func matchGoValuesAt(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	data := mrb.Data(self).(*MatchData)
+	data := matchDataOf(mrb, self)
 	args := mrb.GetArgs()
 	values := mrb.AryNewCapa(args.Len())
 	for i := 0; i < args.Len(); i++ {
@@ -726,7 +729,7 @@ func doMatch(mrb *rt.MrbState, re *Regexp, s string, pos int, encoding ...string
 	}
 	matchData := newMatchValue(mrb, re, s, result)
 	if len(encoding) > 0 {
-		mrb.Data(matchData).(*MatchData).enc = encoding[0]
+		matchDataOf(mrb, matchData).enc = encoding[0]
 	}
 	setLastMatch(mrb, matchData)
 	return matchData
@@ -814,7 +817,7 @@ func regexMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	if !matchData.Value().IsNil() && matchData.Value().Type() == rt.MrbTTCData {
 		_ = mrb.IVSet(matchData.Value(), mrb.Intern("@regexp"), self)
-		mrb.Data(matchData.Value()).(*MatchData).enc = matchDataEnc(mrb, subjectValue, enc)
+		matchDataOf(mrb, matchData.Value()).enc = matchDataEnc(mrb, subjectValue, enc)
 	}
 
 	if !block.IsNil() && !matchData.Value().IsNil() {
@@ -967,7 +970,8 @@ func regexTryConvert(mrb *rt.MrbState, self rt.Value) rt.Value {
 
 func regexLastMatch(mrb *rt.MrbState, self rt.Value) rt.Value {
 	matchValue := mrb.GVGet(mrb.Intern("$~")) // the caller's (frame-local)
-	m, ok := mrb.Data(matchValue).(*MatchData)
+	m := matchDataOf(mrb, matchValue)
+	ok := m != nil
 	if !ok {
 		return mrb.NilValue()
 	}
@@ -1052,7 +1056,7 @@ func regexpTimeoutArg(mrb *rt.MrbState, v rt.Value) (time.Duration, rt.MrbValue)
 // matchDataPos adapts a group-position accessor; the group is an index or name
 func matchDataPos(f func(m *MatchData, i int) (interface{}, error)) rt.MrbFuncT {
 	return func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-		m := mrb.Data(self).(*MatchData)
+		m := matchDataOf(mrb, self)
 		arg := mrb.GetArgsFirst()
 		idx := -1
 		switch arg.Type() {

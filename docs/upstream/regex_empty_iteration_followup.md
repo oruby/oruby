@@ -1,4 +1,4 @@
-Status: **not filed**. These are follow-ups to mruby PR #7939, which matz merged as posted (b01abf35d, merge 12b99ad8c, 2026-12-08). CodeRabbit's review of it (https://github.com/mruby/mruby/pull/7939) raised two findings, both verified 2026-12-08. A third problem was found while checking them. Each item below is a separate fix, and each can be a small PR of its own.
+Status: **not filed**. 2026-12-14: `regex_empty_iteration_exact_state.diff` no longer applies to master b54d5747a (re_exec.c gained the backtracker trial for Pike-VM patterns); rebase it and measure again before filing. These are follow-ups to mruby PR #7939, which matz merged as posted (b01abf35d, merge 12b99ad8c, 2026-12-08). CodeRabbit's review of it (https://github.com/mruby/mruby/pull/7939) raised two findings, both verified 2026-12-08. A third problem was found while checking them. Each item below is a separate fix, and each can be a small PR of its own.
 
 ### mruby-regexp: compare capture states exactly, not by hash, in ITER_EMPTY
 

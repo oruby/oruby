@@ -3,7 +3,6 @@ package time
 import (
 	"math"
 	"math/big"
-	"regexp"
 	"strconv"
 	"time"
 
@@ -153,12 +152,12 @@ func zoneString(s string) (*time.Location, error) {
 	return time.FixedZone("", sign*secs), nil
 }
 
-var timeNewRe = regexp.MustCompile(`\A(\d{4,})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d):(\d\d)(?:\.(\d+))?)?(?: *(\S+))?\z`)
+var timeNewRe = lazyRegexp(`\A(\d{4,})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d):(\d\d)(?:\.(\d+))?)?(?: *(\S+))?\z`)
 
 // parseTimeNew is Time.new(string): MRI's time_init_parse, where a zone in
 // the string wins over loc (the in: keyword's, or the local zone)
 func parseTimeNew(s string, loc *time.Location) (time.Time, error) {
-	m := timeNewRe.FindStringSubmatch(s)
+	m := timeNewRe().FindStringSubmatch(s)
 	if m == nil {
 		return time.Time{}, rt.EArgumentError("can't parse: %s", strconv.Quote(s))
 	}

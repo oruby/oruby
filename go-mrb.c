@@ -1366,7 +1366,23 @@ static void svar_set(mrb_state *mrb, enum mrb_svar_index key, mrb_value v) {
   mrb->gc.disabled = gc_off;
 }
 
-static mrb_value backref_get(mrb_state *mrb) { return svar_get(mrb, MRB_SVAR_BACKREF); }
+/* $~ holds a MatchData, nil, or a pending match: an Array the regexp C
+   front ends (gem/regexp/full/native_fast.c) leave in place of a MatchData
+   nothing may read, which the first read makes into one */
+/* the MatchData of a pending match (an Array the regexp gem's C front ends
+   leave in $~), which that gem sets */
+mrb_value (*_orb_backref_wrap)(mrb_state *mrb, mrb_value pending);
+
+static mrb_value backref_get(mrb_state *mrb) {
+  mrb_value v = svar_get(mrb, MRB_SVAR_BACKREF);
+  if (!mrb_array_p(v) || !_orb_backref_wrap) return v;
+  v = _orb_backref_wrap(mrb, v);
+  svar_set(mrb, MRB_SVAR_BACKREF, v);
+  return v;
+}
+
+/* $~ = v as the C front ends set it: a pending match, or nil */
+void _orb_backref_store(mrb_state *mrb, mrb_value v) { svar_set(mrb, MRB_SVAR_BACKREF, v); }
 
 static void backref_set(mrb_state *mrb, mrb_value v) {
   if (!mrb_nil_p(v)) {

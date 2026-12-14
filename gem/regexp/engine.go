@@ -21,7 +21,33 @@ var matchTimeout atomic.Int64
 func MatchTimeout() time.Duration { return time.Duration(matchTimeout.Load()) }
 
 // SetMatchTimeout sets Regexp.timeout (process-wide).
-func SetMatchTimeout(d time.Duration) { matchTimeout.Store(int64(d)) }
+func SetMatchTimeout(d time.Duration) {
+	matchTimeout.Store(int64(d))
+	if nativeTimeout != nil {
+		nativeTimeout(d)
+	}
+}
+
+// The C front ends of the native engine (gem/regexp/full, native_fast.c):
+// nativeInstall puts them on a state's Regexp and String, nativeTimeout
+// tells them Regexp.timeout, under which they leave matching to Go.
+var (
+	nativeInstall func(state uintptr)
+	nativeTimeout func(time.Duration)
+)
+
+// RegisterNativeFast registers the native engine's C front ends.
+func RegisterNativeFast(install func(state uintptr), timeout func(time.Duration)) {
+	nativeInstall, nativeTimeout = install, timeout
+	timeout(MatchTimeout())
+}
+
+// NativeEngine is an engine whose compiled pattern the C front ends match
+// with: NativePattern is its address (0: none), valid while the engine is
+// reachable.
+type NativeEngine interface {
+	NativePattern() uintptr
+}
 
 // Engine runs a compiled pattern. All offsets are byte offsets into s.
 //

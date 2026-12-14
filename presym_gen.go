@@ -8,7 +8,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "d016e45eb83f1144"
+const presymTable = "251d09414d145c22"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -1266,6 +1266,7 @@ const (
 	Sym___generate                              MrbSym = C.MRB_SYM____generate                              // "__generate"
 	Sym___generate_raw                          MrbSym = C.MRB_SYM____generate_raw                          // "__generate_raw"
 	Sym___gravity                               MrbSym = C.MRB_SYM____gravity                               // "__gravity"
+	Sym___group                                 MrbSym = C.MRB_SYM____group                                 // "__group"
 	Sym___gunzip                                MrbSym = C.MRB_SYM____gunzip                                // "__gunzip"
 	Sym___hmac                                  MrbSym = C.MRB_SYM____hmac                                  // "__hmac"
 	Sym___identical                             MrbSym = C.MRB_SYM____identical                             // "__identical"
@@ -1406,6 +1407,11 @@ const (
 	Sym___oruby_main__                          MrbSym = C.MRB_SYM____oruby_main__                          // "__oruby_main__"
 	Sym___oruby_main_binding                    MrbSym = C.MRB_SYM____oruby_main_binding                    // "__oruby_main_binding"
 	Sym___oruby_masgn_ary                       MrbSym = C.MRB_SYM____oruby_masgn_ary                       // "__oruby_masgn_ary"
+	Sym___oruby_md                              MrbSym = C.MRB_SYM____oruby_md                              // "__oruby_md"
+	Sym___oruby_md_slow_aref                    MrbSym = C.MRB_SYM____oruby_md_slow_aref                    // "__oruby_md_slow_aref"
+	Sym___oruby_md_slow_group                   MrbSym = C.MRB_SYM____oruby_md_slow_group                   // "__oruby_md_slow_group"
+	Sym___oruby_md_slow_post_match              MrbSym = C.MRB_SYM____oruby_md_slow_post_match              // "__oruby_md_slow_post_match"
+	Sym___oruby_md_slow_pre_match               MrbSym = C.MRB_SYM____oruby_md_slow_pre_match               // "__oruby_md_slow_pre_match"
 	Sym___oruby_mklass                          MrbSym = C.MRB_SYM____oruby_mklass                          // "__oruby_mklass"
 	Sym___oruby_new__                           MrbSym = C.MRB_SYM____oruby_new__                           // "__oruby_new__"
 	Sym___oruby_new_regexp                      MrbSym = C.MRB_SYM____oruby_new_regexp                      // "__oruby_new_regexp"
@@ -1449,6 +1455,11 @@ const (
 	Sym___oruby_rpos                            MrbSym = C.MRB_SYM____oruby_rpos                            // "__oruby_rpos"
 	Sym___oruby_ruby2_keywords                  MrbSym = C.MRB_SYM____oruby_ruby2_keywords                  // "__oruby_ruby2_keywords"
 	Sym___oruby_rubygems_require                MrbSym = C.MRB_SYM____oruby_rubygems_require                // "__oruby_rubygems_require"
+	Sym___oruby_rx                              MrbSym = C.MRB_SYM____oruby_rx                              // "__oruby_rx"
+	Sym___oruby_rx_slow_eqq                     MrbSym = C.MRB_SYM____oruby_rx_slow_eqq                     // "__oruby_rx_slow_eqq"
+	Sym___oruby_rx_slow_eqtilde                 MrbSym = C.MRB_SYM____oruby_rx_slow_eqtilde                 // "__oruby_rx_slow_eqtilde"
+	Sym___oruby_rx_slow_match                   MrbSym = C.MRB_SYM____oruby_rx_slow_match                   // "__oruby_rx_slow_match"
+	Sym___oruby_rx_slow_match_p                 MrbSym = C.MRB_SYM____oruby_rx_slow_match_p                 // "__oruby_rx_slow_match_p"
 	Sym___oruby_scan                            MrbSym = C.MRB_SYM____oruby_scan                            // "__oruby_scan"
 	Sym___oruby_sched                           MrbSym = C.MRB_SYM____oruby_sched                           // "__oruby_sched"
 	Sym___oruby_scheduler_flag                  MrbSym = C.MRB_SYM____oruby_scheduler_flag                  // "__oruby_scheduler_flag"

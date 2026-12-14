@@ -65,7 +65,10 @@ func buildCoreExtOrb(mrb *oruby.MrbState) error {
 	sort.Strings(names)
 
 	builder := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
-	manifest := make(map[string]string, len(names))
+	// one line per source: "name size sha256"; the runtime checks the size
+	// (its embed.FS listing has it without reading the file), gem/core_ext's
+	// tests the hash
+	var manifest bytes.Buffer
 
 	for _, name := range names {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -82,14 +85,10 @@ func buildCoreExtOrb(mrb *oruby.MrbState) error {
 		if err := builder.AddEntry(name, oruby.OrbKindMrb, 0, 0644, mrbBytes); err != nil {
 			return err
 		}
-		manifest[name] = fmt.Sprintf("%x", sha256.Sum256(data))
+		fmt.Fprintf(&manifest, "%s %d %x\n", name, len(data), sha256.Sum256(data))
 	}
 
-	manifestJSON, err := json.Marshal(manifest)
-	if err != nil {
-		return err
-	}
-	if err := builder.AddEntry("_manifest.json", oruby.OrbKindAsset, 0, 0644, manifestJSON); err != nil {
+	if err := builder.AddEntry("_manifest.txt", oruby.OrbKindAsset, 0, 0644, manifest.Bytes()); err != nil {
 		return err
 	}
 	if err := builder.WriteFile(filepath.Join("gem", "core_ext", "core_ext.orb")); err != nil {

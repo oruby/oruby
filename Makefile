@@ -124,6 +124,14 @@ pull :
 	git submodule init
 	git submodule update --remote
 	(cd mruby && git submodule update --init)
+	ruby scripts/mruby_patch_check.rb
+
+# every build-time patch tried on upstream mruby's master, without moving the
+# submodule: all the drifted spots at once, where the build stops at the first
+patch-check :
+	git -C mruby fetch -q origin
+	git -C mruby worktree add -f --detach ../tmp/mruby-next origin/master
+	ruby scripts/mruby_patch_check.rb tmp/mruby-next; s=$$?; git -C mruby worktree remove --force ../tmp/mruby-next; exit $$s
 
 check :
 	ruby scripts/check_api.rb

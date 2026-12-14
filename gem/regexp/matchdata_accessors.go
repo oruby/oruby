@@ -44,7 +44,7 @@ func matchNamesHash(mrb *rt.MrbState, m *MatchData, symbols bool) rt.Value {
 }
 
 func matchDataDeconstructKeys(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	keys := mrb.GetArgsFirst()
 	if keys.IsNil() {
 		return matchNamesHash(mrb, m, true)

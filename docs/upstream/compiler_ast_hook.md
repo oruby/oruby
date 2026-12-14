@@ -1,6 +1,6 @@
 # mruby-compiler: AST inspection hook in `mrc_load_string_cxt`
 
-Status: **not filed**. Recorded 2026-11-26. Re-checked 2026-12-08 against mruby
+Status: **filed** as https://github.com/mruby/mruby/issues/8042 (2026-12-14), after the repro was verified again against mruby master b54d5747a, unmodified, default build config.
 master a51fac84c: still no hook; `mrc_parse_string_cxt` and `mrc_load_exec`
 are still static in `compile.c`.
 

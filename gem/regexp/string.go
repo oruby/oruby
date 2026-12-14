@@ -464,7 +464,7 @@ func sliceWith(mrb *rt.MrbState, self rt.Value, old string) rt.MrbValue {
 	if matchData.Value().Type() != rt.MrbTTCData {
 		return matchData
 	}
-	m := mrb.Data(matchData.Value()).(*MatchData)
+	m := matchDataOf(mrb, matchData.Value())
 	m.enc = encName(mrb, strEnc(mrb, self))
 	if !hasCap {
 		return mdGroup(mrb, m, 0)
@@ -958,7 +958,7 @@ func stringMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	md := doMatch(mrb, re, s, pos, enc)
 	if !md.Value().IsNil() && md.Value().Type() == rt.MrbTTCData {
 		_ = mrb.IVSet(md.Value(), mrb.Intern("@regexp"), reValue)
-		if m, ok := mrb.Data(md.Value()).(*MatchData); ok {
+		if m := matchDataOf(mrb, md.Value()); m != nil {
 			m.enc = encName(mrb, strEnc(mrb, self))
 		}
 		if !block.IsNil() {
@@ -1171,7 +1171,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 		}
 		if m != nil && m[0] == p {
 			md := newMatchValue(mrb, re, s, m)
-			mrb.Data(md).(*MatchData).enc = enc
+			matchDataOf(mrb, md).enc = enc
 			setLastMatch(mrb, md)
 			if bytes {
 				return rt.MrbFixnumValue(p)
@@ -1224,10 +1224,10 @@ func stringByteindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.NilValue()
 	}
 	md := newMatchValue(mrb, re, s, result)
-	mrb.Data(md).(*MatchData).enc = enc
+	matchDataOf(mrb, md).enc = enc
 	setLastMatch(mrb, md)
 	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
 		return md
 	}
-	return rt.MrbFixnumValue(mrb.Data(md.Value()).(*MatchData).byteBegin(0))
+	return rt.MrbFixnumValue(matchDataOf(mrb, md.Value()).byteBegin(0))
 }

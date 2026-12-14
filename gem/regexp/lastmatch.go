@@ -17,7 +17,7 @@ type pendingMatch struct {
 func (p *pendingMatch) build(mrb *rt.MrbState) rt.Value {
 	md := newMatchValue(mrb, p.re, p.s, p.result)
 	if p.enc != "" {
-		mrb.Data(md).(*MatchData).enc = p.enc
+		matchDataOf(mrb, md).enc = p.enc
 	}
 	if p.hasRegexp {
 		_ = mrb.IVSet(md, mrb.Intern("@regexp"), p.regexp)

@@ -993,6 +993,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__generate");
   (void)mrb_intern_lit(mrb, "__generate_raw");
   (void)mrb_intern_lit(mrb, "__gravity");
+  (void)mrb_intern_lit(mrb, "__group");
   (void)mrb_intern_lit(mrb, "__gunzip");
   (void)mrb_intern_lit(mrb, "__hmac");
   (void)mrb_intern_lit(mrb, "__identical");
@@ -1141,6 +1142,11 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_main__");
   (void)mrb_intern_lit(mrb, "__oruby_main_binding");
   (void)mrb_intern_lit(mrb, "__oruby_masgn_ary");
+  (void)mrb_intern_lit(mrb, "__oruby_md");
+  (void)mrb_intern_lit(mrb, "__oruby_md_slow_aref");
+  (void)mrb_intern_lit(mrb, "__oruby_md_slow_group");
+  (void)mrb_intern_lit(mrb, "__oruby_md_slow_post_match");
+  (void)mrb_intern_lit(mrb, "__oruby_md_slow_pre_match");
   (void)mrb_intern_lit(mrb, "__oruby_mklass");
   (void)mrb_intern_lit(mrb, "__oruby_native_extension?");
   (void)mrb_intern_lit(mrb, "__oruby_native_gem?");
@@ -1191,6 +1197,11 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_rpos");
   (void)mrb_intern_lit(mrb, "__oruby_ruby2_keywords");
   (void)mrb_intern_lit(mrb, "__oruby_rubygems_require");
+  (void)mrb_intern_lit(mrb, "__oruby_rx");
+  (void)mrb_intern_lit(mrb, "__oruby_rx_slow_eqq");
+  (void)mrb_intern_lit(mrb, "__oruby_rx_slow_eqtilde");
+  (void)mrb_intern_lit(mrb, "__oruby_rx_slow_match");
+  (void)mrb_intern_lit(mrb, "__oruby_rx_slow_match_p");
   (void)mrb_intern_lit(mrb, "__oruby_scan");
   (void)mrb_intern_lit(mrb, "__oruby_sched");
   (void)mrb_intern_lit(mrb, "__oruby_scheduler_flag");

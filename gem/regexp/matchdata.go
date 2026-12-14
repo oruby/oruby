@@ -15,6 +15,15 @@ type MatchData struct {
 	result []int
 }
 
+// matchDataOf is the Go MatchData of v, nil for anything else. A MatchData
+// the C front ends made gets it here, the first time (materializeMatch).
+func matchDataOf(mrb *rt.MrbState, v rt.Value) *MatchData {
+	if m, ok := mrb.Data(v).(*MatchData); ok {
+		return m
+	}
+	return materializeMatch(mrb, v)
+}
+
 // Enc returns the source string's encoding name
 func (m *MatchData) Enc() string {
 	return m.enc
@@ -299,20 +308,20 @@ func mdToA(mrb *rt.MrbState, m *MatchData, from int) rt.Value {
 }
 
 func matchDataToA(mrb *rt.MrbState, self rt.Value) rt.Value {
-	return mdToA(mrb, mrb.Data(self).(*MatchData), 0)
+	return mdToA(mrb, matchDataOf(mrb, self), 0)
 }
 
 func matchDataCaptures(mrb *rt.MrbState, self rt.Value) rt.Value {
-	return mdToA(mrb, mrb.Data(self).(*MatchData), 1)
+	return mdToA(mrb, matchDataOf(mrb, self), 1)
 }
 
 func matchDataPreMatch(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	return mdStr(mrb, m, m.PreMatch())
 }
 
 func matchDataPostMatch(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	return mdStr(mrb, m, m.PostMatch())
 }
 
@@ -322,7 +331,7 @@ func matchDataString(mrb *rt.MrbState, self rt.Value) rt.Value {
 	if v := mrb.IVGet(self, sym); !v.IsNil() {
 		return v
 	}
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	v := mdStr(mrb, m, m.s)
 	mrb.Call(v, "freeze")
 	_ = mrb.IVSet(self, sym, v)
@@ -330,16 +339,16 @@ func matchDataString(mrb *rt.MrbState, self rt.Value) rt.Value {
 }
 
 func matchDataSize(mrb *rt.MrbState, self rt.Value) rt.Value {
-	return rt.Int(mrb.Data(self).(*MatchData).Size()).Value()
+	return rt.Int(matchDataOf(mrb, self).Size()).Value()
 }
 
 func matchDataToS(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	return mdStr(mrb, m, m.ToS())
 }
 
 func matchDataNames(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	names := m.Names()
 	if rt.Pure {
 		return captureNames(mrb, m.names)
@@ -352,7 +361,7 @@ func matchDataNames(mrb *rt.MrbState, self rt.Value) rt.Value {
 }
 
 func matchDataNamedCaptures(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	if rt.Pure {
 		kwargs := mrb.KeywordArgs()
 		if !kwargs.IsNil() {
@@ -381,14 +390,15 @@ func matchDataNamedCaptures(mrb *rt.MrbState, self rt.Value) rt.Value {
 }
 
 func matchDataInspect(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	return mrb.StrNew(m.Inspect()).Value()
 }
 
 func matchDataEqual(mrb *rt.MrbState, self rt.Value) rt.Value {
 	other := mrb.GetArgsFirst()
-	m := mrb.Data(self).(*MatchData)
-	m2, ok := mrb.Data(other).(*MatchData)
+	m := matchDataOf(mrb, self)
+	m2 := matchDataOf(mrb, other)
+	ok := m2 != nil
 	if !ok {
 		return rt.False
 	}
