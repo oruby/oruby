@@ -366,8 +366,12 @@ func (mrb *MrbState) initHash() {
 			return mrb.RaiseError(err)
 		}
 		h := self.hash()
+		h.kind = hashEmpty
 		h.clear()
 		oh := other.hash()
+		if oh.kind == hashIdent {
+			h.kind = hashIdent
+		}
 		h.ifnone = oh.ifnone
 		h.defProc = oh.defProc
 		mrb.wb(&h.RBasic, h.ifnone)
@@ -389,11 +393,15 @@ func (mrb *MrbState) initHash() {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		_ = mrb.SetIV(self, "@__cbi", TrueValue())
+		h := self.hash()
+		if h.kind != hashIdent {
+			h.kind = hashIdent
+			h.reindex(mrb)
+		}
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "compare_by_identity?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(mrb.GetIV(self, "@__cbi").Truthy())
+		return BoolValue(self.hash().kind == hashIdent)
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "keys", func(mrb *MrbState, self Value) Value {
 		var out []Value

@@ -816,10 +816,8 @@ func (mrb *MrbState) initEnumFast() {
 				return nilValue, false
 			}
 			out := mrb.HashNew()
-			if mrb.GetIV(self, "@__cbi").Truthy() {
-				if _, err := mrb.Funcall(out, "compare_by_identity"); err != nil {
-					return mrb.raised(err)
-				}
+			if self.hash().kind == hashIdent {
+				out.hash().kind = hashIdent
 			}
 			oh := out.hash()
 			var err error

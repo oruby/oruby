@@ -203,18 +203,57 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 	if len(mrb.orbs) == 0 {
 		return false, nil, false
 	}
-	name = strings.ReplaceAll(name, "\\", "/")
-	withExt := func(p string) []string {
-		if strings.HasSuffix(p, ".rb") || strings.HasSuffix(p, ".mrb") {
-			return []string{p}
+	if strings.IndexByte(name, '\\') >= 0 {
+		name = strings.ReplaceAll(name, "\\", "/")
+	}
+	hasExt := strings.HasSuffix(name, ".rb") || strings.HasSuffix(name, ".mrb")
+	loadEntry := func(orb *OrbFile, e *OrbEntry) (bool, error, bool) {
+		root := orb.MountRoot
+		if root == "" {
+			root = "/@orb/0"
 		}
-		return []string{p, p + ".rb", p + ".mrb"}
+		vp := root + "/" + e.Path
+		if _, loaded := mrb.features[vp]; loaded {
+			return false, nil, true
+		}
+		mrb.features[vp] = nil
+		mrb.features[name] = nil
+		if fn := orb.aot[e.Path]; fn != nil {
+			if _, err := fn(mrb); err != nil {
+				delete(mrb.features, vp)
+				delete(mrb.features, name)
+				return false, err, true
+			}
+			return true, nil, true
+		}
+		var err error
+		if e.Kind == orbKindRuby {
+			_, err = mrb.EvalString(string(orb.EntryData(e)), vp, 1, mrb.topSelf, mrb.objectClass)
+		} else {
+			_, err = mrb.loadOrbIrep(orb.EntryData(e))
+		}
+		if err != nil {
+			delete(mrb.features, vp)
+			delete(mrb.features, name)
+			return false, err, true
+		}
+		return true, nil, true
 	}
-	type cand struct {
-		orb *OrbFile
-		rel string
+	tryOrb := func(orb *OrbFile, raw string) (bool, error, bool) {
+		rel := NormalizeOrbPath(raw)
+		if e, ok := orb.Lookup(rel); ok && (e.Kind == orbKindMrb || e.Kind == orbKindRuby) {
+			return loadEntry(orb, e)
+		}
+		if !hasExt {
+			if e, ok := orb.Lookup(rel + ".rb"); ok && (e.Kind == orbKindMrb || e.Kind == orbKindRuby) {
+				return loadEntry(orb, e)
+			}
+			if e, ok := orb.Lookup(rel + ".mrb"); ok && (e.Kind == orbKindMrb || e.Kind == orbKindRuby) {
+				return loadEntry(orb, e)
+			}
+		}
+		return false, nil, false
 	}
-	var cands []cand
 	// a feature name is searched in the bundle's load path directories
 	// ($LOAD_PATH order: the bundle's lib first, then the gems' lib dirs)
 	if !strings.HasPrefix(name, "/") && !strings.HasPrefix(name, "./") && !strings.HasPrefix(name, "../") {
@@ -226,8 +265,8 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 				dir := string(entry.str().b)
 				for _, orb := range mrb.orbs {
 					if root := orb.MountRoot; root != "" && (dir == root || strings.HasPrefix(dir, root+"/")) {
-						for _, c := range withExt(NormalizeOrbPath(strings.TrimPrefix(dir, root) + "/" + name)) {
-							cands = append(cands, cand{orb, c})
+						if ok, err, handled := tryOrb(orb, strings.TrimPrefix(dir, root)+"/"+name); handled {
+							return ok, err, true
 						}
 					}
 				}
@@ -244,47 +283,8 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 		if root := orb.MountRoot; root != "" && strings.HasPrefix(name, root+"/") {
 			rel = strings.TrimPrefix(name, root+"/")
 		}
-		for _, c := range withExt(NormalizeOrbPath(rel)) {
-			cands = append(cands, cand{orb, c})
-		}
-	}
-	for _, cd := range cands {
-		orb := cd.orb
-		{
-			e, ok := orb.Lookup(cd.rel)
-			if !ok || (e.Kind != orbKindMrb && e.Kind != orbKindRuby) {
-				continue
-			}
-			root := orb.MountRoot
-			if root == "" {
-				root = "/@orb/0"
-			}
-			vp := root + "/" + e.Path
-			if _, loaded := mrb.features[vp]; loaded {
-				return false, nil, true
-			}
-			mrb.features[vp] = nil
-			mrb.features[name] = nil
-			if fn := orb.aot[e.Path]; fn != nil {
-				if _, err := fn(mrb); err != nil {
-					delete(mrb.features, vp)
-					delete(mrb.features, name)
-					return false, err, true
-				}
-				return true, nil, true
-			}
-			var err error
-			if e.Kind == orbKindRuby {
-				_, err = mrb.EvalString(string(orb.EntryData(e)), vp, 1, mrb.topSelf, mrb.objectClass)
-			} else {
-				_, err = mrb.loadOrbIrep(orb.EntryData(e))
-			}
-			if err != nil {
-				delete(mrb.features, vp)
-				delete(mrb.features, name)
-				return false, err, true
-			}
-			return true, nil, true
+		if ok, err, handled := tryOrb(orb, rel); handled {
+			return ok, err, true
 		}
 	}
 	return false, nil, false

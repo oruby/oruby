@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"strconv"
@@ -968,6 +969,16 @@ func connTargetEncoding(mrb *rt.MrbState, connVal rt.Value) rt.Value {
 	return connInternalEncoding(mrb, connVal)
 }
 
+func isUTF8Encoding(mrb *rt.MrbState, enc rt.Value) bool {
+	if enc.IsNil() {
+		return false
+	}
+	if name, err := rt.Funcall(mrb, enc, "name"); err == nil {
+		return name.String() == "UTF-8"
+	}
+	return false
+}
+
 func applyResultEncoding(mrb *rt.MrbState, strVal, intEnc rt.Value) rt.Value {
 	if !intEnc.IsNil() {
 		_, _ = rt.Funcall(mrb, strVal, "force_encoding", intEnc)
@@ -1346,7 +1357,17 @@ func extractParams(mrb *rt.MrbState, self, paramsVal, typeMap rt.Value) ([][]byt
 	fmts := make([]int16, n)
 	hasOID := false
 	useTypeMap := !typeMap.IsNil() && mrb.RespondTo(typeMap, mrb.Intern("__encode_param"))
-	if useTypeMap && mrb.RespondTo(typeMap, mrb.Intern("fit_to_query")) {
+	var fastClassCoders rt.Value
+	if useTypeMap {
+		tmClsName := mrb.ClassOf(typeMap).Name()
+		if (tmClsName == "PG::TypeMapByClass" || tmClsName == "PG::BasicTypeMapForQueries") &&
+			mrb.IVGet(typeMap, mrb.Intern("@default_type_map")).IsNil() {
+			if ch := mrb.IVGet(typeMap, mrb.Intern("@coders")); ch.IsHash() {
+				fastClassCoders = ch
+			}
+		}
+	}
+	if useTypeMap && fastClassCoders.IsNil() && mrb.RespondTo(typeMap, mrb.Intern("fit_to_query")) {
 		fitted, ferr := rt.Funcall(mrb, typeMap, "fit_to_query", paramsVal)
 		if ferr != nil {
 			return nil, nil, nil, ferr
@@ -1367,6 +1388,59 @@ func extractParams(mrb *rt.MrbState, self, paramsVal, typeMap rt.Value) ([][]byt
 			vals[i] = nil
 			fmts[i] = 0
 			continue
+		}
+		if !fastClassCoders.IsNil() && (item.IsString() || item.IsInt() || item.IsFloat() || item.Type() == rt.MrbTTTrue || item.Type() == rt.MrbTTFalse) {
+			coder := mrb.HashGet(fastClassCoders, mrb.ClassOf(item).Value())
+			if !coder.IsNil() {
+				fmtVal := mrb.IVGet(coder, mrb.Intern("@format"))
+				if fmtVal.IsNil() || (fmtVal.IsInt() && fmtVal.Int64() == 0) {
+					var encoded []byte
+					ok := false
+					switch mrb.ClassOf(coder).Name() {
+					case "PG::TextEncoder::String":
+						if item.IsString() {
+							b := item.Bytes()
+							encoded = append([]byte{}, b...)
+							ok = true
+						}
+					case "PG::TextEncoder::Integer":
+						if item.IsInt() {
+							encoded = strconv.AppendInt(nil, item.Int64(), 10)
+							ok = true
+						}
+					case "PG::TextEncoder::Boolean":
+						if item.Type() == rt.MrbTTTrue {
+							encoded = []byte{'t'}
+							ok = true
+						} else if item.Type() == rt.MrbTTFalse {
+							encoded = []byte{'f'}
+							ok = true
+						}
+					case "PG::TextEncoder::Float":
+						if item.IsFloat() {
+							f := item.Float64()
+							if !math.IsNaN(f) && !math.IsInf(f, 0) {
+								encoded = strconv.AppendFloat(nil, f, 'g', -1, 64)
+								ok = true
+							}
+						}
+					}
+					if ok {
+						if int64(len(encoded))+totalBytes > maxTotalParamBytes {
+							return nil, nil, nil, errParamTooLarge
+						}
+						vals[i] = encoded
+						totalBytes += int64(len(encoded))
+						oidVal := mrb.IVGet(coder, mrb.Intern("@oid"))
+						if !oidVal.IsNil() && oidVal.IsInt() && oidVal.Int64() != 0 {
+							oids[i] = uint32(oidVal.Int64())
+							hasOID = true
+						}
+						fmts[i] = 0
+						continue
+					}
+				}
+			}
 		}
 		if useTypeMap {
 			enc, err := rt.Funcall(mrb, typeMap, "__encode_param", item, rt.Integer(i), paramEnc)
@@ -1513,11 +1587,20 @@ func wrapPGResult(mrb *rt.MrbState, connVal rt.Value, c *pgConn, r *pgconn.Resul
 		typeMap:      c.typeMapResults,
 		fieldNameSym: c.fieldNameSym,
 		intEnc:       intEnc,
+		intEncUTF8:   isUTF8Encoding(mrb, intEnc),
 		connVal:      connVal,
 	}
 	val := mrb.DataWrapInterface(resCls, res).Value()
 	if !res.typeMap.IsNil() {
-		if mrb.RespondTo(res.typeMap, mrb.Intern("fit_to_result")) {
+		skipFit := false
+		tmClsName := mrb.ClassOf(res.typeMap).Name()
+		if tmClsName == "PG::TypeMapByOid" || tmClsName == "PG::BasicTypeMapForResults" {
+			maxRows := mrb.IVGet(res.typeMap, mrb.Intern("@max_rows_for_online_lookup"))
+			if maxRows.IsInt() && int64(len(r.Rows)) <= maxRows.Int64() {
+				skipFit = true
+			}
+		}
+		if !skipFit && mrb.RespondTo(res.typeMap, mrb.Intern("fit_to_result")) {
 			if fitted, ferr := rt.Funcall(mrb, res.typeMap, "fit_to_result", val); ferr == nil && !fitted.IsNil() {
 				res.typeMap = fitted
 			}
@@ -4124,22 +4207,34 @@ func yieldAndClearResult(mrb *rt.MrbState, resVal rt.Value, blk rt.Value) rt.Mrb
 // PG::Result
 // ---------------------------------------------------------------------------
 
+const (
+	pgDecFallback uint8 = iota
+	pgDecRaw
+	pgDecInt
+	pgDecBool
+	pgDecFloat
+	pgDecBytea
+)
+
 type pgResult struct {
-	status       int
-	fields       []pgconn.FieldDescription
-	rows         [][][]byte
-	cmdTag       pgconn.CommandTag
-	pgErr        *pgconn.PgError
-	errMsg       string
-	cleared      bool
-	autoclear    bool
-	typeMap      rt.Value
-	fieldNameSym bool
-	fieldsCalled bool
-	paramOIDs    []uint32
-	intEnc       rt.Value
-	singleRow    bool
-	connVal      rt.Value
+	status           int
+	fields           []pgconn.FieldDescription
+	rows             [][][]byte
+	cmdTag           pgconn.CommandTag
+	pgErr            *pgconn.PgError
+	errMsg           string
+	cleared          bool
+	autoclear        bool
+	typeMap          rt.Value
+	fieldNameSym     bool
+	fieldsCalled     bool
+	paramOIDs        []uint32
+	intEnc           rt.Value
+	intEncUTF8       bool
+	colDecoders      []uint8
+	colDecodersReady bool
+	singleRow        bool
+	connVal          rt.Value
 }
 
 func (r *pgResult) Memsize() int {
@@ -4192,7 +4287,100 @@ func (r *pgResult) rawCell(mrb *rt.MrbState, row, col int) rt.Value {
 		return mrb.Call(mrb.BytesValue(cell), "b").Value()
 	}
 	raw := mrb.BytesValue(cell).Value()
+	if r.intEncUTF8 {
+		return raw
+	}
 	return applyResultEncoding(mrb, raw, r.intEnc)
+}
+
+func classifyPGTextDecoder(mrb *rt.MrbState, c rt.Value) uint8 {
+	if c.IsNil() {
+		return pgDecRaw
+	}
+	switch mrb.ClassOf(c).Name() {
+	case "PG::TextDecoder::String":
+		return pgDecRaw
+	case "PG::TextDecoder::Integer":
+		return pgDecInt
+	case "PG::TextDecoder::Boolean":
+		return pgDecBool
+	case "PG::TextDecoder::Float":
+		return pgDecFloat
+	case "PG::TextDecoder::Bytea":
+		return pgDecBytea
+	}
+	return pgDecFallback
+}
+
+func (r *pgResult) ensureColDecoders(mrb *rt.MrbState) {
+	r.colDecodersReady = true
+	if r.typeMap.IsNil() || len(r.fields) == 0 {
+		return
+	}
+	tmCls := mrb.ClassOf(r.typeMap).Name()
+	isOid := tmCls == "PG::TypeMapByOid" || tmCls == "PG::BasicTypeMapForResults"
+	isCol := tmCls == "PG::TypeMapByColumn"
+	if !isOid && !isCol {
+		return
+	}
+	defTM := mrb.IVGet(r.typeMap, mrb.Intern("@default_type_map"))
+	if !defTM.IsNil() && mrb.ClassOf(defTM).Name() != "PG::TypeMapAllStrings" {
+		return
+	}
+	coders := mrb.IVGet(r.typeMap, mrb.Intern("@coders"))
+	if !coders.IsArray() {
+		return
+	}
+	decs := make([]uint8, len(r.fields))
+	if isOid {
+		if rt.RArrayLen(coders) < 1 {
+			return
+		}
+		textHash := mrb.AryRef(coders, 0)
+		if !textHash.IsHash() {
+			return
+		}
+		for col, f := range r.fields {
+			if f.Format != 0 {
+				continue
+			}
+			c := mrb.HashGet(textHash, rt.Int64(int64(f.DataTypeOID)))
+			decs[col] = classifyPGTextDecoder(mrb, c)
+		}
+	} else {
+		if rt.RArrayLen(coders) < len(r.fields) {
+			return
+		}
+		for col, f := range r.fields {
+			if f.Format != 0 {
+				continue
+			}
+			c := mrb.AryRef(coders, col)
+			decs[col] = classifyPGTextDecoder(mrb, c)
+		}
+	}
+	r.colDecoders = decs
+}
+
+func parsePGInt(cell []byte) (int64, bool) {
+	s := strings.TrimSpace(string(cell))
+	if s == "" {
+		return 0, false
+	}
+	i := 0
+	if s[0] == '+' || s[0] == '-' {
+		i = 1
+		if len(s) == 1 {
+			return 0, false
+		}
+	}
+	for ; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	return n, err == nil
 }
 
 func (r *pgResult) decodeCell(mrb *rt.MrbState, self rt.Value, row, col int) (rt.Value, error) {
@@ -4200,8 +4388,51 @@ func (r *pgResult) decodeCell(mrb *rt.MrbState, self rt.Value, row, col int) (rt
 	if cell == nil {
 		return mrb.NilValue(), nil
 	}
-	raw := r.rawCell(mrb, row, col)
 	if !r.typeMap.IsNil() {
+		if !r.colDecodersReady {
+			r.ensureColDecoders(mrb)
+		}
+		if col < len(r.colDecoders) {
+			switch r.colDecoders[col] {
+			case pgDecRaw:
+				return r.rawCell(mrb, row, col), nil
+			case pgDecInt:
+				if n, ok := parsePGInt(cell); ok {
+					return rt.Int64(n), nil
+				}
+			case pgDecBool:
+				switch string(cell) {
+				case "t", "true", "TRUE", "1":
+					return mrb.TrueValue(), nil
+				case "f", "false", "FALSE", "0":
+					return mrb.FalseValue(), nil
+				default:
+					return r.rawCell(mrb, row, col), nil
+				}
+			case pgDecFloat:
+				s := string(cell)
+				switch s {
+				case "NaN", "nan":
+					return mrb.Value(math.NaN()), nil
+				case "Infinity", "infinity":
+					return mrb.Value(math.Inf(1)), nil
+				case "-Infinity", "-infinity":
+					return mrb.Value(math.Inf(-1)), nil
+				default:
+					if f, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+						return mrb.Value(f), nil
+					}
+					return r.rawCell(mrb, row, col), nil
+				}
+			case pgDecBytea:
+				if len(cell) >= 2 && cell[0] == '\\' && cell[1] == 'x' {
+					if out, err := hex.DecodeString(string(cell[2:])); err == nil {
+						return mrb.Call(mrb.BytesValue(out), "b").Value(), nil
+					}
+				}
+			}
+		}
+		raw := r.rawCell(mrb, row, col)
 		oid := int(r.fields[col].DataTypeOID)
 		fmtCode := int(r.fields[col].Format)
 		decoded, err := rt.Funcall(mrb, r.typeMap, "__decode_cell", self, rt.Integer(row), rt.Integer(col), raw, rt.Integer(oid), rt.Integer(fmtCode))
@@ -4210,7 +4441,7 @@ func (r *pgResult) decodeCell(mrb *rt.MrbState, self rt.Value, row, col int) (rt
 		}
 		return decoded, nil
 	}
-	return raw, nil
+	return r.rawCell(mrb, row, col), nil
 }
 
 func defineResult(mrb *rt.MrbState, mod, consts rt.RClass) {
@@ -4666,6 +4897,8 @@ func defineResult(mrb *rt.MrbState, mod, consts rt.RClass) {
 			v = fitted
 		}
 		r.typeMap = v
+		r.colDecodersReady = false
+		r.colDecoders = nil
 		mrb.IVSet(self, mrb.Intern("@__type_map"), v)
 		return self
 	}

@@ -67,6 +67,7 @@ const (
 	hashInts
 	hashStrs
 	hashMixed
+	hashIdent
 )
 
 // hashScanMax is the most entries a Hash finds keys in by scanning: below it
@@ -300,6 +301,8 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 			return -1
 		}
 		return h.findStr(k)
+	case hashIdent:
+		return h.findNum(k)
 	}
 	hk, exact := mrb.keyOf(k)
 	return h.findMixed(mrb, k, hk, exact)
@@ -381,13 +384,9 @@ func (mrb *MrbState) hashEql(a, b Value) (bool, error) {
 	if left.nlive == 0 {
 		return true, nil
 	}
-	byIdentity := false
-	if left.iv != nil || right.iv != nil {
-		mode := mrb.Intern("@__cbi")
-		byIdentity = mrb.IVGet(a, mode).Truthy()
-		if byIdentity != mrb.IVGet(b, mode).Truthy() {
-			return false, nil
-		}
+	byIdentity := left.kind == hashIdent
+	if byIdentity != (right.kind == hashIdent) {
+		return false, nil
 	}
 
 	// Recursive pairs are equal until another entry proves otherwise. Keep
@@ -410,18 +409,7 @@ func (mrb *MrbState) hashEql(a, b Value) (bool, error) {
 		if e.k.IsUndef() {
 			continue
 		}
-		var v Value
-		var ok bool
-		if byIdentity {
-			for _, entry := range right.ents {
-				if e.k.Identical(entry.k) {
-					v, ok = entry.v, true
-					break
-				}
-			}
-		} else {
-			v, ok = right.get(mrb, e.k)
-		}
+		v, ok := right.get(mrb, e.k)
 		if !ok {
 			return false, nil
 		}
@@ -446,6 +434,18 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 	mrb.wb(&h.RBasic, k)
 	mrb.wb(&h.RBasic, v)
 	switch {
+	case h.kind == hashIdent:
+		if i := h.findNum(k); i >= 0 {
+			h.ents[i].v = v
+			return
+		}
+		i := h.push(k, v)
+		if h.ix != nil {
+			h.ix.numIdx[uint64(k)] = int32(i)
+		} else if len(h.ents) > hashScanMax {
+			h.reindex(mrb)
+		}
+		return
 	case k.IsSym() && (h.kind == hashSyms || h.kind == hashEmpty),
 		k.IsInt() && (h.kind == hashInts || h.kind == hashEmpty):
 		if i := h.findNum(k); i >= 0 {
@@ -541,7 +541,7 @@ func (h *RHash) reindex(mrb *MrbState) {
 	}
 	n := max(2*int(h.nlive), 16)
 	switch h.kind {
-	case hashSyms, hashInts:
+	case hashSyms, hashInts, hashIdent:
 		if len(h.ents) <= hashScanMax {
 			return
 		}
@@ -615,7 +615,9 @@ func (h *RHash) delete(mrb *MrbState, k Value) (Value, bool) {
 func (h *RHash) clear() {
 	h.ents = nil
 	h.nlive, h.dead = 0, 0
-	h.kind = hashEmpty
+	if h.kind != hashIdent {
+		h.kind = hashEmpty
+	}
 	h.ix = nil
 }
 

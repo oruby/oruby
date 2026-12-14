@@ -420,31 +420,12 @@ func (mrb *MrbState) initKernel() {
 			}
 		}
 		if mrb.EvalCompiler() != nil {
-			var candidates []string
-			if relDir != "" {
-				candidates = append(candidates, filepath.Join(relDir, req))
-				if !strings.HasSuffix(req, ".rb") {
-					candidates = append(candidates, filepath.Join(relDir, req+".rb"))
-				}
-			} else if filepath.IsAbs(req) {
-				candidates = append(candidates, req)
-				if !strings.HasSuffix(req, ".rb") {
-					candidates = append(candidates, req+".rb")
-				}
-			} else if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
-				for _, entry := range lp.ary().a {
-					dir := entry.String()
-					candidates = append(candidates, filepath.Join(dir, req))
-					if !strings.HasSuffix(req, ".rb") {
-						candidates = append(candidates, filepath.Join(dir, req+".rb"))
-					}
-				}
-			}
-			for _, p := range candidates {
+			hasRb := strings.HasSuffix(req, ".rb")
+			tryFile := func(p string) (bool, error, bool) {
 				if st, err := os.Stat(p); err == nil && !st.IsDir() {
 					abs, _ := filepath.Abs(p)
 					if _, ok := mrb.features[abs]; ok {
-						return false, nil
+						return false, nil, true
 					}
 					mrb.features[abs] = struct{}{}
 					if relDir == "" {
@@ -452,15 +433,51 @@ func (mrb *MrbState) initKernel() {
 					}
 					src, err := os.ReadFile(abs)
 					if err != nil {
-						return false, err
+						return false, err, true
 					}
 					if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == MrbTTArray {
 						mrb.AryPush(lf, mrb.StrNew(abs))
 					}
 					if _, err := mrb.EvalString(string(src), abs, 1, mrb.topSelf, mrb.objectClass); err != nil {
-						return false, err
+						return false, err, true
 					}
-					return true, nil
+					return true, nil, true
+				}
+				return false, nil, false
+			}
+			tryDisk := func(p string) (bool, error, bool) {
+				if ok, err, hit := tryFile(p); hit {
+					return ok, err, true
+				}
+				if !hasRb {
+					return tryFile(p + ".rb")
+				}
+				return false, nil, false
+			}
+			if relDir != "" {
+				if !IsOrbVirtualPath(relDir) {
+					if ok, err, hit := tryDisk(filepath.Join(relDir, req)); hit {
+						return ok, err
+					}
+				}
+			} else if filepath.IsAbs(req) {
+				if !IsOrbVirtualPath(req) {
+					if ok, err, hit := tryDisk(req); hit {
+						return ok, err
+					}
+				}
+			} else if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
+				for _, entry := range lp.ary().a {
+					if entry.Type() != MrbTTString {
+						continue
+					}
+					dir := string(entry.str().b)
+					if IsOrbVirtualPath(dir) {
+						continue
+					}
+					if ok, err, hit := tryDisk(filepath.Join(dir, req)); hit {
+						return ok, err
+					}
 				}
 			}
 		}

@@ -182,6 +182,8 @@ func (mrb *MrbState) eql(a, b Value) bool {
 		return false
 	}
 	switch a.Type() {
+	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger:
+		return false // a.Identical(b) was already false above
 	case MrbTTString:
 		return string(a.str().b) == string(b.str().b)
 	case MrbTTArray:
