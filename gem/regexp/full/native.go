@@ -156,6 +156,24 @@ func replaceSearchStart(source, anchor string) string {
 func (e *nativeEngine) NumSubexp() int        { return len(e.names) - 1 }
 func (e *nativeEngine) SubexpNames() []string { return e.names }
 
+// AttemptStart is where the leftmost match at or after pos began, before
+// a \K moved group 0 on (what =~ answers), and false for a pattern with no
+// \K or no match: the engine keeps it in the \K's own pair.
+func (e *nativeEngine) AttemptStart(s string, pos int) (int, bool) {
+	k := int(e.pattern.keep_slot)
+	if k == 0 {
+		return 0, false
+	}
+	var captures [C.RE_MAX_CAPTURES*2 + 2]C.int
+	count := C.orb_regexp_match(C.orb_regexp_native, e.pattern, (*C.char)(unsafe.Pointer(unsafe.StringData(s))),
+		C.size_t(len(s)), C.mrb_int(pos), &captures[0], C.int(k+2), C.mrb_bool(e.binary), 0)
+	runtime.KeepAlive(e)
+	if count <= 0 {
+		return 0, false
+	}
+	return int(captures[k]), true
+}
+
 func (e *nativeEngine) FindAt(s string, pos int) ([]int, error) {
 	return e.FindAtDeadline(s, pos, time.Time{})
 }

@@ -325,10 +325,12 @@ static bt_data *bt_walk(mrb_state *mrb, ptrdiff_t top, mrb_int *rawp, mrb_value 
       if (afs && afs->dispatch_proc && ci->proc == afs->dispatch_proc) continue;
       /* MRI's C const_missing leaves no frame (go-mrb.c wraps mruby's) */
       if (ci->mid == MRB_SYM(const_missing)) continue;
-      /* an oruby helper (__oruby_*) that core_ext's Ruby calls is part of
-         the method that calls it: Fiber.yield's __oruby_yield */
-      if (i > 0 && pos[i-1].valid && pos[i-1].internal &&
-          strncmp(mrb_sym_name(mrb, ci->mid), "__oruby_", 8) == 0) continue;
+      /* an oruby helper (__oruby_*) that core_ext's Ruby or a C method
+         calls is part of the method that calls it: Fiber.yield's
+         __oruby_yield, String#gsub's Regexp.__oruby_join_pieces */
+      if (i > 0 && strncmp(mrb_sym_name(mrb, ci->mid), "__oruby_", 8) == 0 &&
+          ((pos[i-1].valid && pos[i-1].internal) ||
+           (cibase[i-1].mid && (!cibase[i-1].proc || MRB_PROC_CFUNC_P(cibase[i-1].proc))))) continue;
       f.kind = BT_METHOD;
       f.mid = ci->mid;
       f.owner = bt_owner(mrb_vm_ci_target_class(ci));

@@ -106,33 +106,7 @@ func init() {
 		// zero? is empty? itself (MRI's alias)
 		mrb.DefineAlias(rt.SingletonClass(mrb, fileClass.Value()), "zero?", "empty?")
 
-		evalFileHelper(mrb, "file_open", `
-class File
-  def self.open(*args, **kw, &block)
-    f = new(*args, **kw)
-    if block
-      begin
-        yield f
-      ensure
-        begin
-          f.close
-        rescue IOError => e
-          raise unless e.message.include?("closed stream")
-        end
-      end
-    else
-      f
-    end
-  end
-end
-
-module Kernel
-  def open(*args, **kw, &block)
-    File.open(*args, **kw, &block)
-  end
-  module_function :open
-end
-`)
+		evalFileHelper(mrb, "file_open", fileOpenRb)
 		mrb.DefineMethod(fileClass, "initialize", fileInit, mrb.ArgsReq(1)|mrb.ArgsOpt(2)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
 
 		proxyMethodToStat(fileClass, "atime", mrb.ArgsNone())

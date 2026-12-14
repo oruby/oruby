@@ -5,12 +5,14 @@ package file
 import (
 	"time"
 
+	"github.com/oruby/oruby/gem/rb"
 	rt "github.com/oruby/oruby/rt"
 )
 
-func evalFileHelper(mrb *rt.MrbState, _ string, code string) error {
-	_, err := mrb.Eval(code)
-	return err
+// evalFileHelper loads one of ruby.go's sources, as bytecode when gem/rb's
+// precompiled.orb has it
+func evalFileHelper(mrb *rt.MrbState, name string, code string) error {
+	return rb.LoadRubyE(mrb, "<internal:"+name+">", []byte(code))
 }
 
 func waitFlock(mrb *rt.MrbState, d time.Duration) error {

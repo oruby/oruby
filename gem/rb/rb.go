@@ -49,17 +49,39 @@ func LoadRubyE(mrb *oruby.MrbState, name string, src []byte) error {
 	c := mrb.MrbCcontextNew()
 	defer c.Free()
 	c.InternalFilename(name)
-	if orb := getPrecompiledOrb(); orb != nil {
-		sum := fmt.Sprintf("%x", sha256.Sum256(src))
-		if e, ok := orb.Lookup(sum); ok {
-			if _, err := mrb.LoadStaticIrepCxt(orb.EntryData(e), c); err == nil {
-				return nil
-			}
-			mrb.ExcClear()
-		}
+	if loadPrecompiled(mrb, src, c) {
+		return nil
 	}
 	_, err := mrb.LoadBytesCxt(src, c)
 	return err
+}
+
+// loadPrecompiled runs src from precompiled.orb's bytecode, false when it
+// has none for this source (or loading it raised)
+func loadPrecompiled(mrb *oruby.MrbState, src []byte, c *oruby.MrbCcontext) bool {
+	orb := getPrecompiledOrb()
+	if orb == nil {
+		return false
+	}
+	e, ok := orb.Lookup(fmt.Sprintf("%x", sha256.Sum256(src)))
+	if !ok {
+		return false
+	}
+	if _, err := mrb.LoadStaticIrepCxt(orb.EntryData(e), c); err != nil {
+		mrb.ExcClear()
+		return false
+	}
+	return true
+}
+
+// MrbOpen's own Ruby (oruby_internal.rb) also comes from precompiled.orb
+func init() {
+	oruby.PrecompiledLoader = func(mrb *oruby.MrbState, name string, src []byte) bool {
+		c := mrb.MrbCcontextNew()
+		defer c.Free()
+		c.InternalFilename(name)
+		return loadPrecompiled(mrb, src, c)
+	}
 }
 
 // DataClass makes instances of c carry Go data (see Get/Set)

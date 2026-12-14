@@ -121,6 +121,9 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 	}
 	const arithmeticSequence = "gem/core_ext/ruby/23_step.rb"
 	paths = append(paths, filepath.FromSlash(arithmeticSequence))
+	// MrbOpen's own Ruby (mruby.go evalInternal)
+	const orubyInternal = "oruby_internal.rb"
+	paths = append(paths, orubyInternal)
 	sort.Strings(paths)
 
 	// as gem/stdlib's embeddedSiblings
@@ -150,7 +153,11 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 			continue
 		}
 		seen[sum] = true
-		mrbBytes, err := compileToMrb(mrb, data, "<internal:"+filepath.Base(p)+">", oruby.MrbDumpDebugInfo|oruby.MrbDumpStatic)
+		fn := "<internal:" + filepath.Base(p) + ">"
+		if slash == orubyInternal {
+			fn = "<internal:oruby>"
+		}
+		mrbBytes, err := compileToMrb(mrb, data, fn, oruby.MrbDumpDebugInfo|oruby.MrbDumpStatic)
 		if err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}

@@ -394,6 +394,31 @@ func matchDataInspect(mrb *rt.MrbState, self rt.Value) rt.Value {
 	return mrb.StrNew(m.Inspect()).Value()
 }
 
+// matchDataHash is MatchData#hash: equal (==) matches hash alike, as MRI's
+// match_hash over the regexp, the string and the offsets.
+func matchDataHash(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := matchDataOf(mrb, self)
+	if m == nil {
+		return rt.MrbFixnumValue(0)
+	}
+	const prime = 1099511628211
+	h := uint64(14695981039346656037)
+	mix := func(b byte) { h = (h ^ uint64(b)) * prime }
+	for i := 0; i < len(m.r.source); i++ {
+		mix(m.r.source[i])
+	}
+	mix(0)
+	for i := 0; i < len(m.s); i++ {
+		mix(m.s[i])
+	}
+	h ^= uint64(m.r.options) * prime
+	for _, v := range m.result {
+		h = (h ^ uint64(int64(v))) * prime
+	}
+	// a Fixnum on any word size
+	return rt.MrbFixnumValue(int(h >> 34))
+}
+
 func matchDataEqual(mrb *rt.MrbState, self rt.Value) rt.Value {
 	other := mrb.GetArgsFirst()
 	m := matchDataOf(mrb, self)

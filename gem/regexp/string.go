@@ -341,7 +341,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			end := m[0]
 			if start == end && m[0] == m[1] {
 				if len(s) == 0 {
-					emit("")
+					// MRI: an empty string splits into nothing
 					break
 				} else if lastNull {
 					push(beg, start-beg)
@@ -479,9 +479,11 @@ func sliceWith(mrb *rt.MrbState, self rt.Value, old string) rt.MrbValue {
 }
 
 // expandReplacement expands \0 \& \1..\N \k<name> \` \' \\ in replace
-func expandReplacement(replace string, m *MatchData) string {
+// A \k<name> of a group the pattern does not have is MRI's IndexError, one
+// with no closing > its RuntimeError: bad is the error, in Ruby.
+func expandReplacement(mrb *rt.MrbState, replace string, m *MatchData) (out string, bad rt.MrbValue) {
 	if !strings.Contains(replace, "\\") {
-		return replace
+		return replace, nil
 	}
 	var b strings.Builder
 	for i := 0; i < len(replace); i++ {
@@ -526,23 +528,27 @@ func expandReplacement(replace string, m *MatchData) string {
 		case n == 'k' && i+2 < len(replace) && replace[i+2] == '<':
 			end := strings.IndexByte(replace[i+3:], '>')
 			if end < 0 {
-				b.WriteByte(c)
-				continue
+				return "", mrb.ERuntimeError().Raise("invalid group name reference format")
 			}
 			name := replace[i+3 : i+3+end]
+			found := false
 			for g, nm := range m.names {
 				if g > 0 && nm == name {
+					found = true
 					if v, isNil := m.toString(g); !isNil {
 						b.WriteString(v)
 					}
 				}
+			}
+			if !found {
+				return "", mrb.Raisef(mrb.ClassGet("IndexError"), "undefined group name reference: %s", name)
 			}
 			i += 3 + end
 		default:
 			b.WriteByte(c)
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // replacer produces the replacement for one match and its encoding (Nil
@@ -587,6 +593,15 @@ func encName(mrb *rt.MrbState, e rt.Value) string {
 	return name
 }
 
+// encLabel names an encoding in an error, as MRI 4.1's rb_enc_inspect_name:
+// BINARY (ASCII-8BIT) for the binary one
+func encLabel(mrb *rt.MrbState, e rt.Value) string {
+	if n := encName(mrb, e); n != "ASCII-8BIT" {
+		return n
+	}
+	return "BINARY (ASCII-8BIT)"
+}
+
 func (e *encBuf) add(mrb *rt.MrbState, s string, enc rt.Value) rt.MrbValue {
 	if len(s) == 0 {
 		return nil
@@ -595,7 +610,7 @@ func (e *encBuf) add(mrb *rt.MrbState, s string, enc rt.Value) rt.MrbValue {
 	if !sa && !sameEnc(e.enc, enc) {
 		if !e.ascii {
 			return mrb.Raisef(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"),
-				"incompatible character encodings: %s and %s", encName(mrb, e.enc), encName(mrb, enc))
+				"incompatible character encodings: %s and %s", encLabel(mrb, e.enc), encLabel(mrb, enc))
 		}
 		e.enc = enc
 	}
@@ -686,7 +701,11 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 			enc = strEnc(mrb, rs)
 		}
 		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
-			return expandReplacement(str, m), enc, nil
+			out, bad := expandReplacement(mrb, str, m)
+			if bad != nil {
+				return "", rt.Nil, bad
+			}
+			return out, enc, nil
 		}, nil
 	}
 }
@@ -990,7 +1009,7 @@ func stringMatchEqual(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok || result == nil {
 		return ret
 	}
-	return rt.MrbFixnumValue(regexpCharIndex(s, result[0], enc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, re.attemptStart(s, 0, result), enc))
 }
 
 func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {

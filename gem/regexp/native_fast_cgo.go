@@ -48,7 +48,28 @@ func installNativeFast(mrb *rt.MrbState, rx, str rt.RClass) {
 	md.DefineAlias("__oruby_md_slow_group", "__group")
 	md.DefineAlias("__oruby_md_slow_pre_match", "pre_match")
 	md.DefineAlias("__oruby_md_slow_post_match", "post_match")
+	str.DefineAlias("__oruby_rx_slow_sub", "sub")
+	str.DefineAlias("__oruby_rx_slow_gsub", "gsub")
+	str.DefineAlias("__oruby_rx_slow_scan", "scan")
+	str.DefineAlias("__oruby_rx_slow_split", "split")
+	rx.DefineClassMethod("__oruby_join_pieces", joinPieces, mrb.ArgsReq(2))
 	nativeInstall(mrb.State())
+}
+
+// joinPieces is Regexp.__oruby_join_pieces(subject, pieces): the C sub and
+// gsub (native_fast.c) hand over their result once a replacement came in an
+// encoding of its own, the Strings in order, to be joined as encBuf does
+// (MRI's rb_enc_cr_str_buf_cat)
+func joinPieces(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
+	args := mrb.GetArgs()
+	b := encBuf{enc: strEnc(mrb, args.Item(0)), ascii: true}
+	for _, piece := range rt.RArraySlice(args.Item(1)) {
+		s := mrb.String(piece)
+		if exc := b.add(mrb, s, valueEnc(mrb, piece, s)); exc != nil {
+			return exc
+		}
+	}
+	return b.result(mrb)
 }
 
 // Pending match kinds (native_fast.c): which method matched, for what the

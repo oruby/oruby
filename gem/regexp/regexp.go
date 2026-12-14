@@ -84,6 +84,7 @@ func init() {
 		data.DefineMethodV("inspect", matchDataInspect, mrb.ArgsNone())
 		data.DefineMethodV("==", matchDataEqual, mrb.ArgsReq(1))
 		data.DefineMethodV("eql?", matchDataEqual, mrb.ArgsReq(1))
+		data.DefineMethodV("hash", matchDataHash, mrb.ArgsNone())
 		// $` and $' compile to $~.__pre_match / $~.__post_match
 		data.DefineAlias("__pre_match", "pre_match")
 		data.DefineAlias("__post_match", "post_match")
@@ -660,7 +661,18 @@ func regexMatchOperator(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok || result == nil {
 		return ret
 	}
-	return rt.MrbFixnumValue(regexpCharIndex(s, result[0], mdEnc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, regx.attemptStart(s, pos, result), mdEnc))
+}
+
+// attemptStart is what =~ answers for a match: where it began, which a \K
+// in the pattern leaves before group 0 (Onigmo's search answers that).
+func (r *Regexp) attemptStart(s string, pos int, result []int) int {
+	if e, ok := r.engine.(interface{ AttemptStart(string, int) (int, bool) }); ok {
+		if start, ok := e.AttemptStart(s, pos); ok {
+			return start
+		}
+	}
+	return result[0]
 }
 
 // charIndex converts a byte offset to a character index
