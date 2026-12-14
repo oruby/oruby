@@ -602,6 +602,7 @@ func (c *RClass) AttachType(v any) {
 	if t.Kind() == reflect.Ptr {
 		c.mrb.classmap[t.Elem()] = c
 	}
+	c.mrb.pinNursery(c.val)
 }
 func (c *RClass) SetAsGoClass(v any)  { c.AttachType(v) }
 func (c *RClass) Include(mod *RClass) { c.mrb.IncludeModule(c, mod) }

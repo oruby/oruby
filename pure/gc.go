@@ -145,6 +145,7 @@ func (mrb *MrbState) closeHeap() {
 	mrb.nurseryWeakFstrings = nil
 	mrb.oldDataMarker = nil
 	mrb.oldDataReflect = nil
+	mrb.oldAotEnvs = nil
 	mrb.gcReflectSeen = nil
 	mrb.remembered = nil
 	mrb.rememberedSet = nil

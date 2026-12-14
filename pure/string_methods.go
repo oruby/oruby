@@ -183,30 +183,56 @@ func (mrb *MrbState) initString() {
 		}
 		return IntValue(int64(h >> 2))
 	}, ArgsNone())
-	mrb.DefineMethodV(sc, "upcase", func(mrb *MrbState, self Value) Value { return mrb.StrNew(strings.ToUpper(self.String())) }, ArgsNone())
-	mrb.DefineMethodV(sc, "downcase", func(mrb *MrbState, self Value) Value { return mrb.StrNew(strings.ToLower(self.String())) }, ArgsNone())
+	mrb.DefineMethodV(sc, "upcase", func(mrb *MrbState, self Value) Value {
+		if out, ok := asciiCaseBytes(self.str().b, true); ok {
+			return mrb.strValue(out)
+		}
+		return mrb.StrNew(strings.ToUpper(self.String()))
+	}, ArgsNone())
+	mrb.DefineMethodV(sc, "downcase", func(mrb *MrbState, self Value) Value {
+		if out, ok := asciiCaseBytes(self.str().b, false); ok {
+			return mrb.strValue(out)
+		}
+		return mrb.StrNew(strings.ToLower(self.String()))
+	}, ArgsNone())
 	mrb.DefineMethodV(sc, "upcase!", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
 			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+		}
+		rs := self.str()
+		if changed, ascii := asciiCaseInPlace(rs, true); ascii {
+			if !changed {
+				return nilValue
+			}
+			return self
 		}
 		orig := self.String()
 		up := strings.ToUpper(orig)
 		if up == orig {
 			return nilValue
 		}
-		self.str().b = []byte(up)
+		rs.b = []byte(up)
+		rs.flags &^= strFlagShared
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "downcase!", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
 			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
 		}
+		rs := self.str()
+		if changed, ascii := asciiCaseInPlace(rs, false); ascii {
+			if !changed {
+				return nilValue
+			}
+			return self
+		}
 		orig := self.String()
 		lo := strings.ToLower(orig)
 		if lo == orig {
 			return nilValue
 		}
-		self.str().b = []byte(lo)
+		rs.b = []byte(lo)
+		rs.flags &^= strFlagShared
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "chop", func(mrb *MrbState, self Value) Value {
@@ -2183,4 +2209,72 @@ func (mrb *MrbState) strCmpOther(self, o Value) Value {
 		return mrb.RaiseError(err)
 	}
 	return n
+}
+
+func asciiCaseBytes(b []byte, upper bool) ([]byte, bool) {
+	if len(b) == 0 {
+		return nil, true
+	}
+	for _, c := range b {
+		if c >= 0x80 {
+			return nil, false
+		}
+	}
+	out := make([]byte, len(b))
+	if upper {
+		for i, c := range b {
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			out[i] = c
+		}
+	} else {
+		for i, c := range b {
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			out[i] = c
+		}
+	}
+	return out, true
+}
+
+func asciiCaseInPlace(rs *RString, upper bool) (changed, ascii bool) {
+	b := rs.b
+	for _, c := range b {
+		if c >= 0x80 {
+			return false, false
+		}
+		if upper {
+			if c >= 'a' && c <= 'z' {
+				changed = true
+			}
+		} else {
+			if c >= 'A' && c <= 'Z' {
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return false, true
+	}
+	if rs.flags&strFlagShared != 0 {
+		b = cloneBytes(b)
+		rs.b = b
+		rs.flags &^= strFlagShared
+	}
+	if upper {
+		for i, c := range b {
+			if c >= 'a' && c <= 'z' {
+				b[i] = c - ('a' - 'A')
+			}
+		}
+	} else {
+		for i, c := range b {
+			if c >= 'A' && c <= 'Z' {
+				b[i] = c + ('a' - 'A')
+			}
+		}
+	}
+	return true, true
 }

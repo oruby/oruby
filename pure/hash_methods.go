@@ -624,20 +624,31 @@ func (mrb *MrbState) initHash() {
 	}, ArgsNone())
 	each := func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
-		var err error
+		h := self.hash()
 		if hashBlockDestructuresPair(blk) {
-			self.hash().each(func(k, v Value) bool {
-				_, err = mrb.Yield(blk, k, v)
-				return err == nil
-			})
+			var pair [2]Value
+			for i := 0; i < len(h.ents); i++ {
+				e := h.ents[i]
+				if e.k.IsUndef() {
+					continue
+				}
+				pair[0], pair[1] = e.k, e.v
+				if _, err := mrb.YieldArgv(blk, pair[:]); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
 		} else {
-			self.hash().each(func(k, v Value) bool {
-				_, err = mrb.Yield(blk, mrb.aryValue([]Value{k, v}))
-				return err == nil
-			})
-		}
-		if err != nil {
-			return mrb.RaiseError(err)
+			var one [1]Value
+			for i := 0; i < len(h.ents); i++ {
+				e := h.ents[i]
+				if e.k.IsUndef() {
+					continue
+				}
+				one[0] = mrb.aryValue([]Value{e.k, e.v})
+				if _, err := mrb.YieldArgv(blk, one[:]); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
 		}
 		return self
 	}

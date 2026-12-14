@@ -577,6 +577,34 @@ func (mrb *MrbState) initArray() {
 			}
 			return v
 		}
+		if self.Type() == MrbTTArray && mrb.builtinEach(self, mrb.arrayClass) {
+			a := self.ary()
+			var pair [2]Value
+			pair[1] = memo
+			for i := 0; i < len(a.a); i++ {
+				pair[0] = a.a[i]
+				if _, err := mrb.YieldArgv(blk, pair[:]); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return memo
+		}
+		if self.Type() == MrbTTHash && mrb.builtinEach(self, mrb.hashClass) {
+			h := self.hash()
+			var pair [2]Value
+			pair[1] = memo
+			for i := 0; i < len(h.ents); i++ {
+				e := h.ents[i]
+				if e.k.IsUndef() {
+					continue
+				}
+				pair[0] = mrb.aryValue([]Value{e.k, e.v})
+				if _, err := mrb.YieldArgv(blk, pair[:]); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return memo
+		}
 		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
 			args := mrb.GetArgs()
 			var item Value

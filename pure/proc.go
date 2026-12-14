@@ -114,7 +114,7 @@ func (e *REnv) get(i int) Value {
 	return e.heap[i]
 }
 
-func (e *REnv) set(i int, v Value) {
+func (e *REnv) set(mrb *MrbState, i int, v Value) {
 	if i < 0 || i >= e.n {
 		return
 	}
@@ -123,6 +123,7 @@ func (e *REnv) set(i int, v Value) {
 		return
 	}
 	e.heap[i] = v
+	mrb.wb(&e.RBasic, v)
 }
 
 // unshare copies the slots off the stack (mrb_env_unshare).
@@ -244,10 +245,11 @@ const maxFreePE = 64
 // releaseEnv ends env e when its frame returns: a lazy block's procEnv that
 // nothing captured is cleared and kept for reuse (no copy of the slots);
 // any other env keeps its slots (unshare).
-func (c *Context) releaseEnv(e *REnv) {
+func (c *Context) releaseEnv(mrb *MrbState, e *REnv) {
 	pe := e.pe
 	if pe == nil || e.flags&envEscaped != 0 || pe.p.flags&procEscaped != 0 {
 		e.unshare()
+		mrb.wbSlice(&e.RBasic, e.heap)
 		return
 	}
 	if lazyCheck {

@@ -80,6 +80,21 @@ func (mrb *MrbState) BeginNursery() {
 	mrb.resetNurseryState()
 }
 
+func (mrb *MrbState) addOldAotEnv(env *AotEnv) {
+	for ; env != nil; env = env.Up {
+		found := false
+		for _, e := range mrb.oldAotEnvs {
+			if e == env {
+				found = true
+				break
+			}
+		}
+		if !found {
+			mrb.oldAotEnvs = append(mrb.oldAotEnvs, env)
+		}
+	}
+}
+
 func (mrb *MrbState) resetNurseryState() {
 	n := uint32(len(mrb.objs))
 	mrb.nurseryBase = n
@@ -94,9 +109,28 @@ func (mrb *MrbState) resetNurseryState() {
 	mrb.nurseryPinned = mrb.nurseryPinned[:0]
 	mrb.oldDataMarker = mrb.oldDataMarker[:0]
 	mrb.oldDataReflect = mrb.oldDataReflect[:0]
+	mrb.oldAotEnvs = mrb.oldAotEnvs[:0]
+	var seenAotEnv map[*AotEnv]struct{}
 	for id := uint32(1); id < n; id++ {
 		b := mrb.objs[id]
-		if b != nil && b.tt == MrbTTCData {
+		if b == nil {
+			continue
+		}
+		switch b.tt {
+		case MrbTTProc:
+			p := (*RProc)(unsafe.Pointer(b))
+			if p.aot != nil && p.aot.env != nil {
+				for env := p.aot.env; env != nil; env = env.Up {
+					if seenAotEnv == nil {
+						seenAotEnv = make(map[*AotEnv]struct{}, 32)
+					}
+					if _, ok := seenAotEnv[env]; !ok {
+						seenAotEnv[env] = struct{}{}
+						mrb.oldAotEnvs = append(mrb.oldAotEnvs, env)
+					}
+				}
+			}
+		case MrbTTCData:
 			d := (*RData)(unsafe.Pointer(b))
 			if d.Data == nil {
 				continue
@@ -483,6 +517,15 @@ func (mrb *MrbState) MinorGC() {
 			}
 		}
 	}
+	for _, env := range mrb.oldAotEnvs {
+		markVals(env.R)
+		markVal(env.Ary)
+		for _, bp := range env.blocks {
+			if bp != nil {
+				markBasic(&bp.p.RBasic)
+			}
+		}
+	}
 
 	// Scan remembered old objects mutated with nursery Values and filter in place.
 	keepRem := mrb.remembered[:0]
@@ -512,6 +555,10 @@ func (mrb *MrbState) MinorGC() {
 		}
 	}
 	mrb.gcGray = gray[:0]
+
+	if gcVerifyEnabled {
+		mrb.verifyMinorGC(start, n)
+	}
 
 	// Drop unmarked nursery weakFstrings entries.
 	keepWeak := mrb.nurseryWeakFstrings[:0]

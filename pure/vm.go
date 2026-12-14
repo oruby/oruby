@@ -304,7 +304,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpSETUPVAR:
 				b, cc, ra := in.b, in.c, int(in.a)
 				if e := uvenv(fs.ci, int(cc)); e != nil {
-					e.set(int(b), fs.regs[ra])
+					e.set(mrb, int(b), fs.regs[ra])
 					mrb.wb(&e.RBasic, fs.regs[ra])
 				}
 			case OpGETIDX:

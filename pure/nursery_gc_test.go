@@ -321,3 +321,81 @@ func TestNurseryExternalGCMarker(t *testing.T) {
 		t.Fatalf("box.V = %q, want escaped_ext_val", box.V.String())
 	}
 }
+
+func TestNurseryEnvWriteBarrierAndCallCache(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	_, err := mrb.LoadIrepBytes(compile(t, `
+		def make_cell
+			x = nil
+			[->(v) { x = v }, -> { x }]
+		end
+		$setter, $getter = make_cell
+		def call_target(obj)
+			obj.ping
+		end
+	`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mrb.BeginNursery()
+
+	// Mutate old REnv (via $setter) to hold a young string, then trigger MinorGC.
+	_, err = mrb.LoadIrepBytes(compile(t, `
+		$setter.call("young_" + "value")
+		c = Class.new { def ping; "pong"; end }
+		$yobj = c.new
+		call_target($yobj)
+	`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrb.MinorGC()
+
+	// Churn nursery and verify $getter and call_target($yobj) (with cached young class) still work.
+	v, err := mrb.LoadIrepBytes(compile(t, `
+		100.times { |i| "churn_#{i}" + "_z" }
+		[$getter.call, call_target($yobj)]
+	`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrb.MinorGC()
+
+	ary := v.Array()
+	if len(ary) != 2 || ary[0].String() != "young_value" || ary[1].String() != "pong" {
+		t.Fatalf("got %v, want [young_value pong]", v)
+	}
+}
+
+func TestNurseryMidVMMinorGC(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	mrb.DefineModuleFunctionV(mrb.KernelModule(), "test_minor_gc", func(mrb *MrbState, self Value) Value {
+		mrb.MinorGC()
+		return nilValue
+	}, ArgsNone())
+
+	mrb.BeginNursery()
+
+	v, err := mrb.LoadIrepBytes(compile(t, `
+		def helper(i)
+			"item_#{i}"
+		end
+		out = []
+		50.times do |i|
+			out << helper(i)
+			test_minor_gc if i % 10 == 0
+		end
+		out.last
+	`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.String() != "item_49" {
+		t.Fatalf("got %q, want item_49", v.String())
+	}
+}

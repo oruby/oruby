@@ -195,6 +195,7 @@ type MrbState struct {
 	nurseryWeakFstrings []string
 	oldDataMarker       []uint32
 	oldDataReflect      []oldDataReflectEntry
+	oldAotEnvs          []*AotEnv
 	gcReflectSeen       map[uintptr]bool
 	remembered          []uint32
 	rememberedSet       map[uint32]bool

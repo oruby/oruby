@@ -331,8 +331,56 @@ func (mrb *MrbState) initEnumFast() {
 		if !isBlk(blk) || len(args) > 0 {
 			return nilValue, false
 		}
-		var out []Value
 		k := mrb.enumKeeper()
+		if self.Type() == MrbTTArray && mrb.builtinEach(self, mrb.arrayClass) {
+			a := self.ary()
+			out := make([]Value, 0, len(a.a))
+			var one [1]Value
+			for i := 0; i < len(a.a); i++ {
+				one[0] = a.a[i]
+				v, err := mrb.YieldArgv(blk, one[:])
+				if err != nil {
+					return mrb.raised(err)
+				}
+				out = append(out, k.keep(v))
+			}
+			return mrb.aryValue(out), true
+		}
+		if self.Type() == MrbTTHash && mrb.builtinEach(self, mrb.hashClass) {
+			h := self.hash()
+			out := make([]Value, 0, h.size())
+			if hashLambdaSpreadsPair(blk) || hashBlockDestructuresPair(blk) {
+				var two [2]Value
+				for i := 0; i < len(h.ents); i++ {
+					e := h.ents[i]
+					if e.k.IsUndef() {
+						continue
+					}
+					two[0], two[1] = e.k, e.v
+					v, err := mrb.YieldArgv(blk, two[:])
+					if err != nil {
+						return mrb.raised(err)
+					}
+					out = append(out, k.keep(v))
+				}
+			} else {
+				var one [1]Value
+				for i := 0; i < len(h.ents); i++ {
+					e := h.ents[i]
+					if e.k.IsUndef() {
+						continue
+					}
+					one[0] = mrb.aryValue([]Value{e.k, e.v})
+					v, err := mrb.YieldArgv(blk, one[:])
+					if err != nil {
+						return mrb.raised(err)
+					}
+					out = append(out, k.keep(v))
+				}
+			}
+			return mrb.aryValue(out), true
+		}
+		var out []Value
 		spread := self.Type() == MrbTTHash && hashLambdaSpreadsPair(blk)
 		err := mrb.enumEachFastSpread(self, blk, spread, func(ea []Value) (bool, error) {
 			v, err := mrb.Yield(blk, ea...)
@@ -349,8 +397,64 @@ func (mrb *MrbState) initEnumFast() {
 			if !isBlk(blk) || len(args) > 0 {
 				return nilValue, false
 			}
-			out := []Value{}
 			k := mrb.enumKeeper()
+			if self.Type() == MrbTTArray && mrb.builtinEach(self, mrb.arrayClass) {
+				a := self.ary()
+				out := []Value{}
+				var one [1]Value
+				for i := 0; i < len(a.a); i++ {
+					el := a.a[i]
+					one[0] = el
+					v, err := mrb.YieldArgv(blk, one[:])
+					if err != nil {
+						return mrb.raised(err)
+					}
+					if v.Truthy() == keep {
+						out = append(out, k.keep(el))
+					}
+				}
+				return mrb.aryValue(out), true
+			}
+			if self.Type() == MrbTTHash && mrb.builtinEach(self, mrb.hashClass) {
+				h := self.hash()
+				out := []Value{}
+				if hashBlockDestructuresPair(blk) {
+					var two [2]Value
+					for i := 0; i < len(h.ents); i++ {
+						e := h.ents[i]
+						if e.k.IsUndef() {
+							continue
+						}
+						two[0], two[1] = e.k, e.v
+						v, err := mrb.YieldArgv(blk, two[:])
+						if err != nil {
+							return mrb.raised(err)
+						}
+						if v.Truthy() == keep {
+							out = append(out, k.keep(mrb.aryValue([]Value{e.k, e.v})))
+						}
+					}
+				} else {
+					var one [1]Value
+					for i := 0; i < len(h.ents); i++ {
+						e := h.ents[i]
+						if e.k.IsUndef() {
+							continue
+						}
+						pair := mrb.aryValue([]Value{e.k, e.v})
+						one[0] = pair
+						v, err := mrb.YieldArgv(blk, one[:])
+						if err != nil {
+							return mrb.raised(err)
+						}
+						if v.Truthy() == keep {
+							out = append(out, k.keep(pair))
+						}
+					}
+				}
+				return mrb.aryValue(out), true
+			}
+			out := []Value{}
 			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 				v, err := mrb.Yield(blk, ea...)
 				if err == nil && v.Truthy() == keep {
@@ -408,6 +512,22 @@ func (mrb *MrbState) initEnumFast() {
 		if !isBlk(blk) || len(args) > 0 {
 			return nilValue, false
 		}
+		if self.Type() == MrbTTArray && mrb.builtinEach(self, mrb.arrayClass) {
+			a := self.ary()
+			var one [1]Value
+			for i := 0; i < len(a.a); i++ {
+				el := a.a[i]
+				one[0] = el
+				v, err := mrb.YieldArgv(blk, one[:])
+				if err != nil {
+					return mrb.raised(err)
+				}
+				if v.Truthy() {
+					return mrb.enumKeeper().keep(el), true
+				}
+			}
+			return nilValue, true
+		}
 		found := nilValue
 		spread := self.Type() == MrbTTHash && hashLambdaSpreadsPair(blk)
 		err := mrb.enumEachFastSpread(self, blk, spread, func(ea []Value) (bool, error) {
@@ -428,6 +548,29 @@ func (mrb *MrbState) initEnumFast() {
 		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
 			if len(args) > 0 {
 				return nilValue, false
+			}
+			if self.Type() == MrbTTArray && mrb.builtinEach(self, mrb.arrayClass) {
+				a := self.ary()
+				if isBlk(blk) {
+					var one [1]Value
+					for i := 0; i < len(a.a); i++ {
+						one[0] = a.a[i]
+						v, err := mrb.YieldArgv(blk, one[:])
+						if err != nil {
+							return mrb.raised(err)
+						}
+						if v.Truthy() == stopOn {
+							return BoolValue(onStop), true
+						}
+					}
+				} else {
+					for i := 0; i < len(a.a); i++ {
+						if a.a[i].Truthy() == stopOn {
+							return BoolValue(onStop), true
+						}
+					}
+				}
+				return BoolValue(!onStop), true
 			}
 			res := !onStop
 			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {

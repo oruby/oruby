@@ -735,7 +735,7 @@ func (mrb *MrbState) initKernel() {
 			return mrb.RaiseError(err)
 		}
 		if env, i, ok := bd.slot(mrb.Name(sym)); ok {
-			env.set(i, args[1])
+			env.set(mrb, i, args[1])
 			return args[1]
 		}
 		if bd.extra == nil {

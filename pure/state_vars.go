@@ -128,6 +128,7 @@ func (mrb *MrbState) noteConstLocation(c *RClass, k MrbSym) {
 		mrb.constLocs[c] = make(map[MrbSym]srcLoc)
 	}
 	mrb.constLocs[c][k] = loc
+	mrb.pinNursery(c.val)
 }
 
 // constSourceLocation is Module#const_source_location for one name in c:
@@ -193,6 +194,7 @@ func (mrb *MrbState) SetAutoload(c *RClass, k MrbSym, path string) {
 		mrb.autoloads[c] = make(map[MrbSym]string)
 	}
 	mrb.autoloads[c][k] = path
+	mrb.pinNursery(c.val)
 }
 
 // GetAutoload returns the registered autoload path for c::k, if any.

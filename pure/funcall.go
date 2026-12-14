@@ -64,7 +64,7 @@ func (mrb *MrbState) TopRun(p *RProc, self Value) (Value, error) {
 		c.ci = 0
 		if e := c.cis[0].env; e != nil {
 			e.bidx = ciBidx(c.cis[0])
-			c.releaseEnv(e)
+			c.releaseEnv(mrb, e)
 		}
 		c.cis[0].proc = nil
 		c.cis[0].blk = nil

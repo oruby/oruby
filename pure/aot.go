@@ -944,6 +944,7 @@ func (mrb *MrbState) AotCompiledMethodOK(recv Value, mid MrbSym, slot int) bool 
 		return false
 	}
 	s.cls, s.serial = cls, cls.serial
+	mrb.pinNursery(cls.val)
 	return true
 }
 

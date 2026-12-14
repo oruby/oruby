@@ -31,6 +31,15 @@ type aotEntry struct {
 func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	m, owner := mrb.FindMethod(cls, mid)
 	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner}
+	if mrb.nurseryStart != 0 {
+		mrb.pinNursery(cls.val)
+		if owner != nil {
+			mrb.pinNursery(owner.val)
+		}
+		if m.Proc != nil {
+			mrb.pinNursery(m.Proc.val)
+		}
+	}
 	if m.aot != nil && !m.aot.needCtx {
 		e.am = m.aot
 	} else if m.frameless() {
@@ -616,6 +625,15 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	}
 	if cx.Cref != nil {
 		p.tc = cx.Cref.Class.Class()
+	}
+	if mrb.nurseryStart != 0 && uint32(p.val>>8) < mrb.nurseryStart {
+		mrb.wb(&p.RBasic, outerSelf)
+		if p.tc != nil {
+			mrb.wb(&p.RBasic, p.tc.val)
+		}
+		if env != nil {
+			mrb.addOldAotEnv(env)
+		}
 	}
 	return p.Value()
 }

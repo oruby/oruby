@@ -4,7 +4,9 @@
 package pure
 
 import (
+	"encoding/binary"
 	"math"
+	"unsafe"
 )
 
 // RHash is an insertion-ordered Hash (struct RHash). Keys of the core
@@ -121,11 +123,19 @@ func (mrb *MrbState) HashNewCapa(capa int) Value {
 	return h.Value()
 }
 
-func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
-	return mrb.keyOfSeen(k, nil)
+func strUnsafeKey(b []byte) string {
+	return unsafe.String(unsafe.SliceData(b), len(b))
 }
 
-func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
+func (mrb *MrbState) keyOf(k Value) (hashKey, bool) {
+	return mrb.keyOfSeen(k, nil, true)
+}
+
+func (mrb *MrbState) keyOfLookup(k Value) (hashKey, bool) {
+	return mrb.keyOfSeen(k, nil, false)
+}
+
+func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, bool) {
 	switch kt := k.Type(); kt {
 	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger:
 		return hashKey{tt: kt, n: uint64(k)}, true
@@ -136,7 +146,11 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 		}
 		return hashKey{tt: kt, n: math.Float64bits(f)}, true
 	case MrbTTString:
-		return hashKey{tt: kt, s: string(k.str().b)}, true
+		b := k.str().b
+		if !copyStr {
+			return hashKey{tt: kt, s: strUnsafeKey(b)}, true
+		}
+		return hashKey{tt: kt, s: string(b)}, true
 	case MrbTTBigInt:
 		return hashKey{tt: kt, s: k.bigint().b.String()}, true
 	case MrbTTRational:
@@ -148,18 +162,23 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray) (hashKey, bool) {
 				return hashKey{tt: MrbTTObject, v: k}, false
 			}
 		}
+		if seen == nil {
+			var seenBuf [4]*RArray
+			seen = seenBuf[:0]
+		}
 		seen = append(seen, ary)
 		// structural key for arrays of plain values
-		var sb []byte
+		var sbBuf [64]byte
+		sb := sbBuf[:0]
 		structural := true
 		for _, e := range ary.a {
-			ek, ok := mrb.keyOfSeen(e, seen)
+			ek, ok := mrb.keyOfSeen(e, seen, false)
 			if !ok || ek.v != 0 {
 				structural = false
 				break
 			}
 			sb = append(sb, byte(ek.tt))
-			sb = append(sb, unsafeBytes(ek.n)...)
+			sb = binary.LittleEndian.AppendUint64(sb, ek.n)
 			sb = append(sb, ek.s...)
 			sb = append(sb, 0)
 		}
@@ -197,7 +216,7 @@ func (mrb *MrbState) aryDigest(ary *RArray, seen []*RArray) uint64 {
 	}
 	mix(uint64(len(ary.a)))
 	for _, e := range ary.a {
-		ek, _ := mrb.keyOfSeen(e, seen)
+		ek, _ := mrb.keyOfSeen(e, seen, false)
 		if ek.v != 0 {
 			mix(uint64(ek.v))
 			continue
@@ -277,10 +296,6 @@ func (mrb *MrbState) hashMemberDigest(v Value) (uint64, error) {
 	return uint64(result.Int()), nil
 }
 
-func unsafeBytes(n uint64) []byte {
-	return []byte{byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24), byte(n >> 32), byte(n >> 40), byte(n >> 48), byte(n >> 56)}
-}
-
 // find returns the entry index of key k, or -1.
 func (h *RHash) find(mrb *MrbState, k Value) int {
 	switch h.kind {
@@ -304,7 +319,7 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 	case hashIdent:
 		return h.findNum(k)
 	}
-	hk, exact := mrb.keyOf(k)
+	hk, exact := mrb.keyOfLookup(k)
 	return h.findMixed(mrb, k, hk, exact)
 }
 
@@ -473,7 +488,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		k = mrb.hashKeyCopy(k)
 		i := h.push(k, v)
 		if h.ix != nil {
-			h.ix.strIdx[string(k.str().b)] = int32(i)
+			h.ix.strIdx[strUnsafeKey(k.str().b)] = int32(i)
 		} else if len(h.ents) > hashScanMax {
 			h.reindex(mrb)
 		}
@@ -483,12 +498,15 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		h.kind = hashMixed
 		h.reindex(mrb)
 	}
-	hk, exact := mrb.keyOf(k)
+	hk, exact := mrb.keyOfLookup(k)
 	if i := h.findMixed(mrb, k, hk, exact); i >= 0 {
 		h.ents[i].v = v
 		return
 	}
 	k = mrb.hashKeyCopy(k)
+	if k.Type() == MrbTTString {
+		hk.s = strUnsafeKey(k.str().b)
+	}
 	i := h.push(k, v)
 	h.ix.hks = append(h.ix.hks, hk)
 	if h.ix.gen != nil {
@@ -558,7 +576,7 @@ func (h *RHash) reindex(mrb *MrbState) {
 		h.ix = &hashIndex{strIdx: make(map[string]int32, n)}
 		for i, e := range h.ents {
 			if !e.k.IsUndef() {
-				h.ix.strIdx[string(e.k.str().b)] = int32(i)
+				h.ix.strIdx[strUnsafeKey(e.k.str().b)] = int32(i)
 			}
 		}
 	case hashMixed:
@@ -598,7 +616,7 @@ func (h *RHash) delete(mrb *MrbState, k Value) (Value, bool) {
 	case h.ix != nil && h.ix.numIdx != nil:
 		delete(h.ix.numIdx, uint64(e.k))
 	case h.ix != nil && h.ix.strIdx != nil:
-		delete(h.ix.strIdx, string(e.k.str().b))
+		delete(h.ix.strIdx, strUnsafeKey(e.k.str().b))
 	}
 	// in a mixed index the entry stays in its chain, skipped as deleted
 	*e = hashEntry{k: undefValue}
