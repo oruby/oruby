@@ -53,10 +53,11 @@ func (mrb *MrbState) initException() {
 		return mrb.StrNew("#<" + cls + ": " + m + ">")
 	}, ArgsNone())
 	mrb.DefineMethodV(ec, "backtrace", func(mrb *MrbState, self Value) Value { return mrb.excBacktrace(self.exc()) }, ArgsNone())
-	mrb.DefineMethodV(ec, "backtrace_locations", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
+	mrb.DefineMethodV(ec, "backtrace_locations", func(mrb *MrbState, self Value) Value { return mrb.excBacktraceLocations(self.exc()) }, ArgsNone())
 	mrb.DefineMethodV(ec, "set_backtrace", func(mrb *MrbState, self Value) Value {
 		bt := mrb.GetArgsFirst()
 		e := self.exc()
+		mrb.excBacktrace(e) // backtrace_locations keeps the raised frames
 		switch {
 		case bt.IsNil():
 			e.backtrace = nilValue
@@ -67,7 +68,6 @@ func (mrb *MrbState) initException() {
 		default:
 			return mrb.Raise(mrb.typeError, "backtrace must be Array of String")
 		}
-		e.rawBT = nil
 		mrb.wb(&e.RBasic, e.backtrace)
 		return e.backtrace
 	}, ArgsReq(1))

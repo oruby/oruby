@@ -716,6 +716,105 @@ p String.new("abc", capacity: 100), (String.new(foo: 1) rescue $!.message), e["Ã
 "unknown keyword: :foo"
 "ASCII-8BIT"
 `},
+	// Random is MRI's Mersenne Twister: seeds (a leading-zero guard word
+	// dropped), Integer/Float/Range/Bignum limits, inclusive Float ranges,
+	// Kernel#rand's conversions, and Array#shuffle/#sample's draws with
+	// random:, so a seeded sequence (Minitest's --seed test order) is MRI's
+	{"random-mt", `
+srand(1234); p [rand(100), rand, [1,2,3,4,5,6,7,8].shuffle, rand(2**70)]
+r = Random.new(1234); p [r.rand(100), r.rand, (1..8).to_a.shuffle(random: Random.new(1234)), [1,2,3,4,5].sample(random: Random.new(5))]
+p Random.new(1234).bytes(4).unpack1("H*"), Random.new(2**40+3).rand(1000)
+p [2**32+5, 2**32, 2**64+1, -7, 0, 2**127+9, -(2**40), 2**64-1].map { |s| Random.new(s).rand(1_000_000) }
+p Random.new(3).bytes(5).unpack1("H*"), Random.new(9).rand(2**70), Random.new(9).rand(1.5), Random.new(9).rand(2..9), Random.new(9).rand(1.0..2.0), Random.new(9).rand(1.0...2.0), Random.new(4).rand(2**64..2**65)
+srand(5); p [1,2,3,4,5,6].sample, [1,2,3,4,5,6].sample(2), [1,2,3,4,5,6].sample(3), (1..24).to_a.sample(5), (1..30).to_a.sample(20).first(3), (1..3000).to_a.sample(7), (1..3000).to_a.sample(11).first(3), [1,2].sample(random: Random.new(1))
+srand(7); p rand(1.5), rand(-5), rand(0), rand(3..3), rand(3...3), rand(2.5..3.5), Random.rand(10), Random.rand(1.5), Random.seed == srand(9), Random.seed
+p((Random.rand(0) rescue [$!.class, $!.message]), (Random.new.rand(-1) rescue $!.message), (Random.rand(1..0) rescue $!.message), (rand(1..) rescue $!.class), (Random.rand("x") rescue $!.class))
+r = Random.new(42); r.rand; d = r.dup; p d.rand == r.rand, Random.new(5) == Random.new(5), Random.new(5) == Random.new(6), Random.new(42).seed, Random.random_number(10).class, Random.new(1).random_number(0).class
+a = (1..10).to_a; srand(3); a.shuffle!; p a, a.shuffle(random: Object.new.tap { |o| def o.rand(n) = 0 })
+p Random.new_seed.class, Random.new_seed > 2**64, Random.urandom(3).bytesize, Random.bytes(2).encoding
+`, `[47, 0.49766366647264926, [8, 3, 4, 2, 1, 7, 5, 6], 761416372467482632222]
+[47, 0.49766366647264926, [3, 2, 7, 1, 5, 6, 4, 8], 4]
+"2f6b0731"
+974
+[425029, 788429, 373237, 585903, 985772, 713653, 531841, 417406]
+"6a17018d98"
+1150421251846460594814
+0.015561230828549932
+8
+1.0103741582400307
+1.0103741538856998
+35060277558149343671
+4
+[6, 1]
+[2, 1, 3]
+[8, 18, 19, 9, 15]
+[16, 19, 24]
+[975, 2055, 2819, 2002, 901, 2729, 1718]
+[2588, 2849, 773]
+2
+0
+4
+0.7799187922401146
+3
+nil
+2.938409225078817
+7
+0.6833773699923178
+true
+9
+[ArgumentError, "invalid argument - 0"]
+"invalid argument - -1"
+"invalid argument - 1..0"
+Errno::EDOM
+TypeError
+true
+true
+false
+42
+Integer
+Float
+[6, 5, 2, 3, 10, 7, 8, 1, 4, 9]
+[5, 2, 3, 10, 7, 8, 1, 4, 9, 6]
+Integer
+true
+3
+#<Encoding:BINARY (ASCII-8BIT)>
+`},
+	// Exception#backtrace_locations: the raised backtrace as Locations
+	// (Rails' error page and log read the application trace from it), nil
+	// for one not raised or raised with a given backtrace, kept by
+	// set_backtrace; ErrorHighlight.spot (Rails' Location#spot) answers nil
+	{"backtrace-locations", `
+def foo = raise("x")
+e = begin; foo; rescue => e; e; end
+l = e.backtrace_locations
+p l.class, l.size == e.backtrace.size, l.map(&:to_s) == e.backtrace, l[0].lineno, l[0].base_label, e.backtrace[0].start_with?(l[0].path + ":2:")
+p l.equal?(e.backtrace_locations), l[0].class
+p RuntimeError.new.backtrace_locations
+e2 = RuntimeError.new; e2.set_backtrace(["a:1"]); p e2.backtrace_locations
+e3 = begin; raise "y"; rescue => x; x.set_backtrace(["b:2"]); x; end
+p e3.backtrace_locations.map(&:lineno), e3.backtrace
+e4 = begin; raise RuntimeError, "z", ["c:3"]; rescue => x; x; end
+p e4.backtrace_locations, e4.backtrace
+p ErrorHighlight.spot(e3, backtrace_location: e.backtrace_locations[0]).class
+p((ErrorHighlight.spot(1) rescue $!.class))
+`, `Array
+true
+true
+2
+"foo"
+true
+true
+Thread::Backtrace::Location
+nil
+nil
+[9]
+["b:2"]
+nil
+["c:3"]
+NilClass
+TypeError
+`},
 	// Exception#cause: $! at raise, cause: (rack re-raises a form error with
 	// it), circular causes, and hidden from instance_variables
 	{"raise-cause", `

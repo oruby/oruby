@@ -82,6 +82,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initSharedCache()
 
 	mrb.initKernel()
+	mrb.initRandom()
 	mrb.initTimeout()
 	mrb.initObject()
 	mrb.initStruct()

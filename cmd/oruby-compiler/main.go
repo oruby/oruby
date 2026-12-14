@@ -34,6 +34,7 @@ var (
 	verbose    = flag.Bool("v", false, "Verbose output")
 	pkgSize    = flag.Int("pkgsize", -1, "Split the bundle into Go packages of about N modules each (-1 = auto (>40 modules), 0 = one package)")
 	evalsFile  = flag.String("evals", "", "JSON lines of recorded string evals ({\"src\",\"file\",\"line\"}) to compile into the bundle (-runtime pure)")
+	srcFrames  = flag.Bool("source-frames", false, "Record compiled frames for backtraces and caller_locations (-runtime pure; on in oruby build with aot_scope: all)")
 	modulePath = flag.String("module", "", "Go import path of the -outdir package, for its group packages gNNN (default \"app\")")
 	gemsFlag   = flag.String("gems", compiler.GemsAll, "Gems to link: all, core (without the web gems: HTTP, Rack, sockets, TLS, open-uri; about 7 MB smaller) or auto (core unless the program requires them)")
 	stripFlag  = flag.Bool("strip", false, "Strip symbols and DWARF from the binary (about 8 MB smaller; Go debuggers need them)")
@@ -276,6 +277,8 @@ func main() {
 		Evals:       readEvals(*evalsFile),
 		NoFormat:    noFormat,
 		Runtime:     *runtimeF,
+
+		PureSourceFrames: *srcFrames,
 	})
 
 	var goSrc string
@@ -365,6 +368,8 @@ func main() {
 			RBS:         rbsEnv,
 			CheckRBS:    *checkRBS,
 			Runtime:     *runtimeF,
+
+			PureSourceFrames: *srcFrames,
 		})
 		goSrc, err = codegen.GenerateIrep(mrb, irep)
 		for _, d := range codegen.Diagnostics() {

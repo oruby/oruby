@@ -92,7 +92,7 @@ func buildAOT(t *testing.T, dir string) (bin, skip string, err error) {
 		if err := os.MkdirAll(filepath.Join(mod, p.pkg), 0o755); err != nil {
 			return "", "", err
 		}
-		gen := exec.Command(orc, "-runtime", "pure", "-mrbc", mrbc, "-bundle=false", "-progress", "off",
+		gen := exec.Command(orc, "-runtime", "pure", "-source-frames", "-mrbc", mrbc, "-bundle=false", "-progress", "off",
 			"-pkg", p.pkg, "-o", filepath.Join(mod, p.pkg, "gen.go"), rb)
 		if out, err := gen.CombinedOutput(); err != nil {
 			return "", "", fmt.Errorf("compiling %s: %v\n%s", p.name, err, out)

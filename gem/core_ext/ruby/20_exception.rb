@@ -184,3 +184,13 @@ class Hash
     raise KeyError.new("key not found: #{key.inspect}", receiver: self, key: key)
   end
 end
+
+# ErrorHighlight, which MRI loads at boot: its spot answers nil, as MRI's
+# does for code it cannot parse back (no RubyVM::AbstractSyntaxTree here).
+# Rails' Thread::Backtrace::Location#spot calls it for the error page.
+module ErrorHighlight
+  def self.spot(obj, **)
+    raise TypeError, "Exception is expected" unless obj.is_a?(Exception)
+    nil
+  end
+end

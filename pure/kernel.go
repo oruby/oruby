@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
@@ -73,51 +72,6 @@ func (mrb *MrbState) initKernel() {
 	}
 	mrb.DefineMethodV(k, "yield_self", kernelYieldSelf, ArgsNone())
 	mrb.DefineMethodV(k, "then", kernelYieldSelf, ArgsNone())
-	mrb.DefineModuleFunctionV(k, "rand", func(mrb *MrbState, _ Value) Value {
-		args := mrb.GetArgs()
-		if len(args) == 0 || args[0].IsNil() {
-			return FloatValue(mrb.random().Float64())
-		}
-		a := args[0]
-		if a.IsInt() {
-			n := a.Int()
-			if n <= 0 {
-				return FloatValue(mrb.random().Float64())
-			}
-			return IntValue(mrb.random().Int64N(n))
-		}
-		if a.Type() == MrbTTRange {
-			r := a.rng()
-			if r.beg.IsInt() && r.end.IsInt() {
-				lo, hi := r.beg.Int(), r.end.Int()
-				if !r.excl {
-					hi++
-				}
-				if hi <= lo {
-					return nilValue
-				}
-				return IntValue(lo + mrb.random().Int64N(hi-lo))
-			}
-		}
-		return FloatValue(mrb.random().Float64())
-	}, ArgsOpt(1))
-	// srand(seed = random): seeds the default generator and returns the
-	// previous seed, as MRI (Minitest prints it as --seed and shuffles the
-	// tests with it)
-	mrb.DefineModuleFunctionV(k, "srand", func(mrb *MrbState, _ Value) Value {
-		mrb.random()
-		old := mrb.rngSeed
-		seed := newSeed()
-		if a := mrb.GetArgsFirst(); !a.IsNil() {
-			v, err := mrb.convertType(a, MrbTTInteger, "Integer", "to_int")
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			seed = v.Int()
-		}
-		mrb.seedRandom(seed)
-		return IntValue(old)
-	}, ArgsOpt(1))
 	mrb.DefineModuleFunctionV(k, "Array", func(mrb *MrbState, _ Value) Value {
 		v := mrb.GetArgsFirst()
 		if v.IsNil() {
@@ -613,21 +567,24 @@ func (mrb *MrbState) initKernel() {
 			blk := mrb.GetArgsBlock()
 			frames := collectCallerFrames(mrb, 1, 0, false)
 			for _, f := range frames {
-				obj := mrb.allocObject(locCls)
-				_ = mrb.SetIV(obj, "@path", mrb.StrNew(f.file))
-				_ = mrb.SetIV(obj, "@lineno", IntValue(int64(f.line)))
-				if f.label != "" {
-					_ = mrb.SetIV(obj, "@label", mrb.StrNew(f.label))
-				} else {
-					_ = mrb.SetIV(obj, "@label", nilValue)
-				}
-				if _, err := mrb.Yield(blk, obj); err != nil {
+				if _, err := mrb.Yield(blk, mrb.newBacktraceLocation(f)); err != nil {
 					return mrb.RaiseError(err)
 				}
 			}
 			return nilValue
 		}, ArgsNone())
 	}
+	// ErrorHighlight, which MRI loads at boot: its spot answers nil, as
+	// MRI's does for code it cannot parse back (no RubyVM::AbstractSyntaxTree
+	// here). Rails' Thread::Backtrace::Location#spot calls it for the error
+	// page.
+	eh := mrb.DefineModule("ErrorHighlight")
+	mrb.DefineClassMethodV(eh, "spot", func(mrb *MrbState, _ Value) Value {
+		if a := mrb.GetArgs(); len(a) == 0 || a[0].Type() != MrbTTException {
+			return mrb.Raise(mrb.typeError, "Exception is expected")
+		}
+		return nilValue
+	}, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "__method_recursive?", kernelMethodRecursiveP, ArgsArg(1, 1))
 	mr := mrb.Intern("__method_recursive?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
@@ -1951,22 +1908,26 @@ func kernelCallerLocations(mrb *MrbState, _ Value) Value {
 	if frames == nil {
 		return nilValue
 	}
-	tv := mrb.constGetOpt(mrb.objectClass, mrb.Intern("Thread"))
-	btv := mrb.constGetOpt(tv.class(), mrb.Intern("Backtrace"))
-	locCls := mrb.constGetOpt(btv.class(), mrb.Intern("Location")).class()
 	out := make([]Value, len(frames))
 	for i, f := range frames {
-		obj := mrb.allocObject(locCls)
-		_ = mrb.SetIV(obj, "@path", mrb.StrNew(f.file))
-		_ = mrb.SetIV(obj, "@lineno", IntValue(int64(f.line)))
-		if f.label != "" {
-			_ = mrb.SetIV(obj, "@label", mrb.StrNew(f.label))
-		} else {
-			_ = mrb.SetIV(obj, "@label", nilValue)
-		}
-		out[i] = obj
+		out[i] = mrb.newBacktraceLocation(f)
 	}
 	return mrb.aryValue(out)
+}
+
+// newBacktraceLocation makes a Thread::Backtrace::Location of f.
+func (mrb *MrbState) newBacktraceLocation(f rubySourceFrame) Value {
+	tv := mrb.constGetOpt(mrb.objectClass, mrb.Intern("Thread"))
+	btv := mrb.constGetOpt(tv.class(), mrb.Intern("Backtrace"))
+	obj := mrb.allocObject(mrb.constGetOpt(btv.class(), mrb.Intern("Location")).class())
+	_ = mrb.SetIV(obj, "@path", mrb.StrNew(f.file))
+	_ = mrb.SetIV(obj, "@lineno", IntValue(int64(f.line)))
+	if f.label != "" {
+		_ = mrb.SetIV(obj, "@label", mrb.StrNew(f.label))
+	} else {
+		_ = mrb.SetIV(obj, "@label", nilValue)
+	}
+	return obj
 }
 
 func kernelCaller(mrb *MrbState, _ Value) Value {
@@ -2114,19 +2075,3 @@ func ivHas(t *ivTable, k MrbSym) bool {
 	_, ok := t.get(k)
 	return ok
 }
-
-// random is the state's default generator, seeded at random on first use.
-func (mrb *MrbState) random() *rand.Rand {
-	if mrb.rng == nil {
-		mrb.seedRandom(newSeed())
-	}
-	return mrb.rng
-}
-
-func (mrb *MrbState) seedRandom(seed int64) {
-	mrb.rngSeed = seed
-	mrb.rng = rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15))
-}
-
-// newSeed is a random seed: positive, as MRI's, and an immediate Integer
-func newSeed() int64 { return rand.Int64N(1 << 60) }

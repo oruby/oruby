@@ -20,9 +20,14 @@ type rawBacktraceFrame struct {
 // RException is an Exception (struct RException).
 type RException struct {
 	RBasic
-	mesg        Value
-	backtrace   Value
-	rawBT       []rawBacktraceFrame
+	mesg      Value
+	backtrace Value
+	rawBT     []rawBacktraceFrame
+	// btFrames: the raised backtrace's frames once rawBT is resolved, and
+	// locations their Thread::Backtrace::Locations (backtrace_locations),
+	// made on first use; set_backtrace keeps both, as MRI's
+	btFrames    []rubySourceFrame
+	locations   Value
 	noBacktrace bool
 	errno       int64 // SystemCallError#errno, when hasErrno
 	hasErrno    bool
@@ -316,8 +321,8 @@ func (mrb *MrbState) SetExcBacktrace(v, bt Value) error {
 		return ETypeError("exception expected")
 	}
 	e := v.exc()
+	mrb.excBacktrace(e) // backtrace_locations keeps the raised frames
 	e.backtrace = bt
-	e.rawBT = nil
 	mrb.wb(&e.RBasic, bt)
 	return nil
 }
@@ -449,6 +454,7 @@ func formatBacktraceLine(file string, line int, label string) string {
 func (mrb *MrbState) excBacktrace(e *RException) Value {
 	if e.backtrace.IsNil() && len(e.rawBT) > 0 {
 		vals := make([]Value, len(e.rawBT))
+		frames := make([]rubySourceFrame, len(e.rawBT))
 		for i, f := range e.rawBT {
 			var file, label string
 			var line int
@@ -463,13 +469,34 @@ func (mrb *MrbState) excBacktrace(e *RException) Value {
 				line = f.aot.line
 				label = f.aot.label
 			}
+			frames[i] = rubySourceFrame{file: file, line: line, label: label}
 			vals[i] = mrb.StrNew(formatBacktraceLine(file, line, label))
 		}
 		e.backtrace = mrb.AryNewFrom(vals)
-		e.rawBT = nil
+		e.rawBT, e.btFrames, e.locations = nil, frames, nilValue
 		mrb.wb(&e.RBasic, e.backtrace)
 	}
 	return e.backtrace
+}
+
+// excBacktraceLocations is Exception#backtrace_locations: the raised
+// backtrace as Thread::Backtrace::Locations, nil when the exception was not
+// raised with one (new, or raise's third argument), as MRI's.
+func (mrb *MrbState) excBacktraceLocations(e *RException) Value {
+	if !e.locations.IsNil() {
+		return e.locations
+	}
+	mrb.excBacktrace(e)
+	if e.btFrames == nil {
+		return nilValue
+	}
+	out := make([]Value, len(e.btFrames))
+	for i, f := range e.btFrames {
+		out[i] = mrb.newBacktraceLocation(f)
+	}
+	e.locations = mrb.aryValue(out)
+	mrb.wb(&e.RBasic, e.locations)
+	return e.locations
 }
 
 // backtraceOf builds a backtrace of the current frames, innermost first.

@@ -345,6 +345,7 @@ func (mrb *MrbState) MinorGC() {
 			e := (*RException)(unsafe.Pointer(b))
 			markVal(e.mesg)
 			markVal(e.backtrace)
+			markVal(e.locations)
 		case MrbTTBreak:
 			br := (*RBreak)(unsafe.Pointer(b))
 			markVal(br.val)

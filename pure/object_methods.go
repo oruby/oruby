@@ -522,6 +522,16 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 			t.vals = append(t.vals, src.vals...)
 		}
 		dup = v
+	case MrbTTCData:
+		// a new object sharing the Go value: initialize_copy (Random's)
+		// replaces it with a copy, as MRI's allocator and init_copy do
+		src := self.data()
+		d := &RData{Data: src.Data, Type: src.Type}
+		d.tt, d.c = MrbTTCData, mrb.ObjClass(self)
+		if src.iv != nil {
+			d.iv = &ivTable{shape: src.iv.shape, vals: append([]Value(nil), src.iv.vals...)}
+		}
+		dup = mrb.registerObj(&d.RBasic)
 	default:
 		return self
 	}

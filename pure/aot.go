@@ -322,7 +322,22 @@ func (mrb *MrbState) AotErr() error {
 	if mrb.exc == nil {
 		return &AotError{mrb, nilValue}
 	}
+	mrb.aotCaptureBacktrace()
 	return &AotError{mrb, objValue(mrb.exc)}
+}
+
+// aotCaptureBacktrace gives a raised exception its backtrace when compiled
+// code first takes it up (returns it, AotErr, or tests it for a rescue,
+// AotExcIsUnwind), as vmUnwindRaise does for the VM: the raising compiled
+// frame is still on aotFrames then.
+func (mrb *MrbState) aotCaptureBacktrace() {
+	if mrb.exc.tt != MrbTTException {
+		return
+	}
+	e := (*RException)(unsafePointer(mrb.exc))
+	if !e.noBacktrace && e.backtrace.IsNil() && len(e.rawBT) == 0 {
+		e.rawBT = mrb.captureRawBacktrace()
+	}
 }
 
 // AotBoundaryErr takes the pending exception at the boundary of a compiled
@@ -462,6 +477,7 @@ func (mrb *MrbState) AotExcIsUnwind() bool {
 	if mrb.exc == nil {
 		return false
 	}
+	mrb.aotCaptureBacktrace()
 	if mrb.exc.tt == MrbTTBreak {
 		return true
 	}

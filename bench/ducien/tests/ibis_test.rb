@@ -15,6 +15,7 @@ if ARGV.first == "test"
   # test paths name the bundled tests, not the working directory's
   ARGV[1..] = ARGV[1..].map { |a| a.start_with?("test/") || a == "test" ? File.join(__dir__, a) : a }
   require_relative "json_reporter"
+  require_relative "browser_debug" if ENV["BROWSER_DEBUG"]
 
   # System tests attach fixture files (attach_file Rails.root.join(...)):
   # Chrome reads them by path, and a bundled file has none on disk, so a

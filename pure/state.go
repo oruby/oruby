@@ -6,7 +6,6 @@ package pure
 import (
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"os"
 	"reflect"
 	"sync"
@@ -176,9 +175,9 @@ type MrbState struct {
 	gcLive         int
 	gcAllocSinceGC int
 	gcThreshold    int
-	// rng is the default random generator (Kernel#rand, Array#shuffle,
-	// Array#sample), seeded by Kernel#srand; rngSeed its seed (newRNG)
-	rng *rand.Rand
+	// rngMT is the default random generator (Kernel#rand, Random.rand,
+	// Array#shuffle/#sample; random.go), its seed Random's hidden __seed
+	rngMT *mt19937
 	// objectIDs are the object_ids handed out: MRI's sequential ids (8,
 	// 16, ...), never reused; the sweep drops a freed object's (hasID)
 	objectIDs map[*RBasic]int64
@@ -186,7 +185,6 @@ type MrbState struct {
 	// (fiberResume): GC roots until it returns
 	parkedStacks        map[*fiberStack]struct{}
 	lastObjectID        int64
-	rngSeed             int64
 	gcDisabled          bool
 	gcGen               uint32
 	gcMarks             []uint64

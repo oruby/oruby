@@ -136,6 +136,23 @@ func TestSplatCallsLegacyRespondTo(t *testing.T) {
 	}
 }
 
+// TestErrorHighlightSpot: ErrorHighlight is defined, as MRI loads it at
+// boot, and its spot answers nil: Rails' error page calls it through
+// Thread::Backtrace::Location#spot for every raised exception's frames.
+func TestErrorHighlightSpot(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	got, err := mrb.Eval(`
+      e = (raise "x" rescue $!)
+      [ErrorHighlight.spot(e, backtrace_location: e.backtrace_locations[0]).nil?,
+       (ErrorHighlight.spot(1) rescue $!.class) == TypeError].all?
+    `)
+	if err != nil || !got.Bool() {
+		t.Fatalf("ErrorHighlight.spot = %v, %v; want [true, true]", got, err)
+	}
+}
+
 func TestRuby2KeywordsPromotesOnlySplatCalls(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()

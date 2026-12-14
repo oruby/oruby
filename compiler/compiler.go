@@ -102,7 +102,7 @@ func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, i
 		GroupSize:        c.opts.GroupSize,
 		ModulePath:       c.opts.ModulePath,
 		NoFormat:         c.opts.NoFormat,
-		pureSourceFrames: c.opts.PureSourceFrames,
+		PureSourceFrames: c.opts.PureSourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
@@ -265,7 +265,7 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 		GroupSize:        c.opts.GroupSize,
 		ModulePath:       c.opts.ModulePath,
 		NoFormat:         c.opts.NoFormat,
-		pureSourceFrames: c.opts.PureSourceFrames,
+		PureSourceFrames: c.opts.PureSourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
@@ -323,7 +323,7 @@ func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extr
 		ModulePath:       c.opts.ModulePath,
 		SourceNames:      c.opts.SourceNames,
 		maxGroupBytes:    maxGroupBytes,
-		pureSourceFrames: c.opts.PureSourceFrames,
+		PureSourceFrames: c.opts.PureSourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 		NoFormat:         c.opts.NoFormat,

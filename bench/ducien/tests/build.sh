@@ -26,7 +26,7 @@ rsync -a --delete --exclude /.git --exclude /node_modules --exclude /log --exclu
   --exclude /storage --exclude /ios --exclude /docs --exclude /private --exclude /bunny-edge-script \
   --exclude /public/vite-dev --exclude /config/master.key "$DUCIEN/" "$WORK/app/"
 mkdir -p "$WORK/app/log" "$WORK/app/tmp"
-cp "$HERE/ibis-test.yml" "$HERE/ibis_test.rb" "$HERE/json_reporter.rb" "$WORK/app/"
+cp "$HERE/ibis-test.yml" "$HERE/ibis_test.rb" "$HERE/json_reporter.rb" "$HERE/browser_debug.rb" "$WORK/app/"
 
 echo "== test assets"
 # built once for both engines (run.sh turns Vite's autoBuild off, as pure's

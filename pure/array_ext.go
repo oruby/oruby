@@ -400,30 +400,47 @@ func (mrb *MrbState) initArrayExt() {
 		}
 		return mrb.aryValue(removed)
 	}, ArgsArg(1, 1))
-	shuffled := func(mrb *MrbState, a []Value) []Value {
-		out := append([]Value(nil), a...)
-		mrb.random().Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
-		return out
+	// shuffle(random: Random), shuffle!, sample(n = nil, random: Random):
+	// MRI's algorithms and draws (random.go), so a seeded one is MRI's
+	shuffleInto := func(mrb *MrbState, ary *RArray) error {
+		_, randgen := mrb.randomArgs()
+		n := len(ary.a)
+		return mrb.aryShuffle(randgen, ary.a, func() bool { return len(ary.a) == n })
 	}
 	mrb.DefineMethodV(ac, "shuffle", func(mrb *MrbState, self Value) Value {
-		return mrb.aryValue(shuffled(mrb, self.ary().a))
+		out := mrb.aryValue(append([]Value(nil), self.ary().a...))
+		if err := shuffleInto(mrb, out.ary()); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return out
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "shuffle!", func(mrb *MrbState, self Value) Value {
 		if err := mrb.aryCheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		self.ary().a = shuffled(mrb, self.ary().a)
-		mrb.wbSlice(&self.ary().RBasic, self.ary().a)
+		if err := shuffleInto(mrb, self.ary()); err != nil {
+			return mrb.RaiseError(err)
+		}
 		return self
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "sample", func(mrb *MrbState, self Value) Value {
-		a := self.ary().a
-		args := mrb.GetArgs()
-		if len(args) == 0 || args[0].Type() == MrbTTHash {
-			if len(a) == 0 {
+		args, randgen := mrb.randomArgs()
+		if len(args) == 0 {
+			a := self.ary().a
+			if len(a) < 2 {
+				if len(a) == 0 {
+					return nilValue
+				}
+				return a[0]
+			}
+			i, err := mrb.randUptoLen(randgen, len(a))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if a = self.ary().a; i >= len(a) {
 				return nilValue
 			}
-			return a[mrb.random().IntN(len(a))]
+			return a[i]
 		}
 		nv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
 		if err != nil {
@@ -432,10 +449,10 @@ func (mrb *MrbState) initArrayExt() {
 		if nv.Int() < 0 {
 			return mrb.Raise(mrb.argumentError, "negative sample number")
 		}
-		out := shuffled(mrb, a)
-		if n := int(nv.Int()); n < len(out) {
-			out = out[:n]
+		out, err := mrb.arySample(randgen, self.ary(), int(min(nv.Int(), int64(len(self.ary().a)))))
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
-		return mrb.aryValue(out)
+		return out
 	}, ArgsAny())
 }

@@ -30,7 +30,7 @@ type CodeGenOptions struct {
 	SourceNames      bool         // Name generated Go files after their Ruby source
 	NoFormat         bool         // Skip go/format on generated code
 	maxGroupBytes    int
-	pureSourceFrames bool
+	PureSourceFrames bool
 	noOrbSource      bool
 	orbSourceKeep    []string
 }
@@ -2589,7 +2589,7 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		file:             inf.file,
 		isERB:            strings.HasSuffix(inf.file, ".erb") && inf.kind == kindMethod && g.pure(),
 		mayReadMatchData: unitMayReadMatchData(unit),
-		hasFrame:         inf.file != "" && unitNeedsShadowFrame(unit) && (!g.pure() || g.opts.pureSourceFrames),
+		hasFrame:         inf.file != "" && unitNeedsShadowFrame(unit) && (!g.pure() || g.opts.PureSourceFrames),
 	}
 	e.kidx, e.bidx = enterLayout(unit)
 	if a, ok := g.compiledArity[inf.fn]; ok {
