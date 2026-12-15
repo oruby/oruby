@@ -35,4 +35,12 @@ void _orb_ctx_status(mrb_state *mrb, int status);
 int _orb_fiber_run(mrb_state *mrb, mrb_value body, mrb_int argc, const mrb_value *argv, mrb_value *result);
 void _orb_threads_active(int delta);
 
+// Thread::Mutex and Thread.current front ends (go-mutex.c)
+mrb_int _orb_thread_token(mrb_state *mrb);
+mrb_value _orb_mutex_held(mrb_state *mrb);
+void _orb_mutex_take(mrb_state *mrb, mrb_value self, mrb_value fiber);
+void _orb_mutex_release(mrb_state *mrb, mrb_value self);
+void _orb_thread_set_current(mrb_state *mrb, mrb_value obj);
+void _orb_mutex_install(mrb_state *mrb, struct RClass *mutex, struct RClass *thread);
+
 #endif

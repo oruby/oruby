@@ -12,40 +12,32 @@ import (
 // the GVL) until it is unlocked; one held by another fiber of the same
 // thread, or by itself, is MRI's ThreadError. Its state changes only under
 // the GVL, so it needs no lock of its own.
+//
+// Who holds it is in hidden instance variables of the Mutex, shared with
+// the C front ends of go-mutex.c, which take and give back a free Mutex
+// nobody waits for without coming here: rmutex keeps the waiters, and their
+// count for the C side (__oruby_mx_wait).
 type rmutex struct {
-	locked  bool
-	owner   oruby.Value   // the Fiber holding the lock; also kept in ivarOwner for the GC
-	thread  *oruby.Thread // the thread of that Fiber (nil before the first Thread.new)
 	waiters []*waiter
-	self    oruby.Value // the Mutex object, while it is held by a thread
 }
 
-// heldSet is the locked mutexes of mrb's threads (stored as the "thread"
-// gem's per-state data on mrb), for releaseHeld when a thread finishes
-func heldSet(mrb *oruby.MrbState) map[*rmutex]struct{} {
-	h, _ := mrb.GemData("thread").(map[*rmutex]struct{})
-	return h
-}
-
-// releaseHeld unlocks what the finished thread t holds
+// releaseHeld unlocks what the finishing thread t, the current one, holds
 func releaseHeld(mrb *oruby.MrbState, t *oruby.Thread) {
-	for rm := range heldSet(mrb) {
-		if rm.locked && rm.thread == t {
-			rm.release(mrb, rm.self)
+	tok := mrb.ThreadToken()
+	for _, m := range mrb.MutexesHeld() {
+		if thr := mrb.IVGet(m, oruby.Sym___oruby_mx_thr); !thr.IsNil() && thr.Int64() == tok {
+			mutexData(mrb, m).release(mrb, m)
 		}
 	}
 }
 
 func newMutex() *rmutex { return &rmutex{} }
 
-// the hidden instance variable that keeps the owning Fiber alive
-const ivarOwner = "__oruby_owner__"
-
 func currentFiber(mrb *oruby.MrbState) oruby.Value {
 	if !mrb.ClassDefined("Fiber") {
 		return mrb.NilValue()
 	}
-	f, err := mrb.Funcall(mrb.ClassGet("Fiber"), mrb.Intern("current"))
+	f, err := mrb.Funcall(mrb.ClassGetID(oruby.Sym_Fiber).Value(), oruby.Sym_current)
 	if err != nil {
 		mrb.ExcClear()
 		return mrb.NilValue()
@@ -62,29 +54,39 @@ func mutexData(mrb *oruby.MrbState, self oruby.Value) *rmutex {
 	return rm
 }
 
-func (rm *rmutex) take(mrb *oruby.MrbState, self, owner oruby.Value) {
-	rm.locked, rm.owner, rm.thread = true, owner, mrb.CurrentThread()
-	mrb.IVSet(self, mrb.Intern(ivarOwner), owner)
-	if rm.thread != nil {
-		if h := heldSet(mrb); h != nil {
-			rm.self = self
-			h[rm] = struct{}{}
-		}
+// owner is the Fiber holding self, nil while it is free
+func owner(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+	return mrb.IVGet(self, oruby.Sym___oruby_mx_owner)
+}
+
+// heldHere: self is held by a fiber of the current thread
+func heldHere(mrb *oruby.MrbState, self oruby.Value) bool {
+	thr := mrb.IVGet(self, oruby.Sym___oruby_mx_thr)
+	return !thr.IsNil() && thr.Int64() == mrb.ThreadToken()
+}
+
+// syncWait tells the C side whether anyone waits
+func (rm *rmutex) syncWait(mrb *oruby.MrbState, self oruby.Value) {
+	var n oruby.Value = oruby.Nil
+	if len(rm.waiters) > 0 {
+		n = mrb.FixnumValue(len(rm.waiters))
 	}
+	mrb.IVSet(self, oruby.Sym___oruby_mx_wait, n)
 }
 
 // tryLock takes the lock when it is free; err for MRI's deadlocks. sched:
 // the current fiber waits through its scheduler, which a fiber of the
 // thread holding it can then unblock (no deadlock)
 func (rm *rmutex) tryLock(mrb *oruby.MrbState, self, cur, sched oruby.Value) (bool, error) {
-	if !rm.locked {
-		rm.take(mrb, self, cur)
+	o := owner(mrb, self)
+	if o.IsNil() {
+		mrb.MutexTake(self, cur)
 		return true, nil
 	}
-	if rm.owner.Pointer() == cur.Pointer() {
+	if o.Pointer() == cur.Pointer() {
 		return false, oruby.EThreadError("deadlock; recursive locking")
 	}
-	if sched.IsNil() && rm.thread == mrb.CurrentThread() {
+	if sched.IsNil() && heldHere(mrb, self) {
 		return false, oruby.EThreadError("deadlock; lock already owned by another fiber belonging to the same thread")
 	}
 	return false, nil
@@ -97,6 +99,7 @@ func (rm *rmutex) lockWait(mrb *oruby.MrbState, self, cur oruby.Value, uninterru
 	var pending error
 	var pendingExc *oruby.RException
 	dropFiber(&rm.waiters, cur) // its waiter from the last attempt
+	rm.syncWait(mrb, self)
 	for {
 		sched := mrb.FiberScheduler()
 		ok, err := rm.tryLock(mrb, self, cur, sched)
@@ -111,12 +114,14 @@ func (rm *rmutex) lockWait(mrb *oruby.MrbState, self, cur oruby.Value, uninterru
 		}
 		e := newWaiter(mrb, sched)
 		rm.waiters = append(rm.waiters, e)
+		rm.syncWait(mrb, self)
 		keepFibers(mrb, self, rm.waiters)
 		if e.w == nil {
 			return errBlock // waits in the scheduler; registered until it asks again
 		}
 		err = e.wait(mrb, self, oruby.Nil, -1, true)
 		dropWaiter(&rm.waiters, e)
+		rm.syncWait(mrb, self)
 		keepFibers(mrb, self, rm.waiters)
 		if err != nil {
 			if !uninterruptible {
@@ -137,13 +142,9 @@ func (rm *rmutex) lock(mrb *oruby.MrbState, self oruby.Value) error {
 
 // release frees the lock and wakes the first waiter
 func (rm *rmutex) release(mrb *oruby.MrbState, self oruby.Value) {
-	rm.locked, rm.owner, rm.thread = false, oruby.Nil, nil
-	mrb.IVSet(self, mrb.Intern(ivarOwner), oruby.Nil)
-	if h := heldSet(mrb); h != nil {
-		delete(h, rm)
-	}
-	rm.self = oruby.Nil
+	mrb.MutexRelease(self)
 	wakeFirstOf(mrb, &rm.waiters, self)
+	rm.syncWait(mrb, self)
 }
 
 // relock reacquires the mutex at the end of Mutex#sleep before any pending
@@ -158,10 +159,11 @@ func (rm *rmutex) unlock(mrb *oruby.MrbState, self oruby.Value) error {
 }
 
 func (rm *rmutex) unlockBy(mrb *oruby.MrbState, self, cur oruby.Value) error {
-	if !rm.locked {
+	o := owner(mrb, self)
+	if o.IsNil() {
 		return oruby.EThreadError("Attempt to unlock a mutex which is not locked")
 	}
-	if rm.owner.Pointer() != cur.Pointer() {
+	if o.Pointer() != cur.Pointer() {
 		return oruby.EThreadError("Attempt to unlock a mutex which is locked by another thread/fiber")
 	}
 	rm.release(mrb, self)
@@ -206,17 +208,6 @@ func mutexTryLock(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	rm := mutexData(mrb, self)
 	ok, _ := rm.tryLock(mrb, self, currentFiber(mrb), oruby.Nil)
 	return oruby.Bool(ok)
-}
-
-// Mutex#locked?
-func mutexLocked(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-	return oruby.Bool(mutexData(mrb, self).locked)
-}
-
-// Mutex#owned?: locked by the current Fiber
-func mutexOwned(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
-	rm := mutexData(mrb, self)
-	return oruby.Bool(rm.locked && rm.owner.Pointer() == currentFiber(mrb).Pointer())
 }
 
 // Mutex#synchronize { } -> the block's value; the lock is released however

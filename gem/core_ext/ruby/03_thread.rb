@@ -210,6 +210,8 @@ class Thread
     @__oruby_location = loc ? "#{loc[0]}:#{loc[1]}" : nil
     @__oruby_report = Thread.report_on_exception
     @__oruby_group = Thread.current.group
+    prio = Thread.current.priority # inherited, as in MRI
+    @__oruby_priority = prio unless prio == 0
     storage = Fiber.current.__send__(:__oruby_storage_copy)
     body = proc do
       catch(kill_tag) do
@@ -239,6 +241,7 @@ class Thread
       end
     end
     __oruby_start(body)
+    __oruby_priority_set(@__oruby_priority) if @__oruby_priority
     self
   end
   private :__oruby_init
@@ -486,6 +489,8 @@ class Thread
   def priority=(n)
     n = Kernel.__to_int(n)
     @__oruby_priority = n.clamp(-3, 3)
+    __oruby_priority_set(@__oruby_priority) # its time slice (thread.go)
+    @__oruby_priority
   end
 
   # a thread that ended keeps its group, as MRI 4.1's (ThreadGroup#list

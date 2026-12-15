@@ -3,6 +3,7 @@ package core_ext
 import (
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/oruby/oruby"
@@ -462,6 +463,11 @@ func TestThreadAndDetach(t *testing.T) {
 		`m = Mutex.new; n = 0; 4.times.map { Thread.new { 100.times { m.synchronize { n += 1 } } } }.each(&:join); n`:          "400",
 		`t = Thread.new { sleep }; Thread.pass until t.stop?; t.kill; t.join; t.alive?`:                                        "false",
 		`Process.detach(2147483647).value`: "nil",
+		// go-mutex.c's front ends and the scheduler (thread.go)
+		`m = Mutex.new; t = Thread.new { m.lock; :held }; [t.value, m.locked?]`:                                                                   "[:held, false]",
+		`m = Mutex.new; m.lock; r = nil; t = Thread.new { m.synchronize { r = 1 } }; Thread.pass until t.stop?; m.unlock; t.join; [r, m.locked?]`: "[1, false]",
+		`m = Mutex.new; [m.synchronize { m.owned? }, Thread.new { m.synchronize { Thread.current } }.value.equal?(Thread.main)]`:                  "[true, false]",
+		`Thread.current.priority = 2; [Thread.new { Thread.current.priority }.value, Thread.current.send(:priority=, -9)]`:                        "[2, -3]",
 	} {
 		t.Run(expression, func(t *testing.T) {
 			mrb := oruby.MrbOpen()
@@ -474,6 +480,49 @@ func TestThreadAndDetach(t *testing.T) {
 				t.Fatalf("%s = %s, want %s", expression, got, want)
 			}
 		})
+	}
+}
+
+// SetThreadEventHook sees each thread start, take and give back the GVL,
+// and end, in that order
+func TestThreadEventHook(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	var mu sync.Mutex
+	seen := map[*oruby.Thread][]oruby.ThreadEvent{}
+	mrb.SetThreadEventHook(func(ev oruby.ThreadEvent, th *oruby.Thread) {
+		if th.Main() {
+			return
+		}
+		mu.Lock()
+		seen[th] = append(seen[th], ev)
+		mu.Unlock()
+	})
+	if _, err := mrb.Eval(`q = Queue.new; t = Thread.new { q.pop }; q << 1; t.join`); err != nil {
+		t.Fatal(err)
+	}
+	mrb.SetThreadEventHook(nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 {
+		t.Fatalf("events for %d threads, want 1", len(seen))
+	}
+	for _, evs := range seen {
+		if evs[0] != oruby.ThreadEventStarted || evs[len(evs)-1] != oruby.ThreadEventExited {
+			t.Fatalf("events %v: want started first, exited last", evs)
+		}
+		ready, resumed := 0, 0
+		for _, e := range evs {
+			switch e {
+			case oruby.ThreadEventReady:
+				ready++
+			case oruby.ThreadEventResumed:
+				resumed++
+			}
+		}
+		if ready == 0 || ready != resumed {
+			t.Fatalf("events %v: every ready must be followed by a resume", evs)
+		}
 	}
 }
 

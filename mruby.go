@@ -96,7 +96,10 @@ type MrbState struct {
 	sched             *threadSched // Ruby threads (thread.go); nil until the first Thread.new
 	threadFinishHooks []func(t *Thread)
 	mainFiberSched    bool  // the main thread has a Fiber scheduler (before the first Thread.new)
-	pendingUnblocks   Value // scheduler unblocks for the Ruby side (thread.go DeferUnblock)
+	mainPriority      int32 // the main thread's priority (before the first Thread.new)
+	threadHook        atomic.Pointer[ThreadEventHook]
+	gvlStats          *gvlStats // ORUBY_GVL_STATS: GVL waits and holds, reported at exit
+	pendingUnblocks   Value     // scheduler unblocks for the Ruby side (thread.go DeferUnblock)
 
 	// the exit status an at_exit handler decided (RunAtExitHandlers)
 	atExitStatus    int
@@ -158,6 +161,9 @@ func NewCore() (*MrbState, error) {
 		nil,
 		nil,
 		false,
+		0,
+		atomic.Pointer[ThreadEventHook]{},
+		nil,
 		Nil,
 		0,
 		false,
