@@ -33,6 +33,8 @@ func TestExtension(t *testing.T) {
 	}
 	eval(t, `CAPITest::ANSWER.inspect`, `42`)
 	eval(t, `[CAPITest.coerce(1, nil), CAPITest.coerce(2, 3)].inspect`, `[[nil, 1.5], [-1, 2.5]]`)
+	eval(t, `[1, 2**62, 2**63 - 1, 2**64].map { CAPITest.int_kind(_1) }.inspect`,
+		`[[true, true, false, 1], [true, false, true, 8], [true, false, true, 8], [true, false, true, 9]]`)
 	eval(t, `CAPITest.op_ids(13).inspect`, `[3, 26, 12, true, :+, "^", true, 9, NaN, :ary, true, 3, 4]`)
 	eval(t, `CAPITest.scan(1).inspect`, `[1, 1, nil, nil, [], nil, false]`)
 	eval(t, `CAPITest.scan(1, 2, 3, 4, 5, k: 6) { }.inspect`, `[5, 1, 2, 3, [4, 5], {k: 6}, true]`)

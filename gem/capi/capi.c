@@ -369,7 +369,9 @@ int rb_type(VALUE v) {
   switch (mrb_type(m)) {
   case MRB_TT_FALSE: return mrb_nil_p(m) ? T_NIL : T_FALSE;
   case MRB_TT_TRUE: return T_TRUE;
-  case MRB_TT_INTEGER: return T_FIXNUM;
+  /* a boxed Integer is past MRI's Fixnum range (orb_capi_value): a Bignum
+     there (openssl's BN conversion takes RB_INTEGER_TYPE_P) */
+  case MRB_TT_INTEGER: return T_BIGNUM;
   case MRB_TT_FLOAT: return T_FLOAT;
   case MRB_TT_SYMBOL: return T_SYMBOL;
   case MRB_TT_CPTR: return T_DATA;

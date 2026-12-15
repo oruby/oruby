@@ -209,10 +209,22 @@ static VALUE t_coerce(VALUE self, VALUE x, VALUE y) {
   return r;
 }
 
+/* an Integer past MRI's Fixnum range is a Bignum, as openssl's BN
+   conversion expects: [integer?, fixnum?, bignum?, its bytes] */
+static VALUE t_int_kind(VALUE self, VALUE x) {
+  VALUE r = rb_ary_new();
+  rb_ary_push(r, RB_INTEGER_TYPE_P(x) ? Qtrue : Qfalse);
+  rb_ary_push(r, FIXNUM_P(x) ? Qtrue : Qfalse);
+  rb_ary_push(r, RB_TYPE_P(x, T_BIGNUM) ? Qtrue : Qfalse);
+  rb_ary_push(r, SIZET2NUM(rb_absint_size(x, NULL)));
+  return r;
+}
+
 void Init_capi_testext(void) {
   mTest = rb_define_module("CAPITest");
   rb_define_module_function(mTest, "op_ids", t_op_ids, 1);
   rb_define_module_function(mTest, "coerce", t_coerce, 2);
+  rb_define_module_function(mTest, "int_kind", t_int_kind, 1);
   rb_define_module_function(mTest, "scan", t_scan, -1);
   rb_define_module_function(mTest, "yield2", t_yield, 1);
   rb_define_module_function(mTest, "protect", t_protect, 1);
