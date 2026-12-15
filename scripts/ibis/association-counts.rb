@@ -3,7 +3,7 @@
 module IbisAssociationCounts
   SUPPORTED = ActiveRecord::VERSION::STRING == "8.1.4.1"
   SLOT = :__ibis_association_count
-  def self.read(relation, owner, name)
+  def self.read(relation, owner, name, plan = nil)
     return yield unless SUPPORTED && relation.is_a?(ActiveRecord::Relation) && relation.loaded?
     rows = relation.records
     return yield unless rows.length.between?(2, 256) && rows.first.equal?(owner)
@@ -20,7 +20,7 @@ module IbisAssociationCounts
     slot = Thread.current
     old = slot[SLOT]
     begin
-      slot[SLOT] = [rows.map { |r| r[key] }, reflection]
+      slot[SLOT] = [rows.map { |r| r[key] }, reflection, plan]
       yield
     ensure
       slot[SLOT] = old
@@ -33,7 +33,7 @@ module IbisAssociationCounts
     def cache_sql(sql, name, binds, &block)
       context = Thread.current[IbisAssociationCounts::SLOT]
       if context && binds.length == 1 && binds.first.instance_of?(ActiveRecord::Relation::QueryAttribute)
-        ids, reflection = context
+        ids, reflection, plan = context
         bind = binds.first
         table = quote_table_name(reflection.klass.table_name)
         column = quote_column_name(reflection.foreign_key)
@@ -46,6 +46,7 @@ module IbisAssociationCounts
           return super unless params.each_with_index.all? { |param, i| param.value_for_database == ids[i] }
           grouped = "SELECT #{predicate}, COUNT(*) FROM #{table} WHERE #{predicate} IN (#{(['?'] * ids.length).join(', ')}) GROUP BY #{predicate}"
           counts = internal_exec_query(grouped, "Ibis Association Counts", params).rows.to_h
+          plan&.record(self, sql, reflection, bind) { params }
           params.each_with_index do |param, index|
             query_cache.compute_if_absent([sql, [param]]) do
               ActiveRecord::Result.new(["COUNT(*)"], [[counts.fetch(ids[index], 0)]])

@@ -122,7 +122,7 @@ COPY --from=app-build /app/Gemfile /app/Gemfile.lock ./
 COPY --from=ibis-html-build /out/oruby-evalc /usr/local/bin/
 USER 65532:65532
 
-FROM ibis-html-runtime AS ibis-html
+FROM ibis-html-runtime AS ibis-html-erb
 COPY --from=ibis-html-build /out/ibis /usr/local/bin/ibis
 ENTRYPOINT ["/usr/local/bin/ibis"]
 
@@ -143,6 +143,38 @@ COPY --from=ibis-count-build /app/app/ app/
 COPY --from=ibis-count-build /app/config/ config/
 COPY --from=ibis-count-build /out/ibis /usr/local/bin/ibis
 ENTRYPOINT ["/usr/local/bin/ibis"]
+
+# Guarded use of the grouped query's live Rails cache entries.
+FROM app-build AS ibis-lookup-build
+COPY scripts/ibis/prepare-association-counts.py scripts/ibis/association-counts.rb scripts/ibis/association-count-lookup.rb /count-pass/
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /count-pass/prepare-association-counts.py --lookup app/views/posts/index.html.erb
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-count-build /tmp/batch /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/lookup /out/ibis && diff -r /tmp/reference /tmp/lookup
+FROM ibis-html-runtime AS ibis-html-count-lookup
+COPY --from=ibis-lookup-build /app/app/ app/
+COPY --from=ibis-lookup-build /app/config/ config/
+COPY --from=ibis-lookup-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+FROM app-build AS ibis-size-build
+COPY scripts/ibis/prepare-association-counts.py scripts/ibis/association-counts.rb scripts/ibis/association-count-lookup.rb scripts/ibis/association-size-lookup.rb /count-pass/
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /count-pass/prepare-association-counts.py --size-lookup app/views/posts/index.html.erb
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-count-build /tmp/batch /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/lookup /out/ibis && diff -r /tmp/reference /tmp/lookup
+FROM ibis-html-runtime AS ibis-html-size-lookup
+COPY --from=ibis-size-build /app/app/ app/
+COPY --from=ibis-size-build /app/config/ config/
+COPY --from=ibis-size-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+# The fixture enables guarded size lookups only for the posts index.
+FROM ibis-html-size-lookup AS ibis-html
 
 # Compile the original Action View tag helper alongside the app and its ERB.
 FROM app-build AS ibis-tag-build

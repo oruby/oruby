@@ -139,14 +139,23 @@ YJIT is worth about 2.9x on /posts. Against the interpreter, bytecode oruby is a
 
 ## Docker build with trained HTML templates
 
-Build the same Rails fixture twice to measure the effect of compiling its ERB
-methods. Both images use the Ibis app compiler and the same Go extensions.
+The normal Ibis HTML target, `ibis-html`, enables the guarded association size
+lookup for `app/views/posts/index.html.erb`.
 
 ```sh
-for target in ibis-html ibis-html-control mri; do
+docker build -f examples/rails-bench/Dockerfile --target ibis-html -t rails-bench:ibis-html .
+docker run --rm --cpus=2 -e GOMAXPROCS=2 -e BENCH_N=600 \
+  -e 'BENCH_ONLY=posts (html)' rails-bench:ibis-html
+```
+
+To measure ERB compilation alone, compare `ibis-html-erb` with
+`ibis-html-control`. Both images use the same app and Go extensions.
+
+```sh
+for target in ibis-html-erb ibis-html-control mri; do
   docker build -f examples/rails-bench/Dockerfile --target "$target" -t "rails-bench:$target" .
 done
-for target in ibis-html ibis-html-control; do
+for target in ibis-html-erb ibis-html-control; do
   docker run --rm --cpus=2 -e GOMAXPROCS=2 -e BENCH_N=500 \
     -e 'BENCH_ONLY=posts (html)' "rails-bench:$target"
 done
@@ -390,3 +399,94 @@ To reproduce it, mount `examples/rails-bench/probe/tag_attributes.rb` as
 `/app/config/initializers/zz_tag_attributes.rb` and set `BENCH_BODY` to a
 writable path for comparison. The tag target also compares all six existing
 HTML fixtures during the Docker build.
+
+### Guarded lookup of batched association counts
+
+The opt-in `ibis-html-count-lookup` Docker target uses the Rails 8.1.4.1
+SQLite count pass with `prepare-association-counts.py --lookup`. Each
+rendered loop gets a fresh plan. The first grouped count records the SQL,
+model, table, foreign key, bind type and connection that produced it.
+Later rows call the application’s association reader and Rails’ ordinary
+`size`. For a synchronous `count(:all)` on the same model with only a
+matching foreign-key equality, the calculation can look up the bound SQL
+in the live Rails query cache before rebuilding the aggregate query.
+Rails emits its cache-hit notification. A cache miss follows the ordinary
+calculation. Loaded collections, unsaved records, and the zero-count
+loaded-state transition continue through the association code.
+
+From the repository root, build and verify the candidate with the same
+seeded SQLite app used for the grouped-count and MRI references.
+
+```sh
+for target in ibis-html-counts ibis-html-count-lookup mri; do
+  docker build -f examples/rails-bench/Dockerfile --target "$target" -t "rails-bench:$target" .
+done
+sh examples/rails-bench/probe/check-count-lookup.sh
+```
+
+The build compares six HTML responses with the grouped-count control and
+checks uncached SELECT counts. The separate probe compares full responses
+with MRI and counts cache hits. On a 20-row page it expects 19 hits. A write
+or explicit cache clear at row two yields zero hits. Loading the second
+row’s association, replacing its reader, scoping its count, or disabling
+the cache around its size call yields 18. Building an unsaved comment
+retains all 19 hits and adds the unsaved record to the rendered count.
+
+On 2026-12-14 the two Ibis images were built together from a frozen copy
+of the working tree at `19b2d4d`. Each timed Docker process used two CPUs
+and one in-process Rack client, warmed `GET /posts` 50 times and timed 600
+requests. Six rounds covered all runtime orders. Times are milliseconds
+per request, summarized across process means.
+
+| Runtime | Median | Range |
+| --- | ---: | ---: |
+| Ibis with grouped counts | 6.511 | 6.166–7.210 |
+| Ibis with guarded lookup | 6.088 | 5.726–11.860 |
+| MRI 4.1.0-preview1 + YJIT, ordinary Rails | 1.420 | 1.351–1.440 |
+
+The candidate had lower latency in five of six rounds. The median fell
+0.423 ms (6.5%). The 11.860 ms candidate run is included. This guarded
+implementation preserves the association and relation calls leading up
+to the aggregate query. The earlier 51% diagnostic bypassed those calls.
+
+### Positive association sizes
+
+The fixture’s `ibis-html` target inherits `ibis-html-size-lookup` and uses
+`prepare-association-counts.py --size-lookup` on the posts index.
+After the first grouped count, the render plan keeps the bound SQL cache
+keys for the page. The application still calls its association reader and
+the proxy’s `size`. At the collection association, the fast path accepts
+an untouched, unloaded has-many association with an empty target, the
+captured reflection and an eligible owner key. It checks the current
+scope, default scopes, counter cache, association methods, connection and
+Rails query cache. Only a live positive integer count can return early.
+The cache hit emits a Rails SQL notification. On a miss the existing
+calculation-level optimization is still available to Rails.
+
+The experiment targets stock Rails 8.1.4.1 association and SQLite query
+construction. Build `ibis-html`, `ibis-html-count-lookup`, and
+`mri` with the fixture Dockerfile. To check response parity and actual hits:
+
+```sh
+sh examples/rails-bench/probe/check-count-lookup.sh rails-bench:mri rails-bench:ibis-html size
+```
+
+The probe checks eleven scenarios, including a scoped count and a custom
+`count_records` method. On the zero-count row it asserts the association
+was unloaded just before the count and loaded immediately afterward.
+
+Six Linux/arm64 Docker rounds covered all three runtime orders, with two
+CPUs, one Rack client, 50 warm-up requests and 600 timed requests per
+process. Both Ibis builds used the frozen runtime source from the preceding
+paired experiment. Each number below summarizes full-page process means
+in milliseconds, with profiling disabled.
+
+| GET /posts | Median | Range |
+| --- | ---: | ---: |
+| Ibis, calculation-level lookup | 5.680 | 5.609–5.975 |
+| Ibis, positive size lookup | 4.089 | 4.038–4.629 |
+| MRI 4.1-preview1 + YJIT | 1.380 | 1.368–1.467 |
+
+The earlier return saved 1.591 ms per page (28.0%) and won all six
+rounds. The normal page made two uncached reads and took the size shortcut
+19 times. Its median time remained 2.96 times the MRI reference.
