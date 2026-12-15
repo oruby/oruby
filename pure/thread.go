@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -55,6 +56,74 @@ type threadScheduler struct {
 	live      []*rubyThread
 	closing   bool
 	stopClass *RClass
+	// tickStop stops the time-slice ticker (startSliceTicker), which runs
+	// while there are threads besides the main one; sliceStart is when the
+	// running thread got the interpreter (Unix nanoseconds)
+	tickStop   chan struct{}
+	sliceStart atomic.Int64
+}
+
+// Requests in MrbState.intr, served by safepoint.
+const (
+	intrSlice   = 1 << iota // the running thread's time slice ended
+	intrTimeout             // a Timeout.timeout deadline may have passed
+)
+
+// threadQuantum is MRI's time slice (TIME_QUANTUM_MSEC, thread.c): a
+// thread that runs this long without waiting lets the others run at its
+// next safepoint.
+const threadQuantum = 100 * time.Millisecond
+
+// startSliceTicker starts the goroutine that ends time slices, as MRI's
+// timer thread does: it asks for a switch (intrSlice) once the running
+// thread has had the interpreter for threadQuantum.
+func (mrb *MrbState) startSliceTicker() {
+	s := &mrb.threads
+	if s.tickStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	s.tickStop = stop
+	s.sliceStart.Store(time.Now().UnixNano())
+	go func() {
+		tick := time.NewTicker(threadQuantum / 4)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-tick.C:
+				if now.UnixNano()-s.sliceStart.Load() >= int64(threadQuantum) {
+					mrb.intr.Or(intrSlice)
+				}
+			}
+		}
+	}()
+}
+
+func (s *threadScheduler) stopSliceTicker() {
+	if s.tickStop != nil {
+		close(s.tickStop)
+		s.tickStop = nil
+	}
+}
+
+// safepoint serves the requests in mrb.intr. The VM calls it at backward
+// jumps and returns, compiled code at loop back edges (AotBackEdge), so
+// that a thread that never waits still lets the others run and a Timeout
+// deadline interrupts a busy loop, as in MRI.
+func (mrb *MrbState) safepoint() error {
+	bits := mrb.intr.Swap(0)
+	if bits&intrTimeout != 0 && len(mrb.timeouts) > 0 {
+		if err := mrb.CheckSignals(); err != nil {
+			return err
+		}
+	}
+	if bits&intrSlice != 0 {
+		mrb.threads.sliceStart.Store(time.Now().UnixNano())
+		return mrb.passThread()
+	}
+	return nil
 }
 
 func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
@@ -310,12 +379,14 @@ func threadStart(mrb *MrbState, self Value) Value {
 		s.live = append(s.live, s.main)
 	}
 	s.live = append(s.live, t)
+	mrb.startSliceTicker()
 	go mrb.runThread(t, body.proc(), args, kw)
 	return self
 }
 
 func (mrb *MrbState) runThread(t *rubyThread, body *RProc, args []Value, kw Value) {
 	<-t.turn
+	mrb.threads.sliceStart.Store(time.Now().UnixNano())
 	mrb.setFiberStack(t.stack)
 	t.stack = fiberStack{}
 	mrb.gcArena = make([]uint32, 0, 256)
@@ -342,6 +413,9 @@ func (s *threadScheduler) finish(t *rubyThread) *rubyThread {
 	t.fiber.cxt = nil
 	index := slices.Index(s.live, t)
 	s.live = slices.Delete(s.live, index, index+1)
+	if len(s.live) <= 1 {
+		s.stopSliceTicker()
+	}
 	for {
 		next, deadline := s.next(index)
 		if next != nil {
@@ -411,15 +485,57 @@ func (s *threadScheduler) await(deadline time.Time) bool {
 }
 
 func (mrb *MrbState) switchThread(current, next *rubyThread) error {
+	mrb.switchThreadRaw(current, next)
+	return mrb.checkThreadStop()
+}
+
+// switchThreadRaw is switchThread without serving the Thread#raise or #kill
+// that waits for the thread when it gets the interpreter back.
+func (mrb *MrbState) switchThreadRaw(current, next *rubyThread) {
 	current.stack = mrb.fiberStack()
 	current.arena, current.timeouts = mrb.gcArena, mrb.timeouts
 	next.turn <- struct{}{}
 	<-current.turn
+	mrb.threads.sliceStart.Store(time.Now().UnixNano())
 	mrb.setFiberStack(current.stack)
 	current.stack = fiberStack{}
 	mrb.gcArena, current.arena = current.arena, nil
 	mrb.timeouts, current.timeouts = current.timeouts, nil
-	return mrb.checkThreadStop()
+	if len(mrb.timeouts) > 0 {
+		// a deadline that passed while another thread ran
+		mrb.intr.Or(intrTimeout)
+	}
+}
+
+// typedSafepoint serves mrb.intr for compiled typed code (AotHasHook,
+// AotHookPending), which holds no Ruby values and cannot raise: a time
+// slice ends in place; true when an exception is to be raised (a Timeout
+// deadline, Thread#raise or #kill), which the generic code serves after the
+// typed code leaves for it (mrb.intr stays set).
+func (mrb *MrbState) typedSafepoint() bool {
+	if mrb.intr.Load()&^intrSlice != 0 || mrb.threadStopPending() {
+		return true
+	}
+	mrb.intr.And(^uint32(intrSlice))
+	mrb.threads.sliceStart.Store(time.Now().UnixNano())
+	s := &mrb.threads
+	if len(s.live) > 1 {
+		current := mrb.c.thread
+		if next, _ := s.next(slices.Index(s.live, current) + 1); next != current {
+			mrb.switchThreadRaw(current, next)
+		}
+	}
+	if mrb.threadStopPending() {
+		mrb.intr.Or(intrSlice)
+		return true
+	}
+	return mrb.intr.Load()&^intrSlice != 0
+}
+
+// threadStopPending: a Thread#raise or #kill waits for the running thread
+func (mrb *MrbState) threadStopPending() bool {
+	t := mrb.c.thread
+	return t != nil && (t.stop || t.raised != nil)
 }
 
 // Thread.pass yields a scheduling opportunity to an already runnable thread.
@@ -537,6 +653,7 @@ func (mrb *MrbState) closeThreads() {
 	for len(s.live) > 1 {
 		_ = mrb.passThread()
 	}
+	s.stopSliceTicker()
 }
 
 func (mrb *MrbState) joinThread(self Value, deadline time.Time) (*rubyThread, error) {

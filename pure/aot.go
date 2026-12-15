@@ -870,21 +870,34 @@ func (mrb *MrbState) AotWB(env *AotEnv) {}
 // AotWBVal is AotWB for a stored value (nothing to do).
 func (mrb *MrbState) AotWBVal(env *AotEnv, v Value) {}
 
-// AotHasHook reports an armed asynchronous hook (none in this runtime).
-func (mrb *MrbState) AotHasHook() bool { return false }
+// AotHasHook is typed code's safepoint, polled at loop back edges: a time
+// slice ends in place; true when the typed code must leave for the generic
+// code, which raises (typedSafepoint).
+func (mrb *MrbState) AotHasHook() bool { return mrb.intr.Load() != 0 && mrb.typedSafepoint() }
 
-// AotHookPending reports an armed hook (none).
-func (mrb *MrbState) AotHookPending() bool { return false }
+// AotHookPending is AotHasHook for typed block loops, which leave for the
+// generic loop at the same iteration (deopt) when it returns true.
+func (mrb *MrbState) AotHookPending() bool { return mrb.intr.Load() != 0 && mrb.typedSafepoint() }
 
-// AotNeedBackEdge reports whether a loop back edge has work to do (none).
-func (mrb *MrbState) AotNeedBackEdge(ai int32) bool { return false }
+// AotNeedBackEdge reports whether a loop back edge has work to do: a
+// request for the running thread (safepoint in thread.go).
+func (mrb *MrbState) AotNeedBackEdge(ai int32) bool { return mrb.intr.Load() != 0 }
 
-// AotBackEdge services a loop back edge; true when an exception is pending.
-func (mrb *MrbState) AotBackEdge(ai int32, env *AotEnv) bool { return mrb.exc != nil }
+// AotBackEdge services a loop back edge (the thread's safepoint); true when
+// an exception is pending. The frame's objects stay alive through the
+// thread's GC arena, where they were registered, while other threads run.
+func (mrb *MrbState) AotBackEdge(ai int32, env *AotEnv) bool { return mrb.aotSafepoint() }
 
-// AotProtectRegs re-protects registers after an arena reset; true when an
-// exception is pending.
-func (mrb *MrbState) AotProtectRegs(ai int32, r []Value) bool { return mrb.exc != nil }
+// AotProtectRegs is AotBackEdge for a frame without an env.
+func (mrb *MrbState) AotProtectRegs(ai int32, r []Value) bool { return mrb.aotSafepoint() }
+
+func (mrb *MrbState) aotSafepoint() bool {
+	if err := mrb.safepoint(); err != nil {
+		mrb.exc = mrb.errExc(err)
+		return true
+	}
+	return mrb.exc != nil
+}
 
 // --- typed fast path guards ---------------------------------------------------------
 

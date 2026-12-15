@@ -123,6 +123,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		}
 		vm.markVals(c.stack[:top], 0, tag+".stack")
 		vm.markVals(c.enumRoots, 0, tag+".enumRoots")
+		vm.markVals(c.masgn[:], 0, tag+".masgn")
 		for _, pe := range c.freePE {
 			vm.markBasic(&pe.p.RBasic, 0, tag+".freePE.p")
 			vm.markBasic(&pe.e.RBasic, 0, tag+".freePE.e")

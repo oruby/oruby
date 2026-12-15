@@ -339,25 +339,53 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false, &fs.cd.sites[in.x])
 				goto status
 			case OpJMP:
+				back := int(in.x) <= pc
 				pc = int(in.x) - 1
 				fs.ci.pc = pc + 1
+				if back && mrb.intr.Load() != 0 {
+					if mrb.vmSafepoint() {
+						goto raise
+					}
+					fs.regs = fs.c.stack[fs.ci.base:]
+				}
 			case OpJMPIF:
 				ra := int(in.a)
 				if fs.regs[ra].Truthy() {
+					back := int(in.x) <= pc
 					pc = int(in.x) - 1
 					fs.ci.pc = pc + 1
+					if back && mrb.intr.Load() != 0 {
+						if mrb.vmSafepoint() {
+							goto raise
+						}
+						fs.regs = fs.c.stack[fs.ci.base:]
+					}
 				}
 			case OpJMPNOT:
 				ra := int(in.a)
 				if !fs.regs[ra].Truthy() {
+					back := int(in.x) <= pc
 					pc = int(in.x) - 1
 					fs.ci.pc = pc + 1
+					if back && mrb.intr.Load() != 0 {
+						if mrb.vmSafepoint() {
+							goto raise
+						}
+						fs.regs = fs.c.stack[fs.ci.base:]
+					}
 				}
 			case OpJMPNIL:
 				ra := int(in.a)
 				if fs.regs[ra].IsNil() {
+					back := int(in.x) <= pc
 					pc = int(in.x) - 1
 					fs.ci.pc = pc + 1
+					if back && mrb.intr.Load() != 0 {
+						if mrb.vmSafepoint() {
+							goto raise
+						}
+						fs.regs = fs.c.stack[fs.ci.base:]
+					}
 				}
 			case OpJMPUW:
 				fs.ci.pc = pc + 1
@@ -779,6 +807,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						fs.cd = fs.irep.decoded(mrb)
 						fs.ci.cd = fs.cd
 					}
+					if mrb.intr.Load() != 0 && mrb.vmSafepoint() {
+						goto raise
+					}
 					fs.regs = fs.c.stack[fs.ci.base:]
 					pc = fs.ci.pc
 					continue
@@ -818,6 +849,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					if fs.cd = fs.ci.cd; fs.cd == nil {
 						fs.cd = fs.irep.decoded(mrb)
 						fs.ci.cd = fs.cd
+					}
+					if mrb.intr.Load() != 0 && mrb.vmSafepoint() {
+						goto raise
 					}
 					fs.regs = fs.c.stack[fs.ci.base:]
 					pc = fs.ci.pc
@@ -911,6 +945,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				st = mrb.vmSend(sendOp, ra, arithSym(mrb, in.op), 1, false, &fs.cd.sites[in.x])
 				goto status
 			case opCmpJmpIf, opCmpJmpNot:
+				p0 := pc
 				cc, ra := in.c, int(in.a)
 				cop := Opcode(cc)
 				var v Value
@@ -934,7 +969,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					pc++
 				}
 				fs.ci.pc = pc + 1
+				if pc < p0 && mrb.intr.Load() != 0 {
+					if mrb.vmSafepoint() {
+						goto raise
+					}
+					fs.regs = fs.c.stack[fs.ci.base:]
+				}
 			case opMoveCmpImm:
+				p0 := pc
 				b, ra := in.b, int(in.a)
 				src := fs.regs[b]
 				if src.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
@@ -949,10 +991,17 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						pc += 3
 					}
 					fs.ci.pc = pc + 1
+					if pc < p0 && mrb.intr.Load() != 0 {
+						if mrb.vmSafepoint() {
+							goto raise
+						}
+						fs.regs = fs.c.stack[fs.ci.base:]
+					}
 					break
 				}
 				fs.regs[ra] = src // only the MOVE; LOADI and compare+jump follow
 			case opMoveCmpReg:
+				p0 := pc
 				b, ra := in.b, int(in.a)
 				x, y := fs.regs[b], fs.regs[fs.cd.insns[pc+1].b]
 				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
@@ -966,6 +1015,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						pc += 3
 					}
 					fs.ci.pc = pc + 1
+					if pc < p0 && mrb.intr.Load() != 0 {
+						if mrb.vmSafepoint() {
+							goto raise
+						}
+						fs.regs = fs.c.stack[fs.ci.base:]
+					}
 					break
 				}
 				fs.regs[ra] = x // only the first MOVE
@@ -1000,6 +1055,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = y // only the MOVE
 			case opAddILvJmp, opSubILvJmp:
+				p0 := pc
 				cc, ra := in.c, int(in.a)
 				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
 					aop := OpADD
@@ -1010,6 +1066,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						fs.regs[ra] = IntValue(z)
 						pc = int(fs.cd.insns[pc+1].x) - 1
 						fs.ci.pc = pc + 1
+						if pc < p0 && mrb.intr.Load() != 0 {
+							if mrb.vmSafepoint() {
+								goto raise
+							}
+							fs.regs = fs.c.stack[fs.ci.base:]
+						}
 						break
 					}
 				}
@@ -1367,6 +1429,16 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 		fs.regs = fs.c.stack[fs.ci.base:]
 		pc = fs.ci.pc
 	}
+}
+
+// vmSafepoint serves mrb.intr (safepoint) for the dispatch loop: true when
+// that raised, the exception then pending in mrb.exc.
+func (mrb *MrbState) vmSafepoint() bool {
+	if err := mrb.safepoint(); err != nil {
+		mrb.exc = mrb.errExc(err)
+		return true
+	}
+	return false
 }
 
 // vmRaiseStatus unwinds the pending exception or break (mrb.exc) until a

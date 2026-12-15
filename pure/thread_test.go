@@ -66,3 +66,83 @@ Thread.pass
 		t.Fatalf("expected $done == true, got %v", mrb.inspectString(v))
 	}
 }
+
+// runWithin runs src (run) and fails the test if it takes longer than d: a
+// missing preemption shows as a hang.
+func runWithin(t *testing.T, d time.Duration, src string) string {
+	t.Helper()
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := run(t, src)
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("%v\n%s", r.err, r.out)
+		}
+		return r.out
+	case <-time.After(d):
+		t.Fatalf("still running after %v", d)
+		return ""
+	}
+}
+
+// A thread that never waits still lets the others run once its time slice
+// ends (safepoint at its loop's backward jump), as in MRI.
+func TestThreadTimeSlice(t *testing.T) {
+	out := runWithin(t, 10*time.Second, `
+$stop = false
+th = Thread.new { i = 0; i += 1 until $stop; :stopped }
+sleep 0.01
+$stop = true
+puts th.value
+`)
+	if out != "stopped\n" {
+		t.Fatalf("got %q", out)
+	}
+}
+
+// Busy threads alternate: each gets slices, none starves.
+func TestThreadTimeSliceBusyThreads(t *testing.T) {
+	out := runWithin(t, 10*time.Second, `
+$seen = [0, 0]
+$stop = false
+ths = 2.times.map { |k| Thread.new { until $stop; $seen[k] += 1; end } }
+i = 0
+i += 1 while i < 2_000_000_000 && ($seen[0] == 0 || $seen[1] == 0)
+$stop = true
+ths.each(&:join)
+puts $seen.all?(&:positive?)
+`)
+	if out != "true\n" {
+		t.Fatalf("got %q", out)
+	}
+}
+
+// A Timeout deadline interrupts code that never waits (MRI's timer
+// interrupt): the safepoint raises the block's error.
+func TestTimeoutInterruptsBusyLoop(t *testing.T) {
+	out := runWithin(t, 10*time.Second, `
+module Timeout
+  class Error < RuntimeError; end
+  def self.__oruby_expire(token) = raise(Error, "execution expired")
+end
+tok = Kernel.__oruby_timeout_start(0.05)
+begin
+  i = 0
+  i += 1 while true
+rescue Timeout::Error => e
+  puts e.message
+ensure
+  Kernel.__oruby_timeout_stop(tok)
+end
+`)
+	if out != "execution expired\n" {
+		t.Fatalf("got %q", out)
+	}
+}

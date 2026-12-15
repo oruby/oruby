@@ -161,8 +161,10 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 	if fcall || e.vis == VisPublic {
 		if am := e.am; am != nil && am.fn0 != nil {
 			st := mrb.aot
-			if st.depth >= aotMaxDepth {
-				return nilValue, mrb.aotStackError()
+			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+				if err := mrb.aotEnterSlow(st); err != nil {
+					return nilValue, err
+				}
 			}
 			st.depth++
 			res, err := am.fn0(mrb, recv, nilValue, am.cx)
@@ -192,14 +194,26 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, nil, nilValue, fcall, false)
 }
 
+// aotEnterSlow is the rare case of a call into a compiled method: the
+// compiled stack is full, or the thread has a request to serve (safepoint),
+// a compiled call being its safepoint, as a VM return is.
+func (mrb *MrbState) aotEnterSlow(st *aotState) error {
+	if st.depth >= aotMaxDepth {
+		return mrb.aotStackError()
+	}
+	return mrb.safepoint()
+}
+
 // AotCall1IC is AotCall1 through the site's inline cache ic.
 func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall bool, ic *AotIC) (Value, error) {
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	if fcall || e.vis == VisPublic {
 		if am := e.am; am != nil && am.fn1 != nil {
 			st := mrb.aot
-			if st.depth >= aotMaxDepth {
-				return nilValue, mrb.aotStackError()
+			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+				if err := mrb.aotEnterSlow(st); err != nil {
+					return nilValue, err
+				}
 			}
 			st.depth++
 			res, err := am.fn1(mrb, recv, nilValue, am.cx, a)
@@ -250,8 +264,10 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 	st := mrb.aot
 	if fcall || e.vis == VisPublic {
 		if am := e.am; am != nil && am.fn2 != nil {
-			if st.depth >= aotMaxDepth {
-				return nilValue, mrb.aotStackError()
+			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+				if err := mrb.aotEnterSlow(st); err != nil {
+					return nilValue, err
+				}
 			}
 			st.depth++
 			res, err := am.fn2(mrb, recv, nilValue, am.cx, a, b)
@@ -268,8 +284,10 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 			klass := recv.class()
 			if ie := mrb.aotInit(ic, klass); ie.am != nil && ie.am.fn2 != nil {
 				obj := mrb.allocObject(klass)
-				if st.depth >= aotMaxDepth {
-					return nilValue, mrb.aotStackError()
+				if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+					if err := mrb.aotEnterSlow(st); err != nil {
+						return nilValue, err
+					}
 				}
 				st.depth++
 				_, err := ie.am.fn2(mrb, obj, nilValue, ie.am.cx, a, b)
@@ -289,8 +307,10 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 
 func (mrb *MrbState) aotRun0(am *aotMethod, recv Value) (Value, error) {
 	st := mrb.aot
-	if st.depth >= aotMaxDepth {
-		return nilValue, mrb.aotStackError()
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, err
+		}
 	}
 	st.depth++
 	res, err := am.fn0(mrb, recv, nilValue, am.cx)
@@ -300,8 +320,10 @@ func (mrb *MrbState) aotRun0(am *aotMethod, recv Value) (Value, error) {
 
 func (mrb *MrbState) aotRun1(am *aotMethod, recv, a Value) (Value, error) {
 	st := mrb.aot
-	if st.depth >= aotMaxDepth {
-		return nilValue, mrb.aotStackError()
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, err
+		}
 	}
 	st.depth++
 	res, err := am.fn1(mrb, recv, nilValue, am.cx, a)
@@ -357,8 +379,10 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 			args[len(args)-1].basic().flags |= hashFlagRuby2Kw
 		}
 		st := mrb.aot
-		if st.depth >= aotMaxDepth {
-			return nilValue, mrb.aotStackError()
+		if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+			if err := mrb.aotEnterSlow(st); err != nil {
+				return nilValue, err
+			}
 		}
 		cx := am.cx
 		if am.needCtx {
@@ -587,8 +611,10 @@ func (mrb *MrbState) AotYield(blk Value, args []Value) (Value, error) {
 	p := blk.proc()
 	if bd := p.aot; bd != nil {
 		st := mrb.aot
-		if st.depth >= aotMaxDepth {
-			return nilValue, mrb.aotStackError()
+		if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+			if err := mrb.aotEnterSlow(st); err != nil {
+				return nilValue, err
+			}
 		}
 		st.depth++
 		strict := p.strict() && p.flags&procScope == 0
@@ -973,8 +999,10 @@ func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b 
 
 func (mrb *MrbState) aotInvokeSuperFast(self Value, mid MrbSym, m Method, owner *RClass, am *aotMethod, args []Value, blk Value) (Value, error) {
 	st := mrb.aot
-	if st.depth >= aotMaxDepth {
-		return nilValue, mrb.aotStackError()
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, err
+		}
 	}
 	cx := am.cx
 	if am.needCtx {

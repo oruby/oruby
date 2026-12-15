@@ -3,8 +3,8 @@
 // a Go context per block, derived from the innermost one, which GoContext
 // returns, so the Go methods that wait on it (IO, select, sockets) and
 // Kernel#sleep give up at the deadline; CheckSignals then raises the block's
-// Timeout error. Pure has no asynchronous interrupts, so code that never
-// waits is not stopped at the deadline.
+// Timeout error. Code that never waits stops at its next safepoint after the
+// deadline (thread.go), where the same check raises.
 
 package pure
 
@@ -18,6 +18,9 @@ type timeoutEntry struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	cause  *timeoutCause
+	// stopIntr cancels the request to check deadlines that the context's
+	// expiry would send to the running thread (safepoint)
+	stopIntr func() bool
 }
 
 // timeoutCause is a deadline's context cause, to tell its own expiry from an
@@ -55,7 +58,10 @@ func (mrb *MrbState) TimeoutStart(d time.Duration) int64 {
 	mrb.timeoutNext++
 	cause := &timeoutCause{mrb.timeoutNext}
 	ctx, cancel := context.WithTimeoutCause(mrb.GoContext(), d, cause)
-	mrb.timeouts = append(mrb.timeouts, timeoutEntry{cause.token, ctx, cancel, cause})
+	// at the deadline, a busy thread stops at its next safepoint, which
+	// raises the Timeout error (CheckSignals), as MRI's timer interrupt does
+	stopIntr := context.AfterFunc(ctx, func() { mrb.intr.Or(intrTimeout) })
+	mrb.timeouts = append(mrb.timeouts, timeoutEntry{cause.token, ctx, cancel, cause, stopIntr})
 	return cause.token
 }
 
@@ -63,6 +69,7 @@ func (mrb *MrbState) TimeoutStart(d time.Duration) int64 {
 func (mrb *MrbState) TimeoutStop(token int64) {
 	for i := len(mrb.timeouts) - 1; i >= 0; i-- {
 		if e := mrb.timeouts[i]; e.token == token {
+			e.stopIntr()
 			e.cancel()
 			mrb.timeouts = append(mrb.timeouts[:i], mrb.timeouts[i+1:]...)
 			return

@@ -1098,15 +1098,14 @@ func kernelOrubyMasgnAry(mrb *MrbState, self Value) Value {
 	return kernelOrubyAryOf(mrb, self)
 }
 
+// kernelMasgnTable is the running thread's or fiber's Hash of multiple
+// assignments in progress (Context.masgn).
 func kernelMasgnTable(mrb *MrbState) Value {
-	sym := mrb.Intern("@__oruby_masgn")
-	k := mrb.kernelModule.Value()
-	h := mrb.IVGet(k, sym)
-	if h.Type() != MrbTTHash {
-		h = mrb.HashNew().Value()
-		_ = mrb.IVSet(k, sym, h)
+	c := mrb.c
+	if c.masgn[0] == 0 {
+		c.masgn[0] = mrb.HashNew().Value()
 	}
-	return h
+	return c.masgn[0]
 }
 
 func kernelOrubyToAry(mrb *MrbState, self Value) Value {
@@ -1160,11 +1159,13 @@ func kernelOrubyRelit(mrb *MrbState, self Value) Value {
 			return nilValue
 		}
 	}
-	v := mrb.HashGet(kernelRelitTable(mrb), id)
-	if v.IsUndef() {
+	if mrb.relitTab == 0 {
 		return nilValue
 	}
-	return v
+	if v, ok := mrb.relitTab.hash().get(mrb, id); ok && !v.IsUndef() {
+		return v
+	}
+	return nilValue
 }
 
 func kernelOrubyRelitSet(mrb *MrbState, self Value) Value {
@@ -1181,7 +1182,10 @@ func kernelOrubyRelitSet(mrb *MrbState, self Value) Value {
 			return val
 		}
 	}
-	mrb.HashSet(kernelRelitTable(mrb), id, val)
+	if mrb.relitTab == 0 {
+		mrb.relitTab = kernelRelitTable(mrb) // (its ivar keeps it)
+	}
+	mrb.HashSet(mrb.relitTab, id, val)
 	return val
 }
 

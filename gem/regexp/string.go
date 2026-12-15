@@ -206,7 +206,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if fs := mrb.GetGV("$;"); !fs.IsNil() {
 			// MRI: a deprecation warning, through Kernel#warn
 			if mrb.ObjectClass().ConstDefinedAt("Warning") {
-				w := mrb.ObjectClass().ConstGet("Warning")
+				w := rt.ConstGet(mrb, mrb.ObjectClass(), mrb.Intern("Warning"))
 				if on, err := rt.Funcall(mrb, w, "[]", mrb.SymbolValue(mrb.Intern("deprecated"))); err == nil && on.Bool() {
 					_, _ = rt.Funcall(mrb, mrb.KernelModule().Value(), "warn", mrb.StrNew("warning: $; is set to non-nil value"))
 				}

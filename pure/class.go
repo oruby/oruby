@@ -652,7 +652,7 @@ func (mrb *MrbState) ClassReal(c *RClass) *RClass {
 }
 
 func (mrb *MrbState) ObjNew(c *RClass, args ...Value) (Value, error) {
-	return c.New(args...)
+	return mrb.Funcall(c.Value(), "new", args...)
 }
 
 func (mrb *MrbState) ClassGetUnder(outer *RClass, name string) *RClass {

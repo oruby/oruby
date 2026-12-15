@@ -753,7 +753,7 @@ func raiseTimeout(mrb *rt.MrbState, err error) rt.MrbValue {
 	}
 	cls := mrb.ClassGet("Regexp")
 	if cls.ConstDefinedAt("TimeoutError") {
-		return mrb.Raise(mrb.ClassPtr(cls.ConstGet("TimeoutError")), err.Error())
+		return mrb.Raise(mrb.ClassPtr(rt.ConstGet(mrb, cls, mrb.Intern("TimeoutError"))), err.Error())
 	}
 	return mrb.Raise(mrb.ERuntimeError(), err.Error())
 }
@@ -1136,7 +1136,7 @@ func encodingConst(mrb *rt.MrbState, name string) rt.MrbValue {
 	if !obj.ConstDefinedAt("Encoding") {
 		return mrb.NilValue()
 	}
-	encv := obj.ConstGet("Encoding")
+	encv := rt.ConstGet(mrb, obj, mrb.Intern("Encoding"))
 	if encv.Type() != rt.MrbTTClass && encv.Type() != rt.MrbTTModule {
 		return mrb.NilValue()
 	}
@@ -1144,7 +1144,7 @@ func encodingConst(mrb *rt.MrbState, name string) rt.MrbValue {
 	if !enc.ConstDefinedAt(name) {
 		return mrb.NilValue()
 	}
-	return enc.ConstGet(name)
+	return rt.ConstGet(mrb, enc, mrb.Intern(name))
 }
 
 // regexEncoding is Regexp#encoding

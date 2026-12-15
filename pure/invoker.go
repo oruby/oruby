@@ -536,11 +536,14 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 	case methodOrubyRelit:
 		arg := regs[ra+1]
 		if arg.Type() == MrbTTInteger && arg&1 == 1 {
-			idx := int(arg.Int())
-			if idx >= 0 && idx < len(mrb.relitVals) && mrb.relitVals[idx] != 0 {
-				return mrb.relitVals[idx], true
+			// ids past 65536 (the hashed site ids of a bundle's files) are
+			// in the Hash: the method looks there (kernelOrubyRelit)
+			if idx := int(arg.Int()); idx >= 0 && idx < 65536 {
+				if idx < len(mrb.relitVals) && mrb.relitVals[idx] != 0 {
+					return mrb.relitVals[idx], true
+				}
+				return nilValue, true
 			}
-			return nilValue, true
 		}
 	case methodOrubyKwsplat:
 		arg := regs[ra+1]

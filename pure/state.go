@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 	"weak"
@@ -42,7 +43,11 @@ type MrbState struct {
 	// from), for Module#const_source_location
 	constLocs map[*RClass]map[MrbSym]srcLoc
 
-	threads  threadScheduler
+	threads threadScheduler
+	// intr asks the running thread to stop at its next safepoint (a
+	// backward jump, a return, a compiled loop's back edge: safepoint in
+	// thread.go): its time slice ended, a Timeout deadline passed
+	intr     atomic.Uint32
 	fibers   map[*RFiber]struct{}
 	c, rootC *Context
 	exc      *RBasic // pending exception or RBreak
@@ -213,6 +218,7 @@ type MrbState struct {
 
 	erbFast          erbFastState
 	relitVals        []Value
+	relitTab         Value // the Hash of relit ids past 65536 (Kernel's @__oruby_relit)
 	ibisHooksRan     bool
 	initializingCore bool
 	// methodAddedHooks: some method_added / singleton_method_added hook was
