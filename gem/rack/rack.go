@@ -789,7 +789,23 @@ func srvStartAsync(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	s := getSrv(mrb, self)
-	if err := s.listen(true); err != nil {
+	addr := net.JoinHostPort(s.host, strconv.Itoa(s.port))
+	workers := inProcessWorkers()
+	if workers {
+		workersMu.Lock()
+		if p := workersBy[addr]; p != nil {
+			workersMu.Unlock()
+			return s.serveFrom(mrb, self, p)
+		}
+	}
+	err := s.listen(true)
+	if workers {
+		if err == nil {
+			workersBy[addr] = s
+		}
+		workersMu.Unlock()
+	}
+	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	runtime.GC()
@@ -851,6 +867,55 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 				return mrb.RaiseError(serveErr)
 			}
 			return self
+		}
+	}
+}
+
+// In-process workers (ORUBY_WORKERS=n, set by a program that runs n
+// interpreters): the first server of an address listens, the servers of the
+// other interpreters take requests from it, each with its own app.
+var (
+	workersMu sync.Mutex
+	workersBy = map[string]*rackServer{}
+)
+
+func inProcessWorkers() bool {
+	n, _ := strconv.Atoi(os.Getenv("ORUBY_WORKERS"))
+	return n > 1
+}
+
+// serveFrom serves the requests p listens for with s's app until p stops.
+func (s *rackServer) serveFrom(mrb *rt.MrbState, self rt.Value, p *rackServer) rt.MrbValue {
+	ctx := mrb.GoContext()
+	sigWake := mrb.SignalWake()
+	for {
+		var req rackRequest
+		var stop, canceled, signaled bool
+		mrb.Blocking(func() {
+			select {
+			case req = <-p.reqCh:
+			case <-p.stopCh:
+				stop = true
+			case <-ctx.Done():
+				canceled = true
+			case <-sigWake:
+				signaled = true
+			}
+		})
+		switch {
+		case stop:
+			return self
+		case canceled:
+			if err := mrb.ContextErr(ctx); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		case signaled:
+			if err := mrb.CheckSignals(); err != nil {
+				return mrb.RaiseError(err)
+			}
+		default:
+			req.respCh <- s.dispatchRuby(req.w, req.r, req.body)
 		}
 	}
 }

@@ -19,60 +19,141 @@ import (
 // A shape is immutable once made, so a cache keyed by a shape pointer
 // (GETIV/SETIV sites) can never see a different layout under it.
 type shape struct {
-	parent   *shape
-	key      MrbSym // the name in slot n-1 (unused at the root)
-	n        int    // number of slots
-	shared   bool
-	mu       sync.RWMutex
-	next     map[MrbSym]*shape
-	lookups  atomic.Uint32
-	indexPtr atomic.Pointer[map[MrbSym]int]
-	index    *shapeIndex // name -> slot, built after shapeIndexThreshold lookups when n > shapeScan
+	parent  *shape
+	key     MrbSym // the name in slot n-1 (unused at the root)
+	n       int    // number of slots
+	shared  bool
+	mu      sync.RWMutex
+	next    map[MrbSym]*shape
+	lookups atomic.Uint32
+	index   atomic.Pointer[shapeIndex] // name -> slot, built after shapeIndexThreshold lookups when n > shapeScan
 }
 
 // shapeIndex maps the names of the shapes on one path from the root to
 // their slots, up to slot n-1. A name has the same slot in every shape on
 // its path, so the shapes of a path share one index (a module that gets its
-// constants one by one builds one map, not one per size): a shape takes a
+// constants one by one builds one table, not one per size): a shape takes a
 // name the index finds only at a slot below its own size.
+//
+// Entries are only added, each written once, so lookups need no lock even
+// while another shape of the path (in a SharedRuntime, of another state)
+// extends the index: a shape's own names were all in before it was given
+// the index, and those added later are at slots it does not take.
 type shapeIndex struct {
-	m map[MrbSym]int32
-	n int
+	mu  sync.Mutex // writers
+	tab atomic.Pointer[shapeTab]
+	cnt int // entries, under mu
+	n   int // slots covered, under mu
+}
+
+// shapeTab is an open-addressing table of name<<32 | slot+1 (0: empty).
+type shapeTab struct {
+	e     []atomic.Uint64
+	shift uint
+}
+
+func newShapeIndex(n int) *shapeIndex {
+	ix := &shapeIndex{}
+	ix.tab.Store(newShapeTab(n))
+	return ix
+}
+
+func newShapeTab(n int) *shapeTab {
+	bits := uint(3)
+	for 1<<bits < 2*n {
+		bits++
+	}
+	return &shapeTab{e: make([]atomic.Uint64, 1<<bits), shift: 32 - bits}
+}
+
+func (t *shapeTab) home(k MrbSym) int { return int((uint32(k) * 0x9E3779B1) >> t.shift) }
+
+func (ix *shapeIndex) get(k MrbSym) (int, bool) {
+	t := ix.tab.Load()
+	mask := len(t.e) - 1
+	for i := t.home(k); ; i = (i + 1) & mask {
+		e := t.e[i].Load()
+		if e == 0 {
+			return 0, false
+		}
+		if MrbSym(e>>32) == k {
+			return int(uint32(e)) - 1, true
+		}
+	}
+}
+
+// put adds k at slot, under mu (or before the index is published).
+func (ix *shapeIndex) put(k MrbSym, slot int) {
+	t := ix.tab.Load()
+	if (ix.cnt+1)*2 > len(t.e) {
+		nt := newShapeTab(len(t.e))
+		for i := range t.e {
+			if e := t.e[i].Load(); e != 0 {
+				nt.insert(e)
+			}
+		}
+		ix.tab.Store(nt)
+		t = nt
+	}
+	t.insert(uint64(k)<<32 | uint64(slot+1))
+	ix.cnt++
+}
+
+func (t *shapeTab) insert(e uint64) {
+	mask := len(t.e) - 1
+	i := t.home(MrbSym(e >> 32))
+	for t.e[i].Load() != 0 {
+		i = (i + 1) & mask
+	}
+	t.e[i].Store(e)
 }
 
 // buildIndex gives s an index: its nearest indexed ancestor's, extended to
 // s's slots, when that index holds s's names wherever the two overlap (it
 // was not extended along another branch), else a new one.
-func (s *shape) buildIndex() {
+func (s *shape) buildIndex() *shapeIndex {
+	if s.shared {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if ix := s.index.Load(); ix != nil {
+			return ix
+		}
+	}
 	p := s.parent
-	for p != nil && p.n > 0 && p.index == nil {
+	for p != nil && p.n > 0 && p.index.Load() == nil {
 		p = p.parent
 	}
-	if p != nil && p.index != nil {
-		ix := p.index
-		onPath := true
-		for x := s; x != p; x = x.parent {
-			if x.n <= ix.n {
-				if i, ok := ix.m[x.key]; !ok || int(i) != x.n-1 {
-					onPath = false
-					break
+	if p != nil {
+		if ix := p.index.Load(); ix != nil {
+			ix.mu.Lock()
+			onPath := true
+			for x := s; x != p; x = x.parent {
+				if x.n <= ix.n {
+					if i, ok := ix.get(x.key); !ok || i != x.n-1 {
+						onPath = false
+						break
+					}
 				}
 			}
-		}
-		if onPath {
-			for x := s; x != p && x.n > ix.n; x = x.parent {
-				ix.m[x.key] = int32(x.n - 1)
+			if onPath {
+				for x := s; x != p && x.n > ix.n; x = x.parent {
+					ix.put(x.key, x.n-1)
+				}
+				ix.n = max(ix.n, s.n)
+				ix.mu.Unlock()
+				s.index.Store(ix)
+				return ix
 			}
-			ix.n = max(ix.n, s.n)
-			s.index = ix
-			return
+			ix.mu.Unlock()
 		}
 	}
-	ix := &shapeIndex{m: make(map[MrbSym]int32, s.n), n: s.n}
+	ix := newShapeIndex(s.n)
 	for x := s; x.n > 0; x = x.parent {
-		ix.m[x.key] = int32(x.n - 1)
+		ix.put(x.key, x.n-1)
 	}
-	s.index = ix
+	ix.n = s.n
+	s.index.Store(ix)
+	return ix
 }
 
 // shapeScan is the size up to which a lookup walks the parent chain; a
@@ -126,40 +207,15 @@ func (s *shape) slot(k MrbSym) int {
 		return -1
 	}
 	if s.n > shapeScan {
-		if !s.shared {
-			if s.index == nil && s.lookups.Add(1) >= shapeIndexThreshold {
-				s.buildIndex()
+		ix := s.index.Load()
+		if ix == nil && s.lookups.Add(1) >= shapeIndexThreshold {
+			ix = s.buildIndex()
+		}
+		if ix != nil {
+			if i, ok := ix.get(k); ok && i < s.n {
+				return i
 			}
-			if ix := s.index; ix != nil {
-				if i, ok := ix.m[k]; ok && int(i) < s.n {
-					return int(i)
-				}
-				return -1
-			}
-		} else {
-			if idxPtr := s.indexPtr.Load(); idxPtr != nil {
-				if i, ok := (*idxPtr)[k]; ok {
-					return i
-				}
-				return -1
-			}
-			if s.lookups.Add(1) >= shapeIndexThreshold {
-				s.mu.Lock()
-				if s.indexPtr.Load() == nil {
-					m := make(map[MrbSym]int, s.n)
-					for x := s; x.n > 0; x = x.parent {
-						m[x.key] = x.n - 1
-					}
-					s.indexPtr.Store(&m)
-				}
-				s.mu.Unlock()
-				if idxPtr := s.indexPtr.Load(); idxPtr != nil {
-					if i, ok := (*idxPtr)[k]; ok {
-						return i
-					}
-					return -1
-				}
-			}
+			return -1
 		}
 	}
 	for x := s; x != nil && x.n > 0; x = x.parent {
