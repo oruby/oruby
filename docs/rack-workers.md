@@ -141,6 +141,60 @@ states, so the workers share no code; that setup is untested.
   worker that allocates heavily makes the collector run sooner for all of
   them.
 
+## When something fails
+
+### What one error takes down
+
+| Error | Effect |
+|---|---|
+| A Ruby exception in a request | Only that request fails: it gets a 500 and the error is logged. The worker serves the next request. |
+| A Go panic in gem code called from Ruby | The VM recovers it and raises a Ruby `RuntimeError` ("Go panic: …"). Only that request fails. |
+| A request that never ends | `Timeout` interrupts busy code too. Without one, that worker stays busy and the others keep serving. |
+| A Ruby error that ends a worker's boot or its server loop; `exit` in a worker | The whole process ends (the startup above exits when the first worker ends). |
+| A Go panic in a goroutine a gem starts itself; a Go fatal error (out of memory, concurrent map write, a stack over 1 GB) | The whole process ends. Go cannot recover a panic from another goroutine, and nothing can catch a fatal error. |
+
+With processes, the last two rows end only the process they happen in.
+
+### Restarting
+
+- **Restart the process.** Let a supervisor (systemd, a Docker restart
+  policy, Kubernetes) start it again. A Ducien process boots in a few seconds.
+  To keep serving during a restart, run at least two processes behind a load
+  balancer.
+- **Mix processes and workers,** for example 2 processes × 4 workers. A crash
+  then takes down half the capacity, and memory stays close to the
+  workers' figure.
+- **Restarting one worker** inside the process is not implemented. A worker
+  that ends on a Ruby error, or on a panic on its own goroutine, could be
+  closed and booted again on the same `SharedRuntime` (cheaper than a first
+  boot, as the code is loaded). This would never cover the last row of the
+  table.
+
+### Crash reports (optional, for debugging)
+
+None of these is on by default.
+
+| Setting | Effect |
+|---|---|
+| `GOTRACEBACK=all` | Go's own setting. A crash report has the stacks of all goroutines (so every worker's), not only the failing one's. |
+| `GOTRACEBACK=crash` | As `all`, then the process aborts so the OS writes a core dump, which `dlv core` can open. Core dumps must be enabled (`ulimit -c unlimited`). |
+| `ORUBY_CRASH_LOG=path` | Appends the crash report to `path` as well as stderr: an unrecovered panic or a Go fatal error. Each start writes a line with the process id and time, so a report can be matched to its run. Without `GOTRACEBACK`, it also turns on `all`. |
+| `ORUBY_PANIC_STACK=1` | Prints the Go stack of a panic the VM recovers into a Ruby `RuntimeError`. Otherwise only the Ruby backtrace is kept. |
+
+Without any of these, Go still prints the report of a crash to stderr,
+with the failing goroutine's stack. Under a supervisor that keeps stderr,
+that is usually enough.
+
+What a report cannot show:
+
+- **Ruby methods.** Interpreted Ruby appears as VM functions
+  (`vmExecLoop`, …). Compiled Ruby appears under generated names
+  (`g000.Mod_0_IRep_0`) that map to Ruby files only through the generated
+  `main.go`.
+- **The request being served.** No code runs at a fatal error. To know
+  which request it was, log requests as they start, for example at debug
+  log level.
+
 ## GC tuning (either setup)
 
 Go's GC lets a process grow to about twice its live heap. A lower `GOGC`
