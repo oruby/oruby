@@ -137,16 +137,10 @@ func (mrb *MrbState) lookupAt(cc *callCache, cls *RClass, mid MrbSym) (Method, *
 			}
 		}
 		*cc = callCache{cls: cls, serial: cls.serial, mid: mid, m: m, owner: owner, ext: ext}
-		if mrb.nurseryStart != 0 {
-			if cls != nil {
-				mrb.pinNursery(cls.val)
-			}
-			if owner != nil {
-				mrb.pinNursery(owner.val)
-			}
-			if m.Proc != nil {
-				mrb.pinNursery(m.Proc.val)
-			}
+		if mrb.nurseryStart != 0 && ((cls != nil && mrb.isNurseryVal(cls.val)) ||
+			(owner != nil && mrb.isNurseryVal(owner.val)) ||
+			(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {
+			mrb.noteDirtyCallCache(cc)
 		}
 	}
 	return m, owner

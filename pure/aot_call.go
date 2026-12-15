@@ -31,14 +31,10 @@ type aotEntry struct {
 func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	m, owner := mrb.FindMethod(cls, mid)
 	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner}
-	if mrb.nurseryStart != 0 {
-		mrb.pinNursery(cls.val)
-		if owner != nil {
-			mrb.pinNursery(owner.val)
-		}
-		if m.Proc != nil {
-			mrb.pinNursery(m.Proc.val)
-		}
+	if mrb.nurseryStart != 0 && (mrb.isNurseryVal(cls.val) ||
+		(owner != nil && mrb.isNurseryVal(owner.val)) ||
+		(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {
+		mrb.noteDirtyAotEntry(e)
 	}
 	if m.aot != nil && !m.aot.needCtx {
 		e.am = m.aot

@@ -767,7 +767,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					mrb.exc = nil
 					mrb.gcArena = mrb.gcArena[:vmArena]
 					if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
-						mrb.FullGC()
+						if mrb.nurseryStart != 0 {
+							mrb.MinorGC()
+						} else {
+							mrb.FullGC()
+						}
 					}
 					fs.ci = fs.c.cis[fs.c.ci]
 					fs.irep = fs.ci.proc.irep
@@ -803,7 +807,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					mrb.exc = nil
 					mrb.gcArena = mrb.gcArena[:vmArena]
 					if mrb.gcAllocSinceGC >= mrb.gcThreshold && !mrb.gcDisabled {
-						mrb.FullGC()
+						if mrb.nurseryStart != 0 {
+							mrb.MinorGC()
+						} else {
+							mrb.FullGC()
+						}
 					}
 					fs.ci = fs.c.cis[fs.c.ci]
 					fs.irep = fs.ci.proc.irep

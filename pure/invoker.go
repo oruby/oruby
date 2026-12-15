@@ -361,14 +361,10 @@ func invokeNew(mrb *MrbState, cc0 *callCache, a int, recv Value) int {
 	if cc.initFor != klass || cc.initSerial != klass.serial {
 		m, owner := mrb.FindMethod(klass, mrb.sym.initialize)
 		cc.initFor, cc.initSerial, cc.initM, cc.initOwner = klass, klass.serial, m, owner
-		if mrb.nurseryStart != 0 {
-			mrb.pinNursery(klass.val)
-			if owner != nil {
-				mrb.pinNursery(owner.val)
-			}
-			if m.Proc != nil {
-				mrb.pinNursery(m.Proc.val)
-			}
+		if mrb.nurseryStart != 0 && (mrb.isNurseryVal(klass.val) ||
+			(owner != nil && mrb.isNurseryVal(owner.val)) ||
+			(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {
+			mrb.noteDirtySiteExt(cc)
 		}
 		cc.initKind, cc.initSkip = 0, false
 		switch {

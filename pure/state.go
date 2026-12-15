@@ -200,6 +200,10 @@ type MrbState struct {
 	remembered          []uint32
 	rememberedSet       map[uint32]bool
 	nurseryPinned       []uint32
+	dirtyCallCaches     []*callCache
+	dirtySiteExts       []*siteExt
+	dirtyAotEntries     []*aotEntry
+	dirtyAotSlots       []*aotSlot
 	freeStrs            []*RString
 	freeArys            []*RArray
 	freeHashes          []*RHash

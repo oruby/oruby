@@ -58,6 +58,34 @@ func (mrb *MrbState) wbSlice(owner *RBasic, vs []Value) {
 	}
 }
 
+func (mrb *MrbState) isNurseryVal(v Value) bool {
+	return mrb.nurseryStart != 0 && v != 0 && v&7 == 0 && uint16(v>>52) == mrb.stateID && uint32(v>>8) >= mrb.nurseryStart
+}
+
+func (mrb *MrbState) noteDirtyCallCache(cc *callCache) {
+	if cc != nil {
+		mrb.dirtyCallCaches = append(mrb.dirtyCallCaches, cc)
+	}
+}
+
+func (mrb *MrbState) noteDirtySiteExt(ext *siteExt) {
+	if ext != nil {
+		mrb.dirtySiteExts = append(mrb.dirtySiteExts, ext)
+	}
+}
+
+func (mrb *MrbState) noteDirtyAotEntry(e *aotEntry) {
+	if e != nil {
+		mrb.dirtyAotEntries = append(mrb.dirtyAotEntries, e)
+	}
+}
+
+func (mrb *MrbState) noteDirtyAotSlot(s *aotSlot) {
+	if s != nil {
+		mrb.dirtyAotSlots = append(mrb.dirtyAotSlots, s)
+	}
+}
+
 func (mrb *MrbState) pinNursery(v Value) {
 	if mrb.nurseryStart == 0 || v == 0 || v&7 != 0 || uint16(v>>52) != mrb.stateID {
 		return
@@ -107,6 +135,14 @@ func (mrb *MrbState) resetNurseryState() {
 		clear(mrb.rememberedSet)
 	}
 	mrb.nurseryPinned = mrb.nurseryPinned[:0]
+	clear(mrb.dirtyCallCaches)
+	mrb.dirtyCallCaches = mrb.dirtyCallCaches[:0]
+	clear(mrb.dirtySiteExts)
+	mrb.dirtySiteExts = mrb.dirtySiteExts[:0]
+	clear(mrb.dirtyAotEntries)
+	mrb.dirtyAotEntries = mrb.dirtyAotEntries[:0]
+	clear(mrb.dirtyAotSlots)
+	mrb.dirtyAotSlots = mrb.dirtyAotSlots[:0]
 	mrb.oldDataMarker = mrb.oldDataMarker[:0]
 	mrb.oldDataReflect = mrb.oldDataReflect[:0]
 	mrb.oldAotEnvs = mrb.oldAotEnvs[:0]
@@ -555,6 +591,137 @@ func (mrb *MrbState) MinorGC() {
 		}
 	}
 	mrb.gcGray = gray[:0]
+
+	// Invalidate dead nursery entries in inline caches (weak references)
+	// before gc_verify and sweeping so neither verifyMinorGC nor subsequent
+	// lookups see freed nursery classes or procs.
+	if len(mrb.dirtyCallCaches) > 0 || len(mrb.dirtySiteExts) > 0 || len(mrb.dirtyAotEntries) > 0 || len(mrb.dirtyAotSlots) > 0 {
+		isDeadNursery := func(v Value) bool {
+			if v == 0 || v&7 != 0 || uint16(v>>52) != sid {
+				return false
+			}
+			id := uint32(v >> 8)
+			if id < start {
+				return false
+			}
+			if id >= n || mrb.objs[id] == nil {
+				return true
+			}
+			rel := id - start
+			return mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0
+		}
+		isLiveNursery := func(v Value) bool {
+			if v == 0 || v&7 != 0 || uint16(v>>52) != sid {
+				return false
+			}
+			id := uint32(v >> 8)
+			if id < start || id >= n || mrb.objs[id] == nil {
+				return false
+			}
+			rel := id - start
+			return mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) != 0
+		}
+		if len(mrb.dirtyCallCaches) > 0 {
+			keep := mrb.dirtyCallCaches[:0]
+			for _, cc := range mrb.dirtyCallCaches {
+				if cc == nil {
+					continue
+				}
+				if (cc.cls != nil && isDeadNursery(cc.cls.val)) ||
+					(cc.owner != nil && isDeadNursery(cc.owner.val)) ||
+					(cc.m.Proc != nil && isDeadNursery(cc.m.Proc.val)) {
+					*cc = callCache{ext: cc.ext}
+				}
+				hasLive := (cc.cls != nil && isLiveNursery(cc.cls.val)) ||
+					(cc.owner != nil && isLiveNursery(cc.owner.val)) ||
+					(cc.m.Proc != nil && isLiveNursery(cc.m.Proc.val))
+				if cc.ext != nil && cc.ext.picLen > 0 {
+					w := uint8(0)
+					for i := uint8(0); i < cc.ext.picLen; i++ {
+						pe := cc.ext.pic[i]
+						if (pe.cls != nil && isDeadNursery(pe.cls.val)) ||
+							(pe.owner != nil && isDeadNursery(pe.owner.val)) ||
+							(pe.m.Proc != nil && isDeadNursery(pe.m.Proc.val)) {
+							continue
+						}
+						if (pe.cls != nil && isLiveNursery(pe.cls.val)) ||
+							(pe.owner != nil && isLiveNursery(pe.owner.val)) ||
+							(pe.m.Proc != nil && isLiveNursery(pe.m.Proc.val)) {
+							hasLive = true
+						}
+						cc.ext.pic[w] = pe
+						w++
+					}
+					for i := w; i < cc.ext.picLen; i++ {
+						cc.ext.pic[i] = picEntry{}
+					}
+					cc.ext.picLen = w
+					if cc.ext.picNext >= w {
+						cc.ext.picNext = 0
+					}
+				}
+				if hasLive {
+					keep = append(keep, cc)
+				}
+			}
+			clear(mrb.dirtyCallCaches[len(keep):])
+			mrb.dirtyCallCaches = keep
+		}
+		if len(mrb.dirtySiteExts) > 0 {
+			keep := mrb.dirtySiteExts[:0]
+			for _, ext := range mrb.dirtySiteExts {
+				if ext == nil {
+					continue
+				}
+				if (ext.initFor != nil && isDeadNursery(ext.initFor.val)) ||
+					(ext.initOwner != nil && isDeadNursery(ext.initOwner.val)) ||
+					(ext.initM.Proc != nil && isDeadNursery(ext.initM.Proc.val)) {
+					ext.initFor, ext.initSerial, ext.initM, ext.initOwner = nil, 0, Method{}, nil
+					ext.initKind, ext.initSkip = 0, false
+				} else if (ext.initFor != nil && isLiveNursery(ext.initFor.val)) ||
+					(ext.initOwner != nil && isLiveNursery(ext.initOwner.val)) ||
+					(ext.initM.Proc != nil && isLiveNursery(ext.initM.Proc.val)) {
+					keep = append(keep, ext)
+				}
+			}
+			clear(mrb.dirtySiteExts[len(keep):])
+			mrb.dirtySiteExts = keep
+		}
+		if len(mrb.dirtyAotEntries) > 0 {
+			keep := mrb.dirtyAotEntries[:0]
+			for _, e := range mrb.dirtyAotEntries {
+				if e == nil {
+					continue
+				}
+				if (e.cls != nil && isDeadNursery(e.cls.val)) ||
+					(e.owner != nil && isDeadNursery(e.owner.val)) ||
+					(e.m.Proc != nil && isDeadNursery(e.m.Proc.val)) {
+					*e = aotEntry{}
+				} else if (e.cls != nil && isLiveNursery(e.cls.val)) ||
+					(e.owner != nil && isLiveNursery(e.owner.val)) ||
+					(e.m.Proc != nil && isLiveNursery(e.m.Proc.val)) {
+					keep = append(keep, e)
+				}
+			}
+			clear(mrb.dirtyAotEntries[len(keep):])
+			mrb.dirtyAotEntries = keep
+		}
+		if len(mrb.dirtyAotSlots) > 0 {
+			keep := mrb.dirtyAotSlots[:0]
+			for _, s := range mrb.dirtyAotSlots {
+				if s == nil || s.cls == nil {
+					continue
+				}
+				if isDeadNursery(s.cls.val) {
+					s.cls, s.serial = nil, 0
+				} else if isLiveNursery(s.cls.val) {
+					keep = append(keep, s)
+				}
+			}
+			clear(mrb.dirtyAotSlots[len(keep):])
+			mrb.dirtyAotSlots = keep
+		}
+	}
 
 	if gcVerifyEnabled {
 		mrb.verifyMinorGC(start, n)

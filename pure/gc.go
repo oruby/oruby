@@ -150,6 +150,10 @@ func (mrb *MrbState) closeHeap() {
 	mrb.remembered = nil
 	mrb.rememberedSet = nil
 	mrb.nurseryPinned = nil
+	mrb.dirtyCallCaches = nil
+	mrb.dirtySiteExts = nil
+	mrb.dirtyAotEntries = nil
+	mrb.dirtyAotSlots = nil
 	mrb.freeStrs = nil
 	mrb.freeArys = nil
 	mrb.freeHashes = nil
