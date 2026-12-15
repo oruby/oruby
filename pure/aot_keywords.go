@@ -18,6 +18,14 @@ func (mrb *MrbState) AotCallKeywordPairs(self, recv Value, mid MrbSym, args, pai
 		state.clearKeywordPairs() // also clear on a stack-limit failure
 		return result, err
 	}
+	kind := sendNormal
+	if fcall {
+		kind = sendSelf
+	}
+	if mrb.kwUnpackTarget(entry.m, kind) && (blk.IsNil() || blk.Type() == MrbTTProc) &&
+		len(pairs) > 0 && len(pairs)%2 == 0 && len(pairs)/2 < callMaxArgs && uniqueSymbolPairs(pairs) {
+		return mrb.aotCallFramedKwPairs(recv, mid, entry.m, entry.owner, args, pairs, blk)
+	}
 	hash := mrb.AotKwHash(pairs...)
 	if mrb.exc != nil {
 		return nilValue, mrb.AotErr()
@@ -37,16 +45,14 @@ func (mrb *MrbState) AotCallKeywordPairs(self, recv Value, mid MrbSym, args, pai
 			return val, nil
 		}
 	}
-	var callArgs []Value
-	var argBuf [8]Value
-	if len(args) < len(argBuf) {
-		n := copy(argBuf[:], args)
-		argBuf[n] = hash
-		callArgs = argBuf[:n+1]
-	} else {
-		callArgs = append(args, hash)
-	}
-	return mrb.aotDispatch(self, recv, mid, entry.m, entry.owner, callArgs, blk, fcall, true)
+	st := mrb.aot
+	mark := len(st.argBuf)
+	st.argBuf = append(st.argBuf, args...)
+	st.argBuf = append(st.argBuf, hash)
+	callArgs := st.argBuf[mark:len(st.argBuf):len(st.argBuf)]
+	res, err := mrb.aotDispatch(self, recv, mid, entry.m, entry.owner, callArgs, blk, fcall, true)
+	st.release(mark)
+	return res, err
 }
 
 func uniqueSymbolPairs(pairs []Value) bool {

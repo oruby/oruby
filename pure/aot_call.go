@@ -463,6 +463,50 @@ func (mrb *MrbState) aotCallFramed(recv Value, mid MrbSym, m Method, owner *RCla
 	return v, nil
 }
 
+// aotCallFramedKwPairs pushes a frame for a bytecode kwUnpackTarget method,
+// passing literal keyword pairs via ci.kwbuf without allocating a Hash.
+func (mrb *MrbState) aotCallFramedKwPairs(recv Value, mid MrbSym, m Method, owner *RClass, args, pairs []Value, blk Value) (Value, error) {
+	c := mrb.c
+	saved := c.ci
+	cur := c.cis[c.ci]
+	n := len(args)
+	cc := uint16(n)
+	if n >= callMaxArgs {
+		cc = callMaxArgs
+	}
+	var bp *RProc
+	if blk.Type() == MrbTTProc {
+		bp = blk.proc()
+	}
+	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, owner, nil, bp, mid, cc)
+	if !ok {
+		c.ci = saved
+		return nilValue, mrb.AotErr()
+	}
+	ci.kwbuf = append(ci.kwbuf[:0], pairs...)
+	ci.nkw = uint8(len(pairs) / 2)
+	c.stackExtend(ci.base, n+4)
+	regs := c.stack[ci.base:]
+	regs[0] = recv
+	i := 1
+	if cc&0xf == callMaxArgs {
+		regs[1] = mrb.AryNewFrom(args)
+		i = 2
+	} else {
+		copy(regs[1:], args)
+		i = n + 1
+	}
+	regs[i] = blk
+	if m.name != 0 {
+		ci.mid = m.name
+	}
+	v, err := mrb.runFrame(ci, m, recv, saved)
+	if err != nil {
+		return nilValue, mrb.aotPend(err)
+	}
+	return v, nil
+}
+
 // aotMissing calls method_missing(mid, *args), or raises NoMethodError.
 func (mrb *MrbState) aotMissing(recv Value, mid MrbSym, args []Value, blk Value, kw, isSuper bool) (Value, error) {
 	mm, owner := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing)

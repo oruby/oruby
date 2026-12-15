@@ -157,6 +157,12 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(k, "frozen?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(self.Immediate() || self.basic().frozen)
 	}, ArgsNone())
+	mrb.DefineMethodRaw(k, mrb.Intern("__check_frozen"), Method{Func: func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return nilValue
+	}, Aspec: ArgsNone(), Vis: VisPrivate})
 	mrb.DefineMethodV(k, "freeze", func(mrb *MrbState, self Value) Value {
 		if b := self.basic(); b != nil {
 			b.frozen = true

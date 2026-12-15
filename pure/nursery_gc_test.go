@@ -399,3 +399,27 @@ func TestNurseryMidVMMinorGC(t *testing.T) {
 		t.Fatalf("got %q, want item_49", v.String())
 	}
 }
+
+func TestNurseryRubyBeginNursery(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	v, err := mrb.LoadIrepBytes(compile(t, `
+		GC.begin_nursery
+		def make_str(i)
+			"s_#{i}"
+		end
+		out = []
+		30.times { |i| out << make_str(i) }
+		out.last
+	`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mrb.nurseryStart == 0 {
+		t.Fatalf("expected nurseryStart != 0 after GC.begin_nursery")
+	}
+	if v.String() != "s_29" {
+		t.Fatalf("got %q, want s_29", v.String())
+	}
+}

@@ -512,5 +512,16 @@ func (mrb *MrbState) Value(x any) Value {
 	case MrbValue:
 		return v.Value()
 	}
+	if mrb.classmap != nil {
+		t := reflect.TypeOf(x)
+		if c, ok := mrb.classmap[t]; ok && c != nil {
+			return mrb.DataWrapInterface(c, x).Value()
+		}
+		for kt, c := range mrb.classmap {
+			if kt.Kind() == reflect.Interface && t.Implements(kt) && c != nil {
+				return mrb.DataWrapInterface(c, x).Value()
+			}
+		}
+	}
 	return mrb.StrNew(fmt.Sprint(x))
 }

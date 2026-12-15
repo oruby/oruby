@@ -272,6 +272,10 @@ func (mrb *MrbState) initGC() {
 	}, ArgsAny())
 	gc.DefineClassMethodV("enable", func(mrb *MrbState, _ Value) Value { return BoolValue(mrb.GCEnable()) }, ArgsNone())
 	gc.DefineClassMethodV("disable", func(mrb *MrbState, _ Value) Value { return BoolValue(mrb.GCDisable()) }, ArgsNone())
+	gc.DefineClassMethodV("begin_nursery", func(mrb *MrbState, _ Value) Value {
+		mrb.BeginNursery()
+		return nilValue
+	}, ArgsNone())
 	gc.DefineClassMethodV("compact", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsNone())
 	gc.DefineClassMethodV("count", func(mrb *MrbState, _ Value) Value {
 		var ms runtime.MemStats

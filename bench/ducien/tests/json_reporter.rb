@@ -14,6 +14,11 @@ module Minitest
       @io.puts JSON.generate(meta: { engine: RUBY_ENGINE, version: RUBY_VERSION, yjit: !!yjit, pid: Process.pid })
     end
 
+    def start
+      super
+      GC.begin_nursery if defined?(GC) && GC.respond_to?(:begin_nursery)
+    end
+
     def record(r)
       h = { name: "#{r.klass}##{r.name}", file: r.source_location&.first&.sub(%r{\A.*?/test/}, "test/"),
             result: r.skipped? ? "skip" : r.error? ? "error" : r.passed? ? "pass" : "fail",
