@@ -553,14 +553,9 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
-  # $~ and $_ after a bare private/public/protected/module_function: that
-  # gives the frame's scope proc the env of its own frame (class.c's
-  # vis_scope_persist), so svar_own_scope_p() no longer holds for it and the
-  # walk looked for the env's frame below the frame itself: a read answered
-  # nil and a write was dropped, while its blocks resolve to the frame.
+  # (the $~ after a bare private fix this group began with is upstream's
+  # 0e834003e: proc.h keeps such a class body a scope)
   def self.svar_scope_frame(source)
-    replace(source, "      if (svar_own_scope_p(p)) {\n",
-      "      if (svar_own_scope_p(p) || (MRB_PROC_SCOPE_P(p) && MRB_PROC_ENV(p) == CI_ENV(ci))) {\n")
     strcat_private_to_s(source)
     class_block_return(source)
     class_body_proc(source)

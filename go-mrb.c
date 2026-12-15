@@ -1523,9 +1523,6 @@ static void mod_name_assigned(mrb_state *mrb, mrb_value mod, mrb_sym name) {
   if (!mod_namespace_p(mod) && !mrb_sclass_p(mod)) return;
   mrb_value v = mrb_iv_get(mrb, mod, name);
   if (!mod_namespace_p(v) || mrb_obj_eq(mrb, v, mod) || mrb_frozen_p(mrb_basic_ptr(v))) return;
-  mrb_value cn = mrb_iv_get(mrb, v, MRB_SYM(__classname__));
-  if (mrb_string_p(cn) && RSTRING_LEN(cn) > 0 && RSTRING_PTR(cn)[0] == '#')
-    mrb_iv_remove(mrb, v, MRB_SYM(__classname__));  /* mruby's anonymous path */
   mrb_bool parent_perm = !mrb_sclass_p(mod) && (mrb_class_ptr(mod) == mrb->object_class || mod_perm_p(mrb, mod));
   if (mrb_nil_p(mrb_iv_get(mrb, v, MRB_SYM(__oruby_tparent))) && !mod_perm_p(mrb, v)) {
     mrb_iv_set(mrb, v, MRB_SYM(__oruby_tparent), mod);
@@ -1710,7 +1707,6 @@ static mrb_value remove_const_w(mrb_state *mrb, mrb_value mod) {
       (void)mrb_const_get(mrb, mod, sym);
   }
   mrb_value v = remove_const_orig(mrb, mod);
-  mrb_const_cache_clear(mrb);
   mrb_value h = mrb_iv_get(mrb, mod, MRB_SYM(__oruby_csl));
   if (mrb_hash_p(h)) {
     mrb_value name = mrb_get_argv(mrb)[0];
@@ -2877,15 +2873,10 @@ static void argnum_fix(mrb_state *mrb, struct RObject *exc) {
     mrb_value kd = ci->stack[ci->n + 1];
     if (mrb_hash_p(kd) && !mrb_hash_empty_p(mrb, kd)) { given++; kw_counted = TRUE; }
   }
-  if (m1 + m2 != expected) return;
-  if (o == 0 && r == 0) {
-    if (kw_counted)
-      mrb_exc_mesg_set(mrb, (struct RException*)exc, mrb_format(mrb, "wrong number of arguments (given %d, expected %d)", given, expected));
-    return;
-  }
-  mrb_value s = r ? mrb_format(mrb, "wrong number of arguments (given %d, expected %d+)", given, m1 + m2)
-                  : mrb_format(mrb, "wrong number of arguments (given %d, expected %d..%d)", given, m1 + m2, m1 + o + m2);
-  mrb_exc_mesg_set(mrb, (struct RException*)exc, s);
+  /* a range of counts mruby names itself (upstream 81a486dbf) */
+  if (m1 + m2 != expected || o != 0 || r != 0) return;
+  if (kw_counted)
+    mrb_exc_mesg_set(mrb, (struct RException*)exc, mrb_format(mrb, "wrong number of arguments (given %d, expected %d)", given, expected));
 }
 
 /* TypeErrors of `class X < S` / `module X` (OP_CLASS / OP_MODULE) in MRI's
@@ -3151,13 +3142,22 @@ void _orb_frozen_fix(mrb_state *mrb, struct RObject *exc) {
   struct RClass *fe = mrb_exc_get_id(mrb, MRB_ERROR_SYM(FrozenError));
   if (exc->c != fe) return;
   mrb_value e = mrb_obj_value(exc);
-  if (mrb_iv_defined(mrb, e, MRB_IVSYM(receiver))) return;
   mrb_value mesg = mrb_exc_mesg_get(mrb, (struct RException*)exc);
   static const char pre[] = "can't modify frozen ";
   const mrb_int plen = sizeof(pre) - 1;
   if (!mrb_string_p(mesg) || RSTRING_LEN(mesg) <= plen || memcmp(RSTRING_PTR(mesg), pre, plen) != 0) return;
   const char *cname = RSTRING_PTR(mesg) + plen;
   mrb_int clen = RSTRING_LEN(mesg) - plen;
+  if (mrb_iv_defined(mrb, e, MRB_IVSYM(receiver))) {
+    /* mruby's frozen_error records the object (upstream 2976b93cb) but
+       says only its class: MRI's message adds its inspect (frozen_error_to_s) */
+    mrb_value r = frz_candidate(mrb, mrb_iv_get(mrb, e, MRB_IVSYM(receiver)));
+    if (frz_match(mrb, r, cname, clen)) {
+      mrb_iv_set(mrb, e, MRB_IVSYM(receiver), r);
+      mrb_iv_set(mrb, e, MRB_SYM(__oruby_frz__), mrb_true_value());
+    }
+    return;
+  }
 
   mrb_value found = mrb_undef_value();
   mrb_callinfo *ci = mrb->c->ci;
