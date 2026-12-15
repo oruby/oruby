@@ -32,6 +32,8 @@ func TestExtension(t *testing.T) {
 		t.Fatal(err)
 	}
 	eval(t, `CAPITest::ANSWER.inspect`, `42`)
+	eval(t, `[CAPITest.coerce(1, nil), CAPITest.coerce(2, 3)].inspect`, `[[nil, 1.5], [-1, 2.5]]`)
+	eval(t, `CAPITest.op_ids(13).inspect`, `[3, 26, 12, true, :+, "^", true, 9, NaN, :ary, true, 3, 4]`)
 	eval(t, `CAPITest.scan(1).inspect`, `[1, 1, nil, nil, [], nil, false]`)
 	eval(t, `CAPITest.scan(1, 2, 3, 4, 5, k: 6) { }.inspect`, `[5, 1, 2, 3, [4, 5], {k: 6}, true]`)
 	eval(t, `(CAPITest.scan rescue $!.message)`, `wrong number of arguments (given 0, expected 1+)`)

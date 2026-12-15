@@ -200,7 +200,9 @@ class IO
       opened << d
       dk = :io
     end
-    if sk == :io && dk == :io
+    # the Go copy from a regular file; a pipe or socket is read in the loop
+    # below, which a Timeout (or Thread#raise) interrupts as it does in MRI
+    if sk == :io && dk == :io && (src_offset || __oruby_regular_file?(s))
       return __oruby_copy_stream(s, d, copy_length, src_offset)
     end
     raise ArgumentError, "cannot specify src_offset for non-IO" if src_offset && sk != :io
@@ -232,6 +234,12 @@ class IO
     total
   ensure
     opened&.each { |f| f.close unless f.closed? }
+  end
+
+  def self.__oruby_regular_file?(io)
+    io.stat.file?
+  rescue IOError, SystemCallError
+    true # the Go copy raises what MRI does about it
   end
 
   # as MRI's copy_stream_body: an object that is no IO, String or #to_path

@@ -554,7 +554,17 @@ class Time
   end
 
   def ==(other)
-    return false unless Time === other
+    # a Time by its class, not by Time.=== (ActiveSupport's takes a
+    # TimeWithZone, whose is_a?(Time) is true)
+    unless Time === other && other.class <= Time
+      # Comparable#== as MRI's Time has it: by <=>, which a library may have
+      # taught other classes (ActiveSupport's TimeWithZone)
+      return false if other.nil?
+      c = self <=> other
+      return false if c.nil?
+      return c == 0 if Integer === c
+      return !(c > 0) && !(c < 0)
+    end
     c = __cmp(other)
     return c == 0 unless c == 0 && (@__subsec || other.__send__(:__subsec))
     subsec == other.subsec

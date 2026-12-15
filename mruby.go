@@ -1268,18 +1268,35 @@ func (mrb *MrbState) EStandardErrorClass() RClass {
 	// return RClass{mrb.p.eStandardError_class, mrb}
 }
 
+// DefineError is the panic of a class or module definition that raised in
+// Ruby (a name taken by a constant of another kind, a superclass mismatch):
+// Err is the Ruby exception. A Go method's callback (recoverCallback) and a
+// gem's init (Resolve) turn it back into that raise.
+type DefineError struct{ Err error }
+
+func (e *DefineError) Error() string { return e.Err.Error() }
+func (e *DefineError) Unwrap() error { return e.Err }
+
+// define runs a class or module definition (go-mrb.h _mrb_protected_define);
+// a raise in it panics with *DefineError instead of unwinding Go frames
+func (mrb *MrbState) define(kind C.int, outer *C.struct_RClass, id MrbSym, super *C.struct_RClass) RClass {
+	var out *C.struct_RClass
+	var exc C.mrb_value
+	status := C._mrb_protected_define(mrb.p, kind, outer, C.mrb_sym(id), super, &out, &exc)
+	if status != C.GO_MRB_OUTCOME_SUCCESS {
+		panic(&DefineError{Err: mrb.protectedOutcomeError(Value{exc}, status)})
+	}
+	return RClass{out, mrb}
+}
+
 // DefineClass defines new oruby class
 func (mrb *MrbState) DefineClass(name string, parent RClass) RClass {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	return RClass{C.mrb_define_class(mrb.p, cname, parent.p), mrb}
+	return mrb.define(C.GO_MRB_DEF_CLASS, nil, mrb.Intern(name), parent.p)
 }
 
 // DefineModule defines new oruby module
 func (mrb *MrbState) DefineModule(name string) RClass {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	return RClass{C.mrb_define_module(mrb.p, cname), mrb}
+	return mrb.define(C.GO_MRB_DEF_MODULE, nil, mrb.Intern(name), nil)
 }
 
 // SingletonClass returns the singleton class of an object
@@ -1311,6 +1328,10 @@ func (mrb *MrbState) PrependModule(cla, prepend RClass) {
 func (mrb *MrbState) recoverCallback(res *C.mrb_value) {
 	r := recover()
 	if r == nil {
+		return
+	}
+	if de, ok := r.(*DefineError); ok {
+		*res = mrb.RaiseError(de.Err).v
 		return
 	}
 	msg := fmt.Sprint(r)
@@ -1765,26 +1786,22 @@ func (mrb *MrbState) ObjRespondTo(c RClass, mid MrbSym) bool {
 //
 //	super, the function just returns the defined class.
 func (mrb *MrbState) DefineClassUnder(outer RClass, name string, super RClass) RClass {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	return RClass{C.mrb_define_class_under(mrb.p, outer.p, cname, super.p), mrb}
+	return mrb.define(C.GO_MRB_DEF_CLASS_UNDER, outer.p, mrb.Intern(name), super.p)
 }
 
 // DefineClassUnderID defines a class under the namespace of outer.
 func (mrb *MrbState) DefineClassUnderID(outer RClass, name MrbSym, super RClass) RClass {
-	return RClass{C.mrb_define_class_under_id(mrb.p, outer.p, C.mrb_sym(name), super.p), mrb}
+	return mrb.define(C.GO_MRB_DEF_CLASS_UNDER, outer.p, name, super.p)
 }
 
 // DefineModuleUnder defines module under class
 func (mrb *MrbState) DefineModuleUnder(outer RClass, name string) RClass {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	return RClass{C.mrb_define_module_under(mrb.p, outer.p, cname), mrb}
+	return mrb.define(C.GO_MRB_DEF_MODULE_UNDER, outer.p, mrb.Intern(name), nil)
 }
 
 // DefineModuleUnderID defines module under class
 func (mrb *MrbState) DefineModuleUnderID(outer RClass, name MrbSym) RClass {
-	return RClass{C.mrb_define_module_under_id(mrb.p, outer.p, C.mrb_sym(name)), mrb}
+	return mrb.define(C.GO_MRB_DEF_MODULE_UNDER, outer.p, name, nil)
 }
 
 // ArgsReq required arguments

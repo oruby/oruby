@@ -181,8 +181,38 @@ static VALUE t_ary_fresh(VALUE self, VALUE ary) {
   return rb_ary_new_from_args(4, first, p[0], p[before], LONG2NUM(RARRAY_LEN(ary)));
 }
 
+/* MRI's one-character operator IDs: rb_funcall(x, '%', ...), and the IDs of
+   names whose mruby symbol numbers are such characters ("NAN", "[]") */
+static VALUE t_op_ids(VALUE self, VALUE x) {
+  VALUE r = rb_ary_new();
+  rb_ary_push(r, rb_funcall(x, '%', 1, INT2FIX(5)));
+  rb_ary_push(r, rb_funcall(x, '*', 1, INT2FIX(2)));
+  rb_ary_push(r, rb_funcall(x, '-', 1, INT2FIX(1)));
+  rb_ary_push(r, rb_funcall(x, '<', 1, INT2FIX(100)));
+  rb_ary_push(r, ID2SYM('+'));
+  rb_ary_push(r, rb_str_new_cstr(rb_id2name('^')));
+  rb_ary_push(r, rb_intern("+") == '+' ? Qtrue : Qfalse);
+  rb_ary_push(r, rb_funcall(rb_ary_new_from_args(2, INT2FIX(8), INT2FIX(9)), rb_intern("[]"), 1, INT2FIX(1)));
+  rb_ary_push(r, rb_const_get(rb_cFloat, rb_intern("NAN")));
+  rb_ary_push(r, ID2SYM(rb_intern("ary")));
+  rb_ary_push(r, rb_respond_to(x, rb_intern("div")) ? Qtrue : Qfalse);
+  rb_ary_push(r, rb_funcall(x, rb_intern("div"), 1, INT2FIX(4)));
+  rb_ary_push(r, rb_funcall(x, rb_to_id(ID2SYM('&')), 1, INT2FIX(6)));
+  return r;
+}
+
+/* rb_num_coerce_*: MRI's do_coerce, nil or an error without #coerce */
+static VALUE t_coerce(VALUE self, VALUE x, VALUE y) {
+  VALUE r = rb_ary_new();
+  rb_ary_push(r, rb_num_coerce_cmp(x, y, rb_intern("<=>")));
+  rb_ary_push(r, rb_num_coerce_bin(x, rb_float_new(0.5), '+'));
+  return r;
+}
+
 void Init_capi_testext(void) {
   mTest = rb_define_module("CAPITest");
+  rb_define_module_function(mTest, "op_ids", t_op_ids, 1);
+  rb_define_module_function(mTest, "coerce", t_coerce, 2);
   rb_define_module_function(mTest, "scan", t_scan, -1);
   rb_define_module_function(mTest, "yield2", t_yield, 1);
   rb_define_module_function(mTest, "protect", t_protect, 1);

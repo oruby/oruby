@@ -567,6 +567,16 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 	pkeyErr := mrb.DefineClassUnder(pkeyMod, "PKeyError", osslErr)
 	pkeyBase := rb.DataClass(mrb.DefineClassUnder(pkeyMod, "PKey", mrb.ObjectClass()))
 	rsaCls := rb.DataClass(mrb.DefineClassUnder(pkeyMod, "RSA", pkeyBase))
+	// a copy holds the same Go key, which nothing changes in place (MRI's
+	// copy shares the EVP_PKEY too)
+	pkeyBase.DefineMethod("initialize_copy", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		other := mrb.GetArgs().Slice()[0]
+		if other.Type() == rt.MrbTTCData {
+			rb.Set(mrb, self, mrb.DataGetInterface(other))
+		}
+		return self
+	}, mrb.ArgsReq(1))
+	mrb.Call(pkeyBase.Value(), "private", mrb.SymbolValue(mrb.Intern("initialize_copy")))
 	rsaCls.DefineClassMethod("generate", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs().Slice()
 		if len(args) == 0 {
@@ -883,17 +893,26 @@ func initOpenSSLGo(mrb *rt.MrbState, mod rt.RClass) {
 		if c == nil || c.serial == nil {
 			return rt.Int(int(0))
 		}
-		return rt.Int64(c.serial.Int64())
+		return mrb.BigIntValue(c.serial)
 	}, mrb.ArgsNone())
 	certCls.DefineMethod("serial=", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		c, _ := rb.Get[*x509Cert](mrb, self)
 		v := mrb.GetArgsFirst()
 		if c != nil {
+			// a serial is any Integer (a random 64-bit one is a Bignum) or BN
+			if bn, ok := rb.Get[*osslBN](mrb, v); ok && bn.n != nil {
+				c.serial = new(big.Int).Set(bn.n)
+				return v
+			}
 			iv, err := rt.Funcall(mrb, v, "to_i")
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			c.serial = big.NewInt(iv.Int64())
+			z, err := mrb.BigInt(iv)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			c.serial = z
 		}
 		return v
 	}, mrb.ArgsReq(1))

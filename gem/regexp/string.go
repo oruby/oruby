@@ -649,6 +649,16 @@ func valueEnc(mrb *rt.MrbState, v rt.Value, s string) rt.Value {
 	return strEnc(mrb, v)
 }
 
+// matchStr is the matched text a block or Hash gets: in self's encoding, as
+// MRI's rb_reg_nth_match makes it (a BINARY subject's match is BINARY)
+func matchStr(mrb *rt.MrbState, m *MatchData, selfEnc rt.Value) rt.Value {
+	v := mrb.StrNew(m.ToS())
+	if !selfEnc.IsNil() {
+		_, _ = rt.Funcall(mrb, v, "force_encoding", selfEnc)
+	}
+	return v
+}
+
 // needsMatch: the replacer looks at each match's MatchData (a block sees $~)
 func needsMatch(replace, block rt.Value) bool {
 	return !block.IsNil() || replace.Type() == rt.MrbTTHash
@@ -660,7 +670,7 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 		size := mrb.Call(self, "bytesize").Int()
 		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
 			setLastMatch(mrb, md)
-			ret, err := rt.Yield1(mrb, block, mrb.StrNew(m.ToS()))
+			ret, err := rt.Yield1(mrb, block, matchStr(mrb, m, selfEnc))
 			if err != nil {
 				return "", rt.Nil, mrb.RaiseError(err)
 			}
@@ -679,7 +689,7 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 		}, nil
 	case replace.Type() == rt.MrbTTHash:
 		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
-			v := mrb.Call(replace, "[]", mrb.StrNew(m.ToS()))
+			v := mrb.Call(replace, "[]", matchStr(mrb, m, selfEnc))
 			if v.IsNil() {
 				return "", rt.Nil, nil
 			}

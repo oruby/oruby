@@ -3,6 +3,8 @@
 #ifndef ORUBY_CAPI_ST_H
 #define ORUBY_CAPI_ST_H 1
 #include "ruby/ruby.h"
+#define st_strcasecmp st_locale_insensitive_strcasecmp
+#define st_strncasecmp st_locale_insensitive_strncasecmp
 
 #ifdef __cplusplus
 extern "C" {

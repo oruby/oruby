@@ -23,21 +23,42 @@ class Set
   alias __orig_intersect? intersect?
   alias __orig_disjoint? disjoint?
 
+  # Members are kept in a Hash (@__cbi, an identity Hash once
+  # compare_by_identity), which keeps them in the order they were added, as
+  # MRI's Set does (Rails orders its initializers by Sets). mruby's own
+  # storage is unordered: it holds the members only of a Set whose
+  # initialize did not call super.
+  def __init
+    __orig_init
+    @__cbi = {}
+    self
+  end
+  private :__init
+
+  def self.[](*members)
+    new(members)
+  end
+
+  # the storage and iteration count are not the Set's own variables
+  def instance_variables
+    super - [:@__cbi, :@__iter]
+  end
+
   private def __check_iterating
     raise RuntimeError, "can't add a new key into hash during iteration" if @__iter && @__iter > 0
   end
 
   private def __new_like_self
     s = self.class.new
-    s.compare_by_identity if @__cbi
+    s.compare_by_identity if compare_by_identity?
     s
   end
 
   def compare_by_identity
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
-    unless @__cbi
+    unless compare_by_identity?
       h = {}.compare_by_identity
-      __orig_to_a.each { |e| h[e] = true }
+      to_a.each { |e| h[e] = true }
       __orig_clear
       @__cbi = h
     end
@@ -45,15 +66,15 @@ class Set
   end
 
   def compare_by_identity?
-    !!@__cbi
+    @__cbi ? @__cbi.compare_by_identity? : false
   end
 
   def initialize_copy(orig)
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
     __orig_init_copy(orig)
-    if orig.instance_variable_get(:@__cbi)
-      h = {}.compare_by_identity
-      orig.instance_variable_get(:@__cbi).each_key { |k| h[k] = true }
+    if (oh = orig.instance_variable_get(:@__cbi))
+      h = oh.compare_by_identity? ? {}.compare_by_identity : {}
+      oh.each_key { |k| h[k] = true }
       @__cbi = h
     else
       @__cbi = nil
@@ -191,14 +212,8 @@ class Set
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
     __check_iterating
     if Set === enum
-      if enum.compare_by_identity?
-        @__cbi ||= {}.compare_by_identity
-        @__cbi.clear
-        __orig_clear
-      else
-        @__cbi = nil
-        __orig_clear
-      end
+      @__cbi = enum.compare_by_identity? ? {}.compare_by_identity : {}
+      __orig_clear
       merge(enum)
     else
       # validate enumerable before clearing

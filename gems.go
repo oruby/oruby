@@ -14,10 +14,10 @@ var gems = make(map[string]func(*MrbState) interface{})
 // lazyGems are initialized on first require, not when state is created
 var lazyGems = make(map[string]func(*MrbState) interface{})
 
-// gemAliases marks lazyGems entries made by GemAlias: a gem registered
-// under the same name (the feature itself, e.g. goext/erb's erb/escape)
-// takes their place, in either registration order
-var gemAliases = make(map[string]bool)
+// gemAliases maps the lazyGems entries made by GemAlias to their target: a
+// gem registered under the same name (the feature itself, e.g. goext/erb's
+// erb/escape) takes their place, in either registration order
+var gemAliases = make(map[string]string)
 
 // LazyGem registers gem which is initialized by `require name` (stdlib
 // style libraries), keeping interpreter startup fast.
@@ -25,7 +25,7 @@ func LazyGem(name string, initFn func(*MrbState) interface{}) {
 	if name == "" {
 		panic("error - empty name not allowed")
 	}
-	if _, dup := lazyGems[name]; dup && !gemAliases[name] {
+	if _, dup := lazyGems[name]; dup && gemAliases[name] == "" {
 		panic("lazy gem register called twice for gem " + name)
 	}
 	if _, dup := gems[name]; dup {
@@ -44,13 +44,13 @@ func GemAlias(name, target string) {
 	}
 	_, lazy := lazyGems[name]
 	_, eager := gems[name]
-	if eager || lazy && !gemAliases[name] {
+	if eager || lazy && gemAliases[name] == "" {
 		return
 	}
 	if lazy {
 		panic("gem alias registered twice for " + name)
 	}
-	gemAliases[name] = true
+	gemAliases[name] = target
 	lazyGems[name] = func(mrb *MrbState) interface{} {
 		if _, err := mrb.Resolve(target); err != nil {
 			panic(fmt.Sprintf("gem alias %v: %v", name, err))
@@ -136,13 +136,32 @@ func (mrb *MrbState) Resolve(name string) (bool, error) {
 
 	// mark first, so recursive requires of the same feature terminate
 	mrb.features[name] = nil
-	data := initFn(mrb)
+	data, derr := mrb.runGemInit(initFn)
+	if derr != nil {
+		delete(mrb.features, name)
+		return true, &InitError{Err: derr.Err}
+	}
 	if ie, ok := data.(*InitError); ok {
 		delete(mrb.features, name)
 		return true, ie
 	}
 	mrb.features[name] = data
 	return true, nil
+}
+
+// runGemInit runs a gem's init function; a class or module definition in
+// it that raised (*DefineError) is returned, as require raises it
+func (mrb *MrbState) runGemInit(initFn func(*MrbState) interface{}) (data interface{}, derr *DefineError) {
+	defer func() {
+		if r := recover(); r != nil {
+			de, ok := r.(*DefineError)
+			if !ok {
+				panic(r)
+			}
+			derr = de
+		}
+	}()
+	return initFn(mrb), nil
 }
 
 // InitError is what a gem's init function returns when the gem could not
@@ -307,6 +326,25 @@ func NativeExtensionGem(name string) bool { return nativeExtensionGems[name] }
 func (mrb *MrbState) GemInitialized(name string) bool {
 	_, ok := mrb.features[name]
 	return ok
+}
+
+// GemGroupInitialized reports whether the Go gem name, the gem it is an
+// alias of (GemAlias), or another alias of that gem is initialized: one Go
+// gem, whose features load all from Go or all from elsewhere
+func (mrb *MrbState) GemGroupInitialized(name string) bool {
+	target := name
+	if t := gemAliases[name]; t != "" {
+		target = t
+	}
+	if mrb.GemInitialized(name) || mrb.GemInitialized(target) {
+		return true
+	}
+	for alias, t := range gemAliases {
+		if t == target && mrb.GemInitialized(alias) {
+			return true
+		}
+	}
+	return false
 }
 
 // GemAvailable reports whether name is a registered Go gem (initialized or

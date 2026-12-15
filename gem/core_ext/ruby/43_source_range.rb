@@ -276,6 +276,9 @@ module RubyVM
     def label = "<compiled>"
     def base_label = label
     def script_lines = @source.lines
+    def last_lineno = @first_lineno + [@source.count("\n") - (@source.end_with?("\n") ? 1 : 0), 0].max
+    def each_child = self # no child iseqs to give
+    def __oruby_type = @__oruby_type || :top
     def inspect = "<RubyVM::InstructionSequence:#{label}@#{path}:#{first_lineno}>"
     alias to_s inspect
   end

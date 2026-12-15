@@ -565,6 +565,67 @@ _mrb_protected_op(mrb_state *mrb, int op, mrb_value v, mrb_value *result, int64_
   return status;
 }
 
+/* Class and module definition from Go. Defining a name that is taken
+   raises (TypeError "X is not a module", a superclass mismatch, a frozen
+   namespace, an autoload that fails): then the call runs protected, so the
+   raise comes back to Go instead of a longjmp across Go frames. A new name
+   (the common case at startup) takes the direct call. */
+enum {
+  GO_MRB_DEF_MODULE = 0,       /* mrb_define_module_id */
+  GO_MRB_DEF_MODULE_UNDER,     /* mrb_define_module_under_id */
+  GO_MRB_DEF_CLASS,            /* mrb_define_class_id */
+  GO_MRB_DEF_CLASS_UNDER,      /* mrb_define_class_under_id */
+};
+
+typedef struct { int kind; struct RClass *outer; mrb_sym id; struct RClass *super; } _go_mrb_def_data;
+
+static mrb_value
+_go_mrb_def_body(mrb_state *mrb, void *data) {
+  _go_mrb_def_data *d = (_go_mrb_def_data *)data;
+  struct RClass *c = NULL;
+  mrb_bool module = d->kind == GO_MRB_DEF_MODULE || d->kind == GO_MRB_DEF_MODULE_UNDER;
+  struct RClass *ns = (d->kind == GO_MRB_DEF_MODULE || d->kind == GO_MRB_DEF_CLASS) ? mrb->object_class : d->outer;
+  if (mrb_const_defined_at(mrb, mrb_obj_value(ns), d->id)) {
+    /* MRI's messages: "Net is not a module", "Zlib is not a class (Integer)" */
+    mrb_value old = mrb_const_get(mrb, mrb_obj_value(ns), d->id);
+    enum mrb_vtype want = module ? MRB_TT_MODULE : MRB_TT_CLASS;
+    if (mrb_type(old) != want) {
+      const char *what = module ? "module" : "class";
+      if (mrb_type(old) == MRB_TT_CLASS || mrb_type(old) == MRB_TT_MODULE) {
+        mrb_raisef(mrb, E_TYPE_ERROR, "%n is not a %s", d->id, what);
+      }
+      mrb_raisef(mrb, E_TYPE_ERROR, "%n is not a %s (%C)", d->id, what, mrb_obj_class(mrb, old));
+    }
+  }
+  switch (d->kind) {
+  case GO_MRB_DEF_MODULE: c = mrb_define_module_id(mrb, d->id); break;
+  case GO_MRB_DEF_MODULE_UNDER: c = mrb_define_module_under_id(mrb, d->outer, d->id); break;
+  case GO_MRB_DEF_CLASS: c = mrb_define_class_id(mrb, d->id, d->super); break;
+  case GO_MRB_DEF_CLASS_UNDER: c = mrb_define_class_under_id(mrb, d->outer, d->id, d->super); break;
+  }
+  return mrb_obj_value(c);
+}
+
+static int
+_mrb_protected_define(mrb_state *mrb, int kind, struct RClass *outer, mrb_sym id, struct RClass *super,
+                      struct RClass **out, mrb_value *exc) {
+  _go_mrb_def_data d = { kind, outer, id, super };
+  struct RClass *ns = (kind == GO_MRB_DEF_MODULE || kind == GO_MRB_DEF_CLASS) ? mrb->object_class : outer;
+  if (!mrb_frozen_p((struct RBasic *)ns) && !mrb_const_defined_at(mrb, mrb_obj_value(ns), id)) {
+    *out = mrb_class_ptr(_go_mrb_def_body(mrb, &d));
+    return GO_MRB_OUTCOME_SUCCESS;
+  }
+  mrb_value r;
+  int status = _go_mrb_protect(mrb, _go_mrb_def_body, &d, &r);
+  if (status != GO_MRB_OUTCOME_SUCCESS) {
+    *exc = r;
+    *out = NULL;
+    return status;
+  }
+  *out = mrb_class_ptr(r);
+  return status;
+}
+
 typedef struct { mrb_value ary; mrb_int len; const mrb_value *vals; } _go_mrb_unshift_data;
 
 static mrb_value

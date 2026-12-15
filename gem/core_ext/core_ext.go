@@ -149,12 +149,24 @@ func init() {
 		rbConfigMod := mrb.DefineModule("RbConfig")
 		cfgMap := buildConfigMap(prefix)
 		extraCfg := map[string]string{
-			"host_os":               runtime.GOOS,
-			"host_cpu":              cpu,
-			"host":                  host,
-			"arch":                  arch,
-			"target_os":             runtime.GOOS,
-			"target_cpu":            cpu,
+			"host_os":    runtime.GOOS,
+			"host_cpu":   cpu,
+			"host":       host,
+			"arch":       arch,
+			"target_os":  runtime.GOOS,
+			"target_cpu": cpu,
+			// the rest of autoconf's triples: oruby builds natively, so
+			// build and target are the host (mini_portile, nokogiri)
+			"host_vendor":           strings.Split(host, "-")[1],
+			"host_alias":            "",
+			"build":                 host,
+			"build_alias":           "",
+			"build_cpu":             cpu,
+			"build_os":              runtime.GOOS,
+			"build_vendor":          strings.Split(host, "-")[1],
+			"target":                host,
+			"target_alias":          "",
+			"target_vendor":         strings.Split(host, "-")[1],
 			"EXEEXT":                "",
 			"DLEXT":                 dlext,
 			"MAJOR":                 parts[0],

@@ -1711,7 +1711,11 @@ module Net
         end
         verify = @verify_mode.nil? ? true : @verify_mode != 0
         hostname = @address.to_s.delete_prefix("[").delete_suffix("]")
-        s = Net::TLSSocket.__connect(s.fileno, hostname, verify, @ca_file, @ca_path, @open_timeout)
+        store = @cert_store
+        if !store && verify && !@ca_file && !@ca_path && defined?(OpenSSL::SSL::SSLContext::DEFAULT_CERT_STORE)
+          store = OpenSSL::SSL::SSLContext::DEFAULT_CERT_STORE
+        end
+        s = Net::TLSSocket.__connect(s.fileno, hostname, verify, @ca_file, @ca_path, @open_timeout, store)
       end
       @socket = BufferedIO.new(s, read_timeout: @read_timeout, write_timeout: @write_timeout,
                                   continue_timeout: @continue_timeout, debug_output: @debug_output)

@@ -31,7 +31,9 @@ module Timeout
     raise ArgumentError, "Timeout sec must be a non-negative number" if 0 > sec
     message ||= "execution expired"
     perform = proc do |exc|
-      token = ::Kernel.__oruby_timeout_start(sec)
+      # MRI adds sec to a clock reading: any Numeric does (an
+      # ActiveSupport::Duration among them); the deadline takes a Float
+      token = ::Kernel.__oruby_timeout_start(Integer === sec || Float === sec ? sec : sec.to_f)
       @__oruby_requests[token] = [exc, message]
       begin
         return yield(sec)

@@ -256,6 +256,7 @@ enum ruby_value_type {
 #define T_BIGNUM RUBY_T_BIGNUM
 #define T_FILE RUBY_T_FILE
 #define T_DATA RUBY_T_DATA
+#define T_IMEMO RUBY_T_IMEMO
 #define T_MATCH RUBY_T_MATCH
 #define T_COMPLEX RUBY_T_COMPLEX
 #define T_RATIONAL RUBY_T_RATIONAL
@@ -398,6 +399,8 @@ void rb_check_frozen(VALUE);
 #define FL_FREEZE RUBY_FL_FREEZE
 #define RUBY_FL_USER0 (1 << 12)
 #define FL_USER0 RUBY_FL_USER0
+#define RUBY_FL_USHIFT 12
+#define FL_USHIFT RUBY_FL_USHIFT
 /* mruby has no RBasic of MRI's layout: of the flags only FREEZE is kept
    (as the object's frozen bit); the rest read as 0 and are ignored */
 VALUE rb_capi_fl_set(VALUE, VALUE, int);
@@ -520,6 +523,28 @@ NORETURN(void rb_error_frozen(const char *));
 NORETURN(void rb_error_frozen_object(VALUE));
 NORETURN(void rb_frozen_error_raise(VALUE, const char *, ...));
 NORETURN(void rb_memerror(void));
+NORETURN(void rb_eof_error(void));
+int rb_during_gc(void);
+void rb_attr(VALUE klass, ID id, int read, int write, int ex);
+/* $VERBOSE and $DEBUG, read when used */
+VALUE *rb_ruby_verbose_ptr(void);
+VALUE *rb_ruby_debug_ptr(void);
+#define ruby_verbose (*rb_ruby_verbose_ptr())
+#define ruby_debug (*rb_ruby_debug_ptr())
+#ifndef RUBY_ASSERT
+#define RUBY_ASSERT(expr) ((void)0)
+#define RUBY_ASSERT_ALWAYS(expr) ((void)0)
+#define RUBY_ASSERT_WHEN(cond, expr) ((void)0)
+#endif
+#ifndef ASSUME
+#define ASSUME(x) ((void)0)
+#endif
+/* the iseq type of MRI's internal rb_iseq_* functions, which debug.gem
+   declares itself (capi.c has them; oruby has no iseqs to give) */
+typedef struct rb_iseq_struct rb_iseq_t;
+/* ObjectSpace over MRI's heap pages: oruby's heap has none to walk */
+void rb_objspace_each_objects(int (*callback)(void *start, void *end, size_t stride, void *data), void *data);
+size_t rb_obj_memsize_of(VALUE obj);
 NORETURN(void rb_exc_fatal(VALUE));
 NORETURN(void rb_num_zerodiv(void));
 NORETURN(void rb_cmperr(VALUE, VALUE));
@@ -599,6 +624,7 @@ VALUE rb_fstring_cstr(const char *);
 #define rb_str_new5 rb_str_new_with_class
 #define rb_str_buf_new2 rb_str_buf_new_cstr
 #define rb_usascii_str_new2 rb_usascii_str_new_cstr
+#define rb_strlen_lit(str) (sizeof(str "") - 1)
 #define rb_str_new_lit(s) rb_str_new((s), (long)(sizeof(s) - 1))
 #define rb_str_new_literal(s) rb_str_new_lit(s)
 #define rb_usascii_str_new_lit(s) rb_usascii_str_new((s), (long)(sizeof(s) - 1))
@@ -734,6 +760,7 @@ VALUE rb_hash_values(VALUE);
 VALUE rb_hash_dup(VALUE);
 VALUE rb_hash_freeze(VALUE);
 VALUE rb_hash_set_ifnone(VALUE, VALUE);
+#define RHASH_SET_IFNONE(h, ifnone) rb_hash_set_ifnone((VALUE)(h), (VALUE)(ifnone))
 VALUE rb_hash_update_by(VALUE, VALUE, VALUE (*)(VALUE, VALUE, VALUE));
 void rb_hash_foreach(VALUE, int (*)(VALUE, VALUE, VALUE), VALUE);
 void rb_hash_bulk_insert(long, const VALUE *, VALUE);
@@ -789,6 +816,20 @@ VALUE rb_f_global_variables(void);
 VALUE rb_lastline_get(void);
 void rb_lastline_set(VALUE);
 void rb_ext_ractor_safe(bool);
+/* Ractor-local storage: oruby has one Ractor, a key holds one pointer */
+typedef struct rb_ractor_local_key_struct *rb_ractor_local_key_t;
+struct rb_ractor_local_storage_type {
+  void (*mark)(void *ptr);
+  void (*free)(void *ptr);
+};
+extern const struct rb_ractor_local_storage_type rb_ractor_local_storage_type_free;
+rb_ractor_local_key_t rb_ractor_local_storage_ptr_newkey(const struct rb_ractor_local_storage_type *type);
+void *rb_ractor_local_storage_ptr(rb_ractor_local_key_t key);
+void rb_ractor_local_storage_ptr_set(rb_ractor_local_key_t key, void *ptr);
+rb_ractor_local_key_t rb_ractor_local_storage_value_newkey(void);
+VALUE rb_ractor_local_storage_value(rb_ractor_local_key_t key);
+bool rb_ractor_local_storage_value_lookup(rb_ractor_local_key_t key, VALUE *val);
+void rb_ractor_local_storage_value_set(rb_ractor_local_key_t key, VALUE val);
 #define RB_EXT_RACTOR_SAFE(f) rb_ext_ractor_safe(f)
 
 /* ---- GC ---- */
@@ -884,6 +925,9 @@ struct RTypedData *rb_capi_rtypeddata(VALUE);
 
 /* ---- memory ---- */
 void *ruby_xmalloc(size_t);
+NORETURN(void ruby_malloc_size_overflow(size_t, size_t));
+char *ruby_strdup(const char *);
+unsigned long ruby_scan_digits(const char *str, ssize_t len, int base, size_t *retlen, int *overflow);
 void *ruby_xmalloc2(size_t, size_t);
 void *ruby_xcalloc(size_t, size_t);
 void *ruby_xrealloc(void *, size_t);
@@ -905,9 +949,18 @@ void ruby_xfree(void *);
 #define MEMCPY(p1, p2, type, n) memcpy((p1), (p2), sizeof(type) * (size_t)(n))
 #define MEMMOVE(p1, p2, type, n) memmove((p1), (p2), sizeof(type) * (size_t)(n))
 #define MEMCMP(p1, p2, type, n) memcmp((p1), (p2), sizeof(type) * (size_t)(n))
-#define RB_ALLOCV_N(type, v, n) ((v) = 0, (type *)ruby_xmalloc2((n), sizeof(type)))
+/* a temporary buffer is a String the GC frees once the C method returns
+   (it is in the arena until then), as MRI's imemo tmpbuf */
+void *rb_alloc_tmp_buffer(volatile VALUE *store, long len);
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *store, size_t len, size_t count);
+void *rb_alloc_tmp_buffer2(volatile VALUE *store, long count, size_t elsize);
+void rb_free_tmp_buffer(volatile VALUE *store);
+#define RB_ALLOCV(v, n) rb_alloc_tmp_buffer(&(v), (long)(n))
+#define RB_ALLOCV_N(type, v, n) ((type *)rb_alloc_tmp_buffer2(&(v), (long)(n), sizeof(type)))
+#define RB_ALLOCV_END(v) rb_free_tmp_buffer(&(v))
+#define ALLOCV(v, n) RB_ALLOCV(v, n)
 #define ALLOCV_N(type, v, n) RB_ALLOCV_N(type, v, n)
-#define ALLOCV_END(v) ((void)(v))
+#define ALLOCV_END(v) RB_ALLOCV_END(v)
 
 /* ---- threads (oruby's run on one mrb_state: no lock to give up) ---- */
 typedef void rb_unblock_function_t(void *);
@@ -961,6 +1014,18 @@ int rb_thread_interrupted(VALUE);
 /* the object's class, its singleton class if it has one (RBasic klass) */
 VALUE rb_capi_basic_class(VALUE);
 #define RBASIC_CLASS(obj) rb_capi_basic_class((VALUE)(obj))
+#ifndef ORUBY_CAPI_IMPL
+/* RBASIC(obj): a read-only copy of the flags (only FREEZE kept, as
+   RBASIC_FLAGS) and the class; writing to it changes nothing */
+struct RBasic { VALUE flags; VALUE klass; };
+static inline struct RBasic *rb_capi_rbasic(VALUE obj) {
+  static __thread struct RBasic b;
+  b.flags = RBASIC_FLAGS(obj);
+  b.klass = RBASIC_CLASS(obj);
+  return &b;
+}
+#define RBASIC(obj) rb_capi_rbasic((VALUE)(obj))
+#endif
 VALUE rb_obj_hide(VALUE);
 VALUE rb_obj_reveal(VALUE, VALUE);
 
@@ -1071,6 +1136,25 @@ static inline int rb_toupper(int c) { return rb_islower(c) ? (c & ~0x20) : c; }
 #define TOUPPER(c) rb_toupper(c)
 #define TOLOWER(c) rb_tolower(c)
 #endif
+static inline int st_locale_insensitive_strcasecmp(const char *s1, const char *s2) {
+  for (;; s1++, s2++) {
+    int c1 = rb_tolower((unsigned char)*s1), c2 = rb_tolower((unsigned char)*s2);
+    if (c1 != c2) return c1 < c2 ? -1 : 1;
+    if (c1 == '\0') return 0;
+  }
+}
+static inline int st_locale_insensitive_strncasecmp(const char *s1, const char *s2, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    int c1 = rb_tolower((unsigned char)s1[i]), c2 = rb_tolower((unsigned char)s2[i]);
+    if (c1 != c2) return c1 < c2 ? -1 : 1;
+    if (c1 == '\0') return 0;
+  }
+  return 0;
+}
+#define STRCASECMP(s1, s2) (st_locale_insensitive_strcasecmp((s1), (s2)))
+#define STRNCASECMP(s1, s2, n) (st_locale_insensitive_strncasecmp((s1), (s2), (n)))
+#define ruby_strtoul(str, endptr, base) strtoul((str), (endptr), (base))
+#define STRTOUL(str, endptr, base) (ruby_strtoul((str), (endptr), (base)))
 #ifndef UNREACHABLE
 #define UNREACHABLE __builtin_unreachable()
 #endif
@@ -1227,6 +1311,13 @@ int rb_set_delete(VALUE, VALUE);
 size_t rb_set_size(VALUE);
 void rb_set_foreach(VALUE, int (*)(VALUE, VALUE), VALUE);
 VALUE rb_reg_new(const char *, long, int);
+/* Onigmo's option bits, as Regexp's: what rb_reg_new takes */
+#define ONIG_OPTION_NONE 0U
+#define ONIG_OPTION_IGNORECASE 1U
+#define ONIG_OPTION_EXTEND 2U
+#define ONIG_OPTION_MULTILINE 4U
+/* a MatchData C code keeps is never reused by oruby */
+static inline void rb_match_busy(VALUE match) { (void)match; }
 int rb_reg_options(VALUE);
 VALUE rb_reg_regcomp(VALUE);
 VALUE rb_reg_match(VALUE, VALUE);

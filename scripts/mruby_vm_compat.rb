@@ -775,6 +775,19 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     bop_redefined_warning(source)
     bop_extra_slots(source)
     prepend_fixes(source)
+    # a module gets its method table from Module#initialize: one whose
+    # initialize does not call super (ActiveRecord's EnumMethods < Module) had
+    # none when included, its ICLASS kept the NULL, and the methods defined in
+    # it after the include were not found (User#active? of an enum)
+    replace(source, "  MRB_CLASS_ORIGIN(m);\n  ic->mt = m->mt;", "  MRB_CLASS_ORIGIN(m);\n  boot_initmod(mrb, m);\n  ic->mt = m->mt;")
+    # a def in a module_function scope copies the method to the singleton of
+    # the module it was defined in, not of its origin ICLASS (when the module
+    # has prepended ones): that gave the ICLASS a singleton class as its ->c,
+    # the owner then of every method in it (debug.gem prepends to Kernel, then
+    # ActiveSupport's `module Kernel; module_function; def ...`). go-mrb.c's
+    # mod_method_added_m repaired it after the fact, unless method_added was
+    # redefined.
+    replace(source, '    define_modfunc_copy(mrb, c, mid, m);', '    define_modfunc_copy(mrb, named, mid, m);')
     class_initialize_removed(source)
     # the message names the class: a BasicObject superclass has no #inspect
     # (go-mrb.c's classdef_fix gives MRI's words)

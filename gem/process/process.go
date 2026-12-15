@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
@@ -461,14 +462,44 @@ func procWait(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	return mrb.FixnumValue(ret)
 }
 
-// blockingWait waits for a child without the GVL: other Ruby threads run
+// waitInterrupted is the exception a signal handler or Timeout raised while
+// a wait went on: raised as it is, not as a failed wait
+type waitInterrupted struct{ err error }
+
+func (e *waitInterrupted) Error() string { return e.err.Error() }
+func (e *waitInterrupted) Unwrap() error { return e.err }
+
+// blockingWait waits for a child as MRI does: other Ruby threads run, and
+// signal handlers and a Timeout run (or raise) while it waits. On Unix it
+// polls wait4(WNOHANG) between short waits: a wait(2) left blocked on another
+// goroutine would reap a child that an interrupted wait leaves to a later one.
 func blockingWait(mrb *oruby.MrbState, pid, flags int, state *status) (ret int, err error) {
-	mrb.Blocking(func() { ret, err = platformWait(pid, flags, state) })
-	return ret, err
+	const wnohang = 1 // Process::WNOHANG, as on Linux and macOS
+	if runtime.GOOS == "windows" || flags&wnohang != 0 {
+		mrb.Blocking(func() { ret, err = platformWait(pid, flags, state) })
+		return ret, err
+	}
+	d := 200 * time.Microsecond
+	for {
+		ret, err = platformWait(pid, flags|wnohang, state)
+		if err != nil || ret != 0 {
+			return ret, err
+		}
+		if _, werr := mrb.ThreadWait(nil, d, false); werr != nil {
+			return 0, &waitInterrupted{werr}
+		}
+		if d < 20*time.Millisecond {
+			d *= 2
+		}
+	}
 }
 
 // waitError raises a failed wait as MRI does: Errno::ECHILD and the like
 func waitError(mrb *oruby.MrbState, err error) oruby.MrbValue {
+	var wi *waitInterrupted
+	if errors.As(err, &wi) {
+		return mrb.RaiseError(wi.err)
+	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
 		exc, ferr := mrb.Funcall(mrb.ESystemCallError().Value(), oruby.Sym_new, nil, int(errno))
@@ -558,6 +589,12 @@ func procWaitall(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		pid, err = blockingWait(mrb, pid, 0, lastState)
 		setStatus(mrb, lastState)
 
+		if err != nil {
+			var wi *waitInterrupted
+			if errors.As(err, &wi) {
+				return mrb.RaiseError(wi.err)
+			}
+		}
 		if pid == -1 {
 			break
 		}

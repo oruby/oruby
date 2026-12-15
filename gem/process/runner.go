@@ -3,11 +3,13 @@
 package process
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/oruby/oruby"
@@ -16,6 +18,9 @@ import (
 type cmdRunner struct {
 	mrb           *oruby.MrbState
 	cmd           *exec.Cmd
+	waitOnce      sync.Once
+	waitDone      chan struct{} // closed once cmd.Wait returned (waitErr)
+	waitErr       error
 	limits        limitsMap
 	pgroup        *int
 	umask         *int
@@ -704,6 +709,31 @@ func modeFlags(m string) int {
 	return flags
 }
 
+// waitCmd waits for the child as MRI's wait does: other threads run, and
+// signal handlers and a Timeout run (or raise) meanwhile. cmd.Wait runs once,
+// on its own goroutine, so a wait that was interrupted does not lose the
+// child's status.
+// It returns cmd.Wait's error, or the exception that interrupted the wait.
+func (runner *cmdRunner) waitCmd() (waitErr, interrupted error) {
+	runner.waitOnce.Do(func() {
+		runner.waitDone = make(chan struct{})
+		go func() {
+			runner.waitErr = runner.cmd.Wait()
+			close(runner.waitDone)
+		}()
+	})
+	for {
+		r, err := runner.mrb.ThreadWait(runner.waitDone, -1, false)
+		if err != nil {
+			// a handler's exception goes on; the status stays with the runner
+			return nil, err
+		}
+		if r == oruby.WaitReady {
+			return runner.waitErr, nil
+		}
+	}
+}
+
 func (runner *cmdRunner) Wait(pid, flags int) (oruby.Value, *status) {
 	var err error
 	var ret int
@@ -712,10 +742,20 @@ func (runner *cmdRunner) Wait(pid, flags int) (oruby.Value, *status) {
 	lastState := &status{Pid: pid}
 	if (runner.cmd == nil) || (runner.cmd.Process == nil) || (runner.cmd.Process.Pid != pid) {
 		ret, err = blockingWait(mrb, pid, flags, lastState)
+		var wi *waitInterrupted
+		if errors.As(err, &wi) {
+			return mrb.RaiseError(wi.err), lastState
+		}
 	} else {
 		// Error ignoead as it can be only "Wait already called", in which case
 		// ProcessState exists
-		mrb.Blocking(func() { err = runner.cmd.Wait() })
+		var interrupted error
+		err, interrupted = runner.waitCmd()
+		if interrupted != nil {
+			// a trap handler or Timeout raised meanwhile: the child is still
+			// waited for, and a later wait gets its status
+			return mrb.RaiseError(interrupted), lastState
+		}
 		if err != nil && runner.cmd.ProcessState == nil {
 			mrb.SetGV("$?", nil)
 			return mrb.ERuntimeError().RaiseError(err), lastState

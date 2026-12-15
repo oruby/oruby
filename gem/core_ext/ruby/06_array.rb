@@ -330,7 +330,18 @@ class Array
     raise FrozenError, "can't modify frozen Array" if frozen?
     pos = Array.__coerce_to_int(args[0])
     return self if args.size == 1
-    __orig_insert(pos, *args[1..-1])
+    return __orig_insert(pos, *args[1..-1]) if args.size <= 32
+    # mruby's insert takes at most 31 values (MRB_ARGS_ARG(1,-1) is 1..32 to
+    # its argument check): more go in as runs of 31
+    if pos < 0
+      return __orig_insert(pos, args[1]) if pos + size + 1 < 0 # its IndexError
+      pos += size + 1
+    end
+    args[1..-1].each_slice(31) do |run|
+      __orig_insert(pos, *run)
+      pos += run.size
+    end
+    self
   end
 
   alias __orig_plus +

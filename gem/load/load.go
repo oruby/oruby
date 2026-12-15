@@ -1422,8 +1422,16 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	if feature == "" {
 		return raiseCannotLoad(mrb, feature)
 	}
-	if p := upstreamLib(mrb, feature); p != "" {
-		feature = p
+	// a Go gem that goes with another Go gem (Net::HTTP's TLS is the Go
+	// openssl) is used with it; else it is the library MRI has
+	goGem := true
+	if lib, ok := goGemFollows[feature]; ok && !isExplicit(feature) {
+		goGem = followsGoGem(mrb, feature, lib)
+	}
+	if _, follows := goGemFollows[feature]; !follows || !goGem {
+		if p := upstreamLib(mrb, feature); p != "" {
+			feature = p
+		}
 	}
 	lp := expandedLoadPath(mrb)
 
@@ -1435,10 +1443,29 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 			feature = strings.TrimSuffix(feature, e) + ".so"
 		}
 	}
+	// a Go gem that is another gem's library ("yaml" is psych's), when the
+	// bundle's gem wins: the library MRI has for it
+	if g, ok := bundleGemLibs[feature]; goGem && ok && !isExplicit(feature) && !mrb.GemGroupInitialized(feature) {
+		if featureP(mrb, feature+".rb", 'r', nil) != 0 {
+			return mrb.FalseValue()
+		}
+		if bundleWins(mrb, g.gem) {
+			c := mrb.MrbCcontextNew()
+			c.Filename("<internal:" + feature + ">")
+			_, err := mrb.LoadStringCxt(g.src, c)
+			c.Free()
+			if err != nil {
+				return loadFailure(mrb, err)
+			}
+			mrb.AryPush(mrb.GVGet(oruby.GvSym_LOADED_FEATURES), mrb.StrNew(feature+".rb"))
+			return mrb.TrueValue()
+		}
+	}
 	// a Go gem: initialized once; MRI's built-in features stay "loaded".
-	// An embedded gem's (oruby.GemSpec) gives way to a newer version of the
-	// gem that is activated: its files on the load path are what loads
-	if !isExplicit(feature) && mrb.GemAvailable(feature) && (mrb.GemInitialized(feature) || !bundleNewer(mrb, feature)) {
+	// It gives way to the bundle's gem when that one has a C extension
+	// built here, or is newer than an embedded gem (bundleWins), unless a
+	// feature of the same Go gem is already loaded from Go
+	if goGem && !isExplicit(feature) && mrb.GemAvailable(feature) && (mrb.GemGroupInitialized(feature) || !bundleWins(mrb, feature)) {
 		provided := featureP(mrb, feature, 0, lp) != 0
 		loaded, err := mrb.Resolve(feature)
 		if err != nil {
@@ -1465,6 +1492,11 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 			path, _ = findFileInState(mrb, mrbFeature, []string{""}, lp)
 		}
 		if path == "" {
+			// a Go gem's file asked for by name: require "racc/parser.rb"
+			// (nokogiri) is the Go gem racc/parser when no file has it
+			if base := strings.TrimSuffix(feature, ".rb"); !isExplicit(feature) && mrb.GemAvailable(base) {
+				return doRequire(mrb, base)
+			}
 			return raiseCannotLoad(mrb, feature)
 		}
 		return requireFile(mrb, path)
@@ -1516,12 +1548,14 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	return requireFile(mrb, path)
 }
 
-// bundleNewer reports whether a newer version of the embedded gem that has
-// the Go gem feature is what require finds: a C extension compiled in under
+// bundleWins reports whether the gem of the bundle is what require loads
+// for a Go gem feature (see extensions.go): a C extension compiled in under
 // the feature's name (oruby build compiles one in only for a version newer
-// than the embedded one), or the feature's file on the load path in such a
-// version's gem directory (installed, or packed into a bundle)
-func bundleNewer(mrb *oruby.MrbState, feature string) bool {
+// than the embedded one), the gem's own C extension built here (unless the
+// app's oruby.yml asks for the Go version), or the feature's file on the
+// load path in a gem directory of a version newer than the embedded gem's
+// (installed, or packed into a bundle)
+func bundleWins(mrb *oruby.MrbState, feature string) bool {
 	if oruby.IsCExtension(feature + ".so") {
 		return true
 	}
@@ -1529,6 +1563,12 @@ func bundleNewer(mrb *oruby.MrbState, feature string) bool {
 	name, version, ok := oruby.GemDirVersion(path)
 	if !ok {
 		return false
+	}
+	if goVersionChosen(name) {
+		return false
+	}
+	if oruby.CExtensionLoader() != nil && gemHasBuiltExtension(path) {
+		return true
 	}
 	ev, ok := oruby.EmbeddedGemVersion(name)
 	return ok && oruby.CompareGemVersions(version, ev) > 0

@@ -127,9 +127,18 @@ extern _Thread_local int orb_c_stack_relaxed;
 
 static void orb_vm_poll(mrb_state *mrb);
 
+/* set while this OS thread (a Ruby thread's, locked to it) polls: the Ruby
+   code a poll runs (Thread.__oruby_interrupt, a trap handler) does not poll
+   again. It would under a TracePoint, whose hook polls at every
+   instruction, and recurse while the interrupt is still pending (debug.gem's
+   session thread overflowed its stack). */
+static __thread int orb_polling;
+
 void _orb_vm_poll(mrb_state *mrb) {
+  if (orb_polling) return;
   struct mrb_jmpbuf *prev = mrb->jmp;
   struct mrb_jmpbuf c_jmp;
+  orb_polling = 1;
   ORB_RELAX(1);
   MRB_TRY(&c_jmp) {
     mrb->jmp = &c_jmp;
@@ -140,10 +149,12 @@ void _orb_vm_poll(mrb_state *mrb) {
     /* what the poll raised (Timeout, Thread#raise) goes on to Ruby */
     mrb->jmp = prev;
     ORB_RELAX(-1);
+    orb_polling = 0;
     MRB_THROW(prev);
   }
   MRB_END_EXC(&c_jmp);
   ORB_RELAX(-1);
+  orb_polling = 0;
 }
 
 static void orb_vm_poll(mrb_state *mrb) {
