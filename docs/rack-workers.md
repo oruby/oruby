@@ -185,6 +185,45 @@ Without any of these, Go still prints the report of a crash to stderr,
 with the failing goroutine's stack. Under a supervisor that keeps stderr,
 that is usually enough.
 
+#### Under Docker and Kamal
+
+Docker keeps the stdout and stderr of a container's main process. Rails logs
+(`RAILS_LOG_TO_STDOUT`) and Go crash reports (stderr) end up in the same
+container log:
+
+- `kamal app logs` shows it from every host: `-f` follows it, `-n 500`
+  shows more lines, `--grep "fatal error"` searches, `--since 1h` limits
+  the time.
+- On a host, `docker logs <container>` shows the same thing.
+
+Where a report survives, and where it may not:
+
+- **The container restarts after a crash.** Kamal starts app containers
+  with a restart policy, so Docker restarts the same container. Its log
+  keeps the crash report, followed by the next boot.
+- **Deploys replace the container.** Kamal stops the old container and keeps
+  a few stopped ones (`retain_containers`). `docker ps -a` lists them, and
+  `docker logs` reads them until they are pruned.
+- **The log rotates by size.** The default `json-file` driver keeps a
+  limited amount of log per container (set in `logging:` in
+  `config/deploy.yml`). Request logs can push out a crash report, and a
+  `GOTRACEBACK=all` report with many goroutines is long.
+
+To keep crash reports regardless, write them to a file on a volume:
+
+```yaml
+# config/deploy.yml
+env:
+  clear:
+    ORUBY_CRASH_LOG: /rails/log/crash.log
+volumes:
+  - /var/log/app:/rails/log
+```
+
+The file stays on the host across restarts, deploys and log rotation. Kamal's
+`logging:` setting can also send container logs to `journald`, `syslog` or a
+log service.
+
 What a report cannot show:
 
 - **Ruby methods.** Interpreted Ruby appears as VM functions
