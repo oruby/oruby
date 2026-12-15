@@ -63,7 +63,8 @@ func (mrb *MrbState) isNurseryVal(v Value) bool {
 }
 
 func (mrb *MrbState) noteDirtyCallCache(cc *callCache) {
-	if cc != nil {
+	if cc != nil && !cc.listed {
+		cc.listed = true
 		mrb.dirtyCallCaches = append(mrb.dirtyCallCaches, cc)
 	}
 }
@@ -135,6 +136,9 @@ func (mrb *MrbState) resetNurseryState() {
 		clear(mrb.rememberedSet)
 	}
 	mrb.nurseryPinned = mrb.nurseryPinned[:0]
+	for _, cc := range mrb.dirtyCallCaches {
+		cc.listed = false
+	}
 	clear(mrb.dirtyCallCaches)
 	mrb.dirtyCallCaches = mrb.dirtyCallCaches[:0]
 	clear(mrb.dirtySiteExts)
@@ -631,7 +635,7 @@ func (mrb *MrbState) MinorGC() {
 				if (cc.cls != nil && isDeadNursery(cc.cls.val)) ||
 					(cc.owner != nil && isDeadNursery(cc.owner.val)) ||
 					(cc.m.Proc != nil && isDeadNursery(cc.m.Proc.val)) {
-					*cc = callCache{ext: cc.ext}
+					*cc = callCache{ext: cc.ext, listed: true}
 				}
 				hasLive := (cc.cls != nil && isLiveNursery(cc.cls.val)) ||
 					(cc.owner != nil && isLiveNursery(cc.owner.val)) ||
@@ -663,6 +667,8 @@ func (mrb *MrbState) MinorGC() {
 				}
 				if hasLive {
 					keep = append(keep, cc)
+				} else {
+					cc.listed = false
 				}
 			}
 			clear(mrb.dirtyCallCaches[len(keep):])

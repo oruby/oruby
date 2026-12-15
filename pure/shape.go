@@ -27,7 +27,52 @@ type shape struct {
 	next     map[MrbSym]*shape
 	lookups  atomic.Uint32
 	indexPtr atomic.Pointer[map[MrbSym]int]
-	index    map[MrbSym]int // name -> slot, built after shapeIndexThreshold lookups when n > shapeScan
+	index    *shapeIndex // name -> slot, built after shapeIndexThreshold lookups when n > shapeScan
+}
+
+// shapeIndex maps the names of the shapes on one path from the root to
+// their slots, up to slot n-1. A name has the same slot in every shape on
+// its path, so the shapes of a path share one index (a module that gets its
+// constants one by one builds one map, not one per size): a shape takes a
+// name the index finds only at a slot below its own size.
+type shapeIndex struct {
+	m map[MrbSym]int32
+	n int
+}
+
+// buildIndex gives s an index: its nearest indexed ancestor's, extended to
+// s's slots, when that index holds s's names wherever the two overlap (it
+// was not extended along another branch), else a new one.
+func (s *shape) buildIndex() {
+	p := s.parent
+	for p != nil && p.n > 0 && p.index == nil {
+		p = p.parent
+	}
+	if p != nil && p.index != nil {
+		ix := p.index
+		onPath := true
+		for x := s; x != p; x = x.parent {
+			if x.n <= ix.n {
+				if i, ok := ix.m[x.key]; !ok || int(i) != x.n-1 {
+					onPath = false
+					break
+				}
+			}
+		}
+		if onPath {
+			for x := s; x != p && x.n > ix.n; x = x.parent {
+				ix.m[x.key] = int32(x.n - 1)
+			}
+			ix.n = max(ix.n, s.n)
+			s.index = ix
+			return
+		}
+	}
+	ix := &shapeIndex{m: make(map[MrbSym]int32, s.n), n: s.n}
+	for x := s; x.n > 0; x = x.parent {
+		ix.m[x.key] = int32(x.n - 1)
+	}
+	s.index = ix
 }
 
 // shapeScan is the size up to which a lookup walks the parent chain; a
@@ -83,14 +128,11 @@ func (s *shape) slot(k MrbSym) int {
 	if s.n > shapeScan {
 		if !s.shared {
 			if s.index == nil && s.lookups.Add(1) >= shapeIndexThreshold {
-				s.index = make(map[MrbSym]int, s.n)
-				for x := s; x.n > 0; x = x.parent {
-					s.index[x.key] = x.n - 1
-				}
+				s.buildIndex()
 			}
-			if s.index != nil {
-				if i, ok := s.index[k]; ok {
-					return i
+			if ix := s.index; ix != nil {
+				if i, ok := ix.m[k]; ok && int(i) < s.n {
+					return int(i)
 				}
 				return -1
 			}

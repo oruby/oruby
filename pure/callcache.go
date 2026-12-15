@@ -30,6 +30,9 @@ type callCache struct {
 	// inlineGo: invoke is invokeGo for a method that runs frameless, which
 	// the dispatch loop calls itself for SEND/SSEND
 	inlineGo bool
+	// listed: the site is in mrb.dirtyCallCaches (once: a site whose
+	// nursery class survives misses again and again until a full GC)
+	listed bool
 
 	// state of the special invokers (Class#new, attr_*), apart so that the
 	// fields every send reads stay within two cache lines
@@ -136,7 +139,7 @@ func (mrb *MrbState) lookupAt(cc *callCache, cls *RClass, mid MrbSym) (Method, *
 				argc: cc.argc, inlineIrep: cc.inlineIrep, cd: cc.cd, inlineGo: cc.inlineGo,
 			}
 		}
-		*cc = callCache{cls: cls, serial: cls.serial, mid: mid, m: m, owner: owner, ext: ext}
+		*cc = callCache{cls: cls, serial: cls.serial, mid: mid, m: m, owner: owner, ext: ext, listed: cc.listed}
 		if mrb.nurseryStart != 0 && ((cls != nil && mrb.isNurseryVal(cls.val)) ||
 			(owner != nil && mrb.isNurseryVal(owner.val)) ||
 			(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {
