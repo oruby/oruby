@@ -475,9 +475,19 @@ func pureRactorNew(mrb *MrbState, _ Value) Value {
 
 func (h *pureRactorHandle) run(child *MrbState, procData *pureProcPayload, argPayloads []*pureWireGraph) {
 	defer h.group.liveCount.Add(-1)
+	startConstSerial := child.constSerial
+	startGVLen := len(child.globals.vals)
+	startAtExit := len(child.atExit)
+	startFin := len(child.finalizers)
+	reusable := false
+
 	defer func() {
 		pureRactorStates.Delete(child)
-		child.Close()
+		if reusable && child.shared != nil && child.isRactorClean(startConstSerial, startGVLen, startAtExit, startFin) {
+			child.shared.releaseRactorState(child)
+		} else {
+			child.Close()
+		}
 		h.incoming.close()
 		close(h.done)
 		h.outgoing.close()
@@ -526,6 +536,7 @@ func (h *pureRactorHandle) run(child *MrbState, procData *pureProcPayload, argPa
 		h.remoteErr = &pureRemoteErr{className: "Ractor::IsolationError", message: err.Error()}
 	} else {
 		h.result = resGraph
+		reusable = true
 	}
 	h.status = "terminated"
 	h.mu.Unlock()

@@ -79,6 +79,58 @@ type ractorGroup struct {
 	main      *ractorHandle
 	nextID    atomic.Uint64
 	liveCount atomic.Int64
+
+	poolMu     sync.Mutex
+	pool       []*oruby.MrbState
+	poolClosed bool
+}
+
+const maxCgoRactorPool = 8
+
+func (g *ractorGroup) acquireState(parent *oruby.MrbState) *oruby.MrbState {
+	g.poolMu.Lock()
+	if !g.poolClosed && len(g.pool) > 0 {
+		n := len(g.pool) - 1
+		st := g.pool[n]
+		g.pool[n] = nil
+		g.pool = g.pool[:n]
+		g.poolMu.Unlock()
+		return st
+	}
+	g.poolMu.Unlock()
+
+	child := oruby.MrbOpen()
+	parent.CopyLazyFeatures(child)
+	return child
+}
+
+func (g *ractorGroup) releaseState(child *oruby.MrbState) {
+	if child == nil {
+		return
+	}
+	cRactor := child.ClassGet("Ractor")
+	if !cRactor.IsNil() {
+		child.IVSet(cRactor.Value(), child.Intern("@__oruby_ractor_locals"), child.NilValue())
+	}
+	g.poolMu.Lock()
+	if !g.poolClosed && len(g.pool) < maxCgoRactorPool {
+		g.pool = append(g.pool, child)
+		g.poolMu.Unlock()
+		return
+	}
+	g.poolMu.Unlock()
+	child.Close()
+}
+
+func (g *ractorGroup) closePool() {
+	g.poolMu.Lock()
+	g.poolClosed = true
+	states := g.pool
+	g.pool = nil
+	g.poolMu.Unlock()
+	for _, st := range states {
+		st.Close()
+	}
 }
 
 type remoteFailure struct {
@@ -145,6 +197,12 @@ func currentHandle(mrb *oruby.MrbState) *ractorHandle {
 	if loaded {
 		return actual.(*ractorHandle)
 	}
+	mrb.WaitGroup.Add(1)
+	go func() {
+		defer mrb.WaitGroup.Done()
+		<-mrb.ExitChan()
+		g.closePool()
+	}()
 	return h
 }
 
@@ -319,8 +377,7 @@ func ractorNew(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		argPayloads[i] = g
 	}
 
-	child := oruby.MrbOpen()
-	mrb.CopyLazyFeatures(child)
+	child := parent.group.acquireState(mrb)
 
 	h := &ractorHandle{
 		group:  parent.group,
@@ -343,8 +400,34 @@ func ractorNew(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 func (h *ractorHandle) run(parent, child *oruby.MrbState, procData *procPayload, argPayloads []*wireGraph) {
 	defer parent.WaitGroup.Done()
 	defer h.group.liveCount.Add(-1)
+
+	startGVCount := child.FGlobalVariables().Len()
+	var startConstCount int
+	if cv, err := child.Funcall(child.ObjectClass().Value(), child.Intern("constants")); err == nil {
+		startConstCount = cv.Len()
+	}
+	reusable := false
+	var registered []oruby.MrbValue
+
 	defer func() {
+		for _, rv := range registered {
+			child.GCUnregister(rv)
+		}
 		ractorStates.Delete(child)
+		if reusable && !child.ThreadsActive() {
+			curGVCount := child.FGlobalVariables().Len()
+			curConstCount := startConstCount
+			if cv, err := child.Funcall(child.ObjectClass().Value(), child.Intern("constants")); err == nil {
+				curConstCount = cv.Len()
+			}
+			if curGVCount == startGVCount && curConstCount == startConstCount {
+				h.group.releaseState(child)
+				h.incoming.close()
+				close(h.done)
+				h.outgoing.close()
+				return
+			}
+		}
 		child.Close()
 		h.incoming.close()
 		close(h.done)
@@ -373,6 +456,7 @@ func (h *ractorHandle) run(parent, child *oruby.MrbState, procData *procPayload,
 		return
 	}
 	child.GCRegister(proc)
+	registered = append(registered, proc)
 
 	callArgs := make([]interface{}, len(argPayloads))
 	for i, g := range argPayloads {
@@ -385,6 +469,7 @@ func (h *ractorHandle) run(parent, child *oruby.MrbState, procData *procPayload,
 			return
 		}
 		child.GCRegister(v)
+		registered = append(registered, v)
 		callArgs[i] = v
 	}
 
@@ -411,6 +496,7 @@ func (h *ractorHandle) run(parent, child *oruby.MrbState, procData *procPayload,
 		h.remoteErr = &remoteFailure{className: "Ractor::IsolationError", message: err.Error()}
 	} else {
 		h.result = resGraph
+		reusable = true
 	}
 	h.status = "terminated"
 	h.mu.Unlock()

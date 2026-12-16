@@ -55,12 +55,12 @@ func NewSharedRuntime() *SharedRuntime {
 		irepCache:  make(map[irepCacheKey]*Irep, 4096),
 		orbCache:   make(map[orbCacheKey]*OrbFile, 8),
 		pkgSyms:    make(map[int][]MrbSym, 32),
-		ractorPool: make(chan *MrbState, 4),
+		ractorPool: make(chan *MrbState, 16),
 	}
 }
 
-// acquireRactorState returns a pre-warmed shared MrbState from the standby pool
-// when available, or opens one synchronously, and asynchronously refills the pool.
+// acquireRactorState returns a pre-warmed or recycled shared MrbState from the
+// standby pool when available, or opens one synchronously.
 func (s *SharedRuntime) acquireRactorState() *MrbState {
 	var st *MrbState
 	select {
@@ -68,7 +68,7 @@ func (s *SharedRuntime) acquireRactorState() *MrbState {
 	default:
 		st = OpenShared(s)
 	}
-	if len(s.ractorPool) < cap(s.ractorPool) && s.ractorPoolRefill.Load() < 2 {
+	if len(s.ractorPool) < 4 && s.ractorPoolRefill.Load() < 2 {
 		if s.ractorPoolRefill.Add(1) <= 2 {
 			go func() {
 				defer s.ractorPoolRefill.Add(-1)
@@ -84,6 +84,35 @@ func (s *SharedRuntime) acquireRactorState() *MrbState {
 		}
 	}
 	return st
+}
+
+// releaseRactorState resets a clean shared MrbState and returns it to the
+// standby pool for reuse by future Ractors, or closes it if the pool is full.
+func (s *SharedRuntime) releaseRactorState(st *MrbState) {
+	if st == nil {
+		return
+	}
+	st.exc = nil
+	st.c = st.rootC
+	st.gcArena = st.gcArena[:0]
+	if cRactor := st.ClassGet("Ractor"); cRactor != nil {
+		st.IVSet(cRactor.Value(), st.Intern("@__oruby_ractor_locals"), nilValue)
+	}
+	select {
+	case s.ractorPool <- st:
+	default:
+		st.Close()
+	}
+}
+
+func (mrb *MrbState) isRactorClean(startConstSerial uint32, startGVLen, startAtExit, startFin int) bool {
+	return mrb.constSerial == startConstSerial &&
+		len(mrb.globals.vals) == startGVLen &&
+		len(mrb.atExit) == startAtExit &&
+		len(mrb.finalizers) == startFin &&
+		!mrb.bopRedefined &&
+		len(mrb.fibers) == 0 &&
+		len(mrb.threads.live) <= 1
 }
 
 // OpenShared creates an MrbState that shares SymbolTable and immutable Irep

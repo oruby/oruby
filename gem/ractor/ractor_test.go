@@ -338,6 +338,21 @@ func TestRactorRichTypesAndMove(t *testing.T) {
 	}
 }
 
+func TestRactorReuseIsolation(t *testing.T) {
+	mrb, v := evalRactor(t, `
+		r1 = Ractor.new { Ractor[:secret] = :leaked; :ok1 }.value
+		r2 = Ractor.new { Ractor[:secret].nil? }.value
+		r3 = Ractor.new { $ractor_dirty_gv = 123; :ok3 }.value
+		r4 = Ractor.new { $ractor_dirty_gv.nil? }.value
+		[r1 == :ok1, r2, r3 == :ok3, r4]
+	`)
+	for i := 0; i < 4; i++ {
+		if !mrb.AryEntry(v, i).Bool() {
+			t.Fatalf("reuse isolation check %d failed", i)
+		}
+	}
+}
+
 func BenchmarkRactorParallel(b *testing.B) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()

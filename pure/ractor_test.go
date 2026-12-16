@@ -90,6 +90,26 @@ func TestPureRactorMessagingPortSelectAndIsolation(t *testing.T) {
 	}
 }
 
+func TestPureRactorReuseIsolation(t *testing.T) {
+	sr := NewSharedRuntime()
+	mrb := OpenShared(sr)
+	defer mrb.Close()
+
+	v := evalPureRactor(t, mrb, `
+		r1 = Ractor.new { Ractor[:secret] = :leaked; :ok1 }.value
+		r2 = Ractor.new { Ractor[:secret].nil? }.value
+		r3 = Ractor.new { $ractor_dirty_gv = 123; :ok3 }.value
+		r4 = Ractor.new { $ractor_dirty_gv.nil? }.value
+		[r1 == :ok1, r2, r3 == :ok3, r4]
+	`)
+	a := v.ary().a
+	for i := 0; i < 4; i++ {
+		if !a[i].Bool() {
+			t.Fatalf("reuse isolation check %d failed", i)
+		}
+	}
+}
+
 func BenchmarkPureRactorSpawn(b *testing.B) {
 	t := &testing.T{}
 	bin := compile(t, `Ractor.new(21) { |n| n * 2 }.value`, false)
