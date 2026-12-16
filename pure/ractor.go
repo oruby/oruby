@@ -1559,7 +1559,8 @@ func (p *pureProcPayload) materialize(dst *MrbState) (*RProc, error) {
 		ir = p.clonedIrep
 	}
 	proc := &RProc{irep: ir, tc: dst.objectClass}
-	proc.tt, proc.c = MrbTTProc, dst.procClass
+	proc.tt = MrbTTProc
+	proc.setClass(dst.procClass)
 	dst.registerObj(&proc.RBasic)
 	if len(p.env) > 0 {
 		stack := make([]Value, len(p.env))

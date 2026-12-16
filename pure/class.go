@@ -325,7 +325,7 @@ func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
 	}
 	c := &RClass{mrb: mrb, super: super, mt: mt, serial: mrb.newSerial()}
 	c.tt = tt
-	c.c = klass
+	c.setClass(klass)
 	if super != nil && tt != MrbTTIClass {
 		c.instTT = super.instTT
 		super.addDependent(c)
@@ -390,8 +390,8 @@ func (mrb *MrbState) methodsChanged(c *RClass) {
 // creating it (prepare_singleton_class). A class's singleton class inherits
 // from its superclass's singleton class, so class methods are inherited.
 func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
-	if o.c != nil && o.c.tt == MrbTTSClass && o.c.attached == o.val {
-		return o.c
+	if sc := mrb.basicClass(o); sc != nil && sc.tt == MrbTTSClass && sc.attached == o.val {
+		return sc
 	}
 	var super *RClass
 	switch o.tt {
@@ -410,25 +410,25 @@ func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
 			super = mrb.classClass
 		}
 	default:
-		super = o.c
+		super = mrb.basicClass(o)
 	}
 	sc := mrb.allocClass(MrbTTSClass, mrb.classClass, super)
 	sc.attached = objValue(o)
 	if o.tt == MrbTTClass || o.tt == MrbTTSClass {
 		// the singleton class of a class is itself an instance of Class's
 		// singleton chain; keep it simple: Class
-		sc.c = mrb.classClass
+		sc.setClass(mrb.classClass)
 	} else if super != nil {
 		// an object's singleton class answers its class's class methods
 		// (MRI: its singleton class inherits from the class's). mruby makes
 		// that singleton class here; the class's own one, which already
 		// exists, finds the same methods without an allocation per
 		// singleton (singleton_class makes the real one when asked)
-		sc.c = mrb.singletonClassOf(&super.RBasic)
+		sc.setClass(mrb.singletonClassOf(&super.RBasic))
 	}
 	// the object's lookups now start at sc, a new class: caches keyed by
 	// the old class simply stop matching it
-	o.c = sc
+	o.setClass(sc)
 	mrb.wbBasic(o, &sc.RBasic)
 	return sc
 }
@@ -455,7 +455,7 @@ func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
 // with a class, inline.
 func (mrb *MrbState) classOfFast(v Value) *RClass {
 	if v&7 == 0 && v != 0 && uint16(v>>52) == mrb.stateID {
-		if c := mrb.objs[uint32(v>>8)].c; c != nil {
+		if c := mrb.basicClass(mrb.objs[uint32(v>>8)]); c != nil {
 			return c
 		}
 	}
@@ -471,8 +471,8 @@ func (mrb *MrbState) ClassOf(v Value) *RClass {
 			return mrb.nilClass
 		}
 		b := mrb.objBasic(v)
-		if b.c != nil {
-			return b.c
+		if c := mrb.basicClass(b); c != nil {
+			return c
 		}
 		if b.tt == MrbTTFloat {
 			return mrb.floatClass
@@ -576,7 +576,7 @@ func (mrb *MrbState) ClassName(c *RClass) string {
 		return "#<Class:" + mrb.inspectString(c.attached) + ">"
 	}
 	if c.tt == MrbTTIClass {
-		return mrb.ClassName(c.c)
+		return mrb.ClassName(c.Class())
 	}
 	if c.name == "" {
 		kind := "Class"
@@ -730,7 +730,7 @@ func (mrb *MrbState) ObjIsKindOf(v Value, c *RClass) bool {
 		if x == c {
 			return true
 		}
-		if x.tt == MrbTTIClass && x.c == c {
+		if x.tt == MrbTTIClass && x.classID == classIDOf(c) {
 			return true
 		}
 	}
@@ -1007,14 +1007,14 @@ func (mrb *MrbState) propagateInclude(c, m *RClass, prepend bool) {
 		// entry in d's chain; one prepended now goes before them all
 		prepended := map[*RClass]bool{}
 		for j := c.super; prepend && j != nil && j.flags&classIsOrigin == 0; j = j.super {
-			if j.tt == MrbTTIClass && j.c != m {
-				prepended[j.c] = true
+			if j.tt == MrbTTIClass && j.classID != classIDOf(m) {
+				prepended[j.Class()] = true
 			}
 		}
 		var prev, runPrev *RClass
 		for k := d; k != nil; prev, k = k, k.super {
-			if k.tt != MrbTTIClass || k.c != c || k.flags&classIsOrigin != 0 {
-				if k.tt == MrbTTIClass && prepended[k.c] {
+			if k.tt != MrbTTIClass || k.classID != classIDOf(c) || k.flags&classIsOrigin != 0 {
+				if k.tt == MrbTTIClass && prepended[k.Class()] {
 					if runPrev == nil {
 						runPrev = prev
 					}
@@ -1033,7 +1033,7 @@ func (mrb *MrbState) propagateInclude(c, m *RClass, prepend bool) {
 				if j.tt == MrbTTModule {
 					j.addDependent(d)
 				} else if j.tt == MrbTTIClass {
-					j.c.addDependent(d)
+					mrb.basicClass(&j.RBasic).addDependent(d)
 				}
 			}
 			mrb.methodsChanged(d)
@@ -1071,7 +1071,7 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 			continue
 		}
 		if k.tt == MrbTTIClass {
-			mods = append(mods, k.c)
+			mods = append(mods, k.Class())
 		} else if k.tt == MrbTTModule {
 			mods = append(mods, k)
 		}
@@ -1099,7 +1099,7 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 
 func (mrb *MrbState) includes(c, mod *RClass) bool {
 	for k := c; k != nil; k = k.super {
-		if k == mod || (k.tt == MrbTTIClass && k.c == mod) {
+		if k == mod || (k.tt == MrbTTIClass && k.classID == classIDOf(mod)) {
 			return true
 		}
 	}
@@ -1121,7 +1121,7 @@ func (mrb *MrbState) Ancestors(c *RClass) []*RClass {
 		}
 		switch k.tt {
 		case MrbTTIClass:
-			r = append(r, k.c)
+			r = append(r, k.Class())
 		case MrbTTSClass:
 		default:
 			r = append(r, k)
@@ -1195,14 +1195,14 @@ func (mrb *MrbState) defineModuleVM(outer Value, id MrbSym) (*RClass, error) {
 
 func realOwner(c *RClass) *RClass {
 	if c != nil && c.tt == MrbTTIClass {
-		return c.c
+		return c.Class()
 	}
 	return c
 }
 
 func (mrb *MrbState) ObjSetClass(v Value, c *RClass) {
 	if b := v.basic(); b != nil && c != nil {
-		b.c = c
+		b.setClass(c)
 		mrb.wbBasic(b, &c.RBasic)
 	}
 }

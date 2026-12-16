@@ -98,7 +98,7 @@ func (mrb *MrbState) initString() {
 	// encoding), which is what makes ActiveSupport::SafeBuffer#gsub's
 	// to_str.gsub reach String#gsub rather than itself
 	strToS := func(mrb *MrbState, self Value) Value {
-		if realClass(self.basic().c) == mrb.stringClass {
+		if realClass(mrb.basicClass(self.basic())) == mrb.stringClass {
 			return self
 		}
 		v := mrb.strValue(append([]byte(nil), self.str().b...))
@@ -137,14 +137,14 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodRaw(sc, mrb.sym.uminus, Method{Func: func(mrb *MrbState, self Value) Value {
 		// rb_str_uminus: a plain UTF-8 String is interned (one frozen String per
 		// content); a subclass's, binary, or one with instance variables is frozen
-		if b := self.basic(); b.c == mrb.stringClass && !b.hasGenericIV && b.flags&strEncodingMask == 0 {
+		if b := self.basic(); b.classID == classIDOf(mrb.stringClass) && !b.hasGenericIV && b.flags&strEncodingMask == 0 {
 			return mrb.internString(self)
 		}
 		if self.basic().frozen {
 			return self
 		}
 		v := mrb.StrNewBytes(self.str().b)
-		v.basic().c = self.basic().c // a frozen copy of the subclass instance
+		v.basic().classID = self.basic().classID // a frozen copy of the subclass instance
 		v.basic().flags = self.basic().flags
 		v.basic().frozen = true
 		return v
@@ -860,7 +860,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsReq(2))
 	mrb.DefineMethodV(sc, "freeze", func(mrb *MrbState, self Value) Value { self.basic().frozen = true; return self }, ArgsNone())
 	mrb.DefineMethodV(sc, "dup", func(mrb *MrbState, self Value) Value {
-		if b := self.basic(); b.c != mrb.stringClass || b.hasGenericIV {
+		if b := self.basic(); b.classID != classIDOf(mrb.stringClass) || b.hasGenericIV {
 			return objDup(mrb, self) // a subclass's or one with ivars: Kernel#dup
 		}
 		v := mrb.StrNewBytes(self.str().b)

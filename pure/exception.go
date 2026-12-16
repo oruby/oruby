@@ -70,7 +70,7 @@ func (e *RubyError) Error() string {
 	}
 	v := objValue(e.exc)
 	msg := e.mrb.excMessage(v)
-	cls := e.mrb.ClassName(realClass(e.exc.c))
+	cls := e.mrb.ClassName(realClass(e.mrb.basicClass(e.exc)))
 	if msg == "" {
 		return cls
 	}
@@ -80,7 +80,8 @@ func (e *RubyError) Error() string {
 // newExc makes an exception of class c with message msg (mrb_exc_new).
 func (mrb *MrbState) newExc(c *RClass, msg string) Value {
 	e := &RException{}
-	e.tt, e.c = MrbTTException, c
+	e.tt = MrbTTException
+	e.setClass(c)
 	e.mesg = mrb.StrNew(msg)
 	return mrb.registerObj(&e.RBasic)
 }
@@ -97,7 +98,7 @@ func (mrb *MrbState) excMessage(v Value) string {
 		return m.String()
 	}
 	if m.IsNil() {
-		return mrb.ClassName(realClass(v.exc().c))
+		return mrb.ClassName(realClass(mrb.basicClass(&v.exc().RBasic)))
 	}
 	return mrb.inspectString(m)
 }

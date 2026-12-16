@@ -108,7 +108,7 @@ func (mrb *MrbState) initHash() {
 		h := bracket(mrb)
 		// a subclass's [] makes one of it
 		if c := self.class(); c != nil && c != mrb.hashClass && h.Type() == MrbTTHash {
-			h.basic().c = c
+			h.basic().setClass(c)
 		}
 		return h
 	}, ArgsAny())

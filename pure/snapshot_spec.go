@@ -20,7 +20,7 @@ func SpecHashGet(mrb *MrbState, recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	h := recv.hash()
-	if h.c != mrb.hashClass || h.kind == hashMixed || h.defProc != nil {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProc != nil {
 		return 0, false
 	}
 	if !isPrimitiveMapKey(key, mrb.stringClass) {
@@ -34,7 +34,7 @@ func SpecHashGet(mrb *MrbState, recv, key Value) (Value, bool) {
 
 // SpecAryGet performs a guarded Array#[] lookup for Fixnum indices.
 func SpecAryGet(mrb *MrbState, recv, idx Value) (Value, bool) {
-	if recv.Type() != MrbTTArray || recv.basic().c != mrb.arrayClass || idx.Type() != MrbTTInteger || idx&1 == 0 {
+	if recv.Type() != MrbTTArray || recv.basic().classID != classIDOf(mrb.arrayClass) || idx.Type() != MrbTTInteger || idx&1 == 0 {
 		return 0, false
 	}
 	a := recv.ary().a
@@ -52,7 +52,7 @@ func SpecAryGet(mrb *MrbState, recv, idx Value) (Value, bool) {
 func SpecStrEmpty(mrb *MrbState, recv Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.checkString(mrb)
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || !ef.strEmptyOK {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || !ef.strEmptyOK {
 		return 0, false
 	}
 	return BoolValue(len(recv.str().b) == 0), true
@@ -60,7 +60,7 @@ func SpecStrEmpty(mrb *MrbState, recv Value) (Value, bool) {
 
 // SpecStrBytesize checks String#bytesize when builtin.
 func SpecStrBytesize(mrb *MrbState, recv Value) (Value, bool) {
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
 	m, _ := mrb.FindMethod(mrb.stringClass, mrb.Intern("bytesize"))
@@ -75,7 +75,7 @@ func SpecStrBlank(mrb *MrbState, recv Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || StrBinary(recv) || !ef.strEmptyOK {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || StrBinary(recv) || !ef.strEmptyOK {
 		return 0, false
 	}
 	if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); !ok {
@@ -92,7 +92,7 @@ func SpecStrBlank(mrb *MrbState, recv Value) (Value, bool) {
 func SpecStrToS(mrb *MrbState, recv Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.checkString(mrb)
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || !ef.strToSOK {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || !ef.strToSOK {
 		return 0, false
 	}
 	return recv, true
@@ -101,7 +101,7 @@ func SpecStrToS(mrb *MrbState, recv Value) (Value, bool) {
 // SpecStrEq checks String#== when builtin.
 func SpecStrEq(mrb *MrbState, recv, other Value) (Value, bool) {
 	// a non-String other may answer through to_str (strEqOther)
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || other.Type() != MrbTTString {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || other.Type() != MrbTTString {
 		return 0, false
 	}
 	m, _ := mrb.FindMethod(mrb.stringClass, mrb.sym.eq)
@@ -248,7 +248,7 @@ func SpecHashSet(mrb *MrbState, recv, key, val Value) (Value, bool) {
 		return 0, false
 	}
 	h := recv.hash()
-	if h.c != mrb.hashClass || h.kind == hashMixed || h.frozen {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.frozen {
 		return 0, false
 	}
 	if !isPrimitiveMapKey(key, mrb.stringClass) {
@@ -270,7 +270,7 @@ func SpecSetGV(mrb *MrbState, sym MrbSym, val Value) {
 
 // SpecAryLen returns Array#length / Array#size as a Fixnum when guarded.
 func SpecAryLen(mrb *MrbState, recv Value) (Value, bool) {
-	if recv.Type() != MrbTTArray || recv.basic().c != mrb.arrayClass {
+	if recv.Type() != MrbTTArray || recv.basic().classID != classIDOf(mrb.arrayClass) {
 		return 0, false
 	}
 	return IntValue(int64(len(recv.ary().a))), true
@@ -278,7 +278,7 @@ func SpecAryLen(mrb *MrbState, recv Value) (Value, bool) {
 
 // SpecStrDowncase returns an ASCII-lowercased String when recv is a plain ASCII String.
 func SpecStrDowncase(mrb *MrbState, recv Value) (Value, bool) {
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
 	b := recv.str().b
@@ -475,7 +475,7 @@ func SpecSuper(mrb *MrbState, self Value, owner, methodName string, isSingleton 
 	var parent *RClass
 	if cls.tt == MrbTTModule {
 		for c := mrb.ClassOf(self); c != nil; c = c.super {
-			if c.tt == MrbTTIClass && c.c == cls {
+			if c.tt == MrbTTIClass && c.classID == classIDOf(cls) {
 				parent = c.super
 				break
 			}
@@ -552,7 +552,7 @@ func SpecSuperSplat(mrb *MrbState, self Value, owner, methodName string, isSingl
 
 // SpecStrCat appends src to dst for string interpolation (OpSTRCAT).
 func SpecStrCat(mrb *MrbState, dst, src Value) (Value, bool) {
-	if src.Type() != MrbTTString || src.basic().c != mrb.stringClass {
+	if src.Type() != MrbTTString || src.basic().classID != classIDOf(mrb.stringClass) {
 		var err error
 		src, err = mrb.FuncallArgvKw(src, mrb.Intern("to_s"), nil, nilValue, nil)
 		if err != nil {
@@ -560,8 +560,8 @@ func SpecStrCat(mrb *MrbState, dst, src Value) (Value, bool) {
 			return 0, true
 		}
 	}
-	if dst.Type() == MrbTTString && dst.basic().c == mrb.stringClass && !dst.basic().frozen &&
-		src.Type() == MrbTTString && src.basic().c == mrb.stringClass {
+	if dst.Type() == MrbTTString && dst.basic().classID == classIDOf(mrb.stringClass) && !dst.basic().frozen &&
+		src.Type() == MrbTTString && src.basic().classID == classIDOf(mrb.stringClass) {
 		dst.str().b = appendBytesSmart(dst.str().b, src.str().b)
 		return dst, true
 	}
@@ -709,7 +709,8 @@ func SpecMakeBlock(mrb *MrbState, self Value, ownerProc *RProc, repIdx int, isLa
 	p.upper = ownerProc
 	p.env = e
 	p.refinements = ownerProc.refinements
-	p.tt, p.c = MrbTTProc, mrb.procClass
+	p.tt = MrbTTProc
+	p.setClass(mrb.procClass)
 	if isLambda {
 		p.flags = procStrict
 	}
@@ -743,7 +744,8 @@ func SpecMakeBlockEnv(mrb *MrbState, ownerProc *RProc, repIdx int, isLambda bool
 	p.upper = ownerProc
 	p.env = e
 	p.refinements = ownerProc.refinements
-	p.tt, p.c = MrbTTProc, mrb.procClass
+	p.tt = MrbTTProc
+	p.setClass(mrb.procClass)
 	if isLambda {
 		p.flags = procStrict
 	}
@@ -776,7 +778,8 @@ func SpecMakeSharedBlock(mrb *MrbState, ownerProc *RProc, repIdx int, isLambda b
 	p.upper = ownerProc
 	p.env = e
 	p.refinements = ownerProc.refinements
-	p.tt, p.c = MrbTTProc, mrb.procClass
+	p.tt = MrbTTProc
+	p.setClass(mrb.procClass)
 	if isLambda {
 		p.flags = procStrict
 	}

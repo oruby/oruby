@@ -112,7 +112,7 @@ func (mrb *MrbState) AotSnapshotStringIndex(recv, key Value) (Value, bool) {
 		return nilValue, false
 	}
 	h := recv.hash()
-	if h.kind != hashStrs || h.c != mrb.hashClass {
+	if h.kind != hashStrs || h.classID != classIDOf(mrb.hashClass) {
 		return nilValue, false
 	}
 	method, _ := mrb.FindMethod(mrb.hashClass, Sym_aref(mrb))

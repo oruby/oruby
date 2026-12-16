@@ -61,7 +61,8 @@ func (mrb *MrbState) allocAry() *RArray {
 func (mrb *MrbState) aryValue(a []Value) Value {
 	r := mrb.allocAry()
 	r.a = a
-	r.tt, r.c = MrbTTArray, mrb.arrayClass
+	r.tt = MrbTTArray
+	r.setClass(mrb.arrayClass)
 	return mrb.registerObj(&r.RBasic)
 }
 

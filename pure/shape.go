@@ -362,8 +362,8 @@ func (mrb *MrbState) setIV(ic *ivCache, self Value, name MrbSym, v Value) error 
 		t.vals = append(t.vals, v)
 		t.shape = ic.to
 		mrb.wb(&o.RBasic, v)
-		if len(t.vals) > int(o.c.ivHint) {
-			o.c.ivHint = uint16(len(t.vals))
+		if cls := mrb.basicClass(&o.RBasic); cls != nil && len(t.vals) > int(cls.ivHint) {
+			cls.ivHint = uint16(len(t.vals))
 		}
 		return nil
 	}

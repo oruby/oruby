@@ -99,7 +99,7 @@ func (mrb *MrbState) allocHash() *RHash {
 func newHash(mrb *MrbState) *RHash {
 	h := mrb.allocHash()
 	h.tt = MrbTTHash
-	h.c = mrb.hashClass
+	h.setClass(mrb.hashClass)
 	h.ents = h.inlineEnts[:0:len(h.inlineEnts)]
 	mrb.registerObj(&h.RBasic)
 	return h

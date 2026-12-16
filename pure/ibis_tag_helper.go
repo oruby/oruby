@@ -71,7 +71,7 @@ func tagNameBytes(mrb *MrbState, v Value) ([]byte, bool) {
 	case MrbTTSymbol:
 		return []byte(mrb.Name(v.Sym())), true
 	case MrbTTString:
-		if v.basic().c == mrb.stringClass {
+		if v.basic().classID == classIDOf(mrb.stringClass) {
 			return v.str().b, true
 		}
 	}
@@ -107,7 +107,7 @@ func appendTagAttrValue(mrb *MrbState, dst *[]byte, v Value, escape bool, safeBu
 		}
 		return true
 	case MrbTTString:
-		cls := v.basic().c
+		cls := mrb.basicClass(v.basic())
 		src := v.str().b
 		if safeBufCls != nil && cls == safeBufCls {
 			appendAttrValQuoted(dst, src)
@@ -161,7 +161,7 @@ func appendTagOptions(mrb *MrbState, dst *[]byte, options Value, escape bool, sa
 	if options.IsNil() {
 		return true
 	}
-	if options.Type() != MrbTTHash || options.hash().c != mrb.hashClass {
+	if options.Type() != MrbTTHash || options.hash().classID != classIDOf(mrb.hashClass) {
 		return false
 	}
 	h := options.hash()
@@ -185,7 +185,7 @@ func appendTagOptions(mrb *MrbState, dst *[]byte, options Value, escape bool, sa
 			return true
 		}
 		kStr := string(kBytes)
-		if (kStr == "data" || kStr == "aria") && val.Type() == MrbTTHash && val.hash().c == mrb.hashClass {
+		if (kStr == "data" || kStr == "aria") && val.Type() == MrbTTHash && val.hash().classID == classIDOf(mrb.hashClass) {
 			sub := val.hash()
 			sub.each(func(sk, sv Value) bool {
 				skBytes, ok := tagNameBytes(mrb, sk)
@@ -318,7 +318,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 			}
 			s1, s2 := args[0], args[1]
 			if s1.Type() != MrbTTString || s2.Type() != MrbTTString ||
-				s1.basic().c != m.stringClass || s2.basic().c != m.stringClass {
+				s1.basic().classID != classIDOf(m.stringClass) || s2.basic().classID != classIDOf(m.stringClass) {
 				return fallback()
 			}
 			b1, b2 := s1.str().b, s2.str().b
@@ -348,7 +348,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 				return fallback()
 			}
 			attrsVal, ok := t.get(symAttrs)
-			if !ok || attrsVal.Type() != MrbTTHash || attrsVal.hash().c != m.hashClass {
+			if !ok || attrsVal.Type() != MrbTTHash || attrsVal.hash().classID != classIDOf(m.hashClass) {
 				return fallback()
 			}
 			if v, ok := attrsVal.hash().get(m, args[0]); ok && v.Truthy() {
@@ -438,7 +438,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 		if !content.IsNil() {
 			switch content.Type() {
 			case MrbTTString:
-				ccls := content.basic().c
+				ccls := m.basicClass(content.basic())
 				src := content.str().b
 				if ccls == ef.safeBufCls {
 					buf = append(buf, src...)
@@ -471,7 +471,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 		buf = append(buf, nameBytes...)
 		buf = append(buf, '>')
 		res := m.StrNewBytes(buf)
-		res.basic().c = ef.safeBufCls
+		res.basic().setClass(ef.safeBufCls)
 		return res
 	})
 
@@ -511,7 +511,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 		}
 		buf = append(buf, suffix...)
 		res := m.StrNewBytes(buf)
-		res.basic().c = ef.safeBufCls
+		res.basic().setClass(ef.safeBufCls)
 		return res
 	})
 

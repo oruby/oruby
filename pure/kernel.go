@@ -288,7 +288,7 @@ func (mrb *MrbState) initKernel() {
 		if err == nil {
 			return v
 		}
-		if re, ok := err.(*RubyError); ok && re.exc != nil && re.exc.c == throwClass {
+		if re, ok := err.(*RubyError); ok && re.exc != nil && re.exc.classID == classIDOf(throwClass) {
 			tTag := mrb.GetIV(re.Exception(), "@__tag")
 			tVal := mrb.GetIV(re.Exception(), "@__val")
 			if eq, eqErr := mrb.Funcall(tTag, "==", tag); eqErr == nil && eq.Truthy() {
@@ -1501,7 +1501,7 @@ func kernelLoop(mrb *MrbState, self Value) Value {
 	for {
 		if _, err := mrb.Yield(blk); err != nil {
 			if re, ok := err.(*RubyError); ok && re.exc.tt == MrbTTException &&
-				mrb.includes(re.exc.c, mrb.stopIteration) {
+				mrb.includes(mrb.basicClass(re.exc), mrb.stopIteration) {
 				return nilValue
 			}
 			return mrb.RaiseError(err)

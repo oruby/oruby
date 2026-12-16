@@ -84,7 +84,7 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 		case OpDIV:
 			return mrb.FloatValue(a / b), true
 		}
-	case op == OpADD && x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().c == mrb.stringClass:
+	case op == OpADD && x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().classID == classIDOf(mrb.stringClass):
 		xs, ys := x.str().b, y.str().b
 		nb := make([]byte, 0, len(xs)+len(ys))
 		nb = append(append(nb, xs...), ys...)
@@ -110,7 +110,7 @@ func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 		if x.IsSym() {
 			return falseValue, true
 		}
-		if x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().c == mrb.stringClass {
+		if x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().classID == classIDOf(mrb.stringClass) {
 			return BoolValue(string(x.str().b) == string(y.str().b)), true
 		}
 	}
@@ -163,12 +163,12 @@ func (mrb *MrbState) fastAref(recv, idx Value) (Value, bool) {
 	}
 	switch recv.Type() {
 	case MrbTTArray:
-		if recv.ary().c != mrb.arrayClass || !idx.IsInt() {
+		if recv.ary().classID != classIDOf(mrb.arrayClass) || !idx.IsInt() {
 			return nilValue, false
 		}
 		return aryEntry(recv.ary().a, int(idx.Int())), true
 	case MrbTTHash:
-		if recv.hash().c != mrb.hashClass {
+		if recv.hash().classID != classIDOf(mrb.hashClass) {
 			return nilValue, false
 		}
 		h := recv.hash()
@@ -190,7 +190,7 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 	}
 	switch recv.Type() {
 	case MrbTTArray:
-		if recv.ary().c != mrb.arrayClass || !idx.IsInt() || recv.basic().frozen {
+		if recv.ary().classID != classIDOf(mrb.arrayClass) || !idx.IsInt() || recv.basic().frozen {
 			return false
 		}
 		i := int(idx.Int())
@@ -203,7 +203,7 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 		mrb.arySet(recv.ary(), i, v)
 		return true
 	case MrbTTHash:
-		if recv.hash().c != mrb.hashClass || recv.basic().frozen {
+		if recv.hash().classID != classIDOf(mrb.hashClass) || recv.basic().frozen {
 			return false
 		}
 		recv.hash().set(mrb, idx, v)

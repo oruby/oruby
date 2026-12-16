@@ -11,17 +11,55 @@ import "unsafe"
 // their own ivTable; non-RObject/RClass types store rare ivars in
 // MrbState.genericIVs keyed by handle id (guarded by hasGenericIV).
 type RBasic struct {
-	c            *RClass
 	val          Value
+	classID      uint32
+	flags        uint32
 	tt           Type
 	frozen       bool
 	hasID        bool // object_id assigned (MrbState.objectIDs; in the padding)
 	hasGenericIV bool // has entry in MrbState.genericIVs (non-RObject/RClass)
-	flags        uint32
+}
+
+func classIDOf(c *RClass) uint32 {
+	if c == nil {
+		return 0
+	}
+	return uint32(c.val >> 8)
+}
+
+func (b *RBasic) setClass(c *RClass) {
+	b.classID = classIDOf(c)
+}
+
+func (mrb *MrbState) basicClass(b *RBasic) *RClass {
+	if b == nil || b.classID == 0 {
+		return nil
+	}
+	if int(b.classID) < len(mrb.objs) {
+		if cb := mrb.objs[b.classID]; cb != nil {
+			return (*RClass)(unsafe.Pointer(cb))
+		}
+	}
+	return nil
 }
 
 // Class returns the object's class (the singleton class, if it has one).
-func (b *RBasic) Class() *RClass { return b.c }
+func (b *RBasic) Class() *RClass {
+	if b == nil || b.classID == 0 {
+		return nil
+	}
+	sid := uint16(b.val >> 52)
+	if sid == 0 {
+		return nil
+	}
+	objs := stateObjs[sid]
+	if int(b.classID) < len(objs) {
+		if cb := objs[b.classID]; cb != nil {
+			return (*RClass)(unsafe.Pointer(cb))
+		}
+	}
+	return nil
+}
 
 // Frozen reports the frozen flag.
 func (b *RBasic) Frozen() bool { return b.frozen }
@@ -128,8 +166,10 @@ func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
 		mrb.constSerial++
 	}
 	// the next instance of the class gets room for this many up front
-	if o.tt == MrbTTObject && o.c != nil && len(t.vals) > int(o.c.ivHint) {
-		o.c.ivHint = uint16(len(t.vals))
+	if o.tt == MrbTTObject {
+		if cls := mrb.basicClass(o); cls != nil && len(t.vals) > int(cls.ivHint) {
+			cls.ivHint = uint16(len(t.vals))
+		}
 	}
 }
 

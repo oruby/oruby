@@ -102,8 +102,8 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ctRes.basic().c != safeBufCls {
-		t.Fatalf("content_tag_string class = %v, want SafeBuffer", ctRes.basic().c)
+	if ctRes.basic().classID != classIDOf(safeBufCls) {
+		t.Fatalf("content_tag_string class = %v, want SafeBuffer", ctRes.basic().Class())
 	}
 	if string(ctRes.str().b) != `<div id="main">Hello &lt;World&gt;</div>` {
 		t.Fatalf("content_tag_string = %q", string(ctRes.str().b))
@@ -111,7 +111,7 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 
 	// 5. content_tag_string with SafeBuffer does not double-escape
 	safeIn := mrb.StrNew("<b>ok</b>")
-	safeIn.basic().c = safeBufCls
+	safeIn.basic().setClass(safeBufCls)
 	ctSafe, err := mrb.Funcall(tb, "content_tag_string", SymbolValue(mrb.Intern("span")), safeIn, nilValue)
 	if err != nil {
 		t.Fatal(err)

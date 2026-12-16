@@ -398,7 +398,8 @@ func (mrb *MrbState) AotArgnumError(argc, min, max int) error {
 func (mrb *MrbState) aotUnwind(cls *RClass, val Value, tag unsafe.Pointer, idx int) error {
 	mrb.AotInit()
 	e := &aotUnwind{tag: tag, idx: idx, val: val}
-	e.tt, e.c = MrbTTException, cls
+	e.tt = MrbTTException
+	e.setClass(cls)
 	e.mesg = mrb.StrNew("unexpected break or return")
 	mrb.registerObj(&e.RBasic)
 	mrb.exc = &e.RBasic
@@ -406,7 +407,7 @@ func (mrb *MrbState) aotUnwind(cls *RClass, val Value, tag unsafe.Pointer, idx i
 }
 
 func (mrb *MrbState) aotCatchUnwind(cls *RClass, tag unsafe.Pointer, idx int) (Value, bool) {
-	if mrb.exc == nil || mrb.aot == nil || mrb.exc.c != cls {
+	if mrb.exc == nil || mrb.aot == nil || mrb.exc.classID != classIDOf(cls) {
 		return nilValue, false
 	}
 	u := (*aotUnwind)(unsafe.Pointer(mrb.exc))
@@ -481,7 +482,7 @@ func (mrb *MrbState) AotExcIsUnwind() bool {
 	if mrb.exc.tt == MrbTTBreak {
 		return true
 	}
-	return mrb.aot != nil && (mrb.exc.c == mrb.aot.breakClass || mrb.exc.c == mrb.aot.returnClass)
+	return mrb.aot != nil && (mrb.exc.classID == classIDOf(mrb.aot.breakClass) || mrb.exc.classID == classIDOf(mrb.aot.returnClass))
 }
 
 // AotIsUnwindValue reports whether v is a break or return in flight.
@@ -492,8 +493,8 @@ func (mrb *MrbState) AotIsUnwindValue(v Value) bool {
 	if mrb.aot == nil || v.Type() != MrbTTException {
 		return false
 	}
-	c := v.basic().c
-	return c == mrb.aot.breakClass || c == mrb.aot.returnClass
+	cid := v.basic().classID
+	return cid == classIDOf(mrb.aot.breakClass) || cid == classIDOf(mrb.aot.returnClass)
 }
 
 // AotLocalJumpCheck turns a break or return that found no target into a

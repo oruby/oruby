@@ -132,7 +132,7 @@ func (mrb *MrbState) CollectAllTypeFeedback() TypeFeedback {
 			continue
 		}
 		collectClass(name+"#", c)
-		if sc := c.c; sc != nil && sc.tt == MrbTTSClass {
+		if sc := c.Class(); sc != nil && sc.tt == MrbTTSClass {
 			collectClass(name+".", sc)
 		}
 	}

@@ -30,7 +30,8 @@ func MrbSetInstanceTT(c *RClass, tt Type) { c.instTT = tt }
 // DataWrapInterface wraps a Go value in a new RData instance of class c.
 func (mrb *MrbState) DataWrapInterface(c *RClass, data any) *RData {
 	d := &RData{Data: data}
-	d.tt, d.c = MrbTTCData, c
+	d.tt = MrbTTCData
+	d.setClass(c)
 	mrb.registerObj(&d.RBasic)
 	return d
 }

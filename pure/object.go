@@ -81,31 +81,37 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 	switch c.instTT {
 	case MrbTTException:
 		e := &RException{}
-		e.tt, e.c = MrbTTException, c
+		e.tt = MrbTTException
+		e.setClass(c)
 		return mrb.registerObj(&e.RBasic)
 	case MrbTTString:
 		s := &RString{}
-		s.tt, s.c = MrbTTString, c
+		s.tt = MrbTTString
+		s.setClass(c)
 		return mrb.registerObj(&s.RBasic)
 	case MrbTTArray:
 		a := &RArray{}
-		a.tt, a.c = MrbTTArray, c
+		a.tt = MrbTTArray
+		a.setClass(c)
 		return mrb.registerObj(&a.RBasic)
 	case MrbTTHash:
 		h := newHash(mrb)
-		h.c = c
+		h.setClass(c)
 		return h.Value()
 	case MrbTTFiber:
 		f := &RFiber{}
-		f.tt, f.c = MrbTTFiber, c
+		f.tt = MrbTTFiber
+		f.setClass(c)
 		return mrb.registerObj(&f.RBasic)
 	case MrbTTCData:
 		d := &RData{}
-		d.tt, d.c = MrbTTCData, c
+		d.tt = MrbTTCData
+		d.setClass(c)
 		return mrb.registerObj(&d.RBasic)
 	case MrbTTRange:
 		r := &RRange{}
-		r.tt, r.c = MrbTTRange, c
+		r.tt = MrbTTRange
+		r.setClass(c)
 		return mrb.registerObj(&r.RBasic)
 	}
 	return mrb.newObject(c, int(realClassOrSelf(c).ivHint))
@@ -185,7 +191,8 @@ func (mrb *MrbState) newObject(c *RClass, n int) Value {
 		o = mrb.allocFreeObj()
 		o.ivs.vals = make([]Value, 0, n)
 	}
-	o.tt, o.c = MrbTTObject, c
+	o.tt = MrbTTObject
+	o.setClass(c)
 	return mrb.registerObj(&o.RBasic)
 }
 

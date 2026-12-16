@@ -282,7 +282,7 @@ func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 		return nil, false
 	}
 	rb := raw.basic()
-	if rb.c != mrb.stringClass || rb.frozen {
+	if rb.classID != classIDOf(mrb.stringClass) || rb.frozen {
 		return nil, false
 	}
 	rawStr := raw.str()
@@ -367,7 +367,7 @@ func invokeErbSafeAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.basic().c != ef.outBufCls || !ef.strConcatOK {
+	if recv.basic().classID != classIDOf(ef.outBufCls) || !ef.strConcatOK {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	raw, ok := erbRawBuffer(mrb, recv)
@@ -388,7 +388,7 @@ func invokeErbAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.basic().c != ef.outBufCls || !ef.strConcatOK {
+	if recv.basic().classID != classIDOf(ef.outBufCls) || !ef.strConcatOK {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	raw, ok := erbRawBuffer(mrb, recv)
@@ -404,13 +404,13 @@ func invokeErbAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	if arg.Type() != MrbTTString {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	ac := arg.basic().c
-	if ac == ef.safeBufCls && ef.checkSafeBuf(mrb) {
+	acid := arg.basic().classID
+	if acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb) {
 		raw.b = appendBytesSmart(raw.b, arg.str().b)
 		mrb.c.stack[base] = recv
 		return stNext
 	}
-	if ac == mrb.stringClass && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
+	if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
 		appendHTMLEscaped(&raw.b, arg.str().b)
 		mrb.c.stack[base] = recv
 		return stNext
@@ -422,7 +422,7 @@ func invokeErbSafeExprAppend(mrb *MrbState, cc *callCache, a int, recv Value) in
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.basic().c != ef.outBufCls || !ef.strConcatOK {
+	if recv.basic().classID != classIDOf(ef.outBufCls) || !ef.strConcatOK {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	raw, ok := erbRawBuffer(mrb, recv)
@@ -436,8 +436,8 @@ func invokeErbSafeExprAppend(mrb *MrbState, cc *callCache, a int, recv Value) in
 		return stNext
 	}
 	if arg.Type() == MrbTTString {
-		ac := arg.basic().c
-		if (ac == mrb.stringClass && ef.strToSOK) || (ac == ef.safeBufCls && ef.checkSafeBuf(mrb)) {
+		acid := arg.basic().classID
+		if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb)) {
 			raw.b = appendBytesSmart(raw.b, arg.str().b)
 			mrb.c.stack[base] = recv
 			return stNext
@@ -479,7 +479,7 @@ func isBlankBytesCheck(b []byte) (blank, ok bool) {
 func invokeStrBlank(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.checkString(mrb)
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || StrBinary(recv) || !ef.strEmptyOK {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || StrBinary(recv) || !ef.strEmptyOK {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	blank, ok := isBlankBytesCheck(recv.str().b)
@@ -495,14 +495,14 @@ func isPrimitiveMapKey(v Value, strCls *RClass) bool {
 	if v == 0 || v.IsSym() || v == trueValue || v == falseValue || (v.Type() == MrbTTInteger && v&1 == 1) {
 		return true
 	}
-	return v.Type() == MrbTTString && v.basic().c == strCls
+	return v.Type() == MrbTTString && v.basic().classID == classIDOf(strCls)
 }
 
 func invokeConcurrentMapGet(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.concurrentMapCls {
+	if b.classID != classIDOf(ef.concurrentMapCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	t := mrb.basicIV(b)
@@ -517,7 +517,7 @@ func invokeConcurrentMapGet(mrb *MrbState, cc *callCache, a int, recv Value) int
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	h := bv.hash()
-	if h.c != mrb.hashClass || h.kind == hashMixed || h.defProc != nil {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProc != nil {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	base := mrb.c.cis[mrb.c.ci].base + a
@@ -537,7 +537,7 @@ func invokeConcurrentMapSet(mrb *MrbState, cc *callCache, a int, recv Value) int
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.concurrentMapCls {
+	if b.classID != classIDOf(ef.concurrentMapCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	t := mrb.basicIV(b)
@@ -549,7 +549,7 @@ func invokeConcurrentMapSet(mrb *MrbState, cc *callCache, a int, recv Value) int
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	h := bv.hash()
-	if h.c != mrb.hashClass || h.frozen {
+	if h.classID != classIDOf(mrb.hashClass) || h.frozen {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	base := mrb.c.cis[mrb.c.ci].base + a
@@ -568,7 +568,7 @@ func (mrb *MrbState) AotErbSafeAppendVal(self, recv, arg Value, mid MrbSym, ic *
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.Type() == MrbTTObject && recv.basic().c == ef.outBufCls && ef.strConcatOK && arg.Type() == MrbTTString {
+	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK && arg.Type() == MrbTTString {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
 			raw.b = appendBytesSmart(raw.b, arg.str().b)
 			return recv, nil
@@ -583,7 +583,7 @@ func (mrb *MrbState) AotErbSafeAppendLit(self, recv, lit Value, mid MrbSym, ic *
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.Type() == MrbTTObject && recv.basic().c == ef.outBufCls && ef.strConcatOK && lit.Type() == MrbTTString {
+	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK && lit.Type() == MrbTTString {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
 			raw.b = appendBytesSmart(raw.b, lit.str().b)
 			return recv, nil
@@ -627,7 +627,7 @@ func (mrb *MrbState) AotErbRawBuf(self Value) (*RString, Value) {
 		return nil, nilValue
 	}
 	outBuf, ok := t.get(mrb.Intern("@output_buffer"))
-	if !ok || outBuf.Type() != MrbTTObject || outBuf.basic().c != ef.outBufCls {
+	if !ok || outBuf.Type() != MrbTTObject || outBuf.basic().classID != classIDOf(ef.outBufCls) {
 		return nil, nilValue
 	}
 	raw, ok := erbRawBuffer(mrb, outBuf)
@@ -652,12 +652,12 @@ func (mrb *MrbState) AotErbAppendDirect(raw *RString, arg Value) bool {
 		return false
 	}
 	ef := &mrb.erbFast
-	ac := arg.basic().c
-	if ac == ef.safeBufCls && ef.checkSafeBuf(mrb) {
+	acid := arg.basic().classID
+	if acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb) {
 		raw.b = appendBytesSmart(raw.b, arg.str().b)
 		return true
 	}
-	if ac == mrb.stringClass && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
+	if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
 		appendHTMLEscaped(&raw.b, arg.str().b)
 		return true
 	}
@@ -669,18 +669,18 @@ func (mrb *MrbState) AotErbAppendVal(self, recv, arg Value, ic *AotIC) (Value, e
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.Type() == MrbTTObject && recv.basic().c == ef.outBufCls && ef.strConcatOK {
+	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
 			if arg.IsNil() {
 				return recv, nil
 			}
 			if arg.Type() == MrbTTString {
-				ac := arg.basic().c
-				if ac == ef.safeBufCls && ef.checkSafeBuf(mrb) {
+				acid := arg.basic().classID
+				if acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb) {
 					raw.b = appendBytesSmart(raw.b, arg.str().b)
 					return recv, nil
 				}
-				if ac == mrb.stringClass && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
+				if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
 					appendHTMLEscaped(&raw.b, arg.str().b)
 					return recv, nil
 				}
@@ -695,14 +695,14 @@ func (mrb *MrbState) AotErbSafeExprAppendVal(self, recv, arg Value, ic *AotIC) (
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.Type() == MrbTTObject && recv.basic().c == ef.outBufCls && ef.strConcatOK {
+	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
 			if arg.IsNil() {
 				return recv, nil
 			}
 			if arg.Type() == MrbTTString {
-				ac := arg.basic().c
-				if (ac == mrb.stringClass && ef.strToSOK) || (ac == ef.safeBufCls && ef.checkSafeBuf(mrb)) {
+				acid := arg.basic().classID
+				if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb)) {
 					raw.b = appendBytesSmart(raw.b, arg.str().b)
 					return recv, nil
 				}
@@ -731,7 +731,7 @@ func invokeReqGetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.adRequestCls && b.c != ef.rackRequestCls {
+	if b.classID != classIDOf(ef.adRequestCls) && b.classID != classIDOf(ef.rackRequestCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	t := mrb.basicIV(b)
@@ -743,7 +743,7 @@ func invokeReqGetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	h := ev.hash()
-	if h.c != mrb.hashClass || h.kind == hashMixed || h.defProc != nil {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProc != nil {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	base := mrb.c.cis[mrb.c.ci].base + a
@@ -771,7 +771,7 @@ func isLowerASCIIBytes(b []byte) bool {
 func invokeRackHeadersGet(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
-	if recv.Type() != MrbTTHash || recv.basic().c != ef.rackHeadersCls {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(ef.rackHeadersCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	h := recv.hash()
@@ -780,7 +780,7 @@ func invokeRackHeadersGet(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	}
 	base := mrb.c.cis[mrb.c.ci].base + a
 	key := mrb.c.stack[base+1]
-	if key.Type() != MrbTTString || key.basic().c != mrb.stringClass || !isLowerASCIIBytes(key.str().b) {
+	if key.Type() != MrbTTString || key.basic().classID != classIDOf(mrb.stringClass) || !isLowerASCIIBytes(key.str().b) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	if v, found := h.get(mrb, key); found {
@@ -795,7 +795,7 @@ func invokeReqSetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.adRequestCls {
+	if b.classID != classIDOf(ef.adRequestCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	t := mrb.basicIV(b)
@@ -807,7 +807,7 @@ func invokeReqSetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	h := ev.hash()
-	if h.c != mrb.hashClass || h.kind == hashMixed || h.frozen {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.frozen {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	base := mrb.c.cis[mrb.c.ci].base + a
@@ -825,7 +825,7 @@ func invokeReqFetchHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.adRequestCls {
+	if b.classID != classIDOf(ef.adRequestCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	t := mrb.basicIV(b)
@@ -837,7 +837,7 @@ func invokeReqFetchHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	h := ev.hash()
-	if h.c != mrb.hashClass || h.kind == hashMixed || h.defProc != nil {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProc != nil {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	base := mrb.c.cis[mrb.c.ci].base + a
@@ -855,7 +855,7 @@ func invokeReqFetchHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 func invokeRackHeadersSet(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
-	if recv.Type() != MrbTTHash || recv.basic().c != ef.rackHeadersCls {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(ef.rackHeadersCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	h := recv.hash()
@@ -865,7 +865,7 @@ func invokeRackHeadersSet(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	base := mrb.c.cis[mrb.c.ci].base + a
 	key := mrb.c.stack[base+1]
 	val := mrb.c.stack[base+2]
-	if key.Type() != MrbTTString || key.basic().c != mrb.stringClass {
+	if key.Type() != MrbTTString || key.basic().classID != classIDOf(mrb.stringClass) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	kb := key.str().b
@@ -892,12 +892,12 @@ func invokeRackHeadersSet(mrb *MrbState, cc *callCache, a int, recv Value) int {
 func invokeRackHeadersDowncaseKey(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
-	if recv.Type() != MrbTTHash || recv.basic().c != ef.rackHeadersCls {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(ef.rackHeadersCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	base := mrb.c.cis[mrb.c.ci].base + a
 	key := mrb.c.stack[base+1]
-	if key.Type() != MrbTTString || key.basic().c != mrb.stringClass {
+	if key.Type() != MrbTTString || key.basic().classID != classIDOf(mrb.stringClass) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	kb := key.str().b
@@ -922,7 +922,7 @@ func invokeRackHeadersDowncaseKey(mrb *MrbState, cc *callCache, a int, recv Valu
 }
 
 func invokeStrPresent(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || StrBinary(recv) {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || StrBinary(recv) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	blank, ok := isBlankBytesCheck(recv.str().b)
@@ -937,12 +937,12 @@ func invokeStrPresent(mrb *MrbState, cc *callCache, a int, recv Value) int {
 func invokeStrHtmlSafe(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
-	if recv.Type() != MrbTTString || recv.basic().c != mrb.stringClass || ef.safeBufCls == nil || !ef.checkSafeBuf(mrb) {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || ef.safeBufCls == nil || !ef.checkSafeBuf(mrb) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	sv := mrb.StrNewBytes(cloneBytes(recv.str().b))
 	sb := sv.str()
-	sb.c = ef.safeBufCls
+	sb.setClass(ef.safeBufCls)
 	if recv.str().flags&strFlagBinary != 0 {
 		sb.flags |= strFlagBinary
 	}
@@ -959,12 +959,12 @@ func invokeErbUnwrappedEscape(mrb *MrbState, cc *callCache, a int, recv Value) i
 	if arg.Type() != MrbTTString {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	ac := arg.basic().c
-	if ac == ef.safeBufCls && ef.checkSafeBuf(mrb) {
+	acid := arg.basic().classID
+	if acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb) {
 		mrb.c.stack[base] = arg
 		return stNext
 	}
-	if ac != mrb.stringClass || !ef.strToSOK || !ef.strHtmlSafeNOK {
+	if acid != classIDOf(mrb.stringClass) || !ef.strToSOK || !ef.strHtmlSafeNOK {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	src := arg.str().b
@@ -985,7 +985,7 @@ func invokeErbUnwrappedEscape(mrb *MrbState, cc *callCache, a int, recv Value) i
 func invokeErbXmlNameEscape(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	base := mrb.c.cis[mrb.c.ci].base + a
 	arg := mrb.c.stack[base+1]
-	if arg.Type() != MrbTTString || arg.basic().c != mrb.stringClass {
+	if arg.Type() != MrbTTString || arg.basic().classID != classIDOf(mrb.stringClass) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	for _, c := range arg.str().b {
@@ -1002,7 +1002,7 @@ func invokeI18nProxyOwnedBy(mrb *MrbState, cc *callCache, a int, recv Value) int
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.i18nProxyCls {
+	if b.classID != classIDOf(ef.i18nProxyCls) {
 		return invokeIrep(mrb, cc, a, recv)
 	}
 	t := mrb.basicIV(b)

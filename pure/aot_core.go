@@ -80,7 +80,7 @@ func (mrb *MrbState) FloatValue(f float64) Value {
 	if v, ok := encodeFloatImm(f); ok {
 		return v
 	}
-	rf := &RFloat{RBasic: RBasic{tt: MrbTTFloat, c: mrb.floatClass, frozen: true}, f: f}
+	rf := &RFloat{RBasic: RBasic{tt: MrbTTFloat, classID: classIDOf(mrb.floatClass), frozen: true}, f: f}
 	return mrb.registerObj(&rf.RBasic)
 }
 func (mrb *MrbState) SymbolValue(s MrbSym) Value { return SymbolValue(s) }
@@ -355,7 +355,7 @@ func (mrb *MrbState) AotIdxOK(slot AotIdxSlot, recv Value) bool {
 		return false
 	}
 	s := &mrb.aot.idx[slot]
-	return s.cls != nil && recv.basic().c == s.cls && mrb.inForce(s, s.cls)
+	return s.cls != nil && recv.basic().classID == classIDOf(s.cls) && mrb.inForce(s, s.cls)
 }
 
 // AotIdxArmed reports whether the slot's builtin is still the method in force.
@@ -1205,7 +1205,7 @@ func (mrb *MrbState) AotAryPushFast(ary, v Value) {
 }
 
 func (mrb *MrbState) aotPlainAry(ary Value, mutable bool) *RArray {
-	if ary.Type() != MrbTTArray || ary.basic().c != mrb.arrayClass || mutable && ary.basic().frozen {
+	if ary.Type() != MrbTTArray || ary.basic().classID != classIDOf(mrb.arrayClass) || mutable && ary.basic().frozen {
 		return nil
 	}
 	return ary.ary()
@@ -1263,12 +1263,12 @@ func (mrb *MrbState) AotArySliceMutable(ary Value) ([]Value, bool) {
 
 // AotIsPlainArray reports an instance of Array itself.
 func (mrb *MrbState) AotIsPlainArray(v Value) bool {
-	return v.Type() == MrbTTArray && v.basic().c == mrb.arrayClass
+	return v.Type() == MrbTTArray && v.basic().classID == classIDOf(mrb.arrayClass)
 }
 
 // AotIsPlainHash reports an instance of Hash itself.
 func (mrb *MrbState) AotIsPlainHash(v Value) bool {
-	return v.Type() == MrbTTHash && v.basic().c == mrb.hashClass
+	return v.Type() == MrbTTHash && v.basic().classID == classIDOf(mrb.hashClass)
 }
 
 // AotAryFromInt64s makes an Array of Integers.
@@ -1451,7 +1451,7 @@ func (mrb *MrbState) AotHashFromLocal(keys []int64, skeys []string, symKeys bool
 
 // AotRangeIntBounds returns the bounds of a plain Range of Integers.
 func (mrb *MrbState) AotRangeIntBounds(v Value) (beg, end int64, excl, ok bool) {
-	if v.Type() != MrbTTRange || v.basic().c != mrb.rangeClass {
+	if v.Type() != MrbTTRange || v.basic().classID != classIDOf(mrb.rangeClass) {
 		return 0, 0, false, false
 	}
 	r := v.rng()
@@ -1507,7 +1507,7 @@ func (mrb *MrbState) AotBytesBinary(b []byte) Value { return mrb.StrNewBytes(b) 
 
 // AotIsPlainStr reports an instance of String itself.
 func (mrb *MrbState) AotIsPlainStr(v Value) bool {
-	return v.Type() == MrbTTString && v.basic().c == mrb.stringClass
+	return v.Type() == MrbTTString && v.basic().classID == classIDOf(mrb.stringClass)
 }
 
 // AotAppendInt appends the decimal digits of n to b.
@@ -1601,7 +1601,7 @@ func (mrb *MrbState) AotStrInclude(s, sub Value) (bool, bool) {
 
 // AotStrEq is String#== of two plain Strings while it is the builtin.
 func (mrb *MrbState) AotStrEq(a, b Value) (bool, bool) {
-	if !mrb.AotIdxOK(AotIdxStrEq, a) || b.Type() != MrbTTString || b.basic().c != mrb.stringClass {
+	if !mrb.AotIdxOK(AotIdxStrEq, a) || b.Type() != MrbTTString || b.basic().classID != classIDOf(mrb.stringClass) {
 		return false, false
 	}
 	return bytes.Equal(a.str().b, b.str().b), true
@@ -1692,8 +1692,8 @@ func (mrb *MrbState) AotDigestSHA256Hex(recv, arg Value) (Value, bool) {
 	}
 	// Fall back if Digest::SHA256's own singleton class overrides hexdigest or
 	// if the Digest::Class hexdigest method isn't present.
-	if c.c != nil && c.c.tt == MrbTTSClass {
-		if _, ok := c.c.mt.get(mrb.Intern("hexdigest")); ok {
+	if sc := mrb.basicClass(&c.RBasic); sc != nil && sc.tt == MrbTTSClass {
+		if _, ok := sc.mt.get(mrb.Intern("hexdigest")); ok {
 			return nilValue, false
 		}
 	}

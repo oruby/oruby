@@ -395,7 +395,7 @@ func (mrb *MrbState) runThread(t *rubyThread, body *RProc, args []Value, kw Valu
 		if panicked := recover(); panicked != nil {
 			t.err = mrb.errorf(mrb.runtimeError, "Go panic: %s", toString(panicked))
 		}
-		if re, ok := t.err.(*RubyError); ok && re.exc != nil && re.exc.c == mrb.threads.stopClass {
+		if re, ok := t.err.(*RubyError); ok && re.exc != nil && re.exc.classID == classIDOf(mrb.threads.stopClass) {
 			t.err = nil
 		}
 		next := mrb.threads.finish(t)

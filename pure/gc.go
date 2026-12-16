@@ -287,14 +287,12 @@ func (g *fullGCMarker) markID(id uint32) {
 	if !b.hasGenericIV && b.tt != MrbTTObject {
 		switch b.tt {
 		case MrbTTString, MrbTTFloat, MrbTTBigInt, MrbTTRational:
-			if b.c == nil {
+			cid := b.classID
+			if cid == 0 {
 				return
 			}
-			if cv := b.c.val; cv != 0 && cv&7 == 0 && uint16(cv>>52) == g.sid {
-				cid := uint32(cv >> 8)
-				if int(cid) < len(g.objs) && g.marks[cid>>6]&(uint64(1)<<(cid&63)) != 0 {
-					return
-				}
+			if int(cid) < len(g.objs) && g.marks[cid>>6]&(uint64(1)<<(cid&63)) != 0 {
+				return
 			}
 		}
 	}
@@ -632,7 +630,7 @@ func (mrb *MrbState) FullGC() {
 		if b == nil {
 			continue
 		}
-		gm.markClass(b.c)
+		gm.markID(b.classID)
 		gm.markIV(mrb.basicIV(b))
 		switch b.tt {
 		case MrbTTArray:

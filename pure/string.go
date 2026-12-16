@@ -196,7 +196,8 @@ func (mrb *MrbState) allocStr() *RString {
 func (mrb *MrbState) strValue(b []byte) Value {
 	s := mrb.allocStr()
 	s.b = b
-	s.tt, s.c = MrbTTString, mrb.stringClass
+	s.tt = MrbTTString
+	s.setClass(mrb.stringClass)
 	return mrb.registerObj(&s.RBasic)
 }
 

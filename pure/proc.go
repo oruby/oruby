@@ -57,7 +57,8 @@ func (p *RProc) Value() Value { return objValue(&p.RBasic) }
 // ProcNewCFunc wraps a Go MrbFuncT as a Proc (mrb_proc_new_cfunc).
 func (mrb *MrbState) ProcNewCFunc(f MrbFuncT) *RProc {
 	p := &RProc{fn: adaptFuncT(f)}
-	p.tt, p.c = MrbTTProc, mrb.procClass
+	p.tt = MrbTTProc
+	p.setClass(mrb.procClass)
 	mrb.registerObj(&p.RBasic)
 	return p
 }
@@ -381,7 +382,7 @@ func (mrb *MrbState) procAlloc(ir *Irep) *RProc {
 func (mrb *MrbState) procInit(p *RProc, ir *Irep) {
 	p.irep = ir
 	p.tt = MrbTTProc
-	p.c = mrb.procClass
+	p.setClass(mrb.procClass)
 }
 
 // ciEnv returns the frame's env, creating it (closure_setup).
@@ -419,7 +420,7 @@ func (mrb *MrbState) ProcNewFunc(f MrbFuncV) *RProc {
 	p := mrb.allocProc()
 	p.fn = f
 	p.tt = MrbTTProc
-	p.c = mrb.procClass
+	p.setClass(mrb.procClass)
 	mrb.registerObj(&p.RBasic)
 	return p
 }

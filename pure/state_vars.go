@@ -140,8 +140,8 @@ func (mrb *MrbState) noteConstLocation(c *RClass, k MrbSym) {
 func (mrb *MrbState) constSourceLocation(c *RClass, k MrbSym, inherit bool) Value {
 	found := func(x *RClass) Value {
 		owner := x
-		if x.tt == MrbTTIClass && x.c != nil {
-			owner = x.c
+		if x.tt == MrbTTIClass && x.classID != 0 {
+			owner = mrb.basicClass(&x.RBasic)
 		}
 		if loc, ok := mrb.constLocs[constLocKey{cls: owner, sym: k}]; ok {
 			file, line := loc.file, loc.line
@@ -162,8 +162,8 @@ func (mrb *MrbState) constSourceLocation(c *RClass, k MrbSym, inherit bool) Valu
 			return true
 		}
 		owner := x
-		if x.tt == MrbTTIClass && x.c != nil {
-			owner = x.c
+		if x.tt == MrbTTIClass && x.classID != 0 {
+			owner = mrb.basicClass(&x.RBasic)
 		}
 		_, ok := mrb.autoloads[owner][k]
 		return ok

@@ -670,7 +670,8 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	p := &bp.p
 	pval := p.val
 	*p = RProc{fn: callAotBlockFrame, aot: bd}
-	p.tt, p.c, p.val = MrbTTProc, mrb.procClass, pval
+	p.tt, p.val = MrbTTProc, pval
+	p.setClass(mrb.procClass)
 	if !mrb.objOwnsSlot(&p.RBasic) {
 		// new, or a pooled proc the GC freed while its frame still ran (the
 		// frame's registers are not roots): its id may be another object's

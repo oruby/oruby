@@ -23,7 +23,7 @@ func (mrb *MrbState) initArray() {
 		}
 		args := mrb.GetArgs()
 		a := &RArray{
-			RBasic: RBasic{tt: MrbTTArray, c: cls},
+			RBasic: RBasic{tt: MrbTTArray, classID: classIDOf(cls)},
 			a:      append([]Value(nil), args...),
 		}
 		return mrb.registerObj(&a.RBasic)
@@ -1289,7 +1289,7 @@ func (mrb *MrbState) initArray() {
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "dup", func(mrb *MrbState, self Value) Value {
-		if b := self.basic(); b.c != mrb.arrayClass || b.hasGenericIV {
+		if b := self.basic(); b.classID != classIDOf(mrb.arrayClass) || b.hasGenericIV {
 			return objDup(mrb, self) // a subclass's or one with ivars: Kernel#dup
 		}
 		return mrb.AryNewFrom(self.ary().a)

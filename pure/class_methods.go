@@ -601,7 +601,7 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodRaw(mrb.singletonClassOf(&mc.RBasic), mrb.Intern("new"), Method{Func: func(mrb *MrbState, self Value) Value {
 		m := mrb.newModule()
 		if self.class() != mrb.moduleClass {
-			m.c = self.class()
+			m.setClass(self.class())
 			var blk *RProc
 			if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 				blk = b.proc()

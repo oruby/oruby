@@ -339,7 +339,7 @@ func (mrb *MrbState) MinorGC() {
 		return reflectSeen
 	}
 	scanObj := func(b *RBasic) {
-		markClass(b.c)
+		markID(b.classID)
 		markIV(mrb.basicIV(b))
 		switch b.tt {
 		case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:

@@ -506,7 +506,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 	case MrbTTClass, MrbTTModule:
 		src := self.class()
 		clone := &RClass{
-			RBasic: RBasic{tt: src.tt, c: src.c},
+			RBasic: RBasic{tt: src.tt, classID: src.classID},
 			mrb:    mrb,
 			super:  src.super,
 		}
@@ -529,7 +529,8 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		// replaces it with a copy, as MRI's allocator and init_copy do
 		src := self.data()
 		d := &RData{Data: src.Data, Type: src.Type}
-		d.tt, d.c = MrbTTCData, mrb.ObjClass(self)
+		d.tt = MrbTTCData
+		d.setClass(mrb.ObjClass(self))
 		dup = mrb.registerObj(&d.RBasic)
 		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
 			mrb.setBasicIV(&d.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
@@ -541,7 +542,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		// the copy keeps a subclass's class, the instance variables and a
 		// String's encoding flags
 		b, sb := dup.basic(), self.basic()
-		b.c = mrb.ObjClass(self)
+		b.setClass(mrb.ObjClass(self))
 		if t == MrbTTString {
 			b.flags = sb.flags
 		}
@@ -613,31 +614,34 @@ func objClone(mrb *MrbState, self Value) Value {
 	sb := self.basic()
 	db := dup.basic()
 	// Clone singleton class and any extended modules (MrbTTIClass chain).
-	if sb != nil && db != nil && sb.c != nil && sb.c.tt == MrbTTSClass {
-		origClass := mrb.ObjClass(self)
-		newSC := mrb.allocClass(MrbTTSClass, sb.c.c, origClass)
-		newSC.attached = dup
-		if sb.c.mt != nil {
-			newSC.mt = sb.c.mt.clone()
-		}
-		// Reconstruct MrbTTIClass nodes in exact lookup order.
-		ins := newSC
-		for k := sb.c.super; k != nil && k != origClass; k = k.super {
-			if k.tt != MrbTTIClass {
-				break
+	if sb != nil && db != nil {
+		if sc := mrb.basicClass(sb); sc != nil && sc.tt == MrbTTSClass {
+			origClass := mrb.ObjClass(self)
+			newSC := mrb.allocClass(MrbTTSClass, mrb.basicClass(&sc.RBasic), origClass)
+			newSC.attached = dup
+			if sc.mt != nil {
+				newSC.mt = sc.mt.clone()
 			}
-			ic := mrb.allocClass(MrbTTIClass, k.c, ins.super)
-			ic.mt = k.mt
-			ic.iv = k.iv
-			ins.super = ic
-			mrb.wbBasic(&ins.RBasic, &ic.RBasic)
-			if k.c != nil {
-				k.c.addDependent(newSC)
+			// Reconstruct MrbTTIClass nodes in exact lookup order.
+			ins := newSC
+			for k := sc.super; k != nil && k != origClass; k = k.super {
+				if k.tt != MrbTTIClass {
+					break
+				}
+				kc := mrb.basicClass(&k.RBasic)
+				ic := mrb.allocClass(MrbTTIClass, kc, ins.super)
+				ic.mt = k.mt
+				ic.iv = k.iv
+				ins.super = ic
+				mrb.wbBasic(&ins.RBasic, &ic.RBasic)
+				if kc != nil {
+					kc.addDependent(newSC)
+				}
+				ins = ic
 			}
-			ins = ic
+			db.setClass(newSC)
+			mrb.wbBasic(db, &newSC.RBasic)
 		}
-		db.c = newSC
-		mrb.wbBasic(db, &newSC.RBasic)
 	}
 	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_clone")); err != nil {
 		return mrb.RaiseError(err)

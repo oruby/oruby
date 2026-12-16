@@ -27,7 +27,8 @@ func (v Value) rat() *RRational { return (*RRational)(unsafe.Pointer(v.objBasic(
 
 func (mrb *MrbState) rationalValue(r *big.Rat) Value {
 	rr := &RRational{r: new(big.Rat).Set(r)}
-	rr.tt, rr.c = MrbTTRational, mrb.rationalClass
+	rr.tt = MrbTTRational
+	rr.setClass(mrb.rationalClass)
 	return mrb.registerObj(&rr.RBasic)
 }
 

@@ -13,7 +13,8 @@ type RRange struct {
 // RangeNew makes a Range (mrb_range_new).
 func (mrb *MrbState) RangeNew(beg, end Value, excl bool) Value {
 	r := &RRange{beg: beg, end: end, excl: excl}
-	r.tt, r.c = MrbTTRange, mrb.rangeClass
+	r.tt = MrbTTRange
+	r.setClass(mrb.rangeClass)
 	return mrb.registerObj(&r.RBasic)
 }
 

@@ -246,7 +246,7 @@ func (c *enumCmp) cmp(a, b Value) (Value, error) {
 		}
 		return IntValue(0), nil
 	case a.Type() == MrbTTString && b.Type() == MrbTTString && c.strOK &&
-		a.str().c == mrb.stringClass && b.str().c == mrb.stringClass:
+		a.str().classID == classIDOf(mrb.stringClass) && b.str().classID == classIDOf(mrb.stringClass):
 		return IntValue(int64(bytes.Compare(a.str().b, b.str().b))), nil
 	}
 	return mrb.FuncallArgv(a, mrb.sym.cmp, []Value{b}, nil)

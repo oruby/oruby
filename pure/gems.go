@@ -501,7 +501,7 @@ func (mrb *MrbState) Call(recv MrbValue, name string, args ...any) Value {
 		case methodStrBytesize:
 			return IntValue(int64(len(self.str().b)))
 		case methodStrToS:
-			if realClass(self.basic().c) == mrb.stringClass {
+			if realClass(mrb.basicClass(self.basic())) == mrb.stringClass {
 				return self
 			}
 		case methodStrEmptyP:

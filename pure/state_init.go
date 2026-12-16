@@ -12,7 +12,7 @@ func (mrb *MrbState) initCore() {
 	mod := mrb.allocClass(MrbTTClass, nil, obj)
 	cls := mrb.allocClass(MrbTTClass, nil, mod)
 	for _, k := range []*RClass{bob, obj, mod, cls} {
-		k.c = cls
+		k.setClass(cls)
 	}
 	mrb.basicObjectClass, mrb.objectClass, mrb.moduleClass, mrb.classClass = bob, obj, mod, cls
 	bob.name, obj.name, mod.name, cls.name = "BasicObject", "Object", "Module", "Class"
@@ -27,7 +27,8 @@ func (mrb *MrbState) initCore() {
 	mrb.enumerableModule = mrb.DefineModule("Enumerable")
 
 	top := &RObject{}
-	top.tt, top.c = MrbTTObject, obj
+	top.tt = MrbTTObject
+	top.setClass(obj)
 	mrb.topSelf = mrb.registerObj(&top.RBasic)
 
 	mrb.nilClass = mrb.DefineClass("NilClass", nil)

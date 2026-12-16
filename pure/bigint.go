@@ -24,7 +24,8 @@ func (mrb *MrbState) bigValue(z *big.Int) Value {
 		return IntValue(z.Int64())
 	}
 	b := &RBigint{b: z}
-	b.tt, b.c = MrbTTBigInt, mrb.integerClass
+	b.tt = MrbTTBigInt
+	b.setClass(mrb.integerClass)
 	b.frozen = true
 	return mrb.registerObj(&b.RBasic)
 }
