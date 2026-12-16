@@ -826,20 +826,34 @@ func (mrb *MrbState) MinorGC() {
 	}
 }
 
-const maxNurseryFreePool = 16384
+const (
+	maxNurseryFreePool    = 16384
+	maxNurseryFreeStrPool = 16384
+)
 
 func (mrb *MrbState) recycleNurseryObj(b *RBasic, start, n uint32) {
 	switch b.tt {
 	case MrbTTString:
-		if len(mrb.freeStrs) < maxNurseryFreePool {
+		if len(mrb.freeStrs) < maxNurseryFreeStrPool {
 			s := (*RString)(unsafe.Pointer(b))
-			*s = RString{}
+			if !s.frozen && s.flags&strFlagShared == 0 && cap(s.b) > 0 && cap(s.b) <= 512 {
+				buf := s.b[:0]
+				*s = RString{b: buf}
+			} else {
+				*s = RString{}
+			}
 			mrb.freeStrs = append(mrb.freeStrs, s)
 		}
 	case MrbTTArray:
 		if len(mrb.freeArys) < maxNurseryFreePool {
 			a := (*RArray)(unsafe.Pointer(b))
-			*a = RArray{}
+			if cap(a.a) > 0 && cap(a.a) <= 32 {
+				clear(a.a[:cap(a.a)])
+				buf := a.a[:0]
+				*a = RArray{a: buf}
+			} else {
+				*a = RArray{}
+			}
 			mrb.freeArys = append(mrb.freeArys, a)
 		}
 	case MrbTTHash:

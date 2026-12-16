@@ -332,6 +332,10 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 	}
 	if g.opts.Standalone {
 		buf.WriteString("\t\"os\"\n")
+		if g.pure() {
+			buf.WriteString("\t\"strconv\"\n")
+			buf.WriteString("\t\"sync\"\n")
+		}
 	}
 	if isBundle {
 		buf.WriteString("\t\"path/filepath\"\n")
@@ -429,29 +433,7 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 		if entry == "" {
 			entry = modules[0].RelPath
 		}
-		buf.WriteString("func main() {\n")
-		buf.WriteString("\tmrb := oruby.MrbOpen()\n")
-		// MRI's handlers: SIGINT raises Interrupt, SIGTERM & co. SignalException
-		if g.pure() {
-			buf.WriteString("\n")
-		} else {
-			buf.WriteString("\torubysignal.InstallDefaults(mrb)\n\n")
-		}
-		buf.WriteString("\tmrb.DefineGlobalConst(\"ARGV\", mrb.Value(os.Args[1:]))\n")
-		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$0\", %q)\n", entry))
-		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$PROGRAM_NAME\", %q)\n", entry))
-		// the end of the program as oruby's: at_exit handlers, the uncaught
-		// exception, SystemExit's status; the value of the script is not printed
-		buf.WriteString("\t_, err := Run(mrb)\n")
-		buf.WriteString("\tcode := 0\n")
-		buf.WriteString("\tif err != nil {\n")
-		buf.WriteString("\t\tcode, _ = mrb.ReportException(os.Args[0], err)\n")
-		buf.WriteString("\t} else {\n")
-		buf.WriteString("\t\tcode = mrb.FinishProgram(os.Args[0])\n")
-		buf.WriteString("\t}\n")
-		buf.WriteString("\tmrb.Close()\n")
-		buf.WriteString("\tos.Exit(code)\n")
-		buf.WriteString("}\n")
+		writeStandaloneMain(&buf, entry, g.pure())
 	}
 
 	rawSrc := rewriteTableRefs(buf.String())
@@ -603,6 +585,10 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 	}
 	if g.opts.Standalone {
 		buf.WriteString("\t\"os\"\n")
+		if g.pure() {
+			buf.WriteString("\t\"strconv\"\n")
+			buf.WriteString("\t\"sync\"\n")
+		}
 	}
 	if isBundle {
 		buf.WriteString("\t\"path/filepath\"\n")
@@ -681,37 +667,14 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 		buf.WriteString(fmt.Sprintf("\tcompiledFinish(mrb, %q, err == nil)\n", entryKey))
 	}
 	buf.WriteString("\tif err != nil {\n\t\tmrb.AotLocalJumpCheck()\n\t\treturn res, mrb.AotBoundaryErr()\n\t}\n")
-	buf.WriteString("\treturn res, nil\n")
-	buf.WriteString("}\n\n")
+	buf.WriteString("\treturn res, nil\n}\n\n")
 
 	if g.opts.Standalone {
 		entry := modules[0].FilePath
 		if entry == "" {
 			entry = modules[0].RelPath
 		}
-		buf.WriteString("func main() {\n")
-		buf.WriteString("\tmrb := oruby.MrbOpen()\n")
-		// MRI's handlers: SIGINT raises Interrupt, SIGTERM & co. SignalException
-		if g.pure() {
-			buf.WriteString("\n")
-		} else {
-			buf.WriteString("\torubysignal.InstallDefaults(mrb)\n\n")
-		}
-		buf.WriteString("\tmrb.DefineGlobalConst(\"ARGV\", mrb.Value(os.Args[1:]))\n")
-		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$0\", %q)\n", entry))
-		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$PROGRAM_NAME\", %q)\n", entry))
-		// the end of the program as oruby's: at_exit handlers, the uncaught
-		// exception, SystemExit's status; the value of the script is not printed
-		buf.WriteString("\t_, err := Run(mrb)\n")
-		buf.WriteString("\tcode := 0\n")
-		buf.WriteString("\tif err != nil {\n")
-		buf.WriteString("\t\tcode, _ = mrb.ReportException(os.Args[0], err)\n")
-		buf.WriteString("\t} else {\n")
-		buf.WriteString("\t\tcode = mrb.FinishProgram(os.Args[0])\n")
-		buf.WriteString("\t}\n")
-		buf.WriteString("\tmrb.Close()\n")
-		buf.WriteString("\tos.Exit(code)\n")
-		buf.WriteString("}\n")
+		writeStandaloneMain(&buf, entry, g.pure())
 	}
 
 	if len(g.groups) > 0 {
@@ -743,6 +706,64 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 	}
 	files[runtimeName] = string(formattedRuntime)
 	return files, nil
+}
+
+func writeStandaloneMain(buf *bytes.Buffer, entry string, pureMode bool) {
+	if pureMode {
+		buf.WriteString("func runWorker(shared *oruby.SharedRuntime) int {\n")
+		buf.WriteString("\tvar mrb *oruby.MrbState\n")
+		buf.WriteString("\tif shared != nil {\n")
+		buf.WriteString("\t\tmrb = oruby.OpenShared(shared)\n")
+		buf.WriteString("\t} else {\n")
+		buf.WriteString("\t\tmrb = oruby.MrbOpen()\n")
+		buf.WriteString("\t}\n")
+		buf.WriteString("\tmrb.DefineGlobalConst(\"ARGV\", mrb.Value(os.Args[1:]))\n")
+		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$0\", %q)\n", entry))
+		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$PROGRAM_NAME\", %q)\n", entry))
+		buf.WriteString("\t_, err := Run(mrb)\n")
+		buf.WriteString("\tcode := 0\n")
+		buf.WriteString("\tif err != nil {\n")
+		buf.WriteString("\t\tcode, _ = mrb.ReportException(os.Args[0], err)\n")
+		buf.WriteString("\t} else {\n")
+		buf.WriteString("\t\tcode = mrb.FinishProgram(os.Args[0])\n")
+		buf.WriteString("\t}\n")
+		buf.WriteString("\tmrb.Close()\n")
+		buf.WriteString("\treturn code\n")
+		buf.WriteString("}\n\n")
+		buf.WriteString("func main() {\n")
+		buf.WriteString("\tworkers, _ := strconv.Atoi(os.Getenv(\"ORUBY_WORKERS\"))\n")
+		buf.WriteString("\tif workers <= 1 {\n")
+		buf.WriteString("\t\tos.Exit(runWorker(nil))\n")
+		buf.WriteString("\t}\n")
+		buf.WriteString("\tshared := oruby.NewSharedRuntime()\n")
+		buf.WriteString("\tvar wg sync.WaitGroup\n")
+		buf.WriteString("\twg.Add(workers)\n")
+		buf.WriteString("\tfor i := 0; i < workers; i++ {\n")
+		buf.WriteString("\t\tgo func() {\n")
+		buf.WriteString("\t\t\tdefer wg.Done()\n")
+		buf.WriteString("\t\t\trunWorker(shared)\n")
+		buf.WriteString("\t\t}()\n")
+		buf.WriteString("\t}\n")
+		buf.WriteString("\twg.Wait()\n")
+		buf.WriteString("}\n\n")
+		return
+	}
+	buf.WriteString("func main() {\n")
+	buf.WriteString("\tmrb := oruby.MrbOpen()\n")
+	buf.WriteString("\torubysignal.InstallDefaults(mrb)\n\n")
+	buf.WriteString("\tmrb.DefineGlobalConst(\"ARGV\", mrb.Value(os.Args[1:]))\n")
+	buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$0\", %q)\n", entry))
+	buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$PROGRAM_NAME\", %q)\n", entry))
+	buf.WriteString("\t_, err := Run(mrb)\n")
+	buf.WriteString("\tcode := 0\n")
+	buf.WriteString("\tif err != nil {\n")
+	buf.WriteString("\t\tcode, _ = mrb.ReportException(os.Args[0], err)\n")
+	buf.WriteString("\t} else {\n")
+	buf.WriteString("\t\tcode = mrb.FinishProgram(os.Args[0])\n")
+	buf.WriteString("\t}\n")
+	buf.WriteString("\tmrb.Close()\n")
+	buf.WriteString("\tos.Exit(code)\n")
+	buf.WriteString("}\n\n")
 }
 
 func collectUnits(u *IRepUnit, list *[]*IRepUnit) {

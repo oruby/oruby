@@ -450,3 +450,42 @@ func TestNurseryProcEnvLambdaRecycling(t *testing.T) {
 		t.Fatalf("got %v, want 799", v)
 	}
 }
+
+func TestNurseryStringAndArrayBufferRecycling(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	mrb.BeginNursery()
+
+	// Create temporary mutable strings and arrays, let them die, and verify
+	// recycled buffers neither alias live CoW strings nor corrupt live arrays.
+	liveFrozen := mrb.StrNewFrozen("hello_cow_source")
+	liveCow := mrb.Call(liveFrozen, "+@")
+	liveDup := mrb.Call(liveCow, "dup")
+	liveAry := mrb.AryNewFromValues(mrb.StrNew("keep_me"))
+	mrb.SetGV("$keep_cow", liveCow)
+	mrb.SetGV("$keep_dup", liveDup)
+	mrb.SetGV("$keep_ary", liveAry)
+
+	for i := 0; i < 64; i++ {
+		s := mrb.StrNew("temporary_buffer_payload_0123456789")
+		_ = mrb.Call(s, "<<", mrb.StrNew("_more"))
+		a := mrb.AryNewCapa(8)
+		mrb.AryPush(a, s)
+	}
+	mrb.MinorGC()
+
+	// Allocate fresh strings and arrays that reuse recycled buffers.
+	s2 := mrb.StrNew("fresh_payload")
+	a2 := mrb.AryNewCapa(4)
+	mrb.AryPush(a2, s2)
+	if string(s2.str().b) != "fresh_payload" {
+		t.Fatalf("recycled string got %q", string(s2.str().b))
+	}
+	if string(mrb.GetGV("$keep_cow").str().b) != "hello_cow_source" ||
+		string(mrb.GetGV("$keep_dup").str().b) != "hello_cow_source" {
+		t.Fatalf("live CoW string corrupted")
+	}
+	if string(mrb.AryEntry(mrb.GetGV("$keep_ary"), 0).str().b) != "keep_me" {
+		t.Fatalf("live array corrupted")
+	}
+}

@@ -160,6 +160,14 @@ func (s *SharedRuntime) ReleaseDecodedCode() {
 	s.irepMu.RUnlock()
 }
 
+// ReleaseSharedDecodedCode drops shared decoded instruction streams cached
+// during boot on mrb's SharedRuntime, if any.
+func (mrb *MrbState) ReleaseSharedDecodedCode() {
+	if mrb != nil && mrb.shared != nil {
+		mrb.shared.ReleaseDecodedCode()
+	}
+}
+
 func (s *SharedRuntime) getOrLoadIrep(scope string, bin []byte, relocate func(ir *Irep)) (*Irep, error) {
 	key := irepCacheKey{scope: scope, ptr: unsafe.SliceData(bin), n: len(bin)}
 	s.irepMu.RLock()

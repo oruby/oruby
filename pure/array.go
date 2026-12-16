@@ -28,19 +28,41 @@ func RArrayLen(v Value) int {
 }
 
 // AryNew makes an empty Array (mrb_ary_new).
-func (mrb *MrbState) AryNew() Value { return mrb.aryValue(nil) }
+func (mrb *MrbState) AryNew() Value {
+	r := mrb.allocAry()
+	r.a = r.a[:0]
+	r.tt = MrbTTArray
+	r.setClass(mrb.arrayClass)
+	return mrb.registerObj(&r.RBasic)
+}
 
 // AryNewCapa makes an empty Array with initial capacity capa (mrb_ary_new_capa).
 func (mrb *MrbState) AryNewCapa(capa int) Value {
 	if capa <= 0 {
-		return mrb.aryValue(nil)
+		return mrb.AryNew()
 	}
-	return mrb.aryValue(make([]Value, 0, capa))
+	r := mrb.allocAry()
+	if cap(r.a) >= capa {
+		r.a = r.a[:0]
+	} else {
+		r.a = make([]Value, 0, capa)
+	}
+	r.tt = MrbTTArray
+	r.setClass(mrb.arrayClass)
+	return mrb.registerObj(&r.RBasic)
 }
 
 // AryNewFrom makes an Array of a copy of vals (mrb_ary_new_from_values).
 func (mrb *MrbState) AryNewFrom(vals []Value) Value {
-	return mrb.aryValue(append([]Value(nil), vals...))
+	r := mrb.allocAry()
+	if len(vals) == 0 {
+		r.a = r.a[:0]
+	} else {
+		r.a = append(r.a[:0], vals...)
+	}
+	r.tt = MrbTTArray
+	r.setClass(mrb.arrayClass)
+	return mrb.registerObj(&r.RBasic)
 }
 
 // AryNewFromValues makes an Array from variadic vals (mrb_ary_new_from_values).

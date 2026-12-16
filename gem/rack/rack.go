@@ -255,22 +255,23 @@ func (k *rackEnvKeys) headerKey(mrb *rt.MrbState, name string) rt.Value {
 }
 
 type rackServer struct {
-	mrb         *rt.MrbState
-	app         rt.Value
-	keys        *rackEnvKeys
-	host        string
-	port        int
-	publicDir   string
-	healthPath  string
-	fastHandler FastHandler
-	listener    net.Listener
-	server      *http.Server
-	mu          sync.Mutex
-	running     bool
-	blocking    bool
-	reqCh       chan rackRequest
-	stopCh      chan struct{}
-	stopOnce    sync.Once
+	mrb           *rt.MrbState
+	app           rt.Value
+	keys          *rackEnvKeys
+	host          string
+	port          int
+	publicDir     string
+	healthPath    string
+	fastHandler   FastHandler
+	listener      net.Listener
+	server        *http.Server
+	mu            sync.Mutex
+	running       bool
+	blocking      bool
+	joinedWorkers int
+	reqCh         chan rackRequest
+	stopCh        chan struct{}
+	stopOnce      sync.Once
 }
 
 func (s *rackServer) GCMark(mark func(rt.Value)) {
@@ -799,7 +800,17 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if workers {
 		workersMu.Lock()
 		if p := workersBy[addr]; p != nil {
+			p.joinedWorkers++
+			n, _ := strconv.Atoi(os.Getenv("ORUBY_WORKERS"))
+			last := p.joinedWorkers >= n
 			workersMu.Unlock()
+			if last {
+				if rc, ok := any(mrb).(interface{ ReleaseSharedDecodedCode() }); ok {
+					rc.ReleaseSharedDecodedCode()
+				}
+				runtime.GC()
+				debug.FreeOSMemory()
+			}
 			return s.serveFrom(mrb, self, p)
 		}
 	}
@@ -807,6 +818,7 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	err := s.listen(blocking)
 	if workers {
 		if err == nil {
+			s.joinedWorkers = 1
 			workersBy[addr] = s
 		}
 		workersMu.Unlock()
