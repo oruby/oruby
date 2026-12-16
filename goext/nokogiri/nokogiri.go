@@ -284,7 +284,45 @@ func initNokogiri(mrb *rt.MrbState) any {
 	defineSchemaAndXSLT(mrb, mod, xmlMod)
 
 	loadNokogiriRuby(mrb)
+	installToHTMLFastPath(mrb)
 	return nil
+}
+
+func installToHTMLFastPath(mrb *rt.MrbState) {
+	fastToHTML := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		args := mrb.GetArgs()
+		argc := args.Len()
+		if argc == 0 || (argc == 1 && args.Item(0).IsHash() && mrb.HashSize(args.Item(0)) == 0) {
+			if n, ok := getDOMNode(mrb, self); ok && n != nil {
+				doc := n.doc
+				if doc == nil {
+					doc = n
+				}
+				enc := doc.encoding
+				if enc == "" || strings.EqualFold(enc, "UTF-8") || strings.EqualFold(enc, "UTF8") {
+					return mrb.StrNew(n.serializeWithOpts(true, 0, false, false, false))
+				}
+			}
+		}
+		var res rt.Value
+		var err error
+		if argc == 0 {
+			res, err = rt.Funcall(mrb, self, "__to_html_slow")
+		} else {
+			res, err = rt.Funcall(mrb, self, "__to_html_slow", args.Item(0))
+		}
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return res
+	}
+	for _, path := range []string{"Nokogiri::XML::Node", "Nokogiri::XML::Document"} {
+		cls := rb.ClassPath(mrb, path)
+		if !cls.IsNil() {
+			mrb.AliasMethod(cls, mrb.Intern("__to_html_slow"), mrb.Intern("to_html"))
+			cls.DefineMethod("to_html", fastToHTML, mrb.ArgsOpt(1))
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------

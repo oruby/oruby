@@ -53,6 +53,8 @@ func (r *rubyReader) Read(p []byte) (int, error) {
 type reader struct {
 	mrb     *rt.MrbState
 	source  byteSource
+	buf     []byte
+	pos     int
 	fromIO  bool
 	objects []rt.Value
 	partial map[uintptr]bool
@@ -71,13 +73,30 @@ func loadValue(mrb *rt.MrbState, source byteSource) (rt.Value, error) {
 	return loadValueWith(mrb, source, rt.Nil, false, false)
 }
 
+func loadBytesWith(mrb *rt.MrbState, data []byte, proc rt.Value, freeze bool) (rt.Value, error) {
+	if !mrb.GCDisabled() {
+		mrb.GCDisable()
+		defer mrb.GCEnable()
+	}
+	r := &reader{mrb: mrb, buf: data, proc: proc, freeze: freeze}
+	if len(data) < 2 {
+		r.read = int64(len(data))
+		return rt.Nil, r.short()
+	}
+	r.pos = 2
+	r.read = 2
+	if data[0] != 4 || data[1] > 8 {
+		return rt.Nil, rt.ETypeError("incompatible marshal file format (can't be read)\n\tformat version 4.8 required; %d.%d given", data[0], data[1])
+	}
+	return r.object()
+}
+
 func loadValueWith(mrb *rt.MrbState, source byteSource, proc rt.Value, freeze, fromIO bool) (rt.Value, error) {
 	if !mrb.GCDisabled() {
 		mrb.GCDisable()
 		defer mrb.GCEnable()
 	}
-	r := &reader{mrb: mrb, source: source, fromIO: fromIO, proc: proc, freeze: freeze,
-		partial: make(map[uintptr]bool)}
+	r := &reader{mrb: mrb, source: source, fromIO: fromIO, proc: proc, freeze: freeze}
 	header := r.scratch[:2]
 	if err := r.full(header); err != nil {
 		return rt.Nil, err
@@ -102,6 +121,19 @@ func (r *reader) full(data []byte) error {
 	if int64(len(data)) > int64(maxInputBytes)-r.read {
 		return rt.ERangeError("Marshal input exceeds size limit")
 	}
+	if r.buf != nil {
+		avail := len(r.buf) - r.pos
+		if avail < len(data) {
+			copy(data[:avail], r.buf[r.pos:])
+			r.pos = len(r.buf)
+			r.read += int64(avail)
+			return r.short()
+		}
+		copy(data, r.buf[r.pos:r.pos+len(data)])
+		r.pos += len(data)
+		r.read += int64(len(data))
+		return nil
+	}
 	n, err := io.ReadFull(r.source, data)
 	r.read += int64(n)
 	if err != nil {
@@ -114,6 +146,18 @@ func (r *reader) full(data []byte) error {
 }
 
 func (r *reader) byte1() (byte, error) {
+	if r.buf != nil {
+		if r.pos >= len(r.buf) {
+			return 0, r.short()
+		}
+		if 1 > int64(maxInputBytes)-r.read {
+			return 0, rt.ERangeError("Marshal input exceeds size limit")
+		}
+		b := r.buf[r.pos]
+		r.pos++
+		r.read++
+		return b, nil
+	}
 	err := r.full(r.scratch[:1])
 	return r.scratch[0], err
 }
@@ -292,6 +336,9 @@ func (r *reader) symreal(ivar bool) (rt.MrbSym, error) {
 func (r *reader) entry(v rt.Value) rt.Value {
 	r.objects = append(r.objects, v)
 	if rt.HasBasic(v) {
+		if r.partial == nil {
+			r.partial = make(map[uintptr]bool)
+		}
 		r.partial[v.Pointer()] = true
 	}
 	return v
@@ -306,6 +353,9 @@ func (r *reader) prepare() int {
 func (r *reader) entry0(v rt.Value, idx int) rt.Value {
 	r.objects[idx] = v
 	if rt.HasBasic(v) {
+		if r.partial == nil {
+			r.partial = make(map[uintptr]bool)
+		}
 		r.partial[v.Pointer()] = true
 	}
 	return v

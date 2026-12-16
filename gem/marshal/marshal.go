@@ -1,8 +1,6 @@
 package marshal
 
 import (
-	"bytes"
-
 	rt "github.com/oruby/oruby/rt"
 )
 
@@ -81,25 +79,24 @@ func marshalLoad(mrb *rt.MrbState, self rt.Value) rt.Value {
 		}
 		src = s
 	}
-	var source byteSource
-	fromIO := false
+	var value rt.Value
+	var err error
 	switch {
 	case src.Type() == rt.MrbTTString:
 		if rubyByteLen(src) > maxInputBytes {
 			return mrb.Raise(mrb.ERangeError(), "Marshal input exceeds size limit")
 		}
-		source = bytes.NewReader(rubyBytes(src))
+		value, err = loadBytesWith(mrb, rubyBytes(src), proc, freeze)
 	case mrb.RespondTo(src, mrb.Intern("getbyte")) && mrb.RespondTo(src, mrb.Intern("read")):
 		if mrb.RespondTo(src, mrb.Intern("binmode")) {
 			if _, err := rt.Funcall(mrb, src, "binmode"); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
-		source, fromIO = &rubyReader{mrb: mrb, object: src}, true
+		value, err = loadValueWith(mrb, &rubyReader{mrb: mrb, object: src}, proc, freeze, true)
 	default:
 		return mrb.Raise(mrb.ETypeError(), "instance of IO needed")
 	}
-	value, err := loadValueWith(mrb, source, proc, freeze, fromIO)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

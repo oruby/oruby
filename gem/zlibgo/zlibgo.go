@@ -45,8 +45,58 @@ func init() {
 		zs.DefineMethod("__reset", streamReset, mrb.ArgsNone())
 		zs.DefineMethod("__take_unused", streamTakeUnused, mrb.ArgsNone())
 		rb.LoadRuby(mrb, "zlibgo.rb", zlibRb)
+		mod.DefineClassMethod("inflate", inflateOneShot, mrb.ArgsReq(1))
+		if inf := rb.ClassPath(mrb, "ZlibGo::Inflate"); !inf.IsNil() {
+			inf.DefineClassMethod("inflate", inflateOneShot, mrb.ArgsReq(1))
+		}
 		return nil
 	})
+}
+
+var zlibOneShotBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+func inflateOneShot(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	data, err := rb.Bytes(mrb, mrb.GetArgsFirst())
+	if err != nil {
+		return rb.TypeError(mrb, err)
+	}
+	br := bytes.NewReader(data)
+	zr, err := openZlibReader(br)
+	if err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+			return zerr(mrb, "BufError", "buffer error")
+		}
+		if errors.Is(err, zlib.ErrDictionary) {
+			return zerr(mrb, "NeedDict", "need dictionary")
+		}
+		return zerr(mrb, "DataError", "incorrect header check")
+	}
+	buf := zlibOneShotBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, readErr := io.Copy(buf, zr)
+	releaseZlibReader(zr, br)
+	if readErr != nil {
+		if buf.Cap() <= 1<<20 {
+			zlibOneShotBufPool.Put(buf)
+		}
+		if errors.Is(readErr, io.ErrUnexpectedEOF) || errors.Is(readErr, io.EOF) {
+			return zerr(mrb, "BufError", "buffer error")
+		}
+		if errors.Is(readErr, zlib.ErrChecksum) {
+			return zerr(mrb, "DataError", "incorrect data check")
+		}
+		return zerr(mrb, "DataError", "invalid compressed data -- format violated")
+	}
+	out := buf.Bytes()
+	res := binary(mrb, out)
+	if buf.Cap() <= 1<<20 {
+		zlibOneShotBufPool.Put(buf)
+	}
+	return res
 }
 
 // -- checksums ------------------------------------------------------------------
