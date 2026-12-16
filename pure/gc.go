@@ -759,14 +759,9 @@ func (mrb *MrbState) FullGC() {
 
 	// Drop weakFstrings entries whose RString was not marked, before sweeping
 	// frees and reuses their handle IDs.
-	for k, wp := range mrb.weakFstrings {
-		s := wp.Value()
-		if s == nil || s.val == 0 {
-			delete(mrb.weakFstrings, k)
-			continue
-		}
-		id := uint32(s.val >> 8)
-		if int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
+	for k, v := range mrb.weakFstrings {
+		id := uint32(v >> 8)
+		if v == 0 || int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
 			delete(mrb.weakFstrings, k)
 		}
 	}

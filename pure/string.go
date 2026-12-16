@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
-	"weak"
 )
 
 const (
@@ -118,13 +117,11 @@ func (mrb *MrbState) fstring(s string) Value {
 		mrb.fstrings = make(map[string]Value)
 	}
 	// a String interned at run time with this content becomes the one
-	if wp, ok := mrb.weakFstrings[s]; ok {
-		if rs := wp.Value(); rs != nil {
-			delete(mrb.weakFstrings, s)
-			mrb.fstrings[s] = rs.Value()
-			mrb.pinNursery(rs.Value())
-			return rs.Value()
-		}
+	if v, ok := mrb.weakFstrings[s]; ok {
+		delete(mrb.weakFstrings, s)
+		mrb.fstrings[s] = v
+		mrb.pinNursery(v)
+		return v
 	}
 	v := mrb.StrNew(s)
 	v.basic().frozen = true
@@ -142,10 +139,8 @@ func (mrb *MrbState) internString(self Value) Value {
 	if v, ok := mrb.fstrings[key]; ok {
 		return v
 	}
-	if wp, ok := mrb.weakFstrings[key]; ok {
-		if rs := wp.Value(); rs != nil {
-			return rs.Value()
-		}
+	if v, ok := mrb.weakFstrings[key]; ok {
+		return v
 	}
 	v := self
 	if !self.basic().frozen {
@@ -153,17 +148,9 @@ func (mrb *MrbState) internString(self Value) Value {
 		v.basic().frozen = true
 	}
 	if mrb.weakFstrings == nil {
-		mrb.weakFstrings = make(map[string]weak.Pointer[RString])
+		mrb.weakFstrings = make(map[string]Value)
 	}
-	if len(mrb.weakFstrings) >= mrb.weakFstringsPrune {
-		for k, wp := range mrb.weakFstrings {
-			if wp.Value() == nil {
-				delete(mrb.weakFstrings, k)
-			}
-		}
-		mrb.weakFstringsPrune = 2*len(mrb.weakFstrings) + 64
-	}
-	mrb.weakFstrings[key] = weak.Make(v.str())
+	mrb.weakFstrings[key] = v
 	if mrb.nurseryStart != 0 {
 		mrb.nurseryWeakFstrings = append(mrb.nurseryWeakFstrings, key)
 	}

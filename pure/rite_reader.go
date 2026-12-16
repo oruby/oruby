@@ -363,8 +363,11 @@ func (r *reader) debugRecord(ir *Irep, filenames []string) error {
 	ir.Debug = d
 	recordSize := int(r.u32())
 	flen := int(r.u16())
+	if flen > 0 {
+		d.Files = make([]DebugFile, flen)
+	}
 	for i := 0; i < flen; i++ {
-		f := &DebugFile{}
+		f := &d.Files[i]
 		f.StartPos = r.u32()
 		fi := int(r.u16())
 		cnt := int(r.u32())
@@ -394,14 +397,13 @@ func (r *reader) debugRecord(ir *Irep, filenames []string) error {
 				f.FlatMap[j] = DebugLine{StartPos: r.u32(), Line: r.u16()}
 			}
 		case DebugLinePackedMap:
-			f.PackedMap = r.bytes(cnt)
+			f.PackedMap = r.bytesSlice(cnt)
 		default:
 			return ErrReadFault
 		}
 		if r.err != nil {
 			return r.err
 		}
-		d.Files = append(d.Files, f)
 	}
 	if r.pos-start != recordSize {
 		return ErrReadFault

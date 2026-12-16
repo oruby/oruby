@@ -359,7 +359,8 @@ func relocateIrep(ir *Irep, from, to string) {
 		ir.lazyDebug.relocateFrom = from
 		ir.lazyDebug.relocateTo = to
 	} else if ir.Debug != nil {
-		for _, f := range ir.Debug.Files {
+		for i := range ir.Debug.Files {
+			f := &ir.Debug.Files[i]
 			if f.Filename == from {
 				f.Filename = to
 			}

@@ -183,7 +183,8 @@ func lvDefined(ir *Irep) bool {
 }
 
 func collectFilenames(ir *Irep, files *[]string) {
-	for _, f := range ir.Debug.Files {
+	for i := range ir.Debug.Files {
+		f := &ir.Debug.Files[i]
 		found := false
 		for _, x := range *files {
 			if x == f.Filename {
@@ -225,7 +226,8 @@ func (w *writer) debugRecord(ir *Irep, files []string) {
 	start := len(w.buf)
 	w.u32(0)
 	w.u16(uint16(len(ir.Debug.Files)))
-	for _, f := range ir.Debug.Files {
+	for i := range ir.Debug.Files {
+		f := &ir.Debug.Files[i]
 		w.u32(f.StartPos)
 		idx := 0
 		for i, x := range files {

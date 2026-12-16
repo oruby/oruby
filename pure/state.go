@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-	"weak"
 )
 
 // MrbState is an interpreter (struct mrb_state). It is not goroutine-safe.
@@ -148,8 +147,8 @@ type MrbState struct {
 	// definedStrs caches the fstrings defined? answers with (definedStr)
 	definedStrs [numDefinedKinds]Value
 	// weakFstrings interns other plain Strings (String#-@), held weakly
-	weakFstrings      map[string]weak.Pointer[RString]
-	weakFstringsPrune int
+	// (purged on sweep in FullGC / MinorGC).
+	weakFstrings map[string]Value
 
 	// compiledEvals are the string evals a compiled bundle carries, by
 	// AotEvalKey (AotSetCompiledEvals)

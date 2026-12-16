@@ -103,7 +103,7 @@ type DebugFile struct {
 // DebugInfo is mrb_irep_debug_info.
 type DebugInfo struct {
 	PCCount uint32
-	Files   []*DebugFile
+	Files   []DebugFile
 }
 
 type lazyDebugSection struct {
@@ -162,7 +162,8 @@ func relocateDebugFiles(ir *Irep, from, to string) {
 		return
 	}
 	if ir.Debug != nil {
-		for _, f := range ir.Debug.Files {
+		for i := range ir.Debug.Files {
+			f := &ir.Debug.Files[i]
 			if f.Filename == from {
 				f.Filename = to
 			}
@@ -247,18 +248,18 @@ func (ir *Irep) debugFile(pc int) *DebugFile {
 	}
 	files := ir.Debug.Files
 	if len(files) == 1 {
-		return files[0]
+		return &files[0]
 	}
 	// files are ordered by start position; take the last one at or below pc
 	var f *DebugFile
-	for _, x := range files {
-		if x.StartPos > uint32(pc) {
+	for i := range files {
+		if files[i].StartPos > uint32(pc) {
 			break
 		}
-		f = x
+		f = &files[i]
 	}
 	if f == nil {
-		f = files[0]
+		f = &files[0]
 	}
 	return f
 }

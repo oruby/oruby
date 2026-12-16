@@ -737,16 +737,12 @@ func (mrb *MrbState) MinorGC() {
 	// Drop unmarked nursery weakFstrings entries.
 	keepWeak := mrb.nurseryWeakFstrings[:0]
 	for _, k := range mrb.nurseryWeakFstrings {
-		wp, ok := mrb.weakFstrings[k]
-		if !ok {
-			continue
-		}
-		s := wp.Value()
-		if s == nil || s.val == 0 {
+		v, ok := mrb.weakFstrings[k]
+		if !ok || v == 0 {
 			delete(mrb.weakFstrings, k)
 			continue
 		}
-		id := uint32(s.val >> 8)
+		id := uint32(v >> 8)
 		if id >= start {
 			rel := id - start
 			if id >= n || mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
