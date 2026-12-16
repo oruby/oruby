@@ -229,6 +229,50 @@ func TestRactorIsolationAndShareable(t *testing.T) {
 	}
 }
 
+func TestRactorMakeShareableObjectsAndRegexp(t *testing.T) {
+	mrb, v := evalRactor(t, `
+		rx = /foo/
+		Ractor.make_shareable(rx)
+
+		parser_cls = Class.new do
+			def initialize
+				@pat = +"abc"
+				@re = /def/
+			end
+		end
+		obj = parser_cls.new
+		Ractor.make_shareable(obj)
+
+		checker = Class.new.new
+		h = { "NameError" => checker }
+		h.default = Object.new
+		Ractor.make_shareable(h)
+
+		pr = proc { 1 }
+		Ractor.make_shareable(pr)
+
+		[
+			Ractor.shareable?(rx),
+			rx.frozen?,
+			Ractor.shareable?(obj),
+			obj.frozen?,
+			obj.instance_variable_get(:@pat).frozen?,
+			obj.instance_variable_get(:@re).frozen?,
+			Ractor.shareable?(h),
+			h.frozen?,
+			h.default.frozen?,
+			checker.frozen?,
+			Ractor.shareable?(pr),
+			pr.frozen?,
+		]
+	`)
+	for i := 0; i < 12; i++ {
+		if !mrb.AryEntry(v, i).Bool() {
+			t.Fatalf("shareable check[%d] failed", i)
+		}
+	}
+}
+
 func TestRactorRemoteError(t *testing.T) {
 	mrb, v := evalRactor(t, `
 		r = Ractor.new { raise "boom" }

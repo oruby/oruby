@@ -13,12 +13,20 @@ parser.add_argument("--host")
 parser.add_argument("--samples", type=int, default=2000)
 parser.add_argument("--warmup", type=int, default=200)
 parser.add_argument("--mask-csrf", action="store_true")
+parser.add_argument("--cookie")
+parser.add_argument("--accept")
 args = parser.parse_args()
 if args.samples < 1 or args.warmup < 1:
     parser.error("samples and warmup must be positive")
 
 ports = args.ports
-headers = {"Host": args.host} if args.host else {}
+headers = {}
+if args.host:
+    headers["Host"] = args.host
+if args.cookie:
+    headers["Cookie"] = args.cookie
+if args.accept:
+    headers["Accept"] = args.accept
 csrf = re.compile(rb'(<meta name="csrf-token" content="|name="authenticity_token" value=")[^"]+')
 counts, timings = {}, {}
 for port in ports:

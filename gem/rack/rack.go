@@ -803,7 +803,8 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return s.serveFrom(mrb, self, p)
 		}
 	}
-	err := s.listen(workers)
+	blocking := workers || !directSingleWorkerDispatch
+	err := s.listen(blocking)
 	if workers {
 		if err == nil {
 			workersBy[addr] = s
@@ -863,11 +864,11 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			}
 			return self
 		case signaled:
-			if !workers {
+			if !blocking {
 				s.mrb.Lock()
 			}
 			err := mrb.CheckSignals()
-			if !workers {
+			if !blocking {
 				s.mrb.Unlock()
 			}
 			if err != nil {

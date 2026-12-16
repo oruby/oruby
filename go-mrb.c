@@ -4472,6 +4472,63 @@ static mrb_value oruby_buffer_string_write_m(mrb_state *mrb, mrb_value self) {
   return result;
 }
 
+extern void mrb_gc_each_live_object(mrb_state *mrb, mrb_each_object_callback *callback, void *data);
+
+struct oruby_subclass_args {
+  struct RClass *c;
+  struct RClass *stack[64];
+  struct RClass **buf;
+  size_t len;
+  size_t cap;
+};
+
+static int oruby_add_subclasses(mrb_state *mrb, struct RBasic *obj, void *data) {
+  (void)mrb;
+  struct oruby_subclass_args *arg = (struct oruby_subclass_args *)data;
+  if (obj->tt == MRB_TT_CLASS) {
+    struct RClass *c = (struct RClass *)obj;
+    if (mrb_class_real(c->super) == arg->c) {
+      if (arg->len == arg->cap) {
+        size_t new_cap = arg->cap * 2;
+        struct RClass **nb;
+        if (arg->buf == arg->stack) {
+          nb = (struct RClass **)malloc(new_cap * sizeof(struct RClass *));
+          if (!nb) return MRB_EACH_OBJ_BREAK;
+          memcpy(nb, arg->stack, arg->len * sizeof(struct RClass *));
+        } else {
+          nb = (struct RClass **)realloc(arg->buf, new_cap * sizeof(struct RClass *));
+          if (!nb) return MRB_EACH_OBJ_BREAK;
+        }
+        arg->buf = nb;
+        arg->cap = new_cap;
+      }
+      arg->buf[arg->len++] = c;
+    }
+  }
+  return MRB_EACH_OBJ_OK;
+}
+
+static mrb_value class_subclasses_fast_m(mrb_state *mrb, mrb_value self) {
+  struct RClass *c = mrb_class_ptr(self);
+  if (!(c->flags & MRB_FL_CLASS_IS_INHERITED)) {
+    return mrb_ary_new(mrb);
+  }
+  struct oruby_subclass_args arg;
+  arg.c = c;
+  arg.buf = arg.stack;
+  arg.len = 0;
+  arg.cap = sizeof(arg.stack) / sizeof(arg.stack[0]);
+  mrb_gc_each_live_object(mrb, oruby_add_subclasses, &arg);
+  mrb_value ary = mrb_ary_new_capa(mrb, (mrb_int)arg.len);
+  for (size_t i = 0; i < arg.len; i++) {
+    mrb_ary_push(mrb, ary, mrb_obj_value(arg.buf[i]));
+  }
+  if (arg.buf != arg.stack) {
+    free(arg.buf);
+  }
+  return ary;
+}
+
 void _mrb_init_oruby_core(mrb_state *mrb) {
   mrb_define_private_method_id(mrb, mrb->string_class, MRB_SYM(__oruby_string_temp_lock), oruby_string_temp_lock_m, MRB_ARGS_REQ(1));
   mrb_define_private_method_id(mrb, mrb->string_class, MRB_SYM(__oruby_buffer_string_write), oruby_buffer_string_write_m, MRB_ARGS_REQ(2));
@@ -4569,6 +4626,7 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   _orb_srcrange_init(mrb);
   _orb_prism_serialize_init(mrb);
   _orb_trace_init(mrb);
+  mrb_define_method_id(mrb, mrb->class_class, MRB_SYM(subclasses), class_subclasses_fast_m, MRB_ARGS_NONE());
   mrb_define_class_method(mrb, mrb->symbol_class, "all_symbols", sym_all_symbols_m, MRB_ARGS_NONE());
   if (mrb_class_defined(mrb, "Complex")) {
     mrb_define_class_method(mrb, mrb_class_get(mrb, "Complex"), "__oruby_new__", complex_oruby_new_m, MRB_ARGS_REQ(2));
