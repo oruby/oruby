@@ -27,3 +27,27 @@ c.concat("_ok")
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }
+
+func TestStringCopyOnWriteUnfrozenAndCapacity(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	bin := compile(t, `
+orig = +"hello"
+copy = String.new(orig)
+orig << "_orig"
+copy2 = String.new(copy)
+copy2.setbyte(0, 72)
+
+buf = String.new(capacity: 4096)
+[orig, copy, copy2, buf.empty?, buf.encoding.name]
+`, false)
+	v, err := mrb.LoadIrepBytes(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `["hello_orig", "hello", "Hello", true, "ASCII-8BIT"]`
+	if got := mrb.inspectString(v); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}

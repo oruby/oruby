@@ -287,6 +287,9 @@ func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 	}
 	rawStr := raw.str()
 	rawStr.ensureUnshared()
+	if len(rawStr.b) == 0 && cap(rawStr.b) < 4096 {
+		rawStr.b = make([]byte, 0, 4096)
+	}
 	return rawStr, true
 }
 
@@ -622,8 +625,8 @@ func (mrb *MrbState) AotErbRawBuf(self Value) (*RString, Value) {
 	if !ok {
 		return nil, nilValue
 	}
-	if len(raw.b) == 0 && cap(raw.b) < 2048 {
-		raw.b = make([]byte, 0, 2048)
+	if len(raw.b) == 0 && cap(raw.b) < 4096 {
+		raw.b = make([]byte, 0, 4096)
 	}
 	return raw, outBuf
 }

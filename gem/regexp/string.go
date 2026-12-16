@@ -66,7 +66,7 @@ func getRegexp(mrb *rt.MrbState, value rt.Value) *Regexp {
 			return reg
 		}
 	case rt.MrbTTString:
-		s := rstr(value)
+		s := rstrRO(value)
 		key := literalKey{source: s}
 		if !isASCII(s) {
 			key.encoding = regexpSubjectEncoding(mrb, value)
@@ -74,6 +74,8 @@ func getRegexp(mrb *rt.MrbState, value rt.Value) *Regexp {
 		if r, ok := literalCache.Load(key); ok {
 			return r.(*Regexp)
 		}
+		s = rstr(value)
+		key.source = s
 		normalized := newRegexpText(s, key.encoding).text
 		pattern := QuoteMeta(normalized)
 		source := pattern
@@ -818,7 +820,7 @@ func doSubst(mrb *rt.MrbState, self rt.Value, all bool, name string) (rt.MrbValu
 		ret, _ := rt.FuncallWithBlock(mrb, self, old, pattern, replace, block)
 		return ret, false
 	}
-	if rt.StrBinary(self) && mrb.RespondTo(self, mrb.Intern("valid_encoding?")) || !rt.StrBinary(self) && !utf8.ValidString(rstr(self)) {
+	if rt.StrBinary(self) && mrb.RespondTo(self, mrb.Intern("valid_encoding?")) || !rt.StrBinary(self) && !utf8.ValidString(rstrRO(self)) {
 		if valid := mrb.Call(self, "valid_encoding?"); !valid.IsNil() && !valid.Bool() {
 			enc := mrb.Call(self, "encoding")
 			encName := "UTF-8"

@@ -1213,7 +1213,11 @@ func ioWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return RaiseIOError(mrb, "not opened for writing")
 	}
 	total := 0
-	parts := make([][]byte, 0, args.Len())
+	var singlePart [1][]byte
+	parts := singlePart[:0]
+	if args.Len() > 1 {
+		parts = make([][]byte, 0, args.Len())
+	}
 	for i := 0; i < args.Len(); i++ {
 		s, err := valueToS(mrb, args.Item(i))
 		if err != nil {

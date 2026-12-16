@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/oruby/oruby/gem/regexp/internal/jis"
 	"github.com/oruby/oruby/rt"
@@ -617,9 +618,25 @@ func QuoteMeta(s string) string {
 	return string(b)
 }
 
+// rstrRO returns a zero-copy view of a Ruby String's bytes. Callers must not
+// retain the returned string past the current Ruby-to-Go call.
+func rstrRO(v rt.MrbValue) string {
+	ptr, n := rt.RStringMem(v.Value())
+	if n == 0 || ptr == nil {
+		return ""
+	}
+	return unsafe.String(ptr, n)
+}
+
 // rstr returns the bytes of a Ruby String; unlike the C-string accessors it
-// accepts strings containing NUL bytes.
-func rstr(v rt.MrbValue) string { return v.Value().String() }
+// accepts strings containing NUL bytes. Frozen strings are returned zero-copy.
+func rstr(v rt.MrbValue) string {
+	val := v.Value()
+	if val.Type() == rt.MrbTTString && rt.IsFrozen(val) {
+		return rstrRO(v)
+	}
+	return val.String()
+}
 
 // SourceOptions returns the Ruby source and options of the Go value behind a
 // Ruby Regexp (mrb.Data(regexpValue)); ok is false for other values.

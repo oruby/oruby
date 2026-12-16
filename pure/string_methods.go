@@ -21,6 +21,7 @@ func (mrb *MrbState) initString() {
 	// string is binary, with one it has str's encoding, unless encoding:
 	mrb.DefineMethodV(sc, "initialize", func(mrb *MrbState, self Value) Value {
 		var enc Value = nilValue
+		reqCap := 0
 		if kw := mrb.KeywordArgsValue(); kw.Type() == MrbTTHash {
 			encSym, capSym := SymbolValue(mrb.Intern("encoding")), SymbolValue(mrb.Intern("capacity"))
 			var unknown Value = nilValue
@@ -36,34 +37,54 @@ func (mrb *MrbState) initString() {
 			}
 			enc, _ = kw.hash().get(mrb, encSym)
 			if c, _ := kw.hash().get(mrb, capSym); !c.IsNil() {
-				if _, err := mrb.convertType(c, MrbTTInteger, "Integer", "to_int"); err != nil {
+				ci, err := mrb.convertType(c, MrbTTInteger, "Integer", "to_int")
+				if err != nil {
 					return mrb.RaiseError(err)
+				}
+				if n := int(ci.Int()); n > 0 {
+					reqCap = n
 				}
 			}
 		}
 		a := mrb.positionalArgs()
 		if len(a) == 0 {
-			if mrb.KeywordArgsValue().Type() == MrbTTHash || len(self.str().b) == 0 {
-				rs := self.str()
+			rs := self.str()
+			if reqCap > 0 {
+				rs.b = make([]byte, 0, reqCap)
+				rs.flags &^= strFlagShared
+			}
+			if mrb.KeywordArgsValue().Type() == MrbTTHash || len(rs.b) == 0 {
 				rs.flags = rs.flags&^strEncodingMask | strFlagBinary
 			}
 		}
 		if len(a) > 0 {
 			arg := a[0]
-			if arg.Type() == MrbTTString && arg.basic().frozen {
-				src := arg.str().b
-				rs := self.str()
-				rs.b = src[:len(src):len(src)]
-				rs.flags |= strFlagShared
-			} else {
-				rs := self.str()
-				rs.b = cloneBytes(arg.Bytes())
-				rs.flags &^= strFlagShared
-			}
-			// the copy has the argument's encoding (rb_str_replace)
+			rs := self.str()
 			if arg.Type() == MrbTTString {
-				rs := self.str()
-				rs.flags = rs.flags&^strEncodingMask | arg.str().flags&strEncodingMask
+				src := arg.str()
+				if reqCap > len(src.b) {
+					rs.b = make([]byte, len(src.b), reqCap)
+					copy(rs.b, src.b)
+					rs.flags &^= strFlagShared
+				} else {
+					// Symmetric CoW: share the backing buffer until either side mutates.
+					rs.b = src.b[:len(src.b):len(src.b)]
+					rs.flags |= strFlagShared
+					if !arg.basic().frozen {
+						src.flags |= strFlagShared
+					}
+				}
+				// the copy has the argument's encoding (rb_str_replace)
+				rs.flags = rs.flags&^strEncodingMask | src.flags&strEncodingMask
+			} else {
+				b := arg.Bytes()
+				if reqCap > len(b) {
+					rs.b = make([]byte, len(b), reqCap)
+					copy(rs.b, b)
+				} else {
+					rs.b = cloneBytes(b)
+				}
+				rs.flags &^= strFlagShared
 			}
 		}
 		if !enc.IsNil() {

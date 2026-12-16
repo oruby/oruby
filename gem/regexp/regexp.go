@@ -371,8 +371,10 @@ func regexInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			opts = o
 		}
 		var lit byte
-		if l := args.ItemDef(2, mrb.NilValue()).Value(); l.Type() == rt.MrbTTString && len(rstr(l)) > 0 {
-			lit = rstr(l)[0] | 0x20
+		if l := args.ItemDef(2, mrb.NilValue()).Value(); l.Type() == rt.MrbTTString {
+			if ls := rstrRO(l); len(ls) > 0 {
+				lit = ls[0] | 0x20
+			}
 		}
 		srcEnc := strEnc(mrb, sv)
 		if _, msg := unicodeEscapesIn(src, japaneseRegexpEncoding(mrb, srcEnc)); msg != "" {
@@ -452,7 +454,7 @@ func matchDataGetIndex(mrb *rt.MrbState, m *MatchData, idx rt.Value) rt.Value {
 	case rt.MrbTTSymbol:
 		s = mrb.SymString(idx.Symbol())
 	case rt.MrbTTString:
-		s = rstr(idx)
+		s = rstrRO(idx)
 	case rt.MrbTTRange:
 		return mrb.Call(mdToA(mrb, m, 0), "[]", idx)
 	case rt.MrbTTFixnum:
