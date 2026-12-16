@@ -37,6 +37,8 @@ func (mrb *MrbState) pickInvoker(kind int, cc uint16, withBlock bool, m Method) 
 	argc := int(cc)
 	if withBlock {
 		switch {
+		case m.aot != nil && !m.aot.needCtx:
+			return invokeAotBlock, false
 		case m.Proc != nil && m.Proc.irep != nil:
 			return invokeIrepBlock, mrb.enterSkippable(m.Proc, argc)
 		case m.Func != nil:
@@ -54,6 +56,17 @@ func (mrb *MrbState) pickInvoker(kind int, cc uint16, withBlock bool, m Method) 
 		return invokeAttrReader, false
 	case m.special == methodAttrWriter && argc == 1:
 		return invokeAttrWriter, false
+	case m.aot != nil && !m.aot.needCtx:
+		switch {
+		case argc == 0 && m.aot.fn0 != nil:
+			return invokeAot0, false
+		case argc == 1 && m.aot.fn1 != nil:
+			return invokeAot1, false
+		case argc == 2 && m.aot.fn2 != nil:
+			return invokeAot2, false
+		default:
+			return invokeAot, false
+		}
 	case m.Proc != nil && m.Proc.irep != nil:
 		return invokeIrep, mrb.enterSkippable(m.Proc, argc)
 	case m.Func != nil:
@@ -297,6 +310,153 @@ func invokeIrepBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	return stJump
 }
 
+// invokeAot0 calls a cached compiled method with 0 arguments framelessly.
+func invokeAot0(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	am := cc.m.aot
+	st.depth++
+	res, err := am.fn0(mrb, recv, nilValue, am.cx)
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c := mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeAot1 calls a cached compiled method with 1 argument framelessly.
+func invokeAot1(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	c := mrb.c
+	am := cc.m.aot
+	st.depth++
+	res, err := am.fn1(mrb, recv, nilValue, am.cx, c.stack[c.cis[c.ci].base+a+1])
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeAot2 calls a cached compiled method with 2 arguments framelessly.
+func invokeAot2(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	c := mrb.c
+	base := c.cis[c.ci].base + a
+	am := cc.m.aot
+	st.depth++
+	res, err := am.fn2(mrb, recv, nilValue, am.cx, c.stack[base+1], c.stack[base+2])
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeAot calls a cached compiled method (with optional/rest/kw-default args) framelessly.
+func invokeAot(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	c := mrb.c
+	argc := int(cc.argc)
+	var args []Value
+	if argc > 0 {
+		base := c.cis[c.ci].base + a
+		args = c.stack[base+1 : base+1+argc]
+	}
+	am := cc.m.aot
+	mrb.setEnterKw(args, false)
+	st.depth++
+	res, err := am.fn(mrb, recv, args, nilValue, am.cx, nil)
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeAotBlock calls a cached compiled method with a block operand framelessly.
+func invokeAotBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	argc := int(cc.argc)
+	base := c.cis[c.ci].base + a
+	bv := c.stack[base+argc+1]
+	if !bv.IsNil() && bv.Type() != MrbTTProc {
+		kind := sendNormal
+		if cc.m.Vis != VisPublic {
+			kind = sendSelf
+		}
+		return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), true, nil, cc)
+	}
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	var args []Value
+	if argc > 0 {
+		args = c.stack[base+1 : base+1+argc]
+	}
+	am := cc.m.aot
+	mrb.setEnterKw(args, false)
+	st.depth++
+	res, err := am.fn(mrb, recv, args, bv, am.cx, nil)
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
 // invokeGoBlock calls a cached Go method with a block operand.
 func invokeGoBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	c := mrb.c
@@ -368,6 +528,8 @@ func invokeNew(mrb *MrbState, cc0 *callCache, a int, recv Value) int {
 		}
 		cc.initKind, cc.initSkip = 0, false
 		switch {
+		case m.aot != nil && !m.aot.needCtx:
+			cc.initKind = 3
 		case m.Proc != nil && m.Proc.irep != nil:
 			cc.initKind, cc.initSkip = 1, mrb.enterSkippable(m.Proc, argc)
 		case m.Func != nil && aspecFits(m.Aspec, argc):
@@ -416,6 +578,43 @@ func invokeNew(mrb *MrbState, cc0 *callCache, a int, recv Value) int {
 		}
 		mrb.cipop()
 		mrb.c.stack[base] = obj
+		return stNext
+	case 3:
+		st := mrb.aot
+		if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+			if err := mrb.aotEnterSlow(st); err != nil {
+				mrb.exc = mrb.errExc(err)
+				return stRaise
+			}
+		}
+		obj := mrb.allocObject(klass)
+		base := c.cis[c.ci].base + a
+		am := cc.initM.aot
+		st.depth++
+		var err error
+		switch {
+		case argc == 0 && am.fn0 != nil:
+			_, err = am.fn0(mrb, obj, nilValue, am.cx)
+		case argc == 1 && am.fn1 != nil:
+			_, err = am.fn1(mrb, obj, nilValue, am.cx, c.stack[base+1])
+		case argc == 2 && am.fn2 != nil:
+			_, err = am.fn2(mrb, obj, nilValue, am.cx, c.stack[base+1], c.stack[base+2])
+		default:
+			var args []Value
+			if argc > 0 {
+				args = c.stack[base+1 : base+1+argc]
+			}
+			mrb.setEnterKw(args, false)
+			_, err = am.fn(mrb, obj, args, nilValue, am.cx, nil)
+		}
+		st.depth--
+		if err != nil {
+			if mrb.exc == nil {
+				mrb.exc = mrb.errExc(err)
+			}
+			return stRaise
+		}
+		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = obj
 		return stNext
 	}
 	return invokeGo(mrb, cc0, a, recv)

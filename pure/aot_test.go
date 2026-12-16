@@ -488,3 +488,175 @@ func main() {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 }
+
+func TestPureAOTFramelessAndIntrinsics(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles and runs a pure AOT binary")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrbc, err := filepath.Abs(filepath.Join(mrubyDir, "build/host/bin/mrbc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mrbc); err != nil {
+		t.Skip("mrbc not built (run make)")
+	}
+	dir := t.TempDir()
+	orc := filepath.Join(dir, "oruby-compiler")
+	build := exec.Command("go", "build", "-o", orc, "./cmd/oruby-compiler")
+	build.Dir = root
+	build.Env = append(os.Environ(), "CGO_ENABLED=1")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Skipf("cannot build oruby-compiler: %v\n%s", err, out)
+	}
+	mainRB := filepath.Join(dir, "app.rb")
+	src := `
+class AotTarget
+  def initialize(x, y = 10)
+    @v = x + y
+  end
+  def val; @v; end
+  def m0; 11; end
+  def m1(x); x + 1; end
+  def m2(x, y); x + y; end
+  def mopt(x, y = 5); x * 10 + y; end
+  def mblk(x); yield(x) + 1; end
+  def mboom; raise "aot_boom"; end
+  def call_opt; [mopt(2), mopt(2, 3), m0, m1(4), m2(3, 4)]; end
+end
+
+def check_intrinsics
+  s = +"hello"
+  raise "to_s" unless s.to_s.equal?(s)
+  raise "is_a" unless s.is_a?(String) && !s.is_a?(Integer)
+  raise "kind_of" unless s.kind_of?(Object) && !s.kind_of?(Array)
+  raise "case_eq" unless (String === s) && !(Integer === s)
+  h = { a: 1, "b" => 2 }
+  raise "fetch1" unless h.fetch(:a) == 1 && h.fetch("b") == 2
+  raise "fetch2" unless h.fetch(:missing, 99) == 99
+  raised_key = begin; h.fetch(:missing); false; rescue KeyError; true; end
+  raise "fetch_err" unless raised_key
+  raise "delete" unless h.delete(:a) == 1 && h.delete(:a).nil? && !h.key?(:a)
+  s.setbyte(0, 72)
+  s.setbyte(-1, 79)
+  raise "setbyte" unless s == "HellO"
+  raised_idx = begin; s.setbyte(99, 65); false; rescue IndexError; true; end
+  raise "setbyte_err" unless raised_idx
+  sym = :foo_bar
+  raise "sym_name" unless sym.name == "foo_bar" && sym.name.frozen?
+  raise "sym_to_sym" unless sym.to_sym.equal?(sym)
+  :intrinsics_ok
+end
+
+def check_monkey_patch
+  c = Class.new(String) { def to_s; "sub"; end; def is_a?(k); k == Integer; end }
+  sub = c.new("x")
+  raise "sub_to_s" unless sub.to_s == "sub"
+  raise "sub_is_a" unless sub.is_a?(Integer) && !sub.is_a?(String)
+  :monkey_ok
+end
+
+p AotTarget.new(3).val
+p AotTarget.new(3, 4).val
+p AotTarget.new(1).call_opt
+p check_intrinsics
+p check_monkey_patch
+`
+	if err := os.WriteFile(mainRB, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(dir, "app")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gen := exec.Command(orc, "-runtime", "pure", "-mrbc", mrbc, "-bundle=false", "-progress", "off", "-pkg", "app",
+		"-o", filepath.Join(appDir, "gen.go"), mainRB)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("oruby-compiler: %v\n%s", err, out)
+	}
+	mainDir := filepath.Join(dir, "main")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vmRB := filepath.Join(dir, "vm.rb")
+	vmSrc := `
+t = AotTarget.new(7)
+r0 = t.m0
+r1 = t.m1(9)
+r2 = t.m2(4, 5)
+ropt = t.mopt(3)
+rblk = t.mblk(8) { |x| x * 2 }
+rboom = begin
+  t.mboom
+  :no
+rescue RuntimeError => e
+  e.message
+end
+p [t.val, r0, r1, r2, ropt, rblk, rboom]
+`
+	if err := os.WriteFile(vmRB, []byte(vmSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vmMRB := filepath.Join(mainDir, "vm.mrb")
+	if out, err := exec.Command(mrbc, "-o", vmMRB, vmRB).CombinedOutput(); err != nil {
+		t.Fatalf("mrbc: %v\n%s", err, out)
+	}
+	mainGo := `package main
+
+import (
+	_ "embed"
+	"fmt"
+	"os"
+
+	"aotframeless/app"
+	"github.com/oruby/oruby/pure"
+)
+
+//go:embed vm.mrb
+var vmBytecode []byte
+
+func main() {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := app.Run(mrb); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// Exercise VM -> AOT frameless invokers from interpreted bytecode.
+	loaded, err := pure.ReadIrep(mrb, vmBytecode)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if _, err := mrb.RunIrep(loaded.Irep); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(mainDir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goMod := fmt.Sprintf("module aotframeless\n\ngo 1.24.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => %s\n", root)
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "testbin")
+	b := exec.Command("go", "build", "-tags", "oruby_pure", "-trimpath", "-o", bin, "./main")
+	b.Dir = dir
+	b.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := b.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	want := "13\n7\n[25, 23, 11, 5, 7]\n:intrinsics_ok\n:monkey_ok\n[17, 11, 10, 9, 35, 17, \"aot_boom\"]\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}

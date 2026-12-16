@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -179,7 +180,15 @@ const (
 	AotCoreProcCall
 	AotCoreStrAdd
 	AotCoreStrEq
+	AotCoreStrToS
+	AotCoreStrSetbyte
 	AotCoreObjIsA
+	AotCoreObjKindOf
+	AotCoreModCaseEq
+	AotCoreHashFetch
+	AotCoreHashDelete
+	AotCoreSymName
+	AotCoreSymToSym
 	aotCoreCount
 )
 
@@ -259,12 +268,16 @@ func (mrb *MrbState) aotInitCore() {
 		{AotCoreStrStrip, sc, "strip"}, {AotCoreStrDowncase, sc, "downcase"}, {AotCoreStrUpcase, sc, "upcase"},
 		{AotCoreStrGsub, sc, "gsub"}, {AotCoreStrSplit, sc, "split"}, {AotCoreStrPlus, sc, "+@"},
 		{AotCoreStrAdd, sc, "+"}, {AotCoreStrEq, sc, "=="},
+		{AotCoreStrToS, sc, "to_s"}, {AotCoreStrSetbyte, sc, "setbyte"},
 		{AotCoreTrueNot, mrb.trueClass, "!"}, {AotCoreFalseNot, mrb.falseClass, "!"}, {AotCoreNilNot, mrb.nilClass, "!"},
 		{AotCoreObjNilP, mrb.objectClass, "nil?"}, {AotCoreNilNilP, mrb.nilClass, "nil?"},
 		{AotCoreTrueNilP, mrb.trueClass, "nil?"}, {AotCoreFalseNilP, mrb.falseClass, "nil?"},
-		{AotCoreObjIsA, mrb.objectClass, "is_a?"},
+		{AotCoreObjIsA, mrb.objectClass, "is_a?"}, {AotCoreObjKindOf, mrb.objectClass, "kind_of?"},
+		{AotCoreModCaseEq, mrb.moduleClass, "==="},
 		{AotCoreHashSize, hc, "size"}, {AotCoreHashLength, hc, "length"}, {AotCoreHashEmpty, hc, "empty?"},
 		{AotCoreHashKeyP, hc, "key?"}, {AotCoreHashHasKeyP, hc, "has_key?"}, {AotCoreHashInit, hc, "initialize"},
+		{AotCoreHashFetch, hc, "fetch"}, {AotCoreHashDelete, hc, "delete"},
+		{AotCoreSymName, mrb.symbolClass, "name"}, {AotCoreSymToSym, mrb.symbolClass, "to_sym"},
 		{AotCoreProcCall, mrb.procClass, "call"},
 	} {
 		reg(x.id, x.cls, x.name)
@@ -1741,4 +1754,163 @@ func (mrb *MrbState) AotBase64StrictDecode(recv, arg Value) (Value, bool) {
 		return nilValue, false
 	}
 	return mrb.strValue(dst[:n]), true
+}
+
+func (mrb *MrbState) aotCoreSiteOK(id AotCoreID, cls *RClass, ic *AotIC) bool {
+	st := mrb.aot
+	if st == nil || uint(id) >= uint(aotCoreCount) {
+		return false
+	}
+	s := &st.core[id]
+	if s.cls == nil {
+		return false
+	}
+	if cls == s.seen && cls.serial == s.serial {
+		return true
+	}
+	if ic != nil {
+		e := mrb.aotLookup(ic, cls, s.mid)
+		return e.m.Defined() && e.owner == s.owner && methodIdentity(e.m) == s.fn
+	}
+	return mrb.inForce(s, cls)
+}
+
+// AotStrToS returns recv when recv is an exact String and String#to_s is builtin.
+func (mrb *MrbState) AotStrToS(recv Value) (Value, bool) {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || !mrb.AotCoreClassOK(AotCoreStrToS) {
+		return 0, false
+	}
+	return recv, true
+}
+
+// AotIsASite evaluates Object#is_a? / kind_of? inline with a per-site cache.
+func (mrb *MrbState) AotIsASite(recv, mod Value, slot AotCoreID, ic *AotIC) (Value, bool) {
+	if mod.Type() != MrbTTClass && mod.Type() != MrbTTModule {
+		return 0, false
+	}
+	if !mrb.aotCoreSiteOK(slot, mrb.ClassOf(recv), ic) {
+		return 0, false
+	}
+	return BoolValue(mrb.IsKindOf(recv, mod.class())), true
+}
+
+// AotModCaseEq evaluates Module#=== inline when not overridden on recv's singleton class.
+func (mrb *MrbState) AotModCaseEq(recv, arg Value, ic *AotIC) (Value, bool) {
+	if recv.Type() != MrbTTClass && recv.Type() != MrbTTModule {
+		return 0, false
+	}
+	if !mrb.aotCoreSiteOK(AotCoreModCaseEq, mrb.ClassOf(recv), ic) {
+		return 0, false
+	}
+	return BoolValue(mrb.IsKindOf(arg, recv.class())), true
+}
+
+// AotHashFetch1 evaluates Hash#fetch(key) when key is present in an exact Hash.
+func (mrb *MrbState) AotHashFetch1(recv, key Value) (Value, bool) {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(mrb.hashClass) || !mrb.AotCoreClassOK(AotCoreHashFetch) {
+		return 0, false
+	}
+	h := recv.hash()
+	if h.kind == hashMixed || !isPrimitiveMapKey(key, mrb.stringClass) {
+		return 0, false
+	}
+	if v, ok := h.get(mrb, key); ok {
+		return v, true
+	}
+	return 0, false
+}
+
+// AotHashFetch2 evaluates Hash#fetch(key, default) on an exact Hash.
+func (mrb *MrbState) AotHashFetch2(recv, key, def Value) (Value, bool) {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(mrb.hashClass) || !mrb.AotCoreClassOK(AotCoreHashFetch) {
+		return 0, false
+	}
+	h := recv.hash()
+	if h.kind == hashMixed || !isPrimitiveMapKey(key, mrb.stringClass) {
+		return 0, false
+	}
+	if v, ok := h.get(mrb, key); ok {
+		return v, true
+	}
+	return def, true
+}
+
+// AotHashDelete evaluates Hash#delete(key) on a mutable exact Hash.
+func (mrb *MrbState) AotHashDelete(recv, key Value) (Value, bool) {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(mrb.hashClass) || recv.basic().frozen || !mrb.AotCoreClassOK(AotCoreHashDelete) {
+		return 0, false
+	}
+	h := recv.hash()
+	if h.kind == hashMixed || !isPrimitiveMapKey(key, mrb.stringClass) {
+		return 0, false
+	}
+	v, ok := h.delete(mrb, key)
+	if !ok {
+		return nilValue, true
+	}
+	return v, true
+}
+
+// AotStrSetbyte evaluates String#setbyte(idx, byte) in place when in bounds.
+func (mrb *MrbState) AotStrSetbyte(recv, idx, b Value) (Value, bool) {
+	if recv.Type() != MrbTTString || !idx.IsInt() || !b.IsInt() || recv.basic().frozen || !mrb.AotCoreOK(AotCoreStrSetbyte, recv) {
+		return 0, false
+	}
+	rs := recv.str()
+	i := int(idx.Int())
+	if i < 0 {
+		i += len(rs.b)
+	}
+	if i < 0 || i >= len(rs.b) {
+		return 0, false
+	}
+	rs.ensureUnshared()
+	rs.b[i] = byte(b.Int())
+	return b, true
+}
+
+// AotSymName evaluates Symbol#name when builtin.
+func (mrb *MrbState) AotSymName(recv Value) (Value, bool) {
+	if !recv.IsSym() || !mrb.AotCoreClassOK(AotCoreSymName) {
+		return 0, false
+	}
+	return mrb.fstring(mrb.Name(recv.Sym())), true
+}
+
+// AotSymToSym evaluates Symbol#to_sym when builtin.
+func (mrb *MrbState) AotSymToSym(recv Value) (Value, bool) {
+	if !recv.IsSym() || !mrb.AotCoreClassOK(AotCoreSymToSym) {
+		return 0, false
+	}
+	return recv, true
+}
+
+// AotStrBlank evaluates ActiveSupport's String#blank? inline on UTF-8/ASCII Strings.
+func (mrb *MrbState) AotStrBlank(recv Value, ic *AotIC) (Value, bool) {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || StrBinary(recv) {
+		return 0, false
+	}
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	ef.checkString(mrb)
+	if !ef.strEmptyOK {
+		return 0, false
+	}
+	e := mrb.aotLookup(ic, mrb.stringClass, ef.symBlankQ)
+	if e.owner != mrb.stringClass {
+		return 0, false
+	}
+	isAS := (e.m.aot != nil && strings.HasSuffix(e.m.aot.file, "active_support/core_ext/object/blank.rb")) ||
+		(e.m.Proc != nil && e.m.Proc.irep != nil && strings.HasSuffix(e.m.Proc.irep.Filename(0), "active_support/core_ext/object/blank.rb"))
+	if !isAS {
+		return 0, false
+	}
+	if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); !ok {
+		return 0, false
+	}
+	blank, ok := isBlankBytesCheck(recv.str().b)
+	if !ok {
+		return 0, false
+	}
+	return BoolValue(blank), true
 }

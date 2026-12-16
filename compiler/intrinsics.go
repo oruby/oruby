@@ -255,6 +255,13 @@ func (g *CodeGen) emitCoreStdlibIntrinsic(e *unitEmitter, idx int, a uint32, rec
 		if n != 0 {
 			return false
 		}
+		if g.pure() {
+			icIdx := g.icCount
+			g.icCount++
+			e.w("\tif _v, _ok := mrb.AotStrToS(%s); _ok {\n\t\tr[%d] = _v\n\t} else if %s.Type() == oruby.MrbTTInteger && mrb.AotCoreOK(oruby.AotCoreIntToS, %s) {\n\t\tr[%d] = mrb.AotIntToS(aotInt(%s))\n\t} else {\n\t\tr[%d], err = mrb.AotCall0IC(self, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+				recv, a, recv, recv, a, recv, a, recv, symVar, icIdx, e.errChk(idx))
+			return true
+		}
 		e.w("\tr[%d], err = aotOpIntToS(mrb, self, %s, %s)\n\t%s\n", a, recv, symVar, e.errChk(idx))
 		return true
 
@@ -384,12 +391,101 @@ func (g *CodeGen) emitCoreStdlibIntrinsic(e *unitEmitter, idx int, a uint32, rec
 		e.w("\tr[%d], err = aotOpEndWith(mrb, self, %s, %s, %s)\n\t%s\n", a, recv, list[0], symVar, e.errChk(idx))
 		return true
 
-	case "is_a?":
+	case "is_a?", "kind_of?":
 		if n != 1 {
+			return false
+		}
+		if g.pure() {
+			icIdx := g.icCount
+			g.icCount++
+			slot := "oruby.AotCoreObjIsA"
+			if symName == "kind_of?" {
+				slot = "oruby.AotCoreObjKindOf"
+			}
+			e.w("\tif _v, _ok := mrb.AotIsASite(%s, %s, %s, &_ic_%d); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall1IC(self, %s, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+				recv, list[0], slot, icIdx, a, a, recv, symVar, list[0], icIdx, e.errChk(idx))
+			return true
+		}
+		if symName != "is_a?" {
 			return false
 		}
 		e.w("\tif _v, _ok := mrb.AotIsA(%s, %s); _ok {\n\t\tr[%d] = _v\n", recv, list[0], a)
 		e.w("\t} else {\n\t\tr[%d], err = mrb.AotCall1(self, %s, %s, %s, false)\n\t\t%s\n\t}\n", a, recv, symVar, list[0], e.errChk(idx))
+		return true
+
+	case "===":
+		if n != 1 || !g.pure() {
+			return false
+		}
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tif _v, _ok := mrb.AotModCaseEq(%s, %s, &_ic_%d); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall1IC(self, %s, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+			recv, list[0], icIdx, a, a, recv, symVar, list[0], icIdx, e.errChk(idx))
+		return true
+
+	case "fetch":
+		if !g.pure() || (n != 1 && n != 2) {
+			return false
+		}
+		icIdx := g.icCount
+		g.icCount++
+		if n == 1 {
+			e.w("\tif _v, _ok := mrb.AotHashFetch1(%s, %s); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall1IC(self, %s, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+				recv, list[0], a, a, recv, symVar, list[0], icIdx, e.errChk(idx))
+			return true
+		}
+		e.w("\tif _v, _ok := mrb.AotHashFetch2(%s, %s, %s); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall2IC(self, %s, %s, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+			recv, list[0], list[1], a, a, recv, symVar, list[0], list[1], icIdx, e.errChk(idx))
+		return true
+
+	case "delete":
+		if n != 1 || !g.pure() {
+			return false
+		}
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tif _v, _ok := mrb.AotHashDelete(%s, %s); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall1IC(self, %s, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+			recv, list[0], a, a, recv, symVar, list[0], icIdx, e.errChk(idx))
+		return true
+
+	case "setbyte":
+		if n != 2 || !g.pure() {
+			return false
+		}
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tif _v, _ok := mrb.AotStrSetbyte(%s, %s, %s); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall2IC(self, %s, %s, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+			recv, list[0], list[1], a, a, recv, symVar, list[0], list[1], icIdx, e.errChk(idx))
+		return true
+
+	case "name":
+		if n != 0 || !g.pure() {
+			return false
+		}
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tif _v, _ok := mrb.AotSymName(%s); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall0IC(self, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+			recv, a, a, recv, symVar, icIdx, e.errChk(idx))
+		return true
+
+	case "to_sym":
+		if n != 0 || !g.pure() {
+			return false
+		}
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tif _v, _ok := mrb.AotSymToSym(%s); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall0IC(self, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+			recv, a, a, recv, symVar, icIdx, e.errChk(idx))
+		return true
+
+	case "blank?":
+		if n != 0 || !g.pure() {
+			return false
+		}
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tif _v, _ok := mrb.AotStrBlank(%s, &_ic_%d); _ok {\n\t\tr[%d] = _v\n\t} else {\n\t\tr[%d], err = mrb.AotCall0IC(self, %s, %s, false, &_ic_%d)\n\t\t%s\n\t}\n",
+			recv, icIdx, a, a, recv, symVar, icIdx, e.errChk(idx))
 		return true
 
 	case "nil?":

@@ -23,14 +23,15 @@ type aotEntry struct {
 	owner  *RClass
 	m      Method
 	serial uint32
-	mid    MrbSym
-	vis    uint8
-	goArgc uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
+	mid     MrbSym
+	vis     uint8
+	goArgc  uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
+	erbKind uint8 // erb_fast.go fast path kind (0 = none)
 }
 
 func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	m, owner := mrb.FindMethod(cls, mid)
-	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner}
+	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner, erbKind: mrb.pickErbAotKind(cls, owner, mid, m)}
 	if mrb.nurseryStart != 0 && (mrb.isNurseryVal(cls.val) ||
 		(owner != nil && mrb.isNurseryVal(owner.val)) ||
 		(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {
@@ -159,7 +160,15 @@ func (mrb *MrbState) AotCall2(self, recv Value, mid MrbSym, a, b Value, fcall bo
 func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *AotIC) (Value, error) {
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	if fcall || e.vis == VisPublic {
-		if am := e.am; am != nil && am.fn0 != nil {
+		if e.erbKind != 0 {
+			if res, ok := mrb.runErbAot0(e.erbKind, recv); ok {
+				if mrb.exc != nil {
+					return nilValue, mrb.AotErr()
+				}
+				return res, nil
+			}
+		}
+		if am := e.am; am != nil {
 			st := mrb.aot
 			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
 				if err := mrb.aotEnterSlow(st); err != nil {
@@ -167,7 +176,14 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 				}
 			}
 			st.depth++
-			res, err := am.fn0(mrb, recv, nilValue, am.cx)
+			var res Value
+			var err error
+			if am.fn0 != nil {
+				res, err = am.fn0(mrb, recv, nilValue, am.cx)
+			} else {
+				mrb.setEnterKw(nil, false)
+				res, err = am.fn(mrb, recv, nil, nilValue, am.cx, nil)
+			}
 			st.depth--
 			return res, err
 		}
@@ -208,7 +224,15 @@ func (mrb *MrbState) aotEnterSlow(st *aotState) error {
 func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall bool, ic *AotIC) (Value, error) {
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	if fcall || e.vis == VisPublic {
-		if am := e.am; am != nil && am.fn1 != nil {
+		if e.erbKind != 0 {
+			if res, ok := mrb.runErbAot1(e.erbKind, recv, a); ok {
+				if mrb.exc != nil {
+					return nilValue, mrb.AotErr()
+				}
+				return res, nil
+			}
+		}
+		if am := e.am; am != nil {
 			st := mrb.aot
 			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
 				if err := mrb.aotEnterSlow(st); err != nil {
@@ -216,7 +240,16 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 				}
 			}
 			st.depth++
-			res, err := am.fn1(mrb, recv, nilValue, am.cx, a)
+			var res Value
+			var err error
+			if am.fn1 != nil {
+				res, err = am.fn1(mrb, recv, nilValue, am.cx, a)
+			} else {
+				args, n := st.aotArgs(a)
+				mrb.setEnterKw(args, false)
+				res, err = am.fn(mrb, recv, args, nilValue, am.cx, nil)
+				st.release(n)
+			}
 			st.depth--
 			return res, err
 		}
@@ -263,14 +296,31 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	st := mrb.aot
 	if fcall || e.vis == VisPublic {
-		if am := e.am; am != nil && am.fn2 != nil {
+		if e.erbKind != 0 {
+			if res, ok := mrb.runErbAot2(e.erbKind, recv, a, b); ok {
+				if mrb.exc != nil {
+					return nilValue, mrb.AotErr()
+				}
+				return res, nil
+			}
+		}
+		if am := e.am; am != nil {
 			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
 				if err := mrb.aotEnterSlow(st); err != nil {
 					return nilValue, err
 				}
 			}
 			st.depth++
-			res, err := am.fn2(mrb, recv, nilValue, am.cx, a, b)
+			var res Value
+			var err error
+			if am.fn2 != nil {
+				res, err = am.fn2(mrb, recv, nilValue, am.cx, a, b)
+			} else {
+				args, n := st.aotArgs(a, b)
+				mrb.setEnterKw(args, false)
+				res, err = am.fn(mrb, recv, args, nilValue, am.cx, nil)
+				st.release(n)
+			}
 			st.depth--
 			return res, err
 		}

@@ -387,6 +387,24 @@ func (h *RHash) get(mrb *MrbState, k Value) (Value, bool) {
 	return nilValue, false
 }
 
+func (h *RHash) getStrBytes(kb []byte) (Value, bool) {
+	if h.kind != hashStrs {
+		return nilValue, false
+	}
+	if h.ix != nil {
+		if i, ok := h.ix.strIdx[string(kb)]; ok {
+			return h.ents[i].v, true
+		}
+		return nilValue, false
+	}
+	for i := range h.ents {
+		if e := &h.ents[i]; e.k.Type() == MrbTTString && string(e.k.str().b) == string(kb) {
+			return e.v, true
+		}
+	}
+	return nilValue, false
+}
+
 func (mrb *MrbState) hashEql(a, b Value) (bool, error) {
 	if a.Identical(b) {
 		return true, nil
