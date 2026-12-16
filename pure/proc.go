@@ -20,14 +20,20 @@ const (
 	// procBindingEval: code eval'd in a Binding or by Kernel#eval; its $~ is the binding's
 	// frame's (svarFrame), as MRI's svars live in the binding's local env
 	procBindingEval = 1 << 20
+	// procInPE marks an RProc embedded in a procEnv (recycled with its REnv
+	// as a pair into freePE rather than freeProcs).
+	procInPE = 1 << 21
 	// procDead marks a poisoned lazy block, and its env (pure_lazycheck
 	// only: lazycheck_on.go). A bit no proc or env flag uses.
 	procDead = 1 << 30
 )
 
 // envEscaped marks an REnv that may outlive its frame: a proc using it
-// escaped.
-const envEscaped = 1 << 17
+// escaped. envInPE marks an REnv embedded in a procEnv.
+const (
+	envEscaped = 1 << 17
+	envInPE    = 1 << 18
+)
 
 // RProc is a Proc: a bytecode body (irep) or a Go function, its lexically
 // enclosing proc, and either a captured environment or a target class
@@ -131,7 +137,11 @@ func (e *REnv) unshare() {
 	if e.c == nil {
 		return
 	}
-	e.heap = make([]Value, e.n)
+	if e.n <= len(e.inlineHeap) {
+		e.heap = e.inlineHeap[:e.n]
+	} else {
+		e.heap = make([]Value, e.n)
+	}
 	copy(e.heap, e.c.stack[e.base:e.base+e.n])
 	e.c = nil
 }
@@ -229,11 +239,18 @@ type procEnv struct {
 }
 
 // newProcEnv takes a procEnv from the context's free list (filled by
-// cipop with lazy blocks that did not escape), or allocates one.
-func (c *Context) newProcEnv() *procEnv {
+// cipop with lazy blocks that did not escape), then the state's nursery
+// pool (freePE), or allocates one.
+func (c *Context) newProcEnv(mrb *MrbState) *procEnv {
 	if n := len(c.freePE); n > 0 {
 		pe := c.freePE[n-1]
 		c.freePE = c.freePE[:n-1]
+		return pe
+	}
+	if n := len(mrb.freePE); n > 0 {
+		pe := mrb.freePE[n-1]
+		mrb.freePE[n-1] = nil
+		mrb.freePE = mrb.freePE[:n-1]
 		return pe
 	}
 	return &procEnv{}
@@ -279,10 +296,12 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RPr
 	var p *RProc
 	if capture && ci.env == nil {
 		// the frame's first closure: with its env in one allocation
-		pe := mrb.c.newProcEnv()
+		pe := mrb.c.newProcEnv(mrb)
 		p = &pe.p
 		mrb.procInit(p, ir)
 		p.env = mrb.envInit(ci, &pe.e)
+		p.flags |= procInPE
+		pe.e.flags |= envInPE
 		if p.val == 0 {
 			mrb.registerObj(&p.RBasic)
 			mrb.registerObj(&pe.e.RBasic)
@@ -327,7 +346,7 @@ func (p *RProc) reusableLazy(ci *CallInfo, ir *Irep, flags int) bool {
 		want |= procStrict
 	}
 	scope := ci.refinementScope()
-	return p.irep == ir && p.flags&^procOrphan == want && p.env == ci.env && p.env != nil &&
+	return p.irep == ir && p.flags&^(procOrphan|procInPE) == want && p.env == ci.env && p.env != nil &&
 		p.env.flags&envEscaped == 0 && p.upper == ci.proc && p.tc == nil && p.fn == nil && p.aot == nil &&
 		len(p.refinements) == len(scope) && (len(scope) == 0 || &p.refinements[0] == &scope[0])
 }

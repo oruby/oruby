@@ -372,11 +372,11 @@ func (cd *rawCode) indexAt(b int) int {
 }
 
 func fitsStandard(d *wideInsn) bool {
-	return d.ext == 0 && d.a < 0x8000 && d.c < 0x100 && d.x < 0x10000
+	return (d.op < NumOpcodes || d.op >= opInvalid || d.ext == 0) && d.a < 0x8000 && d.c < 0x100 && d.x < 0x10000
 }
 
 func fitsJump(d *wideInsn) bool {
-	return d.ext == 0 && d.a < 0x8000
+	return d.a < 0x8000
 }
 
 func packInsns(raw []wideInsn) ([]dinsn, []wideInsn) {
@@ -392,7 +392,7 @@ func packInsns(raw []wideInsn) ([]dinsn, []wideInsn) {
 		case opInvalid:
 			out[i] = packInsn(opInvalid, 0, 0, 0, 0)
 		case OpENTER:
-			if w.ext == 0 && w.a < 0x1000000 {
+			if w.a < 0x1000000 {
 				out[i] = packEnter(w.a)
 			} else {
 				out[i] = addWide(w)
@@ -411,7 +411,7 @@ func packInsns(raw []wideInsn) ([]dinsn, []wideInsn) {
 			}
 		case OpLOADI__1, OpLOADI_0, OpLOADI_1, OpLOADI_2, OpLOADI_3, OpLOADI_4, OpLOADI_5, OpLOADI_6, OpLOADI_7,
 			OpLOADI8, OpLOADINEG, OpLOADI16:
-			if w.ext == 0 && w.a < 0x8000 && w.c < 0x100 && (w.x == -1 || (w.x >= -0x8000 && w.x <= 0x7fff)) {
+			if w.a < 0x8000 && w.c < 0x100 && (w.x == -1 || (w.x >= -0x8000 && w.x <= 0x7fff)) {
 				out[i] = packInsn(w.op, w.a, w.b, w.c, w.x)
 			} else {
 				out[i] = addWide(w)

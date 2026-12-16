@@ -214,6 +214,8 @@ type MrbState struct {
 	freeHashes          []*RHash
 	freeProcs           []*RProc
 	freeEnvs            []*REnv
+	freePE              []*procEnv
+	pendingFreePE       []*procEnv
 	freeObjs            []*RObject
 	freeObj2            []*robj2
 	freeObj4            []*robj4

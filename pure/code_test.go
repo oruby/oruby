@@ -152,3 +152,29 @@ func TestMethodTableSmallAndPromote(t *testing.T) {
 		t.Fatalf("get after promotion failed: %+v ok=%v", m, ok)
 	}
 }
+
+func TestPackedDinsnExt2String(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	pool := make([]PoolValue, 301)
+	pool[300] = PoolValue{Type: PoolStr, Str: []byte("ext2_ok")}
+	ir := &Irep{
+		Nlocals: 1,
+		Nregs:   3,
+		Pool:    pool,
+		Iseq: []byte{
+			byte(OpEXT2),
+			byte(OpSTRING), 1, 0x01, 0x2c, // R1 = Pool[300]
+			byte(OpRETURN), 1,
+		},
+	}
+	cd := ir.decoded(mrb)
+	if len(cd.sc.wide) != 0 {
+		t.Fatalf("expected OpEXT2+OpSTRING to pack without opWide, got wide=%d", len(cd.sc.wide))
+	}
+	v, err := mrb.RunIrep(ir)
+	if err != nil || mrb.String(v) != "ext2_ok" {
+		t.Fatalf("RunIrep = %q, %v; want ext2_ok", mrb.String(v), err)
+	}
+}

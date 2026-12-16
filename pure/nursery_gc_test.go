@@ -423,3 +423,30 @@ func TestNurseryRubyBeginNursery(t *testing.T) {
 		t.Fatalf("got %q, want s_29", v.String())
 	}
 }
+
+func TestNurseryProcEnvLambdaRecycling(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	mrb.BeginNursery()
+
+	v, err := mrb.LoadIrepBytes(compile(t, `
+		def make_pair(&b)
+			[b, lambda(&b)]
+		end
+		kept = nil
+		200.times do |i|
+			x = i * 2
+			pair = make_pair { |y| x + y }
+			kept = pair if i == 199
+		end
+		GC.start
+		kept[0].call(1) + kept[1].call(2)
+	`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 199*2 + 1 + 199*2 + 2 = 399 + 400 = 799
+	if !v.IsInt() || v.Int() != 799 {
+		t.Fatalf("got %v, want 799", v)
+	}
+}

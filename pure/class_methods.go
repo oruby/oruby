@@ -699,7 +699,7 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 		return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 	}
 	p := *body.proc()
-	p.flags |= procStrict | procMethodBody
+	p.flags = p.flags&^procInPE | procStrict | procMethodBody
 	mrb.DefineMethodRaw(self.class(), mid, Method{Proc: &p})
 	if err := mrb.methodAdded(self.class(), mid); err != nil {
 		return mrb.RaiseError(err)

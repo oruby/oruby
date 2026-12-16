@@ -760,6 +760,7 @@ func (mrb *MrbState) MinorGC() {
 
 	// Two-phase nursery sweep keeping nurseryStart fixed:
 	// 1) Trim trailing dead/nil slots.
+	mrb.pendingFreePE = mrb.pendingFreePE[:0]
 	lastLive := start - 1
 	for id := n - 1; id >= start; id-- {
 		b := mrb.objs[id]
@@ -771,7 +772,7 @@ func (mrb *MrbState) MinorGC() {
 			if b.hasID {
 				mrb.forgetObjectID(b)
 			}
-			mrb.recycleNurseryObj(b)
+			mrb.recycleNurseryObj(b, start, n)
 			mrb.objs[id] = nil
 			mrb.gcLive--
 		} else {
@@ -799,13 +800,21 @@ func (mrb *MrbState) MinorGC() {
 			if b.hasID {
 				mrb.forgetObjectID(b)
 			}
-			mrb.recycleNurseryObj(b)
+			mrb.recycleNurseryObj(b, start, n)
 			mrb.objs[id] = nil
 			mrb.gcLive--
 			mrb.nurseryFree = append(mrb.nurseryFree, id)
 		} else {
 			liveNursery++
 		}
+	}
+	if len(mrb.pendingFreePE) > 0 {
+		for _, pe := range mrb.pendingFreePE {
+			*pe = procEnv{}
+			mrb.freePE = append(mrb.freePE, pe)
+		}
+		clear(mrb.pendingFreePE)
+		mrb.pendingFreePE = mrb.pendingFreePE[:0]
 	}
 
 	mrb.gcAllocSinceGC = 0
@@ -817,7 +826,7 @@ func (mrb *MrbState) MinorGC() {
 
 const maxNurseryFreePool = 16384
 
-func (mrb *MrbState) recycleNurseryObj(b *RBasic) {
+func (mrb *MrbState) recycleNurseryObj(b *RBasic, start, n uint32) {
 	switch b.tt {
 	case MrbTTString:
 		if len(mrb.freeStrs) < maxNurseryFreePool {
@@ -838,14 +847,24 @@ func (mrb *MrbState) recycleNurseryObj(b *RBasic) {
 			mrb.freeHashes = append(mrb.freeHashes, h)
 		}
 	case MrbTTProc:
-		if len(mrb.freeProcs) < maxNurseryFreePool {
-			p := (*RProc)(unsafe.Pointer(b))
+		p := (*RProc)(unsafe.Pointer(b))
+		if p.flags&procInPE != 0 {
+			if p.env != nil && uintptr(unsafe.Pointer(p.env)) == uintptr(unsafe.Pointer(p))+unsafe.Offsetof(procEnv{}.e) {
+				pe := (*procEnv)(unsafe.Pointer(p))
+				eVal := pe.e.val
+				eID := uint32(eVal >> 8)
+				eDead := eVal == 0 || (eID >= start && eID < n && mrb.gcMarks[(eID-start)>>6]&(uint64(1)<<((eID-start)&63)) == 0)
+				if eDead && len(mrb.freePE)+len(mrb.pendingFreePE) < maxNurseryFreePool {
+					mrb.pendingFreePE = append(mrb.pendingFreePE, pe)
+				}
+			}
+		} else if len(mrb.freeProcs) < maxNurseryFreePool {
 			*p = RProc{}
 			mrb.freeProcs = append(mrb.freeProcs, p)
 		}
 	case MrbTTEnv:
-		if len(mrb.freeEnvs) < maxNurseryFreePool {
-			e := (*REnv)(unsafe.Pointer(b))
+		e := (*REnv)(unsafe.Pointer(b))
+		if e.flags&envInPE == 0 && len(mrb.freeEnvs) < maxNurseryFreePool {
 			*e = REnv{}
 			mrb.freeEnvs = append(mrb.freeEnvs, e)
 		}

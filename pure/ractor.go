@@ -1225,15 +1225,40 @@ func (g *pureWireGraph) materialize(mrb *MrbState) (Value, error) {
 
 func pureIsShareable(mrb *MrbState, v Value, seen map[*RBasic]bool) bool {
 	switch v.Type() {
-	case MrbTTFalse, MrbTTTrue, MrbTTInteger, MrbTTFloat, MrbTTSymbol, MrbTTClass, MrbTTModule:
+	case MrbTTFalse, MrbTTTrue, MrbTTInteger, MrbTTFloat, MrbTTSymbol,
+		MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass,
+		MrbTTBigInt, MrbTTRational, MrbTTComplex:
 		return true
 	case MrbTTCData:
 		switch mrb.DataGetInterface(v).(type) {
 		case *pureRactorHandle, *pureRactorPort:
 			return true
 		default:
+			cname := mrb.ClassName(mrb.ClassOf(v))
+			if cname == "Regexp" || cname == "Time" {
+				return v.objBasic().frozen
+			}
 			return false
 		}
+	case MrbTTProc:
+		return v.objBasic().frozen
+	case MrbTTObject:
+		ptr := v.objBasic()
+		if !ptr.frozen {
+			return false
+		}
+		if seen[ptr] {
+			return true
+		}
+		seen[ptr] = true
+		if ptr.iv != nil {
+			for _, iv := range ptr.iv.vals {
+				if !pureIsShareable(mrb, iv, seen) {
+					return false
+				}
+			}
+		}
+		return true
 	case MrbTTString:
 		return v.objBasic().frozen
 	case MrbTTArray:
@@ -1287,15 +1312,55 @@ func pureIsShareable(mrb *MrbState, v Value, seen map[*RBasic]bool) bool {
 
 func pureFreezeForShare(mrb *MrbState, v Value, seen map[*RBasic]bool) error {
 	switch v.Type() {
-	case MrbTTFalse, MrbTTTrue, MrbTTInteger, MrbTTFloat, MrbTTSymbol, MrbTTClass, MrbTTModule:
+	case MrbTTFalse, MrbTTTrue, MrbTTInteger, MrbTTFloat, MrbTTSymbol,
+		MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass,
+		MrbTTBigInt, MrbTTRational, MrbTTComplex:
 		return nil
 	case MrbTTCData:
 		switch mrb.DataGetInterface(v).(type) {
 		case *pureRactorHandle, *pureRactorPort:
 			return nil
 		default:
-			return &pureRactorErr{kind: pErrIsolation, msg: "can not make " + mrb.ClassName(mrb.ClassOf(v)) + " shareable"}
+			cname := mrb.ClassName(mrb.ClassOf(v))
+			if cname == "Regexp" || cname == "Time" {
+				v.Freeze()
+				return nil
+			}
+			return &pureRactorErr{kind: pErrIsolation, msg: "can not make " + cname + " shareable"}
 		}
+	case MrbTTProc:
+		if p := v.proc(); p != nil && p.env != nil && p.irep != nil {
+			used := pureReferencedUpvars(p.irep)
+			for i := 0; i < p.env.n; i++ {
+				if !used[uint16(i)] {
+					continue
+				}
+				val := p.env.get(i)
+				if i == 0 && val.objBasic() == mrb.topSelf.objBasic() {
+					continue
+				}
+				if err := pureFreezeForShare(mrb, val, seen); err != nil {
+					return err
+				}
+			}
+		}
+		v.Freeze()
+		return nil
+	case MrbTTObject:
+		ptr := v.objBasic()
+		if seen[ptr] {
+			return nil
+		}
+		seen[ptr] = true
+		if ptr.iv != nil {
+			for _, iv := range ptr.iv.vals {
+				if err := pureFreezeForShare(mrb, iv, seen); err != nil {
+					return err
+				}
+			}
+		}
+		v.Freeze()
+		return nil
 	case MrbTTString:
 		v.Freeze()
 		return nil

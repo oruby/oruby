@@ -159,6 +159,8 @@ func (mrb *MrbState) closeHeap() {
 	mrb.freeHashes = nil
 	mrb.freeProcs = nil
 	mrb.freeEnvs = nil
+	mrb.freePE = nil
+	mrb.pendingFreePE = nil
 	mrb.freeObjs = nil
 	mrb.freeObj2 = nil
 	mrb.freeObj4 = nil
@@ -849,6 +851,14 @@ func (mrb *MrbState) FullGC() {
 	if len(mrb.freeEnvs) > 0 {
 		clear(mrb.freeEnvs)
 		mrb.freeEnvs = mrb.freeEnvs[:0]
+	}
+	if len(mrb.freePE) > 0 {
+		clear(mrb.freePE)
+		mrb.freePE = mrb.freePE[:0]
+	}
+	if len(mrb.pendingFreePE) > 0 {
+		clear(mrb.pendingFreePE)
+		mrb.pendingFreePE = mrb.pendingFreePE[:0]
 	}
 	if len(mrb.freeObjs) > 0 {
 		clear(mrb.freeObjs)

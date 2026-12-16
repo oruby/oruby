@@ -1014,18 +1014,37 @@ func (mrb *MrbState) initString() {
 		}
 	}, ArgsNone())
 	encodingFlag := func(mrb *MrbState, arg Value) uint32 {
-		name := arg.String()
 		if arg.Type() == MrbTTObject {
-			name = mrb.GetIV(arg, "@name").String()
+			switch arg {
+			case utf8Enc:
+				return 0
+			case binEnc:
+				return strFlagBinary
+			case sjisEnc:
+				return strFlagShiftJIS
+			case windows31JEnc:
+				return strFlagWindows31J
+			case eucJpEnc:
+				return strFlagEUCJP
+			}
+			arg = mrb.GetIV(arg, "@name")
 		}
-		switch strings.ToUpper(name) {
-		case "ASCII-8BIT", "BINARY":
+		var name string
+		if arg.Type() == MrbTTString {
+			name = strUnsafeKey(arg.str().b)
+		} else {
+			name = arg.String()
+		}
+		switch {
+		case strings.EqualFold(name, "ASCII-8BIT"), strings.EqualFold(name, "BINARY"):
 			return strFlagBinary
-		case "SHIFT_JIS":
+		case strings.EqualFold(name, "UTF-8"), strings.EqualFold(name, "US-ASCII"):
+			return 0
+		case strings.EqualFold(name, "SHIFT_JIS"):
 			return strFlagShiftJIS
-		case "WINDOWS-31J", "CP932", "SJIS":
+		case strings.EqualFold(name, "WINDOWS-31J"), strings.EqualFold(name, "CP932"), strings.EqualFold(name, "SJIS"):
 			return strFlagWindows31J
-		case "EUC-JP", "EUCJP":
+		case strings.EqualFold(name, "EUC-JP"), strings.EqualFold(name, "EUCJP"):
 			return strFlagEUCJP
 		}
 		return sbFlags(name)

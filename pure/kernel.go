@@ -1522,7 +1522,7 @@ func kernelLambda(mrb *MrbState, self Value) Value {
 	p := mrb.procAlloc(src.irep)
 	p.fn, p.upper, p.env, p.tc, p.aot, p.r2kw = src.fn, src.upper, src.env, src.tc, src.aot, src.r2kw
 	p.refinements = src.refinements
-	p.flags = src.flags&^(procLazy|procOrphan) | procStrict
+	p.flags = src.flags&^(procLazy|procOrphan|procInPE) | procStrict
 	return p.Value()
 }
 
