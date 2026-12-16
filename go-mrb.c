@@ -4474,38 +4474,95 @@ static mrb_value oruby_buffer_string_write_m(mrb_state *mrb, mrb_value self) {
 
 extern void mrb_gc_each_live_object(mrb_state *mrb, mrb_each_object_callback *callback, void *data);
 
-struct oruby_subclass_args {
-  struct RClass *c;
-  struct RClass *stack[64];
-  struct RClass **buf;
-  size_t len;
-  size_t cap;
+struct oruby_subclass_pair {
+  struct RClass *parent;
+  struct RClass *child;
 };
 
-static int oruby_add_subclasses(mrb_state *mrb, struct RBasic *obj, void *data) {
+struct oruby_subclass_cache {
+  struct oruby_subclass_pair *pairs;
+  size_t len;
+  size_t cap;
+  uint64_t gen;
+  uint32_t gc_count;
+  uint8_t valid;
+};
+
+static void oruby_subclass_cache_free(mrb_state *mrb, void *p) {
   (void)mrb;
-  struct oruby_subclass_args *arg = (struct oruby_subclass_args *)data;
+  struct oruby_subclass_cache *cache = (struct oruby_subclass_cache *)p;
+  if (cache) {
+    free(cache->pairs);
+    free(cache);
+  }
+}
+
+static const mrb_data_type oruby_subclass_cache_type = {
+  "oruby_subclass_cache", oruby_subclass_cache_free
+};
+
+static struct oruby_subclass_cache *oruby_get_subclass_cache(mrb_state *mrb, mrb_bool create) {
+  mrb_sym sym = mrb_intern_cstr(mrb, "__oruby_subclass_cache");
+  mrb_value v = mrb_iv_get(mrb, mrb_obj_value(mrb->class_class), sym);
+  if (mrb_data_p(v) && DATA_TYPE(v) == &oruby_subclass_cache_type) {
+    return (struct oruby_subclass_cache *)DATA_PTR(v);
+  }
+  if (!create) return NULL;
+  struct oruby_subclass_cache *cache = (struct oruby_subclass_cache *)calloc(1, sizeof(struct oruby_subclass_cache));
+  if (!cache) return NULL;
+  struct RData *d = mrb_data_object_alloc(mrb, mrb->object_class, cache, &oruby_subclass_cache_type);
+  mrb_iv_set(mrb, mrb_obj_value(mrb->class_class), sym, mrb_obj_value(d));
+  return cache;
+}
+
+static int oruby_collect_subclasses(mrb_state *mrb, struct RBasic *obj, void *data) {
+  (void)mrb;
+  struct oruby_subclass_cache *cache = (struct oruby_subclass_cache *)data;
   if (obj->tt == MRB_TT_CLASS) {
     struct RClass *c = (struct RClass *)obj;
-    if (mrb_class_real(c->super) == arg->c) {
-      if (arg->len == arg->cap) {
-        size_t new_cap = arg->cap * 2;
-        struct RClass **nb;
-        if (arg->buf == arg->stack) {
-          nb = (struct RClass **)malloc(new_cap * sizeof(struct RClass *));
-          if (!nb) return MRB_EACH_OBJ_BREAK;
-          memcpy(nb, arg->stack, arg->len * sizeof(struct RClass *));
-        } else {
-          nb = (struct RClass **)realloc(arg->buf, new_cap * sizeof(struct RClass *));
-          if (!nb) return MRB_EACH_OBJ_BREAK;
-        }
-        arg->buf = nb;
-        arg->cap = new_cap;
+    struct RClass *parent = mrb_class_real(c->super);
+    if (parent) {
+      if (cache->len == cache->cap) {
+        size_t new_cap = cache->cap ? cache->cap * 2 : 256;
+        struct oruby_subclass_pair *np = (struct oruby_subclass_pair *)realloc(
+          cache->pairs, new_cap * sizeof(struct oruby_subclass_pair));
+        if (!np) return MRB_EACH_OBJ_BREAK;
+        cache->pairs = np;
+        cache->cap = new_cap;
       }
-      arg->buf[arg->len++] = c;
+      cache->pairs[cache->len].parent = parent;
+      cache->pairs[cache->len].child = c;
+      cache->len++;
     }
   }
   return MRB_EACH_OBJ_OK;
+}
+
+static int oruby_subclass_pair_cmp(const void *a, const void *b) {
+  const struct oruby_subclass_pair *pa = (const struct oruby_subclass_pair *)a;
+  const struct oruby_subclass_pair *pb = (const struct oruby_subclass_pair *)b;
+  if ((uintptr_t)pa->parent < (uintptr_t)pb->parent) return -1;
+  if ((uintptr_t)pa->parent > (uintptr_t)pb->parent) return 1;
+  return 0;
+}
+
+static mrb_value class_inherited_cache_m(mrb_state *mrb, mrb_value self) {
+  (void)self;
+  struct oruby_subclass_cache *cache = oruby_get_subclass_cache(mrb, FALSE);
+  if (cache) {
+    cache->gen++;
+    cache->valid = 0;
+  }
+  return mrb_nil_value();
+}
+
+static uint32_t oruby_gc_total_count(mrb_state *mrb) {
+#ifdef MRB_GC_STATS
+  return mrb->gc.gc_total_count;
+#else
+  (void)mrb;
+  return 0;
+#endif
 }
 
 static mrb_value class_subclasses_fast_m(mrb_state *mrb, mrb_value self) {
@@ -4513,18 +4570,34 @@ static mrb_value class_subclasses_fast_m(mrb_state *mrb, mrb_value self) {
   if (!(c->flags & MRB_FL_CLASS_IS_INHERITED)) {
     return mrb_ary_new(mrb);
   }
-  struct oruby_subclass_args arg;
-  arg.c = c;
-  arg.buf = arg.stack;
-  arg.len = 0;
-  arg.cap = sizeof(arg.stack) / sizeof(arg.stack[0]);
-  mrb_gc_each_live_object(mrb, oruby_add_subclasses, &arg);
-  mrb_value ary = mrb_ary_new_capa(mrb, (mrb_int)arg.len);
-  for (size_t i = 0; i < arg.len; i++) {
-    mrb_ary_push(mrb, ary, mrb_obj_value(arg.buf[i]));
+  struct oruby_subclass_cache *cache = oruby_get_subclass_cache(mrb, TRUE);
+  if (!cache) {
+    return mrb_ary_new(mrb);
   }
-  if (arg.buf != arg.stack) {
-    free(arg.buf);
+  uint32_t gc_cnt = oruby_gc_total_count(mrb);
+  if (!cache->valid || cache->gc_count != gc_cnt) {
+    cache->len = 0;
+    mrb_gc_each_live_object(mrb, oruby_collect_subclasses, cache);
+    if (cache->len > 1) {
+      qsort(cache->pairs, cache->len, sizeof(struct oruby_subclass_pair), oruby_subclass_pair_cmp);
+    }
+    cache->gc_count = gc_cnt;
+    cache->valid = 1;
+  }
+  size_t lo = 0, hi = cache->len;
+  uintptr_t target = (uintptr_t)c;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if ((uintptr_t)cache->pairs[mid].parent < target) lo = mid + 1;
+    else hi = mid;
+  }
+  size_t end = lo;
+  while (end < cache->len && cache->pairs[end].parent == c) {
+    end++;
+  }
+  mrb_value ary = mrb_ary_new_capa(mrb, (mrb_int)(end - lo));
+  for (size_t i = lo; i < end; i++) {
+    mrb_ary_push(mrb, ary, mrb_obj_value(cache->pairs[i].child));
   }
   return ary;
 }
@@ -4626,6 +4699,7 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   _orb_srcrange_init(mrb);
   _orb_prism_serialize_init(mrb);
   _orb_trace_init(mrb);
+  mrb_define_private_method_id(mrb, mrb->class_class, MRB_SYM(inherited), class_inherited_cache_m, MRB_ARGS_REQ(1));
   mrb_define_method_id(mrb, mrb->class_class, MRB_SYM(subclasses), class_subclasses_fast_m, MRB_ARGS_NONE());
   mrb_define_class_method(mrb, mrb->symbol_class, "all_symbols", sym_all_symbols_m, MRB_ARGS_NONE());
   if (mrb_class_defined(mrb, "Complex")) {

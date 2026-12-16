@@ -4214,6 +4214,10 @@ const (
 	pgDecBool
 	pgDecFloat
 	pgDecBytea
+	pgDecTimestampUtc
+	pgDecTimestampLocal
+	pgDecTimestampWithTZ
+	pgDecTimestampUtcToLocal
 )
 
 type pgResult struct {
@@ -4233,6 +4237,7 @@ type pgResult struct {
 	intEncUTF8       bool
 	colDecoders      []uint8
 	colDecodersReady bool
+	timeCls          rt.RClass
 	singleRow        bool
 	connVal          rt.Value
 }
@@ -4308,6 +4313,14 @@ func classifyPGTextDecoder(mrb *rt.MrbState, c rt.Value) uint8 {
 		return pgDecFloat
 	case "PG::TextDecoder::Bytea":
 		return pgDecBytea
+	case "PG::TextDecoder::TimestampUtc":
+		return pgDecTimestampUtc
+	case "PG::TextDecoder::TimestampWithoutTimeZone":
+		return pgDecTimestampLocal
+	case "PG::TextDecoder::TimestampWithTimeZone":
+		return pgDecTimestampWithTZ
+	case "PG::TextDecoder::TimestampUtcToLocal":
+		return pgDecTimestampUtcToLocal
 	}
 	return pgDecFallback
 }
@@ -4332,6 +4345,7 @@ func (r *pgResult) ensureColDecoders(mrb *rt.MrbState) {
 		return
 	}
 	decs := make([]uint8, len(r.fields))
+	hasTS := false
 	if isOid {
 		if rt.RArrayLen(coders) < 1 {
 			return
@@ -4345,7 +4359,11 @@ func (r *pgResult) ensureColDecoders(mrb *rt.MrbState) {
 				continue
 			}
 			c := mrb.HashGet(textHash, rt.Int64(int64(f.DataTypeOID)))
-			decs[col] = classifyPGTextDecoder(mrb, c)
+			dec := classifyPGTextDecoder(mrb, c)
+			decs[col] = dec
+			if dec >= pgDecTimestampUtc {
+				hasTS = true
+			}
 		}
 	} else {
 		if rt.RArrayLen(coders) < len(r.fields) {
@@ -4356,10 +4374,146 @@ func (r *pgResult) ensureColDecoders(mrb *rt.MrbState) {
 				continue
 			}
 			c := mrb.AryRef(coders, col)
-			decs[col] = classifyPGTextDecoder(mrb, c)
+			dec := classifyPGTextDecoder(mrb, c)
+			decs[col] = dec
+			if dec >= pgDecTimestampUtc {
+				hasTS = true
+			}
 		}
 	}
+	if hasTS {
+		r.timeCls = mrb.ClassGet("Time")
+	}
 	r.colDecoders = decs
+}
+
+func parsePGDigits2(b []byte) (int, bool) {
+	if len(b) < 2 || b[0] < '0' || b[0] > '9' || b[1] < '0' || b[1] > '9' {
+		return 0, false
+	}
+	return int(b[0]-'0')*10 + int(b[1]-'0'), true
+}
+
+func parsePGTimestamp(cell []byte, mode uint8) (time.Time, bool) {
+	n := len(cell)
+	if n < 19 || cell[0] <= ' ' || cell[n-1] <= ' ' {
+		return time.Time{}, false
+	}
+	// Reject BC / infinity / >4-digit years by falling back to Ruby.
+	if n >= 3 && (cell[n-2] == 'B' || cell[n-2] == 'b') && (cell[n-1] == 'C' || cell[n-1] == 'c') && cell[n-3] == ' ' {
+		return time.Time{}, false
+	}
+	// Fast-path 4-digit year YYYY-MM-DD[ T]HH:MM:SS
+	if cell[4] != '-' || cell[7] != '-' || (cell[10] != ' ' && cell[10] != 'T') || cell[13] != ':' || cell[16] != ':' {
+		return time.Time{}, false
+	}
+	y1, ok1 := parsePGDigits2(cell[0:2])
+	y2, ok2 := parsePGDigits2(cell[2:4])
+	mon, ok3 := parsePGDigits2(cell[5:7])
+	day, ok4 := parsePGDigits2(cell[8:10])
+	hour, ok5 := parsePGDigits2(cell[11:13])
+	min, ok6 := parsePGDigits2(cell[14:16])
+	sec, ok7 := parsePGDigits2(cell[17:19])
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 {
+		return time.Time{}, false
+	}
+	year := y1*100 + y2
+	if year < 1 || mon < 1 || mon > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59 {
+		return time.Time{}, false
+	}
+
+	pos := 19
+	nsec := 0
+	if pos < n && cell[pos] == '.' {
+		pos++
+		fracStart := pos
+		mul := 100_000_000
+		for pos < n && cell[pos] >= '0' && cell[pos] <= '9' {
+			if mul > 0 {
+				nsec += int(cell[pos]-'0') * mul
+				mul /= 10
+			}
+			pos++
+		}
+		if pos == fracStart {
+			return time.Time{}, false
+		}
+	}
+
+	hasTZ := false
+	offsetSec := 0
+	if pos < n {
+		c := cell[pos]
+		if c == 'Z' || c == 'z' {
+			if pos+1 != n {
+				return time.Time{}, false
+			}
+			hasTZ = true
+			offsetSec = 0
+		} else if c == '+' || c == '-' {
+			sign := 1
+			if c == '-' {
+				sign = -1
+			}
+			pos++
+			tzh, okH := parsePGDigits2(cell[pos:])
+			if !okH {
+				return time.Time{}, false
+			}
+			pos += 2
+			tzm, tzs := 0, 0
+			if pos < n {
+				if cell[pos] == ':' {
+					pos++
+				}
+				var okM bool
+				tzm, okM = parsePGDigits2(cell[pos:])
+				if !okM {
+					return time.Time{}, false
+				}
+				pos += 2
+				if pos < n {
+					if cell[pos] == ':' {
+						pos++
+					}
+					var okS bool
+					tzs, okS = parsePGDigits2(cell[pos:])
+					if !okS {
+						return time.Time{}, false
+					}
+					pos += 2
+				}
+			}
+			if pos != n {
+				return time.Time{}, false
+			}
+			hasTZ = true
+			offsetSec = sign * (tzh*3600 + tzm*60 + tzs)
+		} else {
+			return time.Time{}, false
+		}
+	}
+
+	if hasTZ {
+		loc := time.FixedZone("", offsetSec)
+		t := time.Date(year, time.Month(mon), day, hour, min, sec, nsec, loc)
+		switch mode {
+		case pgDecTimestampUtc:
+			return t.UTC(), true
+		case pgDecTimestampLocal:
+			return t.Local(), true
+		default:
+			return t, true
+		}
+	}
+	switch mode {
+	case pgDecTimestampUtc:
+		return time.Date(year, time.Month(mon), day, hour, min, sec, nsec, time.UTC), true
+	case pgDecTimestampUtcToLocal:
+		return time.Date(year, time.Month(mon), day, hour, min, sec, nsec, time.UTC).Local(), true
+	default:
+		return time.Date(year, time.Month(mon), day, hour, min, sec, nsec, time.Local), true
+	}
 }
 
 func parsePGInt(cell []byte) (int64, bool) {
@@ -4429,6 +4583,10 @@ func (r *pgResult) decodeCell(mrb *rt.MrbState, self rt.Value, row, col int) (rt
 					if out, err := hex.DecodeString(string(cell[2:])); err == nil {
 						return mrb.Call(mrb.BytesValue(out), "b").Value(), nil
 					}
+				}
+			case pgDecTimestampUtc, pgDecTimestampLocal, pgDecTimestampWithTZ, pgDecTimestampUtcToLocal:
+				if t, ok := parsePGTimestamp(cell, r.colDecoders[col]); ok {
+					return mrb.DataWrapInterface(r.timeCls, t).Value(), nil
 				}
 			}
 		}
