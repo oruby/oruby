@@ -36,14 +36,21 @@ func (mrb *MrbState) CollectMethodTypeFeedback(ir *Irep) MethodTypeFeedback {
 		return out
 	}
 	for pc, in := range cd.insns {
-		if in.x < 0 || int(in.x) >= len(cd.sites) {
+		op := in.op()
+		x := in.x()
+		if op == opWide {
+			w := &cd.sc.wide[in.wideIdx()]
+			op = w.op
+			x = w.x
+		}
+		if x < 0 || int(x) >= len(cd.sites) {
 			continue
 		}
-		if !isSendOp(in.op) && in.op != OpGETIDX && in.op != OpGETIDX0 &&
-			in.op != OpEQ && in.op != OpLT && in.op != OpLE && in.op != OpGT && in.op != OpGE {
+		if !isSendOp(op) && op != OpGETIDX && op != OpGETIDX0 &&
+			op != OpEQ && op != OpLT && op != OpLE && op != OpGT && op != OpGE {
 			continue
 		}
-		site := &cd.sites[in.x]
+		site := &cd.sites[x]
 		if site.cls == nil {
 			continue
 		}

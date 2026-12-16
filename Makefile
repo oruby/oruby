@@ -102,6 +102,7 @@ test:
 	(cd gem/process && go test)
 	(cd gem/pty && go test)
 	(cd gem/racc && go test)
+	(cd gem/ractor && go test)
 	(cd gem/rack && go test)
 	(cd gem/rbs && go test)
 	(cd gem/regexp && go test)

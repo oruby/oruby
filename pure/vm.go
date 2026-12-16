@@ -150,22 +150,20 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			goto status
 		}
 		{
-			in := &fs.cd.insns[pc]
-			op := in.op
+			in := fs.cd.insns[pc]
+			op := in.op()
 
 			switch op {
 			case OpNOP:
 			case OpMOVE:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = fs.regs[b]
 			case opMovePair:
-				b, ra := in.b, int(in.a)
-				next := &fs.cd.insns[pc+1]
-				fs.regs[ra] = fs.regs[b]
-				fs.regs[next.a] = fs.regs[next.b]
+				fs.regs[in.mpA1()] = fs.regs[in.mpB1()]
+				fs.regs[in.mpA2()] = fs.regs[in.mpB2()]
 				pc++
 			case OpLOADL:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				p := &fs.irep.Pool[b]
 				switch p.Type {
 				case PoolInt32, PoolInt64:
@@ -178,53 +176,53 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					fs.regs[ra] = nilValue
 				}
 			case OpLOADI8:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = IntValue(int64(b))
 			case OpLOADINEG:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = IntValue(-int64(b))
 			case OpLOADI__1, OpLOADI_0, OpLOADI_1, OpLOADI_2, OpLOADI_3, OpLOADI_4, OpLOADI_5, OpLOADI_6, OpLOADI_7:
-				ra := int(in.a)
-				fs.regs[ra] = IntValue(int64(in.op) - int64(OpLOADI_0))
+				ra := int(in.a())
+				fs.regs[ra] = IntValue(int64(in.op()) - int64(OpLOADI_0))
 			case OpLOADI16:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = IntValue(int64(int16(b)))
 			case OpLOADI32:
-				b, cc, ra := in.b, in.c, int(in.a)
-				fs.regs[ra] = IntValue(int64(int32(uint32(b)<<16 | uint32(cc))))
+				ra := int(in.a())
+				fs.regs[ra] = IntValue(int64(in.imm32()))
 			case OpLOADSYM:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = SymbolValue(fs.irep.Syms[b])
 			case OpLOADNIL:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.regs[ra] = nilValue
 			case OpLOADSELF:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.regs[ra] = fs.regs[0]
 			case OpLOADTRUE:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.regs[ra] = trueValue
 			case OpLOADFALSE:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.regs[ra] = falseValue
 			case OpGETGV, OpGETSV:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = mrb.GVGet(fs.irep.Syms[b])
 			case OpSETGV, OpSETSV:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				mrb.GVSet(fs.irep.Syms[b], fs.regs[ra])
 			case OpGETIV:
-				b, ra := in.b, int(in.a)
-				fs.regs[ra] = mrb.getIV(&fs.cd.ivc[in.x], fs.regs[0], fs.irep.Syms[b])
+				b, ra := in.b(), int(in.a())
+				fs.regs[ra] = mrb.getIV(&fs.cd.ivc[in.x()], fs.regs[0], fs.irep.Syms[b])
 			case OpSETIV:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
-				if err := mrb.setIV(&fs.cd.ivc[in.x], fs.regs[0], fs.irep.Syms[b], fs.regs[ra]); err != nil {
+				if err := mrb.setIV(&fs.cd.ivc[in.x()], fs.regs[0], fs.irep.Syms[b], fs.regs[ra]); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
 			case OpGETCV:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				v, err := mrb.cvGet(fs.ci, fs.irep.Syms[b])
 				if err != nil {
@@ -233,11 +231,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = v
 			case OpSETCV:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				mrb.cvSet(fs.ci, fs.irep.Syms[b], fs.regs[ra])
 			case OpGETCONST:
-				b, ra := in.b, int(in.a)
-				kc := &fs.cd.constc[in.x]
+				b, ra := in.b(), int(in.a())
+				kc := &fs.cd.constc[in.x()]
 				scope := scopeProc(fs.ci)
 				if kc.serial == mrb.constSerial && kc.scope == scope && scope != nil {
 					fs.regs[ra] = kc.val
@@ -257,7 +255,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = v
 			case OpSETCONST:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				mrb.ConstSet(mrb.lexicalClass(fs.ci), fs.irep.Syms[b], fs.regs[ra])
 				// a const_added hook ran Ruby: the stack may have moved, and
@@ -267,7 +265,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					goto raise
 				}
 			case OpGETMCNST:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				cls := fs.regs[ra].Class()
 				if cls == nil {
@@ -282,7 +280,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = v
 			case OpSETMCNST:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				cls := fs.regs[ra+1].Class()
 				if cls == nil {
@@ -295,30 +293,30 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					goto raise
 				}
 			case OpGETUPVAR:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				if e := uvenv(fs.ci, int(cc)); e != nil {
 					fs.regs[ra] = e.get(int(b))
 				} else {
 					fs.regs[ra] = nilValue
 				}
 			case OpSETUPVAR:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				if e := uvenv(fs.ci, int(cc)); e != nil {
 					e.set(mrb, int(b), fs.regs[ra])
 					mrb.wb(&e.RBasic, fs.regs[ra])
 				}
 			case OpGETIDX:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.ci.pc = pc + 1
 				if v, ok := mrb.vmFastAref(fs.ci, fs.regs[ra], fs.regs[ra+1]); ok {
 					fs.regs = fs.c.stack[fs.ci.base:]
 					fs.regs[ra] = v
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &fs.cd.sites[in.x])
+				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &fs.cd.sites[in.x()])
 				goto status
 			case OpGETIDX0:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				if v, ok := mrb.vmFastAref(fs.ci, fs.regs[b], IntValue(0)); ok {
 					fs.regs = fs.c.stack[fs.ci.base:]
@@ -327,20 +325,21 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = fs.regs[b]
 				fs.regs[ra+1] = IntValue(0)
-				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &fs.cd.sites[in.x])
+				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &fs.cd.sites[in.x()])
 				goto status
 			case OpSETIDX:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.ci.pc = pc + 1
 				if mrb.vmFastAset(fs.ci, fs.regs[ra], fs.regs[ra+1], fs.regs[ra+2]) {
 					fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 					break
 				}
-				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false, &fs.cd.sites[in.x])
+				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false, &fs.cd.sites[in.x()])
 				goto status
 			case OpJMP:
-				back := int(in.x) <= pc
-				pc = int(in.x) - 1
+				tgt := in.jmpTarget()
+				back := tgt <= pc
+				pc = tgt - 1
 				fs.ci.pc = pc + 1
 				if back && mrb.intr.Load() != 0 {
 					if mrb.vmSafepoint() {
@@ -349,10 +348,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					fs.regs = fs.c.stack[fs.ci.base:]
 				}
 			case OpJMPIF:
-				ra := int(in.a)
+				ra := int(in.a())
 				if fs.regs[ra].Truthy() {
-					back := int(in.x) <= pc
-					pc = int(in.x) - 1
+					tgt := in.jmpTarget()
+					back := tgt <= pc
+					pc = tgt - 1
 					fs.ci.pc = pc + 1
 					if back && mrb.intr.Load() != 0 {
 						if mrb.vmSafepoint() {
@@ -362,10 +362,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					}
 				}
 			case OpJMPNOT:
-				ra := int(in.a)
+				ra := int(in.a())
 				if !fs.regs[ra].Truthy() {
-					back := int(in.x) <= pc
-					pc = int(in.x) - 1
+					tgt := in.jmpTarget()
+					back := tgt <= pc
+					pc = tgt - 1
 					fs.ci.pc = pc + 1
 					if back && mrb.intr.Load() != 0 {
 						if mrb.vmSafepoint() {
@@ -375,10 +376,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					}
 				}
 			case OpJMPNIL:
-				ra := int(in.a)
+				ra := int(in.a())
 				if fs.regs[ra].IsNil() {
-					back := int(in.x) <= pc
-					pc = int(in.x) - 1
+					tgt := in.jmpTarget()
+					back := tgt <= pc
+					pc = tgt - 1
 					fs.ci.pc = pc + 1
 					if back && mrb.intr.Load() != 0 {
 						if mrb.vmSafepoint() {
@@ -389,14 +391,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 			case OpJMPUW:
 				fs.ci.pc = pc + 1
-				st = mrb.vmJumpUW(int(in.x))
+				st = mrb.vmJumpUW(in.jmpTarget())
 				goto status
 			case OpEXCEPT:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.regs[ra] = objValue(mrb.exc)
 				mrb.exc = nil
 			case OpRESCUE:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				ec := fs.regs[b].Class()
 				if ec == nil {
@@ -406,7 +408,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				ex := fs.regs[ra]
 				fs.regs[b] = BoolValue(ex.Type() != MrbTTBreak && mrb.IsKindOf(ex, ec))
 			case OpRAISEIF:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.ci.pc = pc + 1
 				v := fs.regs[ra]
 				if v.IsNil() {
@@ -420,17 +422,17 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				goto raise
 			case OpMATCHERR:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.ci.pc = pc + 1
 				if !fs.regs[ra].Truthy() {
 					mrb.exc = mrb.newExc(mrb.errClass("NoMatchingPatternError", mrb.standardError), "pattern not matched").basic()
 					goto raise
 				}
 			case opDefinedIvar:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				// `defined?(@x)` while Kernel#__defined_ivar? is the builtin
 				self := fs.regs[0]
-				if site := &fs.cd.sites[in.x]; site.m.special == methodDefinedIvar {
+				if site := &fs.cd.sites[in.x()]; site.m.special == methodDefinedIvar {
 					if cls := mrb.ClassOf(self); site.cls == cls && site.serial == cls.serial {
 						fs.regs[ra] = mrb.definedIvarOf(self, fs.irep.Syms[b])
 						fs.regs[ra+1] = SymbolValue(fs.irep.Syms[b])
@@ -440,47 +442,47 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = self // only the LOADSELF
 			case opSplatSend:
-				ra := int(in.a)
+				ra := int(in.a())
 				// the arguments and the block slot must lie within this
 				// frame's registers: a Go method that calls back into Ruby
 				// pushes that frame above them (frameTop)
-				if v := fs.regs[fs.cd.insns[pc+1].b]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(fs.irep.Nregs) {
-					snd := &fs.cd.insns[pc+3]
-					sa := int(snd.a)
+				if v := fs.regs[fs.cd.insns[pc+1].b()]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(fs.irep.Nregs) {
+					snd := fs.cd.insns[pc+3]
+					sa := int(snd.a())
 					elems := v.ary().a
 					n := len(elems)
 					fs.ci.pc = pc + 4
 					copy(fs.regs[sa+1:], elems)
 					kind := sendNormal
-					if snd.op == OpSSEND {
+					if snd.op() == OpSSEND {
 						fs.regs[sa] = fs.regs[0]
 						kind = sendSelf
 					}
-					site := &fs.cd.sites[in.x]
+					site := &fs.cd.sites[in.x()]
 					if site.picked && site.argc != uint8(n) {
 						// the site chose its fast path for another length
 						*site = callCache{listed: site.listed}
 					}
-					st = mrb.vmSend(kind, sa, fs.irep.Syms[snd.b], uint16(n), false, site)
+					st = mrb.vmSend(kind, sa, fs.irep.Syms[snd.b()], uint16(n), false, site)
 					goto status
 				}
 				fs.regs[ra] = nilValue // only the LOADNIL
 			case opMoveSend0:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = fs.regs[b]
-				in = &fs.cd.insns[pc+1]
+				in = fs.cd.insns[pc+1]
 				pc++
 				fs.ci.pc = pc + 1
 				fallthrough
 			case OpSEND, OpSEND0, OpSSEND, OpSSEND0:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				fs.ci.pc = pc + 1
 				kind := sendNormal
-				if in.op == OpSSEND || in.op == OpSSEND0 {
+				if in.op() == OpSSEND || in.op() == OpSSEND0 {
 					fs.regs[ra] = fs.regs[0]
 					kind = sendSelf
 				}
-				site := &fs.cd.sites[in.x]
+				site := &fs.cd.sites[in.x()]
 				// The fast paths below hold what the site cached without a
 				// refinement scope; a `using` later in this frame, or a
 				// refined block, must look the method up again (vmSend).
@@ -550,14 +552,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				st = mrb.vmSend(kind, ra, fs.irep.Syms[b], cc, false, site)
 				goto status
 			case OpSENDB, OpSSENDB:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				fs.ci.pc = pc + 1
 				kind := sendNormal
-				if in.op == OpSSENDB {
+				if in.op() == OpSSENDB {
 					fs.regs[ra] = fs.regs[0]
 					kind = sendSelf
 				}
-				site := &fs.cd.sites[in.x]
+				site := &fs.cd.sites[in.x()]
 				// a cached bytecode method with a block operand (invokeIrepBlock):
 				// push its frame and continue in it here
 				if site.inlineIrep && fs.c.ci+1 < len(fs.c.cis) && fs.ci.using == nil && fs.ci.proc.refinements == nil {
@@ -615,7 +617,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				st = mrb.vmCallSelfProc()
 				goto status
 			case OpBLKCALL:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				// a bytecode block: push its frame and continue in it here
 				// (vm_call_proc without the call and the status trip)
@@ -678,20 +680,20 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				st = mrb.vmBlkCall(ra, int(b))
 				goto status
 			case OpSUPER:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
-				st = mrb.vmSuper(ra, b, &fs.cd.sites[in.x])
+				st = mrb.vmSuper(ra, b, &fs.cd.sites[in.x()])
 				goto status
 			case OpARGARY:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				if err := mrb.vmArgary(fs.ci, fs.regs, ra, b); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
 			case OpENTER:
-				a := in.a
+				aspec := in.aspec()
 				fs.ci.pc = pc + 1
-				if err := mrb.vmEnter(fs.ci, MrbAspec(a)); err != nil {
+				if err := mrb.vmEnter(fs.ci, aspec); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
@@ -714,7 +716,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				pc = fs.ci.pc - 1                 // vmEnter skips the initializers of given optionals
 				fs.regs = fs.c.stack[fs.ci.base:] // vmEnter may have run Ruby code (#to_hash)
 			case OpKEY_P:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				kd := fs.regs[enterKwpos(fs.irep)]
 				ok := false
 				if fs.ci.nkw > 0 {
@@ -725,7 +727,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs = fs.c.stack[fs.ci.base:]
 				fs.regs[ra] = BoolValue(ok)
 			case OpKARG:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				k := SymbolValue(fs.irep.Syms[b])
 				if fs.ci.nkw > 0 {
 					// keywords passed without a Hash (CallInfo.kwbuf)
@@ -768,7 +770,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					goto raise
 				}
 			case OpRETURN:
-				ra := int(in.a)
+				ra := int(in.a())
 				v := fs.regs[ra]
 				// a plain frame entered from Go (Yield, Funcall) returns
 				// straight to it
@@ -819,7 +821,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				goto status
 			case OpRETSELF, OpRETNIL, OpRETTRUE, OpRETFALSE:
 				v := fs.regs[0]
-				switch in.op {
+				switch in.op() {
 				case OpRETNIL:
 					v = nilValue
 				case OpRETTRUE:
@@ -861,16 +863,16 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				st, fs.result = mrb.vmReturn(fs.c.ci, v)
 				goto status
 			case OpRETURN_BLK:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.ci.pc = pc + 1
 				st, fs.result = mrb.vmReturnBlk(ra)
 				goto status
 			case OpBREAK:
-				ra := int(in.a)
+				ra := int(in.a())
 				st, fs.result = mrb.vmBreak(ra)
 				goto status
 			case OpBLKPUSH:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				fs.ci.pc = pc + 1
 				v, err := mrb.vmBlkpush(fs.ci, fs.regs, b)
 				if err != nil {
@@ -885,14 +887,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = v
 			case OpADD, OpSUB, OpMUL, OpDIV:
-				ra := int(in.a)
+				ra := int(in.a())
 				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
-					if z, ok := intAddSub(in.op, x.Int(), y.Int()); ok {
+					if z, ok := intAddSub(in.op(), x.Int(), y.Int()); ok {
 						fs.regs[ra] = IntValue(z)
 						break
 					}
 				}
-				if v, ok := mrb.vmFastArith(fs.ci, in.op, fs.regs[ra], fs.regs[ra+1]); ok {
+				if v, ok := mrb.vmFastArith(fs.ci, in.op(), fs.regs[ra], fs.regs[ra+1]); ok {
 					fs.regs[ra] = v
 					if mrb.exc != nil {
 						fs.ci.pc = pc + 1
@@ -901,12 +903,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					break
 				}
 				fs.ci.pc = pc + 1
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, in.op), 1, false, &fs.cd.sites[in.x])
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, in.op()), 1, false, &fs.cd.sites[in.x()])
 				goto status
 			case OpADDI, OpSUBI:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				aop := OpADD
-				if in.op == OpSUBI {
+				if in.op() == OpSUBI {
 					aop = OpSUB
 				}
 				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
@@ -921,33 +923,32 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra+1] = IntValue(int64(b))
 				fs.ci.pc = pc + 1
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false, &fs.cd.sites[in.x])
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, aop), 1, false, &fs.cd.sites[in.x()])
 				goto status
 			case OpADDILV, OpSUBILV:
-				cc, ra := in.c, int(in.a)
+				cc, ra := in.c(), int(in.a())
 				fs.ci.pc = pc + 1
-				if err := mrb.addILV(in.op == OpSUBILV, ra, cc); err != nil {
+				if err := mrb.addILV(in.op() == OpSUBILV, ra, cc); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
 				fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 			case OpEQ, OpLT, OpLE, OpGT, OpGE:
-				ra := int(in.a)
+				ra := int(in.a())
 				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
-					fs.regs[ra] = BoolValue(intCompare(in.op, x.Int(), y.Int()))
+					fs.regs[ra] = BoolValue(intCompare(in.op(), x.Int(), y.Int()))
 					break
 				}
-				if v, ok := mrb.vmFastCompare(fs.ci, in.op, fs.regs[ra], fs.regs[ra+1]); ok {
+				if v, ok := mrb.vmFastCompare(fs.ci, in.op(), fs.regs[ra], fs.regs[ra+1]); ok {
 					fs.regs[ra] = v
 					break
 				}
 				fs.ci.pc = pc + 1
-				st = mrb.vmSend(sendOp, ra, arithSym(mrb, in.op), 1, false, &fs.cd.sites[in.x])
+				st = mrb.vmSend(sendOp, ra, arithSym(mrb, in.op()), 1, false, &fs.cd.sites[in.x()])
 				goto status
 			case opCmpJmpIf, opCmpJmpNot:
 				p0 := pc
-				cc, ra := in.c, int(in.a)
-				cop := Opcode(cc)
+				ra, cop := in.cjA(), in.cjCop()
 				var v Value
 				var ok bool
 				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
@@ -959,12 +960,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					// the operator method runs; the jump after it then runs
 					// as an instruction of its own (fs.ci.pc is pc+1)
 					fs.ci.pc = pc + 1
-					st = mrb.vmSend(sendOp, ra, arithSym(mrb, cop), 1, false, &fs.cd.sites[in.x])
+					st = mrb.vmSend(sendOp, ra, arithSym(mrb, cop), 1, false, &fs.cd.sites[in.cjSite()])
 					goto status
 				}
 				fs.regs[ra] = v
-				if v.Truthy() == (in.op == opCmpJmpIf) {
-					pc = int(fs.cd.insns[pc+1].x) - 1
+				if v.Truthy() == (in.op() == opCmpJmpIf) {
+					pc = in.cjTarget() - 1
 				} else {
 					pc++
 				}
@@ -977,16 +978,15 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 			case opMoveCmpImm:
 				p0 := pc
-				b, ra := in.b, int(in.a)
-				src := fs.regs[b]
+				ra := in.mciA()
+				src := fs.regs[in.mciB()]
 				if src.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
-					li, cj := &fs.cd.insns[pc+1], &fs.cd.insns[pc+2]
-					imm := int64(li.x)
-					r := intCompare(Opcode(cj.c), src.Int(), imm)
+					imm := in.mciImm()
+					r := intCompare(in.mciCop(), src.Int(), imm)
 					fs.regs[ra] = BoolValue(r)
 					fs.regs[ra+1] = IntValue(imm)
-					if r == (cj.op == opCmpJmpIf) {
-						pc = int(fs.cd.insns[pc+3].x) - 1
+					if r != in.mciNot() {
+						pc = in.mciTarget() - 1
 					} else {
 						pc += 3
 					}
@@ -1002,15 +1002,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs[ra] = src // only the MOVE; LOADI and compare+jump follow
 			case opMoveCmpReg:
 				p0 := pc
-				b, ra := in.b, int(in.a)
-				x, y := fs.regs[b], fs.regs[fs.cd.insns[pc+1].b]
+				ra := in.mcrA()
+				x, y := fs.regs[in.mcrB1()], fs.regs[in.mcrB2()]
 				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
-					cj := &fs.cd.insns[pc+2]
-					r := intCompare(Opcode(cj.c), x.Int(), y.Int())
+					r := intCompare(in.mcrCop(), x.Int(), y.Int())
 					fs.regs[ra] = BoolValue(r)
 					fs.regs[ra+1] = y
-					if r == (cj.op == opCmpJmpIf) {
-						pc = int(fs.cd.insns[pc+3].x) - 1
+					if r != in.mcrNot() {
+						pc = in.mcrTarget() - 1
 					} else {
 						pc += 3
 					}
@@ -1025,15 +1024,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = x // only the first MOVE
 			case opMoveAddImm:
-				b, ra := in.b, int(in.a)
-				src := fs.regs[b]
+				ra := in.maiA()
+				src := fs.regs[in.maiB()]
 				if src.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
-					ai := &fs.cd.insns[pc+1]
 					aop := OpADD
-					if ai.op == OpSUBI {
+					if in.maiSub() {
 						aop = OpSUB
 					}
-					if z, ok := intAddSub(aop, src.Int(), int64(ai.b)); ok {
+					if z, ok := intAddSub(aop, src.Int(), in.maiImm()); ok {
 						fs.regs[ra] = IntValue(z)
 						pc++
 						fs.ci.pc = pc + 1
@@ -1042,10 +1040,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = src // only the MOVE
 			case opMoveArith:
-				b, ra := in.b, int(in.a)
-				x, y := fs.regs[ra-1], fs.regs[b]
+				ra := in.maA()
+				x, y := fs.regs[ra-1], fs.regs[in.maB()]
 				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
-					if z, ok := intAddSub(fs.cd.insns[pc+1].op, x.Int(), y.Int()); ok {
+					aop := OpADD
+					if in.maSub() {
+						aop = OpSUB
+					}
+					if z, ok := intAddSub(aop, x.Int(), y.Int()); ok {
 						fs.regs[ra-1] = IntValue(z)
 						fs.regs[ra] = y
 						pc++
@@ -1056,15 +1058,15 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs[ra] = y // only the MOVE
 			case opAddILvJmp, opSubILvJmp:
 				p0 := pc
-				cc, ra := in.c, int(in.a)
+				ra, imm := in.ailA(), in.ailImm()
 				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
 					aop := OpADD
-					if in.op == opSubILvJmp {
+					if in.op() == opSubILvJmp {
 						aop = OpSUB
 					}
-					if z, ok := intAddSub(aop, x.Int(), int64(cc)); ok {
+					if z, ok := intAddSub(aop, x.Int(), int64(imm)); ok {
 						fs.regs[ra] = IntValue(z)
-						pc = int(fs.cd.insns[pc+1].x) - 1
+						pc = in.ailTarget() - 1
 						fs.ci.pc = pc + 1
 						if pc < p0 && mrb.intr.Load() != 0 {
 							if mrb.vmSafepoint() {
@@ -1076,7 +1078,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					}
 				}
 				// not an Integer: the ADDILV's work; the JMP runs next
-				if err := mrb.addILV(in.op == opSubILvJmp, ra, cc); err != nil {
+				fs.ci.pc = pc + 1
+				if err := mrb.addILV(in.op() == opSubILvJmp, ra, imm); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
@@ -1085,13 +1088,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				mrb.exc = mrb.newExc(mrb.scriptErrorClass(), fs.cd.sc.err).basic()
 				goto raise
 			case OpARRAY:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = mrb.AryNewFrom(fs.regs[ra : ra+int(b)])
 			case OpARRAY2:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				fs.regs[ra] = mrb.AryNewFrom(fs.regs[b : int(b)+int(cc)])
 			case OpARYCAT:
-				ra := int(in.a)
+				ra := int(in.a())
 				if fs.regs[ra].IsNil() {
 					fs.regs[ra] = mrb.AryNew()
 				}
@@ -1109,13 +1112,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				ary.a = aryCat(ary.a, splat.ary().a)
 				mrb.wbSlice(&ary.RBasic, splat.ary().a)
 			case OpARYPUSH:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				ary := fs.regs[ra].ary()
 				pushVals := fs.regs[ra+1 : ra+1+int(b)]
 				ary.a = aryCat(ary.a, pushVals)
 				mrb.wbSlice(&ary.RBasic, pushVals)
 			case OpARYSPLAT:
-				ra := int(in.a)
+				ra := int(in.a())
 				v, err := mrb.splat(fs.regs[ra])
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
@@ -1124,7 +1127,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs = fs.c.stack[fs.ci.base:]
 				fs.regs[ra] = v
 			case OpAREF:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				v := fs.regs[b]
 				if v.Type() == MrbTTArray {
 					fs.regs[ra] = aryEntry(v.ary().a, int(cc))
@@ -1134,24 +1137,24 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					fs.regs[ra] = nilValue
 				}
 			case OpASET:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				ary := fs.regs[b].ary()
 				mrb.arySet(ary, int(cc), fs.regs[ra])
 			case OpAPOST:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				fs.regs[ra] = mrb.vmApost(fs.regs[ra], fs.regs[ra:], int(b), int(cc))
 			case OpINTERN:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.regs[ra] = SymbolValue(mrb.InternBytes(fs.regs[ra].Bytes()))
 			case OpSYMBOL:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = SymbolValue(mrb.InternBytes(fs.irep.Pool[b].Str))
 			case OpSTRING:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = mrb.StrNewBytes(fs.irep.Pool[b].Str)
 			case opFString:
-				b, cc, ra := in.b, in.c, int(in.a)
-				fc := &fs.cd.fstr[in.x]
+				b, cc, ra := in.b(), in.c(), int(in.a())
+				fc := &fs.cd.fstr[in.x()]
 				if fc.mrb != mrb || fc.serial != mrb.stringClass.serial {
 					v, ok := mrb.fstringLiteral(fs.irep.Pool[b].Str)
 					if !ok {
@@ -1164,7 +1167,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				pc += int(cc) - 1
 				fs.ci.pc = pc + 1
 			case OpSTRCAT:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.ci.pc = pc + 1
 				s, err := mrb.objAsString(fs.regs[ra+1])
 				if err != nil {
@@ -1179,7 +1182,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				dst.str().b = append(dst.str().b, s...)
 			case OpHASH:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				h := newHashCap(mrb, int(b))
 				for i := 0; i < int(b); i++ {
 					h.set(mrb, fs.regs[ra+2*i], fs.regs[ra+2*i+1])
@@ -1187,14 +1190,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs = fs.c.stack[fs.ci.base:]
 				fs.regs[ra] = h.Value()
 			case OpHASHADD:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				h := fs.regs[ra].hash()
 				for i := 0; i < int(b); i++ {
 					h.set(mrb, fs.regs[ra+1+2*i], fs.regs[ra+2+2*i])
 				}
 				fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 			case OpHASHCAT:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.ci.pc = pc + 1
 				src := fs.regs[ra+1]
 				if src.IsNil() {
@@ -1213,24 +1216,24 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				src.hash().each(func(k, v Value) bool { h.set(mrb, k, v); return true })
 				fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 			case OpLAMBDA, OpBLOCK, OpMETHOD:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				flags := opLLambda
-				if in.op == OpBLOCK {
+				if in.op() == OpBLOCK {
 					flags = opLBlock
-				} else if in.op == OpMETHOD {
+				} else if in.op() == OpMETHOD {
 					flags = opLMethod
 				}
 				// a block the decoder saw go straight into the next call is
 				// lazy (code.go markLazyBlocks: fs.c=1)
-				fs.regs[ra] = mrb.makeProc(fs.ci, fs.irep.Reps[b], flags, in.op == OpBLOCK && cc == 1).Value()
+				fs.regs[ra] = mrb.makeProc(fs.ci, fs.irep.Reps[b], flags, in.op() == OpBLOCK && cc == 1).Value()
 			case OpRANGE_INC, OpRANGE_EXC:
-				ra := int(in.a)
-				fs.regs[ra] = mrb.RangeNew(fs.regs[ra], fs.regs[ra+1], in.op == OpRANGE_EXC)
+				ra := int(in.a())
+				fs.regs[ra] = mrb.RangeNew(fs.regs[ra], fs.regs[ra+1], in.op() == OpRANGE_EXC)
 			case OpOCLASS:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.regs[ra] = mrb.objectClass.Value()
 			case OpCLASS:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				base := fs.regs[ra]
 				if base.IsNil() {
@@ -1244,7 +1247,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs = fs.c.stack[fs.ci.base:]
 				fs.regs[ra] = k.Value()
 			case OpMODULE:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				base := fs.regs[ra]
 				if base.IsNil() {
@@ -1258,7 +1261,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs = fs.c.stack[fs.ci.base:]
 				fs.regs[ra] = k.Value()
 			case OpEXEC:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				cls := fs.regs[ra].Class()
 				p := mrb.procAlloc(fs.irep.Reps[b])
@@ -1277,7 +1280,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				st = stJump
 				goto status
 			case OpDEF:
-				b, ra := in.b, int(in.a)
+				b, ra := in.b(), int(in.a())
 				target := fs.regs[ra].Class()
 				p := fs.regs[ra+1].proc()
 				mid := fs.irep.Syms[b]
@@ -1291,7 +1294,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					}
 				}
 			case OpTDEF:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				target := mrb.crefClass(fs.ci)
 				mid := fs.irep.Syms[b]
 				p := mrb.makeProc(fs.ci, fs.irep.Reps[cc], opLMethod, false)
@@ -1305,7 +1308,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					}
 				}
 			case OpSDEF:
-				b, cc, ra := in.b, in.c, int(in.a)
+				b, cc, ra := in.b(), in.c(), int(in.a())
 				fs.ci.pc = pc + 1
 				if b := fs.regs[ra].basic(); b != nil && b.frozen {
 					mrb.exc = mrb.errExc(mrb.frozenErr(fs.regs[ra]))
@@ -1325,7 +1328,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					goto raise
 				}
 			case OpALIAS:
-				a, b := in.a, in.b
+				a, b := in.a(), in.b()
 				fs.ci.pc = pc + 1
 				cref := mrb.crefClass(fs.ci)
 				if err := mrb.AliasMethod(cref, fs.irep.Syms[a], fs.irep.Syms[b]); err != nil {
@@ -1337,10 +1340,10 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					goto raise
 				}
 			case OpUNDEF:
-				a := in.a
+				a := in.a()
 				mrb.UndefMethod(mrb.crefClass(fs.ci), fs.irep.Syms[a])
 			case OpSCLASS:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.ci.pc = pc + 1
 				sc, err := mrb.SingletonClass(fs.regs[ra])
 				if err != nil {
@@ -1349,10 +1352,10 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = sc.Value()
 			case OpTCLASS:
-				ra := int(in.a)
+				ra := int(in.a())
 				fs.regs[ra] = mrb.crefClass(fs.ci).Value()
 			case OpDEBUG:
-				a, b, cc := in.a, in.b, in.c
+				a, b, cc := in.a(), in.b(), in.c()
 				if h, ok := mrb.debugHooks[b]; ok {
 					fs.ci.pc = pc + 1
 					if err := h(mrb, fs.ci, fs.regs, a, cc); err != nil {
@@ -1363,7 +1366,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 				}
 			case OpERR:
-				a := in.a
+				a := in.a()
 				fs.ci.pc = pc + 1
 				mrb.exc = mrb.newExc(mrb.localJumpError, string(fs.irep.Pool[a].Str)).basic()
 				goto raise
@@ -1371,11 +1374,16 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.ci.pc = pc + 1
 				st, fs.result = mrb.vmStop()
 				goto status
+			case opWide:
+				if wst := mrb.vmExecWide(&fs, &pc); wst >= 0 {
+					st = wst
+					goto status
+				}
 			default:
-				a, b, cc := in.a, in.b, in.c
+				a, b, cc := in.a(), in.b(), in.c()
 				fs.ci.pc = pc + 1
-				x := mrb.opHooks[in.op]
-				insn := Insn{Op: in.op, A: a, B: b, C: cc, Ext: in.ext,
+				x := mrb.opHooks[in.op()]
+				insn := Insn{Op: in.op(), A: a, B: b, C: cc, Ext: 0,
 					Addr: fs.cd.byteAddr(pc), Next: fs.cd.byteAddr(pc + 1)}
 				if err := x.hook(mrb, fs.ci, fs.regs, insn); err != nil {
 					mrb.exc = mrb.errExc(err)

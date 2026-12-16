@@ -3775,7 +3775,7 @@ func TestMovePairPreservesOrderAndBranchEntry(t *testing.T) {
 				byte(OpMOVE), 4, 2,
 				byte(OpRETURN), 4,
 			}}
-			if got := ir.decoded(mrb).insns[4].op; got != opMovePair {
+			if got := ir.decoded(mrb).insns[4].op(); got != opMovePair {
 				t.Fatalf("first MOVE decoded as %v, want opMovePair", got)
 			}
 			v, err := mrb.RunIrep(ir)
@@ -3833,7 +3833,7 @@ func TestCoalesceReturns(t *testing.T) {
 		byte(OpMOVE), 2, 1,
 		byte(OpRETURN), 2,
 	}}
-	if op := irMove.decoded(mrb).insns[1].op; op != OpRETURN {
+	if op := irMove.decoded(mrb).insns[1].op(); op != OpRETURN {
 		t.Fatalf("decoded op = %v, want OpRETURN", op)
 	}
 	v, err := mrb.RunIrep(irMove)
@@ -3846,7 +3846,7 @@ func TestCoalesceReturns(t *testing.T) {
 		byte(OpLOADTRUE), 1,
 		byte(OpRETURN), 1,
 	}}
-	if op := irTrue.decoded(mrb).insns[0].op; op != OpRETTRUE {
+	if op := irTrue.decoded(mrb).insns[0].op(); op != OpRETTRUE {
 		t.Fatalf("decoded op = %v, want OpRETTRUE", op)
 	}
 	v, err = mrb.RunIrep(irTrue)
@@ -3861,7 +3861,7 @@ func TestCoalesceReturns(t *testing.T) {
 		byte(OpLOADFALSE), 1,
 		byte(OpRETURN), 1,
 	}}
-	if op := irJump.decoded(mrb).insns[2].op; op != OpLOADFALSE {
+	if op := irJump.decoded(mrb).insns[2].op(); op != OpLOADFALSE {
 		t.Fatalf("jumped target coalesced unexpectedly: %v", op)
 	}
 	v, err = mrb.RunIrep(irJump)

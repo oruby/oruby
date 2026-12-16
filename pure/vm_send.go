@@ -256,10 +256,10 @@ func (mrb *MrbState) kwUnpackTarget(m Method, kind int) bool {
 		return false
 	}
 	cd := p.irep.decoded(mrb)
-	if len(cd.insns) == 0 || cd.insns[0].op != OpENTER {
+	if len(cd.insns) == 0 || cd.insns[0].op() != OpENTER {
 		return false
 	}
-	asp := MrbAspec(cd.insns[0].a)
+	asp := cd.insns[0].aspec()
 	return asp.key() > 0 && asp.kdict() == 0
 }
 

@@ -52,10 +52,15 @@ p s
 	walk = func(ir *Irep) {
 		if cd := mrb.irepCode(ir); cd != nil {
 			for i, in := range cd.insns {
-				if !isSendOp(in.op) || in.x < 0 {
+				op, x := in.op(), in.x()
+				if op == opWide {
+					w := &cd.sc.wide[in.wideIdx()]
+					op, x = w.op, w.x
+				}
+				if !isSendOp(op) || x < 0 {
 					continue
 				}
-				cc := &cd.sites[in.x]
+				cc := &cd.sites[x]
 				if !cc.picked {
 					continue
 				}
@@ -110,7 +115,7 @@ func TestMoveSendPreservesDispatch(t *testing.T) {
 	}
 	run := func(ir *Irep, want int64) {
 		t.Helper()
-		if decoded := ir.decoded(mrb).insns[3].op; decoded != opMoveSend0 {
+		if decoded := ir.decoded(mrb).insns[3].op(); decoded != opMoveSend0 {
 			t.Fatalf("decoded %v, want opMoveSend0", decoded)
 		}
 		v, err := mrb.RunIrep(ir)
@@ -149,10 +154,10 @@ func TestCompareJumpFused(t *testing.T) {
 	walk = func(ir *Irep) {
 		if cd := mrb.irepCode(ir); cd != nil {
 			for _, in := range cd.insns {
-				if in.op == opCmpJmpIf || in.op == opCmpJmpNot {
+				if in.op() == opCmpJmpIf || in.op() == opCmpJmpNot {
 					fused++
 				}
-				if in.op == opMoveCmpImm {
+				if in.op() == opMoveCmpImm {
 					heads++
 				}
 			}

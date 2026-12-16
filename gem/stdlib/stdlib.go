@@ -36,6 +36,7 @@ import (
 	_ "github.com/oruby/oruby/gem/process"
 	_ "github.com/oruby/oruby/gem/pty"
 	_ "github.com/oruby/oruby/gem/racc"
+	_ "github.com/oruby/oruby/gem/ractor"
 	"github.com/oruby/oruby/gem/rb"
 	_ "github.com/oruby/oruby/gem/regexp"
 	_ "github.com/oruby/oruby/gem/regexp/full"

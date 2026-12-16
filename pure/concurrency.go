@@ -132,6 +132,7 @@ func (mrb *MrbState) initConcurrency() {
 
 	mrb.initFiber()
 	threadCls := mrb.initThreads(threadErr)
+	mrb.initRactor()
 
 	// Mutex / Thread::Mutex (lock-free single-worker state machine)
 	mutexCls := mrb.DefineClass("Mutex", mrb.objectClass)
