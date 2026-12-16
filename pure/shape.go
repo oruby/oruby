@@ -323,7 +323,7 @@ func objectIVs(v Value) *ivTable {
 	if v.Type() != MrbTTObject {
 		return nil
 	}
-	return v.obj().iv
+	return &v.obj().ivs
 }
 
 // getIV reads name from self through cache ic.
@@ -331,10 +331,7 @@ func (mrb *MrbState) getIV(ic *ivCache, self Value, name MrbSym) Value {
 	if self == 0 || self&7 != 0 || Type((self>>3)&0x1f) != MrbTTObject {
 		return mrb.IVGet(self, name)
 	}
-	t := mrb.obj(self).iv
-	if t == nil {
-		return mrb.IVGet(self, name)
-	}
+	t := &mrb.obj(self).ivs
 	if t.shape == ic.shape && t.shape != nil {
 		return t.vals[ic.idx]
 	}
@@ -352,8 +349,8 @@ func (mrb *MrbState) setIV(ic *ivCache, self Value, name MrbSym, v Value) error 
 		return mrb.IVSet(self, name, v)
 	}
 	o := mrb.obj(self)
-	t := o.iv
-	if t == nil || o.frozen {
+	t := &o.ivs
+	if o.frozen {
 		return mrb.IVSet(self, name, v)
 	}
 	if t.shape == ic.shape && t.shape != nil {

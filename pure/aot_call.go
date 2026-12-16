@@ -1095,8 +1095,8 @@ func (mrb *MrbState) AotResolvePureAccessor(recv Value, mid MrbSym) (*Value, boo
 	if m.special != methodAttrReader || recv.Type() != MrbTTObject {
 		return nil, false
 	}
-	t := recv.obj().iv
-	if t == nil || t.shape == nil {
+	t := &recv.obj().ivs
+	if t.shape == nil {
 		return nil, false
 	}
 	i := t.shape.slot(m.attr)

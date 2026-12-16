@@ -185,7 +185,8 @@ type MrbState struct {
 	rngMT *mt19937
 	// objectIDs are the object_ids handed out: MRI's sequential ids (8,
 	// 16, ...), never reused; the sweep drops a freed object's (hasID)
-	objectIDs map[*RBasic]int64
+	objectIDs  map[*RBasic]int64
+	genericIVs map[uint32]*ivTable
 	// parkedStacks are the saved scratch of fibers that resumed another
 	// (fiberResume): GC roots until it returns
 	parkedStacks        map[*fiberStack]struct{}

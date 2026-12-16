@@ -137,7 +137,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodRaw(sc, mrb.sym.uminus, Method{Func: func(mrb *MrbState, self Value) Value {
 		// rb_str_uminus: a plain UTF-8 String is interned (one frozen String per
 		// content); a subclass's, binary, or one with instance variables is frozen
-		if b := self.basic(); b.c == mrb.stringClass && b.iv == nil && b.flags&strEncodingMask == 0 {
+		if b := self.basic(); b.c == mrb.stringClass && !b.hasGenericIV && b.flags&strEncodingMask == 0 {
 			return mrb.internString(self)
 		}
 		if self.basic().frozen {
@@ -860,7 +860,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsReq(2))
 	mrb.DefineMethodV(sc, "freeze", func(mrb *MrbState, self Value) Value { self.basic().frozen = true; return self }, ArgsNone())
 	mrb.DefineMethodV(sc, "dup", func(mrb *MrbState, self Value) Value {
-		if b := self.basic(); b.c != mrb.stringClass || b.iv != nil {
+		if b := self.basic(); b.c != mrb.stringClass || b.hasGenericIV {
 			return objDup(mrb, self) // a subclass's or one with ivars: Kernel#dup
 		}
 		v := mrb.StrNewBytes(self.str().b)

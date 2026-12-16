@@ -340,7 +340,7 @@ func (mrb *MrbState) MinorGC() {
 	}
 	scanObj := func(b *RBasic) {
 		markClass(b.c)
-		markIV(b.iv)
+		markIV(mrb.basicIV(b))
 		switch b.tt {
 		case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
 			c := (*RClass)(unsafe.Pointer(b))
@@ -772,6 +772,9 @@ func (mrb *MrbState) MinorGC() {
 			if b.hasID {
 				mrb.forgetObjectID(b)
 			}
+			if b.hasGenericIV {
+				delete(mrb.genericIVs, id)
+			}
 			mrb.recycleNurseryObj(b, start, n)
 			mrb.objs[id] = nil
 			mrb.gcLive--
@@ -799,6 +802,9 @@ func (mrb *MrbState) MinorGC() {
 		if mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
 			if b.hasID {
 				mrb.forgetObjectID(b)
+			}
+			if b.hasGenericIV {
+				delete(mrb.genericIVs, id)
 			}
 			mrb.recycleNurseryObj(b, start, n)
 			mrb.objs[id] = nil

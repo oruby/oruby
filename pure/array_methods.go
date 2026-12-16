@@ -1289,7 +1289,7 @@ func (mrb *MrbState) initArray() {
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(ac, "dup", func(mrb *MrbState, self Value) Value {
-		if b := self.basic(); b.c != mrb.arrayClass || b.iv != nil {
+		if b := self.basic(); b.c != mrb.arrayClass || b.hasGenericIV {
 			return objDup(mrb, self) // a subclass's or one with ivars: Kernel#dup
 		}
 		return mrb.AryNewFrom(self.ary().a)

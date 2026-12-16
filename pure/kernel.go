@@ -1440,7 +1440,7 @@ func kernelRaise(mrb *MrbState, self Value) Value {
 			}
 		}
 		mrb.ivSetBasic(ex.basic(), causeKey, cause)
-	} else if b := ex.basic(); b.iv == nil || !ivHas(b.iv, causeKey) {
+	} else if b := ex.basic(); !ivHas(mrb.basicIV(b), causeKey) {
 		cur := mrb.GVGet(mrb.sym.errinfo)
 		if cur.Type() != MrbTTException || cur == ex {
 			cur = nilValue

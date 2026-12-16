@@ -131,6 +131,7 @@ func (m Method) Defined() bool { return !m.isUndef() && (m.Proc != nil || m.Func
 // mt is the module's own table.
 type RClass struct {
 	RBasic
+	iv    *ivTable
 	mrb   *MrbState
 	mt    *methodTable
 	super *RClass

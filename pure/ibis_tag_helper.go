@@ -343,10 +343,11 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 				return fallback()
 			}
 			b := self.basic()
-			if b == nil || b.iv == nil {
+			t := mrb.basicIV(b)
+			if t == nil {
 				return fallback()
 			}
-			attrsVal, ok := b.iv.get(symAttrs)
+			attrsVal, ok := t.get(symAttrs)
 			if !ok || attrsVal.Type() != MrbTTHash || attrsVal.hash().c != m.hashClass {
 				return fallback()
 			}

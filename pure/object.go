@@ -186,7 +186,6 @@ func (mrb *MrbState) newObject(c *RClass, n int) Value {
 		o.ivs.vals = make([]Value, 0, n)
 	}
 	o.tt, o.c = MrbTTObject, c
-	o.iv = &o.ivs
 	return mrb.registerObj(&o.RBasic)
 }
 

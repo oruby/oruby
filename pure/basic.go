@@ -3,19 +3,21 @@
 
 package pure
 
+import "unsafe"
+
 // RBasic is the header every heap object starts with (MRB_OBJECT_HEADER).
 // Unlike mruby there is no gc color or next pointer: objects are ordinary Go
-// allocations and the Go collector reclaims them. Every object can carry
-// instance variables (mruby keeps those of non-RObject types in a side
-// table, giv).
+// allocations and the Go collector reclaims them. RObject and RClass embed
+// their own ivTable; non-RObject/RClass types store rare ivars in
+// MrbState.genericIVs keyed by handle id (guarded by hasGenericIV).
 type RBasic struct {
-	c      *RClass
-	val    Value
-	tt     Type
-	frozen bool
-	hasID  bool // object_id assigned (MrbState.objectIDs; in the padding)
-	flags  uint32
-	iv     *ivTable
+	c            *RClass
+	val          Value
+	tt           Type
+	frozen       bool
+	hasID        bool // object_id assigned (MrbState.objectIDs; in the padding)
+	hasGenericIV bool // has entry in MrbState.genericIVs (non-RObject/RClass)
+	flags        uint32
 }
 
 // Class returns the object's class (the singleton class, if it has one).
@@ -51,18 +53,83 @@ func (mrb *MrbState) ObjFreeze(v Value) Value {
 	return v.Freeze()
 }
 
-func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
-	if o.iv == nil {
-		o.iv = &ivTable{}
+func (mrb *MrbState) basicIV(b *RBasic) *ivTable {
+	if b == nil {
+		return nil
 	}
-	o.iv.set(mrb, k, v)
+	switch b.tt {
+	case MrbTTObject:
+		return &(*RObject)(unsafe.Pointer(b)).ivs
+	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
+		return (*RClass)(unsafe.Pointer(b)).iv
+	}
+	if !b.hasGenericIV || mrb.genericIVs == nil {
+		return nil
+	}
+	return mrb.genericIVs[uint32(b.val>>8)]
+}
+
+func (mrb *MrbState) ensureBasicIV(b *RBasic) *ivTable {
+	switch b.tt {
+	case MrbTTObject:
+		return &(*RObject)(unsafe.Pointer(b)).ivs
+	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
+		c := (*RClass)(unsafe.Pointer(b))
+		if c.iv == nil {
+			c.iv = &ivTable{}
+		}
+		return c.iv
+	}
+	if mrb.genericIVs == nil {
+		mrb.genericIVs = make(map[uint32]*ivTable)
+	}
+	id := uint32(b.val >> 8)
+	t := mrb.genericIVs[id]
+	if t == nil {
+		t = &ivTable{}
+		mrb.genericIVs[id] = t
+		b.hasGenericIV = true
+	}
+	return t
+}
+
+func (mrb *MrbState) setBasicIV(b *RBasic, t *ivTable) {
+	switch b.tt {
+	case MrbTTObject:
+		if t != nil {
+			(*RObject)(unsafe.Pointer(b)).ivs = *t
+		} else {
+			(*RObject)(unsafe.Pointer(b)).ivs = ivTable{}
+		}
+	case MrbTTClass, MrbTTModule, MrbTTSClass, MrbTTIClass:
+		(*RClass)(unsafe.Pointer(b)).iv = t
+	default:
+		id := uint32(b.val >> 8)
+		if t == nil {
+			if b.hasGenericIV && mrb.genericIVs != nil {
+				delete(mrb.genericIVs, id)
+				b.hasGenericIV = false
+			}
+			return
+		}
+		if mrb.genericIVs == nil {
+			mrb.genericIVs = make(map[uint32]*ivTable)
+		}
+		mrb.genericIVs[id] = t
+		b.hasGenericIV = true
+	}
+}
+
+func (mrb *MrbState) ivSetBasic(o *RBasic, k MrbSym, v Value) {
+	t := mrb.ensureBasicIV(o)
+	t.set(mrb, k, v)
 	mrb.wb(o, v)
 	if (o.tt == MrbTTClass || o.tt == MrbTTModule || o.tt == MrbTTSClass) && isConstName(mrb.Name(k)) {
 		mrb.constSerial++
 	}
 	// the next instance of the class gets room for this many up front
-	if o.tt == MrbTTObject && o.c != nil && len(o.iv.vals) > int(o.c.ivHint) {
-		o.c.ivHint = uint16(len(o.iv.vals))
+	if o.tt == MrbTTObject && o.c != nil && len(t.vals) > int(o.c.ivHint) {
+		o.c.ivHint = uint16(len(t.vals))
 	}
 }
 
@@ -73,7 +140,7 @@ func (mrb *MrbState) IVGet(v Value, k MrbSym) Value {
 	if b == nil {
 		return nilValue
 	}
-	x, _ := b.iv.get(k)
+	x, _ := mrb.basicIV(b).get(k)
 	return x
 }
 
@@ -88,16 +155,17 @@ func (mrb *MrbState) SetIV(v Value, name string, x Value) error {
 // IVForEach iterates over v's instance variables in insertion order.
 func (mrb *MrbState) IVForEach(v Value, fn func(MrbSym, Value) bool) {
 	b := v.basic()
-	if b == nil || b.iv == nil || b.iv.shape == nil || b.iv.shape.n == 0 {
+	t := mrb.basicIV(b)
+	if t == nil || t.shape == nil || t.shape.n == 0 {
 		return
 	}
-	n := b.iv.shape.n
+	n := t.shape.n
 	keys := make([]MrbSym, n)
-	for s := b.iv.shape; s != nil && s.n > 0; s = s.parent {
+	for s := t.shape; s != nil && s.n > 0; s = s.parent {
 		keys[s.n-1] = s.key
 	}
-	for i := 0; i < n && i < len(b.iv.vals); i++ {
-		if !fn(keys[i], b.iv.vals[i]) {
+	for i := 0; i < n && i < len(t.vals); i++ {
+		if !fn(keys[i], t.vals[i]) {
 			return
 		}
 	}
@@ -135,7 +203,7 @@ func (mrb *MrbState) IVDefined(v Value, k MrbSym) bool {
 	if b == nil {
 		return false
 	}
-	_, ok := b.iv.get(k)
+	_, ok := mrb.basicIV(b).get(k)
 	return ok
 }
 

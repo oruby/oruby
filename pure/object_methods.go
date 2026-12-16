@@ -193,8 +193,8 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "remove_instance_variable", func(mrb *MrbState, self Value) Value {
 		sym := mrb.symArg(mrb.GetArgsFirst())
-		if b := self.basic(); b != nil && b.iv != nil {
-			if v, ok := b.iv.del(mrb, sym); ok {
+		if t := mrb.basicIV(self.basic()); t != nil {
+			if v, ok := t.del(mrb, sym); ok {
 				return v
 			}
 		}
@@ -209,8 +209,8 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(2))
 	mrb.DefineMethodV(k, "instance_variables", func(mrb *MrbState, self Value) Value {
 		var out []Value
-		if b := self.basic(); b != nil && b.iv != nil {
-			for _, s := range b.iv.keys() {
+		if t := mrb.basicIV(self.basic()); t != nil {
+			for _, s := range t.keys() {
 				if strings.HasPrefix(mrb.Name(s), "@") {
 					out = append(out, SymbolValue(s))
 				}
@@ -455,7 +455,7 @@ func (mrb *MrbState) inspectPop() {
 
 func objInspect(mrb *MrbState, self Value) Value {
 	b := self.basic()
-	if b == nil || b.iv.len() == 0 || self.Type() != MrbTTObject {
+	if b == nil || self.Type() != MrbTTObject || self.obj().ivs.len() == 0 {
 		s, err := mrb.objAsString(self)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -471,7 +471,8 @@ func objInspect(mrb *MrbState, self Value) Value {
 	sb.WriteString(mrb.ClassName(mrb.ObjClass(self)))
 	sb.WriteString(":0x")
 	sb.WriteString(hexPtr(self.Ptr()))
-	for i, k := range b.iv.keys() {
+	ivs := &self.obj().ivs
+	for i, k := range ivs.keys() {
 		if i == 0 {
 			sb.WriteByte(' ')
 		} else {
@@ -479,7 +480,7 @@ func objInspect(mrb *MrbState, self Value) Value {
 		}
 		sb.WriteString(mrb.Name(k))
 		sb.WriteByte('=')
-		sb.WriteString(mrb.inspectString(b.iv.vals[i]))
+		sb.WriteString(mrb.inspectString(ivs.vals[i]))
 	}
 	sb.WriteByte('>')
 	return mrb.StrNew(sb.String())
@@ -517,13 +518,11 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		}
 		dup = mrb.registerObj(&clone.RBasic)
 	case MrbTTObject:
-		src := self.basic().iv
+		src := &self.obj().ivs
 		v := mrb.newObject(mrb.ObjClass(self), src.len())
-		if src != nil {
-			t := v.obj().iv
-			t.shape = src.shape
-			t.vals = append(t.vals, src.vals...)
-		}
+		t := &v.obj().ivs
+		t.shape = src.shape
+		t.vals = append(t.vals, src.vals...)
 		dup = v
 	case MrbTTCData:
 		// a new object sharing the Go value: initialize_copy (Random's)
@@ -531,10 +530,10 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		src := self.data()
 		d := &RData{Data: src.Data, Type: src.Type}
 		d.tt, d.c = MrbTTCData, mrb.ObjClass(self)
-		if src.iv != nil {
-			d.iv = &ivTable{shape: src.iv.shape, vals: append([]Value(nil), src.iv.vals...)}
-		}
 		dup = mrb.registerObj(&d.RBasic)
+		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
+			mrb.setBasicIV(&d.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
+		}
 	default:
 		return self
 	}
@@ -546,8 +545,8 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		if t == MrbTTString {
 			b.flags = sb.flags
 		}
-		if sb.iv != nil {
-			b.iv = &ivTable{shape: sb.iv.shape, vals: append([]Value(nil), sb.iv.vals...)}
+		if sbIV := mrb.basicIV(sb); sbIV != nil {
+			mrb.setBasicIV(b, &ivTable{shape: sbIV.shape, vals: append([]Value(nil), sbIV.vals...)})
 		}
 	}
 	return dup

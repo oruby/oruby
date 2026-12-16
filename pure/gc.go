@@ -164,6 +164,7 @@ func (mrb *MrbState) closeHeap() {
 	mrb.freeObjs = nil
 	mrb.freeObj2 = nil
 	mrb.freeObj4 = nil
+	mrb.genericIVs = nil
 }
 
 func (mrb *MrbState) registerObj(b *RBasic) Value {
@@ -283,7 +284,7 @@ func (g *fullGCMarker) markID(id uint32) {
 		return
 	}
 	g.marks[w] |= bit
-	if b.iv == nil {
+	if !b.hasGenericIV && b.tt != MrbTTObject {
 		switch b.tt {
 		case MrbTTString, MrbTTFloat, MrbTTBigInt, MrbTTRational:
 			if b.c == nil {
@@ -632,7 +633,7 @@ func (mrb *MrbState) FullGC() {
 			continue
 		}
 		gm.markClass(b.c)
-		gm.markIV(b.iv)
+		gm.markIV(mrb.basicIV(b))
 		switch b.tt {
 		case MrbTTArray:
 			a := (*RArray)(unsafe.Pointer(b))
@@ -784,6 +785,9 @@ func (mrb *MrbState) FullGC() {
 		if marks[id>>6]&(uint64(1)<<(id&63)) == 0 {
 			if b.hasID {
 				mrb.forgetObjectID(b)
+			}
+			if b.hasGenericIV {
+				delete(mrb.genericIVs, id)
 			}
 			objs[id] = nil
 			mrb.gcLive--

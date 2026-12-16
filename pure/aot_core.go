@@ -1076,7 +1076,7 @@ func (mrb *MrbState) AotIVGetShaped(obj Value, sym MrbSym) (Value, bool) {
 	if obj.Type() != MrbTTObject {
 		return nilValue, false
 	}
-	v, _ := obj.obj().iv.get(sym)
+	v, _ := obj.obj().ivs.get(sym)
 	return v, true
 }
 
@@ -1109,10 +1109,7 @@ func (mrb *MrbState) AotShapedBase(obj Value) (unsafe.Pointer, unsafe.Pointer, b
 	if obj.Type() != MrbTTObject {
 		return nil, nil, false
 	}
-	t := obj.obj().iv
-	if t == nil {
-		return nil, nil, false
-	}
+	t := &obj.obj().ivs
 	return unsafe.Pointer(t), unsafe.Pointer(t.shape), true
 }
 

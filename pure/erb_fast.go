@@ -273,11 +273,11 @@ func (mrb *MrbState) pickErbInvoker(cls *RClass, mid MrbSym, cc uint16, withBloc
 }
 
 func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
-	b := recv.basic()
-	if b.iv == nil {
+	t := mrb.basicIV(recv.basic())
+	if t == nil {
 		return nil, false
 	}
-	raw, ok := b.iv.get(mrb.erbFast.symRawBuffer)
+	raw, ok := t.get(mrb.erbFast.symRawBuffer)
 	if !ok || raw.Type() != MrbTTString {
 		return nil, false
 	}
@@ -502,13 +502,17 @@ func invokeConcurrentMapGet(mrb *MrbState, cc *callCache, a int, recv Value) int
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.concurrentMapCls || b.iv == nil {
+	if b.c != ef.concurrentMapCls {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	if db, ok := b.iv.get(ef.symDefaultBlock); ok && !db.IsNil() {
+	t := mrb.basicIV(b)
+	if t == nil {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	bv, ok := b.iv.get(ef.symBackend)
+	if db, ok := t.get(ef.symDefaultBlock); ok && !db.IsNil() {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	bv, ok := t.get(ef.symBackend)
 	if !ok || bv.Type() != MrbTTHash {
 		return invokeIrep(mrb, cc, a, recv)
 	}
@@ -533,10 +537,14 @@ func invokeConcurrentMapSet(mrb *MrbState, cc *callCache, a int, recv Value) int
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.concurrentMapCls || b.iv == nil {
+	if b.c != ef.concurrentMapCls {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	bv, ok := b.iv.get(ef.symBackend)
+	t := mrb.basicIV(b)
+	if t == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	bv, ok := t.get(ef.symBackend)
 	if !ok || bv.Type() != MrbTTHash {
 		return invokeIrep(mrb, cc, a, recv)
 	}
@@ -614,10 +622,11 @@ func (mrb *MrbState) AotErbRawBuf(self Value) (*RString, Value) {
 		return nil, nilValue
 	}
 	b := self.basic()
-	if b == nil || b.iv == nil {
+	t := mrb.basicIV(b)
+	if t == nil {
 		return nil, nilValue
 	}
-	outBuf, ok := b.iv.get(mrb.Intern("@output_buffer"))
+	outBuf, ok := t.get(mrb.Intern("@output_buffer"))
 	if !ok || outBuf.Type() != MrbTTObject || outBuf.basic().c != ef.outBufCls {
 		return nil, nilValue
 	}
@@ -722,10 +731,14 @@ func invokeReqGetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if (b.c != ef.adRequestCls && b.c != ef.rackRequestCls) || b.iv == nil {
+	if b.c != ef.adRequestCls && b.c != ef.rackRequestCls {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	ev, ok := b.iv.get(ef.symEnv)
+	t := mrb.basicIV(b)
+	if t == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	ev, ok := t.get(ef.symEnv)
 	if !ok || ev.Type() != MrbTTHash {
 		return invokeIrep(mrb, cc, a, recv)
 	}
@@ -782,10 +795,14 @@ func invokeReqSetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.adRequestCls || b.iv == nil {
+	if b.c != ef.adRequestCls {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	ev, ok := b.iv.get(ef.symEnv)
+	t := mrb.basicIV(b)
+	if t == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	ev, ok := t.get(ef.symEnv)
 	if !ok || ev.Type() != MrbTTHash {
 		return invokeIrep(mrb, cc, a, recv)
 	}
@@ -808,10 +825,14 @@ func invokeReqFetchHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.adRequestCls || b.iv == nil {
+	if b.c != ef.adRequestCls {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	ev, ok := b.iv.get(ef.symEnv)
+	t := mrb.basicIV(b)
+	if t == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	ev, ok := t.get(ef.symEnv)
 	if !ok || ev.Type() != MrbTTHash {
 		return invokeIrep(mrb, cc, a, recv)
 	}
@@ -981,10 +1002,14 @@ func invokeI18nProxyOwnedBy(mrb *MrbState, cc *callCache, a int, recv Value) int
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	b := recv.basic()
-	if b.c != ef.i18nProxyCls || b.iv == nil {
+	if b.c != ef.i18nProxyCls {
 		return invokeIrep(mrb, cc, a, recv)
 	}
-	lv, ok := b.iv.get(ef.symLookupContext)
+	t := mrb.basicIV(b)
+	if t == nil {
+		return invokeIrep(mrb, cc, a, recv)
+	}
+	lv, ok := t.get(ef.symLookupContext)
 	if !ok {
 		return invokeIrep(mrb, cc, a, recv)
 	}
