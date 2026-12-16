@@ -855,6 +855,11 @@ func (g *CodeGen) emitTypedSpecializedUnit(b *bytes.Buffer, plan *TypedPlan) {
 			if ins.Op == OpSSEND {
 				n = int(ins.C & 0xf)
 			}
+			if sym == "nil?" && n == 0 {
+				useB = true
+				fmt.Fprintf(&body, "\trb[%d] = false\n", ins.A)
+				continue
+			}
 			target, _ := g.lookupCallTarget(inf, sym, n)
 			targetFn := fnName
 			cplan := plan
@@ -1049,6 +1054,9 @@ func (g *CodeGen) emitTypedEntryGuard(out *bytes.Buffer, plan *TypedPlan) {
 	}
 	if plan.NeedsAryAset {
 		conds = append(conds, "mrb.AotIdxArmed(oruby.AotIdxAryAset)")
+	}
+	if plan.NeedsSelfNilGuard {
+		conds = append(conds, "!self.IsNil() && mrb.AotCoreOK(oruby.AotCoreObjNilP, self)")
 	}
 	for _, gc := range plan.GuardCalls {
 		symVar := g.internSym(gc.sym)

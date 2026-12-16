@@ -137,3 +137,39 @@ func TestSSAFoldTypedConstants(t *testing.T) {
 		t.Fatalf("expected R1 = LOADI8 50, got %v", u.Instructions[4])
 	}
 }
+
+func TestInheritedCalleeAndNilPTypedAOT(t *testing.T) {
+	src := `
+module Helpers
+  def helper(x) = x + 1
+end
+class Base
+  include Helpers
+end
+class A < Base; end
+class B < A; end
+class C < B
+  def run(n)
+    i = 0
+    s = 0
+    while i < n
+      s = helper(s)
+      s += 1 if nil?
+      i += 1
+    end
+    s
+  end
+end
+C.new.run(10)
+`
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	c := New(Options{PackageName: "main"})
+	goSrc, err := c.CompileRuby(mrb, src)
+	if err != nil {
+		t.Fatalf("CompileRuby failed: %v", err)
+	}
+	if !strings.Contains(goSrc, "_typed(") || len(c.TypedMethods) < 2 {
+		t.Fatalf("expected typed functions for helper and run, got TypedMethods=%v", c.TypedMethods)
+	}
+}

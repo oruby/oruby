@@ -132,41 +132,42 @@ type hashKinds struct {
 // TypedPlan holds the verified type-inference result for a compiled method
 // eligible for guarded pure-Go unboxed codegen (`func <fn>_typed(...)`).
 type TypedPlan struct {
-	Unit            *IRepUnit
-	FnName          string
-	Params          []PrimType
-	Return          PrimType
-	InTypes         [][]PrimType // InTypes[insIdx][reg] = inferred PrimType on entry to insIdx
-	InConsts        [][]string   // InConsts[insIdx][reg] = constant class/module name on entry to insIdx
-	NeedsIntGuard   bool
-	NeedsFloatGuard bool
-	NeedsSelf       bool                 // true if unit or a self-callee reads/writes @ivars
-	HasCalls        bool                 // true if unit makes direct calls (needs local _depth int)
-	HasIvarWrites   bool                 // true if unit executes OpSETIV
-	WritesAry       bool                 // true if unit executes OpSETIDX on a typed Array[T]
-	LArrKinds       map[string]PrimType  // allocation site ("@<insn>") -> element type (TypeInt64/TypeFloat64) of a Go-owned local array
-	LHashKinds      map[string]hashKinds // allocation site -> key/value types (and default) of a Go-owned local Hash
-	ReturnsLHash    bool                 // the return value is a local Hash, boxed at OpRETURN
-	NeedsHashNew    bool                 // Hash.new of a local Hash: guard Hash.new / Hash#initialize
-	NeedsHashAref   bool                 // local Hash []: guard Hash#[] armed
-	NeedsHashAset   bool                 // local Hash []=: guard Hash#[]= armed
-	NeedsStrEq      bool                 // String ==: guard String#== armed
-	NeedsStrAdd     bool                 // String +: guard String#+ armed
-	ReturnsLStr     bool                 // the return value is a local String, boxed at OpRETURN (Return is TypeLocalStr)
-	ReturnsLArr     bool                 // the return value is a local array, boxed into an mruby Array at OpRETURN (Return is Array[Integer]/Array[Float])
-	NeedsAryNew     bool                 // Array.new(n, v) of a local array: guard Array.new / Array#initialize
-	NeedsAryShl     bool                 // local array << : guard Array#<< not redefined
-	NeedsAryAset    bool                 // local array []=: guard Array#[]= armed
-	Ivars           []string             // sorted deduplicated @ivar symbols accessed by this unit
-	IvarsRead       map[string]bool
-	IvarsWritten    map[string]bool
-	CoreGuards      []string       // AotCoreID expressions checked via AotCoreClassOK
-	IdxGuards       []string       // AotIdxSlot expressions checked via AotIdxOK on Array[T] params
-	MathGuards      []string       // Math AotCoreID expressions checked via AotCoreOK(..., Math)
-	DirectCalls     []typedCallRef // direct callees inside this unit
-	GuardCalls      []typedCallRef // transitive deduplicated callees to guard at entry
-	FromRBS         bool
-	RBSNote         string
+	Unit              *IRepUnit
+	FnName            string
+	Params            []PrimType
+	Return            PrimType
+	InTypes           [][]PrimType // InTypes[insIdx][reg] = inferred PrimType on entry to insIdx
+	InConsts          [][]string   // InConsts[insIdx][reg] = constant class/module name on entry to insIdx
+	NeedsIntGuard     bool
+	NeedsFloatGuard   bool
+	NeedsSelf         bool                 // true if unit or a self-callee reads/writes @ivars
+	NeedsSelfNilGuard bool                 // true if unit calls self.nil? (guards !self.IsNil() && AotCoreObjNilP)
+	HasCalls          bool                 // true if unit makes direct calls (needs local _depth int)
+	HasIvarWrites     bool                 // true if unit executes OpSETIV
+	WritesAry         bool                 // true if unit executes OpSETIDX on a typed Array[T]
+	LArrKinds         map[string]PrimType  // allocation site ("@<insn>") -> element type (TypeInt64/TypeFloat64) of a Go-owned local array
+	LHashKinds        map[string]hashKinds // allocation site -> key/value types (and default) of a Go-owned local Hash
+	ReturnsLHash      bool                 // the return value is a local Hash, boxed at OpRETURN
+	NeedsHashNew      bool                 // Hash.new of a local Hash: guard Hash.new / Hash#initialize
+	NeedsHashAref     bool                 // local Hash []: guard Hash#[] armed
+	NeedsHashAset     bool                 // local Hash []=: guard Hash#[]= armed
+	NeedsStrEq        bool                 // String ==: guard String#== armed
+	NeedsStrAdd       bool                 // String +: guard String#+ armed
+	ReturnsLStr       bool                 // the return value is a local String, boxed at OpRETURN (Return is TypeLocalStr)
+	ReturnsLArr       bool                 // the return value is a local array, boxed into an mruby Array at OpRETURN (Return is Array[Integer]/Array[Float])
+	NeedsAryNew       bool                 // Array.new(n, v) of a local array: guard Array.new / Array#initialize
+	NeedsAryShl       bool                 // local array << : guard Array#<< not redefined
+	NeedsAryAset      bool                 // local array []=: guard Array#[]= armed
+	Ivars             []string             // sorted deduplicated @ivar symbols accessed by this unit
+	IvarsRead         map[string]bool
+	IvarsWritten      map[string]bool
+	CoreGuards        []string       // AotCoreID expressions checked via AotCoreClassOK
+	IdxGuards         []string       // AotIdxSlot expressions checked via AotIdxOK on Array[T] params
+	MathGuards        []string       // Math AotCoreID expressions checked via AotCoreOK(..., Math)
+	DirectCalls       []typedCallRef // direct callees inside this unit
+	GuardCalls        []typedCallRef // transitive deduplicated callees to guard at entry
+	FromRBS           bool
+	RBSNote           string
 }
 
 // RBSDiagnostic describes a static type or arity mismatch found between an RBS
@@ -214,7 +215,30 @@ func (g *CodeGen) lookupCallTarget(caller *unitInfo, sym string, numArgs int) (*
 			return u, true
 		}
 	}
-	return tryKey("", false)
+	if u, ok := tryKey("", false); ok {
+		return u, true
+	}
+	var match *IRepUnit
+	matches := 0
+	for k, u := range g.scopedDefs {
+		if k.method != sym || k.singleton || g.scopedDefCount[k] != 1 {
+			continue
+		}
+		inf := g.info[u]
+		if inf == nil || inf.needCtx {
+			continue
+		}
+		arity, ok := g.typedArityOf(u)
+		if !ok || arity != numArgs {
+			continue
+		}
+		match = u
+		matches++
+		if matches > 1 {
+			return nil, false
+		}
+	}
+	return match, matches == 1
 }
 
 // lookupSingletonCallTarget resolves an explicit Class.method call (e.g. Calc.mix).
@@ -689,7 +713,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 			in[0][i+1] = primToFlow(pt)
 		}
 
-		var needsInt, needsFloat, needsSelf, hasIvarWrites, writesAry bool
+		var needsInt, needsFloat, needsSelf, needsSelfNilGuard, hasIvarWrites, writesAry bool
 		var needsAryNew, needsAryShl, needsAryAset, needsStrEq, needsStrAdd bool
 		returnsLStr := false
 		retSites := map[string]bool{}
@@ -736,7 +760,7 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 
 		for iter := 0; iter < insCount*4+16; iter++ {
 			progress := false
-			needsInt, needsFloat, needsSelf, hasIvarWrites, writesAry = false, false, false, false, false
+			needsInt, needsFloat, needsSelf, needsSelfNilGuard, hasIvarWrites, writesAry = false, false, false, false, false, false
 			needsAryNew, needsAryShl, needsAryAset = false, false, false
 			needsStrEq, needsStrAdd = false, false
 			returnsLStr = false
@@ -1502,6 +1526,12 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 					if nk != 0 || n == 15 {
 						return nil, flowUnknown, ""
 					}
+					if sym == "nil?" && n == 0 {
+						needsSelf = true
+						needsSelfNilGuard = true
+						setReg(ins.A, flowBool)
+						break
+					}
 					target, ok := g.lookupCallTarget(inf, sym, n)
 					if !ok {
 						return nil, flowUnknown, ""
@@ -1523,6 +1553,9 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 						}
 						if tp.NeedsSelf {
 							needsSelf = true
+						}
+						if tp.NeedsSelfNilGuard {
+							needsSelfNilGuard = true
 						}
 					} else {
 						return nil, flowUnknown, ""
@@ -1647,37 +1680,38 @@ func (g *CodeGen) inferTypedPlan(unit *IRepUnit, paramTypes []PrimType, expected
 		}
 
 		plan := &TypedPlan{
-			Unit:            unit,
-			FnName:          inf.fn,
-			Params:          append([]PrimType(nil), paramTypes...),
-			Return:          retPrim,
-			InTypes:         inPrims,
-			InConsts:        inC,
-			NeedsIntGuard:   needsInt,
-			NeedsFloatGuard: needsFloat,
-			NeedsSelf:       needsSelf,
-			HasIvarWrites:   hasIvarWrites,
-			WritesAry:       writesAry,
-			ReturnsLArr:     returnsLArr,
-			ReturnsLStr:     retFlow == flowLStr,
-			ReturnsLHash:    retFlow == flowLHash,
-			NeedsStrEq:      needsStrEq,
-			NeedsStrAdd:     needsStrAdd,
-			NeedsHashNew:    needsHashNew,
-			NeedsHashAref:   needsHashAref,
-			NeedsHashAset:   needsHashAset,
-			NeedsAryNew:     needsAryNew,
-			NeedsAryShl:     needsAryShl,
-			NeedsAryAset:    needsAryAset,
-			Ivars:           sortedKeys(ivarSet),
-			IvarsRead:       ivarReadSet,
-			IvarsWritten:    ivarWriteSet,
-			CoreGuards:      sortedKeys(coreGuards),
-			IdxGuards:       sortedKeys(idxGuards),
-			MathGuards:      sortedKeys(mathGuards),
-			DirectCalls:     directCalls,
-			FromRBS:         fromRBS,
-			RBSNote:         rbsSource,
+			Unit:              unit,
+			FnName:            inf.fn,
+			Params:            append([]PrimType(nil), paramTypes...),
+			Return:            retPrim,
+			InTypes:           inPrims,
+			InConsts:          inC,
+			NeedsIntGuard:     needsInt,
+			NeedsFloatGuard:   needsFloat,
+			NeedsSelf:         needsSelf,
+			NeedsSelfNilGuard: needsSelfNilGuard,
+			HasIvarWrites:     hasIvarWrites,
+			WritesAry:         writesAry,
+			ReturnsLArr:       returnsLArr,
+			ReturnsLStr:       retFlow == flowLStr,
+			ReturnsLHash:      retFlow == flowLHash,
+			NeedsStrEq:        needsStrEq,
+			NeedsStrAdd:       needsStrAdd,
+			NeedsHashNew:      needsHashNew,
+			NeedsHashAref:     needsHashAref,
+			NeedsHashAset:     needsHashAset,
+			NeedsAryNew:       needsAryNew,
+			NeedsAryShl:       needsAryShl,
+			NeedsAryAset:      needsAryAset,
+			Ivars:             sortedKeys(ivarSet),
+			IvarsRead:         ivarReadSet,
+			IvarsWritten:      ivarWriteSet,
+			CoreGuards:        sortedKeys(coreGuards),
+			IdxGuards:         sortedKeys(idxGuards),
+			MathGuards:        sortedKeys(mathGuards),
+			DirectCalls:       directCalls,
+			FromRBS:           fromRBS,
+			RBSNote:           rbsSource,
 		}
 		if len(hashK) > 0 {
 			plan.LHashKinds = make(map[string]hashKinds, len(hashK))
