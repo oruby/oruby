@@ -55,3 +55,16 @@ func TestCompileRubySharedZeroAllocsAndIsolation(t *testing.T) {
 		t.Fatalf("shared entry timeout mutated: %v", r1.timeout)
 	}
 }
+
+func TestRegexpToSUnionBalancedParens(t *testing.T) {
+	if hasBalancedParens("a)|(?-mix:b") {
+		t.Fatal("expected unbalanced parens for union body")
+	}
+	if !hasBalancedParens("(a|b)[)](c)") {
+		t.Fatal("expected balanced parens")
+	}
+	src, opts := regexToSOptions("(?-mix:a)|(?-mix:b)", 0)
+	if src != "(?-mix:a)|(?-mix:b)" || opts != 0 {
+		t.Fatalf("got (%q, %d), want original union", src, opts)
+	}
+}

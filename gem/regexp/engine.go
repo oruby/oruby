@@ -142,6 +142,9 @@ type Regexp struct {
 
 	namesOnce sync.Once
 	names     []string
+
+	toSOnce  sync.Once
+	toSCache string
 }
 
 // RegexpError is a pattern compile error; the gem raises it as RegexpError.

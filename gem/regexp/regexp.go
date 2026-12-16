@@ -596,13 +596,22 @@ func ivOptions(mrb *rt.MrbState, self rt.Value) int {
 
 // regexToS returns (?flags-flags:source), as Regexp#to_s
 func regexToS(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	src, opts := regexToSOptions(ivString(mrb, self, "@source"), ivOptions(mrb, self))
-	on, off := optionFlags(opts)
-	s := "(?" + on
-	if off != "" {
-		s += "-" + off
+	formatToS := func(source string, options int) string {
+		src, opts := regexToSOptions(source, options)
+		on, off := optionFlags(opts)
+		s := "(?" + on
+		if off != "" {
+			s += "-" + off
+		}
+		return s + ":" + src + ")"
 	}
-	return mrb.StringValue(s + ":" + src + ")")
+	if r := regexpOf(mrb, self); r != nil {
+		r.toSOnce.Do(func() {
+			r.toSCache = formatToS(ivString(mrb, self, "@source"), ivOptions(mrb, self))
+		})
+		return mrb.StringValue(r.toSCache)
+	}
+	return mrb.StringValue(formatToS(ivString(mrb, self, "@source"), ivOptions(mrb, self)))
 }
 
 // escapeSlashes escapes unescaped "/" for Regexp#inspect

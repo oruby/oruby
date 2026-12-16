@@ -54,9 +54,13 @@ func initRack(mrb *rt.MrbState) any {
 	return nil
 }
 
+type rackHeaderPair struct {
+	k, v string
+}
+
 type rackResponse struct {
 	status   int
-	headers  http.Header
+	headers  []rackHeaderPair
 	body     [][]byte
 	err      error
 	hijacked bool
@@ -459,7 +463,7 @@ func (s *rackServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *rackServer) serveRubyHTTP(w http.ResponseWriter, r *http.Request) {
 	var body []byte
-	if r.Body != nil {
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
 		var err error
 		body, err = io.ReadAll(r.Body)
 		_ = r.Body.Close()
@@ -501,10 +505,8 @@ func (s *rackServer) serveRubyHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error: "+resp.err.Error(), http.StatusInternalServerError)
 		return
 	}
-	for k, vals := range resp.headers {
-		for _, v := range vals {
-			w.Header().Add(k, v)
-		}
+	for _, kv := range resp.headers {
+		w.Header().Add(kv.k, kv.v)
 	}
 	status := resp.status
 	if status == 0 {
@@ -625,11 +627,11 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, w http.Resp
 	return rackResponse{status: int(status), headers: hdrs, body: chunks}
 }
 
-func rackHeaders(mrb *rt.MrbState, value rt.Value) http.Header {
-	headers := make(http.Header)
+func rackHeaders(mrb *rt.MrbState, value rt.Value) []rackHeaderPair {
 	if !value.IsHash() {
-		return headers
+		return nil
 	}
+	var headers []rackHeaderPair
 
 	set := func(key, val rt.Value) {
 		if val.IsNil() {
@@ -639,12 +641,12 @@ func rackHeaders(mrb *rt.MrbState, value rt.Value) http.Header {
 		if val.IsArray() {
 			// Rack 3 represents repeated headers with an array.
 			for _, part := range rt.RArraySlice(val) {
-				headers.Add(name, part.String())
+				headers = append(headers, rackHeaderPair{name, part.String()})
 			}
 		} else {
 			// Rack 2 represents repeated headers with newlines.
 			for part := range strings.SplitSeq(val.String(), "\n") {
-				headers.Add(name, part)
+				headers = append(headers, rackHeaderPair{name, part})
 			}
 		}
 	}
@@ -659,6 +661,7 @@ func rackHeaders(mrb *rt.MrbState, value rt.Value) http.Header {
 			}
 		}
 		if stringKeys {
+			headers = make([]rackHeaderPair, 0, len(entries))
 			for _, entry := range entries {
 				if entry[0].IsString() {
 					set(entry[0], entry[1])
@@ -669,7 +672,9 @@ func rackHeaders(mrb *rt.MrbState, value rt.Value) http.Header {
 	}
 
 	keys := mrb.HashKeys(value)
-	for i := 0; i < rt.RArrayLen(keys.Value()); i++ {
+	n := rt.RArrayLen(keys.Value())
+	headers = make([]rackHeaderPair, 0, n)
+	for i := 0; i < n; i++ {
 		key := mrb.AryRef(keys, i)
 		if val, err := rt.Funcall(mrb, value, "[]", key); err == nil {
 			set(key, val)
@@ -798,7 +803,7 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return s.serveFrom(mrb, self, p)
 		}
 	}
-	err := s.listen(true)
+	err := s.listen(workers)
 	if workers {
 		if err == nil {
 			workersBy[addr] = s
@@ -858,7 +863,14 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			}
 			return self
 		case signaled:
-			if err := mrb.CheckSignals(); err != nil {
+			if !workers {
+				s.mrb.Lock()
+			}
+			err := mrb.CheckSignals()
+			if !workers {
+				s.mrb.Unlock()
+			}
+			if err != nil {
 				s.shutdown()
 				return mrb.RaiseError(err)
 			}
@@ -1165,10 +1177,8 @@ func (p *PoolServer) ServeRuby(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error: "+resp.err.Error(), http.StatusInternalServerError)
 		return
 	}
-	for k, vals := range resp.headers {
-		for _, v := range vals {
-			w.Header().Add(k, v)
-		}
+	for _, kv := range resp.headers {
+		w.Header().Add(kv.k, kv.v)
 	}
 	status := resp.status
 	if status == 0 {

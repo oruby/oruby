@@ -504,13 +504,45 @@ func regexToSOptions(src string, options int) (string, int) {
 		}
 		if len(p) > 0 && p[0] == ':' && p[len(p)-1] == ')' {
 			inner := p[1 : len(p)-1]
-			if _, err := compileRuby(inner, options&(IgnoreCase|Multiline|Extended)); err == nil {
-				return inner, options
+			if hasBalancedParens(inner) {
+				if _, err := compileRuby(inner, options&(IgnoreCase|Multiline|Extended)); err == nil {
+					return inner, options
+				}
 			}
 		}
 		return orig, origOpts
 	}
 	return src, options
+}
+
+func hasBalancedParens(s string) bool {
+	depth := 0
+	inClass := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			continue
+		}
+		switch c {
+		case '[':
+			inClass = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0 && !inClass
 }
 
 func matchCheck(mrb *rt.MrbState, self, str rt.Value) bool {

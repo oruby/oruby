@@ -95,10 +95,8 @@ func (p *PurePool) ServeHTTPWithTimings(rw http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	for k, vals := range resp.headers {
-		for _, v := range vals {
-			rw.Header().Add(k, v)
-		}
+	for _, kv := range resp.headers {
+		rw.Header().Add(kv.k, kv.v)
 	}
 	if resp.status <= 0 {
 		resp.status = http.StatusOK
