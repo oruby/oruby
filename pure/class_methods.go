@@ -376,14 +376,14 @@ func (mrb *MrbState) initModuleAndClass() {
 		var out []Value
 		for k := self.class(); k != nil; k = k.super {
 			if k.mt != nil {
-				for mid, m := range k.mt.m {
+				k.mt.each(func(mid MrbSym, m Method) {
 					if !seen[mid] {
 						seen[mid] = true
 						if m.Defined() && wantVis(m.Vis) {
 							out = append(out, SymbolValue(mid))
 						}
 					}
-				}
+				})
 			}
 			if !includeSuper {
 				break
@@ -498,7 +498,7 @@ func (mrb *MrbState) initModuleAndClass() {
 			mid := mrb.symArg(a)
 			m, _ := mrb.FindMethod(sc, mid)
 			if m.isUndef() && self.Type() == MrbTTModule {
-				if im, ok := self.class().mt.m[mid]; ok && !im.isUndef() {
+				if im, ok := self.class().mt.get(mid); ok && !im.isUndef() {
 					im.Vis = VisPrivate
 					mrb.DefineMethodRaw(sc, mid, im)
 					continue

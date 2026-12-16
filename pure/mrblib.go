@@ -65,10 +65,10 @@ func (mrb *MrbState) loadMrbgems() {
 	saved := make([]map[MrbSym]Method, len(classes))
 	for i, c := range classes {
 		if c.mt != nil {
-			saved[i] = make(map[MrbSym]Method, len(c.mt.m))
-			for k, m := range c.mt.m {
+			saved[i] = make(map[MrbSym]Method, c.mt.len())
+			c.mt.each(func(k MrbSym, m Method) {
 				saved[i][k] = m
-			}
+			})
 		}
 	}
 	if mrb.shared != nil {
@@ -86,13 +86,17 @@ func (mrb *MrbState) loadMrbgems() {
 	for i, c := range classes {
 		// a new method that calls an internal helper only mruby's C side has
 		// (__min, __fill_exec, ...) is dropped: the inherited one stays
-		for k, m := range c.mt.m {
+		var toDrop []MrbSym
+		c.mt.each(func(k MrbSym, m Method) {
 			if _, had := saved[i][k]; had || m.Proc == nil || m.Proc.irep == nil {
-				continue
+				return
 			}
 			if h := mrb.missingHelper(c, m.Proc.irep); h != "" {
-				delete(c.mt.m, k)
+				toDrop = append(toDrop, k)
 			}
+		})
+		for _, k := range toDrop {
+			c.mt.del(k)
 		}
 		for k, m := range saved[i] {
 			mrb.DefineMethodRaw(c, k, m)

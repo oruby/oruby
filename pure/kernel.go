@@ -38,7 +38,7 @@ func (mrb *MrbState) initKernel() {
 	// block_given? reads its caller's frame, so it needs a frame of its own
 	bg := mrb.Intern("block_given?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
-		m := c.mt.m[bg]
+		m, _ := c.mt.get(bg)
 		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, bg, m)
 	}
@@ -48,7 +48,7 @@ func (mrb *MrbState) initKernel() {
 	for _, fnName := range []string{"lambda", "proc"} {
 		sym := mrb.Intern(fnName)
 		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
-			m := c.mt.m[sym]
+			m, _ := c.mt.get(sym)
 			m.flags |= methodFlagNeedsFrame
 			mrb.DefineMethodRaw(c, sym, m)
 		}
@@ -522,7 +522,7 @@ func (mrb *MrbState) initKernel() {
 	}, ArgsReq(1))
 	rrSym := mrb.Intern("require_relative")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
-		m := c.mt.m[rrSym]
+		m, _ := c.mt.get(rrSym)
 		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, rrSym, m)
 	}
@@ -548,7 +548,7 @@ func (mrb *MrbState) initKernel() {
 	for _, fnName := range []string{"__dir__", "caller_locations", "caller"} {
 		sym := mrb.Intern(fnName)
 		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
-			m := c.mt.m[sym]
+			m, _ := c.mt.get(sym)
 			m.flags |= methodFlagNeedsFrame
 			mrb.DefineMethodRaw(c, sym, m)
 		}
@@ -605,7 +605,7 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "__method_recursive?", kernelMethodRecursiveP, ArgsArg(1, 1))
 	mr := mrb.Intern("__method_recursive?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
-		m := c.mt.m[mr]
+		m, _ := c.mt.get(mr)
 		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, mr, m)
 	}
@@ -625,7 +625,7 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "__defined_ivar?", func(mrb *MrbState, self Value) Value {
 		return mrb.definedIvarOf(self, mrb.symArg(mrb.GetArgsFirst()))
 	}, ArgsReq(1))
-	if m := k.mt.m[mrb.sym.definedIvar]; m.Func != nil {
+	if m, _ := k.mt.get(mrb.sym.definedIvar); m.Func != nil {
 		m.special = methodDefinedIvar
 		mrb.DefineMethodRaw(k, mrb.sym.definedIvar, m)
 	}
@@ -657,7 +657,7 @@ func (mrb *MrbState) initKernel() {
 	for _, fnName := range []string{"__callee__", "__method__"} {
 		sym := mrb.Intern(fnName)
 		for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
-			m := c.mt.m[sym]
+			m, _ := c.mt.get(sym)
 			m.flags |= methodFlagNeedsFrame
 			mrb.DefineMethodRaw(c, sym, m)
 		}
@@ -905,7 +905,7 @@ func (mrb *MrbState) initKernel() {
 	}, ArgsReq(1))
 	dy := mrb.Intern("__defined_yield?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {
-		m := c.mt.m[dy]
+		m, _ := c.mt.get(dy)
 		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, dy, m)
 	}

@@ -182,8 +182,8 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 	for c := range mrb.autoloads {
 		vm.markClass(c, 0, "mrb.autoloads")
 	}
-	for c := range mrb.constLocs {
-		vm.markClass(c, 0, "mrb.constLocs")
+	for k := range mrb.constLocs {
+		vm.markClass(k.cls, 0, "mrb.constLocs")
 	}
 	vm.markVals(mrb.relitVals, 0, "mrb.relitVals")
 	for _, id := range mrb.gcArena {
@@ -366,9 +366,9 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 				vm.markClass(v, id, "class.ref.v")
 			}
 			if c.mt != nil {
-				for _, m := range c.mt.m {
+				c.mt.each(func(_ MrbSym, m Method) {
 					vm.markProc(m.Proc, id, "class.mt")
-				}
+				})
 			}
 			for i := 0; i < int(c.resolvedInlineLen); i++ {
 				rm := c.resolvedInline[i].r

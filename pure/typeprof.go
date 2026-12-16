@@ -111,16 +111,16 @@ func (mrb *MrbState) CollectAllTypeFeedback() TypeFeedback {
 		if c == nil || c.mt == nil {
 			return
 		}
-		for mid, m := range c.mt.m {
+		c.mt.each(func(mid MrbSym, m Method) {
 			if m.Proc == nil || mrb.irepCode(m.Proc.irep) == nil {
-				continue
+				return
 			}
 			fb := mrb.CollectMethodTypeFeedback(m.Proc.irep)
 			if len(fb.Sites) == 0 {
-				continue
+				return
 			}
 			tf.Methods[prefix+mrb.Name(mid)] = fb
-		}
+		})
 	}
 	for _, b := range mrb.objs {
 		if b == nil || (b.tt != MrbTTClass && b.tt != MrbTTModule) {

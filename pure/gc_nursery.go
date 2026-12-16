@@ -352,9 +352,9 @@ func (mrb *MrbState) MinorGC() {
 				markClass(v)
 			}
 			if c.mt != nil {
-				for _, m := range c.mt.m {
+				c.mt.each(func(_ MrbSym, m Method) {
 					markProc(m.Proc)
-				}
+				})
 			}
 			for i := 0; i < int(c.resolvedInlineLen); i++ {
 				rm := c.resolvedInline[i].r

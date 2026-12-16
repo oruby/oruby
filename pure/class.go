@@ -191,11 +191,122 @@ func (c *RClass) Name() string {
 // Super returns the superclass link (including ICLASSes).
 func (c *RClass) Super() *RClass { return c.super }
 
-type methodTable struct {
-	m map[MrbSym]Method
+const methodTableSmallMax = 6
+
+type methodEntry struct {
+	mid MrbSym
+	m   Method
 }
 
-func newMethodTable() *methodTable { return &methodTable{m: make(map[MrbSym]Method)} }
+type methodTable struct {
+	small []methodEntry
+	m     map[MrbSym]Method // nil while len(small) <= methodTableSmallMax
+}
+
+func newMethodTable() *methodTable { return &methodTable{} }
+
+func (mt *methodTable) get(mid MrbSym) (Method, bool) {
+	if mt == nil {
+		return Method{}, false
+	}
+	if mt.m != nil {
+		m, ok := mt.m[mid]
+		return m, ok
+	}
+	for i := range mt.small {
+		if mt.small[i].mid == mid {
+			return mt.small[i].m, true
+		}
+	}
+	return Method{}, false
+}
+
+func (mt *methodTable) set(mid MrbSym, m Method) {
+	if mt.m != nil {
+		mt.m[mid] = m
+		return
+	}
+	for i := range mt.small {
+		if mt.small[i].mid == mid {
+			mt.small[i].m = m
+			return
+		}
+	}
+	if len(mt.small) < methodTableSmallMax {
+		mt.small = append(mt.small, methodEntry{mid: mid, m: m})
+		return
+	}
+	mp := make(map[MrbSym]Method, methodTableSmallMax+2)
+	for _, e := range mt.small {
+		mp[e.mid] = e.m
+	}
+	mp[mid] = m
+	mt.small = nil
+	mt.m = mp
+}
+
+func (mt *methodTable) del(mid MrbSym) {
+	if mt == nil {
+		return
+	}
+	if mt.m != nil {
+		delete(mt.m, mid)
+		return
+	}
+	for i := range mt.small {
+		if mt.small[i].mid == mid {
+			last := len(mt.small) - 1
+			mt.small[i] = mt.small[last]
+			mt.small[last] = methodEntry{}
+			mt.small = mt.small[:last]
+			return
+		}
+	}
+}
+
+func (mt *methodTable) each(fn func(mid MrbSym, m Method)) {
+	if mt == nil {
+		return
+	}
+	if mt.m != nil {
+		for mid, m := range mt.m {
+			fn(mid, m)
+		}
+		return
+	}
+	for _, e := range mt.small {
+		fn(e.mid, e.m)
+	}
+}
+
+func (mt *methodTable) clone() *methodTable {
+	if mt == nil {
+		return nil
+	}
+	if mt.m != nil {
+		cp := make(map[MrbSym]Method, len(mt.m))
+		for mid, m := range mt.m {
+			cp[mid] = m
+		}
+		return &methodTable{m: cp}
+	}
+	if len(mt.small) == 0 {
+		return &methodTable{}
+	}
+	cp := make([]methodEntry, len(mt.small))
+	copy(cp, mt.small)
+	return &methodTable{small: cp}
+}
+
+func (mt *methodTable) len() int {
+	if mt == nil {
+		return 0
+	}
+	if mt.m != nil {
+		return len(mt.m)
+	}
+	return len(mt.small)
+}
 
 // MrbFuncV is a method implemented in Go. It reads its arguments with the
 // GetArgs* family and returns the result. To raise, it returns
@@ -742,7 +853,7 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	if m.Vis == VisPublic && (mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing) {
 		m.Vis = VisPrivate
 	}
-	orig.mt.m[mid] = m
+	orig.mt.set(mid, m)
 	if (mid == mrb.sym.methodAdded || mid == mrb.sym.singletonMethodAdded) && m.rubyCode() {
 		mrb.methodAddedHooks = true
 	}
@@ -760,10 +871,10 @@ func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
 	if orig.mt == nil {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
-	if m, ok := orig.mt.m[mid]; !ok || m.isUndef() {
+	if m, ok := orig.mt.get(mid); !ok || m.isUndef() {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
-	delete(orig.mt.m, mid)
+	orig.mt.del(mid)
 	mrb.methodsChanged(c)
 	return nil
 }
@@ -774,7 +885,7 @@ func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
 	if orig.mt == nil {
 		orig.mt = newMethodTable()
 	}
-	orig.mt.m[mid] = Method{flags: methodFlagUndef}
+	orig.mt.set(mid, Method{flags: methodFlagUndef})
 	mrb.methodsChanged(c)
 }
 
@@ -849,7 +960,7 @@ func lookupMethod(c *RClass, mid MrbSym) resolvedMethod {
 		if k.mt == nil {
 			continue
 		}
-		if m, ok := k.mt.m[mid]; ok {
+		if m, ok := k.mt.get(mid); ok {
 			if m.isUndef() {
 				break
 			}

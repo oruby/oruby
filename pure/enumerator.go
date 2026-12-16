@@ -249,7 +249,7 @@ func (mrb *MrbState) initEnumerator() {
 	enumWithoutBlock := func(c *RClass, withArgs bool, names ...string) {
 		for _, name := range names {
 			mid := mrb.Intern(name)
-			m, ok := c.mt.m[mid]
+			m, ok := c.mt.get(mid)
 			if !ok || m.Func == nil {
 				continue
 			}
@@ -296,7 +296,7 @@ func (mrb *MrbState) initEnumerator() {
 			return self
 		}, Aspec: ArgsReq(1) | ArgsKey(1, false), Vis: VisPrivate, special: methodInitCopyNop})
 	for _, c := range []*RClass{mrb.stringClass, mrb.arrayClass, mrb.hashClass} {
-		if m, ok := c.mt.m[mrb.Intern("replace")]; ok {
+		if m, ok := c.mt.get(mrb.Intern("replace")); ok {
 			m.Vis = VisPrivate
 			m.special = methodInitCopyNop
 			mrb.DefineMethodRaw(c, mrb.sym.initializeCopy, m)

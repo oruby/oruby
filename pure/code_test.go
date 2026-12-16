@@ -118,3 +118,37 @@ func TestPackedDinsnWideAndMoveCmpImm32(t *testing.T) {
 		t.Fatalf("RunIrep wide = %v, %v; want 12", vw, err)
 	}
 }
+
+func TestMethodTableSmallAndPromote(t *testing.T) {
+	mt := newMethodTable()
+	for i := 1; i <= methodTableSmallMax; i++ {
+		mt.set(MrbSym(i), Method{name: MrbSym(i)})
+	}
+	if mt.m != nil || mt.len() != methodTableSmallMax {
+		t.Fatalf("expected small slice of len %d, got m=%v len=%d", methodTableSmallMax, mt.m != nil, mt.len())
+	}
+	// Update existing in small slice
+	mt.set(MrbSym(3), Method{name: MrbSym(300)})
+	if m, ok := mt.get(MrbSym(3)); !ok || m.name != MrbSym(300) || mt.len() != methodTableSmallMax {
+		t.Fatalf("update in small slice failed: %+v ok=%v len=%d", m, ok, mt.len())
+	}
+	// Delete from small slice
+	mt.del(MrbSym(2))
+	if _, ok := mt.get(MrbSym(2)); ok || mt.len() != methodTableSmallMax-1 {
+		t.Fatalf("delete from small slice failed: ok=%v len=%d", ok, mt.len())
+	}
+	// Clone small slice
+	cp := mt.clone()
+	if cp.m != nil || cp.len() != mt.len() {
+		t.Fatalf("clone small slice failed: len=%d", cp.len())
+	}
+	// Promote to map
+	mt.set(MrbSym(20), Method{name: MrbSym(20)})
+	mt.set(MrbSym(21), Method{name: MrbSym(21)})
+	if mt.m == nil || mt.small != nil || mt.len() != methodTableSmallMax+1 {
+		t.Fatalf("promotion failed: m=%v small=%v len=%d", mt.m != nil, mt.small != nil, mt.len())
+	}
+	if m, ok := mt.get(MrbSym(21)); !ok || m.name != MrbSym(21) {
+		t.Fatalf("get after promotion failed: %+v ok=%v", m, ok)
+	}
+}

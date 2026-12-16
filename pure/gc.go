@@ -456,8 +456,8 @@ func (mrb *MrbState) FullGC() {
 	for c := range mrb.autoloads {
 		gm.markClass(c)
 	}
-	for c := range mrb.constLocs {
-		gm.markClass(c)
+	for k := range mrb.constLocs {
+		gm.markClass(k.cls)
 	}
 	gm.markVals(mrb.relitVals)
 	for _, id := range mrb.gcArena {
@@ -653,9 +653,9 @@ func (mrb *MrbState) FullGC() {
 				gm.markClass(v)
 			}
 			if c.mt != nil {
-				for _, m := range c.mt.m {
+				c.mt.each(func(_ MrbSym, m Method) {
 					gm.markProc(m.Proc)
-				}
+				})
 			}
 			for i := 0; i < int(c.resolvedInlineLen); i++ {
 				rm := c.resolvedInline[i].r

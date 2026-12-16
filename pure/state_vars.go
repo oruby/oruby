@@ -116,18 +116,20 @@ func (mrb *MrbState) rubyLocation() (loc srcLoc, ok bool) {
 
 // noteConstLocation records where c::k is being set, for
 // const_source_location, without eagerly decoding DBG line tables at boot.
+type constLocKey struct {
+	cls *RClass
+	sym MrbSym
+}
+
 func (mrb *MrbState) noteConstLocation(c *RClass, k MrbSym) {
 	loc, ok := mrb.rawRubyLocation()
 	if !ok {
 		return
 	}
 	if mrb.constLocs == nil {
-		mrb.constLocs = make(map[*RClass]map[MrbSym]srcLoc)
+		mrb.constLocs = make(map[constLocKey]srcLoc)
 	}
-	if mrb.constLocs[c] == nil {
-		mrb.constLocs[c] = make(map[MrbSym]srcLoc)
-	}
-	mrb.constLocs[c][k] = loc
+	mrb.constLocs[constLocKey{cls: c, sym: k}] = loc
 	mrb.pinNursery(c.val)
 }
 
@@ -141,7 +143,7 @@ func (mrb *MrbState) constSourceLocation(c *RClass, k MrbSym, inherit bool) Valu
 		if x.tt == MrbTTIClass && x.c != nil {
 			owner = x.c
 		}
-		if loc, ok := mrb.constLocs[owner][k]; ok {
+		if loc, ok := mrb.constLocs[constLocKey{cls: owner, sym: k}]; ok {
 			file, line := loc.file, loc.line
 			if file == "" && loc.ir != nil {
 				file = loc.ir.Filename(loc.pc)

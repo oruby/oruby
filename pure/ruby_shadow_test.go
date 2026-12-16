@@ -35,15 +35,15 @@ func TestNoRubyMethodHidesGo(t *testing.T) {
 			return
 		}
 		anc := mrb.Ancestors(c)
-		for k, m := range c.mt.m {
+		c.mt.each(func(k MrbSym, m Method) {
 			if !isRuby(m) {
-				continue
+				return
 			}
 			for _, a := range anc[1:] {
 				if a.mt == nil {
 					continue
 				}
-				am, ok := a.mt.m[k]
+				am, ok := a.mt.get(k)
 				if !ok || !am.Defined() {
 					continue
 				}
@@ -55,7 +55,7 @@ func TestNoRubyMethodHidesGo(t *testing.T) {
 				}
 				break
 			}
-		}
+		})
 	}
 	seen := map[*RClass]bool{}
 	for _, v := range mods.ary().a {

@@ -20,7 +20,7 @@ func (mrb *MrbState) initProc() {
 	}, ArgsAny())
 	sc := mrb.singletonClassOf(&pc.RBasic)
 	newSym := mrb.Intern("new")
-	m := sc.mt.m[newSym]
+	m, _ := sc.mt.get(newSym)
 	m.flags |= methodFlagNeedsFrame
 	mrb.DefineMethodRaw(sc, newSym, m)
 	call := func(mrb *MrbState, self Value) Value {

@@ -121,14 +121,14 @@ func (mrb *MrbState) initObject() {
 				break
 			}
 			if c.mt != nil {
-				for mid, m := range c.mt.m {
+				c.mt.each(func(mid MrbSym, m Method) {
 					if !seen[mid] {
 						seen[mid] = true
 						if m.Defined() && wantVis(m.Vis) {
 							out = append(out, SymbolValue(mid))
 						}
 					}
-				}
+				})
 			}
 			if !includeSuper && c.tt != MrbTTSClass && c.tt != MrbTTIClass {
 				break
@@ -244,7 +244,7 @@ func (mrb *MrbState) initObject() {
 		return mrb.RaiseError(mrb.noMethodErr(self, a[0].Sym()))
 	}, Aspec: ArgsAny(), Vis: VisPrivate})
 	mrb.UndefMethod(k, mrb.Intern("method_missing"))
-	delete(k.mt.m, mrb.Intern("method_missing"))
+	k.mt.del(mrb.Intern("method_missing"))
 
 	// main's to_s/inspect
 	sc := mrb.singletonClassOf(mrb.topSelf.basic())
@@ -510,10 +510,7 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 			super:  src.super,
 		}
 		if src.mt != nil {
-			clone.mt = &methodTable{m: make(map[MrbSym]Method, len(src.mt.m))}
-			for k, m := range src.mt.m {
-				clone.mt.m[k] = m
-			}
+			clone.mt = src.mt.clone()
 		}
 		if src.iv != nil {
 			clone.iv = &ivTable{shape: src.iv.shape, vals: append([]Value(nil), src.iv.vals...)}
@@ -622,10 +619,7 @@ func objClone(mrb *MrbState, self Value) Value {
 		newSC := mrb.allocClass(MrbTTSClass, sb.c.c, origClass)
 		newSC.attached = dup
 		if sb.c.mt != nil {
-			newSC.mt = &methodTable{m: make(map[MrbSym]Method, len(sb.c.mt.m))}
-			for k, m := range sb.c.mt.m {
-				newSC.mt.m[k] = m
-			}
+			newSC.mt = sb.c.mt.clone()
 		}
 		// Reconstruct MrbTTIClass nodes in exact lookup order.
 		ins := newSC

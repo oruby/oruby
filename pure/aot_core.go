@@ -1696,7 +1696,7 @@ func (mrb *MrbState) AotDigestSHA256Hex(recv, arg Value) (Value, bool) {
 	// Fall back if Digest::SHA256's own singleton class overrides hexdigest or
 	// if the Digest::Class hexdigest method isn't present.
 	if c.c != nil && c.c.tt == MrbTTSClass {
-		if _, ok := c.c.mt.m[mrb.Intern("hexdigest")]; ok {
+		if _, ok := c.c.mt.get(mrb.Intern("hexdigest")); ok {
 			return nilValue, false
 		}
 	}

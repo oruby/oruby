@@ -41,7 +41,7 @@ type MrbState struct {
 	finalizerIDs []int
 	// constLocs are where constants were set from Ruby code (or autoloaded
 	// from), for Module#const_source_location
-	constLocs map[*RClass]map[MrbSym]srcLoc
+	constLocs map[constLocKey]srcLoc
 
 	threads threadScheduler
 	// intr asks the running thread to stop at its next safepoint (a
