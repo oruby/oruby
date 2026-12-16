@@ -35,13 +35,14 @@ import (
 // when mixed).
 type RHash struct {
 	RBasic
-	ents    []hashEntry
-	nlive   int32
-	dead    int32
-	kind    uint8
-	ix      *hashIndex // nil for a small Symbol, Integer or String Hash
-	ifnone  Value
-	defProc *RProc
+	ents       []hashEntry
+	inlineEnts [4]hashEntry
+	nlive      int32
+	dead       int32
+	kind       uint8
+	ix         *hashIndex // nil for a small Symbol, Integer or String Hash
+	ifnone     Value
+	defProc    *RProc
 }
 
 // hashIndex is the part of a Hash only a large or mixed one uses, apart so
@@ -99,6 +100,7 @@ func newHash(mrb *MrbState) *RHash {
 	h := mrb.allocHash()
 	h.tt = MrbTTHash
 	h.c = mrb.hashClass
+	h.ents = h.inlineEnts[:0:len(h.inlineEnts)]
 	mrb.registerObj(&h.RBasic)
 	return h
 }
@@ -106,7 +108,7 @@ func newHash(mrb *MrbState) *RHash {
 // newHashCap makes a Hash with room for n entries (a literal of n pairs).
 func newHashCap(mrb *MrbState, n int) *RHash {
 	h := newHash(mrb)
-	if n > 0 {
+	if n > len(h.inlineEnts) {
 		h.ents = make([]hashEntry, 0, n)
 	}
 	return h
@@ -117,7 +119,7 @@ func (mrb *MrbState) HashNew() Value { return newHash(mrb).Value() }
 
 func (mrb *MrbState) HashNewCapa(capa int) Value {
 	h := newHash(mrb)
-	if capa > 0 {
+	if capa > len(h.inlineEnts) {
 		h.ents = make([]hashEntry, 0, capa)
 	}
 	return h.Value()

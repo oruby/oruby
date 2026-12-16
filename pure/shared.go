@@ -37,6 +37,9 @@ type SharedRuntime struct {
 
 	pkgSymsMu sync.RWMutex
 	pkgSyms   map[int][]MrbSym
+
+	ractorPool       chan *MrbState
+	ractorPoolRefill atomic.Int32
 }
 
 // NewSharedRuntime creates a SharedRuntime for sharing SymbolTable, OrbFile
@@ -46,13 +49,41 @@ func NewSharedRuntime() *SharedRuntime {
 	var ks knownSyms
 	ks.intern(syms)
 	return &SharedRuntime{
-		syms:      syms,
-		knownSyms: ks,
-		rootShape: newSharedRootShape(),
-		irepCache: make(map[irepCacheKey]*Irep, 4096),
-		orbCache:  make(map[orbCacheKey]*OrbFile, 8),
-		pkgSyms:   make(map[int][]MrbSym, 32),
+		syms:       syms,
+		knownSyms:  ks,
+		rootShape:  newSharedRootShape(),
+		irepCache:  make(map[irepCacheKey]*Irep, 4096),
+		orbCache:   make(map[orbCacheKey]*OrbFile, 8),
+		pkgSyms:    make(map[int][]MrbSym, 32),
+		ractorPool: make(chan *MrbState, 4),
 	}
+}
+
+// acquireRactorState returns a pre-warmed shared MrbState from the standby pool
+// when available, or opens one synchronously, and asynchronously refills the pool.
+func (s *SharedRuntime) acquireRactorState() *MrbState {
+	var st *MrbState
+	select {
+	case st = <-s.ractorPool:
+	default:
+		st = OpenShared(s)
+	}
+	if len(s.ractorPool) < cap(s.ractorPool) && s.ractorPoolRefill.Load() < 2 {
+		if s.ractorPoolRefill.Add(1) <= 2 {
+			go func() {
+				defer s.ractorPoolRefill.Add(-1)
+				warm := OpenShared(s)
+				select {
+				case s.ractorPool <- warm:
+				default:
+					warm.Close()
+				}
+			}()
+		} else {
+			s.ractorPoolRefill.Add(-1)
+		}
+	}
+	return st
 }
 
 // OpenShared creates an MrbState that shares SymbolTable and immutable Irep

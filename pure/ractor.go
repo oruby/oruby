@@ -451,7 +451,7 @@ func pureRactorNew(mrb *MrbState, _ Value) Value {
 
 	var child *MrbState
 	if mrb.shared != nil {
-		child = OpenShared(mrb.shared)
+		child = mrb.shared.acquireRactorState()
 	} else {
 		child = Open()
 		procData.cloneSyms(mrb, child)

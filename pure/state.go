@@ -215,6 +215,8 @@ type MrbState struct {
 	freeProcs           []*RProc
 	freeEnvs            []*REnv
 	freeObjs            []*RObject
+	freeObj2            []*robj2
+	freeObj4            []*robj4
 
 	erbFast          erbFastState
 	relitVals        []Value

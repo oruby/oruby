@@ -512,3 +512,41 @@ func (g *CodeGen) optimizeUnitsSSA() {
 		OptimizeUnitSSA(u)
 	}
 }
+
+// FoldTypedConstantsSSA folds constant integer arithmetic and comparisons in
+// a TypedPlan's IRepUnit (safe because TypedPlan guards AotIntCanRun at entry).
+// Returns the number of instructions folded.
+func FoldTypedConstantsSSA(u *IRepUnit) int {
+	if u == nil || len(u.Instructions) == 0 || len(u.Catch) > 0 || len(u.VMBytecode) > 0 || u.reflectiveEval {
+		return 0
+	}
+	f := BuildSSA(u)
+	changed := 0
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != SSAInsn || v.InsnIdx < 0 || v.InsnIdx >= len(u.Instructions) {
+				continue
+			}
+			ins := &u.Instructions[v.InsnIdx]
+			if v.HasInt {
+				switch ins.Op {
+				case OpADD, OpSUB, OpMUL, OpADDI, OpSUBI:
+					if rewriteToLoadI(ins, v.IntVal) {
+						changed++
+					}
+				}
+			} else if v.HasBool {
+				switch ins.Op {
+				case OpEQ, OpLT, OpLE, OpGT, OpGE:
+					if v.BoolVal {
+						ins.Op, ins.B, ins.C = OpLOADTRUE, 0, 0
+					} else {
+						ins.Op, ins.B, ins.C = OpLOADFALSE, 0, 0
+					}
+					changed++
+				}
+			}
+		}
+	}
+	return changed
+}

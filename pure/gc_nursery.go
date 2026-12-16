@@ -850,10 +850,25 @@ func (mrb *MrbState) recycleNurseryObj(b *RBasic) {
 			mrb.freeEnvs = append(mrb.freeEnvs, e)
 		}
 	case MrbTTObject:
-		if len(mrb.freeObjs) < maxNurseryFreePool {
-			o := (*RObject)(unsafe.Pointer(b))
-			*o = RObject{}
-			mrb.freeObjs = append(mrb.freeObjs, o)
+		o := (*RObject)(unsafe.Pointer(b))
+		switch o.inlineCap {
+		case 0:
+			if len(mrb.freeObjs) < maxNurseryFreePool {
+				*o = RObject{}
+				mrb.freeObjs = append(mrb.freeObjs, o)
+			}
+		case 2:
+			if len(mrb.freeObj2) < maxNurseryFreePool {
+				r := (*robj2)(unsafe.Pointer(b))
+				*r = robj2{}
+				mrb.freeObj2 = append(mrb.freeObj2, r)
+			}
+		case 4:
+			if len(mrb.freeObj4) < maxNurseryFreePool {
+				r := (*robj4)(unsafe.Pointer(b))
+				*r = robj4{}
+				mrb.freeObj4 = append(mrb.freeObj4, r)
+			}
 		}
 	}
 }

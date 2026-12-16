@@ -160,6 +160,8 @@ func (mrb *MrbState) closeHeap() {
 	mrb.freeProcs = nil
 	mrb.freeEnvs = nil
 	mrb.freeObjs = nil
+	mrb.freeObj2 = nil
+	mrb.freeObj4 = nil
 }
 
 func (mrb *MrbState) registerObj(b *RBasic) Value {
@@ -851,6 +853,14 @@ func (mrb *MrbState) FullGC() {
 	if len(mrb.freeObjs) > 0 {
 		clear(mrb.freeObjs)
 		mrb.freeObjs = mrb.freeObjs[:0]
+	}
+	if len(mrb.freeObj2) > 0 {
+		clear(mrb.freeObj2)
+		mrb.freeObj2 = mrb.freeObj2[:0]
+	}
+	if len(mrb.freeObj4) > 0 {
+		clear(mrb.freeObj4)
+		mrb.freeObj4 = mrb.freeObj4[:0]
 	}
 }
 

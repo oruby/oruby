@@ -111,3 +111,29 @@ ssa_calc(5)
 		t.Fatalf("expected ssa_calc in generated Go code")
 	}
 }
+
+func TestSSAFoldTypedConstants(t *testing.T) {
+	u := &IRepUnit{
+		Name:    "fold_const",
+		NLocals: 2,
+		NRegs:   6,
+		Instructions: []Instruction{
+			{Offset: 0, Op: OpLOADI8, A: 1, B: 10, Next: 3},
+			{Offset: 3, Op: OpLOADI8, A: 2, B: 20, Next: 6},
+			{Offset: 6, Op: OpLOADI_2, A: 3, Next: 8},
+			{Offset: 8, Op: OpMUL, A: 2, Next: 10},  // R2 = 20 * 2 = 40
+			{Offset: 10, Op: OpADD, A: 1, Next: 12}, // R1 = 10 + 40 = 50
+			{Offset: 12, Op: OpRETURN, A: 1, Next: 14},
+		},
+	}
+	n := FoldTypedConstantsSSA(u)
+	if n != 2 {
+		t.Fatalf("FoldTypedConstantsSSA folded %d insns, want 2", n)
+	}
+	if u.Instructions[3].Op != OpLOADI8 || u.Instructions[3].B != 40 {
+		t.Fatalf("expected R2 = LOADI8 40, got %v", u.Instructions[3])
+	}
+	if u.Instructions[4].Op != OpLOADI8 || u.Instructions[4].B != 50 {
+		t.Fatalf("expected R1 = LOADI8 50, got %v", u.Instructions[4])
+	}
+}

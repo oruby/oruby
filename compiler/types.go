@@ -444,6 +444,14 @@ func (g *CodeGen) analyzeTypedUnits() {
 		}
 	}
 
+	// Fold constant integer arithmetic/comparisons in accepted TypedPlans
+	// (safe because TypedPlan guards AotIntCanRun at entry).
+	for _, plan := range g.typedPlans {
+		if plan != nil && FoldTypedConstantsSSA(plan.Unit) > 0 {
+			plan.NeedsIntGuard = true
+		}
+	}
+
 	// the core iterators an inlined block relies on are guarded at entry too
 	for _, u := range units {
 		plan := g.typedPlans[g.info[u].fn]

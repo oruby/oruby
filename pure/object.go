@@ -8,7 +8,8 @@ import "reflect"
 // RObject is a plain object (struct RObject).
 type RObject struct {
 	RBasic
-	ivs ivTable // the instance variables, allocated with the object (RBasic.iv points here)
+	ivs       ivTable // the instance variables, allocated with the object (RBasic.iv points here)
+	inlineCap uint8   // 0, 2, 4, or 8 for robj2/robj4/robj8 nursery pooling
 }
 
 func (o *RObject) Value() Value { return objValue(&o.RBasic) }
@@ -140,22 +141,45 @@ func (mrb *MrbState) allocFreeObj() *RObject {
 	return &RObject{}
 }
 
+func (mrb *MrbState) allocFreeObj2() *robj2 {
+	if n := len(mrb.freeObj2); n > 0 {
+		o := mrb.freeObj2[n-1]
+		mrb.freeObj2[n-1] = nil
+		mrb.freeObj2 = mrb.freeObj2[:n-1]
+		return o
+	}
+	return &robj2{}
+}
+
+func (mrb *MrbState) allocFreeObj4() *robj4 {
+	if n := len(mrb.freeObj4); n > 0 {
+		o := mrb.freeObj4[n-1]
+		mrb.freeObj4[n-1] = nil
+		mrb.freeObj4 = mrb.freeObj4[:n-1]
+		return o
+	}
+	return &robj4{}
+}
+
 func (mrb *MrbState) newObject(c *RClass, n int) Value {
 	var o *RObject
 	switch {
 	case n == 0:
 		o = mrb.allocFreeObj()
 	case n <= 2:
-		x := &robj2{}
+		x := mrb.allocFreeObj2()
 		x.ivs.vals = x.slots[:0:2]
+		x.inlineCap = 2
 		o = &x.RObject
 	case n <= 4:
-		x := &robj4{}
+		x := mrb.allocFreeObj4()
 		x.ivs.vals = x.slots[:0:4]
+		x.inlineCap = 4
 		o = &x.RObject
 	case n <= 8:
 		x := &robj8{}
 		x.ivs.vals = x.slots[:0:8]
+		x.inlineCap = 8
 		o = &x.RObject
 	default:
 		o = mrb.allocFreeObj()
