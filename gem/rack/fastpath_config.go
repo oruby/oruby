@@ -12,7 +12,16 @@ var (
 	defaultFastPathMu   sync.RWMutex
 	defaultFastPathOpts *FastPathOptions
 	defaultAuthCheck    AuthCheckFunc
+	customFastHandlerFn func(fallback http.Handler) (FastHandler, error)
 )
+
+// SetCustomFastHandler registers a custom FastHandler builder (used by Ibis
+// compiled Go routes) that runs before the declarative FastPathOptions.
+func SetCustomFastHandler(fn func(fallback http.Handler) (FastHandler, error)) {
+	defaultFastPathMu.Lock()
+	customFastHandlerFn = fn
+	defaultFastPathMu.Unlock()
+}
 
 // SetDefaultFastPath registers default FastPathOptions (typically from
 // generated oruby.yml initialization) used by PoolServer and Rack::Handler::ORuby
@@ -40,9 +49,13 @@ func SetDefaultAuthCheck(fn AuthCheckFunc) {
 
 func buildDefaultFastHandler(fallback http.Handler) (FastHandler, error) {
 	defaultFastPathMu.RLock()
+	customFn := customFastHandlerFn
 	opts := defaultFastPathOpts
 	authCheck := defaultAuthCheck
 	defaultFastPathMu.RUnlock()
+	if customFn != nil && fallback != nil {
+		return customFn(fallback)
+	}
 	if opts == nil || !opts.Enabled || fallback == nil {
 		return nil, nil
 	}

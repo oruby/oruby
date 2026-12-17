@@ -1,0 +1,199 @@
+// Package http provides a native Go net/http router, fast Rails-compatible
+// middleware, and encrypted/signed cookie codecs with seamless fallback to
+// the embedded ORuby runtime.
+package http
+
+import (
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+// ErrFallback signals that a compiled route handler cannot handle the request
+// natively (e.g. unsupported query params, unauthenticated state, or custom host)
+// and the request should fall through to the embedded ORuby Rack stack.
+var ErrFallback = errors.New("ibis/http: fallback to ruby")
+
+// Params holds path parameters extracted during route matching.
+type Params struct {
+	pairs []paramPair
+}
+
+type paramPair struct {
+	key string
+	val string
+}
+
+// Get returns the parameter value for key, or "" if absent.
+func (p Params) Get(key string) string {
+	for _, kv := range p.pairs {
+		if kv.key == key {
+			return kv.val
+		}
+	}
+	return ""
+}
+
+// HandlerFunc handles an HTTP request natively in Go.
+// Returning ErrFallback delegates the request to Router.Fallback without
+// writing to ResponseWriter.
+type HandlerFunc func(w http.ResponseWriter, r *http.Request, params Params) error
+
+// Middleware wraps a HandlerFunc.
+type Middleware func(HandlerFunc) HandlerFunc
+
+// SegmentConstraint restricts a named route parameter to matching values.
+type SegmentConstraint struct {
+	Param   string
+	Pattern *regexp.Regexp
+}
+
+type compiledRoute struct {
+	segments    []routeSegment
+	constraints map[string]*regexp.Regexp
+	handler     HandlerFunc
+}
+
+type routeSegment struct {
+	literal string
+	param   string
+}
+
+// Router dispatches GET/HEAD requests to compiled Go HandlerFuncs and falls back
+// to Fallback on any miss or ErrFallback.
+type Router struct {
+	exact       map[string]HandlerFunc
+	pattern     []compiledRoute
+	middlewares []Middleware
+	Fallback    http.Handler
+}
+
+// NewRouter creates an empty Router with an optional fallback http.Handler.
+func NewRouter(fallback http.Handler) *Router {
+	return &Router{
+		exact:    make(map[string]HandlerFunc),
+		Fallback: fallback,
+	}
+}
+
+// Use appends middleware to the router chain (applied in registration order).
+func (rt *Router) Use(mw ...Middleware) {
+	rt.middlewares = append(rt.middlewares, mw...)
+}
+
+func (rt *Router) wrap(h HandlerFunc) HandlerFunc {
+	for i := len(rt.middlewares) - 1; i >= 0; i-- {
+		h = rt.middlewares[i](h)
+	}
+	return h
+}
+
+// HandleExact registers a HandlerFunc for an exact URL path (GET/HEAD).
+func (rt *Router) HandleExact(path string, h HandlerFunc) {
+	if rt.exact == nil {
+		rt.exact = make(map[string]HandlerFunc)
+	}
+	rt.exact[path] = h
+}
+
+// HandlePattern registers a HandlerFunc for a parameterized path such as
+// "/:locale/privacy" with optional segment constraints.
+func (rt *Router) HandlePattern(pattern string, h HandlerFunc, constraints ...SegmentConstraint) {
+	trimmed := strings.Trim(pattern, "/")
+	var segs []routeSegment
+	if trimmed != "" {
+		for _, part := range strings.Split(trimmed, "/") {
+			if strings.HasPrefix(part, ":") {
+				segs = append(segs, routeSegment{param: part[1:]})
+			} else {
+				segs = append(segs, routeSegment{literal: part})
+			}
+		}
+	}
+	cmap := make(map[string]*regexp.Regexp, len(constraints))
+	for _, c := range constraints {
+		if c.Param != "" && c.Pattern != nil {
+			cmap[c.Param] = c.Pattern
+		}
+	}
+	rt.pattern = append(rt.pattern, compiledRoute{
+		segments:    segs,
+		constraints: cmap,
+		handler:     h,
+	})
+}
+
+func (rt *Router) match(path string) (HandlerFunc, Params, bool) {
+	if h, ok := rt.exact[path]; ok && h != nil {
+		return h, Params{}, true
+	}
+	if len(rt.pattern) == 0 {
+		return nil, Params{}, false
+	}
+	trimmed := strings.Trim(path, "/")
+	var parts []string
+	if trimmed != "" {
+		parts = strings.Split(trimmed, "/")
+	}
+	for _, cr := range rt.pattern {
+		if len(parts) != len(cr.segments) {
+			continue
+		}
+		var pairs []paramPair
+		matched := true
+		for i, seg := range cr.segments {
+			if seg.param != "" {
+				if rx := cr.constraints[seg.param]; rx != nil && !rx.MatchString(parts[i]) {
+					matched = false
+					break
+				}
+				pairs = append(pairs, paramPair{key: seg.param, val: parts[i]})
+			} else if parts[i] != seg.literal {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return cr.handler, Params{pairs: pairs}, true
+		}
+	}
+	return nil, Params{}, false
+}
+
+// ServeFast attempts to handle the request natively. It returns true if the
+// response was written, or false if the request should fall back to Ruby Rack.
+func (rt *Router) ServeFast(w http.ResponseWriter, r *http.Request) bool {
+	if rt == nil {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	h, params, ok := rt.match(r.URL.Path)
+	if !ok {
+		return false
+	}
+	wrapped := rt.wrap(h)
+	err := wrapped(w, r, params)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, ErrFallback) {
+		return false
+	}
+	http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	return true
+}
+
+// ServeHTTP implements http.Handler, delegating misses and ErrFallback to Fallback.
+func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if rt.ServeFast(w, r) {
+		return
+	}
+	if rt.Fallback != nil {
+		rt.Fallback.ServeHTTP(w, r)
+		return
+	}
+	http.NotFound(w, r)
+}
