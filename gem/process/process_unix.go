@@ -1,4 +1,4 @@
-//go:build !oruby_pure
+//go:build unix && !oruby_pure
 
 package process
 
@@ -445,6 +445,7 @@ func closeOthers(keep map[int]int) func() {
 }
 
 func (runner *cmdRunner) run() (int, error) {
+	runner.mrb.FlushStdIO() // $stdout/$stderr first, as MRI's prefork
 	if runner.err != nil {
 		// a redirection target or chdir directory that is not there
 		return 0, runner.err
@@ -478,9 +479,18 @@ func platformGetShell() string { return "/bin/sh" }
 
 func shellArgv0() string { return "sh" }
 
+// shellCmdLine: only Windows builds the shell's command line itself
+func shellCmdLine(*exec.Cmd) {}
+
+// setCmdLine: only Windows passes a command line (the argv is it here)
+func setCmdLine(*syscall.SysProcAttr, string) {}
+
+// shellFlag: the shell's option for a command string
+const shellFlag = "-c"
+
 // execCmd is exec(2) of the command, with /bin/sh for an executable that
 // has no #! line (ENOEXEC), as MRI does
-func execCmd(path string, args, env []string) error {
+func execCmd(path string, args, env []string, _ *syscall.SysProcAttr) error {
 	err := syscall.Exec(path, args, env)
 	if errors.Is(err, syscall.ENOEXEC) {
 		err = syscall.Exec(platformGetShell(), append([]string{"sh", path}, args[1:]...), env)
@@ -504,6 +514,17 @@ func shellWords(s string) ([]string, bool) {
 	}
 	return words, true
 }
+
+// internalCommandLine: Unix has no shell built-in a command with arguments
+// runs in (Windows: cmd.exe's)
+func internalCommandLine(string, []string) (string, bool) { return "", false }
+
+// platformReaped: a child Go's cmd.Wait reaped (Windows forgets its handle)
+func platformReaped(int) {}
+
+// TrackChild: Windows keeps a handle of each child for Process.wait; a
+// Unix child is the kernel's to find
+func TrackChild(int) {}
 
 var shellReserved = map[string]bool{
 	"case": true, "do": true, "done": true, "elif": true, "else": true, "esac": true, "fi": true,
@@ -565,3 +586,13 @@ func platformKill(pid, sig int) error {
 func platformSelfTarget(pid int) bool {
 	return pid == os.Getpid() || pid == 0 || pid == -1 || pid == -syscall.Getpgrp()
 }
+
+// setgroupsSys is setgroups(2)
+func setgroupsSys(gids []int) error { return syscall.Setgroups(gids) }
+
+// getuid, geteuid, getgid, getegid: the process's ids (on Windows, which
+// has none, 0 as MRI's)
+var getuid, geteuid, getgid, getegid = os.Getuid, os.Geteuid, os.Getgid, os.Getegid
+
+// textModeOutput: a command's output as is (only Windows reads text mode)
+func textModeOutput(s string) string { return s }

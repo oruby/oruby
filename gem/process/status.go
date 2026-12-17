@@ -79,6 +79,7 @@ func SetLastStatus(mrb *oruby.MrbState, pid, exitCode int, exited, success bool)
 // SetLastStatusFrom sets $? from a finished child, with the signal that
 // ended or stopped it
 func SetLastStatusFrom(mrb *oruby.MrbState, pid int, ps *os.ProcessState) {
+	platformReaped(pid) // reaped by cmd.Wait: Process.wait no longer finds it
 	st := &status{Pid: pid, Exitstatus: ps.ExitCode(), ToI: uint32(ps.ExitCode()),
 		IsExited: ps.Exited(), IsSucess: ps.Success()}
 	platformUpdateState(st, ps.Sys())

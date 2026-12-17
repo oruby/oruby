@@ -5,6 +5,8 @@ module Process
   def self.respond_to?(name, include_all = false)
     s = name.to_sym
     return false if s == :daemon || s == :_fork
+    # rb_f_notimplement on this platform (process_windows.go)
+    return false if defined?(NOT_IMPLEMENTED) && NOT_IMPLEMENTED.include?(s)
     super
   end
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/capi"
+	"github.com/oruby/oruby/gem/capi/winstub"
 	_ "github.com/oruby/oruby/gem/core_ext"
 	_ "github.com/oruby/oruby/gem/load"
 )
@@ -19,17 +20,38 @@ import (
 func TestLoadLibrary(t *testing.T) {
 	cc, err := exec.LookPath("cc")
 	if err != nil {
-		t.Skip("no C compiler")
+		if cc, err = exec.LookPath("gcc"); err != nil {
+			t.Skip("no C compiler")
+		}
 	}
 	dir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		// a loaded DLL cannot be removed: the directory stays
+		if dir, err = os.MkdirTemp("", "capi-test-"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ext := ".so"
 	args := []string{"-shared", "-fPIC"}
-	if runtime.GOOS == "darwin" {
+	var link []string
+	switch runtime.GOOS {
+	case "darwin":
 		ext = ".bundle"
 		args = []string{"-bundle", "-undefined", "dynamic_lookup"}
+	case "windows":
+		// a DLL links against the C API's stand-in (gem/capi/winstub),
+		// written from this test program's exports
+		winstub.CacheDir = filepath.Join(dir, "stub")
+		stub, err := winstub.Ensure()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = []string{"-shared"}
+		link = []string{"-L" + filepath.Dir(stub), winstub.LinkArg}
 	}
 	lib := filepath.Join(dir, "capi_testext"+ext)
 	args = append(args, "-I", "include", "-o", lib, filepath.Join("testext", "testext.c"))
+	args = append(args, link...)
 	if out, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
 		t.Fatalf("cc: %v\n%s", err, out)
 	}
@@ -41,7 +63,8 @@ func TestLoadLibrary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mrb.SetGV("$__lib", lib)
+	// the path as $LOADED_FEATURES has it (MRI's, with / on Windows)
+	mrb.SetGV("$__lib", filepath.ToSlash(lib))
 	for _, c := range [][2]string{
 		{`require $__lib`, `true`},
 		{`require $__lib`, `false`},
@@ -67,7 +90,7 @@ func TestLoadLibrary(t *testing.T) {
 	if err := os.Rename(lib, bad); err != nil {
 		t.Fatal(err)
 	}
-	mrb.SetGV("$__bad", bad)
+	mrb.SetGV("$__bad", filepath.ToSlash(bad))
 	v, err := mrb.Eval(`begin; require $__bad; rescue LoadError => e; e.class.name; end`)
 	if err != nil || mrb.String(v) != "LoadError" {
 		t.Fatalf("missing Init: %v %v", v, err)

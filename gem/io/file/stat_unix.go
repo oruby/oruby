@@ -1,3 +1,5 @@
+//go:build unix
+
 package file
 
 import (
@@ -72,3 +74,10 @@ func major(dev uint64) uint32 {
 func minor(dev uint64) uint32 {
 	return unix.Minor(dev)
 }
+
+// getuid, geteuid, getgid, getegid: the process's ids (on Windows, which
+// has none, 0 as MRI's)
+var getuid, geteuid, getgid, getegid = os.Getuid, os.Geteuid, os.Getgid, os.Getegid
+
+// permBits: the permission bits of a stat
+func permBits(stat os.FileInfo) os.FileMode { return stat.Mode().Perm() }

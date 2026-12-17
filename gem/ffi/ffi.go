@@ -5,7 +5,7 @@ package ffi
 /*
 #cgo darwin LDFLAGS: -lffi
 #cgo linux LDFLAGS: -lffi -ldl
-#cgo windows LDFLAGS: -lffi
+#cgo windows LDFLAGS: -Wl,-Bstatic -lffi -Wl,-Bdynamic
 #include "ffi_c.h"
 */
 import "C"

@@ -8,8 +8,18 @@ class IO
   class EAGAINWaitWritable < Errno::EAGAIN
     include IO::WaitWritable
   end
-  EWOULDBLOCKWaitReadable = EAGAINWaitReadable
-  EWOULDBLOCKWaitWritable = EAGAINWaitWritable
+  # one errno but on Windows, which has classes of its own then (MRI io.c)
+  if Errno::EWOULDBLOCK::Errno == Errno::EAGAIN::Errno
+    EWOULDBLOCKWaitReadable = EAGAINWaitReadable
+    EWOULDBLOCKWaitWritable = EAGAINWaitWritable
+  else
+    class EWOULDBLOCKWaitReadable < Errno::EWOULDBLOCK
+      include IO::WaitReadable
+    end
+    class EWOULDBLOCKWaitWritable < Errno::EWOULDBLOCK
+      include IO::WaitWritable
+    end
+  end
   if Errno.const_defined?(:EINPROGRESS)
     class EINPROGRESSWaitWritable < Errno::EINPROGRESS
       include IO::WaitWritable
@@ -81,7 +91,7 @@ class IO
     case res
     when :wait_readable
       return :wait_readable unless exception
-      raise IO::EAGAINWaitReadable, "read would block"
+      raise IO::EWOULDBLOCKWaitReadable, "read would block"
     when nil
       buffer&.replace("")
       return nil unless exception
@@ -97,6 +107,7 @@ class IO
     end
   end
 
+  # EWOULDBLOCK: EAGAIN but on Windows, where MRI raises it (rb_w32_read/write)
   def write_nonblock(obj, exception: true)
     IO.__oruby_exception_kw(exception)
     raise IOError, "closed stream" if closed?
@@ -106,7 +117,7 @@ class IO
     res = __write_nonblock(str)
     if res == :wait_writable
       return :wait_writable unless exception
-      raise IO::EAGAINWaitWritable, "write would block"
+      raise IO::EWOULDBLOCKWaitWritable, "write would block"
     end
     res
   end

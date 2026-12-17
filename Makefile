@@ -1,10 +1,12 @@
 ifeq ($(OS),Windows_NT)
-	export MRUBY_CONFIG:=..\scripts\build_config_win.rb
-	DYN_LIB=mruby.dll
-	MAKE=mingw32-make
-	COPY=xcopy /Y
-	GOBIN=$(GOPATH)\bin
-	RM=del -f -Q
+	# MSYS2 UCRT64 shell (make, gcc, ruby from pacman; Go on PATH): the Unix
+	# build, with .exe programs
+	export MRUBY_CONFIG:=../scripts/build_config_unix.rb
+	MAKE=make
+	COPY=cp
+	EXE=.exe
+	# rake there is a .bat/Ruby polyglot make cannot run: Ruby runs it
+	MRUBY_MAKE_ARGS=RAKE="ruby -S rake"
 else
 	UNAME_S := $(shell uname -s)
 	ifeq ($(UNAME_S),Darwin)
@@ -13,13 +15,10 @@ else
 		export MRUBY_CONFIG:=../scripts/build_config_unix.rb
 	endif
 	MAKE=make
-	DYN_LIB=
 	COPY=\cp
-	GOBIN=$(GOPATH)/bin
-	RM=rm
 endif
 
-all : libmruby.a $(DYN_LIB) bin
+all : libmruby.a bin
 	ruby scripts/check_api.rb
 	go build .
 
@@ -48,20 +47,22 @@ bin : libmruby.a capi-lib
 	go run $(LIBMRUBY_LINK) ./tools/genbytecode -core-ext
 	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-dir lib/oruby/4.1.0 -out lib/oruby/4.1.0/rubygems.orb
 	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-extra -stdlib-dir lib/oruby/4.1.0 -out lib/oruby/4.1.0/stdlib.orb
-	go build $(LIBMRUBY_LINK) -o bin/oruby ./cmd/oruby
-	go build $(LIBMRUBY_LINK) -o bin/orbi ./cmd/orbi
-	go build $(LIBMRUBY_LINK) -o bin/orubyc ./cmd/orubyc
-	bin/oruby scripts/gen_bin_stubs.rb bin
+	go build $(LIBMRUBY_LINK) -o bin/oruby$(EXE) ./cmd/oruby
+	go build $(LIBMRUBY_LINK) -o bin/orbi$(EXE) ./cmd/orbi
+	go build $(LIBMRUBY_LINK) -o bin/orubyc$(EXE) ./cmd/orubyc
+	bin/oruby$(EXE) scripts/gen_bin_stubs.rb bin
+	bin/oruby$(EXE) scripts/make_site_dirs.rb
 
 PREFIX ?= /usr/local
 
 install : bin
 	install -d $(PREFIX)/bin $(PREFIX)/lib
-	install bin/oruby bin/orbi bin/orubyc $(PREFIX)/bin
+	install bin/oruby$(EXE) bin/orbi$(EXE) bin/orubyc$(EXE) $(PREFIX)/bin
 	cp -R lib/oruby $(PREFIX)/lib/
 	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-dir $(PREFIX)/lib/oruby/4.1.0 -out $(PREFIX)/lib/oruby/4.1.0/rubygems.orb
 	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-extra -stdlib-dir $(PREFIX)/lib/oruby/4.1.0 -out $(PREFIX)/lib/oruby/4.1.0/stdlib.orb
-	$(PREFIX)/bin/oruby scripts/gen_bin_stubs.rb $(PREFIX)/bin
+	$(PREFIX)/bin/oruby$(EXE) scripts/gen_bin_stubs.rb $(PREFIX)/bin
+	$(PREFIX)/bin/oruby$(EXE) scripts/make_site_dirs.rb
 	install -m 644 lib/liboruby-capi.a lib/libmruby.a $(PREFIX)/lib
 	install -d $(PREFIX)/include/oruby-4.1.0
 	cp -R gem/capi/include/ $(PREFIX)/include/oruby-4.1.0/
@@ -123,7 +124,7 @@ test:
 # gem), then Go constants for them (presym_gen.go) from the built table
 libmruby.a :
 	go run ./tools/gensym -c
-	(cd mruby && $(MAKE))
+	(cd mruby && $(MAKE) $(MRUBY_MAKE_ARGS))
 	go run ./tools/gensym -go
 
 pull :
@@ -142,20 +143,9 @@ patch-check :
 check :
 	ruby scripts/check_api.rb
 
-update : clean pull libmruby.a $(DYN_LIB)
-
-mruby.dll : libmruby.a # mruby.def
-	mkdir -p build
-	windres scripts\mrubyver.rc build\mrubyver.o
-	dlltool -z scripts\mruby.def libmruby.a
-	gcc -shared -static -dll -Wl,--export-all-symbols -o mruby.dll build\mruby.def libmruby.a build/mrubyver.o
-	dlltool -D mruby.dll -d build\mruby.def -l libmruby.dll.a
-
-install-dll: mruby.dll
-	$(COPY) $(DYN_LIB) $(GOBIN)
+update : clean pull libmruby.a
 
 clean :
 	(cd mruby && $(MAKE) clean)
-#	$(RM) mrubyver.o mruby.def mruby.dll
 	go clean .
 	go clean --cache

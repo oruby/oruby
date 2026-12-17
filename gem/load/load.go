@@ -254,7 +254,7 @@ func parseStdlibOrbCache(orb *oruby.OrbFile, expectedDir string) *stdlibOrbCache
 
 func getStdlibOrbCache() *stdlibOrbCache {
 	stdlibCacheOnce.Do(func() {
-		stdlibCacheVal = parseStdlibOrbCache(oruby.StdlibOrb(), filepath.Join(oruby.RubyLibPrefix(), oruby.RubyVersion))
+		stdlibCacheVal = parseStdlibOrbCache(oruby.StdlibOrb(), filepath.ToSlash(filepath.Join(oruby.RubyLibPrefix(), oruby.RubyVersion)))
 	})
 	return stdlibCacheVal
 }
@@ -877,7 +877,8 @@ func fullName(filename string) (string, error) {
 	if fi.IsDir() {
 		return "", fmt.Errorf("%s is a directory", filename)
 	}
-	return filepath.Abs(filename)
+	a, err := filepath.Abs(filename)
+	return filepath.ToSlash(a), err // MRI's expand_path: / on Windows too
 }
 
 // fileLoadOK: p is a file that can be read
@@ -935,7 +936,8 @@ func expandPath(f string) string {
 		}
 	}
 	if a, err := filepath.Abs(f); err == nil {
-		return a
+		// C:/dir on Windows, as MRI's $LOADED_FEATURES (identity on Unix)
+		return filepath.ToSlash(a)
 	}
 	return f
 }
@@ -960,6 +962,8 @@ func realpathOf(p string) string {
 	if e, err := filepath.EvalSymlinks(p); err == nil {
 		r = e
 	}
+	// / on Windows too: compared with expanded paths and $LOADED_FEATURES
+	r = filepath.ToSlash(r)
 	realpathCache[p] = r
 	return r
 }
@@ -1063,7 +1067,7 @@ func findFileInState(mrb *oruby.MrbState, feature string, exts, lp []string) (st
 				if oruby.IsOrbVirtualPath(dir) {
 					p = filepath.ToSlash(filepath.Join(dir, feature+e))
 				} else {
-					p = filepath.Join(dir, feature+e)
+					p = filepath.ToSlash(filepath.Join(dir, feature+e)) // / on Windows too, as MRI
 					if indexed && !stableDirs.mayExist(p) {
 						skipped = true
 						continue
@@ -1392,7 +1396,7 @@ func upstreamLib(mrb *oruby.MrbState, feature string) string {
 	if top := getUpstreamLibTopEntries(); top != nil && !top[firstSeg] {
 		return ""
 	}
-	p := filepath.Join(oruby.RubyLibPrefix(), oruby.RubyVersion, name)
+	p := filepath.ToSlash(filepath.Join(oruby.RubyLibPrefix(), oruby.RubyVersion, name))
 	if st, err := os.Stat(p); err == nil && !st.IsDir() {
 		return p
 	}
@@ -1467,7 +1471,12 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	// feature of the same Go gem is already loaded from Go
 	if goGem && !isExplicit(feature) && mrb.GemAvailable(feature) && (mrb.GemGroupInitialized(feature) || !bundleWins(mrb, feature)) {
 		provided := featureP(mrb, feature, 0, lp) != 0
+		var lk loadLock
+		if !provided {
+			lk.markGoGemAutoloads(mrb, feature)
+		}
 		loaded, err := mrb.Resolve(feature)
+		lk.finishAutoloads(mrb, err == nil && loaded)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -1702,6 +1711,27 @@ func (lk *loadLock) markAutoloads(mrb *oruby.MrbState, path, real string) {
 	}
 }
 
+// markGoGemAutoloads finds pending registrations for a Go gem's feature
+// (autoload :OpenSSL, "openssl"): its init defines their constants, as a
+// file would, and does not start the autoload again
+func (lk *loadLock) markGoGemAutoloads(mrb *oruby.MrbState, feature string) {
+	reg := mrb.IVGet(mrb.KernelModule(), oruby.Sym___oruby_autoloads)
+	if !reg.IsArray() {
+		return
+	}
+	n := oruby.RArrayLen(reg)
+	for i := 0; i < n; i++ {
+		e := mrb.AryRef(reg, i)
+		if !e.IsArray() || oruby.RArrayLen(e) != 3 {
+			continue
+		}
+		mod, sym, p := mrb.AryRef(e, 0), mrb.AryRef(e, 1), mrb.AryRef(e, 2)
+		if p.IsString() && mrb.String(p) == feature {
+			lk.markAutoload(mrb, mod, sym, p, "<internal:oruby>/"+feature+".rb", false)
+		}
+	}
+}
+
 func (lk *loadLock) markAutoload(mrb *oruby.MrbState, mod, sym, path oruby.Value, real string, during bool) {
 	status, err := mrb.Funcall(mod, oruby.Sym___oruby_autoload_loading, sym, path, real)
 	if err == nil && status.Int() != 0 {
@@ -1857,7 +1887,8 @@ func callerFile(mrb *oruby.MrbState) string {
 	}
 	loc := mrb.AryEntry(res, 0)
 	if path, err := mrb.Funcall(loc, oruby.Sym_absolute_path); err == nil && path.IsString() {
-		if absolute := mrb.String(path); filepath.IsAbs(absolute) {
+		// a mounted .orb's /@orb/N/... is absolute too (no drive on Windows)
+		if absolute := mrb.String(path); filepath.IsAbs(absolute) || oruby.IsOrbVirtualPath(absolute) {
 			return absolute
 		}
 	}
@@ -1889,7 +1920,7 @@ func loadRequireRelative(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if file == "" {
 			return mrb.Raise(mrb.ClassGet("LoadError"), "cannot infer basepath")
 		}
-		feature = filepath.Join(filepath.Dir(file), feature)
+		feature = filepath.ToSlash(filepath.Join(filepath.Dir(file), feature))
 	}
 	return doRequire(mrb, feature)
 }

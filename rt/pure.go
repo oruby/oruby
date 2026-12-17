@@ -6,6 +6,7 @@ package rt
 
 import (
 	"fmt"
+	"syscall"
 
 	"github.com/oruby/oruby/pure"
 )
@@ -216,8 +217,19 @@ func Require(mrb *MrbState, name string) (bool, error) {
 }
 func IsOrbVirtualPath(p string) bool { return pure.IsOrbVirtualPath(p) }
 
+// RubyErrno is the number Ruby's Errno classes have for a Go errno (it
+// differs on Windows)
+func RubyErrno(e syscall.Errno) int { return int(e) } // pure has no Windows port
+
 type SharedRuntime = pure.SharedRuntime
 
 func NewSharedRuntime() *SharedRuntime { return pure.NewSharedRuntime() }
 
 func OpenShared(shared *SharedRuntime) *MrbState { return pure.OpenShared(shared) }
+
+// SetIOFlusher: the pure runtime's IO has no write buffer (nothing flushes
+// it at exit there), so there is nothing to set
+func SetIOFlusher(func(mrb *MrbState, all bool)) {}
+
+// FlushStdIO: nothing is buffered in the pure runtime
+func FlushStdIO(*MrbState) {}

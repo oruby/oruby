@@ -301,6 +301,22 @@ func (mrb *MrbState) SignalWake() <-chan struct{} {
 	return mrb.vm().wake
 }
 
+// SignalPost makes sig pending for Ruby as if the OS had delivered it: on
+// Windows Process.kill to this process has no OS signal to send. Nothing
+// for a signal mrb does not catch.
+func (mrb *MrbState) SignalPost(sig syscall.Signal) {
+	sigState.Lock()
+	if sigState.owner != mrb || !sigState.caught[sig] {
+		sigState.Unlock()
+		return
+	}
+	if C._orb_sig_pending_p(C.int(sig)) == 0 {
+		C._orb_sig_post(mrb.p, C.int(sig))
+	}
+	sigState.Unlock()
+	mrb.mainVM().notify()
+}
+
 // SignalWait waits until sig, sent to this process, is pending for Ruby:
 // Process.kill to itself delivers the signal before it returns, as in MRI.
 func (mrb *MrbState) SignalWait(sig syscall.Signal, timeout time.Duration) {

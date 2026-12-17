@@ -1,6 +1,7 @@
 package fiddle_test
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/oruby/oruby"
@@ -11,7 +12,16 @@ import (
 	_ "github.com/oruby/oruby/gem/regexp/full"
 )
 
+// skipOnWindows: these examples call POSIX libc functions (snprintf,
+// gettimeofday, ...) the Windows C runtime does not export by those names
+func skipOnWindows(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX libc symbols")
+	}
+}
+
 func TestFiddleCoreAndClosures(t *testing.T) {
+	skipOnWindows(t)
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 
@@ -104,6 +114,7 @@ func TestFiddleCoreAndClosures(t *testing.T) {
 }
 
 func TestFiddleImporterAndStruct(t *testing.T) {
+	skipOnWindows(t)
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 

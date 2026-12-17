@@ -4,7 +4,11 @@
 // (cgo root package by default, or cgo-free pure under -tags oruby_pure).
 package rt
 
-import "github.com/oruby/oruby"
+import (
+	"syscall"
+
+	"github.com/oruby/oruby"
+)
 
 type (
 	MrbState  = oruby.MrbState
@@ -214,8 +218,18 @@ func Require(mrb *MrbState, name string) (bool, error) {
 }
 func IsOrbVirtualPath(p string) bool { return oruby.IsOrbVirtualPath(p) }
 
+// RubyErrno is the number Ruby's Errno classes have for a Go errno (it
+// differs on Windows)
+func RubyErrno(e syscall.Errno) int { return oruby.RubyErrno(e) }
+
 type SharedRuntime struct{}
 
 func NewSharedRuntime() *SharedRuntime { return &SharedRuntime{} }
 
 func OpenShared(_ *SharedRuntime) *MrbState { return MrbOpen() }
+
+// SetIOFlusher sets what FlushIO and FlushStdIO run (gem/io's write buffers)
+func SetIOFlusher(f func(mrb *MrbState, all bool)) { oruby.SetIOFlusher(f) }
+
+// FlushStdIO writes out what $stdout and $stderr hold (before a child starts)
+func FlushStdIO(mrb *MrbState) { mrb.FlushStdIO() }

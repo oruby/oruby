@@ -42,6 +42,12 @@ func interruptible(mrb *rt.MrbState, r io.Reader) io.Reader {
 }
 
 func (ir *interruptReader) Read(p []byte) (int, error) {
+	if n, ok, err := socketRead(ir.mrb, ir.f, p); ok {
+		return n, err
+	}
+	if n, ok, err := pipeRead(ir.mrb, ir.f, p); ok {
+		return n, err
+	}
 	ctx := ir.mrb.GoContext()
 	for {
 		var n int
@@ -106,14 +112,14 @@ func isNonPollableFile(f *os.File) bool {
 
 func interruptibleWriter(mrb *rt.MrbState, w io.Writer) io.Writer {
 	if f, ok := w.(*os.File); ok {
-		if isNonPollableFile(f) {
+		if isNonPollableFile(f) && !windowsPipe(f) {
 			return f
 		}
 		return &interruptWriter{mrb, f}
 	}
 	if wf, ok := w.(interface{ WriteFile() *os.File }); ok {
 		if f := wf.WriteFile(); f != nil {
-			if isNonPollableFile(f) {
+			if isNonPollableFile(f) && !windowsPipe(f) {
 				return f
 			}
 			return &interruptWriter{mrb, f}
@@ -123,6 +129,12 @@ func interruptibleWriter(mrb *rt.MrbState, w io.Writer) io.Writer {
 }
 
 func (iw *interruptWriter) Write(p []byte) (int, error) {
+	if n, ok, err := socketWrite(iw.mrb, iw.f, p); ok {
+		return n, err
+	}
+	if n, ok, err := pipeWrite(iw.mrb, iw.f, p); ok {
+		return n, err
+	}
 	ctx := iw.mrb.GoContext()
 	total := 0
 	for {

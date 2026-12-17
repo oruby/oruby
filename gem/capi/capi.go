@@ -17,6 +17,7 @@ package capi
 #cgo CFLAGS: -I${SRCDIR}/include -I${SRCDIR}/../.. -I${SRCDIR}/../../mruby/include -I${SRCDIR}/../../mruby/build/host/include
 #cgo CFLAGS: -DMRB_INT64 -DMRB_HIGH_PROFILE -DMRB_NO_BOXING -DMRB_SYMBOL_MAX=0 -DMRB_USE_DEBUG_HOOK -DHAVE_MRUBY_ENCODING_GEM -DMRB_UTF8_STRING -DMRB_USE_RATIONAL -DMRB_USE_SET -DMRB_USE_COERCE -DMRB_USE_BIGINT -DMRB_USE_COMPLEX -DMRB_USE_REFINEMENTS -DMRB_USE_GC_WEAK
 #cgo linux LDFLAGS: -rdynamic -ldl
+#cgo windows LDFLAGS: -lws2_32
 #include <stdlib.h>
 #include "capi.h"
 */
@@ -53,6 +54,9 @@ func LoadLibrary(mrb *oruby.MrbState, path string) error {
 	if err := Bind(mrb); err != nil {
 		return err
 	}
+	if err := loadStub(); err != nil {
+		return err
+	}
 	base := filepath.Base(path)
 	name := strings.TrimSuffix(base, filepath.Ext(base))
 	cpath, cinit := C.CString(path), C.CString("Init_"+name)
@@ -83,6 +87,7 @@ func Bind(mrb *oruby.MrbState) error {
 	if C.orb_capi_bind_addr(C.uintptr_t(mrb.State())) == 0 {
 		return ErrOtherState
 	}
+	boundState.Store(mrb)
 	bindOnce.Do(func() {
 		defineNogvl(mrb)
 		rb.LoadRuby(mrb, "<internal:capi_io>", capiIORb)

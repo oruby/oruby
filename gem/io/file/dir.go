@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strings"
 
 	rt "github.com/oruby/oruby/rt"
@@ -213,7 +214,7 @@ func dirInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	f, err := os.Open(resolveOrbPath(mrb, dir))
+	f, err := openDir(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -365,7 +366,7 @@ func dirChdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	var dir string
 
 	if arg.IsNil() {
-		dir, err = os.UserHomeDir()
+		dir, err = userHomeDir()
 		if err != nil {
 			if u, uerr := user.Current(); uerr == nil && u.HomeDir != "" {
 				dir = u.HomeDir
@@ -416,7 +417,8 @@ func dirGetwd(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	return mrb.StrNew(dir)
+	// C:/dir on Windows, as MRI's (ToSlash is the identity on Unix)
+	return mrb.StrNew(filepath.ToSlash(dir))
 }
 
 func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -448,6 +450,7 @@ func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
+	dirMkdirMode(resolveOrbPath(mrb, dir), perm)
 	return rt.Int(0)
 }
 
@@ -466,7 +469,7 @@ func dirRmdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func dirHome(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	usr := mrb.GetArgsFirst()
 	if usr.IsNil() {
-		home, err := os.UserHomeDir()
+		home, err := userHomeDir()
 		if err != nil || home == "" {
 			u, uerr := user.Current()
 			if uerr != nil {
@@ -482,7 +485,7 @@ func dirHome(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return raisePathError(mrb, err)
 	}
 	if name == "" {
-		home, err := os.UserHomeDir()
+		home, err := userHomeDir()
 		if err != nil || home == "" {
 			if u, uerr := user.Current(); uerr == nil {
 				home = u.HomeDir
@@ -788,7 +791,7 @@ func dirRewind(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		f, err = os.Open(resolveOrbPath(mrb, p))
+		f, err = openDir(resolveOrbPath(mrb, p))
 		if err != nil {
 			return mrb.SysFail(err)
 		}

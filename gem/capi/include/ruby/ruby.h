@@ -33,7 +33,18 @@
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
+#ifdef _WIN32
+/* MinGW: alloca in malloc.h; winsock2.h before windows.h, as MRI's win32.h
+   has it (struct timeval, fd_set) */
+#include <malloc.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <io.h>
+#include <process.h>
+#else
 #include <alloca.h>
+#endif
 #include <assert.h>
 #include <unistd.h>
 #include <time.h>
@@ -48,7 +59,12 @@ extern "C" {
    them carries the marker (a weak definition in each file), and oruby loads
    only a library that does (an MRI-built extension reads MRI's objects). */
 #define ORUBY_CAPI_ABI 1
+#ifdef _WIN32
+/* PE/COFF: link-once (COMDAT) in place of weak */
+__attribute__((selectany, used)) int oruby_capi_abi_1 = ORUBY_CAPI_ABI;
+#else
 __attribute__((weak, used, visibility("default"))) int oruby_capi_abi_1 = ORUBY_CAPI_ABI;
+#endif
 #define RUBY_API_VERSION_MAJOR 4
 #define RUBY_API_VERSION_MINOR 1
 #define RUBY_API_VERSION_TEENY 0
@@ -58,7 +74,16 @@ __attribute__((weak, used, visibility("default"))) int oruby_capi_abi_1 = ORUBY_
 #define HAVE_RB_CLASS_NEW_INSTANCE_KW 1
 #define HAVE_RB_HASH_BULK_INSERT 0
 
+#if defined(_WIN32) && !defined(ORUBY_CAPI_IMPL) && !defined(ORUBY_CAPI_STATIC)
+/* An extension DLL: the API's variables are the program's, reached through
+   the import table, as MRI's headers have them (it links against
+   oruby-capi-1.dll, and oruby binds its imports to the program when it
+   loads it). ORUBY_CAPI_STATIC: an extension linked into the program
+   (oruby build). */
+#define RUBY_EXTERN extern __declspec(dllimport)
+#else
 #define RUBY_EXTERN extern
+#endif
 #define RUBY_FUNC_EXPORTED __attribute__((__visibility__("default"))) /* Init_<name> under -fvisibility=hidden */
 #define RUBY_SYMBOL_EXPORT_BEGIN
 #define RUBY_SYMBOL_EXPORT_END
@@ -162,7 +187,8 @@ static inline VALUE rb_special_const_p(VALUE v) { return RB_SPECIAL_CONST_P(v) ?
 #define POSFIXABLE(f) RB_POSFIXABLE(f)
 #define NEGFIXABLE(f) RB_NEGFIXABLE(f)
 #define FIXABLE(f) RB_FIXABLE(f)
-#define RB_INT2FIX(i) ((VALUE)((((unsigned long)(long)(i)) << 1) | RUBY_FIXNUM_FLAG))
+/* VALUE-wide, as MRI's: long is 32 bits on Windows (LLP64) */
+#define RB_INT2FIX(i) ((((VALUE)(SIGNED_VALUE)(i)) << 1) | RUBY_FIXNUM_FLAG)
 #define INT2FIX(i) RB_INT2FIX(i)
 #define LONG2FIX(i) RB_INT2FIX(i)
 #define RB_FIX2LONG(v) ((long)(((SIGNED_VALUE)(v)) >> 1))
@@ -219,6 +245,11 @@ unsigned long rb_num2ulong(VALUE);
 long long rb_num2ll(VALUE);
 unsigned long long rb_num2ull(VALUE);
 char rb_num2chr(VALUE);
+#define RB_FIX2INT(v) FIX2INT(v)
+#define RB_FIX2UINT(v) FIX2UINT(v)
+#define RB_FIX2SHORT(v) FIX2SHORT(v)
+#define RB_NUM2SHORT(v) NUM2SHORT(v)
+#define RB_NUM2CHR(v) NUM2CHR(v)
 double rb_num2dbl(VALUE);
 VALUE rb_float_new(double);
 VALUE rb_float_new_in_heap(double);
@@ -305,7 +336,7 @@ VALUE rb_str_intern(VALUE);
 /* rb_intern of a string literal is looked up once per call site, as MRI's
    (mruby's symbol table is a slow place to look in); the cache is dropped
    when the C API binds another state, whose IDs differ */
-extern unsigned int rb_capi_generation;
+RUBY_EXTERN unsigned int rb_capi_generation;
 #define RB_CAPI_CONST_ID(str) __extension__ ({ \
     static ID rbimpl_id; static unsigned int rbimpl_gen; \
     if (rbimpl_gen != rb_capi_generation) { rbimpl_id = rb_intern_const(str); rbimpl_gen = rb_capi_generation; } \
@@ -347,6 +378,25 @@ void rb_define_protected_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_singleton_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_module_function(VALUE, const char *, VALUE (*)(ANYARGS), int);
 void rb_define_global_function(const char *, VALUE (*)(ANYARGS), int);
+#if !defined(__cplusplus)
+/* C23 (GCC 15's default and later) reads () as (void), so a method function
+   of any other signature no longer converts to VALUE (*)(ANYARGS): the
+   explicit cast keeps the calls MRI's headers accept compiling, as before.
+   A definition of one of these spells its name in parentheses */
+#define rb_define_method(k, n, f, a) rb_define_method((k), (n), RUBY_METHOD_FUNC(f), (a))
+#define rb_define_method_id(k, n, f, a) rb_define_method_id((k), (n), RUBY_METHOD_FUNC(f), (a))
+#define rb_define_private_method(k, n, f, a) rb_define_private_method((k), (n), RUBY_METHOD_FUNC(f), (a))
+#define rb_define_protected_method(k, n, f, a) rb_define_protected_method((k), (n), RUBY_METHOD_FUNC(f), (a))
+#define rb_define_singleton_method(k, n, f, a) rb_define_singleton_method((k), (n), RUBY_METHOD_FUNC(f), (a))
+#define rb_define_module_function(k, n, f, a) rb_define_module_function((k), (n), RUBY_METHOD_FUNC(f), (a))
+#define rb_define_global_function(n, f, a) rb_define_global_function((n), RUBY_METHOD_FUNC(f), (a))
+#endif
+#ifdef _WIN32
+/* MRI's win32 helpers extensions call (oj) */
+WCHAR *rb_w32_mbstr_to_wstr(UINT cp, const char *str, int clen, long *plen);
+int rb_w32_wopen(const WCHAR *path, int oflag, ...);
+int rb_w32_close(int fd);
+#endif
 void rb_undef_method(VALUE, const char *);
 void rb_define_alias(VALUE, const char *, const char *);
 void rb_define_attr(VALUE, const char *, int, int);
@@ -562,6 +612,34 @@ void rb_category_warn(rb_warning_category_t, const char *, ...);
 VALUE rb_exec_recursive(VALUE (*)(VALUE, VALUE, int), VALUE, VALUE);
 void rb_set_end_proc(void (*)(VALUE), VALUE);
 VALUE rb_make_backtrace(void);
+void rb_backtrace(void);
+void rb_write_error(const char *);
+void rb_write_error2(const char *, long);
+void rb_write_error_str(VALUE); /* libruby's, not in MRI's headers */
+void ruby_finalize(void);
+
+/* MRI's ruby/internal/event.h: event flags and hooks */
+typedef uint32_t rb_event_flag_t;
+typedef void (*rb_event_hook_func_t)(rb_event_flag_t, VALUE, VALUE, ID, VALUE);
+#define RUBY_EVENT_NONE          0x0000
+#define RUBY_EVENT_LINE          0x0001
+#define RUBY_EVENT_CLASS         0x0002
+#define RUBY_EVENT_END           0x0004
+#define RUBY_EVENT_CALL          0x0008
+#define RUBY_EVENT_RETURN        0x0010
+#define RUBY_EVENT_C_CALL        0x0020
+#define RUBY_EVENT_C_RETURN      0x0040
+#define RUBY_EVENT_RAISE         0x0080
+#define RUBY_EVENT_ALL           0x00ff
+#define RUBY_EVENT_B_CALL        0x0100
+#define RUBY_EVENT_B_RETURN      0x0200
+#define RUBY_EVENT_THREAD_BEGIN  0x0400
+#define RUBY_EVENT_THREAD_END    0x0800
+#define RUBY_EVENT_FIBER_SWITCH  0x1000
+#define RUBY_EVENT_SCRIPT_COMPILED 0x2000
+#define RUBY_EVENT_RESCUE        0x4000
+void rb_add_event_hook(rb_event_hook_func_t, rb_event_flag_t, VALUE);
+int rb_remove_event_hook(rb_event_hook_func_t);
 VALUE rb_exc_new(VALUE, const char *, long);
 VALUE rb_exc_new_cstr(VALUE, const char *);
 VALUE rb_exc_new_str(VALUE, VALUE);
@@ -822,7 +900,7 @@ struct rb_ractor_local_storage_type {
   void (*mark)(void *ptr);
   void (*free)(void *ptr);
 };
-extern const struct rb_ractor_local_storage_type rb_ractor_local_storage_type_free;
+RUBY_EXTERN const struct rb_ractor_local_storage_type rb_ractor_local_storage_type_free;
 rb_ractor_local_key_t rb_ractor_local_storage_ptr_newkey(const struct rb_ractor_local_storage_type *type);
 void *rb_ractor_local_storage_ptr(rb_ractor_local_key_t key);
 void rb_ractor_local_storage_ptr_set(rb_ractor_local_key_t key, void *ptr);
@@ -838,6 +916,8 @@ void rb_global_variable(VALUE *);
 void rb_gc_unregister_address(VALUE *);
 void rb_gc_register_mark_object(VALUE);
 void rb_gc_mark(VALUE);
+struct st_table;
+void rb_mark_hash(struct st_table *);
 void rb_gc_mark_maybe(VALUE);
 void rb_gc_mark_movable(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);

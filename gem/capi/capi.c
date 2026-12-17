@@ -53,7 +53,9 @@
 #include <math.h>
 #include <pthread.h>
 #include <errno.h>
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include "oruby-vm-compat.h"
 #include "capi.h"
 
@@ -443,7 +445,7 @@ void rb_check_type(VALUE v, int t) {
 VALUE rb_int2big(intptr_t i) { return box(mrb_int_value(M, (mrb_int)i)); }
 VALUE rb_int2inum(intptr_t i) { return FIXABLE(i) ? INT2FIX(i) : rb_int2big(i); }
 VALUE rb_uint2inum(uintptr_t u) {
-  if (u <= (uintptr_t)FIXNUM_MAX) return INT2FIX((long)u);
+  if (u <= (uintptr_t)FIXNUM_MAX) return INT2FIX((intptr_t)u);
   if (u <= (uintptr_t)MRB_INT_MAX) return box(mrb_int_value(M, (mrb_int)u));
   /* past mrb_int: (u >> 1) * 2 + (u & 1), as a big Integer */
   mrb_value h = call1(mrb_int_value(M, (mrb_int)(u >> 1)), "*", mrb_int_value(M, 2));
@@ -463,7 +465,12 @@ long rb_num2long(VALUE v) {
   }
   VALUE iv = rb_to_int(v);
   if (FIXNUM_P(iv)) return FIX2LONG(iv);
-  return (long)mrb_as_int64(M, MV(iv));
+  int64_t n = mrb_as_int64(M, MV(iv));
+#if LONG_MAX < INT64_MAX
+  /* a 32-bit long (Windows): MRI's range check */
+  if (n < LONG_MIN || n > LONG_MAX) rb_raise(rb_eRangeError, "integer %lld too big to convert to 'long'", (long long)n);
+#endif
+  return (long)n;
 }
 /* an unsigned conversion takes a Bignum up to 2**64-1 (rb_big2ull); a
    negative Integer wraps, as MRI's */
@@ -596,6 +603,11 @@ ID rb_check_id(volatile VALUE *v) {
   mrb_value s = mrb_check_intern_str(M, m);
   return mrb_nil_p(s) ? 0 : sym_to_id(mrb_symbol(s));
 }
+ID rb_check_id_cstr(const char *ptr, long len, rb_encoding *enc) {
+  (void)enc;
+  mrb_sym s = mrb_intern_check(M, ptr, (size_t)len);
+  return s ? sym_to_id(s) : 0;
+}
 VALUE rb_check_symbol(volatile VALUE *v) { ID id = rb_check_id(v); return id ? ID2SYM(id) : Qnil; }
 VALUE rb_check_symbol_cstr(const char *p, long n, rb_encoding *enc) {
   volatile VALUE s = rb_enc_str_new(p, n, enc ? enc : rb_utf8_encoding());
@@ -720,26 +732,26 @@ static void define_method(struct RClass *c, mrb_sym mid, rb_capi_anyargs_func fn
   mrb_define_method_raw(M, c, mid, m);
 }
 
-void rb_define_method_id(VALUE k, ID mid, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_method_id)(VALUE k, ID mid, VALUE (*fn)(ANYARGS), int argc) {
   define_method(CLS(k), id_to_sym(mid), fn, argc, MRB_METHOD_PUBLIC_FL);
 }
-void rb_define_method(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_method)(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
   rb_define_method_id(k, rb_intern(name), fn, argc);
 }
-void rb_define_private_method(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_private_method)(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
   define_method(CLS(k), mrb_intern_cstr(M, name), fn, argc, MRB_METHOD_PRIVATE_FL);
 }
-void rb_define_protected_method(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_protected_method)(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
   define_method(CLS(k), mrb_intern_cstr(M, name), fn, argc, MRB_METHOD_PROTECTED_FL);
 }
-void rb_define_singleton_method(VALUE obj, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_singleton_method)(VALUE obj, const char *name, VALUE (*fn)(ANYARGS), int argc) {
   define_method(mrb_class_ptr(mrb_singleton_class(M, MV(obj))), mrb_intern_cstr(M, name), fn, argc, MRB_METHOD_PUBLIC_FL);
 }
-void rb_define_module_function(VALUE mod, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_module_function)(VALUE mod, const char *name, VALUE (*fn)(ANYARGS), int argc) {
   rb_define_private_method(mod, name, fn, argc);
   rb_define_singleton_method(mod, name, fn, argc);
 }
-void rb_define_global_function(const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_global_function)(const char *name, VALUE (*fn)(ANYARGS), int argc) {
   rb_define_module_function(rb_mKernel, name, fn, argc);
 }
 void rb_undef_method(VALUE k, const char *name) { mrb_undef_method(M, CLS(k), name); }
@@ -3091,12 +3103,14 @@ int ruby_vm_destruct(ruby_vm_t *vm) { (void)vm; return 0; }
 /* The state is closing: what the C API holds of it goes, so that another
    state can bind it (an extension's Init runs again there). */
 static void capi_gvars_reset(void);
+static void capi_hooks_reset(void);
 static void capi_unbind(mrb_state *mrb) {
   if (mrb != M) return;
   pthread_mutex_lock(&roots_lock);
   nroots = 0;
   pthread_mutex_unlock(&roots_lock);
   capi_gvars_reset();
+  capi_hooks_reset();
   errinfo = Qnil;
   jump_exc = mrb_nil_value();
   errinfo_registered = 0;
@@ -3111,6 +3125,172 @@ static void capi_unbind(mrb_state *mrb) {
 /* Opens the library at path (its symbols global, as MRI's dln has them)
    and finds init in it; NULL with the message otherwise. The C API it
    calls is the running oruby's, which exports it. */
+#ifdef _WIN32
+static void orb_capi_win_error(char *msg, size_t msglen, const char *path) {
+  char buf[256];
+  DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
+                           GetLastError(), 0, buf, sizeof(buf), NULL);
+  while (n > 0 && (buf[n - 1] == '\r' || buf[n - 1] == '\n' || buf[n - 1] == '.')) buf[--n] = '\0';
+  snprintf(msg, msglen, "%s - %s", n ? buf : "LoadLibrary failed", path);
+}
+
+/* Extension DLLs import the C API from a stand-in, oruby-capi-1.dll
+   (gem/capi/winstub writes it from the program's exports): the program
+   loads it first, so an extension's imports find it by name, and fills its
+   jump slots with the program's functions, so a call before the binding
+   below reaches them too. Once an extension is loaded, its imports from
+   the stand-in (and those of any module loaded with it) are bound to the
+   program's own exports: functions straight, variables to the program's,
+   as MRI's are bound to its DLL. */
+#define ORB_CAPI_STUB "oruby-capi-1.dll"
+static HMODULE orb_capi_stub, orb_capi_exe;
+/* kernel32's (psapi.h has it only for some _WIN32_WINNT) */
+BOOL WINAPI K32EnumProcessModules(HANDLE, HMODULE *, DWORD, LPDWORD);
+
+static IMAGE_EXPORT_DIRECTORY *orb_capi_exports(HMODULE m) {
+  BYTE *base = (BYTE *)m;
+  IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+  IMAGE_DATA_DIRECTORY d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+  return d.VirtualAddress ? (IMAGE_EXPORT_DIRECTORY *)(base + d.VirtualAddress) : NULL;
+}
+
+int orb_capi_win_stub(const char *path, char *msg, size_t msglen) {
+  if (orb_capi_stub) return 1;
+  wchar_t wpath[32768];
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 32768)) {
+    orb_capi_win_error(msg, msglen, path);
+    return 0;
+  }
+  HMODULE s = LoadLibraryExW(wpath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+  if (!s) {
+    orb_capi_win_error(msg, msglen, path);
+    return 0;
+  }
+  orb_capi_exe = GetModuleHandleW(NULL);
+  IMAGE_EXPORT_DIRECTORY *ed = orb_capi_exports(s);
+  if (!ed) {
+    snprintf(msg, msglen, "%s exports nothing", path);
+    FreeLibrary(s);
+    return 0;
+  }
+  BYTE *base = (BYTE *)s;
+  DWORD *funcs = (DWORD *)(base + ed->AddressOfFunctions);
+  DWORD *names = (DWORD *)(base + ed->AddressOfNames);
+  WORD *ords = (WORD *)(base + ed->AddressOfNameOrdinals);
+  for (DWORD i = 0; i < ed->NumberOfNames; i++) {
+    BYTE *addr = base + funcs[ords[i]];
+    void *target = (void *)GetProcAddress(orb_capi_exe, (const char *)(base + names[i]));
+    if (!target) continue;
+    if (addr[0] == 0xFF && addr[1] == 0x25) {
+      /* jmp [rip+disp32]: its slot (in the stand-in's .data) */
+      int32_t disp;
+      memcpy(&disp, addr + 2, 4);
+      *(void **)(addr + 6 + disp) = target;
+    } else {
+      /* a variable: its value now, for a read before the binding */
+      memcpy(addr, target, sizeof(VALUE));
+    }
+  }
+  orb_capi_stub = s;
+  return 1;
+}
+
+/* m's imports from the stand-in bound to the program's exports; 0 with the
+   message for one the program lacks */
+static int orb_capi_win_bind(HMODULE m, char *msg, size_t msglen) {
+  BYTE *base = (BYTE *)m;
+  IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+  IMAGE_DATA_DIRECTORY d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (!d.VirtualAddress) return 1;
+  for (IMAGE_IMPORT_DESCRIPTOR *imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + d.VirtualAddress); imp->Name; imp++) {
+    if (_stricmp((const char *)(base + imp->Name), ORB_CAPI_STUB) != 0) continue;
+    IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+    if (!imp->OriginalFirstThunk) {
+      snprintf(msg, msglen, "imports from " ORB_CAPI_STUB " without their names");
+      return 0;
+    }
+    IMAGE_THUNK_DATA *ilt = (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk);
+    for (size_t i = 0; ilt[i].u1.AddressOfData; i++) {
+      if (IMAGE_SNAP_BY_ORDINAL(ilt[i].u1.Ordinal)) {
+        snprintf(msg, msglen, "an import from " ORB_CAPI_STUB " by ordinal");
+        return 0;
+      }
+      const char *name = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + ilt[i].u1.AddressOfData))->Name;
+      ULONGLONG target = (ULONGLONG)(uintptr_t)GetProcAddress(orb_capi_exe, name);
+      if (!target) {
+        snprintf(msg, msglen, "undefined symbol: %s (not in this oruby's C API)", name);
+        return 0;
+      }
+      if (iat[i].u1.Function == target) continue;
+      DWORD old;
+      if (!VirtualProtect(&iat[i], sizeof(iat[i]), PAGE_READWRITE, &old)) {
+        snprintf(msg, msglen, "VirtualProtect failed binding %s", name);
+        return 0;
+      }
+      iat[i].u1.Function = target;
+      VirtualProtect(&iat[i], sizeof(iat[i]), old, &old);
+    }
+  }
+  return 1;
+}
+
+/* every loaded module's imports from the stand-in bound (an extension and
+   any DLL of its own that imports the C API) */
+static int orb_capi_win_bind_all(char *msg, size_t msglen) {
+  HMODULE mods[1024];
+  DWORD need = 0;
+  if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &need)) {
+    orb_capi_win_error(msg, msglen, "EnumProcessModules");
+    return 0;
+  }
+  DWORD n = need / sizeof(HMODULE);
+  if (n > 1024) n = 1024;
+  for (DWORD i = 0; i < n; i++) {
+    if (mods[i] == orb_capi_stub || mods[i] == orb_capi_exe) continue;
+    if (!orb_capi_win_bind(mods[i], msg, msglen)) return 0;
+  }
+  return 1;
+}
+
+void *orb_capi_dlopen(const char *path, const char *init, char *msg, size_t msglen) {
+  wchar_t wpath[32768];
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 32768)) {
+    orb_capi_win_error(msg, msglen, path);
+    return NULL;
+  }
+  /* the marker first, from the image alone: no DllMain and none of its
+     imports run, so an MRI-built extension never pulls MRI's DLL in */
+  HMODULE probe = LoadLibraryExW(wpath, NULL, DONT_RESOLVE_DLL_REFERENCES);
+  if (!probe) {
+    orb_capi_win_error(msg, msglen, path);
+    return NULL;
+  }
+  FARPROC marker = GetProcAddress(probe, "oruby_capi_abi_1");
+  FreeLibrary(probe);
+  if (!marker) {
+    snprintf(msg, msglen, "%s: not built against oruby's C API headers (an extension built for MRI?): rebuild it with oruby", path);
+    return NULL;
+  }
+  HMODULE h = LoadLibraryExW(wpath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+  if (!h) {
+    orb_capi_win_error(msg, msglen, path);
+    return NULL;
+  }
+  char bmsg[400];
+  if (orb_capi_stub && !orb_capi_win_bind_all(bmsg, sizeof(bmsg))) {
+    snprintf(msg, msglen, "%s - %s", bmsg, path);
+    FreeLibrary(h);
+    return NULL;
+  }
+  FARPROC fn = GetProcAddress(h, init);
+  if (!fn) {
+    orb_capi_win_error(msg, msglen, path);
+    FreeLibrary(h);
+    return NULL;
+  }
+  return (void *)fn;
+}
+#else
 void *orb_capi_dlopen(const char *path, const char *init, char *msg, size_t msglen) {
   /* every symbol bound now: a function of the API oruby lacks is a
      LoadError here, not a crash where it is first called */
@@ -3132,6 +3312,32 @@ void *orb_capi_dlopen(const char *path, const char *init, char *msg, size_t msgl
   }
   return fn;
 }
+#endif
+
+#ifdef _WIN32
+#include <fcntl.h>
+/* MRI's win32 helpers: a multibyte string in code page cp as a malloc'ed
+   wide one (free it with free/xfree), plen its length without the NUL */
+WCHAR *rb_w32_mbstr_to_wstr(UINT cp, const char *str, int clen, long *plen) {
+  int n = MultiByteToWideChar(cp, 0, str, clen, NULL, 0);
+  WCHAR *w = (WCHAR *)ruby_xmalloc(sizeof(WCHAR) * (size_t)(n + 1));
+  MultiByteToWideChar(cp, 0, str, clen, w, n);
+  w[n] = 0;
+  if (plen) *plen = (clen == -1 && n > 0) ? n - 1 : n;
+  return w;
+}
+int rb_w32_wopen(const WCHAR *path, int oflag, ...) {
+  int pmode = 0;
+  if (oflag & O_CREAT) {
+    va_list ap;
+    va_start(ap, oflag);
+    pmode = va_arg(ap, int);
+    va_end(ap);
+  }
+  return _wopen(path, oflag | O_NOINHERIT, pmode);
+}
+int rb_w32_close(int fd) { return _close(fd); }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Quick-win C-API additions                                           */
@@ -4210,6 +4416,18 @@ int st_foreach(st_table *t, int (*fn)(st_data_t, st_data_t, st_data_t), st_data_
   }
   return 0;
 }
+size_t st_memsize(const st_table *t) {
+  return sizeof(*t) + (size_t)t->num_bins * sizeof(st_table_entry *) + (size_t)t->num_entries * sizeof(st_table_entry);
+}
+static int mark_hash_i(st_data_t key, st_data_t value, st_data_t arg) {
+  (void)arg;
+  rb_gc_mark((VALUE)key);
+  rb_gc_mark((VALUE)value);
+  return ST_CONTINUE;
+}
+/* rb_mark_hash: a table of VALUE keys and values, marked from an
+   extension's mark function */
+void rb_mark_hash(struct st_table *t) { if (t) st_foreach(t, mark_hash_i, 0); }
 void st_clear(st_table *t) {
   for (st_table_entry *e = t->head, *next; e; e = next) { next = e->fore; free(e); }
   memset(t->bins, 0, (size_t)t->num_bins * sizeof(st_table_entry *));
@@ -4314,20 +4532,21 @@ static VALUE capi_tp_block(VALUE tp, VALUE cb, int argc, const VALUE *argv, VALU
   t->fn(tp, t->data);
   return Qnil;
 }
+static const struct { rb_event_flag_t bit; const char *name; } capi_events[] = {
+  {RUBY_EVENT_LINE, "line"}, {RUBY_EVENT_CLASS, "class"}, {RUBY_EVENT_END, "end"},
+  {RUBY_EVENT_CALL, "call"}, {RUBY_EVENT_RETURN, "return"}, {RUBY_EVENT_C_CALL, "c_call"},
+  {RUBY_EVENT_C_RETURN, "c_return"}, {RUBY_EVENT_RAISE, "raise"}, {RUBY_EVENT_B_CALL, "b_call"},
+  {RUBY_EVENT_B_RETURN, "b_return"}, {RUBY_EVENT_THREAD_BEGIN, "thread_begin"},
+  {RUBY_EVENT_THREAD_END, "thread_end"}, {RUBY_EVENT_FIBER_SWITCH, "fiber_switch"},
+  {RUBY_EVENT_SCRIPT_COMPILED, "script_compiled"}, {RUBY_EVENT_RESCUE, "rescue"},
+};
 VALUE rb_tracepoint_new(VALUE target_thread, rb_event_flag_t events, void (*func)(VALUE, void *), void *data) {
-  static const struct { rb_event_flag_t bit; const char *name; } evs[] = {
-    {RUBY_EVENT_LINE, "line"}, {RUBY_EVENT_CLASS, "class"}, {RUBY_EVENT_END, "end"},
-    {RUBY_EVENT_CALL, "call"}, {RUBY_EVENT_RETURN, "return"}, {RUBY_EVENT_C_CALL, "c_call"},
-    {RUBY_EVENT_C_RETURN, "c_return"}, {RUBY_EVENT_RAISE, "raise"}, {RUBY_EVENT_B_CALL, "b_call"},
-    {RUBY_EVENT_B_RETURN, "b_return"}, {RUBY_EVENT_THREAD_BEGIN, "thread_begin"},
-    {RUBY_EVENT_THREAD_END, "thread_end"}, {RUBY_EVENT_FIBER_SWITCH, "fiber_switch"},
-    {RUBY_EVENT_SCRIPT_COMPILED, "script_compiled"}, {RUBY_EVENT_RESCUE, "rescue"},
-  };
+  const size_t nevs = sizeof(capi_events) / sizeof(capi_events[0]);
   (void)target_thread;
   VALUE syms[16];
   int n = 0;
-  for (size_t i = 0; i < sizeof(evs) / sizeof(evs[0]); i++)
-    if (events & evs[i].bit) syms[n++] = ID2SYM(rb_intern(evs[i].name));
+  for (size_t i = 0; i < nevs; i++)
+    if (events & capi_events[i].bit) syms[n++] = ID2SYM(rb_intern(capi_events[i].name));
   struct capi_tp *t = (struct capi_tp *)malloc(sizeof(struct capi_tp));
   t->fn = func; t->data = data;
   VALUE box = rb_data_object_wrap(rb_cObject, t, NULL, free);
@@ -4337,6 +4556,76 @@ VALUE rb_tracepoint_new(VALUE target_thread, rb_event_flag_t events, void (*func
 VALUE rb_tracepoint_enable(VALUE tp) { call0(MV(tp), "enable"); return Qnil; }
 VALUE rb_tracepoint_disable(VALUE tp) { call0(MV(tp), "disable"); return Qnil; }
 VALUE rb_tracepoint_enabled_p(VALUE tp) { return B(mrb_test(call0(MV(tp), "enabled?"))); }
+
+/* rb_add_event_hook: MRI's event hook, a TracePoint for its events that
+   calls func(event, data, self, method id, class) */
+struct capi_hook {
+  rb_event_hook_func_t fn;
+  VALUE data, tp;
+  struct capi_hook *next;
+};
+static struct capi_hook *capi_hooks;
+static void capi_hook_run(VALUE tp, void *p) {
+  struct capi_hook *h = (struct capi_hook *)p;
+  VALUE ev = V(call0(MV(tp), "event"));
+  rb_event_flag_t flag = 0;
+  for (size_t i = 0; i < sizeof(capi_events) / sizeof(capi_events[0]); i++)
+    if (SYM2ID(ev) == rb_intern(capi_events[i].name)) flag = capi_events[i].bit;
+  ID mid = 0;
+  VALUE klass = 0;
+  if (flag & (RUBY_EVENT_CALL | RUBY_EVENT_RETURN | RUBY_EVENT_C_CALL | RUBY_EVENT_C_RETURN)) {
+    VALUE m = V(call0(MV(tp), "method_id"));
+    if (!NIL_P(m)) mid = SYM2ID(m);
+    klass = V(call0(MV(tp), "defined_class"));
+  }
+  h->fn(flag, h->data, V(call0(MV(tp), "self")), mid, klass);
+}
+void rb_add_event_hook(rb_event_hook_func_t func, rb_event_flag_t events, VALUE data) {
+  struct capi_hook *h = (struct capi_hook *)calloc(1, sizeof(*h));
+  h->fn = func;
+  h->data = data;
+  h->tp = Qnil;
+  rb_gc_register_address(&h->data);
+  rb_gc_register_address(&h->tp);
+  h->tp = rb_tracepoint_new(Qnil, events, capi_hook_run, h);
+  h->next = capi_hooks;
+  capi_hooks = h;
+  rb_tracepoint_enable(h->tp);
+}
+int rb_remove_event_hook(rb_event_hook_func_t func) {
+  int n = 0;
+  for (struct capi_hook **pp = &capi_hooks; *pp;) {
+    struct capi_hook *h = *pp;
+    if (h->fn != func) { pp = &h->next; continue; }
+    *pp = h->next;
+    rb_tracepoint_disable(h->tp);
+    rb_gc_unregister_address(&h->tp);
+    rb_gc_unregister_address(&h->data);
+    free(h);
+    n++;
+  }
+  return n;
+}
+/* the state closes: its TracePoints went with it */
+static void capi_hooks_reset(void) {
+  while (capi_hooks) { struct capi_hook *h = capi_hooks; capi_hooks = h->next; free(h); }
+}
+
+/* rb_write_error*: a message on $stderr */
+void rb_write_error_str(VALUE s) { rb_io_write(rb_stderr, s); }
+void rb_write_error2(const char *p, long n) { rb_write_error_str(rb_str_new(p, n)); }
+void rb_write_error(const char *p) { rb_write_error2(p, (long)strlen(p)); }
+
+/* rb_backtrace: the caller's backtrace on $stderr, as MRI prints it */
+void rb_backtrace(void) {
+  VALUE bt = rb_make_backtrace();
+  for (long i = 0, n = rb_array_len(bt); i < n; i++)
+    rb_io_write(rb_stderr, rb_sprintf("\tfrom %" PRIsVALUE "\n", rb_ary_entry(bt, i)));
+}
+/* ruby_finalize: at_exit handlers run and IO buffers are written, before
+   an extension ends the process itself */
+extern void orb_capi_finalize(void);
+void ruby_finalize(void) { orb_capi_finalize(); }
 
 /* ------------------------------------------------------------------ */
 /* ruby/digest.h: a plugin's metadata, run by Digest::Base             */

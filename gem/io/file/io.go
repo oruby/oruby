@@ -10,8 +10,11 @@ import (
 
 	gemIO "github.com/oruby/oruby/gem/io"
 	rt "github.com/oruby/oruby/rt"
-	"golang.org/x/sys/unix"
 )
+
+func init() {
+	gemIO.FileStat = fileStatOf // IO#stat as File.stat makes it
+}
 
 func initIOMethods(mrb *rt.MrbState) rt.RClass {
 	cIO := mrb.ClassGet("IO")
@@ -83,7 +86,7 @@ func binaryStringValue(mrb *rt.MrbState, buf []byte) rt.Value {
 }
 
 func rwNameLenOffset(name string, offset int64, length *int64) (*os.File, error) {
-	f, err := os.Open(name)
+	f, err := osOpenFile(name, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +160,7 @@ func ioBinreadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return binaryStringValue(mrb, data[offset:offset+toRead])
 	}
 
-	f, err := os.Open(name)
+	f, err := osOpenFile(name, os.O_RDONLY, 0)
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -267,7 +270,7 @@ func ioReadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		buf = data[offset : offset+toRead]
 		n = len(buf)
 	} else {
-		f, err := os.Open(name)
+		f, err := osOpenFile(name, os.O_RDONLY, 0)
 		if err != nil {
 			return mrb.SysFail(err)
 		}
@@ -432,7 +435,7 @@ func fileGetStream(mrb *rt.MrbState, mode int, item rt.Value) (interface{}, erro
 			return nil, err
 		}
 		p = resolveOrbPath(mrb, p)
-		ret, err := os.OpenFile(p, mode, 0666)
+		ret, err := osOpenFile(p, mode, 0666)
 		return ret, err
 	case rt.MrbTTCData:
 		return mrb.Data(item), nil
@@ -459,7 +462,7 @@ func fileOpenIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 			return nil, err
 		}
 		p = resolveOrbPath(mrb, p)
-		ioObject, err = os.OpenFile(p, flags, 0666)
+		ioObject, err = osOpenFile(p, flags, 0666)
 		if err != nil {
 			return nil, err
 		}
@@ -468,7 +471,7 @@ func fileOpenIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 		if f := gemIO.ClaimPipeFD(int(fd.Int())); f != nil {
 			return f, nil // an end of IO.pipe
 		}
-		f := os.NewFile(uintptr(fd.Int()), "fd")
+		f := os.NewFile(gemIO.FdHandle(int(fd.Int())), "fd")
 		if f == nil {
 			return nil, rt.EArgumentError("invalid file descriptor")
 		}
@@ -513,7 +516,18 @@ func ioReopenIO(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	gemIO.DropReadBuffer(mrb, other)
 	fd, ofd := gemIO.RawFd(f), gemIO.RawFd(of)
 	if fd != ofd {
-		if err := unix.Dup2(ofd, fd); err != nil {
+		if err := dupOnto(ofd, fd); errors.Is(err, errors.ErrUnsupported) {
+			// Windows: no dup2, self takes a duplicate of other's handle
+			nf, derr := platformDup(of)
+			if derr != nil {
+				return mrb.SysFail(derr)
+			}
+			takeOver(f, nf)
+			mrb.DataSetInterface(self, nf)
+			rt.SetIV(mrb, self, "@lineno", 0)
+			mrb.ObjSetClass(self, mrb.ObjClass(other))
+			return self
+		} else if err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -546,7 +560,7 @@ func ioReopenPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.RaiseError(err)
 	}
 	newPath = resolveOrbPath(mrb, newPath)
-	nf, err := os.OpenFile(newPath, flags, 0666)
+	nf, err := osOpenFile(newPath, flags, 0666)
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -557,19 +571,39 @@ func ioReopenPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	f, ok := mrb.Data(self).(*os.File)
 	if ok && f != nil && !mrb.GetIV(self, "@closed").Bool() && gemIO.RawFd(f) >= 0 {
 		fd := gemIO.RawFd(f)
-		err := unix.Dup2(gemIO.RawFd(nf), fd)
-		_ = nf.Close()
-		if err != nil {
-			return mrb.SysFail(err)
+		err := dupOnto(gemIO.RawFd(nf), fd)
+		if !errors.Is(err, errors.ErrUnsupported) { // Windows: self takes nf below
+			_ = nf.Close()
+			if err != nil {
+				return mrb.SysFail(err)
+			}
+			if fd > 2 {
+				_ = gemIO.SetCloseOnExec(f, true)
+			}
+			return self
 		}
-		if fd > 2 {
-			_ = gemIO.SetCloseOnExec(f, true)
-		}
-		return self
+		takeOver(f, nf)
 	}
 	mrb.DataSetInterface(self, nf)
 	rt.SetIV(mrb, self, "@closed", mrb.FalseValue())
 	return self
+}
+
+// notOpenedErr: gem/io's NotOpened (a handle without that access)
+func notOpenedErr(err error) bool { return gemIO.NotOpened(err) }
+
+// fdHandle: the handle of Ruby descriptor fd (gem/io's FdHandle)
+func fdHandle(fd int) int { return int(gemIO.FdHandle(fd)) }
+
+// takeOver: nf replaces f as the IO's file where there is no dup2
+// (Windows), as dup2 would: a standard stream gets nf as the process's
+// standard handle, any other f is closed (its file can be deleted then)
+func takeOver(f, nf *os.File) {
+	if i := gemIO.StdIndex(f); i >= 0 {
+		gemIO.SetStdFile(i, nf)
+		return
+	}
+	_ = f.Close()
 }
 
 // externalFiles keeps the *os.File values made for descriptor numbers

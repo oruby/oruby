@@ -59,7 +59,7 @@ func open3Command(mrb *rt.MrbState, env, command, chdir rt.Value) (*exec.Cmd, er
 	}
 	if path == "" {
 		if len(argv) == 1 && strings.ContainsAny(argv[0], "*?{}[]<>()~&|\\$;'`\"\n# ") {
-			argv = []string{"/bin/sh", "-c", argv[0]}
+			argv = open3ShellArgv(argv[0])
 		}
 		path = argv[0]
 	}
@@ -72,6 +72,7 @@ func open3Command(mrb *rt.MrbState, env, command, chdir rt.Value) (*exec.Cmd, er
 	}
 
 	cmd := &exec.Cmd{Path: path, Args: argv}
+	open3Prepare(cmd)
 	if !chdir.IsNil() {
 		cmd.Dir = mrb.String(chdir)
 		// checked here: ForkExec's bare errno would not say it was the chdir
@@ -103,69 +104,6 @@ func open3Command(mrb *rt.MrbState, env, command, chdir rt.Value) (*exec.Cmd, er
 	return cmd, nil
 }
 
-func open3Spawn(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
-	args := mrb.GetArgs().Slice()
-	cmd, err := open3Command(mrb, args[0], args[1], args[2])
-	if err != nil {
-		return raiseOpen3Error(mrb, err)
-	}
-
-	// The parent ends go to Ruby's IO.for_fd after the child starts.
-	type pipe struct{ read, write int }
-	var pipes []pipe
-	newPipe := func() (pipe, error) {
-		syscall.ForkLock.RLock()
-		defer syscall.ForkLock.RUnlock()
-		var fds [2]int
-		if err := syscall.Pipe(fds[:]); err != nil {
-			return pipe{}, err
-		}
-		syscall.CloseOnExec(fds[0])
-		syscall.CloseOnExec(fds[1])
-		p := pipe{read: fds[0], write: fds[1]}
-		pipes = append(pipes, p)
-		return p, nil
-	}
-	success := false
-	defer func() {
-		for i, p := range pipes {
-			if !success || i == 0 {
-				_ = syscall.Close(p.read)
-			}
-			if !success || i != 0 {
-				_ = syscall.Close(p.write)
-			}
-		}
-	}()
-	in, err := newPipe()
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	out, err := newPipe()
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	stderrWrite := out.write
-	stderrRead := mrb.NilValue()
-	if !args[3].Bool() {
-		stderr, err := newPipe()
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		stderrWrite, stderrRead = stderr.write, rt.Int(stderr.read)
-	}
-
-	pid, err := syscall.ForkExec(cmd.Path, cmd.Args, &syscall.ProcAttr{
-		Dir: cmd.Dir, Env: cmd.Environ(),
-		Files: []uintptr{uintptr(in.read), uintptr(out.write), uintptr(stderrWrite)},
-	})
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	success = true
-	return mrb.AryNewFromValues(rt.Int(pid), rt.Int(in.write), rt.Int(out.read), stderrRead)
-}
-
 func open3Capture(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	cmd, err := open3Command(mrb, args[0], args[1], args[2])
@@ -188,9 +126,8 @@ func open3Capture(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	if err != nil && !errors.As(err, &exited) {
 		return mrb.RaiseError(err)
 	}
-	raw := cmd.ProcessState.Sys().(syscall.WaitStatus)
 	statusClass := mrb.ClassGetUnder(mrb.ModuleGet("Process"), "Status")
-	result, err := rt.Funcall(mrb, statusClass.Value(), "__oruby_for", rt.Int(cmd.ProcessState.Pid()), rt.Int(int(raw)))
+	result, err := rt.Funcall(mrb, statusClass.Value(), "__oruby_for", rt.Int(cmd.ProcessState.Pid()), rt.Int(waitStatusInt(cmd.ProcessState)))
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

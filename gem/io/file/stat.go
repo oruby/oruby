@@ -5,6 +5,7 @@ import (
 	rt "github.com/oruby/oruby/rt"
 	"os"
 	"runtime"
+	"strconv"
 	"time"
 )
 
@@ -179,7 +180,7 @@ func statDev(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func statDevMajor(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	if ext.dev == 0 {
+	if ext.dev == 0 || runtime.GOOS == "windows" { // a drive number there
 		return mrb.NilValue()
 	}
 	return mrb.Value(major(ext.dev))
@@ -188,7 +189,7 @@ func statDevMajor(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func statDevMinor(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	if ext.dev == 0 {
+	if ext.dev == 0 || runtime.GOOS == "windows" { // a drive number there
 		return mrb.NilValue()
 	}
 	return mrb.Value(minor(ext.dev))
@@ -257,7 +258,7 @@ func statInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	birthtime := ""
 	// MRI shows it on the BSDs and macOS only (ctime stands for it on Windows)
-	if !ext.birthtime.IsZero() {
+	if !ext.birthtime.IsZero() && runtime.GOOS != "windows" {
 		birthtime = ", birthtime=" + inspect(ext.birthtime)
 	}
 
@@ -268,7 +269,7 @@ func statInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 	return mrb.StrNew(fmt.Sprintf(
 		"#<File::Stat dev=0x%x, ino=%d, mode=0%o, nlink=%d, uid=%d, gid=%d, rdev=0x%x, "+
-			"size=%d, blksize=%d, blocks=%d, atime=%s, mtime=%s, ctime=%s%s>",
+			"size=%d, blksize=%s, blocks=%s, atime=%s, mtime=%s, ctime=%s%s>",
 		ext.dev,
 		ext.ino,
 		mode,
@@ -277,13 +278,20 @@ func statInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ext.gid,
 		ext.rdev,
 		stat.Size(),
-		ext.blksize,
-		ext.blocks,
+		intOrNil(ext.blksize), // nil where there is none (Windows), as #blksize
+		intOrNil(ext.blocks),
 		inspect(ext.atime),
 		inspect(stat.ModTime()),
 		inspect(ext.ctime),
 		birthtime,
 	))
+}
+
+func intOrNil(n int64) string {
+	if n == 0 {
+		return "nil"
+	}
+	return strconv.FormatInt(n, 10)
 }
 
 func statMode(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -309,7 +317,7 @@ func statNlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func statIsOwned(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	return rt.Bool(os.Geteuid() == ext.uid)
+	return rt.Bool(geteuid() == ext.uid)
 }
 
 func statIsPipe(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -344,7 +352,7 @@ func statIsRdevMinor(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func statIsReadable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	euid := os.Geteuid()
+	euid := geteuid()
 
 	if euid == 0 {
 		return rt.True
@@ -355,7 +363,7 @@ func statIsReadable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if euid == ext.uid {
 		return rt.Bool((perm&0400 != 0))
 	}
-	if os.Getegid() == ext.gid {
+	if getegid() == ext.gid {
 		return rt.Bool((perm&0040 != 0))
 	}
 
@@ -365,7 +373,7 @@ func statIsReadable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func statIsReadableReal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	uid := os.Getuid()
+	uid := getuid()
 
 	if uid == 0 {
 		return rt.True
@@ -376,7 +384,7 @@ func statIsReadableReal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if uid == ext.uid {
 		return rt.Bool((perm&0400 != 0))
 	}
-	if os.Getgid() == ext.gid {
+	if getgid() == ext.gid {
 		return rt.Bool((perm&0040 != 0))
 	}
 
@@ -429,27 +437,27 @@ func statUid(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func statIsWorldReadable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	stat := mrb.Data(self).(os.FileInfo)
-	if stat.Mode().Perm()&0004 == 0 {
+	perm := permBits(mrb.Data(self).(os.FileInfo))
+	if perm&0004 == 0 {
 		return mrb.NilValue()
 	}
-	return rt.Integer(int(stat.Mode().Perm()))
+	return rt.Integer(int(perm))
 }
 
 func statIsWorldWritable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	stat := mrb.Data(self).(os.FileInfo)
-	if stat.Mode().Perm()&0002 == 0 {
+	perm := permBits(mrb.Data(self).(os.FileInfo))
+	if perm&0002 == 0 {
 		return mrb.NilValue()
 	}
-	return rt.Integer(int(stat.Mode().Perm()))
+	return rt.Integer(int(perm))
 }
 
 func statIsWritable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	euid := os.Geteuid()
+	euid := geteuid()
 
-	if euid == 0 {
+	if euid == 0 && runtime.GOOS != "windows" { // root (MRI has no such shortcut on Windows)
 		return rt.True
 	}
 
@@ -458,7 +466,7 @@ func statIsWritable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if euid == ext.uid {
 		return rt.Bool((perm&0200 != 0))
 	}
-	if os.Getegid() == ext.gid {
+	if getegid() == ext.gid {
 		return rt.Bool((perm&0020 != 0))
 	}
 
@@ -468,9 +476,9 @@ func statIsWritable(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func statIsWritableReal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	stat := mrb.Data(self).(os.FileInfo)
 	ext := getExtendedStat(stat)
-	uid := os.Getuid()
+	uid := getuid()
 
-	if uid == 0 {
+	if uid == 0 && runtime.GOOS != "windows" {
 		return rt.True
 	}
 
@@ -479,7 +487,7 @@ func statIsWritableReal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if uid == ext.uid {
 		return rt.Bool((perm&0200 != 0))
 	}
-	if os.Getegid() == ext.gid {
+	if getegid() == ext.gid {
 		return rt.Bool((perm&0020 != 0))
 	}
 

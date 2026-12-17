@@ -8,6 +8,7 @@
 # load-relative prologue (--enable-load-relative) in place of the shebang:
 # /bin/sh runs the oruby beside the script with -x, which skips to the
 # second #! line. So they work in-tree, installed, and moved, unchanged.
+# On Windows each also gets a NAME.cmd that does the same.
 # An executable whose file the gem does not have is left out.
 #
 # A shipped gem whose C extension is compiled into oruby (rbs: gem/rbs) gets
@@ -29,12 +30,23 @@ PROLOGUE = <<~SH
   #!/usr/bin/env ruby
 SH
 
+# Windows runs NAME.cmd for NAME (cmd.exe and CreateProcess know no
+# shebang): it starts the oruby.exe beside it with -x on the stub itself
+CMD_STUB = <<~CMD.gsub("\n", "\r\n")
+  @"%~dp0oruby.exe" -x "%~dpn0" %*
+  @exit /b %ERRORLEVEL%
+CMD
+
 def write(dir, name, body)
   path = File.join(dir, name)
   text = PROLOGUE + body
-  return if File.exist?(path) && File.binread(path) == text
-  File.binwrite(path, text)
-  File.chmod(0o755, path)
+  unless File.exist?(path) && File.binread(path) == text
+    File.binwrite(path, text)
+    File.chmod(0o755, path)
+  end
+  return unless Gem.win_platform?
+  cmd = path + ".cmd"
+  File.binwrite(cmd, CMD_STUB) unless File.exist?(cmd) && File.binread(cmd) == CMD_STUB
 end
 
 written = ["gem"]

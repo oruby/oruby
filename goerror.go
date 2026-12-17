@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -288,6 +289,10 @@ func (mrb *MrbState) getErrorKlass(err error) RClass {
 
 	var sysErr syscall.Errno
 	if errors.As(err, &sysErr) {
+		if runtime.GOOS == "windows" && sysErr == 3 {
+			// ERROR_PATH_NOT_FOUND, Go's Windows ENOTDIR: MRI's ENOENT
+			return mrb.getErrnoClass("ENOENT")
+		}
 		switch sysErr {
 		case syscall.ENOENT:
 			return mrb.getErrnoClass("ENOENT")
@@ -345,7 +350,7 @@ func (mrb *MrbState) getErrorKlass(err error) RClass {
 			return mrb.getErrnoClass("ETIMEDOUT")
 		default:
 			// SystemCallError.new(nil, errno) resolves the Errno::EXXX class
-			if exc, err := mrb.Funcall(mrb.ESystemCallError().Value(), Sym_new, nil, int(sysErr)); err == nil {
+			if exc, err := mrb.Funcall(mrb.ESystemCallError().Value(), Sym_new, nil, RubyErrno(sysErr)); err == nil {
 				return mrb.ClassOf(exc)
 			}
 			mrb.ExcClear()

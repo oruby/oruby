@@ -20,7 +20,6 @@ import (
 	"net"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/oruby/oruby/gem/rb"
@@ -327,14 +326,7 @@ func (s *osslSSLSocket) ensureRawConn(mrb *rt.MrbState) error {
 	if err != nil {
 		return err
 	}
-	origFd := int(fdVal.Int64())
-	dupFd, err := syscall.Dup(origFd)
-	if err != nil {
-		return err
-	}
-	f := os.NewFile(uintptr(dupFd), "openssl-tls")
-	conn, err := net.FileConn(f)
-	_ = f.Close()
+	conn, err := socketConn(int(fdVal.Int64()))
 	if err != nil {
 		return err
 	}

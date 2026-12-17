@@ -1,12 +1,15 @@
 package io
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"unicode/utf8"
 	"unsafe"
@@ -25,6 +28,9 @@ func ioInitCopy(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	if isClosed(mrb, src) {
 		return RaiseIOError(mrb, "closed stream")
+	}
+	if err := wbufFlush(mrb, src); err != nil { // MRI's dup flushes
+		return mrb.RaiseError(mapWriteErr(err))
 	}
 	if f, ok := mrb.Data(src).(*os.File); ok {
 		f2, err := platformDup(f)
@@ -59,7 +65,21 @@ func valueToS(mrb *rt.MrbState, v rt.Value) (rt.Value, error) {
 }
 
 // closedCheck is MRI's rb_io_check_closed
+// closedCheck: self must be open. What its write buffer holds goes out
+// first: every operation on an IO but a write is a flush point, as in MRI
+// (reads, seeks, pos, stat, fileno, ...).
 func closedCheck(mrb *rt.MrbState, self rt.Value) error {
+	if err := openCheck(mrb, self); err != nil {
+		return err
+	}
+	if err := wbufFlush(mrb, self); err != nil {
+		return mapWriteErr(err)
+	}
+	return nil
+}
+
+// openCheck: self must be open (write and syswrite: no flush, as in MRI)
+func openCheck(mrb *rt.MrbState, self rt.Value) error {
 	if isClosed(mrb, self) {
 		// IO.allocate: nothing was ever opened
 		if v := mrb.GetIV(self, "@closed"); v.IsNil() || !v.Bool() {
@@ -162,7 +182,7 @@ func ioSetReadEncoding(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func isClosed(mrb *rt.MrbState, self rt.Value) bool {
-	v := mrb.GetIV(self, "@closed")
+	v := mrb.IVGet(self, ioSymsOf(mrb).closed)
 	if !v.IsNil() && v.Bool() {
 		return true
 	}
@@ -186,6 +206,17 @@ func ioClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if isClosed(mrb, self) {
 		return mrb.NilValue()
 	}
+	// what the write buffer holds goes out first; a failure (EPIPE) is
+	// raised once the IO is closed, as MRI's rb_io_close does
+	if ferr := wbufFlush(mrb, self); ferr != nil {
+		wbufDiscard(mrb, self)
+		ioCloseNow(mrb, self)
+		return mrb.RaiseError(mapWriteErr(ferr))
+	}
+	return ioCloseNow(mrb, self)
+}
+
+func ioCloseNow(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	// a frozen IO can be closed (MRI): the closed mark is state, not content
 	if rt.IsFrozen(self) {
 		rt.SetFrozen(self, false)
@@ -203,7 +234,7 @@ func ioClose(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.NilValue()
 	}
 	if closer, ok := f.(io.Closer); ok {
-		_ = closer.Close()
+		_ = closeIOStream(closer)
 	}
 	return mrb.NilValue()
 }
@@ -406,7 +437,7 @@ func ioFileno(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.RaiseError(err)
 	}
 
-	return rt.Int(RawFd(f))
+	return rt.Int(Fileno(f))
 }
 
 func ioIsTty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -528,7 +559,7 @@ func ioInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		case os.Stderr:
 			what = "<STDERR>"
 		default:
-			if fd := RawFd(f); fd >= 0 {
+			if fd := Fileno(f); fd >= 0 {
 				what = fmt.Sprintf("fd %d", fd)
 			}
 		}
@@ -1109,6 +1140,10 @@ func ioSysseek(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return rt.Int64(pos)
 }
 
+// FileStat is IO#stat of an open file; gem/io/file sets it to add what
+// the platform's stat has beyond os.FileInfo (the file index on Windows)
+var FileStat = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
+
 func ioStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err := closedCheck(mrb, self); err != nil {
 		return mrb.RaiseError(err)
@@ -1122,7 +1157,7 @@ func ioStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 	if ok {
-		stat, err := f.Stat()
+		stat, err := FileStat(f)
 		if err != nil {
 			return mrb.SysFail(err)
 		}
@@ -1205,13 +1240,19 @@ func ioUngetc(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 // bytes land where the program is
 func ioWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
-	if err := closedCheck(mrb, self); err != nil {
+	if ioFrozen(self) {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
+	if err := openCheck(mrb, self); err != nil {
 		return mrb.RaiseError(err)
 	}
 	w, ok := mrb.Data(self).(io.Writer)
 	if !ok || w == nil {
 		return RaiseIOError(mrb, "not opened for writing")
 	}
+	conv := writeConvOf(mrb, self)
 	total := 0
 	var singlePart [1][]byte
 	parts := singlePart[:0]
@@ -1223,7 +1264,20 @@ func ioWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		b := rubyBytesOf(s)
+		var b []byte
+		switch {
+		case conv == convCRLF && !rt.StrEncoded(s):
+			// Windows text mode alone, a UTF-8 string: "\n" is "\r\n"
+			b = crlfBytes(rubyBytesView(s))
+		case conv != convNone:
+			if s, err = rt.Funcall(mrb, self, "__oruby_write_conv", s); err != nil {
+				return mrb.RaiseError(err)
+			}
+			fallthrough
+		default:
+			// a view: the buffer copies it now; a direct write copies first
+			b = rubyBytesView(s)
+		}
 		total += len(b)
 		parts = append(parts, b)
 	}
@@ -1232,30 +1286,130 @@ func ioWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	// a descriptor not open for writing fails with EBADF: IOError
 	rbufDrop(mrb, self)
+	if wbufBuffered(mrb, self, w) {
+		n, err := wbufWrite(mrb, self, w, parts, total)
+		if err != nil {
+			return raiseWriteErr(mrb, self, err)
+		}
+		return rt.Int(n)
+	}
+	// set sync since: what was buffered goes first (MRI)
+	if err := wbufFlush(mrb, self); err != nil {
+		return raiseWriteErr(mrb, self, err)
+	}
+	// the write may let other threads run: the bytes are its own
+	for i, b := range parts {
+		parts[i] = append([]byte(nil), b...)
+	}
 	w = interruptibleWriter(mrb, w)
 	cnt := int64(0)
 	for _, b := range parts {
 		n, err := w.Write(b)
 		cnt += int64(n)
 		if err != nil {
-			if errors.Is(err, syscall.EPIPE) {
-				// MRI's FMODE_SIGNAL_ON_EPIPE: a closed stdout or stderr ends
-				// the program as SIGPIPE would
-				if f, ok := mrb.Data(self).(*os.File); ok && (f == os.Stdout || f == os.Stderr) {
-					if exc, e := rt.Funcall(mrb, mrb.ClassGet("SignalException").Value(), "new", "PIPE"); e == nil {
-						return mrb.RaiseObj(exc)
-					}
-				}
-			}
-			return mrb.RaiseError(mapWriteErr(err))
+			return raiseWriteErr(mrb, self, err)
 		}
 	}
 	return rt.Int64(cnt)
 }
 
+// What a write of self converts: nothing, Windows text mode alone
+// ("\n" as "\r\n", done here for UTF-8 strings), or what
+// __oruby_write_conv (33_io_encoding.rb) does: an encoding or newline
+// option. An external encoding of BINARY alone converts nothing ("wb").
+const (
+	convNone = iota
+	convCRLF
+	convRuby
+)
+
+func writeConvOf(mrb *rt.MrbState, self rt.Value) int {
+	syms := ioSymsOf(mrb)
+	// @__enc2, @__ecopts
+	if mrb.IVGet(self, syms.conv[1]).Bool() || mrb.IVGet(self, syms.conv[2]).Bool() {
+		return convRuby
+	}
+	wintext := mrb.IVGet(self, syms.conv[3]).Bool()
+	if enc := mrb.IVGet(self, syms.conv[0]); enc.Bool() && uintptr(enc.Ptr()) != syms.binary(mrb) {
+		return convRuby
+	}
+	if wintext {
+		return convCRLF
+	}
+	return convNone
+}
+
+// crlfBytes is b with each "\n" as "\r\n" (a copy when there is one)
+func crlfBytes(b []byte) []byte {
+	n := bytes.Count(b, []byte{'\n'})
+	if n == 0 {
+		return b
+	}
+	out := make([]byte, 0, len(b)+n)
+	for {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			return append(out, b...)
+		}
+		out = append(append(out, b[:i]...), '\r', '\n')
+		b = b[i+1:]
+	}
+}
+
+// ioSyms are the instance variables a write looks at, interned once a state
+type ioSyms struct {
+	conv [4]rt.MrbSym // @__enc @__enc2 @__ecopts @__wintext
+	sync rt.MrbSym    // @__oruby_sync
+	closed,
+	rbuf, rpos rt.MrbSym // @closed, the read buffer (rbuf.go)
+	bin atomic.Uintptr
+}
+
+// binary is Encoding::BINARY (its address: encodings stay)
+func (s *ioSyms) binary(mrb *rt.MrbState) uintptr {
+	if p := s.bin.Load(); p != 0 {
+		return p
+	}
+	v := mrb.ClassGet("Encoding").ConstGet("BINARY")
+	if v.IsNil() {
+		return 0
+	}
+	s.bin.Store(uintptr(v.Ptr()))
+	return uintptr(v.Ptr())
+}
+
+var ioSymsByState sync.Map // *rt.MrbState -> *ioSyms
+
+func ioSymsOf(mrb *rt.MrbState) *ioSyms {
+	if v, ok := ioSymsByState.Load(mrb); ok {
+		return v.(*ioSyms)
+	}
+	s := &ioSyms{sync: mrb.Intern("@__oruby_sync"), closed: mrb.Intern("@closed"),
+		rbuf: mrb.Intern("__oruby_rbuf"), rpos: mrb.Intern("__oruby_rpos")}
+	for i, n := range [...]string{"@__enc", "@__enc2", "@__ecopts", "@__wintext"} {
+		s.conv[i] = mrb.Intern(n)
+	}
+	v, _ := ioSymsByState.LoadOrStore(mrb, s)
+	return v.(*ioSyms)
+}
+
+// raiseWriteErr raises what a write of self failed with
+func raiseWriteErr(mrb *rt.MrbState, self rt.Value, err error) rt.MrbValue {
+	if errors.Is(err, syscall.EPIPE) {
+		// MRI's FMODE_SIGNAL_ON_EPIPE: a closed stdout or stderr ends
+		// the program as SIGPIPE would
+		if f, ok := mrb.Data(self).(*os.File); ok && (f == os.Stdout || f == os.Stderr) {
+			if exc, e := rt.Funcall(mrb, mrb.ClassGet("SignalException").Value(), "new", "PIPE"); e == nil {
+				return mrb.RaiseObj(exc)
+			}
+		}
+	}
+	return mrb.RaiseError(mapWriteErr(err))
+}
+
 // ioSyswrite is IO#syswrite: the bytes of to_s, written at once
 func ioSyswrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	if err := closedCheck(mrb, self); err != nil {
+	if err := openCheck(mrb, self); err != nil {
 		return mrb.RaiseError(err)
 	}
 	f, ok := mrb.Data(self).(*os.File)
@@ -1281,7 +1435,7 @@ func ioSyswrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 // mapWriteErr: a descriptor not open for writing is MRI's IOError; a broken
 // pipe is Errno::EPIPE (oruby ignores SIGPIPE the way MRI does)
 func mapWriteErr(err error) error {
-	if errors.Is(err, syscall.EBADF) || errors.Is(err, os.ErrClosed) {
+	if errors.Is(err, syscall.EBADF) || errors.Is(err, os.ErrClosed) || notOpened(err) {
 		return rt.EError("IOError", "not opened for writing")
 	}
 	return err
@@ -1301,3 +1455,7 @@ func RawFd(f *os.File) int {
 	}
 	return fd
 }
+
+// NotOpened: err is a read or write the stream was not opened for (an
+// IOError in Ruby), as other gems see it
+func NotOpened(err error) bool { return notOpened(err) }

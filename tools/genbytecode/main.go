@@ -16,6 +16,8 @@ import (
 	"github.com/oruby/oruby"
 )
 
+// compileToMrb: filename is the source's name in the debug info, which
+// backtraces and __FILE__ show: / on Windows too (callers slash it), as MRI
 func compileToMrb(mrb *oruby.MrbState, src []byte, filename string, flags uint8) ([]byte, error) {
 	c := mrb.MrbCcontextNew()
 	defer c.Free()
@@ -307,7 +309,7 @@ func buildStdlibOrb(mrb *oruby.MrbState, dir, outPath string) error {
 		if err != nil {
 			return err
 		}
-		mrbBytes, err := compileToMrb(mrb, data, fullPath, oruby.MrbDumpDebugInfo)
+		mrbBytes, err := compileToMrb(mrb, data, filepath.ToSlash(fullPath), oruby.MrbDumpDebugInfo)
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
@@ -362,7 +364,7 @@ end`)
 			if err != nil {
 				return err
 			}
-			mrbBytes, err := compileToMrb(mrb, data, fullSpecPath, oruby.MrbDumpDebugInfo)
+			mrbBytes, err := compileToMrb(mrb, data, filepath.ToSlash(fullSpecPath), oruby.MrbDumpDebugInfo)
 			if err != nil {
 				return fmt.Errorf("default_specs/%s: %w", name, err)
 			}
@@ -464,7 +466,7 @@ func buildStdlibExtraOrb(mrb *oruby.MrbState, dir, outPath string) error {
 		if err != nil {
 			continue
 		}
-		mrbBytes, err := compileToMrb(mrb, data, fullPath, oruby.MrbDumpDebugInfo)
+		mrbBytes, err := compileToMrb(mrb, data, filepath.ToSlash(fullPath), oruby.MrbDumpDebugInfo)
 		if err != nil {
 			log.Printf("warning: skipped %s: %v", rel, err)
 			continue

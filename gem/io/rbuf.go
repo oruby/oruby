@@ -23,8 +23,8 @@ import (
 
 const rbufChunk = 8192
 
-func rbufSym(mrb *rt.MrbState) rt.MrbSym { return mrb.Intern("__oruby_rbuf") }
-func rposSym(mrb *rt.MrbState) rt.MrbSym { return mrb.Intern("__oruby_rpos") }
+func rbufSym(mrb *rt.MrbState) rt.MrbSym { return ioSymsOf(mrb).rbuf }
+func rposSym(mrb *rt.MrbState) rt.MrbSym { return ioSymsOf(mrb).rpos }
 
 // The buffer is a String and an offset into it: taking bytes moves the
 // offset, so a byte at a time does not copy the rest; a refill or a
@@ -84,6 +84,15 @@ func rbufTake(mrb *rt.MrbState, self rt.Value, n int) {
 	_ = mrb.IVSet(self, rposSym(mrb), rt.Int(int(pos)))
 }
 
+// rubyBytesView: v's bytes in place, valid until Ruby code runs again
+func rubyBytesView(v rt.Value) []byte {
+	p, n := rt.RStringMem(v)
+	if n == 0 {
+		return nil
+	}
+	return unsafeBytes(p, n)
+}
+
 func rubyBytesOf(v rt.Value) []byte {
 	p, n := rt.RStringMem(v)
 	if n == 0 {
@@ -119,12 +128,21 @@ func rbufDrop(mrb *rt.MrbState, self rt.Value) {
 }
 
 // ResetReadBuffer discards what self has buffered (reopen gives it another
-// stream)
-func ResetReadBuffer(mrb *rt.MrbState, self rt.Value) { rbufSet(mrb, self, nil) }
+// stream); what its write buffer holds goes out first, to the old stream
+func ResetReadBuffer(mrb *rt.MrbState, self rt.Value) {
+	_ = wbufFlush(mrb, self)
+	if f, ok := mrb.Data(self).(*os.File); ok && f != nil {
+		wbufForget(f) // after a dup2 the same file is another kind
+	}
+	rbufSet(mrb, self, nil)
+}
 
 // DropReadBuffer gives the read-ahead back to the descriptor (before another
-// IO takes it over)
-func DropReadBuffer(mrb *rt.MrbState, self rt.Value) { rbufDrop(mrb, self) }
+// IO takes it over), and writes out the write buffer
+func DropReadBuffer(mrb *rt.MrbState, self rt.Value) {
+	_ = wbufFlush(mrb, self)
+	rbufDrop(mrb, self)
+}
 
 // ioBuffered is IO#__oruby_buffered?: bytes are read ahead or pushed back
 func ioBuffered(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -151,6 +169,11 @@ func ioReader(mrb *rt.MrbState, self rt.Value) (*streamReader, error) {
 	r, ok := data.(io.Reader)
 	if !ok || r == nil || !rubyReadable(mrb, self) {
 		return nil, rt.EError("IOError", "not opened for reading")
+	}
+	// a read writes out what the IO's write buffer holds first (MRI's
+	// rb_io_check_char_readable)
+	if err := wbufFlush(mrb, self); err != nil {
+		return nil, mapWriteErr(err)
 	}
 	return &streamReader{mrb, self, interruptible(mrb, r)}, nil
 }
@@ -356,10 +379,10 @@ func mapReadErr(err error) error {
 	if err == nil || errors.Is(err, io.EOF) {
 		return err
 	}
-	if errors.Is(err, os.ErrClosed) {
+	if errors.Is(err, os.ErrClosed) || closedUnder(err) {
 		return rt.EError("IOError", "stream closed in another thread")
 	}
-	if errors.Is(err, syscall.EBADF) {
+	if errors.Is(err, syscall.EBADF) || notOpened(err) {
 		return rt.EError("IOError", "not opened for reading")
 	}
 	return err

@@ -403,6 +403,12 @@ module Fiddle
     def sym(func)
       raise DLError, "closed handle" if @closed
       p = @dl.find_symbol(func.to_s)
+      # Windows, as MRI's fiddle_handle_sym: the ANSI name (FooA for Foo),
+      # then the stdcall decorations (Foo@0, Foo@4, ...)
+      if p.nil? && WINDOWS
+        p = @dl.find_symbol("#{func}A")
+        (0...256).step(4) { |n| break if (p = @dl.find_symbol("#{func}@#{n}")) } if p.nil?
+      end
       raise DLError, "unknown symbol \"#{func}\"" unless p
       p.address
     end
@@ -922,6 +928,12 @@ module Fiddle
 
   module Importer
     include CParser
+
+    # MRI's fiddle/import.rb: the ABI of a call type (reline's Win32API
+    # reads it with const_get)
+    CALL_TYPE_TO_ABI = Hash.new { |_h, k| raise RuntimeError, "unsupported call type: #{k}" }
+                           .merge(stdcall: Function::STDCALL, cdecl: Function::DEFAULT, nil => Function::DEFAULT).freeze
+    private_constant :CALL_TYPE_TO_ABI
 
     def dlload(*libs)
       handles = libs.map do |lib|

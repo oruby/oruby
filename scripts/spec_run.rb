@@ -52,6 +52,10 @@ results = Queue.new
 tally_re = /(\d+) files?, (\d+) examples?, (\d+) expectations?, (\d+) failures?, (\d+) errors?/
 
 child_env = { 'RUBY_EXE' => oruby, 'RUBY_FLAGS' => ENV.fetch('RUBY_FLAGS', '') }
+# a timed-out file is killed with its children: its process group (Windows
+# has none to signal, only the process)
+windows = Gem.win_platform?
+group = windows ? { new_pgroup: true } : { pgroup: true }
 workers = opts[:jobs].times.map do
   Thread.new do
     while (file = (queue.pop(true) rescue nil))
@@ -59,13 +63,13 @@ workers = opts[:jobs].times.map do
       log = File.join(logs, rel.gsub('/', '__') + '.log')
       started = Time.now
       pid = Process.spawn(child_env, oruby, File.join(suite, 'mspec/bin/mspec-run'), '-B', File.join(root, 'scripts/oruby.mspec'), file,
-                          chdir: suite, out: log, err: %i[child out], in: :close, pgroup: true)
+                          chdir: suite, out: log, err: %i[child out], in: windows ? File::NULL : :close, **group)
       status = nil
       loop do
         _, status = Process.wait2(pid, Process::WNOHANG)
         break if status
         if Time.now - started > opts[:timeout]
-          Process.kill('KILL', -pid) rescue nil
+          Process.kill('KILL', windows ? pid : -pid) rescue nil
           Process.wait(pid) rescue nil
           status = :timeout
           break

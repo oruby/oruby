@@ -84,7 +84,7 @@ func init() {
 		)
 
 		mProcData := &processData{
-			savedUserID: os.Geteuid(),
+			savedUserID: geteuid(),
 			maxGroups:   32,
 			wakeupChan:  make(chan struct{}),
 			tms:         mrb.ClassPtr(tmsV.Value()),
@@ -153,19 +153,19 @@ func init() {
 
 		setConsts(mProc)
 
-		mrb.DefineModuleFunc(mProc, "uid", os.Getuid)
-		mrb.DefineModuleFunc(mProc, "gid", os.Getgid)
-		mrb.DefineModuleFunc(mProc, "euid", os.Geteuid)
-		mrb.DefineModuleFunc(mProc, "egid", os.Getegid)
+		mrb.DefineModuleFunc(mProc, "uid", getuid)
+		mrb.DefineModuleFunc(mProc, "gid", getgid)
+		mrb.DefineModuleFunc(mProc, "euid", geteuid)
+		mrb.DefineModuleFunc(mProc, "egid", getegid)
 		mrb.DefineModuleFunc(mProc, "groups", procGroups)
 		mrb.DefineModuleFunction(mProc, "initgroups", procInitgroups, mrb.ArgsArg(1, 1))
 
 		mProcUID := mrb.DefineModuleUnder(mProc, "UID")
 		mProcGID := mrb.DefineModuleUnder(mProc, "GID")
-		mrb.DefineModuleFunc(mProcUID, "rid", os.Getuid)
-		mrb.DefineModuleFunc(mProcGID, "rid", os.Getgid)
-		mrb.DefineModuleFunc(mProcUID, "eid", os.Geteuid)
-		mrb.DefineModuleFunc(mProcGID, "eid", os.Getegid)
+		mrb.DefineModuleFunc(mProcUID, "rid", getuid)
+		mrb.DefineModuleFunc(mProcGID, "rid", getgid)
+		mrb.DefineModuleFunc(mProcUID, "eid", geteuid)
+		mrb.DefineModuleFunc(mProcGID, "eid", getegid)
 
 		mrb.DefineModuleFunc(mProcUID, "from_name", func(name string) (int, error) {
 			u, err := user.Lookup(name)
@@ -192,10 +192,10 @@ func init() {
 		})
 
 		mSys := mrb.DefineModuleUnder(mProc, "Sys")
-		mrb.DefineModuleFunc(mSys, "getuid", os.Getuid)
-		mrb.DefineModuleFunc(mSys, "geteuid", os.Geteuid)
-		mrb.DefineModuleFunc(mSys, "getgid", os.Getgid)
-		mrb.DefineModuleFunc(mSys, "getegid", os.Getegid)
+		mrb.DefineModuleFunc(mSys, "getuid", getuid)
+		mrb.DefineModuleFunc(mSys, "geteuid", geteuid)
+		mrb.DefineModuleFunc(mSys, "getgid", getgid)
+		mrb.DefineModuleFunc(mSys, "getegid", getegid)
 
 		initPlatform(mrb, mProc, mProcUID, mProcGID, mSys)
 		rb.LoadRuby(mrb, "<internal:process>", processRb)
@@ -249,10 +249,10 @@ func procInitgroups(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 	if !isWin {
-		if os.Geteuid() != 0 {
+		if geteuid() != 0 {
 			return mrb.SysFail(syscall.EPERM)
 		}
-		if err := syscall.Setgroups(gids); err != nil {
+		if err := setgroupsSys(gids); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -285,14 +285,11 @@ func procExec(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	restore, err := runner.execPrepare()
 	if err == nil {
-		err = execCmd(path, runner.cmd.Args, runner.cmd.Env)
+		err = execCmd(path, runner.cmd.Args, runner.cmd.Env, runner.cmd.SysProcAttr)
 	}
 	restore()
 	setStatus(mrb, errorState(err))
-	if errno, ok := err.(syscall.Errno); ok {
-		return raiseErrno(mrb, errno, path)
-	}
-	return mrb.RaiseError(err)
+	return raiseExecErr(mrb, err, path)
 }
 
 func procSystem(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
@@ -373,7 +370,7 @@ func procBacktick(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 
 	// the output is text in the default external encoding
-	out := mrb.StrNew(stdout.String())
+	out := mrb.StrNew(textModeOutput(stdout.String()))
 	if enc, err := mrb.Funcall(mrb.EncodingClass(), oruby.Sym_default_external); err == nil && !enc.IsNil() {
 		_, _ = mrb.Funcall(out, oruby.Sym_force_encoding, enc)
 	}
@@ -386,6 +383,7 @@ func procGetCmd(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if runner.argErr != nil {
 		return mrb.RaiseError(runner.argErr)
 	}
+	shellCmdLine(runner.cmd)
 
 	if !block.IsNil() {
 		ret := mrb.YieldArgv(block, mrb.DataValue(runner.cmd))
@@ -502,7 +500,7 @@ func waitError(mrb *oruby.MrbState, err error) oruby.MrbValue {
 	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
-		exc, ferr := mrb.Funcall(mrb.ESystemCallError().Value(), oruby.Sym_new, nil, int(errno))
+		exc, ferr := mrb.Funcall(mrb.ESystemCallError().Value(), oruby.Sym_new, nil, oruby.RubyErrno(errno))
 		if ferr == nil {
 			return mrb.RaiseObj(exc)
 		}
@@ -710,6 +708,7 @@ func procExit(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 	mrb.RunAtExitHandlers()
+	mrb.FlushIO()
 	os.Exit(code)
 	return mrb.NilValue()
 }
@@ -738,7 +737,7 @@ func procExitBang(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // slept, rounded.
 // raiseErrno raises Errno::EXXX "<message> - path", as MRI's exec does
 func raiseErrno(mrb *oruby.MrbState, errno syscall.Errno, path string) oruby.MrbValue {
-	exc, err := mrb.Funcall(mrb.ESystemCallError().Value(), oruby.Sym_new, path, int(errno))
+	exc, err := mrb.Funcall(mrb.ESystemCallError().Value(), oruby.Sym_new, path, oruby.RubyErrno(errno))
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -757,7 +756,11 @@ func raiseExecErr(mrb *oruby.MrbState, err error, path string) oruby.MrbValue {
 	if errors.As(err, &errno) {
 		return raiseErrno(mrb, errno, path)
 	}
-	if errors.Is(err, exec.ErrNotFound) || path == "" {
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) || path == "" {
+		if st, serr := os.Stat(path); path != "" && serr == nil && st.IsDir() {
+			// a directory (Windows' lookup reports it as not found)
+			return raiseErrno(mrb, syscall.EACCES, path)
+		}
 		return raiseErrno(mrb, syscall.ENOENT, path)
 	}
 	return mrb.RaiseError(err)

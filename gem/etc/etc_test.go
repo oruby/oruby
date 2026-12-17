@@ -26,6 +26,13 @@ raise "uname machine" unless u[:machine].is_a?(String) && !u[:machine].empty?
 raise "systmpdir" unless Etc.systmpdir.is_a?(String) && !Etc.systmpdir.empty?
 raise "sysconfdir" unless Etc.sysconfdir.is_a?(String) && !Etc.sysconfdir.empty?
 
+if RUBY_PLATFORM.include?("mingw")
+  # no passwd or group database on Windows: nil (MRI)
+  raise "getpwuid" unless Etc.getpwuid.nil? && Etc.getgrgid.nil?
+  raise "getlogin" unless Etc.getlogin.is_a?(String)
+  return
+end
+
 pw = Etc.getpwuid
 raise "getpwuid" unless pw.is_a?(Etc::Passwd) && pw.uid == Process.uid && pw.name.is_a?(String)
 pw2 = Etc.getpwnam(pw.name)

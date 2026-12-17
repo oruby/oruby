@@ -103,7 +103,15 @@ typedef struct {
 orb_cov_rec *_oruby_prism_coverage(const char *src, size_t len, int branches, int methods,
                                    int *count, int8_t **cover, int *nlines);
 
+struct mrb_parser_state;
+struct mrb_ccontext;
+
 long _oruby_prism_data_offset(const char *src, size_t len);
 orb_rec *_oruby_prism_scan(mrb_state *mrb, const char *src, size_t len, const orb_scan_opts *opts, int *count, int *errors, char *encname, size_t encname_len, char **msgs);
+void _oruby_parse_nstring_scan(mrb_state *mrb, const char *src, size_t len, struct mrb_ccontext *cxt,
+                               const orb_scan_opts *opts, struct mrb_parser_state **out_parser,
+                               int *aborted, orb_rec **out_recs, int *count,
+                               char *encname, size_t encname_len, char **msgs);
+void _oruby_prism_hook_stats(uint64_t *calls, uint64_t *aborts);
 
 #endif

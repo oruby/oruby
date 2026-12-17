@@ -1,7 +1,10 @@
+//go:build unix
+
 package file
 
 import (
 	"errors"
+	gemIO "github.com/oruby/oruby/gem/io"
 	rt "github.com/oruby/oruby/rt"
 	"golang.org/x/sys/unix"
 	"os"
@@ -28,6 +31,9 @@ func fileUmask(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func fileFlock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if err := gemIO.WbufFlush(mrb, self); err != nil { // as MRI's flock
+		return mrb.RaiseError(err)
+	}
 	f := mrb.Data(self).(*os.File)
 	lockType := mrb.GetArgsFirst().Int()
 	fd := int(f.Fd())
@@ -94,6 +100,11 @@ func platformDup(f *os.File) (*os.File, error) {
 		flags = os.O_RDWR
 	}
 
+	return os.OpenFile(name, flags, perm)
+}
+
+// osOpenFile is os.OpenFile (Windows adjusts it to open(2)'s meaning)
+func osOpenFile(name string, flags int, perm os.FileMode) (*os.File, error) {
 	return os.OpenFile(name, flags, perm)
 }
 
@@ -173,3 +184,14 @@ func checkFdMode(fd int, flags int) error {
 	}
 	return nil
 }
+
+// fdStat is fstat(2) on fd: an error for a descriptor not open
+func fdStat(fd int) error {
+	var stat syscall.Stat_t
+	return syscall.Fstat(fd, &stat)
+}
+
+// chownPath, lchownPath, chownFile: chown(2), lchown(2), fchown(2)
+func chownPath(p string, uid, gid int) error   { return os.Chown(p, uid, gid) }
+func lchownPath(p string, uid, gid int) error  { return os.Lchown(p, uid, gid) }
+func chownFile(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }

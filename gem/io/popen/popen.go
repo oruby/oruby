@@ -8,6 +8,7 @@ import (
 
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/io" // the "io" gem popen extends
+	"github.com/oruby/oruby/gem/process"
 	"github.com/oruby/oruby/gem/rb"
 )
 
@@ -129,9 +130,11 @@ func ioPopenStart(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			return mrb.RaiseError(err)
 		}
 	}
+	mrb.FlushStdIO() // $stdout/$stderr first, as MRI's prefork
 	if err = cmd.Start(); err != nil {
 		return mrb.RaiseError(err)
 	}
+	process.TrackChild(cmd.Process.Pid) // Process.wait(io.pid) finds it (Windows)
 
 	sp := &superPipe{ReadCloser: r, WriteCloser: w, pid: cmd.Process.Pid, mode: mode, cmd: cmd, mrb: mrb}
 	mrb.DataSetInterface(self, sp)

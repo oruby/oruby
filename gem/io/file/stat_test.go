@@ -128,6 +128,10 @@ func Test_statBlksize(t *testing.T) {
 
 	ret, err := mrb.Eval(`File.stat("testdata/test.txt").blksize`)
 	assert.NilError(t, err)
+	if runtime.GOOS == "windows" { // nil there, as MRI's
+		assert.Expect(t, ret.IsNil(), "blksize should be nil on Windows")
+		return
+	}
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
 	if runtime.GOOS != "windows" {
 		assert.Expect(t, ret.Int() > 0, "should have block size")
@@ -155,6 +159,10 @@ func Test_statBlocks(t *testing.T) {
 
 	ret, err := mrb.Eval(`File.stat("testdata/test.txt").blocks`)
 	assert.NilError(t, err)
+	if runtime.GOOS == "windows" { // nil there, as MRI's
+		assert.Expect(t, ret.IsNil(), "blocks should be nil on Windows")
+		return
+	}
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
 	if runtime.GOOS != "windows" {
 		assert.Expect(t, ret.Int() > 0, "should occupy some blocks")
@@ -202,6 +210,10 @@ func Test_statDevMajor(t *testing.T) {
 
 	ret, err := mrb.Eval(`File.stat("testdata/test.txt").dev_minor`)
 	assert.NilError(t, err)
+	if runtime.GOOS == "windows" { // nil there, as MRI's
+		assert.Expect(t, ret.IsNil(), "dev_minor should be nil on Windows")
+		return
+	}
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
 }
 
@@ -211,6 +223,10 @@ func Test_statDevMinor(t *testing.T) {
 
 	ret, err := mrb.Eval(`File.stat("testdata/test.txt").dev_major`)
 	assert.NilError(t, err)
+	if runtime.GOOS == "windows" { // nil there, as MRI's
+		assert.Expect(t, ret.IsNil(), "dev_major should be nil on Windows")
+		return
+	}
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
 }
 
@@ -325,6 +341,10 @@ func Test_statGid(t *testing.T) {
 	ret, err := mrb.Eval("$f.stat.gid")
 	assert.NilError(t, err)
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
+	if runtime.GOOS == "windows" { // no owner there: 0 (MRI)
+		assert.Equal(t, ret.Int(), 0)
+		return
+	}
 	assert.Equal(t, ret.Int(), os.Getegid())
 }
 
@@ -339,6 +359,10 @@ func Test_statIsGrpowned(t *testing.T) {
 	mrb.SetGV("$f", f)
 	ret, err := mrb.Eval("$f.stat.grpowned?")
 	assert.NilError(t, err)
+	if runtime.GOOS == "windows" { // no groups there: false (MRI)
+		assert.Equal(t, ret.Type(), oruby.MrbTTFalse)
+		return
+	}
 	assert.Equal(t, ret.Type(), oruby.MrbTTTrue)
 }
 
@@ -396,6 +420,11 @@ func Test_statMode(t *testing.T) {
 
 	ret, err = mrb.Eval("$f.stat.mode")
 	assert.NilError(t, err)
+	if runtime.GOOS == "windows" {
+		// IO#stat is the CRT's fstat: a writable file is 0666 (MRI)
+		assert.Equal(t, ret.Int()&0777, 0666)
+		return
+	}
 	assert.Equal(t, ret.Int()&0777, 0777)
 }
 
@@ -579,12 +608,24 @@ func Test_statUid(t *testing.T) {
 	ret, err := mrb.Eval("$f.stat.uid")
 	assert.NilError(t, err)
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
+	if runtime.GOOS == "windows" { // no owner there: 0 (MRI)
+		assert.Equal(t, ret.Int(), 0)
+		return
+	}
 	assert.Equal(t, ret.Int(), os.Geteuid())
 }
 
 func Test_statIsWorldReadable(t *testing.T) {
 	mrb, _, closer := statTemp(t)
 	defer closer()
+	if runtime.GOOS == "windows" {
+		// IO#stat is the CRT's fstat: a writable file is 0666, whatever
+		// chmod set; File.stat's (MRI's win32 stat) is 0644
+		ret, err := mrb.Eval("[$tmpf.stat.world_readable?, File.stat($tmp_name).world_readable?]")
+		assert.NilError(t, err)
+		assert.Equal(t, mrb.String(mrb.Inspect(ret)), "[438, 420]")
+		return
+	}
 
 	f := mrb.GetGV("$tmp_name").String()
 	err := os.Chmod(f, 0700)
@@ -606,6 +647,14 @@ func Test_statIsWorldReadable(t *testing.T) {
 func Test_statIsWorldWritable(t *testing.T) {
 	mrb, _, closer := statTemp(t)
 	defer closer()
+	if runtime.GOOS == "windows" {
+		// the CRT's fstat (IO#stat) gives others' write bit to a writable
+		// file; MRI's win32 stat (File.stat) never does
+		ret, err := mrb.Eval("[$tmpf.stat.world_writable?, File.stat($tmp_name).world_writable?]")
+		assert.NilError(t, err)
+		assert.Equal(t, mrb.String(mrb.Inspect(ret)), "[438, nil]")
+		return
+	}
 
 	err := os.Chmod(mrb.GetGV("$tmp_name").String(), 0700)
 	assert.NilError(t, err)

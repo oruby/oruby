@@ -220,6 +220,36 @@ static VALUE t_int_kind(VALUE self, VALUE x) {
   return r;
 }
 
+/* rb_add_event_hook (win32ole: CoUninitialize at thread end) */
+static VALUE hook_log;
+static void t_thread_end_hook(rb_event_flag_t ev, VALUE data, VALUE self, ID mid, VALUE klass) {
+  (void)mid; (void)klass;
+  rb_ary_push(hook_log, rb_ary_new_from_args(3, INT2FIX((int)ev), data, rb_obj_is_kind_of(self, rb_cThread)));
+}
+static VALUE t_event_hook(VALUE self, VALUE on) {
+  (void)self;
+  if (RTEST(on)) {
+    hook_log = rb_ary_new();
+    rb_gc_register_address(&hook_log);
+    rb_add_event_hook(t_thread_end_hook, RUBY_EVENT_THREAD_END, ID2SYM(rb_intern("tag")));
+    return Qnil;
+  }
+  return rb_ary_new_from_args(2, INT2FIX(rb_remove_event_hook(t_thread_end_hook)), hook_log);
+}
+
+/* rb_check_id_cstr, RB_FIX2INT, RB_NUM2CHR, rb_mark_hash and st_memsize */
+static VALUE t_misc_api(VALUE self, VALUE name) {
+  (void)self;
+  st_table *t = st_init_numtable();
+  st_insert(t, (st_data_t)name, (st_data_t)name);
+  rb_mark_hash(t);
+  VALUE r = rb_ary_new_from_args(4, rb_check_id_cstr(RSTRING_PTR(name), RSTRING_LEN(name), rb_utf8_encoding()) ? Qtrue : Qfalse,
+                                 INT2FIX(RB_FIX2INT(INT2FIX(7)) + RB_NUM2CHR(rb_str_new_cstr("A"))),
+                                 st_memsize(t) > 0 ? Qtrue : Qfalse, INT2FIX(HAVE_STDARG_PROTOTYPES));
+  st_free_table(t);
+  return r;
+}
+
 void Init_capi_testext(void) {
   mTest = rb_define_module("CAPITest");
   rb_define_module_function(mTest, "op_ids", t_op_ids, 1);
@@ -246,6 +276,8 @@ void Init_capi_testext(void) {
   rb_define_module_function(mTest, "ary_double", t_ary_double, 1);
   rb_define_module_function(mTest, "ary_use", t_ary_use, 1);
   rb_define_module_function(mTest, "ary_fresh", t_ary_fresh, 1);
+  rb_define_module_function(mTest, "event_hook", t_event_hook, 1);
+  rb_define_module_function(mTest, "misc_api", t_misc_api, 1);
   cBox = rb_define_class_under(mTest, "Box", rb_cObject);
   rb_define_alloc_func(cBox, box_alloc);
   rb_define_method(cBox, "initialize", box_init, 1);

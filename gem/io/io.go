@@ -119,6 +119,9 @@ func init() {
 		}, mrb.ArgsNone())
 		cIO.DefineClassMethod("__oruby_fd_flags", ioFdFlags, mrb.ArgsReq(1))
 		cIO.DefineClassMethod("__oruby_pipe_fds", ioPipeFds, mrb.ArgsNone())
+		cIO.DefineClassMethod("__oruby_nlconv", ioNewlineConv, mrb.ArgsReq(2))
+		cIO.DefineMethod("__oruby_wflush", ioWflush, mrb.ArgsNone())
+		cIO.DefineMethod("__oruby_wbuf?", ioWbufHas, mrb.ArgsNone())
 		cIO.DefineMethod("fdatasync", ioFsync, mrb.ArgsNone())
 		cIO.DefineMethod("fileno", ioFileno, mrb.ArgsNone())
 		cIO.DefineMethod("flush", ioFlush, mrb.ArgsNone())
@@ -255,6 +258,16 @@ func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	from := args.Item(0)
 	to := args.Item(1)
 
+	// copy_stream reads and writes the descriptors: what the IOs buffered
+	// goes first
+	for _, v := range []rt.Value{from, to} {
+		if v.Type() == rt.MrbTTCData {
+			if err := wbufFlush(mrb, v); err != nil {
+				return mrb.RaiseError(mapWriteErr(err))
+			}
+		}
+	}
+
 	fromResolved, err := resolveStreamArg(mrb, from)
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -345,7 +358,7 @@ func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	if err != nil {
 		_ = closeStream(dest, toResolved.IsString())
-		if errors.Is(err, syscall.EBADF) || errors.Is(err, os.ErrClosed) {
+		if errors.Is(err, syscall.EBADF) || errors.Is(err, os.ErrClosed) || notOpened(err) {
 			return RaiseIOError(mrb, err.Error())
 		}
 		return mrb.RaiseError(err)
@@ -377,6 +390,19 @@ func ioInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	mrb.SetIV(self, "@mode", mode)
 	mrb.SetIV(self, "@opt", opt)
 
+	// an open IO initialized again lets go of its stream, as MRI's
+	// rb_io_make_open_file (kept with autoclose off, and the standard ones),
+	// its write buffer written out first
+	if !isClosed(mrb, self) {
+		_ = wbufFlush(mrb, self)
+	}
+	if old, ok := mrb.Data(self).(*os.File); ok && old != nil && !isClosed(mrb, self) && autoclose(mrb, self) {
+		nf, isFile := ioObject.(*os.File)
+		if (!isFile || RawFd(nf) != RawFd(old)) && StdIndex(old) < 0 &&
+			old != os.Stdin && old != os.Stdout && old != os.Stderr {
+			_ = closeIOStream(old)
+		}
+	}
 	mrb.DataSetInterface(self, ioObject)
 	return self
 }
@@ -442,6 +468,40 @@ func ioOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 // pollable pipe ends) wait in pendingPipes until IO#initialize(fd) claims
 // them, so IO.pipe can make instances the way MRI does: allocate and
 // initialize, not new.
+// ioWflush is IO#__oruby_wflush: the write buffer written out (sync = true)
+func ioWflush(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if err := wbufFlush(mrb, self); err != nil {
+		return raiseWriteErr(mrb, self, err)
+	}
+	return mrb.NilValue()
+}
+
+// ioWbufHas is IO#__oruby_wbuf?: the write buffer holds bytes
+func ioWbufHas(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return rt.Bool(wbufHas(mrb, self))
+}
+
+// ioNewlineConv is the newline decorators' byte work (core_ext's
+// 33_io_encoding.rb), without a gsub per write: IO.__oruby_nlconv(str, mode)
+// is a new string of str's bytes with "\n" as "\r\n" (mode 0, crlf and
+// Windows text mode written) or "\r" (1, cr), or with "\r\n" and "\r" as
+// "\n" (2, universal newline read). The caller sets its encoding.
+func ioNewlineConv(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	args := mrb.GetArgs()
+	str, mode := args.Item(0), args.Item(1).Int()
+	b := rubyBytesOf(str)
+	switch mode {
+	case 0:
+		b = bytes.ReplaceAll(b, []byte("\n"), []byte("\r\n"))
+	case 1:
+		b = bytes.ReplaceAll(b, []byte("\n"), []byte("\r"))
+	default:
+		b = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
+		b = bytes.ReplaceAll(b, []byte("\r"), []byte("\n"))
+	}
+	return mrb.StrNew(string(b))
+}
+
 func ioPipeFds(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	r, w, err := os.Pipe()
 	if err != nil {

@@ -245,7 +245,7 @@ func intSize(d directive) (size int, signed bool, ok bool) {
 		return 4, d.t == 'i', true
 	case 'l', 'L':
 		if d.native {
-			return 8, d.t == 'l', true
+			return cLongSize, d.t == 'l', true
 		}
 		return 4, d.t == 'l', true
 	case 'q', 'Q', 'j', 'J':
@@ -502,7 +502,9 @@ func (p packer) packIt(fmtStr string, ary, buffer oruby.Value) oruby.Value {
 				if !v.IsString() {
 					v = p.kernel("__implicit", v, mrb.StringClass().Value())
 				}
-				addr = uint64(v.Pointer())
+				// the address of the bytes, as MRI's RSTRING_PTR (not of the
+				// String object: C code writes through it)
+				addr = uint64(mrb.StrDataPtr(v))
 				assoc = append(assoc, v)
 			}
 			var buf [8]byte
@@ -1013,7 +1015,7 @@ func (p packer) pointerTarget(self oruby.Value, addr uint64) (oruby.Value, bool)
 	}
 	for i := 0; i < oruby.RArrayLen(list); i++ {
 		v := p.mrb.AryEntry(list, i)
-		if uint64(v.Pointer()) == addr {
+		if uint64(oruby.StrDataAddr(v)) == addr { // pack's p/P: the bytes' address
 			return v, true
 		}
 	}

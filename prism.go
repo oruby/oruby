@@ -1,8 +1,9 @@
 package oruby
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/mruby/build/prism/include -I${SRCDIR}/mruby/mrbgems/mruby-compiler/vendor/prism/include
+#cgo CFLAGS: -I${SRCDIR}/mruby/build/prism/include -I${SRCDIR}/mruby/mrbgems/mruby-compiler/vendor/prism/include -I${SRCDIR}/mruby/mrbgems/mruby-compiler/include
 #include <stdlib.h>
+#include <mruby/compile.h>
 #include "go-prism.h"
 void oruby_compiler_literal_options(int);
 */
@@ -10,7 +11,9 @@ import "C"
 
 import (
 	"bytes"
+	"errors"
 	"hash/fnv"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -140,6 +143,36 @@ func updateCompilerLiteralOptions() {
 	C.oruby_compiler_literal_options(options)
 }
 
+func decodePrismRecs(p *C.orb_rec, n C.int, msgs *C.char) []prismRec {
+	if p == nil || n <= 0 {
+		return nil
+	}
+	raw := unsafe.Slice(p, int(n))
+	recs := make([]prismRec, len(raw))
+	mp := msgs
+	for i, r := range raw {
+		recs[i].kind, recs[i].flags = int(r.kind), int(r.flags)
+		for j := 0; j < C.ORB_SPANS; j++ {
+			recs[i].s[j], recs[i].e[j] = int(r.s[j]), int(r.e[j])
+		}
+		if recs[i].kind == C.ORB_PARSE_WARN && mp != nil {
+			recs[i].msg = C.GoString(mp)
+			mp = (*C.char)(unsafe.Add(unsafe.Pointer(mp), len(recs[i].msg)+1))
+		}
+	}
+	return recs
+}
+
+func fillScanOpts(so *C.orb_scan_opts, src []byte, opts *PreprocessOptions) {
+	so.frozen = C.int(atomic.LoadInt32(&frozenStringDefault))
+	if opts != nil && opts.NoRegexpLiterals {
+		so.no_regexp_literals = 1
+	}
+	if checkRegexpRanges(src) {
+		so.check_regexp_ranges = 1
+	}
+}
+
 func prismScan(mrb *MrbState, src []byte, opts *PreprocessOptions) ([]prismRec, string, bool) {
 	if len(src) == 0 {
 		return nil, "", true
@@ -148,13 +181,7 @@ func prismScan(mrb *MrbState, src []byte, opts *PreprocessOptions) ([]prismRec, 
 	defer prismMu.Unlock()
 	var n, errs C.int
 	var so C.orb_scan_opts
-	so.frozen = C.int(atomic.LoadInt32(&frozenStringDefault))
-	if opts != nil && opts.NoRegexpLiterals {
-		so.no_regexp_literals = 1
-	}
-	if checkRegexpRanges(src) {
-		so.check_regexp_ranges = 1
-	}
+	fillScanOpts(&so, src, opts)
 	if opts != nil && opts.SourceEncoding != "" {
 		cs := C.CString(opts.SourceEncoding)
 		defer C.free(unsafe.Pointer(cs))
@@ -175,20 +202,83 @@ func prismScan(mrb *MrbState, src []byte, opts *PreprocessOptions) ([]prismRec, 
 		return nil, enc, errs == 0
 	}
 	defer C.free(unsafe.Pointer(p))
-	raw := unsafe.Slice(p, int(n))
-	recs := make([]prismRec, len(raw))
-	mp := msgs
-	for i, r := range raw {
-		recs[i].kind, recs[i].flags = int(r.kind), int(r.flags)
-		for j := 0; j < C.ORB_SPANS; j++ {
-			recs[i].s[j], recs[i].e[j] = int(r.s[j]), int(r.e[j])
-		}
-		if recs[i].kind == C.ORB_PARSE_WARN && mp != nil {
-			recs[i].msg = C.GoString(mp)
-			mp = (*C.char)(unsafe.Add(unsafe.Pointer(mp), len(recs[i].msg)+1))
-		}
+	return decodePrismRecs(p, n, msgs), enc, errs == 0
+}
+
+func parseNstringBytes(mrb *MrbState, buf []byte, cxtPtr *C.struct_mrb_ccontext) (MrbParserState, error) {
+	var p *C.struct_mrb_parser_state
+	if len(buf) == 0 {
+		cs := C.CString("")
+		defer C.free(unsafe.Pointer(cs))
+		p = C.mrb_parse_nstring(mrb.p, cs, 0, cxtPtr)
+	} else {
+		p = C.mrb_parse_nstring(mrb.p, (*C.char)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)), cxtPtr)
+		runtime.KeepAlive(buf)
 	}
-	return recs, enc, errs == 0
+	if p == nil {
+		return MrbParserState{nil}, errors.New("create parser state error")
+	}
+	return MrbParserState{p}, nil
+}
+
+// parseStringHooked parses Ruby source bytes in a single Prism pass via
+// mrc_load_string_cxt_hook when no rewrites are needed, falling back to
+// rewriting + re-parsing only when the AST hook detects rewrite sites.
+func parseStringHooked(mrb *MrbState, src []byte, cxt *MrbCcontext, opts *PreprocessOptions) (MrbParserState, error) {
+	var cxtPtr *C.struct_mrb_ccontext
+	if cxt != nil {
+		cxtPtr = cxt.p
+	}
+	if len(src) == 0 || !mayNeedRewrite(src, opts) {
+		return parseNstringBytes(mrb, src, cxtPtr)
+	}
+	if opts != nil && (opts.NoRegexpLiterals || opts.SourceEncoding != "") {
+		buf, err := preprocessRuby(mrb, src, opts)
+		if err != nil {
+			return MrbParserState{nil}, err
+		}
+		return parseNstringBytes(mrb, buf, cxtPtr)
+	}
+	var so C.orb_scan_opts
+	fillScanOpts(&so, src, opts)
+	var outParser *C.struct_mrb_parser_state
+	var aborted, n C.int
+	var p *C.orb_rec
+	var encName [64]C.char
+	var msgs *C.char
+	C._oruby_parse_nstring_scan(mrb.p, (*C.char)(unsafe.Pointer(&src[0])), C.size_t(len(src)), cxtPtr, &so, &outParser, &aborted, &p, &n, &encName[0], C.size_t(len(encName)), &msgs)
+	runtime.KeepAlive(src)
+	if aborted == 0 {
+		if p != nil {
+			C.free(unsafe.Pointer(p))
+		}
+		if msgs != nil {
+			C.free(unsafe.Pointer(msgs))
+		}
+		if outParser == nil {
+			return MrbParserState{nil}, errors.New("create parser state error")
+		}
+		return MrbParserState{outParser}, nil
+	}
+	recs := decodePrismRecs(p, n, msgs)
+	enc := C.GoString(&encName[0])
+	if p != nil {
+		C.free(unsafe.Pointer(p))
+	}
+	if msgs != nil {
+		C.free(unsafe.Pointer(msgs))
+	}
+	buf, err := finishPreprocess(mrb, src, opts, recs, enc, true)
+	if err != nil {
+		return MrbParserState{nil}, err
+	}
+	return parseNstringBytes(mrb, buf, cxtPtr)
+}
+
+func prismHookStats() (calls, aborts uint64) {
+	var c, a C.uint64_t
+	C._oruby_prism_hook_stats(&c, &a)
+	return uint64(c), uint64(a)
 }
 
 // DataOffset is where the data after a script's __END__ line starts (what

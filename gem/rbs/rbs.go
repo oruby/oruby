@@ -10,7 +10,7 @@
 package rbs
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../capi/include
+#cgo CFLAGS: -I${SRCDIR}/../capi/include -DORUBY_CAPI_STATIC
 #cgo CFLAGS: -I${SRCDIR}/../../lib/oruby/gems/4.1.0/gems/rbs-4.2.0/include
 #cgo CFLAGS: -I${SRCDIR}/../../lib/oruby/gems/4.1.0/gems/rbs-4.2.0/ext/rbs_extension
 #cgo CFLAGS: -std=gnu99 -DNDEBUG -Wno-unused-parameter

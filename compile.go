@@ -130,7 +130,8 @@ func (mrb *MrbState) rememberSourcePath(filename string) {
 		paths = mrb.HashNew().Value()
 		_ = mrb.IVSet(kernel, Sym___oruby_source_paths, paths)
 	}
-	mrb.HashSet(paths, mrb.SymbolValue(mrb.Intern(filename)), mrb.StrNew(real))
+	// C:/dir/file.rb on Windows, as MRI's (ToSlash is the identity on Unix)
+	mrb.HashSet(paths, mrb.SymbolValue(mrb.Intern(filename)), mrb.StrNew(filepath.ToSlash(real)))
 }
 
 // PartialHook set parser hook. It has no effect with the Prism compiler
@@ -440,17 +441,7 @@ func (mrb *MrbState) ParseStringWith(s string, context *MrbCcontext, opts *Prepr
 	if o.Filename == "" {
 		o.Filename = context.filename()
 	}
-	buf, err := preprocessRuby(mrb, []byte(s), &o)
-	if err != nil {
-		return MrbParserState{nil}, err
-	}
-	cs := C.CString(string(buf))
-	defer C.free(unsafe.Pointer(cs))
-	p := C.mrb_parse_nstring(mrb.p, cs, C.size_t(len(buf)), context.p)
-	if p == nil {
-		return MrbParserState{nil}, errors.New("create parser state error")
-	}
-	return MrbParserState{p}, nil
+	return parseStringHooked(mrb, []byte(s), context, &o)
 	// pure C.mrb_parse_string() is never called
 }
 
@@ -477,7 +468,11 @@ func (mrb *MrbState) LoadExec(parser MrbParserState, context *MrbCcontext) Value
 // LoadExecE loads and executes parser context, returning any Ruby failure as an error.
 func (mrb *MrbState) LoadExecE(parser MrbParserState, context *MrbCcontext) (Value, error) {
 	var result C.mrb_value
-	status := C._mrb_load_exec(mrb.p, parser.p, context.p, &result)
+	var cxt *C.struct_mrb_ccontext
+	if context != nil {
+		cxt = context.p
+	}
+	status := C._mrb_load_exec(mrb.p, parser.p, cxt, &result)
 	v := Value{result}
 	return mrb.protectedResult(v, status)
 }
@@ -495,23 +490,18 @@ func (mrb *MrbState) LoadFile(fileName string) (Value, error) {
 // LoadString loads string to oruby value
 func (mrb *MrbState) LoadString(s string) (Value, error) {
 	orig := []byte(s)
-	buf, err := preprocessRuby(mrb, orig, nil)
+	p, err := parseStringHooked(mrb, orig, nil, nil)
 	if err != nil {
 		return mrb.NilValue(), err
 	}
-	cs := C.CString(string(buf))
-	defer C.free(unsafe.Pointer(cs))
-
-	var result C.mrb_value
-	status := C._mrb_load_nstring_cxt(mrb.p, cs, C.size_t(len(buf)), nil, &result)
-	if status != 0 && strings.Contains(mrb.String(mrb.ExcMessage(Value{result})), "too big jump offset") {
-		if fb, err2 := preprocessRuby(mrb, orig, &PreprocessOptions{NoRegexpLiterals: true, NoFrozenLiterals: true}); err2 == nil && len(fb) > 0 {
-			status = C._mrb_load_nstring_cxt(mrb.p, (*C.char)(unsafe.Pointer(&fb[0])), C.size_t(len(fb)), nil, &result)
-			runtime.KeepAlive(fb)
+	v, err := mrb.LoadExecE(p, nil)
+	if err != nil && strings.Contains(err.Error(), "too big jump offset") {
+		mrb.ExcClear()
+		if p2, err2 := parseStringHooked(mrb, orig, nil, &PreprocessOptions{NoRegexpLiterals: true, NoFrozenLiterals: true}); err2 == nil {
+			return mrb.LoadExecE(p2, nil)
 		}
 	}
-	v := Value{result}
-	return mrb.protectedResult(v, status)
+	return v, err
 
 	// pure C.mrb_load_string() is never called
 }
@@ -541,23 +531,19 @@ func (mrb *MrbState) loadBytesCxt(buf []byte, context *MrbCcontext, eval bool) (
 	if len(buf) == 0 {
 		return nilValue, errors.New("empty buffer")
 	}
-	orig := buf
 	fn := context.filename()
-	buf, err := preprocessRuby(mrb, buf, &PreprocessOptions{Filename: fn, pureEval: eval})
+	p, err := parseStringHooked(mrb, buf, context, &PreprocessOptions{Filename: fn, pureEval: eval})
 	if err != nil {
 		return mrb.NilValue(), err
 	}
-	var result C.mrb_value
-	status := C._mrb_load_nstring_cxt(mrb.p, (*C.char)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)), context.p, &result)
-	runtime.KeepAlive(buf)
-	if status != 0 && strings.Contains(mrb.String(mrb.ExcMessage(Value{result})), "too big jump offset") {
-		if fb, err2 := preprocessRuby(mrb, orig, &PreprocessOptions{Filename: fn, NoRegexpLiterals: true, NoFrozenLiterals: true}); err2 == nil && len(fb) > 0 {
-			status = C._mrb_load_nstring_cxt(mrb.p, (*C.char)(unsafe.Pointer(&fb[0])), C.size_t(len(fb)), context.p, &result)
-			runtime.KeepAlive(fb)
+	v, err := mrb.LoadExecE(p, context)
+	if err != nil && strings.Contains(err.Error(), "too big jump offset") {
+		mrb.ExcClear()
+		if p2, err2 := parseStringHooked(mrb, buf, context, &PreprocessOptions{Filename: fn, NoRegexpLiterals: true, NoFrozenLiterals: true}); err2 == nil {
+			return mrb.LoadExecE(p2, context)
 		}
 	}
-	v := Value{result}
-	return mrb.protectedResult(v, status)
+	return v, err
 }
 
 // CompileBytesToIrep preprocesses and compiles Ruby source bytes into RITE
@@ -610,11 +596,13 @@ func (mrb *MrbState) LoadBytesWrapped(buf []byte, context *MrbCcontext, klass RC
 	if len(buf) == 0 {
 		return nilValue, nil
 	}
-	buf, err := preprocessRuby(mrb, buf, &PreprocessOptions{Filename: context.filename()})
+	p, err := parseStringHooked(mrb, buf, context, &PreprocessOptions{Filename: context.filename()})
 	if err != nil {
 		return mrb.NilValue(), err
 	}
-	return mrb.loadWrapped(buf, context, klass, self, false, "")
+	var result C.mrb_value
+	status := C._mrb_load_wrapped_parser(mrb.p, p.p, context.p, klass.p, self.Value().v, &result)
+	return mrb.protectedResult(Value{result}, status)
 }
 
 // LoadIrepBytesWrapped runs bytecode with self in klass's scope.

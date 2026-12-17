@@ -6,8 +6,7 @@ package oruby
 // #cgo CFLAGS: -DMRB_INT64 -DMRB_HIGH_PROFILE -DMRB_NO_BOXING -DMRB_SYMBOL_MAX=0 -DMRB_USE_DEBUG_HOOK -DHAVE_MRUBY_ENCODING_GEM -DMRB_UTF8_STRING -DMRB_USE_RATIONAL -DMRB_USE_SET -DMRB_USE_COERCE -DMRB_USE_BIGINT -DMRB_USE_COMPLEX -DMRB_USE_REFINEMENTS -DMRB_USE_GC_WEAK
 // #cgo linux   LDFLAGS: -lmruby -lm -lreadline -lncurses
 // #cgo darwin  LDFLAGS: -lmruby -lm -lreadline -lncurses
-////#cgo windows LDFLAGS: -lmruby -lm -lmingwex -static
-// #cgo windows LDFLAGS: ${SRCDIR}/mruby.dll
+// #cgo windows LDFLAGS: -lmruby -lm -Wl,-Bstatic -lpthread -Wl,-Bdynamic
 // #include "go-mrb.h"
 import "C"
 import (
@@ -557,6 +556,7 @@ func (mrb *MrbState) Close() {
 		}
 
 		mrb.RunAtExitHandlers()
+		mrb.FlushIO()
 		for rubyErr := range mrb.rubyErrors {
 			rubyErr.owner = nil
 			rubyErr.exception = Nil
@@ -588,6 +588,29 @@ func (mrb *MrbState) Close() {
 
 // CloseFast runs exit handlers and shuts down goroutines/signals without
 // tearing down the C mruby heap (used by CLI processes right before os.Exit).
+// ioFlusher writes out what IO objects of a state hold in their write
+// buffers (gem/io sets it): all of them, or $stdout's and $stderr's
+var ioFlusher func(mrb *MrbState, all bool)
+
+// SetIOFlusher is gem/io's: FlushIO and FlushStdIO call f
+func SetIOFlusher(f func(mrb *MrbState, all bool)) { ioFlusher = f }
+
+// FlushIO writes out the IO write buffers of mrb (at exit, as MRI's
+// finalizers do)
+func (mrb *MrbState) FlushIO() {
+	if ioFlusher != nil && mrb != nil && mrb.p != nil {
+		ioFlusher(mrb, true)
+	}
+}
+
+// FlushStdIO writes out what $stdout and $stderr hold, as MRI does before a
+// child process starts (process.c prefork: spawn, system, popen, ``)
+func (mrb *MrbState) FlushStdIO() {
+	if ioFlusher != nil && mrb != nil && mrb.p != nil {
+		ioFlusher(mrb, false)
+	}
+}
+
 func (mrb *MrbState) CloseFast() {
 	if mrb.p == nil {
 		return
@@ -602,6 +625,7 @@ func (mrb *MrbState) CloseFast() {
 		close(mrb.InjectChan)
 	}
 	mrb.RunAtExitHandlers()
+	mrb.FlushIO()
 	C._mrb_protect_atexit(mrb.p)
 	mrb.signalRelease()
 	mrb.aotClose()
@@ -2722,7 +2746,7 @@ func (mrb *MrbState) RaiseError(err error) Value {
 	if errors.As(err, &errno) && errno != 0 {
 		var pe *os.PathError
 		if !errors.As(err, &pe) || pe.Op == "read" || pe.Op == "write" || pe.Op == "seek" || pe.Op == "close" {
-			if exc, e := mrb.Funcall(mrb.ESystemCallError().Value(), Sym_new, nil, int(errno)); e == nil {
+			if exc, e := mrb.Funcall(mrb.ESystemCallError().Value(), Sym_new, nil, RubyErrno(errno)); e == nil {
 				return mrb.RaiseObj(exc)
 			}
 			mrb.ExcClear()

@@ -19,6 +19,23 @@ func executable() string {
 	return "'/bin/echo'"
 }
 
+// echoArgs is spawn's and system's arguments for echo: /bin/echo, or
+// cmd.exe's built-in on Windows; echoLine is echo with an argument as one
+// command string
+func echoArgs() string {
+	if os.PathSeparator == '\\' {
+		return "'cmd', '/c', 'echo'"
+	}
+	return "'/bin/echo'"
+}
+
+func echoLine() string {
+	if os.PathSeparator == '\\' {
+		return "'cmd /c echo test'"
+	}
+	return "'/bin/echo test'"
+}
+
 func oneLiner(eval string) error {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
@@ -66,7 +83,7 @@ func TestLastStatus(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 
-	ret, err := mrb.Eval("system '/bin/echo', 'test'")
+	ret, err := mrb.Eval("system " + echoArgs() + ", 'test'")
 	assert.NilError(t, err)
 	assert.Expect(t, !ret.IsNil(), "return value should be not nil")
 	assert.Expect(t, ret.Value().IsBool(), "should be bool, got %v: '%v'", mrb.TypeName(ret), ret)
@@ -108,7 +125,7 @@ func TestSpawn(t *testing.T) {
 	defer mrb.Close()
 
 	// Spawn process
-	pid, err := mrb.Eval("$pid = Process.spawn '/bin/echo'")
+	pid, err := mrb.Eval("$pid = Process.spawn " + echoArgs())
 	assert.NilError(t, err)
 	assert.Expect(t, pid.Value().IsInteger(), "expeted pid, got %v", pid.String())
 
@@ -130,7 +147,7 @@ func TestSpawnWithParams(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 
-	pid, err := mrb.Eval("$pid = Process.spawn('/bin/echo test')")
+	pid, err := mrb.Eval("$pid = Process.spawn(" + echoLine() + ")")
 	assert.NilError(t, err)
 	assert.Expect(t, pid.Value().IsInteger(), "expected pid, got %v", pid.String())
 
@@ -235,9 +252,14 @@ func TestKill(t *testing.T) {
 
 	v := mrb.GetGV("$?")
 	last := mrb.Data(v).(*status)
-	assert.Equal(t, last.IsSignaled, true)
-	assert.Expect(t, last.Termsig != nil, "Should be terminated with signal")
-	assert.Expect(t, syscall.Signal(*last.Termsig) == os.Kill, "killled with SIGKILL")
+	if os.PathSeparator == '\\' {
+		// Windows has no signals: KILL is TerminateProcess, an exit (MRI)
+		assert.Expect(t, last.IsExited && !last.IsSucess, "Should be terminated")
+	} else {
+		assert.Equal(t, last.IsSignaled, true)
+		assert.Expect(t, last.Termsig != nil, "Should be terminated with signal")
+		assert.Expect(t, syscall.Signal(*last.Termsig) == os.Kill, "killled with SIGKILL")
+	}
 
 	_, err = mrb.Eval("Process.kill :KILL, $pid")
 	assert.Error(t, err, "process should be unknown")

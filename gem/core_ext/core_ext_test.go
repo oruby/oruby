@@ -388,6 +388,21 @@ func TestCoreExt(t *testing.T) {
 	assert.Equal(t, v.Bool(), true)
 }
 
+// hostCPU, hostOS: RbConfig's host_cpu and host_os, as MRI has them (its
+// MinGW build: x64-mingw-ucrt is an x86_64 mingw32 host)
+// hostCPU: the arch's cpu ("x64" on Windows, as MRI's x64-mingw-ucrt has
+// it; its "build" is x86_64-w64-mingw32)
+func hostCPU() string {
+	return strings.SplitN(oruby.RubyArch(), "-", 2)[0]
+}
+
+func hostOS() string {
+	if runtime.GOOS == "windows" {
+		return "mingw32"
+	}
+	return runtime.GOOS
+}
+
 func TestRbConfigPlatformFields(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
@@ -399,8 +414,8 @@ func TestRbConfigPlatformFields(t *testing.T) {
 		want string
 	}{
 		{"arch", oruby.RubyArch()},
-		{"host_cpu", strings.SplitN(oruby.RubyArch(), "-", 2)[0]},
-		{"host_os", runtime.GOOS},
+		{"host_cpu", hostCPU()},
+		{"host_os", hostOS()},
 	} {
 		got, err := mrb.Eval("RbConfig::CONFIG[" + `"` + tc.key + `"` + "]")
 		if err != nil || mrb.String(got) != tc.want {

@@ -644,3 +644,20 @@ func TestGemDirName(t *testing.T) {
 		}
 	}
 }
+
+// An autoload for a Go gem's feature does not start again from the gem's
+// own init when the feature is required directly (rubygems' net/http has
+// autoload :OpenSSL, "openssl"; Bundler then requires "openssl")
+func TestAutoloadOfGoGemRequiredDirectly(t *testing.T) {
+	oruby.LazyGem("load_test_autoload_gem", func(mrb *oruby.MrbState) interface{} {
+		mod := mrb.DefineModule("LoadTestAutoloadGem")
+		mod.Const("VALUE", 41)
+		return nil
+	})
+	mrb := openLoadTestState(t)
+	got, err := mrb.Eval(`autoload :LoadTestAutoloadGem, "load_test_autoload_gem"
+		[require("load_test_autoload_gem"), LoadTestAutoloadGem::VALUE, autoload?(:LoadTestAutoloadGem)].inspect`)
+	if err != nil || mrb.String(got) != "[true, 41, nil]" {
+		t.Fatalf("require of an autoloaded Go gem = %v, %v; want [true, 41, nil]", got, err)
+	}
+}

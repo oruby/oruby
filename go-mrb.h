@@ -13,6 +13,9 @@ extern "C" {
 #include <limits.h>
 #include <stdlib.h>
 #include <math.h>
+/* before mrbconf.h: its UINT64_MAX == SIZE_MAX picks MRB_64BIT, and MinGW's
+   <limits.h> defines SIZE_MAX alone (MRB_32BIT, not libmruby's layout) */
+#include <stdint.h>
 #include "mrbconf.h"
 #include "mruby.h"
 #include "mruby/proc.h"
@@ -723,7 +726,7 @@ static void _mrb_clone_unfreeze(mrb_value v) {
 // Kernel#load(file, wrap): the code compiles with the wrap module as its
 // target class (methods, constants, class bodies) and runs with self (a
 // copy of main extended with it)
-typedef struct { const char *source; size_t length; mrb_ccontext *context; struct RClass *klass; mrb_value self; mrb_bool bytecode; const char *orb_path; } _go_mrb_load_wrap_data;
+typedef struct { const char *source; size_t length; mrb_ccontext *context; struct RClass *klass; mrb_value self; mrb_bool bytecode; const char *orb_path; struct mrb_parser_state *parser; } _go_mrb_load_wrap_data;
 
 void oruby_relocate_orb_proc(mrb_state *mrb, struct RProc *proc, const char *source, const char *path);
 
@@ -732,8 +735,30 @@ _go_mrb_load_wrap_body(mrb_state *mrb, void *data) {
   _go_mrb_load_wrap_data *w = (_go_mrb_load_wrap_data *)data;
   w->context->no_exec = TRUE;
   w->context->target_class = w->klass;
-  mrb_value pv = w->bytecode ? mrb_load_irep_buf_cxt(mrb, w->source, w->length, w->context) :
-    mrb_load_nstring_cxt(mrb, w->source, w->length, w->context);
+  mrb_value pv;
+  if (w->parser) {
+    if (!w->parser->tree || w->parser->nerr) {
+      w->context->parser_nerr = w->parser->nerr;
+      if (mrb->exc == NULL) {
+        const char *message = w->parser->error_buffer[0].message ? w->parser->error_buffer[0].message : "syntax error";
+        mrb->exc = mrb_obj_ptr(mrb_exc_new(mrb, E_SYNTAX_ERROR, message, strlen(message)));
+      }
+      mrb_parser_free(w->parser);
+      return mrb_undef_value();
+    }
+    struct RProc *gp = mrb_generate_code(mrb, w->parser);
+    mrb_parser_free(w->parser);
+    if (!gp) {
+      if (mrb->exc == NULL) {
+        mrb->exc = mrb_obj_ptr(mrb_exc_new_lit(mrb, E_SCRIPT_ERROR, "codegen error"));
+      }
+      return mrb_undef_value();
+    }
+    pv = mrb_obj_value(gp);
+  } else {
+    pv = w->bytecode ? mrb_load_irep_buf_cxt(mrb, w->source, w->length, w->context) :
+      mrb_load_nstring_cxt(mrb, w->source, w->length, w->context);
+  }
   if (!mrb_proc_p(pv)) return pv; /* a syntax error: mrb->exc */
   struct RProc *proc = mrb_proc_ptr(pv);
   if (w->orb_path) oruby_relocate_orb_proc(mrb, proc, w->orb_path, w->context->filename);
@@ -749,7 +774,13 @@ _go_mrb_load_wrap_body(mrb_state *mrb, void *data) {
 
 static int
 _mrb_load_wrapped(mrb_state *mrb, const char *source, size_t length, mrb_ccontext *context, struct RClass *klass, mrb_value self, mrb_bool bytecode, const char *orb_path, mrb_value *result) {
-  _go_mrb_load_wrap_data w = { source, length, context, klass, self, bytecode, orb_path };
+  _go_mrb_load_wrap_data w = { source, length, context, klass, self, bytecode, orb_path, NULL };
+  return _go_mrb_protect(mrb, _go_mrb_load_wrap_body, &w, result);
+}
+
+static int
+_mrb_load_wrapped_parser(mrb_state *mrb, struct mrb_parser_state *parser, mrb_ccontext *context, struct RClass *klass, mrb_value self, mrb_value *result) {
+  _go_mrb_load_wrap_data w = { NULL, 0, context, klass, self, FALSE, NULL, parser };
   return _go_mrb_protect(mrb, _go_mrb_load_wrap_body, &w, result);
 }
 

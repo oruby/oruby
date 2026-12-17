@@ -9,6 +9,7 @@
 #define HAVE_UNISTD_H 1
 #define HAVE_SYS_TYPES_H 1
 #define HAVE_LONG_LONG 1
+#define HAVE_STDARG_PROTOTYPES 1
 /* what MRI's configure finds on every platform ORuby builds on */
 #define HAVE_STDIO_H 1
 #define HAVE_INTTYPES_H 1

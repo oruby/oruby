@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -23,6 +24,9 @@ func buildInPrefix(t *testing.T) string {
 	}
 	prefix := t.TempDir()
 	exe := filepath.Join(prefix, "bin", "oruby")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
 	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}

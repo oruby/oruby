@@ -18,13 +18,13 @@ make                                          # builds mruby/build/host/lib/libm
 ```
 
 - Requires: Go (see `go.mod`), a C toolchain (clang on macOS), Ruby + rake (mruby build), readline/ncurses.
-- `MRUBY_CONFIG` is selected by the Makefile: `scripts/build_config_{darwin,unix,win}.rb`. Gems compiled into libmruby are listed in `scripts/oruby.gembox`.
+- `MRUBY_CONFIG` is selected by the Makefile: `scripts/build_config_darwin.rb` on macOS, `scripts/build_config_unix.rb` elsewhere (Windows included). Gems compiled into libmruby are listed in `scripts/oruby.gembox`.
 - `make bin` — builds `bin/oruby`, `bin/orbi`, `bin/orubyc`; next to `lib/oruby` they run in-tree. It also writes `gem`, `bundle`, `bundler`, `irb`, `rdoc`, `ri`, `rbs`, `erb`, `syntax_suggest` into `bin/` (`scripts/gen_bin_stubs.rb`): RubyGems stubs with MRI's load-relative prologue, which run the `oruby` beside them, in-tree or installed (`make install` writes them again there). `make install PREFIX=…` installs tools + `lib/oruby`. `oruby`/`orbi` load RubyGems at startup (`--disable-gems` skips it).
 - `make check` — `scripts/check_api.rb` lists `MRB_API` functions from mruby headers that oruby does not use (no `C.name(` in a root `.go` file, no call in the `go-*.c`/`go-*.h` shims); its `IGNORED` table holds the ones left out on purpose, with the reason. mruby calls that can raise go through a protected shim in `go-mrb.h` (`_mrb_protected_op` & co.) and come back to Go as an `error`, never as a longjmp across Go frames.
 - `make update` — clean, pull latest submodule, rebuild libmruby. Before moving the submodule, `ruby scripts/mruby_patch_check.rb <mruby-tree>` (e.g. a `git -C mruby worktree` at `origin/master`) applies every build-time patch (`scripts/mruby_vm_compat.rb`, `mruby_hash_codes.rb`) without building and lists all the spots whose upstream text drifted, where the build would stop at the first. `make patch-check` runs it on a fresh worktree of `origin/master` (removed afterwards); `make pull` runs it on the submodule after moving it.
 - Symbol names: in C use `MRB_SYM(name)` (and `MRB_SYM_Q`, `MRB_IVSYM`, …), in Go the `oruby.Sym_name` constants, rather than interning a literal at run time; a new name becomes a constant after `make` (tools/gensym). A name missing from the table is a compile error, not a wrong symbol.
 - Go's build cache does not track mruby's headers or `libmruby.a`: after rebuilding libmruby against a different mruby revision, run `go clean -cache` (or build/test with `-a`), otherwise cached cgo objects with the old struct layout crash at `mrb_open` ("allocation failure").
-- Windows (`mingw32-make`, `mruby.dll`) is unsupported/WIP.
+- Windows: build in an MSYS2 UCRT64 shell (pacman's `make`, `mingw-w64-ucrt-x86_64-gcc`, `ruby`, `libffi`; the Windows Go install on `PATH`) with plain `make`: the Makefile's Windows branch builds libmruby with `build_config_unix.rb` (rake run as `ruby -S rake`) and the programs as `bin/*.exe`, linking libffi and winpthread statically, so `oruby.exe` needs only system DLLs. RubyGems stubs get a `.cmd` beside them. C extensions are not loaded on Windows yet.
 
 ## Testing
 

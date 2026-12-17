@@ -313,6 +313,12 @@ func printP(mrb *MrbState, self Value) MrbValue {
 	if err := mrb.writeStdout(b.String()); err != nil {
 		return mrb.RaiseError(err)
 	}
+	// MRI's rb_p flushes an IO $stdout (its write buffer, gem/io)
+	if out, ok := mrb.stdout(); ok && args.Len() > 0 && mrb.stdoutIO(out) {
+		if _, err := mrb.Funcall(out, mrb.Intern("flush")); err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
 
 	switch args.Len() {
 	case 0:

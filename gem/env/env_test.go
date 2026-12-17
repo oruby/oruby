@@ -12,7 +12,7 @@ import (
 )
 
 func extractEnv(kv int) []string {
-	env := os.Environ()
+	env := sysEnviron() // what ENV shows (Windows hides "=C:" entries)
 	ret := make([]string, len(env))
 	for i, s := range env {
 		switch kv {

@@ -8,6 +8,7 @@ package signal
 
 import (
 	_ "embed"
+	"runtime"
 	"sort"
 	"syscall"
 	"time"
@@ -98,6 +99,11 @@ func sigOS(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // the handler before kill returns, as MRI does
 func sigDeliver(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	sig := syscall.Signal(mrb.GetArgsFirst().Int())
+	if runtime.GOOS == "windows" {
+		// no OS signal was sent (gem/process): Ruby's handling is the
+		// delivery, as MRI's there
+		mrb.SignalPost(sig)
+	}
 	mrb.SignalWait(sig, time.Second)
 	if err := mrb.CheckSignals(); err != nil {
 		return mrb.RaiseError(err)

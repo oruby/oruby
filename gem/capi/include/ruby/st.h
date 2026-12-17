@@ -55,6 +55,7 @@ void st_clear(st_table *);
 st_table *st_copy(st_table *);
 int st_numcmp(st_data_t, st_data_t);
 st_index_t st_numhash(st_data_t);
+size_t st_memsize(const st_table *);
 int st_foreach(st_table *, int (*)(st_data_t, st_data_t, st_data_t), st_data_t);
 
 #ifdef __cplusplus

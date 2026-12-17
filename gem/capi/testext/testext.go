@@ -4,8 +4,8 @@
 package testext
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../include
-#cgo CXXFLAGS: -I${SRCDIR}/../include -std=c++11
+#cgo CFLAGS: -I${SRCDIR}/../include -DORUBY_CAPI_STATIC
+#cgo CXXFLAGS: -I${SRCDIR}/../include -DORUBY_CAPI_STATIC -std=c++11
 void Init_capi_testext(void);
 void Init_capi_testext_cxx(void);
 */

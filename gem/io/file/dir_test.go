@@ -99,12 +99,12 @@ func Test_dirFileno(t *testing.T) {
 	defer mrb.Close()
 
 	ret, err := mrb.Eval("Dir.open('testdata').fileno")
-	assert.NilError(t, err)
-
 	if runtime.GOOS == "windows" {
-		assert.True(t, ret.IsNil())
+		// a directory has no descriptor there (MRI: NotImplementedError)
+		assert.Error(t, err, "Dir#fileno is not implemented on Windows")
 		return
 	}
+	assert.NilError(t, err)
 
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
 }
@@ -351,6 +351,7 @@ func Test_dirChdir(t *testing.T) {
 
 	home, err := os.UserHomeDir()
 	assert.NilError(t, err)
+	home = filepath.ToSlash(home) // Ruby's path, with / on Windows as in MRI
 
 	ret, err = mrb.Eval("Dir.chdir {|dir| dir }")
 	assert.NilError(t, err)
@@ -370,7 +371,7 @@ func Test_dirGetwd(t *testing.T) {
 
 	ret, err := mrb.Eval("Dir.getwd")
 	assert.NilError(t, err)
-	assert.Equal(t, ret.String(), wd)
+	assert.Equal(t, ret.String(), filepath.ToSlash(wd))
 }
 
 func Test_dirChroot(t *testing.T) {
@@ -436,6 +437,7 @@ func Test_dirHome(t *testing.T) {
 
 	home, err := os.UserHomeDir()
 	assert.NilError(t, err)
+	home = filepath.ToSlash(home) // Ruby's path, with / on Windows as in MRI
 
 	ret, err := mrb.Eval("Dir.home")
 	assert.NilError(t, err)

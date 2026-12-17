@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <limits.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "go-mrb.h"
 #include "oruby-vm-compat.h"
 
@@ -832,7 +835,17 @@ static mrb_value loc_absolute_path(mrb_state *mrb, mrb_value self) {
   mrb_value path = mrb_iv_get(mrb, self, MRB_SYM(__path__));
   if (!mrb_string_p(path)) return mrb_nil_value();
   char buf[PATH_MAX];
+#ifdef _WIN32
+  /* the absolute path, with Ruby's / separators, of a file that is there
+     (as realpath: a mounted .orb's /@orb/... path stays as it is) */
+  if (_fullpath(buf, mrb_string_cstr(mrb, path), sizeof(buf)) &&
+      GetFileAttributesA(buf) != INVALID_FILE_ATTRIBUTES) {
+    for (char *p = buf; *p; p++) if (*p == '\\') *p = '/';
+    return mrb_str_new_cstr(mrb, buf);
+  }
+#else
   if (realpath(mrb_string_cstr(mrb, path), buf)) return mrb_str_new_cstr(mrb, buf);
+#endif
   return mrb_str_dup(mrb, path);
 }
 

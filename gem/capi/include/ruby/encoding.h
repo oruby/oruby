@@ -19,6 +19,7 @@ typedef struct rb_capi_encoding {
 } rb_encoding;
 
 rb_encoding *rb_enc_get(VALUE);
+ID rb_check_id_cstr(const char *, long, rb_encoding *);
 int rb_enc_get_index(VALUE);
 rb_encoding *rb_enc_from_index(int);
 int rb_enc_to_index(rb_encoding *);

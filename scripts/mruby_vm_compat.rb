@@ -110,11 +110,17 @@ module ORubyVMCompat
     # for every cgo package) mruby checks nothing, and MRB_CALL_LEVEL_MAX,
     # its only bound, had to stay at 512 frames. A goroutine moves between OS
     # threads, so one stack address per state does not do: the floor is the
-    # current thread's own, from pthread, cached per thread
+    # current thread's own, from pthread (GetCurrentThreadStackLimits on
+    # Windows), cached per thread
     replace(source, "#else\n#define c_stack_check(mrb) ((void)0)\n#endif\n", <<~'C')
       #else
-      #if defined(__APPLE__) || defined(__linux__)
+      #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+      #if defined(_WIN32)
+      /* kernel32 (Windows 8+), declared here: <windows.h> in vm.c clashes */
+      __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(uintptr_t*, uintptr_t*);
+      #else
       #include <pthread.h>
+      #endif
       #if defined(__linux__)
       extern int pthread_getattr_np(pthread_t, pthread_attr_t*);
       #endif
@@ -131,7 +137,11 @@ module ORubyVMCompat
       orb_c_stack_floor(void)
       {
         uintptr_t lo = 0, size = 0;
-      #if defined(__APPLE__)
+      #if defined(_WIN32)
+        uintptr_t hi = 0;
+        GetCurrentThreadStackLimits(&lo, &hi);
+        size = hi - lo;
+      #elif defined(__APPLE__)
         pthread_t t = pthread_self();
         size = (uintptr_t)pthread_get_stacksize_np(t);
         lo = (uintptr_t)pthread_get_stackaddr_np(t) - size;
@@ -2198,6 +2208,19 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     # a raise while reading leaves no slot behind
     replace(source, "  result = mrb_protect_error(mrb, roundtrip, &rt, &failed);\n",
       "  result = mrb_protect_error(mrb, roundtrip, &rt, &failed);\n  oruby_load_sym_slot = 0;\n")
+    # AST hook entry point for single-pass Prism parsing (go-prism.c)
+    replace(source, "parse_into(struct mrb_parser_state *p, const char *s, size_t len, mrb_ccontext *c)\n",
+      "parse_into(struct mrb_parser_state *p, const char *s, size_t len, mrb_ccontext *c, mrc_ast_hook_f hook, void *user_data)\n")
+    replace(source, "  irep = mrc_load_string_cxt(mc, &parse_source, len);\n",
+      "  irep = hook ? mrc_load_string_cxt_hook(mc, &parse_source, len, hook, user_data) : mrc_load_string_cxt(mc, &parse_source, len);\n")
+    replace(source, "struct parse_args {\n  struct mrb_parser_state *p;\n  const char *s;\n  size_t len;\n  mrb_ccontext *c;\n};\n",
+      "struct parse_args {\n  struct mrb_parser_state *p;\n  const char *s;\n  size_t len;\n  mrb_ccontext *c;\n  mrc_ast_hook_f hook;\n  void *user_data;\n};\n")
+    replace(source, "  parse_into(a->p, a->s, a->len, a->c);\n",
+      "  parse_into(a->p, a->s, a->len, a->c, a->hook, a->user_data);\n")
+    replace(source, "static struct mrb_parser_state*\nparse_source(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c)\n{\n  struct parse_args a = { NULL, s, len, c };\n",
+      "static struct mrb_parser_state*\nparse_source_hook(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c, mrc_ast_hook_f hook, void *user_data)\n{\n  struct parse_args a = { NULL, s, len, c, hook, user_data };\n")
+    replace(source, "  return p;\n}\n\n#ifndef MRB_NO_STDIO\nstatic char*\nread_file_content",
+      "  return p;\n}\n\nstatic struct mrb_parser_state*\nparse_source(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c)\n{\n  return parse_source_hook(mrb, s, len, c, NULL, NULL);\n}\n\nstruct mrb_parser_state*\noruby_parse_nstring_hook(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c, mrc_ast_hook_f hook, void *user_data)\n{\n  if (!s) return NULL;\n  return parse_source_hook(mrb, s, len, c, hook, user_data);\n}\n\n#ifndef MRB_NO_STDIO\nstatic char*\nread_file_content")
   end
 
   def self.proc_identity(source)

@@ -1,3 +1,5 @@
+//go:build unix
+
 package file
 
 import (
@@ -35,6 +37,12 @@ func dirChroot(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func dirSysRmdir(path string) error {
 	return syscall.Rmdir(path)
 }
+
+// dirMkdirMode: mkdir(2) took the mode (Windows marks it afterwards)
+func dirMkdirMode(string, int) {}
+
+// openDir opens a directory a Dir reads
+func openDir(path string) (*os.File, error) { return os.Open(path) }
 
 func dirFileno(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	f, err := dirFile(mrb, self)
@@ -107,3 +115,6 @@ func dirChdirInst(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	return dirFchdirFd(mrb, int(f.Fd()), block.Value())
 }
+
+// userHomeDir is the home directory (HOME, then the user database)
+func userHomeDir() (string, error) { return os.UserHomeDir() }

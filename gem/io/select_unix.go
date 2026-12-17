@@ -365,6 +365,9 @@ func ioWriteNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	data := mrb.GetArgsFirst().Bytes()
 	rbufDrop(mrb, self)
+	if err := wbufFlush(mrb, self); err != nil { // as MRI's write_nonblock
+		return mrb.RaiseError(mapWriteErr(err))
+	}
 	n, err := withNonblock(fd, func() (int, error) { return syscall.Write(fd, data) })
 	if err != nil {
 		if errors.Is(err, syscall.EAGAIN) {
