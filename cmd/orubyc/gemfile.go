@@ -21,6 +21,23 @@ type gemfileEntry struct {
 	Groups     []string
 	Require    []string // nil = default ([name]), empty = require: false
 	HasRequire bool     // true if require: option was explicitly specified
+	// Platforms from platforms:/platform: or a platforms block (nil = all)
+	Platforms []string
+}
+
+// orubyPlatform reports whether a Gemfile platforms list includes ORuby:
+// generic :ruby does; MRI-specific ones (:mri, :windows, ...) do not, as
+// such gems (debug, ...) are C extensions tied to MRI's internals.
+func orubyPlatform(platforms []string) bool {
+	if platforms == nil {
+		return true
+	}
+	for _, p := range platforms {
+		if p == "ruby" {
+			return true
+		}
+	}
+	return false
 }
 
 // lockedGemSpec represents a gem and its dependencies resolved in Gemfile.lock or GEM_PATH.
@@ -110,6 +127,9 @@ var (
 	reRequireFalse     = regexp.MustCompile(`\brequire\s*:\s*false\b|:\s*require\s*=>\s*false\b`)
 	reRequireStr       = regexp.MustCompile(`\brequire\s*:\s*["']([^"']+)["']|:\s*require\s*=>\s*["']([^"']+)["']`)
 	reRequireArr       = regexp.MustCompile(`\brequire\s*:\s*\[([^\]]*)\]|:\s*require\s*=>\s*\[([^\]]*)\]`)
+	rePlatformsInline  = regexp.MustCompile(`\bplatforms?\s*:\s*(%[iw]\[[^\]]*\]|\[[^\]]*\]|:[a-zA-Z0-9_]+)`)
+	rePlatformsBlock   = regexp.MustCompile(`^\s*platforms?\s*\(?\s*(.+?)\s*\)?\s+do\b`)
+	rePlatformWord     = regexp.MustCompile(`[a-zA-Z0-9_]+`)
 	reGroupInline      = regexp.MustCompile(`\bgroup(?:s)?\s*:\s*(\[[^\]]+\]|:[a-zA-Z0-9_]+|["'][^"']+["'])`)
 	reLockSpecHeader   = regexp.MustCompile(`^    ([a-zA-Z0-9_.-]+) \(([^)]+)\)$`)
 	reLockSpecDep      = regexp.MustCompile(`^      ([a-zA-Z0-9_.-]+)(?: \(.*\))?$`)
@@ -128,6 +148,18 @@ func parseGemfile(gemfilePath string) ([]gemfileEntry, error) {
 
 	var entries []gemfileEntry
 	var groupStack [][]string
+	// platformStack parallels groupStack: the platforms block each level is in
+	var platformStack [][]string
+	platformsOf := func(list string) []string {
+		list = strings.TrimPrefix(strings.TrimPrefix(list, "%i"), "%w")
+		return rePlatformWord.FindAllString(list, -1)
+	}
+	curPlatforms := func() []string {
+		if len(platformStack) == 0 {
+			return nil
+		}
+		return platformStack[len(platformStack)-1]
+	}
 
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -152,11 +184,17 @@ func parseGemfile(gemfilePath string) ([]gemfileEntry, error) {
 				grps = []string{"default"}
 			}
 			groupStack = append(groupStack, grps)
+			platformStack = append(platformStack, curPlatforms())
 			continue
 		}
 
 		if strings.HasSuffix(line, " do") || strings.Contains(line, " do |") {
 			// Non-group block (e.g.platforms / source)
+			plats := curPlatforms()
+			if pm := rePlatformsBlock.FindStringSubmatch(line); pm != nil {
+				plats = platformsOf(pm[1])
+			}
+			platformStack = append(platformStack, plats)
 			if len(groupStack) > 0 {
 				groupStack = append(groupStack, groupStack[len(groupStack)-1])
 			} else {
@@ -168,6 +206,9 @@ func parseGemfile(gemfilePath string) ([]gemfileEntry, error) {
 		if line == "end" {
 			if len(groupStack) > 0 {
 				groupStack = groupStack[:len(groupStack)-1]
+			}
+			if len(platformStack) > 0 {
+				platformStack = platformStack[:len(platformStack)-1]
 			}
 			continue
 		}
@@ -198,8 +239,12 @@ func parseGemfile(gemfilePath string) ([]gemfileEntry, error) {
 		}
 
 		entry := gemfileEntry{
-			Name:   name,
-			Groups: groups,
+			Name:      name,
+			Groups:    groups,
+			Platforms: curPlatforms(),
+		}
+		if pm := rePlatformsInline.FindStringSubmatch(rest); pm != nil {
+			entry.Platforms = platformsOf(pm[1])
 		}
 		if reRequireFalse.MatchString(rest) {
 			entry.HasRequire = true
@@ -485,6 +530,24 @@ func readInstalledGemspecInfo(g *resolvedGemDir) (deps []string, requirePaths []
 	return deps, requirePaths
 }
 
+// pureStandInGems are gems standalone oruby embeds in full (its lib) but the
+// pure runtime only has a partial stand-in for (pure.MarkFallbackGem): a pure
+// build packs the bundle's copy, which require then prefers.
+var pureStandInGems = map[string]bool{"logger": true, "ostruct": true}
+
+// pureStandIn reports whether gem name must be packed for a pure build
+// although oruby embeds it.
+func (p *extPolicy) pureStandIn(name string) bool {
+	return p != nil && p.Pure && pureStandInGems[name]
+}
+
+// embeddedCovers reports whether oruby's embedded gem name stands in for
+// version v of it (v "" when unknown): it does up to its own version.
+func embeddedCovers(name, v string) bool {
+	ev, embedded := oruby.EmbeddedGemVersion(name)
+	return embedded && (v == "" || oruby.CompareGemVersions(ev, v) >= 0)
+}
+
 // shouldSkipGemForOrb reports whether gemName is provided natively by ORuby and should not be packed from RubyGems.
 func shouldSkipGemForOrb(gemName string) bool {
 	return orubyNativeGems[gemName]
@@ -618,6 +681,9 @@ module Bundler
   GEMFILE_ENTRIES = [
 `)
 	for _, e := range entries {
+		if !orubyPlatform(e.Platforms) {
+			continue // Bundler.require skips a gem for other platforms
+		}
 		var grps []string
 		for _, g := range e.Groups {
 			grps = append(grps, fmt.Sprintf("%q", g))
@@ -699,12 +765,39 @@ unless defined?(::Gem)
       path.first || "/@orb/0"
     end
 
+    # the bundled gems, as Bundler leaves them loaded on MRI
     def self.loaded_specs
-      @loaded_specs ||= {}
+      @loaded_specs ||= Specification.all.to_h { |s| [s.name, s] }
     end
 
     def self.try_activate(*args)
       false
+    end
+
+    # the files matching glob, with or without .rb, on the load path, which
+    # holds every bundled gem's lib (RubyGems also searches installed gems):
+    # how Minitest and others find their plugins (minitest/*_plugin.rb)
+    def self.find_files(glob, check_load_path = true)
+      pattern = glob.end_with?(".rb") ? glob : "#{glob}.rb"
+      $LOAD_PATH.flat_map { |dir| Dir[File.join(dir.to_s, pattern)] }.uniq
+    end
+
+    def self.find_latest_files(glob, check_load_path = true)
+      find_files(glob, check_load_path)
+    end
+
+    def self.location_of_caller(depth = 1)
+      location = caller_locations(depth + 1, 1).first
+      location ? [location.path, location.lineno] : [nil, 0]
+    end
+
+    # as RubyGems decides them (gems test these at load time)
+    def self.win_platform?
+      RUBY_PLATFORM.match?(/mswin|mingw|cygwin|bccwin|wince|emx/)
+    end
+
+    def self.java_platform?
+      RUBY_PLATFORM == "java"
     end
 
     class LoadError < ::LoadError; end
@@ -718,6 +811,17 @@ unless defined?(::Gem)
       def self.new(v)
         return v if v.is_a?(Version)
         super
+      end
+
+      # RubyGems': a Version as it is, else a new one, "0" for nil
+      # (friendly_id compares ActiveRecord's with it)
+      def self.create(v)
+        return v if v.is_a?(Version)
+        new(v.nil? ? "0" : v)
+      end
+
+      def prerelease?
+        @version.match?(/[a-zA-Z]/)
       end
 
       def initialize(v)
@@ -752,6 +856,109 @@ unless defined?(::Gem)
     def self.ruby_version
       Version.new(RUBY_VERSION)
     end
+
+    # the gems of the bundle, from its load path (/@orb/<n>/gems/name-version/lib)
+    class Specification
+      attr_reader :name, :version, :full_gem_path
+
+      def initialize(name, version, full_gem_path)
+        @name, @version, @full_gem_path = name, version, full_gem_path
+      end
+
+      def gem_dir = @full_gem_path
+      def full_name = "#{@name}-#{@version}"
+      def require_paths = ["lib"]
+      def full_require_paths = [File.join(@full_gem_path, "lib")]
+      def metadata = {}
+      def dependencies = []
+      def runtime_dependencies = []
+
+      def self.all
+        @all ||= $LOAD_PATH.filter_map { |p| p =~ %r{\A(/@orb/\d+/gems/([^/]+))/lib\z} && [$1, $2] }.uniq.filter_map do |path, dir|
+          m = dir.match(/\A(.+)-(\d[^-]*)\z/) or next
+          new(m[1], Version.new(m[2]), path)
+        end
+      end
+
+      def self.each(&block) = all.each(&block)
+
+      def self.find_all_by_name(name, *reqs)
+        req = Requirement.create(*reqs)
+        all.select { |s| s.name == name && req.satisfied_by?(s.version) }
+      end
+
+      def self.find_by_name(name, *reqs)
+        find_all_by_name(name, *reqs).max_by(&:version) or
+          raise MissingSpecError, "Could not find '#{name}' (#{Requirement.create(*reqs)}) among #{all.size} total gem(s)"
+      end
+    end
+
+    # version constraints as RubyGems reads them: "~> 1.2", ">= 1", "!= 2"
+    class Requirement
+      OPS = {
+        "=" => ->(v, r) { v == r }, "!=" => ->(v, r) { v != r },
+        ">" => ->(v, r) { v > r }, "<" => ->(v, r) { v < r },
+        ">=" => ->(v, r) { v >= r }, "<=" => ->(v, r) { v <= r },
+        "~>" => ->(v, r) { v >= r && v.release < r.bump }
+      }.freeze
+
+      attr_reader :requirements
+
+      def self.create(*reqs)
+        reqs = reqs.flatten.compact
+        return reqs.first if reqs.size == 1 && reqs.first.is_a?(Requirement)
+        new(*reqs)
+      end
+
+      def self.default
+        new(">= 0")
+      end
+
+      def initialize(*reqs)
+        reqs = reqs.flatten.compact
+        reqs = [">= 0"] if reqs.empty?
+        @requirements = reqs.map do |r|
+          next [r.to_s =~ /\A\s*(=|!=|>=|<=|>|<|~>)/ ? $1 : "=", Version.new(r)] if r.is_a?(Version)
+          s = r.to_s.strip
+          op = s[/\A(=|!=|>=|<=|>|<|~>)/] || "="
+          [op, Version.new(s.sub(/\A(=|!=|>=|<=|>|<|~>)\s*/, ""))]
+        end
+      end
+
+      def satisfied_by?(version)
+        version = Version.new(version) unless version.is_a?(Version)
+        @requirements.all? { |op, rv| OPS.fetch(op).call(version, rv) }
+      end
+      alias === satisfied_by?
+      alias =~ satisfied_by?
+
+      def to_s
+        @requirements.map { |op, v| "#{op} #{v}" }.join(", ")
+      end
+    end
+
+    class Version
+      # 1.2.3 of 1.2.3.pre
+      def release
+        Version.new(segments.take_while { |s| s.is_a?(Integer) }.join("."))
+      end
+
+      # the next version ~> allows below: 1.3 for 1.2.3, 2 for 1.2
+      def bump
+        s = segments.take_while { |x| x.is_a?(Integer) }
+        s.pop if s.size > 1
+        s[-1] += 1
+        Version.new(s.join("."))
+      end
+    end
+  end
+
+  module Kernel
+    def gem(name, *requirements)
+      Gem::Specification.find_by_name(name, *requirements)
+      false
+    end
+    module_function :gem
   end
 end
 `)
@@ -874,14 +1081,14 @@ func resolveGemfileGemsWithPolicy(gemfilePath, projectRoot string, groups []stri
 		// an embedded gem (oruby.GemSpec) stands in for its versions up to
 		// its own: the locked one, else the one installed; a newer one is
 		// packed and built as a gem
-		if ev, embedded := oruby.EmbeddedGemVersion(name); embedded {
+		if _, embedded := oruby.EmbeddedGemVersion(name); embedded && !pol.pureStandIn(name) {
 			v := lockedVer
 			if v == "" {
 				if gd, ok := findGemDir(name, "", gemRoots); ok {
 					v = gd.Version
 				}
 			}
-			if v == "" || oruby.CompareGemVersions(ev, v) >= 0 {
+			if embeddedCovers(name, v) {
 				continue
 			}
 		} else if shouldSkipGemForOrb(name) {
@@ -943,7 +1150,7 @@ func packGemfileGemsWithPolicy(
 	args *mrbcArgs,
 	packFileWithVirtual func(inPath, vpath string) error,
 ) ([]*resolvedGemDir, error) {
-	entries, resolved, _, err := resolveGemfileGemsWithPolicy(gemfilePath, projectRoot, groups, pol, args != nil && args.verbose)
+	entries, resolved, goExts, err := resolveGemfileGemsWithPolicy(gemfilePath, projectRoot, groups, pol, args != nil && args.verbose)
 	if err != nil {
 		return nil, err
 	}
@@ -956,6 +1163,16 @@ func packGemfileGemsWithPolicy(
 	}
 	projectBinDir := filepath.Join(projectRoot, "bin")
 	projectLibDir := filepath.Join(projectRoot, "lib")
+
+	for _, spec := range goExts {
+		if !spec.ExtOnly && spec.Version != "" {
+			// The Go replacement has no Ruby lib tree to pack. Its
+			// version still participates in Bundler's gem activation.
+			if err := builder.AddDir("gems/"+spec.Gem+"-"+spec.Version+"/lib", true); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	for _, g := range resolved {
 		gemVirtBase := "gems/" + g.Name + "-" + g.Version
@@ -1032,10 +1249,18 @@ func packGemfileGemsWithPolicy(
 		}
 	}
 
-	// Pack virtual bundler/setup.rb, bundler.rb, and bootsnap/setup.rb into the bundle's lib/
-	_ = builder.AddDir("lib", true)
+	if err := builder.AddDir("lib", true); err != nil {
+		return nil, err
+	}
+	// Rails can eager load the project's lib directory with Zeitwerk.
+	// Keep generated runtime support files outside that application namespace.
+	const supportDir = oruby.OrbSupportDir
+	if err := builder.AddDir(supportDir, true); err != nil {
+		return nil, err
+	}
 	bundlerSrc := generateBundlerSetupSource(entries)
-	packVirtualRuby := func(vpath string, src []byte) error {
+	packVirtualRuby := func(feature string, src []byte) error {
+		vpath := supportDir + "/" + feature
 		ai := mrb.GCArenaSave()
 		defer mrb.GCArenaRestore(ai)
 		procVal, err := compileInputToProc(mrb, vpath, src, args)
@@ -1050,14 +1275,128 @@ func packGemfileGemsWithPolicy(
 		return builder.AddEntry(vpath, oruby.OrbKindMrb, 0, 0644, buf.Bytes())
 	}
 
-	if err := packVirtualRuby("lib/bundler/setup.rb", bundlerSrc); err != nil {
+	if pol != nil && pol.Pure {
+		root, err := orubySourceRoot()
+		if err != nil {
+			return nil, err
+		}
+		stdlib := filepath.Join(root, "lib", "oruby", oruby.RubyVersion)
+		packStdlibFeature := func(feature string) error {
+			source, err := os.ReadFile(filepath.Join(stdlib, feature))
+			if err != nil {
+				return err
+			}
+			return packVirtualRuby(filepath.ToSlash(feature), source)
+		}
+		for _, feature := range []string{"rubygems/deprecate.rb", "shellwords.rb", "did_you_mean.rb", "ipaddr.rb"} {
+			if err := packStdlibFeature(feature); err != nil {
+				return nil, err
+			}
+		}
+		if err := filepath.WalkDir(filepath.Join(stdlib, "did_you_mean"), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || filepath.Ext(p) != ".rb" {
+				return err
+			}
+			feature, err := filepath.Rel(stdlib, p)
+			if err != nil {
+				return err
+			}
+			return packStdlibFeature(feature)
+		}); err != nil {
+			return nil, err
+		}
+		// Ripper: Prism's Ripper translation and the Ruby::Prism library it
+		// runs on (the parser is the eval compiler process's), for a project
+		// whose code uses them; others stay without the 1.4 MB of bytecode.
+		// It stays bytecode in an AOT build (vmSupportFiles): compiled to
+		// Go, the cold parser library would add some 28 MB to the binary.
+		vmSupportFiles = nil
+		if projectUsesRipper(projectRoot) {
+			for _, feature := range []string{"ripper.rb", "ruby/prism.rb"} {
+				if _, err := os.Stat(filepath.Join(stdlib, feature)); err != nil {
+					return nil, fmt.Errorf("the project uses Ripper, but %s is not generated (run make bin in %s)", feature, root)
+				}
+				if err := packStdlibFeature(feature); err != nil {
+					return nil, err
+				}
+				vmSupportFiles = append(vmSupportFiles, supportDir+"/"+feature)
+			}
+			if err := filepath.WalkDir(filepath.Join(stdlib, "ruby", "prism"), func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() || filepath.Ext(p) != ".rb" {
+					return err
+				}
+				feature, err := filepath.Rel(stdlib, p)
+				if err != nil {
+					return err
+				}
+				vmSupportFiles = append(vmSupportFiles, supportDir+"/"+filepath.ToSlash(feature))
+				return packStdlibFeature(feature)
+			}); err != nil {
+				return nil, err
+			}
+		}
+		bundlerSrc = append(bundlerSrc, []byte("\nrequire \"rubygems/deprecate\" unless defined?(Gem::Deprecate)\n")...)
+	} else {
+		bundlerSrc = append(bundlerSrc, []byte(`
+unless defined?(Gem::Deprecate)
+  begin
+    require "rubygems/deprecate"
+  rescue LoadError
+    # A standalone ORB may be used without the installed RubyGems libraries.
+  end
+end
+`)...)
+	}
+
+	if err := packVirtualRuby("rubygems.rb", []byte("require \"bundler/setup\" unless defined?(Gem::Specification)\n")); err != nil {
 		return nil, err
 	}
-	if err := packVirtualRuby("lib/bundler.rb", bundlerSrc); err != nil {
+	if err := packVirtualRuby("bundler/setup.rb", bundlerSrc); err != nil {
 		return nil, err
 	}
-	if err := packVirtualRuby("lib/bootsnap/setup.rb", []byte("# bootsnap no-op inside .orb bundle\n")); err != nil {
+	if err := packVirtualRuby("bundler.rb", bundlerSrc); err != nil {
+		return nil, err
+	}
+	if err := packVirtualRuby("bootsnap/setup.rb", []byte("# bootsnap no-op inside .orb bundle\n")); err != nil {
 		return nil, err
 	}
 	return resolved, nil
+}
+
+// vmSupportFiles are the bundle's support files that an AOT build loads
+// through the VM, as --aot-vm files (set while packing a pure bundle).
+var vmSupportFiles []string
+
+// rubyUsesRipper matches Ruby code that uses Ripper or Ruby::Prism.
+var rubyUsesRipper = regexp.MustCompile(`\bRipper\b|\bRuby::Prism\b|require\s*\(?\s*["'](ripper|ruby/prism)["']`)
+
+// projectUsesRipper reports whether a Ruby file of the project (its own
+// code, not its gems or generated directories) uses Ripper or Ruby::Prism.
+func projectUsesRipper(root string) bool {
+	if root == "" {
+		return false
+	}
+	skip := map[string]bool{".git": true, "node_modules": true, "vendor": true, "tmp": true, "log": true,
+		"storage": true, "public": true, "coverage": true}
+	found := false
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || found {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			if p != root && (skip[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if ext := filepath.Ext(p); ext != ".rb" && ext != ".rake" {
+			return nil
+		}
+		if src, err := os.ReadFile(p); err == nil && rubyUsesRipper.Match(src) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }

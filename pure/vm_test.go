@@ -2,6 +2,7 @@ package pure
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,1322 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// MRI 4.1 output (mri_compat_test.go has them too); here also compiled
+	{"const-missing", `
+module M
+  module_function
+  def const_missing(n)
+    n.to_s.start_with?("V") ? "fallback #{n}" : super
+  end
+end
+p M::V4_1_0, M.const_get(:V9), M.const_get("V1_2")
+module M; def self.inner; V7; end; end
+p M.inner
+begin; M::Nope; rescue NameError => e; p [e.class, e.message, e.name, e.receiver]; end
+class Base; def self.const_missing(n) = [:base, n]; end
+class Kid < Base; def self.get = Thing; end
+p Kid::Foo, Kid.get
+begin; Object.const_get(:NoSuchThing); rescue NameError => e; p [e.message, e.name, e.receiver]; end
+module Z; end
+begin; Z::Y; rescue NameError => e; p [e.message, e.name, e.receiver]; end
+module Z; def self.f = Missing; end
+begin; Z.f; rescue NameError => e; p [e.message, e.name, e.receiver]; end
+begin; UnknownTop; rescue NameError => e; p [e.message, e.name]; end
+`, `"fallback V4_1_0"
+"fallback V9"
+"fallback V1_2"
+"fallback V7"
+[NameError, "uninitialized constant M::Nope", :Nope, M]
+[:base, :Foo]
+[:base, :Thing]
+["uninitialized constant NoSuchThing", :NoSuchThing, Object]
+["uninitialized constant Z::Y", :Y, Z]
+["uninitialized constant Z::Missing", :Missing, Z]
+["uninitialized constant UnknownTop", :UnknownTop]
+`},
+	{"hash-yield-pairs", `
+h = {a: 1, b: 2}
+l = ->(k, v) { v > 1 }
+def t(m)
+  r = begin; yield; rescue ArgumentError => e; "ArgumentError: #{e.message}"; end
+  puts "#{m}: #{r.inspect}"
+end
+t(:select) { h.select(&l) }
+t(:filter) { h.filter(&l) }
+t(:reject) { h.reject(&l) }
+t(:select!) { h.dup.select!(&l) }
+t(:reject!) { h.dup.reject!(&l) }
+t(:keep_if) { h.dup.keep_if(&l) }
+t(:delete_if) { h.dup.delete_if(&l) }
+t(:filter_map) { h.filter_map(&l) }
+t(:any?) { h.any?(&l) }
+t(:all?) { h.all?(&l) }
+t(:count) { h.count(&l) }
+t(:find) { h.find(&l) }
+t(:each) { r = []; h.each(&->(k, v) { r << v }); r }
+t(:each_pair) { r = []; h.each_pair(&->(k, v) { r << v }); r }
+t(:map) { h.map(&l) }
+t(:min_by) { h.min_by(&->(k, v) { -v }) }
+t(:sum) { h.sum(&->(k, v) { v }) }
+t(:partition) { h.partition(&l) }
+t(:group_by) { h.group_by(&l) }
+t(:sort_by) { h.sort_by(&->(k, v) { -v }) }
+t(:to_h) { h.to_h(&->(k, v) { [v, k] }) }
+t(:transform) { h.filter_map { |k, v| k if v > 1 } }
+t(:each_with_object) { h.each_with_object([]) { |(k, v), a| a << k } }
+t(:sum_proc) { h.sum { |k, v| v } }
+t(:select_one) { s = []; h.select { |x| s << x; true }; s }
+t(:reject_one) { s = []; h.reject { |x| s << x; false }; s }
+t(:map_one) { h.map { |x| x } }
+t(:find_lambda_one) { h.find(&->(x) { x[1] > 1 }) }
+t(:map_splat) { h.map { |k, v| "#{k}=#{v}" } }
+t(:to_h_one) { h.to_h { |x| [x, 1] } }
+t(:to_h_bad) { begin; h.to_h { 1 }; rescue TypeError => e; e.message; end }
+t(:to_h_len) { h.to_h { [1, 2, 3] } }
+t(:to_h_sub) { sc = Class.new(Hash); s = sc[a: 1]; [s.to_h.class == Hash, s.to_h.equal?(s), h.to_h.equal?(h)] }
+t(:select_raise) { begin; h.select { |k, v| raise "boom #{k}" }; rescue => e; e.message; end }
+`, `select: {b: 2}
+filter: {b: 2}
+reject: {a: 1}
+select!: {b: 2}
+reject!: {a: 1}
+keep_if: {b: 2}
+delete_if: {a: 1}
+filter_map: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+any?: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+all?: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+count: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+find: [:b, 2]
+each: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+each_pair: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+map: [false, true]
+min_by: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+sum: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+partition: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+group_by: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+sort_by: "ArgumentError: wrong number of arguments (given 1, expected 2)"
+to_h: {1 => :a, 2 => :b}
+transform: [:b]
+each_with_object: [:a, :b]
+sum_proc: 3
+select_one: [:a, :b]
+reject_one: [:a, :b]
+map_one: [[:a, 1], [:b, 2]]
+find_lambda_one: [:b, 2]
+map_splat: ["a=1", "b=2"]
+to_h_one: {a: 1, b: 1}
+to_h_bad: "wrong element type Integer (expected array)"
+to_h_len: "ArgumentError: element has wrong array length (expected 2, was 3)"
+to_h_sub: [true, false, true]
+select_raise: "boom a"
+`},
+	{"string-succ", `
+%w[a az zz Zz a9 9 99 Az zZ a-9 1.9 a-z 1-z -9 ** a1b2 Zz9 - . 1.9.9 <<koala>> ***].each { |s| print s.succ.inspect, " " }
+puts
+p "".succ, "\xFF".b.succ, "\x00".b.succ, (s = "ab\xFF".b.succ; [s.getbyte(0), s.getbyte(1), s.getbyte(2)]), (s = "\x7F".succ; [s.size, s.getbyte(0), s.getbyte(1)])
+p ("A".."AD").to_a.size, ("A".."AZ").to_a.last(3), ("a".."e").to_a, ("08".."11").to_a
+p ("az".."bc").to_a, ("a"..."e").to_a, ("9".."11").to_a, ("y".."ab").to_a, ("b".."a").to_a, ("A".."c").to_a.size
+def take3(r) = (a = []; r.each { |s| a << s; break if a.size == 3 }; a)
+p take3("a"..), take3("8"..), ("zz"..."aaa").to_a, ("a".."aa").to_a.size
+s = +"az"; s.succ!; p s; s.next!; p s
+p "a".next, "x".frozen?
+begin; "q".freeze.succ!; rescue FrozenError => e; p e.class; end
+`, `"b" "ba" "aaa" "AAa" "b0" "10" "100" "Ba" "aaA" "a-10" "2.0" "b-a" "1-aa" "-10" "*+" "a1b3" "AAa0" "." "/" "2.0.0" "<<koalb>>" "**+" 
+""
+"\x01\x00"
+"\x01"
+[97, 99, 255]
+[2, 1, 0]
+30
+["AX", "AY", "AZ"]
+["a", "b", "c", "d", "e"]
+["08", "09", "10", "11"]
+["az", "ba", "bb", "bc"]
+["a", "b", "c", "d"]
+["9", "10", "11"]
+[]
+[]
+35
+["a", "b", "c"]
+["8", "9", "10"]
+[]
+27
+"ba"
+"bb"
+"b"
+false
+FrozenError
+`},
+	{"warning-module", `
+p Warning.class, Warning.categories, Warning.categories.map { |c| Warning[c] }
+Warning[:deprecated] = true; p Warning[:deprecated]
+Warning[:deprecated] = false
+def e; yield; rescue => x; p [x.class, x.message]; end
+e { Warning[:nope] }
+e { Warning["deprecated"] }
+e { Warning.warn(1) }
+o = Object.new; def o.write(s) = print("ERR:" + s); $stderr = o
+p Warning.warn("w1\n"), Warning.warn("w2\n", category: :deprecated), Warning.warn("w3\n", category: :experimental)
+module Warning; def self.warn(m, category: nil) = print("caught #{m}"); end
+warn "via kernel"
+warn "a", "b"
+`, `Module
+[:deprecated, :experimental, :performance, :strict_unused_block]
+[false, true, false, false]
+true
+[ArgumentError, "unknown category: nope"]
+[TypeError, "wrong argument type String (expected Symbol)"]
+[TypeError, "wrong argument type Integer (expected String)"]
+ERR:w1
+ERR:w3
+nil
+nil
+nil
+caught via kernel
+caught a
+b
+`},
+	{"numeric-complex-protocol", `
+[3, -3, 0, 2.5, -2.5, -0.0, 0.0/0.0, 3r/4, -1r/2, 2**70, -(2**70)].each do |x|
+  p [x, x.abs2, x.arg, x.angle, x.phase, x.conj, x.conjugate, x.real, x.imag, x.imaginary, x.rect, x.rectangular, x.polar, x.real?]
+end
+`, `[3, 9, 0, 0, 0, 3, 3, 3, 0, 0, [3, 0], [3, 0], [3, 0], true]
+[-3, 9, 3.141592653589793, 3.141592653589793, 3.141592653589793, -3, -3, -3, 0, 0, [-3, 0], [-3, 0], [3, 3.141592653589793], true]
+[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, [0, 0], [0, 0], [0, 0], true]
+[2.5, 6.25, 0, 0, 0, 2.5, 2.5, 2.5, 0, 0, [2.5, 0], [2.5, 0], [2.5, 0], true]
+[-2.5, 6.25, 3.141592653589793, 3.141592653589793, 3.141592653589793, -2.5, -2.5, -2.5, 0, 0, [-2.5, 0], [-2.5, 0], [2.5, 3.141592653589793], true]
+[-0.0, 0.0, 3.141592653589793, 3.141592653589793, 3.141592653589793, -0.0, -0.0, -0.0, 0, 0, [-0.0, 0], [-0.0, 0], [0.0, 3.141592653589793], true]
+[NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN, 0, 0, [NaN, 0], [NaN, 0], [NaN, NaN], true]
+[(3/4), (9/16), 0, 0, 0, (3/4), (3/4), (3/4), 0, 0, [(3/4), 0], [(3/4), 0], [(3/4), 0], true]
+[(-1/2), (1/4), 3.141592653589793, 3.141592653589793, 3.141592653589793, (-1/2), (-1/2), (-1/2), 0, 0, [(-1/2), 0], [(-1/2), 0], [(1/2), 3.141592653589793], true]
+[1180591620717411303424, 1393796574908163946345982392040522594123776, 0, 0, 0, 1180591620717411303424, 1180591620717411303424, 1180591620717411303424, 0, 0, [1180591620717411303424, 0], [1180591620717411303424, 0], [1180591620717411303424, 0], true]
+[-1180591620717411303424, 1393796574908163946345982392040522594123776, 3.141592653589793, 3.141592653589793, 3.141592653589793, -1180591620717411303424, -1180591620717411303424, -1180591620717411303424, 0, 0, [-1180591620717411303424, 0], [-1180591620717411303424, 0], [1180591620717411303424, 3.141592653589793], true]
+`},
+	{"numeric-sign-bignum-float-abs", `
+[0, 5, -5, 2**70, -(2**70)].each { |x| p [x.zero?, x.positive?, x.negative?] }
+p [(-0.0).abs, (-0.0).magnitude, -2.5.abs, (0.0/0.0).abs.nan?, -Float::INFINITY.abs]
+`, `[true, false, false]
+[false, true, false]
+[false, false, true]
+[false, true, false]
+[false, false, true]
+[0.0, 0.0, 2.5, true, -Infinity]
+`},
+	{"to-enum-keywords", `
+def m(*a, k: 0)
+  return to_enum(:m, *a, k: k) unless block_given?
+  yield [a, k]
+end
+p m(1, k: 2).to_a
+p enum_for(:m, k: 3).to_a
+p to_enum(:m, 4).to_a
+p to_enum(:m, {x: 1}).to_a
+`, `[[[1], 2]]
+[[[], 3]]
+[[[4], 0]]
+[[[{x: 1}], 0]]
+`},
+	{"positional-hash-not-keywords", `
+def m(*a, **k) = [a, k]
+def o(a, b = 1, **k) = [a, b, k]
+def r(a, k: 0) = [a, k]
+h = {y: 2}
+p m({x: 1}), m(x: 1), m(h), m(**h), m(1, h), m(1, **h)
+p o({x: 1}), o(1, {x: 1}), o(1, x: 1), o(1, 2, **h)
+p r({x: 1}), r(1, k: 3)
+p((r(1, {k: 3}) rescue $!.class))
+def fw(*a, **k, &b) = m(*a, **k, &b)
+p fw({x: 1}), fw(x: 1), fw(1, h)
+`, `[[{x: 1}], {}]
+[[], {x: 1}]
+[[{y: 2}], {}]
+[[], {y: 2}]
+[[1, {y: 2}], {}]
+[[1], {y: 2}]
+[{x: 1}, 1, {}]
+[1, {x: 1}, {}]
+[1, 1, {x: 1}]
+[1, 2, {y: 2}]
+[{x: 1}, 0]
+[1, 3]
+ArgumentError
+[[{x: 1}], {}]
+[[], {x: 1}]
+[[1, {y: 2}], {}]
+`},
+	{"require-to-path", `
+o = Object.new
+def o.to_path = "zz_no_such_feature_x"
+def e; yield; rescue LoadError, TypeError => x; p [x.class, x.message]; end
+e { require o }
+e { load o }
+e { require 1 }
+`, `[LoadError, "cannot load such file -- zz_no_such_feature_x"]
+[LoadError, "cannot load such file -- zz_no_such_feature_x"]
+[TypeError, "no implicit conversion of Integer into String"]
+`},
+	{"positional-hash-through-new-send", `
+class Rep
+  def initialize(io = :out, options = {}) = (@a = [io, options])
+  attr_reader :a
+end
+class Sub < Rep; end
+class Sup < Rep
+  def initialize(io, options = {}, **kw) = (super(io, options); @k = kw)
+end
+o = {io: :x}
+p Rep.new(o[:io], o).a, Sub.new(nil, o).a, Rep.new(o).a, Sup.new(1, o).a
+p Rep.send(:new, 1, o).a, Rep.method(:new).call(1, o).a, Rep.public_send(:new, o).a
+def pi(options) = options
+p send(:pi, o), __send__("pi", o)
+`, `[:x, {io: :x}]
+[nil, {io: :x}]
+[{io: :x}, {}]
+[1, {io: :x}]
+[1, {io: :x}]
+[1, {io: :x}]
+[{io: :x}, {}]
+{io: :x}
+{io: :x}
+`},
+	{"thread-handle-interrupt", `
+def e; yield; rescue ArgumentError, TypeError => x; p [x.class, x.message]; end
+p Thread.handle_interrupt(Exception => :never) { 42 }
+p Thread.handle_interrupt(RuntimeError => :on_blocking, Exception => :immediate) { |*a| a }
+e { Thread.handle_interrupt(Exception => :never) }
+e { Thread.handle_interrupt(Exception => :sometimes) { 1 } }
+e { Thread.handle_interrupt(1) { 1 } }
+e { Thread.handle_interrupt(1 => :never) { 1 } }
+p Thread.pending_interrupt?, Thread.current.pending_interrupt?, Thread.pending_interrupt?(RuntimeError)
+`, `42
+[nil]
+[ArgumentError, "block is needed."]
+[ArgumentError, "unknown mask signature"]
+[TypeError, "no implicit conversion of Integer into Hash"]
+false
+false
+false
+`},
+	{"singleton-class-class-methods", `
+class Base
+  def self.hello(n) = "hello #{n} from #{self.inspect.start_with?('#<Class:#<') ? 'singleton' : name}"
+end
+Sub = Class.new(Base)
+o = Sub.new
+p o.singleton_class.hello(1)
+p o.singleton_class.superclass == Sub
+p o.singleton_class.respond_to?(:hello)
+b = Base.new
+p b.singleton_class.hello(2)
+p o.singleton_class.singleton_class.superclass == Sub.singleton_class
+module M; end
+class A; include M; end
+class B < A; end
+p A.singleton_class.superclass, B.singleton_class.superclass, B.superclass, B.new.singleton_class.superclass, BasicObject.singleton_class.superclass, BasicObject.superclass
+`, `"hello 1 from singleton"
+true
+true
+"hello 2 from singleton"
+true
+#<Class:Object>
+#<Class:A>
+A
+B
+Class
+nil
+`},
+	{"hash-key", `
+h = {a: 1, b: 2, c: 1, d: 1.0}
+p h.key(1), h.key(2), h.key(3), h.key(1.0), {x: nil}.key(nil), {}.key(1)
+class HH < Hash; end
+hh = HH.new; hh["s"] = :v
+p hh.key(:v)
+`, `:a
+:b
+nil
+:a
+:x
+nil
+"s"
+`},
+	{"redefined-nil-p-in-condition", `
+class Q
+  def initialize(v) = @v = v
+  def nil? = @v.nil?
+end
+def chk(r) = r.nil? ? "IS NULL" : "= x"
+p Q.new(nil).nil?, Q.new(1).nil?, chk(Q.new(nil)), chk(Q.new(2)), [Q.new(nil)].map(&:nil?), Q.new(nil).send(:nil?)
+p [Q.new(nil), nil, 1].count(&:nil?)
+def unl(r)
+  unless r.nil? then "set" else "unset" end
+end
+def bare_if(r)
+  x = 0
+  if r.nil?
+    x = 1
+  end
+  x
+end
+p unl(Q.new(nil)), unl(nil), bare_if(Q.new(nil)), bare_if(5), (Q.new(nil).nil? ? :y : :n), (nil.nil? ? :y : :n)
+`, `true
+false
+"IS NULL"
+"= x"
+[true]
+true
+2
+"unset"
+"unset"
+1
+0
+:y
+:y
+`},
+	{"enumerator-block-self", `
+class Foo
+  def go; Enumerator.new { |y| y << self.class; y.yield name }.to_a; end
+  def lz; Enumerator::Lazy.new([1, 2]) { |y, v| y << [v, self.class] }.to_a; end
+  def name; "foo"; end
+end
+p Foo.new.go, Foo.new.lz
+`, `[Foo, "foo"]
+[[1, Foo], [2, Foo]]
+`},
+	{"block-given-in-returned-lambda", `
+def wrap(&block)
+  -> r do
+    yield r if block_given?
+  end
+end
+def wrap2
+  proc { |r| yield r if block_given? }
+end
+def call_it(&b) = b.call(5)
+p call_it(&wrap { |x| x * 2 }), wrap.call(1), call_it(&wrap2 { |x| x + 1 })
+def run(&b) = [1, 2].map(&b)
+p run(&wrap { |x| -x })
+def deep(&block)
+  l = -> r { [1].each { yield r } ; block_given? }
+  l.call(3)
+end
+p deep { |v| p [:deep, v] }
+`, `10
+nil
+6
+[-1, -2]
+[:deep, 3]
+true
+`},
+	{"array-plus-to-ary", `
+class A; def to_ary = [9]; end
+class B
+  def respond_to_missing?(m, p = false) = m == :to_ary || super
+  def method_missing(m, *a) = m == :to_ary ? [8] : super
+end
+class C; def to_ary = 1; end
+p [1] + A.new, [1] + B.new
+p(([1] + Object.new rescue [$!.class, $!.message]), ([1] + C.new rescue [$!.class, $!.message]), ([1] + nil rescue [$!.class, $!.message]))
+`, `[1, 9]
+[1, 8]
+[TypeError, "no implicit conversion of Object into Array"]
+[TypeError, "can't convert C into Array (C#to_ary gives Integer)"]
+[TypeError, "no implicit conversion of nil into Array"]
+`},
+	{"enumerator-next-size", `
+e = [1, 2, 3].each
+out = [e.next, e.peek, e.next, e.next]
+out << (begin; e.next; rescue StopIteration => x; [x.class, x.message, x.result]; end)
+out << e.rewind.next
+g = Enumerator.new { |y| y << 1; y.yield 2, 3; :fin }
+out << [g.next, g.next, (begin; g.next; rescue StopIteration => x; x.result; end)]
+out << [[1, 2, 3].each.size, {a: 1}.each.size, (1..4).each.size, 5.times.size, [1, 2].map.size, [1, 2].each_with_index.size]
+out << [Enumerator.new(7) { }.size, Enumerator.new(-> { 9 }) { }.size, Enumerator.new { }.size, Object.new.to_enum(:foo).size]
+out << [1, 2].to_enum(:each) { 42 }.size
+out << [[1, 2].each.with_index.to_a, loop { break :out }]
+z = [4, 5].each
+out << loop { out << z.next }
+p out
+`, `[1, 2, 2, 3, [StopIteration, "iteration reached an end", [1, 2, 3]], 1, [1, [2, 3], :fin], [3, 1, 4, 5, 2, 2], [7, 9, nil, nil], 42, [[[1, 0], [2, 1]], :out], 4, 5, [4, 5]]
+`},
+	{"string-subclass-to-str", `
+class S < String
+  def gsub(*args, &block) = to_str.gsub(*args, &block)
+end
+s = S.new("a\nb")
+p [s.to_str.class, s.to_s.class, s.to_str.equal?(s), s.to_str == s, s.gsub("\n", "")]
+x = "plain"
+p [x.to_s.equal?(x), x.to_str.equal?(x)]
+y = "sing"
+def y.hi = 1
+p [y.to_s.equal?(y), S.new("é".b).to_s.encoding == Encoding::BINARY, String.new("é".b).encoding == Encoding::BINARY]
+`, `[String, String, false, true, "ab"]
+[true, true]
+[true, true, true]
+`},
+	{"string-bytesplice", `
+out = []
+s = +"hello world"; out << s.bytesplice(0, 5, "HEY").dup
+s = +"hello"; out << s.bytesplice(1..2, "XYZ").dup
+s = +"hello"; out << s.bytesplice(1, 2, "abcdef", 2, 3).dup
+s = +"hello"; out << s.bytesplice(1...3, "abcdef", 0..1).dup
+s = +"héllo"
+out << (begin; s.bytesplice(2, 1, "x"); rescue IndexError => e; e.message; end)
+out << s.bytesplice(1, 2, "e").dup
+out << (begin; (+"abc").bytesplice(5, 1, "x"); rescue IndexError => e; e.message; end)
+out << (begin; (+"abc").bytesplice(5..6, "x"); rescue RangeError => e; e.message; end)
+out << (begin; (+"abc").bytesplice(0, -1, "x"); rescue IndexError => e; e.message; end)
+out << (begin; (+"abc").bytesplice(0, 1, "x", 1); rescue ArgumentError => e; e.message; end)
+out << (begin; "abc".freeze.bytesplice(0, 1, "x"); rescue FrozenError => e; e.class; end)
+s = +"abc"; out << s.bytesplice(-1, 5, "Z").equal?(s) << s
+b = "\xff\xfe".b; b.bytesplice(1, 1, "\x80".b); out << [b.getbyte(0), b.getbyte(1), b.bytesize]
+p out
+`, `["HEY world", "hXYZlo", "hcdelo", "hablo", "offset 2 does not land on character boundary", "hello", "index 5 out of string", "5..6 out of range", "negative length -1", "wrong number of arguments (given 4, expected 2, 3, or 5)", FrozenError, true, "abZ", [255, 128, 2]]
+`},
+	{"format-named-references", `
+out = []
+out << ("Dry %{name} x" % { name: 1 })
+out << format("%<n>05d|%{name}|%<f>.2f|%%|%<s>-4s|", n: 3, name: "z", f: 1.5, s: "ab")
+out << format("[%5{x}][%-5{x}]", x: "ab")
+out << format("%{a}", Hash.new("dflt"))
+out << format("%{a}%{a}", a: "100%")
+out << (begin; format("%{nope}", a: 1); rescue KeyError => e; [e.class, e.message]; end)
+out << format("%<a>s and %<b>p", a: :sym, b: "q")
+out << ("plain %s" % "x")
+p out
+`, `["Dry 1 x", "00003|z|1.50|%|ab  |", "[   ab][ab   ]", "dflt", "100%100%", [KeyError, "key{nope} not found"], "sym and \"q\"", "plain x"]
+`},
+	// `private :m` of an inherited method stands for it (MRI's ZSUPER): the
+	// super in its aliased body starts after its owner (ActiveSupport's
+	// ERBUtil html_escape looped)
+	{"visibility-zsuper", `
+module Orig
+  def esc(s) = "orig(#{s})"
+  module_function :esc
+end
+module Ext
+  def esc(s) = s.end_with?("!") ? s : super(s)
+  alias unwrapped_esc esc
+  def esc(s) = unwrapped_esc(s) + "!"
+end
+module ExtPriv
+  include Ext
+  private :unwrapped_esc, :esc
+end
+Orig.prepend ExtPriv
+Orig.singleton_class.prepend Ext
+p Orig.esc("a")
+class C
+  include Orig
+  def t = esc("b")
+end
+p C.new.t
+p Orig.singleton_class.ancestors.first(3)
+p((C.new.esc("x") rescue $!.class))
+class P
+  private def sec = :s
+  def via = sec
+end
+class Q < P
+  public :sec
+end
+class R < P
+  def sec = [:r, super]
+end
+class S < R
+  public :sec
+end
+p Q.new.sec, (P.new.sec rescue $!.class), S.new.sec, (R.new.sec rescue $!.class), S.new.via
+p Q.public_method_defined?(:sec), P.private_method_defined?(:sec)
+`, `"orig(a)!"
+"orig(b)!"
+[Ext, #<Class:Orig>, Module]
+NoMethodError
+:s
+NoMethodError
+[:r, :s]
+[:r, :s]
+[:r, :s]
+true
+true
+`},
+	// a module included or prepended into a module reaches the classes that
+	// already include it (MRI 3, mruby fix_include_module): lexxy prepends to
+	// ActionText::TagHelper after the view classes include it
+	{"include-prepend-propagates", `
+module A
+  def a = :a
+end
+class V
+  include A
+end
+module P
+  def pp = :p
+  def a = [:p, super]
+end
+A.prepend(P)
+p V.new.pp, V.new.a, V.ancestors.take_while { |m| m != Object }
+module I
+  def ii = :i
+end
+A.include(I)
+p V.new.ii, V.ancestors.take_while { |m| m != Object }
+module K
+  include A
+end
+class W
+  include K
+end
+module J
+  def jj = :j
+end
+A.include(J)
+module Q
+  def a = [:q, super]
+end
+A.prepend(Q)
+p W.new.jj, W.new.a, V.new.a
+module A
+  def later = :later
+end
+module J
+  def later2 = :later2
+end
+p V.new.later, W.new.later2
+`, `:p
+[:p, :a]
+[V, P, A]
+:i
+[V, P, A, I]
+:j
+[:q, [:p, :a]]
+[:q, [:p, :a]]
+:later
+:later2
+`},
+	// pack/unpack M (quoted-printable), as the mail gem encodes headers
+	{"pack-quoted-printable", `
+p ["héllo = wörld\tx\n" * 3].pack("M"), ["a" * 80].pack("M"), ["x"].pack("M2"), ["abc"].pack("M0")
+p ["trail \nx"].pack("M"), [12].pack("M"), ["a" * 10].pack("M5")
+p "h=C3=A9llo=\n".unpack("M")[0].bytesize, "a=\r\nb=3".unpack("M"), "x=ZZy".unpack1("M"), "h=C3=A9".unpack1("M").encoding == Encoding::BINARY
+`, `"h=C3=A9llo =3D w=C3=B6rld\tx\nh=C3=A9llo =3D w=C3=B6rld\tx\nh=C3=A9llo =3D w=C3=B6rld\tx\n"
+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\naaaaaaa=\n"
+"x=\n"
+"abc=\n"
+"trail =\n\nx=\n"
+"12=\n"
+"aaaaaa=\naaaa=\n"
+6
+["ab=3"]
+"x=ZZy"
+true
+`},
+	// Rational#round/floor/ceil/truncate with digits and half: (ActiveSupport's
+	// TimeWithZone#to_datetime rounds a Rational)
+	{"rational-rounding", `
+r = Rational(7, 2)
+n = Rational(-7, 2)
+p [r.round, n.round, r.round(half: :even), Rational(5, 2).round(half: :even), r.round(half: :down), n.round(half: :down)]
+p [r.floor, n.floor, r.ceil, n.ceil, r.truncate, n.truncate]
+x = Rational(12345, 1000)
+p [x.round(2), x.floor(1), x.ceil(1), x.truncate(2), x.round(-1), Rational(155, 1).round(-1), x.round(0).class, x.round(1).class]
+p [Rational(1, 3).round(3), Rational(-25, 10).round, (Rational(1, 2).round(half: :bad) rescue $!.message)]
+p [Rational(5, 2).round(half: "even"), (Rational(1, 2).round(half: 3) rescue $!.message)]
+`, `[4, -4, 4, 2, 3, -3]
+[3, -4, 4, -3, 3, -3]
+[(247/20), (123/10), (62/5), (617/50), 10, 160, Integer, Rational]
+[(333/1000), -3, "invalid rounding mode: bad"]
+[2, "invalid rounding mode: 3"]
+`},
+	// Proc#parameters of lambdas and procs, compiled ones included (Dentaku
+	// counts a custom function's operands from them)
+	{"proc-parameters", `
+f = ->(value, decimals = 2) { value }
+p f.arity, f.parameters
+g = ->(a, *r, k:, o: 1, **kw, &b) { a }
+p g.arity, g.parameters
+h = proc { |x, y| x }
+p h.arity, h.parameters, proc { |*| }.parameters, lambda { }.parameters
+def m(&blk) = blk
+p m { |q, (r, s), t = 1| }.parameters
+`, `-2
+[[:req, :value], [:opt, :decimals]]
+-3
+[[:req, :a], [:rest, :r], [:keyreq, :k], [:key, :o], [:keyrest, :kw], [:block, :b]]
+2
+[[:opt, :x], [:opt, :y]]
+[[:rest, :*]]
+[]
+[[:opt, :q], [:opt], [:opt, :t]]
+`},
+	// Range#each over #succ values (simple_calendar's Date ranges)
+	{"range-each-succ", `
+class Day
+  include Comparable
+  attr_reader :n
+  def initialize(n) = @n = n
+  def succ = Day.new(n + 1)
+  def <=>(o) = n <=> o.n
+  def inspect = "D#{n}"
+end
+p (Day.new(1)..Day.new(3)).to_a, (Day.new(1)...Day.new(3)).map(&:n), (Day.new(3)..Day.new(1)).to_a
+p (Day.new(1)..Day.new(3)).each.first(2), (Day.new(1)..).first(3)
+p (1..3.5).to_a, (1...3.0).to_a
+out = []
+(Day.new(1)..Day.new(9)).each { |d| out << d.n; break if d.n == 2 }
+p out
+p (begin; (1.5..3).each { }; rescue TypeError => e; e.message; end)
+p (1..10).first(3), (1...3).first(5), (1..).first(2), (1..10).last(3), (1...10).last(2), ("a".."e").first(2), ("a".."e").last(2)
+p (Day.new(1)..Day.new(5)).last(2), (1..3).first(0), (begin; (1..3).first(-1); rescue ArgumentError => e; e.message; end)
+p (begin; (..3).first; rescue RangeError => e; e.message; end), (begin; (1..).last(2); rescue RangeError => e; e.message; end)
+`, `[D1, D2, D3]
+[1, 2]
+[]
+[D1, D2]
+[D1, D2, D3]
+[1, 2, 3]
+[1, 2]
+[1, 2]
+"can't iterate from Float"
+[1, 2, 3]
+[1, 2]
+[1, 2]
+[8, 9, 10]
+[8, 9]
+["a", "b"]
+["d", "e"]
+[D4, D5]
+[]
+"negative array size (or size too big)"
+"cannot get the first element of beginless range"
+"cannot get the last element of endless range"
+`},
+	// String.new: binary without a string, encoding: and capacity: (rack's
+	// multipart buffers)
+	{"string-new-encoding", `
+e = ->(s) { s.encoding.to_s }
+p e[String.new], e[String.new("x")], e[String.new(capacity: 10)], e[String.new("x", encoding: "BINARY")], e[String.new(encoding: "UTF-8")], e[Class.new(String).new]
+p String.new("abc", capacity: 100), (String.new(foo: 1) rescue $!.message), e["é".b.then { |b| String.new(b) }]
+`, `"ASCII-8BIT"
+"UTF-8"
+"ASCII-8BIT"
+"ASCII-8BIT"
+"UTF-8"
+"ASCII-8BIT"
+"abc"
+"unknown keyword: :foo"
+"ASCII-8BIT"
+`},
+	// Random is MRI's Mersenne Twister: seeds (a leading-zero guard word
+	// dropped), Integer/Float/Range/Bignum limits, inclusive Float ranges,
+	// Kernel#rand's conversions, and Array#shuffle/#sample's draws with
+	// random:, so a seeded sequence (Minitest's --seed test order) is MRI's
+	{"random-mt", `
+srand(1234); p [rand(100), rand, [1,2,3,4,5,6,7,8].shuffle, rand(2**70)]
+r = Random.new(1234); p [r.rand(100), r.rand, (1..8).to_a.shuffle(random: Random.new(1234)), [1,2,3,4,5].sample(random: Random.new(5))]
+p Random.new(1234).bytes(4).unpack1("H*"), Random.new(2**40+3).rand(1000)
+p [2**32+5, 2**32, 2**64+1, -7, 0, 2**127+9, -(2**40), 2**64-1].map { |s| Random.new(s).rand(1_000_000) }
+p Random.new(3).bytes(5).unpack1("H*"), Random.new(9).rand(2**70), Random.new(9).rand(1.5), Random.new(9).rand(2..9), Random.new(9).rand(1.0..2.0), Random.new(9).rand(1.0...2.0), Random.new(4).rand(2**64..2**65)
+srand(5); p [1,2,3,4,5,6].sample, [1,2,3,4,5,6].sample(2), [1,2,3,4,5,6].sample(3), (1..24).to_a.sample(5), (1..30).to_a.sample(20).first(3), (1..3000).to_a.sample(7), (1..3000).to_a.sample(11).first(3), [1,2].sample(random: Random.new(1))
+srand(7); p rand(1.5), rand(-5), rand(0), rand(3..3), rand(3...3), rand(2.5..3.5), Random.rand(10), Random.rand(1.5), Random.seed == srand(9), Random.seed
+p((Random.rand(0) rescue [$!.class, $!.message]), (Random.new.rand(-1) rescue $!.message), (Random.rand(1..0) rescue $!.message), (rand(1..) rescue $!.class), (Random.rand("x") rescue $!.class))
+r = Random.new(42); r.rand; d = r.dup; p d.rand == r.rand, Random.new(5) == Random.new(5), Random.new(5) == Random.new(6), Random.new(42).seed, Random.random_number(10).class, Random.new(1).random_number(0).class
+a = (1..10).to_a; srand(3); a.shuffle!; p a, a.shuffle(random: Object.new.tap { |o| def o.rand(n) = 0 })
+p Random.new_seed.class, Random.new_seed > 2**64, Random.urandom(3).bytesize, Random.bytes(2).encoding
+`, `[47, 0.49766366647264926, [8, 3, 4, 2, 1, 7, 5, 6], 761416372467482632222]
+[47, 0.49766366647264926, [3, 2, 7, 1, 5, 6, 4, 8], 4]
+"2f6b0731"
+974
+[425029, 788429, 373237, 585903, 985772, 713653, 531841, 417406]
+"6a17018d98"
+1150421251846460594814
+0.015561230828549932
+8
+1.0103741582400307
+1.0103741538856998
+35060277558149343671
+4
+[6, 1]
+[2, 1, 3]
+[8, 18, 19, 9, 15]
+[16, 19, 24]
+[975, 2055, 2819, 2002, 901, 2729, 1718]
+[2588, 2849, 773]
+2
+0
+4
+0.7799187922401146
+3
+nil
+2.938409225078817
+7
+0.6833773699923178
+true
+9
+[ArgumentError, "invalid argument - 0"]
+"invalid argument - -1"
+"invalid argument - 1..0"
+Errno::EDOM
+TypeError
+true
+true
+false
+42
+Integer
+Float
+[6, 5, 2, 3, 10, 7, 8, 1, 4, 9]
+[5, 2, 3, 10, 7, 8, 1, 4, 9, 6]
+Integer
+true
+3
+#<Encoding:BINARY (ASCII-8BIT)>
+`},
+	// Exception#backtrace_locations: the raised backtrace as Locations
+	// (Rails' error page and log read the application trace from it), nil
+	// for one not raised or raised with a given backtrace, kept by
+	// set_backtrace; ErrorHighlight.spot (Rails' Location#spot) answers nil
+	{"backtrace-locations", `
+def foo = raise("x")
+e = begin; foo; rescue => e; e; end
+l = e.backtrace_locations
+p l.class, l.size == e.backtrace.size, l.map(&:to_s) == e.backtrace, l[0].lineno, l[0].base_label, e.backtrace[0].start_with?(l[0].path + ":2:")
+p l.equal?(e.backtrace_locations), l[0].class
+p RuntimeError.new.backtrace_locations
+e2 = RuntimeError.new; e2.set_backtrace(["a:1"]); p e2.backtrace_locations
+e3 = begin; raise "y"; rescue => x; x.set_backtrace(["b:2"]); x; end
+p e3.backtrace_locations.map(&:lineno), e3.backtrace
+e4 = begin; raise RuntimeError, "z", ["c:3"]; rescue => x; x; end
+p e4.backtrace_locations, e4.backtrace
+p ErrorHighlight.spot(e3, backtrace_location: e.backtrace_locations[0]).class
+p((ErrorHighlight.spot(1) rescue $!.class))
+`, `Array
+true
+true
+2
+"foo"
+true
+true
+Thread::Backtrace::Location
+nil
+nil
+[9]
+["b:2"]
+nil
+["c:3"]
+NilClass
+TypeError
+`},
+	// Exception#cause: $! at raise, cause: (rack re-raises a form error with
+	// it), circular causes, and hidden from instance_variables
+	{"raise-cause", `
+x = begin; begin; raise "a"; rescue; raise "b"; end; rescue => e; e; end
+p x.instance_variables, x.cause&.message
+z = begin; raise x; rescue => e; e; end
+p z.cause.message
+w = begin; begin; raise "q"; rescue; raise x; end; rescue => e; e; end
+p w.cause.message
+v = begin; begin; raise "q"; rescue; raise "c", cause: nil; end; rescue => e; e; end
+p v.cause
+t = begin; raise TypeError, "m", cause: x; rescue => e; e; end
+p [t.class, t.message, t.cause.message]
+u = begin; raise ArgumentError.new("n"), cause: x; rescue => e; e; end
+p [u.message, u.cause.message]
+p((begin; raise(cause: x); rescue ArgumentError => e; e.message; end))
+a = RuntimeError.new("A"); b = RuntimeError.new("B")
+p((begin; begin; raise a, cause: b; rescue => e; raise b, cause: a; end; rescue => f; [f.class, f.message]; end))
+p((begin; raise "s"; rescue => e; e.cause; end))
+`, `[]
+"a"
+"a"
+"a"
+nil
+[TypeError, "m", "b"]
+["n", "b"]
+"only cause is given with no arguments"
+[ArgumentError, "circular causes"]
+nil
+`},
+	// Struct's methods live on Struct, so a superclass of the struct class
+	// overrides them (Faraday::Options#[] memoizes defaults); the rest of Struct
+	{"struct-methods", `
+class Opts < Struct
+  def [](key)
+    v = super
+    v.nil? ? (self[key] = "memo-#{key}") : v
+  end
+end
+O = Opts.new(:a, :b) do
+  def a = self[:a]
+end
+o = O.new
+p o.a, o[:b], o.b, o.to_a, O.instance_method(:[]).owner, Struct.instance_method(:[]).owner
+P = Struct.new(:x, :y)
+pt = P.new(1, [2, {k: 3}])
+p pt, pt.to_h, pt.to_h { |k, v| [k.to_s, v] }, pt.members, P.members, pt.size, pt.values, pt.values_at(1, 0)
+p pt == P.new(1, [2, {k: 3}]), pt.eql?(P.new(1, [2, {k: 3}])), pt.hash == P.new(1, [2, {k: 3}]).hash, pt.dig(:y, 1, :k)
+p pt[-1], pt["x"], (pt[:z] rescue [$!.class, $!.message]), (pt[5] rescue [$!.class, $!.message]), (begin; pt[:z] = 1; rescue NameError => e; e.class; end)
+r = []; pt.each_pair { |k, v| r << k }; p r, pt.each.to_a.size
+case pt
+in [a, b] then p [:arr, a]
+end
+p pt.deconstruct_keys([:x]), pt.deconstruct_keys(nil)
+K = Struct.new(:m, keyword_init: true); p K.new(m: 1), K.keyword_init?
+p Struct.new(:q).new(1).inspect
+`, `"memo-a"
+"memo-b"
+"memo-b"
+["memo-a", "memo-b"]
+Opts
+Struct
+#<struct P x=1, y=[2, {k: 3}]>
+{x: 1, y: [2, {k: 3}]}
+{"x" => 1, "y" => [2, {k: 3}]}
+[:x, :y]
+[:x, :y]
+2
+[1, [2, {k: 3}]]
+[[2, {k: 3}], 1]
+true
+true
+true
+3
+[2, {k: 3}]
+1
+[NameError, "no member 'z' in struct"]
+[IndexError, "offset 5 too large for struct(size:2)"]
+NameError
+[:x, :y]
+2
+[:arr, 1]
+{x: 1}
+{x: 1, y: [2, {k: 3}]}
+#<struct K m=1>
+true
+"#<struct q=1>"
+`},
+	// character indexing of a broken UTF-8 string (an invalid byte is one
+	// character, kept) and of a binary one (bytes): rubyzip finds the EOCD so
+	{"string-broken-utf8-index", `
+class String; def bytes = (0...bytesize).map { |i| getbyte(i) }; end unless "".respond_to?(:bytes)
+x = "PK\x05\x06\x00\x93\x00\x80\x00é!"
+p x.bytesize, x.size, x.slice(0..-1).bytesize, x[2..].bytesize, x[5, 3].bytes, x[-2..].bytes
+p x.index("\x00", 5), x.rindex("\x00"), x.index("é"), x.rindex("PK"), x.reverse.bytes
+b = x.b
+p b.rindex("\x00"), b.index("\xC3".b), b.reverse.bytesize, b[9, 2].bytes
+y = x.dup; y[5] = "Z"; p y.bytes
+y = x.dup; y[9..9] = "e"; p y.bytes
+z = b.dup; z[9] = "\x01"; p z.bytes, z.bytesize
+w = "héllo wörld"; w[1, 4] = "ELL"; p w, w.index("w"), w.rindex("l"), w[-3..], w.reverse
+`, `12
+11
+12
+10
+[147, 0, 128]
+[195, 169, 33]
+6
+8
+9
+0
+[33, 195, 169, 0, 128, 0, 147, 0, 6, 5, 75, 80]
+8
+9
+12
+[195, 169]
+[80, 75, 5, 6, 0, 90, 0, 128, 0, 195, 169, 33]
+[80, 75, 5, 6, 0, 147, 0, 128, 0, 101, 33]
+[80, 75, 5, 6, 0, 147, 0, 128, 0, 1, 169, 33]
+12
+"hELL wörld"
+5
+8
+"rld"
+"dlröw LLEh"
+`},
+	// Single-byte encodings (Windows-1250 bank exports): force_encoding, encode with invalid:/undef:/replace:/fallback:, result encodings of + * <<
+	{"string-single-byte", `
+s = "\x9A\xE8\x9E \x81x".b.force_encoding("Windows-1250")
+p [s.encoding.to_s, s.valid_encoding?, s.size, s[0].encoding.to_s]
+p s.encode("UTF-8", invalid: :replace, undef: :replace, replace: "")
+p s.encode("UTF-8", undef: :replace)
+p((s.encode("UTF-8") rescue [$!.class, $!.message]))
+p "šč ž€".encode("Windows-1250").bytes
+p(("aЖ".encode("Windows-1250") rescue [$!.class, $!.message]))
+p ["aЖ".encode("Windows-1250", undef: :replace).bytes, "aЖ".encode("Windows-1250", fallback: { "Ж" => "Z" })]
+p ["a\xFFb".encode("UTF-8", invalid: :replace, replace: "?"), "\x8A".b.encode("UTF-8", "Windows-1250"), "\xE9".b.encode("ISO-8859-2", "ISO-8859-1").bytes]
+p [Encoding::UTF_8.inspect, Encoding::BINARY.inspect, Encoding::Windows_1250.inspect, Encoding.find("cp1250").to_s, Encoding::CP1250 == Encoding::Windows_1250]
+p [("é".encode("Windows-1250") + "a").encoding.to_s, ("a".b + "b".b).encoding.to_s, ("x" + "\xff".b).encoding.to_s, ("abc" << "x".b).encoding.to_s, ("abc" << "\xff".b).encoding.to_s, ("é".b * 2).encoding.to_s]
+`, `["Windows-1250", true, 6, "Windows-1250"]
+"ščž x"
+"ščž �x"
+[Encoding::UndefinedConversionError, "\"\\x81\" from WINDOWS-1250 to UTF-8"]
+[154, 232, 32, 158, 128]
+[Encoding::UndefinedConversionError, "U+0416 from UTF-8 to WINDOWS-1250"]
+[[97, 63], "aZ"]
+["a?b", "Š", [233]]
+["#<Encoding:UTF-8>", "#<Encoding:BINARY (ASCII-8BIT)>", "#<Encoding:Windows-1250>", "Windows-1250", true]
+["Windows-1250", "ASCII-8BIT", "ASCII-8BIT", "UTF-8", "ASCII-8BIT", "ASCII-8BIT"]
+`},
+	// String methods the port lacked, and to_i with a base, prefixes and Bignums
+	{"string-extra-methods", `
+p ["aé".bytes, "aé".b.bytes, "aé".codepoints, "héllo".each_codepoint.to_a]
+x = []; r = "ab".bytes { |c| x << c }; p [x, r]
+s = "abc".dup; s.clear; p [s, s.size]
+s = "abcd".dup; s.insert(0, "X"); s.insert(-1, "Y"); s.insert(-3, "é"); s.insert(2, "_"); p s
+p(("ab".dup.insert(5, "x") rescue [$!.class, $!.message]))
+p ["éa".chr, "".chr, "777".oct, "0x1f".oct, "-0b101".oct, "0o17".oct, "0d19".oct, "12_3".oct, "89".oct, " -17".oct]
+s = "ab\r\n".dup; p [s.chop!, (+"é").chop!, "".dup.chop!]
+p ["héllo".dup.reverse!, "abc".sum, "abc".sum(4), "abc".dedup.frozen?]
+s = "ab".dup; s.append_as_bytes("é", 0x41, 256 + 66); p [s.bytes, s.encoding.to_s]
+p ["aaabbbccc".tr_s("ab", "xy"), "hello".tr_s("el", "*"), "hello".tr_s("^l", "*")]
+p "éx🇷🇸👨‍👩‍👧\r\nk".grapheme_clusters
+p ["é".unicode_normalize, "é".unicode_normalize(:nfd).codepoints, "ﬁ".unicode_normalize(:nfkc), "é".unicode_normalized?, "é".unicode_normalized?]
+p [("a".b.unicode_normalize rescue $!.message), ("a".unicode_normalize(:x) rescue $!.message)]
+p ["0x1A".to_i(0), "1A".to_i(16), "0b11".to_i(16), "z".to_i(36), "1__2".to_i, "_12".to_i, "99999999999999999999".to_i, "-0x10".to_i(16), "017".to_i(0), "0_8".to_i(0), "4611686018427387904".to_i, ("1".to_i(1) rescue $!.message)]
+`, `[[97, 195, 169], [97, 195, 169], [97, 233], [104, 233, 108, 108, 111]]
+[[97, 98], "ab"]
+["", 0]
+"Xa_bcédY"
+[IndexError, "index 5 out of string"]
+["é", "", 511, 31, -5, 15, 19, 83, 0, -15]
+["ab", "", nil]
+["olléh", 294, 6, true]
+[[97, 98, 195, 169, 65, 66], "UTF-8"]
+["xyccc", "h*o", "*ll*"]
+["é", "x", "🇷🇸", "👨‍👩‍👧", "\r\n", "k"]
+["é", [101, 769], "fi", true, false]
+["Unicode Normalization not appropriate for ASCII-8BIT", "Invalid normalization form x."]
+[26, 26, 2833, 35, 1, 0, 99999999999999999999, -16, 15, 0, 4611686018427387904, "invalid radix 1"]
+`},
+	// Enumerator::Lazy#compact (Ferrum's browser binary lookup) and #tap_each
+	{"lazy-compact-tap-each", `
+p [1, nil, 2].lazy.compact.to_a, [1, nil].lazy.compact.class
+x = []
+p [1, 2].lazy.tap_each { |v| x << v }.map { _1 * 2 }.to_a, x
+p [nil, 3, nil, 4].lazy.compact.first(1)
+`, `[1, 2]
+Enumerator::Lazy
+[2, 4]
+[1, 2]
+[3]
+`},
+	{"object-id-stable", `
+o = Object.new
+a = o.object_id
+100000.times { Object.new }
+GC.start
+p a == o.object_id
+`, `true
+`},
+	{"string-each-char-enum", `
+p "ab".each_char.class
+p "ab".each_char.inject(0) { |v, c| v + c.ord }
+`, `Enumerator
+195
+`},
+	{"enum-chain", `
+e = [1, 2].chain([3], 4..5)
+p e.class, e.to_a, e.size, e.inspect
+p e.map { |x| x * 2 }, e.chunk_while { |a, b| b == a + 1 }.to_a
+p ([1].each + [2]).to_a, ([1].each + [2]).class
+p [[1, 2]].chain([[3, 4]]).map { |a, b| b }
+p [1].chain.to_a, [].chain([]).size
+p [1].chain([2].each_slice(1)).to_a
+`, `Enumerator::Chain
+[1, 2, 3, 4, 5]
+5
+"#<Enumerator::Chain: [[1, 2], [3], 4..5]>"
+[2, 4, 6, 8, 10]
+[[1, 2, 3, 4, 5]]
+[1, 2]
+Enumerator::Chain
+[2, 4]
+[1]
+0
+[1, [2]]
+`},
+	{"enum-chunk", `
+a = [1, 2, 4, 9, 10, 11, 12, 15, 16, 19, 20, 21]
+p a.chunk_while { |i, j| i + 1 == j }.to_a
+p a.slice_when { |i, j| i + 1 != j }.to_a
+p [3, 1, 4, 1, 5, 9, 2, 6].chunk(&:odd?).to_a
+p [1, 2, nil, 3, :x].chunk { |x| x.nil? ? nil : (x == :x ? :_alone : true) }.to_a
+p %w[a b # c d # e].slice_before("#").to_a, %w[a b # c].slice_after("#").to_a
+p [1, 6, 2, 8].slice_before(&:even?).to_a, [1, 6, 2, 8].slice_after(&:even?).to_a
+p (1..10).chunk_while { |a, b| b == a + 1 }.first(1), [].chunk_while { true }.to_a
+p [1, 2].each_slice(1).chunk_while { |a, b| a == b }.map { |x| x }
+p((([1].chunk { :_x }.to_a) rescue [$!.class, $!.message]))
+p(([1].chunk_while rescue [$!.class, $!.message]))
+p [1].chunk.class
+`, `[[1, 2], [4], [9, 10, 11, 12], [15, 16], [19, 20, 21]]
+[[1, 2], [4], [9, 10, 11, 12], [15, 16], [19, 20, 21]]
+[[true, [3, 1]], [false, [4]], [true, [1, 5, 9]], [false, [2, 6]]]
+[[true, [1, 2]], [true, [3]], [:_alone, [:x]]]
+[["a", "b"], ["#", "c", "d"], ["#", "e"]]
+[["a", "b", "#"], ["c"]]
+[[1], [6], [2], [8]]
+[[1, 6], [2], [8]]
+[[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]
+[]
+[[[1]], [[2]]]
+[RuntimeError, "symbols beginning with an underscore are reserved"]
+[ArgumentError, "tried to create Proc object without a block"]
+Enumerator
+`},
+	{"range-size", `
+p((1..4).size, (1...4).size, (1..).size, (3..1).size, (1..3.5).size, (1...3.0).size, (1...3.5).size, (1..Float::INFINITY).size)
+p((0..2**70).size, (1..3r).size, (1...0.5).size, (-2**70..3).size, (1..0.99999999999999999).size)
+[("a".."c"), (1.5..3), (nil..3), (o = Object.new; o..o)].each { |r| begin; p r.size; rescue => e; p [e.class, e.message]; end }
+`, `4
+3
+Infinity
+0
+3
+2
+3
+Infinity
+1180591620717411303425
+3
+0
+1180591620717411303428
+1
+nil
+[TypeError, "can't iterate from Float"]
+[TypeError, "can't iterate from NilClass"]
+[TypeError, "can't iterate from Object"]
+`},
+	{"struct-keyword-init", `
+E = Struct.new(:id, :name, :rules, keyword_init: true)
+e = E.new(id: "rs", name: "N", rules: [{ code: "P", rate: 1.0 }])
+p e.id, e.name, e.rules.size, e.to_a.size, E.members, E.keyword_init?
+p E.new(id: 1).to_a
+p((E.new(1) rescue [$!.class, $!.message]))
+p((E.new(id: 1, zz: 2, yy: 3) rescue [$!.class, $!.message]))
+F = Struct.new(:a, :b)
+p F.keyword_init?, F.new(a: 1, b: 2).to_a, F.new(1, 2).to_a, F.new({ a: 1 }).to_a
+p((F.new(a: 1, c: 2) rescue [$!.class, $!.message]))
+G = Struct.new(:a, :b, keyword_init: false)
+p G.keyword_init?, G.new(a: 1, b: 2).to_a
+H = Struct.new(:x) do
+  def double = x * 2
+end
+p H.new(4).double
+p((Struct.new(:a, zz: 1) rescue [$!.class, $!.message]))
+p e.inspect.start_with?('#<struct E id="rs", name="N", rules=['), F.new(1, "x").to_s, Struct.new(:q).new(2).inspect
+`, `"rs"
+"N"
+1
+3
+[:id, :name, :rules]
+true
+[1, nil, nil]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "unknown keywords: zz, yy"]
+nil
+[1, 2]
+[1, 2]
+[{a: 1}, nil]
+[ArgumentError, "unknown keywords: c"]
+false
+[{a: 1, b: 2}, nil]
+8
+[ArgumentError, "unknown keyword: :zz"]
+true
+"#<struct F a=1, b=\"x\">"
+"#<struct q=2>"
+`},
+	{"system-call-error", `
+p Errno::ENOENT::Errno, Errno::ENOENT.new.message, Errno::ENOENT.new("x").errno
+p Errno::ENOENT.new("x", "y").message, Errno::EACCES.new("f").message
+e = SystemCallError.new("zz", 2)
+p e.class, e.message, e.errno
+p SystemCallError.new("zz").message, SystemCallError.new("zz").errno
+p SystemCallError.new(nil, 2).message, SystemCallError.new(2).class
+p SystemCallError.new("m", 2, "open").message
+p Errno::EWOULDBLOCK.equal?(Errno::EAGAIN)
+p SystemCallError === Errno::ENOENT.new, Errno::ENOENT === SystemCallError.new("q", 2), Errno::EACCES === Errno::ENOENT.new
+p((SystemCallError.new rescue $!.message))
+p((Errno::ENOENT.new(1, 2, 3) rescue $!.message))
+begin
+  raise Errno::ENOENT, "path"
+rescue SystemCallError => ex
+  p [ex.class, ex.message, ex.errno]
+end
+`, `2
+"No such file or directory"
+2
+"No such file or directory @ y - x"
+"Permission denied - f"
+Errno::ENOENT
+"No such file or directory - zz"
+2
+"unknown error - zz"
+nil
+"No such file or directory"
+Errno::ENOENT
+"No such file or directory @ open - m"
+true
+true
+true
+false
+"wrong number of arguments (given 0, expected 1..3)"
+"wrong number of arguments (given 3, expected 0..2)"
+[Errno::ENOENT, "No such file or directory - path", 2]
+`},
+	{"numeric-eq-coerce", `
+class Num
+  attr_reader :v
+  def initialize(v) = @v = v
+  def ==(o) = o.is_a?(Num) ? v == o.v : v == o
+  def coerce(o) = [Num.new(o), self]
+  def <=>(o) = v <=> (o.is_a?(Num) ? o.v : o)
+  include Comparable
+end
+n = Num.new(10)
+p 10 == n, 10.0 == n, 11 == n, (2**70) == Num.new(2**70)
+p 5 < n, 5.0 < n, 20 > n, 10 <= n, 10.0 >= n, 5 <=> n, 5.0 <=> n
+p((5 < Object.new rescue [$!.class, $!.message]))
+p((5.0 < Object.new rescue [$!.class, $!.message]))
+p 10.eql?(n), 10.equal?(n)
+class Bad; def coerce(o) = raise(TypeError, "nope"); end
+class Nilc; def coerce(o) = nil; end
+class Odd; def coerce(o) = [Odd.new, self]; def <(o) = nil; def <=>(o) = nil; end
+[Bad.new, Nilc.new, Odd.new, 1r, true, nil, :s].each do |y|
+  r = [5, 5.0].map { |x| begin; (x < y).inspect; rescue => e; "#{e.class}: #{e.message}"; end }
+  c = [5, 5.0].map { |x| begin; (x <=> y).inspect; rescue => e; "#{e.class}: #{e.message}"; end }
+  p [y.class, r, c]
+end
+`, `true
+true
+false
+true
+true
+true
+true
+true
+true
+-1
+-1
+[ArgumentError, "comparison of Integer with Object failed: coercion was not possible"]
+[ArgumentError, "comparison of Float with Object failed: coercion was not possible"]
+false
+false
+[Bad, ["TypeError: nope", "TypeError: nope"], ["TypeError: nope", "TypeError: nope"]]
+[Nilc, ["ArgumentError: comparison of Integer with Nilc failed: coercion was not possible", "ArgumentError: comparison of Float with Nilc failed: coercion was not possible"], ["nil", "nil"]]
+[Odd, ["ArgumentError: comparison of Integer with Odd failed: comparator returned nil", "ArgumentError: comparison of Float with Odd failed: comparator returned nil"], ["nil", "nil"]]
+[Rational, ["false", "false"], ["1", "1"]]
+[TrueClass, ["ArgumentError: comparison of Integer with true failed: coercion was not possible", "ArgumentError: comparison of Float with true failed: coercion was not possible"], ["nil", "nil"]]
+[NilClass, ["ArgumentError: comparison of Integer with nil failed: coercion was not possible", "ArgumentError: comparison of Float with nil failed: coercion was not possible"], ["nil", "nil"]]
+[Symbol, ["ArgumentError: comparison of Integer with :s failed: coercion was not possible", "ArgumentError: comparison of Float with :s failed: coercion was not possible"], ["nil", "nil"]]
+`},
+	{"kernel-lambda-return", `
+module LC
+  L = lambda do |a, b, c|
+    return if a == 1
+    "x#{a}"
+  end
+  D = [L, L].freeze
+end
+def m; l = lambda { return 1 }; l.call; 2; end
+def each_ret; [1, 2].each { |x| l = lambda { |y| return y * 10 }; return l.call(x) }; end
+pr = proc { |a, b| [a, b] }
+l = lambda { |a, b| [a, b] }
+p LC::L.call(1, 2, 3), LC::L.call(2, 2, 3)
+p Array[*LC::D].flat_map { |f| f.call(1, 2, 3) }.compact
+p m, each_ret
+p [pr.lambda?, l.lambda?, lambda(&l).equal?(l), ->{}.lambda?, proc {}.lambda?]
+p pr.call(1), pr.call([3, 4])
+begin; l.call(1); rescue ArgumentError => e; p e.message; end
+x = 0; inc = lambda { x += 1 }; inc.call; inc.(); p x
+`, `nil
+"x2"
+[]
+2
+10
+[false, true, true, true, false]
+[1, nil]
+[3, 4]
+"wrong number of arguments (given 1, expected 2)"
+2
+`},
+	{"proc-arity-around-callback", `
+def with_renderer(renderer)
+  [renderer, yield]
+end
+
+callback = proc { |controller, action| with_renderer(controller, &action) }
+if callback.arity == 2
+  p callback.call(:controller, -> { :action })
+else
+  p callback.arity
+end
+p [proc {}.arity, proc { |a, b = 1| }.arity, proc { |a, *b, c| }.arity, ->(a, b = 1) {}.arity]
+`, "[:controller, :action]\n[0, 1, -3, -2]\n"},
+	{"hash-each-pair-arguments", `
+h = {[:array_key] => {nested: true}, :second => 2}
+separate = []
+h.each_pair do |key, value|
+  next if key == :second
+  separate << [key, value]
+end
+p separate
+
+p h.each { |key, value| break [key, value] }
+p h.each { |pair| break pair }
+p h.each { |*args| break args }
+p h.each { |(key, value)| break [key, value] }
+
+one = []
+h.each(&->(pair) { one << pair })
+p one
+begin
+  h.each(&->(key, value) {})
+rescue ArgumentError => e
+  p e.message
+end
+`, "[[[:array_key], {nested: true}]]\n[[:array_key], {nested: true}]\n[[:array_key], {nested: true}]\n[[[:array_key], {nested: true}]]\n[[:array_key], {nested: true}]\n[[[:array_key], {nested: true}], [:second, 2]]\n\"wrong number of arguments (given 1, expected 2)\"\n"},
+	{"structural-hash-keys", `
+a = {name: "book", count: 1}
+b = {count: 1, name: "book"}
+c = {name: "book", count: 1.0}
+p [a.eql?(b), a.hash == b.hash, a.eql?(c), a.eql?([])]
+h = {a => :first}
+p [h[b], h[c]]
+h[b] = :updated
+p [h.size, h[a]]
+
+x, y = {}, {}
+x[:self], y[:self] = x, y
+p [x.eql?(y), x.hash == y.hash, {x => :cycle}[y]]
+y[:extra] = true
+p x.eql?(y)
+
+class CustomEqualityHash < Hash; end
+a = CustomEqualityHash.new
+b = CustomEqualityHash.new
+a[:a] = b[:a] = 1
+h = {a => :first}
+p h[b]
+class CustomEqualityHash
+  def eql?(other) = false
+end
+p [h[a], h[b]]
+
+class CollidingHash < Hash
+  def hash = 7
+end
+a, b, c = CollidingHash.new, CollidingHash.new, CollidingHash.new
+a[:n], b[:n], c[:n] = 1, 2, 1
+h = {a => :first, b => :second}
+p [h.size, h[c], h[b]]
+
+class NestedEquality
+  def eql?(other) = raise("custom equality")
+end
+begin
+  {a: NestedEquality.new}.eql?({a: NestedEquality.new})
+rescue RuntimeError => e
+  p e.message
+end
+`, "[true, true, false, false]\n[:first, nil]\n[1, :updated]\n[true, true, :cycle]\nfalse\n:first\n[:first, nil]\n[2, :first, :second]\n\"custom equality\"\n"},
 	// fused local arithmetic (code.go): MOVE+ADDI/SUBI, MOVE+ADD/SUB,
 	// MOVE+MOVE+compare+jump, ADDILV/SUBILV+JMP, each on Integers, at the
 	// overflow boundary, and with Float/String/Array operands (fallbacks)
@@ -329,8 +1646,1014 @@ s = "lit".freeze
 r << (+s).frozen? << (+s).equal?(s) << (-s).equal?(s)
 u = +"x"
 r << (+u).equal?(u) << (-u).frozen? << (-u).equal?(u)
+d1, d2 = +"dyn", +"dyn"
+class SubS < String; end
+r << (-d1).equal?(-d2) << (-d1).equal?(-"dyn") << (-SubS.new("q")).frozen? << (-SubS.new("q")).class
+class SubA < Array; end
+iv = SubS.new("w")
+iv.instance_variable_set(:@t, 7)
+r << iv.dup.class << iv.dup.instance_variable_get(:@t) << SubA.new([1]).dup.class << ("\xff".b.dup.encoding == "\xff".b.encoding)
+class SB < String; def initialize_copy(o) = (super; @x = 1; self); end
+class AB < Array; def initialize_copy(o) = (super; @y = 2); end
+sb = SB.new("ab").dup
+r << sb << sb.instance_variable_get(:@x) << AB.new([1]).dup << AB.new([1]).dup.instance_variable_get(:@y)
+r << String.private_instance_methods(false).include?(:initialize_copy) << Object.private_instance_methods.include?(:initialize_copy)
+bstr = -"bin_test".b
+r << bstr.frozen? << bstr.encoding.name << (-"bin_test").encoding.name << :"bin_é".name.encoding.name
 p r
-`, "[true, Float, Integer, true, \"ab   \", \"xyxab\", \"ab\", \"..\u00e9\", \"ab1231\", \"zero width padding\", false, false, true, true, true, false]\n"},
+`, "[true, Float, Integer, true, \"ab   \", \"xyxab\", \"ab\", \"..\u00e9\", \"ab1231\", \"zero width padding\", false, false, true, true, true, false, true, true, true, SubS, SubS, 7, SubA, true, \"ab\", 1, [1], 2, true, true, true, \"ASCII-8BIT\", \"UTF-8\", \"UTF-8\"]\n"},
+	// argument layout without a copy of the arguments (vm_enter.go): rest
+	// and post parameters overlapping the registers they come from, empty
+	// and long rests, optionals before posts, packed (n=15) calls,
+	// keywords and auto-splatted block arguments
+	{"enter-args-in-place", `
+def rp(a, *r, b) = [a, r, b]
+def rp2(a, *r, b, c) = [a, r, b, c]
+def orp(a, o = :o, *r, b) = [a, o, r, b]
+def op(a, o = :o, p = :p, b) = [a, o, p, b]
+def rk(a, *r, b, k: 1) = [a, r, b, k]
+r = []
+r << rp(1, 2) << rp(1, 2, 3) << rp(1, 2, 3, 4, 5)
+r << rp2(1, 2, 3) << rp2(1, 2, 3, 4) << rp2(1, 2, 3, 4, 5, 6)
+r << orp(1, 2) << orp(1, 2, 3) << orp(1, 2, 3, 4) << orp(1, 2, 3, 4, 5)
+r << op(1, 2) << op(1, 2, 3) << op(1, 2, 3, 4)
+r << rk(1, 2) << rk(1, 2, 3, k: 9) << rk(1, 2, 3, 4)
+args = (1..16).to_a
+r << rp(*args) << orp(*args)
+r << [[1, 2, 3, 4]].map { |a, *m, z| [a, m, z] }
+r << [[1, 2]].map { |a, o = :o, *m, z| [a, o, m, z] }
+p r
+`, "[[1, [], 2], [1, [2], 3], [1, [2, 3, 4], 5], [1, [], 2, 3], [1, [2], 3, 4], [1, [2, 3, 4], 5, 6], [1, :o, [], 2], [1, 2, [], 3], [1, 2, [3], 4], [1, 2, [3, 4], 5], [1, :o, :p, 2], [1, 2, :p, 3], [1, 2, 3, 4], [1, [], 2, 1], [1, [2], 3, 9], [1, [2, 3], 4, 1], [1, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 16], [1, 2, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 16], [[1, [2, 3], 4]], [[1, :o, [], 2]]]\n"},
+	// Symbol#to_s/#name/#id2name and Module#name: the same frozen String
+	// each time (string.go fstring), as MRI 4.1's
+	{"name-fstrings", `
+module NmM; end
+p :abc.name.equal?(:abc.name), :abc.name.frozen?, :abc.name
+p String.name.frozen?, String.name.equal?(String.name), NmM.name, Class.new.name
+p :abc.to_s.frozen?, :abc.to_s.equal?(:abc.to_s), :abc.id2name.equal?(:abc.name)
+p((begin; :abc.to_s << "x"; rescue FrozenError => e; e.class; end))
+`, "true\ntrue\n\"abc\"\ntrue\ntrue\n\"NmM\"\nnil\ntrue\ntrue\ntrue\nFrozenError\n"},
+	// zsuper (OP_ARGARY, vm_enter.go vmArgary): the method's current
+	// arguments, required/optional/rest/post, keywords and block, also from
+	// a block inside the method (read through its env)
+	{"zsuper-argary", `
+class ZP
+  def m(a, b = 2, *r, z) = [a, b, r, z, block_given? ? yield : nil]
+  def k(a, *r, x: 1) = [a, r, x]
+  def n(a, b) = [a, b]
+  def count(*args) = args.size
+end
+class ZC < ZP
+  def m(a, b = 2, *r, z) = super
+  def k(a, *r, x: 1)
+    a = a * 10
+    super
+  end
+  def n(a, b) = [1].map { super }.first
+  def count(*args) = super
+end
+c = ZC.new
+p c.m(1, 9), c.m(1, 3, 9), c.m(1, 3, 4, 5, 9), c.m(1, 3, 4, 9) { :blk }
+p c.k(1), c.k(1, 2, 3, x: 4), c.n(5, 6)
+p c.count(*(1..20).to_a)
+class ZP
+  def m(a, b, *r, z) = [:redefined, a, b, r, z, yield]
+end
+p c.m(2, 3, 4, 8) { :new_block }
+`, "[1, 2, [], 9, nil]\n[1, 3, [], 9, nil]\n[1, 3, [4, 5], 9, nil]\n[1, 3, [4], 9, :blk]\n[10, [], 1]\n[10, [2, 3], 4]\n[5, 6]\n20\n[:redefined, 2, 3, [4], 8, :new_block]\n"},
+	// Array#initialize forms (rb_ary_initialize; compiled code calls it
+	// directly, so Array.new(ary) of a subclass copied nothing), and dup
+	// running a subclass's initialize_copy that calls super
+	{"array-new-and-subclass-dup", `
+class AB < Array; def initialize_copy(o) = (super; @y = 2); end
+a = AB.new([1])
+d = a.dup
+class AD < Array; def initialize_copy(o); p [:o, o]; super; end; end
+r = [a, d, d.class, d.instance_variable_get(:@y), AD.new([4]).dup]
+r << Array.new([5, 6]) << Array.new(2, :x) << Array.new(3) { |i| i * i } << Array.new
+r << (Array.new(-1) rescue $!.message) << (Array.new("x") rescue $!.class) << Array.new(2.0)
+r << Array.new(Struct.new(:to_ary).new([7]))
+x = [1, 2]; x.send(:initialize); r << x
+p r
+`, "[:o, [4]]\n[[1], [1], AB, 2, [4], [5, 6], [:x, :x], [0, 1, 4], [], \"negative array size\", TypeError, [nil, nil], [7], []]\n"},
+	// Module#const_added after a constant is defined (assignment, class
+	// before inherited and its body, module, const_set, autoload; not a
+	// reopened class): Zeitwerk defines a namespace's autoloads from it
+	{"const-added", `
+$log = []
+class Base
+  def self.inherited(k) = ($log << [:inherited, k.name])
+end
+module M
+  def self.const_added(n) = ($log << [:added, n, const_defined?(n, false)])
+  X = 1
+  class C < Base; $log << :body; end
+  module D; end
+  const_set(:E, 2)
+  autoload :F, "nope"
+  class C; end
+  X2 = X
+end
+p $log
+p Module.private_instance_methods(false).include?(:const_added)
+autoload :Lz, "nope"
+module Mx; Y = 1; end
+class Kx; include Mx; end
+p [Object.const_defined?(:Lz), Kx.const_defined?(:Y), Kx.const_defined?(:Y, false), Kx.const_defined?(:String), Kx.const_defined?(:String, false), Mx.const_defined?(:String), Object.const_defined?("Mx::Y"), Object.const_defined?(:Nope)]
+`, "[[:added, :X, true], [:added, :C, true], [:inherited, \"M::C\"], :body, [:added, :D, true], [:added, :E, true], [:added, :F, true], [:added, :X2, true]]\ntrue\n[true, true, false, true, false, true, true, false]\n"},
+	// exit, abort and SystemExit as MRI's (exit.go)
+	{"exit-and-abort", `
+r = []
+begin; exit; rescue SystemExit => e; r << [e.status, e.success?, e.message]; end
+begin; exit(false); rescue SystemExit => e; r << [e.status, e.success?]; end
+begin; exit(3); rescue SystemExit => e; r << e.status; end
+begin; abort; rescue SystemExit => e; r << [e.status, e.message]; end
+r << (exit("x") rescue $!.class)
+r << [SystemExit.new.status, SystemExit.new(false).success?, SystemExit.new(2, "m").message, SystemExit.new("only msg").message, SystemExit.new("only msg").status]
+p r
+`, "[[0, true, \"exit\"], [1, false], 3, [1, \"exit\"], TypeError, [0, false, \"m\", \"only msg\", 0]]\n"},
+	// an autoload stays registered after its file fails to load: the next
+	// lookup tries again, lexically or by path, and autoload? still names it
+	{"autoload-retry", `
+module SC; end
+SC.autoload(:Configuration, "nope_sc_cfg")
+$r = []
+module SC
+  $r << (begin; Configuration; rescue LoadError, NameError => e; e.class; end)
+end
+$r << (begin; SC::Configuration; rescue LoadError, NameError => e; e.class; end)
+$r << SC.autoload?(:Configuration)
+p $r
+`, "[LoadError, LoadError, \"nope_sc_cfg\"]\n"},
+	// Integer#size (concurrent-ruby reads it at load time)
+	{"integer-size", `
+p [1.size, (-1).size, (2**62).size, (2**63).size, (2**64).size, (2**128).size, (-(2**100)).size, (2**63 - 1).size]
+`, "[8, 8, 8, 8, 9, 17, 13, 8]\n"},
+	// methods from mruby's extension gems' Ruby (mrbgems.mrb, loaded after
+	// pure's Go methods, adding only missing ones)
+	{"ext-gem-methods", `
+a = [3, 1, 4, 1, 5, 9, 2, 6]
+r = []
+r << a.each_slice(3).to_a << a.each_cons(7).to_a.size << a.tally << a.sum << a.min_by { -_1 } << a.max_by { -_1 }
+r << a.minmax_by { _1 % 5 } << a.zip(a.reverse).first(2) << a.uniq << a.take_while { _1 < 4 } << a.drop(5)
+r << a.none? { _1 > 9 } << a.grep_v(1..3) << a.filter(&:even?) << a.find_index(5) << a.drop_while { _1 < 4 }
+r << (1..6).each_slice(2).map(&:sum) << {a: 1, b: nil}.filter { |k, v| v } << {a: {b: 2}}.dig(:a, :b)
+r << "hello".chars.tally.max_by(&:last) << [[1, 2], [3, 4]].sum([]) << (1..4).sum { _1 * 2 }
+p r
+`, "[[[3, 1, 4], [1, 5, 9], [2, 6]], 2, {3 => 1, 1 => 2, 4 => 1, 5 => 1, 9 => 1, 2 => 1, 6 => 1}, 31, 9, 1, [5, 4], [[3, 6], [1, 2]], [3, 1, 4, 5, 9, 2, 6], [3, 1], [9, 2, 6], true, [4, 5, 9, 6], [4, 2, 6], 4, [4, 1, 5, 9, 2, 6], [3, 7, 11], {a: 1}, 2, [\"l\", 2], [1, 2, 3, 4], 20]\n"},
+	// Array methods mruby keeps in C (array_ext.go)
+	{"array-ext", `
+a = [1, 2, 3, 4, 5]
+r = []
+r << a.at(1) << a.at(-1) << a.at(9) << a.slice(1, 2) << a.slice(1..) << a.to_ary.equal?(a)
+r << a.values_at(0, 2, 9, -1) << a.values_at(1..2, 4..6) << a.fetch(1) << a.fetch(9, :d) << a.fetch(9) { |i| i * 2 }
+r << (a.fetch(9) rescue [$!.class, $!.message]) << a.fetch_values(0, 2) << (a.fetch_values(9) rescue $!.class)
+b = [1, 2, 3]; r << b.insert(1, :x, :y) << [1, 2].insert(-1, 9) << [1, 2].insert(-2, 9) << [1].insert(3, 7) << (b.insert(-9, 0) rescue [$!.class, $!.message])
+h = [[:a, 1], [:b, 2], :c]; r << h.assoc(:b) << h.rassoc(1) << h.assoc(:z)
+r << a.rotate << a.rotate(2) << a.rotate(-1) << [].rotate << (c = [1, 2, 3]; c.rotate!(1); c)
+r << [1, 2, 3].fill(0) << [1, 2, 3, 4].fill(0, 2) << [1, 2, 3, 4].fill(0, 1, 2) << [1, 2, 3].fill { |i| i * i } << [1, 2, 3, 4].fill(9, 1..2)
+r << [1, 2].union([2, 3], [4]) << [1, 2, 3, 2].difference([2], [3]) << [1, 2, 3, 2].intersection([2, 3], [3, 2])
+d = [1, 2, 3, 4, 5]; r << d.slice!(1) << d << d.slice!(1, 2) << d << d.slice!(9) << [1, 2, 3].slice!(1..)
+r << a.sample.class << a.sample(3).size << a.sample(9).sort << [].sample << a.shuffle.sort << (e = [3, 1, 2]; e.shuffle!; e.sort)
+p r
+`, "[2, 5, nil, [2, 3], [2, 3, 4, 5], true, [1, 3, nil, 5], [2, 3, 5, nil, nil], 2, :d, 18, [IndexError, \"index 9 outside of array bounds: -5...5\"], [1, 3], IndexError, [1, :x, :y, 2, 3], [1, 2, 9], [1, 9, 2], [1, nil, nil, 7], [IndexError, \"index -9 too small for array; minimum: -6\"], [:b, 2], [:a, 1], nil, [2, 3, 4, 5, 1], [3, 4, 5, 1, 2], [5, 1, 2, 3, 4], [], [2, 3, 1], [0, 0, 0], [1, 2, 0, 0], [1, 0, 0, 4], [0, 1, 4], [1, 9, 9, 4], [1, 2, 3, 4], [1], [2, 3], 2, [1, 5], [3, 4], [1, 5], nil, [2, 3], Integer, 3, [1, 2, 3, 4, 5], nil, [1, 2, 3, 4, 5], [1, 2, 3]]\n"},
+	// defined?(A::B::C): a pending autoload counts for the last name,
+	// a missing or non-module segment answers nil (kernelDefinedConstPath)
+	{"defined-const-path", `
+module R; autoload :T, "nope_t"; X = 1; module In; end; end
+p [defined?(R::T), defined?(R::X), defined?(R::Z), defined?(R::In::Nope), defined?(::R::X), defined?(R::X::Y), defined?(Nope::X), defined?(R::In)]
+`, "[\"constant\", \"constant\", nil, nil, \"constant\", nil, nil, \"constant\"]\n"},
+	// Integer methods pure had not ported (integer_ext.go); the extension
+	// gems' Array#bsearch_index uses truncate
+	{"integer-ext", `
+p [7.truncate, 1234.truncate(-2), -1234.truncate(-2), 5.truncate(2), -7.magnitude, 65.ord, ~5, 5[0], 5[1], 6.bit_length, (-1).bit_length, 12.gcd(18), 4.lcm(6), 12.gcdlcm(18), 3.pow(4), 3.pow(4, 5), 7.remainder(3), -7.remainder(3), 7.fdiv(2), 1.coerce(2.5), 3.numerator, 3.denominator, 0b1010.allbits?(0b10), 0b1010.anybits?(0b101), 0b1010.nobits?(0b101), 10.ceildiv(3)]
+p [[1, 3, 5, 7].bsearch_index { _1 >= 4 }, [1, 3, 5, 7].bsearch { _1 >= 4 }, (-6)[1], (2**70)[70], (2**70).bit_length]
+`, "[7, 1200, -1200, 5, 7, 65, -6, 1, 0, 3, 0, 6, 12, [6, 36], 81, 1, 1, -1, 3.5, [2.5, 1.0], 3, 1, true, false, true, 4]\n[2, 5, 1, 1, 71]\n"},
+	// Struct.new on a Struct subclass makes a subclass of it (Faraday::Options)
+	{"struct-subclass-new", `
+class Opts < Struct; def self.m = :m; def hi = :hi; end
+K = Opts.new(:a, :b)
+x = K.new(1, 2)
+p [K.superclass, K.m, x.a, x.hi, x.to_a, K.members, Struct.new(:z).superclass]
+`, "[Opts, :m, 1, :hi, [1, 2], [:a, :b], Struct]\n"},
+	{"struct-super-initialize", `
+Field = Struct.new(:name, :options, :block) do
+  def initialize(*)
+    super
+    self.name = name.to_s.upcase
+  end
+end
+class InheritedField < Field; end
+field = Field.new(:name, {if: :active})
+p [field.name, field.options[:if], field.block]
+p InheritedField.new(:name, {}, :block).to_a
+`, "[\"NAME\", :active, nil]\n[\"NAME\", {}, :block]\n"},
+	{"data-record", `
+Result = Data.define(:created, :skipped) do
+  def total = created + skipped
+end
+first = Result.new(2, 5)
+second = Result[skipped: 4, created: 3]
+p [first.total, first.frozen?, second.created, second.skipped, second.respond_to?(:created=)]
+p [first.to_h[:created], Result.members]
+p (Result.new(1) rescue $!.class)
+`, "[7, true, 3, 4, false]\n[2, [:created, :skipped]]\nArgumentError\n"},
+	{"string-to-rational", `
+p ["0.6.8".to_r, " -1_2.5e-1suffix".to_r, "1/2.3".to_r, "none".to_r]
+p ("1/0".to_r rescue $!.class)
+key = "2/4".to_r
+p [{key => :found}.fetch(0.5r), key.eql?(0.5r), key.hash == 0.5r.hash, key.eql?(0.5)]
+`, "[(3/5), (-5/4), (10/23), (0/1)]\nZeroDivisionError\n[:found, true, true, false]\n"},
+	{"string-dump", `
+p ["é😀".dump == '"\u00E9\u{1F600}"', "\xff".b.dump == '"\xFF"'.b]
+p ["\x00\b".dump == '"\x00\b"', '#{foo}'.dump == '"\#{foo}"']
+p ["é😀".length, "é😀".b.length, "é😀".b.size]
+`, "[true, true]\n[true, true]\n[2, 6, 6]\n"},
+	{"format-inspect", `
+p ["token == %p" % [:T_NUMBER], "%p.include?" % [[:T_QUOTED, :T_LITERAL]], "%p %04d" % [:x, 12]]
+`, "[\"token == :T_NUMBER\", \"[:T_QUOTED, :T_LITERAL].include?\", \":x 0012\"]\n"},
+	// MonitorMixin's mon_initialize and friends (the logger gem's LogDevice)
+	{"monitor-mixin", `
+require "monitor"
+class LD; include MonitorMixin; def initialize; mon_initialize; end; end
+d = LD.new
+r = [d.mon_locked?, d.try_mon_enter, d.mon_locked?, d.mon_owned?]
+d.mon_exit
+r << d.mon_locked? << d.mon_synchronize { :in } << (d.send(:mon_check_owner) rescue $!.class) << MonitorMixin.private_instance_methods(false).include?(:mon_initialize) << MonitorMixin.private_instance_methods(false).include?(:mon_check_owner)
+p r
+`, "[false, true, true, true, false, :in, ThreadError, true, true]\n"},
+	{"fiber-channel-handoff", `
+require "monitor"
+root = Fiber.current
+Fiber[:key] = :root
+mutex = Mutex.new
+f = Fiber.new do |n, scale:|
+  Fiber[:key] = :child
+  p [Fiber.current == root, Thread.current == Thread.main, mutex.owned?, Fiber[:key]]
+  begin
+    x = Fiber.yield(n * scale, Fiber[:key])
+    raise "fiber failure" if x == :fail
+    x
+  ensure
+    p :ensured
+  end
+end
+p mutex.synchronize { f.resume(3, scale: 4) }
+p [f.alive?, Fiber[:key]]
+begin; f.resume(:fail); rescue RuntimeError => e; p e.message; end
+p f.alive?
+begin; f.resume; rescue FiberError => e; p e.class; end
+a = Fiber.new { Fiber.yield(:nested); :returned }
+b = Fiber.new { Fiber.yield(a.resume); a.resume }
+p [b.resume, b.resume, a.alive?]
+monitor = Monitor.new
+Thread.current[:local] = :root
+Thread.current.thread_variable_set(:shared, :shared)
+probe = Fiber.new do
+  [monitor.mon_locked?, monitor.mon_owned?, monitor.try_enter, Fiber.blocking?,
+   Thread.current[:local], Thread.current.thread_variable_get(:shared)]
+end
+p monitor.synchronize { probe.resume }
+Fiber.new { Fiber.yield(:parked) }.resume
+`, "[false, true, false, :child]\n[12, :child]\n[true, :root]\n:ensured\n\"fiber failure\"\nfalse\nFiberError\n[:nested, :returned, false]\n[true, false, false, false, nil, :shared]\n"},
+	{"ruby-threads-and-queues", `
+request = Queue.new
+response = Queue.new
+worker = Thread.new do
+  Thread.current.thread_variable_set(:role, :worker)
+  Fiber.new { response << request.pop * 2 }.resume
+  [Thread.current == Thread.main, Thread.current.thread_variable_get(:role)]
+end
+p [worker.alive?, Thread.list.include?(worker)]
+request << 21
+p response.pop(timeout: 1)
+p worker.value
+p [worker.join == worker, worker.alive?, Queue.new.pop(timeout: 0)]
+mutex, cv = Mutex.new, ConditionVariable.new
+ready = false
+reader = Thread.new do
+  mutex.synchronize { cv.wait(mutex) until ready }
+  :signaled
+end
+Thread.pass
+mutex.synchronize { ready = true; cv.signal }
+p reader.value
+stopping = Queue.new
+entered = Queue.new
+t = Thread.new do
+  begin
+    entered << true
+    Queue.new.pop
+  ensure
+    stopping << :ensured
+  end
+end
+entered.pop
+t.kill.join
+p stopping.pop(timeout: 1)
+`, "[true, true]\n42\n[false, :worker]\n[true, false, nil]\n:signaled\n:ensured\n"},
+	{"singleton-class-attached-object", `
+o = Object.new
+p [o.singleton_class.attached_object.equal?(o), String.singleton_class.attached_object,
+   (String.attached_object rescue [$!.class, $!.message])]
+`, "[true, String, [TypeError, \"'String' is not a singleton class\"]]\n"},
+	{"exception-detailed-message", `
+e = ArgumentError.new("first\nsecond")
+p e.detailed_message
+p e.detailed_message(highlight: false, extra: true)
+p RuntimeError.new("").detailed_message
+`, "\"first (ArgumentError)\\nsecond\"\n\"first (ArgumentError)\\nsecond\"\n\"unhandled exception\"\n"},
+	{"hash-dup-default-proc", `
+class HashDefaults
+  def initialize
+    @value = :default
+  end
+  def build
+    Hash.new { |h,k| h[k] = [@value, k] }
+  end
+end
+original = HashDefaults.new.build
+duplicate = original.dup
+p [duplicate[:missing], original.empty?, Hash[original][:missing], Hash.new(:value).dup[:missing]]
+p({missing: nil, keep: false}.compact.each_pair.to_a)
+`, "[[:default, :missing], true, nil, :value]\n[[:keep, false]]\n"},
+	{"lexical-refinements", `
+class RefinementTarget
+  def original; :base; end
+end
+module LocalRefinements
+  refine RefinementTarget do
+    def original; [super, :refined]; end
+    private
+    def helper; :private_helper; end
+  end
+  refine Integer do
+    def +(x); [self, x]; end
+  end
+end
+module Outside
+  def self.read; RefinementTarget.new.original; end
+end
+module Within
+  def self.before; RefinementTarget.new.original; end
+  using LocalRefinements
+  def self.after; RefinementTarget.new.original; end
+  def self.sum; 1 + 2; end
+  module Behavior
+    def call_helper; helper; end
+  end
+end
+class RefinementChild < RefinementTarget
+  include Within::Behavior
+end
+p [Outside.read, Within.before, Within.after, Within.sum, RefinementChild.new.call_helper]
+p RefinementTarget.new.original
+`, "[:base, :base, [:base, :refined], [1, 2], :private_helper]\n:base\n"},
+	{"class-eval-block-lexical-namespace", `
+module HookNamespace
+  VALUE = :lexical
+  INSTALL = proc do
+    module Extension
+      VALUE = HookNamespace::VALUE
+    end
+    def hook_value; Extension::VALUE; end
+  end
+  def self.install(receiver)
+    receiver.class_eval(&INSTALL)
+  end
+end
+class HookReceiver
+  VALUE = :dynamic
+end
+HookNamespace.install(HookReceiver)
+p [HookNamespace::Extension::VALUE, HookReceiver.const_defined?(:Extension, false), HookReceiver.new.hook_value]
+`, "[:lexical, false, :lexical]\n"},
+	{"integer-chr-and-string-upto", `
+p [233.chr(Encoding::UTF_8), 255.chr.unpack1("H*"), 65.chr("US-ASCII"), (256.chr rescue $!.class), ((2**64).chr rescue $!.class)]
+a = []
+"a".upto("c") { |c| a << c }
+p a
+`, "[\"é\", \"ff\", \"A\", RangeError, RangeError]\n[\"a\", \"b\", \"c\"]\n"},
+	{"defined-super", `
+class Parent
+  def inherited_method; end
+end
+class Child < Parent
+  def inherited_method; defined?(super); end
+  def own_method; defined?(super); end
+end
+p [Child.new.inherited_method, Child.new.own_method]
+`, "[\"super\", nil]\n"},
+	{"defined-method-on-receiver", `
+class DefinedReceiver
+  def visible; raise "defined? invoked the method"; end
+  protected def protected_target; end
+  private def private_target; end
+
+  def check(other)
+    [defined?(other.visible), defined?(other.protected_target), defined?(other.private_target)]
+  end
+
+  def respond_to_missing?(name, include_private)
+    raise "defined? requested private methods" if include_private
+    name == :dynamic_target
+  end
+end
+
+def bad_receiver; raise "receiver failed"; end
+obj = DefinedReceiver.new
+p [defined?(obj.visible), defined?(obj.protected_target), defined?(obj.private_target)]
+p obj.check(obj)
+p [defined?(obj.dynamic_target), defined?(obj.missing_target), defined?(bad_receiver.visible)]
+class DefinedReceiver
+  undef_method :visible
+end
+p defined?(obj.visible)
+
+module DefinedReceiverRefinement
+  refine DefinedReceiver do
+    def refined_target; end
+  end
+end
+p defined?(obj.refined_target)
+using DefinedReceiverRefinement
+p defined?(obj.refined_target)
+`, "[\"method\", nil, nil]\n[\"method\", \"method\", nil]\n[\"method\", nil, nil]\nnil\nnil\n\"method\"\n"},
+	// Float's constants (dentaku reads Float::DIG)
+	{"float-constants", `
+p Float.constants.sort.map { |c| [c, Float.const_get(c)] }
+module Mx; A = 1; end; class Cx; include Mx; B = 2; end; class Dx < Cx; C = 3; end
+p [Dx.constants.sort, Dx.constants(false), Mx.constants, Object.constants.include?(:String), Comparable.constants]
+`, "[[:DIG, 15], [:EPSILON, 2.220446049250313e-16], [:INFINITY, Infinity], [:MANT_DIG, 53], [:MAX, 1.7976931348623157e+308], [:MAX_10_EXP, 308], [:MAX_EXP, 1024], [:MIN, 2.2250738585072014e-308], [:MIN_10_EXP, -307], [:MIN_EXP, -1021], [:NAN, NaN], [:RADIX, 2]]\n[[:A, :B, :C], [:C], [:A], true, []]\n"},
+	// iterators called without a block return an Enumerator (array_methods.go
+	// enumWithoutBlock), so chains as each_with_index.map work
+	{"blockless-enumerators", `
+a = [3, 1, 2]
+r = []
+r << a.each_with_index.map { |x, i| x * i } << a.map.with_index { |x, i| [x, i] } << a.each_with_index.to_a
+r << a.map.class << a.flat_map.class << a.sort_by.with_index { |x, i| -i } << a.group_by.class
+r << a.filter_map.with_index { |x, i| x if i > 0 } << a.reverse_each.to_a << a.collect.to_a
+h = {a: 1, b: 2}
+r << h.transform_values.with_index { |v, i| v + i } << h.transform_keys(a: :x) << h.transform_keys.class
+r << h.transform_keys(&:to_s) << h.transform_keys(a: :x) { |k| k.to_s }
+r << 3.times.to_a << 1.upto(3).map { |i| i * 2 } << 3.downto(1).to_a << (1..3).each.to_a
+r << a.dup.sort_by!.class << a.each_with_object([]).class
+p r
+`, "[[0, 1, 4], [[3, 0], [1, 1], [2, 2]], [[3, 0], [1, 1], [2, 2]], Enumerator, Enumerator, [2, 1, 3], Enumerator, [1, 2], [2, 1, 3], [3, 1, 2], {a: 1, b: 3}, {x: 1, b: 2}, Enumerator, {\"a\" => 1, \"b\" => 2}, {x: 1, \"b\" => 2}, [0, 1, 2], [2, 4, 6], [3, 2, 1], [1, 2, 3], Enumerator, Enumerator]\n"},
+	// Method#parameters, also of a compiled method (the compiler's list,
+	// method_object.go aotParameters): ActiveSupport's delegate builds its
+	// methods from it
+	{"method-parameters", `
+class PM
+  def a(x, y = 1, *r, z, k:, j: 2, **o, &b) = nil
+  def n = nil
+  def an(*, **, &) = nil
+  def kc(k:, &b) = nil
+  def kd(**o, &b) = nil
+end
+p PM.instance_method(:a).parameters, PM.instance_method(:n).parameters
+p PM.new.method(:an).arity, PM.instance_method(:kc).parameters, PM.instance_method(:kd).parameters
+`, "[[:req, :x], [:opt, :y], [:rest, :r], [:req, :z], [:keyreq, :k], [:key, :j], [:keyrest, :o], [:block, :b]]\n[]\n-1\n[[:keyreq, :k], [:block, :b]]\n[[:keyrest, :o], [:block, :b]]\n"},
+	// a body's default visibility (class_methods.go setDefaultVis; compiled
+	// bodies keep it in their AotScope): a bare private/public/protected or
+	// module_function applies to the defs after it in that body only
+	{"default-visibility", `
+module MF
+  module_function
+  def a = 1
+end
+module MF
+  def b = 2
+end
+class PV
+  def pub = 1
+  private
+  def priv = 2
+  public
+  def pub2 = 3
+  protected
+  def prot = 4
+end
+class PV
+  def again = 5
+end
+p MF.a, MF.respond_to?(:b), MF.private_instance_methods(false), MF.public_instance_methods(false)
+p PV.public_method_defined?(:pub), PV.private_method_defined?(:priv), PV.public_method_defined?(:pub2)
+p PV.protected_method_defined?(:prot), PV.public_method_defined?(:again)
+`, "1\nfalse\n[:a]\n[:b]\ntrue\ntrue\ntrue\ntrue\ntrue\n"},
+	// keyword arguments without copies (vm_enter.go): a Hash vmSendFrom
+	// packs from literal k: v pairs is consumed in place (CallInfo.kwFresh);
+	// a caller's **h is copied, never changed; no keywords given and no
+	// **rest: no Hash at all (KARG/KEY_P/KEYEND take nil as empty)
+	{"kwargs-no-copies", `
+def req(a:, b: 2) = [a, b]
+def rest(a: 1, **o) = [a, o]
+def opt(a: 1) = a
+def none_ok(x, k: :d) = [x, k]
+def bad(a: 1) = a
+class KwP
+  def k(a: 1, b: 2) = [a, b]
+end
+class KwC < KwP
+  def k(a: 1, b: 2) = super
+end
+class KwMM
+  def method_missing(n, *args, **kw) = [n, args, kw]
+end
+def r2(*args) = req(*args)
+class Object
+  ruby2_keywords def r2k(*args) = req(*args)
+  # the flagged Hash in args stays the caller's: req gets a copy
+  ruby2_keywords def r2k2(*args) = [req(*args), args.last]
+end
+h = {a: 10, b: 20}
+r = []
+r << req(a: 1) << req(a: 1, b: 3) << req(**h) << h
+r << rest << rest(a: 5, z: 6) << rest(**h) << h
+r << opt << opt(a: 4) << none_ok(1) << none_ok(1, k: 2)
+r << (begin; bad(c: 1); rescue ArgumentError => e; e.message; end)
+r << (begin; req; rescue ArgumentError => e; e.message; end)
+r << KwC.new.k << KwC.new.k(b: 5) << KwMM.new.zz(1, q: 2)
+r << send(:req, a: 7) << r2k(a: 8, b: 9) << r2k2(a: 6, b: 5)
+3.times { |i| r << req(a: i) }
+o = rest(a: 1, y: 2)[1]
+o[:y] = 3
+r << rest(a: 1, y: 2)
+p r
+`, "[[1, 2], [1, 3], [10, 20], {a: 10, b: 20}, [1, {}], [5, {z: 6}], [10, {b: 20}], {a: 10, b: 20}, 1, 4, [1, :d], [1, 2], \"unknown keyword: :c\", \"missing keyword: :a\", [1, 2], [1, 5], [:zz, [1], {q: 2}], [7, 2], [8, 9], [[6, 5], {a: 6, b: 5}], [0, 2], [1, 2], [2, 2], [1, {y: 2}]]\n"},
+	// String#== with a non-String asks an object with to_str (its ==, the
+	// argument first), String#<=> compares with to_str or inverts o <=> s
+	// (ActionController: media_type != Mime::Type)
+	{"string-eq-to-str", `
+class T; def to_str = "x"; def ==(o) = (o == "x"); end
+class U; def ==(o) = true; end
+class V; def <=>(o) = 1; end
+p "x" == T.new, "x" != T.new, "y" == T.new, "x" == U.new, "x".eql?(T.new)
+p ("x" <=> T.new), ("y" <=> T.new), ("x" <=> V.new), ("x" <=> 1)
+p ["a", "x"].include?(T.new), ["x"].index(T.new)
+`, "true\nfalse\nfalse\nfalse\nfalse\n0\n1\n-1\nnil\ntrue\n0\n"},
+	// ActiveJob's chain: perform_now(...) -> ruby2_keywords
+	// job_or_instantiate(*args) -> new(*args) -> ruby2_keywords
+	// initialize(*arguments); perform(*@arguments) passes the flagged Hash
+	// as keywords
+	{"ruby2-keywords-chain", `
+class J
+  def self.perform_now(...) = job_or_instantiate(...).perform_now
+  def self.job_or_instantiate(*args, &_) = args.first.is_a?(self) ? args.first : new(*args)
+  class << self; ruby2_keywords(:job_or_instantiate); end
+  def initialize(*arguments); @arguments = arguments; end
+  ruby2_keywords(:initialize)
+  def perform_now = perform(*@arguments)
+  def perform(a:, b: 2) = [a, b]
+end
+p Hash.ruby2_keywords_hash?(J.new(a: 1).instance_variable_get(:@arguments).last)
+p J.new(a: 1).perform_now
+p J.perform_now(a: 1, b: 3)
+`, "true\n[1, 2]\n[1, 3]\n"},
+	// a define_method body marked ruby2_keywords (Capybara::DSL's
+	// delegators): keywords splatted on stay keywords
+	{"ruby2-keywords-define-method", `
+class Node
+  def all(*args, wait: 1, **opts) = [args, wait, opts]
+end
+class Sess
+  def initialize = @n = Node.new
+  [:all].each do |m|
+    define_method(m) { |*args, &b| @n.send(m, *args, &b) }
+    ruby2_keywords m
+  end
+end
+module DSL
+  [:all].each do |m|
+    define_method(m) { |*args, &b| Sess.new.send(m, *args, &b) }
+    ruby2_keywords m
+  end
+end
+class Object; include DSL; end
+o = {visible: true}
+p all(:x, **o, connected: false, wait: 0)
+p all(:y)
+`, "[[:x], 0, {visible: true, connected: false}]\n[[:y], 1, {}]\n"},
+	// Capybara 3.40's delegators: def all(...) = page.method("all").call(...)
+	// and def all(...) = current_scope.all(...): the keywords stay keywords
+	{"forward-method-call-keywords", `
+class Node
+  def all(*args, wait: 1, **opts) = [args, wait, opts]
+end
+class Sess
+  def initialize = @n = Node.new
+  def cur = @n
+  def all(...)
+    @t = true
+    cur.all(...)
+  end
+end
+class Tst
+  def page = Sess.new
+  def all(...)
+    page.method("all").call(...)
+  end
+  def go(**o) = all(:x, **o, connected: false, wait: 0)
+end
+p Tst.new.go(visible: true)
+p Tst.new.all(:y)
+p Sess.new.method(:all).call(:z, wait: 5)
+n = Node.new
+p Node.instance_method(:all).bind_call(n, :q, wait: 7), n.method(:all).to_proc.call(:t, wait: 6)
+p n.method(:all).call(*[:r, Hash.ruby2_keywords_hash({wait: 8})]), n.method(:all)[:u, wait: 4]
+# keywords only, into an optional positional and **options (click_link)
+class Node; def click_link(locator = nil, **options) = [locator, options]; end
+class Sess; def click_link(...) = cur.click_link(...); end
+class Tst; def click_link(...) = page.method("click_link").call(...); end
+p Tst.new.click_link(href: "/x"), Tst.new.click_link("L", href: "/x"), Tst.new.click_link
+`, "[[:x], 0, {visible: true, connected: false}]\n[[:y], 1, {}]\n[[:z], 5, {}]\n[[:q], 7, {}]\n[[:t], 6, {}]\n[[:r], 8, {}]\n[[:u], 4, {}]\n[nil, {href: \"/x\"}]\n[\"L\", {href: \"/x\"}]\n[nil, {}]\n"},
+	// $! is restored when a rescue clause ends: an exception raised later
+	// does not get the handled one as its cause (each Puma request's
+	// RoutingError chained onto the previous one)
+	{"errinfo-restored", `
+def handled
+  begin
+    raise "a"
+  rescue => e
+    e.message
+  end
+end
+handled
+p $!
+def later = (raise "b" rescue $!)
+p later.cause
+x = [1].map { begin; raise "c"; rescue; 1; end }
+p $!, (raise "d" rescue $!).cause
+begin
+  raise "outer"
+rescue
+  begin; raise "inner"; rescue; end
+  p $!.message
+end
+p $!
+`, "nil\nnil\nnil\nnil\n\"outer\"\nnil\n"},
+	// a fiber resumed later does not trim the resumer's GC arena: each
+	// fiber has its own (a compiled method's string, rooted only there,
+	// was freed when a fiber suspended in a bytecode iterator resumed)
+	{"fiber-own-arena", `
+f = Fiber.new do
+  (1..1000).to_a.chunk_while { |a, b| Fiber.yield(Array.new(100) { |i| i.to_s }); true }.to_a
+end
+f.resume
+def junk = 20000.times { "junk" * 2 }
+def use(f)
+  s = "keep" * 3
+  f.resume
+  f.resume
+  GC.start
+  junk
+  s + "!"
+end
+p use(f), use(f)
+`, "\"keepkeepkeep!\"\n\"keepkeepkeep!\"\n"},
+	// $! belongs to the thread (and fiber): another thread's rescue does
+	// not set it, nor become the cause of an exception raised here
+	{"errinfo-per-thread", `
+q = Queue.new
+t = Thread.new do
+  begin
+    raise "in thread"
+  rescue
+    q << 1
+    sleep 0.05
+    $!.message
+  end
+end
+q.pop
+p $!
+p((raise "main" rescue $!).cause)
+p t.value
+f = Fiber.new { begin; raise "f"; rescue; Fiber.yield $!.message; end; $!.message rescue :none }
+p f.resume, $!
+`, "nil\nnil\n\"in thread\"\n\"f\"\nnil\n"},
+	// an exception's cause is set at its first raise, nil included: raising
+	// it again in another's rescue makes no cycle (Rails' ExceptionWrapper
+	// walks the causes)
+	{"raise-cause-once", `
+def chain(e) = (n = 0; c = e; (n += 1; c = c.cause) while c && n < 50; n)
+a = (raise "a" rescue $!)
+b = begin; begin; raise a; rescue; raise "b"; end; rescue => x; x; end
+c = begin; begin; raise b; rescue; raise a; end; rescue => y; y; end
+p c.equal?(a), a.cause, chain(a), chain(b)
+`, "true\nnil\n1\n2\n"},
+	// Thread#raise: raised in the target thread where it waits (Ferrum
+	// raises JavaScript errors in Thread.main), at once in the current one
+	{"thread-raise", `
+q = Queue.new
+t = Thread.new do
+  begin
+    q.pop
+  rescue => e
+    [e.class, e.message]
+  end
+end
+Thread.pass until t.status == "sleep"
+t.raise ArgumentError, "from main"
+p t.value
+m = Thread.main
+Thread.new { m.raise "to main" }.join rescue p $!.message
+begin
+  Thread.current.raise IndexError
+rescue IndexError => e
+  p e.class
+end
+`, "[ArgumentError, \"from main\"]\n\"to main\"\nIndexError\n"},
+	// object_id is MRI's small sequential id (a Rails form's child_index
+	// that ends up in an int4 column), stable and never reused after GC
+	{"object-id-sequential", `
+a = Object.new
+ids = Array.new(100) { Object.new.object_id }
+GC.start
+x = Object.new.object_id
+p a.object_id == a.__id__, a.object_id < 2**31, ids.uniq.size, ids.each_cons(2).all? { |m, n| n > m }, x > ids.max, "s".object_id != "s".object_id
+`, "true\ntrue\n100\ntrue\ntrue\ntrue\n"},
+	// srand seeds the default generator (rand, shuffle, sample) and returns
+	// the previous seed, random at start (Minitest's --seed and test order)
+	{"srand-reproducible", `
+a = srand
+b = srand(42)
+x = (1..20).to_a.shuffle
+y = [rand(100), rand, [1, 2, 3].sample]
+srand(42)
+p a > 0, b > 0, (1..20).to_a.shuffle == x, [rand(100), rand, [1, 2, 3].sample] == y, srand == 42
+`, "true\ntrue\ntrue\ntrue\ntrue\n"},
+	// Array#delete returns the deleted element alive although == of the
+	// later elements collects garbage after its slot was compacted over
+	// (ActiveRecord's merge_target_lists: memory.delete(record))
+	{"array-delete-gc", `
+class R
+  attr_reader :i
+  def initialize(i) = @i = "v#{i}"
+  def ==(o) = (GC.start; 50.times { "junk#{o}" }; o.is_a?(R) && o.i == @i)
+end
+class Holder
+  def initialize = @arr = (1..6).map { |k| R.new(k) }
+  def take(k) = @arr.delete(R.new(k))
+  def ids = @arr.map(&:i)
+end
+h = Holder.new
+GC.start
+d = h.take(1)
+GC.start
+200.times { |k| "s#{k}" * 3 }
+p d.class, d.i, h.ids
+`, "R\n\"v1\"\n[\"v2\", \"v3\", \"v4\", \"v5\", \"v6\"]\n"},
+	// instance_exec, class_exec and module_exec pass keywords to the block
+	// (Capybara's selector blocks: |locator, href: true, **|)
+	{"instance-exec-keywords", `
+blk = proc { |locator, href: true, alt: nil, **| [locator, href, alt] }
+o = Object.new
+opts = {href: "/x", alt: "a"}
+p o.instance_exec(nil, **opts, &blk), o.instance_exec(nil, href: "/y", &blk), o.instance_exec(nil, **{}, &blk)
+p o.instance_exec(nil, href: "/l", &->(locator, href: true, **) { [locator, href] })
+class C; end
+p C.class_exec(k: 2) { |k: 0| [self, k] }, C.module_exec(1, k: 3) { |a, k: 0| [a, k] }
+p o.instance_exec({a: 1}) { |h| h }
+`, "[nil, \"/x\", \"a\"]\n[nil, \"/y\", nil]\n[nil, true, nil]\n[nil, \"/l\"]\n[C, 2]\n[1, 3]\n{a: 1}\n"},
+	// Method#super_method and UnboundMethod#super_method: through an
+	// included module to the superclass, nil past the top
+	{"super-method", `
+module M; def x = :m; end
+class A; def x = :a; end
+class B < A; include M; def x = :b; end
+p B.new.method(:x).super_method.owner, B.new.method(:x).super_method.call
+p B.new.method(:x).super_method.super_method.owner, B.new.method(:x).super_method.super_method.super_method
+p B.instance_method(:x).super_method.owner, B.instance_method(:x).super_method.super_method.owner
+p A.instance_method(:x).super_method, M.instance_method(:x).super_method
+p B.new.method(:x).unbind.super_method&.owner
+`, "M\n:m\nA\nnil\nM\nA\nnil\nnil\nM\n"},
+	// ActiveJob 8.1's own shape: initialize(...) forwards with super(...)
+	// to an included module's ruby2_keywords initialize(*arguments)
+	{"ruby2-keywords-super-forward", `
+module Core
+  def initialize(*arguments); @arguments = arguments; end
+  ruby2_keywords(:initialize)
+end
+module Enq
+  private
+    def job_or_instantiate(*args, &) = args.first.is_a?(self) ? args.first : new(*args)
+    ruby2_keywords(:job_or_instantiate)
+end
+module Exe
+  def perform_now(...) = job_or_instantiate(...).perform_now
+end
+class J
+  include Core
+  extend Enq, Exe
+  def initialize(...)
+    super(...)
+    @r = 0
+  end
+  def perform_now = perform(*@arguments)
+end
+class K < J
+  def perform(a:, b: 2) = [a, b]
+end
+class L < J
+  def perform(activity:, project_id:, user_id:, date:, user_name:, description:, source: "web", ip_address: nil, api_token_id: nil, changeset: nil)
+    [activity, source, changeset]
+  end
+end
+p Hash.ruby2_keywords_hash?(K.new(a: 1).instance_variable_get(:@arguments).last)
+p K.new(a: 1).perform_now
+p K.perform_now(a: 1, b: 3)
+p L.perform_now(activity: 1, project_id: 2, user_id: 3, date: 4, user_name: 5, description: 6, source: "api", changeset: {"n" => [1, 2]})
+# through Go (the arity check before the method's entry)
+h = Hash.ruby2_keywords_hash({activity: 1, project_id: 2, user_id: 3, date: 4, user_name: 5, description: 6})
+p L.new.public_send(:perform, *[h]), L.new.method(:perform).call(*[h]), K.new.send(:perform, *[Hash.ruby2_keywords_hash({a: 9})])
+`, "true\n[1, 2]\n[1, 3]\n[1, \"api\", {\"n\" => [1, 2]}]\n[1, \"web\", nil]\n[1, \"web\", nil]\n[9, 2]\n"},
+	// keywords passed without a Hash (vm_send.go kwUnpackTarget, CallInfo
+	// kwbuf): KARG/KEY_P/KEYEND on the pairs; a string key is unknown;
+	// private self-calls unpacked, protected calls from another object and
+	// method_missing get a Hash; define_method bodies; a keyword value that
+	// is itself a keyword call; block keyword parameters
+	{"kwargs-unpacked", `
+def kk(a: 1, b: 2) = [a, b]
+class KwPriv
+  def run = [helper(x: 3), other_one(self)]
+  def other_one(o) = o.prot(y: 4)
+  protected def prot(y: 0) = y
+  private def helper(x:) = x
+end
+class KwDm
+  define_method(:dm) { |a:, b: 5| [a, b] }
+  def method_missing(n, *a, k: 0) = [n, a, k]
+end
+def yk = yield(a: 7)
+r = []
+r << (begin; kk("a" => 1); rescue ArgumentError => e; e.message; end)
+r << KwPriv.new.run << KwDm.new.dm(a: 1) << KwDm.new.zz(1, k: 2)
+r << kk(a: kk(b: 8), b: kk(a: 6)) << yk { |a: 0| a }
+r << ->(a:, b: 2) { [a, b] }.call(a: 1) << proc { |x, k: 1| [x, k] }.call(5, k: 6) << proc { |h| h }.call(a: 1)
+r << (begin; kk(a: 1, c: 3); rescue ArgumentError => e; e.message; end)
+# a keyword method again through the same site after a keyword-free call:
+# the reused frame must not see the earlier call's keywords
+def kn(a: :none) = a
+# packed positionals (*args) with literal keywords and a block
+def kpb(*s, k: 0) = [s, k, block_given? ? yield : nil]
+def kpf(*s, &b) = kpb(*s, k: 1, &b)
+r << kpf(:x, :y) { :blk } << kpf
+kr = []
+[[1], nil, [2], nil].each { |x| kr << (x ? kn(a: x) : kn) }
+r << kr
+p r
+`, "[\"unknown keyword: \\\"a\\\"\", [3, 4], [1, 5], [:zz, [1], 2], [[1, 8], [6, 2]], 7, [1, 2], [5, 6], {a: 1}, \"unknown keyword: :c\", [[:x, :y], 1, :blk], [[], 1, nil], [[1], :none, [2], :none]]\n"},
+	{"aot-keyword-pair-dispatch", `
+class KeywordTarget
+  def nested(x:) = x
+  def call_with(pos = {}, needed:, option: nested(x: :default))
+    [pos, needed, option]
+  end
+end
+def keyword_site(target, value)
+  target.call_with({pos: value}, needed: value)
+end
+t = KeywordTarget.new
+p keyword_site(t, 4)
+p t.call_with(needed: 3, option: nil)
+p t.call_with(**{needed: 5})
+begin
+  t.call_with(needed: 0, unexpected: 1, more: 2)
+rescue ArgumentError => e
+  p e.message.include?("unexpected")
+end
+class KeywordTarget
+  def call_with(pos, **rest) = [pos, rest]
+end
+p keyword_site(t, 7)
+`, "[{pos: 4}, 4, :default]\n[{}, 3, nil]\n[{}, 5, :default]\ntrue\n[{pos: 7}, {needed: 7}]\n"},
+	// lazy blocks (proc.go escapeProc, Context.releaseEnv): a block handed
+	// straight to a call is reused with its env when its frame returns,
+	// unless something captured it: an &blk parameter, a closure made in
+	// the block or in the method it was given to, define_method, Hash.new,
+	// proc, a stored lambda. Each captured block must still work after
+	// many other blocks have run (and reused freed ones).
+	{"lazy-block-escapes", `
+class Keep
+  def kept(&b) = (@kept = b)
+  def call_kept = @kept.call
+end
+def mk(v, &b) = -> { b.call(v) }
+def churn = (1..50).map { |i| [i].map { |j| j * 2 }.sum }.sum
+def rec(n) = n.zero? ? 0 : [n].sum { |x| x + rec(n - 1) }
+def ret_from = [1, 2, 3].each { |x| return x * 10 if x == 2 }
+def ys(a) = yield(*a)
+def two = [[1].map { |x| x + 1 }, [2].map { |x| x + 2 }]
+# zsuper in a returned lambda passes the method's block from its env
+class SupP; def sup(x) = yield(x); end
+class SupC < SupP; def sup(x) = -> { super }; end
+def make_sup = SupC.new.sup(4) { |v| v * 5 }
+# &blk parameters that only hand the block on keep it lazy (code.go
+# blockParamSafe); the others capture it
+class Fw
+  def call_it(&b) = b.call(2)
+  def if_it(x, &b) = b ? b.call(x) : :none
+  def fwd_each(a, &b) = a.each(&b)
+  def fwd2(a, &b) = fwd_each(a, &b)
+  def ret_it(&b) = b
+  def keep_iv(&b)
+    @iv = b
+    :kept
+  end
+  def iv = @iv
+  def clos(&b) = -> { b.call(5) }
+  def fwd_keep(k, &b) = k.kept(&b)
+  def fwd_hash(&b) = Hash.new(&b)
+  def nest_fwd(a, &b) = [a].map { |x| [x, x + 1].map(&b) }
+  def nest_keep(&b)
+    [1].each { @nk = b }
+    :nk
+  end
+  def nk = @nk
+  def nest_lam(&b) = -> { [3, 4].map(&b) }
+  # a test of b: b || d returns it (captured); the guard and && forms
+  # overwrite the tested copy on the Proc's branch (handed on)
+  def or_it(&b) = b || :dflt
+  def guard(&b)
+    return :g unless b
+    b.call(1)
+  end
+  def and_it(&b) = b && b.call(1)
+end
+# one creating frame per case: a frame's first block is the one reused
+def fw_ret(fw) = fw.ret_it { 1 }
+def fw_clos(fw) = fw.clos { |v| v * 3 }
+def fw_iv(fw) = fw.keep_iv { 9 }
+def fw_keep(fw, k) = fw.fwd_keep(k) { 8 }
+def fw_hash(fw) = fw.fwd_hash { |h, x| x * 2 }
+def fw_nk(fw) = fw.nest_keep { 6 }
+def fw_lam(fw) = fw.nest_lam { |v| v * 10 }
+def fw_or(fw) = fw.or_it { 12 }
+def fw_make(fw, k)
+  [fw_ret(fw), fw_clos(fw), fw_iv(fw), fw_keep(fw, k), fw_hash(fw), fw_nk(fw), fw_lam(fw), fw_or(fw)]
+end
+
+r = []
+k = Keep.new
+[5].each { |v| k.kept { v * 3 } }
+l = mk(:from_mk) { |s| s }
+saved = []
+[1, 2, 3].each { |x| saved << -> { x * 100 } }
+cls = Class.new
+[:a, :b].each { |n| cls.define_method(n) { n.to_s * 2 } }
+hs = [7].map { |d| Hash.new { |h, key| key * d } }
+pr = [9].map { |q| proc { q + 1 } }
+m = Mutex.new
+syn = nil
+[4].each { |z| m.synchronize { syn = -> { z * 11 } } }
+nested = [1].map { |a| [2].map { |b| -> { a + b } } }.flatten
+sup = make_sup
+fw = Fw.new
+fwk = Keep.new
+fwacc = []
+fwr = [fw.call_it { |x| x * 7 }, fw.if_it(3) { |x| x + 1 }, fw.if_it(3), fw.fwd2([1, 2]) { |x| fwacc << x },
+       fw.nest_fwd(5) { |v| v * 2 }]
+fwm = fw_make(fw, fwk)
+churn
+r << k.call_kept << l.call << saved.map(&:call) << cls.new.a << cls.new.b
+r << hs[0][6] << pr[0].call << syn.call << nested[0].call
+r << rec(6) << ret_from << ys([1, 2]) { |a, b| a + b } << two
+ewi = []
+[1, 2, 3].each_with_index { |x, i| ewi << x * i }
+r << ewi << [3, 4].map { |x| next x * 2 if x > 3; x }
+r << [10, 20].each { |x| break x + 1 }
+churn
+r << k.call_kept << l.call << saved.map(&:call) << nested[0].call << sup.call
+r << fwr << fwacc << fwm[0].call << fwm[1].call << fw.iv.call << fwk.call_kept << fwm[4][21]
+r << fw.nk.call << fwm[6].call << fwm[7].call << fw.guard { |x| x + 1 } << fw.guard << fw.and_it { |x| x * 4 }
+p r
+`, "[15, :from_mk, [100, 200, 300], \"aa\", \"bb\", 42, 10, 44, 3, 21, 20, 3, [[2], [4]], [0, 2, 6], [3, 8], 11, 15, :from_mk, [100, 200, 300], 3, 20, [14, 4, :none, [1, 2], [[10, 12]]], [1, 2], 1, 15, 9, 8, 42, 6, [30, 40], 12, 2, :g, 4]\n"},
+	// frozen literals, "lit".-@ (prism.go's frozen_string_literal rewrite):
+	// fused into opFString (code.go), one frozen String per content, until
+	// String#-@ is redefined or a module with -@ is prepended; a literal a
+	// jump enters (the ternary's) stays STRING + send
+	{"frozen-literal-uminus", `
+def lit = "abc".-@
+def lit2 = "abc".-@
+def pick(c) = (c ? "p" : "q").-@
+r = []
+a = lit
+r << a << a.frozen? << a.equal?(lit) << a.equal?(lit2) << "abc".-@.equal?(a)
+r << (begin; a << "x"; rescue FrozenError => e; e.class; end)
+r << pick(true) << pick(false).frozen?
+u = +"abc"
+r << (-u).frozen? << u.frozen?
+class String
+  def -@ = "redef:" + self
+end
+r << lit << lit.frozen? << pick(true)
+module Up
+  def -@ = "up:" + self
+end
+String.prepend(Up)
+r << lit << lit2
+p r
+`, "[\"abc\", true, true, true, true, FrozenError, \"p\", true, true, false, \"redef:abc\", false, \"redef:p\", \"up:abc\", \"up:abc\"]\n"},
 	// calls the AOT compiler's code makes (aot_call.go), run compiled by
 	// TestAOTPrograms: Class#new with 0-2 arguments and super in initialize,
 	// a typed recursive method redefined (its alias still calls the new one),
@@ -850,6 +3173,385 @@ p K.make.class, K.kind, o.hi
 `, "K\n:k\n:hi\n"},
 	{"floats", `p 0.1 + 0.2, 1.0 / 3, 2.0 ** 0.5, 1e16, 1e15, 0.0001, 0.00001, -0.0, 7 / 2, -7 / 2, 7 % -3, 10.0.to_i`,
 		"0.30000000000000004\n0.3333333333333333\n1.4142135623730951\n1.0e+16\n1.0e+15\n0.0001\n1.0e-05\n-0.0\n3\n-4\n-2\n10\n"},
+	{"include-prepended-module", `
+module M
+  def a; :a; end
+  prepend Module.new {
+    def p_m; :p; end
+    def a; [:prep, super]; end
+  }
+  def b; :b; end
+end
+class C
+  include M
+end
+module M
+  def c; :c; end
+end
+x = C.new
+p [x.a, x.b, x.p_m, x.c]
+`, "[[:prep, :a], :b, :p, :c]\n"},
+	{"array-pop-shift-n", `
+a = [1, 2, 3, 4, 5]
+r = [a.pop, a.pop(0), a.pop(2), a.dup]
+b = [1, 2, 3, 4, 5]
+r << b.shift << b.shift(0) << b.shift(2) << b.dup
+r << [1].pop(10) << [1].shift(10)
+begin
+  [1].pop(-1)
+rescue ArgumentError => e
+  r << e.class
+end
+begin
+  [1].shift(-1)
+rescue ArgumentError => e
+  r << e.class
+end
+p r
+`, "[5, [], [3, 4], [1, 2], 1, [], [2, 3], [4, 5], [1], [1], ArgumentError, ArgumentError]\n"},
+	{"array-class-bracket", `
+class MyAry < Array; end
+a = Array[]
+b = Array[1, 2, 3]
+c = MyAry[1, 2]
+p [a, b, c, c.class == MyAry]
+`, "[[], [1, 2, 3], [1, 2], true]\n"},
+	{"module-function-private", `
+module M
+  private
+  def foo(x) = x + 1
+  module_function :foo
+end
+p M.foo(41)
+`, "42\n"},
+	{"float-round-ndigits", `
+p [1.6.round, 1.234.round(1), 1.236.round(2), 123.4.round(-1)]
+`, "[2, 1.2, 1.24, 120]\n"},
+	{"string-delete-bang", `
+s1 = +"a=b="
+r1 = s1.delete!("=")
+s2 = +"abc"
+r2 = s2.delete!("=")
+s3 = +"hello"
+r3 = s3.delete!("l")
+p [r1, s1, r2, s2, r3, s3]
+`, "[\"ab\", \"ab\", nil, \"abc\", \"heo\", \"heo\"]\n"},
+	{"string-setbyte", `
+s = +"abc"
+r = [s.setbyte(1, 66), s.setbyte(-1, 67), s]
+begin
+  s.setbyte(3, 68)
+rescue IndexError => e
+  r << e.class
+end
+p r
+`, "[66, 67, \"aBC\", IndexError]\n"},
+	{"interpolated-string-source-encoding", `
+ascii = +"abc"
+unicode = +"é"
+binary = Encoding::BINARY
+p [Kernel.__oruby_dstr_enc(ascii, binary).equal?(ascii), ascii.encoding.name]
+p [Kernel.__oruby_dstr_enc(unicode, binary).equal?(unicode), unicode.encoding.name]
+`, "[true, \"ASCII-8BIT\"]\n[true, \"UTF-8\"]\n"},
+	// a block with required parameters only skips its OP_ENTER (vm.go
+	// OpBLKCALL): missing, extra and spread arguments, a lambda
+	{"block-enter-skip", `
+def y0 = yield
+def y1 = yield(1)
+def y2 = yield(1, 2)
+def y3 = yield(1, 2, 3)
+def ya = yield([4, 5])
+r = []
+r << y0 { |a| a }
+r << y1 { |a, b| [a, b] }
+r << y3 { |a, b| [a, b] }
+r << ya { |a, b| [a, b] }
+r << ya { |a| a }
+r << y2 { |a, b, c, d| [a, b, c, d] }
+r << y2 { |a| x = 7; [a, x] }
+r << y1 { |a| t = defined?(t); [a, t] }
+3.times { |i| r << y2 { |a, b| z ||= i; [a + b, z] } }
+l = ->(a) { a }
+r << (y2(&l) rescue $!.class)
+r << y1(&l)
+p r
+`, `[nil, [1, nil], [1, 2], [4, 5], [4, 5], [1, 2, nil, nil], [1, 7], [1, "local-variable"], [3, 0], [3, 1], [3, 2], ArgumentError, 1]
+`},
+	// SENDB to a cached bytecode method continues in the loop (vm.go):
+	// block, &proc, &:sym, a non-Proc block operand, private and singleton
+	{"sendb-inline", `
+class C
+  def m(a) = yield(a) + 1
+  def n(&b) = b
+  private def pv = yield
+  def call_pv = pv { :private_ok }
+end
+c = C.new
+r = []
+3.times { |i| r << c.m(i) { |x| x * 10 } }
+r << (c.m(1) rescue $!.class)
+blk = proc { |x| x - 1 }
+r << c.m(5, &blk)
+r << c.m(5, &:succ)
+r << c.n { 1 }.call
+r << c.call_pv
+r << (c.pv { 1 } rescue $!.class)
+o = Object.new
+def o.m(a) = yield(a) * 2
+[c, o, c].each { |x| r << x.m(2) { |v| v } }
+p r
+`, "[1, 11, 21, LocalJumpError, 5, 7, 1, :private_ok, NoMethodError, 3, 4, 3]\n"},
+	// literal keywords to a method with required and named keyword
+	// parameters take invokeIrepKw
+	{"keyword-invoker", `
+class K
+  def kw(a:, b: 2) = [a, b]
+  def kw2(x, y, a:, b: 2) = [x, y, a, b]
+  def kwonly(a: 1) = a
+end
+k = K.new
+r = []
+3.times { |i| r << k.kw(a: i) }
+r << k.kw(b: 5, a: 4)
+r << (k.kw(b: 1) rescue $!.message)
+r << (k.kw(a: 1, c: 2) rescue $!.message)
+r << k.kw2(1, 2, a: 3)
+r << k.kwonly(a: 9)
+h = {a: 7}
+r << k.kw(**h)
+r << h
+def k.kw(a:, b: 0) = a * 100 + b
+r << k.kw(a: 1, b: 1)
+p r
+`, `[[0, 2], [1, 2], [2, 2], [4, 5], "missing keyword: :a", "unknown keyword: :c", [1, 2, 3, 2], 9, [7, 2], {a: 7}, 101]
+`},
+	// recv.m(*ary) sends the elements without an Array (opSplatSend):
+	// lengths changing at one site, conversions, method_missing, no aliasing
+	{"splat-send", `
+class S
+  def m1(a) = a
+  def m2(a, b = 2) = [a, b]
+  def mr(*a) = a
+  def mk(a, k: 0) = [a, k]
+  def method_missing(n, *a) = [n, a]
+  def respond_to_missing?(*) = true
+  def self_call(x) = m2(*x)
+end
+s = S.new
+r = []
+[[1], [3, 4], [5]].each { |a| r << s.m2(*a) }
+[[1], [], [1, 2, 3]].each { |a| r << s.mr(*a) }
+r << (s.m1(*[1, 2]) rescue $!.message)
+r << (s.m1(*[]) rescue $!.message)
+o = Object.new
+def o.to_a = [:x]
+r << s.mr(*o)
+r << s.mr(*nil)
+r << s.mr(*1..3)
+big = (1..20).to_a
+r << s.mr(*big).size
+r << s.zz(*[1, 2])
+r << s.self_call([8, 9])
+a = [1]
+m = s.mr(*a)
+m << 2
+r << a
+r << [1, 2, 3].push(*a)
+r << a.equal?(s.mr(*a))
+def s.mr(*a) = :redefined
+r << s.mr(*[1])
+p r
+`, `[[1, 2], [3, 4], [5, 2], [1], [], [1, 2, 3], "wrong number of arguments (given 2, expected 1)", "wrong number of arguments (given 0, expected 1)", [:x], [], [1, 2, 3], 20, [:zz, [1, 2]], [8, 9], [1], [1, 2, 3, 1], false, :redefined]
+`},
+	// a frame revisits one block literal after the callee kept the block
+	// it was given (&b, a proc or lambda that yields, Hash.new(&b)): the
+	// kept block is not the one the next visit reuses (makeProc's lazyP)
+	{"lazy-block-reuse-after-retain", `
+$kept = []
+def keep_amp(&b) = $kept << b
+def keep_proc = $kept << proc { |v| yield(v) }
+def keep_yielder = $kept << lambda { |v| yield(v) }
+def keep_hash(&b) = $kept << Hash.new(&b)
+def keep_some(i, &b) = (i.odd? ? $kept << b : b.call(i))
+def run(tag)
+  i = 0
+  while i < 3
+    case tag
+    when :amp then keep_amp { |v| [tag, i, v] }
+    when :proc then keep_proc { |v| [tag, i, v] }
+    when :yielder then keep_yielder { |v| [tag, i, v] }
+    when :hash then keep_hash { |h, k| [tag, i, k] }
+    when :some then keep_some(i) { |v| [tag, i, v] }
+    end
+    i += 1
+  end
+end
+r = []
+%i[amp proc yielder some].each do |tag|
+  $kept = []
+  run(tag)
+  r << [tag, $kept.size, $kept.map(&:object_id).uniq.size, $kept.map { |b| b.call(:x) }]
+end
+$kept = []
+run(:hash)
+r << [:hash, $kept.size, $kept.map { |h| h[:k] }, $kept.map { |h| h.default_proc.object_id }.uniq.size]
+$kept = []
+run(:amp)
+$kept[0].instance_variable_set(:@tag, 1)
+run(:amp)
+r << $kept.map { |b| b.instance_variable_get(:@tag) }
+p r
+`, `[[:amp, 3, 3, [[:amp, 3, :x], [:amp, 3, :x], [:amp, 3, :x]]], [:proc, 3, 3, [[:proc, 3, :x], [:proc, 3, :x], [:proc, 3, :x]]], [:yielder, 3, 3, [[:yielder, 3, :x], [:yielder, 3, :x], [:yielder, 3, :x]]], [:some, 1, 1, [[:some, 3, :x]]], [:hash, 3, [[:hash, 3, :k], [:hash, 3, :k], [:hash, 3, :k]], 3], [1, nil, nil, nil, nil, nil]]
+`},
+	// Array#sort_by is Go (sortByKeys), not mruby-enum-ext's Ruby version,
+	// which sorted [key, index] pairs with Array#<=>: Array#<=> runs only to
+	// compare keys that are Arrays (3 times here, as in MRI), equal keys keep
+	// their order, and a redefined Integer#<=> is still honoured
+	{"array-sort-by", `
+$calls = 0
+class Array
+  alias __cmp_orig <=>
+  def <=>(o) = ($calls += 1; __cmp_orig(o))
+end
+r = []
+r << %w[bb a cc d ee f].sort_by(&:size)
+r << [[1, 9], [2, 3]].sort_by { |a, b| b }
+r << [3, 1.5, 2].sort_by { |x| x }
+r << [[2, "b"], [1, "z"], [1, "a"]].sort_by { |a| a }
+r << (begin; [1, "a"].sort_by { |x| x }; rescue ArgumentError; :arg; end)
+a = [3, 1, 2]
+r << a.sort_by { |x| a << 0 if a.size < 5; x }
+class Integer
+  alias __o <=>
+  def <=>(o) = -__o(o)
+end
+r << [1, 3, 2].sort_by { |x| x }
+class Integer
+  alias <=> __o
+end
+r << $calls
+p r
+`, `[["a", "d", "f", "bb", "cc", "ee"], [[2, 3], [1, 9]], [1.5, 2, 3], [[1, "a"], [1, "z"], [2, "b"]], :arg, [0, 0, 1, 2, 3], [3, 2, 1], 3]
+`},
+	// the Go fast paths of Enumerable methods mruby has in Ruby (enum_fast.go):
+	// a Hash's pairs for |k, v| and |kv| blocks, an early stop that runs the
+	// #each's ensure and stays inside a nested walk, throw and break through
+	// them, a redefined Integer#<=>; expected output from MRI
+	{"enum-fast-paths", `
+$log = []
+class Bag; include Enumerable; def initialize(*a) = @a = a; def each(&b) = (@a.each(&b); self); end
+class EnsureEach; include Enumerable; def each; yield 1; yield 2; yield 3; ensure; $log << :ensured; end; end
+h = {a: 1, b: 2, c: 3}
+r = []
+r << h.map { |k, v| [k, v] } << h.map { |kv| kv } << h.select { |k, v| v > 1 } << h.reject { |k, v| v > 1 }
+r << (1..6).select(&:even?) << (1..4).map { |x| x * x } << Bag.new(3, 1, 2).sort_by { |x| x }
+r << [3, 1, 2].minmax << [3, 1, 2].min << %w[b a c].max << h.min_by { |k, v| -v } << (1..9).max_by { |x| x % 4 }
+r << (1..100).sum << (1...1).sum << (1..10).sum(0.5) << [1, 2.5].sum << (1..4).inject(:*) << h.sum { |k, v| v }
+r << [1, 1, 2].tally << Bag.new(1, 2, 3, 4, 5).each_slice(2).to_a
+x = []; (1..4).each_cons(2) { |c| x << c }; r << x
+r << [nil, false].any? << [1, nil].all? << h.none? { |k, v| v > 3 } << (1..).find { |i| i * i > 50 }
+r << Bag.new(1, 2).include?(2.0) << h.include?(:a) << h.each_with_index.to_a.size
+$log = []; r << EnsureEach.new.find { |i| i == 2 } << $log
+r << Bag.new(1, 2, 3).find { |i| Bag.new(4, 5).any? { |j| j == 5 } && i == 2 }
+r << catch(:t) { Bag.new(1, 2).map { |i| throw :t, i * 7 } }
+r << h.map { |k, v| break k }
+r << (begin; [1, "a"].max; rescue ArgumentError => e; e.class; end)
+class Integer; alias __o <=>; def <=>(o) = -__o(o); end
+r << [3, 1, 2].min << [3, 1, 2].minmax
+class Integer; alias <=> __o; end
+p r
+`, `[[[:a, 1], [:b, 2], [:c, 3]], [[:a, 1], [:b, 2], [:c, 3]], {b: 2, c: 3}, {a: 1}, [2, 4, 6], [1, 4, 9, 16], [1, 2, 3], [1, 3], 1, "c", [:c, 3], 3, 5050, 0, 55.5, 3.5, 24, 6, {1 => 2, 2 => 1}, [[1, 2], [3, 4], [5]], [[1, 2], [2, 3], [3, 4]], false, false, true, 8, true, true, 3, 2, [:ensured], 2, 7, :a, ArgumentError, 3, [3, 1]]
+`},
+	// String#swapcase (string_swapcase.go): Unicode letters, :ascii, a binary
+	// String's ASCII letters only, "ß", swapcase! on an unchanged or frozen
+	// String, and Symbol#swapcase through it; expected output from MRI
+	{"string-swapcase", `
+r = []
+r << "Hello World 123".swapcase << "ÀéÎõ".swapcase << "".swapcase << "abc".swapcase(:ascii) << "Àé".swapcase(:ascii)
+s = +"aBc"; r << s.swapcase! << s << (+"123").swapcase!
+r << (begin; "aB".freeze.swapcase!; rescue => e; e.class; end)
+r << :aBc.swapcase << :Hello.swapcase << "x\xFFY".b.swapcase << "ß".swapcase
+r << (begin; "a".swapcase(:bogus); rescue => e; e.class; end)
+p r
+`, `["hELLO wORLD 123", "àÉîÕ", "", "ABC", "Àé", "AbC", "AbC", nil, FrozenError, :AbC, :hELLO, "X\xFFy", "SS", ArgumentError]
+`},
+	// a call site warmed before `using` takes the refinement after it,
+	// whatever fast path it cached (inline Go, inline bytecode, block send);
+	// defined?(@x) is not a call, so refining the helper changes nothing
+	{"refinement-after-warm-site", `
+class RW
+  def go = :base
+  def blk = yield
+end
+class Object
+  def nap = :base
+end
+module RWRef
+  refine Kernel do
+    def __defined_ivar?(_) = :refined
+  end
+  refine RW do
+    def go = :refined
+    def blk = [:refined, yield]
+  end
+  refine Object do
+    def nap = :refined
+  end
+end
+o = RW.new
+r = []
+i = 0
+while i < 4
+  using RWRef if i == 2
+  r << [defined?(@x), o.go, o.blk { 1 }, nil.nap]
+  i += 1
+end
+p r
+`, `[[nil, :base, 1, :base], [nil, :base, 1, :base], [nil, :refined, [:refined, 1], :refined], [nil, :refined, [:refined, 1], :refined]]
+`},
+	// defined?(@x) answers in place (opDefinedIvar), one frozen String
+	{"defined-ivar-inline", `
+class D
+  def initialize; @x = nil; end
+  def x? = defined?(@x)
+  def y? = defined?(@y)
+  def set_y = @y = 1
+end
+d = D.new
+r = []
+3.times { r << d.x? << d.y? }
+d.set_y
+r << d.y?
+r << d.x?.frozen?
+r << d.x?.equal?(d.x?)
+r << defined?(@top)
+@top = 1
+r << defined?(@top)
+class Integer; def iv? = defined?(@a); end
+r << 5.iv?
+p r
+`, `["instance-variable", nil, "instance-variable", nil, "instance-variable", nil, "instance-variable", true, true, nil, "instance-variable", nil]
+`},
+	// blocks called from Go (CallProcKw) skip a simple ENTER
+	// (enterSimpleBlock): spread, missing and extra arguments, lambdas
+	{"go-called-block-enter", `
+r = []
+[[1, 2], [3, 4]].each { |a, b| r << [a, b] }
+[[1, 2]].each { |a| r << a }
+[5, 6].each_with_index { |a| r << a }
+[5, 6].each_with_index { |a, i, z| r << [a, i, z] }
+{k: 1}.each { |k| r << k }
+{k: 1}.each { |k, v| r << [k, v] }
+2.times { |a, b| r << [a, b] }
+r << [1].map { |x| y = x * 2; [x, y] }
+r << ([1].each(&->(a, b) {}) rescue $!.class)
+r << [7].map(&->(a) { a + 1 })
+r << [[8, 9]].map(&->(a) { a })
+r << [1, 2].inject { |s, x| s + x }
+r << [3, 4].each_slice(1).map { |a,| a }
+p r
+`, `[[1, 2], [3, 4], [1, 2], 5, 6, [5, 0, nil], [6, 1, nil], [:k, 1], [:k, 1], [0, nil], [1, nil], [[1, 2]], ArgumentError, [8], [[8, 9]], 3, [3, 4]]
+`},
 }
 
 func TestRunPrograms(t *testing.T) {
@@ -889,13 +3591,126 @@ func TestExpectationsMatchMRI(t *testing.T) {
 	}
 }
 
+// TestRubyConstants: RUBY_ constants as standalone oruby's (mruby.go):
+// oruby's values (not MRI's), frozen, the same objects as Ruby::X.
+func TestRubyConstants(t *testing.T) {
+	got, err := run(t, `p [RUBY_DESCRIPTION.start_with?("oruby 0.1.0 (4.1.0) ["), RUBY_ENGINE, RUBY_ENGINE_VERSION, RUBY_VERSION, RUBY_PATCHLEVEL, RUBY_RELEASE_DATE, RUBY_REVISION]
+p [RUBY_DESCRIPTION.frozen?, RUBY_VERSION.equal?(Ruby::VERSION), Ruby::ENGINE, RUBY_COPYRIGHT.start_with?("oruby - Copyright")]`)
+	want := "[true, \"oruby\", \"0.1.0\", \"4.1.0\", 0, \"2026-11-01\", \"oruby\"]\n[true, true, \"oruby\", true]\n"
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+// TestConstSourceLocation: where constants were set from Ruby code (class,
+// module, assignment, const_set, a pending autoload), [] for core ones,
+// nil for missing ones, as MRI 4.1. Interpreted only: compiled code has no
+// Ruby frames to take a location from.
+func TestConstSourceLocation(t *testing.T) {
+	got, err := run(t, `module Outer
+  X = 1
+  class Inner
+  end
+  module Mixin
+    Y = 2
+  end
+end
+class Kid
+  include Outer::Mixin
+end
+Outer.const_set(:Z, 3)
+autoload :Lazy, "nope/lazy"
+r = []
+r << Outer.const_source_location(:X) << Object.const_source_location("Outer::Inner") << Object.const_source_location(:Outer)
+r << Kid.const_source_location(:Y) << Kid.const_source_location(:Y, false) << Outer.const_source_location(:Z)
+r << Object.const_source_location(:String) << Object.const_source_location(:Nope) << Object.const_source_location("Outer::Nope")
+r << Object.const_source_location(:Lazy) << Outer::Inner.const_source_location(:String)
+puts r.map { |l| l && !l.empty? ? [l[0] == __FILE__, l[1]] : l }.inspect`)
+	want := "[[true, 2], [true, 3], [true, 1], [true, 6], nil, [true, 12], [], nil, nil, [true, 13], []]\n"
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v\nwant %q", got, err, want)
+	}
+}
+
+// TestProgramExit: how a program ends, as MRI 4.1: an uncaught error is
+// reported, then the at_exit handlers run, the last registered first;
+// exit gives its status quietly; an exit in a handler sets the status; an
+// error in a handler is reported as an uncaught one is.
+func TestProgramExit(t *testing.T) {
+	for _, tc := range []struct {
+		src, out, errHas string
+		code             int
+	}{
+		{`at_exit { puts "ae1" }; at_exit { puts "ae2" }; raise "boom"`, "ae2\nae1\n", "boom (RuntimeError)", 1},
+		{`at_exit { puts "ae" }; exit 4`, "ae\n", "", 4},
+		{"x = 41\nat_exit { puts x + 1 }\nputs \"main\"", "main\n42\n", "", 0},
+		// finalizers run at exit after the at_exit handlers, with the object's
+		// id (Ferrum stops Chrome so); an undefined one does not
+		{"o = Object.new; ObjectSpace.define_finalizer(o, proc { |id| puts \"fin #{id == o.object_id}\" })\nx = Object.new; ObjectSpace.define_finalizer(x) { puts \"never\" }; ObjectSpace.undefine_finalizer(x)\nat_exit { puts \"ae\" }; puts \"main\"", "main\nae\nfin true\n", "", 0},
+		{`at_exit { exit 7 }; puts "main"`, "main\n", "", 7},
+		// an error in a handler is printed with its backtrace (MRI:
+		// "ae.rb:1:in 'Object#f': late (ArgumentError)", then
+		// "\tfrom ae.rb:2:in 'block in <main>'")
+		{"def f = raise(ArgumentError, \"late\")\nat_exit { f }\nputs \"main\"", "main\n", ": late (ArgumentError)\n\tfrom ", 1},
+	} {
+		bin := compile(t, tc.src, true)
+		mrb := Open()
+		var out, errOut bytes.Buffer
+		mrb.Stdout, mrb.Stderr = &out, &errOut
+		_, err := mrb.LoadIrepBytes(bin)
+		code := 0
+		if err != nil {
+			code, _ = mrb.ReportException("t", err)
+		} else {
+			code = mrb.FinishProgram("t")
+		}
+		mrb.Close()
+		if out.String() != tc.out || code != tc.code || !strings.Contains(errOut.String(), tc.errHas) || tc.errHas == "" && errOut.Len() > 0 {
+			t.Errorf("%s: out %q stderr %q code %d; want out %q, stderr with %q, code %d", tc.src, out.String(), errOut.String(), code, tc.out, tc.errHas, tc.code)
+		}
+	}
+}
+
+// TestConstAddedLargeFrame: a const_added hook that runs Ruby while a class
+// body with a large frame (a big literal) sets a constant: the VM reloads its
+// registers after SETCONST (the hook can move the stack). Without that the
+// class body's self read as the Hash (i18n's transliterator). MRI 4.1:
+// [true, true, 120].
+func TestConstAddedLargeFrame(t *testing.T) {
+	var pairs []string
+	for i := 0; i < 120; i++ {
+		pairs = append(pairs, fmt.Sprintf("%q => %d", fmt.Sprintf("k%d", i), i))
+	}
+	got, err := run(t, `
+def deep(n) = n == 0 ? 0 : deep(n - 1) + 1
+module Hook
+  def const_added(n)
+    deep(50)
+    super
+  end
+end
+Module.prepend(Hook)
+class Foo
+  BIG = {`+strings.Join(pairs, ", ")+`}.freeze
+  def a = 1
+  private
+  def x = 1
+end
+p [Foo.private_method_defined?(:x), Foo.public_method_defined?(:a), Foo::BIG.size]`)
+	if err != nil || got != "[true, true, 120]\n" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
 func TestUncaughtException(t *testing.T) {
-	_, err := run(t, "def f = raise(ArgumentError, 'bad')\nf")
+	mrb := Open()
+	defer mrb.Close()
+	_, err := mrb.LoadIrepBytes(compile(t, "def f = raise(ArgumentError, 'bad')\nf", true))
 	if err == nil || err.Error() != "bad (ArgumentError)" {
 		t.Fatalf("err = %v", err)
 	}
 	re := err.(*RubyError)
-	bt := re.Exception().exc().backtrace
+	bt := mrb.ExcBacktrace(re.Exception())
 	if bt.Type() != MrbTTArray || len(bt.ary().a) < 2 || !strings.Contains(bt.ary().a[0].String(), "t.rb:1") {
 		t.Errorf("backtrace = %v", bt.Array())
 	}
@@ -938,6 +3753,39 @@ def ruby_side(a, b) = a * b
 	}
 }
 
+func TestMovePairPreservesOrderAndBranchEntry(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	for _, test := range []struct {
+		name string
+		cond Opcode
+		want int64
+	}{
+		{"fallthrough", OpLOADFALSE, 1},
+		{"jump-to-second-move", OpLOADTRUE, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ir := &Irep{Nlocals: 1, Nregs: 5, Iseq: []byte{
+				byte(OpLOADI_1), 1,
+				byte(OpLOADI_2), 2,
+				byte(test.cond), 3,
+				byte(OpJMPIF), 3, 0, 3,
+				byte(OpMOVE), 2, 1,
+				byte(OpMOVE), 4, 2,
+				byte(OpRETURN), 4,
+			}}
+			if got := ir.decoded(mrb).insns[4].op(); got != opMovePair {
+				t.Fatalf("first MOVE decoded as %v, want opMovePair", got)
+			}
+			v, err := mrb.RunIrep(ir)
+			if err != nil || v.Int() != test.want {
+				t.Fatalf("RunIrep = %v, %v, want %d", v, err, test.want)
+			}
+		})
+	}
+}
+
 func TestExtensionOpcodeAndDebugTag(t *testing.T) {
 	mrb := Open()
 	defer mrb.Close()
@@ -972,5 +3820,121 @@ func TestExtensionOpcodeAndDebugTag(t *testing.T) {
 	v, err := mrb.RunIrep(ir)
 	if err != nil || v.Int() != 42 || !seen {
 		t.Fatalf("v=%d err=%v seen=%v", v.Int(), err, seen)
+	}
+}
+
+func TestCoalesceReturns(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	// MOVE R[2], R[1]; RETURN R[2] (R[2] >= Nlocals=2) -> RETURN R[1]
+	irMove := &Irep{Nlocals: 2, Nregs: 3, Iseq: []byte{
+		byte(OpLOADI8), 1, 77,
+		byte(OpMOVE), 2, 1,
+		byte(OpRETURN), 2,
+	}}
+	if op := irMove.decoded(mrb).insns[1].op(); op != OpRETURN {
+		t.Fatalf("decoded op = %v, want OpRETURN", op)
+	}
+	v, err := mrb.RunIrep(irMove)
+	if err != nil || v.Int() != 77 {
+		t.Fatalf("irMove = (%v, %v), want 77", v, err)
+	}
+
+	// LOADTRUE R[1]; RETURN R[1] -> RETTRUE
+	irTrue := &Irep{Nlocals: 1, Nregs: 2, Iseq: []byte{
+		byte(OpLOADTRUE), 1,
+		byte(OpRETURN), 1,
+	}}
+	if op := irTrue.decoded(mrb).insns[0].op(); op != OpRETTRUE {
+		t.Fatalf("decoded op = %v, want OpRETTRUE", op)
+	}
+	v, err = mrb.RunIrep(irTrue)
+	if err != nil || !v.IsTrue() {
+		t.Fatalf("irTrue = (%v, %v), want true", v, err)
+	}
+
+	// Jump into the second instruction (RETURN) must NOT coalesce the first.
+	irJump := &Irep{Nlocals: 1, Nregs: 3, Iseq: []byte{
+		byte(OpLOADTRUE), 2,
+		byte(OpJMPIF), 2, 0, 2, // jumps to RETURN 1 (insn 3)
+		byte(OpLOADFALSE), 1,
+		byte(OpRETURN), 1,
+	}}
+	if op := irJump.decoded(mrb).insns[2].op(); op != OpLOADFALSE {
+		t.Fatalf("jumped target coalesced unexpectedly: %v", op)
+	}
+	v, err = mrb.RunIrep(irJump)
+	if err != nil || !v.IsNil() {
+		t.Fatalf("irJump = (%v, %v), want nil", v, err)
+	}
+}
+
+// TestProcBinding: Proc#binding is the frame the block was made in, its
+// locals readable and writable through the Binding (MRI 4.1's output).
+// Interpreted only: a compiled block has no bytecode, so its binding has
+// its self and no locals.
+func TestProcBinding(t *testing.T) {
+	got, err := run(t, `class Counter
+  def make
+    total = 10
+    tag = :c
+    blk = proc { |x| inner = x }
+    [blk, blk.binding]
+  end
+end
+blk, b = Counter.new.make
+p b.receiver.class, b.local_variables.sort, b.local_variable_get(:total), b.local_variable_defined?(:inner)
+b.local_variable_set(:total, 11)
+p b.local_variable_get(:total)
+def outer_m(&blk) = blk.binding
+y = 5
+bb = outer_m { y + 1 }
+p bb.local_variable_get(:y), bb.receiver.equal?(self)
+p method(:puts).to_proc.binding.class
+`)
+	want := `Counter
+[:blk, :tag, :total]
+10
+false
+11
+5
+true
+Binding
+`
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+// TestKernelConversionHelpers: Kernel.__responds?, __cname and __to_int, the
+// helpers the Ruby libraries shared with the cgo build call (io_methods.rb),
+// answer as the cgo build's core_ext/00_convert.rb (bin/oruby's output).
+func TestKernelConversionHelpers(t *testing.T) {
+	got, err := run(t, `class RTM; def respond_to_missing?(m, p = false) = m == :to_path; end
+b = BasicObject.new
+p Kernel.__responds?(1, :+), Kernel.__responds?(RTM.new, :to_path), Kernel.__responds?(RTM.new, :x), Kernel.__responds?(b, :__id__), Kernel.__responds?(b, :zz)
+p Kernel.__cname(nil), Kernel.__cname(1), Kernel.__cname(b)
+p Kernel.__to_int(5), Kernel.__to_int(5.9), Kernel.__to_int(-2.5), Kernel.__to_int(2**70)
+p((Kernel.__to_int("x") rescue [$!.class, $!.message]))
+p((Kernel.__to_int(Float::NAN) rescue [$!.class, $!.message]))
+`)
+	want := `true
+true
+false
+true
+false
+"nil"
+Integer
+BasicObject
+5
+5
+-2
+1180591620717411303424
+[TypeError, "no implicit conversion of String into Integer"]
+[FloatDomainError, "NaN"]
+`
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want %q", got, err, want)
 	}
 }

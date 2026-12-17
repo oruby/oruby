@@ -6,16 +6,23 @@ import (
 	"fmt"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/pure"
 )
 
 // Decoder converts an mruby compiled IRep into an intermediate representation (IRepUnit).
 type Decoder struct {
-	mrb *oruby.MrbState
+	mrb         *oruby.MrbState
+	pureRuntime bool
 }
 
 // NewDecoder creates a new IRep decoder.
 func NewDecoder(mrb *oruby.MrbState) *Decoder {
-	return &Decoder{mrb: mrb}
+	return NewDecoderForRuntime(mrb, RuntimeCgo)
+}
+
+// NewDecoderForRuntime enables the bytecode analyses needed by the selected runtime.
+func NewDecoderForRuntime(mrb *oruby.MrbState, runtime string) *Decoder {
+	return &Decoder{mrb: mrb, pureRuntime: runtime == RuntimePure}
 }
 
 // Decode translates an MrbIrep into an IRepUnit tree.
@@ -32,10 +39,11 @@ func (d *Decoder) decodeUnit(irep oruby.MrbIrep, unitCounter *int) (*IRepUnit, e
 	*unitCounter++
 
 	unit := &IRepUnit{
-		Index:   currIdx,
-		NLocals: irep.NLocals(),
-		NRegs:   irep.NRegs(),
-		Flags:   irep.Flags(),
+		pureRuntime: d.pureRuntime,
+		Index:       currIdx,
+		NLocals:     irep.NLocals(),
+		NRegs:       irep.NRegs(),
+		Flags:       irep.Flags(),
 	}
 
 	// 1. Decode Symbols
@@ -96,6 +104,16 @@ func (d *Decoder) decodeUnit(irep oruby.MrbIrep, unitCounter *int) (*IRepUnit, e
 		unit.Children[i] = childUnit
 	}
 
+	if d.pureRuntime && len(insns) > 0 && insns[0].Op == OpENTER && insns[0].A&1 != 0 {
+		unit.forwardBlock = pure.AotBlockParamForwardOnly(blockAnalysisIrep(irep), func(sym pure.MrbSym) string {
+			return d.mrb.SymName(oruby.MrbSym(sym))
+		})
+	}
+
+	if d.pureRuntime {
+		unit.reflectiveEval = sendsLiteralEval(unit)
+	}
+
 	if currIdx > 0 {
 		if need, hasUsing, why := subtreeNeedsVM(unit); need && !hasUsing {
 			var buf bytes.Buffer
@@ -107,6 +125,18 @@ func (d *Decoder) decodeUnit(irep oruby.MrbIrep, unitCounter *int) (*IRepUnit, e
 	}
 
 	return unit, nil
+}
+
+// blockAnalysisIrep adapts the compiler's bytecode for the VM's analysis.
+func blockAnalysisIrep(irep oruby.MrbIrep) *pure.Irep {
+	ir := &pure.Irep{Iseq: irep.ISeq(), Syms: make([]pure.MrbSym, irep.SLen()), Reps: make([]*pure.Irep, irep.RLen())}
+	for i := range ir.Syms {
+		ir.Syms[i] = pure.MrbSym(irep.Syms(i))
+	}
+	for i := range ir.Reps {
+		ir.Reps[i] = blockAnalysisIrep(irep.Reps(i))
+	}
+	return ir
 }
 
 func (d *Decoder) decodeISeq(iseq []byte) ([]Instruction, error) {

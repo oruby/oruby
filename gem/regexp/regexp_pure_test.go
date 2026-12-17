@@ -32,6 +32,19 @@ func TestRegexpPure(t *testing.T) {
 		t.Fatalf("Regexp#match? = %v, %v; want true", okV, err)
 	}
 
+	subject := mrb.StrNew("éabc-123")
+	for _, tc := range []struct {
+		pos  int64
+		want bool
+	}{{1, true}, {-4, false}, {20, false}} {
+		for _, call := range []struct{ recv, pattern pure.Value }{{re, subject}, {subject, re}} {
+			got, err := mrb.Funcall(call.recv, "match?", call.pattern, pure.IntValue(tc.pos))
+			if err != nil || got.Bool() != tc.want {
+				t.Fatalf("match? at %d = %v, %v; want %v", tc.pos, got, err, tc.want)
+			}
+		}
+	}
+
 	md, err := mrb.Funcall(re, "match", mrb.StrNew("pre foo-42 post"))
 	if err != nil || md.IsNil() {
 		t.Fatalf("Regexp#match = %v, %v", md, err)

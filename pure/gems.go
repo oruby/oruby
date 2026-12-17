@@ -25,6 +25,10 @@ var (
 	gemsMu   sync.RWMutex
 	gems     = make(map[string]func(*MrbState) interface{})
 	lazyGems = make(map[string]func(*MrbState) interface{})
+	// gemAliases marks lazyGems entries made by GemAlias: a gem registered
+	// under the same name (the feature itself, e.g. goext/erb's erb/escape)
+	// takes their place, in either registration order
+	gemAliases = make(map[string]bool)
 )
 
 // Gem registers an eagerly initialized Go gem under name.
@@ -50,23 +54,52 @@ func LazyGem(name string, initFn func(*MrbState) interface{}) {
 	}
 	gemsMu.Lock()
 	defer gemsMu.Unlock()
-	if _, dup := lazyGems[name]; dup {
+	if _, dup := lazyGems[name]; dup && !gemAliases[name] {
 		panic("lazy gem register called twice for gem " + name)
 	}
 	if _, dup := gems[name]; dup {
 		panic("gem register called twice for gem " + name)
 	}
+	delete(gemAliases, name)
 	lazyGems[name] = initFn
 }
 
-// GemAlias registers a require alias pointing to target.
+// fallbackGems are Go gems that only stand in for a Ruby library: a mounted
+// bundle's copy of it is required instead (MarkFallbackGem).
+var fallbackGems = map[string]bool{}
+
+// MarkFallbackGem marks Go gem name as a stand-in: require prefers a
+// mounted bundle's library of that name (logger, ostruct: partial Go
+// versions of pure-Ruby libraries an app's bundle carries complete).
+func MarkFallbackGem(name string) {
+	gemsMu.Lock()
+	defer gemsMu.Unlock()
+	fallbackGems[name] = true
+}
+
+// GemAlias registers a require alias pointing to target. A gem registered
+// under name itself takes precedence over the alias.
 func GemAlias(name, target string) {
-	LazyGem(name, func(mrb *MrbState) interface{} {
+	if name == "" {
+		panic("error - empty name not allowed")
+	}
+	gemsMu.Lock()
+	defer gemsMu.Unlock()
+	_, lazy := lazyGems[name]
+	_, eager := gems[name]
+	if eager || lazy && !gemAliases[name] {
+		return
+	}
+	if lazy {
+		panic("gem alias registered twice for " + name)
+	}
+	gemAliases[name] = true
+	lazyGems[name] = func(mrb *MrbState) interface{} {
 		if _, err := mrb.Resolve(target); err != nil {
 			panic(fmt.Sprintf("gem alias %v: %v", name, err))
 		}
 		return nil
-	})
+	}
 }
 
 // GemNames lists all registered Go gem names, sorted.
@@ -145,7 +178,18 @@ func (mrb *MrbState) Require(name string) (bool, error) {
 	if !isGem {
 		_, isGem = lazyGems[name]
 	}
+	fallback := fallbackGems[name]
 	gemsMu.RUnlock()
+	if isGem && fallback {
+		// a stand-in for a library a mounted bundle may carry: the bundle's
+		// own copy wins (a newer bundled gem wins, as for oruby's own gems)
+		if ok, err, handled := mrb.requireFromOrbs(name); handled {
+			if err == nil {
+				mrb.features[name] = nil
+			}
+			return ok, err
+		}
+	}
 	if isGem {
 		return mrb.Resolve(name)
 	}
@@ -159,43 +203,88 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 	if len(mrb.orbs) == 0 {
 		return false, nil, false
 	}
-	p := strings.ReplaceAll(name, "\\", "/")
+	if strings.IndexByte(name, '\\') >= 0 {
+		name = strings.ReplaceAll(name, "\\", "/")
+	}
+	hasExt := strings.HasSuffix(name, ".rb") || strings.HasSuffix(name, ".mrb")
+	loadEntry := func(orb *OrbFile, e *OrbEntry) (bool, error, bool) {
+		root := orb.MountRoot
+		if root == "" {
+			root = "/@orb/0"
+		}
+		vp := root + "/" + e.Path
+		if _, loaded := mrb.features[vp]; loaded {
+			return false, nil, true
+		}
+		mrb.features[vp] = nil
+		mrb.features[name] = nil
+		if fn := orb.aot[e.Path]; fn != nil {
+			if _, err := fn(mrb); err != nil {
+				delete(mrb.features, vp)
+				delete(mrb.features, name)
+				return false, err, true
+			}
+			return true, nil, true
+		}
+		var err error
+		if e.Kind == orbKindRuby {
+			_, err = mrb.EvalString(string(orb.EntryData(e)), vp, 1, mrb.topSelf, mrb.objectClass)
+		} else {
+			_, err = mrb.loadOrbIrep(orb.EntryData(e))
+		}
+		if err != nil {
+			delete(mrb.features, vp)
+			delete(mrb.features, name)
+			return false, err, true
+		}
+		return true, nil, true
+	}
+	tryOrb := func(orb *OrbFile, raw string) (bool, error, bool) {
+		rel := NormalizeOrbPath(raw)
+		if e, ok := orb.Lookup(rel); ok && (e.Kind == orbKindMrb || e.Kind == orbKindRuby) {
+			return loadEntry(orb, e)
+		}
+		if !hasExt {
+			if e, ok := orb.Lookup(rel + ".rb"); ok && (e.Kind == orbKindMrb || e.Kind == orbKindRuby) {
+				return loadEntry(orb, e)
+			}
+			if e, ok := orb.Lookup(rel + ".mrb"); ok && (e.Kind == orbKindMrb || e.Kind == orbKindRuby) {
+				return loadEntry(orb, e)
+			}
+		}
+		return false, nil, false
+	}
+	// a feature name is searched in the bundle's load path directories
+	// ($LOAD_PATH order: the bundle's lib first, then the gems' lib dirs)
+	if !strings.HasPrefix(name, "/") && !strings.HasPrefix(name, "./") && !strings.HasPrefix(name, "../") {
+		if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
+			for _, entry := range lp.ary().a {
+				if entry.Type() != MrbTTString {
+					continue
+				}
+				dir := string(entry.str().b)
+				for _, orb := range mrb.orbs {
+					if root := orb.MountRoot; root != "" && (dir == root || strings.HasPrefix(dir, root+"/")) {
+						if ok, err, handled := tryOrb(orb, strings.TrimPrefix(dir, root)+"/"+name); handled {
+							return ok, err, true
+						}
+					}
+				}
+			}
+		}
+	}
+	// a virtual path (/@orb/<n>/...) or a path relative to the bundle root
+	p := name
 	for _, prefix := range []string{"/@orb/0/", "/@orb/", OrbVirtualRoot + "/0/", OrbVirtualRoot + "/"} {
 		p = strings.TrimPrefix(p, prefix)
 	}
-	p = NormalizeOrbPath(p)
-	cands := []string{p}
-	if !strings.HasSuffix(p, ".rb") && !strings.HasSuffix(p, ".mrb") {
-		cands = append(cands, p+".rb", p+".mrb")
-	}
 	for _, orb := range mrb.orbs {
-		for _, c := range cands {
-			e, ok := orb.Lookup(c)
-			if !ok {
-				continue
-			}
-			vp := OrbVirtualRoot + "/0/" + e.Path
-			if _, loaded := mrb.features[vp]; loaded {
-				return false, nil, true
-			}
-			mrb.features[vp] = nil
-			mrb.features[name] = nil
-			if fn := orb.aot[e.Path]; fn != nil {
-				if _, err := fn(mrb); err != nil {
-					delete(mrb.features, vp)
-					delete(mrb.features, name)
-					return false, err, true
-				}
-				return true, nil, true
-			}
-			if e.DataSize > 0 {
-				if _, err := mrb.LoadIrepBytes(orb.EntryData(e)); err != nil {
-					delete(mrb.features, vp)
-					delete(mrb.features, name)
-					return false, err, true
-				}
-				return true, nil, true
-			}
+		rel := p
+		if root := orb.MountRoot; root != "" && strings.HasPrefix(name, root+"/") {
+			rel = strings.TrimPrefix(name, root+"/")
+		}
+		if ok, err, handled := tryOrb(orb, rel); handled {
+			return ok, err, true
 		}
 	}
 	return false, nil, false
@@ -217,12 +306,138 @@ func (mrb *MrbState) GemAvailable(name string) bool {
 	return ok
 }
 
+// loadOrbIrep runs a mounted bundle's bytecode under its virtual path: the
+// file name it was compiled under (relative) becomes /@orb/<n>/... in its
+// debug info and in its __FILE__ literals, as a required file's full path
+// is in MRI (caller_locations' path, Zeitwerk's for_gem, backtraces).
+func (mrb *MrbState) loadOrbIrep(bin []byte) (Value, error) {
+	var ir *Irep
+	if mrb.shared != nil {
+		scope := ""
+		switch len(mrb.orbs) {
+		case 0:
+			scope = "orb:0"
+		case 1:
+			scope = "orb:1"
+		case 2:
+			scope = "orb:2"
+		default:
+			scope = fmt.Sprintf("orb:%d", len(mrb.orbs))
+		}
+		var err error
+		ir, err = mrb.shared.getOrLoadIrep(scope, bin, func(loaded *Irep) {
+			if old := loaded.FirstFilename(); old != "" {
+				if vp := mrb.orbSourcePath(old); vp != old {
+					relocateIrep(loaded, old, vp)
+				}
+			}
+		})
+		if err != nil {
+			return nilValue, err
+		}
+	} else {
+		lb, err := ReadIrep(mrb.SymbolTable, bin)
+		if err != nil {
+			return nilValue, err
+		}
+		if old := lb.Irep.FirstFilename(); old != "" {
+			if vp := mrb.orbSourcePath(old); vp != old {
+				relocateIrep(lb.Irep, old, vp)
+			}
+		}
+		ir = lb.Irep
+	}
+	res, err := mrb.RunIrep(ir)
+	mrb.clearIrepCode(ir)
+	return res, err
+}
+
+// relocateIrep renames file from to to in ir and its children: the debug
+// info's file names and the pool strings equal to from (__FILE__).
+func relocateIrep(ir *Irep, from, to string) {
+	if ir.lazyDebug != nil && ir.Debug == nil {
+		ir.lazyDebug.relocateFrom = from
+		ir.lazyDebug.relocateTo = to
+	} else if ir.Debug != nil {
+		for i := range ir.Debug.Files {
+			f := &ir.Debug.Files[i]
+			if f.Filename == from {
+				f.Filename = to
+			}
+		}
+	}
+	for i := range ir.Pool {
+		if p := &ir.Pool[i]; (p.Type == PoolStr || p.Type == PoolSStr) && string(p.Str) == from {
+			p.Str = []byte(to)
+		}
+	}
+	for _, r := range ir.Reps {
+		if r != nil {
+			relocateIrep(r, from, to)
+		}
+	}
+}
+
+// orbSourcePath is the virtual path of a file name a mounted bundle's code
+// was compiled under, or file itself.
+func (mrb *MrbState) orbSourcePath(file string) string {
+	if vp, ok := mrb.orbSourcePaths[file]; ok {
+		return vp
+	}
+	return file
+}
+
+// MountOrbBytes mounts an in-memory .orb bundle at /@orb/<n> and adds its
+// virtual load paths to $LOAD_PATH, its lib first, so the bundle's packed
+// bundler/setup is the one required (orb.go's MountOrb).
 func (mrb *MrbState) MountOrbBytes(name string, data []byte) (*OrbFile, error) {
-	orb, err := ParseOrb(name, data)
+	var orb *OrbFile
+	var err error
+	if mrb.shared != nil {
+		orb, err = mrb.shared.getOrParseOrb(name, data)
+	} else {
+		orb, err = ParseOrb(name, data)
+	}
 	if err != nil {
 		return nil, err
 	}
+	orb.MountRoot = fmt.Sprintf("/@orb/%d", len(mrb.orbs))
 	mrb.orbs = append(mrb.orbs, orb)
+	if mrb.orbSourcePaths == nil {
+		mrb.orbSourcePaths = make(map[string]string)
+	}
+	for _, e := range orb.Entries {
+		if e.Kind != orbKindMrb && e.Kind != orbKindRuby {
+			continue
+		}
+		vp := orb.MountRoot + "/" + e.Path
+		if _, seen := mrb.orbSourcePaths[e.Path]; !seen {
+			mrb.orbSourcePaths[e.Path] = vp
+		}
+		if rb := strings.TrimSuffix(e.Path, ".mrb") + ".rb"; strings.HasSuffix(e.Path, ".mrb") {
+			if _, seen := mrb.orbSourcePaths[rb]; !seen {
+				mrb.orbSourcePaths[rb] = orb.MountRoot + "/" + rb
+			}
+		}
+	}
+	lp := mrb.GVGet(mrb.Intern("$LOAD_PATH"))
+	if lp.Type() != MrbTTArray {
+		return orb, nil
+	}
+	existing := map[string]bool{}
+	for _, v := range lp.ary().a {
+		if v.Type() == MrbTTString {
+			existing[string(v.str().b)] = true
+		}
+	}
+	vlib := orb.MountRoot + "/lib"
+	for _, vp := range orb.VirtualLoadPaths() {
+		if vp == vlib {
+			mrb.AryUnshift(lp, mrb.StrNew(vp))
+		} else if !existing[vp] {
+			mrb.AryPush(lp, mrb.StrNew(vp))
+		}
+	}
 	return orb, nil
 }
 
@@ -279,7 +494,22 @@ func (mrb *MrbState) Call(recv MrbValue, name string, args ...any) Value {
 			vals[i] = mrb.StrNew(fmt.Sprint(x))
 		}
 	}
-	v, err := mrb.Funcall(recv.Value(), name, vals...)
+	self := recv.Value()
+	mid := mrb.Intern(name)
+	method, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	if len(vals) == 0 && self.IsString() && mrb.exc == nil {
+		switch method.special {
+		case methodStrBytesize:
+			return IntValue(int64(len(self.str().b)))
+		case methodStrToS:
+			if realClass(mrb.basicClass(self.basic())) == mrb.stringClass {
+				return self
+			}
+		case methodStrEmptyP:
+			return BoolValue(len(self.str().b) == 0)
+		}
+	}
+	v, err := mrb.callFoundMethod(self, mid, method, owner, vals, nil)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

@@ -9,8 +9,9 @@ class WeakRef < Delegator
 
   def __getobj__
     referent = REFERENTS[self]
-    # mruby emits a nil test here, even for BasicObject referents.
-    return referent unless referent.nil?
+    # nil.equal?: no method call on the referent (a BasicObject has no
+    # nil?, and one it defines must not run), as MRI's weakref
+    return referent unless nil.equal?(referent)
     return nil if REFERENTS.key?(self)
     return yield if block_given?
 

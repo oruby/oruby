@@ -39,16 +39,16 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 	}
 	switch {
 	case x.IsInt() && y.IsInt():
-		a, b := int64(x.n), int64(y.n)
+		a, b := x.Int(), y.Int()
 		switch op {
 		case OpADD:
 			z := a + b
-			if (z > a) == (b > 0) {
+			if fitsFixnum(z) {
 				return IntValue(z), true
 			}
 		case OpSUB:
 			z := a - b
-			if (z < a) == (b > 0) {
+			if fitsFixnum(z) {
 				return IntValue(z), true
 			}
 		case OpMUL:
@@ -56,7 +56,7 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 				return IntValue(0), true
 			}
 			z := a * b
-			if z/b == a && !(a == -1 && b == math.MinInt64) && !(b == -1 && a == math.MinInt64) {
+			if z/b == a && fitsFixnum(z) {
 				return IntValue(z), true
 			}
 		case OpDIV:
@@ -64,10 +64,10 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 				mrb.exc = mrb.newExc(mrb.zeroDivError, "divided by 0").basic()
 				return nilValue, true
 			}
-			if a == math.MinInt64 && b == -1 {
-				break
+			q := floorDiv(a, b)
+			if fitsFixnum(q) {
+				return IntValue(q), true
 			}
-			return IntValue(floorDiv(a, b)), true
 		}
 		// overflow: go through bigint
 		r := mrb.bigArith(op, big.NewInt(a), big.NewInt(b))
@@ -76,19 +76,23 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 		a, b := x.Float(), y.Float()
 		switch op {
 		case OpADD:
-			return FloatValue(a + b), true
+			return mrb.FloatValue(a + b), true
 		case OpSUB:
-			return FloatValue(a - b), true
+			return mrb.FloatValue(a - b), true
 		case OpMUL:
-			return FloatValue(a * b), true
+			return mrb.FloatValue(a * b), true
 		case OpDIV:
-			return FloatValue(a / b), true
+			return mrb.FloatValue(a / b), true
 		}
-	case op == OpADD && x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().c == mrb.stringClass:
+	case op == OpADD && x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().classID == classIDOf(mrb.stringClass):
 		xs, ys := x.str().b, y.str().b
 		nb := make([]byte, 0, len(xs)+len(ys))
 		nb = append(append(nb, xs...), ys...)
-		return mrb.strValue(nb), true
+		v := mrb.strValue(nb)
+		if enc := x.str().flags | y.str().flags; enc&strEncodingMask != 0 {
+			v.str().flags |= strResultEnc(x.str(), y.str())
+		}
+		return v, true
 	}
 	return nilValue, false
 }
@@ -106,7 +110,7 @@ func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 		if x.IsSym() {
 			return falseValue, true
 		}
-		if x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().c == mrb.stringClass {
+		if x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().classID == classIDOf(mrb.stringClass) {
 			return BoolValue(string(x.str().b) == string(y.str().b)), true
 		}
 	}
@@ -116,7 +120,7 @@ func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 	}
 	var r bool
 	if x.IsInt() && y.IsInt() {
-		a, b := int64(x.n), int64(y.n)
+		a, b := x.Int(), y.Int()
 		switch op {
 		case OpEQ:
 			r = a == b
@@ -159,12 +163,12 @@ func (mrb *MrbState) fastAref(recv, idx Value) (Value, bool) {
 	}
 	switch recv.Type() {
 	case MrbTTArray:
-		if recv.ary().c != mrb.arrayClass || !idx.IsInt() {
+		if recv.ary().classID != classIDOf(mrb.arrayClass) || !idx.IsInt() {
 			return nilValue, false
 		}
-		return aryEntry(recv.ary().a, int(int64(idx.n))), true
+		return aryEntry(recv.ary().a, int(idx.Int())), true
 	case MrbTTHash:
-		if recv.hash().c != mrb.hashClass {
+		if recv.hash().classID != classIDOf(mrb.hashClass) {
 			return nilValue, false
 		}
 		h := recv.hash()
@@ -186,10 +190,10 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 	}
 	switch recv.Type() {
 	case MrbTTArray:
-		if recv.ary().c != mrb.arrayClass || !idx.IsInt() || recv.basic().frozen {
+		if recv.ary().classID != classIDOf(mrb.arrayClass) || !idx.IsInt() || recv.basic().frozen {
 			return false
 		}
-		i := int(int64(idx.n))
+		i := int(idx.Int())
 		if i < 0 {
 			i += len(recv.ary().a)
 			if i < 0 {
@@ -199,7 +203,7 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 		mrb.arySet(recv.ary(), i, v)
 		return true
 	case MrbTTHash:
-		if recv.hash().c != mrb.hashClass || recv.basic().frozen {
+		if recv.hash().classID != classIDOf(mrb.hashClass) || recv.basic().frozen {
 			return false
 		}
 		recv.hash().set(mrb, idx, v)
@@ -213,11 +217,11 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 func intAddSub(op Opcode, a, b int64) (int64, bool) {
 	if op == OpADD {
 		z := a + b
-		return z, (z > a) == (b > 0) || b == 0
+		return z, fitsFixnum(z)
 	}
 	if op == OpSUB {
 		z := a - b
-		return z, (z < a) == (b > 0) || b == 0
+		return z, fitsFixnum(z)
 	}
 	return 0, false
 }
@@ -237,6 +241,31 @@ func intCompare(op Opcode, a, b int64) bool {
 	return a == b
 }
 
+func (mrb *MrbState) vmFastArith(ci *CallInfo, op Opcode, x, y Value) (Value, bool) {
+	if len(ci.refinementScope()) != 0 {
+		return nilValue, false
+	}
+	return mrb.fastArith(op, x, y)
+}
+
+func (mrb *MrbState) vmFastCompare(ci *CallInfo, op Opcode, x, y Value) (Value, bool) {
+	if len(ci.refinementScope()) != 0 {
+		return nilValue, false
+	}
+	return mrb.fastCompare(op, x, y)
+}
+
+func (mrb *MrbState) vmFastAref(ci *CallInfo, recv, index Value) (Value, bool) {
+	if len(ci.refinementScope()) != 0 {
+		return nilValue, false
+	}
+	return mrb.fastAref(recv, index)
+}
+
+func (mrb *MrbState) vmFastAset(ci *CallInfo, recv, index, value Value) bool {
+	return len(ci.refinementScope()) == 0 && mrb.fastAset(recv, index, value)
+}
+
 // addILV is OP_ADDILV/OP_SUBILV beyond Integers: R[a] = R[a] +/- imm for
 // Floats, else the operator method called from Go (R[a] is a local, so the
 // call cannot be laid out over the registers above it).
@@ -246,12 +275,22 @@ func (mrb *MrbState) addILV(sub bool, a int, imm uint16) error {
 		aop = OpSUB
 	}
 	c := mrb.c
-	base := c.cis[c.ci].base
-	if v, ok := mrb.fastArith(aop, c.stack[base+a], IntValue(int64(imm))); ok {
+	ci := c.cis[c.ci]
+	base := ci.base
+	if v, ok := mrb.vmFastArith(ci, aop, c.stack[base+a], IntValue(int64(imm))); ok {
 		c.stack[base+a] = v
 		return nil
 	}
-	v, err := mrb.FuncallArgv(c.stack[base+a], arithSym(mrb, aop), []Value{IntValue(int64(imm))}, nil)
+	recv, name := c.stack[base+a], arithSym(mrb, aop)
+	arg := []Value{IntValue(int64(imm))}
+	var v Value
+	var err error
+	if scope := ci.refinementScope(); len(scope) > 0 {
+		method, owner := lookupRefinedMethod(scope, mrb.ClassOf(recv), name, nil)
+		v, err = mrb.callFoundMethod(recv, name, method, owner, arg, nil)
+	} else {
+		v, err = mrb.FuncallArgv(recv, name, arg, nil)
+	}
 	if err != nil {
 		return err
 	}

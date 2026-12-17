@@ -2,13 +2,16 @@ package pure
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"sync"
 	"sync/atomic"
 )
@@ -72,6 +75,7 @@ type evalCacheKey struct {
 	filename string
 	line     int
 	sum      [sha256.Size]byte
+	scope    string
 }
 
 // SubprocessEvalCompiler compiles Ruby source strings by talking to a persistent
@@ -96,20 +100,24 @@ func NewSubprocessEvalCompiler(binPath string) *SubprocessEvalCompiler {
 // Compile compiles src at filename:line into RITE bytecode, returning cached
 // bytes on repeated identical inputs.
 func (s *SubprocessEvalCompiler) Compile(src, filename string, line int) ([]byte, error) {
+	return s.compile(src, filename, line, "")
+}
+
+// CompileWithLocals compiles against the caller's lexical scopes, ordered
+// from innermost to outermost. Each entry keeps the original register index.
+func (s *SubprocessEvalCompiler) CompileWithLocals(src, filename string, line int, scopes [][]string) ([]byte, error) {
+	scope, err := json.Marshal(scopes)
+	if err != nil {
+		return nil, err
+	}
+	return s.compile(src, filename, line, string(scope))
+}
+
+func (s *SubprocessEvalCompiler) compile(src, filename string, line int, scope string) ([]byte, error) {
 	if s.closed.Load() {
 		return nil, errors.New("eval compiler is closed")
 	}
-	if filename == "" {
-		filename = "(eval)"
-	}
-	if line <= 0 {
-		line = 1
-	}
-	key := evalCacheKey{
-		filename: filename,
-		line:     line,
-		sum:      sha256.Sum256([]byte(src)),
-	}
+	key := makeEvalCacheKey(src, filename, line, scope)
 	if cached, ok := s.cache.Load(key); ok {
 		return cached.([]byte), nil
 	}
@@ -120,11 +128,11 @@ func (s *SubprocessEvalCompiler) Compile(src, filename string, line int) ([]byte
 		return cached.([]byte), nil
 	}
 
-	bin, err := s.compileLocked(src, filename, line)
+	bin, err := s.compileLocked(src, key.filename, key.line, scope)
 	if err != nil {
 		// Retry once if the coprocess died unexpectedly.
 		if s.cmd == nil {
-			bin, err = s.compileLocked(src, filename, line)
+			bin, err = s.compileLocked(src, key.filename, key.line, scope)
 		}
 	}
 	if err != nil {
@@ -149,6 +157,7 @@ func (s *SubprocessEvalCompiler) ensureStartedLocked() error {
 		return fmt.Errorf("orubyc --eval-server stdout: %w", err)
 	}
 	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = evalServerAttr()
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -172,14 +181,14 @@ func (s *SubprocessEvalCompiler) stopLocked() {
 	s.stdout = nil
 }
 
-func (s *SubprocessEvalCompiler) compileLocked(src, filename string, line int) ([]byte, error) {
+func (s *SubprocessEvalCompiler) compileLocked(src, filename string, line int, scope string) ([]byte, error) {
 	if err := s.ensureStartedLocked(); err != nil {
 		return nil, err
 	}
 
 	var hdr [4]byte
-	writeChunk := func(b []byte) error {
-		binary.BigEndian.PutUint32(hdr[:], uint32(len(b)))
+	writeChunk := func(b []byte, flags uint32) error {
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(b))|flags)
 		if _, err := s.stdin.Write(hdr[:]); err != nil {
 			return err
 		}
@@ -191,11 +200,15 @@ func (s *SubprocessEvalCompiler) compileLocked(src, filename string, line int) (
 		return nil
 	}
 
-	if err := writeChunk([]byte(src)); err != nil {
+	flags := uint32(0)
+	if scope != "" {
+		flags = 1 << 31
+	}
+	if err := writeChunk([]byte(src), flags); err != nil {
 		s.stopLocked()
 		return nil, err
 	}
-	if err := writeChunk([]byte(filename)); err != nil {
+	if err := writeChunk([]byte(filename), 0); err != nil {
 		s.stopLocked()
 		return nil, err
 	}
@@ -205,6 +218,58 @@ func (s *SubprocessEvalCompiler) compileLocked(src, filename string, line int) (
 		return nil, err
 	}
 
+	if scope != "" {
+		if err := writeChunk([]byte(scope), 0); err != nil {
+			s.stopLocked()
+			return nil, err
+		}
+	}
+
+	return s.readResponseLocked()
+}
+
+// Prism runs the Prism parser in the child process (PrismParser): the
+// request internal/evalserver describes. Unlike eval code, its results are
+// not cached.
+func (s *SubprocessEvalCompiler) Prism(op, arg int, src, opts []byte) ([]byte, error) {
+	if s.closed.Load() {
+		return nil, errors.New("eval compiler is closed")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out, err := s.prismLocked(op, arg, src, opts)
+	if err != nil && s.cmd == nil {
+		out, err = s.prismLocked(op, arg, src, opts) // the process died: once more
+		if err != nil && s.cmd == nil {
+			// an eval compiler older than Prism requests ends at one
+			return nil, fmt.Errorf("%w (%s ended: is it older than this runtime? Ripper needs a matching oruby-evalc)", err, s.binPath)
+		}
+	}
+	return out, err
+}
+
+func (s *SubprocessEvalCompiler) prismLocked(op, arg int, src, opts []byte) ([]byte, error) {
+	if err := s.ensureStartedLocked(); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 0, 16+len(src)+len(opts))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(src))|1<<30)
+	buf = append(buf, src...)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(opts)))
+	buf = append(buf, opts...)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(op))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(int32(arg)))
+	if _, err := s.stdin.Write(buf); err != nil {
+		s.stopLocked()
+		return nil, err
+	}
+	return s.readResponseLocked()
+}
+
+// readResponseLocked reads a response frame: the payload, or the error the
+// server reported.
+func (s *SubprocessEvalCompiler) readResponseLocked() ([]byte, error) {
+	var hdr [4]byte
 	status, err := s.stdout.ReadByte()
 	if err != nil {
 		s.stopLocked()
@@ -243,10 +308,13 @@ func (mrb *MrbState) EvalString(src, filename string, line int, self Value, targ
 	return mrb.evalStringWithUpper(src, filename, line, self, targetClass, nil)
 }
 
+// EvalRecorder, when set, receives the source, filename and line of every
+// string eval (to compile them ahead of time: oruby-compiler -evals).
+var EvalRecorder func(src, filename string, line int)
+
 func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Value, targetClass *RClass, upper *RProc) (Value, error) {
-	comp := mrb.EvalCompiler()
-	if comp == nil {
-		return nilValue, errors.New("eval with string requires an EvalCompiler (set ORUBY_EVAL_COMPILER or call SetEvalCompiler)")
+	if EvalRecorder != nil {
+		EvalRecorder(src, filename, line)
 	}
 	if filename == "" {
 		filename = "(eval)"
@@ -254,25 +322,377 @@ func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Va
 	if line <= 0 {
 		line = 1
 	}
+	if fn, ok := mrb.compiledEvals[AotEvalKey(src, filename, line)]; ok {
+		return mrb.runCompiledEval(fn, self, targetClass, upper, 0)
+	}
+	comp := mrb.EvalCompiler()
+	if comp == nil {
+		return nilValue, errors.New("eval with string requires an EvalCompiler (set ORUBY_EVAL_COMPILER or call SetEvalCompiler)")
+	}
 	bin, err := comp.Compile(src, filename, line)
 	if err != nil {
-		return nilValue, &RubyError{
-			mrb: mrb,
-			exc: mrb.newExc(mrb.scriptError, err.Error()).basic(),
-		}
+		return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
 	}
-	lb, err := ReadIrep(mrb.SymbolTable, bin)
+	ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
 	if err != nil {
 		return nilValue, err
 	}
 	if targetClass == nil {
 		targetClass = mrb.objectClass
 	}
-	p := mrb.procAlloc(lb.Irep)
+	p := mrb.procAlloc(ir)
 	p.tc = targetClass
 	p.upper = upper
 	p.flags |= procScope
 	return mrb.CallProcUnder(p, self, targetClass, nil)
+}
+
+// evalFromRubyCaller makes existing caller locals available as upvars.
+func (mrb *MrbState) evalFromRubyCaller(src, file string, line int, self Value) (Value, error) {
+	return mrb.evalWithCallerLocals(src, file, line, self, nil, nil)
+}
+
+// evalWithCallerLocals evaluates src with the calling Ruby frame's local
+// variables visible and assignable, as MRI's eval, class_eval and
+// instance_eval of a string do. targetClass nil is Kernel#eval (the caller's
+// scope); otherwise def and constants go to targetClass and self is self
+// (class_eval, instance_eval), with the caller's lexical scopes after it. A
+// string compiled into the program (compiledEvals), or a caller without
+// locals, takes evalStringWithUpper with upper.
+func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value, targetClass *RClass, upper *RProc) (Value, error) {
+	c := mrb.c
+	idx := c.ci
+	if !mrb.frameless() {
+		idx--
+	}
+	if targetClass != nil && len(mrb.compiledERB) != 0 &&
+		(upper == nil || len(upper.refinements) == 0) && (idx < 0 || len(c.cis[idx].refinementScope()) == 0) {
+		if canonical, name, ok := AotNormalizeERB(src, file); ok {
+			if fn := mrb.compiledERB[AotERBKey(canonical, file, line)]; fn != nil {
+				if os.Getenv("IBIS_TRACE_COMPILED_ERB") == "1" {
+					fmt.Fprintln(os.Stderr, "Ibis compiled ERB:", file)
+				}
+				if callProfEnabled {
+					callProfNote("compiled ERB: " + file)
+				}
+				return mrb.runCompiledEval(fn, self, targetClass, upper, mrb.Intern(name))
+			}
+		}
+	}
+	fallback := func() (Value, error) {
+		if targetClass == nil {
+			return mrb.EvalString(src, file, line, self, mrb.objectClass)
+		}
+		return mrb.evalStringWithUpper(src, file, line, self, targetClass, upper)
+	}
+	if file != "" {
+		if _, ok := mrb.compiledEvals[AotEvalKey(src, file, max(line, 1))]; ok {
+			return fallback()
+		}
+	}
+	comp, ok := mrb.EvalCompiler().(interface {
+		CompileWithLocals(string, string, int, [][]string) ([]byte, error)
+	})
+	if !ok {
+		return fallback()
+	}
+	for ; idx >= 0; idx-- {
+		ci := c.cis[idx]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		var scopes [][]string
+		hasLocal := false
+		for p := ci.proc; p != nil && p.irep != nil; p = p.upper {
+			if p.irep.Nlocals < 1 {
+				break
+			}
+			names := make([]string, int(p.irep.Nlocals)-1)
+			for i, sym := range p.irep.Lv {
+				names[i] = mrb.Name(sym)
+				hasLocal = hasLocal || names[i] != ""
+			}
+			scopes = append(scopes, names)
+			if p.isScope() && p.env == nil {
+				break
+			}
+		}
+		// Kernel#eval compiles against the caller's frame even without
+		// locals: its $~ is the caller's (procBindingEval below)
+		if !hasLocal && targetClass != nil {
+			break
+		}
+		if !hasLocal {
+			// a string compiled into the program runs compiled, as before
+			if _, ok := mrb.compiledEvals[AotEvalKey(src, cmp.Or(file, "(eval)"), max(line, 1))]; ok {
+				return fallback()
+			}
+		}
+		// Method definitions in Action View templates cannot capture the
+		// caller's locals. The compiler verifies the recorded root before
+		// admitting it to the template table.
+		if EvalRecorder != nil && targetClass != nil {
+			if _, _, ok := AotNormalizeERB(src, file); ok {
+				EvalRecorder(src, file, line)
+			}
+		}
+		bin, err := comp.CompileWithLocals(src, file, line, scopes)
+		if err != nil {
+			return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
+		}
+		ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
+		if err != nil {
+			return nilValue, err
+		}
+		p := mrb.procAlloc(ir)
+		p.upper, p.env, p.tc = ci.proc, mrb.ciEnv(ci), ci.tc
+		p.flags |= procScope
+		if targetClass == nil {
+			p.flags |= procBindingEval // $~ is the caller's, as MRI's eval
+		}
+		escapeEnv(p.env)
+		for outer := p.upper; outer != nil; outer = outer.upper {
+			escapeEnv(outer.env)
+		}
+		if targetClass != nil {
+			p.tc = targetClass
+			return mrb.CallProcUnder(p, self, targetClass, nil)
+		}
+		return mrb.CallProc(p, self, nil, nil)
+	}
+	return fallback()
+}
+
+type bindingData struct {
+	self   Value
+	proc   *RProc
+	env    *REnv
+	tc     *RClass
+	scopes [][]string
+	// extra holds the variables local_variable_set made: MRI keeps them in
+	// the binding, not in the frame it was taken from
+	extra map[MrbSym]Value
+}
+
+func (b *bindingData) gcMark(mark func(Value)) {
+	mark(b.self)
+	if b.proc != nil {
+		mark(b.proc.val)
+	}
+	if b.env != nil {
+		mark(b.env.val)
+	}
+	if b.tc != nil {
+		mark(b.tc.val)
+	}
+	for _, v := range b.extra {
+		mark(v)
+	}
+}
+
+// slot finds local name in the binding's scopes: scope 0 is proc's locals in
+// env, scope k the locals of proc.upper^k, kept in proc.upper^(k-1)'s env.
+func (b *bindingData) slot(name string) (*REnv, int, bool) {
+	env, q := b.env, b.proc
+	for _, names := range b.scopes {
+		if env == nil {
+			break
+		}
+		for i, n := range names {
+			if n == name {
+				return env, i + 1, true
+			}
+		}
+		if q == nil {
+			break
+		}
+		env, q = q.env, q.upper
+	}
+	return nil, 0, false
+}
+
+// localNames lists the binding's local variables, innermost scope first,
+// each once (Binding#local_variables).
+func (b *bindingData) localNames() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, names := range b.scopes {
+		for _, n := range names {
+			if n == "" || seen[n] || !(n[0] == '_' || n[0] >= 'a' && n[0] <= 'z' || n[0] >= 0x80) {
+				continue
+			}
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// procBinding is Proc#binding: the frame p was made in, its locals (the
+// outer procs' scopes, in p.env) and the self p runs with. A proc with no
+// bytecode (a Go or compiled one) gives a binding of its self only.
+func (mrb *MrbState) procBinding(p *RProc) *bindingData {
+	self := procSelf(p)
+	up := p.upper
+	if p.irep == nil || up == nil || up.irep == nil || p.env == nil {
+		tc := p.tc
+		if tc == nil {
+			tc = mrb.objectClass
+		}
+		return &bindingData{self: self, tc: tc}
+	}
+	var scopes [][]string
+	for q := up; q != nil && q.irep != nil; q = q.upper {
+		if q.irep.Nlocals < 1 {
+			break
+		}
+		names := make([]string, int(q.irep.Nlocals)-1)
+		for i, sym := range q.irep.Lv {
+			names[i] = mrb.Name(sym)
+		}
+		scopes = append(scopes, names)
+		if q.isScope() && q.env == nil {
+			break
+		}
+	}
+	escapeEnv(p.env)
+	for outer := up.upper; outer != nil; outer = outer.upper {
+		escapeEnv(outer.env)
+	}
+	tc := p.env.tc
+	if tc == nil {
+		tc = p.tc
+	}
+	return &bindingData{self: self, proc: up, env: p.env, tc: tc, scopes: scopes}
+}
+
+func (mrb *MrbState) captureBinding(self Value) *bindingData {
+	c := mrb.c
+	idx := c.ci
+	if !mrb.frameless() {
+		idx--
+	}
+	for ; idx >= 0; idx-- {
+		ci := c.cis[idx]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		var scopes [][]string
+		for p := ci.proc; p != nil && p.irep != nil; p = p.upper {
+			if p.irep.Nlocals < 1 {
+				break
+			}
+			names := make([]string, int(p.irep.Nlocals)-1)
+			for i, sym := range p.irep.Lv {
+				names[i] = mrb.Name(sym)
+			}
+			scopes = append(scopes, names)
+			if p.isScope() && p.env == nil {
+				break
+			}
+		}
+		env := mrb.ciEnv(ci)
+		escapeEnv(env)
+		for outer := ci.proc.upper; outer != nil; outer = outer.upper {
+			escapeEnv(outer.env)
+		}
+		return &bindingData{
+			self:   self,
+			proc:   ci.proc,
+			env:    env,
+			tc:     ci.tc,
+			scopes: scopes,
+		}
+	}
+	return &bindingData{self: self, tc: mrb.objectClass}
+}
+
+func (mrb *MrbState) evalInBinding(bd *bindingData, src, file string, line int) (Value, error) {
+	// compiled against the binding's frame even without locals, so that $~
+	// is the frame's (procBindingEval); a string compiled into the program
+	// runs compiled
+	if bd.proc != nil && bd.env != nil && len(bd.scopes) > 0 {
+		_, compiled := mrb.compiledEvals[AotEvalKey(src, cmp.Or(file, "(eval)"), max(line, 1))]
+		if !compiled {
+			if comp, ok := mrb.EvalCompiler().(interface {
+				CompileWithLocals(string, string, int, [][]string) ([]byte, error)
+			}); ok {
+				bin, err := comp.CompileWithLocals(src, file, line, bd.scopes)
+				if err != nil {
+					return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
+				}
+				ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
+				if err != nil {
+					return nilValue, err
+				}
+				p := mrb.procAlloc(ir)
+				p.upper, p.env, p.tc = bd.proc, bd.env, bd.tc
+				p.flags |= procScope | procBindingEval
+				return mrb.CallProc(p, bd.self, nil, nil)
+			}
+		}
+	}
+	return mrb.EvalString(src, file, line, bd.self, bd.tc)
+}
+
+// AotEvalKey identifies a string eval compiled ahead of time: FNV-1a 64 of
+// file, line and source (as the compiler's EvalKey).
+func AotEvalKey(src, file string, line int) uint64 {
+	h := uint64(14695981039346656037)
+	add := func(s string) {
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= 1099511628211
+		}
+	}
+	add(file)
+	add("\x00" + strconv.Itoa(line) + "\x00")
+	add(src)
+	return h
+}
+
+// AotSetCompiledEvals installs the string evals a compiled bundle carries
+// (oruby-compiler -evals): an eval of the same source, file and line runs
+// compiled instead of being compiled to bytecode.
+func (mrb *MrbState) AotSetCompiledEvals(m map[uint64]AotFunc) {
+	if mrb.compiledEvals == nil {
+		mrb.compiledEvals = make(map[uint64]AotFunc, len(m))
+	}
+	for k, fn := range m {
+		mrb.compiledEvals[k] = fn
+	}
+}
+
+// runCompiledEval runs a compiled string eval as the bytecode would run:
+// self, defs into targetClass (public by default), and constants looked up
+// from targetClass and then the lexical scopes of upper.
+func (mrb *MrbState) runCompiledEval(fn AotFunc, self Value, targetClass *RClass, upper *RProc, mid MrbSym) (Value, error) {
+	mrb.AotInit()
+	if targetClass == nil {
+		targetClass = mrb.objectClass
+	}
+	cref := &AotCref{Class: targetClass.Value()}
+	tail := cref
+	for p := upper; p != nil; p = p.upper {
+		if !p.isScope() {
+			continue
+		}
+		tc := p.targetClass()
+		if tc == nil || tc == mrb.objectClass {
+			continue
+		}
+		tail.Up = &AotCref{Class: tc.Value()}
+		tail = tail.Up
+	}
+	cx := &AotCtx{Cref: cref, DefTarget: targetClass.Value(), Mid: mid}
+	sc := mrb.AotScopePush(targetClass.Value(), false)
+	res, err := fn(mrb, self, nil, nilValue, cx, nil)
+	mrb.AotScopePop(sc)
+	if err != nil {
+		mrb.AotLocalJumpCheck()
+		return res, mrb.AotBoundaryErr()
+	}
+	return res, nil
 }
 
 func parseEvalArgs(mrb *MrbState, args []Value) (src, filename string, line int, err error) {

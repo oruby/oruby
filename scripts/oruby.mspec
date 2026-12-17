@@ -17,3 +17,11 @@ def fixnum_helpers.before(_state)
   end
 end
 MSpec.register :before, fixnum_helpers
+
+# IO.popen("-") requires OS fork, which oruby does not support (the upstream
+# spec only guards with `platform_is_not :windows` instead of `Process.respond_to?(:fork)`).
+class MSpecScript
+  set :excludes, [
+    "IO.popen starts returns a forked process if the command is -",
+  ]
+end

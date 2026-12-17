@@ -187,6 +187,7 @@ gem "bootsnap", require: false
 	}
 	if err := os.WriteFile(filepath.Join(appDir, "config", "boot.rb"), []byte(`
 require "bundler/setup"
+require "rubygems"
 require "bootsnap/setup"
 Bundler.require(:default)
 `), 0644); err != nil {
@@ -219,8 +220,9 @@ DemoWidget.render("rails")
 		t.Fatalf("ReadOrbFile: %v", err)
 	}
 	for _, expectedPath := range []string{
-		"lib/bundler/setup.rb",
-		"lib/bootsnap/setup.rb",
+		".oruby/stdlib/bundler/setup.rb",
+		".oruby/stdlib/bootsnap/setup.rb",
+		".oruby/stdlib/rubygems.rb",
 		"gems/demo_widget-1.2.0/lib/demo_widget.rb",
 		"gems/demo_helper-0.5.0/lib/demo_helper_core/demo_helper.rb",
 		"config/boot.rb",

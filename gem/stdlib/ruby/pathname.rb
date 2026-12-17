@@ -1,8 +1,22 @@
 class Pathname
   VERSION = "0.4.0"
 
-  SEPARATOR_LIST = "/"
-  SEPARATOR_PAT = /\//
+  # as MRI's: \ separates too on Windows, and C: begins an absolute path
+  if File::ALT_SEPARATOR
+    SEPARATOR_LIST = "#{Regexp.quote File::ALT_SEPARATOR}#{Regexp.quote File::SEPARATOR}"
+    SEPARATOR_PAT = Regexp.new("[#{SEPARATOR_LIST}]")
+  else
+    SEPARATOR_LIST = Regexp.quote(File::SEPARATOR)
+    SEPARATOR_PAT = Regexp.new(SEPARATOR_LIST)
+  end
+  BASENAME_ROOT_PAT = Regexp.new("\\A(?:#{SEPARATOR_PAT.source})?\\z")
+  private_constant :BASENAME_ROOT_PAT
+  if File.dirname("A:") == "A:." # DOSish drive letter
+    ABSOLUTE_PATH = Regexp.new("\\A(?:[A-Za-z]:|#{SEPARATOR_PAT.source})")
+  else
+    ABSOLUTE_PATH = Regexp.new("\\A#{SEPARATOR_PAT.source}")
+  end
+  private_constant :ABSOLUTE_PATH
   TO_PATH = :to_path
 
   def initialize(path)
@@ -93,7 +107,7 @@ class Pathname
 
   def chop_basename(path)
     base = File.basename(path)
-    if /\A\/?\z/ =~ base
+    if BASENAME_ROOT_PAT.match?(base)
       nil
     else
       [path[0, path.rindex(base)], base]
@@ -114,7 +128,7 @@ class Pathname
   def prepend_prefix(prefix, relpath)
     if relpath.empty?
       File.dirname(prefix)
-    elsif /\// =~ prefix
+    elsif SEPARATOR_PAT.match?(prefix)
       prefix = File.dirname(prefix)
       prefix = File.join(prefix, "") if File.basename(prefix + "a") != "a"
       prefix + relpath
@@ -231,11 +245,11 @@ class Pathname
   end
 
   def root?
-    chop_basename(@path).nil? && /\// =~ @path ? true : false
+    chop_basename(@path).nil? && SEPARATOR_PAT.match?(@path)
   end
 
   def absolute?
-    @path.start_with?("/")
+    ABSOLUTE_PATH.match?(@path)
   end
 
   def relative?

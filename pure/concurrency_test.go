@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestConcurrencyShims(t *testing.T) {
@@ -16,22 +17,42 @@ func TestConcurrencyShims(t *testing.T) {
 	defer sub.Close()
 
 	mrb := Open()
+	defer mrb.Close()
 	mrb.SetEvalCompiler(sub)
+	gate := make(chan struct{})
+	mrb.KernelModule().DefineModuleFunction("wait_on_go", func(mrb *MrbState, _ Value) MrbValue {
+		var signaled bool
+		mrb.Blocking(func() {
+			select {
+			case <-gate:
+				signaled = true
+			case <-time.After(time.Second):
+			}
+		})
+		return BoolValue(signaled)
+	}, ArgsNone())
+	mrb.KernelModule().DefineModuleFunction("signal_go", func(_ *MrbState, _ Value) MrbValue {
+		close(gate)
+		return nilValue
+	}, ArgsNone())
 
 	v, err := mrb.EvalString(`
 		require "thread"
 		require "monitor"
 		require "concurrent-ruby"
 
-		# Thread locals & inert Thread.new
+		# Thread locals, a real worker, and join
 		Thread.current[:req_id] = "abc"
 		raise "thread local" unless Thread.current[:req_id] == "abc" && Thread.current.key?(:req_id)
 		Thread.current.thread_variable_set(:tv, 42)
 		raise "tvar" unless Thread.current.thread_variable_get(:tv) == 42
 		raise "list" unless Thread.list.length == 1 && Thread.main == Thread.current
 		t = Thread.new { 123 }
-		raise "inert thread" if t.alive?
-		raise "join" unless t.join == t
+		raise "worker not alive" unless t.alive?
+		raise "join" unless t.join == t && t.value == 123 && !t.alive?
+		worker = Thread.new { signal_go }
+		raise "Go wait prevented the Ruby worker from running" unless wait_on_go
+		worker.join
 
 		# Mutex & double-lock ThreadError
 		mx = Mutex.new
@@ -58,6 +79,14 @@ func TestConcurrencyShims(t *testing.T) {
 		mon = Monitor.new
 		mres = mon.synchronize { mon.synchronize { mon.mon_owned? ? 7 : 0 } }
 		raise "mon" unless mres == 7 && !mon.mon_owned?
+
+		cv = mon.new_cond
+		raise "wait_while" unless cv.wait_while { false }.nil?
+		raise "wait_until" unless cv.wait_until { :ready }.nil?
+		calls = 0
+		def cv.wait; @waited = true; end
+		cv.wait_while { (calls += 1) == 1 }
+		raise "condition did not recheck" unless calls == 2 && cv.instance_variable_get(:@waited)
 
 		# Concurrent::Map, Hash, Array, Atomics, ThreadLocalVar, RWLock, ProcessorCounter
 		raise "ncpu" unless Concurrent.processor_count > 0

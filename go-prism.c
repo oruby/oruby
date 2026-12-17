@@ -3,13 +3,17 @@
 // generator rejects, with the byte spans the Go side needs to rewrite them.
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <mruby.h>
+#include <mruby/compile.h>
 #include "prism.h"
+#define MRC_TARGET_MRUBY 1
+#include "mrc_ccontext.h"
+#include "mrc_compile.h"
 #include "go-prism.h"
 
-// mruby-compiler's context sets the state Prism's allocator uses
-void *mrc_ccontext_new(mrb_state *mrb);
-void mrc_ccontext_free(void *c);
+struct mrb_parser_state *oruby_parse_nstring_hook(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c,
+                                                  mrc_ast_hook_f hook, void *user_data);
 
 typedef struct {
   orb_rec *recs;
@@ -1145,67 +1149,52 @@ _oruby_prism_data_offset(const char *src, size_t len)
   return off;
 }
 
-orb_rec *
-_oruby_prism_scan(mrb_state *mrb, const char *src, size_t len, const orb_scan_opts *opts, int *count, int *errors, char *encname, size_t encname_len, char **msgs)
+typedef struct {
+  orb_rec *recs;
+  int count;
+  char *msgs;
+} orb_scan_out;
+
+static void
+orb_scan_tree(pm_parser_t *parser, const pm_node_t *root, const char *src, size_t len, int errors,
+              const orb_scan_opts *opts, char *encname, size_t encname_len, int collect_msgs, orb_scan_out *out)
 {
-  static mrb_state *scan_mrb = NULL; // allocator state when no mrb is given
   orb_scan sc = {0};
-  if (!mrb) {
-    if (!scan_mrb) scan_mrb = mrb_open_core();
-    mrb = scan_mrb;
-  }
-  void *cc = mrc_ccontext_new(mrb);
-  pm_arena_t *arena = pm_arena_new();
-  pm_options_t *options = NULL;
-  mrb_bool eval_src = opts && opts->no_regexp_literals;
-  if (opts && (opts->frozen >= 0 || (opts->encoding && opts->encoding[0]) || eval_src)) {
-    options = pm_options_new();
-    if (opts->frozen >= 0) pm_options_frozen_string_literal_set(options, opts->frozen != 0);
-    if (opts->encoding && opts->encoding[0]) pm_options_encoding_set(options, opts->encoding);
-    if (eval_src) {
-      /* eval'd code may forward the method's anonymous parameters (*, **,
-         &, ...): parsed as in such a method, rewritten (ORB_ANON_ARG) */
-      pm_options_scopes_init(options, 1);
-      pm_options_scope_t *scope = pm_options_scope_mut(options, 0);
-      pm_options_scope_init(scope, 0);
-      pm_options_scope_forwarding_set(scope, PM_OPTIONS_SCOPE_FORWARDING_POSITIONALS | PM_OPTIONS_SCOPE_FORWARDING_KEYWORDS |
-                                             PM_OPTIONS_SCOPE_FORWARDING_BLOCK | PM_OPTIONS_SCOPE_FORWARDING_ALL);
-    }
-  }
-  pm_parser_t *parser = pm_parser_new(arena, (const uint8_t *)src, len, options);
-  pm_node_t *root = pm_parse(parser);
-  *errors = (int)pm_parser_errors_size(parser);
+  const char *en = pm_parser_encoding_name(parser);
   if (encname && encname_len > 0) {
-    const char *en = pm_parser_encoding_name(parser);
     strncpy(encname, en ? en : "", encname_len - 1);
     encname[encname_len - 1] = 0;
   }
-  sc.frozen = pm_parser_frozen_string_literal(parser) > 0;
+  int8_t fsl = pm_parser_frozen_string_literal(parser);
+  if (fsl > 0) {
+    sc.frozen = true;
+  } else if (fsl < 0) {
+    sc.frozen = false;
+  } else {
+    sc.frozen = opts && opts->frozen > 0;
+  }
   sc.relits = !(opts && opts->no_regexp_literals);
   sc.regexp_ranges = opts && opts->check_regexp_ranges;
-  sc.eval = eval_src;
+  sc.eval = opts && opts->no_regexp_literals;
   sc.src = src;
-  {
-    const char *en = pm_parser_encoding_name(parser);
-    sc.nonutf8 = en && strcmp(en, "UTF-8") != 0;
-  }
+  sc.nonutf8 = en && strcmp(en, "UTF-8") != 0;
   sc.first_stmt = -1;
   sc.has_using = has_bytes(src, len, "using", 5);
   if (root && PM_NODE_TYPE(root) == PM_PROGRAM_NODE) {
     const pm_statements_node_t *st = ((const pm_program_node_t *)root)->statements;
     if (st && st->body.size > 0) sc.first_stmt = (int32_t)st->body.nodes[0]->location.start;
   }
-  if (root && *errors == 0) pm_visit_node(root, visit, &sc);
-  if (root && *errors == 0 && !sc.eval) pm_visit_node(root, toplevel_return_visit, &sc);
-  if (root && *errors == 0 &&
+  if (root && errors == 0) pm_visit_node(root, visit, &sc);
+  if (root && errors == 0 && !sc.eval) pm_visit_node(root, toplevel_return_visit, &sc);
+  if (root && errors == 0 &&
       (sc.eval ? has_bytes(src, len, "yield", 5)
                : (has_bytes(src, len, "super", 5) || has_bytes(src, len, "END", 3) || has_bytes(src, len, "return", 6))))
     pm_visit_node(root, scope_visit, &sc);
   /* the parse warnings MRI prints (mruby's compiler prints none), for
      prism.go to have the program print them as it starts: their texts in
-     *msgs, NUL separated, one ORB_PARSE_WARN each */
-  if (msgs) *msgs = NULL;
-  if (msgs && root && *errors == 0 && PM_NODE_TYPE(root) == PM_PROGRAM_NODE) {
+     msgs, NUL separated, one ORB_PARSE_WARN each */
+  out->msgs = NULL;
+  if (collect_msgs && root && errors == 0 && PM_NODE_TYPE(root) == PM_PROGRAM_NODE) {
     const pm_statements_node_t *st = ((const pm_program_node_t *)root)->statements;
     int32_t first = (st && st->body.size > 0) ? (int32_t)st->body.nodes[0]->location.start : -1;
     size_t mlen = 0;
@@ -1249,13 +1238,116 @@ _oruby_prism_scan(mrb_state *mrb, const char *src, size_t len, const orb_scan_op
       r->e[1] = sc.xw[i].e;
       r->flags = sc.xw[i].verbose;
     }
-    *msgs = mbuf;
+    out->msgs = mbuf;
   }
   free(sc.void_masgn);
+  out->recs = sc.recs;
+  out->count = sc.n;
+}
+
+orb_rec *
+_oruby_prism_scan(mrb_state *mrb, const char *src, size_t len, const orb_scan_opts *opts, int *count, int *errors, char *encname, size_t encname_len, char **msgs)
+{
+  static mrb_state *scan_mrb = NULL; // allocator state when no mrb is given
+  if (!mrb) {
+    if (!scan_mrb) scan_mrb = mrb_open_core();
+    mrb = scan_mrb;
+  }
+  mrc_ccontext *cc = mrc_ccontext_new(mrb);
+  pm_arena_t *arena = pm_arena_new();
+  pm_options_t *options = NULL;
+  mrb_bool eval_src = opts && opts->no_regexp_literals;
+  if (opts && (opts->frozen >= 0 || (opts->encoding && opts->encoding[0]) || eval_src)) {
+    options = pm_options_new();
+    if (opts->frozen >= 0) pm_options_frozen_string_literal_set(options, opts->frozen != 0);
+    if (opts->encoding && opts->encoding[0]) pm_options_encoding_set(options, opts->encoding);
+    if (eval_src) {
+      /* eval'd code may forward the method's anonymous parameters (*, **,
+         &, ...): parsed as in such a method, rewritten (ORB_ANON_ARG) */
+      pm_options_scopes_init(options, 1);
+      pm_options_scope_t *scope = pm_options_scope_mut(options, 0);
+      pm_options_scope_init(scope, 0);
+      pm_options_scope_forwarding_set(scope, PM_OPTIONS_SCOPE_FORWARDING_POSITIONALS | PM_OPTIONS_SCOPE_FORWARDING_KEYWORDS |
+                                             PM_OPTIONS_SCOPE_FORWARDING_BLOCK | PM_OPTIONS_SCOPE_FORWARDING_ALL);
+    }
+  }
+  pm_parser_t *parser = pm_parser_new(arena, (const uint8_t *)src, len, options);
+  pm_node_t *root = pm_parse(parser);
+  *errors = (int)pm_parser_errors_size(parser);
+  orb_scan_out out = {0};
+  orb_scan_tree(parser, root, src, len, *errors, opts, encname, encname_len, msgs != NULL, &out);
+  if (msgs) *msgs = out.msgs;
   pm_parser_free(parser);
   pm_arena_free(arena);
   if (options) pm_options_free(options);
   mrc_ccontext_free(cc);
-  *count = sc.n;
-  return sc.recs;
+  *count = out.count;
+  return out.recs;
+}
+
+static _Atomic uint64_t orb_hook_calls;
+static _Atomic uint64_t orb_hook_aborts;
+
+typedef struct {
+  const char *src;
+  size_t len;
+  const orb_scan_opts *opts;
+  char *encname;
+  size_t encname_len;
+  int aborted;
+  orb_scan_out out;
+} orb_hook_data;
+
+static mrc_bool
+orb_ast_hook(mrc_ccontext *c, const mrc_node *root, void *user_data)
+{
+  orb_hook_data *ud = (orb_hook_data *)user_data;
+  atomic_fetch_add(&orb_hook_calls, 1);
+  orb_scan_tree(c->p, (const pm_node_t *)root, ud->src, ud->len, 0,
+                ud->opts, ud->encname, ud->encname_len, 1, &ud->out);
+  if (ud->out.count == 0) {
+    free(ud->out.recs);
+    free(ud->out.msgs);
+    ud->out.recs = NULL;
+    ud->out.msgs = NULL;
+    return TRUE;
+  }
+  ud->aborted = 1;
+  atomic_fetch_add(&orb_hook_aborts, 1);
+  return FALSE;
+}
+
+void
+_oruby_parse_nstring_scan(mrb_state *mrb, const char *src, size_t len, mrb_ccontext *cxt,
+                           const orb_scan_opts *opts, struct mrb_parser_state **out_parser,
+                           int *aborted, orb_rec **out_recs, int *count,
+                           char *encname, size_t encname_len, char **msgs)
+{
+  orb_hook_data ud = { src, len, opts, encname, encname_len, 0, {0} };
+  if (encname && encname_len > 0) encname[0] = 0;
+  struct mrb_parser_state *p = oruby_parse_nstring_hook(mrb, src, len, cxt, orb_ast_hook, &ud);
+  if (ud.aborted && p) {
+    mrb_parser_free(p);
+    *out_parser = NULL;
+    *aborted = 1;
+    *out_recs = ud.out.recs;
+    *count = ud.out.count;
+    if (msgs) *msgs = ud.out.msgs;
+    else free(ud.out.msgs);
+    return;
+  }
+  if (ud.out.recs) free(ud.out.recs);
+  if (ud.out.msgs) free(ud.out.msgs);
+  *out_parser = p;
+  *aborted = 0;
+  *out_recs = NULL;
+  *count = 0;
+  if (msgs) *msgs = NULL;
+}
+
+void
+_oruby_prism_hook_stats(uint64_t *calls, uint64_t *aborts)
+{
+  if (calls) *calls = atomic_load(&orb_hook_calls);
+  if (aborts) *aborts = atomic_load(&orb_hook_aborts);
 }

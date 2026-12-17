@@ -1,6 +1,7 @@
 package ffi_test
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/oruby/oruby"
@@ -9,7 +10,17 @@ import (
 	_ "github.com/oruby/oruby/gem/load"
 )
 
+// skipOnWindows: these examples call POSIX libc, libm and zlib functions
+// (gettimeofday, open's ENOENT, libm "m", libz) the Windows C runtime does
+// not export under those names
+func skipOnWindows(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX libc/libm/zlib symbols")
+	}
+}
+
 func TestFFIBasicLibcAndErrno(t *testing.T) {
+	skipOnWindows(t)
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 
@@ -71,6 +82,7 @@ func TestFFIBasicLibcAndErrno(t *testing.T) {
 }
 
 func TestFFIMemoryPointerAndVariadicAndCallback(t *testing.T) {
+	skipOnWindows(t)
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 
@@ -129,6 +141,7 @@ func TestFFIMemoryPointerAndVariadicAndCallback(t *testing.T) {
 }
 
 func TestFFIStructByRefByValueEnumAndZlib(t *testing.T) {
+	skipOnWindows(t)
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 

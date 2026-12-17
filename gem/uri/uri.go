@@ -7,23 +7,30 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/rt"
 )
+
+// lazyRegexp compiles pattern when it is first used: this package is linked
+// into every oruby, and compiling its patterns at init cost every start.
+func lazyRegexp(pattern string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(pattern) })
+}
 
 //go:embed uri.rb
 var uriRb []byte
 
 // RFC 3986 appendix B, refined to separate userinfo, host and port
 var (
-	reURI       = regexp.MustCompile(`\A(?:([A-Za-z][A-Za-z0-9+\-.]*):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?\z`)
-	reAuthority = regexp.MustCompile(`\A(?:([^@]*)@)?(\[[^\]]*\]|[^:]*)(?::(\d*))?\z`)
-	reScheme    = regexp.MustCompile(`\A[A-Za-z][A-Za-z0-9+\-.]*\z`)
-	rePchar     = regexp.MustCompile(`\A(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*\z`)
-	reQuery     = regexp.MustCompile(`\A(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?\[\]]|%[0-9A-Fa-f]{2})*\z`)
-	reUserinfo  = regexp.MustCompile(`\A(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*\z`)
-	reHost      = regexp.MustCompile(`\A(?:\[[0-9A-Fa-f:.]+\]|\[v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})*)\z`)
+	reURI       = lazyRegexp(`\A(?:([A-Za-z][A-Za-z0-9+\-.]*):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?\z`)
+	reAuthority = lazyRegexp(`\A(?:([^@]*)@)?(\[[^\]]*\]|[^:]*)(?::(\d*))?\z`)
+	reScheme    = lazyRegexp(`\A[A-Za-z][A-Za-z0-9+\-.]*\z`)
+	rePchar     = lazyRegexp(`\A(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*\z`)
+	reQuery     = lazyRegexp(`\A(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?\[\]]|%[0-9A-Fa-f]{2})*\z`)
+	reUserinfo  = lazyRegexp(`\A(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*\z`)
+	reHost      = lazyRegexp(`\A(?:\[[0-9A-Fa-f:.]+\]|\[v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})*)\z`)
 )
 
 func init() {
@@ -65,7 +72,7 @@ func uriSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if exc != nil {
 		return exc
 	}
-	m := reURI.FindStringSubmatchIndex(str)
+	m := reURI().FindStringSubmatchIndex(str)
 	if m == nil {
 		return mrb.NilValue()
 	}
@@ -81,24 +88,24 @@ func uriSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	query, hasQuery := group(4)
 	fragment, hasFrag := group(5)
 
-	if hasQuery && !reQuery.MatchString(query) || hasFrag && !reQuery.MatchString(fragment) {
+	if hasQuery && !reQuery().MatchString(query) || hasFrag && !reQuery().MatchString(fragment) {
 		return mrb.NilValue()
 	}
 	var userinfo, host, port string
 	var hasUser, hasHost, hasPort bool
 	if hasAuth {
-		am := reAuthority.FindStringSubmatchIndex(authority)
+		am := reAuthority().FindStringSubmatchIndex(authority)
 		if am == nil {
 			return mrb.NilValue()
 		}
 		if am[2] >= 0 {
 			userinfo, hasUser = authority[am[2]:am[3]], true
-			if !reUserinfo.MatchString(userinfo) {
+			if !reUserinfo().MatchString(userinfo) {
 				return mrb.NilValue()
 			}
 		}
 		host, hasHost = authority[am[4]:am[5]], true
-		if !reHost.MatchString(host) {
+		if !reHost().MatchString(host) {
 			return mrb.NilValue()
 		}
 		if am[6] >= 0 {
@@ -120,14 +127,14 @@ func uriSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if hasQuery {
 			opaque += "?" + query
 		}
-		if !rePchar.MatchString(path) {
+		if !rePchar().MatchString(path) {
 			return mrb.NilValue()
 		}
 		mrb.AryPush(ary, mrb.NilValue())
 		mrb.AryPush(ary, mrb.StrNew(opaque))
 		mrb.AryPush(ary, mrb.NilValue())
 	} else {
-		if !rePchar.MatchString(path) {
+		if !rePchar().MatchString(path) {
 			return mrb.NilValue()
 		}
 		mrb.AryPush(ary, mrb.StrNew(path))
@@ -157,15 +164,15 @@ func uriValid(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	var ok bool
 	switch kind {
 	case "scheme":
-		ok = reScheme.MatchString(v)
+		ok = reScheme().MatchString(v)
 	case "userinfo", "user", "password":
-		ok = reUserinfo.MatchString(v)
+		ok = reUserinfo().MatchString(v)
 	case "host":
-		ok = reHost.MatchString(v)
+		ok = reHost().MatchString(v)
 	case "path":
-		ok = rePchar.MatchString(v)
+		ok = rePchar().MatchString(v)
 	case "opaque", "query", "fragment":
-		ok = reQuery.MatchString(v)
+		ok = reQuery().MatchString(v)
 	default:
 		ok = true
 	}

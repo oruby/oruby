@@ -10,10 +10,17 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/rt"
 )
+
+// lazyRegexp compiles pattern when it is first used: this package is linked
+// into every oruby, and compiling its patterns at init cost every start.
+func lazyRegexp(pattern string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(pattern) })
+}
 
 // core.rb is the Ruby half of bigdecimal.so (the C extension in MRI); lib/
 // is bigdecimal 4.1.3's Ruby library, unchanged (ruby/bigdecimal v4.1.3)
@@ -482,10 +489,10 @@ func sqrt(d *decimal, n int64) *decimal {
 
 // -- parsing ---------------------------------------------------------------
 
-var reDecimal = regexp.MustCompile(`\A\s*([-+])?(\d+(?:_\d+)*)?(?:\.(\d+(?:_\d+)*)?)?(?:[eEdD]([-+]?\d+(?:_\d+)*))?\s*\z`)
+var reDecimal = lazyRegexp(`\A\s*([-+])?(\d+(?:_\d+)*)?(?:\.(\d+(?:_\d+)*)?)?(?:[eEdD]([-+]?\d+(?:_\d+)*))?\s*\z`)
 
 // an integer may end in one underscore, with nothing after it ("1_1_1_")
-var reTrailingUnderscore = regexp.MustCompile(`\A(\s*[-+]?\d+(?:_\d+)*)_(\s*)\z`)
+var reTrailingUnderscore = lazyRegexp(`\A(\s*[-+]?\d+(?:_\d+)*)_(\s*)\z`)
 
 func parse(s string, strict bool) (*decimal, bool) {
 	t := strings.TrimSpace(s)
@@ -497,10 +504,10 @@ func parse(s string, strict bool) (*decimal, bool) {
 	case "-Infinity":
 		return inf(true), true
 	}
-	if t := reTrailingUnderscore.FindStringSubmatch(s); t != nil {
+	if t := reTrailingUnderscore().FindStringSubmatch(s); t != nil {
 		s = t[1] + t[2]
 	}
-	m := reDecimal.FindStringSubmatch(s)
+	m := reDecimal().FindStringSubmatch(s)
 	if m == nil || (m[2] == "" && m[3] == "") {
 		if strict {
 			return nil, false

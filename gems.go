@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var gems = make(map[string]func(*MrbState) interface{})
@@ -13,30 +14,49 @@ var gems = make(map[string]func(*MrbState) interface{})
 // lazyGems are initialized on first require, not when state is created
 var lazyGems = make(map[string]func(*MrbState) interface{})
 
+// gemAliases maps the lazyGems entries made by GemAlias to their target: a
+// gem registered under the same name (the feature itself, e.g. goext/erb's
+// erb/escape) takes their place, in either registration order
+var gemAliases = make(map[string]string)
+
 // LazyGem registers gem which is initialized by `require name` (stdlib
 // style libraries), keeping interpreter startup fast.
 func LazyGem(name string, initFn func(*MrbState) interface{}) {
 	if name == "" {
 		panic("error - empty name not allowed")
 	}
-	if _, dup := lazyGems[name]; dup {
+	if _, dup := lazyGems[name]; dup && gemAliases[name] == "" {
 		panic("lazy gem register called twice for gem " + name)
 	}
 	if _, dup := gems[name]; dup {
 		panic("gem register called twice for gem " + name)
 	}
+	delete(gemAliases, name)
 	lazyGems[name] = initFn
 }
 
 // GemAlias registers require name which loads (or is provided by) gem
-// target, e.g. "stringio" provided by "io".
+// target, e.g. "stringio" provided by "io". A gem registered under name
+// itself takes precedence over the alias.
 func GemAlias(name, target string) {
-	LazyGem(name, func(mrb *MrbState) interface{} {
+	if name == "" {
+		panic("error - empty name not allowed")
+	}
+	_, lazy := lazyGems[name]
+	_, eager := gems[name]
+	if eager || lazy && gemAliases[name] == "" {
+		return
+	}
+	if lazy {
+		panic("gem alias registered twice for " + name)
+	}
+	gemAliases[name] = target
+	lazyGems[name] = func(mrb *MrbState) interface{} {
 		if _, err := mrb.Resolve(target); err != nil {
 			panic(fmt.Sprintf("gem alias %v: %v", name, err))
 		}
 		return nil
-	})
+	}
 }
 
 // sortedGemNames returns eagerly initialized gem names in stable order
@@ -116,13 +136,32 @@ func (mrb *MrbState) Resolve(name string) (bool, error) {
 
 	// mark first, so recursive requires of the same feature terminate
 	mrb.features[name] = nil
-	data := initFn(mrb)
+	data, derr := mrb.runGemInit(initFn)
+	if derr != nil {
+		delete(mrb.features, name)
+		return true, &InitError{Err: derr.Err}
+	}
 	if ie, ok := data.(*InitError); ok {
 		delete(mrb.features, name)
 		return true, ie
 	}
 	mrb.features[name] = data
 	return true, nil
+}
+
+// runGemInit runs a gem's init function; a class or module definition in
+// it that raised (*DefineError) is returned, as require raises it
+func (mrb *MrbState) runGemInit(initFn func(*MrbState) interface{}) (data interface{}, derr *DefineError) {
+	defer func() {
+		if r := recover(); r != nil {
+			de, ok := r.(*DefineError)
+			if !ok {
+				panic(r)
+			}
+			derr = de
+		}
+	}()
+	return initFn(mrb), nil
 }
 
 // InitError is what a gem's init function returns when the gem could not
@@ -220,9 +259,28 @@ var afterLoad = map[string][]string{}
 // upstream library, made where the library defines what it changes.
 func AfterLoad(lib, src string) { afterLoad[lib] = append(afterLoad[lib], src) }
 
+// afterLoadFile: AfterLoadFile's sources, by the path suffix they follow
+var afterLoadFile = map[string][]string{}
+
+// AfterLoadFile is AfterLoad for a file of any library, a gem's too: src
+// runs after each file whose path ends in /suffix ("active_support/
+// encrypted_file.rb"). Register it before the state runs Ruby; nothing is
+// looked up for it while none is registered.
+func AfterLoadFile(suffix, src string) {
+	afterLoadFile[suffix] = append(afterLoadFile[suffix], src)
+}
+
 // AfterLoadSources is what AfterLoad registered for the file at path, nil
 // for a file that is not one of ORuby's libraries or has nothing registered.
 func AfterLoadSources(path string) (lib string, srcs []string) {
+	if len(afterLoadFile) > 0 {
+		p := filepath.ToSlash(path)
+		for suffix, srcs := range afterLoadFile {
+			if strings.HasSuffix(p, "/"+suffix) {
+				return suffix, srcs
+			}
+		}
+	}
 	if len(afterLoad) == 0 {
 		return "", nil
 	}
@@ -238,11 +296,20 @@ func AfterLoadSources(path string) (lib string, srcs []string) {
 	return "", nil
 }
 
+var realDirCache sync.Map
+
+// realDir is dir with its symlinks resolved, cached: it is asked for the
+// same library directory on every require
 func realDir(dir string) string {
-	if r, err := filepath.EvalSymlinks(dir); err == nil {
-		return r
+	if r, ok := realDirCache.Load(dir); ok {
+		return r.(string)
 	}
-	return dir
+	r := dir
+	if e, err := filepath.EvalSymlinks(dir); err == nil {
+		r = e
+	}
+	realDirCache.Store(dir, r)
+	return r
 }
 
 // cExtensionLoader loads a C extension file (gem/capi registers it)
@@ -278,6 +345,25 @@ func NativeExtensionGem(name string) bool { return nativeExtensionGems[name] }
 func (mrb *MrbState) GemInitialized(name string) bool {
 	_, ok := mrb.features[name]
 	return ok
+}
+
+// GemGroupInitialized reports whether the Go gem name, the gem it is an
+// alias of (GemAlias), or another alias of that gem is initialized: one Go
+// gem, whose features load all from Go or all from elsewhere
+func (mrb *MrbState) GemGroupInitialized(name string) bool {
+	target := name
+	if t := gemAliases[name]; t != "" {
+		target = t
+	}
+	if mrb.GemInitialized(name) || mrb.GemInitialized(target) {
+		return true
+	}
+	for alias, t := range gemAliases {
+		if t == target && mrb.GemInitialized(alias) {
+			return true
+		}
+	}
+	return false
 }
 
 // GemAvailable reports whether name is a registered Go gem (initialized or

@@ -61,7 +61,7 @@ module Digest
 
     def digest(str = nil)
       if str.nil?
-        clone.finish
+        clone.__send__(:finish) # private, as in MRI (OpenSSL::Digest)
       else
         reset
         update(str)

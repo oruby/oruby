@@ -6,12 +6,12 @@ package oruby
 // #cgo CFLAGS: -DMRB_INT64 -DMRB_HIGH_PROFILE -DMRB_NO_BOXING -DMRB_SYMBOL_MAX=0 -DMRB_USE_DEBUG_HOOK -DHAVE_MRUBY_ENCODING_GEM -DMRB_UTF8_STRING -DMRB_USE_RATIONAL -DMRB_USE_SET -DMRB_USE_COERCE -DMRB_USE_BIGINT -DMRB_USE_COMPLEX -DMRB_USE_REFINEMENTS -DMRB_USE_GC_WEAK
 // #cgo linux   LDFLAGS: -lmruby -lm -lreadline -lncurses
 // #cgo darwin  LDFLAGS: -lmruby -lm -lreadline -lncurses
-////#cgo windows LDFLAGS: -lmruby -lm -lmingwex -static
-// #cgo windows LDFLAGS: ${SRCDIR}/mruby.dll
+// #cgo windows LDFLAGS: -lmruby -lm -Wl,-Bstatic -lpthread -Wl,-Bdynamic
 // #include "go-mrb.h"
 import "C"
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"math"
@@ -95,7 +95,10 @@ type MrbState struct {
 	sched             *threadSched // Ruby threads (thread.go); nil until the first Thread.new
 	threadFinishHooks []func(t *Thread)
 	mainFiberSched    bool  // the main thread has a Fiber scheduler (before the first Thread.new)
-	pendingUnblocks   Value // scheduler unblocks for the Ruby side (thread.go DeferUnblock)
+	mainPriority      int32 // the main thread's priority (before the first Thread.new)
+	threadHook        atomic.Pointer[ThreadEventHook]
+	gvlStats          *gvlStats // ORUBY_GVL_STATS: GVL waits and holds, reported at exit
+	pendingUnblocks   Value     // scheduler unblocks for the Ruby side (thread.go DeferUnblock)
 
 	// the exit status an at_exit handler decided (RunAtExitHandlers)
 	atExitStatus    int
@@ -109,6 +112,7 @@ type MrbState struct {
 	mainRoot *fiberUnit // the main thread's own context, before the first Thread.new
 
 	aotBuiltinIsA C.mrb_method_t // captured before application methods can replace Kernel#is_a?
+	orbAppRoot    string         // overrides real-filesystem app root for externalized /@orb/<n>/{tmp,log,public,storage}
 }
 
 // coreMu serializes writes to go-mrb.c's process-wide tables (virtual
@@ -156,6 +160,9 @@ func NewCore() (*MrbState, error) {
 		nil,
 		nil,
 		false,
+		0,
+		atomic.Pointer[ThreadEventHook]{},
+		nil,
 		Nil,
 		0,
 		false,
@@ -165,6 +172,7 @@ func NewCore() (*MrbState, error) {
 		nil,
 		nil,
 		C.mrb_method_t{},
+		"",
 	}
 
 	mrb.matrix[0] = make([]interface{}, 500)
@@ -186,244 +194,7 @@ func NewCore() (*MrbState, error) {
 	if mrb.ClassDefined("NoMatchingPatternError") {
 		mrb.DefineClass("NoMatchingPatternKeyError", mrb.ClassGet("NoMatchingPatternError"))
 	}
-	mrb.evalInternal(`
-class SystemExit < Exception
-  attr_reader :status
-  def initialize(status = 0, msg = "SystemExit")
-    if status == true
-      @status = 0
-    elsif status == false
-      @status = 1
-    elsif status.is_a?(Numeric)
-      @status = status.to_i
-    elsif status.is_a?(String)
-      @status = 0
-      msg = status
-    else
-      @status = 0
-    end
-    super(msg)
-  end
-  def success?
-    @status == 0
-  end
-end
-
-class FrozenError < RuntimeError
-  attr_accessor :receiver
-  def initialize(msg = nil, receiver: nil)
-    @receiver = receiver
-    super(msg)
-  end
-end
-
-# Runtime support for the source rewrites in prism.go (constructs mruby's
-# code generator rejects); singleton methods, so Kernel's instance methods
-# stay as in MRI
-module Kernel
-  class << self
-    def __oruby_alias__(scope, new_name, old_name)
-      target = Module === scope ? scope : scope.class
-      target.__send__(:alias_method, new_name, old_name)
-      nil
-    end
-
-    def __oruby_undef__(scope, *names)
-      target = Module === scope ? scope : scope.class
-      names.each { |n| target.__send__(:undef_method, n) }
-      nil
-    end
-
-    # flip-flop condition: the state is kept per site, the operands are
-    # evaluated only when MRI evaluates them
-    def __oruby_ff__(id, exclusive, left, right)
-      st = (@__oruby_ff ||= {})
-      if st[id]
-        st[id] = false if right.call
-        true
-      elsif left.call
-        st[id] = true
-        st[id] = false if !exclusive && right.call
-        true
-      else
-        false
-      end
-    end
-
-    def __oruby_gv_cname(o)
-      o.nil? ? "nil" : (o == true || o == false) ? o.to_s : ::Kernel.instance_method(:class).bind_call(o).to_s
-    end
-
-    # the value a special global variable stores, as MRI's setter checks and
-    # converts it (go-mrb.c's virtual globals call this on every assignment)
-    def __oruby_gvcheck(name, v)
-      # self-contained: a state without core_ext has the checks too
-      cname = method(:__oruby_gv_cname)
-      case name
-      when :"$/", :"$-0", :"$\\", :"$,"
-        raise TypeError, "value of #{name} must be String" unless v.nil? || String === v
-        warn "warning: non-nil '#{name}' is deprecated", category: :deprecated if !v.nil? && defined?(Warning) && Warning[:deprecated]
-        # a new frozen String, of String itself and without ivars, as MRI's
-        v = ::String.new(v).freeze if (name == :"$/" || name == :"$-0") && String === v && !(v.frozen? && v.instance_of?(::String))
-      when :"$;", :"$-F"
-        raise TypeError, "value of #{name} must be String or Regexp" unless v.nil? || String === v || (defined?(Regexp) && Regexp === v)
-        warn "warning: non-nil '#{name}' is deprecated", category: :deprecated if !v.nil? && defined?(Warning) && Warning[:deprecated]
-      when :"$."
-        unless Integer === v
-          if Float === v
-            v = v.to_i
-          elsif !v.nil? && v.respond_to?(:to_int)
-            r = v.to_int
-            raise TypeError, "can't convert #{cname.(v)} into Integer (#{cname.(v)}#to_int gives #{cname.(r)})" unless Integer === r
-            v = r
-          else
-            raise TypeError, "no implicit conversion of #{cname.(v)} into Integer"
-          end
-        end
-      when :"$stdout", :"$stderr", :"$>"
-        raise TypeError, "#{name} must have write method, #{::Kernel.instance_method(:class).bind_call(v)} given" unless v.respond_to?(:write)
-      when :"$VERBOSE", :"$-v", :"$-w"
-        v = v.nil? ? nil : (v ? true : false)
-      when :"$~"
-        unless v.nil? || (defined?(MatchData) && MatchData === v)
-          raise TypeError, "wrong argument type #{cname.(v)} (expected MatchData)"
-        end
-      when :"$0", :"$PROGRAM_NAME"
-        unless String === v
-          raise TypeError, "no implicit conversion of #{cname.(v)} into String" unless !v.nil? && v.respond_to?(:to_str)
-          v = v.to_str
-        end
-      when :"$@"
-        raise ArgumentError, "$! not set" if $!.nil?
-        $!.set_backtrace(v)
-      end
-      v
-    end
-
-    # the computed globals: $@ is the backtrace of $!
-    def __oruby_gvget(name)
-      $!&.backtrace if name == :"$@"
-    end
-
-    # $! = v and the other read-only globals (prism.go rewrites the assignment)
-    def __oruby_gv_readonly(name, _value)
-      raise NameError.new("#{name} is a read-only variable", name.to_sym)
-    end
-
-    # trace_var hooks for name, most recent first, with the assigned value
-    def __oruby_trace_fire(name, v)
-      hooks = @__oruby_trace_var && @__oruby_trace_var[name]
-      return unless hooks
-      hooks.each { |h| String === h ? ::Kernel.eval(h, ::TOPLEVEL_BINDING) : h.call(v) }
-    end
-
-    # a, b = obj: the single value as MRI's multiple assignment takes it
-    # (the value is kept per site for __oruby_masgn, the expression's value)
-    def __oruby_to_ary(site, obj)
-      (@__oruby_masgn ||= {})[site] = obj
-      return obj if Array === obj
-      return [obj] unless ::Kernel.__responds?(obj, :to_ary)
-      a = obj.__send__(:to_ary)
-      return [obj] if a.nil?
-      return a if Array === a
-      c = ::Kernel.__cname(obj)
-      raise TypeError, "can't convert #{c} into Array (#{c}#to_ary gives #{::Kernel.__cname(a)})"
-    end
-
-    # a nested target's value, as MRI destructures it: an Array, by #to_ary,
-    # or the object itself as the only element
-    def __oruby_ary_of(obj)
-      return obj if Array === obj
-      return [obj] unless ::Kernel.__responds?(obj, :to_ary)
-      a = obj.__send__(:to_ary)
-      return [obj] if a.nil?
-      return a if Array === a
-      c = ::Kernel.__cname(obj)
-      raise TypeError, "can't convert #{c} into Array (#{c}#to_ary gives #{::Kernel.__cname(a)})"
-    end
-
-    # class expr::Foo (ORB_CLASS_BASE): the base a class or module is
-    # defined in, which mruby would take nil for none
-    def __oruby_class_base(base)
-      return base if Module === base
-      shown = begin
-                base.inspect
-              rescue NoMethodError
-                ::Kernel.instance_method(:inspect).bind_call(base)
-              end
-      raise TypeError, "#{shown} is not a class/module"
-    end
-
-    # lambda(&x) (ORB_LAMBDA_BLOCK_ARG): MRI takes a lambda only from a
-    # literal block; other objects go on to their #to_proc
-    def __oruby_lambda_arg(x)
-      raise ArgumentError, "the lambda method requires a literal block" if Proc === x && !x.lambda?
-      x
-    end
-
-    # super with implicit arguments outside a def (ORB_ZSUPER_NODEF): meth
-    # is the __method__ of the block it was written in
-    def __oruby_zsuper(meth)
-      if meth
-        raise RuntimeError, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."
-      end
-      raise NoMethodError, "super called outside of method"
-    end
-
-    # [**h]: the Hash as the element, none when it is empty
-    def __oruby_kwsplat_ary(h)
-      h.empty? ? [] : [h]
-    end
-
-    # **obj: a Hash as is, nil as no keywords, anything else by #to_hash
-    def __oruby_kwsplat(obj)
-      return obj if Hash === obj
-      return {} if obj.nil?
-      c = ::Kernel.__cname(obj)
-      raise TypeError, "no implicit conversion of #{c} into Hash" unless ::Kernel.__responds?(obj, :to_hash)
-      h = obj.__send__(:to_hash)
-      return h if Hash === h
-      raise TypeError, "can't convert #{c} into Hash (#{c}#to_hash gives #{::Kernel.__cname(h)})"
-    end
-
-    def __oruby_masgn(site, _)
-      @__oruby_masgn.delete(site)
-    end
-
-    # END { ... }: registered once per site, the first time it is reached
-    def __oruby_end__(id, &block)
-      st = (@__oruby_end ||= {})
-      return nil if st[id]
-      st[id] = true
-      at_exit(&block)
-      nil
-    end
-
-    # A::B ||= v, A::B &&= v, A::B op= v
-    def __oruby_cpath_or__(mod, name)
-      if mod.const_defined?(name) && (v = mod.const_get(name))
-        v
-      else
-        mod.const_set(name, yield)
-      end
-    end
-
-    def __oruby_cpath_and__(mod, name)
-      v = mod.const_get(name)
-      v ? mod.const_set(name, yield) : v
-    end
-
-    def __oruby_cpath_op__(mod, name, op)
-      mod.const_set(name, mod.const_get(name).__send__(op, yield))
-    end
-
-    # alias $new $old: references are rewritten when compiled (prism.go)
-    def __oruby_alias_gvar__(new_name, old_name)
-      nil
-    end
-  end
-end
-`)
+	mrb.evalInternal(orubyInternalRb)
 
 	// Standard Ruby constants
 	platform := RubyArch()
@@ -489,6 +260,17 @@ end
 		args := mrb.GetArgs()
 		mrb.GVSet(args.Item(0).Symbol(), args.Item(1))
 		return args.Item(1)
+	}, mrb.ArgsReq(2))
+	// alias $new $old: references are rewritten when compiled (prism.go);
+	// running it records the alias for sources compiled later, as compiling
+	// it does (a file loaded from bytecode is not compiled)
+	mrb.DefineClassMethod(mrb.KernelModule(), "__oruby_alias_gvar__", func(mrb *MrbState, self Value) MrbValue {
+		args := mrb.GetArgs()
+		nw, old := mrb.SymString(args.Item(0).Symbol()), mrb.SymString(args.Item(1).Symbol())
+		if r := resolveGvar(old); nw != r {
+			recordGvarAlias(nw, r)
+		}
+		return mrb.NilValue()
 	}, mrb.ArgsReq(2))
 	// Go CPU profile of a section of a script: Kernel.__oruby_cpuprofile(path)
 	// starts it, Kernel.__oruby_cpuprofile(nil) stops it and writes the file
@@ -774,6 +556,7 @@ func (mrb *MrbState) Close() {
 		}
 
 		mrb.RunAtExitHandlers()
+		mrb.FlushIO()
 		for rubyErr := range mrb.rubyErrors {
 			rubyErr.owner = nil
 			rubyErr.exception = Nil
@@ -805,6 +588,29 @@ func (mrb *MrbState) Close() {
 
 // CloseFast runs exit handlers and shuts down goroutines/signals without
 // tearing down the C mruby heap (used by CLI processes right before os.Exit).
+// ioFlusher writes out what IO objects of a state hold in their write
+// buffers (gem/io sets it): all of them, or $stdout's and $stderr's
+var ioFlusher func(mrb *MrbState, all bool)
+
+// SetIOFlusher is gem/io's: FlushIO and FlushStdIO call f
+func SetIOFlusher(f func(mrb *MrbState, all bool)) { ioFlusher = f }
+
+// FlushIO writes out the IO write buffers of mrb (at exit, as MRI's
+// finalizers do)
+func (mrb *MrbState) FlushIO() {
+	if ioFlusher != nil && mrb != nil && mrb.p != nil {
+		ioFlusher(mrb, true)
+	}
+}
+
+// FlushStdIO writes out what $stdout and $stderr hold, as MRI does before a
+// child process starts (process.c prefork: spawn, system, popen, ``)
+func (mrb *MrbState) FlushStdIO() {
+	if ioFlusher != nil && mrb != nil && mrb.p != nil {
+		ioFlusher(mrb, false)
+	}
+}
+
 func (mrb *MrbState) CloseFast() {
 	if mrb.p == nil {
 		return
@@ -819,6 +625,7 @@ func (mrb *MrbState) CloseFast() {
 		close(mrb.InjectChan)
 	}
 	mrb.RunAtExitHandlers()
+	mrb.FlushIO()
 	C._mrb_protect_atexit(mrb.p)
 	mrb.signalRelease()
 	mrb.aotClose()
@@ -1238,9 +1045,22 @@ func (mrb *MrbState) InstallFastPaths() {
 	C._orb_fast_install(mrb.p)
 }
 
+// orubyInternalRb is the Ruby half of what MrbOpen sets up
+//
+//go:embed oruby_internal.rb
+var orubyInternalRb string
+
+// PrecompiledLoader, which gem/rb sets, loads one of oruby's own Ruby
+// sources from bytecode compiled at build time (gem/rb/precompiled.orb) and
+// answers false when it has none for that source, which is compiled then.
+var PrecompiledLoader func(mrb *MrbState, name string, src []byte) bool
+
 // evalInternal runs oruby's own Ruby code: its frames are shown, as MRI
 // shows its core methods, at the code that called them (go-backtrace.c)
 func (mrb *MrbState) evalInternal(code string) (RValue, error) {
+	if PrecompiledLoader != nil && PrecompiledLoader(mrb, "<internal:oruby>", []byte(code)) {
+		return RValue{nilValue.v, mrb}, nil
+	}
 	cxt := mrb.MrbCcontextNew()
 	cxt.SetCaptureErrors(true)
 	cxt.Filename("<internal:oruby>")
@@ -1478,18 +1298,35 @@ func (mrb *MrbState) EStandardErrorClass() RClass {
 	// return RClass{mrb.p.eStandardError_class, mrb}
 }
 
+// DefineError is the panic of a class or module definition that raised in
+// Ruby (a name taken by a constant of another kind, a superclass mismatch):
+// Err is the Ruby exception. A Go method's callback (recoverCallback) and a
+// gem's init (Resolve) turn it back into that raise.
+type DefineError struct{ Err error }
+
+func (e *DefineError) Error() string { return e.Err.Error() }
+func (e *DefineError) Unwrap() error { return e.Err }
+
+// define runs a class or module definition (go-mrb.h _mrb_protected_define);
+// a raise in it panics with *DefineError instead of unwinding Go frames
+func (mrb *MrbState) define(kind C.int, outer *C.struct_RClass, id MrbSym, super *C.struct_RClass) RClass {
+	var out *C.struct_RClass
+	var exc C.mrb_value
+	status := C._mrb_protected_define(mrb.p, kind, outer, C.mrb_sym(id), super, &out, &exc)
+	if status != C.GO_MRB_OUTCOME_SUCCESS {
+		panic(&DefineError{Err: mrb.protectedOutcomeError(Value{exc}, status)})
+	}
+	return RClass{out, mrb}
+}
+
 // DefineClass defines new oruby class
 func (mrb *MrbState) DefineClass(name string, parent RClass) RClass {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	return RClass{C.mrb_define_class(mrb.p, cname, parent.p), mrb}
+	return mrb.define(C.GO_MRB_DEF_CLASS, nil, mrb.Intern(name), parent.p)
 }
 
 // DefineModule defines new oruby module
 func (mrb *MrbState) DefineModule(name string) RClass {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	return RClass{C.mrb_define_module(mrb.p, cname), mrb}
+	return mrb.define(C.GO_MRB_DEF_MODULE, nil, mrb.Intern(name), nil)
 }
 
 // SingletonClass returns the singleton class of an object
@@ -1521,6 +1358,10 @@ func (mrb *MrbState) PrependModule(cla, prepend RClass) {
 func (mrb *MrbState) recoverCallback(res *C.mrb_value) {
 	r := recover()
 	if r == nil {
+		return
+	}
+	if de, ok := r.(*DefineError); ok {
+		*res = mrb.RaiseError(de.Err).v
 		return
 	}
 	msg := fmt.Sprint(r)
@@ -1975,26 +1816,22 @@ func (mrb *MrbState) ObjRespondTo(c RClass, mid MrbSym) bool {
 //
 //	super, the function just returns the defined class.
 func (mrb *MrbState) DefineClassUnder(outer RClass, name string, super RClass) RClass {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	return RClass{C.mrb_define_class_under(mrb.p, outer.p, cname, super.p), mrb}
+	return mrb.define(C.GO_MRB_DEF_CLASS_UNDER, outer.p, mrb.Intern(name), super.p)
 }
 
 // DefineClassUnderID defines a class under the namespace of outer.
 func (mrb *MrbState) DefineClassUnderID(outer RClass, name MrbSym, super RClass) RClass {
-	return RClass{C.mrb_define_class_under_id(mrb.p, outer.p, C.mrb_sym(name), super.p), mrb}
+	return mrb.define(C.GO_MRB_DEF_CLASS_UNDER, outer.p, name, super.p)
 }
 
 // DefineModuleUnder defines module under class
 func (mrb *MrbState) DefineModuleUnder(outer RClass, name string) RClass {
-	cname := C.CString(name)
-	defer C.free(unsafe.Pointer(cname))
-	return RClass{C.mrb_define_module_under(mrb.p, outer.p, cname), mrb}
+	return mrb.define(C.GO_MRB_DEF_MODULE_UNDER, outer.p, mrb.Intern(name), nil)
 }
 
 // DefineModuleUnderID defines module under class
 func (mrb *MrbState) DefineModuleUnderID(outer RClass, name MrbSym) RClass {
-	return RClass{C.mrb_define_module_under_id(mrb.p, outer.p, C.mrb_sym(name)), mrb}
+	return mrb.define(C.GO_MRB_DEF_MODULE_UNDER, outer.p, name, nil)
 }
 
 // ArgsReq required arguments
@@ -2586,8 +2423,17 @@ func (mrb *MrbState) Float(val MrbValue) (Value, error) {
 	return mrb.EnsureFloatType(val)
 }
 
+// AsFloat returns val as a float64: a Float, Integer, Bignum, Rational or
+// Complex directly, another object through its to_f (mrb_as_float)
 func (mrb *MrbState) AsFloat(val MrbValue) (float64, error) {
-	v, err := mrb.EnsureFloatType(val)
+	if val.Type() == MrbTTCData {
+		v, err := mrb.Funcall(val, Sym_to_f)
+		if err != nil {
+			return 0, err
+		}
+		return v.Float64(), nil
+	}
+	v, err := mrb.protectedOp(C.GO_MRB_OP_AS_FLOAT, val)
 	if err != nil {
 		return 0, err
 	}
@@ -2900,7 +2746,7 @@ func (mrb *MrbState) RaiseError(err error) Value {
 	if errors.As(err, &errno) && errno != 0 {
 		var pe *os.PathError
 		if !errors.As(err, &pe) || pe.Op == "read" || pe.Op == "write" || pe.Op == "seek" || pe.Op == "close" {
-			if exc, e := mrb.Funcall(mrb.ESystemCallError().Value(), Sym_new, nil, int(errno)); e == nil {
+			if exc, e := mrb.Funcall(mrb.ESystemCallError().Value(), Sym_new, nil, RubyErrno(errno)); e == nil {
 				return mrb.RaiseObj(exc)
 			}
 			mrb.ExcClear()

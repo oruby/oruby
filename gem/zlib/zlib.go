@@ -3,10 +3,14 @@ package zlib
 
 import (
 	"bytes"
+	stdzlib "compress/zlib"
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"math"
+	"sync"
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
@@ -47,8 +51,74 @@ func init() {
 		zs.DefineMethod("__sync", streamSync, mrb.ArgsReq(1))
 		zs.DefineMethod("__sync_point", streamSyncPoint, mrb.ArgsNone())
 		rb.LoadRuby(mrb, "zlib.rb", zlibRb)
+		mod.DefineClassMethod("inflate", inflateOneShot, mrb.ArgsReq(1))
+		if inf := mrb.ConstGet(mod.Value(), mrb.Intern("Inflate")); inf.Type() == oruby.MrbTTClass {
+			mrb.ClassPtr(inf).DefineClassMethod("inflate", inflateOneShot, mrb.ArgsReq(1))
+		}
 		return nil
 	})
+}
+
+var (
+	zlibReaderPool  sync.Pool
+	zlibBufPool     = sync.Pool{New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) }}
+	zlibEmptyReader = bytes.NewReader(nil)
+)
+
+func inflateOneShot(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
+	data, err := rb.Bytes(mrb, mrb.GetArgsFirst())
+	if err != nil {
+		return rb.TypeError(mrb, err)
+	}
+	br := bytes.NewReader(data)
+	var zr io.ReadCloser
+	if pooled := zlibReaderPool.Get(); pooled != nil {
+		if resetter, ok := pooled.(stdzlib.Resetter); ok {
+			if rerr := resetter.Reset(br, nil); rerr == nil {
+				zr = pooled.(io.ReadCloser)
+			} else {
+				_ = pooled.(io.ReadCloser).Close()
+				err = rerr
+			}
+		}
+	}
+	if zr == nil && err == nil {
+		zr, err = stdzlib.NewReader(br)
+	}
+	if err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+			return zerr(mrb, native.BufError, "buffer error")
+		}
+		if errors.Is(err, stdzlib.ErrDictionary) {
+			return zerr(mrb, native.NeedDict, "need dictionary")
+		}
+		return zerr(mrb, native.DataError, "incorrect header check")
+	}
+	buf := zlibBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, readErr := io.Copy(buf, zr)
+	_ = zr.Close()
+	if resetter, ok := zr.(stdzlib.Resetter); ok {
+		_ = resetter.Reset(zlibEmptyReader, nil)
+		zlibReaderPool.Put(zr)
+	}
+	if readErr != nil {
+		if buf.Cap() <= 1<<20 {
+			zlibBufPool.Put(buf)
+		}
+		if errors.Is(readErr, io.ErrUnexpectedEOF) || errors.Is(readErr, io.EOF) {
+			return zerr(mrb, native.BufError, "buffer error")
+		}
+		if errors.Is(readErr, stdzlib.ErrChecksum) {
+			return zerr(mrb, native.DataError, "incorrect data check")
+		}
+		return zerr(mrb, native.DataError, "invalid compressed data -- format violated")
+	}
+	res := binaryString(mrb, buf.Bytes())
+	if buf.Cap() <= 1<<20 {
+		zlibBufPool.Put(buf)
+	}
+	return res
 }
 
 func checksum(fn func(uint32, []byte) uint32) oruby.MrbFuncT {

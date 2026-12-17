@@ -1,6 +1,13 @@
 # mruby: `mrb_vm_run` checks the C stack outside `mrb_vm_exec`'s exception frame
 
 Status: **not filed** (kept here until it can be a small, well-explained patch).
+Partly addressed upstream by 01d0986c1 (2026-12-02, #7907): `mrb_vm_run` now
+turns a `CINFO_SKIP` frame into a `CINFO_DIRECT` one until `mrb_vm_exec`
+starts, so a raise there is the caller's. The `CINFO_DIRECT` frames pushed by
+`yield_with_attr`/`mrb_funcall_with_block` are not covered; oruby's build
+patch (scripts/mruby_vm_compat.rb, `vm`) still drops the check. The repro
+below is still unverified on plain mruby: the default build has no
+`MRB_USE_C_STACK_CHECK`, and there it prints "rescued" and "ensure".
 Found 2026-11-25. Applies to mruby `master` with `MRB_USE_C_STACK_CHECK`.
 
 ## Where

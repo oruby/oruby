@@ -20,7 +20,11 @@ module URI
   end
 
   def self.split(uri)
-    uri = uri.to_str
+    begin
+      uri = uri.to_str
+    rescue NoMethodError
+      raise InvalidURIError, "bad URI (is not URI?): #{uri.inspect}"
+    end
     ary = __split(uri)
     raise InvalidURIError, "bad URI (is not URI?): #{uri.inspect}" unless ary
     ary
@@ -959,6 +963,8 @@ module URI
 
   class MailTo < Generic
     DEFAULT_PORT = nil
+    # as uri's mailto.rb has it (HTML5's valid e-mail address)
+    EMAIL_REGEXP = /\A[a-zA-Z0-9.!\#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\z/
     COMPONENT = [:scheme, :to, :headers].freeze
 
     def self.build(args)

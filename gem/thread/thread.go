@@ -21,7 +21,6 @@ func init() {
 				return mrb.Raise(mrb.ENotImplementedError(), "Thread needs the core_ext gem")
 			}, mrb.ArgsAny()|mrb.ArgsBlock())
 		}
-		threadClass.DefineClassMethodV("current", threadCurrent, mrb.ArgsNone())
 		threadClass.DefineClassMethodV("main", threadMain, mrb.ArgsNone())
 		threadClass.DefineClassMethod("list", threadList, mrb.ArgsNone())
 		threadClass.DefineClassMethodV("pass", threadPass, mrb.ArgsNone())
@@ -59,16 +58,28 @@ func init() {
 		threadClass.DefineMethodV("__oruby_fiber", threadFiber, mrb.ArgsNone())
 		threadClass.DefineMethodV("__oruby_root_fiber", threadRootFiber, mrb.ArgsNone())
 		threadClass.DefineMethodV("native_thread_id", threadNativeID, mrb.ArgsNone())
+		threadClass.DefineMethodV("__oruby_priority_set", func(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
+			p := mrb.GetArgsFirst().Int()
+			if t := mrb.ThreadOf(self); t != nil {
+				mrb.SetThreadPriority(t, p)
+			} else if mrb.CurrentThread() == nil {
+				mrb.SetThreadPriority(nil, p) // the main thread, before the first Thread.new
+			}
+			return oruby.Nil
+		}, mrb.ArgsReq(1))
 
 		mutexClass := mrb.DefineGoClass("Mutex", newMutex)
 		mrb.ConstSet(threadClass, oruby.Sym_Mutex, mutexClass.Value())
-		mutexClass.DefineMethodV("lock", mutexLock, mrb.ArgsNone())
-		mutexClass.DefineMethodV("unlock", mutexUnlock, mrb.ArgsNone())
-		mutexClass.DefineMethodV("try_lock", mutexTryLock, mrb.ArgsNone())
-		mutexClass.DefineMethodV("locked?", mutexLocked, mrb.ArgsNone())
-		mutexClass.DefineMethodV("owned?", mutexOwned, mrb.ArgsNone())
+		// go-mutex.c's C methods answer for a free Mutex (lock, unlock,
+		// try_lock, locked?, owned?, synchronize) and Thread.current; the
+		// Go ones below go on from them
+		mutexClass.DefineMethodV("__oruby_mx_slow_lock", mutexLock, mrb.ArgsNone())
+		mutexClass.DefineMethodV("__oruby_mx_slow_unlock", mutexUnlock, mrb.ArgsNone())
+		mutexClass.DefineMethodV("__oruby_mx_slow_try_lock", mutexTryLock, mrb.ArgsNone())
+		mutexClass.DefineMethodV("__oruby_mx_slow_synchronize", mutexSynchronize, mrb.ArgsNone()|mrb.ArgsBlock())
 		mutexClass.DefineMethodV("sleep", mutexSleep, mrb.ArgsOpt(1))
-		mutexClass.DefineMethodV("synchronize", mutexSynchronize, mrb.ArgsNone()|mrb.ArgsBlock())
+		threadClass.DefineClassMethodV("__oruby_slow_current", threadCurrent, mrb.ArgsNone())
+		mrb.InstallMutexFast(mutexClass, threadClass)
 
 		initQueues(mrb, threadClass)
 		// a thread that finishes releases the Mutexes it holds, as in MRI
@@ -80,7 +91,7 @@ func init() {
 		mrb.DefineGlobalFunction("sleep", oruby.KernelSleep, mrb.ArgsAny())
 		mrb.DefineModuleFunction(mrb.KernelModule(), "sleep", oruby.KernelSleep, mrb.ArgsAny())
 
-		return map[*rmutex]struct{}{}
+		return nil
 	})
 }
 
@@ -107,7 +118,9 @@ func threadCurrent(mrb *oruby.MrbState, self oruby.Value) oruby.Value {
 	if t := mrb.CurrentThread(); t != nil {
 		return t.Object()
 	}
-	return mainObject(mrb)
+	m := mainObject(mrb)
+	mrb.SetCurrentThreadObject(m) // the C Thread.current answers it from now on
+	return m
 }
 
 func threadList(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {

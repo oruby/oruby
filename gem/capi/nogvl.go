@@ -2,8 +2,12 @@ package capi
 
 /*
 #include <errno.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <pthread.h>
 #include <signal.h>
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,11 +19,28 @@ typedef void (*orb_ubf_fn)(void *);
 // a region in progress: the thread running the function (for RUBY_UBF_IO), if
 // it still is in it, and the function's errno
 typedef struct {
+#ifdef _WIN32
+	DWORD tid;
+#else
 	pthread_t tid;
+#endif
 	volatile int running;
 	int err;
 } orb_nogvl_t;
 
+#ifdef _WIN32
+// RUBY_UBF_IO on Windows: CancelSynchronousIo fails the thread's blocking
+// I/O call (ERROR_OPERATION_ABORTED), as MRI's rb_w32_interrupted does
+static void orb_nogvl_install(void) {}
+#define orb_nogvl_self() GetCurrentThreadId()
+static void orb_nogvl_interrupt(DWORD tid) {
+	HANDLE h = OpenThread(THREAD_TERMINATE, FALSE, tid);
+	if (h) {
+		CancelSynchronousIo(h);
+		CloseHandle(h);
+	}
+}
+#else
 static void orb_nogvl_noop(int sig) { (void)sig; }
 
 // RUBY_UBF_IO: SIGVTALRM, which MRI's timer thread sends too, fails a
@@ -31,9 +52,12 @@ static void orb_nogvl_install(void) {
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGVTALRM, &sa, NULL);
 }
+#define orb_nogvl_self() pthread_self()
+#define orb_nogvl_interrupt(tid) pthread_kill((tid), SIGVTALRM)
+#endif
 
 static void *orb_nogvl_call(orb_nogvl_t *st, uintptr_t fn, uintptr_t d) {
-	st->tid = pthread_self();
+	st->tid = orb_nogvl_self();
 	__sync_synchronize();
 	st->running = 1;
 	errno = 0;
@@ -45,7 +69,7 @@ static void *orb_nogvl_call(orb_nogvl_t *st, uintptr_t fn, uintptr_t d) {
 
 static void orb_nogvl_ubf(orb_nogvl_t *st, uintptr_t ubf, uintptr_t d2) {
 	if (ubf == (uintptr_t)-1) {
-		if (st->running) pthread_kill(st->tid, SIGVTALRM);
+		if (st->running) orb_nogvl_interrupt(st->tid);
 	} else if (ubf != 0) {
 		((orb_ubf_fn)ubf)((void *)d2);
 	}
@@ -55,7 +79,6 @@ import "C"
 
 import (
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -90,7 +113,7 @@ func nogvl(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 	// an interrupt already queued: the function is not run
 	if t := mrb.CurrentThread(); t != nil && flags&(nogvlIntrFail|nogvlPendingIntrFail) != 0 && t.InterruptPending() {
 		if flags&nogvlIntrFail != 0 && flags&nogvlPendingIntrFail == 0 {
-			C.orb_capi_set_nogvl_errno(C.int(syscall.EINTR))
+			C.orb_capi_set_nogvl_errno(C.EINTR) // the C library's (Go's syscall.EINTR is not on Windows)
 		}
 		return mrb.FixnumValue(0)
 	}

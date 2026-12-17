@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/gem/service"
 	"github.com/oruby/oruby/gem/signal"
 )
 
@@ -231,7 +232,8 @@ func (o *options) parse(args []string, fromEnv bool) ([]string, error) {
 							v = filepath.Join(wd, v)
 						}
 					}
-					o.incs = append(o.incs, v)
+					// Windows: / for \ as MRI's translit_char (no-op elsewhere)
+					o.incs = append(o.incs, filepath.ToSlash(v))
 				}
 				break cluster
 			case 'C', 'X':
@@ -434,7 +436,7 @@ func usage() {
   --copyright     print the copyright
   --version       print the version
 Environment:
-  ORUBY_CACHE_DIR  bytecode cache dir for required .rb files (1 for user cache dir)
+  ORUBY_CACHE_DIR  bytecode cache dir for required .rb files (default: the user cache dir; 0 turns it off)
 `, progName())
 }
 
@@ -556,6 +558,15 @@ func main() {
 }
 
 func run() int {
+	os.Args = platformArgs(os.Args)
+	// the application of a service: its secrets, its stop request
+	service.Child()
+	if len(os.Args) >= 2 && os.Args[1] == "service" {
+		// a script of that name runs (an application exe has none)
+		if _, err := os.Stat(os.Args[1]); embeddedOrb != nil || os.IsNotExist(err) {
+			return service.Command(os.Args[2:], embeddedOrb == nil)
+		}
+	}
 	if embeddedOrb != nil {
 		os.Args = append([]string{os.Args[0], embeddedOrbPath()}, os.Args[1:]...)
 	} else if len(os.Args) >= 2 && (os.Args[1] == "init" || os.Args[1] == "build") {
@@ -589,6 +600,7 @@ func run() int {
 		return 1
 	}
 	defer mrb.CloseFast()
+	service.Define(mrb)
 	// MRI's handlers: SIGINT raises Interrupt, SIGTERM & co. SignalException
 	signal.InstallDefaults(mrb)
 
@@ -616,6 +628,8 @@ func run() int {
 	if o.searchPath && o.script != "" && o.script != "-" {
 		o.script = findScript(o.script)
 	}
+	// the script's name with / (Windows: MRI's translit_char of it)
+	o.script = filepath.ToSlash(o.script)
 	var switchVars map[string]string
 	if o.dashS {
 		switchVars, rest = dashSArgs(rest)

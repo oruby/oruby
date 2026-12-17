@@ -101,7 +101,12 @@ MRuby::GemBox.new do |conf|
   conf.gem :core => "mruby-bigint"
 
   # Use mruby-compiler to build other mrbgems
-  conf.gem :core => "mruby-compiler"
+  conf.gem :core => "mruby-compiler" do |g|
+    # every encoding Prism knows: oruby reads source in any of MRI's magic
+    # comment encodings (Big5, Shift_JIS, ...), where a minimal mruby leaves
+    # the full tables out (upstream fda51cdd0)
+    g.cc.defines.delete("PRISM_ENCODING_EXCLUDE_FULL=")
+  end
 
   # Binding
   conf.gem :core => "mruby-binding"

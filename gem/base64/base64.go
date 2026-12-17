@@ -35,6 +35,10 @@ func base64Decode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 func base64Encode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	str := mrb.String(mrb.GetArgsFirst())
 	data := base64.StdEncoding.EncodeToString([]byte(str))
+	if data == "" {
+		// pack("m") of "" is "": no line at all
+		return stringWithEncoding(mrb, mrb.StringValue(""), "US-ASCII")
+	}
 	var wrapped strings.Builder
 	for len(data) > 60 {
 		wrapped.WriteString(data[:60])

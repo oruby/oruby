@@ -5,20 +5,32 @@ Ruby `Regexp`, `MatchData`, and the regexp-aware `String` methods (`=~`,
 `byteindex`, `byterindex`, `sub`, `gsub`, `scan`, `split`, `partition`,
 `rpartition`, `start_with?`).
 
-## Two engines
+## Engines
 
 | Package | Engine | Imported by | Use |
 |---|---|---|---|
 | `gem/regexp` | Go `regexp` (RE2) | everything that needs regexps | embedded oruby in Go apps |
-| `gem/regexp/full` | regexp2 and mruby's native regexp engine | `gem/stdlib` (standalone ORuby, compiler) | additional Ruby syntax |
+| `gem/regexp/full` | mruby's regexp engine in C or Go, regexp2 | `gem/stdlib` (standalone ORuby, compiler) | full Ruby syntax and semantics |
 
-Every pattern is first translated from Ruby (Onigmo) syntax. If RE2 can express
-it exactly, RE2 runs it: linear time, safe for untrusted input. Only patterns
-that need Ruby-only syntax go to the backtracking engine, and only when
-`gem/regexp/full` is imported. Without it they raise `RegexpError` naming the
-construct, for example `lookahead (?=...) requires the full regexp engine`.
+Importing `gem/regexp/full` registers mruby-regexp as the primary engine.
+Cgo builds compile the pinned C source. Pure builds use the Go compiler and
+executor in `gem/regexp/mrbre`, with Unicode tables generated from the same
+source. Go matches use per-search workspace and compiled patterns can be
+shared across goroutines.
 
-Embedded users who import `gem/regexp` alone do not link regexp2.
+Pure supports `(?a)`, `(?d)`, and `(?u)`, extended grapheme
+clusters (`\X`), and recursion-level backreferences (`\k<name+1>`).
+For Windows-31J, Shift_JIS, and EUC-JP, the Go matcher preserves distinct
+encoded characters and uses MRI's script properties, standard character
+classes, case folds, and word-boundary rules. Matches retain offsets in
+the original string.
+
+RE2 and regexp2 handle patterns the primary engine rejects.
+
+Programs that import only `gem/regexp` translate Ruby syntax to RE2 and keep
+its linear-time guarantee for untrusted input. Patterns RE2 cannot express
+raise `RegexpError`, for example
+`lookahead (?=...) requires the full regexp engine`.
 
 ### Ruby semantics that differ from RE2 / .NET, handled by the translator
 
@@ -29,7 +41,7 @@ Embedded users who import `gem/regexp` alone do not link regexp2.
 - `/x` comments and whitespace; `{,n}`; `a{2}+` is a repeat of a repeat.
 - Inline option groups `(?imx-imx)` and `(?imx-imx:...)`.
 
-### Needs the full engine
+### Needs the full engine (RE2 path)
 
 Lookahead and lookbehind, atomic groups `(?>...)`, possessive quantifiers,
 backreferences `\1` and `\k<name>`, `\K`, `\G`, `\Z`, `\R`, `\X`, conditionals,
@@ -39,10 +51,10 @@ RE2 cannot start a search part-way through a string, so `match(re, pos)` with
 it is loaded.
 
 Recursive subexpression calls (`\g<name>`) and the absent operator
-(`(?~...)`) use the native engine in `gem/regexp/full`. It compiles from
-the pinned mruby source and uses the same ORuby Regexp and MatchData classes.
+(`(?~...)`) use the mruby engine through `gem/regexp/full`. Both builds
+use the same ORuby Regexp and MatchData classes.
 
-Binary, Windows-31J and EUC-JP input is matched by encoded character, and
+Binary, Windows-31J, Shift_JIS and EUC-JP input is matched by encoded character, and
 MatchData keeps the original bytes and offsets.
 
 ### Regexp.timeout
@@ -56,4 +68,5 @@ raises `Regexp::TimeoutError`.
 
 ## Tests
 
-`go test ./gem/regexp/...`. The Ruby-level checks were compared with MRI 4.0.9.
+`go test ./gem/regexp/...`. See [the engine notes](../../docs/regexp-engines.md)
+for the MRI differential tests and Unicode grapheme corpus.

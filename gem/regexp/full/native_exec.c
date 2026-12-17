@@ -30,6 +30,12 @@ orb_regexp_poll(void)
   return deadline && (++polls & 255u) == 0 && orb_regexp_now() >= deadline;
 }
 
+static inline mrb_bool
+orb_regexp_expired(void)
+{
+  return deadline && orb_regexp_now() >= deadline;
+}
+
 #include "../../../mruby/build/host/oruby-core/regexp/re_exec.c"
 
 int
@@ -38,10 +44,12 @@ orb_regexp_match(mrb_state *mrb, const mrb_regexp_pattern *pattern,
                  mrb_bool binary, uint64_t timeout_ns)
 {
   memset(captures, -1, sizeof(int) * size);
+  orb_regexp_lock();
   deadline = timeout_ns ? orb_regexp_now() + timeout_ns : 0;
   polls = 0;
   int result = mrb_re_exec(mrb, pattern, subject ? subject : "", len, pos, captures, size, binary);
   if (deadline && orb_regexp_now() >= deadline) result = ORB_RE_TIMEOUT;
   deadline = 0;
+  orb_regexp_unlock();
   return result;
 }

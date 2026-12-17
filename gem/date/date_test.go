@@ -78,3 +78,24 @@ raise "utc hour" unless utc.hour == 13 && utc.min == 30 && utc.sec == 45
 raise "to_date" unless dt.to_date == Date.new(2026, 11, 23)
 `)
 }
+
+// Date#== is Comparable's: <=> decides for any object, so a Time-like value
+// whose <=> coerces (ActiveSupport's TimeWithZone) can equal a Date
+func TestDateEqualsUsesSpaceship(t *testing.T) {
+	evalDate(t, `
+require "date"
+
+d = Date.new(2026, 9, 1)
+same = Object.new
+def same.<=>(o) = 0
+class << d
+  alias plain_cmp <=>
+  def <=>(o) = o.respond_to?(:plain_cmp) || o.is_a?(Date) || o.is_a?(Numeric) ? plain_cmp(o) : (o <=> self)
+end
+raise "== coerced" unless d == same
+raise "== other" if d == Object.new
+raise "== self" unless d == d
+raise "== date" unless d == Date.new(2026, 9, 1)
+raise "== string" if Date.new(2026, 9, 1) == "2026-09-01"
+`)
+}

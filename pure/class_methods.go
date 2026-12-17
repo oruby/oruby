@@ -3,36 +3,80 @@
 
 package pure
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 func (mrb *MrbState) initModuleAndClass() {
 	// Module
+	mrb.initRefinements()
 	mc := mrb.moduleClass
 	mrb.DefineMethodV(mc, "name", func(mrb *MrbState, self Value) Value {
 		c := self.class()
 		if c.name == "" {
 			return nilValue
 		}
-		return mrb.StrNew(c.name)
+		return mrb.fstring(c.name) // frozen and shared, as MRI's
 	}, ArgsNone())
 	mrb.DefineMethodV(mc, "singleton_class?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(self.Type() == MrbTTSClass)
 	}, ArgsNone())
 	mrb.DefineMethodV(mc, "to_s", modToS, ArgsNone())
 	mrb.DefineMethodV(mc, "inspect", modToS, ArgsNone())
-	mrb.DefineMethodV(mc, "===", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(mc, mrb.sym.eqq, Method{Func: func(mrb *MrbState, self Value) Value {
 		return BoolValue(mrb.IsKindOf(mrb.GetArgsFirst(), self.class()))
-	}, ArgsReq(1))
-	mrb.DefineMethodV(mc, "==", objEqual, ArgsReq(1))
-	mrb.DefineMethodV(mc, "<", func(mrb *MrbState, self Value) Value {
-		o := mrb.GetArgsFirst().Class()
-		if self.class() == o {
-			return falseValue
+	}, Aspec: ArgsReq(1), special: methodModEqq})
+	mrb.DefineMethodRaw(mc, mrb.sym.eq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
+	// Module#<, <=, >, >=, <=>: ancestry order; nil for unrelated modules
+	// (rb_class_inherited_p, rb_mod_cmp)
+	modArg := func(mrb *MrbState) (*RClass, bool) {
+		o := mrb.GetArgsFirst()
+		switch o.Type() {
+		case MrbTTClass, MrbTTModule, MrbTTSClass:
+			return o.Class(), true
 		}
-		return BoolValue(mrb.includes(self.class(), o))
-	}, ArgsReq(1))
-	mrb.DefineMethodV(mc, "<=", func(mrb *MrbState, self Value) Value {
-		return BoolValue(mrb.includes(self.class(), mrb.GetArgsFirst().Class()))
+		return nil, false
+	}
+	modCompare := func(name string, strict, reverse bool) {
+		mrb.DefineMethodV(mc, name, func(mrb *MrbState, self Value) Value {
+			o, ok := modArg(mrb)
+			if !ok {
+				return mrb.Raise(mrb.typeError, "compared with non class/module")
+			}
+			a, b := self.class(), o
+			if reverse {
+				a, b = b, a
+			}
+			if a == b {
+				return BoolValue(!strict)
+			}
+			if mrb.includes(a, b) {
+				return trueValue
+			}
+			if mrb.includes(b, a) {
+				return falseValue
+			}
+			return nilValue
+		}, ArgsReq(1))
+	}
+	modCompare("<", true, false)
+	modCompare("<=", false, false)
+	modCompare(">", true, true)
+	modCompare(">=", false, true)
+	mrb.DefineMethodV(mc, "<=>", func(mrb *MrbState, self Value) Value {
+		o, ok := modArg(mrb)
+		switch {
+		case !ok:
+			return nilValue
+		case self.class() == o:
+			return IntValue(0)
+		case mrb.includes(self.class(), o):
+			return IntValue(-1)
+		case mrb.includes(o, self.class()):
+			return IntValue(1)
+		}
+		return nilValue
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "include", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
@@ -108,10 +152,21 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "attr_reader", modAttrReader, ArgsAny())
 	mrb.DefineMethodV(mc, "attr_writer", modAttrWriter, ArgsAny())
 	mrb.DefineMethodV(mc, "attr_accessor", func(mrb *MrbState, self Value) Value {
-		modAttrReader(mrb, self)
+		if v := modAttrReader(mrb, self); mrb.HasExc() {
+			return v
+		}
 		return modAttrWriter(mrb, self)
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "attr", modAttrReader, ArgsAny())
+	// Module#const_missing: the default raises NameError (a Ruby one, which
+	// lookups call instead, may call it with super)
+	mrb.DefineMethodV(mc, "const_missing", func(mrb *MrbState, self Value) Value {
+		name := mrb.GetArgsFirst()
+		if !name.IsSym() {
+			return mrb.Raise(mrb.typeError, "not a symbol")
+		}
+		return mrb.RaiseError(mrb.uninitializedConstant(self.class(), name.Sym()))
+	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "const_get", func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
 		if arg.Type() == MrbTTString && strings.Contains(arg.String(), "::") {
@@ -165,7 +220,49 @@ func (mrb *MrbState) initModuleAndClass() {
 			}
 			return trueValue
 		}
-		return BoolValue(!mrb.constGetOpt(self.class(), mrb.symArg(arg)).IsUndef())
+		// as const_source_location finds it: an autoload not yet loaded
+		// counts (MRI does not load it), inherit=false looks at self only
+		inherit := true
+		if a := mrb.GetArgs(); len(a) > 1 {
+			inherit = a[1].Truthy()
+		}
+		return BoolValue(!mrb.constSourceLocation(self.class(), mrb.symArg(arg), inherit).IsNil())
+	}, ArgsArg(1, 1))
+	// Module#const_added: private, a no-op unless overridden (constAdded)
+	mrb.DefineMethodRaw(mc, mrb.Intern("const_added"), Method{
+		Func: func(mrb *MrbState, self Value) Value { return nilValue }, Aspec: ArgsReq(1),
+		Vis: VisPrivate, special: methodConstAddedNop})
+	// Module#method_added & co. and BasicObject#singleton_method_added & co.:
+	// private no-ops for a hook in Ruby to override and call with super
+	// (methodAdded runs only those)
+	hookNop := func(mrb *MrbState, self Value) Value { return nilValue }
+	for _, name := range []string{"method_added", "method_removed", "method_undefined"} {
+		mrb.DefineMethodRaw(mc, mrb.Intern(name), Method{Func: hookNop, Aspec: ArgsReq(1), Vis: VisPrivate})
+	}
+	for _, name := range []string{"singleton_method_added", "singleton_method_removed", "singleton_method_undefined"} {
+		mrb.DefineMethodRaw(mrb.basicObjectClass, mrb.Intern(name), Method{Func: hookNop, Aspec: ArgsReq(1), Vis: VisPrivate})
+	}
+	mrb.DefineMethodV(mc, "const_source_location", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		inherit := len(args) < 2 || args[1].Truthy()
+		name := args[0]
+		cur := self.class()
+		if name.Type() == MrbTTString && strings.Contains(name.String(), "::") {
+			path := name.String()
+			if strings.HasPrefix(path, "::") {
+				cur, path = mrb.objectClass, path[2:]
+			}
+			segs := strings.Split(path, "::")
+			for _, seg := range segs[:len(segs)-1] {
+				v := mrb.constGetOpt(cur, mrb.Intern(seg))
+				if v.IsUndef() || v.Class() == nil {
+					return nilValue
+				}
+				cur = v.Class()
+			}
+			return mrb.constSourceLocation(cur, mrb.Intern(segs[len(segs)-1]), inherit)
+		}
+		return mrb.constSourceLocation(cur, mrb.symArg(name), inherit)
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "remove_const", func(mrb *MrbState, self Value) Value {
 		k := mrb.symArg(mrb.GetArgsFirst())
@@ -189,6 +286,11 @@ func (mrb *MrbState) initModuleAndClass() {
 		seen := map[MrbSym]bool{}
 		var out []Value
 		for x := self.class(); x != nil; x = x.super {
+			// Object's constants (and its ancestors') are not listed for
+			// another class, as MRI's rb_mod_constants
+			if x == mrb.objectClass && self.class() != mrb.objectClass {
+				break
+			}
 			if x.iv != nil {
 				for _, s := range x.iv.keys() {
 					name := mrb.Name(s)
@@ -274,19 +376,24 @@ func (mrb *MrbState) initModuleAndClass() {
 		var out []Value
 		for k := self.class(); k != nil; k = k.super {
 			if k.mt != nil {
-				for mid, m := range k.mt.m {
+				k.mt.each(func(mid MrbSym, m Method) {
 					if !seen[mid] {
 						seen[mid] = true
 						if m.Defined() && wantVis(m.Vis) {
 							out = append(out, SymbolValue(mid))
 						}
 					}
-				}
+				})
 			}
 			if !includeSuper {
 				break
 			}
 		}
+		// Libraries generate methods from these lists. Keep their source
+		// reproducible across states and processes despite map iteration.
+		slices.SortFunc(out, func(a, b Value) int {
+			return strings.Compare(mrb.Name(a.Sym()), mrb.Name(b.Sym()))
+		})
 		return mrb.aryValue(out)
 	}
 	mrb.DefineMethodV(mc, "instance_methods", func(mrb *MrbState, self Value) Value {
@@ -341,6 +448,9 @@ func (mrb *MrbState) initModuleAndClass() {
 		if err := mrb.AliasMethod(self.class(), mrb.symArg(a[0]), mrb.symArg(a[1])); err != nil {
 			return mrb.RaiseError(err)
 		}
+		if err := mrb.methodAdded(self.class(), mrb.symArg(a[0])); err != nil {
+			return mrb.RaiseError(err)
+		}
 		return a[0]
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "private", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPrivate) }, ArgsAny())
@@ -348,31 +458,53 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "protected", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisProtected) }, ArgsAny())
 	mrb.DefineMethodV(mc, "private_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
 	mrb.DefineMethodV(mc, "deprecate_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
-	mrb.DefineMethodV(mc, "ruby2_keywords", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
+	mrb.DefineMethodV(mc, "ruby2_keywords", func(mrb *MrbState, self Value) Value {
+		c := self.class()
+		for _, a := range mrb.GetArgs() {
+			mid := mrb.symArg(a)
+			if m, _ := mrb.FindMethod(c, mid); m.Defined() {
+				if m.Proc != nil {
+					m.Proc.r2kw = true
+				}
+				if m.aot != nil {
+					m.aot.r2kw = true
+				}
+			}
+		}
+		return nilValue
+	}, ArgsAny())
 	mrb.DefineMethodV(mc, "autoload", func(mrb *MrbState, self Value) Value {
 		name, file := mrb.GetArgs2()
 		mrb.SetAutoload(self.class(), mrb.symArg(name), file.String())
 		return nilValue
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "autoload?", func(mrb *MrbState, self Value) Value {
-		if p, ok := mrb.GetAutoload(self.class(), mrb.symArg(mrb.GetArgsFirst())); ok {
-			return mrb.StrNew(p)
+		args := mrb.GetArgs()
+		sym := mrb.symArg(args[0])
+		inherit := len(args) < 2 || (!args[1].IsNil() && !args[1].IsFalse())
+		for c := self.class(); c != nil; c = c.super {
+			if p, ok := mrb.GetAutoload(c, sym); ok {
+				return mrb.StrNew(p)
+			}
+			if !inherit {
+				break
+			}
 		}
 		return nilValue
-	}, ArgsReq(1))
+	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "private_class_method", func(mrb *MrbState, self Value) Value {
 		sc := mrb.singletonClassOf(self.basic())
 		for _, a := range mrb.GetArgs() {
 			mid := mrb.symArg(a)
 			m, _ := mrb.FindMethod(sc, mid)
-			if m.undef && self.Type() == MrbTTModule {
-				if im, ok := self.class().mt.m[mid]; ok && !im.undef {
+			if m.isUndef() && self.Type() == MrbTTModule {
+				if im, ok := self.class().mt.get(mid); ok && !im.isUndef() {
 					im.Vis = VisPrivate
 					mrb.DefineMethodRaw(sc, mid, im)
 					continue
 				}
 			}
-			if m.undef {
+			if m.isUndef() {
 				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(sc)))
 			}
 			m.Vis = VisPrivate
@@ -387,12 +519,13 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "module_function", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 {
-			self.class().moduleFunc = true
+			mrb.setDefaultVis(self, visModuleFunc)
 			return self
 		}
 		for _, a := range args {
 			mid := mrb.symArg(a)
 			m, _ := mrb.FindMethod(self.class(), mid)
+			m.Vis = VisPublic
 			mrb.DefineMethodRaw(mrb.singletonClassOf(self.basic()), mid, m)
 			m.Vis = VisPrivate
 			mrb.DefineMethodRaw(self.class(), mid, m)
@@ -406,10 +539,22 @@ func (mrb *MrbState) initModuleAndClass() {
 
 	// Class
 	cc := mrb.classClass
-	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, needsFrame: true})
+	mrb.DefineMethodV(cc, "attached_object", func(mrb *MrbState, self Value) Value {
+		if self.Type() != MrbTTSClass {
+			return mrb.Raisef(mrb.typeError, "'%s' is not a singleton class", mrb.ClassName(self.class()))
+		}
+		return self.class().attached
+	}, ArgsNone())
+	mrb.DefineMethodRaw(cc, mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, flags: methodFlagNeedsFrame})
 	mrb.DefineMethodV(cc, "allocate", func(mrb *MrbState, self Value) Value { return mrb.allocObject(self.class()) }, ArgsNone())
+	// skips included modules only: a singleton class's superclass is the
+	// superclass's singleton class (A.singleton_class.superclass is
+	// #<Class:Object>), as rb_class_superclass
 	mrb.DefineMethodV(cc, "superclass", func(mrb *MrbState, self Value) Value {
-		s := realClass(self.class().super)
+		s := self.class().super
+		for s != nil && s.tt == MrbTTIClass {
+			s = s.super
+		}
 		if s == nil {
 			return nilValue
 		}
@@ -429,9 +574,15 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineClassMethodV(cc, "new", func(mrb *MrbState, self Value) Value {
 		super := mrb.objectClass
 		if a := mrb.GetArgs(); len(a) > 0 {
-			super = a[0].Class()
+			if a[0].Type() != MrbTTClass {
+				return mrb.Raise(mrb.typeError, "superclass must be an instance of Class")
+			}
+			super = a[0].class()
 		}
 		c := mrb.newClass(super)
+		if _, err := mrb.Funcall(super.Value(), "inherited", c.Value()); err != nil {
+			return mrb.RaiseError(err)
+		}
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
 			if _, err := mrb.CallProcUnder(blk.proc(), c.Value(), c, nil); err != nil {
 				return mrb.RaiseError(err)
@@ -450,7 +601,7 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodRaw(mrb.singletonClassOf(&mc.RBasic), mrb.Intern("new"), Method{Func: func(mrb *MrbState, self Value) Value {
 		m := mrb.newModule()
 		if self.class() != mrb.moduleClass {
-			m.c = self.class()
+			m.setClass(self.class())
 			var blk *RProc
 			if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 				blk = b.proc()
@@ -475,7 +626,7 @@ func (mrb *MrbState) initModuleAndClass() {
 			}
 		}
 		return m.Value()
-	}, Aspec: ArgsAny(), needsFrame: true})
+	}, Aspec: ArgsAny(), flags: methodFlagNeedsFrame})
 
 }
 
@@ -491,6 +642,9 @@ func modAttrReader(mrb *MrbState, self Value) Value {
 			Aspec:   ArgsNone(),
 			special: methodAttrReader, attr: iv,
 		})
+		if err := mrb.methodAdded(c, mrb.Intern(name)); err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
 	return nilValue
 }
@@ -511,6 +665,9 @@ func modAttrWriter(mrb *MrbState, self Value) Value {
 			Aspec:   ArgsReq(1),
 			special: methodAttrWriter, attr: iv,
 		})
+		if err := mrb.methodAdded(c, mrb.Intern(name+"=")); err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
 	return nilValue
 }
@@ -529,30 +686,54 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 			switch d := mrb.DataGetInterface(body).(type) {
 			case *unboundMethodData:
 				mrb.DefineMethodRaw(self.class(), mid, d.m)
-				return SymbolValue(mid)
 			case *boundMethodData:
 				mrb.DefineMethodRaw(self.class(), mid, d.m)
-				return SymbolValue(mid)
+			default:
+				return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 			}
+			if err := mrb.methodAdded(self.class(), mid); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return SymbolValue(mid)
 		}
 		return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 	}
 	p := *body.proc()
-	p.flags |= procStrict | procMethodBody
+	p.flags = p.flags&^procInPE | procStrict | procMethodBody
 	mrb.DefineMethodRaw(self.class(), mid, Method{Proc: &p})
+	if err := mrb.methodAdded(self.class(), mid); err != nil {
+		return mrb.RaiseError(err)
+	}
 	return SymbolValue(mid)
+}
+
+// setDefaultVis is a bare private/public/protected/module_function: the
+// default for the defs that follow in the body that called it. A compiled
+// class body has no frame: its AotScope keeps the default (when the call
+// comes straight from that body); bytecode keeps it in its frame.
+func (mrb *MrbState) setDefaultVis(self Value, vis uint8) {
+	callerCI := mrb.c.ci - 1
+	if mrb.frameless() {
+		callerCI = mrb.c.ci
+	}
+	if st := mrb.aot; st != nil && st.scope != nil && st.scope.ctx == mrb.c && st.scope.ci == callerCI &&
+		self.Identical(st.scope.class) {
+		st.scope.vis = vis
+		return
+	}
+	for i := callerCI; i >= 0; i-- {
+		c := mrb.c.cis[i]
+		if c.proc != nil && c.proc.irep != nil {
+			c.vis = vis
+			break
+		}
+	}
 }
 
 func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 	args := mrb.GetArgs()
 	if len(args) == 0 {
-		for i := mrb.c.ci - 1; i >= 0; i-- {
-			c := mrb.c.cis[i]
-			if c.proc != nil && c.proc.irep != nil {
-				c.vis = vis
-				break
-			}
-		}
+		mrb.setDefaultVis(self, vis)
 		return self
 	}
 	for _, a := range args {
@@ -562,11 +743,18 @@ func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 		}
 		for _, n := range names {
 			mid := mrb.symArg(n)
-			m, _ := mrb.FindMethod(self.class(), mid)
+			m, owner := mrb.FindMethod(self.class(), mid)
 			if !m.Defined() {
 				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
 			}
 			m.Vis = vis
+			// an inherited method: an entry standing for it (MRI's ZSUPER),
+			// so its `super` still starts after its own owner
+			if owner != originClass(self.class()) && owner != self.class() {
+				m.flags |= methodFlagZsuper
+			} else {
+				m.flags &^= methodFlagZsuper
+			}
 			mrb.DefineMethodRaw(self.class(), mid, m)
 		}
 	}
@@ -593,6 +781,9 @@ func classNew(mrb *MrbState, self Value) Value {
 		if k.Type() == MrbTTHash && k.hash().size() > 0 {
 			kw = k
 		}
+	} else if len(args) > 0 && args[len(args)-1].Type() == MrbTTHash && args[len(args)-1].basic().flags&hashFlagRuby2Kw != 0 {
+		kw = args[len(args)-1]
+		args = args[:len(args)-1]
 	}
 	if _, err := mrb.FuncallArgvKw(obj, mrb.sym.initialize, args, kw, blk); err != nil {
 		return mrb.RaiseError(err)

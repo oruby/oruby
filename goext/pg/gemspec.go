@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package pg
 
 import "github.com/oruby/oruby"

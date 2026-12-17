@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	gemIO "github.com/oruby/oruby/gem/io"
+	"github.com/oruby/oruby/internal/realpath"
 	rt "github.com/oruby/oruby/rt"
 )
 
@@ -106,33 +108,7 @@ func init() {
 		// zero? is empty? itself (MRI's alias)
 		mrb.DefineAlias(rt.SingletonClass(mrb, fileClass.Value()), "zero?", "empty?")
 
-		evalFileHelper(mrb, "file_open", `
-class File
-  def self.open(*args, **kw, &block)
-    f = new(*args, **kw)
-    if block
-      begin
-        yield f
-      ensure
-        begin
-          f.close
-        rescue IOError => e
-          raise unless e.message.include?("closed stream")
-        end
-      end
-    else
-      f
-    end
-  end
-end
-
-module Kernel
-  def open(*args, **kw, &block)
-    File.open(*args, **kw, &block)
-  end
-  module_function :open
-end
-`)
+		evalFileHelper(mrb, "file_open", fileOpenRb)
 		mrb.DefineMethod(fileClass, "initialize", fileInit, mrb.ArgsReq(1)|mrb.ArgsOpt(2)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
 
 		proxyMethodToStat(fileClass, "atime", mrb.ArgsNone())
@@ -187,7 +163,7 @@ func proxyClassMethodToStat(fileClass rt.RClass, name string, args rt.MrbAspec) 
 			return rt.True
 		}
 		statClass := mrb.DataValue(stat)
-		ret, err := rt.FuncallWithBlock(mrb, statClass, mrb.SymName(mrb.GetMID()))
+		ret, err := rt.FuncallWithBlock(mrb, statClass, name)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -217,6 +193,9 @@ func proxyMethodToStat(fileClass rt.RClass, name string, args rt.MrbAspec) {
 		f, ok := data.(*os.File)
 		if !ok || f == nil {
 			return mrb.Raise(mrb.ClassGet("IOError"), "uninitialized stream")
+		}
+		if err := gemIO.WbufFlush(mrb, self); err != nil { // File#size sees it
+			return mrb.RaiseError(err)
 		}
 
 		stat, err := f.Stat()
@@ -252,8 +231,8 @@ func fileUnlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := os.Remove(p); err != nil {
-			return mrb.SysFail(err)
+		if err := sysUnlink(resolveOrbPath(mrb, p)); err != nil {
+			return sysFailIn(mrb, err, "apply2files", p)
 		}
 	}
 	return rt.Integer(len(names))
@@ -272,8 +251,8 @@ func fileRename(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	if err := os.Rename(from, to); err != nil {
-		return mrb.SysFail(err)
+	if err := os.Rename(resolveOrbPath(mrb, from), resolveOrbPath(mrb, to)); err != nil {
+		return sysFailIn(mrb, err, "rb_file_s_rename", "("+from+", "+to+")")
 	}
 	return rt.Integer(0)
 }
@@ -291,7 +270,7 @@ func fileSymlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	if err := os.Symlink(target, link); err != nil {
+	if err := os.Symlink(resolveOrbPath(mrb, target), resolveOrbPath(mrb, link)); err != nil {
 		return mrb.SysFail(err)
 	}
 	return rt.Integer(0)
@@ -310,7 +289,7 @@ func fileLink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	if err := os.Link(target, link); err != nil {
+	if err := os.Link(resolveOrbPath(mrb, target), resolveOrbPath(mrb, link)); err != nil {
 		return mrb.SysFail(err)
 	}
 	return rt.Integer(0)
@@ -366,7 +345,7 @@ func fileChmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := os.Chmod(p, mode); err != nil {
+		if err := os.Chmod(resolveOrbPath(mrb, p), mode); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -392,7 +371,7 @@ func fileChown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := os.Chown(p, uid, gid); err != nil {
+		if err := chownPath(p, uid, gid); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -418,7 +397,7 @@ func fileLchown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := os.Lchown(p, uid, gid); err != nil {
+		if err := lchownPath(p, uid, gid); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -434,7 +413,7 @@ func fileReadlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	ret, err := os.Readlink(name)
+	ret, err := os.Readlink(resolveOrbPath(mrb, name))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -451,7 +430,7 @@ func fileIsSymlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	stat, err := os.Lstat(name)
+	stat, err := os.Lstat(resolveOrbPath(mrb, name))
 	if err != nil {
 		return rt.False
 	}
@@ -490,6 +469,16 @@ func joinTwoPaths(left, right string) string {
 	}
 
 	return leftStripped + sep + rightStripped
+}
+
+func resolveOrbPath(mrb *rt.MrbState, p string) string {
+	if mrb == nil {
+		return p
+	}
+	if real, ok := mrb.OrbExternalPath(p); ok {
+		return real
+	}
+	return p
 }
 
 func pathString(mrb *rt.MrbState, v rt.Value) (string, error) {
@@ -657,6 +646,8 @@ func fileJoin(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return ret
 }
 
+// fileExpandPath: on Windows the result is C:/dir/name, as MRI's; filepath.ToSlash
+// on the results here is the identity on Unix
 func fileExpandPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 1 || len(args) > 2 {
@@ -774,10 +765,10 @@ func fileExpandPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 					if err != nil {
 						return mrb.SysFail(err)
 					}
-					baseDir = filepath.Join(cwd, baseDir)
+					baseDir = joinDir(cwd, baseDir)
 				}
 			}
-			pth = filepath.Join(baseDir, name)
+			pth = joinDir(baseDir, name)
 		}
 	}
 
@@ -785,7 +776,7 @@ func fileExpandPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if leadingSlashes > 1 && strings.HasPrefix(pth, "/") {
 		pth = strings.Repeat("/", leadingSlashes) + strings.TrimPrefix(pth, "/")
 	}
-	ret := mrb.StrNew(pth)
+	ret := mrb.StrNew(filepath.ToSlash(pth))
 	return preserveEncoding(mrb, args[0], ret)
 }
 
@@ -817,7 +808,21 @@ func rubyExtname(path string) string {
 	if lastDot <= 0 {
 		return ""
 	}
+	if runtime.GOOS == "windows" && lastDot == len(base)-1 {
+		// Windows drops a name's trailing dot: "foo." has no extension (MRI)
+		return ""
+	}
 	return base[lastDot:]
+}
+
+// joinDir is dir/name for a name relative to dir. On Windows a name rooted
+// without a drive (/usr/bin) is on dir's drive, as MRI resolves it; on Unix
+// such a name is absolute and never joined.
+func joinDir(dir, name string) string {
+	if runtime.GOOS == "windows" && name != "" && os.IsPathSeparator(name[0]) {
+		return filepath.Join(filepath.VolumeName(dir), name)
+	}
+	return filepath.Join(dir, name)
 }
 
 func raisePathError(mrb *rt.MrbState, err error) rt.MrbValue {
@@ -872,8 +877,11 @@ func getStat(mrb *rt.MrbState, f rt.Value) (os.FileInfo, error) {
 			return s, nil
 		}
 		if file, ok := mrb.Data(f).(*os.File); ok {
-			fi, err := file.Stat()
-			return withBirth(fi, err, file.Name(), false)
+			// File#size and the like see what was written (MRI flushes)
+			if err := gemIO.WbufFlush(mrb, f); err != nil {
+				return nil, err
+			}
+			return fileStatOf(file)
 		}
 	}
 	// as in MRI: an IO (to_io) or a path (to_path / String), never obj.stat
@@ -881,6 +889,7 @@ func getStat(mrb *rt.MrbState, f rt.Value) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	s = resolveOrbPath(mrb, s)
 	if rt.IsOrbVirtualPath(s) {
 		return mrb.OrbStat(s)
 	}
@@ -928,6 +937,34 @@ func fileIdentical(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func singleDirname(path string) string {
 	if len(path) == 0 {
 		return "."
+	}
+	if runtime.GOOS == "windows" {
+		// a UNC path's extra leading separators go (\\\foo is \\foo)
+		if i := len(path) - len(strings.TrimLeft(path, "/\\")); i > 2 && i < len(path) {
+			path = path[i-2:]
+		}
+		if d, ok := winUNCDirname(path); ok {
+			return d
+		}
+		if len(path) >= 2 && path[1] == ':' && isASCIILetter(path[0]) {
+			// a drive: its root stays (C:/ of C:/foo and of C:/), and a
+			// drive-relative path keeps the drive (C:. of C:foo)
+			drive, rest := path[:2], path[2:]
+			if rest == "" {
+				return drive + "."
+			}
+			if strings.TrimLeft(rest, "/\\") == "" {
+				return drive + rest[:1]
+			}
+			d := singleDirname(rest)
+			if d == "." && !isFileSep(rest[0]) {
+				return drive + "."
+			}
+			if d == "/" {
+				d = rest[:1] // the root keeps its separator (C:\ of C:\foo)
+			}
+			return drive + d
+		}
 	}
 	pEnd := len(path)
 	for pEnd > 0 && isFileSep(path[pEnd-1]) {
@@ -995,11 +1032,11 @@ func fileDirname(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return mrb.Raisef(mrb.EArgumentError(), "negative level: %d", level)
 		}
 	}
-	res := name
+	res, masked := dbcsMask(mrb, args[0], name)
 	for l := 0; l < level; l++ {
 		res = singleDirname(res)
 	}
-	ret := mrb.StrNew(res)
+	ret := mrb.StrNew(dbcsUnmask(res, masked))
 	return preserveEncoding(mrb, args[0], ret)
 }
 
@@ -1012,8 +1049,9 @@ func fileSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	dir := singleDirname(name)
-	base := rubyBasename(name, "")
+	name, masked := dbcsMask(mrb, args[0], name)
+	dir := dbcsUnmask(singleDirname(name), masked)
+	base := dbcsUnmask(rubyBasename(name, ""), masked)
 	retDir := preserveEncoding(mrb, args[0], mrb.StrNew(dir))
 	retBase := preserveEncoding(mrb, args[0], mrb.StrNew(base))
 	return mrb.AryNewFromValues(retDir, retBase)
@@ -1057,7 +1095,7 @@ func fileTruncate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if size < 0 {
 		return mrb.SysFail(syscall.EINVAL)
 	}
-	if err := os.Truncate(name, size); err != nil {
+	if err := os.Truncate(resolveOrbPath(mrb, name), size); err != nil {
 		return mrb.SysFail(err)
 	}
 	return rt.Integer(0)
@@ -1085,7 +1123,7 @@ func fileLStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
 	if arg.Type() == rt.MrbTTCData {
 		if file, ok := mrb.Data(arg).(*os.File); ok {
-			stat, err := file.Stat()
+			stat, err := fileStatOf(file)
 			if err != nil {
 				return mrb.SysFail(err)
 			}
@@ -1096,7 +1134,9 @@ func fileLStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
+	name = resolveOrbPath(mrb, name)
 	var stat os.FileInfo
+	name = resolveOrbPath(mrb, name)
 	if rt.IsOrbVirtualPath(name) {
 		stat, err = mrb.OrbStat(name)
 	} else {
@@ -1127,6 +1167,8 @@ func fileFtype(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if pErr != nil {
 			return raisePathError(mrb, pErr)
 		}
+		name = resolveOrbPath(mrb, name)
+		name = resolveOrbPath(mrb, name)
 		if rt.IsOrbVirtualPath(name) {
 			stat, err = mrb.OrbStat(name)
 		} else {
@@ -1164,7 +1206,7 @@ func fileFtype(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 func fileFLStat(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if file, ok := mrb.Data(self).(*os.File); ok {
-		stat, err := file.Stat()
+		stat, err := fileStatOf(file)
 		if err != nil {
 			return mrb.SysFail(err)
 		}
@@ -1196,9 +1238,58 @@ func fileMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return rt.Bool(ok)
 }
 
+func isASCIILetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
+
+// winUNCDirname: dirname of a path with a Windows UNC root (//host or
+// //host/share, the root itself), or of separators only ("//"), as MRI's
+// DOSISH dirname
+func winUNCDirname(path string) (string, bool) {
+	n := len(path)
+	if n < 2 || !isFileSep(path[0]) || !isFileSep(path[1]) {
+		return "", false
+	}
+	i := 2
+	for i < n && isFileSep(path[i]) {
+		i++
+	}
+	if i == n {
+		return path[:2], true
+	}
+	if i > 2 {
+		return "", false // ///x: no UNC name
+	}
+	hostEnd := i
+	for hostEnd < n && !isFileSep(path[hostEnd]) {
+		hostEnd++
+	}
+	j := hostEnd
+	for j < n && isFileSep(path[j]) {
+		j++
+	}
+	if j == n {
+		return path[:hostEnd], true // //host, //host/
+	}
+	shareEnd := j
+	for shareEnd < n && !isFileSep(path[shareEnd]) {
+		shareEnd++
+	}
+	k := shareEnd
+	for k < n && isFileSep(path[k]) {
+		k++
+	}
+	if k == n {
+		return path[:shareEnd], true // //host/share is a root too
+	}
+	return "", false
+}
+
 func rubyBasename(path, suffix string) string {
 	if len(path) == 0 {
 		return ""
+	}
+	if runtime.GOOS == "windows" && len(path) >= 3 && path[1] == ':' && isFileSep(path[2]) &&
+		strings.TrimLeft(path[2:], "/\\") == "" {
+		return path[2:3] // a drive's root: C:\ is "\", C:/ is "/"
 	}
 	pEnd := len(path)
 	for pEnd > 0 && isFileSep(path[pEnd-1]) {
@@ -1259,7 +1350,8 @@ func fileBasename(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		suffix = s
 	}
-	res := rubyBasename(name, suffix)
+	name, masked := dbcsMask(mrb, args[0], name)
+	res := dbcsUnmask(rubyBasename(name, suffix), masked)
 	ret := mrb.StrNew(res)
 	return preserveEncoding(mrb, args[0], ret)
 }
@@ -1289,10 +1381,11 @@ func fileRealpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			dir, _ = os.Getwd()
 		} else if !filepath.IsAbs(dir) {
 			pwd, _ := os.Getwd()
-			dir = filepath.Join(pwd, dir)
+			dir = joinDir(pwd, dir)
 		}
-		pth = filepath.Join(dir, pth)
+		pth = joinDir(dir, pth)
 	}
+	pth = resolveOrbPath(mrb, pth)
 	if rt.IsOrbVirtualPath(pth) {
 		cleaned := filepath.ToSlash(filepath.Clean(pth))
 		if _, err := mrb.OrbStat(cleaned); err != nil {
@@ -1301,7 +1394,7 @@ func fileRealpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ret := mrb.StrNew(cleaned)
 		return preserveEncoding(mrb, rawArgs[0], ret)
 	}
-	realPth, err := filepath.EvalSymlinks(pth)
+	realPth, err := realpath.EvalSymlinks(pth)
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -1309,7 +1402,7 @@ func fileRealpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	ret := mrb.StrNew(absPth)
+	ret := mrb.StrNew(filepath.ToSlash(absPth))
 	return preserveEncoding(mrb, rawArgs[0], ret)
 }
 
@@ -1324,7 +1417,7 @@ func resolveRealdirpath(pth string) (string, error) {
 		}
 		if fi.Mode()&os.ModeSymlink == 0 {
 			// Exists and is not a symlink!
-			realPth, err := filepath.EvalSymlinks(curr)
+			realPth, err := realpath.EvalSymlinks(curr)
 			if err != nil {
 				return "", err
 			}
@@ -1351,7 +1444,7 @@ func resolveRealdirpath(pth string) (string, error) {
 	// curr does not exist. Its directory must exist, and base is appended.
 	dirPart := filepath.Dir(curr)
 	basePart := filepath.Base(curr)
-	realDir, err := filepath.EvalSymlinks(dirPart)
+	realDir, err := realpath.EvalSymlinks(dirPart)
 	if err != nil {
 		return "", err
 	}
@@ -1387,10 +1480,11 @@ func fileRealdirpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			dir, _ = os.Getwd()
 		} else if !filepath.IsAbs(dir) {
 			pwd, _ := os.Getwd()
-			dir = filepath.Join(pwd, dir)
+			dir = joinDir(pwd, dir)
 		}
-		pth = filepath.Join(dir, pth)
+		pth = joinDir(dir, pth)
 	}
+	pth = resolveOrbPath(mrb, pth)
 	if rt.IsOrbVirtualPath(pth) {
 		cleaned := filepath.ToSlash(filepath.Clean(pth))
 		if _, err := mrb.OrbStat(cleaned); err != nil {
@@ -1406,7 +1500,7 @@ func fileRealdirpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	ret := mrb.StrNew(realPth)
+	ret := mrb.StrNew(filepath.ToSlash(realPth))
 
 	// Check encoding
 	if rt.MrbStringP(rawArgs[0]) {
@@ -1498,12 +1592,12 @@ func fileAbsolutePath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if err != nil {
 				return mrb.SysFail(err)
 			}
-			baseDir = filepath.Join(cwd, baseDir)
+			baseDir = joinDir(cwd, baseDir)
 		}
-		pth = filepath.Clean(filepath.Join(baseDir, name))
+		pth = filepath.Clean(joinDir(baseDir, name))
 	}
 
-	ret := mrb.StrNew(pth)
+	ret := mrb.StrNew(filepath.ToSlash(pth))
 	return preserveEncoding(mrb, args[0], ret)
 }
 
@@ -1538,6 +1632,9 @@ func fileFTruncate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if len(args) != 1 {
 		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1)", len(args))
 	}
+	if err := gemIO.WbufFlush(mrb, self); err != nil {
+		return mrb.RaiseError(err)
+	}
 	size, err := parseTruncateSize(mrb, args[0])
 	if err != nil {
 		return mrb.RaiseError(err)
@@ -1547,7 +1644,7 @@ func fileFTruncate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 
 	if err := f.Truncate(size); err != nil {
-		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.EBADF) {
+		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.EBADF) || notOpenedErr(err) {
 			return mrb.Raise(mrb.ClassGet("IOError"), "not opened for writing")
 		}
 		return mrb.SysFail(err)
@@ -1587,7 +1684,7 @@ func fileFChown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.RaiseError(err)
 	}
 
-	if err := f.Chown(uid, gid); err != nil {
+	if err := chownFile(f, uid, gid); err != nil {
 		return mrb.SysFail(err)
 	}
 
@@ -1634,8 +1731,8 @@ func openFile(mrb *rt.MrbState, args rt.RArgs) (*os.File, error) {
 		if fd < 0 {
 			return nil, syscall.EBADF
 		}
-		var stat syscall.Stat_t
-		if err := syscall.Fstat(fd, &stat); err != nil {
+		fd = fdHandle(fd) // Windows: 0, 1, 2 are the standard handles
+		if err := fdStat(fd); err != nil {
 			return nil, err
 		}
 		if args.Len() > 1 && (args.Item(1).IsString() || args.Item(1).IsInteger()) {
@@ -1716,6 +1813,7 @@ func openFile(mrb *rt.MrbState, args rt.RArgs) (*os.File, error) {
 			name = v // a bundle's __FILE__ (rt.OrbRelativePath)
 		}
 	}
+	name = resolveOrbPath(mrb, name)
 	if rt.IsOrbVirtualPath(name) {
 		if flags&(os.O_WRONLY|os.O_RDWR|os.O_APPEND|os.O_CREATE|os.O_TRUNC) != 0 {
 			return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EROFS}
@@ -1740,7 +1838,7 @@ func openFile(mrb *rt.MrbState, args rt.RArgs) (*os.File, error) {
 		return tmp, nil
 	}
 	mrb.Blocking(func() {
-		f, err = os.OpenFile(name, flags, os.FileMode(perm))
+		f, err = osOpenFile(name, flags, os.FileMode(perm))
 	})
 	return f, err
 }
@@ -1835,21 +1933,21 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if args.Len() > 1 && args.Item(1).IsString() {
 		modeStr = args.Item(1).String()
 	}
-	if strings.Contains(modeStr, ":") {
-		parts := strings.Split(modeStr, ":")
-		if len(parts) >= 2 {
-			extEnc = findEncoding(mrb, parts[1])
-		}
-		if len(parts) >= 3 {
-			intEnc = findEncoding(mrb, parts[2])
-		}
-	}
 	opt := mrb.KeywordArgs()
 	var optHash rt.Value
 	if !opt.IsNil() && mrb.HashSize(opt.Value()) > 0 {
 		optHash = opt.Value()
 	} else if args.Len() > 0 && args.Item(-1).IsHash() {
 		optHash = args.Item(-1)
+	}
+	if rt.Pure && modeStr == "" && !optHash.IsNil() {
+		if mode := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("mode")), mrb.NilValue()); mode.IsString() {
+			modeStr = mode.String()
+		}
+	}
+	if _, codes, ok := strings.Cut(modeStr, ":"); ok {
+		ext, internal, _ := strings.Cut(codes, ":")
+		extEnc, intEnc = findEncoding(mrb, ext), findEncoding(mrb, internal)
 	}
 	if !optHash.IsNil() {
 		encVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("encoding")), mrb.NilValue())
@@ -1869,6 +1967,14 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		intVal := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("internal_encoding")), mrb.NilValue())
 		if !intVal.IsNil() {
 			intEnc = intVal
+		}
+	}
+	if rt.Pure {
+		if extEnc.IsString() {
+			extEnc = findEncoding(mrb, extEnc.String())
+		}
+		if intEnc.IsString() {
+			intEnc = findEncoding(mrb, intEnc.String())
 		}
 	}
 
@@ -1897,6 +2003,10 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		nl := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("newline")), mrb.NilValue())
 		if !nl.IsNil() && isBinary {
+			// MRI checks before it opens: the file is not kept
+			if !args.Item(0).IsInteger() {
+				_ = f.Close()
+			}
 			return mrb.Raise(mrb.EArgumentError(), "newline decorator with binary mode")
 		}
 	}

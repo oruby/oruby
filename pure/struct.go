@@ -1,13 +1,81 @@
 package pure
 
-import "fmt"
+import "strings"
 
 func (mrb *MrbState) initStruct() {
 	sc := mrb.DefineClass("Struct", mrb.objectClass)
 	mrb.IncludeModule(sc, mrb.enumerableModule)
+	membersSym := mrb.Intern("__members__")
+	kwInitSym := mrb.Intern("__keyword_init__")
+
+	sc.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
+		memberList, err := mrb.ConstGet(mrb.ObjClass(self), membersSym)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		members := RArraySlice(memberList)
+		vals := mrb.GetArgs()
+		kw := mrb.GetArgsKw()
+		kwInit := mrb.constGetOpt(mrb.ObjClass(self), kwInitSym)
+		if kwInit.IsTrue() && !(kw.IsHash() && len(vals) == 1) && len(vals) > 0 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 0)", len(vals))
+		}
+		// keywords: keyword_init: true, or (keyword_init unset) the only
+		// arguments, as MRI's rb_struct_initialize_m
+		if kw.IsHash() && len(vals) == 1 && (kwInit.IsTrue() || kwInit.IsNil()) {
+			for _, name := range members {
+				_ = mrb.IVSet(self, mrb.symArg(name), nilValue)
+			}
+			var unknown []string
+			for _, k := range RArraySlice(mrb.HashKeys(kw)) {
+				sym := mrb.symArg(k)
+				known := false
+				for _, name := range members {
+					if mrb.symArg(name) == sym {
+						known = true
+						break
+					}
+				}
+				if !known {
+					unknown = append(unknown, mrb.Name(sym))
+					continue
+				}
+				_ = mrb.IVSet(self, sym, mrb.HashGet(kw, k))
+			}
+			if len(unknown) > 0 {
+				return mrb.Raisef(mrb.argumentError, "unknown keywords: %s", strings.Join(unknown, ", "))
+			}
+			return self
+		}
+		if len(vals) > len(members) {
+			return mrb.Raise(mrb.argumentError, "struct size differs")
+		}
+		for i, name := range members {
+			val := nilValue
+			if i < len(vals) {
+				val = vals[i]
+			}
+			_ = mrb.IVSet(self, mrb.symArg(name), val)
+		}
+		return self
+	}, ArgsAny())
+
+	mrb.initStructMethods(sc)
 
 	sc.DefineClassMethodV("new", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
+		keywordInit := nilValue
+		if kw := mrb.GetArgsKw(); kw.IsHash() {
+			args = args[:len(args)-1]
+			for _, k := range RArraySlice(mrb.HashKeys(kw)) {
+				if !k.IsSym() || mrb.Name(k.Sym()) != "keyword_init" {
+					return mrb.Raisef(mrb.argumentError, "unknown keyword: %s", mrb.inspectString(k))
+				}
+				if v := mrb.HashGet(kw, k); !v.IsNil() {
+					keywordInit = BoolValue(v.Truthy())
+				}
+			}
+		}
 		var className string
 		start := 0
 		if len(args) > 0 && args[0].IsString() {
@@ -22,33 +90,21 @@ func (mrb *MrbState) initStruct() {
 			memberVals = append(memberVals, SymbolValue(sym))
 		}
 
-		sub := mrb.newClass(sc)
-		mrb.DefineMethodRaw(mrb.singletonClassOf(&sub.RBasic), mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, needsFrame: true})
-		if className != "" {
-			mrb.ConstSet(sc, mrb.Intern(className), sub.Value())
+		// a subclass of the receiver: Struct, or a Struct subclass whose
+		// class methods the new class inherits (Faraday::Options)
+		parent := self.class()
+		if parent == nil {
+			parent = sc
 		}
-		mrb.ConstSet(sub, mrb.Intern("__members__"), mrb.AryNewFromValues(memberVals...))
-
-		sub.DefineClassMethodV("members", func(mrb *MrbState, self Value) Value {
-			v, _ := mrb.ConstGet(self.class(), mrb.Intern("__members__"))
-			return mrb.AryNewFromValues(RArraySlice(v)...)
-		}, ArgsNone())
-
-		sub.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
-			vals := mrb.GetArgs()
-			if len(vals) > len(members) {
-				return mrb.Raise(mrb.argumentError, "struct size differs")
-			}
-			for i, sym := range members {
-				val := nilValue
-				if i < len(vals) {
-					val = vals[i]
-				}
-				_ = mrb.IVSet(self, sym, val)
-			}
-			return self
-		}, ArgsAny())
-
+		sub := mrb.newClass(parent)
+		mrb.DefineMethodRaw(mrb.singletonClassOf(&sub.RBasic), mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, flags: methodFlagNeedsFrame})
+		if className != "" {
+			mrb.ConstSet(parent, mrb.Intern(className), sub.Value())
+		}
+		mrb.ConstSet(sub, membersSym, mrb.AryNewFromValues(memberVals...))
+		mrb.ConstSet(sub, kwInitSym, keywordInit)
+		// the class has only its accessors: the rest is Struct's, which a
+		// superclass (Faraday::Options#[]) overrides, as MRI's rb_struct_s_def
 		for _, sym := range members {
 			s := sym
 			name := mrb.Name(s)
@@ -62,86 +118,6 @@ func (mrb *MrbState) initStruct() {
 			}, ArgsReq(1))
 		}
 
-		sub.DefineMethodV("members", func(mrb *MrbState, self Value) Value {
-			return mrb.AryNewFromValues(memberVals...)
-		}, ArgsNone())
-
-		sub.DefineMethodV("[]", func(mrb *MrbState, self Value) Value {
-			k := mrb.GetArgsFirst()
-			if k.IsInt() {
-				idx := int(k.Int())
-				if idx < 0 {
-					idx += len(members)
-				}
-				if idx < 0 || idx >= len(members) {
-					return mrb.Raisef(mrb.indexError, "offset %d too large for struct(size:%d)", idx, len(members))
-				}
-				return mrb.IVGet(self, members[idx])
-			}
-			return mrb.IVGet(self, mrb.symArg(k))
-		}, ArgsReq(1))
-
-		sub.DefineMethodV("[]=", func(mrb *MrbState, self Value) Value {
-			k, v := mrb.GetArgs2()
-			if k.IsInt() {
-				idx := int(k.Int())
-				if idx < 0 {
-					idx += len(members)
-				}
-				if idx < 0 || idx >= len(members) {
-					return mrb.Raisef(mrb.indexError, "offset %d too large for struct(size:%d)", idx, len(members))
-				}
-				_ = mrb.IVSet(self, members[idx], v)
-				return v
-			}
-			_ = mrb.IVSet(self, mrb.symArg(k), v)
-			return v
-		}, ArgsReq(2))
-
-		sub.DefineMethodV("to_a", func(mrb *MrbState, self Value) Value {
-			out := make([]Value, len(members))
-			for i, sym := range members {
-				out[i] = mrb.IVGet(self, sym)
-			}
-			return mrb.AryNewFromValues(out...)
-		}, ArgsNone())
-
-		sub.DefineMethodV("to_h", func(mrb *MrbState, self Value) Value {
-			h := mrb.HashNew()
-			for _, sym := range members {
-				mrb.HashSet(h, SymbolValue(sym), mrb.IVGet(self, sym))
-			}
-			return h
-		}, ArgsNone())
-
-		sub.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
-			blk := mrb.GetArgsBlock()
-			for _, sym := range members {
-				if _, err := mrb.Yield(blk, mrb.IVGet(self, sym)); err != nil {
-					return mrb.RaiseError(err)
-				}
-			}
-			return self
-		}, ArgsNone())
-
-		sub.DefineMethodV("==", func(mrb *MrbState, self Value) Value {
-			other := mrb.GetArgsFirst()
-			if self.Class() != other.Class() {
-				return FalseValue()
-			}
-			for _, sym := range members {
-				eq, err := mrb.Funcall(mrb.IVGet(self, sym), "==", mrb.IVGet(other, sym))
-				if err != nil || !eq.Truthy() {
-					return FalseValue()
-				}
-			}
-			return TrueValue()
-		}, ArgsReq(1))
-
-		sub.DefineMethodV("inspect", func(mrb *MrbState, self Value) Value {
-			return mrb.StrNew(fmt.Sprintf("#<struct %s>", mrb.ClassName(self.Class())))
-		}, ArgsNone())
-
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
 			if _, err := mrb.CallProcUnder(blk.proc(), sub.Value(), sub, []Value{sub.Value()}); err != nil {
 				return mrb.RaiseError(err)
@@ -149,4 +125,291 @@ func (mrb *MrbState) initStruct() {
 		}
 		return sub.Value()
 	}, ArgsAny())
+}
+
+// structMembers are the member names of self's struct class
+func (mrb *MrbState) structMembers(self Value) []MrbSym {
+	v := mrb.constGetOpt(mrb.ObjClass(self), mrb.Intern("__members__"))
+	ms := RArraySlice(v)
+	out := make([]MrbSym, len(ms))
+	for i, m := range ms {
+		out[i] = m.Sym()
+	}
+	return out
+}
+
+// structIndex is the member a Struct#[] key names: an Integer offset, or a
+// Symbol or String member name. Port of: struct.c (rb_struct_pos,
+// invalid_struct_pos) of MRI 4.1.
+func (mrb *MrbState) structIndex(self, k Value) (MrbSym, bool) {
+	members := mrb.structMembers(self)
+	if k.IsInt() {
+		idx := int(k.Int())
+		if idx < 0 {
+			idx += len(members)
+		}
+		if idx < 0 || idx >= len(members) {
+			if k.Int() < 0 {
+				mrb.Raisef(mrb.indexError, "offset %d too small for struct(size:%d)", k.Int(), len(members))
+			} else {
+				mrb.Raisef(mrb.indexError, "offset %d too large for struct(size:%d)", k.Int(), len(members))
+			}
+			return 0, false
+		}
+		return members[idx], true
+	}
+	if !k.IsSym() && !k.IsString() {
+		iv, err := mrb.convertType(k, MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			mrb.RaiseError(err)
+			return 0, false
+		}
+		return mrb.structIndex(self, iv)
+	}
+	sym := mrb.symArg(k)
+	for _, m := range members {
+		if m == sym {
+			return m, true
+		}
+	}
+	if k.IsString() {
+		mrb.Raisef(mrb.nameError, "no member '%s' in struct", k.String())
+	} else {
+		mrb.Raisef(mrb.nameError, "no member '%s' in struct", mrb.Name(sym))
+	}
+	return 0, false
+}
+
+func (mrb *MrbState) structValues(self Value) []Value {
+	members := mrb.structMembers(self)
+	out := make([]Value, len(members))
+	for i, sym := range members {
+		out[i] = mrb.IVGet(self, sym)
+	}
+	return out
+}
+
+// initStructMethods defines Struct's instance methods, which work on any
+// struct class from its __members__. Port of: struct.c of MRI 4.1.
+func (mrb *MrbState) initStructMethods(sc *RClass) {
+	kwInitSym := mrb.Intern("__keyword_init__")
+	sc.DefineClassMethodV("keyword_init?", func(mrb *MrbState, self Value) Value {
+		return mrb.constGetOpt(self.class(), kwInitSym)
+	}, ArgsNone())
+	sc.DefineClassMethodV("members", func(mrb *MrbState, self Value) Value {
+		v := mrb.constGetOpt(self.class(), mrb.Intern("__members__"))
+		if v.IsNil() {
+			return mrb.Raise(mrb.typeError, "uninitialized struct")
+		}
+		return mrb.AryNewFromValues(RArraySlice(v)...)
+	}, ArgsNone())
+	sc.DefineMethodV("members", func(mrb *MrbState, self Value) Value {
+		ms := mrb.structMembers(self)
+		out := make([]Value, len(ms))
+		for i, m := range ms {
+			out[i] = SymbolValue(m)
+		}
+		return mrb.AryNewFromValues(out...)
+	}, ArgsNone())
+	sc.DefineMethodV("[]", func(mrb *MrbState, self Value) Value {
+		sym, ok := mrb.structIndex(self, mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		return mrb.IVGet(self, sym)
+	}, ArgsReq(1))
+	sc.DefineMethodV("[]=", func(mrb *MrbState, self Value) Value {
+		k, v := mrb.GetArgs2()
+		sym, ok := mrb.structIndex(self, k)
+		if !ok {
+			return nilValue
+		}
+		if err := mrb.IVSet(self, sym, v); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(2))
+	toA := func(mrb *MrbState, self Value) Value { return mrb.AryNewFromValues(mrb.structValues(self)...) }
+	sc.DefineMethodV("to_a", toA, ArgsNone())
+	sc.DefineMethodV("values", toA, ArgsNone())
+	sc.DefineMethodV("deconstruct", toA, ArgsNone())
+	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.structMembers(self)))) }
+	sc.DefineMethodV("size", size, ArgsNone())
+	sc.DefineMethodV("length", size, ArgsNone())
+	sc.DefineMethodV("to_h", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		h := mrb.HashNew()
+		for _, sym := range mrb.structMembers(self) {
+			k, v := SymbolValue(sym), mrb.IVGet(self, sym)
+			if !blk.IsNil() {
+				pair, err := mrb.Yield(blk, k, v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				pa := RArraySlice(pair)
+				if pair.Type() != MrbTTArray || len(pa) != 2 {
+					return mrb.Raisef(mrb.typeError, "wrong element type %s (expected array)", mrb.ClassName(mrb.ObjClass(pair)))
+				}
+				k, v = pa[0], pa[1]
+			}
+			mrb.HashSet(h, k, v)
+		}
+		return h
+	}, ArgsNone())
+	sc.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.IsNil() {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		for _, v := range mrb.structValues(self) {
+			if _, err := mrb.Yield(blk, v); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}, ArgsNone())
+	sc.DefineMethodV("each_pair", func(mrb *MrbState, self Value) Value {
+		blk := mrb.GetArgsBlock()
+		if blk.IsNil() {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each_pair")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		for _, sym := range mrb.structMembers(self) {
+			if _, err := mrb.Yield(blk, mrb.aryValue([]Value{SymbolValue(sym), mrb.IVGet(self, sym)})); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}, ArgsNone())
+	equal := func(op string) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			other := mrb.GetArgsFirst()
+			if self == other {
+				return TrueValue()
+			}
+			if mrb.ObjClass(self) != mrb.ObjClass(other) {
+				return FalseValue()
+			}
+			a, b := mrb.structValues(self), mrb.structValues(other)
+			for i := range a {
+				eq, err := mrb.Funcall(a[i], op, b[i])
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if !eq.Truthy() {
+					return FalseValue()
+				}
+			}
+			return TrueValue()
+		}
+	}
+	sc.DefineMethodV("==", equal("=="), ArgsReq(1))
+	sc.DefineMethodV("eql?", equal("eql?"), ArgsReq(1))
+	sc.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.Funcall(mrb.aryValue(append([]Value{mrb.ObjClass(self).Value()}, mrb.structValues(self)...)), "hash")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsNone())
+	sc.DefineMethodV("values_at", func(mrb *MrbState, self Value) Value {
+		vals := mrb.structValues(self)
+		v, err := mrb.FuncallArgv(mrb.aryValue(vals), mrb.Intern("values_at"), mrb.GetArgs(), nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsAny())
+	sc.DefineMethodV("dig", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+		}
+		v, err := mrb.Funcall(self, "[]", args[0])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if len(args) == 1 || v.IsNil() {
+			return v
+		}
+		r, err := mrb.FuncallArgv(v, mrb.Intern("dig"), args[1:], nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return r
+	}, ArgsAny())
+	sc.DefineMethodV("deconstruct_keys", func(mrb *MrbState, self Value) Value {
+		keys := mrb.GetArgsFirst()
+		h := mrb.HashNew()
+		members := mrb.structMembers(self)
+		if keys.IsNil() {
+			for _, sym := range members {
+				mrb.HashSet(h, SymbolValue(sym), mrb.IVGet(self, sym))
+			}
+			return h
+		}
+		if keys.Type() != MrbTTArray {
+			return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Array or nil)", mrb.ClassName(mrb.ObjClass(keys)))
+		}
+		ks := RArraySlice(keys)
+		if len(ks) > len(members) {
+			return h
+		}
+		for _, k := range ks {
+			if !k.IsSym() && !k.IsString() && !k.IsInt() {
+				return h
+			}
+			var sym MrbSym
+			found := false
+			if k.IsInt() {
+				if i := int(k.Int()); i >= -len(members) && i < len(members) {
+					if i < 0 {
+						i += len(members)
+					}
+					sym, found = members[i], true
+				}
+			} else {
+				ks := mrb.symArg(k)
+				for _, m := range members {
+					if m == ks {
+						sym, found = m, true
+						break
+					}
+				}
+			}
+			if !found {
+				return h
+			}
+			mrb.HashSet(h, k, mrb.IVGet(self, sym))
+		}
+		return h
+	}, ArgsReq(1))
+	// #<struct Name a=1, b="x"> (rb_struct_inspect)
+	inspect := func(mrb *MrbState, self Value) Value {
+		var b strings.Builder
+		b.WriteString("#<struct ")
+		if name := mrb.ClassName(mrb.ObjClass(self)); name != "" && !strings.HasPrefix(name, "#<") {
+			b.WriteString(name)
+			b.WriteByte(' ')
+		}
+		for i, sym := range mrb.structMembers(self) {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(mrb.Name(sym))
+			b.WriteByte('=')
+			b.WriteString(mrb.inspectString(mrb.IVGet(self, sym)))
+		}
+		b.WriteByte('>')
+		return mrb.StrNew(b.String())
+	}
+	sc.DefineMethodV("inspect", inspect, ArgsNone())
+	sc.DefineMethodV("to_s", inspect, ArgsNone())
 }

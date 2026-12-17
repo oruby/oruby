@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -23,34 +24,37 @@ func init() {
 
 		mod.DefineClassMethod("parse", jsonParse, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1))
 		mod.DefineClassMethod("parse!", jsonParse, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1))
-		mod.DefineClassMethod("generate", jsonGenerate, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1))
-		mod.DefineClassMethod("fast_generate", jsonGenerate, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1))
+		// generate(obj, opts = nil), as json's: no keyword parameters, so
+		// JSON.generate(a: 1) passes its keywords as the object
+		mod.DefineClassMethod("generate", jsonGenerate, mrb.ArgsArg(1, 1))
+		mod.DefineClassMethod("fast_generate", jsonGenerate, mrb.ArgsArg(1, 1))
 		mod.DefineClassMethod("dump", jsonDump, mrb.ArgsArg(1, 2))
-		mod.DefineClassMethod("pretty_generate", jsonPrettyGenerate, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1))
+		mod.DefineClassMethod("load", jsonLoad, mrb.ArgsArg(1, 2))
+		mod.DefineClassMethod("pretty_generate", jsonPrettyGenerate, mrb.ArgsArg(1, 1))
 
 		toJSON := func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			buf := make([]byte, 0, 128)
 			var err error
+			if !jsonNative(self) {
+				// any other object is its to_s, as json's generic to_json
+				s, err := mrb.Funcall(self, "to_s")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return mrb.StrNewOwned(appendJSONString(buf, s.String()))
+			}
 			if buf, err = appendJSON(buf, mrb, self, false, 0); err != nil {
 				return mrb.RaiseError(err)
 			}
 			return mrb.StrNewOwned(buf)
 		}
-		for _, cls := range []*pure.RClass{
-			mrb.ObjectClass(),
-			mrb.HashClass(),
-			mrb.ArrayClass(),
-			mrb.StringClass(),
-		} {
-			cls.DefineMethod("to_json", toJSON, mrb.ArgsAny())
-		}
-		for _, name := range []string{"Integer", "Float", "TrueClass", "FalseClass", "NilClass"} {
-			if cv, err := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern(name)); err == nil {
-				if c := cv.Class(); !c.IsNil() {
-					c.DefineMethod("to_json", toJSON, mrb.ArgsAny())
-				}
-			}
-		}
+		defineJSONState(mrb, mod)
+		// One JSON::GeneratorMethods#to_json, included into Object, as json
+		// 3.0 of MRI 4.1: a module a class includes later (ActiveSupport's
+		// ToJsonWithActiveSupportEncoder) comes before it.
+		gm := mrb.DefineModuleUnder(mod, "GeneratorMethods")
+		gm.DefineMethod("to_json", toJSON, mrb.ArgsAny())
+		mrb.IncludeModule(mrb.ObjectClass(), gm)
 		return nil
 	})
 }
@@ -64,17 +68,21 @@ func jsonParse(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	symbolize := false
+	symbolize, allowNaN := false, false
 	if kw := mrb.KeywordArgs(); !kw.EmptyP() {
-		if kw.KeyP(pure.SymbolValue(mrb.Intern("symbolize_names"))) {
-			symbolize = kw.Get(pure.SymbolValue(mrb.Intern("symbolize_names"))).Truthy()
-		}
+		symbolize = kw.Get(pure.SymbolValue(mrb.Intern("symbolize_names"))).Truthy()
+		allowNaN = kw.Get(pure.SymbolValue(mrb.Intern("allow_nan"))).Truthy()
 	} else if len(args) > 1 && args[1].Type() == pure.MrbTTHash {
 		r, _ := mrb.Funcall(args[1], "[]", pure.SymbolValue(mrb.Intern("symbolize_names")))
 		symbolize = r.Truthy()
+		r, _ = mrb.Funcall(args[1], "[]", pure.SymbolValue(mrb.Intern("allow_nan")))
+		allowNaN = r.Truthy()
 	}
+	return jsonParseBytes(mrb, src, symbolize, allowNaN)
+}
 
-	p := jsonParser{src: src, mrb: mrb, symbolize: symbolize}
+func jsonParseBytes(mrb *pure.MrbState, src []byte, symbolize, allowNaN bool) pure.MrbValue {
+	p := jsonParser{src: src, mrb: mrb, symbolize: symbolize, allowNaN: allowNaN}
 	v, ok := p.parseValue()
 	if !ok {
 		return raiseParserError(mrb, p.err)
@@ -97,7 +105,9 @@ type jsonParser struct {
 	pos       int
 	mrb       *pure.MrbState
 	symbolize bool
-	err       string
+	// allowNaN takes NaN, Infinity and -Infinity (allow_nan: true)
+	allowNaN bool
+	err      string
 	depth     int
 }
 
@@ -123,6 +133,17 @@ func (p *jsonParser) parseValue() (pure.Value, bool) {
 	p.skipWS()
 	if p.pos >= len(p.src) {
 		return p.fail("unexpected end of JSON input")
+	}
+	if p.allowNaN {
+		for _, lit := range []struct {
+			s string
+			f float64
+		}{{"NaN", math.NaN()}, {"Infinity", math.Inf(1)}, {"-Infinity", math.Inf(-1)}} {
+			if bytes.HasPrefix(p.src[p.pos:], []byte(lit.s)) {
+				p.pos += len(lit.s)
+				return p.mrb.FloatValue(lit.f).Value(), true
+			}
+		}
 	}
 	switch p.src[p.pos] {
 	case '{':
@@ -450,7 +471,16 @@ func appendJSON(buf []byte, mrb *pure.MrbState, v pure.Value, pretty bool, depth
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, fmt.Errorf("NaN or Infinity not allowed in JSON")
 		}
-		return strconv.AppendFloat(buf, f, 'g', -1, 64), nil
+		// MRI uses fixed notation in this range. Appending directly avoids
+		// allocating a temporary scientific representation for ordinary values.
+		if magnitude := math.Abs(f); magnitude >= 1e-9 && magnitude < 1e15 {
+			buf = strconv.AppendFloat(buf, f, 'f', -1, 64)
+			if f == math.Trunc(f) {
+				buf = append(buf, '.', '0')
+			}
+			return buf, nil
+		}
+		return appendRubyFloat(buf, f), nil
 	case pure.MrbTTString:
 		return appendJSONString(buf, v.String()), nil
 	case pure.MrbTTSymbol:
@@ -519,12 +549,139 @@ func appendJSON(buf []byte, mrb *pure.MrbState, v pure.Value, pretty bool, depth
 		}
 		return append(buf, '}'), nil
 	default:
-		s, err := mrb.Funcall(v, "to_s")
+		// obj.to_json(state), as json's generator: a class's own to_json,
+		// ActiveSupport's, else GeneratorMethods' (to_s)
+		state, err := jsonStateValue(mrb)
 		if err != nil {
 			return nil, err
 		}
-		return appendJSONString(buf, s.String()), nil
+		s, err := mrb.Funcall(v, "to_json", state)
+		if err != nil {
+			return nil, err
+		}
+		if !s.IsString() {
+			return nil, fmt.Errorf("%s#to_json returned a %s, not a String", mrb.ClassName(mrb.ObjClass(v)), mrb.ClassName(mrb.ObjClass(s)))
+		}
+		return append(buf, s.Bytes()...), nil
 	}
+}
+
+// jsonNative: a value the generator writes itself
+func jsonNative(v pure.Value) bool {
+	switch v.Type() {
+	case pure.MrbTTFalse, pure.MrbTTTrue, pure.MrbTTInteger, pure.MrbTTFloat,
+		pure.MrbTTString, pure.MrbTTSymbol, pure.MrbTTArray, pure.MrbTTHash:
+		return true
+	}
+	return v.IsNil()
+}
+
+// jsonStateValue is a new JSON::State, the argument the generator passes to
+// an object's to_json
+func jsonStateValue(mrb *pure.MrbState) (pure.Value, error) {
+	mod, err := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("JSON"))
+	if err != nil {
+		return pure.NilValue(), err
+	}
+	c, err := mrb.ConstGet(mod.Class(), mrb.Intern("State"))
+	if err != nil {
+		return pure.NilValue(), err
+	}
+	return mrb.ObjNew(c.Class())
+}
+
+// defineJSONState defines JSON::Ext::Generator::State (JSON::State): the
+// generator's options, which ActiveSupport's to_json tells apart from its
+// own options Hash. Port of: json's ext/json/generator (State), the part
+// callers use.
+func defineJSONState(mrb *pure.MrbState, mod *pure.RClass) {
+	ext := mrb.DefineModuleUnder(mod, "Ext")
+	gen := mrb.DefineModuleUnder(ext, "Generator")
+	st := mrb.DefineClassUnder(gen, "State", mrb.ObjectClass())
+	mrb.ConstSet(mod, mrb.Intern("State"), st.Value())
+	optsOf := func(mrb *pure.MrbState, self pure.Value) pure.Value {
+		h := mrb.GetIV(self, "opts")
+		if h.Type() != pure.MrbTTHash {
+			h = mrb.HashNew()
+			mrb.SetIV(self, "opts", h)
+		}
+		return h
+	}
+	configure := func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+		h := optsOf(mrb, self)
+		if a := mrb.GetArgs(); len(a) > 0 && !a[0].IsNil() {
+			o := a[0]
+			if o.Type() != pure.MrbTTHash {
+				v, err := mrb.Funcall(o, "to_h")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				o = v
+			}
+			if _, err := mrb.Funcall(h, "merge!", o); err != nil {
+				return mrb.RaiseError(err)
+			}
+			if _, err := mrb.Funcall(h, "transform_keys!", pure.SymbolValue(mrb.Intern("to_sym"))); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return self
+	}
+	st.DefineMethod("initialize", configure, mrb.ArgsOpt(1))
+	st.DefineMethod("configure", configure, mrb.ArgsReq(1))
+	st.DefineMethod("merge", configure, mrb.ArgsReq(1))
+	toH := func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+		v, err := mrb.Funcall(optsOf(mrb, self), "dup")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	st.DefineMethod("to_h", toH, mrb.ArgsNone())
+	st.DefineMethod("to_hash", toH, mrb.ArgsNone())
+	st.DefineMethod("generate", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+		buf, err := appendJSON(nil, mrb, mrb.GetArgsFirst(), false, 0)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.StrNewOwned(buf)
+	}, mrb.ArgsArg(1, 1))
+	opt := func(name string, def func(*pure.MrbState) pure.Value) {
+		key := pure.SymbolValue(mrb.Intern(strings.TrimSuffix(name, "?")))
+		st.DefineMethod(name, func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			v, err := mrb.Funcall(optsOf(mrb, self), "fetch", key, def(mrb))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}, mrb.ArgsNone())
+	}
+	empty := func(mrb *pure.MrbState) pure.Value { return mrb.StrNew("") }
+	for _, n := range []string{"indent", "space", "space_before", "object_nl", "array_nl"} {
+		opt(n, empty)
+	}
+	no := func(*pure.MrbState) pure.Value { return pure.FalseValue() }
+	for _, n := range []string{"allow_nan?", "ascii_only?", "script_safe?", "strict?"} {
+		opt(n, no)
+	}
+	opt("max_nesting", func(*pure.MrbState) pure.Value { return pure.IntValue(100) })
+	opt("depth", func(*pure.MrbState) pure.Value { return pure.IntValue(0) })
+	st.DefineClassMethod("from_state", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+		a := mrb.GetArgsFirst()
+		if a.Type() == pure.MrbTTObject && mrb.ObjIsKindOf(a, st) {
+			return a
+		}
+		args := []pure.Value{}
+		if a.Type() == pure.MrbTTHash {
+			args = append(args, a)
+		}
+		v, err := mrb.ObjNew(st, args...)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, mrb.ArgsReq(1))
+	mod.DefineClassMethod("state", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue { return st.Value() }, mrb.ArgsNone())
 }
 
 func appendIndent(buf []byte, depth int) []byte {
@@ -571,4 +728,89 @@ func appendJSONString(buf []byte, s string) []byte {
 		buf = append(buf, s[start:]...)
 	}
 	return append(buf, '"')
+}
+
+// jsonLoad is JSON.load(source, proc = nil, options = nil), as json's: a
+// String (#to_str), or what #read or #to_io.read gives; nil or "" is nil;
+// NaN and Infinity are allowed. proc, when given, replaces each value
+// (keys too) with what it returns, depth first, a container after its
+// contents. Port of: json/common.rb (load) of json 2.x (MRI 4.1).
+func jsonLoad(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+	args := mrb.GetArgs()
+	src := args[0]
+	var err error
+	switch {
+	case src.IsNil():
+	case mrb.RespondTo(src, mrb.Intern("to_str")):
+		src, err = mrb.Funcall(src, "to_str")
+	case mrb.RespondTo(src, mrb.Intern("read")):
+		src, err = mrb.Funcall(src, "read")
+	case mrb.RespondTo(src, mrb.Intern("to_io")):
+		if src, err = mrb.Funcall(src, "to_io"); err == nil {
+			src, err = mrb.Funcall(src, "read")
+		}
+	}
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if src.IsNil() || src.IsString() && len(src.Bytes()) == 0 {
+		return pure.NilValue()
+	}
+	symbolize := false
+	if len(args) > 2 && args[2].Type() == pure.MrbTTHash {
+		r, _ := mrb.Funcall(args[2], "[]", pure.SymbolValue(mrb.Intern("symbolize_names")))
+		symbolize = r.Truthy()
+	}
+	b, err := rb.Bytes(mrb, src)
+	if err != nil {
+		return rb.TypeError(mrb, err)
+	}
+	v := jsonParseBytes(mrb, b, symbolize, true).Value()
+	if rt := mrb.Err(); rt != nil || len(args) < 2 || args[1].IsNil() {
+		return v
+	}
+	fn := args[1]
+	var walk func(v pure.Value) (pure.Value, error)
+	walk = func(v pure.Value) (pure.Value, error) {
+		switch v.Type() {
+		case pure.MrbTTArray:
+			items := v.Array()
+			for i, x := range items {
+				y, err := walk(x)
+				if err != nil {
+					return v, err
+				}
+				if _, err := mrb.Funcall(v, "[]=", pure.IntValue(int64(i)), y); err != nil {
+					return v, err
+				}
+			}
+		case pure.MrbTTHash:
+			pairs, err := mrb.Funcall(v, "to_a")
+			if err != nil {
+				return v, err
+			}
+			out := mrb.HashNew()
+			for _, pair := range pairs.Array() {
+				kv := pair.Array()
+				k, err := walk(kv[0])
+				if err != nil {
+					return v, err
+				}
+				x, err := walk(kv[1])
+				if err != nil {
+					return v, err
+				}
+				if _, err := mrb.Funcall(out, "[]=", k, x); err != nil {
+					return v, err
+				}
+			}
+			v = out
+		}
+		return mrb.Funcall(fn, "call", v)
+	}
+	r, err := walk(v)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return r
 }

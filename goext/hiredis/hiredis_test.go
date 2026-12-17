@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package hiredis_test
 
 import (
@@ -9,8 +11,8 @@ import (
 
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/goext/hiredis"
 	_ "github.com/oruby/oruby/gem/load"
+	_ "github.com/oruby/oruby/goext/hiredis"
 )
 
 func TestHiredisReaderRESP2AndRESP3(t *testing.T) {

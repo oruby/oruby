@@ -263,6 +263,24 @@ func (mrb *MrbState) SignalCatch(sig syscall.Signal, raising bool) {
 	signal.Notify(sigState.ch, sig)
 }
 
+// PostSignal delivers sig as if the OS had sent it to the process (a
+// Windows service's stop request): it reports whether a state took it, that
+// is one exists and catches sig (Signal.trap or the default handlers)
+func PostSignal(sig syscall.Signal) bool {
+	sigState.Lock()
+	ch, owner, caught := sigState.ch, sigState.owner, sigState.caught[sig]
+	sigState.Unlock()
+	if ch == nil || owner == nil || !caught {
+		return false
+	}
+	select {
+	case ch <- sig:
+		return true
+	default:
+		return false
+	}
+}
+
 // SignalIgnore makes the process ignore sig
 func (mrb *MrbState) SignalIgnore(sig syscall.Signal) {
 	sigState.Lock()
@@ -299,6 +317,22 @@ func (mrb *MrbState) SignalCaught(sig syscall.Signal) bool {
 // CheckSignals
 func (mrb *MrbState) SignalWake() <-chan struct{} {
 	return mrb.vm().wake
+}
+
+// SignalPost makes sig pending for Ruby as if the OS had delivered it: on
+// Windows Process.kill to this process has no OS signal to send. Nothing
+// for a signal mrb does not catch.
+func (mrb *MrbState) SignalPost(sig syscall.Signal) {
+	sigState.Lock()
+	if sigState.owner != mrb || !sigState.caught[sig] {
+		sigState.Unlock()
+		return
+	}
+	if C._orb_sig_pending_p(C.int(sig)) == 0 {
+		C._orb_sig_post(mrb.p, C.int(sig))
+	}
+	sigState.Unlock()
+	mrb.mainVM().notify()
 }
 
 // SignalWait waits until sig, sent to this process, is pending for Ruby:

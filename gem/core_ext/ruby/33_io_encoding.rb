@@ -111,13 +111,26 @@ class IO
     @__binmode = binmode
     @__enc, @__enc2 = IO.__oruby_ext_int(ext, intern, by_bom)
     @__ecopts = IO.__oruby_ecopts(opts)
+    # Windows text mode (MRI's default there): "\r\n" read as "\n", "\n"
+    # written as "\r\n", Ctrl-Z ends what is read
+    @__wintext = WINDOWS_TEXTMODE && !binmode && !IO.__oruby_newline_decorator?(opts) ? true : nil
     __oruby_set_encoding_by_bom if by_bom && @__fmode[0]
+  end
+
+  def __oruby_no_textmode
+    @__wintext = nil
   end
 
   alias __oruby_go_binmode binmode
   def binmode
     __oruby_go_binmode
     @__binmode = true
+    @__wintext = nil
+    # binmode drops the newline decorators (MRI clears them with textmode)
+    if (ec = @__ecopts)
+      ec = ec.reject { |k, _| k == :newline || k.end_with?("_newline") }
+      @__ecopts = ec.empty? ? nil : ec
+    end
     @__enc = Encoding::BINARY
     @__enc2 = nil
     self
@@ -142,6 +155,8 @@ class IO
   ECOPT_KEYS = %i[newline universal_newline crlf_newline cr_newline lf_newline
                  invalid undef replace xml fallback].freeze
   private_constant :ECOPT_KEYS if respond_to?(:private_constant, true)
+  WINDOWS_TEXTMODE = RUBY_PLATFORM.include?("mingw") || RUBY_PLATFORM.include?("mswin")
+  private_constant :WINDOWS_TEXTMODE if respond_to?(:private_constant, true)
 
   # the conversion options among the open options, nil when none
   def self.__oruby_ecopts(opts)
@@ -160,6 +175,10 @@ class IO
   # (and not BINARY on its own) str is transcoded to the external one; a
   # newline option turns "\n" into "\r\n" or "\r".
   def __oruby_write_conv(str)
+    # Windows text mode: "\n" becomes "\r\n" before any transcoding
+    if @__wintext && str.encoding.ascii_compatible? && str.b.include?("\n".b)
+      str = IO.__oruby_nlconv(str, 0).force_encoding(str.encoding)
+    end
     target = @__enc2 || @__enc
     if target && (@__enc2 || target != Encoding::BINARY) && str.encoding != target
       ec = @__ecopts
@@ -171,74 +190,21 @@ class IO
       nl = :crlf if ec[:crlf_newline]
       nl = :cr if ec[:cr_newline]
       case nl
-      when :crlf then str = str.b.gsub("\n".b, "\r\n".b)
-      when :cr then str = str.b.gsub("\n".b, "\r".b)
+      when :crlf then str = IO.__oruby_nlconv(str, 0).b
+      when :cr then str = IO.__oruby_nlconv(str, 1).b
       end
     end
     str
   end
 
-  alias __oruby_go_write write
-  def write(*objs)
-    # MRI would hold this in its write buffer (sync off) until a flush
-    @__oruby_wpending = true if !@__oruby_sync && !equal?(STDERR)
-    return __oruby_go_write(*objs) unless @__enc || @__enc2 || @__ecopts
-    __oruby_go_write(*objs.map { |o| __oruby_write_conv(String === o ? o : o.to_s) })
-  end
-
-  # syswrite after a buffered write warns, as MRI's does while its write
-  # buffer holds data (oruby writes through; the pending flag stands for it)
+  # write converts (encoding, newlines) through __oruby_write_conv: the Go
+  # method calls it when an encoding or newline option is set, and holds
+  # what it writes in the IO's write buffer (gem/io wbuf.go), as MRI's io.c.
+  # syswrite while that buffer holds bytes warns, as MRI's does.
   alias __oruby_go_syswrite syswrite
   def syswrite(obj)
-    Kernel.__oruby_warn_here("syswrite for buffered IO") if @__oruby_wpending
+    Kernel.__oruby_warn_here("syswrite for buffered IO") if __oruby_wbuf?
     __oruby_go_syswrite(obj)
-  end
-
-  # what empties MRI's write buffer clears the flag. A pipe whose reader has
-  # gone since is EPIPE, as MRI's flush of that buffer is; the data stays
-  # pending, so close raises it too (after closing).
-  def __oruby_buffer_lost?
-    @__oruby_wpending && respond_to?(:__reader_gone?, true) && __reader_gone?
-  end
-
-  alias __oruby_wp_flush flush
-  def flush
-    raise Errno::EPIPE if __oruby_buffer_lost?
-    @__oruby_wpending = nil
-    __oruby_wp_flush
-  end
-
-  alias __oruby_wp_close close
-  def close
-    lost = !closed? && __oruby_buffer_lost?
-    @__oruby_wpending = nil unless frozen? # a frozen IO can be closed
-    r = __oruby_wp_close
-    raise Errno::EPIPE if lost
-    r
-  end
-
-  alias __oruby_wp_fsync fsync
-  def fsync
-    @__oruby_wpending = nil
-    __oruby_wp_fsync
-  end
-
-  alias __oruby_wp_rewind rewind
-  def rewind
-    @__oruby_wpending = nil
-    __oruby_wp_rewind
-  end
-
-  alias __oruby_wp_seek seek
-  def seek(offset, whence = IO::SEEK_SET)
-    @__oruby_wpending = nil
-    __oruby_wp_seek(offset, whence)
-  end
-
-  alias __oruby_wp_sync_set sync=
-  def sync=(v)
-    @__oruby_wpending = nil if v
-    __oruby_wp_sync_set(v)
   end
 
   def set_encoding(*args, **opts)
@@ -330,7 +296,39 @@ class IO
       ec ? s.encode(@__enc, **ec) : s.encode(@__enc)
     else
       s.force_encoding(@__enc || Encoding.default_external)
+      s = __oruby_universal_newline(s) if @__wintext || (@__ecopts && __oruby_read_ecopts)
+      s
     end
+  end
+
+  # Windows text mode: limit bytes of text ("\r\n" counts as one), read on
+  # while the conversion shortens what was read
+  def __oruby_wintext_read(limit)
+    out = nil
+    while (out.nil? || out.bytesize < limit) && (chunk = __oruby_go_read(limit - (out ? out.bytesize : 0)))
+      break if chunk.empty?
+      if chunk.end_with?("\r") && (b = getbyte)
+        b == 10 ? chunk << "\n" : ungetbyte(b)
+      end
+      text = __oruby_universal_newline(chunk.dup.force_encoding(@__enc || Encoding.default_external))
+      out = out ? out << text : text
+      break if text.bytesize < chunk.bytesize && chunk.b.include?("\x1A".b)
+    end
+    out
+  end
+
+  # the universal newline decorator on what is read without transcoding
+  # ("\r\n" and "\r" become "\n"); in Windows text mode Ctrl-Z ends it
+  def __oruby_universal_newline(s)
+    unless @__wintext
+      ec = @__ecopts
+      return s unless ec[:universal_newline] || ec[:newline] == :universal
+    end
+    if @__wintext && (i = s.b.index("\x1A".b))
+      s = s.byteslice(0, i)
+    end
+    return s unless s.include?("\r")
+    IO.__oruby_nlconv(s, 2).force_encoding(s.encoding)
   end
 
   # the conversion options that apply to reading: the write-side newline
@@ -425,7 +423,9 @@ class IO
   end
 
   # MRI raises IOError on a closed stream for these; the Go methods don't
-  %i[getbyte each_byte lineno lineno= eof eof? fileno to_i sync sync= write << print puts printf putc
+  # (write: the Go method checks, with the same messages; << print puts
+  # printf putc write through it, which raises there, as MRI's io_write)
+  %i[getbyte each_byte lineno lineno= eof eof? fileno to_i sync sync=
      flush fsync fdatasync ungetc ungetbyte readbyte stat isatty tty? each_codepoint close_on_exec?
      autoclose= pread pwrite].each do |m|
     next unless method_defined?(m)
@@ -497,7 +497,10 @@ class IO
     saved = $_
     line = nil
     begin
-      if sep.nil?
+      if sep.nil? && limit && @__wintext
+        line = __oruby_wintext_read(limit)
+        __oruby_go_set_lineno((__oruby_go_lineno || 0) + 1) if line
+      elsif sep.nil?
         line = limit ? __oruby_go_read(limit) : __oruby_go_read
         line = nil if line == ""
         line = __oruby_complete_char(line) if line && limit
@@ -863,6 +866,8 @@ class IO
         w.__oruby_init_encoding("w", nil)
       end
       w.sync = true # as MRI's rb_io_synchronized for the write end
+      r.__oruby_no_textmode # pipes carry bytes as written, even on Windows
+      w.__oruby_no_textmode
       r.set_encoding(*args, **opts) unless args.empty?
       return [r, w] unless block
       begin
@@ -897,6 +902,13 @@ class File
     om = om.split(":", 2)[0] if om.is_a?(String)
     fl = opts[:flags] || (hash && hash[:flags])
     @__oruby_open_mode = [om, fl] if om || fl
-    __oruby_init_encoding(mode, hash ? hash.merge(opts) : opts)
+    begin
+      __oruby_init_encoding(mode, hash ? hash.merge(opts) : opts)
+    rescue Exception
+      # MRI checks the options before it opens: the file opened above is
+      # not kept (a descriptor passed in stays open, as there)
+      close unless args[0].is_a?(Integer) rescue nil
+      raise
+    end
   end
 end

@@ -4,15 +4,33 @@
 package pure
 
 import (
+	"errors"
 	"fmt"
-	"strings"
+	"strconv"
+	"syscall"
 )
+
+type rawBacktraceFrame struct {
+	ir  *Irep
+	aot *rubySourceFrame
+	pc  int32
+	mid MrbSym
+}
 
 // RException is an Exception (struct RException).
 type RException struct {
 	RBasic
 	mesg      Value
 	backtrace Value
+	rawBT     []rawBacktraceFrame
+	// btFrames: the raised backtrace's frames once rawBT is resolved, and
+	// locations their Thread::Backtrace::Locations (backtrace_locations),
+	// made on first use; set_backtrace keeps both, as MRI's
+	btFrames    []rubySourceFrame
+	locations   Value
+	noBacktrace bool
+	errno       int64 // SystemCallError#errno, when hasErrno
+	hasErrno    bool
 }
 
 func (e *RException) Value() Value { return objValue(&e.RBasic) }
@@ -27,8 +45,20 @@ func (mrb *MrbState) makeSysStackError() *RClass {
 // RubyError is a Ruby exception (or a non-local exit in flight) seen from
 // Go: what Funcall, Yield, Load and the like return when Ruby code raised.
 type RubyError struct {
-	mrb *MrbState
-	exc *RBasic
+	mrb   *MrbState
+	exc   *RBasic
+	token *byte
+}
+
+func (mrb *MrbState) rubyError(exc *RBasic) *RubyError {
+	if mrb != nil && mrb.errToken == nil {
+		mrb.errToken = new(byte)
+	}
+	var tok *byte
+	if mrb != nil {
+		tok = mrb.errToken
+	}
+	return &RubyError{mrb: mrb, exc: exc, token: tok}
 }
 
 // Exception returns the exception object.
@@ -40,7 +70,7 @@ func (e *RubyError) Error() string {
 	}
 	v := objValue(e.exc)
 	msg := e.mrb.excMessage(v)
-	cls := e.mrb.ClassName(realClass(e.exc.c))
+	cls := e.mrb.ClassName(realClass(e.mrb.basicClass(e.exc)))
 	if msg == "" {
 		return cls
 	}
@@ -50,9 +80,10 @@ func (e *RubyError) Error() string {
 // newExc makes an exception of class c with message msg (mrb_exc_new).
 func (mrb *MrbState) newExc(c *RClass, msg string) Value {
 	e := &RException{}
-	e.tt, e.c = MrbTTException, c
+	e.tt = MrbTTException
+	e.setClass(c)
 	e.mesg = mrb.StrNew(msg)
-	return e.Value()
+	return mrb.registerObj(&e.RBasic)
 }
 
 // ExcNew makes an exception object without raising it.
@@ -67,7 +98,7 @@ func (mrb *MrbState) excMessage(v Value) string {
 		return m.String()
 	}
 	if m.IsNil() {
-		return mrb.ClassName(realClass(v.exc().c))
+		return mrb.ClassName(realClass(mrb.basicClass(&v.exc().RBasic)))
 	}
 	return mrb.inspectString(m)
 }
@@ -79,7 +110,7 @@ func (mrb *MrbState) errorf(c *RClass, format string, args ...any) error {
 	if len(args) > 0 {
 		msg = fmt.Sprintf(format, args...)
 	}
-	return &RubyError{mrb: mrb, exc: mrb.newExc(c, msg).basic()}
+	return mrb.rubyError(mrb.newExc(c, msg).basic())
 }
 
 // Errorf is errorf for Go code building on the package.
@@ -120,8 +151,15 @@ func (mrb *MrbState) RaiseValue(exc Value) Value {
 }
 
 func (mrb *MrbState) errExc(err error) *RBasic {
-	if re, ok := err.(*RubyError); ok && re.exc != nil {
+	// the exception itself, also from compiled code (AotError) or wrapped
+	// (%w): re-raising keeps its class, message and backtrace
+	var re *RubyError
+	if errors.As(err, &re) && re.exc != nil {
 		return re.exc
+	}
+	var ae *AotError
+	if errors.As(err, &ae) && !ae.Exc.IsNil() {
+		return ae.Exc.basic()
 	}
 	if te, ok := err.(*TypedError); ok {
 		cls := mrb.runtimeError
@@ -131,6 +169,18 @@ func (mrb *MrbState) errExc(err error) *RBasic {
 			}
 		}
 		return mrb.newExc(cls, te.Msg).basic()
+	}
+	// a Go error of a system call (an *os.PathError of os.Open) is its
+	// Errno, as the cgo build's getErrorKlass maps it
+	var en syscall.Errno
+	if errors.As(err, &en) {
+		if name, ok := errnoNames[en]; ok {
+			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
+				exc := mrb.newExc(c.Class(), err.Error())
+				exc.exc().errno, exc.exc().hasErrno = int64(en), true
+				return exc.basic()
+			}
+		}
 	}
 	return mrb.newExc(mrb.runtimeError, err.Error()).basic()
 }
@@ -173,7 +223,7 @@ func (mrb *MrbState) Err() error {
 	if mrb.exc == nil {
 		return nil
 	}
-	return &RubyError{mrb: mrb, exc: mrb.exc}
+	return mrb.rubyError(mrb.exc)
 }
 
 func (mrb *MrbState) RaiseObj(obj Value) Value {
@@ -188,11 +238,49 @@ func (mrb *MrbState) NotImplemented() Value {
 	return mrb.Raise(mrb.notImpError, "not implemented")
 }
 
+// SysFail raises err, an OS error, as its Errno class (Errno::ENOENT for a
+// missing file), as MRI's rb_sys_fail; SystemCallError for a code pure has no
+// class for.
 func (mrb *MrbState) SysFail(err error) Value {
 	if err == nil {
 		return nilValue
 	}
+	var en syscall.Errno
+	if errors.As(err, &en) {
+		if name, ok := errnoNames[en]; ok {
+			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
+				msg := err.Error()
+				if e, bare := err.(syscall.Errno); bare {
+					msg = strerror(int64(e)) // MRI's text: "No child processes"
+				}
+				exc := mrb.newExc(c.Class(), msg)
+				exc.exc().errno, exc.exc().hasErrno = int64(en), true
+				return mrb.ExcRaise(exc.Value())
+			}
+		}
+	}
 	return mrb.Raise(mrb.ESystemCallError(), err.Error())
+}
+
+// SysFailDetail is SysFail with MRI's "<strerror> - <detail>" message, as
+// rb_syserr_fail_str gives it ("Connection refused - connect(2) for ...").
+// An error that is no OS error raises nothing: ok is false.
+func (mrb *MrbState) SysFailDetail(err error, detail string) (Value, bool) {
+	var en syscall.Errno
+	if !errors.As(err, &en) {
+		return nilValue, false
+	}
+	name, ok := errnoNames[en]
+	if !ok {
+		return nilValue, false
+	}
+	c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name))
+	if c.Class() == nil {
+		return nilValue, false
+	}
+	exc := mrb.newExc(c.Class(), strerror(int64(en))+" - "+detail)
+	exc.exc().errno, exc.exc().hasErrno = int64(en), true
+	return mrb.ExcRaise(exc.Value()), true
 }
 
 func EIndexError(format string, args ...any) error {
@@ -226,14 +314,17 @@ func (mrb *MrbState) ExcBacktrace(v Value) Value {
 	if v.Type() != MrbTTException {
 		return nilValue
 	}
-	return v.exc().backtrace
+	return mrb.excBacktrace(v.exc())
 }
 
 func (mrb *MrbState) SetExcBacktrace(v, bt Value) error {
 	if v.Type() != MrbTTException {
 		return ETypeError("exception expected")
 	}
-	v.exc().backtrace = bt
+	e := v.exc()
+	mrb.excBacktrace(e) // backtrace_locations keeps the raised frames
+	e.backtrace = bt
+	mrb.wb(&e.RBasic, bt)
 	return nil
 }
 
@@ -270,7 +361,7 @@ func (mrb *MrbState) takeError() error {
 	if mrb.exc == nil {
 		return nil
 	}
-	e := &RubyError{mrb: mrb, exc: mrb.exc}
+	e := mrb.rubyError(mrb.exc)
 	mrb.exc = nil
 	return e
 }
@@ -299,42 +390,141 @@ func (mrb *MrbState) argnumErrorRange(given, lo, hi int) error {
 	return mrb.errorf(mrb.argumentError, "wrong number of arguments (given %d, expected %d..%d)", given, lo, hi)
 }
 
-// backtraceOf builds a backtrace of the current frames, innermost first.
-func (mrb *MrbState) backtrace() []string {
+func (mrb *MrbState) captureRawBacktrace() []rawBacktraceFrame {
 	c := mrb.c
-	var lines []string
-	for i := c.ci; i >= 0; i-- {
+	if c == nil {
+		return nil
+	}
+	start := c.ci
+	aot := len(c.aotFrames) - 1
+	for aot >= 0 && c.aotFrames[aot].ci > start {
+		aot--
+	}
+	capHint := start + 1
+	if capHint < 0 {
+		capHint = 0
+	}
+	if aot >= 0 {
+		capHint += aot + 1
+	}
+	frames := make([]rawBacktraceFrame, 0, capHint)
+	for i := start; i >= 0; i-- {
+		for aot >= 0 && c.aotFrames[aot].ci == i {
+			af := c.aotFrames[aot].rubySourceFrame
+			frames = append(frames, rawBacktraceFrame{
+				aot: &af,
+			})
+			aot--
+		}
 		ci := c.cis[i]
 		if ci.proc == nil || ci.proc.irep == nil {
 			continue
 		}
 		ir := ci.proc.irep
 		pc := ci.pc - 1
-		if ir.code != nil {
-			pc = ir.code.byteAddr(pc) // instruction index -> byte offset
+		if cd := mrb.irepCode(ir); cd != nil {
+			pc = cd.byteAddr(pc)
 		}
-		if pc < 0 {
-			pc = 0
-		}
-		file := ir.Filename(pc)
-		line := ir.Line(pc)
-		var sb strings.Builder
-		if file == "" {
-			file = "-"
-		}
-		fmt.Fprintf(&sb, "%s:%d", file, line)
-		if ci.mid != 0 {
-			fmt.Fprintf(&sb, ":in '%s'", mrb.Name(ci.mid))
-		}
-		lines = append(lines, sb.String())
+		pc = max(pc, 0)
+		frames = append(frames, rawBacktraceFrame{
+			ir:  ir,
+			pc:  int32(pc),
+			mid: ci.mid,
+		})
 	}
+	return frames
+}
+
+func formatBacktraceLine(file string, line int, label string) string {
+	if file == "" {
+		file = "-"
+	}
+	var buf [128]byte
+	b := buf[:0]
+	b = append(b, file...)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, int64(line), 10)
+	if label != "" {
+		b = append(b, ":in '"...)
+		b = append(b, label...)
+		b = append(b, '\'')
+	}
+	return string(b)
+}
+
+func (mrb *MrbState) excBacktrace(e *RException) Value {
+	if e.backtrace.IsNil() && len(e.rawBT) > 0 {
+		vals := make([]Value, len(e.rawBT))
+		frames := make([]rubySourceFrame, len(e.rawBT))
+		for i, f := range e.rawBT {
+			var file, label string
+			var line int
+			if f.ir != nil {
+				file = f.ir.Filename(int(f.pc))
+				line = f.ir.Line(int(f.pc))
+				if f.mid != 0 {
+					label = mrb.Name(f.mid)
+				}
+			} else if f.aot != nil {
+				file = f.aot.file
+				line = f.aot.line
+				label = f.aot.label
+			}
+			frames[i] = rubySourceFrame{file: file, line: line, label: label}
+			vals[i] = mrb.StrNew(formatBacktraceLine(file, line, label))
+		}
+		e.backtrace = mrb.AryNewFrom(vals)
+		e.rawBT, e.btFrames, e.locations = nil, frames, nilValue
+		mrb.wb(&e.RBasic, e.backtrace)
+	}
+	return e.backtrace
+}
+
+// excBacktraceLocations is Exception#backtrace_locations: the raised
+// backtrace as Thread::Backtrace::Locations, nil when the exception was not
+// raised with one (new, or raise's third argument), as MRI's.
+func (mrb *MrbState) excBacktraceLocations(e *RException) Value {
+	if !e.locations.IsNil() {
+		return e.locations
+	}
+	mrb.excBacktrace(e)
+	if e.btFrames == nil {
+		return nilValue
+	}
+	out := make([]Value, len(e.btFrames))
+	for i, f := range e.btFrames {
+		out[i] = mrb.newBacktraceLocation(f)
+	}
+	e.locations = mrb.aryValue(out)
+	mrb.wb(&e.RBasic, e.locations)
+	return e.locations
+}
+
+// backtraceOf builds a backtrace of the current frames, innermost first.
+func (mrb *MrbState) backtrace() []string {
+	var lines []string
+	mrb.walkSourceFrames(mrb.c.ci, func(f rubySourceFrame) bool {
+		lines = append(lines, formatBacktraceLine(f.file, f.line, f.label))
+		return true
+	})
 	return lines
 }
 
 func (mrb *MrbState) scriptErrorClass() *RClass { return mrb.scriptError }
 
 func (mrb *MrbState) noMethodErr(recv Value, mid MrbSym) error {
-	return mrb.errorf(mrb.noMethodError, "undefined method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv))
+	return mrb.noMethodErrArgs(recv, mid, nil)
+}
+
+// noMethodErrArgs is the NoMethodError of calling mid on recv with args:
+// with #name, #receiver and #args set, as mrblib's NameError and
+// NoMethodError keep them (@name, @receiver, @args).
+func (mrb *MrbState) noMethodErrArgs(recv Value, mid MrbSym, args []Value) error {
+	exc := mrb.newExc(mrb.noMethodError, fmt.Sprintf("undefined method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv)))
+	_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(mid))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), recv)
+	_ = mrb.IVSet(exc, mrb.Intern("@args"), mrb.AryNewFrom(args))
+	return mrb.rubyError(exc.basic())
 }
 
 // describeForError renders the receiver part of a NoMethodError message

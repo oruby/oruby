@@ -2,7 +2,9 @@ package vips
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/gif"
@@ -163,6 +165,13 @@ func parseVipsOptionString(optStr string) map[string]string {
 func decodeGoImage(data []byte, hintPath string) (*goImage, error) {
 	ori := readExifOrientation(data)
 	img, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil && strings.Contains(err.Error(), "invalid checksum") {
+		// libvips (libspng) ignores chunk CRC errors unless fail_on is set;
+		// Go's image/png does not, so decode a copy with the CRCs fixed
+		if fixed, ok := pngFixCRCs(data); ok {
+			img, format, err = image.Decode(bytes.NewReader(fixed))
+		}
+	}
 	if err != nil {
 		ext := strings.ToLower(filepath.Ext(hintPath))
 		if ext == ".avif" || ext == ".heic" || ext == ".heif" || ext == ".svg" || ext == ".pdf" {
@@ -841,4 +850,24 @@ func (g *goImage) extractBand(band int) (*goImage, error) {
 	out.bands = 1
 	out.hasAlpha = false
 	return out, nil
+}
+
+// pngFixCRCs returns a copy of PNG data whose chunk CRCs are recomputed, or
+// false when data is not a well-formed chunk sequence.
+func pngFixCRCs(data []byte) ([]byte, bool) {
+	const sig = "\x89PNG\r\n\x1a\n"
+	if len(data) < len(sig) || string(data[:len(sig)]) != sig {
+		return nil, false
+	}
+	out := append([]byte(nil), data...)
+	for i := len(sig); i+12 <= len(out); {
+		n := int(binary.BigEndian.Uint32(out[i:]))
+		end := i + 8 + n
+		if n < 0 || end+4 > len(out) {
+			return nil, false
+		}
+		binary.BigEndian.PutUint32(out[end:], crc32.ChecksumIEEE(out[i+4:end]))
+		i = end + 4
+	}
+	return out, true
 }

@@ -53,6 +53,8 @@ func (r *rubyReader) Read(p []byte) (int, error) {
 type reader struct {
 	mrb     *rt.MrbState
 	source  byteSource
+	buf     []byte
+	pos     int
 	fromIO  bool
 	objects []rt.Value
 	partial map[uintptr]bool
@@ -60,12 +62,33 @@ type reader struct {
 	nodes   int
 	depth   int
 	read    int64
+	scratch [8]byte  // reused by header, tag, and integer reads
 	proc    rt.Value // Marshal.load(src, proc)
 	freeze  bool     // Marshal.load(src, freeze: true)
+	feSym   rt.MrbSym
+	encs    map[string]rt.Value
 }
 
 func loadValue(mrb *rt.MrbState, source byteSource) (rt.Value, error) {
 	return loadValueWith(mrb, source, rt.Nil, false, false)
+}
+
+func loadBytesWith(mrb *rt.MrbState, data []byte, proc rt.Value, freeze bool) (rt.Value, error) {
+	if !mrb.GCDisabled() {
+		mrb.GCDisable()
+		defer mrb.GCEnable()
+	}
+	r := &reader{mrb: mrb, buf: data, proc: proc, freeze: freeze}
+	if len(data) < 2 {
+		r.read = int64(len(data))
+		return rt.Nil, r.short()
+	}
+	r.pos = 2
+	r.read = 2
+	if data[0] != 4 || data[1] > 8 {
+		return rt.Nil, rt.ETypeError("incompatible marshal file format (can't be read)\n\tformat version 4.8 required; %d.%d given", data[0], data[1])
+	}
+	return r.object()
 }
 
 func loadValueWith(mrb *rt.MrbState, source byteSource, proc rt.Value, freeze, fromIO bool) (rt.Value, error) {
@@ -73,10 +96,9 @@ func loadValueWith(mrb *rt.MrbState, source byteSource, proc rt.Value, freeze, f
 		mrb.GCDisable()
 		defer mrb.GCEnable()
 	}
-	r := &reader{mrb: mrb, source: source, fromIO: fromIO, proc: proc, freeze: freeze,
-		partial: make(map[uintptr]bool)}
-	var header [2]byte
-	if err := r.full(header[:]); err != nil {
+	r := &reader{mrb: mrb, source: source, fromIO: fromIO, proc: proc, freeze: freeze}
+	header := r.scratch[:2]
+	if err := r.full(header); err != nil {
 		return rt.Nil, err
 	}
 	if header[0] != 4 || header[1] > 8 {
@@ -99,6 +121,19 @@ func (r *reader) full(data []byte) error {
 	if int64(len(data)) > int64(maxInputBytes)-r.read {
 		return rt.ERangeError("Marshal input exceeds size limit")
 	}
+	if r.buf != nil {
+		avail := len(r.buf) - r.pos
+		if avail < len(data) {
+			copy(data[:avail], r.buf[r.pos:])
+			r.pos = len(r.buf)
+			r.read += int64(avail)
+			return r.short()
+		}
+		copy(data, r.buf[r.pos:r.pos+len(data)])
+		r.pos += len(data)
+		r.read += int64(len(data))
+		return nil
+	}
 	n, err := io.ReadFull(r.source, data)
 	r.read += int64(n)
 	if err != nil {
@@ -111,9 +146,20 @@ func (r *reader) full(data []byte) error {
 }
 
 func (r *reader) byte1() (byte, error) {
-	var b [1]byte
-	err := r.full(b[:])
-	return b[0], err
+	if r.buf != nil {
+		if r.pos >= len(r.buf) {
+			return 0, r.short()
+		}
+		if 1 > int64(maxInputBytes)-r.read {
+			return 0, rt.ERangeError("Marshal input exceeds size limit")
+		}
+		b := r.buf[r.pos]
+		r.pos++
+		r.read++
+		return b, nil
+	}
+	err := r.full(r.scratch[:1])
+	return r.scratch[0], err
 }
 
 // long is MRI's r_long
@@ -136,16 +182,37 @@ func (r *reader) long() (int64, error) {
 	if negative {
 		length = -length
 	}
-	var data [8]byte
+	data := r.scratch[:]
+	fill := byte(0)
 	if negative {
-		for i := range data {
-			data[i] = 0xff
-		}
+		fill = 0xff
+	}
+	for i := range data {
+		data[i] = fill
 	}
 	if err := r.full(data[:length]); err != nil {
 		return 0, err
 	}
-	return int64(binary.LittleEndian.Uint64(data[:])), nil
+	return int64(binary.LittleEndian.Uint64(data)), nil
+}
+
+// forceEncoding applies String#force_encoding to v. Encoding name strings are
+// cached per load (the ASCII-8BIT case runs for every decoded String and
+// ivar); forceEncodingCall runs the builtin without ordinary dispatch when
+// the backend can guard it.
+func (r *reader) forceEncoding(v rt.Value, name string) error {
+	if r.feSym == 0 {
+		r.feSym = r.mrb.Intern("force_encoding")
+	}
+	enc, ok := r.encs[name]
+	if !ok {
+		enc = r.mrb.StrNew(name)
+		if r.encs == nil {
+			r.encs = map[string]rt.Value{}
+		}
+		r.encs[name] = enc
+	}
+	return forceEncodingCall(r.mrb, v, r.feSym, enc)
 }
 
 func (r *reader) count() (int, error) {
@@ -269,6 +336,9 @@ func (r *reader) symreal(ivar bool) (rt.MrbSym, error) {
 func (r *reader) entry(v rt.Value) rt.Value {
 	r.objects = append(r.objects, v)
 	if rt.HasBasic(v) {
+		if r.partial == nil {
+			r.partial = make(map[uintptr]bool)
+		}
 		r.partial[v.Pointer()] = true
 	}
 	return v
@@ -283,6 +353,9 @@ func (r *reader) prepare() int {
 func (r *reader) entry0(v rt.Value, idx int) rt.Value {
 	r.objects[idx] = v
 	if rt.HasBasic(v) {
+		if r.partial == nil {
+			r.partial = make(map[uintptr]bool)
+		}
 		r.partial[v.Pointer()] = true
 	}
 	return v
@@ -463,8 +536,9 @@ func (r *reader) objectFor(partial bool, ivp *bool, extmod *[]rt.Value, tag byte
 		if err != nil {
 			return rt.Nil, err
 		}
-		s := mrb.BytesValue(data)
-		if _, err := rt.Funcall(mrb, s, "force_encoding", "ASCII-8BIT"); err != nil {
+		// bytes returned a private buffer that the loaded String can own.
+		s := loadedString(mrb, data)
+		if err := r.forceEncoding(s, "ASCII-8BIT"); err != nil {
 			return rt.Nil, err
 		}
 		return r.leave(r.entry(s), partial)
@@ -561,7 +635,7 @@ func (r *reader) ivars(v rt.Value) error {
 		}
 		if enc, ok := r.encodingOf(key, val); ok {
 			if v.Type() == rt.MrbTTString || r.mrb.RespondTo(v, r.mrb.Intern("force_encoding")) {
-				if _, err := rt.Funcall(r.mrb, v, "force_encoding", enc); err != nil {
+				if err := r.forceEncoding(v, enc); err != nil {
 					return err
 				}
 			}
@@ -673,9 +747,7 @@ func (r *reader) hash(partial, hasDefault, identity bool) (rt.Value, error) {
 		if err != nil {
 			return rt.Nil, err
 		}
-		if _, err := rt.Funcall(r.mrb, h.Value(), "[]=", key, val); err != nil {
-			return rt.Nil, err
-		}
+		hashSet(r.mrb, h.Value(), key, val)
 	}
 	if hasDefault {
 		def, err := r.object()
@@ -764,7 +836,7 @@ func (r *reader) regexp(partial bool, ivp *bool, subclass rt.Value) (rt.Value, e
 				return rt.Nil, err
 			}
 			if enc, ok := r.encodingOf(key, val); ok {
-				if _, err := rt.Funcall(mrb, source, "force_encoding", enc); err != nil {
+				if err := r.forceEncoding(source, enc); err != nil {
 					return rt.Nil, err
 				}
 				continue
@@ -828,7 +900,7 @@ func (r *reader) structure(partial bool) (rt.Value, error) {
 	if err != nil {
 		return rt.Nil, err
 	}
-	if v.Type() != rt.MrbTTStruct {
+	if !isStructObject(mrb, v) {
 		return rt.Nil, rt.ETypeError("class %s not a struct", name)
 	}
 	members, err := rt.Funcall(mrb, c, "members")
@@ -861,6 +933,18 @@ func (r *reader) structure(partial bool) (rt.Value, error) {
 	return r.leave(v, partial)
 }
 
+func isStructObject(mrb *rt.MrbState, v rt.Value) bool {
+	if v.Type() == rt.MrbTTStruct {
+		return true
+	}
+	if v.Type() == rt.MrbTTObject {
+		if sc := mrb.ClassGet("Struct"); !sc.IsNil() && mrb.ObjIsKindOf(v, sc) {
+			return true
+		}
+	}
+	return false
+}
+
 // userLoad: 'u' class bytes, given to class._load; the 'I' instance
 // variables belong to the bytes
 func (r *reader) userLoad(partial bool, ivp *bool) (rt.Value, error) {
@@ -882,7 +966,7 @@ func (r *reader) userLoad(partial bool, ivp *bool) (rt.Value, error) {
 		return rt.Nil, err
 	}
 	data := mrb.BytesValue(raw)
-	if _, err := rt.Funcall(mrb, data, "force_encoding", "ASCII-8BIT"); err != nil {
+	if err := r.forceEncoding(data, "ASCII-8BIT"); err != nil {
 		return rt.Nil, err
 	}
 	if ivp != nil && *ivp {

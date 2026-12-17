@@ -28,19 +28,41 @@ func RArrayLen(v Value) int {
 }
 
 // AryNew makes an empty Array (mrb_ary_new).
-func (mrb *MrbState) AryNew() Value { return mrb.aryValue(nil) }
+func (mrb *MrbState) AryNew() Value {
+	r := mrb.allocAry()
+	r.a = r.a[:0]
+	r.tt = MrbTTArray
+	r.setClass(mrb.arrayClass)
+	return mrb.registerObj(&r.RBasic)
+}
 
 // AryNewCapa makes an empty Array with initial capacity capa (mrb_ary_new_capa).
 func (mrb *MrbState) AryNewCapa(capa int) Value {
 	if capa <= 0 {
-		return mrb.aryValue(nil)
+		return mrb.AryNew()
 	}
-	return mrb.aryValue(make([]Value, 0, capa))
+	r := mrb.allocAry()
+	if cap(r.a) >= capa {
+		r.a = r.a[:0]
+	} else {
+		r.a = make([]Value, 0, capa)
+	}
+	r.tt = MrbTTArray
+	r.setClass(mrb.arrayClass)
+	return mrb.registerObj(&r.RBasic)
 }
 
 // AryNewFrom makes an Array of a copy of vals (mrb_ary_new_from_values).
 func (mrb *MrbState) AryNewFrom(vals []Value) Value {
-	return mrb.aryValue(append([]Value(nil), vals...))
+	r := mrb.allocAry()
+	if len(vals) == 0 {
+		r.a = r.a[:0]
+	} else {
+		r.a = append(r.a[:0], vals...)
+	}
+	r.tt = MrbTTArray
+	r.setClass(mrb.arrayClass)
+	return mrb.registerObj(&r.RBasic)
 }
 
 // AryNewFromValues makes an Array from variadic vals (mrb_ary_new_from_values).
@@ -48,16 +70,36 @@ func (mrb *MrbState) AryNewFromValues(vals ...Value) Value {
 	return mrb.AryNewFrom(vals)
 }
 
+func (mrb *MrbState) allocAry() *RArray {
+	if n := len(mrb.freeArys); n > 0 {
+		a := mrb.freeArys[n-1]
+		mrb.freeArys[n-1] = nil
+		mrb.freeArys = mrb.freeArys[:n-1]
+		return a
+	}
+	return &RArray{}
+}
+
 func (mrb *MrbState) aryValue(a []Value) Value {
-	r := &RArray{a: a}
-	r.tt, r.c = MrbTTArray, mrb.arrayClass
-	return r.Value()
+	r := mrb.allocAry()
+	r.a = a
+	r.tt = MrbTTArray
+	r.setClass(mrb.arrayClass)
+	return mrb.registerObj(&r.RBasic)
 }
 
 // AryPush appends v (mrb_ary_push).
 func (mrb *MrbState) AryPush(ary, v Value) {
 	a := ary.ary()
 	a.a = aryPush(a.a, v)
+	mrb.wb(&a.RBasic, v)
+}
+
+// AryUnshift prepends v (mrb_ary_unshift).
+func (mrb *MrbState) AryUnshift(ary, v Value) {
+	a := ary.ary()
+	a.a = append([]Value{v}, a.a...)
+	mrb.wb(&a.RBasic, v)
 }
 
 func (mrb *MrbState) AryEntry(ary Value, idx int) Value {
@@ -153,6 +195,7 @@ func (mrb *MrbState) arySet(a *RArray, i int, v Value) {
 		}
 	}
 	a.a[i] = v
+	mrb.wb(&a.RBasic, v)
 }
 
 // splat converts v for `*v` (OP_ARYSPLAT): an Array copy, the result of

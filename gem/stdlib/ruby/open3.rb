@@ -10,15 +10,13 @@ module Open3
   def self.__start(cmd, merge_err)
     env, argv, opts = __split_args(cmd)
     chdir = opts.delete(:chdir)
-    stdin_data = opts.delete(:stdin_data)
-    binmode = opts.delete(:binmode)
-    pid, in_fd, out_fd, err_fd = __spawn(env, argv, chdir, merge_err, nil)
+    pid, in_fd, out_fd, err_fd = __spawn(env, argv, chdir, merge_err)
     i = IO.for_fd(in_fd, "w")
     i.sync = true
     o = IO.for_fd(out_fd, "r")
     e = err_fd ? IO.for_fd(err_fd, "r") : nil
     waiter = Process.detach(pid)
-    [i, o, e, waiter, stdin_data, binmode]
+    [i, o, e, waiter]
   end
 
   def self.__run(ios, waiter, &block)
@@ -50,40 +48,27 @@ module Open3
   end
   module_function :popen2e
 
-  def self.__write_stdin(i, data, binmode)
-    i.binmode if binmode
-    i.write(data.to_s) if data
-    i.close
+  def self.__capture_command(cmd, mode)
+    env, argv, opts = __split_args(cmd)
+    stdin = opts[:stdin_data]
+    stdin = stdin.respond_to?(:read) ? stdin.read : stdin.to_s unless stdin.nil?
+    __capture(env, argv, opts[:chdir], mode, stdin, opts[:binmode])
   end
 
   def capture3(*cmd)
-    i, o, e, w, stdin_data, binmode = Open3.__start(cmd, false)
-    __write_stdin(i, stdin_data, binmode)
-    out = o.read
-    err = e.read
-    o.close
-    e.close
-    [out, err, w.value]
+    Open3.__capture_command(cmd, "separate")
   end
   module_function :capture3
 
   def capture2(*cmd)
-    i, o, e, w, stdin_data, binmode = Open3.__start(cmd, false)
-    __write_stdin(i, stdin_data, binmode)
-    out = o.read
-    e.read
-    o.close
-    e.close
-    [out, w.value]
+    out, _, status = Open3.__capture_command(cmd, "stdout")
+    [out, status]
   end
   module_function :capture2
 
   def capture2e(*cmd)
-    i, o, _e, w, stdin_data, binmode = Open3.__start(cmd, true)
-    __write_stdin(i, stdin_data, binmode)
-    out = o.read
-    o.close
-    [out, w.value]
+    out, _, status = Open3.__capture_command(cmd, "combined")
+    [out, status]
   end
   module_function :capture2e
 

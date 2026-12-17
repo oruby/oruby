@@ -1,3 +1,8 @@
+//go:build !oruby_pure && !windows
+
+// POSIX signals sent with kill(2): Windows has neither (Process.kill to
+// itself is covered by core/process and core/exception specs there)
+
 package signal
 
 import (

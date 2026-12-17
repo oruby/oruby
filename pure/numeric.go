@@ -24,10 +24,10 @@ func (mrb *MrbState) Float(v Value) (Value, error) {
 	case MrbTTFloat:
 		return v, nil
 	case MrbTTInteger:
-		return FloatValue(float64(v.Int())), nil
+		return mrb.FloatValue(float64(v.Int())), nil
 	case MrbTTBigInt:
 		f, _ := new(big.Float).SetInt(v.bigint().b).Float64()
-		return FloatValue(f), nil
+		return mrb.FloatValue(f), nil
 	}
 	if mrb.RespondTo(v, mrb.Intern("to_f")) {
 		r, err := mrb.Funcall(v, "to_f")
@@ -185,7 +185,7 @@ func (mrb *MrbState) floatToInt(f float64) Value {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return mrb.Raise(mrb.floatDomainError, FloatToS(f))
 	}
-	if f >= -9.2e18 && f <= 9.2e18 {
+	if f >= float64(fixnumMin) && f <= float64(fixnumMax) {
 		return IntValue(int64(f))
 	}
 	z, _ := new(big.Float).SetFloat64(f).Int(nil)

@@ -4,6 +4,8 @@
 
 package pure
 
+import "bytes"
+
 // invoker runs the method a call site has cached, for a receiver whose
 // class matched the cache. It takes the place of vmSendFrom and returns the
 // same loop status.
@@ -19,14 +21,34 @@ type invoker func(mrb *MrbState, cc *callCache, a int, recv Value) int
 
 // pickInvoker chooses the fast path for a site that just resolved m, or nil
 // to keep the generic path. argc is the instruction's argument count field.
-func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) {
-	if withBlock || cc >= callMaxArgs || !m.Defined() {
+func (mrb *MrbState) pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) {
+	if !m.Defined() {
 		return nil, false
 	}
-	if m.Vis != VisPublic && kind != sendSelf {
+	if m.Vis != VisPublic && kind != sendSelf && kind != sendCaseEq {
 		return nil, false // the generic path raises (or checks the receiver)
 	}
+	if cc >= callMaxArgs {
+		if !withBlock && kwInvokable(m, cc) {
+			return invokeIrepKw, false
+		}
+		return nil, false
+	}
 	argc := int(cc)
+	if withBlock {
+		switch {
+		case m.aot != nil && !m.aot.needCtx:
+			return invokeAotBlock, false
+		case m.Proc != nil && m.Proc.irep != nil:
+			return invokeIrepBlock, mrb.enterSkippable(m.Proc, argc)
+		case m.Func != nil:
+			if !aspecFits(m.Aspec, argc) {
+				return nil, false
+			}
+			return invokeGoBlock, false
+		}
+		return nil, false
+	}
 	switch {
 	case m.special == methodClassNew:
 		return invokeNew, false
@@ -34,8 +56,19 @@ func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) 
 		return invokeAttrReader, false
 	case m.special == methodAttrWriter && argc == 1:
 		return invokeAttrWriter, false
+	case m.aot != nil && !m.aot.needCtx:
+		switch {
+		case argc == 0 && m.aot.fn0 != nil:
+			return invokeAot0, false
+		case argc == 1 && m.aot.fn1 != nil:
+			return invokeAot1, false
+		case argc == 2 && m.aot.fn2 != nil:
+			return invokeAot2, false
+		default:
+			return invokeAot, false
+		}
 	case m.Proc != nil && m.Proc.irep != nil:
-		return invokeIrep, enterSkippable(m.Proc, argc)
+		return invokeIrep, mrb.enterSkippable(m.Proc, argc)
 	case m.Func != nil:
 		if !aspecFits(m.Aspec, argc) {
 			return nil, false // the generic path raises the ArgumentError
@@ -45,16 +78,74 @@ func pickInvoker(kind int, cc uint16, withBlock bool, m Method) (invoker, bool) 
 	return nil, false
 }
 
+// kwInvokable reports whether a send of n positional arguments and nk
+// literal k: v pairs (cc = n | nk<<4, both under 15) can go to bytecode
+// method m through invokeIrepKw: m takes exactly n required parameters and
+// named keywords, nothing else (no optional, rest, post, **rest or &blk).
+func kwInvokable(m Method, cc uint16) bool {
+	n, nk := int(cc&0xf), int(cc>>4)&0xf
+	p := m.Proc
+	if n >= callMaxArgs || nk == 0 || nk >= callMaxArgs || cc>>8 != 0 || m.Func != nil || m.aot != nil ||
+		p == nil || p.irep == nil || p.isGo() || !p.strict() || (p.snapshot != nil && p.snapshot.spec != nil) {
+		return false
+	}
+	ir := p.irep
+	if len(ir.Iseq) < 4 || Opcode(ir.Iseq[0]) != OpENTER {
+		return false
+	}
+	a := MrbAspec(uint32(ir.Iseq[1])<<16 | uint32(ir.Iseq[2])<<8 | uint32(ir.Iseq[3]))
+	return a&^0x7c007c == 0 && a.key() > 0 && a.req() == n
+}
+
+// invokeIrepKw calls a bytecode method with literal keyword arguments
+// (kwInvokable): it does the generic path's unpacking (vmSendFrom: the
+// pairs go to CallInfo.kwbuf, no Hash) and the OP_ENTER's layout, and
+// starts after the ENTER.
+func invokeIrepKw(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	n, nk := int(cc.argc&0xf), int(cc.argc>>4)
+	p := cc.m.Proc
+	ir := p.irep
+	base := c.cis[c.ci].base + a
+	ci, ok := mrb.pushFrame(a, cc.owner, p, cc.name(), n)
+	if !ok {
+		return stRaise
+	}
+	nr := int(ir.Nregs)
+	if need := n + 2*nk + 2; need > nr {
+		nr = need
+	}
+	if nr < 4 {
+		nr = 4
+	}
+	c.stackExtend(base, nr)
+	regs := c.stack[base:]
+	clear(ci.kwbuf) // the old keyword values stay unreachable
+	ci.kwbuf = append(ci.kwbuf[:0], regs[n+1:n+1+2*nk]...)
+	ci.nkw = uint8(nk)
+	ci.kwUsed = 0
+	ci.kw = true
+	regs[n+1] = nilValue // the keyword Hash: none, the pairs are in kwbuf
+	regs[n+2] = nilValue // no block
+	if nl := int(ir.Nlocals); nl > n+3 {
+		clear(regs[n+3 : nl])
+	}
+	ci.pc = 1
+	return stJump
+}
+
 // enterSkippable reports whether the method's OP_ENTER would only check
 // that argc required arguments came and clear the other locals (the fast
 // path of vm_op_enter), so the invoker can do that and start after it.
-func enterSkippable(p *RProc, argc int) bool {
+func (mrb *MrbState) enterSkippable(p *RProc, argc int) bool {
 	ir := p.irep
 	if !p.strict() || len(ir.Iseq) < 4 || Opcode(ir.Iseq[0]) != OpENTER {
 		return false
 	}
 	a := MrbAspec(uint32(ir.Iseq[1])<<16 | uint32(ir.Iseq[2])<<8 | uint32(ir.Iseq[3]))
-	return a&^0x7c0001 == 0 && a.req() == argc
+	// an &blk parameter the method can keep is escaped by the ENTER
+	// (vmEnter): only a method that just hands its block on may skip it
+	return a&^0x7c0001 == 0 && a.req() == argc && (a&1 == 0 || mrb.blockParamSafe(ir))
 }
 
 // pushFrame pushes a frame for a call from bytecode with argc positional
@@ -72,11 +163,15 @@ func (mrb *MrbState) pushFrame(a int, tc *RClass, proc *RProc, mid MrbSym, argc 
 	ci.cci = cinfoNone
 	ci.vis = 0
 	ci.mid = mid
-	ci.proc = proc
+	ci.proc, ci.cd = proc, nil
 	ci.blk = nil
+	ci.lazyP = nil
 	ci.base = prev.base + a
 	ci.pc = 0
 	ci.env = nil
+	ci.svar = svarSlot{}
+	ci.nkw = 0
+	ci.kwFresh = false
 	ci.tc = tc
 	ci.acc = a
 	return ci, true
@@ -101,7 +196,7 @@ func invokeIrep(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		n = 4
 	}
 	c.stackExtend(ci.base, n)
-	if cc.skipEnter {
+	if cc.skipEnter && p.snapshot == nil {
 		if pos := argc + 2; int(ir.Nlocals) > pos {
 			clear(c.stack[ci.base+pos : ci.base+int(ir.Nlocals)])
 		}
@@ -110,17 +205,49 @@ func invokeIrep(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	return stJump
 }
 
+func invokeSnapshotSpec(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	base := mrb.c.cis[mrb.c.ci].base + a
+	args := mrb.c.stack[base+1 : base+1+int(cc.argc)]
+	if val, ok := cc.m.Proc.snapshot.spec(mrb, cc.m.Proc, recv, args, nilValue, nil); ok {
+		if mrb.exc != nil {
+			return stRaise
+		}
+		mrb.c.stack[base] = val
+		return stNext
+	}
+	return invokeIrep(mrb, cc, a, recv)
+}
+
+func invokeSnapshotSpecBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	base := mrb.c.cis[mrb.c.ci].base + a
+	argc := int(cc.argc)
+	args := mrb.c.stack[base+1 : base+1+argc]
+	blkVal := mrb.c.stack[base+1+argc]
+	var blk *RProc
+	if blkVal.Type() == MrbTTProc {
+		blk = blkVal.proc()
+	}
+	if val, ok := cc.m.Proc.snapshot.spec(mrb, cc.m.Proc, recv, args, nilValue, blk); ok {
+		if mrb.exc != nil {
+			return stRaise
+		}
+		mrb.c.stack[base] = val
+		return stNext
+	}
+	return invokeIrepBlock(mrb, cc, a, recv)
+}
+
 // invokeGo calls a Go method whose argument count the site already checked.
 func invokeGo(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	c := mrb.c
 	argc := int(cc.argc)
-	if !cc.m.needsFrame {
+	if !cc.m.isNeedsFrame() {
 		// no frame: the method reads its arguments where the caller put
 		// them (GetArgs and friends check mrb.fl), as C methods are called
 		// in MRI. There is no block and no keyword hash at such a site.
 		base := c.cis[c.ci].base + a
 		saved := mrb.fl
-		mrb.fl = framelessCall{c: c, ci: c.ci, args: c.stack[base+1 : base+1+argc], active: true}
+		mrb.fl = framelessCall{c: c, ci: c.ci, args: c.stack[base+1 : base+1+argc], mid: cc.mid, active: true}
 		res := mrb.callGo(cc.m.Func, recv)
 		mrb.fl = saved
 		if mrb.exc != nil {
@@ -134,6 +261,224 @@ func invokeGo(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	if !ok {
 		return stRaise
 	}
+	c.stackExtend(ci.base, argc+2)
+	res := mrb.callGo(cc.m.Func, recv)
+	if mrb.exc != nil {
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base] = res
+	mrb.cipop()
+	return stNext
+}
+
+// invokeIrepBlock calls a cached bytecode method with a block operand.
+func invokeIrepBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	argc := int(cc.argc)
+	bidx := c.cis[c.ci].base + a + argc + 1
+	bv := c.stack[bidx]
+	var blk *RProc
+	if !bv.IsNil() {
+		if bv.Type() != MrbTTProc {
+			kind := sendNormal
+			if cc.m.Vis != VisPublic {
+				kind = sendSelf
+			}
+			return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), true, nil, cc)
+		}
+		blk = bv.proc()
+	}
+	p := cc.m.Proc
+	ci, ok := mrb.pushFrame(a, cc.owner, p, cc.name(), argc)
+	if !ok {
+		return stRaise
+	}
+	ci.blk = blk
+	ir := p.irep
+	n := int(ir.Nregs)
+	if n < 4 {
+		n = 4
+	}
+	c.stackExtend(ci.base, n)
+	if cc.skipEnter && p.snapshot == nil {
+		if pos := argc + 2; int(ir.Nlocals) > pos {
+			clear(c.stack[ci.base+pos : ci.base+int(ir.Nlocals)])
+		}
+		ci.pc = 1
+	}
+	return stJump
+}
+
+// invokeAot0 calls a cached compiled method with 0 arguments framelessly.
+func invokeAot0(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	am := cc.m.aot
+	st.depth++
+	res, err := am.fn0(mrb, recv, nilValue, am.cx)
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c := mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeAot1 calls a cached compiled method with 1 argument framelessly.
+func invokeAot1(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	c := mrb.c
+	am := cc.m.aot
+	st.depth++
+	res, err := am.fn1(mrb, recv, nilValue, am.cx, c.stack[c.cis[c.ci].base+a+1])
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeAot2 calls a cached compiled method with 2 arguments framelessly.
+func invokeAot2(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	c := mrb.c
+	base := c.cis[c.ci].base + a
+	am := cc.m.aot
+	st.depth++
+	res, err := am.fn2(mrb, recv, nilValue, am.cx, c.stack[base+1], c.stack[base+2])
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeAot calls a cached compiled method (with optional/rest/kw-default args) framelessly.
+func invokeAot(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	c := mrb.c
+	argc := int(cc.argc)
+	var args []Value
+	if argc > 0 {
+		base := c.cis[c.ci].base + a
+		args = c.stack[base+1 : base+1+argc]
+	}
+	am := cc.m.aot
+	mrb.setEnterKw(args, false)
+	st.depth++
+	res, err := am.fn(mrb, recv, args, nilValue, am.cx, nil)
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeAotBlock calls a cached compiled method with a block operand framelessly.
+func invokeAotBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	argc := int(cc.argc)
+	base := c.cis[c.ci].base + a
+	bv := c.stack[base+argc+1]
+	if !bv.IsNil() && bv.Type() != MrbTTProc {
+		kind := sendNormal
+		if cc.m.Vis != VisPublic {
+			kind = sendSelf
+		}
+		return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), true, nil, cc)
+	}
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return stRaise
+		}
+	}
+	var args []Value
+	if argc > 0 {
+		args = c.stack[base+1 : base+1+argc]
+	}
+	am := cc.m.aot
+	mrb.setEnterKw(args, false)
+	st.depth++
+	res, err := am.fn(mrb, recv, args, bv, am.cx, nil)
+	st.depth--
+	if err != nil {
+		if mrb.exc == nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return stRaise
+	}
+	c = mrb.c
+	c.stack[c.cis[c.ci].base+a] = res
+	return stNext
+}
+
+// invokeGoBlock calls a cached Go method with a block operand.
+func invokeGoBlock(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	c := mrb.c
+	argc := int(cc.argc)
+	bidx := c.cis[c.ci].base + a + argc + 1
+	bv := c.stack[bidx]
+	var blk *RProc
+	if !bv.IsNil() {
+		if bv.Type() != MrbTTProc {
+			kind := sendNormal
+			if cc.m.Vis != VisPublic {
+				kind = sendSelf
+			}
+			return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), true, nil, cc)
+		}
+		blk = bv.proc()
+	}
+	ci, ok := mrb.pushFrame(a, cc.owner, nil, cc.name(), argc)
+	if !ok {
+		return stRaise
+	}
+	ci.blk = blk
 	c.stackExtend(ci.base, argc+2)
 	res := mrb.callGo(cc.m.Func, recv)
 	if mrb.exc != nil {
@@ -176,10 +521,17 @@ func invokeNew(mrb *MrbState, cc0 *callCache, a int, recv Value) int {
 	if cc.initFor != klass || cc.initSerial != klass.serial {
 		m, owner := mrb.FindMethod(klass, mrb.sym.initialize)
 		cc.initFor, cc.initSerial, cc.initM, cc.initOwner = klass, klass.serial, m, owner
+		if mrb.nurseryStart != 0 && (mrb.isNurseryVal(klass.val) ||
+			(owner != nil && mrb.isNurseryVal(owner.val)) ||
+			(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {
+			mrb.noteDirtySiteExt(cc)
+		}
 		cc.initKind, cc.initSkip = 0, false
 		switch {
+		case m.aot != nil && !m.aot.needCtx:
+			cc.initKind = 3
 		case m.Proc != nil && m.Proc.irep != nil:
-			cc.initKind, cc.initSkip = 1, enterSkippable(m.Proc, argc)
+			cc.initKind, cc.initSkip = 1, mrb.enterSkippable(m.Proc, argc)
 		case m.Func != nil && aspecFits(m.Aspec, argc):
 			cc.initKind = 2
 		}
@@ -227,6 +579,43 @@ func invokeNew(mrb *MrbState, cc0 *callCache, a int, recv Value) int {
 		mrb.cipop()
 		mrb.c.stack[base] = obj
 		return stNext
+	case 3:
+		st := mrb.aot
+		if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+			if err := mrb.aotEnterSlow(st); err != nil {
+				mrb.exc = mrb.errExc(err)
+				return stRaise
+			}
+		}
+		obj := mrb.allocObject(klass)
+		base := c.cis[c.ci].base + a
+		am := cc.initM.aot
+		st.depth++
+		var err error
+		switch {
+		case argc == 0 && am.fn0 != nil:
+			_, err = am.fn0(mrb, obj, nilValue, am.cx)
+		case argc == 1 && am.fn1 != nil:
+			_, err = am.fn1(mrb, obj, nilValue, am.cx, c.stack[base+1])
+		case argc == 2 && am.fn2 != nil:
+			_, err = am.fn2(mrb, obj, nilValue, am.cx, c.stack[base+1], c.stack[base+2])
+		default:
+			var args []Value
+			if argc > 0 {
+				args = c.stack[base+1 : base+1+argc]
+			}
+			mrb.setEnterKw(args, false)
+			_, err = am.fn(mrb, obj, args, nilValue, am.cx, nil)
+		}
+		st.depth--
+		if err != nil {
+			if mrb.exc == nil {
+				mrb.exc = mrb.errExc(err)
+			}
+			return stRaise
+		}
+		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = obj
+		return stNext
 	}
 	return invokeGo(mrb, cc0, a, recv)
 }
@@ -263,14 +652,116 @@ func invokeAttrWriter(mrb *MrbState, cc *callCache, a int, recv Value) int {
 // matches the receiver (hit), from the dispatch loop. Kept out of vmExec:
 // code added to the loop's hot cases costs every program a few percent.
 func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, bool) {
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
 	recv := regs[ra]
 	cls := mrb.ClassOf(recv)
 	if site.cls != cls || site.serial != cls.serial {
 		return nilValue, false
 	}
+	switch site.m.special {
+	case methodObjNot:
+		return BoolValue(!recv.Truthy()), true
+	case methodObjNilP:
+		return BoolValue(recv.IsNil()), true
+	case methodObjEqual, methodIdentityEql:
+		return BoolValue(recv.Identical(regs[ra+1])), true
+	case methodObjIsA:
+		kc := regs[ra+1].Class()
+		if kc == nil {
+			mrb.Raise(mrb.typeError, "class or module required")
+			return nilValue, true
+		}
+		return BoolValue(mrb.IsKindOf(recv, kc)), true
+	case methodObjClass:
+		return mrb.ObjClass(recv).Value(), true
+	case methodModEqq:
+		return BoolValue(mrb.IsKindOf(regs[ra+1], recv.class())), true
+	case methodHashAref:
+		if recv.Type() == MrbTTHash {
+			h := recv.hash()
+			// Mixed keys or a default proc can run Ruby. Use the normal
+			// invoker for those calls and look up the key only once.
+			if h.kind != hashMixed && h.defProc == nil {
+				if v, ok := h.get(mrb, regs[ra+1]); ok {
+					return v, true
+				}
+				return h.ifnone, true
+			}
+		}
+	case methodHashKeyP:
+		if recv.Type() == MrbTTHash && recv.hash().kind != hashMixed {
+			_, found := recv.hash().get(mrb, regs[ra+1])
+			return BoolValue(found), true
+		}
+	case methodHashEmptyP:
+		if recv.Type() == MrbTTHash {
+			return BoolValue(recv.hash().nlive == 0), true
+		}
+	case methodStrEmptyP:
+		if recv.Type() == MrbTTString {
+			return BoolValue(len(recv.str().b) == 0), true
+		}
+	case methodStrToS:
+		if cls == mrb.stringClass {
+			return recv, true
+		}
+	case methodStrEq:
+		// a non-String argument may answer through to_str (strEqOther)
+		if o := regs[ra+1]; recv.Type() == MrbTTString && o.Type() == MrbTTString {
+			return BoolValue(bytes.Equal(recv.str().b, o.str().b)), true
+		}
+	case methodAryEmptyP:
+		if recv.Type() == MrbTTArray {
+			return BoolValue(len(recv.ary().a) == 0), true
+		}
+	case methodAryAref:
+		if recv.Type() == MrbTTArray && site.argc == 1 && regs[ra+1].IsInt() {
+			a := recv.ary().a
+			idx := int(regs[ra+1].Int())
+			if idx < 0 {
+				idx += len(a)
+			}
+			if idx < 0 || idx >= len(a) {
+				return nilValue, true
+			}
+			return a[idx], true
+		}
+	case methodSymName:
+		if recv.IsSym() {
+			return mrb.fstring(mrb.Name(recv.Sym())), true
+		}
+	case methodOrubyRelit:
+		arg := regs[ra+1]
+		if arg.Type() == MrbTTInteger && arg&1 == 1 {
+			// ids past 65536 (the hashed site ids of a bundle's files) are
+			// in the Hash: the method looks there (kernelOrubyRelit)
+			if idx := int(arg.Int()); idx >= 0 && idx < 65536 {
+				if idx < len(mrb.relitVals) && mrb.relitVals[idx] != 0 {
+					return mrb.relitVals[idx], true
+				}
+				return nilValue, true
+			}
+		}
+	case methodOrubyKwsplat:
+		arg := regs[ra+1]
+		if arg.Type() == MrbTTHash {
+			return arg, true
+		}
+		if arg.IsNil() {
+			return mrb.HashNew(), true
+		}
+	case methodOrubyLiteralFreeze:
+		str := regs[ra+1]
+		if b := str.basic(); b != nil {
+			b.frozen = true
+		}
+		return str, true
+	}
 	c := mrb.c
 	saved := mrb.fl
-	mrb.fl = framelessCall{c: c, ci: c.ci, args: regs[ra+1 : ra+1+int(site.argc)], active: true}
+	mrb.fl = framelessCall{c: c, ci: c.ci, args: regs[ra+1 : ra+1+int(site.argc)], mid: site.mid, active: true}
 	res := mrb.callGo(site.m.Func, recv)
 	mrb.fl = saved
 	return res, true

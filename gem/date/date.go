@@ -9,11 +9,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/oruby/oruby/gem/internal/strftime"
 	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/rt"
 )
+
+// lazyRegexp compiles pattern when it is first used: this package is linked
+// into every oruby, and compiling its patterns at init cost every start.
+func lazyRegexp(pattern string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(pattern) })
+}
 
 //go:embed date.rb
 var dateRb []byte
@@ -303,28 +310,28 @@ const (
 )
 
 var (
-	reDay   = regexp.MustCompile(`(?i)\b` + dayPat + `[^-/\d\s]*`)
-	reTime  = regexp.MustCompile(`(?i)(\d+):(\d+)(?::(\d+)(?:[,.](\d+))?)?\s*(?:([ap])(?:m\b|\.m\.))?(?:\s*` + zonePat + `)?|(\d+)\s*([ap])(?:m\b|\.m\.)(?:\s*` + zonePat + `)?`)
-	reEU    = regexp.MustCompile(`(?i)'?(\d+)[^-\d\s]*\s*` + monPat + `[^-\d\s']*(?:\s*(?:\s*,\s*)?(c(?:e|\.e\.)|b(?:ce|\.c\.e\.)|a(?:d|\.d\.)|b(?:c|\.c\.))?\s*('?-?\d+(?:(?:st|nd|rd|th)\b)?))?`)
-	reUS    = regexp.MustCompile(`(?i)\b` + monPat + `[^-\d\s']*\s*('?-?\d+)[^-\d\s']*(?:\s*,?\s*(c(?:e|\.e\.)|b(?:ce|\.c\.e\.)|a(?:d|\.d\.)|b(?:c|\.c\.))?\s*('?-?\d+))?`)
-	reISO   = regexp.MustCompile(`('?[-+]?\d+)-(\d+)-('?-?\d+)`)
-	reJIS   = regexp.MustCompile(`(?i)\b([mtshr])(\d+)\.(\d+)\.(\d+)`) // a Japanese era: H31.04.30
-	reVMS1  = regexp.MustCompile(`(?i)('?-?\d+(?:st|nd|rd|th)?)[-/.]` + monPat + `[^\s-/.]*[-/.]('?-?\d+(?:st|nd|rd|th)?)`)
-	reVMS2  = regexp.MustCompile(`(?i)\b` + monPat + `[^\s-/.]*[-/.]('?-?\d+(?:st|nd|rd|th)?)(?:[-/.]('?-?\d+))?`)
-	reSla   = regexp.MustCompile(`('?-?\d+)/\s*('?\d+)(?:\D\s*('?-?\d+))?`)
-	reSlaM  = regexp.MustCompile(`(?i)('?-?\d+)/\s*` + monPat + `(?:\D\s*('?-?\d+))?`)
-	reDot   = regexp.MustCompile(`('?-?\d+)\.\s*('?\d+)\.\s*('?-?\d+)`)
-	reIsoW  = regexp.MustCompile(`(?i)\b(\d{2}|\d{4})?-?w(\d{2})(?:-?(\d))?\b`)
-	reIsoWD = regexp.MustCompile(`-w-(\d)\b`)
-	reIsoMD = regexp.MustCompile(`--(\d{2})?-(\d{2})\b`)
-	reIsoM  = regexp.MustCompile(`--(\d{2})(\d{2})?\b`)
-	reIsoOr = regexp.MustCompile(`(?:^|[^-\d])(\d{2}|\d{4})-(\d{3})\b`)
-	reYear  = regexp.MustCompile(`'(\d+)\b`)
-	reMon   = regexp.MustCompile(`(?i)\b` + monPat + `\S*`)
-	reMday  = regexp.MustCompile(`(?i)(\d+)(st|nd|rd|th)\b`)
-	reDDD   = regexp.MustCompile(`([-+]?)(\d{2,14})(?:\s*t?\s*(\d{2,6})?(?:[,.](\d*))?)?(?:\s*(z\b|[-+]\d{1,4}\b|\[[-+]?\d[^\]]*\]))?`)
-	reBC    = regexp.MustCompile(`(?i)\b(bc\b|bce\b|b\.c\.|b\.c\.e\.)`)
-	reFrag  = regexp.MustCompile(`\A\s*(\d{1,2})\s*\z`)
+	reDay   = lazyRegexp(`(?i)\b` + dayPat + `[^-/\d\s]*`)
+	reTime  = lazyRegexp(`(?i)(\d+):(\d+)(?::(\d+)(?:[,.](\d+))?)?\s*(?:([ap])(?:m\b|\.m\.))?(?:\s*` + zonePat + `)?|(\d+)\s*([ap])(?:m\b|\.m\.)(?:\s*` + zonePat + `)?`)
+	reEU    = lazyRegexp(`(?i)'?(\d+)[^-\d\s]*\s*` + monPat + `[^-\d\s']*(?:\s*(?:\s*,\s*)?(c(?:e|\.e\.)|b(?:ce|\.c\.e\.)|a(?:d|\.d\.)|b(?:c|\.c\.))?\s*('?-?\d+(?:(?:st|nd|rd|th)\b)?))?`)
+	reUS    = lazyRegexp(`(?i)\b` + monPat + `[^-\d\s']*\s*('?-?\d+)[^-\d\s']*(?:\s*,?\s*(c(?:e|\.e\.)|b(?:ce|\.c\.e\.)|a(?:d|\.d\.)|b(?:c|\.c\.))?\s*('?-?\d+))?`)
+	reISO   = lazyRegexp(`('?[-+]?\d+)-(\d+)-('?-?\d+)`)
+	reJIS   = lazyRegexp(`(?i)\b([mtshr])(\d+)\.(\d+)\.(\d+)`) // a Japanese era: H31.04.30
+	reVMS1  = lazyRegexp(`(?i)('?-?\d+(?:st|nd|rd|th)?)[-/.]` + monPat + `[^\s-/.]*[-/.]('?-?\d+(?:st|nd|rd|th)?)`)
+	reVMS2  = lazyRegexp(`(?i)\b` + monPat + `[^\s-/.]*[-/.]('?-?\d+(?:st|nd|rd|th)?)(?:[-/.]('?-?\d+))?`)
+	reSla   = lazyRegexp(`('?-?\d+)/\s*('?\d+)(?:\D\s*('?-?\d+))?`)
+	reSlaM  = lazyRegexp(`(?i)('?-?\d+)/\s*` + monPat + `(?:\D\s*('?-?\d+))?`)
+	reDot   = lazyRegexp(`('?-?\d+)\.\s*('?\d+)\.\s*('?-?\d+)`)
+	reIsoW  = lazyRegexp(`(?i)\b(\d{2}|\d{4})?-?w(\d{2})(?:-?(\d))?\b`)
+	reIsoWD = lazyRegexp(`-w-(\d)\b`)
+	reIsoMD = lazyRegexp(`--(\d{2})?-(\d{2})\b`)
+	reIsoM  = lazyRegexp(`--(\d{2})(\d{2})?\b`)
+	reIsoOr = lazyRegexp(`(?:^|[^-\d])(\d{2}|\d{4})-(\d{3})\b`)
+	reYear  = lazyRegexp(`'(\d+)\b`)
+	reMon   = lazyRegexp(`(?i)\b` + monPat + `\S*`)
+	reMday  = lazyRegexp(`(?i)(\d+)(st|nd|rd|th)\b`)
+	reDDD   = lazyRegexp(`([-+]?)(\d{2,14})(?:\s*t?\s*(\d{2,6})?(?:[,.](\d*))?)?(?:\s*(z\b|[-+]\d{1,4}\b|\[[-+]?\d[^\]]*\]))?`)
+	reBC    = lazyRegexp(`(?i)\b(bc\b|bce\b|b\.c\.|b\.c\.e\.)`)
+	reFrag  = lazyRegexp(`\A\s*(\d{1,2})\s*\z`)
 )
 
 func atoi(s string) int64 {
@@ -365,8 +372,8 @@ var zoneTable = map[string]int64{
 	"msk": 3 * 3600, "nzst": 12 * 3600, "nzdt": 13 * 3600, "aest": 10 * 3600, "aedt": 11 * 3600,
 }
 
-var reOff = regexp.MustCompile(`\A([-+])(\d{1,2})(?::?(\d{2})(?::?(\d{2}))?)?\z`)
-var reOffDec = regexp.MustCompile(`\A([-+])(\d+)[.,](\d+)\z`)
+var reOff = lazyRegexp(`\A([-+])(\d{1,2})(?::?(\d{2})(?::?(\d{2}))?)?\z`)
+var reOffDec = lazyRegexp(`\A([-+])(\d+)[.,](\d+)\z`)
 
 func zoneOffset(z string) (int64, bool) {
 	s := strings.ToLower(strings.TrimSpace(z))
@@ -392,7 +399,7 @@ func zoneOffset(z string) (int64, bool) {
 			break
 		}
 	}
-	if m := reOff.FindStringSubmatch(s); m != nil {
+	if m := reOff().FindStringSubmatch(s); m != nil {
 		var h, mi, se int64
 		if m[3] == "" && len(m[2]) > 2 {
 			return 0, false
@@ -416,7 +423,7 @@ func zoneOffset(z string) (int64, bool) {
 		}
 		return off, true
 	}
-	if m := reOffDec.FindStringSubmatch(s); m != nil {
+	if m := reOffDec().FindStringSubmatch(s); m != nil {
 		h := atoi(m[2])
 		frac := atoi(m[3])
 		off := h*3600 + int64(float64(frac)/math.Pow10(len(m[3]))*3600)
@@ -520,11 +527,11 @@ func parseDate(str string, comp bool) parsed {
 		return r
 	}, s)
 
-	if m := reDay.FindStringSubmatchIndex(s); m != nil {
+	if m := reDay().FindStringSubmatchIndex(s); m != nil {
 		p["wday"] = dayAbbr[strings.ToLower(sub(s, m, 1))[:3]]
 		s = blank(s, m)
 	}
-	if m := reTime.FindStringSubmatchIndex(s); m != nil {
+	if m := reTime().FindStringSubmatchIndex(s); m != nil {
 		if sub(s, m, 1) != "" {
 			p["hour"] = atoi(sub(s, m, 1))
 			p["min"] = atoi(sub(s, m, 2))
@@ -553,9 +560,9 @@ func parseDate(str string, comp bool) parsed {
 		s = blank(s, m)
 	}
 
-	bcGlobal := reBC.MatchString(s)
+	bcGlobal := reBC().MatchString(s)
 	switch {
-	case matchApply(&s, reVMS1, func(m []int, t string) {
+	case matchApply(&s, reVMS1(), func(m []int, t string) {
 		a, mo, c := stripOrd(sub(t, m, 1)), sub(t, m, 2), stripOrd(sub(t, m, 3))
 		if isLongOrSignedYear(a) && !isLongOrSignedYear(c) {
 			setYMD(p, a, mo, c, false)
@@ -563,11 +570,11 @@ func parseDate(str string, comp bool) parsed {
 			setYMD(p, c, mo, a, false)
 		}
 	}):
-	case matchApply(&s, reVMS2, func(m []int, t string) {
+	case matchApply(&s, reVMS2(), func(m []int, t string) {
 		mo, d, y := sub(t, m, 1), stripOrd(sub(t, m, 2)), stripOrd(sub(t, m, 3))
 		setYMD(p, y, mo, d, false)
 	}):
-	case matchApply(&s, reEU, func(m []int, t string) {
+	case matchApply(&s, reEU(), func(m []int, t string) {
 		bc := strings.HasPrefix(strings.ToLower(sub(t, m, 3)), "b")
 		d, mo, y := stripOrd(sub(t, m, 1)), sub(t, m, 2), stripOrd(sub(t, m, 4))
 		if y != "" && isLongOrSignedYear(d) && !isLongOrSignedYear(y) {
@@ -576,23 +583,23 @@ func parseDate(str string, comp bool) parsed {
 			setYMD(p, y, mo, d, bc)
 		}
 	}):
-	case matchApply(&s, reUS, func(m []int, t string) {
+	case matchApply(&s, reUS(), func(m []int, t string) {
 		bc := strings.HasPrefix(strings.ToLower(sub(t, m, 3)), "b")
 		setYMD(p, sub(t, m, 4), sub(t, m, 1), sub(t, m, 2), bc)
 	}):
-	case matchApply(&s, reISO, func(m []int, t string) {
+	case matchApply(&s, reISO(), func(m []int, t string) {
 		setS3E(p, sub(t, m, 1), sub(t, m, 2), sub(t, m, 3))
 	}):
-	case matchApply(&s, reJIS, func(m []int, t string) {
+	case matchApply(&s, reJIS(), func(m []int, t string) {
 		// MRI's parse_jis: the era's year 0 (Meiji 1867, Taisho 1911, Showa
 		// 1925, Heisei 1988, Reiwa 2018) plus the year
 		base := map[byte]int64{'m': 1867, 't': 1911, 's': 1925, 'h': 1988, 'r': 2018}[strings.ToLower(sub(t, m, 1))[0]]
 		setYMD(p, strconv.FormatInt(base+atoi(sub(t, m, 2)), 10), sub(t, m, 3), sub(t, m, 4), false)
 	}):
-	case matchApply(&s, reSlaM, func(m []int, t string) {
+	case matchApply(&s, reSlaM(), func(m []int, t string) {
 		setYMD(p, sub(t, m, 3), sub(t, m, 2), sub(t, m, 1), false)
 	}):
-	case matchApply(&s, reSla, func(m []int, t string) {
+	case matchApply(&s, reSla(), func(m []int, t string) {
 		a, b, c := sub(t, m, 1), sub(t, m, 2), sub(t, m, 3)
 		if c == "" {
 			setYMD(p, "", a, b, false) // mon/mday
@@ -600,10 +607,10 @@ func parseDate(str string, comp bool) parsed {
 			setS3E(p, a, b, c)
 		}
 	}):
-	case matchApply(&s, reDot, func(m []int, t string) {
+	case matchApply(&s, reDot(), func(m []int, t string) {
 		setS3E(p, sub(t, m, 1), sub(t, m, 2), sub(t, m, 3))
 	}):
-	case matchApply(&s, reIsoW, func(m []int, t string) {
+	case matchApply(&s, reIsoW(), func(m []int, t string) {
 		if y := sub(t, m, 1); y != "" {
 			p["cwyear"] = atoi(y)
 		}
@@ -612,33 +619,33 @@ func parseDate(str string, comp bool) parsed {
 			p["cwday"] = atoi(d)
 		}
 	}):
-	case matchApply(&s, reIsoWD, func(m []int, t string) {
+	case matchApply(&s, reIsoWD(), func(m []int, t string) {
 		p["cwday"] = atoi(sub(t, m, 1))
 	}):
-	case matchApply(&s, reIsoMD, func(m []int, t string) {
+	case matchApply(&s, reIsoMD(), func(m []int, t string) {
 		if v := sub(t, m, 1); v != "" {
 			p["mon"] = atoi(v)
 		}
 		p["mday"] = atoi(sub(t, m, 2))
 	}):
-	case matchApply(&s, reIsoOr, func(m []int, t string) {
+	case matchApply(&s, reIsoOr(), func(m []int, t string) {
 		p["year"] = atoi(sub(t, m, 1))
 		p["yday"] = atoi(sub(t, m, 2))
 	}):
 	default:
-		if m := reYear.FindStringSubmatchIndex(s); m != nil {
+		if m := reYear().FindStringSubmatchIndex(s); m != nil {
 			p["year"] = atoi(sub(s, m, 1))
 			s = blank(s, m)
 		}
-		if m := reMon.FindStringSubmatchIndex(s); m != nil {
+		if m := reMon().FindStringSubmatchIndex(s); m != nil {
 			p["mon"] = monthAbbr[strings.ToLower(sub(s, m, 1))[:3]]
 			s = blank(s, m)
 		}
-		if m := reMday.FindStringSubmatchIndex(s); m != nil {
+		if m := reMday().FindStringSubmatchIndex(s); m != nil {
 			p["mday"] = atoi(sub(s, m, 1))
 			s = blank(s, m)
 		}
-		if m := reDDD.FindStringSubmatchIndex(s); m != nil {
+		if m := reDDD().FindStringSubmatchIndex(s); m != nil {
 			parseDDD(p, s, m)
 			s = blank(s, m)
 		}
@@ -670,7 +677,7 @@ func parseDate(str string, comp bool) parsed {
 	if _, ok := p["mon"]; !ok {
 		if _, ok := p["year"]; !ok {
 			if _, ok := p["mday"]; !ok {
-				if m := reFrag.FindStringSubmatch(s); m != nil {
+				if m := reFrag().FindStringSubmatch(s); m != nil {
 					if _, ok := p["hour"]; ok {
 						p["mday"] = atoi(m[1])
 					}
@@ -771,18 +778,18 @@ func dateParse(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 // -- strict formats -----------------------------------------------------------
 
 type strictParser struct {
-	re *regexp.Regexp
+	re func() *regexp.Regexp
 	f  func(p parsed, m []string)
 }
 
 var (
 	isoParsers = []strictParser{
-		{regexp.MustCompile(`(?i)\A\s*(?:([-+]?\d{2,}|-)-(\d{2})?(?:-(\d{2}))?|([-+]?\d{2,})?-(\d{3})|(\d{4}|\d{2})?-w(\d{2})-(\d)|-w-(\d))(?:t(\d{2}):(\d{2})(?::(\d{2})(?:[,.](\d+))?)?(z|[-+]\d{2}(?::?\d{2})?)?)?\s*\z`), isoExtended},
-		{regexp.MustCompile(`(?i)\A\s*(?:([-+]?(?:\d{4}|\d{2})|--)(\d{2}|-)(\d{2})|([-+]?(?:\d{4}|\d{2}))(\d{3})|-(\d{3})|(\d{4}|\d{2})w(\d{2})(\d)|-w(\d{2})(\d)|-w-(\d))(?:t?(\d{2})(\d{2})(?:(\d{2})(?:[,.](\d+))?)?(z|[-+]\d{2}(?:\d{2})?)?)?\s*\z`), isoBasic},
-		{regexp.MustCompile(`(?i)\A\s*(?:(\d{2}):(\d{2})(?::(\d{2})(?:[,.](\d+))?)?(z|[-+]\d{2}(?::?\d{2})?)?)\s*\z`), isoTime},
+		{lazyRegexp(`(?i)\A\s*(?:([-+]?\d{2,}|-)-(\d{2})?(?:-(\d{2}))?|([-+]?\d{2,})?-(\d{3})|(\d{4}|\d{2})?-w(\d{2})-(\d)|-w-(\d))(?:t(\d{2}):(\d{2})(?::(\d{2})(?:[,.](\d+))?)?(z|[-+]\d{2}(?::?\d{2})?)?)?\s*\z`), isoExtended},
+		{lazyRegexp(`(?i)\A\s*(?:([-+]?(?:\d{4}|\d{2})|--)(\d{2}|-)(\d{2})|([-+]?(?:\d{4}|\d{2}))(\d{3})|-(\d{3})|(\d{4}|\d{2})w(\d{2})(\d)|-w(\d{2})(\d)|-w-(\d))(?:t?(\d{2})(\d{2})(?:(\d{2})(?:[,.](\d+))?)?(z|[-+]\d{2}(?:\d{2})?)?)?\s*\z`), isoBasic},
+		{lazyRegexp(`(?i)\A\s*(?:(\d{2}):(\d{2})(?::(\d{2})(?:[,.](\d+))?)?(z|[-+]\d{2}(?::?\d{2})?)?)\s*\z`), isoTime},
 	}
 	rfc3339Parsers = []strictParser{
-		{regexp.MustCompile(`(?i)\A\s*(-?\d{4})-(\d{2})-(\d{2})(?:t|\s)(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(z|[-+]\d{2}:\d{2})\s*\z`), func(p parsed, m []string) {
+		{lazyRegexp(`(?i)\A\s*(-?\d{4})-(\d{2})-(\d{2})(?:t|\s)(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(z|[-+]\d{2}:\d{2})\s*\z`), func(p parsed, m []string) {
 			setYMD(p, m[1], m[2], m[3], false)
 			p["hour"], p["min"], p["sec"] = atoi(m[4]), atoi(m[5]), atoi(m[6])
 			if m[7] != "" {
@@ -792,7 +799,7 @@ var (
 		}},
 	}
 	xmlParsers = []strictParser{
-		{regexp.MustCompile(`(?i)\A\s*(-?\d{4,})(?:-(\d{2})(?:-(\d{2}))?)?(?:t(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?)?(z|[-+]\d{2}:\d{2})?\s*\z`), func(p parsed, m []string) {
+		{lazyRegexp(`(?i)\A\s*(-?\d{4,})(?:-(\d{2})(?:-(\d{2}))?)?(?:t(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?)?(z|[-+]\d{2}:\d{2})?\s*\z`), func(p parsed, m []string) {
 			setYMD(p, m[1], m[2], m[3], false)
 			if m[4] != "" {
 				p["hour"], p["min"], p["sec"] = atoi(m[4]), atoi(m[5]), atoi(m[6])
@@ -802,14 +809,14 @@ var (
 			}
 			setZone(p, m[8])
 		}},
-		{regexp.MustCompile(`(?i)\A\s*(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(z|[-+]\d{2}:\d{2})?\s*\z`), func(p parsed, m []string) {
+		{lazyRegexp(`(?i)\A\s*(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(z|[-+]\d{2}:\d{2})?\s*\z`), func(p parsed, m []string) {
 			p["hour"], p["min"], p["sec"] = atoi(m[1]), atoi(m[2]), atoi(m[3])
 			if m[4] != "" {
 				p["sec_fraction"] = fraction(m[4])
 			}
 			setZone(p, m[5])
 		}},
-		{regexp.MustCompile(`(?i)\A\s*(?:--(\d{2})(?:-(\d{2}))?|---(\d{2}))(z|[-+]\d{2}:\d{2})?\s*\z`), func(p parsed, m []string) {
+		{lazyRegexp(`(?i)\A\s*(?:--(\d{2})(?:-(\d{2}))?|---(\d{2}))(z|[-+]\d{2}:\d{2})?\s*\z`), func(p parsed, m []string) {
 			if m[1] != "" {
 				p["mon"] = atoi(m[1])
 			}
@@ -823,7 +830,7 @@ var (
 		}},
 	}
 	rfc2822Parsers = []strictParser{
-		{regexp.MustCompile(`(?i)\A\s*(?:` + dayPat + `\s*,\s+)?(\d{1,2})\s+` + monPat + `\s+(-?\d{2,})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s*([-+]\d{4}|ut|gmt|e[sd]t|c[sd]t|m[sd]t|p[sd]t|[a-ik-z])\s*\z`), func(p parsed, m []string) {
+		{lazyRegexp(`(?i)\A\s*(?:` + dayPat + `\s*,\s+)?(\d{1,2})\s+` + monPat + `\s+(-?\d{2,})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s*([-+]\d{4}|ut|gmt|e[sd]t|c[sd]t|m[sd]t|p[sd]t|[a-ik-z])\s*\z`), func(p parsed, m []string) {
 			if m[1] != "" {
 				p["wday"] = dayAbbr[strings.ToLower(m[1])[:3]]
 			}
@@ -843,13 +850,13 @@ var (
 		}},
 	}
 	httpParsers = []strictParser{
-		{regexp.MustCompile(`(?i)\A\s*` + dayPat + `\s*,\s+(\d{2})\s+` + monPat + `\s+(-?\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+(gmt)\s*\z`), func(p parsed, m []string) {
+		{lazyRegexp(`(?i)\A\s*` + dayPat + `\s*,\s+(\d{2})\s+` + monPat + `\s+(-?\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+(gmt)\s*\z`), func(p parsed, m []string) {
 			p["wday"] = dayAbbr[strings.ToLower(m[1])[:3]]
 			setYMD(p, m[4], m[3], m[2], false)
 			p["hour"], p["min"], p["sec"] = atoi(m[5]), atoi(m[6]), atoi(m[7])
 			setZone(p, m[8])
 		}},
-		{regexp.MustCompile(`(?i)\A\s*` + dayPat + `\s*,\s+(\d{2})\s*-\s*` + monPat + `\s*-\s*(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+(gmt)\s*\z`), func(p parsed, m []string) {
+		{lazyRegexp(`(?i)\A\s*` + dayPat + `\s*,\s+(\d{2})\s*-\s*` + monPat + `\s*-\s*(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+(gmt)\s*\z`), func(p parsed, m []string) {
 			p["wday"] = dayAbbr[strings.ToLower(m[1])[:3]]
 			y := atoi(m[4])
 			if y < 50 {
@@ -862,7 +869,7 @@ var (
 			p["hour"], p["min"], p["sec"] = atoi(m[5]), atoi(m[6]), atoi(m[7])
 			setZone(p, m[8])
 		}},
-		{regexp.MustCompile(`(?i)\A\s*` + dayPat + `\s+` + monPat + `\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*\z`), func(p parsed, m []string) {
+		{lazyRegexp(`(?i)\A\s*` + dayPat + `\s+` + monPat + `\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*\z`), func(p parsed, m []string) {
 			p["wday"] = dayAbbr[strings.ToLower(m[1])[:3]]
 			setYMD(p, m[7], m[2], m[3], false)
 			p["hour"], p["min"], p["sec"] = atoi(m[4]), atoi(m[5]), atoi(m[6])
@@ -970,7 +977,7 @@ func strictParse(mrb *rt.MrbState, v rt.Value, parsers []strictParser) rt.MrbVal
 		return mrb.Raise(mrb.EArgumentError(), "string length ("+strconv.Itoa(len(str))+") exceeds the limit 128")
 	}
 	for _, sp := range parsers {
-		if m := sp.re.FindStringSubmatch(str); m != nil {
+		if m := sp.re().FindStringSubmatch(str); m != nil {
 			p := parsed{}
 			sp.f(p, m)
 			return p.toRuby(mrb)
@@ -981,7 +988,7 @@ func strictParse(mrb *rt.MrbState, v rt.Value, parsers []strictParser) rt.MrbVal
 
 // -- strptime -------------------------------------------------------------------
 
-var strptimeNum = regexp.MustCompile(`\A[-+]?\d+`)
+var strptimeNum = lazyRegexp(`\A[-+]?\d+`)
 
 func dateStrptime(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()

@@ -5,6 +5,7 @@ package socket
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,11 +13,29 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	_ "github.com/oruby/oruby/gem/io"
 	"github.com/oruby/oruby/pure"
 )
+
+// sockFail raises a socket operation's error as MRI does: an OS error as
+// its Errno class with the system's text (Errno::EPIPE "Broken pipe", which
+// Puma rescues as a client that went away), a closed connection as IOError,
+// anything else as SocketError.
+func sockFail(mrb *pure.MrbState, err error) pure.MrbValue {
+	var en syscall.Errno
+	if errors.As(err, &en) {
+		return mrb.SysFail(en)
+	}
+	if errors.Is(err, net.ErrClosed) {
+		if c := mrb.ClassGet("IOError"); c != nil {
+			return mrb.Raise(c, "closed stream")
+		}
+	}
+	return mrb.Raise(mrb.ClassGet("SocketError"), err.Error())
+}
 
 type pureSocketConn struct {
 	mu       sync.Mutex
@@ -27,6 +46,7 @@ type pureSocketConn struct {
 	file     *os.File
 	closed   bool
 	eof      bool
+	path     string // a UNIXServer's path
 }
 
 func (s *pureSocketConn) ensureReader() *bufio.Reader {
@@ -229,21 +249,25 @@ func init() {
 			}
 			r := s.ensureReader()
 			if n < 0 {
-				b, err := io.ReadAll(r)
+				var b []byte
+				var err error
+				mrb.Blocking(func() { b, err = io.ReadAll(r) })
 				if err != nil {
-					return mrb.Raise(sockErr, err.Error())
+					return sockFail(mrb, err)
 				}
 				s.eof = true
 				return mrb.BytesValue(b)
 			}
 			buf := make([]byte, n)
-			readN, err := io.ReadFull(r, buf)
+			var readN int
+			var err error
+			mrb.Blocking(func() { readN, err = io.ReadFull(r, buf) })
 			if err == io.EOF && readN == 0 {
 				s.eof = true
 				return pure.NilValue()
 			}
 			if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return mrb.BytesValue(buf[:readN])
 		}, mrb.ArgsOpt(2))
@@ -257,13 +281,15 @@ func init() {
 				return mrb.StringValue("")
 			}
 			buf := make([]byte, n)
-			readN, err := s.ensureReader().Read(buf)
+			var readN int
+			var err error
+			mrb.Blocking(func() { readN, err = s.ensureReader().Read(buf) })
 			if readN == 0 && err == io.EOF {
 				s.eof = true
 				return mrb.Raise(eofErr, "end of file reached")
 			}
 			if err != nil && err != io.EOF {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return mrb.BytesValue(buf[:readN])
 		}
@@ -301,7 +327,24 @@ func init() {
 				return mrb.StringValue("")
 			}
 			buf := make([]byte, n)
-			readN, err := s.ensureReader().Read(buf)
+			var readN int
+			var err error
+			if r := s.ensureReader(); r.Buffered() > 0 {
+				readN, err = r.Read(buf)
+			} else {
+				// one read(2) of what is there, as MRI's read_nonblock
+				readN, err = readNonblock(s.conn, buf)
+				if err == errWouldBlock {
+					if !exc {
+						return mrb.SymbolValue(mrb.Intern("wait_readable"))
+					}
+					return mrb.Raise(mrb.ClassGetUnder(mrb.ClassGet("IO"), "EAGAINWaitReadable"),
+						"Resource temporarily unavailable - read would block")
+				}
+				if err == nil && readN == 0 {
+					err = io.EOF
+				}
+			}
 			if readN == 0 && err == io.EOF {
 				s.eof = true
 				if !bufVal.IsNil() {
@@ -313,7 +356,7 @@ func init() {
 				return mrb.Raise(eofErr, "end of file reached")
 			}
 			if err != nil && err != io.EOF {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			data := mrb.BytesValue(buf[:readN])
 			if !bufVal.IsNil() {
@@ -334,13 +377,38 @@ func init() {
 			if len(args) < 1 {
 				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
 			}
-			n, err := s.conn.Write([]byte(mrb.String(args[0])))
+			data := []byte(mrb.String(args[0]))
+			var n int
+			var err error
+			mrb.Blocking(func() { n, err = s.conn.Write(data) })
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return pure.IntValue(int64(n))
 		}, mrb.ArgsAny())
+		// wait_readable(timeout = nil): self once there is data or EOF, nil
+		// when the timeout passes first
 		basicSock.DefineMethod("wait_readable", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			if s == nil || s.closed || s.conn == nil {
+				return self
+			}
+			if s.reader != nil && s.reader.Buffered() > 0 {
+				return self
+			}
+			d := time.Duration(-1)
+			if args := mrb.GetArgs(); len(args) > 0 && !args[0].IsNil() {
+				f, err := mrb.Funcall(args[0], "to_f")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				d = time.Duration(f.Float() * float64(time.Second))
+			}
+			var ok bool
+			mrb.Blocking(func() { ok = waitReadable(s.conn, d) })
+			if !ok {
+				return pure.NilValue()
+			}
 			return self
 		}, mrb.ArgsOpt(1))
 		basicSock.DefineMethod("wait_writable", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
@@ -356,10 +424,19 @@ func init() {
 			if s.file != nil {
 				return pure.IntValue(int64(s.file.Fd()))
 			}
-			if fc, ok := s.conn.(interface{ File() (*os.File, error) }); ok {
+			var holder any = s.conn
+			if s.conn == nil && s.listener != nil {
+				holder = s.listener
+			} else if s.conn == nil && s.udp != nil {
+				holder = s.udp
+			}
+			if fd, ok := rawFd(holder); ok {
+				return pure.IntValue(int64(fd))
+			}
+			if fc, ok := holder.(interface{ File() (*os.File, error) }); ok {
 				f, err := fc.File()
 				if err != nil {
-					return mrb.Raise(sockErr, err.Error())
+					return sockFail(mrb, err)
 				}
 				s.file = f
 				return pure.IntValue(int64(f.Fd()))
@@ -373,13 +450,15 @@ func init() {
 			if s == nil || s.closed || s.conn == nil {
 				return mrb.Raise(ioErr, "closed stream")
 			}
-			line, err := s.ensureReader().ReadBytes('\n')
+			var line []byte
+			var err error
+			mrb.Blocking(func() { line, err = s.ensureReader().ReadBytes('\n') })
 			if len(line) == 0 && err == io.EOF {
 				s.eof = true
 				return pure.NilValue()
 			}
 			if err != nil && err != io.EOF {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return mrb.BytesValue(line)
 		}, mrb.ArgsOpt(2))
@@ -391,9 +470,11 @@ func init() {
 			total := 0
 			for _, a := range mrb.GetArgs() {
 				b := []byte(mrb.String(a))
-				n, err := s.conn.Write(b)
+				var n int
+				var err error
+				mrb.Blocking(func() { n, err = s.conn.Write(b) })
 				if err != nil {
-					return mrb.Raise(sockErr, err.Error())
+					return sockFail(mrb, err)
 				}
 				total += n
 			}
@@ -411,8 +492,10 @@ func init() {
 				if !strings.HasSuffix(str, "\n") {
 					str += "\n"
 				}
-				if _, err := s.conn.Write([]byte(str)); err != nil {
-					return mrb.Raise(sockErr, err.Error())
+				var err error
+				mrb.Blocking(func() { _, err = s.conn.Write([]byte(str)) })
+				if err != nil {
+					return sockFail(mrb, err)
 				}
 			}
 			return pure.NilValue()
@@ -446,6 +529,50 @@ func init() {
 			}
 			return netAddrToRuby(mrb, s.conn.RemoteAddr())
 		}, mrb.ArgsOpt(1))
+		// local_address / remote_address: Addrinfo of the socket's ends
+		// (Puma's Binder#loc_addr_str)
+		sockAddrinfo := func(mrb *pure.MrbState, a net.Addr) pure.MrbValue {
+			var ip net.IP
+			var port int
+			kind := "TCP"
+			switch ta := a.(type) {
+			case *net.TCPAddr:
+				ip, port = ta.IP, ta.Port
+			case *net.UDPAddr:
+				ip, port, kind = ta.IP, ta.Port, "UDP"
+			default:
+				return pure.NilValue()
+			}
+			host := "0.0.0.0"
+			if ip != nil {
+				host = ip.String()
+			}
+			obj := mrb.Call(addrCls.Value(), "allocate")
+			_ = mrb.SetIV(obj, "@ip", mrb.StringValue(host))
+			_ = mrb.SetIV(obj, "@port", pure.IntValue(int64(port)))
+			_ = mrb.SetIV(obj, "@socktype", mrb.StringValue(kind))
+			return obj
+		}
+		ipSock.DefineMethod("local_address", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			switch {
+			case s == nil:
+			case s.conn != nil:
+				return sockAddrinfo(mrb, s.conn.LocalAddr())
+			case s.listener != nil:
+				return sockAddrinfo(mrb, s.listener.Addr())
+			case s.udp != nil:
+				return sockAddrinfo(mrb, s.udp.LocalAddr())
+			}
+			return mrb.Raise(mrb.ClassGet("IOError"), "closed stream")
+		}, mrb.ArgsNone())
+		ipSock.DefineMethod("remote_address", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			if s == nil || s.conn == nil {
+				return mrb.SysFail(syscall.ENOTCONN)
+			}
+			return sockAddrinfo(mrb, s.conn.RemoteAddr())
+		}, mrb.ArgsNone())
 		ipSock.DefineClassMethod("getaddress", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			host := mrb.GetArgsFirst().String()
 			ips, err := net.LookupHost(host)
@@ -492,12 +619,17 @@ func init() {
 			var conn net.Conn
 			var err error
 			if timeout > 0 {
-				conn, err = net.DialTimeout("tcp", net.JoinHostPort(host, port), timeout)
+				mrb.Blocking(func() { conn, err = net.DialTimeout("tcp", net.JoinHostPort(host, port), timeout) })
 			} else {
-				conn, err = net.Dial("tcp", net.JoinHostPort(host, port))
+				mrb.Blocking(func() { conn, err = net.Dial("tcp", net.JoinHostPort(host, port)) })
 			}
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				// a refused or unreachable connect is its Errno, as MRI's
+				// rsock_syserr_fail_host_port
+				if v, ok := mrb.SysFailDetail(err, fmt.Sprintf("connect(2) for %q port %s", host, port)); ok {
+					return v
+				}
+				return sockFail(mrb, err)
 			}
 			mrb.DataSetInterface(self, &pureSocketConn{conn: conn})
 			return self
@@ -546,7 +678,7 @@ func init() {
 			}
 			ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			mrb.DataSetInterface(self, &pureSocketConn{listener: ln})
 			return self
@@ -556,15 +688,148 @@ func init() {
 			if s == nil || s.listener == nil || s.closed {
 				return mrb.Raise(ioErr, "closed stream")
 			}
-			conn, err := s.listener.Accept()
+			// another Ruby thread runs while this one waits (as a client of it)
+			var conn net.Conn
+			var err error
+			mrb.Blocking(func() { conn, err = s.listener.Accept() })
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			obj := mrb.Call(tcpSock, "allocate")
 			mrb.DataSetInterface(obj.Value(), &pureSocketConn{conn: conn})
 			return obj
 		}, mrb.ArgsNone())
+		tcpSrv.DefineMethod("accept_nonblock", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			if s == nil || s.listener == nil || s.closed {
+				return mrb.Raise(ioErr, "closed stream")
+			}
+			exc := true
+			if kw := mrb.GetArgs(); len(kw) > 0 && kw[len(kw)-1].IsHash() {
+				if ev := mrb.HashGet(kw[len(kw)-1], mrb.SymbolValue(mrb.Intern("exception"))); !ev.IsNil() {
+					exc = ev.Truthy()
+				}
+			}
+			conn, err := acceptNonblock(s.listener)
+			if err == errWouldBlock {
+				if !exc {
+					return mrb.SymbolValue(mrb.Intern("wait_readable"))
+				}
+				return mrb.Raise(mrb.ClassGetUnder(mrb.ClassGet("IO"), "EAGAINWaitReadable"),
+					"Resource temporarily unavailable - accept(2) would block")
+			}
+			if err != nil {
+				return sockFail(mrb, err)
+			}
+			obj := mrb.Call(tcpSock, "allocate")
+			mrb.DataSetInterface(obj.Value(), &pureSocketConn{conn: conn})
+			return obj
+		}, mrb.ArgsAny())
 		tcpSrv.DefineMethod("listen", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+			return pure.IntValue(0)
+		}, mrb.ArgsReq(1))
+
+		// UNIXSocket and UNIXServer (drb/unix needs them defined)
+		unixSock := mrb.DefineClass("UNIXSocket", basicSock)
+		unixSrv := mrb.DefineClass("UNIXServer", unixSock)
+		pure.MrbSetInstanceTT(unixSock, pure.MrbTTCData)
+		pure.MrbSetInstanceTT(unixSrv, pure.MrbTTCData)
+		// a String or what #to_path gives, as MRI takes a socket path
+		unixPath := func(mrb *pure.MrbState) (string, error) {
+			p := mrb.GetArgsFirst()
+			if !p.IsString() && mrb.RespondTo(p, mrb.Intern("to_path")) {
+				var err error
+				if p, err = mrb.Funcall(p, "to_path"); err != nil {
+					return "", err
+				}
+			}
+			if !p.IsString() {
+				return "", mrb.Errorf(mrb.ETypeError(), "no implicit conversion of %s into String", mrb.ClassName(mrb.ObjClass(p)))
+			}
+			return p.String(), nil
+		}
+		unixSock.DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			path, err := unixPath(mrb)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			var conn net.Conn
+			mrb.Blocking(func() { conn, err = net.Dial("unix", path) })
+			if err != nil {
+				if v, ok := mrb.SysFailDetail(err, "connect(2) for "+path); ok {
+					return v
+				}
+				return sockFail(mrb, err)
+			}
+			mrb.DataSetInterface(self, &pureSocketConn{conn: conn})
+			return self
+		}, mrb.ArgsReq(1))
+		unixSock.DefineClassMethod("open", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			sock, err := mrb.Funcall(self, "new", mrb.GetArgs()...)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+				res, err := mrb.Yield(blk, sock.Value())
+				_, _ = mrb.Funcall(sock, "close")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return res
+			}
+			return sock
+		}, mrb.ArgsReq(1))
+		// the socket's own path: the server's, "" for a client (as MRI)
+		unixSock.DefineMethod("path", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			if s := getSock(self); s != nil {
+				return mrb.StringValue(s.path)
+			}
+			return mrb.StringValue("")
+		}, mrb.ArgsNone())
+		unixSock.DefineMethod("addr", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			p, _ := mrb.Funcall(self, "path")
+			return mrb.AryNewFromValues(mrb.StringValue("AF_UNIX"), p)
+		}, mrb.ArgsNone())
+		unixSock.DefineMethod("peeraddr", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			peer := ""
+			if s := getSock(self); s != nil && s.conn != nil && s.conn.RemoteAddr() != nil {
+				peer = s.conn.RemoteAddr().String()
+			}
+			return mrb.AryNewFromValues(mrb.StringValue("AF_UNIX"), mrb.StringValue(peer))
+		}, mrb.ArgsNone())
+		unixSrv.DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			path, err := unixPath(mrb)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			ln, err := net.Listen("unix", path)
+			if err != nil {
+				return sockFail(mrb, err)
+			}
+			// MRI leaves the socket file when the server closes
+			if ul, ok := ln.(*net.UnixListener); ok {
+				ul.SetUnlinkOnClose(false)
+			}
+			mrb.DataSetInterface(self, &pureSocketConn{listener: ln, path: path})
+			return self
+		}, mrb.ArgsReq(1))
+		unixSrv.DefineMethod("accept", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			if s == nil || s.listener == nil || s.closed {
+				return mrb.Raise(ioErr, "closed stream")
+			}
+			// another Ruby thread runs while this one waits (as a client of it)
+			var conn net.Conn
+			var err error
+			mrb.Blocking(func() { conn, err = s.listener.Accept() })
+			if err != nil {
+				return sockFail(mrb, err)
+			}
+			obj := mrb.Call(unixSock, "allocate")
+			mrb.DataSetInterface(obj.Value(), &pureSocketConn{conn: conn})
+			return obj
+		}, mrb.ArgsNone())
+		unixSrv.DefineMethod("listen", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			return pure.IntValue(0)
 		}, mrb.ArgsReq(1))
 
@@ -584,7 +849,7 @@ func init() {
 			port := int(p.Int())
 			pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(host), Port: port})
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			s.udp = pc
 			return pure.IntValue(0)
@@ -594,7 +859,7 @@ func init() {
 		sockCls.DefineClassMethod("gethostname", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			name, err := os.Hostname()
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			return mrb.StringValue(name)
 		}, mrb.ArgsNone())
@@ -641,7 +906,7 @@ func init() {
 			}
 			ips, err := net.LookupIP(host)
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			out := make([]pure.Value, 0, len(ips))
 			for _, ip := range ips {
@@ -666,7 +931,7 @@ func init() {
 		sockCls.DefineClassMethod("ip_address_list", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			addrs, err := net.InterfaceAddrs()
 			if err != nil {
-				return mrb.Raise(sockErr, err.Error())
+				return sockFail(mrb, err)
 			}
 			var out []pure.Value
 			for _, a := range addrs {
@@ -693,6 +958,7 @@ func init() {
 			obj := mrb.Call(self, "allocate")
 			_ = mrb.SetIV(obj, "@ip", ipV)
 			_ = mrb.SetIV(obj, "@port", portV)
+			_ = mrb.SetIV(obj, "@socktype", mrb.StringValue("TCP"))
 			return obj
 		}, mrb.ArgsReq(2))
 		addrCls.DefineMethod("ip_address", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
@@ -709,6 +975,17 @@ func init() {
 			ip := net.ParseIP(mrb.GetIV(self, "@ip").String())
 			return pure.BoolValue(ip != nil && ip.To4() == nil)
 		}, mrb.ArgsNone())
+		addrCls.DefineMethod("ip_unpack", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			return mrb.AryNewFromValues(mrb.GetIV(self, "@ip"), mrb.GetIV(self, "@port"))
+		}, mrb.ArgsNone())
+		addrCls.DefineMethod("ipv4_loopback?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			ip := net.ParseIP(mrb.GetIV(self, "@ip").String())
+			return pure.BoolValue(ip != nil && ip.To4() != nil && ip.IsLoopback())
+		}, mrb.ArgsNone())
+		addrCls.DefineMethod("ipv6_loopback?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			ip := net.ParseIP(mrb.GetIV(self, "@ip").String())
+			return pure.BoolValue(ip != nil && ip.To4() == nil && ip.IsLoopback())
+		}, mrb.ArgsNone())
 		addrCls.DefineMethod("ip?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			return pure.BoolValue(net.ParseIP(mrb.GetIV(self, "@ip").String()) != nil)
 		}, mrb.ArgsNone())
@@ -716,7 +993,15 @@ func init() {
 			return mrb.GetIV(self, "@ip")
 		}, mrb.ArgsNone())
 		addrCls.DefineMethod("inspect", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return mrb.StringValue("#<Addrinfo: " + mrb.GetIV(self, "@ip").String() + ">")
+			ip := mrb.GetIV(self, "@ip").String()
+			kind := mrb.GetIV(self, "@socktype")
+			if kind.IsNil() {
+				return mrb.StringValue("#<Addrinfo: " + ip + ">")
+			}
+			if strings.Contains(ip, ":") {
+				ip = "[" + ip + "]"
+			}
+			return mrb.StringValue(fmt.Sprintf("#<Addrinfo: %s:%s %s>", ip, mrb.String(mrb.GetIV(self, "@port")), kind.String()))
 		}, mrb.ArgsNone())
 
 		return sockCls

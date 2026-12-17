@@ -15,6 +15,15 @@ type MatchData struct {
 	result []int
 }
 
+// matchDataOf is the Go MatchData of v, nil for anything else. A MatchData
+// the C front ends made gets it here, the first time (materializeMatch).
+func matchDataOf(mrb *rt.MrbState, v rt.Value) *MatchData {
+	if m, ok := mrb.Data(v).(*MatchData); ok {
+		return m
+	}
+	return materializeMatch(mrb, v)
+}
+
 // Enc returns the source string's encoding name
 func (m *MatchData) Enc() string {
 	return m.enc
@@ -299,20 +308,20 @@ func mdToA(mrb *rt.MrbState, m *MatchData, from int) rt.Value {
 }
 
 func matchDataToA(mrb *rt.MrbState, self rt.Value) rt.Value {
-	return mdToA(mrb, mrb.Data(self).(*MatchData), 0)
+	return mdToA(mrb, matchDataOf(mrb, self), 0)
 }
 
 func matchDataCaptures(mrb *rt.MrbState, self rt.Value) rt.Value {
-	return mdToA(mrb, mrb.Data(self).(*MatchData), 1)
+	return mdToA(mrb, matchDataOf(mrb, self), 1)
 }
 
 func matchDataPreMatch(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	return mdStr(mrb, m, m.PreMatch())
 }
 
 func matchDataPostMatch(mrb *rt.MrbState, self rt.Value) rt.Value {
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	return mdStr(mrb, m, m.PostMatch())
 }
 
@@ -322,9 +331,101 @@ func matchDataString(mrb *rt.MrbState, self rt.Value) rt.Value {
 	if v := mrb.IVGet(self, sym); !v.IsNil() {
 		return v
 	}
-	m := mrb.Data(self).(*MatchData)
+	m := matchDataOf(mrb, self)
 	v := mdStr(mrb, m, m.s)
 	mrb.Call(v, "freeze")
 	_ = mrb.IVSet(self, sym, v)
 	return v
+}
+
+func matchDataSize(mrb *rt.MrbState, self rt.Value) rt.Value {
+	return rt.Int(matchDataOf(mrb, self).Size()).Value()
+}
+
+func matchDataToS(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := matchDataOf(mrb, self)
+	return mdStr(mrb, m, m.ToS())
+}
+
+func matchDataNames(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := matchDataOf(mrb, self)
+	names := m.Names()
+	if rt.Pure {
+		return captureNames(mrb, m.names)
+	}
+	ary := mrb.AryNewCapa(len(names))
+	for _, n := range names {
+		mrb.AryPush(ary, mrb.StrNew(n).Value())
+	}
+	return ary.Value()
+}
+
+func matchDataNamedCaptures(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := matchDataOf(mrb, self)
+	if rt.Pure {
+		kwargs := mrb.KeywordArgs()
+		if !kwargs.IsNil() {
+			key := mrb.SymbolValue(mrb.Intern("symbolize_names"))
+			if mrb.HashSize(kwargs.Value()) == 1 && mrb.HashKeyP(kwargs.Value(), key) {
+				return matchNamesHash(mrb, m, mrb.HashGet(kwargs.Value(), key).Bool())
+			}
+			for _, pair := range rt.RHashEntries(kwargs.Value()) {
+				if pair[0] != key {
+					return mrb.Raisef(mrb.EArgumentError(), "unknown keyword: %s", mrb.Call(pair[0], "inspect").String())
+				}
+			}
+		}
+		return matchNamesHash(mrb, m, false)
+	}
+	h := mrb.HashNew()
+	for k, v := range m.NamedCaptures() {
+		key := mrb.StrNew(k).Value()
+		if v == nil {
+			mrb.HashSet(h, key, mrb.NilValue().Value())
+		} else {
+			mrb.HashSet(h, key, mdStr(mrb, m, v.(string)))
+		}
+	}
+	return h.Value()
+}
+
+func matchDataInspect(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := matchDataOf(mrb, self)
+	return mrb.StrNew(m.Inspect()).Value()
+}
+
+// matchDataHash is MatchData#hash: equal (==) matches hash alike, as MRI's
+// match_hash over the regexp, the string and the offsets.
+func matchDataHash(mrb *rt.MrbState, self rt.Value) rt.Value {
+	m := matchDataOf(mrb, self)
+	if m == nil {
+		return rt.MrbFixnumValue(0)
+	}
+	const prime = 1099511628211
+	h := uint64(14695981039346656037)
+	mix := func(b byte) { h = (h ^ uint64(b)) * prime }
+	for i := 0; i < len(m.r.source); i++ {
+		mix(m.r.source[i])
+	}
+	mix(0)
+	for i := 0; i < len(m.s); i++ {
+		mix(m.s[i])
+	}
+	h ^= uint64(m.r.options) * prime
+	for _, v := range m.result {
+		h = (h ^ uint64(int64(v))) * prime
+	}
+	// a Fixnum on any word size
+	return rt.MrbFixnumValue(int(h >> 34))
+}
+
+func matchDataEqual(mrb *rt.MrbState, self rt.Value) rt.Value {
+	other := mrb.GetArgsFirst()
+	m := matchDataOf(mrb, self)
+	m2 := matchDataOf(mrb, other)
+	ok := m2 != nil
+	if !ok {
+		return rt.False
+	}
+	return rt.Bool(m.IsEqual(m2))
 }

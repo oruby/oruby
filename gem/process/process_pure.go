@@ -3,10 +3,13 @@
 package process
 
 import (
+	"errors"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -88,21 +91,61 @@ func init() {
 			if len(args) < 2 {
 				return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
 			}
-			sig := syscall.Signal(0)
-			if args[0].IsInt() {
-				sig = syscall.Signal(args[0].Int())
+			// a signal number, or a name with or without SIG; a negative
+			// number or "-NAME" signals the process groups (MRI)
+			var sig syscall.Signal
+			group := false
+			switch v := args[0]; {
+			case v.IsInt():
+				n := v.Int()
+				if n < 0 {
+					group, n = true, -n
+				}
+				sig = syscall.Signal(n)
+			case v.IsSym() || v.IsString():
+				name := v.String()
+				if v.IsSym() {
+					name = mrb.Name(v.Sym())
+				}
+				if strings.HasPrefix(name, "-") {
+					group, name = true, name[1:]
+				}
+				name = strings.TrimPrefix(name, "SIG")
+				n, ok := signalNumber(name)
+				if !ok {
+					return mrb.Raise(mrb.EArgumentError(), "unsupported signal 'SIG"+name+"'")
+				}
+				sig = syscall.Signal(n)
+			default:
+				return mrb.Raise(mrb.EArgumentError(), "bad signal type "+mrb.String(mrb.Call(mrb.Call(v, "class"), "name")))
 			}
 			sent := 0
 			for _, p := range args[1:] {
-				if p.IsInt() {
-					if err := syscall.Kill(int(p.Int()), sig); err != nil {
-						return mrb.RaiseError(err)
-					}
-					sent++
+				if !p.IsInt() {
+					return mrb.Raise(mrb.ETypeError(), "no implicit conversion into Integer")
 				}
+				pid := int(p.Int())
+				if group {
+					pid = -pid
+				}
+				if err := syscall.Kill(pid, sig); err != nil {
+					return mrb.SysFail(err)
+				}
+				sent++
 			}
 			return pure.IntValue(int64(sent))
 		}, mrb.ArgsAny())
+		proc.DefineModuleFunction("getpgid", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+			pid := mrb.GetArgsFirst()
+			if !pid.IsInt() {
+				return mrb.Raise(mrb.ETypeError(), "no implicit conversion into Integer")
+			}
+			pg, err := syscall.Getpgid(int(pid.Int()))
+			if err != nil {
+				return mrb.SysFail(err)
+			}
+			return pure.IntValue(int64(pg))
+		}, mrb.ArgsReq(1))
 
 		tmsCls := mrb.DefineClassUnder(proc, "Tms", mrb.ObjectClass())
 		tmsCls.DefineMethod("utime", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue { return mrb.GetIV(self, "@utime") }, mrb.ArgsNone())
@@ -125,6 +168,57 @@ func init() {
 		}, mrb.ArgsNone())
 
 		statusCls := mrb.DefineClassUnder(proc, "Status", mrb.ObjectClass())
+		statusCls.DefineClassMethod("__oruby_for", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+			pid, raw := mrb.GetArgs2()
+			return processStatus(mrb, statusCls, pid.Int(), syscall.WaitStatus(raw.Int()))
+		}, mrb.ArgsReq(2))
+		initExec(mrb, statusCls)
+		waiterCls := mrb.DefineClassUnder(proc, "Waiter", mrb.ClassGet("Thread"))
+		waiterCls.DefineMethod("pid", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			return mrb.GetIV(self, "@pid")
+		}, mrb.ArgsNone())
+		proc.DefineModuleFunction("detach", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+			pid, err := rb.Int(mrb, mrb.GetArgsFirst())
+			if err != nil {
+				return rb.TypeError(mrb, err)
+			}
+			type waitResult struct {
+				raw syscall.WaitStatus
+				err error
+			}
+			completion := make(chan waitResult, 1)
+			body := mrb.ProcNewCFunc(func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+				var result waitResult
+				mrb.Blocking(func() { result = <-completion })
+				if errors.Is(result.err, syscall.ECHILD) {
+					return mrb.NilValue()
+				}
+				if result.err != nil {
+					return mrb.RaiseError(result.err)
+				}
+				return processStatus(mrb, statusCls, pid, result.raw)
+			})
+			result, err := mrb.FuncallWithBlock(waiterCls.Value(), "new", body.Value())
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			_ = mrb.SetIV(result, "@pid", pure.IntValue(pid))
+			go func() {
+				var r waitResult
+				if pid <= 0 || int64(int(pid)) != pid {
+					r.err = syscall.ECHILD
+				} else {
+					for {
+						_, r.err = syscall.Wait4(int(pid), &r.raw, 0, nil)
+						if !errors.Is(r.err, syscall.EINTR) {
+							break
+						}
+					}
+				}
+				completion <- r
+			}()
+			return result
+		}, mrb.ArgsReq(1))
 		statusCls.DefineMethod("exitstatus", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			return mrb.GetIV(self, "@exitstatus")
 		}, mrb.ArgsNone())
@@ -145,6 +239,9 @@ func init() {
 			return mrb.GetIV(self, "@pid")
 		}, mrb.ArgsNone())
 		statusCls.DefineMethod("to_i", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			if raw := mrb.GetIV(self, "@raw"); raw.IsInt() {
+				return raw
+			}
 			es := mrb.GetIV(self, "@exitstatus")
 			if es.IsInt() {
 				return pure.IntValue(es.Int() << 8)
@@ -154,4 +251,34 @@ func init() {
 
 		return proc
 	})
+}
+
+func processStatus(mrb *pure.MrbState, cls *pure.RClass, pid int64, raw syscall.WaitStatus) pure.Value {
+	obj := mrb.Call(cls, "allocate")
+	_ = mrb.SetIV(obj, "@pid", pure.IntValue(pid))
+	_ = mrb.SetIV(obj, "@raw", pure.IntValue(int64(raw)))
+	if raw.Exited() {
+		_ = mrb.SetIV(obj, "@exitstatus", pure.IntValue(int64(raw.ExitStatus())))
+	}
+	if raw.Signaled() {
+		_ = mrb.SetIV(obj, "@termsig", pure.IntValue(int64(raw.Signal())))
+	}
+	return obj.Freeze()
+}
+
+// signalNumber is the number of signal name (without SIG), 0 being EXIT.
+func signalNumber(name string) (int64, bool) {
+	n, ok := signalNumbers[name]
+	return int64(n), ok
+}
+
+var signalNumbers = map[string]syscall.Signal{
+	"EXIT": 0, "HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "QUIT": syscall.SIGQUIT,
+	"ILL": syscall.SIGILL, "TRAP": syscall.SIGTRAP, "ABRT": syscall.SIGABRT, "IOT": syscall.SIGIOT,
+	"BUS": syscall.SIGBUS, "FPE": syscall.SIGFPE, "KILL": syscall.SIGKILL, "USR1": syscall.SIGUSR1,
+	"SEGV": syscall.SIGSEGV, "USR2": syscall.SIGUSR2, "PIPE": syscall.SIGPIPE, "ALRM": syscall.SIGALRM,
+	"TERM": syscall.SIGTERM, "CHLD": syscall.SIGCHLD, "CLD": syscall.SIGCHLD, "CONT": syscall.SIGCONT,
+	"STOP": syscall.SIGSTOP, "TSTP": syscall.SIGTSTP, "TTIN": syscall.SIGTTIN, "TTOU": syscall.SIGTTOU,
+	"URG": syscall.SIGURG, "XCPU": syscall.SIGXCPU, "XFSZ": syscall.SIGXFSZ, "VTALRM": syscall.SIGVTALRM,
+	"PROF": syscall.SIGPROF, "WINCH": syscall.SIGWINCH, "IO": syscall.SIGIO, "SYS": syscall.SIGSYS,
 }

@@ -52,6 +52,9 @@ const (
 	OrbHdrDebugInfo uint16 = C.ORB_HDR_DEBUG_INFO
 )
 
+// OrbSupportDir holds generated runtime support outside the application lib directory.
+const OrbSupportDir = ".oruby/stdlib"
+
 // OrbHeader represents the 32-byte fixed header of an .orb file.
 type OrbHeader struct {
 	Magic         [4]byte
@@ -492,6 +495,9 @@ func ParseOrb(name string, data []byte) (*OrbFile, error) {
 			DataSize:   dSize,
 		}
 		byPath[vpath] = int(i)
+		if strings.HasPrefix(vpath, OrbSourcePrefix) {
+			continue // a compiled file's source: not a directory of the bundle
+		}
 		for parent := vpath; ; {
 			slash := strings.LastIndexByte(parent, '/')
 			if slash <= 0 {
@@ -786,8 +792,12 @@ func (mrb *MrbState) MountOrb(orb *OrbFile) (*OrbFile, error) {
 				existing[mrb.String(ev)] = true
 			}
 		}
+		support := cp.MountRoot + "/" + OrbSupportDir
+		var hasSupport bool
 		for _, vp := range cp.VirtualLoadPaths() {
-			if !existing[vp] {
+			if vp == support {
+				hasSupport = true
+			} else if !existing[vp] {
 				mrb.AryPush(lpv, mrb.StrNew(vp))
 			}
 		}
@@ -796,6 +806,9 @@ func (mrb *MrbState) MountOrb(orb *OrbFile) (*OrbFile, error) {
 		vlib := cp.MountRoot + "/lib"
 		if existing[vlib] || cp.hasLibDir() {
 			mrb.AryUnshift(lpv, mrb.StrNew(vlib))
+		}
+		if hasSupport && !existing[support] {
+			mrb.AryUnshift(lpv, mrb.StrNew(support))
 		}
 	}
 	return &cp, nil
@@ -839,6 +852,22 @@ func (mrb *MrbState) OrbLookupVirtual(p string) (*OrbEntry, *OrbFile, bool) {
 	return nil, nil, false
 }
 
+// OrbSourcePrefix is where a bundle keeps the source of a .rb file it stores
+// compiled: File.read of the file gives the source (a gem may read and eval
+// it, as anonymous_loader does), while require runs the bytecode.
+const OrbSourcePrefix = ".orb-source/"
+
+// readData is what reading entry e as a file gives: the source of a compiled
+// .rb file when the bundle has it, else the entry's payload.
+func (o *OrbFile) readData(e *OrbEntry) []byte {
+	if e.Kind == OrbKindMrb {
+		if idx, ok := o.byPath[OrbSourcePrefix+e.Path]; ok {
+			return o.EntryData(&o.Entries[idx])
+		}
+	}
+	return o.EntryData(e)
+}
+
 // OrbReadAsset reads any entry by virtual or relative path across mounted ORBs.
 // The returned bytes are read-only and valid while the state is open.
 func (mrb *MrbState) OrbReadAsset(p string) ([]byte, bool) {
@@ -854,7 +883,7 @@ func (mrb *MrbState) OrbReadAsset(p string) ([]byte, bool) {
 			rel := rest[slashIdx+1:]
 			if orb, exists := reg.byRoot[root]; exists {
 				if entry, found := orb.Lookup(rel); found && entry.Kind != OrbKindDir {
-					return orb.EntryData(entry), true
+					return orb.readData(entry), true
 				}
 				if diskPath, ok := orb.diskFallbackPath(rel); ok {
 					if data, err := os.ReadFile(diskPath); err == nil {
@@ -868,7 +897,7 @@ func (mrb *MrbState) OrbReadAsset(p string) ([]byte, bool) {
 	norm := NormalizeOrbPath(slash)
 	for _, orb := range reg.mounts {
 		if entry, found := orb.Lookup(norm); found && entry.Kind != OrbKindDir {
-			return orb.EntryData(entry), true
+			return orb.readData(entry), true
 		}
 	}
 	return nil, false
@@ -982,7 +1011,7 @@ func (mrb *MrbState) OrbStat(p string) (os.FileInfo, error) {
 		}
 		return &orbFileInfo{
 			name:    path.Base(rel),
-			size:    int64(e.DataSize),
+			size:    int64(len(orb.readData(e))),
 			mode:    mode,
 			modTime: now,
 		}, nil
@@ -997,7 +1026,7 @@ func (mrb *MrbState) OrbStat(p string) (os.FileInfo, error) {
 		}
 		return &orbFileInfo{
 			name:    path.Base(rel),
-			size:    int64(e.DataSize),
+			size:    int64(len(orb.readData(e))),
 			mode:    mode,
 			modTime: now,
 		}, nil
@@ -1074,6 +1103,9 @@ func (mrb *MrbState) OrbReadDir(p string) ([]os.DirEntry, error) {
 
 	for i := range orb.Entries {
 		e := &orb.Entries[i]
+		if strings.HasPrefix(e.Path, OrbSourcePrefix) {
+			continue
+		}
 		if prefix != "" {
 			if !strings.HasPrefix(e.Path, prefix) {
 				continue
@@ -1192,7 +1224,7 @@ func (mrb *MrbState) ExecuteOrbEntry(orb *OrbFile, entry *OrbEntry, cxt *MrbCcon
 	data := orb.EntryData(entry)
 	switch entry.Kind {
 	case OrbKindMrb:
-		return mrb.LoadIrepCxt(data, cxt)
+		return mrb.loadOrbIrep(data, cxt, entry.Path)
 	case OrbKindRuby:
 		return mrb.LoadBytesCxt(data, cxt)
 	default:
@@ -1266,7 +1298,7 @@ func (mrb *MrbState) ExecuteOrbEntryWrapped(orb *OrbFile, entry *OrbEntry, mod, 
 	data := orb.EntryData(entry)
 	switch entry.Kind {
 	case OrbKindMrb:
-		return mrb.LoadIrepBytesWrapped(data, cxt, mrb.ClassPtr(mod), self)
+		return mrb.loadIrepBytesWrapped(data, cxt, mrb.ClassPtr(mod), self, entry.Path)
 	case OrbKindRuby:
 		return mrb.LoadBytesWrapped(data, cxt, mrb.ClassPtr(mod), self)
 	default:
@@ -1295,4 +1327,121 @@ func (mrb *MrbState) OrbRelativePath(p string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// SetOrbAppRoot sets the real-filesystem app root used by OrbExternalPath
+// for externalized subdirectories (tmp, log, public, storage) under /@orb/<n>/.
+func (mrb *MrbState) SetOrbAppRoot(dir string) {
+	mrb.orbAppRoot = dir
+}
+
+func dirHasAppMarker(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	for _, name := range []string{"tmp", "log", "public", "storage", "config.ru"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (mrb *MrbState) orbAppRootDir() string {
+	if mrb.orbAppRoot != "" {
+		return mrb.orbAppRoot
+	}
+	if env := os.Getenv("ORUBY_APP_ROOT"); env != "" {
+		return env
+	}
+	cwd, cwdErr := os.Getwd()
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		exeDir := filepath.Dir(exe)
+		tmpDir := filepath.Clean(os.TempDir())
+		isTest := strings.HasSuffix(exe, ".test") || (tmpDir != "" && strings.HasPrefix(filepath.Clean(exeDir), tmpDir))
+		if isTest {
+			if cwdErr == nil && cwd != "" {
+				return cwd
+			}
+			return exeDir
+		}
+		if dirHasAppMarker(exeDir) {
+			return exeDir
+		}
+		if cwdErr == nil && dirHasAppMarker(cwd) {
+			return cwd
+		}
+		return exeDir
+	}
+	if cwdErr == nil && cwd != "" {
+		return cwd
+	}
+	return "."
+}
+
+func stripOrbVirtualRel(p string) (string, bool) {
+	if !IsOrbVirtualPath(p) {
+		return "", false
+	}
+	slash := path.Clean(filepath.ToSlash(p))
+	if !strings.HasPrefix(slash, OrbVirtualRoot+"/") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(slash, OrbVirtualRoot+"/")
+	if rest == "" {
+		return "", false
+	}
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		head := rest[:i]
+		isDigits := len(head) > 0
+		for j := 0; j < len(head); j++ {
+			if head[j] < '0' || head[j] > '9' {
+				isDigits = false
+				break
+			}
+		}
+		if isDigits {
+			rest = rest[i+1:]
+		}
+	} else {
+		isDigits := true
+		for j := 0; j < len(rest); j++ {
+			if rest[j] < '0' || rest[j] > '9' {
+				isDigits = false
+				break
+			}
+		}
+		if isDigits {
+			return "", false
+		}
+	}
+	rel := path.Clean(rest)
+	if rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	return rel, true
+}
+
+// OrbExternalPath maps virtual paths under /@orb/<n>/{tmp,log,public,storage}
+// to the real filesystem app root so Rails can read and write them outside the
+// read-only embedded bundle. For "public", embedded files take precedence if present.
+func (mrb *MrbState) OrbExternalPath(p string) (string, bool) {
+	rel, ok := stripOrbVirtualRel(p)
+	if !ok {
+		return "", false
+	}
+	top := rel
+	if i := strings.IndexByte(rel, '/'); i >= 0 {
+		top = rel[:i]
+	}
+	switch top {
+	case "tmp", "log", "storage":
+	case "public":
+		if _, err := mrb.OrbStat(p); err == nil {
+			return "", false
+		}
+	default:
+		return "", false
+	}
+	return filepath.Join(mrb.orbAppRootDir(), filepath.FromSlash(rel)), true
 }

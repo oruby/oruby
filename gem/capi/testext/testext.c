@@ -181,8 +181,80 @@ static VALUE t_ary_fresh(VALUE self, VALUE ary) {
   return rb_ary_new_from_args(4, first, p[0], p[before], LONG2NUM(RARRAY_LEN(ary)));
 }
 
+/* MRI's one-character operator IDs: rb_funcall(x, '%', ...), and the IDs of
+   names whose mruby symbol numbers are such characters ("NAN", "[]") */
+static VALUE t_op_ids(VALUE self, VALUE x) {
+  VALUE r = rb_ary_new();
+  rb_ary_push(r, rb_funcall(x, '%', 1, INT2FIX(5)));
+  rb_ary_push(r, rb_funcall(x, '*', 1, INT2FIX(2)));
+  rb_ary_push(r, rb_funcall(x, '-', 1, INT2FIX(1)));
+  rb_ary_push(r, rb_funcall(x, '<', 1, INT2FIX(100)));
+  rb_ary_push(r, ID2SYM('+'));
+  rb_ary_push(r, rb_str_new_cstr(rb_id2name('^')));
+  rb_ary_push(r, rb_intern("+") == '+' ? Qtrue : Qfalse);
+  rb_ary_push(r, rb_funcall(rb_ary_new_from_args(2, INT2FIX(8), INT2FIX(9)), rb_intern("[]"), 1, INT2FIX(1)));
+  rb_ary_push(r, rb_const_get(rb_cFloat, rb_intern("NAN")));
+  rb_ary_push(r, ID2SYM(rb_intern("ary")));
+  rb_ary_push(r, rb_respond_to(x, rb_intern("div")) ? Qtrue : Qfalse);
+  rb_ary_push(r, rb_funcall(x, rb_intern("div"), 1, INT2FIX(4)));
+  rb_ary_push(r, rb_funcall(x, rb_to_id(ID2SYM('&')), 1, INT2FIX(6)));
+  return r;
+}
+
+/* rb_num_coerce_*: MRI's do_coerce, nil or an error without #coerce */
+static VALUE t_coerce(VALUE self, VALUE x, VALUE y) {
+  VALUE r = rb_ary_new();
+  rb_ary_push(r, rb_num_coerce_cmp(x, y, rb_intern("<=>")));
+  rb_ary_push(r, rb_num_coerce_bin(x, rb_float_new(0.5), '+'));
+  return r;
+}
+
+/* an Integer past MRI's Fixnum range is a Bignum, as openssl's BN
+   conversion expects: [integer?, fixnum?, bignum?, its bytes] */
+static VALUE t_int_kind(VALUE self, VALUE x) {
+  VALUE r = rb_ary_new();
+  rb_ary_push(r, RB_INTEGER_TYPE_P(x) ? Qtrue : Qfalse);
+  rb_ary_push(r, FIXNUM_P(x) ? Qtrue : Qfalse);
+  rb_ary_push(r, RB_TYPE_P(x, T_BIGNUM) ? Qtrue : Qfalse);
+  rb_ary_push(r, SIZET2NUM(rb_absint_size(x, NULL)));
+  return r;
+}
+
+/* rb_add_event_hook (win32ole: CoUninitialize at thread end) */
+static VALUE hook_log;
+static void t_thread_end_hook(rb_event_flag_t ev, VALUE data, VALUE self, ID mid, VALUE klass) {
+  (void)mid; (void)klass;
+  rb_ary_push(hook_log, rb_ary_new_from_args(3, INT2FIX((int)ev), data, rb_obj_is_kind_of(self, rb_cThread)));
+}
+static VALUE t_event_hook(VALUE self, VALUE on) {
+  (void)self;
+  if (RTEST(on)) {
+    hook_log = rb_ary_new();
+    rb_gc_register_address(&hook_log);
+    rb_add_event_hook(t_thread_end_hook, RUBY_EVENT_THREAD_END, ID2SYM(rb_intern("tag")));
+    return Qnil;
+  }
+  return rb_ary_new_from_args(2, INT2FIX(rb_remove_event_hook(t_thread_end_hook)), hook_log);
+}
+
+/* rb_check_id_cstr, RB_FIX2INT, RB_NUM2CHR, rb_mark_hash and st_memsize */
+static VALUE t_misc_api(VALUE self, VALUE name) {
+  (void)self;
+  st_table *t = st_init_numtable();
+  st_insert(t, (st_data_t)name, (st_data_t)name);
+  rb_mark_hash(t);
+  VALUE r = rb_ary_new_from_args(4, rb_check_id_cstr(RSTRING_PTR(name), RSTRING_LEN(name), rb_utf8_encoding()) ? Qtrue : Qfalse,
+                                 INT2FIX(RB_FIX2INT(INT2FIX(7)) + RB_NUM2CHR(rb_str_new_cstr("A"))),
+                                 st_memsize(t) > 0 ? Qtrue : Qfalse, INT2FIX(HAVE_STDARG_PROTOTYPES));
+  st_free_table(t);
+  return r;
+}
+
 void Init_capi_testext(void) {
   mTest = rb_define_module("CAPITest");
+  rb_define_module_function(mTest, "op_ids", t_op_ids, 1);
+  rb_define_module_function(mTest, "coerce", t_coerce, 2);
+  rb_define_module_function(mTest, "int_kind", t_int_kind, 1);
   rb_define_module_function(mTest, "scan", t_scan, -1);
   rb_define_module_function(mTest, "yield2", t_yield, 1);
   rb_define_module_function(mTest, "protect", t_protect, 1);
@@ -204,6 +276,8 @@ void Init_capi_testext(void) {
   rb_define_module_function(mTest, "ary_double", t_ary_double, 1);
   rb_define_module_function(mTest, "ary_use", t_ary_use, 1);
   rb_define_module_function(mTest, "ary_fresh", t_ary_fresh, 1);
+  rb_define_module_function(mTest, "event_hook", t_event_hook, 1);
+  rb_define_module_function(mTest, "misc_api", t_misc_api, 1);
   cBox = rb_define_class_under(mTest, "Box", rb_cObject);
   rb_define_alloc_func(cBox, box_alloc);
   rb_define_method(cBox, "initialize", box_init, 1);

@@ -8,34 +8,67 @@ const (
 	sendNormal = iota // recv.m (SEND*)
 	sendSelf          // m / self.m (SSEND*, SUPER): private allowed
 	sendOp            // an operator instruction's fallback
+	sendCaseEq        // __oruby_case_equal -> === ignoring visibility
 )
 
 // vmSend calls method mid on R[a] with the argument layout cc (n | k<<4)
 // (OP_SEND & co., L_SENDB_SYM).
 func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bool, site *callCache) int {
-	if site.invoke != nil {
+	if mid == mrb.sym.orubyCaseEqual {
+		kind = sendCaseEq
+		mid = mrb.sym.eqq
+	}
+	if callProfEnabled {
+		c := mrb.c
+		mrb.callProfCount(mrb.ClassOf(c.stack[c.cis[c.ci].base+a]), mid)
+	}
+	if rbProfEnabled {
+		// before the cached paths, which return without vmSendFrom: every
+		// send, cached or not, can take the sample (inline sends in the
+		// VM loop poll where they push their frame)
+		rbProfPoll(mrb)
+	}
+	if site.picked && len(mrb.c.CI().refinementScope()) == 0 {
 		c := mrb.c
 		recv := c.stack[c.cis[c.ci].base+a]
 		cls := mrb.ClassOf(recv)
 		if site.cls == cls && site.serial == cls.serial {
-			return site.invoke(mrb, site, a, recv)
+			if site.invoke != nil {
+				return site.invoke(mrb, site, a, recv)
+			}
+		} else if site.ext != nil && site.ext.picLen > 0 {
+			for i := uint8(0); i < site.ext.picLen; i++ {
+				e := &site.ext.pic[i]
+				if e.cls == cls && e.serial == cls.serial && e.mid == site.mid {
+					swapPicEntry(site, e)
+					if site.invoke != nil {
+						return site.invoke(mrb, site, a, recv)
+					}
+					break
+				}
+			}
 		}
 	}
 	return mrb.vmSendFrom(kind, a, mid, cc, withBlock, nil, site)
 }
 
 func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBlock bool, superFrom *RClass, site *callCache) int {
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
 	c := mrb.c
 	ci := c.cis[c.ci]
 	regs := c.stack[ci.base:]
-	var bidx int
+	origCC := cc
+	var bidx, n, nk, kidx int
+	kwFresh := false
 	if cc < callMaxArgs {
 		bidx = a + int(cc) + 1
 	} else {
-		n := int(cc & 0xf)
-		nk := int(cc>>4) & 0xf
+		n = int(cc & 0xf)
+		nk = int(cc>>4) & 0xf
 		bidx = a + bidxOf(n, nk)
-		kidx := a + 1
+		kidx = a + 1
 		if n == callMaxArgs {
 			kidx++
 		} else {
@@ -51,17 +84,6 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 				regs = c.stack[ci.base:]
 				regs[kidx] = v
 			}
-		} else if nk > 0 {
-			h := newHashCap(mrb, nk)
-			for i := 0; i < nk; i++ {
-				h.set(mrb, regs[kidx+2*i], regs[kidx+2*i+1])
-			}
-			blkv := regs[bidx]
-			regs[kidx] = h.Value()
-			cc = uint16(n) | callMaxArgs<<4
-			nb := a + bidxOf(n, callMaxArgs)
-			regs[nb] = blkv
-			bidx = nb
 		}
 	}
 	var blk *RProc
@@ -91,18 +113,98 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	} else {
 		cls = mrb.ClassOf(recv)
 	}
-	m, owner := mrb.lookupAt(site, cls, mid)
-	if site != nil && superFrom == nil && !site.picked {
-		// the site holds this lookup now: choose its fast path once
-		site.invoke, site.skipEnter = pickInvoker(kind, cc, withBlock, m)
-		site.argc = uint8(cc)
-		site.inlineIrep = site.invoke != nil && m.Proc != nil && m.Proc.irep != nil
-		site.inlineGo = site.invoke != nil && m.frameless()
+	scope := ci.refinementScope()
+	var m Method
+	var owner *RClass
+	if len(scope) != 0 {
+		var skip *RClass
+		if superFrom != nil && ci.tc != nil && ci.tc.refinedTarget != nil {
+			skip = ci.tc
+		}
+		m, owner = lookupRefinedMethod(scope, cls, mid, skip)
+	} else {
+		m, owner = mrb.lookupAt(site, cls, mid)
+	}
+	unpacked := false
+	if nk > 0 && nk < callMaxArgs {
+		// literal k: v pairs: a bytecode method with declared keywords takes
+		// them without a Hash (CallInfo.kwbuf); anything else gets a Hash
+		// packed for this call
+		blkv := regs[bidx]
+		if mrb.kwUnpackTarget(m, kind) {
+			unpacked = true
+			mrb.kwScratch = append(mrb.kwScratch[:0], regs[kidx:kidx+2*nk]...)
+			cc = uint16(n)
+			bidx = a + bidxOf(n, 0) // n == 15: one packed positional Array
+		} else {
+			kwFresh = true
+			h := newHashCap(mrb, nk)
+			for i := 0; i < nk; i++ {
+				h.set(mrb, regs[kidx+2*i], regs[kidx+2*i+1])
+			}
+			regs = c.stack[ci.base:]
+			regs[kidx] = h.Value()
+			cc = uint16(n) | callMaxArgs<<4
+			bidx = a + bidxOf(n, callMaxArgs)
+		}
+		regs[bidx] = blkv
+	}
+	if site != nil && superFrom == nil && len(scope) == 0 && !site.picked {
+		// the site holds this lookup now: choose its fast path once (from
+		// the call as written: a keyword call takes no fast path)
+		if erbInv := mrb.pickErbInvoker(site.cls, site.owner, kind, mid, origCC, withBlock, m); erbInv != nil {
+			site.invoke = erbInv
+			site.skipEnter = false
+			site.argc = uint8(origCC)
+			site.inlineIrep = false
+			site.inlineGo = false
+		} else if !withBlock && origCC < callMaxArgs && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+			int(origCC) >= m.Proc.snapshot.minArity && int(origCC) <= m.Proc.snapshot.maxArity && (m.Vis == VisPublic || kind == sendSelf) {
+			site.invoke = invokeSnapshotSpec
+			site.skipEnter = false
+			site.argc = uint8(origCC)
+			site.inlineIrep = false
+			site.inlineGo = false
+		} else if withBlock && origCC < callMaxArgs && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+			m.Proc.snapshot.acceptsBlock && int(origCC) >= m.Proc.snapshot.minArity && int(origCC) <= m.Proc.snapshot.maxArity && (m.Vis == VisPublic || kind == sendSelf) {
+			site.invoke = invokeSnapshotSpecBlock
+			site.skipEnter = false
+			site.argc = uint8(origCC)
+			site.inlineIrep = false
+			site.inlineGo = false
+		} else {
+			site.invoke, site.skipEnter = mrb.pickInvoker(kind, origCC, withBlock, m)
+			site.argc = uint8(origCC)
+			// with a block that is invokeIrepBlock, which SENDB does inline
+			site.inlineIrep = site.invoke != nil && origCC < callMaxArgs && m.Proc != nil && m.Proc.irep != nil
+			if site.inlineIrep {
+				site.cd = m.Proc.irep.decoded(mrb)
+			}
+			site.inlineGo = !withBlock && site.invoke != nil && m.frameless()
+		}
 		site.picked = true
+	}
+	if nk > 0 && n < callMaxArgs && superFrom == nil && len(scope) == 0 && m.Defined() &&
+		m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+		m.Proc.snapshot.acceptsKw && n >= m.Proc.snapshot.minArity && n <= m.Proc.snapshot.maxArity &&
+		(blk == nil || m.Proc.snapshot.acceptsBlock) &&
+		(m.Vis == VisPublic || kind == sendSelf || (m.Vis == VisProtected && mrb.IsKindOf(ci.selfValue(c), realOwner(owner)))) {
+		if val, ok := m.Proc.snapshot.spec(mrb, m.Proc, recv, regs[a+1:a+1+n], regs[kidx], blk); ok {
+			if mrb.exc != nil {
+				return stRaise
+			}
+			mrb.c.stack[ci.base+a] = val
+			return stNext
+		}
 	}
 	nci, ok := mrb.cipush(a, cinfoNone, owner, nil, blk, mid, cc)
 	if !ok {
 		return stRaise
+	}
+	nci.kwFresh = kwFresh
+	if unpacked {
+		nci.kwbuf = append(nci.kwbuf, mrb.kwScratch...)
+		nci.nkw = uint8(nk)
 	}
 	if !m.Defined() {
 		var err error
@@ -112,7 +214,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			return stRaise
 		}
 		nci.tc = owner
-	} else if m.Vis != VisPublic && kind == sendNormal || m.Vis != VisPublic && kind == sendOp && !recv.Identical(regs[0]) {
+	} else if kind != sendCaseEq && (m.Vis != VisPublic && kind == sendNormal || m.Vis != VisPublic && kind == sendOp && !recv.Identical(regs[0])) {
 		if m.Vis == VisPrivate || !mrb.IsKindOf(ci.selfValue(c), realOwner(owner)) {
 			// a call that breaks visibility goes to a method_missing written
 			// in Ruby, as MRI's; the builtin one raises the NoMethodError below
@@ -140,13 +242,34 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	return mrb.vmInvoke(nci, m, recv)
 }
 
+// kwUnpackTarget reports whether method m, sent as kind, takes literal
+// keyword arguments without a Hash: a bytecode method (not Go, not
+// compiled) whose OP_ENTER declares keywords and no **rest, reached
+// without a visibility failure (which goes to method_missing with the
+// arguments packed).
+func (mrb *MrbState) kwUnpackTarget(m Method, kind int) bool {
+	p := m.Proc
+	if p == nil || p.irep == nil || p.isGo() || m.Func != nil || m.aot != nil || m.isUndef() || (p.snapshot != nil && p.snapshot.spec != nil) {
+		return false
+	}
+	if m.Vis != VisPublic && kind != sendSelf && kind != sendCaseEq {
+		return false
+	}
+	cd := p.irep.decoded(mrb)
+	if len(cd.insns) == 0 || cd.insns[0].op() != OpENTER {
+		return false
+	}
+	asp := cd.insns[0].aspec()
+	return asp.key() > 0 && asp.kdict() == 0
+}
+
 // vmInvoke runs method m in the frame just pushed: a bytecode method
 // becomes the current frame; a Go method runs to completion.
 func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
 	c := mrb.c
 	if m.Proc != nil && !m.Proc.isGo() {
 		p := m.Proc
-		ci.proc = p
+		ci.proc, ci.cd = p, nil
 		ir := p.irep
 		n := int(ir.Nregs)
 		if n < 4 {
@@ -159,7 +282,7 @@ func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
 	fn := m.Func
 	if fn == nil && m.Proc != nil {
 		fn = m.Proc.fn
-		ci.proc = m.Proc
+		ci.proc, ci.cd = m.Proc, nil
 	}
 	if m.Func != nil {
 		if err := mrb.checkArgc(ci, m.Aspec); err != nil {
@@ -179,14 +302,19 @@ func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
 	return stNext
 }
 
-// callGo runs a Go method, turning a Go panic into a Ruby exception.
-func (mrb *MrbState) callGo(fn MrbFuncV, self Value) (res Value) {
+// callGo runs a Go method directly (panics are caught at the vmExec boundary).
+func (mrb *MrbState) callGo(fn MrbFuncV, self Value) Value {
+	return fn(mrb, self)
+}
+
+// callGoRecover runs a Go method from Go-to-Go dispatch, turning a Go panic into a Ruby exception.
+func (mrb *MrbState) callGoRecover(fn MrbFuncV, self Value) (res Value) {
 	defer func() {
 		if r := recover(); r != nil {
 			if re, ok := r.(*RubyError); ok {
 				mrb.exc = re.exc
 			} else {
-				mrb.exc = mrb.newExc(mrb.runtimeError, "Go panic: "+toString(r)).basic()
+				mrb.exc = mrb.goPanicExc(r).basic()
 			}
 			res = nilValue
 		}
@@ -202,6 +330,14 @@ func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
 		kw := mrb.c.stack[ci.base+ciBidx(ci)-1]
 		if kw.Type() != MrbTTHash || kw.hash().size() > 0 {
 			argc++
+		}
+	} else if !ci.kw && argc > 0 && (aspec.key() != 0 || aspec.kdict() != 0) {
+		// a trailing ruby2_keywords Hash is the keywords (the method's
+		// entry takes it so: aotEnter, vm_enter), not a positional argument
+		if args := mrb.frameArgs(ci); len(args) > 0 {
+			if h := args[len(args)-1]; h.Type() == MrbTTHash && h.basic().flags&hashFlagRuby2Kw != 0 {
+				argc--
+			}
 		}
 	}
 	lo := aspec.req() + aspec.post()
@@ -219,12 +355,15 @@ func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
 // (prepare_missing).
 func (mrb *MrbState) prepareMissing(ci *CallInfo, recv Value, mid MrbSym, isSuper bool) (Method, *RClass, error) {
 	mm := mrb.sym.methodMissing
+	if callProfEnabled {
+		mrb.callProfMissing(mrb.ClassOf(recv), mid)
+	}
 	m, owner := mrb.FindMethod(mrb.ClassOf(recv), mm)
 	if !m.Defined() || m.Func != nil && owner == mrb.basicObjectClass {
 		if isSuper {
 			return Method{}, nil, mrb.errorf(mrb.noMethodError, "super: no superclass method '%s' for %s", mrb.Name(mid), mrb.describeForError(recv))
 		}
-		return Method{}, nil, mrb.noMethodErr(recv, mid)
+		return Method{}, nil, mrb.noMethodErrArgs(recv, mid, mrb.frameArgs(ci))
 	}
 	c := mrb.c
 	regs := c.stack[ci.base:]
@@ -282,12 +421,15 @@ func (mrb *MrbState) vmCallSelfProc() int {
 // vmCallProc enters proc p in frame ci, whose arguments are in place
 // (vm_call_proc).
 func (mrb *MrbState) vmCallProc(ci *CallInfo, p *RProc, nargs int) int {
+	if lazyCheck {
+		checkLive(p)
+	}
 	c := mrb.c
 	if p.env != nil {
 		ci.mid = p.env.mid
 	}
 	ci.tc = p.targetClass()
-	ci.proc = p
+	ci.proc, ci.cd = p, nil
 	if p.isGo() {
 		c.stackExtend(ci.base, nargs+1)
 		if p.aot != nil {
@@ -329,7 +471,14 @@ func (mrb *MrbState) vmSuper(a int, b uint16, site *callCache) int {
 	}
 	recv := c.stack[ci.base]
 	c.stack[ci.base+a] = recv
-	return mrb.vmSendFrom(sendSelf, a, mid, b, true, tc.super, site)
+	if callProfEnabled {
+		mrb.callProfCount(tc, mid) // counted under the class that calls super
+	}
+	parent := tc.super
+	if tc.refinedTarget != nil {
+		parent = tc.refinedTarget
+	}
+	return mrb.vmSendFrom(sendSelf, a, mid, b, true, parent, site)
 }
 
 func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *CallInfo) {
@@ -341,7 +490,7 @@ func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *Ca
 	if mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing {
 		vis = VisPrivate
 	}
-	if target.moduleFunc {
+	if vis == visModuleFunc {
 		mrb.DefineMethodRaw(mrb.singletonClassOf(&target.RBasic), mid, Method{Proc: p, Vis: VisPublic})
 		vis = VisPrivate
 	}
@@ -349,16 +498,41 @@ func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *Ca
 	mrb.noteRedefinition(target, mid)
 }
 
-// noteRedefinition turns off the arithmetic fast paths once a core numeric
-// operator is redefined (mrb->bop_redefined).
+// noteRedefinition turns off the arithmetic fast paths once a core
+// operator they inline is redefined (mrb->bop_redefined). Only the pairs a
+// fast path covers count: the flag is global, and a core method that a
+// library defines in Ruby (Hash#<, String#[]=) must not send every Integer
+// comparison in the program through method dispatch.
+// bopCovers reports whether a fast path (fastArith, fastCompare, fastAref,
+// fastAset, the inline Integer opcodes, compiled code) evaluates target's
+// operator name without a method call.
+func (mrb *MrbState) bopCovers(target *RClass, name string) bool {
+	switch target {
+	case mrb.integerClass, mrb.floatClass:
+		switch name {
+		case "+", "-", "*", "/", "==", "<", "<=", ">", ">=":
+			return true
+		}
+	case mrb.stringClass:
+		return name == "+" || name == "=="
+	case mrb.arrayClass, mrb.hashClass:
+		return name == "[]" || name == "[]=" || name == "=="
+	case mrb.symbolClass:
+		return name == "=="
+	}
+	return false
+}
+
 func (mrb *MrbState) noteRedefinition(target *RClass, mid MrbSym) {
 	if target != mrb.integerClass && target != mrb.floatClass && target != mrb.stringClass &&
 		target != mrb.arrayClass && target != mrb.hashClass && target != mrb.symbolClass {
 		return
 	}
-	switch mrb.Name(mid) {
-	case "+", "-", "*", "/", "==", "<", "<=", ">", ">=", "[]", "[]=":
+	name := mrb.Name(mid)
+	if mrb.bopCovers(target, name) {
 		mrb.bopRedefined = true
+	}
+	switch name {
 	case "%", "&", "|", "^", "<<", ">>", "**", "<=>":
 		// compiled code evaluates these inline on Integers (aot.go)
 		if target == mrb.integerClass {

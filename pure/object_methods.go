@@ -8,11 +8,11 @@ import "strings"
 func (mrb *MrbState) initObject() {
 	bo := mrb.basicObjectClass
 	mrb.DefineMethodV(bo, "initialize", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
-	mrb.DefineMethodV(bo, "==", objEqual, ArgsReq(1))
-	mrb.DefineMethodV(bo, "equal?", objEqual, ArgsReq(1))
-	mrb.DefineMethodV(bo, "!", func(mrb *MrbState, self Value) Value { return BoolValue(!self.Truthy()) }, ArgsNone())
+	mrb.DefineMethodRaw(bo, mrb.sym.eq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
+	mrb.DefineMethodRaw(bo, mrb.Intern("equal?"), Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
+	mrb.DefineMethodRaw(bo, mrb.Intern("!"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(!self.Truthy()) }, Aspec: ArgsNone(), special: methodObjNot})
 	mrb.DefineMethodV(bo, "!=", objNotEqual, ArgsReq(1))
-	mrb.DefineMethodV(bo, "__id__", objID, ArgsNone())
+	mrb.DefineMethodV(bo, "__id__", objectID, ArgsNone())
 	mrb.DefineMethodV(bo, "__send__", objSend, ArgsAny())
 	mrb.DefineMethodV(bo, "instance_eval", objInstanceEval, ArgsAny())
 	mrb.DefineMethodV(bo, "instance_exec", objInstanceExec, ArgsAny())
@@ -31,7 +31,7 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(1))
 
 	k := mrb.kernelModule
-	mrb.DefineMethodV(k, "class", func(mrb *MrbState, self Value) Value { return mrb.ObjClass(self).Value() }, ArgsNone())
+	mrb.DefineMethodRaw(k, mrb.Intern("class"), Method{Func: func(mrb *MrbState, self Value) Value { return mrb.ObjClass(self).Value() }, Aspec: ArgsNone(), special: methodObjClass})
 	mrb.DefineMethodV(k, "singleton_class", func(mrb *MrbState, self Value) Value {
 		c, err := mrb.SingletonClass(self)
 		if err != nil {
@@ -46,7 +46,7 @@ func (mrb *MrbState) initObject() {
 		}
 		return modDefineMethod(mrb, sc.Value())
 	}, ArgsArg(1, 1))
-	mrb.DefineMethodV(k, "eql?", objEqual, ArgsReq(1))
+	mrb.DefineMethodRaw(k, mrb.sym.eqlP, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodIdentityEql})
 	mrb.DefineMethodV(k, "===", objCaseEq, ArgsReq(1))
 	mrb.DefineMethodV(k, "<=>", func(mrb *MrbState, self Value) Value {
 		other := mrb.GetArgsFirst()
@@ -63,15 +63,23 @@ func (mrb *MrbState) initObject() {
 		return nilValue
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "=~", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsReq(1))
+	// Kernel#!~: !(self =~ other), with whatever #=~ self has
+	mrb.DefineMethodV(k, "!~", func(mrb *MrbState, self Value) Value {
+		r, err := mrb.FuncallArgv(self, mrb.Intern("=~"), []Value{mrb.GetArgsFirst()}, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(!r.Truthy())
+	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "hash", objID, ArgsNone())
-	mrb.DefineMethodV(k, "object_id", objID, ArgsNone())
+	mrb.DefineMethodV(k, "object_id", objectID, ArgsNone())
 	mrb.DefineMethodV(k, "send", objSend, ArgsAny())
 	mrb.DefineMethodV(k, "public_send", objSend, ArgsAny())
-	mrb.DefineMethodV(k, "nil?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsNil()) }, ArgsNone())
+	mrb.DefineMethodRaw(k, mrb.Intern("nil?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(self.IsNil()) }, Aspec: ArgsNone(), special: methodObjNilP})
 	mrb.DefineMethodV(k, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.anyToS(self)) }, ArgsNone())
 	mrb.DefineMethodV(k, "inspect", objInspect, ArgsNone())
-	mrb.DefineMethodV(k, "is_a?", objIsA, ArgsReq(1))
-	mrb.DefineMethodV(k, "kind_of?", objIsA, ArgsReq(1))
+	mrb.DefineMethodRaw(k, mrb.Intern("is_a?"), Method{Func: objIsA, Aspec: ArgsReq(1), special: methodObjIsA})
+	mrb.DefineMethodRaw(k, mrb.Intern("kind_of?"), Method{Func: objIsA, Aspec: ArgsReq(1), special: methodObjIsA})
 	mrb.DefineMethodV(k, "instance_of?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(mrb.ObjClass(self) == mrb.GetArgsFirst().Class())
 	}, ArgsReq(1))
@@ -79,12 +87,17 @@ func (mrb *MrbState) initObject() {
 		args := mrb.GetArgs()
 		mid := mrb.symArg(args[0])
 		includeAll := len(args) > 1 && args[1].Truthy()
-		m, _ := mrb.FindMethod(mrb.ClassOf(self), mid)
+		cls := mrb.ClassOf(self)
+		m, _ := mrb.FindMethod(cls, mid)
 		if m.Defined() && (includeAll || m.Vis != VisPrivate) {
 			return trueValue
 		}
-		if rtm, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.sym.respondToMissing); rtm.Defined() && !rtm.undef {
-			res, err := mrb.Funcall(self, "respond_to_missing?", SymbolValue(mid), BoolValue(includeAll))
+		hook := mrb.sym.respondToMissing
+		if rtm, owner := mrb.FindMethod(cls, hook); rtm.Defined() {
+			if rtm.special == methodRespondMissingFalse && mrb.exc == nil {
+				return falseValue
+			}
+			res, err := mrb.callFoundMethod(self, hook, rtm, owner, []Value{SymbolValue(mid), BoolValue(includeAll)}, nil)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -92,7 +105,10 @@ func (mrb *MrbState) initObject() {
 		}
 		return falseValue
 	}, ArgsArg(1, 1))
-	mrb.DefineMethodV(k, "respond_to_missing?", func(mrb *MrbState, self Value) Value { return falseValue }, ArgsArg(1, 1))
+	mrb.DefineMethodRaw(k, mrb.sym.respondToMissing, Method{
+		Func:  func(mrb *MrbState, self Value) Value { return falseValue },
+		Aspec: ArgsArg(1, 1), special: methodRespondMissingFalse,
+	})
 	objMethods := func(mrb *MrbState, self Value, wantVis func(uint8) bool, singletonOnly bool) Value {
 		includeSuper := true
 		if a := mrb.GetArgs(); len(a) > 0 && a[0].IsFalse() {
@@ -105,14 +121,14 @@ func (mrb *MrbState) initObject() {
 				break
 			}
 			if c.mt != nil {
-				for mid, m := range c.mt.m {
+				c.mt.each(func(mid MrbSym, m Method) {
 					if !seen[mid] {
 						seen[mid] = true
 						if m.Defined() && wantVis(m.Vis) {
 							out = append(out, SymbolValue(mid))
 						}
 					}
-				}
+				})
 			}
 			if !includeSuper && c.tt != MrbTTSClass && c.tt != MrbTTIClass {
 				break
@@ -132,12 +148,21 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(k, "private_methods", func(mrb *MrbState, self Value) Value {
 		return objMethods(mrb, self, func(v uint8) bool { return v == VisPrivate }, false)
 	}, ArgsOpt(1))
+	mrb.DefineMethodV(k, "protected_methods", func(mrb *MrbState, self Value) Value {
+		return objMethods(mrb, self, func(v uint8) bool { return v == VisProtected }, false)
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(k, "singleton_methods", func(mrb *MrbState, self Value) Value {
 		return objMethods(mrb, self, func(v uint8) bool { return v != VisPrivate }, true)
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(k, "frozen?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(self.Immediate() || self.basic().frozen)
 	}, ArgsNone())
+	mrb.DefineMethodRaw(k, mrb.Intern("__check_frozen"), Method{Func: func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return nilValue
+	}, Aspec: ArgsNone(), Vis: VisPrivate})
 	mrb.DefineMethodV(k, "freeze", func(mrb *MrbState, self Value) Value {
 		if b := self.basic(); b != nil {
 			b.frozen = true
@@ -145,16 +170,16 @@ func (mrb *MrbState) initObject() {
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(k, "dup", objDup, ArgsNone())
-	mrb.DefineMethodV(k, "clone", objDup, ArgsNone())
+	mrb.DefineMethodV(k, "clone", objClone, ArgsKey(1, false))
 	mrb.DefineMethodV(k, "itself", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(k, "tap", func(mrb *MrbState, self Value) Value {
-		if _, err := mrb.Yield(mrb.GetArgsBlock(), self); err != nil {
+		if _, err := mrb.Yield(mrb.iterBlock(), self); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(k, "then", func(mrb *MrbState, self Value) Value {
-		v, err := mrb.Yield(mrb.GetArgsBlock(), self)
+		v, err := mrb.Yield(mrb.iterBlock(), self)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -168,8 +193,8 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "remove_instance_variable", func(mrb *MrbState, self Value) Value {
 		sym := mrb.symArg(mrb.GetArgsFirst())
-		if b := self.basic(); b != nil && b.iv != nil {
-			if v, ok := b.iv.del(mrb, sym); ok {
+		if t := mrb.basicIV(self.basic()); t != nil {
+			if v, ok := t.del(mrb, sym); ok {
 				return v
 			}
 		}
@@ -184,8 +209,8 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(2))
 	mrb.DefineMethodV(k, "instance_variables", func(mrb *MrbState, self Value) Value {
 		var out []Value
-		if b := self.basic(); b != nil && b.iv != nil {
-			for _, s := range b.iv.keys() {
+		if t := mrb.basicIV(self.basic()); t != nil {
+			for _, s := range t.keys() {
 				if strings.HasPrefix(mrb.Name(s), "@") {
 					out = append(out, SymbolValue(s))
 				}
@@ -219,7 +244,7 @@ func (mrb *MrbState) initObject() {
 		return mrb.RaiseError(mrb.noMethodErr(self, a[0].Sym()))
 	}, Aspec: ArgsAny(), Vis: VisPrivate})
 	mrb.UndefMethod(k, mrb.Intern("method_missing"))
-	delete(k.mt.m, mrb.Intern("method_missing"))
+	k.mt.del(mrb.Intern("method_missing"))
 
 	// main's to_s/inspect
 	sc := mrb.singletonClassOf(mrb.topSelf.basic())
@@ -233,7 +258,7 @@ func objEqual(mrb *MrbState, self Value) Value {
 }
 
 func objNotEqual(mrb *MrbState, self Value) Value {
-	v, err := mrb.Funcall(self, "==", mrb.GetArgsFirst())
+	v, err := mrb.eqValue(self, mrb.GetArgsFirst())
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -241,7 +266,7 @@ func objNotEqual(mrb *MrbState, self Value) Value {
 }
 
 func objCaseEq(mrb *MrbState, self Value) Value {
-	v, err := mrb.Funcall(self, "==", mrb.GetArgsFirst())
+	v, err := mrb.eqValue(self, mrb.GetArgsFirst())
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -250,18 +275,50 @@ func objCaseEq(mrb *MrbState, self Value) Value {
 
 func objID(mrb *MrbState, self Value) Value {
 	if self.Immediate() {
-		return IntValue(int64(self.n)*2 + int64(self.Type()))
+		return mrb.IntValue(int64(self))
 	}
-	return IntValue(int64(uintptr(self.p) >> 3))
+	return mrb.IntValue(int64(uintptr(self.Ptr()) >> 3))
+}
+
+// objectID is Kernel#object_id: for an object, as MRI, a small integer
+// from a counter assigned on first use (Rails stores one as a form's
+// child_index, which can end up in an int4 column); never reused.
+func objectID(mrb *MrbState, self Value) Value {
+	if self.Immediate() {
+		return objID(mrb, self)
+	}
+	b := self.basic()
+	if !b.hasID {
+		if mrb.objectIDs == nil {
+			mrb.objectIDs = make(map[*RBasic]int64)
+		}
+		mrb.lastObjectID += 8
+		mrb.objectIDs[b] = mrb.lastObjectID
+		b.hasID = true
+	}
+	return mrb.IntValue(mrb.objectIDs[b])
+}
+
+// forgetObjectID drops a freed object's object_id.
+func (mrb *MrbState) forgetObjectID(b *RBasic) {
+	delete(mrb.objectIDs, b)
+	b.hasID = false
 }
 
 func objSend(mrb *MrbState, self Value) Value {
 	var args []Value
+	var argBuf [8]Value
 	kw := nilValue
 	if mrb.frameless() {
 		args = mrb.fl.args
 	} else if ci := mrb.goFrame(); ci != nil {
-		args = append([]Value(nil), mrb.frameArgs(ci)...)
+		fa := mrb.frameArgs(ci)
+		if len(fa) <= len(argBuf) {
+			copy(argBuf[:], fa)
+			args = argBuf[:len(fa)]
+		} else {
+			args = append([]Value(nil), fa...)
+		}
 		if ci.kw {
 			k := mrb.c.stack[ci.base+mrb.kwIndex(ci)]
 			if k.Type() == MrbTTHash && k.hash().size() > 0 {
@@ -278,7 +335,44 @@ func objSend(mrb *MrbState, self Value) Value {
 	if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 		blk = b.proc()
 	}
-	v, err := mrb.FuncallArgvKw(self, mrb.symArg(args[0]), args[1:], kw, blk)
+	mid := mrb.symArg(args[0])
+	callArgs := args[1:]
+	m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	if m.Defined() {
+		if m.attr != 0 && kw.IsNil() && blk == nil {
+			if len(callArgs) == 0 {
+				var ic ivCache
+				return mrb.getIV(&ic, self, m.attr)
+			}
+			if len(callArgs) == 1 {
+				var ic ivCache
+				if err := mrb.setIV(&ic, self, m.attr, callArgs[0]); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return callArgs[0]
+			}
+		}
+		if m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
+			(kw.IsNil() || m.Proc.snapshot.acceptsKw) &&
+			(blk == nil || m.Proc.snapshot.acceptsBlock) &&
+			len(callArgs) >= m.Proc.snapshot.minArity && len(callArgs) <= m.Proc.snapshot.maxArity {
+			if v, ok := m.Proc.snapshot.spec(mrb, m.Proc, self, callArgs, kw, blk); ok {
+				if mrb.exc != nil {
+					return nilValue
+				}
+				return v
+			}
+		}
+		if kw.IsNil() && blk == nil {
+			if v, err, ok := mrb.TryCallGoDirect(self, mid, m, callArgs); ok {
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			}
+		}
+	}
+	v, err := mrb.callFoundMethodKw(self, mid, m, owner, callArgs, kw, blk)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -317,7 +411,9 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 			break
 		}
 	}
-	v, err := mrb.evalStringWithUpper(src, filename, line, self, tc, upper)
+	// the caller's locals are visible, as MRI's (Faraday's memoized
+	// class_evals a string reading the calling method's local)
+	v, err := mrb.evalWithCallerLocals(src, filename, line, self, tc, upper)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -335,7 +431,8 @@ func objInstanceExec(mrb *MrbState, self Value) Value {
 			tc = sc
 		}
 	}
-	v, err := mrb.CallProcUnder(blk.proc(), self, tc, mrb.GetArgs().Slice())
+	// keywords stay keywords (Capybara's selector blocks take href: & co.)
+	v, err := mrb.CallProcUnderKw(blk.proc(), self, tc, mrb.positionalArgs(), mrb.GetArgsKw())
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -358,7 +455,7 @@ func (mrb *MrbState) inspectPop() {
 
 func objInspect(mrb *MrbState, self Value) Value {
 	b := self.basic()
-	if b == nil || b.iv.len() == 0 || self.Type() != MrbTTObject {
+	if b == nil || self.Type() != MrbTTObject || self.obj().ivs.len() == 0 {
 		s, err := mrb.objAsString(self)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -366,15 +463,16 @@ func objInspect(mrb *MrbState, self Value) Value {
 		return mrb.StrNewBytes(s)
 	}
 	if !mrb.inspectPush(b) {
-		return mrb.StrNew("#<" + mrb.ClassName(mrb.ObjClass(self)) + ":0x" + hexPtr(self.p) + " ...>")
+		return mrb.StrNew("#<" + mrb.ClassName(mrb.ObjClass(self)) + ":0x" + hexPtr(self.Ptr()) + " ...>")
 	}
 	defer mrb.inspectPop()
 	var sb strings.Builder
 	sb.WriteString("#<")
 	sb.WriteString(mrb.ClassName(mrb.ObjClass(self)))
 	sb.WriteString(":0x")
-	sb.WriteString(hexPtr(self.p))
-	for i, k := range b.iv.keys() {
+	sb.WriteString(hexPtr(self.Ptr()))
+	ivs := &self.obj().ivs
+	for i, k := range ivs.keys() {
 		if i == 0 {
 			sb.WriteByte(' ')
 		} else {
@@ -382,7 +480,7 @@ func objInspect(mrb *MrbState, self Value) Value {
 		}
 		sb.WriteString(mrb.Name(k))
 		sb.WriteByte('=')
-		sb.WriteString(mrb.inspectString(b.iv.vals[i]))
+		sb.WriteString(mrb.inspectString(ivs.vals[i]))
 	}
 	sb.WriteByte('>')
 	return mrb.StrNew(sb.String())
@@ -396,40 +494,164 @@ func objIsA(mrb *MrbState, self Value) Value {
 	return BoolValue(mrb.IsKindOf(self, c))
 }
 
-func objDup(mrb *MrbState, self Value) Value {
+func objCopyBasic(mrb *MrbState, self Value) Value {
+	var dup Value
 	switch self.Type() {
 	case MrbTTString:
-		return mrb.StrNewBytes(self.str().b)
+		dup = mrb.StrNewBytes(self.str().b)
 	case MrbTTArray:
-		return mrb.AryNewFrom(self.ary().a)
+		dup = mrb.AryNewFrom(self.ary().a)
 	case MrbTTHash:
-		return mrb.hashDup(self)
+		dup = mrb.hashDup(self)
 	case MrbTTClass, MrbTTModule:
 		src := self.class()
 		clone := &RClass{
-			RBasic: RBasic{tt: src.tt, c: src.c},
+			RBasic: RBasic{tt: src.tt, classID: src.classID},
 			mrb:    mrb,
 			super:  src.super,
 		}
 		if src.mt != nil {
-			clone.mt = &methodTable{m: make(map[MrbSym]Method, len(src.mt.m))}
-			for k, m := range src.mt.m {
-				clone.mt.m[k] = m
-			}
+			clone.mt = src.mt.clone()
 		}
 		if src.iv != nil {
 			clone.iv = &ivTable{shape: src.iv.shape, vals: append([]Value(nil), src.iv.vals...)}
 		}
-		return clone.Value()
+		dup = mrb.registerObj(&clone.RBasic)
 	case MrbTTObject:
-		src := self.basic().iv
-		v := newObject(mrb.ObjClass(self), src.len())
-		if src != nil {
-			t := v.obj().iv
-			t.shape = src.shape
-			t.vals = append(t.vals, src.vals...)
+		src := &self.obj().ivs
+		v := mrb.newObject(mrb.ObjClass(self), src.len())
+		t := &v.obj().ivs
+		t.shape = src.shape
+		t.vals = append(t.vals, src.vals...)
+		dup = v
+	case MrbTTCData:
+		// a new object sharing the Go value: initialize_copy (Random's)
+		// replaces it with a copy, as MRI's allocator and init_copy do
+		src := self.data()
+		d := &RData{Data: src.Data, Type: src.Type}
+		d.tt = MrbTTCData
+		d.setClass(mrb.ObjClass(self))
+		dup = mrb.registerObj(&d.RBasic)
+		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
+			mrb.setBasicIV(&d.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
 		}
-		return v
+	default:
+		return self
 	}
-	return self
+	if t := self.Type(); t == MrbTTString || t == MrbTTArray || t == MrbTTHash {
+		// the copy keeps a subclass's class, the instance variables and a
+		// String's encoding flags
+		b, sb := dup.basic(), self.basic()
+		b.setClass(mrb.ObjClass(self))
+		if t == MrbTTString {
+			b.flags = sb.flags
+		}
+		if sbIV := mrb.basicIV(sb); sbIV != nil {
+			mrb.setBasicIV(b, &ivTable{shape: sbIV.shape, vals: append([]Value(nil), sbIV.vals...)})
+		}
+	}
+	return dup
+}
+
+func objInvokeCopyHook(mrb *MrbState, dup, self Value, hookSym MrbSym, extra ...Value) error {
+	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), hookSym); m.Defined() && m.special != methodInitCopyNop {
+		args := make([]Value, 1+len(extra))
+		args[0] = self
+		copy(args[1:], extra)
+		_, err := mrb.FuncallArgv(dup, hookSym, args, nil)
+		return err
+	}
+	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
+		_, err := mrb.FuncallArgv(dup, mrb.sym.initializeCopy, []Value{self}, nil)
+		return err
+	}
+	return nil
+}
+
+func objDup(mrb *MrbState, self Value) Value {
+	if self.Immediate() {
+		return self
+	}
+	dup := objCopyBasic(mrb, self)
+	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_dup")); err != nil {
+		return mrb.RaiseError(err)
+	}
+	return dup
+}
+
+func objClone(mrb *MrbState, self Value) Value {
+	freezeMode := 0 // 0=preserve, 1=true, -1=false
+	if kw := mrb.GetArgsKw(); !kw.IsNil() && kw.Type() == MrbTTHash {
+		h := kw.hash()
+		freezeSym := SymbolValue(mrb.Intern("freeze"))
+		v, hasFreeze := h.get(mrb, freezeSym)
+		if hasFreeze && !v.IsNil() {
+			switch v {
+			case trueValue:
+				freezeMode = 1
+			case falseValue:
+				freezeMode = -1
+			default:
+				return mrb.Raise(mrb.argumentError, "unexpected value for freeze")
+			}
+		}
+		// Reject unknown keyword arguments
+		expected := 0
+		if hasFreeze {
+			expected = 1
+		}
+		if h.size() > expected {
+			return mrb.Raise(mrb.argumentError, "unknown keyword")
+		}
+	}
+	if self.Immediate() {
+		if freezeMode == -1 {
+			return mrb.Raisef(mrb.argumentError, "can't unfreeze %s", mrb.ClassName(mrb.ClassOf(self)))
+		}
+		return self
+	}
+	dup := objCopyBasic(mrb, self)
+	sb := self.basic()
+	db := dup.basic()
+	// Clone singleton class and any extended modules (MrbTTIClass chain).
+	if sb != nil && db != nil {
+		if sc := mrb.basicClass(sb); sc != nil && sc.tt == MrbTTSClass {
+			origClass := mrb.ObjClass(self)
+			newSC := mrb.allocClass(MrbTTSClass, mrb.basicClass(&sc.RBasic), origClass)
+			newSC.attached = dup
+			if sc.mt != nil {
+				newSC.mt = sc.mt.clone()
+			}
+			// Reconstruct MrbTTIClass nodes in exact lookup order.
+			ins := newSC
+			for k := sc.super; k != nil && k != origClass; k = k.super {
+				if k.tt != MrbTTIClass {
+					break
+				}
+				kc := mrb.basicClass(&k.RBasic)
+				ic := mrb.allocClass(MrbTTIClass, kc, ins.super)
+				ic.mt = k.mt
+				ic.iv = k.iv
+				ins.super = ic
+				mrb.wbBasic(&ins.RBasic, &ic.RBasic)
+				if kc != nil {
+					kc.addDependent(newSC)
+				}
+				ins = ic
+			}
+			db.setClass(newSC)
+			mrb.wbBasic(db, &newSC.RBasic)
+		}
+	}
+	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_clone")); err != nil {
+		return mrb.RaiseError(err)
+	}
+	if db != nil {
+		if freezeMode == 1 || (freezeMode == 0 && sb != nil && sb.frozen) {
+			db.frozen = true
+		} else if freezeMode == -1 {
+			db.frozen = false
+		}
+	}
+	return dup
 }

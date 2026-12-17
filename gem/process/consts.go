@@ -2,7 +2,11 @@
 
 package process
 
-import "github.com/oruby/oruby"
+import (
+	"runtime"
+
+	"github.com/oruby/oruby"
+)
 
 // Clock consts
 const (
@@ -23,6 +27,9 @@ const (
 )
 
 func setConsts(mProc oruby.RClass) {
+	if runtime.GOOS == "windows" {
+		return // no resource limits there: MRI defines none of these
+	}
 	mProc.Const("RLIM_SAVED_MAX", RLIM_INFINITY)
 	mProc.Const("RLIM_INFINITY", RLIM_INFINITY)
 	mProc.Const("RLIM_SAVED_CUR", RLIM_INFINITY)

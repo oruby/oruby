@@ -5,6 +5,7 @@
 package pure
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -91,7 +92,7 @@ func buildAOT(t *testing.T, dir string) (bin, skip string, err error) {
 		if err := os.MkdirAll(filepath.Join(mod, p.pkg), 0o755); err != nil {
 			return "", "", err
 		}
-		gen := exec.Command(orc, "-runtime", "pure", "-mrbc", mrbc, "-bundle=false", "-progress", "off",
+		gen := exec.Command(orc, "-runtime", "pure", "-source-frames", "-mrbc", mrbc, "-bundle=false", "-progress", "off",
 			"-pkg", p.pkg, "-o", filepath.Join(mod, p.pkg, "gen.go"), rb)
 		if out, err := gen.CombinedOutput(); err != nil {
 			return "", "", fmt.Errorf("compiling %s: %v\n%s", p.name, err, out)
@@ -130,7 +131,12 @@ func buildAOT(t *testing.T, dir string) (bin, skip string, err error) {
 		_ = os.WriteFile(filepath.Join(mod, "go.sum"), sum, 0o644)
 	}
 	bin = filepath.Join(dir, "progs")
-	gob := exec.Command("go", "build", "-trimpath", "-o", bin, "./main")
+	gargs := []string{"build", "-trimpath", "-o", bin}
+	if lazyCheck {
+		// a -tags pure_lazycheck test run checks the compiled programs too
+		gargs = append(gargs, "-tags", "pure_lazycheck")
+	}
+	gob := exec.Command("go", append(gargs, "./main")...)
 	gob.Dir = mod
 	gob.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
 	if out, err := gob.CombinedOutput(); err != nil {
@@ -353,6 +359,303 @@ func main() {
 		t.Fatalf("bundlebin failed: %v\n%s", err, out)
 	}
 	want := "hello, pure|aGVsbG8sIHB1cmU=|0d4b1a635008a282d8d3458845c56906b90916fc7d1b2cb609d6bf73e8005fba\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// TestAOTCompiledEvals: a string eval recorded with oruby-compiler -evals
+// runs compiled (pure.AotSetCompiledEvals): the binary has no eval compiler,
+// so the class_eval only works through the compiled unit. It defines into
+// the target class (a bare private applies inside the eval), sees the
+// caller's lexical constants, and returns its value; output is MRI's.
+func TestAOTCompiledEvals(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping AOT eval test in -short mode")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrbc, err := filepath.Abs(filepath.Join(mrubyDir, "build/host/bin/mrbc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mrbc); err != nil {
+		t.Skip("mrbc not built (run make)")
+	}
+	dir := t.TempDir()
+	orc := filepath.Join(dir, "oruby-compiler")
+	buildOrc := exec.Command("go", "build", "-o", orc, "./cmd/oruby-compiler")
+	buildOrc.Dir = root
+	buildOrc.Env = append(os.Environ(), "CGO_ENABLED=1")
+	if out, err := buildOrc.CombinedOutput(); err != nil {
+		t.Skipf("cannot build oruby-compiler (needs cgo and libmruby, `make`): %v\n%s", err, out)
+	}
+	src := "def hi = [:hi, CX]\nprivate\ndef sec = :s\ndef self.cm = :cm\nCONST_E = 1\n:ret"
+	mainRB := filepath.Join(dir, "main.rb")
+	if err := os.WriteFile(mainRB, []byte(`class E; end
+SRC = "def hi = [:hi, CX]\nprivate\ndef sec = :s\ndef self.cm = :cm\nCONST_E = 1\n:ret"
+module Outer
+  CX = :outer_const
+  R = E.class_eval(SRC, "e.rb", -1)
+end
+p Outer::R, E.new.hi, E.private_method_defined?(:sec), E.cm, E::CONST_E, E.public_method_defined?(:hi)
+module TemplateView; end
+TEMPLATE = "def _app_views_home_html_erb___222_333(local_assigns, output_buffer, &_); output_buffer << local_assigns[:name]; end"
+name = TemplateView.module_eval(TEMPLATE, "/app/views/home.html.erb", 0)
+view = Object.new.extend(TemplateView)
+p name, view.__send__(name, {name: "template"}, +"")
+p view.respond_to?(:__oruby_erb_template__)
+p view.method(name).source_location
+begin
+  TemplateView.module_eval(TEMPLATE.sub("local_assigns[:name]", ":changed"), "/app/views/home.html.erb", 0)
+  raise "changed template reused the compiled body"
+rescue RuntimeError => error
+  raise unless error.message.include?("requires an EvalCompiler")
+end
+module TemplateView
+  def _app_views_home_html_erb___222_333(*) = :redefined
+end
+p view.__send__(name, {name: "template"}, +"")
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ := json.Marshal(map[string]any{"src": src, "file": "e.rb", "line": 1})
+	template := "def _app_views_home_html_erb__123_456(local_assigns, output_buffer, &_); output_buffer << local_assigns[:name]; end"
+	view, _ := json.Marshal(map[string]any{"src": template, "file": "/app/views/home.html.erb", "line": 0, "erb": true})
+	duplicate, _ := json.Marshal(map[string]any{"src": strings.Replace(template, "__123_456", "___123_789", 1), "file": "/app/views/home.html.erb", "line": 0, "erb": true})
+	ev = append(append(ev, '\n'), view...)
+	ev = append(append(ev, '\n'), duplicate...)
+	evals := filepath.Join(dir, "evals.jsonl")
+	if err := os.WriteFile(evals, append(ev, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(dir, "app")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gen := exec.Command(orc, "-runtime", "pure", "-mrbc", mrbc, "-progress", "off", "-pkg", "app",
+		"-evals", evals, "-o", filepath.Join(appDir, "gen.go"), mainRB)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("oruby-compiler: %v\n%s", err, out)
+	}
+	mainDir := filepath.Join(dir, "main")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mainGo := `package main
+
+import (
+	"fmt"
+	"os"
+
+	"aotevals/app"
+	"github.com/oruby/oruby/pure"
+)
+
+func main() {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := app.Run(mrb); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(mainDir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goMod := fmt.Sprintf("module aotevals\n\ngo 1.24.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => %s\n", root)
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "evalbin")
+	b := exec.Command("go", "build", "-tags", "oruby_pure", "-trimpath", "-o", bin, "./main")
+	b.Dir = dir
+	b.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := b.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	run := exec.Command(bin)
+	run.Env = append(os.Environ(), "ORUBY_EVAL_COMPILER=")
+	out, err := run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	want := ":ret\n[:hi, :outer_const]\ntrue\n:cm\n1\ntrue\n:_app_views_home_html_erb___222_333\n\"template\"\nfalse\n[\"/app/views/home.html.erb\", 1]\n:redefined\n"
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+func TestPureAOTFramelessAndIntrinsics(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles and runs a pure AOT binary")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrbc, err := filepath.Abs(filepath.Join(mrubyDir, "build/host/bin/mrbc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mrbc); err != nil {
+		t.Skip("mrbc not built (run make)")
+	}
+	dir := t.TempDir()
+	orc := filepath.Join(dir, "oruby-compiler")
+	build := exec.Command("go", "build", "-o", orc, "./cmd/oruby-compiler")
+	build.Dir = root
+	build.Env = append(os.Environ(), "CGO_ENABLED=1")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Skipf("cannot build oruby-compiler: %v\n%s", err, out)
+	}
+	mainRB := filepath.Join(dir, "app.rb")
+	src := `
+class AotTarget
+  def initialize(x, y = 10)
+    @v = x + y
+  end
+  def val; @v; end
+  def m0; 11; end
+  def m1(x); x + 1; end
+  def m2(x, y); x + y; end
+  def mopt(x, y = 5); x * 10 + y; end
+  def mblk(x); yield(x) + 1; end
+  def mboom; raise "aot_boom"; end
+  def call_opt; [mopt(2), mopt(2, 3), m0, m1(4), m2(3, 4)]; end
+end
+
+def check_intrinsics
+  s = +"hello"
+  raise "to_s" unless s.to_s.equal?(s)
+  raise "is_a" unless s.is_a?(String) && !s.is_a?(Integer)
+  raise "kind_of" unless s.kind_of?(Object) && !s.kind_of?(Array)
+  raise "case_eq" unless (String === s) && !(Integer === s)
+  h = { a: 1, "b" => 2 }
+  raise "fetch1" unless h.fetch(:a) == 1 && h.fetch("b") == 2
+  raise "fetch2" unless h.fetch(:missing, 99) == 99
+  raised_key = begin; h.fetch(:missing); false; rescue KeyError; true; end
+  raise "fetch_err" unless raised_key
+  raise "delete" unless h.delete(:a) == 1 && h.delete(:a).nil? && !h.key?(:a)
+  s.setbyte(0, 72)
+  s.setbyte(-1, 79)
+  raise "setbyte" unless s == "HellO"
+  raised_idx = begin; s.setbyte(99, 65); false; rescue IndexError; true; end
+  raise "setbyte_err" unless raised_idx
+  sym = :foo_bar
+  raise "sym_name" unless sym.name == "foo_bar" && sym.name.frozen?
+  raise "sym_to_sym" unless sym.to_sym.equal?(sym)
+  :intrinsics_ok
+end
+
+def check_monkey_patch
+  c = Class.new(String) { def to_s; "sub"; end; def is_a?(k); k == Integer; end }
+  sub = c.new("x")
+  raise "sub_to_s" unless sub.to_s == "sub"
+  raise "sub_is_a" unless sub.is_a?(Integer) && !sub.is_a?(String)
+  :monkey_ok
+end
+
+p AotTarget.new(3).val
+p AotTarget.new(3, 4).val
+p AotTarget.new(1).call_opt
+p check_intrinsics
+p check_monkey_patch
+`
+	if err := os.WriteFile(mainRB, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(dir, "app")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gen := exec.Command(orc, "-runtime", "pure", "-mrbc", mrbc, "-bundle=false", "-progress", "off", "-pkg", "app",
+		"-o", filepath.Join(appDir, "gen.go"), mainRB)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("oruby-compiler: %v\n%s", err, out)
+	}
+	mainDir := filepath.Join(dir, "main")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vmRB := filepath.Join(dir, "vm.rb")
+	vmSrc := `
+t = AotTarget.new(7)
+r0 = t.m0
+r1 = t.m1(9)
+r2 = t.m2(4, 5)
+ropt = t.mopt(3)
+rblk = t.mblk(8) { |x| x * 2 }
+rboom = begin
+  t.mboom
+  :no
+rescue RuntimeError => e
+  e.message
+end
+p [t.val, r0, r1, r2, ropt, rblk, rboom]
+`
+	if err := os.WriteFile(vmRB, []byte(vmSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vmMRB := filepath.Join(mainDir, "vm.mrb")
+	if out, err := exec.Command(mrbc, "-o", vmMRB, vmRB).CombinedOutput(); err != nil {
+		t.Fatalf("mrbc: %v\n%s", err, out)
+	}
+	mainGo := `package main
+
+import (
+	_ "embed"
+	"fmt"
+	"os"
+
+	"aotframeless/app"
+	"github.com/oruby/oruby/pure"
+)
+
+//go:embed vm.mrb
+var vmBytecode []byte
+
+func main() {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := app.Run(mrb); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// Exercise VM -> AOT frameless invokers from interpreted bytecode.
+	loaded, err := pure.ReadIrep(mrb, vmBytecode)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if _, err := mrb.RunIrep(loaded.Irep); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(mainDir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goMod := fmt.Sprintf("module aotframeless\n\ngo 1.24.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => %s\n", root)
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "testbin")
+	b := exec.Command("go", "build", "-tags", "oruby_pure", "-trimpath", "-o", bin, "./main")
+	b.Dir = dir
+	b.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod", "GOWORK=off")
+	if out, err := b.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	want := "13\n7\n[25, 23, 11, 5, 7]\n:intrinsics_ok\n:monkey_ok\n[17, 11, 10, 9, 35, 17, \"aot_boom\"]\n"
 	if string(out) != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}

@@ -1,19 +1,19 @@
 package core_ext
 
 import (
-	"crypto/sha256"
 	"embed"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/gem/capi/winstub"
 	// gems the Ruby extensions build on, always linked with core_ext
 	_ "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/io/file"
@@ -40,6 +40,39 @@ var (
 	coreExtEntries []coreExtEntry
 )
 
+// coreExtManifest is core_ext.orb's list of the sources it was compiled
+// from (tools/genbytecode): name -> size and SHA-256
+type coreExtSource struct {
+	size int64
+	sum  string
+}
+
+func coreExtManifest(orb *oruby.OrbFile) map[string]coreExtSource {
+	e, ok := orb.Lookup("_manifest.txt")
+	if !ok {
+		return nil
+	}
+	out := map[string]coreExtSource{}
+	for _, line := range strings.Split(string(orb.EntryData(e)), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue
+		}
+		n, err := strconv.ParseInt(f[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		out[f[0]] = coreExtSource{n, f[2]}
+	}
+	return out
+}
+
+// getCoreExtEntries pairs each embedded source with its bytecode from
+// core_ext.orb. A source the orb was not compiled from (its size differs,
+// or the orb lacks it: built with go build, no make) is compiled at load.
+// The size is what this checks, from the embed.FS listing: reading the
+// sources to hash them costs a millisecond of page faults at every start;
+// TestCoreExtOrbFresh compares the hashes.
 func getCoreExtEntries() []coreExtEntry {
 	coreExtOrbOnce.Do(func() {
 		entries, err := fs.ReadDir(rubyFiles, "ruby")
@@ -47,16 +80,10 @@ func getCoreExtEntries() []coreExtEntry {
 			panic("core_ext read error: " + err.Error())
 		}
 		var orb *oruby.OrbFile
-		var orbHashes map[string]string
+		var manifest map[string]coreExtSource
 		if len(coreExtOrbBytes) > 0 {
 			if parsed, perr := oruby.ParseOrb("<internal:core_ext.orb>", coreExtOrbBytes); perr == nil {
-				if e, ok := parsed.Lookup("_manifest.json"); ok {
-					var hashes map[string]string
-					if json.Unmarshal(parsed.EntryData(e), &hashes) == nil {
-						orb = parsed
-						orbHashes = hashes
-					}
-				}
+				orb, manifest = parsed, coreExtManifest(parsed)
 			}
 		}
 		out := make([]coreExtEntry, 0, len(entries))
@@ -64,21 +91,23 @@ func getCoreExtEntries() []coreExtEntry {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".rb") {
 				continue
 			}
-			path := "ruby/" + entry.Name()
-			data, err := rubyFiles.ReadFile(path)
+			info, err := entry.Info()
 			if err != nil {
-				panic(fmt.Sprintf("core_ext read error for %s: %s", path, err))
+				panic(fmt.Sprintf("core_ext read error for %s: %s", entry.Name(), err))
 			}
-			if len(data) == 0 {
+			if info.Size() == 0 {
 				continue
 			}
-			ent := coreExtEntry{name: entry.Name(), rbBytes: data}
-			if orb != nil {
-				sum := fmt.Sprintf("%x", sha256.Sum256(data))
-				if orbHashes[entry.Name()] == sum {
-					if e, ok := orb.Lookup(entry.Name()); ok {
-						ent.mrbBytes = orb.EntryData(e)
-					}
+			ent := coreExtEntry{name: entry.Name()}
+			if src, ok := manifest[entry.Name()]; ok && src.size == info.Size() {
+				if e, ok := orb.Lookup(entry.Name()); ok {
+					ent.mrbBytes = orb.EntryData(e)
+				}
+			}
+			if ent.mrbBytes == nil {
+				path := "ruby/" + entry.Name()
+				if ent.rbBytes, err = rubyFiles.ReadFile(path); err != nil {
+					panic(fmt.Sprintf("core_ext read error for %s: %s", path, err))
 				}
 			}
 			out = append(out, ent)
@@ -92,6 +121,12 @@ func init() {
 	oruby.Gem("rbconfig", func(mrb *oruby.MrbState) interface{} {
 		arch := oruby.RubyArch()
 		cpu := arch[:strings.IndexByte(arch, '-')]
+		hostOS, exeext := runtime.GOOS, ""
+		if runtime.GOOS == "windows" {
+			// MRI's MinGW build: host and target are x64-w64-mingw32 (the
+			// build machine, x86_64-w64-mingw32, below)
+			hostOS, exeext = "mingw32", ".exe"
+		}
 		host := cpu + "-unknown-" + runtime.GOOS
 		switch runtime.GOOS {
 		case "darwin":
@@ -121,13 +156,25 @@ func init() {
 		rbConfigMod := mrb.DefineModule("RbConfig")
 		cfgMap := buildConfigMap(prefix)
 		extraCfg := map[string]string{
-			"host_os":               runtime.GOOS,
-			"host_cpu":              cpu,
-			"host":                  host,
-			"arch":                  arch,
-			"target_os":             runtime.GOOS,
-			"target_cpu":            cpu,
-			"EXEEXT":                "",
+			"host_os":    hostOS,
+			"host_cpu":   cpu,
+			"host":       host,
+			"arch":       arch,
+			"target_os":  hostOS,
+			"target_cpu": cpu,
+			// the rest of autoconf's triples: oruby builds natively, so
+			// build and target are the host (mini_portile, nokogiri)
+			"host_vendor":           strings.Split(host, "-")[1],
+			"host_alias":            "",
+			"build":                 host,
+			"build_alias":           "",
+			"build_cpu":             cpu,
+			"build_os":              hostOS,
+			"build_vendor":          strings.Split(host, "-")[1],
+			"target":                host,
+			"target_alias":          "",
+			"target_vendor":         strings.Split(host, "-")[1],
+			"EXEEXT":                exeext,
 			"DLEXT":                 dlext,
 			"MAJOR":                 parts[0],
 			"MINOR":                 parts[1],
@@ -167,8 +214,21 @@ func init() {
 			"EXTSTATIC":             "static",
 			"LIBPATHENV":            "DYLD_LIBRARY_PATH",
 		}
+		if runtime.GOOS == "windows" && cpu == "x64" {
+			extraCfg["build"], extraCfg["build_cpu"] = "x86_64-w64-mingw32", "x86_64"
+		}
 		for k, v := range extraCfg {
 			cfgMap[k] = v
+		}
+		if cfgMap["LIBRUBYARG_SHARED"] != "" {
+			// Windows: extensions link against the C API's DLL (its
+			// stand-in), as MRI's against its own: mkmf puts LIBRUBYARG in
+			// their LIBS only for a shared Ruby
+			cfgMap["ENABLE_SHARED"] = "yes"
+			// the C API's library is the executable itself (the stand-in
+			// DLL forwards to it), found as MRI's DLL is: in bindir, PATH
+			cfgMap["LIBRUBY_SO"] = cfgMap["ruby_install_name"] + cfgMap["EXEEXT"]
+			cfgMap["LIBPATHENV"] = "PATH"
 		}
 		cfgHash := mrb.HashNewCapa(len(cfgMap))
 		mkHash := mrb.HashNewCapa(len(cfgMap))
@@ -402,16 +462,32 @@ func buildConfigMap(prefix string) map[string]string {
 		dldflags = "-Wl,-undefined,dynamic_lookup"
 		libs = "-lpthread"
 	}
-	librubyarg := "-loruby-capi -lmruby -lm"
+	if runtime.GOOS == "windows" {
+		// MinGW: gcc as MRI's x64-mingw-ucrt names it, no -fPIC, its LIBS
+		cc, cxx = "gcc", "g++"
+		ccdl = ""
+		libs = "-lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
+	}
+	librubyarg, librubyshared, ldflags := "-loruby-capi -lmruby -lm", "", "-L. -L"+libdir
+	if runtime.GOOS == "windows" && hdr != "" {
+		// a DLL links against the C API's stand-in DLL (gem/capi/winstub),
+		// mkmf's link tests too: they find what the program exports. Only
+		// where the headers are (an app has none: it writes no stand-in
+		// until it loads an extension).
+		if dir := winstub.Dir(); dir != "" {
+			librubyarg, librubyshared = winstub.LinkArg, winstub.LinkArg
+			ldflags = "-L. -L" + filepath.ToSlash(dir)
+		}
+	}
 	kv := map[string]string{
 		"CC": cc, "CXX": cxx, "CPP": cc + " -E", "GCC": "yes", "LDSHARED": ldshared, "LDSHAREDXX": ldsharedxx,
 		"optflags": "-O3 -fno-fast-math", "debugflags": "-ggdb3", "warnflags": "-Wall -Wno-unused-parameter",
 		"cflags": "-O3 -fno-fast-math -ggdb3 -Wall -Wno-unused-parameter", "cxxflags": "-O3 -ggdb3",
 		"CCDLFLAGS": ccdl, "CFLAGS": ccdl + " -O3 -fno-fast-math -ggdb3 -Wall -Wno-unused-parameter -pipe",
 		"CXXFLAGS": "-O3 -ggdb3", "CPPFLAGS": cppflags, "cppflags": "", "DEFS": "", "ARCH_FLAG": "",
-		"LDFLAGS": "-L. -L" + libdir, "DLDFLAGS": dldflags, "EXTDLDFLAGS": "", "EXTLDFLAGS": "", "DLDLIBS": "",
+		"LDFLAGS": ldflags, "DLDFLAGS": dldflags, "EXTDLDFLAGS": "", "EXTLDFLAGS": "", "DLDLIBS": "",
 		"LIBS": libs, "MAINLIBS": "", "SOLIBS": "", "LOCAL_LIBS": "",
-		"LIBRUBYARG": librubyarg, "LIBRUBYARG_STATIC": librubyarg, "LIBRUBYARG_SHARED": "",
+		"LIBRUBYARG": librubyarg, "LIBRUBYARG_STATIC": librubyarg, "LIBRUBYARG_SHARED": librubyshared,
 		"LIBPATHFLAG": " -L%s", "RPATHFLAG": "", "LIBARG": "-l%s", "LINK_SO": "", "TRY_LINK": "",
 		"OBJEXT": "o", "LIBEXT": "a", "ASMEXT": "S", "COUTFLAG": "-o ", "OUTFLAG": "-o ", "CSRCFLAG": "",
 		"CPPOUTFILE": "-o conftest.i", "CC_WRAPPER": "", "STRIP": "strip -S -x",

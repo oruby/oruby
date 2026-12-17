@@ -1,0 +1,175 @@
+// Command gentables copies the pinned mruby Unicode tables into Go source.
+package main
+
+import (
+	"fmt"
+	"go/format"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+type table struct {
+	name    string
+	goType  string
+	columns int
+}
+
+var (
+	comments = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	values   = regexp.MustCompile(`"[^"]*"|0[xX][[:xdigit:]]+|[0-9]+|[^[:space:],{}]+`)
+)
+
+func main() {
+	log.SetFlags(0)
+	const mruby = "../../../mruby"
+	const src = mruby + "/mrbgems/mruby-regexp/src/"
+
+	generate("tables_ctype.go", src+"re_ctype.h", []table{
+		{"re_ctype_runs", "uint32", 1},
+	}, []string{"RE_CTYPE_MASK_BITS", "RE_CTYPE_MIN", "RE_CTYPE_CNTRL_LO", "RE_CTYPE_CNTRL_HI"})
+	generate("tables_prop.go", src+"re_prop.h", []table{
+		{"re_prop_gc_names", "string", 1},
+		{"re_prop_gc_runs", "uint32", 1},
+		{"re_prop_emoji_names", "string", 1},
+		{"re_prop_emoji_runs", "uint32", 1},
+	}, []string{"RE_PROP_GC_BITS", "RE_PROP_EMOJI_BITS"})
+	generate("tables_script.go", src+"re_script.h", []table{
+		{"re_script_names", "string", 1},
+		{"re_script_aliases", "struct { name string; script uint8 }", 2},
+		{"re_script_runs", "uint32", 1},
+	}, []string{"RE_SCRIPT_BITS"})
+
+	generateCase(mruby + "/src/unicase.h")
+	generateJapanese()
+	generateGrapheme()
+}
+
+func generate(out, header string, tables []table, constants []string) {
+	source := read(header)
+	var body strings.Builder
+	for _, name := range constants {
+		fmt.Fprintf(&body, "const %s = %s\n", camel(name), constant(source, name))
+	}
+	for _, t := range tables {
+		tokens := entries(source, t.name)
+		if len(tokens)%t.columns != 0 {
+			log.Fatalf("%s: incomplete row in %s", header, t.name)
+		}
+		fmt.Fprintf(&body, "\nvar %s = [...]%s{\n", camel(t.name), t.goType)
+		for i := 0; i < len(tokens); i += t.columns {
+			row := strings.Join(tokens[i:i+t.columns], ", ")
+			if t.columns > 1 {
+				row = "{" + row + "}"
+			}
+			fmt.Fprintf(&body, "%s,\n", row)
+		}
+		body.WriteString("}\n")
+	}
+	write(out, header, body.String())
+}
+
+func generateCase(header string) {
+	source := read(header)
+	width := number(constant(source, "UNI_CASE_RUN_BYTES"))
+	bias := number(constant(source, "UNI_CASE_DELTA_BIAS"))
+	if width != 6 {
+		log.Fatalf("%s: unexpected case run width %d", header, width)
+	}
+
+	var body strings.Builder
+	for _, name := range []string{"uni_lower_runs", "uni_fold_runs"} {
+		tokens := entries(source, name)
+		if len(tokens)%width != 0 {
+			log.Fatalf("%s: incomplete run in %s", header, name)
+		}
+		fmt.Fprintf(&body, "\nvar %s = [...]caseRun{\n", camel(name))
+		for i := 0; i < len(tokens); i += width {
+			var bits uint64
+			for j, token := range tokens[i : i+width] {
+				b := number(token)
+				if b < 0 || b > 255 {
+					log.Fatalf("%s: unexpected case run byte %s", header, token)
+				}
+				bits |= uint64(b) << (8 * j)
+			}
+			start := bits & 0x1fffff
+			count := (bits >> 21) & 0x7f
+			stride := ((bits >> 28) & 1) + 1
+			delta := int((bits>>29)&0x1ffff) - bias
+			fmt.Fprintf(&body, "{%#x, %#x, %d, %d},\n", start, start+(count-1)*stride, stride, delta)
+		}
+		body.WriteString("}\n")
+	}
+	asciiMacro := regexp.MustCompile(`(?m)^#define UNI_FOLD_TO_ASCII \\\n((?:[ \t]+X\([^\n]+\)(?:[ \t]*\\\n|[^\n]*))*)`).FindStringSubmatch(source)
+	if len(asciiMacro) != 2 {
+		log.Fatalf("%s: missing UNI_FOLD_TO_ASCII", header)
+	}
+	pairs := regexp.MustCompile(`X\((0x[[:xdigit:]]+),\s*(0x[[:xdigit:]]+)\)`).FindAllStringSubmatch(asciiMacro[1], -1)
+	if len(pairs) == 0 {
+		log.Fatalf("%s: empty UNI_FOLD_TO_ASCII", header)
+	}
+	body.WriteString("\nvar uniFoldToASCII = [...]struct { source, folded uint32 }{\n")
+	for _, p := range pairs {
+		fmt.Fprintf(&body, "{%s, %s},\n", p[1], p[2])
+	}
+	body.WriteString("}\n")
+	write("tables_fold.go", header, body.String())
+}
+
+func read(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return comments.ReplaceAllString(string(data), "")
+}
+
+func entries(source, name string) []string {
+	pattern := regexp.MustCompile(`(?s)\b` + regexp.QuoteMeta(name) + `(?:\[[0-9]*\])+\s*=\s*\{(.*?)\};`)
+	match := pattern.FindStringSubmatch(source)
+	if match == nil {
+		log.Fatalf("missing C table %s", name)
+	}
+	return values.FindAllString(match[1], -1)
+}
+
+func constant(source, name string) string {
+	pattern := regexp.MustCompile(`(?m)^#define\s+` + regexp.QuoteMeta(name) + `\s+(0x[[:xdigit:]]+|[0-9]+)\s*$`)
+	match := pattern.FindStringSubmatch(source)
+	if match == nil {
+		log.Fatalf("missing C constant %s", name)
+	}
+	return match[1]
+}
+
+func number(s string) int {
+	n, err := strconv.ParseInt(s, 0, 32)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return int(n)
+}
+
+func camel(name string) string {
+	parts := strings.Split(strings.ToLower(name), "_")
+	for i := 1; i < len(parts); i++ {
+		parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
+	}
+	return strings.Join(parts, "")
+}
+
+func write(out, header, body string) {
+	path := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(header)), "../../../mruby/")
+	source := fmt.Sprintf("// Code generated by gentables. DO NOT EDIT.\n// Port of: %s\n// See mruby's LICENSE.\n\npackage mrbre\n\n%s", path, body)
+	formatted, err := format.Source([]byte(source))
+	if err != nil {
+		log.Fatalf("%s: %v", header, err)
+	}
+	if err := os.WriteFile(out, formatted, 0o644); err != nil {
+		log.Fatal(err)
+	}
+}

@@ -4,7 +4,9 @@
    Thread#kill/#raise and signals interrupt them. */
 #include "ruby/io.h"
 #include <fcntl.h>
+#ifndef _WIN32
 #include <poll.h>
+#endif
 #include <unistd.h>
 
 VALUE rb_eIOTimeoutError;
@@ -99,12 +101,19 @@ void rb_io_check_writable(rb_io_t *fp) {
   if (!(fp->mode & FMODE_WRITABLE)) rb_raise(rb_eIOError, "not opened for writing");
 }
 
+#ifdef _WIN32
+/* Windows: as MRI's, a file, pipe or console descriptor has no
+   non-blocking mode */
+void rb_io_set_nonblock(rb_io_t *fp) { (void)fp; }
+
+#else
 void rb_io_set_nonblock(rb_io_t *fp) {
   int fl = fcntl(fp->fd, F_GETFL);
   if (fl == -1) rb_sys_fail(0);
   if (!(fl & O_NONBLOCK) && fcntl(fp->fd, F_SETFL, fl | O_NONBLOCK) == -1) rb_sys_fail(0);
 }
 
+#endif
 /* -- waiting -- */
 
 VALUE rb_io_wait(VALUE io, VALUE events, VALUE timeout) {
@@ -135,6 +144,15 @@ int rb_io_maybe_wait_writable(int error, VALUE io, VALUE timeout) {
   return io_maybe_wait(error, io, RUBY_IO_WRITABLE, timeout, "writable");
 }
 
+#ifdef _WIN32
+/* Windows: a file, pipe or console descriptor is always ready, as MRI's
+   rb_w32_select takes it */
+int rb_wait_for_single_fd(int fd, int events, struct timeval *tv) {
+  (void)fd; (void)tv;
+  return events & (RB_WAITFD_IN | RB_WAITFD_PRI | RB_WAITFD_OUT);
+}
+
+#else
 /* poll(2) without the GVL; EINTR (a kill, a signal) is taken before it goes on */
 struct io_poll { struct pollfd *fds; nfds_t n; int ms; int err; };
 static void *io_poll_fn(void *p) {
@@ -176,6 +194,7 @@ int rb_wait_for_single_fd(int fd, int events, struct timeval *tv) {
   return poll_to_fd_events(p.revents) & (events | RB_WAITFD_IN * ((p.revents & POLLHUP) != 0));
 }
 
+#endif
 void rb_thread_wait_fd(int fd) { rb_wait_for_single_fd(fd, RB_WAITFD_IN, NULL); }
 int rb_thread_fd_writable(int fd) { rb_wait_for_single_fd(fd, RB_WAITFD_OUT, NULL); return 1; }
 
@@ -197,6 +216,39 @@ int rb_io_wait_writable(int fd) {
 
 /* -- fd sets -- */
 
+#ifdef _WIN32
+/* Windows: Winsock's fd_set, a list of up to FD_SETSIZE descriptors */
+void rb_fd_init(rb_fdset_t *f) {
+  f->maxfd = 0;
+  f->fdset = (fd_set *)calloc(1, sizeof(fd_set));
+  if (!f->fdset) rb_memerror();
+}
+void rb_fd_term(rb_fdset_t *f) { free(f->fdset); f->fdset = NULL; f->maxfd = 0; }
+void rb_fd_zero(rb_fdset_t *f) { if (f->fdset) FD_ZERO(f->fdset); }
+void rb_fd_set(int fd, rb_fdset_t *f) {
+  if (fd + 1 > f->maxfd) f->maxfd = fd + 1;
+  FD_SET((SOCKET)fd, f->fdset);
+}
+void rb_fd_clr(int fd, rb_fdset_t *f) { if (f->fdset) FD_CLR((SOCKET)fd, f->fdset); }
+int rb_fd_isset(int fd, const rb_fdset_t *f) { return f->fdset && FD_ISSET((SOCKET)fd, (fd_set *)f->fdset); }
+
+/* every descriptor asked for reading or writing is ready (a file, pipe or
+   console one is, as in MRI); none has an exception. With none asked for,
+   the timeout passes */
+int rb_thread_fd_select(int max, rb_fdset_t *r, rb_fdset_t *w, rb_fdset_t *e, struct timeval *tv) {
+  (void)max;
+  int n = 0;
+  if (r && r->fdset) n += (int)r->fdset->fd_count;
+  if (w && w->fdset) n += (int)w->fdset->fd_count;
+  if (e && e->fdset) FD_ZERO(e->fdset);
+  if (n == 0 && tv) {
+    struct timeval t = *tv;
+    rb_thread_wait_for(t);
+  }
+  return n;
+}
+
+#else
 static size_t fdset_bytes(int maxfd) {
   size_t n = (size_t)(maxfd > FD_SETSIZE ? maxfd : FD_SETSIZE);
   size_t bits = sizeof(fd_mask) * 8;
@@ -271,8 +323,41 @@ int rb_thread_fd_select(int max, rb_fdset_t *r, rb_fdset_t *w, rb_fdset_t *e, st
   return res;
 }
 
+#endif
 /* -- descriptors -- */
 
+#ifdef _WIN32
+/* Windows: close-on-exec is a handle that is not inherited */
+int rb_cloexec_open(const char *path, int flags, mode_t mode) {
+  int fd = open(path, flags | O_NOINHERIT, mode);
+  if (fd > 2) rb_update_max_fd(fd);
+  return fd;
+}
+int rb_cloexec_dup(int fd) { return rb_cloexec_fcntl_dupfd(fd, 3); }
+int rb_cloexec_dup2(int oldfd, int newfd) {
+  int r = dup2(oldfd, newfd);
+  if (r == 0) r = newfd; /* the CRT's dup2 gives 0 */
+  if (r >= 0) rb_fd_fix_cloexec(r);
+  return r;
+}
+int rb_cloexec_pipe(int fds[2]) {
+  return _pipe(fds, 65536, O_BINARY | O_NOINHERIT);
+}
+int rb_cloexec_fcntl_dupfd(int fd, int minfd) {
+  (void)minfd;
+  int r = dup(fd);
+  if (r >= 0) { rb_fd_fix_cloexec(r); rb_update_max_fd(r); }
+  return r;
+}
+/* the standard streams are inherited, any other descriptor is not */
+void rb_fd_fix_cloexec(int fd) {
+  HANDLE h = (HANDLE)_get_osfhandle(fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  SetHandleInformation(h, HANDLE_FLAG_INHERIT, fd > 2 ? 0 : HANDLE_FLAG_INHERIT);
+}
+void rb_update_max_fd(int fd) { (void)fd; }
+
+#else
 int rb_cloexec_open(const char *path, int flags, mode_t mode) {
   int fd = open(path, flags | O_CLOEXEC, mode);
   if (fd > 2) rb_update_max_fd(fd);
@@ -303,6 +388,7 @@ void rb_fd_fix_cloexec(int fd) {
 }
 void rb_update_max_fd(int fd) { (void)fd; }
 
+#endif
 VALUE rb_io_open_descriptor(VALUE klass, int fd, int mode, VALUE path, VALUE timeout, struct rb_io_encoding *enc) {
   mrb_value args[7] = {
     MV(klass), mrb_int_value(M, fd), mrb_int_value(M, mode), MV(path), MV(timeout),

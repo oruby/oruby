@@ -5,7 +5,9 @@ package file
 import (
 	"io/ioutil"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/oruby/oruby"
@@ -97,12 +99,12 @@ func Test_dirFileno(t *testing.T) {
 	defer mrb.Close()
 
 	ret, err := mrb.Eval("Dir.open('testdata').fileno")
-	assert.NilError(t, err)
-
 	if runtime.GOOS == "windows" {
-		assert.True(t, ret.IsNil())
+		// a directory has no descriptor there (MRI: NotImplementedError)
+		assert.Error(t, err, "Dir#fileno is not implemented on Windows")
 		return
 	}
+	assert.NilError(t, err)
 
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
 }
@@ -349,6 +351,7 @@ func Test_dirChdir(t *testing.T) {
 
 	home, err := os.UserHomeDir()
 	assert.NilError(t, err)
+	home = filepath.ToSlash(home) // Ruby's path, with / on Windows as in MRI
 
 	ret, err = mrb.Eval("Dir.chdir {|dir| dir }")
 	assert.NilError(t, err)
@@ -368,7 +371,7 @@ func Test_dirGetwd(t *testing.T) {
 
 	ret, err := mrb.Eval("Dir.getwd")
 	assert.NilError(t, err)
-	assert.Equal(t, ret.String(), wd)
+	assert.Equal(t, ret.String(), filepath.ToSlash(wd))
 }
 
 func Test_dirChroot(t *testing.T) {
@@ -434,6 +437,7 @@ func Test_dirHome(t *testing.T) {
 
 	home, err := os.UserHomeDir()
 	assert.NilError(t, err)
+	home = filepath.ToSlash(home) // Ruby's path, with / on Windows as in MRI
 
 	ret, err := mrb.Eval("Dir.home")
 	assert.NilError(t, err)
@@ -534,4 +538,37 @@ func Test_dirAref(t *testing.T) {
 	}
 	doAref(`Dir["test.tx?"]`, "test.txt")
 	doAref(`Dir["test.tx?", "zero.???"]`, "test.txt", "zero.txt")
+}
+
+// Test_dirScanBlockControl: break, a non-local return and an exception in
+// Dir.scan's block leave it as in MRI 4.1 (the block's result was dropped).
+func Test_dirScanBlockControl(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.rb"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.Eval(`d = ` + strconv.Quote(dir) + `
+def f1(d) = (Dir.scan(d) { |b, t| return :found }; :none)
+def f2(d) = Dir.scan(d) { |b, t| break :broke }
+def f3(d) = (Dir.scan(d) { raise IOError, "in block" } rescue $!.class)
+[f1(d), f2(d), f3(d), Dir.scan(d) { }].inspect`)
+	if err != nil || mrb.String(v) != "[:found, :broke, IOError, nil]" {
+		t.Fatalf("got %v, %v", mrb.String(v), err)
+	}
+}
+
+// Test_fileUnixConstants: Windows-only flags are 0 on Unix, as in MRI 4.1
+// (the logger gem opens with File::BINARY).
+func Test_fileUnixConstants(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix values")
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	v, err := mrb.Eval(`[File::BINARY, File::SHARE_DELETE, File::FNM_SHORTNAME].inspect`)
+	if err != nil || mrb.String(v) != "[0, 0, 0]" {
+		t.Fatalf("got %v, %v", mrb.String(v), err)
+	}
 }

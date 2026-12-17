@@ -94,12 +94,12 @@ func MrbInstanceTT(c RClass) Type { return Type(C._MRB_INSTANCE_TT(c.p)) }
 
 // DefineClassID define class by symbol
 func (mrb *MrbState) DefineClassID(id MrbSym, c RClass) RClass {
-	return RClass{C.mrb_define_class_id(mrb.p, C.mrb_sym(id), c.p), mrb}
+	return mrb.define(C.GO_MRB_DEF_CLASS, nil, id, c.p)
 }
 
 // DefineModuleID define module by symbol
 func (mrb *MrbState) DefineModuleID(id MrbSym) RClass {
-	return RClass{C.mrb_define_module_id(mrb.p, C.mrb_sym(id)), mrb}
+	return mrb.define(C.GO_MRB_DEF_MODULE, nil, id, nil)
 }
 
 // DefineMethodRaw define method via symbol and RProc

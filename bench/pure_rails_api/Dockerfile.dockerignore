@@ -1,0 +1,13 @@
+.git
+.idea
+.junie
+.oruby-spec-run.*
+.ruby-lsp
+tmp
+bin
+**/*.test
+mruby/build
+lib/*.a
+bench/pure_rails_api/railsaot
+bench/pure_rails_api/aot_evals.jsonl
+bench/pure_rails_api/ibis_projections.go

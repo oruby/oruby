@@ -6,6 +6,7 @@ package pure
 import (
 	"encoding/base64"
 	"errors"
+	"path/filepath"
 	"sync/atomic"
 	"unsafe"
 )
@@ -71,6 +72,17 @@ type AotEnv struct {
 	Root   unsafe.Pointer // *Context the frame runs in
 	Active uint64         // block literal call sites (by child index) currently running
 	Done   bool           // frame has returned
+	// escaped: a block made with this env (or an inner one) may outlive the
+	// frame (proc.go escapeProc); otherwise AotEnvRelease reuses the env
+	escaped bool
+	// blocks made with this env (AotBlockSig), reused with it
+	blocks []*aotBlockProc
+}
+
+// aotBlockProc is a compiled block's Proc and state in one allocation.
+type aotBlockProc struct {
+	p  RProc
+	bd aotBlock
 }
 
 // AotBlockCallBegin marks the call site passing block literal idx as running.
@@ -95,35 +107,59 @@ type AotSig struct {
 	Params string
 	Known  bool
 	// Direct: no break and no non-local return, so proc.call may run it from Go
-	Direct bool
+	Direct       bool
+	KeywordPairs bool // the generated prologue can consume literal keyword pairs
+	File         string
+	Line         int
 }
 
 // AotScope is the method definition scope saved by AotScopePush.
 type AotScope struct {
 	private bool
+	prev    *AotScope // the enclosing compiled body's scope
+	// the class body: its class, the frame it runs above and the default
+	// visibility of its defs (a bare private & co., setDefaultVis)
+	class Value
+	ctx   *Context
+	ci    int
+	vis   uint8
 }
 
 // aotMethod is a compiled method: what a Method of kind "compiled" calls.
 type aotMethod struct {
-	fn        AotFunc
-	fn0       AotFunc0
-	fn1       AotFunc1
-	fn2       AotFunc2
-	cx        *AotCtx
-	needCtx   bool
-	acceptsKw bool
-	mid       MrbSym
-	defClass  *RClass
+	// ctxc is the last AotCtx made for a call (needCtx): reused while the
+	// method name and owner are the same (an AotCtx is never written)
+	ctxc *AotCtx
+	// params is the compiler's parameter list ("req:name;opt:x;block:b"),
+	// for Method#parameters; sigKnown when it was given
+	params       string
+	sigKnown     bool
+	file         string
+	line         int
+	fn           AotFunc
+	fn0          AotFunc0
+	fn1          AotFunc1
+	fn2          AotFunc2
+	cx           *AotCtx
+	needCtx      bool
+	acceptsKw    bool
+	keywordPairs bool
+	r2kw         bool
+	mid          MrbSym
+	defClass     *RClass
 }
 
 // aotBlock is the state of a compiled block Proc (RProc.aot).
 type aotBlock struct {
-	fn     AotFunc
-	self   Value
-	cx     *AotCtx
-	env    *AotEnv
-	direct bool // proc.call may run fn from Go: a lambda of required parameters only
-	req    int
+	fn       AotFunc
+	self     Value
+	cx       *AotCtx
+	env      *AotEnv
+	direct   bool // proc.call may run fn from Go: a lambda of required parameters only
+	pairArgs bool // exactly two required positional parameters
+	sigKnown bool
+	aspec    MrbAspec
+	params   string // the compiler's parameter list, for Proc#parameters
 }
 
 // aotSlot is a compiled method a typed fast path relies on (AotCompiledMethodOK):
@@ -146,20 +182,34 @@ type aotUnwind struct {
 type aotState struct {
 	breakClass, returnClass *RClass
 	topCx                   *AotCtx
-	scopePrivate            bool // the definition scope: top level defs are private
-	defPublic               bool // AotDefPublic
-	intDisabled             int
-	depth                   int
-	pkgTables               []*AotPkgTables
-	slots                   []aotSlot
-	core                    [aotCoreCount]aotCoreSlot
-	idx                     [aotIdxCount]aotCoreSlot
-	consts                  [aotConstCacheSize]aotConstEntry
-	symSend, symSend2       MrbSym
-	symPubSend, symCall     MrbSym
-	symToProc               MrbSym
-	mcache                  [aotMcacheSize]aotEntry
-	argBuf                  []Value
+	scopePrivate            bool      // the definition scope: top level defs are private
+	defPublic               bool      // AotDefPublic
+	scope                   *AotScope // the innermost compiled body running
+	// enterLast and enterKw: the call into a compiled method that is about
+	// to run (setEnterKw), so that its OP_ENTER knows whether the trailing
+	// Hash is keywords; matched by the address of the last argument
+	enterLast           *Value
+	enterKw             bool
+	intDisabled         int
+	depth               int
+	pkgTables           []*AotPkgTables
+	slots               []aotSlot
+	core                [aotCoreCount]aotCoreSlot
+	idx                 [aotIdxCount]aotCoreSlot
+	consts              [aotConstCacheSize]aotConstEntry
+	symSend, symSend2   MrbSym
+	symPubSend, symCall MrbSym
+	symToProc           MrbSym
+	mcache              [aotMcacheSize]aotEntry
+	argBuf              []Value
+	keywordPairs        [2 * (callMaxArgs - 1)]Value
+	keywordPairCount    int
+	directStrict        []aotStrictFrame
+}
+
+type aotStrictFrame struct {
+	p  *RProc
+	ci int
 }
 
 // aotMaxDepth bounds nested direct Go calls between compiled methods; deeper
@@ -170,8 +220,19 @@ const aotMaxDepth = 10000
 // regular Ruby value).
 var AotPending = undefValue
 
-// AotChilledLiteralTag is the OP_DEBUG tag of a chilled string literal.
-const AotChilledLiteralTag = 0x4348 // "CH"; this runtime does not chill strings
+// AotCallerDir is the directory of the Ruby file that called the running
+// Go method ("" when unknown): a compiled require_relative hook called
+// from bytecode resolves against it.
+func (mrb *MrbState) AotCallerDir() string {
+	start := mrb.c.ci - 1
+	if mrb.frameless() {
+		start = mrb.c.ci // no frame of its own: the current one is the caller's
+	}
+	if f := callerFileFrom(mrb, start); f != "" {
+		return filepath.Dir(f)
+	}
+	return ""
+}
 
 // AotInit prepares the state for compiled code. It can be called many times.
 func (mrb *MrbState) AotInit() {
@@ -207,12 +268,19 @@ func (mrb *MrbState) AotInitPkg(pkgID int, syms []string, strs []string, numICs 
 		copy(grown, st.pkgTables)
 		st.pkgTables = grown
 	}
-	t := &AotPkgTables{Syms: make([]MrbSym, len(syms)), Strs: make([]Value, len(strs)), ICs: make([]AotIC, numICs)}
-	for i, s := range syms {
-		t.Syms[i] = mrb.Intern(s)
+	var tSyms []MrbSym
+	if mrb.shared != nil {
+		tSyms = mrb.shared.getOrInternPkgSyms(pkgID, syms)
+	} else {
+		tSyms = make([]MrbSym, len(syms))
+		for i, s := range syms {
+			tSyms[i] = mrb.Intern(s)
+		}
 	}
+	t := &AotPkgTables{Syms: tSyms, Strs: make([]Value, len(strs)), ICs: make([]AotIC, numICs)}
 	for i, s := range strs {
 		t.Strs[i] = mrb.StrNew(s)
+		mrb.pinNursery(t.Strs[i])
 	}
 	st.pkgTables[pkgID] = t
 	return t
@@ -254,7 +322,22 @@ func (mrb *MrbState) AotErr() error {
 	if mrb.exc == nil {
 		return &AotError{mrb, nilValue}
 	}
+	mrb.aotCaptureBacktrace()
 	return &AotError{mrb, objValue(mrb.exc)}
+}
+
+// aotCaptureBacktrace gives a raised exception its backtrace when compiled
+// code first takes it up (returns it, AotErr, or tests it for a rescue,
+// AotExcIsUnwind), as vmUnwindRaise does for the VM: the raising compiled
+// frame is still on aotFrames then.
+func (mrb *MrbState) aotCaptureBacktrace() {
+	if mrb.exc.tt != MrbTTException {
+		return
+	}
+	e := (*RException)(unsafePointer(mrb.exc))
+	if !e.noBacktrace && e.backtrace.IsNil() && len(e.rawBT) == 0 {
+		e.rawBT = mrb.captureRawBacktrace()
+	}
 }
 
 // AotBoundaryErr takes the pending exception at the boundary of a compiled
@@ -315,14 +398,16 @@ func (mrb *MrbState) AotArgnumError(argc, min, max int) error {
 func (mrb *MrbState) aotUnwind(cls *RClass, val Value, tag unsafe.Pointer, idx int) error {
 	mrb.AotInit()
 	e := &aotUnwind{tag: tag, idx: idx, val: val}
-	e.tt, e.c = MrbTTException, cls
+	e.tt = MrbTTException
+	e.setClass(cls)
 	e.mesg = mrb.StrNew("unexpected break or return")
+	mrb.registerObj(&e.RBasic)
 	mrb.exc = &e.RBasic
 	return mrb.AotErr()
 }
 
 func (mrb *MrbState) aotCatchUnwind(cls *RClass, tag unsafe.Pointer, idx int) (Value, bool) {
-	if mrb.exc == nil || mrb.aot == nil || mrb.exc.c != cls {
+	if mrb.exc == nil || mrb.aot == nil || mrb.exc.classID != classIDOf(cls) {
 		return nilValue, false
 	}
 	u := (*aotUnwind)(unsafe.Pointer(mrb.exc))
@@ -354,10 +439,29 @@ func (mrb *MrbState) AotCatchBreak(env *AotEnv, idx int) (Value, bool) {
 // AotReturn raises a non-local return to method frame home.
 func (mrb *MrbState) AotReturn(val Value, home *AotEnv) error {
 	mrb.AotInit()
+	st := mrb.aot
+	if n := len(st.directStrict); n > 0 {
+		sf := st.directStrict[n-1]
+		if mrb.c.ci == sf.ci {
+			return mrb.aotUnwind(st.returnClass, val, unsafe.Pointer(sf.p), 0)
+		}
+	}
+	for i := mrb.c.ci; i >= 0; i-- {
+		p := mrb.c.cis[i].proc
+		if p == nil {
+			continue
+		}
+		if p.strict() && p.aot != nil && p.flags&procScope == 0 {
+			return mrb.aotUnwind(st.returnClass, val, unsafe.Pointer(p), 0)
+		}
+		if p.flags&procScope != 0 {
+			break
+		}
+	}
 	if home == nil || home.Done || home.Root != unsafe.Pointer(mrb.c) {
 		return mrb.AotSetExc(mrb.newExc(mrb.localJumpError, "unexpected return"))
 	}
-	return mrb.aotUnwind(mrb.aot.returnClass, val, unsafe.Pointer(home), 0)
+	return mrb.aotUnwind(st.returnClass, val, unsafe.Pointer(home), 0)
 }
 
 // AotCatchReturn takes a pending return to frame home.
@@ -374,10 +478,11 @@ func (mrb *MrbState) AotExcIsUnwind() bool {
 	if mrb.exc == nil {
 		return false
 	}
+	mrb.aotCaptureBacktrace()
 	if mrb.exc.tt == MrbTTBreak {
 		return true
 	}
-	return mrb.aot != nil && (mrb.exc.c == mrb.aot.breakClass || mrb.exc.c == mrb.aot.returnClass)
+	return mrb.aot != nil && (mrb.exc.classID == classIDOf(mrb.aot.breakClass) || mrb.exc.classID == classIDOf(mrb.aot.returnClass))
 }
 
 // AotIsUnwindValue reports whether v is a break or return in flight.
@@ -388,8 +493,8 @@ func (mrb *MrbState) AotIsUnwindValue(v Value) bool {
 	if mrb.aot == nil || v.Type() != MrbTTException {
 		return false
 	}
-	c := v.basic().c
-	return c == mrb.aot.breakClass || c == mrb.aot.returnClass
+	cid := v.basic().classID
+	return cid == classIDOf(mrb.aot.breakClass) || cid == classIDOf(mrb.aot.returnClass)
 }
 
 // AotLocalJumpCheck turns a break or return that found no target into a
@@ -406,8 +511,9 @@ func (mrb *MrbState) AotLocalJumpCheck() {
 // false) or the top level (private true: methods defined there are private).
 func (mrb *MrbState) AotScopePush(class Value, private bool) *AotScope {
 	mrb.AotInit()
-	s := &AotScope{private: mrb.aot.scopePrivate}
+	s := &AotScope{private: mrb.aot.scopePrivate, prev: mrb.aot.scope, class: class, ctx: mrb.c, ci: mrb.c.ci}
 	mrb.aot.scopePrivate = private
+	mrb.aot.scope = s
 	return s
 }
 
@@ -415,6 +521,7 @@ func (mrb *MrbState) AotScopePush(class Value, private bool) *AotScope {
 func (mrb *MrbState) AotScopePop(s *AotScope) {
 	if s != nil && mrb.aot != nil {
 		mrb.aot.scopePrivate = s.private
+		mrb.aot.scope = s.prev
 	}
 }
 
@@ -516,11 +623,13 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 		return nil
 	}
 	am := &aotMethod{fn: fn, fn0: fast.Fn0, fn1: fast.Fn1, fn2: fast.Fn2, cx: cx, needCtx: needCtx,
-		acceptsKw: sig.Known && sig.Aspec&0x7e != 0, mid: mid, defClass: cls}
+		acceptsKw: sig.Known && sig.Aspec&0x7e != 0, keywordPairs: sig.KeywordPairs, mid: mid, defClass: cls}
 	aspec := MrbAspec(sig.Aspec)
 	if !sig.Known {
 		aspec = ArgsAny()
 	}
+	am.params, am.sigKnown = sig.Params, sig.Known
+	am.file, am.line = sig.File, sig.Line
 	vis := VisPublic
 	if !mrb.aot.defPublic {
 		if mrb.aot.scopePrivate && cls == mrb.objectClass {
@@ -530,9 +639,36 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 			vis = VisPrivate
 		}
 	}
-	m := Method{Func: am.trampoline, Aspec: aspec, Vis: vis, aot: am, needsFrame: needCtx}
+	modFunc := false
+	if sc := mrb.aot.scope; !mrb.aot.defPublic && sc != nil && sc.class.Class() == cls {
+		switch sc.vis {
+		case visModuleFunc:
+			modFunc = true
+		case VisPrivate, VisProtected:
+			if vis == VisPublic {
+				vis = sc.vis
+			}
+		}
+	}
+	var mFlags uint8
+	if needCtx {
+		mFlags |= methodFlagNeedsFrame
+	}
+	m := Method{Func: am.trampoline, Aspec: aspec, Vis: vis, aot: am, flags: mFlags}
+	if modFunc {
+		// after a bare module_function: a public singleton method too, the
+		// instance method private (as defineMethodVM)
+		sm := m
+		sm.Vis = VisPublic
+		mrb.DefineMethodRaw(mrb.singletonClassOf(&cls.RBasic), mid, sm)
+		m.Vis = VisPrivate
+	}
 	mrb.DefineMethodRaw(cls, mid, m)
 	mrb.noteRedefinition(cls, mid)
+	if err := mrb.methodAdded(cls, mid); err != nil {
+		// compiled code checks mrb.HasExc() after a definition
+		mrb.exc = mrb.errExc(err)
+	}
 	return am
 }
 
@@ -552,6 +688,16 @@ func (mrb *MrbState) aotDefClass(target Value) *RClass {
 		}
 	}
 	return cls
+}
+
+// ctxFor is the AotCtx of a call of am as name, found in owner.
+func (am *aotMethod) ctxFor(name MrbSym, owner unsafe.Pointer) *AotCtx {
+	if c := am.ctxc; c != nil && c.Mid == name && c.Super == owner {
+		return c
+	}
+	c := &AotCtx{Cref: am.cx.Cref, Mid: name, Super: owner}
+	am.ctxc = c
+	return c
 }
 
 // trampoline runs the compiled method when the VM or a Go caller calls it as
@@ -574,11 +720,18 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 			if tc == nil {
 				tc = am.defClass
 			}
-			cx = &AotCtx{Cref: am.cx.Cref, Mid: mid, Super: unsafe.Pointer(tc)}
+			cx = am.ctxFor(mid, unsafe.Pointer(tc))
 		}
 	}
 	var res Value
 	var err error
+	// GetArgs gives the keyword Hash as the last argument
+	kw := !mrb.frameless() && mrb.GetArgsKw().Type() == MrbTTHash
+	if am.r2kw && kw && len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+		// ruby2_keywords: the keywords stay keywords when splatted on
+		// (aotInvoke does the same for a compiled caller)
+		args[len(args)-1].basic().flags |= hashFlagRuby2Kw
+	}
 	if blk.IsNil() {
 		switch {
 		case len(args) == 0 && am.fn0 != nil:
@@ -588,9 +741,11 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 		case len(args) == 2 && am.fn2 != nil:
 			res, err = am.fn2(mrb, self, nilValue, cx, args[0], args[1])
 		default:
+			mrb.setEnterKw(args, kw)
 			res, err = am.fn(mrb, self, args, blk, cx, nil)
 		}
 	} else {
+		mrb.setEnterKw(args, kw)
 		res, err = am.fn(mrb, self, args, blk, cx, nil)
 	}
 	if err != nil {
@@ -605,17 +760,32 @@ func (mrb *MrbState) AotDefineVMMethod(target Value, mid MrbSym, cx *AotCtx, cod
 	if cls == nil {
 		return
 	}
-	code, err := base64.StdEncoding.DecodeString(codeBase64)
-	if err != nil || len(code) == 0 {
-		mrb.Raise(mrb.runtimeError, "invalid VM method bytecode")
-		return
+	var ir *Irep
+	if mrb.shared != nil {
+		var err error
+		ir, err = mrb.shared.getOrLoadVMMethod(codeBase64)
+		if err != nil {
+			if err.Error() == "invalid VM method bytecode" {
+				mrb.Raise(mrb.runtimeError, "invalid VM method bytecode")
+			} else {
+				mrb.RaiseError(err)
+			}
+			return
+		}
+	} else {
+		code, err := base64.StdEncoding.DecodeString(codeBase64)
+		if err != nil || len(code) == 0 {
+			mrb.Raise(mrb.runtimeError, "invalid VM method bytecode")
+			return
+		}
+		lb, err := ReadIrep(mrb.SymbolTable, code)
+		if err != nil {
+			mrb.RaiseError(err)
+			return
+		}
+		ir = lb.Irep
 	}
-	lb, err := ReadIrep(mrb.SymbolTable, code)
-	if err != nil {
-		mrb.RaiseError(err)
-		return
-	}
-	p := mrb.procAlloc(lb.Irep)
+	p := mrb.procAlloc(ir)
 	p.upper = mrb.aotScopeProcs(cx)
 	p.tc = cls
 	if cx != nil && !cx.DefTarget.IsNil() {
@@ -689,17 +859,8 @@ func (mrb *MrbState) AotFrameLine(fp int, line int32) {}
 // AotFramePop pops shadow frames back to fp.
 func (mrb *MrbState) AotFramePop(fp int) {}
 
-// GCArenaSave returns the GC arena index (Go's collector has no arena).
-func (mrb *MrbState) GCArenaSave() int32 { return 0 }
-
-// GCArenaRestore restores the GC arena index.
-func (mrb *MrbState) GCArenaRestore(int32) {}
-
-// GCRegister keeps v alive (Go's collector already does).
-func (mrb *MrbState) GCRegister(v Value) {}
-
-// AotProtect keeps v alive in the GC arena (nothing to do).
-func (mrb *MrbState) AotProtect(v Value) {}
+// AotProtect keeps v alive in the GC arena.
+func (mrb *MrbState) AotProtect(v Value) { mrb.GCProtect(v) }
 
 // AotKeep keeps v alive across a loop back edge (nothing to do).
 func (mrb *MrbState) AotKeep(v Value) {}
@@ -710,21 +871,34 @@ func (mrb *MrbState) AotWB(env *AotEnv) {}
 // AotWBVal is AotWB for a stored value (nothing to do).
 func (mrb *MrbState) AotWBVal(env *AotEnv, v Value) {}
 
-// AotHasHook reports an armed asynchronous hook (none in this runtime).
-func (mrb *MrbState) AotHasHook() bool { return false }
+// AotHasHook is typed code's safepoint, polled at loop back edges: a time
+// slice ends in place; true when the typed code must leave for the generic
+// code, which raises (typedSafepoint).
+func (mrb *MrbState) AotHasHook() bool { return mrb.intr.Load() != 0 && mrb.typedSafepoint() }
 
-// AotHookPending reports an armed hook (none).
-func (mrb *MrbState) AotHookPending() bool { return false }
+// AotHookPending is AotHasHook for typed block loops, which leave for the
+// generic loop at the same iteration (deopt) when it returns true.
+func (mrb *MrbState) AotHookPending() bool { return mrb.intr.Load() != 0 && mrb.typedSafepoint() }
 
-// AotNeedBackEdge reports whether a loop back edge has work to do (none).
-func (mrb *MrbState) AotNeedBackEdge(ai int32) bool { return false }
+// AotNeedBackEdge reports whether a loop back edge has work to do: a
+// request for the running thread (safepoint in thread.go).
+func (mrb *MrbState) AotNeedBackEdge(ai int32) bool { return mrb.intr.Load() != 0 }
 
-// AotBackEdge services a loop back edge; true when an exception is pending.
-func (mrb *MrbState) AotBackEdge(ai int32, env *AotEnv) bool { return mrb.exc != nil }
+// AotBackEdge services a loop back edge (the thread's safepoint); true when
+// an exception is pending. The frame's objects stay alive through the
+// thread's GC arena, where they were registered, while other threads run.
+func (mrb *MrbState) AotBackEdge(ai int32, env *AotEnv) bool { return mrb.aotSafepoint() }
 
-// AotProtectRegs re-protects registers after an arena reset; true when an
-// exception is pending.
-func (mrb *MrbState) AotProtectRegs(ai int32, r []Value) bool { return mrb.exc != nil }
+// AotProtectRegs is AotBackEdge for a frame without an env.
+func (mrb *MrbState) AotProtectRegs(ai int32, r []Value) bool { return mrb.aotSafepoint() }
+
+func (mrb *MrbState) aotSafepoint() bool {
+	if err := mrb.safepoint(); err != nil {
+		mrb.exc = mrb.errExc(err)
+		return true
+	}
+	return mrb.exc != nil
+}
 
 // --- typed fast path guards ---------------------------------------------------------
 
@@ -784,6 +958,9 @@ func (mrb *MrbState) AotCompiledMethodOK(recv Value, mid MrbSym, slot int) bool 
 		return false
 	}
 	s.cls, s.serial = cls, cls.serial
+	if mrb.isNurseryVal(cls.val) {
+		mrb.noteDirtyAotSlot(s)
+	}
 	return true
 }
 

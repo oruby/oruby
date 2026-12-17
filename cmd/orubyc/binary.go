@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/compiler"
@@ -50,6 +51,7 @@ type binaryOptions struct {
 	OrbImage string               // exe: the .orb to embed
 	OrbName  string               // exe: the name it runs under ($0's .orb)
 	Prefix   string               // dev: the ORuby install whose libraries it uses
+	FastPath FastPathConfig       // declarative fast-path config from oruby.yml
 	Verbose  bool
 }
 
@@ -206,6 +208,9 @@ func buildBinary(root string, o binaryOptions) error {
 	if err := os.WriteFile(filepath.Join(mainDir, "zz_oruby_build.go"), g.Bytes(), 0o644); err != nil {
 		return err
 	}
+	if err := writeFastPathFile(mainDir, o.FastPath); err != nil {
+		return err
+	}
 	out, err := filepath.Abs(o.Out)
 	if err != nil {
 		return err
@@ -280,7 +285,7 @@ func buildProjectBinary(prog, projectDir string, cfg *OrubyConfig, groups []stri
 	if err != nil {
 		return err
 	}
-	o := binaryOptions{Out: out, Work: work, Exts: exts, GoExts: goExts, Verbose: verbose}
+	o := binaryOptions{Out: out, Work: work, Exts: exts, GoExts: goExts, FastPath: cfg.FastPath, Verbose: verbose}
 	if orbPath != "" {
 		o.OrbImage = orbPath
 		o.OrbName = filepath.Base(orbPath)
@@ -371,24 +376,52 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 	if isPure {
 		runtimeMode = compiler.RuntimePure
 	}
+	isIbis := strings.EqualFold(cfg.Target, "ibis")
+	var evals []compiler.EvalSource
+	if path := cfg.Compiler.IbisEvals; isIbis && path != "" {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(projectDir, path)
+		}
+		evals, err = compiler.ReadEvalSources(path)
+		if err != nil {
+			return err
+		}
+	}
 	comp := compiler.New(compiler.Options{
-		PackageName:    "main",
-		Runtime:        runtimeMode,
-		Standalone:     true,
-		GoExts:         goExts,
-		RBSPaths:       rbsPaths,
-		CheckRBS:       cfg.Compiler.CheckRBS,
-		OrbProjectOnly: cfg.Compiler.AOTScope == "app",
-		OrbVMFiles:     cfg.Compiler.AOTVMFiles,
-		GroupSize:      -1,
-		ModulePath:     generatedModulePath + "/main",
-		NoFormat:       true,
+		PackageName:      "main",
+		Runtime:          runtimeMode,
+		Standalone:       true,
+		GoExts:           goExts,
+		RBSPaths:         rbsPaths,
+		CheckRBS:         cfg.Compiler.CheckRBS,
+		OrbProjectOnly:   cfg.Compiler.AOTScope == "app",
+		OrbGemFiles:      cfg.Compiler.AOTGemFiles,
+		OrbVMFiles:       append(append([]string(nil), cfg.Compiler.AOTVMFiles...), vmSupportFiles...),
+		BoundedOrbAOT:    isIbis && cfg.Compiler.AOTScope == "all",
+		PureSourceFrames: isIbis && cfg.Compiler.AOTScope == "all",
+		NoOrbSource:      cfg.Compiler.NoOrbSource,
+		OrbSourceKeep:    cfg.Compiler.OrbSourceKeep,
+		Progress: func(stage string, _, _ int, item string) {
+			if stage == "vm" {
+				fmt.Fprintf(os.Stderr, "%s build: keeping %s in the ORB (AOT size budget)\n", prog, item)
+			}
+		},
+		Evals:       evals,
+		GroupSize:   -1,
+		ModulePath:  generatedModulePath + "/main",
+		SourceNames: isIbis,
+		NoFormat:    !isIbis,
 	})
 	if _, err := comp.CompilePackageDir(mrb, orbPath, nil, nil, mainDir); err != nil {
 		return fmt.Errorf("native Go codegen failed: %w", err)
 	}
 	for _, d := range comp.RBSDiagnostics {
 		fmt.Fprintf(os.Stderr, "%s build: warning: RBS: %s\n", prog, d)
+	}
+	if isIbis {
+		for _, skipped := range comp.Skipped {
+			fmt.Fprintf(os.Stderr, "%s build: warning: %v\n", prog, skipped)
+		}
 	}
 
 	zzPath := filepath.Join(mainDir, "zz_oruby_build.go")
@@ -409,9 +442,13 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 			"github.com/oruby/oruby/gem/marshal",
 			"github.com/oruby/oruby/gem/nethttp",
 			"github.com/oruby/oruby/gem/racc",
+			"github.com/oruby/oruby/gem/process",
 			"github.com/oruby/oruby/gem/rack",
 			"github.com/oruby/oruby/gem/regexp",
 			"github.com/oruby/oruby/gem/regexp/full",
+			"github.com/oruby/oruby/gem/signal",
+			"github.com/oruby/oruby/gem/socket",
+			"github.com/oruby/oruby/gem/stdlib",
 			"github.com/oruby/oruby/gem/strscan",
 			"github.com/oruby/oruby/gem/time",
 			"github.com/oruby/oruby/gem/uri",
@@ -439,6 +476,10 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		}
 	}
 
+	if err := writeFastPathFile(mainDir, cfg.FastPath); err != nil {
+		return err
+	}
+
 	// Replace the generated package tree after codegen succeeds so rebuilding
 	// with a narrower AOT scope cannot retain modules from the last build.
 	dest := filepath.Join(goOutDir, "main")
@@ -446,6 +487,56 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		return err
 	}
 	return os.Rename(mainDir, dest)
+}
+
+func writeFastPathFile(mainDir string, fp FastPathConfig) error {
+	if !fp.Enabled {
+		return nil
+	}
+	var ttl time.Duration
+	if fp.Auth.TTL != "" {
+		var err error
+		ttl, err = time.ParseDuration(fp.Auth.TTL)
+		if err != nil {
+			return fmt.Errorf("invalid fastpath.auth.ttl %q: %w", fp.Auth.TTL, err)
+		}
+	}
+	var b bytes.Buffer
+	b.WriteString("// Code generated by oruby build. DO NOT EDIT.\n\npackage main\n\nimport (\n")
+	b.WriteString("\t\"os\"\n")
+	if ttl > 0 {
+		b.WriteString("\t\"time\"\n")
+	}
+	b.WriteString("\n\t\"github.com/oruby/oruby/gem/rack\"\n")
+	b.WriteString(")\n\nfunc init() {\n")
+	b.WriteString("\track.SetDefaultFastPath(rack.FastPathOptions{\n")
+	b.WriteString("\t\tEnabled:       true,\n")
+	if fp.Health != "" {
+		fmt.Fprintf(&b, "\t\tHealthPath:    %q,\n", fp.Health)
+	}
+	if len(fp.PublicRoutes) > 0 {
+		fmt.Fprintf(&b, "\t\tPublicRoutes:  %#v,\n", fp.PublicRoutes)
+	}
+	b.WriteString("\t\tSecretKeyBase: os.Getenv(\"SECRET_KEY_BASE\"),\n")
+	if fp.Auth.Enabled {
+		b.WriteString("\t\tAuth: rack.AuthFastPathOptions{\n")
+		b.WriteString("\t\t\tEnabled:       true,\n")
+		if fp.Auth.SessionCookie != "" {
+			fmt.Fprintf(&b, "\t\t\tSessionCookie: %q,\n", fp.Auth.SessionCookie)
+		}
+		if fp.Auth.AuthCookie != "" {
+			fmt.Fprintf(&b, "\t\t\tAuthCookie:    %q,\n", fp.Auth.AuthCookie)
+		}
+		if ttl > 0 {
+			fmt.Fprintf(&b, "\t\t\tTTL:           time.Duration(%d),\n", ttl)
+		}
+		if len(fp.Auth.Routes) > 0 {
+			fmt.Fprintf(&b, "\t\t\tRoutes:        %#v,\n", fp.Auth.Routes)
+		}
+		b.WriteString("\t\t},\n")
+	}
+	b.WriteString("\t})\n}\n")
+	return os.WriteFile(filepath.Join(mainDir, "zz_oruby_fastpath.go"), b.Bytes(), 0o644)
 }
 
 // packStdlib adds ORuby's Ruby libraries (lib/oruby/<version>) to an exe's
@@ -466,7 +557,16 @@ func packStdlib(builder *oruby.OrbBuilder, pack func(inPath, vpath string) error
 		if rel == "." {
 			return nil
 		}
-		top := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
+		rel = filepath.ToSlash(rel)
+		// Gems such as rqrcode_core use Gem::Deprecate with the bundled
+		// RubyGems substitute too.
+		if rel == "rubygems/deprecate.rb" {
+			return pack(p, "stdlib/"+rel)
+		}
+		if rel == "rubygems" {
+			return nil
+		}
+		top := strings.SplitN(rel, "/", 2)[0]
 		if skip[top] {
 			if d.IsDir() {
 				return filepath.SkipDir
@@ -476,6 +576,6 @@ func packStdlib(builder *oruby.OrbBuilder, pack func(inPath, vpath string) error
 		if d.IsDir() {
 			return nil
 		}
-		return pack(p, "stdlib/"+filepath.ToSlash(rel))
+		return pack(p, "stdlib/"+rel)
 	})
 }

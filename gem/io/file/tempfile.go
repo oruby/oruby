@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	gemIO "github.com/oruby/oruby/gem/io"
 	rt "github.com/oruby/oruby/rt"
 )
 
@@ -333,7 +334,7 @@ func tmpCreate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if anonymous {
 		// no name: unlinked now, its path the directory's
 		_ = os.Remove(path)
-		rt.SetIV(mrb, file, "@__oruby_path", mrb.StrNew(filepath.Dir(path)+string(filepath.Separator)))
+		rt.SetIV(mrb, file, "@__oruby_path", mrb.StrNew(filepath.ToSlash(filepath.Dir(path))+"/"))
 	}
 	if block.IsNil() {
 		return file
@@ -420,6 +421,9 @@ func tmpPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func tmpSize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !tmpClosed(mrb, self) {
 		if f, ok := tmpFile(mrb, self); ok {
+			if err := gemIO.WbufFlush(mrb, self); err != nil { // as MRI's: flushes
+				return mrb.RaiseError(err)
+			}
 			if st, err := f.Stat(); err == nil {
 				return rt.Int64(st.Size())
 			}

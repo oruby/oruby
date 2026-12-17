@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package nio4r
 
 import "github.com/oruby/oruby"

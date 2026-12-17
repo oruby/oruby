@@ -163,3 +163,44 @@ func TestRClass_Super(t *testing.T) {
 
 	ExpectEql(t, class.Super().Name(), "Object")
 }
+
+func TestClassSubclassesNoFullGC(t *testing.T) {
+	mrb := MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`
+		class SubBase; end
+		class SubChild1 < SubBase; end
+		class SubGrand < SubChild1; end
+		sub_anon = Class.new(SubBase)
+		class << SubBase; end
+
+		gc_before = GC.stat[:major_gc_count]
+		subs = SubBase.subclasses
+		subs_cached = SubBase.subclasses
+		class SubChild2 < SubBase; end
+		subs_after_def = SubBase.subclasses
+		sub_anon2 = Class.new(SubBase)
+		subs_after_anon = SubBase.subclasses
+		gc_after = GC.stat[:major_gc_count]
+		[
+			subs.include?(SubChild1),
+			subs.include?(sub_anon),
+			!subs.include?(SubGrand),
+			subs.size == 2,
+			subs_cached.size == 2,
+			subs_after_def.include?(SubChild2) && subs_after_def.size == 3,
+			subs_after_anon.include?(sub_anon2) && subs_after_anon.size == 4,
+			SubGrand.subclasses == [],
+			gc_after == gc_before,
+		]
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 9; i++ {
+		if !mrb.AryEntry(v, i).Bool() {
+			t.Fatalf("subclasses check[%d] failed", i)
+		}
+	}
+}

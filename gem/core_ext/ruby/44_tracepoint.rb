@@ -173,9 +173,14 @@ class TracePoint
     ev[4]
   end
 
+  # script_compiled's: the eval'd source as RubyVM::InstructionSequence's
+  # stand-in (43_source_range.rb), its path the eval's as MRI names it
   def instruction_sequence
-    __oruby_ev
-    raise RuntimeError, "not supported by this event"
+    ev = __oruby_ev
+    raise RuntimeError, "not supported by this event" unless ev[0] == :script_compiled
+    iseq = RubyVM::InstructionSequence.send(:new, ev[4].to_s, "(eval at #{ev[5]}:#{ev[6]})", nil, 1)
+    iseq.instance_variable_set(:@__oruby_type, :eval)
+    iseq
   end
 
   def parameters

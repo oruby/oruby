@@ -13,6 +13,9 @@ extern "C" {
 #include <limits.h>
 #include <stdlib.h>
 #include <math.h>
+/* before mrbconf.h: its UINT64_MAX == SIZE_MAX picks MRB_64BIT, and MinGW's
+   <limits.h> defines SIZE_MAX alone (MRB_32BIT, not libmruby's layout) */
+#include <stdint.h>
 #include "mrbconf.h"
 #include "mruby.h"
 #include "mruby/proc.h"
@@ -529,6 +532,7 @@ enum {
   GO_MRB_OP_ENSURE_FLOAT,
   GO_MRB_OP_AS_INT64,
   GO_MRB_OP_AS_UINT64,
+  GO_MRB_OP_AS_FLOAT,
   GO_MRB_OP_ARY_DUP,
   GO_MRB_OP_STR_DUP_FROZEN,
 };
@@ -548,6 +552,7 @@ _go_mrb_op_body(mrb_state *mrb, void *data) {
   case GO_MRB_OP_ENSURE_FLOAT: return mrb_ensure_float_type(mrb, d->v);
   case GO_MRB_OP_AS_INT64: d->i64 = mrb_as_int64(mrb, d->v); return d->v;
   case GO_MRB_OP_AS_UINT64: d->u64 = mrb_as_uint64(mrb, d->v); return d->v;
+  case GO_MRB_OP_AS_FLOAT: return mrb_float_value(mrb, mrb_as_float(mrb, d->v));
   case GO_MRB_OP_ARY_DUP: return mrb_ary_dup(mrb, d->v);
   case GO_MRB_OP_STR_DUP_FROZEN: return mrb_str_dup_frozen(mrb, d->v);
   }
@@ -560,6 +565,67 @@ _mrb_protected_op(mrb_state *mrb, int op, mrb_value v, mrb_value *result, int64_
   int status = _go_mrb_protect(mrb, _go_mrb_op_body, &d, result);
   if (i64) *i64 = d.i64;
   if (u64) *u64 = d.u64;
+  return status;
+}
+
+/* Class and module definition from Go. Defining a name that is taken
+   raises (TypeError "X is not a module", a superclass mismatch, a frozen
+   namespace, an autoload that fails): then the call runs protected, so the
+   raise comes back to Go instead of a longjmp across Go frames. A new name
+   (the common case at startup) takes the direct call. */
+enum {
+  GO_MRB_DEF_MODULE = 0,       /* mrb_define_module_id */
+  GO_MRB_DEF_MODULE_UNDER,     /* mrb_define_module_under_id */
+  GO_MRB_DEF_CLASS,            /* mrb_define_class_id */
+  GO_MRB_DEF_CLASS_UNDER,      /* mrb_define_class_under_id */
+};
+
+typedef struct { int kind; struct RClass *outer; mrb_sym id; struct RClass *super; } _go_mrb_def_data;
+
+static mrb_value
+_go_mrb_def_body(mrb_state *mrb, void *data) {
+  _go_mrb_def_data *d = (_go_mrb_def_data *)data;
+  struct RClass *c = NULL;
+  mrb_bool module = d->kind == GO_MRB_DEF_MODULE || d->kind == GO_MRB_DEF_MODULE_UNDER;
+  struct RClass *ns = (d->kind == GO_MRB_DEF_MODULE || d->kind == GO_MRB_DEF_CLASS) ? mrb->object_class : d->outer;
+  if (mrb_const_defined_at(mrb, mrb_obj_value(ns), d->id)) {
+    /* MRI's messages: "Net is not a module", "Zlib is not a class (Integer)" */
+    mrb_value old = mrb_const_get(mrb, mrb_obj_value(ns), d->id);
+    enum mrb_vtype want = module ? MRB_TT_MODULE : MRB_TT_CLASS;
+    if (mrb_type(old) != want) {
+      const char *what = module ? "module" : "class";
+      if (mrb_type(old) == MRB_TT_CLASS || mrb_type(old) == MRB_TT_MODULE) {
+        mrb_raisef(mrb, E_TYPE_ERROR, "%n is not a %s", d->id, what);
+      }
+      mrb_raisef(mrb, E_TYPE_ERROR, "%n is not a %s (%C)", d->id, what, mrb_obj_class(mrb, old));
+    }
+  }
+  switch (d->kind) {
+  case GO_MRB_DEF_MODULE: c = mrb_define_module_id(mrb, d->id); break;
+  case GO_MRB_DEF_MODULE_UNDER: c = mrb_define_module_under_id(mrb, d->outer, d->id); break;
+  case GO_MRB_DEF_CLASS: c = mrb_define_class_id(mrb, d->id, d->super); break;
+  case GO_MRB_DEF_CLASS_UNDER: c = mrb_define_class_under_id(mrb, d->outer, d->id, d->super); break;
+  }
+  return mrb_obj_value(c);
+}
+
+static int
+_mrb_protected_define(mrb_state *mrb, int kind, struct RClass *outer, mrb_sym id, struct RClass *super,
+                      struct RClass **out, mrb_value *exc) {
+  _go_mrb_def_data d = { kind, outer, id, super };
+  struct RClass *ns = (kind == GO_MRB_DEF_MODULE || kind == GO_MRB_DEF_CLASS) ? mrb->object_class : outer;
+  if (!mrb_frozen_p((struct RBasic *)ns) && !mrb_const_defined_at(mrb, mrb_obj_value(ns), id)) {
+    *out = mrb_class_ptr(_go_mrb_def_body(mrb, &d));
+    return GO_MRB_OUTCOME_SUCCESS;
+  }
+  mrb_value r;
+  int status = _go_mrb_protect(mrb, _go_mrb_def_body, &d, &r);
+  if (status != GO_MRB_OUTCOME_SUCCESS) {
+    *exc = r;
+    *out = NULL;
+    return status;
+  }
+  *out = mrb_class_ptr(r);
   return status;
 }
 
@@ -660,17 +726,42 @@ static void _mrb_clone_unfreeze(mrb_value v) {
 // Kernel#load(file, wrap): the code compiles with the wrap module as its
 // target class (methods, constants, class bodies) and runs with self (a
 // copy of main extended with it)
-typedef struct { const char *source; size_t length; mrb_ccontext *context; struct RClass *klass; mrb_value self; mrb_bool bytecode; } _go_mrb_load_wrap_data;
+typedef struct { const char *source; size_t length; mrb_ccontext *context; struct RClass *klass; mrb_value self; mrb_bool bytecode; const char *orb_path; struct mrb_parser_state *parser; } _go_mrb_load_wrap_data;
+
+void oruby_relocate_orb_proc(mrb_state *mrb, struct RProc *proc, const char *source, const char *path);
 
 static mrb_value
 _go_mrb_load_wrap_body(mrb_state *mrb, void *data) {
   _go_mrb_load_wrap_data *w = (_go_mrb_load_wrap_data *)data;
   w->context->no_exec = TRUE;
   w->context->target_class = w->klass;
-  mrb_value pv = w->bytecode ? mrb_load_irep_buf_cxt(mrb, w->source, w->length, w->context) :
-    mrb_load_nstring_cxt(mrb, w->source, w->length, w->context);
+  mrb_value pv;
+  if (w->parser) {
+    if (!w->parser->tree || w->parser->nerr) {
+      w->context->parser_nerr = w->parser->nerr;
+      if (mrb->exc == NULL) {
+        const char *message = w->parser->error_buffer[0].message ? w->parser->error_buffer[0].message : "syntax error";
+        mrb->exc = mrb_obj_ptr(mrb_exc_new(mrb, E_SYNTAX_ERROR, message, strlen(message)));
+      }
+      mrb_parser_free(w->parser);
+      return mrb_undef_value();
+    }
+    struct RProc *gp = mrb_generate_code(mrb, w->parser);
+    mrb_parser_free(w->parser);
+    if (!gp) {
+      if (mrb->exc == NULL) {
+        mrb->exc = mrb_obj_ptr(mrb_exc_new_lit(mrb, E_SCRIPT_ERROR, "codegen error"));
+      }
+      return mrb_undef_value();
+    }
+    pv = mrb_obj_value(gp);
+  } else {
+    pv = w->bytecode ? mrb_load_irep_buf_cxt(mrb, w->source, w->length, w->context) :
+      mrb_load_nstring_cxt(mrb, w->source, w->length, w->context);
+  }
   if (!mrb_proc_p(pv)) return pv; /* a syntax error: mrb->exc */
   struct RProc *proc = mrb_proc_ptr(pv);
+  if (w->orb_path) oruby_relocate_orb_proc(mrb, proc, w->orb_path, w->context->filename);
   struct RProc *root = mrb_proc_new(mrb, NULL);
   root->upper = NULL;
   MRB_PROC_SET_TARGET_CLASS(root, mrb->object_class);
@@ -682,8 +773,14 @@ _go_mrb_load_wrap_body(mrb_state *mrb, void *data) {
 }
 
 static int
-_mrb_load_wrapped(mrb_state *mrb, const char *source, size_t length, mrb_ccontext *context, struct RClass *klass, mrb_value self, mrb_bool bytecode, mrb_value *result) {
-  _go_mrb_load_wrap_data w = { source, length, context, klass, self, bytecode };
+_mrb_load_wrapped(mrb_state *mrb, const char *source, size_t length, mrb_ccontext *context, struct RClass *klass, mrb_value self, mrb_bool bytecode, const char *orb_path, mrb_value *result) {
+  _go_mrb_load_wrap_data w = { source, length, context, klass, self, bytecode, orb_path, NULL };
+  return _go_mrb_protect(mrb, _go_mrb_load_wrap_body, &w, result);
+}
+
+static int
+_mrb_load_wrapped_parser(mrb_state *mrb, struct mrb_parser_state *parser, mrb_ccontext *context, struct RClass *klass, mrb_value self, mrb_value *result) {
+  _go_mrb_load_wrap_data w = { NULL, 0, context, klass, self, FALSE, NULL, parser };
   return _go_mrb_protect(mrb, _go_mrb_load_wrap_body, &w, result);
 }
 
@@ -711,10 +808,32 @@ _mrb_load_exec(mrb_state *mrb, struct mrb_parser_state *parser, mrb_ccontext *co
   return _go_mrb_protect(mrb, _go_mrb_load_exec_body, &load, result);
 }
 
+/* a file's bytecode runs as mrb_load_exec() runs its compiled source: the
+   proc is the top of its own scope (no upper: mrb_proc_new() gave it the
+   running frame's proc, which constant lookup and backtraces would walk up
+   to, '<top (required)>' becoming the caller's method), its class is the
+   context's or Object, set on the running frame too, and the context's
+   keep_lv kept */
 static mrb_value
 _go_mrb_load_irep_body(mrb_state *mrb, void *data) {
   _go_mrb_load_irep_data *load = (_go_mrb_load_irep_data *)data;
-  return mrb_load_irep_buf_cxt(mrb, load->buffer, load->length, load->context);
+  mrb_ccontext *c = load->context;
+  mrb_bool no_exec = c && c->no_exec;
+  if (c) c->no_exec = TRUE;
+  mrb_value v = mrb_load_irep_buf_cxt(mrb, load->buffer, load->length, c);
+  if (c) c->no_exec = no_exec;
+  if (c == NULL || no_exec || !mrb_proc_p(v)) {
+    if (c == NULL && mrb_proc_p(v)) return mrb_top_run(mrb, mrb_proc_ptr(v), mrb_top_self(mrb), 0);
+    return v;
+  }
+  struct RProc *proc = mrb_proc_ptr(v);
+  struct RClass *target = c->target_class ? c->target_class : mrb->object_class;
+  mrb_int keep = 0;
+  proc->upper = NULL;
+  if (c->keep_lv) keep = c->slen + 1;
+  else c->keep_lv = TRUE;
+  if (mrb->c->ci) mrb_vm_ci_target_class_set(mrb->c->ci, target);
+  return mrb_top_run(mrb, proc, mrb_top_self(mrb), keep);
 }
 
 static int
@@ -722,6 +841,9 @@ _mrb_load_irep_buf_cxt(mrb_state *mrb, const void *buffer, size_t length, mrb_cc
   _go_mrb_load_irep_data load = { buffer, length, context };
   return _go_mrb_protect(mrb, _go_mrb_load_irep_body, &load, result);
 }
+
+int oruby_load_orb_irep(mrb_state *mrb, const void *buffer, size_t length,
+                        mrb_ccontext *context, const char *source_path, mrb_value *result);
 
 static mrb_value
 _go_mrb_load_static_irep_body(mrb_state *mrb, void *data) {

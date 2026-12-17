@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -18,28 +20,33 @@ import (
 // --- values --------------------------------------------------------------------
 
 // AotInt is the payload of an Integer.
-func AotInt(v Value) int64 { return int64(v.n) }
+func AotInt(v Value) int64 { return v.Int() }
 
 // AotFixnum makes an Integer.
-func AotFixnum(n int64) Value { return Value{p: pInt, n: uint64(n)} }
+func AotFixnum(n int64) Value {
+	if fitsFixnum(n) {
+		return IntValue(n)
+	}
+	return globalBigValue(n)
+}
 
 // AotFloat is the payload of a Float.
-func AotFloat(v Value) float64 { return math.Float64frombits(v.n) }
+func AotFloat(v Value) float64 { return v.Float() }
 
 // AotF64 converts IEEE 754 bits (exact float literals).
 func AotF64(bits uint64) float64 { return math.Float64frombits(bits) }
 
 // AotFloatValue makes a Float.
-func (mrb *MrbState) AotFloatValue(f float64) Value { return FloatValue(f) }
+func (mrb *MrbState) AotFloatValue(f float64) Value { return mrb.FloatValue(f) }
 
 // AotIsNil reports nil.
-func (v Value) AotIsNil() bool { return v.p == nil }
+func (v Value) AotIsNil() bool { return v == 0 }
 
 // Float64 is the payload of a Float (an Integer converted).
 func (v Value) Float64() float64 { return v.Float() }
 
 // Bool is Ruby truthiness.
-func (v Value) Bool() bool { return v.p != nil && v.p != pFalse }
+func (v Value) Bool() bool { return v.Truthy() }
 
 // Int64 is the payload of an Integer.
 func (v Value) Int64() int64 { return v.Int() }
@@ -54,13 +61,28 @@ func (v Value) Pointer() uintptr { return uintptr(v.Ptr()) }
 func (v Value) IsHash() bool { return v.Type() == MrbTTHash }
 
 // NilValue & co. as methods, the cgo package's spelling.
-func (mrb *MrbState) NilValue() Value           { return nilValue }
-func (mrb *MrbState) TrueValue() Value          { return trueValue }
-func (mrb *MrbState) FalseValue() Value         { return falseValue }
-func (mrb *MrbState) BoolValue(b bool) Value    { return BoolValue(b) }
-func (mrb *MrbState) FixnumValue(n int64) Value { return IntValue(n) }
+func (mrb *MrbState) NilValue() Value        { return nilValue }
+func (mrb *MrbState) TrueValue() Value       { return trueValue }
+func (mrb *MrbState) FalseValue() Value      { return falseValue }
+func (mrb *MrbState) BoolValue(b bool) Value { return BoolValue(b) }
+func (mrb *MrbState) FixnumValue(n int64) Value {
+	if fitsFixnum(n) {
+		return IntValue(n)
+	}
+	return mrb.bigValue(big.NewInt(n))
+}
+func (mrb *MrbState) IntValue(n int64) Value {
+	if fitsFixnum(n) {
+		return IntValue(n)
+	}
+	return mrb.bigValue(big.NewInt(n))
+}
 func (mrb *MrbState) FloatValue(f float64) Value {
-	return FloatValue(f)
+	if v, ok := encodeFloatImm(f); ok {
+		return v
+	}
+	rf := &RFloat{RBasic: RBasic{tt: MrbTTFloat, classID: classIDOf(mrb.floatClass), frozen: true}, f: f}
+	return mrb.registerObj(&rf.RBasic)
 }
 func (mrb *MrbState) SymbolValue(s MrbSym) Value { return SymbolValue(s) }
 
@@ -158,7 +180,15 @@ const (
 	AotCoreProcCall
 	AotCoreStrAdd
 	AotCoreStrEq
+	AotCoreStrToS
+	AotCoreStrSetbyte
 	AotCoreObjIsA
+	AotCoreObjKindOf
+	AotCoreModCaseEq
+	AotCoreHashFetch
+	AotCoreHashDelete
+	AotCoreSymName
+	AotCoreSymToSym
 	aotCoreCount
 )
 
@@ -183,11 +213,15 @@ const (
 // class serial at which it was last confirmed to be the method in force.
 type aotCoreSlot struct {
 	cls    *RClass
-	recv   unsafe.Pointer // the receiver itself, for a module function (Math.sqrt, Array.new)
+	recv   Value // the receiver itself, for a module function (Math.sqrt, Array.new)
 	mid    MrbSym
 	fn     unsafe.Pointer
 	owner  *RClass
 	serial uint32
+	// seen is the class serial was confirmed for: methodsChanged gives a
+	// class and all classes under it one serial, so a serial alone would
+	// vouch for a subclass that redefines the method
+	seen *RClass
 }
 
 // methodIdentity identifies a method body: its Go function or its Proc.
@@ -207,7 +241,7 @@ func (mrb *MrbState) aotCoreReg(s *aotCoreSlot, cls *RClass, name string) {
 	if !m.Defined() || m.aot != nil {
 		return
 	}
-	*s = aotCoreSlot{cls: cls, mid: mid, fn: methodIdentity(m), owner: owner, serial: cls.serial}
+	*s = aotCoreSlot{cls: cls, mid: mid, fn: methodIdentity(m), owner: owner, serial: cls.serial, seen: cls}
 }
 
 func (mrb *MrbState) aotInitCore() {
@@ -234,12 +268,16 @@ func (mrb *MrbState) aotInitCore() {
 		{AotCoreStrStrip, sc, "strip"}, {AotCoreStrDowncase, sc, "downcase"}, {AotCoreStrUpcase, sc, "upcase"},
 		{AotCoreStrGsub, sc, "gsub"}, {AotCoreStrSplit, sc, "split"}, {AotCoreStrPlus, sc, "+@"},
 		{AotCoreStrAdd, sc, "+"}, {AotCoreStrEq, sc, "=="},
+		{AotCoreStrToS, sc, "to_s"}, {AotCoreStrSetbyte, sc, "setbyte"},
 		{AotCoreTrueNot, mrb.trueClass, "!"}, {AotCoreFalseNot, mrb.falseClass, "!"}, {AotCoreNilNot, mrb.nilClass, "!"},
 		{AotCoreObjNilP, mrb.objectClass, "nil?"}, {AotCoreNilNilP, mrb.nilClass, "nil?"},
 		{AotCoreTrueNilP, mrb.trueClass, "nil?"}, {AotCoreFalseNilP, mrb.falseClass, "nil?"},
-		{AotCoreObjIsA, mrb.objectClass, "is_a?"},
+		{AotCoreObjIsA, mrb.objectClass, "is_a?"}, {AotCoreObjKindOf, mrb.objectClass, "kind_of?"},
+		{AotCoreModCaseEq, mrb.moduleClass, "==="},
 		{AotCoreHashSize, hc, "size"}, {AotCoreHashLength, hc, "length"}, {AotCoreHashEmpty, hc, "empty?"},
 		{AotCoreHashKeyP, hc, "key?"}, {AotCoreHashHasKeyP, hc, "has_key?"}, {AotCoreHashInit, hc, "initialize"},
+		{AotCoreHashFetch, hc, "fetch"}, {AotCoreHashDelete, hc, "delete"},
+		{AotCoreSymName, mrb.symbolClass, "name"}, {AotCoreSymToSym, mrb.symbolClass, "to_sym"},
 		{AotCoreProcCall, mrb.procClass, "call"},
 	} {
 		reg(x.id, x.cls, x.name)
@@ -252,7 +290,7 @@ func (mrb *MrbState) aotInitCore() {
 		}
 		cls := mrb.ClassOf(recv.Value())
 		mrb.aotCoreReg(&st.core[id], cls, name)
-		st.core[id].recv = unsafe.Pointer(recv)
+		st.core[id].recv = recv.Value()
 	}
 	modFn(AotCoreAryNew, ac, "new")
 	modFn(AotCoreHashNew, hc, "new")
@@ -281,14 +319,14 @@ func (mrb *MrbState) aotInitCore() {
 // inForce reports whether the slot's builtin is still what a lookup of its
 // name from cls (its class, or a subclass's lookup start) finds.
 func (mrb *MrbState) inForce(s *aotCoreSlot, cls *RClass) bool {
-	if cls.serial == s.serial {
+	if cls == s.seen && cls.serial == s.serial {
 		return true
 	}
 	m, owner := mrb.FindMethod(cls, s.mid)
 	if !m.Defined() || owner != s.owner || methodIdentity(m) != s.fn {
 		return false
 	}
-	s.serial = cls.serial
+	s.serial, s.seen = cls.serial, cls
 	return true
 }
 
@@ -304,7 +342,7 @@ func (mrb *MrbState) AotCoreOK(id AotCoreID, recv Value) bool {
 	if s.cls == nil {
 		return false
 	}
-	if s.recv != nil && recv.p != s.recv {
+	if s.recv != 0 && recv != s.recv {
 		return false
 	}
 	if mrb.ClassOf(recv) != s.cls {
@@ -330,7 +368,7 @@ func (mrb *MrbState) AotIdxOK(slot AotIdxSlot, recv Value) bool {
 		return false
 	}
 	s := &mrb.aot.idx[slot]
-	return s.cls != nil && recv.basic().c == s.cls && mrb.inForce(s, s.cls)
+	return s.cls != nil && recv.basic().classID == classIDOf(s.cls) && mrb.inForce(s, s.cls)
 }
 
 // AotIdxArmed reports whether the slot's builtin is still the method in force.
@@ -494,7 +532,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if v, ok := mrb.objectClass.iv.get(sym); ok {
 			return v, nil
 		}
-		return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(sym))
+		return mrb.constMissing(k, sym)
 	case AotOpConstSet:
 		k, err := mrb.aotClassArg(a)
 		if err != nil {
@@ -551,6 +589,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		}
 		ary := a.ary()
 		ary.a = aryCat(ary.a, splat.ary().a)
+		mrb.wbSlice(&ary.RBasic, splat.ary().a)
 		return a, nil
 	case AotOpAryPush:
 		if a.Type() != MrbTTArray {
@@ -561,6 +600,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		}
 		ary := a.ary()
 		ary.a = aryPush(ary.a, b)
+		mrb.wb(&ary.RBasic, b)
 		return a, nil
 	case AotOpArySplat:
 		return mrb.splat(a)
@@ -572,11 +612,11 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 			return nilValue, mrb.frozenErr(a)
 		}
 		ary := a.ary()
-		i := int(int64(c.n))
+		i := int(c.Int())
 		if i < 0 {
 			i += len(ary.a)
 			if i < 0 {
-				return nilValue, mrb.aryIndexTooSmall(int64(c.n), len(ary.a))
+				return nilValue, mrb.aryIndexTooSmall(c.Int(), len(ary.a))
 			}
 		}
 		mrb.arySet(ary, i, b)
@@ -659,7 +699,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		mrb.GVSet(sym, a)
 		return a, nil
 	case AotOpArgnumError:
-		return nilValue, mrb.argnumErrorRange(int(int64(a.n)), int(int64(b.n)), int(int64(c.n)))
+		return nilValue, mrb.argnumErrorRange(int(a.Int()), int(b.Int()), int(c.Int()))
 	case AotOpRaise:
 		if a.IsNil() {
 			mrb.exc = nil
@@ -672,7 +712,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if err != nil {
 			e := mrb.exc
 			mrb.exc = nil
-			return nilValue, &RubyError{mrb: mrb, exc: e}
+			return nilValue, mrb.rubyError(e)
 		}
 		return v, nil
 	case AotOpMethodAdded:
@@ -755,8 +795,21 @@ func aotConstHash(cref *AotCref, sym MrbSym) int {
 
 // aotConstLookup resolves a bare constant from scope cref: the lexical
 // classes innermost first, then the ancestry of the innermost, then Object
-// (mrb_vm_const_get, as vmConstGet does from a frame).
-func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool) {
+// (mrb_vm_const_get, as vmConstGet does from a frame). An autoload pending
+// in a lexical class or an ancestor is required on the way, as there; err
+// is what that require raised.
+// aotCrefClass is the innermost class of a compiled lexical scope, the one
+// a missing constant is reported in (Object at the top level).
+func (mrb *MrbState) aotCrefClass(cref *AotCref) *RClass {
+	for c := cref; c != nil; c = c.Up {
+		if tc := c.Class.Class(); tc != nil {
+			return tc
+		}
+	}
+	return mrb.objectClass
+}
+
+func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool, error) {
 	var base *RClass
 	for c := cref; c != nil; c = c.Up {
 		tc := c.Class.Class()
@@ -770,19 +823,29 @@ func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool) {
 			break
 		}
 		if v, ok := tc.iv.get(sym); ok {
-			return v, true
+			return v, true, nil
+		}
+		if err := mrb.triggerAutoload(tc, sym); err != nil {
+			return nilValue, false, err
+		}
+		if v, ok := tc.iv.get(sym); ok {
+			return v, true, nil
 		}
 	}
 	if base == nil {
 		base = mrb.objectClass
 	}
-	if v := mrb.constGetOpt(base, sym); !v.IsUndef() {
-		return v, true
+	v, err := mrb.constGetOptErr(base, sym)
+	if err != nil {
+		return nilValue, false, err
+	}
+	if !v.IsUndef() {
+		return v, true, nil
 	}
 	if v, ok := mrb.objectClass.iv.get(sym); ok {
-		return v, true
+		return v, true, nil
 	}
-	return nilValue, false
+	return nilValue, false, nil
 }
 
 // AotConstGet looks a constant up from cx's lexical scope (pending NameError
@@ -797,12 +860,44 @@ func (mrb *MrbState) AotConstGet(cx *AotCtx, sym MrbSym) Value {
 	if e.cref == cref && e.sym == sym && e.serial == mrb.constSerial {
 		return e.val
 	}
-	v, ok := mrb.aotConstLookup(cref, sym)
-	if !ok {
-		mrb.exc = mrb.errExc(mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(sym)))
+	v, ok, err := mrb.aotConstLookup(cref, sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
 		return nilValue
 	}
+	if !ok {
+		// const_missing's answer is not cached: it runs for each read
+		v, err := mrb.constMissing(mrb.aotCrefClass(cref), sym)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return v
+	}
+	mrb.pinNursery(v)
+	for cr := cref; cr != nil; cr = cr.Up {
+		mrb.pinNursery(cr.Class)
+	}
 	*e = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
+	return v
+}
+
+// AotConstGetIC looks a constant up using a per-call-site inline cache.
+func (mrb *MrbState) AotConstGetIC(cx *AotCtx, sym MrbSym, ic *AotIC) Value {
+	var cref *AotCref
+	if cx != nil {
+		cref = cx.Cref
+	}
+	if ic.ext != nil && ic.ext.cc.serial == mrb.constSerial && ic.ext.cc.cref == cref && ic.ext.cc.sym == sym {
+		return ic.ext.cc.val
+	}
+	v := mrb.AotConstGet(cx, sym)
+	if mrb.exc == nil {
+		mrb.pinNursery(v)
+		for cr := cref; cr != nil; cr = cr.Up {
+			mrb.pinNursery(cr.Class)
+		}
+		ic.ensureExt().cc = aotConstEntry{cref: cref, sym: sym, serial: mrb.constSerial, val: v}
+	}
 	return v
 }
 
@@ -812,7 +907,12 @@ func (mrb *MrbState) AotConstPeek(cx *AotCtx, sym MrbSym) (Value, bool) {
 	if cx != nil {
 		cref = cx.Cref
 	}
-	return mrb.aotConstLookup(cref, sym)
+	v, ok, err := mrb.aotConstLookup(cref, sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return nilValue, false
+	}
+	return v, ok
 }
 
 // AotConstSet sets a constant in the innermost lexical class.
@@ -927,6 +1027,14 @@ func (mrb *MrbState) AotDefinedConstPath(cx *AotCtx, start, path Value) Value {
 		if c == nil || !names[i].IsSym() {
 			return nilValue
 		}
+		// the last name counts while its autoload is pending (not loaded),
+		// as the interpreter's kernelDefinedConstPath
+		if i == len(names)-1 {
+			if mrb.constSourceLocation(c, names[i].Sym(), true).IsNil() {
+				return nilValue
+			}
+			break
+		}
 		v := mrb.constGetOpt(c, names[i].Sym())
 		if v.IsUndef() {
 			return nilValue
@@ -947,14 +1055,17 @@ func (mrb *MrbState) AotDefinedCVar(cx *AotCtx, self, sym Value) Value {
 
 // AotDefinedSuper is defined?(super).
 func (mrb *MrbState) AotDefinedSuper(cx *AotCtx) Value {
-	if cx == nil || cx.Super == nil || cx.Mid == 0 {
+	if cx == nil {
 		return nilValue
 	}
-	owner := (*RClass)(cx.Super)
-	if owner.super == nil {
+	return mrb.definedSuper((*RClass)(cx.Super), cx.Mid)
+}
+
+func (mrb *MrbState) definedSuper(owner *RClass, mid MrbSym) Value {
+	if owner == nil || owner.super == nil || mid == 0 {
 		return nilValue
 	}
-	m, _ := mrb.FindMethod(owner.super, cx.Mid)
+	m, _ := mrb.FindMethod(owner.super, mid)
 	return mrb.aotDefinedStr(m.Defined(), "super")
 }
 
@@ -970,7 +1081,7 @@ func (mrb *MrbState) AotIVGet(obj Value, sym MrbSym) Value { return mrb.IVGet(ob
 
 // AotIVGetIC reads an instance variable through the site's cache.
 func (mrb *MrbState) AotIVGetIC(obj Value, sym MrbSym, ic *AotIC) Value {
-	return mrb.getIV(&ic.ivc, obj, sym)
+	return mrb.getIV(&ic.ensureExt().ivc, obj, sym)
 }
 
 // AotIVGetShaped reads an instance variable of a plain object.
@@ -978,7 +1089,7 @@ func (mrb *MrbState) AotIVGetShaped(obj Value, sym MrbSym) (Value, bool) {
 	if obj.Type() != MrbTTObject {
 		return nilValue, false
 	}
-	v, _ := obj.obj().iv.get(sym)
+	v, _ := obj.obj().ivs.get(sym)
 	return v, true
 }
 
@@ -988,7 +1099,7 @@ func (mrb *MrbState) AotIVSetFastIC(obj Value, sym MrbSym, val Value, ic *AotIC)
 	if obj.Type() != MrbTTObject || obj.obj().frozen {
 		return false
 	}
-	return mrb.setIV(&ic.ivc, obj, sym, val) == nil
+	return mrb.setIV(&ic.ensureExt().ivc, obj, sym, val) == nil
 }
 
 // AotIVSetImmediate writes an instance variable of an unfrozen plain object.
@@ -1011,10 +1122,7 @@ func (mrb *MrbState) AotShapedBase(obj Value) (unsafe.Pointer, unsafe.Pointer, b
 	if obj.Type() != MrbTTObject {
 		return nil, nil, false
 	}
-	t := obj.obj().iv
-	if t == nil {
-		return nil, nil, false
-	}
+	t := &obj.obj().ivs
 	return unsafe.Pointer(t), unsafe.Pointer(t.shape), true
 }
 
@@ -1106,10 +1214,11 @@ func (mrb *MrbState) AotAryPushFast(ary, v Value) {
 	}
 	a := ary.ary()
 	a.a = aryPush(a.a, v)
+	mrb.wb(&a.RBasic, v)
 }
 
 func (mrb *MrbState) aotPlainAry(ary Value, mutable bool) *RArray {
-	if ary.Type() != MrbTTArray || ary.basic().c != mrb.arrayClass || mutable && ary.basic().frozen {
+	if ary.Type() != MrbTTArray || ary.basic().classID != classIDOf(mrb.arrayClass) || mutable && ary.basic().frozen {
 		return nil
 	}
 	return ary.ary()
@@ -1144,6 +1253,7 @@ func (mrb *MrbState) AotAryReserve(ary Value, n int64) {
 func (mrb *MrbState) AotArySetLen(ary Value, n int) {
 	a := ary.ary()
 	a.a = a.a[:n]
+	mrb.wbSlice(&a.RBasic, a.a)
 }
 
 // AotArySlice returns the elements of a plain Array (read only).
@@ -1166,12 +1276,12 @@ func (mrb *MrbState) AotArySliceMutable(ary Value) ([]Value, bool) {
 
 // AotIsPlainArray reports an instance of Array itself.
 func (mrb *MrbState) AotIsPlainArray(v Value) bool {
-	return v.Type() == MrbTTArray && v.basic().c == mrb.arrayClass
+	return v.Type() == MrbTTArray && v.basic().classID == classIDOf(mrb.arrayClass)
 }
 
 // AotIsPlainHash reports an instance of Hash itself.
 func (mrb *MrbState) AotIsPlainHash(v Value) bool {
-	return v.Type() == MrbTTHash && v.basic().c == mrb.hashClass
+	return v.Type() == MrbTTHash && v.basic().classID == classIDOf(mrb.hashClass)
 }
 
 // AotAryFromInt64s makes an Array of Integers.
@@ -1221,7 +1331,7 @@ func (mrb *MrbState) aotHashGet(hv, key Value) (Value, error) {
 		return v, nil
 	}
 	if h.defProc != nil {
-		return mrb.CallProc(h.defProc, nilValue, []Value{hv, key}, nil)
+		return mrb.Yield(h.defProc.Value(), hv, key)
 	}
 	return h.ifnone, nil
 }
@@ -1248,6 +1358,39 @@ func (mrb *MrbState) AotKwHash(kv ...Value) Value {
 		h.set(mrb, kv[i], kv[i+1])
 	}
 	return h.Value()
+}
+
+// AotKArgN is OP_KARG in a compiled method without **rest: the value of
+// keyword sym, read without taking it out, so the caller's Hash is neither
+// copied nor changed (AotEnter); n counts the keywords taken (AotKwExtra).
+func (mrb *MrbState) AotKArgN(kdict Value, sym MrbSym, n int) (Value, int) {
+	k := SymbolValue(sym)
+	if kdict.Type() == MrbTTHash {
+		if v, ok := kdict.hash().get(mrb, k); ok {
+			return v, n + 1
+		}
+	}
+	mrb.exc = mrb.errExc(mrb.errorf(mrb.argumentError, "missing keyword: %s", mrb.inspectString(k)))
+	return nilValue, n
+}
+
+// AotKwExtra is OP_KEYEND for AotKArgN: whether kdict has keys beyond the
+// n the method took (then AotUnknownKw raises).
+func (mrb *MrbState) AotKwExtra(kdict Value, n int) bool {
+	return kdict.Type() == MrbTTHash && kdict.hash().size() > n
+}
+
+// AotUnknownKw raises the ArgumentError naming the keys of kdict that are
+// not among the method's keywords.
+func (mrb *MrbState) AotUnknownKw(kdict Value, declared []MrbSym) {
+	var unknown []string
+	kdict.hash().each(func(k, _ Value) bool {
+		if !k.IsSym() || !slices.Contains(declared, k.Sym()) {
+			unknown = append(unknown, mrb.inspectString(k))
+		}
+		return true
+	})
+	mrb.raiseUnknownKeywords(unknown)
 }
 
 // AotHashAdd adds key/value pairs to a Hash in order.
@@ -1321,14 +1464,14 @@ func (mrb *MrbState) AotHashFromLocal(keys []int64, skeys []string, symKeys bool
 
 // AotRangeIntBounds returns the bounds of a plain Range of Integers.
 func (mrb *MrbState) AotRangeIntBounds(v Value) (beg, end int64, excl, ok bool) {
-	if v.Type() != MrbTTRange || v.basic().c != mrb.rangeClass {
+	if v.Type() != MrbTTRange || v.basic().classID != classIDOf(mrb.rangeClass) {
 		return 0, 0, false, false
 	}
 	r := v.rng()
 	if !r.beg.IsInt() || !r.end.IsInt() {
 		return 0, 0, false, false
 	}
-	return int64(r.beg.n), int64(r.end.n), r.excl, true
+	return r.beg.Int(), r.end.Int(), r.excl, true
 }
 
 // --- Strings -----------------------------------------------------------------------
@@ -1355,7 +1498,21 @@ func (mrb *MrbState) AotStrDup(s Value) Value {
 	return mrb.StrNewBytes(s.str().b)
 }
 
-// AotChillString marks a literal chilled (this runtime has no chilled strings).
+// AotFStringLiteral is a frozen literal ("lit".-@) in compiled code: the
+// state's frozen String for proto's bytes while String#-@ is the builtin
+// (as the interpreter's opFString), otherwise a copy of proto sent -@.
+func (mrb *MrbState) AotFStringLiteral(self, proto Value, uminus MrbSym) (Value, error) {
+	if proto.Type() == MrbTTString {
+		if v, ok := mrb.fstringLiteral(proto.str().b); ok {
+			return v, nil
+		}
+	}
+	return mrb.AotCall0(self, mrb.AotStrDup(proto), uminus, false)
+}
+
+// AotChillString does nothing: this runtime has no chilled strings, and the
+// compiler no longer emits it (a compiled app does not chill literals). Kept
+// for code generated before that (bench/pure_http/app/gen.go).
 func (mrb *MrbState) AotChillString(s Value) {}
 
 // AotBytesBinary makes a String of b.
@@ -1363,7 +1520,7 @@ func (mrb *MrbState) AotBytesBinary(b []byte) Value { return mrb.StrNewBytes(b) 
 
 // AotIsPlainStr reports an instance of String itself.
 func (mrb *MrbState) AotIsPlainStr(v Value) bool {
-	return v.Type() == MrbTTString && v.basic().c == mrb.stringClass
+	return v.Type() == MrbTTString && v.basic().classID == classIDOf(mrb.stringClass)
 }
 
 // AotAppendInt appends the decimal digits of n to b.
@@ -1389,11 +1546,14 @@ func (mrb *MrbState) AotStrFromLocal(b []byte, ascii bool) Value { return mrb.St
 // AotIntToS is Integer#to_s of an Integer payload.
 func (mrb *MrbState) AotIntToS(n int64) Value { return mrb.StrNew(strconv.FormatInt(n, 10)) }
 
-// AotStrLen is String#length for valid UTF-8.
+// AotStrLen is String#length for binary or valid UTF-8 strings.
 func (mrb *MrbState) AotStrLen(s Value) (int64, bool) {
 	b, ok := mrb.AotStringBytes(s)
 	if !ok {
 		return 0, false
+	}
+	if StrBinary(s) {
+		return int64(len(b)), true
 	}
 	return AotLocalStrSize(b)
 }
@@ -1454,20 +1614,24 @@ func (mrb *MrbState) AotStrInclude(s, sub Value) (bool, bool) {
 
 // AotStrEq is String#== of two plain Strings while it is the builtin.
 func (mrb *MrbState) AotStrEq(a, b Value) (bool, bool) {
-	if !mrb.AotIdxOK(AotIdxStrEq, a) || b.Type() != MrbTTString || b.basic().c != mrb.stringClass {
+	if !mrb.AotIdxOK(AotIdxStrEq, a) || b.Type() != MrbTTString || b.basic().classID != classIDOf(mrb.stringClass) {
 		return false, false
 	}
 	return bytes.Equal(a.str().b, b.str().b), true
 }
 
 // AotStrConcatInPlace appends src to dst (String#<<) when dst is an unfrozen
-// String and src a String.
+// String and src a String of the same encoding.
 func (mrb *MrbState) AotStrConcatInPlace(dst, src Value) bool {
 	if dst.Type() != MrbTTString || src.Type() != MrbTTString || dst.basic().frozen {
 		return false
 	}
-	d := dst.str()
-	d.b = append(d.b, src.str().b...)
+	d, o := dst.str(), src.str()
+	// differing encodings take String#<<'s rules
+	if (d.flags^o.flags)&strEncodingMask != 0 {
+		return false
+	}
+	d.b = append(d.b, o.b...)
 	return true
 }
 
@@ -1541,8 +1705,8 @@ func (mrb *MrbState) AotDigestSHA256Hex(recv, arg Value) (Value, bool) {
 	}
 	// Fall back if Digest::SHA256's own singleton class overrides hexdigest or
 	// if the Digest::Class hexdigest method isn't present.
-	if c.c != nil && c.c.tt == MrbTTSClass {
-		if _, ok := c.c.mt.m[mrb.Intern("hexdigest")]; ok {
+	if sc := mrb.basicClass(&c.RBasic); sc != nil && sc.tt == MrbTTSClass {
+		if _, ok := sc.mt.get(mrb.Intern("hexdigest")); ok {
 			return nilValue, false
 		}
 	}
@@ -1564,7 +1728,7 @@ func (mrb *MrbState) aotBase64Unmodified(recv Value, name string) bool {
 		return false
 	}
 	m, _ := mrb.FindMethod(mrb.ClassOf(recv), mrb.Intern(name))
-	return !m.undef && m.Func != nil
+	return !m.isUndef() && m.Func != nil
 }
 
 // AotBase64StrictEncode computes Base64.strict_encode64(str) directly in Go.
@@ -1590,4 +1754,163 @@ func (mrb *MrbState) AotBase64StrictDecode(recv, arg Value) (Value, bool) {
 		return nilValue, false
 	}
 	return mrb.strValue(dst[:n]), true
+}
+
+func (mrb *MrbState) aotCoreSiteOK(id AotCoreID, cls *RClass, ic *AotIC) bool {
+	st := mrb.aot
+	if st == nil || uint(id) >= uint(aotCoreCount) {
+		return false
+	}
+	s := &st.core[id]
+	if s.cls == nil {
+		return false
+	}
+	if cls == s.seen && cls.serial == s.serial {
+		return true
+	}
+	if ic != nil {
+		e := mrb.aotLookup(ic, cls, s.mid)
+		return e.m.Defined() && e.owner == s.owner && methodIdentity(e.m) == s.fn
+	}
+	return mrb.inForce(s, cls)
+}
+
+// AotStrToS returns recv when recv is an exact String and String#to_s is builtin.
+func (mrb *MrbState) AotStrToS(recv Value) (Value, bool) {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || !mrb.AotCoreClassOK(AotCoreStrToS) {
+		return 0, false
+	}
+	return recv, true
+}
+
+// AotIsASite evaluates Object#is_a? / kind_of? inline with a per-site cache.
+func (mrb *MrbState) AotIsASite(recv, mod Value, slot AotCoreID, ic *AotIC) (Value, bool) {
+	if mod.Type() != MrbTTClass && mod.Type() != MrbTTModule {
+		return 0, false
+	}
+	if !mrb.aotCoreSiteOK(slot, mrb.ClassOf(recv), ic) {
+		return 0, false
+	}
+	return BoolValue(mrb.IsKindOf(recv, mod.class())), true
+}
+
+// AotModCaseEq evaluates Module#=== inline when not overridden on recv's singleton class.
+func (mrb *MrbState) AotModCaseEq(recv, arg Value, ic *AotIC) (Value, bool) {
+	if recv.Type() != MrbTTClass && recv.Type() != MrbTTModule {
+		return 0, false
+	}
+	if !mrb.aotCoreSiteOK(AotCoreModCaseEq, mrb.ClassOf(recv), ic) {
+		return 0, false
+	}
+	return BoolValue(mrb.IsKindOf(arg, recv.class())), true
+}
+
+// AotHashFetch1 evaluates Hash#fetch(key) when key is present in an exact Hash.
+func (mrb *MrbState) AotHashFetch1(recv, key Value) (Value, bool) {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(mrb.hashClass) || !mrb.AotCoreClassOK(AotCoreHashFetch) {
+		return 0, false
+	}
+	h := recv.hash()
+	if h.kind == hashMixed || !isPrimitiveMapKey(key, mrb.stringClass) {
+		return 0, false
+	}
+	if v, ok := h.get(mrb, key); ok {
+		return v, true
+	}
+	return 0, false
+}
+
+// AotHashFetch2 evaluates Hash#fetch(key, default) on an exact Hash.
+func (mrb *MrbState) AotHashFetch2(recv, key, def Value) (Value, bool) {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(mrb.hashClass) || !mrb.AotCoreClassOK(AotCoreHashFetch) {
+		return 0, false
+	}
+	h := recv.hash()
+	if h.kind == hashMixed || !isPrimitiveMapKey(key, mrb.stringClass) {
+		return 0, false
+	}
+	if v, ok := h.get(mrb, key); ok {
+		return v, true
+	}
+	return def, true
+}
+
+// AotHashDelete evaluates Hash#delete(key) on a mutable exact Hash.
+func (mrb *MrbState) AotHashDelete(recv, key Value) (Value, bool) {
+	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(mrb.hashClass) || recv.basic().frozen || !mrb.AotCoreClassOK(AotCoreHashDelete) {
+		return 0, false
+	}
+	h := recv.hash()
+	if h.kind == hashMixed || !isPrimitiveMapKey(key, mrb.stringClass) {
+		return 0, false
+	}
+	v, ok := h.delete(mrb, key)
+	if !ok {
+		return nilValue, true
+	}
+	return v, true
+}
+
+// AotStrSetbyte evaluates String#setbyte(idx, byte) in place when in bounds.
+func (mrb *MrbState) AotStrSetbyte(recv, idx, b Value) (Value, bool) {
+	if recv.Type() != MrbTTString || !idx.IsInt() || !b.IsInt() || recv.basic().frozen || !mrb.AotCoreOK(AotCoreStrSetbyte, recv) {
+		return 0, false
+	}
+	rs := recv.str()
+	i := int(idx.Int())
+	if i < 0 {
+		i += len(rs.b)
+	}
+	if i < 0 || i >= len(rs.b) {
+		return 0, false
+	}
+	rs.ensureUnshared()
+	rs.b[i] = byte(b.Int())
+	return b, true
+}
+
+// AotSymName evaluates Symbol#name when builtin.
+func (mrb *MrbState) AotSymName(recv Value) (Value, bool) {
+	if !recv.IsSym() || !mrb.AotCoreClassOK(AotCoreSymName) {
+		return 0, false
+	}
+	return mrb.fstring(mrb.Name(recv.Sym())), true
+}
+
+// AotSymToSym evaluates Symbol#to_sym when builtin.
+func (mrb *MrbState) AotSymToSym(recv Value) (Value, bool) {
+	if !recv.IsSym() || !mrb.AotCoreClassOK(AotCoreSymToSym) {
+		return 0, false
+	}
+	return recv, true
+}
+
+// AotStrBlank evaluates ActiveSupport's String#blank? inline on UTF-8/ASCII Strings.
+func (mrb *MrbState) AotStrBlank(recv Value, ic *AotIC) (Value, bool) {
+	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || StrBinary(recv) {
+		return 0, false
+	}
+	ef := &mrb.erbFast
+	ef.refresh(mrb)
+	ef.checkString(mrb)
+	if !ef.strEmptyOK {
+		return 0, false
+	}
+	e := mrb.aotLookup(ic, mrb.stringClass, ef.symBlankQ)
+	if e.owner != mrb.stringClass {
+		return 0, false
+	}
+	isAS := (e.m.aot != nil && strings.HasSuffix(e.m.aot.file, "active_support/core_ext/object/blank.rb")) ||
+		(e.m.Proc != nil && e.m.Proc.irep != nil && strings.HasSuffix(e.m.Proc.irep.Filename(0), "active_support/core_ext/object/blank.rb"))
+	if !isAS {
+		return 0, false
+	}
+	if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); !ok {
+		return 0, false
+	}
+	blank, ok := isBlankBytesCheck(recv.str().b)
+	if !ok {
+		return 0, false
+	}
+	return BoolValue(blank), true
 }

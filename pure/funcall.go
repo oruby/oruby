@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 )
@@ -57,10 +58,18 @@ func (mrb *MrbState) TopRun(p *RProc, self Value) (Value, error) {
 	ci.pc = 0
 	v := mrb.vmExec()
 	if saved == 0 {
-		// the root frame stays for the next run, emptied
+		// the root frame stays for the next run, emptied; its env is closed
+		// first, as cipop does, so an at_exit block or finalizer keeps the
+		// program's locals
 		c.ci = 0
+		if e := c.cis[0].env; e != nil {
+			e.bidx = ciBidx(c.cis[0])
+			c.releaseEnv(mrb, e)
+		}
 		c.cis[0].proc = nil
+		c.cis[0].blk = nil
 		c.cis[0].env = nil
+		clear(c.stack[:min(len(c.stack), n+1)])
 	} else {
 		c.ci = saved
 	}
@@ -166,7 +175,7 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 		ci.mid = m.name
 	}
 	if m.Proc != nil && !m.Proc.isGo() {
-		ci.proc = m.Proc
+		ci.proc, ci.cd = m.Proc, nil
 		n := int(m.Proc.irep.Nregs)
 		c.stackExtend(ci.base, n+1)
 		ci.pc = 0
@@ -180,7 +189,7 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 	fn := m.Func
 	if fn == nil {
 		fn = m.Proc.fn
-		ci.proc = m.Proc
+		ci.proc, ci.cd = m.Proc, nil
 	}
 	if m.Func != nil {
 		if err := mrb.checkArgc(ci, m.Aspec); err != nil {
@@ -188,7 +197,12 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 			return nilValue, err
 		}
 	}
-	v := mrb.callGo(fn, self)
+	var v Value
+	if m.isNoPanic() {
+		v = fn(mrb, self)
+	} else {
+		v = mrb.callGoRecover(fn, self)
+	}
 	mrb.c.ci = saved
 	if err := mrb.takeError(); err != nil {
 		return nilValue, err
@@ -211,6 +225,15 @@ func (mrb *MrbState) YieldArgv(blk Value, args []Value) (Value, error) {
 
 // CallProc calls proc p with self and args (mrb_yield_with_class).
 func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (Value, error) {
+	return mrb.CallProcKw(p, self, args, nilValue, blk)
+}
+
+// CallProcKw is CallProc with keyword arguments: kw is a Hash (or nil for
+// none). The callee copies it before taking keys out (vmEnter).
+func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, blk *RProc) (Value, error) {
+	if lazyCheck {
+		checkLive(p)
+	}
 	c := mrb.c
 	saved := c.ci
 	cur := c.cis[c.ci]
@@ -218,6 +241,10 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 	cc := uint16(argc)
 	if argc >= callMaxArgs {
 		cc = callMaxArgs
+	}
+	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
+	if hasKw {
+		cc |= callMaxArgs << 4
 	}
 	mid := MrbSym(0)
 	if p.env != nil {
@@ -228,7 +255,7 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 		c.ci = saved
 		return nilValue, mrb.takeError()
 	}
-	n := argc + 3
+	n := argc + 4
 	if p.irep != nil && int(p.irep.Nregs) > n {
 		n = int(p.irep.Nregs)
 	}
@@ -245,15 +272,26 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 	if blk != nil {
 		blkv = blk.Value()
 	}
-	if cc == callMaxArgs {
+	next := 1
+	if argc >= callMaxArgs {
 		regs[1] = mrb.AryNewFrom(append([]Value(nil), args...))
-		regs[2] = blkv
+		next = 2
 	} else {
 		copy(regs[1:], args)
-		regs[argc+1] = blkv
+		next = argc + 1
 	}
+	if hasKw {
+		regs[next] = kw
+		next++
+	}
+	regs[next] = blkv
 	if p.isGo() {
-		v := mrb.callGo(p.fn, self)
+		var v Value
+		if p.aot != nil {
+			v = p.aot.call(mrb, self)
+		} else {
+			v = mrb.callGoRecover(p.fn, self)
+		}
 		mrb.c.ci = saved
 		if err := mrb.takeError(); err != nil {
 			return nilValue, err
@@ -261,6 +299,10 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 		return v, nil
 	}
 	ci.pc = 0
+	if p.irep != nil && !hasKw && argc < callMaxArgs {
+		ci.cd = p.irep.decoded(mrb)
+		ci.pc = enterSimpleBlock(ci, ci.cd, p, regs, argc)
+	}
 	v := mrb.vmExec()
 	mrb.c.ci = saved
 	if err := mrb.takeError(); err != nil {
@@ -269,10 +311,112 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 	return v, nil
 }
 
+// enterSimpleBlock does the OP_ENTER of block p (frame ci, code cd) when it
+// takes required parameters only and argc positional arguments need no
+// spreading (vmEnter's fast paths), and returns the pc to start at: 1 past
+// the ENTER, or 0 to run it. regs[argc+1] is the block slot; the locals
+// past it are nil.
+func enterSimpleBlock(ci *CallInfo, cd *code, p *RProc, regs []Value, argc int) int {
+	m1 := int(cd.sc.reqOnly)
+	if m1 < 0 || p.snapshot != nil {
+		return 0
+	}
+	switch {
+	case argc == m1:
+	case p.strict():
+		return 0 // a lambda's ENTER raises the ArgumentError
+	case argc < m1:
+		if argc == 1 && regs[1].Type() == MrbTTArray {
+			return 0 // spread over the parameters by the ENTER
+		}
+		blk := regs[argc+1]
+		clear(regs[argc+1 : m1+1])
+		regs[m1+1] = blk
+		ci.n = uint8(m1)
+	default:
+		// extra arguments are dropped
+		regs[m1+1] = regs[argc+1]
+		if nl := int(p.irep.Nlocals); nl > m1+2 {
+			clear(regs[m1+2 : nl])
+		}
+		ci.n = uint8(m1)
+	}
+	return 1
+}
+
+// TryCallGoDirect runs a resolved Go method without pushing a frame, the way
+// a cached bytecode send does (invokeGo): the method reads its positional
+// arguments from args through mrb.fl. It reports ok=false when the method or
+// the method needs the ordinary path. Callers supply positional arguments
+// only, with no block. When ok is true, err carries any Ruby error raised.
+func (mrb *MrbState) TryCallGoDirect(self Value, mid MrbSym, m Method, args []Value) (v Value, err error, ok bool) {
+	if !m.frameless() || !aspecFits(m.Aspec, len(args)) {
+		return nilValue, nil, false
+	}
+	name := mid
+	if m.name != 0 {
+		name = m.name
+	}
+	saved := mrb.fl
+	mrb.fl = framelessCall{c: mrb.c, ci: mrb.c.ci, args: args, mid: name, active: true}
+	if m.isNoPanic() {
+		v = m.Func(mrb, self)
+	} else {
+		v = mrb.callGoRecover(m.Func, self)
+	}
+	mrb.fl = saved
+	if e := mrb.takeError(); e != nil {
+		return nilValue, e, true
+	}
+	return v, nil, true
+}
+
+// eqValue performs Ruby == with guarded inline comparisons for the builtin
+// identity, string and plain-Integer definitions (the callers of == that
+// produce the most generic calls: !=, ===, Array#include?). A redefinition
+// replaces the method, misses the guard and dispatches ordinarily.
+func (mrb *MrbState) eqValue(a, b Value) (Value, error) {
+	m, owner := mrb.FindMethod(mrb.ClassOf(a), mrb.sym.eq)
+	switch m.special {
+	case methodObjEqual:
+		// identity, for any receiver whose == still resolves to it
+		return BoolValue(a.Identical(b)), nil
+	case methodStrEq:
+		if a.Type() == MrbTTString && b.Type() == MrbTTString {
+			return BoolValue(bytes.Equal(a.str().b, b.str().b)), nil
+		}
+	case methodNumEqual:
+		if a.IsInt() && b.IsInt() {
+			// plain Integers are immediates: equal exactly when identical
+			return BoolValue(a.Identical(b)), nil
+		}
+	}
+	if v, err, ok := mrb.TryCallGoDirect(a, mrb.sym.eq, m, []Value{b}); ok {
+		return v, err
+	}
+	return mrb.callFoundMethod(a, mrb.sym.eq, m, owner, []Value{b}, nil)
+}
+
 func toString(v any) string { return fmt.Sprint(v) }
 
 func (mrb *MrbState) yieldOrRaise(blk Value, args ...Value) (Value, bool) {
 	v, err := mrb.Yield(blk, args...)
+	if err != nil {
+		mrb.RaiseError(err)
+		return nilValue, false
+	}
+	return v, true
+}
+
+func (mrb *MrbState) yield1OrRaise(blk Value, arg Value) (Value, bool) {
+	if blk.Type() != MrbTTProc {
+		mrb.RaiseError(mrb.errorf(mrb.localJumpError, "no block given (yield)"))
+		return nilValue, false
+	}
+	p := blk.proc()
+	var one [1]Value
+	one[0] = arg
+	v, err := mrb.CallProcKw(p, procSelf(p), one[:], nilValue, nil)
 	if err != nil {
 		mrb.RaiseError(err)
 		return nilValue, false

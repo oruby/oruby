@@ -18,6 +18,18 @@ import (
 func init() { platformInit = initSelect }
 
 func initSelect(mrb *rt.MrbState, cIO rt.RClass) {
+	mrb.KernelModule().DefineModuleFunction("select", func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
+		var argv [4]interface{}
+		args := mrb.GetArgs().Slice()
+		for i, arg := range args {
+			argv[i] = arg
+		}
+		value, err := rt.Funcall(mrb, cIO.Value(), "select", argv[:len(args)]...)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return value
+	}, mrb.ArgsArg(1, 3))
 	cIO.DefineClassMethod("__poll", ioPoll, mrb.ArgsReq(4))
 	cIO.DefineMethod("__read_nonblock", ioReadNonblock, mrb.ArgsReq(1))
 	cIO.DefineMethod("__write_nonblock", ioWriteNonblock, mrb.ArgsReq(1))
@@ -353,6 +365,9 @@ func ioWriteNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	data := mrb.GetArgsFirst().Bytes()
 	rbufDrop(mrb, self)
+	if err := wbufFlush(mrb, self); err != nil { // as MRI's write_nonblock
+		return mrb.RaiseError(mapWriteErr(err))
+	}
 	n, err := withNonblock(fd, func() (int, error) { return syscall.Write(fd, data) })
 	if err != nil {
 		if errors.Is(err, syscall.EAGAIN) {

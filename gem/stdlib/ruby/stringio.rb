@@ -27,6 +27,7 @@ class StringIO
   def initialize(string = nil, mode = nil, **opts)
     warn "warning: StringIO::new() does not take block; use StringIO::open() instead" if block_given?
     __setup(string, mode, opts, true)
+    self # MRI's returns self: Puma's IOBuffer does super.binmode
   end
   private :initialize
 

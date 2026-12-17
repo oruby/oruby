@@ -4,7 +4,9 @@
 package pure
 
 import (
+	"cmp"
 	"reflect"
+	"slices"
 	"weak"
 )
 
@@ -13,45 +15,107 @@ const (
 	VisPublic    uint8 = 0
 	VisPrivate   uint8 = 1
 	VisProtected uint8 = 2
+	// visModuleFunc is a body's default "visibility" after a bare
+	// module_function (CallInfo.vis, AotScope): later defs become a public
+	// singleton method plus a private instance method
+	visModuleFunc uint8 = 3
 )
 
 // Method is a method table entry (mrb_method_t): a bytecode proc or a Go
 // function. The zero Method is "undefined" (MRB_METHOD_UNDEF).
 type Method struct {
-	Proc  *RProc
-	Func  MrbFuncV
+	Proc *RProc
+	Func MrbFuncV
+	// aot is the compiled method behind Func (aot.go), which compiled code
+	// calls directly
+	aot   *aotMethod
 	Aspec MrbAspec
-	Vis   uint8
-	undef bool // `undef_method` marker: stops the lookup
 	// name is the name the method was defined under. An alias keeps it, so
 	// `super` and __method__ in the aliased body use the original name.
 	name MrbSym
-	// special marks builtins a call site can run inline (invoker.go)
-	special uint8
 	// attr is the instance variable of an attr_reader/attr_writer
 	attr MrbSym
-	// needsFrame: a Go method that inspects call frames itself (Class#new's
-	// generic path, block_given?), which a call site must not run frameless
-	needsFrame bool
-	// aot is the compiled method behind Func (aot.go), which compiled code
-	// calls directly
-	aot *aotMethod
+	Vis  uint8
+	// special marks builtins a call site can run inline (invoker.go)
+	special uint8
+	flags   uint8
 }
+
+const (
+	methodFlagUndef uint8 = 1 << iota
+	// methodFlagNeedsFrame: a Go method that inspects call frames itself (Class#new's
+	// generic path, block_given?), which a call site must not run frameless
+	methodFlagNeedsFrame
+	// methodFlagNoPanic marks core Go methods defined during initCore that cannot panic,
+	// allowing Go-to-Go dispatch to skip defer recover().
+	methodFlagNoPanic
+	// methodFlagZsuper marks a visibility change of an inherited method
+	// (`private :m` in a module that only inherits m): MRI's ZSUPER entry.
+	// Lookup goes on to the method it stands for, which keeps its owner, so
+	// a `super` in its body starts after that owner, not after the module
+	// that changed the visibility; the entry gives only the visibility.
+	methodFlagZsuper
+)
+
+func (m Method) isUndef() bool      { return m.flags&methodFlagUndef != 0 }
+func (m Method) isNeedsFrame() bool { return m.flags&methodFlagNeedsFrame != 0 }
+func (m Method) isNoPanic() bool    { return m.flags&methodFlagNoPanic != 0 }
 
 // Method.special values.
 const (
-	methodPlain      uint8 = iota
-	methodClassNew         // Class#new
-	methodAttrReader       // attr_reader: returns @attr
-	methodAttrWriter       // attr_writer: sets @attr
-	methodAryPush          // Array#<< (compiled code appends directly: aot_call.go)
+	methodPlain               uint8 = iota
+	methodClassNew                  // Class#new
+	methodAttrReader                // attr_reader: returns @attr
+	methodAttrWriter                // attr_writer: sets @attr
+	methodAryPush                   // Array#<< (compiled code appends directly: aot_call.go)
+	methodStrUminus                 // String#-@ (a frozen literal is cached per site: opFString)
+	methodInitCopyNop               // a built-in initialize_copy: nothing left for dup (objDup) to do
+	methodConstAddedNop             // Module#const_added: no hook to call (constAdded)
+	methodIdentityEql               // Kernel#eql? compares object identity
+	methodHashEql                   // Hash#eql? compares entries
+	methodHashDigest                // Hash#hash hashes entries
+	methodBuiltinCmp                // Integer/Float/String/Symbol#<=> (sorts compare inline: cmp_fast.go)
+	methodObjNot                    // BasicObject#!
+	methodObjNilP                   // Kernel#nil?
+	methodRespondMissingFalse       // Kernel#respond_to_missing? returns false
+	methodObjEqual                  // BasicObject#==, #equal?, Module#==
+	methodObjIsA                    // Kernel#is_a?, #kind_of?
+	methodObjClass                  // Kernel#class
+	methodModEqq                    // Module#===
+	methodHashAref                  // Hash#[]
+	methodHashKeyP                  // Hash#key?
+	methodHashEmptyP                // Hash#empty?
+	methodStrEmptyP                 // String#empty?
+	methodStrToS                    // String#to_s, #to_str
+	methodStrConcat                 // String#<<, #concat
+	methodStrBytesize               // String#bytesize
+	methodStrForceEncoding          // String#force_encoding
+	methodStrEq                     // String#==
+	methodNumEqual                  // Integer#==, Float#==
+	methodAryEmptyP                 // Array#empty?
+	methodAryAref                   // Array#[]
+	methodSymName                   // Symbol#name, #id2name
+	methodOrubyRelit                // Kernel.__oruby_relit
+	methodOrubyKwsplat              // Kernel.__oruby_kwsplat
+	methodOrubyLiteralFreeze        // Kernel.__oruby_literal_freeze
+	methodDefinedIvar               // Kernel#__defined_ivar? (opDefinedIvar answers inline)
 )
 
 // frameless reports whether m is a Go method a call site may run without a
-// frame: a plain one (Array#<< is marked only so compiled code can append
-// directly; for everyone else it is plain).
+// frame, including builtins marked for direct calls by other runtime paths.
 func (m Method) frameless() bool {
-	return m.Func != nil && !m.needsFrame && (m.special == methodPlain || m.special == methodAryPush)
+	if m.Func == nil || m.isNeedsFrame() {
+		return false
+	}
+	switch m.special {
+	case methodPlain, methodAryPush, methodStrUminus, methodIdentityEql, methodHashEql, methodHashDigest, methodBuiltinCmp,
+		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
+		methodHashAref, methodHashKeyP, methodHashEmptyP, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
+		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
+		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar:
+		return true
+	}
+	return false
 }
 
 // rubyCode reports whether m was written in Ruby: bytecode, a block, or
@@ -60,21 +124,23 @@ func (m Method) frameless() bool {
 func (m Method) rubyCode() bool { return m.Proc != nil || m.aot != nil }
 
 // Defined reports whether the method has a body.
-func (m Method) Defined() bool { return !m.undef && (m.Proc != nil || m.Func != nil) }
+func (m Method) Defined() bool { return !m.isUndef() && (m.Proc != nil || m.Func != nil) }
 
 // RClass is a class, module, singleton class or include-class
 // (struct RClass). For an ICLASS, RBasic.c is the module it stands for and
 // mt is the module's own table.
 type RClass struct {
 	RBasic
+	iv    *ivTable
 	mrb   *MrbState
 	mt    *methodTable
 	super *RClass
 	name  string // set when assigned to a constant (classname cache)
 	// attached is the object a singleton class belongs to.
-	attached Value
+	attached      Value
+	refinements   map[*RClass]*RClass
+	refinedTarget *RClass
 
-	moduleFunc bool
 	// instTT is the type of the objects allocObject makes for this class
 	// (0 until the first one); ivHint the most instance variables an
 	// instance has had, the capacity the next one starts with.
@@ -86,13 +152,23 @@ type RClass struct {
 	// an ancestor, or a module included. Call-site caches compare it.
 	serial uint32
 	// resolved caches FindMethod answers for lookups that start here
-	// (dropped when serial changes).
-	resolved map[MrbSym]resolvedMethod
+	// (dropped when serial changes). Small classes/singletons stay in the
+	// inline array before promoting to a Go map.
+	resolvedInline    [resolvedInlineCap]resolvedEntry
+	resolvedInlineLen uint8
+	resolved          map[MrbSym]resolvedMethod
 	// dependents are the classes whose lookups pass through this one: its
 	// subclasses (singleton classes included) and, for a module, the
 	// classes that include it. Weak, so an anonymous or singleton class can
 	// still be collected.
 	dependents []weak.Pointer[RClass]
+}
+
+const resolvedInlineCap = 2
+
+type resolvedEntry struct {
+	mid MrbSym
+	r   resolvedMethod
 }
 
 // resolvedMethod is a FindMethod answer: the method (undefined when there
@@ -116,11 +192,122 @@ func (c *RClass) Name() string {
 // Super returns the superclass link (including ICLASSes).
 func (c *RClass) Super() *RClass { return c.super }
 
-type methodTable struct {
-	m map[MrbSym]Method
+const methodTableSmallMax = 6
+
+type methodEntry struct {
+	mid MrbSym
+	m   Method
 }
 
-func newMethodTable() *methodTable { return &methodTable{m: make(map[MrbSym]Method)} }
+type methodTable struct {
+	small []methodEntry
+	m     map[MrbSym]Method // nil while len(small) <= methodTableSmallMax
+}
+
+func newMethodTable() *methodTable { return &methodTable{} }
+
+func (mt *methodTable) get(mid MrbSym) (Method, bool) {
+	if mt == nil {
+		return Method{}, false
+	}
+	if mt.m != nil {
+		m, ok := mt.m[mid]
+		return m, ok
+	}
+	for i := range mt.small {
+		if mt.small[i].mid == mid {
+			return mt.small[i].m, true
+		}
+	}
+	return Method{}, false
+}
+
+func (mt *methodTable) set(mid MrbSym, m Method) {
+	if mt.m != nil {
+		mt.m[mid] = m
+		return
+	}
+	for i := range mt.small {
+		if mt.small[i].mid == mid {
+			mt.small[i].m = m
+			return
+		}
+	}
+	if len(mt.small) < methodTableSmallMax {
+		mt.small = append(mt.small, methodEntry{mid: mid, m: m})
+		return
+	}
+	mp := make(map[MrbSym]Method, methodTableSmallMax+2)
+	for _, e := range mt.small {
+		mp[e.mid] = e.m
+	}
+	mp[mid] = m
+	mt.small = nil
+	mt.m = mp
+}
+
+func (mt *methodTable) del(mid MrbSym) {
+	if mt == nil {
+		return
+	}
+	if mt.m != nil {
+		delete(mt.m, mid)
+		return
+	}
+	for i := range mt.small {
+		if mt.small[i].mid == mid {
+			last := len(mt.small) - 1
+			mt.small[i] = mt.small[last]
+			mt.small[last] = methodEntry{}
+			mt.small = mt.small[:last]
+			return
+		}
+	}
+}
+
+func (mt *methodTable) each(fn func(mid MrbSym, m Method)) {
+	if mt == nil {
+		return
+	}
+	if mt.m != nil {
+		for mid, m := range mt.m {
+			fn(mid, m)
+		}
+		return
+	}
+	for _, e := range mt.small {
+		fn(e.mid, e.m)
+	}
+}
+
+func (mt *methodTable) clone() *methodTable {
+	if mt == nil {
+		return nil
+	}
+	if mt.m != nil {
+		cp := make(map[MrbSym]Method, len(mt.m))
+		for mid, m := range mt.m {
+			cp[mid] = m
+		}
+		return &methodTable{m: cp}
+	}
+	if len(mt.small) == 0 {
+		return &methodTable{}
+	}
+	cp := make([]methodEntry, len(mt.small))
+	copy(cp, mt.small)
+	return &methodTable{small: cp}
+}
+
+func (mt *methodTable) len() int {
+	if mt == nil {
+		return 0
+	}
+	if mt.m != nil {
+		return len(mt.m)
+	}
+	return len(mt.small)
+}
 
 // MrbFuncV is a method implemented in Go. It reads its arguments with the
 // GetArgs* family and returns the result. To raise, it returns
@@ -132,12 +319,20 @@ type MrbFuncV func(mrb *MrbState, self Value) Value
 type MrbFuncT func(mrb *MrbState, self Value) MrbValue
 
 func (mrb *MrbState) allocClass(tt Type, klass *RClass, super *RClass) *RClass {
-	c := &RClass{mrb: mrb, super: super, mt: newMethodTable(), serial: mrb.newSerial()}
+	var mt *methodTable
+	if tt != MrbTTSClass && tt != MrbTTIClass {
+		mt = newMethodTable()
+	}
+	c := &RClass{mrb: mrb, super: super, mt: mt, serial: mrb.newSerial()}
 	c.tt = tt
-	c.c = klass
+	c.setClass(klass)
 	if super != nil && tt != MrbTTIClass {
 		c.instTT = super.instTT
 		super.addDependent(c)
+	}
+	mrb.registerObj(&c.RBasic)
+	if tt != MrbTTSClass && tt != MrbTTIClass {
+		mrb.pinNursery(c.val)
 	}
 	return c
 }
@@ -148,6 +343,16 @@ func (mrb *MrbState) newSerial() uint32 {
 }
 
 func (c *RClass) addDependent(d *RClass) {
+	if len(c.dependents) == cap(c.dependents) && cap(c.dependents) >= 16 {
+		live := c.dependents[:0]
+		for _, w := range c.dependents {
+			if w.Value() != nil {
+				live = append(live, w)
+			}
+		}
+		clear(c.dependents[len(live):])
+		c.dependents = live
+	}
 	c.dependents = append(c.dependents, weak.Make(d))
 }
 
@@ -165,6 +370,10 @@ func (mrb *MrbState) methodsChanged(c *RClass) {
 		}
 		k.serial = serial
 		k.resolved = nil
+		if k.resolvedInlineLen > 0 {
+			clear(k.resolvedInline[:k.resolvedInlineLen])
+			k.resolvedInlineLen = 0
+		}
 		live := k.dependents[:0]
 		for _, w := range k.dependents {
 			if d := w.Value(); d != nil {
@@ -181,12 +390,15 @@ func (mrb *MrbState) methodsChanged(c *RClass) {
 // creating it (prepare_singleton_class). A class's singleton class inherits
 // from its superclass's singleton class, so class methods are inherited.
 func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
-	if o.c != nil && o.c.tt == MrbTTSClass && o.c.attached.p == unsafePointer(o) {
-		return o.c
+	if sc := mrb.basicClass(o); sc != nil && sc.tt == MrbTTSClass && sc.attached == o.val {
+		return sc
 	}
 	var super *RClass
 	switch o.tt {
-	case MrbTTClass:
+	case MrbTTClass, MrbTTSClass:
+		// a singleton class too: an object's singleton class inherits from
+		// the object's class, so its own singleton class inherits from that
+		// class's (obj.singleton_class.class_method, as MRI and mruby)
 		k := (*RClass)(unsafePointer(o))
 		s := k.super
 		for s != nil && s.tt == MrbTTIClass {
@@ -197,22 +409,27 @@ func (mrb *MrbState) singletonClassOf(o *RBasic) *RClass {
 		} else {
 			super = mrb.classClass
 		}
-	case MrbTTSClass:
-		// singleton of a singleton class: its super is Class's chain
-		super = mrb.classClass
 	default:
-		super = o.c
+		super = mrb.basicClass(o)
 	}
 	sc := mrb.allocClass(MrbTTSClass, mrb.classClass, super)
 	sc.attached = objValue(o)
 	if o.tt == MrbTTClass || o.tt == MrbTTSClass {
 		// the singleton class of a class is itself an instance of Class's
 		// singleton chain; keep it simple: Class
-		sc.c = mrb.classClass
+		sc.setClass(mrb.classClass)
+	} else if super != nil {
+		// an object's singleton class answers its class's class methods
+		// (MRI: its singleton class inherits from the class's). mruby makes
+		// that singleton class here; the class's own one, which already
+		// exists, finds the same methods without an allocation per
+		// singleton (singleton_class makes the real one when asked)
+		sc.setClass(mrb.singletonClassOf(&super.RBasic))
 	}
 	// the object's lookups now start at sc, a new class: caches keyed by
 	// the old class simply stop matching it
-	o.c = sc
+	o.setClass(sc)
+	mrb.wbBasic(o, &sc.RBasic)
 	return sc
 }
 
@@ -234,27 +451,47 @@ func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
 }
 
 // ClassOf returns the class used for method lookup on v (mrb_class).
+// classOfFast is ClassOf with the common case, an object of this state
+// with a class, inline.
+func (mrb *MrbState) classOfFast(v Value) *RClass {
+	if v&7 == 0 && v != 0 && uint16(v>>52) == mrb.stateID {
+		if c := mrb.basicClass(mrb.objs[uint32(v>>8)]); c != nil {
+			return c
+		}
+	}
+	return mrb.ClassOf(v)
+}
+
 func (mrb *MrbState) ClassOf(v Value) *RClass {
-	if v.p == nil {
-		return mrb.nilClass
-	}
-	b := (*RBasic)(v.p)
-	if b.c != nil {
-		return b.c
-	}
-	switch b.tt {
-	case MrbTTFalse:
-		return mrb.falseClass
-	case MrbTTTrue:
-		return mrb.trueClass
-	case MrbTTSymbol:
-		return mrb.symbolClass
-	case MrbTTInteger:
+	if v&1 != 0 {
 		return mrb.integerClass
-	case MrbTTFloat:
+	}
+	if v&7 == 0 {
+		if v == 0 {
+			return mrb.nilClass
+		}
+		b := mrb.objBasic(v)
+		if c := mrb.basicClass(b); c != nil {
+			return c
+		}
+		if b.tt == MrbTTFloat {
+			return mrb.floatClass
+		}
+		return mrb.objectClass
+	}
+	if v&3 == 2 {
 		return mrb.floatClass
 	}
-	return mrb.objectClass
+	if v&0xff == symTag {
+		return mrb.symbolClass
+	}
+	switch v {
+	case falseValue:
+		return mrb.falseClass
+	case trueValue:
+		return mrb.trueClass
+	}
+	return mrb.floatClass
 }
 
 // ObjClass returns v's real class, skipping singleton and include classes
@@ -326,6 +563,8 @@ func (mrb *MrbState) nameClass(c *RClass, outer *RClass, id MrbSym) {
 		c.name = mrb.ClassName(outer) + "::" + mrb.Name(id)
 	}
 	mrb.ivSetBasic(&outer.RBasic, id, c.Value())
+	mrb.noteConstLocation(outer, id)
+	mrb.constAdded(outer, id)
 }
 
 // ClassName returns a class's path name ("" for an anonymous class).
@@ -337,7 +576,7 @@ func (mrb *MrbState) ClassName(c *RClass) string {
 		return "#<Class:" + mrb.inspectString(c.attached) + ">"
 	}
 	if c.tt == MrbTTIClass {
-		return mrb.ClassName(c.c)
+		return mrb.ClassName(c.Class())
 	}
 	if c.name == "" {
 		kind := "Class"
@@ -475,6 +714,7 @@ func (c *RClass) AttachType(v any) {
 	if t.Kind() == reflect.Ptr {
 		c.mrb.classmap[t.Elem()] = c
 	}
+	c.mrb.pinNursery(c.val)
 }
 func (c *RClass) SetAsGoClass(v any)  { c.AttachType(v) }
 func (c *RClass) Include(mod *RClass) { c.mrb.IncludeModule(c, mod) }
@@ -490,7 +730,7 @@ func (mrb *MrbState) ObjIsKindOf(v Value, c *RClass) bool {
 		if x == c {
 			return true
 		}
-		if x.tt == MrbTTIClass && x.c == c {
+		if x.tt == MrbTTIClass && x.classID == classIDOf(c) {
 			return true
 		}
 	}
@@ -519,8 +759,12 @@ func (mrb *MrbState) ClassPtr(v Value) *RClass {
 	return v.Class()
 }
 
+func (mrb *MrbState) ClassReal(c *RClass) *RClass {
+	return realClassOrSelf(c)
+}
+
 func (mrb *MrbState) ObjNew(c *RClass, args ...Value) (Value, error) {
-	return c.New(args...)
+	return mrb.Funcall(c.Value(), "new", args...)
 }
 
 func (mrb *MrbState) ClassGetUnder(outer *RClass, name string) *RClass {
@@ -574,6 +818,26 @@ func originClass(c *RClass) *RClass {
 	return c
 }
 
+// methodAdded runs the method_added hook after mid is defined on c, or
+// singleton_method_added on the object of a singleton class
+// (mrb_method_added). Only a hook written in Ruby runs: the default ones do
+// nothing, and until a program defines one (methodAddedHooks) a definition
+// does not look for it.
+func (mrb *MrbState) methodAdded(c *RClass, mid MrbSym) error {
+	if !mrb.methodAddedHooks {
+		return nil
+	}
+	recv, hook := c.Value(), mrb.sym.methodAdded
+	if c.tt == MrbTTSClass {
+		recv, hook = c.attached, mrb.sym.singletonMethodAdded
+	}
+	if m, _ := mrb.FindMethod(mrb.ClassOf(recv), hook); !m.Defined() || !m.rubyCode() {
+		return nil
+	}
+	_, err := mrb.FuncallArgv(recv, hook, []Value{SymbolValue(mid)}, nil)
+	return err
+}
+
 // DefineMethodRaw adds m to c's method table (mrb_define_method_raw).
 func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	orig := originClass(c)
@@ -583,7 +847,21 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	if m.name == 0 {
 		m.name = mid
 	}
-	orig.mt.m[mid] = m
+	if mrb.initializingCore && m.Func != nil {
+		m.flags |= methodFlagNoPanic
+	}
+	// always private, as MRI's rb_method_entry_make makes them
+	if m.Vis == VisPublic && (mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing) {
+		m.Vis = VisPrivate
+	}
+	orig.mt.set(mid, m)
+	if (mid == mrb.sym.methodAdded || mid == mrb.sym.singletonMethodAdded) && m.rubyCode() {
+		mrb.methodAddedHooks = true
+	}
+	if m.Proc != nil {
+		mrb.wbBasic(&orig.RBasic, &m.Proc.RBasic)
+		mrb.pinNursery(m.Proc.val)
+	}
 	mrb.methodsChanged(c)
 }
 
@@ -594,10 +872,10 @@ func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
 	if orig.mt == nil {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
-	if m, ok := orig.mt.m[mid]; !ok || m.undef {
+	if m, ok := orig.mt.get(mid); !ok || m.isUndef() {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
-	delete(orig.mt.m, mid)
+	orig.mt.del(mid)
 	mrb.methodsChanged(c)
 	return nil
 }
@@ -608,7 +886,7 @@ func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
 	if orig.mt == nil {
 		orig.mt = newMethodTable()
 	}
-	orig.mt.m[mid] = Method{undef: true}
+	orig.mt.set(mid, Method{flags: methodFlagUndef})
 	mrb.methodsChanged(c)
 }
 
@@ -629,14 +907,51 @@ func (mrb *MrbState) AliasMethod(c *RClass, name, old MrbSym) error {
 // The answer is cached in c (RClass.resolved) until a change in c or an
 // ancestor; call sites add their own cache in front (callCache).
 func (mrb *MrbState) FindMethod(c *RClass, mid MrbSym) (Method, *RClass) {
-	if r, ok := c.resolved[mid]; ok {
+	if c.tt == MrbTTSClass && c.mt == nil && c.super != nil && c.super.tt != MrbTTIClass {
+		return mrb.FindMethod(c.super, mid)
+	}
+	if c.resolved != nil {
+		if r, ok := c.resolved[mid]; ok {
+			return r.m, r.owner
+		}
+		r := lookupMethod(c, mid)
+		c.resolved[mid] = r
+		if r.m.Proc != nil {
+			mrb.wbBasic(&c.RBasic, &r.m.Proc.RBasic)
+		}
+		if r.owner != nil {
+			mrb.wbBasic(&c.RBasic, &r.owner.RBasic)
+		}
 		return r.m, r.owner
 	}
-	r := lookupMethod(c, mid)
-	if c.resolved == nil {
-		c.resolved = make(map[MrbSym]resolvedMethod)
+	n := int(c.resolvedInlineLen)
+	for i := 0; i < n; i++ {
+		if c.resolvedInline[i].mid == mid {
+			r := c.resolvedInline[i].r
+			return r.m, r.owner
+		}
 	}
-	c.resolved[mid] = r
+	r := lookupMethod(c, mid)
+	if n < resolvedInlineCap {
+		c.resolvedInline[n] = resolvedEntry{mid: mid, r: r}
+		c.resolvedInlineLen = uint8(n + 1)
+	} else {
+		m := make(map[MrbSym]resolvedMethod, resolvedInlineCap*2)
+		for i := 0; i < resolvedInlineCap; i++ {
+			e := c.resolvedInline[i]
+			m[e.mid] = e.r
+		}
+		clear(c.resolvedInline[:])
+		c.resolvedInlineLen = 0
+		m[mid] = r
+		c.resolved = m
+	}
+	if r.m.Proc != nil {
+		mrb.wbBasic(&c.RBasic, &r.m.Proc.RBasic)
+	}
+	if r.owner != nil {
+		mrb.wbBasic(&c.RBasic, &r.owner.RBasic)
+	}
 	return r.m, r.owner
 }
 
@@ -646,9 +961,16 @@ func lookupMethod(c *RClass, mid MrbSym) resolvedMethod {
 		if k.mt == nil {
 			continue
 		}
-		if m, ok := k.mt.m[mid]; ok {
-			if m.undef {
+		if m, ok := k.mt.get(mid); ok {
+			if m.isUndef() {
 				break
+			}
+			if m.flags&methodFlagZsuper != 0 {
+				if r := lookupMethod(k.super, mid); r.owner != nil {
+					r.m.Vis = m.Vis
+					return r
+				}
+				m.flags &^= methodFlagZsuper // nothing above: the copy itself
 			}
 			return resolvedMethod{m, k}
 		}
@@ -666,12 +988,67 @@ func (mrb *MrbState) RespondTo(v Value, mid MrbSym) bool {
 // (mrb_include_module).
 func (mrb *MrbState) IncludeModule(c, m *RClass) {
 	mrb.includeModuleAt(c, originClass(c), m)
+	if c.tt == MrbTTModule {
+		mrb.propagateInclude(c, m, false)
+	}
+}
+
+// propagateInclude gives the classes and modules that already include
+// module c the module m that c just included (after c) or prepended
+// (before c), as MRI 3's and mruby's fix_include_module/fix_prepend_module:
+// lexxy prepends to ActionText::TagHelper once the view classes include it.
+func (mrb *MrbState) propagateInclude(c, m *RClass, prepend bool) {
+	for _, w := range slices.Clone(c.dependents) {
+		d := w.Value()
+		if d == nil || d == c || d.tt == MrbTTIClass {
+			continue
+		}
+		// c's prepended modules, already given to d, sit right before c's
+		// entry in d's chain; one prepended now goes before them all
+		prepended := map[*RClass]bool{}
+		for j := c.super; prepend && j != nil && j.flags&classIsOrigin == 0; j = j.super {
+			if j.tt == MrbTTIClass && j.classID != classIDOf(m) {
+				prepended[j.Class()] = true
+			}
+		}
+		var prev, runPrev *RClass
+		for k := d; k != nil; prev, k = k, k.super {
+			if k.tt != MrbTTIClass || k.classID != classIDOf(c) || k.flags&classIsOrigin != 0 {
+				if k.tt == MrbTTIClass && prepended[k.Class()] {
+					if runPrev == nil {
+						runPrev = prev
+					}
+				} else {
+					runPrev = nil
+				}
+				continue
+			}
+			if !prepend {
+				mrb.includeModuleAt(k, k, m)
+			} else if at := cmp.Or(runPrev, prev); at != nil && !mrb.includes(at, m) {
+				mrb.includeModuleAt(at, at, m)
+			}
+			// m's later methods change d's lookups
+			for j := m; j != nil; j = j.super {
+				if j.tt == MrbTTModule {
+					j.addDependent(d)
+				} else if j.tt == MrbTTIClass {
+					mrb.basicClass(&j.RBasic).addDependent(d)
+				}
+			}
+			mrb.methodsChanged(d)
+			break
+		}
+	}
 }
 
 // PrependModule inserts m (and the modules it includes/prepends) before c
 // (mrb_prepend_module).
 func (mrb *MrbState) PrependModule(c, m *RClass) {
 	if c.flags&classIsPrepended == 0 {
+		if c.mt == nil {
+			c.mt = newMethodTable()
+		}
 		orig := mrb.allocClass(MrbTTIClass, c, c.super)
 		orig.mt = c.mt
 		orig.iv = c.iv
@@ -679,8 +1056,12 @@ func (mrb *MrbState) PrependModule(c, m *RClass) {
 		c.mt = newMethodTable()
 		c.flags |= classIsPrepended
 		c.super = orig
+		mrb.wbBasic(&c.RBasic, &orig.RBasic)
 	}
 	mrb.includeModuleAt(c, c, m)
+	if c.tt == MrbTTModule {
+		mrb.propagateInclude(c, m, true)
+	}
 }
 
 func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
@@ -690,7 +1071,7 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 			continue
 		}
 		if k.tt == MrbTTIClass {
-			mods = append(mods, k.c)
+			mods = append(mods, k.Class())
 		} else if k.tt == MrbTTModule {
 			mods = append(mods, k)
 		}
@@ -699,10 +1080,15 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 		if mrb.includes(c, mod) {
 			continue
 		}
+		orig := originClass(mod)
+		if orig.mt == nil {
+			orig.mt = newMethodTable()
+		}
 		ic := mrb.allocClass(MrbTTIClass, mod, ins.super)
-		ic.mt = mod.mt
-		ic.iv = mod.iv
+		ic.mt = orig.mt
+		ic.iv = orig.iv
 		ins.super = ic
+		mrb.wbBasic(&ins.RBasic, &ic.RBasic)
 		ins = ic
 		// a method later defined in mod changes c's lookups
 		mod.addDependent(c)
@@ -713,7 +1099,7 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 
 func (mrb *MrbState) includes(c, mod *RClass) bool {
 	for k := c; k != nil; k = k.super {
-		if k == mod || (k.tt == MrbTTIClass && k.c == mod) {
+		if k == mod || (k.tt == MrbTTIClass && k.classID == classIDOf(mod)) {
 			return true
 		}
 	}
@@ -735,7 +1121,7 @@ func (mrb *MrbState) Ancestors(c *RClass) []*RClass {
 		}
 		switch k.tt {
 		case MrbTTIClass:
-			r = append(r, k.c)
+			r = append(r, k.Class())
 		case MrbTTSClass:
 		default:
 			r = append(r, k)
@@ -809,14 +1195,15 @@ func (mrb *MrbState) defineModuleVM(outer Value, id MrbSym) (*RClass, error) {
 
 func realOwner(c *RClass) *RClass {
 	if c != nil && c.tt == MrbTTIClass {
-		return c.c
+		return c.Class()
 	}
 	return c
 }
 
 func (mrb *MrbState) ObjSetClass(v Value, c *RClass) {
 	if b := v.basic(); b != nil && c != nil {
-		b.c = c
+		b.setClass(c)
+		mrb.wbBasic(b, &c.RBasic)
 	}
 }
 

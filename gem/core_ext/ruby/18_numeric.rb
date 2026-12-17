@@ -27,3 +27,14 @@ class Integer
     end
   end
 end
+
+# Integer#size of a Fixnum is sizeof(long): 4 on 64-bit Windows (LLP64)
+if RUBY_PLATFORM.include?("mingw") || RUBY_PLATFORM.include?("mswin")
+  class Integer
+    def size
+      # MRI's Fixnum is LONG_MAX / 2 there (long is 32 bits): wider values
+      # are Bignums, sized in bytes of the absolute value
+      self >= -1073741824 && self < 1073741824 ? 4 : (abs.bit_length + 7) / 8
+    end
+  end
+end

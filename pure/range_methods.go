@@ -3,7 +3,10 @@
 
 package pure
 
-import "math"
+import (
+	"math"
+	"math/big"
+)
 
 func (mrb *MrbState) initRange() {
 	rc := mrb.rangeClass
@@ -22,9 +25,67 @@ func (mrb *MrbState) initRange() {
 		}
 		return self
 	}, ArgsArg(2, 1))
-	mrb.DefineMethodV(rc, "first", func(mrb *MrbState, self Value) Value { return self.rng().beg }, ArgsNone())
+	// first and last, with a count: Port of: mruby-range-ext (range.rb)
+	mrb.DefineMethodV(rc, "first", func(mrb *MrbState, self Value) Value {
+		r := self.rng()
+		if r.beg.IsNil() {
+			return mrb.Raise(mrb.rangeError, "cannot get the first element of beginless range")
+		}
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			return r.beg
+		}
+		n, ok := rangeCountArg(mrb, args[0])
+		if !ok {
+			return nilValue
+		}
+		var out []Value
+		if n == 0 {
+			return mrb.aryValue(out)
+		}
+		if r.beg.IsInt() && (r.end.IsInt() || r.end.IsNil()) {
+			for i := r.beg.Int(); int64(len(out)) < n && (r.end.IsNil() || i < r.end.Int() || i == r.end.Int() && !r.excl); i++ {
+				out = append(out, IntValue(i))
+			}
+			return mrb.aryValue(out)
+		}
+		if r.beg.Type() == MrbTTString {
+			all, err := mrb.Funcall(self, "to_a")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			a := all.ary().a
+			return mrb.aryValue(append(out, a[:min(int64(len(a)), n)]...))
+		}
+		if !mrb.rangeEachSucc(r, func(v Value) bool {
+			out = append(out, v)
+			return int64(len(out)) < n
+		}) && mrb.exc != nil {
+			return nilValue
+		}
+		return mrb.aryValue(out)
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(rc, "begin", func(mrb *MrbState, self Value) Value { return self.rng().beg }, ArgsNone())
-	mrb.DefineMethodV(rc, "last", func(mrb *MrbState, self Value) Value { return self.rng().end }, ArgsNone())
+	mrb.DefineMethodV(rc, "last", func(mrb *MrbState, self Value) Value {
+		r := self.rng()
+		if r.end.IsNil() {
+			return mrb.Raise(mrb.rangeError, "cannot get the last element of endless range")
+		}
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			return r.end
+		}
+		n, ok := rangeCountArg(mrb, args[0])
+		if !ok {
+			return nilValue
+		}
+		all, err := mrb.Funcall(self, "to_a")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		a := all.ary().a
+		return mrb.aryValue(append([]Value(nil), a[int64(len(a))-min(int64(len(a)), n):]...))
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(rc, "end", func(mrb *MrbState, self Value) Value { return self.rng().end }, ArgsNone())
 	mrb.DefineMethodV(rc, "exclude_end?", func(mrb *MrbState, self Value) Value { return BoolValue(self.rng().excl) }, ArgsNone())
 	rangeEq := func(mrb *MrbState, self Value) Value {
@@ -50,47 +111,18 @@ func (mrb *MrbState) initRange() {
 	mrb.DefineMethodV(rc, "eql?", rangeEq, ArgsReq(1))
 	mrb.DefineMethodV(rc, "each", func(mrb *MrbState, self Value) Value {
 		r := self.rng()
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		if r.beg.Type() == MrbTTString && (r.end.IsNil() || r.end.Type() == MrbTTString) {
-			cur := r.beg.String()
-			end := ""
-			if !r.end.IsNil() {
-				end = r.end.String()
-			}
-			for {
-				if !r.end.IsNil() {
-					if len(cur) > len(end) {
-						break
-					}
-					if len(cur) == len(end) {
-						if r.excl && cur >= end {
-							break
-						}
-						if !r.excl && cur > end {
-							break
-						}
-					}
-				}
-				if _, ok := mrb.yieldOrRaise(blk, mrb.StrNew(cur)); !ok {
-					return nilValue
-				}
-				if !r.end.IsNil() && cur == end {
-					break
-				}
-				if len(cur) == 1 && cur[0] < 0xff {
-					cur = string([]byte{cur[0] + 1})
-				} else {
-					v, err := mrb.Funcall(mrb.StrNew(cur), "succ")
-					if err != nil {
-						return mrb.RaiseError(err)
-					}
-					cur = v.String()
-				}
+			if !mrb.strUpto(r.beg, r.end, r.excl, blk) {
+				return nilValue
 			}
 			return self
 		}
 		if !r.beg.IsInt() || (!r.end.IsInt() && !r.end.IsNil()) {
-			return mrb.Raise(mrb.notImpError, "Range#each over non-Integer is not ported yet")
+			if !mrb.rangeEachSucc(r, func(v Value) bool { _, ok := mrb.yieldOrRaise(blk, v); return ok }) {
+				return nilValue
+			}
+			return self
 		}
 		end := r.end.Int()
 		if r.excl {
@@ -125,6 +157,90 @@ func (mrb *MrbState) initRange() {
 	mrb.DefineMethodV(rc, "inspect", inspect, ArgsNone())
 	mrb.DefineMethodV(rc, "to_s", inspect, ArgsNone())
 	mrb.DefineMethodV(rc, "__num_to_a", rangeNumToA, ArgsNone())
+	mrb.DefineMethodV(rc, "size", rangeSize, ArgsNone())
+}
+
+// rangeSize is Range#size as MRI 4.1 has it (range.c range_size): an
+// Integer begin counts up to a numeric end (Infinity when endless), another
+// discrete begin (one with #succ) gives nil, anything else raises.
+func rangeSize(mrb *MrbState, self Value) Value {
+	r := self.rng()
+	b, e := r.beg, r.end
+	if b.IsInteger() {
+		switch {
+		case e.IsNil():
+			return FloatValue(math.Inf(1))
+		case e.IsInteger():
+			bb, err := mrb.BigInt(b)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			eb, err := mrb.BigInt(e)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			n := new(big.Int).Sub(eb, bb)
+			if !r.excl {
+				n.Add(n, big.NewInt(1))
+			}
+			if n.Sign() < 0 {
+				return IntValue(0)
+			}
+			return mrb.BigIntValue(n)
+		case e.IsFloat():
+			bf, err := mrb.Funcall(b, "to_f")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.floatStepSize(bf.Float(), e.Float(), r.excl)
+		case mrb.ObjIsKindOf(e, mrb.numericClass):
+			// Rational and the like: count by Float, as MRI's num_step_size
+			ef, err := mrb.Funcall(e, "to_f")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			bf, err := mrb.Funcall(b, "to_f")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.floatStepSize(bf.Float(), ef.Float(), r.excl)
+		}
+	}
+	if !mrb.RespondTo(b, mrb.Intern("succ")) {
+		return mrb.Raisef(mrb.ETypeError(), "can't iterate from %s", mrb.ClassName(mrb.ObjClass(b)))
+	}
+	return nilValue
+}
+
+// floatStepSize is MRI's ruby_float_step_size with a unit step.
+func (mrb *MrbState) floatStepSize(beg, end float64, excl bool) Value {
+	n := end - beg
+	if math.IsInf(n, 1) {
+		return FloatValue(math.Inf(1))
+	}
+	err := (math.Abs(beg) + math.Abs(end) + math.Abs(n)) * 2.220446049250313e-16
+	if err > 0.5 {
+		err = 0.5
+	}
+	if excl {
+		if n <= 0 {
+			return IntValue(0)
+		}
+		if n < 1 {
+			n = 0
+		} else {
+			n = math.Floor(n - err)
+		}
+		if beg+(n+1) < end {
+			n++
+		}
+	} else {
+		if n < 0 {
+			return IntValue(0)
+		}
+		n = math.Floor(n + err)
+	}
+	return mrb.floatToInt(n + 1)
 }
 
 func rangeNumToA(mrb *MrbState, self Value) Value {
@@ -146,10 +262,10 @@ func rangeNumToA(mrb *MrbState, self Value) Value {
 				return mrb.AryNew()
 			}
 			if excl && f == top {
-				end = IntValue(math.MaxInt64)
+				end = mrb.IntValue(math.MaxInt64)
 				excl = false
 			} else if f < top {
-				end = IntValue(int64(f))
+				end = mrb.IntValue(int64(f))
 			} else {
 				return mrb.Raise(mrb.rangeError, "integer range too long")
 			}
@@ -201,4 +317,71 @@ func rangeInclude(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(err)
 	}
 	return BoolValue(hi.Truthy())
+}
+
+// rangeEachSucc calls fn with each value from #succ, comparing with <=> (a
+// Date, a Time-like value, an Integer up to a Float), while fn returns true;
+// false when fn stopped or a method raised. Port of: range.c
+// (range_each_func) of MRI 4.1.
+func (mrb *MrbState) rangeEachSucc(r *RRange, fn func(Value) bool) bool {
+	v := r.beg
+	if !mrb.RespondTo(v, mrb.Intern("succ")) {
+		mrb.Raisef(mrb.typeError, "can't iterate from %s", mrb.ClassName(mrb.ClassOf(v)))
+		return false
+	}
+	succ := func() bool {
+		n, err := mrb.Funcall(v, "succ")
+		if err != nil {
+			mrb.RaiseError(err)
+			return false
+		}
+		v = n
+		return true
+	}
+	cmp := func() (int64, bool) {
+		c, err := mrb.Funcall(v, "<=>", r.end)
+		if err != nil {
+			mrb.RaiseError(err)
+			return 0, false
+		}
+		if !c.IsInt() {
+			return 1, true // incomparable: stop
+		}
+		return c.Int(), true
+	}
+	for {
+		if !r.end.IsNil() {
+			c, ok := cmp()
+			if !ok {
+				return false
+			}
+			if c > 0 || c == 0 && r.excl {
+				return true
+			}
+			if !fn(v) {
+				return false
+			}
+			if c == 0 {
+				return true
+			}
+		} else if !fn(v) {
+			return false
+		}
+		if !succ() {
+			return false
+		}
+	}
+}
+
+func rangeCountArg(mrb *MrbState, v Value) (int64, bool) {
+	iv, err := mrb.convertType(v, MrbTTInteger, "Integer", "to_int")
+	if err != nil {
+		mrb.RaiseError(err)
+		return 0, false
+	}
+	if iv.Int() < 0 {
+		mrb.Raise(mrb.argumentError, "negative array size (or size too big)")
+		return 0, false
+	}
+	return iv.Int(), true
 }

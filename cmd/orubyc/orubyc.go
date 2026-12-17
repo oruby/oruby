@@ -13,6 +13,7 @@ import (
 
 	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/gem/stdlib"
+	"github.com/oruby/oruby/internal/evalserver"
 )
 
 // Extensions
@@ -58,13 +59,20 @@ func usage(name string) {
 		"  --target=dev                    bin/oruby: oruby with the gems' extensions compiled in",
 		"  --target=native                 hybrid Go AOT module with C and/or Go extensions\n" +
 			"  --runtime=cgo|pure              Go runtime for --target=native (default: cgo; pure builds with CGO_ENABLED=0 -tags oruby_pure)",
-		"  --aot-scope=all|app             compile all Ruby files or project code only (native)",
-		"  --aot-vm=ORB_PATH               load one file as Ruby bytecode (native, repeatable)",
+		"  --target=ibis                   generate a pure Go project for review and go build",
+		"  -o DIR                         for ibis, create DIR instead of a temporary directory",
+		"  --ibis-projections=FILE         generate typed SQLite JSON projections from a JSON file",
+		"  --ibis-evals=FILE               compile recorded eval sites, including Rails ERB methods",
+		"  --ibis-snapshot=FILE            read a post-boot Rails capture",
+		"  --ibis-snapshot-method=OWNER#METHOD   generate one captured method (repeatable)",
+		"                                 in DIR: CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOMEMLIMIT=1GiB go build -p 1 -tags oruby_pure ./main",
+		"  --aot-scope=all|app             include gems in AOT or compile project code only (native or ibis)",
+		"  --aot-vm=ORB_PATH               load one file as Ruby bytecode (native or ibis, repeatable)",
 		"  --ext-mode=c|go|auto            extension backend (default: c)",
 		"  --go-ext=a,b                    use goext/ Go extensions for the listed gems",
 		"  --c-ext=a,b                     force C extensions for the listed gems",
 		"  --rbs=sig                       .rbs files/dirs for RBS-guided AOT specialization",
-		"  --check-rbs                     fail --target=native on RBS arity/return mismatches",
+		"  --check-rbs                     fail Go generation on RBS arity/return mismatches",
 		"",
 		"switches:",
 		"-c             check syntax only",
@@ -445,7 +453,12 @@ func packSingleFileIntoOrb(mrb *oruby.MrbState, builder *oruby.OrbBuilder, inPat
 		if st != oruby.MrbDumpOK || dumpErr != nil {
 			return fmt.Errorf("dumping %s (%d): %v", inPath, st, dumpErr)
 		}
-		return builder.AddEntry(vpath, oruby.OrbKindMrb, 0, mode, buf.Bytes())
+		if err := builder.AddEntry(vpath, oruby.OrbKindMrb, 0, mode, buf.Bytes()); err != nil {
+			return err
+		}
+		// the source too: reading the file gives it (OrbReadAsset), as a gem
+		// that reads and evaluates Ruby files expects (anonymous_loader)
+		return builder.AddEntry(oruby.OrbSourcePrefix+oruby.NormalizeOrbPath(filepath.ToSlash(vpath)), oruby.OrbKindAsset, 0, mode, data)
 
 	default:
 		// Executable ruby scripts in bin/ without an extension (e.g. bin/rails)
@@ -659,7 +672,7 @@ func main() {
 			exitCode = runBuildSubcommand(mrb, os.Args[0], os.Args[2:])
 			return
 		case "--eval-server", "eval-server":
-			exitCode = runEvalServer(mrb)
+			exitCode = evalserver.Serve(mrb, os.Stdin, os.Stdout)
 			return
 		}
 	}

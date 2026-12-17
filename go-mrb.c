@@ -7,6 +7,75 @@
 #include <mruby/debug.h>
 #include <mruby/internal.h>
 
+static void
+relocate_orb_irep(mrb_state *mrb, mrb_irep *irep, mrb_sym from, mrb_sym to,
+                  const char *source_path, size_t source_len, const char *path, size_t path_len)
+{
+  if (irep->debug_info) {
+    for (uint16_t i = 0; i < irep->debug_info->flen; i++) {
+      mrb_irep_debug_info_file *file = irep->debug_info->files[i];
+      if (file->filename_sym == from) file->filename_sym = to;
+    }
+  }
+  mrb_irep_pool *pool = (mrb_irep_pool*)irep->pool;
+  for (uint16_t i = 0; i < irep->plen; i++) {
+    mrb_irep_pool *value = &pool[i];
+    if ((value->tt & IREP_TT_NFLAG) || (value->tt >> 2) != source_len ||
+        memcmp(value->u.str, source_path, source_len) != 0) continue;
+    char *replacement = (char*)mrb_malloc(mrb, path_len + 1);
+    memcpy(replacement, path, path_len + 1);
+    if (!(value->tt & IREP_TT_SFLAG)) mrb_free(mrb, (void*)value->u.str);
+    value->u.str = replacement;
+    value->tt = (uint32_t)(path_len << 2) | IREP_TT_STR;
+  }
+  for (uint16_t i = 0; i < irep->rlen; i++) {
+    relocate_orb_irep(mrb, (mrb_irep*)irep->reps[i], from, to, source_path, source_len, path, path_len);
+  }
+}
+
+void
+oruby_relocate_orb_proc(mrb_state *mrb, struct RProc *proc, const char *source, const char *path)
+{
+  if (strcmp(source, path) == 0) return;
+  /* Keep the symbols reachable while replacing string pool entries. */
+  int arena = mrb_gc_arena_save(mrb);
+  mrb_value names = mrb_ary_new_capa(mrb, 2);
+  mrb_sym from = mrb_intern_cstr(mrb, source);
+  mrb_ary_push(mrb, names, mrb_symbol_value(from));
+  mrb_sym to = mrb_intern_cstr(mrb, path);
+  mrb_ary_push(mrb, names, mrb_symbol_value(to));
+  relocate_orb_irep(mrb, (mrb_irep*)proc->body.irep, from, to, source, strlen(source), path, strlen(path));
+  mrb_gc_arena_restore(mrb, arena);
+}
+
+typedef struct {
+  const void *buffer;
+  size_t length;
+  mrb_ccontext *context;
+  const char *source_path;
+} orb_irep_load;
+
+static mrb_value
+load_orb_irep_body(mrb_state *mrb, void *data)
+{
+  orb_irep_load *load = (orb_irep_load*)data;
+  mrb_ccontext context = *load->context;
+  context.no_exec = TRUE;
+  mrb_value value = mrb_load_irep_buf_cxt(mrb, load->buffer, load->length, &context);
+  if (!mrb_proc_p(value)) return value;
+  struct RProc *proc = mrb_proc_ptr(value);
+  oruby_relocate_orb_proc(mrb, proc, load->source_path, context.filename);
+  return load->context->no_exec ? value : mrb_load_proc(mrb, proc);
+}
+
+int
+oruby_load_orb_irep(mrb_state *mrb, const void *buffer, size_t length,
+                   mrb_ccontext *context, const char *source_path, mrb_value *result)
+{
+  orb_irep_load load = {buffer, length, context, source_path};
+  return _go_mrb_protect(mrb, load_orb_irep_body, &load, result);
+}
+
 // Go-C-Go proxy callback functions
 // ret values are allocated on C side
 
@@ -1297,7 +1366,23 @@ static void svar_set(mrb_state *mrb, enum mrb_svar_index key, mrb_value v) {
   mrb->gc.disabled = gc_off;
 }
 
-static mrb_value backref_get(mrb_state *mrb) { return svar_get(mrb, MRB_SVAR_BACKREF); }
+/* $~ holds a MatchData, nil, or a pending match: an Array the regexp C
+   front ends (gem/regexp/full/native_fast.c) leave in place of a MatchData
+   nothing may read, which the first read makes into one */
+/* the MatchData of a pending match (an Array the regexp gem's C front ends
+   leave in $~), which that gem sets */
+mrb_value (*_orb_backref_wrap)(mrb_state *mrb, mrb_value pending);
+
+static mrb_value backref_get(mrb_state *mrb) {
+  mrb_value v = svar_get(mrb, MRB_SVAR_BACKREF);
+  if (!mrb_array_p(v) || !_orb_backref_wrap) return v;
+  v = _orb_backref_wrap(mrb, v);
+  svar_set(mrb, MRB_SVAR_BACKREF, v);
+  return v;
+}
+
+/* $~ = v as the C front ends set it: a pending match, or nil */
+void _orb_backref_store(mrb_state *mrb, mrb_value v) { svar_set(mrb, MRB_SVAR_BACKREF, v); }
 
 static void backref_set(mrb_state *mrb, mrb_value v) {
   if (!mrb_nil_p(v)) {
@@ -1438,9 +1523,6 @@ static void mod_name_assigned(mrb_state *mrb, mrb_value mod, mrb_sym name) {
   if (!mod_namespace_p(mod) && !mrb_sclass_p(mod)) return;
   mrb_value v = mrb_iv_get(mrb, mod, name);
   if (!mod_namespace_p(v) || mrb_obj_eq(mrb, v, mod) || mrb_frozen_p(mrb_basic_ptr(v))) return;
-  mrb_value cn = mrb_iv_get(mrb, v, MRB_SYM(__classname__));
-  if (mrb_string_p(cn) && RSTRING_LEN(cn) > 0 && RSTRING_PTR(cn)[0] == '#')
-    mrb_iv_remove(mrb, v, MRB_SYM(__classname__));  /* mruby's anonymous path */
   mrb_bool parent_perm = !mrb_sclass_p(mod) && (mrb_class_ptr(mod) == mrb->object_class || mod_perm_p(mrb, mod));
   if (mrb_nil_p(mrb_iv_get(mrb, v, MRB_SYM(__oruby_tparent))) && !mod_perm_p(mrb, v)) {
     mrb_iv_set(mrb, v, MRB_SYM(__oruby_tparent), mod);
@@ -1625,7 +1707,6 @@ static mrb_value remove_const_w(mrb_state *mrb, mrb_value mod) {
       (void)mrb_const_get(mrb, mod, sym);
   }
   mrb_value v = remove_const_orig(mrb, mod);
-  mrb_const_cache_clear(mrb);
   mrb_value h = mrb_iv_get(mrb, mod, MRB_SYM(__oruby_csl));
   if (mrb_hash_p(h)) {
     mrb_value name = mrb_get_argv(mrb)[0];
@@ -1943,9 +2024,12 @@ static mrb_value param_pair(mrb_state *mrb, mrb_sym kind, mrb_sym name) {
 }
 
 /* Kernel.__oruby_bta?(first, others...) for ORB_BLOCK_PARAMS (prism.go):
-   whether the block's frame took one object mruby did not spread, so MRI's
-   #to_ary is tried: not a lambda's frame (a strict proc never spreads), its
-   first parameter not an Array, the others nil */
+   whether the block's frame was given one object mruby did not spread, so
+   MRI's #to_ary is tried: not a lambda's frame (a strict proc never
+   spreads), called with one positional argument (mrb_ci_given_argc: the
+   count from before OP_ENTER, so yield(obj, nil) does not count), its first
+   parameter not an Array and the others nil (an Array mruby spread counts
+   as one argument too) */
 static mrb_value block_to_ary_p(mrb_state *mrb, mrb_value self) {
   mrb_int argc;
   const mrb_value *argv;
@@ -1954,6 +2038,7 @@ static mrb_value block_to_ary_p(mrb_state *mrb, mrb_value self) {
   if (argc < 1 || ci <= mrb->c->cibase) return mrb_false_value();
   const struct RProc *p = ci[-1].proc;
   if (!p || MRB_PROC_STRICT_P(p) || mrb_array_p(argv[0])) return mrb_false_value();
+  if (mrb_ci_given_argc(mrb, &ci[-1]) != 1) return mrb_false_value();
   for (mrb_int i = 1; i < argc; i++) if (!mrb_nil_p(argv[i])) return mrb_false_value();
   return mrb_true_value();
 }
@@ -2329,48 +2414,6 @@ static mrb_value complex_oruby_new_m(mrb_state *mrb, mrb_value self) {
   (void)self;
   mrb_get_args(mrb, "oo", &r, &i);
   return mrb_complex_new_value(mrb, r, i);
-}
-
-/* Integer#== and Float#== as MRI's num_equal: an operand that is not a
-   number is asked (obj == num). They are C methods recorded as the builtins
-   of the OP_EQ guard (as class.c's bop_arm records mruby's own), so the VM
-   keeps comparing numbers inline and compiled code keeps its integer and
-   float specialization; a later redefinition still disarms the guard. The
-   VM sends == here only for an operand it does not compare itself. */
-static mrb_func_t num_eq_orig[2];
-
-static mrb_value
-num_eq(mrb_state *mrb, mrb_value self, int i)
-{
-  mrb_value other = mrb_get_arg1(mrb);
-  if (mrb_integer_p(other) || mrb_float_p(other) ||
-      mrb_obj_is_kind_of(mrb, other, mrb->integer_class) ||
-      mrb_obj_is_kind_of(mrb, other, mrb->float_class)) {
-    return num_eq_orig[i](mrb, self);
-  }
-  if (!mrb_respond_to(mrb, other, MRB_OPSYM(eq))) return mrb_false_value();
-  return mrb_bool_value(mrb_test(mrb_funcall_argv(mrb, other, MRB_OPSYM(eq), 1, &self)));
-}
-
-static mrb_value int_eq_m(mrb_state *mrb, mrb_value self) { return num_eq(mrb, self, 0); }
-static mrb_value flo_eq_m(mrb_state *mrb, mrb_value self) { return num_eq(mrb, self, 1); }
-
-static void
-install_num_eq(mrb_state *mrb)
-{
-  struct RClass *classes[2] = {mrb->integer_class, mrb->float_class};
-  mrb_func_t fns[2] = {int_eq_m, flo_eq_m};
-  int slots[2] = {MRB_BOP_EQ, MRB_BOP_COUNT + MRB_BOP_EQ};
-  for (int i = 0; i < 2; i++) {
-    struct RClass *c = classes[i];
-    mrb_method_t m = mrb_method_search_vm(mrb, &c, MRB_OPSYM(eq));
-    if (MRB_METHOD_UNDEF_P(m) || !MRB_METHOD_CFUNC_P(m) || MRB_METHOD_CFUNC(m) == fns[i]) continue;
-    num_eq_orig[i] = MRB_METHOD_CFUNC(m);
-    mrb_define_method_id(mrb, classes[i], MRB_OPSYM(eq), fns[i], MRB_ARGS_REQ(1));
-    c = classes[i];
-    mrb->bop_builtin[slots[i]] = mrb_method_search_vm(mrb, &c, MRB_OPSYM(eq));
-    mrb->bop_redefined &= ~(1u << slots[i]);
-  }
 }
 
 /* US-ASCII without an instance variable: mruby's encoding field has two
@@ -2830,15 +2873,10 @@ static void argnum_fix(mrb_state *mrb, struct RObject *exc) {
     mrb_value kd = ci->stack[ci->n + 1];
     if (mrb_hash_p(kd) && !mrb_hash_empty_p(mrb, kd)) { given++; kw_counted = TRUE; }
   }
-  if (m1 + m2 != expected) return;
-  if (o == 0 && r == 0) {
-    if (kw_counted)
-      mrb_exc_mesg_set(mrb, (struct RException*)exc, mrb_format(mrb, "wrong number of arguments (given %d, expected %d)", given, expected));
-    return;
-  }
-  mrb_value s = r ? mrb_format(mrb, "wrong number of arguments (given %d, expected %d+)", given, m1 + m2)
-                  : mrb_format(mrb, "wrong number of arguments (given %d, expected %d..%d)", given, m1 + m2, m1 + o + m2);
-  mrb_exc_mesg_set(mrb, (struct RException*)exc, s);
+  /* a range of counts mruby names itself (upstream 81a486dbf) */
+  if (m1 + m2 != expected || o != 0 || r != 0) return;
+  if (kw_counted)
+    mrb_exc_mesg_set(mrb, (struct RException*)exc, mrb_format(mrb, "wrong number of arguments (given %d, expected %d)", given, expected));
 }
 
 /* TypeErrors of `class X < S` / `module X` (OP_CLASS / OP_MODULE) in MRI's
@@ -3104,13 +3142,22 @@ void _orb_frozen_fix(mrb_state *mrb, struct RObject *exc) {
   struct RClass *fe = mrb_exc_get_id(mrb, MRB_ERROR_SYM(FrozenError));
   if (exc->c != fe) return;
   mrb_value e = mrb_obj_value(exc);
-  if (mrb_iv_defined(mrb, e, MRB_IVSYM(receiver))) return;
   mrb_value mesg = mrb_exc_mesg_get(mrb, (struct RException*)exc);
   static const char pre[] = "can't modify frozen ";
   const mrb_int plen = sizeof(pre) - 1;
   if (!mrb_string_p(mesg) || RSTRING_LEN(mesg) <= plen || memcmp(RSTRING_PTR(mesg), pre, plen) != 0) return;
   const char *cname = RSTRING_PTR(mesg) + plen;
   mrb_int clen = RSTRING_LEN(mesg) - plen;
+  if (mrb_iv_defined(mrb, e, MRB_IVSYM(receiver))) {
+    /* mruby's frozen_error records the object (upstream 2976b93cb) but
+       says only its class: MRI's message adds its inspect (frozen_error_to_s) */
+    mrb_value r = frz_candidate(mrb, mrb_iv_get(mrb, e, MRB_IVSYM(receiver)));
+    if (frz_match(mrb, r, cname, clen)) {
+      mrb_iv_set(mrb, e, MRB_IVSYM(receiver), r);
+      mrb_iv_set(mrb, e, MRB_SYM(__oruby_frz__), mrb_true_value());
+    }
+    return;
+  }
 
   mrb_value found = mrb_undef_value();
   mrb_callinfo *ci = mrb->c->ci;
@@ -4425,6 +4472,136 @@ static mrb_value oruby_buffer_string_write_m(mrb_state *mrb, mrb_value self) {
   return result;
 }
 
+extern void mrb_gc_each_live_object(mrb_state *mrb, mrb_each_object_callback *callback, void *data);
+
+struct oruby_subclass_pair {
+  struct RClass *parent;
+  struct RClass *child;
+};
+
+struct oruby_subclass_cache {
+  struct oruby_subclass_pair *pairs;
+  size_t len;
+  size_t cap;
+  uint64_t gen;
+  uint32_t gc_count;
+  uint8_t valid;
+};
+
+static void oruby_subclass_cache_free(mrb_state *mrb, void *p) {
+  (void)mrb;
+  struct oruby_subclass_cache *cache = (struct oruby_subclass_cache *)p;
+  if (cache) {
+    free(cache->pairs);
+    free(cache);
+  }
+}
+
+static const mrb_data_type oruby_subclass_cache_type = {
+  "oruby_subclass_cache", oruby_subclass_cache_free
+};
+
+static struct oruby_subclass_cache *oruby_get_subclass_cache(mrb_state *mrb, mrb_bool create) {
+  mrb_sym sym = mrb_intern_cstr(mrb, "__oruby_subclass_cache");
+  mrb_value v = mrb_iv_get(mrb, mrb_obj_value(mrb->class_class), sym);
+  if (mrb_data_p(v) && DATA_TYPE(v) == &oruby_subclass_cache_type) {
+    return (struct oruby_subclass_cache *)DATA_PTR(v);
+  }
+  if (!create) return NULL;
+  struct oruby_subclass_cache *cache = (struct oruby_subclass_cache *)calloc(1, sizeof(struct oruby_subclass_cache));
+  if (!cache) return NULL;
+  struct RData *d = mrb_data_object_alloc(mrb, mrb->object_class, cache, &oruby_subclass_cache_type);
+  mrb_iv_set(mrb, mrb_obj_value(mrb->class_class), sym, mrb_obj_value(d));
+  return cache;
+}
+
+static int oruby_collect_subclasses(mrb_state *mrb, struct RBasic *obj, void *data) {
+  (void)mrb;
+  struct oruby_subclass_cache *cache = (struct oruby_subclass_cache *)data;
+  if (obj->tt == MRB_TT_CLASS) {
+    struct RClass *c = (struct RClass *)obj;
+    struct RClass *parent = mrb_class_real(c->super);
+    if (parent) {
+      if (cache->len == cache->cap) {
+        size_t new_cap = cache->cap ? cache->cap * 2 : 256;
+        struct oruby_subclass_pair *np = (struct oruby_subclass_pair *)realloc(
+          cache->pairs, new_cap * sizeof(struct oruby_subclass_pair));
+        if (!np) return MRB_EACH_OBJ_BREAK;
+        cache->pairs = np;
+        cache->cap = new_cap;
+      }
+      cache->pairs[cache->len].parent = parent;
+      cache->pairs[cache->len].child = c;
+      cache->len++;
+    }
+  }
+  return MRB_EACH_OBJ_OK;
+}
+
+static int oruby_subclass_pair_cmp(const void *a, const void *b) {
+  const struct oruby_subclass_pair *pa = (const struct oruby_subclass_pair *)a;
+  const struct oruby_subclass_pair *pb = (const struct oruby_subclass_pair *)b;
+  if ((uintptr_t)pa->parent < (uintptr_t)pb->parent) return -1;
+  if ((uintptr_t)pa->parent > (uintptr_t)pb->parent) return 1;
+  return 0;
+}
+
+static mrb_value class_inherited_cache_m(mrb_state *mrb, mrb_value self) {
+  (void)self;
+  struct oruby_subclass_cache *cache = oruby_get_subclass_cache(mrb, FALSE);
+  if (cache) {
+    cache->gen++;
+    cache->valid = 0;
+  }
+  return mrb_nil_value();
+}
+
+static uint32_t oruby_gc_total_count(mrb_state *mrb) {
+#ifdef MRB_GC_STATS
+  return mrb->gc.gc_total_count;
+#else
+  (void)mrb;
+  return 0;
+#endif
+}
+
+static mrb_value class_subclasses_fast_m(mrb_state *mrb, mrb_value self) {
+  struct RClass *c = mrb_class_ptr(self);
+  if (!(c->flags & MRB_FL_CLASS_IS_INHERITED)) {
+    return mrb_ary_new(mrb);
+  }
+  struct oruby_subclass_cache *cache = oruby_get_subclass_cache(mrb, TRUE);
+  if (!cache) {
+    return mrb_ary_new(mrb);
+  }
+  uint32_t gc_cnt = oruby_gc_total_count(mrb);
+  if (!cache->valid || cache->gc_count != gc_cnt) {
+    cache->len = 0;
+    mrb_gc_each_live_object(mrb, oruby_collect_subclasses, cache);
+    if (cache->len > 1) {
+      qsort(cache->pairs, cache->len, sizeof(struct oruby_subclass_pair), oruby_subclass_pair_cmp);
+    }
+    cache->gc_count = gc_cnt;
+    cache->valid = 1;
+  }
+  size_t lo = 0, hi = cache->len;
+  uintptr_t target = (uintptr_t)c;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if ((uintptr_t)cache->pairs[mid].parent < target) lo = mid + 1;
+    else hi = mid;
+  }
+  size_t end = lo;
+  while (end < cache->len && cache->pairs[end].parent == c) {
+    end++;
+  }
+  mrb_value ary = mrb_ary_new_capa(mrb, (mrb_int)(end - lo));
+  for (size_t i = lo; i < end; i++) {
+    mrb_ary_push(mrb, ary, mrb_obj_value(cache->pairs[i].child));
+  }
+  return ary;
+}
+
 void _mrb_init_oruby_core(mrb_state *mrb) {
   mrb_define_private_method_id(mrb, mrb->string_class, MRB_SYM(__oruby_string_temp_lock), oruby_string_temp_lock_m, MRB_ARGS_REQ(1));
   mrb_define_private_method_id(mrb, mrb->string_class, MRB_SYM(__oruby_buffer_string_write), oruby_buffer_string_write_m, MRB_ARGS_REQ(2));
@@ -4451,7 +4628,6 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM_Q(__oruby_plain_string), plain_string_p, MRB_ARGS_REQ(1));
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_frozen_string_copy), frozen_string_copy_m, MRB_ARGS_REQ(1));
   _orb_fast_init(mrb);
-  install_num_eq(mrb);
   install_num_to_s(mrb);
   _mrb_wrap_string_encoding(mrb);
   gv_init_checked(mrb);
@@ -4523,6 +4699,8 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   _orb_srcrange_init(mrb);
   _orb_prism_serialize_init(mrb);
   _orb_trace_init(mrb);
+  mrb_define_private_method_id(mrb, mrb->class_class, MRB_SYM(inherited), class_inherited_cache_m, MRB_ARGS_REQ(1));
+  mrb_define_method_id(mrb, mrb->class_class, MRB_SYM(subclasses), class_subclasses_fast_m, MRB_ARGS_NONE());
   mrb_define_class_method(mrb, mrb->symbol_class, "all_symbols", sym_all_symbols_m, MRB_ARGS_NONE());
   if (mrb_class_defined(mrb, "Complex")) {
     mrb_define_class_method(mrb, mrb_class_get(mrb, "Complex"), "__oruby_new__", complex_oruby_new_m, MRB_ARGS_REQ(2));

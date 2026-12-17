@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/format"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,21 +28,37 @@ import (
 type rawModule struct {
 	index int
 	text  string // the whole file, not yet formatted, with global sym_N/str_N names
+	gem   string // ORB gem directory, when generating the Ibis project layout
 }
 
 type groupPackage struct {
-	name       string // "g000", also the directory name
+	name       string // Go package and import alias
+	dir        string // relative Go package directory
 	importPath string
 	modules    []int // indexes into the bundle's modules
 }
 
 var (
-	modRefRe  = regexp.MustCompile(`\bMod_(\d+)_`)
-	symUseRe  = regexp.MustCompile(`\bsym_(\d+)\b`)
-	strUseRe  = regexp.MustCompile(`\bstr_(\d+)\b`)
-	icUseRe   = regexp.MustCompile(`\b_ic_(\d+)\b`)
-	pkgLineRe = regexp.MustCompile(`(?m)^package \w+$`)
+	modRefRe      = regexp.MustCompile(`\bMod_(\d+)_`)
+	symUseRe      = regexp.MustCompile(`\bsym_(\d+)\b`)
+	strUseRe      = regexp.MustCompile(`\bstr_(\d+)\b`)
+	icUseRe       = regexp.MustCompile(`\b_ic_(\d+)\b`)
+	pkgLineRe     = regexp.MustCompile(`(?m)^package \w+$`)
+	fileNameChars = regexp.MustCompile(`[^a-z0-9]+`)
+	gemDirName    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 )
+
+func sourceGemDir(path string) string {
+	rest, ok := strings.CutPrefix(filepath.ToSlash(path), "gems/")
+	if !ok {
+		return ""
+	}
+	name, _, ok := strings.Cut(rest, "/")
+	if !ok || !gemDirName.MatchString(name) {
+		return ""
+	}
+	return "gems/" + name
+}
 
 func rewriteTableRefs(s string) string {
 	s = symUseRe.ReplaceAllString(s, "_t.Syms[$1]")
@@ -52,7 +69,7 @@ func rewriteTableRefs(s string) string {
 
 // planGroups packs the modules into packages of about size modules, keeping
 // modules that refer to each other together (a larger group when they must).
-func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
+func planGroups(raws []rawModule, size, maxBytes int, modulePath string) []groupPackage {
 	n := len(raws)
 	parent := make([]int, n)
 	for i := range parent {
@@ -66,18 +83,25 @@ func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
 		}
 		return x
 	}
+	join := func(i, j int) {
+		a, b := find(i), find(j)
+		if a != b {
+			parent[max(a, b)] = min(a, b)
+		}
+	}
+	byGem := make(map[string]int)
 	for _, r := range raws {
+		if r.gem != "" && maxBytes == 0 {
+			if first, ok := byGem[r.gem]; ok {
+				join(r.index, first)
+			} else {
+				byGem[r.gem] = r.index
+			}
+		}
 		for _, m := range modRefRe.FindAllStringSubmatch(r.text, -1) {
 			j, err := strconv.Atoi(m[1])
 			if err == nil && j != r.index && j >= 0 && j < n {
-				a, b := find(r.index), find(j)
-				if a != b {
-					if a < b {
-						parent[b] = a
-					} else {
-						parent[a] = b
-					}
-				}
+				join(r.index, j)
 			}
 		}
 	}
@@ -90,23 +114,82 @@ func planGroups(raws []rawModule, size int, modulePath string) []groupPackage {
 		}
 		comps[root] = append(comps[root], i)
 	}
+	if maxBytes > 0 {
+		return planBoundedGroups(raws, comps, order, size, maxBytes, modulePath)
+	}
 	var groups []groupPackage
 	var cur []int
-	flush := func() {
-		if len(cur) == 0 {
+	add := func(dir string, indices []int) {
+		if len(indices) == 0 {
 			return
 		}
 		name := fmt.Sprintf("g%03d", len(groups))
-		groups = append(groups, groupPackage{name: name, importPath: modulePath + "/" + name, modules: cur})
+		if dir == "" {
+			dir = name
+		}
+		groups = append(groups, groupPackage{name: name, dir: dir, importPath: modulePath + "/" + dir, modules: indices})
+	}
+	flush := func() {
+		add("", cur)
 		cur = nil
 	}
 	for _, root := range order {
-		cur = append(cur, comps[root]...)
+		indices := comps[root]
+		gem := componentGem(raws, indices)
+		if gem != "" {
+			flush()
+			add(gem, indices)
+			continue
+		}
+		cur = append(cur, indices...)
 		if len(cur) >= size {
 			flush()
 		}
 	}
 	flush()
+	return groups
+}
+
+func componentGem(raws []rawModule, indices []int) string {
+	gem := raws[indices[0]].gem
+	for _, i := range indices[1:] {
+		if raws[i].gem != gem {
+			return ""
+		}
+	}
+	return gem
+}
+
+// Treat direct references as indivisible, then pack each gem's components
+// independently. The budget measures emitted source before formatting.
+func planBoundedGroups(raws []rawModule, comps map[int][]int, order []int, size, maxBytes int, modulePath string) []groupPackage {
+	type batch struct {
+		group int
+		bytes int
+	}
+	var groups []groupPackage
+	current := make(map[string]batch)
+	for _, root := range order {
+		indices := comps[root]
+		gem := componentGem(raws, indices)
+		var sourceBytes int
+		for _, i := range indices {
+			sourceBytes += len(raws[i].text)
+		}
+		b, ok := current[gem]
+		if !ok || len(groups[b.group].modules)+len(indices) > size || b.bytes+sourceBytes > maxBytes {
+			name := fmt.Sprintf("g%03d", len(groups))
+			dir := name
+			if gem != "" {
+				dir = gem + "/" + name
+			}
+			b = batch{group: len(groups)}
+			groups = append(groups, groupPackage{name: name, dir: dir, importPath: modulePath + "/" + dir})
+		}
+		groups[b.group].modules = append(groups[b.group].modules, indices...)
+		b.bytes += sourceBytes
+		current[gem] = b
+	}
 	return groups
 }
 
@@ -204,15 +287,16 @@ func (g *CodeGen) emitGroupPackages(files map[string]string, modules []*ModuleUn
 		tables := "// Code generated by oruby-compiler. DO NOT EDIT.\n\npackage " + grp.name + "\n\nimport (\n" + g.runtimeImport() + ")\n\n" +
 			vars + "// Init interns the group's symbols and strings in mrb.\nfunc Init(mrb *oruby.MrbState) {\n" + initBody + "}\n\n" + groupHook
 		put := func(name, src string) error {
+			path := grp.dir + "/" + name
 			if g.opts.NoFormat {
-				files[grp.name+"/"+name] = src
+				files[path] = src
 				return nil
 			}
 			formatted, err := format.Source([]byte(src))
 			if err != nil {
-				return fmt.Errorf("formatting %s/%s: %w\nSource:\n%s", grp.name, name, err, src)
+				return fmt.Errorf("formatting %s: %w\nSource:\n%s", path, err, src)
 			}
-			files[grp.name+"/"+name] = string(formatted)
+			files[path] = string(formatted)
 			return nil
 		}
 		if err := put("aot_helpers.go", local[0]); err != nil {
@@ -222,7 +306,7 @@ func (g *CodeGen) emitGroupPackages(files map[string]string, modules []*ModuleUn
 			return err
 		}
 		for k, mi := range grp.modules {
-			if err := put(modFileName(mi), local[k+1]); err != nil {
+			if err := put(g.moduleFileName(mi, modules[mi].RelPath), local[k+1]); err != nil {
 				return err
 			}
 			g.fnPkg[g.info[modules[mi].Root].fn] = grp.name
@@ -249,6 +333,20 @@ func modFileName(i int) string {
 		return "aot_mod_386_.go"
 	}
 	return fmt.Sprintf("aot_mod_%03d.go", i)
+}
+
+func (g *CodeGen) moduleFileName(index int, rubyPath string) string {
+	if !g.opts.SourceNames {
+		return modFileName(index)
+	}
+	name := filepath.Base(rubyPath)
+	name = strings.TrimSuffix(name, filepath.Ext(name))
+	name = strings.Trim(fileNameChars.ReplaceAllString(strings.ToLower(name), "_"), "_")
+	if name == "" {
+		name = "source"
+	}
+	// The index distinguishes repeated basenames and avoids Go build suffixes.
+	return fmt.Sprintf("ruby_%s_m%d.go", name, index)
 }
 
 const groupHook = `// RequireHook is set by the main package to its require registry.

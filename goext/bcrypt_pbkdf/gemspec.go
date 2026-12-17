@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package bcrypt_pbkdf
 
 import "github.com/oruby/oruby"

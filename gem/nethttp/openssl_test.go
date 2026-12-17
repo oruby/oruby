@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/oruby/oruby"
@@ -522,5 +524,25 @@ end
 `)
 	if err != nil {
 		t.Fatalf("OpenSSL Store#add_file/add_path test failed: %v", err)
+	}
+}
+
+// TestOpenSSLDigestFile: OpenSSL::Digest#file and .file (Digest::Class's),
+// which ActiveStorage's DiskService uses; MRI 4.1's values.
+func TestOpenSSLDigestFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dg.txt")
+	if err := os.WriteFile(path, []byte("hello digest\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	mrb.SetGV("$path", path)
+	got, err := mrb.Eval(`require 'openssl'
+f = $path
+[OpenSSL::Digest::MD5.file(f).base64digest, OpenSSL::Digest.new("SHA256").file(f).hexdigest,
+ OpenSSL::Digest::SHA1.file(f).class.name, OpenSSL::Digest.file(f, "MD5").hexdigest].inspect`)
+	want := `["qJGwSk4vUbNniux9F6gzyA==", "33e29fe050a8654c7c3b42061a455c61171a1e71377e54180aa9b9870fa18e70", "OpenSSL::Digest::SHA1", "a891b04a4e2f51b3678aec7d17a833c8"]`
+	if err != nil || got.String() != want {
+		t.Fatalf("got %v, %v; want %s", got, err, want)
 	}
 }

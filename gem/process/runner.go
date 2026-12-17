@@ -3,19 +3,26 @@
 package process
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/gem/io/stdstream"
 )
 
 type cmdRunner struct {
 	mrb           *oruby.MrbState
 	cmd           *exec.Cmd
+	waitOnce      sync.Once
+	waitDone      chan struct{} // closed once cmd.Wait returned (waitErr)
+	waitErr       error
 	limits        limitsMap
 	pgroup        *int
 	umask         *int
@@ -35,9 +42,9 @@ type cmdRunner struct {
 }
 
 func parseArgs(mrb *oruby.MrbState, args oruby.RArgs) *cmdRunner {
-	env, command, params, options, argErr := parseArgsStructure(mrb, args)
+	env, command, params, options, argErr, rawLine := parseArgsStructure(mrb, args)
 	name := command
-	if command == platformGetShell() && len(params) == 3 && params[0] == shellArgv0() && params[1] == "-c" {
+	if command == platformGetShell() && len(params) == 3 && params[0] == shellArgv0() && params[1] == shellFlag {
 		name = ""
 	}
 	cmdline := strings.Join(params, " ")
@@ -52,9 +59,9 @@ func parseArgs(mrb *oruby.MrbState, args oruby.RArgs) *cmdRunner {
 		cmd: &exec.Cmd{
 			Path:   command,
 			Args:   params,
-			Stdout: os.Stdout,
-			Stdin:  os.Stdin,
-			Stderr: os.Stderr,
+			Stdout: stdstream.Get(1),
+			Stdin:  stdstream.Get(0),
+			Stderr: stdstream.Get(2),
 		},
 		closeOthers: false, // MRI's default: only close-on-exec descriptors close
 		cleanup:     func() {},
@@ -94,6 +101,11 @@ func parseArgs(mrb *oruby.MrbState, args oruby.RArgs) *cmdRunner {
 			}
 			runner.umask = &v
 		case "pgroup":
+			if runtime.GOOS == "windows" {
+				// no process groups to join there (MRI: new_pgroup)
+				runner.fail(oruby.EArgumentError("wrong exec option symbol: %s", k))
+				return 0
+			}
 			// true or 0: a new group; a pgid: that group; nil, false: none
 			var v int
 			switch {
@@ -121,14 +133,22 @@ func parseArgs(mrb *oruby.MrbState, args oruby.RArgs) *cmdRunner {
 			runner.cmd.Dir = dir
 			if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 				// raised when the command would run, as MRI's child reports it
-				if err == nil {
-					err = &os.PathError{Op: "chdir", Path: dir, Err: syscall.ENOTDIR}
+				var errno error = syscall.ENOTDIR
+				if err != nil {
+					errno = err
+					var pe *os.PathError
+					if errors.As(err, &pe) {
+						errno = pe.Err
+					}
 				}
-				runner.err = err
+				runner.err = &os.PathError{Op: "chdir", Path: dir, Err: errno}
 			}
 		case "new_pgroup":
 			if !val.IsNil() && val.Type() != oruby.MrbTTTrue && val.Type() != oruby.MrbTTFalse {
 				runner.fail(oruby.EArgumentError("expected true or false as new_pgroup: %s", mrb.Inspect(val)))
+			} else if runtime.GOOS == "windows" && val.Type() == oruby.MrbTTTrue {
+				v := 0 // a new process group (parseOptionsOS)
+				runner.pgroup = &v
 			}
 		case "close_others", "unsetenv_others", "exception":
 			// MRI's check_exec_options: true, false or nil
@@ -185,6 +205,14 @@ func parseArgs(mrb *oruby.MrbState, args oruby.RArgs) *cmdRunner {
 	if runner.argErr == nil {
 		runner.parseOptionsOS(options)
 		runner.extraFiles()
+	}
+	if rawLine != "" && runtime.GOOS == "windows" {
+		// a command string run without the shell is the command line as
+		// given, as MRI's CreateProcess gets it: the child splits it
+		if runner.cmd.SysProcAttr == nil {
+			runner.cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		setCmdLine(runner.cmd.SysProcAttr, rawLine)
 	}
 	osCleanup := runner.cleanup
 	runner.cleanup = func() {
@@ -252,7 +280,10 @@ func (runner *cmdRunner) extraFiles() {
 }
 
 // parseArgsStructure returns env, command, params and options from args
-func parseArgsStructure(mrb *oruby.MrbState, args oruby.RArgs) (oruby.Value, string, []string, oruby.Value, error) {
+// parseArgsStructure: env, the command, its argv, the options, an argument
+// error, and the command string when it runs without the shell (Windows
+// keeps it as the command line)
+func parseArgsStructure(mrb *oruby.MrbState, args oruby.RArgs) (oruby.Value, string, []string, oruby.Value, error, string) {
 	env := mrb.NilValue()
 	options := mrb.KeywordArgs()
 	command := args.Item(0)
@@ -305,16 +336,31 @@ func parseArgsStructure(mrb *oruby.MrbState, args oruby.RArgs) (oruby.Value, str
 		params = append(params, mrb.String(args.Item(i)))
 	}
 
-	var cmd string
+	var cmd, rawLine string
 
 	if command.IsArray() {
 		// [command, argv0]: run command directly, argv[0] as given
-		params = append([]string{mrb.String(mrb.AryRef(command, 1))}, params...)
 		cmd = mrb.String(mrb.AryRef(command, 0))
+		if runtime.GOOS != "windows" {
+			params = append([]string{mrb.String(mrb.AryRef(command, 1))}, params...)
+		} else if line, internal := internalCommandLine(cmd, params); internal {
+			// MRI's Windows spawn has no argv0 (the command line starts
+			// with the program), and runs a cmd.exe built-in in cmd.exe
+			cmd = platformGetShell()
+			params = []string{shellArgv0(), shellFlag, line}
+		} else {
+			params = append([]string{cmd}, params...)
+		}
 	} else if command.IsString() && len(params) > 0 {
-		// command plus arguments: run directly, no shell (as MRI)
-		params = append([]string{command.String()}, params...)
-		cmd = command.String()
+		if line, internal := internalCommandLine(command.String(), params); internal {
+			// Windows: a cmd.exe built-in (echo, dir, ...) runs in cmd.exe
+			cmd = platformGetShell()
+			params = []string{shellArgv0(), shellFlag, line}
+		} else {
+			// command plus arguments: run directly, no shell (as MRI)
+			params = append([]string{command.String()}, params...)
+			cmd = command.String()
+		}
 	} else if command.IsString() {
 		if words, direct := shellWords(command.String()); direct {
 			// no shell needed: the words are the argv ("" runs nothing: ENOENT)
@@ -323,17 +369,20 @@ func parseArgsStructure(mrb *oruby.MrbState, args oruby.RArgs) (oruby.Value, str
 			}
 			params = words
 			cmd = words[0]
+			if words[0] != "" {
+				rawLine = command.String()
+			}
 		} else {
 			// /bin/sh, run as "sh" ($0)
 			cmd = platformGetShell()
-			params = []string{shellArgv0(), "-c", command.String()}
+			params = []string{shellArgv0(), shellFlag, command.String()}
 		}
 	} else {
 		cmd = command.String()
 		params = append([]string{cmd}, params...)
 	}
 
-	return env, cmd, params, options.Value(), argErr
+	return env, cmd, params, options.Value(), argErr, rawLine
 }
 
 // setENV sets Cmd Environment: the parent's, changed by the env Hash (keys
@@ -379,7 +428,9 @@ func (runner *cmdRunner) setENV(env oruby.Value) {
 		changed[e.name] = true
 	}
 	runner.cmd.Env = nil
-	if !runner.unsetenvOther {
+	if runner.unsetenvOther {
+		runner.cmd.Env = []string{} // nil would be the parent's
+	} else {
 		for _, kv := range os.Environ() {
 			if name, _, _ := strings.Cut(kv, "="); !changed[name] {
 				runner.cmd.Env = append(runner.cmd.Env, kv)
@@ -525,11 +576,11 @@ func (runner *cmdRunner) parseFd(key, val oruby.Value) {
 	if key.IsData() {
 		if file, ok := mrb.Data(val).(*os.File); ok {
 			switch file {
-			case os.Stdin:
+			case stdstream.Get(0):
 				runner.cmd.Stdin = runner.getReader(val)
-			case os.Stdout:
+			case stdstream.Get(1):
 				runner.cmd.Stdout = runner.getWriter(val)
-			case os.Stderr:
+			case stdstream.Get(2):
 				runner.cmd.Stderr = runner.getWriter(val)
 			}
 		}
@@ -568,13 +619,8 @@ func (runner *cmdRunner) redirect(val oruby.Value, write bool) interface{} {
 	case val.IsData():
 		return mrb.Data(val)
 	case val.IsInteger():
-		switch val.Int() {
-		case 0:
-			return os.Stdin
-		case 1:
-			return os.Stdout
-		case 2:
-			return os.Stderr
+		if fd := val.Int(); fd >= 0 && fd <= 2 {
+			return stdstream.Get(fd)
 		}
 		// a duplicate: an *os.File of the parent's own number would close it
 		// when collected
@@ -589,11 +635,11 @@ func (runner *cmdRunner) redirect(val oruby.Value, write bool) interface{} {
 	case val.IsSymbol():
 		switch val.Symbol() {
 		case oruby.Sym_in:
-			return os.Stdin
+			return stdstream.Get(0)
 		case oruby.Sym_out:
-			return os.Stdout
+			return stdstream.Get(1)
 		case oruby.Sym_err:
-			return os.Stderr
+			return stdstream.Get(2)
 		}
 		if mrb.String(val) == "close" {
 			// a closed stream: /dev/null opened the other way, so the child's
@@ -646,13 +692,32 @@ func (runner *cmdRunner) redirect(val oruby.Value, write bool) interface{} {
 	if !pathV.IsString() {
 		return nil
 	}
-	f, err := os.OpenFile(mrb.String(pathV), flags, perm)
+	f, err := openRedirect(mrb.String(pathV), flags, perm)
 	if err != nil {
 		runner.err = err
 		return nil
 	}
 	runner.opened = append(runner.opened, f)
 	return f
+}
+
+// openRedirect opens a child's redirection target. On Windows an append
+// target ("a") is a write handle at the end of the file, as MRI's _wopen
+// gives the child: Go's O_APPEND handle has FILE_APPEND_DATA access only,
+// which MSYS programs (make, sh, echo) fail to write through.
+func openRedirect(path string, flags int, perm os.FileMode) (*os.File, error) {
+	if runtime.GOOS != "windows" || flags&os.O_APPEND == 0 {
+		return os.OpenFile(path, flags, perm)
+	}
+	f, err := os.OpenFile(path, flags&^os.O_APPEND, perm)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // redirectFd: the parent's descriptor number a redirection value names (an
@@ -704,6 +769,31 @@ func modeFlags(m string) int {
 	return flags
 }
 
+// waitCmd waits for the child as MRI's wait does: other threads run, and
+// signal handlers and a Timeout run (or raise) meanwhile. cmd.Wait runs once,
+// on its own goroutine, so a wait that was interrupted does not lose the
+// child's status.
+// It returns cmd.Wait's error, or the exception that interrupted the wait.
+func (runner *cmdRunner) waitCmd() (waitErr, interrupted error) {
+	runner.waitOnce.Do(func() {
+		runner.waitDone = make(chan struct{})
+		go func() {
+			runner.waitErr = runner.cmd.Wait()
+			close(runner.waitDone)
+		}()
+	})
+	for {
+		r, err := runner.mrb.ThreadWait(runner.waitDone, -1, false)
+		if err != nil {
+			// a handler's exception goes on; the status stays with the runner
+			return nil, err
+		}
+		if r == oruby.WaitReady {
+			return runner.waitErr, nil
+		}
+	}
+}
+
 func (runner *cmdRunner) Wait(pid, flags int) (oruby.Value, *status) {
 	var err error
 	var ret int
@@ -712,15 +802,26 @@ func (runner *cmdRunner) Wait(pid, flags int) (oruby.Value, *status) {
 	lastState := &status{Pid: pid}
 	if (runner.cmd == nil) || (runner.cmd.Process == nil) || (runner.cmd.Process.Pid != pid) {
 		ret, err = blockingWait(mrb, pid, flags, lastState)
+		var wi *waitInterrupted
+		if errors.As(err, &wi) {
+			return mrb.RaiseError(wi.err), lastState
+		}
 	} else {
 		// Error ignoead as it can be only "Wait already called", in which case
 		// ProcessState exists
-		mrb.Blocking(func() { err = runner.cmd.Wait() })
+		var interrupted error
+		err, interrupted = runner.waitCmd()
+		if interrupted != nil {
+			// a trap handler or Timeout raised meanwhile: the child is still
+			// waited for, and a later wait gets its status
+			return mrb.RaiseError(interrupted), lastState
+		}
 		if err != nil && runner.cmd.ProcessState == nil {
 			mrb.SetGV("$?", nil)
 			return mrb.ERuntimeError().RaiseError(err), lastState
 		}
 		state := runner.cmd.ProcessState
+		platformReaped(pid)
 		ret = pid
 
 		lastState.Pid = pid
@@ -747,9 +848,40 @@ func (runner *cmdRunner) Wait(pid, flags int) (oruby.Value, *status) {
 	return mrb.FixnumValue(ret), lastState
 }
 
+// winLookPath is MRI's dln_find_exe_r on Windows: name in the directories
+// of path, never the current one (a make.bat beside a Makefile is not
+// make), with .exe, .com, .cmd and .bat when it has no extension; "" when
+// it is not there
+func winLookPath(name, path string) string {
+	cands := []string{name}
+	if filepath.Ext(name) == "" {
+		cands = []string{name + ".exe", name + ".com", name + ".cmd", name + ".bat"}
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" {
+			continue
+		}
+		for _, c := range cands {
+			p := filepath.Join(dir, c)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 // lookPath resolves a command name on path (a PATH value) like execvp;
 // names with a slash, or not found, are used as given
 func lookPath(name, path string) string {
+	if runtime.GOOS == "windows" {
+		if name != "" && !strings.ContainsAny(name, `/\:`) {
+			if p := winLookPath(name, path); p != "" {
+				return p
+			}
+		}
+		return name
+	}
 	if name == "" || strings.ContainsRune(name, '/') {
 		return name
 	}

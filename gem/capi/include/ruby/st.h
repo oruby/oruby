@@ -3,6 +3,8 @@
 #ifndef ORUBY_CAPI_ST_H
 #define ORUBY_CAPI_ST_H 1
 #include "ruby/ruby.h"
+#define st_strcasecmp st_locale_insensitive_strcasecmp
+#define st_strncasecmp st_locale_insensitive_strncasecmp
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +55,7 @@ void st_clear(st_table *);
 st_table *st_copy(st_table *);
 int st_numcmp(st_data_t, st_data_t);
 st_index_t st_numhash(st_data_t);
+size_t st_memsize(const st_table *);
 int st_foreach(st_table *, int (*)(st_data_t, st_data_t, st_data_t), st_data_t);
 
 #ifdef __cplusplus

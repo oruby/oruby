@@ -1,0 +1,24 @@
+[
+  {
+    "name": "posts_list",
+    "sql": "SELECT id, title, body FROM posts ORDER BY id DESC LIMIT 20",
+    "mode": "list",
+    "buffer_bytes": 1024,
+    "columns": [
+      {"name": "id", "type": "integer"},
+      {"name": "title", "type": "text"},
+      {"name": "body", "type": "text", "nullable": true}
+    ]
+  },
+  {
+    "name": "posts_by_id",
+    "sql": "SELECT id, title, body FROM posts WHERE id = ? LIMIT 1",
+    "mode": "first",
+    "buffer_bytes": 64,
+    "columns": [
+      {"name": "id", "type": "integer"},
+      {"name": "title", "type": "text"},
+      {"name": "body", "type": "text", "nullable": true}
+    ]
+  }
+]

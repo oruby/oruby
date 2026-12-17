@@ -10,7 +10,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/oruby/oruby"
@@ -36,6 +35,7 @@ import (
 	_ "github.com/oruby/oruby/gem/process"
 	_ "github.com/oruby/oruby/gem/pty"
 	_ "github.com/oruby/oruby/gem/racc"
+	_ "github.com/oruby/oruby/gem/ractor"
 	"github.com/oruby/oruby/gem/rb"
 	_ "github.com/oruby/oruby/gem/regexp"
 	_ "github.com/oruby/oruby/gem/regexp/full"
@@ -50,11 +50,12 @@ import (
 
 //go:embed ruby/*.rb
 //go:embed ruby/drb/*.rb ruby/drb/LICENSE.txt
+//go:embed ruby/matrix/*.rb ruby/matrix/BSDL ruby/matrix/COPYING
 var rubyFS embed.FS
 var benchmarkStart = time.Now()
 
 func load(mrb *oruby.MrbState, name string) {
-	src, err := rubyFS.ReadFile("ruby/" + name + ".rb")
+	src, err := embeddedSource(rubyFS, name)
 	if err != nil {
 		panic(err)
 	}
@@ -70,28 +71,9 @@ func init() {
 		load(mrb, "drb")
 		return nil
 	})
-	drbFiles, err := rubyFS.ReadDir("ruby/drb")
-	if err != nil {
-		panic(err)
-	}
-	for _, file := range drbFiles {
-		name := file.Name()
-		if !strings.HasSuffix(name, ".rb") {
-			continue
-		}
-		feature := "drb/" + strings.TrimSuffix(name, ".rb")
+	for _, feature := range embeddedDirFeatures(rubyFS) {
 		oruby.LazyGem(feature, func(mrb *oruby.MrbState) interface{} {
-			source, err := rubyFS.ReadFile("ruby/" + feature + ".rb")
-			if err != nil {
-				panic(err)
-			}
-			// Embedded files resolve siblings by feature name.
-			siblings := strings.NewReplacer(
-				"require_relative 'drb'", "require 'drb/drb'",
-				"require_relative 'eq'", "require 'drb/eq'",
-				"require_relative 'version'", "require 'drb/version'",
-			)
-			rb.LoadRuby(mrb, feature+".rb", []byte(siblings.Replace(string(source))))
+			load(mrb, feature)
 			return nil
 		})
 	}
@@ -176,19 +158,9 @@ func init() {
 		load(mrb, "timeout")
 		return nil
 	})
-	oruby.LazyGem("syslog", initSyslog)
 	oruby.LazyGem("fcntl", func(mrb *oruby.MrbState) interface{} {
 		mod := mrb.DefineModule("Fcntl")
-		for name, v := range map[string]int{
-			"F_DUPFD": syscall.F_DUPFD, "F_GETFD": syscall.F_GETFD, "F_SETFD": syscall.F_SETFD,
-			"F_GETFL": syscall.F_GETFL, "F_SETFL": syscall.F_SETFL, "F_GETLK": syscall.F_GETLK,
-			"F_SETLK": syscall.F_SETLK, "F_SETLKW": syscall.F_SETLKW, "FD_CLOEXEC": syscall.FD_CLOEXEC,
-			"F_RDLCK": syscall.F_RDLCK, "F_UNLCK": syscall.F_UNLCK, "F_WRLCK": syscall.F_WRLCK,
-			"O_CREAT": syscall.O_CREAT, "O_EXCL": syscall.O_EXCL, "O_NOCTTY": syscall.O_NOCTTY,
-			"O_TRUNC": syscall.O_TRUNC, "O_APPEND": syscall.O_APPEND, "O_NONBLOCK": syscall.O_NONBLOCK,
-			"O_NDELAY": syscall.O_NONBLOCK, "O_RDONLY": syscall.O_RDONLY, "O_RDWR": syscall.O_RDWR,
-			"O_WRONLY": syscall.O_WRONLY, "O_ACCMODE": syscall.O_ACCMODE, "F_DUPFD_CLOEXEC": syscall.F_DUPFD_CLOEXEC,
-		} {
+		for name, v := range fcntlConstants() {
 			mod.Const(name, v)
 		}
 		mod.Const("VERSION", "1.1.0")
@@ -203,90 +175,7 @@ func init() {
 	// to a non-reentrant Mutex backend on non-MRI RUBY_ENGINE, deadlocking on
 	// Rails's ActiveSupport::Notifications::Fanout nested compute_if_absent).
 	oruby.LazyGem("concurrent/collection/map/synchronized_map_backend", func(mrb *oruby.MrbState) interface{} {
-		rb.LoadRuby(mrb, "<internal:concurrent_sync_map>", []byte(`
-require "monitor"
-require "concurrent/collection/map/non_concurrent_map_backend"
-
-module Concurrent
-  module Collection
-    class SynchronizedMapBackend < NonConcurrentMapBackend
-      def initialize(*args, &block)
-        super
-        @monitor = Monitor.new
-      end
-
-      def [](key)
-        @monitor.synchronize { super }
-      end
-
-      def []=(key, value)
-        @monitor.synchronize { super }
-      end
-
-      def compute_if_absent(key)
-        @monitor.synchronize { super }
-      end
-
-      def compute_if_present(key)
-        @monitor.synchronize { super }
-      end
-
-      def compute(key)
-        @monitor.synchronize { super }
-      end
-
-      def merge_pair(key, value)
-        @monitor.synchronize { super }
-      end
-
-      def replace_pair(key, old_value, new_value)
-        @monitor.synchronize { super }
-      end
-
-      def replace_if_exists(key, new_value)
-        @monitor.synchronize { super }
-      end
-
-      def get_and_set(key, value)
-        @monitor.synchronize { super }
-      end
-
-      def key?(key)
-        @monitor.synchronize { super }
-      end
-
-      def delete(key)
-        @monitor.synchronize { super }
-      end
-
-      def delete_pair(key, value)
-        @monitor.synchronize { super }
-      end
-
-      def clear
-        @monitor.synchronize { super }
-      end
-
-      def size
-        @monitor.synchronize { super }
-      end
-
-      def get_or_default(key, default_value)
-        @monitor.synchronize { super }
-      end
-
-      def dup
-        @monitor.synchronize { super }
-      end
-
-      def initialize_copy(other)
-        super
-        @monitor = Monitor.new
-      end
-    end
-  end
-end
-`))
+		load(mrb, "concurrent_sync_map")
 		return nil
 	})
 }

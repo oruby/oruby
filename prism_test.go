@@ -293,3 +293,88 @@ func TestMayNeedRewrite(t *testing.T) {
 		}
 	}
 }
+
+func TestPrismHookSinglePass(t *testing.T) {
+	mrb, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mrb.Close()
+
+	// Clean source that triggers mayNeedRewrite ("::", "->", ": ") but needs 0 rewrites.
+	cleanSrc := `module HookM; C = 40; end; f = ->(x) { { val: x + HookM::C } }; f.call(2)[:val]`
+	if !mayNeedRewrite([]byte(cleanSrc), nil) {
+		t.Fatalf("expected mayNeedRewrite to return true for %q", cleanSrc)
+	}
+
+	c0, a0 := prismHookStats()
+	v, err := mrb.LoadString(cleanSrc)
+	ExpectNilError(t, err)
+	ExpectEql(t, 42, v.Int())
+	c1, a1 := prismHookStats()
+	if c1-c0 != 1 || a1-a0 != 0 {
+		t.Fatalf("LoadString clean: calls delta=%d aborts delta=%d, want 1/0", c1-c0, a1-a0)
+	}
+
+	cxt := mrb.MrbCcontextNew()
+	defer cxt.Free()
+	cxt.Filename("hook_clean.rb")
+	v, err = mrb.LoadBytesCxt([]byte(cleanSrc), cxt)
+	ExpectNilError(t, err)
+	ExpectEql(t, 42, v.Int())
+	c2, a2 := prismHookStats()
+	if c2-c1 != 1 || a2-a1 != 0 {
+		t.Fatalf("LoadBytesCxt clean: calls delta=%d aborts delta=%d, want 1/0", c2-c1, a2-a1)
+	}
+
+	irep, ok := mrb.CompileBytesToIrep([]byte(cleanSrc), "hook_irep.rb")
+	if !ok || len(irep) == 0 {
+		t.Fatalf("CompileBytesToIrep clean failed: ok=%v len=%d", ok, len(irep))
+	}
+	c3, a3 := prismHookStats()
+	if c3-c2 != 1 || a3-a2 != 0 {
+		t.Fatalf("CompileBytesToIrep clean: calls delta=%d aborts delta=%d, want 1/0", c3-c2, a3-a2)
+	}
+	v, err = mrb.LoadIrep(irep)
+	ExpectNilError(t, err)
+	ExpectEql(t, 42, v.Int())
+
+	wrapMod := mrb.DefineModule("HookWrapMod")
+	wrapSelf := mrb.TopSelf().Value()
+	cxtWrap := mrb.MrbCcontextNew()
+	defer cxtWrap.Free()
+	cxtWrap.Filename("hook_wrap.rb")
+	v, err = mrb.LoadBytesWrapped([]byte(cleanSrc), cxtWrap, wrapMod, wrapSelf)
+	ExpectNilError(t, err)
+	ExpectEql(t, 42, v.Int())
+	c4, a4 := prismHookStats()
+	if c4-c3 != 1 || a4-a3 != 0 {
+		t.Fatalf("LoadBytesWrapped clean: calls delta=%d aborts delta=%d, want 1/0", c4-c3, a4-a3)
+	}
+
+	// Rewritten source: hook aborts once, rewrites, compiles, and runs identically.
+	rewriteSrc := `module HookRW; end; HookRW::X ||= 7; [HookRW::X, (1..5).select { |i| true if (i == 2)..(i == 4) }.size].inspect`
+	v, err = mrb.LoadString(rewriteSrc)
+	ExpectNilError(t, err)
+	ExpectEql(t, "[7, 3]", v.String())
+	c5, a5 := prismHookStats()
+	if c5-c4 != 1 || a5-a4 != 1 {
+		t.Fatalf("LoadString rewrite: calls delta=%d aborts delta=%d, want 1/1", c5-c4, a5-a4)
+	}
+
+	// Syntax error: hook is NOT called and no spurious "compile error" is reported.
+	cxtErr := mrb.MrbCcontextNew()
+	defer cxtErr.Free()
+	cxtErr.SetCaptureErrors(true)
+	_, err = mrb.LoadBytesCxt([]byte(`HookM::C; def (`), cxtErr)
+	if err == nil {
+		t.Fatal("expected SyntaxError, got nil")
+	}
+	if strings.Contains(err.Error(), "compile error") {
+		t.Fatalf("unexpected generic compile error: %v", err)
+	}
+	c6, a6 := prismHookStats()
+	if c6-c5 != 0 || a6-a5 != 0 {
+		t.Fatalf("syntax error: calls delta=%d aborts delta=%d, want 0/0", c6-c5, a6-a5)
+	}
+}

@@ -40,6 +40,10 @@ class IO
       write("\n")
       return nil
     end
+    if args.size == 1 && String === (a = args[0]) # the common call
+      write(a.end_with?("\n") ? a : a + "\n")
+      return nil
+    end
     args.each { |a| __oruby_puts(a, {}) }
     nil
   end
@@ -79,7 +83,8 @@ class IO
   end
   private :__oruby_check_ary
 
-  # sync is the program's choice: oruby writes straight through
+  # sync: whether writes go straight out (gem/io's wbuf.go buffers regular
+  # files and a STDOUT that is no terminal unless it is set)
   def sync
     raise IOError, "closed stream" if closed?
     @__oruby_sync.nil? ? equal?(STDERR) : @__oruby_sync
@@ -87,7 +92,7 @@ class IO
 
   def sync=(v)
     raise IOError, "closed stream" if closed?
-    @__oruby_sync = v ? true : false
+    @__oruby_sync = v ? true : false # buffered bytes go with the next write (MRI)
     v
   end
 
@@ -110,6 +115,7 @@ class IO
   def close_write
     return nil if closed?
     if respond_to?(:__oruby_popen_duplex?, true) && __oruby_popen_duplex?
+      __oruby_wflush
       __oruby_popen_close_write
       f = @__fmode || [true, true]
       @__fmode = [f[0], false, *f[2..]]
@@ -200,10 +206,15 @@ class IO
       opened << d
       dk = :io
     end
-    if sk == :io && dk == :io
+    # the Go copy from a regular file; a pipe or socket is read in the loop
+    # below, which a Timeout (or Thread#raise) interrupts as it does in MRI
+    if sk == :io && dk == :io && (src_offset || __oruby_regular_file?(s))
       return __oruby_copy_stream(s, d, copy_length, src_offset)
     end
     raise ArgumentError, "cannot specify src_offset for non-IO" if src_offset && sk != :io
+    # an IO is written as MRI's copy_stream does: what it buffered first,
+    # then each chunk straight to the descriptor (a pipe's reader sees it now)
+    d.__oruby_wflush if dk == :io
     total = 0
     buf = "".b
     while copy_length.nil? || total < copy_length
@@ -226,12 +237,18 @@ class IO
         break if s.read(len, buf).nil?
       end
       break if buf.empty?
-      d.write(buf)
+      dk == :io ? d.__oruby_go_syswrite(buf) : d.write(buf)
       total += buf.bytesize
     end
     total
   ensure
     opened&.each { |f| f.close unless f.closed? }
+  end
+
+  def self.__oruby_regular_file?(io)
+    io.stat.file?
+  rescue IOError, SystemCallError
+    true # the Go copy raises what MRI does about it
   end
 
   # as MRI's copy_stream_body: an object that is no IO, String or #to_path
@@ -266,5 +283,10 @@ module Kernel
   # the Enumerator of IO#each_byte & co. without a block: it has no size
   def self.__oruby_io_enum(io, meth)
     Enumerator.new { |y| io.__send__(meth) { |x| y << x } }
+  end
+
+  # the same for a method that takes arguments (IO#each_line on pure)
+  def self.__oruby_io_each_enum(io, meth, args, kw)
+    Enumerator.new { |y| io.__send__(meth, *args, **kw) { |x| y << x } }
   end
 end

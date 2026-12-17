@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/oruby/oruby/gem/regexp/internal/jis"
 	"github.com/oruby/oruby/rt"
 )
 
@@ -77,7 +78,15 @@ func hasHighEscape(src string) bool {
 // unicodeEscapes scans the \u escapes of src: whether one is past ASCII, or
 // MRI's error for a malformed one
 func unicodeEscapes(src string) (nonASCII bool, errMsg string) {
+	return unicodeEscapesIn(src, "")
+}
+
+func unicodeEscapesIn(src, enc string) (nonASCII bool, errMsg string) {
 	for i := 0; i+1 < len(src); i++ {
+		if enc != "" && src[i] >= 128 {
+			i += max(1, jis.Width(src[i:], enc)) - 1
+			continue
+		}
 		if src[i] != '\\' {
 			continue
 		}
@@ -149,20 +158,40 @@ func regexpEncoding(mrb *rt.MrbState, src string, srcEnc rt.Value, opts int, lit
 		}
 		return "ASCII-8BIT", opts | FixedEncoding
 	}
-	if !srcEnc.IsNil() && hasHighEscape(src) && encName(mrb, srcEnc) == "ASCII-8BIT" {
-		// \x80.. in a binary source: a binary regexp (rb_reg_preprocess)
-		return "ASCII-8BIT", opts | FixedEncoding
+	if !srcEnc.IsNil() && hasHighEscape(src) {
+		name := encName(mrb, srcEnc)
+		if name == "ASCII-8BIT" || encodedPrimary != nil && jis.IsEncoding(name) {
+			return name, opts | FixedEncoding
+		}
 	}
-	if u, _ := unicodeEscapes(src); u {
+	if u, _ := unicodeEscapesIn(src, japaneseRegexpEncoding(mrb, srcEnc)); u {
 		return "UTF-8", opts | FixedEncoding
 	}
 	if isASCII(src) {
+		if encodedPrimary != nil && usesRegexpProperty(src, opts) {
+			opts |= FixedEncoding
+		}
 		if opts&FixedEncoding != 0 {
 			return encName(mrb, srcEnc), opts
 		}
 		return "US-ASCII", opts
 	}
 	return encName(mrb, srcEnc), opts | FixedEncoding
+}
+
+func usesRegexpProperty(src string, opts int) bool {
+	if !strings.Contains(src, `\p{`) && !strings.Contains(src, `\P{`) {
+		return false
+	}
+	// The compiler knows whether a property is active in its inline
+	// option scope or merely appears inside a comment or escaped text.
+	r, err := compileRuby(src, opts&^NoEncoding)
+	if err == nil {
+		if checked, ok := r.engine.(interface{ UsesProperty() bool }); ok {
+			return checked.UsesProperty()
+		}
+	}
+	return true
 }
 
 // regexpEncName is self's encoding name (a Go-made Regexp: from its source)
@@ -247,6 +276,22 @@ func regexpOptArg(mrb *rt.MrbState, v rt.Value) (int, rt.MrbValue) {
 	return IgnoreCase, nil
 }
 
+func japaneseRegexpEncoding(mrb *rt.MrbState, enc rt.Value) string {
+	if encodedPrimary != nil && !enc.IsNil() {
+		if name := encName(mrb, enc); jis.IsEncoding(name) {
+			return name
+		}
+	}
+	return ""
+}
+
+func quoteRegexp(s, japaneseEncoding string) string {
+	if japaneseEncoding != "" {
+		return quoteJapaneseRegexp(s, japaneseEncoding)
+	}
+	return QuoteMeta(s)
+}
+
 // regexQuote is Regexp.escape / Regexp.quote: US-ASCII when the result is
 // ASCII-only, otherwise the argument's encoding
 func regexQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -262,7 +307,7 @@ func regexQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		s, enc = mrb.String(v), strEnc(mrb, v)
 	}
-	q := QuoteMeta(s)
+	q := quoteRegexp(s, japaneseRegexpEncoding(mrb, enc))
 	res := mrb.StrNew(q)
 	switch {
 	case isASCII(q) && asciiCompatible(mrb, enc):
@@ -399,8 +444,9 @@ func regexQuoteValue(mrb *rt.MrbState, v rt.Value) rt.Value {
 	if exc != nil {
 		return rt.Nil
 	}
-	q := mrb.StrNew(QuoteMeta(mrb.String(sv))).Value()
-	if enc := strEnc(mrb, sv); !enc.IsNil() {
+	enc := strEnc(mrb, sv)
+	q := mrb.StrNew(quoteRegexp(mrb.String(sv), japaneseRegexpEncoding(mrb, enc))).Value()
+	if !enc.IsNil() {
 		_, _ = rt.Funcall(mrb, q, "force_encoding", enc)
 	}
 	return q
@@ -458,13 +504,45 @@ func regexToSOptions(src string, options int) (string, int) {
 		}
 		if len(p) > 0 && p[0] == ':' && p[len(p)-1] == ')' {
 			inner := p[1 : len(p)-1]
-			if _, err := compileRuby(inner, options&(IgnoreCase|Multiline|Extended)); err == nil {
-				return inner, options
+			if hasBalancedParens(inner) {
+				if _, err := compileRuby(inner, options&(IgnoreCase|Multiline|Extended)); err == nil {
+					return inner, options
+				}
 			}
 		}
 		return orig, origOpts
 	}
 	return src, options
+}
+
+func hasBalancedParens(s string) bool {
+	depth := 0
+	inClass := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			continue
+		}
+		switch c {
+		case '[':
+			inClass = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0 && !inClass
 }
 
 func matchCheck(mrb *rt.MrbState, self, str rt.Value) bool {
@@ -502,7 +580,7 @@ func matchEncoding(mrb *rt.MrbState, self, str rt.Value) (string, bool) {
 		}
 		return "UTF-8", true
 	case rt.StrBroken:
-		mrb.Raise(mrb.EArgumentError(), "invalid byte sequence in UTF-8")
+		mrb.Raise(mrb.EArgumentError(), "invalid byte sequence in "+encName(mrb, strEnc(mrb, str)))
 		return "", false
 	case rt.StrValid:
 		opts := ivOptions(mrb, self)
@@ -523,7 +601,7 @@ func matchEncoding(mrb *rt.MrbState, self, str rt.Value) (string, bool) {
 		if !asciiCompatibleName(senc) || !asciiCompatibleName(renc) {
 			return compat(renc, senc)
 		}
-		if !isASCII(rstr(str)) {
+		if !isASCII(rstrRO(str)) {
 			opts := ivOptions(mrb, self)
 			if opts&FixedEncoding != 0 {
 				return compat(renc, senc)

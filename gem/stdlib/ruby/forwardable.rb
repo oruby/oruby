@@ -7,9 +7,29 @@ module Forwardable
     attr_accessor :debug
   end
 
+  # A lambda (obj -> receiver) for an accessor, as MRI's Forwardable compiles
+  # it: an instance variable, a method, a constant path, or else an
+  # expression evaluated in the delegating object.
+  def self.__oruby_accessor(accessor)
+    case accessor
+    when /\A@\w+\z/
+      ->(obj) { obj.instance_variable_get(accessor) }
+    when /\A(::)?[A-Z]\w*(::[A-Z]\w*)*\z/
+      # MRI compiles it inside Forwardable: the class's own constants are not
+      # in scope, so the path starts at Object.
+      names = accessor.sub(/\A::/, "").split("::")
+      ->(obj) { names.inject(Object) { |m, n| m.const_get(n) } }
+    when /\A[a-z_]\w*[?!]?\z/
+      sym = accessor.to_sym
+      ->(obj) { obj.__send__(sym) }
+    else
+      ->(obj) { obj.instance_eval(accessor) }
+    end
+  end
+
   def instance_delegate(hash)
     hash.each do |methods, accessor|
-      unless defined?(methods.each)
+      unless methods.respond_to?(:each)
         def_instance_delegator(accessor, methods)
       else
         methods.each { |method| def_instance_delegator(accessor, method) }
@@ -28,18 +48,10 @@ module Forwardable
     accessor = accessor.to_s
     method = method.to_sym
     ali = ali.to_sym
-    if accessor.start_with?("@")
-      ivar = accessor
-      define_method(ali) do |*args, **kw, &block|
-        target = instance_variable_get(ivar)
-        kw.empty? ? target.__send__(method, *args, &block) : target.__send__(method, *args, **kw, &block)
-      end
-    else
-      acc = accessor.to_sym
-      define_method(ali) do |*args, **kw, &block|
-        target = __send__(acc)
-        kw.empty? ? target.__send__(method, *args, &block) : target.__send__(method, *args, **kw, &block)
-      end
+    get = Forwardable.__oruby_accessor(accessor)
+    define_method(ali) do |*args, **kw, &block|
+      target = get.call(self)
+      kw.empty? ? target.__send__(method, *args, &block) : target.__send__(method, *args, **kw, &block)
     end
     ali
   end
@@ -52,7 +64,7 @@ end
 module SingleForwardable
   def single_delegate(hash)
     hash.each do |methods, accessor|
-      unless defined?(methods.each)
+      unless methods.respond_to?(:each)
         def_single_delegator(accessor, methods)
       else
         methods.each { |method| def_single_delegator(accessor, method) }
@@ -71,16 +83,10 @@ module SingleForwardable
     accessor = accessor.to_s
     method = method.to_sym
     ali = ali.to_sym
-    if accessor.start_with?("@")
-      ivar = accessor
-      define_singleton_method(ali) do |*args, &block|
-        instance_variable_get(ivar).__send__(method, *args, &block)
-      end
-    else
-      acc = accessor.to_sym
-      define_singleton_method(ali) do |*args, &block|
-        __send__(acc).__send__(method, *args, &block)
-      end
+    get = Forwardable.__oruby_accessor(accessor)
+    define_singleton_method(ali) do |*args, **kw, &block|
+      target = get.call(self)
+      kw.empty? ? target.__send__(method, *args, &block) : target.__send__(method, *args, **kw, &block)
     end
     ali
   end

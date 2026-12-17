@@ -4,11 +4,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/rt"
 )
+
+// lazyRegexp compiles pattern when it is first used: this package is linked
+// into every oruby, and compiling its patterns at init cost every start.
+func lazyRegexp(pattern string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(pattern) })
+}
 
 func initParse(mrb *rt.MrbState, t rt.RClass) {
 	t.DefineClassMethod("rfc2822", timeParseRFC2822, mrb.ArgsReq(1))
@@ -58,11 +65,11 @@ var rfc2822ZoneMap = map[string]int{
 }
 
 var (
-	reRFC2822 = regexp.MustCompile(`(?i)\A\s*(?:(?:mon|tue|wed|thu|fri|sat|sun)\s*,\s*)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{2,4})\s+(\d{2})\s*:\s*(\d{2})(?:\s*:\s*(\d{2}))?\s+([+-]\d{4}|[A-Za-z]+)(?:\s*\([^()]*\))?\s*\z`)
-	reHTTP1   = regexp.MustCompile(`(?i)\A\s*(?:mon|tue|wed|thu|fri|sat|sun),\s+(\d{2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT\s*\z`)
-	reHTTP2   = regexp.MustCompile(`(?i)\A\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday),\s+(\d{2})-(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT\s*\z`)
-	reHTTP3   = regexp.MustCompile(`(?i)\A\s*(?:mon|tue|wed|thu|fri|sat|sun)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*\z`)
-	reXML     = regexp.MustCompile(`\A\s*(-?\d{4,})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:[.,](\d+))?(Z|z|[+-]\d{2}:\d{2})?\s*\z`)
+	reRFC2822 = lazyRegexp(`(?i)\A\s*(?:(?:mon|tue|wed|thu|fri|sat|sun)\s*,\s*)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{2,4})\s+(\d{2})\s*:\s*(\d{2})(?:\s*:\s*(\d{2}))?\s+([+-]\d{4}|[A-Za-z]+)(?:\s*\([^()]*\))?\s*\z`)
+	reHTTP1   = lazyRegexp(`(?i)\A\s*(?:mon|tue|wed|thu|fri|sat|sun),\s+(\d{2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT\s*\z`)
+	reHTTP2   = lazyRegexp(`(?i)\A\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday),\s+(\d{2})-(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT\s*\z`)
+	reHTTP3   = lazyRegexp(`(?i)\A\s*(?:mon|tue|wed|thu|fri|sat|sun)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*\z`)
+	reXML     = lazyRegexp(`\A\s*(-?\d{4,})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:[.,](\d+))?(Z|z|[+-]\d{2}:\d{2})?\s*\z`)
 )
 
 func parseZoneOffset(z string) (*time.Location, bool) {
@@ -108,7 +115,7 @@ func timeParseRFC2822(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	m := reRFC2822.FindStringSubmatch(s)
+	m := reRFC2822().FindStringSubmatch(s)
 	if m == nil {
 		return mrb.Raisef(mrb.EArgumentError(), "not RFC 2822 compliant date: %q", s)
 	}
@@ -141,7 +148,7 @@ func timeParseHTTPDate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	if m := reHTTP1.FindStringSubmatch(s); m != nil {
+	if m := reHTTP1().FindStringSubmatch(s); m != nil {
 		day, _ := strconv.Atoi(m[1])
 		mon := monthMap[strings.ToLower(m[2])]
 		year, _ := strconv.Atoi(m[3])
@@ -150,7 +157,7 @@ func timeParseHTTPDate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		sec, _ := strconv.Atoi(m[6])
 		return timeValue(mrb, self, time.Date(year, mon, day, hour, min, sec, 0, time.UTC))
 	}
-	if m := reHTTP2.FindStringSubmatch(s); m != nil {
+	if m := reHTTP2().FindStringSubmatch(s); m != nil {
 		day, _ := strconv.Atoi(m[1])
 		mon := monthMap[strings.ToLower(m[2])]
 		year, _ := strconv.Atoi(m[3])
@@ -164,7 +171,7 @@ func timeParseHTTPDate(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		sec, _ := strconv.Atoi(m[6])
 		return timeValue(mrb, self, time.Date(year, mon, day, hour, min, sec, 0, time.UTC))
 	}
-	if m := reHTTP3.FindStringSubmatch(s); m != nil {
+	if m := reHTTP3().FindStringSubmatch(s); m != nil {
 		mon := monthMap[strings.ToLower(m[1])]
 		day, _ := strconv.Atoi(m[2])
 		hour, _ := strconv.Atoi(m[3])
@@ -181,7 +188,7 @@ func timeParseXMLSchema(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
-	m := reXML.FindStringSubmatch(s)
+	m := reXML().FindStringSubmatch(s)
 	if m == nil {
 		return mrb.Raisef(mrb.EArgumentError(), "invalid xmlschema format: %q", s)
 	}

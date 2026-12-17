@@ -2,10 +2,12 @@ package io
 
 import (
 	"bufio"
+	"bytes"
 	_ "embed"
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -40,7 +42,7 @@ func init() {
 
 		// Not implemented: select and popen with fork command '-')
 		cIO.DefineClassMethod("__oruby_copy_stream", ioCopyStream, mrb.ArgsArg(2, 2))
-		cIO.DefineClassMethod("foreach", ioForeach, mrb.ArgsArg(2, 3)|mrb.ArgsBlock())
+		cIO.DefineClassMethod("foreach", ioForeach, mrb.ArgsArg(1, 3)|mrb.ArgsBlock())
 		cIO.DefineClassMethod("_pipe", ioPipe, mrb.ArgsOpt(3))
 		cIO.DefineClassMethodV("pipe", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 			pair := ioPipe(mrb, self).Value()
@@ -91,8 +93,35 @@ func init() {
 		cIO.DefineMethod("internal_encoding", ioInternalEncoding, mrb.ArgsNone())
 		cIO.DefineMethod("__oruby_fcntl", ioFcntl, mrb.ArgsReq(2))
 		cIO.DefineMethod("__oruby_buffered?", ioBuffered, mrb.ArgsNone())
+		cIO.DefineMethod("__oruby_readable?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			mode := mrb.GetIV(self, "@mode")
+			if mode.IsString() {
+				s := mode.String()
+				return mrb.BoolValue(strings.Contains(s, "r") || strings.Contains(s, "+"))
+			}
+			if mode.IsInteger() {
+				acc := mode.Int() & 3
+				return mrb.BoolValue(acc == 0 || acc == 2)
+			}
+			return mrb.TrueValue()
+		}, mrb.ArgsNone())
+		cIO.DefineMethod("__oruby_writable?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			mode := mrb.GetIV(self, "@mode")
+			if mode.IsString() {
+				s := mode.String()
+				return mrb.BoolValue(strings.Contains(s, "w") || strings.Contains(s, "a") || strings.Contains(s, "+"))
+			}
+			if mode.IsInteger() {
+				acc := mode.Int() & 3
+				return mrb.BoolValue(acc == 1 || acc == 2)
+			}
+			return mrb.TrueValue()
+		}, mrb.ArgsNone())
 		cIO.DefineClassMethod("__oruby_fd_flags", ioFdFlags, mrb.ArgsReq(1))
 		cIO.DefineClassMethod("__oruby_pipe_fds", ioPipeFds, mrb.ArgsNone())
+		cIO.DefineClassMethod("__oruby_nlconv", ioNewlineConv, mrb.ArgsReq(2))
+		cIO.DefineMethod("__oruby_wflush", ioWflush, mrb.ArgsNone())
+		cIO.DefineMethod("__oruby_wbuf?", ioWbufHas, mrb.ArgsNone())
 		cIO.DefineMethod("fdatasync", ioFsync, mrb.ArgsNone())
 		cIO.DefineMethod("fileno", ioFileno, mrb.ArgsNone())
 		cIO.DefineMethod("flush", ioFlush, mrb.ArgsNone())
@@ -118,7 +147,12 @@ func init() {
 		cIO.DefineMethod("readpartial", ioReadpartial, mrb.ArgsArg(1, 1))
 		cIO.DefineMethod("rewind", ioRewind, mrb.ArgsNone())
 		cIO.DefineMethod("seek", ioSeek, mrb.ArgsArg(1, 1))
-		//cIO.DefineMethod("set_encoding", ioSet_encoding, mrb.ArgsArg(1,2))
+		if rt.Pure {
+			cIO.DefineMethod("set_encoding", ioSetReadEncoding, mrb.ArgsArg(1, 1)+mrb.ArgsKey(0, 1))
+			// cgo's come from mruby-io's io.rb, which pure does not load
+			cIO.DefineMethod("each_line", ioEachLine, mrb.ArgsOpt(2)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
+			cIO.DefineAlias("each", "each_line")
+		}
 		//cIO.DefineMethod("set_encoding_by_bom", ioSetEncodingByBom, mrb.ArgsNone())
 		cIO.DefineMethod("stat", ioStat, mrb.ArgsNone())
 		cIO.DefineMethod("sysread", ioSysread, mrb.ArgsArg(1, 1))
@@ -140,6 +174,16 @@ func init() {
 			rb.LoadRuby(mrb, "io_nonblock.rb", ioNonblockRb)
 		}
 		rb.LoadRuby(mrb, "<internal:io>", ioMethodsRb)
+		mrb.KernelModule().DefineMethod("display", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			port := mrb.GVGet(mrb.Intern("$stdout"))
+			if args := mrb.GetArgs(); args.Len() != 0 {
+				port = args.Item(0)
+			}
+			if _, err := rt.Funcall(mrb, port, "write", self); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.NilValue()
+		}, mrb.ArgsOpt(1))
 		// StringIO is provided by stdlib gem (require "stringio")
 
 		return &IoData{getStream, openIO}
@@ -213,6 +257,16 @@ func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	from := args.Item(0)
 	to := args.Item(1)
+
+	// copy_stream reads and writes the descriptors: what the IOs buffered
+	// goes first
+	for _, v := range []rt.Value{from, to} {
+		if v.Type() == rt.MrbTTCData {
+			if err := wbufFlush(mrb, v); err != nil {
+				return mrb.RaiseError(mapWriteErr(err))
+			}
+		}
+	}
 
 	fromResolved, err := resolveStreamArg(mrb, from)
 	if err != nil {
@@ -304,7 +358,7 @@ func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	if err != nil {
 		_ = closeStream(dest, toResolved.IsString())
-		if errors.Is(err, syscall.EBADF) || errors.Is(err, os.ErrClosed) {
+		if errors.Is(err, syscall.EBADF) || errors.Is(err, os.ErrClosed) || notOpened(err) {
 			return RaiseIOError(mrb, err.Error())
 		}
 		return mrb.RaiseError(err)
@@ -336,6 +390,19 @@ func ioInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	mrb.SetIV(self, "@mode", mode)
 	mrb.SetIV(self, "@opt", opt)
 
+	// an open IO initialized again lets go of its stream, as MRI's
+	// rb_io_make_open_file (kept with autoclose off, and the standard ones),
+	// its write buffer written out first
+	if !isClosed(mrb, self) {
+		_ = wbufFlush(mrb, self)
+	}
+	if old, ok := mrb.Data(self).(*os.File); ok && old != nil && !isClosed(mrb, self) && autoclose(mrb, self) {
+		nf, isFile := ioObject.(*os.File)
+		if (!isFile || RawFd(nf) != RawFd(old)) && StdIndex(old) < 0 &&
+			old != os.Stdin && old != os.Stdout && old != os.Stderr {
+			_ = closeIOStream(old)
+		}
+	}
 	mrb.DataSetInterface(self, ioObject)
 	return self
 }
@@ -401,6 +468,40 @@ func ioOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 // pollable pipe ends) wait in pendingPipes until IO#initialize(fd) claims
 // them, so IO.pipe can make instances the way MRI does: allocate and
 // initialize, not new.
+// ioWflush is IO#__oruby_wflush: the write buffer written out (sync = true)
+func ioWflush(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if err := wbufFlush(mrb, self); err != nil {
+		return raiseWriteErr(mrb, self, err)
+	}
+	return mrb.NilValue()
+}
+
+// ioWbufHas is IO#__oruby_wbuf?: the write buffer holds bytes
+func ioWbufHas(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return rt.Bool(wbufHas(mrb, self))
+}
+
+// ioNewlineConv is the newline decorators' byte work (core_ext's
+// 33_io_encoding.rb), without a gsub per write: IO.__oruby_nlconv(str, mode)
+// is a new string of str's bytes with "\n" as "\r\n" (mode 0, crlf and
+// Windows text mode written) or "\r" (1, cr), or with "\r\n" and "\r" as
+// "\n" (2, universal newline read). The caller sets its encoding.
+func ioNewlineConv(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	args := mrb.GetArgs()
+	str, mode := args.Item(0), args.Item(1).Int()
+	b := rubyBytesOf(str)
+	switch mode {
+	case 0:
+		b = bytes.ReplaceAll(b, []byte("\n"), []byte("\r\n"))
+	case 1:
+		b = bytes.ReplaceAll(b, []byte("\n"), []byte("\r"))
+	default:
+		b = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
+		b = bytes.ReplaceAll(b, []byte("\r"), []byte("\n"))
+	}
+	return mrb.StrNew(string(b))
+}
+
 func ioPipeFds(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -447,7 +548,7 @@ func ioSReadlines(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 	reader, closer, err := openLineReader(mrb, a.Item(0), a, mrb.KeywordArgs(), 1)
 	if err != nil {
-		return mrb.RaiseError(err)
+		return raiseOpenErr(mrb, err)
 	}
 
 	ret := mrb.AryNewCapa(15)
@@ -467,7 +568,7 @@ func ioForeach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	block := mrb.GetArgsBlock()
 	reader, closer, err := openLineReader(mrb, a.Item(0), a, kwargs, 1)
 	if err != nil {
-		return mrb.RaiseError(err)
+		return raiseOpenErr(mrb, err)
 	}
 
 	lines := mrb.AryNewCapa(15)
@@ -532,6 +633,33 @@ func getStream(mrb *rt.MrbState, mode int, item rt.Value) (interface{}, error) {
 	return nil, rt.EArgumentError("IO Stream or name expected")
 }
 
+// raiseOpenErr raises err: an OS error as its Errno (Errno::ENOENT), as
+// File.read does, anything else as is.
+func raiseOpenErr(mrb *rt.MrbState, err error) rt.MrbValue {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return mrb.SysFail(err)
+	}
+	return mrb.RaiseError(err)
+}
+
+// openPath opens a path to read, a mounted bundle's file too (as File.read
+// does: a virtual path, or the relative name a bundle's code was compiled
+// under); a compiled .rb file reads as its source (OrbReadAsset).
+func openPath(mrb *rt.MrbState, p string) (interface{}, error) {
+	if v, ok := mrb.OrbRelativePath(p); ok {
+		p = v
+	}
+	if rt.IsOrbVirtualPath(p) {
+		data, ok := mrb.OrbReadAsset(p)
+		if !ok {
+			return nil, &os.PathError{Op: "open", Path: p, Err: syscall.ENOENT}
+		}
+		return bytes.NewReader(data), nil
+	}
+	return os.Open(p)
+}
+
 func openIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 	var ioObject interface{}
 
@@ -541,7 +669,7 @@ func openIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
-		return os.Open(p)
+		return openPath(mrb, p)
 	case rt.MrbTTCData:
 		ioObject = mrb.Data(fd)
 		switch ioObject.(type) {
@@ -559,14 +687,14 @@ func openIO(mrb *rt.MrbState, fd, mode, opt rt.Value) (interface{}, error) {
 			if err != nil {
 				return nil, err
 			}
-			return os.Open(p)
+			return openPath(mrb, p)
 		}
 		if path, err := rt.Funcall(mrb, fd, "to_str"); err == nil && path.IsString() {
 			p, err := rt.FSPath(mrb, path)
 			if err != nil {
 				return nil, err
 			}
-			return os.Open(p)
+			return openPath(mrb, p)
 		}
 		ret, err := rt.FuncallWithBlock(mrb, fd, "to_io")
 		if err == nil {

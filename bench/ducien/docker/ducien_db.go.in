@@ -1,0 +1,22 @@
+package main
+
+import (
+	"time"
+
+	"github.com/oruby/oruby/pure"
+)
+
+func init() {
+	pure.RegisterIbisBootHook("ducien-db-and-i18n", func(mrb *pure.MrbState) error {
+		if err := mrb.IbisWrapClassMethodCache("Branding", "find_by_host", 5*time.Minute, "after_commit"); err != nil {
+			return err
+		}
+		if err := mrb.IbisWrapZeroArgClassMethodCache("Branding", "default", 5*time.Minute, "after_commit"); err != nil {
+			return err
+		}
+		if err := mrb.IbisInstallFastI18n(5 * time.Minute); err != nil {
+			return err
+		}
+		return mrb.IbisInstallFastTagBuilder()
+	})
+}

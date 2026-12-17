@@ -50,6 +50,66 @@ func TestEval(t *testing.T) {
 	ExpectEql(t, mrb.Intf(o), 2)
 }
 
+func TestEvalLargeStatementBranches(t *testing.T) {
+	mrb := MrbOpen()
+	defer mrb.Close()
+
+	const increments = 12000
+	src := `
+def large_branch(outer, inner, trace)
+  total = 0
+  if outer.call
+    if inner.call
+` + strings.Repeat("      total += 1\n", increments) + `
+      return total
+    end
+    total += 2
+  end
+  total
+ensure
+  trace << :ensure
+end
+
+[false, true, true].zip([true, false, true]).map do |outer, inner|
+  trace = []
+  value = large_branch(
+    -> { trace << :outer; outer },
+    -> { trace << :inner; inner },
+    trace
+  )
+  [value, trace]
+end.inspect
+`
+	result, err := mrb.Eval(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("[[0, [:outer, :ensure]], [2, [:outer, :inner, :ensure]], [%d, [:outer, :inner, :ensure]]]", increments)
+	if got := mrb.String(result); got != want {
+		t.Fatalf("large branch returned %s, want %s", got, want)
+	}
+}
+
+func TestEvalAlternationPatternJumpChain(t *testing.T) {
+	mrb := MrbOpen()
+	defer mrb.Close()
+
+	result, err := mrb.Eval(`
+[1, 2, 3].map do |value|
+  case value
+  in 1 | 2 then :matched
+  else :missed
+  end
+end.inspect
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(result); got != "[:matched, :matched, :missed]" {
+		t.Fatalf("alternation pattern returned %s", got)
+	}
+}
+
 func TestSymbolLookupAfterTableGrowth(t *testing.T) {
 	mrb := MrbOpen()
 	defer mrb.Close()

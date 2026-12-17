@@ -1,6 +1,7 @@
 package oruby
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,7 +12,8 @@ import (
 const RubyVersion = "4.1.0"
 
 // RubyArch is the architecture name of RbConfig::CONFIG["arch"] and
-// RUBY_PLATFORM, MRI-style (x86_64-linux, aarch64-linux, arm64-darwin).
+// RUBY_PLATFORM, MRI-style (x86_64-linux, aarch64-linux, arm64-darwin,
+// x64-mingw-ucrt).
 func RubyArch() string {
 	cpu := runtime.GOARCH
 	switch cpu {
@@ -23,6 +25,13 @@ func RubyArch() string {
 		if runtime.GOOS != "darwin" {
 			cpu = "aarch64" // uname -m; Apple's is arm64
 		}
+	}
+	if runtime.GOOS == "windows" {
+		// MRI's MinGW-UCRT build: x64-mingw-ucrt, aarch64-mingw-ucrt
+		if cpu == "x86_64" {
+			cpu = "x64"
+		}
+		return cpu + "-mingw-ucrt"
 	}
 	return cpu + "-" + runtime.GOOS
 }
@@ -43,7 +52,8 @@ func InstallPrefix() string {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
-		defaultInstallPrefix = filepath.Dir(filepath.Dir(exe))
+		// C:/oruby on Windows, as MRI's paths (the identity on Unix)
+		defaultInstallPrefix = filepath.ToSlash(filepath.Dir(filepath.Dir(exe)))
 	})
 	return defaultInstallPrefix
 }
@@ -71,17 +81,8 @@ func StdlibOrb() *OrbFile {
 	stdlibOrbDir = libDir
 	stdlibOrbLoaded = true
 	stdlibOrbFile = nil
-	orbPath := filepath.Join(libDir, "rubygems.orb")
-	data, err := os.ReadFile(orbPath)
-	if err != nil {
-		return nil
-	}
-	orb, err := ParseOrb(orbPath, data)
-	if err != nil {
-		return nil
-	}
-	stdlibOrbFile = orb
-	return orb
+	stdlibOrbFile = openStdlibOrb(filepath.Join(libDir, "rubygems.orb"))
+	return stdlibOrbFile
 }
 
 var (
@@ -103,16 +104,41 @@ func StdlibExtraOrb() *OrbFile {
 	stdlibExtraDir = libDir
 	stdlibExtraLoaded = true
 	stdlibExtraFile = nil
-	orbPath := filepath.Join(libDir, "stdlib.orb")
-	data, err := os.ReadFile(orbPath)
+	stdlibExtraFile = openStdlibOrb(filepath.Join(libDir, "stdlib.orb"))
+	return stdlibExtraFile
+}
+
+// openStdlibOrb parses one of the stdlib archives, memory-mapped where the
+// platform can: its pages are the file's, shared with every process that
+// runs ORuby, not a copy on the heap. It stays mapped for the life of the
+// process (the archive is shared by every state); a rebuilt archive is a
+// new file (OrbBuilder.WriteFile renames), so the mapping keeps its data.
+func openStdlibOrb(path string) *OrbFile {
+	file, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
-	orb, err := ParseOrb(orbPath, data)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < int64(OrbHeaderSize) || int64(int(info.Size())) != info.Size() {
+		return nil
+	}
+	if data, release, err := mapOrbFile(file, int(info.Size())); err == nil && release != nil {
+		orb, err := ParseOrb(path, data)
+		if err != nil {
+			release()
+			return nil
+		}
+		return orb
+	}
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil
 	}
-	stdlibExtraFile = orb
+	orb, err := ParseOrb(path, data)
+	if err != nil {
+		return nil
+	}
 	return orb
 }
 
@@ -124,7 +150,7 @@ func SetInstallPrefix(prefix string) { installPrefix = prefix }
 
 // RubyLibPrefix is RbConfig::CONFIG["rubylibprefix"]: <prefix>/lib/oruby.
 func RubyLibPrefix() string {
-	return filepath.Join(InstallPrefix(), "lib", "oruby")
+	return filepath.ToSlash(filepath.Join(InstallPrefix(), "lib", "oruby"))
 }
 
 // DefaultLoadPath is the $LOAD_PATH MRI starts with: the site and vendor
@@ -134,7 +160,7 @@ func DefaultLoadPath() []string {
 	arch := RubyArch()
 	site := filepath.Join(lib, "site_ruby")
 	vendor := filepath.Join(lib, "vendor_ruby")
-	return []string{
+	dirs := []string{
 		filepath.Join(site, RubyVersion),
 		filepath.Join(site, RubyVersion, arch),
 		site,
@@ -144,4 +170,8 @@ func DefaultLoadPath() []string {
 		filepath.Join(lib, RubyVersion),
 		filepath.Join(lib, RubyVersion, arch),
 	}
+	for i, d := range dirs {
+		dirs[i] = filepath.ToSlash(d)
+	}
+	return dirs
 }

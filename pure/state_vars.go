@@ -5,12 +5,21 @@ package pure
 
 // GVGet reads a global variable (mrb_gv_get).
 func (mrb *MrbState) GVGet(k MrbSym) Value {
+	if k == mrb.sym.lastMatch {
+		return mrb.LastMatch() // frame-local (svar.go)
+	}
 	x, _ := mrb.globals.get(k)
 	return x
 }
 
 // GVSet writes a global variable (mrb_gv_set).
-func (mrb *MrbState) GVSet(k MrbSym, v Value) { mrb.globals.set(mrb, k, v) }
+func (mrb *MrbState) GVSet(k MrbSym, v Value) {
+	if k == mrb.sym.lastMatch {
+		mrb.SetLastMatch(v) // frame-local (svar.go)
+		return
+	}
+	mrb.globals.set(mrb, k, v)
+}
 
 // ConstSet sets c::k (mrb_const_set); a class assigned to a constant takes
 // its name.
@@ -23,6 +32,154 @@ func (mrb *MrbState) ConstSet(c *RClass, k MrbSym, v Value) {
 		}
 	}
 	mrb.ivSetBasic(&c.RBasic, k, v)
+	mrb.noteConstLocation(c, k)
+	mrb.constAdded(c, k)
+}
+
+// constAdded calls c.const_added(k) after a constant is defined in c (set,
+// class or module defined, const_set, autoload), as MRI does, when it is
+// overridden (Zeitwerk sets up a namespace's autoloads from it). An
+// exception it raises is left pending.
+func (mrb *MrbState) constAdded(c *RClass, k MrbSym) {
+	if c == nil || c.tt == MrbTTSClass {
+		return
+	}
+	sym := mrb.Intern("const_added")
+	m, _ := mrb.FindMethod(mrb.ClassOf(c.Value()), sym)
+	if !m.Defined() || m.special == methodConstAddedNop {
+		return
+	}
+	if _, err := mrb.FuncallArgv(c.Value(), sym, []Value{SymbolValue(k)}, nil); err != nil {
+		mrb.exc = mrb.errExc(err)
+	}
+}
+
+// srcLoc is a file and line of Ruby source.
+type srcLoc struct {
+	file string
+	line int
+	ir   *Irep
+	pc   int
+}
+
+func (mrb *MrbState) rawRubyLocation() (loc srcLoc, ok bool) {
+	c := mrb.c
+	if c == nil {
+		return loc, false
+	}
+	for i := c.ci; i >= 0; i-- {
+		ci := c.cis[i]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		ir := ci.proc.irep
+		pc := ci.pc - 1
+		if cd := mrb.irepCode(ir); cd != nil {
+			pc = cd.byteAddr(pc)
+		}
+		if pc < 0 {
+			pc = 0
+		}
+		return srcLoc{ir: ir, pc: pc}, true
+	}
+	return loc, false
+}
+
+// rubyLocation is the file and line of the innermost Ruby frame (a bundle
+// file by its virtual path); ok is false outside Ruby code (core setup).
+func (mrb *MrbState) rubyLocation() (loc srcLoc, ok bool) {
+	c := mrb.c
+	if c == nil {
+		return loc, false
+	}
+	for i := c.ci; i >= 0; i-- {
+		ci := c.cis[i]
+		if ci.proc == nil || ci.proc.irep == nil {
+			continue
+		}
+		ir := ci.proc.irep
+		pc := ci.pc - 1
+		if cd := mrb.irepCode(ir); cd != nil {
+			pc = cd.byteAddr(pc)
+		}
+		if pc < 0 {
+			pc = 0
+		}
+		file := ir.Filename(pc)
+		if file == "" {
+			return loc, false
+		}
+		return srcLoc{file: mrb.orbSourcePath(file), line: ir.Line(pc)}, true
+	}
+	return loc, false
+}
+
+// noteConstLocation records where c::k is being set, for
+// const_source_location, without eagerly decoding DBG line tables at boot.
+type constLocKey struct {
+	cls *RClass
+	sym MrbSym
+}
+
+func (mrb *MrbState) noteConstLocation(c *RClass, k MrbSym) {
+	loc, ok := mrb.rawRubyLocation()
+	if !ok {
+		return
+	}
+	if mrb.constLocs == nil {
+		mrb.constLocs = make(map[constLocKey]srcLoc)
+	}
+	mrb.constLocs[constLocKey{cls: c, sym: k}] = loc
+	mrb.pinNursery(c.val)
+}
+
+// constSourceLocation is Module#const_source_location for one name in c:
+// [file, line] where it was set (or autoloaded from), [] when it was not
+// set from Ruby code, nil when c (and with inherit its ancestors, then
+// Object) has no such constant.
+func (mrb *MrbState) constSourceLocation(c *RClass, k MrbSym, inherit bool) Value {
+	found := func(x *RClass) Value {
+		owner := x
+		if x.tt == MrbTTIClass && x.classID != 0 {
+			owner = mrb.basicClass(&x.RBasic)
+		}
+		if loc, ok := mrb.constLocs[constLocKey{cls: owner, sym: k}]; ok {
+			file, line := loc.file, loc.line
+			if file == "" && loc.ir != nil {
+				file = loc.ir.Filename(loc.pc)
+				if file == "" {
+					return mrb.aryValue(nil)
+				}
+				file = mrb.orbSourcePath(file)
+				line = loc.ir.Line(loc.pc)
+			}
+			return mrb.aryValue([]Value{mrb.StrNew(file), IntValue(int64(line))})
+		}
+		return mrb.aryValue(nil)
+	}
+	has := func(x *RClass) bool {
+		if _, ok := x.iv.get(k); ok {
+			return true
+		}
+		owner := x
+		if x.tt == MrbTTIClass && x.classID != 0 {
+			owner = mrb.basicClass(&x.RBasic)
+		}
+		_, ok := mrb.autoloads[owner][k]
+		return ok
+	}
+	for x := c; x != nil; x = x.super {
+		if has(x) {
+			return found(x)
+		}
+		if !inherit {
+			return nilValue
+		}
+	}
+	if c.tt == MrbTTModule && has(mrb.objectClass) {
+		return found(mrb.objectClass)
+	}
+	return nilValue
 }
 
 // SetAutoload registers a lazy require path for c::k.
@@ -30,6 +187,8 @@ func (mrb *MrbState) SetAutoload(c *RClass, k MrbSym, path string) {
 	if c == nil {
 		c = mrb.objectClass
 	}
+	mrb.noteConstLocation(c, k)
+	defer mrb.constAdded(c, k)
 	if mrb.autoloads == nil {
 		mrb.autoloads = make(map[*RClass]map[MrbSym]string)
 	}
@@ -37,6 +196,7 @@ func (mrb *MrbState) SetAutoload(c *RClass, k MrbSym, path string) {
 		mrb.autoloads[c] = make(map[MrbSym]string)
 	}
 	mrb.autoloads[c][k] = path
+	mrb.pinNursery(c.val)
 }
 
 // GetAutoload returns the registered autoload path for c::k, if any.
@@ -62,12 +222,33 @@ func (mrb *MrbState) triggerAutoload(c *RClass, k MrbSym) error {
 	}
 	if am := mrb.autoloads[c]; am != nil {
 		if p, ok := am[k]; ok {
-			delete(am, k)
+			// MRI's autoload: the registration stays while the file loads
+			// (a lookup from inside it does not load it again) and after a
+			// failed load (the next lookup tries again); it goes once the
+			// file has loaded
+			key := autoloadKey{c, k}
+			if mrb.autoloading[key] {
+				return nil
+			}
+			if mrb.autoloading == nil {
+				mrb.autoloading = make(map[autoloadKey]bool)
+			}
+			mrb.autoloading[key] = true
 			_, err := mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p))
+			delete(mrb.autoloading, key)
+			if err == nil && am[k] == p {
+				delete(am, k)
+			}
 			return err
 		}
 	}
 	return nil
+}
+
+// autoloadKey is one autoload registration (c::k).
+type autoloadKey struct {
+	c *RClass
+	k MrbSym
 }
 
 // constGetOptErr looks k up in c and its ancestors, then Object; undef if not
@@ -105,9 +286,32 @@ func (mrb *MrbState) ConstGet(c *RClass, k MrbSym) (Value, error) {
 		return nilValue, err
 	}
 	if v.IsUndef() {
-		return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.constPath(c, k))
+		return mrb.constMissing(c, k)
 	}
 	return v, nil
+}
+
+// constMissing is what a failed read of base::k gives (const_missing in
+// variable.c): base's const_missing when Ruby code defines one (it may
+// answer with a value), else the NameError of the default
+// Module#const_missing.
+func (mrb *MrbState) constMissing(base *RClass, k MrbSym) (Value, error) {
+	if base == nil {
+		base = mrb.objectClass
+	}
+	if m, _ := mrb.FindMethod(mrb.ClassOf(base.Value()), mrb.sym.constMissing); m.Defined() && m.rubyCode() {
+		return mrb.FuncallArgv(base.Value(), mrb.sym.constMissing, []Value{SymbolValue(k)}, nil)
+	}
+	return nilValue, mrb.uninitializedConstant(base, k)
+}
+
+// uninitializedConstant is the NameError for a missing base::k, with the
+// name and receiver MRI gives it.
+func (mrb *MrbState) uninitializedConstant(base *RClass, k MrbSym) error {
+	exc := mrb.newExc(mrb.nameError, "uninitialized constant "+mrb.constPath(base, k))
+	_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(k))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), base.Value())
+	return mrb.rubyError(exc.basic())
 }
 
 func (mrb *MrbState) constPath(c *RClass, k MrbSym) string {
@@ -123,7 +327,7 @@ func (mrb *MrbState) constPath(c *RClass, k MrbSym) string {
 func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 	var cref *RClass
 	for p := ci.proc; p != nil; p = p.upper {
-		if !p.isScope() {
+		if !p.isScope() || p.flags&procEvalTarget != 0 {
 			continue
 		}
 		tc := p.targetClass()
@@ -141,18 +345,11 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 		if v, ok := tc.iv.get(k); ok {
 			return v, nil
 		}
-		if mrb.autoloads != nil {
-			if am := mrb.autoloads[tc]; am != nil {
-				if p, ok := am[k]; ok {
-					delete(am, k)
-					if _, err := mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p)); err != nil {
-						return nilValue, err
-					}
-					if v, ok := tc.iv.get(k); ok {
-						return v, nil
-					}
-				}
-			}
+		if err := mrb.triggerAutoload(tc, k); err != nil {
+			return nilValue, err
+		}
+		if v, ok := tc.iv.get(k); ok {
+			return v, nil
 		}
 	}
 	if cref == nil {
@@ -168,13 +365,13 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 	if v, ok := mrb.objectClass.iv.get(k); ok {
 		return v, nil
 	}
-	return nilValue, mrb.errorf(mrb.nameError, "uninitialized constant %s", mrb.Name(k))
+	return mrb.constMissing(cref, k)
 }
 
 func (mrb *MrbState) vmConstDefined(ci *CallInfo, k MrbSym) bool {
 	var cref *RClass
 	for p := ci.proc; p != nil; p = p.upper {
-		if !p.isScope() {
+		if !p.isScope() || p.flags&procEvalTarget != 0 {
 			continue
 		}
 		tc := p.targetClass()
@@ -199,6 +396,19 @@ func (mrb *MrbState) vmConstDefined(ci *CallInfo, k MrbSym) bool {
 	}
 	_, ok := mrb.objectClass.iv.get(k)
 	return ok
+}
+
+// lexicalClass is the class a bare class/module statement or constant
+// assignment belongs to. A class_eval block keeps its lexical nesting.
+func (mrb *MrbState) lexicalClass(ci *CallInfo) *RClass {
+	for p := ci.proc; p != nil; p = p.upper {
+		if p.isScope() && p.flags&procEvalTarget == 0 {
+			if tc := p.targetClass(); tc != nil {
+				return tc
+			}
+		}
+	}
+	return mrb.objectClass
 }
 
 // crefClass is the class a `def` or a constant assignment in the frame
@@ -247,6 +457,7 @@ func (mrb *MrbState) cvSet(ci *CallInfo, k MrbSym, v Value) {
 	for x := c; x != nil; x = x.super {
 		if _, ok := x.iv.get(k); ok {
 			x.iv.set(mrb, k, v)
+			mrb.wb(&x.RBasic, v)
 			return
 		}
 	}

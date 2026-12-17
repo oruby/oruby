@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/pure"
 )
 
 // IsRiteBinary reports whether data starts with a valid mruby RiteVM binary (.mrb) header.
@@ -16,22 +17,29 @@ func IsRiteBinary(data []byte) bool {
 
 // Options configures the oruby-compiler transpilation process.
 type Options struct {
-	PackageName    string       // Output Go package name (default: "main")
-	Standalone     bool         // Generate a standalone executable with main()
-	EmbedDirs      []string     // Optional directory paths to embed using //go:embed (empty = files on disk)
-	Debug          bool         // Emit line-stepping debug hooks for IDE / debugger integration
-	GoExts         []GoExtSpec  // Opt-in Go extensions from github.com/oruby/oruby/goext to link (and optimize via intrinsics)
-	RBSPaths       []string     // Optional .rbs files or directories (e.g. "sig") for type-guided AOT specialization
-	RBS            *RBSEnv      // Optional pre-loaded RBSEnv (merged with RBSPaths and inline #: comments)
-	CheckRBS       bool         // Fail compilation if RBS arity/return type mismatches are found
-	Progress       ProgressFunc // Optional progress reporting for the resolve/analyze/emit/write stages
-	GroupSize      int          // CompilePackageDir: modules per Go package (0 = one package, <0 = auto)
-	ModulePath     string       // Go module path of the output package (default "app")
-	OrbProjectOnly bool         // Leave entries under gems/ in bundled Ruby bytecode
-	OrbVMFiles     []string     // Additional ORB paths to load through the Ruby VM
-	NoFormat       bool         // Skip go/format on generated code (faster for throwaway -build)
-	Runtime        string       // "" or RuntimeCgo: the cgo root package; RuntimePure: github.com/oruby/oruby/pure
-	Mrbc           string       // RuntimePure: the mrbc that compiles Ruby source (found when empty, see mrbcPath)
+	PackageName      string       // Output Go package name (default: "main")
+	Standalone       bool         // Generate a standalone executable with main()
+	EmbedDirs        []string     // Optional directory paths to embed using //go:embed (empty = files on disk)
+	Debug            bool         // Emit line-stepping debug hooks for IDE / debugger integration
+	GoExts           []GoExtSpec  // Opt-in Go extensions from github.com/oruby/oruby/goext to link (and optimize via intrinsics)
+	RBSPaths         []string     // Optional .rbs files or directories (e.g. "sig") for type-guided AOT specialization
+	RBS              *RBSEnv      // Optional pre-loaded RBSEnv (merged with RBSPaths and inline #: comments)
+	CheckRBS         bool         // Fail compilation if RBS arity/return type mismatches are found
+	Progress         ProgressFunc // Optional progress reporting for the resolve/analyze/emit/write stages
+	GroupSize        int          // CompilePackageDir: modules per Go package (0 = one package, <0 = auto)
+	ModulePath       string       // Go module path of the output package (default "app")
+	SourceNames      bool         // Name generated Go files after their Ruby source
+	OrbGemFiles      []string     // Gem entries selected for AOT in project-only mode
+	OrbProjectOnly   bool         // Leave entries under gems/ in bundled Ruby bytecode
+	OrbVMFiles       []string     // Additional ORB paths to load through the Ruby VM
+	BoundedOrbAOT    bool         // Keep oversized ORB entries in the VM and shard large Go packages
+	PureSourceFrames bool         // Record source frames for caller_locations in pure AOT bundles
+	NoOrbSource      bool         // Omit .orb-source/ Ruby source entries from embedded aot_bundle.orb
+	OrbSourceKeep    []string     // Substrings of .orb-source/ paths to retain even when NoOrbSource is true
+	Evals            []EvalSource // recorded string evals compiled into the bundle (pure)
+	NoFormat         bool         // Skip go/format on generated code (faster for throwaway -build)
+	Runtime          string       // "" or RuntimeCgo: the cgo root package; RuntimePure: github.com/oruby/oruby/pure
+	Mrbc             string       // RuntimePure: the mrbc that compiles Ruby source (found when empty, see mrbcPath)
 }
 
 // Compiler coordinates parsing Ruby code or mruby bytecode and producing Go code.
@@ -77,32 +85,30 @@ func (c *Compiler) CompileIrep(mrb *oruby.MrbState, irep oruby.MrbIrep) (string,
 }
 
 func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, inline *RBSEnv) (string, error) {
-	decoder := NewDecoder(mrb)
-	unit, err := decoder.Decode(irep)
-	if err != nil {
-		return "", fmt.Errorf("decoding irep: %w", err)
-	}
 	rbsEnv, err := c.buildRBSEnv(mrb, inline)
 	if err != nil {
 		return "", err
 	}
 
 	codegen := NewCodeGen(CodeGenOptions{
-		PackageName: c.opts.PackageName,
-		Runtime:     c.opts.Runtime,
-		Standalone:  c.opts.Standalone,
-		EmbedDirs:   c.opts.EmbedDirs,
-		Debug:       c.opts.Debug,
-		GoExts:      c.opts.GoExts,
-		RBS:         rbsEnv,
-		CheckRBS:    c.opts.CheckRBS,
-		Progress:    c.opts.Progress,
-		GroupSize:   c.opts.GroupSize,
-		ModulePath:  c.opts.ModulePath,
-		NoFormat:    c.opts.NoFormat,
+		PackageName:      c.opts.PackageName,
+		Runtime:          c.opts.Runtime,
+		Standalone:       c.opts.Standalone,
+		EmbedDirs:        c.opts.EmbedDirs,
+		Debug:            c.opts.Debug,
+		GoExts:           c.opts.GoExts,
+		RBS:              rbsEnv,
+		CheckRBS:         c.opts.CheckRBS,
+		Progress:         c.opts.Progress,
+		GroupSize:        c.opts.GroupSize,
+		ModulePath:       c.opts.ModulePath,
+		NoFormat:         c.opts.NoFormat,
+		PureSourceFrames: c.opts.PureSourceFrames,
+		noOrbSource:      c.opts.NoOrbSource,
+		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
 
-	out, err := codegen.Generate(unit)
+	out, err := codegen.GenerateIrep(mrb, irep)
 	c.RBSDiagnostics = codegen.Diagnostics()
 	c.TypedMethods = codegen.TypedMethods()
 	return out, err
@@ -180,6 +186,40 @@ func (c *Compiler) CompileRuby(mrb *oruby.MrbState, code string) (string, error)
 	return c.compileIrepWithRBS(mrb, proc.IRep(), ExtractInlineRBS(code, "<ruby>"))
 }
 
+// addEvals compiles the recorded evals (Options.Evals) as extra modules;
+// one that does not compile is skipped (it is evaluated at run time).
+func (c *Compiler) addEvals(r *DependencyResolver, modules []*ModuleUnit, skipped []error) ([]*ModuleUnit, []error) {
+	if !c.pureRuntime() {
+		return modules, skipped
+	}
+	seen := map[uint64]bool{}
+	seenERB := map[string]bool{}
+	for _, ev := range c.opts.Evals {
+		if ev.ERB {
+			if canonical, _, ok := pure.AotNormalizeERB(ev.Src, ev.File); ok {
+				key := pure.AotERBKey(canonical, ev.File, ev.Line)
+				if seenERB[key] {
+					continue
+				}
+				seenERB[key] = true
+			}
+		} else {
+			k := EvalKey(ev.Src, ev.File, ev.Line)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+		}
+		mod, err := r.resolveEval(ev, len(modules))
+		if err != nil {
+			skipped = append(skipped, err)
+			continue
+		}
+		modules = append(modules, mod)
+	}
+	return modules, skipped
+}
+
 // CompileBundle resolves all required files starting from entryFile, precompiles them, and bundles them into Go source.
 func (c *Compiler) CompileBundle(mrb *oruby.MrbState, entryFile string, loadPaths []string) (string, error) {
 	return c.CompileBundleWith(mrb, entryFile, nil, loadPaths)
@@ -193,7 +233,11 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 	resolver.pureRuntime, resolver.mrbc = c.pureRuntime(), c.opts.Mrbc
 	resolver.Progress = c.opts.Progress
 	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
+	resolver.orbGemFiles = c.opts.OrbGemFiles
 	modules, skipped, err := resolver.ResolveWith(entryFile, extra)
+	if err == nil {
+		modules, skipped = c.addEvals(resolver, modules, skipped)
+	}
 	c.Skipped = skipped
 	c.Features, c.DynamicRequire = resolver.featureList(), resolver.Dynamic
 	if err != nil {
@@ -211,18 +255,21 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 	}
 
 	codegen := NewCodeGen(CodeGenOptions{
-		PackageName: c.opts.PackageName,
-		Runtime:     c.opts.Runtime,
-		Standalone:  c.opts.Standalone,
-		EmbedDirs:   c.opts.EmbedDirs,
-		Debug:       c.opts.Debug,
-		GoExts:      c.opts.GoExts,
-		RBS:         rbsEnv,
-		CheckRBS:    c.opts.CheckRBS,
-		Progress:    c.opts.Progress,
-		GroupSize:   c.opts.GroupSize,
-		ModulePath:  c.opts.ModulePath,
-		NoFormat:    c.opts.NoFormat,
+		PackageName:      c.opts.PackageName,
+		Runtime:          c.opts.Runtime,
+		Standalone:       c.opts.Standalone,
+		EmbedDirs:        c.opts.EmbedDirs,
+		Debug:            c.opts.Debug,
+		GoExts:           c.opts.GoExts,
+		RBS:              rbsEnv,
+		CheckRBS:         c.opts.CheckRBS,
+		Progress:         c.opts.Progress,
+		GroupSize:        c.opts.GroupSize,
+		ModulePath:       c.opts.ModulePath,
+		NoFormat:         c.opts.NoFormat,
+		PureSourceFrames: c.opts.PureSourceFrames,
+		noOrbSource:      c.opts.NoOrbSource,
+		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
 
 	out, err := codegen.GenerateBundle(modules)
@@ -239,7 +286,12 @@ func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extr
 	resolver.pureRuntime, resolver.mrbc = c.pureRuntime(), c.opts.Mrbc
 	resolver.Progress = c.opts.Progress
 	resolver.orbProjectOnly, resolver.orbVMFiles = c.opts.OrbProjectOnly, c.opts.OrbVMFiles
+	resolver.orbGemFiles = c.opts.OrbGemFiles
+	resolver.boundedOrbAOT = c.opts.BoundedOrbAOT
 	modules, skipped, err := resolver.ResolveWith(entryFile, extra)
+	if err == nil {
+		modules, skipped = c.addEvals(resolver, modules, skipped)
+	}
 	c.Skipped = skipped
 	c.Features, c.DynamicRequire = resolver.featureList(), resolver.Dynamic
 	if err != nil {
@@ -256,19 +308,28 @@ func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extr
 		return nil, err
 	}
 
+	var maxGroupBytes int
+	if c.opts.BoundedOrbAOT {
+		maxGroupBytes = orbAOTGroupBytes
+	}
 	codegen := NewCodeGen(CodeGenOptions{
-		PackageName: c.opts.PackageName,
-		Runtime:     c.opts.Runtime,
-		Standalone:  c.opts.Standalone,
-		EmbedDirs:   c.opts.EmbedDirs,
-		Debug:       c.opts.Debug,
-		GoExts:      c.opts.GoExts,
-		RBS:         rbsEnv,
-		CheckRBS:    c.opts.CheckRBS,
-		Progress:    c.opts.Progress,
-		GroupSize:   c.opts.GroupSize,
-		ModulePath:  c.opts.ModulePath,
-		NoFormat:    c.opts.NoFormat,
+		PackageName:      c.opts.PackageName,
+		Runtime:          c.opts.Runtime,
+		Standalone:       c.opts.Standalone,
+		EmbedDirs:        c.opts.EmbedDirs,
+		Debug:            c.opts.Debug,
+		GoExts:           c.opts.GoExts,
+		RBS:              rbsEnv,
+		CheckRBS:         c.opts.CheckRBS,
+		Progress:         c.opts.Progress,
+		GroupSize:        c.opts.GroupSize,
+		ModulePath:       c.opts.ModulePath,
+		SourceNames:      c.opts.SourceNames,
+		maxGroupBytes:    maxGroupBytes,
+		PureSourceFrames: c.opts.PureSourceFrames,
+		noOrbSource:      c.opts.NoOrbSource,
+		orbSourceKeep:    c.opts.OrbSourceKeep,
+		NoFormat:         c.opts.NoFormat,
 	})
 
 	files, err := codegen.GeneratePackageFiles(modules)

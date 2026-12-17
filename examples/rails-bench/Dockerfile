@@ -101,6 +101,112 @@ COPY --from=native-build /out/bin/rails-bench /src/bin/rails-bench
 USER 65532:65532
 CMD ["/src/bin/rails-bench"]
 
+# Train on a disposable seeded database, compile the captured Rails template
+# methods, then verify the native render against the training response.
+FROM app-build AS ibis-html-build
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb \
+    && BENCH_HTML_VERIFY=/tmp/control /out/ibis-control \
+    && BENCH_HTML_VERIFY=/tmp/optimized /out/ibis \
+    && diff -r /tmp/control /tmp/optimized
+RUN --mount=type=cache,target=/root/.cache/go-build cd /src && go build -ldflags '-s -w -linkmode external -extldflags "-static"' -o /out/oruby-evalc ./cmd/oruby-evalc
+
+FROM debian:bookworm-slim AS ibis-html-runtime
+WORKDIR /app
+ENV ORUBY_EVAL_COMPILER=/usr/local/bin/oruby-evalc RAILS_ENV=production BENCH_TMP=/tmp
+# Rails discovers app models and views through its filesystem resolver.
+COPY --from=app-build /app/app/ app/
+COPY --from=app-build /app/config/ config/
+COPY --from=app-build /app/Gemfile /app/Gemfile.lock ./
+COPY --from=ibis-html-build /out/oruby-evalc /usr/local/bin/
+USER 65532:65532
+
+FROM ibis-html-runtime AS ibis-html-erb
+COPY --from=ibis-html-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+FROM ibis-html-runtime AS ibis-html-control
+COPY --from=ibis-html-build /out/ibis-control /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+# Opt in only read-only views whose counts may share one database snapshot.
+FROM app-build AS ibis-count-build
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /src/scripts/ibis/prepare-association-counts.py app/views/posts/index.html.erb
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-html-build /tmp/control /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/batch /out/ibis && diff -r /tmp/reference /tmp/batch
+FROM ibis-html-runtime AS ibis-html-counts
+COPY --from=ibis-count-build /app/app/ app/
+COPY --from=ibis-count-build /app/config/ config/
+COPY --from=ibis-count-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+# Guarded use of the grouped query's live Rails cache entries.
+FROM app-build AS ibis-lookup-build
+COPY scripts/ibis/prepare-association-counts.py scripts/ibis/association-counts.rb scripts/ibis/association-count-lookup.rb /count-pass/
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /count-pass/prepare-association-counts.py --lookup app/views/posts/index.html.erb
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-count-build /tmp/batch /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/lookup /out/ibis && diff -r /tmp/reference /tmp/lookup
+FROM ibis-html-runtime AS ibis-html-count-lookup
+COPY --from=ibis-lookup-build /app/app/ app/
+COPY --from=ibis-lookup-build /app/config/ config/
+COPY --from=ibis-lookup-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+FROM app-build AS ibis-size-build
+COPY scripts/ibis/prepare-association-counts.py scripts/ibis/association-counts.rb scripts/ibis/association-count-lookup.rb scripts/ibis/association-size-lookup.rb /count-pass/
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /count-pass/prepare-association-counts.py --size-lookup app/views/posts/index.html.erb
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-count-build /tmp/batch /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/lookup /out/ibis && diff -r /tmp/reference /tmp/lookup
+FROM ibis-html-runtime AS ibis-html-size-lookup
+COPY --from=ibis-size-build /app/app/ app/
+COPY --from=ibis-size-build /app/config/ config/
+COPY --from=ibis-size-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+# The fixture enables guarded size lookups only for the posts index.
+FROM ibis-html-size-lookup AS ibis-html
+
+# Compile the original Action View tag helper alongside the app and its ERB.
+FROM app-build AS ibis-tag-build
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /src/scripts/ibis/prepare-association-counts.py app/views/posts/index.html.erb \
+    && printf '\ncompiler:\n  aot_scope: app\n  aot_gem_files:\n    - gems/actionview-8.1.4.1/lib/action_view/helpers/tag_helper.rb\n' >> oruby.yml
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-count-build /tmp/batch /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/tags /out/ibis && diff -r /tmp/reference /tmp/tags
+FROM ibis-html-runtime AS ibis-html-tags
+COPY --from=ibis-tag-build /app/app/ app/
+COPY --from=ibis-tag-build /app/config/ config/
+COPY --from=ibis-tag-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
+# Build an independent grouped-count image with row-local path reuse.
+FROM app-build AS ibis-path-build
+COPY scripts/ibis/prepare-row-paths.py scripts/ibis/row-paths.rb /path-pass/
+COPY --chmod=755 examples/rails-bench/train-html.sh /train-html.sh
+RUN python3 /src/scripts/ibis/prepare-association-counts.py app/views/posts/index.html.erb \
+    && python3 /path-pass/prepare-row-paths.py app/views/posts/index.html.erb /opt/gems/gems/actionpack-8.1.4.1
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 ORUBY_EVAL_COMPILER=/src/bin/orubyc
+RUN --mount=type=cache,target=/root/.cache/go-build sh /src/scripts/ibis/build-rails-html.sh /out /train-html.sh --go-ext=sqlite3,nokogiri,erb
+COPY --from=ibis-count-build /tmp/batch /tmp/reference
+RUN BENCH_COUNT_SQL=batch BENCH_HTML_VERIFY=/tmp/paths /out/ibis && diff -r /tmp/reference /tmp/paths
+FROM ibis-html-runtime AS ibis-html-paths
+COPY --from=ibis-path-build /app/app/ app/
+COPY --from=ibis-path-build /app/config/ config/
+COPY --from=ibis-path-build /out/ibis /usr/local/bin/ibis
+ENTRYPOINT ["/usr/local/bin/ibis"]
+
 # ORuby bytecode with an unstripped binary and perf, for C-level profiles:
 #   docker run --rm --privileged -e BENCH_ONLY="posts (html)" -e BENCH_N=1500 rails-bench:orb-perf /perf.sh
 FROM project-gems AS orb-perf-build

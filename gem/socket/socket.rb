@@ -512,7 +512,7 @@ class TCPSocket < IPSocket
         if local
           l = local.find { |i| i[0] == fam }
           raise Errno::EADDRNOTAVAIL, "local address" unless l
-          Socket.__setsockopt(fd, Socket::SOL_SOCKET, Socket::SO_REUSEADDR, [1].pack("i"))
+          Socket.__setsockopt(fd, Socket::SOL_SOCKET, Socket::SO_REUSEADDR, [1].pack("i")) if Socket.__reuseaddr?
           Socket.__bind(fd, l[3])
         end
         if (sched = $__oruby_fiber_sched && Fiber.__oruby_sched)
@@ -595,7 +595,7 @@ class TCPServer < TCPSocket
       fd = nil
       begin
         fd = Socket.__socket(fam, type, proto)
-        Socket.__setsockopt(fd, Socket::SOL_SOCKET, Socket::SO_REUSEADDR, [1].pack("i"))
+        Socket.__setsockopt(fd, Socket::SOL_SOCKET, Socket::SO_REUSEADDR, [1].pack("i")) if Socket.__reuseaddr?
         if fam == Socket::AF_INET6 && (host.nil? || host == "")
           Socket.__setsockopt(fd, Socket::IPPROTO_IPV6, Socket::IPV6_V6ONLY, [0].pack("i")) rescue nil
         end
@@ -645,9 +645,12 @@ class UDPSocket < IPSocket
     __wrap_fd(fd)
   end
 
-  def __udp_sockaddr(host, port)
+  # a nil or empty host is the any-address to bind to, loopback to connect
+  # or send to (getaddrinfo with and without AI_PASSIVE, as MRI)
+  def __udp_sockaddr(host, port, passive = true)
     fam = @family || (__family rescue nil)
-    infos = Socket.__getaddrinfo(host, port, fam || 0, Socket::SOCK_DGRAM, 0, host.nil? || host == "" ? Socket::AI_PASSIVE : 0)
+    flags = passive && (host.nil? || host == "") ? Socket::AI_PASSIVE : 0
+    infos = Socket.__getaddrinfo(host, port, fam || 0, Socket::SOCK_DGRAM, 0, flags)
     infos.first[3]
   end
 
@@ -656,13 +659,13 @@ class UDPSocket < IPSocket
   end
 
   def connect(host, port)
-    Socket.__connect(__fd, __udp_sockaddr(host, port), false)
+    Socket.__connect(__fd, __udp_sockaddr(host, port, false), false)
   end
 
   def send(mesg, flags, host = nil, port = nil)
     mesg = Socket.__str(mesg)
     if port
-      Socket.__send(__fd, mesg, flags || 0, __udp_sockaddr(host, port))
+      Socket.__send(__fd, mesg, flags || 0, __udp_sockaddr(host, port, false))
     elsif host
       Socket.__send(__fd, mesg, flags || 0, Socket.__sockaddr(host))
     else
@@ -685,7 +688,9 @@ end
 class UNIXSocket < BasicSocket
   def self.pair(type = Socket::SOCK_STREAM, protocol = 0, &block)
     fds = Socket.__socketpair(Socket::AF_UNIX, Socket.__socktype(type), protocol)
-    Socket.__yield_pair(fds.map { |fd| UNIXSocket.for_fd(fd) }, &block)
+    # unnamed to inspect (Windows connects a pair through a socket file)
+    socks = fds.map { |fd| UNIXSocket.for_fd(fd).tap { |s| s.instance_variable_set(:@__unnamed, true) } }
+    Socket.__yield_pair(socks, &block)
   end
 
   def initialize(path, type = Socket::SOCK_STREAM)
@@ -717,7 +722,7 @@ class UNIXSocket < BasicSocket
   def recvfrom(maxlen, flags = 0, outbuf = nil)
     res = Socket.__recv(__fd, maxlen, flags || 0, false)
     path = res[1] && Socket.__sa_family(res[1]) == Socket::AF_UNIX ? Socket.__unpack_un(res[1]) : ""
-    path = "" if path.nil?
+    path = "" if path.nil? || @__unnamed
     data = __recv_str(res, outbuf)
     [data, ["AF_UNIX", path]]
   end
@@ -735,7 +740,7 @@ class UNIXSocket < BasicSocket
 
   def inspect
     return "#<#{self.class}:(closed)>" if closed?
-    pth = path
+    pth = @__unnamed ? nil : path
     return "#<#{self.class}:fd #{fileno}>" if pth.nil? || pth.empty?
     "#<#{self.class}:fd #{fileno}, AF_UNIX, #{pth}>"
   end
@@ -1446,7 +1451,7 @@ class Socket < BasicSocket
               when Integer then onoff
               else raise TypeError, "no implicit conversion of #{onoff.class} into Integer"
               end
-      new(AF_UNSPEC, SOL_SOCKET, SO_LINGER, [onoff, secs].pack("ii"))
+      new(AF_UNSPEC, SOL_SOCKET, SO_LINGER, [onoff, secs].pack(Socket.__linger_format))
     end
 
     def self.ipv4_multicast_loop(v)
@@ -1476,10 +1481,12 @@ class Socket < BasicSocket
       unless @level == SOL_SOCKET && @optname == SO_LINGER
         raise TypeError, "linger socket option expected"
       end
-      unless @data.bytesize == 8
-        raise TypeError, "size differ.  expected as sizeof(struct linger)=8 but #{@data.bytesize}"
+      fmt = Socket.__linger_format
+      size = [0, 0].pack(fmt).bytesize
+      unless @data.bytesize == size
+        raise TypeError, "size differ.  expected as sizeof(struct linger)=#{size} but #{@data.bytesize}"
       end
-      onoff, secs = @data.unpack("ii")
+      onoff, secs = @data.unpack(fmt)
       [onoff == 0 ? false : (onoff == 1 ? true : onoff), secs]
     end
 
@@ -1509,8 +1516,8 @@ class Socket < BasicSocket
         pre = { IPPROTO_IP => "IP_", IPPROTO_IPV6 => "IPV6_", IPPROTO_TCP => "TCP_" }[@level]
         opt = (pre && Socket.__const_name(@optname, pre)) || "optname:#{@optname}"
       end
-      val = if @level == SOL_SOCKET && @optname == SO_LINGER && @data.bytesize == 8
-              onoff, secs = @data.unpack("ii")
+      val = if @level == SOL_SOCKET && @optname == SO_LINGER && @data.bytesize == [0, 0].pack(Socket.__linger_format).bytesize
+              onoff, secs = @data.unpack(Socket.__linger_format)
               "#{onoff == 0 ? 'off' : 'on'} #{secs}sec"
             elsif @data.bytesize == 4
               @data.unpack1("i").to_s

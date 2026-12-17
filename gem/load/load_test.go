@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -335,7 +337,14 @@ func TestRequireAndLoadOrbBundle(t *testing.T) {
 	_ = b.AddEntry("lib/orb_formatter.rb", oruby.OrbKindMrb, 0, 0644,
 		compileTestRite(t, mrb, "lib/orb_formatter.rb", `module OrbFormatter; def self.tag(s) = "[#{s}]"; end`))
 	_ = b.AddEntry("models/account.rb", oruby.OrbKindMrb, 0, 0644,
-		compileTestRite(t, mrb, "models/account.rb", `require "orb_formatter"; class OrbAccount; def label = OrbFormatter.tag("acct"); end`))
+		compileTestRite(t, mrb, "models/account.rb", `
+require "orb_formatter"
+class OrbAccount
+  def label = OrbFormatter.tag("acct")
+  def source_file = __FILE__
+end
+$orb_account_location = caller_locations(0, 1).first
+`))
 	_ = b.AddEntry("boot.rb", oruby.OrbKindMrb, 0, 0644,
 		compileTestRite(t, mrb, "boot.rb", `require_relative "models/account"; $orb_boot_count = ($orb_boot_count || 0) + 1; $orb_label = OrbAccount.new.label`))
 	b.SetEntrypoint("boot.rb")
@@ -351,13 +360,14 @@ func TestRequireAndLoadOrbBundle(t *testing.T) {
 	  r2 = require ` + orbArg + `
 	  r3 = require "orb_formatter"
 	  l1 = load ` + orbArg + `
-	  [r1, r2, r3, l1, $orb_boot_count, $orb_label]
+	  [r1, r2, r3, l1, $orb_boot_count, $orb_label, $orb_account_location.path,
+	   $orb_account_location.absolute_path, OrbAccount.new.source_file]
 	`
 	got, err := mrb.Eval(code)
 	if err != nil {
 		t.Fatalf("Eval failed: %v", err)
 	}
-	want := `[true, false, false, true, 2, "[acct]"]`
+	want := `[true, false, false, true, 2, "[acct]", "/@orb/0/models/account.rb", "/@orb/0/models/account.rb", "/@orb/0/models/account.rb"]`
 	if s := mrb.String(mrb.Call(got, "inspect")); s != want {
 		t.Fatalf("got %s, want %s", s, want)
 	}
@@ -366,7 +376,7 @@ func TestRequireAndLoadOrbBundle(t *testing.T) {
 func TestDiskBytecodeCache(t *testing.T) {
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "cache")
-	t.Setenv("ORUBY_CACHE_DIR", cacheDir)
+	useDiskCache(t, cacheDir)
 
 	scriptPath := filepath.Join(dir, "cached_mod.rb")
 	if err := os.WriteFile(scriptPath, []byte("def cached_val; 42; end\n"), 0644); err != nil {
@@ -463,5 +473,191 @@ func TestDiskBytecodeCache(t *testing.T) {
 	}
 	if mrb4.String(v) != "fixed" {
 		t.Fatalf("fixed load got %q, want fixed", mrb4.String(v))
+	}
+}
+
+// useDiskCache sets ORUBY_CACHE_DIR for the test (getDiskCache reads it
+// once per process)
+func useDiskCache(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("ORUBY_CACHE_DIR", dir)
+	diskCacheOnce = sync.Once{}
+	t.Cleanup(func() { diskCacheOnce = sync.Once{} })
+}
+
+func cacheEntries(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".mrb") && !strings.HasPrefix(d.Name(), ".tmp-") {
+			n++
+		}
+		return nil
+	})
+	return n
+}
+
+func evalIn(t *testing.T, code string) string {
+	t.Helper()
+	mrb, err := oruby.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mrb.Close()
+	v, err := mrb.Eval(code)
+	if err != nil {
+		t.Fatalf("%s: %v", code, err)
+	}
+	return mrb.String(mrb.Call(v, "inspect"))
+}
+
+// An edit that keeps the file's size and mtime is still seen (the entry
+// holds the source's hash), and replaces the file's one entry
+func TestDiskBytecodeCacheContentKeyed(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, "cache")
+	useDiskCache(t, cacheDir)
+	src := filepath.Join(dir, "same_size.rb")
+	stamp := time.Now().Add(-time.Hour)
+	write := func(code string) {
+		if err := os.WriteFile(src, []byte(code), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(src, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := `require ` + strconv.Quote(src) + `; same_size`
+	write("def same_size; 11; end\n")
+	if got := evalIn(t, req); got != "11" {
+		t.Fatalf("cold: %s", got)
+	}
+	if got := evalIn(t, req); got != "11" {
+		t.Fatalf("warm: %s", got)
+	}
+	write("def same_size; 22; end\n")
+	if got := evalIn(t, req); got != "22" {
+		t.Fatalf("edited: %s", got)
+	}
+	if n := cacheEntries(t, cacheDir); n != 1 {
+		t.Fatalf("%d cache entries, want 1", n)
+	}
+}
+
+// alias $new $old in a file loaded as bytecode still applies to the files
+// compiled after it
+func TestDiskBytecodeCacheGvarAlias(t *testing.T) {
+	dir := os.Getenv("ORUBY_TEST_CACHE_CHILD")
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	useDiskCache(t, filepath.Join(dir, "cache"))
+	a := filepath.Join(dir, "alias_a.rb")
+	b := filepath.Join(dir, "alias_b.rb")
+	if err := os.WriteFile(a, []byte("alias $oruby_cache_alias $oruby_cache_target\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, []byte("def alias_b; $oruby_cache_alias; end\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// a is cached by another process (one in this one would record the
+	// alias as it compiles a), then loaded from the cache before b is
+	// compiled
+	if os.Getenv("ORUBY_TEST_CACHE_CHILD") != "" {
+		evalIn(t, `require `+strconv.Quote(a))
+		return
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestDiskBytecodeCacheGvarAlias$")
+	child.Env = append(os.Environ(), "ORUBY_TEST_CACHE_CHILD="+dir)
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if n := cacheEntries(t, filepath.Join(dir, "cache")); n != 1 {
+		t.Fatalf("%d cache entries after the child, want 1", n)
+	}
+	got := evalIn(t, `require `+strconv.Quote(a)+`; require `+strconv.Quote(b)+`; $oruby_cache_target = :t; alias_b`)
+	if got != ":t" {
+		t.Fatalf("alias_b = %s, want :t", got)
+	}
+}
+
+func TestDiskBytecodeCacheOff(t *testing.T) {
+	dir := t.TempDir()
+	useDiskCache(t, "0")
+	src := filepath.Join(dir, "off.rb")
+	if err := os.WriteFile(src, []byte("def off_val; 1; end\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	evalIn(t, `require `+strconv.Quote(src))
+	if getDiskCache().root != "" {
+		t.Fatal("ORUBY_CACHE_DIR=0 left the cache on")
+	}
+}
+
+// A require searches an installed gem's directory through its listing,
+// and still finds a file added to it after it was listed
+func TestStableDirIndex(t *testing.T) {
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	for _, d := range []string{"specifications", "gems/idx-1.0/lib", "gems/other-2.1/lib"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lib1, lib2 := filepath.Join(root, "gems/idx-1.0/lib"), filepath.Join(root, "gems/other-2.1/lib")
+	if err := os.WriteFile(filepath.Join(lib2, "idx_one.rb"), []byte("$idx_one = 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !stableDirs.stableDir(lib1) || stableDirs.stableDir(root) {
+		t.Fatal("stable: want the gem's lib directory only")
+	}
+	stableDirs.reset()
+	mrb, err := oruby.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mrb.Close()
+	if _, err := mrb.Eval(`$LOAD_PATH.unshift(` + strconv.Quote(lib1) + `, ` + strconv.Quote(lib2) + `); require "idx_one"`); err != nil {
+		t.Fatal(err)
+	}
+	if stableDirs.mayExist(filepath.Join(lib1, "idx_two.rb")) {
+		t.Fatal("idx_two.rb listed before it exists")
+	}
+	if err := os.WriteFile(filepath.Join(lib1, "idx_two.rb"), []byte("$idx_two = 2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.Eval(`require "idx_two"; [$idx_one, $idx_two, $LOADED_FEATURES.count { _1.include?("idx_") }]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.String(mrb.Call(v, "inspect")); got != `[1, 2, 2]` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+func TestGemDirName(t *testing.T) {
+	for s, want := range map[string]bool{"rack-3.1.0": true, "net-http-0.6.0": true, "foo-bar": false, "lib": false, "x-1": true} {
+		if gemDirName(s) != want {
+			t.Errorf("gemDirName(%q) = %v", s, !want)
+		}
+	}
+}
+
+// An autoload for a Go gem's feature does not start again from the gem's
+// own init when the feature is required directly (rubygems' net/http has
+// autoload :OpenSSL, "openssl"; Bundler then requires "openssl")
+func TestAutoloadOfGoGemRequiredDirectly(t *testing.T) {
+	oruby.LazyGem("load_test_autoload_gem", func(mrb *oruby.MrbState) interface{} {
+		mod := mrb.DefineModule("LoadTestAutoloadGem")
+		mod.Const("VALUE", 41)
+		return nil
+	})
+	mrb := openLoadTestState(t)
+	got, err := mrb.Eval(`autoload :LoadTestAutoloadGem, "load_test_autoload_gem"
+		[require("load_test_autoload_gem"), LoadTestAutoloadGem::VALUE, autoload?(:LoadTestAutoloadGem)].inspect`)
+	if err != nil || mrb.String(got) != "[true, 41, nil]" {
+		t.Fatalf("require of an autoloaded Go gem = %v, %v; want [true, 41, nil]", got, err)
 	}
 }

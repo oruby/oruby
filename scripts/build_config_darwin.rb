@@ -45,8 +45,14 @@ oruby_build = MRuby::Build.new do |conf|
   cc.defines += %w(PRISM_DEPTH_MAXIMUM=2048 MRC_CODEGEN_LEVEL_MAX=2048)
   # Frames as deep as MRI's (~12000 plain, ~4000 through C methods): with
   # the machine-stack check (mruby_vm_compat.rb's vm patch) the frame cap no
-  # longer stands in for it, and MRB_STACK_MAX bounds plain recursion
-  cc.defines << 'MRB_CALL_LEVEL_MAX=100000'
+  # longer stands in for it, and MRB_STACK_MAX bounds plain recursion.
+  # 65535 at most: mruby keeps a fiber's base level in a uint16_t
+  cc.defines << 'MRB_CALL_LEVEL_MAX=65535'
+  # No instruction check of each loaded irep (load.c): the bytecode oruby
+  # loads is its own (stdlib.orb, the disk cache, bundles), and the check
+  # costs 1.5-2.5 ms of startup per few MB of it; a .mrb of another mruby
+  # version is still refused by its header
+  cc.defines << 'MRB_NO_IREP_VERIFY'
   #   cc.option_include_path = '-I%s'
   #   cc.option_define = '-D%s'
   #   cc.compile_options = "%{flags} -MMD -o %{outfile} -c %{infile}"

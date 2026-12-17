@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strings"
 
 	rt "github.com/oruby/oruby/rt"
@@ -213,7 +214,7 @@ func dirInitialize(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	f, err := os.Open(dir)
+	f, err := openDir(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -237,6 +238,7 @@ func dirEntries(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {
@@ -250,7 +252,7 @@ func dirEntries(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		return ret
 	}
-	f, err := os.Open(dir)
+	f, err := os.Open(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -364,7 +366,7 @@ func dirChdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	var dir string
 
 	if arg.IsNil() {
-		dir, err = os.UserHomeDir()
+		dir, err = userHomeDir()
 		if err != nil {
 			if u, uerr := user.Current(); uerr == nil && u.HomeDir != "" {
 				dir = u.HomeDir
@@ -415,7 +417,8 @@ func dirGetwd(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.SysFail(err)
 	}
-	return mrb.StrNew(dir)
+	// C:/dir on Windows, as MRI's (ToSlash is the identity on Unix)
+	return mrb.StrNew(filepath.ToSlash(dir))
 }
 
 func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -443,10 +446,11 @@ func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if perm&04000 != 0 {
 		mode |= os.ModeSetuid
 	}
-	err = os.Mkdir(dir, mode)
+	err = os.Mkdir(resolveOrbPath(mrb, dir), mode)
 	if err != nil {
 		return mrb.SysFail(err)
 	}
+	dirMkdirMode(resolveOrbPath(mrb, dir), perm)
 	return rt.Int(0)
 }
 
@@ -455,9 +459,9 @@ func dirRmdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raisePathError(mrb, err)
 	}
-	err = dirSysRmdir(dir)
+	err = dirSysRmdir(resolveOrbPath(mrb, dir))
 	if err != nil {
-		return mrb.SysFail(err)
+		return sysFailIn(mrb, err, "dir_s_rmdir", dir)
 	}
 	return rt.Int(0)
 }
@@ -465,7 +469,7 @@ func dirRmdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func dirHome(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	usr := mrb.GetArgsFirst()
 	if usr.IsNil() {
-		home, err := os.UserHomeDir()
+		home, err := userHomeDir()
 		if err != nil || home == "" {
 			u, uerr := user.Current()
 			if uerr != nil {
@@ -481,7 +485,7 @@ func dirHome(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return raisePathError(mrb, err)
 	}
 	if name == "" {
-		home, err := os.UserHomeDir()
+		home, err := userHomeDir()
 		if err != nil || home == "" {
 			if u, uerr := user.Current(); uerr == nil {
 				home = u.HomeDir
@@ -512,67 +516,6 @@ func dirGlob(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	return ret
 }
-
-const dirGlobRb = `
-class Dir
-  # a NUL byte: a lone String pattern is MRI's old NUL-separated list, an
-  # element of several a path name with a NUL in it
-  def self.__oruby_glob_pattern(pat, single)
-    pat = pat.to_path if !(String === pat) && pat.respond_to?(:to_path)
-    pat = pat.to_str if !(String === pat) && pat.respond_to?(:to_str)
-    raise TypeError, "no implicit conversion of #{pat.class} into String" unless String === pat
-    if pat.include?("\0")
-      raise ArgumentError, single ? "nul-separated glob pattern is deprecated" : "path name contains null byte"
-    end
-    pat
-  end
-
-  def self.__oruby_glob_run(pats, flags, base, sort, single)
-    raise ArgumentError, "expected true or false as sort: #{sort.inspect}" unless true.equal?(sort) || false.equal?(sort)
-    unless base.nil?
-      base = base.path if Dir === base
-      base = base.to_path if !(String === base) && base.respond_to?(:to_path)
-      raise TypeError, "no implicit conversion of #{base.class} into String" unless String === base
-      base = nil if base.empty?
-    end
-    out = []
-    pats.each do |pat|
-      pat = __oruby_glob_pattern(pat, single)
-      enc = pat.encoding
-      unless enc.respond_to?(:ascii_compatible?)
-        # no Encoding support loaded: bytes in, bytes out
-        out.concat(__oruby_glob(pat, flags, base, sort))
-        next
-      end
-      raise Encoding::CompatibilityError, "incompatible character encodings: #{enc} and US-ASCII" unless enc.ascii_compatible?
-      # the file system's names are UTF-8: a pattern in another encoding is
-      # matched as UTF-8, the paths come back in its encoding
-      conv = !pat.ascii_only? && enc != Encoding::UTF_8 && enc != Encoding::BINARY
-      __oruby_glob(conv ? pat.encode(Encoding::UTF_8) : pat, flags, base, sort).each do |r|
-        out << (conv ? r.force_encoding(Encoding::UTF_8).encode(enc) : r.force_encoding(enc))
-      end
-    end
-    out
-  end
-
-  # MRI's dir_s_glob: flags positionally or as flags: (which wins)
-  def self.glob(pattern, pflags = 0, flags: nil, base: nil, sort: true, &block)
-    flags = pflags if flags.nil?
-    unless Integer === flags
-      raise TypeError, "no implicit conversion of #{flags.class} into Integer" unless flags.respond_to?(:to_int)
-      flags = flags.to_int
-    end
-    r = __oruby_glob_run(Array === pattern ? pattern : [pattern], flags, base, sort, !(Array === pattern))
-    return r unless block
-    r.each(&block)
-    nil
-  end
-
-  def self.[](*patterns, base: nil, sort: true)
-    __oruby_glob_run(patterns, 0, base, sort, patterns.size == 1)
-  end
-end
-`
 
 // Dir.scan(path, encoding: nil) / Dir#scan (Ruby 4.1): [name, type] of
 // each entry but "." and "..", type from the directory listing (:file,
@@ -620,6 +563,7 @@ func scanType(m os.FileMode) string {
 func scanDir(mrb *rt.MrbState, path string, enc rt.Value, block rt.Value) rt.MrbValue {
 	var entries []os.DirEntry
 	var err error
+	path = resolveOrbPath(mrb, path)
 	if rt.IsOrbVirtualPath(path) {
 		entries, err = mrb.OrbReadDir(path)
 	} else {
@@ -652,8 +596,9 @@ func scanDir(mrb *rt.MrbState, path string, enc rt.Value, block rt.Value) rt.Mrb
 		pair := mrb.AryNewFromValues(name.Value(), mrb.SymbolValue(mrb.Intern(scanType(e.Type()))))
 		if block.IsNil() {
 			rt.AryPush(mrb, ret.Value(), pair.Value())
-		} else {
-			mrb.Yield(block, pair.Value())
+		} else if _, yerr := rt.YieldE(mrb, block, pair.Value()); yerr != nil {
+			// break, a non-local return or an exception in the block
+			return mrb.RaiseError(yerr)
 		}
 	}
 	if !block.IsNil() {
@@ -667,6 +612,7 @@ func dirExist(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		stat, err := mrb.OrbStat(dir)
 		if err != nil {
@@ -690,6 +636,7 @@ func dirIsEmpty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {
@@ -698,7 +645,7 @@ func dirIsEmpty(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return rt.Bool(len(entries) == 0)
 	}
 
-	f, err := os.Open(dir)
+	f, err := os.Open(resolveOrbPath(mrb, dir))
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -844,7 +791,7 @@ func dirRewind(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		f, err = os.Open(p)
+		f, err = openDir(resolveOrbPath(mrb, p))
 		if err != nil {
 			return mrb.SysFail(err)
 		}
@@ -961,6 +908,7 @@ func dirEachChild(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 func eachName(mrb *rt.MrbState, dir string, skipDots bool, f func(s string) error) error {
 	var names []string
+	dir = resolveOrbPath(mrb, dir)
 	if rt.IsOrbVirtualPath(dir) {
 		entries, err := mrb.OrbReadDir(dir)
 		if err != nil {

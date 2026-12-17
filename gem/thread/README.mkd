@@ -1,28 +1,47 @@
 # Thread gem for ORuby
 
-This gem provides limited compatibility for code that uses the main Ruby thread
-identity. It does not provide Ruby shared-heap threads.
+MRI's `Thread`, `Thread::Mutex`, `Thread::Queue`, `Thread::SizedQueue` and
+`Kernel#sleep`. `ConditionVariable` and the rest of the Ruby side are
+core_ext's (`03_thread.rb`, `24_queue.rb`).
 
-## Compatibility
+## How threads run
 
-`Thread.new`, `Thread.start`, and `Thread.go` are unsupported and raise
-`NotImplementedError`; they no longer create cloned-state workers. This is a
-breaking change for code that used these entry points. `Process.detach` is also
-unsupported because its `core_ext` implementation calls `Thread.new`.
+Each Ruby thread runs on a goroutine of its own, and so on its own C stack,
+and all share one `mrb_state`, as MRI's threads share one VM. Only the
+thread holding the GVL runs Ruby (the scheduler is in the root package,
+`thread.go`). A thread gives the GVL up where it waits (`sleep`, `join`, a
+Mutex, a Queue, IO and other blocking Go calls through `mrb.Blocking`) and
+when its time slice ends while another waits. Because a thread keeps its C
+frames when it is switched out, it can be switched inside a Go method and
+inside compiled code too. A program that never calls `Thread.new` has no
+scheduler and pays nothing for it.
 
-`Thread.current` and `Thread.main` remain available and return the same main
-thread object for a state. When `core_ext` is loaded, its thread-local methods,
-such as `Thread.current[:key]`, remain available on that object. The retained
-`Mutex`, `Queue`, and `SizedQueue` classes have not been certified for
-correctness by this change; their presence is not a concurrency guarantee.
+- **Time slices:** 100ms (`ORUBY_THREAD_QUANTUM_MS`), counted in ticks of a
+  tenth of that while another thread waits. As in MRI, `Thread#priority`
+  (-3..3, inherited from the creating thread) scales the slice to
+  `100ms << priority`.
+- **Handoff:** a thread waiting for the GVL, or in a Mutex, Queue or sleep
+  wait, polls for 10us before it parks (`ORUBY_GVL_SPIN_US`; off when
+  `GOMAXPROCS` is 1). A parked goroutine in a cgo callback costs the OS two
+  wakeups.
+- **Mutex:** the uncontended `lock`, `unlock`, `try_lock`, `synchronize`,
+  `locked?`, `owned?` and `Thread.current` are C front ends (`go-mutex.c`);
+  a held Mutex, waiters, a Fiber scheduler and `sleep` go on to the Go
+  methods here. The lock belongs to the Fiber that took it, as in MRI 4.1,
+  and a thread that ends releases what it holds.
+- **Deadlocks:** when every thread waits for another, the main thread gets
+  MRI's `fatal` "No live threads left. Deadlock?".
+- **Not supported:** `fork`. A Go program cannot fork without an exec, so
+  `Process.fork` raises `NotImplementedError` (`Process.respond_to?(:fork)`
+  is false); `spawn`, `system`, backticks and `IO.popen` work.
 
-An `MrbState` must not be accessed concurrently from multiple goroutines. The
-experimental [isolated worker gem](../isolated_worker/README.md) provides a
-separate, opt-in API for work in isolated mruby heaps, not a replacement for
-Ruby threads. Its README describes the worker API and its limits.
+## Instrumentation
 
-The existing clone machinery is retained for future fork-like research only;
-it is not an OS fork or a process API.
+- `ORUBY_GVL_STATS=1` writes, when the main thread ends, each thread's GVL
+  acquires, total and longest wait, and time holding it.
+- Go code can watch the scheduler with `mrb.SetThreadEventHook`. The events
+  are `Started`, `Ready` (asks for the GVL), `Resumed`, `Suspended` and
+  `Exited`, as MRI's `rb_internal_thread_add_event_hook` reports them.
 
 ## Install
 

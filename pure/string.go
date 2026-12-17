@@ -4,13 +4,14 @@
 package pure
 
 import (
-	"strconv"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
 
 const (
 	strFlagBinary = 16
+	strFlagShared = 32
 
 	StrASCII  = 1
 	StrValid  = 2
@@ -23,15 +24,24 @@ func StrBinary(s Value) bool {
 	return s.Type() == MrbTTString && s.str().flags&strFlagBinary != 0
 }
 
+// StrEncoded reports whether a String uses byte or Japanese encoding.
+func StrEncoded(s Value) bool {
+	return s.Type() == MrbTTString && s.str().flags&strEncodingMask != 0
+}
+
 // StrCoderange returns the coderange of s (StrASCII, StrValid, StrBroken, or StrBytes).
 func (mrb *MrbState) StrCoderange(v Value) int {
 	if v.Type() != MrbTTString {
 		return StrBytes
 	}
-	if StrBinary(v) {
+	s := v.str()
+	if s.flags&strEncodingMask != 0 {
+		if s.flags&strJapaneseMask != 0 && !japaneseValid(s.b, s.flags) {
+			return StrBroken
+		}
 		return StrBytes
 	}
-	b := v.str().b
+	b := s.b
 	for _, c := range b {
 		if c >= 0x80 {
 			if utf8.Valid(b) {
@@ -53,17 +63,116 @@ type RString struct {
 func (s *RString) Value() Value { return objValue(&s.RBasic) }
 
 // StrNew makes a String (mrb_str_new_cstr).
-func (mrb *MrbState) StrNew(s string) Value { return mrb.strValue([]byte(s)) }
+func (mrb *MrbState) StrNew(str string) Value {
+	s := mrb.allocStr()
+	if len(str) == 0 {
+		s.b = s.b[:0]
+	} else {
+		s.b = append(s.b[:0], str...)
+	}
+	s.tt = MrbTTString
+	s.setClass(mrb.stringClass)
+	return mrb.registerObj(&s.RBasic)
+}
 
 // StrNewFrozen makes a frozen String.
 func (mrb *MrbState) StrNewFrozen(s string) Value { return mrb.StrNew(s).Freeze() }
 
 // StrNewUSASCII makes a String (mrb_str_new_cstr).
-func (mrb *MrbState) StrNewUSASCII(s string) Value { return mrb.strValue([]byte(s)) }
+func (mrb *MrbState) StrNewUSASCII(s string) Value { return mrb.StrNew(s) }
+
+func cloneBytes(src []byte) []byte {
+	if len(src) == 0 {
+		return nil
+	}
+	b := make([]byte, len(src))
+	copy(b, src)
+	return b
+}
 
 // StrNewBytes makes a String from a copy of b (mrb_str_new).
 func (mrb *MrbState) StrNewBytes(b []byte) Value {
-	return mrb.strValue(append([]byte(nil), b...))
+	s := mrb.allocStr()
+	if len(b) == 0 {
+		s.b = s.b[:0]
+	} else {
+		s.b = append(s.b[:0], b...)
+	}
+	s.tt = MrbTTString
+	s.setClass(mrb.stringClass)
+	return mrb.registerObj(&s.RBasic)
+}
+
+func (mrb *MrbState) strUminusOK() bool {
+	if mrb.stringClass.serial != mrb.strUminusSerial {
+		m, _ := mrb.FindMethod(mrb.stringClass, mrb.sym.uminus)
+		mrb.strUminusBuiltin = m.special == methodStrUminus
+		mrb.strUminusSerial = mrb.stringClass.serial
+	}
+	return mrb.strUminusBuiltin
+}
+
+// fstringLiteral is the state's frozen String for a frozen literal's bytes
+// (MRI's fstring table), or false when String#-@ is not the builtin.
+func (mrb *MrbState) fstringLiteral(b []byte) (Value, bool) {
+	if !mrb.strUminusOK() {
+		return nilValue, false
+	}
+	if v, ok := mrb.fstrings[string(b)]; ok {
+		return v, true
+	}
+	return mrb.fstring(string(b)), true
+}
+
+// fstring is the state's one frozen String with content s (MRI's fstring
+// table): frozen literals, Symbol#name, Module#name. Only names and
+// literals go in, so it stays bounded by the program.
+func (mrb *MrbState) fstring(s string) Value {
+	if v, ok := mrb.fstrings[s]; ok {
+		return v
+	}
+	if mrb.fstrings == nil {
+		mrb.fstrings = make(map[string]Value)
+	}
+	// a String interned at run time with this content becomes the one
+	if v, ok := mrb.weakFstrings[s]; ok {
+		delete(mrb.weakFstrings, s)
+		mrb.fstrings[s] = v
+		mrb.pinNursery(v)
+		return v
+	}
+	v := mrb.StrNew(s)
+	v.basic().frozen = true
+	mrb.fstrings[s] = v
+	mrb.pinNursery(v)
+	return v
+}
+
+// internString is String#-@ of a plain String: the state's one frozen
+// String with that content. Literals and names stay in fstrings; other
+// strings are held weakly (weakFstrings), so interning strings made at run
+// time does not keep them alive.
+func (mrb *MrbState) internString(self Value) Value {
+	key := string(self.str().b)
+	if v, ok := mrb.fstrings[key]; ok {
+		return v
+	}
+	if v, ok := mrb.weakFstrings[key]; ok {
+		return v
+	}
+	v := self
+	if !self.basic().frozen {
+		v = mrb.StrNewBytes(self.str().b)
+		v.basic().frozen = true
+	}
+	if mrb.weakFstrings == nil {
+		mrb.weakFstrings = make(map[string]Value)
+	}
+	mrb.weakFstrings[key] = v
+	if mrb.nurseryStart != 0 {
+		mrb.nurseryWeakFstrings = append(mrb.nurseryWeakFstrings, key)
+	}
+	return v
 }
 
 // StrNewOwned makes a String taking ownership of b without copying.
@@ -71,19 +180,47 @@ func (mrb *MrbState) StrNewOwned(b []byte) Value {
 	return mrb.strValue(b)
 }
 
+// StrNewBinaryOwned makes an ASCII-8BIT String taking ownership of b.
+func (mrb *MrbState) StrNewBinaryOwned(b []byte) Value {
+	v := mrb.strValue(b)
+	v.str().flags |= strFlagBinary
+	return v
+}
+
+func (mrb *MrbState) allocStr() *RString {
+	if n := len(mrb.freeStrs); n > 0 {
+		s := mrb.freeStrs[n-1]
+		mrb.freeStrs[n-1] = nil
+		mrb.freeStrs = mrb.freeStrs[:n-1]
+		return s
+	}
+	return &RString{}
+}
+
 // strValue makes a String owning b.
 func (mrb *MrbState) strValue(b []byte) Value {
-	s := &RString{b: b}
-	s.tt, s.c = MrbTTString, mrb.stringClass
-	return s.Value()
+	s := mrb.allocStr()
+	s.b = b
+	s.tt = MrbTTString
+	s.setClass(mrb.stringClass)
+	return mrb.registerObj(&s.RBasic)
 }
 
 // StrInspect quotes a string as String#inspect does.
 func StrInspect(b []byte) string {
+	return quoteRubyString(b, false, false)
+}
+
+func quoteRubyString(b []byte, dump, binary bool) string {
 	var sb strings.Builder
 	sb.WriteByte('"')
-	s := string(b)
-	for i, r := range s {
+	for len(b) > 0 {
+		r, n := utf8.DecodeRune(b)
+		if binary {
+			r, n = rune(b[0]), 1
+		}
+		c := b[0]
+		b = b[n:]
 		switch r {
 		case '"', '\\':
 			sb.WriteByte('\\')
@@ -100,20 +237,25 @@ func StrInspect(b []byte) string {
 			sb.WriteString(`\v`)
 		case '\a':
 			sb.WriteString(`\a`)
+		case '\b':
+			sb.WriteString(`\b`)
 		case 0x1b:
 			sb.WriteString(`\e`)
 		case '#':
-			if i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '$' || s[i+1] == '@') {
+			if len(b) > 0 && (b[0] == '{' || b[0] == '$' || b[0] == '@') {
 				sb.WriteString(`\#`)
 			} else {
 				sb.WriteByte('#')
 			}
 		default:
-			if r == 0xFFFD && i < len(s) && s[i] != 0xEF {
-				sb.WriteString(`\x` + strings.ToUpper(strconv.FormatUint(uint64(s[i]), 16)))
-			} else if r < 0x20 || r == 0x7f {
-				sb.WriteString(`\x` + strings.ToUpper(strconv.FormatUint(uint64(r), 16)))
-			} else {
+			switch {
+			case r == utf8.RuneError && n == 1, binary && c >= 0x80, r < 0x20, r == 0x7f:
+				fmt.Fprintf(&sb, "\\x%02X", c)
+			case dump && r > 0xffff:
+				fmt.Fprintf(&sb, "\\u{%X}", r)
+			case dump && r > 0x7f:
+				fmt.Fprintf(&sb, "\\u%04X", r)
+			default:
 				sb.WriteRune(r)
 			}
 		}
@@ -122,16 +264,27 @@ func StrInspect(b []byte) string {
 	return sb.String()
 }
 
+func (s *RString) ensureUnshared() {
+	if s.flags&strFlagShared != 0 {
+		s.b = cloneBytes(s.b)
+		s.flags &^= strFlagShared
+	}
+}
+
 func (mrb *MrbState) StrCatBytes(s Value, b []byte) Value {
 	if s.Type() == MrbTTString {
-		s.str().b = append(s.str().b, b...)
+		rs := s.str()
+		rs.ensureUnshared()
+		rs.b = append(rs.b, b...)
 	}
 	return s
 }
 
 func (mrb *MrbState) StrCatCstr(s Value, str string) Value {
 	if s.Type() == MrbTTString {
-		s.str().b = append(s.str().b, str...)
+		rs := s.str()
+		rs.ensureUnshared()
+		rs.b = append(rs.b, str...)
 	}
 	return s
 }
@@ -145,9 +298,23 @@ func (mrb *MrbState) StrResize(s Value, n int) Value {
 			grow := make([]byte, n)
 			copy(grow, rs.b)
 			rs.b = grow
+			rs.flags &^= strFlagShared
 		}
 	}
 	return s
+}
+
+// pathValue converts a path argument as MRI's rb_get_path does: #to_path
+// first (a Pathname), then implicitly to a String.
+func (mrb *MrbState) pathValue(v Value) (Value, error) {
+	if v.Type() != MrbTTString && mrb.RespondTo(v, mrb.Intern("to_path")) {
+		pv, err := mrb.Funcall(v, "to_path")
+		if err != nil {
+			return nilValue, err
+		}
+		v = pv
+	}
+	return mrb.convertType(v, MrbTTString, "String", "to_str")
 }
 
 func (mrb *MrbState) FSPath(v Value) (string, error) {

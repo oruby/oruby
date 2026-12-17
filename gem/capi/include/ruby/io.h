@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <sys/types.h>
 #include <sys/time.h>
+#ifndef _WIN32
 #include <sys/select.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -70,7 +72,7 @@ struct rb_io_encoding {
   VALUE ecopts;
 };
 
-extern VALUE rb_eIOTimeoutError;
+RUBY_EXTERN VALUE rb_eIOTimeoutError;
 
 rb_io_t *rb_capi_io_ptr(VALUE io);
 #define RB_IO_POINTER(obj, fp) rb_io_check_closed((fp) = rb_capi_io_ptr(rb_io_taint_check(obj)))

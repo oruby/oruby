@@ -173,6 +173,7 @@ type globber struct {
 }
 
 func (g *globber) readDir(p string) ([]os.DirEntry, error) {
+	p = resolveOrbPath(g.mrb, p)
 	if g.mrb != nil && rt.IsOrbVirtualPath(p) {
 		return g.mrb.OrbReadDir(p)
 	}
@@ -189,6 +190,7 @@ func (g *globber) readDir(p string) ([]os.DirEntry, error) {
 }
 
 func (g *globber) stat(p string) (os.FileInfo, error) {
+	p = resolveOrbPath(g.mrb, p)
 	if g.mrb != nil && rt.IsOrbVirtualPath(p) {
 		return g.mrb.OrbStat(p)
 	}
@@ -196,6 +198,7 @@ func (g *globber) stat(p string) (os.FileInfo, error) {
 }
 
 func (g *globber) lstat(p string) (os.FileInfo, error) {
+	p = resolveOrbPath(g.mrb, p)
 	if g.mrb != nil && rt.IsOrbVirtualPath(p) {
 		return g.mrb.OrbStat(p)
 	}

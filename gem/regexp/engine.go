@@ -10,7 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
+	"github.com/oruby/oruby/gem/regexp/internal/jis"
 	"github.com/oruby/oruby/rt"
 )
 
@@ -20,14 +22,38 @@ var matchTimeout atomic.Int64
 func MatchTimeout() time.Duration { return time.Duration(matchTimeout.Load()) }
 
 // SetMatchTimeout sets Regexp.timeout (process-wide).
-func SetMatchTimeout(d time.Duration) { matchTimeout.Store(int64(d)) }
+func SetMatchTimeout(d time.Duration) {
+	matchTimeout.Store(int64(d))
+	if nativeTimeout != nil {
+		nativeTimeout(d)
+	}
+}
+
+// The C front ends of the native engine (gem/regexp/full, native_fast.c):
+// nativeInstall puts them on a state's Regexp and String, nativeTimeout
+// tells them Regexp.timeout, under which they leave matching to Go.
+var (
+	nativeInstall func(state uintptr)
+	nativeTimeout func(time.Duration)
+)
+
+// RegisterNativeFast registers the native engine's C front ends.
+func RegisterNativeFast(install func(state uintptr), timeout func(time.Duration)) {
+	nativeInstall, nativeTimeout = install, timeout
+	timeout(MatchTimeout())
+}
+
+// NativeEngine is an engine whose compiled pattern the C front ends match
+// with: NativePattern is its address (0: none), valid while the engine is
+// reachable.
+type NativeEngine interface {
+	NativePattern() uintptr
+}
 
 // Engine runs a compiled pattern. All offsets are byte offsets into s.
 //
-// The gem uses Go's RE2 engine (regexp package) for every pattern it can
-// express exactly. Patterns that need Ruby-only syntax (lookaround, atomic
-// groups, backreferences, possessive quantifiers, \K, \G, ...) go to a
-// fallback engine registered with RegisterFallback; see gem/regexp/full.
+// Importing gem/regexp/full registers mruby's engine as primary. Without
+// a primary engine, the gem uses Go's RE2 engine and any installed fallback.
 type Engine interface {
 	// FindAt returns the leftmost match starting at or after byte pos, using
 	// all of s as context for anchors and lookbehind. The result is
@@ -64,6 +90,31 @@ func RegisterFallback(f FallbackFunc) {
 	fallbackMu.Unlock()
 }
 
+var primary FallbackFunc
+
+var encodedPrimary func(source string, options int, encoding string) (Engine, error)
+
+// RegisterEncodedPrimary installs the Go compiler for encoded regexp
+// sources. Like the runtime's other compile hooks, register it during init.
+func RegisterEncodedPrimary(f func(source string, options int, encoding string) (Engine, error)) {
+	encodedPrimary = f
+}
+
+// RegisterPrimary installs the engine tried first for every pattern:
+// gem/regexp/full registers mruby's regexp engine. RE2 and the fallback
+// take the patterns it rejects.
+func RegisterPrimary(f FallbackFunc) {
+	fallbackMu.Lock()
+	primary = f
+	fallbackMu.Unlock()
+}
+
+func getPrimary() FallbackFunc {
+	fallbackMu.RLock()
+	defer fallbackMu.RUnlock()
+	return primary
+}
+
 func getFallback() FallbackFunc {
 	fallbackMu.RLock()
 	defer fallbackMu.RUnlock()
@@ -91,6 +142,9 @@ type Regexp struct {
 
 	namesOnce sync.Once
 	names     []string
+
+	toSOnce  sync.Once
+	toSCache string
 }
 
 // RegexpError is a pattern compile error; the gem raises it as RegexpError.
@@ -149,7 +203,61 @@ func compileRuby(source string, options int) (*Regexp, error) {
 	return r, err
 }
 
+func compileRubySource(source, normalized, encoding string, options int) (*Regexp, error) {
+	if encodedPrimary != nil && jis.IsEncoding(encoding) {
+		return compileRubyJapanese(source, normalized, encoding, options)
+	}
+	return compileRuby(normalized, options)
+}
+
+func compileRubyJapanese(source, normalized, encoding string, options int) (*Regexp, error) {
+	pattern, err := japanesePattern(source, encoding)
+	if err != nil {
+		return nil, err
+	}
+	engine, err := encodedPrimary(pattern, options, encoding)
+	if err == nil {
+		return primaryRegexp(source, options, engine), nil
+	}
+	if strings.HasPrefix(err.Error(), "invalid character property name") {
+		return nil, NewRegexpError(strings.Replace(err.Error(), pattern, source, 1))
+	}
+	if fallback, fallbackErr := compileRubyFallback(normalized, options); fallbackErr == nil {
+		return fallback, nil
+	}
+	return nil, err
+}
+
+func primaryRegexp(source string, options int, engine Engine) *Regexp {
+	r := &Regexp{source: source, options: options, engine: engine}
+	if w, ok := engine.(interface{ NestedRepeat() bool }); ok {
+		r.nestedRepeat = w.NestedRepeat()
+	} else if strings.Contains(source, "}+") {
+		if tr, err := translate(source, options, targetFull); err == nil {
+			r.nestedRepeat = tr.nestedRepeat
+		}
+	}
+	return r
+}
+
 func compileRubyNew(source string, options int) (*Regexp, error) {
+	var primaryErr error
+	if p := getPrimary(); p != nil {
+		eng, err := p(source, options)
+		if err == nil {
+			return primaryRegexp(source, options, eng), nil
+		}
+		// Keep the primary diagnostic if the fallbacks also reject the pattern.
+		primaryErr = err
+	}
+	r, err := compileRubyFallback(source, options)
+	if err != nil && primaryErr != nil {
+		return nil, primaryErr
+	}
+	return r, err
+}
+
+func compileRubyFallback(source string, options int) (*Regexp, error) {
 	tr, err := translate(source, options, targetRE2)
 	if err == nil {
 		re, cerr := goregexp.Compile(tr.pattern)
@@ -236,14 +344,46 @@ func (r *Regexp) findErr(s string, pos int, encoding ...string) ([]int, error) {
 	if len(encoding) > 0 {
 		enc = encoding[0]
 	}
-	input := newRegexpText(s, enc)
+	input := r.regexpText(s, enc)
 	return r.findText(input, pos, deadline)
 }
 
 func (r *Regexp) findText(input regexpText, pos int, deadline time.Time) ([]int, error) {
 	at := input.engineOffset(pos)
-	match, err := r.findWith(r.searchEngine(input.text, at), input.text, at, deadline)
+	match, err := r.findWithText(r.searchEngine(input.text, at), input, at, deadline)
 	return input.sourceMatch(match), err
+}
+
+// matches checks for a match without collecting offsets if the engine
+// supports a boolean search.
+func (r *Regexp) matches(s string, pos int, enc string) (bool, error) {
+	if pos < 0 || pos > len(s) {
+		return false, nil
+	}
+	deadline := r.deadline()
+	input := r.regexpText(s, enc)
+	at := input.engineOffset(pos)
+	eng := r.searchEngine(input.text, at)
+	if input.encoding != "" {
+		if matcher, ok := eng.(interface {
+			MatchAtEncodedDeadline(string, string, int, time.Time) (bool, error)
+		}); ok {
+			return matcher.MatchAtEncodedDeadline(input.text, input.encoding, at, deadline)
+		}
+	}
+	if matcher, ok := eng.(interface {
+		MatchAtDeadline(string, int, time.Time) (bool, error)
+	}); ok {
+		return matcher.MatchAtDeadline(input.text, at, deadline)
+	}
+	if re2, ok := eng.(*re2Engine); ok {
+		if deadline.IsZero() {
+			return re2.re.MatchString(input.text[at:]), nil
+		}
+		return re2.matchesAtDeadline(input.text[at:], deadline)
+	}
+	match, err := r.findWith(eng, input.text, at, deadline)
+	return match != nil, err
 }
 
 func (r *Regexp) deadline() time.Time {
@@ -255,6 +395,17 @@ func (r *Regexp) deadline() time.Time {
 		return time.Now().Add(d)
 	}
 	return time.Time{}
+}
+
+func (r *Regexp) findWithText(eng Engine, input regexpText, pos int, deadline time.Time) ([]int, error) {
+	if input.encoding != "" {
+		if matcher, ok := eng.(interface {
+			FindAtEncodedDeadline(string, string, int, time.Time) ([]int, error)
+		}); ok {
+			return matcher.FindAtEncodedDeadline(input.text, input.encoding, pos, deadline)
+		}
+	}
+	return r.findWith(eng, input.text, pos, deadline)
 }
 
 func (r *Regexp) findWith(eng Engine, s string, pos int, deadline time.Time) ([]int, error) {
@@ -311,7 +462,7 @@ func (r *Regexp) findAll(s string, encoding ...string) ([][]int, error) {
 	if len(encoding) > 0 {
 		enc = encoding[0]
 	}
-	input := newRegexpText(s, enc)
+	input := r.regexpText(s, enc)
 	s = input.text
 	eng := r.searchEngine(s, 0)
 	if e, ok := eng.(*re2Engine); ok && deadline.IsZero() {
@@ -326,7 +477,7 @@ func (r *Regexp) findAll(s string, encoding ...string) ([][]int, error) {
 	var out [][]int
 	pos := 0
 	for pos <= len(s) {
-		m, err := r.findWith(eng, s, pos, deadline)
+		m, err := r.findWithText(r.searchEngine(s, pos), input, pos, deadline)
 		if err != nil {
 			return out, err
 		}
@@ -346,15 +497,6 @@ func (r *Regexp) findAll(s string, encoding ...string) ([][]int, error) {
 		pos = end + w
 	}
 	return out, nil
-}
-
-func (r *Regexp) matchString(s string) bool {
-	eng := r.searchEngine(s, 0)
-	if re2, ok := eng.(*re2Engine); ok {
-		return re2.re.MatchString(s)
-	}
-	match, err := eng.FindAt(s, 0)
-	return err == nil && match != nil
 }
 
 // re2Engine is the Go regexp (RE2) engine.
@@ -392,6 +534,19 @@ func (e *re2Engine) FindAtDeadline(s string, pos int, deadline time.Time) ([]int
 		return nil, ErrMatchTimeout
 	}
 	return offsetMatch(match, pos), nil
+}
+
+func (e *re2Engine) matchesAtDeadline(s string, deadline time.Time) (bool, error) {
+	if time.Until(deadline) <= 0 {
+		return false, ErrMatchTimeout
+	}
+	reader := &deadlineReader{deadline: deadline}
+	reader.Reset(s)
+	matched := e.re.MatchReader(reader)
+	if time.Until(deadline) <= 0 {
+		return false, ErrMatchTimeout
+	}
+	return matched, nil
 }
 
 func offsetMatch(m []int, pos int) []int {
@@ -466,9 +621,25 @@ func QuoteMeta(s string) string {
 	return string(b)
 }
 
+// rstrRO returns a zero-copy view of a Ruby String's bytes. Callers must not
+// retain the returned string past the current Ruby-to-Go call.
+func rstrRO(v rt.MrbValue) string {
+	ptr, n := rt.RStringMem(v.Value())
+	if n == 0 || ptr == nil {
+		return ""
+	}
+	return unsafe.String(ptr, n)
+}
+
 // rstr returns the bytes of a Ruby String; unlike the C-string accessors it
-// accepts strings containing NUL bytes.
-func rstr(v rt.MrbValue) string { return v.Value().String() }
+// accepts strings containing NUL bytes. Frozen strings are returned zero-copy.
+func rstr(v rt.MrbValue) string {
+	val := v.Value()
+	if val.Type() == rt.MrbTTString && rt.IsFrozen(val) {
+		return rstrRO(v)
+	}
+	return val.String()
+}
 
 // SourceOptions returns the Ruby source and options of the Go value behind a
 // Ruby Regexp (mrb.Data(regexpValue)); ok is false for other values.

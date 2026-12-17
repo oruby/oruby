@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"embed"
 	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/url"
@@ -22,7 +21,7 @@ import (
 	_ "github.com/oruby/oruby/gem/digest"
 	_ "github.com/oruby/oruby/gem/env"
 	_ "github.com/oruby/oruby/gem/erubi"
-	_ "github.com/oruby/oruby/gem/io"
+	rbio "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/io/file"
 	_ "github.com/oruby/oruby/gem/json"
 	_ "github.com/oruby/oruby/gem/marshal"
@@ -41,13 +40,13 @@ import (
 	"github.com/oruby/oruby/pure"
 )
 
-//go:embed ruby/*.rb
+//go:embed ruby/*.rb ruby/drb/*.rb ruby/matrix/*.rb
 var rubyFSPure embed.FS
 
 var benchmarkStartPure = time.Now()
 
 func loadPureRuby(mrb *pure.MrbState, name string) {
-	src, err := rubyFSPure.ReadFile("ruby/" + name + ".rb")
+	src, err := embeddedSource(rubyFSPure, name)
 	if err != nil {
 		panic(err)
 	}
@@ -55,10 +54,18 @@ func loadPureRuby(mrb *pure.MrbState, name string) {
 }
 
 func secureBytesPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-	n := 16
-	if a := mrb.GetArgs(); len(a) > 0 && !a[0].IsNil() {
-		n = int(a[0].Int())
+	size := mrb.GetArgsFirst()
+	if !size.IsInteger() {
+		var err error
+		size, err = mrb.Funcall(mrb.KernelModule().Value(), "__implicit", size, mrb.ClassGet("Integer").Value())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
+	if !size.IsInt() {
+		return mrb.Raise(mrb.ERangeError(), "string size too big")
+	}
+	n := size.Int()
 	if n < 0 {
 		return mrb.Raise(mrb.EArgumentError(), "negative string size")
 	}
@@ -66,10 +73,48 @@ func secureBytesPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
 		return mrb.RaiseError(err)
 	}
-	return mrb.BytesValue(buf)
+	return mrb.StrNewBinaryOwned(buf)
+}
+
+// secureIntegerPure samples the bound directly from random bytes.
+func secureIntegerPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+	n := pure.IntegerBig(mrb.GetArgsFirst())
+	if n == nil || n.Sign() <= 0 {
+		return mrb.Raise(mrb.EArgumentError(), "invalid random bound")
+	}
+	value, err := rand.Int(rand.Reader, n)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return mrb.IntValueBig(value)
 }
 
 func init() {
+	pure.Gem("arithmetic_sequence", func(mrb *pure.MrbState) any {
+		return rb.LoadPrecompiled(mrb, "core_ext/23_step.rb")
+	})
+	pure.LazyGem("open3", func(mrb *pure.MrbState) any {
+		if _, err := mrb.Require("io"); err != nil {
+			return err
+		}
+		mod := mrb.DefineModule("Open3")
+		mod.DefineClassMethod("__spawn", open3Spawn, mrb.ArgsReq(4))
+		mod.DefineClassMethod("__capture", open3Capture, mrb.ArgsReq(6))
+		loadPureRuby(mrb, "open3")
+		return nil
+	})
+	// Rails can enter Concurrent::Map recursively on the same fiber.
+	pure.LazyGem("concurrent/collection/map/synchronized_map_backend", func(mrb *pure.MrbState) any {
+		const name = "concurrent_sync_map.rb"
+		src, err := rubyFSPure.ReadFile("ruby/" + name)
+		if err != nil {
+			return err
+		}
+		if err := rb.LoadRubyE(mrb, name, src); err != nil {
+			return err
+		}
+		return nil
+	})
 	for _, name := range []string{
 		"fiber", "enumerator", "rational", "continuation",
 		"thread.rb", "io/nonblock", "io/wait", "English", "mutex_m",
@@ -86,6 +131,23 @@ func init() {
 		mrb.DefineClassUnder(rc, "SexpBuilderPP", rc)
 		return rc
 	})
+	initIOConsoleSize := func(mrb *pure.MrbState) any {
+		ioCls := mrb.ClassGet("IO")
+		if ioCls != nil {
+			ioCls.DefineClassMethod("console_size", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+				return mrb.AryNewFromValues(pure.IntValue(25), pure.IntValue(80))
+			}, pure.ArgsNone())
+			ioCls.DefineClassMethod("default_console_size", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+				return mrb.AryNewFromValues(pure.IntValue(25), pure.IntValue(80))
+			}, pure.ArgsNone())
+			ioCls.DefineClassMethod("console", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+				return pure.NilValue()
+			}, pure.ArgsOpt(1))
+		}
+		return nil
+	}
+	pure.LazyGem("io/console/size", initIOConsoleSize)
+	pure.LazyGem("io/console", initIOConsoleSize)
 
 	for _, name := range []string{
 		"delegate", "forwardable", "singleton", "tsort", "timeout",
@@ -99,6 +161,39 @@ func init() {
 		})
 	}
 
+	// drb and matrix: files under ruby/drb and ruby/matrix are features
+	pure.LazyGem("drb", func(mrb *pure.MrbState) any {
+		loadPureRuby(mrb, "drb")
+		return nil
+	})
+	for _, feature := range embeddedDirFeatures(rubyFSPure) {
+		pure.LazyGem(feature, func(mrb *pure.MrbState) any {
+			loadPureRuby(mrb, feature)
+			return nil
+		})
+	}
+	// StringIO: the Ruby one of the cgo build (MRI's is C: loaded as
+	// <internal:> code, its gets sets the caller's $_), not gem/io's
+	rbio.StringIOSource = func(mrb *pure.MrbState) {
+		src, err := rubyFSPure.ReadFile("ruby/stringio.rb")
+		if err != nil {
+			panic(err)
+		}
+		rb.LoadRuby(mrb, "<internal:stringio>", src)
+	}
+	// pure-Ruby libraries the cgo build lists in stdlib2.go
+	for _, name := range []string{"matrix", "getoptlong"} {
+		pure.LazyGem(name, func(mrb *pure.MrbState) any {
+			loadPureRuby(mrb, name)
+			return nil
+		})
+	}
+	// open-uri: MRI 4.1's lib/open-uri.rb, unchanged (ruby/open-uri-mri.rb),
+	// on net/http; the cgo build's open-uri.rb is a Go-backed subset
+	pure.LazyGem("open-uri", func(mrb *pure.MrbState) any {
+		loadPureRuby(mrb, "open-uri-mri")
+		return nil
+	})
 	pure.LazyGem("random/formatter", func(mrb *pure.MrbState) any {
 		loadPureRuby(mrb, "formatter")
 		return nil
@@ -106,10 +201,16 @@ func init() {
 	pure.LazyGem("securerandom", func(mrb *pure.MrbState) any {
 		_, _ = mrb.Require("random/formatter")
 		mod := mrb.DefineModule("SecureRandom")
-		mod.DefineClassMethod("gen_random", secureBytesPure, mrb.ArgsOpt(1))
-		mod.DefineClassMethod("bytes", secureBytesPure, mrb.ArgsOpt(1))
+		mod.DefineClassMethod("gen_random", secureBytesPure, mrb.ArgsReq(1))
+		mod.DefineClassMethod("bytes", secureBytesPure, mrb.ArgsReq(1))
 		loadPureRuby(mrb, "securerandom")
-		return nil
+		singleton, err := mrb.SingletonClass(mod.Value())
+		if err != nil {
+			return err
+		}
+		singleton.DefineMethod("__random_int", secureIntegerPure, mrb.ArgsReq(1))
+		_, err = mrb.Funcall(singleton.Value(), "private", mrb.SymbolValue(mrb.Intern("__random_int")))
+		return err
 	})
 	pure.LazyGem("benchmark", func(mrb *pure.MrbState) any {
 		mod := mrb.DefineModule("Benchmark")
@@ -123,8 +224,9 @@ func init() {
 		_, _ = mrb.Require("io/file")
 		dir := mrb.ClassGet("Dir")
 		dir.DefineClassMethod("__mkdtemp", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			prefix, parent := mrb.GetArgs2()
-			p, err := os.MkdirTemp(parent.String(), prefix.String())
+			// __mkdtemp(dir, pattern), as tmpdir.rb and the cgo build call it
+			parent, pattern := mrb.GetArgs2()
+			p, err := os.MkdirTemp(parent.String(), pattern.String())
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -182,12 +284,8 @@ func init() {
 			}
 			return mrb.StringValue(out)
 		}, mrb.ArgsReq(2))
-		cgi.DefineClassMethod("__escape_html", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			return mrb.StringValue(html.EscapeString(mrb.GetArgsFirst().String()))
-		}, mrb.ArgsReq(1))
-		cgi.DefineClassMethod("__unescape_html", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			return mrb.StringValue(html.UnescapeString(mrb.GetArgsFirst().String()))
-		}, mrb.ArgsReq(1))
+		cgi.DefineClassMethod("__escape_html", cgiEscapeHTML, mrb.ArgsReq(1))
+		cgi.DefineClassMethod("__unescape_html", cgiUnescapeHTML, mrb.ArgsReq(1))
 		cgi.DefineClassMethod("__oruby_accept_charset", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			return mrb.StringValue("UTF-8")
 		}, mrb.ArgsNone())
@@ -206,46 +304,16 @@ func init() {
 		}
 		return nil
 	})
+	// Pathname is a core class in Ruby 4 (defined without require): an
+	// autoload, so a program that does not use it does not load it
+	pure.Gem("pathname_core", func(mrb *pure.MrbState) any {
+		mrb.SetAutoload(mrb.ObjectClass(), mrb.Intern("Pathname"), "pathname")
+		return nil
+	})
 	pure.LazyGem("pathname", func(mrb *pure.MrbState) any {
 		_, _ = mrb.Require("io/file")
 		loadPureRuby(mrb, "pathname")
 		return nil
-	})
-	pure.LazyGem("fileutils", func(mrb *pure.MrbState) any {
-		_, _ = mrb.Require("io/file")
-		fu := mrb.DefineModule("FileUtils")
-		fu.DefineModuleFunction("mkdir_p", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			for _, a := range mrb.GetArgs() {
-				if a.Type() == pure.MrbTTString {
-					if err := os.MkdirAll(a.String(), 0o755); err != nil {
-						return mrb.RaiseError(err)
-					}
-				}
-			}
-			return pure.NilValue()
-		}, mrb.ArgsAny())
-		fu.DefineModuleFunction("rm_rf", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			for _, a := range mrb.GetArgs() {
-				if a.Type() == pure.MrbTTString {
-					_ = os.RemoveAll(a.String())
-				}
-			}
-			return pure.NilValue()
-		}, mrb.ArgsAny())
-		fu.DefineModuleFunction("touch", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			for _, a := range mrb.GetArgs() {
-				if a.Type() == pure.MrbTTString {
-					p := a.String()
-					_ = os.MkdirAll(filepath.Dir(p), 0o755)
-					f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o644)
-					if err == nil {
-						_ = f.Close()
-					}
-				}
-			}
-			return pure.NilValue()
-		}, mrb.ArgsAny())
-		return fu
 	})
 	pure.LazyGem("rbconfig", func(mrb *pure.MrbState) any {
 		rc := mrb.DefineModule("RbConfig")
@@ -256,6 +324,50 @@ func init() {
 		mrb.HashSet(cfg, mrb.StringValue("EXEEXT"), mrb.StringValue(""))
 		mrb.HashSet(cfg, mrb.StringValue("DLEXT"), mrb.StringValue("bundle"))
 		mrb.HashSet(cfg, mrb.StringValue("RUBY_SO_NAME"), mrb.StringValue("oruby"))
+		// RbConfig.ruby is the running executable, so bindir and
+		// ruby_install_name name it too (File.join(bindir, ruby_install_name
+		// + EXEEXT), as rake's FileUtils::RUBY builds it)
+		exe, _ := os.Executable()
+		for k, v := range map[string]string{
+			"bindir":            filepath.Dir(exe),
+			"ruby_install_name": filepath.Base(exe),
+			"RUBY_INSTALL_NAME": filepath.Base(exe),
+			"RUBY_BASE_NAME":    "oruby",
+			"ruby_version":      "4.1.0",
+			"MAJOR":             "4",
+			"MINOR":             "1",
+			"TEENY":             "0",
+			"PATCHLEVEL":        "-1",
+			"arch":              runtime.GOARCH + "-" + runtime.GOOS,
+		} {
+			mrb.HashSet(cfg, mrb.StringValue(k), mrb.StringValue(v))
+		}
+		// the install layout's directories, as the cgo build has them
+		// (<prefix>/bin/oruby, <prefix>/lib/oruby/<ruby_version>): Rails'
+		// backtrace cleaner silences frames under rubylibdir
+		prefix := filepath.Dir(filepath.Dir(exe))
+		ver, arch := "4.1.0", runtime.GOARCH+"-"+runtime.GOOS
+		libPrefix := prefix + "/lib/oruby"
+		site, vendor := libPrefix+"/site_ruby", libPrefix+"/vendor_ruby"
+		for k, v := range map[string]string{
+			"prefix":        prefix,
+			"exec_prefix":   prefix,
+			"libdir":        prefix + "/lib",
+			"datadir":       prefix + "/share",
+			"sysconfdir":    prefix + "/etc",
+			"rubylibprefix": libPrefix,
+			"rubylibdir":    libPrefix + "/" + ver,
+			"rubyarchdir":   libPrefix + "/" + ver + "/" + arch,
+			"archdir":       libPrefix + "/" + ver + "/" + arch,
+			"sitedir":       site,
+			"sitelibdir":    site + "/" + ver,
+			"sitearchdir":   site + "/" + ver + "/" + arch,
+			"vendordir":     vendor,
+			"vendorlibdir":  vendor + "/" + ver,
+			"vendorarchdir": vendor + "/" + ver + "/" + arch,
+		} {
+			mrb.HashSet(cfg, mrb.StringValue(k), mrb.StringValue(v))
+		}
 		rc.Const("CONFIG", cfg)
 		rc.DefineClassMethod("ruby", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			exe, _ := os.Executable()
@@ -278,6 +390,11 @@ func init() {
 		}, mrb.ArgsNone())
 		return etc
 	})
+	// partial stand-ins: an app bundle's logger and ostruct gems win
+	pure.MarkFallbackGem("logger")
+	pure.MarkFallbackGem("ostruct")
+	// a bundle carrying Prism's Ripper translation (lib/oruby/4.1.0/ripper.rb) loads it
+	pure.MarkFallbackGem("ripper")
 	pure.LazyGem("logger", func(mrb *pure.MrbState) any {
 		cls := mrb.DefineClass("Logger", mrb.ObjectClass())
 		cls.Const("DEBUG", pure.IntValue(0))
@@ -398,6 +515,7 @@ func init() {
 		cls.DefineMethod("close", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue { return pure.NilValue() }, mrb.ArgsNone())
 		return cls
 	})
+	pure.MarkFallbackGem("ipaddr")
 	pure.LazyGem("ipaddr", func(mrb *pure.MrbState) any {
 		cls := mrb.DefineClass("IPAddr", mrb.ObjectClass())
 		cls.DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {

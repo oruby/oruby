@@ -3,18 +3,14 @@
 package msgpack
 
 import (
-	_ "embed"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 
-	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	rt "github.com/oruby/oruby/rt"
 )
-
-//go:embed msgpack.rb
-var msgpackRb []byte
 
 const maxNestingDepth = 512
 
@@ -32,8 +28,8 @@ type extErr struct {
 func (e extErr) Error() string { return e.msg }
 
 func init() {
-	oruby.LazyGem("msgpack/msgpack", initExt)
-	oruby.LazyGem("msgpack", initAll)
+	rt.LazyGem("msgpack/msgpack", initExt)
+	rt.LazyGem("msgpack", initAll)
 	for _, sub := range []string{
 		"msgpack/version",
 		"msgpack/buffer",
@@ -46,17 +42,17 @@ func init() {
 		"msgpack/time",
 		"msgpack/bigint",
 	} {
-		oruby.GemAlias(sub, "msgpack")
+		rt.GemAlias(sub, "msgpack")
 	}
 }
 
-func initAll(mrb *oruby.MrbState) any {
+func initAll(mrb *rt.MrbState) any {
 	initExt(mrb)
-	rb.LoadRuby(mrb, "msgpack.rb", msgpackRb)
+	loadMsgpackRuby(mrb)
 	return nil
 }
 
-func initExt(mrb *oruby.MrbState) any {
+func initExt(mrb *rt.MrbState) any {
 	mod := mrb.DefineModule("MessagePack")
 	stdErr := mrb.ExcGet("StandardError")
 
@@ -79,39 +75,39 @@ func initExt(mrb *oruby.MrbState) any {
 // Helpers
 // ---------------------------------------------------------------------------
 
-func binString(mrb *oruby.MrbState, b []byte) oruby.Value {
+func binString(mrb *rt.MrbState, b []byte) rt.Value {
 	return mrb.Call(mrb.BytesValue(b), "b")
 }
 
-func raiseMP(mrb *oruby.MrbState, name, msg string) oruby.MrbValue {
+func raiseMP(mrb *rt.MrbState, name, msg string) rt.MrbValue {
 	return rb.Raise(mrb, "MessagePack::"+name, "%s", msg)
 }
 
-func rbCall(mrb *oruby.MrbState, obj oruby.MrbValue, name string, args ...any) (oruby.Value, error) {
-	return mrb.Funcall(obj, mrb.Intern(name), args...)
+func rbCall(mrb *rt.MrbState, obj rt.MrbValue, name string, args ...any) (rt.Value, error) {
+	return rt.Funcall(mrb, obj.Value(), name, args...)
 }
 
-func getBuf(mrb *oruby.MrbState, self oruby.Value) *mpBuffer {
+func getBuf(mrb *rt.MrbState, self rt.Value) *mpBuffer {
 	b, _ := rb.Get[*mpBuffer](mrb, self)
 	return b
 }
 
-func getPacker(mrb *oruby.MrbState, self oruby.Value) *mpPacker {
+func getPacker(mrb *rt.MrbState, self rt.Value) *mpPacker {
 	p, _ := rb.Get[*mpPacker](mrb, self)
 	return p
 }
 
-func getUnpacker(mrb *oruby.MrbState, self oruby.Value) *mpUnpacker {
+func getUnpacker(mrb *rt.MrbState, self rt.Value) *mpUnpacker {
 	u, _ := rb.Get[*mpUnpacker](mrb, self)
 	return u
 }
 
-func getFactory(mrb *oruby.MrbState, self oruby.Value) *mpFactory {
+func getFactory(mrb *rt.MrbState, self rt.Value) *mpFactory {
 	f, _ := rb.Get[*mpFactory](mrb, self)
 	return f
 }
 
-func extractIOAndOpts(mrb *oruby.MrbState) (oruby.Value, oruby.Value) {
+func extractIOAndOpts(mrb *rt.MrbState) (rt.Value, rt.Value) {
 	args := mrb.GetArgs()
 	kw := mrb.KeywordArgs().Value()
 	ioVal := mrb.NilValue()
@@ -154,18 +150,18 @@ func extractIOAndOpts(mrb *oruby.MrbState) (oruby.Value, oruby.Value) {
 	return ioVal, optsVal
 }
 
-func hashGetSym(mrb *oruby.MrbState, h oruby.Value, key string) oruby.Value {
+func hashGetSym(mrb *rt.MrbState, h rt.Value, key string) rt.Value {
 	if h.IsNil() || !h.IsHash() {
 		return mrb.NilValue()
 	}
-	v, err := rbCall(mrb, h, "[]", mrb.Intern(key).Value())
+	v, err := rbCall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern(key)))
 	if err != nil {
 		return mrb.NilValue()
 	}
 	return v
 }
 
-func optBool(mrb *oruby.MrbState, opts oruby.Value, key string) bool {
+func optBool(mrb *rt.MrbState, opts rt.Value, key string) bool {
 	if opts.IsNil() || !opts.IsHash() {
 		return false
 	}
@@ -176,7 +172,7 @@ func optBool(mrb *oruby.MrbState, opts oruby.Value, key string) bool {
 	return v.Bool()
 }
 
-func appendRef(mrb *oruby.MrbState, owner oruby.Value, v oruby.Value) {
+func appendRef(mrb *rt.MrbState, owner rt.Value, v rt.Value) {
 	if v.IsNil() {
 		return
 	}
@@ -196,7 +192,7 @@ func appendRef(mrb *oruby.MrbState, owner oruby.Value, v oruby.Value) {
 type mpBuffer struct {
 	data []byte
 	pos  int
-	io   oruby.Value
+	io   rt.Value
 }
 
 func (b *mpBuffer) remaining() int {
@@ -260,14 +256,14 @@ func (b *mpBuffer) compact() {
 	}
 }
 
-func (b *mpBuffer) fillFromIO(mrb *oruby.MrbState, need int) (bool, error) {
+func (b *mpBuffer) fillFromIO(mrb *rt.MrbState, need int) (bool, error) {
 	if b.io.IsNil() {
 		return false, nil
 	}
 	if need < 4096 {
 		need = 4096
 	}
-	chunk, err := rbCall(mrb, b.io, "read", mrb.FixnumValue(need))
+	chunk, err := rbCall(mrb, b.io, "read", rt.Integer(need))
 	if err != nil {
 		return false, err
 	}
@@ -282,7 +278,7 @@ func (b *mpBuffer) fillFromIO(mrb *oruby.MrbState, need int) (bool, error) {
 	return true, nil
 }
 
-func (b *mpBuffer) flushToIO(mrb *oruby.MrbState) error {
+func (b *mpBuffer) flushToIO(mrb *rt.MrbState) error {
 	if b.io.IsNil() || b.remaining() == 0 {
 		return nil
 	}
@@ -294,11 +290,11 @@ func (b *mpBuffer) flushToIO(mrb *oruby.MrbState) error {
 	return nil
 }
 
-func defineBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
+func defineBuffer(mrb *rt.MrbState, mod rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Buffer", mrb.ObjectClass())
 	rb.DataClass(cls)
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ioVal, _ := extractIOAndOpts(mrb)
 		b := &mpBuffer{io: ioVal}
 		rb.Set(mrb, self, b)
@@ -308,26 +304,26 @@ func defineBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsAny())
 
-	cls.DefineMethod("clear", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("clear", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		getBuf(mrb, self).clear()
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("size", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(getBuf(mrb, self).remaining())
+	cls.DefineMethod("size", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return rt.Integer(getBuf(mrb, self).remaining())
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("empty?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("empty?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getBuf(mrb, self).remaining() == 0)
 	}, mrb.ArgsNone())
 
-	bufToS := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	bufToS := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return binString(mrb, getBuf(mrb, self).bytes())
 	}
 	cls.DefineMethod("to_s", bufToS, mrb.ArgsNone())
 	cls.DefineMethod("to_str", bufToS, mrb.ArgsNone())
 
-	cls.DefineMethod("to_a", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("to_a", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		b := getBuf(mrb, self)
 		ary := mrb.AryNew()
 		if b.remaining() > 0 {
@@ -336,20 +332,20 @@ func defineBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return ary
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("write", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := mrb.GetArgsFirst()
 		bs := s.Bytes()
 		getBuf(mrb, self).appendBytes(bs)
-		return mrb.FixnumValue(len(bs))
+		return rt.Integer(len(bs))
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("<<", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("<<", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		s := mrb.GetArgsFirst()
 		getBuf(mrb, self).appendBytes(s.Bytes())
 		return self
 	}, mrb.ArgsReq(1))
 
-	bufRead := func(mrb *oruby.MrbState, self oruby.Value, exact bool) oruby.MrbValue {
+	bufRead := func(mrb *rt.MrbState, self rt.Value, exact bool) rt.MrbValue {
 		b := getBuf(mrb, self)
 		args := mrb.GetArgs()
 		if args.Len() == 0 || args.Item(0).IsNil() {
@@ -366,7 +362,7 @@ func defineBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 			b.clear()
 			return out
 		}
-		n := args.Item(0).Int()
+		n := int(args.Item(0).Int())
 		if n < 0 {
 			return mrb.EArgumentError().Raisef("negative length %d given", n)
 		}
@@ -398,17 +394,17 @@ func defineBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		return out
 	}
 
-	cls.DefineMethod("read", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("read", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return bufRead(mrb, self, false)
 	}, mrb.ArgsOpt(2))
 
-	cls.DefineMethod("read_all", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("read_all", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return bufRead(mrb, self, true)
 	}, mrb.ArgsOpt(2))
 
-	bufSkip := func(mrb *oruby.MrbState, self oruby.Value, exact bool) oruby.MrbValue {
+	bufSkip := func(mrb *rt.MrbState, self rt.Value, exact bool) rt.MrbValue {
 		b := getBuf(mrb, self)
-		n := mrb.GetArgsFirst().Int()
+		n := int(mrb.GetArgsFirst().Int())
 		if n < 0 {
 			return mrb.EArgumentError().Raisef("negative length %d given", n)
 		}
@@ -430,25 +426,25 @@ func defineBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		b.pos += take
 		b.compact()
-		return mrb.FixnumValue(take)
+		return rt.Integer(take)
 	}
 
-	cls.DefineMethod("skip", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("skip", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return bufSkip(mrb, self, false)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("skip_all", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("skip_all", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return bufSkip(mrb, self, true)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("flush", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("flush", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err := getBuf(mrb, self).flushToIO(mrb); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("write_to", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_to", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		b := getBuf(mrb, self)
 		io := mrb.GetArgsFirst()
 		n := b.remaining()
@@ -458,14 +454,14 @@ func defineBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 			}
 			b.clear()
 		}
-		return mrb.FixnumValue(n)
+		return rt.Integer(n)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("io", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("io", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return getBuf(mrb, self).io
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("close", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("close", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		b := getBuf(mrb, self)
 		if !b.io.IsNil() {
 			if _, err := rbCall(mrb, b.io, "close"); err != nil {
@@ -482,29 +478,29 @@ func defineBuffer(mrb *oruby.MrbState, mod oruby.RClass) {
 
 type packExt struct {
 	typeID           int8
-	klass            oruby.Value
-	proc             oruby.Value
+	klass            rt.Value
+	proc             rt.Value
 	recursive        bool
 	oversizedInteger bool
 }
 
 type unpackExt struct {
 	typeID           int8
-	klass            oruby.Value
-	proc             oruby.Value
+	klass            rt.Value
+	proc             rt.Value
 	recursive        bool
 	optimizedSymbols bool
 }
 
-func validateExtTypeVal(mrb *oruby.MrbState, v oruby.Value) (int8, error) {
-	if v.Type() == oruby.MrbTTInteger {
+func validateExtTypeVal(mrb *rt.MrbState, v rt.Value) (int8, error) {
+	if v.Type() == rt.MrbTTInteger {
 		t := v.Int64()
 		if t < -128 || t > 127 {
-			return 0, oruby.ERangeError("ext type out of range (-128..127): %d", t)
+			return 0, rt.ERangeError("ext type out of range (-128..127): %d", t)
 		}
 		return int8(t), nil
 	}
-	if v.Type() == oruby.MrbTTBigInt {
+	if v.Type() == rt.MrbTTBigInt {
 		z, err := mrb.BigInt(v)
 		if err == nil && z.IsInt64() {
 			t := z.Int64()
@@ -512,9 +508,9 @@ func validateExtTypeVal(mrb *oruby.MrbState, v oruby.Value) (int8, error) {
 				return int8(t), nil
 			}
 		}
-		return 0, oruby.ERangeError("ext type out of range (-128..127)")
+		return 0, rt.ERangeError("ext type out of range (-128..127)")
 	}
-	return 0, oruby.ETypeError("no implicit conversion of %s into Integer", mrb.ClassOf(v).Name())
+	return 0, rt.ETypeError("no implicit conversion of %s into Integer", mrb.ClassOf(v).Name())
 }
 
 // ---------------------------------------------------------------------------
@@ -523,12 +519,12 @@ func validateExtTypeVal(mrb *oruby.MrbState, v oruby.Value) (int8, error) {
 
 type mpPacker struct {
 	buf    *mpBuffer
-	bufVal oruby.Value
+	bufVal rt.Value
 	compat bool
 	exts   []packExt
 }
 
-func newBufferVal(mrb *oruby.MrbState, ioVal oruby.Value) (*mpBuffer, oruby.Value) {
+func newBufferVal(mrb *rt.MrbState, ioVal rt.Value) (*mpBuffer, rt.Value) {
 	bufCls := rb.ClassPath(mrb, "MessagePack::Buffer")
 	b := &mpBuffer{io: ioVal}
 	v := mrb.DataWrapInterface(bufCls, b).Value()
@@ -724,7 +720,7 @@ func (p *mpPacker) writeExt(typeID int8, payload []byte) {
 	p.buf.appendBytes(payload)
 }
 
-func (p *mpPacker) findPackExt(mrb *oruby.MrbState, obj oruby.Value) *packExt {
+func (p *mpPacker) findPackExt(mrb *rt.MrbState, obj rt.Value) *packExt {
 	if len(p.exts) == 0 {
 		return nil
 	}
@@ -743,7 +739,7 @@ func (p *mpPacker) findPackExt(mrb *oruby.MrbState, obj oruby.Value) *packExt {
 	return nil
 }
 
-func (p *mpPacker) writeWithExt(mrb *oruby.MrbState, ext *packExt, obj oruby.Value) error {
+func (p *mpPacker) writeWithExt(mrb *rt.MrbState, ext *packExt, obj rt.Value) error {
 	if ext.recursive {
 		subBuf, subBufVal := newBufferVal(mrb, mrb.NilValue())
 		subP := &mpPacker{buf: subBuf, bufVal: subBufVal, compat: p.compat, exts: p.exts}
@@ -767,8 +763,8 @@ func (p *mpPacker) writeWithExt(mrb *oruby.MrbState, ext *packExt, obj oruby.Val
 	return nil
 }
 
-func (p *mpPacker) writeInteger(mrb *oruby.MrbState, v oruby.Value) error {
-	if v.Type() == oruby.MrbTTInteger {
+func (p *mpPacker) writeInteger(mrb *rt.MrbState, v rt.Value) error {
+	if v.Type() == rt.MrbTTInteger {
 		p.writeInt64(v.Int64())
 		return nil
 	}
@@ -787,10 +783,10 @@ func (p *mpPacker) writeInteger(mrb *oruby.MrbState, v oruby.Value) error {
 	if ext := p.findPackExt(mrb, v); ext != nil && ext.oversizedInteger {
 		return p.writeWithExt(mrb, ext, v)
 	}
-	return oruby.ERangeError("bignum too big to convert into 'unsigned long long'")
+	return rt.ERangeError("bignum too big to convert into 'unsigned long long'")
 }
 
-func (p *mpPacker) writeStringVal(mrb *oruby.MrbState, v oruby.Value) error {
+func (p *mpPacker) writeStringVal(mrb *rt.MrbState, v rt.Value) error {
 	if mrb.RespondTo(v, mrb.Intern("encoding")) {
 		if enc, err := rbCall(mrb, v, "encoding"); err == nil && !enc.IsNil() {
 			if nameVal, err2 := rbCall(mrb, enc, "name"); err2 == nil && nameVal.IsString() {
@@ -817,7 +813,7 @@ func (p *mpPacker) writeStringVal(mrb *oruby.MrbState, v oruby.Value) error {
 		}
 	}
 	bs := v.Bytes()
-	if oruby.StrBinary(v) && !p.compat {
+	if rt.StrBinary(v) && !p.compat {
 		p.writeBinBytes(bs)
 	} else {
 		p.writeStrBytes(bs)
@@ -825,7 +821,7 @@ func (p *mpPacker) writeStringVal(mrb *oruby.MrbState, v oruby.Value) error {
 	return nil
 }
 
-func (p *mpPacker) writeSymbolVal(mrb *oruby.MrbState, v oruby.Value) error {
+func (p *mpPacker) writeSymbolVal(mrb *rt.MrbState, v rt.Value) error {
 	sv, err := rbCall(mrb, v, "to_s")
 	if err == nil && sv.IsString() {
 		return p.writeStringVal(mrb, sv)
@@ -834,49 +830,49 @@ func (p *mpPacker) writeSymbolVal(mrb *oruby.MrbState, v oruby.Value) error {
 	return nil
 }
 
-func (p *mpPacker) writeValue(mrb *oruby.MrbState, self oruby.Value, v oruby.Value, depth int) error {
+func (p *mpPacker) writeValue(mrb *rt.MrbState, self rt.Value, v rt.Value, depth int) error {
 	if depth > maxNestingDepth {
 		return errStack
 	}
 
 	switch v.Type() {
-	case oruby.MrbTTFalse:
+	case rt.MrbTTFalse:
 		if v.IsNil() {
 			p.writeNil()
 		} else {
 			p.writeBool(false)
 		}
 		return nil
-	case oruby.MrbTTTrue:
+	case rt.MrbTTTrue:
 		p.writeBool(true)
 		return nil
-	case oruby.MrbTTInteger:
+	case rt.MrbTTInteger:
 		p.writeInt64(v.Int64())
 		return nil
-	case oruby.MrbTTBigInt:
+	case rt.MrbTTBigInt:
 		return p.writeInteger(mrb, v)
-	case oruby.MrbTTFloat:
+	case rt.MrbTTFloat:
 		p.writeFloat64(v.Float64())
 		return nil
-	case oruby.MrbTTString:
+	case rt.MrbTTString:
 		if len(p.exts) > 0 {
 			if ext := p.findPackExt(mrb, v); ext != nil {
 				return p.writeWithExt(mrb, ext, v)
 			}
 		}
 		return p.writeStringVal(mrb, v)
-	case oruby.MrbTTSymbol:
+	case rt.MrbTTSymbol:
 		if ext := p.findPackExt(mrb, v); ext != nil {
 			return p.writeWithExt(mrb, ext, v)
 		}
 		return p.writeSymbolVal(mrb, v)
-	case oruby.MrbTTArray:
+	case rt.MrbTTArray:
 		if len(p.exts) > 0 {
 			if ext := p.findPackExt(mrb, v); ext != nil {
 				return p.writeWithExt(mrb, ext, v)
 			}
 		}
-		n := oruby.RArrayLen(v)
+		n := rt.RArrayLen(v)
 		p.writeArrayHeader(n)
 		for i := 0; i < n; i++ {
 			if err := p.writeValue(mrb, self, mrb.AryRef(v, i), depth+1); err != nil {
@@ -884,17 +880,17 @@ func (p *mpPacker) writeValue(mrb *oruby.MrbState, self oruby.Value, v oruby.Val
 			}
 		}
 		return nil
-	case oruby.MrbTTHash:
+	case rt.MrbTTHash:
 		if len(p.exts) > 0 {
 			if ext := p.findPackExt(mrb, v); ext != nil {
 				return p.writeWithExt(mrb, ext, v)
 			}
 		}
-		keys := mrb.HashKeys(v)
-		n := oruby.RArrayLen(keys)
+		keys := mrb.HashKeys(v).Value()
+		n := rt.RArrayLen(keys)
 		p.writeMapHeader(n)
 		for i := 0; i < n; i++ {
-			k := mrb.AryRef(keys, i)
+			k := mrb.AryEntry(keys, i)
 			if err := p.writeValue(mrb, self, k, depth+1); err != nil {
 				return err
 			}
@@ -936,10 +932,10 @@ func (p *mpPacker) writeValue(mrb *oruby.MrbState, self oruby.Value, v oruby.Val
 		return err
 	}
 
-	return oruby.ENoMethodError("undefined method 'to_msgpack' for %s", mrb.ClassOf(v).Name())
+	return rt.ENoMethodError("undefined method 'to_msgpack' for %s", mrb.ClassOf(v).Name())
 }
 
-func (p *mpPacker) registerType(mrb *oruby.MrbState, owner oruby.Value, tid int8, klass, proc oruby.Value, recursive bool) {
+func (p *mpPacker) registerType(mrb *rt.MrbState, owner rt.Value, tid int8, klass, proc rt.Value, recursive bool) {
 	appendRef(mrb, owner, klass)
 	appendRef(mrb, owner, proc)
 	for i := range p.exts {
@@ -951,11 +947,11 @@ func (p *mpPacker) registerType(mrb *oruby.MrbState, owner oruby.Value, tid int8
 	p.exts = append(p.exts, packExt{typeID: tid, klass: klass, proc: proc, recursive: recursive})
 }
 
-func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
+func definePacker(mrb *rt.MrbState, mod rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Packer", mrb.ObjectClass())
 	rb.DataClass(cls)
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ioVal, optsVal := extractIOAndOpts(mrb)
 		b, bVal := newBufferVal(mrb, ioVal)
 		p := &mpPacker{
@@ -968,15 +964,15 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsAny())
 
-	cls.DefineMethod("buffer", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("buffer", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return getPacker(mrb, self).bufVal
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("compatibility_mode?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("compatibility_mode?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getPacker(mrb, self).compat)
 	}, mrb.ArgsNone())
 
-	writeMethod := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	writeMethod := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		if err := p.writeValue(mrb, self, mrb.GetArgsFirst(), 0); err != nil {
 			if errors.Is(err, errStack) {
@@ -989,25 +985,25 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 	cls.DefineMethod("write", writeMethod, mrb.ArgsReq(1))
 	cls.DefineMethod("pack", writeMethod, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_nil", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_nil", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		getPacker(mrb, self).writeNil()
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("write_true", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_true", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		getPacker(mrb, self).writeBool(true)
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("write_false", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_false", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		getPacker(mrb, self).writeBool(false)
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("write_int", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_int", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		v := mrb.GetArgsFirst()
-		if v.Type() != oruby.MrbTTInteger && v.Type() != oruby.MrbTTBigInt {
+		if v.Type() != rt.MrbTTInteger && v.Type() != rt.MrbTTBigInt {
 			return mrb.Raise(mrb.ETypeError(), fmt.Sprintf("wrong argument type %s (expected Integer)", mrb.ClassOf(v).Name()))
 		}
 		if err := p.writeInteger(mrb, v); err != nil {
@@ -1016,7 +1012,7 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_float", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_float", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		f := v.Float64()
 		if v.IsInt() {
@@ -1026,15 +1022,15 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_float32", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_float32", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		var f float64
 		switch v.Type() {
-		case oruby.MrbTTFloat:
+		case rt.MrbTTFloat:
 			f = v.Float64()
-		case oruby.MrbTTInteger:
+		case rt.MrbTTInteger:
 			f = float64(v.Int64())
-		case oruby.MrbTTBigInt:
+		case rt.MrbTTBigInt:
 			z, err := mrb.BigInt(v)
 			if err != nil {
 				return mrb.Raise(mrb.EArgumentError(), err.Error())
@@ -1047,7 +1043,7 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_string", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_string", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		if !v.IsString() {
 			return mrb.Raise(mrb.ETypeError(), fmt.Sprintf("wrong argument type %s (expected String)", mrb.ClassOf(v).Name()))
@@ -1058,7 +1054,7 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_bin", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_bin", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		v := mrb.GetArgsFirst()
 		if !v.IsString() {
 			return mrb.Raise(mrb.ETypeError(), fmt.Sprintf("wrong argument type %s (expected String)", mrb.ClassOf(v).Name()))
@@ -1067,12 +1063,12 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_bin_header", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		getPacker(mrb, self).writeBinHeader(mrb.GetArgsFirst().Int())
+	cls.DefineMethod("write_bin_header", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		getPacker(mrb, self).writeBinHeader(int(mrb.GetArgsFirst().Int()))
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_symbol", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_symbol", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		v := mrb.GetArgsFirst()
 		if !v.IsSymbol() {
@@ -1090,18 +1086,18 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_array_header", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		getPacker(mrb, self).writeArrayHeader(mrb.GetArgsFirst().Int())
+	cls.DefineMethod("write_array_header", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		getPacker(mrb, self).writeArrayHeader(int(mrb.GetArgsFirst().Int()))
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_array", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_array", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		v := mrb.GetArgsFirst()
 		if !v.IsArray() {
 			return mrb.Raise(mrb.ETypeError(), fmt.Sprintf("wrong argument type %s (expected Array)", mrb.ClassOf(v).Name()))
 		}
-		n := oruby.RArrayLen(v)
+		n := rt.RArrayLen(v)
 		p.writeArrayHeader(n)
 		for i := 0; i < n; i++ {
 			if err := p.writeValue(mrb, self, mrb.AryRef(v, i), 1); err != nil {
@@ -1111,22 +1107,22 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_map_header", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		getPacker(mrb, self).writeMapHeader(mrb.GetArgsFirst().Int())
+	cls.DefineMethod("write_map_header", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		getPacker(mrb, self).writeMapHeader(int(mrb.GetArgsFirst().Int()))
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_hash", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_hash", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		v := mrb.GetArgsFirst()
 		if !v.IsHash() {
 			return mrb.Raise(mrb.ETypeError(), fmt.Sprintf("wrong argument type %s (expected Hash)", mrb.ClassOf(v).Name()))
 		}
-		keys := mrb.HashKeys(v)
-		n := oruby.RArrayLen(keys)
+		keys := mrb.HashKeys(v).Value()
+		n := rt.RArrayLen(keys)
 		p.writeMapHeader(n)
 		for i := 0; i < n; i++ {
-			k := mrb.AryRef(keys, i)
+			k := mrb.AryEntry(keys, i)
 			if err := p.writeValue(mrb, self, k, 1); err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -1137,7 +1133,7 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("write_ext", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_ext", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		tid, err := validateExtTypeVal(mrb, args.Item(0))
 		if err != nil {
@@ -1147,7 +1143,7 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(2))
 
-	cls.DefineMethod("write_extension", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_extension", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ev := mrb.GetArgsFirst()
 		extValCls := rb.ClassPath(mrb, "MessagePack::ExtensionValue")
 		if extValCls.IsNil() || !mrb.ObjIsKindOf(ev, extValCls) {
@@ -1169,7 +1165,7 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("full_pack", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("full_pack", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		if !p.buf.io.IsNil() {
 			if err := p.buf.flushToIO(mrb); err != nil {
@@ -1182,13 +1178,13 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return out
 	}, mrb.ArgsNone())
 
-	packerToS := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	packerToS := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return binString(mrb, getPacker(mrb, self).buf.bytes())
 	}
 	cls.DefineMethod("to_s", packerToS, mrb.ArgsNone())
 	cls.DefineMethod("to_str", packerToS, mrb.ArgsNone())
 
-	cls.DefineMethod("to_a", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("to_a", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		ary := mrb.AryNew()
 		if p.buf.remaining() > 0 {
@@ -1197,29 +1193,29 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return ary
 	}, mrb.ArgsNone())
 
-	clearFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	clearFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		getPacker(mrb, self).buf.clear()
 		return mrb.NilValue()
 	}
 	cls.DefineMethod("clear", clearFn, mrb.ArgsNone())
 	cls.DefineMethod("reset", clearFn, mrb.ArgsNone())
 
-	cls.DefineMethod("size", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(getPacker(mrb, self).buf.remaining())
+	cls.DefineMethod("size", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+		return rt.Integer(getPacker(mrb, self).buf.remaining())
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("empty?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("empty?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getPacker(mrb, self).buf.remaining() == 0)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("flush", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("flush", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err := getPacker(mrb, self).buf.flushToIO(mrb); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return self
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("write_to", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("write_to", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		io := mrb.GetArgsFirst()
 		n := p.buf.remaining()
@@ -1229,10 +1225,10 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 			}
 			p.buf.clear()
 		}
-		return mrb.FixnumValue(n)
+		return rt.Integer(n)
 	}, mrb.ArgsReq(1))
 
-	cls.DefineMethod("register_type_internal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("register_type_internal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		args := mrb.GetArgs()
 		tid, err := validateExtTypeVal(mrb, args.Item(0))
@@ -1243,14 +1239,14 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(3))
 
-	cls.DefineMethod("registered_types_internal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("registered_types_internal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		p := getPacker(mrb, self)
 		h := mrb.HashNew()
 		for _, e := range p.exts {
 			ary := mrb.AryNew()
-			mrb.AryPush(ary, mrb.FixnumValue(int(e.typeID)))
+			mrb.AryPush(ary, rt.Integer(int(e.typeID)))
 			mrb.AryPush(ary, e.proc)
-			mrb.AryPush(ary, mrb.FixnumValue(0))
+			mrb.AryPush(ary, rt.Integer(0))
 			mrb.HashSet(h, e.klass, ary)
 		}
 		return h
@@ -1263,7 +1259,7 @@ func definePacker(mrb *oruby.MrbState, mod oruby.RClass) {
 
 type mpUnpacker struct {
 	buf             *mpBuffer
-	bufVal          oruby.Value
+	bufVal          rt.Value
 	symbolizeKeys   bool
 	freeze          bool
 	allowUnknownExt bool
@@ -1271,7 +1267,7 @@ type mpUnpacker struct {
 	exts            map[int8]unpackExt
 }
 
-func (u *mpUnpacker) ensure(mrb *oruby.MrbState, off, need int) error {
+func (u *mpUnpacker) ensure(mrb *rt.MrbState, off, need int) error {
 	for len(u.buf.data)-off < need {
 		ok, err := u.buf.fillFromIO(mrb, need-(len(u.buf.data)-off))
 		if err != nil {
@@ -1284,7 +1280,7 @@ func (u *mpUnpacker) ensure(mrb *oruby.MrbState, off, need int) error {
 	return nil
 }
 
-func (u *mpUnpacker) decode(mrb *oruby.MrbState, off int, depth int) (oruby.Value, int, error) {
+func (u *mpUnpacker) decode(mrb *rt.MrbState, off int, depth int) (rt.Value, int, error) {
 	if depth > maxNestingDepth {
 		return mrb.NilValue(), off, errStack
 	}
@@ -1295,10 +1291,10 @@ func (u *mpUnpacker) decode(mrb *oruby.MrbState, off int, depth int) (oruby.Valu
 	off++
 
 	if b <= 0x7f {
-		return mrb.FixnumValue(int(b)), off, nil
+		return rt.Integer(int(b)), off, nil
 	}
 	if b >= 0xe0 {
-		return mrb.FixnumValue(int(int8(b))), off, nil
+		return rt.Integer(int(int8(b))), off, nil
 	}
 	if b >= 0x80 && b <= 0x8f {
 		return u.decodeMap(mrb, off, int(b&0x0f), depth+1)
@@ -1374,12 +1370,12 @@ func (u *mpUnpacker) decode(mrb *oruby.MrbState, off int, depth int) (oruby.Valu
 		if err := u.ensure(mrb, off, 1); err != nil {
 			return mrb.NilValue(), off, err
 		}
-		return mrb.FixnumValue(int(u.buf.data[off])), off + 1, nil
+		return rt.Integer(int(u.buf.data[off])), off + 1, nil
 	case 0xcd:
 		if err := u.ensure(mrb, off, 2); err != nil {
 			return mrb.NilValue(), off, err
 		}
-		return mrb.FixnumValue(int(binary.BigEndian.Uint16(u.buf.data[off:]))), off + 2, nil
+		return rt.Integer(int(binary.BigEndian.Uint16(u.buf.data[off:]))), off + 2, nil
 	case 0xce:
 		if err := u.ensure(mrb, off, 4); err != nil {
 			return mrb.NilValue(), off, err
@@ -1395,12 +1391,12 @@ func (u *mpUnpacker) decode(mrb *oruby.MrbState, off int, depth int) (oruby.Valu
 		if err := u.ensure(mrb, off, 1); err != nil {
 			return mrb.NilValue(), off, err
 		}
-		return mrb.FixnumValue(int(int8(u.buf.data[off]))), off + 1, nil
+		return rt.Integer(int(int8(u.buf.data[off]))), off + 1, nil
 	case 0xd1:
 		if err := u.ensure(mrb, off, 2); err != nil {
 			return mrb.NilValue(), off, err
 		}
-		return mrb.FixnumValue(int(int16(binary.BigEndian.Uint16(u.buf.data[off:])))), off + 2, nil
+		return rt.Integer(int(int16(binary.BigEndian.Uint16(u.buf.data[off:])))), off + 2, nil
 	case 0xd2:
 		if err := u.ensure(mrb, off, 4); err != nil {
 			return mrb.NilValue(), off, err
@@ -1467,12 +1463,12 @@ func (u *mpUnpacker) decode(mrb *oruby.MrbState, off int, depth int) (oruby.Valu
 	return mrb.NilValue(), off, errMalformed
 }
 
-func (u *mpUnpacker) decodeStr(mrb *oruby.MrbState, off, n int, binaryEnc bool) (oruby.Value, int, error) {
+func (u *mpUnpacker) decodeStr(mrb *rt.MrbState, off, n int, binaryEnc bool) (rt.Value, int, error) {
 	if err := u.ensure(mrb, off, n); err != nil {
 		return mrb.NilValue(), off, err
 	}
 	raw := u.buf.data[off : off+n]
-	var s oruby.Value
+	var s rt.Value
 	if binaryEnc {
 		s = binString(mrb, raw)
 	} else {
@@ -1500,7 +1496,7 @@ func cappedCapa(n int) int {
 	return n
 }
 
-func (u *mpUnpacker) decodeArray(mrb *oruby.MrbState, off, n, depth int) (oruby.Value, int, error) {
+func (u *mpUnpacker) decodeArray(mrb *rt.MrbState, off, n, depth int) (rt.Value, int, error) {
 	ary := mrb.AryNewCapa(cappedCapa(n))
 	for i := 0; i < n; i++ {
 		elem, nextOff, err := u.decode(mrb, off, depth)
@@ -1517,7 +1513,7 @@ func (u *mpUnpacker) decodeArray(mrb *oruby.MrbState, off, n, depth int) (oruby.
 	return v, off, nil
 }
 
-func (u *mpUnpacker) decodeMap(mrb *oruby.MrbState, off, n, depth int) (oruby.Value, int, error) {
+func (u *mpUnpacker) decodeMap(mrb *rt.MrbState, off, n, depth int) (rt.Value, int, error) {
 	h := mrb.HashNewCapa(cappedCapa(n))
 	for i := 0; i < n; i++ {
 		k, nextOff, err := u.decode(mrb, off, depth)
@@ -1526,7 +1522,7 @@ func (u *mpUnpacker) decodeMap(mrb *oruby.MrbState, off, n, depth int) (oruby.Va
 		}
 		off = nextOff
 		if u.symbolizeKeys && k.IsString() {
-			k = mrb.Intern(k.String()).Value()
+			k = mrb.SymbolValue(mrb.Intern(k.String()))
 		}
 		val, nextOff, err := u.decode(mrb, off, depth)
 		if err != nil {
@@ -1542,7 +1538,7 @@ func (u *mpUnpacker) decodeMap(mrb *oruby.MrbState, off, n, depth int) (oruby.Va
 	return v, off, nil
 }
 
-func (u *mpUnpacker) decodeFixExt(mrb *oruby.MrbState, off, n int) (oruby.Value, int, error) {
+func (u *mpUnpacker) decodeFixExt(mrb *rt.MrbState, off, n int) (rt.Value, int, error) {
 	if err := u.ensure(mrb, off, 1+n); err != nil {
 		return mrb.NilValue(), off, err
 	}
@@ -1550,7 +1546,7 @@ func (u *mpUnpacker) decodeFixExt(mrb *oruby.MrbState, off, n int) (oruby.Value,
 	return u.decodeExt(mrb, off+1, tid, n)
 }
 
-func (u *mpUnpacker) decodeExt(mrb *oruby.MrbState, off int, tid int8, n int) (oruby.Value, int, error) {
+func (u *mpUnpacker) decodeExt(mrb *rt.MrbState, off int, tid int8, n int) (rt.Value, int, error) {
 	if err := u.ensure(mrb, off, n); err != nil {
 		return mrb.NilValue(), off, err
 	}
@@ -1570,7 +1566,7 @@ func (u *mpUnpacker) decodeExt(mrb *oruby.MrbState, off int, tid int8, n int) (o
 			s := mrb.BytesValue(payloadBytes)
 			if isASCII {
 				if encCls := mrb.ClassGet("Encoding"); !encCls.IsNil() {
-					if asciiEnc := mrb.ConstGet(encCls, mrb.Intern("US_ASCII")); !asciiEnc.IsNil() {
+					if asciiEnc := rt.ConstGet(mrb, encCls, mrb.Intern("US_ASCII")); !asciiEnc.IsNil() {
 						_, _ = rbCall(mrb, s, "force_encoding", asciiEnc)
 					}
 				}
@@ -1604,7 +1600,7 @@ func (u *mpUnpacker) decodeExt(mrb *oruby.MrbState, off int, tid int8, n int) (o
 
 	if u.allowUnknownExt {
 		evCls := rb.ClassPath(mrb, "MessagePack::ExtensionValue")
-		ev, err := rbCall(mrb, evCls, "new", mrb.FixnumValue(int(tid)), binString(mrb, payloadBytes))
+		ev, err := rbCall(mrb, evCls, "new", rt.Integer(int(tid)), binString(mrb, payloadBytes))
 		if err != nil {
 			return mrb.NilValue(), off, err
 		}
@@ -1617,7 +1613,7 @@ func (u *mpUnpacker) decodeExt(mrb *oruby.MrbState, off int, tid int8, n int) (o
 	return mrb.NilValue(), off, extErr{kind: "UnknownExtTypeError", msg: fmt.Sprintf("unexpected extension type %d", tid)}
 }
 
-func (u *mpUnpacker) skipOne(mrb *oruby.MrbState, off, depth int) (int, error) {
+func (u *mpUnpacker) skipOne(mrb *rt.MrbState, off, depth int) (int, error) {
 	if depth >= maxNestingDepth {
 		return off, errStack
 	}
@@ -1812,7 +1808,7 @@ func (u *mpUnpacker) skipOne(mrb *oruby.MrbState, off, depth int) (int, error) {
 	return off, errMalformed
 }
 
-func (u *mpUnpacker) raiseDecodeErr(mrb *oruby.MrbState, err error) oruby.MrbValue {
+func (u *mpUnpacker) raiseDecodeErr(mrb *rt.MrbState, err error) rt.MrbValue {
 	if errors.Is(err, errIncomplete) {
 		return mrb.Raise(mrb.ExcGet("EOFError"), "end of buffer reached")
 	}
@@ -1829,7 +1825,7 @@ func (u *mpUnpacker) raiseDecodeErr(mrb *oruby.MrbState, err error) oruby.MrbVal
 	return mrb.RaiseError(err)
 }
 
-func (u *mpUnpacker) registerType(mrb *oruby.MrbState, owner oruby.Value, tid int8, klass, proc oruby.Value, recursive bool) {
+func (u *mpUnpacker) registerType(mrb *rt.MrbState, owner rt.Value, tid int8, klass, proc rt.Value, recursive bool) {
 	appendRef(mrb, owner, klass)
 	appendRef(mrb, owner, proc)
 	if u.exts == nil {
@@ -1838,11 +1834,11 @@ func (u *mpUnpacker) registerType(mrb *oruby.MrbState, owner oruby.Value, tid in
 	u.exts[tid] = unpackExt{typeID: tid, klass: klass, proc: proc, recursive: recursive}
 }
 
-func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
+func defineUnpacker(mrb *rt.MrbState, mod rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Unpacker", mrb.ObjectClass())
 	rb.DataClass(cls)
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ioVal, optsVal := extractIOAndOpts(mrb)
 		b, bVal := newBufferVal(mrb, ioVal)
 		u := &mpUnpacker{
@@ -1858,30 +1854,30 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return self
 	}, mrb.ArgsAny())
 
-	cls.DefineMethod("buffer", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("buffer", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return getUnpacker(mrb, self).bufVal
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("symbolize_keys?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("symbolize_keys?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getUnpacker(mrb, self).symbolizeKeys)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("freeze?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("freeze?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getUnpacker(mrb, self).freeze)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("allow_unknown_ext?", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("allow_unknown_ext?", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.BoolValue(getUnpacker(mrb, self).allowUnknownExt)
 	}, mrb.ArgsNone())
 
-	feedFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	feedFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		getUnpacker(mrb, self).buf.appendBytes(mrb.GetArgsFirst().Bytes())
 		return self
 	}
 	cls.DefineMethod("feed", feedFn, mrb.ArgsReq(1))
 	cls.DefineMethod("feed_reference", feedFn, mrb.ArgsReq(1))
 
-	readFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	readFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		v, nextOff, err := u.decode(mrb, u.buf.pos, 0)
 		if err != nil {
@@ -1894,7 +1890,7 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 	cls.DefineMethod("read", readFn, mrb.ArgsNone())
 	cls.DefineMethod("unpack", readFn, mrb.ArgsNone())
 
-	cls.DefineMethod("full_unpack", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("full_unpack", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		v, nextOff, err := u.decode(mrb, u.buf.pos, 0)
 		if err != nil {
@@ -1910,7 +1906,7 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return v
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("read_array_header", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("read_array_header", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		off := u.buf.pos
 		if err := u.ensure(mrb, off, 1); err != nil {
@@ -1938,10 +1934,10 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		u.buf.pos = off
 		u.buf.compact()
-		return mrb.FixnumValue(n)
+		return rt.Integer(n)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("read_map_header", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("read_map_header", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		off := u.buf.pos
 		if err := u.ensure(mrb, off, 1); err != nil {
@@ -1969,10 +1965,10 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		}
 		u.buf.pos = off
 		u.buf.compact()
-		return mrb.FixnumValue(n)
+		return rt.Integer(n)
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("skip", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("skip", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		nextOff, err := u.skipOne(mrb, u.buf.pos, 0)
 		if err != nil {
@@ -1983,7 +1979,7 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("skip_nil", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("skip_nil", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		if err := u.ensure(mrb, u.buf.pos, 1); err != nil {
 			return u.raiseDecodeErr(mrb, err)
@@ -1996,12 +1992,12 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.FalseValue()
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("reset", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("reset", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		getUnpacker(mrb, self).buf.clear()
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
 
-	eachLoop := func(mrb *oruby.MrbState, self oruby.Value, blk oruby.MrbValue) oruby.MrbValue {
+	eachLoop := func(mrb *rt.MrbState, self rt.Value, blk rt.MrbValue) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		for {
 			v, nextOff, err := u.decode(mrb, u.buf.pos, 0)
@@ -2013,31 +2009,31 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 			}
 			u.buf.pos = nextOff
 			u.buf.compact()
-			if _, yErr := mrb.YieldE(blk, v); yErr != nil {
+			if _, yErr := rt.YieldE(mrb, blk.Value(), v); yErr != nil {
 				return mrb.RaiseError(yErr)
 			}
 		}
 	}
 
-	cls.DefineMethod("each", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("each", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		blk := mrb.GetArgsBlock()
 		if blk.IsNil() {
-			return mrb.Call(self, "to_enum", mrb.Intern("each").Value())
+			return mrb.Call(self, "to_enum", mrb.SymbolValue(mrb.Intern("each")))
 		}
 		return eachLoop(mrb, self, blk)
 	}, mrb.ArgsBlock())
 
-	cls.DefineMethod("feed_each", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("feed_each", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		args := mrb.GetArgs()
 		getUnpacker(mrb, self).buf.appendBytes(args.Item(0).Bytes())
 		blk := mrb.GetArgsBlock()
 		if blk.IsNil() {
-			return mrb.Call(self, "to_enum", mrb.Intern("each").Value())
+			return mrb.Call(self, "to_enum", mrb.SymbolValue(mrb.Intern("each")))
 		}
 		return eachLoop(mrb, self, blk)
 	}, mrb.ArgsReq(1)|mrb.ArgsBlock())
 
-	cls.DefineMethod("register_type_internal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("register_type_internal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		args := mrb.GetArgs()
 		tid, err := validateExtTypeVal(mrb, args.Item(0))
@@ -2048,15 +2044,15 @@ func defineUnpacker(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(3))
 
-	cls.DefineMethod("registered_types_internal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("registered_types_internal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		u := getUnpacker(mrb, self)
 		h := mrb.HashNew()
 		for tid, e := range u.exts {
 			ary := mrb.AryNew()
 			mrb.AryPush(ary, e.klass)
 			mrb.AryPush(ary, e.proc)
-			mrb.AryPush(ary, mrb.FixnumValue(0))
-			mrb.HashSet(h, mrb.FixnumValue(int(tid)), ary)
+			mrb.AryPush(ary, rt.Integer(0))
+			mrb.HashSet(h, rt.Integer(int(tid)), ary)
 		}
 		return h
 	}, mrb.ArgsNone())
@@ -2092,17 +2088,17 @@ func (u *mpUnpacker) Memsize() int {
 	return u.buf.Memsize() + len(u.exts)*64
 }
 
-func defineFactory(mrb *oruby.MrbState, mod oruby.RClass) {
+func defineFactory(mrb *rt.MrbState, mod rt.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Factory", mrb.ObjectClass())
 	rb.DataClass(cls)
 
-	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("initialize", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		f := &mpFactory{unpackExts: make(map[int8]unpackExt)}
 		rb.Set(mrb, self, f)
 		return self
 	}, mrb.ArgsAny())
 
-	cls.DefineMethod("dup", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("dup", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		orig := getFactory(mrb, self)
 		cp := &mpFactory{
 			packExts:   append([]packExt(nil), orig.packExts...),
@@ -2123,7 +2119,7 @@ func defineFactory(mrb *oruby.MrbState, mod oruby.RClass) {
 		return dupVal
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("register_type_internal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("register_type_internal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		f := getFactory(mrb, self)
 		args := mrb.GetArgs()
 		tid, err := validateExtTypeVal(mrb, args.Item(0))
@@ -2168,14 +2164,14 @@ func defineFactory(mrb *oruby.MrbState, mod oruby.RClass) {
 		return mrb.NilValue()
 	}, mrb.ArgsReq(3))
 
-	cls.DefineMethod("registered_types_internal", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("registered_types_internal", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		f := getFactory(mrb, self)
 		ph := mrb.HashNew()
 		for _, e := range f.packExts {
 			ary := mrb.AryNew()
-			mrb.AryPush(ary, mrb.FixnumValue(int(e.typeID)))
+			mrb.AryPush(ary, rt.Integer(int(e.typeID)))
 			mrb.AryPush(ary, e.proc)
-			mrb.AryPush(ary, mrb.FixnumValue(0))
+			mrb.AryPush(ary, rt.Integer(0))
 			mrb.HashSet(ph, e.klass, ary)
 		}
 		uh := mrb.HashNew()
@@ -2183,8 +2179,8 @@ func defineFactory(mrb *oruby.MrbState, mod oruby.RClass) {
 			ary := mrb.AryNew()
 			mrb.AryPush(ary, e.klass)
 			mrb.AryPush(ary, e.proc)
-			mrb.AryPush(ary, mrb.FixnumValue(0))
-			mrb.HashSet(uh, mrb.FixnumValue(int(tid)), ary)
+			mrb.AryPush(ary, rt.Integer(0))
+			mrb.HashSet(uh, rt.Integer(int(tid)), ary)
 		}
 		pair := mrb.AryNew()
 		mrb.AryPush(pair, ph)
@@ -2192,7 +2188,7 @@ func defineFactory(mrb *oruby.MrbState, mod oruby.RClass) {
 		return pair
 	}, mrb.ArgsNone())
 
-	cls.DefineMethod("packer", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("packer", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		f := getFactory(mrb, self)
 		ioVal, optsVal := extractIOAndOpts(mrb)
 		b, bVal := newBufferVal(mrb, ioVal)
@@ -2208,7 +2204,7 @@ func defineFactory(mrb *oruby.MrbState, mod oruby.RClass) {
 		return pVal
 	}, mrb.ArgsAny())
 
-	cls.DefineMethod("unpacker", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+	cls.DefineMethod("unpacker", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		f := getFactory(mrb, self)
 		ioVal, optsVal := extractIOAndOpts(mrb)
 		b, bVal := newBufferVal(mrb, ioVal)

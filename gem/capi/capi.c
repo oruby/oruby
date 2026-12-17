@@ -53,7 +53,9 @@
 #include <math.h>
 #include <pthread.h>
 #include <errno.h>
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include "oruby-vm-compat.h"
 #include "capi.h"
 
@@ -72,6 +74,46 @@ unsigned int rb_capi_generation;
     static mrb_sym capi_sym; static unsigned int capi_gen; \
     if (capi_gen != rb_capi_generation) { capi_sym = mrb_intern_lit(M, name); capi_gen = rb_capi_generation; } \
     capi_sym; })
+
+/* An ID is the mruby symbol, except for MRI's one-character operator IDs:
+   extensions name an operator by its character, as rb_funcall(x, '%', 1, y)
+   does. The ID of an operator's symbol is its character, and a symbol
+   whose number is such a character is tagged (CAPI_ID_TAG). */
+#define CAPI_OPS "!%&*+-/<>^`|~"
+#define CAPI_ID_TAG ((ID)1 << 31)
+static mrb_sym capi_op_syms[128];
+static unsigned int capi_op_gen;
+
+static void capi_ops_init(void) {
+  if (capi_op_gen == rb_capi_generation) return;
+  for (const char *p = CAPI_OPS; *p; p++) capi_op_syms[(unsigned char)*p] = mrb_intern(M, p, 1);
+  capi_op_gen = rb_capi_generation;
+}
+
+static inline int capi_op_char(uintptr_t c) { return c && c < 128 && strchr(CAPI_OPS, (int)c) != NULL; }
+
+/* the ID of mruby symbol s */
+static ID sym_to_id(mrb_sym s) {
+  capi_ops_init();
+  for (const char *p = CAPI_OPS; *p; p++) {
+    if (capi_op_syms[(unsigned char)*p] == s) return (ID)(unsigned char)*p;
+  }
+  if (capi_op_char(s)) return (ID)s | CAPI_ID_TAG;
+  return (ID)s;
+}
+
+/* the mruby symbol of ID id */
+static mrb_sym id_to_sym(ID id) {
+  if (id & CAPI_ID_TAG) return (mrb_sym)(id & ~CAPI_ID_TAG);
+  if (capi_op_char(id)) {
+    capi_ops_init();
+    return capi_op_syms[id];
+  }
+  return (mrb_sym)id;
+}
+
+/* the ID of a name capi.c calls, for the rb_* functions that take an ID */
+#define ID_OF(name) sym_to_id(SYM(name))
 
 /* ------------------------------------------------------------------ */
 /* VALUE <-> mrb_value                                                */
@@ -123,7 +165,7 @@ VALUE orb_capi_value(mrb_value v) {
     if (FIXABLE(i)) return INT2FIX(i);
     return box(v);
   }
-  case MRB_TT_SYMBOL: return ID2SYM(mrb_symbol(v));
+  case MRB_TT_SYMBOL: return ID2SYM(sym_to_id(mrb_symbol(v)));
   case MRB_TT_FLOAT: {
     VALUE f = flonum(mrb_float(v));
     return f ? f : box(v);
@@ -139,7 +181,7 @@ mrb_value orb_capi_mrb(VALUE v) {
   if (v == Qtrue) return mrb_true_value();
   if (v == Qundef) return mrb_undef_value();
   if (FIXNUM_P(v)) return mrb_int_value(M, FIX2LONG(v));
-  if (STATIC_SYM_P(v)) return mrb_symbol_value((mrb_sym)(v >> RUBY_SPECIAL_SHIFT));
+  if (STATIC_SYM_P(v)) return mrb_symbol_value(id_to_sym(v >> RUBY_SPECIAL_SHIFT));
   if (FLONUM_P(v)) return mrb_float_value(M, flonum_value(v));
   struct RBasic *p = (struct RBasic *)v;
   if (p->tt == MRB_TT_CDATA && ((struct RData *)p)->type == &box_type) {
@@ -329,7 +371,9 @@ int rb_type(VALUE v) {
   switch (mrb_type(m)) {
   case MRB_TT_FALSE: return mrb_nil_p(m) ? T_NIL : T_FALSE;
   case MRB_TT_TRUE: return T_TRUE;
-  case MRB_TT_INTEGER: return T_FIXNUM;
+  /* a boxed Integer is past MRI's Fixnum range (orb_capi_value): a Bignum
+     there (openssl's BN conversion takes RB_INTEGER_TYPE_P) */
+  case MRB_TT_INTEGER: return T_BIGNUM;
   case MRB_TT_FLOAT: return T_FLOAT;
   case MRB_TT_SYMBOL: return T_SYMBOL;
   case MRB_TT_CPTR: return T_DATA;
@@ -401,7 +445,7 @@ void rb_check_type(VALUE v, int t) {
 VALUE rb_int2big(intptr_t i) { return box(mrb_int_value(M, (mrb_int)i)); }
 VALUE rb_int2inum(intptr_t i) { return FIXABLE(i) ? INT2FIX(i) : rb_int2big(i); }
 VALUE rb_uint2inum(uintptr_t u) {
-  if (u <= (uintptr_t)FIXNUM_MAX) return INT2FIX((long)u);
+  if (u <= (uintptr_t)FIXNUM_MAX) return INT2FIX((intptr_t)u);
   if (u <= (uintptr_t)MRB_INT_MAX) return box(mrb_int_value(M, (mrb_int)u));
   /* past mrb_int: (u >> 1) * 2 + (u & 1), as a big Integer */
   mrb_value h = call1(mrb_int_value(M, (mrb_int)(u >> 1)), "*", mrb_int_value(M, 2));
@@ -421,7 +465,12 @@ long rb_num2long(VALUE v) {
   }
   VALUE iv = rb_to_int(v);
   if (FIXNUM_P(iv)) return FIX2LONG(iv);
-  return (long)mrb_as_int64(M, MV(iv));
+  int64_t n = mrb_as_int64(M, MV(iv));
+#if LONG_MAX < INT64_MAX
+  /* a 32-bit long (Windows): MRI's range check */
+  if (n < LONG_MIN || n > LONG_MAX) rb_raise(rb_eRangeError, "integer %lld too big to convert to 'long'", (long long)n);
+#endif
+  return (long)n;
 }
 /* an unsigned conversion takes a Bignum up to 2**64-1 (rb_big2ull); a
    negative Integer wraps, as MRI's */
@@ -478,7 +527,7 @@ double rb_num2dbl(VALUE v) {
   if (v == Qnil) rb_raise(rb_eTypeError, "can't convert nil into Float");
   mrb_value m = MV(v);
   if (mrb_string_p(m)) rb_raise(rb_eTypeError, "no implicit conversion to float from string");
-  if (!mrb_float_p(m) && !mrb_integer_p(m) && rb_obj_respond_to(v, SYM("to_f"), 1)) {
+  if (!mrb_float_p(m) && !mrb_integer_p(m) && rb_obj_respond_to(v, ID_OF("to_f"), 1)) {
     return mrb_as_float(M, call0(m, "to_f"));
   }
   return mrb_as_float(M, m);
@@ -510,7 +559,7 @@ VALUE rb_to_int(VALUE v) {
   if (FIXNUM_P(v) || rb_type(v) == T_BIGNUM || (!SPECIAL_CONST_P(v) && mrb_integer_p(MV(v)))) return v;
   if (v == Qnil) rb_raise(rb_eTypeError, "no implicit conversion from nil to integer");
   if (v == Qtrue || v == Qfalse) rb_raise(rb_eTypeError, "no implicit conversion of %s into Integer", v == Qtrue ? "true" : "false");
-  if (!rb_obj_respond_to(v, SYM("to_int"), 1)) {
+  if (!rb_obj_respond_to(v, ID_OF("to_int"), 1)) {
     rb_raise(rb_eTypeError, "no implicit conversion of %s into Integer", display_class(v));
   }
   VALUE r = V(call0(MV(v), "to_int"));
@@ -532,10 +581,10 @@ int rb_cmpint(VALUE r, VALUE a, VALUE b) {
 /* ------------------------------------------------------------------ */
 /* symbols                                                             */
 
-ID rb_intern(const char *name) { return mrb_intern_cstr(M, name); }
-ID rb_intern2(const char *name, long len) { return mrb_intern(M, name, (size_t)len); }
-ID rb_intern_const(const char *name) { return mrb_intern_cstr(M, name); }
-ID rb_intern_str(VALUE s) { return mrb_symbol(call0(MV(s), "to_sym")); }
+ID rb_intern(const char *name) { return sym_to_id(mrb_intern_cstr(M, name)); }
+ID rb_intern2(const char *name, long len) { return sym_to_id(mrb_intern(M, name, (size_t)len)); }
+ID rb_intern_const(const char *name) { return sym_to_id(mrb_intern_cstr(M, name)); }
+ID rb_intern_str(VALUE s) { return sym_to_id(mrb_symbol(call0(MV(s), "to_sym"))); }
 ID rb_to_id(VALUE v) {
   if (STATIC_SYM_P(v)) return (ID)(v >> RUBY_SPECIAL_SHIFT);
   mrb_value m = MV(v);
@@ -552,14 +601,19 @@ ID rb_check_id(volatile VALUE *v) {
     *v = V(m);
   }
   mrb_value s = mrb_check_intern_str(M, m);
-  return mrb_nil_p(s) ? 0 : mrb_symbol(s);
+  return mrb_nil_p(s) ? 0 : sym_to_id(mrb_symbol(s));
+}
+ID rb_check_id_cstr(const char *ptr, long len, rb_encoding *enc) {
+  (void)enc;
+  mrb_sym s = mrb_intern_check(M, ptr, (size_t)len);
+  return s ? sym_to_id(s) : 0;
 }
 VALUE rb_check_symbol(volatile VALUE *v) { ID id = rb_check_id(v); return id ? ID2SYM(id) : Qnil; }
 VALUE rb_check_symbol_cstr(const char *p, long n, rb_encoding *enc) {
   volatile VALUE s = rb_enc_str_new(p, n, enc ? enc : rb_utf8_encoding());
   return rb_check_symbol(&s);
 }
-const char *rb_id2name(ID id) { return mrb_sym_name(M, (mrb_sym)id); }
+const char *rb_id2name(ID id) { return mrb_sym_name(M, id_to_sym(id)); }
 VALUE rb_id2str(ID id) {
   if (id == 0) return Qfalse;
   return rb_sym2str(ID2SYM(id));
@@ -678,37 +732,37 @@ static void define_method(struct RClass *c, mrb_sym mid, rb_capi_anyargs_func fn
   mrb_define_method_raw(M, c, mid, m);
 }
 
-void rb_define_method_id(VALUE k, ID mid, VALUE (*fn)(ANYARGS), int argc) {
-  define_method(CLS(k), (mrb_sym)mid, fn, argc, MRB_METHOD_PUBLIC_FL);
+void (rb_define_method_id)(VALUE k, ID mid, VALUE (*fn)(ANYARGS), int argc) {
+  define_method(CLS(k), id_to_sym(mid), fn, argc, MRB_METHOD_PUBLIC_FL);
 }
-void rb_define_method(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_method)(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
   rb_define_method_id(k, rb_intern(name), fn, argc);
 }
-void rb_define_private_method(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
-  define_method(CLS(k), rb_intern(name), fn, argc, MRB_METHOD_PRIVATE_FL);
+void (rb_define_private_method)(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+  define_method(CLS(k), mrb_intern_cstr(M, name), fn, argc, MRB_METHOD_PRIVATE_FL);
 }
-void rb_define_protected_method(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
-  define_method(CLS(k), rb_intern(name), fn, argc, MRB_METHOD_PROTECTED_FL);
+void (rb_define_protected_method)(VALUE k, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+  define_method(CLS(k), mrb_intern_cstr(M, name), fn, argc, MRB_METHOD_PROTECTED_FL);
 }
-void rb_define_singleton_method(VALUE obj, const char *name, VALUE (*fn)(ANYARGS), int argc) {
-  define_method(mrb_class_ptr(mrb_singleton_class(M, MV(obj))), rb_intern(name), fn, argc, MRB_METHOD_PUBLIC_FL);
+void (rb_define_singleton_method)(VALUE obj, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+  define_method(mrb_class_ptr(mrb_singleton_class(M, MV(obj))), mrb_intern_cstr(M, name), fn, argc, MRB_METHOD_PUBLIC_FL);
 }
-void rb_define_module_function(VALUE mod, const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_module_function)(VALUE mod, const char *name, VALUE (*fn)(ANYARGS), int argc) {
   rb_define_private_method(mod, name, fn, argc);
   rb_define_singleton_method(mod, name, fn, argc);
 }
-void rb_define_global_function(const char *name, VALUE (*fn)(ANYARGS), int argc) {
+void (rb_define_global_function)(const char *name, VALUE (*fn)(ANYARGS), int argc) {
   rb_define_module_function(rb_mKernel, name, fn, argc);
 }
 void rb_undef_method(VALUE k, const char *name) { mrb_undef_method(M, CLS(k), name); }
 void rb_define_alias(VALUE k, const char *a, const char *b) { mrb_define_alias(M, CLS(k), a, b); }
 void rb_define_attr(VALUE k, const char *name, int r, int w) {
-  mrb_value sym = mrb_symbol_value(rb_intern(name));
+  mrb_value sym = mrb_symbol_value(mrb_intern_cstr(M, name));
   if (r) call1(MV(k), "attr_reader", sym);
   if (w) call1(MV(k), "attr_writer", sym);
 }
 void rb_define_const(VALUE mod, const char *name, VALUE v) {
-  mrb_sym sym = rb_intern(name);
+  mrb_sym sym = mrb_intern_cstr(M, name);
   if (mrb_const_defined_at(M, MV(mod), sym)) {
     rb_warn("already initialized constant %s%s%s",
             mod == rb_cObject ? "" : rb_class2name(mod),
@@ -769,16 +823,16 @@ static VALUE define_class_capi(VALUE outer, mrb_sym id, VALUE super, int allow_n
   }
   return (VALUE)c;
 }
-VALUE rb_define_class(const char *name, VALUE super) { return define_class_capi(rb_cObject, rb_intern(name), super, 0); }
+VALUE rb_define_class(const char *name, VALUE super) { return define_class_capi(rb_cObject, mrb_intern_cstr(M, name), super, 0); }
 VALUE rb_define_class_under(VALUE outer, const char *name, VALUE super) {
-  return define_class_capi(outer, rb_intern(name), super, 1);
+  return define_class_capi(outer, mrb_intern_cstr(M, name), super, 1);
 }
 VALUE rb_define_class_id_under(VALUE outer, ID id, VALUE super) {
-  return define_class_capi(outer, (mrb_sym)id, super, 1);
+  return define_class_capi(outer, id_to_sym(id), super, 1);
 }
 VALUE rb_define_module(const char *name) { return (VALUE)mrb_define_module(M, name); }
 VALUE rb_define_module_under(VALUE outer, const char *name) { return (VALUE)mrb_define_module_under(M, CLS(outer), name); }
-VALUE rb_define_module_id_under(VALUE outer, ID id) { return (VALUE)mrb_define_module_under_id(M, CLS(outer), (mrb_sym)id); }
+VALUE rb_define_module_id_under(VALUE outer, ID id) { return (VALUE)mrb_define_module_under_id(M, CLS(outer), id_to_sym(id)); }
 VALUE rb_class_new(VALUE super) {
   if (rb_type(super) != T_CLASS) rb_raise(rb_eTypeError, "wrong argument type %s (expected Class)", display_class(super));
   if (super == rb_cClass) rb_raise(rb_eTypeError, "can't make subclass of Class");
@@ -795,29 +849,29 @@ VALUE rb_const_get(VALUE mod, ID id) {
     for (struct RClass *c = CLS(mod); c && c != M->object_class; c = c->super) {
       if (c->flags & MRB_FL_CLASS_IS_PREPENDED) continue;
       struct RClass *t = (c->tt == MRB_TT_ICLASS) ? c->c : c;
-      if (mrb_const_defined_at(M, mrb_obj_value(t), (mrb_sym)id)) { found_before_obj = 1; break; }
+      if (mrb_const_defined_at(M, mrb_obj_value(t), id_to_sym(id))) { found_before_obj = 1; break; }
     }
-    if (!found_before_obj && mrb_const_defined(M, mrb_obj_value(M->object_class), (mrb_sym)id)) {
-      return V(mrb_const_get(M, mrb_obj_value(M->object_class), (mrb_sym)id));
+    if (!found_before_obj && mrb_const_defined(M, mrb_obj_value(M->object_class), id_to_sym(id))) {
+      return V(mrb_const_get(M, mrb_obj_value(M->object_class), id_to_sym(id)));
     }
   }
-  return V(mrb_const_get(M, MV(mod), (mrb_sym)id));
+  return V(mrb_const_get(M, MV(mod), id_to_sym(id)));
 }
 VALUE rb_const_get_at(VALUE mod, ID id) {
-  mrb_value a[2] = {mrb_symbol_value((mrb_sym)id), mrb_false_value()};
+  mrb_value a[2] = {mrb_symbol_value(id_to_sym(id)), mrb_false_value()};
   return V(mrb_funcall_argv(M, MV(mod), SYM("const_get"), 2, a));
 }
-VALUE rb_const_get_from(VALUE mod, ID id) { return V(mrb_const_get(M, MV(mod), (mrb_sym)id)); }
+VALUE rb_const_get_from(VALUE mod, ID id) { return V(mrb_const_get(M, MV(mod), id_to_sym(id))); }
 void rb_const_set(VALUE mod, ID id, VALUE v) {
-  if (mrb_const_defined_at(M, MV(mod), (mrb_sym)id)) {
+  if (mrb_const_defined_at(M, MV(mod), id_to_sym(id))) {
     rb_warn("already initialized constant %s%s%s",
             mod == rb_cObject ? "" : rb_class2name(mod),
-            mod == rb_cObject ? "" : "::", mrb_sym_name(M, (mrb_sym)id));
+            mod == rb_cObject ? "" : "::", mrb_sym_name(M, id_to_sym(id)));
   }
-  mrb_const_set(M, MV(mod), (mrb_sym)id, MV(v));
+  mrb_const_set(M, MV(mod), id_to_sym(id), MV(v));
 }
-int rb_const_defined(VALUE mod, ID id) { return mrb_const_defined(M, MV(mod), (mrb_sym)id); }
-int rb_const_defined_at(VALUE mod, ID id) { return mrb_const_defined_at(M, MV(mod), (mrb_sym)id); }
+int rb_const_defined(VALUE mod, ID id) { return mrb_const_defined(M, MV(mod), id_to_sym(id)); }
+int rb_const_defined_at(VALUE mod, ID id) { return mrb_const_defined_at(M, MV(mod), id_to_sym(id)); }
 VALUE rb_path2class(const char *path) {
   VALUE cur = rb_cObject;
   const char *p = path;
@@ -828,7 +882,7 @@ VALUE rb_path2class(const char *path) {
     if (!mrb_const_defined_at(M, MV(cur), s)) {
       rb_raise(rb_eArgError, "undefined class/module %s", path);
     }
-    cur = rb_const_get_at(cur, (ID)s);
+    cur = rb_const_get_at(cur, sym_to_id(s));
     int t = rb_type(cur);
     if (t != T_CLASS && t != T_MODULE) {
       rb_raise(rb_eTypeError, "%s does not refer to class/module", path);
@@ -892,13 +946,13 @@ int rb_respond_to(VALUE v, ID id) { return rb_obj_respond_to(v, id, 0); }
 /* klass's instances have the method (ex: a public one) */
 int rb_method_boundp(VALUE klass, ID id, int ex) {
   struct RClass *c = mrb_class_ptr(MV(klass));
-  if (!mrb_obj_respond_to(M, c, (mrb_sym)id)) return 0;
+  if (!mrb_obj_respond_to(M, c, id_to_sym(id))) return 0;
   if (!ex) return 1;
-  mrb_value a[1] = {mrb_symbol_value((mrb_sym)id)};
+  mrb_value a[1] = {mrb_symbol_value(id_to_sym(id))};
   return mrb_test(mrb_funcall_argv(M, mrb_obj_value(c), SYM("public_method_defined?"), 1, a));
 }
 int rb_obj_respond_to(VALUE v, ID id, int priv) {
-  mrb_value a[2] = {mrb_symbol_value((mrb_sym)id), mrb_bool_value(priv)};
+  mrb_value a[2] = {mrb_symbol_value(id_to_sym(id)), mrb_bool_value(priv)};
   return mrb_test(mrb_funcall_argv(M, MV(v), SYM("respond_to?"), 2, a));
 }
 VALUE rb_obj_freeze(VALUE v) { if (!SPECIAL_CONST_P(v)) mrb_obj_freeze(M, MV(v)); return v; }
@@ -913,14 +967,14 @@ VALUE rb_inspect(VALUE v) { return V(mrb_inspect(M, MV(v))); }
 VALUE rb_obj_as_string(VALUE v) { return V(mrb_obj_as_string(M, MV(v))); }
 VALUE rb_any_to_s(VALUE v) { return V(mrb_any_to_s(M, MV(v))); }
 VALUE rb_obj_method(VALUE v, VALUE name) { return V(call1(MV(v), "method", MV(name))); }
-VALUE rb_ivar_get(VALUE v, ID id) { return SPECIAL_CONST_P(v) ? Qnil : V(mrb_iv_get(M, MV(v), (mrb_sym)id)); }
-VALUE rb_ivar_set(VALUE v, ID id, VALUE x) { mrb_iv_set(M, MV(v), (mrb_sym)id, MV(x)); return x; }
-VALUE rb_ivar_defined(VALUE v, ID id) { return SPECIAL_CONST_P(v) ? Qfalse : B(mrb_iv_defined(M, MV(v), (mrb_sym)id)); }
+VALUE rb_ivar_get(VALUE v, ID id) { return SPECIAL_CONST_P(v) ? Qnil : V(mrb_iv_get(M, MV(v), id_to_sym(id))); }
+VALUE rb_ivar_set(VALUE v, ID id, VALUE x) { mrb_iv_set(M, MV(v), id_to_sym(id), MV(x)); return x; }
+VALUE rb_ivar_defined(VALUE v, ID id) { return SPECIAL_CONST_P(v) ? Qfalse : B(mrb_iv_defined(M, MV(v), id_to_sym(id))); }
 VALUE rb_iv_get(VALUE v, const char *name) { return rb_ivar_get(v, rb_intern(name)); }
 VALUE rb_iv_set(VALUE v, const char *name, VALUE x) { return rb_ivar_set(v, rb_intern(name), x); }
 VALUE rb_attr_get(VALUE v, ID id) { return rb_ivar_get(v, id); }
-VALUE rb_cvar_get(VALUE k, ID id) { return V(mrb_cv_get(M, MV(k), (mrb_sym)id)); }
-void rb_cvar_set(VALUE k, ID id, VALUE v) { mrb_cv_set(M, MV(k), (mrb_sym)id, MV(v)); }
+VALUE rb_cvar_get(VALUE k, ID id) { return V(mrb_cv_get(M, MV(k), id_to_sym(id))); }
+void rb_cvar_set(VALUE k, ID id, VALUE v) { mrb_cv_set(M, MV(k), id_to_sym(id), MV(v)); }
 static mrb_sym gvar_sym(const char *name) {
   if (name[0] == '$') return mrb_intern_cstr(M, name);
   size_t n = strlen(name);
@@ -964,7 +1018,7 @@ VALUE rb_check_array_type(VALUE v) { return rb_check_convert_type(v, T_ARRAY, "A
 VALUE rb_check_hash_type(VALUE v) { return rb_check_convert_type(v, T_HASH, "Hash", "to_hash"); }
 VALUE rb_check_funcall(VALUE recv, ID mid, int argc, const VALUE *argv) {
   mrb_value r = MV(recv);
-  mrb_value a[2] = {mrb_symbol_value((mrb_sym)mid), mrb_true_value()};
+  mrb_value a[2] = {mrb_symbol_value(id_to_sym(mid)), mrb_true_value()};
   if (!mrb_test(mrb_funcall_argv(M, r, SYM("respond_to?"), 2, a))) return Qundef;
   return rb_funcallv(recv, mid, argc, argv);
 }
@@ -976,14 +1030,14 @@ VALUE rb_funcallv(VALUE recv, ID mid, int argc, const VALUE *argv) {
   ptr_next_gen();
   mrb_value buf[8];
   mrb_value *mv = mv_array(argc, argv, buf, 8);
-  mrb_value r = mrb_funcall_argv(M, MV(recv), (mrb_sym)mid, argc, mv);
+  mrb_value r = mrb_funcall_argv(M, MV(recv), id_to_sym(mid), argc, mv);
   mv_done(mv, buf);
   return V(r);
 }
 VALUE rb_apply(VALUE recv, ID mid, VALUE args) {
   mrb_value a = MV(rb_Array(args));
   ptr_next_gen();
-  return V(mrb_funcall_argv(M, MV(recv), (mrb_sym)mid, RARRAY_LEN(a), RARRAY_PTR(a)));
+  return V(mrb_funcall_argv(M, MV(recv), id_to_sym(mid), RARRAY_LEN(a), RARRAY_PTR(a)));
 }
 VALUE rb_funcall(VALUE recv, ID mid, int n, ...) {
   VALUE buf[16];
@@ -1036,13 +1090,13 @@ static VALUE send_kw(mrb_value recv, mrb_sym mid, int argc, const VALUE *argv, m
   return V(r);
 }
 VALUE rb_funcallv_kw(VALUE recv, ID mid, int argc, const VALUE *argv, int kw) {
-  return send_kw(MV(recv), (mrb_sym)mid, argc, argv, mrb_nil_value(), kw, 0);
+  return send_kw(MV(recv), id_to_sym(mid), argc, argv, mrb_nil_value(), kw, 0);
 }
 VALUE rb_funcallv_public(VALUE recv, ID mid, int argc, const VALUE *argv) {
-  return send_kw(MV(recv), (mrb_sym)mid, argc, argv, mrb_nil_value(), 0, 1);
+  return send_kw(MV(recv), id_to_sym(mid), argc, argv, mrb_nil_value(), 0, 1);
 }
 VALUE rb_funcallv_public_kw(VALUE recv, ID mid, int argc, const VALUE *argv, int kw) {
-  return send_kw(MV(recv), (mrb_sym)mid, argc, argv, mrb_nil_value(), kw, 1);
+  return send_kw(MV(recv), id_to_sym(mid), argc, argv, mrb_nil_value(), kw, 1);
 }
 struct capi_block { rb_block_call_func_t fn; VALUE data; mrb_value outer_blk; ptrdiff_t iter_ci_idx; };
 static mrb_value block_trampoline(mrb_state *mrb, mrb_value self);
@@ -1056,14 +1110,14 @@ static mrb_value current_block(void) {
   return b ? mrb_obj_value(b) : mrb_nil_value();
 }
 VALUE rb_funcall_passing_block(VALUE recv, ID mid, int argc, const VALUE *argv) {
-  return send_kw(MV(recv), (mrb_sym)mid, argc, argv, current_block(), 0, 1);
+  return send_kw(MV(recv), id_to_sym(mid), argc, argv, current_block(), 0, 1);
 }
 VALUE rb_funcall_with_block(VALUE recv, ID mid, int argc, const VALUE *argv, VALUE blk) {
   ptr_next_gen();
-  return send_kw(MV(recv), (mrb_sym)mid, argc, argv, MV(blk), 0, 1);
+  return send_kw(MV(recv), id_to_sym(mid), argc, argv, MV(blk), 0, 1);
 }
 VALUE rb_funcall_with_block_kw(VALUE recv, ID mid, int argc, const VALUE *argv, VALUE blk, int kw) {
-  return send_kw(MV(recv), (mrb_sym)mid, argc, argv, MV(blk), kw, 1);
+  return send_kw(MV(recv), id_to_sym(mid), argc, argv, MV(blk), kw, 1);
 }
 VALUE rb_call_super_kw(int argc, const VALUE *argv, int kw_splat) {
   ptr_next_gen();
@@ -1077,7 +1131,7 @@ VALUE rb_call_super_kw(int argc, const VALUE *argv, int kw_splat) {
   if (sc) m = mrb_method_search_vm(M, &sc, mid);
   if (!sc || MRB_METHOD_UNDEF_P(m)) {
     VALUE *mm_av = (VALUE *)mrb_malloc(M, sizeof(VALUE) * (size_t)(argc + 1));
-    mm_av[0] = ID2SYM(mid);
+    mm_av[0] = ID2SYM(sym_to_id(mid));
     for (int i = 0; i < argc; i++) mm_av[i + 1] = argv[i];
     VALUE r = send_kw(recv, SYM("method_missing"), argc + 1, mm_av, current_block(), kw_splat && argc > 0, 0);
     mrb_free(M, mm_av);
@@ -1220,7 +1274,7 @@ VALUE rb_block_call(VALUE obj, ID mid, int argc, const VALUE *argv, rb_block_cal
   mrb_value blk = fn ? block_proc(fn, data, current_block(), iter_ci_idx) : current_block();
   mrb_value buf[8];
   mrb_value *mv = mv_array(argc, argv, buf, 8);
-  mrb_value r = mrb_funcall_with_block(M, MV(obj), (mrb_sym)mid, argc, mv, blk);
+  mrb_value r = mrb_funcall_with_block(M, MV(obj), id_to_sym(mid), argc, mv, blk);
   mv_done(mv, buf);
   return V(r);
 }
@@ -1262,12 +1316,12 @@ VALUE rb_eval_string_protect(const char *src, int *state) {
 VALUE rb_require(const char *name) { mrb_value s = mrb_str_new_cstr(M, name); return V(mrb_funcall_argv(M, kernel(), SYM("require"), 1, &s)); }
 VALUE rb_f_require(VALUE self, VALUE name) { (void)self; mrb_value s = MV(name); return V(mrb_funcall_argv(M, kernel(), SYM("require"), 1, &s)); }
 VALUE rb_current_receiver(void) { return V(M->c->ci->stack[0]); }
-ID rb_frame_this_func(void) { return M->c->ci->mid; }
+ID rb_frame_this_func(void) { return sym_to_id(M->c->ci->mid); }
 VALUE rb_enumeratorize(VALUE obj, VALUE meth, int argc, const VALUE *argv) {
   VALUE *av = (VALUE *)mrb_malloc(M, sizeof(VALUE) * (size_t)(argc + 1));
   av[0] = meth;
   for (int i = 0; i < argc; i++) av[i + 1] = argv[i];
-  VALUE r = rb_funcallv(obj, SYM("enum_for"), argc + 1, av);
+  VALUE r = rb_funcallv(obj, ID_OF("enum_for"), argc + 1, av);
   mrb_free(M, av);
   return r;
 }
@@ -1346,7 +1400,7 @@ int rb_get_kwargs(VALUE hash, const ID *table, int required, int optional, VALUE
   mrb_value h = NIL_P(hash) ? mrb_nil_value() : MV(hash);
   mrb_value missing = mrb_nil_value();
   for (int i = 0; i < required + optional; i++) {
-    mrb_value key = mrb_symbol_value((mrb_sym)table[i]);
+    mrb_value key = mrb_symbol_value(id_to_sym(table[i]));
     if (!mrb_nil_p(h) && mrb_hash_key_p(M, h, key)) {
       if (values) values[i] = V(mrb_hash_delete_key(M, h, key));
       found++;
@@ -1503,7 +1557,7 @@ VALUE rb_str_catf(VALUE str, const char *fmt, ...) {
   va_end(ap);
   return str;
 }
-VALUE rb_f_sprintf(int argc, const VALUE *argv) { return rb_funcallv(rb_mKernel, SYM("format"), argc, argv); }
+VALUE rb_f_sprintf(int argc, const VALUE *argv) { return rb_funcallv(rb_mKernel, ID_OF("format"), argc, argv); }
 VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) {
   VALUE *av = (VALUE *)mrb_malloc(M, sizeof(VALUE) * (size_t)(argc + 1));
   av[0] = fmt;
@@ -2018,14 +2072,14 @@ VALUE rb_ary_subseq(VALUE a, long beg, long len) {
   mrb_value args[2] = {mrb_int_value(M, beg), mrb_int_value(M, len)};
   return V(mrb_funcall_argv(M, need_ary(a), SYM("[]"), 2, args));
 }
-VALUE rb_ary_aref(int argc, const VALUE *argv, VALUE a) { return rb_funcallv(a, SYM("[]"), argc, argv); }
+VALUE rb_ary_aref(int argc, const VALUE *argv, VALUE a) { return rb_funcallv(a, ID_OF("[]"), argc, argv); }
 VALUE rb_ary_to_ary(VALUE v) { VALUE a = rb_check_array_type(v); return NIL_P(a) ? rb_ary_new_from_args(1, v) : a; }
 VALUE rb_ary_to_s(VALUE a) { return V(call0(MV(a), "to_s")); }
 VALUE rb_ary_cat(VALUE a, const VALUE *v, long n) { for (long i = 0; i < n; i++) rb_ary_push(a, v[i]); return a; }
 VALUE rb_ary_freeze(VALUE a) { return rb_obj_freeze(a); }
 VALUE rb_ary_sort_bang(VALUE a) { call0(need_ary(a), "sort!"); return a; }
 VALUE rb_ary_resize(VALUE a, long n) { mrb_ary_resize(M, need_ary(a), n); return a; }
-VALUE rb_ary_last(int argc, const VALUE *argv, VALUE a) { return rb_funcallv(a, SYM("last"), argc, argv); }
+VALUE rb_ary_last(int argc, const VALUE *argv, VALUE a) { return rb_funcallv(a, ID_OF("last"), argc, argv); }
 VALUE rb_ary_resurrect(VALUE a) { return rb_ary_dup(a); }
 VALUE rb_get_values_at(VALUE obj, long olen, int argc, const VALUE *argv, VALUE (*func)(VALUE, long)) {
   VALUE r = rb_ary_new_capa(argc);
@@ -2120,7 +2174,7 @@ VALUE rb_struct_define(const char *name, ...) {
   if (name) mrb_ary_push(M, a, mrb_str_new_cstr(M, name));
   va_list ap;
   va_start(ap, name);
-  for (const char *m; (m = va_arg(ap, const char *)) != NULL; ) mrb_ary_push(M, a, mrb_symbol_value(rb_intern(m)));
+  for (const char *m; (m = va_arg(ap, const char *)) != NULL; ) mrb_ary_push(M, a, mrb_symbol_value(mrb_intern_cstr(M, m)));
   va_end(ap);
   return V(mrb_funcall_argv(M, MV(rb_cStruct), SYM("new"), RARRAY_LEN(a), RARRAY_PTR(a)));
 }
@@ -2178,7 +2232,7 @@ VALUE rb_struct_aset(VALUE s, VALUE i, VALUE v) {
   mrb_funcall_argv(M, m, SYM("[]="), 2, a);
   return v;
 }
-VALUE rb_struct_getmember(VALUE s, ID id) { return V(call1(MV(s), "[]", mrb_symbol_value((mrb_sym)id))); }
+VALUE rb_struct_getmember(VALUE s, ID id) { return V(call1(MV(s), "[]", mrb_symbol_value(id_to_sym(id)))); }
 VALUE rb_time_new(time_t sec, long usec) {
   mrb_value a[2] = {mrb_int_value(M, (mrb_int)sec), mrb_int_value(M, usec)};
   return V(mrb_funcall_argv(M, MV(rb_cTime), SYM("at"), 2, a));
@@ -2253,10 +2307,10 @@ VALUE rb_struct_s_members(VALUE k) {
 }
 
 int rb_obj_method_arity(VALUE obj, ID mid) {
-  return (int)mrb_integer(call0(call1(MV(obj), "method", mrb_symbol_value((mrb_sym)mid)), "arity"));
+  return (int)mrb_integer(call0(call1(MV(obj), "method", mrb_symbol_value(id_to_sym(mid))), "arity"));
 }
 int rb_mod_method_arity(VALUE mod, ID mid) {
-  return (int)mrb_integer(call0(call1(MV(mod), "instance_method", mrb_symbol_value((mrb_sym)mid)), "arity"));
+  return (int)mrb_integer(call0(call1(MV(mod), "instance_method", mrb_symbol_value(id_to_sym(mid))), "arity"));
 }
 int rb_proc_arity(VALUE p) { return (int)mrb_integer(call0(MV(p), "arity")); }
 
@@ -2268,7 +2322,7 @@ static int ivar_each_i(mrb_state *mrb, mrb_sym sym, mrb_value val, void *p) {
   if (e->is_mod && (!name || name[0] != '@')) return 0;
   if (e->pass == 1 && name[1] != '@') return 0;
   if (e->pass == 2 && name[1] == '@') return 0;
-  if (e->fn((ID)sym, V(val), e->arg) == ST_STOP) { e->stopped = 1; return 1; }
+  if (e->fn(sym_to_id(sym), V(val), e->arg) == ST_STOP) { e->stopped = 1; return 1; }
   return 0;
 }
 void rb_ivar_foreach(VALUE obj, int (*fn)(ID, VALUE, st_data_t), st_data_t arg) {
@@ -2349,9 +2403,99 @@ void rb_str_update(VALUE s, long beg, long len, VALUE v) {
   mrb_value a[3] = {mrb_int_value(M, beg), mrb_int_value(M, len), MV(v)};
   mrb_funcall_argv(M, MV(s), SYM("[]="), 3, a);
 }
-VALUE rb_io_puts(int argc, const VALUE *argv, VALUE out) { return rb_funcallv(out, SYM("puts"), argc, argv); }
+VALUE rb_io_puts(int argc, const VALUE *argv, VALUE out) { return rb_funcallv(out, ID_OF("puts"), argc, argv); }
 VALUE rb_p(VALUE v) { return V(call1(kernel(), "p", MV(v))); }
 void rb_ext_ractor_safe(bool safe) { (void)safe; }
+
+struct rb_ractor_local_key_struct {
+  const struct rb_ractor_local_storage_type *type;
+  void *ptr;
+  VALUE val; /* registered with the GC */
+  bool has_val;
+};
+static void ractor_local_free(void *ptr) { ruby_xfree(ptr); }
+const struct rb_ractor_local_storage_type rb_ractor_local_storage_type_free = { NULL, ractor_local_free };
+rb_ractor_local_key_t rb_ractor_local_storage_ptr_newkey(const struct rb_ractor_local_storage_type *type) {
+  rb_ractor_local_key_t key = (rb_ractor_local_key_t)calloc(1, sizeof(*key));
+  if (!key) rb_memerror();
+  key->type = type;
+  return key;
+}
+void *rb_ractor_local_storage_ptr(rb_ractor_local_key_t key) { return key->ptr; }
+void rb_ractor_local_storage_ptr_set(rb_ractor_local_key_t key, void *ptr) { key->ptr = ptr; }
+rb_ractor_local_key_t rb_ractor_local_storage_value_newkey(void) {
+  rb_ractor_local_key_t key = rb_ractor_local_storage_ptr_newkey(NULL);
+  key->val = Qnil;
+  rb_gc_register_address(&key->val);
+  return key;
+}
+VALUE rb_ractor_local_storage_value(rb_ractor_local_key_t key) { return key->has_val ? key->val : Qnil; }
+bool rb_ractor_local_storage_value_lookup(rb_ractor_local_key_t key, VALUE *val) {
+  if (key->has_val && val) *val = key->val;
+  return key->has_val;
+}
+void rb_ractor_local_storage_value_set(rb_ractor_local_key_t key, VALUE val) {
+  key->val = val;
+  key->has_val = true;
+}
+
+void rb_eof_error(void) { rb_raise(rb_eEOFError, "end of file reached"); }
+int rb_during_gc(void) { return 0; }
+void rb_attr(VALUE klass, ID id, int read, int write, int ex) {
+  (void)ex;
+  VALUE name = ID2SYM(id);
+  if (read) rb_funcall(klass, rb_intern("attr_reader"), 1, name);
+  if (write) rb_funcall(klass, rb_intern("attr_writer"), 1, name);
+}
+VALUE *rb_ruby_verbose_ptr(void) {
+  static VALUE verbose;
+  verbose = rb_gv_get("$VERBOSE");
+  return &verbose;
+}
+VALUE *rb_ruby_debug_ptr(void) {
+  static VALUE debug;
+  debug = rb_gv_get("$DEBUG");
+  return &debug;
+}
+
+/* MRI's iseq functions over oruby's RubyVM::InstructionSequence stand-in
+   (core_ext 43_source_range.rb; TracePoint#instruction_sequence gives one
+   for script_compiled): its rb_iseq_t * is the object */
+static VALUE iseq_obj(const rb_iseq_t *iseq) { return (VALUE)(uintptr_t)iseq; }
+VALUE rb_iseqw_new(VALUE iseq);
+VALUE rb_iseqw_new(VALUE iseq) { return iseq; }
+const rb_iseq_t *rb_iseqw_to_iseq(VALUE iseqw);
+const rb_iseq_t *rb_iseqw_to_iseq(VALUE iseqw) {
+  VALUE klass = rb_path2class("RubyVM::InstructionSequence");
+  if (!RTEST(rb_obj_is_kind_of(iseqw, klass))) {
+    rb_raise(rb_eTypeError, "wrong argument type %s (expected RubyVM::InstructionSequence)", rb_obj_classname(iseqw));
+  }
+  return (const rb_iseq_t *)(uintptr_t)iseqw;
+}
+VALUE rb_iseq_type(const rb_iseq_t *iseq);
+VALUE rb_iseq_type(const rb_iseq_t *iseq) { return rb_funcall(iseq_obj(iseq), rb_intern("__oruby_type"), 0); }
+VALUE rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc);
+VALUE rb_iseq_parameters(const rb_iseq_t *iseq, int is_proc) { (void)iseq; (void)is_proc; return rb_ary_new(); }
+void rb_iseq_code_location(const rb_iseq_t *iseq, int *first_lineno, int *first_column, int *last_lineno, int *last_column);
+void rb_iseq_code_location(const rb_iseq_t *iseq, int *first_lineno, int *first_column, int *last_lineno, int *last_column) {
+  VALUE obj = iseq_obj(iseq);
+  if (first_lineno) *first_lineno = NUM2INT(rb_funcall(obj, rb_intern("first_lineno"), 0));
+  if (last_lineno) *last_lineno = NUM2INT(rb_funcall(obj, rb_intern("last_lineno"), 0));
+  if (first_column) *first_column = 0;
+  if (last_column) *last_column = 0;
+}
+VALUE rb_iseq_realpath(const rb_iseq_t *iseq);
+VALUE rb_iseq_realpath(const rb_iseq_t *iseq) { return rb_funcall(iseq_obj(iseq), rb_intern("absolute_path"), 0); }
+VALUE rb_iseq_path(const rb_iseq_t *iseq);
+VALUE rb_iseq_path(const rb_iseq_t *iseq) { return rb_funcall(iseq_obj(iseq), rb_intern("path"), 0); }
+VALUE rb_iseq_label(const rb_iseq_t *iseq);
+VALUE rb_iseq_label(const rb_iseq_t *iseq) { return rb_funcall(iseq_obj(iseq), rb_intern("label"), 0); }
+VALUE rb_iseq_first_lineno(const rb_iseq_t *iseq);
+VALUE rb_iseq_first_lineno(const rb_iseq_t *iseq) { return rb_funcall(iseq_obj(iseq), rb_intern("first_lineno"), 0); }
+void rb_objspace_each_objects(int (*callback)(void *, void *, size_t, void *), void *data) {
+  (void)callback; (void)data;
+}
+size_t rb_obj_memsize_of(VALUE obj) { (void)obj; return 0; }
 
 /* ------------------------------------------------------------------ */
 /* GC                                                                  */
@@ -2465,11 +2609,30 @@ VALUE rb_data_object_zalloc(VALUE klass, size_t size, RUBY_DATA_FUNC mark, RUBY_
   if (!p) rb_memerror();
   return data_new(klass, p, NULL, mark, dfree);
 }
+/* Object#dup and #clone of a Data object allocate a bare RData (mruby knows
+   no allocator), with no capi_data in it. MRI would have run the class's
+   allocator before initialize_copy: it runs when an accessor first meets
+   such an object, and the capi_data it made moves in (Nokogiri's
+   Document#dup fills DATA_PTR of an Object#dup copy). */
+static struct capi_data *capi_data_adopt(struct RData *rd) {
+  struct RClass *c = mrb_class_real(rd->c);
+  rb_alloc_func_t fn = c ? rb_get_alloc_func((VALUE)c) : NULL;
+  if (!fn || fn == default_alloc_func) return NULL;
+  struct RData *nd = (struct RData *)fn((VALUE)c);
+  if (SPECIAL_CONST_P((VALUE)nd) || nd->tt != MRB_TT_CDATA || nd->type != &capi_data_type || !nd->data) return NULL;
+  if (rd->data || rd->type) return NULL; /* the allocator saw to it */
+  rd->data = nd->data;
+  rd->type = &capi_data_type;
+  nd->data = NULL;
+  return (struct capi_data *)rd->data;
+}
 static struct capi_data *capi_data_of(VALUE v) {
   if (SPECIAL_CONST_P(v)) return NULL;
-  struct RBasic *b = (struct RBasic *)v;
-  if (b->tt != MRB_TT_CDATA || ((struct RData *)b)->type != &capi_data_type) return NULL;
-  return (struct capi_data *)((struct RData *)b)->data;
+  struct RData *rd = (struct RData *)v;
+  if (rd->tt != MRB_TT_CDATA) return NULL;
+  if (rd->type == &capi_data_type) return (struct capi_data *)rd->data;
+  if (!rd->type && !rd->data) return capi_data_adopt(rd);
+  return NULL;
 }
 int rb_typeddata_inherited_p(const rb_data_type_t *child, const rb_data_type_t *parent) {
   for (; child; child = child->parent) if (child == parent) return 1;
@@ -2503,6 +2666,62 @@ int rb_capi_typeddata_p(VALUE v) { struct capi_data *d = capi_data_of(v); return
 /* memory                                                              */
 
 void *ruby_xmalloc(size_t n) { void *p = malloc(n ? n : 1); if (!p) rb_memerror(); return p; }
+void *rb_alloc_tmp_buffer(volatile VALUE *store, long len) {
+  if (len < 0) rb_raise(rb_eArgError, "negative buffer size (or size too big)");
+  mrb_value s = mrb_str_new(M, NULL, (mrb_int)len);
+  *store = V(s);
+  return RSTRING_PTR(s);
+}
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *store, size_t len, size_t count) {
+  (void)count;
+  if (len > (size_t)MRB_INT_MAX) rb_raise(rb_eArgError, "negative buffer size (or size too big)");
+  return rb_alloc_tmp_buffer(store, (long)len);
+}
+void *rb_alloc_tmp_buffer2(volatile VALUE *store, long count, size_t elsize) {
+  if (count < 0 || (elsize && (size_t)count > (size_t)MRB_INT_MAX / elsize)) {
+    ruby_malloc_size_overflow((size_t)count, elsize);
+  }
+  return rb_alloc_tmp_buffer(store, (long)((size_t)count * elsize));
+}
+void rb_free_tmp_buffer(volatile VALUE *store) { *store = 0; }
+
+/* MRI's util.c: the digits of str in base, as many as there are */
+unsigned long ruby_scan_digits(const char *str, ssize_t len, int base, size_t *retlen, int *overflow) {
+  const char *start = str;
+  unsigned long ret = 0, x, mul_overflow = (~(unsigned long)0) / base;
+  *overflow = 0;
+  if (!len) {
+    *retlen = 0;
+    return 0;
+  }
+  do {
+    int c = (unsigned char)*str++, d;
+    if ('0' <= c && c <= '9') d = c - '0';
+    else if ('a' <= c && c <= 'z') d = c - 'a' + 10;
+    else if ('A' <= c && c <= 'Z') d = c - 'A' + 10;
+    else d = -1;
+    if (d == -1 || base <= d) {
+      --str;
+      break;
+    }
+    if (mul_overflow < ret) *overflow = 1;
+    ret *= base;
+    x = ret;
+    ret += d;
+    if (ret < x) *overflow = 1;
+  } while (len < 0 || --len);
+  *retlen = (size_t)(str - start);
+  return ret;
+}
+char *ruby_strdup(const char *str) {
+  size_t len = strlen(str) + 1;
+  char *p = (char *)ruby_xmalloc(len);
+  memcpy(p, str, len);
+  return p;
+}
+void ruby_malloc_size_overflow(size_t count, size_t elsize) {
+  rb_raise(rb_eArgError, "malloc: possible integer overflow (%zu*%zu)", count, elsize);
+}
 void *ruby_xmalloc2(size_t n, size_t size) {
   if (size && n > SIZE_MAX / size) rb_raise(rb_eArgError, "malloc: possible integer overflow");
   return ruby_xmalloc(n * size);
@@ -2777,10 +2996,10 @@ VALUE rb_str_encode(VALUE s, VALUE to, int ecflags, VALUE ecopts) {
   VALUE d = rb_str_dup(s);
   if (NIL_P(ecopts) && ecflags == 0) return V(call1(MV(d), "encode", MV(to)));
   VALUE kw = NIL_P(ecopts) ? rb_hash_new() : rb_hash_dup(ecopts);
-  if (ecflags & 2) rb_hash_aset(kw, ID2SYM(SYM("invalid")), ID2SYM(SYM("replace")));
-  if (ecflags & 32) rb_hash_aset(kw, ID2SYM(SYM("undef")), ID2SYM(SYM("replace")));
+  if (ecflags & 2) rb_hash_aset(kw, ID2SYM(sym_to_id(SYM("invalid"))), ID2SYM(sym_to_id(SYM("replace"))));
+  if (ecflags & 32) rb_hash_aset(kw, ID2SYM(sym_to_id(SYM("undef"))), ID2SYM(sym_to_id(SYM("replace"))));
   VALUE args[2] = {to, kw};
-  return rb_funcallv_kw(d, SYM("encode"), 2, args, 1);
+  return rb_funcallv_kw(d, ID_OF("encode"), 2, args, 1);
 }
 int rb_enc_str_asciionly_p(VALUE s) { return mrb_test(call0(MV(s), "ascii_only?")); }
 int rb_enc_str_coderange(VALUE s) {
@@ -2800,9 +3019,9 @@ static int ascii_bytes(const char *p, long n) {
 }
 ID rb_intern3(const char *p, long n, rb_encoding *e) {
   if (!e || e == rb_utf8_encoding() || e == rb_usascii_encoding() || (e->ascii_compatible && !e->dummy && ascii_bytes(p, n))) {
-    return mrb_intern(M, p, (size_t)n);
+    return sym_to_id(mrb_intern(M, p, (size_t)n));
   }
-  return oruby_intern_enc(M, p, (size_t)n, oruby_sym_enc_slot(e->name));
+  return sym_to_id(oruby_intern_enc(M, p, (size_t)n, oruby_sym_enc_slot(e->name)));
 }
 VALUE rb_enc_reg_new(const char *p, long n, rb_encoding *e, int opts) { return rb_reg_new_str(rb_enc_str_new(p, n, e), opts); }
 rb_encoding *rb_enc_compatible(VALUE a, VALUE b) {
@@ -2884,12 +3103,14 @@ int ruby_vm_destruct(ruby_vm_t *vm) { (void)vm; return 0; }
 /* The state is closing: what the C API holds of it goes, so that another
    state can bind it (an extension's Init runs again there). */
 static void capi_gvars_reset(void);
+static void capi_hooks_reset(void);
 static void capi_unbind(mrb_state *mrb) {
   if (mrb != M) return;
   pthread_mutex_lock(&roots_lock);
   nroots = 0;
   pthread_mutex_unlock(&roots_lock);
   capi_gvars_reset();
+  capi_hooks_reset();
   errinfo = Qnil;
   jump_exc = mrb_nil_value();
   errinfo_registered = 0;
@@ -2904,6 +3125,172 @@ static void capi_unbind(mrb_state *mrb) {
 /* Opens the library at path (its symbols global, as MRI's dln has them)
    and finds init in it; NULL with the message otherwise. The C API it
    calls is the running oruby's, which exports it. */
+#ifdef _WIN32
+static void orb_capi_win_error(char *msg, size_t msglen, const char *path) {
+  char buf[256];
+  DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
+                           GetLastError(), 0, buf, sizeof(buf), NULL);
+  while (n > 0 && (buf[n - 1] == '\r' || buf[n - 1] == '\n' || buf[n - 1] == '.')) buf[--n] = '\0';
+  snprintf(msg, msglen, "%s - %s", n ? buf : "LoadLibrary failed", path);
+}
+
+/* Extension DLLs import the C API from a stand-in, oruby-capi-1.dll
+   (gem/capi/winstub writes it from the program's exports): the program
+   loads it first, so an extension's imports find it by name, and fills its
+   jump slots with the program's functions, so a call before the binding
+   below reaches them too. Once an extension is loaded, its imports from
+   the stand-in (and those of any module loaded with it) are bound to the
+   program's own exports: functions straight, variables to the program's,
+   as MRI's are bound to its DLL. */
+#define ORB_CAPI_STUB "oruby-capi-1.dll"
+static HMODULE orb_capi_stub, orb_capi_exe;
+/* kernel32's (psapi.h has it only for some _WIN32_WINNT) */
+BOOL WINAPI K32EnumProcessModules(HANDLE, HMODULE *, DWORD, LPDWORD);
+
+static IMAGE_EXPORT_DIRECTORY *orb_capi_exports(HMODULE m) {
+  BYTE *base = (BYTE *)m;
+  IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+  IMAGE_DATA_DIRECTORY d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+  return d.VirtualAddress ? (IMAGE_EXPORT_DIRECTORY *)(base + d.VirtualAddress) : NULL;
+}
+
+int orb_capi_win_stub(const char *path, char *msg, size_t msglen) {
+  if (orb_capi_stub) return 1;
+  wchar_t wpath[32768];
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 32768)) {
+    orb_capi_win_error(msg, msglen, path);
+    return 0;
+  }
+  HMODULE s = LoadLibraryExW(wpath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+  if (!s) {
+    orb_capi_win_error(msg, msglen, path);
+    return 0;
+  }
+  orb_capi_exe = GetModuleHandleW(NULL);
+  IMAGE_EXPORT_DIRECTORY *ed = orb_capi_exports(s);
+  if (!ed) {
+    snprintf(msg, msglen, "%s exports nothing", path);
+    FreeLibrary(s);
+    return 0;
+  }
+  BYTE *base = (BYTE *)s;
+  DWORD *funcs = (DWORD *)(base + ed->AddressOfFunctions);
+  DWORD *names = (DWORD *)(base + ed->AddressOfNames);
+  WORD *ords = (WORD *)(base + ed->AddressOfNameOrdinals);
+  for (DWORD i = 0; i < ed->NumberOfNames; i++) {
+    BYTE *addr = base + funcs[ords[i]];
+    void *target = (void *)GetProcAddress(orb_capi_exe, (const char *)(base + names[i]));
+    if (!target) continue;
+    if (addr[0] == 0xFF && addr[1] == 0x25) {
+      /* jmp [rip+disp32]: its slot (in the stand-in's .data) */
+      int32_t disp;
+      memcpy(&disp, addr + 2, 4);
+      *(void **)(addr + 6 + disp) = target;
+    } else {
+      /* a variable: its value now, for a read before the binding */
+      memcpy(addr, target, sizeof(VALUE));
+    }
+  }
+  orb_capi_stub = s;
+  return 1;
+}
+
+/* m's imports from the stand-in bound to the program's exports; 0 with the
+   message for one the program lacks */
+static int orb_capi_win_bind(HMODULE m, char *msg, size_t msglen) {
+  BYTE *base = (BYTE *)m;
+  IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+  IMAGE_DATA_DIRECTORY d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (!d.VirtualAddress) return 1;
+  for (IMAGE_IMPORT_DESCRIPTOR *imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + d.VirtualAddress); imp->Name; imp++) {
+    if (_stricmp((const char *)(base + imp->Name), ORB_CAPI_STUB) != 0) continue;
+    IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+    if (!imp->OriginalFirstThunk) {
+      snprintf(msg, msglen, "imports from " ORB_CAPI_STUB " without their names");
+      return 0;
+    }
+    IMAGE_THUNK_DATA *ilt = (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk);
+    for (size_t i = 0; ilt[i].u1.AddressOfData; i++) {
+      if (IMAGE_SNAP_BY_ORDINAL(ilt[i].u1.Ordinal)) {
+        snprintf(msg, msglen, "an import from " ORB_CAPI_STUB " by ordinal");
+        return 0;
+      }
+      const char *name = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + ilt[i].u1.AddressOfData))->Name;
+      ULONGLONG target = (ULONGLONG)(uintptr_t)GetProcAddress(orb_capi_exe, name);
+      if (!target) {
+        snprintf(msg, msglen, "undefined symbol: %s (not in this oruby's C API)", name);
+        return 0;
+      }
+      if (iat[i].u1.Function == target) continue;
+      DWORD old;
+      if (!VirtualProtect(&iat[i], sizeof(iat[i]), PAGE_READWRITE, &old)) {
+        snprintf(msg, msglen, "VirtualProtect failed binding %s", name);
+        return 0;
+      }
+      iat[i].u1.Function = target;
+      VirtualProtect(&iat[i], sizeof(iat[i]), old, &old);
+    }
+  }
+  return 1;
+}
+
+/* every loaded module's imports from the stand-in bound (an extension and
+   any DLL of its own that imports the C API) */
+static int orb_capi_win_bind_all(char *msg, size_t msglen) {
+  HMODULE mods[1024];
+  DWORD need = 0;
+  if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &need)) {
+    orb_capi_win_error(msg, msglen, "EnumProcessModules");
+    return 0;
+  }
+  DWORD n = need / sizeof(HMODULE);
+  if (n > 1024) n = 1024;
+  for (DWORD i = 0; i < n; i++) {
+    if (mods[i] == orb_capi_stub || mods[i] == orb_capi_exe) continue;
+    if (!orb_capi_win_bind(mods[i], msg, msglen)) return 0;
+  }
+  return 1;
+}
+
+void *orb_capi_dlopen(const char *path, const char *init, char *msg, size_t msglen) {
+  wchar_t wpath[32768];
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 32768)) {
+    orb_capi_win_error(msg, msglen, path);
+    return NULL;
+  }
+  /* the marker first, from the image alone: no DllMain and none of its
+     imports run, so an MRI-built extension never pulls MRI's DLL in */
+  HMODULE probe = LoadLibraryExW(wpath, NULL, DONT_RESOLVE_DLL_REFERENCES);
+  if (!probe) {
+    orb_capi_win_error(msg, msglen, path);
+    return NULL;
+  }
+  FARPROC marker = GetProcAddress(probe, "oruby_capi_abi_1");
+  FreeLibrary(probe);
+  if (!marker) {
+    snprintf(msg, msglen, "%s: not built against oruby's C API headers (an extension built for MRI?): rebuild it with oruby", path);
+    return NULL;
+  }
+  HMODULE h = LoadLibraryExW(wpath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+  if (!h) {
+    orb_capi_win_error(msg, msglen, path);
+    return NULL;
+  }
+  char bmsg[400];
+  if (orb_capi_stub && !orb_capi_win_bind_all(bmsg, sizeof(bmsg))) {
+    snprintf(msg, msglen, "%s - %s", bmsg, path);
+    FreeLibrary(h);
+    return NULL;
+  }
+  FARPROC fn = GetProcAddress(h, init);
+  if (!fn) {
+    orb_capi_win_error(msg, msglen, path);
+    FreeLibrary(h);
+    return NULL;
+  }
+  return (void *)fn;
+}
+#else
 void *orb_capi_dlopen(const char *path, const char *init, char *msg, size_t msglen) {
   /* every symbol bound now: a function of the API oruby lacks is a
      LoadError here, not a crash where it is first called */
@@ -2925,6 +3312,32 @@ void *orb_capi_dlopen(const char *path, const char *init, char *msg, size_t msgl
   }
   return fn;
 }
+#endif
+
+#ifdef _WIN32
+#include <fcntl.h>
+/* MRI's win32 helpers: a multibyte string in code page cp as a malloc'ed
+   wide one (free it with free/xfree), plen its length without the NUL */
+WCHAR *rb_w32_mbstr_to_wstr(UINT cp, const char *str, int clen, long *plen) {
+  int n = MultiByteToWideChar(cp, 0, str, clen, NULL, 0);
+  WCHAR *w = (WCHAR *)ruby_xmalloc(sizeof(WCHAR) * (size_t)(n + 1));
+  MultiByteToWideChar(cp, 0, str, clen, w, n);
+  w[n] = 0;
+  if (plen) *plen = (clen == -1 && n > 0) ? n - 1 : n;
+  return w;
+}
+int rb_w32_wopen(const WCHAR *path, int oflag, ...) {
+  int pmode = 0;
+  if (oflag & O_CREAT) {
+    va_list ap;
+    va_start(ap, oflag);
+    pmode = va_arg(ap, int);
+    va_end(ap);
+  }
+  return _wopen(path, oflag | O_NOINHERIT, pmode);
+}
+int rb_w32_close(int fd) { return _close(fd); }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Quick-win C-API additions                                           */
@@ -3071,11 +3484,11 @@ VALUE rb_ident_hash_new(void) {
 }
 
 void rb_alias(VALUE klass, ID new_name, ID old_name) {
-  mrb_alias_method(M, mrb_class_ptr(MV(klass)), (mrb_sym)new_name, (mrb_sym)old_name);
+  mrb_alias_method(M, mrb_class_ptr(MV(klass)), id_to_sym(new_name), id_to_sym(old_name));
 }
 
 void rb_undef(VALUE klass, ID name) {
-  mrb_undef_method_id(M, mrb_class_ptr(MV(klass)), (mrb_sym)name);
+  mrb_undef_method_id(M, mrb_class_ptr(MV(klass)), id_to_sym(name));
 }
 
 VALUE rb_mod_ancestors(VALUE mod) {
@@ -3182,23 +3595,23 @@ VALUE rb_gc_latest_gc_info(VALUE hash_or_key) {
     : (M->gc.state == MRB_GC_STATE_MARK ? "marking" : "sweeping");
   if (SYMBOL_P(hash_or_key)) {
     ID id = SYM2ID(hash_or_key);
-    if (id == SYM("major_by")) return Qnil;
-    if (id == SYM("gc_by")) return ID2SYM(SYM("newobj"));
-    if (id == SYM("have_finalizer")) return Qfalse;
-    if (id == SYM("immediate_sweep")) return Qtrue;
-    if (id == SYM("state")) return ID2SYM(rb_intern(state_name));
-    if (id == SYM("weak_references_count")) return INT2FIX(0);
-    if (id == SYM("retained_weak_references_count")) return INT2FIX(0);
+    if (id_to_sym(id) == SYM("major_by")) return Qnil;
+    if (id_to_sym(id) == SYM("gc_by")) return ID2SYM(sym_to_id(SYM("newobj")));
+    if (id_to_sym(id) == SYM("have_finalizer")) return Qfalse;
+    if (id_to_sym(id) == SYM("immediate_sweep")) return Qtrue;
+    if (id_to_sym(id) == SYM("state")) return ID2SYM(rb_intern(state_name));
+    if (id_to_sym(id) == SYM("weak_references_count")) return INT2FIX(0);
+    if (id_to_sym(id) == SYM("retained_weak_references_count")) return INT2FIX(0);
     rb_raise(rb_eArgError, "unknown key: %s", rb_id2name(id));
   }
   VALUE h = NIL_P(hash_or_key) ? rb_hash_new() : hash_or_key;
-  rb_hash_aset(h, ID2SYM(SYM("major_by")), Qnil);
-  rb_hash_aset(h, ID2SYM(SYM("gc_by")), ID2SYM(SYM("newobj")));
-  rb_hash_aset(h, ID2SYM(SYM("have_finalizer")), Qfalse);
-  rb_hash_aset(h, ID2SYM(SYM("immediate_sweep")), Qtrue);
-  rb_hash_aset(h, ID2SYM(SYM("state")), ID2SYM(rb_intern(state_name)));
-  rb_hash_aset(h, ID2SYM(SYM("weak_references_count")), INT2FIX(0));
-  rb_hash_aset(h, ID2SYM(SYM("retained_weak_references_count")), INT2FIX(0));
+  rb_hash_aset(h, ID2SYM(sym_to_id(SYM("major_by"))), Qnil);
+  rb_hash_aset(h, ID2SYM(sym_to_id(SYM("gc_by"))), ID2SYM(sym_to_id(SYM("newobj"))));
+  rb_hash_aset(h, ID2SYM(sym_to_id(SYM("have_finalizer"))), Qfalse);
+  rb_hash_aset(h, ID2SYM(sym_to_id(SYM("immediate_sweep"))), Qtrue);
+  rb_hash_aset(h, ID2SYM(sym_to_id(SYM("state"))), ID2SYM(rb_intern(state_name)));
+  rb_hash_aset(h, ID2SYM(sym_to_id(SYM("weak_references_count"))), INT2FIX(0));
+  rb_hash_aset(h, ID2SYM(sym_to_id(SYM("retained_weak_references_count"))), INT2FIX(0));
   return h;
 }
 
@@ -3210,9 +3623,9 @@ VALUE rb_process_status_for(pid_t pid, int status, int error) {
 }
 
 VALUE rb_time_num_new(VALUE ts, VALUE off) {
-  if (NIL_P(off)) return rb_funcall(rb_cTime, SYM("at"), 1, ts);
+  if (NIL_P(off)) return rb_funcall(rb_cTime, ID_OF("at"), 1, ts);
   VALUE kw = rb_hash_new();
-  rb_hash_aset(kw, ID2SYM(SYM("in")), off);
+  rb_hash_aset(kw, ID2SYM(sym_to_id(SYM("in"))), off);
   VALUE args[2] = {ts, kw};
   return send_kw(MV(rb_cTime), SYM("at"), 2, args, mrb_nil_value(), 1, 0);
 }
@@ -3239,11 +3652,11 @@ VALUE rb_struct_define_under(VALUE outer, const char *name, ...) {
   va_list ap;
   va_start(ap, name);
   for (const char *m; (m = va_arg(ap, const char *)) != NULL; ) {
-    mrb_ary_push(M, a, mrb_symbol_value(rb_intern(m)));
+    mrb_ary_push(M, a, mrb_symbol_value(mrb_intern_cstr(M, m)));
   }
   va_end(ap);
   mrb_value klass = mrb_funcall_argv(M, MV(rb_cStruct), SYM("new"), RARRAY_LEN(a), RARRAY_PTR(a));
-  mrb_define_const_id(M, CLS(outer), rb_intern(name), klass);
+  mrb_define_const_id(M, CLS(outer), mrb_intern_cstr(M, name), klass);
   return V(klass);
 }
 
@@ -3263,7 +3676,7 @@ VALUE rb_data_define(VALUE super, ...) {
   va_list ap;
   va_start(ap, super);
   for (const char *m; (m = va_arg(ap, const char *)) != NULL; ) {
-    mrb_ary_push(M, a, mrb_symbol_value(rb_intern(m)));
+    mrb_ary_push(M, a, mrb_symbol_value(mrb_intern_cstr(M, m)));
   }
   va_end(ap);
   return V(mrb_funcall_argv(M, MV(super), SYM("define"), RARRAY_LEN(a), RARRAY_PTR(a)));
@@ -3290,26 +3703,36 @@ VALUE rb_struct_initialize(VALUE self, VALUE values) {
   return Qnil;
 }
 
-VALUE rb_num_coerce_bin(VALUE x, VALUE y, ID op) {
-  mrb_value c = call1(MV(y), "coerce", MV(x));
-  if (!mrb_array_p(c) || RARRAY_LEN(c) != 2) {
-    rb_raise(rb_eTypeError, "%s cannot be coerced into %s", display_class(x), display_class(y));
+/* MRI's do_coerce: y.coerce(x) as [x, y]; without #coerce (or, when err is
+   0, a nil from it) there is nothing to coerce to */
+static int do_coerce(VALUE *x, VALUE *y, int err) {
+  VALUE ary = rb_check_funcall(*y, ID_OF("coerce"), 1, x);
+  if (ary == Qundef) {
+    if (err) rb_raise(rb_eTypeError, "%s can't be coerced into %s", display_class(*y), display_class(*x));
+    return 0;
   }
-  return V(call_id(RARRAY_PTR(c)[0], (mrb_sym)op, 1, &RARRAY_PTR(c)[1]));
+  if (!err && NIL_P(ary)) return 0;
+  mrb_value c = MV(ary);
+  if (!mrb_array_p(c) || RARRAY_LEN(c) != 2) rb_raise(rb_eTypeError, "coerce must return [x, y]");
+  *x = V(RARRAY_PTR(c)[0]);
+  *y = V(RARRAY_PTR(c)[1]);
+  return 1;
+}
+
+VALUE rb_num_coerce_bin(VALUE x, VALUE y, ID op) {
+  do_coerce(&x, &y, 1);
+  return rb_funcall(x, op, 1, y);
 }
 
 VALUE rb_num_coerce_cmp(VALUE x, VALUE y, ID op) {
-  mrb_value c = call1(MV(y), "coerce", MV(x));
-  if (!mrb_array_p(c) || RARRAY_LEN(c) != 2) return Qnil;
-  return V(call_id(RARRAY_PTR(c)[0], (mrb_sym)op, 1, &RARRAY_PTR(c)[1]));
+  if (!do_coerce(&x, &y, 0)) return Qnil;
+  return rb_funcall(x, op, 1, y);
 }
 
 VALUE rb_num_coerce_relop(VALUE x, VALUE y, ID op) {
-  mrb_value c = call1(MV(y), "coerce", MV(x));
-  if (!mrb_array_p(c) || RARRAY_LEN(c) != 2) rb_cmperr(x, y);
-  mrb_value r = call_id(RARRAY_PTR(c)[0], (mrb_sym)op, 1, &RARRAY_PTR(c)[1]);
-  if (mrb_nil_p(r)) rb_cmperr(x, y);
-  return V(r);
+  VALUE x0 = x, y0 = y, r;
+  if (!do_coerce(&x, &y, 0) || NIL_P(r = rb_funcall(x, op, 1, y))) rb_cmperr(x0, y0);
+  return r;
 }
 
 int rb_absint_singlebit_p(VALUE x) {
@@ -3366,9 +3789,9 @@ VALUE rb_fiber_new(rb_block_call_func_t fn, VALUE data) {
 }
 VALUE rb_fiber_current(void) { return V(call0(MV(named("Fiber")), "current")); }
 VALUE rb_fiber_alive_p(VALUE fiber) { return V(call0(MV(fiber), "alive?")); }
-VALUE rb_fiber_resume(VALUE fiber, int argc, const VALUE *argv) { return rb_funcallv(fiber, SYM("resume"), argc, argv); }
-VALUE rb_fiber_yield(int argc, const VALUE *argv) { return rb_funcallv(named("Fiber"), SYM("yield"), argc, argv); }
-VALUE rb_fiber_raise(VALUE fiber, int argc, const VALUE *argv) { return rb_funcallv(fiber, SYM("raise"), argc, argv); }
+VALUE rb_fiber_resume(VALUE fiber, int argc, const VALUE *argv) { return rb_funcallv(fiber, ID_OF("resume"), argc, argv); }
+VALUE rb_fiber_yield(int argc, const VALUE *argv) { return rb_funcallv(named("Fiber"), ID_OF("yield"), argc, argv); }
+VALUE rb_fiber_raise(VALUE fiber, int argc, const VALUE *argv) { return rb_funcallv(fiber, ID_OF("raise"), argc, argv); }
 
 void rb_iter_break_value(VALUE val) {
   for (mrb_callinfo *bci = M->c->ci; bci > M->c->cibase; bci--) {
@@ -3500,7 +3923,7 @@ void rb_category_warn(rb_warning_category_t cat, const char *fmt, ...) {
     : cat == RB_WARN_CATEGORY_EXPERIMENTAL ? "experimental"
     : cat == RB_WARN_CATEGORY_PERFORMANCE ? "performance"
     : cat == RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK ? "strict_unused_block" : NULL;
-  mrb_value args[2] = {s, cname ? mrb_symbol_value(rb_intern(cname)) : mrb_nil_value()};
+  mrb_value args[2] = {s, cname ? mrb_symbol_value(mrb_intern_cstr(M, cname)) : mrb_nil_value()};
   mrb_funcall_argv(M, kernel(), SYM("__capi_category_warn"), 2, args);
 }
 
@@ -3556,20 +3979,20 @@ VALUE rb_make_backtrace(void) {
 
 /* Class */
 VALUE rb_class_instance_methods(int argc, const VALUE *argv, VALUE mod) {
-  return rb_funcallv(mod, SYM("instance_methods"), argc, argv);
+  return rb_funcallv(mod, ID_OF("instance_methods"), argc, argv);
 }
 VALUE rb_class_public_instance_methods(int argc, const VALUE *argv, VALUE mod) {
-  return rb_funcallv(mod, SYM("public_instance_methods"), argc, argv);
+  return rb_funcallv(mod, ID_OF("public_instance_methods"), argc, argv);
 }
 VALUE rb_class_protected_instance_methods(int argc, const VALUE *argv, VALUE mod) {
-  return rb_funcallv(mod, SYM("protected_instance_methods"), argc, argv);
+  return rb_funcallv(mod, ID_OF("protected_instance_methods"), argc, argv);
 }
 VALUE rb_class_private_instance_methods(int argc, const VALUE *argv, VALUE mod) {
-  return rb_funcallv(mod, SYM("private_instance_methods"), argc, argv);
+  return rb_funcallv(mod, ID_OF("private_instance_methods"), argc, argv);
 }
 VALUE rb_cvar_defined(VALUE k, ID id) {
   if (rb_is_instance_id(id)) return rb_ivar_defined(k, id);
-  return B(mrb_cv_defined(M, MV(k), (mrb_sym)id));
+  return B(mrb_cv_defined(M, MV(k), id_to_sym(id)));
 }
 VALUE rb_cv_get(VALUE k, const char *name) { return rb_cvar_get(k, rb_intern(name)); }
 void rb_cv_set(VALUE k, const char *name, VALUE v) { rb_cvar_set(k, rb_intern(name), v); }
@@ -3675,7 +4098,7 @@ int rb_arithmetic_sequence_extract(VALUE obj, rb_arithmetic_sequence_components_
     return 1;
   }
   if (RTEST(rb_obj_is_kind_of(obj, rb_cRange)) ||
-      (rb_respond_to(obj, SYM("begin")) && rb_respond_to(obj, SYM("end")) && rb_respond_to(obj, SYM("exclude_end?")))) {
+      (rb_respond_to(obj, ID_OF("begin")) && rb_respond_to(obj, ID_OF("end")) && rb_respond_to(obj, ID_OF("exclude_end?")))) {
     c->begin = V(call0(MV(obj), "begin"));
     c->end = V(call0(MV(obj), "end"));
     c->step = INT2FIX(1);
@@ -3993,6 +4416,18 @@ int st_foreach(st_table *t, int (*fn)(st_data_t, st_data_t, st_data_t), st_data_
   }
   return 0;
 }
+size_t st_memsize(const st_table *t) {
+  return sizeof(*t) + (size_t)t->num_bins * sizeof(st_table_entry *) + (size_t)t->num_entries * sizeof(st_table_entry);
+}
+static int mark_hash_i(st_data_t key, st_data_t value, st_data_t arg) {
+  (void)arg;
+  rb_gc_mark((VALUE)key);
+  rb_gc_mark((VALUE)value);
+  return ST_CONTINUE;
+}
+/* rb_mark_hash: a table of VALUE keys and values, marked from an
+   extension's mark function */
+void rb_mark_hash(struct st_table *t) { if (t) st_foreach(t, mark_hash_i, 0); }
 void st_clear(st_table *t) {
   for (st_table_entry *e = t->head, *next; e; e = next) { next = e->fore; free(e); }
   memset(t->bins, 0, (size_t)t->num_bins * sizeof(st_table_entry *));
@@ -4026,13 +4461,13 @@ static void capi_gvars_reset(void) { memset(capi_gvars, 0, sizeof(capi_gvars)); 
 
 static mrb_value capi_gvar_get(int i) {
   struct capi_gvar *g = &capi_gvars[i];
-  if (g->getter) return MV(g->getter((ID)g->sym, g->var));
+  if (g->getter) return MV(g->getter(sym_to_id(g->sym), g->var));
   if (g->is_virtual) return mrb_false_value();
   return g->var ? MV(*g->var) : mrb_nil_value();
 }
 static void capi_gvar_set(int i, mrb_value v) {
   struct capi_gvar *g = &capi_gvars[i];
-  if (g->setter) { g->setter(V(v), (ID)g->sym, g->var); return; }
+  if (g->setter) { g->setter(V(v), sym_to_id(g->sym), g->var); return; }
   if (g->readonly || !g->var) rb_raise(rb_eNameError, "%s is a read-only variable", mrb_sym_name(M, g->sym));
   *g->var = V(v);
 }
@@ -4097,20 +4532,21 @@ static VALUE capi_tp_block(VALUE tp, VALUE cb, int argc, const VALUE *argv, VALU
   t->fn(tp, t->data);
   return Qnil;
 }
+static const struct { rb_event_flag_t bit; const char *name; } capi_events[] = {
+  {RUBY_EVENT_LINE, "line"}, {RUBY_EVENT_CLASS, "class"}, {RUBY_EVENT_END, "end"},
+  {RUBY_EVENT_CALL, "call"}, {RUBY_EVENT_RETURN, "return"}, {RUBY_EVENT_C_CALL, "c_call"},
+  {RUBY_EVENT_C_RETURN, "c_return"}, {RUBY_EVENT_RAISE, "raise"}, {RUBY_EVENT_B_CALL, "b_call"},
+  {RUBY_EVENT_B_RETURN, "b_return"}, {RUBY_EVENT_THREAD_BEGIN, "thread_begin"},
+  {RUBY_EVENT_THREAD_END, "thread_end"}, {RUBY_EVENT_FIBER_SWITCH, "fiber_switch"},
+  {RUBY_EVENT_SCRIPT_COMPILED, "script_compiled"}, {RUBY_EVENT_RESCUE, "rescue"},
+};
 VALUE rb_tracepoint_new(VALUE target_thread, rb_event_flag_t events, void (*func)(VALUE, void *), void *data) {
-  static const struct { rb_event_flag_t bit; const char *name; } evs[] = {
-    {RUBY_EVENT_LINE, "line"}, {RUBY_EVENT_CLASS, "class"}, {RUBY_EVENT_END, "end"},
-    {RUBY_EVENT_CALL, "call"}, {RUBY_EVENT_RETURN, "return"}, {RUBY_EVENT_C_CALL, "c_call"},
-    {RUBY_EVENT_C_RETURN, "c_return"}, {RUBY_EVENT_RAISE, "raise"}, {RUBY_EVENT_B_CALL, "b_call"},
-    {RUBY_EVENT_B_RETURN, "b_return"}, {RUBY_EVENT_THREAD_BEGIN, "thread_begin"},
-    {RUBY_EVENT_THREAD_END, "thread_end"}, {RUBY_EVENT_FIBER_SWITCH, "fiber_switch"},
-    {RUBY_EVENT_SCRIPT_COMPILED, "script_compiled"}, {RUBY_EVENT_RESCUE, "rescue"},
-  };
+  const size_t nevs = sizeof(capi_events) / sizeof(capi_events[0]);
   (void)target_thread;
   VALUE syms[16];
   int n = 0;
-  for (size_t i = 0; i < sizeof(evs) / sizeof(evs[0]); i++)
-    if (events & evs[i].bit) syms[n++] = ID2SYM(rb_intern(evs[i].name));
+  for (size_t i = 0; i < nevs; i++)
+    if (events & capi_events[i].bit) syms[n++] = ID2SYM(rb_intern(capi_events[i].name));
   struct capi_tp *t = (struct capi_tp *)malloc(sizeof(struct capi_tp));
   t->fn = func; t->data = data;
   VALUE box = rb_data_object_wrap(rb_cObject, t, NULL, free);
@@ -4120,6 +4556,76 @@ VALUE rb_tracepoint_new(VALUE target_thread, rb_event_flag_t events, void (*func
 VALUE rb_tracepoint_enable(VALUE tp) { call0(MV(tp), "enable"); return Qnil; }
 VALUE rb_tracepoint_disable(VALUE tp) { call0(MV(tp), "disable"); return Qnil; }
 VALUE rb_tracepoint_enabled_p(VALUE tp) { return B(mrb_test(call0(MV(tp), "enabled?"))); }
+
+/* rb_add_event_hook: MRI's event hook, a TracePoint for its events that
+   calls func(event, data, self, method id, class) */
+struct capi_hook {
+  rb_event_hook_func_t fn;
+  VALUE data, tp;
+  struct capi_hook *next;
+};
+static struct capi_hook *capi_hooks;
+static void capi_hook_run(VALUE tp, void *p) {
+  struct capi_hook *h = (struct capi_hook *)p;
+  VALUE ev = V(call0(MV(tp), "event"));
+  rb_event_flag_t flag = 0;
+  for (size_t i = 0; i < sizeof(capi_events) / sizeof(capi_events[0]); i++)
+    if (SYM2ID(ev) == rb_intern(capi_events[i].name)) flag = capi_events[i].bit;
+  ID mid = 0;
+  VALUE klass = 0;
+  if (flag & (RUBY_EVENT_CALL | RUBY_EVENT_RETURN | RUBY_EVENT_C_CALL | RUBY_EVENT_C_RETURN)) {
+    VALUE m = V(call0(MV(tp), "method_id"));
+    if (!NIL_P(m)) mid = SYM2ID(m);
+    klass = V(call0(MV(tp), "defined_class"));
+  }
+  h->fn(flag, h->data, V(call0(MV(tp), "self")), mid, klass);
+}
+void rb_add_event_hook(rb_event_hook_func_t func, rb_event_flag_t events, VALUE data) {
+  struct capi_hook *h = (struct capi_hook *)calloc(1, sizeof(*h));
+  h->fn = func;
+  h->data = data;
+  h->tp = Qnil;
+  rb_gc_register_address(&h->data);
+  rb_gc_register_address(&h->tp);
+  h->tp = rb_tracepoint_new(Qnil, events, capi_hook_run, h);
+  h->next = capi_hooks;
+  capi_hooks = h;
+  rb_tracepoint_enable(h->tp);
+}
+int rb_remove_event_hook(rb_event_hook_func_t func) {
+  int n = 0;
+  for (struct capi_hook **pp = &capi_hooks; *pp;) {
+    struct capi_hook *h = *pp;
+    if (h->fn != func) { pp = &h->next; continue; }
+    *pp = h->next;
+    rb_tracepoint_disable(h->tp);
+    rb_gc_unregister_address(&h->tp);
+    rb_gc_unregister_address(&h->data);
+    free(h);
+    n++;
+  }
+  return n;
+}
+/* the state closes: its TracePoints went with it */
+static void capi_hooks_reset(void) {
+  while (capi_hooks) { struct capi_hook *h = capi_hooks; capi_hooks = h->next; free(h); }
+}
+
+/* rb_write_error*: a message on $stderr */
+void rb_write_error_str(VALUE s) { rb_io_write(rb_stderr, s); }
+void rb_write_error2(const char *p, long n) { rb_write_error_str(rb_str_new(p, n)); }
+void rb_write_error(const char *p) { rb_write_error2(p, (long)strlen(p)); }
+
+/* rb_backtrace: the caller's backtrace on $stderr, as MRI prints it */
+void rb_backtrace(void) {
+  VALUE bt = rb_make_backtrace();
+  for (long i = 0, n = rb_array_len(bt); i < n; i++)
+    rb_io_write(rb_stderr, rb_sprintf("\tfrom %" PRIsVALUE "\n", rb_ary_entry(bt, i)));
+}
+/* ruby_finalize: at_exit handlers run and IO buffers are written, before
+   an extension ends the process itself */
+extern void orb_capi_finalize(void);
+void ruby_finalize(void) { orb_capi_finalize(); }
 
 /* ------------------------------------------------------------------ */
 /* ruby/digest.h: a plugin's metadata, run by Digest::Base             */
@@ -4300,9 +4806,9 @@ void rb_capi_basic_set_flags(VALUE obj, VALUE flags) {
 /* threads                                                             */
 
 int rb_thread_alone(void) { return RARRAY_LEN(call0(MV(rb_cThread), "list")) <= 1; }
-VALUE rb_thread_local_aref(VALUE thr, ID id) { return V(call1(MV(thr), "[]", mrb_symbol_value((mrb_sym)id))); }
+VALUE rb_thread_local_aref(VALUE thr, ID id) { return V(call1(MV(thr), "[]", mrb_symbol_value(id_to_sym(id)))); }
 VALUE rb_thread_local_aset(VALUE thr, ID id, VALUE v) {
-  mrb_value a[2] = {mrb_symbol_value((mrb_sym)id), MV(v)};
+  mrb_value a[2] = {mrb_symbol_value(id_to_sym(id)), MV(v)};
   return V(mrb_funcall_argv(M, MV(thr), SYM("[]="), 2, a));
 }
 VALUE rb_thread_wakeup(VALUE thr) { return V(call0(MV(thr), "wakeup")); }

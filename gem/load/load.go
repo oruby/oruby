@@ -12,8 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/internal/realpath"
 )
 
 // Kernel#require, #require_relative and #load as MRI's load.c does them
@@ -252,7 +255,7 @@ func parseStdlibOrbCache(orb *oruby.OrbFile, expectedDir string) *stdlibOrbCache
 
 func getStdlibOrbCache() *stdlibOrbCache {
 	stdlibCacheOnce.Do(func() {
-		stdlibCacheVal = parseStdlibOrbCache(oruby.StdlibOrb(), filepath.Join(oruby.RubyLibPrefix(), oruby.RubyVersion))
+		stdlibCacheVal = parseStdlibOrbCache(oruby.StdlibOrb(), filepath.ToSlash(filepath.Join(oruby.RubyLibPrefix(), oruby.RubyVersion)))
 	})
 	return stdlibCacheVal
 }
@@ -297,51 +300,167 @@ func coverageActive(mrb *oruby.MrbState) bool {
 	return mrb.RespondTo(cov.Value(), mrb.Intern("__oruby_instrument"))
 }
 
-func diskBytecodeCacheDir() string {
-	dir := os.Getenv("ORUBY_CACHE_DIR")
-	switch dir {
-	case "", "0", "false":
-		return ""
-	case "1", "true":
-		base, err := os.UserCacheDir()
-		if err != nil || base == "" {
-			base = os.TempDir()
-		}
-		return filepath.Join(base, "oruby", "bytecode")
-	default:
-		return dir
-	}
+// The disk bytecode cache: the RITE bytecode of each required .rb file
+// that is not in a stdlib archive (the program's own files, installed
+// gems), compiled once and loaded from <dir>/<build>/ afterwards.
+//
+// <build> names the oruby executable (its path, size and mtime): another
+// build may compile a source differently. A file's entry is keyed by its
+// path and what else its compilation depends on (frozen string literal
+// options, global variable aliases), and holds the SHA-256 of the source
+// it was compiled from: an edited file compiles again and replaces it, so
+// the cache holds one entry per file.
+//
+// ORUBY_CACHE_DIR names the directory, or turns it off with 0 (false,
+// off, no). By default it is <user cache dir>/oruby/bytecode, unused for
+// files in the temporary directory and by an executable there (go test,
+// go run); without a user cache directory there is no cache (a shared one
+// such as /tmp would run bytecode other users can write).
+type diskCache struct {
+	root     string // <dir>/<build>, "" when off
+	base     string // <dir>
+	explicit bool   // ORUBY_CACHE_DIR named it
+	temps    []string
+	pruned   sync.Once
+	broken   atomic.Bool // a write failed: stop trying
 }
 
-func diskCacheKeyPath(cacheDir, realSlash string, size, mtimeNano int64) string {
-	key := "oruby-bc-v1\x00" + oruby.RubyVersion + "\x00" + oruby.PreprocessCacheSalt() +
-		"\x00" + realSlash + "\x00" + strconv.FormatInt(size, 10) + "\x00" + strconv.FormatInt(mtimeNano, 10)
+const diskCacheMagic = "ORBC1\x00"
+
+var (
+	diskCacheOnce sync.Once
+	diskCacheVal  *diskCache
+)
+
+func getDiskCache() *diskCache {
+	diskCacheOnce.Do(func() {
+		dc := &diskCache{}
+		diskCacheVal = dc
+		switch v := os.Getenv("ORUBY_CACHE_DIR"); strings.ToLower(v) {
+		case "0", "false", "off", "no":
+			return
+		case "", "1", "true", "on", "yes":
+			dc.explicit = v != ""
+			base, err := os.UserCacheDir()
+			if err != nil || base == "" || !filepath.IsAbs(base) {
+				return
+			}
+			dc.base = filepath.Join(base, "oruby", "bytecode")
+		default:
+			dc.explicit = true
+			dc.base = expandPath(v)
+		}
+		for _, t := range []string{os.TempDir(), realpathOf(os.TempDir())} {
+			if t = filepath.ToSlash(strings.TrimSuffix(t, string(filepath.Separator))); t != "" && t != "/" {
+				dc.temps = append(dc.temps, t+"/")
+			}
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return
+		}
+		exe = realpathOf(exe)
+		if !dc.explicit && dc.inTemp(filepath.ToSlash(exe)) {
+			return
+		}
+		fi, err := os.Stat(exe)
+		if err != nil {
+			return
+		}
+		sum := sha256.Sum256([]byte(oruby.RubyVersion + "\x00" + exe + "\x00" +
+			strconv.FormatInt(fi.Size(), 10) + "\x00" + strconv.FormatInt(fi.ModTime().UnixNano(), 10)))
+		dc.root = filepath.Join(dc.base, fmt.Sprintf("v1-%x", sum[:8]))
+	})
+	return diskCacheVal
+}
+
+func (dc *diskCache) inTemp(slashPath string) bool {
+	for _, t := range dc.temps {
+		if strings.HasPrefix(slashPath, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// entryPath is where file's bytecode is kept ("" for a file not cached)
+func (dc *diskCache) entryPath(file, realSlash string) string {
+	if dc.root == "" || dc.broken.Load() || (!dc.explicit && dc.inTemp(realSlash)) {
+		return ""
+	}
+	key := file + "\x00" + oruby.PreprocessCacheSalt() + "\x00" + oruby.GvarAliasSalt()
 	sum := sha256.Sum256([]byte(key))
 	hex := fmt.Sprintf("%x", sum)
-	return filepath.Join(cacheDir, hex[:2], hex+".mrb")
+	return filepath.Join(dc.root, hex[:2], hex+".mrb")
 }
 
-func writeCacheFileAtomic(path string, data []byte) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+// lookup is the cached bytecode of src, nil without a current one
+func (dc *diskCache) lookup(entry string, srcSum [32]byte) []byte {
+	data, err := os.ReadFile(entry)
+	if err != nil || len(data) < len(diskCacheMagic)+32 || string(data[:len(diskCacheMagic)]) != diskCacheMagic {
+		return nil
+	}
+	if [32]byte(data[len(diskCacheMagic):len(diskCacheMagic)+32]) != srcSum {
+		return nil
+	}
+	if irep := data[len(diskCacheMagic)+32:]; oruby.IsRiteBinary(irep) {
+		return irep
+	}
+	return nil
+}
+
+// store writes entry atomically (a reader sees the old file or the new)
+func (dc *diskCache) store(entry string, srcSum [32]byte, irep []byte) {
+	dc.pruned.Do(dc.prune)
+	dir := filepath.Dir(entry)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		dc.broken.Store(true)
 		return
 	}
 	f, err := os.CreateTemp(dir, ".tmp-*.mrb")
 	if err != nil {
+		dc.broken.Store(true)
 		return
 	}
 	tmpName := f.Name()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
+	_, err = f.Write([]byte(diskCacheMagic))
+	if err == nil {
+		_, err = f.Write(srcSum[:])
+	}
+	if err == nil {
+		_, err = f.Write(irep)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmpName, entry)
+	}
+	if err != nil {
 		_ = os.Remove(tmpName)
+	}
+}
+
+// prune, once a process writes to the cache: marks this build's directory
+// as in use and removes other builds' unused for 30 days
+func (dc *diskCache) prune() {
+	if err := os.MkdirAll(dc.root, 0700); err != nil {
 		return
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpName)
+	now := time.Now()
+	_ = os.Chtimes(dc.root, now, now)
+	ents, err := os.ReadDir(dc.base)
+	if err != nil {
 		return
 	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
+	self := filepath.Base(dc.root)
+	for _, e := range ents {
+		if !e.IsDir() || e.Name() == self || !strings.HasPrefix(e.Name(), "v1-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > 30*24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(dc.base, e.Name()))
+		}
 	}
 }
 
@@ -351,7 +470,11 @@ func doLoad(mrb *oruby.MrbState, fullName string) error {
 		return err
 	}
 
-	var cachePath string
+	var (
+		cachePath string
+		srcSum    [32]byte
+		preread   []byte
+	)
 	isRb := filepath.Ext(fullName) == ".rb" && !coverageActive(mrb)
 	if isRb {
 		realSlash := filepath.ToSlash(realpathOf(fullName))
@@ -363,24 +486,32 @@ func doLoad(mrb *oruby.MrbState, fullName string) error {
 				return err
 			}
 		}
-		if cacheDir := diskBytecodeCacheDir(); cacheDir != "" {
-			if fi, err := os.Stat(fullName); err == nil && !fi.IsDir() {
-				cachePath = diskCacheKeyPath(cacheDir, realSlash, fi.Size(), fi.ModTime().UnixNano())
-				if cached, err := os.ReadFile(cachePath); err == nil && oruby.IsRiteBinary(cached) {
-					cxt := mrb.MrbCcontextNew()
-					defer cxt.Free()
-					cxt.Filename(fullName)
-					cxt.SetCaptureErrors(true)
-					_, err = mrb.LoadIrepCxt(cached, cxt)
-					return err
+		if dc := getDiskCache(); dc.root != "" {
+			if cachePath = dc.entryPath(fullName, realSlash); cachePath != "" {
+				if src, err := os.ReadFile(fullName); err == nil && !oruby.IsRiteBinary(src) && !oruby.IsOrbBinary(src) {
+					srcSum = sha256.Sum256(src)
+					if irep := dc.lookup(cachePath, srcSum); irep != nil {
+						cxt := mrb.MrbCcontextNew()
+						defer cxt.Free()
+						cxt.Filename(fullName)
+						cxt.SetCaptureErrors(true)
+						_, err = mrb.LoadIrepCxt(irep, cxt)
+						return err
+					}
+					preread = src
+				} else {
+					cachePath = ""
 				}
 			}
 		}
 	}
 
-	data, diskOrb, err := oruby.ReadProgramFile(fullName, filepath.Ext(fullName) == oruby.OrbExt)
-	if err != nil {
-		return err
+	data, diskOrb := preread, (*os.File)(nil)
+	if data == nil {
+		var err error
+		if data, diskOrb, err = oruby.ReadProgramFile(fullName, filepath.Ext(fullName) == oruby.OrbExt); err != nil {
+			return err
+		}
 	}
 
 	if diskOrb != nil || filepath.Ext(fullName) == oruby.OrbExt || oruby.IsOrbBinary(data) {
@@ -408,7 +539,7 @@ func doLoad(mrb *oruby.MrbState, fullName string) error {
 	cxt.SetCaptureErrors(true)
 
 	if filepath.Ext(fullName) == ".mrb" || oruby.IsRiteBinary(data) {
-		_, err = mrb.LoadIrepCxt(data, cxt)
+		_, err := mrb.LoadIrepCxt(data, cxt)
 		return err
 	}
 	if src, ok := coverageSource(mrb, fullName); ok {
@@ -416,12 +547,12 @@ func doLoad(mrb *oruby.MrbState, fullName string) error {
 	}
 	if cachePath != "" {
 		if irep, ok := mrb.CompileBytesToIrep(data, fullName); ok {
-			writeCacheFileAtomic(cachePath, irep)
-			_, err = mrb.LoadIrepCxt(irep, cxt)
+			getDiskCache().store(cachePath, srcSum, irep)
+			_, err := mrb.LoadIrepCxt(irep, cxt)
 			return err
 		}
 	}
-	_, err = mrb.LoadBytesCxt(data, cxt)
+	_, err := mrb.LoadBytesCxt(data, cxt)
 	if err != nil {
 		syntaxErrorAt(mrb, fullName)
 	}
@@ -538,7 +669,8 @@ type loadLock struct {
 	owner    *oruby.Thread
 	waiters  []*oruby.Waiter
 	marks    []autoloadMark
-	autoload bool // the require started at a native autoload lookup
+	autoload bool   // the require started at a native autoload lookup
+	path     string // the path it is required as (its key is the real path)
 }
 
 type autoloadMark struct {
@@ -557,6 +689,10 @@ type loadState struct {
 	lfExact    map[string]bool
 	lfNoExt    map[string]byte
 	lfReal     map[string]bool
+	// lfTail: every trailing part of each feature's path and real path,
+	// with and without a .rb/.mrb/.orb extension ("/a/b/c.rb": "c.rb",
+	// "c", "b/c.rb", "b/c", ...), for what may name a loaded file
+	lfTail map[string]bool
 }
 
 func newLoadState() *loadState {
@@ -565,6 +701,7 @@ func newLoadState() *loadState {
 		lfExact: make(map[string]bool),
 		lfNoExt: make(map[string]byte),
 		lfReal:  make(map[string]bool),
+		lfTail:  make(map[string]bool),
 	}
 }
 
@@ -741,7 +878,8 @@ func fullName(filename string) (string, error) {
 	if fi.IsDir() {
 		return "", fmt.Errorf("%s is a directory", filename)
 	}
-	return filepath.Abs(filename)
+	a, err := filepath.Abs(filename)
+	return filepath.ToSlash(a), err // MRI's expand_path: / on Windows too
 }
 
 // fileLoadOK: p is a file that can be read
@@ -799,7 +937,8 @@ func expandPath(f string) string {
 		}
 	}
 	if a, err := filepath.Abs(f); err == nil {
-		return a
+		// C:/dir on Windows, as MRI's $LOADED_FEATURES (identity on Unix)
+		return filepath.ToSlash(a)
 	}
 	return f
 }
@@ -809,7 +948,7 @@ var (
 	realpathCache = map[string]string{}
 )
 
-// realpathOf is filepath.EvalSymlinks, cached: $LOADED_FEATURES entries and
+// realpathOf is realpath.EvalSymlinks, cached: $LOADED_FEATURES entries and
 // $LOAD_PATH entries are compared by real path on every require
 func realpathOf(p string) string {
 	if oruby.IsOrbVirtualPath(p) {
@@ -821,9 +960,11 @@ func realpathOf(p string) string {
 		return r
 	}
 	r := p
-	if e, err := filepath.EvalSymlinks(p); err == nil {
+	if e, err := realpath.EvalSymlinks(p); err == nil {
 		r = e
 	}
+	// / on Windows too: compared with expanded paths and $LOADED_FEATURES
+	r = filepath.ToSlash(r)
 	realpathCache[p] = r
 	return r
 }
@@ -915,21 +1056,148 @@ func findFileInState(mrb *oruby.MrbState, feature string, exts, lp []string) (st
 		return "", ""
 	}
 	// every directory for one extension before the next: a .rb later on
-	// the path wins over a C extension earlier
-	for _, e := range exts {
-		for _, dir := range lp {
-			var p string
-			if oruby.IsOrbVirtualPath(dir) {
-				p = filepath.ToSlash(filepath.Join(dir, feature+e))
-			} else {
-				p = filepath.Join(dir, feature+e)
+	// the path wins over a C extension earlier. Directories that do not
+	// change while the program runs are looked up in their listing first
+	// (stableDirs); a search that finds nothing is repeated without it, so
+	// a file added to one since is found
+	skipped := false
+	for _, indexed := range [...]bool{true, false} {
+		for _, e := range exts {
+			for _, dir := range lp {
+				var p string
+				if oruby.IsOrbVirtualPath(dir) {
+					p = filepath.ToSlash(filepath.Join(dir, feature+e))
+				} else {
+					p = filepath.ToSlash(filepath.Join(dir, feature+e)) // / on Windows too, as MRI
+					if indexed && !stableDirs.mayExist(p) {
+						skipped = true
+						continue
+					}
+				}
+				if check(p) {
+					if !indexed {
+						stableDirs.reset()
+					}
+					return p, e
+				}
 			}
-			if check(p) {
-				return p, e
-			}
+		}
+		if !skipped {
+			break
 		}
 	}
 	return "", ""
+}
+
+// dirIndex holds the listings of the directories a require searches that
+// do not change while a program runs: ORuby's libraries and installed
+// gems' directories (<root>/gems/<name>-<version>/..., <root> holding
+// specifications/). A name not listed needs no stat; one listed is still
+// checked as any other. Names are compared lowercased (a case-insensitive
+// file system finds another case), and one with other than ASCII is not
+// looked up (nor is a file system's Unicode normalization assumed).
+type dirIndex struct {
+	mu       sync.Mutex
+	dirs     map[string]map[string]struct{} // nil: no such directory
+	gemRoots map[string]bool
+}
+
+var stableDirs = &dirIndex{dirs: map[string]map[string]struct{}{}, gemRoots: map[string]bool{}}
+
+func (x *dirIndex) reset() {
+	x.mu.Lock()
+	clear(x.dirs)
+	x.mu.Unlock()
+}
+
+// mayExist is false when p is in a stable directory that has no such name
+func (x *dirIndex) mayExist(p string) bool {
+	dir, name := filepath.Dir(p), filepath.Base(p)
+	for i := 0; i < len(name); i++ {
+		if name[i] >= 0x80 {
+			return true
+		}
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	names, ok := x.dirs[dir]
+	if !ok {
+		if !x.stable(dir) {
+			return true
+		}
+		names = listNames(dir)
+		x.dirs[dir] = names
+	}
+	if names == nil {
+		return false
+	}
+	_, ok = names[strings.ToLower(name)]
+	return ok
+}
+
+func listNames(dir string) map[string]struct{} {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	list, err := f.Readdirnames(-1)
+	if err != nil {
+		return nil
+	}
+	names := make(map[string]struct{}, len(list))
+	for _, n := range list {
+		names[strings.ToLower(n)] = struct{}{}
+	}
+	return names
+}
+
+func (x *dirIndex) stableDir(dir string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.stable(dir)
+}
+
+// stable: dir is in ORuby's libraries or in an installed gem (x.mu held)
+func (x *dirIndex) stable(dir string) bool {
+	d := filepath.ToSlash(dir) + "/"
+	if prefix := getRubyLibPrefixSlash(); prefix != "" && strings.HasPrefix(d, prefix) {
+		return true
+	}
+	for end := len(d); ; {
+		i := strings.LastIndex(d[:end], "/gems/")
+		if i < 0 {
+			return false
+		}
+		end = i
+		rest := d[i+len("/gems/"):]
+		gem, _, ok := strings.Cut(rest, "/")
+		if !ok || !gemDirName(gem) {
+			continue
+		}
+		root := d[:i]
+		known, seen := x.gemRoots[root]
+		if !seen {
+			fi, err := os.Stat(filepath.FromSlash(root + "/specifications"))
+			known = err == nil && fi.IsDir()
+			x.gemRoots[root] = known
+		}
+		if known {
+			return true
+		}
+	}
+}
+
+// gemDirName: name-version, as RubyGems names a gem's directory
+func gemDirName(s string) bool {
+	i := strings.LastIndexByte(s, '-')
+	for i > 0 {
+		if i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
+			return true
+		}
+		i = strings.LastIndexByte(s[:i], '-')
+	}
+	return false
 }
 
 func (st *loadState) indexFeature(s string) {
@@ -944,9 +1212,36 @@ func (st *loadState) indexFeature(s string) {
 			}
 		}
 	}
+	st.indexTails(s)
 	if filepath.IsAbs(s) {
-		st.lfReal[realpathOf(s)] = true
+		real := realpathOf(s)
+		st.lfReal[real] = true
+		if real != s {
+			st.indexTails(real)
+		}
 	}
+}
+
+func (st *loadState) indexTails(s string) {
+	s = filepath.ToSlash(s)
+	stem := s
+	if ext := filepath.Ext(s); ext == ".rb" || ext == ".mrb" || ext == ".orb" {
+		stem = s[:len(s)-len(ext)]
+	}
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == '/' {
+			st.lfTail[s[i+1:]] = true
+			if i < len(stem) {
+				st.lfTail[stem[i+1:]] = true
+			}
+		}
+	}
+}
+
+// mayBeLoaded: a load path search for the autoload feature can end at a
+// file that is loaded (by its path or its real path)
+func (st *loadState) mayBeLoaded(feature string) bool {
+	return st.lfTail[feature] || (strings.HasSuffix(feature, ".rb") && st.lfTail[strings.TrimSuffix(feature, ".rb")])
 }
 
 func syncLoadedFeatures(mrb *oruby.MrbState, lf oruby.Value) *loadState {
@@ -984,6 +1279,7 @@ func syncLoadedFeatures(mrb *oruby.MrbState, lf oruby.Value) *loadState {
 		clear(st.lfExact)
 		clear(st.lfNoExt)
 		clear(st.lfReal)
+		clear(st.lfTail)
 		st.lfEntries = make([]string, 0, len(elems))
 		st.lfVal = lf
 	}
@@ -1087,8 +1383,10 @@ func upstreamLib(mrb *oruby.MrbState, feature string) string {
 	}
 	if mrb != nil && len(mrb.MountedOrbs()) > 0 {
 		for _, orb := range mrb.MountedOrbs() {
-			if e, ok := orb.Lookup("lib/" + name); ok && (e.Kind == oruby.OrbKindMrb || e.Kind == oruby.OrbKindRuby) {
-				return orb.VirtualPath(e)
+			for _, dir := range []string{oruby.OrbSupportDir + "/", "lib/"} {
+				if e, ok := orb.Lookup(dir + name); ok && (e.Kind == oruby.OrbKindMrb || e.Kind == oruby.OrbKindRuby) {
+					return orb.VirtualPath(e)
+				}
 			}
 		}
 	}
@@ -1099,7 +1397,7 @@ func upstreamLib(mrb *oruby.MrbState, feature string) string {
 	if top := getUpstreamLibTopEntries(); top != nil && !top[firstSeg] {
 		return ""
 	}
-	p := filepath.Join(oruby.RubyLibPrefix(), oruby.RubyVersion, name)
+	p := filepath.ToSlash(filepath.Join(oruby.RubyLibPrefix(), oruby.RubyVersion, name))
 	if st, err := os.Stat(p); err == nil && !st.IsDir() {
 		return p
 	}
@@ -1129,8 +1427,16 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	if feature == "" {
 		return raiseCannotLoad(mrb, feature)
 	}
-	if p := upstreamLib(mrb, feature); p != "" {
-		feature = p
+	// a Go gem that goes with another Go gem (Net::HTTP's TLS is the Go
+	// openssl) is used with it; else it is the library MRI has
+	goGem := true
+	if lib, ok := goGemFollows[feature]; ok && !isExplicit(feature) {
+		goGem = followsGoGem(mrb, feature, lib)
+	}
+	if _, follows := goGemFollows[feature]; !follows || !goGem {
+		if p := upstreamLib(mrb, feature); p != "" {
+			feature = p
+		}
 	}
 	lp := expandedLoadPath(mrb)
 
@@ -1142,12 +1448,36 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 			feature = strings.TrimSuffix(feature, e) + ".so"
 		}
 	}
+	// a Go gem that is another gem's library ("yaml" is psych's), when the
+	// bundle's gem wins: the library MRI has for it
+	if g, ok := bundleGemLibs[feature]; goGem && ok && !isExplicit(feature) && !mrb.GemGroupInitialized(feature) {
+		if featureP(mrb, feature+".rb", 'r', nil) != 0 {
+			return mrb.FalseValue()
+		}
+		if bundleWins(mrb, g.gem) {
+			c := mrb.MrbCcontextNew()
+			c.Filename("<internal:" + feature + ">")
+			_, err := mrb.LoadStringCxt(g.src, c)
+			c.Free()
+			if err != nil {
+				return loadFailure(mrb, err)
+			}
+			mrb.AryPush(mrb.GVGet(oruby.GvSym_LOADED_FEATURES), mrb.StrNew(feature+".rb"))
+			return mrb.TrueValue()
+		}
+	}
 	// a Go gem: initialized once; MRI's built-in features stay "loaded".
-	// An embedded gem's (oruby.GemSpec) gives way to a newer version of the
-	// gem that is activated: its files on the load path are what loads
-	if !isExplicit(feature) && mrb.GemAvailable(feature) && (mrb.GemInitialized(feature) || !bundleNewer(mrb, feature)) {
+	// It gives way to the bundle's gem when that one has a C extension
+	// built here, or is newer than an embedded gem (bundleWins), unless a
+	// feature of the same Go gem is already loaded from Go
+	if goGem && !isExplicit(feature) && mrb.GemAvailable(feature) && (mrb.GemGroupInitialized(feature) || !bundleWins(mrb, feature)) {
 		provided := featureP(mrb, feature, 0, lp) != 0
+		var lk loadLock
+		if !provided {
+			lk.markGoGemAutoloads(mrb, feature)
+		}
 		loaded, err := mrb.Resolve(feature)
+		lk.finishAutoloads(mrb, err == nil && loaded)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -1172,6 +1502,11 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 			path, _ = findFileInState(mrb, mrbFeature, []string{""}, lp)
 		}
 		if path == "" {
+			// a Go gem's file asked for by name: require "racc/parser.rb"
+			// (nokogiri) is the Go gem racc/parser when no file has it
+			if base := strings.TrimSuffix(feature, ".rb"); !isExplicit(feature) && mrb.GemAvailable(base) {
+				return doRequire(mrb, base)
+			}
 			return raiseCannotLoad(mrb, feature)
 		}
 		return requireFile(mrb, path)
@@ -1223,12 +1558,14 @@ func doRequire(mrb *oruby.MrbState, feature string) oruby.MrbValue {
 	return requireFile(mrb, path)
 }
 
-// bundleNewer reports whether a newer version of the embedded gem that has
-// the Go gem feature is what require finds: a C extension compiled in under
+// bundleWins reports whether the gem of the bundle is what require loads
+// for a Go gem feature (see extensions.go): a C extension compiled in under
 // the feature's name (oruby build compiles one in only for a version newer
-// than the embedded one), or the feature's file on the load path in such a
-// version's gem directory (installed, or packed into a bundle)
-func bundleNewer(mrb *oruby.MrbState, feature string) bool {
+// than the embedded one), the gem's own C extension built here (unless the
+// app's oruby.yml asks for the Go version), or the feature's file on the
+// load path in a gem directory of a version newer than the embedded gem's
+// (installed, or packed into a bundle)
+func bundleWins(mrb *oruby.MrbState, feature string) bool {
 	if oruby.IsCExtension(feature + ".so") {
 		return true
 	}
@@ -1236,6 +1573,12 @@ func bundleNewer(mrb *oruby.MrbState, feature string) bool {
 	name, version, ok := oruby.GemDirVersion(path)
 	if !ok {
 		return false
+	}
+	if goVersionChosen(name) {
+		return false
+	}
+	if oruby.CExtensionLoader() != nil && gemHasBuiltExtension(path) {
+		return true
 	}
 	ev, ok := oruby.EmbeddedGemVersion(name)
 	return ok && oruby.CompareGemVersions(version, ev) > 0
@@ -1248,9 +1591,7 @@ func requireFile(mrb *oruby.MrbState, path string) oruby.MrbValue {
 	// path, as in MRI
 	real := path
 	if !oruby.IsOrbVirtualPath(path) {
-		if r, err := filepath.EvalSymlinks(path); err == nil {
-			real = r
-		}
+		real = realpathOf(path)
 	}
 	locks := loadLocks(mrb)
 	for {
@@ -1277,7 +1618,7 @@ func requireFile(mrb *oruby.MrbState, path string) oruby.MrbValue {
 		requireStatsMu.Unlock()
 	}
 	realValue := mrb.StrNew(real)
-	lk := &loadLock{owner: mrb.CurrentThread()}
+	lk := &loadLock{owner: mrb.CurrentThread(), path: path}
 	locks[real] = lk
 	defer func() {
 		delete(locks, real)
@@ -1329,6 +1670,18 @@ func autoloadFile(mrb *oruby.MrbState, path string, lp []string) string {
 	return full
 }
 
+// autoloadCanName: a load path search for feature can end at file
+// (dir/feature, dir/feature.rb, .mrb or .orb), so it is worth the stats
+func autoloadCanName(feature, file string) bool {
+	f := filepath.ToSlash(file)
+	for _, e := range [...]string{"", ".rb", ".mrb", ".orb"} {
+		if strings.HasSuffix(f, "/"+feature+e) {
+			return true
+		}
+	}
+	return strings.HasSuffix(feature, ".rb") && strings.HasSuffix(f, "/"+strings.TrimSuffix(feature, ".rb")+".mrb")
+}
+
 // markAutoloads finds pending registrations for this file, including paths
 // reached through the load path or a symlink.
 func (lk *loadLock) markAutoloads(mrb *oruby.MrbState, path, real string) {
@@ -1345,6 +1698,9 @@ func (lk *loadLock) markAutoloads(mrb *oruby.MrbState, path, real string) {
 		}
 		mod, sym, p := mrb.AryRef(e, 0), mrb.AryRef(e, 1), mrb.AryRef(e, 2)
 		feature := mrb.String(p)
+		if !isExplicit(feature) && !autoloadCanName(feature, path) && !autoloadCanName(feature, real) {
+			continue
+		}
 		if lp == nil && !isExplicit(feature) {
 			lp = expandedLoadPath(mrb)
 		}
@@ -1353,6 +1709,27 @@ func (lk *loadLock) markAutoloads(mrb *oruby.MrbState, path, real string) {
 			continue
 		}
 		lk.markAutoload(mrb, mod, sym, p, real, false)
+	}
+}
+
+// markGoGemAutoloads finds pending registrations for a Go gem's feature
+// (autoload :OpenSSL, "openssl"): its init defines their constants, as a
+// file would, and does not start the autoload again
+func (lk *loadLock) markGoGemAutoloads(mrb *oruby.MrbState, feature string) {
+	reg := mrb.IVGet(mrb.KernelModule(), oruby.Sym___oruby_autoloads)
+	if !reg.IsArray() {
+		return
+	}
+	n := oruby.RArrayLen(reg)
+	for i := 0; i < n; i++ {
+		e := mrb.AryRef(reg, i)
+		if !e.IsArray() || oruby.RArrayLen(e) != 3 {
+			continue
+		}
+		mod, sym, p := mrb.AryRef(e, 0), mrb.AryRef(e, 1), mrb.AryRef(e, 2)
+		if p.IsString() && mrb.String(p) == feature {
+			lk.markAutoload(mrb, mod, sym, p, "<internal:oruby>/"+feature+".rb", false)
+		}
 	}
 }
 
@@ -1386,6 +1763,18 @@ func autoloadRegistered(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	path := mrb.String(p)
 	var lp []string
 	if !isExplicit(path) {
+		// the search matters only for a file being loaded or loaded: one
+		// whose path or real path ends in the feature (a file reached as
+		// another name through a symlink to it is not looked for)
+		if !autoloadMayBeLoading(mrb, path) {
+			lf := mrb.GVGet(oruby.GvSym_LOADED_FEATURES)
+			if !lf.IsArray() {
+				return mrb.NilValue()
+			}
+			if st := syncLoadedFeatures(mrb, lf); st != nil && !st.mayBeLoaded(path) {
+				return mrb.NilValue()
+			}
+		}
 		lp = expandedLoadPath(mrb)
 	}
 	full := autoloadFile(mrb, path, lp)
@@ -1400,6 +1789,17 @@ func autoloadRegistered(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		}
 	}
 	return mrb.NilValue()
+}
+
+// autoloadMayBeLoading: a load path search for feature can end at a file
+// that is being loaded
+func autoloadMayBeLoading(mrb *oruby.MrbState, feature string) bool {
+	for real, lk := range loadLocks(mrb) {
+		if autoloadCanName(feature, real) || (lk.path != "" && autoloadCanName(feature, lk.path)) {
+			return true
+		}
+	}
+	return false
 }
 
 func autoloadOtherThread(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
@@ -1488,7 +1888,8 @@ func callerFile(mrb *oruby.MrbState) string {
 	}
 	loc := mrb.AryEntry(res, 0)
 	if path, err := mrb.Funcall(loc, oruby.Sym_absolute_path); err == nil && path.IsString() {
-		if absolute := mrb.String(path); filepath.IsAbs(absolute) {
+		// a mounted .orb's /@orb/N/... is absolute too (no drive on Windows)
+		if absolute := mrb.String(path); filepath.IsAbs(absolute) || oruby.IsOrbVirtualPath(absolute) {
 			return absolute
 		}
 	}
@@ -1497,7 +1898,7 @@ func callerFile(mrb *oruby.MrbState) string {
 		return ""
 	}
 	base := expandPath(mrb.String(path))
-	if real, err := filepath.EvalSymlinks(base); err == nil {
+	if real, err := realpath.EvalSymlinks(base); err == nil {
 		return real
 	}
 	return base
@@ -1520,7 +1921,7 @@ func loadRequireRelative(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		if file == "" {
 			return mrb.Raise(mrb.ClassGet("LoadError"), "cannot infer basepath")
 		}
-		feature = filepath.Join(filepath.Dir(file), feature)
+		feature = filepath.ToSlash(filepath.Join(filepath.Dir(file), feature))
 	}
 	return doRequire(mrb, feature)
 }

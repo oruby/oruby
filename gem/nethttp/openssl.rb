@@ -33,6 +33,11 @@ module OpenSSL
         verify_hostname: true,
       }.freeze
 
+      # the store a verifying client trusts when given no other: the
+      # system's roots, and what is added to it (as in MRI's openssl)
+      DEFAULT_CERT_STORE = OpenSSL::X509::Store.new
+      DEFAULT_CERT_STORE.set_default_paths
+
       SESSION_CACHE_OFF = 0x0
       SESSION_CACHE_CLIENT = 0x1
       SESSION_CACHE_SERVER = 0x2
@@ -59,6 +64,9 @@ module OpenSSL
         DEFAULT_PARAMS.merge(params || {}).each do |k, v|
           setter = "#{k}="
           public_send(setter, v) if respond_to?(setter)
+        end
+        if verify_mode != VERIFY_NONE && !ca_file && !ca_path && !cert_store
+          self.cert_store = DEFAULT_CERT_STORE
         end
         self
       end
@@ -175,6 +183,12 @@ module OpenSSL
       @impl.update(data) if data
     end
 
+    # a copy digests on from the same state, apart from the original
+    def initialize_copy(other)
+      super
+      @impl = @impl.dup
+    end
+
     def update(data)
       @impl.update(data)
       self
@@ -198,6 +212,21 @@ module OpenSSL
 
     def base64digest(data = nil)
       [digest(data)].pack("m0")
+    end
+
+    # Digest::Instance#file: the file's bytes, read in chunks
+    def file(path)
+      File.open(path, "rb") do |f|
+        while (buf = f.read(16384)) && !buf.empty?
+          update(buf)
+        end
+      end
+      self
+    end
+
+    # Digest::Class.file: OpenSSL::Digest::MD5.file(path)
+    def self.file(path, *args)
+      new(*args).file(path)
     end
 
     def digest_length
@@ -254,6 +283,12 @@ module OpenSSL
       @key = key
       @name = HMAC.__name(digest)
       @data = "".b
+    end
+
+    # a copy goes on from the data so far, apart from the original
+    def initialize_copy(other)
+      super
+      @data = @data.dup
     end
 
     def update(data)

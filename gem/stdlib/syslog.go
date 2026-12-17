@@ -1,4 +1,4 @@
-//go:build !oruby_pure
+//go:build !oruby_pure && !windows
 
 package stdlib
 
@@ -13,6 +13,9 @@ import (
 // Syslog state. The Ruby module (syslog.rb) keeps ident/options/facility/
 // mask; Go only owns the connection to the system logger.
 var syslogWriters = map[*oruby.MrbState]*syslog.Writer{}
+
+// Windows has no syslog (MRI's either): there require "syslog" is a LoadError
+func init() { oruby.LazyGem("syslog", initSyslog) }
 
 func initSyslog(mrb *oruby.MrbState) interface{} {
 	mod := mrb.DefineModule("Syslog")

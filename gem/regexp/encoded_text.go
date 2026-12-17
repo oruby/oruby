@@ -4,18 +4,21 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
 
+	"github.com/oruby/oruby/gem/regexp/internal/jis"
 	"github.com/oruby/oruby/rt"
 )
 
 type regexpText struct {
-	text   string
-	source []int
-	coded  []int
+	text     string
+	source   []int
+	coded    []int
+	encoding string
 }
 
 func legacyRegexpEncoding(name string) bool {
@@ -46,6 +49,21 @@ func encodedWidth(s string, name string) int {
 		}
 	}
 	return width
+}
+
+// regexpText selects the reversible representation once for a legacy search.
+func (r *Regexp) regexpText(s, enc string) regexpText {
+	if enc == "" || enc == "UTF-8" {
+		return regexpText{text: s}
+	}
+	if jis.IsEncoding(enc) {
+		if _, ok := r.engine.(interface {
+			FindAtEncodedDeadline(string, string, int, time.Time) ([]int, error)
+		}); ok {
+			return newJapaneseRegexpText(s, enc)
+		}
+	}
+	return newRegexpText(s, enc)
 }
 
 func newRegexpText(s, enc string) regexpText {
@@ -85,7 +103,27 @@ func newRegexpText(s, enc string) regexpText {
 		}
 		start += width
 	}
-	return regexpText{normalized.String(), append(src, len(s)), append(dst, normalized.Len())}
+	return regexpText{normalized.String(), append(src, len(s)), append(dst, normalized.Len()), enc}
+}
+
+func newJapaneseRegexpText(s, enc string) regexpText {
+	if isASCII(s) {
+		return regexpText{text: s}
+	}
+	var packed strings.Builder
+	packed.Grow(len(s))
+	var source, coded []int
+	for start := 0; start < len(s); {
+		source = append(source, start)
+		coded = append(coded, packed.Len())
+		end := start + max(1, jis.Width(s[start:], enc))
+		packed.WriteRune(rune(jis.Pack(s[start:end])))
+		start = end
+	}
+	return regexpText{
+		text: packed.String(), source: append(source, len(s)),
+		coded: append(coded, packed.Len()), encoding: enc,
+	}
 }
 
 func (t regexpText) engineOffset(pos int) int {
@@ -123,6 +161,7 @@ func (t regexpText) sourceMatch(m []int) []int {
 }
 
 func regexpPatternText(src, enc string) string {
+
 	if !legacyRegexpEncoding(enc) {
 		return src
 	}
@@ -165,6 +204,109 @@ func regexpPatternText(src, enc string) string {
 	}
 	result.WriteString(newRegexpText(src[start:], enc).text)
 	return result.String()
+}
+
+// japanesePattern prepares both literal and escaped Japanese bytes without
+// interpreting any multibyte character's trail as regexp syntax.
+func japanesePattern(src, enc string) (string, error) {
+	if isASCII(src) && !hasHighEscape(src) {
+		return src, nil
+	}
+	var result strings.Builder
+	fail := func(msg string) (string, error) {
+		return "", NewRegexpError(msg + ": /" + src + "/")
+	}
+	for i := 0; i < len(src); {
+		switch {
+		case src[i] >= 128:
+			width := jis.Width(src[i:], enc)
+			if width == 0 {
+				return fail("invalid multibyte character")
+			}
+			result.WriteRune(rune(jis.Pack(src[i : i+width])))
+			i += width
+		case src[i] == '\\' && i+1 < len(src):
+			b, size := regexpByteEscape(src[i:])
+			if size == 0 || b < 128 {
+				// An escaped non-ASCII character is quoted as a whole.
+				result.WriteByte(src[i])
+				i++
+				if src[i] < 128 {
+					result.WriteByte(src[i])
+					i++
+				}
+				continue
+			}
+			width := jis.HeadWidth(b, enc)
+			if width == 0 {
+				return fail("invalid multibyte escape")
+			}
+			raw := [3]byte{b}
+			i += size
+			for j := 1; j < width; j++ {
+				b, size = regexpByteEscape(src[i:])
+				if size == 0 {
+					return fail("too short escaped multibyte character")
+				}
+				raw[j] = b
+				i += size
+			}
+			code := string(raw[:width])
+			if jis.Width(code, enc) == 0 {
+				return fail("invalid multibyte escape")
+			}
+			// Escape the internal rune so it stays an atom inside a class or group.
+			result.WriteString(`\u{`)
+			result.WriteString(strconv.FormatUint(uint64(jis.Pack(code)), 16))
+			result.WriteByte('}')
+		default:
+			result.WriteByte(src[i])
+			i++
+		}
+	}
+	return result.String(), nil
+}
+
+func regexpByteEscape(s string) (byte, int) {
+	if len(s) < 2 || s[0] != '\\' {
+		return 0, 0
+	}
+	if s[1] == 'x' {
+		i := 2
+		for i < len(s) && i < 4 && isHex(s[i]) {
+			i++
+		}
+		v, err := strconv.ParseUint(s[2:i], 16, 8)
+		if err == nil {
+			return byte(v), i
+		}
+	} else if len(s) >= 4 && s[1] >= '0' && s[1] <= '3' {
+		if v, err := strconv.ParseUint(s[1:4], 8, 8); err == nil {
+			return byte(v), 4
+		}
+	}
+	return 0, 0
+}
+
+func quoteJapaneseRegexp(s, enc string) string {
+	var quote strings.Builder
+	start := 0
+	for i := 0; i < len(s); {
+		if s[i] < 128 {
+			i++
+			continue
+		}
+		quote.WriteString(QuoteMeta(s[start:i]))
+		width := max(1, jis.Width(s[i:], enc))
+		quote.WriteString(s[i : i+width])
+		i += width
+		start = i
+	}
+	if start == 0 {
+		return QuoteMeta(s)
+	}
+	quote.WriteString(QuoteMeta(s[start:]))
+	return quote.String()
 }
 
 func regexpSubjectEncoding(mrb *rt.MrbState, v rt.Value) string {

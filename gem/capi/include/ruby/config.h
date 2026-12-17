@@ -9,6 +9,7 @@
 #define HAVE_UNISTD_H 1
 #define HAVE_SYS_TYPES_H 1
 #define HAVE_LONG_LONG 1
+#define HAVE_STDARG_PROTOTYPES 1
 /* what MRI's configure finds on every platform ORuby builds on */
 #define HAVE_STDIO_H 1
 #define HAVE_INTTYPES_H 1
@@ -44,6 +45,13 @@
 #define HAVE_VA_ARGS_MACRO 1
 #define HAVE_STRUCT_TIMEVAL 1
 #define HAVE_STRUCT_TIMESPEC 1
+/* libc functions MRI's configure finds on macOS and Linux */
+#define HAVE_GMTIME_R 1
+#define HAVE_LOCALTIME_R 1
+#define HAVE_TIMEGM 1
+#define HAVE_STRUCT_TM_TM_ZONE 1
+#define HAVE_TM_ZONE 1
+#define HAVE_STRUCT_TM_TM_GMTOFF 1
 #define HAVE_INTPTR_T 1
 #define HAVE_UINTPTR_T 1
 #define HAVE_SSIZE_T 1

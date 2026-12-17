@@ -19,18 +19,24 @@ import "unsafe"
 // can be called directly (no per-call context), that method.
 type aotEntry struct {
 	cls    *RClass
-	serial uint32
-	mid    MrbSym
-	vis    uint8
-	goArgc uint8      // bit n: a Go method that runs frameless with n (0..2) arguments
 	am     *aotMethod // m.aot when callable directly, else nil
-	m      Method
 	owner  *RClass
+	m      Method
+	serial uint32
+	mid     MrbSym
+	vis     uint8
+	goArgc  uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
+	erbKind uint8 // erb_fast.go fast path kind (0 = none)
 }
 
 func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	m, owner := mrb.FindMethod(cls, mid)
-	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner}
+	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner, erbKind: mrb.pickErbAotKind(cls, owner, mid, m)}
+	if mrb.nurseryStart != 0 && (mrb.isNurseryVal(cls.val) ||
+		(owner != nil && mrb.isNurseryVal(owner.val)) ||
+		(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {
+		mrb.noteDirtyAotEntry(e)
+	}
 	if m.aot != nil && !m.aot.needCtx {
 		e.am = m.aot
 	} else if m.frameless() {
@@ -56,11 +62,25 @@ func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, args []Value) (Value, er
 	return res, nil
 }
 
+// aotICExt holds the cold per-site caches (attr iv, Class#new init, const)
+// allocated lazily only for sites that actually use them.
+type aotICExt struct {
+	ivc  ivCache       // attr_reader / attr_writer slot
+	init aotEntry      // Class#new: initialize of the class last made
+	cc   aotConstEntry // OpGETCONST inline cache
+}
+
 // AotIC is the inline cache of one call site (its name never changes).
 type AotIC struct {
 	aotEntry
-	ivc  ivCache  // attr_reader / attr_writer slot
-	init aotEntry // Class#new: initialize of the class last made
+	ext *aotICExt
+}
+
+func (ic *AotIC) ensureExt() *aotICExt {
+	if ic.ext == nil {
+		ic.ext = &aotICExt{}
+	}
+	return ic.ext
 }
 
 // aotInit returns the lookup of initialize for instances of klass, through
@@ -69,7 +89,7 @@ func (mrb *MrbState) aotInit(ic *AotIC, klass *RClass) *aotEntry {
 	if ic == nil {
 		return mrb.aotLookup(nil, klass, mrb.sym.initialize)
 	}
-	e := &ic.init
+	e := &ic.ensureExt().init
 	if e.cls != klass || e.serial != klass.serial {
 		e.fill(mrb, klass, mrb.sym.initialize)
 	}
@@ -140,13 +160,30 @@ func (mrb *MrbState) AotCall2(self, recv Value, mid MrbSym, a, b Value, fcall bo
 func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *AotIC) (Value, error) {
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	if fcall || e.vis == VisPublic {
-		if am := e.am; am != nil && am.fn0 != nil {
+		if e.erbKind != 0 {
+			if res, ok := mrb.runErbAot0(e.erbKind, recv); ok {
+				if mrb.exc != nil {
+					return nilValue, mrb.AotErr()
+				}
+				return res, nil
+			}
+		}
+		if am := e.am; am != nil {
 			st := mrb.aot
-			if st.depth >= aotMaxDepth {
-				return nilValue, mrb.aotStackError()
+			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+				if err := mrb.aotEnterSlow(st); err != nil {
+					return nilValue, err
+				}
 			}
 			st.depth++
-			res, err := am.fn0(mrb, recv, nilValue, am.cx)
+			var res Value
+			var err error
+			if am.fn0 != nil {
+				res, err = am.fn0(mrb, recv, nilValue, am.cx)
+			} else {
+				mrb.setEnterKw(nil, false)
+				res, err = am.fn(mrb, recv, nil, nilValue, am.cx, nil)
+			}
 			st.depth--
 			return res, err
 		}
@@ -167,23 +204,52 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 			if ic == nil {
 				return mrb.IVGet(recv, e.m.attr), nil
 			}
-			return mrb.getIV(&ic.ivc, recv, e.m.attr), nil
+			return mrb.getIV(&ic.ensureExt().ivc, recv, e.m.attr), nil
 		}
 	}
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, nil, nilValue, fcall, false)
+}
+
+// aotEnterSlow is the rare case of a call into a compiled method: the
+// compiled stack is full, or the thread has a request to serve (safepoint),
+// a compiled call being its safepoint, as a VM return is.
+func (mrb *MrbState) aotEnterSlow(st *aotState) error {
+	if st.depth >= aotMaxDepth {
+		return mrb.aotStackError()
+	}
+	return mrb.safepoint()
 }
 
 // AotCall1IC is AotCall1 through the site's inline cache ic.
 func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall bool, ic *AotIC) (Value, error) {
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	if fcall || e.vis == VisPublic {
-		if am := e.am; am != nil && am.fn1 != nil {
+		if e.erbKind != 0 {
+			if res, ok := mrb.runErbAot1(e.erbKind, recv, a); ok {
+				if mrb.exc != nil {
+					return nilValue, mrb.AotErr()
+				}
+				return res, nil
+			}
+		}
+		if am := e.am; am != nil {
 			st := mrb.aot
-			if st.depth >= aotMaxDepth {
-				return nilValue, mrb.aotStackError()
+			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+				if err := mrb.aotEnterSlow(st); err != nil {
+					return nilValue, err
+				}
 			}
 			st.depth++
-			res, err := am.fn1(mrb, recv, nilValue, am.cx, a)
+			var res Value
+			var err error
+			if am.fn1 != nil {
+				res, err = am.fn1(mrb, recv, nilValue, am.cx, a)
+			} else {
+				args, n := st.aotArgs(a)
+				mrb.setEnterKw(args, false)
+				res, err = am.fn(mrb, recv, args, nilValue, am.cx, nil)
+				st.release(n)
+			}
 			st.depth--
 			return res, err
 		}
@@ -191,6 +257,7 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			// Array#<<, the builtin: append here (no frame, no Go-method call)
 			ra := recv.ary()
 			ra.a = aryPush(ra.a, a)
+			mrb.wb(&ra.RBasic, a)
 			return recv, nil
 		}
 		if e.goArgc&2 != 0 {
@@ -211,7 +278,7 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			}
 		}
 		if e.m.special == methodAttrWriter && ic != nil {
-			if err := mrb.setIV(&ic.ivc, recv, e.m.attr, a); err != nil {
+			if err := mrb.setIV(&ic.ensureExt().ivc, recv, e.m.attr, a); err != nil {
 				return nilValue, mrb.aotPend(err)
 			}
 			return a, nil
@@ -229,12 +296,31 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	st := mrb.aot
 	if fcall || e.vis == VisPublic {
-		if am := e.am; am != nil && am.fn2 != nil {
-			if st.depth >= aotMaxDepth {
-				return nilValue, mrb.aotStackError()
+		if e.erbKind != 0 {
+			if res, ok := mrb.runErbAot2(e.erbKind, recv, a, b); ok {
+				if mrb.exc != nil {
+					return nilValue, mrb.AotErr()
+				}
+				return res, nil
+			}
+		}
+		if am := e.am; am != nil {
+			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+				if err := mrb.aotEnterSlow(st); err != nil {
+					return nilValue, err
+				}
 			}
 			st.depth++
-			res, err := am.fn2(mrb, recv, nilValue, am.cx, a, b)
+			var res Value
+			var err error
+			if am.fn2 != nil {
+				res, err = am.fn2(mrb, recv, nilValue, am.cx, a, b)
+			} else {
+				args, n := st.aotArgs(a, b)
+				mrb.setEnterKw(args, false)
+				res, err = am.fn(mrb, recv, args, nilValue, am.cx, nil)
+				st.release(n)
+			}
 			st.depth--
 			return res, err
 		}
@@ -248,8 +334,10 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 			klass := recv.class()
 			if ie := mrb.aotInit(ic, klass); ie.am != nil && ie.am.fn2 != nil {
 				obj := mrb.allocObject(klass)
-				if st.depth >= aotMaxDepth {
-					return nilValue, mrb.aotStackError()
+				if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+					if err := mrb.aotEnterSlow(st); err != nil {
+						return nilValue, err
+					}
 				}
 				st.depth++
 				_, err := ie.am.fn2(mrb, obj, nilValue, ie.am.cx, a, b)
@@ -269,8 +357,10 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 
 func (mrb *MrbState) aotRun0(am *aotMethod, recv Value) (Value, error) {
 	st := mrb.aot
-	if st.depth >= aotMaxDepth {
-		return nilValue, mrb.aotStackError()
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, err
+		}
 	}
 	st.depth++
 	res, err := am.fn0(mrb, recv, nilValue, am.cx)
@@ -280,8 +370,10 @@ func (mrb *MrbState) aotRun0(am *aotMethod, recv Value) (Value, error) {
 
 func (mrb *MrbState) aotRun1(am *aotMethod, recv, a Value) (Value, error) {
 	st := mrb.aot
-	if st.depth >= aotMaxDepth {
-		return nilValue, mrb.aotStackError()
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, err
+		}
 	}
 	st.depth++
 	res, err := am.fn1(mrb, recv, nilValue, am.cx, a)
@@ -296,6 +388,9 @@ func (mrb *MrbState) aotStackError() error {
 
 // aotDispatch calls method m (found in owner) on recv.
 func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *RClass, args []Value, blk Value, fcall, kw bool) (Value, error) {
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
 	if !blk.IsNil() && blk.Type() != MrbTTProc {
 		v, err := mrb.toProc(blk)
 		if err != nil {
@@ -330,9 +425,14 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 		}
 	}
 	if am := m.aot; am != nil {
+		if am.r2kw && kw && len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+			args[len(args)-1].basic().flags |= hashFlagRuby2Kw
+		}
 		st := mrb.aot
-		if st.depth >= aotMaxDepth {
-			return nilValue, mrb.aotStackError()
+		if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+			if err := mrb.aotEnterSlow(st); err != nil {
+				return nilValue, err
+			}
 		}
 		cx := am.cx
 		if am.needCtx {
@@ -340,7 +440,7 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 			if m.name != 0 {
 				name = m.name
 			}
-			cx = &AotCtx{Cref: am.cx.Cref, Mid: name, Super: unsafe.Pointer(owner)}
+			cx = am.ctxFor(name, unsafe.Pointer(owner))
 		}
 		st.depth++
 		var res Value
@@ -354,9 +454,11 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 			case len(args) == 2 && am.fn2 != nil:
 				res, err = am.fn2(mrb, recv, nilValue, cx, args[0], args[1])
 			default:
+				mrb.setEnterKw(args, false)
 				res, err = am.fn(mrb, recv, args, nilValue, cx, nil)
 			}
 		} else {
+			mrb.setEnterKw(args, kw)
 			res, err = am.fn(mrb, recv, args, blk, cx, nil)
 		}
 		st.depth--
@@ -428,6 +530,50 @@ func (mrb *MrbState) aotCallFramed(recv Value, mid MrbSym, m Method, owner *RCla
 		i++
 	}
 	regs[i] = blk
+	v, err := mrb.runFrame(ci, m, recv, saved)
+	if err != nil {
+		return nilValue, mrb.aotPend(err)
+	}
+	return v, nil
+}
+
+// aotCallFramedKwPairs pushes a frame for a bytecode kwUnpackTarget method,
+// passing literal keyword pairs via ci.kwbuf without allocating a Hash.
+func (mrb *MrbState) aotCallFramedKwPairs(recv Value, mid MrbSym, m Method, owner *RClass, args, pairs []Value, blk Value) (Value, error) {
+	c := mrb.c
+	saved := c.ci
+	cur := c.cis[c.ci]
+	n := len(args)
+	cc := uint16(n)
+	if n >= callMaxArgs {
+		cc = callMaxArgs
+	}
+	var bp *RProc
+	if blk.Type() == MrbTTProc {
+		bp = blk.proc()
+	}
+	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, owner, nil, bp, mid, cc)
+	if !ok {
+		c.ci = saved
+		return nilValue, mrb.AotErr()
+	}
+	ci.kwbuf = append(ci.kwbuf[:0], pairs...)
+	ci.nkw = uint8(len(pairs) / 2)
+	c.stackExtend(ci.base, n+4)
+	regs := c.stack[ci.base:]
+	regs[0] = recv
+	i := 1
+	if cc&0xf == callMaxArgs {
+		regs[1] = mrb.AryNewFrom(args)
+		i = 2
+	} else {
+		copy(regs[1:], args)
+		i = n + 1
+	}
+	regs[i] = blk
+	if m.name != 0 {
+		ci.mid = m.name
+	}
 	v, err := mrb.runFrame(ci, m, recv, saved)
 	if err != nil {
 		return nilValue, mrb.aotPend(err)
@@ -515,11 +661,26 @@ func (mrb *MrbState) AotYield(blk Value, args []Value) (Value, error) {
 	p := blk.proc()
 	if bd := p.aot; bd != nil {
 		st := mrb.aot
-		if st.depth >= aotMaxDepth {
-			return nilValue, mrb.aotStackError()
+		if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+			if err := mrb.aotEnterSlow(st); err != nil {
+				return nilValue, err
+			}
 		}
 		st.depth++
+		strict := p.strict() && p.flags&procScope == 0
+		if strict {
+			st.directStrict = append(st.directStrict, aotStrictFrame{p: p, ci: mrb.c.ci})
+		}
 		res, err := bd.fn(mrb, bd.self, args, nilValue, bd.cx, bd.env)
+		if strict {
+			st.directStrict = st.directStrict[:len(st.directStrict)-1]
+			if err != nil {
+				if v, ok := mrb.aotCatchUnwind(st.returnClass, unsafe.Pointer(p), 0); ok {
+					st.depth--
+					return v, nil
+				}
+			}
+		}
 		st.depth--
 		return res, err
 	}
@@ -541,17 +702,63 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	if cx == nil {
 		cx = mrb.aot.topCx
 	}
-	bd := &aotBlock{fn: fn, self: outerSelf, cx: cx, env: env,
-		direct: sig.Direct && lambda && sig.Known && sig.Aspec&^(0x1f<<18) == 0, req: int(sig.Aspec >> 18 & 0x1f)}
-	p := &RProc{fn: bd.call, aot: bd}
-	p.tt, p.c = MrbTTProc, mrb.procClass
+	// a block is reused with env (when it is released and nothing escaped),
+	// up to aotEnvBlocks per env: one made in a loop is left to the GC
+	track := !lambda && env != nil && len(env.blocks) < aotEnvBlocks
+	var bp *aotBlockProc
+	if c := mrb.c; track && len(c.freeAotBlk) > 0 {
+		bp = c.freeAotBlk[len(c.freeAotBlk)-1]
+		c.freeAotBlk = c.freeAotBlk[:len(c.freeAotBlk)-1]
+	} else {
+		bp = &aotBlockProc{}
+	}
+	bd := &bp.bd
+	aspec := MrbAspec(sig.Aspec)
+	*bd = aotBlock{fn: fn, self: outerSelf, cx: cx, env: env,
+		direct:   sig.Direct && lambda && sig.Known && aspec&^ArgsReq(31) == 0,
+		pairArgs: sig.Known && aspec == ArgsReq(2), sigKnown: sig.Known, aspec: aspec, params: sig.Params}
+	p := &bp.p
+	pval := p.val
+	*p = RProc{fn: callAotBlockFrame, aot: bd}
+	p.tt, p.val = MrbTTProc, pval
+	p.setClass(mrb.procClass)
+	if !mrb.objOwnsSlot(&p.RBasic) {
+		// new, or a pooled proc the GC freed while its frame still ran (the
+		// frame's registers are not roots): its id may be another object's
+		p.val = 0
+		mrb.registerObj(&p.RBasic)
+	} else {
+		// a reused proc is protected for this frame as a new one is
+		mrb.GCProtect(p.val)
+	}
+	if track {
+		env.blocks = append(env.blocks, bp)
+	}
 	if lambda {
 		p.flags |= procStrict
+		// a lambda is a value Ruby code can keep; a block goes straight to
+		// the call it is written for and escapes only through it
+		escapeProc(p)
 	}
 	if cx.Cref != nil {
 		p.tc = cx.Cref.Class.Class()
 	}
+	if mrb.nurseryStart != 0 && uint32(p.val>>8) < mrb.nurseryStart {
+		mrb.wb(&p.RBasic, outerSelf)
+		if p.tc != nil {
+			mrb.wb(&p.RBasic, p.tc.val)
+		}
+		if env != nil {
+			mrb.addOldAotEnv(env)
+		}
+	}
 	return p.Value()
+}
+
+// callAotBlockFrame uses the Proc already installed by the caller. Storing a bound
+// method value in the Proc would allocate even when the Proc itself is reused.
+func callAotBlockFrame(mrb *MrbState, self Value) Value {
+	return mrb.goFrame().proc.aot.call(mrb, self)
 }
 
 // call runs a compiled block the VM or a Go method called (Yield, CallProc,
@@ -562,6 +769,11 @@ func (bd *aotBlock) call(mrb *MrbState, self Value) Value {
 	cx := bd.cx
 	ci := mrb.goFrame()
 	if p := ci.proc; p != nil {
+		if p.r2kw && ci.kw && len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+			// a define_method body marked ruby2_keywords (Capybara::DSL):
+			// the keywords stay keywords when splatted on
+			args[len(args)-1].basic().flags |= hashFlagRuby2Kw
+		}
 		switch {
 		case p.flags&procMethodBody != 0:
 			// a method body (define_method): super is that method's
@@ -580,6 +792,11 @@ func (bd *aotBlock) call(mrb *MrbState, self Value) Value {
 	}
 	res, err := bd.fn(mrb, self, args, blk, cx, bd.env)
 	if err != nil {
+		if p := ci.proc; p != nil && p.strict() && p.flags&procScope == 0 {
+			if v, ok := mrb.aotCatchUnwind(mrb.aot.returnClass, unsafe.Pointer(p), 0); ok {
+				return v
+			}
+		}
 		return mrb.AotRaiseValue(err)
 	}
 	return res
@@ -595,7 +812,52 @@ func AotBlockGiven(blk Value) Value {
 
 // AotNewEnv allocates the register file of n registers blocks capture.
 func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
-	return &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(mrb.c)}
+	c := mrb.c
+	if n < len(c.freeAotEnv) {
+		if l := c.freeAotEnv[n]; len(l) > 0 {
+			env := l[len(l)-1]
+			c.freeAotEnv[n] = l[:len(l)-1]
+			env.Up, env.Root = up, unsafe.Pointer(c)
+			return env
+		}
+	}
+	return &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(c)}
+}
+
+// aotEnvBlocks bounds the blocks an env keeps for reuse.
+const aotEnvBlocks = 32
+
+// AotEnvRelease ends the env of a compiled frame that returns (generated
+// for the pure runtime after env.Done): unless a block made with it
+// escaped, it is cleared and kept for the next frame of that size, as
+// Context.releaseEnv does for bytecode.
+func (mrb *MrbState) AotEnvRelease(env *AotEnv) {
+	if env == nil || env.escaped {
+		return
+	}
+	if lazyCheck {
+		poisonAotEnv(env)
+		return
+	}
+	c := (*Context)(env.Root)
+	n := len(env.R)
+	if c == nil || n >= len(c.freeAotEnv) || len(c.freeAotEnv[n]) >= maxFreePE {
+		return
+	}
+	for _, bp := range env.blocks {
+		// one the GC freed has a stale id: AotBlockSig registers it again
+		if len(c.freeAotBlk) < 4*maxFreePE {
+			pval := bp.p.val
+			*bp = aotBlockProc{}
+			bp.p.val = pval
+			bp.p.tt = MrbTTProc
+			c.freeAotBlk = append(c.freeAotBlk, bp)
+		}
+	}
+	clear(env.R)
+	clear(env.blocks)
+	*env = AotEnv{R: env.R, blocks: env.blocks[:0]}
+	c.freeAotEnv[n] = append(c.freeAotEnv[n], env)
 }
 
 // AotArgs returns the arguments of the running Go method; a keyword Hash is
@@ -619,6 +881,39 @@ func (mrb *MrbState) AotBlockArgs(args []Value) []Value {
 // AotEnter implements OP_ENTER: fills registers r from args and blk as
 // aspec says and returns how many optional arguments were given.
 func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, strict bool) (int, error) {
+	return mrb.aotEnter(r, args, blk, aspec, strict, false, true)
+}
+
+// AotEnterOptimized binds arguments for a method with literal keyword pairs
+// or a block parameter proven to be used only for forwarding.
+func (mrb *MrbState) AotEnterOptimized(r []Value, args []Value, blk Value, aspec uint32, strict, keywordPairs, forwardBlock bool) (int, error) {
+	return mrb.aotEnter(r, args, blk, aspec, strict, keywordPairs, !forwardBlock)
+}
+
+// setEnterKw records, for the compiled method called next with args, whether
+// the call passed keywords (as args' last element).
+func (mrb *MrbState) setEnterKw(args []Value, kw bool) {
+	st := mrb.aot
+	if len(args) == 0 {
+		st.enterLast = nil
+		return
+	}
+	st.enterLast, st.enterKw = &args[len(args)-1], kw
+}
+
+func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, strict, keywordPairs, escapeBlock bool) (int, error) {
+	// whether the call passed keywords, when its caller said (setEnterKw);
+	// otherwise a trailing Hash beyond the required arguments is taken
+	callKw, known := false, false
+	if st := mrb.aot; st.enterLast != nil {
+		if len(args) > 0 && st.enterLast == &args[len(args)-1] {
+			callKw, known = st.enterKw, true
+		}
+		st.enterLast = nil
+	}
+	if escapeBlock && aspec&1 != 0 { // an &blk parameter: the block becomes a local the code can keep
+		escapeValue(blk)
+	}
 	m1 := int((aspec >> 18) & 0x1f)
 	o := int((aspec >> 13) & 0x1f)
 	rest := int((aspec >> 12) & 0x1)
@@ -636,8 +931,13 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 	}
 	kdict := nilValue
 	argc := len(args)
-	if kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && argc > m1+m2 {
-		kdict = mrb.hashDup(args[argc-1])
+	if !keywordPairs && kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && (callKw || !known && argc > m1+m2 || args[argc-1].basic().flags&hashFlagRuby2Kw != 0) {
+		kdict = args[argc-1]
+		if kdictFlag != 0 {
+			// **rest: the generated code takes the keywords out of a copy
+			// (without **rest it only reads them: AotKArgN)
+			kdict = mrb.hashDup(kdict)
+		}
 		args = args[:argc-1]
 		argc--
 	}
@@ -702,8 +1002,8 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 		r[blkPos] = blk
 	}
 	if kd == 1 {
-		if kdict.IsNil() {
-			kdict = mrb.HashNew()
+		if kdict.IsNil() && kdictFlag != 0 {
+			kdict = mrb.HashNew() // **rest is a Hash; without it nil is no keywords
 		}
 		r[kwPos] = kdict
 	}
@@ -715,27 +1015,115 @@ func (mrb *MrbState) AotApost(r []Value, a, pre, post int) {
 	r[a] = mrb.vmApost(r[a], r[a:], pre, post)
 }
 
-// AotArgAry implements OP_ARGARY: the arguments of the current method (from
-// register file stack, r[1] on) for zsuper: the Array, the keyword Hash and
-// the block.
+// AotSuperForwarded calls bare super with a snapshot of the method's current
+// arguments. The compiler uses it when only SUPER consumes ARGARY's results.
+func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b uint32) (Value, error) {
+	m1 := int((b >> 11) & 0x3f)
+	rest := int((b >> 10) & 0x1)
+	m2 := int((b >> 5) & 0x1f)
+	kd := int((b >> 4) & 0x1)
+	if rest == 0 && m2 == 0 && m1 <= 2 && (kd == 0 || stack[1+m1].Type() != MrbTTHash) &&
+		cx != nil && cx.Mid != 0 && cx.Super != nil {
+		blk := stack[1+m1+kd]
+		if blk.IsNil() || blk.Type() == MrbTTProc {
+			owner := (*RClass)(cx.Super)
+			if owner.super != nil {
+				m, found := mrb.FindMethod(owner.super, cx.Mid)
+				if m.Defined() {
+					if am := m.aot; am != nil && !am.r2kw {
+						return mrb.aotInvokeSuperFast(self, cx.Mid, m, found, am, stack[1:1+m1], blk)
+					}
+					if m.frameless() && blk.IsNil() && aspecFits(m.Aspec, m1) {
+						return mrb.aotCallGo(m.Func, self, stack[1:1+m1])
+					}
+				}
+			}
+		}
+	}
+	args, keyword, block := aotForwardedArgs(stack, b, true)
+	kw := keyword.Type() == MrbTTHash
+	if kw {
+		args = append(args, keyword)
+	}
+	return mrb.AotSuper(self, cx, args, block, kw)
+}
+
+func (mrb *MrbState) aotInvokeSuperFast(self Value, mid MrbSym, m Method, owner *RClass, am *aotMethod, args []Value, blk Value) (Value, error) {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, err
+		}
+	}
+	cx := am.cx
+	if am.needCtx {
+		name := mid
+		if m.name != 0 {
+			name = m.name
+		}
+		cx = am.ctxFor(name, unsafe.Pointer(owner))
+	}
+	st.depth++
+	var res Value
+	var err error
+	if blk.IsNil() {
+		switch {
+		case len(args) == 0 && am.fn0 != nil:
+			res, err = am.fn0(mrb, self, nilValue, cx)
+		case len(args) == 1 && am.fn1 != nil:
+			res, err = am.fn1(mrb, self, nilValue, cx, args[0])
+		case len(args) == 2 && am.fn2 != nil:
+			res, err = am.fn2(mrb, self, nilValue, cx, args[0], args[1])
+		default:
+			mrb.setEnterKw(args, false)
+			res, err = am.fn(mrb, self, args, nilValue, cx, nil)
+		}
+	} else {
+		mrb.setEnterKw(args, false)
+		res, err = am.fn(mrb, self, args, blk, cx, nil)
+	}
+	st.depth--
+	return res, err
+}
+
+// AotArgAry implements OP_ARGARY when its results must be placed in registers.
 func (mrb *MrbState) AotArgAry(stack []Value, b uint32) (Value, Value, Value) {
+	args, keyword, block := aotForwardedArgs(stack, b, false)
+	array := mrb.aryValue(args)
+	if b&0x10 == 0 {
+		return array, block, nilValue
+	}
+	if keyword.IsNil() {
+		keyword = mrb.HashNew() // AotEnter leaves nil when no keywords were given.
+	}
+	return array, keyword, block
+}
+
+func aotForwardedArgs(stack []Value, b uint32, forCall bool) (args []Value, keyword, block Value) {
 	m1 := int((b >> 11) & 0x3f)
 	rest := int((b >> 10) & 0x1)
 	m2 := int((b >> 5) & 0x1f)
 	kd := int((b >> 4) & 0x1)
 	st := stack[1:]
-	vals := append([]Value(nil), st[:m1]...)
+	var restv []Value
 	if rest == 1 && st[m1].Type() == MrbTTArray {
-		vals = append(vals, st[m1].ary().a...)
+		restv = st[m1].ary().a
 	}
-	if m2 > 0 {
-		vals = append(vals, st[m1+rest:m1+rest+m2]...)
-	}
-	ary := mrb.aryValue(vals)
+	keyword = nilValue
+	size := m1 + len(restv) + m2
 	if kd == 1 {
-		return ary, st[m1+rest+m2], st[m1+rest+m2+1]
+		keyword = st[m1+rest+m2]
+		if forCall && keyword.Type() == MrbTTHash {
+			size++
+		}
 	}
-	return ary, st[m1+rest+m2], nilValue
+	if size != 0 {
+		args = make([]Value, 0, size)
+		args = append(args, st[:m1]...)
+		args = append(args, restv...)
+		args = append(args, st[m1+rest:m1+rest+m2]...)
+	}
+	return args, keyword, st[m1+rest+m2+kd]
 }
 
 // AotBlkPush implements OP_BLKPUSH: the block of the register file.
@@ -758,8 +1146,8 @@ func (mrb *MrbState) AotResolvePureAccessor(recv Value, mid MrbSym) (*Value, boo
 	if m.special != methodAttrReader || recv.Type() != MrbTTObject {
 		return nil, false
 	}
-	t := recv.obj().iv
-	if t == nil || t.shape == nil {
+	t := &recv.obj().ivs
+	if t.shape == nil {
 		return nil, false
 	}
 	i := t.shape.slot(m.attr)

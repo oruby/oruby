@@ -213,6 +213,21 @@ func (mrb *MrbState) LoadIrepCxt(buffer []byte, context *MrbCcontext) (Value, er
 	return mrb.protectedResult(v, status)
 }
 
+func (mrb *MrbState) loadOrbIrep(buffer []byte, context *MrbCcontext, sourcePath string) (Value, error) {
+	if rite, ok := ExtractRiteBinary(buffer); ok {
+		buffer = rite
+	}
+	if len(buffer) == 0 {
+		return mrb.LoadIrepCxt(buffer, context)
+	}
+	source := C.CString(sourcePath)
+	defer C.free(unsafe.Pointer(source))
+	var result C.mrb_value
+	status := C.oruby_load_orb_irep(mrb.p, unsafe.Pointer(&buffer[0]), C.size_t(len(buffer)), context.p, source, &result)
+	runtime.KeepAlive(buffer)
+	return mrb.protectedResult(Value{result}, status)
+}
+
 // LoadStaticIrepCxt loads compiled bytecode directly from static/immortal
 // memory (such as //go:embed slices) without copying into the mruby heap.
 func (mrb *MrbState) LoadStaticIrepCxt(buffer []byte, context *MrbCcontext) (Value, error) {
@@ -352,6 +367,12 @@ func (irep MrbIrep) Lv(index int) MrbSym {
 	l := irep.NLocals() - 1
 	slice := (*[1 << 28]C.mrb_sym)(unsafe.Pointer(irep.p.lv))[:l:l]
 	return MrbSym(slice[index])
+}
+
+// SetLv changes a local variable name in a newly compiled, writable irep.
+func (irep MrbIrep) SetLv(index int, sym MrbSym) {
+	names := unsafe.Slice(irep.p.lv, irep.NLocals()-1)
+	names[index] = C.mrb_sym(sym)
 }
 
 // NRegs returns number of register variables

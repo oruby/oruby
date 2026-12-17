@@ -12,7 +12,7 @@ func (mrb *MrbState) initCore() {
 	mod := mrb.allocClass(MrbTTClass, nil, obj)
 	cls := mrb.allocClass(MrbTTClass, nil, mod)
 	for _, k := range []*RClass{bob, obj, mod, cls} {
-		k.c = cls
+		k.setClass(cls)
 	}
 	mrb.basicObjectClass, mrb.objectClass, mrb.moduleClass, mrb.classClass = bob, obj, mod, cls
 	bob.name, obj.name, mod.name, cls.name = "BasicObject", "Object", "Module", "Class"
@@ -27,8 +27,9 @@ func (mrb *MrbState) initCore() {
 	mrb.enumerableModule = mrb.DefineModule("Enumerable")
 
 	top := &RObject{}
-	top.tt, top.c = MrbTTObject, obj
-	mrb.topSelf = top.Value()
+	top.tt = MrbTTObject
+	top.setClass(obj)
+	mrb.topSelf = mrb.registerObj(&top.RBasic)
 
 	mrb.nilClass = mrb.DefineClass("NilClass", nil)
 	mrb.trueClass = mrb.DefineClass("TrueClass", nil)
@@ -56,6 +57,9 @@ func (mrb *MrbState) initCore() {
 	mrb.DefineClass("SyntaxError", mrb.scriptError)
 	mrb.DefineClass("NoMemoryError", mrb.exceptionClass)
 	mrb.DefineClass("SystemExit", mrb.exceptionClass)
+	// signals are not delivered on pure yet: the classes are there to rescue
+	signalException := mrb.DefineClass("SignalException", mrb.exceptionClass)
+	mrb.DefineClass("Interrupt", signalException)
 	mrb.standardError = mrb.DefineClass("StandardError", mrb.exceptionClass)
 	mrb.runtimeError = mrb.DefineClass("RuntimeError", mrb.standardError)
 	mrb.argumentError = mrb.DefineClass("ArgumentError", mrb.standardError)
@@ -73,43 +77,36 @@ func (mrb *MrbState) initCore() {
 	mrb.DefineClass("FiberError", mrb.standardError)
 	mrb.DefineClass("NoMatchingPatternError", mrb.standardError)
 	mrb.DefineClass("SystemStackError", mrb.exceptionClass)
-	sysCallErr := mrb.DefineClass("SystemCallError", mrb.standardError)
-	errnoMod := mrb.DefineModule("Errno")
-	for _, name := range []string{
-		"EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "EBADF",
-		"EAGAIN", "ENOMEM", "EACCES", "EFAULT", "EBUSY", "EEXIST",
-		"EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE",
-		"EMFILE", "ENOTTY", "EFBIG", "ENOSPC", "ESPIPE", "EROFS",
-		"EMLINK", "EPIPE", "EDOM", "ERANGE", "EDEADLK", "ENAMETOOLONG",
-		"ENOLCK", "ENOSYS", "ENOTEMPTY", "ELOOP", "EWOULDBLOCK",
-		"EINPROGRESS", "EALREADY", "ENOTSOCK", "EDESTADDRREQ",
-		"EMSGSIZE", "EPROTOTYPE", "ENOPROTOOPT", "EPROTONOSUPPORT",
-		"EOPNOTSUPP", "EAFNOSUPPORT", "EADDRINUSE", "EADDRNOTAVAIL",
-		"ENETDOWN", "ENETUNREACH", "ECONNABORTED", "ECONNRESET",
-		"ENOBUFS", "EISCONN", "ENOTCONN", "ETIMEDOUT", "ECONNREFUSED",
-		"EHOSTUNREACH", "ECANCELED",
-	} {
-		mrb.DefineClassUnder(errnoMod, name, sysCallErr)
-	}
+	mrb.initErrno()
 
 	mrb.initConcurrency()
 	mrb.initSharedCache()
 
 	mrb.initKernel()
+	mrb.initRandom()
+	mrb.initTimeout()
 	mrb.initObject()
 	mrb.initStruct()
-	mrb.DefineGlobalConst("RUBY_VERSION", mrb.StrNew("4.1.0"))
-	mrb.DefineGlobalConst("RUBY_ENGINE", mrb.StrNew("oruby"))
-	mrb.DefineGlobalConst("RUBY_PLATFORM", mrb.StrNew(runtime.GOARCH+"-"+runtime.GOOS))
+	mrb.initDataClass()
+	mrb.initRubyConstants()
 	mrb.initModuleAndClass()
 	mrb.initException()
+	mrb.initExit()
 	mrb.initMrblib()
 	mrb.initNilTrueFalse()
 	mrb.initSymbol()
 	mrb.initNumeric()
 	mrb.initRational()
 	mrb.initString()
+	mrb.initStringSwapcase()
+	mrb.initStringSucc(mrb.stringClass)
+	mrb.initStringExtra(mrb.stringClass)
+	mrb.initWarning()
+	mrb.initPack()
 	mrb.initArray()
+	mrb.initArrayExt()
+	mrb.initIntegerExt()
+	mrb.initNumericComplex()
 	mrb.initHash()
 	mrb.initRange()
 	mrb.initSet()
@@ -120,18 +117,61 @@ func (mrb *MrbState) initCore() {
 	mrb.initMath()
 	mrb.initGC()
 	mrb.initObjectSpace()
+	mrb.initPrism()
+	mrb.loadMrbgems()
+	mrb.initEnumFast()
 	mrb.bopRedefined = false
+}
+
+type weakEntry struct{ k, v Value }
+
+type weakMap struct {
+	m map[int64]weakEntry
+}
+
+func (w *weakMap) gcMark(mark func(Value)) {
+	for _, e := range w.m {
+		mark(e.k)
+		mark(e.v)
+	}
 }
 
 func (mrb *MrbState) initObjectSpace() {
 	osMod := mrb.DefineModule("ObjectSpace")
-	osMod.DefineClassMethodV("define_finalizer", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsAny())
-	osMod.DefineClassMethodV("undefine_finalizer", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsReq(1))
+	// define_finalizer(obj, callable = block): the callable runs with obj's
+	// id at exit (pure runs no finalizer when the GC frees obj)
+	osMod.DefineClassMethodV("define_finalizer", func(mrb *MrbState, _ Value) Value {
+		args, blk := mrb.GetArgs(), mrb.GetArgsBlock()
+		if len(args) == 0 {
+			return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1..2)")
+		}
+		obj, fn := args[0], blk
+		if len(args) > 1 {
+			fn = args[1]
+		}
+		if !mrb.RespondTo(fn, mrb.Intern("call")) {
+			return mrb.Raisef(mrb.argumentError, "wrong type argument %s (should be callable)", mrb.typeNameForError(fn))
+		}
+		if err := mrb.CheckFrozen(obj); err != nil {
+			return mrb.RaiseError(err)
+		}
+		mrb.finalizers = append(mrb.finalizers, fn)
+		mrb.finalizerIDs = append(mrb.finalizerIDs, mrb.ObjID(obj))
+		return mrb.aryValue([]Value{IntValue(0), fn})
+	}, ArgsArg(1, 1)|ArgsBlock())
+	osMod.DefineClassMethodV("undefine_finalizer", func(mrb *MrbState, _ Value) Value {
+		obj := mrb.GetArgsFirst()
+		id := mrb.ObjID(obj)
+		fs, ids := mrb.finalizers[:0], mrb.finalizerIDs[:0]
+		for i, f := range mrb.finalizers {
+			if mrb.finalizerIDs[i] != id {
+				fs, ids = append(fs, f), append(ids, mrb.finalizerIDs[i])
+			}
+		}
+		mrb.finalizers, mrb.finalizerIDs = fs, ids
+		return obj
+	}, ArgsReq(1))
 
-	type weakEntry struct{ k, v Value }
-	type weakMap struct {
-		m map[int64]weakEntry
-	}
 	getWM := func(self Value) *weakMap {
 		w, _ := mrb.DataGetInterface(self).(*weakMap)
 		if w == nil {
@@ -177,6 +217,19 @@ func (mrb *MrbState) initObjectSpace() {
 			}
 			return nilValue
 		}, ArgsReq(1))
+		cls.DefineMethodV("clear", func(mrb *MrbState, self Value) Value {
+			clear(getWM(self).m)
+			return self
+		}, ArgsNone())
+		if name == "WeakKeyMap" {
+			// the key stored for k, or nil
+			cls.DefineMethodV("getkey", func(mrb *MrbState, self Value) Value {
+				if e, ok := getWM(self).m[objID(mrb, mrb.GetArgsFirst()).Int()]; ok {
+					return e.k
+				}
+				return nilValue
+			}, ArgsReq(1))
+		}
 		cls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
 			return IntValue(int64(len(getWM(self).m)))
 		}, ArgsNone())
@@ -214,11 +267,16 @@ func (mrb *MrbState) initObjectSpace() {
 func (mrb *MrbState) initGC() {
 	gc := mrb.DefineModule("GC")
 	gc.DefineClassMethodV("start", func(mrb *MrbState, _ Value) Value {
+		mrb.FullGC()
 		runtime.GC()
 		return nilValue
 	}, ArgsAny())
-	gc.DefineClassMethodV("enable", func(mrb *MrbState, _ Value) Value { return falseValue }, ArgsNone())
-	gc.DefineClassMethodV("disable", func(mrb *MrbState, _ Value) Value { return falseValue }, ArgsNone())
+	gc.DefineClassMethodV("enable", func(mrb *MrbState, _ Value) Value { return BoolValue(mrb.GCEnable()) }, ArgsNone())
+	gc.DefineClassMethodV("disable", func(mrb *MrbState, _ Value) Value { return BoolValue(mrb.GCDisable()) }, ArgsNone())
+	gc.DefineClassMethodV("begin_nursery", func(mrb *MrbState, _ Value) Value {
+		mrb.BeginNursery()
+		return nilValue
+	}, ArgsNone())
 	gc.DefineClassMethodV("compact", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsNone())
 	gc.DefineClassMethodV("count", func(mrb *MrbState, _ Value) Value {
 		var ms runtime.MemStats
@@ -233,4 +291,27 @@ func (mrb *MrbState) initGC() {
 		mrb.HashSet(h, SymbolValue(mrb.Intern("heap_live_slots")), IntValue(int64(ms.HeapObjects)))
 		return h
 	}, ArgsOpt(1))
+}
+
+// initRubyConstants defines RUBY_VERSION and the other RUBY_ constants as
+// standalone oruby does (mruby.go): frozen, the same objects as Ruby::X.
+func (mrb *MrbState) initRubyConstants() {
+	platform := runtime.GOARCH + "-" + runtime.GOOS
+	rubyMod := mrb.DefineModule("Ruby")
+	for _, c := range []struct {
+		name string
+		v    any
+	}{
+		{"VERSION", "4.1.0"}, {"PLATFORM", platform}, {"ENGINE", "oruby"}, {"ENGINE_VERSION", "0.1.0"},
+		{"DESCRIPTION", "oruby 0.1.0 (4.1.0) [" + platform + "]"}, {"PATCHLEVEL", 0},
+		{"RELEASE_DATE", "2026-11-01"}, {"REVISION", "oruby"},
+		{"COPYRIGHT", "oruby - Copyright (C) Dušan D. Majkić; mruby - Copyright (C) mruby developers"},
+	} {
+		v := mrb.Value(c.v)
+		if v.Type() == MrbTTString {
+			v.basic().frozen = true
+		}
+		mrb.DefineGlobalConst("RUBY_"+c.name, v)
+		rubyMod.Const(c.name, v)
+	}
 }

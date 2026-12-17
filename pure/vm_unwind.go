@@ -33,8 +33,8 @@ func (mrb *MrbState) catchHandlerFind(ir *Irep, pc int, filter int) *CatchHandle
 	if pc < 0 || pc > len(cd.insns) {
 		return nil
 	}
-	for i := len(cd.catch) - 1; i >= 0; i-- {
-		e := &cd.catch[i]
+	for i := len(cd.sc.catch) - 1; i >= 0; i-- {
+		e := &cd.sc.catch[i]
 		if (1<<e.Type)&filter != 0 && pc > int(e.Begin) && pc <= int(e.End) {
 			return e
 		}
@@ -95,6 +95,7 @@ func (mrb *MrbState) newBreak(tag, ciIndex int, val Value) *RBasic {
 	}
 	b := &RBreak{tag: tag, ciIndex: ciIndex, val: val}
 	b.tt = MrbTTBreak
+	mrb.registerObj(&b.RBasic)
 	return &b.RBasic
 }
 
@@ -168,13 +169,8 @@ func (mrb *MrbState) vmUnwindRaise() int {
 	c := mrb.c
 	if mrb.exc != nil && mrb.exc.tt == MrbTTException {
 		e := (*RException)(unsafePointer(mrb.exc))
-		if e.backtrace.IsNil() {
-			bt := mrb.backtrace()
-			vals := make([]Value, len(bt))
-			for i, s := range bt {
-				vals[i] = mrb.StrNew(s)
-			}
-			e.backtrace = mrb.AryNewFrom(vals)
+		if !e.noBacktrace && e.backtrace.IsNil() && len(e.rawBT) == 0 {
+			e.rawBT = mrb.captureRawBacktrace()
 		}
 	}
 	for {

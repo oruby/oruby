@@ -5,8 +5,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
+	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	rt "github.com/oruby/oruby/rt"
 )
@@ -39,6 +42,12 @@ func interruptible(mrb *rt.MrbState, r io.Reader) io.Reader {
 }
 
 func (ir *interruptReader) Read(p []byte) (int, error) {
+	if n, ok, err := socketRead(ir.mrb, ir.f, p); ok {
+		return n, err
+	}
+	if n, ok, err := pipeRead(ir.mrb, ir.f, p); ok {
+		return n, err
+	}
 	ctx := ir.mrb.GoContext()
 	for {
 		var n int
@@ -82,12 +91,37 @@ type interruptWriter struct {
 	f   *os.File
 }
 
+// nonPollableFiles remembers *os.File pointers (keyed by address) whose
+// SetWriteDeadline returned an error (regular files, /dev/null), so subsequent
+// writes bypass interruptWriter, mrb.Blocking, and SetWriteDeadline.
+var nonPollableFiles sync.Map
+
+func markNonPollableFile(f *os.File) {
+	key := uintptr(unsafe.Pointer(f))
+	if _, loaded := nonPollableFiles.LoadOrStore(key, struct{}{}); !loaded {
+		runtime.AddCleanup(f, func(k uintptr) {
+			nonPollableFiles.Delete(k)
+		}, key)
+	}
+}
+
+func isNonPollableFile(f *os.File) bool {
+	_, ok := nonPollableFiles.Load(uintptr(unsafe.Pointer(f)))
+	return ok
+}
+
 func interruptibleWriter(mrb *rt.MrbState, w io.Writer) io.Writer {
 	if f, ok := w.(*os.File); ok {
+		if isNonPollableFile(f) && !windowsPipe(f) {
+			return f
+		}
 		return &interruptWriter{mrb, f}
 	}
 	if wf, ok := w.(interface{ WriteFile() *os.File }); ok {
 		if f := wf.WriteFile(); f != nil {
+			if isNonPollableFile(f) && !windowsPipe(f) {
+				return f
+			}
 			return &interruptWriter{mrb, f}
 		}
 	}
@@ -95,6 +129,12 @@ func interruptibleWriter(mrb *rt.MrbState, w io.Writer) io.Writer {
 }
 
 func (iw *interruptWriter) Write(p []byte) (int, error) {
+	if n, ok, err := socketWrite(iw.mrb, iw.f, p); ok {
+		return n, err
+	}
+	if n, ok, err := pipeWrite(iw.mrb, iw.f, p); ok {
+		return n, err
+	}
 	ctx := iw.mrb.GoContext()
 	total := 0
 	for {
@@ -102,6 +142,7 @@ func (iw *interruptWriter) Write(p []byte) (int, error) {
 		var err error
 		iw.mrb.Blocking(func() {
 			if err = iw.f.SetWriteDeadline(time.Now().Add(readSlice)); err != nil {
+				markNonPollableFile(iw.f)
 				n, err = iw.f.Write(p[total:]) // a regular file
 				return
 			}

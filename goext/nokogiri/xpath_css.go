@@ -558,6 +558,34 @@ func hasASCIIUpper(s string) bool {
 	return false
 }
 
+// cssElemNS is "xmlns" when CSS element names in scope's XML document are in
+// its default namespace (the root declares one, or the caller maps "xmlns"),
+// as Nokogiri's Node#css passes the root's namespaces to the XPath visitor.
+func cssElemNS(scope *domNode, nsMap map[string]string) string {
+	if scope.isHTMLDoc() {
+		return ""
+	}
+	if nsMap["xmlns"] != "" {
+		return "xmlns"
+	}
+	root := scope
+	if scope.doc != nil {
+		root = scope.doc
+	} else {
+		for root.parent != nil {
+			root = root.parent
+		}
+	}
+	if re := root.rootElement(); re != nil {
+		for _, ns := range re.nsDefs {
+			if ns.prefix == "" && ns.href != "" {
+				return "xmlns"
+			}
+		}
+	}
+	return ""
+}
+
 func queryCSS(scope *domNode, selector string, nsMap map[string]string) ([]*domNode, error) {
 	selStr := strings.TrimSpace(selector)
 	if selStr == "" {
@@ -570,7 +598,7 @@ func queryCSS(scope *domNode, selector string, nsMap map[string]string) ([]*domN
 		if scope.kind == DocumentNode || scope.kind == HTMLDocumentNode {
 			prefix = "//"
 		}
-		xp, xerr := cssToXPath(selStr, prefix)
+		xp, xerr := cssToXPathNS(selStr, prefix, cssElemNS(scope, nsMap))
 		if xerr == nil {
 			res, eerr := evalXPath(scope, xp, nsMap, nil)
 			if eerr == nil && res.isSet {

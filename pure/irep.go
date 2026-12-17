@@ -3,7 +3,11 @@
 
 package pure
 
-import "math/big"
+import (
+	"math/big"
+	"sync"
+	"sync/atomic"
+)
 
 // PoolType is the type tag of a literal pool entry (irep.h irep_pool_type).
 type PoolType uint8
@@ -99,11 +103,20 @@ type DebugFile struct {
 // DebugInfo is mrb_irep_debug_info.
 type DebugInfo struct {
 	PCCount uint32
-	Files   []*DebugFile
+	Files   []DebugFile
+}
+
+type lazyDebugSection struct {
+	once         sync.Once
+	root         *Irep
+	sec          []byte
+	relocateFrom string
+	relocateTo   string
 }
 
 // Irep is a compiled scope: method, block, class body or top level
-// (struct mrb_irep). Symbols are interned in the State that loaded it.
+// (struct mrb_irep). Symbols are interned in the State (or SharedRuntime)
+// that loaded it. Immutable once published to a SharedRuntime.
 type Irep struct {
 	Nlocals uint16
 	Nregs   uint16
@@ -116,14 +129,55 @@ type Irep struct {
 	Lv      []MrbSym // local variable names, len Nlocals-1 (nil when absent)
 	Debug   *DebugInfo
 
-	// the decoded instructions and call-site caches, built the first time
-	// the irep runs (code.go)
-	code *code
+	lazyDebug *lazyDebugSection
+
+	// id is a dense 1-based identifier for per-MrbState execution state
+	// (mrb.irepCodes[id], mrb.irepGCGen[id]). Assigned before publication
+	// when shared, or lazily on first decode/GC when private.
+	id uint32
+
+	// sharedCode holds the immutable decoded instruction stream, shared
+	// across all MrbState workers in a SharedRuntime.
+	decodeMu   sync.Mutex
+	sharedCode atomic.Pointer[decodedCode]
+}
+
+func (ir *Irep) ensureDebug() {
+	if ir == nil || ir.lazyDebug == nil {
+		return
+	}
+	ld := ir.lazyDebug
+	ld.once.Do(func() {
+		if ld.sec != nil {
+			_ = readSectionDebug(ld.sec, ld.root)
+			if ld.relocateFrom != "" {
+				relocateDebugFiles(ld.root, ld.relocateFrom, ld.relocateTo)
+			}
+		}
+	})
+}
+
+func relocateDebugFiles(ir *Irep, from, to string) {
+	if ir == nil {
+		return
+	}
+	if ir.Debug != nil {
+		for i := range ir.Debug.Files {
+			f := &ir.Debug.Files[i]
+			if f.Filename == from {
+				f.Filename = to
+			}
+		}
+	}
+	for _, c := range ir.Reps {
+		relocateDebugFiles(c, from, to)
+	}
 }
 
 // Line returns the source line of the instruction at pc, or -1
 // (mrb_debug_get_line).
 func (ir *Irep) Line(pc int) int {
+	ir.ensureDebug()
 	f := ir.debugFile(pc)
 	if f == nil {
 		return -1
@@ -162,7 +216,7 @@ func (ir *Irep) Line(pc int) int {
 	return -1
 }
 
-// Filename returns the source file of the instruction at pc, or "".
+// Filename returns the source line's file of the instruction at pc, or "".
 func (ir *Irep) Filename(pc int) string {
 	if f := ir.debugFile(pc); f != nil {
 		return f.Filename
@@ -170,24 +224,42 @@ func (ir *Irep) Filename(pc int) string {
 	return ""
 }
 
+// FirstFilename returns the first filename in debug info without decoding line tables.
+func (ir *Irep) FirstFilename() string {
+	if ir == nil {
+		return ""
+	}
+	if ir.lazyDebug != nil {
+		if ir.lazyDebug.relocateTo != "" {
+			return ir.lazyDebug.relocateTo
+		}
+		return debugFirstFilename(ir.lazyDebug.sec)
+	}
+	if ir.Debug != nil {
+		return ir.Filename(0)
+	}
+	return ""
+}
+
 func (ir *Irep) debugFile(pc int) *DebugFile {
+	ir.ensureDebug()
 	if ir == nil || ir.Debug == nil || len(ir.Debug.Files) == 0 || pc < 0 || pc >= len(ir.Iseq) {
 		return nil
 	}
 	files := ir.Debug.Files
 	if len(files) == 1 {
-		return files[0]
+		return &files[0]
 	}
 	// files are ordered by start position; take the last one at or below pc
 	var f *DebugFile
-	for _, x := range files {
-		if x.StartPos > uint32(pc) {
+	for i := range files {
+		if files[i].StartPos > uint32(pc) {
 			break
 		}
-		f = x
+		f = &files[i]
 	}
 	if f == nil {
-		f = files[0]
+		f = &files[0]
 	}
 	return f
 }

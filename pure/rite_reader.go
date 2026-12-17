@@ -108,9 +108,7 @@ func ReadIrep(syms Interner, bin []byte) (*LoadedBinary, error) {
 			if r.Irep == nil {
 				return nil, ErrInvalidIrep
 			}
-			if err := readSectionDebug(sec, r.Irep); err != nil {
-				return nil, err
-			}
+			attachLazyDebug(r.Irep, &lazyDebugSection{root: r.Irep, sec: sec})
 		case RiteSectionLv:
 			if r.Irep == nil {
 				return nil, ErrInvalidIrep
@@ -185,6 +183,15 @@ func (r *reader) bytes(n int) []byte {
 	return v
 }
 
+func (r *reader) bytesSlice(n int) []byte {
+	if !r.need(n) {
+		return nil
+	}
+	v := r.b[r.pos : r.pos+n : r.pos+n]
+	r.pos += n
+	return v
+}
+
 // irepRecord reads one irep and, recursively, its children
 // (read_irep_record / read_irep_record_1).
 func (r *reader) irepRecord() (*Irep, error) {
@@ -202,7 +209,7 @@ func (r *reader) irepRecord() (*Irep, error) {
 		return nil, ErrInvalidIrep
 	}
 	if ilen > 0 {
-		ir.Iseq = r.bytes(int(ilen))
+		ir.Iseq = r.bytesSlice(int(ilen))
 		if clen > 0 {
 			ir.Catch = make([]CatchHandler, clen)
 			for i := range ir.Catch {
@@ -241,7 +248,7 @@ func (r *reader) irepRecord() (*Irep, error) {
 				return nil, r.err
 			}
 			n := int(r.b[r.pos]) + 2
-			p.Type, p.Big = PoolBigint, r.bytes(n)
+			p.Type, p.Big = PoolBigint, r.bytesSlice(n)
 		case PoolFloat:
 			if !r.need(8) {
 				return nil, r.err
@@ -251,9 +258,9 @@ func (r *reader) irepRecord() (*Irep, error) {
 			r.pos += 8
 		case PoolStr:
 			n := int(r.u16())
-			s := r.bytes(n + 1) // with the NUL
+			s := r.bytesSlice(n + 1) // with the NUL
 			if s != nil {
-				s = s[:n]
+				s = s[:n:n]
 			}
 			p.Type, p.Str = PoolStr, s
 		default:
@@ -300,6 +307,29 @@ func (r *reader) irepRecord() (*Irep, error) {
 	return ir, nil
 }
 
+func debugFirstFilename(sec []byte) string {
+	r := &reader{b: sec, pos: riteSectionHeaderSz}
+	n := int(r.u16())
+	if r.err != nil || n == 0 {
+		return ""
+	}
+	l := int(r.u16())
+	if r.err != nil || !r.need(l) {
+		return ""
+	}
+	return string(r.b[r.pos : r.pos+l])
+}
+
+func attachLazyDebug(ir *Irep, ld *lazyDebugSection) {
+	if ir == nil {
+		return
+	}
+	ir.lazyDebug = ld
+	for _, c := range ir.Reps {
+		attachLazyDebug(c, ld)
+	}
+}
+
 func readSectionDebug(sec []byte, top *Irep) error {
 	r := &reader{b: sec, pos: riteSectionHeaderSz}
 	n := int(r.u16())
@@ -333,8 +363,11 @@ func (r *reader) debugRecord(ir *Irep, filenames []string) error {
 	ir.Debug = d
 	recordSize := int(r.u32())
 	flen := int(r.u16())
+	if flen > 0 {
+		d.Files = make([]DebugFile, flen)
+	}
 	for i := 0; i < flen; i++ {
-		f := &DebugFile{}
+		f := &d.Files[i]
 		f.StartPos = r.u32()
 		fi := int(r.u16())
 		cnt := int(r.u32())
@@ -364,14 +397,13 @@ func (r *reader) debugRecord(ir *Irep, filenames []string) error {
 				f.FlatMap[j] = DebugLine{StartPos: r.u32(), Line: r.u16()}
 			}
 		case DebugLinePackedMap:
-			f.PackedMap = r.bytes(cnt)
+			f.PackedMap = r.bytesSlice(cnt)
 		default:
 			return ErrReadFault
 		}
 		if r.err != nil {
 			return r.err
 		}
-		d.Files = append(d.Files, f)
 	}
 	if r.pos-start != recordSize {
 		return ErrReadFault

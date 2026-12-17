@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/pure"
 )
 
 // ModuleUnit represents a single precompiled Ruby file.
@@ -24,6 +26,142 @@ type ModuleUnit struct {
 	VM        bool           // runs as bytecode in the VM, not compiled to Go (see vmtier.go)
 	VMReason  string         // what in the file needs the VM
 	Bytecode  []byte         // the file's bytecode, when VM
+	Eval      *EvalSource    // a recorded string eval, not a requirable file
+}
+
+// EvalSource is a string eval recorded at run time (module_eval & co. with
+// a string), compiled into the bundle so the runtime runs it compiled when
+// the same source, file and line are evaluated (oruby-compiler -evals).
+type EvalSource struct {
+	Src  string `json:"src"`
+	File string `json:"file"`
+	Line int    `json:"line"`
+	ERB  bool   `json:"erb,omitempty"`
+}
+
+// EvalKey identifies a recorded eval: FNV-1a 64 of file, line and source.
+// The pure runtime computes the same key (pure.AotEvalKey).
+func EvalKey(src, file string, line int) uint64 {
+	h := uint64(14695981039346656037)
+	add := func(s string) {
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= 1099511628211
+		}
+	}
+	add(file)
+	add("\x00" + strconv.Itoa(line) + "\x00")
+	add(src)
+	return h
+}
+
+// compileSource compiles Ruby source to an irep with oruby's rewrites, as
+// the interpreter's loader does. When code generation fails it parses once
+// more without the per-literal rewrites (frozen literals, cached regexp
+// literals): huge generated tables (aws-sdk endpoint rules, marcel's MIME
+// tables) overflow mruby's 16-bit jump offsets with them. compile.go's
+// LoadString makes the same retry. line 0 keeps the parser's first line.
+func (r *DependencyResolver) compileSource(src, filename string, line int) (oruby.MrbIrep, error) {
+	compile := func(opts *oruby.PreprocessOptions) (oruby.MrbIrep, error) {
+		cxt := r.mrb.MrbCcontextNew()
+		defer cxt.Free()
+		cxt.SetNoExec(true)
+		cxt.Filename(filename)
+		if line > 0 {
+			cxt.SetLineNo(line)
+		}
+		parser, err := r.mrb.ParseStringWith(src, cxt, opts)
+		if err != nil {
+			return oruby.MrbIrep{}, fmt.Errorf("parsing: %w", err)
+		}
+		defer parser.Free()
+		proc, err := r.mrb.GenerateCode(parser)
+		if err != nil {
+			r.mrb.ExcClear()
+			return oruby.MrbIrep{}, fmt.Errorf("generating bytecode: %w", err)
+		}
+		return proc.IRep(), nil
+	}
+	irep, err := compile(nil)
+	if err == nil || strings.HasPrefix(err.Error(), "parsing:") {
+		return irep, err
+	}
+	if fb, err2 := compile(&oruby.PreprocessOptions{NoRegexpLiterals: true, NoFrozenLiterals: true}); err2 == nil {
+		return fb, nil
+	}
+	return irep, err
+}
+
+// resolveEval compiles one recorded eval as a module of its own, with its
+// file name and starting line; one that needs the VM is not compiled (the
+// runtime then evaluates the source as before).
+func (r *DependencyResolver) resolveEval(ev EvalSource, idx int) (*ModuleUnit, error) {
+	if ev.ERB {
+		canonical, _, ok := pure.AotNormalizeERB(ev.Src, ev.File)
+		if !ok {
+			return nil, fmt.Errorf("eval at %s:%d is not an Action View template definition", ev.File, ev.Line)
+		}
+		ev.Src = canonical
+	}
+
+	irep, err := r.compileSource(ev.Src, ev.File, ev.Line)
+	if err != nil {
+		return nil, fmt.Errorf("eval at %s:%d: %w", ev.File, ev.Line, err)
+	}
+	unit, err := (&Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}).Decode(irep)
+	if err != nil {
+		return nil, fmt.Errorf("decoding eval at %s:%d: %w", ev.File, ev.Line, err)
+	}
+	if ev.ERB {
+		if !isERBDefinition(unit) {
+			return nil, fmt.Errorf("eval at %s:%d needs a single template method definition", ev.File, ev.Line)
+		}
+		if observesERBMethodName(unit.Children[0]) {
+			return nil, fmt.Errorf("eval at %s:%d observes its template method name", ev.File, ev.Line)
+		}
+	}
+	mod := &ModuleUnit{
+		FilePath:  fmt.Sprintf("<eval:%d>", idx),
+		RelPath:   fmt.Sprintf("eval_%d.rb", idx),
+		FuncName:  fmt.Sprintf("EvalModule_%d", idx),
+		Root:      unit,
+		LoadPaths: r.loadPaths,
+		Eval:      &ev,
+	}
+	if err := r.markVM(mod, irep, nil); err != nil {
+		return nil, err
+	}
+	if mod.VM {
+		return nil, fmt.Errorf("eval at %s:%d needs the VM: %s", ev.File, ev.Line, mod.VMReason)
+	}
+	return mod, nil
+}
+
+// isERBDefinition verifies that the eval itself only defines the method
+// and returns its name. The body cannot access the caller's locals.
+func isERBDefinition(u *IRepUnit) bool {
+	if len(u.Children) != 1 || len(u.Catch) != 0 || len(u.Instructions) != 3 || len(u.Syms) != 1 || u.Syms[0] != pure.AotERBMethodPlaceholder {
+		return false
+	}
+	def, ret, stop := u.Instructions[0], u.Instructions[1], u.Instructions[2]
+	return def.Op == OpTDEF && def.B == 0 && def.C == 0 &&
+		ret.Op == OpRETURN && ret.A == def.A && stop.Op == OpSTOP
+}
+
+// Existing AOT code can fold __method__ to the declaration name. A template
+// whose body observes that name stays in the VM until it can use the live name.
+func observesERBMethodName(u *IRepUnit) bool {
+	for _, name := range u.Syms {
+		if name == "__method__" || name == "__callee__" {
+			return true
+		}
+	}
+	for _, child := range u.Children {
+		if observesERBMethodName(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // DependencyResolver finds and resolves all require/require_relative dependencies.
@@ -33,7 +171,10 @@ type DependencyResolver struct {
 	visited        map[string]*ModuleUnit
 	orbProjectOnly bool
 	orbVMFiles     []string
+	orbGemFiles    []string
+	boundedOrbAOT  bool
 	pureRuntime    bool
+	plainMrbc      bool // pure: compile .rb with plain mrbc, without oruby's rewrites
 	mrbc           string
 	Progress       ProgressFunc // optional; reports each extra file as it is resolved
 
@@ -132,7 +273,7 @@ func (r *DependencyResolver) resolveRecursive(absPath, rootDir string, list *[]*
 		if err != nil {
 			return fmt.Errorf("reading bytecode %s: %w", absPath, err)
 		}
-	} else if r.pureRuntime {
+	} else if r.pureRuntime && r.plainMrbc {
 		bc, err := MrbcCompile(r.mrbc, absPath)
 		if err != nil {
 			return err
@@ -142,26 +283,16 @@ func (r *DependencyResolver) resolveRecursive(absPath, rootDir string, list *[]*
 			return fmt.Errorf("reading bytecode %s: %w", absPath, err)
 		}
 	} else {
-		// Compile this file to IRep
-		cxt := r.mrb.MrbCcontextNew()
-		defer cxt.Free()
-		cxt.SetNoExec(true)
-		cxt.Filename(absPath)
-
-		parser, err := r.mrb.ParseString(string(content), cxt)
+		// Compile this file to IRep, with oruby's source rewrites (as the
+		// interpreter's eval compiler does, for pure too: one Regexp per
+		// literal site, frozen_string_literal, ...)
+		irep, err = r.compileSource(string(content), absPath, 0)
 		if err != nil {
-			return fmt.Errorf("parsing %s: %w", absPath, err)
+			return fmt.Errorf("%s: %w", absPath, err)
 		}
-		defer parser.Free()
-
-		proc, err := r.mrb.GenerateCode(parser)
-		if err != nil {
-			return fmt.Errorf("generating bytecode for %s: %w", absPath, err)
-		}
-		irep = proc.IRep()
 	}
 
-	decoder := NewDecoder(r.mrb)
+	decoder := &Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}
 	unit, err := decoder.Decode(irep)
 	if err != nil {
 		return fmt.Errorf("decoding irep for %s: %w", absPath, err)
@@ -283,13 +414,25 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		vmFiles[entry.Path] = true
 	}
 
-	decoder := NewDecoder(r.mrb)
+	gemFiles := make(map[string]bool, len(r.orbGemFiles))
+	for _, name := range r.orbGemFiles {
+		entry, ok := orb.Lookup(name)
+		if !ok || !strings.HasPrefix(entry.Path, "gems/") || (entry.Kind != oruby.OrbKindMrb && entry.Kind != oruby.OrbKindRuby) {
+			return fmt.Errorf("AOT gem file %q is not a Ruby gem entry in %s", name, absOrbPath)
+		}
+		if vmFiles[entry.Path] {
+			return fmt.Errorf("AOT gem file %q is also selected for the VM", name)
+		}
+		gemFiles[entry.Path] = true
+	}
+
+	decoder := &Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}
 	for _, i := range order {
 		e := &orb.Entries[i]
 		if e.Kind != oruby.OrbKindMrb && e.Kind != oruby.OrbKindRuby {
 			continue
 		}
-		if i != epIdx && (vmFiles[e.Path] || (r.orbProjectOnly && strings.HasPrefix(e.Path, "gems/"))) {
+		if i != epIdx && (vmFiles[e.Path] || (r.orbProjectOnly && strings.HasPrefix(e.Path, "gems/") && !gemFiles[e.Path])) {
 			continue
 		}
 		virtualPath := oruby.OrbVirtualRoot + "/0/" + filepath.ToSlash(e.Path)
@@ -299,6 +442,13 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		}
 
 		payload := orb.EntryData(e)
+		if r.boundedOrbAOT && len(payload) > orbAOTMaxPayloadBytes {
+			if i == epIdx {
+				return fmt.Errorf("Ibis archive entrypoint %q exceeds the AOT size budget", e.Path)
+			}
+			r.Progress.report("vm", 0, 0, e.Path)
+			continue
+		}
 		var irep oruby.MrbIrep
 		if e.Kind == oruby.OrbKindMrb || IsRiteBinary(payload) {
 			irep, err = r.mrb.ReadIrep(payload)
@@ -306,26 +456,26 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 				return fmt.Errorf("reading bytecode for %s in %s: %w", e.Path, absOrbPath, err)
 			}
 		} else {
-			cxt := r.mrb.MrbCcontextNew()
-			cxt.SetNoExec(true)
-			cxt.Filename(virtualPath)
-			parser, perr := r.mrb.ParseString(string(payload), cxt)
-			if perr != nil {
-				cxt.Free()
-				return fmt.Errorf("parsing %s in %s: %w", e.Path, absOrbPath, perr)
+			irep, err = r.compileSource(string(payload), virtualPath, 0)
+			if err != nil {
+				return fmt.Errorf("%s in %s: %w", e.Path, absOrbPath, err)
 			}
-			proc, gerr := r.mrb.GenerateCode(parser)
-			parser.Free()
-			cxt.Free()
-			if gerr != nil {
-				return fmt.Errorf("generating bytecode for %s in %s: %w", e.Path, absOrbPath, gerr)
+		}
+
+		if r.boundedOrbAOT && orbAOTCodeBytes(irep, orbAOTMaxCodeBytes) > orbAOTMaxCodeBytes {
+			if i == epIdx {
+				return fmt.Errorf("Ibis archive entrypoint %q exceeds the AOT size budget", e.Path)
 			}
-			irep = proc.IRep()
+			r.Progress.report("vm", 0, 0, e.Path)
+			continue
 		}
 
 		unit, err := decoder.Decode(irep)
 		if err != nil {
 			return fmt.Errorf("decoding irep for %s in %s: %w", e.Path, absOrbPath, err)
+		}
+		if r.pureRuntime {
+			relocateOrbFileLiterals(unit, e.Path, virtualPath)
 		}
 
 		idx := *counter
@@ -351,6 +501,35 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 	}
 	r.visited[absOrbPath] = &ModuleUnit{FilePath: absOrbPath}
 	return nil
+}
+
+// Mirror the pure ORB loader's relocation of __FILE__ literals when the
+// file executes as generated Go.
+func relocateOrbFileLiterals(unit *IRepUnit, from, to string) {
+	for i, value := range unit.Pool {
+		if path, ok := value.(string); ok && path == from {
+			unit.Pool[i] = to
+		}
+	}
+	for _, child := range unit.Children {
+		relocateOrbFileLiterals(child, from, to)
+	}
+}
+
+// Bound the whole tree: one generated Ruby file can contain thousands of
+// small methods or one huge generated method. Payload size also covers pools.
+const (
+	orbAOTMaxCodeBytes    = 24 << 10
+	orbAOTMaxPayloadBytes = 256 << 10
+	orbAOTGroupBytes      = 2 << 20
+)
+
+func orbAOTCodeBytes(irep oruby.MrbIrep, budget int) int {
+	size := irep.ILen()
+	for i := 0; size <= budget && i < irep.RLen(); i++ {
+		size += orbAOTCodeBytes(irep.Reps(i), budget-size)
+	}
+	return size
 }
 
 type requireRef struct {

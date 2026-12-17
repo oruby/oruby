@@ -1,10 +1,12 @@
 ifeq ($(OS),Windows_NT)
-	export MRUBY_CONFIG:=..\scripts\build_config_win.rb
-	DYN_LIB=mruby.dll
-	MAKE=mingw32-make
-	COPY=xcopy /Y
-	GOBIN=$(GOPATH)\bin
-	RM=del -f -Q
+	# MSYS2 UCRT64 shell (make, gcc, ruby from pacman; Go on PATH): the Unix
+	# build, with .exe programs
+	export MRUBY_CONFIG:=../scripts/build_config_unix.rb
+	MAKE=make
+	COPY=cp
+	EXE=.exe
+	# rake there is a .bat/Ruby polyglot make cannot run: Ruby runs it
+	MRUBY_MAKE_ARGS=RAKE="ruby -S rake"
 else
 	UNAME_S := $(shell uname -s)
 	ifeq ($(UNAME_S),Darwin)
@@ -13,13 +15,10 @@ else
 		export MRUBY_CONFIG:=../scripts/build_config_unix.rb
 	endif
 	MAKE=make
-	DYN_LIB=
 	COPY=\cp
-	GOBIN=$(GOPATH)/bin
-	RM=rm
 endif
 
-all : libmruby.a $(DYN_LIB) bin
+all : libmruby.a bin
 	ruby scripts/check_api.rb
 	go build .
 
@@ -38,25 +37,32 @@ capi-lib : libmruby.a
 	ar rcs lib/liboruby-capi.a mruby/build/host/oruby-capi.o
 	$(COPY) mruby/build/host/lib/libmruby.a lib/libmruby.a
 
+# libmruby.a is linked in by cgo LDFLAGS, which Go's build cache does not
+# hash: its digest as a -X flag (of no variable) makes a rebuilt libmruby
+# relink the tools instead of reusing binaries built on the old one
+LIBMRUBY_LINK = -ldflags=-X=main.libmrubyID=$(shell ruby -rdigest -e "print Digest::SHA256.file(%q(mruby/build/host/lib/libmruby.a)).hexdigest[0,16]")
+
 bin : libmruby.a capi-lib
 	ruby scripts/gen_prism.rb
-	go run ./tools/genbytecode -core-ext
-	go run ./tools/genbytecode -stdlib-dir lib/oruby/4.1.0 -out lib/oruby/4.1.0/rubygems.orb
-	go run ./tools/genbytecode -stdlib-extra -stdlib-dir lib/oruby/4.1.0 -out lib/oruby/4.1.0/stdlib.orb
-	go build -o bin/oruby ./cmd/oruby
-	go build -o bin/orbi ./cmd/orbi
-	go build -o bin/orubyc ./cmd/orubyc
-	bin/oruby scripts/gen_bin_stubs.rb bin
+	go run $(LIBMRUBY_LINK) ./tools/genbytecode -core-ext
+	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-dir lib/oruby/4.1.0 -out lib/oruby/4.1.0/rubygems.orb
+	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-extra -stdlib-dir lib/oruby/4.1.0 -out lib/oruby/4.1.0/stdlib.orb
+	go build $(LIBMRUBY_LINK) -o bin/oruby$(EXE) ./cmd/oruby
+	go build $(LIBMRUBY_LINK) -o bin/orbi$(EXE) ./cmd/orbi
+	go build $(LIBMRUBY_LINK) -o bin/orubyc$(EXE) ./cmd/orubyc
+	bin/oruby$(EXE) scripts/gen_bin_stubs.rb bin
+	bin/oruby$(EXE) scripts/make_site_dirs.rb
 
 PREFIX ?= /usr/local
 
 install : bin
 	install -d $(PREFIX)/bin $(PREFIX)/lib
-	install bin/oruby bin/orbi bin/orubyc $(PREFIX)/bin
+	install bin/oruby$(EXE) bin/orbi$(EXE) bin/orubyc$(EXE) $(PREFIX)/bin
 	cp -R lib/oruby $(PREFIX)/lib/
-	go run ./tools/genbytecode -stdlib-dir $(PREFIX)/lib/oruby/4.1.0 -out $(PREFIX)/lib/oruby/4.1.0/rubygems.orb
-	go run ./tools/genbytecode -stdlib-extra -stdlib-dir $(PREFIX)/lib/oruby/4.1.0 -out $(PREFIX)/lib/oruby/4.1.0/stdlib.orb
-	$(PREFIX)/bin/oruby scripts/gen_bin_stubs.rb $(PREFIX)/bin
+	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-dir $(PREFIX)/lib/oruby/4.1.0 -out $(PREFIX)/lib/oruby/4.1.0/rubygems.orb
+	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-extra -stdlib-dir $(PREFIX)/lib/oruby/4.1.0 -out $(PREFIX)/lib/oruby/4.1.0/stdlib.orb
+	$(PREFIX)/bin/oruby$(EXE) scripts/gen_bin_stubs.rb $(PREFIX)/bin
+	$(PREFIX)/bin/oruby$(EXE) scripts/make_site_dirs.rb
 	install -m 644 lib/liboruby-capi.a lib/libmruby.a $(PREFIX)/lib
 	install -d $(PREFIX)/include/oruby-4.1.0
 	cp -R gem/capi/include/ $(PREFIX)/include/oruby-4.1.0/
@@ -97,6 +103,7 @@ test:
 	(cd gem/process && go test)
 	(cd gem/pty && go test)
 	(cd gem/racc && go test)
+	(cd gem/ractor && go test)
 	(cd gem/rack && go test)
 	(cd gem/rbs && go test)
 	(cd gem/regexp && go test)
@@ -117,31 +124,28 @@ test:
 # gem), then Go constants for them (presym_gen.go) from the built table
 libmruby.a :
 	go run ./tools/gensym -c
-	(cd mruby && $(MAKE))
+	(cd mruby && $(MAKE) $(MRUBY_MAKE_ARGS))
 	go run ./tools/gensym -go
 
 pull :
 	git submodule init
 	git submodule update --remote
 	(cd mruby && git submodule update --init)
+	ruby scripts/mruby_patch_check.rb
+
+# every build-time patch tried on upstream mruby's master, without moving the
+# submodule: all the drifted spots at once, where the build stops at the first
+patch-check :
+	git -C mruby fetch -q origin
+	git -C mruby worktree add -f --detach ../tmp/mruby-next origin/master
+	ruby scripts/mruby_patch_check.rb tmp/mruby-next; s=$$?; git -C mruby worktree remove --force ../tmp/mruby-next; exit $$s
 
 check :
 	ruby scripts/check_api.rb
 
-update : clean pull libmruby.a $(DYN_LIB)
-
-mruby.dll : libmruby.a # mruby.def
-	mkdir -p build
-	windres scripts\mrubyver.rc build\mrubyver.o
-	dlltool -z scripts\mruby.def libmruby.a
-	gcc -shared -static -dll -Wl,--export-all-symbols -o mruby.dll build\mruby.def libmruby.a build/mrubyver.o
-	dlltool -D mruby.dll -d build\mruby.def -l libmruby.dll.a
-
-install-dll: mruby.dll
-	$(COPY) $(DYN_LIB) $(GOBIN)
+update : clean pull libmruby.a
 
 clean :
 	(cd mruby && $(MAKE) clean)
-#	$(RM) mrubyver.o mruby.def mruby.dll
 	go clean .
 	go clean --cache

@@ -110,11 +110,17 @@ module ORubyVMCompat
     # for every cgo package) mruby checks nothing, and MRB_CALL_LEVEL_MAX,
     # its only bound, had to stay at 512 frames. A goroutine moves between OS
     # threads, so one stack address per state does not do: the floor is the
-    # current thread's own, from pthread, cached per thread
+    # current thread's own, from pthread (GetCurrentThreadStackLimits on
+    # Windows), cached per thread
     replace(source, "#else\n#define c_stack_check(mrb) ((void)0)\n#endif\n", <<~'C')
       #else
-      #if defined(__APPLE__) || defined(__linux__)
+      #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+      #if defined(_WIN32)
+      /* kernel32 (Windows 8+), declared here: <windows.h> in vm.c clashes */
+      __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(uintptr_t*, uintptr_t*);
+      #else
       #include <pthread.h>
+      #endif
       #if defined(__linux__)
       extern int pthread_getattr_np(pthread_t, pthread_attr_t*);
       #endif
@@ -131,7 +137,11 @@ module ORubyVMCompat
       orb_c_stack_floor(void)
       {
         uintptr_t lo = 0, size = 0;
-      #if defined(__APPLE__)
+      #if defined(_WIN32)
+        uintptr_t hi = 0;
+        GetCurrentThreadStackLimits(&lo, &hi);
+        size = hi - lo;
+      #elif defined(__APPLE__)
         pthread_t t = pthread_self();
         size = (uintptr_t)pthread_get_stacksize_np(t);
         lo = (uintptr_t)pthread_get_stackaddr_np(t) - size;
@@ -168,9 +178,10 @@ module ORubyVMCompat
     # sets its catch: a raise there unwinds the outer VM loop to that frame,
     # which takes it for a C boundary and jumps past the Ruby frames under it
     # (rescue and ensure never run). Its callers that nest check before they
-    # push
-    replace(source, "  if (!c->stbase) {\n    stack_init(mrb);\n  }\n  c_stack_check(mrb);\n  if (stack_keep > nregs)",
-      "  if (!c->stbase) {\n    stack_init(mrb);\n  }\n  if (stack_keep > nregs)")
+    # push. (mruby's own fix, 01d0986c1, covers only a CINFO_SKIP frame: it
+    # turns it into a CINFO_DIRECT one until mrb_vm_exec starts)
+    replace(source, "  if (cci == CINFO_SKIP) c->ci->cci = CINFO_DIRECT;\n  c_stack_check(mrb);\n  if (stack_keep > nregs)",
+      "  if (cci == CINFO_SKIP) c->ci->cci = CINFO_DIRECT;\n  if (stack_keep > nregs)")
     replace(source, '    cipush(mrb, 0, CINFO_SKIP, mrb->object_class, NULL, NULL, 0, 0);', <<~'C'.chomp.gsub(/^/, "    "))
       /* A loaded file starts its own visibility scope, like the main file. */
       mrb_bool file_scope = !MRB_PROC_CFUNC_P(proc) && MRB_PROC_CREF_P(proc);
@@ -432,6 +443,101 @@ module ORubyVMCompat
     replace(source, "  if (div == 0) div = 0.0;\n  if (mod == 0) mod = 0.0;\n", "  if (div == 0) div = 0.0;\n")
   end
 
+  # Integer/Float arithmetic with an operand that is no number and has no
+  # #coerce fails as MRI's coerce_failed ("String can't be coerced into
+  # Integer"), not with mruby's Float conversion error; <=> still answers nil,
+  # and a Numeric of another kind still goes to its #to_f. Only reached once
+  # the operand is known not to be a number mruby has.
+  def self.numeric_coerce_failed(source)
+    replace(source, "#define NUM_COERCE(mrb, x, y, op) do {\\\n", <<~'C')
+      static void
+      oruby_coerce_failed(mrb_state *mrb, mrb_value x, mrb_value y)
+      {
+        switch (mrb_type(y)) {
+        case MRB_TT_INTEGER:
+      #ifndef MRB_NO_FLOAT
+        case MRB_TT_FLOAT:
+      #endif
+      #ifdef MRB_USE_BIGINT
+        case MRB_TT_BIGINT:
+      #endif
+      #ifdef MRB_USE_RATIONAL
+        case MRB_TT_RATIONAL:
+      #endif
+      #ifdef MRB_USE_COMPLEX
+        case MRB_TT_COMPLEX:
+      #endif
+          return;
+        default:
+          break;
+        }
+        if (mrb_obj_is_kind_of(mrb, y, mrb_class_get_id(mrb, MRB_SYM(Numeric)))) return;
+        if (mrb_nil_p(y) || mrb_true_p(y) || mrb_false_p(y) || mrb_symbol_p(y)) {
+          mrb_raisef(mrb, E_TYPE_ERROR, "%!v can't be coerced into %C", y, mrb_obj_class(mrb, x));
+        }
+        mrb_raisef(mrb, E_TYPE_ERROR, "%C can't be coerced into %C", mrb_obj_class(mrb, y), mrb_obj_class(mrb, x));
+      }
+      #define NUM_COERCE(mrb, x, y, op) do {\
+    C
+    replace(source, "    if (!mrb_undef_p(coerced_)) return coerced_;\\\n  }\\\n} while (0)",
+      "    if (!mrb_undef_p(coerced_)) return coerced_;\\\n" \
+      "    if ((op) != MRB_OPSYM(cmp)) oruby_coerce_failed(mrb, x, operand_);\\\n  }\\\n} while (0)")
+  end
+
+  def self.numeric(source)
+    float_divmod(source)
+    numeric_coerce_failed(source)
+  end
+
+  # Adding a key to a Hash that a block is iterating over raises, as MRI's
+  # iter_lev check does: go-fast.c sets ORUBY_HASH_ITERATING around Hash#each
+  # and the Enumerable methods over it. A Hash without the flag pays one bit
+  # test per store; one with it, a lookup, and a store to a key it has sets
+  # ORUBY_HASH_ITER_WRITTEN (the iteration's value snapshot is stale then).
+  # hash.c has its own pipeline (mruby_hash_keys.rb), which calls this.
+  def self.hash_iteration(source)
+    replace(source, "#include <mruby/internal.h>\n", "#include <mruby/internal.h>\n#include \"oruby-vm-compat.h\"\n")
+    replace(source, "MRB_API void\nmrb_hash_set(mrb_state *mrb, mrb_value hash, mrb_value key, mrb_value val)\n{\n  hash_modify(mrb, hash);\n",
+      <<~'C')
+      static void
+      oruby_hash_iter_add_check(mrb_state *mrb, struct RHash *h, mrb_value key)
+      {
+        mrb_value v;
+        if (!h_get(mrb, h, key, &v)) {
+          mrb_raise(mrb, E_RUNTIME_ERROR, "can't add a new key into hash during iteration");
+        }
+        h->flags |= ORUBY_HASH_ITER_WRITTEN;
+      }
+
+      MRB_API void
+      mrb_hash_set(mrb_state *mrb, mrb_value hash, mrb_value key, mrb_value val)
+      {
+        hash_modify(mrb, hash);
+        if (mrb_unlikely(mrb_hash_ptr(hash)->flags & ORUBY_HASH_ITERATING)) {
+          oruby_hash_iter_add_check(mrb, mrb_hash_ptr(hash), key);
+        }
+    C
+    replace(source, "    H_CHECK_MODIFIED(mrb, h2) {h_set(mrb, h1, key, val);}",
+      "    if (mrb_unlikely(h1->flags & ORUBY_HASH_ITERATING)) oruby_hash_iter_add_check(mrb, h1, key);\n" \
+      "    H_CHECK_MODIFIED(mrb, h2) {h_set(mrb, h1, key, val);}")
+    # as in MRI, nor can its keys be replaced or rehashed: with keys only
+    # deleted, a Hash's iteration may take an unchanged size for an unchanged
+    # key set (go-fast.c hash_each_kv)
+    replace(source, "  uint32_t mask = MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT | MRB_HASH_COMPARE_BY_IDENTITY;\n  mrb_sym name;\n",
+      "  uint32_t mask = MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT | MRB_HASH_COMPARE_BY_IDENTITY;\n  mrb_sym name;\n" \
+      "  if (mrb_unlikely(h->flags & ORUBY_HASH_ITERATING)) {\n" \
+      "    mrb_raise(mrb, E_RUNTIME_ERROR, \"can't replace hash during iteration\");\n  }\n")
+    replace(source, "  hash_modify(mrb, self);\n  h_rehash(mrb, mrb_hash_ptr(self));\n",
+      "  hash_modify(mrb, self);\n" \
+      "  if (mrb_unlikely(mrb_hash_ptr(self)->flags & ORUBY_HASH_ITERATING)) {\n" \
+      "    mrb_raise(mrb, E_RUNTIME_ERROR, \"rehash during iteration\");\n  }\n" \
+      "  h_rehash(mrb, mrb_hash_ptr(self));\n")
+    replace(source, "  if (h_identity_p(h)) return self;\n  hash_modify(mrb, self);\n",
+      "  if (h_identity_p(h)) return self;\n  hash_modify(mrb, self);\n" \
+      "  if (mrb_unlikely(h->flags & ORUBY_HASH_ITERATING)) {\n" \
+      "    mrb_raise(mrb, E_RUNTIME_ERROR, \"compare_by_identity during iteration\");\n  }\n")
+  end
+
   def self.strcat_encoding_check(source)
     replace(source, "      if (mrb_string_p(ret)) {\n        mrb_str_cat_str(mrb, regs[a], ret);\n", <<~'C'.gsub(/^/, "      "))
       if (mrb_string_p(ret)) {
@@ -457,14 +563,9 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
-  # $~ and $_ after a bare private/public/protected/module_function: that
-  # gives the frame's scope proc the env of its own frame (class.c's
-  # vis_scope_persist), so svar_own_scope_p() no longer holds for it and the
-  # walk looked for the env's frame below the frame itself: a read answered
-  # nil and a write was dropped, while its blocks resolve to the frame.
+  # (the $~ after a bare private fix this group began with is upstream's
+  # 0e834003e: proc.h keeps such a class body a scope)
   def self.svar_scope_frame(source)
-    replace(source, "      if (svar_own_scope_p(p)) {\n",
-      "      if (svar_own_scope_p(p) || (MRB_PROC_SCOPE_P(p) && MRB_PROC_ENV(p) == CI_ENV(ci))) {\n")
     strcat_private_to_s(source)
     class_block_return(source)
     class_body_proc(source)
@@ -573,7 +674,10 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
         struct mrb_cache_entry *mc = mrb->cache;
 
         for (int i=0; i<MRB_METHOD_CACHE_SIZE; mc++,i++) {
-          if (mc->mid == id) mc->c = NULL;
+          if (mc->mid == id) {
+            static const struct mrb_cache_entry ce_zero = {0};
+            *mc = ce_zero;
+          }
         }
       }
     C
@@ -582,7 +686,10 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       {
         struct mrb_cache_entry *mc = &mrb->cache[method_cache_group(id)];
         for (size_t i = 0; i < ORUBY_MC_GROUP_SIZE; i++) {
-          if (mc[i].mid == id) mc[i].c = NULL;
+          if (mc[i].mid == id) {
+            static const struct mrb_cache_entry ce_zero = {0};
+            mc[i] = ce_zero;
+          }
         }
       }
     C
@@ -673,6 +780,19 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     bop_redefined_warning(source)
     bop_extra_slots(source)
     prepend_fixes(source)
+    # a module gets its method table from Module#initialize: one whose
+    # initialize does not call super (ActiveRecord's EnumMethods < Module) had
+    # none when included, its ICLASS kept the NULL, and the methods defined in
+    # it after the include were not found (User#active? of an enum)
+    replace(source, "  MRB_CLASS_ORIGIN(m);\n  ic->mt = m->mt;", "  MRB_CLASS_ORIGIN(m);\n  boot_initmod(mrb, m);\n  ic->mt = m->mt;")
+    # a def in a module_function scope copies the method to the singleton of
+    # the module it was defined in, not of its origin ICLASS (when the module
+    # has prepended ones): that gave the ICLASS a singleton class as its ->c,
+    # the owner then of every method in it (debug.gem prepends to Kernel, then
+    # ActiveSupport's `module Kernel; module_function; def ...`). go-mrb.c's
+    # mod_method_added_m repaired it after the fact, unless method_added was
+    # redefined.
+    replace(source, '    define_modfunc_copy(mrb, c, mid, m);', '    define_modfunc_copy(mrb, named, mid, m);')
     class_initialize_removed(source)
     # the message names the class: a BasicObject superclass has no #inspect
     # (go-mrb.c's classdef_fix gives MRI's words)
@@ -1254,7 +1374,164 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "  mrb_mod_cv_set(mrb, oruby_cv_class(mrb), sym, v);\n")
   end
 
+  def self.large_branches(source)
+    replace(source, "  if (pc == JMPLINK_START) {\n    pc = 0;\n  }", <<~'C'.chomp.gsub(/^/, "  "))
+      if (pc == JMPLINK_START) {
+        /* The end of a pending jump chain is encoded as a zero offset. */
+        gen_S(s, 0);
+        return;
+      }
+    C
+    replace(source, "uint32_t prev_link = (next_addr == 0) ? JMPLINK_START : (uint32_t)next_addr;",
+      "uint32_t prev_link = (prev_offset == 0) ? JMPLINK_START : (uint32_t)next_addr;")
+    replace(source, "static void\ncodegen(mrc_codegen_scope *s, mrc_node *tree, int val)\n", <<~'C')
+      static mrc_bool
+      split_statement_if(const pm_if_node_t *node)
+      {
+        /* Source size is a conservative heuristic for emitted jump distance. */
+        return !node->subsequent && node->statements &&
+          node->statements->body.size > 1 && node->base.location.length > 3800;
+      }
+
+      static void
+      codegen_split_if(mrc_codegen_scope *s, const pm_if_node_t *node, int parent)
+      {
+        int rlev = s->rlev;
+        if (++s->rlev > MRC_CODEGEN_LEVEL_MAX) {
+          codegen_error(s, "too complex expression");
+        }
+        uint16_t guard = cursp();
+        uint32_t skip = JMPLINK_START;
+        if (parent >= 0) {
+          genop_1(s, OP_LOADNIL, guard);
+          skip = genjmp2_0(s, OP_JMPNOT, parent, 1);
+        }
+        codegen(s, node->predicate, VAL);
+        dispatch(s, skip);
+        const pm_node_list_t *body = &node->statements->body;
+        for (size_t i = 0; i < body->size; i++) {
+          mrc_node *statement = body->nodes[i];
+          if (nint(statement) == PM_IF_NODE && split_statement_if((pm_if_node_t *)statement)) {
+            codegen_split_if(s, (pm_if_node_t *)statement, guard);
+          }
+          else {
+            skip = genjmp2_0(s, OP_JMPNOT, guard, 1);
+            codegen(s, statement, NOVAL);
+            dispatch(s, skip);
+          }
+        }
+        pop();
+        s->rlev = rlev;
+      }
+
+      static void
+      codegen(mrc_codegen_scope *s, mrc_node *tree, int val)
+    C
+    replace(source, "        CAST(if);\n        predicate = (mrc_node *)cast->predicate;", <<~'C'.chomp.gsub(/^/, "        "))
+      CAST(if);
+      if (!val && split_statement_if(cast)) {
+        codegen_split_if(s, cast, -1);
+        break;
+      }
+      predicate = (mrc_node *)cast->predicate;
+    C
+  end
+
+  # mruby (58dafcdb7) appends a regexp literal's encoding letter to its
+  # options string: Regexp.compile("a", "in"). oruby's Regexp is MRI's,
+  # whose Regexp.new rejects any letter but i, m and x there, so the letter
+  # goes as a third argument, as before, which only a literal passes
+  def self.regexp_encoding_arg(source)
+    replace(source, "  p2[p2_len] = '\\0';\n}\n", <<~'C')
+        p2[p2_len] = '\0';
+      }
+
+      /* oruby: move the encoding letter regex_set_flags put last in p2 to p3 */
+      static void
+      oruby_regex_enc_split(pm_node_flags_t flags, char *p2, char *p3)
+      {
+        size_t len = strlen(p2);
+        p3[0] = p3[1] = '\0';
+        if (len && (flags & (PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT | PM_REGULAR_EXPRESSION_FLAGS_EUC_JP |
+                             PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J | PM_REGULAR_EXPRESSION_FLAGS_UTF_8))) {
+          p3[0] = p2[len - 1];
+          p2[len - 1] = '\0';
+        }
+      }
+    C
+    replace(source, <<~'C'.chomp.gsub(/^/, "        "), <<~'C'.chomp.gsub(/^/, "        "))
+      char p2[5];
+      regex_set_flags(cast->base.flags, p2);
+      int sym = new_sym(s, MRC_SYM_1(Regexp));
+    C
+      char p2[5], p3[2];
+      regex_set_flags(cast->base.flags, p2);
+      oruby_regex_enc_split(cast->base.flags, p2, p3);
+      int sym = new_sym(s, MRC_SYM_1(Regexp));
+    C
+    replace(source, <<~'C'.chomp.gsub(/^/, "        "), <<~'C'.chomp.gsub(/^/, "        "))
+      if (p2[0]) { /* opt */
+        off = new_lit_cstr(s, p2);
+        genop_2(s, OP_STRING, cursp(), off);
+        push();
+        argc++;
+      }
+    C
+      if (p2[0] || p3[0]) {
+        if (p2[0]) { /* opt */
+          off = new_lit_cstr(s, p2);
+          genop_2(s, OP_STRING, cursp(), off);
+        }
+        else {
+          genop_1(s, OP_LOADNIL, cursp());
+        }
+        push();
+        argc++;
+        if (p3[0]) { /* enc */
+          genop_2(s, OP_STRING, cursp(), new_lit_cstr(s, p3));
+          push();
+          argc++;
+        }
+      }
+    C
+    replace(source, <<~'C'.chomp.gsub(/^/, "        "), <<~'C'.chomp.gsub(/^/, "        "))
+      char p2[5];
+      regex_set_flags(cast->base.flags, p2);
+      if (p2[0]) { /* opt */
+        genop_2(s, OP_STRING, cursp(), new_lit_cstr(s, p2));
+        push();
+        argc++;
+      }
+    C
+      char p2[5], p3[2];
+      regex_set_flags(cast->base.flags, p2);
+      oruby_regex_enc_split(cast->base.flags, p2, p3);
+      if (p2[0] || p3[0]) {
+        if (p2[0]) { /* opt */
+          genop_2(s, OP_STRING, cursp(), new_lit_cstr(s, p2));
+        }
+        else {
+          genop_1(s, OP_LOADNIL, cursp());
+        }
+        push();
+        argc++;
+        if (p3[0]) { /* enc */
+          genop_2(s, OP_STRING, cursp(), new_lit_cstr(s, p3));
+          push();
+          argc++;
+        }
+      }
+    C
+  end
+
   def self.implicit_rest(source)
+    large_branches(source)
+    regexp_encoding_arg(source)
+    # `if x.nil?` calls #nil? as MRI does, not an OP_JMPNIL that skips it:
+    # Arel's nodes (Casted, Quoted) redefine nil?, and folded it turned
+    # where.not(col: nil) into "col != NULL"
+    replace(source, "        if (mid == sym_nil_p && n->arguments == NULL) {",
+      "        if (0 && mid == sym_nil_p && n->arguments == NULL) {")
     source.gsub!('#include "../include/', '#include "')
     replace(source, '#include <assert.h>', "#include <assert.h>\n#include <stdatomic.h>\n#define MRC_TARGET_MRUBY 1\n#include <mruby.h>\n#include \"oruby-vm-compat.h\"\n\nstatic _Atomic int oruby_chilled_options;\nvoid oruby_compiler_literal_options(int options) { atomic_store(&oruby_chilled_options, options); }")
     replace(source, '              genop_3(s, OP_SEND, cursp(), new_sym(s, MRC_OPSYM_2(eqq)), 1);', <<~'C'.chomp.gsub(/^/, "              "))
@@ -1414,11 +1691,13 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       case MRB_FIBER_RUNNING:
       case MRB_FIBER_RESUMED:
     C
-    replace(source, "    c->prev = mrb->c;\n  }\n  else {\n    old_c->status = MRB_FIBER_TRANSFERRED;\n    // c->prev = mrb->root_c;\n    c->prev = NULL;", <<~'C'.chomp.gsub(/^/, "  "))
+    replace(source, "    c->prev = mrb->c;\n  }\n  else {\n    /* a transfer runs beside the running fiber, not on top of it */\n    c->base_level = old_c->base_level;\n    old_c->status = MRB_FIBER_TRANSFERRED;\n    // c->prev = mrb->root_c;\n    c->prev = NULL;", <<~'C'.chomp.gsub(/^/, "  "))
         c->prev = old_c;
         c->fib->flags &= ~ORUBY_FIBER_TRANSFER_LINK;
       }
       else {
+        /* a transfer runs beside the running fiber, not on top of it */
+        c->base_level = old_c->base_level;
         old_c->status = MRB_FIBER_TRANSFERRED;
         mrb_bool linked = old_c->fib && (old_c->fib->flags & ORUBY_FIBER_TRANSFER_LINK);
         /* An onward transfer inherits the resumed link. Returning to that
@@ -1633,6 +1912,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   # encodings in a process-wide table (the names are kept for good).
   def self.symbol_encodings(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <pthread.h>\n#include \"oruby-vm-compat.h\"")
+    presym_hash_find(source)
     replace(source, "#define SYM_FL_MARK     0x02  /* marked during symbol GC */\n", <<~'C')
       #define SYM_FL_MARK     0x02  /* marked during symbol GC */
       #define ORUBY_SYM_ENC_SHIFT 2
@@ -1928,6 +2208,19 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     # a raise while reading leaves no slot behind
     replace(source, "  result = mrb_protect_error(mrb, roundtrip, &rt, &failed);\n",
       "  result = mrb_protect_error(mrb, roundtrip, &rt, &failed);\n  oruby_load_sym_slot = 0;\n")
+    # AST hook entry point for single-pass Prism parsing (go-prism.c)
+    replace(source, "parse_into(struct mrb_parser_state *p, const char *s, size_t len, mrb_ccontext *c)\n",
+      "parse_into(struct mrb_parser_state *p, const char *s, size_t len, mrb_ccontext *c, mrc_ast_hook_f hook, void *user_data)\n")
+    replace(source, "  irep = mrc_load_string_cxt(mc, &parse_source, len);\n",
+      "  irep = hook ? mrc_load_string_cxt_hook(mc, &parse_source, len, hook, user_data) : mrc_load_string_cxt(mc, &parse_source, len);\n")
+    replace(source, "struct parse_args {\n  struct mrb_parser_state *p;\n  const char *s;\n  size_t len;\n  mrb_ccontext *c;\n};\n",
+      "struct parse_args {\n  struct mrb_parser_state *p;\n  const char *s;\n  size_t len;\n  mrb_ccontext *c;\n  mrc_ast_hook_f hook;\n  void *user_data;\n};\n")
+    replace(source, "  parse_into(a->p, a->s, a->len, a->c);\n",
+      "  parse_into(a->p, a->s, a->len, a->c, a->hook, a->user_data);\n")
+    replace(source, "static struct mrb_parser_state*\nparse_source(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c)\n{\n  struct parse_args a = { NULL, s, len, c };\n",
+      "static struct mrb_parser_state*\nparse_source_hook(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c, mrc_ast_hook_f hook, void *user_data)\n{\n  struct parse_args a = { NULL, s, len, c, hook, user_data };\n")
+    replace(source, "  return p;\n}\n\n#ifndef MRB_NO_STDIO\nstatic char*\nread_file_content",
+      "  return p;\n}\n\nstatic struct mrb_parser_state*\nparse_source(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c)\n{\n  return parse_source_hook(mrb, s, len, c, NULL, NULL);\n}\n\nstruct mrb_parser_state*\noruby_parse_nstring_hook(mrb_state *mrb, const char *s, size_t len, mrb_ccontext *c, mrc_ast_hook_f hook, void *user_data)\n{\n  if (!s) return NULL;\n  return parse_source_hook(mrb, s, len, c, hook, user_data);\n}\n\n#ifndef MRB_NO_STDIO\nstatic char*\nread_file_content")
   end
 
   def self.proc_identity(source)
@@ -2305,6 +2598,77 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
   end
 
+  # presym_find by a hash table rather than a binary search over the names
+  # sorted by length: loading bytecode interns every name of every irep's
+  # symbol table, and the binary search's memcmp of names of one length was
+  # a quarter of an mrb_open (core_ext's bytecode). The table, symbol numbers
+  # by FNV-1a of the name with linear probing, at most half full, is filled
+  # once per process from presym_name_table.
+  def self.presym_hash_find(source)
+    replace(source, <<~'C', <<~'C')
+      static mrb_sym
+      presym_find(const char *name, size_t len)
+      {
+        if (presym_length_table[presym_sorted_table[MRB_PRESYM_MAX-1]-1] < len) return 0;
+
+        mrb_sym presym_size = MRB_PRESYM_MAX;
+        for (mrb_sym start = 0; presym_size != 0; presym_size/=2) {
+          mrb_sym idx = start+presym_size/2;
+          mrb_sym sym = presym_sorted_table[idx];
+          int cmp = (int)len-(int)presym_length_table[sym-1];
+          if (cmp == 0) {
+            cmp = memcmp(name, presym_name_table[sym-1], len);
+            if (cmp == 0) return sym;
+          }
+          if (0 < cmp) {
+            start = ++idx;
+            --presym_size;
+          }
+        }
+        return 0;
+      }
+    C
+      /* ORuby: presym_find by a hash table (mruby_vm_compat.rb presym_hash_find) */
+      #define ORUBY_PRESYM_HASH_SIZE \
+        (MRB_PRESYM_MAX <= 2048 ? 4096 : MRB_PRESYM_MAX <= 4096 ? 8192 : MRB_PRESYM_MAX <= 8192 ? 16384 : \
+         MRB_PRESYM_MAX <= 16384 ? 32768 : MRB_PRESYM_MAX <= 32768 ? 65536 : 131072)
+      static uint16_t oruby_presym_hash[ORUBY_PRESYM_HASH_SIZE];
+      static pthread_once_t oruby_presym_hash_once = PTHREAD_ONCE_INIT;
+
+      static uint32_t
+      oruby_presym_fnv(const char *name, size_t len)
+      {
+        uint32_t h = 2166136261u;
+        for (size_t i = 0; i < len; i++) {
+          h = (h ^ (uint8_t)name[i]) * 16777619u;
+        }
+        return h;
+      }
+
+      static void
+      oruby_presym_hash_fill(void)
+      {
+        for (mrb_sym sym = 1; sym <= MRB_PRESYM_MAX; sym++) {
+          uint32_t i = oruby_presym_fnv(presym_name_table[sym-1], presym_length_table[sym-1]) & (ORUBY_PRESYM_HASH_SIZE-1);
+          while (oruby_presym_hash[i]) i = (i + 1) & (ORUBY_PRESYM_HASH_SIZE-1);
+          oruby_presym_hash[i] = (uint16_t)sym;
+        }
+      }
+
+      static mrb_sym
+      presym_find(const char *name, size_t len)
+      {
+        if (presym_length_table[presym_sorted_table[MRB_PRESYM_MAX-1]-1] < len) return 0;
+        pthread_once(&oruby_presym_hash_once, oruby_presym_hash_fill);
+        for (uint32_t i = oruby_presym_fnv(name, len) & (ORUBY_PRESYM_HASH_SIZE-1);; i = (i + 1) & (ORUBY_PRESYM_HASH_SIZE-1)) {
+          mrb_sym sym = oruby_presym_hash[i];
+          if (sym == 0) return 0;
+          if (presym_length_table[sym-1] == len && memcmp(name, presym_name_table[sym-1], len) == 0) return sym;
+        }
+      }
+    C
+  end
+
   def self.install_source(original, generated, patch)
     Rake::FileTask.define_task(generated => [original, __FILE__]) do
       source = File.binread(original)
@@ -2319,12 +2683,134 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       for (; !s.nomem && sp <= str_end; sp++) {
         if (orb_regexp_poll()) break;
     C
-    replace(source, '    if (++m->steps > MRB_REGEXP_STEP_LIMIT) return BT_LIMIT;',
-      '    if (++m->steps > MRB_REGEXP_STEP_LIMIT || orb_regexp_poll()) return BT_LIMIT;')
-    replace(source, '  while (sp + plen <= str_end && sp <= start_cap) {', <<~'C'.chomp.gsub(/^/, "  "))
-      while (sp + plen <= str_end && sp <= start_cap) {
+    replace(source, '    if (++m->steps > m->step_limit) return BT_LIMIT;',
+      '    if (++m->steps > m->step_limit || orb_regexp_poll()) return BT_LIMIT;')
+    replace(source, '  while (sp <= start_cap && scan_end - sp >= plen) {', <<~'C'.chomp.gsub(/^/, "  "))
+      while (sp <= start_cap && scan_end - sp >= plen) {
         if (orb_regexp_poll()) return RE_OVER_STEP_LIMIT;
     C
+    # a backtracker trial stopped by the timeout says nothing of the
+    # pattern: it stays one the backtracker tries first
+    replace(source, '    ((mrb_regexp_pattern*)pat)->no_trial = TRUE;',
+      '    if (!orb_regexp_expired()) ((mrb_regexp_pattern*)pat)->no_trial = TRUE;')
+    regexp_lead_run(source)
+  end
+
+  # A trial that fails at a start inside a run of the characters a leading
+  # C+ / C* takes goes on from the run's end (re_lead_run): `\w+@` scanned
+  # over words otherwise walks each word again from each of its characters,
+  # quadratic in the word's length, where the Pike VM was linear (scan of
+  # `\w+@` 43% slower than before the trial came, upstream b54d5747a).
+  def self.regexp_lead_run(source)
+    replace(source, "/* What backtrack_exec() answers when a trial (see exec_range()) ran out of\n",
+      <<~'C')
+      /* ORuby: a pattern that begins with an unbounded repetition of one
+         character (C+ or C*, greedy or lazy) right at its head. An attempt
+         from a start where that character stands tries the rest of the
+         pattern at every end of the run of such characters from there; a
+         start further into the run reaches a subset of those ends, and what
+         follows the repetition answers by the text and the end alone: no
+         group holds the head, and a trial's pattern has no backreference,
+         call or atomic group (the Pike VM runs it). So once the attempt has
+         failed, the starts inside the run fail too, and the search goes on
+         from where the run ends. The pc of the repeated instruction, or 0. */
+      static uint32_t
+      re_lead_run(const mrb_regexp_pattern *pat)
+      {
+        const re_inst *c = pat->code;
+        uint32_t body;
+        if (pat->code_len < 5 || c[0].op != RE_SAVE || c[0].offset != 0) return 0;
+        if ((c[2].op == RE_SPLIT || c[2].op == RE_SPLITNG) && c[2].offset == 1) {
+          body = 1;  /* C+: C; SPLIT 1 */
+        }
+        else if ((c[1].op == RE_SPLIT || c[1].op == RE_SPLITNG) && c[1].offset == 4 &&
+                 c[3].op == RE_JMP && c[3].offset == 1) {
+          body = 2;  /* C*: SPLIT 4; C; JMP 1 */
+        }
+        else return 0;
+        switch (c[body].op) {
+        case RE_CHAR: case RE_ANY: case RE_ANY_NL: case RE_CLASS: case RE_NCLASS:
+          return body;
+        default:
+          return 0;
+        }
+      }
+
+      /* where the run of characters instruction pc takes from sp ends */
+      static const char*
+      re_lead_run_end(const mrb_regexp_pattern *pat, uint32_t pc, const char *sp,
+                      const char *str_end, mrb_bool binary)
+      {
+        re_inst in = pat->code[pc];
+        while (sp < str_end) {
+          int dlen = 1;
+          if (in.op == RE_CHAR) {
+            if ((uint8_t)*sp != in.a) break;
+          }
+          else if (in.op == RE_ANY || in.op == RE_ANY_NL) {
+            if (in.op == RE_ANY && *sp == '\n') break;
+            dlen = mrb_re_charlen(sp, str_end, binary);
+          }
+          else {
+            uint32_t cp = mrb_re_decode_char(sp, str_end, &dlen, binary);
+            mrb_bool hit = class_match(&pat->classes[in.offset], cp, dlen == 1 && (uint8_t)*sp >= 0x80);
+            if (in.op == RE_CLASS ? !hit : hit) break;
+          }
+          sp += dlen;
+        }
+        return sp;
+      }
+
+      /* What backtrack_exec() answers when a trial (see exec_range()) ran out of
+    C
+    replace(source, "  m.step_limit = trial ? trial : MRB_REGEXP_STEP_LIMIT;\n",
+      "  m.step_limit = trial ? trial : MRB_REGEXP_STEP_LIMIT;\n" \
+      "  uint32_t lead_run = trial ? re_lead_run(pat) : 0;  /* ORuby */\n")
+    replace(source, <<~'C'.gsub(/^/, "  "), <<~'C'.gsub(/^/, "  "))
+            ret = m.steps > m.step_limit ? RE_OVER_STEP_LIMIT : RE_OVER_STACK_LIMIT;
+            break;
+          }
+        }
+    C
+            ret = m.steps > m.step_limit ? RE_OVER_STEP_LIMIT : RE_OVER_STACK_LIMIT;
+            break;
+          }
+          if (lead_run) {  /* ORuby: see re_lead_run() */
+            const char *run_end = re_lead_run_end(pat, lead_run, sp, str_end, binary);
+            if (run_end > sp) sp = run_end - 1;
+          }
+        }
+    C
+  end
+
+  # {n,m}'s optional copies nest (x(x(x)?)?)? rather than following each
+  # other (x?x?x?): each SPLIT leaves for the end of the copies, not for the
+  # next copy. Both match the same strings, but on a failing match the flat
+  # form backtracks through every subset of the copies -- `(?!a)[a-z]{1,54}\Z`
+  # (a lookahead keeps it on the backtracker) gave up on "org214/" after the
+  # step limit, which is Rails routing a /:shortcode constraint.
+  def self.regexp_compiler(source)
+    replace(source, <<~'OLD'.chomp.gsub(/^/, " " * 8), <<~'NEW'.chomp.gsub(/^/, " " * 8))
+              for (int i = lo; i < max; i++) {
+                uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
+                emit_atom_copy(c, start, atom_size);
+                patch(c, split_pos, c->code_len);
+              }
+    OLD
+              /* the SPLITs are chained through their offsets until the end of
+                 the copies is known (oruby: nested, not flat, copies) */
+              uint32_t chain = UINT32_MAX;
+              for (int i = lo; i < max; i++) {
+                uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, chain);
+                chain = split_pos;
+                emit_atom_copy(c, start, atom_size);
+              }
+              while (chain != UINT32_MAX) {
+                uint32_t next = c->pat->code[chain].offset;
+                patch(c, chain, c->code_len);
+                chain = next;
+              }
+    NEW
   end
 
   def self.install(build)
@@ -2338,7 +2824,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "vm" => :vm, "gc" => :gc, "state" => :state, "class" => :const_names, "refinement" => :refinement,
       "proc" => :proc_identity, "array" => :array_splat, "variable" => :variable,
       "error" => :chilled_mutation, "kernel" => :defined_queries, "object" => :kind_of_mt,
-      "symbol" => :symbol_encodings, "numeric" => :float_divmod
+      "symbol" => :symbol_encodings, "numeric" => :numeric
     }.each do |name, patch|
       original = File.join(inputs, "#{name}.c")
       generated = File.join(overrides, "#{name}.c")
@@ -2346,7 +2832,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     end
     build.cc.include_paths << inputs
     build.cc.include_paths << File.expand_path("..", __dir__)
-    build.cc.include_paths << File.join(MRUBY_ROOT, "mrbgems/mruby-compiler/lib/prism/include")
+    build.cc.include_paths << File.join(MRUBY_ROOT, "mrbgems/mruby-compiler/vendor/prism/include")
     build.cc.include_paths << File.join(MRUBY_ROOT, "build/prism/include")
     build.cc.include_paths << File.join(MRUBY_ROOT, "mrbgems/mruby-compiler/include")
     build.cc.include_paths << File.join(MRUBY_ROOT, "mrbgems/mruby-string-ext/src")
@@ -2386,6 +2872,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     if build.name == "host"
       original = File.join(MRUBY_ROOT, "mrbgems/mruby-regexp/src/re_exec.c")
       install_source(original, File.join(overrides, "regexp/re_exec.c"), :regexp_executor).invoke
+      original = File.join(MRUBY_ROOT, "mrbgems/mruby-regexp/src/re_compile.c")
+      install_source(original, File.join(overrides, "regexp/re_compile.c"), :regexp_compiler).invoke
     end
   end
 end

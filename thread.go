@@ -8,6 +8,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -28,13 +29,46 @@ import (
 // A state has no scheduler until its first Thread.new: single-threaded
 // programs pay nothing.
 
-// threadQuantum is the time slice: MRI's 100ms (ORUBY_THREAD_QUANTUM_MS)
+// threadQuantum is the time slice: MRI's 100ms (ORUBY_THREAD_QUANTUM_MS).
+// As in MRI, it is counted in ticks of a tenth of it while another thread
+// waits for the GVL, and a thread's priority scales it: 100ms << priority
+// (>> -priority below 0).
 var threadQuantum = func() time.Duration {
 	if ms, err := strconv.Atoi(os.Getenv("ORUBY_THREAD_QUANTUM_MS")); err == nil && ms > 0 {
 		return time.Duration(ms) * time.Millisecond
 	}
 	return 100 * time.Millisecond
 }()
+
+// quantumTicks is the ticks of a time slice at priority 0
+const quantumTicks = 10
+
+// sliceTicks is the ticks of a time slice at priority p (MRI: -3..3)
+func sliceTicks(p int32) int {
+	if p > 0 {
+		return quantumTicks << p
+	}
+	if n := quantumTicks >> -p; n > 0 {
+		return n
+	}
+	return 1
+}
+
+// gvlSpin is how long a thread polls before it parks, waiting for the GVL
+// or in ThreadWait (ORUBY_GVL_SPIN_US; 0 turns it off). A goroutine parked
+// in a cgo callback is locked to its OS thread, and waking it takes the OS
+// two handoffs, a Queue round trip 24us; the other thread usually answers
+// within microseconds (8us with the spin, MRI 4.4us). Off with a single P,
+// where the spinner would keep the holder's callbacks from running.
+var gvlSpin = sync.OnceValue(func() time.Duration {
+	if us, err := strconv.Atoi(os.Getenv("ORUBY_GVL_SPIN_US")); err == nil && us >= 0 {
+		return time.Duration(us) * time.Microsecond
+	}
+	if runtime.GOMAXPROCS(0) < 2 {
+		return 0
+	}
+	return 10 * time.Microsecond
+})
 
 // Thread states, as Thread#status reports them
 const (
@@ -54,6 +88,9 @@ type Thread struct {
 
 	gvl  chan struct{} // the GVL was handed to this thread
 	done chan struct{} // closed when the thread finished
+
+	priority atomic.Int32 // Thread#priority, -3..3: scales its time slice
+	runTicks int          // ticks it ran while others waited (guarded by threadSched.mu)
 
 	// Go-side scratch of the state, the running thread's
 	fastArgs       []Value
@@ -112,13 +149,22 @@ func (mrb *MrbState) threadsInit(mainObj Value) *threadSched {
 		gvl: make(chan struct{}, 1), done: make(chan struct{})}
 	main.started.Store(true)
 	main.fiberSched = mrb.mainFiberSched
+	main.priority.Store(mrb.mainPriority)
 	mrb.IVSet(mainObj, mrb.Intern("__oruby_owner"), Value{owner})
 	mrb.IVSet(mainObj, mrb.Intern("__oruby_keep"), keep)
 	s.main, s.cur = main, main
+	C._orb_thread_set_current(mrb.p, mainObj.v) // Thread.current (go-mutex.c)
 	s.threads = []*Thread{main}
 	s.byObj[mainObj.Pointer()] = main
 	mrb.AryPush(list, mainObj)
 	mrb.sched = s
+	if mrb.gvlStats == nil {
+		mrb.gvlStats = newGVLStats()
+	}
+	if mrb.gvlStats != nil {
+		mrb.gvlStats.describe(mrb, main)
+	}
+	mrb.threadEvent(ThreadEventResumed, main) // it has had the GVL all along
 	return s
 }
 
@@ -131,6 +177,38 @@ func (mrb *MrbState) ThreadsActive() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.threads) > 1
+}
+
+// ThreadToken identifies the running thread (its root context) as
+// go-mutex.c's Mutexes record their holder
+func (mrb *MrbState) ThreadToken() int64 { return int64(C._orb_thread_token(mrb.p)) }
+
+// SetCurrentThreadObject is what Thread.current answers until the scheduler
+// starts (the main thread's object, made at the first ask)
+func (mrb *MrbState) SetCurrentThreadObject(obj Value) { C._orb_thread_set_current(mrb.p, obj.v) }
+
+// MutexTake records fiber as the holder of the Mutex self (go-mutex.c)
+func (mrb *MrbState) MutexTake(self, fiber Value) { C._orb_mutex_take(mrb.p, self.v, fiber.v) }
+
+// MutexRelease records the Mutex self as free
+func (mrb *MrbState) MutexRelease(self Value) { C._orb_mutex_release(mrb.p, self.v) }
+
+// MutexesHeld is the Mutexes held by any thread (a copy)
+func (mrb *MrbState) MutexesHeld() []Value {
+	h := Value{C._orb_mutex_held(mrb.p)}
+	n := RArrayLen(h)
+	out := make([]Value, n)
+	for i := range out {
+		out[i] = mrb.AryRef(h, i)
+	}
+	return out
+}
+
+// InstallMutexFast puts go-mutex.c's C methods in front of the Go ones of
+// Mutex (kept as __oruby_mx_slow_<name>) and Thread.current
+// (__oruby_slow_current)
+func (mrb *MrbState) InstallMutexFast(mutex, thread RClass) {
+	C._orb_mutex_install(mrb.p, mutex.p, thread.p)
 }
 
 // CurrentThread is the running thread (nil before the first Thread.new)
@@ -215,6 +293,10 @@ func (mrb *MrbState) ThreadStart(mainObj, obj, body Value) *Thread {
 	}
 	s.mu.Unlock()
 
+	if mrb.gvlStats != nil {
+		mrb.gvlStats.describe(mrb, t)
+	}
+	mrb.threadEvent(ThreadEventStarted, t)
 	go mrb.threadMain(t, body)
 	return t
 }
@@ -230,6 +312,7 @@ func (mrb *MrbState) threadMain(t *Thread, body Value) {
 // threadFinish ends t, the current thread, and hands the GVL on for good
 func (mrb *MrbState) threadFinish(t *Thread) {
 	s := mrb.sched
+	mrb.threadEvent(ThreadEventExited, t)
 	for _, f := range mrb.threadFinishHooks {
 		f(t)
 	}
@@ -277,21 +360,45 @@ func (mrb *MrbState) threadFinish(t *Thread) {
 
 // acquire waits for the GVL and makes t the running thread
 func (s *threadSched) acquire(t *Thread) {
+	t.mrb.threadEvent(ThreadEventReady, t)
 	s.mu.Lock()
 	if s.cur == nil {
 		s.cur = t
+		t.runTicks = 0
 		s.mu.Unlock()
 	} else {
 		s.queue = append(s.queue, t)
 		s.mu.Unlock()
-		<-t.gvl
+		waitGVL(t)
 	}
 	t.mrb.threadIn(t)
+	t.mrb.threadEvent(ThreadEventResumed, t)
+}
+
+// waitGVL waits for the GVL handed to t, polling for gvlSpin first
+func waitGVL(t *Thread) {
+	if spin := gvlSpin(); spin > 0 {
+		deadline := time.Now().Add(spin)
+		for {
+			for i := 0; i < 64; i++ {
+				select {
+				case <-t.gvl:
+					return
+				default:
+				}
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+		}
+	}
+	<-t.gvl
 }
 
 // release gives the GVL up: t's part of the state is saved
 func (s *threadSched) release(t *Thread) {
 	t.mrb.threadOut(t)
+	t.mrb.threadEvent(ThreadEventSuspended, t)
 	s.handoff()
 }
 
@@ -306,6 +413,7 @@ func (s *threadSched) handoff() {
 	next := s.queue[0]
 	s.queue = s.queue[1:]
 	s.cur = next
+	next.runTicks = 0
 	s.mu.Unlock()
 	next.gvl <- struct{}{}
 }
@@ -361,6 +469,7 @@ func (mrb *MrbState) threadIn(t *Thread) {
 	for _, st := range free {
 		C._orb_tstate_free(mrb.p, st)
 	}
+	C._orb_thread_set_current(mrb.p, t.obj.v)
 	// what came for it while it was out (interrupts, signals for the main
 	// thread, its fired deadlines) is taken at its next instruction
 	C._orb_vm_arm(mrb.p)
@@ -368,7 +477,11 @@ func (mrb *MrbState) threadIn(t *Thread) {
 
 // threadTicker ends time slices while threads wait for the GVL
 func (mrb *MrbState) threadTicker(s *threadSched) {
-	tk := time.NewTicker(threadQuantum)
+	tick := threadQuantum / quantumTicks
+	if tick < time.Millisecond {
+		tick = time.Millisecond
+	}
+	tk := time.NewTicker(tick)
 	defer tk.Stop()
 	for {
 		select {
@@ -383,6 +496,11 @@ func (mrb *MrbState) threadTicker(s *threadSched) {
 		}
 		waiting := len(s.queue) > 0 && s.cur != nil
 		if waiting {
+			s.cur.runTicks++
+			waiting = s.cur.runTicks >= sliceTicks(s.cur.priority.Load())
+		}
+		if waiting {
+			s.cur.runTicks = 0
 			s.preempt.Store(1)
 			C._orb_vm_arm(mrb.p)
 		}
@@ -504,16 +622,41 @@ func (mrb *MrbState) ThreadWait(ready <-chan struct{}, d time.Duration, deadlock
 	}
 	r := WaitWoken
 	ctxDone := false
-	select {
-	case <-ready:
-		r = WaitReady
-	case <-timer:
-		r = WaitTimeout
-	case <-vs.wake:
-	case <-done:
-		ctxDone = true
-	case <-mrb.exitChan:
-		r = WaitTimeout
+	got := false
+	if spin := gvlSpin(); spin > 0 && t != nil {
+		// another thread usually answers within microseconds (a Queue
+		// ping-pong); a parked goroutine costs the OS a wakeup
+		deadline := time.Now().Add(spin)
+	spin:
+		for {
+			for i := 0; i < 64; i++ {
+				select {
+				case <-ready:
+					r, got = WaitReady, true
+					break spin
+				case <-vs.wake:
+					got = true
+					break spin
+				default:
+				}
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+		}
+	}
+	if !got {
+		select {
+		case <-ready:
+			r = WaitReady
+		case <-timer:
+			r = WaitTimeout
+		case <-vs.wake:
+		case <-done:
+			ctxDone = true
+		case <-mrb.exitChan:
+			r = WaitTimeout
+		}
 	}
 	if t != nil {
 		// runnable again: no longer a sleeper for the deadlock check, though
@@ -544,8 +687,8 @@ func (mrb *MrbState) ThreadWait(ready <-chan struct{}, d time.Duration, deadlock
 }
 
 // KernelSleep is Kernel#sleep(secs = nil) -> Integer, the seconds slept,
-// rounded. Other threads run meanwhile; Thread#wakeup, a signal handler,
-// an interrupt or a Timeout end it early.
+// rounded. Other threads run meanwhile; Thread#wakeup/#run, an interrupt
+// or a Timeout end it early, a signal handler does not (MRI).
 func KernelSleep(mrb *MrbState, self Value) MrbValue {
 	args := mrb.GetArgs()
 	d := time.Duration(-1)
@@ -559,12 +702,21 @@ func KernelSleep(mrb *MrbState, self Value) MrbValue {
 		}
 	}
 	start := time.Now()
-	r, err := mrb.ThreadWait(nil, d, false)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	if r == WaitWoken {
-		mrb.TakeWakeup()
+	for left := d; ; {
+		r, err := mrb.ThreadWait(nil, left, false)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		// Thread#wakeup/#run end it; a signal handler that ran does not:
+		// MRI sleeps on (SLEEP_SPURIOUS_CHECK) for the time left
+		if r != WaitWoken || mrb.TakeWakeup() || mrb.GoContext().Err() != nil {
+			break
+		}
+		if d >= 0 {
+			if left = d - time.Since(start); left <= 0 {
+				break
+			}
+		}
 	}
 	return mrb.FixnumValue(int(math.Round(time.Since(start).Seconds())))
 }
@@ -837,6 +989,9 @@ func (mrb *MrbState) threadsTerminate() {
 		C._orb_threads_active(-1)
 	}
 	s.mu.Unlock()
+	if mrb.gvlStats != nil {
+		mrb.gvlStats.report()
+	}
 }
 
 // chanReady tells, without taking it, whether a receive on ch would not

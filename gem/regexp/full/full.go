@@ -1,17 +1,11 @@
 // Package full adds full Ruby regexp support to the regexp gem.
 //
-// The regexp gem uses Go's RE2 engine for every pattern RE2 can express
-// exactly. Importing this package registers a backtracking fallback based on
-// github.com/dlclark/regexp2 (pure Go, .NET-compatible) for patterns that
-// need Ruby-only syntax: lookahead and lookbehind, atomic groups, possessive
-// quantifiers, backreferences, \K, \G, \Z, \R, \X, conditionals and
-// character class intersection.
+// It registers mruby's regexp engine as primary, using the C engine on cgo
+// and the Go port on pure. RE2 and the regexp2 fallback handle patterns the
+// primary engine rejects.
 //
 // Standalone ORuby (gem/stdlib) imports it; embedded users who only need
 // RE2-compatible patterns can import gem/regexp alone and avoid the module.
-//
-// The native engine handles recursive subexpression calls and the absent
-// operator.
 package full
 
 import (

@@ -16,6 +16,8 @@ import (
 	"github.com/oruby/oruby"
 )
 
+// compileToMrb: filename is the source's name in the debug info, which
+// backtraces and __FILE__ show: / on Windows too (callers slash it), as MRI
 func compileToMrb(mrb *oruby.MrbState, src []byte, filename string, flags uint8) ([]byte, error) {
 	c := mrb.MrbCcontextNew()
 	defer c.Free()
@@ -65,7 +67,10 @@ func buildCoreExtOrb(mrb *oruby.MrbState) error {
 	sort.Strings(names)
 
 	builder := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
-	manifest := make(map[string]string, len(names))
+	// one line per source: "name size sha256"; the runtime checks the size
+	// (its embed.FS listing has it without reading the file), gem/core_ext's
+	// tests the hash
+	var manifest bytes.Buffer
 
 	for _, name := range names {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -82,14 +87,10 @@ func buildCoreExtOrb(mrb *oruby.MrbState) error {
 		if err := builder.AddEntry(name, oruby.OrbKindMrb, 0, 0644, mrbBytes); err != nil {
 			return err
 		}
-		manifest[name] = fmt.Sprintf("%x", sha256.Sum256(data))
+		fmt.Fprintf(&manifest, "%s %d %x\n", name, len(data), sha256.Sum256(data))
 	}
 
-	manifestJSON, err := json.Marshal(manifest)
-	if err != nil {
-		return err
-	}
-	if err := builder.AddEntry("_manifest.json", oruby.OrbKindAsset, 0, 0644, manifestJSON); err != nil {
+	if err := builder.AddEntry("_manifest.txt", oruby.OrbKindAsset, 0, 0644, manifest.Bytes()); err != nil {
 		return err
 	}
 	if err := builder.WriteFile(filepath.Join("gem", "core_ext", "core_ext.orb")); err != nil {
@@ -120,8 +121,14 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 	if err != nil {
 		return err
 	}
+	const arithmeticSequence = "gem/core_ext/ruby/23_step.rb"
+	paths = append(paths, filepath.FromSlash(arithmeticSequence))
+	// MrbOpen's own Ruby (mruby.go evalInternal)
+	const orubyInternal = "oruby_internal.rb"
+	paths = append(paths, orubyInternal)
 	sort.Strings(paths)
 
+	// as gem/stdlib's embeddedSiblings
 	drbSiblings := strings.NewReplacer(
 		"require_relative 'drb'", "require 'drb/drb'",
 		"require_relative 'eq'", "require 'drb/eq'",
@@ -139,16 +146,28 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 		if strings.HasPrefix(slash, "gem/stdlib/ruby/drb/") {
 			data = []byte(drbSiblings.Replace(string(data)))
 		}
+		// as gem/stdlib's embeddedSiblings
+		if slash == "gem/stdlib/ruby/matrix.rb" {
+			data = []byte(strings.ReplaceAll(string(data), `require_relative "matrix/version"`, `require "matrix/version"`))
+		}
 		sum := fmt.Sprintf("%x", sha256.Sum256(data))
 		if seen[sum] {
 			continue
 		}
 		seen[sum] = true
-		mrbBytes, err := compileToMrb(mrb, data, "<internal:"+filepath.Base(p)+">", oruby.MrbDumpDebugInfo|oruby.MrbDumpStatic)
+		fn := "<internal:" + filepath.Base(p) + ">"
+		if slash == orubyInternal {
+			fn = "<internal:oruby>"
+		}
+		mrbBytes, err := compileToMrb(mrb, data, fn, oruby.MrbDumpDebugInfo|oruby.MrbDumpStatic)
 		if err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}
-		if err := builder.AddEntry(sum, oruby.OrbKindMrb, 0, 0644, mrbBytes); err != nil {
+		key := sum
+		if slash == arithmeticSequence {
+			key = "core_ext/23_step.rb"
+		}
+		if err := builder.AddEntry(key, oruby.OrbKindMrb, 0, 0644, mrbBytes); err != nil {
 			return err
 		}
 	}
@@ -290,7 +309,7 @@ func buildStdlibOrb(mrb *oruby.MrbState, dir, outPath string) error {
 		if err != nil {
 			return err
 		}
-		mrbBytes, err := compileToMrb(mrb, data, fullPath, oruby.MrbDumpDebugInfo)
+		mrbBytes, err := compileToMrb(mrb, data, filepath.ToSlash(fullPath), oruby.MrbDumpDebugInfo)
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
@@ -345,7 +364,7 @@ end`)
 			if err != nil {
 				return err
 			}
-			mrbBytes, err := compileToMrb(mrb, data, fullSpecPath, oruby.MrbDumpDebugInfo)
+			mrbBytes, err := compileToMrb(mrb, data, filepath.ToSlash(fullSpecPath), oruby.MrbDumpDebugInfo)
 			if err != nil {
 				return fmt.Errorf("default_specs/%s: %w", name, err)
 			}
@@ -447,7 +466,7 @@ func buildStdlibExtraOrb(mrb *oruby.MrbState, dir, outPath string) error {
 		if err != nil {
 			continue
 		}
-		mrbBytes, err := compileToMrb(mrb, data, fullPath, oruby.MrbDumpDebugInfo)
+		mrbBytes, err := compileToMrb(mrb, data, filepath.ToSlash(fullPath), oruby.MrbDumpDebugInfo)
 		if err != nil {
 			log.Printf("warning: skipped %s: %v", rel, err)
 			continue

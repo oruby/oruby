@@ -1,4 +1,4 @@
-//go:build oruby_pure && cgo
+//go:build oruby_pure
 
 package sqlite3_test
 
@@ -26,7 +26,7 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 
 	var loadFile func(req string, relDir string) (bool, error)
 	loadFile = func(req string, relDir string) (bool, error) {
-		if loaded[req] {
+		if relDir == "" && loaded[req] {
 			return false, nil
 		}
 		if req == "nokogiri" && mrb.ClassDefined("Nokogiri") {
@@ -60,10 +60,15 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 					return false, nil
 				}
 				loaded[abs] = true
-				loaded[req] = true
+				if relDir == "" {
+					loaded[req] = true
+				}
 				src, err := os.ReadFile(abs)
 				if err != nil {
 					return false, err
+				}
+				if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == pure.MrbTTArray {
+					mrb.AryPush(lf, mrb.StrNew(abs))
 				}
 				prevFile := currentFile
 				currentFile = abs
@@ -78,6 +83,11 @@ func setupARPureLoader(mrb *pure.MrbState, loadPaths []string) {
 		ok, err := mrb.Require(req)
 		if err == nil {
 			loaded[req] = true
+			if ok {
+				if lf := mrb.GetGV("$LOADED_FEATURES"); lf.Type() == pure.MrbTTArray {
+					mrb.AryPush(lf, mrb.StrNew(req))
+				}
+			}
 		}
 		return ok, err
 	}
@@ -181,8 +191,18 @@ end
 p1 = Post.create!(title: "Hello Pure", body: "ActiveRecord 8.1 on ORuby Pure")
 p2 = Post.create!(title: "Second", body: "SQLite3 WAL")
 c1 = Post.where(title: "Hello Pure").count
-found = Post.find(p1.id)
-found.update!(body: "Updated body")
+events = []
+subscription = ActiveSupport::Notifications.subscribe("sql.active_record") do |_, _, _, _, payload|
+  events << [payload[:name], payload[:row_count], payload[:affected_rows]]
+end
+begin
+  found = Post.find(p1.id)
+  found.update!(body: "Updated body")
+ensure
+  ActiveSupport::Notifications.unsubscribe(subscription)
+end
+raise "incorrect load payload: #{events.inspect}" unless events.include?(["Post Load", 1, 0])
+raise "incorrect update payload: #{events.inspect}" unless events.include?(["Post Update", 0, 1])
 p2.destroy!
 [Post.count, found.title, Post.find(p1.id).body, c1]
 `

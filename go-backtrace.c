@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <limits.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "go-mrb.h"
 #include "oruby-vm-compat.h"
 
@@ -325,10 +328,12 @@ static bt_data *bt_walk(mrb_state *mrb, ptrdiff_t top, mrb_int *rawp, mrb_value 
       if (afs && afs->dispatch_proc && ci->proc == afs->dispatch_proc) continue;
       /* MRI's C const_missing leaves no frame (go-mrb.c wraps mruby's) */
       if (ci->mid == MRB_SYM(const_missing)) continue;
-      /* an oruby helper (__oruby_*) that core_ext's Ruby calls is part of
-         the method that calls it: Fiber.yield's __oruby_yield */
-      if (i > 0 && pos[i-1].valid && pos[i-1].internal &&
-          strncmp(mrb_sym_name(mrb, ci->mid), "__oruby_", 8) == 0) continue;
+      /* an oruby helper (__oruby_*) that core_ext's Ruby or a C method
+         calls is part of the method that calls it: Fiber.yield's
+         __oruby_yield, String#gsub's Regexp.__oruby_join_pieces */
+      if (i > 0 && strncmp(mrb_sym_name(mrb, ci->mid), "__oruby_", 8) == 0 &&
+          ((pos[i-1].valid && pos[i-1].internal) ||
+           (cibase[i-1].mid && (!cibase[i-1].proc || MRB_PROC_CFUNC_P(cibase[i-1].proc))))) continue;
       f.kind = BT_METHOD;
       f.mid = ci->mid;
       f.owner = bt_owner(mrb_vm_ci_target_class(ci));
@@ -585,23 +590,35 @@ static mrb_value bt_location(mrb_state *mrb, struct RClass *cls, const bt_frame 
   mrb_value label = bt_full_label(mrb, f);
   int32_t line;
   const char *file = bt_file_line(mrb, f, &line);
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__path__),
-                       file ? mrb_str_new_cstr(mrb, file) : mrb_str_new_lit(mrb, "(unknown)"));
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__lineno__), mrb_fixnum_value(line));
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__label__), label);
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__base_label__), bt_base_label(mrb, f));
-  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__to_s__), bt_string_at(mrb, file, line, label));
-  /* An internal frame is shown at its caller's position. Capture the
-     source path alongside its display name for absolute_path. */
+  mrb_value display = mrb_nil_value();
   mrb_value absolute = mrb_bool_value(!f->eval && file && !bt_internal_file(file));
   if (mrb_test(absolute)) {
     mrb_value paths = mrb_iv_get(mrb, mrb_obj_value(mrb->kernel_module), MRB_SYM(__oruby_source_paths));
     mrb_sym name = mrb_intern_check_cstr(mrb, file);
     if (name && mrb_hash_p(paths)) {
       mrb_value path = mrb_hash_get(mrb, paths, mrb_symbol_value(name));
-      if (mrb_string_p(path)) absolute = path;
+      if (mrb_string_p(path)) {
+        absolute = path;
+        /* Loaders derive their root from Location#path. The compiled
+           relative filename of a file in a mounted .orb archive belongs to
+           the archive: its path is the virtual one (orb.go OrbVirtualRoot,
+           "/@orb/N/..."). A file on disk keeps the path it was given, as
+           MRI's (absolute_path is the real one). */
+        if (RSTRING_LEN(path) >= 6 && memcmp(RSTRING_PTR(path), "/@orb/", 6) == 0) {
+          display = path;
+          file = RSTRING_PTR(path);
+        }
+      }
     }
   }
+  if (mrb_nil_p(display)) {
+    display = file ? mrb_str_new_cstr(mrb, file) : mrb_str_new_lit(mrb, "(unknown)");
+  }
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__path__), display);
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__lineno__), mrb_fixnum_value(line));
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__label__), label);
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__base_label__), bt_base_label(mrb, f));
+  mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__to_s__), bt_string_at(mrb, file, line, label));
   mrb_obj_iv_set_force(mrb, loc, MRB_SYM(__abs__), absolute);
   /* the instruction the frame was at, for #source_range (go-srcrange.c) */
   if (f->irep) {
@@ -818,7 +835,17 @@ static mrb_value loc_absolute_path(mrb_state *mrb, mrb_value self) {
   mrb_value path = mrb_iv_get(mrb, self, MRB_SYM(__path__));
   if (!mrb_string_p(path)) return mrb_nil_value();
   char buf[PATH_MAX];
+#ifdef _WIN32
+  /* the absolute path, with Ruby's / separators, of a file that is there
+     (as realpath: a mounted .orb's /@orb/... path stays as it is) */
+  if (_fullpath(buf, mrb_string_cstr(mrb, path), sizeof(buf)) &&
+      GetFileAttributesA(buf) != INVALID_FILE_ATTRIBUTES) {
+    for (char *p = buf; *p; p++) if (*p == '\\') *p = '/';
+    return mrb_str_new_cstr(mrb, buf);
+  }
+#else
   if (realpath(mrb_string_cstr(mrb, path), buf)) return mrb_str_new_cstr(mrb, buf);
+#endif
   return mrb_str_dup(mrb, path);
 }
 

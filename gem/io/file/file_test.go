@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,7 +30,7 @@ func Test_fileAbsolutePath(t *testing.T) {
 	defer os.Chdir(cwd)
 
 	target, _ := filepath.Abs("~oracle/bin")
-	assert.Equal(t, absPath("~oracle/bin"), target)
+	assert.Equal(t, absPath("~oracle/bin"), filepath.ToSlash(target))
 }
 
 func Test_fileIsAbsolutePath(t *testing.T) {
@@ -79,7 +80,9 @@ func Test_fileChmod(t *testing.T) {
 	assert.Equal(t, ret.Int(), 1)
 
 	stat, _ := tmp.Stat()
-	assert.Equal(t, stat.Mode().Perm(), os.FileMode(0700))
+	if runtime.GOOS != "windows" { // Windows has only the read-only bit
+		assert.Equal(t, stat.Mode().Perm(), os.FileMode(0700))
+	}
 }
 
 func Test_fileChown(t *testing.T) {
@@ -95,7 +98,7 @@ func Test_fileChown(t *testing.T) {
 	assert.NilError(t, mrb.Err())
 	assert.Equal(t, ret.Int(), 1)
 
-	if os.Geteuid() != 0 { // root may chown to root
+	if os.Geteuid() != 0 && runtime.GOOS != "windows" { // root may chown to root; Windows chown does nothing
 		ret = file.Call("chown", 0, 0, tmp.Name())
 		assert.Equal(t, ret.Type(), oruby.MrbTTException)
 		assert.Expect(t, mrb.Err() != nil, "not permited")
@@ -119,7 +122,7 @@ func Test_fileLchown(t *testing.T) {
 	assert.NilError(t, mrb.Err())
 	assert.Equal(t, ret.Int(), 1)
 
-	if os.Geteuid() != 0 { // root may chown to root
+	if os.Geteuid() != 0 && runtime.GOOS != "windows" { // root may chown to root; Windows chown does nothing
 		ret = file.Call("lchown", 0, 0, name+"2")
 		assert.Equal(t, ret.Type(), oruby.MrbTTException)
 		assert.Expect(t, mrb.Err() != nil, "not permited")
@@ -144,6 +147,28 @@ func Test_fileUnlink(t *testing.T) {
 	assert.Equal(t, ret.Int(), 1)
 	_, err = os.Open(name)
 	assert.Error(t, err, "file hould be deleted")
+}
+
+// File.delete is unlink: a directory stays (MRI: EPERM on macOS, EISDIR
+// on Linux, EACCES on Windows); errors read as MRI's
+func Test_fileUnlinkErrors(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	dir := filepath.ToSlash(t.TempDir())
+	mrb.SetGV("$d", dir)
+	ret, err := mrb.Eval(`begin; File.delete($d); :deleted; rescue SystemCallError => e; [e.class.name, e.message.end_with?("@ apply2files - #{$d}")]; end`)
+	assert.NilError(t, err)
+	want := map[string]string{"darwin": "Errno::EPERM", "linux": "Errno::EISDIR", "windows": "Errno::EACCES"}[runtime.GOOS]
+	if want != "" {
+		assert.Equal(t, mrb.String(mrb.Inspect(ret)), `["`+want+`", true]`)
+	}
+	_, serr := os.Stat(dir)
+	assert.NilError(t, serr)
+
+	ret, err = mrb.Eval(`[(File.delete("#{$d}/nope") rescue $!.message), (File.rename("#{$d}/a", "#{$d}/b") rescue $!.message), (Dir.rmdir("#{$d}/nope") rescue $!.message)]`)
+	assert.NilError(t, err)
+	assert.Equal(t, mrb.String(mrb.Inspect(ret)), `["No such file or directory @ apply2files - `+dir+`/nope", `+
+		`"No such file or directory @ rb_file_s_rename - (`+dir+`/a, `+dir+`/b)", "No such file or directory @ dir_s_rmdir - `+dir+`/nope"]`)
 }
 
 func Test_fileDirname(t *testing.T) {
@@ -201,6 +226,15 @@ func Test_fileExpandPath(t *testing.T) {
 	u, err := user.Current()
 	assert.NilError(t, err)
 
+	if runtime.GOOS == "windows" {
+		// Username is DOMAIN\name; a path is C:/... and a rooted dir is on
+		// the working directory's drive (MRI)
+		name := u.Username[strings.LastIndexByte(u.Username, '\\')+1:]
+		assert.Equal(t, expandPath("~"+name+"/bin", ""), filepath.ToSlash(u.HomeDir)+"/bin")
+		wd, _ := os.Getwd()
+		assert.Equal(t, expandPath("ruby", "/usr/bin"), filepath.VolumeName(wd)+"/usr/bin/ruby")
+		return
+	}
 	assert.Equal(t, expandPath("~"+u.Username+"/bin", ""), u.HomeDir+"/bin")
 	assert.Equal(t, expandPath("ruby", "/usr/bin"), "/usr/bin/ruby")
 
@@ -442,11 +476,11 @@ func Test_fileRealdirpath(t *testing.T) {
 
 	ret := file.Call("realdirpath", "testdata/test.txt")
 	assert.Equal(t, ret.Type(), oruby.MrbTTString)
-	assert.Equal(t, mrb.String(ret), filepath.Join(abs, "test.txt"))
+	assert.Equal(t, mrb.String(ret), filepath.ToSlash(filepath.Join(abs, "test.txt")))
 
 	ret = file.Call("realdirpath", "testdata/NON_EXISTSNT")
 	assert.Equal(t, ret.Type(), oruby.MrbTTString)
-	assert.Equal(t, mrb.String(ret), filepath.Join(abs, "NON_EXISTSNT"))
+	assert.Equal(t, mrb.String(ret), filepath.ToSlash(filepath.Join(abs, "NON_EXISTSNT")))
 
 	ret = file.Call("realpath", "NON_EXISTSNT")
 	assert.Equal(t, ret.Type(), oruby.MrbTTException)
@@ -463,7 +497,7 @@ func Test_fileRealpath(t *testing.T) {
 
 	ret := file.Call("realpath", "testdata/test.txt")
 	assert.Equal(t, ret.Type(), oruby.MrbTTString)
-	assert.Equal(t, mrb.String(ret), abs)
+	assert.Equal(t, mrb.String(ret), filepath.ToSlash(abs))
 
 	ret = file.Call("realpath", "testdata/NON_EXISTSNT")
 	assert.Equal(t, ret.Type(), oruby.MrbTTException)
@@ -671,7 +705,9 @@ func Test_fileFChmod(t *testing.T) {
 	assert.Equal(t, ret.Type(), oruby.MrbTTFixnum)
 	assert.Equal(t, ret.Int(), 0)
 	stat, _ := tmp.Stat()
-	assert.Equal(t, stat.Mode().Perm(), os.FileMode(0700))
+	if runtime.GOOS != "windows" { // Windows has only the read-only bit
+		assert.Equal(t, stat.Mode().Perm(), os.FileMode(0700))
+	}
 }
 
 func Test_fileFChown(t *testing.T) {
@@ -687,7 +723,7 @@ func Test_fileFChown(t *testing.T) {
 	assert.NilError(t, mrb.Err())
 	assert.Equal(t, ret.Int(), 0)
 
-	if os.Geteuid() != 0 { // root may chown to root
+	if os.Geteuid() != 0 && runtime.GOOS != "windows" { // root may chown to root; Windows chown does nothing
 		ret = mrb.Call(f, "chown", 0, 0, tmp.Name())
 		assert.Equal(t, ret.Type(), oruby.MrbTTException)
 		assert.Expect(t, mrb.Err() != nil, "not permited")
@@ -701,12 +737,6 @@ func Test_fileFlock(t *testing.T) {
 	assert.NilError(t, err)
 	defer os.Remove(tmp.Name())
 	f := mrb.Value(tmp)
-
-	if runtime.GOOS == "windows" {
-		_, err := mrb.FuncallWithBlock(f, mrb.Intern("flock"), 0)
-		assert.Error(t, err, "should be not implemented on Windows")
-		return
-	}
 
 	_, err = mrb.FuncallWithBlock(f, mrb.Intern("flock"), mrb.Class("File").ConstGet("LOCK_EX"))
 	assert.NilError(t, err)

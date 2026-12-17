@@ -5,24 +5,24 @@ package websocket
 import (
 	"encoding/binary"
 
-	"github.com/oruby/oruby"
+	rt "github.com/oruby/oruby/rt"
 )
 
 func init() {
-	oruby.LazyGem("websocket_mask", initMask)
-	oruby.GemAlias("websocket-driver/websocket_mask", "websocket_mask")
-	oruby.GemAlias("websocket/mask", "websocket_mask")
-	oruby.GemAlias("websocket/websocket_mask", "websocket_mask")
+	rt.LazyGem("websocket_mask", initMask)
+	rt.GemAlias("websocket-driver/websocket_mask", "websocket_mask")
+	rt.GemAlias("websocket/mask", "websocket_mask")
+	rt.GemAlias("websocket/websocket_mask", "websocket_mask")
 }
 
-func initMask(mrb *oruby.MrbState) any {
+func initMask(mrb *rt.MrbState) any {
 	ws := mrb.DefineModule("WebSocket")
 	maskMod := mrb.DefineModuleUnder(ws, "Mask")
 	maskMod.DefineClassMethod("mask", maskPayload, mrb.ArgsReq(2))
 	return nil
 }
 
-func maskPayload(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
+func maskPayload(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	payloadVal := args.Item(0)
 	maskVal := args.Item(1)

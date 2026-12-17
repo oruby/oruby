@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -554,6 +555,9 @@ func TestBenchmarkTimingAndErrors(t *testing.T) {
 }
 
 func TestFileUtilsSymbolicChmod(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows files have only the read-only mode bit")
+	}
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 	if _, err := mrb.Resolve("load"); err != nil {

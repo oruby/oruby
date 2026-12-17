@@ -8,7 +8,8 @@ import "reflect"
 // RObject is a plain object (struct RObject).
 type RObject struct {
 	RBasic
-	ivs ivTable // the instance variables, allocated with the object (RBasic.iv points here)
+	ivs       ivTable // the instance variables, allocated with the object (RBasic.iv points here)
+	inlineCap uint8   // 0, 2, 4, or 8 for robj2/robj4/robj8 nursery pooling
 }
 
 func (o *RObject) Value() Value { return objValue(&o.RBasic) }
@@ -21,8 +22,9 @@ func (mrb *MrbState) ObjAlloc(tt Type, c *RClass) Value {
 	return mrb.allocObject(c)
 }
 
+// ObjID is v's object_id.
 func (mrb *MrbState) ObjID(v Value) int {
-	return int(objID(mrb, v).Int())
+	return int(objectID(mrb, v).Int())
 }
 
 func (mrb *MrbState) ObjEqual(a, b Value) bool {
@@ -79,30 +81,40 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 	switch c.instTT {
 	case MrbTTException:
 		e := &RException{}
-		e.tt, e.c = MrbTTException, c
-		return e.Value()
+		e.tt = MrbTTException
+		e.setClass(c)
+		return mrb.registerObj(&e.RBasic)
 	case MrbTTString:
 		s := &RString{}
-		s.tt, s.c = MrbTTString, c
-		return s.Value()
+		s.tt = MrbTTString
+		s.setClass(c)
+		return mrb.registerObj(&s.RBasic)
 	case MrbTTArray:
 		a := &RArray{}
-		a.tt, a.c = MrbTTArray, c
-		return a.Value()
+		a.tt = MrbTTArray
+		a.setClass(c)
+		return mrb.registerObj(&a.RBasic)
 	case MrbTTHash:
 		h := newHash(mrb)
-		h.c = c
+		h.setClass(c)
 		return h.Value()
+	case MrbTTFiber:
+		f := &RFiber{}
+		f.tt = MrbTTFiber
+		f.setClass(c)
+		return mrb.registerObj(&f.RBasic)
 	case MrbTTCData:
 		d := &RData{}
-		d.tt, d.c = MrbTTCData, c
-		return d.Value()
+		d.tt = MrbTTCData
+		d.setClass(c)
+		return mrb.registerObj(&d.RBasic)
 	case MrbTTRange:
 		r := &RRange{}
-		r.tt, r.c = MrbTTRange, c
-		return objValue(&r.RBasic)
+		r.tt = MrbTTRange
+		r.setClass(c)
+		return mrb.registerObj(&r.RBasic)
 	}
-	return newObject(c, int(realClassOrSelf(c).ivHint))
+	return mrb.newObject(c, int(realClassOrSelf(c).ivHint))
 }
 
 // Objects with their instance variables inline: one allocation holds the
@@ -125,30 +137,63 @@ type (
 	}
 )
 
-func newObject(c *RClass, n int) Value {
+func (mrb *MrbState) allocFreeObj() *RObject {
+	if n := len(mrb.freeObjs); n > 0 {
+		o := mrb.freeObjs[n-1]
+		mrb.freeObjs[n-1] = nil
+		mrb.freeObjs = mrb.freeObjs[:n-1]
+		return o
+	}
+	return &RObject{}
+}
+
+func (mrb *MrbState) allocFreeObj2() *robj2 {
+	if n := len(mrb.freeObj2); n > 0 {
+		o := mrb.freeObj2[n-1]
+		mrb.freeObj2[n-1] = nil
+		mrb.freeObj2 = mrb.freeObj2[:n-1]
+		return o
+	}
+	return &robj2{}
+}
+
+func (mrb *MrbState) allocFreeObj4() *robj4 {
+	if n := len(mrb.freeObj4); n > 0 {
+		o := mrb.freeObj4[n-1]
+		mrb.freeObj4[n-1] = nil
+		mrb.freeObj4 = mrb.freeObj4[:n-1]
+		return o
+	}
+	return &robj4{}
+}
+
+func (mrb *MrbState) newObject(c *RClass, n int) Value {
 	var o *RObject
 	switch {
 	case n == 0:
-		o = &RObject{}
+		o = mrb.allocFreeObj()
 	case n <= 2:
-		x := &robj2{}
+		x := mrb.allocFreeObj2()
 		x.ivs.vals = x.slots[:0:2]
+		x.inlineCap = 2
 		o = &x.RObject
 	case n <= 4:
-		x := &robj4{}
+		x := mrb.allocFreeObj4()
 		x.ivs.vals = x.slots[:0:4]
+		x.inlineCap = 4
 		o = &x.RObject
 	case n <= 8:
 		x := &robj8{}
 		x.ivs.vals = x.slots[:0:8]
+		x.inlineCap = 8
 		o = &x.RObject
 	default:
-		o = &RObject{}
+		o = mrb.allocFreeObj()
 		o.ivs.vals = make([]Value, 0, n)
 	}
-	o.tt, o.c = MrbTTObject, c
-	o.iv = &o.ivs
-	return o.Value()
+	o.tt = MrbTTObject
+	o.setClass(c)
+	return mrb.registerObj(&o.RBasic)
 }
 
 func realClassOrSelf(c *RClass) *RClass {
@@ -167,6 +212,8 @@ func (mrb *MrbState) eql(a, b Value) bool {
 		return false
 	}
 	switch a.Type() {
+	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger:
+		return false // a.Identical(b) was already false above
 	case MrbTTString:
 		return string(a.str().b) == string(b.str().b)
 	case MrbTTArray:
@@ -183,10 +230,26 @@ func (mrb *MrbState) eql(a, b Value) bool {
 	case MrbTTFloat:
 		return a.Float() == b.Float()
 	}
-	if v, err := mrb.Funcall(a, "eql?", b); err == nil {
-		return v.Truthy()
+	equal, err := mrb.callEql(a, b)
+	return err == nil && equal
+}
+
+// callEql performs Ruby equality, skipping the call frame only after lookup
+// identifies a builtin we can call directly.
+func (mrb *MrbState) callEql(a, b Value) (bool, error) {
+	if a.Identical(b) {
+		return true, nil
 	}
-	return false
+	mid := mrb.sym.eqlP
+	m, owner := mrb.FindMethod(mrb.ClassOf(a), mid)
+	switch m.special {
+	case methodIdentityEql:
+		return false, nil
+	case methodHashEql:
+		return mrb.hashEql(a, b)
+	}
+	v, err := mrb.callFoundMethod(a, mid, m, owner, []Value{b}, nil)
+	return v.Truthy(), err
 }
 
 // convertType calls method to convert v to type tt (mrb_convert_type).
@@ -198,7 +261,7 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 	if match(v) {
 		return v, nil
 	}
-	if !mrb.RespondTo(v, mrb.Intern(method)) {
+	if mid := mrb.Intern(method); !mrb.RespondTo(v, mid) && !mrb.respondToMissing(v, mid) {
 		return nilValue, mrb.errorf(mrb.typeError, "no implicit conversion of %s into %s", mrb.typeNameForError(v), tname)
 	}
 	r, err := mrb.Funcall(v, method)
@@ -206,9 +269,44 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 		return nilValue, err
 	}
 	if !match(r) {
-		return nilValue, mrb.errorf(mrb.typeError, "can't convert %s to %s", mrb.ClassName(mrb.ObjClass(v)), tname)
+		cname := mrb.ClassName(mrb.ObjClass(v))
+		return nilValue, mrb.errorf(mrb.typeError, "can't convert %s into %s (%s#%s gives %s)",
+			cname, tname, cname, method, mrb.ClassName(mrb.ObjClass(r)))
 	}
 	return r, nil
+}
+
+// respondToMissing is respond_to_missing?(mid, true) for an object whose
+// class defines one (rb_check_funcall's fallback: method_missing answers
+// for it); false without calling anything otherwise.
+func (mrb *MrbState) respondToMissing(v Value, mid MrbSym) bool {
+	rtm := mrb.sym.respondToMissing
+	m, owner := mrb.FindMethod(mrb.ClassOf(v), rtm)
+	if !m.Defined() || owner == mrb.kernelModule || owner == mrb.objectClass {
+		return false
+	}
+	r, err := mrb.FuncallArgv(v, rtm, []Value{mrb.SymbolValue(mid), TrueValue()}, nil)
+	return err == nil && r.Truthy()
+}
+
+// tryConvert is Array.try_convert / String.try_convert / Hash.try_convert
+// (rb_check_convert_type): v itself, v.method's result, or nil when v does
+// not respond to method or it returns nil.
+func (mrb *MrbState) tryConvert(v Value, tt Type, tname, method string) Value {
+	if v.Type() == tt {
+		return v
+	}
+	if !mrb.RespondTo(v, mrb.Intern(method)) {
+		return nilValue
+	}
+	r, err := mrb.Funcall(v, method)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if r.IsNil() || r.Type() == tt {
+		return r
+	}
+	return mrb.Raisef(mrb.typeError, "can't convert %s into %s (%s#%s gives %s)", mrb.typeNameForError(v), tname, mrb.typeNameForError(v), method, mrb.typeNameForError(r))
 }
 
 func (mrb *MrbState) typeNameForError(v Value) string {
@@ -228,7 +326,12 @@ func (mrb *MrbState) objAsString(v Value) ([]byte, error) {
 	if v.Type() == MrbTTString {
 		return v.str().b, nil
 	}
-	r, err := mrb.Funcall(v, "to_s")
+	mid := mrb.sym.toS
+	method, owner := mrb.FindMethod(mrb.ClassOf(v), mid)
+	if v.IsSym() && method.special == methodSymName && mrb.exc == nil {
+		return mrb.fstring(mrb.Name(v.Sym())).str().b, nil
+	}
+	r, err := mrb.callFoundMethod(v, mid, method, owner, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -273,5 +376,5 @@ func (mrb *MrbState) anyToS(v Value) string {
 	if v.Immediate() {
 		return "#<" + mrb.ClassName(c) + ">"
 	}
-	return "#<" + mrb.ClassName(c) + ":0x" + hexPtr(v.p) + ">"
+	return "#<" + mrb.ClassName(c) + ":0x" + hexPtr(v.Ptr()) + ">"
 }

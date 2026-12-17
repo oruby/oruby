@@ -58,6 +58,28 @@ const (
 // StrModify modify string
 func (mrb *MrbState) StrModify(s RString) { C.mrb_str_modify(mrb.p, s.Ptr().p) }
 
+// StrDataPtr is the address of String v's bytes (RSTRING_PTR), made its
+// own first (C code may write there, as through pack("p")); 0 for a value
+// that is not a String
+func (mrb *MrbState) StrDataPtr(v MrbValue) uintptr {
+	val := v.Value()
+	if val.Type() != MrbTTString {
+		return 0
+	}
+	C.mrb_str_modify(mrb.p, (*C.struct_RString)(C._mrb_ptr(val.v)))
+	return uintptr(unsafe.Pointer(C._RSTRING_PTR(val.v)))
+}
+
+// StrDataAddr is where String v's bytes are now (RSTRING_PTR), as is; 0
+// for a value that is not a String
+func StrDataAddr(v MrbValue) uintptr {
+	val := v.Value()
+	if val.Type() != MrbTTString {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(C._RSTRING_PTR(val.v)))
+}
+
 // MrbStrIndex finds the index of a substring in a string
 func (mrb *MrbState) MrbStrIndex(str MrbValue, s string, offset int) int {
 	cstr := C.CString(s)

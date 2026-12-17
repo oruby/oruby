@@ -3,7 +3,9 @@ package pure
 import (
 	"math"
 	"runtime"
+	"slices"
 	"sync"
+	"time"
 )
 
 var concurrencyGemsOnce sync.Once
@@ -19,6 +21,7 @@ func registerConcurrencyGems() {
 			return nil
 		})
 		LazyGem("concurrent-ruby", initConcurrentRubyGem)
+		MarkFallbackGem("concurrent-ruby")
 		for _, alias := range []string{
 			"concurrent",
 			"concurrent/map",
@@ -29,25 +32,91 @@ func registerConcurrencyGems() {
 			"concurrent/atomic/atomic_reference",
 			"concurrent/atomic/thread_local_var",
 			"concurrent/atomic/reentrant_read_write_lock",
+			"concurrent/atomic/read_write_lock",
 			"concurrent/utility/processor_counter",
 		} {
 			GemAlias(alias, "concurrent-ruby")
+			MarkFallbackGem(alias)
 		}
 	})
 }
 
 type pureMutex struct {
-	locked bool
+	owner *RFiber
+}
+
+func (m *pureMutex) locked() bool {
+	return m.owner != nil && m.owner.status != FiberTerminated
 }
 
 type pureQueue struct {
-	items  []Value
-	max    int // > 0 for SizedQueue
-	closed bool
+	items   []Value
+	max     int // > 0 for SizedQueue
+	closed  bool
+	waiting int
+}
+
+func (q *pureQueue) gcMark(mark func(Value)) {
+	for _, v := range q.items {
+		mark(v)
+	}
 }
 
 type pureMonitor struct {
+	owner *RFiber
 	depth int
+}
+
+func (m *pureMonitor) locked() bool {
+	return m.owner != nil && m.owner.status != FiberTerminated
+}
+
+func (m *pureMonitor) enter(f *RFiber) bool {
+	if !m.locked() {
+		m.owner, m.depth = f, 1
+		return true
+	}
+	if m.owner != f {
+		return false
+	}
+	m.depth++
+	return true
+}
+
+func (m *pureMonitor) exit() {
+	m.depth--
+	if m.depth == 0 {
+		m.owner = nil
+	}
+}
+
+type conditionWait struct{ signaled bool }
+
+type rubyCondition struct {
+	waits   []*conditionWait
+	monitor *pureMonitor
+}
+
+func (cv *rubyCondition) wait(mrb *MrbState, deadline time.Time) error {
+	w := &conditionWait{}
+	cv.waits = append(cv.waits, w)
+	defer func() {
+		i := slices.Index(cv.waits, w)
+		cv.waits = slices.Delete(cv.waits, i, i+1)
+	}()
+	_, err := mrb.waitThread(func() bool { return w.signaled }, deadline)
+	return err
+}
+
+func (cv *rubyCondition) signal(all bool) {
+	for _, w := range cv.waits {
+		if !w.signaled {
+			w.signaled = true
+			if !all {
+				return
+			}
+		}
+	}
 }
 
 type pureRWLock struct {
@@ -61,143 +130,9 @@ func (mrb *MrbState) initConcurrency() {
 
 	threadErr := mrb.DefineClass("ThreadError", mrb.standardError)
 
-	// Thread (single-worker, lock-free; Thread.new returns an inert handle)
-	threadCls := mrb.DefineClass("Thread", mrb.objectClass)
-	curThread := mrb.allocObject(threadCls)
-	_ = mrb.SetIV(curThread, "@__locals", mrb.HashNew())
-	_ = mrb.SetIV(curThread, "@__tvars", mrb.HashNew())
-	_ = mrb.SetIV(curThread, "@__alive", TrueValue())
-
-	threadCls.DefineClassMethodV("current", func(mrb *MrbState, _ Value) Value { return curThread }, ArgsNone())
-	threadCls.DefineClassMethodV("main", func(mrb *MrbState, _ Value) Value { return curThread }, ArgsNone())
-	threadCls.DefineClassMethodV("list", func(mrb *MrbState, _ Value) Value { return mrb.AryNewFromValues(curThread) }, ArgsNone())
-	threadCls.DefineClassMethodV("pass", func(mrb *MrbState, _ Value) Value { return nilValue }, ArgsNone())
-
-	newInertThread := func(mrb *MrbState, _ Value) Value {
-		t := mrb.allocObject(threadCls)
-		_ = mrb.SetIV(t, "@__locals", mrb.HashNew())
-		_ = mrb.SetIV(t, "@__tvars", mrb.HashNew())
-		_ = mrb.SetIV(t, "@__alive", FalseValue())
-		return t
-	}
-	threadCls.DefineClassMethodV("new", newInertThread, ArgsAny())
-	threadCls.DefineClassMethodV("start", newInertThread, ArgsAny())
-	threadCls.DefineClassMethodV("fork", newInertThread, ArgsAny())
-
-	ensureLocals := func(mrb *MrbState, self Value, ivar string) Value {
-		h := mrb.GetIV(self, ivar)
-		if h.Type() != MrbTTHash {
-			h = mrb.HashNew()
-			_ = mrb.SetIV(self, ivar, h)
-		}
-		return h
-	}
-
-	threadCls.DefineMethodV("[]", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
-		return mrb.HashGet(ensureLocals(mrb, self, "@__locals"), SymbolValue(k))
-	}, ArgsReq(1))
-	threadCls.DefineMethodV("[]=", func(mrb *MrbState, self Value) Value {
-		k, v := mrb.GetArgs2()
-		sym := mrb.symArg(k)
-		mrb.HashSet(ensureLocals(mrb, self, "@__locals"), SymbolValue(sym), v)
-		return v
-	}, ArgsReq(2))
-	threadCls.DefineMethodV("key?", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
-		_, ok := ensureLocals(mrb, self, "@__locals").hash().get(mrb, SymbolValue(k))
-		return BoolValue(ok)
-	}, ArgsReq(1))
-	threadCls.DefineMethodV("keys", func(mrb *MrbState, self Value) Value {
-		return mrb.HashKeys(ensureLocals(mrb, self, "@__locals"))
-	}, ArgsNone())
-
-	threadCls.DefineMethodV("thread_variable_get", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
-		return mrb.HashGet(ensureLocals(mrb, self, "@__tvars"), SymbolValue(k))
-	}, ArgsReq(1))
-	threadCls.DefineMethodV("thread_variable_set", func(mrb *MrbState, self Value) Value {
-		k, v := mrb.GetArgs2()
-		sym := mrb.symArg(k)
-		mrb.HashSet(ensureLocals(mrb, self, "@__tvars"), SymbolValue(sym), v)
-		return v
-	}, ArgsReq(2))
-	threadCls.DefineMethodV("thread_variable?", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
-		_, ok := ensureLocals(mrb, self, "@__tvars").hash().get(mrb, SymbolValue(k))
-		return BoolValue(ok)
-	}, ArgsReq(1))
-	threadCls.DefineMethodV("thread_variables", func(mrb *MrbState, self Value) Value {
-		return mrb.HashKeys(ensureLocals(mrb, self, "@__tvars"))
-	}, ArgsNone())
-
-	threadCls.DefineMethodV("alive?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(mrb.GetIV(self, "@__alive").Truthy())
-	}, ArgsNone())
-	threadCls.DefineMethodV("status", func(mrb *MrbState, self Value) Value {
-		if mrb.GetIV(self, "@__alive").Truthy() {
-			return mrb.StringValue("run")
-		}
-		return FalseValue()
-	}, ArgsNone())
-	threadCls.DefineMethodV("join", func(mrb *MrbState, self Value) Value { return self }, ArgsOpt(1))
-	threadCls.DefineMethodV("kill", func(mrb *MrbState, self Value) Value {
-		_ = mrb.SetIV(self, "@__alive", FalseValue())
-		return self
-	}, ArgsNone())
-	mrb.AliasMethod(threadCls, mrb.Intern("exit"), mrb.Intern("kill"))
-	mrb.AliasMethod(threadCls, mrb.Intern("terminate"), mrb.Intern("kill"))
-	threadCls.DefineMethodV("value", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
-	threadCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "@__name") }, ArgsNone())
-	threadCls.DefineMethodV("name=", func(mrb *MrbState, self Value) Value {
-		v := mrb.GetArgsFirst()
-		_ = mrb.SetIV(self, "@__name", v)
-		return v
-	}, ArgsReq(1))
-	threadCls.DefineMethodV("report_on_exception", func(mrb *MrbState, self Value) Value {
-		return BoolValue(mrb.GetIV(self, "@__report_exc").Truthy())
-	}, ArgsNone())
-	threadCls.DefineMethodV("report_on_exception=", func(mrb *MrbState, self Value) Value {
-		v := mrb.GetArgsFirst()
-		_ = mrb.SetIV(self, "@__report_exc", v)
-		return v
-	}, ArgsReq(1))
-	threadCls.DefineMethodV("abort_on_exception", func(mrb *MrbState, self Value) Value {
-		return BoolValue(mrb.GetIV(self, "@__abort_exc").Truthy())
-	}, ArgsNone())
-	threadCls.DefineMethodV("abort_on_exception=", func(mrb *MrbState, self Value) Value {
-		v := mrb.GetArgsFirst()
-		_ = mrb.SetIV(self, "@__abort_exc", v)
-		return v
-	}, ArgsReq(1))
-
-	// Fiber (single-worker fiber-local storage shim for ActiveSupport/I18n)
-	fiberCls := mrb.DefineClass("Fiber", mrb.objectClass)
-	curFiber := mrb.allocObject(fiberCls)
-	_ = mrb.SetIV(curFiber, "@__storage", mrb.HashNew())
-	fiberCls.DefineClassMethodV("current", func(mrb *MrbState, _ Value) Value { return curFiber }, ArgsNone())
-	fiberCls.DefineClassMethodV("[]", func(mrb *MrbState, _ Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
-		return mrb.HashGet(ensureLocals(mrb, curFiber, "@__storage"), SymbolValue(k))
-	}, ArgsReq(1))
-	fiberCls.DefineClassMethodV("[]=", func(mrb *MrbState, _ Value) Value {
-		k, v := mrb.GetArgs2()
-		sym := mrb.symArg(k)
-		mrb.HashSet(ensureLocals(mrb, curFiber, "@__storage"), SymbolValue(sym), v)
-		return v
-	}, ArgsReq(2))
-	fiberCls.DefineMethodV("storage", func(mrb *MrbState, self Value) Value {
-		return ensureLocals(mrb, self, "@__storage")
-	}, ArgsNone())
-	fiberCls.DefineMethodV("storage=", func(mrb *MrbState, self Value) Value {
-		v := mrb.GetArgsFirst()
-		if v.IsNil() {
-			v = mrb.HashNew()
-		}
-		_ = mrb.SetIV(self, "@__storage", v)
-		return v
-	}, ArgsReq(1))
-	fiberCls.DefineMethodV("alive?", func(mrb *MrbState, self Value) Value { return TrueValue() }, ArgsNone())
+	mrb.initFiber()
+	threadCls := mrb.initThreads(threadErr)
+	mrb.initRactor()
 
 	// Mutex / Thread::Mutex (lock-free single-worker state machine)
 	mutexCls := mrb.DefineClass("Mutex", mrb.objectClass)
@@ -215,44 +150,54 @@ func (mrb *MrbState) initConcurrency() {
 		}
 		return mx
 	}
-	mutexCls.DefineMethodV("lock", func(mrb *MrbState, self Value) Value {
-		mx := getMutex(mrb, self)
-		if mx.locked {
-			return mrb.Raise(threadErr, "deadlock; recursive locking")
+	lockMutex := func(mrb *MrbState, mx *pureMutex) error {
+		if mx.locked() && mx.owner.thread == mrb.c.thread {
+			return mrb.errorf(threadErr, "deadlock; recursive locking")
 		}
-		mx.locked = true
+		_, err := mrb.waitThread(func() bool { return !mx.locked() }, time.Time{})
+		if err == nil {
+			mx.owner = mrb.c.fib
+		}
+		return err
+	}
+	mutexCls.DefineMethodV("lock", func(mrb *MrbState, self Value) Value {
+		if err := lockMutex(mrb, getMutex(mrb, self)); err != nil {
+			return mrb.RaiseError(err)
+		}
 		return self
 	}, ArgsNone())
 	mutexCls.DefineMethodV("try_lock", func(mrb *MrbState, self Value) Value {
 		mx := getMutex(mrb, self)
-		if mx.locked {
+		if mx.locked() {
 			return FalseValue()
 		}
-		mx.locked = true
+		mx.owner = mrb.c.fib
 		return TrueValue()
 	}, ArgsNone())
 	mutexCls.DefineMethodV("unlock", func(mrb *MrbState, self Value) Value {
 		mx := getMutex(mrb, self)
-		if !mx.locked {
+		if !mx.locked() {
 			return mrb.Raise(threadErr, "Attempt to unlock a mutex which is not locked")
 		}
-		mx.locked = false
+		if mx.owner != mrb.c.fib {
+			return mrb.Raise(threadErr, "Attempt to unlock a mutex which is locked by another thread/fiber")
+		}
+		mx.owner = nil
 		return self
 	}, ArgsNone())
 	mutexCls.DefineMethodV("locked?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(getMutex(mrb, self).locked)
+		return BoolValue(getMutex(mrb, self).locked())
 	}, ArgsNone())
 	mutexCls.DefineMethodV("owned?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(getMutex(mrb, self).locked)
+		return BoolValue(getMutex(mrb, self).owner == mrb.c.fib)
 	}, ArgsNone())
 	mutexCls.DefineMethodV("synchronize", func(mrb *MrbState, self Value) Value {
 		mx := getMutex(mrb, self)
-		if mx.locked {
-			return mrb.Raise(threadErr, "deadlock; recursive locking")
+		if err := lockMutex(mrb, mx); err != nil {
+			return mrb.RaiseError(err)
 		}
-		mx.locked = true
-		defer func() { mx.locked = false }()
-		blk := mrb.GetArgsBlock()
+		defer func() { mx.owner = nil }()
+		blk := mrb.iterBlock()
 		res, err := mrb.Yield(blk)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -305,38 +250,76 @@ func (mrb *MrbState) initConcurrency() {
 		return IntValue(int64(maxN))
 	}, ArgsReq(1))
 
+	closedQueueErr := mrb.DefineClass("ClosedQueueError", mrb.stopIteration)
+	queueTimeout := func(mrb *MrbState) (time.Time, error) {
+		if kw := mrb.KeywordArgsValue(); kw.IsHash() {
+			return mrb.threadDeadline(mrb.HashGet(kw, SymbolValue(mrb.Intern("timeout"))))
+		}
+		return time.Time{}, nil
+	}
 	qPush := func(mrb *MrbState, self Value) Value {
 		q := getQueue(mrb, self)
+		args := mrb.positionalArgs()
+		deadline, err := queueTimeout(mrb)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !q.closed && q.max > 0 && len(q.items) >= q.max {
+			if args.Item(1).Truthy() {
+				return mrb.Raise(threadErr, "queue full")
+			}
+			q.waiting++
+			defer func() { q.waiting-- }()
+			ready, err := mrb.waitThread(func() bool {
+				return q.closed || len(q.items) < q.max
+			}, deadline)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !ready {
+				return nilValue
+			}
+		}
 		if q.closed {
-			return mrb.Raise(mrb.runtimeError, "closed queue")
+			return mrb.Raise(closedQueueErr, "queue closed")
 		}
-		if q.max > 0 && len(q.items) >= q.max {
-			return mrb.Raise(threadErr, "queue full")
-		}
-		q.items = append(q.items, mrb.GetArgsFirst())
+		q.items = append(q.items, args[0])
 		return self
 	}
-	queueCls.DefineMethodV("push", qPush, ArgsArg(1, 1))
+	queueCls.DefineMethodV("push", qPush, ArgsArg(1, 1)|ArgsKey(0, true))
 	mrb.AliasMethod(queueCls, mrb.Intern("<<"), mrb.Intern("push"))
 	mrb.AliasMethod(queueCls, mrb.Intern("enq"), mrb.Intern("push"))
 
 	qPop := func(mrb *MrbState, self Value) Value {
 		q := getQueue(mrb, self)
-		if len(q.items) == 0 {
-			if q.closed {
-				return nilValue
-			}
-			a := mrb.GetArgs()
-			if len(a) > 0 && a[0].Truthy() {
+		deadline, err := queueTimeout(mrb)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if len(q.items) == 0 && !q.closed {
+			if mrb.positionalArgs().Item(0).Truthy() {
 				return mrb.Raise(threadErr, "queue empty")
 			}
+			q.waiting++
+			defer func() { q.waiting-- }()
+			if _, err := mrb.waitThread(func() bool {
+				return len(q.items) > 0 || q.closed
+			}, deadline); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		if len(q.items) == 0 {
 			return nilValue
 		}
 		v := q.items[0]
+		q.items[0] = nilValue
 		q.items = q.items[1:]
 		return v
 	}
-	queueCls.DefineMethodV("pop", qPop, ArgsOpt(1))
+	queueCls.DefineMethodV("pop", qPop, ArgsOpt(1)|ArgsKey(0, true))
+	queueCls.DefineMethodV("num_waiting", func(mrb *MrbState, self Value) Value {
+		return IntValue(int64(getQueue(mrb, self).waiting))
+	}, ArgsNone())
 	mrb.AliasMethod(queueCls, mrb.Intern("shift"), mrb.Intern("pop"))
 	mrb.AliasMethod(queueCls, mrb.Intern("deq"), mrb.Intern("pop"))
 	queueCls.DefineMethodV("empty?", func(mrb *MrbState, self Value) Value {
@@ -358,12 +341,48 @@ func (mrb *MrbState) initConcurrency() {
 		return BoolValue(getQueue(mrb, self).closed)
 	}, ArgsNone())
 
-	// ConditionVariable stub
 	cvCls := mrb.DefineClassUnder(threadCls, "ConditionVariable", mrb.objectClass)
+	MrbSetInstanceTT(cvCls, MrbTTCData)
 	mrb.ConstSet(mrb.objectClass, mrb.Intern("ConditionVariable"), cvCls.Value())
-	cvCls.DefineMethodV("wait", func(mrb *MrbState, self Value) Value { return self }, ArgsArg(1, 1))
-	cvCls.DefineMethodV("signal", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
-	cvCls.DefineMethodV("broadcast", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
+	getCond := func(mrb *MrbState, self Value) *rubyCondition {
+		if cv, ok := mrb.DataGetInterface(self).(*rubyCondition); ok {
+			return cv
+		}
+		cv := &rubyCondition{}
+		mrb.DataSetInterface(self, cv)
+		return cv
+	}
+	cvCls.DefineMethodV("wait", func(mrb *MrbState, self Value) Value {
+		mutex, timeout := mrb.GetArgs2()
+		mx, _ := mrb.DataGetInterface(mutex).(*pureMutex)
+		if mx == nil {
+			return mrb.Raise(mrb.typeError, "expected Mutex")
+		}
+		if mx.owner != mrb.c.fib {
+			return mrb.Raise(threadErr, "current fiber not owner")
+		}
+		deadline, err := mrb.threadDeadline(timeout)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		mx.owner = nil
+		err = getCond(mrb, self).wait(mrb, deadline)
+		if lockErr := lockMutex(mrb, mx); lockErr != nil {
+			return mrb.RaiseError(lockErr)
+		}
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
+	}, ArgsArg(1, 1))
+	cvCls.DefineMethodV("signal", func(mrb *MrbState, self Value) Value {
+		getCond(mrb, self).signal(false)
+		return self
+	}, ArgsNone())
+	cvCls.DefineMethodV("broadcast", func(mrb *MrbState, self Value) Value {
+		getCond(mrb, self).signal(true)
+		return self
+	}, ArgsNone())
 }
 
 func initMonitorGem(mrb *MrbState) any {
@@ -392,38 +411,106 @@ func initMonitorGem(mrb *MrbState) any {
 		return pm
 	}
 
+	enterMonitor := func(mrb *MrbState, pm *pureMonitor) error {
+		if pm.enter(mrb.c.fib) {
+			return nil
+		}
+		if pm.owner.thread == mrb.c.thread {
+			return mrb.errorf(mrb.ClassGet("ThreadError"), "deadlock; monitor held by another fiber")
+		}
+		_, err := mrb.waitThread(func() bool { return !pm.locked() }, time.Time{})
+		if err == nil {
+			pm.enter(mrb.c.fib)
+		}
+		return err
+	}
 	monEnter := func(mrb *MrbState, self Value) Value {
-		getMon(mrb, self).depth++
-		return nilValue
+		return mrb.RaiseError(enterMonitor(mrb, getMon(mrb, self)))
 	}
 	monTryEnter := func(mrb *MrbState, self Value) Value {
-		getMon(mrb, self).depth++
-		return TrueValue()
+		return BoolValue(getMon(mrb, self).enter(mrb.c.fib))
 	}
 	monExit := func(mrb *MrbState, self Value) Value {
 		pm := getMon(mrb, self)
-		if pm.depth <= 0 {
-			return mrb.Raise(mrb.constGetOpt(mrb.objectClass, mrb.Intern("ThreadError")).Class(), "current thread not owner")
+		if pm.owner != mrb.c.fib {
+			return mrb.Raise(mrb.ClassGet("ThreadError"), "current fiber not owner")
 		}
-		pm.depth--
+		pm.exit()
 		return nilValue
 	}
 	monSync := func(mrb *MrbState, self Value) Value {
 		pm := getMon(mrb, self)
-		pm.depth++
-		defer func() { pm.depth-- }()
-		res, err := mrb.Yield(mrb.GetArgsBlock())
+		if err := enterMonitor(mrb, pm); err != nil {
+			return mrb.RaiseError(err)
+		}
+		defer pm.exit()
+		res, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return res
 	}
 	monOwned := func(mrb *MrbState, self Value) Value {
-		return BoolValue(getMon(mrb, self).depth > 0)
+		return BoolValue(getMon(mrb, self).owner == mrb.c.fib)
 	}
+	cvCls := mrb.DefineClassUnder(mixin, "ConditionVariable", mrb.objectClass)
+	MrbSetInstanceTT(cvCls, MrbTTCData)
+	cvCls.DefineMethodV("wait", func(mrb *MrbState, self Value) Value {
+		cv, _ := mrb.DataGetInterface(self).(*rubyCondition)
+		if cv == nil || cv.monitor.owner != mrb.c.fib {
+			return mrb.Raise(mrb.ClassGet("ThreadError"), "current fiber not owner")
+		}
+		deadline, err := mrb.threadDeadline(mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		pm := cv.monitor
+		depth := pm.depth
+		pm.owner, pm.depth = nil, 0
+		err = cv.wait(mrb, deadline)
+		if lockErr := enterMonitor(mrb, pm); lockErr != nil {
+			return mrb.RaiseError(lockErr)
+		}
+		pm.depth = depth
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
+	}, ArgsOpt(1))
+	// Active Record's load interlock uses wait_while even when uncontended.
+	waitWhile := func(truthy bool) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			block := mrb.iterBlock()
+			for {
+				predicate, err := mrb.Yield(block)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if predicate.Bool() != truthy {
+					return nilValue
+				}
+				if _, err := mrb.Funcall(self, "wait"); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+		}
+	}
+	cvCls.DefineMethodV("wait_while", waitWhile(true), ArgsNone())
+	cvCls.DefineMethodV("wait_until", waitWhile(false), ArgsNone())
+	signal := func(all bool) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			cv, _ := mrb.DataGetInterface(self).(*rubyCondition)
+			if cv == nil || cv.monitor.owner != mrb.c.fib {
+				return mrb.Raise(mrb.ClassGet("ThreadError"), "current fiber not owner")
+			}
+			cv.signal(all)
+			return self
+		}
+	}
+	cvCls.DefineMethodV("signal", signal(false), ArgsNone())
+	cvCls.DefineMethodV("broadcast", signal(true), ArgsNone())
 	newCond := func(mrb *MrbState, self Value) Value {
-		cvCls := mrb.ClassGet("ConditionVariable")
-		return mrb.allocObject(cvCls)
+		return mrb.DataWrapInterface(cvCls, &rubyCondition{monitor: getMon(mrb, self)}).Value()
 	}
 
 	mixin.DefineMethodV("mon_enter", monEnter, ArgsNone())
@@ -433,6 +520,27 @@ func initMonitorGem(mrb *MrbState) any {
 	mrb.AliasMethod(mixin, mrb.Intern("synchronize"), mrb.Intern("mon_synchronize"))
 	mixin.DefineMethodV("mon_owned?", monOwned, ArgsNone())
 	mixin.DefineMethodV("new_cond", newCond, ArgsNone())
+	mixin.DefineMethodV("mon_locked?", func(mrb *MrbState, self Value) Value {
+		return BoolValue(getMon(mrb, self).locked())
+	}, ArgsNone())
+	mrb.AliasMethod(mixin, mrb.Intern("try_mon_enter"), mrb.Intern("mon_try_enter"))
+	// private, as MRI's: mon_initialize sets the monitor up (here it starts a
+	// fresh one; it is also made on first use), mon_check_owner raises
+	// ThreadError unless the current thread holds it
+	mrb.DefineMethodRaw(mixin, mrb.Intern("mon_initialize"), Method{Func: func(mrb *MrbState, self Value) Value {
+		if self.Type() == MrbTTCData {
+			mrb.DataSetInterface(self, &pureMonitor{})
+		} else {
+			_ = mrb.SetIV(self, "@__mon_data", mrb.DataWrapInterface(monCls, &pureMonitor{}).Value())
+		}
+		return nilValue
+	}, Aspec: ArgsNone(), Vis: VisPrivate})
+	mrb.DefineMethodRaw(mixin, mrb.Intern("mon_check_owner"), Method{Func: func(mrb *MrbState, self Value) Value {
+		if getMon(mrb, self).owner != mrb.c.fib {
+			return mrb.Raise(mrb.ClassGet("ThreadError"), "current fiber not owner")
+		}
+		return nilValue
+	}, Aspec: ArgsNone(), Vis: VisPrivate})
 
 	monCls.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
 		mrb.DataSetInterface(self, &pureMonitor{})
@@ -504,7 +612,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		if v, ok := h.hash().get(mrb, k); ok {
 			return v
 		}
-		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+		if blk := mrb.iterBlock(); !blk.IsNil() {
 			v, err := mrb.Yield(blk, k)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -524,7 +632,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 			return v
 		}
 		var val Value
-		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+		if blk := mrb.iterBlock(); !blk.IsNil() {
 			var err error
 			val, err = mrb.Yield(blk, k)
 			if err != nil {
@@ -551,7 +659,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		if cur, ok := h.hash().get(mrb, k); ok {
 			return cur
 		}
-		val, err := mrb.Yield(mrb.GetArgsBlock())
+		val, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -562,7 +670,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		k := mrb.GetArgsFirst()
 		h := getMapHash(mrb, self)
 		cur, _ := h.hash().get(mrb, k)
-		val, err := mrb.Yield(mrb.GetArgsBlock(), cur)
+		val, err := mrb.Yield(mrb.iterBlock(), cur)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -573,6 +681,22 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		}
 		return val
 	}, ArgsReq(1))
+	mapCls.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
+		blk := mrb.iterBlock()
+		h := getMapHash(mrb, self)
+		if blk.IsNil() {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		if _, err := mrb.FuncallArgv(h, mrb.Intern("each"), nil, blk.proc()); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return self
+	}, ArgsNone())
+	mrb.AliasMethod(mapCls, mrb.Intern("each_pair"), mrb.Intern("each"))
 	mapCls.DefineMethodV("delete", func(mrb *MrbState, self Value) Value {
 		v, _ := getMapHash(mrb, self).hash().delete(mrb, mrb.GetArgsFirst())
 		return v
@@ -604,7 +728,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		return mrb.aryValue(out)
 	}, ArgsNone())
 	mapCls.DefineMethodV("each_pair", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		for _, kv := range RHashEntries(getMapHash(mrb, self)) {
 			if _, err := mrb.Yield(blk, kv[0], kv[1]); err != nil {
 				return mrb.RaiseError(err)
@@ -613,7 +737,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		return self
 	}, ArgsNone())
 	mapCls.DefineMethodV("each_key", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		for _, kv := range RHashEntries(getMapHash(mrb, self)) {
 			if _, err := mrb.Yield(blk, kv[0]); err != nil {
 				return mrb.RaiseError(err)
@@ -622,7 +746,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		return self
 	}, ArgsNone())
 	mapCls.DefineMethodV("each_value", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		for _, kv := range RHashEntries(getMapHash(mrb, self)) {
 			if _, err := mrb.Yield(blk, kv[1]); err != nil {
 				return mrb.RaiseError(err)
@@ -726,7 +850,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 	}, ArgsReq(2))
 	afCls.DefineMethodV("update", func(mrb *MrbState, self Value) Value {
 		cur := mrb.GetIV(self, "@__val")
-		res, err := mrb.Yield(mrb.GetArgsBlock(), cur)
+		res, err := mrb.Yield(mrb.iterBlock(), cur)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -779,7 +903,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 	}, ArgsReq(2))
 	arCls.DefineMethodV("update", func(mrb *MrbState, self Value) Value {
 		cur := mrb.GetIV(self, "@__val")
-		res, err := mrb.Yield(mrb.GetArgsBlock(), cur)
+		res, err := mrb.Yield(mrb.iterBlock(), cur)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -809,7 +933,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		prev := mrb.GetIV(self, "@__val")
 		_ = mrb.SetIV(self, "@__val", mrb.GetArgsFirst())
 		defer func() { _ = mrb.SetIV(self, "@__val", prev) }()
-		res, err := mrb.Yield(mrb.GetArgsBlock())
+		res, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -818,6 +942,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 
 	// ReentrantReadWriteLock
 	rwCls := mrb.DefineClassUnder(mod, "ReentrantReadWriteLock", mrb.objectClass)
+	mod.Const("ReadWriteLock", rwCls.Value())
 	MrbSetInstanceTT(rwCls, MrbTTCData)
 	getRW := func(mrb *MrbState, self Value) *pureRWLock {
 		rw, _ := mrb.DataGetInterface(self).(*pureRWLock)
@@ -857,7 +982,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		rw := getRW(mrb, self)
 		rw.readers++
 		defer func() { rw.readers-- }()
-		res, err := mrb.Yield(mrb.GetArgsBlock())
+		res, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -867,7 +992,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		rw := getRW(mrb, self)
 		rw.writers++
 		defer func() { rw.writers-- }()
-		res, err := mrb.Yield(mrb.GetArgsBlock())
+		res, err := mrb.Yield(mrb.iterBlock())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

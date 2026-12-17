@@ -4,24 +4,59 @@
 package pure
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
 	"reflect"
 	"sync"
+	"sync/atomic"
+	"time"
+	"unsafe"
 )
 
 // MrbState is an interpreter (struct mrb_state). It is not goroutine-safe.
 type MrbState struct {
 	*SymbolTable
-	mu   sync.Mutex
-	orbs []*OrbFile
+	shared     *SharedRuntime
+	nextIrepID uint32
+	irepCodes  []*code
+	irepGCGen  []uint32
+	mu         sync.Mutex
+	orbs       []*OrbFile
+	// orbAppRoot overrides the real-filesystem app root for externalized
+	// Rails subdirectories (tmp, log, public, storage) under /@orb/<n>/.
+	orbAppRoot string
+	// orbSourcePaths maps the file name a mounted bundle's code was compiled
+	// under (relative) to its virtual path, for absolute_path, __dir__ and
+	// require_relative (cgo: Kernel's @__oruby_source_paths)
+	orbSourcePaths map[string]string
+	// autoloading are the autoloads whose file is loading (triggerAutoload)
+	autoloading map[autoloadKey]bool
+	// atExit are the at_exit handlers, in registration order (exit.go)
+	atExit []Value
+	// finalizers are ObjectSpace.define_finalizer's procs and the object
+	// ids they get, run at exit after the at_exit handlers (exit.go)
+	finalizers   []Value
+	finalizerIDs []int
+	// constLocs are where constants were set from Ruby code (or autoloaded
+	// from), for Module#const_source_location
+	constLocs map[constLocKey]srcLoc
 
+	threads threadScheduler
+	// intr asks the running thread to stop at its next safepoint (a
+	// backward jump, a return, a compiled loop's back edge: safepoint in
+	// thread.go): its time slice ended, a Timeout deadline passed
+	intr     atomic.Uint32
+	fibers   map[*RFiber]struct{}
 	c, rootC *Context
 	exc      *RBasic // pending exception or RBreak
 	topSelf  Value
-	globals  ivTable
+	// numEqActive: the Integer/Float == other pairs being asked (num_equal)
+	numEqActive [][2]Value
+	// warningModule is Warning, warningOn its categories turned on (warning.go)
+	warningModule *RClass
+	warningOn     map[MrbSym]bool
+	globals       ivTable
 	// rootShape is the empty shape all variable tables start from.
 	rootShape *shape
 	// sym holds the names the interpreter uses while running.
@@ -39,6 +74,7 @@ type MrbState struct {
 	moduleClass      *RClass
 	classClass       *RClass
 	procClass        *RClass
+	bindingClass     *RClass
 	stringClass      *RClass
 	arrayClass       *RClass
 	hashClass        *RClass
@@ -68,6 +104,7 @@ type MrbState struct {
 	keyError         *RClass
 	frozenError      *RClass
 	stopIteration    *RClass
+	fiberError       *RClass
 	notImpError      *RClass
 	scriptError      *RClass
 	loadError        *RClass
@@ -94,6 +131,8 @@ type MrbState struct {
 	// bopIntBits: an Integer operator compiled code also runs inline
 	// (% & | ^ << >> ** <=>) was redefined; bopAryPush: Array#<< was
 	bopIntBits, bopAryPush bool
+	strUminusSerial        uint32
+	strUminusBuiltin       bool
 
 	// aot is the state of AOT-compiled code (aot.go), nil until it runs
 	aot *aotState
@@ -101,21 +140,95 @@ type MrbState struct {
 	// evalCompiler compiles Ruby source strings to RITE bytecode for eval/class_eval/instance_eval
 	evalCompiler EvalCompiler
 
+	// fstrings holds the state's frozen Strings by content (string.go
+	// fstring): frozen literals (opFString), Symbol#name, Module#name, as
+	// MRI's fstring table; bounded by the program's names and literals.
+	fstrings map[string]Value
+	// definedStrs caches the fstrings defined? answers with (definedStr)
+	definedStrs [numDefinedKinds]Value
+	// weakFstrings interns other plain Strings (String#-@), held weakly
+	// (purged on sweep in FullGC / MinorGC).
+	weakFstrings map[string]Value
+
+	// compiledEvals are the string evals a compiled bundle carries, by
+	// AotEvalKey (AotSetCompiledEvals)
+	compiledEvals map[uint64]AotFunc
+	compiledERB   map[string]AotFunc
+
+	// kwScratch carries unpacked keyword pairs from vmSendFrom to the new
+	// frame (CallInfo.kwbuf)
+	kwScratch []Value
+
 	classmap  map[reflect.Type]*RClass
 	autoloads map[*RClass]map[MrbSym]string
+
+	stateID  uint16
+	objs     []*RBasic
+	errToken *byte
+	// enumStop is the class of the exception enumEach stops an #each with;
+	// enumEachSym is :each (enum_fast.go)
+	enumStop    *RClass
+	enumEachSym MrbSym
+	gcFree      []uint32
+	gcArena     []uint32
+	// timeouts are the running thread's Timeout.timeout deadlines,
+	// innermost last (timeout.go); another thread's are on its rubyThread
+	timeouts       []timeoutEntry
+	timeoutNext    int64
+	gcReg          map[uint32]int
+	gcLive         int
+	gcAllocSinceGC int
+	gcThreshold    int
+	// rngMT is the default random generator (Kernel#rand, Random.rand,
+	// Array#shuffle/#sample; random.go), its seed Random's hidden __seed
+	rngMT *mt19937
+	// objectIDs are the object_ids handed out: MRI's sequential ids (8,
+	// 16, ...), never reused; the sweep drops a freed object's (hasID)
+	objectIDs  map[*RBasic]int64
+	genericIVs map[uint32]*ivTable
+	// parkedStacks are the saved scratch of fibers that resumed another
+	// (fiberResume): GC roots until it returns
+	parkedStacks        map[*fiberStack]struct{}
+	lastObjectID        int64
+	gcDisabled          bool
+	gcGen               uint32
+	gcMarks             []uint64
+	gcGray              []uint32
+	nurseryBase         uint32
+	nurseryStart        uint32
+	nurseryFree         []uint32
+	nurseryWeakFstrings []string
+	oldDataMarker       []uint32
+	oldDataReflect      []oldDataReflectEntry
+	oldAotEnvs          []*AotEnv
+	gcReflectSeen       map[uintptr]bool
+	remembered          []uint32
+	rememberedSet       map[uint32]bool
+	nurseryPinned       []uint32
+	dirtyCallCaches     []*callCache
+	dirtySiteExts       []*siteExt
+	dirtyAotEntries     []*aotEntry
+	dirtyAotSlots       []*aotSlot
+	freeStrs            []*RString
+	freeArys            []*RArray
+	freeHashes          []*RHash
+	freeProcs           []*RProc
+	freeEnvs            []*REnv
+	freePE              []*procEnv
+	pendingFreePE       []*procEnv
+	freeObjs            []*RObject
+	freeObj2            []*robj2
+	freeObj4            []*robj4
+
+	erbFast          erbFastState
+	relitVals        []Value
+	relitTab         Value // the Hash of relit ids past 65536 (Kernel's @__oruby_relit)
+	ibisHooksRan     bool
+	initializingCore bool
+	// methodAddedHooks: some method_added / singleton_method_added hook was
+	// defined in Ruby, so definitions look for it (methodAdded)
+	methodAddedHooks bool
 }
-
-// GCDisabled reports whether GC is disabled (Go manages GC in pure runtime).
-func (mrb *MrbState) GCDisabled() bool { return false }
-
-// GCDisable is a no-op in pure runtime (Go manages GC).
-func (mrb *MrbState) GCDisable() bool { return false }
-
-// GCEnable is a no-op in pure runtime (Go manages GC).
-func (mrb *MrbState) GCEnable() bool { return false }
-
-// Blocking runs fn directly (pure runtime has no GVL).
-func (mrb *MrbState) Blocking(fn func()) { fn() }
 
 func (mrb *MrbState) EStandardErrorClass() *RClass { return mrb.standardError }
 
@@ -134,6 +247,9 @@ func (mrb *MrbState) GetMID() MrbSym {
 	if mrb.c == nil {
 		return 0
 	}
+	if mrb.frameless() && mrb.fl.mid != 0 {
+		return mrb.fl.mid
+	}
 	return mrb.c.cis[mrb.c.ci].mid
 }
 
@@ -142,26 +258,133 @@ const maxCallDepth = 100000
 
 // Open creates an interpreter with the core classes (mrb_open).
 func Open() *MrbState {
+	return openWithShared(nil)
+}
+
+func openWithShared(shared *SharedRuntime) *MrbState {
+	syms := newSymbolTable()
+	if shared != nil {
+		syms = shared.syms
+	}
 	mrb := &MrbState{
-		SymbolTable: newSymbolTable(),
+		SymbolTable: syms,
+		shared:      shared,
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
 		features:    make(map[string]interface{}),
 	}
-	mrb.rootShape = newRootShape()
-	mrb.sym.intern(mrb.SymbolTable)
+	mrb.initHeap()
+	if shared != nil {
+		mrb.rootShape = shared.rootShape
+		mrb.sym = shared.knownSyms
+	} else {
+		mrb.rootShape = newRootShape()
+		mrb.sym.intern(mrb.SymbolTable)
+	}
 	mrb.constSerial = 1
 	mrb.rootC = newContext()
 	mrb.c = mrb.rootC
+	mrb.initializingCore = true
 	mrb.initCore()
+	mrb.initializingCore = false
+	lf := mrb.AryNew()
+	mrb.SetGV("$LOADED_FEATURES", lf)
+	mrb.SetGV("$\"", lf)
+	lp := mrb.AryNew()
+	mrb.SetGV("$LOAD_PATH", lp)
+	mrb.SetGV("$:", lp)
 	mrb.initGems()
 	return mrb
 }
 
-// Close releases the interpreter (mrb_close). Objects are Go-collected; this
-// only drops references.
+func (mrb *MrbState) allocIrepID() uint32 {
+	if mrb.shared != nil {
+		return mrb.shared.nextIrepID.Add(1)
+	}
+	mrb.nextIrepID++
+	return mrb.nextIrepID
+}
+
+func (mrb *MrbState) irepCode(ir *Irep) *code {
+	if ir == nil {
+		return nil
+	}
+	id := ir.id
+	if id == 0 || int(id) >= len(mrb.irepCodes) {
+		return nil
+	}
+	return mrb.irepCodes[id]
+}
+
+func (mrb *MrbState) setIrepCode(ir *Irep, cd *code) {
+	if ir == nil {
+		return
+	}
+	id := ir.id
+	if id == 0 {
+		id = mrb.allocIrepID()
+		ir.id = id
+	}
+	if int(id) >= len(mrb.irepCodes) {
+		newLen := int(id) + 1
+		if cap(mrb.irepCodes) >= newLen {
+			mrb.irepCodes = mrb.irepCodes[:newLen]
+		} else {
+			grow := newLen * 2
+			if grow < 256 {
+				grow = 256
+			}
+			nb := make([]*code, newLen, grow)
+			copy(nb, mrb.irepCodes)
+			mrb.irepCodes = nb
+		}
+	}
+	mrb.irepCodes[id] = cd
+}
+
+func (mrb *MrbState) clearIrepCode(ir *Irep) {
+	if ir == nil {
+		return
+	}
+	id := ir.id
+	if id == 0 || int(id) >= len(mrb.irepCodes) {
+		return
+	}
+	mrb.irepCodes[id] = nil
+}
+
+// TrimAfterBoot drops boot-only per-state decoded bytecode caches and class
+// method-resolution caches once initialization is complete.
+func (mrb *MrbState) TrimAfterBoot() {
+	if mrb == nil {
+		return
+	}
+	if mrb.c == nil || mrb.c.ci <= 0 {
+		mrb.irepCodes = nil
+		mrb.irepGCGen = nil
+	}
+	for _, b := range mrb.objs {
+		if b == nil {
+			continue
+		}
+		if b.tt == MrbTTClass || b.tt == MrbTTModule || b.tt == MrbTTSClass || b.tt == MrbTTIClass {
+			c := (*RClass)(unsafe.Pointer(b))
+			c.resolved = nil
+			if c.resolvedInlineLen > 0 {
+				clear(c.resolvedInline[:c.resolvedInlineLen])
+				c.resolvedInlineLen = 0
+			}
+		}
+	}
+}
+
+// Close releases the interpreter (mrb_close), stopping parked fiber workers
+// before dropping the execution contexts. Ruby objects are garbage-collected.
 func (mrb *MrbState) Close() {
+	mrb.closeThreads()
+	mrb.closeFibers()
 	mrb.c, mrb.rootC = nil, nil
+	mrb.closeHeap()
 }
 
 // TopSelf is the top-level `main` object.
@@ -204,11 +427,6 @@ func (mrb *MrbState) EKeyError() *RClass { return mrb.keyError }
 func (mrb *MrbState) Lock()   { mrb.mu.Lock() }
 func (mrb *MrbState) Unlock() { mrb.mu.Unlock() }
 
-func (mrb *MrbState) GoContext() context.Context       { return context.Background() }
-func (mrb *MrbState) SignalWake() <-chan struct{}      { return nil }
-func (mrb *MrbState) ContextErr(context.Context) error { return nil }
-func (mrb *MrbState) CheckSignals() error              { return nil }
-
 func (mrb *MrbState) EFrozenError() *RClass { return mrb.frozenError }
 
 func (mrb *MrbState) ENotImpError() *RClass { return mrb.notImpError }
@@ -219,10 +437,6 @@ func (mrb *MrbState) SetStdout(w io.Writer) { mrb.Stdout = w }
 // MrbOpen is Open, under the cgo package's name.
 func MrbOpen() *MrbState { return Open() }
 
-// FinishProgram ends a program that ran to its end and returns the exit
-// status (0; this runtime has no at_exit handlers yet).
-func (mrb *MrbState) FinishProgram(prog string) int { return 0 }
-
 // ReportException prints the exception that ended a program, as `ruby`
 // does, and returns the exit status.
 func (mrb *MrbState) ReportException(prog string, err error) (code int, done bool) {
@@ -232,8 +446,31 @@ func (mrb *MrbState) ReportException(prog string, err error) (code int, done boo
 		}
 		err = mrb.takeError()
 	}
-	fmt.Fprintf(mrb.Stderr, "%s: %v\n", prog, err)
+	// exit: the status, quietly; then the at_exit handlers, as after an
+	// error (exit.go)
+	if status, ok := mrb.systemExitStatus(err); ok {
+		return mrb.runAtExit(status), true
+	}
+	defer func() { code = mrb.runAtExit(code) }()
+	mrb.printError(prog, err)
 	return 1, true
+}
+
+// printError is MRI's error printer (error_print): "<where>: <message>
+// (<Class>)", then the backtrace's other frames as "\tfrom <frame>"; where is
+// prog when the error has no backtrace.
+func (mrb *MrbState) printError(prog string, err error) {
+	if re, ok := err.(*RubyError); ok {
+		if bt, e := mrb.Funcall(re.Exception(), "backtrace"); e == nil && bt.Type() == MrbTTArray && len(bt.ary().a) > 0 {
+			frames := bt.ary().a
+			fmt.Fprintf(mrb.Stderr, "%s: %v\n", frames[0].String(), err)
+			for _, f := range frames[1:] {
+				fmt.Fprintf(mrb.Stderr, "\tfrom %s\n", f.String())
+			}
+			return
+		}
+	}
+	fmt.Fprintf(mrb.Stderr, "%s: %v\n", prog, err)
 }
 
 // Value converts a Go value to a Ruby value: nil, bool, integers, floats,
@@ -274,8 +511,27 @@ func (mrb *MrbState) Value(x any) Value {
 			vals[i] = mrb.Value(e)
 		}
 		return mrb.aryValue(vals)
+	case time.Time:
+		if cls := mrb.ClassGet("Time"); cls != nil {
+			return mrb.DataWrapInterface(cls, v).Value()
+		}
+	case *time.Time:
+		if cls := mrb.ClassGet("Time"); cls != nil && v != nil {
+			return mrb.DataWrapInterface(cls, *v).Value()
+		}
 	case MrbValue:
 		return v.Value()
+	}
+	if mrb.classmap != nil {
+		t := reflect.TypeOf(x)
+		if c, ok := mrb.classmap[t]; ok && c != nil {
+			return mrb.DataWrapInterface(c, x).Value()
+		}
+		for kt, c := range mrb.classmap {
+			if kt.Kind() == reflect.Interface && t.Implements(kt) && c != nil {
+				return mrb.DataWrapInterface(c, x).Value()
+			}
+		}
 	}
 	return mrb.StrNew(fmt.Sprint(x))
 }

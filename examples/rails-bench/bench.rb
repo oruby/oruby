@@ -61,6 +61,57 @@ def call(app, method, path, headers = {}, body = nil)
   [status, out]
 end
 
+# Build-time parity probe. Exercise the same compiled template with inputs
+# that cannot be inferred from the training response.
+if (directory = ENV["BENCH_HTML_VERIFY"])
+  FileUtils.mkdir_p(directory)
+  def verify_index(app, directory, name, headers, expected)
+    if ENV["BENCH_COUNT_SQL"]
+      # Warm template compilation and schema discovery before counting reads.
+      call(app, "GET", "/posts", headers)
+      reads = []
+      listener = ->(*args) do
+        payload = args.last
+        reads << payload[:sql] if !payload[:cached] && payload[:sql].start_with?("SELECT")
+      end
+      status, body = ActiveSupport::Notifications.subscribed(listener, "sql.active_record") do
+        call(app, "GET", "/posts", headers)
+      end
+      grouped = reads.count { |sql| sql.include?("GROUP BY") }
+      puts "SQL #{name}: #{reads.size} reads, #{grouped} grouped"
+      expected_reads = { "seeded" => 21, "mounted" => 21, "helper" => 21, "scoped" => 21, "override" => 1, "empty" => 1 }.fetch(name)
+      batch = ENV["BENCH_COUNT_SQL"] == "batch" && %w[seeded mounted helper].include?(name)
+      raise "unexpected SQL for #{name}: #{reads.inspect}" unless reads.size == (batch ? 2 : expected_reads) && grouped == (batch ? 1 : 0)
+    else
+      status, body = call(app, "GET", "/posts", headers)
+    end
+    raise "#{name}: #{status}" unless status == 200 && expected.all? { |s| body.include?(s) }
+    File.binwrite(File.join(directory, name), body)
+  end
+  verify_index(app, directory, "seeded", {}, ["Post number 1"])
+  post = Post.order(:id).first
+  post.update!(title: 'A <tag> & "quoted"')
+  post.comments.delete_all
+  Post.order(:id).offset(1).first.comments.offset(1).delete_all
+  verify_index(app, directory, "mounted", { "SCRIPT_NAME" => "/blog" },
+               ["A &lt;tag&gt; &amp; &quot;quoted&quot;", "/blog/posts/new", "0 comments", "1 comment<"])
+  ActionView::Helpers::UrlHelper.prepend(Module.new do
+    def link_to(name = nil, *args, &block)
+      super(name == "Home" ? "Home override" : name, *args, &block)
+    end
+  end)
+  verify_index(app, directory, "helper", {}, ["Home override"])
+  Post.has_many :comments, -> { where(body: "absent") }, dependent: :destroy
+  verify_index(app, directory, "scoped", {}, ["0 comments"])
+  Post.define_method(:comments) { Array.new(37) }
+  verify_index(app, directory, "override", {}, ["37 comments"])
+  Comment.delete_all
+  Post.delete_all
+  verify_index(app, directory, "empty", {}, ["<h1>Posts</h1>", "New post"])
+  File.delete(ENV["BENCH_DB"]) if File.exist?(ENV["BENCH_DB"])
+  exit
+end
+
 created = []
 ENDPOINTS = [
   ["GET /health",             -> { call(app, "GET", "/health") },                                  200, "ok"],
@@ -116,6 +167,7 @@ ENDPOINTS.each do |name, fn, want_status, want_text|
     puts "!! #{name}: got #{status}: #{body[0, 200].inspect}"
     next
   end
+  File.binwrite(ENV.fetch("BENCH_BODY"), body) if ENV["BENCH_BODY"] && name == "GET /posts (html)"
   if ENV["BENCH_COUNT"]
     # work per request: Ruby calls, C-function calls, block calls, lines, allocated objects
     20.times { fn.call }

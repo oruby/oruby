@@ -37,14 +37,16 @@ var opensslRb []byte
 
 func init() {
 	rt.LazyGem("net/http", func(mrb *rt.MrbState) interface{} {
-		for _, dep := range []string{"socket", "uri", "timeout", "stringio"} {
+		// its TLS takes the Go openssl's objects: the openssl gem's C
+		// extension goes with MRI's net/http instead (gem/load)
+		for _, dep := range []string{"socket", "uri", "timeout", "stringio", "openssl"} {
 			if _, err := mrb.Resolve(dep); err != nil {
 				return err
 			}
 		}
 		netMod := mrb.DefineModule("Net")
 		tlsClass := rb.DataClass(mrb.DefineClassUnder(netMod, "TLSSocket", mrb.ObjectClass()))
-		tlsClass.DefineClassMethod("__connect", tlsConnect, mrb.ArgsReq(6))
+		tlsClass.DefineClassMethod("__connect", tlsConnect, mrb.ArgsArg(6, 1))
 		tlsClass.DefineMethod("__tls_read", tlsRead, mrb.ArgsReq(2))
 		tlsClass.DefineMethod("write", tlsWrite, mrb.ArgsReq(1))
 		tlsClass.DefineMethod("close", tlsClose, mrb.ArgsNone())
@@ -85,7 +87,7 @@ func sslError(mrb *rt.MrbState, err error) rt.MrbValue {
 	return mrb.Raise(cls, err.Error())
 }
 
-// __connect(fd, hostname, verify, ca_file, ca_path, timeout_s) -> Net::TLSSocket
+// __connect(fd, hostname, verify, ca_file, ca_path, timeout_s[, store]) -> Net::TLSSocket
 // wraps the connected TCP socket fd (duplicated) into a TLS client.
 func tlsConnect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
@@ -99,8 +101,17 @@ func tlsConnect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		host = a[1].String()
 	}
 	cfg := &tls.Config{ServerName: host, InsecureSkipVerify: !a[2].Bool()}
-	if !a[3].IsNil() || !a[4].IsNil() {
+	// an OpenSSL::X509::Store (Net::HTTP#cert_store, or the default store):
+	// its roots, with the ca_file and ca_path certificates added
+	var store *x509Store
+	if len(a) > 6 {
+		store, _ = rb.Get[*x509Store](mrb, a[6])
+	}
+	if store != nil || !a[3].IsNil() || !a[4].IsNil() {
 		pool := x509.NewCertPool()
+		if store != nil {
+			pool = store.rootPool()
+		}
 		if !a[3].IsNil() {
 			pem, err := os.ReadFile(a[3].String())
 			if err != nil {

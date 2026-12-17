@@ -182,3 +182,102 @@ func TestSQLite3StatementAndResultSetAndCustomFunc(t *testing.T) {
 		end
 	`)
 }
+
+// TestSQLite3WriterQueue: write transactions on a shared database file take
+// the file's writer semaphore (writer.go) from an IMMEDIATE/EXCLUSIVE BEGIN
+// until autocommit; a second writer that cannot get it within the busy
+// timeout falls back to SQLite's own locking (here: busy), so nothing waits
+// forever.
+func TestSQLite3WriterQueue(t *testing.T) {
+	dir := t.TempDir()
+	evalTest(t, `
+		require "sqlite3"
+		path = "`+dir+`/w.sqlite3"
+		db1 = SQLite3::Database.new(path, busy_timeout: 100)
+		db2 = SQLite3::Database.new(path, busy_timeout: 100)
+		db1.execute("CREATE TABLE t (x INTEGER)")
+		now = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+		busy = ->(db, sql) {
+			t0 = now.()
+			begin
+				db.execute(sql)
+				[false, now.() - t0]
+			rescue SQLite3::Exception
+				[true, now.() - t0]
+			end
+		}
+
+		db1.execute("BEGIN IMMEDIATE TRANSACTION")
+		db1.execute("INSERT INTO t VALUES (1)")
+		b, dt = busy.(db2, "BEGIN IMMEDIATE TRANSACTION")
+		raise "second writer not busy" unless b
+		raise "second writer did not wait (#{dt})" unless dt >= 0.09
+		raise "waited past the busy timeout (#{dt})" if dt > 0.18
+		begin
+			db2.execute("BEGIN IMMEDIATE TRANSACTION")
+		rescue SQLite3::BusyException => e
+			raise "busy code #{e.code}" unless e.code == 5
+		end
+		# busy_timeout 0: no wait for the writer (SQLite's answer at once)
+		db0 = SQLite3::Database.new(path, busy_timeout: 0)
+		b, dt = busy.(db0, "BEGIN IMMEDIATE TRANSACTION")
+		raise "busy_timeout 0 waited (#{b}, #{dt})" unless b && dt < 0.05
+		db0.close
+		db1.execute("COMMIT TRANSACTION")
+		b, dt = busy.(db2, "BEGIN IMMEDIATE TRANSACTION")
+		raise "writer not released by COMMIT (#{b}, #{dt})" if b || dt > 0.05
+		db2.execute("ROLLBACK TRANSACTION")
+
+		# prepare + step, as ActiveRecord's adapter runs BEGIN and COMMIT
+		db1.prepare("BEGIN EXCLUSIVE TRANSACTION").step
+		b, _ = busy.(db2, "BEGIN IMMEDIATE TRANSACTION")
+		raise "exclusive not held" unless b
+		db1.prepare("ROLLBACK TRANSACTION").step
+		b, dt = busy.(db2, "begin immediate")
+		raise "writer not released by ROLLBACK (#{b}, #{dt})" if b || dt > 0.05
+		db2.execute("COMMIT")
+
+		# Statement#execute and Database#get_first_value also release it
+		db1.prepare("BEGIN IMMEDIATE TRANSACTION").execute
+		db1.prepare("COMMIT").execute
+		b, dt = busy.(db2, "BEGIN IMMEDIATE")
+		raise "writer not released by Statement#execute (#{b}, #{dt})" if b || dt > 0.05
+		db2.execute("COMMIT")
+		db1.execute("BEGIN IMMEDIATE")
+		db1.get_first_value("COMMIT")
+		b, dt = busy.(db2, "BEGIN IMMEDIATE")
+		raise "writer not released by get_first_value (#{b}, #{dt})" if b || dt > 0.05
+		db2.execute("COMMIT")
+
+		# Database#transaction and a deferred BEGIN (takes no writer)
+		db1.transaction(:immediate) { |db| db.execute("INSERT INTO t VALUES (2)") }
+		db1.execute("BEGIN TRANSACTION")
+		b, dt = busy.(db2, "BEGIN IMMEDIATE TRANSACTION")
+		raise "deferred BEGIN took the writer (#{b}, #{dt})" if b
+		db2.execute("COMMIT")
+		db1.execute("COMMIT")
+		raise "rows" unless db1.execute("SELECT count(*) FROM t") == [[2]]
+		db1.close
+		db2.close
+	`)
+}
+
+// TestSQLite3StatementColumnsMemoized: Statement#columns and #types return
+// the same Array on every call, as the sqlite3 gem's memoized ones.
+func TestSQLite3StatementColumnsMemoized(t *testing.T) {
+	evalTest(t, `
+		require "sqlite3"
+		db = SQLite3::Database.new(":memory:")
+		db.execute("CREATE TABLE t (a INTEGER, b TEXT)")
+		st = db.prepare("SELECT a, b FROM t")
+		c1, t1 = st.columns, st.types
+		st.execute.to_a
+		st.reset!
+		st.execute.to_a
+		raise "columns #{st.columns.inspect}" unless st.columns == ["a", "b"]
+		raise "columns not memoized" unless st.columns.equal?(c1)
+		raise "types not memoized" unless st.types.equal?(t1)
+		st.close
+		db.close
+	`)
+}

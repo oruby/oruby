@@ -14,6 +14,7 @@ import (
 
 func TestIOPure(t *testing.T) {
 	mrb := pure.Open()
+	defer mrb.Close()
 	if _, err := mrb.Require("stringio"); err != nil {
 		t.Fatalf("require stringio: %v", err)
 	}
@@ -50,6 +51,10 @@ func TestIOPure(t *testing.T) {
 		t.Fatalf("pipe write: %v", err)
 	}
 	_, _ = mrb.Funcall(rw[1], "close")
+	ready, err := mrb.Funcall(mrb.KernelModule().Value(), "select", mrb.AryNewFromValues(rw[0]), mrb.NilValue(), mrb.NilValue(), pure.IntValue(0))
+	if err != nil || !ready.IsArray() {
+		t.Fatalf("Kernel.select on readable pipe: %v, %v", ready, err)
+	}
 	got, err := mrb.Funcall(rw[0], "read")
 	if err != nil || got.String() != "ping" {
 		t.Fatalf("pipe read: %q err=%v", got.String(), err)
@@ -94,5 +99,39 @@ func TestIOPure(t *testing.T) {
 	if !found {
 		t.Fatalf("Dir.entries missing hello.txt: %v", ents)
 	}
+	display, err := mrb.Funcall(mrb.StrNew("display"), "display", sio)
+	if err != nil || !display.IsNil() {
+		t.Fatalf("Kernel#display: %v, %v", display, err)
+	}
 	_ = os.Remove(fpath)
+}
+
+// IO#each_line and its alias IO#each, with a block, a separator, a limit and
+// chomp:, and as an Enumerator. Results are MRI 4.1's.
+func TestIOEachLinePure(t *testing.T) {
+	compiler, _ := filepath.Abs("../../bin/orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	v, err := mrb.EvalString(`def pipe(s) = IO.pipe.tap { |r, w| w.write(s); w.close }.first
+out = []
+out << pipe("a\nb\nc").each_line.class
+a = []
+r = pipe("a\nbb\n\nc")
+out << r.each_line(chomp: true) { |l| a << l }.equal?(r) << a
+out << pipe("a,b,c").each(",").to_a.size
+b = []; pipe("a,b,c").each(",") { |l| b << l }; out << b
+c = []; pipe("abcdef\n").each_line(3) { |l| c << l }; out << c
+out << pipe("x\ny\n").each_line.to_a
+out.inspect
+`, "io_each_line_test.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	want := `[Enumerator, true, ["a", "bb", "", "c"], 3, ["a,", "b,", "c"], ["abc", "def", "\n"], ["x\n", "y\n"]]`
+	if err != nil || v.String() != want {
+		t.Fatalf("got %v, %v", v.String(), err)
+	}
 }

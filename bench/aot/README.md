@@ -17,6 +17,7 @@ ORUBY_BENCH=1 ORUBY_BENCH_SUITE=../bench/aot/suite.rb \
 ```
 
 `ORUBY_BENCH_SUITE` defaults to `suite.rb`; `ORUBY_MRI` and `ORUBY_BENCH_OUT` are optional. Timers have 1 ms resolution: quote ratios loosely.
+To compare MRI, ORuby (`bin/oruby`), the Ibis interpreter and Ibis AOT in one table with a short summary: `ruby bench/aot/compare.rb` (options: `-n` rounds, `--mri`, `--out FILE`, suite names such as `core_scan.rb`; builds go to `tmp/bench-compare`, the Ibis runner is `ibis_run.go`).
 For the core scan: `bin/oruby bench/aot/core_scan.rb` and `ruby bench/aot/core_scan.rb`, then compare line by line.
 
 ## Regression guard

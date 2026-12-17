@@ -392,6 +392,9 @@ func (w *writer) body(v rt.Value, limit int) error {
 	case rt.MrbTTException:
 		return w.exception(v, limit)
 	case rt.MrbTTObject:
+		if isStructObject(w.mrb, v) {
+			return w.structure(v, limit)
+		}
 		if err := w.class('o', v, true); err != nil {
 			return err
 		}
@@ -553,7 +556,16 @@ func (w *writer) structure(v rt.Value, limit int) error {
 		return err
 	}
 	names := append([]rt.Value(nil), rt.RArraySlice(members)...)
-	values := append([]rt.Value(nil), rt.RArraySlice(v)...)
+	var values []rt.Value
+	if v.Type() == rt.MrbTTStruct {
+		values = append([]rt.Value(nil), rt.RArraySlice(v)...)
+	} else {
+		vals, err := rt.Funcall(w.mrb, v, "to_a")
+		if err != nil {
+			return err
+		}
+		values = append([]rt.Value(nil), rt.RArraySlice(vals.Value())...)
+	}
 	if err := w.long(int64(len(names))); err != nil {
 		return err
 	}
@@ -619,7 +631,17 @@ func (w *writer) exception(v rt.Value, limit int) error {
 	if c := w.mrb.IVGet(v, w.mrb.Intern("cause")); !c.IsNil() {
 		list = append(list, ivar{w.mrb.Intern("cause"), c})
 	}
-	list = append(list, w.ivars(v)...)
+	// a NameError's receiver is not dumped (MRI keeps it outside the
+	// instance variables): it is often an object Marshal cannot write, such
+	// as an ActionView instance of an anonymous class
+	nameError := w.mrb.ClassDefined("NameError") && w.mrb.ObjIsKindOf(v, w.mrb.ClassGet("NameError"))
+	receiver := w.mrb.Intern("@receiver")
+	for _, iv := range w.ivars(v) {
+		if nameError && iv.name == receiver {
+			continue
+		}
+		list = append(list, iv)
+	}
 	return w.writeIvarsBare(list, limit)
 }
 

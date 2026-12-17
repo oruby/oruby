@@ -26,6 +26,8 @@ func initString(mrb *rt.MrbState) {
 		}
 		str.DefineMethod(m.name, m.f, mrb.ArgsArg(1, 1))
 	}
+	// after string_ext.rb (deferred calls run last first)
+	defer installStartWith(mrb)
 	// core String methods: <internal:> frames pass $~ through to the caller
 	defer rb.LoadRuby(mrb, "<internal:regexp/string_ext>", stringExtRb)
 
@@ -64,7 +66,7 @@ func getRegexp(mrb *rt.MrbState, value rt.Value) *Regexp {
 			return reg
 		}
 	case rt.MrbTTString:
-		s := rstr(value)
+		s := rstrRO(value)
 		key := literalKey{source: s}
 		if !isASCII(s) {
 			key.encoding = regexpSubjectEncoding(mrb, value)
@@ -72,13 +74,20 @@ func getRegexp(mrb *rt.MrbState, value rt.Value) *Regexp {
 		if r, ok := literalCache.Load(key); ok {
 			return r.(*Regexp)
 		}
+		s = rstr(value)
+		key.source = s
 		normalized := newRegexpText(s, key.encoding).text
-		r, err := compileRuby(QuoteMeta(normalized), 0)
+		pattern := QuoteMeta(normalized)
+		source := pattern
+		if normalized != s {
+			source = quoteRegexp(s, japaneseRegexpEncoding(mrb, strEnc(mrb, value)))
+		}
+		r, err := compileRubySource(source, pattern, key.encoding, 0)
 		if err != nil {
 			return nil
 		}
 		if normalized != s {
-			r.pattern, r.source, r.enc = r.source, QuoteMeta(s), key.encoding
+			r.pattern, r.source, r.enc = pattern, source, key.encoding
 		}
 		literalCache.Store(key, r)
 		return r
@@ -120,7 +129,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	// self's encoding, for the pieces (UTF-8 strings need nothing)
 	var enc rt.MrbValue
 	isUTF8 := true
-	if bin, err := rt.Funcall(mrb, self, "__encoding_binary?"); err == nil && bin.Bool() {
+	if rt.StrBinary(self) {
 		if e, err := rt.Funcall(mrb, self, "encoding"); err == nil {
 			enc, isUTF8 = e, false
 		}
@@ -199,7 +208,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if fs := mrb.GetGV("$;"); !fs.IsNil() {
 			// MRI: a deprecation warning, through Kernel#warn
 			if mrb.ObjectClass().ConstDefinedAt("Warning") {
-				w := mrb.ObjectClass().ConstGet("Warning")
+				w := rt.ConstGet(mrb, mrb.ObjectClass(), mrb.Intern("Warning"))
 				if on, err := rt.Funcall(mrb, w, "[]", mrb.SymbolValue(mrb.Intern("deprecated"))); err == nil && on.Bool() {
 					_, _ = rt.Funcall(mrb, mrb.KernelModule().Value(), "warn", mrb.StrNew("warning: $; is set to non-nil value"))
 				}
@@ -318,7 +327,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		start := 0
 		lastNull := false
 		enc := regexpSubjectEncoding(mrb, self)
-		input := newRegexpText(s, enc)
+		input := re.regexpText(s, enc)
 		deadline := re.deadline()
 		for {
 			if start > len(s) {
@@ -334,7 +343,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			end := m[0]
 			if start == end && m[0] == m[1] {
 				if len(s) == 0 {
-					emit("")
+					// MRI: an empty string splits into nothing
 					break
 				} else if lastNull {
 					push(beg, start-beg)
@@ -457,7 +466,7 @@ func sliceWith(mrb *rt.MrbState, self rt.Value, old string) rt.MrbValue {
 	if matchData.Value().Type() != rt.MrbTTCData {
 		return matchData
 	}
-	m := mrb.Data(matchData.Value()).(*MatchData)
+	m := matchDataOf(mrb, matchData.Value())
 	m.enc = encName(mrb, strEnc(mrb, self))
 	if !hasCap {
 		return mdGroup(mrb, m, 0)
@@ -472,9 +481,11 @@ func sliceWith(mrb *rt.MrbState, self rt.Value, old string) rt.MrbValue {
 }
 
 // expandReplacement expands \0 \& \1..\N \k<name> \` \' \\ in replace
-func expandReplacement(replace string, m *MatchData) string {
+// A \k<name> of a group the pattern does not have is MRI's IndexError, one
+// with no closing > its RuntimeError: bad is the error, in Ruby.
+func expandReplacement(mrb *rt.MrbState, replace string, m *MatchData) (out string, bad rt.MrbValue) {
 	if !strings.Contains(replace, "\\") {
-		return replace
+		return replace, nil
 	}
 	var b strings.Builder
 	for i := 0; i < len(replace); i++ {
@@ -519,23 +530,27 @@ func expandReplacement(replace string, m *MatchData) string {
 		case n == 'k' && i+2 < len(replace) && replace[i+2] == '<':
 			end := strings.IndexByte(replace[i+3:], '>')
 			if end < 0 {
-				b.WriteByte(c)
-				continue
+				return "", mrb.ERuntimeError().Raise("invalid group name reference format")
 			}
 			name := replace[i+3 : i+3+end]
+			found := false
 			for g, nm := range m.names {
 				if g > 0 && nm == name {
+					found = true
 					if v, isNil := m.toString(g); !isNil {
 						b.WriteString(v)
 					}
 				}
+			}
+			if !found {
+				return "", mrb.Raisef(mrb.ClassGet("IndexError"), "undefined group name reference: %s", name)
 			}
 			i += 3 + end
 		default:
 			b.WriteByte(c)
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // replacer produces the replacement for one match and its encoding (Nil
@@ -544,10 +559,7 @@ type replacer func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue)
 
 // strEnc is v's Encoding, Nil for UTF-8 (the common case, without a call)
 func strEnc(mrb *rt.MrbState, v rt.Value) rt.Value {
-	if v.Type() == rt.MrbTTString && !rt.StrBinary(v) {
-		return rt.Nil // UTF-8 (or US-ASCII, as compatible here)
-	}
-	if bin, err := rt.Funcall(mrb, v, "__encoding_binary?"); err == nil && bin.Bool() {
+	if rt.StrEncoded(v) {
 		if e, err := rt.Funcall(mrb, v, "encoding"); err == nil {
 			return e.Value()
 		}
@@ -583,6 +595,15 @@ func encName(mrb *rt.MrbState, e rt.Value) string {
 	return name
 }
 
+// encLabel names an encoding in an error, as MRI 4.1's rb_enc_inspect_name:
+// BINARY (ASCII-8BIT) for the binary one
+func encLabel(mrb *rt.MrbState, e rt.Value) string {
+	if n := encName(mrb, e); n != "ASCII-8BIT" {
+		return n
+	}
+	return "BINARY (ASCII-8BIT)"
+}
+
 func (e *encBuf) add(mrb *rt.MrbState, s string, enc rt.Value) rt.MrbValue {
 	if len(s) == 0 {
 		return nil
@@ -591,7 +612,7 @@ func (e *encBuf) add(mrb *rt.MrbState, s string, enc rt.Value) rt.MrbValue {
 	if !sa && !sameEnc(e.enc, enc) {
 		if !e.ascii {
 			return mrb.Raisef(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"),
-				"incompatible character encodings: %s and %s", encName(mrb, e.enc), encName(mrb, enc))
+				"incompatible character encodings: %s and %s", encLabel(mrb, e.enc), encLabel(mrb, enc))
 		}
 		e.enc = enc
 	}
@@ -630,6 +651,16 @@ func valueEnc(mrb *rt.MrbState, v rt.Value, s string) rt.Value {
 	return strEnc(mrb, v)
 }
 
+// matchStr is the matched text a block or Hash gets: in self's encoding, as
+// MRI's rb_reg_nth_match makes it (a BINARY subject's match is BINARY)
+func matchStr(mrb *rt.MrbState, m *MatchData, selfEnc rt.Value) rt.Value {
+	v := mrb.StrNew(m.ToS())
+	if !selfEnc.IsNil() {
+		_, _ = rt.Funcall(mrb, v, "force_encoding", selfEnc)
+	}
+	return v
+}
+
 // needsMatch: the replacer looks at each match's MatchData (a block sees $~)
 func needsMatch(replace, block rt.Value) bool {
 	return !block.IsNil() || replace.Type() == rt.MrbTTHash
@@ -641,7 +672,7 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 		size := mrb.Call(self, "bytesize").Int()
 		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
 			setLastMatch(mrb, md)
-			ret, err := rt.Yield1(mrb, block, mrb.StrNew(m.ToS()))
+			ret, err := rt.Yield1(mrb, block, matchStr(mrb, m, selfEnc))
 			if err != nil {
 				return "", rt.Nil, mrb.RaiseError(err)
 			}
@@ -660,7 +691,7 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 		}, nil
 	case replace.Type() == rt.MrbTTHash:
 		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
-			v := mrb.Call(replace, "[]", mrb.StrNew(m.ToS()))
+			v := mrb.Call(replace, "[]", matchStr(mrb, m, selfEnc))
 			if v.IsNil() {
 				return "", rt.Nil, nil
 			}
@@ -682,7 +713,11 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 			enc = strEnc(mrb, rs)
 		}
 		return func(md rt.Value, m *MatchData) (string, rt.Value, rt.MrbValue) {
-			return expandReplacement(str, m), enc, nil
+			out, bad := expandReplacement(mrb, str, m)
+			if bad != nil {
+				return "", rt.Nil, bad
+			}
+			return out, enc, nil
 		}, nil
 	}
 }
@@ -785,7 +820,7 @@ func doSubst(mrb *rt.MrbState, self rt.Value, all bool, name string) (rt.MrbValu
 		ret, _ := rt.FuncallWithBlock(mrb, self, old, pattern, replace, block)
 		return ret, false
 	}
-	if rt.StrBinary(self) && mrb.RespondTo(self, mrb.Intern("valid_encoding?")) || !rt.StrBinary(self) && !utf8.ValidString(rstr(self)) {
+	if rt.StrBinary(self) && mrb.RespondTo(self, mrb.Intern("valid_encoding?")) || !rt.StrBinary(self) && !utf8.ValidString(rstrRO(self)) {
 		if valid := mrb.Call(self, "valid_encoding?"); !valid.IsNil() && !valid.Bool() {
 			enc := mrb.Call(self, "encoding")
 			encName := "UTF-8"
@@ -904,20 +939,20 @@ func stringIsMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if exc != nil {
 		return exc
 	}
-	if !matchCheck(mrb, reValue, self) {
+	enc, ok := matchEncoding(mrb, reValue, self)
+	if !ok {
 		return mrb.Exc().Value()
 	}
 	s := mrb.String(self)
-	enc := regexpSubjectEncoding(mrb, self)
 	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		return rt.False
 	}
-	m, err := re.findErr(s, pos, enc)
+	matched, err := re.matches(s, pos, enc)
 	if err != nil {
 		return raiseTimeout(mrb, err)
 	}
-	return mrb.BoolValue(m != nil)
+	return mrb.BoolValue(matched)
 }
 
 func stringMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -954,7 +989,7 @@ func stringMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	md := doMatch(mrb, re, s, pos, enc)
 	if !md.Value().IsNil() && md.Value().Type() == rt.MrbTTCData {
 		_ = mrb.IVSet(md.Value(), mrb.Intern("@regexp"), reValue)
-		if m, ok := mrb.Data(md.Value()).(*MatchData); ok {
+		if m := matchDataOf(mrb, md.Value()); m != nil {
 			m.enc = encName(mrb, strEnc(mrb, self))
 		}
 		if !block.IsNil() {
@@ -981,14 +1016,12 @@ func stringMatchEqual(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.Exc().Value()
 	}
 	s := mrb.String(self)
-	md := doMatch(mrb, re, s, 0, regexpSubjectEncoding(mrb, self))
-	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
-		return md
+	enc := encName(mrb, strEnc(mrb, self))
+	result, ret, ok := matchLazy(mrb, pendingMatch{re: re, s: s, enc: enc}, 0, regexpSubjectEncoding(mrb, self))
+	if !ok || result == nil {
+		return ret
 	}
-	data := mrb.Data(md.Value()).(*MatchData)
-	data.enc = encName(mrb, strEnc(mrb, self))
-	idx := data.byteBegin(0)
-	return rt.MrbFixnumValue(regexpCharIndex(s, idx, data.enc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, re.attemptStart(s, 0, result), enc))
 }
 
 func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -1011,14 +1044,12 @@ func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
 	}
-	md := doMatch(mrb, re, s, pos, enc)
-	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
-		return md
+	mdEnc := encName(mrb, strEnc(mrb, self))
+	result, ret, ok := matchLazy(mrb, pendingMatch{re: re, s: s, enc: mdEnc}, pos, enc)
+	if !ok || result == nil {
+		return ret
 	}
-	data := mrb.Data(md.Value()).(*MatchData)
-	data.enc = encName(mrb, strEnc(mrb, self))
-	idx := data.byteBegin(0)
-	return rt.MrbFixnumValue(regexpCharIndex(s, idx, data.enc))
+	return rt.MrbFixnumValue(regexpCharIndex(s, result[0], mdEnc))
 }
 
 func stringScan(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -1116,7 +1147,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 	}
 	s := rstr(self)
 	enc := regexpSubjectEncoding(mrb, self)
-	input := newRegexpText(s, enc)
+	input := re.regexpText(s, enc)
 	pos := len(s)
 	if args.Len() > 1 {
 		if args.Item(1).IsNil() {
@@ -1160,7 +1191,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 			return raiseRegexpError(mrb, err)
 		}
 		find = func(pos int) ([]int, error) {
-			match, err := re.findWith(fixed, input.text, input.engineOffset(pos), deadline)
+			match, err := re.findWithText(fixed, input, input.engineOffset(pos), deadline)
 			return input.sourceMatch(match), err
 		}
 	}
@@ -1171,7 +1202,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 		}
 		if m != nil && m[0] == p {
 			md := newMatchValue(mrb, re, s, m)
-			mrb.Data(md).(*MatchData).enc = enc
+			matchDataOf(mrb, md).enc = enc
 			setLastMatch(mrb, md)
 			if bytes {
 				return rt.MrbFixnumValue(p)
@@ -1211,7 +1242,7 @@ func stringByteindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
 	}
-	input := newRegexpText(s, enc)
+	input := re.regexpText(s, enc)
 	if !input.boundary(s, pos) {
 		return mrb.Raise(mrb.EIndexError(), "offset "+strconv.Itoa(pos)+" does not land on character boundary")
 	}
@@ -1224,10 +1255,10 @@ func stringByteindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.NilValue()
 	}
 	md := newMatchValue(mrb, re, s, result)
-	mrb.Data(md).(*MatchData).enc = enc
+	matchDataOf(mrb, md).enc = enc
 	setLastMatch(mrb, md)
 	if md.Value().IsNil() || md.Value().Type() != rt.MrbTTCData {
 		return md
 	}
-	return rt.MrbFixnumValue(mrb.Data(md.Value()).(*MatchData).byteBegin(0))
+	return rt.MrbFixnumValue(matchDataOf(mrb, md.Value()).byteBegin(0))
 }

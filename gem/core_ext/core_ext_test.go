@@ -3,6 +3,7 @@ package core_ext
 import (
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/oruby/oruby"
@@ -133,6 +134,23 @@ func TestSplatCallsLegacyRespondTo(t *testing.T) {
     `)
 	if err != nil || !got.Bool() {
 		t.Fatalf("splat with one-argument respond_to? = %v, %v; want true", got, err)
+	}
+}
+
+// TestErrorHighlightSpot: ErrorHighlight is defined, as MRI loads it at
+// boot, and its spot answers nil: Rails' error page calls it through
+// Thread::Backtrace::Location#spot for every raised exception's frames.
+func TestErrorHighlightSpot(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	got, err := mrb.Eval(`
+      e = (raise "x" rescue $!)
+      [ErrorHighlight.spot(e, backtrace_location: e.backtrace_locations[0]).nil?,
+       (ErrorHighlight.spot(1) rescue $!.class) == TypeError].all?
+    `)
+	if err != nil || !got.Bool() {
+		t.Fatalf("ErrorHighlight.spot = %v, %v; want [true, true]", got, err)
 	}
 }
 
@@ -370,6 +388,21 @@ func TestCoreExt(t *testing.T) {
 	assert.Equal(t, v.Bool(), true)
 }
 
+// hostCPU, hostOS: RbConfig's host_cpu and host_os, as MRI has them (its
+// MinGW build: x64-mingw-ucrt is an x86_64 mingw32 host)
+// hostCPU: the arch's cpu ("x64" on Windows, as MRI's x64-mingw-ucrt has
+// it; its "build" is x86_64-w64-mingw32)
+func hostCPU() string {
+	return strings.SplitN(oruby.RubyArch(), "-", 2)[0]
+}
+
+func hostOS() string {
+	if runtime.GOOS == "windows" {
+		return "mingw32"
+	}
+	return runtime.GOOS
+}
+
 func TestRbConfigPlatformFields(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
@@ -381,8 +414,8 @@ func TestRbConfigPlatformFields(t *testing.T) {
 		want string
 	}{
 		{"arch", oruby.RubyArch()},
-		{"host_cpu", strings.SplitN(oruby.RubyArch(), "-", 2)[0]},
-		{"host_os", runtime.GOOS},
+		{"host_cpu", hostCPU()},
+		{"host_os", hostOS()},
 	} {
 		got, err := mrb.Eval("RbConfig::CONFIG[" + `"` + tc.key + `"` + "]")
 		if err != nil || mrb.String(got) != tc.want {
@@ -445,6 +478,11 @@ func TestThreadAndDetach(t *testing.T) {
 		`m = Mutex.new; n = 0; 4.times.map { Thread.new { 100.times { m.synchronize { n += 1 } } } }.each(&:join); n`:          "400",
 		`t = Thread.new { sleep }; Thread.pass until t.stop?; t.kill; t.join; t.alive?`:                                        "false",
 		`Process.detach(2147483647).value`: "nil",
+		// go-mutex.c's front ends and the scheduler (thread.go)
+		`m = Mutex.new; t = Thread.new { m.lock; :held }; [t.value, m.locked?]`:                                                                   "[:held, false]",
+		`m = Mutex.new; m.lock; r = nil; t = Thread.new { m.synchronize { r = 1 } }; Thread.pass until t.stop?; m.unlock; t.join; [r, m.locked?]`: "[1, false]",
+		`m = Mutex.new; [m.synchronize { m.owned? }, Thread.new { m.synchronize { Thread.current } }.value.equal?(Thread.main)]`:                  "[true, false]",
+		`Thread.current.priority = 2; [Thread.new { Thread.current.priority }.value, Thread.current.send(:priority=, -9)]`:                        "[2, -3]",
 	} {
 		t.Run(expression, func(t *testing.T) {
 			mrb := oruby.MrbOpen()
@@ -457,6 +495,49 @@ func TestThreadAndDetach(t *testing.T) {
 				t.Fatalf("%s = %s, want %s", expression, got, want)
 			}
 		})
+	}
+}
+
+// SetThreadEventHook sees each thread start, take and give back the GVL,
+// and end, in that order
+func TestThreadEventHook(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	var mu sync.Mutex
+	seen := map[*oruby.Thread][]oruby.ThreadEvent{}
+	mrb.SetThreadEventHook(func(ev oruby.ThreadEvent, th *oruby.Thread) {
+		if th.Main() {
+			return
+		}
+		mu.Lock()
+		seen[th] = append(seen[th], ev)
+		mu.Unlock()
+	})
+	if _, err := mrb.Eval(`q = Queue.new; t = Thread.new { q.pop }; q << 1; t.join`); err != nil {
+		t.Fatal(err)
+	}
+	mrb.SetThreadEventHook(nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 {
+		t.Fatalf("events for %d threads, want 1", len(seen))
+	}
+	for _, evs := range seen {
+		if evs[0] != oruby.ThreadEventStarted || evs[len(evs)-1] != oruby.ThreadEventExited {
+			t.Fatalf("events %v: want started first, exited last", evs)
+		}
+		ready, resumed := 0, 0
+		for _, e := range evs {
+			switch e {
+			case oruby.ThreadEventReady:
+				ready++
+			case oruby.ThreadEventResumed:
+				resumed++
+			}
+		}
+		if ready == 0 || ready != resumed {
+			t.Fatalf("events %v: every ready must be followed by a resume", evs)
+		}
 	}
 }
 
@@ -609,5 +690,455 @@ func TestEnumerableDoesNotDefineHash(t *testing.T) {
 	`)
 	if err != nil {
 		t.Fatalf("Enumerable#hash check failed: %v", err)
+	}
+}
+
+// Array#sort_by compares Integer, Float and String keys in Go only while
+// their <=> is the builtin one; a redefined one, or a String subclass's own,
+// orders the keys as in CRuby.
+func TestSortByHonorsRedefinedCompare(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`
+      class SubStr < String; def <=>(o) = -super; end
+      r = [[1, 3, 2].sort_by { |x| x }]
+      class Integer; alias __o <=>; def <=>(o) = -__o(o); end
+      r << [1, 3, 2].sort_by { |x| x }
+      class Integer; alias <=> __o; end
+      class Float; alias __o <=>; def <=>(o) = -__o(o); end
+      r << [1.5, 3.5, 2.5].sort_by { |x| x }
+      class Float; alias <=> __o; end
+      r << [SubStr.new("a"), SubStr.new("c"), SubStr.new("b")].sort_by { |x| x }.map(&:to_s)
+      r << [3, 1, 2].sort_by { |x| x }
+      r
+    `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[[1, 2, 3], [3, 2, 1], [3.5, 2.5, 1.5], ["c", "b", "a"], [1, 2, 3]]`
+	if got := mrb.Inspect(v).String(); got != want {
+		t.Fatalf("sort_by gave %s, want %s", got, want)
+	}
+}
+
+// go-fast.c's C Enumerable for a plain Array, Hash or Integer Range (and
+// Hash#each, Range#each) against the Ruby it stands in for: block shapes
+// (|kv|, |k, v|, lambdas, Symbol procs), a Hash changed while iterated,
+// break/next/raise, subclasses with their own #each, Integer limits. The
+// expected output is MRI 4.1's.
+func TestEnumerableCPathsMatchMRI(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`$out = []
+def t(name)
+  r = begin
+    yield
+  rescue Exception => e
+    e.class
+  end
+  $out << "#{name}: #{r.inspect}"
+end
+h = {a: 1, b: 2, c: 3}
+t("each kv") { o = []; h.each { |kv| o << kv }; o }
+t("each k,v") { o = []; h.each { |k, v| o << [k, v] }; o }
+t("each k,v,x") { o = []; h.each { |k, v, x| o << [k, v, x] }; o }
+t("each *a") { o = []; h.each { |*a| o << a }; o }
+t("each k,*r") { o = []; h.each { |k, *r| o << [k, r] }; o }
+t("each (k,v),x") { o = []; h.each { |(k, v), x| o << [k, v, x] }; o }
+t("each k, kw:") { o = []; h.each { |k, v, z: 1| o << [k, v, z] }; o }
+t("each lambda2") { o = []; h.each(&->(k, v) { o << k }); o }
+t("each lambda1") { o = []; h.each(&->(kv) { o << kv }); o }
+t("each sym") { h.each(&:first) }
+t("each_pair") { o = []; h.each_pair { |k, v| o << v }; o }
+t("each ret") { h.each { } .equal?(h) }
+t("each delete later") { g = h.dup; o = []; g.each { |k, v| g.delete(:c) if k == :a; o << k }; o }
+t("each modify later") { g = h.dup; o = []; g.each { |k, v| g[:c] = 30 if k == :a; o << v }; o }
+t("each break") { h.each { |k, v| break k if v == 2 } }
+t("each next") { o = []; h.each { |k, v| next if v == 2; o << k }; o }
+t("each raise") { h.each { |k, v| raise "x#{v}" } }
+t("each nil default") { g = Hash.new(5); g[:a] = nil; o = []; g.each { |k, v| o << v }; o }
+t("each cbi") { g = {}.compare_by_identity; s = "a"; g[s] = 1; g["a".dup] = 2; o = []; g.each { |k, v| o << v }; o }
+class SubH < Hash; def each; yield [:x, 9]; self; end; end
+t("sub each map") { s = SubH.new; s[:a] = 1; s.map { |k, v| [k, v] } }
+class SubH2 < Hash; end
+t("sub2 map") { s = SubH2[a: 1]; s.map { |k, v| [k, v] } }
+t("map") { h.map { |k, v| [v, k] } }
+t("map kv") { h.map { |kv| kv } }
+t("map lambda") { h.map(&->(k, v) { v }) }
+t("map sym") { h.map(&:last) }
+t("collect") { h.collect { |k, v| v * 2 } }
+t("find") { h.find { |k, v| v == 2 } }
+t("find none") { h.find { |k, v| v == 9 } }
+t("detect") { h.detect { |k, v| v > 1 } }
+t("any?") { [h.any? { |k, v| v > 2 }, h.any? { |k, v| v > 3 }, h.any?, {}.any?] }
+t("any? pat") { h.any?([:a, 1]) }
+t("all?") { [h.all? { |k, v| v > 0 }, h.all? { |k, v| v > 1 }, h.all?, {}.all?] }
+t("none?") { [h.none? { |k, v| v > 5 }, h.none? { |k, v| v > 1 }, h.none?, {}.none?] }
+t("sum") { [h.sum { |k, v| v }, h.sum(0.0) { |k, v| v }, h.sum(10) { |k, v| v * 1.5 }] }
+t("sum arr") { h.sum([]) }
+t("sum big") { {a: 2**62, b: 2**62}.sum { |k, v| v } }
+t("sum kahan") { (1..10).to_h { |i| [i, 0.1] }.sum { |k, v| v } }
+t("sum inf") { {a: Float::INFINITY, b: -Float::INFINITY}.sum { |k, v| v } }
+t("sum str") { h.sum("") { |k, v| k.to_s } }
+t("inject") { [h.inject { |a, b| [a, b].flatten }, h.inject(0) { |a, (k, v)| a + v }] }
+t("inject sym") { h.inject(:+) }
+t("inject init sym") { h.inject([], :+) }
+t("reduce") { h.reduce(1) { |a, kv| a * kv[1] } }
+t("inject empty") { [{}.inject(:+), {}.inject { }] }
+t("ewi") { o = []; h.each_with_index { |(k, v), i| o << [k, v, i] }; o }
+t("ewi kv") { o = []; h.each_with_index { |kv, i| o << [kv, i] }; o }
+t("ewo") { h.each_with_object([]) { |(k, v), m| m << v } }
+t("ewo kv") { h.each_with_object([]) { |kv, m| m << kv } }
+t("min_by") { [h.min_by { |k, v| -v }, h.max_by { |k, v| -v }, {}.min_by { }] }
+t("min_by tie") { {a: 1, b: 1}.min_by { |k, v| v } }
+t("max_by tie") { {a: 1, b: 1}.max_by { |k, v| v } }
+t("partition") { h.partition { |k, v| v.odd? } }
+t("group_by") { h.group_by { |k, v| v.odd? } }
+t("each_slice") { o = []; h.each_slice(2) { |s| o << s }; o }
+t("each_slice r") { h.each_slice(2) { } }
+t("each_slice 0") { h.each_slice(0) { } }
+t("each_slice f") { o = []; h.each_slice(2.5) { |s| o << s }; o }
+t("each_cons") { o = []; h.each_cons(2) { |s| o << s }; o }
+t("each_cons big") { o = []; h.each_cons(5) { |s| o << s }; o }
+r = (1..5)
+t("r each") { o = []; r.each { |i| o << i }; o }
+t("r each excl") { o = []; (1...5).each { |i| o << i }; o }
+t("r each empty") { o = []; (5..1).each { |i| o << i }; o }
+t("r each neg") { o = []; (-3..-1).each { |i| o << i }; o }
+t("r max") { o = []; ((2**63 - 3)..(2**63 - 1)).each { |i| o << i }; o }
+t("r max excl") { o = []; ((2**63 - 3)...(2**63 - 1)).each { |i| o << i }; o }
+t("r min") { o = []; (-2**63...(-2**63 + 2)).each { |i| o << i }; o }
+t("r ret") { r.each { }.equal?(r) }
+t("r map") { r.map { |i| i * i } }
+t("r map lambda") { r.map(&->(i) { i }) }
+t("r select") { [r.select(&:odd?), r.reject(&:odd?), r.filter { |i| i > 3 }] }
+t("r find") { r.find { |i| i > 2 } }
+t("r q") { [r.any? { |i| i > 4 }, r.all? { |i| i > 0 }, r.none? { |i| i > 9 }, r.any?, (1...1).all?] }
+t("r sum") { [r.sum, r.sum { |i| i * 2 }, r.sum(0.5) { |i| i }, (1..3).sum { |i| i / 2.0 }] }
+t("r inject") { [r.inject(:+), r.inject(:*), r.inject { |a, b| a - b }, r.inject(10, :+), r.reduce(:-)] }
+t("r inject big") { (1..30).inject(:*) }
+t("r ewi") { o = []; r.each_with_index { |a, i| o << a * i }; o }
+t("r ewo") { r.each_with_object({}) { |i, m| m[i] = 1 } }
+t("r minby") { [r.min_by { |i| (i - 3).abs }, r.max_by { |i| -i }] }
+t("r part") { r.partition(&:even?) }
+t("r gb") { r.group_by { |i| i % 2 } }
+t("r slice") { o = []; r.each_slice(2) { |a| o << a }; o }
+t("r cons") { o = []; r.each_cons(3) { |a| o << a }; o }
+class SubR < Range; def each; yield 42; self; end; end
+t("subr") { SubR.new(1, 3).map { |x| x } }
+a = [1, 2, 3, 4, 5]
+t("a cons") { o = []; a.each_cons(2) { |x, y| o << x + y }; o }
+t("a cons big") { o = []; a.each_cons(9) { |x| o << x }; o }
+t("a cons mut") { b = a.dup; o = []; b.each_cons(2) { |x| b.pop if b.size > 3; o << x }; o }
+t("a cons ret") { a.each_cons(2) { }.equal?(a) }
+t("a slice") { o = []; a.each_slice(2) { |x| o << x }; o }
+t("a part") { a.partition(&:odd?) }
+t("a ewo") { a.each_with_object([]) { |x, m| m.unshift(x) } }
+t("a by") { [a.min_by { |x| -x }, a.max_by { |x| -x }, [[1, 2], [3, 4]].min_by { |x, y| y }] }
+t("a q") { [a.any? { |x| x > 4 }, a.all?(&:positive?), a.none?(&:zero?), [nil, false].any?, [nil].all?, [].none?] }
+t("a q pat") { [a.any?(Integer), a.all?(1..5), a.none?(String)] }
+t("a q kv") { [[[1, 2]].any? { |x, y| y == 2 }, [[1, 2]].all? { |x| x == [1, 2] }] }
+class SubA < Array; def each; yield 7; self; end; end
+class Bag; include Enumerable; def each; yield 1; yield 2; end; end
+s = Struct.new(:a, :b).new(1, 2)
+t("nested") { h.map { |k, v| h.map { |k2, v2| v * v2 }.sum } }
+t("nested break") { r.map { |i| r.each { |j| break j if j > i } } }
+
+$out.join("\n")
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `each kv: [[:a, 1], [:b, 2], [:c, 3]]
+each k,v: [[:a, 1], [:b, 2], [:c, 3]]
+each k,v,x: [[:a, 1, nil], [:b, 2, nil], [:c, 3, nil]]
+each *a: [[[:a, 1]], [[:b, 2]], [[:c, 3]]]
+each k,*r: [[:a, [1]], [:b, [2]], [:c, [3]]]
+each (k,v),x: [[:a, nil, 1], [:b, nil, 2], [:c, nil, 3]]
+each k, kw:: [[:a, 1, 1], [:b, 2, 1], [:c, 3, 1]]
+each lambda2: ArgumentError
+each lambda1: [[:a, 1], [:b, 2], [:c, 3]]
+each sym: {a: 1, b: 2, c: 3}
+each_pair: [1, 2, 3]
+each ret: true
+each delete later: [:a, :b]
+each modify later: [1, 2, 30]
+each break: :b
+each next: [:a, :c]
+each raise: RuntimeError
+each nil default: [nil]
+each cbi: [1, 2]
+sub each map: [[:x, 9]]
+sub2 map: [[:a, 1]]
+map: [[1, :a], [2, :b], [3, :c]]
+map kv: [[:a, 1], [:b, 2], [:c, 3]]
+map lambda: [1, 2, 3]
+map sym: [1, 2, 3]
+collect: [2, 4, 6]
+find: [:b, 2]
+find none: nil
+detect: [:b, 2]
+any?: [true, false, true, false]
+any? pat: true
+all?: [true, false, true, true]
+none?: [true, false, false, true]
+sum: [6, 6.0, 19.0]
+sum arr: [:a, 1, :b, 2, :c, 3]
+sum big: 9223372036854775808
+sum kahan: 1.0
+sum inf: NaN
+sum str: "abc"
+inject: [[:a, 1, :b, 2, :c, 3], 6]
+inject sym: [:a, 1, :b, 2, :c, 3]
+inject init sym: [:a, 1, :b, 2, :c, 3]
+reduce: 6
+inject empty: [nil, nil]
+ewi: [[:a, 1, 0], [:b, 2, 1], [:c, 3, 2]]
+ewi kv: [[[:a, 1], 0], [[:b, 2], 1], [[:c, 3], 2]]
+ewo: [1, 2, 3]
+ewo kv: [[:a, 1], [:b, 2], [:c, 3]]
+min_by: [[:c, 3], [:a, 1], nil]
+min_by tie: [:a, 1]
+max_by tie: [:a, 1]
+partition: [[[:a, 1], [:c, 3]], [[:b, 2]]]
+group_by: {true => [[:a, 1], [:c, 3]], false => [[:b, 2]]}
+each_slice: [[[:a, 1], [:b, 2]], [[:c, 3]]]
+each_slice r: {a: 1, b: 2, c: 3}
+each_slice 0: ArgumentError
+each_slice f: [[[:a, 1], [:b, 2]], [[:c, 3]]]
+each_cons: [[[:a, 1], [:b, 2]], [[:b, 2], [:c, 3]]]
+each_cons big: []
+r each: [1, 2, 3, 4, 5]
+r each excl: [1, 2, 3, 4]
+r each empty: []
+r each neg: [-3, -2, -1]
+r max: [9223372036854775805, 9223372036854775806, 9223372036854775807]
+r max excl: [9223372036854775805, 9223372036854775806]
+r min: [-9223372036854775808, -9223372036854775807]
+r ret: true
+r map: [1, 4, 9, 16, 25]
+r map lambda: [1, 2, 3, 4, 5]
+r select: [[1, 3, 5], [2, 4], [4, 5]]
+r find: 3
+r q: [true, true, true, true, true]
+r sum: [15, 30, 15.5, 3.0]
+r inject: [15, 120, -13, 25, -13]
+r inject big: 265252859812191058636308480000000
+r ewi: [0, 2, 6, 12, 20]
+r ewo: {1 => 1, 2 => 1, 3 => 1, 4 => 1, 5 => 1}
+r minby: [3, 1]
+r part: [[2, 4], [1, 3, 5]]
+r gb: {1 => [1, 3, 5], 0 => [2, 4]}
+r slice: [[1, 2], [3, 4], [5]]
+r cons: [[1, 2, 3], [2, 3, 4], [3, 4, 5]]
+subr: [42]
+a cons: [3, 5, 7, 9]
+a cons big: []
+a cons mut: [[1, 2], [2, 3]]
+a cons ret: true
+a slice: [[1, 2], [3, 4], [5]]
+a part: [[1, 3, 5], [2, 4]]
+a ewo: [5, 4, 3, 2, 1]
+a by: [5, 1, [1, 2]]
+a q: [true, true, true, false, false, true]
+a q pat: [true, true, true]
+a q kv: [true, true]
+nested: [6, 12, 18]
+nested break: [2, 3, 4, 5, 1..5]`
+	got := v.String()
+	if got != want {
+		gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")
+		for i := 0; i < len(gl) || i < len(wl); i++ {
+			var g, w string
+			if i < len(gl) {
+				g = gl[i]
+			}
+			if i < len(wl) {
+				w = wl[i]
+			}
+			if g != w {
+				t.Errorf("got  %s\nwant %s", g, w)
+			}
+		}
+	}
+}
+
+// MRI's iter_lev: adding a key to a Hash a block iterates over raises (C and
+// Ruby iterators; replace, rehash and compare_by_identity too), and a Hash
+// left unchanged is iterated from its snapshot; writes and deletes mid-way
+// are seen as MRI sees them. Also MRI 4.1's coerce and comparison messages
+// for sum and min_by/max_by. The expected output is MRI 4.1's.
+func TestHashIterationAndMessagesMatchMRI(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`$out = []
+def t(name)
+  r = begin
+    yield
+  rescue Exception => e
+    "#{e.class}: #{e.message}"
+  end
+  $out << "#{name}: #{r.inspect}"
+end
+def ret_in(h) = h.each { |k, v| return k }
+h0 = {a: 1, b: 2, c: 3, d: 4}
+t("each add") { g = h0.dup; g.each { |k, v| g[:z] = 0 if k == :a }; g }
+t("each_pair add") { g = h0.dup; g.each_pair { g[:z] = 0 } }
+t("each_key add") { g = h0.dup; g.each_key { g[:z] = 0 } }
+t("each_value add") { g = h0.dup; g.each_value { g[:z] = 0 } }
+t("delete+readd") { g = h0.dup; g.each { g.delete(:a); g[:a] = 1 } }
+t("store") { g = h0.dup; g.each { g.store(:z, 1) } }
+t("merge!") { g = h0.dup; g.each { g.merge!(z: 1) } }
+t("replace") { g = h0.dup; g.each { g.replace({x: 1}) } }
+t("rehash") { g = h0.dup; g.each { g.rehash } }
+t("compare_by_identity") { g = h0.dup; g.each { g.compare_by_identity } }
+t("default proc") { g = Hash.new { |hh, k| hh[k] = 0 }; g[:a] = 1; g.each { g[:missing] } }
+t("nested") { g = h0.dup; g.each { |k, v| g.each { }; g[:q] = 1 if k == :b }; g }
+t("other each") { g = h0.dup; o = {x: 1}; g.each { o.each { g[:z] = 1 } } }
+t("map") { g = h0.dup; g.map { g[:z] = 0 } }
+t("sum") { g = h0.dup; g.sum { g[:z] = 1; 0 } }
+t("each_with_object") { g = h0.dup; g.each_with_object([]) { g[:z] = 1 } }
+t("count") { g = h0.dup; g.count { g[:z] = 1 } }
+t("lambda") { g = h0.dup; g.each(&->((k, v)) { g[:z] = 1 }) }
+t("fiber") { g = h0.dup; Fiber.new { g.each { g[:z] = 1 } }.resume }
+t("enum next") { g = h0.dup; e = g.each; e.next; g[:z] = 1 }
+t("select copy") { g = h0.dup; g.select { g[:z] = 1; true }.size }
+t("existing ok") { g = h0.dup; g.each { |k, v| g[k] = v * 10 }; g }
+t("delete ok") { g = h0.dup; g.each { |k, v| g.delete(k) }; g }
+t("after break") { g = h0.dup; g.each { break }; g[:z] = 1; g.size }
+t("after raise") { g = h0.dup; (g.each { raise "x" } rescue nil); g[:z] = 1; g.size }
+t("after return") { g = h0.dup; ret_in(g); g[:z] = 1; g.size }
+t("after throw") { g = h0.dup; catch(:t) { g.each { throw :t } }; g[:z] = 1; g.size }
+t("after failed add") { g = h0.dup; (g.each { g[:q] = 1 } rescue nil); g[:z] = 1; g.size }
+t("after nested") { g = h0.dup; g.each { g.each { } }; g[:z] = 1; g.size }
+t("after fiber") { g = h0.dup; Fiber.new { g.each { } }.resume; g[:z] = 1; g.size }
+t("dup in each") { g = h0.dup; d = nil; g.each { d = g.dup }; d[:z] = 1; d.size }
+t("write later") { g = h0.dup; o = []; g.each { |k, v| g[:c] = 30 if k == :a; o << v }; o }
+t("write later each_value") { g = h0.dup; o = []; g.each_value { |v| g[:d] = 40 if v == 1; o << v }; o }
+t("write later map") { g = h0.dup; g.map { |k, v| g[:b] = 20 if k == :a; v } }
+t("write self") { g = h0.dup; o = []; g.each { |k, v| g[k] = v + 100; o << g[k] }; o }
+t("delete later") { g = h0.dup; o = []; g.each { |k, v| g.delete(:c) if k == :a; o << k }; o }
+t("delete later each_key") { g = h0.dup; o = []; g.each_key { |k| g.delete(:d) if k == :b; o << k }; o }
+t("delete later each_value") { g = h0.dup; o = []; g.each_value { |v| g.delete(:b) if v == 1; o << v }; o }
+t("nested write") { g = h0.dup; o = []; g.each { |k, v| g.each { |k2, v2| g[:d] = 44 if k2 == :a }; o << v }; o }
+t("transform_values! in") { g = h0.dup; o = []; g.each { |k, v| g.transform_values! { |x| x * 2 } if k == :a; o << v }; o }
+t("shift") { g = h0.dup; o = []; g.each { |k, v| g.shift if k == :a; o << k }; o }
+t("sum str") { {a: "x"}.sum { |k, v| v } }
+t("sum nil") { [1, nil].sum }
+t("int + sym") { 1 + :a }
+t("float - str") { 1.5 - "x" }
+t("int * str") { 1 * "x" }
+t("big + str") { 2**70 + "x" }
+t("int <=> str") { 1 <=> "x" }
+t("int + rational") { 1 + 1r }
+t("min_by") { {a: 1, b: "x"}.min_by { |k, v| v } }
+t("max_by") { [1, 2].max_by { |x| x == 1 ? 1.5 : "x" } }
+t("min_by sym") { [1, 2].min_by { |x| x == 1 ? :a : 1 } }
+t("min_by obj") { [1, 2].min_by { |x| x == 1 ? "s" : 1 } }
+t("range min_by") { (1..2).min_by { |x| x == 1 ? 1 : "x" } }
+t("enum min_by") { [1, 2].each.min_by { |x| x == 1 ? 1 : "x" } }
+class NilCmp; include Comparable; def <=>(o) = nil; end
+t("comparable") { NilCmp.new < 1 }
+$out.join("\n")
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `each add: "RuntimeError: can't add a new key into hash during iteration"
+each_pair add: "RuntimeError: can't add a new key into hash during iteration"
+each_key add: "RuntimeError: can't add a new key into hash during iteration"
+each_value add: "RuntimeError: can't add a new key into hash during iteration"
+delete+readd: "RuntimeError: can't add a new key into hash during iteration"
+store: "RuntimeError: can't add a new key into hash during iteration"
+merge!: "RuntimeError: can't add a new key into hash during iteration"
+replace: "RuntimeError: can't replace hash during iteration"
+rehash: "RuntimeError: rehash during iteration"
+compare_by_identity: "RuntimeError: compare_by_identity during iteration"
+default proc: "RuntimeError: can't add a new key into hash during iteration"
+nested: "RuntimeError: can't add a new key into hash during iteration"
+other each: "RuntimeError: can't add a new key into hash during iteration"
+map: "RuntimeError: can't add a new key into hash during iteration"
+sum: "RuntimeError: can't add a new key into hash during iteration"
+each_with_object: "RuntimeError: can't add a new key into hash during iteration"
+count: "RuntimeError: can't add a new key into hash during iteration"
+lambda: "RuntimeError: can't add a new key into hash during iteration"
+fiber: "RuntimeError: can't add a new key into hash during iteration"
+enum next: "RuntimeError: can't add a new key into hash during iteration"
+select copy: 4
+existing ok: {a: 10, b: 20, c: 30, d: 40}
+delete ok: {}
+after break: 5
+after raise: 5
+after return: 5
+after throw: 5
+after failed add: 5
+after nested: 5
+after fiber: 5
+dup in each: 5
+write later: [1, 2, 30, 4]
+write later each_value: [1, 2, 3, 40]
+write later map: [1, 20, 3, 4]
+write self: [101, 102, 103, 104]
+delete later: [:a, :b, :d]
+delete later each_key: [:a, :b, :c]
+delete later each_value: [1, 3, 4]
+nested write: [1, 2, 3, 44]
+transform_values! in: [1, 4, 6, 8]
+shift: [:a, :b, :c, :d]
+sum str: "TypeError: String can't be coerced into Integer"
+sum nil: "TypeError: nil can't be coerced into Integer"
+int + sym: "TypeError: :a can't be coerced into Integer"
+float - str: "TypeError: String can't be coerced into Float"
+int * str: "TypeError: String can't be coerced into Integer"
+big + str: "TypeError: String can't be coerced into Integer"
+int <=> str: nil
+int + rational: (2/1)
+min_by: "ArgumentError: comparison of String with 1 failed: comparator returned nil"
+max_by: "ArgumentError: comparison of String with 1.5 failed: comparator returned nil"
+min_by sym: "ArgumentError: comparison of Integer with :a failed: comparator returned nil"
+min_by obj: "ArgumentError: comparison of Integer with String failed: comparator returned nil"
+range min_by: "ArgumentError: comparison of String with 1 failed: comparator returned nil"
+enum min_by: "ArgumentError: comparison of String with 1 failed: comparator returned nil"
+comparable: "ArgumentError: comparison of NilCmp with 1 failed: comparator returned nil"`
+	gl, wl := strings.Split(v.String(), "\n"), strings.Split(want, "\n")
+	for i := 0; i < len(gl) || i < len(wl); i++ {
+		var g, w string
+		if i < len(gl) {
+			g = gl[i]
+		}
+		if i < len(wl) {
+			w = wl[i]
+		}
+		if g != w {
+			t.Errorf("got  %s\nwant %s", g, w)
+		}
+	}
+}
+
+// A TracePoint handler that calls deep enough to grow the context's callinfo
+// array (realloc) ran while the VM held the frame it had: the VM went on with
+// a stale one (mruby_vm_compat.rb's vm patch reads ci/regs again).
+func TestTracePointHandlerGrowsCallStack(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+
+	v, err := mrb.Eval(`
+      def __deep(n) = n == 0 ? 0 : 1 + __deep(n - 1)
+      hits = 0
+      tp = TracePoint.new(:line) { |t| hits += 1; __deep(5000) if hits == 1 }
+      x = nil
+      tp.enable do
+        x = [1, 2].map { |i| i + 1 }
+      end
+      [x, hits > 0]
+    `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.Inspect(v).String(); got != "[[2, 3], true]" {
+		t.Fatalf("got %s", got)
 	}
 }

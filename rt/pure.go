@@ -6,6 +6,7 @@ package rt
 
 import (
 	"fmt"
+	"syscall"
 
 	"github.com/oruby/oruby/pure"
 )
@@ -25,6 +26,9 @@ type (
 	RArgs     = pure.ValueSlice
 	InitError = pure.InitError
 )
+
+// Pure reports whether this build uses the pure Go VM.
+const Pure = true
 
 const (
 	MrbTTFalse     = pure.MrbTTFalse
@@ -152,7 +156,8 @@ func ClearExc(mrb *MrbState)    { mrb.ClearExc() }
 func MrbSetInstanceTT(c RClass, tt Type) {
 	pure.MrbSetInstanceTT(c, tt)
 }
-func StrBinary(s Value) bool { return pure.StrBinary(s) }
+func StrBinary(s Value) bool  { return pure.StrBinary(s) }
+func StrEncoded(s Value) bool { return pure.StrEncoded(s) }
 func RegisterRegexpRangeValidator(fn func(source string, extended bool) error) {
 }
 func Yield1(mrb *MrbState, blk MrbValue, arg MrbValue) (Value, error) {
@@ -211,3 +216,20 @@ func Require(mrb *MrbState, name string) (bool, error) {
 	return mrb.Require(name)
 }
 func IsOrbVirtualPath(p string) bool { return pure.IsOrbVirtualPath(p) }
+
+// RubyErrno is the number Ruby's Errno classes have for a Go errno (it
+// differs on Windows)
+func RubyErrno(e syscall.Errno) int { return int(e) } // pure has no Windows port
+
+type SharedRuntime = pure.SharedRuntime
+
+func NewSharedRuntime() *SharedRuntime { return pure.NewSharedRuntime() }
+
+func OpenShared(shared *SharedRuntime) *MrbState { return pure.OpenShared(shared) }
+
+// SetIOFlusher: the pure runtime's IO has no write buffer (nothing flushes
+// it at exit there), so there is nothing to set
+func SetIOFlusher(func(mrb *MrbState, all bool)) {}
+
+// FlushStdIO: nothing is buffered in the pure runtime
+func FlushStdIO(*MrbState) {}
