@@ -156,7 +156,7 @@ func TestWriteExtensionPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	g, _ := os.ReadFile(filepath.Join(dir, "ext.go"))
-	for _, want := range []string{"#cgo CFLAGS: -I${SRCDIR} '-I/inc dir' -w", "#cgo CXXFLAGS:", "#cgo LDFLAGS: -lz",
+	for _, want := range []string{"#cgo CFLAGS: -I${SRCDIR} '-I/inc dir' -DORUBY_CAPI_STATIC -w", "#cgo CXXFLAGS:", "#cgo LDFLAGS: -lz",
 		"void Init_x(void);", `capi.GemExtension("x", "x/x", unsafe.Pointer(C.Init_x))`} {
 		if !strings.Contains(string(g), want) {
 			t.Errorf("ext.go lacks %q:\n%s", want, g)
