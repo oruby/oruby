@@ -687,8 +687,8 @@ func (mrb *MrbState) ThreadWait(ready <-chan struct{}, d time.Duration, deadlock
 }
 
 // KernelSleep is Kernel#sleep(secs = nil) -> Integer, the seconds slept,
-// rounded. Other threads run meanwhile; Thread#wakeup, a signal handler,
-// an interrupt or a Timeout end it early.
+// rounded. Other threads run meanwhile; Thread#wakeup/#run, an interrupt
+// or a Timeout end it early, a signal handler does not (MRI).
 func KernelSleep(mrb *MrbState, self Value) MrbValue {
 	args := mrb.GetArgs()
 	d := time.Duration(-1)
@@ -702,12 +702,21 @@ func KernelSleep(mrb *MrbState, self Value) MrbValue {
 		}
 	}
 	start := time.Now()
-	r, err := mrb.ThreadWait(nil, d, false)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	if r == WaitWoken {
-		mrb.TakeWakeup()
+	for left := d; ; {
+		r, err := mrb.ThreadWait(nil, left, false)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		// Thread#wakeup/#run end it; a signal handler that ran does not:
+		// MRI sleeps on (SLEEP_SPURIOUS_CHECK) for the time left
+		if r != WaitWoken || mrb.TakeWakeup() || mrb.GoContext().Err() != nil {
+			break
+		}
+		if d >= 0 {
+			if left = d - time.Since(start); left <= 0 {
+				break
+			}
+		}
 	}
 	return mrb.FixnumValue(int(math.Round(time.Since(start).Seconds())))
 }

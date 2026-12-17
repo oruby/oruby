@@ -12,6 +12,7 @@ import (
 	"time"
 
 	gemIO "github.com/oruby/oruby/gem/io"
+	"github.com/oruby/oruby/internal/realpath"
 	rt "github.com/oruby/oruby/rt"
 )
 
@@ -1393,7 +1394,7 @@ func fileRealpath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		ret := mrb.StrNew(cleaned)
 		return preserveEncoding(mrb, rawArgs[0], ret)
 	}
-	realPth, err := filepath.EvalSymlinks(pth)
+	realPth, err := realpath.EvalSymlinks(pth)
 	if err != nil {
 		return mrb.SysFail(err)
 	}
@@ -1416,7 +1417,7 @@ func resolveRealdirpath(pth string) (string, error) {
 		}
 		if fi.Mode()&os.ModeSymlink == 0 {
 			// Exists and is not a symlink!
-			realPth, err := filepath.EvalSymlinks(curr)
+			realPth, err := realpath.EvalSymlinks(curr)
 			if err != nil {
 				return "", err
 			}
@@ -1443,7 +1444,7 @@ func resolveRealdirpath(pth string) (string, error) {
 	// curr does not exist. Its directory must exist, and base is appended.
 	dirPart := filepath.Dir(curr)
 	basePart := filepath.Base(curr)
-	realDir, err := filepath.EvalSymlinks(dirPart)
+	realDir, err := realpath.EvalSymlinks(dirPart)
 	if err != nil {
 		return "", err
 	}

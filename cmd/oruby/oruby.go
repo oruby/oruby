@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/gem/service"
 	"github.com/oruby/oruby/gem/signal"
 )
 
@@ -558,6 +559,14 @@ func main() {
 
 func run() int {
 	os.Args = platformArgs(os.Args)
+	// the application of a service: its secrets, its stop request
+	service.Child()
+	if len(os.Args) >= 2 && os.Args[1] == "service" {
+		// a script of that name runs (an application exe has none)
+		if _, err := os.Stat(os.Args[1]); embeddedOrb != nil || os.IsNotExist(err) {
+			return service.Command(os.Args[2:], embeddedOrb == nil)
+		}
+	}
 	if embeddedOrb != nil {
 		os.Args = append([]string{os.Args[0], embeddedOrbPath()}, os.Args[1:]...)
 	} else if len(os.Args) >= 2 && (os.Args[1] == "init" || os.Args[1] == "build") {
@@ -591,6 +600,7 @@ func run() int {
 		return 1
 	}
 	defer mrb.CloseFast()
+	service.Define(mrb)
 	// MRI's handlers: SIGINT raises Interrupt, SIGTERM & co. SignalException
 	signal.InstallDefaults(mrb)
 

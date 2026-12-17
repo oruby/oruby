@@ -263,6 +263,24 @@ func (mrb *MrbState) SignalCatch(sig syscall.Signal, raising bool) {
 	signal.Notify(sigState.ch, sig)
 }
 
+// PostSignal delivers sig as if the OS had sent it to the process (a
+// Windows service's stop request): it reports whether a state took it, that
+// is one exists and catches sig (Signal.trap or the default handlers)
+func PostSignal(sig syscall.Signal) bool {
+	sigState.Lock()
+	ch, owner, caught := sigState.ch, sigState.owner, sigState.caught[sig]
+	sigState.Unlock()
+	if ch == nil || owner == nil || !caught {
+		return false
+	}
+	select {
+	case ch <- sig:
+		return true
+	default:
+		return false
+	}
+}
+
 // SignalIgnore makes the process ignore sig
 func (mrb *MrbState) SignalIgnore(sig syscall.Signal) {
 	sigState.Lock()

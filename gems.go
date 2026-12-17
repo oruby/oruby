@@ -259,9 +259,28 @@ var afterLoad = map[string][]string{}
 // upstream library, made where the library defines what it changes.
 func AfterLoad(lib, src string) { afterLoad[lib] = append(afterLoad[lib], src) }
 
+// afterLoadFile: AfterLoadFile's sources, by the path suffix they follow
+var afterLoadFile = map[string][]string{}
+
+// AfterLoadFile is AfterLoad for a file of any library, a gem's too: src
+// runs after each file whose path ends in /suffix ("active_support/
+// encrypted_file.rb"). Register it before the state runs Ruby; nothing is
+// looked up for it while none is registered.
+func AfterLoadFile(suffix, src string) {
+	afterLoadFile[suffix] = append(afterLoadFile[suffix], src)
+}
+
 // AfterLoadSources is what AfterLoad registered for the file at path, nil
 // for a file that is not one of ORuby's libraries or has nothing registered.
 func AfterLoadSources(path string) (lib string, srcs []string) {
+	if len(afterLoadFile) > 0 {
+		p := filepath.ToSlash(path)
+		for suffix, srcs := range afterLoadFile {
+			if strings.HasSuffix(p, "/"+suffix) {
+				return suffix, srcs
+			}
+		}
+	}
 	if len(afterLoad) == 0 {
 		return "", nil
 	}

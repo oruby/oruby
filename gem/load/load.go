@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/internal/realpath"
 )
 
 // Kernel#require, #require_relative and #load as MRI's load.c does them
@@ -947,7 +948,7 @@ var (
 	realpathCache = map[string]string{}
 )
 
-// realpathOf is filepath.EvalSymlinks, cached: $LOADED_FEATURES entries and
+// realpathOf is realpath.EvalSymlinks, cached: $LOADED_FEATURES entries and
 // $LOAD_PATH entries are compared by real path on every require
 func realpathOf(p string) string {
 	if oruby.IsOrbVirtualPath(p) {
@@ -959,7 +960,7 @@ func realpathOf(p string) string {
 		return r
 	}
 	r := p
-	if e, err := filepath.EvalSymlinks(p); err == nil {
+	if e, err := realpath.EvalSymlinks(p); err == nil {
 		r = e
 	}
 	// / on Windows too: compared with expanded paths and $LOADED_FEATURES
@@ -1897,7 +1898,7 @@ func callerFile(mrb *oruby.MrbState) string {
 		return ""
 	}
 	base := expandPath(mrb.String(path))
-	if real, err := filepath.EvalSymlinks(base); err == nil {
+	if real, err := realpath.EvalSymlinks(base); err == nil {
 		return real
 	}
 	return base
