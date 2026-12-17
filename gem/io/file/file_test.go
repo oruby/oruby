@@ -149,6 +149,28 @@ func Test_fileUnlink(t *testing.T) {
 	assert.Error(t, err, "file hould be deleted")
 }
 
+// File.delete is unlink: a directory stays (MRI: EPERM on macOS, EISDIR
+// on Linux, EACCES on Windows); errors read as MRI's
+func Test_fileUnlinkErrors(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	dir := filepath.ToSlash(t.TempDir())
+	mrb.SetGV("$d", dir)
+	ret, err := mrb.Eval(`begin; File.delete($d); :deleted; rescue SystemCallError => e; [e.class.name, e.message.end_with?("@ apply2files - #{$d}")]; end`)
+	assert.NilError(t, err)
+	want := map[string]string{"darwin": "Errno::EPERM", "linux": "Errno::EISDIR", "windows": "Errno::EACCES"}[runtime.GOOS]
+	if want != "" {
+		assert.Equal(t, mrb.String(mrb.Inspect(ret)), `["`+want+`", true]`)
+	}
+	_, serr := os.Stat(dir)
+	assert.NilError(t, serr)
+
+	ret, err = mrb.Eval(`[(File.delete("#{$d}/nope") rescue $!.message), (File.rename("#{$d}/a", "#{$d}/b") rescue $!.message), (Dir.rmdir("#{$d}/nope") rescue $!.message)]`)
+	assert.NilError(t, err)
+	assert.Equal(t, mrb.String(mrb.Inspect(ret)), `["No such file or directory @ apply2files - `+dir+`/nope", `+
+		`"No such file or directory @ rb_file_s_rename - (`+dir+`/a, `+dir+`/b)", "No such file or directory @ dir_s_rmdir - `+dir+`/nope"]`)
+}
+
 func Test_fileDirname(t *testing.T) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()

@@ -230,8 +230,8 @@ func fileUnlink(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := os.Remove(resolveOrbPath(mrb, p)); err != nil {
-			return mrb.SysFail(err)
+		if err := sysUnlink(resolveOrbPath(mrb, p)); err != nil {
+			return sysFailIn(mrb, err, "apply2files", p)
 		}
 	}
 	return rt.Integer(len(names))
@@ -251,7 +251,7 @@ func fileRename(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return raisePathError(mrb, err)
 	}
 	if err := os.Rename(resolveOrbPath(mrb, from), resolveOrbPath(mrb, to)); err != nil {
-		return mrb.SysFail(err)
+		return sysFailIn(mrb, err, "rb_file_s_rename", "("+from+", "+to+")")
 	}
 	return rt.Integer(0)
 }

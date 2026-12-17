@@ -461,7 +461,7 @@ func dirRmdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	err = dirSysRmdir(resolveOrbPath(mrb, dir))
 	if err != nil {
-		return mrb.SysFail(err)
+		return sysFailIn(mrb, err, "dir_s_rmdir", dir)
 	}
 	return rt.Int(0)
 }

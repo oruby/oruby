@@ -195,3 +195,14 @@ func fdStat(fd int) error {
 func chownPath(p string, uid, gid int) error   { return os.Chown(p, uid, gid) }
 func lchownPath(p string, uid, gid int) error  { return os.Lchown(p, uid, gid) }
 func chownFile(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
+
+// sysUnlink is unlink(2), as MRI's File.delete: a directory is refused
+// (EPERM on macOS, EISDIR on Linux), never removed as os.Remove would
+func sysUnlink(path string) error {
+	for {
+		err := syscall.Unlink(path)
+		if err != syscall.EINTR {
+			return err
+		}
+	}
+}

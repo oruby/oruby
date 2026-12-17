@@ -349,3 +349,12 @@ func openShareDelete(name string, flags int, perm os.FileMode) (windows.Handle, 
 	}
 	return h, nil
 }
+
+// sysUnlink is MRI's win32 unlink: a directory is refused (EACCES), a
+// read-only file is deleted, a symlink to a directory removed
+func sysUnlink(path string) error {
+	if fi, err := os.Lstat(path); err == nil && fi.IsDir() {
+		return syscall.ERROR_ACCESS_DENIED
+	}
+	return os.Remove(path)
+}
