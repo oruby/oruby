@@ -801,7 +801,7 @@ include:
   - config
   - config.ru
 `)
-		projections, err := os.ReadFile(filepath.Join(root, "bench", "pure_rails_api", "projections.json"))
+		projections, err := os.ReadFile(filepath.Join(root, "cmd", "orubyc", "testdata", "rails_projections.json"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -13,7 +13,7 @@ import (
 
 func TestFastPathConfigYAML(t *testing.T) {
 	src := `
-name: ducien
+name: blog
 target: native
 fastpath:
   enabled: true
@@ -25,7 +25,7 @@ fastpath:
   auth:
     enabled: true
     session_cookie: session_id
-    auth_cookie: _tal_session
+    auth_cookie: _blog_session
     ttl: 30s
     routes:
       - /u/
@@ -42,7 +42,7 @@ fastpath:
 		t.Fatalf("unexpected PublicRoutes: %v", cfg.FastPath.PublicRoutes)
 	}
 	if !cfg.FastPath.Auth.Enabled || cfg.FastPath.Auth.SessionCookie != "session_id" ||
-		cfg.FastPath.Auth.AuthCookie != "_tal_session" || cfg.FastPath.Auth.TTL != "30s" ||
+		cfg.FastPath.Auth.AuthCookie != "_blog_session" || cfg.FastPath.Auth.TTL != "30s" ||
 		len(cfg.FastPath.Auth.Routes) != 2 {
 		t.Fatalf("unexpected Auth config: %+v", cfg.FastPath.Auth)
 	}
@@ -57,7 +57,7 @@ func TestWriteFastPathFile(t *testing.T) {
 		Auth: AuthFastPathConfig{
 			Enabled:       true,
 			SessionCookie: "session_id",
-			AuthCookie:    "_tal_session",
+			AuthCookie:    "_blog_session",
 			TTL:           "30s",
 			Routes:        []string{"/u/", "/u/devices"},
 		},
@@ -77,7 +77,7 @@ func TestWriteFastPathFile(t *testing.T) {
 		`HealthPath:    "/up"`,
 		`"/en/about"`,
 		`SessionCookie: "session_id"`,
-		`AuthCookie:    "_tal_session"`,
+		`AuthCookie:    "_blog_session"`,
 		`time.Duration(30000000000)`,
 		`"/u/devices"`,
 	} {

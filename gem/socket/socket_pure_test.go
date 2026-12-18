@@ -103,7 +103,7 @@ func TestUNIXSocketPure(t *testing.T) {
 }
 
 // A Ruby thread waiting in accept lets the main thread connect to it: the
-// waits go through mrb.Blocking (a Ducien test hung here). MRI 4.1's output.
+// waits go through mrb.Blocking (a the Rails test application test hung here). MRI 4.1's output.
 func TestSocketThreadsPure(t *testing.T) {
 	compiler, _ := filepath.Abs("../../bin/orubyc")
 	if _, err := os.Stat(compiler); err != nil {

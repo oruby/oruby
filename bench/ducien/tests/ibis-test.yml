@@ -1,9 +1,0 @@
-entrypoint: ibis_test.rb
-embed_public: false
-include: [app, config, db, lib, test, Gemfile, Gemfile.lock, config.ru, Rakefile, ibis_test.rb, json_reporter.rb, browser_debug.rb]
-gems:
-  groups: [default, test]
-extensions:
-  mode: auto
-filters:
-  exclude: ['config/certs/**', 'config/**/*.key', 'app/assets/stylesheets/fonts/**', 'app/javascript/entrypoints/fonts/**', '**/*.map']

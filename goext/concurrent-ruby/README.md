@@ -64,10 +64,7 @@ Measured HTTP request rates rose about 10% for `/health` and 1–4% for
 `/posts` in this single-connection test. The `/posts` p95 improved in one
 run and worsened in the other. Parallel throughput was outside this test.
 
-The local, Git-ignored directory `tmp/rails-concurrent-test/` contains
-`Dockerfile`, `Hybrid.Dockerfile`, `bench-hybrid.sh`, `full-boot.log`,
-`rack.log`, and both HTTP result logs. The benchmark and CRUD harnesses
-come from the [Rails Docker example](../../examples/rails-docker/README.md).
+The original Rails Docker fixture has been retired. Generate a new local Rails blog with [create-blog](../../scripts/create-blog) for future comparisons.
 
 ## Go-only follow-up
 
