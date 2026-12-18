@@ -176,7 +176,7 @@ The Go-only boolean benchmarks reported zero allocations per operation.
 The CPU profile was led by the Pike VM's input walk and thread closure,
 the backtracking loop, and Go's byte search.
 
-The staged Ducien `/u/` benchmark alternated two eight-second runs per
+The staged the Rails test application `/u/` benchmark alternated two eight-second runs per
 engine with one client thread. All four returned HTTP 200 and the same
 masked body SHA-256,
 `fc8270d13d929bd2bfe6e2c9a143bd215bcc71ee7a475c13b1ddefbf6bfa5d98`.
@@ -206,10 +206,10 @@ Removing the legacy engines would remove the approximately 44 KiB in
 documented RE2-only path for embedders importing `gem/regexp`. Some syntax
 currently handled by fallback would then raise `RegexpError`. Go's
 standard `regexp` package may still be linked by other dependencies.
-In the measured Ducien binary, `go tool nm -size` accounted for 289 KiB in
+In the measured the Rails test application binary, `go tool nm -size` accounted for 289 KiB in
 regexp2 symbols and 49 KiB in translator symbols. These are linked symbol
 sizes. An exact binary saving would require a relink. Adding the Go engine
-alongside the fallback grew the Ducien executable by 326 KiB.
+alongside the fallback grew the the Rails test application executable by 326 KiB.
 
 Selecting the Go engine for cgo builds would remove the cgo call and the
 C engine's global mutex from searches. In the same cgo test process,

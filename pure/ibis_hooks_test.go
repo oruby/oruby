@@ -26,14 +26,14 @@ func TestIbisBootHooksAndTTLTable(t *testing.T) {
 
 	tbl := NewIbisTTLTable()
 	s := mrb.StrNew("cached-branding")
-	tbl.Set(mrb, "ducien.com", s, time.Minute)
+	tbl.Set(mrb, "example.test", s, time.Minute)
 	mrb.FullGC()
-	got, ok := tbl.Get("ducien.com")
+	got, ok := tbl.Get("example.test")
 	if !ok || got.String() != "cached-branding" {
 		t.Fatalf("after FullGC: ok=%v got=%v", ok, got)
 	}
 	tbl.Clear(mrb)
-	if _, ok := tbl.Get("ducien.com"); ok {
+	if _, ok := tbl.Get("example.test"); ok {
 		t.Fatal("expected cache miss after Clear")
 	}
 }
@@ -69,11 +69,11 @@ end
 	}
 
 	v, err := mrb.LoadIrepBytes(compile(t, `
-a = HostModel.find_by_host("ducien.com")
-b = HostModel.find_by_host(" DUCIEN.COM ")
+a = HostModel.find_by_host("example.test")
+b = HostModel.find_by_host(" EXAMPLE.TEST ")
 c = HostModel.calls
 HostModel.trigger_commit
-d = HostModel.find_by_host("ducien.com")
+d = HostModel.find_by_host("example.test")
 e = HostModel.calls
 [a, b, c, d, e]
 `, true))
@@ -81,10 +81,10 @@ e = HostModel.calls
 		t.Fatal(err)
 	}
 	ary := v.Array()
-	if ary[0].String() != "row:ducien.com:1" || ary[1].String() != "row:ducien.com:1" || ary[2].Int() != 1 {
+	if ary[0].String() != "row:example.test:1" || ary[1].String() != "row:example.test:1" || ary[2].Int() != 1 {
 		t.Fatalf("cache hit failed: %v %v %v", ary[0].String(), ary[1].String(), ary[2].Int())
 	}
-	if ary[3].String() != "row:ducien.com:2" || ary[4].Int() != 2 {
+	if ary[3].String() != "row:example.test:2" || ary[4].Int() != 2 {
 		t.Fatalf("after_commit invalidation failed: %v %v", ary[3].String(), ary[4].Int())
 	}
 }

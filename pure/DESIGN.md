@@ -933,7 +933,9 @@ calls** (`rb_capi_rstring_ptr`), so the bridge can move to Go:
    - Pluggable `pure.EvalCompiler` (`pure/eval.go`) + persistent `orubyc --eval-server` coprocess (`cmd/orubyc/eval_server.go`) with `sync.Map` bytecode cache (verified by `TestEvalCompilerSubprocess`). Future: swap in Prism through wazero/ccgo + pure-Go `codegen.go` behind the same `EvalCompiler` interface.
 5. **The C-API bridge** over handles.
 
-## Rails 8.1 API benchmark (`bench/pure_rails_api`, 2026-12-02)
+## Rails 8.1 API benchmark (historical, 2026-12-02)
+
+The original fixture and commands in this historical benchmark were retired. For new Rails comparisons use `scripts/create-blog` to generate a disposable fixture under `tmp/rails/`.
 
 The same `ruby/app.rb` (`ActionDispatch::Routing::RouteSet` +
 `ActionController::API` + `ActiveRecord 8.1.4.1`, SQLite3 WAL) runs on

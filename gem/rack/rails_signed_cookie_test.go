@@ -17,7 +17,7 @@ func TestRailsSignedCookieVerifierLiveCookie(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Real session_id cookie emitted by Ducien (Rails 8.1) for session id=11.
+	// Real session_id cookie emitted by the Rails test application (Rails 8.1) for session id=11.
 	liveCookie := "eyJfcmFpbHMiOnsibWVzc2FnZSI6Ik1URT0iLCJleHAiOiIyMDQ2LTEyLTA3VDEyOjI4OjAwLjAwMFoiLCJwdXIiOiJjb29raWUuc2Vzc2lvbl9pZCJ9fQ%3D%3D--5136a8cc147935ddd0d6a639029b29486ff8af1e"
 	id, err := v.VerifyInt64(liveCookie, "session_id")
 	if err != nil {

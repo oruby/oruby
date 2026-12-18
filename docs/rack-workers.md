@@ -17,7 +17,7 @@ network.
 
 ## Measurements
 
-Ducien (Rails 8, public pages, PostgreSQL) on a 10-core Mac, December 2026:
+A private Rails 8 test application (public pages, PostgreSQL) on a 10-core Mac, December 2026:
 
 | Setup | req/s at 4 / 8 / 16 clients | RSS |
 |---|---|---|
@@ -28,7 +28,7 @@ Ducien (Rails 8, public pages, PostgreSQL) on a 10-core Mac, December 2026:
 | MRI 4.1 interpreter, Puma 4 workers | 1786 | 984 MB |
 
 A process holds its live Go heap about twice over (the GC headroom,
-`GOGC=100`), plus about 90 MB for the binary and the Go runtime. Ducien's
+`GOGC=100`), plus about 90 MB for the binary and the Go runtime. The Rails test application's
 live heap is 171 MB. Each additional in-process worker adds about 128 MB of
 live heap, because the workers share the code.
 
@@ -104,7 +104,7 @@ Choosing the number of workers:
 
 - Use at most the number of cores left after the database and the other
   services on the machine.
-- Throughput rose 4.3x from 1 to 4 workers in Ducien, but only 1.2x more
+- Throughput rose 4.3x from 1 to 4 workers in the Rails test application, but only 1.2x more
   from 4 to 8 on a 10-core machine that also ran PostgreSQL and the load
   generator.
 
@@ -131,10 +131,10 @@ states, so the workers share no code; that setup is untested.
 - **Go gems.** Package-level variables in Go gems (caches, counters) are
   shared by all interpreters. A gem written for one interpreter per process
   may race. Run a `-race` build of the app under load before relying on
-  workers. Ducien's pages showed no races (4 parallel boots and 8,000
+  workers. the Rails test application's pages showed no races (4 parallel boots and 8,000
   requests); other code paths have not been checked.
 - **Boot.** All workers boot at the same time, so boot uses about as much
-  memory as the workers do after warm-up (Ducien with 4 workers: about
+  memory as the workers do after warm-up (the Rails test application with 4 workers: about
   970 MB right after boot). Each worker has its own database pool, so the
   connection count is workers × pool size, as with processes.
 - **One Go GC.** The heap headroom is shared, and so is the GC's CPU time. A
@@ -158,7 +158,7 @@ With processes, the last two rows end only the process they happen in.
 ### Restarting
 
 - **Restart the process.** Let a supervisor (systemd, a Docker restart
-  policy, Kubernetes) start it again. A Ducien process boots in a few seconds.
+  policy, Kubernetes) start it again. A the Rails test application process boots in a few seconds.
   To keep serving during a restart, run at least two processes behind a load
   balancer.
 - **Mix processes and workers,** for example 2 processes × 4 workers. A crash
@@ -237,7 +237,7 @@ What a report cannot show:
 ## GC tuning (either setup)
 
 Go's GC lets a process grow to about twice its live heap. A lower `GOGC`
-trades throughput for memory (single Ducien process, 4 clients):
+trades throughput for memory (single the Rails test application process, 4 clients):
 
 | Setting | req/s | RSS |
 |---|---|---|
@@ -248,4 +248,4 @@ trades throughput for memory (single Ducien process, 4 clients):
 
 With in-process workers, `GOGC=75` took 4 workers from 1263 MB to 1104 MB
 of RSS at 1.5% less throughput. Set `GOMEMLIMIT` well above the live heap:
-too close, and the GC runs all the time (Ducien at 250 MiB served 64 req/s).
+too close, and the GC runs all the time (the Rails test application at 250 MiB served 64 req/s).

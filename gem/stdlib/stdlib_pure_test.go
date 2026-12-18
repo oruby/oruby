@@ -252,7 +252,7 @@ func TestSecureRandomBinaryAndFloatPure(t *testing.T) {
 	}
 }
 
-// TestOptionParserPure parses the way Rake (`ducien db:migrate`) does, with
+// TestOptionParserPure parses the way Rake (`rails db:migrate`) does, with
 // MRI's optparse.rb (gem/stdlib/ruby/optparse.rb)
 func TestOptionParserPure(t *testing.T) {
 	compiler := filepath.Join("..", "..", "bin", "orubyc")
@@ -471,7 +471,7 @@ Dir.mktmpdir { |x| inner = x; ok << File.directory?(x) }
 
 // Ripper is Prism's Ripper translation over the Prism parser of the eval
 // compiler's process (Kernel.__oruby_prism_*): the same s-expressions and
-// tokens as MRI's (Ducien's ScriptLint).
+// tokens as MRI's (the Rails test application's ScriptLint).
 func TestRipperPrismPure(t *testing.T) {
 	compiler := filepath.Join("..", "..", "bin", "orubyc")
 	lib, _ := filepath.Abs(filepath.Join("..", "..", "lib", "oruby", "4.1.0"))

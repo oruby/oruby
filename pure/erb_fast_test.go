@@ -327,7 +327,7 @@ module Rack
   end
 end
 
-req = ActionDispatch::Request.new({ "HTTP_HOST" => "ducien.com" })
+req = ActionDispatch::Request.new({ "HTTP_HOST" => "example.test" })
 hdr = Rack::Headers.new
 hdr["content-type"] = "text/html"
 sb = ActiveSupport::SafeBuffer.new("ok")
@@ -354,7 +354,7 @@ out
 	for i := 0; i < 3; i++ {
 		off := i * 7
 		if ary[off].Bool() || ary[off+1].Bool() || !ary[off+2].Bool() ||
-			ary[off+3].String() != "ducien.com" || !ary[off+4].IsNil() ||
+			ary[off+3].String() != "example.test" || !ary[off+4].IsNil() ||
 			ary[off+5].String() != "text/html" || ary[off+6].String() != "text/html" {
 			t.Fatalf("iter %d mismatch", i)
 		}
