@@ -8,7 +8,20 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 )
+
+// RouterStats counts how ServeFast resolved requests, to measure how much
+// traffic stays on compiled Go versus falling back to Ruby.
+type RouterStats struct {
+	Handled  atomic.Int64 // written by a compiled handler (incl. 500s)
+	Method   atomic.Int64 // non-GET/HEAD, sent to Ruby
+	Miss     atomic.Int64 // no compiled route, sent to Ruby
+	Fallback atomic.Int64 // compiled route returned ErrFallback
+}
+
+// Stats holds process-wide ServeFast counters.
+var Stats RouterStats
 
 // ErrFallback signals that a compiled route handler cannot handle the request
 // natively (e.g. unsupported query params, unauthenticated state, or custom host)
@@ -178,20 +191,25 @@ func (rt *Router) ServeFast(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		Stats.Method.Add(1)
 		return false
 	}
 	h, params, ok := rt.match(r.URL.Path)
 	if !ok {
+		Stats.Miss.Add(1)
 		return false
 	}
 	wrapped := rt.wrap(h)
 	err := wrapped(w, r, params)
 	if err == nil {
+		Stats.Handled.Add(1)
 		return true
 	}
 	if errors.Is(err, ErrFallback) {
+		Stats.Fallback.Add(1)
 		return false
 	}
+	Stats.Handled.Add(1)
 	http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 	return true
 }

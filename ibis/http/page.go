@@ -49,11 +49,23 @@ func (c *SessionCodec) PageSession(r *http.Request) (string, *PageTokens, error)
 	if r.Header.Get("Cookie") == "" {
 		return c.MintPage()
 	}
-	cookies := r.Cookies()
-	if len(cookies) != 1 || cookies[0].Name != c.cookieName {
-		return "", nil, ErrFallback
+	var value string
+	found := false
+	for _, ck := range r.Cookies() {
+		switch {
+		case ck.Name == c.cookieName && !found:
+			value, found = ck.Value, true
+		case ignorableCookie(ck.Name):
+		default:
+			// Any other cookie (a login cookie, locale, a duplicate session)
+			// may change what Rails renders.
+			return "", nil, ErrFallback
+		}
 	}
-	session, err := c.decrypt(cookies[0].Value, true)
+	if !found {
+		return c.MintPage() // only analytics cookies: a fresh visitor
+	}
+	session, err := c.decrypt(value, true)
 	if err != nil || len(session) != 2 {
 		return "", nil, ErrFallback
 	}
@@ -72,6 +84,19 @@ func (c *SessionCodec) PageSession(r *http.Request) (string, *PageTokens, error)
 	p := &PageTokens{}
 	copy(p.raw[:], data)
 	return "", p, nil
+}
+
+// IgnoredCookiePrefixes lists cookie name prefixes that client-side scripts
+// set and Rails never reads (analytics), so they do not force a fallback.
+var IgnoredCookiePrefixes = []string{"_ga", "_gid", "_gcl_", "_fbp", "_hjSession", "_hjid"}
+
+func ignorableCookie(name string) bool {
+	for _, p := range IgnoredCookiePrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *PageTokens) token(identifier string) string {

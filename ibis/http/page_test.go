@@ -45,6 +45,18 @@ func TestPageSessionTokensAndReuse(t *testing.T) {
 	if _, _, err := codec.PageSession(r); err == nil {
 		t.Fatal("unexpected cookie should fall back")
 	}
+	r.Header.Set("Cookie", "_ga=GA1.1.1; "+strings.SplitN(cookie, ";", 2)[0]+"; _gid=x")
+	if newCookie, reused, err := codec.PageSession(r); err != nil || newCookie != "" || reused.raw != page.raw {
+		t.Fatalf("analytics cookies should be ignored: %v", err)
+	}
+	r.Header.Set("Cookie", "_ga=GA1.1.1")
+	if newCookie, _, err := codec.PageSession(r); err != nil || newCookie == "" {
+		t.Fatalf("analytics-only request should mint a session: %v", err)
+	}
+	r.Header.Set("Cookie", strings.SplitN(cookie, ";", 2)[0]+"; "+strings.SplitN(cookie, ";", 2)[0])
+	if _, _, err := codec.PageSession(r); err == nil {
+		t.Fatal("duplicate session cookie should fall back")
+	}
 	if _, err := codec.Decrypt("YQ==--Yg==--Yw=="); err == nil {
 		t.Fatal("invalid nonce should be rejected")
 	}
