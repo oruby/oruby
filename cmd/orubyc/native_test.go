@@ -289,6 +289,26 @@ func TestExtPolicy(t *testing.T) {
 	}
 }
 
+func TestPureBigDecimalExtension(t *testing.T) {
+	dir := t.TempDir()
+	extDir := filepath.Join(dir, "ext", "bigdecimal")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "extconf.rb"), []byte("abort 'C extension must not be built'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pol, err := newExtPolicy(ExtensionsConfig{Mode: "go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.Pure = true
+	exts, goExts, errs := projectExtensionsWithPolicy("unused", []*resolvedGemDir{{Name: "bigdecimal", Version: "4.1.4", Dir: dir}}, t.TempDir(), pol, nil, false)
+	if len(exts) != 0 || len(goExts) != 0 || len(errs) != 0 {
+		t.Fatalf("pure BigDecimal should use built-in implementation: C=%v Go=%v errors=%v", exts, goExts, errs)
+	}
+}
+
 func TestGoExtGemfileResolution(t *testing.T) {
 	// Fake GEM_HOME with puma (ExtOnly) installed and pg NOT installed at all
 	root := t.TempDir()

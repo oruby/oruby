@@ -113,6 +113,7 @@ func TestSQLite3SharedPoolConcurrentPure(t *testing.T) {
 
 	// Initialize schema
 	mrb0 := pure.Open()
+	defer mrb0.Close()
 	if _, err := mrb0.Require("sqlite3"); err != nil {
 		t.Fatalf("require sqlite3: %v", err)
 	}
@@ -136,6 +137,7 @@ func TestSQLite3SharedPoolConcurrentPure(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			mrb := pure.Open()
+			defer mrb.Close()
 			if _, err := mrb.Require("sqlite3"); err != nil {
 				errs <- err
 				return
@@ -146,6 +148,8 @@ func TestSQLite3SharedPoolConcurrentPure(t *testing.T) {
 				errs <- fmt.Errorf("worker %d open: %w", id, err)
 				return
 			}
+			mrb.GCRegister(db)
+			defer mrb.GCUnregister(db)
 			for i := 0; i < iters; i++ {
 				params := mrb.AryNewFromValues(pure.IntValue(int64(id)), pure.IntValue(int64(i)))
 				if _, err := mrb.Funcall(db, "execute", mrb.StrNew("INSERT INTO events (worker, seq) VALUES (?, ?)"), params); err != nil {
@@ -153,6 +157,9 @@ func TestSQLite3SharedPoolConcurrentPure(t *testing.T) {
 					_, _ = mrb.Funcall(db, "close")
 					return
 				}
+				// The shared SQL pool is active in other workers. Ruby GC
+				// must not reflect through its internal maps.
+				mrb.FullGC()
 			}
 			rows, err := mrb.Funcall(db, "execute", mrb.StrNew("SELECT COUNT(*) FROM events"))
 			if err != nil || len(pure.RArraySlice(rows)) != 1 {
@@ -169,6 +176,7 @@ func TestSQLite3SharedPoolConcurrentPure(t *testing.T) {
 
 	// Verify final total rows and ensure pool refcount drained to 0
 	mrbCheck := pure.Open()
+	defer mrbCheck.Close()
 	_, _ = mrbCheck.Require("sqlite3")
 	dbClsC, _ := mrbCheck.ConstGet(mrbCheck.ModuleGet("SQLite3"), mrbCheck.Intern("Database"))
 	dbC, err := mrbCheck.Funcall(dbClsC, "new", mrbCheck.StrNew(dbPath))

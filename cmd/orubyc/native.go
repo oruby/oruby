@@ -472,6 +472,15 @@ func projectExtensionsWithPolicy(
 			continue
 		}
 		extconfs := gemExtensions(g)
+		// A pure application already links the Go BigDecimal implementation.
+		// A newer bundled gem can supply Ruby files, while its extension must
+		// still resolve to the built-in implementation.
+		if pol != nil && pol.Pure && g.Name == "bigdecimal" && !pol.CSet[g.Name] {
+			if len(extconfs) != 0 {
+				fmt.Fprintf(os.Stderr, "oruby build: using built-in Go BigDecimal with bundled %s-%s\n", g.Name, g.Version)
+			}
+			continue
+		}
 		if len(extconfs) == 0 {
 			if hasNonExtconfExtensions(g) {
 				if sp, ok := pol.canAutoFallback(g.Name); ok {

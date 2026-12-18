@@ -64,6 +64,7 @@ func usage(name string) {
 		"  --ibis-projections=FILE         generate typed SQLite JSON projections from a JSON file",
 		"  --ibis-evals=FILE               compile recorded eval sites, including Rails ERB methods",
 		"  --ibis-snapshot=FILE            read a post-boot Rails capture",
+		"  --ibis-rails                    boot the Rails bytecode and generate application-specific Go",
 		"  --ibis-snapshot-method=OWNER#METHOD   generate one captured method (repeatable)",
 		"                                 in DIR: CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOMEMLIMIT=1GiB go build -p 1 -tags oruby_pure ./main",
 		"  --aot-scope=all|app             include gems in AOT or compile project code only (native or ibis)",

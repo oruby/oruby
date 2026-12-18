@@ -10,7 +10,7 @@ import (
 
 // HostAuth returns middleware that validates r.Host (ignoring port) against
 // allowedHosts. If allowedHosts is non-empty and the host is not in the list,
-// it returns ErrFallback so dynamic host lookups (e.g. Branding.find_by_host)
+// it returns ErrFallback so dynamic host lookups
 // can run in Ruby.
 func HostAuth(allowedHosts []string) Middleware {
 	allowed := make(map[string]struct{}, len(allowedHosts))
@@ -41,16 +41,30 @@ func stripPort(hostport string) string {
 }
 
 // RequestID ensures X-Request-Id is set on the response, preserving an incoming
-// X-Request-Id header if present or generating a random 16-byte hex ID.
+// X-Request-Id header after Rails-compatible sanitization, or generating a UUID.
 func RequestID() Middleware {
 	return func(next HandlerFunc) HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request, params Params) error {
 			reqID := r.Header.Get("X-Request-Id")
-			if reqID == "" {
+			if strings.TrimSpace(reqID) == "" {
 				var b [16]byte
 				if _, err := rand.Read(b[:]); err == nil {
-					reqID = hex.EncodeToString(b[:])
+					b[6] = (b[6] & 0x0f) | 0x40
+					b[8] = (b[8] & 0x3f) | 0x80
+					encoded := hex.EncodeToString(b[:])
+					reqID = encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:]
 				}
+			} else {
+				var cleaned strings.Builder
+				for _, c := range reqID {
+					if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '@' {
+						cleaned.WriteRune(c)
+						if cleaned.Len() == 255 {
+							break
+						}
+					}
+				}
+				reqID = cleaned.String()
 			}
 			if reqID != "" {
 				w.Header().Set("X-Request-Id", reqID)

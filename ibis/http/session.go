@@ -225,6 +225,10 @@ func maskRawCSRF(rawCSRF, pad []byte) (string, error) {
 
 // Decrypt decrypts and parses a Rails 8 encrypted session cookie value.
 func (c *SessionCodec) Decrypt(cookieValue string) (map[string]any, error) {
+	return c.decrypt(cookieValue, false)
+}
+
+func (c *SessionCodec) decrypt(cookieValue string, requirePurpose bool) (map[string]any, error) {
 	decoded, err := url.QueryUnescape(cookieValue)
 	if err != nil {
 		decoded = cookieValue
@@ -245,6 +249,9 @@ func (c *SessionCodec) Decrypt(cookieValue string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ibis/http: decode tag: %w", err)
 	}
+	if len(iv) != c.aead.NonceSize() || len(tag) != c.aead.Overhead() {
+		return nil, errors.New("ibis/http: invalid encrypted cookie nonce or tag")
+	}
 	sealed := make([]byte, len(ct)+len(tag))
 	copy(sealed, ct)
 	copy(sealed[len(ct):], tag)
@@ -257,8 +264,14 @@ func (c *SessionCodec) Decrypt(cookieValue string) (map[string]any, error) {
 	if err := json.Unmarshal(plaintext, &env); err != nil {
 		return nil, fmt.Errorf("ibis/http: unmarshal envelope: %w", err)
 	}
-	if c.cookieName != "" && env.Rails.Pur != "" && env.Rails.Pur != "cookie."+c.cookieName {
+	if c.cookieName != "" && (requirePurpose || env.Rails.Pur != "") && env.Rails.Pur != "cookie."+c.cookieName {
 		return nil, fmt.Errorf("ibis/http: cookie purpose mismatch: %q", env.Rails.Pur)
+	}
+	if env.Rails.Exp != nil {
+		expiry, err := time.Parse(time.RFC3339Nano, *env.Rails.Exp)
+		if err != nil || !time.Now().Before(expiry) {
+			return nil, errors.New("ibis/http: expired or invalid encrypted cookie")
+		}
 	}
 	msgBytes, err := base64.StdEncoding.DecodeString(env.Rails.Message)
 	if err != nil {

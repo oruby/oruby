@@ -8,19 +8,19 @@ import (
 
 func TestDSNFromEnvUnixSocket(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
-	t.Setenv("DB_HOST", "/tmp/ducien-ibis/pgsock")
+	t.Setenv("DB_HOST", "/tmp/blog-ibis/pgsock")
 	t.Setenv("PGPORT", "55489")
 	t.Setenv("PGUSER", "dmajkic")
 	t.Setenv("PGDATABASE", "")
 
-	dsn := DSNFromEnv("ducien_production")
-	if !strings.Contains(dsn, "host=%2Ftmp%2Fducien-ibis%2Fpgsock") {
+	dsn := DSNFromEnv("blog_production")
+	if !strings.Contains(dsn, "host=%2Ftmp%2Fblog-ibis%2Fpgsock") {
 		t.Fatalf("expected unix socket host query param, got %q", dsn)
 	}
 	if !strings.Contains(dsn, "port=55489") {
 		t.Fatalf("expected port=55489, got %q", dsn)
 	}
-	if !strings.Contains(dsn, "/ducien_production") {
+	if !strings.Contains(dsn, "/blog_production") {
 		t.Fatalf("expected database name, got %q", dsn)
 	}
 }

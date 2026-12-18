@@ -960,15 +960,15 @@ func (mrb *MrbState) initString() {
 		switch strings.ToUpper(name) {
 		case "ASCII-8BIT", "BINARY":
 			return binEnc
-		case "US-ASCII":
+		case "US-ASCII", "ASCII":
 			return usAsciiEnc
 		case "GB18030":
 			return gb18030Enc
-		case "UTF-16BE":
+		case "UTF-16BE", "UTF-16":
 			return utf16BEEnc
 		case "UTF-16LE":
 			return utf16LEEnc
-		case "UTF-32BE":
+		case "UTF-32BE", "UTF-32":
 			return utf32BEEnc
 		case "UTF-32LE":
 			return utf32LEEnc
@@ -982,6 +982,10 @@ func (mrb *MrbState) initString() {
 			return windows31JEnc
 		case "EUC-JP", "EUCJP":
 			return eucJpEnc
+		case "ISO-2022-JP":
+			return iso2022JpEnc
+		case "UTF-7":
+			return utf7Enc
 		default:
 			if i, ok := sbByName[strings.ToUpper(name)]; ok {
 				return sbObjs[i]
@@ -992,6 +996,14 @@ func (mrb *MrbState) initString() {
 	encCls.DefineClassMethod("find", func(mrb *MrbState, _ Value) MrbValue {
 		return encFind(mrb.GetArgsFirst().String())
 	}, ArgsReq(1))
+	encCls.DefineClassMethod("name_list", func(mrb *MrbState, _ Value) MrbValue {
+		names := []string{"UTF-8", "ASCII-8BIT", "BINARY", "US-ASCII", "ASCII", "GB18030", "UTF-16BE", "UTF-16LE", "UTF-16", "UTF-32BE", "UTF-32LE", "UTF-32", "ISO-2022-JP", "EUC-JP", "EUCJP", "Shift_JIS", "Windows-31J", "CP932", "SJIS", "UTF-7"}
+		for _, enc := range sbEncodings {
+			names = append(names, enc.name)
+			names = append(names, enc.aliases...)
+		}
+		return mrb.Value(names)
+	}, ArgsNone())
 	defaultExt := utf8Enc
 	defaultInt := nilValue
 	encCls.DefineClassMethod("default_external", func(mrb *MrbState, _ Value) MrbValue { return defaultExt }, ArgsNone())

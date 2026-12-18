@@ -18,7 +18,7 @@ func TestRouterExactPatternAndFallback(t *testing.T) {
 		fallbackCalled = true
 		w.WriteHeader(http.StatusAccepted)
 	}))
-	rt.Use(RequestID(), SecurityHeaders(), HostAuth([]string{"ducien.com"}))
+	rt.Use(RequestID(), SecurityHeaders(), HostAuth([]string{"example.test"}))
 
 	rt.HandleExact("/up", func(w http.ResponseWriter, r *http.Request, _ Params) error {
 		w.WriteHeader(http.StatusOK)
@@ -34,7 +34,7 @@ func TestRouterExactPatternAndFallback(t *testing.T) {
 	}, SegmentConstraint{Param: "locale", Pattern: regexp.MustCompile(`^(en|sr)$`)})
 
 	// 1. Exact route match
-	req := httptest.NewRequest(http.MethodGet, "http://ducien.com/up", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/up", nil)
 	rec := httptest.NewRecorder()
 	rt.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "OK" {
@@ -45,7 +45,7 @@ func TestRouterExactPatternAndFallback(t *testing.T) {
 	}
 
 	// 2. Pattern route match
-	req = httptest.NewRequest(http.MethodGet, "http://ducien.com:8080/en/privacy", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://example.test:8080/en/privacy", nil)
 	rec = httptest.NewRecorder()
 	rt.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "locale=en" {
@@ -54,7 +54,7 @@ func TestRouterExactPatternAndFallback(t *testing.T) {
 
 	// 3. Constraint miss -> fallback
 	fallbackCalled = false
-	req = httptest.NewRequest(http.MethodGet, "http://ducien.com/fr/privacy", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://example.test/fr/privacy", nil)
 	rec = httptest.NewRecorder()
 	rt.ServeHTTP(rec, req)
 	if !fallbackCalled || rec.Code != http.StatusAccepted {
@@ -72,7 +72,7 @@ func TestRouterExactPatternAndFallback(t *testing.T) {
 
 	// 5. Explicit ErrFallback -> fallback
 	fallbackCalled = false
-	req = httptest.NewRequest(http.MethodGet, "http://ducien.com/en/privacy?fallback=1", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://example.test/en/privacy?fallback=1", nil)
 	rec = httptest.NewRecorder()
 	rt.ServeHTTP(rec, req)
 	if !fallbackCalled || rec.Code != http.StatusAccepted {
@@ -84,7 +84,7 @@ func TestSessionCodecAndSignedCookie(t *testing.T) {
 	secret := strings.Repeat("a", 64)
 	codec, err := NewSessionCodec(SessionConfig{
 		SecretKeyBase: secret,
-		CookieName:    "_tal_session",
+		CookieName:    "_blog_session",
 	})
 	if err != nil {
 		t.Fatalf("NewSessionCodec: %v", err)
@@ -97,7 +97,7 @@ func TestSessionCodecAndSignedCookie(t *testing.T) {
 		t.Fatalf("expected 88-byte masked CSRF, got %d", len(masked))
 	}
 	nv := strings.SplitN(setCookie, ";", 2)[0]
-	val := strings.TrimPrefix(nv, "_tal_session=")
+	val := strings.TrimPrefix(nv, "_blog_session=")
 	sess, err := codec.Decrypt(val)
 	if err != nil {
 		t.Fatalf("Decrypt: %v", err)

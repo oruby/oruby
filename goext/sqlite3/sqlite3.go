@@ -72,6 +72,14 @@ type sqliteResultSet struct {
 	curRow []any
 }
 
+// SQLite payloads retain only Go SQL values. Ruby blocks and cached arrays
+// live in instance variables, which the VM already marks. In particular the
+// shared database/sql pool must never be walked by the Ruby GC's reflection
+// fallback while another worker is mutating its internal maps.
+func (*sqliteDB) GCMark(func(rt.Value))        {}
+func (*sqliteStmt) GCMark(func(rt.Value))      {}
+func (*sqliteResultSet) GCMark(func(rt.Value)) {}
+
 // SQLite primary result codes are shared by both drivers.
 var errCodeToClass = map[int]string{
 	1:  "SQLException",
@@ -1040,7 +1048,7 @@ func dbQuery(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
-	rsVal, err := newResultSetValue(mrb, d, nil, rows, false)
+	rsVal, err := newResultSetValue(mrb, self, d, nil, rows, false)
 	if err != nil {
 		_ = rows.Close()
 		return raiseSQLiteError(mrb, d, err)
@@ -1152,6 +1160,7 @@ func dbPrepare(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	stmtCls := rb.ClassPath(mrb, "SQLite3::Statement")
 	obj := mrb.DataWrapInterface(stmtCls, s).Value()
+	mrb.IVSet(obj, mrb.Intern("@__database"), self)
 	if blk.IsNil() {
 		return obj
 	}
@@ -1445,7 +1454,7 @@ func stmtExecute(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return raiseSQLiteError(mrb, s.db, err)
 	}
-	rsVal, err := newResultSetValue(mrb, s.db, s, rows, false)
+	rsVal, err := newResultSetValue(mrb, self, s.db, s, rows, false)
 	if err != nil {
 		_ = rows.Close()
 		return raiseSQLiteError(mrb, s.db, err)
@@ -1818,7 +1827,7 @@ func stringsToAry(mrb *rt.MrbState, ss []string) rt.Value {
 	return ary.Value()
 }
 
-func newResultSetValue(mrb *rt.MrbState, db *sqliteDB, stmt *sqliteStmt, rows *sql.Rows, ownStmt bool) (rt.Value, error) {
+func newResultSetValue(mrb *rt.MrbState, owner rt.Value, db *sqliteDB, stmt *sqliteStmt, rows *sql.Rows, ownStmt bool) (rt.Value, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return mrb.NilValue(), err
@@ -1838,7 +1847,9 @@ func newResultSetValue(mrb *rt.MrbState, db *sqliteDB, stmt *sqliteStmt, rows *s
 	}
 	rs.advance()
 	rsCls := rb.ClassPath(mrb, "SQLite3::ResultSet")
-	return mrb.DataWrapInterface(rsCls, rs).Value(), nil
+	obj := mrb.DataWrapInterface(rsCls, rs).Value()
+	mrb.IVSet(obj, mrb.Intern("@__owner"), owner)
+	return obj, nil
 }
 
 func (rs *sqliteResultSet) advance() {

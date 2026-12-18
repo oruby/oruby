@@ -44,6 +44,11 @@ func generateIbisProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Orub
 	if err := buildNativeProject(mrb, prog, projectDir, cfg, pol, orbPath, dir, verbose); err != nil {
 		return "", err
 	}
+	if cfg.Compiler.IbisRails {
+		if err := generateIbisRails(projectDir, orbPath, dir); err != nil {
+			return "", err
+		}
+	}
 	if spec := cfg.Compiler.IbisProjections; spec != "" {
 		if !filepath.IsAbs(spec) {
 			spec = filepath.Join(projectDir, spec)

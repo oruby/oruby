@@ -58,6 +58,7 @@ type compiledRoute struct {
 type routeSegment struct {
 	literal string
 	param   string
+	suffix  string
 }
 
 // Router dispatches GET/HEAD requests to compiled Go HandlerFuncs and falls back
@@ -105,7 +106,11 @@ func (rt *Router) HandlePattern(pattern string, h HandlerFunc, constraints ...Se
 	if trimmed != "" {
 		for _, part := range strings.Split(trimmed, "/") {
 			if strings.HasPrefix(part, ":") {
-				segs = append(segs, routeSegment{param: part[1:]})
+				param, suffix, hasSuffix := strings.Cut(part[1:], ".")
+				if hasSuffix {
+					suffix = "." + suffix
+				}
+				segs = append(segs, routeSegment{param: param, suffix: suffix})
 			} else {
 				segs = append(segs, routeSegment{literal: part})
 			}
@@ -144,11 +149,16 @@ func (rt *Router) match(path string) (HandlerFunc, Params, bool) {
 		matched := true
 		for i, seg := range cr.segments {
 			if seg.param != "" {
-				if rx := cr.constraints[seg.param]; rx != nil && !rx.MatchString(parts[i]) {
+				value, ok := strings.CutSuffix(parts[i], seg.suffix)
+				if !ok {
 					matched = false
 					break
 				}
-				pairs = append(pairs, paramPair{key: seg.param, val: parts[i]})
+				if rx := cr.constraints[seg.param]; rx != nil && !rx.MatchString(value) {
+					matched = false
+					break
+				}
+				pairs = append(pairs, paramPair{key: seg.param, val: value})
 			} else if parts[i] != seg.literal {
 				matched = false
 				break

@@ -34,18 +34,19 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	in := &Snapshot{
 		Version: 1,
 		App: AppConfig{
-			Name:          "Ducien",
-			ModuleName:    "Tal",
+			Name:          "Blog",
+			ModuleName:    "Blog",
 			DefaultLocale: "sr",
 		},
 		Security: SecurityConfig{
-			AllowedHosts:      []string{"ducien.com"},
-			SessionCookieName: "_tal_session",
+			AllowedHosts:      []string{"example.test"},
+			SessionCookieName: "_blog_session",
 		},
 		Models: []Model{
 			{
 				Name:       "User",
 				TableName:  "users",
+				Adapter:    "sqlite3",
 				PrimaryKey: "id",
 				Columns: []Column{
 					{Name: "id", Type: "integer", SQLType: "bigint", Nullable: false},
@@ -54,8 +55,9 @@ func TestSnapshotRoundTrip(t *testing.T) {
 			},
 		},
 		Routes: []Route{
-			{Name: "privacy", Verb: "GET", Pattern: "/:locale/privacy", Controller: "public_pages", Action: "privacy"},
+			{Name: "privacy", Verb: "GET", Pattern: "/:locale/privacy(.:format)", Controller: "public_pages", Action: "privacy", DynamicConstraint: true},
 		},
+		Controllers: []Controller{{Name: "PublicPagesController", Actions: []Method{{Name: "privacy", Owner: "PublicPagesController", Source: "app/controllers/public_pages_controller.rb", Line: 3, RITE: "AQID"}}, Callbacks: []Callback{{Kind: "before", Filter: "check_locale", Conditional: true}}}},
 		I18n: I18nMap{
 			"en": {"privacy_policy": "Privacy Policy"},
 		},
@@ -72,11 +74,17 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if out.App.Name != "Ducien" || out.Security.SessionCookieName != "_tal_session" {
+	if out.App.Name != "Blog" || out.Security.SessionCookieName != "_blog_session" {
 		t.Fatalf("unexpected round-trip app/security: %+v", out)
 	}
 	if len(out.Models) != 1 || out.Models[0].Name != "User" {
 		t.Fatalf("unexpected models: %+v", out.Models)
+	}
+	if out.Models[0].Adapter != "sqlite3" || out.Routes[0].Pattern != "/:locale/privacy(.:format)" || !out.Routes[0].DynamicConstraint {
+		t.Fatalf("unexpected database and routing metadata: %+v", out)
+	}
+	if len(out.Controllers) != 1 || out.Controllers[0].Actions[0].RITE != "AQID" || !out.Controllers[0].Callbacks[0].Conditional {
+		t.Fatalf("unexpected controller metadata: %+v", out.Controllers)
 	}
 	if out.I18n["en"]["privacy_policy"] != "Privacy Policy" {
 		t.Fatalf("unexpected i18n: %+v", out.I18n)

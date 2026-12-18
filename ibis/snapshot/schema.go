@@ -10,29 +10,37 @@ import (
 
 // Snapshot is the root JSON IR captured from a booted Rails application.
 type Snapshot struct {
-	Version  int            `json:"version"`
-	App      AppConfig      `json:"app"`
-	Security SecurityConfig `json:"security"`
-	Models   []Model        `json:"models"`
-	Routes   []Route        `json:"routes"`
-	I18n     I18nMap        `json:"i18n"`
-	Views    []View         `json:"views"`
-	Assets   AssetTags      `json:"assets"`
+	Version       int            `json:"version"`
+	App           AppConfig      `json:"app"`
+	Security      SecurityConfig `json:"security"`
+	Models        []Model        `json:"models"`
+	SkippedModels []SkippedModel `json:"skipped_models,omitempty"`
+	Routes        []Route        `json:"routes"`
+	Controllers   []Controller   `json:"controllers,omitempty"`
+	Middleware    []string       `json:"middleware,omitempty"`
+	I18n          I18nMap        `json:"i18n"`
+	Views         []View         `json:"views"`
+	Assets        AssetTags      `json:"assets"`
 }
 
 // AppConfig holds application-level defaults and branding metadata.
 type AppConfig struct {
-	Name              string `json:"name"`
-	ModuleName        string `json:"module_name"`
-	DefaultLocale     string `json:"default_locale"`
-	TimeZone          string `json:"time_zone"`
-	BrandName         string `json:"brand_name"`
-	BrandLogoSVG      string `json:"brand_logo_svg"`
-	BrandThemeDay     string `json:"brand_theme_day"`
-	BrandThemeNight   string `json:"brand_theme_night"`
-	BrandSupportEmail string `json:"brand_support_email"`
-	BrandRoadmapURL   string `json:"brand_roadmap_url"`
-	PaddleEnabled     bool   `json:"paddle_enabled"`
+	Name                   string `json:"name"`
+	ModuleName             string `json:"module_name"`
+	JSONEscapeJSSeparators bool   `json:"json_escape_js_separators,omitempty"`
+	NativeJSON             bool   `json:"native_json,omitempty"`
+	NativeI18n             bool   `json:"native_i18n,omitempty"`
+	DefaultLocale          string `json:"default_locale"`
+	TimeZone               string `json:"time_zone"`
+	RailsVersion           string `json:"rails_version,omitempty"`
+	Environment            string `json:"environment,omitempty"`
+	BrandName              string `json:"brand_name"`
+	BrandLogoSVG           string `json:"brand_logo_svg"`
+	BrandThemeDay          string `json:"brand_theme_day"`
+	BrandThemeNight        string `json:"brand_theme_night"`
+	BrandSupportEmail      string `json:"brand_support_email"`
+	BrandRoadmapURL        string `json:"brand_roadmap_url"`
+	PaddleEnabled          bool   `json:"paddle_enabled"`
 }
 
 // SecurityConfig holds HTTP host allowlist and cookie/CSRF settings.
@@ -45,24 +53,46 @@ type SecurityConfig struct {
 	KeyIterations         int      `json:"key_iterations"`
 	CSRFMetaName          string   `json:"csrf_meta_name"`
 	DefaultSecurityHeader bool     `json:"default_security_headers"`
+	NativeSession         bool     `json:"native_session,omitempty"`
+	TurboDefaultSigner    bool     `json:"turbo_default_signer,omitempty"`
+	HostPatterns          bool     `json:"host_patterns,omitempty"`
 }
 
 // Model describes an ActiveRecord::Base subclass and its database schema.
 type Model struct {
-	Name         string        `json:"name"`
-	TableName    string        `json:"table_name"`
-	PrimaryKey   string        `json:"primary_key"`
-	Columns      []Column      `json:"columns"`
-	Associations []Association `json:"associations,omitempty"`
+	Name                  string        `json:"name"`
+	TableName             string        `json:"table_name"`
+	Adapter               string        `json:"adapter,omitempty"`
+	PrimaryKey            string        `json:"primary_key"`
+	NativeForm            bool          `json:"native_form,omitempty"`
+	NativeNew             bool          `json:"native_new,omitempty"`
+	NativeRelationMethods []string      `json:"native_relation_methods,omitempty"`
+	HumanName             string        `json:"human_name,omitempty"`
+	NativeRead            bool          `json:"native_read,omitempty"`
+	NativeReadIssues      []string      `json:"native_read_issues,omitempty"`
+	PartialPath           string        `json:"partial_path,omitempty"`
+	RouteKey              string        `json:"route_key,omitempty"`
+	SingularKey           string        `json:"singular_key,omitempty"`
+	Columns               []Column      `json:"columns"`
+	Associations          []Association `json:"associations,omitempty"`
+}
+
+// SkippedModel records a model whose schema could not be inspected in the
+// build environment. Such a model requires fallback until its schema is known.
+type SkippedModel struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
 }
 
 // Column describes a single database column on a Model.
 type Column struct {
-	Name     string `json:"name"`
-	SQLType  string `json:"sql_type"`
-	Type     string `json:"type"`
-	Nullable bool   `json:"nullable"`
-	Default  string `json:"default,omitempty"`
+	Name       string `json:"name"`
+	SQLType    string `json:"sql_type"`
+	Type       string `json:"type"`
+	ValueType  string `json:"value_type,omitempty"`
+	Nullable   bool   `json:"nullable"`
+	Default    string `json:"default,omitempty"`
+	HasDefault bool   `json:"has_default,omitempty"`
 }
 
 // Association describes a Rails ActiveRecord association.
@@ -72,17 +102,56 @@ type Association struct {
 	ClassName   string `json:"class_name"`
 	ForeignKey  string `json:"foreign_key,omitempty"`
 	Polymorphic bool   `json:"polymorphic,omitempty"`
+	Scoped      bool   `json:"scoped,omitempty"`
 }
 
 // Route describes an ActionDispatch::Journey route entry.
 type Route struct {
-	Name          string            `json:"name,omitempty"`
-	Verb          string            `json:"verb"`
-	Pattern       string            `json:"pattern"`
-	Controller    string            `json:"controller"`
-	Action        string            `json:"action"`
-	RequiredParts []string          `json:"required_parts,omitempty"`
-	Defaults      map[string]string `json:"defaults,omitempty"`
+	Name              string            `json:"name,omitempty"`
+	Verb              string            `json:"verb"`
+	Pattern           string            `json:"pattern"`
+	Controller        string            `json:"controller"`
+	Action            string            `json:"action"`
+	RequiredParts     []string          `json:"required_parts,omitempty"`
+	Defaults          map[string]string `json:"defaults,omitempty"`
+	Requirements      map[string]string `json:"requirements,omitempty"`
+	Constraints       map[string]string `json:"constraints,omitempty"`
+	DynamicConstraint bool              `json:"dynamic_constraint,omitempty"`
+	Endpoint          string            `json:"endpoint,omitempty"`
+}
+
+// Controller records the actual controller and callback chain Rails initialized.
+type Controller struct {
+	Name       string     `json:"name"`
+	Path       string     `json:"path,omitempty"`
+	Layout     string     `json:"layout,omitempty"`
+	NativeView bool       `json:"native_view,omitempty"`
+	Actions    []Method   `json:"actions"`
+	Callbacks  []Callback `json:"callbacks,omitempty"`
+}
+
+// Method links a resolved Ruby method to its original source and, when
+// captured under Pure, its executable RITE image. A closure may require
+// runtime state that cannot be reconstructed from the image alone.
+type Method struct {
+	Name    string `json:"name"`
+	Owner   string `json:"owner,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	RITE    string `json:"rite_base64,omitempty"`
+	Closure bool   `json:"closure,omitempty"`
+}
+
+type Callback struct {
+	Kind             string   `json:"kind"`
+	Filter           string   `json:"filter,omitempty"`
+	Conditional      bool     `json:"conditional,omitempty"`
+	DynamicCondition bool     `json:"dynamic_condition,omitempty"`
+	Only             []string `json:"only,omitempty"`
+	Except           []string `json:"except,omitempty"`
+	Source           string   `json:"source,omitempty"`
+	BrowserPolicy    string   `json:"browser_policy,omitempty"`
+	Method           *Method  `json:"method,omitempty"`
 }
 
 // I18nMap maps locale -> dotted translation key -> translation template string.
@@ -97,10 +166,11 @@ type View struct {
 
 // AssetTags holds pre-rendered static asset tags from the booted Rails view context.
 type AssetTags struct {
-	ViteClientTag      string `json:"vite_client_tag"`
-	ViteStylesheetTag  string `json:"vite_stylesheet_tag"`
-	ViteJavascriptTag  string `json:"vite_javascript_tag"`
-	MissingAvatarAsset string `json:"missing_avatar_asset"`
+	StaticHelpers      map[string]string `json:"static_helpers,omitempty"`
+	ViteClientTag      string            `json:"vite_client_tag"`
+	ViteStylesheetTag  string            `json:"vite_stylesheet_tag"`
+	ViteJavascriptTag  string            `json:"vite_javascript_tag"`
+	MissingAvatarAsset string            `json:"missing_avatar_asset"`
 }
 
 // GoType maps a Rails/PostgreSQL column type and nullability to an idiomatic Go type.

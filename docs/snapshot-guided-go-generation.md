@@ -1,5 +1,10 @@
 # Snapshot-guided Ruby-to-Go generation
 
+The current Ibis implementation follows the application-specific Rails build
+architecture described in [Ibis Idiomatic Go Rails Compiler](ibis_idiomatic_go.md).
+That document governs current implementation and benchmarking. This earlier
+proposal explores additional Ruby object and method generation techniques.
+
 This is a research proposal for a separate compilation target, potentially in a
 separate project. It is not a proposed change to Pure or Ibis. The target is a
 production Rails application whose booted state can inform generation of a

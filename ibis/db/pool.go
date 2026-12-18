@@ -120,3 +120,27 @@ func (p *Pool) Raw() *pgxpool.Pool {
 	}
 	return p.pool
 }
+
+// OpenPostgresReadOnly opens the live Rails primary database for compiled
+// read queries. pgx automatically caches prepared statements per connection.
+func OpenPostgresReadOnly(ctx context.Context, databaseURL string) (*Pool, error) {
+	u, err := url.Parse(databaseURL)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return nil, fmt.Errorf("ibis/db: unsupported PostgreSQL database URL")
+	}
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	result := &Pool{pool: pool}
+	if err := result.Ping(ctx); err != nil {
+		result.Close()
+		return nil, err
+	}
+	return result, nil
+}

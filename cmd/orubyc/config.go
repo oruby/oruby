@@ -77,6 +77,7 @@ type CompilerConfig struct {
 	IbisSnapshotTop     int      `yaml:"ibis_snapshot_top,omitempty"`
 	IbisTypeFeedback    string   `yaml:"ibis_type_feedback,omitempty"`
 	IbisDir             string   `yaml:"ibis_dir,omitempty"`
+	IbisRails           bool     `yaml:"ibis_rails,omitempty"`
 }
 
 type GemsConfig struct {
@@ -596,6 +597,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	var overrideCheckRBS bool
 	var overrideEmbedPublic, hasEmbedPublic bool
 	var overrideNoGems, overrideNoOrbSource, verbose bool
+	var overrideIbisRails bool
 
 	appendCSV := func(dst []string, raw string) []string {
 		for _, item := range strings.Split(raw, ",") {
@@ -722,6 +724,8 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			overrideIbisSnapshotTop = n
 		case strings.HasPrefix(a, "--ibis-dir="):
 			overrideIbisDir = strings.TrimPrefix(a, "--ibis-dir=")
+		case a == "--ibis-rails":
+			overrideIbisRails = true
 		case a == "--check-rbs":
 			overrideCheckRBS = true
 		case a == "--embed-public":
@@ -809,6 +813,12 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideIbisDir != "" {
 		cfg.Compiler.IbisDir = overrideIbisDir
+	}
+	if overrideIbisRails {
+		cfg.Compiler.IbisRails = true
+	}
+	if cfg.Compiler.IbisRails && !isIbis {
+		return exitFailure("%s build: Rails specialization requires --target=ibis\n", prog)
 	}
 	hasSnapshot := cfg.Compiler.IbisSnapshot != ""
 	hasSnapshotMethods := len(cfg.Compiler.IbisSnapshotMethods) != 0 || cfg.Compiler.IbisSnapshotProfile != ""
