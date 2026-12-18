@@ -5,7 +5,9 @@ package http
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -22,6 +24,19 @@ type RouterStats struct {
 
 // Stats holds process-wide ServeFast counters.
 var Stats RouterStats
+
+// StatsPath, when set from IBIS_STATS_PATH (e.g. /__ibis_stats), makes
+// ServeFast answer GET requests for that path with the counters as JSON.
+// Leave it unset in production.
+var StatsPath = os.Getenv("IBIS_STATS_PATH")
+
+// WriteJSON writes the counters as one JSON object.
+func (s *RouterStats) WriteJSON(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprintf(w, `{"handled":%d,"method":%d,"miss":%d,"fallback":%d}`+"\n",
+		s.Handled.Load(), s.Method.Load(), s.Miss.Load(), s.Fallback.Load())
+}
 
 // ErrFallback signals that a compiled route handler cannot handle the request
 // natively (e.g. unsupported query params, unauthenticated state, or custom host)
@@ -189,6 +204,10 @@ func (rt *Router) match(path string) (HandlerFunc, Params, bool) {
 func (rt *Router) ServeFast(w http.ResponseWriter, r *http.Request) bool {
 	if rt == nil {
 		return false
+	}
+	if StatsPath != "" && r.Method == http.MethodGet && r.URL.Path == StatsPath {
+		Stats.WriteJSON(w)
+		return true
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		Stats.Method.Add(1)
