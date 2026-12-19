@@ -126,3 +126,44 @@ func TestSessionCodecAndSignedCookie(t *testing.T) {
 		t.Fatalf("gotID = %d, want 42", gotID)
 	}
 }
+
+// Strict generated authentication admits only the Rails cookie purpose,
+// configured digest, positive integer identity and unambiguous request syntax.
+func TestSignedRequestInteger(t *testing.T) {
+	verifier, err := NewSignedCookieVerifier(SignedCookieConfig{SecretKeyBase: strings.Repeat("a", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(message, purpose, expiry string) string {
+		envelope := `{"_rails":{"message":"` + base64.StdEncoding.EncodeToString([]byte(message)) + `","exp":` + expiry + `,"pur":"` + purpose + `"}}`
+		data := base64.StdEncoding.EncodeToString([]byte(envelope))
+		mac := hmac.New(sha256.New, verifier.key)
+		_, _ = mac.Write([]byte(data))
+		return data + "--" + hex.EncodeToString(mac.Sum(nil))
+	}
+	valid := sign("42", "cookie.login_ticket", "null")
+	for _, tc := range []struct {
+		name, header, digest string
+		ok                   bool
+	}{
+		{"valid", "preferences=compact; login_ticket=" + valid, "SHA256", true},
+		{"wrong digest", "login_ticket=" + valid, "SHA1", false},
+		{"duplicate", "login_ticket=" + valid + "; login_ticket=" + valid, "SHA256", false},
+		{"quoted", `login_ticket="` + valid + `"`, "SHA256", false},
+		{"wrong purpose", "login_ticket=" + sign("42", "cookie.other", "null"), "SHA256", false},
+		{"missing purpose", "login_ticket=" + sign("42", "", "null"), "SHA256", false},
+		{"expired", "login_ticket=" + sign("42", "cookie.login_ticket", `"2000-01-01T00:00:00Z"`), "SHA256", false},
+		{"negative", "login_ticket=" + sign("-42", "cookie.login_ticket", "null"), "SHA256", false},
+		{"string", "login_ticket=" + sign(`"42"`, "cookie.login_ticket", "null"), "SHA256", false},
+		{"tampered", "login_ticket=" + valid[:len(valid)-1] + "g", "SHA256", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Header.Set("Cookie", tc.header)
+			id, err := verifier.RequestInteger(r, "login_ticket", tc.digest)
+			if tc.ok && (err != nil || id != 42) || !tc.ok && err == nil {
+				t.Fatalf("RequestInteger = %d, %v", id, err)
+			}
+		})
+	}
+}

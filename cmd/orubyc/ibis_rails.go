@@ -63,9 +63,11 @@ func generateIbisRails(projectDir, orbPath, dir string) error {
 const ibisRailsCaptureProgram = `package main
 
 import (
+    "encoding/json"
     "fmt"
     "os"
 
+    "github.com/oruby/oruby/ibis/codegen"
     "github.com/oruby/oruby/ibis/snapshot"
     "github.com/oruby/oruby/pure"
 )
@@ -90,7 +92,33 @@ func capture() error {
         mrb.ReportException("Rails snapshot", err)
         return fmt.Errorf("extracting Rails semantics: %w", err)
     }
-    return nil
+    snap, err := snapshot.ReadFile(os.Args[3])
+    if err != nil { return err }
+    queries, helpers := codegen.BuildSpecs(snap)
+    snap.QueryCaptureAttempted = true
+    snap.HelperCaptureAttempted = true
+    // Both compilers use the same initialized Rails application.
+    captureJSON := func(name, script string, specs any) ([]byte,error) {
+        input, output := os.Args[3]+"."+name+"-specs", os.Args[3]+"."+name+"-capture"
+        defer os.Remove(input)
+        defer os.Remove(output)
+        data,err := json.Marshal(specs)
+        if err != nil { return nil,err }
+        if err := os.WriteFile(input,data,0o600); err != nil { return nil,err }
+        mrb.DefineGlobalConst("ARGV",mrb.Value([]string{input,output}))
+        if _,err := mrb.EvalString(script,"ibis/snapshot/"+name+"_capture.rb",1,mrb.TopSelf(),nil);err != nil { return nil,err }
+        return os.ReadFile(output)
+    }
+    if len(queries)!=0 {
+        data,err:=captureJSON("query",snapshot.CompileQueryScript,queries)
+        if err!=nil { snap.QueryCaptureError=err.Error() } else if err:=json.Unmarshal(data,&snap.Queries); err!=nil { return err }
+    }
+    if len(helpers)!=0 {
+        data,err:=captureJSON("helper",snapshot.CompileHelperScript,helpers)
+        if err!=nil { snap.HelperCaptureError=err.Error() } else if err:=json.Unmarshal(data,&snap.Helpers);err!=nil { return err }
+    }
+
+    return snapshot.WriteFile(os.Args[3],snap)
 }
 
 func main() {

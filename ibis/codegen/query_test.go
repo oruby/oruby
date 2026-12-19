@@ -19,7 +19,7 @@ func relationMethod(t *testing.T, name string, symbols []string, code []byte, po
 	for i, symbol := range symbols {
 		syms[i] = vm.Intern(symbol)
 	}
-	irep := &pure.Irep{Nlocals: 2, Nregs: 6, Syms: syms, Iseq: code, Pool: pool}
+	irep := &pure.Irep{Nlocals: 2, Nregs: 12, Syms: syms, Iseq: code, Pool: pool}
 	return snapshot.Method{Name: name, RITE: base64.StdEncoding.EncodeToString(pure.DumpIrep(vm, irep, 0, ""))}
 }
 
@@ -52,7 +52,7 @@ func TestLowerApplicationRelations(t *testing.T) {
 	vm := pure.MrbOpen()
 	defer vm.Close()
 	plan := lowerQuery(vm, snap, index)
-	if plan == nil || plan.Model.Name != "Entry" || plan.Assign != "@entries" || len(plan.Associations) != 1 || plan.Associations[0].Name != "notes" || plan.OrderColumn != "created_at" || !plan.Descending {
+	if plan == nil || plan.Model.Name != "Entry" || plan.Assign != "@entries" || len(plan.Associations) != 1 || plan.Associations[0].Name != "notes" || len(plan.Orders) != 1 || plan.Orders[0].Column != "created_at" || !plan.Orders[0].Descending {
 		t.Fatalf("unexpected index plan: %+v", plan)
 	}
 	plan = lowerQuery(vm, snap, find)
@@ -70,7 +70,7 @@ func TestEmitCountOnlyQuery(t *testing.T) {
 	// loads the associated objects for a view which only reads their count.
 	model := snapshot.Model{Name: "Entry", TableName: "entries", PrimaryKey: "id", Columns: []snapshot.Column{{Name: "id", Type: "integer"}, {Name: "created_at", Type: "datetime"}}}
 	target := snapshot.Model{Name: "Note", TableName: "notes", PrimaryKey: "id"}
-	plan := &queryPlan{Model: &model, Associations: []associationPlan{{Association: &snapshot.Association{Name: "notes", ClassName: "Note", ForeignKey: "entry_id"}, CountOnly: true}}, OrderColumn: "created_at", Columns: model.Columns[:1]}
+	plan := &queryPlan{Model: &model, Associations: []associationPlan{{Association: &snapshot.Association{Name: "notes", ClassName: "Note", ForeignKey: "entry_id"}, CountOnly: true}}, Orders: []orderTerm{{Column: "created_at"}}, Columns: model.Columns[:1]}
 	page := &compiledPage{name: "testPage", plan: plan}
 	var out bytes.Buffer
 	emitQuery(&out, &snapshot.Snapshot{Models: []snapshot.Model{model, target}}, page)
@@ -135,5 +135,61 @@ func TestLowerFilteredPostgresRelation(t *testing.T) {
 	snap.Models[0].NativeRelationMethods = nil
 	if lowerQuery(vm, snap, method) != nil {
 		t.Fatal("uncaptured relation method should fall back")
+	}
+}
+
+func TestLowerDynamicRelation(t *testing.T) {
+	method := relationMethod(t, "search", []string{"Product", "category", "params", "expect", "where", "price", "asc", "id", "desc", "order", "limit", "offset", "to_i", "@products"}, []byte{
+		byte(pure.OpENTER), 0, 0, 0,
+		byte(pure.OpGETCONST), 2, 0,
+		byte(pure.OpLOADSYM), 3, 1,
+		byte(pure.OpSSEND), 4, 2, 0,
+		byte(pure.OpLOADSYM), 5, 1,
+		byte(pure.OpSEND), 4, 3, 1,
+		byte(pure.OpSEND), 2, 4, 16,
+		byte(pure.OpLOADSYM), 3, 5,
+		byte(pure.OpLOADSYM), 4, 6,
+		byte(pure.OpLOADSYM), 5, 7,
+		byte(pure.OpLOADSYM), 6, 8,
+		byte(pure.OpSEND), 2, 9, 32,
+		byte(pure.OpSSEND), 3, 2, 0,
+		byte(pure.OpLOADSYM), 4, 10,
+		byte(pure.OpSEND), 3, 3, 1,
+		byte(pure.OpSEND0), 3, 12,
+		byte(pure.OpSEND), 2, 10, 1,
+		byte(pure.OpSSEND), 3, 2, 0,
+		byte(pure.OpLOADSYM), 4, 11,
+		byte(pure.OpGETIDX), 3,
+		byte(pure.OpSEND0), 3, 12,
+		byte(pure.OpSEND), 2, 11, 1,
+		byte(pure.OpSETIV), 2, 13,
+		byte(pure.OpRETURN), 2,
+	})
+	model := snapshot.Model{Name: "Product", TableName: "products", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		NativeRelationMethods: []string{"where", "limit", "offset"}, Columns: []snapshot.Column{
+			{Name: "id", Type: "integer"}, {Name: "category", Type: "string", ValueType: "ActiveModel::Type::String"}, {Name: "price", Type: "integer"},
+		}}
+	snap := &snapshot.Snapshot{Models: []snapshot.Model{model}}
+	vm := pure.MrbOpen()
+	defer vm.Close()
+	plan := lowerQuery(vm, snap, method)
+	if plan == nil || len(plan.Orders) != 2 || len(plan.inputs()) != 3 {
+		t.Fatalf("unexpected query plan: %+v", plan)
+	}
+	plan.Columns = model.Columns[:1]
+	var out bytes.Buffer
+	emitQuery(&out, snap, &compiledPage{name: "products", plan: plan})
+	for _, want := range []string{
+		`WHERE \"category\" = $1 ORDER BY \"price\" ASC, \"id\" DESC LIMIT $2 OFFSET $3`,
+		"input0 string, input1 int64, input2 int64",
+		"db.Query(ctx, productsSQL, input0, input1, input2)",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, out.String())
+		}
+	}
+	snap.Models[0].NativeRelationMethods = []string{"where", "limit"}
+	if lowerQuery(vm, snap, method) != nil {
+		t.Fatal("overridden offset must use Rails")
 	}
 }

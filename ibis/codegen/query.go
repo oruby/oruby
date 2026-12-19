@@ -12,16 +12,27 @@ import (
 // without evaluating arbitrary Ruby. Identifiers are resolved against the
 // captured schema; request values are bound as SQL parameters.
 type queryPlan struct {
-	Model         *snapshot.Model
-	Assign        string
-	Associations  []associationPlan
-	OrderColumn   string
-	Filters       []queryFilter
-	Limit, Offset *int64
-	Fresh         bool
-	Descending    bool
-	Param         string
-	Columns       []snapshot.Column
+	Model                   *snapshot.Model
+	Assign                  string
+	Associations            []associationPlan
+	Orders                  []orderTerm
+	Filters                 []queryFilter
+	Limit, Offset           *int64
+	LimitParam, OffsetParam string
+	Fresh                   bool
+	Param                   string
+	Columns                 []snapshot.Column
+	Steps                   []relationStep
+	UsesScopes              bool
+}
+
+type relationStep struct {
+	Name    string
+	Filters []queryFilter
+	Orders  []orderTerm
+	Value   any
+	Scope   string
+	Args    []any
 }
 
 type associationPlan struct {
@@ -45,7 +56,76 @@ type queryFilter struct {
 	Value  any
 }
 
+type orderTerm struct {
+	Column     string
+	Descending bool
+}
+
+// queryInput is a scalar request value bound to a prepared query. A paging
+// input accepts only canonical nonnegative integers; other Ruby coercions
+// remain in Rails.
+type queryInput struct {
+	Name        string
+	Type        string
+	Nonnegative bool
+	Session     bool
+	Current     bool
+}
+
+func (p *queryPlan) inputs() []queryInput {
+	var inputs []queryInput
+	add := func(in queryInput) {
+		for _, existing := range inputs {
+			if existing == in {
+				return
+			}
+		}
+		inputs = append(inputs, in)
+	}
+	for _, filter := range p.Filters {
+		if in, ok := filter.Value.(queryInput); ok {
+			add(in)
+		}
+	}
+	for _, name := range []string{p.LimitParam, p.OffsetParam} {
+		if name != "" {
+			add(queryInput{Name: name, Type: "int64", Nonnegative: true})
+		}
+	}
+	return inputs
+}
+
 func (p *queryPlan) readsDB() bool { return p.Model != nil && !p.Fresh }
+
+// postgresBatchSize is the number of independent queries that can be sent
+// together. A primary-key lookup can queue the parent and its children at
+// once. A collection must first load its parents to determine the child IDs.
+func (p *queryPlan) postgresBatchSize() int {
+	if !p.readsDB() || p.Model.Adapter != "postgresql" {
+		return 0
+	}
+	children := 0
+	for _, association := range p.Associations {
+		if association.Macro == "has_many" && !association.CountOnly {
+			children++
+		}
+	}
+	if p.Param != "" {
+		// A scoped lookup must establish access to the parent before loading
+		// its children.
+		if children > 0 && len(p.Filters) == 0 {
+			return children + 1
+		}
+		if children > 1 {
+			return children
+		}
+		return 0
+	}
+	if children > 1 {
+		return children
+	}
+	return 0
+}
 
 func modelByName(snap *snapshot.Snapshot, name string) *snapshot.Model {
 	for i := range snap.Models {
@@ -65,6 +145,45 @@ func columnByName(model *snapshot.Model, name string) *snapshot.Column {
 	return nil
 }
 
+func usableAssociationField(model *snapshot.Model, assoc *snapshot.Association) bool {
+	field := goIdent(assoc.Name)
+	for _, col := range model.Columns {
+		if goIdent(col.Name) == field {
+			return false
+		}
+	}
+	for _, other := range model.Associations {
+		if other.Name != assoc.Name && goIdent(other.Name) == field {
+			return false
+		}
+	}
+	return true
+}
+
+func validAssociation(snap *snapshot.Snapshot, model *snapshot.Model, assoc *snapshot.Association) bool {
+	if assoc.Scoped || assoc.Polymorphic || !usableAssociationField(model, assoc) {
+		return false
+	}
+	target := modelByName(snap, assoc.ClassName)
+	if target == nil || !target.NativeRead || target.Adapter != model.Adapter {
+		return false
+	}
+	pk := columnByName(target, target.PrimaryKey)
+	if pk == nil || snapshot.GoType(pk.Type, pk.Nullable) != "int64" {
+		return false
+	}
+	var fk *snapshot.Column
+	switch assoc.Macro {
+	case "has_many":
+		fk = columnByName(target, assoc.ForeignKey)
+	case "belongs_to":
+		fk = columnByName(model, assoc.ForeignKey)
+	default:
+		return false
+	}
+	return fk != nil && snapshot.GoType(fk.Type, fk.Nullable) == "int64"
+}
+
 func associationByName(model *snapshot.Model, name string) *snapshot.Association {
 	for i := range model.Associations {
 		if model.Associations[i].Name == name {
@@ -75,12 +194,18 @@ func associationByName(model *snapshot.Model, name string) *snapshot.Association
 }
 
 type decodedMethod struct {
-	vm   *pure.MrbState
-	irep *pure.Irep
-	ops  []pure.Insn
+	vm         *pure.MrbState
+	irep       *pure.Irep
+	ops        []pure.Insn
+	scopeBody  bool
+	scopeArity int
 }
 
 func readMethod(vm *pure.MrbState, method snapshot.Method) *decodedMethod {
+	return readMethodArity(vm, method, 0)
+}
+
+func readMethodArity(vm *pure.MrbState, method snapshot.Method, arity int) *decodedMethod {
 	if method.Closure || method.RITE == "" {
 		return nil
 	}
@@ -108,7 +233,7 @@ func readMethod(vm *pure.MrbState, method snapshot.Method) *decodedMethod {
 		d.ops = append(d.ops, op)
 		pc = op.Next
 	}
-	if len(d.ops) < 2 || d.ops[0].Op != pure.OpENTER || d.ops[0].A != 0 {
+	if len(d.ops) < 2 || d.ops[0].Op != pure.OpENTER || d.ops[0].A != uint32(arity)<<18 {
 		return nil
 	}
 	return d
@@ -150,98 +275,243 @@ func lowerQuery(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Meth
 		plan.Fresh = true
 		return plan
 	}
-	// Model.find(params.expect(:id))
-	if len(ops) == 4 && ops[0].Op == pure.OpSSEND && ops[0].A == reg+1 && ops[0].C == 0 && d.symbol(ops[0].B) == "params" &&
-		ops[1].Op == pure.OpLOADSYM && ops[1].A == reg+2 && d.call(ops[2], reg+1, "expect", 1) && d.call(ops[3], reg, "find", 1) {
+	// A primary-key lookup reads the route parameter. Query-parameter
+	// lookups use the relation path below.
+	if name, n := d.parameter(ops, reg+1); n != 0 && len(ops) == n+1 && d.call(ops[n], reg, "find", 1) {
 		pk := columnByName(model, model.PrimaryKey)
 		if pk == nil || snapshot.GoType(pk.Type, pk.Nullable) != "int64" {
 			return nil
 		}
-		plan.Param = d.symbol(ops[1].B)
-		if plan.Param == "" {
-			return nil
-		}
+		plan.Param = name
 		return plan
 	}
-	// Recognize a chain of independent, side-effect-free relation operations.
-	// Order is required for lists so the application defines row ordering.
+	// Compose read-only relation calls from their register operands.
 	for len(ops) > 0 {
-		switch {
-
-		case len(ops) >= 3 && ops[0].Op == pure.OpLOADSYM && ops[0].A == reg+1 && ops[1].Op == pure.OpLOADSYM && ops[1].A == reg+2 && d.call(ops[2], reg, "order", 16):
-			if plan.OrderColumn != "" {
+		if name, n := d.parameter(ops, reg+1); n != 0 && len(ops) == n+1 && d.call(ops[n], reg, "find", 1) {
+			pk := columnByName(model, model.PrimaryKey)
+			if !containsString(model.NativeRelationMethods, "find") || len(plan.Filters) == 0 ||
+				pk == nil || snapshot.GoType(pk.Type, pk.Nullable) != "int64" ||
+				len(plan.Orders) != 0 || plan.Limit != nil || plan.Offset != nil || plan.LimitParam != "" || plan.OffsetParam != "" {
 				return nil
 			}
-			plan.OrderColumn = d.symbol(ops[0].B)
-			order := d.symbol(ops[1].B)
-			if columnByName(model, plan.OrderColumn) == nil || (order != "asc" && order != "desc") {
-				return nil
-			}
-			plan.Descending = order == "desc"
-			ops = ops[3:]
-		case len(ops) >= 3 && ops[0].Op == pure.OpLOADSYM && ops[0].A == reg+1 && ops[1].A == reg+2 && d.call(ops[2], reg, "where", 16):
-			if !containsString(model.NativeRelationMethods, "where") {
-				return nil
-			}
-			col := columnByName(model, d.symbol(ops[0].B))
-			if col == nil {
-				return nil
-			}
-			value, ok := d.filterValue(*col, ops[1])
-			if !ok {
-				return nil
-			}
-			plan.Filters = append(plan.Filters, queryFilter{Column: col.Name, Value: value})
-			ops = ops[3:]
-		case len(ops) >= 2 && ops[0].A == reg+1 && (d.call(ops[1], reg, "limit", 1) || d.call(ops[1], reg, "offset", 1)):
-			name := d.symbol(ops[1].B)
-			if !containsString(model.NativeRelationMethods, name) {
-				return nil
-			}
-			value, ok := d.integer(ops[0])
-			if !ok || value < 0 {
-				return nil
-			}
-			if name == "limit" {
-				if plan.Limit != nil {
-					return nil
-				}
-				plan.Limit = &value
-			} else {
-				if plan.Offset != nil {
-					return nil
-				}
-				plan.Offset = &value
-			}
-			ops = ops[2:]
-		default:
-			// includes(:first, :second, ...) uses consecutive symbol arguments.
-			n := 0
-			for n < len(ops) && n < 14 && ops[n].Op == pure.OpLOADSYM && ops[n].A == reg+uint32(n)+1 {
-				n++
-			}
-			if n == 0 || n >= len(ops) || !d.call(ops[n], reg, "includes", uint16(n)) {
-				return nil
-			}
-			for _, op := range ops[:n] {
-				assoc := associationByName(model, d.symbol(op.B))
-				if assoc == nil || assoc.Macro != "has_many" || assoc.Polymorphic || assoc.Scoped {
-					return nil
-				}
-				target := modelByName(snap, assoc.ClassName)
-				if target == nil || !target.NativeRead || target.Adapter != model.Adapter || columnByName(target, assoc.ForeignKey) == nil {
-					return nil
-				}
-				plan.association(assoc)
-			}
-			ops = ops[n+1:]
+			plan.Param = name
+			return plan
 		}
+		if n := d.lowerWhere(plan, ops, reg); n != 0 {
+			ops = ops[n:]
+			continue
+		}
+		if n := d.lowerOrder(plan, ops, reg); n != 0 {
+			ops = ops[n:]
+			continue
+		}
+		if n := d.lowerPage(plan, ops, reg); n != 0 {
+			ops = ops[n:]
+			continue
+		}
+		if n := d.lowerScope(plan, ops, reg); n != 0 {
+			ops = ops[n:]
+			continue
+		}
+		// includes(:first, :second, ...) uses consecutive symbol arguments.
+		n := 0
+		for n < len(ops) && n < 14 && ops[n].Op == pure.OpLOADSYM && ops[n].A == reg+uint32(n)+1 {
+			n++
+		}
+		if n == 0 || n >= len(ops) || !d.call(ops[n], reg, "includes", uint16(n)) {
+			return nil
+		}
+		for _, op := range ops[:n] {
+			assoc := associationByName(model, d.symbol(op.B))
+			if assoc == nil || !validAssociation(snap, model, assoc) {
+				return nil
+			}
+			plan.association(assoc)
+		}
+		ops = ops[n+1:]
 	}
-	if plan.OrderColumn == "" || (plan.Offset != nil && plan.Limit == nil) {
+	if len(plan.Orders) == 0 || ((plan.Offset != nil || plan.OffsetParam != "") && plan.Limit == nil && plan.LimitParam == "") {
 		return nil
 	}
 
 	return plan
+}
+
+// parameter recognizes Rails' scalar parameter access through expect or [].
+// Runtime dispatch validates the actual request shape before executing SQL.
+func (d *decodedMethod) parameter(ops []pure.Insn, reg uint32) (string, int) {
+	if d.scopeBody || len(ops) < 3 || ops[0].A != reg || d.symbol(ops[0].B) != "params" ||
+		(ops[0].Op != pure.OpSSEND && ops[0].Op != pure.OpSSEND0) || ops[0].C != 0 ||
+		ops[1].Op != pure.OpLOADSYM || ops[1].A != reg+1 {
+		return "", 0
+	}
+	if !(d.call(ops[2], reg, "expect", 1) || d.call(ops[2], reg, "[]", 1) || (ops[2].Op == pure.OpGETIDX && ops[2].A == reg)) {
+		return "", 0
+	}
+	name := d.symbol(ops[1].B)
+	if !queryParameterName(name) {
+		return "", 0
+	}
+	return name, 3
+}
+
+func queryParameterName(name string) bool {
+	if name == "" || name == "controller" || name == "action" || name == "format" || name == "_method" {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *decodedMethod) lowerWhere(plan *queryPlan, ops []pure.Insn, reg uint32) int {
+	if !containsString(plan.Model.NativeRelationMethods, "where") {
+		return 0
+	}
+	var filters []queryFilter
+	for pos := 0; pos < len(ops) && len(filters) < 14; {
+		keyReg := reg + 1 + uint32(2*len(filters))
+		key := ops[pos]
+		if key.Op != pure.OpLOADSYM || key.A != keyReg || pos+1 >= len(ops) {
+			return 0
+		}
+		col := columnByName(plan.Model, d.symbol(key.B))
+		if col == nil || !nativeFilterColumn(*col) {
+			return 0
+		}
+		for _, f := range filters {
+			if f.Column == col.Name {
+				return 0
+			}
+		}
+		pos++
+		var value any
+		if name, n := d.parameter(ops[pos:], keyReg+1); n != 0 {
+			typ := snapshot.GoType(col.Type, false)
+			if typ != "string" && typ != "int64" {
+				return 0
+			}
+			pos += n
+			if pos < len(ops) && d.call(ops[pos], keyReg+1, "to_i", 0) {
+				if typ != "int64" {
+					return 0
+				}
+				pos++
+			}
+			value = queryInput{Name: name, Type: typ}
+		} else if name, n := d.sessionParameter(ops[pos:], keyReg+1); n != 0 {
+			if snapshot.GoType(col.Type, false) != "int64" {
+				return 0
+			}
+			pos += n
+			value = queryInput{Name: name, Type: "int64", Session: true}
+		} else if name, n := d.currentParameter(ops[pos:], keyReg+1); n != 0 {
+			if snapshot.GoType(col.Type, false) != "int64" {
+				return 0
+			}
+			pos += n
+			value = queryInput{Name: name, Type: "int64", Current: true}
+		} else {
+			if ops[pos].A != keyReg+1 {
+				return 0
+			}
+			if d.scopeBody && ops[pos].Op == pure.OpMOVE && ops[pos].B > 0 && int(ops[pos].B) <= d.scopeArity {
+				value = scopeArgument{Index: int(ops[pos].B) - 1, Column: *col}
+			} else {
+				v, ok := d.filterValue(*col, ops[pos])
+				if !ok {
+					return 0
+				}
+				value = v
+			}
+			pos++
+		}
+		filters = append(filters, queryFilter{Column: col.Name, Value: value})
+		if pos < len(ops) && d.call(ops[pos], reg, "where", uint16(16*len(filters))) {
+			plan.Filters = append(plan.Filters, filters...)
+			plan.Steps = append(plan.Steps, relationStep{Name: "where", Filters: filters})
+			return pos + 1
+		}
+	}
+	return 0
+}
+
+func (d *decodedMethod) lowerOrder(plan *queryPlan, ops []pure.Insn, reg uint32) int {
+	var orders []orderTerm
+	for pos := 0; pos+2 < len(ops) && len(orders) < 14; pos += 2 {
+		keyReg := reg + 1 + uint32(pos)
+		key, direction := ops[pos], ops[pos+1]
+		if key.Op != pure.OpLOADSYM || key.A != keyReg || direction.Op != pure.OpLOADSYM || direction.A != keyReg+1 {
+			return 0
+		}
+		col, order := d.symbol(key.B), d.symbol(direction.B)
+		if columnByName(plan.Model, col) == nil || (order != "asc" && order != "desc") {
+			return 0
+		}
+		// Duplicate ordering keys within a Ruby hash can change its meaning.
+		for _, item := range orders {
+			if item.Column == col {
+				return 0
+			}
+		}
+		orders = append(orders, orderTerm{Column: col, Descending: order == "desc"})
+		if d.call(ops[pos+2], reg, "order", uint16(16*len(orders))) {
+			plan.Orders = append(plan.Orders, orders...)
+			plan.Steps = append(plan.Steps, relationStep{Name: "order", Orders: orders})
+			return pos + 3
+		}
+	}
+	return 0
+}
+
+func (d *decodedMethod) lowerPage(plan *queryPlan, ops []pure.Insn, reg uint32) int {
+	if len(ops) < 2 {
+		return 0
+	}
+	name, n := d.parameter(ops, reg+1)
+	var literal *int64
+	if n == 0 {
+		value, ok := d.integer(ops[0])
+		if ops[0].A != reg+1 || !ok || value < 0 {
+			return 0
+		}
+		literal = &value
+		n = 1
+	} else if n < len(ops) && d.call(ops[n], reg+1, "to_i", 0) {
+		n++
+	}
+	if n >= len(ops) {
+		return 0
+	}
+	method := d.symbol(ops[n].B)
+	if !containsString(plan.Model.NativeRelationMethods, method) || !d.call(ops[n], reg, method, 1) {
+		return 0
+	}
+	switch method {
+	case "limit":
+		if plan.Limit != nil || plan.LimitParam != "" {
+			return 0
+		}
+		plan.Limit, plan.LimitParam = literal, name
+	case "offset":
+		if plan.Offset != nil || plan.OffsetParam != "" {
+			return 0
+		}
+		plan.Offset, plan.OffsetParam = literal, name
+	default:
+		return 0
+	}
+	var operand any
+	if literal != nil {
+		operand = *literal
+	} else {
+		operand = queryInput{Name: name, Type: "int64", Nonnegative: true}
+	}
+	plan.Steps = append(plan.Steps, relationStep{Name: method, Value: operand})
+	return n + 1
 }
 
 func (d *decodedMethod) integer(op pure.Insn) (int64, bool) {
@@ -261,7 +531,7 @@ func (d *decodedMethod) integer(op pure.Insn) (int64, bool) {
 }
 
 func (d *decodedMethod) filterValue(col snapshot.Column, op pure.Insn) (any, bool) {
-	if !nativeScalarColumns([]snapshot.Column{col}) {
+	if !nativeFilterColumn(col) {
 		return nil, false
 	}
 	if op.Op == pure.OpLOADNIL {
@@ -277,8 +547,20 @@ func (d *decodedMethod) filterValue(col snapshot.Column, op pure.Insn) (any, boo
 				return string(pool.Str), true
 			}
 		}
+	case "bool":
+		if op.Op == pure.OpLOADTRUE {
+			return true, true
+		}
+		if op.Op == pure.OpLOADFALSE {
+			return false, true
+		}
 	}
 	return nil, false
+}
+
+func nativeFilterColumn(col snapshot.Column) bool {
+	return nativeScalarColumns([]snapshot.Column{col}) ||
+		(snapshot.GoType(col.Type, false) == "bool" && col.ValueType == "ActiveModel::Type::Boolean")
 }
 
 func emptyAction(vm *pure.MrbState, method snapshot.Method) bool {

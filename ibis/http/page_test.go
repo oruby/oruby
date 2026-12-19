@@ -45,6 +45,12 @@ func TestPageSessionTokensAndReuse(t *testing.T) {
 	if _, _, err := codec.PageSession(r); err == nil {
 		t.Fatal("unexpected cookie should fall back")
 	}
+	if newCookie, reused, err := codec.CompiledPageSession(r); err != nil || newCookie != "" || reused.raw != page.raw {
+		t.Fatalf("compiled page should reuse the session with other cookies: %v", err)
+	}
+	if _, _, err := codec.CompiledPageSession(r, "member_id"); err == nil {
+		t.Fatal("anonymous cookie should never satisfy a session guard")
+	}
 	r.Header.Set("Cookie", "_ga=GA1.1.1; "+strings.SplitN(cookie, ";", 2)[0]+"; _gid=x")
 	if newCookie, reused, err := codec.PageSession(r); err != nil || newCookie != "" || reused.raw != page.raw {
 		t.Fatalf("analytics cookies should be ignored: %v", err)
@@ -56,6 +62,16 @@ func TestPageSessionTokensAndReuse(t *testing.T) {
 	r.Header.Set("Cookie", strings.SplitN(cookie, ";", 2)[0]+"; "+strings.SplitN(cookie, ";", 2)[0])
 	if _, _, err := codec.PageSession(r); err == nil {
 		t.Fatal("duplicate session cookie should fall back")
+	}
+	if _, _, err := codec.CompiledPageSession(r); err == nil {
+		t.Fatal("duplicate session cookie must also fall back on compiled pages")
+	}
+	name, value, _ := strings.Cut(strings.SplitN(cookie, ";", 2)[0], "=")
+	for _, header := range []string{name + `="` + value + `"`, "other=1;\t" + name + "=" + value, name + "=" + value + " ; other=1"} {
+		r.Header.Set("Cookie", header)
+		if _, _, err := codec.CompiledPageSession(r); err == nil {
+			t.Fatal("cookie that Rack would parse differently must fall back")
+		}
 	}
 	if _, err := codec.Decrypt("YQ==--Yg==--Yw=="); err == nil {
 		t.Fatal("invalid nonce should be rejected")

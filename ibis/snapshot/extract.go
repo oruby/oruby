@@ -7,3 +7,15 @@ import _ "embed"
 //
 //go:embed extract_rails.rb
 var ExtractScript string
+
+// CompileQueryScript compiles the native query specifications in the live
+// build-time Rails process.
+//
+//go:embed compile_queries.rb
+var CompileQueryScript string
+
+// CompileHelperScript captures the HTML composition of verified helper calls
+// in the initialized Rails view context.
+//
+//go:embed compile_helpers.rb
+var CompileHelperScript string

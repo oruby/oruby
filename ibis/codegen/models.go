@@ -70,9 +70,16 @@ var _ = time.Time{}
 		}
 		for _, assoc := range m.Associations {
 			field := goIdent(assoc.Name)
-			if assoc.Macro == "has_many" && !assoc.Scoped && !assoc.Polymorphic && modelByName(snap, assoc.ClassName) != nil && !seen[field] {
+			if assoc.Scoped || assoc.Polymorphic || modelByName(snap, assoc.ClassName) == nil || seen[field] {
+				continue
+			}
+			switch assoc.Macro {
+			case "has_many":
 				fmt.Fprintf(&b, "\t%s []%s\n", field, modelType(assoc.ClassName))
 				fmt.Fprintf(&b, "\tibisCount%s int\n", field)
+				seen[field] = true
+			case "belongs_to":
+				fmt.Fprintf(&b, "\t%s *%s\n", field, modelType(assoc.ClassName))
 				seen[field] = true
 			}
 		}

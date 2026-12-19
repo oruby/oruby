@@ -179,9 +179,10 @@ Summary. Keep the expanded compiler. The original HTML routes retain approximate
 
 Create the fixture from the existing blog's Rails boilerplate and locked
 gems. PostgreSQL 18.7 and the locally installed MRI pg gem were used.
-The catalog has five products and two associations per product, with
-filtering/pagination selecting two products on the index. It uses its own
-controller actions, models, templates and I18n keys.
+At this benchmark the catalog had five products and two associations per
+product, with filtering/pagination selecting two products on the index.
+The fixture has since gained a supplier association and request-driven
+queries, measured in the next section.
 
 ```sh
 sh bench/rails/create-catalog.sh
@@ -221,3 +222,533 @@ The generated compilation reports are located at
 native routes, while the blog reports seven native route variants. Both use
 the same generic compiler rules. RSS, allocation profiles and production
 workload coverage remain to be measured for this phase.
+
+
+### Rails SQL capture, query parameters and belongs-to joins (2026-12-18)
+
+Primary SQL now comes from the initialized application's ActiveRecord adapter
+at build time. Ibis derives the typed projection and relation operations from
+the controller bytecode and view usage, then Rails compiles the projection
+with its bind-aware Arel visitor. Each captured query is keyed by its
+structural fingerprint. Synthetic compile-time inputs are replaced by
+positional runtime input references. No application records are captured.
+
+The extended catalog includes a nonnullable supplier association, two
+has-many associations and two new dynamic routes. Its search route has a
+category filter, multi-column order, limit and offset. Its filter route
+uses two typed where predicates. Both use a joined supplier projection
+and correlated association counts. All four database-backed native routes
+report `sql_source: rails` in their compilation reports. The static about
+route is also compiled.
+
+The parity harness validates multiple input values, empty pages, SQL-looking
+input as a bound string, noncanonical integer coercion, duplicate and
+nested keys, missing keys, and extra parameters. Unexpected request shapes
+run through Rails. Both SQLite and PostgreSQL fixtures pass the 15 query
+parity scenarios and every measured native request.
+
+```sh
+sh bench/rails/create-catalog.sh ibis_catalog_queries
+# Use the default SQLite stage, or set IBIS_PRIMARY_DATABASE_URL to a
+# disposable PostgreSQL database and pass that URL to run-blog.py.
+ORUBYC="$PWD/bin/orubyc" sh bench/rails/build-blog.sh tmp/rails/ibis_catalog_queries
+python3 bench/rails/run-blog.py \
+  --app /path/to/staged/app --binary /path/to/blog-ibis \
+  --compiler "$PWD/bin/orubyc" --workers 1 4 8 --verify-catalog \
+  --path / --path '/catalog/search?category=book&limit=2&offset=1' \
+  --path '/catalog/filter?category=book&price=900' --path /catalog/3
+```
+
+The measurements use five rotated rounds of 200 requests plus 50 warmup
+requests per connection, MRI 4.0.10 + YJIT, Rails 8.1.4.1, and the same
+disposable data on macOS arm64. Before uses the Ruby fallback of the same
+binary. The PostgreSQL comparison uses independently booted MRI Puma
+processes for concurrent workers on macOS for the previously documented
+fork compatibility issue.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W SQLite `/` p50 (µs) / req/s | 626.7 / 1,535.8 | 1,717.3 / 546.8 | 120.8 / 8,208.2 |
+| 1W SQLite `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 669.1 / 1,423.7 | 1,812.5 / 524.6 | 124.9 / 7,880.6 |
+| 1W SQLite `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 613.0 / 1,358.7 | 1,659.6 / 572.5 | 106.5 / 9,484.9 |
+| 1W SQLite `/catalog/3` p50 (µs) / req/s | 553.5 / 1,735.0 | 1,554.7 / 615.4 | 114.4 / 8,897.3 |
+
+Summary. Keep the SQLite lowering. The joined and filtered routes achieve 5.1–7.0× MRI+YJIT at 1W with SQL captured from Rails.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W PostgreSQL `/` p50 (µs) / req/s | 909.7 / 1,077.1 | 2,084.4 / 461.4 | 129.7 / 7,045.3 |
+| 1W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 994.8 / 992.4 | 2,156.9 / 447.4 | 136.0 / 6,923.6 |
+| 1W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 910.9 / 1,062.5 | 2,005.1 / 480.4 | 139.6 / 7,336.3 |
+| 1W PostgreSQL `/catalog/3` p50 (µs) / req/s | 695.8 / 1,377.7 | 1,734.0 / 550.8 | 159.8 / 6,254.2 |
+| 4W PostgreSQL `/` p50 (µs) / req/s | 1,290.6 / 2,779.4 | 2,542.1 / 1,428.9 | 154.9 / 22,817.9 |
+| 4W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 1,393.7 / 2,569.9 | 2,651.4 / 1,379.4 | 156.0 / 22,755.9 |
+| 4W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 1,342.6 / 2,573.9 | 2,527.0 / 1,431.1 | 147.9 / 24,115.5 |
+| 4W PostgreSQL `/catalog/3` p50 (µs) / req/s | 1,166.0 / 3,137.4 | 2,304.7 / 1,582.5 | 209.5 / 17,856.8 |
+| 8W PostgreSQL `/` p50 (µs) / req/s | 2,721.2 / 2,877.9 | 4,562.4 / 1,623.4 | 228.1 / 32,110.3 |
+| 8W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 2,811.0 / 2,714.5 | 4,770.1 / 1,554.6 | 232.8 / 31,814.0 |
+| 8W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 2,852.3 / 2,526.8 | 4,522.1 / 1,641.4 | 219.0 / 33,639.2 |
+| 8W PostgreSQL `/catalog/3` p50 (µs) / req/s | 2,502.5 / 2,920.1 | 4,185.7 / 1,788.0 | 314.2 / 23,962.8 |
+
+Summary. Keep the PostgreSQL lowering. The expanded query workload achieves 4.5–13.3× MRI+YJIT throughput with exact masked body parity.
+
+#### Shared blog regression
+
+The blog retains all seven native variants, with six database-backed
+variants using Rails SQL capture and the new form requiring no query.
+The verification also repeats the previous browser, JSON, session, CRUD
+and validation parity checks.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/` p50 (µs) / req/s | 702.6 / 1,391.4 | 1,712.3 / 550.3 | 114.3 / 9,098.6 |
+| 1W `/articles/1` p50 (µs) / req/s | 690.9 / 1,400.1 | 1,677.4 / 559.4 | 114.7 / 8,602.7 |
+| 1W `/articles/new` p50 (µs) / req/s | 497.8 / 1,926.3 | 1,160.6 / 821.8 | 101.8 / 9,994.5 |
+| 1W `/articles/1/edit` p50 (µs) / req/s | 528.7 / 1,785.0 | 1,288.7 / 734.5 | 106.8 / 9,638.4 |
+| 1W `/articles.json` p50 (µs) / req/s | 420.9 / 2,228.6 | 1,092.9 / 885.5 | 111.7 / 8,979.6 |
+| 1W `/articles/1.json` p50 (µs) / req/s | 305.6 / 3,093.3 | 702.9 / 1,375.5 | 98.7 / 9,768.0 |
+| 4W `/` p50 (µs) / req/s | 997.2 / 3,165.3 | 2,110.4 / 1,666.4 | 112.1 / 26,895.8 |
+| 4W `/articles/1` p50 (µs) / req/s | 1,040.6 / 2,865.2 | 2,099.5 / 1,697.1 | 119.6 / 26,558.8 |
+| 4W `/articles/new` p50 (µs) / req/s | 720.7 / 5,006.8 | 1,392.1 / 2,572.3 | 98.6 / 33,447.7 |
+| 4W `/articles/1/edit` p50 (µs) / req/s | 752.1 / 4,887.2 | 1,574.5 / 2,249.1 | 103.0 / 32,375.6 |
+| 4W `/articles.json` p50 (µs) / req/s | 599.9 / 5,863.6 | 1,292.9 / 2,690.1 | 106.2 / 31,337.6 |
+| 4W `/articles/1.json` p50 (µs) / req/s | 432.9 / 8,686.0 | 799.2 / 4,558.5 | 97.5 / 36,196.2 |
+| 8W `/` p50 (µs) / req/s | 1,709.5 / 4,042.0 | 3,262.0 / 1,974.9 | 176.8 / 36,999.9 |
+| 8W `/articles/1` p50 (µs) / req/s | 1,870.8 / 3,752.4 | 3,265.0 / 1,982.9 | 192.4 / 34,909.0 |
+| 8W `/articles/new` p50 (µs) / req/s | 1,270.2 / 5,451.8 | 2,153.6 / 3,072.2 | 142.6 / 47,650.5 |
+| 8W `/articles/1/edit` p50 (µs) / req/s | 1,433.4 / 4,887.4 | 2,481.5 / 2,710.1 | 159.3 / 43,354.9 |
+| 8W `/articles.json` p50 (µs) / req/s | 1,123.0 / 6,083.1 | 2,048.6 / 3,029.8 | 160.6 / 46,666.6 |
+| 8W `/articles/1.json` p50 (µs) / req/s | 836.1 / 7,637.0 | 1,273.1 / 5,085.9 | 145.6 / 52,423.2 |
+
+Summary. Keep Rails SQL capture. The original HTML index and show remain approximately 6–10× MRI+YJIT. All blog variants achieve 3.2–9.3× MRI+YJIT.
+
+#### Isolated SQL capture A/B
+
+For this comparison only, Before is the same native compiler and runtime
+generated from the same snapshot without captured SQL templates. After
+uses Rails' captured primary statements. Both binaries serve native routes,
+use the same staged blog database and are checked against MRI+YJIT. The
+`--before-native-binary` option enables this type of comparison.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/` p50 (µs) / req/s | 679.1 / 1,423.5 | 117.6 / 8,968.6 | 91.0 / 10,963.8 |
+| 1W `/articles/1.json` p50 (µs) / req/s | 263.9 / 3,609.9 | 72.2 / 13,689.7 | 71.7 / 13,842.2 |
+| 8W `/` p50 (µs) / req/s | 1,657.8 / 4,036.6 | 177.8 / 36,641.9 | 177.0 / 36,683.5 |
+| 8W `/articles/1.json` p50 (µs) / req/s | 792.4 / 8,826.0 | 150.2 / 51,201.9 | 149.4 / 51,417.5 |
+
+Summary. Keep Rails SQL capture. Both 8W routes retain the native throughput within 0.5% in this interleaved comparison.
+
+### Build-time ActionView helper capture
+
+The catalog fixture now includes application-defined HTML and string helpers
+(`catalog_badge` and `catalog_label`), standard `content_tag`, and a
+request-dependent helper on a separate fallback route. The previous catalog
+query measurements used the earlier fixture. Both current database builds
+compile five native routes. The snapshot contains six distinct captured
+helper templates, with escaped argument slots and literal fragments derived
+from the initialized application's resolved ActionView methods. Generated
+helpers write to the page buffer. A constant call is folded into literal HTML.
+The verifier checks escaped input and the request-dependent fallback. The
+shared blog compiles seven variants with eight distinct helper templates,
+including Rails' behavior for a nil link label.
+
+The measurement setup is the same five interleaved rounds and MRI+YJIT
+reference as above. Before is the Ruby fallback of the same binary.
+All measured responses matched the reference after token masking and every
+measured After response used a native route.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W SQLite `/` p50 (µs) / req/s | 619.7 / 1,548.9 | 1,678.4 / 562.7 | 115.4 / 8,644.0 |
+| 1W SQLite `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 695.4 / 1,333.2 | 1,759.9 / 539.9 | 116.5 / 8,554.9 |
+| 1W SQLite `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 593.4 / 1,362.5 | 1,606.0 / 583.7 | 109.7 / 9,314.7 |
+| 1W SQLite `/catalog/3` p50 (µs) / req/s | 524.4 / 1,803.9 | 1,501.9 / 623.3 | 86.5 / 11,450.8 |
+
+Summary. Keep helper capture. The expanded SQLite catalog reaches 5.6–6.8× MRI+YJIT throughput at 1W.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W PostgreSQL `/` p50 (µs) / req/s | 873.3 / 1,094.7 | 2,019.9 / 471.8 | 147.0 / 6,899.3 |
+| 1W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 932.8 / 1,022.8 | 2,120.1 / 446.7 | 132.3 / 6,926.2 |
+| 1W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 899.5 / 1,029.5 | 1,975.7 / 468.8 | 123.8 / 7,624.1 |
+| 1W PostgreSQL `/catalog/3` p50 (µs) / req/s | 696.0 / 1,392.2 | 1,672.0 / 558.6 | 161.5 / 6,181.5 |
+| 4W PostgreSQL `/` p50 (µs) / req/s | 1,458.5 / 2,290.2 | 2,871.4 / 1,207.4 | 157.5 / 22,456.4 |
+| 4W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 1,648.4 / 2,075.3 | 3,183.1 / 1,111.8 | 159.0 / 21,902.9 |
+| 4W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 1,598.7 / 2,096.1 | 2,914.0 / 1,233.2 | 156.7 / 22,652.5 |
+| 4W PostgreSQL `/catalog/3` p50 (µs) / req/s | 1,405.9 / 2,436.2 | 2,761.5 / 1,313.0 | 235.4 / 15,452.7 |
+| 8W PostgreSQL `/` p50 (µs) / req/s | 2,892.9 / 2,483.2 | 5,009.9 / 1,472.9 | 242.4 / 29,937.7 |
+| 8W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 3,093.7 / 2,295.2 | 5,528.8 / 1,342.4 | 246.8 / 29,725.0 |
+| 8W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 3,007.2 / 2,433.3 | 4,995.6 / 1,492.3 | 230.0 / 31,759.4 |
+| 8W PostgreSQL `/catalog/3` p50 (µs) / req/s | 2,846.4 / 2,558.5 | 4,503.6 / 1,677.4 | 329.2 / 22,334.2 |
+
+Summary. Keep helper capture. The expanded PostgreSQL catalog reaches 4.4–13.1× MRI+YJIT throughput across the measured routes and worker counts.
+
+#### Shared blog with captured helpers
+
+The verification repeats the earlier browser/session, CRUD, JSON and form
+checks and verifies the nil link label against MRI.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/` p50 (µs) / req/s | 713.5 / 1,358.7 | 1,764.8 / 529.0 | 90.6 / 10,951.7 |
+| 1W `/articles/1` p50 (µs) / req/s | 695.4 / 1,359.5 | 1,702.4 / 545.4 | 100.2 / 9,879.7 |
+| 1W `/articles/new` p50 (µs) / req/s | 486.6 / 1,887.4 | 1,176.2 / 807.6 | 98.0 / 10,496.5 |
+| 1W `/articles/1/edit` p50 (µs) / req/s | 515.7 / 1,824.8 | 1,292.0 / 722.6 | 79.5 / 12,509.0 |
+| 1W `/articles.json` p50 (µs) / req/s | 427.7 / 2,206.1 | 1,097.1 / 852.2 | 86.2 / 11,593.8 |
+| 1W `/articles/1.json` p50 (µs) / req/s | 271.3 / 3,507.7 | 694.6 / 1,380.0 | 73.0 / 13,546.6 |
+| 4W `/` p50 (µs) / req/s | 1,096.4 / 3,333.4 | 2,356.0 / 1,501.4 | 112.2 / 26,542.7 |
+| 4W `/articles/1` p50 (µs) / req/s | 1,419.3 / 2,321.7 | 2,829.9 / 1,215.8 | 124.7 / 23,500.8 |
+| 4W `/articles/new` p50 (µs) / req/s | 743.2 / 5,000.4 | 1,386.7 / 2,528.9 | 98.5 / 34,173.4 |
+| 4W `/articles/1/edit` p50 (µs) / req/s | 838.1 / 4,407.7 | 1,662.0 / 2,137.9 | 105.5 / 30,620.8 |
+| 4W `/articles.json` p50 (µs) / req/s | 659.0 / 5,651.6 | 1,357.4 / 2,664.1 | 108.5 / 32,096.2 |
+| 4W `/articles/1.json` p50 (µs) / req/s | 455.7 / 8,097.8 | 810.4 / 4,123.5 | 98.2 / 36,620.6 |
+| 8W `/` p50 (µs) / req/s | 1,897.1 / 3,567.3 | 3,517.9 / 1,860.6 | 180.9 / 35,604.9 |
+| 8W `/articles/1` p50 (µs) / req/s | 2,046.6 / 3,510.4 | 3,461.0 / 1,882.9 | 242.6 / 27,055.7 |
+| 8W `/articles/new` p50 (µs) / req/s | 1,311.4 / 5,322.4 | 2,229.4 / 2,837.6 | 147.3 / 46,607.7 |
+| 8W `/articles/1/edit` p50 (µs) / req/s | 1,654.3 / 4,303.8 | 2,553.5 / 2,668.1 | 159.8 / 42,749.7 |
+| 8W `/articles.json` p50 (µs) / req/s | 1,280.7 / 5,531.6 | 2,342.9 / 2,909.8 | 169.3 / 44,485.0 |
+| 8W `/articles/1.json` p50 (µs) / req/s | 887.6 / 7,100.6 | 1,480.1 / 4,610.0 | 149.3 / 49,008.8 |
+
+Summary. Keep helper capture. The compiled blog variants achieve 3.9–10.1× MRI+YJIT throughput. The 8W HTML show result is below the previous separate run.
+
+#### Isolated helper capture A/B
+
+Both binaries use captured Rails SQL and the same staged blog database.
+Before uses the earlier native helper implementations and After uses
+captured ActionView helper templates. Both variants serve native routes
+and match the MRI reference on every measured response.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/` p50 (µs) / req/s | 816.8 / 980.7 | 113.2 / 8,933.5 | 90.7 / 11,001.4 |
+| 1W `/articles/1` p50 (µs) / req/s | 724.2 / 1,306.8 | 124.5 / 8,348.9 | 99.8 / 9,893.1 |
+| 8W `/` p50 (µs) / req/s | 2,050.2 / 3,235.1 | 189.3 / 29,192.2 | 188.1 / 32,524.1 |
+| 8W `/articles/1` p50 (µs) / req/s | 1,996.7 / 3,531.6 | 195.1 / 34,508.3 | 194.6 / 34,084.9 |
+
+Summary. Keep helper capture. Throughput improves 18.5–23.1% at 1W and 11.4% for the 8W index, while 8W show throughput declines 1.2%. The p95 latency of both 8W routes increases slightly.
+
+### Authenticated native routes and session-bound SQL
+
+The next catalog fixture adds a protected members page with a verified
+session-key before-action and `where(category: "book", member_id: session[:member_id])`.
+The two test logins select different member IDs and records. A real Rails
+POST login supplies an encrypted Rails session, a signed cookie and a
+preference cookie. The benchmark forwards all three cookies on every
+request. The same session remains valid on the other compiled pages.
+
+The verifier compares two users' page bodies with MRI, verifies isolation
+of their records and rejects request-parameter overrides of the session ID.
+It exercises missing, tampered, quoted and duplicate session cookies,
+multiple unrelated cookies, flash, native CSRF token use in Rails POST
+requests, and logout. Unsupported session states execute the original
+Rails route. The compiled path preserves the original session cookie.
+
+Reproduce with the current catalog generator, then the build recipe above
+for SQLite or PostgreSQL. The `--catalog-login` option performs login and
+adds the three cookies to all timed requests. Use `--path / --path
+/catalog/members --path /catalog/3 --workers 1 4 8 --verify-catalog`.
+The measurements use five interleaved rounds, MRI 4.0.10 + YJIT and the
+Ruby fallback of the same Ibis binary as ORuby Before. All measured
+responses have exact masked SHA-256 parity and all After requests are native.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W SQLite `/` p50 (µs) / req/s | 732.9 / 934.7 | 1,926.1 / 389.3 | 123.6 / 7,761.3 |
+| 1W SQLite `/catalog/members` p50 (µs) / req/s | 673.8 / 1,413.3 | 1,742.5 / 531.5 | 127.0 / 7,779.5 |
+
+Summary. Keep. The protected SQLite route with per-member SQL achieves 5.5× MRI+YJIT throughput at 1W.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W PostgreSQL `/` p50 (µs) / req/s | 924.7 / 1,053.2 | 2,068.2 / 458.0 | 139.9 / 6,616.8 |
+| 1W PostgreSQL `/catalog/members` p50 (µs) / req/s | 929.9 / 1,045.0 | 2,076.9 / 449.0 | 147.2 / 6,689.5 |
+| 1W PostgreSQL `/catalog/3` p50 (µs) / req/s | 754.3 / 1,272.8 | 1,824.0 / 498.2 | 162.2 / 5,737.6 |
+| 4W PostgreSQL `/` p50 (µs) / req/s | 1,443.5 / 2,519.9 | 2,741.7 / 1,271.1 | 165.3 / 21,527.6 |
+| 4W PostgreSQL `/catalog/members` p50 (µs) / req/s | 1,525.2 / 2,327.4 | 2,760.6 / 1,280.8 | 155.1 / 22,327.5 |
+| 4W PostgreSQL `/catalog/3` p50 (µs) / req/s | 1,288.3 / 2,908.2 | 2,370.9 / 1,525.4 | 218.8 / 16,950.9 |
+| 8W PostgreSQL `/` p50 (µs) / req/s | 2,871.0 / 2,715.3 | 5,004.3 / 1,483.4 | 272.0 / 26,598.3 |
+| 8W PostgreSQL `/catalog/members` p50 (µs) / req/s | 2,986.3 / 2,558.3 | 5,188.8 / 1,419.1 | 246.4 / 29,710.6 |
+| 8W PostgreSQL `/catalog/3` p50 (µs) / req/s | 2,688.0 / 2,771.1 | 4,579.8 / 1,607.4 | 329.6 / 22,545.9 |
+
+Summary. Keep. The authenticated PostgreSQL route reaches 11.6× MRI+YJIT throughput at 8W, while retaining exact member-specific response parity.
+
+#### Shared blog regression after session-bound queries
+
+All seven existing native variants remain compiled. The browser verifier
+exercises Rails-issued sessions with extra cookies, native CSRF tokens,
+CRUD, forms, JSON and the nil link label. A representative final interleaved
+comparison uses the same build with the Ruby fallback as Before.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/` p50 (µs) / req/s | 693.1 / 1,397.3 | 1,692.4 / 555.4 | 110.6 / 9,080.1 |
+| 1W `/articles/1` p50 (µs) / req/s | 683.0 / 1,408.6 | 1,629.6 / 576.9 | 115.3 / 8,689.4 |
+| 1W `/articles/1.json` p50 (µs) / req/s | 301.4 / 3,160.7 | 679.1 / 1,413.4 | 102.5 / 9,804.2 |
+| 8W `/` p50 (µs) / req/s | 1,767.9 / 3,911.6 | 3,402.2 / 1,871.8 | 175.3 / 37,338.0 |
+| 8W `/articles/1` p50 (µs) / req/s | 1,886.2 / 3,659.1 | 3,496.4 / 1,867.8 | 196.4 / 34,134.2 |
+| 8W `/articles/1.json` p50 (µs) / req/s | 855.9 / 7,892.5 | 1,352.5 / 4,855.4 | 146.4 / 51,983.1 |
+
+Summary. Keep. Compared with the earlier SQL-capture benchmark, 8W index, article show and JSON show remain within approximately 2.3% of their original native throughput. Every response matched MRI.
+
+#### Isolated native session regression A/B
+
+A separate same-app comparison uses the previous helper-capture native
+binary as Before and the session-aware native binary as After. Both use
+the same staged blog database, workers, request workload and MRI+YJIT
+reference. This controls for changes in the fixture and the machine's
+performance between separate runs.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/` p50 (µs) / req/s | 646.5 / 1,490.9 | 99.3 / 9,817.2 | 91.8 / 10,781.3 |
+| 1W `/articles/1` p50 (µs) / req/s | 652.0 / 1,486.1 | 117.2 / 8,650.5 | 102.5 / 9,751.6 |
+| 1W `/articles/1.json` p50 (µs) / req/s | 262.8 / 3,615.3 | 75.8 / 12,994.0 | 75.9 / 13,038.3 |
+| 8W `/` p50 (µs) / req/s | 1,720.5 / 3,874.1 | 178.2 / 36,487.6 | 177.9 / 36,221.9 |
+| 8W `/articles/1` p50 (µs) / req/s | 2,171.2 / 3,145.6 | 195.7 / 32,264.9 | 195.5 / 34,413.2 |
+| 8W `/articles/1.json` p50 (µs) / req/s | 862.3 / 7,988.4 | 148.9 / 50,613.8 | 152.4 / 49,026.0 |
+
+Summary. Keep. The apparent 1W slowdown between separate runs does not reproduce in the native A/B. The 8W results range from −3.1% to +6.7%, with identical body parity.
+
+A same-binary SQLite catalog comparison at 1W isolates the cookie cost.
+Seven rotated rounds of 1,000 requests and 100 warmups compare the same
+HTML body. All responses are native. The anonymous index measures 113.4 µs
+p50 and 8,825.8 req/s. The same index with the encrypted session measures
+115.1 µs and 8,698.4 req/s. With all three cookies it measures 116.2 µs and
+8,482.2 req/s. The protected query with three cookies measures 116.2 µs and
+8,606.6 req/s. The observed cookie cost is about 3 µs in this workload.
+
+### Named ActiveRecord scopes
+
+The current catalog fixture expresses its root, search, filtered and
+member-specific queries as named scope chains. It also adds an available
+books route using the new literal boolean predicate and an intentionally
+runtime-dependent scope that stays on the Rails path. Seven native routes
+are compiled. The five existing PostgreSQL query statements and positional
+bind recipes are identical to the direct-relation version, and the new
+available route adds one statement with a boolean bind.
+
+Ibis reads the actual scope lambda from Rails' initialized method wrapper,
+proves its supported bytecode, and invokes that scope inside the build-time
+Rails relation compiler. The generated handlers continue to use typed
+runtime parameter and session bindings. The verifier exercises dynamic
+query values, multiple authenticated cookies, member isolation, the boolean
+scope's exclusion of an inactive record, and the dynamic scope fallback.
+
+The following runs use `--catalog-login --verify-catalog` with the current
+catalog fixture. All timed requests include the three Rails-issued cookies.
+Before is the Ruby fallback of the same binary. Every measured body matches
+MRI 4.0.10 + YJIT after token masking, and every After response is native.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W SQLite `/` p50 (µs) / req/s | 630.6 / 1,514.3 | 1,728.0 / 546.5 | 130.1 / 7,652.6 |
+| 1W SQLite `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 658.9 / 1,422.4 | 1,817.8 / 521.0 | 127.4 / 7,701.6 |
+| 1W SQLite `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 620.2 / 1,526.9 | 1,671.5 / 565.7 | 114.6 / 8,954.8 |
+| 1W SQLite `/catalog/available` p50 (µs) / req/s | 689.8 / 1,365.2 | 1,940.0 / 482.3 | 130.5 / 7,539.3 |
+| 1W SQLite `/catalog/members` p50 (µs) / req/s | 651.6 / 1,461.8 | 1,809.9 / 521.5 | 129.8 / 7,542.1 |
+
+Summary. Keep. Named-scope routes achieve 5.1–5.9× MRI+YJIT on SQLite at 1W.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W PostgreSQL `/` p50 (µs) / req/s | 934.4 / 1,046.3 | 2,105.8 / 456.0 | 132.2 / 7,034.9 |
+| 1W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 986.9 / 980.7 | 2,199.9 / 435.0 | 139.4 / 6,957.9 |
+| 1W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 936.3 / 1,043.3 | 2,053.6 / 470.8 | 131.1 / 6,958.4 |
+| 1W PostgreSQL `/catalog/available` p50 (µs) / req/s | 1,004.8 / 963.5 | 2,294.9 / 420.4 | 133.2 / 6,854.9 |
+| 1W PostgreSQL `/catalog/members` p50 (µs) / req/s | 938.4 / 1,035.8 | 2,130.8 / 446.6 | 132.9 / 6,882.5 |
+| 4W PostgreSQL `/` p50 (µs) / req/s | 1,354.9 / 2,435.1 | 2,680.7 / 1,335.5 | 162.9 / 21,935.5 |
+| 4W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 1,445.4 / 2,425.3 | 2,827.4 / 1,299.2 | 162.5 / 22,118.1 |
+| 4W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 1,443.2 / 2,563.3 | 2,655.5 / 1,381.7 | 152.8 / 23,431.2 |
+| 4W PostgreSQL `/catalog/available` p50 (µs) / req/s | 1,463.7 / 2,272.0 | 2,982.2 / 1,207.4 | 162.9 / 21,692.3 |
+| 4W PostgreSQL `/catalog/members` p50 (µs) / req/s | 1,384.6 / 2,758.3 | 2,753.3 / 1,305.0 | 158.2 / 22,524.5 |
+| 8W PostgreSQL `/` p50 (µs) / req/s | 3,029.5 / 2,548.3 | 5,238.6 / 1,431.9 | 251.0 / 29,057.5 |
+| 8W PostgreSQL `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 3,146.9 / 2,353.0 | 5,253.8 / 1,421.7 | 241.5 / 29,157.9 |
+| 8W PostgreSQL `/catalog/filter?category=book&price=900` p50 (µs) / req/s | 2,928.2 / 2,652.9 | 5,043.3 / 1,472.1 | 238.2 / 30,504.4 |
+| 8W PostgreSQL `/catalog/available` p50 (µs) / req/s | 3,220.8 / 2,394.1 | 5,527.1 / 1,341.9 | 252.3 / 28,560.4 |
+| 8W PostgreSQL `/catalog/members` p50 (µs) / req/s | 3,328.8 / 2,306.4 | 5,687.5 / 1,228.9 | 256.2 / 27,779.4 |
+
+Summary. Keep. Named-scope routes achieve 6.6–12.4× MRI+YJIT on PostgreSQL across the measured worker counts.
+
+#### Isolated scope compilation A/B
+
+Before is the earlier native direct-query binary. After uses captured
+named scopes. Both run against the same current catalog PostgreSQL database
+and authenticated request workload. Their generated SQL statements and
+bind recipes for these routes are identical.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 915.9 / 816.1 | 125.5 / 7,912.3 | 124.6 / 7,986.8 |
+| 1W `/catalog/members` p50 (µs) / req/s | 854.0 / 1,136.3 | 123.2 / 8,087.6 | 123.0 / 8,113.9 |
+| 8W `/catalog/search?category=book&limit=2&offset=1` p50 (µs) / req/s | 3,090.9 / 2,498.7 | 239.4 / 30,531.4 | 240.5 / 30,603.2 |
+| 8W `/catalog/members` p50 (µs) / req/s | 3,013.7 / 2,574.2 | 235.9 / 30,407.7 | 236.7 / 31,127.8 |
+
+Summary. Keep. The named-scope paths retain native throughput in the controlled A/B, with changes from +0.2% to +2.4% across the four measurements.
+
+#### Shared blog regression
+
+All seven existing blog route variants still compile. The verifier repeats
+browser and cookie interoperability, CRUD, CSRF and JSON checks. Before is
+the Ruby fallback.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/` p50 (µs) / req/s | 712.3 / 1,336.0 | 1,744.2 / 534.8 | 114.5 / 8,872.7 |
+| 1W `/articles/1` p50 (µs) / req/s | 697.0 / 1,386.0 | 1,653.3 / 568.1 | 121.6 / 8,361.6 |
+| 1W `/articles/1.json` p50 (µs) / req/s | 310.8 / 3,063.2 | 705.0 / 1,343.2 | 101.3 / 9,899.5 |
+| 8W `/` p50 (µs) / req/s | 1,759.8 / 3,866.6 | 3,407.8 / 1,900.9 | 179.0 / 36,170.5 |
+| 8W `/articles/1` p50 (µs) / req/s | 2,031.0 / 3,247.8 | 3,389.8 / 1,913.9 | 205.8 / 32,006.6 |
+| 8W `/articles/1.json` p50 (µs) / req/s | 862.1 / 8,227.1 | 1,463.4 / 4,626.5 | 146.8 / 51,804.2 |
+
+Summary. Keep. The existing blog continues to deliver exact body parity and native execution for every measured response.
+
+### Automatic PostgreSQL association batching
+
+The catalog fixture now includes a collection page that renders both review
+and offer records for each product. The generator queues the parent and
+independent child statements together for primary-key lookups, and batches
+multiple child queries after a collection's parent IDs are known. Typed
+projections, captured Rails SQL and association ordering are preserved.
+The compilation report identifies three queued statements on the show route
+and two on the collection route. SQLite continues using prepared statements.
+
+The comparison uses the same current PostgreSQL catalog and data, with the
+previous generated native loader as Before and the batched native loader
+as After. All three Rails login cookies are sent on every timed request.
+The verification covers the existing session, CSRF, filtering and scope
+checks, plus empty collections, childless records and missing parents.
+An additional disposable PostgreSQL integration check exercises canceled
+contexts, errors when draining a batch and subsequent connection reuse.
+All timed responses have identical masked SHA-256 parity and use native Go.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W PostgreSQL `/catalog/3` p50 (µs) / req/s | 737.5 / 1,283.1 | 165.8 / 6,039.5 | 121.9 / 8,160.3 |
+| 1W PostgreSQL `/catalog/details?category=book` p50 (µs) / req/s | 843.5 / 1,159.3 | 174.7 / 5,725.9 | 150.8 / 6,565.4 |
+| 1W PostgreSQL `/` p50 (µs) / req/s | 812.4 / 1,201.2 | 126.7 / 7,870.4 | 125.4 / 7,950.3 |
+| 4W PostgreSQL `/catalog/3` p50 (µs) / req/s | 1,171.8 / 3,236.6 | 219.4 / 16,873.5 | 153.9 / 23,297.3 |
+| 4W PostgreSQL `/catalog/details?category=book` p50 (µs) / req/s | 1,489.5 / 2,311.2 | 232.9 / 15,745.8 | 202.7 / 17,991.8 |
+| 4W PostgreSQL `/` p50 (µs) / req/s | 1,397.8 / 2,713.6 | 160.2 / 22,280.6 | 160.6 / 22,195.0 |
+| 8W PostgreSQL `/catalog/3` p50 (µs) / req/s | 2,491.6 / 3,115.6 | 325.0 / 23,089.2 | 231.9 / 31,430.8 |
+| 8W PostgreSQL `/catalog/details?category=book` p50 (µs) / req/s | 2,989.0 / 2,484.7 | 339.4 / 22,099.4 | 289.5 / 25,795.8 |
+| 8W PostgreSQL `/` p50 (µs) / req/s | 2,931.9 / 2,659.3 | 230.6 / 31,204.5 | 232.7 / 31,636.3 |
+
+Summary. Keep. Detail throughput improves 35–38% and collection throughput improves 14–17% over the previous native loader. The single-query control remains within 1.4% across worker counts.
+
+#### SQLite compatibility
+
+Before is the Ruby fallback of the same SQLite binary. The expanded
+catalog verifier passes on both database adapters.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W SQLite `/catalog/3` p50 (µs) / req/s | 588.3 / 1,631.7 | 1,584.1 / 595.7 | 114.8 / 8,822.3 |
+| 1W SQLite `/catalog/details?category=book` p50 (µs) / req/s | 710.3 / 1,364.1 | 1,943.5 / 486.6 | 138.3 / 7,198.0 |
+
+Summary. Keep. The SQLite detail and collection routes achieve 5.4× and 5.3× MRI+YJIT throughput, with exact response parity.
+
+#### Shared blog regression
+
+All seven native variants remain compiled. Before is the Ruby fallback of
+the same binary. Browser sessions, native form tokens, CRUD, JSON and masked
+body parity all pass.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/` p50 (µs) / req/s | 684.5 / 1,422.1 | 1,654.6 / 568.4 | 113.5 / 8,951.9 |
+| 1W `/articles/1` p50 (µs) / req/s | 692.6 / 1,386.0 | 1,605.7 / 590.2 | 117.0 / 8,574.7 |
+| 1W `/articles/1.json` p50 (µs) / req/s | 295.9 / 3,183.5 | 670.2 / 1,435.2 | 98.3 / 10,111.9 |
+| 8W `/` p50 (µs) / req/s | 1,793.4 / 3,817.8 | 3,277.4 / 1,955.4 | 175.3 / 37,096.8 |
+| 8W `/articles/1` p50 (µs) / req/s | 1,887.9 / 3,701.6 | 3,263.9 / 1,984.8 | 191.4 / 35,338.4 |
+| 8W `/articles/1.json` p50 (µs) / req/s | 852.5 / 8,425.8 | 1,341.5 / 4,607.3 | 147.3 / 51,844.9 |
+
+Summary. Keep. The shared blog retains its native throughput and exact response body parity.
+
+#### Single-statement fusion experiment
+
+A disposable PostgreSQL loader experiment wrapped the captured primary-key
+query in a CTE and used lateral child aggregation into typed column arrays.
+The same catalog data, including absent and childless parent records,
+produced identical typed records. The 1-worker median of repeated Go
+microbenchmark runs took 33.1 µs per batched load and 38.8 µs per fused load.
+At eight concurrent benchmark workers, aggregate time per operation was
+9.0 µs for batching and 9.8 µs for fusion. The array-aggregation experiment
+added database work. Native batching preserves separate
+typed result sets with one network round trip.
+
+
+### Signed-cookie request context and scoped resource lookup (2026-12-19)
+
+The catalog now exercises the Rails authentication generator idiom using
+`RequestIdentity`, `LoginRecord` and `Account`, including a delegate and an
+additional request-local attribute. Login and logout execute in Rails and
+create/delete live session records. Three routes compile from the captured
+controller callback chain, signed-cookie configuration, resolved model
+schema, actual Rails SQL and ERB. The account-scoped collection and resource
+lookup bind the authenticated account ID, and the resource lookup also binds
+the route ID. The profile only reads the context and renders its view.
+
+The PostgreSQL production fixture lowered 11 route variants. Verification
+compares masked response bodies to MRI, requires native delivery for supported
+requests, and tests two accounts, missing/tampered/duplicate/quoted cookies,
+query overrides, unauthorized resource IDs, CSRF interoperability, flash,
+and replay of a signed cookie after deletion of its session record.
+
+On macOS ARM64, Ruby 4.0.10 + YJIT, 120 samples per worker, 30 warmup requests,
+three interleaved rounds. At 4W/8W MRI uses independent single-worker Puma
+processes. First comparison uses the same binary with native dispatch disabled
+for ORuby Before, and initial native request-context generation for ORuby After.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/signed-members` p50 (µs) / req/s | 1,080.0 / 907.0 | 2,572.4 / 368.1 | 166.3 / 5,662.6 |
+| 1W `/catalog/signed-profile` p50 (µs) / req/s | 497.4 / 1,885.3 | 1,178.1 / 817.9 | 115.1 / 8,699.3 |
+| 1W `/catalog/signed-items/3` p50 (µs) / req/s | 876.6 / 1,095.0 | 2,127.0 / 450.2 | 193.0 / 5,178.5 |
+| 4W `/catalog/signed-members` p50 (µs) / req/s | 1,743.5 / 1,805.9 | 3,306.0 / 1,101.4 | 207.3 / 17,891.1 |
+| 4W `/catalog/signed-profile` p50 (µs) / req/s | 832.1 / 4,416.8 | 1,541.0 / 2,382.4 | 144.3 / 24,036.2 |
+| 4W `/catalog/signed-items/3` p50 (µs) / req/s | 1,546.0 / 2,484.6 | 2,981.8 / 1,206.9 | 255.6 / 14,550.1 |
+| 8W `/catalog/signed-members` p50 (µs) / req/s | 3,696.7 / 1,876.9 | 6,163.2 / 1,230.9 | 303.7 / 24,490.3 |
+| 8W `/catalog/signed-profile` p50 (µs) / req/s | 2,138.8 / 3,643.1 | 3,498.9 / 2,085.9 | 224.5 / 32,902.8 |
+| 8W `/catalog/signed-items/3` p50 (µs) / req/s | 3,586.9 / 2,120.0 | 5,802.8 / 1,277.5 | 395.3 / 18,755.1 |
+
+Summary — progress. Keep. All three authenticated routes retained exact masked HTML parity and MRI median latency was 4.3–12.2× native latency.
+
+The next comparison isolates batching of the independent child queries after a
+scoped parent lookup succeeds. Both binaries use native authenticated routes.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/signed-items/3` p50 (µs) / req/s | 900.7 / 906.0 | 191.2 / 5,205.1 | 173.9 / 5,732.3 |
+| 1W `/catalog/signed-members` p50 (µs) / req/s | 981.9 / 846.8 | 156.5 / 6,389.7 | 155.9 / 6,416.7 |
+| 1W `/catalog/signed-profile` p50 (µs) / req/s | 491.4 / 1,938.0 | 113.5 / 8,855.8 | 114.0 / 8,805.0 |
+| 4W `/catalog/signed-items/3` p50 (µs) / req/s | 1,716.7 / 1,942.3 | 268.3 / 13,836.5 | 233.8 / 15,865.1 |
+| 4W `/catalog/signed-members` p50 (µs) / req/s | 1,769.9 / 1,904.8 | 200.8 / 18,020.2 | 200.4 / 18,049.0 |
+| 4W `/catalog/signed-profile` p50 (µs) / req/s | 833.8 / 4,541.0 | 144.3 / 24,861.2 | 141.3 / 24,776.1 |
+| 8W `/catalog/signed-items/3` p50 (µs) / req/s | 3,111.9 / 2,297.0 | 382.7 / 19,837.4 | 331.0 / 22,693.5 |
+| 8W `/catalog/signed-members` p50 (µs) / req/s | 3,662.8 / 1,853.7 | 289.6 / 25,527.9 | 290.4 / 25,557.2 |
+| 8W `/catalog/signed-profile` p50 (µs) / req/s | 1,838.9 / 4,188.6 | 209.7 / 35,163.4 | 209.7 / 35,154.7 |
+
+Summary — progress. Keep. Scoped detail latency improved 9–14% versus serial child loads, with the other two authenticated routes within normal measurement variance.
+
+The previous native compiler (before signed-cookie context lowering) was also
+compared with the new compiler on the same PostgreSQL fixture and common routes.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/members` p50 (µs) / req/s | 825.0 / 1,160.8 | 125.3 / 7,981.2 | 128.0 / 7,798.3 |
+| 1W `/about` p50 (µs) / req/s | 351.3 / 2,639.4 | 77.8 / 12,675.8 | 78.3 / 12,665.9 |
+| 1W `/catalog/6` p50 (µs) / req/s | 652.1 / 1,474.6 | 121.0 / 8,232.9 | 120.8 / 8,249.8 |
+| 8W `/catalog/members` p50 (µs) / req/s | 2,928.2 / 2,570.7 | 232.3 / 30,847.7 | 229.9 / 31,287.1 |
+| 8W `/about` p50 (µs) / req/s | 1,398.5 / 5,270.2 | 149.0 / 47,915.6 | 151.9 / 46,947.3 |
+| 8W `/catalog/6` p50 (µs) / req/s | 2,466.6 / 3,060.0 | 227.2 / 32,357.4 | 226.0 / 32,417.9 |
+
+Summary — prior native gains preserved. Keep. Median latency was within 2.2% of the previous compiler on these established routes.
+
+
+The SQLite build also generated 11 route variants. End-to-end comparison was
+blocked by a reproducible SIGBUS in the existing `ncruces/go-sqlite3-wasm/v6`
+driver (`sqlite3Get8byte`) during the fallback root-page query. The previous
+pre-authentication SQLite binary reproduced the same fault on the same
+database, which passed SQLite integrity checking. SQLite authenticated-route
+parity remains unverified.

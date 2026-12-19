@@ -353,6 +353,10 @@ func NewSignedCookieVerifier(cfg SignedCookieConfig) (*SignedCookieVerifier, err
 
 // VerifyRaw verifies a Rails 8 signed cookie value and returns its decoded JSON payload.
 func (v *SignedCookieVerifier) VerifyRaw(cookieVal, cookieName string) (json.RawMessage, error) {
+	return v.verifyRaw(cookieVal, cookieName, "")
+}
+
+func (v *SignedCookieVerifier) verifyRaw(cookieVal, cookieName, digest string) (json.RawMessage, error) {
 	if v == nil || len(v.key) == 0 {
 		return nil, errors.New("ibis/http: signed cookie verifier not initialized")
 	}
@@ -369,6 +373,10 @@ func (v *SignedCookieVerifier) VerifyRaw(cookieVal, cookieName string) (json.Raw
 	sig, err := hex.DecodeString(sigHex)
 	if err != nil {
 		return nil, fmt.Errorf("ibis/http: invalid signature hex: %w", err)
+	}
+	if digest != "" && (sigHex != hex.EncodeToString(sig) ||
+		!(digest == "SHA1" && len(sig) == sha1.Size || digest == "SHA256" && len(sig) == sha256.Size)) {
+		return nil, ErrFallback
 	}
 	var newHash func() hash.Hash
 	switch len(sig) {
@@ -388,17 +396,23 @@ func (v *SignedCookieVerifier) VerifyRaw(cookieVal, cookieName string) (json.Raw
 	if err != nil {
 		return nil, fmt.Errorf("ibis/http: decode signed cookie payload: %w", err)
 	}
+	if digest != "" && base64.StdEncoding.EncodeToString(payload) != data {
+		return nil, ErrFallback
+	}
 	var env railsEnvelope
 	if err := json.Unmarshal(payload, &env); err == nil && env.Rails.Message != "" {
-		if cookieName != "" && env.Rails.Pur != "" && env.Rails.Pur != "cookie."+cookieName {
+		if cookieName != "" && (digest != "" || env.Rails.Pur != "") && env.Rails.Pur != "cookie."+cookieName {
 			return nil, fmt.Errorf("ibis/http: signed cookie purpose mismatch: %q", env.Rails.Pur)
+		}
+		if digest != "" && env.Rails.Exp != nil && *env.Rails.Exp == "" {
+			return nil, ErrFallback
 		}
 		if env.Rails.Exp != nil && *env.Rails.Exp != "" {
 			exp, err := time.Parse(time.RFC3339Nano, *env.Rails.Exp)
 			if err != nil {
 				return nil, fmt.Errorf("ibis/http: parse signed cookie exp: %w", err)
 			}
-			if time.Now().After(exp) {
+			if !time.Now().Before(exp) {
 				return nil, errors.New("ibis/http: signed cookie expired")
 			}
 		}
@@ -407,6 +421,9 @@ func (v *SignedCookieVerifier) VerifyRaw(cookieVal, cookieName string) (json.Raw
 			return nil, fmt.Errorf("ibis/http: decode signed cookie message: %w", err)
 		}
 		return json.RawMessage(msgBytes), nil
+	}
+	if digest != "" {
+		return nil, ErrFallback
 	}
 	return json.RawMessage(payload), nil
 }
@@ -420,6 +437,52 @@ func (v *SignedCookieVerifier) VerifyInt64(cookieVal, cookieName string) (int64,
 	var id int64
 	if err := json.Unmarshal(raw, &id); err != nil {
 		return 0, fmt.Errorf("ibis/http: parse signed cookie int64: %w", err)
+	}
+	return id, nil
+}
+
+// RequestInteger verifies a canonical signed Rails request cookie with the
+// configured digest and cookie-specific purpose. Ambiguous cookies and legacy
+// formats are handled by Rails, which can also perform cookie rotation.
+func (v *SignedCookieVerifier) RequestInteger(r *http.Request, name, digest string) (int64, error) {
+	if digest != "SHA1" && digest != "SHA256" {
+		return 0, ErrFallback
+	}
+	headers := r.Header.Values("Cookie")
+	if len(headers) != 1 {
+		return 0, ErrFallback
+	}
+	cookies, err := http.ParseCookie(headers[0])
+	if err != nil {
+		return 0, ErrFallback
+	}
+	var value string
+	found := false
+	remaining := headers[0]
+	for _, cookie := range cookies {
+		part, rest, _ := strings.Cut(remaining, ";")
+		remaining = rest
+		key, raw, ok := strings.Cut(strings.TrimLeft(part, " "), "=")
+		if !ok || key != cookie.Name || raw != cookie.Value {
+			return 0, ErrFallback
+		}
+		if key == name {
+			if found {
+				return 0, ErrFallback
+			}
+			value, found = raw, true
+		}
+	}
+	if !found || remaining != "" {
+		return 0, ErrFallback
+	}
+	raw, err := v.verifyRaw(value, name, digest)
+	if err != nil {
+		return 0, ErrFallback
+	}
+	var id int64
+	if err := json.Unmarshal(raw, &id); err != nil || id <= 0 {
+		return 0, ErrFallback
 	}
 	return id, nil
 }

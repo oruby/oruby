@@ -10,17 +10,24 @@ import (
 
 // Snapshot is the root JSON IR captured from a booted Rails application.
 type Snapshot struct {
-	Version       int            `json:"version"`
-	App           AppConfig      `json:"app"`
-	Security      SecurityConfig `json:"security"`
-	Models        []Model        `json:"models"`
-	SkippedModels []SkippedModel `json:"skipped_models,omitempty"`
-	Routes        []Route        `json:"routes"`
-	Controllers   []Controller   `json:"controllers,omitempty"`
-	Middleware    []string       `json:"middleware,omitempty"`
-	I18n          I18nMap        `json:"i18n"`
-	Views         []View         `json:"views"`
-	Assets        AssetTags      `json:"assets"`
+	Version                int                       `json:"version"`
+	App                    AppConfig                 `json:"app"`
+	Security               SecurityConfig            `json:"security"`
+	Models                 []Model                   `json:"models"`
+	SkippedModels          []SkippedModel            `json:"skipped_models,omitempty"`
+	Routes                 []Route                   `json:"routes"`
+	CurrentContexts        []CurrentContext          `json:"current_contexts,omitempty"`
+	Controllers            []Controller              `json:"controllers,omitempty"`
+	Middleware             []string                  `json:"middleware,omitempty"`
+	I18n                   I18nMap                   `json:"i18n"`
+	Views                  []View                    `json:"views"`
+	Assets                 AssetTags                 `json:"assets"`
+	Queries                map[string]CapturedQuery  `json:"queries,omitempty"`
+	QueryCaptureAttempted  bool                      `json:"query_capture_attempted,omitempty"`
+	QueryCaptureError      string                    `json:"query_capture_error,omitempty"`
+	Helpers                map[string]CapturedHelper `json:"helpers,omitempty"`
+	HelperCaptureAttempted bool                      `json:"helper_capture_attempted,omitempty"`
+	HelperCaptureError     string                    `json:"helper_capture_error,omitempty"`
 }
 
 // AppConfig holds application-level defaults and branding metadata.
@@ -28,6 +35,8 @@ type AppConfig struct {
 	Name                   string `json:"name"`
 	ModuleName             string `json:"module_name"`
 	JSONEscapeJSSeparators bool   `json:"json_escape_js_separators,omitempty"`
+	NativeStringHelpers    bool   `json:"native_string_helpers,omitempty"`
+	NativeQueryParams      bool   `json:"native_query_params,omitempty"`
 	NativeJSON             bool   `json:"native_json,omitempty"`
 	NativeI18n             bool   `json:"native_i18n,omitempty"`
 	DefaultLocale          string `json:"default_locale"`
@@ -48,6 +57,8 @@ type AppConfig struct {
 type SecurityConfig struct {
 	AllowedHosts          []string `json:"allowed_hosts"`
 	SessionCookieName     string   `json:"session_cookie_name"`
+	SignedCookieDigest    string   `json:"signed_cookie_digest,omitempty"`
+	NativeSignedCookies   bool     `json:"native_signed_cookies,omitempty"`
 	SignedCookieSalt      string   `json:"signed_cookie_salt"`
 	EncryptedCookieSalt   string   `json:"encrypted_cookie_salt"`
 	KeyIterations         int      `json:"key_iterations"`
@@ -67,7 +78,9 @@ type Model struct {
 	NativeForm            bool          `json:"native_form,omitempty"`
 	NativeNew             bool          `json:"native_new,omitempty"`
 	NativeRelationMethods []string      `json:"native_relation_methods,omitempty"`
+	NativeScopes          []Method      `json:"native_scopes,omitempty"`
 	HumanName             string        `json:"human_name,omitempty"`
+	NativeFindBy          bool          `json:"native_find_by,omitempty"`
 	NativeRead            bool          `json:"native_read,omitempty"`
 	NativeReadIssues      []string      `json:"native_read_issues,omitempty"`
 	PartialPath           string        `json:"partial_path,omitempty"`
@@ -122,24 +135,37 @@ type Route struct {
 
 // Controller records the actual controller and callback chain Rails initialized.
 type Controller struct {
-	Name       string     `json:"name"`
-	Path       string     `json:"path,omitempty"`
-	Layout     string     `json:"layout,omitempty"`
-	NativeView bool       `json:"native_view,omitempty"`
-	Actions    []Method   `json:"actions"`
-	Callbacks  []Callback `json:"callbacks,omitempty"`
+	Name                string          `json:"name"`
+	Path                string          `json:"path,omitempty"`
+	Layout              string          `json:"layout,omitempty"`
+	NativeView          bool            `json:"native_view,omitempty"`
+	NativeCookieAccess  bool            `json:"native_cookie_access,omitempty"`
+	Methods             []Method        `json:"methods,omitempty"`
+	NativeSessionAccess bool            `json:"native_session_access,omitempty"`
+	Actions             []Method        `json:"actions"`
+	Callbacks           []Callback      `json:"callbacks,omitempty"`
+	NativeHTMLHelpers   map[string]bool `json:"native_html_helpers,omitempty"`
+	Helpers             []Method        `json:"helpers,omitempty"`
+}
+
+// CurrentContext records framework-generated accessors and verified delegates.
+type CurrentContext struct {
+	Name      string   `json:"name"`
+	Attribute string   `json:"attribute"`
+	Delegates []string `json:"delegates,omitempty"`
 }
 
 // Method links a resolved Ruby method to its original source and, when
 // captured under Pure, its executable RITE image. A closure may require
 // runtime state that cannot be reconstructed from the image alone.
 type Method struct {
-	Name    string `json:"name"`
-	Owner   string `json:"owner,omitempty"`
-	Source  string `json:"source,omitempty"`
-	Line    int    `json:"line,omitempty"`
-	RITE    string `json:"rite_base64,omitempty"`
-	Closure bool   `json:"closure,omitempty"`
+	Name              string `json:"name"`
+	Owner             string `json:"owner,omitempty"`
+	Source            string `json:"source,omitempty"`
+	Line              int    `json:"line,omitempty"`
+	RITE              string `json:"rite_base64,omitempty"`
+	Closure           bool   `json:"closure,omitempty"`
+	TopLevelConstants bool   `json:"top_level_constants,omitempty"`
 }
 
 type Callback struct {

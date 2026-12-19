@@ -23,8 +23,13 @@ var traceNative = os.Getenv("ORUBY_IBIS_TRACE") == "1"
 // PageTokens supplies Rails global/per-form CSRF tokens for a newly minted
 // anonymous cookie session. Each occurrence has an independent random mask.
 type PageTokens struct {
-	raw [32]byte
+	raw        [32]byte
+	sessionIDs map[string]int64
 }
+
+// SessionInteger returns a session value verified by CompiledPageSession.
+// Generated handlers request every key before using it as a SQL bind.
+func (p *PageTokens) SessionInteger(key string) int64 { return p.sessionIDs[key] }
 
 func (c *SessionCodec) MintPage() (string, *PageTokens, error) {
 	cookie, token, err := c.Mint()
@@ -46,28 +51,68 @@ func (c *SessionCodec) MintPage() (string, *PageTokens, error) {
 // anonymous session ID and CSRF token. Flash and arbitrary session data are
 // handled by Rails. An existing valid session needs no replacement cookie.
 func (c *SessionCodec) PageSession(r *http.Request) (string, *PageTokens, error) {
-	if r.Header.Get("Cookie") == "" {
-		return c.MintPage()
-	}
+	return c.pageSession(r, false, nil)
+}
+
+// CompiledPageSession is for generated routes whose callbacks and rendering
+// have been checked for session and cookie dependencies. Preserve the entire
+// existing session cookie. Flash and unsupported authentication states still
+// need Rails to process the request.
+func (c *SessionCodec) CompiledPageSession(r *http.Request, requiredKeys ...string) (string, *PageTokens, error) {
+	return c.pageSession(r, true, requiredKeys)
+}
+
+func (c *SessionCodec) pageSession(r *http.Request, independent bool, requiredKeys []string) (string, *PageTokens, error) {
 	var value string
 	found := false
-	for _, ck := range r.Cookies() {
-		switch {
-		case ck.Name == c.cookieName && !found:
-			value, found = ck.Value, true
-		case ignorableCookie(ck.Name):
-		default:
-			// Any other cookie (a login cookie, locale, a duplicate session)
-			// may change what Rails renders.
+	for _, header := range r.Header.Values("Cookie") {
+		// Go's cookie parser accepts quoted values and whitespace that Rack
+		// would retain in the key/value. Authentication must use the same
+		// session bytes Rails sees.
+		cookies, err := http.ParseCookie(header)
+		if err != nil {
 			return "", nil, ErrFallback
+		}
+		remaining := header
+		for _, ck := range cookies {
+			part, rest, _ := strings.Cut(remaining, ";")
+			remaining = rest
+			if ck.Name == c.cookieName {
+				name, rawValue, ok := strings.Cut(strings.TrimLeft(part, " "), "=")
+				if found || !ok || name != ck.Name || rawValue != ck.Value {
+					return "", nil, ErrFallback
+				}
+				value, found = ck.Value, true
+			} else if !independent && !ignorableCookie(ck.Name) {
+				return "", nil, ErrFallback
+			}
 		}
 	}
 	if !found {
-		return c.MintPage() // only analytics cookies: a fresh visitor
+		if len(requiredKeys) != 0 {
+			return "", nil, ErrFallback
+		}
+		return c.MintPage()
 	}
 	session, err := c.decrypt(value, true)
-	if err != nil || len(session) != 2 {
+	if err != nil || (!independent && len(session) != 2) {
 		return "", nil, ErrFallback
+	}
+	if _, hasFlash := session["flash"]; hasFlash {
+		return "", nil, ErrFallback
+	}
+	var ids map[string]int64
+	if len(requiredKeys) != 0 {
+		ids = make(map[string]int64, len(requiredKeys))
+	}
+	for _, key := range requiredKeys {
+		// A positive integer ID is truthy in Ruby. For all other values,
+		// including nil, false and noninteger IDs, execute the real callback.
+		id, ok := session[key].(float64)
+		if !ok || id <= 0 || id >= 1<<53 || math.Trunc(id) != id {
+			return "", nil, ErrFallback
+		}
+		ids[key] = int64(id)
 	}
 	id, ok := session["session_id"].(string)
 	if !ok || len(id) != 32 {
@@ -81,7 +126,7 @@ func (c *SessionCodec) PageSession(r *http.Request) (string, *PageTokens, error)
 	if err != nil || len(data) != 32 {
 		return "", nil, ErrFallback
 	}
-	p := &PageTokens{}
+	p := &PageTokens{sessionIDs: ids}
 	copy(p.raw[:], data)
 	return "", p, nil
 }
@@ -143,13 +188,25 @@ func (s *TurboSigner) Sign(name string) string {
 // native page lowering. Complex sessions, browser restrictions, conditional
 // requests, and Turbo frame navigation continue through Rails.
 func AnonymousHTML(r *http.Request, hosts []string, allowModern bool) bool {
-	return anonymousRequest(r, hosts, allowModern) && acceptsHTML(r.Header.Get("Accept"))
+	return anonymousRequest(r, hosts, allowModern, false) && acceptsHTML(r.Header.Get("Accept"))
 }
 
 // AnonymousJSON recognizes explicitly formatted JSON requests. Restrict
 // request origins to ordinary direct HTTP hosts so Rails URL helpers agree.
 func AnonymousJSON(r *http.Request, hosts []string, allowModern bool) bool {
-	if !anonymousRequest(r, hosts, allowModern) || r.TLS != nil || !jsonHost.MatchString(r.Host) || strings.HasSuffix(r.Host, ":80") {
+	return anonymousJSON(r, hosts, allowModern, false)
+}
+
+func AnonymousHTMLQuery(r *http.Request, hosts []string, allowModern bool) bool {
+	return anonymousRequest(r, hosts, allowModern, true) && acceptsHTML(r.Header.Get("Accept"))
+}
+
+func AnonymousJSONQuery(r *http.Request, hosts []string, allowModern bool) bool {
+	return anonymousJSON(r, hosts, allowModern, true)
+}
+
+func anonymousJSON(r *http.Request, hosts []string, allowModern, allowQuery bool) bool {
+	if !anonymousRequest(r, hosts, allowModern, allowQuery) || r.TLS != nil || !jsonHost.MatchString(r.Host) || strings.HasSuffix(r.Host, ":80") {
 		return false
 	}
 	accept := r.Header.Get("Accept")
@@ -158,8 +215,8 @@ func AnonymousJSON(r *http.Request, hosts []string, allowModern bool) bool {
 
 var jsonHost = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?$`)
 
-func anonymousRequest(r *http.Request, hosts []string, allowModern bool) bool {
-	if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.RawPath != "" || r.URL.ForceQuery ||
+func anonymousRequest(r *http.Request, hosts []string, allowModern, allowQuery bool) bool {
+	if r.Method != http.MethodGet || (!allowQuery && r.URL.RawQuery != "") || r.URL.RawPath != "" || r.URL.ForceQuery ||
 		(r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/")) || strings.Contains(r.URL.Path, "//") || r.ContentLength != 0 {
 		return false
 	}

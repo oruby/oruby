@@ -14,12 +14,16 @@ import (
 )
 
 type compiledPage struct {
-	route       snapshot.Route
-	plan        *queryPlan
-	name        string
-	body        string
-	allowModern bool
-	json        bool
+	route         snapshot.Route
+	plan          *queryPlan
+	name          string
+	body          string
+	allowModern   bool
+	json          bool
+	helpers       []snapshot.HelperSpec
+	sessionAccess bool
+	sessionKeys   []string
+	auth          *authPlan
 }
 
 func supportedFrameworkCallback(cb snapshot.Callback) bool {
@@ -79,7 +83,7 @@ func stylesheetPreloads(snap *snapshot.Snapshot) string {
 	return strings.Join(links, ",")
 }
 
-func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, serial int, jsonFormat bool) (*compiledPage, string) {
+func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, serial int, jsonFormat, capturePlanning bool) (*compiledPage, string) {
 	if r.Verb != "GET" || r.DynamicConstraint || len(r.Constraints) != 0 || r.Endpoint != "ActionDispatch::Routing::RouteSet::Dispatcher" {
 		return nil, "unsupported HTTP verb, route endpoint or constraint"
 	}
@@ -105,8 +109,11 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			break
 		}
 	}
-	plan := lowerQuery(vm, snap, action)
+	queryMethod := action
+	plan := lowerQuery(vm, snap, queryMethod)
 	var hasBrowserPolicy, unknownBrowserPolicy bool
+	var sessionKeys []string
+	var auth *authPlan
 	for _, cb := range controller.Callbacks {
 		if cb.DynamicCondition {
 			return nil, "callback has dynamic condition: " + cb.Filter
@@ -121,9 +128,24 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			}
 			continue
 		}
+		if controller.NativeSessionAccess && cb.Kind == "before" && cb.Method != nil {
+			if key := sessionGuard(vm, *cb.Method); key != "" {
+				if !containsString(sessionKeys, key) {
+					sessionKeys = append(sessionKeys, key)
+				}
+				continue
+			}
+		}
+		if auth == nil && cb.Kind == "before" && cb.Method != nil {
+			auth = lowerAuthentication(vm, snap, controller, *cb.Method)
+			if auth != nil {
+				continue
+			}
+		}
 		if plan == nil && emptyAction(vm, action) && cb.Kind == "before" && cb.Method != nil {
 			plan = lowerQuery(vm, snap, *cb.Method)
 			if plan != nil && plan.Param != "" {
+				queryMethod = *cb.Method
 				continue
 			}
 		}
@@ -137,6 +159,22 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			return nil, "unsupported action bytecode"
 		}
 		plan = &queryPlan{}
+	}
+	for _, input := range plan.inputs() {
+		if input.Current {
+			if auth == nil || !queryMethod.TopLevelConstants || auth.input(snap, input) == "" {
+				return nil, "unsupported request context input"
+			}
+		} else if input.Session {
+			if !controller.NativeSessionAccess {
+				return nil, "unsupported session access"
+			}
+			if !containsString(sessionKeys, input.Name) {
+				sessionKeys = append(sessionKeys, input.Name)
+			}
+		} else if !snap.App.NativeQueryParams {
+			return nil, "unsupported parameter access or integer conversion"
+		}
 	}
 	if plan.Model != nil && plan.Model.Adapter != "sqlite3" && plan.Model.Adapter != "postgresql" {
 		return nil, "unsupported database adapter"
@@ -153,7 +191,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	if strings.ContainsAny(pattern, ":*()") {
 		return nil, "unsupported route pattern"
 	}
-	compiler := &pageCompiler{snap: snap, vars: map[string]binding{}, active: map[string]bool{}, needed: map[string]*snapshot.Association{}, fullAssociations: map[string]bool{}, fields: map[string]map[string]bool{}}
+	compiler := &pageCompiler{snap: snap, controller: controller, vm: vm, capturePlanning: capturePlanning, vars: map[string]binding{}, active: map[string]bool{}, needed: map[string]*snapshot.Association{}, fullAssociations: map[string]bool{}, fields: map[string]map[string]bool{}}
 	expr := "records"
 	if plan.Param != "" {
 		expr = "records[0]"
@@ -161,8 +199,20 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	if plan.Model != nil {
 		compiler.vars[plan.Assign] = binding{model: plan.Model, goExpr: expr, collection: plan.Param == "" && !plan.Fresh, fresh: plan.Fresh}
 	}
+	if plan.readsDB() && (auth != nil || (plan.Param != "" && len(plan.Filters) != 0)) && !queryMethod.TopLevelConstants {
+		return nil, "unsupported lexical model or request context constant"
+	}
+	if auth != nil {
+		if !controller.NativeSessionAccess || (plan.readsDB() && plan.Model.Adapter != auth.query.Model.Adapter) {
+			return nil, "unsupported authentication database or session"
+		}
+		auth.bind(compiler)
+	}
 	compiler.directory = r.Controller
 	if jsonFormat {
+		if auth != nil {
+			return nil, "unsupported authenticated JSON"
+		}
 		if !strings.HasSuffix(r.Pattern, "(.:format)") || !plan.readsDB() || !validQuery(snap, plan) {
 			return nil, "unsupported JSON action or route"
 		}
@@ -171,7 +221,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			return nil, "unsupported Jbuilder template or JSON configuration"
 		}
 		r.Pattern = strings.TrimSuffix(r.Pattern, "(.:format)") + ".json"
-		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: code, allowModern: hasBrowserPolicy, json: true}, ""
+		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: code, allowModern: hasBrowserPolicy, json: true, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 	}
 	viewSource, ok := compiler.view(r.Controller + "/" + r.Action + ".html.erb")
 	layoutSource, layoutOK := compiler.view("layouts/" + controller.Layout + ".html.erb")
@@ -192,11 +242,14 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	if !compiler.compileNodes(&body, "w", layoutNodes, 0) {
 		return nil, "unsupported ERB in layout: " + compiler.failure
 	}
+	if auth != nil && !auth.project(compiler) {
+		return nil, "unsupported request context projection"
+	}
 	if !plan.readsDB() {
 		if len(compiler.needed) != 0 {
 			return nil, "association load without persisted record"
 		}
-		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy}, ""
+		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, helpers: compiler.helpers, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 	}
 	for key, assoc := range compiler.needed {
 		if key != plan.Model.Name+"."+assoc.Name {
@@ -209,7 +262,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		key := plan.Model.Name + "." + assoc.Name
 		if compiler.needed[key] != nil {
 			use := plan.association(assoc)
-			use.CountOnly = !compiler.fullAssociations[key]
+			use.CountOnly = use.Macro == "has_many" && !compiler.fullAssociations[key]
 		}
 	}
 	if !validQuery(snap, plan) {
@@ -227,14 +280,16 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}
 		target := modelByName(snap, use.ClassName)
 		compiler.useField(target, target.PrimaryKey)
-		compiler.useField(target, use.ForeignKey)
+		if use.Macro == "has_many" {
+			compiler.useField(target, use.ForeignKey)
+		}
 		use.Columns = selectedColumns(target, compiler.fields[target.Name])
 		if !nativeScalarColumns(use.Columns) {
 			return nil, "unsupported associated attribute type"
 		}
 	}
 
-	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy}, ""
+	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, helpers: compiler.helpers, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 }
 
 func nativeScalarColumns(columns []snapshot.Column) bool {
@@ -296,15 +351,7 @@ func validQuery(snap *snapshot.Snapshot, plan *queryPlan) bool {
 		return false
 	}
 	for _, use := range plan.Associations {
-		if use.Macro != "has_many" || use.Scoped || use.Polymorphic {
-			return false
-		}
-		target := modelByName(snap, use.ClassName)
-		if target == nil || !target.NativeRead || target.Adapter != plan.Model.Adapter {
-			return false
-		}
-		fk := columnByName(target, use.ForeignKey)
-		if fk == nil || snapshot.GoType(fk.Type, fk.Nullable) != "int64" || target.PrimaryKey == "" {
+		if !validAssociation(snap, plan.Model, use.Association) {
 			return false
 		}
 	}
@@ -349,57 +396,124 @@ func placeholder(adapter string, index int) string {
 func emitQuery(b *bytes.Buffer, snap *snapshot.Snapshot, page *compiledPage) {
 	plan := page.plan
 	model := plan.Model
-	var extra, extraScan string
-	for _, a := range plan.Associations {
-		if !a.CountOnly {
-			continue
-		}
+	var extra, extraScan, joins, recordInit string
+	for i, a := range plan.Associations {
 		target := modelByName(snap, a.ClassName)
-		extra += ", (SELECT COUNT(*) FROM " + quoteSQL(target.TableName) + " AS ibis_child WHERE ibis_child." + quoteSQL(a.ForeignKey) + " = ibis_parent." + quoteSQL(model.PrimaryKey) + ")"
-		extraScan += ", &record.ibisCount" + goIdent(a.Name)
+		if a.Macro == "belongs_to" {
+			alias := fmt.Sprintf("ibis_join%d", i)
+			joins += " LEFT JOIN " + quoteSQL(target.TableName) + " AS " + alias + " ON ibis_parent." + quoteSQL(a.ForeignKey) + " = " + alias + "." + quoteSQL(target.PrimaryKey)
+			for _, col := range a.Columns {
+				extra += ", " + alias + "." + quoteSQL(col.Name)
+			}
+			field := "record." + goIdent(a.Name)
+			recordInit += field + " = &" + modelType(target.Name) + "{}; "
+			extraScan += ", " + scanArguments(a.Columns, field)
+		} else if a.CountOnly {
+			extra += ", (SELECT COUNT(*) FROM " + quoteSQL(target.TableName) + " AS ibis_child WHERE ibis_child." + quoteSQL(a.ForeignKey) + " = ibis_parent." + quoteSQL(model.PrimaryKey) + ")"
+			extraScan += ", &record.ibisCount" + goIdent(a.Name)
+		}
 	}
-	query := selectSQL(model, plan.Columns, extra)
+	parentColumn := func(name string) string {
+		if joins != "" {
+			return "ibis_parent." + quoteSQL(name)
+		}
+		return quoteSQL(name)
+	}
+	columns := make([]string, len(plan.Columns))
+	for i, col := range plan.Columns {
+		columns[i] = parentColumn(col.Name)
+	}
+	query := "SELECT " + strings.Join(columns, ", ") + extra + " FROM " + quoteSQL(model.TableName)
 	if extra != "" {
 		query += " AS ibis_parent"
 	}
+	query += joins
+
 	argument := ""
+	inputs := plan.inputs()
+	inputName := func(in queryInput) string {
+		for i, v := range inputs {
+			if v == in {
+				return fmt.Sprintf("input%d", i)
+			}
+		}
+		panic("missing query input")
+	}
+	inputDecls := ""
+	for i, in := range inputs {
+		inputDecls += fmt.Sprintf(", input%d %s", i, in.Type)
+	}
 	if plan.Param != "" {
-		query += " WHERE " + quoteSQL(model.PrimaryKey) + " = " + placeholder(model.Adapter, 1)
+		query += " WHERE " + parentColumn(model.PrimaryKey) + " = " + placeholder(model.Adapter, 1)
 		argument = ", id"
-	} else {
-		var conditions []string
-		argCount := 0
+		argCount := 1
 		for _, filter := range plan.Filters {
-			condition := quoteSQL(filter.Column)
+			condition := parentColumn(filter.Column)
 			if filter.Value == nil {
 				condition += " IS NULL"
 			} else {
 				argCount++
 				condition += " = " + placeholder(model.Adapter, argCount)
-				argument += fmt.Sprintf(", %#v", filter.Value)
+				if in, ok := filter.Value.(queryInput); ok {
+					argument += ", " + inputName(in)
+				} else {
+					argument += fmt.Sprintf(", %#v", filter.Value)
+				}
+			}
+			query += " AND " + condition
+		}
+	} else {
+		var conditions []string
+		argCount := 0
+		for _, filter := range plan.Filters {
+			condition := parentColumn(filter.Column)
+			if filter.Value == nil {
+				condition += " IS NULL"
+			} else {
+				argCount++
+				condition += " = " + placeholder(model.Adapter, argCount)
+				if in, ok := filter.Value.(queryInput); ok {
+					argument += ", " + inputName(in)
+				} else {
+					argument += fmt.Sprintf(", %#v", filter.Value)
+				}
 			}
 			conditions = append(conditions, condition)
 		}
 		if len(conditions) != 0 {
 			query += " WHERE " + strings.Join(conditions, " AND ")
 		}
-		query += " ORDER BY " + quoteSQL(plan.OrderColumn)
-		if plan.Descending {
-			query += " DESC"
-		} else {
-			query += " ASC"
+		orders := make([]string, len(plan.Orders))
+		for i, order := range plan.Orders {
+			orders[i] = parentColumn(order.Column) + " ASC"
+			if order.Descending {
+				orders[i] = parentColumn(order.Column) + " DESC"
+			}
 		}
+		query += " ORDER BY " + strings.Join(orders, ", ")
 		if plan.Limit != nil {
 			query += " LIMIT " + strconv.FormatInt(*plan.Limit, 10)
+		} else if plan.LimitParam != "" {
+			argCount++
+			query += " LIMIT " + placeholder(model.Adapter, argCount)
+			argument += ", " + inputName(queryInput{Name: plan.LimitParam, Type: "int64", Nonnegative: true})
 		}
 		if plan.Offset != nil {
 			query += " OFFSET " + strconv.FormatInt(*plan.Offset, 10)
+		} else if plan.OffsetParam != "" {
+			argCount++
+			query += " OFFSET " + placeholder(model.Adapter, argCount)
+			argument += ", " + inputName(queryInput{Name: plan.OffsetParam, Type: "int64", Nonnegative: true})
 		}
+
+	}
+	if sql, args, ok := railsQuery(snap, plan); ok {
+		query, argument = sql, args
 	}
 	fmt.Fprintf(b, "const %sSQL = %q\n", page.name, query)
 	if plan.Param != "" {
 		for i, use := range plan.Associations {
-			if use.CountOnly {
+			if use.CountOnly || use.Macro == "belongs_to" {
 				continue
 			}
 			target := modelByName(snap, use.ClassName)
@@ -407,17 +521,22 @@ func emitQuery(b *bytes.Buffer, snap *snapshot.Snapshot, page *compiledPage) {
 			fmt.Fprintf(b, "const %sChildrenSQL%d = %q\n", page.name, i, childQuery)
 		}
 	}
+	if plan.postgresBatchSize() != 0 {
+		emitPostgresBatchLoader(b, snap, page, inputDecls, argument, recordInit, extraScan)
+		return
+	}
 
 	if model.Adapter == "postgresql" {
-		fmt.Fprintf(b, "func %sLoad(ctx context.Context, db *ibisdb.Pool, id int64) ([]%s, error) {\n", page.name, modelType(model.Name))
+		fmt.Fprintf(b, "func %sLoad(ctx context.Context, db *ibisdb.Pool, id int64%s) ([]%s, error) {\n", page.name, inputDecls, modelType(model.Name))
 		fmt.Fprintf(b, "rows, err := db.Query(ctx, %sSQL%s); if err != nil { return nil, err }; defer rows.Close()\n", page.name, argument)
 	} else {
-		fmt.Fprintf(b, "func %sLoad(ctx context.Context, db *sql.DB, stmt *sql.Stmt, childrenStmts []*sql.Stmt, id int64) ([]%s, error) {\n", page.name, modelType(model.Name))
+		fmt.Fprintf(b, "func %sLoad(ctx context.Context, db *sql.DB, stmt *sql.Stmt, childrenStmts []*sql.Stmt, id int64%s) ([]%s, error) {\n", page.name, inputDecls, modelType(model.Name))
 		fmt.Fprintf(b, "rows, err := stmt.QueryContext(ctx%s); if err != nil { return nil, err }; defer rows.Close()\n", argument)
 	}
-	fmt.Fprintf(b, "var records []%s\nfor rows.Next() { var record %s; if err := rows.Scan(%s%s); err != nil { return nil, err }; records = append(records, record) }; if err := rows.Err(); err != nil { return nil, err }; rows.Close()\n", modelType(model.Name), modelType(model.Name), scanArguments(plan.Columns, "record"), extraScan)
+	fmt.Fprintf(b, "var records []%s\n", modelType(model.Name))
+	emitParentRows(b, plan, recordInit, extraScan)
 	for i, assoc := range plan.Associations {
-		if assoc.CountOnly {
+		if assoc.CountOnly || assoc.Macro == "belongs_to" {
 			continue
 		}
 		target := modelByName(snap, assoc.ClassName)
@@ -434,7 +553,7 @@ for children.Next() { var child %s; if err := children.Scan(%s); err != nil { re
 }
 `, query, modelType(target.Name), scanArguments(assoc.Columns, "child"), goIdent(assoc.Name), goIdent(assoc.Name), goIdent(assoc.Name))
 		} else if model.Adapter == "postgresql" {
-			q := selectSQL(target, assoc.Columns, "") + " WHERE " + quoteSQL(assoc.ForeignKey) + " = ANY($1) ORDER BY " + quoteSQL(target.PrimaryKey) + " ASC"
+			q := postgresCollectionSQL(target, assoc)
 			fmt.Fprintf(b, `if len(records) != 0 {
 ids := make([]int64, len(records)); indexes := make(map[int64]int, len(records)); for i := range records { ids[i] = records[i].%s; indexes[records[i].%s] = i }
 children, err := db.Query(ctx, %q, ids); if err != nil { return nil, err }; defer children.Close()
@@ -455,6 +574,10 @@ for children.Next() { var child %s; if err := children.Scan(%s); err != nil { ch
 		}
 	}
 	b.WriteString("return records, nil\n}\n")
+}
+
+func emitParentRows(b *bytes.Buffer, plan *queryPlan, recordInit, extraScan string) {
+	fmt.Fprintf(b, "for rows.Next() { var record %s; %sif err := rows.Scan(%s%s); err != nil { return nil, err }; records = append(records, record) }; if err := rows.Err(); err != nil { return nil, err }; rows.Close()\n", modelType(plan.Model.Name), recordInit, scanArguments(plan.Columns, "record"), extraScan)
 }
 
 // GenerateRoutes instantiates the supported controller and view idioms for
@@ -484,15 +607,12 @@ func unsupportedApplication(snap *snapshot.Snapshot) string {
 	return ""
 }
 
-func generateRoutes(snap *snapshot.Snapshot, pkg string, report *CompilationReport) ([]byte, error) {
-	var b bytes.Buffer
-	fmt.Fprintf(&b, "// Code generated by ibis-gen. DO NOT EDIT.\n\npackage %s\n\n", pkg)
+func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePlanning bool) ([]*compiledPage, string) {
 	if reason := unsupportedApplication(snap); reason != "" {
 		for _, route := range snap.Routes {
 			report.add(route, reason)
 		}
-		b.WriteString("// No routes have been lowered: unsupported application configuration.\n")
-		return format.Source(b.Bytes())
+		return nil, ""
 	}
 	vm := pure.MrbOpen()
 	defer vm.Close()
@@ -532,13 +652,36 @@ func generateRoutes(snap *snapshot.Snapshot, pkg string, report *CompilationRepo
 			if jsonFormat {
 				decision.Pattern = strings.TrimSuffix(route.Pattern, "(.:format)") + ".json"
 			}
-			p, reason := compilePage(vm, snap, route, len(pages), jsonFormat)
+			p, reason := compilePage(vm, snap, route, len(pages), jsonFormat, capturePlanning)
+			if p != nil && p.auth != nil {
+				if adapter == "" {
+					adapter = p.auth.query.Model.Adapter
+				}
+				if adapter != p.auth.query.Model.Adapter {
+					p, reason = nil, "additional authentication database adapter"
+				} else if !capturePlanning {
+					if _, _, ok := railsQuery(snap, p.auth.query); !ok {
+						p, reason = nil, "Rails authentication query capture unavailable"
+					}
+				}
+			}
 			if p != nil && p.plan.readsDB() {
 				if adapter == "" {
 					adapter = p.plan.Model.Adapter
 				}
 				if adapter != p.plan.Model.Adapter {
 					p, reason = nil, "additional primary database adapter"
+				}
+			}
+			// A normal application build captures Rails' own SQL. If Rails
+			// cannot compile the proven projection, preserve its Ruby path.
+			if p != nil && p.plan.readsDB() && (snap.QueryCaptureAttempted || p.plan.UsesScopes || (p.plan.Param != "" && len(p.plan.Filters) != 0)) && !capturePlanning {
+				if _, _, ok := railsQuery(snap, p.plan); !ok {
+					reason = "Rails query capture unavailable"
+					if issue := queryCaptureIssue(snap, p.plan); issue != "" {
+						reason += ": " + issue
+					}
+					p = nil
 				}
 			}
 			// An earlier exact JSON route may shadow this variant.
@@ -552,11 +695,50 @@ func generateRoutes(snap *snapshot.Snapshot, pkg string, report *CompilationRepo
 			}
 			report.add(decision, reason)
 			if p != nil {
+				if report != nil {
+					row := &report.Routes[len(report.Routes)-1]
+					row.SessionKeys = p.sessionKeys
+					if p.auth != nil {
+						row.SignedCookie = p.auth.cookie
+						row.RequestContext = p.auth.context.Name + "." + p.auth.context.Attribute
+						row.SQLSource = "rails"
+					}
+					for _, step := range p.plan.Steps {
+						if step.Name == "scope" {
+							row.NamedScopes = append(row.NamedScopes, step.Scope)
+						}
+					}
+				}
+				if report != nil && len(p.helpers) != 0 {
+					seen := map[string]bool{}
+					for _, helper := range p.helpers {
+						seen[helper.Key] = true
+					}
+					report.Routes[len(report.Routes)-1].CapturedHelpers = len(seen)
+				}
+				if report != nil && p.plan.readsDB() {
+					row := &report.Routes[len(report.Routes)-1]
+					row.BatchedQueries = p.plan.postgresBatchSize()
+					if _, _, ok := railsQuery(snap, p.plan); ok {
+						row.SQLSource = "rails"
+					} else {
+						row.SQLSource = "ibis"
+						row.SQLCaptureIssue = queryCaptureIssue(snap, p.plan)
+					}
+				}
 				pages = append(pages, p)
 			}
 		}
 
 	}
+	return pages, adapter
+}
+
+func generateRoutes(snap *snapshot.Snapshot, pkg string, report *CompilationReport) ([]byte, error) {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "// Code generated by ibis-gen. DO NOT EDIT.\n\npackage %s\n\n", pkg)
+	pages, adapter := analyzePages(snap, report, false)
+
 	if len(pages) == 0 {
 		b.WriteString("// No routes have been lowered: unsupported controller or view.\n")
 		return format.Source(b.Bytes())
@@ -583,11 +765,16 @@ var _ = regexp.MustCompile
 var _ = strconv.FormatInt
 var _ = strings.Repeat
 `)
+	emitHelperFunctions(&b, snap, pages)
 	for _, page := range pages {
 		params := ""
 		if page.plan.readsDB() {
 			emitQuery(&b, snap, page)
 			params = ", records []" + modelType(page.plan.Model.Name)
+		}
+		if page.auth != nil {
+			emitQuery(&b, snap, &compiledPage{name: page.name + "Auth", plan: page.auth.query})
+			params += ", identity " + modelType(page.auth.query.Model.Name)
 		}
 		if page.json {
 			fmt.Fprintf(&b, "func %sRender(w *bytes.Buffer, baseURL string%s) {\n%s}\n", page.name, params, page.body)
@@ -602,6 +789,12 @@ secret := os.Getenv("SECRET_KEY_BASE"); if secret == "" { return nil, nil }
 `)
 	fmt.Fprintf(&b, "codec, err := ibishttp.NewSessionCodec(ibishttp.SessionConfig{SecretKeyBase: secret, CookieName: %q, Salt: %q, Iterations: %d}); if err != nil { return nil, nil }\n", snap.Security.SessionCookieName, snap.Security.EncryptedCookieSalt, snap.Security.KeyIterations)
 	fmt.Fprintf(&b, "signer, err := ibishttp.NewTurboSigner(secret, %d); if err != nil { return nil, nil }; _ = signer\n", snap.Security.KeyIterations)
+	for _, page := range pages {
+		if page.auth != nil {
+			fmt.Fprintf(&b, "cookieVerifier, err := ibishttp.NewSignedCookieVerifier(ibishttp.SignedCookieConfig{SecretKeyBase: secret, Salt: %q, Iterations: %d}); if err != nil { return nil, nil }\n", snap.Security.SignedCookieSalt, snap.Security.KeyIterations)
+			break
+		}
+	}
 	switch adapter {
 	case "sqlite3":
 		b.WriteString(`db, err := ibisdb.OpenSQLiteReadOnly(os.Getenv("DATABASE_URL")); if err != nil { return nil, nil }
@@ -615,13 +808,16 @@ closeDB := func() { db.Close() }
 	fmt.Fprintf(&b, "hosts := %#v\n", snap.Security.AllowedHosts)
 	for _, page := range pages {
 		childStmt := "nil"
+		if page.auth != nil && adapter == "sqlite3" {
+			fmt.Fprintf(&b, "%sAuthStmt, err := db.Prepare(%sAuthSQL); if err != nil { closeDB(); return nil, nil }\n", page.name, page.name)
+		}
 		if page.plan.readsDB() && adapter == "sqlite3" {
 			fmt.Fprintf(&b, "%sStmt, err := db.Prepare(%sSQL); if err != nil { closeDB(); return nil, nil }\n", page.name, page.name)
 		}
 		if page.plan.Param != "" && adapter == "sqlite3" {
 			var statements []string
 			for i, use := range page.plan.Associations {
-				if use.CountOnly {
+				if use.CountOnly || use.Macro == "belongs_to" {
 					statements = append(statements, "nil")
 					continue
 				}
@@ -644,29 +840,92 @@ closeDB := func() { db.Close() }
 		if page.json {
 			guard = "AnonymousJSON"
 		}
+		inputs := page.plan.inputs()
+		var queryKeys []string
+		var sessionInputs bool
+		for _, in := range inputs {
+			if in.Session {
+				sessionInputs = true
+			} else if in.Current {
+				continue
+			} else if key := strconv.Quote(in.Name); !containsString(queryKeys, key) {
+				queryKeys = append(queryKeys, key)
+			}
+		}
+		if len(queryKeys) != 0 {
+			guard += "Query"
+		}
 		fmt.Fprintf(&b, "func(w http.ResponseWriter, r *http.Request, params ibishttp.Params) error {\nif !ibishttp.%s(r, hosts, %t) { return ibishttp.ErrFallback }; started := time.Now()\n", guard, page.allowModern)
 		if page.plan.readsDB() {
 			b.WriteString("var id int64\n")
 		}
+		inputArgs := ""
+		if len(queryKeys) != 0 {
+			fmt.Fprintf(&b, "queryValues, ok := ibishttp.QueryValues(r, %s); if !ok { return ibishttp.ErrFallback }\n", strings.Join(queryKeys, ", "))
+		}
+		for i, in := range inputs {
+			name := fmt.Sprintf("input%d", i)
+			inputArgs += ", " + name
+			if !in.Session && !in.Current {
+				if in.Type == "int64" {
+					fmt.Fprintf(&b, "%s, ok := ibishttp.QueryInteger(queryValues.Get(%q), %t); if !ok { return ibishttp.ErrFallback }\n", name, in.Name, in.Nonnegative)
+				} else {
+					fmt.Fprintf(&b, "%s := queryValues.Get(%q)\n", name, in.Name)
+				}
+			}
+		}
 		if page.plan.Param != "" {
 			fmt.Fprintf(&b, "id, err := strconv.ParseInt(params.Get(%q), 10, 64); if err != nil || id <= 0 { return ibishttp.ErrFallback }\n", page.plan.Param)
 		}
+		sessionCall := "codec.PageSession(r)"
+		if page.sessionAccess {
+			args := "r"
+			for _, key := range page.sessionKeys {
+				args += ", " + strconv.Quote(key)
+			}
+			sessionCall = "codec.CompiledPageSession(" + args + ")"
+		}
 		if page.json {
-			b.WriteString("if r.Header.Get(\"Cookie\") != \"\" { if _, _, err := codec.PageSession(r); err != nil { return ibishttp.ErrFallback } }\n")
+			if sessionInputs {
+				fmt.Fprintf(&b, "_, tokens, err := %s; if err != nil { return ibishttp.ErrFallback }\n", sessionCall)
+			} else if len(page.sessionKeys) != 0 {
+				fmt.Fprintf(&b, "if _, _, err := %s; err != nil { return ibishttp.ErrFallback }\n", sessionCall)
+			} else {
+				fmt.Fprintf(&b, "if len(r.Header.Values(\"Cookie\")) != 0 { if _, _, err := %s; err != nil { return ibishttp.ErrFallback } }\n", sessionCall)
+			}
 		} else {
-			b.WriteString("cookie, tokens, err := codec.PageSession(r); if err != nil { return ibishttp.ErrFallback }\n")
+			fmt.Fprintf(&b, "cookie, tokens, err := %s; if err != nil { return ibishttp.ErrFallback }\n", sessionCall)
+		}
+		if page.auth != nil {
+			fmt.Fprintf(&b, "identityID, err := cookieVerifier.RequestInteger(r, %q, %q); if err != nil { return ibishttp.ErrFallback }\n", page.auth.cookie, snap.Security.SignedCookieDigest)
+			if adapter == "postgresql" {
+				fmt.Fprintf(&b, "identities, err := %sAuthLoad(r.Context(), db, identityID)\n", page.name)
+			} else {
+				fmt.Fprintf(&b, "identities, err := %sAuthLoad(r.Context(), db, %sAuthStmt, nil, identityID)\n", page.name, page.name)
+			}
+			b.WriteString("if err != nil || len(identities) != 1 { return ibishttp.ErrFallback }; identity := identities[0]\n")
+		}
+		for i, in := range inputs {
+			if in.Current {
+				fmt.Fprintf(&b, "input%d := %s\n", i, page.auth.input(snap, in))
+			} else if in.Session {
+				fmt.Fprintf(&b, "input%d := tokens.SessionInteger(%q)\n", i, in.Name)
+			}
 		}
 		renderArgs := ""
 		if page.plan.readsDB() {
 			if adapter == "postgresql" {
-				fmt.Fprintf(&b, "records, err := %sLoad(r.Context(), db, id); if err != nil { return ibishttp.ErrFallback }\n", page.name)
+				fmt.Fprintf(&b, "records, err := %sLoad(r.Context(), db, id%s); if err != nil { return ibishttp.ErrFallback }\n", page.name, inputArgs)
 			} else {
-				fmt.Fprintf(&b, "records, err := %sLoad(r.Context(), db, %sStmt, %s, id); if err != nil { return ibishttp.ErrFallback }\n", page.name, page.name, childStmt)
+				fmt.Fprintf(&b, "records, err := %sLoad(r.Context(), db, %sStmt, %s, id%s); if err != nil { return ibishttp.ErrFallback }\n", page.name, page.name, childStmt, inputArgs)
 			}
 			if page.plan.Param != "" {
 				b.WriteString("if len(records) != 1 { return ibishttp.ErrFallback }\n")
 			}
 			renderArgs = ", records"
+		}
+		if page.auth != nil {
+			renderArgs += ", identity"
 		}
 		b.WriteString("buf := view.AcquireBuffer(); defer view.ReleaseBuffer(buf)\n")
 		if page.json {

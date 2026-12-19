@@ -113,6 +113,15 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 	return p.pool.Query(ctx, sql, args...)
 }
 
+// Batch holds independent PostgreSQL statements in their result order.
+type Batch = pgx.Batch
+
+// SendBatch sends the queued statements on a single pooled connection. The
+// caller consumes or closes every result and checks the final Close error.
+func (p *Pool) SendBatch(ctx context.Context, batch *Batch) pgx.BatchResults {
+	return p.pool.SendBatch(ctx, batch)
+}
+
 // Raw returns the underlying *pgxpool.Pool.
 func (p *Pool) Raw() *pgxpool.Pool {
 	if p == nil {

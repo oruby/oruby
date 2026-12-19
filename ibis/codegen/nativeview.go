@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/oruby/oruby/ibis/snapshot"
+	"github.com/oruby/oruby/pure"
 )
 
 // A binding is a concrete Go value inferred from a controller query or
@@ -24,6 +25,10 @@ type binding struct {
 
 type pageCompiler struct {
 	snap             *snapshot.Snapshot
+	controller       *snapshot.Controller
+	vm               *pure.MrbState
+	capturePlanning  bool
+	helpers          []snapshot.HelperSpec
 	vars             map[string]binding
 	serial           int
 	form             *snapshot.Model
@@ -85,7 +90,16 @@ func (c *pageCompiler) resolve(expr string) (binding, bool) {
 		col := columnByName(b.model, a.ForeignKey)
 		if snapshot.GoType(col.Type, col.Nullable) == "int64" {
 			c.useField(b.model, a.ForeignKey)
-			return binding{model: m, id: b.goExpr + "." + goIdent(a.ForeignKey)}, true
+			related := binding{model: m, id: b.goExpr + "." + goIdent(a.ForeignKey), related: true}
+			// Retain the existing foreign-key route helper for collection
+			// children. A root belongs_to can also be projected by a join.
+			if !b.related && usableAssociationField(b.model, a) {
+				key := b.model.Name + "." + a.Name
+				c.needed[key] = a
+				c.fullAssociations[key] = true
+				related.goExpr = b.goExpr + "." + goIdent(a.Name)
+			}
+			return related, true
 		}
 	}
 	return binding{}, false
@@ -245,9 +259,13 @@ func (c *pageCompiler) value(expr string) (string, bool) {
 	if expr == "notice" { // anonymous sessions without flash only
 		return `""`, true
 	}
-	base, field, ok := strings.Cut(expr, ".")
-	b, found := c.vars[base]
-	if !ok || !found || b.collection || b.fresh {
+	dot := strings.LastIndexByte(expr, '.')
+	if dot < 0 {
+		return "", false
+	}
+	base, field := expr[:dot], expr[dot+1:]
+	b, found := c.resolve(base)
+	if !found || b.collection || b.fresh || b.goExpr == "" {
 		return "", false
 	}
 	col := columnByName(b.model, field)
@@ -297,6 +315,9 @@ func (c *pageCompiler) route(name string, ids []string) (string, bool) {
 		if index != len(ids) {
 			return "", false
 		}
+		if len(ids) == 0 {
+			return strconv.Quote(pattern), true
+		}
 		return strings.Join(parts, ` + "/" + `), true
 	}
 	return "", false
@@ -340,7 +361,7 @@ func (c *pageCompiler) routeExpr(expr string) (string, bool) {
 }
 
 func (c *pageCompiler) expression(out *strings.Builder, w, expr string) bool {
-	for _, helper := range []string{"render", "link_to", "button_to", "turbo_stream_from"} {
+	for _, helper := range []string{"render", "link_to", "button_to", "turbo_stream_from", "content_tag"} {
 		if strings.HasPrefix(expr, helper+"(") && strings.HasSuffix(expr, ")") {
 			expr = helper + " " + expr[len(helper)+1:len(expr)-1]
 			break
@@ -449,13 +470,16 @@ func (c *pageCompiler) expression(out *strings.Builder, w, expr string) bool {
 		fmt.Fprintf(out, "view.WriteEscaped(%s, view.Truncate(%s, %d))\n", w, v, length)
 		return true
 	}
+	if strings.HasPrefix(expr, "content_tag ") {
+		return c.contentTag(out, w, splitRubyArgs(strings.TrimPrefix(expr, "content_tag ")))
+	}
 	if strings.HasPrefix(expr, "link_to ") || strings.HasPrefix(expr, "button_to ") {
 		return c.linkOrButton(out, w, expr)
 	}
 	if c.form != nil && strings.HasPrefix(expr, c.formName+".") {
 		return c.formField(out, w, strings.TrimPrefix(expr, c.formName+"."))
 	}
-	return false
+	return c.customHTMLHelper(out, w, expr)
 }
 
 func (c *pageCompiler) linkOrButton(out *strings.Builder, w, expr string) bool {
@@ -474,6 +498,22 @@ func (c *pageCompiler) linkOrButton(out *strings.Builder, w, expr string) bool {
 	if helper == "link_to" {
 		if len(opts) > 1 || (len(opts) == 1 && opts["class"] == "") {
 			return false
+		}
+		if c.capturePlanning || c.snap.HelperCaptureAttempted {
+			if !c.standardHTML("link_to") {
+				return false
+			}
+			label, ok := c.helperValue(args[0])
+			if !ok {
+				return false
+			}
+			operands := []helperOperand{label, helperPath(href)}
+			if class != "" {
+				attr := helperLiteral("string", class)
+				attr.option = "class"
+				operands = append(operands, attr)
+			}
+			return c.emitHelper(out, w, "link_to", "", operands)
 		}
 		fmt.Fprintf(out, "view.RailsLink(%s, %s, %s, %q)\n", w, text, href, class)
 		return true

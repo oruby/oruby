@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import math
 import multiprocessing
+import os
 import re
 import statistics
 import time
@@ -37,10 +38,12 @@ def response_for_comparison(response, mask_csrf):
 def measure_connection(port, path, headers, reference, args):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     timings = []
+    expect_native = ((args.require_native and port == args.after) or
+                     (args.require_before_native and port == args.before))
     try:
         for _ in range(args.warmup):
             response = request(connection, path, headers)
-            if args.require_native and port == args.after and response[3] != "1":
+            if expect_native and response[3] != "1":
                 raise RuntimeError(f"{port} {path}: warmup fell back to Rails")
             if response_for_comparison(response, args.mask_csrf) != reference:
                 raise RuntimeError(f"{port} {path}: warmup response differs from MRI")
@@ -51,7 +54,7 @@ def measure_connection(port, path, headers, reference, args):
             start = time.perf_counter_ns()
             response = request(connection, path, headers)
             elapsed = (time.perf_counter_ns() - start) / 1_000
-            if args.require_native and port == args.after and response[3] != "1":
+            if expect_native and response[3] != "1":
                 raise RuntimeError(f"{port} {path}: measured request fell back to Rails")
             if response_for_comparison(response, args.mask_csrf) != reference:
                 raise RuntimeError(f"{port} {path}: response differs from MRI")
@@ -93,6 +96,7 @@ def main():
     parser.add_argument("--path", action="append", required=True)
     parser.add_argument("--host")
     parser.add_argument("--mask-csrf", action="store_true")
+    parser.add_argument("--require-before-native", action="store_true", help="require native delivery on every --before response")
     parser.add_argument("--require-native", action="store_true", help="require X-Ibis-Native: 1 on every --after response")
     parser.add_argument("--warmup", type=int, default=50)
     parser.add_argument("--samples", type=int, default=200, help="measured requests per connection per round")
@@ -103,6 +107,8 @@ def main():
         parser.error("provide at least one ORuby port")
     if args.require_native and args.after is None:
         parser.error("--require-native requires --after")
+    if args.require_before_native and args.before is None:
+        parser.error("--require-before-native requires --before")
     if min(args.warmup, args.samples, args.rounds, args.concurrency) < 1:
         parser.error("warmup, samples, rounds and concurrency must be positive")
 
@@ -115,6 +121,8 @@ def main():
     headers = {"Accept": "text/html"}
     if args.host:
         headers["Host"] = args.host
+    if cookie := os.environ.get("IBIS_BENCH_COOKIE"):
+        headers["Cookie"] = cookie
     rows = []
     for path in args.path:
         connection = http.client.HTTPConnection("127.0.0.1", args.mri, timeout=10)
@@ -155,6 +163,8 @@ def main():
     print("\nAll measured responses matched the MRI reference, after requested token masking.")
     if args.require_native:
         print("Every measured ORuby After response used a native route.")
+    if args.require_before_native:
+        print("Every measured ORuby Before response used a native route.")
 
 
 if __name__ == "__main__":

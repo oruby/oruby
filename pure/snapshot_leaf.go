@@ -25,7 +25,89 @@ func init() {
 				return nilValue
 			}
 			b := DumpIrep(m, p.irep, DumpDebugInfo, "")
-			return m.AryNewFromValues(m.StrNewBytes(b), BoolValue(p.env != nil))
+			return m.AryNewFromValues(m.StrNewBytes(b), BoolValue(p.env != nil || len(p.refinements) != 0))
+		}, ArgsReq(1))
+		// Only accept bare constants whose lexical resolution agrees with
+		// the top-level class captured in the semantic snapshot.
+		mrb.DefineClassMethodV(snapshot, "top_level_constants?", func(m *MrbState, _ Value) Value {
+			v := m.GetArgsFirst()
+			if v.Type() != MrbTTCData {
+				return falseValue
+			}
+			um, ok := v.data().Data.(*unboundMethodData)
+			if !ok || um.m.Proc == nil || um.m.Proc.irep == nil {
+				return falseValue
+			}
+			p := um.m.Proc
+			for pc := 0; pc < len(p.irep.Iseq); {
+				op := Decode(p.irep.Iseq, pc)
+				if op.Invalid {
+					return falseValue
+				}
+				pc = op.Next
+				if op.Op != OpGETCONST {
+					continue
+				}
+				if int(op.B) >= len(p.irep.Syms) {
+					return falseValue
+				}
+				if !snapshotTopLevelConstant(m, p, p.irep.Syms[op.B]) {
+					return falseValue
+				}
+			}
+			return trueValue
+		}, ArgsReq(1))
+		// Compare generated Rails methods without source locations or local names.
+		mrb.DefineClassMethodV(snapshot, "method_shape", func(m *MrbState, _ Value) Value {
+			v := m.GetArgsFirst()
+			if v.Type() != MrbTTCData {
+				return nilValue
+			}
+			um, ok := v.data().Data.(*unboundMethodData)
+			if !ok || um.m.Proc == nil {
+				return nilValue
+			}
+			p := um.m.Proc
+			if p.irep == nil || p.env != nil || len(p.refinements) != 0 {
+				return nilValue
+			}
+			return m.StrNewBytes(DumpIrep(m, p.irep, DumpNoLvar, ""))
+		}, ArgsReq(1))
+		// Rails' named scope wrapper captures the actual lambda and an optional
+		// extension in its defining frame. The build compiler checks the resolved
+		// wrapper's source before asking for its body. Only an ordinary lambda
+		// without an extension or lexical refinements is eligible.
+		mrb.DefineClassMethodV(snapshot, "scope_body", func(m *MrbState, _ Value) Value {
+			v := m.GetArgsFirst()
+			if v.Type() != MrbTTCData {
+				return nilValue
+			}
+			um, ok := v.data().Data.(*unboundMethodData)
+			if !ok || um.m.Proc == nil {
+				return nilValue
+			}
+			p := um.m.Proc
+			if p.env == nil || p.upper == nil || p.upper.irep == nil || len(p.refinements) != 0 {
+				return nilValue
+			}
+			var body Value
+			var extensionFound bool
+			for i, name := range p.upper.irep.Lv {
+				switch m.Name(name) {
+				case "body":
+					body = p.env.get(i + 1)
+				case "extension":
+					extensionFound = p.env.get(i + 1).IsNil()
+				}
+			}
+			if !extensionFound || body.Type() != MrbTTProc {
+				return nilValue
+			}
+			lambda := body.proc()
+			if !lambda.strict() || lambda.irep == nil || len(lambda.refinements) != 0 {
+				return nilValue
+			}
+			return m.StrNewBytes(DumpIrep(m, lambda.irep, DumpDebugInfo, ""))
 		}, ArgsReq(1))
 		mrb.DefineClassMethodV(snapshot, "dump_type_feedback", func(m *MrbState, _ Value) Value {
 			path := m.GetArgsFirst().String()
@@ -36,6 +118,49 @@ func init() {
 		}, ArgsReq(1))
 		return nil
 	})
+}
+
+// Follow the initialized lexical constant lookup without executing autoload
+// or const_missing. Unresolved names are left to Ruby.
+func snapshotTopLevelConstant(m *MrbState, proc *RProc, sym MrbSym) bool {
+	expected, ok := m.objectClass.iv.get(sym)
+	if !ok || expected.Type() != MrbTTClass {
+		return false
+	}
+	var cref *RClass
+	for p := proc; p != nil; p = p.upper {
+		if !p.isScope() || p.flags&procEvalTarget != 0 {
+			continue
+		}
+		tc := p.targetClass()
+		if tc == nil {
+			continue
+		}
+		if cref == nil {
+			cref = tc
+		}
+		if tc == m.objectClass {
+			break
+		}
+		if v, exists := tc.iv.get(sym); exists {
+			return m.ObjEqual(v, expected)
+		}
+		if _, pending := m.autoloads[tc][sym]; pending {
+			return false
+		}
+	}
+	if cref == nil {
+		cref = m.objectClass
+	}
+	for c := cref; c != nil; c = c.super {
+		if v, exists := c.iv.get(sym); exists {
+			return m.ObjEqual(v, expected)
+		}
+		if _, pending := m.autoloads[c][sym]; pending {
+			return false
+		}
+	}
+	return true // The VM falls back to the already initialized Object constant.
 }
 
 type snapshotLeaf struct {
