@@ -1,8 +1,6 @@
 package codegen
 
 import (
-	"strings"
-
 	"github.com/oruby/oruby/ibis/snapshot"
 	"github.com/oruby/oruby/pure"
 )
@@ -10,9 +8,16 @@ import (
 // authPlan represents the successful path of a Rails authentication callback.
 // Failed or unverifiable authentication executes the original Rails callback.
 type authPlan struct {
-	cookie  string
-	context snapshot.CurrentContext
-	query   *queryPlan
+	cookie         string
+	resume         string
+	browserOnly    bool
+	browserCache   string
+	context        snapshot.CurrentContext
+	query          *queryPlan
+	lookups        []contextRecord
+	aliases        map[string]contextBinding
+	guards         []contextGuard
+	requiredFields map[string]map[string]bool
 }
 
 func (d *decodedMethod) selfCall(op pure.Insn, reg uint32) bool {
@@ -37,51 +42,53 @@ func (d *decodedMethod) signedCookie(ops []pure.Insn, reg uint32) string {
 	return key
 }
 
-func lowerAuthentication(vm *pure.MrbState, snap *snapshot.Snapshot, controller *snapshot.Controller, method snapshot.Method) *authPlan {
-	if !snap.Security.NativeSignedCookies || !controller.NativeCookieAccess {
-		return nil
-	}
-	lookup := func(name string) *decodedMethod {
-		for _, m := range controller.Methods {
-			if m.Name == name && m.TopLevelConstants {
-				return readMethod(vm, m)
-			}
-		}
-		return nil
-	}
+// authenticationResumeName proves that a successful resume skips every
+// instruction in the rejected-authentication branch.
+func authenticationResumeName(vm *pure.MrbState, method snapshot.Method) string {
 	// A truthy resume result skips the failure path. Rails also commonly
 	// emits an explicit early return before a redirect or API error.
 	d := readMethod(vm, method)
 	if d == nil || len(d.ops) < 5 {
-		return nil
+		return ""
 	}
 	o := d.ops
 	r := o[1].A
 	if !d.selfCall(o[1], r) || o[2].A != r {
-		return nil
+		return ""
 	}
 	switch o[2].Op {
 	case pure.OpJMPIF:
 		if len(o) != 5 || !d.selfCall(o[3], r) || o[4].Op != pure.OpRETURN ||
 			o[4].A != r || branchTarget(o[2]) != o[4].Addr {
-			return nil
+			return ""
 		}
 	case pure.OpJMPNOT:
 		if o[3].Op != pure.OpRETNIL || branchTarget(o[2]) != o[4].Addr {
-			return nil
+			return ""
 		}
 	default:
-		return nil
+		return ""
 	}
-	// resume_session: Current.session ||= find_session_by_cookie
-	d = lookup(d.symbol(o[1].B))
+	return d.symbol(o[1].B)
+}
+
+func controllerMethod(vm *pure.MrbState, controller *snapshot.Controller, name string) *decodedMethod {
+	for _, m := range controller.Methods {
+		if m.Name == name && m.TopLevelConstants {
+			return readMethod(vm, m)
+		}
+	}
+	return nil
+}
+
+func memoizedResume(d *decodedMethod) (string, string, string) {
 	if d == nil || len(d.ops) != 10 {
-		return nil
+		return "", "", ""
 	}
-	o = d.ops
-	r = o[1].A
+	o := d.ops
+	r := o[1].A
 	if o[1].Op != pure.OpGETCONST || o[2].Op != pure.OpMOVE || o[2].B != uint16(r) {
-		return nil
+		return "", "", ""
 	}
 	temp := o[2].A
 	attribute := d.symbol(o[3].B)
@@ -90,12 +97,35 @@ func lowerAuthentication(vm *pure.MrbState, snap *snapshot.Snapshot, controller 
 		o[7].Op != pure.OpMOVE || o[7].A != o[4].A || o[7].B != uint16(temp) ||
 		temp != r+1 || !d.call(o[8], r, attribute+"=", 1) || o[9].Op != pure.OpRETURN ||
 		o[9].A != o[4].A || branchTarget(o[5]) != o[9].Addr {
+		return "", "", ""
+	}
+	return d.symbol(o[1].B), attribute, d.symbol(o[6].B)
+}
+
+func lowerAuthentication(vm *pure.MrbState, snap *snapshot.Snapshot, controller *snapshot.Controller, method snapshot.Method) *authPlan {
+	if !snap.Security.NativeSignedCookies || !controller.NativeCookieAccess {
+		return nil
+	}
+	resume := authenticationResumeName(vm, method)
+	if resume == "" {
+		// A prepended resume callback also admits its successful cookie path.
+		resume = method.Name
+	}
+	d := controllerMethod(vm, controller, resume)
+	contextName, attribute, finder := memoizedResume(d)
+	browserOnly := false
+	var browserCache string
+	if finder == "" {
+		contextName, attribute, finder, browserCache = conditionalResume(vm, controller, d)
+		browserOnly = finder != ""
+	}
+	if finder == "" {
 		return nil
 	}
 	var current *snapshot.CurrentContext
 	for i := range snap.CurrentContexts {
 		c := &snap.CurrentContexts[i]
-		if c.Name == d.symbol(o[1].B) && c.Attribute == attribute {
+		if c.Name == contextName && c.Attribute == attribute {
 			current = c
 			break
 		}
@@ -105,17 +135,17 @@ func lowerAuthentication(vm *pure.MrbState, snap *snapshot.Snapshot, controller 
 	}
 	// The lookup can be conditional on cookie presence. Only valid positive
 	// cookie IDs enter the generated success path.
-	d = lookup(d.symbol(o[6].B))
+	d = controllerMethod(vm, controller, finder)
 	if d == nil {
 		return nil
 	}
-	o = d.ops
+	o := d.ops
 	guarded := len(o) == 16
 	if !guarded && len(o) != 9 {
 		return nil
 	}
 	pos := 1
-	r = o[1].A
+	r := o[1].A
 	if guarded {
 		if o[5].Op != pure.OpJMPNOT || o[5].A != r ||
 			o[13].Op != pure.OpJMP || o[13].Next+int(int16(o[13].A)) != o[15].Addr ||
@@ -137,7 +167,7 @@ func lowerAuthentication(vm *pure.MrbState, snap *snapshot.Snapshot, controller 
 		return nil
 	}
 	model := modelByName(snap, d.symbol(o[pos].B))
-	if model == nil || !model.NativeRead || !model.NativeFindBy || model.PrimaryKey != d.symbol(o[pos+1].B) ||
+	if model == nil || !model.NativeRead || !model.NativeFindBy || (browserOnly && !model.NativePresent) || model.PrimaryKey != d.symbol(o[pos+1].B) ||
 		model.PrimaryKey != "id" || (model.Adapter != "sqlite3" && model.Adapter != "postgresql") {
 		return nil
 	}
@@ -145,88 +175,21 @@ func lowerAuthentication(vm *pure.MrbState, snap *snapshot.Snapshot, controller 
 	if pk == nil || snapshot.GoType(pk.Type, pk.Nullable) != "int64" || !nativeScalarColumns([]snapshot.Column{*pk}) {
 		return nil
 	}
-	return &authPlan{cookie: cookie, context: *current, query: &queryPlan{Model: model, Param: cookie, Columns: []snapshot.Column{*pk}}}
+	return &authPlan{cookie: cookie, resume: resume, browserOnly: browserOnly, browserCache: browserCache, context: *current, query: &queryPlan{Model: model, Param: cookie, Columns: []snapshot.Column{*pk}}}
 }
 
-// currentParameter recognizes a qualified integer attribute read. The route
-// must separately prove the corresponding CurrentAttributes binding.
+// currentParameter recognizes an integer attribute read from a verified
+// request-local record. The route resolves the field against its schema.
 func (d *decodedMethod) currentParameter(ops []pure.Insn, reg uint32) (string, int) {
 	if d.scopeBody || len(ops) < 3 || ops[0].Op != pure.OpGETCONST || ops[0].A != reg {
 		return "", 0
 	}
 	name := d.symbol(ops[0].B)
 	member := d.symbol(ops[1].B)
-	if !queryParameterName(name) || !queryParameterName(member) ||
-		!d.call(ops[1], reg, member, 0) || !d.call(ops[2], reg, "id", 0) {
+	field := d.symbol(ops[2].B)
+	if !queryParameterName(name) || !queryParameterName(member) || !queryParameterName(field) ||
+		!d.call(ops[1], reg, member, 0) || !d.call(ops[2], reg, field, 0) {
 		return "", 0
 	}
-	return name + "." + member + ".id", 3
-}
-
-func (a *authPlan) associationFor(snap *snapshot.Snapshot, delegate string) *snapshot.Association {
-	if !containsString(a.context.Delegates, delegate) {
-		return nil
-	}
-	assoc := associationByName(a.query.Model, delegate)
-	if assoc == nil || assoc.Macro != "belongs_to" || !validAssociation(snap, a.query.Model, assoc) {
-		return nil
-	}
-	target := modelByName(snap, assoc.ClassName)
-	if target.PrimaryKey != "id" {
-		return nil
-	}
-	return assoc
-}
-
-func (a *authPlan) input(snap *snapshot.Snapshot, in queryInput) string {
-	name, ok := strings.CutPrefix(in.Name, a.context.Name+".")
-	member, ok2 := strings.CutSuffix(name, ".id")
-	if !ok || !ok2 {
-		return ""
-	}
-	if member == a.context.Attribute {
-		return "identity.ID"
-	}
-	assoc := a.associationFor(snap, member)
-	if assoc == nil {
-		return ""
-	}
-	a.query.association(assoc)
-	return "identity." + goIdent(assoc.Name) + ".ID"
-}
-
-// bind exposes verified request-local records to typed ERB expressions.
-func (a *authPlan) bind(c *pageCompiler) {
-	c.vars[a.context.Name+"."+a.context.Attribute] = binding{model: a.query.Model, goExpr: "identity", related: true}
-	for _, name := range a.context.Delegates {
-		if assoc := a.associationFor(c.snap, name); assoc != nil {
-			target := modelByName(c.snap, assoc.ClassName)
-			c.vars[a.context.Name+"."+name] = binding{model: target, goExpr: "identity." + goIdent(name), related: true}
-		}
-	}
-}
-
-func (a *authPlan) project(c *pageCompiler) bool {
-	c.useField(a.query.Model, a.query.Model.PrimaryKey)
-	a.query.Columns = selectedColumns(a.query.Model, c.fields[a.query.Model.Name])
-	for _, name := range a.context.Delegates {
-		assoc := a.associationFor(c.snap, name)
-		if assoc == nil {
-			continue
-		}
-		target := modelByName(c.snap, assoc.ClassName)
-		if len(c.fields[target.Name]) != 0 {
-			a.query.association(assoc)
-		}
-	}
-	for i := range a.query.Associations {
-		use := &a.query.Associations[i]
-		target := modelByName(c.snap, use.ClassName)
-		c.useField(target, target.PrimaryKey)
-		use.Columns = selectedColumns(target, c.fields[target.Name])
-		if !nativeScalarColumns(use.Columns) {
-			return false
-		}
-	}
-	return nativeScalarColumns(a.query.Columns) && validQuery(c.snap, a.query)
+	return name + "." + member + "." + field, 3
 }

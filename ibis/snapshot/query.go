@@ -10,6 +10,8 @@ type QuerySpec struct {
 	Model        string             `json:"model"`
 	Table        string             `json:"table"`
 	PrimaryKey   string             `json:"primary_key"`
+	ExistsDirect bool               `json:"exists_direct,omitempty"`
+	Exists       bool               `json:"exists,omitempty"`
 	Adapter      string             `json:"adapter"`
 	Columns      []string           `json:"columns"`
 	Associations []QueryAssociation `json:"associations,omitempty"`
@@ -18,10 +20,11 @@ type QuerySpec struct {
 	Limit        *QueryValue        `json:"limit,omitempty"`
 	Offset       *QueryValue        `json:"offset,omitempty"`
 	Steps        []QueryStep        `json:"steps,omitempty"`
+	Source       *QuerySource       `json:"source,omitempty"`
 }
 
-// QueryStep preserves the order of a relation chain containing named scopes.
-// Every scope and its typed arguments are verified from the captured bytecode.
+// QueryStep preserves the order of a proved relation chain, including named
+// scopes, joins and typed predicate operands.
 type QueryStep struct {
 	Name    string           `json:"name"`
 	Filters []QueryCondition `json:"filters,omitempty"`
@@ -29,15 +32,24 @@ type QueryStep struct {
 	Value   *QueryValue      `json:"value,omitempty"`
 	Scope   string           `json:"scope,omitempty"`
 	Args    []QueryValue     `json:"args,omitempty"`
+	Joins   []string         `json:"joins,omitempty"`
 }
 
 type QueryValue struct {
-	Input   *int   `json:"input,omitempty"`
-	Type    string `json:"type,omitempty"`
-	Literal any    `json:"literal,omitempty"`
+	Input    *int       `json:"input,omitempty"`
+	Type     string     `json:"type,omitempty"`
+	Literal  any        `json:"literal,omitempty"`
+	Subquery *QuerySpec `json:"subquery,omitempty"`
+}
+
+type QuerySource struct {
+	Model       string     `json:"model"`
+	Association string     `json:"association"`
+	ID          QueryValue `json:"id"`
 }
 
 type QueryCondition struct {
+	Table  string     `json:"table,omitempty"`
 	Column string     `json:"column"`
 	Value  QueryValue `json:"value"`
 }

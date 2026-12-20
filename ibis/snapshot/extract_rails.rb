@@ -31,6 +31,40 @@ if I18n.backend.respond_to?(:translations, true)
   end
 end
 
+# Rails owns the SQL for joins, including through reflections. Check the
+# complete unscoped reflection chain and the key mapping before replaying it.
+def ibis_join_models(reflection)
+  return [] unless [:has_many, :belongs_to, :has_one].include?(reflection.macro) &&
+    !reflection.has_scope? && !reflection.polymorphic? && !reflection.options[:as]
+  standard = ->(part, names) {
+    names.all? { |name| part.method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/reflection\.rb\z}) }
+  }
+  return [] unless standard.call(reflection, [:chain, :has_scope?, :join_scope, :join_scopes])
+  owner = reflection.active_record
+  chain = reflection.chain.reverse
+  return [] if chain.empty?
+  chain.each do |part|
+    return [] if part.has_scope? || part.polymorphic? || part.options[:as] ||
+      !part.options.keys.all? { |key| [:class_name, :foreign_key, :inverse_of, :dependent, :optional, :required, :through, :source, :touch, :counter_cache, :autosave].include?(key) }
+    return [] unless standard.call(part, [:join_scope, :join_scopes, :join_primary_key, :join_foreign_key, :klass])
+    target = part.klass
+    pk, fk = part.join_primary_key, part.join_foreign_key
+    return [] unless pk.is_a?(String) && fk.is_a?(String) && target.columns_hash.key?(pk) && owner.columns_hash.key?(fk)
+    actual = part.through_reflection? ? part.source_reflection : part
+    if actual.macro == :belongs_to
+      return [] unless pk == target.primary_key
+    elsif [:has_many, :has_one].include?(actual.macro)
+      return [] unless fk == owner.primary_key
+    else
+      return []
+    end
+    owner = target
+  end
+  chain.map { |part| part.klass.name }
+rescue StandardError
+  []
+end
+
 skipped_models = []
 models = ActiveRecord::Base.descendants
   .reject { |m| m.abstract_class? }
@@ -63,12 +97,63 @@ models = ActiveRecord::Base.descendants
       end
     end
     assocs = m.reflect_on_all_associations.map do |a|
+      native_collection = begin
+        a.macro == :has_many && !m.strict_loading_by_default && !a.scope &&
+          a.options.keys.all? { |key| [:class_name, :foreign_key, :inverse_of, :dependent].include?(key) } &&
+          a.active_record_primary_key == m.primary_key && a.foreign_key.is_a?(String) &&
+          a.join_primary_key == a.foreign_key && a.join_foreign_key == m.primary_key &&
+          [:active_record_primary_key, :foreign_key, :join_primary_key, :join_foreign_key].all? { |name|
+            a.method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/reflection\.rb\z})
+          } &&
+          m.instance_method(a.name).owner == m.send(:generated_association_methods) &&
+          [[ActiveRecord::Associations::CollectionProxy, :scope], [ActiveRecord::Associations::CollectionProxy, :find],
+           [ActiveRecord::Associations::CollectionProxy, :take], [ActiveRecord::Associations::Association, :scope],
+           [ActiveRecord::Associations::HasManyAssociation, :scope],
+           [ActiveRecord::Associations::HasManyAssociation, :association_scope],
+           [ActiveRecord::Associations::HasManyAssociation, :target_scope],
+           [ActiveRecord::Associations::AssociationScope, :scope]].all? { |klass, method|
+            klass.instance_method(method).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/associations/})
+          } && [:find_by, :find_by!].all? { |name|
+            ActiveRecord::Associations::CollectionProxy.instance_method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/relation/finder_methods\.rb\z})
+          }
+      rescue StandardError
+        false
+      end
+      join_models = ibis_join_models(a)
+      native_source = begin
+        proxy = join_models.empty? ? nil : a.klass.relation_delegate_class(ActiveRecord::Associations::CollectionProxy)
+        proxy && a.klass.method(:relation_delegate_class).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/relation/delegation\.rb\z}) &&
+          !join_models.empty? && a.macro == :has_many && !m.strict_loading_by_default &&
+          m.instance_method(a.name).owner == m.send(:generated_association_methods) &&
+          m.method(:instantiate).owner == ActiveRecord::Base.method(:instantiate).owner &&
+          m.method(:instantiate).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/persistence\.rb\z}) &&
+          m.instance_method(:association).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/associations\.rb\z}) &&
+          a.method(:association_class).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/reflection\.rb\z}) &&
+          [:where, :order, :limit, :offset, :includes, :joins, :left_joins, :left_outer_joins, :distinct, :select,
+           :find, :find_by, :find_by!, :method_missing].all? { |method|
+            proxy.instance_method(method).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/})
+          } &&
+          [[proxy, :scope],
+           [ActiveRecord::Associations::AssociationScope, :scope],
+           [ActiveRecord::Associations::AssociationScope, :last_chain_scope],
+           [ActiveRecord::Associations::AssociationScope, :next_chain_scope],
+           [a.association_class, :reader], [a.association_class, :scope], [a.association_class, :association_scope],
+           [a.association_class, :target_scope]].all? { |klass, method|
+            klass.instance_method(method).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/associations/})
+          }
+      rescue StandardError
+        false
+      end
       {
         macro: a.macro.to_s,
         name: a.name.to_s,
         class_name: (a.options[:polymorphic] ? "" : a.klass.name rescue a.class_name.to_s),
         foreign_key: (a.foreign_key.to_s rescue ""),
         polymorphic: !!a.options[:polymorphic],
+        native_collection: !!native_collection,
+        native_join: !join_models.empty?,
+        native_source: !!native_source,
+        join_models: join_models,
         scoped: !!(a.scope || a.options[:through] || a.options[:class_name] || a.options[:primary_key] ||
           m.instance_method(a.name).owner != m.send(:generated_association_methods))
       }
@@ -97,6 +182,52 @@ models = ActiveRecord::Base.descendants
         end
       end
     end
+    native_exists = begin
+      if !m.default_scopes? && m.method(:all).owner == ActiveRecord::Base.method(:all).owner &&
+          m.method(:exists?).owner == ActiveRecord::Base.method(:exists?).owner &&
+          m.method(:all).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/}) &&
+          m.method(:exists?).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})
+        relation = m.all
+        [:exists?, :construct_relation_for_exists].all? { |name|
+          relation.method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/relation/finder_methods\.rb\z})
+        } && [:where, :where!].all? { |name|
+          relation.method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/relation/query_methods\.rb\z})
+        }
+      end
+    rescue StandardError
+      false
+    end
+    native_lookup = begin
+      if !m.default_scopes? && m.method(:all).owner == ActiveRecord::Base.method(:all).owner &&
+          m.method(:all).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/}) &&
+          [:find_by, :find_by!, :cached_find_by, :cached_find_by_statement].all? { |name|
+            m.method(name).owner == ActiveRecord::Base.method(name).owner &&
+              m.method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/core\.rb\z})
+          }
+        relation = m.all
+        [:find_by, :find_by!, :take, :take!, :find_take].all? { |name|
+          relation.method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/relation/finder_methods\.rb\z})
+        } && relation.method(:where).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/relation/query_methods\.rb\z})
+      end
+    rescue StandardError
+      false
+    end
+    native_relation_methods = [:where, :order, :limit, :offset, :find, :eager_load, :joins, :left_joins, :left_outer_joins, :distinct, :select].select do |name|
+      method = m.method(name)
+      relation_method = ActiveRecord::Relation.instance_method(name)
+      method.owner == ActiveRecord::Base.method(name).owner &&
+        method.source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/}) &&
+        relation_method.source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})
+    rescue StandardError
+      false
+    end.map(&:to_s)
+    begin
+      if ActiveRecord::QueryMethods::WhereChain.instance_method(:not).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/relation/query_methods\.rb\z})
+        native_relation_methods << "where_not"
+      end
+    rescue StandardError
+      # Older or customized relation implementations keep this step in Rails.
+    end
     {
       name: m.name,
       table_name: m.table_name,
@@ -108,6 +239,10 @@ models = ActiveRecord::Base.descendants
           method = m.method(name)
           method.owner == ActiveRecord::Base.method(name).owner && method.source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})
         },
+      native_present: m.instance_method(:present?).owner == ActiveRecord::Base.instance_method(:present?).owner &&
+        m.instance_method(:present?).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/core\.rb\z}),
+      native_exists: !!native_exists,
+      native_lookup: !!native_lookup,
       native_find_by: [:find_by, :cached_find_by, :cached_find_by_statement].all? { |name|
         method = m.method(name)
         method.owner == ActiveRecord::Base.method(name).owner &&
@@ -121,12 +256,7 @@ models = ActiveRecord::Base.descendants
       },
       native_new: m._initialize_callbacks.to_a.empty? && m.method(:new).owner == ActiveRecord::Base.method(:new).owner &&
         m.instance_method(:initialize).owner == ActiveRecord::Base.instance_method(:initialize).owner,
-      native_relation_methods: [:where, :order, :limit, :offset, :find].select { |name|
-        method = m.method(name)
-        relation_method = ActiveRecord::Relation.instance_method(name)
-        method.owner == ActiveRecord::Base.method(name).owner && method.source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/}) &&
-          relation_method.source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})
-      }.map(&:to_s),
+      native_relation_methods: native_relation_methods,
       native_scopes: native_scopes,
       human_name: m.model_name.human,
       partial_path: m._to_partial_path,
@@ -243,6 +373,12 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
     ifs = callback.instance_variable_get(:@if)
     unlesses = callback.instance_variable_get(:@unless)
     action_filter = ->(condition) { condition.class.name == "AbstractController::Callbacks::ActionFilter" }
+    leading_actions = ->(condition) do
+      next [] unless condition && action_filter.call(condition)
+      next [] unless condition.method(:match?).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/abstract_controller/callbacks\.rb\z})
+      names = condition.instance_variable_get(:@actions).to_a
+      names.all? { |name| controller.action_methods.include?(name) } ? names : []
+    end
     source = method ? method.source_location&.first : (filter.source_location&.first if filter.respond_to?(:source_location))
     browser_policy = if source.to_s.end_with?("/action_controller/metal/allow_browser.rb") && filter.respond_to?(:binding)
       begin
@@ -256,6 +392,11 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
       filter: filter.is_a?(Symbol) ? filter.to_s : filter.class.name.to_s,
       conditional: ifs.present? || unlesses.present?,
       dynamic_condition: ifs.size > 1 || (ifs + unlesses).any? { |condition| !action_filter.call(condition) },
+      leading_only: leading_actions.call(ifs.first),
+      leading_except: ifs.empty? ? leading_actions.call(unlesses.first) : [],
+      resolved_conditions: (ifs + unlesses).all? { |condition| condition.is_a?(Symbol) || action_filter.call(condition) },
+      if_methods: ifs.grep(Symbol).map(&:to_s),
+      unless_methods: unlesses.grep(Symbol).map(&:to_s),
       only: ifs.select(&action_filter).flat_map { |condition| condition.instance_variable_get(:@actions).to_a },
       except: unlesses.select(&action_filter).flat_map { |condition| condition.instance_variable_get(:@actions).to_a },
       source: source,
@@ -290,6 +431,31 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
   native_cookie_access = cookie_reader && controller.instance_method(:request).owner == ActionController::Metal &&
     cookie_reader.source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_controller/metal/cookies\.rb\z}) &&
     ActionDispatch::Request.instance_method(:cookie_jar).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_dispatch/middleware/cookies\.rb\z})
+  native_browser_request = begin
+    native_cookie_access && controller.instance_method(:initialize).owner == ActionController::Base.instance_method(:initialize).owner &&
+      controller.instance_method(:initialize).source_location&.first.to_s.match?(%r{/gems/(actionpack|activerecord)-[^/]+/}) &&
+      [:headers, :authorization, :format, :formats].all? { |name|
+        ActionDispatch::Request.instance_method(name).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_dispatch/http/})
+      } &&
+      ActionDispatch::Request.instance_method(:content_type).source_location&.first.to_s.match?(%r{/gems/rack-[^/]+/lib/rack/request\.rb\z}) &&
+      ActionDispatch::Http::Headers.instance_method(:[]).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_dispatch/http/headers\.rb\z}) &&
+      Mime::Type.instance_method(:method_missing).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_dispatch/http/mime_type\.rb\z}) &&
+      [:json?, :jsonapi?].none? { |name| Mime::Type.method_defined?(name) || Mime::Type.private_method_defined?(name) } &&
+      Mime::Type.method(:lookup).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_dispatch/http/mime_type\.rb\z}) &&
+      Mime::Type.instance_method(:to_sym).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_dispatch/http/mime_type\.rb\z}) &&
+      Mime::Type.lookup("text/html").symbol == :html &&
+      %w[application/xhtml+xml application/xml text/xml image/avif image/webp image/apng application/signed-exchange */*].none? { |type|
+        [:json, :jsonapi].include?(Mime::Type.lookup(type).symbol)
+      } &&
+      [NilClass, String].all? { |klass|
+        [:present?, :blank?].all? { |name|
+          klass.instance_method(name).source_location&.first.to_s.match?(%r{/gems/activesupport-[^/]+/lib/active_support/core_ext/object/blank\.rb\z})
+        }
+      } && NilClass.instance_method(:nil?).source_location.nil? && NilClass.instance_method(:==).source_location.nil? &&
+      String.instance_method(:==).source_location.nil?
+  rescue StandardError
+    false
+  end
   methods = (controller.instance_methods + controller.private_instance_methods + controller.protected_instance_methods).uniq.filter_map do |name|
     method = controller.instance_method(name)
     source = method.source_location&.first.to_s
@@ -315,6 +481,7 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
     native_view: native_view,
     native_session_access: !!native_session_access,
     native_cookie_access: !!native_cookie_access,
+    native_browser_request: !!native_browser_request,
     methods: methods,
     actions: actions.select { |action| controller.action_methods.include?(action) }.map { |action| capture_method(controller.instance_method(action)) },
     callbacks: callbacks
@@ -410,6 +577,10 @@ snapshot = {
     module_name: app_module,
     default_locale: I18n.default_locale.to_s,
     native_json: native_json,
+    native_path_params: Hash.instance_method(:[]).source_location.nil? &&
+      ActionDispatch::Request.instance_method(:path_parameters).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_dispatch/http/parameters\.rb\z}),
+    native_string_downcase: String.instance_method(:downcase).owner == String && String.instance_method(:downcase).source_location.nil?,
+    native_integer_equality: Integer.instance_method(:==).owner == Integer && Integer.instance_method(:==).source_location.nil?,
     native_string_helpers: [String, Integer, NilClass].all? { |klass| klass.instance_method(:to_s).source_location.nil? },
     native_query_params: [:expect, :[], :require, :permit_filters].all? { |name|
       (ActionController::Parameters.instance_method(name).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/}) rescue false)

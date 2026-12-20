@@ -14,7 +14,7 @@ type scopeArgument struct {
 // over its relation receiver. Its only variable values are positional
 // arguments used in typed where predicates. The final SQL is still compiled
 // by invoking the original named scope in the initialized Rails application.
-func scopePlan(vm *pure.MrbState, model *snapshot.Model, method snapshot.Method, arity int) *queryPlan {
+func scopePlan(vm *pure.MrbState, snap *snapshot.Snapshot, model *snapshot.Model, method snapshot.Method, arity int) *queryPlan {
 	if arity > 14 {
 		return nil
 	}
@@ -22,7 +22,7 @@ func scopePlan(vm *pure.MrbState, model *snapshot.Model, method snapshot.Method,
 	if d == nil || len(d.ops) < 3 {
 		return nil
 	}
-	d.scopeBody, d.scopeArity = true, arity
+	d.scopeBody, d.scopeArity, d.snap = true, arity, snap
 	ret := d.ops[len(d.ops)-1]
 	if ret.Op != pure.OpRETURN || ret.A <= uint32(arity) {
 		return nil
@@ -47,16 +47,7 @@ func scopePlan(vm *pure.MrbState, model *snapshot.Model, method snapshot.Method,
 	}
 	plan := &queryPlan{Model: model}
 	for len(ops) != 0 {
-		n := d.lowerWhere(plan, ops, reg)
-		if n == 0 {
-			n = d.lowerOrder(plan, ops, reg)
-			if n != 0 && !containsString(model.NativeRelationMethods, "order") {
-				return nil
-			}
-		}
-		if n == 0 {
-			n = d.lowerPage(plan, ops, reg)
-		}
+		n := d.lowerRelationStep(plan, ops, reg)
 		if n == 0 {
 			return nil
 		}
@@ -89,7 +80,7 @@ func (d *decodedMethod) lowerScope(plan *queryPlan, ops []pure.Insn, reg uint32)
 	var body *queryPlan
 	for _, method := range plan.Model.NativeScopes {
 		if method.Name == name {
-			body = scopePlan(d.vm, plan.Model, method, arity)
+			body = scopePlan(d.vm, d.snap, plan.Model, method, arity)
 			break
 		}
 	}
@@ -128,7 +119,20 @@ func (d *decodedMethod) lowerScope(plan *queryPlan, ops []pure.Insn, reg uint32)
 				}
 				pos++
 			}
-			args[i] = queryInput{Name: param, Type: typ}
+			input := queryInput{Name: param, Type: typ}
+			if typ == "string" {
+				if n := d.downcaseSize(ops[pos:callPos], argReg); n != 0 {
+					input.Lowercase = true
+					pos += n
+				}
+			}
+			args[i] = input
+		} else if input, n := d.slugExpression(ops[pos:callPos], argReg); n != 0 {
+			if typ != "string" {
+				return 0
+			}
+			pos += n
+			args[i] = input
 		} else if key, n := d.sessionParameter(ops[pos:callPos], argReg); n != 0 {
 			if typ != "int64" {
 				return 0
@@ -156,6 +160,12 @@ func (d *decodedMethod) lowerScope(plan *queryPlan, ops []pure.Insn, reg uint32)
 	if pos != callPos {
 		return 0
 	}
+	if !plan.mergeJoins(body.Joined) {
+		return 0
+	}
+	plan.Complex = plan.Complex || body.Complex
+	plan.Distinct = plan.Distinct || body.Distinct
+	plan.JoinAssociations = append(plan.JoinAssociations, body.JoinAssociations...)
 	for _, filter := range body.Filters {
 		if arg, ok := filter.Value.(scopeArgument); ok {
 			filter.Value = args[arg.Index]

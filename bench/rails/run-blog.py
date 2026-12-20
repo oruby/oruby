@@ -242,7 +242,7 @@ def verify_interoperability(app, mri, after):
             db.execute("UPDATE articles SET title = ? WHERE id = 1", (original_title,))
 
 
-def verify_catalog_queries(mri, after):
+def verify_catalog_queries(mri, after, relation_routes=False):
     headers = {"Host": "127.0.0.1"}
     cases = [
         ("/catalog/search?category=book&limit=2&offset=1", True, ["Birds", "Cookbook", 'class="catalog-badge" title="North &amp; Co"', "Item: Birds — North &amp; Co"]),
@@ -269,6 +269,14 @@ def verify_catalog_queries(mri, after):
         ("/catalog/6", True, ["Archived book"]),
         ("/catalog/999999", False, []),
     ]
+    if relation_routes:
+        cases.extend([
+            ("/catalog/organization-items?organization_id=1", True, ["Birds", "Cookbook", "Archived"]),
+            ("/catalog/organization-items?organization_id=2", True, ["Atlas", "Dictionary"]),
+            ("/catalog/organization-items?organization_id=01", False, ["Birds", "Cookbook"]),
+            ("/catalog/unreviewed", True, ["Archived", "0 reviews"]),
+            ("/catalog/filtered-reviews", False, ["Birds", "1 review"]),
+        ])
     for path, native, fragments in cases:
         reference = browser_request(mri, path, extra_headers=headers)
         actual = browser_request(after, path, extra_headers=headers)
@@ -282,6 +290,12 @@ def verify_catalog_queries(mri, after):
         for fragment in fragments:
             if fragment not in actual[2]:
                 raise RuntimeError(f"missing expected result {fragment}: {path}")
+        if path == "/catalog/dynamic-helper" and reference[1].get("x-catalog-dynamic") != actual[1].get("x-catalog-dynamic"):
+            raise RuntimeError("dynamic callback response header differs from MRI")
+        if path == "/catalog/organization-items?organization_id=1" and ("Atlas" in actual[2] or "Pencil" in actual[2]):
+            raise RuntimeError("joined scope ignored its organization predicate")
+        if path == "/catalog/unreviewed" and ("Birds" in actual[2] or "Atlas" in actual[2]):
+            raise RuntimeError("left join admitted a reviewed product")
         if path == "/catalog/available" and "Archived" in actual[2]:
             raise RuntimeError("boolean scope included an inactive record")
     print("Native dynamic query values, SQL binding and guarded parameter fallback verified.", flush=True)
@@ -306,10 +320,10 @@ def catalog_login(port, password="catalog-fixture"):
     return "; ".join(cookies), session
 
 
-def verify_catalog_session(mri, after, cookie, session, signed_context=False):
-    def parity(path, cookies, native, status):
-        reference = browser_request(mri, path, cookie=cookies)
-        actual = browser_request(after, path, cookie=cookies)
+def verify_catalog_session(mri, after, cookie, session, signed_context=False, empty_account=False, context_routes=False, overview=False, context_update=None, policy_routes=False, policy_update=None, slug_routes=False, conditional_auth=False, relation_routes=False):
+    def parity(path, cookies, native, status, extra_headers=None):
+        reference = browser_request(mri, path, cookie=cookies, extra_headers=extra_headers)
+        actual = browser_request(after, path, cookie=cookies, extra_headers=extra_headers)
         if actual[0] != status or (actual[1].get("x-ibis-native") == "1") != native:
             raise RuntimeError(f"unexpected session response: {path}, {actual[0]}, native={actual[1].get('x-ibis-native')}")
         if (reference[0], CSRF.sub(rb"\g<1>TOKEN", reference[2].encode())) != (actual[0], CSRF.sub(rb"\g<1>TOKEN", actual[2].encode())):
@@ -345,10 +359,47 @@ def verify_catalog_session(mri, after, cookie, session, signed_context=False):
         signed_other = parity(signed_path, other_cookie, True, 200)
         parity("/catalog/signed-profile", cookie, True, 200)
         parity("/catalog/signed-profile", None, False, 401)
+        if conditional_auth:
+            conditional_path = "/catalog/conditional-items"
+            member = parity(conditional_path, cookie + "; theme=dark", True, 200)
+            if "Birds" not in member[2] or "Atlas" in member[2] or member[1].get("x-catalog-api"):
+                raise RuntimeError("cookie authentication selected the wrong identity or API callback")
+            parity(conditional_path, other_cookie, True, 200)
+            parity(conditional_path, cookie, True, 200,
+                   {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"})
+            parity(conditional_path, cookie, False, 200,
+                   {"Accept": "text/html,application/json;q=0.1"})
+            parity(conditional_path, None, False, 401)
+            token = parity(conditional_path, cookie, False, 200,
+                           {"Authorization": "Bearer catalog-fixture-token"})
+            if "Atlas" not in token[2] or "Birds" in token[2] or token[1].get("x-catalog-api") != "1":
+                raise RuntimeError("API token did not take precedence over the cookie")
+            parity(conditional_path, None, False, 200,
+                   {"Authorization": "Bearer catalog-fixture-token"})
+            parity(conditional_path, cookie, False, 401,
+                   {"Authorization": "Bearer invalid"})
+            content = parity(conditional_path, cookie, False, 200,
+                             {"Content-Type": "application/json"})
+            if content[1].get("x-catalog-api") != "1":
+                raise RuntimeError("API content-type callback was skipped")
         owned = parity("/catalog/signed-items/3", cookie, True, 200)
         other_owned = parity("/catalog/signed-items/2", other_cookie, True, 200)
         if "Birds" not in owned[2] or "Atlas" not in other_owned[2]:
             raise RuntimeError("native scoped resource lookup returned the wrong record")
+        parity("/catalog/signed-items/6", cookie, True, 200)  # parent with no children
+        if empty_account:
+            empty_cookie, _ = catalog_login(mri, "catalog-fixture-empty")
+            empty = parity(signed_path, empty_cookie, True, 200)
+            if "Empty Account" not in empty[2] or "No products" not in empty[2]:
+                raise RuntimeError("empty authenticated collection lost its request context")
+            details = parity("/catalog/signed-details", cookie, True, 200)
+            empty_details = parity("/catalog/signed-details", empty_cookie, True, 200)
+            if "Empty Account" not in empty_details[2] or "No products" not in empty_details[2]:
+                raise RuntimeError("empty authenticated detail collection lost its request context")
+            if details[2].count("Second Reader") != 1 or details[2].count("Another Seller") != 1:
+                raise RuntimeError("collection child projection lost or duplicated rows")
+            if owned[2].count("Second Reader") != 1 or owned[2].count("Another Seller") != 1:
+                raise RuntimeError("dependent child projection lost or duplicated rows")
         parity("/catalog/signed-items/2", cookie, False, 404)
         parity("/catalog/signed-items/3", other_cookie, False, 404)
         parity("/catalog/signed-items/3", None, False, 401)
@@ -363,6 +414,153 @@ def verify_catalog_session(mri, after, cookie, session, signed_context=False):
         parity(signed_path, cookie + "; " + signed, False, 200)
         parity(signed_path, session + "; " + signed_name + '="' + signed_value + '"', False, 401)
         parity(signed_path + "?member_id=7", cookie, False, 200)
+    if relation_routes:
+        member_paths = [
+            "/catalog/linked-projects", "/catalog/subquery-projects",
+            "/catalog/association-subquery-projects", "/catalog/joined-projects",
+        ]
+        owned_projects = "/catalog/owned-projects"
+        joined_items = "/catalog/projects/1/joined-items"
+        for path in member_paths:
+            owner_projects = parity(path, cookie, True, 200)
+            guest_projects = parity(path, other_cookie, True, 200)
+            if ("Atlas Project" in owner_projects[2] or owner_projects[2].count("Bird Project") != 1 or
+                    guest_projects[2].count("Bird Project") != 1 or guest_projects[2].count("Atlas Project") != 1):
+                raise RuntimeError("membership relation returned duplicate or unauthorized projects")
+            parity(path, None, False, 401)
+            if empty_account:
+                empty_projects = parity(path, empty_cookie, True, 200)
+                if "Bird Project" in empty_projects[2] or "Empty Project" not in empty_projects[2]:
+                    raise RuntimeError("inactive membership was included in a native relation")
+        owned_projects_page = parity(owned_projects, cookie, True, 200)
+        if "Bird Project" not in owned_projects_page[2] or "Duplicate Project" in owned_projects_page[2] or "Atlas Project" in owned_projects_page[2]:
+            raise RuntimeError("through ownership relation or negated filter failed")
+        parity(owned_projects, None, False, 401)
+        parity(joined_items, cookie, True, 200)
+        parity(joined_items, other_cookie, True, 200)
+        parity(joined_items, None, False, 401)
+        if empty_account:
+            parity(joined_items, empty_cookie, False, 403)
+    if context_routes:
+        workspace = "/catalog/organizations/1/projects/1/items"
+        project = "/catalog/projects/1/items"
+        for path in (workspace, project):
+            authorized = parity(path, cookie, True, 200)
+            if ("Bird Organization / Bird Project" not in authorized[2] or
+                    "Birds" not in authorized[2] or "Atlas" in authorized[2]):
+                raise RuntimeError("request context selected another organization's resources")
+            parity(path, None, False, 401)
+        parity("/catalog/organizations/2/projects/2/items", other_cookie, True, 200)
+        parity("/catalog/projects/2/items", other_cookie, True, 200)
+        parity("/catalog/organizations/2/projects/2/items", cookie, False, 404)
+        parity("/catalog/organizations/1/projects/2/items", cookie, False, 403)
+        parity("/catalog/projects/2/items", cookie, False, 403)
+        parity(project, other_cookie, False, 403)
+        parity("/catalog/projects/999999/items", cookie, False, 404)
+        parity("/catalog/projects/01/items", cookie, False, 200)
+        parity(workspace + "?project_id=2", cookie, False, 200)
+        if overview:
+            overview_path = "/catalog/organizations/1/projects/1/overview"
+            summary = parity(overview_path, cookie, True, 200)
+            if "Bird Organization / Bird Project" not in summary[2]:
+                raise RuntimeError("context-only page lost its request records")
+            parity(overview_path, other_cookie, False, 404)
+        if context_update:
+            try:
+                context_update(7)
+                if relation_routes:
+                    lost = parity(owned_projects, cookie, True, 200)
+                    gained = parity(owned_projects, other_cookie, True, 200)
+                    if "No projects" not in lost[2] or "Bird Project" not in gained[2]:
+                        raise RuntimeError("through association did not observe the current owner")
+                parity(workspace, cookie, False, 404)
+                parity(project, cookie, False, 403)
+                parity(workspace, other_cookie, True, 200)
+                parity(project, other_cookie, True, 200)
+                if slug_routes:
+                    parity("/catalog/tenants/bird/projects/roadmap/items", cookie, False, 404)
+                    parity("/catalog/tenants/bird/projects/roadmap/items", other_cookie, True, 200)
+            finally:
+                context_update(42)
+            parity(workspace, cookie, True, 200)
+            parity(project, cookie, True, 200)
+        if empty_account:
+            empty = parity("/catalog/organizations/3/projects/3/items", empty_cookie, True, 200)
+            if "Empty Organization / Empty Project" not in empty[2] or "No products" not in empty[2]:
+                raise RuntimeError("empty context-scoped collection lost its request context")
+            parity("/catalog/projects/3/items", empty_cookie, True, 200)
+    if policy_routes:
+        shared = "/catalog/projects/1/shared-items"
+        shared_overview = "/catalog/projects/1/shared-overview"
+        for path in (shared, shared_overview):
+            parity(path, cookie, True, 200)
+            guest = parity(path, other_cookie, True, 200)
+            if "Bird Organization / Bird Project" not in guest[2] or "Atlas Member" not in guest[2]:
+                raise RuntimeError("active shared membership did not grant the correct context")
+            parity(path, None, False, 401)
+            parity(path, empty_cookie, False, 403)
+        parity("/catalog/projects/2/shared-items", cookie, False, 403)
+        parity("/catalog/projects/2/shared-items", other_cookie, True, 200)
+        parity("/catalog/projects/3/shared-items", empty_cookie, True, 200)
+        parity("/catalog/projects/999999/shared-items", cookie, False, 404)
+        if policy_update:
+            try:
+                policy_update(False)
+                if relation_routes:
+                    parity(joined_items, other_cookie, False, 403)
+                    for path in member_paths:
+                        revoked = parity(path, other_cookie, True, 200)
+                        if "Bird Project" in revoked[2] or "Atlas Project" not in revoked[2]:
+                            raise RuntimeError("native relation cached a revoked membership")
+                parity(shared, other_cookie, False, 403)
+                parity(shared_overview, other_cookie, False, 403)
+                parity(shared, cookie, True, 200)
+                if slug_routes:
+                    parity("/catalog/lookup/bird/roadmap/shared-items", other_cookie, False, 403)
+                    parity("/catalog/lookup/bird/roadmap/shared-items", cookie, True, 200)
+            finally:
+                policy_update(True)
+            parity(shared, other_cookie, True, 200)
+            parity(shared_overview, other_cookie, True, 200)
+            if relation_routes:
+                parity(joined_items, other_cookie, True, 200)
+                for path in member_paths:
+                    restored = parity(path, other_cookie, True, 200)
+                    if "Bird Project" not in restored[2]:
+                        raise RuntimeError("restored membership was not visible")
+            if slug_routes:
+                try:
+                    policy_update(False, 42)
+                    parity("/catalog/lookup/bird/roadmap/shared-items", cookie, True, 200)
+                    parity(shared, cookie, False, 403)
+                finally:
+                    policy_update(True, 42)
+    if slug_routes:
+        tenant = "/catalog/tenants/bird/projects/roadmap/items"
+        slug = "/catalog/lookup/bird/roadmap/shared-items"
+        for path in (tenant, slug):
+            response = parity(path, cookie, True, 200)
+            if "Bird Organization / Bird Project" not in response[2] or "Birds" not in response[2] or "Atlas" in response[2]:
+                raise RuntimeError("slug lookup returned the wrong scoped resources")
+            parity(path, None, False, 401)
+        parity("/catalog/tenants/BIRD/projects/ROADMAP/items", cookie, True, 200)
+        parity("/catalog/lookup/BIRD/ROADMAP/shared-items", cookie, True, 200)
+        parity("/catalog/tenants/atlas/projects/roadmap/items", other_cookie, True, 200)
+        parity("/catalog/tenants/atlas/projects/roadmap/items", cookie, False, 404)
+        parity(tenant, other_cookie, False, 404)
+        parity(slug, other_cookie, True, 200)
+        parity(slug, empty_cookie, False, 403)
+        parity("/catalog/lookup/atlas/roadmap/shared-items", cookie, False, 403)
+        parity("/catalog/tenants/empty/projects/roadmap/items", empty_cookie, True, 200)
+        parity("/catalog/tenants/bird/projects/missing/items", cookie, False, 404)
+        parity("/catalog/lookup/bird/missing/shared-items", cookie, False, 404)
+        parity("/catalog/tenants/bird/projects/duplicate/items", cookie, False, 200)
+        parity("/catalog/lookup/bird/duplicate/shared-items", cookie, False, 200)
+        parity(tenant + "?shortcode=atlas", cookie, False, 200)
+        parity("/catalog/tenants/%62ird/projects/roadmap/items", cookie, False, 200)
+        earlier = parity("/catalog/tenants/help/projects/info/items", cookie, False, 200)
+        if "Request-dependent" not in earlier[2]:
+            raise RuntimeError("native slug route shadowed an earlier literal Rails route")
     page = parity("/catalog/members", cookie, True, 200)
     flashed = catalog_post(after, "/catalog/flash", page, cookie)
     if flashed[0] != 204:
@@ -377,7 +575,32 @@ def verify_catalog_session(mri, after, cookie, session, signed_context=False):
     if signed_context:
         parity(signed_path, cookie, False, 401)  # replay the original, valid signed cookie after revocation
         parity(signed_path, other_cookie, True, 200)
+        if conditional_auth:
+            parity("/catalog/conditional-items", cookie, False, 401)
+            parity("/catalog/conditional-items", other_cookie, True, 200)
+    if context_routes:
+        parity(workspace, cookie, False, 401)
+        parity(project, cookie, False, 401)
+    if policy_routes:
+        parity(shared, cookie, False, 401)
+        parity(shared_overview, cookie, False, 401)
+    if relation_routes:
+        for path in member_paths + [owned_projects, joined_items]:
+            parity(path, cookie, False, 401)
+    if slug_routes:
+        parity(tenant, cookie, False, 401)
+        parity(slug, cookie, False, 401)
     print("Rails login, multiple cookies, native session and CurrentAttributes pages, account isolation, invalid/duplicate cookies, flash and live revocation verified.", flush=True)
+    if context_routes:
+        print("Scoped tenant/project lookups, authorization guards, live ownership transfer and empty contexts verified.", flush=True)
+    if policy_routes:
+        print("Direct and scoped membership predicates, shared access and live permission revocation verified.", flush=True)
+    if relation_routes:
+        print("Through associations, nested joins, explicit and implicit subqueries, distinct rows and live membership/ownership changes verified.", flush=True)
+    if conditional_auth:
+        print("Conditional cookie/API authentication, token precedence, API callback and live revocation verified.", flush=True)
+    if slug_routes:
+        print("Association-scoped and composite slug lookups, ambiguous rows and Rails route precedence verified.", flush=True)
 
 
 def benchmark(app, binary, compiler, workers, args):
@@ -431,13 +654,37 @@ def benchmark(app, binary, compiler, workers, args):
         time.sleep(2)
         if args.verify and workers == 1:
             verify_interoperability(app, mri, after)
+        relation_routes = (app / "app/views/catalog/linked_projects.html.erb").exists()
         if args.verify_catalog and workers == 1:
-            verify_catalog_queries(mri, after)
+            verify_catalog_queries(mri, after, relation_routes)
         compare_env = None
         if args.catalog_login:
             cookie, session = catalog_login(mri)
             if workers == 1:
-                verify_catalog_session(mri, after, cookie, session, (app / "app/views/catalog/signed_members.html.erb").exists())
+                signed_context = (app / "app/views/catalog/signed_members.html.erb").exists()
+                catalog_controller = app / "app/controllers/catalog_controller.rb"
+                empty_account = catalog_controller.exists() and "catalog-fixture-empty" in catalog_controller.read_text()
+                context_routes = (app / "app/views/catalog/workspace_items.html.erb").exists()
+                overview = (app / "app/views/catalog/workspace_overview.html.erb").exists()
+                def context_update(account_id):
+                    subprocess.run(
+                        ["ruby", "-S", "bundle", "exec", "rails", "runner",
+                         f"Organization.find(1).update!(account_id: {account_id})"],
+                        cwd=app, env=env, check=True, stdout=subprocess.DEVNULL,
+                    )
+                policy_routes = (app / "app/views/catalog/shared_items.html.erb").exists()
+                def policy_update(active, account_id=7):
+                    value = "true" if active else "false"
+                    subprocess.run(
+                        ["ruby", "-S", "bundle", "exec", "rails", "runner",
+                         f"Membership.find_by!(project_id: 1, account_id: {account_id}).update!(active: {value})"],
+                        cwd=app, env=env, check=True, stdout=subprocess.DEVNULL,
+                    )
+                slug_routes = (app / "app/views/catalog/tenant_items.html.erb").exists()
+                conditional_auth = (app / "app/views/catalog/conditional_items.html.erb").exists()
+                verify_catalog_session(mri, after, cookie, session, signed_context, empty_account,
+                                       context_routes, overview, context_update if context_routes else None,
+                                       policy_routes, policy_update if policy_routes else None, slug_routes, conditional_auth, relation_routes)
                 cookie, session = catalog_login(mri)
             compare_env = dict(os.environ, IBIS_BENCH_COOKIE=cookie)
         print(f"\n## {workers} worker(s), {workers} concurrent connections", flush=True)

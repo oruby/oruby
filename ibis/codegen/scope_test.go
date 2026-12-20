@@ -67,7 +67,7 @@ func TestRejectScopeWithCapturedState(t *testing.T) {
 	model := &snapshot.Model{NativeRelationMethods: []string{"where"}, Columns: []snapshot.Column{{Name: "category", Type: "string", ValueType: "ActiveModel::Type::String"}}}
 	vm := pure.MrbOpen()
 	defer vm.Close()
-	if scopePlan(vm, model, method, 0) != nil {
+	if scopePlan(vm, nil, model, method, 0) != nil {
 		t.Fatal("closure with a captured dynamic value was accepted")
 	}
 }
@@ -83,7 +83,7 @@ func TestBooleanNamedScope(t *testing.T) {
 	model := &snapshot.Model{NativeRelationMethods: []string{"where"}, Columns: []snapshot.Column{{Name: "active", Type: "boolean", ValueType: "ActiveModel::Type::Boolean"}}}
 	vm := pure.MrbOpen()
 	defer vm.Close()
-	plan := scopePlan(vm, model, method, 0)
+	plan := scopePlan(vm, nil, model, method, 0)
 	if plan == nil || len(plan.Filters) != 1 || plan.Filters[0].Value != true {
 		t.Fatalf("unexpected boolean scope: %+v", plan)
 	}

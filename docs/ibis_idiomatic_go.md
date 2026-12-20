@@ -92,6 +92,7 @@ live `DATABASE_URL` supplies the runtime primary database.
 - `Pool`: wraps `*pgxpool.Pool` (`Open`, `OpenFromEnv`, `Ping`, `Close`, `QueryRow`, `Query`). Supports `DATABASE_URL` and `DB_HOST`/`PGHOST` (including Unix domain sockets), `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`.
 - One pool is created during the native Rack handler's initialization and shared across native request goroutines.
 - PostgreSQL read-only handlers batch independent association statements on a single pooled connection, preserving typed result sets and checking the final batch error before committing the HTTP response.
+- Authenticated relation plans can combine the live session lookup, dependent resource query and full associations into one prepared PostgreSQL statement. They scan typed scalar columns and child-column arrays directly into generated models.
 - Nullable SQL helpers (`NullString`, `NullInt64`, `NullTime`, `NullBool`, `StringOr`, `Int64Or`).
 
 ### `ibis/view`
@@ -235,6 +236,18 @@ project as part of the application build.
   slice and parent index. Count-only association projections and belongs-to
   joins remain in the primary SQL. Empty collections skip child queries.
   The generated report records `batched_queries` for eligible routes.
+  `ibis/codegen/fusion.go` composes captured Rails statements using their
+  validated positional bind recipes when a relation consumes a proven
+  `CurrentAttributes` identity. It substitutes typed identity columns for
+  dependent binds, preserves request and literal binds, and uses lateral
+  projections for authorized parents and child arrays. A single parent
+  can load full associations without multiplying rows. Small collections
+  with a static limit of at most 32 and a total primary-key order can use
+  the same strategy. The compiler captures a separate Rails projection when
+  an order column is needed only for SQL ordering. The outer join preserves
+  the authenticated context when a collection is empty. Other collection
+  shapes retain their set-based native loaders. The report marks fused
+  routes with `fused_context` and `database_round_trips: 1`.
 - Primary queries are now compiled by Rails itself in the temporary capture
   executable. The actual ORB initializes the application, the Go compiler
   derives query specifications, then the booted Ruby VM compiles them with
@@ -301,13 +314,102 @@ and the session primary-key lookup. At request time a typed loader reads
 the session and required account fields from the live database. The derived
 identity supplies relation predicates, scoped primary-key lookups and
 typed ERB expressions. Each request performs a fresh session lookup, including
-after a previous successful request. Missing sessions, revoked sessions,
+after a previous successful request. The context analyzer also follows
+resolved, ordered before-action callbacks that assign primary-key lookups
+to verified `CurrentAttributes` setters. A lookup can consume nonnullable
+integer attributes of earlier context records in its relation predicates.
+First-level belongs-to assignments, including safe navigation on a
+proved present record, become aliases of the typed association projection.
+A callback with a proved integer equality early return becomes an
+authorization predicate. Standard ActiveRecord `exists?` checks also
+lower when their direct hash arguments or filter-only scope chains are
+proved from bytecode. The snapshot compiles their exact Rails existence
+relation via `construct_relation_for_exists`, capturing its constant
+projection, limit and binds. A successful query consults live membership
+or role data, and the SQL compiler can embed it as a correlated
+`EXISTS` predicate in the same authorized context statement. Homogeneous
+short-circuit AND and OR chains of these proved equality and existence
+predicates can express owner-or-active-member policies. The serial
+loader retains short-circuit order and the fused statement groups the
+predicates with the corresponding SQL boolean operator.
+
+Tenant and project lookup callbacks can use `find_by` or `find_by!`
+with typed equality predicates, including standard unscoped
+`has_many` association receivers. The snapshot verifies the resolved
+association accessor, reflection keys and collection relation methods.
+It also proves path-parameter access and string operations for ASCII
+slugs. The compiler recognizes two-part interpolation with a literal
+separator, optional lowercase normalization, and predicates derived
+from earlier authenticated records. Where Rails requests
+`eager_load` of a proved belongs-to association, the typed projection
+provides that context directly. Captured queries use a two-row limit
+for these lookups and the native route requires exactly one result;
+ambiguous or absent matches execute the original callback. Earlier
+literal routes remain excluded from overlapping native slug handlers.
+Noncanonical path encodings and query parameter overrides also use Rails.
+
+Missing records, failed predicates and unsupported
+callback shapes retain the application's actual Rails handling. Multiple
+canonical positive route IDs and ASCII slug segments can participate in the same dependency chain. Missing sessions, revoked sessions,
 invalid cookies, custom current-context accessors and unsupported callbacks
 use the original Rails request.
 
+Controllers which select between signed cookies and API token authentication
+can specialize their successful cookie branch. The compiler proves the
+resolved resume callback, its request-format/header predicate, and its
+successful presence test from bytecode. An ordinary HTML request with a
+valid live session can use the same typed fetch, including when Rails
+prepends the resume callback and subsequently requires authentication.
+API credentials, API content types, ambiguous Accept negotiation and
+failed cookie authentication execute the existing Ruby callbacks. Symbol
+callback conditions whose API predicate is proved false on the native
+request can be evaluated at dispatch. A verified leading action filter
+can exclude a callback before any arbitrary dynamic condition runs,
+allowing unrelated action routes to retain native coverage. The native
+path observes the original callback ordering. The report identifies these route variants
+with `browser_authentication`.
+
+Verified relation chains can include inner and left association joins
+(including unscoped through reflections), nested table predicates,
+`where.not`, `distinct`, symbol-based ordering and relation-valued
+hash filters. The analyzer preserves the ordered relation steps and
+the typed dependencies of explicit `select(:column)` and implicit
+primary-key subqueries. A named scope can contain these verified joins
+and typed nested predicates. Rails compiles the complete enclosing
+Arel tree, including nested bind positions, during the application build.
+
+An authenticated action can also originate from a proved collection
+such as `Current.account.projects`. The snapshot checks all models
+and key mappings in the association chain, resolved collection proxy
+methods and unscoped reflections. The capture instantiates a synthetic
+owner with only its bound primary key and lets Rails construct the
+actual association scope without loading rows. This works for direct
+and supported unscoped through associations. The resulting typed
+owner bind can be substituted by the live identity projection in the
+fused PostgreSQL statement. That statement can also include a joined
+authorization existence relation. The report exposes `relation_source`,
+`join_associations`, `subqueries` and `distinct`.
+
+Filtered explicit eager-loads that would expose only a subset of
+associated children remain in Rails until their projection semantics
+are implemented. Default scopes, custom association scopes, polymorphic
+through associations, arbitrary raw SQL expressions, branching
+relation construction and unsupported joins also retain the existing
+Ruby execution path.
+
 Query-driven routes validate their declared parameters before executing the
 captured SQL. Scoped `find` queries preserve both the account predicate and
-route ID, and load child records only after the authorized parent is found.
+route ID, and load child records from the authorized parent projection.
+Eligible PostgreSQL routes execute the complete read as one statement
+against the live database, with no cached session or account data. Dependent
+context lookups use their captured SQL and positional bind recipes in
+lateral joins. Authorization predicates constrain the context relation
+consumed by the action, including when the action is an empty collection
+or only renders its context. When composition is unavailable, the
+compiler can execute the proved lookups and guards through the existing
+typed loaders in callback order. The report records `context_lookups`,
+`context_aliases`, `context_guards` and `context_policy_queries`. The
+previous native loaders handle query shapes that cannot be composed safely.
 Other authentication schemes, authorization policies, request-dependent
 helpers, flash, other query parameters, conditional requests, arbitrary
 formats and mutations continue through Rails. Runtime invalidation for Ruby redefinition and verification of
@@ -315,8 +417,9 @@ mutable boot assumptions remain requirements before production use.
 
 ### 5.2 Next milestones
 
-1. Broaden the relation analyzer to recognize composed and branching scopes, optional filters,
-   additional joins, nested and nullable associations, aggregation and more
+1. Broaden the relation analyzer to recognize conditional and branching
+   relation construction, default and scoped associations, optional filters,
+   additional join shapes, filtered eager loading, aggregation and more
    scalar types. Reuse ActiveRecord's build-time relation compiler and bind
    extraction for these shapes. Retain typed projections, direct pgx/SQLite
    execution and the existing native association optimizations.
@@ -326,8 +429,10 @@ mutable boot assumptions remain requirements before production use.
    calls and typed computations. Capture actual resolved helper dependencies,
    including locale and request-dependent state. Stateful form and button
    helpers require runtime token generation and contextual semantics.
-3. Extend the request-context compiler to dependency-ordered resource and tenant
-   lookups, conditional authentication and policy decisions. Add runtime
+3. Extend the request-context compiler to scoped association lookups,
+   locale/branding context, additional authentication schemes and policy
+   decisions from resolved application methods and supported authorization
+   libraries. Add runtime
    invalidation of generated specializations and request-scoped Ruby boundaries
    for additional authentication schemes, authorization, dynamic layouts,
    helpers and unsupported controller operations. Preserve callbacks and

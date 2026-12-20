@@ -24,6 +24,21 @@ type queryPlan struct {
 	Columns                 []snapshot.Column
 	Steps                   []relationStep
 	UsesScopes              bool
+	Exists                  bool
+	ExistsDirect            bool
+	UniqueLookup            bool
+	Complex                 bool
+	Distinct                bool
+	Source                  *relationSource
+	Joined                  map[string]*snapshot.Model
+	JoinAssociations        []string
+	Includes                []string
+}
+
+type relationSource struct {
+	Owner       *snapshot.Model
+	Association string
+	ID          queryInput
 }
 
 type relationStep struct {
@@ -33,6 +48,7 @@ type relationStep struct {
 	Value   any
 	Scope   string
 	Args    []any
+	Joins   []string
 }
 
 type associationPlan struct {
@@ -52,6 +68,7 @@ func (p *queryPlan) association(a *snapshot.Association) *associationPlan {
 }
 
 type queryFilter struct {
+	Table  string
 	Column string
 	Value  any
 }
@@ -70,6 +87,9 @@ type queryInput struct {
 	Nonnegative bool
 	Session     bool
 	Current     bool
+	JoinParam   string
+	Separator   string
+	Lowercase   bool
 }
 
 func (p *queryPlan) inputs() []queryInput {
@@ -82,9 +102,17 @@ func (p *queryPlan) inputs() []queryInput {
 		}
 		inputs = append(inputs, in)
 	}
+	if p.Source != nil {
+		add(p.Source.ID)
+	}
 	for _, filter := range p.Filters {
-		if in, ok := filter.Value.(queryInput); ok {
-			add(in)
+		switch v := filter.Value.(type) {
+		case queryInput:
+			add(v)
+		case *queryPlan:
+			for _, input := range v.inputs() {
+				add(input)
+			}
 		}
 	}
 	for _, name := range []string{p.LimitParam, p.OffsetParam} {
@@ -93,6 +121,10 @@ func (p *queryPlan) inputs() []queryInput {
 		}
 	}
 	return inputs
+}
+
+func (p *queryPlan) constrained() bool {
+	return p.Source != nil || len(p.Filters) != 0 || p.Complex
 }
 
 func (p *queryPlan) readsDB() bool { return p.Model != nil && !p.Fresh }
@@ -113,7 +145,7 @@ func (p *queryPlan) postgresBatchSize() int {
 	if p.Param != "" {
 		// A scoped lookup must establish access to the parent before loading
 		// its children.
-		if children > 0 && len(p.Filters) == 0 {
+		if children > 0 && !p.constrained() {
 			return children + 1
 		}
 		if children > 1 {
@@ -194,11 +226,17 @@ func associationByName(model *snapshot.Model, name string) *snapshot.Association
 }
 
 type decodedMethod struct {
-	vm         *pure.MrbState
-	irep       *pure.Irep
-	ops        []pure.Insn
-	scopeBody  bool
-	scopeArity int
+	vm                *pure.MrbState
+	snap              *snapshot.Snapshot
+	auth              *authPlan
+	irep              *pure.Irep
+	ops               []pure.Insn
+	scopeBody         bool
+	scopeArity        int
+	contextLookup     bool
+	pathDowncase      bool
+	pathInterpolation bool
+	pathParameters    bool
 }
 
 func readMethod(vm *pure.MrbState, method snapshot.Method) *decodedMethod {
@@ -253,25 +291,39 @@ func (d *decodedMethod) call(op pure.Insn, reg uint32, method string, argSpec ui
 // lowerQuery recognizes straight-line relation construction and primary-key
 // lookup from the captured bytecode, regardless of model/controller names.
 func lowerQuery(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Method) *queryPlan {
+	return lowerQueryWithAuth(vm, snap, method, nil)
+}
+
+func lowerQueryWithAuth(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Method, auth *authPlan) *queryPlan {
 	d := readMethod(vm, method)
 	if d == nil || len(d.ops) < 5 || d.ops[1].Op != pure.OpGETCONST {
 		return nil
 	}
+	d.snap, d.auth = snap, auth
 	reg := d.ops[1].A
-	model := modelByName(snap, d.symbol(d.ops[1].B))
-	if model == nil || !model.NativeRead {
-		return nil
-	}
 	assign, ret := d.ops[len(d.ops)-2], d.ops[len(d.ops)-1]
 	if assign.Op != pure.OpSETIV || assign.A != reg || ret.Op != pure.OpRETURN || ret.A != reg {
 		return nil
 	}
-	plan := &queryPlan{Model: model, Assign: d.symbol(assign.B)}
+	ops := d.ops[1 : len(d.ops)-2]
+	plan, n := d.relationRoot(ops, reg)
+	if plan == nil {
+		return nil
+	}
+	plan.Assign = d.symbol(assign.B)
 	if !strings.HasPrefix(plan.Assign, "@") || len(plan.Assign) < 2 {
 		return nil
 	}
-	ops := d.ops[2 : len(d.ops)-2]
-	if len(ops) == 1 && d.call(ops[0], reg, "new", 0) && model.NativeNew {
+	return d.lowerRelation(snap, plan, ops[n:], reg)
+}
+
+// lowerRelation works on the relation expression independently of where its
+// result is assigned. Both controller assigns and request-context setters
+// share the same bytecode and schema proof.
+func (d *decodedMethod) lowerRelation(snap *snapshot.Snapshot, plan *queryPlan, ops []pure.Insn, reg uint32) *queryPlan {
+	d.snap = snap
+	model := plan.Model
+	if plan.Source == nil && len(ops) == 1 && d.call(ops[0], reg, "new", 0) && model.NativeNew {
 		plan.Fresh = true
 		return plan
 	}
@@ -279,7 +331,8 @@ func lowerQuery(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Meth
 	// lookups use the relation path below.
 	if name, n := d.parameter(ops, reg+1); n != 0 && len(ops) == n+1 && d.call(ops[n], reg, "find", 1) {
 		pk := columnByName(model, model.PrimaryKey)
-		if pk == nil || snapshot.GoType(pk.Type, pk.Nullable) != "int64" {
+		if pk == nil || snapshot.GoType(pk.Type, pk.Nullable) != "int64" ||
+			(plan.constrained() && !containsString(model.NativeRelationMethods, "find")) {
 			return nil
 		}
 		plan.Param = name
@@ -287,9 +340,27 @@ func lowerQuery(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Meth
 	}
 	// Compose read-only relation calls from their register operands.
 	for len(ops) > 0 {
+		if d.contextLookup && model.NativeLookup {
+			n := d.lowerPredicates(plan, ops, reg, "find_by!")
+			if n == 0 {
+				n = d.lowerPredicates(plan, ops, reg, "find_by")
+			}
+			if n != 0 {
+				if n != len(ops) || !compatibleIncludes(snap, plan) || len(plan.Joined) != 0 || plan.Distinct || len(plan.Orders) != 0 || plan.Limit != nil || plan.Offset != nil || plan.LimitParam != "" || plan.OffsetParam != "" {
+					return nil
+				}
+				// The second row detects ambiguous find_by results. Such a
+				// request must execute Rails' real record selection.
+				limit := int64(2)
+				plan.Limit = &limit
+				plan.Steps = append(plan.Steps, relationStep{Name: "limit", Value: limit})
+				plan.UniqueLookup = true
+				return plan
+			}
+		}
 		if name, n := d.parameter(ops, reg+1); n != 0 && len(ops) == n+1 && d.call(ops[n], reg, "find", 1) {
 			pk := columnByName(model, model.PrimaryKey)
-			if !containsString(model.NativeRelationMethods, "find") || len(plan.Filters) == 0 ||
+			if !containsString(model.NativeRelationMethods, "find") || !plan.constrained() || !compatibleIncludes(snap, plan) ||
 				pk == nil || snapshot.GoType(pk.Type, pk.Nullable) != "int64" ||
 				len(plan.Orders) != 0 || plan.Limit != nil || plan.Offset != nil || plan.LimitParam != "" || plan.OffsetParam != "" {
 				return nil
@@ -297,19 +368,7 @@ func lowerQuery(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Meth
 			plan.Param = name
 			return plan
 		}
-		if n := d.lowerWhere(plan, ops, reg); n != 0 {
-			ops = ops[n:]
-			continue
-		}
-		if n := d.lowerOrder(plan, ops, reg); n != 0 {
-			ops = ops[n:]
-			continue
-		}
-		if n := d.lowerPage(plan, ops, reg); n != 0 {
-			ops = ops[n:]
-			continue
-		}
-		if n := d.lowerScope(plan, ops, reg); n != 0 {
+		if n := d.lowerRelationStep(plan, ops, reg); n != 0 {
 			ops = ops[n:]
 			continue
 		}
@@ -318,19 +377,27 @@ func lowerQuery(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Meth
 		for n < len(ops) && n < 14 && ops[n].Op == pure.OpLOADSYM && ops[n].A == reg+uint32(n)+1 {
 			n++
 		}
-		if n == 0 || n >= len(ops) || !d.call(ops[n], reg, "includes", uint16(n)) {
+		if n == 0 || n >= len(ops) {
+			return nil
+		}
+		eager := d.contextLookup && containsString(model.NativeRelationMethods, "eager_load") && d.call(ops[n], reg, "eager_load", uint16(n))
+		if !eager && !d.call(ops[n], reg, "includes", uint16(n)) {
 			return nil
 		}
 		for _, op := range ops[:n] {
 			assoc := associationByName(model, d.symbol(op.B))
-			if assoc == nil || !validAssociation(snap, model, assoc) {
+			if assoc == nil || !validAssociation(snap, model, assoc) || (eager && assoc.Macro != "belongs_to") {
 				return nil
 			}
 			plan.association(assoc)
+			plan.Includes = append(plan.Includes, assoc.Name)
 		}
 		ops = ops[n+1:]
 	}
-	if len(plan.Orders) == 0 || ((plan.Offset != nil || plan.OffsetParam != "") && plan.Limit == nil && plan.LimitParam == "") {
+	if !compatibleIncludes(snap, plan) {
+		return nil
+	}
+	if len(plan.Orders) == 0 || (plan.Complex && !containsString(model.NativeRelationMethods, "order")) || ((plan.Offset != nil || plan.OffsetParam != "") && plan.Limit == nil && plan.LimitParam == "") {
 		return nil
 	}
 
@@ -340,6 +407,15 @@ func lowerQuery(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Meth
 // parameter recognizes Rails' scalar parameter access through expect or [].
 // Runtime dispatch validates the actual request shape before executing SQL.
 func (d *decodedMethod) parameter(ops []pure.Insn, reg uint32) (string, int) {
+	if d.contextLookup && d.pathParameters && len(ops) >= 4 && d.selfCall(ops[0], reg) && d.symbol(ops[0].B) == "request" &&
+		d.call(ops[1], reg, "path_parameters", 0) && ops[2].Op == pure.OpLOADSYM && ops[2].A == reg+1 &&
+		(d.call(ops[3], reg, "[]", 1) || (ops[3].Op == pure.OpGETIDX && ops[3].A == reg)) {
+		name := d.symbol(ops[2].B)
+		if queryParameterName(name) {
+			return name, 4
+		}
+		return "", 0
+	}
 	if d.scopeBody || len(ops) < 3 || ops[0].A != reg || d.symbol(ops[0].B) != "params" ||
 		(ops[0].Op != pure.OpSSEND && ops[0].Op != pure.OpSSEND0) || ops[0].C != 0 ||
 		ops[1].Op != pure.OpLOADSYM || ops[1].A != reg+1 {
@@ -371,76 +447,147 @@ func (d *decodedMethod) lowerWhere(plan *queryPlan, ops []pure.Insn, reg uint32)
 	if !containsString(plan.Model.NativeRelationMethods, "where") {
 		return 0
 	}
+	if len(ops) != 0 && d.call(ops[0], reg, "where", 0) && containsString(plan.Model.NativeRelationMethods, "where_not") {
+		if n := d.lowerPredicates(plan, ops[1:], reg, "not"); n != 0 {
+			return n + 1
+		}
+	}
+	return d.lowerPredicates(plan, ops, reg, "where")
+}
+
+// lowerPredicates proves the hash arguments shared by where, where.not
+// and ActiveRecord's direct exists? predicate.
+func (d *decodedMethod) lowerPredicates(plan *queryPlan, ops []pure.Insn, reg uint32, method string) int {
 	var filters []queryFilter
-	for pos := 0; pos < len(ops) && len(filters) < 14; {
-		keyReg := reg + 1 + uint32(2*len(filters))
+	seen := map[string]bool{}
+	for pos, keys := 0, 0; pos < len(ops) && keys < 14; keys++ {
+		keyReg := reg + 1 + uint32(2*keys)
 		key := ops[pos]
 		if key.Op != pure.OpLOADSYM || key.A != keyReg || pos+1 >= len(ops) {
 			return 0
 		}
-		col := columnByName(plan.Model, d.symbol(key.B))
-		if col == nil || !nativeFilterColumn(*col) {
+		name := d.symbol(key.B)
+		if seen[name] {
 			return 0
 		}
-		for _, f := range filters {
-			if f.Column == col.Name {
-				return 0
-			}
-		}
+		seen[name] = true
 		pos++
-		var value any
-		if name, n := d.parameter(ops[pos:], keyReg+1); n != 0 {
-			typ := snapshot.GoType(col.Type, false)
-			if typ != "string" && typ != "int64" {
+		if col := columnByName(plan.Model, name); col != nil && nativeFilterColumn(*col) {
+			value, n := d.lowerFilterValue(ops[pos:], keyReg+1, col)
+			if n == 0 {
 				return 0
 			}
 			pos += n
-			if pos < len(ops) && d.call(ops[pos], keyReg+1, "to_i", 0) {
-				if typ != "int64" {
-					return 0
-				}
-				pos++
-			}
-			value = queryInput{Name: name, Type: typ}
-		} else if name, n := d.sessionParameter(ops[pos:], keyReg+1); n != 0 {
-			if snapshot.GoType(col.Type, false) != "int64" {
+			filters = append(filters, queryFilter{Column: name, Value: value})
+		} else if target := plan.Joined[name]; target != nil {
+			nested, n := d.lowerJoinedFilters(target, name, ops[pos:], keyReg+1)
+			if n == 0 {
 				return 0
 			}
 			pos += n
-			value = queryInput{Name: name, Type: "int64", Session: true}
-		} else if name, n := d.currentParameter(ops[pos:], keyReg+1); n != 0 {
-			if snapshot.GoType(col.Type, false) != "int64" {
-				return 0
-			}
-			pos += n
-			value = queryInput{Name: name, Type: "int64", Current: true}
+			filters = append(filters, nested...)
 		} else {
-			if ops[pos].A != keyReg+1 {
-				return 0
-			}
-			if d.scopeBody && ops[pos].Op == pure.OpMOVE && ops[pos].B > 0 && int(ops[pos].B) <= d.scopeArity {
-				value = scopeArgument{Index: int(ops[pos].B) - 1, Column: *col}
-			} else {
-				v, ok := d.filterValue(*col, ops[pos])
-				if !ok {
-					return 0
-				}
-				value = v
-			}
-			pos++
+			return 0
 		}
-		filters = append(filters, queryFilter{Column: col.Name, Value: value})
-		if pos < len(ops) && d.call(ops[pos], reg, "where", uint16(16*len(filters))) {
+		if pos < len(ops) && d.call(ops[pos], reg, method, uint16(16*(keys+1))) {
+			step := "where"
+			if method == "not" {
+				step = "where_not"
+				plan.Complex = true
+			}
+			for _, filter := range filters {
+				if _, ok := filter.Value.(*queryPlan); ok || filter.Table != "" {
+					plan.Complex = true
+				}
+			}
 			plan.Filters = append(plan.Filters, filters...)
-			plan.Steps = append(plan.Steps, relationStep{Name: "where", Filters: filters})
+			plan.Steps = append(plan.Steps, relationStep{Name: step, Filters: filters})
 			return pos + 1
 		}
 	}
 	return 0
 }
 
+func (d *decodedMethod) lowerFilterValue(ops []pure.Insn, reg uint32, col *snapshot.Column) (any, int) {
+	if len(ops) == 0 {
+		return nil, 0
+	}
+	pos := 0
+	var value any
+	if name, n := d.parameter(ops[pos:], reg); n != 0 {
+		typ := snapshot.GoType(col.Type, false)
+		if typ != "string" && typ != "int64" {
+			return nil, 0
+		}
+		pos += n
+		if pos < len(ops) && d.call(ops[pos], reg, "to_i", 0) {
+			if typ != "int64" {
+				return nil, 0
+			}
+			pos++
+		}
+		input := queryInput{Name: name, Type: typ}
+		if typ == "string" {
+			if n := d.downcaseSize(ops[pos:], reg); n != 0 {
+				input.Lowercase = true
+				pos += n
+			}
+		}
+		value = input
+	} else if input, n := d.slugExpression(ops[pos:], reg); n != 0 {
+		if snapshot.GoType(col.Type, false) != "string" {
+			return nil, 0
+		}
+		pos += n
+		value = input
+	} else if name, n := d.sessionParameter(ops[pos:], reg); n != 0 {
+		if snapshot.GoType(col.Type, false) != "int64" {
+			return nil, 0
+		}
+		pos += n
+		value = queryInput{Name: name, Type: "int64", Session: true}
+	} else if subquery, n := d.lowerSubquery(ops[pos:], reg, *col); n != 0 {
+		pos += n
+		value = subquery
+	} else if name, n := d.currentParameter(ops[pos:], reg); n != 0 {
+		if snapshot.GoType(col.Type, false) != "int64" {
+			return nil, 0
+		}
+		pos += n
+		value = queryInput{Name: name, Type: "int64", Current: true}
+	} else {
+		if ops[pos].A != reg {
+			return nil, 0
+		}
+		if d.scopeBody && ops[pos].Op == pure.OpMOVE && ops[pos].B > 0 && int(ops[pos].B) <= d.scopeArity {
+			value = scopeArgument{Index: int(ops[pos].B) - 1, Column: *col}
+		} else {
+			v, ok := d.filterValue(*col, ops[pos])
+			if !ok {
+				return nil, 0
+			}
+			value = v
+		}
+		pos++
+	}
+	return value, pos
+}
+
 func (d *decodedMethod) lowerOrder(plan *queryPlan, ops []pure.Insn, reg uint32) int {
 	var orders []orderTerm
+	for n := 0; n < len(ops) && n < 14 && ops[n].Op == pure.OpLOADSYM && ops[n].A == reg+uint32(n)+1; n++ {
+		name := d.symbol(ops[n].B)
+		if columnByName(plan.Model, name) == nil {
+			break
+		}
+		orders = append(orders, orderTerm{Column: name})
+		if n+1 < len(ops) && d.call(ops[n+1], reg, "order", uint16(n+1)) {
+			plan.Orders = append(plan.Orders, orders...)
+			plan.Steps = append(plan.Steps, relationStep{Name: "order", Orders: orders})
+			return n + 2
+		}
+	}
+	orders = nil
 	for pos := 0; pos+2 < len(ops) && len(orders) < 14; pos += 2 {
 		keyReg := reg + 1 + uint32(pos)
 		key, direction := ops[pos], ops[pos+1]

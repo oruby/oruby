@@ -752,3 +752,347 @@ driver (`sqlite3Get8byte`) during the fallback root-page query. The previous
 pre-authentication SQLite binary reproduced the same fault on the same
 database, which passed SQLite integrity checking. SQLite authenticated-route
 parity remains unverified.
+
+### Authenticated query composition (2026-12-20)
+
+Ibis now combines the captured Rails session lookup and current-account
+relation query in one PostgreSQL statement. The resource and detailed
+collection projections use ordered typed child arrays, including nullable
+columns, without multiplying parent rows. The count-only collection also
+uses one statement. The compiler captures additional ordering columns
+when needed by the combined query. Small, statically paginated collections
+use the initial 32-parent eligibility threshold.
+
+The updated disposable catalog has 12 native route variants, including
+three fused routes. It includes a signed detailed collection, a childless
+resource, a nullable child field, two reviews and two offers on one
+resource, and a signed-in account without any products. Checks cover
+native dispatch, exact masked SHA-256 parity, empty collections, child
+multiplicity, cookie tampering, cross-account access and live revocation.
+
+The comparison uses the previous native compiler (b78b27d) and the new
+compiler built from the same updated fixture. Both use the same live
+PostgreSQL database. MRI 4.0.10 runs with YJIT. At 4W and 8W MRI uses
+independent single-worker Puma processes. macOS ARM64, 160 samples per
+worker, 40 warmup requests and three interleaved rounds.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/signed-items/3` p50 (µs) / req/s | 881.2 / 1,081.4 | 176.0 / 5,695.3 | 133.0 / 7,499.8 |
+| 1W `/catalog/signed-items/6` p50 (µs) / req/s | 799.7 / 1,220.2 | 171.4 / 5,852.0 | 130.0 / 7,665.3 |
+| 1W `/catalog/signed-details` p50 (µs) / req/s | 932.2 / 1,031.1 | 181.4 / 5,535.3 | 143.6 / 6,939.1 |
+| 1W `/catalog/signed-members` p50 (µs) / req/s | 981.0 / 963.7 | 156.2 / 6,354.6 | 134.9 / 7,353.0 |
+| 1W `/catalog/signed-profile` p50 (µs) / req/s | 493.4 / 1,926.2 | 114.6 / 8,740.2 | 114.3 / 8,734.3 |
+| 1W `/catalog/6` p50 (µs) / req/s | 645.6 / 1,496.1 | 119.4 / 8,358.6 | 119.4 / 8,362.9 |
+| 1W `/about` p50 (µs) / req/s | 345.4 / 2,700.7 | 76.5 / 12,973.6 | 76.6 / 13,028.4 |
+| 4W `/catalog/signed-items/3` p50 (µs) / req/s | 1,595.2 / 2,329.6 | 231.9 / 15,885.3 | 172.5 / 20,951.1 |
+| 4W `/catalog/signed-items/6` p50 (µs) / req/s | 1,500.9 / 2,490.6 | 227.2 / 16,382.9 | 168.4 / 21,292.7 |
+| 4W `/catalog/signed-details` p50 (µs) / req/s | 1,729.1 / 2,214.4 | 237.9 / 15,545.0 | 185.2 / 19,624.2 |
+| 4W `/catalog/signed-members` p50 (µs) / req/s | 1,860.1 / 2,018.7 | 205.0 / 17,591.7 | 174.2 / 20,477.2 |
+| 4W `/catalog/signed-profile` p50 (µs) / req/s | 851.8 / 4,337.3 | 143.2 / 24,153.6 | 146.1 / 24,148.7 |
+| 4W `/catalog/6` p50 (µs) / req/s | 1,117.9 / 3,371.4 | 148.6 / 23,470.6 | 152.5 / 23,232.6 |
+| 4W `/about` p50 (µs) / req/s | 541.3 / 6,827.2 | 92.9 / 34,609.3 | 94.2 / 34,535.2 |
+| 8W `/catalog/signed-items/3` p50 (µs) / req/s | 3,211.1 / 2,350.5 | 332.2 / 22,384.7 | 251.8 / 28,972.3 |
+| 8W `/catalog/signed-items/6` p50 (µs) / req/s | 2,967.8 / 2,611.9 | 331.5 / 22,669.6 | 238.2 / 30,911.1 |
+| 8W `/catalog/signed-details` p50 (µs) / req/s | 3,484.9 / 2,053.7 | 344.3 / 21,725.2 | 267.9 / 27,713.0 |
+| 8W `/catalog/signed-members` p50 (µs) / req/s | 3,574.9 / 2,074.9 | 294.2 / 25,286.6 | 254.8 / 28,870.1 |
+| 8W `/catalog/signed-profile` p50 (µs) / req/s | 1,877.3 / 4,157.0 | 207.7 / 35,256.3 | 208.4 / 35,690.3 |
+| 8W `/catalog/6` p50 (µs) / req/s | 2,533.6 / 3,033.4 | 222.9 / 33,293.7 | 222.0 / 33,232.7 |
+| 8W `/about` p50 (µs) / req/s | 1,066.6 / 6,555.9 | 148.3 / 48,982.8 | 145.8 / 50,550.6 |
+
+Summary — progress. Keep. Fused routes reduced median latency by 14–28% and increased throughput by 14–36% versus the previous native compiler, while the existing profile, public detail and static routes were within 2.7% in median latency.
+
+### Ordered request-context lookups and authorization (2026-12-20)
+
+The catalog now has organization and project lookups through verified
+`CurrentAttributes` setters. The organization/project list uses a
+current-account-scoped organization lookup, a project lookup and an
+explicit ownership equality guard. The alternate project list derives its
+organization from the project's belongs-to association and checks the
+authenticated account. The overview has an empty action and renders both
+context records. All three routes compile from actual callback bytecode,
+schema and Rails SQL.
+
+The production fixture has 15 native route variants. The verification
+checks multiple path parameters, cross-account and cross-organization
+access, missing records, noncanonical route IDs, empty projects, query
+overrides, signed-cookie revocation and live organization ownership
+transfer with the original valid login cookies. The transfer is reversed
+before timing. All checked responses match MRI after CSRF masking.
+
+The first native implementation executes proved context loaders and guards
+in callback order. The next implementation composes those lookups and
+guards into one prepared statement for the warmed request. The former
+requires five database executions for the organization/project items list,
+four for the association-derived project list and three for the overview.
+The latter requires one each. Both were built from the same fixture and
+run against the same PostgreSQL database.
+
+macOS ARM64, MRI 4.0.10 + YJIT, 160 samples per worker, 40 warmup requests
+and three interleaved rounds. At 4W and 8W MRI runs independent
+single-worker Puma processes. ORuby Before uses serial context lookups
+with the existing action association batches. ORuby After uses SQL
+composition.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 1,113.6 / 863.4 | 233.3 / 4,282.4 | 155.2 / 6,406.4 |
+| 1W `/catalog/projects/1/items` p50 (µs) / req/s | 1,091.0 / 879.5 | 206.2 / 4,809.3 | 154.0 / 6,468.1 |
+| 1W `/catalog/organizations/1/projects/1/overview` p50 (µs) / req/s | 638.5 / 1,507.0 | 159.4 / 6,288.3 | 117.9 / 8,494.5 |
+| 1W `/catalog/signed-items/3` p50 (µs) / req/s | 878.8 / 1,094.5 | 134.2 / 7,387.7 | 132.9 / 7,506.1 |
+| 1W `/catalog/signed-details` p50 (µs) / req/s | 946.2 / 1,016.7 | 145.0 / 6,868.3 | 144.4 / 6,870.6 |
+| 1W `/catalog/signed-members` p50 (µs) / req/s | 971.3 / 987.2 | 134.7 / 7,374.1 | 135.1 / 7,389.0 |
+| 1W `/about` p50 (µs) / req/s | 347.0 / 2,722.4 | 76.6 / 12,948.2 | 77.7 / 12,793.7 |
+| 4W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 2,041.8 / 1,686.8 | 313.7 / 12,036.1 | 198.2 / 18,018.3 |
+| 4W `/catalog/projects/1/items` p50 (µs) / req/s | 2,184.0 / 1,666.5 | 279.6 / 13,232.0 | 196.3 / 18,047.6 |
+| 4W `/catalog/organizations/1/projects/1/overview` p50 (µs) / req/s | 1,107.2 / 3,329.7 | 221.2 / 16,803.4 | 149.9 / 23,444.2 |
+| 4W `/catalog/signed-items/3` p50 (µs) / req/s | 1,563.8 / 2,442.4 | 171.7 / 20,705.4 | 169.7 / 20,974.9 |
+| 4W `/catalog/signed-details` p50 (µs) / req/s | 1,817.4 / 2,092.6 | 180.9 / 19,790.6 | 182.5 / 19,631.8 |
+| 4W `/catalog/signed-members` p50 (µs) / req/s | 1,817.0 / 1,960.4 | 170.2 / 21,231.4 | 171.3 / 20,904.0 |
+| 4W `/about` p50 (µs) / req/s | 532.0 / 6,963.2 | 92.0 / 35,336.6 | 93.5 / 34,063.9 |
+| 8W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 3,896.3 / 1,882.1 | 453.4 / 16,714.2 | 288.8 / 25,710.1 |
+| 8W `/catalog/projects/1/items` p50 (µs) / req/s | 3,879.9 / 1,918.7 | 404.8 / 18,639.3 | 292.6 / 25,149.5 |
+| 8W `/catalog/organizations/1/projects/1/overview` p50 (µs) / req/s | 2,432.9 / 3,066.0 | 332.9 / 22,248.1 | 224.5 / 32,996.4 |
+| 8W `/catalog/signed-items/3` p50 (µs) / req/s | 3,354.6 / 2,248.9 | 251.9 / 29,451.0 | 248.2 / 29,516.0 |
+| 8W `/catalog/signed-details` p50 (µs) / req/s | 3,477.0 / 2,180.5 | 264.3 / 27,720.7 | 265.5 / 27,536.3 |
+| 8W `/catalog/signed-members` p50 (µs) / req/s | 3,765.7 / 2,056.4 | 256.0 / 28,579.4 | 257.1 / 28,419.5 |
+| 8W `/about` p50 (µs) / req/s | 1,311.9 / 5,445.9 | 152.3 / 46,312.7 | 153.6 / 46,522.8 |
+
+Summary — progress. Keep. The three new context routes reduced median latency by 25–37% versus the serial native context compiler and increased throughput by 34–54%. Their median latencies are 5.4–13.5× faster than MRI with YJIT.
+
+### Membership existence authorization (2026-12-20)
+
+The fixture now includes active and inactive project membership rows,
+including an account that has shared access to a project it does not own.
+Ibis recognizes both direct `Membership.exists?(...)` callbacks and a
+chain of named filter scopes ending in `exists?`. The snapshot captures
+the actual Rails existence relation with its bound arguments. The fused
+SQL incorporates that relation as a correlated `EXISTS` predicate, and
+the typed serial path can execute the same authorization query separately.
+
+The two additional native routes render a shared detailed collection and
+a context-only overview. The fixture has 17 native route variants.
+Verification checks access for a shared member, denial for inactive or
+absent membership, missing projects, two account identities and a
+live membership revocation while the original signed session cookie
+remains valid. The membership and organization ownership changes are
+restored before timing. Body parity is exact after CSRF masking.
+
+The comparison uses the same PostgreSQL database and fixture for the
+serial policy compiler and fused compiler. Both execute native routes.
+macOS ARM64, MRI 4.0.10 + YJIT, 120 samples per worker, 30 warmup requests
+and three interleaved rounds. At 4W and 8W MRI uses independent
+single-worker Puma processes.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/projects/1/shared-items` p50 (µs) / req/s | 1,184.6 / 815.9 | 234.8 / 4,240.6 | 158.9 / 6,279.7 |
+| 1W `/catalog/projects/1/shared-overview` p50 (µs) / req/s | 743.6 / 1,276.4 | 165.0 / 6,048.3 | 121.9 / 8,153.2 |
+| 1W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 1,088.7 / 888.0 | 155.5 / 6,406.4 | 155.6 / 6,404.2 |
+| 1W `/catalog/organizations/1/projects/1/overview` p50 (µs) / req/s | 653.7 / 1,452.7 | 121.3 / 8,245.7 | 120.0 / 8,277.2 |
+| 1W `/catalog/signed-members` p50 (µs) / req/s | 999.9 / 962.3 | 135.6 / 7,336.8 | 134.1 / 7,423.0 |
+| 1W `/about` p50 (µs) / req/s | 345.5 / 2,748.6 | 76.0 / 13,055.5 | 76.2 / 13,068.0 |
+| 4W `/catalog/projects/1/shared-items` p50 (µs) / req/s | 2,028.9 / 1,882.7 | 316.2 / 11,976.1 | 196.8 / 18,297.0 |
+| 4W `/catalog/projects/1/shared-overview` p50 (µs) / req/s | 1,239.6 / 2,982.5 | 226.4 / 16,494.6 | 154.8 / 22,696.3 |
+| 4W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 1,921.4 / 1,975.5 | 195.9 / 18,270.2 | 197.5 / 18,453.6 |
+| 4W `/catalog/organizations/1/projects/1/overview` p50 (µs) / req/s | 1,132.8 / 3,242.5 | 155.7 / 23,244.9 | 155.2 / 23,082.7 |
+| 4W `/catalog/signed-members` p50 (µs) / req/s | 2,011.3 / 1,873.1 | 216.1 / 16,282.1 | 198.6 / 18,121.7 |
+| 4W `/about` p50 (µs) / req/s | 594.3 / 5,413.7 | 174.2 / 20,337.8 | 104.8 / 29,189.4 |
+| 8W `/catalog/projects/1/shared-items` p50 (µs) / req/s | 4,078.4 / 1,755.3 | 451.3 / 16,856.1 | 284.9 / 25,834.1 |
+| 8W `/catalog/projects/1/shared-overview` p50 (µs) / req/s | 2,597.1 / 2,781.8 | 319.5 / 23,711.3 | 220.6 / 33,121.0 |
+| 8W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 3,802.6 / 1,986.7 | 284.1 / 25,857.0 | 282.2 / 25,931.2 |
+| 8W `/catalog/organizations/1/projects/1/overview` p50 (µs) / req/s | 2,295.0 / 3,225.9 | 218.7 / 33,667.4 | 217.4 / 33,598.4 |
+| 8W `/catalog/signed-members` p50 (µs) / req/s | 3,480.2 / 2,206.4 | 249.3 / 29,425.6 | 254.2 / 28,596.6 |
+| 8W `/about` p50 (µs) / req/s | 1,091.7 / 6,358.6 | 148.6 / 47,201.9 | 147.2 / 48,890.4 |
+
+Summary — progress. Keep. Membership-protected routes improved 26–38% in median latency and 35–53% in throughput versus serial native authorization, with existing native routes preserving their gains. The shared collection reaches 14.3× MRI median speed at 8W.
+
+
+### Tenant slug lookup and compound policy (2026-12-20)
+
+Two more native routes prove association-scoped tenant/project lookup
+and composite-slug lookup with an owner-or-active-member policy.
+Ibis derives the association foreign-key constraint from the booted
+Rails reflection and captures the resulting relation and binds in
+Rails. The generated Go handler normalizes ASCII path strings and
+executes one PostgreSQL statement for session authentication,
+tenant/project resolution, policy and action. The serial loader and
+fused compiler both require exactly one candidate on each slug lookup.
+
+The snapshot-driven compiler lowered 19 of 52 route variants. The
+fixture exercises uppercase slugs, duplicate and absent rows,
+earlier literal route dispatch, query overrides, account isolation,
+live ownership transfer and membership revocation, including an
+owner with inactive membership. Exact SHA-256 response parity after
+CSRF masking passed, including authenticated native requests.
+
+macOS ARM64, MRI 4.0.10 + YJIT, 120 samples per worker, 30 warmup requests
+and three interleaved rounds. At 4W and 8W MRI uses independent
+single-worker Puma processes. ORuby Before is the same app-specific
+compiler with fusion disabled only for the new slug lookup routes.
+ORuby After executes the fused statement.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/tenants/bird/projects/roadmap/items` p50 (µs) / req/s | 1,158.6 / 825.3 | 238.7 / 4,183.6 | 159.4 / 6,246.8 |
+| 1W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 1,179.3 / 783.7 | 211.9 / 4,671.8 | 159.1 / 6,249.9 |
+| 1W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 1,124.3 / 865.4 | 158.8 / 6,256.6 | 157.5 / 6,300.9 |
+| 1W `/catalog/projects/1/shared-items` p50 (µs) / req/s | 1,339.2 / 666.7 | 158.1 / 6,270.7 | 159.5 / 6,215.1 |
+| 1W `/catalog/signed-members` p50 (µs) / req/s | 1,004.2 / 971.0 | 135.7 / 7,351.7 | 135.0 / 7,346.6 |
+| 1W `/about` p50 (µs) / req/s | 349.2 / 2,763.6 | 75.8 / 12,987.1 | 76.8 / 12,888.5 |
+| 4W `/catalog/tenants/bird/projects/roadmap/items` p50 (µs) / req/s | 2,408.0 / 1,438.1 | 320.5 / 11,678.5 | 205.6 / 17,522.8 |
+| 4W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 2,284.2 / 1,516.0 | 280.6 / 13,177.3 | 202.2 / 17,607.3 |
+| 4W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 2,146.9 / 1,664.0 | 196.8 / 18,166.4 | 200.7 / 18,127.0 |
+| 4W `/catalog/projects/1/shared-items` p50 (µs) / req/s | 2,410.8 / 1,394.6 | 200.7 / 17,731.1 | 195.9 / 18,129.1 |
+| 4W `/catalog/signed-members` p50 (µs) / req/s | 1,903.9 / 2,006.6 | 174.6 / 20,415.5 | 174.5 / 20,322.7 |
+| 4W `/about` p50 (µs) / req/s | 586.9 / 6,111.5 | 93.6 / 33,334.4 | 94.1 / 33,426.5 |
+| 8W `/catalog/tenants/bird/projects/roadmap/items` p50 (µs) / req/s | 4,342.0 / 1,674.5 | 474.4 / 15,897.5 | 304.8 / 23,997.6 |
+| 8W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 4,319.5 / 1,746.3 | 411.6 / 17,896.1 | 304.2 / 23,847.4 |
+| 8W `/catalog/organizations/1/projects/1/items` p50 (µs) / req/s | 3,965.8 / 1,982.9 | 289.6 / 25,421.4 | 286.0 / 25,852.5 |
+| 8W `/catalog/projects/1/shared-items` p50 (µs) / req/s | 4,179.5 / 1,774.4 | 293.2 / 24,747.5 | 296.7 / 25,019.8 |
+| 8W `/catalog/signed-members` p50 (µs) / req/s | 3,583.6 / 2,174.7 | 252.4 / 29,235.6 | 248.2 / 29,329.4 |
+| 8W `/about` p50 (µs) / req/s | 1,135.2 / 6,155.2 | 149.5 / 49,162.7 | 152.3 / 48,343.7 |
+
+Summary — progress. Keep. The new routes reduce median latency by 25–36% and increase throughput by 33–51% versus serial native lookups, reaching 7.3–14.2× MRI+YJIT median speed. Existing native controls remain within 2% of their previous throughput.
+
+A separate 1W run compares the same compiled executable with the native
+router disabled for ORuby Before. In this run the native route achieved
+approximately 15× bytecode-fallback throughput.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/tenants/bird/projects/roadmap/items` p50 (µs) / req/s | 1,240.5 / 774.0 | 3,186.0 / 306.6 | 211.8 / 4,807.4 |
+| 1W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 1,274.1 / 750.5 | 3,013.5 / 315.5 | 210.4 / 4,848.2 |
+
+Summary — progress. Keep. Both paths match MRI after token masking and deliver 6.2–6.5× MRI+YJIT throughput and 15.4–15.7× fallback throughput.
+
+
+### Conditional browser and API authentication (2026-12-20)
+
+The catalog fixture now selects between signed browser cookies and API
+token authentication in a prepended resume callback, then checks
+authentication before loading the requested data. Its API-only callback
+sets a response header. The compiler proves the successful cookie
+branch and the memoized request predicate from the application's
+bytecode. It also respects leading action filters before unrecognized
+dynamic callback conditions, so the unrelated dynamic helper remains in
+Rails while the ordinary pages retain native handlers.
+
+The snapshot-driven compiler lowered 20 of 53 route variants. The
+conditional collection uses one PostgreSQL statement for authentication,
+typed data and associated rows. The verification checks valid signed
+cookies with preferences, native browser negotiation, absent/revoked
+cookies, API token precedence over cookies, unauthorized tokens, API
+content types and an unrelated dynamic callback. SHA-256 body parity
+after CSRF masking passed across all measured requests.
+
+macOS ARM64, MRI 4.0.10 + YJIT, 120 samples per worker, 30 warmup requests
+and three interleaved rounds. At 4W and 8W MRI uses independent
+single-worker Puma processes. ORuby Before is the same executable with
+native routing disabled, matching the former bytecode-only path on
+the conditional route.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/conditional-items` p50 (µs) / req/s | 1,051.0 / 918.0 | 2,567.6 / 375.4 | 187.8 / 5,401.9 |
+| 4W `/catalog/conditional-items` p50 (µs) / req/s | 1,712.8 / 1,958.5 | 3,386.1 / 1,080.6 | 185.3 / 19,552.1 |
+| 8W `/catalog/conditional-items` p50 (µs) / req/s | 3,501.4 / 2,138.4 | 6,024.5 / 1,238.3 | 270.8 / 26,974.6 |
+
+Summary — progress. Keep. Up to 12.9× lower median latency and 12.6× higher throughput than MRI+YJIT, with 14.4–21.8× bytecode fallback throughput.
+
+A separate interleaved control compares the executable from the preceding
+slug/policy round against the current executable. Both use native routes
+and the same database.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 1,189.5 / 825.0 | 158.7 / 6,258.9 | 158.6 / 6,254.4 |
+| 1W `/catalog/signed-members` p50 (µs) / req/s | 1,032.7 / 811.1 | 136.2 / 7,346.1 | 136.5 / 7,307.6 |
+| 1W `/about` p50 (µs) / req/s | 356.0 / 2,610.8 | 76.5 / 12,909.5 | 76.1 / 13,024.1 |
+| 4W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 2,028.7 / 1,883.3 | 204.5 / 17,850.3 | 202.5 / 17,883.0 |
+| 4W `/catalog/signed-members` p50 (µs) / req/s | 1,792.4 / 2,105.3 | 173.7 / 20,461.3 | 173.4 / 20,611.2 |
+| 4W `/about` p50 (µs) / req/s | 534.2 / 6,787.9 | 95.7 / 33,572.4 | 95.9 / 34,039.4 |
+| 8W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 3,889.7 / 1,851.6 | 295.4 / 25,136.6 | 295.3 / 25,075.9 |
+| 8W `/catalog/signed-members` p50 (µs) / req/s | 3,466.8 / 2,165.5 | 251.0 / 29,176.3 | 253.5 / 29,109.3 |
+| 8W `/about` p50 (µs) / req/s | 1,051.4 / 6,538.4 | 150.4 / 48,523.2 | 147.0 / 48,922.9 |
+
+Summary — progress. Keep. Previous native-route throughput stays within 1.4% of the preceding compiler across all worker counts, with exact masked response parity.
+
+
+### Through associations, joins and relation subqueries (2026-12-20)
+
+The catalog now includes authenticated project listings using a
+membership through-association, explicit and implicit primary-key
+subqueries, a multi-table through join with `distinct`, and ownership
+through a has-many chain. It also has a joined membership authorization
+callback, a parameterized named scope over an inner join and a left
+join with a null predicate. Ibis extracts the actual reflection chain,
+replays the proven relation operations inside Rails during the build,
+and preserves the typed bind mapping across nested relations.
+Authenticated routes fuse the live session and action query, including
+the joined existence policy, into one PostgreSQL statement.
+
+The compiler lowered 28 of 62 route variants. Verification exercises
+account isolation, duplicate elimination, live membership and ownership
+changes, canonical parameters and the unmatched rows from a left join.
+A filtered joined eager-load deliberately stays in Rails because the
+matching child collection has different preload semantics. All measured
+HTML matches MRI after token masking. The final strengthened snapshot
+proof produced byte-identical generated Go routes and compilation
+diagnostics to the benchmarked build.
+
+macOS ARM64, MRI 4.0.10 + YJIT, 120 samples per worker, 30 warmup requests
+and three interleaved rounds. At 4W and 8W MRI uses independent
+single-worker Puma processes. ORuby Before uses the same app with
+native routing disabled, corresponding to the previous bytecode path
+for the new routes.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/linked-projects` p50 (µs) / req/s | 927.8 / 1,068.8 | 2,069.0 / 456.8 | 177.2 / 5,716.2 |
+| 1W `/catalog/subquery-projects` p50 (µs) / req/s | 844.3 / 1,089.8 | 2,008.9 / 479.3 | 171.2 / 5,812.1 |
+| 1W `/catalog/association-subquery-projects` p50 (µs) / req/s | 903.6 / 1,052.2 | 2,112.7 / 458.5 | 182.1 / 5,525.6 |
+| 1W `/catalog/joined-projects` p50 (µs) / req/s | 1,118.2 / 854.4 | 2,588.9 / 367.4 | 186.8 / 5,372.2 |
+| 1W `/catalog/owned-projects` p50 (µs) / req/s | 871.3 / 1,094.3 | 2,060.2 / 458.4 | 162.5 / 6,127.9 |
+| 1W `/catalog/projects/1/joined-items` p50 (µs) / req/s | 1,455.8 / 692.1 | 3,300.5 / 291.5 | 210.3 / 4,968.3 |
+| 1W `/catalog/organization-items?organization_id=1` p50 (µs) / req/s | 1,357.6 / 713.5 | 3,060.8 / 312.6 | 172.9 / 5,921.1 |
+| 1W `/catalog/unreviewed` p50 (µs) / req/s | 1,039.3 / 941.5 | 2,247.5 / 427.3 | 166.5 / 6,011.2 |
+| 4W `/catalog/linked-projects` p50 (µs) / req/s | 1,367.4 / 2,683.5 | 2,661.5 / 1,350.6 | 169.6 / 21,488.8 |
+| 4W `/catalog/subquery-projects` p50 (µs) / req/s | 1,315.2 / 2,633.8 | 2,573.5 / 1,387.7 | 165.8 / 21,607.2 |
+| 4W `/catalog/association-subquery-projects` p50 (µs) / req/s | 1,441.7 / 2,594.7 | 2,787.6 / 1,281.7 | 169.6 / 20,753.0 |
+| 4W `/catalog/joined-projects` p50 (µs) / req/s | 1,750.6 / 2,108.4 | 3,460.7 / 1,047.7 | 176.7 / 20,529.6 |
+| 4W `/catalog/owned-projects` p50 (µs) / req/s | 1,415.2 / 2,550.9 | 2,729.7 / 1,305.4 | 163.7 / 22,016.5 |
+| 4W `/catalog/projects/1/joined-items` p50 (µs) / req/s | 2,249.4 / 1,475.0 | 4,303.8 / 884.6 | 200.6 / 17,885.5 |
+| 4W `/catalog/organization-items?organization_id=1` p50 (µs) / req/s | 2,124.6 / 1,795.7 | 3,982.9 / 933.1 | 169.1 / 21,183.7 |
+| 4W `/catalog/unreviewed` p50 (µs) / req/s | 1,626.0 / 2,323.1 | 2,903.3 / 1,231.4 | 153.0 / 23,007.8 |
+| 8W `/catalog/linked-projects` p50 (µs) / req/s | 3,000.8 / 2,543.6 | 4,915.3 / 1,503.0 | 241.5 / 30,000.5 |
+| 8W `/catalog/subquery-projects` p50 (µs) / req/s | 2,761.0 / 2,761.0 | 4,574.2 / 1,667.3 | 236.4 / 31,489.0 |
+| 8W `/catalog/association-subquery-projects` p50 (µs) / req/s | 2,967.1 / 2,607.1 | 4,903.1 / 1,503.7 | 247.0 / 29,257.6 |
+| 8W `/catalog/joined-projects` p50 (µs) / req/s | 3,433.5 / 2,196.4 | 5,702.4 / 1,293.4 | 249.6 / 29,502.2 |
+| 8W `/catalog/owned-projects` p50 (µs) / req/s | 2,840.2 / 2,717.7 | 4,769.1 / 1,574.5 | 233.5 / 31,456.8 |
+| 8W `/catalog/projects/1/joined-items` p50 (µs) / req/s | 4,376.1 / 1,761.5 | 7,173.9 / 1,039.4 | 294.8 / 24,931.9 |
+| 8W `/catalog/organization-items?organization_id=1` p50 (µs) / req/s | 4,164.4 / 1,806.9 | 6,863.6 / 1,080.1 | 244.7 / 29,891.6 |
+| 8W `/catalog/unreviewed` p50 (µs) / req/s | 3,262.1 / 2,369.3 | 4,972.8 / 1,452.0 | 219.8 / 33,116.1 |
+
+Summary — progress. Keep. The new routes reach 17.0× MRI+YJIT median speed and 16.5× throughput, with 12.1–27.7× bytecode fallback throughput.
+
+A separate interleaved control uses the preceding conditional-authentication
+executable as ORuby Before. Both executables deliver the same previously
+compiled native routes from the same database.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/conditional-items` p50 (µs) / req/s | 960.1 / 993.2 | 146.1 / 6,801.5 | 145.5 / 6,834.1 |
+| 1W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 1,125.4 / 861.9 | 159.0 / 6,264.5 | 158.2 / 6,296.4 |
+| 1W `/catalog/signed-members` p50 (µs) / req/s | 981.7 / 974.1 | 137.6 / 7,273.7 | 138.1 / 7,223.7 |
+| 1W `/about` p50 (µs) / req/s | 351.9 / 2,661.6 | 77.5 / 12,815.4 | 76.9 / 12,900.9 |
+| 4W `/catalog/conditional-items` p50 (µs) / req/s | 1,712.6 / 1,822.4 | 184.7 / 19,370.9 | 184.1 / 19,582.8 |
+| 4W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 2,090.4 / 1,537.6 | 201.4 / 18,118.3 | 200.2 / 17,936.6 |
+| 4W `/catalog/signed-members` p50 (µs) / req/s | 1,728.2 / 2,224.5 | 173.7 / 20,290.4 | 174.5 / 20,363.8 |
+| 4W `/about` p50 (µs) / req/s | 541.3 / 6,638.1 | 94.8 / 33,476.6 | 93.1 / 33,785.8 |
+| 8W `/catalog/conditional-items` p50 (µs) / req/s | 3,395.8 / 2,131.1 | 266.0 / 27,848.2 | 266.7 / 27,614.1 |
+| 8W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 3,853.7 / 1,878.3 | 291.5 / 25,003.5 | 291.3 / 25,453.7 |
+| 8W `/catalog/signed-members` p50 (µs) / req/s | 3,421.5 / 2,169.8 | 251.7 / 28,961.7 | 248.3 / 29,307.9 |
+| 8W `/about` p50 (µs) / req/s | 1,008.0 / 6,588.6 | 147.8 / 48,834.5 | 146.9 / 49,727.3 |
+
+Summary — progress. Keep. Existing native throughput changes range from -1.0% to +1.8%, with exact masked response parity.

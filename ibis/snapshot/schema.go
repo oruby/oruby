@@ -35,6 +35,9 @@ type AppConfig struct {
 	Name                   string `json:"name"`
 	ModuleName             string `json:"module_name"`
 	JSONEscapeJSSeparators bool   `json:"json_escape_js_separators,omitempty"`
+	NativeIntegerEquality  bool   `json:"native_integer_equality,omitempty"`
+	NativePathParams       bool   `json:"native_path_params,omitempty"`
+	NativeStringDowncase   bool   `json:"native_string_downcase,omitempty"`
 	NativeStringHelpers    bool   `json:"native_string_helpers,omitempty"`
 	NativeQueryParams      bool   `json:"native_query_params,omitempty"`
 	NativeJSON             bool   `json:"native_json,omitempty"`
@@ -80,6 +83,9 @@ type Model struct {
 	NativeRelationMethods []string      `json:"native_relation_methods,omitempty"`
 	NativeScopes          []Method      `json:"native_scopes,omitempty"`
 	HumanName             string        `json:"human_name,omitempty"`
+	NativePresent         bool          `json:"native_present,omitempty"`
+	NativeExists          bool          `json:"native_exists,omitempty"`
+	NativeLookup          bool          `json:"native_lookup,omitempty"`
 	NativeFindBy          bool          `json:"native_find_by,omitempty"`
 	NativeRead            bool          `json:"native_read,omitempty"`
 	NativeReadIssues      []string      `json:"native_read_issues,omitempty"`
@@ -110,12 +116,16 @@ type Column struct {
 
 // Association describes a Rails ActiveRecord association.
 type Association struct {
-	Macro       string `json:"macro"`
-	Name        string `json:"name"`
-	ClassName   string `json:"class_name"`
-	ForeignKey  string `json:"foreign_key,omitempty"`
-	Polymorphic bool   `json:"polymorphic,omitempty"`
-	Scoped      bool   `json:"scoped,omitempty"`
+	NativeCollection bool     `json:"native_collection,omitempty"`
+	NativeJoin       bool     `json:"native_join,omitempty"`
+	NativeSource     bool     `json:"native_source,omitempty"`
+	JoinModels       []string `json:"join_models,omitempty"`
+	Macro            string   `json:"macro"`
+	Name             string   `json:"name"`
+	ClassName        string   `json:"class_name"`
+	ForeignKey       string   `json:"foreign_key,omitempty"`
+	Polymorphic      bool     `json:"polymorphic,omitempty"`
+	Scoped           bool     `json:"scoped,omitempty"`
 }
 
 // Route describes an ActionDispatch::Journey route entry.
@@ -135,17 +145,18 @@ type Route struct {
 
 // Controller records the actual controller and callback chain Rails initialized.
 type Controller struct {
-	Name                string          `json:"name"`
-	Path                string          `json:"path,omitempty"`
-	Layout              string          `json:"layout,omitempty"`
-	NativeView          bool            `json:"native_view,omitempty"`
-	NativeCookieAccess  bool            `json:"native_cookie_access,omitempty"`
-	Methods             []Method        `json:"methods,omitempty"`
-	NativeSessionAccess bool            `json:"native_session_access,omitempty"`
-	Actions             []Method        `json:"actions"`
-	Callbacks           []Callback      `json:"callbacks,omitempty"`
-	NativeHTMLHelpers   map[string]bool `json:"native_html_helpers,omitempty"`
-	Helpers             []Method        `json:"helpers,omitempty"`
+	Name                 string          `json:"name"`
+	Path                 string          `json:"path,omitempty"`
+	Layout               string          `json:"layout,omitempty"`
+	NativeView           bool            `json:"native_view,omitempty"`
+	NativeBrowserRequest bool            `json:"native_browser_request,omitempty"`
+	NativeCookieAccess   bool            `json:"native_cookie_access,omitempty"`
+	Methods              []Method        `json:"methods,omitempty"`
+	NativeSessionAccess  bool            `json:"native_session_access,omitempty"`
+	Actions              []Method        `json:"actions"`
+	Callbacks            []Callback      `json:"callbacks,omitempty"`
+	NativeHTMLHelpers    map[string]bool `json:"native_html_helpers,omitempty"`
+	Helpers              []Method        `json:"helpers,omitempty"`
 }
 
 // CurrentContext records framework-generated accessors and verified delegates.
@@ -169,15 +180,20 @@ type Method struct {
 }
 
 type Callback struct {
-	Kind             string   `json:"kind"`
-	Filter           string   `json:"filter,omitempty"`
-	Conditional      bool     `json:"conditional,omitempty"`
-	DynamicCondition bool     `json:"dynamic_condition,omitempty"`
-	Only             []string `json:"only,omitempty"`
-	Except           []string `json:"except,omitempty"`
-	Source           string   `json:"source,omitempty"`
-	BrowserPolicy    string   `json:"browser_policy,omitempty"`
-	Method           *Method  `json:"method,omitempty"`
+	Kind               string   `json:"kind"`
+	Filter             string   `json:"filter,omitempty"`
+	Conditional        bool     `json:"conditional,omitempty"`
+	DynamicCondition   bool     `json:"dynamic_condition,omitempty"`
+	LeadingOnly        []string `json:"leading_only,omitempty"`
+	LeadingExcept      []string `json:"leading_except,omitempty"`
+	ResolvedConditions bool     `json:"resolved_conditions,omitempty"`
+	IfMethods          []string `json:"if_methods,omitempty"`
+	UnlessMethods      []string `json:"unless_methods,omitempty"`
+	Only               []string `json:"only,omitempty"`
+	Except             []string `json:"except,omitempty"`
+	Source             string   `json:"source,omitempty"`
+	BrowserPolicy      string   `json:"browser_policy,omitempty"`
+	Method             *Method  `json:"method,omitempty"`
 }
 
 // I18nMap maps locale -> dotted translation key -> translation template string.

@@ -239,6 +239,41 @@ func anonymousRequest(r *http.Request, hosts []string, allowModern, allowQuery b
 	return true
 }
 
+// BrowserAuthenticationRequest restricts an HTML route whose Rails callback
+// can select API credentials. Replay the complete Ruby callback whenever a
+// request could have API format, content type or authorization information.
+func BrowserAuthenticationRequest(r *http.Request) bool {
+	if len(r.Header.Values("Accept")) > 1 || strings.Contains(r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:], ".") {
+		return false
+	}
+	switch r.Header.Get("Accept") {
+	case "", "*/*", "text/html", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8":
+	default:
+		accept := r.Header.Get("Accept")
+		if !acceptsHTML(accept) {
+			return false
+		}
+		for _, part := range strings.Split(accept, ",")[1:] {
+			mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(part))
+			if err != nil {
+				return false
+			}
+			switch mediaType {
+			case "text/html", "application/xhtml+xml", "application/xml", "text/xml", "image/avif", "image/webp", "image/apng", "application/signed-exchange", "*/*":
+			default:
+				return false
+			}
+		}
+	}
+	for name := range r.Header {
+		switch strings.ToUpper(strings.ReplaceAll(name, "_", "-")) {
+		case "AUTHORIZATION", "X-HTTP-AUTHORIZATION", "REDIRECT-X-HTTP-AUTHORIZATION", "CONTENT-TYPE", "X-REQUESTED-WITH":
+			return false
+		}
+	}
+	return true
+}
+
 func acceptsHTML(accept string) bool {
 	if accept == "" || accept == "*/*" || accept == "text/html" {
 		return true

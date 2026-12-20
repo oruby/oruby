@@ -122,3 +122,27 @@ func TestExplicitJSONPage(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserAuthenticationRequest(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "http://example.test/catalog/items", nil)
+	r.Header.Set("Accept", "text/html")
+	if !BrowserAuthenticationRequest(r) {
+		t.Fatal("ordinary HTML request should be admitted")
+	}
+	for _, name := range []string{"Authorization", "X-HTTP-Authorization", "X_HTTP_AUTHORIZATION", "Redirect-X-HTTP-Authorization", "Content-Type", "X-Requested-With"} {
+		r.Header.Set(name, "value")
+		if BrowserAuthenticationRequest(r) {
+			t.Fatalf("%s should use Rails", name)
+		}
+		r.Header.Del(name)
+	}
+	r.Header.Add("Accept", "application/json")
+	if BrowserAuthenticationRequest(r) {
+		t.Fatal("multiple Accept headers should use Rails")
+	}
+	r.Header.Set("Accept", "text/html")
+	r.URL.Path = "/catalog/items.json"
+	if BrowserAuthenticationRequest(r) {
+		t.Fatal("explicit format should use Rails")
+	}
+}

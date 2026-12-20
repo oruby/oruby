@@ -18,20 +18,31 @@ func BuildSpecs(snap *snapshot.Snapshot) ([]snapshot.QuerySpec, []snapshot.Helpe
 	var queries []snapshot.QuerySpec
 	var helpers []snapshot.HelperSpec
 	seenQueries, seenHelpers := map[string]bool{}, map[string]bool{}
+	addQuery := func(plan *queryPlan) {
+		spec := querySpec(snap, plan)
+		if !seenQueries[spec.Key] {
+			queries = append(queries, spec)
+			seenQueries[spec.Key] = true
+		}
+	}
 	for _, page := range pages {
 		if page.auth != nil {
-			spec := querySpec(snap, page.auth.query)
-			if !seenQueries[spec.Key] {
-				queries = append(queries, spec)
-				seenQueries[spec.Key] = true
+			for _, record := range page.auth.records() {
+				addQuery(record.query)
+			}
+			for _, guard := range page.auth.guards {
+				for _, term := range guard.terms {
+					if term.query != nil {
+						addQuery(term.query)
+					}
+				}
 			}
 		}
 		if page.plan.readsDB() {
-			spec := querySpec(snap, page.plan)
-			if !seenQueries[spec.Key] {
-				queries = append(queries, spec)
-				seenQueries[spec.Key] = true
-			}
+			addQuery(page.plan)
+		}
+		if expanded := fusionProjection(page); expanded != nil && expanded != page.plan {
+			addQuery(expanded)
 		}
 		for _, spec := range page.helpers {
 			if !seenHelpers[spec.Key] {
@@ -44,9 +55,24 @@ func BuildSpecs(snap *snapshot.Snapshot) ([]snapshot.QuerySpec, []snapshot.Helpe
 }
 
 func querySpec(snap *snapshot.Snapshot, plan *queryPlan) snapshot.QuerySpec {
-	spec := snapshot.QuerySpec{Model: plan.Model.Name, Table: plan.Model.TableName, PrimaryKey: plan.Model.PrimaryKey, Adapter: plan.Model.Adapter}
-	inputs := plan.inputs()
+	spec := relationSpec(snap, plan, plan.inputs())
+	data, err := json.Marshal(spec)
+	if err != nil {
+		panic(err) // all query operands are known scalar values
+	}
+	sum := sha256.Sum256(data)
+	spec.Key = hex.EncodeToString(sum[:])
+	return spec
+}
+
+func relationSpec(snap *snapshot.Snapshot, plan *queryPlan, inputs []queryInput) snapshot.QuerySpec {
+	spec := snapshot.QuerySpec{Model: plan.Model.Name, Table: plan.Model.TableName, PrimaryKey: plan.Model.PrimaryKey, Adapter: plan.Model.Adapter, Exists: plan.Exists, ExistsDirect: plan.ExistsDirect}
 	value := func(v any) snapshot.QueryValue {
+		if child, ok := v.(*queryPlan); ok {
+			subquery := relationSpec(snap, child, inputs)
+			return snapshot.QueryValue{Subquery: &subquery}
+		}
+
 		if in, ok := v.(queryInput); ok {
 			for i, p := range inputs {
 				if p == in {
@@ -57,6 +83,9 @@ func querySpec(snap *snapshot.Snapshot, plan *queryPlan) snapshot.QuerySpec {
 			panic("missing query input")
 		}
 		return snapshot.QueryValue{Literal: v}
+	}
+	if plan.Source != nil {
+		spec.Source = &snapshot.QuerySource{Model: plan.Source.Owner.Name, Association: plan.Source.Association, ID: value(plan.Source.ID)}
 	}
 	for _, col := range plan.Columns {
 		spec.Columns = append(spec.Columns, col.Name)
@@ -71,7 +100,7 @@ func querySpec(snap *snapshot.Snapshot, plan *queryPlan) snapshot.QuerySpec {
 		spec.Associations = append(spec.Associations, a)
 	}
 	for _, f := range plan.Filters {
-		spec.Filters = append(spec.Filters, snapshot.QueryCondition{Column: f.Column, Value: value(f.Value)})
+		spec.Filters = append(spec.Filters, snapshot.QueryCondition{Table: f.Table, Column: f.Column, Value: value(f.Value)})
 	}
 	for _, o := range plan.Orders {
 		spec.Orders = append(spec.Orders, snapshot.QueryOrder{Column: o.Column, Descending: o.Descending})
@@ -90,11 +119,11 @@ func querySpec(snap *snapshot.Snapshot, plan *queryPlan) snapshot.QuerySpec {
 		v := value(queryInput{Name: plan.OffsetParam, Type: "int64", Nonnegative: true})
 		spec.Offset = &v
 	}
-	if plan.UsesScopes {
+	if plan.UsesScopes || plan.Complex {
 		for _, step := range plan.Steps {
-			operation := snapshot.QueryStep{Name: step.Name, Scope: step.Scope}
+			operation := snapshot.QueryStep{Name: step.Name, Scope: step.Scope, Joins: step.Joins}
 			for _, filter := range step.Filters {
-				operation.Filters = append(operation.Filters, snapshot.QueryCondition{Column: filter.Column, Value: value(filter.Value)})
+				operation.Filters = append(operation.Filters, snapshot.QueryCondition{Table: filter.Table, Column: filter.Column, Value: value(filter.Value)})
 			}
 			for _, order := range step.Orders {
 				operation.Orders = append(operation.Orders, snapshot.QueryOrder{Column: order.Column, Descending: order.Descending})
@@ -114,41 +143,46 @@ func querySpec(snap *snapshot.Snapshot, plan *queryPlan) snapshot.QuerySpec {
 		filter := snapshot.QueryCondition{Column: plan.Model.PrimaryKey,
 			Value: snapshot.QueryValue{Input: &index, Type: "int64"}}
 		spec.Filters = append(spec.Filters, filter)
-		if plan.UsesScopes {
+		if plan.UsesScopes || plan.Complex {
 			spec.Steps = append(spec.Steps, snapshot.QueryStep{Name: "where", Filters: []snapshot.QueryCondition{filter}})
 		}
 	}
-	data, err := json.Marshal(spec)
-	if err != nil {
-		panic(err)
-	} // all query operands are known scalar values
-	sum := sha256.Sum256(data)
-	spec.Key = hex.EncodeToString(sum[:])
 	return spec
 }
 
 // railsQuery returns the authoritative captured SQL and generated Go binding
 // expressions when Rails successfully compiled this exact projection.
 func railsQuery(snap *snapshot.Snapshot, plan *queryPlan) (string, string, bool) {
-	if len(snap.Queries) == 0 {
+	captured, args, ok := railsQueryBindings(snap, plan)
+	if !ok {
 		return "", "", false
 	}
+	argument := ""
+	for _, arg := range args {
+		argument += ", " + arg
+	}
+	return captured.SQL, argument, true
+}
+
+// railsQueryBindings retains each binding as a separate expression so query
+// composition can consume positions without parsing Go literals.
+func railsQueryBindings(snap *snapshot.Snapshot, plan *queryPlan) (snapshot.CapturedQuery, []string, bool) {
 	captured, exists := snap.Queries[querySpec(snap, plan).Key]
 	if !exists || captured.SQL == "" || captured.Error != "" {
-		return "", "", false
+		return snapshot.CapturedQuery{}, nil, false
 	}
-	var args strings.Builder
+	var args []string
 	inputs := plan.inputs()
 	used := map[int]bool{}
 	for _, bind := range captured.Binds {
 		if bind.Input != nil {
 			index := *bind.Input
 			if index == -1 && plan.Param != "" {
-				args.WriteString(", id")
+				args = append(args, "id")
 			} else if index >= 0 && index < len(inputs) {
-				fmt.Fprintf(&args, ", input%d", index)
+				args = append(args, fmt.Sprintf("input%d", index))
 			} else {
-				return "", "", false
+				return snapshot.CapturedQuery{}, nil, false
 			}
 			used[index] = true
 			continue
@@ -156,32 +190,32 @@ func railsQuery(snap *snapshot.Snapshot, plan *queryPlan) (string, string, bool)
 		raw := string(bind.Value)
 		switch {
 		case raw == "null":
-			args.WriteString(", nil")
+			args = append(args, "nil")
 		case raw == "true" || raw == "false":
-			args.WriteString(", " + raw)
+			args = append(args, raw)
 		case strings.HasPrefix(raw, `"`):
 			var v string
 			if json.Unmarshal(bind.Value, &v) != nil {
-				return "", "", false
+				return snapshot.CapturedQuery{}, nil, false
 			}
-			args.WriteString(", " + strconv.Quote(v))
+			args = append(args, strconv.Quote(v))
 		default:
 			v, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil {
-				return "", "", false
+				return snapshot.CapturedQuery{}, nil, false
 			}
-			fmt.Fprintf(&args, ", int64(%d)", v)
+			args = append(args, fmt.Sprintf("int64(%d)", v))
 		}
 	}
 	if plan.Param != "" && !used[-1] {
-		return "", "", false
+		return snapshot.CapturedQuery{}, nil, false
 	}
 	for i := range inputs {
 		if !used[i] {
-			return "", "", false
+			return snapshot.CapturedQuery{}, nil, false
 		}
 	}
-	return captured.SQL, args.String(), true
+	return captured, args, true
 }
 
 func queryCaptureIssue(snap *snapshot.Snapshot, plan *queryPlan) string {

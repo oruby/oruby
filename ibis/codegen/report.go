@@ -9,20 +9,31 @@ type CompilationReport struct {
 }
 
 type RouteDecision struct {
-	Verb            string   `json:"verb"`
-	Pattern         string   `json:"pattern"`
-	Controller      string   `json:"controller"`
-	Action          string   `json:"action"`
-	Native          bool     `json:"native"`
-	Reason          string   `json:"reason,omitempty"`
-	SQLSource       string   `json:"sql_source,omitempty"`
-	SQLCaptureIssue string   `json:"sql_capture_issue,omitempty"`
-	CapturedHelpers int      `json:"captured_helpers,omitempty"`
-	SessionKeys     []string `json:"required_session_keys,omitempty"`
-	NamedScopes     []string `json:"named_scopes,omitempty"`
-	SignedCookie    string   `json:"signed_cookie,omitempty"`
-	RequestContext  string   `json:"request_context,omitempty"`
-	BatchedQueries  int      `json:"batched_queries,omitempty"`
+	Verb                  string   `json:"verb"`
+	Pattern               string   `json:"pattern"`
+	Controller            string   `json:"controller"`
+	Action                string   `json:"action"`
+	Native                bool     `json:"native"`
+	Reason                string   `json:"reason,omitempty"`
+	SQLSource             string   `json:"sql_source,omitempty"`
+	SQLCaptureIssue       string   `json:"sql_capture_issue,omitempty"`
+	CapturedHelpers       int      `json:"captured_helpers,omitempty"`
+	SessionKeys           []string `json:"required_session_keys,omitempty"`
+	NamedScopes           []string `json:"named_scopes,omitempty"`
+	RelationSource        string   `json:"relation_source,omitempty"`
+	JoinAssociations      []string `json:"join_associations,omitempty"`
+	Subqueries            int      `json:"subqueries,omitempty"`
+	Distinct              bool     `json:"distinct,omitempty"`
+	BrowserAuthentication bool     `json:"browser_authentication,omitempty"`
+	SignedCookie          string   `json:"signed_cookie,omitempty"`
+	ContextAliases        []string `json:"context_aliases,omitempty"`
+	ContextLookups        []string `json:"context_lookups,omitempty"`
+	ContextPolicyQueries  int      `json:"context_policy_queries,omitempty"`
+	ContextGuards         int      `json:"context_guards,omitempty"`
+	RequestContext        string   `json:"request_context,omitempty"`
+	FusedContext          bool     `json:"fused_context,omitempty"`
+	DatabaseRoundTrips    int      `json:"database_round_trips,omitempty"`
+	BatchedQueries        int      `json:"batched_queries,omitempty"`
 }
 
 func (r *CompilationReport) add(route snapshot.Route, reason string) {

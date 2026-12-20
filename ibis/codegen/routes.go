@@ -6,6 +6,7 @@ import (
 	"go/format"
 	"html"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -19,11 +20,14 @@ type compiledPage struct {
 	name          string
 	body          string
 	allowModern   bool
+	browserOnly   bool
 	json          bool
 	helpers       []snapshot.HelperSpec
 	sessionAccess bool
 	sessionKeys   []string
 	auth          *authPlan
+	fused         *fusedQuery
+	excludedPaths []string
 }
 
 func supportedFrameworkCallback(cb snapshot.Callback) bool {
@@ -114,9 +118,36 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	var hasBrowserPolicy, unknownBrowserPolicy bool
 	var sessionKeys []string
 	var auth *authPlan
+	browserOnly := false
+	var browserCaches []string
 	for _, cb := range controller.Callbacks {
 		if cb.DynamicCondition {
-			return nil, "callback has dynamic condition: " + cb.Filter
+			// Rails evaluates conditions in order. A leading action filter
+			// can exclude this action before any dynamic condition runs.
+			if (len(cb.LeadingOnly) != 0 && !containsString(cb.LeadingOnly, r.Action)) || containsString(cb.LeadingExcept, r.Action) {
+				continue
+			}
+			if !cb.ResolvedConditions || len(cb.IfMethods)+len(cb.UnlessMethods) == 0 {
+				return nil, "callback has dynamic condition: " + cb.Filter
+			}
+			for _, condition := range append(append([]string(nil), cb.IfMethods...), cb.UnlessMethods...) {
+				cache, ok := browserRequestPredicate(vm, controller, condition)
+				if !ok {
+					return nil, "callback has dynamic condition: " + cb.Filter
+				}
+				if cache != "" {
+					browserCaches = append(browserCaches, cache)
+				}
+			}
+			if (len(cb.Only) != 0 && !containsString(cb.Only, r.Action)) || containsString(cb.Except, r.Action) {
+				continue
+			}
+			browserOnly = true
+			// Every proved API predicate is false on the admitted request.
+			if len(cb.IfMethods) != 0 {
+				continue
+			}
+			cb.Conditional = false
 		}
 		if (len(cb.Only) != 0 && !containsString(cb.Only, r.Action)) || containsString(cb.Except, r.Action) {
 			continue
@@ -139,6 +170,18 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		if auth == nil && cb.Kind == "before" && cb.Method != nil {
 			auth = lowerAuthentication(vm, snap, controller, *cb.Method)
 			if auth != nil {
+				browserOnly = browserOnly || auth.browserOnly
+				if auth.browserCache != "" {
+					browserCaches = append(browserCaches, auth.browserCache)
+				}
+				continue
+			}
+		}
+		if auth != nil && cb.Kind == "before" && cb.Method != nil {
+			if auth.resume != "" && authenticationResumeName(vm, *cb.Method) == auth.resume {
+				continue
+			}
+			if auth.lowerContextCallback(vm, snap, *cb.Method) || auth.lowerContextGuard(vm, snap, *cb.Method) {
 				continue
 			}
 		}
@@ -151,14 +194,23 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}
 		return nil, "unsupported callback: " + cb.Kind + " " + cb.Filter
 	}
+	if browserOnly && (jsonFormat || (r.Defaults["format"] != "" && r.Defaults["format"] != "html")) {
+		return nil, "browser authentication requires HTML"
+	}
 	if unknownBrowserPolicy {
 		return nil, "unsupported browser policy"
+	}
+	if auth != nil && queryMethod == action {
+		plan = lowerQueryWithAuth(vm, snap, action, auth)
 	}
 	if plan == nil {
 		if !emptyAction(vm, action) {
 			return nil, "unsupported action bytecode"
 		}
 		plan = &queryPlan{}
+	}
+	if plan.Assign != "" && containsString(browserCaches, plan.Assign) {
+		return nil, "action overrides browser authentication memo"
 	}
 	for _, input := range plan.inputs() {
 		if input.Current {
@@ -180,13 +232,21 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		return nil, "unsupported database adapter"
 	}
 	pattern := strings.TrimSuffix(r.Pattern, "(.:format)")
-	if plan.Param != "" {
-		if len(r.RequiredParts) != 1 || r.RequiredParts[0] != plan.Param || !containsString(strings.Split(pattern, "/"), ":"+plan.Param) {
-			return nil, "unsupported primary-key route parameter"
-		}
-		pattern = strings.Replace(pattern, "/:"+plan.Param, "/id", 1)
-	} else if len(r.RequiredParts) != 0 {
+	paths, ok := pathParameters(auth, plan)
+	if !ok || len(paths) != len(r.RequiredParts) {
 		return nil, "unsupported required route parameters"
+	}
+	for _, path := range paths {
+		name := path.name
+		for _, input := range plan.inputs() {
+			if !input.Current && !input.Session && input.Name == name {
+				return nil, "route parameter also used as query input"
+			}
+		}
+		if !containsString(r.RequiredParts, name) || !containsString(strings.Split(pattern, "/"), ":"+name) {
+			return nil, "unsupported route parameter"
+		}
+		pattern = strings.Replace(pattern, "/:"+name, "/id", 1)
 	}
 	if strings.ContainsAny(pattern, ":*()") {
 		return nil, "unsupported route pattern"
@@ -199,7 +259,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	if plan.Model != nil {
 		compiler.vars[plan.Assign] = binding{model: plan.Model, goExpr: expr, collection: plan.Param == "" && !plan.Fresh, fresh: plan.Fresh}
 	}
-	if plan.readsDB() && (auth != nil || (plan.Param != "" && len(plan.Filters) != 0)) && !queryMethod.TopLevelConstants {
+	if plan.readsDB() && (auth != nil || plan.Complex || (plan.Param != "" && plan.constrained())) && !queryMethod.TopLevelConstants {
 		return nil, "unsupported lexical model or request context constant"
 	}
 	if auth != nil {
@@ -249,7 +309,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		if len(compiler.needed) != 0 {
 			return nil, "association load without persisted record"
 		}
-		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, helpers: compiler.helpers, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, helpers: compiler.helpers, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 	}
 	for key, assoc := range compiler.needed {
 		if key != plan.Model.Name+"."+assoc.Name {
@@ -269,6 +329,11 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		return nil, "unsupported primary or foreign key"
 	}
 	compiler.useField(plan.Model, plan.Model.PrimaryKey)
+	if plan.Distinct {
+		for _, order := range plan.Orders {
+			compiler.useField(plan.Model, order.Column)
+		}
+	}
 	plan.Columns = selectedColumns(plan.Model, compiler.fields[plan.Model.Name])
 	if !nativeScalarColumns(plan.Columns) {
 		return nil, "unsupported attribute type"
@@ -289,7 +354,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}
 	}
 
-	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, helpers: compiler.helpers, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, helpers: compiler.helpers, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 }
 
 func nativeScalarColumns(columns []snapshot.Column) bool {
@@ -304,8 +369,10 @@ func nativeScalarColumns(columns []snapshot.Column) bool {
 }
 
 // earlierRouteOverlap conservatively preserves Journey's route precedence.
-// The only native dynamic segment admitted by compilePage is a positive int64.
-func earlierRouteOverlap(earlier, candidate snapshot.Route) bool {
+// Slug segments may also match an earlier literal route.
+var slugSegment = regexp.MustCompile("^[A-Za-z0-9_-]+$")
+
+func earlierRouteOverlap(earlier, candidate snapshot.Route, slugPaths map[string]bool) bool {
 	if earlier.Verb != "ANY" && !containsString(strings.Split(earlier.Verb, "|"), "GET") {
 		return false
 	}
@@ -325,9 +392,17 @@ func earlierRouteOverlap(earlier, candidate snapshot.Route) bool {
 			continue
 		}
 		if strings.HasPrefix(b[i], ":") {
-			id, err := strconv.ParseInt(strings.TrimSuffix(a[i], ".json"), 10, 64)
-			if err != nil || id <= 0 {
-				return false
+			literal := strings.TrimSuffix(a[i], ".json")
+			name := strings.TrimPrefix(strings.TrimSuffix(b[i], ".json"), ":")
+			if slugPaths[name] {
+				if !slugSegment.MatchString(literal) {
+					return false
+				}
+			} else {
+				id, err := strconv.ParseInt(literal, 10, 64)
+				if err != nil || id <= 0 {
+					return false
+				}
 			}
 		} else if a[i] != b[i] {
 			return false
@@ -396,7 +471,7 @@ func placeholder(adapter string, index int) string {
 func emitQuery(b *bytes.Buffer, snap *snapshot.Snapshot, page *compiledPage) {
 	plan := page.plan
 	model := plan.Model
-	var extra, extraScan, joins, recordInit string
+	var extra, joins string
 	for i, a := range plan.Associations {
 		target := modelByName(snap, a.ClassName)
 		if a.Macro == "belongs_to" {
@@ -405,13 +480,18 @@ func emitQuery(b *bytes.Buffer, snap *snapshot.Snapshot, page *compiledPage) {
 			for _, col := range a.Columns {
 				extra += ", " + alias + "." + quoteSQL(col.Name)
 			}
-			field := "record." + goIdent(a.Name)
-			recordInit += field + " = &" + modelType(target.Name) + "{}; "
-			extraScan += ", " + scanArguments(a.Columns, field)
 		} else if a.CountOnly {
 			extra += ", (SELECT COUNT(*) FROM " + quoteSQL(target.TableName) + " AS ibis_child WHERE ibis_child." + quoteSQL(a.ForeignKey) + " = ibis_parent." + quoteSQL(model.PrimaryKey) + ")"
-			extraScan += ", &record.ibisCount" + goIdent(a.Name)
 		}
+	}
+	projection := queryProjection(plan, "record")
+	recordInit := ""
+	for _, init := range projection.init {
+		recordInit += init + "; "
+	}
+	extraScan := ""
+	for _, arg := range projection.scan()[len(plan.Columns):] {
+		extraScan += ", " + arg
 	}
 	parentColumn := func(name string) string {
 		if joins != "" {
@@ -623,17 +703,7 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 			report.add(route, "unsupported HTTP verb")
 			continue
 		}
-		blocked := ""
-		for _, earlier := range snap.Routes[:i] {
-			if earlierRouteOverlap(earlier, route) {
-				blocked = earlier.Verb + " " + earlier.Pattern
-				break
-			}
-		}
-		if blocked != "" {
-			report.add(route, "earlier route may match: "+blocked)
-			continue
-		}
+
 		hasJSON := false
 		if strings.HasSuffix(route.Pattern, "(.:format)") {
 			for _, v := range snap.Views {
@@ -653,6 +723,33 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 				decision.Pattern = strings.TrimSuffix(route.Pattern, "(.:format)") + ".json"
 			}
 			p, reason := compilePage(vm, snap, route, len(pages), jsonFormat, capturePlanning)
+			if p != nil {
+				paths, _ := pathParameters(p.auth, p.plan)
+				slugs := map[string]bool{}
+				for _, path := range paths {
+					if path.typ == "string" {
+						slugs[path.name] = true
+					}
+				}
+				for _, earlier := range snap.Routes[:i] {
+					if !earlierRouteOverlap(earlier, route, slugs) {
+						continue
+					}
+					literal := strings.TrimSuffix(earlier.Pattern, "(.:format)")
+					// An earlier literal dispatcher shadows only that exact
+					// URL. Preserve Journey's precedence without disabling
+					// every other native slug on the route.
+					if len(slugs) != 0 && earlier.Endpoint == "ActionDispatch::Routing::RouteSet::Dispatcher" &&
+						!strings.ContainsAny(literal, ":*()") {
+						if !containsString(p.excludedPaths, literal) {
+							p.excludedPaths = append(p.excludedPaths, literal)
+						}
+						continue
+					}
+					p, reason = nil, "earlier route may match: "+earlier.Verb+" "+earlier.Pattern
+					break
+				}
+			}
 			if p != nil && p.auth != nil {
 				if adapter == "" {
 					adapter = p.auth.query.Model.Adapter
@@ -660,8 +757,23 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 				if adapter != p.auth.query.Model.Adapter {
 					p, reason = nil, "additional authentication database adapter"
 				} else if !capturePlanning {
-					if _, _, ok := railsQuery(snap, p.auth.query); !ok {
-						p, reason = nil, "Rails authentication query capture unavailable"
+					for _, record := range p.auth.records() {
+						if _, _, ok := railsQuery(snap, record.query); !ok {
+							p, reason = nil, "Rails request context query capture unavailable"
+							break
+						}
+					}
+					if p != nil {
+						for _, guard := range p.auth.guards {
+							for _, term := range guard.terms {
+								if term.query != nil {
+									if _, _, ok := railsQuery(snap, term.query); !ok {
+										p, reason = nil, "Rails authorization query capture unavailable"
+										break
+									}
+								}
+							}
+						}
 					}
 				}
 			}
@@ -675,7 +787,7 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 			}
 			// A normal application build captures Rails' own SQL. If Rails
 			// cannot compile the proven projection, preserve its Ruby path.
-			if p != nil && p.plan.readsDB() && (snap.QueryCaptureAttempted || p.plan.UsesScopes || (p.plan.Param != "" && len(p.plan.Filters) != 0)) && !capturePlanning {
+			if p != nil && p.plan.readsDB() && (snap.QueryCaptureAttempted || p.plan.UsesScopes || p.plan.Complex || (p.plan.Param != "" && p.plan.constrained())) && !capturePlanning {
 				if _, _, ok := railsQuery(snap, p.plan); !ok {
 					reason = "Rails query capture unavailable"
 					if issue := queryCaptureIssue(snap, p.plan); issue != "" {
@@ -695,14 +807,43 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 			}
 			report.add(decision, reason)
 			if p != nil {
+				if !capturePlanning {
+					p.fused = fuseAuthenticatedQuery(snap, p)
+				}
 				if report != nil {
 					row := &report.Routes[len(report.Routes)-1]
 					row.SessionKeys = p.sessionKeys
+					if p.fused != nil {
+						row.DatabaseRoundTrips = 1
+						row.FusedContext = true
+					}
 					if p.auth != nil {
 						row.SignedCookie = p.auth.cookie
+						row.BrowserAuthentication = p.auth.browserOnly
 						row.RequestContext = p.auth.context.Name + "." + p.auth.context.Attribute
+						for _, lookup := range p.auth.lookups {
+							row.ContextLookups = append(row.ContextLookups, lookup.name())
+						}
+						for name := range p.auth.aliases {
+							row.ContextAliases = append(row.ContextAliases, name)
+						}
+						sort.Strings(row.ContextAliases)
+						row.ContextGuards = len(p.auth.guards)
+						for _, guard := range p.auth.guards {
+							for _, term := range guard.terms {
+								if term.query != nil {
+									row.ContextPolicyQueries++
+								}
+							}
+						}
 						row.SQLSource = "rails"
 					}
+					if p.plan.Source != nil {
+						row.RelationSource = p.plan.Source.Owner.Name + "." + p.plan.Source.Association
+					}
+					row.JoinAssociations = p.plan.JoinAssociations
+					row.Subqueries = p.plan.subqueryCount()
+					row.Distinct = p.plan.Distinct
 					for _, step := range p.plan.Steps {
 						if step.Name == "scope" {
 							row.NamedScopes = append(row.NamedScopes, step.Scope)
@@ -718,7 +859,9 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 				}
 				if report != nil && p.plan.readsDB() {
 					row := &report.Routes[len(report.Routes)-1]
-					row.BatchedQueries = p.plan.postgresBatchSize()
+					if p.fused == nil {
+						row.BatchedQueries = p.plan.postgresBatchSize()
+					}
 					if _, _, ok := railsQuery(snap, p.plan); ok {
 						row.SQLSource = "rails"
 					} else {
@@ -768,13 +911,35 @@ var _ = strings.Repeat
 	emitHelperFunctions(&b, snap, pages)
 	for _, page := range pages {
 		params := ""
+		if page.fused != nil {
+			emitFusedQuery(&b, page, page.fused)
+		}
 		if page.plan.readsDB() {
-			emitQuery(&b, snap, page)
+			if page.fused == nil {
+				emitQuery(&b, snap, page)
+			}
 			params = ", records []" + modelType(page.plan.Model.Name)
 		}
 		if page.auth != nil {
-			emitQuery(&b, snap, &compiledPage{name: page.name + "Auth", plan: page.auth.query})
+			if page.fused == nil {
+				emitQuery(&b, snap, &compiledPage{name: page.name + "Auth", plan: page.auth.query})
+			}
 			params += ", identity " + modelType(page.auth.query.Model.Name)
+			for i, lookup := range page.auth.lookups {
+				if page.fused == nil {
+					emitQuery(&b, snap, &compiledPage{name: page.name + "Context" + strconv.Itoa(i), plan: lookup.query})
+				}
+				params += ", " + lookup.variable + " " + modelType(lookup.query.Model.Name)
+			}
+			if page.fused == nil {
+				for i, guard := range page.auth.guards {
+					for j, term := range guard.terms {
+						if term.query != nil {
+							emitExistenceCheck(&b, snap, guardQueryName(page.name, i, j), term.query)
+						}
+					}
+				}
+			}
 		}
 		if page.json {
 			fmt.Fprintf(&b, "func %sRender(w *bytes.Buffer, baseURL string%s) {\n%s}\n", page.name, params, page.body)
@@ -810,6 +975,18 @@ closeDB := func() { db.Close() }
 		childStmt := "nil"
 		if page.auth != nil && adapter == "sqlite3" {
 			fmt.Fprintf(&b, "%sAuthStmt, err := db.Prepare(%sAuthSQL); if err != nil { closeDB(); return nil, nil }\n", page.name, page.name)
+			for i := range page.auth.lookups {
+				name := page.name + "Context" + strconv.Itoa(i)
+				fmt.Fprintf(&b, "%sStmt, err := db.Prepare(%sSQL); if err != nil { closeDB(); return nil, nil }\n", name, name)
+			}
+			for i, guard := range page.auth.guards {
+				for j, term := range guard.terms {
+					if term.query != nil {
+						name := guardQueryName(page.name, i, j)
+						fmt.Fprintf(&b, "%sStmt, err := db.Prepare(%sSQL); if err != nil { closeDB(); return nil, nil }\n", name, name)
+					}
+				}
+			}
 		}
 		if page.plan.readsDB() && adapter == "sqlite3" {
 			fmt.Fprintf(&b, "%sStmt, err := db.Prepare(%sSQL); if err != nil { closeDB(); return nil, nil }\n", page.name, page.name)
@@ -831,7 +1008,8 @@ closeDB := func() { db.Close() }
 			}
 		}
 		pattern := strings.TrimSuffix(page.route.Pattern, "(.:format)")
-		if page.plan.Param == "" {
+		paths, _ := pathParameters(page.auth, page.plan)
+		if len(paths) == 0 {
 			fmt.Fprintf(&b, "rt.HandleExact(%q, ", pattern)
 		} else {
 			fmt.Fprintf(&b, "rt.HandlePattern(%q, ", pattern)
@@ -856,7 +1034,13 @@ closeDB := func() { db.Close() }
 			guard += "Query"
 		}
 		fmt.Fprintf(&b, "func(w http.ResponseWriter, r *http.Request, params ibishttp.Params) error {\nif !ibishttp.%s(r, hosts, %t) { return ibishttp.ErrFallback }; started := time.Now()\n", guard, page.allowModern)
-		if page.plan.readsDB() {
+		if page.browserOnly {
+			b.WriteString("if !ibishttp.BrowserAuthenticationRequest(r) { return ibishttp.ErrFallback }\n")
+		}
+		for _, path := range page.excludedPaths {
+			fmt.Fprintf(&b, "if r.URL.Path == %q { return ibishttp.ErrFallback }\n", path)
+		}
+		if page.plan.readsDB() && (page.fused == nil || page.plan.Param != "") {
 			b.WriteString("var id int64\n")
 		}
 		inputArgs := ""
@@ -877,6 +1061,7 @@ closeDB := func() { db.Close() }
 		if page.plan.Param != "" {
 			fmt.Fprintf(&b, "id, err := strconv.ParseInt(params.Get(%q), 10, 64); if err != nil || id <= 0 { return ibishttp.ErrFallback }\n", page.plan.Param)
 		}
+		emitContextInputs(&b, page)
 		sessionCall := "codec.PageSession(r)"
 		if page.sessionAccess {
 			args := "r"
@@ -898,23 +1083,30 @@ closeDB := func() { db.Close() }
 		}
 		if page.auth != nil {
 			fmt.Fprintf(&b, "identityID, err := cookieVerifier.RequestInteger(r, %q, %q); if err != nil { return ibishttp.ErrFallback }\n", page.auth.cookie, snap.Security.SignedCookieDigest)
-			if adapter == "postgresql" {
-				fmt.Fprintf(&b, "identities, err := %sAuthLoad(r.Context(), db, identityID)\n", page.name)
-			} else {
-				fmt.Fprintf(&b, "identities, err := %sAuthLoad(r.Context(), db, %sAuthStmt, nil, identityID)\n", page.name, page.name)
+			if page.fused == nil {
+				if adapter == "postgresql" {
+					fmt.Fprintf(&b, "identities, err := %sAuthLoad(r.Context(), db, identityID)\n", page.name)
+				} else {
+					fmt.Fprintf(&b, "identities, err := %sAuthLoad(r.Context(), db, %sAuthStmt, nil, identityID)\n", page.name, page.name)
+				}
+				b.WriteString("if err != nil || len(identities) != 1 { return ibishttp.ErrFallback }; identity := identities[0]\n")
+				emitContextLoads(&b, snap, page, adapter)
 			}
-			b.WriteString("if err != nil || len(identities) != 1 { return ibishttp.ErrFallback }; identity := identities[0]\n")
 		}
 		for i, in := range inputs {
 			if in.Current {
-				fmt.Fprintf(&b, "input%d := %s\n", i, page.auth.input(snap, in))
+				if page.fused == nil {
+					fmt.Fprintf(&b, "input%d := %s\n", i, page.auth.input(snap, in))
+				}
 			} else if in.Session {
 				fmt.Fprintf(&b, "input%d := tokens.SessionInteger(%q)\n", i, in.Name)
 			}
 		}
 		renderArgs := ""
 		if page.plan.readsDB() {
-			if adapter == "postgresql" {
+			if page.fused != nil {
+				fmt.Fprintf(&b, "%s, records, err := %sFusedLoad(r.Context(), db%s); if err != nil { return ibishttp.ErrFallback }\n", fusedRecordVars(page), page.name, fusedCallArguments(page))
+			} else if adapter == "postgresql" {
 				fmt.Fprintf(&b, "records, err := %sLoad(r.Context(), db, id%s); if err != nil { return ibishttp.ErrFallback }\n", page.name, inputArgs)
 			} else {
 				fmt.Fprintf(&b, "records, err := %sLoad(r.Context(), db, %sStmt, %s, id%s); if err != nil { return ibishttp.ErrFallback }\n", page.name, page.name, childStmt, inputArgs)
@@ -924,8 +1116,14 @@ closeDB := func() { db.Close() }
 			}
 			renderArgs = ", records"
 		}
+		if page.fused != nil && page.fused.contextOnly {
+			fmt.Fprintf(&b, "%s, err := %sFusedLoad(r.Context(), db%s); if err != nil { return ibishttp.ErrFallback }\n", fusedRecordVars(page), page.name, fusedCallArguments(page))
+		}
 		if page.auth != nil {
 			renderArgs += ", identity"
+			for _, lookup := range page.auth.lookups {
+				renderArgs += ", " + lookup.variable
+			}
 		}
 		b.WriteString("buf := view.AcquireBuffer(); defer view.ReleaseBuffer(buf)\n")
 		if page.json {
@@ -933,8 +1131,12 @@ closeDB := func() { db.Close() }
 		} else {
 			fmt.Fprintf(&b, "%sRender(buf, tokens, signer%s); ibishttp.WritePage(w, r, cookie, %q, buf.Bytes(), started); return nil\n}", page.name, renderArgs, stylesheetPreloads(snap))
 		}
-		if page.plan.Param != "" {
-			fmt.Fprintf(&b, ", ibishttp.SegmentConstraint{Param: %q, Pattern: regexp.MustCompile(\"^[1-9][0-9]*$\")}", page.plan.Param)
+		for _, path := range paths {
+			pattern := "^[1-9][0-9]*$"
+			if path.typ == "string" {
+				pattern = slugSegment.String()
+			}
+			fmt.Fprintf(&b, ", ibishttp.SegmentConstraint{Param: %q, Pattern: regexp.MustCompile(%q)}", path.name, pattern)
 		}
 		b.WriteString(")\n")
 	}

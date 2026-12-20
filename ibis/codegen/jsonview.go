@@ -138,6 +138,12 @@ func (c *pageCompiler) compileJSONView(plan *queryPlan, route snapshot.Route) (s
 	// scalar attributes. The query compiler already checked the associations.
 	plan.Associations = nil
 	c.useField(plan.Model, plan.Model.PrimaryKey)
+	if plan.Distinct {
+		c.useField(plan.Model, plan.Model.PrimaryKey)
+		for _, order := range plan.Orders {
+			c.useField(plan.Model, order.Column)
+		}
+	}
 	plan.Columns = selectedColumns(plan.Model, c.fields[plan.Model.Name])
 	return out.String(), true
 }

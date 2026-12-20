@@ -19,7 +19,7 @@ func postgresCollectionSQL(target *snapshot.Model, assoc associationPlan) string
 func emitPostgresBatchLoader(b *bytes.Buffer, snap *snapshot.Snapshot, page *compiledPage, inputDecls, argument, recordInit, extraScan string) {
 	plan := page.plan
 	fmt.Fprintf(b, "func %sLoad(ctx context.Context, db *ibisdb.Pool, id int64%s) (records []%s, err error) {\n", page.name, inputDecls, modelType(plan.Model.Name))
-	batchParent := plan.Param != "" && len(plan.Filters) == 0
+	batchParent := plan.Param != "" && !plan.constrained()
 	if batchParent {
 		b.WriteString("var batch ibisdb.Batch\n")
 		fmt.Fprintf(b, "batch.Queue(%sSQL%s)\n", page.name, argument)
