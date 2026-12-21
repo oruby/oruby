@@ -67,10 +67,60 @@ type rackResponse struct {
 }
 
 type rackRequest struct {
-	w      http.ResponseWriter
-	r      *http.Request
-	body   []byte
-	respCh chan rackResponse
+	w         http.ResponseWriter
+	r         *http.Request
+	body      []byte
+	respCh    chan rackResponse
+	execFn    func(*rt.MrbState) error
+	execErrCh chan error
+}
+
+type rackServerFallback struct {
+	s *rackServer
+}
+
+func (f rackServerFallback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.s.serveRubyHTTP(w, r)
+}
+
+func (f rackServerFallback) Exec(ctx context.Context, fn func(*rt.MrbState) error) error {
+	return f.s.execRuby(ctx, fn)
+}
+
+func (s *rackServer) execRuby(ctx context.Context, fn func(*rt.MrbState) error) error {
+	if s == nil || s.mrb == nil {
+		return errors.New("rack: server has no MrbState")
+	}
+	if fn == nil {
+		return nil
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if s.blocking {
+		errCh := make(chan error, 1)
+		req := rackRequest{execFn: fn, execErrCh: errCh}
+		select {
+		case s.reqCh <- req:
+		case <-s.stopCh:
+			return errors.New("rack: server stopped")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case err := <-errCh:
+			return err
+		case <-s.stopCh:
+			return errors.New("rack: server stopped")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	s.mrb.Lock()
+	defer s.mrb.Unlock()
+	return fn(s.mrb)
 }
 
 type rackHijackState struct {
@@ -409,7 +459,7 @@ func (s *rackServer) listen(blocking bool) error {
 		return err
 	}
 	if s.fastHandler == nil {
-		fh, err := buildDefaultFastHandler(http.HandlerFunc(s.serveRubyHTTP))
+		fh, err := buildDefaultFastHandler(rackServerFallback{s: s})
 		if err != nil {
 			_ = ln.Close()
 			return err
@@ -867,6 +917,10 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		})
 		switch event {
 		case request:
+			if req.execFn != nil {
+				req.execErrCh <- req.execFn(mrb)
+				continue
+			}
 			resp := s.dispatchRuby(req.w, req.r, req.body)
 			req.respCh <- resp
 		case stopping:

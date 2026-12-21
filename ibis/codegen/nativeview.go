@@ -24,27 +24,29 @@ type binding struct {
 }
 
 type pageCompiler struct {
-	snap             *snapshot.Snapshot
-	controller       *snapshot.Controller
-	vm               *pure.MrbState
-	capturePlanning  bool
-	helpers          []snapshot.HelperSpec
-	vars             map[string]binding
-	serial           int
-	form             *snapshot.Model
-	formName         string
-	formRecord       binding
-	formRecordName   string
-	active           map[string]bool
-	needed           map[string]*snapshot.Association
-	fullAssociations map[string]bool
-	fields           map[string]map[string]bool
-	failure          string
-	directory        string
-	locale           *localePlan
-	islands          []string
-	loopDepth        int
-	cacheDepth       int
+	snap              *snapshot.Snapshot
+	controller        *snapshot.Controller
+	vm                *pure.MrbState
+	capturePlanning   bool
+	helpers           []snapshot.HelperSpec
+	vars              map[string]binding
+	serial            int
+	form              *snapshot.Model
+	formName          string
+	formRecord        binding
+	formRecordName    string
+	active            map[string]bool
+	needed            map[string]*snapshot.Association
+	fullAssociations  map[string]bool
+	fields            map[string]map[string]bool
+	failure           string
+	directory         string
+	locale            *localePlan
+	islands           []string
+	hostContextIvars  map[string]int
+	hostContextFields map[int][]string
+	loopDepth         int
+	cacheDepth        int
 }
 
 func (c *pageCompiler) view(name string) (string, bool) {
@@ -114,6 +116,18 @@ func (c *pageCompiler) useField(model *snapshot.Model, field string) {
 		c.fields[model.Name] = map[string]bool{}
 	}
 	c.fields[model.Name][field] = true
+}
+
+func (c *pageCompiler) recordHostContextField(idx int, field string) {
+	if c.hostContextFields == nil {
+		c.hostContextFields = map[int][]string{}
+	}
+	for _, existing := range c.hostContextFields[idx] {
+		if existing == field {
+			return
+		}
+	}
+	c.hostContextFields[idx] = append(c.hostContextFields[idx], field)
 }
 
 func (c *pageCompiler) recordID(b binding) string {
@@ -247,16 +261,48 @@ func (c *pageCompiler) value(expr string) (string, bool) {
 			} else {
 				continue
 			}
-			key, ok := literal(keyExpr)
+			args := splitRubyArgs(keyExpr)
+			if len(args) == 0 || len(args) > 2 {
+				return "", false
+			}
+			var key string
+			var ok bool
+			first := strings.TrimSpace(args[0])
+			if strings.HasPrefix(first, ":") && queryParameterName(first[1:]) {
+				key, ok = first[1:], true
+			} else {
+				key, ok = literal(first)
+			}
 			if !ok || strings.HasPrefix(key, ".") || strings.HasSuffix(key, "_html") || strings.HasSuffix(key, ".html") {
 				return "", false
 			}
+			var defVal string
+			hasDef := false
+			if len(args) == 2 {
+				opts, optOK := options(args[1:], "default")
+				if !optOK {
+					return "", false
+				}
+				defVal, hasDef = stringOption(opts, "default")
+				if !hasDef {
+					return "", false
+				}
+			}
 			if c.locale != nil {
-				return localeTranslationExpr(c, key)
+				if expr, ok := localeTranslationExpr(c, key); ok {
+					return expr, true
+				}
+				if hasDef {
+					return strconv.Quote(defVal), true
+				}
+				return "", false
 			}
 			translation, ok := c.snap.I18n[c.snap.App.DefaultLocale][key]
 			if ok && !strings.Contains(translation, "%{") {
 				return strconv.Quote(translation), true
+			}
+			if !ok && hasDef && !strings.Contains(defVal, "%{") {
+				return strconv.Quote(defVal), true
 			}
 			return "", false
 		}
@@ -269,12 +315,27 @@ func (c *pageCompiler) value(expr string) (string, bool) {
 	if expr == "notice" { // anonymous sessions without flash only
 		return `""`, true
 	}
+	if strings.HasPrefix(expr, "@") && len(c.hostContextIvars) > 0 {
+		if idx, ok := c.hostContextIvars[expr]; ok {
+			c.recordHostContextField(idx, expr)
+			return fmt.Sprintf("hostCtx%d[%q]", idx, expr), true
+		}
+		if base, attr, ok := strings.Cut(expr, "."); ok && queryParameterName(attr) {
+			if idx, ok := c.hostContextIvars[base]; ok {
+				c.recordHostContextField(idx, expr)
+				return fmt.Sprintf("hostCtx%d[%q]", idx, expr), true
+			}
+		}
+	}
 	dot := strings.LastIndexByte(expr, '.')
 	if dot < 0 {
 		return "", false
 	}
 	base, field := expr[:dot], expr[dot+1:]
 	b, found := c.resolve(base)
+	if found && b.collection && b.goExpr != "" && (field == "size" || field == "length" || field == "count") {
+		return "strconv.Itoa(len(" + b.goExpr + "))", true
+	}
 	if !found || b.collection || b.fresh || b.goExpr == "" {
 		return "", false
 	}

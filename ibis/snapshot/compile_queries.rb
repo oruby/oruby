@@ -98,6 +98,8 @@ def ibis_relation(spec, conn, resolve, adapter)
     # Use Rails' actual exists? relation constructor, including its constant
     # projection and LIMIT 1, without executing the authorization query.
     relation = relation.send(:construct_relation_for_exists, :none) unless spec["exists_direct"]
+  elsif agg = spec["aggregate"]
+    relation = relation.select(Arel.sql(agg))
   else
     relation = relation.joins(joins.join(" ")) unless joins.empty?
     relation = relation.select(Arel.sql(projections.join(", ")))

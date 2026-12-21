@@ -232,3 +232,49 @@ func TestSlugRoutePrecedence(t *testing.T) {
 		t.Fatalf("incorrect slug binding: %s", got)
 	}
 }
+
+func TestCurrentBooleanGuard(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	guard := compiledTestMethod(t, vm, `
+		class AdminController
+			def ensure_system_admin
+				unless Current.user&.system?
+					redirect_to "/"
+				end
+			end
+		end
+	`, "AdminController", "ensure_system_admin")
+	guard.TopLevelConstants = true
+
+	userModel := snapshot.Model{
+		Name: "User", TableName: "users", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "system", Type: "boolean", ValueType: "ActiveModel::Type::Boolean"},
+		},
+	}
+	sessionModel := snapshot.Model{
+		Name: "Session", TableName: "sessions", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "user_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+		},
+		Associations: []snapshot.Association{{Name: "user", Macro: "belongs_to", ClassName: "User", ForeignKey: "user_id"}},
+	}
+	snap := &snapshot.Snapshot{
+		Models:          []snapshot.Model{userModel, sessionModel},
+		CurrentContexts: []snapshot.CurrentContext{{Name: "Current", Attribute: "session", Delegates: []string{"user"}}},
+	}
+	a := &authPlan{
+		context: snap.CurrentContexts[0],
+		query:   &queryPlan{Model: &snap.Models[1], Param: "session_id", Columns: snap.Models[1].Columns[:1]},
+	}
+	if !a.lowerContextGuard(vm, snap, guard) || len(a.guards) != 1 || len(a.guards[0].terms) != 1 {
+		t.Fatalf("expected boolean Current.user&.system? guard to lower, got %+v", a.guards)
+	}
+	if a.guards[0].terms[0].boolField != "identity.User.System" {
+		t.Fatalf("unexpected boolField %q", a.guards[0].terms[0].boolField)
+	}
+}

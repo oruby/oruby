@@ -81,6 +81,7 @@ type CompilerConfig struct {
 	IbisMiddlewareIgnore []string `yaml:"ibis_middleware_ignore,omitempty"`
 	IbisFallbackPrefixes []string `yaml:"ibis_fallback_prefixes,omitempty"`
 	IbisCacheRoutes      []string `yaml:"ibis_cache_routes,omitempty"`
+	IbisCustomDir        string   `yaml:"ibis_custom_dir,omitempty"`
 }
 
 type GemsConfig struct {

@@ -193,3 +193,31 @@ func TestLowerDynamicRelation(t *testing.T) {
 		t.Fatal("overridden offset must use Rails")
 	}
 }
+
+func TestLowerKaminariPagination(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	method := compiledTestMethod(t, vm, `
+		class ArticlesPaginatedController
+			def index
+				@articles = Article.order(created_at: :desc).page(params[:page]).per(12)
+			end
+		end
+	`, "ArticlesPaginatedController", "index")
+	method.TopLevelConstants = true
+
+	model := snapshot.Model{
+		Name: "Article", TableName: "articles", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		NativeRelationMethods: []string{"order"},
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "created_at", Type: "datetime"},
+		},
+	}
+	snap := &snapshot.Snapshot{Models: []snapshot.Model{model}}
+	plan := lowerQuery(vm, snap, method)
+	if plan == nil || plan.Limit == nil || *plan.Limit != 12 || plan.OffsetParam != "page" || plan.PageLimit != 12 {
+		t.Fatalf("unexpected pagination plan: %+v", plan)
+	}
+}

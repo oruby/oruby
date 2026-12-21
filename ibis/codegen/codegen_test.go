@@ -372,11 +372,29 @@ func TestCachedHTMLRouteCodegen(t *testing.T) {
 	if !strings.Contains(src, `ibishttp.SetBuildInfo(ibishttp.BuildInfo{IbisVersion:`) {
 		t.Fatalf("expected SetBuildInfo in generated code:\n%s", src)
 	}
+	if !strings.Contains(src, `ibishttp.ApplyCustomRoutes(ibishttp.CustomContext{`) {
+		t.Fatalf("expected ApplyCustomRoutes in generated code:\n%s", src)
+	}
 
 	// Unsupported snapshot schema version must fail cleanly.
 	bad := *snap
 	bad.Version = 99
 	if reason := unsupportedApplication(&bad); !strings.Contains(reason, "unsupported snapshot schema version: 99") {
 		t.Fatalf("expected schema version error, got %q", reason)
+	}
+}
+
+func TestCollectionSizeInERB(t *testing.T) {
+	c := &pageCompiler{
+		snap: &snapshot.Snapshot{},
+		vars: map[string]binding{
+			"@posts": {goExpr: "records", collection: true},
+		},
+	}
+	for _, expr := range []string{"@posts.size", "@posts.length", "@posts.count"} {
+		got, ok := c.value(expr)
+		if !ok || got != "strconv.Itoa(len(records))" {
+			t.Fatalf("%s = (%q, %v), want strconv.Itoa(len(records))", expr, got, ok)
+		}
 	}
 }

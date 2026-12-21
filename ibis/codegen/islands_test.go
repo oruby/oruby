@@ -327,3 +327,169 @@ func TestTier1UnsetCurrentAndTier2HostGuard(t *testing.T) {
 		t.Fatalf("expected EvalHostGuard call in generated code:\n%s", src)
 	}
 }
+
+func TestHostContextIslandLowering(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	emptyAction := compiledTestMethod(t, vm, `
+		class BrandingPagesController
+			def about
+			end
+		end
+	`, "BrandingPagesController", "about")
+
+	ctxCallback := compiledTestMethod(t, vm, `
+		class BrandingPagesController
+			def set_branding_context
+				@branding = current_branding
+				@brand_title = @branding.name
+			end
+		end
+	`, "BrandingPagesController", "set_branding_context")
+
+	badCallback := compiledTestMethod(t, vm, `
+		class BrandingPagesController
+			def bad_ctx
+				@x = params[:x]
+			end
+		end
+	`, "BrandingPagesController", "bad_ctx")
+
+	ivars, ok := extractHostContextCallback(vm, ctxCallback)
+	if !ok || len(ivars) != 2 || ivars[0] != "@brand_title" || ivars[1] != "@branding" {
+		t.Fatalf("extractHostContextCallback = (%v, %v)", ivars, ok)
+	}
+	if _, badOK := extractHostContextCallback(vm, badCallback); badOK {
+		t.Fatal("expected callback reading params to be rejected")
+	}
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name: "BrandApp", ModuleName: "BrandApp", Environment: "production", DefaultLocale: "en",
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts: []string{"ducien.com"}, SessionCookieName: "_brand_session",
+			NativeSession: true, TurboDefaultSigner: true, DefaultSecurityHeader: true,
+		},
+		Middleware: []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"},
+		Controllers: []snapshot.Controller{
+			{
+				Name: "BrandingPagesController", Path: "public_pages", Layout: "application", NativeView: true,
+				Actions: []snapshot.Method{emptyAction},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "set_branding_context", Method: &ctxCallback},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/about", Controller: "public_pages", Action: "about", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+		Views: []snapshot.View{
+			{Path: "layouts/application.html.erb", Source: "<html><title><%= @brand_title %></title><body><%= yield %></body></html>"},
+			{Path: "public_pages/about.html.erb", Source: "<h1><%= @branding.name %></h1>"},
+		},
+	}
+
+	var report CompilationReport
+	src, err := generateRoutes(snap, "main", &report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
+	}
+	if report.Native != 1 || len(report.Routes) != 1 || !containsString(report.Routes[0].RubyIslands, "host_context:set_branding_context") {
+		t.Fatalf("unexpected report: %+v", report.Routes)
+	}
+	code := string(src)
+	for _, want := range []string{
+		`bridge.LoadHostContext(r.Context(), "BrandingPagesController", "set_branding_context", r.Host, []string{"@brand_title", "@branding.name"}, 10*time.Second)`,
+		`hostCtx0["@branding.name"]`,
+		`hostCtx0["@brand_title"]`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected %q in generated code:\n%s", want, code)
+		}
+	}
+}
+
+func TestStaticResponseHeadersLowering(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	emptyAction := compiledTestMethod(t, vm, `
+		class NoCacheController
+			def show
+			end
+		end
+	`, "NoCacheController", "show")
+
+	noCache := compiledTestMethod(t, vm, `
+		class NoCacheController
+			def set_no_cache_headers
+				response.headers["Cache-Control"] = "no-cache, no-store, private, must-revalidate"
+				response.headers["Pragma"] = "no-cache"
+				response.headers["Expires"] = "0"
+			end
+		end
+	`, "NoCacheController", "set_no_cache_headers")
+
+	hdrs, ok := extractStaticResponseHeaders(vm, noCache)
+	if !ok || len(hdrs) != 3 || hdrs["Pragma"] != "no-cache" || hdrs["Expires"] != "0" {
+		t.Fatalf("extractStaticResponseHeaders = (%v, %v)", hdrs, ok)
+	}
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name: "NoCacheApp", ModuleName: "NoCacheApp", Environment: "production", DefaultLocale: "en",
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts: []string{"example.test"}, SessionCookieName: "_nc_session",
+			NativeSession: true, TurboDefaultSigner: true, DefaultSecurityHeader: true,
+		},
+		Middleware: []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"},
+		Controllers: []snapshot.Controller{
+			{
+				Name: "NoCacheController", Path: "sessions", Layout: "application", NativeView: true,
+				Actions: []snapshot.Method{emptyAction},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "set_no_cache_headers", Method: &noCache},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/u/session", Controller: "sessions", Action: "show", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+		Views: []snapshot.View{
+			{Path: "layouts/application.html.erb", Source: "<html><body><%= yield %></body></html>"},
+			{Path: "sessions/show.html.erb", Source: "<h1>Session</h1>"},
+		},
+	}
+
+	var report CompilationReport
+	src, err := generateRoutes(snap, "main", &report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
+	}
+	if report.Native != 1 {
+		t.Fatalf("expected 1 native route, got %+v", report.Routes)
+	}
+	code := string(src)
+	for _, want := range []string{
+		`w.Header().Set("Cache-Control", "no-cache, no-store, private, must-revalidate")`,
+		`w.Header().Set("Expires", "0")`,
+		`w.Header().Set("Pragma", "no-cache")`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected %q in generated code:\n%s", want, code)
+		}
+	}
+}

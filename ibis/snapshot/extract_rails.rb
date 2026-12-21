@@ -437,8 +437,16 @@ if defined?(IbisSnapshot) && defined?(ActiveSupport::CurrentAttributes)
           ref.delegate(name, to: attribute, allow_nil: true)
           if same_method_shape(klass.instance_method(name), ref.instance_method(name)) &&
               same_method_shape(klass.method(name).unbind, ref.method(name).unbind)
-            name.to_s
+            next name.to_s
           end
+          matched_alt = klass.defaults.keys.any? do |other|
+            next false if other == attribute
+            alt_ref = Class.new(base)
+            alt_ref.attribute(*klass.defaults.keys)
+            alt_ref.class_eval("def #{name}; #{other} || #{attribute}&.#{name}; end")
+            same_method_shape(klass.instance_method(name), alt_ref.instance_method(name))
+          end
+          name.to_s if matched_alt
         rescue StandardError
           nil
         end

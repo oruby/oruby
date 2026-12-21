@@ -43,6 +43,9 @@ func BuildSpecs(snap *snapshot.Snapshot) ([]snapshot.QuerySpec, []snapshot.Helpe
 		if page.plan.readsDB() {
 			addQuery(page.plan)
 		}
+		if page.poll != nil {
+			addQuery(page.poll.query)
+		}
 		if expanded := fusionProjection(page); expanded != nil && expanded != page.plan {
 			addQuery(expanded)
 		}
@@ -76,7 +79,7 @@ func querySpec(snap *snapshot.Snapshot, plan *queryPlan) snapshot.QuerySpec {
 }
 
 func relationSpec(snap *snapshot.Snapshot, plan *queryPlan, inputs []queryInput) snapshot.QuerySpec {
-	spec := snapshot.QuerySpec{Model: plan.Model.Name, Table: plan.Model.TableName, PrimaryKey: plan.Model.PrimaryKey, Adapter: plan.Model.Adapter, Exists: plan.Exists, ExistsDirect: plan.ExistsDirect, DefaultScoped: plan.DefaultScoped}
+	spec := snapshot.QuerySpec{Model: plan.Model.Name, Table: plan.Model.TableName, PrimaryKey: plan.Model.PrimaryKey, Adapter: plan.Model.Adapter, Exists: plan.Exists, ExistsDirect: plan.ExistsDirect, DefaultScoped: plan.DefaultScoped, Aggregate: plan.Aggregate}
 	value := func(v any) snapshot.QueryValue {
 		if child, ok := v.(*queryPlan); ok {
 			subquery := relationSpec(snap, child, inputs)
@@ -97,8 +100,12 @@ func relationSpec(snap *snapshot.Snapshot, plan *queryPlan, inputs []queryInput)
 	if plan.Source != nil {
 		spec.Source = &snapshot.QuerySource{Model: plan.Source.Owner.Name, Association: plan.Source.Association, ID: value(plan.Source.ID)}
 	}
-	for _, col := range plan.Columns {
-		spec.Columns = append(spec.Columns, col.Name)
+	if len(plan.Columns) != 0 {
+		for _, col := range plan.Columns {
+			spec.Columns = append(spec.Columns, col.Name)
+		}
+	} else {
+		spec.Columns = []string{}
 	}
 	for _, assoc := range plan.Associations {
 		target := modelByName(snap, assoc.ClassName)

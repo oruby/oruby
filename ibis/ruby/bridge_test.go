@@ -255,3 +255,148 @@ func TestBridgeEvalHostGuardAndCache(t *testing.T) {
 		t.Fatalf("EvalPolicyCached = (%v, %v, calls=%d)", p1, p2, policyCalls)
 	}
 }
+
+func TestBridgeLoadHostContext(t *testing.T) {
+	mrb := rt.MrbOpen()
+	defer mrb.Close()
+
+	adMod := mrb.DefineModule("ActionDispatch")
+	reqCls := mrb.DefineClassUnder(adMod, "Request", mrb.ObjectClass())
+	reqCls.DefineMethod("initialize", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		env := m.GetArgsFirst()
+		hostVal, _ := rt.Funcall(m, env, "[]", m.StrNew("HTTP_HOST"))
+		m.SetIV(self, "@host", hostVal)
+		return self
+	}, mrb.ArgsReq(1))
+	reqCls.DefineMethod("host", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.GetIV(self, "@host")
+	}, mrb.ArgsNone())
+	resCls := mrb.DefineClassUnder(adMod, "Response", mrb.ObjectClass())
+	resCls.DefineMethod("initialize", func(m *rt.MrbState, self rt.Value) rt.MrbValue { return self }, mrb.ArgsNone())
+
+	brandCls := mrb.DefineClass("HostBrand", mrb.ObjectClass())
+	brandCls.DefineMethod("initialize", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		name := m.GetArgsFirst()
+		m.SetIV(self, "@app_name", name)
+		return self
+	}, mrb.ArgsReq(1))
+	brandCls.DefineMethod("app_name", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.GetIV(self, "@app_name")
+	}, mrb.ArgsNone())
+
+	var calls int
+	ctrlCls := mrb.DefineClass("HostContextController", mrb.ObjectClass())
+	ctrlCls.DefineMethod("request=", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		v := m.GetArgsFirst()
+		m.SetIV(self, "@request", v)
+		return v
+	}, mrb.ArgsReq(1))
+	ctrlCls.DefineMethod("set_response!", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.NilValue()
+	}, mrb.ArgsReq(1))
+	ctrlCls.DefineMethod("performed?", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.GetIV(self, "@performed")
+	}, mrb.ArgsNone())
+	ctrlCls.DefineMethod("set_branding_context", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		calls++
+		req := m.GetIV(self, "@request")
+		host, _ := rt.Funcall(m, req, "host")
+		if host.String() == "redirect.test" {
+			m.SetIV(self, "@performed", m.TrueValue())
+			return m.NilValue()
+		}
+		m.SetIV(self, "@performed", m.FalseValue())
+		m.SetIV(self, "@brand_title", m.StrNew("Title:"+host.String()))
+		brand, _ := rt.ObjNew(m, brandCls, "App:"+host.String())
+		m.SetIV(self, "@branding", brand)
+		return m.NilValue()
+	}, mrb.ArgsNone())
+
+	b := NewBridge(mrb, nil)
+	fields := []string{"@brand_title", "@branding.app_name", "@missing"}
+	vals, err := b.LoadHostContext(context.Background(), "HostContextController", "set_branding_context", "ducien.com", fields, 10*time.Second)
+	if err != nil {
+		t.Fatalf("LoadHostContext(ducien.com): %v", err)
+	}
+	if vals["@brand_title"] != "Title:ducien.com" || vals["@branding.app_name"] != "App:ducien.com" || vals["@missing"] != "" || calls != 1 {
+		t.Fatalf("unexpected values=%v calls=%d", vals, calls)
+	}
+
+	// Cache hit for same host (case-insensitive)
+	vals2, err := b.LoadHostContext(context.Background(), "HostContextController", "set_branding_context", "DUCIEN.COM", fields, 10*time.Second)
+	if err != nil || vals2["@branding.app_name"] != "App:ducien.com" || calls != 1 {
+		t.Fatalf("expected cache hit: vals=%v err=%v calls=%d", vals2, err, calls)
+	}
+
+	// Different host misses cache
+	vals3, err := b.LoadHostContext(context.Background(), "HostContextController", "set_branding_context", "other.test", fields, 10*time.Second)
+	if err != nil || vals3["@brand_title"] != "Title:other.test" || calls != 2 {
+		t.Fatalf("expected cache miss for other.test: vals=%v err=%v calls=%d", vals3, err, calls)
+	}
+
+	// performed? == true returns error
+	if _, err := b.LoadHostContext(context.Background(), "HostContextController", "set_branding_context", "redirect.test", fields, 10*time.Second); err == nil {
+		t.Fatal("expected error when performed? is true")
+	}
+}
+
+func TestBridgeEvalAbilityCached(t *testing.T) {
+	mrb := rt.MrbOpen()
+	defer mrb.Close()
+
+	userCls := mrb.DefineClass("User", mrb.ObjectClass())
+	userCls.DefineClassMethod("find_by", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		kw := m.GetArgsFirst()
+		idVal, _ := rt.Funcall(m, kw, "[]", m.SymbolValue(m.Intern("id")))
+		if idVal.Int() == 7 {
+			v, _ := rt.ObjNew(m, userCls)
+			return v
+		}
+		return m.NilValue()
+	}, mrb.ArgsReq(1))
+
+	orgCls := mrb.DefineClass("Organization", mrb.ObjectClass())
+	orgCls.DefineClassMethod("find_by", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		kw := m.GetArgsFirst()
+		idVal, _ := rt.Funcall(m, kw, "[]", m.SymbolValue(m.Intern("id")))
+		if idVal.Int() == 42 {
+			v, _ := rt.ObjNew(m, orgCls)
+			return v
+		}
+		return m.NilValue()
+	}, mrb.ArgsReq(1))
+
+	var calls int
+	abilityCls := mrb.DefineClass("Ability", mrb.ObjectClass())
+	abilityCls.DefineMethod("initialize", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		m.SetIV(self, "@user", m.GetArgsFirst())
+		return self
+	}, mrb.ArgsReq(1))
+	abilityCls.DefineMethod("can?", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		calls++
+		action := m.GetArgsFirst()
+		return m.BoolValue(m.String(action) == "manage")
+	}, mrb.ArgsReq(2))
+
+	b := NewBridge(mrb, nil)
+	ok, err := b.EvalAbilityCached(context.Background(), "OrganizationsController", "manage", 7, "Organization", 42, 10*time.Second)
+	if err != nil || !ok || calls != 1 {
+		t.Fatalf("EvalAbilityCached(manage) = (%v, %v, calls=%d)", ok, err, calls)
+	}
+	// Cache hit
+	ok2, err := b.EvalAbilityCached(context.Background(), "OrganizationsController", "manage", 7, "Organization", 42, 10*time.Second)
+	if err != nil || !ok2 || calls != 1 {
+		t.Fatalf("expected cache hit: (%v, %v, calls=%d)", ok2, err, calls)
+	}
+	// Invalidate forces re-evaluation
+	b.InvalidateAbilityCache()
+	ok3, err := b.EvalAbilityCached(context.Background(), "OrganizationsController", "manage", 7, "Organization", 42, 10*time.Second)
+	if err != nil || !ok3 || calls != 2 {
+		t.Fatalf("expected cache miss after InvalidateAbilityCache: (%v, %v, calls=%d)", ok3, err, calls)
+	}
+	// Missing user returns false without error
+	ok4, err := b.EvalAbilityCached(context.Background(), "OrganizationsController", "manage", 999, "Organization", 42, 10*time.Second)
+	if err != nil || ok4 {
+		t.Fatalf("expected false for missing user: (%v, %v)", ok4, err)
+	}
+}

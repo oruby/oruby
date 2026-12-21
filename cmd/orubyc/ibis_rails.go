@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/oruby/oruby/ibis/codegen"
 	"github.com/oruby/oruby/ibis/snapshot"
@@ -63,6 +64,50 @@ func generateIbisRails(projectDir, orbPath, dir string, cfg *OrubyConfig) error 
 	}
 	fmt.Fprintf(os.Stderr, "Ibis Rails: captured %d models (%d skipped), %d routes, %d controllers, %d views\n", len(snap.Models), len(snap.SkippedModels), len(snap.Routes), len(snap.Controllers), len(snap.Views))
 	fmt.Fprintf(os.Stderr, "Ibis Rails: lowered %d of %d route variants; diagnostics in %s\n", report.Native, len(report.Routes), filepath.Join(dir, "main", "ibis-compilation.json"))
+	if err := copyCustomIbisDir(projectDir, filepath.Join(dir, "main"), cfg); err != nil {
+		return err
+	}
+	return nil
+}
+
+func copyCustomIbisDir(projectDir, mainDir string, cfg *OrubyConfig) error {
+	customDir := ""
+	if cfg != nil && cfg.Compiler.IbisCustomDir != "" {
+		customDir = cfg.Compiler.IbisCustomDir
+		if !filepath.IsAbs(customDir) {
+			customDir = filepath.Join(projectDir, customDir)
+		}
+	} else {
+		cand := filepath.Join(projectDir, "ibis")
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			customDir = cand
+		}
+	}
+	if customDir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(customDir)
+	if err != nil {
+		return fmt.Errorf("reading custom ibis dir %s: %w", customDir, err)
+	}
+	copied := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(customDir, entry.Name()))
+		if err != nil {
+			return fmt.Errorf("reading custom ibis file %s: %w", entry.Name(), err)
+		}
+		dst := filepath.Join(mainDir, "ibis_custom_"+entry.Name())
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return fmt.Errorf("writing custom ibis file %s: %w", dst, err)
+		}
+		copied++
+	}
+	if copied > 0 {
+		fmt.Fprintf(os.Stderr, "Ibis Rails: included %d custom Go file(s) from %s\n", copied, customDir)
+	}
 	return nil
 }
 

@@ -302,6 +302,22 @@ func anonymousJSON(r *http.Request, hosts []string, allowModern, allowQuery bool
 
 var jsonHost = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?$`)
 
+func PollRequest(r *http.Request) bool {
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.URL.RawQuery != "" || r.URL.RawPath != "" || r.URL.ForceQuery ||
+		(r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/")) || strings.Contains(r.URL.Path, "//") || r.ContentLength != 0 {
+		return false
+	}
+	for name := range r.Header {
+		switch strings.ToUpper(strings.ReplaceAll(name, "_", "-")) {
+		case "AUTHORIZATION", "X-HTTP-AUTHORIZATION", "REDIRECT-X-HTTP-AUTHORIZATION",
+			"X-FORWARDED-HOST", "X-FORWARDED-PROTO", "ORIGIN", "X-HTTP-METHOD-OVERRIDE",
+			"RANGE", "TURBO-FRAME", "IF-MODIFIED-SINCE", "IF-MATCH", "IF-UNMODIFIED-SINCE":
+			return false
+		}
+	}
+	return true
+}
+
 func anonymousRequest(r *http.Request, hosts []string, allowModern, allowQuery bool) bool {
 	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || (!allowQuery && r.URL.RawQuery != "") || r.URL.RawPath != "" || r.URL.ForceQuery ||
 		(r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/")) || strings.Contains(r.URL.Path, "//") || r.ContentLength != 0 {
@@ -447,6 +463,43 @@ func WriteJSONPage(w http.ResponseWriter, r *http.Request, body []byte, started 
 	writePage(w, r, "", "", "application/json; charset=utf-8", body, started)
 }
 
+// WritePollJSON writes a conditional JSON polling response with Rails-compatible
+// ETag (SHA-256[:16] of the raw ETag string), Cache-Control, and 304 handling.
+func WritePollJSON(w http.ResponseWriter, r *http.Request, rawETag, cacheControl string, count, maxID int64, started time.Time) {
+	h := w.Header()
+	if cacheControl != "" {
+		h.Set("Cache-Control", cacheControl)
+	} else {
+		h.Set("Cache-Control", "no-cache")
+	}
+	h.Set("Vary", "Accept, X-Requested-With")
+	sum := sha256.Sum256([]byte(rawETag))
+	etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	h.Set("ETag", etag)
+	h.Set("X-Runtime", strconv.FormatFloat(time.Since(started).Seconds(), 'f', 6, 64))
+	if traceNative {
+		h.Set("X-Ibis-Native", "1")
+	}
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		Stats.NotModified.Add(1)
+		RequestID()(SecurityHeaders()(func(w http.ResponseWriter, _ *http.Request, _ Params) error {
+			w.WriteHeader(http.StatusNotModified)
+			return nil
+		}))(w, r, Params{})
+		return
+	}
+	body := []byte(`{"unread":` + strconv.FormatBool(count > 0) + `,"count":` + strconv.FormatInt(count, 10) + `,"last_id":` + strconv.FormatInt(maxID, 10) + `}`)
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	RequestID()(SecurityHeaders()(func(w http.ResponseWriter, r *http.Request, _ Params) error {
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(body)
+		}
+		return nil
+	}))(w, r, Params{})
+}
+
 func etagMatches(ifNoneMatch, etag string) bool {
 	if ifNoneMatch == "" || etag == "" {
 		return false
@@ -466,7 +519,9 @@ func etagMatches(ifNoneMatch, etag string) bool {
 
 func writePage(w http.ResponseWriter, r *http.Request, cookie, preloads, contentType string, body []byte, started time.Time) {
 	h := w.Header()
-	h.Set("Cache-Control", "max-age=0, private, must-revalidate")
+	if h.Get("Cache-Control") == "" {
+		h.Set("Cache-Control", "max-age=0, private, must-revalidate")
+	}
 	if contentType == "text/html; charset=utf-8" {
 		h.Set("Vary", "Accept, X-Requested-With")
 	}

@@ -1,6 +1,9 @@
 package codegen
 
 import (
+	"go/parser"
+	"go/token"
+	"strings"
 	"testing"
 
 	"github.com/oruby/oruby/ibis/snapshot"
@@ -152,3 +155,130 @@ func TestConditionalAuthentication(t *testing.T) {
 		t.Fatal("unexpected credential branch must fall back")
 	}
 }
+
+func TestLowerDeviseWardenAuthAndFusion(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	action := compiledTestMethod(t, vm, `
+		class PostsController
+			def index
+				@posts = Post.where(user_id: current_user.id).order(id: :desc).limit(10)
+			end
+		end
+	`, "PostsController", "index")
+	action.TopLevelConstants = true
+
+	userModel := snapshot.Model{
+		Name:          "User",
+		TableName:     "users",
+		SingularKey:   "user",
+		RouteKey:      "users",
+		Adapter:       "postgresql",
+		PrimaryKey:    "id",
+		NativeRead:    true,
+		NativeFindBy:  true,
+		NativePresent: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "email", Type: "string", ValueType: "ActiveModel::Type::String"},
+			{Name: "encrypted_password", Type: "string", ValueType: "ActiveModel::Type::String"},
+		},
+	}
+	postModel := snapshot.Model{
+		Name:                  "Post",
+		TableName:             "posts",
+		SingularKey:           "post",
+		RouteKey:              "posts",
+		Adapter:               "postgresql",
+		PrimaryKey:            "id",
+		NativeRead:            true,
+		NativeRelationMethods: []string{"where", "order", "limit"},
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "user_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "title", Type: "string", ValueType: "ActiveModel::Type::String"},
+		},
+	}
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name: "DeviseApp", ModuleName: "DeviseApp", Environment: "production", DefaultLocale: "en",
+			NativeQueryParams: true,
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts: []string{"example.test"}, SessionCookieName: "_devise_session",
+			NativeSession: true, TurboDefaultSigner: true, DefaultSecurityHeader: true,
+		},
+		Middleware: []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"},
+		Models:     []snapshot.Model{userModel, postModel},
+		Controllers: []snapshot.Controller{
+			{
+				Name: "PostsController", Path: "posts", Layout: "application", NativeView: true, NativeSessionAccess: true,
+				Actions: []snapshot.Method{action},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "authenticate_user!", Source: "/gems/devise-4.9.4/lib/devise/controllers/helpers.rb"},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/posts", Controller: "posts", Action: "index", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+		Views: []snapshot.View{
+			{Path: "layouts/application.html.erb", Source: "<html><body><%= yield %></body></html>"},
+			{Path: "posts/index.html.erb", Source: "<p><%= current_user.email %></p><ul><% @posts.each do |post| %><li><%= post.title %></li><% end %></ul>"},
+		},
+	}
+
+	queries, _, _ := BuildSpecs(snap)
+	if len(queries) < 2 {
+		var rep CompilationReport
+		_, _ = generateRoutes(snap, "main", &rep)
+		t.Fatalf("expected auth and post QuerySpecs, got %d (report=%+v)", len(queries), rep.Routes)
+	}
+	snap.Queries = map[string]snapshot.CapturedQuery{}
+	for _, spec := range queries {
+		switch spec.Model {
+		case "User":
+			snap.Queries[spec.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "users"."id", "users"."email", "users"."encrypted_password" FROM "users" WHERE "users"."id" = $1`,
+				Binds: []snapshot.CapturedBind{{Input: intPtr(-1)}},
+			}
+		case "Post":
+			snap.Queries[spec.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "posts"."id", "posts"."title" FROM "posts" WHERE "posts"."user_id" = $1 ORDER BY "posts"."id" DESC LIMIT 10`,
+				Binds: []snapshot.CapturedBind{{Input: intPtr(0)}},
+			}
+		}
+	}
+
+	var report CompilationReport
+	src, err := generateRoutes(snap, "main", &report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
+	}
+	if report.Native != 1 || len(report.Routes) != 1 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	r := report.Routes[0]
+	if !r.FusedContext || r.DatabaseRoundTrips != 1 {
+		t.Fatalf("expected fused 1-RTT Devise route, got %+v", r)
+	}
+	code := string(src)
+	for _, want := range []string{
+		`tokens.WardenKey("user")`,
+		`FusedLoad`,
+		`ibishttp.VerifyWardenSalt(identity.EncryptedPassword, wardenSalt)`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected %q in generated code:\n%s", want, code)
+		}
+	}
+}
+
+func intPtr(v int) *int { return &v }

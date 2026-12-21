@@ -137,6 +137,24 @@ func TestSymIREffectsRequestDependent(t *testing.T) {
 	if si.Effects.RequestIndependent() || !si.Effects.ReadsIvar {
 		t.Fatalf("expected ReadsIvar=true and RequestIndependent=false, got %+v", si.Effects)
 	}
+
+	adminGuard := compiledTestMethod(t, vm, `
+		class AdminGuardController
+			def ensure_system_admin
+				unless Current.user&.system?
+					redirect_to "/"
+				end
+			end
+		end
+	`, "AdminGuardController", "ensure_system_admin")
+
+	sg := AnalyzeMethod(vm, adminGuard)
+	if sg == nil {
+		t.Fatal("AnalyzeMethod returned nil for adminGuard")
+	}
+	if sg.Effects.RequestIndependent() || !sg.Effects.ReadsRequest {
+		t.Fatalf("expected ReadsRequest=true and RequestIndependent=false for ensure_system_admin, got %+v", sg.Effects)
+	}
 }
 
 func compiledTestMethod(t *testing.T, vm *pure.MrbState, src, className, methodName string) snapshot.Method {

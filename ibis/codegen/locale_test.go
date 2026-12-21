@@ -101,3 +101,22 @@ func TestLowerLocaleCallback(t *testing.T) {
 		t.Fatalf("expected composite locale callback writing @ivar to be rejected, got %#v", plan)
 	}
 }
+
+func TestSymbolI18nWithDefaultOption(t *testing.T) {
+	c := &pageCompiler{
+		snap: &snapshot.Snapshot{
+			App: snapshot.AppConfig{NativeI18n: true, DefaultLocale: "en"},
+			I18n: map[string]map[string]string{
+				"en": {"known_key": "Known Translation"},
+			},
+		},
+	}
+	got, ok := c.value(`t(:user_approvals, default: "User Approvals")`)
+	if !ok || got != `"User Approvals"` {
+		t.Fatalf("t(:user_approvals, default: ...) = (%q, %v)", got, ok)
+	}
+	got2, ok2 := c.value(`t(:known_key, default: "Fallback")`)
+	if !ok2 || got2 != `"Known Translation"` {
+		t.Fatalf("t(:known_key, default: ...) = (%q, %v)", got2, ok2)
+	}
+}

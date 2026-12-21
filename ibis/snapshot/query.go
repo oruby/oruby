@@ -22,6 +22,7 @@ type QuerySpec struct {
 	Offset        *QueryValue        `json:"offset,omitempty"`
 	Steps         []QueryStep        `json:"steps,omitempty"`
 	Source        *QuerySource       `json:"source,omitempty"`
+	Aggregate     string             `json:"aggregate,omitempty"`
 }
 
 // QueryStep preserves the order of a proved relation chain, including named

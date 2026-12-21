@@ -34,8 +34,10 @@ type contextGuard struct {
 }
 
 type contextPredicate struct {
-	left, right string
-	query       *queryPlan
+	left, right  string
+	boolField    string
+	boolNullable bool
+	query        *queryPlan
 }
 
 func guardQueryName(page string, guard, term int) string {
@@ -71,6 +73,9 @@ func (a *authPlan) bindings(snap *snapshot.Snapshot) map[string]contextBinding {
 				result[r.context.Name+"."+name] = contextBinding{model: modelByName(snap, assoc.ClassName), query: r.query, expr: r.variable + "." + goIdent(name), association: assoc}
 			}
 		}
+	}
+	if a.wardenScope != "" {
+		result["current_"+a.wardenScope] = contextBinding{model: a.query.Model, query: a.query, expr: "identity"}
 	}
 	for name, alias := range a.aliases {
 		result[name] = alias
@@ -371,7 +376,7 @@ func (a *authPlan) lowerContextGuard(vm *pure.MrbState, snap *snapshot.Snapshot,
 		}
 	}
 	if end < 0 {
-		return false
+		return a.lowerCurrentBooleanGuard(d, snap)
 	}
 	guard := contextGuard{after: len(a.lookups)}
 	start := 1
@@ -444,6 +449,93 @@ func (a *authPlan) lowerContextPredicate(snap *snapshot.Snapshot, d *decodedMeth
 		}
 	}
 	return contextPredicate{query: plan}, true
+}
+
+// lowerCurrentBooleanGuard recognizes `unless Current.user&.flag?; redirect_to ...; end`
+// (or `return if Current.user&.flag?`), projecting the boolean column onto auth.query.
+func (a *authPlan) lowerCurrentBooleanGuard(d *decodedMethod, snap *snapshot.Snapshot) bool {
+	o := d.ops
+	if len(o) < 7 {
+		return false
+	}
+	reg := o[1].A
+	if o[1].Op != pure.OpGETCONST || !d.call(o[2], reg, d.symbol(o[2].B), 0) {
+		return false
+	}
+	contextKey := d.symbol(o[1].B) + "." + d.symbol(o[2].B)
+	b, ok := a.bindings(snap)[contextKey]
+	if !ok || b.model == nil {
+		return false
+	}
+	pos := 3
+	if pos+1 < len(o) && o[pos].Op == pure.OpMOVE && o[pos].A == reg+1 && o[pos].B == uint16(reg) &&
+		o[pos+1].Op == pure.OpJMPNIL && o[pos+1].A == reg+1 {
+		pos += 2
+	}
+	if pos+1 >= len(o) {
+		return false
+	}
+	predSym := d.symbol(o[pos].B)
+	if !strings.HasSuffix(predSym, "?") || !d.call(o[pos], reg, predSym, 0) {
+		return false
+	}
+	field := strings.TrimSuffix(predSym, "?")
+	col := columnByName(b.model, field)
+	if col == nil || col.Type != "boolean" || !nativeScalarColumns([]snapshot.Column{*col}) {
+		return false
+	}
+	branch := o[pos+1]
+	if branch.A != reg {
+		return false
+	}
+	isNilReturnAt := func(idx int) bool {
+		if idx < 0 || idx >= len(o) {
+			return false
+		}
+		if o[idx].Op == pure.OpRETNIL || (o[idx].Op == pure.OpRETURN && o[idx].A == reg) {
+			return true
+		}
+		if o[idx].Op == pure.OpLOADNIL && idx+1 < len(o) {
+			next := o[idx+1]
+			if next.Op == pure.OpRETURN && next.A == o[idx].A {
+				return true
+			}
+			if next.Op == pure.OpJMP {
+				jmpTarget := next.Next + int(int16(next.A))
+				for k := idx + 2; k < len(o); k++ {
+					if o[k].Addr == jmpTarget && o[k].Op == pure.OpRETURN && o[k].A == o[idx].A {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	validReturn := false
+	switch branch.Op {
+	case pure.OpJMPIF:
+		target := branchTarget(branch)
+		for i := pos + 2; i < len(o); i++ {
+			if o[i].Addr == target {
+				validReturn = isNilReturnAt(i)
+				break
+			}
+		}
+	case pure.OpJMPNOT:
+		validReturn = isNilReturnAt(pos + 2)
+	}
+	if !validReturn {
+		return false
+	}
+	expr, _ := a.field(snap, contextKey+"."+field, snapshot.GoType(col.Type, col.Nullable))
+	if expr == "" {
+		return false
+	}
+	a.guards = append(a.guards, contextGuard{
+		after: len(a.lookups),
+		terms: []contextPredicate{{boolField: expr, boolNullable: col.Nullable}},
+	})
+	return true
 }
 
 // pathParameter records the type and admitted syntax of a path segment.
@@ -541,7 +633,13 @@ func emitContextLoads(b *bytes.Buffer, snap *snapshot.Snapshot, page *compiledPa
 					condition = "!" + result
 				}
 				fmt.Fprintf(b, "if %s {\n", condition)
-				if term.query == nil {
+				if term.boolField != "" {
+					if term.boolNullable {
+						fmt.Fprintf(b, "%s = %s.Valid && %s.Bool\n", result, term.boolField, term.boolField)
+					} else {
+						fmt.Fprintf(b, "%s = %s\n", result, term.boolField)
+					}
+				} else if term.query == nil {
 					fmt.Fprintf(b, "%s = %s == %s\n", result, term.left, term.right)
 				} else {
 					name := guardQueryName(page.name, i, j)

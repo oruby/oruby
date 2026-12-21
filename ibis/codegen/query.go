@@ -19,6 +19,7 @@ type queryPlan struct {
 	Filters                 []queryFilter
 	Limit, Offset           *int64
 	LimitParam, OffsetParam string
+	PageLimit               int64
 	Fresh                   bool
 	Param                   string
 	Columns                 []snapshot.Column
@@ -34,6 +35,7 @@ type queryPlan struct {
 	Joined                  map[string]*snapshot.Model
 	JoinAssociations        []string
 	Includes                []string
+	Aggregate               string
 }
 
 type relationSource struct {
@@ -634,6 +636,9 @@ func (d *decodedMethod) lowerPage(plan *queryPlan, ops []pure.Insn, reg uint32) 
 	if len(ops) < 2 {
 		return 0
 	}
+	if n := d.lowerKaminariPage(plan, ops, reg); n != 0 {
+		return n
+	}
 	name, n := d.parameter(ops, reg+1)
 	var literal *int64
 	if n == 0 {
@@ -675,6 +680,41 @@ func (d *decodedMethod) lowerPage(plan *queryPlan, ops []pure.Insn, reg uint32) 
 	}
 	plan.Steps = append(plan.Steps, relationStep{Name: method, Value: operand})
 	return n + 1
+}
+
+// lowerKaminariPage recognizes `.page(params[:page]).per(N)` (with 1 <= N <= 100)
+// when no explicit limit/offset has been set yet.
+func (d *decodedMethod) lowerKaminariPage(plan *queryPlan, ops []pure.Insn, reg uint32) int {
+	if plan.Limit != nil || plan.LimitParam != "" || plan.Offset != nil || plan.OffsetParam != "" {
+		return 0
+	}
+	name, n := d.parameter(ops, reg+1)
+	if n == 0 {
+		return 0
+	}
+	if n < len(ops) && d.call(ops[n], reg+1, "to_i", 0) {
+		n++
+	}
+	if n+2 >= len(ops) || !d.call(ops[n], reg, "page", 1) {
+		return 0
+	}
+	perOp := ops[n+1]
+	perVal, ok := d.integer(perOp)
+	if perOp.A != reg+1 || !ok || perVal < 1 || perVal > 100 {
+		return 0
+	}
+	if !d.call(ops[n+2], reg, "per", 1) {
+		return 0
+	}
+	plan.Limit = &perVal
+	plan.OffsetParam = name
+	plan.PageLimit = perVal
+	plan.Complex = true
+	plan.Steps = append(plan.Steps,
+		relationStep{Name: "limit", Value: perVal},
+		relationStep{Name: "offset", Value: queryInput{Name: name, Type: "int64", Nonnegative: true}},
+	)
+	return n + 3
 }
 
 func (d *decodedMethod) integer(op pure.Insn) (int64, bool) {

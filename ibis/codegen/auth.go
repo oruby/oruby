@@ -1,6 +1,8 @@
 package codegen
 
 import (
+	"strings"
+
 	"github.com/oruby/oruby/ibis/snapshot"
 	"github.com/oruby/oruby/pure"
 )
@@ -8,16 +10,18 @@ import (
 // authPlan represents the successful path of a Rails authentication callback.
 // Failed or unverifiable authentication executes the original Rails callback.
 type authPlan struct {
-	cookie         string
-	resume         string
-	browserOnly    bool
-	browserCache   string
-	context        snapshot.CurrentContext
-	query          *queryPlan
-	lookups        []contextRecord
-	aliases        map[string]contextBinding
-	guards         []contextGuard
-	requiredFields map[string]map[string]bool
+	cookie                 string
+	wardenScope            string
+	wardenPasswordNullable bool
+	resume                 string
+	browserOnly            bool
+	browserCache           string
+	context                snapshot.CurrentContext
+	query                  *queryPlan
+	lookups                []contextRecord
+	aliases                map[string]contextBinding
+	guards                 []contextGuard
+	requiredFields         map[string]map[string]bool
 }
 
 func (d *decodedMethod) selfCall(op pure.Insn, reg uint32) bool {
@@ -178,10 +182,80 @@ func lowerAuthentication(vm *pure.MrbState, snap *snapshot.Snapshot, controller 
 	return &authPlan{cookie: cookie, resume: resume, browserOnly: browserOnly, browserCache: browserCache, context: *current, query: &queryPlan{Model: model, Param: cookie, Columns: []snapshot.Column{*pk}}}
 }
 
+// lowerDeviseAuthentication recognizes Devise's authenticate_<scope>! callback
+// and plans a Warden session tuple lookup verified against encrypted_password.
+func lowerDeviseAuthentication(vm *pure.MrbState, snap *snapshot.Snapshot, controller *snapshot.Controller, cb snapshot.Callback) *authPlan {
+	if !snap.Security.NativeSession || !controller.NativeSessionAccess {
+		return nil
+	}
+	if !strings.HasPrefix(cb.Filter, "authenticate_") || !strings.HasSuffix(cb.Filter, "!") {
+		return nil
+	}
+	scope := cb.Filter[len("authenticate_") : len(cb.Filter)-1]
+	if !queryParameterName(scope) {
+		return nil
+	}
+	isDevise := strings.Contains(cb.Source, "/devise/")
+	if !isDevise && cb.Method != nil {
+		if d := readMethod(vm, *cb.Method); d != nil {
+			for i := range d.irep.Syms {
+				sym := d.symbol(uint16(i))
+				if sym == "warden" || sym == "authenticate!" {
+					isDevise = true
+					break
+				}
+			}
+		}
+	}
+	if !isDevise {
+		return nil
+	}
+	var model *snapshot.Model
+	for i := range snap.Models {
+		m := &snap.Models[i]
+		if strings.EqualFold(m.SingularKey, scope) || strings.EqualFold(m.Name, goIdent(scope)) {
+			model = m
+			break
+		}
+	}
+	if model == nil || !model.NativeRead || model.PrimaryKey != "id" ||
+		(model.Adapter != "sqlite3" && model.Adapter != "postgresql") {
+		return nil
+	}
+	pk := columnByName(model, model.PrimaryKey)
+	if pk == nil || snapshot.GoType(pk.Type, pk.Nullable) != "int64" || !nativeScalarColumns([]snapshot.Column{*pk}) {
+		return nil
+	}
+	encPw := columnByName(model, "encrypted_password")
+	if encPw == nil || !nativeScalarColumns([]snapshot.Column{*encPw}) {
+		return nil
+	}
+	return &authPlan{
+		wardenScope:            scope,
+		wardenPasswordNullable: encPw.Nullable,
+		context:                snapshot.CurrentContext{Name: "Devise", Attribute: "current_" + scope},
+		query:                  &queryPlan{Model: model, Param: "warden_" + scope, Columns: []snapshot.Column{*pk, *encPw}},
+		requiredFields:         map[string]map[string]bool{model.Name: {"encrypted_password": true}},
+	}
+}
+
 // currentParameter recognizes an integer attribute read from a verified
 // request-local record. The route resolves the field against its schema.
 func (d *decodedMethod) currentParameter(ops []pure.Insn, reg uint32) (string, int) {
-	if d.scopeBody || len(ops) < 3 || ops[0].Op != pure.OpGETCONST || ops[0].A != reg {
+	if d.scopeBody || len(ops) < 2 {
+		return "", 0
+	}
+	if d.selfCall(ops[0], reg) {
+		name := d.symbol(ops[0].B)
+		if strings.HasPrefix(name, "current_") && queryParameterName(name) {
+			field := d.symbol(ops[1].B)
+			if queryParameterName(field) && d.call(ops[1], reg, field, 0) {
+				return name + "." + field, 2
+			}
+		}
+		return "", 0
+	}
+	if len(ops) < 3 || ops[0].Op != pure.OpGETCONST || ops[0].A != reg {
 		return "", 0
 	}
 	name := d.symbol(ops[0].B)

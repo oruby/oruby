@@ -234,7 +234,7 @@ func (f *fusedQuery) composeCapturedRelation(snap *snapshot.Snapshot, auth *auth
 func projectionReferences(p sqlProjection, alias string) map[string]string {
 	refs := map[string]string{}
 	for i, field := range p.fields {
-		if field.typ == "int64" {
+		if field.typ == "int64" || field.typ == "bool" || field.typ == "sql.NullBool" {
 			refs[field.path] = alias + "." + columnAlias(i)
 		}
 	}
@@ -297,6 +297,14 @@ func (f *fusedQuery) composeFusedContext(snap *snapshot.Snapshot, page *compiled
 	for _, guard := range auth.guards {
 		var predicates []string
 		for _, term := range guard.terms {
+			if term.boolField != "" {
+				ref, bok := refs[term.boolField]
+				if !bok {
+					return "", "", false
+				}
+				predicates = append(predicates, ref+" = true")
+				continue
+			}
 			if term.query != nil {
 				sql, ok := f.composeCapturedRelation(snap, auth, term.query, "", "", refs)
 				if !ok {

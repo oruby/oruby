@@ -3,6 +3,7 @@ package codegen
 import (
 	"encoding/base64"
 	"strconv"
+	"strings"
 
 	"github.com/oruby/oruby/ibis/snapshot"
 	"github.com/oruby/oruby/pure"
@@ -390,7 +391,8 @@ func isRequestContextCall(name string) bool {
 	case "request", "params", "session", "cookies", "headers", "flash",
 		"controller", "url_for", "root_url", "form_authenticity_token",
 		"request_forgery_protection_token", "protect_against_forgery?",
-		"current_user", "notice", "alert":
+		"current_user", "authenticated?", "notice", "alert",
+		"redirect_to", "render", "head":
 		return true
 	}
 	return false
@@ -497,7 +499,11 @@ func evalBlock(
 				regs[op.A] = &SymVal{Kind: SymUnknown}
 			}
 		case pure.OpGETCONST:
-			regs[op.A] = &SymVal{Kind: SymConst, Str: d.symbol(op.B)}
+			cname := d.symbol(op.B)
+			if cname == "Current" || strings.HasSuffix(cname, "Current") {
+				summary.Effects.ReadsRequest = true
+			}
+			regs[op.A] = &SymVal{Kind: SymConst, Str: cname}
 		case pure.OpGETMCNST:
 			regs[op.A] = &SymVal{Kind: SymConst, Recv: regOrUnknown(regs, op.A), Str: d.symbol(op.B)}
 		case pure.OpSEND, pure.OpSEND0, pure.OpSSEND, pure.OpSSEND0:

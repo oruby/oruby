@@ -148,4 +148,7 @@ func TestRailsTestProxyScript(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("proxy test failed: %v\n%s", err, out)
 	}
+	if !strings.Contains(RailsTestProxyScript, "use_transactional_tests = false") {
+		t.Fatal("expected RailsTestProxyScript to disable transactional tests for cross-process visibility")
+	}
 }

@@ -3,6 +3,7 @@ package codegen
 import (
 	"encoding/base64"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -216,4 +217,111 @@ func isHostOnlyGuardCallback(vm *pure.MrbState, method snapshot.Method) bool {
 		}
 	}
 	return hasRequest && hasHost
+}
+
+type hostContextIsland struct {
+	filter string
+	ivars  []string
+	fields []string
+}
+
+// extractHostContextCallback reports whether method is a read-only before_action
+// that assigns one or more @ivars (e.g. set_branding_context) without reading
+// params/session/cookies/headers or mutating global/persisted state.
+func extractHostContextCallback(vm *pure.MrbState, method snapshot.Method) ([]string, bool) {
+	d, ops := decodeOuterIrepOps(vm, method)
+	if d == nil || len(ops) == 0 {
+		return nil, false
+	}
+	seen := map[string]bool{}
+	var ivars []string
+	for _, op := range ops {
+		switch op.Op {
+		case pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST:
+			return nil, false
+		case pure.OpSETIV:
+			name := d.symbol(op.B)
+			if name != "" && !seen[name] {
+				seen[name] = true
+				ivars = append(ivars, name)
+			}
+		}
+	}
+	if len(ivars) == 0 {
+		return nil, false
+	}
+	for i := range d.irep.Syms {
+		sym := d.symbol(uint16(i))
+		switch sym {
+		case "params", "session", "cookies", "headers", "path_parameters", "query_parameters",
+			"redirect_to", "render", "head",
+			"current_user", "authenticated?",
+			"save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete":
+			return nil, false
+		}
+	}
+	sort.Strings(ivars)
+	return ivars, true
+}
+
+// extractStaticResponseHeaders recognizes a before_action that only sets
+// constant string response.headers["Key"] = "Value" entries (e.g. set_no_cache_headers).
+func extractStaticResponseHeaders(vm *pure.MrbState, method snapshot.Method) (map[string]string, bool) {
+	d, rawOps := decodeOuterIrepOps(vm, method)
+	if d == nil || len(rawOps) < 7 {
+		return nil, false
+	}
+	ops := make([]pure.Insn, 0, len(rawOps))
+	for _, op := range rawOps {
+		if op.Op != pure.OpDEBUG {
+			ops = append(ops, op)
+		}
+	}
+	poolStr := func(op pure.Insn, reg uint32) (string, bool) {
+		if op.Op != pure.OpSTRING || op.A != reg || int(op.B) >= len(d.irep.Pool) {
+			return "", false
+		}
+		p := d.irep.Pool[op.B]
+		if p.Type != pure.PoolStr && p.Type != pure.PoolSStr {
+			return "", false
+		}
+		return string(p.Str), true
+	}
+	headers := map[string]string{}
+	i := 0
+	if len(ops) > 0 && ops[0].Op == pure.OpENTER {
+		i = 1
+	}
+	for i < len(ops) {
+		if ops[i].Op == pure.OpRETURN {
+			if len(headers) == 0 || i != len(ops)-1 {
+				return nil, false
+			}
+			return headers, true
+		}
+		if i+4 >= len(ops) {
+			return nil, false
+		}
+		reg := ops[i].A
+		if !d.selfCall(ops[i], reg) || d.symbol(ops[i].B) != "response" ||
+			!d.call(ops[i+1], reg, "headers", 0) {
+			return nil, false
+		}
+		key, okKey := poolStr(ops[i+2], reg+1)
+		val, okVal := poolStr(ops[i+3], reg+2)
+		if !okKey || !okVal || key == "" {
+			return nil, false
+		}
+		setIdx := i + 4
+		if setIdx < len(ops) && ops[setIdx].Op == pure.OpMOVE && uint32(ops[setIdx].B) == reg+2 {
+			setIdx++
+		}
+		if setIdx >= len(ops) ||
+			!((ops[setIdx].Op == pure.OpSETIDX && ops[setIdx].A == reg) || d.call(ops[setIdx], reg, "[]=", 2)) {
+			return nil, false
+		}
+		headers[key] = val
+		i = setIdx + 1
+	}
+	return nil, false
 }
