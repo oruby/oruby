@@ -18,6 +18,7 @@ import (
 // traffic stays on compiled Go versus falling back to Ruby.
 type RouterStats struct {
 	Handled      atomic.Int64 // written by a compiled handler (incl. 500s)
+	NotModified  atomic.Int64 // 304 Not Modified responses served natively
 	Method       atomic.Int64 // non-GET/HEAD, sent to Ruby
 	Miss         atomic.Int64 // no compiled route, sent to Ruby
 	Fallback     atomic.Int64 // compiled route returned ErrFallback
@@ -37,8 +38,8 @@ var StatsPath = os.Getenv("IBIS_STATS_PATH")
 func (s *RouterStats) WriteJSON(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, `{"handled":%d,"method":%d,"miss":%d,"fallback":%d,"island_calls":%d,"island_errors":%d}`+"\n",
-		s.Handled.Load(), s.Method.Load(), s.Miss.Load(), s.Fallback.Load(), s.IslandCalls.Load(), s.IslandErrors.Load())
+	fmt.Fprintf(w, `{"handled":%d,"not_modified":%d,"method":%d,"miss":%d,"fallback":%d,"island_calls":%d,"island_errors":%d}`+"\n",
+		s.Handled.Load(), s.NotModified.Load(), s.Method.Load(), s.Miss.Load(), s.Fallback.Load(), s.IslandCalls.Load(), s.IslandErrors.Load())
 }
 
 // ErrFallback signals that a compiled route handler cannot handle the request
@@ -67,6 +68,31 @@ func (p Params) Get(key string) string {
 	return ""
 }
 
+// WithDefault returns a copy of Params with key set to val if key is not already present.
+func (p Params) WithDefault(key, val string) Params {
+	if p.Get(key) != "" {
+		return p
+	}
+	pairs := make([]paramPair, len(p.pairs)+1)
+	copy(pairs, p.pairs)
+	pairs[len(p.pairs)] = paramPair{key: key, val: val}
+	return Params{pairs: pairs, query: p.query}
+}
+
+// WithDefaultParams wraps h to inject default route parameters when absent
+// (used for expanded optional segments such as scope "(:locale)").
+func WithDefaultParams(h HandlerFunc, defaults ...[2]string) HandlerFunc {
+	if len(defaults) == 0 {
+		return h
+	}
+	return func(w http.ResponseWriter, r *http.Request, params Params) error {
+		for _, kv := range defaults {
+			params = params.WithDefault(kv[0], kv[1])
+		}
+		return h(w, r, params)
+	}
+}
+
 // HandlerFunc handles an HTTP request natively in Go.
 // Returning ErrFallback delegates the request to Router.Fallback without
 // writing to ResponseWriter.
@@ -83,7 +109,7 @@ type SegmentConstraint struct {
 
 type compiledRoute struct {
 	segments    []routeSegment
-	constraints map[string]*regexp.Regexp
+	constraints map[string][]*regexp.Regexp
 	handler     HandlerFunc
 }
 
@@ -148,10 +174,10 @@ func (rt *Router) HandlePattern(pattern string, h HandlerFunc, constraints ...Se
 			}
 		}
 	}
-	cmap := make(map[string]*regexp.Regexp, len(constraints))
+	cmap := make(map[string][]*regexp.Regexp, len(constraints))
 	for _, c := range constraints {
 		if c.Param != "" && c.Pattern != nil {
-			cmap[c.Param] = c.Pattern
+			cmap[c.Param] = append(cmap[c.Param], c.Pattern)
 		}
 	}
 	rt.pattern = append(rt.pattern, compiledRoute{
@@ -186,8 +212,13 @@ func (rt *Router) match(path string) (HandlerFunc, Params, bool) {
 					matched = false
 					break
 				}
-				if rx := cr.constraints[seg.param]; rx != nil && !rx.MatchString(value) {
-					matched = false
+				for _, rx := range cr.constraints[seg.param] {
+					if !rx.MatchString(value) {
+						matched = false
+						break
+					}
+				}
+				if !matched {
 					break
 				}
 				pairs = append(pairs, paramPair{key: seg.param, val: value})

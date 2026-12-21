@@ -40,6 +40,21 @@ func stripPort(hostport string) string {
 	return hostport
 }
 
+// AllowedHost reports whether r.Host (ignoring port) is permitted by hosts.
+// An empty hosts list permits any host.
+func AllowedHost(r *http.Request, hosts []string) bool {
+	if len(hosts) == 0 {
+		return true
+	}
+	host := stripPort(r.Host)
+	for _, allowed := range hosts {
+		if strings.EqualFold(allowed, host) {
+			return true
+		}
+	}
+	return false
+}
+
 // RequestID ensures X-Request-Id is set on the response, preserving an incoming
 // X-Request-Id header after Rails-compatible sanitization, or generating a UUID.
 func RequestID() Middleware {

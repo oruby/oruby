@@ -15,23 +15,30 @@ import (
 )
 
 type compiledPage struct {
-	route         snapshot.Route
-	plan          *queryPlan
-	name          string
-	body          string
-	allowModern   bool
-	browserOnly   bool
-	json          bool
-	helpers       []snapshot.HelperSpec
-	sessionAccess bool
-	sessionKeys   []string
-	auth          *authPlan
-	fused         *fusedQuery
-	excludedPaths []string
-	variantGroup  string
-	conditions    []parameterCondition
-	locale        *localePlan
-	islands       []string
+	route                snapshot.Route
+	plan                 *queryPlan
+	name                 string
+	body                 string
+	allowModern          bool
+	browserOnly          bool
+	json                 bool
+	helpers              []snapshot.HelperSpec
+	sessionAccess        bool
+	sessionKeys          []string
+	auth                 *authPlan
+	fused                *fusedQuery
+	excludedPaths        []string
+	variantGroup         string
+	conditions           []parameterCondition
+	locale               *localePlan
+	islands              []string
+	constraints          map[string]string
+	optionalLocalePrefix bool
+	defaultLocale        string
+	fastKind             string
+	redirectStatus       int
+	redirectTarget       string
+	redirectParams       []string
 }
 
 func supportedFrameworkCallback(cb snapshot.Callback) bool {
@@ -91,14 +98,155 @@ func stylesheetPreloads(snap *snapshot.Snapshot) string {
 	return strings.Join(links, ",")
 }
 
+func normalizeConstraintRegex(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	inner := raw
+	flags := ""
+	for _, prefix := range []string{"(?-mix:", "(?i-mx:", "(?m-ix:", "(?x-mi:"} {
+		if strings.HasPrefix(inner, prefix) && strings.HasSuffix(inner, ")") {
+			if strings.HasPrefix(prefix, "(?i") {
+				flags = "(?i)"
+			}
+			inner = inner[len(prefix) : len(inner)-1]
+			break
+		}
+	}
+	if inner == "" {
+		return "", false
+	}
+	anchored := inner
+	if !strings.HasPrefix(anchored, "^") && !strings.HasPrefix(anchored, `\A`) {
+		anchored = "^(?:" + flags + inner + ")$"
+	} else if flags != "" && !strings.HasPrefix(anchored, "(?i)") {
+		anchored = flags + anchored
+	}
+	if _, err := regexp.Compile(anchored); err != nil {
+		return "", false
+	}
+	return anchored, true
+}
+
+func routePatternParams(pattern string) map[string]bool {
+	out := map[string]bool{}
+	trimmed := strings.TrimSuffix(pattern, "(.:format)")
+	for _, part := range strings.Split(trimmed, "/") {
+		part = strings.TrimPrefix(strings.TrimSuffix(part, ")"), "(")
+		if strings.HasPrefix(part, ":") {
+			name, _, _ := strings.Cut(part[1:], ".")
+			if name != "" {
+				out[name] = true
+			}
+		}
+	}
+	return out
+}
+
+func validateRouteConstraints(r snapshot.Route) (map[string]string, string) {
+	params := routePatternParams(r.Pattern)
+	out := map[string]string{}
+	for k, v := range r.Constraints {
+		if !params[k] {
+			return nil, "unsupported route constraint: " + k
+		}
+		norm, ok := normalizeConstraintRegex(v)
+		if !ok {
+			return nil, "unsupported regex constraint: " + k
+		}
+		out[k] = norm
+	}
+	for k, v := range r.Requirements {
+		if k == "controller" || k == "action" {
+			continue
+		}
+		if !params[k] {
+			return nil, "unsupported route requirement: " + k
+		}
+		if _, exists := out[k]; !exists {
+			norm, ok := normalizeConstraintRegex(v)
+			if !ok {
+				return nil, "unsupported regex requirement: " + k
+			}
+			out[k] = norm
+		}
+	}
+	return out, ""
+}
+
+func expandOptionalLocaleRoute(snap *snapshot.Snapshot, r snapshot.Route) (snapshot.Route, string, bool) {
+	if !strings.Contains(r.Pattern, "(/:locale)") {
+		return r, "", false
+	}
+	defLoc := r.Defaults["locale"]
+	if defLoc == "" && snap != nil {
+		defLoc = snap.App.DefaultLocale
+	}
+	if defLoc == "" {
+		return r, "", false
+	}
+	expanded := r
+	expanded.Pattern = strings.Replace(r.Pattern, "(/:locale)", "/:locale", 1)
+	if !containsString(expanded.RequiredParts, "locale") {
+		expanded.RequiredParts = append(append([]string(nil), r.RequiredParts...), "locale")
+	}
+	return expanded, defLoc, true
+}
+
+var redirectPlaceholder = regexp.MustCompile(`%\{([a-zA-Z_][a-zA-Z0-9_]*)\}`)
+
+func compileFastPathRoute(r snapshot.Route, serial int) (*compiledPage, bool) {
+	if r.Verb != "GET" || r.DynamicConstraint {
+		return nil, false
+	}
+	constraints, reason := validateRouteConstraints(r)
+	if reason != "" {
+		return nil, false
+	}
+	if r.RedirectTarget != "" {
+		params := routePatternParams(r.Pattern)
+		var used []string
+		for _, m := range redirectPlaceholder.FindAllStringSubmatch(r.RedirectTarget, -1) {
+			if !params[m[1]] {
+				return nil, false
+			}
+			if !containsString(used, m[1]) {
+				used = append(used, m[1])
+			}
+		}
+		status := r.RedirectStatus
+		if status == 0 {
+			status = 301
+		}
+		return &compiledPage{
+			route:          r,
+			plan:           &queryPlan{Fresh: true},
+			name:           fmt.Sprintf("ibisPage%d", serial),
+			constraints:    constraints,
+			fastKind:       "redirect",
+			redirectStatus: status,
+			redirectTarget: r.RedirectTarget,
+			redirectParams: used,
+		}, true
+	}
+	if r.Controller == "rails/health" && r.Action == "show" && len(constraints) == 0 && !strings.ContainsAny(strings.TrimSuffix(r.Pattern, "(.:format)"), ":*()") {
+		return &compiledPage{
+			route:    r,
+			plan:     &queryPlan{Fresh: true},
+			name:     fmt.Sprintf("ibisPage%d", serial),
+			fastKind: "health",
+		}, true
+	}
+	return nil, false
+}
+
 func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, serial int, jsonFormat, capturePlanning bool, variant *queryCase) (*compiledPage, string) {
-	if r.Verb != "GET" || r.DynamicConstraint || len(r.Constraints) != 0 || r.Endpoint != "ActionDispatch::Routing::RouteSet::Dispatcher" {
+	if r.Verb != "GET" || r.DynamicConstraint || r.Endpoint != "ActionDispatch::Routing::RouteSet::Dispatcher" {
 		return nil, "unsupported HTTP verb, route endpoint or constraint"
 	}
-	for key := range r.Requirements {
-		if key != "controller" && key != "action" {
-			return nil, "unsupported route requirement: " + key
-		}
+	constraints, reason := validateRouteConstraints(r)
+	if reason != "" {
+		return nil, reason
 	}
 	var controller *snapshot.Controller
 	for i := range snap.Controllers {
@@ -361,7 +509,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		if len(compiler.needed) != 0 {
 			return nil, "association load without persisted record"
 		}
-		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 	}
 	for key, assoc := range compiler.needed {
 		if key != plan.Model.Name+"."+assoc.Name {
@@ -406,7 +554,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}
 	}
 
-	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 }
 
 func nativeScalarColumns(columns []snapshot.Column) bool {
@@ -755,6 +903,15 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 			report.add(route, "unsupported HTTP verb")
 			continue
 		}
+		if fp, ok := compileFastPathRoute(route, len(pages)); ok {
+			report.add(route, "")
+			if report != nil {
+				report.Routes[len(report.Routes)-1].FastPathKind = fp.fastKind
+			}
+			pages = append(pages, fp)
+			continue
+		}
+		expandedRoute, defaultLocale, hasOptLocale := expandOptionalLocaleRoute(snap, route)
 
 		hasJSON := false
 		if strings.HasSuffix(route.Pattern, "(.:format)") {
@@ -776,7 +933,11 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 				if jsonFormat {
 					decision.Pattern = strings.TrimSuffix(route.Pattern, "(.:format)") + ".json"
 				}
-				p, reason := compilePage(vm, snap, route, len(pages), jsonFormat, capturePlanning, variant)
+				p, reason := compilePage(vm, snap, expandedRoute, len(pages), jsonFormat, capturePlanning, variant)
+				if p != nil && hasOptLocale {
+					p.optionalLocalePrefix = true
+					p.defaultLocale = defaultLocale
+				}
 				if p != nil && variant != nil && len(variant.conditions) != 0 {
 					p.variantGroup = fmt.Sprintf("queryGroup%d_%t", i, jsonFormat)
 					p.conditions = variant.conditions
@@ -959,21 +1120,61 @@ func pageQueryKeys(page *compiledPage) []string {
 func emitRouteRegistration(b *bytes.Buffer, page *compiledPage) {
 	pattern := strings.TrimSuffix(page.route.Pattern, "(.:format)")
 	paths, _ := pagePathParameters(page.auth, page.plan, page.locale)
-	if len(paths) == 0 {
+	if len(paths) == 0 && len(page.constraints) == 0 && !strings.Contains(pattern, ":") {
 		fmt.Fprintf(b, "rt.HandleExact(%q, ", pattern)
 	} else {
 		fmt.Fprintf(b, "rt.HandlePattern(%q, ", pattern)
 	}
 }
 
-func emitRouteConstraints(b *bytes.Buffer, page *compiledPage) {
+func emitOptionalLocaleRegistration(b *bytes.Buffer, page *compiledPage, handlerExpr string) {
+	if !page.optionalLocalePrefix {
+		return
+	}
+	omitted := strings.Replace(strings.TrimSuffix(page.route.Pattern, "(.:format)"), "/:locale", "", 1)
+	if omitted == "" {
+		omitted = "/"
+	}
+	wrapped := fmt.Sprintf("ibishttp.WithDefaultParams(%s, [2]string{\"locale\", %q})", handlerExpr, page.defaultLocale)
+	if !strings.Contains(omitted, ":") {
+		fmt.Fprintf(b, "rt.HandleExact(%q, %s)\n", omitted, wrapped)
+		return
+	}
+	fmt.Fprintf(b, "rt.HandlePattern(%q, %s", omitted, wrapped)
 	paths, _ := pagePathParameters(page.auth, page.plan, page.locale)
 	for _, path := range paths {
+		if path.name == "locale" {
+			continue
+		}
+		emitSingleConstraint(b, path.name, path.typ, page.constraints[path.name])
+	}
+	b.WriteString(")\n")
+}
+
+func emitSingleConstraint(b *bytes.Buffer, name, typ, custom string) {
+	if typ != "" {
 		pattern := "^[1-9][0-9]*$"
-		if path.typ == "string" {
+		if typ == "string" {
 			pattern = slugSegment.String()
 		}
-		fmt.Fprintf(b, ", ibishttp.SegmentConstraint{Param: %q, Pattern: regexp.MustCompile(%q)}", path.name, pattern)
+		fmt.Fprintf(b, ", ibishttp.SegmentConstraint{Param: %q, Pattern: regexp.MustCompile(%q)}", name, pattern)
+	}
+	if custom != "" {
+		fmt.Fprintf(b, ", ibishttp.SegmentConstraint{Param: %q, Pattern: regexp.MustCompile(%q)}", name, custom)
+	}
+}
+
+func emitRouteConstraints(b *bytes.Buffer, page *compiledPage) {
+	paths, _ := pagePathParameters(page.auth, page.plan, page.locale)
+	seen := map[string]bool{}
+	for _, path := range paths {
+		seen[path.name] = true
+		emitSingleConstraint(b, path.name, path.typ, page.constraints[path.name])
+	}
+	for name, custom := range page.constraints {
+		if !seen[name] {
+			emitSingleConstraint(b, name, "", custom)
+		}
 	}
 	b.WriteString(")\n")
 }
@@ -1022,6 +1223,9 @@ var _ = strings.Repeat
 `)
 	emitHelperFunctions(&b, snap, pages)
 	for _, page := range pages {
+		if page.fastKind != "" {
+			continue
+		}
 		params := ""
 		if page.fused != nil {
 			emitFusedQuery(&b, page, page.fused)
@@ -1094,6 +1298,28 @@ closeDB := func() { db.Close() }
 	fmt.Fprintf(&b, "hosts := %#v\n", snap.Security.AllowedHosts)
 	var groups [][]*compiledPage
 	for _, page := range pages {
+		if page.fastKind != "" {
+			emitRouteRegistration(&b, page)
+			if page.fastKind == "health" {
+				b.WriteString(`func(w http.ResponseWriter, r *http.Request, _ ibishttp.Params) error {
+if !ibishttp.AllowedHost(r, hosts) { return ibishttp.ErrFallback }
+w.Header().Set("Content-Type", "text/html; charset=utf-8")
+w.WriteHeader(http.StatusOK)
+if r.Method != http.MethodHead { _, _ = w.Write([]byte("<!DOCTYPE html><html><body style=\"background-color: green\"></body></html>")) }
+return nil
+}`)
+			} else {
+				b.WriteString("func(w http.ResponseWriter, r *http.Request, params ibishttp.Params) error {\n")
+				b.WriteString("if !ibishttp.AllowedHost(r, hosts) { return ibishttp.ErrFallback }\n")
+				fmt.Fprintf(&b, "target := %q\n", page.redirectTarget)
+				for _, p := range page.redirectParams {
+					fmt.Fprintf(&b, "target = strings.ReplaceAll(target, %q, params.Get(%q))\n", "%{"+p+"}", p)
+				}
+				fmt.Fprintf(&b, "http.Redirect(w, r, target, %d)\nreturn nil\n}", page.redirectStatus)
+			}
+			emitRouteConstraints(&b, page)
+			continue
+		}
 		childStmt := "nil"
 		if page.auth != nil && adapter == "sqlite3" {
 			fmt.Fprintf(&b, "%sAuthStmt, err := db.Prepare(%sAuthSQL); if err != nil { closeDB(); return nil, nil }\n", page.name, page.name)
@@ -1130,7 +1356,11 @@ closeDB := func() { db.Close() }
 			}
 		}
 		if page.variantGroup == "" {
-			emitRouteRegistration(&b, page)
+			if page.optionalLocalePrefix {
+				fmt.Fprintf(&b, "%sHandler := ibishttp.HandlerFunc(", page.name)
+			} else {
+				emitRouteRegistration(&b, page)
+			}
 		} else {
 			if len(groups) == 0 || groups[len(groups)-1][0].variantGroup != page.variantGroup {
 				groups = append(groups, []*compiledPage{})
@@ -1267,7 +1497,15 @@ closeDB := func() { db.Close() }
 			fmt.Fprintf(&b, "%sRender(buf, tokens, signer%s); ibishttp.WritePage(w, r, cookie, %q, buf.Bytes(), started); return nil\n}", page.name, renderArgs, stylesheetPreloads(snap))
 		}
 		if page.variantGroup == "" {
-			emitRouteConstraints(&b, page)
+			if page.optionalLocalePrefix {
+				b.WriteString(")\n")
+				emitRouteRegistration(&b, page)
+				fmt.Fprintf(&b, "%sHandler", page.name)
+				emitRouteConstraints(&b, page)
+				emitOptionalLocaleRegistration(&b, page, page.name+"Handler")
+			} else {
+				emitRouteConstraints(&b, page)
+			}
 		} else {
 			b.WriteString(")\n")
 		}

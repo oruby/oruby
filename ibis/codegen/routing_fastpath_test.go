@@ -1,0 +1,133 @@
+package codegen
+
+import (
+	"go/parser"
+	"go/token"
+	"strings"
+	"testing"
+
+	"github.com/oruby/oruby/ibis/snapshot"
+	"github.com/oruby/oruby/pure"
+)
+
+func TestPhaseARoutingFastPaths(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	emptyAction := compiledTestMethod(t, vm, `
+		class RoutingPagesController
+			def about
+			end
+		end
+	`, "RoutingPagesController", "about")
+
+	localeMethod := relationMethod(t, "set_locale",
+		[]string{"I18n", "params", "locale", "presence", "default_locale", "locale="},
+		[]byte{
+			byte(pure.OpENTER), 0, 0, 0,
+			byte(pure.OpGETCONST), 3, 0,
+			byte(pure.OpSSEND), 4, 1, 0,
+			byte(pure.OpLOADSYM), 5, 2,
+			byte(pure.OpGETIDX), 4,
+			byte(pure.OpSEND0), 4, 3,
+			byte(pure.OpJMPIF), 4, 0, 6,
+			byte(pure.OpGETCONST), 4, 0,
+			byte(pure.OpSEND0), 4, 4,
+			byte(pure.OpMOVE), 2, 4,
+			byte(pure.OpSEND), 3, 5, 1,
+			byte(pure.OpRETURN), 2,
+		})
+	localeMethod.TopLevelConstants = true
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name:                "RouteApp",
+			ModuleName:          "RouteApp",
+			Environment:         "production",
+			DefaultLocale:       "en",
+			AvailableLocales:    []string{"en", "de"},
+			NativeLocale:        true,
+			NativeI18n:          true,
+			NativeQueryParams:   true,
+			NativeStringHelpers: true,
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts:          []string{"example.test"},
+			SessionCookieName:     "_route_session",
+			NativeSession:         true,
+			TurboDefaultSigner:    true,
+			DefaultSecurityHeader: true,
+		},
+		Middleware: []string{
+			"Rack::ETag",
+			"Rack::ConditionalGet",
+			"ActionDispatch::Session::CookieStore",
+			"ActionDispatch::RequestId",
+		},
+		Controllers: []snapshot.Controller{
+			{
+				Name:       "PagesController",
+				Path:       "pages",
+				Layout:     "application",
+				NativeView: true,
+				Actions:    []snapshot.Method{emptyAction},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "set_locale", Method: &localeMethod},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/up", Controller: "rails/health", Action: "show", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+			{Verb: "GET", Pattern: "/old", RedirectStatus: 301, RedirectTarget: "/new", Endpoint: "ActionDispatch::Routing::Redirect"},
+			{Verb: "GET", Pattern: "/p/:id", RequiredParts: []string{"id"}, RedirectStatus: 302, RedirectTarget: "/posts/%{id}", Endpoint: "ActionDispatch::Routing::Redirect"},
+			{Verb: "GET", Pattern: "(/:locale)/about(.:format)", Controller: "pages", Action: "about", Defaults: map[string]string{"locale": "en"}, Constraints: map[string]string{"locale": "(?-mix:en|de)"}, Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+			{Verb: "GET", Pattern: "/pcre/:slug", RequiredParts: []string{"slug"}, Controller: "pages", Action: "about", Constraints: map[string]string{"slug": "(?=foo)bar"}, Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+		Views: []snapshot.View{
+			{Path: "layouts/application.html.erb", Source: "<html><body><%= yield %></body></html>"},
+			{Path: "pages/about.html.erb", Source: `<p><%= t("hello") %></p>`},
+		},
+		I18n: snapshot.I18nMap{
+			"en": {"hello": "Hello"},
+			"de": {"hello": "Hallo"},
+		},
+		ResolvedTranslations: map[string]map[string]snapshot.CapturedTranslation{
+			"en": {"hello": {Value: "Hello"}},
+			"de": {"hello": {Value: "Hallo"}},
+		},
+	}
+
+	report := &CompilationReport{}
+	src, err := generateRoutes(snap, "main", report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
+	}
+	if report.Native != 4 || len(report.Routes) != 5 {
+		t.Fatalf("expected 4/5 native routes, got %+v", report)
+	}
+	if report.Routes[0].FastPathKind != "health" || report.Routes[1].FastPathKind != "redirect" || report.Routes[2].FastPathKind != "redirect" {
+		t.Fatalf("unexpected fast path kinds: %+v", report.Routes[:3])
+	}
+	if !report.Routes[3].Native || report.Routes[4].Native {
+		t.Fatalf("unexpected locale/pcre decisions: %+v %+v", report.Routes[3], report.Routes[4])
+	}
+
+	code := string(src)
+	for _, want := range []string{
+		`rt.HandleExact("/up"`,
+		`http.Redirect(w, r, target, 301)`,
+		`strings.ReplaceAll(target, "%{id}", params.Get("id"))`,
+		`rt.HandlePattern("/:locale/about"`,
+		`ibishttp.WithDefaultParams(`,
+		`^(?:en|de)$`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("generated code missing %q:\n%s", want, code)
+		}
+	}
+}

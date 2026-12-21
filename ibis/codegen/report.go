@@ -14,6 +14,7 @@ type RouteDecision struct {
 	Controller            string               `json:"controller"`
 	Action                string               `json:"action"`
 	Native                bool                 `json:"native"`
+	FastPathKind          string               `json:"fast_path_kind,omitempty"`
 	QueryConditions       []parameterCondition `json:"query_conditions,omitempty"`
 	Reason                string               `json:"reason,omitempty"`
 	SQLSource             string               `json:"sql_source,omitempty"`

@@ -151,6 +151,8 @@ type Route struct {
 	Constraints       map[string]string `json:"constraints,omitempty"`
 	DynamicConstraint bool              `json:"dynamic_constraint,omitempty"`
 	Endpoint          string            `json:"endpoint,omitempty"`
+	RedirectStatus    int               `json:"redirect_status,omitempty"`
+	RedirectTarget    string            `json:"redirect_target,omitempty"`
 }
 
 // Controller records the actual controller and callback chain Rails initialized.

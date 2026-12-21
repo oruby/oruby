@@ -302,6 +302,26 @@ routes = Rails.application.routes.routes.map do |r|
   act = reqs[:action].to_s
   verb = r.verb.to_s
   verb = "ANY" if verb.empty?
+  dyn_constraint = r.app.respond_to?(:constraints) && !r.app.constraints.empty?
+  constraints = {}
+  r.constraints.each do |k, v|
+    key = k.to_s
+    if v.is_a?(Regexp)
+      constraints[key] = v.casefold? ? "(?i)#{v.source}" : v.source
+    elsif v.is_a?(String)
+      constraints[key] = v
+    else
+      dyn_constraint = true
+      constraints[key] = v.to_s
+    end
+  end
+  redirect_status = nil
+  redirect_target = nil
+  if defined?(ActionDispatch::Routing::Redirect) && r.app.is_a?(ActionDispatch::Routing::Redirect) &&
+     r.app.respond_to?(:status) && r.app.respond_to?(:block) && r.app.block.is_a?(String)
+    redirect_status = r.app.status
+    redirect_target = r.app.block
+  end
   {
     name: r.name.to_s,
     verb: verb,
@@ -311,10 +331,12 @@ routes = Rails.application.routes.routes.map do |r|
     required_parts: r.required_parts.map(&:to_s),
     defaults: r.defaults.transform_keys(&:to_s).transform_values(&:to_s),
     requirements: reqs.transform_keys(&:to_s).transform_values(&:to_s),
-    constraints: r.constraints.transform_keys(&:to_s).transform_values(&:to_s),
-    dynamic_constraint: r.app.respond_to?(:constraints) && !r.app.constraints.empty?,
-    endpoint: r.app.class.name.to_s
-  }
+    constraints: constraints,
+    dynamic_constraint: dyn_constraint,
+    endpoint: r.app.class.name.to_s,
+    redirect_status: redirect_status,
+    redirect_target: redirect_target
+  }.compact
 end
 
 def capture_method(method)

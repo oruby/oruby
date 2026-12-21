@@ -146,3 +146,63 @@ func TestBrowserAuthenticationRequest(t *testing.T) {
 		t.Fatal("explicit format should use Rails")
 	}
 }
+
+func TestConditionalGetNotModifiedAndHead(t *testing.T) {
+	router := NewRouter(nil)
+	body := []byte("<html><body>hello ibis</body></html>")
+	router.HandleExact("/cached", func(w http.ResponseWriter, r *http.Request, _ Params) error {
+		if !AnonymousHTML(r, []string{"example.test"}, false) {
+			return ErrFallback
+		}
+		WritePage(w, r, "", "", body, time.Now())
+		return nil
+	})
+
+	// Initial GET returns 200 and an ETag.
+	req1 := httptest.NewRequest(http.MethodGet, "http://example.test/cached", nil)
+	req1.Header.Set("Accept", "text/html")
+	w1 := httptest.NewRecorder()
+	if !router.ServeFast(w1, req1) || w1.Code != http.StatusOK || w1.Body.String() != string(body) {
+		t.Fatalf("initial GET = %d %q", w1.Code, w1.Body.String())
+	}
+	etag := w1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag header")
+	}
+
+	// Weak, strong, comma-separated, and wildcard If-None-Match all return 304.
+	strong := strings.TrimPrefix(etag, "W/")
+	before304 := Stats.NotModified.Load()
+	for _, inm := range []string{etag, strong, `"other", ` + etag, "*"} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.test/cached", nil)
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("If-None-Match", inm)
+		w := httptest.NewRecorder()
+		if !router.ServeFast(w, req) {
+			t.Fatalf("If-None-Match=%q fell back", inm)
+		}
+		if w.Code != http.StatusNotModified || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "" || w.Header().Get("ETag") != etag {
+			t.Fatalf("If-None-Match=%q -> code=%d len=%d cl=%q etag=%q", inm, w.Code, w.Body.Len(), w.Header().Get("Content-Length"), w.Header().Get("ETag"))
+		}
+	}
+	if got := Stats.NotModified.Load() - before304; got != 4 {
+		t.Fatalf("NotModified delta = %d, want 4", got)
+	}
+
+	// Non-matching If-None-Match returns 200 with full body.
+	reqMiss := httptest.NewRequest(http.MethodGet, "http://example.test/cached", nil)
+	reqMiss.Header.Set("Accept", "text/html")
+	reqMiss.Header.Set("If-None-Match", `"stale"`)
+	wMiss := httptest.NewRecorder()
+	if !router.ServeFast(wMiss, reqMiss) || wMiss.Code != http.StatusOK || wMiss.Body.String() != string(body) {
+		t.Fatalf("stale If-None-Match = %d %q", wMiss.Code, wMiss.Body.String())
+	}
+
+	// HEAD returns 200 with Content-Length and empty body.
+	reqHead := httptest.NewRequest(http.MethodHead, "http://example.test/cached", nil)
+	reqHead.Header.Set("Accept", "text/html")
+	wHead := httptest.NewRecorder()
+	if !router.ServeFast(wHead, reqHead) || wHead.Code != http.StatusOK || wHead.Body.Len() != 0 || wHead.Header().Get("Content-Length") == "" {
+		t.Fatalf("HEAD = %d len=%d cl=%q", wHead.Code, wHead.Body.Len(), wHead.Header().Get("Content-Length"))
+	}
+}

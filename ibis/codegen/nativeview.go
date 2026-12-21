@@ -295,13 +295,11 @@ func (c *pageCompiler) value(expr string) (string, bool) {
 
 func (c *pageCompiler) route(name string, ids []string) (string, bool) {
 	for _, r := range c.snap.Routes {
-		if r.Name != name || r.DynamicConstraint || len(r.Constraints) != 0 {
+		if r.Name != name || r.DynamicConstraint {
 			continue
 		}
-		for key := range r.Requirements {
-			if key != "controller" && key != "action" {
-				return "", false
-			}
+		if _, reason := validateRouteConstraints(r); reason != "" {
+			continue
 		}
 		pattern := strings.TrimSuffix(r.Pattern, "(.:format)")
 		var parts []string
@@ -1028,6 +1026,26 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 					return false
 				}
 				out.WriteString("} else {\n")
+			case strings.HasPrefix(stmt, "cache ") && strings.HasSuffix(stmt, " do"):
+				end, ok := findBlockEnd(nodes, i, false)
+				if !ok {
+					return false
+				}
+				keyExpr, ok := c.cacheKeyExpr(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(stmt, "cache "), " do")))
+				if !ok {
+					return false
+				}
+				islandsBefore := len(c.islands)
+				var inner strings.Builder
+				if !c.compileNodes(&inner, w, nodes[i+1:end], depth+1) {
+					return false
+				}
+				if len(c.islands) > islandsBefore {
+					fmt.Fprintf(out, "if err := view.RenderCachedErr(%s, %s, 0, func(%s *bytes.Buffer) error {\n%sreturn nil\n}); err != nil {\nreturn err\n}\n", w, keyExpr, w, inner.String())
+				} else {
+					fmt.Fprintf(out, "view.RenderCached(%s, %s, 0, func(%s *bytes.Buffer) {\n%s})\n", w, keyExpr, w, inner.String())
+				}
+				i = end
 			case stmt == "end":
 				if len(blocks) == 0 {
 					return false
@@ -1052,4 +1070,58 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 		}
 	}
 	return len(blocks) == 0
+}
+
+func (c *pageCompiler) cacheKeyExpr(expr string) (string, bool) {
+	if expr == "" {
+		return "", false
+	}
+	var rawParts []string
+	if strings.HasPrefix(expr, "[") && strings.HasSuffix(expr, "]") {
+		rawParts = splitRubyArgs(expr[1 : len(expr)-1])
+		if len(rawParts) == 0 {
+			return "", false
+		}
+	} else {
+		rawParts = splitRubyArgs(expr)
+		if len(rawParts) != 1 {
+			return "", false
+		}
+	}
+	goParts := []string{strconv.Quote(c.directory)}
+	if c.locale != nil {
+		goParts = append(goParts, `"loc:" + strconv.Itoa(localeIndex)`)
+	}
+	for _, part := range rawParts {
+		part = strings.TrimSpace(part)
+		if strings.Contains(part, ":") && !strings.HasPrefix(part, "\"") && !strings.HasPrefix(part, "'") {
+			// Reject keyword options such as expires_in:, if:, unless:, skip_digest:.
+			return "", false
+		}
+		if s, ok := literal(part); ok {
+			goParts = append(goParts, strconv.Quote(s))
+			continue
+		}
+		if b, ok := c.resolve(part); ok && !b.collection && !b.fresh && b.model != nil && b.goExpr != "" {
+			idExpr := c.recordID(b)
+			if idExpr == "" {
+				return "", false
+			}
+			goParts = append(goParts, strconv.Quote(b.model.RouteKey), "strconv.FormatInt("+idExpr+", 10)")
+			if updated := columnByName(b.model, "updated_at"); updated != nil {
+				if !nativeScalarColumns([]snapshot.Column{*updated}) || snapshot.GoType(updated.Type, updated.Nullable) != "time.Time" {
+					return "", false
+				}
+				c.useField(b.model, "updated_at")
+				goParts = append(goParts, "strconv.FormatInt("+b.goExpr+".UpdatedAt.UTC().UnixNano(), 10)")
+			}
+			continue
+		}
+		if v, ok := c.value(part); ok {
+			goParts = append(goParts, v)
+			continue
+		}
+		return "", false
+	}
+	return "view.CacheKey(" + strings.Join(goParts, ", ") + ")", true
 }

@@ -216,11 +216,11 @@ func anonymousJSON(r *http.Request, hosts []string, allowModern, allowQuery bool
 var jsonHost = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?$`)
 
 func anonymousRequest(r *http.Request, hosts []string, allowModern, allowQuery bool) bool {
-	if r.Method != http.MethodGet || (!allowQuery && r.URL.RawQuery != "") || r.URL.RawPath != "" || r.URL.ForceQuery ||
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || (!allowQuery && r.URL.RawQuery != "") || r.URL.RawPath != "" || r.URL.ForceQuery ||
 		(r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/")) || strings.Contains(r.URL.Path, "//") || r.ContentLength != 0 {
 		return false
 	}
-	for _, name := range []string{"Authorization", "Turbo-Frame", "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "Range", "X-Forwarded-Host", "X-Forwarded-Proto", "Origin", "X-HTTP-Method-Override", "X-Requested-With"} {
+	for _, name := range []string{"Authorization", "Turbo-Frame", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "Range", "X-Forwarded-Host", "X-Forwarded-Proto", "Origin", "X-HTTP-Method-Override", "X-Requested-With"} {
 		if r.Header.Get(name) != "" {
 			return false
 		}
@@ -347,16 +347,32 @@ func WriteJSONPage(w http.ResponseWriter, r *http.Request, body []byte, started 
 	writePage(w, r, "", "", "application/json; charset=utf-8", body, started)
 }
 
+func etagMatches(ifNoneMatch, etag string) bool {
+	if ifNoneMatch == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" {
+			return true
+		}
+		if strings.TrimPrefix(cand, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
+
 func writePage(w http.ResponseWriter, r *http.Request, cookie, preloads, contentType string, body []byte, started time.Time) {
 	h := w.Header()
-	h.Set("Content-Type", contentType)
 	h.Set("Cache-Control", "max-age=0, private, must-revalidate")
 	if contentType == "text/html; charset=utf-8" {
 		h.Set("Vary", "Accept, X-Requested-With")
 	}
-	h.Set("Content-Length", strconv.Itoa(len(body)))
 	digest := sha256.Sum256(body)
-	h.Set("ETag", `W/"`+hex.EncodeToString(digest[:16])+`"`)
+	etag := `W/"` + hex.EncodeToString(digest[:16]) + `"`
+	h.Set("ETag", etag)
 	if preloads != "" {
 		h.Set("Link", preloads)
 	}
@@ -367,9 +383,21 @@ func writePage(w http.ResponseWriter, r *http.Request, cookie, preloads, content
 	if cookie != "" {
 		h.Add("Set-Cookie", cookie)
 	}
-	RequestID()(SecurityHeaders()(func(w http.ResponseWriter, _ *http.Request, _ Params) error {
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		Stats.NotModified.Add(1)
+		RequestID()(SecurityHeaders()(func(w http.ResponseWriter, _ *http.Request, _ Params) error {
+			w.WriteHeader(http.StatusNotModified)
+			return nil
+		}))(w, r, Params{})
+		return
+	}
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	RequestID()(SecurityHeaders()(func(w http.ResponseWriter, r *http.Request, _ Params) error {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(body)
+		}
 		return nil
 	}))(w, r, Params{})
 }
