@@ -444,6 +444,9 @@ func serveStaticOrHealth(w http.ResponseWriter, r *http.Request, healthPath, pub
 		if rel != "" && rel != "." {
 			full := filepath.Join(publicDir, filepath.FromSlash(rel))
 			if info, err := os.Stat(full); err == nil && !info.IsDir() {
+				if strings.HasPrefix(clean, "/assets/") && w.Header().Get("Cache-Control") == "" {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
 				http.ServeFile(w, r, full)
 				return true
 			}

@@ -1045,7 +1045,7 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 				if !ok {
 					return false
 				}
-				keyExpr, ok := c.cacheKeyExpr(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(stmt, "cache "), " do")))
+				keyExpr, ttlExpr, ok := c.parseCacheBlock(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(stmt, "cache "), " do")))
 				if !ok {
 					return false
 				}
@@ -1058,9 +1058,9 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 					return false
 				}
 				if len(c.islands) > islandsBefore {
-					fmt.Fprintf(out, "if err := view.RenderCachedErr(%s, %s, 0, func(%s *bytes.Buffer) error {\n%sreturn nil\n}); err != nil {\nreturn err\n}\n", w, keyExpr, w, inner.String())
+					fmt.Fprintf(out, "if err := view.RenderCachedErr(%s, %s, %s, func(%s *bytes.Buffer) error {\n%sreturn nil\n}); err != nil {\nreturn err\n}\n", w, keyExpr, ttlExpr, w, inner.String())
 				} else {
-					fmt.Fprintf(out, "view.RenderCached(%s, %s, 0, func(%s *bytes.Buffer) {\n%s})\n", w, keyExpr, w, inner.String())
+					fmt.Fprintf(out, "view.RenderCached(%s, %s, %s, func(%s *bytes.Buffer) {\n%s})\n", w, keyExpr, ttlExpr, w, inner.String())
 				}
 				i = end
 			case stmt == "end":
@@ -1087,6 +1087,60 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 		}
 	}
 	return len(blocks) == 0
+}
+
+func parseCacheDuration(expr string) (string, bool) {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return "", false
+	}
+	if n, err := strconv.ParseInt(expr, 10, 64); err == nil && n > 0 {
+		return strconv.FormatInt(n, 10) + " * time.Second", true
+	}
+	numStr, unit, ok := strings.Cut(expr, ".")
+	if !ok {
+		return "", false
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(numStr), 10, 64)
+	if err != nil || n <= 0 {
+		return "", false
+	}
+	switch strings.TrimSpace(unit) {
+	case "second", "seconds":
+		return strconv.FormatInt(n, 10) + " * time.Second", true
+	case "minute", "minutes":
+		return strconv.FormatInt(n, 10) + " * time.Minute", true
+	case "hour", "hours":
+		return strconv.FormatInt(n, 10) + " * time.Hour", true
+	case "day", "days":
+		return strconv.FormatInt(n*24, 10) + " * time.Hour", true
+	default:
+		return "", false
+	}
+}
+
+func (c *pageCompiler) parseCacheBlock(expr string) (string, string, bool) {
+	args := splitRubyArgs(expr)
+	if len(args) == 0 || len(args) > 2 {
+		return "", "", false
+	}
+	ttlExpr := "0"
+	if len(args) == 2 {
+		k, v, ok := strings.Cut(args[1], ":")
+		if !ok || strings.TrimSpace(k) != "expires_in" {
+			return "", "", false
+		}
+		ttl, ok := parseCacheDuration(v)
+		if !ok {
+			return "", "", false
+		}
+		ttlExpr = ttl
+	}
+	keyExpr, ok := c.cacheKeyExpr(args[0])
+	if !ok {
+		return "", "", false
+	}
+	return keyExpr, ttlExpr, true
 }
 
 func (c *pageCompiler) cacheKeyExpr(expr string) (string, bool) {

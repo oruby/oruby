@@ -881,8 +881,18 @@ func GenerateRoutes(snap *snapshot.Snapshot, pkg string) ([]byte, error) {
 	return generateRoutes(snap, pkg, nil)
 }
 
+func supportedRailsVersion(v string) bool {
+	if v == "" {
+		return true
+	}
+	major, _, _ := strings.Cut(strings.TrimSpace(v), ".")
+	return major == "7" || major == "8"
+}
+
 func unsupportedApplication(snap *snapshot.Snapshot) string {
 	switch {
+	case !supportedRailsVersion(snap.App.RailsVersion):
+		return "unsupported Rails version: " + snap.App.RailsVersion
 	case snap.App.Environment != "production":
 		return "application environment is not production"
 	case !snap.Security.NativeSession:

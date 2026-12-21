@@ -133,3 +133,23 @@ func TestPhaseARoutingFastPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestRailsVersionGate(t *testing.T) {
+	if !supportedRailsVersion("") || !supportedRailsVersion("7.2.2") || !supportedRailsVersion("8.1.4") {
+		t.Fatal("expected Rails 7/8/empty to be supported")
+	}
+	if supportedRailsVersion("6.1.7") || supportedRailsVersion("9.0.0") {
+		t.Fatal("expected Rails 6 and 9 to be rejected")
+	}
+	snap := &snapshot.Snapshot{
+		App:    snapshot.AppConfig{RailsVersion: "6.1.7", Environment: "production"},
+		Routes: []snapshot.Route{{Verb: "GET", Pattern: "/up", Controller: "rails/health", Action: "show"}},
+	}
+	report := &CompilationReport{}
+	if _, err := generateRoutes(snap, "main", report); err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	if report.Native != 0 || len(report.Routes) != 1 || !strings.Contains(report.Routes[0].Reason, "unsupported Rails version") {
+		t.Fatalf("expected Rails version rejection, got %+v", report)
+	}
+}

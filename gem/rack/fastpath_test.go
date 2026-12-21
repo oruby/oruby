@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sync/atomic"
 	"testing"
@@ -130,5 +132,34 @@ func TestGuardedHTMLCacheAndFallback(t *testing.T) {
 	}
 	if fallbackCalls.Load() != 2 {
 		t.Fatalf("fallbackCalls = %d, want 2", fallbackCalls.Load())
+	}
+}
+
+func TestServeStaticPropshaftImmutableHeaders(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "app-abc123.js"), []byte("console.log(1);"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "robots.txt"), []byte("User-agent: *\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	recAsset := httptest.NewRecorder()
+	if !serveStaticOrHealth(recAsset, httptest.NewRequest(http.MethodGet, "/assets/app-abc123.js", nil), "", dir) {
+		t.Fatal("expected /assets/app-abc123.js to be served")
+	}
+	if cc := recAsset.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+		t.Fatalf("asset Cache-Control = %q", cc)
+	}
+
+	recRobots := httptest.NewRecorder()
+	if !serveStaticOrHealth(recRobots, httptest.NewRequest(http.MethodGet, "/robots.txt", nil), "", dir) {
+		t.Fatal("expected /robots.txt to be served")
+	}
+	if cc := recRobots.Header().Get("Cache-Control"); cc != "" {
+		t.Fatalf("robots.txt Cache-Control = %q, want empty", cc)
 	}
 }
