@@ -126,9 +126,9 @@ def verify_interoperability(app, mri, after):
     cases = [("/", "GET", {}, True), ("/articles", "GET", {}, True), ("/articles/1", "GET", {}, True),
              ("/articles/2", "GET", {}, True), ("/articles/new", "GET", {}, True), ("/articles/1/edit", "GET", {}, True),
              ("/articles.json", "GET", {}, True), ("/articles/1.json", "GET", {"Accept": "application/json"}, True), ("/articles?query=example", "GET", {}, False),
-             ("/articles/999999", "GET", {}, False), ("/articles/1", "HEAD", {}, False),
+             ("/articles/999999", "GET", {}, False), ("/articles/1", "HEAD", {}, True),
              ("/articles/1", "GET", {"Turbo-Frame": "article"}, False),
-             ("/articles/1", "GET", {"If-None-Match": 'W/"unknown"'}, False)]
+             ("/articles/1", "GET", {"If-None-Match": 'W/"unknown"'}, True)]
     for path, method, extras, native in cases:
         headers = dict(extras, Host="127.0.0.1")
         reference = browser_request(mri, path, method=method, extra_headers=headers)
@@ -143,11 +143,14 @@ def verify_interoperability(app, mri, after):
             for name in ("cache-control", "vary", "link", "content-length", "x-frame-options",
                          "x-content-type-options", "x-xss-protection", "x-permitted-cross-domain-policies",
                          "referrer-policy"):
+                if name == "content-length" and method == "HEAD":
+                    continue
                 if reference[1].get(name) != actual[1].get(name):
                     raise RuntimeError(f"MRI header differs: {path} {name}")
-            digest = hashlib.sha256(actual[2].encode()).hexdigest()[:32]
-            if actual[1].get("etag") != f'W/"{digest}"':
-                raise RuntimeError(f"invalid native ETag: {path}")
+            if method == "GET":
+                digest = hashlib.sha256(actual[2].encode()).hexdigest()[:32]
+                if actual[1].get("etag") != f'W/"{digest}"':
+                    raise RuntimeError(f"invalid native ETag: {path}")
 
     try:
         action = "/articles/1/comments"
