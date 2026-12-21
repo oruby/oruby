@@ -156,10 +156,104 @@ func TestNativeMutationLowering(t *testing.T) {
 		`INSERT INTO articles (title, body, created_at, updated_at) VALUES (?, ?, ?, ?)`,
 		`UPDATE articles SET title = ?, body = ?, updated_at = ? WHERE id = ?`,
 		`DELETE FROM articles WHERE id = ?`,
+		`view.DefaultFragmentCache.Clear()`,
 		`ibishttp.WriteMutationRedirect(w, r,`,
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("generated code missing %q:\n%s", want, code)
 		}
+	}
+}
+
+func TestNativeMutationSetModelCallback(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	setArticle := relationMethod(t, "set_article",
+		[]string{"Article", "params", "id", "find", "@article"},
+		[]byte{
+			byte(pure.OpENTER), 0, 0, 0,
+			byte(pure.OpGETCONST), 1, 0,
+			byte(pure.OpSSEND), 2, 1, 0,
+			byte(pure.OpLOADSYM), 3, 2,
+			byte(pure.OpGETIDX), 2,
+			byte(pure.OpSEND), 1, 3, 1,
+			byte(pure.OpSETIV), 1, 4,
+			byte(pure.OpRETURN), 1,
+		})
+	setArticle.TopLevelConstants = true
+
+	destroyAction := compiledTestMethod(t, vm, `
+		class MutSetDestroyController
+			def destroy
+			end
+		end
+	`, "MutSetDestroyController", "destroy")
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name:          "MutSetApp",
+			ModuleName:    "MutSetApp",
+			Environment:   "production",
+			DefaultLocale: "en",
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts:          []string{"example.test"},
+			SessionCookieName:     "_mut_session",
+			NativeSession:         true,
+			TurboDefaultSigner:    true,
+			DefaultSecurityHeader: true,
+		},
+		Middleware: []string{
+			"Rack::ETag",
+			"Rack::ConditionalGet",
+			"ActionDispatch::Session::CookieStore",
+			"ActionDispatch::RequestId",
+		},
+		Models: []snapshot.Model{
+			{
+				Name:        "Article",
+				TableName:   "articles",
+				Adapter:     "sqlite3",
+				PrimaryKey:  "id",
+				NativeRead:  true,
+				NativeForm:  true,
+				NativeWrite: true,
+				RouteKey:    "articles",
+				SingularKey: "article",
+				Columns: []snapshot.Column{
+					{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+					{Name: "title", Type: "string", ValueType: "ActiveModel::Type::String"},
+				},
+			},
+		},
+		Controllers: []snapshot.Controller{
+			{
+				Name:       "ArticlesController",
+				Path:       "articles",
+				Layout:     "application",
+				NativeView: true,
+				Actions:    []snapshot.Method{destroyAction},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "set_article", Method: &setArticle, Only: []string{"destroy"}},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "DELETE", Pattern: "/articles/:id(.:format)", RequiredParts: []string{"id"}, Controller: "articles", Action: "destroy", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+	}
+
+	report := &CompilationReport{}
+	src, err := generateRoutes(snap, "main", report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	if report.Native != 1 || report.Routes[0].FastPathKind != "mutation:destroy" {
+		t.Fatalf("expected native destroy with set_article callback, got %+v", report)
+	}
+	if !strings.Contains(string(src), "view.DefaultFragmentCache.Clear()") {
+		t.Fatalf("expected cache clear in mutation handler:\n%s", src)
 	}
 }

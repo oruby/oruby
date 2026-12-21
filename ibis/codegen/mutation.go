@@ -108,13 +108,23 @@ func compileMutationRoute(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot
 	if controller == nil {
 		return nil, "controller missing"
 	}
+	var model = modelForController(snap, r.Controller)
+	if model == nil || !model.NativeWrite || !model.NativeForm {
+		return nil, "model does not support native writes"
+	}
 	for _, cb := range controller.Callbacks {
 		if (len(cb.Only) != 0 && !containsString(cb.Only, r.Action)) || containsString(cb.Except, r.Action) {
 			continue
 		}
-		if !supportedFrameworkCallback(cb) {
-			return nil, "unsupported mutation callback: " + cb.Kind + " " + cb.Filter
+		if supportedFrameworkCallback(cb) {
+			continue
 		}
+		if (kind == "update" || kind == "destroy") && cb.Kind == "before" && cb.Method != nil {
+			if p := lowerQuery(vm, snap, *cb.Method); p != nil && p.Model == model && p.Param == "id" {
+				continue
+			}
+		}
+		return nil, "unsupported mutation callback: " + cb.Kind + " " + cb.Filter
 	}
 	var action snapshot.Method
 	for _, m := range controller.Actions {
@@ -122,10 +132,6 @@ func compileMutationRoute(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot
 			action = m
 			break
 		}
-	}
-	model := modelForController(snap, r.Controller)
-	if model == nil || !model.NativeWrite || !model.NativeForm {
-		return nil, "model does not support native writes"
 	}
 	if model.Adapter != "sqlite3" && model.Adapter != "postgresql" {
 		return nil, "unsupported mutation database adapter"
@@ -204,6 +210,7 @@ func emitMutationHandler(b *bytes.Buffer, page *compiledPage, adapter string) {
 				fmt.Sprintf("DELETE FROM %s WHERE %s = ?", m.Model.TableName, m.Model.PrimaryKey))
 		}
 		b.WriteString("if err != nil || n != 1 { return ibishttp.ErrFallback }\n")
+		b.WriteString("view.DefaultFragmentCache.Clear()\n")
 		fmt.Fprintf(b, "ibishttp.WriteMutationRedirect(w, r, %q, http.StatusSeeOther, started)\nreturn nil\n}", m.RedirectBase)
 	} else {
 		for _, col := range m.Columns {
@@ -277,6 +284,7 @@ func emitMutationHandler(b *bytes.Buffer, page *compiledPage, adapter string) {
 				fmt.Fprintf(b, "res, err := rwDB.ExecContext(r.Context(), %q, %s)\nif err != nil { return ibishttp.ErrFallback }\nnewID, err := res.LastInsertId()\nif err != nil || newID <= 0 { return ibishttp.ErrFallback }\n",
 					sqlStmt, strings.Join(args, ", "))
 			}
+			b.WriteString("view.DefaultFragmentCache.Clear()\n")
 			fmt.Fprintf(b, "ibishttp.WriteMutationRedirect(w, r, %q + \"/\" + strconv.FormatInt(newID, 10), http.StatusSeeOther, started)\nreturn nil\n}", m.RedirectBase)
 		} else {
 			var sets, args []string
@@ -302,6 +310,7 @@ func emitMutationHandler(b *bytes.Buffer, page *compiledPage, adapter string) {
 					sqlStmt, strings.Join(args, ", "))
 			}
 			b.WriteString("if err != nil || n != 1 { return ibishttp.ErrFallback }\n")
+			b.WriteString("view.DefaultFragmentCache.Clear()\n")
 			fmt.Fprintf(b, "ibishttp.WriteMutationRedirect(w, r, %q + \"/\" + strconv.FormatInt(id, 10), http.StatusSeeOther, started)\nreturn nil\n}", m.RedirectBase)
 		}
 	}
