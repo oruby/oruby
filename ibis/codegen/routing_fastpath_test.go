@@ -219,3 +219,21 @@ func TestMiddlewareProbeAndTestEnv(t *testing.T) {
 		t.Fatalf("expected ignored middleware to allow native lowering, got %+v", repIgnored)
 	}
 }
+
+func TestEarlierRouteOverlapConstraintAware(t *testing.T) {
+	earlier := snapshot.Route{Verb: "GET", Pattern: "/u/avatar(/:id)(.:format)", Controller: "users"}
+	candidate := snapshot.Route{
+		Verb:    "GET",
+		Pattern: "/:shortcode/:project_nickname/tickets(.:format)",
+		Constraints: map[string]string{
+			"shortcode": "(?-mix:(?!(?i)(privacy|auth)\\z)[A-Za-z][A-Za-z0-9\\-]{1,54}[A-Za-z0-9])",
+		},
+	}
+	if earlierRouteOverlap(earlier, candidate, map[string]bool{"shortcode": true, "project_nickname": true}) {
+		t.Fatal("expected /u/avatar(/:id) not to overlap 3-char :shortcode constraint")
+	}
+	reserved := snapshot.Route{Verb: "GET", Pattern: "/auth/callback", Controller: "omni_auth/sessions"}
+	if earlierRouteOverlap(reserved, candidate, map[string]bool{"shortcode": true, "project_nickname": true}) {
+		t.Fatal("expected excluded /auth/callback not to overlap :shortcode constraint")
+	}
+}

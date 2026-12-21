@@ -650,3 +650,41 @@ func TestCanCanCanAbilityIslandAndSlugOrIDLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestCurrentHelperAliasContextGuard(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	currentProjectMethod := compiledTestMethod(t, vm, `
+		class AccGuardCtrl
+			def current_project
+				@project || Current.project
+			end
+		end
+	`, "AccGuardCtrl", "current_project")
+	currentProjectMethod.TopLevelConstants = true
+
+	reqAccounting := compiledTestMethod(t, vm, `
+		class AccGuardCtrl
+			def require_accounting_active!
+				return if current_project&.accounting_active?
+				head :forbidden
+			end
+		end
+	`, "AccGuardCtrl", "require_accounting_active!")
+	reqAccounting.TopLevelConstants = true
+
+	ctrl := &snapshot.Controller{
+		Name:    "AccountingController",
+		Methods: []snapshot.Method{currentProjectMethod},
+	}
+	if resolveCurrentHelperAlias(vm, ctrl, "current_project") != "Current.project" {
+		t.Fatalf("expected Current.project alias, got %q", resolveCurrentHelperAlias(vm, ctrl, "current_project"))
+	}
+	if !isCurrentContextGuardCallback(vm, ctrl, reqAccounting, map[string]bool{"Current.project": true}) {
+		t.Fatal("expected require_accounting_active! to qualify as Current context guard when Current.project is set")
+	}
+	if isCurrentContextGuardCallback(vm, ctrl, reqAccounting, map[string]bool{}) {
+		t.Fatal("expected require_accounting_active! to be rejected when Current.project is not set")
+	}
+}

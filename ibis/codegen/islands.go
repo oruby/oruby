@@ -174,22 +174,90 @@ func isUnsetCurrentGuard(vm *pure.MrbState, method snapshot.Method, setCurrentAt
 	return !setCurrentAttrs[constName+"."+attr]
 }
 
+// resolveCurrentHelperAlias checks whether a 0-arg controller helper (such as
+// `def current_project; @project || Current.project; end`) is a read-only
+// alias for a `Current.<attr>` attribute and returns `"Current.<attr>"`.
+func resolveCurrentHelperAlias(vm *pure.MrbState, controller *snapshot.Controller, name string) string {
+	if vm == nil || controller == nil || name == "" {
+		return ""
+	}
+	for _, m := range controller.Methods {
+		if m.Name != name || !m.TopLevelConstants {
+			continue
+		}
+		d, rawOps := decodeOuterIrepOps(vm, m)
+		if d == nil || len(rawOps) < 4 {
+			return ""
+		}
+		var ops []pure.Insn
+		for _, op := range rawOps {
+			if op.Op != pure.OpDEBUG {
+				ops = append(ops, op)
+			}
+		}
+		for _, op := range ops {
+			switch op.Op {
+			case pure.OpSETIV, pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST, pure.OpLAMBDA, pure.OpBLOCK:
+				return ""
+			}
+		}
+		for i := range d.irep.Syms {
+			switch d.symbol(uint16(i)) {
+			case "params", "session", "cookies", "save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete":
+				return ""
+			}
+		}
+		for i := 0; i+1 < len(ops); i++ {
+			if ops[i].Op == pure.OpGETCONST && d.symbol(ops[i].B) == "Current" &&
+				d.call(ops[i+1], ops[i].A, d.symbol(ops[i+1].B), 0) {
+				attr := d.symbol(ops[i+1].B)
+				if attr != "" {
+					return "Current." + attr
+				}
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
 // isCurrentContextGuardCallback reports whether method is a read-only
-// before_action guard starting with `return unless Current.<attr> ...` where
-// Current.<attr> IS populated on this route (e.g. enforce_subscription_expiration_access).
-func isCurrentContextGuardCallback(vm *pure.MrbState, method snapshot.Method, setCurrentAttrs map[string]bool) bool {
-	d, ops := decodeOuterIrepOps(vm, method)
-	if d == nil || len(ops) < 5 {
+// before_action guard starting with `return unless Current.<attr> ...` or
+// `return if current_project&.flag?` where that Current attribute IS populated
+// on this route (e.g. enforce_subscription_expiration_access, require_accounting_active!).
+func isCurrentContextGuardCallback(vm *pure.MrbState, controller *snapshot.Controller, method snapshot.Method, setCurrentAttrs map[string]bool) bool {
+	d, rawOps := decodeOuterIrepOps(vm, method)
+	if d == nil || len(rawOps) < 5 {
 		return false
 	}
-	if ops[0].Op != pure.OpENTER || ops[1].Op != pure.OpGETCONST ||
-		!d.call(ops[2], ops[1].A, d.symbol(ops[2].B), 0) ||
-		ops[3].Op != pure.OpJMPNOT || ops[3].A != ops[1].A {
+	var ops []pure.Insn
+	for _, op := range rawOps {
+		if op.Op != pure.OpDEBUG {
+			ops = append(ops, op)
+		}
+	}
+	if len(ops) < 5 || ops[0].Op != pure.OpENTER {
 		return false
 	}
-	constName := d.symbol(ops[1].B)
-	attr := d.symbol(ops[2].B)
-	if constName == "" || attr == "" || !setCurrentAttrs[constName+"."+attr] {
+	matched := false
+	if ops[1].Op == pure.OpGETCONST &&
+		d.call(ops[2], ops[1].A, d.symbol(ops[2].B), 0) &&
+		ops[3].Op == pure.OpJMPNOT && ops[3].A == ops[1].A {
+		constName := d.symbol(ops[1].B)
+		attr := d.symbol(ops[2].B)
+		matched = constName != "" && attr != "" && setCurrentAttrs[constName+"."+attr]
+	} else if d.selfCall(ops[1], ops[1].A) {
+		if key := resolveCurrentHelperAlias(vm, controller, d.symbol(ops[1].B)); key != "" && setCurrentAttrs[key] {
+			reg := ops[1].A
+			for i := 2; i < len(ops) && i < 7; i++ {
+				if (ops[i].Op == pure.OpJMPIF || ops[i].Op == pure.OpJMPNOT) && ops[i].A == reg {
+					matched = true
+					break
+				}
+			}
+		}
+	}
+	if !matched {
 		return false
 	}
 	for _, op := range ops {

@@ -33,9 +33,111 @@ type contextUpdateSpec struct {
 	idExpr    string
 }
 
+type resourceSetterSpec struct {
+	paramName    string
+	isSlug       bool
+	tableName    string
+	fkColumn     string
+	ownerExpr    string
+	hasUpdatedAt bool
+}
+
+// extractReadOnlyResourceSetter recognizes a read-only `set_<resource>`
+// before_action (e.g. `set_ticket`, `set_book`, `set_notification`) that loads
+// an @ivar from a proved context collection (`Current.project.<assoc>` or
+// `Current.user.<assoc>`) using a path parameter (`params[:id]`).
+func extractReadOnlyResourceSetter(vm *pure.MrbState, snap *snapshot.Snapshot, controller *snapshot.Controller, auth *authPlan, method snapshot.Method, requiredParts []string) (*resourceSetterSpec, bool) {
+	if auth == nil || !method.TopLevelConstants || !strings.HasPrefix(method.Name, "set_") {
+		return nil, false
+	}
+	d, rawOps := decodeOuterIrepOps(vm, method)
+	if d == nil || len(rawOps) < 5 {
+		return nil, false
+	}
+	for _, op := range rawOps {
+		switch op.Op {
+		case pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST, pure.OpLAMBDA, pure.OpBLOCK:
+			return nil, false
+		}
+	}
+	syms := map[string]bool{}
+	hasFinder := false
+	for i := range d.irep.Syms {
+		sym := d.symbol(uint16(i))
+		syms[sym] = true
+		switch sym {
+		case "save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete",
+			"redirect_to", "render", "head", "session", "cookies":
+			return nil, false
+		case "find", "find_by", "find_by!":
+			hasFinder = true
+		}
+	}
+	if !hasFinder {
+		return nil, false
+	}
+	paramName := ""
+	for _, p := range requiredParts {
+		if p != "shortcode" && p != "nickname" && p != "project_nickname" && p != "locale" && syms[p] {
+			paramName = p
+			break
+		}
+	}
+	if paramName == "" {
+		return nil, false
+	}
+
+	isSlug := syms["friendly"] || syms["slug"] || syms["shortcode"]
+	bindings := auth.bindings(snap)
+	tryOwner := func(ctxKey string) (*resourceSetterSpec, bool) {
+		b, ok := bindings[ctxKey]
+		if !ok || b.model == nil {
+			return nil, false
+		}
+		ownerExpr, col := auth.field(snap, ctxKey+".id", "int64")
+		if col == nil || ownerExpr == "" {
+			return nil, false
+		}
+		for _, assoc := range b.model.Associations {
+			if assoc.Macro != "has_many" || assoc.Polymorphic || !syms[assoc.Name] {
+				continue
+			}
+			target := modelByName(snap, assoc.ClassName)
+			if target == nil || target.Adapter != "postgresql" {
+				continue
+			}
+			fk := columnByName(target, assoc.ForeignKey)
+			if fk == nil || snapshot.GoType(fk.Type, fk.Nullable) != "int64" {
+				continue
+			}
+			return &resourceSetterSpec{
+				paramName:    paramName,
+				isSlug:       isSlug,
+				tableName:    target.TableName,
+				fkColumn:     assoc.ForeignKey,
+				ownerExpr:    ownerExpr,
+				hasUpdatedAt: columnByName(target, "updated_at") != nil,
+			}, true
+		}
+		return nil, false
+	}
+
+	if syms["current_project"] || syms["project"] {
+		if spec, ok := tryOwner("Current.project"); ok {
+			return spec, true
+		}
+	}
+	for _, cand := range []string{"Current.user", "current_user"} {
+		if spec, ok := tryOwner(cand); ok {
+			return spec, true
+		}
+	}
+	return nil, false
+}
+
 // tryLowerAuthCachedHTML builds a 1-RTT Postgres version-validated HTML cache
 // plan for authenticated GET routes whose controller action has no side effects.
-func tryLowerAuthCachedHTML(vm *pure.MrbState, snap *snapshot.Snapshot, controller *snapshot.Controller, action snapshot.Method, auth *authPlan, abilityChecks []abilityCheck, plan *queryPlan) *authCachedHTMLPlan {
+func tryLowerAuthCachedHTML(vm *pure.MrbState, snap *snapshot.Snapshot, controller *snapshot.Controller, action snapshot.Method, auth *authPlan, abilityChecks []abilityCheck, resourceSetters []resourceSetterSpec, plan *queryPlan) *authCachedHTMLPlan {
 	if auth == nil || auth.query == nil || auth.query.Model == nil || auth.query.Model.Adapter != "postgresql" {
 		return nil
 	}
@@ -100,6 +202,9 @@ func tryLowerAuthCachedHTML(vm *pure.MrbState, snap *snapshot.Snapshot, controll
 				addVersionTable(plan.Model.TableName, assoc.ForeignKey, ownerExpr, columnByName(plan.Model, "updated_at") != nil)
 			}
 		}
+	}
+	for _, rs := range resourceSetters {
+		addVersionTable(rs.tableName, rs.fkColumn, rs.ownerExpr, rs.hasUpdatedAt)
 	}
 	if userModel != nil {
 		for _, assoc := range userModel.Associations {

@@ -56,15 +56,15 @@ func NewAnonymousHTMLCache(maxEntries int) *AnonymousHTMLCache {
 }
 
 var (
-	htmlTokenMetaRx   = regexp.MustCompile(`<meta name="(csrf-token|csp-nonce)" content="([^"]*)"`)
-	htmlTagNonceRx    = regexp.MustCompile(`<(?:script|style)\b[^>]*\bnonce="([^"]*)"`)
-	htmlInputTagRx    = regexp.MustCompile(`<input\b[^>]*>`)
-	htmlAttrNameRx    = regexp.MustCompile(`\bname="([^"]*)"`)
-	htmlAttrValueRx   = regexp.MustCompile(`\bvalue="([^"]*)"`)
-	htmlFormOpenRx    = regexp.MustCompile(`(?is)<form\b[^>]*>`)
-	htmlFormCloseRx   = regexp.MustCompile(`(?is)</form>`)
-	htmlAttrActionRx  = regexp.MustCompile(`(?is)\baction="([^"]*)"`)
-	htmlAttrMethodRx  = regexp.MustCompile(`(?is)\bmethod="([^"]*)"`)
+	htmlTokenMetaRx  = regexp.MustCompile(`<meta name="(csrf-token|csp-nonce)" content="([^"]*)"`)
+	htmlTagNonceRx   = regexp.MustCompile(`<(?:script|style)\b[^>]*\bnonce="([^"]*)"`)
+	htmlInputTagRx   = regexp.MustCompile(`<input\b[^>]*>`)
+	htmlAttrNameRx   = regexp.MustCompile(`\bname="([^"]*)"`)
+	htmlAttrValueRx  = regexp.MustCompile(`\bvalue="([^"]*)"`)
+	htmlFormOpenRx   = regexp.MustCompile(`(?is)<form\b[^>]*>`)
+	htmlFormCloseRx  = regexp.MustCompile(`(?is)</form>`)
+	htmlAttrActionRx = regexp.MustCompile(`(?is)(?:^|\s)action="([^"]*)"`)
+	htmlAttrMethodRx = regexp.MustCompile(`(?is)(?:^|\s)method="([^"]*)"`)
 )
 
 type tokenMatch struct {

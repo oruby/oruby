@@ -39,6 +39,7 @@ type compiledPage struct {
 	contextGuardIslands  []string
 	hostContextIslands   []hostContextIsland
 	abilityChecks        []abilityCheck
+	resourceSetters      []resourceSetterSpec
 	staticHeaders        map[string]string
 	controllerName       string
 	constraints          map[string]routeConstraint
@@ -464,6 +465,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	var contextGuardIslands []string
 	var hostContextIslands []hostContextIsland
 	var abilityChecks []abilityCheck
+	var resourceSetters []resourceSetterSpec
 	var staticHeaders map[string]string
 	var optionalAuthCookies []string
 	setCurrentAttrs := map[string]bool{}
@@ -589,10 +591,16 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			}
 		}
 		if cb.Kind == "before" && cb.Method != nil && !cb.DynamicCondition && cb.Filter != "" {
+			if auth != nil {
+				if rs, ok := extractReadOnlyResourceSetter(vm, snap, controller, auth, *cb.Method, r.RequiredParts); ok {
+					resourceSetters = append(resourceSetters, *rs)
+					continue
+				}
+			}
 			if isUnsetCurrentGuard(vm, *cb.Method, setCurrentAttrs) {
 				continue
 			}
-			if auth != nil && isCurrentContextGuardCallback(vm, *cb.Method, setCurrentAttrs) {
+			if auth != nil && isCurrentContextGuardCallback(vm, controller, *cb.Method, setCurrentAttrs) {
 				if !containsString(contextGuardIslands, cb.Filter) {
 					contextGuardIslands = append(contextGuardIslands, cb.Filter)
 				}
@@ -671,12 +679,34 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		if auth == nil || jsonFormat || variant != nil {
 			return nil, false
 		}
-		ac := tryLowerAuthCachedHTML(vm, snap, controller, action, auth, abilityChecks, p)
+		ac := tryLowerAuthCachedHTML(vm, snap, controller, action, auth, abilityChecks, resourceSetters, p)
 		if ac == nil {
 			return nil, false
 		}
 		paths, ok := pagePathParameters(auth, &queryPlan{}, locale)
-		if !ok || len(paths) != len(r.RequiredParts) {
+		if !ok {
+			return nil, false
+		}
+		for _, rs := range resourceSetters {
+			typ := "int64"
+			if rs.isSlug {
+				typ = "string"
+			}
+			found := false
+			for _, p := range paths {
+				if p.name == rs.paramName {
+					if p.typ != typ {
+						return nil, false
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				paths = append(paths, pathParameter{name: rs.paramName, typ: typ})
+			}
+		}
+		if len(paths) != len(r.RequiredParts) {
 			return nil, false
 		}
 		pattern := strings.TrimSuffix(r.Pattern, "(.:format)")
@@ -704,6 +734,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			hostGuardIslands:    hostGuardIslands,
 			contextGuardIslands: contextGuardIslands,
 			abilityChecks:       abilityChecks,
+			resourceSetters:     resourceSetters,
 			controllerName:      controller.Name,
 			constraints:         constraints,
 			sessionAccess:       controller.NativeSessionAccess,
@@ -739,6 +770,12 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 				return cp, ""
 			}
 			return nil, "unsupported action bytecode"
+		}
+		if len(resourceSetters) > 0 {
+			if cp, ok := buildAuthCachedHTMLPage(nil); ok {
+				return cp, ""
+			}
+			return nil, "unsupported resource setter"
 		}
 		plan = &queryPlan{}
 	}
@@ -851,6 +888,12 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}
 		r.Pattern = strings.TrimSuffix(r.Pattern, "(.:format)") + ".json"
 		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: code, allowModern: hasBrowserPolicy, json: true, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+	}
+	if len(resourceSetters) > 0 {
+		if cp, ok := buildAuthCachedHTMLPage(plan); ok {
+			return cp, ""
+		}
+		return nil, "unsupported resource setter"
 	}
 	viewSource, ok := compiler.view(r.Controller + "/" + r.Action + ".html.erb")
 	layoutSource, layoutOK := compiler.view("layouts/" + resolvedLayout + ".html.erb")
@@ -970,6 +1013,7 @@ func earlierRouteOverlap(earlier, candidate snapshot.Route, slugPaths map[string
 		}
 		return strings.Split(strings.TrimPrefix(pattern, "/"), "/")
 	}
+	constraints, _ := validateRouteConstraints(candidate)
 	a, b := parts(earlier.Pattern), parts(candidate.Pattern)
 	for i := 0; i < min(len(a), len(b)); i++ {
 		if strings.ContainsAny(a[i], "*()") {
@@ -984,6 +1028,16 @@ func earlierRouteOverlap(earlier, candidate snapshot.Route, slugPaths map[string
 			if slugPaths[name] {
 				if !slugSegment.MatchString(literal) {
 					return false
+				}
+				if earlier.Controller != "" {
+					if c, ok := constraints[name]; ok {
+						if c.allow != "" && !regexp.MustCompile(c.allow).MatchString(literal) {
+							return false
+						}
+						if c.exclude != "" && regexp.MustCompile(c.exclude).MatchString(literal) {
+							return false
+						}
+					}
 				}
 			} else {
 				id, err := strconv.ParseInt(literal, 10, 64)
@@ -1696,6 +1750,16 @@ func emitRouteConstraints(b *bytes.Buffer, page *compiledPage) {
 		seen[path.name] = true
 		emitSingleConstraint(b, path.name, path.typ, page.constraints[path.name])
 	}
+	for _, rs := range page.resourceSetters {
+		if !seen[rs.paramName] {
+			seen[rs.paramName] = true
+			typ := "int64"
+			if rs.isSlug {
+				typ = "string"
+			}
+			emitSingleConstraint(b, rs.paramName, typ, page.constraints[rs.paramName])
+		}
+	}
 	for name, custom := range page.constraints {
 		if !seen[name] {
 			emitSingleConstraint(b, name, "", custom)
@@ -2078,6 +2142,9 @@ closeDB := func() { db.Close() }
 				}
 			}
 			fmt.Fprintf(&b, "%s, verKey, err := %sAuthCacheLoad(%s); if err != nil { return ibishttp.ErrFallback }\n", fusedRecordVars(page), page.name, loadArgs)
+			for _, lookup := range page.auth.lookups {
+				fmt.Fprintf(&b, "_ = %s\n", lookup.variable)
+			}
 			if page.auth.wardenScope != "" {
 				if page.auth.wardenPasswordNullable {
 					b.WriteString("if !identity.EncryptedPassword.Valid || !ibishttp.VerifyWardenSalt(identity.EncryptedPassword.String, wardenSalt) { return ibishttp.ErrFallback }\n")
@@ -2358,6 +2425,9 @@ closeDB := func() { db.Close() }
 				}
 			}
 			fmt.Fprintf(&b, "%s, verKey, err := %sAuthCacheLoad(%s); if err != nil { return ibishttp.ErrFallback }\n", fusedRecordVars(page), page.name, loadArgs)
+			for _, lookup := range page.auth.lookups {
+				fmt.Fprintf(&b, "_ = %s\n", lookup.variable)
+			}
 			if page.auth.wardenScope != "" {
 				if page.auth.wardenPasswordNullable {
 					b.WriteString("if !identity.EncryptedPassword.Valid || !ibishttp.VerifyWardenSalt(identity.EncryptedPassword.String, wardenSalt) { return ibishttp.ErrFallback }\n")

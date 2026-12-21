@@ -411,3 +411,51 @@ func TestTenantRouteAuthCachedHTMLWithContextGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestResourceSetterAuthCachedHTML(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	setTicket := compiledTestMethod(t, vm, `
+		class ResSetterCtrl
+			def set_ticket
+				@project = current_project
+				@ticket = @project.tickets.find(params[:id])
+			end
+		end
+	`, "ResSetterCtrl", "set_ticket")
+	setTicket.TopLevelConstants = true
+
+	snap := &snapshot.Snapshot{
+		Models: []snapshot.Model{
+			{
+				Name: "Project", TableName: "projects", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+				Columns: []snapshot.Column{{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"}},
+				Associations: []snapshot.Association{
+					{Name: "tickets", Macro: "has_many", ClassName: "Ticket", ForeignKey: "project_id", NativeCollection: true},
+				},
+			},
+			{
+				Name: "Ticket", TableName: "tickets", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+				Columns: []snapshot.Column{
+					{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+					{Name: "project_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+					{Name: "updated_at", Type: "datetime"},
+				},
+			},
+		},
+		CurrentContexts: []snapshot.CurrentContext{{Name: "Current", Attribute: "project"}},
+	}
+	auth := &authPlan{
+		query: &queryPlan{Model: &snap.Models[0]},
+		lookups: []contextRecord{{
+			context:  snapshot.CurrentContext{Name: "Current", Attribute: "project"},
+			query:    &queryPlan{Model: &snap.Models[0]},
+			variable: "context0",
+		}},
+	}
+	spec, ok := extractReadOnlyResourceSetter(vm, snap, &snapshot.Controller{Path: "tickets"}, auth, setTicket, []string{"shortcode", "project_nickname", "id"})
+	if !ok || spec.tableName != "tickets" || spec.fkColumn != "project_id" || spec.paramName != "id" || spec.isSlug {
+		t.Fatalf("unexpected resource setter spec: ok=%v spec=%+v", ok, spec)
+	}
+}
