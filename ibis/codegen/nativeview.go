@@ -41,6 +41,7 @@ type pageCompiler struct {
 	fields           map[string]map[string]bool
 	failure          string
 	directory        string
+	locale           *localePlan
 }
 
 func (c *pageCompiler) view(name string) (string, bool) {
@@ -230,6 +231,9 @@ func (c *pageCompiler) value(expr string) (string, bool) {
 	if v, ok := literal(expr); ok {
 		return strconv.Quote(v), true
 	}
+	if expr == "I18n.locale" && c.locale != nil {
+		return c.locale.pageName + "LocaleNames[localeIndex]", true
+	}
 	if c.snap.App.NativeI18n {
 		for _, name := range []string{"t", "translate", "I18n.t"} {
 			var keyExpr string
@@ -243,6 +247,9 @@ func (c *pageCompiler) value(expr string) (string, bool) {
 			key, ok := literal(keyExpr)
 			if !ok || strings.HasPrefix(key, ".") || strings.HasSuffix(key, "_html") || strings.HasSuffix(key, ".html") {
 				return "", false
+			}
+			if c.locale != nil {
+				return localeTranslationExpr(c, key)
 			}
 			translation, ok := c.snap.I18n[c.snap.App.DefaultLocale][key]
 			if ok && !strings.Contains(translation, "%{") {
@@ -441,6 +448,9 @@ func (c *pageCompiler) expression(out *strings.Builder, w, expr string) bool {
 		return true
 	}
 	if strings.HasPrefix(expr, "pluralize(") && strings.HasSuffix(expr, ")") {
+		if c.locale != nil {
+			return false
+		}
 		args := splitRubyArgs(expr[len("pluralize(") : len(expr)-1])
 		if len(args) != 2 || !strings.HasSuffix(args[0], ".size") {
 			return false
@@ -813,7 +823,7 @@ func (c *pageCompiler) formField(out *strings.Builder, w, expr string) bool {
 }
 
 func (c *pageCompiler) startForm(out *strings.Builder, w, expr string) bool {
-	if c.form != nil {
+	if c.form != nil || c.locale != nil {
 		return false
 	}
 	argsText, block, ok := strings.Cut(expr, " do |")

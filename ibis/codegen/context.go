@@ -78,24 +78,24 @@ func (a *authPlan) bindings(snap *snapshot.Snapshot) map[string]contextBinding {
 	return result
 }
 
-func (a *authPlan) value(snap *snapshot.Snapshot, path string) string {
+func (a *authPlan) field(snap *snapshot.Snapshot, path string, typ string) (string, *snapshot.Column) {
 	dot := strings.LastIndexByte(path, '.')
 	if dot < 0 {
-		return ""
+		return "", nil
 	}
 	b, ok := a.bindings(snap)[path[:dot]]
-	if !ok {
-		return ""
+	if !ok || b.model == nil {
+		return "", nil
 	}
 	field := path[dot+1:]
 	// Rails' id accessor denotes the primary key, even for models whose
 	// primary key has another name. The current typed id proof is int64.
 	if field == "id" && b.model.PrimaryKey != "id" {
-		return ""
+		return "", nil
 	}
 	col := columnByName(b.model, field)
-	if col == nil || snapshot.GoType(col.Type, col.Nullable) != "int64" || !nativeScalarColumns([]snapshot.Column{*col}) {
-		return ""
+	if col == nil || (snapshot.GoType(col.Type, col.Nullable) != typ && !(typ == "string" && snapshot.GoType(col.Type, col.Nullable) == "sql.NullString")) || !nativeScalarColumns([]snapshot.Column{*col}) {
+		return "", nil
 	}
 	if a.requiredFields == nil {
 		a.requiredFields = map[string]map[string]bool{}
@@ -107,7 +107,12 @@ func (a *authPlan) value(snap *snapshot.Snapshot, path string) string {
 	if b.association != nil {
 		b.query.association(b.association)
 	}
-	return b.expr + "." + goIdent(field)
+	return b.expr + "." + goIdent(field), col
+}
+
+func (a *authPlan) value(snap *snapshot.Snapshot, path string) string {
+	value, _ := a.field(snap, path, "int64")
+	return value
 }
 
 func (a *authPlan) input(snap *snapshot.Snapshot, in queryInput) string {
@@ -322,6 +327,7 @@ func (a *authPlan) lowerContextCallback(vm *pure.MrbState, snap *snapshot.Snapsh
 	d.pathInterpolation = snap.App.NativeStringHelpers
 	d.pathDowncase = snap.App.NativeStringDowncase
 	d.pathParameters = snap.App.NativePathParams
+	d.requestHost = snap.App.NativeRequestHost
 	plan = d.lowerRelation(snap, plan, ops, rhs.A)
 	if plan == nil || (plan.Param == "" && !plan.UniqueLookup) || plan.Fresh {
 		return false
@@ -467,7 +473,7 @@ func pathParameters(auth *authPlan, plan *queryPlan) ([]pathParameter, bool) {
 				return nil, false
 			}
 			for _, in := range lookup.query.inputs() {
-				if in.Current {
+				if in.Current || in.Host {
 					continue
 				}
 				if !add(in.Name, in.Type) || !add(in.JoinParam, "string") {
@@ -510,7 +516,9 @@ func emitContextInputs(b *bytes.Buffer, page *compiledPage) {
 				continue
 			}
 			name := contextInputName(i, j)
-			if in.Type == "int64" {
+			if in.Host {
+				fmt.Fprintf(b, "%s, ok := ibishttp.RequestHost(r); if !ok { return ibishttp.ErrFallback }\n", name)
+			} else if in.Type == "int64" {
 				fmt.Fprintf(b, "%s, err := strconv.ParseInt(params.Get(%q), 10, 64); if err != nil || %s <= 0 { return ibishttp.ErrFallback }\n", name, in.Name, name)
 			} else {
 				fmt.Fprintf(b, "%s := %s\n", name, contextInputExpression(in))
@@ -598,4 +606,18 @@ func emitExistenceCheck(b *bytes.Buffer, snap *snapshot.Snapshot, name string, p
 		fmt.Fprintf(b, "rows, err := stmt.QueryContext(ctx%s); if err != nil { return false, err }; found := rows.Next(); if err := rows.Close(); err != nil { return false, err }; return found, rows.Err()\n", args)
 	}
 	b.WriteString("}\n")
+}
+
+// hostParameter recognizes the Rails request host as a live SQL input.
+// Dispatch restricts this path to canonical direct HTTP hostnames.
+func (d *decodedMethod) hostParameter(ops []pure.Insn, reg uint32) (queryInput, int) {
+	if !d.contextLookup || !d.requestHost || len(ops) < 2 ||
+		!d.selfCall(ops[0], reg) || d.symbol(ops[0].B) != "request" || !d.call(ops[1], reg, "host", 0) {
+		return queryInput{}, 0
+	}
+	n := 2
+	if d.pathDowncase && len(ops) > n && d.call(ops[n], reg, "downcase", 0) {
+		n++
+	}
+	return queryInput{Name: "host", Type: "string", Host: true}, n
 }

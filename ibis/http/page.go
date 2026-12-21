@@ -239,6 +239,20 @@ func anonymousRequest(r *http.Request, hosts []string, allowModern, allowQuery b
 	return true
 }
 
+// RequestHost admits the common Rails request.host form on direct HTTP
+// requests. The ordinary host middleware guard has already checked access.
+func RequestHost(r *http.Request) (string, bool) {
+	if !jsonHost.MatchString(r.Host) {
+		return "", false
+	}
+	for name := range r.Header {
+		if strings.EqualFold(strings.ReplaceAll(name, "_", "-"), "X-Forwarded-Host") {
+			return "", false
+		}
+	}
+	return stripPort(r.Host), true
+}
+
 // BrowserAuthenticationRequest restricts an HTML route whose Rails callback
 // can select API credentials. Replay the complete Ruby callback whenever a
 // request could have API format, content type or authorization information.

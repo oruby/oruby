@@ -13,10 +13,12 @@ import (
 
 // BuildSpecs analyzes routes once inside the initialized capture process.
 // Rails compiles the distinct typed queries and helper invocation shapes.
-func BuildSpecs(snap *snapshot.Snapshot) ([]snapshot.QuerySpec, []snapshot.HelperSpec) {
+func BuildSpecs(snap *snapshot.Snapshot) ([]snapshot.QuerySpec, []snapshot.HelperSpec, []snapshot.TranslationSpec) {
 	pages, _ := analyzePages(snap, nil, true)
 	var queries []snapshot.QuerySpec
 	var helpers []snapshot.HelperSpec
+	var translations []snapshot.TranslationSpec
+	seenTranslations := map[snapshot.TranslationSpec]bool{}
 	seenQueries, seenHelpers := map[string]bool{}, map[string]bool{}
 	addQuery := func(plan *queryPlan) {
 		spec := querySpec(snap, plan)
@@ -44,6 +46,14 @@ func BuildSpecs(snap *snapshot.Snapshot) ([]snapshot.QuerySpec, []snapshot.Helpe
 		if expanded := fusionProjection(page); expanded != nil && expanded != page.plan {
 			addQuery(expanded)
 		}
+		if page.locale != nil {
+			for _, spec := range page.locale.specs() {
+				if !seenTranslations[spec] {
+					translations = append(translations, spec)
+					seenTranslations[spec] = true
+				}
+			}
+		}
 		for _, spec := range page.helpers {
 			if !seenHelpers[spec.Key] {
 				helpers = append(helpers, spec)
@@ -51,7 +61,7 @@ func BuildSpecs(snap *snapshot.Snapshot) ([]snapshot.QuerySpec, []snapshot.Helpe
 			}
 		}
 	}
-	return queries, helpers
+	return queries, helpers, translations
 }
 
 func querySpec(snap *snapshot.Snapshot, plan *queryPlan) snapshot.QuerySpec {
@@ -66,7 +76,7 @@ func querySpec(snap *snapshot.Snapshot, plan *queryPlan) snapshot.QuerySpec {
 }
 
 func relationSpec(snap *snapshot.Snapshot, plan *queryPlan, inputs []queryInput) snapshot.QuerySpec {
-	spec := snapshot.QuerySpec{Model: plan.Model.Name, Table: plan.Model.TableName, PrimaryKey: plan.Model.PrimaryKey, Adapter: plan.Model.Adapter, Exists: plan.Exists, ExistsDirect: plan.ExistsDirect}
+	spec := snapshot.QuerySpec{Model: plan.Model.Name, Table: plan.Model.TableName, PrimaryKey: plan.Model.PrimaryKey, Adapter: plan.Model.Adapter, Exists: plan.Exists, ExistsDirect: plan.ExistsDirect, DefaultScoped: plan.DefaultScoped}
 	value := func(v any) snapshot.QueryValue {
 		if child, ok := v.(*queryPlan); ok {
 			subquery := relationSpec(snap, child, inputs)

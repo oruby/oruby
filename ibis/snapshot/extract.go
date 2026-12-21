@@ -19,3 +19,9 @@ var CompileQueryScript string
 //
 //go:embed compile_helpers.rb
 var CompileHelperScript string
+
+// CompileTranslationScript resolves requested literal translations in the
+// initialized I18n backend for each admitted locale.
+//
+//go:embed compile_translations.rb
+var CompileTranslationScript string

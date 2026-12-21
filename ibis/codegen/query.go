@@ -28,6 +28,7 @@ type queryPlan struct {
 	ExistsDirect            bool
 	UniqueLookup            bool
 	Complex                 bool
+	DefaultScoped           bool
 	Distinct                bool
 	Source                  *relationSource
 	Joined                  map[string]*snapshot.Model
@@ -87,6 +88,7 @@ type queryInput struct {
 	Nonnegative bool
 	Session     bool
 	Current     bool
+	Host        bool
 	JoinParam   string
 	Separator   string
 	Lowercase   bool
@@ -237,6 +239,7 @@ type decodedMethod struct {
 	pathDowncase      bool
 	pathInterpolation bool
 	pathParameters    bool
+	requestHost       bool
 }
 
 func readMethod(vm *pure.MrbState, method snapshot.Method) *decodedMethod {
@@ -295,7 +298,14 @@ func lowerQuery(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Meth
 }
 
 func lowerQueryWithAuth(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Method, auth *authPlan) *queryPlan {
+	return lowerQueryCase(vm, snap, method, auth, nil)
+}
+
+func lowerQueryCase(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Method, auth *authPlan, variant *queryCase) *queryPlan {
 	d := readMethod(vm, method)
+	if d != nil && variant != nil {
+		d.ops = variant.ops
+	}
 	if d == nil || len(d.ops) < 5 || d.ops[1].Op != pure.OpGETCONST {
 		return nil
 	}
@@ -323,7 +333,7 @@ func lowerQueryWithAuth(vm *pure.MrbState, snap *snapshot.Snapshot, method snaps
 func (d *decodedMethod) lowerRelation(snap *snapshot.Snapshot, plan *queryPlan, ops []pure.Insn, reg uint32) *queryPlan {
 	d.snap = snap
 	model := plan.Model
-	if plan.Source == nil && len(ops) == 1 && d.call(ops[0], reg, "new", 0) && model.NativeNew {
+	if plan.Source == nil && !plan.DefaultScoped && len(ops) == 1 && d.call(ops[0], reg, "new", 0) && model.NativeNew {
 		plan.Fresh = true
 		return plan
 	}
@@ -514,7 +524,13 @@ func (d *decodedMethod) lowerFilterValue(ops []pure.Insn, reg uint32, col *snaps
 	}
 	pos := 0
 	var value any
-	if name, n := d.parameter(ops[pos:], reg); n != 0 {
+	if input, n := d.hostParameter(ops[pos:], reg); n != 0 {
+		if snapshot.GoType(col.Type, false) != "string" {
+			return nil, 0
+		}
+		pos += n
+		value = input
+	} else if name, n := d.parameter(ops[pos:], reg); n != 0 {
 		typ := snapshot.GoType(col.Type, false)
 		if typ != "string" && typ != "int64" {
 			return nil, 0
@@ -706,7 +722,7 @@ func (d *decodedMethod) filterValue(col snapshot.Column, op pure.Insn) (any, boo
 }
 
 func nativeFilterColumn(col snapshot.Column) bool {
-	return nativeScalarColumns([]snapshot.Column{col}) ||
+	return col.NativeNullFilter || nativeScalarColumns([]snapshot.Column{col}) ||
 		(snapshot.GoType(col.Type, false) == "bool" && col.ValueType == "ActiveModel::Type::Boolean")
 }
 

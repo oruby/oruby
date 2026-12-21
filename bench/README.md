@@ -1096,3 +1096,146 @@ compiled native routes from the same database.
 | 8W `/about` p50 (µs) / req/s | 1,008.0 / 6,588.6 | 147.8 / 48,834.5 | 146.9 / 49,727.3 |
 
 Summary — progress. Keep. Existing native throughput changes range from -1.0% to +1.8%, with exact masked response parity.
+
+
+### Conditional queries and default scopes (2026-12-20)
+
+The compiler now specializes a relation built in a local or instance
+variable and conditionally reassigned under proved `params[:key].present?`
+and `blank?` tests. Rails compiles each query shape and its typed bind
+recipe during the build. At runtime the generated dispatcher parses the
+query once, evaluates the presence mask and selects one prepared variant
+before authentication or SQL execution.
+
+The catalog adds optional product filtering (eight combinations),
+authenticated through-association project filtering with an if/else
+branch (four combinations), and notice listings with two default scopes
+(literal nullable timestamp predicate and ordering). The all-notices
+variant removes the default read-state predicate while the read-notices
+scope replaces it with a non-null predicate. A dynamic default scope
+continues through Rails. Scope bytecode, order, typed binds and request
+conditions are recorded in the app-specific compilation diagnostics.
+
+Native coverage is 32 of 67 Rails routes, or 43 of 78 route/query
+variants. Integration verification covers every conditional combination,
+blank and malformed parameters, membership and session revocation,
+account isolation, default ordering, live notice read-state updates
+and dynamic default-scope fallback. All measured responses match MRI
+after token masking.
+
+macOS ARM64, MRI 4.0.10 + YJIT, 120 samples per worker, 30 warmup requests
+and three interleaved rounds. At 4W and 8W MRI uses independent
+single-worker Puma processes. ORuby Before uses the same executable
+with native routing disabled, corresponding to the previous bytecode
+path for the new routes.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/optional-items` p50 (µs) / req/s | 1,044.5 / 914.4 | 2,432.1 / 388.4 | 206.3 / 5,011.0 |
+| 1W `/catalog/optional-items?show_archived=1&category=book&price=2500` p50 (µs) / req/s | 934.2 / 1,057.1 | 2,067.9 / 462.3 | 167.9 / 5,864.9 |
+| 1W `/catalog/optional-projects` p50 (µs) / req/s | 917.3 / 1,041.2 | 2,109.7 / 451.1 | 171.6 / 5,815.3 |
+| 1W `/catalog/optional-projects?org=1&nickname=roadmap` p50 (µs) / req/s | 949.5 / 1,024.8 | 2,184.9 / 441.5 | 171.8 / 5,755.2 |
+| 1W `/catalog/notices` p50 (µs) / req/s | 741.9 / 1,273.2 | 1,689.5 / 562.9 | 163.4 / 6,085.9 |
+| 1W `/catalog/notices?all=1` p50 (µs) / req/s | 728.2 / 1,272.7 | 1,725.3 / 539.7 | 169.0 / 5,902.0 |
+| 1W `/catalog/read-notices` p50 (µs) / req/s | 763.9 / 1,267.5 | 1,705.2 / 550.6 | 145.9 / 6,847.4 |
+| 4W `/catalog/optional-items` p50 (µs) / req/s | 1,535.2 / 2,239.2 | 3,019.7 / 1,176.3 | 202.0 / 17,358.9 |
+| 4W `/catalog/optional-items?show_archived=1&category=book&price=2500` p50 (µs) / req/s | 1,438.4 / 2,542.9 | 2,600.8 / 1,368.8 | 155.3 / 22,829.5 |
+| 4W `/catalog/optional-projects` p50 (µs) / req/s | 1,614.4 / 2,351.0 | 2,803.6 / 1,280.3 | 158.0 / 22,870.6 |
+| 4W `/catalog/optional-projects?org=1&nickname=roadmap` p50 (µs) / req/s | 1,657.5 / 2,339.0 | 2,879.1 / 1,246.1 | 158.8 / 22,558.4 |
+| 4W `/catalog/notices` p50 (µs) / req/s | 1,220.1 / 3,131.8 | 2,214.2 / 1,586.7 | 152.0 / 23,464.1 |
+| 4W `/catalog/notices?all=1` p50 (µs) / req/s | 1,277.9 / 2,892.1 | 2,259.0 / 1,624.4 | 154.5 / 23,058.4 |
+| 4W `/catalog/read-notices` p50 (µs) / req/s | 1,364.6 / 2,693.0 | 2,330.0 / 1,541.0 | 150.5 / 23,386.0 |
+| 8W `/catalog/optional-items` p50 (µs) / req/s | 3,193.0 / 2,181.9 | 5,415.9 / 1,366.0 | 298.2 / 24,155.7 |
+| 8W `/catalog/optional-items?show_archived=1&category=book&price=2500` p50 (µs) / req/s | 2,811.9 / 2,708.1 | 4,725.1 / 1,616.7 | 225.4 / 31,631.6 |
+| 8W `/catalog/optional-projects` p50 (µs) / req/s | 3,162.6 / 2,454.0 | 5,027.6 / 1,458.6 | 239.8 / 31,073.1 |
+| 8W `/catalog/optional-projects?org=1&nickname=roadmap` p50 (µs) / req/s | 3,231.6 / 2,303.8 | 5,016.9 / 1,528.9 | 236.0 / 31,393.7 |
+| 8W `/catalog/notices` p50 (µs) / req/s | 2,579.9 / 3,008.7 | 4,202.1 / 1,807.8 | 225.0 / 32,589.8 |
+| 8W `/catalog/notices?all=1` p50 (µs) / req/s | 2,591.6 / 2,967.7 | 4,062.9 / 1,786.8 | 229.0 / 32,263.2 |
+| 8W `/catalog/read-notices` p50 (µs) / req/s | 2,601.4 / 2,988.2 | 3,978.6 / 1,844.2 | 220.8 / 32,975.1 |
+
+Summary — progress. Keep. The new routes reach 13.7× MRI+YJIT median speed and 13.6× throughput, with 10.8–21.3× bytecode fallback throughput.
+
+The following interleaved control compares the preceding through/join
+compiler executable with the current compiler. Both execute previously
+native routes using the same freshly seeded PostgreSQL database.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/association-subquery-projects` p50 (µs) / req/s | 889.9 / 1,077.7 | 133.8 / 7,479.4 | 133.5 / 7,436.4 |
+| 1W `/catalog/conditional-items` p50 (µs) / req/s | 974.0 / 970.7 | 146.6 / 6,799.4 | 146.3 / 6,803.6 |
+| 1W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 1,134.0 / 849.2 | 160.2 / 6,207.6 | 160.1 / 6,240.3 |
+| 1W `/about` p50 (µs) / req/s | 354.9 / 2,691.5 | 76.9 / 12,852.0 | 75.4 / 13,077.5 |
+| 4W `/catalog/association-subquery-projects` p50 (µs) / req/s | 1,519.3 / 2,483.4 | 170.3 / 21,220.2 | 167.9 / 21,062.6 |
+| 4W `/catalog/conditional-items` p50 (µs) / req/s | 1,858.0 / 1,889.7 | 185.5 / 19,458.7 | 186.9 / 19,246.2 |
+| 4W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 2,307.5 / 1,507.0 | 204.3 / 17,519.6 | 203.4 / 17,846.5 |
+| 4W `/about` p50 (µs) / req/s | 551.7 / 6,540.6 | 96.5 / 33,425.9 | 94.6 / 33,534.0 |
+| 8W `/catalog/association-subquery-projects` p50 (µs) / req/s | 3,264.9 / 2,386.5 | 246.6 / 29,423.5 | 247.8 / 29,564.6 |
+| 8W `/catalog/conditional-items` p50 (µs) / req/s | 3,772.5 / 1,823.5 | 272.6 / 26,736.5 | 273.5 / 26,607.3 |
+| 8W `/catalog/lookup/bird/roadmap/shared-items` p50 (µs) / req/s | 4,157.3 / 1,648.2 | 296.6 / 24,987.3 | 292.7 / 24,956.8 |
+| 8W `/about` p50 (µs) / req/s | 1,063.1 / 6,614.3 | 150.9 / 47,976.4 | 148.4 / 49,076.7 |
+
+Summary — progress. Keep. Existing native throughput changes range from -1.1% to +2.3%, with exact masked response parity.
+
+### Request-local locale and branding (PostgreSQL)
+
+Seven additional Rails routes lower from the captured callback and ERB bytecode.
+The catalog now has 39 native routes out of 74, representing 50 of 85
+route/query variants. All measured HTML matches MRI+YJIT after token
+masking. The verification also exercises concurrent locale requests, absent
+translations, parameter ambiguity, multiple cookies, host changes, account
+isolation and live account language and branding updates.
+
+macOS ARM64, MRI 4.0.10 + YJIT, 120 samples per worker, 30 warmup requests
+and three interleaved rounds. ORuby Before uses the same executable with
+native routing disabled. At 4W and 8W MRI runs independent single-worker
+Puma processes. Absolute authenticated throughput at 8W was lower than at
+4W for all three implementations during this run.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/localized?locale=fr` p50 (µs) / req/s | 387.7 / 2,396.0 | 992.4 / 960.6 | 66.6 / 14,777.4 |
+| 1W `/catalog/localized/fr` p50 (µs) / req/s | 407.6 / 2,298.4 | 1,027.3 / 924.0 | 97.6 / 10,133.3 |
+| 1W `/catalog/localized-member` p50 (µs) / req/s | 876.3 / 1,065.6 | 2,199.5 / 413.1 | 150.3 / 6,624.3 |
+| 1W `/catalog/localized-member/fr` p50 (µs) / req/s | 978.5 / 983.7 | 2,203.3 / 427.9 | 165.9 / 5,987.1 |
+| 1W `/catalog/branded` p50 (µs) / req/s | 746.6 / 1,298.4 | 1,600.2 / 587.2 | 138.6 / 7,150.2 |
+| 1W `/catalog/branded/fr` p50 (µs) / req/s | 644.4 / 1,483.6 | 1,538.0 / 604.3 | 123.4 / 8,003.9 |
+| 1W `/catalog/organization-branded/1` p50 (µs) / req/s | 755.3 / 1,304.5 | 1,805.6 / 495.4 | 121.5 / 8,188.1 |
+| 4W `/catalog/localized?locale=fr` p50 (µs) / req/s | 765.5 / 4,500.6 | 1,491.0 / 2,323.5 | 116.5 / 27,455.8 |
+| 4W `/catalog/localized/fr` p50 (µs) / req/s | 737.6 / 4,749.0 | 1,352.9 / 2,684.0 | 103.5 / 30,499.1 |
+| 4W `/catalog/localized-member` p50 (µs) / req/s | 1,809.9 / 2,028.6 | 3,146.3 / 1,148.1 | 175.4 / 20,241.8 |
+| 4W `/catalog/localized-member/fr` p50 (µs) / req/s | 1,543.1 / 2,245.2 | 3,039.5 / 1,188.1 | 169.9 / 20,992.1 |
+| 4W `/catalog/branded` p50 (µs) / req/s | 1,355.7 / 2,677.8 | 2,566.5 / 1,382.4 | 202.4 / 17,683.4 |
+| 4W `/catalog/branded/fr` p50 (µs) / req/s | 1,576.7 / 2,335.2 | 2,978.8 / 1,220.0 | 214.1 / 16,791.3 |
+| 4W `/catalog/organization-branded/1` p50 (µs) / req/s | 2,187.9 / 1,705.0 | 4,007.5 / 894.8 | 244.1 / 14,596.2 |
+| 8W `/catalog/localized?locale=fr` p50 (µs) / req/s | 1,900.3 / 3,998.0 | 3,659.2 / 1,896.1 | 276.2 / 18,631.6 |
+| 8W `/catalog/localized/fr` p50 (µs) / req/s | 1,462.2 / 4,826.7 | 2,370.0 / 2,742.2 | 169.9 / 42,261.8 |
+| 8W `/catalog/localized-member` p50 (µs) / req/s | 9,653.3 / 782.7 | 19,444.1 / 350.4 | 927.4 / 7,937.0 |
+| 8W `/catalog/localized-member/fr` p50 (µs) / req/s | 8,270.0 / 876.1 | 23,897.8 / 311.9 | 932.3 / 7,470.4 |
+| 8W `/catalog/branded` p50 (µs) / req/s | 9,646.7 / 762.0 | 18,639.5 / 376.0 | 1,038.5 / 5,558.2 |
+| 8W `/catalog/branded/fr` p50 (µs) / req/s | 9,128.4 / 780.5 | 18,602.9 / 386.5 | 1,168.7 / 6,169.5 |
+| 8W `/catalog/organization-branded/1` p50 (µs) / req/s | 10,042.1 / 725.2 | 23,737.9 / 308.5 | 1,148.0 / 4,575.4 |
+
+Summary — progress. Keep. New native routes reach 4.4–10.1× MRI+YJIT throughput with matching masked HTML.
+
+Interleaved controls against the preceding optional-query compiler binary.
+Both Ibis binaries use native routing and the same freshly seeded database.
+The machine was under substantial unrelated CPU load, particularly during
+the 1W and 8W measurements. The four control routes generate identical
+handler bodies and SQL in both builds.
+
+| Metric | MRI 4.0.10 | ORuby Before | ORuby After |
+|---|---:|---:|---:|
+| 1W `/catalog/optional-projects?org=1&nickname=roadmap` p50 (µs) / req/s | 6,831.0 / 144.7 | 505.3 / 1,839.0 | 473.7 / 1,848.4 |
+| 1W `/catalog/notices?all=1` p50 (µs) / req/s | 5,473.0 / 179.1 | 469.3 / 1,989.4 | 474.9 / 1,576.0 |
+| 1W `/catalog/association-subquery-projects` p50 (µs) / req/s | 6,924.1 / 142.7 | 556.9 / 1,517.9 | 715.6 / 1,324.4 |
+| 1W `/about` p50 (µs) / req/s | 2,856.1 / 327.6 | 238.3 / 3,643.9 | 216.1 / 4,081.7 |
+| 4W `/catalog/optional-projects?org=1&nickname=roadmap` p50 (µs) / req/s | 10,110.7 / 366.4 | 970.9 / 3,980.2 | 948.9 / 3,889.2 |
+| 4W `/catalog/notices?all=1` p50 (µs) / req/s | 8,878.9 / 438.8 | 982.0 / 3,781.6 | 928.9 / 3,756.4 |
+| 4W `/catalog/association-subquery-projects` p50 (µs) / req/s | 11,988.6 / 310.9 | 1,215.8 / 2,888.5 | 1,212.0 / 2,824.8 |
+| 4W `/about` p50 (µs) / req/s | 5,291.1 / 720.6 | 603.8 / 5,739.5 | 601.9 / 5,527.2 |
+| 8W `/catalog/optional-projects?org=1&nickname=roadmap` p50 (µs) / req/s | 16,741.0 / 413.2 | 1,134.9 / 5,209.1 | 1,198.3 / 5,130.3 |
+| 8W `/catalog/notices?all=1` p50 (µs) / req/s | 13,193.2 / 512.0 | 1,056.4 / 5,769.1 | 1,132.1 / 5,409.7 |
+| 8W `/catalog/association-subquery-projects` p50 (µs) / req/s | 15,735.0 / 404.4 | 1,359.6 / 4,776.2 | 1,262.0 / 4,943.9 |
+| 8W `/about` p50 (µs) / req/s | 7,284.5 / 916.6 | 754.8 / 8,282.5 | 542.4 / 8,448.6 |
+
+Summary — keep the new coverage. Control throughput varied from -20.8% to +12.0% under load, so unchanged performance requires a quiet-machine repeat. All measured responses matched.

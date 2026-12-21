@@ -390,12 +390,57 @@ fused PostgreSQL statement. That statement can also include a joined
 authorization existence relation. The report exposes `relation_source`,
 `join_associations`, `subqueries` and `distinct`.
 
+Conditional relation construction can specialize a relation saved to a
+local or instance variable, subsequently updated under standard
+`params[:key].present?` or `blank?` predicates, and finally assigned
+to the view. The bytecode analyzer builds the feasible conditional
+sequences and compiles each using the existing Rails SQL capture and
+typed renderer. It currently bounds specialization to six independent
+query predicates, or up to 64 variants. Generated handlers select the
+appropriate prepared query by a presence mask before performing
+authentication or database work. Each request's query string is parsed
+once. Required binds are validated as before, and blank or absent keys
+can select a different SQL shape without becoming synthetic null binds.
+Ambiguous whitespace, duplicate or nested parameters, and unsupported
+branch paths use the original Rails route. Compilation reports include
+the `query_conditions` for each SQL variant.
+
+Root-model default scopes with proved literal equality/negation filters
+and ordering are also supported. The snapshot captures the actual
+default-scope block bytecode, and the analyzer verifies the read-only
+relation calls and preserves default ordering metadata. Rails applies
+the actual default scopes when compiling the relation. A named scope
+using `unscope(where: :column)` and `where.not` can replace a default
+filter, including a nullable timestamp checked for NULL. The compiled
+statement retains other predicates, including the authenticated account
+binding. The report marks these routes with `default_scoped`.
+
 Filtered explicit eager-loads that would expose only a subset of
 associated children remain in Rails until their projection semantics
-are implemented. Default scopes, custom association scopes, polymorphic
-through associations, arbitrary raw SQL expressions, branching
-relation construction and unsupported joins also retain the existing
-Ruby execution path.
+are implemented. Dynamic default scopes, custom association scopes,
+default-scoped related models, polymorphic through associations,
+arbitrary raw SQL expressions, arbitrary branch predicates and
+unsupported joins also retain the existing Ruby execution path.
+
+Locale selection can be lowered from the application's actual callback
+bytecode. Supported forms include setting the application default, selecting
+a scalar path or query parameter with presence checks, and an explicit
+allowlist with a persisted account-language fallback. The build resolves
+literal translation keys using the booted I18n backend for each available
+locale. Generated templates reference those strings and the selected language
+through request-local typed values. A locale with an unresolved translation
+uses Rails. Interpolated and relative translation keys, pluralization and
+locale-sensitive form helper configurations still require additional lowering.
+
+Host-dependent branding can use a verified unique model lookup on
+`request.host` or `request.host.downcase`, with a bound string in the SQL
+captured from Rails. Standard belongs-to context aliases also support
+organization branding. Eligible PostgreSQL paths fuse session, account,
+branding and action projections into one database statement. Changes to
+account language and branding are read from the database on each request.
+Ambiguous hosts, forwarded host headers, missing rows and unproved callback
+behavior retain Rails handling. The catalog fixture exercises these patterns
+with mixed locales, multiple cookies and live data changes.
 
 Query-driven routes validate their declared parameters before executing the
 captured SQL. Scoped `find` queries preserve both the account predicate and
@@ -417,10 +462,10 @@ mutable boot assumptions remain requirements before production use.
 
 ### 5.2 Next milestones
 
-1. Broaden the relation analyzer to recognize conditional and branching
-   relation construction, default and scoped associations, optional filters,
-   additional join shapes, filtered eager loading, aggregation and more
-   scalar types. Reuse ActiveRecord's build-time relation compiler and bind
+1. Broaden the relation analyzer to recognize context-dependent and
+   nested branch predicates, default-scoped related models and scoped
+   associations, additional join shapes, filtered eager loading,
+   aggregation and more scalar types. Reuse ActiveRecord's build-time relation compiler and bind
    extraction for these shapes. Retain typed projections, direct pgx/SQLite
    execution and the existing native association optimizations.
 2. Build a reusable Ruby/ERB semantic lowering layer over captured bytecode
@@ -430,9 +475,11 @@ mutable boot assumptions remain requirements before production use.
    including locale and request-dependent state. Stateful form and button
    helpers require runtime token generation and contextual semantics.
 3. Extend the request-context compiler to scoped association lookups,
-   locale/branding context, additional authentication schemes and policy
-   decisions from resolved application methods and supported authorization
-   libraries. Add runtime
+   more locale and branding policies, context-dependent branches, additional
+   authentication schemes and policy decisions from resolved application methods and supported authorization
+   libraries. Ducien's combined context callback, cached host lookup with
+   domain alternatives and default branding, and subscription checks need
+   further semantic lowering. Add runtime
    invalidation of generated specializations and request-scoped Ruby boundaries
    for additional authentication schemes, authorization, dynamic layouts,
    helpers and unsupported controller operations. Preserve callbacks and

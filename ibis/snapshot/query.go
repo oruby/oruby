@@ -6,21 +6,22 @@ import "encoding/json"
 // relation. Input positions refer to typed request parameters; -1 is the
 // route's primary key. Literal values come from controller bytecode.
 type QuerySpec struct {
-	Key          string             `json:"key"`
-	Model        string             `json:"model"`
-	Table        string             `json:"table"`
-	PrimaryKey   string             `json:"primary_key"`
-	ExistsDirect bool               `json:"exists_direct,omitempty"`
-	Exists       bool               `json:"exists,omitempty"`
-	Adapter      string             `json:"adapter"`
-	Columns      []string           `json:"columns"`
-	Associations []QueryAssociation `json:"associations,omitempty"`
-	Filters      []QueryCondition   `json:"filters,omitempty"`
-	Orders       []QueryOrder       `json:"orders,omitempty"`
-	Limit        *QueryValue        `json:"limit,omitempty"`
-	Offset       *QueryValue        `json:"offset,omitempty"`
-	Steps        []QueryStep        `json:"steps,omitempty"`
-	Source       *QuerySource       `json:"source,omitempty"`
+	Key           string             `json:"key"`
+	Model         string             `json:"model"`
+	Table         string             `json:"table"`
+	PrimaryKey    string             `json:"primary_key"`
+	ExistsDirect  bool               `json:"exists_direct,omitempty"`
+	Exists        bool               `json:"exists,omitempty"`
+	DefaultScoped bool               `json:"default_scoped,omitempty"`
+	Adapter       string             `json:"adapter"`
+	Columns       []string           `json:"columns"`
+	Associations  []QueryAssociation `json:"associations,omitempty"`
+	Filters       []QueryCondition   `json:"filters,omitempty"`
+	Orders        []QueryOrder       `json:"orders,omitempty"`
+	Limit         *QueryValue        `json:"limit,omitempty"`
+	Offset        *QueryValue        `json:"offset,omitempty"`
+	Steps         []QueryStep        `json:"steps,omitempty"`
+	Source        *QuerySource       `json:"source,omitempty"`
 }
 
 // QueryStep preserves the order of a proved relation chain, including named

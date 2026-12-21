@@ -2,6 +2,7 @@
 """Start the staged blog on MRI+YJIT and Ibis and benchmark native routes."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import os
@@ -242,7 +243,7 @@ def verify_interoperability(app, mri, after):
             db.execute("UPDATE articles SET title = ? WHERE id = 1", (original_title,))
 
 
-def verify_catalog_queries(mri, after, relation_routes=False):
+def verify_catalog_queries(mri, after, relation_routes=False, optional_routes=False, locale_routes=False):
     headers = {"Host": "127.0.0.1"}
     cases = [
         ("/catalog/search?category=book&limit=2&offset=1", True, ["Birds", "Cookbook", 'class="catalog-badge" title="North &amp; Co"', "Item: Birds — North &amp; Co"]),
@@ -277,6 +278,35 @@ def verify_catalog_queries(mri, after, relation_routes=False):
             ("/catalog/unreviewed", True, ["Archived", "0 reviews"]),
             ("/catalog/filtered-reviews", False, ["Birds", "1 review"]),
         ])
+    if optional_routes:
+        cases.extend([
+            ("/catalog/optional-items", True, ["Birds", "Atlas", "Pencil"]),
+            ("/catalog/optional-items?show_archived=1", True, ["Archived"]),
+            ("/catalog/optional-items?category=book", True, ["Birds", "Atlas"]),
+            ("/catalog/optional-items?show_archived=0&category=book", True, ["Archived"]),
+            ("/catalog/optional-items?price=900", True, ["Birds"]),
+            ("/catalog/optional-items?show_archived=1&price=2500", True, ["Archived"]),
+            ("/catalog/optional-items?category=book&price=900", True, ["Birds"]),
+            ("/catalog/optional-items?show_archived=1&category=book&price=2500", True, ["Archived"]),
+            ("/catalog/optional-items?show_archived=&category=%20", True, ["Birds", "Pencil"]),
+            ("/catalog/optional-items?category=book&price=00900", False, ["Birds"]),
+            ("/catalog/optional-items?category=book&category=office", False, ["Pencil"]),
+            ("/catalog/optional-items?category[]=book", False, ["Birds"]),
+            ("/catalog/optional-items?category=%C2%A0", False, ["Birds", "Pencil"]),
+            ("/catalog/optional-items?show_archived=1&unknown=1", False, ["Archived"]),
+        ])
+    if locale_routes:
+        cases.extend([
+            ("/catalog/localized", True, ["Welcome to the catalog", "Store &amp; service"]),
+            ("/catalog/localized?locale=fr", True, ["Bienvenue au catalogue", "Boutique &amp; service"]),
+            ("/catalog/localized/fr", True, ["Bienvenue au catalogue", "<p>fr</p>"]),
+            ("/catalog/localized/en", True, ["Welcome to the catalog", "<p>en</p>"]),
+            ("/catalog/localized?locale=%20", True, ["Welcome to the catalog"]),
+            ("/catalog/localized/fr?locale=en", False, ["Bienvenue au catalogue"]),
+            ("/catalog/localized?locale=fr&locale=en", False, ["Welcome to the catalog"]),
+            ("/catalog/localized/de", False, ["Willkommen"]),
+            ("/about", True, ["About the catalog"]),
+        ])
     for path, native, fragments in cases:
         reference = browser_request(mri, path, extra_headers=headers)
         actual = browser_request(after, path, extra_headers=headers)
@@ -296,8 +326,19 @@ def verify_catalog_queries(mri, after, relation_routes=False):
             raise RuntimeError("joined scope ignored its organization predicate")
         if path == "/catalog/unreviewed" and ("Birds" in actual[2] or "Atlas" in actual[2]):
             raise RuntimeError("left join admitted a reviewed product")
+        if path in ("/catalog/optional-items", "/catalog/optional-items?show_archived=&category=%20") and "Archived" in actual[2]:
+            raise RuntimeError("blank flag incorrectly included archived products")
+        if path == "/catalog/optional-items?category=book&price=900" and ("Atlas" in actual[2] or "Cookbook" in actual[2]):
+            raise RuntimeError("conditional query omitted a required predicate")
         if path == "/catalog/available" and "Archived" in actual[2]:
             raise RuntimeError("boolean scope included an inactive record")
+    if locale_routes:
+        paths = ["/catalog/localized/en", "/catalog/localized/fr", "/catalog/localized/de", "/about"] * 3
+        references = {path: masked(browser_request(mri, path, extra_headers=headers)) for path in set(paths)}
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            for path, response in zip(paths, executor.map(lambda path: browser_request(after, path, extra_headers=headers), paths)):
+                if masked(response) != references[path]:
+                    raise RuntimeError(f"concurrent locale leaked between requests: {path}")
     print("Native dynamic query values, SQL binding and guarded parameter fallback verified.", flush=True)
 
 
@@ -320,7 +361,7 @@ def catalog_login(port, password="catalog-fixture"):
     return "; ".join(cookies), session
 
 
-def verify_catalog_session(mri, after, cookie, session, signed_context=False, empty_account=False, context_routes=False, overview=False, context_update=None, policy_routes=False, policy_update=None, slug_routes=False, conditional_auth=False, relation_routes=False):
+def verify_catalog_session(mri, after, cookie, session, signed_context=False, empty_account=False, context_routes=False, overview=False, context_update=None, policy_routes=False, policy_update=None, slug_routes=False, conditional_auth=False, relation_routes=False, optional_routes=False, notice_update=None, locale_routes=False, locale_update=None, brand_update=None):
     def parity(path, cookies, native, status, extra_headers=None):
         reference = browser_request(mri, path, cookie=cookies, extra_headers=extra_headers)
         actual = browser_request(after, path, cookie=cookies, extra_headers=extra_headers)
@@ -441,6 +482,105 @@ def verify_catalog_session(mri, after, cookie, session, signed_context=False, em
         parity(joined_items, None, False, 401)
         if empty_account:
             parity(joined_items, empty_cookie, False, 403)
+    if optional_routes:
+        optional_projects = "/catalog/optional-projects"
+        notices = "/catalog/notices"
+        read_notices = "/catalog/read-notices"
+        owner = parity(optional_projects, cookie, True, 200)
+        if "Bird Project" not in owner[2] or "Duplicate Project" in owner[2] or "Atlas Project" in owner[2]:
+            raise RuntimeError("unfiltered conditional project branch selected incorrect projects")
+        duplicates = parity(optional_projects + "?org=1", cookie, True, 200)
+        if duplicates[2].count("Duplicate Project") != 2:
+            raise RuntimeError("alternate organization branch lost valid rows")
+        parity(optional_projects + "?nickname=roadmap", cookie, True, 200)
+        both = parity(optional_projects + "?org=1&nickname=duplicate", cookie, True, 200)
+        if both[2].count("Duplicate Project") != 2 or "Bird Project" in both[2]:
+            raise RuntimeError("combined optional filters were not applied")
+        empty_org = parity(optional_projects + "?org=2", cookie, True, 200)
+        if "No projects" not in empty_org[2]:
+            raise RuntimeError("optional organization filter bypassed membership")
+        parity(optional_projects + "?org=&nickname=%20", cookie, True, 200)
+        parity(optional_projects + "?org=01", cookie, False, 200)
+        parity(optional_projects + "?org=1&org=2", cookie, False, 200)
+        parity(optional_projects, None, False, 401)
+
+        unread = parity(notices, cookie, True, 200)
+        if ("Unread Bird" not in unread[2] or "Read Bird" in unread[2] or "Unread Atlas" in unread[2] or
+                unread[2].index("New Bird") > unread[2].index("Unread Bird")):
+            raise RuntimeError("default scope lost filtering or ordering")
+        all_notices = parity(notices + "?all=1", cookie, True, 200)
+        if "Read Bird" not in all_notices[2] or "Read Atlas" in all_notices[2]:
+            raise RuntimeError("unscope did not preserve the account predicate")
+        read = parity(read_notices, cookie, True, 200)
+        if "Read Bird" not in read[2] or "Unread Bird" in read[2] or "New Bird" in read[2]:
+            raise RuntimeError("read-notices scope did not replace the default predicate")
+        parity(notices + "?all=%20", cookie, True, 200)
+        other_notices = parity(notices + "?all=1", other_cookie, True, 200)
+        if "Read Atlas" not in other_notices[2] or "Read Bird" in other_notices[2]:
+            raise RuntimeError("default scope query returned another account's notices")
+        parity(notices, None, False, 401)
+        parity("/catalog/dynamic-notices", cookie, False, 200)
+        if notice_update:
+            try:
+                notice_update(True)
+                updated = parity(notices, cookie, True, 200)
+                changed = parity(read_notices, cookie, True, 200)
+                if "Unread Bird" in updated[2] or "Unread Bird" not in changed[2]:
+                    raise RuntimeError("compiled default scope did not observe a live read-state change")
+            finally:
+                notice_update(False)
+    if locale_routes:
+        localized = "/catalog/localized-member"
+        branded = "/catalog/branded"
+        organization_brand = "/catalog/organization-branded/1"
+        default_member = parity(localized, cookie, True, 200)
+        french_member = parity(localized, other_cookie, True, 200)
+        if "Your books" not in default_member[2] or "Birds" not in default_member[2] or "Vos livres" not in french_member[2] or "Atlas" not in french_member[2]:
+            raise RuntimeError("persisted locale selected an incorrect language or account")
+        override = parity(localized + "/fr", cookie, True, 200)
+        if "Vos livres" not in override[2] or "Birds" not in override[2]:
+            raise RuntimeError("explicit locale did not override the account preference")
+        parity(localized + "?locale=en", other_cookie, True, 200)
+        disallowed = parity(localized + "?locale=zz", other_cookie, True, 200)
+        if "Vos livres" not in disallowed[2]:
+            raise RuntimeError("locale allowlist did not retain the account preference")
+        parity(localized + "/de", cookie, False, 200)
+        parity(localized, None, False, 401)
+        north = parity(branded, cookie, True, 200)
+        local = parity(branded + "/fr", cookie, True, 200, {"Host": "localhost"})
+        if "North Store &amp; Co" not in north[2] or "ocean" not in north[2] or "Local Brand &lt;Demo&gt;" not in local[2] or "Boutique &amp; service" not in local[2]:
+            raise RuntimeError("request host or locale did not select the correct branding")
+        parity(branded, cookie, False, 200, {"X-Forwarded-Host": "localhost"})
+        parity(branded, cookie, False, 200, {"Host": "LOCALHOST"})
+        parity(branded, cookie, False, 404, {"Host": "unknown.example"})
+        parity(branded, None, False, 401)
+        owned_brand = parity(organization_brand, cookie, True, 200)
+        if "North Store &amp; Co" not in owned_brand[2]:
+            raise RuntimeError("organization branding projection was incorrect")
+        parity("/catalog/organization-branded/2", cookie, False, 404)
+        parity("/catalog/organization-branded/2", other_cookie, True, 200)
+        if locale_update:
+            try:
+                locale_update("fr")
+                changed = parity(localized, cookie, True, 200)
+                if "Vos livres" not in changed[2] or "Birds" not in changed[2]:
+                    raise RuntimeError("native locale cached the old account preference")
+                locale_update(None)
+                reset = parity(localized, cookie, True, 200)
+                if "Your books" not in reset[2]:
+                    raise RuntimeError("nullable language failed to select the default locale")
+            finally:
+                locale_update("en")
+        if brand_update:
+            try:
+                brand_update(True)
+                for path in (branded, organization_brand):
+                    changed = parity(path, cookie, True, 200)
+                    if "Updated &amp; Store" not in changed[2] or "garden" not in changed[2]:
+                        raise RuntimeError("native branding cached old values")
+            finally:
+                brand_update(False)
+        parity("/about", cookie, True, 200)
     if context_routes:
         workspace = "/catalog/organizations/1/projects/1/items"
         project = "/catalog/projects/1/items"
@@ -506,6 +646,10 @@ def verify_catalog_session(mri, after, cookie, session, signed_context=False, em
         if policy_update:
             try:
                 policy_update(False)
+                if optional_routes:
+                    no_membership = parity(optional_projects + "?org=1", other_cookie, True, 200)
+                    if "No projects" not in no_membership[2]:
+                        raise RuntimeError("conditional route cached a revoked membership")
                 if relation_routes:
                     parity(joined_items, other_cookie, False, 403)
                     for path in member_paths:
@@ -584,6 +728,12 @@ def verify_catalog_session(mri, after, cookie, session, signed_context=False, em
     if policy_routes:
         parity(shared, cookie, False, 401)
         parity(shared_overview, cookie, False, 401)
+    if locale_routes:
+        for path in (localized, branded, organization_brand):
+            parity(path, cookie, False, 401)
+    if optional_routes:
+        for path in (optional_projects, notices, notices + "?all=1", read_notices):
+            parity(path, cookie, False, 401)
     if relation_routes:
         for path in member_paths + [owned_projects, joined_items]:
             parity(path, cookie, False, 401)
@@ -595,6 +745,10 @@ def verify_catalog_session(mri, after, cookie, session, signed_context=False, em
         print("Scoped tenant/project lookups, authorization guards, live ownership transfer and empty contexts verified.", flush=True)
     if policy_routes:
         print("Direct and scoped membership predicates, shared access and live permission revocation verified.", flush=True)
+    if locale_routes:
+        print("Runtime locale selection, missing translations, host and organization branding, and live preference/branding changes verified.", flush=True)
+    if optional_routes:
+        print("Optional query branches, default scope ordering, unscope, malformed query fallback and live read-state changes verified.", flush=True)
     if relation_routes:
         print("Through associations, nested joins, explicit and implicit subqueries, distinct rows and live membership/ownership changes verified.", flush=True)
     if conditional_auth:
@@ -655,8 +809,10 @@ def benchmark(app, binary, compiler, workers, args):
         if args.verify and workers == 1:
             verify_interoperability(app, mri, after)
         relation_routes = (app / "app/views/catalog/linked_projects.html.erb").exists()
+        optional_routes = (app / "app/views/catalog/optional_items.html.erb").exists()
+        locale_routes = (app / "app/views/catalog/localized.html.erb").exists()
         if args.verify_catalog and workers == 1:
-            verify_catalog_queries(mri, after, relation_routes)
+            verify_catalog_queries(mri, after, relation_routes, optional_routes, locale_routes)
         compare_env = None
         if args.catalog_login:
             cookie, session = catalog_login(mri)
@@ -682,9 +838,27 @@ def benchmark(app, binary, compiler, workers, args):
                     )
                 slug_routes = (app / "app/views/catalog/tenant_items.html.erb").exists()
                 conditional_auth = (app / "app/views/catalog/conditional_items.html.erb").exists()
+                def notice_update(read):
+                    value = "Time.utc(2026, 1, 1)" if read else "nil"
+                    subprocess.run(
+                        ["ruby", "-S", "bundle", "exec", "rails", "runner",
+                         f'Notice.unscoped.find_by!(account_id: 42, title: "Unread Bird").update!(read_at: {value})'],
+                        cwd=app, env=env, check=True, stdout=subprocess.DEVNULL,
+                    )
+                def locale_update(language):
+                    value = "nil" if language is None else repr(language)
+                    subprocess.run(["ruby", "-S", "bundle", "exec", "rails", "runner",
+                                    f"Account.find(42).update!(language: {value})"],
+                                   cwd=app, env=env, check=True, stdout=subprocess.DEVNULL)
+                def brand_update(updated):
+                    name, theme = ("Updated & Store", "garden") if updated else ("North Store & Co", "ocean")
+                    subprocess.run(["ruby", "-S", "bundle", "exec", "rails", "runner",
+                                    f'Branding.find_by!(domain: "127.0.0.1").update!(name: {name!r}, theme: {theme!r})'],
+                                   cwd=app, env=env, check=True, stdout=subprocess.DEVNULL)
                 verify_catalog_session(mri, after, cookie, session, signed_context, empty_account,
                                        context_routes, overview, context_update if context_routes else None,
-                                       policy_routes, policy_update if policy_routes else None, slug_routes, conditional_auth, relation_routes)
+                                       policy_routes, policy_update if policy_routes else None, slug_routes, conditional_auth, relation_routes, optional_routes, notice_update if optional_routes else None,
+                                       locale_routes, locale_update if locale_routes else None, brand_update if locale_routes else None)
                 cookie, session = catalog_login(mri)
             compare_env = dict(os.environ, IBIS_BENCH_COOKIE=cookie)
         print(f"\n## {workers} worker(s), {workers} concurrent connections", flush=True)

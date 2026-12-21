@@ -10,49 +10,55 @@ import (
 
 // Snapshot is the root JSON IR captured from a booted Rails application.
 type Snapshot struct {
-	Version                int                       `json:"version"`
-	App                    AppConfig                 `json:"app"`
-	Security               SecurityConfig            `json:"security"`
-	Models                 []Model                   `json:"models"`
-	SkippedModels          []SkippedModel            `json:"skipped_models,omitempty"`
-	Routes                 []Route                   `json:"routes"`
-	CurrentContexts        []CurrentContext          `json:"current_contexts,omitempty"`
-	Controllers            []Controller              `json:"controllers,omitempty"`
-	Middleware             []string                  `json:"middleware,omitempty"`
-	I18n                   I18nMap                   `json:"i18n"`
-	Views                  []View                    `json:"views"`
-	Assets                 AssetTags                 `json:"assets"`
-	Queries                map[string]CapturedQuery  `json:"queries,omitempty"`
-	QueryCaptureAttempted  bool                      `json:"query_capture_attempted,omitempty"`
-	QueryCaptureError      string                    `json:"query_capture_error,omitempty"`
-	Helpers                map[string]CapturedHelper `json:"helpers,omitempty"`
-	HelperCaptureAttempted bool                      `json:"helper_capture_attempted,omitempty"`
-	HelperCaptureError     string                    `json:"helper_capture_error,omitempty"`
+	Version                 int                                       `json:"version"`
+	App                     AppConfig                                 `json:"app"`
+	Security                SecurityConfig                            `json:"security"`
+	Models                  []Model                                   `json:"models"`
+	SkippedModels           []SkippedModel                            `json:"skipped_models,omitempty"`
+	Routes                  []Route                                   `json:"routes"`
+	CurrentContexts         []CurrentContext                          `json:"current_contexts,omitempty"`
+	Controllers             []Controller                              `json:"controllers,omitempty"`
+	Middleware              []string                                  `json:"middleware,omitempty"`
+	I18n                    I18nMap                                   `json:"i18n"`
+	Views                   []View                                    `json:"views"`
+	Assets                  AssetTags                                 `json:"assets"`
+	Queries                 map[string]CapturedQuery                  `json:"queries,omitempty"`
+	QueryCaptureAttempted   bool                                      `json:"query_capture_attempted,omitempty"`
+	QueryCaptureError       string                                    `json:"query_capture_error,omitempty"`
+	Helpers                 map[string]CapturedHelper                 `json:"helpers,omitempty"`
+	TranslationCaptureError string                                    `json:"translation_capture_error,omitempty"`
+	ResolvedTranslations    map[string]map[string]CapturedTranslation `json:"resolved_translations,omitempty"`
+	HelperCaptureAttempted  bool                                      `json:"helper_capture_attempted,omitempty"`
+	HelperCaptureError      string                                    `json:"helper_capture_error,omitempty"`
 }
 
 // AppConfig holds application-level defaults and branding metadata.
 type AppConfig struct {
-	Name                   string `json:"name"`
-	ModuleName             string `json:"module_name"`
-	JSONEscapeJSSeparators bool   `json:"json_escape_js_separators,omitempty"`
-	NativeIntegerEquality  bool   `json:"native_integer_equality,omitempty"`
-	NativePathParams       bool   `json:"native_path_params,omitempty"`
-	NativeStringDowncase   bool   `json:"native_string_downcase,omitempty"`
-	NativeStringHelpers    bool   `json:"native_string_helpers,omitempty"`
-	NativeQueryParams      bool   `json:"native_query_params,omitempty"`
-	NativeJSON             bool   `json:"native_json,omitempty"`
-	NativeI18n             bool   `json:"native_i18n,omitempty"`
-	DefaultLocale          string `json:"default_locale"`
-	TimeZone               string `json:"time_zone"`
-	RailsVersion           string `json:"rails_version,omitempty"`
-	Environment            string `json:"environment,omitempty"`
-	BrandName              string `json:"brand_name"`
-	BrandLogoSVG           string `json:"brand_logo_svg"`
-	BrandThemeDay          string `json:"brand_theme_day"`
-	BrandThemeNight        string `json:"brand_theme_night"`
-	BrandSupportEmail      string `json:"brand_support_email"`
-	BrandRoadmapURL        string `json:"brand_roadmap_url"`
-	PaddleEnabled          bool   `json:"paddle_enabled"`
+	Name                   string   `json:"name"`
+	ModuleName             string   `json:"module_name"`
+	JSONEscapeJSSeparators bool     `json:"json_escape_js_separators,omitempty"`
+	NativeIntegerEquality  bool     `json:"native_integer_equality,omitempty"`
+	NativePathParams       bool     `json:"native_path_params,omitempty"`
+	NativeStringDowncase   bool     `json:"native_string_downcase,omitempty"`
+	NativeStringHelpers    bool     `json:"native_string_helpers,omitempty"`
+	NativeQueryPresence    bool     `json:"native_query_presence,omitempty"`
+	NativeQueryParams      bool     `json:"native_query_params,omitempty"`
+	NativeJSON             bool     `json:"native_json,omitempty"`
+	NativeLocale           bool     `json:"native_locale,omitempty"`
+	AvailableLocales       []string `json:"available_locales,omitempty"`
+	NativeRequestHost      bool     `json:"native_request_host,omitempty"`
+	NativeI18n             bool     `json:"native_i18n,omitempty"`
+	DefaultLocale          string   `json:"default_locale"`
+	TimeZone               string   `json:"time_zone"`
+	RailsVersion           string   `json:"rails_version,omitempty"`
+	Environment            string   `json:"environment,omitempty"`
+	BrandName              string   `json:"brand_name"`
+	BrandLogoSVG           string   `json:"brand_logo_svg"`
+	BrandThemeDay          string   `json:"brand_theme_day"`
+	BrandThemeNight        string   `json:"brand_theme_night"`
+	BrandSupportEmail      string   `json:"brand_support_email"`
+	BrandRoadmapURL        string   `json:"brand_roadmap_url"`
+	PaddleEnabled          bool     `json:"paddle_enabled"`
 }
 
 // SecurityConfig holds HTTP host allowlist and cookie/CSRF settings.
@@ -83,10 +89,13 @@ type Model struct {
 	NativeRelationMethods []string      `json:"native_relation_methods,omitempty"`
 	NativeScopes          []Method      `json:"native_scopes,omitempty"`
 	HumanName             string        `json:"human_name,omitempty"`
+	NativeTry             bool          `json:"native_try,omitempty"`
 	NativePresent         bool          `json:"native_present,omitempty"`
 	NativeExists          bool          `json:"native_exists,omitempty"`
 	NativeLookup          bool          `json:"native_lookup,omitempty"`
 	NativeFindBy          bool          `json:"native_find_by,omitempty"`
+	NativeScopedRead      bool          `json:"native_scoped_read,omitempty"`
+	DefaultScopes         []Method      `json:"default_scopes,omitempty"`
 	NativeRead            bool          `json:"native_read,omitempty"`
 	NativeReadIssues      []string      `json:"native_read_issues,omitempty"`
 	PartialPath           string        `json:"partial_path,omitempty"`
@@ -105,13 +114,14 @@ type SkippedModel struct {
 
 // Column describes a single database column on a Model.
 type Column struct {
-	Name       string `json:"name"`
-	SQLType    string `json:"sql_type"`
-	Type       string `json:"type"`
-	ValueType  string `json:"value_type,omitempty"`
-	Nullable   bool   `json:"nullable"`
-	Default    string `json:"default,omitempty"`
-	HasDefault bool   `json:"has_default,omitempty"`
+	Name             string `json:"name"`
+	SQLType          string `json:"sql_type"`
+	Type             string `json:"type"`
+	ValueType        string `json:"value_type,omitempty"`
+	NativeNullFilter bool   `json:"native_null_filter,omitempty"`
+	Nullable         bool   `json:"nullable"`
+	Default          string `json:"default,omitempty"`
+	HasDefault       bool   `json:"has_default,omitempty"`
 }
 
 // Association describes a Rails ActiveRecord association.

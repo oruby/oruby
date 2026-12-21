@@ -197,3 +197,35 @@ end
 		t.Fatalf("after redefinition: got %d (calls=%d), want 20 (calls=1)", got, calls)
 	}
 }
+
+func TestSnapshotTopLevelModule(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	_, err := mrb.LoadIrepBytes(compile(t, `
+module SnapshotLocale
+end
+class SnapshotUsesLocale
+  def locale_module = SnapshotLocale
+end
+class SnapshotShadowsLocale
+  module SnapshotLocale
+  end
+  def locale_module = SnapshotLocale
+end
+`, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		class string
+		want  bool
+	}{
+		{"SnapshotUsesLocale", true},
+		{"SnapshotShadowsLocale", false},
+	} {
+		method, _ := mrb.FindMethod(mrb.ClassGet(tt.class), mrb.Intern("locale_module"))
+		if got := snapshotTopLevelConstant(mrb, method.Proc, mrb.Intern("SnapshotLocale")); got != tt.want {
+			t.Fatalf("%s: resolved top-level module = %v", tt.class, got)
+		}
+	}
+}

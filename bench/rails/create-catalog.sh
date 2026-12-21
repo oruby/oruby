@@ -60,6 +60,18 @@ Rails.application.routes.draw do
   get "catalog/owned-projects", to: "catalog#owned_projects"
   get "catalog/organization-items", to: "catalog#organization_items"
   get "catalog/unreviewed", to: "catalog#unreviewed"
+  get "catalog/optional-items", to: "catalog#optional_items"
+  get "catalog/optional-projects", to: "catalog#optional_projects"
+  get "catalog/notices", to: "catalog#notices"
+  get "catalog/read-notices", to: "catalog#read_notices"
+  get "catalog/dynamic-notices", to: "catalog#dynamic_notices"
+  get "catalog/localized", to: "catalog#localized"
+  get "catalog/localized/:locale", to: "catalog#localized"
+  get "catalog/localized-member", to: "catalog#localized_member"
+  get "catalog/localized-member/:locale", to: "catalog#localized_member"
+  get "catalog/branded", to: "catalog#branded"
+  get "catalog/branded/:locale", to: "catalog#branded"
+  get "catalog/organization-branded/:organization_id", to: "catalog#organization_branded"
   get "catalog/filtered-reviews", to: "catalog#filtered_reviews"
   get "catalog/signed-details", to: "catalog#signed_details"
   get "catalog/signed-members", to: "catalog#signed_members"
@@ -114,6 +126,7 @@ RUBY
 cat > app/models/organization.rb <<'RUBY'
 class Organization < ApplicationRecord
   belongs_to :account
+  belongs_to :branding
   has_many :projects
 end
 RUBY
@@ -134,6 +147,26 @@ class Membership < ApplicationRecord
   scope :active, -> { where(active: true) }
 end
 RUBY
+cat > app/models/branding.rb <<'RUBY'
+class Branding < ApplicationRecord
+end
+RUBY
+cat > app/models/notice.rb <<'RUBY'
+class Notice < ApplicationRecord
+  belongs_to :account
+  default_scope { where(read_at: nil) }
+  default_scope { order(id: :desc) }
+  scope :for_account, ->(account_id) { where(account_id: account_id) }
+  scope :full, -> { unscope(where: :read_at) }
+  scope :read_entries, -> { unscope(where: :read_at).where.not(read_at: nil) }
+end
+RUBY
+cat > app/models/dynamic_notice.rb <<'RUBY'
+class DynamicNotice < ApplicationRecord
+  self.table_name = "notices"
+  default_scope { where(title: ENV.fetch("CATALOG_NOTICE", "Unread Bird")) }
+end
+RUBY
 cat > app/models/login_record.rb <<'RUBY'
 class LoginRecord < ApplicationRecord
   belongs_to :account
@@ -141,7 +174,7 @@ end
 RUBY
 cat > app/models/request_identity.rb <<'RUBY'
 class RequestIdentity < ActiveSupport::CurrentAttributes
-  attribute :login, :region, :organization, :project, :api_user
+  attribute :login, :region, :organization, :project, :api_user, :branding
   delegate :account, to: :login, allow_nil: true
 end
 RUBY
@@ -199,61 +232,113 @@ class CreateCatalog < ActiveRecord::Migration[8.1]
   end
 end
 RUBY
-cat > db/seeds.rb <<'RUBY'
-return if Product.exists?
-Account.create!(id: 42, name: "Bird & Book Member")
-Account.create!(id: 7, name: "Atlas Member")
-Account.create!(id: 99, name: "Empty Account")
-organization = Organization.create!(account_id: 42, name: "Bird Organization", shortcode: "bird")
-other_organization = Organization.create!(account_id: 7, name: "Atlas Organization", shortcode: "atlas")
-empty_organization = Organization.create!(account_id: 99, name: "Empty Organization", shortcode: "empty")
-project = organization.projects.create!(name: "Bird Project", nickname: "roadmap", slug: "bird/roadmap")
-other_project = other_organization.projects.create!(name: "Atlas Project", nickname: "roadmap", slug: "atlas/roadmap")
-empty_project = empty_organization.projects.create!(name: "Empty Project", nickname: "roadmap", slug: "empty/roadmap")
-Membership.create!(project: project, account_id: 42)
-Membership.create!(project: project, account_id: 7)
-Membership.create!(project: project, account_id: 99, active: false)
-Membership.create!(project: other_project, account_id: 7)
-Membership.create!(project: empty_project, account_id: 99)
-# Ambiguous lookups deliberately have no uniqueness guarantee. Rails chooses
-# one row, so the generated native path must defer that selection to Rails.
-2.times do
-  duplicate = organization.projects.create!(name: "Duplicate Project", nickname: "duplicate", slug: "bird/duplicate")
-  Membership.create!(project: duplicate, account_id: 42)
-end
-books = Supplier.create!(name: "North & Co")
-office = Supplier.create!(name: "Office Co")
-[
-  ["Pencil", "office", 100],
-  ["Atlas", "book", 500],
-  ["Birds", "book", 900],
-  ["Cookbook", "book", 1200],
-  ["Dictionary", "book", 1500]
-].each do |name, category, price|
-  product = Product.create!(name: name, category: category, price_cents: price,
-                            member_id: ["Birds", "Cookbook"].include?(name) ? 42 : 7,
-                            project: ["Birds", "Cookbook"].include?(name) ? project : other_project,
-                            description: "#{name} & more", supplier: category == "book" ? books : office)
-  product.reviews.create!(author: "Reader", body: "A useful <#{name}>.")
-  product.offers.create!(seller: "Books & Co")
-  if name == "Birds"
-    product.reviews.create!(author: "Second Reader", body: nil)
-    product.offers.create!(seller: "Another Seller")
+cat > db/migrate/20260102000000_create_notices.rb <<'RUBY'
+class CreateNotices < ActiveRecord::Migration[8.1]
+  def change
+    create_table :notices do |t|
+      t.references :account, null: false, foreign_key: true
+      t.string :title, null: false
+      t.datetime :read_at
+      t.index [:account_id, :read_at]
+    end
   end
 end
-Product.create!(name: "Archived", category: "book", price_cents: 2500, member_id: 42,
-                active: false, description: "Archived book", supplier: books, project: project)
+RUBY
+cat > db/migrate/20260103000000_add_locale_and_branding.rb <<'RUBY'
+class AddLocaleAndBranding < ActiveRecord::Migration[8.1]
+  def change
+    add_column :accounts, :language, :string
+    create_table :brandings do |t|
+      t.string :domain, null: false
+      t.string :name, null: false
+      t.string :theme, null: false
+      t.index :domain, unique: true
+    end
+    add_reference :organizations, :branding, foreign_key: true
+    reversible do |dir|
+      dir.up do
+        execute <<~SQL
+          INSERT INTO brandings (domain, name, theme)
+          VALUES ('127.0.0.1', 'North Store & Co', 'ocean'),
+                 ('localhost', 'Local Brand <Demo>', 'sunset')
+        SQL
+        execute "UPDATE organizations SET branding_id = (SELECT id FROM brandings WHERE domain = CASE WHEN account_id = 7 THEN 'localhost' ELSE '127.0.0.1' END)"
+        execute "UPDATE accounts SET language = CASE WHEN id = 42 THEN 'en' WHEN id = 7 THEN 'fr' ELSE NULL END"
+      end
+    end
+    change_column_null :organizations, :branding_id, false
+  end
+end
+RUBY
+cat > db/seeds.rb <<'RUBY'
+unless Product.exists?
+  Account.create!(id: 42, name: "Bird & Book Member", language: "en")
+  Account.create!(id: 7, name: "Atlas Member", language: "fr")
+  Account.create!(id: 99, name: "Empty Account")
+  organization = Organization.create!(account_id: 42, name: "Bird Organization", shortcode: "bird", branding: Branding.find_by!(domain: "127.0.0.1"))
+  other_organization = Organization.create!(account_id: 7, name: "Atlas Organization", shortcode: "atlas", branding: Branding.find_by!(domain: "localhost"))
+  empty_organization = Organization.create!(account_id: 99, name: "Empty Organization", shortcode: "empty", branding: Branding.find_by!(domain: "127.0.0.1"))
+  project = organization.projects.create!(name: "Bird Project", nickname: "roadmap", slug: "bird/roadmap")
+  other_project = other_organization.projects.create!(name: "Atlas Project", nickname: "roadmap", slug: "atlas/roadmap")
+  empty_project = empty_organization.projects.create!(name: "Empty Project", nickname: "roadmap", slug: "empty/roadmap")
+  Membership.create!(project: project, account_id: 42)
+  Membership.create!(project: project, account_id: 7)
+  Membership.create!(project: project, account_id: 99, active: false)
+  Membership.create!(project: other_project, account_id: 7)
+  Membership.create!(project: empty_project, account_id: 99)
+  # Ambiguous lookups deliberately have no uniqueness guarantee. Rails chooses
+  # one row, so the generated native path must defer that selection to Rails.
+  2.times do
+    duplicate = organization.projects.create!(name: "Duplicate Project", nickname: "duplicate", slug: "bird/duplicate")
+    Membership.create!(project: duplicate, account_id: 42)
+  end
+  books = Supplier.create!(name: "North & Co")
+  office = Supplier.create!(name: "Office Co")
+  [
+    ["Pencil", "office", 100],
+    ["Atlas", "book", 500],
+    ["Birds", "book", 900],
+    ["Cookbook", "book", 1200],
+    ["Dictionary", "book", 1500]
+  ].each do |name, category, price|
+    product = Product.create!(name: name, category: category, price_cents: price,
+                              member_id: ["Birds", "Cookbook"].include?(name) ? 42 : 7,
+                              project: ["Birds", "Cookbook"].include?(name) ? project : other_project,
+                              description: "#{name} & more", supplier: category == "book" ? books : office)
+    product.reviews.create!(author: "Reader", body: "A useful <#{name}>.")
+    product.offers.create!(seller: "Books & Co")
+    if name == "Birds"
+      product.reviews.create!(author: "Second Reader", body: nil)
+      product.offers.create!(seller: "Another Seller")
+    end
+  end
+  Product.create!(name: "Archived", category: "book", price_cents: 2500, member_id: 42,
+                  active: false, description: "Archived book", supplier: books, project: project)
+end
+
+unless Notice.unscoped.exists?
+  Notice.unscoped.create!(account_id: 42, title: "Unread Bird")
+  Notice.unscoped.create!(account_id: 42, title: "Read Bird", read_at: Time.utc(2026, 1, 1))
+  Notice.unscoped.create!(account_id: 42, title: "New Bird")
+  Notice.unscoped.create!(account_id: 7, title: "Unread Atlas")
+  Notice.unscoped.create!(account_id: 7, title: "Read Atlas", read_at: Time.utc(2026, 1, 1))
+end
 RUBY
 cat > app/controllers/catalog_controller.rb <<'RUBY'
 class CatalogController < ApplicationController
   before_action :require_member, only: :members
-  before_action :require_identity, only: [:signed_members, :signed_show, :signed_details, :workspace_items, :project_items, :workspace_overview, :shared_items, :shared_overview, :tenant_items, :slug_items, :linked_projects, :subquery_projects, :association_subquery_projects, :joined_projects, :owned_projects, :joined_items]
+  before_action :require_identity, only: [:signed_members, :signed_show, :signed_details, :workspace_items, :project_items, :workspace_overview, :shared_items, :shared_overview, :tenant_items, :slug_items, :linked_projects, :subquery_projects, :association_subquery_projects, :joined_projects, :owned_projects, :joined_items, :optional_projects, :notices, :read_notices, :dynamic_notices, :localized_member, :branded, :organization_branded]
   before_action :require_profile_identity, only: :signed_profile
   prepend_before_action :resume_conditional_identity, only: :conditional_items
   before_action :require_conditional_identity, only: :conditional_items
   before_action :catalog_api_header, if: :api_request?, only: :conditional_items
   before_action :dynamic_scope_header, if: -> { ENV.fetch("CATALOG_SCOPE_HEADER", "yes") == "yes" }, only: :dynamic_helper
-  before_action :load_organization, only: [:workspace_items, :workspace_overview]
+  before_action :reset_catalog_locale, except: [:localized, :localized_member, :branded, :organization_branded]
+  before_action :set_catalog_locale, only: :localized
+  before_action :set_member_locale, only: [:localized_member, :branded, :organization_branded]
+  before_action :load_organization, only: [:workspace_items, :workspace_overview, :organization_branded]
+  before_action :load_host_branding, only: :branded
+  before_action :load_organization_branding, only: :organization_branded
   before_action :load_project, only: [:workspace_items, :project_items, :workspace_overview, :shared_items, :shared_overview, :joined_items]
   before_action :authorize_project, only: [:workspace_items, :workspace_overview]
   before_action :load_organization_slug, only: :tenant_items
@@ -354,6 +439,52 @@ class CatalogController < ApplicationController
     @projects = RequestIdentity.account.owned_projects.where.not(nickname: "duplicate").includes(:organization).order(:id).limit(8)
   end
 
+  def optional_items
+    base = Product.includes(:supplier, :reviews, :offers)
+    base = base.where(active: true) if params[:show_archived].blank?
+    base = base.where(category: params[:category]) if params[:category].present?
+    base = base.where(price_cents: params[:price]) if params[:price].present?
+    @products = base.order(id: :asc).limit(8)
+  end
+
+  def optional_projects
+    base = RequestIdentity.account.projects.where(memberships: { active: true }).includes(:organization).distinct
+    if params[:org].present?
+      base = base.where(organization_id: params[:org])
+    else
+      base = base.where.not(nickname: "duplicate")
+    end
+    base = base.where(nickname: params[:nickname]) if params[:nickname].present?
+    @projects = base.order(:id).limit(8)
+  end
+
+  def notices
+    base = Notice.for_account(RequestIdentity.account.id)
+    base = base.full if params[:all].present?
+    @notices = base.limit(10)
+  end
+
+  def read_notices
+    @notices = Notice.for_account(RequestIdentity.account.id).read_entries.limit(10)
+  end
+
+  def dynamic_notices
+    @notices = DynamicNotice.where(account_id: RequestIdentity.account.id).order(:id).limit(10)
+  end
+
+  def localized
+  end
+
+  def localized_member
+    @products = Product.books.for_member(RequestIdentity.account.id).includes(:supplier).ordered.limit(2)
+  end
+
+  def branded
+  end
+
+  def organization_branded
+  end
+
   def organization_items
     @products = Product.in_organization(params.expect(:organization_id)).where.not(category: "office").includes(:supplier, :reviews).order(:id).limit(4)
   end
@@ -409,6 +540,31 @@ class CatalogController < ApplicationController
   end
 
   private
+
+  def reset_catalog_locale
+    I18n.locale = I18n.default_locale
+  end
+
+  def set_catalog_locale
+    I18n.locale = params[:locale].presence || I18n.default_locale
+  end
+
+  def set_member_locale
+    requested_locale = params[:locale].to_s.presence
+    I18n.locale = if requested_locale && %w[en fr de].include?(requested_locale)
+      requested_locale
+    else
+      RequestIdentity.account.try(:language).presence || I18n.default_locale
+    end
+  end
+
+  def load_host_branding
+    RequestIdentity.branding = Branding.find_by!(domain: request.host.downcase)
+  end
+
+  def load_organization_branding
+    RequestIdentity.branding = RequestIdentity.organization.branding
+  end
 
   def load_organization_slug
     RequestIdentity.organization = RequestIdentity.account.owned_organizations.find_by!(shortcode: request.path_parameters[:shortcode]&.downcase)
@@ -561,7 +717,28 @@ en:
   catalog:
     title: "Book catalog"
     about: "About the catalog"
+    greeting: "Welcome to the catalog"
+    member: "Your books"
+    brand: "Store & service"
 YAML
+cat > config/locales/catalog.fr.yml <<'YAML'
+fr:
+  catalog:
+    title: "Catalogue de livres"
+    about: "À propos du catalogue"
+    greeting: "Bienvenue au catalogue"
+    member: "Vos livres"
+    brand: "Boutique & service"
+YAML
+cat > config/locales/catalog.de.yml <<'YAML'
+de:
+  catalog:
+    greeting: "Willkommen"
+YAML
+cat > config/initializers/catalog_locales.rb <<'RUBY'
+I18n.available_locales = [:en, :fr, :de]
+RUBY
+ruby -pi -e 'gsub("config.i18n.fallbacks = true", "config.i18n.fallbacks = false")' config/environments/production.rb
 cat > app/views/layouts/application.html.erb <<'ERB'
 <!DOCTYPE html>
 <html>
@@ -644,6 +821,46 @@ cp app/views/catalog/linked_projects.html.erb app/views/catalog/owned_projects.h
 cp app/views/catalog/index.html.erb app/views/catalog/organization_items.html.erb
 cp app/views/catalog/index.html.erb app/views/catalog/unreviewed.html.erb
 cp app/views/catalog/index.html.erb app/views/catalog/filtered_reviews.html.erb
+cp app/views/catalog/index.html.erb app/views/catalog/optional_items.html.erb
+cp app/views/catalog/linked_projects.html.erb app/views/catalog/optional_projects.html.erb
+cat > app/views/catalog/notices.html.erb <<'ERB'
+<h1><%= RequestIdentity.account.name %></h1>
+<% if @notices.any? %>
+  <% @notices.each do |notice| %>
+    <p><%= notice.title %></p>
+  <% end %>
+<% else %>
+  <p>No notices</p>
+<% end %>
+ERB
+cp app/views/catalog/notices.html.erb app/views/catalog/read_notices.html.erb
+cp app/views/catalog/notices.html.erb app/views/catalog/dynamic_notices.html.erb
+cat > app/views/catalog/localized.html.erb <<'ERB'
+<h1><%= t("catalog.greeting") %></h1>
+<p><%= I18n.locale %></p>
+<p><%= link_to t("catalog.brand"), about_path %></p>
+ERB
+cat > app/views/catalog/localized_member.html.erb <<'ERB'
+<h1><%= t("catalog.member") %></h1>
+<p><%= I18n.locale %> / <%= RequestIdentity.account.name %></p>
+<% if @products.any? %>
+  <% @products.each do |product| %>
+    <section>
+      <h2><%= product.name %></h2>
+      <p><%= product.supplier.name %></p>
+    </section>
+  <% end %>
+<% else %>
+  <p>No products</p>
+<% end %>
+ERB
+cat > app/views/catalog/branded.html.erb <<'ERB'
+<h1><%= RequestIdentity.branding.name %></h1>
+<p><%= RequestIdentity.branding.theme %></p>
+<p><%= t("catalog.brand") %></p>
+<p><%= I18n.locale %> / <%= RequestIdentity.account.name %></p>
+ERB
+cp app/views/catalog/branded.html.erb app/views/catalog/organization_branded.html.erb
 {
     printf '%s\n' '<h2><%= RequestIdentity.organization.name %> / <%= RequestIdentity.project.name %></h2>'
     cat app/views/catalog/signed_details.html.erb

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -46,6 +47,7 @@ var ErrFallback = errors.New("ibis/http: fallback to ruby")
 // Params holds path parameters extracted during route matching.
 type Params struct {
 	pairs []paramPair
+	query url.Values
 }
 
 type paramPair struct {

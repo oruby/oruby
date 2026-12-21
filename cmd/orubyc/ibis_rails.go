@@ -94,7 +94,7 @@ func capture() error {
     }
     snap, err := snapshot.ReadFile(os.Args[3])
     if err != nil { return err }
-    queries, helpers := codegen.BuildSpecs(snap)
+    queries, helpers, translations := codegen.BuildSpecs(snap)
     snap.QueryCaptureAttempted = true
     snap.HelperCaptureAttempted = true
     // Both compilers use the same initialized Rails application.
@@ -116,6 +116,11 @@ func capture() error {
     if len(helpers)!=0 {
         data,err:=captureJSON("helper",snapshot.CompileHelperScript,helpers)
         if err!=nil { snap.HelperCaptureError=err.Error() } else if err:=json.Unmarshal(data,&snap.Helpers);err!=nil { return err }
+    }
+
+    if len(translations)!=0 {
+        data,err:=captureJSON("translation",snapshot.CompileTranslationScript,translations)
+        if err!=nil { snap.TranslationCaptureError=err.Error() } else if err:=json.Unmarshal(data,&snap.ResolvedTranslations); err!=nil { return err }
     }
 
     return snapshot.WriteFile(os.Args[3],snap)

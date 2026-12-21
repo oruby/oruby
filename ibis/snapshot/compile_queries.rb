@@ -56,8 +56,8 @@ def ibis_relation(spec, conn, resolve, adapter)
 
   if spec["exists_direct"]
     relation = relation.send(:construct_relation_for_exists, ibis_query_conditions(spec.fetch("filters"), resolve))
-  elsif spec["steps"]
-    spec.fetch("steps").each do |step|
+  elsif spec["steps"] || spec["default_scoped"]
+    spec.fetch("steps", []).each do |step|
       case step.fetch("name")
       when "scope"
         relation = relation.public_send(step.fetch("scope"), *step.fetch("args", []).map { |arg| resolve.call(arg) })
@@ -72,6 +72,8 @@ def ibis_relation(spec, conn, resolve, adapter)
         relation = relation.where(ibis_query_conditions(step.fetch("filters"), resolve))
       when "where_not"
         relation = relation.where.not(ibis_query_conditions(step.fetch("filters"), resolve))
+      when "unscope_where"
+        relation = relation.unscope(where: resolve.call(step.fetch("value")).to_sym)
       when "order"
         relation = relation.order(step.fetch("orders").to_h { |o| [o.fetch("column"), o["descending"] ? :desc : :asc] })
       when "limit"

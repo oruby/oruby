@@ -53,8 +53,14 @@ func (d *decodedMethod) relationRoot(ops []pure.Insn, reg uint32) (*queryPlan, i
 		return nil, 0
 	}
 	name := d.symbol(ops[0].B)
-	if model := modelByName(d.snap, name); model != nil && model.NativeRead {
-		return &queryPlan{Model: model}, 1
+	if model := modelByName(d.snap, name); model != nil {
+		if model.NativeRead {
+			return &queryPlan{Model: model}, 1
+		}
+		if plan := d.defaultScopePlan(model); plan != nil {
+			return plan, 1
+		}
+		return nil, 0
 	}
 	if d.auth == nil || len(ops) < 3 || !d.call(ops[1], reg, d.symbol(ops[1].B), 0) ||
 		!d.call(ops[2], reg, d.symbol(ops[2].B), 0) {
@@ -90,7 +96,45 @@ func (d *decodedMethod) relationRoot(ops []pure.Insn, reg uint32) (*queryPlan, i
 	return &queryPlan{Model: target, Source: source, Complex: true, Joined: joined}, 3
 }
 
+// defaultScopePlan proves each actual block independently. Rails applies
+// those blocks itself during relation capture; the Go plan retains their
+// ordering metadata for fusion without replaying the predicates twice.
+func (d *decodedMethod) defaultScopePlan(model *snapshot.Model) *queryPlan {
+	if !model.NativeScopedRead || len(model.DefaultScopes) == 0 {
+		return nil
+	}
+	plan := &queryPlan{Model: model, Complex: true, DefaultScoped: true}
+	for _, method := range model.DefaultScopes {
+		body := scopePlan(d.vm, d.snap, model, method, 0)
+		if body == nil || len(body.inputs()) != 0 {
+			return nil
+		}
+		for _, step := range body.Steps {
+			switch step.Name {
+			case "where", "where_not", "order":
+			default:
+				return nil
+			}
+		}
+		plan.Orders = append(plan.Orders, body.Orders...)
+	}
+	return plan
+}
+
 func (d *decodedMethod) lowerRelationStep(plan *queryPlan, ops []pure.Insn, reg uint32) int {
+	if len(ops) >= 3 && containsString(plan.Model.NativeRelationMethods, "unscope") &&
+		ops[0].Op == pure.OpLOADSYM && ops[0].A == reg+1 && d.symbol(ops[0].B) == "where" &&
+		ops[1].Op == pure.OpLOADSYM && ops[1].A == reg+2 && d.call(ops[2], reg, "unscope", 16) {
+		column := d.symbol(ops[1].B)
+		if columnByName(plan.Model, column) != nil {
+			plan.Complex = true
+			plan.Steps = append(plan.Steps, relationStep{Name: "unscope_where", Value: column})
+			return 3
+		}
+	}
+	if len(ops) != 0 && containsString(plan.Model.NativeRelationMethods, "all") && d.call(ops[0], reg, "all", 0) {
+		return 1
+	}
 	if n := d.lowerJoin(plan, ops, reg); n != 0 {
 		return n
 	}

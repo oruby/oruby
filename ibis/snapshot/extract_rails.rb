@@ -75,11 +75,20 @@ models = ActiveRecord::Base.descendants
       next
     end
     cols = m.columns.map do |c|
+      type = m.type_for_attribute(c.name)
+      native_null_filter = begin
+        actual = type.class.name == "ActiveRecord::AttributeMethods::TimeZoneConversion::TimeZoneConverter" ? type.__getobj__ : type
+        [:datetime, :date, :time].include?(c.type) && actual.class.name.to_s.match?(/\AActive(?:Record|Model)::/) &&
+          actual.method(:serialize).source_location&.first.to_s.match?(%r{/gems/(activerecord|activemodel)-[^/]+/}) && actual.serialize(nil).nil?
+      rescue StandardError
+        false
+      end
       {
         name: c.name,
         sql_type: c.sql_type.to_s,
         type: c.type.to_s,
-        value_type: m.type_for_attribute(c.name).class.name.to_s,
+        value_type: type.class.name.to_s,
+        native_null_filter: !!native_null_filter,
         nullable: c.null,
         has_default: !c.default.nil? || !c.default_function.nil?,
         default: c.default.nil? ? nil : c.default.to_s
@@ -158,15 +167,27 @@ models = ActiveRecord::Base.descendants
           m.instance_method(a.name).owner != m.send(:generated_association_methods))
       }
     end
+    default_scopes = []
+    if defined?(IbisSnapshot) && m.default_scopes? && !m.default_scope_override &&
+        [:default_scope, :build_default_scope, :default_scopes?].all? { |name|
+          m.method(name).owner == ActiveRecord::Base.method(name).owner &&
+            m.method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/scoping/default\.rb\z})
+        }
+      bodies = m.default_scopes.map do |item|
+        body = IbisSnapshot.proc_body(item.scope)
+        { name: "default_scope", rite_base64: [body].pack("m0") } if body
+      end
+      default_scopes = bodies if !bodies.empty? && bodies.all?
+    end
     native_scopes = []
-    if defined?(IbisSnapshot) && !m.default_scopes? && m.method(:all).owner == ActiveRecord::Base.method(:all).owner &&
+    if defined?(IbisSnapshot) && (!m.default_scopes? || !default_scopes.empty?) && m.method(:all).owner == ActiveRecord::Base.method(:all).owner &&
         m.method(:all).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/}) &&
         m.method(:scope).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/scoping/named\.rb\z})
       scope_names = m.singleton_methods(false).select do |name|
         m.method(name).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/scoping/named\.rb\z})
       end
       unless scope_names.empty?
-        relation = m.all
+        relation = m.default_scopes? ? m.unscoped : m.all
         if [:where, :order, :limit, :offset].all? { |op|
           relation.method(op).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})
         }
@@ -212,7 +233,7 @@ models = ActiveRecord::Base.descendants
     rescue StandardError
       false
     end
-    native_relation_methods = [:where, :order, :limit, :offset, :find, :eager_load, :joins, :left_joins, :left_outer_joins, :distinct, :select].select do |name|
+    native_relation_methods = [:all, :unscope, :where, :order, :limit, :offset, :find, :eager_load, :joins, :left_joins, :left_outer_joins, :distinct, :select].select do |name|
       method = m.method(name)
       relation_method = ActiveRecord::Relation.instance_method(name)
       method.owner == ActiveRecord::Base.method(name).owner &&
@@ -228,17 +249,22 @@ models = ActiveRecord::Base.descendants
     rescue StandardError
       # Older or customized relation implementations keep this step in Rails.
     end
+    native_read_base = m.connection_db_config.name == "primary" &&
+        !m.column_names.include?(m.inheritance_column) && m._find_callbacks.to_a.empty? &&
+        m._initialize_callbacks.to_a.empty? && native_read_issues.empty? && [:all, :find, :includes, :order].all? { |name|
+          method = m.method(name)
+          method.owner == ActiveRecord::Base.method(name).owner && method.source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})
+        }
     {
       name: m.name,
       table_name: m.table_name,
       adapter: m.connection_db_config.adapter,
       primary_key: m.primary_key.to_s,
-      native_read: m.connection_db_config.name == "primary" && !m.default_scopes? &&
-        !m.column_names.include?(m.inheritance_column) && m._find_callbacks.to_a.empty? &&
-        m._initialize_callbacks.to_a.empty? && native_read_issues.empty? && [:all, :find, :includes, :order].all? { |name|
-          method = m.method(name)
-          method.owner == ActiveRecord::Base.method(name).owner && method.source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})
-        },
+      native_read: native_read_base && !m.default_scopes?,
+      native_scoped_read: native_read_base && !default_scopes.empty?,
+      default_scopes: default_scopes,
+      native_try: m.instance_method(:try).source_location&.first.to_s.match?(%r{/gems/activesupport-[^/]+/lib/active_support/core_ext/object/try\.rb\z}) &&
+        (m.instance_method(:respond_to?).source_location.nil? || m.instance_method(:respond_to?).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})),
       native_present: m.instance_method(:present?).owner == ActiveRecord::Base.instance_method(:present?).owner &&
         m.instance_method(:present?).source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/lib/active_record/core\.rb\z}),
       native_exists: !!native_exists,
@@ -582,10 +608,31 @@ snapshot = {
     native_string_downcase: String.instance_method(:downcase).owner == String && String.instance_method(:downcase).source_location.nil?,
     native_integer_equality: Integer.instance_method(:==).owner == Integer && Integer.instance_method(:==).source_location.nil?,
     native_string_helpers: [String, Integer, NilClass].all? { |klass| klass.instance_method(:to_s).source_location.nil? },
+    native_query_presence: [NilClass, String].all? { |klass|
+      [:present?, :blank?].all? { |name|
+        klass.instance_method(name).source_location&.first.to_s.match?(%r{/gems/activesupport-[^/]+/lib/active_support/core_ext/object/blank\.rb\z})
+      }
+    },
     native_query_params: [:expect, :[], :require, :permit_filters].all? { |name|
       (ActionController::Parameters.instance_method(name).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/}) rescue false)
     } && String.instance_method(:to_i).source_location.nil?,
     json_escape_js_separators: !ActiveSupport::JSON::Encoding.respond_to?(:escape_js_separators_in_json) || ActiveSupport::JSON::Encoding.escape_js_separators_in_json,
+    available_locales: I18n.available_locales.map(&:to_s).sort,
+    native_locale: I18n.backend.class.name == "I18n::Backend::Simple" && I18n.config.class == I18n::Config &&
+      I18n.backend.method(:translate).source_location&.first.to_s.match?(%r{/gems/i18n-[^/]+/lib/i18n/backend/}) &&
+      I18n.config.method(:locale=).source_location&.first.to_s.match?(%r{/gems/i18n-[^/]+/lib/i18n/config\.rb\z}) &&
+      I18n.locale == I18n.default_locale &&
+      [:locale, :locale=, :default_locale, :available_locales, :translate].all? { |name|
+        I18n.method(name).source_location&.first.to_s.match?(%r{/gems/i18n-[^/]+/})
+      } &&
+      [NilClass, String].all? { |klass|
+        [:presence, :present?, :blank?].all? { |name|
+          klass.instance_method(name).source_location&.first.to_s.match?(%r{/gems/activesupport-[^/]+/lib/active_support/core_ext/object/blank\.rb\z})
+        }
+      } && Array.instance_method(:include?).source_location.nil? && String.instance_method(:==).source_location.nil?,
+    native_request_host: [:host, :raw_host_with_port].all? { |name|
+      ActionDispatch::Request.instance_method(name).source_location&.first.to_s.match?(%r{/gems/actionpack-[^/]+/lib/action_dispatch/http/url\.rb\z})
+    },
     native_i18n: I18n.backend.class.name == "I18n::Backend::Simple" && I18n.locale == I18n.default_locale &&
       I18n.method(:translate).source_location&.first.to_s.match?(%r{/gems/i18n-[^/]+/}),
     time_zone: Time.zone.name.to_s,

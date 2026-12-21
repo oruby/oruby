@@ -73,6 +73,19 @@ func init() {
 			}
 			return m.StrNewBytes(DumpIrep(m, p.irep, DumpNoLvar, ""))
 		}, ArgsReq(1))
+		// A default-scope block is stored directly on Rails' scope object.
+		// Its bytecode is still checked by the build-time relation analyzer.
+		mrb.DefineClassMethodV(snapshot, "proc_body", func(m *MrbState, _ Value) Value {
+			v := m.GetArgsFirst()
+			if v.Type() != MrbTTProc {
+				return nilValue
+			}
+			p := v.proc()
+			if p.irep == nil || len(p.refinements) != 0 {
+				return nilValue
+			}
+			return m.StrNewBytes(DumpIrep(m, p.irep, DumpDebugInfo, ""))
+		}, ArgsReq(1))
 		// Rails' named scope wrapper captures the actual lambda and an optional
 		// extension in its defining frame. The build compiler checks the resolved
 		// wrapper's source before asking for its body. Only an ordinary lambda
@@ -124,7 +137,7 @@ func init() {
 // or const_missing. Unresolved names are left to Ruby.
 func snapshotTopLevelConstant(m *MrbState, proc *RProc, sym MrbSym) bool {
 	expected, ok := m.objectClass.iv.get(sym)
-	if !ok || expected.Type() != MrbTTClass {
+	if !ok || (expected.Type() != MrbTTClass && expected.Type() != MrbTTModule) {
 		return false
 	}
 	var cref *RClass
