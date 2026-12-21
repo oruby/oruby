@@ -7,6 +7,7 @@ package verify
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -307,8 +308,12 @@ func RunBinaryParity(ctx context.Context, binary, appDir string, env []string, c
 	return Compare(ctx, fastURL, refURL, cases)
 }
 
+//go:embed rails_test_proxy.rb
+var RailsTestProxyScript string
+
 // RunUserTestsAgainstBinary starts binary with ORUBY_IBIS_FAST=1 and executes
-// testCmd (e.g. ["bin/rails", "test"]) with IBIS_TEST_URL set to the live server.
+// testCmd (e.g. ["bin/rails", "test"]) with IBIS_TEST_URL set to the live server
+// and RUBYOPT loading RailsTestProxyScript.
 func RunUserTestsAgainstBinary(ctx context.Context, binary, appDir string, env []string, testCmd []string) error {
 	if len(testCmd) == 0 {
 		return fmt.Errorf("empty test command")
@@ -320,10 +325,36 @@ func RunUserTestsAgainstBinary(ctx context.Context, binary, appDir string, env [
 	}
 	defer stopFast()
 
+	proxyFile, err := os.CreateTemp("", "ibis-test-proxy-*.rb")
+	if err != nil {
+		return fmt.Errorf("creating test proxy script: %w", err)
+	}
+	proxyPath := proxyFile.Name()
+	if _, err := proxyFile.WriteString(RailsTestProxyScript); err != nil {
+		_ = proxyFile.Close()
+		_ = os.Remove(proxyPath)
+		return fmt.Errorf("writing test proxy script: %w", err)
+	}
+	_ = proxyFile.Close()
+	defer os.Remove(proxyPath)
+
 	cmd := exec.CommandContext(ctx, testCmd[0], testCmd[1:]...)
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = appendMasterKeyEnv(appDir, cmd.Env)
 	cmd.Env = append(cmd.Env, "IBIS_TEST_URL="+fastURL)
+	rubyOpt := ""
+	for _, kv := range cmd.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == "RUBYOPT" {
+			rubyOpt = v
+		}
+	}
+	if rubyOpt != "" {
+		rubyOpt += " -r" + proxyPath
+	} else {
+		rubyOpt = "-r" + proxyPath
+	}
+	cmd.Env = append(cmd.Env, "RUBYOPT="+rubyOpt)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()

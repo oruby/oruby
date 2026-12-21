@@ -69,6 +69,7 @@ install : bin
 
 test:
 	go test
+	go test ./ibis/...
 	(cd cmd/orubyc && go test)
 	(cd compiler && go test)
 	(cd gem/assert && go test)

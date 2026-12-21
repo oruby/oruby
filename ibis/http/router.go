@@ -4,6 +4,7 @@
 package http
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -34,6 +35,33 @@ var Stats RouterStats
 // ServeFast answer GET requests for that path with the counters as JSON.
 // Leave it unset in production.
 var StatsPath = os.Getenv("IBIS_STATS_PATH")
+
+// BuildInfo records compiled Ibis runtime and snapshot metadata.
+type BuildInfo struct {
+	IbisVersion   string `json:"ibis_version"`
+	SchemaVersion int    `json:"schema_version"`
+	RailsVersion  string `json:"rails_version,omitempty"`
+	Environment   string `json:"environment,omitempty"`
+	NativeRoutes  int    `json:"native_routes"`
+	TotalRoutes   int    `json:"total_routes"`
+}
+
+// InfoPath, when set from IBIS_INFO_PATH (e.g. /__ibis_info), makes
+// ServeFast answer GET requests for that path with BuildInfo as JSON.
+var InfoPath = os.Getenv("IBIS_INFO_PATH")
+
+// Info holds process-wide compiled Ibis build metadata.
+var Info BuildInfo
+
+// SetBuildInfo sets the process-wide BuildInfo metadata.
+func SetBuildInfo(info BuildInfo) { Info = info }
+
+// WriteJSON writes BuildInfo as one JSON object.
+func (b BuildInfo) WriteJSON(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(b)
+}
 
 // WriteJSON writes the counters as one JSON object.
 func (s *RouterStats) WriteJSON(w http.ResponseWriter) {
@@ -372,6 +400,10 @@ func (rt *Router) ServeFast(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if StatsPath != "" && r.Method == http.MethodGet && r.URL.Path == StatsPath {
 		Stats.WriteJSON(w)
+		return true
+	}
+	if InfoPath != "" && r.Method == http.MethodGet && r.URL.Path == InfoPath {
+		Info.WriteJSON(w)
 		return true
 	}
 	h, params, ok, methodSupported := rt.matchRequest(r.Method, r.URL.Path)

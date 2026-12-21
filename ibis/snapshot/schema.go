@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// SchemaVersion is the current Snapshot JSON IR version supported by Ibis.
+const SchemaVersion = 1
+
 // Snapshot is the root JSON IR captured from a booted Rails application.
 type Snapshot struct {
 	Version                 int                                       `json:"version"`

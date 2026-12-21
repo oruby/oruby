@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,5 +110,42 @@ func TestAppendMasterKeyEnv(t *testing.T) {
 	preset := []string{"RAILS_MASTER_KEY=already-set"}
 	if got2 := appendMasterKeyEnv(dir, preset); len(got2) != 1 || got2[0] != "RAILS_MASTER_KEY=already-set" {
 		t.Fatalf("expected preset RAILS_MASTER_KEY to be preserved, got %v", got2)
+	}
+}
+
+func TestRailsTestProxyScript(t *testing.T) {
+	rubyBin, err := exec.LookPath("ruby")
+	if err != nil {
+		t.Skip("ruby not on PATH")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Set-Cookie", "a=1; path=/")
+		w.Header().Add("Set-Cookie", "b=2; path=/")
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(r.Method + " " + r.URL.RequestURI() + " host=" + r.Host))
+	}))
+	defer srv.Close()
+
+	proxyPath := filepath.Join(t.TempDir(), "proxy.rb")
+	if err := os.WriteFile(proxyPath, []byte(RailsTestProxyScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(rubyBin, "-r"+proxyPath, "-e", `
+		require "stringio"
+		proxy = IbisTestProxy.new(ENV.fetch("IBIS_TEST_URL"))
+		status, headers, body = proxy.call({
+			"REQUEST_METHOD" => "POST",
+			"PATH_INFO" => "/articles",
+			"QUERY_STRING" => "page=2",
+			"HTTP_HOST" => "ducien.com",
+			"rack.input" => StringIO.new("title=hi")
+		})
+		raise "bad status #{status}" unless status == 200
+		raise "bad cookies #{headers['set-cookie'].inspect}" unless headers["set-cookie"] == ["a=1; path=/", "b=2; path=/"]
+		raise "bad body #{body.inspect}" unless body == ["POST /articles?page=2 host=ducien.com"]
+	`)
+	cmd.Env = append(os.Environ(), "IBIS_TEST_URL="+srv.URL)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("proxy test failed: %v\n%s", err, out)
 	}
 }

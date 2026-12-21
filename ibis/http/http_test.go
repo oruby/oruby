@@ -475,3 +475,26 @@ func TestAnonymousHTMLCacheAndWardenSalt(t *testing.T) {
 		t.Fatal("VerifyWardenSalt check failed")
 	}
 }
+
+func TestBuildInfoEndpoint(t *testing.T) {
+	oldPath, oldInfo := InfoPath, Info
+	defer func() { InfoPath, Info = oldPath, oldInfo }()
+
+	InfoPath = "/__ibis_info"
+	SetBuildInfo(BuildInfo{
+		IbisVersion:   "0.1.0-dev",
+		SchemaVersion: 1,
+		RailsVersion:  "8.1.4.1",
+		Environment:   "production",
+		NativeRoutes:  6,
+		TotalRoutes:   830,
+	})
+	rt := NewRouter(nil)
+	rec := httptest.NewRecorder()
+	if !rt.ServeFast(rec, httptest.NewRequest(http.MethodGet, "/__ibis_info", nil)) {
+		t.Fatal("expected ServeFast to handle /__ibis_info")
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"schema_version":1`) || !strings.Contains(rec.Body.String(), `"native_routes":6`) {
+		t.Fatalf("unexpected /__ibis_info response: %d %q", rec.Code, rec.Body.String())
+	}
+}

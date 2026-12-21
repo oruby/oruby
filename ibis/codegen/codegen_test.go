@@ -369,4 +369,14 @@ func TestCachedHTMLRouteCodegen(t *testing.T) {
 	if report.Native != 1 || report.Routes[0].FastPathKind != "cached_html" {
 		t.Fatalf("expected 1 cached_html native route, got %+v", report.Routes)
 	}
+	if !strings.Contains(src, `ibishttp.SetBuildInfo(ibishttp.BuildInfo{IbisVersion:`) {
+		t.Fatalf("expected SetBuildInfo in generated code:\n%s", src)
+	}
+
+	// Unsupported snapshot schema version must fail cleanly.
+	bad := *snap
+	bad.Version = 99
+	if reason := unsupportedApplication(&bad); !strings.Contains(reason, "unsupported snapshot schema version: 99") {
+		t.Fatalf("expected schema version error, got %q", reason)
+	}
 }

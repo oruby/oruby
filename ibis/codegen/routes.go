@@ -1119,11 +1119,16 @@ func compileHostPolicy(sec snapshot.SecurityConfig) ([]string, []string, bool) {
 	return patterns, cidrs, hasDynamic
 }
 
+// IbisVersion identifies the Ibis compiler/runtime release embedded in generated binaries.
+const IbisVersion = "0.1.0-dev"
+
 func unsupportedApplication(snap *snapshot.Snapshot) string {
 	hostPatterns, hostCIDRs, hasDynamicHosts := compileHostPolicy(snap.Security)
 	cspStaticFallback := snap.Security.CSPDynamic ||
 		(snap.Security.CSPHeaderName == "" && snap.Assets.StaticHelpers["csp_meta_tag"] != "" && !strings.Contains(snap.Assets.StaticHelpers["csp_meta_tag"], "BEGIN "))
 	switch {
+	case snap.Version != 0 && snap.Version != snapshot.SchemaVersion:
+		return fmt.Sprintf("unsupported snapshot schema version: %d (expected %d)", snap.Version, snapshot.SchemaVersion)
 	case !supportedRailsVersion(snap.App.RailsVersion):
 		return "unsupported Rails version: " + snap.App.RailsVersion
 	case snap.App.Environment != "production" && snap.App.Environment != "test":
@@ -1594,7 +1599,10 @@ var _ = view.AcquireBuffer
 	}
 	b.WriteString(`func init() {
 if os.Getenv("ORUBY_IBIS_FAST") != "1" { return }
-rack.SetCustomFastHandler(func(fallback http.Handler) (rack.FastHandler, error) {
+`)
+	fmt.Fprintf(&b, "ibishttp.SetBuildInfo(ibishttp.BuildInfo{IbisVersion: %q, SchemaVersion: %d, RailsVersion: %q, Environment: %q, NativeRoutes: %d, TotalRoutes: %d})\n",
+		IbisVersion, snapshot.SchemaVersion, snap.App.RailsVersion, snap.App.Environment, len(pages), len(snap.Routes))
+	b.WriteString(`rack.SetCustomFastHandler(func(fallback http.Handler) (rack.FastHandler, error) {
 secret := os.Getenv("SECRET_KEY_BASE"); if secret == "" { return nil, nil }
 `)
 	fmt.Fprintf(&b, "codec, err := ibishttp.NewSessionCodec(ibishttp.SessionConfig{SecretKeyBase: secret, CookieName: %q, Salt: %q, Iterations: %d}); if err != nil { return nil, nil }; _ = codec\n", snap.Security.SessionCookieName, snap.Security.EncryptedCookieSalt, snap.Security.KeyIterations)
