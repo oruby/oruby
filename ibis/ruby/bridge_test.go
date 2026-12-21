@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	ibishttp "github.com/oruby/oruby/ibis/http"
 	"github.com/oruby/oruby/rt"
@@ -175,5 +176,82 @@ func TestBridgeEvalPolicyAndRenderPartialHTML(t *testing.T) {
 	html, err := b.RenderPartialHTML(context.Background(), "PolicyController", "shared/widget", map[string]any{"title": "News"})
 	if err != nil || html != "<div>shared/widget:News</div>" {
 		t.Fatalf("RenderPartialHTML = %q, %v", html, err)
+	}
+}
+
+func TestBridgeEvalHostGuardAndCache(t *testing.T) {
+	mrb := rt.MrbOpen()
+	defer mrb.Close()
+
+	// Minimal ActionDispatch::Request / Response stubs
+	adMod := mrb.DefineModule("ActionDispatch")
+	reqCls := mrb.DefineClassUnder(adMod, "Request", mrb.ObjectClass())
+	reqCls.DefineMethod("initialize", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		env := m.GetArgsFirst()
+		hostVal, _ := rt.Funcall(m, env, "[]", m.StrNew("HTTP_HOST"))
+		m.SetIV(self, "@host", hostVal)
+		return self
+	}, mrb.ArgsReq(1))
+	reqCls.DefineMethod("host", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.GetIV(self, "@host")
+	}, mrb.ArgsNone())
+	resCls := mrb.DefineClassUnder(adMod, "Response", mrb.ObjectClass())
+	resCls.DefineMethod("initialize", func(m *rt.MrbState, self rt.Value) rt.MrbValue { return self }, mrb.ArgsNone())
+
+	var calls int
+	ctrlCls := mrb.DefineClass("HostGuardController", mrb.ObjectClass())
+	ctrlCls.DefineMethod("request=", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		v := m.GetArgsFirst()
+		m.SetIV(self, "@request", v)
+		return v
+	}, mrb.ArgsReq(1))
+	ctrlCls.DefineMethod("request", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.GetIV(self, "@request")
+	}, mrb.ArgsNone())
+	ctrlCls.DefineMethod("set_response!", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.NilValue()
+	}, mrb.ArgsReq(1))
+	ctrlCls.DefineMethod("performed?", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.GetIV(self, "@performed")
+	}, mrb.ArgsNone())
+	ctrlCls.DefineMethod("enforce_custom_domain", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		calls++
+		req := m.GetIV(self, "@request")
+		host, _ := rt.Funcall(m, req, "host")
+		if host.String() == "custom.expired.test" {
+			m.SetIV(self, "@performed", m.TrueValue())
+		} else {
+			m.SetIV(self, "@performed", m.FalseValue())
+		}
+		return m.NilValue()
+	}, mrb.ArgsNone())
+
+	b := NewBridge(mrb, nil)
+	ok, err := b.EvalHostGuard(context.Background(), "HostGuardController", "enforce_custom_domain", "ducien.com", 10*time.Second)
+	if err != nil || !ok || calls != 1 {
+		t.Fatalf("EvalHostGuard(ducien.com) = (%v, %v, calls=%d)", ok, err, calls)
+	}
+	// Second call hits cache (calls stays 1).
+	ok2, err2 := b.EvalHostGuard(context.Background(), "HostGuardController", "enforce_custom_domain", "DUCIEN.COM", 10*time.Second)
+	if err2 != nil || !ok2 || calls != 1 {
+		t.Fatalf("EvalHostGuard cached(DUCIEN.COM) = (%v, %v, calls=%d)", ok2, err2, calls)
+	}
+	// Restricted host triggers performed?=true -> returns false.
+	ok3, err3 := b.EvalHostGuard(context.Background(), "HostGuardController", "enforce_custom_domain", "custom.expired.test", 10*time.Second)
+	if err3 != nil || ok3 || calls != 2 {
+		t.Fatalf("EvalHostGuard(custom.expired.test) = (%v, %v, calls=%d)", ok3, err3, calls)
+	}
+
+	// EvalPolicyCached caches boolean outcome for ttl.
+	policyCalls := 0
+	pCls := mrb.DefineClass("CachedPolicyController", mrb.ObjectClass())
+	pCls.DefineClassMethod("feature_on?", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		policyCalls++
+		return m.TrueValue()
+	}, mrb.ArgsNone())
+	p1, err := b.EvalPolicyCached(context.Background(), "CachedPolicyController", "feature_on?", 10*time.Second)
+	p2, err2 := b.EvalPolicyCached(context.Background(), "CachedPolicyController", "feature_on?", 10*time.Second)
+	if err != nil || err2 != nil || !p1 || !p2 || policyCalls != 1 {
+		t.Fatalf("EvalPolicyCached = (%v, %v, calls=%d)", p1, p2, policyCalls)
 	}
 }

@@ -1,11 +1,13 @@
 package codegen
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/oruby/oruby/ibis/snapshot"
+	"github.com/oruby/oruby/pure"
 )
 
 func (c *pageCompiler) islandArg(expr string) (string, bool) {
@@ -94,4 +96,124 @@ func (c *pageCompiler) rubyIslandPartial(out *strings.Builder, w, partial string
 		c.islands = append(c.islands, tag)
 	}
 	return true
+}
+
+func decodeOuterIrepOps(vm *pure.MrbState, method snapshot.Method) (*decodedMethod, []pure.Insn) {
+	if vm == nil || method.Closure || method.RITE == "" {
+		return nil, nil
+	}
+	data, err := base64.StdEncoding.DecodeString(method.RITE)
+	if err != nil {
+		return nil, nil
+	}
+	binary, err := pure.ReadIrep(vm, data)
+	if err != nil || binary.Irep == nil {
+		return nil, nil
+	}
+	d := &decodedMethod{vm: vm, irep: binary.Irep}
+	var ops []pure.Insn
+	for pc := 0; pc < len(d.irep.Iseq); {
+		op := pure.Decode(d.irep.Iseq, pc)
+		if op.Invalid {
+			return nil, nil
+		}
+		ops = append(ops, op)
+		pc = op.Next
+	}
+	return d, ops
+}
+
+// isUnsetCurrentGuard reports whether method begins with an early return
+// (`return unless Current.attr ...`) whose Current attribute is guaranteed
+// unset on the current route.
+func isUnsetCurrentGuard(vm *pure.MrbState, method snapshot.Method, setCurrentAttrs map[string]bool) bool {
+	d, ops := decodeOuterIrepOps(vm, method)
+	if d == nil || len(ops) < 5 {
+		return false
+	}
+	if ops[0].Op != pure.OpENTER || ops[1].Op != pure.OpGETCONST ||
+		!d.call(ops[2], ops[1].A, d.symbol(ops[2].B), 0) ||
+		ops[3].Op != pure.OpJMPNOT || ops[3].A != ops[1].A {
+		return false
+	}
+	target := branchTarget(ops[3])
+	targetIsNilReturn := false
+	for hops := 0; hops < 3 && !targetIsNilReturn; hops++ {
+		for i := 4; i < len(ops); i++ {
+			if ops[i].Addr != target {
+				continue
+			}
+			switch ops[i].Op {
+			case pure.OpRETNIL:
+				targetIsNilReturn = true
+			case pure.OpLOADNIL:
+				if i+1 < len(ops) && ops[i+1].Op == pure.OpRETURN && ops[i+1].A == ops[i].A {
+					targetIsNilReturn = true
+				}
+			case pure.OpJMP:
+				target = ops[i].Next + int(int16(ops[i].A))
+			case pure.OpJMPNOT:
+				target = branchTarget(ops[i])
+			case pure.OpJMPIF:
+				// If Current.project was nil, Current.project && ... is still nil;
+				// JMPIF is not taken, so execution falls through to the next op.
+				target = ops[i].Next
+			}
+			break
+		}
+	}
+	if !targetIsNilReturn {
+		return false
+	}
+	constName := d.symbol(ops[1].B)
+	attr := d.symbol(ops[2].B)
+	if constName == "" || attr == "" {
+		return false
+	}
+	return !setCurrentAttrs[constName+"."+attr]
+}
+
+// procConditionFalseOnUnsetCurrent reports whether proc unconditionally checks
+// `Const.attr.present?` for a Current attribute not populated on this route.
+func procConditionFalseOnUnsetCurrent(vm *pure.MrbState, proc snapshot.Method, setCurrentAttrs map[string]bool) bool {
+	s := AnalyzeMethod(vm, proc)
+	ret, ok := s.SingleReturn()
+	if !ok || ret == nil || ret.Kind != SymCall || ret.Method != "present?" ||
+		ret.Recv == nil || ret.Recv.Kind != SymCall || ret.Recv.Recv == nil || ret.Recv.Recv.Kind != SymConst {
+		return false
+	}
+	key := ret.Recv.Recv.Str + "." + ret.Recv.Method
+	return !setCurrentAttrs[key]
+}
+
+// isHostOnlyGuardCallback reports whether method is a read-only before_action
+// that inspects request.host without accessing params, session, cookies,
+// Current, or writing instance/global state.
+func isHostOnlyGuardCallback(vm *pure.MrbState, method snapshot.Method) bool {
+	d, ops := decodeOuterIrepOps(vm, method)
+	if d == nil || len(ops) == 0 {
+		return false
+	}
+	for _, op := range ops {
+		switch op.Op {
+		case pure.OpSETIV, pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST:
+			return false
+		}
+	}
+	hasRequest := false
+	hasHost := false
+	for i := range d.irep.Syms {
+		sym := d.symbol(uint16(i))
+		switch sym {
+		case "request":
+			hasRequest = true
+		case "host":
+			hasHost = true
+		case "params", "session", "cookies", "headers", "path_parameters", "query_parameters",
+			"current_user", "authenticated?", "Current",
+			"save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete":
+			return false
+		}
+	}
+	return hasRequest && hasHost
 }

@@ -296,6 +296,9 @@ func (c *pageCompiler) value(expr string) (string, bool) {
 }
 
 func (c *pageCompiler) route(name string, ids []string) (string, bool) {
+	if c.controller != nil && c.controller.CustomDefaultURLOptions {
+		return "", false
+	}
 	for _, r := range c.snap.Routes {
 		if r.Name != name || r.DynamicConstraint {
 			continue
@@ -377,6 +380,12 @@ func (c *pageCompiler) expression(out *strings.Builder, w, expr string) bool {
 	}
 	if v, ok := c.value(expr); ok {
 		fmt.Fprintf(out, "view.WriteEscaped(%s, %s)\n", w, v)
+		return true
+	}
+	if expr == "csp_meta_tag" {
+		if c.snap.Security.CSPNonce {
+			fmt.Fprintf(out, "view.WriteCSPMetaTag(%s, tokens.CSPNonce())\n", w)
+		}
 		return true
 	}
 	if v, ok := c.snap.Assets.StaticHelpers[expr]; ok {

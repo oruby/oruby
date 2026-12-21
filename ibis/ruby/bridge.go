@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	ibishttp "github.com/oruby/oruby/ibis/http"
 	"github.com/oruby/oruby/rt"
@@ -19,13 +20,20 @@ type WorkerPool interface {
 	Exec(ctx context.Context, fn func(*rt.MrbState) error) error
 }
 
+type guardCacheEntry struct {
+	allowed   bool
+	expiresAt time.Time
+}
+
 // Bridge connects compiled Go handlers to an embedded ORuby worker pool or
 // single *rt.MrbState and/or Rack fallback http.Handler.
 type Bridge struct {
-	mu       sync.Mutex
-	pool     WorkerPool
-	mrb      *rt.MrbState
-	fallback http.Handler
+	mu         sync.Mutex
+	pool       WorkerPool
+	mrb        *rt.MrbState
+	fallback   http.Handler
+	guardMu    sync.RWMutex
+	guardCache map[string]guardCacheEntry
 }
 
 // NewBridge creates a Bridge wrapping an optional *rt.MrbState and http.Handler.
@@ -204,6 +212,127 @@ func (b *Bridge) EvalPolicy(ctx context.Context, controllerClass, methodName str
 	if err != nil {
 		ibishttp.Stats.IslandErrors.Add(1)
 		return false, err
+	}
+	return allowed, nil
+}
+
+// EvalPolicyCached invokes EvalPolicy and caches the boolean outcome for ttl.
+func (b *Bridge) EvalPolicyCached(ctx context.Context, controllerClass, methodName string, ttl time.Duration) (bool, error) {
+	if b == nil {
+		return false, errors.New("ibis/ruby: bridge is nil")
+	}
+	key := "policy\x00" + controllerClass + "\x00" + methodName
+	now := time.Now()
+	if ttl > 0 {
+		b.guardMu.RLock()
+		entry, ok := b.guardCache[key]
+		b.guardMu.RUnlock()
+		if ok && now.Before(entry.expiresAt) {
+			return entry.allowed, nil
+		}
+	}
+	allowed, err := b.EvalPolicy(ctx, controllerClass, methodName)
+	if err != nil {
+		return false, err
+	}
+	if ttl > 0 {
+		b.guardMu.Lock()
+		if b.guardCache == nil {
+			b.guardCache = make(map[string]guardCacheEntry)
+		}
+		if len(b.guardCache) >= 512 {
+			for k := range b.guardCache {
+				delete(b.guardCache, k)
+				if len(b.guardCache) < 512 {
+					break
+				}
+			}
+		}
+		b.guardCache[key] = guardCacheEntry{allowed: allowed, expiresAt: now.Add(ttl)}
+		b.guardMu.Unlock()
+	}
+	return allowed, nil
+}
+
+// EvalHostGuard invokes a host-dependent before_action guard (such as custom
+// domain verification) on a pooled Ruby worker with a minimal ActionDispatch::Request
+// for host, caching successful/performed outcomes per host for ttl.
+func (b *Bridge) EvalHostGuard(ctx context.Context, controllerClass, methodName, host string, ttl time.Duration) (bool, error) {
+	if b == nil {
+		return false, errors.New("ibis/ruby: bridge is nil")
+	}
+	key := controllerClass + "\x00" + methodName + "\x00" + strings.ToLower(host)
+	now := time.Now()
+	if ttl > 0 {
+		b.guardMu.RLock()
+		entry, ok := b.guardCache[key]
+		b.guardMu.RUnlock()
+		if ok && now.Before(entry.expiresAt) {
+			return entry.allowed, nil
+		}
+	}
+
+	ibishttp.Stats.IslandCalls.Add(1)
+	var allowed bool
+	err := b.Exec(ctx, func(mrb *rt.MrbState) error {
+		cls, errResolve := resolveConstPath(mrb, controllerClass)
+		if errResolve != nil {
+			return errResolve
+		}
+		inst, errNew := rt.Funcall(mrb, cls, "new")
+		if errNew != nil {
+			return errNew
+		}
+		if respReq, errResp := rt.Funcall(mrb, inst, "respond_to?", mrb.SymbolValue(mrb.Intern("request="))); errResp == nil && respReq.Bool() {
+			if reqCls, errCls := resolveConstPath(mrb, "ActionDispatch::Request"); errCls == nil {
+				env := mrb.HashNewCapa(4)
+				mrb.HashSet(env, mrb.StrNew("HTTP_HOST"), mrb.StrNew(host))
+				mrb.HashSet(env, mrb.StrNew("REQUEST_METHOD"), mrb.StrNew("GET"))
+				mrb.HashSet(env, mrb.StrNew("PATH_INFO"), mrb.StrNew("/"))
+				mrb.HashSet(env, mrb.StrNew("rack.url_scheme"), mrb.StrNew("http"))
+				if reqObj, errReq := rt.Funcall(mrb, reqCls, "new", env); errReq == nil {
+					_, _ = rt.Funcall(mrb, inst, "request=", reqObj)
+				}
+			}
+		}
+		if respSet, errResp := rt.Funcall(mrb, inst, "respond_to?", mrb.SymbolValue(mrb.Intern("set_response!"))); errResp == nil && respSet.Bool() {
+			if resCls, errCls := resolveConstPath(mrb, "ActionDispatch::Response"); errCls == nil {
+				if resObj, errRes := rt.Funcall(mrb, resCls, "new"); errRes == nil {
+					_, _ = rt.Funcall(mrb, inst, "set_response!", resObj)
+				}
+			}
+		}
+		if _, errCall := rt.Funcall(mrb, inst, "send", mrb.SymbolValue(mrb.Intern(methodName))); errCall != nil {
+			return errCall
+		}
+		performed := false
+		if respPerf, errResp := rt.Funcall(mrb, inst, "respond_to?", mrb.SymbolValue(mrb.Intern("performed?"))); errResp == nil && respPerf.Bool() {
+			if perfVal, errPerf := rt.Funcall(mrb, inst, "performed?"); errPerf == nil {
+				performed = perfVal.Bool()
+			}
+		}
+		allowed = !performed
+		return nil
+	})
+	if err != nil {
+		ibishttp.Stats.IslandErrors.Add(1)
+		return false, err
+	}
+	if ttl > 0 {
+		b.guardMu.Lock()
+		if b.guardCache == nil {
+			b.guardCache = make(map[string]guardCacheEntry)
+		}
+		if len(b.guardCache) >= 512 {
+			for k := range b.guardCache {
+				delete(b.guardCache, k)
+				if len(b.guardCache) < 512 {
+					break
+				}
+			}
+		}
+		b.guardCache[key] = guardCacheEntry{allowed: allowed, expiresAt: now.Add(ttl)}
+		b.guardMu.Unlock()
 	}
 	return allowed, nil
 }

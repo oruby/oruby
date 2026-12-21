@@ -26,8 +26,9 @@ type localePlan struct {
 
 // lowerLocaleCallback recognizes the standard Rails locale setter with a
 // requested locale, an optional application allowlist, and a previously
-// populated request-context language preference.
-func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authPlan, method snapshot.Method) *localePlan {
+// populated request-context language preference (including composite callbacks
+// whose trailing statements only inspect route params not present on this route).
+func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authPlan, method snapshot.Method, requiredParts []string) *localePlan {
 	if !method.TopLevelConstants || !snap.App.NativeLocale || !snap.App.NativeQueryParams || !snap.App.NativeStringHelpers {
 		return nil
 	}
@@ -36,13 +37,39 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 		return nil
 	}
 	o := d.ops
-	end := len(o) - 3
-	move, set, ret := o[end], o[end+1], o[end+2]
+	setIdx := -1
+	for i := 4; i < len(o); i++ {
+		if o[i].Op == pure.OpSEND && d.symbol(o[i].B) == "locale=" && o[i].C == 1 {
+			setIdx = i
+			break
+		}
+	}
+	if setIdx < 4 {
+		return nil
+	}
+	set := o[setIdx]
 	root := set.A
 	arg := root + 1
-	if !d.call(set, root, "locale=", 1) || move.Op != pure.OpMOVE || uint32(move.B) != arg ||
-		ret.Op != pure.OpRETURN || ret.A != move.A {
-		return nil
+	var end int
+	var targetAddr int
+	if setIdx == len(o)-2 {
+		end = setIdx - 1
+		move, ret := o[end], o[setIdx+1]
+		if move.Op != pure.OpMOVE || uint32(move.B) != arg || ret.Op != pure.OpRETURN || ret.A != move.A {
+			return nil
+		}
+		targetAddr = move.Addr
+	} else {
+		if o[setIdx-1].Op == pure.OpMOVE && uint32(o[setIdx-1].B) == arg {
+			end = setIdx - 1
+			targetAddr = o[end].Addr
+		} else {
+			end = setIdx
+			targetAddr = set.Addr
+		}
+		if !safeTrailingLocaleContextOps(d, o[setIdx+1:], requiredParts) {
+			return nil
+		}
 	}
 
 	if end == 4 && o[1].Op == pure.OpGETCONST && o[1].A == root && d.symbol(o[1].B) == "I18n" &&
@@ -50,7 +77,7 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 		d.call(o[3], arg, "default_locale", 0) {
 		return &localePlan{staticDefault: true}
 	}
-	if len(o) < 10 {
+	if end < 8 {
 		return nil
 	}
 	plan := &localePlan{}
@@ -61,8 +88,8 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 		if n == 0 || jump >= end || o[jump].Op != pure.OpJMPIF || o[jump].A != arg {
 			return nil
 		}
-		account, guard, ok := d.localeFallback(snap, auth, o[jump+1:end], arg, move.Addr)
-		if !ok || (branchTarget(o[jump]) != move.Addr && branchTarget(o[jump]) != guard) {
+		account, guard, ok := d.localeFallback(snap, auth, o[jump+1:end], arg, targetAddr)
+		if !ok || (branchTarget(o[jump]) != targetAddr && branchTarget(o[jump]) != guard) {
 			return nil
 		}
 		plan.param, plan.account = key, account
@@ -104,11 +131,11 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 			!d.call(o[pos+2], arg, "include?", 1) ||
 			o[pos+3].Op != pure.OpJMPNOT || o[pos+3].A != arg || branchTarget(branch) != o[pos+3].Addr ||
 			o[pos+4].Op != pure.OpMOVE || o[pos+4].A != arg || uint32(o[pos+4].B) != save.A ||
-			o[pos+5].Op != pure.OpJMP || o[pos+5].Next+int(int16(o[pos+5].A)) != move.Addr ||
+			o[pos+5].Op != pure.OpJMP || o[pos+5].Next+int(int16(o[pos+5].A)) != targetAddr ||
 			pos+6 >= end || branchTarget(o[pos+3]) != o[pos+6].Addr {
 			return nil
 		}
-		account, _, ok := d.localeFallback(snap, auth, o[pos+6:end], arg, move.Addr)
+		account, _, ok := d.localeFallback(snap, auth, o[pos+6:end], arg, targetAddr)
 		if !ok {
 			return nil
 		}
@@ -144,6 +171,30 @@ func (d *decodedMethod) localeParameter(ops []pure.Insn, reg uint32) (string, in
 	return name, n + 1
 }
 
+func safeTrailingLocaleContextOps(d *decodedMethod, ops []pure.Insn, requiredParts []string) bool {
+	reqSet := make(map[string]bool, len(requiredParts))
+	for _, p := range requiredParts {
+		reqSet[p] = true
+	}
+	for _, op := range ops {
+		switch op.Op {
+		case pure.OpSETIV, pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST, pure.OpLAMBDA, pure.OpBLOCK:
+			return false
+		case pure.OpSEND, pure.OpSEND0, pure.OpSSEND, pure.OpSSEND0:
+			switch d.symbol(op.B) {
+			case "redirect_to", "render", "head", "raise", "session", "cookies",
+				"save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete":
+				return false
+			}
+		case pure.OpLOADSYM:
+			if reqSet[d.symbol(op.B)] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (d *decodedMethod) localeFallback(snap *snapshot.Snapshot, auth *authPlan, ops []pure.Insn, reg uint32, end int) (string, int, bool) {
 	if len(ops) < 2 {
 		return "", 0, false
@@ -156,7 +207,19 @@ func (d *decodedMethod) localeFallback(snap *snapshot.Snapshot, auth *authPlan, 
 	if last == 0 {
 		return "", end, true
 	}
-	if auth == nil || (last != 5 && last != 6) {
+	if auth == nil {
+		if last == 6 &&
+			ops[0].Op == pure.OpGETCONST && ops[0].A == reg &&
+			d.call(ops[1], reg, d.symbol(ops[1].B), 0) &&
+			ops[2].Op == pure.OpLOADSYM && ops[2].A == reg+1 &&
+			d.call(ops[3], reg, "try", 1) &&
+			d.call(ops[4], reg, "presence", 0) &&
+			ops[5].Op == pure.OpJMPIF && ops[5].A == reg && branchTarget(ops[5]) == end {
+			return "", ops[5].Addr, true
+		}
+		return "", 0, false
+	}
+	if last != 5 && last != 6 {
 		return "", 0, false
 	}
 	if ops[0].Op != pure.OpGETCONST || ops[0].A != reg || !d.call(ops[1], reg, d.symbol(ops[1].B), 0) {

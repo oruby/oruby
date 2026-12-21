@@ -84,3 +84,30 @@ func TestCasesFromReport(t *testing.T) {
 		t.Fatalf("unexpected cases: %+v", cases)
 	}
 }
+
+func TestAppendMasterKeyEnv(t *testing.T) {
+	dir := t.TempDir()
+	// Missing config/master.key leaves env unchanged.
+	base := []string{"FOO=bar"}
+	if got := appendMasterKeyEnv(dir, base); len(got) != 1 || got[0] != "FOO=bar" {
+		t.Fatalf("unexpected env when master.key missing: %v", got)
+	}
+
+	// Present config/master.key appends trimmed RAILS_MASTER_KEY.
+	if err := os.MkdirAll(filepath.Join(dir, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config", "master.key"), []byte("deadbeef01234567\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := appendMasterKeyEnv(dir, base)
+	if len(got) != 2 || got[1] != "RAILS_MASTER_KEY=deadbeef01234567" {
+		t.Fatalf("expected RAILS_MASTER_KEY from config/master.key, got %v", got)
+	}
+
+	// Existing RAILS_MASTER_KEY is preserved without override.
+	preset := []string{"RAILS_MASTER_KEY=already-set"}
+	if got2 := appendMasterKeyEnv(dir, preset); len(got2) != 1 || got2[0] != "RAILS_MASTER_KEY=already-set" {
+		t.Fatalf("expected preset RAILS_MASTER_KEY to be preserved, got %v", got2)
+	}
+}

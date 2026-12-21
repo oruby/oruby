@@ -45,7 +45,7 @@ func generateIbisProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Orub
 		return "", err
 	}
 	if cfg.Compiler.IbisRails {
-		if err := generateIbisRails(projectDir, orbPath, dir); err != nil {
+		if err := generateIbisRails(projectDir, orbPath, dir, cfg); err != nil {
 			return "", err
 		}
 	}

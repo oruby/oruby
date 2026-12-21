@@ -13,7 +13,7 @@ import (
 
 // generateIbisRails boots the original bytecode bundle with the same Go gems
 // selected for the final application, then specializes the resulting Rails app.
-func generateIbisRails(projectDir, orbPath, dir string) error {
+func generateIbisRails(projectDir, orbPath, dir string, cfg *OrubyConfig) error {
 	captureDir, err := os.MkdirTemp(dir, "ibis_capture_")
 	if err != nil {
 		return err
@@ -49,9 +49,13 @@ func generateIbisRails(projectDir, orbPath, dir string) error {
 	if err != nil {
 		return fmt.Errorf("reading captured Rails snapshot: %w", err)
 	}
-	if cfg, cfgErr := LoadOrubyConfig(filepath.Join(projectDir, "oruby.yml")); cfgErr == nil && cfg != nil {
+	if cfg == nil {
+		cfg, _ = LoadOrubyConfig(filepath.Join(projectDir, "oruby.yml"))
+	}
+	if cfg != nil {
 		snap.MiddlewareIgnore = append(snap.MiddlewareIgnore, cfg.Compiler.IbisMiddlewareIgnore...)
 		snap.FallbackPrefixes = append(snap.FallbackPrefixes, cfg.Compiler.IbisFallbackPrefixes...)
+		snap.CacheRoutes = append(snap.CacheRoutes, cfg.Compiler.IbisCacheRoutes...)
 	}
 	report, err := codegen.GenerateWithReport(snap, filepath.Join(dir, "main"), "main")
 	if err != nil {

@@ -36,7 +36,7 @@ func TestLowerLocaleCallback(t *testing.T) {
 	defer vm.Close()
 	method := relationMethod(t, "set_locale", symbols, code)
 	method.TopLevelConstants = true
-	plan := lowerLocaleCallback(vm, snap, nil, method)
+	plan := lowerLocaleCallback(vm, snap, nil, method, nil)
 	if plan == nil || plan.param != "locale" || plan.staticDefault {
 		t.Fatalf("incorrect locale plan: %#v", plan)
 	}
@@ -47,7 +47,7 @@ func TestLowerLocaleCallback(t *testing.T) {
 	code[22] = 5
 	method = relationMethod(t, "set_locale", symbols, code)
 	method.TopLevelConstants = true
-	if lowerLocaleCallback(vm, snap, nil, method) != nil {
+	if lowerLocaleCallback(vm, snap, nil, method, nil) != nil {
 		t.Fatal("accepted unexpected branch target")
 	}
 	method = relationMethod(t, "reset_locale", symbols, []byte{
@@ -60,7 +60,44 @@ func TestLowerLocaleCallback(t *testing.T) {
 		byte(pure.OpRETURN), 2,
 	})
 	method.TopLevelConstants = true
-	if plan := lowerLocaleCallback(vm, snap, nil, method); plan == nil || !plan.staticDefault {
+	if plan := lowerLocaleCallback(vm, snap, nil, method, nil); plan == nil || !plan.staticDefault {
 		t.Fatalf("incorrect default locale plan: %#v", plan)
+	}
+
+	// Composite callback: sets I18n.locale = ... with Current.user.try(:lang) fallback (auth == nil)
+	// followed by trailing context lookup on :shortcode.
+	comp := compiledTestMethod(t, vm, `
+		class CompositeLocaleCtrl
+			def set_locale_and_current_project
+				requested = params[:locale].to_s.presence
+				I18n.locale = if requested && %w[en sr].include?(requested)
+					requested
+				else
+					Current.user.try(:lang).presence || I18n.default_locale
+				end
+				request.path_parameters[:shortcode]
+			end
+		end
+	`, "CompositeLocaleCtrl", "set_locale_and_current_project")
+	comp.TopLevelConstants = true
+	if plan := lowerLocaleCallback(vm, snap, nil, comp, []string{"locale"}); plan == nil || plan.param != "locale" {
+		t.Fatalf("expected composite locale callback to lower on [locale], got %#v", plan)
+	}
+	if plan := lowerLocaleCallback(vm, snap, nil, comp, []string{"shortcode"}); plan != nil {
+		t.Fatalf("expected composite locale callback to reject when shortcode is required, got %#v", plan)
+	}
+
+	// Reject composite callback when trailing code writes @ivar or calls redirect_to.
+	badComp := compiledTestMethod(t, vm, `
+		class BadCompositeLocaleCtrl
+			def set_locale_bad
+				I18n.locale = params[:locale].presence || I18n.default_locale
+				@branding = nil
+			end
+		end
+	`, "BadCompositeLocaleCtrl", "set_locale_bad")
+	badComp.TopLevelConstants = true
+	if plan := lowerLocaleCallback(vm, snap, nil, badComp, []string{"locale"}); plan != nil {
+		t.Fatalf("expected composite locale callback writing @ivar to be rejected, got %#v", plan)
 	}
 }

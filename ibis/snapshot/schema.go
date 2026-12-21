@@ -22,6 +22,7 @@ type Snapshot struct {
 	MiddlewareProbes        map[string]MiddlewareProbe                `json:"middleware_probes,omitempty"`
 	MiddlewareIgnore        []string                                  `json:"middleware_ignore,omitempty"`
 	FallbackPrefixes        []string                                  `json:"fallback_prefixes,omitempty"`
+	CacheRoutes             []string                                  `json:"cache_routes,omitempty"`
 	I18n                    I18nMap                                   `json:"i18n"`
 	Views                   []View                                    `json:"views"`
 	Assets                  AssetTags                                 `json:"assets"`
@@ -77,6 +78,8 @@ type AppConfig struct {
 // Raw secret_key_base is intentionally omitted; it is read from the environment at runtime.
 type SecurityConfig struct {
 	AllowedHosts          []string `json:"allowed_hosts"`
+	AllowedHostPatterns   []string `json:"allowed_host_patterns,omitempty"`
+	AllowedHostCIDRs      []string `json:"allowed_host_cidrs,omitempty"`
 	SessionCookieName     string   `json:"session_cookie_name"`
 	SignedCookieDigest    string   `json:"signed_cookie_digest,omitempty"`
 	NativeSignedCookies   bool     `json:"native_signed_cookies,omitempty"`
@@ -88,6 +91,10 @@ type SecurityConfig struct {
 	NativeSession         bool     `json:"native_session,omitempty"`
 	TurboDefaultSigner    bool     `json:"turbo_default_signer,omitempty"`
 	HostPatterns          bool     `json:"host_patterns,omitempty"`
+	CSPHeaderName         string   `json:"csp_header_name,omitempty"`
+	CSPHeaderValue        string   `json:"csp_header_value,omitempty"`
+	CSPNonce              bool     `json:"csp_nonce,omitempty"`
+	CSPDynamic            bool     `json:"csp_dynamic,omitempty"`
 }
 
 // Model describes an ActiveRecord::Base subclass and its database schema.
@@ -180,18 +187,22 @@ type Route struct {
 
 // Controller records the actual controller and callback chain Rails initialized.
 type Controller struct {
-	Name                 string          `json:"name"`
-	Path                 string          `json:"path,omitempty"`
-	Layout               string          `json:"layout,omitempty"`
-	NativeView           bool            `json:"native_view,omitempty"`
-	NativeBrowserRequest bool            `json:"native_browser_request,omitempty"`
-	NativeCookieAccess   bool            `json:"native_cookie_access,omitempty"`
-	Methods              []Method        `json:"methods,omitempty"`
-	NativeSessionAccess  bool            `json:"native_session_access,omitempty"`
-	Actions              []Method        `json:"actions"`
-	Callbacks            []Callback      `json:"callbacks,omitempty"`
-	NativeHTMLHelpers    map[string]bool `json:"native_html_helpers,omitempty"`
-	Helpers              []Method        `json:"helpers,omitempty"`
+	Name                    string          `json:"name"`
+	Path                    string          `json:"path,omitempty"`
+	Layout                  string          `json:"layout,omitempty"`
+	DefaultLayout           string          `json:"default_layout,omitempty"`
+	LayoutMethod            string          `json:"layout_method,omitempty"`
+	LayoutProc              *Method         `json:"layout_proc,omitempty"`
+	NativeView              bool            `json:"native_view,omitempty"`
+	CustomDefaultURLOptions bool            `json:"custom_default_url_options,omitempty"`
+	NativeBrowserRequest    bool            `json:"native_browser_request,omitempty"`
+	NativeCookieAccess      bool            `json:"native_cookie_access,omitempty"`
+	Methods                 []Method        `json:"methods,omitempty"`
+	NativeSessionAccess     bool            `json:"native_session_access,omitempty"`
+	Actions                 []Method        `json:"actions"`
+	Callbacks               []Callback      `json:"callbacks,omitempty"`
+	NativeHTMLHelpers       map[string]bool `json:"native_html_helpers,omitempty"`
+	Helpers                 []Method        `json:"helpers,omitempty"`
 }
 
 // CurrentContext records framework-generated accessors and verified delegates.
@@ -224,6 +235,8 @@ type Callback struct {
 	ResolvedConditions bool     `json:"resolved_conditions,omitempty"`
 	IfMethods          []string `json:"if_methods,omitempty"`
 	UnlessMethods      []string `json:"unless_methods,omitempty"`
+	IfProcs            []Method `json:"if_procs,omitempty"`
+	UnlessProcs        []Method `json:"unless_procs,omitempty"`
 	Only               []string `json:"only,omitempty"`
 	Except             []string `json:"except,omitempty"`
 	Source             string   `json:"source,omitempty"`

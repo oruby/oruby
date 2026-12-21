@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -50,13 +51,15 @@ type Summary struct {
 var (
 	csrfMetaRx  = regexp.MustCompile(`(<meta name="csrf-token" content=")[^"]+(")`)
 	csrfInputRx = regexp.MustCompile(`(<input[^>]*name="authenticity_token"[^>]*value=")[^"]+(")`)
+	cspMetaRx   = regexp.MustCompile(`(<meta name="csp-nonce" content=")[^"]+(")`)
 )
 
-// MaskBody normalizes request-specific CSRF tokens in HTML bodies so native
-// and Ruby responses can be compared byte-for-byte.
+// MaskBody normalizes request-specific CSRF and CSP nonce tokens in HTML bodies
+// so native and Ruby responses can be compared byte-for-byte.
 func MaskBody(body []byte) []byte {
 	out := csrfMetaRx.ReplaceAll(body, []byte(`${1}TOKEN${2}`))
 	out = csrfInputRx.ReplaceAll(out, []byte(`${1}TOKEN${2}`))
+	out = cspMetaRx.ReplaceAll(out, []byte(`${1}NONCE${2}`))
 	return out
 }
 
@@ -224,6 +227,26 @@ func freePort() (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
+func appendMasterKeyEnv(appDir string, env []string) []string {
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == "RAILS_MASTER_KEY" && v != "" {
+			return env
+		}
+	}
+	if appDir == "" {
+		return env
+	}
+	data, err := os.ReadFile(filepath.Join(appDir, "config", "master.key"))
+	if err != nil {
+		return env
+	}
+	key := strings.TrimSpace(string(data))
+	if key == "" {
+		return env
+	}
+	return append(env, "RAILS_MASTER_KEY="+key)
+}
+
 func startServer(ctx context.Context, binary, appDir string, extraEnv []string) (string, func(), error) {
 	port, err := freePort()
 	if err != nil {
@@ -232,6 +255,7 @@ func startServer(ctx context.Context, binary, appDir string, extraEnv []string) 
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = appendMasterKeyEnv(appDir, cmd.Env)
 	cmd.Env = append(cmd.Env, fmt.Sprintf("PORT=%d", port))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

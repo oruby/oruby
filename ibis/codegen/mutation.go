@@ -189,12 +189,17 @@ func compileMutationRoute(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot
 	}, ""
 }
 
-func emitMutationHandler(b *bytes.Buffer, page *compiledPage, adapter string) {
+func emitMutationHandler(b *bytes.Buffer, page *compiledPage, adapter string, useHostPolicy bool) {
 	m := page.mutation
 	fmt.Fprintf(b, "rt.Handle(%q, %q, func(w http.ResponseWriter, r *http.Request, params ibishttp.Params) error {\n",
 		strings.ToUpper(page.route.Verb), strings.TrimSuffix(page.route.Pattern, "(.:format)"))
 	b.WriteString("started := time.Now()\n")
-	b.WriteString("form, csrfToken, ok := ibishttp.ParseMutationForm(r, hosts)\nif !ok { return ibishttp.ErrFallback }\n")
+	if useHostPolicy {
+		b.WriteString("if !hostPolicy.Allows(r) { return ibishttp.ErrFallback }\n")
+		b.WriteString("form, csrfToken, ok := ibishttp.ParseMutationForm(r, nil)\nif !ok { return ibishttp.ErrFallback }\n")
+	} else {
+		b.WriteString("form, csrfToken, ok := ibishttp.ParseMutationForm(r, hosts)\nif !ok { return ibishttp.ErrFallback }\n")
+	}
 	b.WriteString("_, tokens, err := codec.CompiledPageSession(r)\nif err != nil || !tokens.VerifyCSRF(csrfToken, r.URL.Path, r.Method) { return ibishttp.ErrFallback }\n")
 
 	if m.IDParam != "" {

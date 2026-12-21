@@ -230,3 +230,100 @@ func TestRubyIslandPartialAndPolicyCallbacks(t *testing.T) {
 		}
 	}
 }
+
+func TestTier1UnsetCurrentAndTier2HostGuard(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	emptyAction := compiledTestMethod(t, vm, `class HostGuardPagesController; def index; end; end`, "HostGuardPagesController", "index")
+	unsetGuard := compiledTestMethod(t, vm, `
+		class HostGuardPagesController
+			def enforce_subscription_expiration_access
+				return unless Current.project && Current.organization
+				respond_to { |f| f.html { head :forbidden } }
+			end
+		end
+	`, "HostGuardPagesController", "enforce_subscription_expiration_access")
+	unsetProc := compiledTestMethod(t, vm, `
+		class HostGuardPagesController
+			def api_token_present_proc
+				Current.api_token.present?
+			end
+		end
+	`, "HostGuardPagesController", "api_token_present_proc")
+	hostGuard := compiledTestMethod(t, vm, `
+		class HostGuardPagesController
+			def enforce_custom_domain_subscription
+				b = Branding.find_by_host(request.host)
+				return unless b&.restricted?
+				redirect_to "/hold"
+			end
+		end
+	`, "HostGuardPagesController", "enforce_custom_domain_subscription")
+	badHostGuard := compiledTestMethod(t, vm, `
+		class HostGuardPagesController
+			def bad_guard
+				@x = request.host
+				params[:id]
+			end
+		end
+	`, "HostGuardPagesController", "bad_guard")
+
+	if !isUnsetCurrentGuard(vm, unsetGuard, map[string]bool{}) {
+		t.Fatal("expected unset Current.project guard to be proved no-op")
+	}
+	if isUnsetCurrentGuard(vm, unsetGuard, map[string]bool{"Current.project": true}) {
+		t.Fatal("expected guard to NOT be skipped when Current.project is set")
+	}
+	if !procConditionFalseOnUnsetCurrent(vm, unsetProc, map[string]bool{}) {
+		t.Fatal("expected Current.api_token.present? proc to be proved false when unset")
+	}
+	if !isHostOnlyGuardCallback(vm, hostGuard) {
+		t.Fatal("expected host-only guard callback to qualify for EvalHostGuard")
+	}
+	if isHostOnlyGuardCallback(vm, badHostGuard) {
+		t.Fatal("expected callback writing @ivar / reading params to be rejected")
+	}
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name: "HostApp", ModuleName: "HostApp", Environment: "production", DefaultLocale: "en",
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts: []string{"ducien.com"}, SessionCookieName: "_host_session",
+			NativeSession: true, TurboDefaultSigner: true, DefaultSecurityHeader: true,
+		},
+		Middleware: []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"},
+		Controllers: []snapshot.Controller{
+			{
+				Name: "HostGuardPagesController", Path: "pages", Layout: "application", NativeView: true,
+				Actions: []snapshot.Method{emptyAction},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "enforce_custom_domain_subscription", Method: &hostGuard},
+					{Kind: "before", Filter: "enforce_subscription_expiration_access", Method: &unsetGuard},
+					{Kind: "before", Filter: "enforce_api", Conditional: true, DynamicCondition: true, IfProcs: []snapshot.Method{unsetProc}},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/home", Controller: "pages", Action: "index", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+		Views: []snapshot.View{
+			{Path: "layouts/application.html.erb", Source: "<html><%= yield %></html>"},
+			{Path: "pages/index.html.erb", Source: "<h1>Home</h1>"},
+		},
+	}
+
+	var report CompilationReport
+	src, err := generateRoutes(snap, "main", &report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	if report.Native != 1 || len(report.Routes) != 1 {
+		t.Fatalf("expected 1 native route, got %+v", report.Routes)
+	}
+	if !strings.Contains(string(src), `bridge.EvalHostGuard(r.Context(), "HostGuardPagesController", "enforce_custom_domain_subscription", r.Host, 10*time.Second)`) {
+		t.Fatalf("expected EvalHostGuard call in generated code:\n%s", src)
+	}
+}

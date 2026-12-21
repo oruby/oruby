@@ -5,6 +5,7 @@ import (
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -22,9 +23,64 @@ var traceNative = os.Getenv("ORUBY_IBIS_TRACE") == "1"
 
 // PageTokens supplies Rails global/per-form CSRF tokens for a newly minted
 // anonymous cookie session. Each occurrence has an independent random mask.
+type wardenKey struct {
+	id   int64
+	salt string
+}
+
 type PageTokens struct {
 	raw        [32]byte
 	sessionIDs map[string]int64
+	wardenKeys map[string]wardenKey
+	cspNonce   string
+}
+
+// WardenKey returns the decoded (id, salt) tuple from a Devise/Warden session
+// entry ("warden.user.<scope>.key") verified by CompiledPageSession.
+func (p *PageTokens) WardenKey(scope string) (int64, string, bool) {
+	if p == nil || len(p.wardenKeys) == 0 {
+		return 0, "", false
+	}
+	wk, ok := p.wardenKeys[scope]
+	return wk.id, wk.salt, ok
+}
+
+// VerifyWardenSalt checks a Devise session salt against the prefix of the
+// stored encrypted_password (matching Devise's authenticatable_salt).
+func VerifyWardenSalt(storedEncryptedPassword, sessionSalt string) bool {
+	if len(sessionSalt) < 20 || len(storedEncryptedPassword) < len(sessionSalt) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(storedEncryptedPassword[:len(sessionSalt)]), []byte(sessionSalt)) == 1
+}
+
+// CSPNonce returns a lazily generated per-request Content-Security-Policy nonce
+// encoded with standard base64 (matching Rails's SecureRandom.base64(16)).
+func (p *PageTokens) CSPNonce() string {
+	if p == nil {
+		return ""
+	}
+	if p.cspNonce == "" {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			panic(err)
+		}
+		p.cspNonce = base64.StdEncoding.EncodeToString(b[:])
+	}
+	return p.cspNonce
+}
+
+// WriteCSPHeader writes the Content-Security-Policy (or Report-Only) header,
+// substituting any "__IBIS_CSP_NONCE__" placeholder with tokens.CSPNonce().
+func WriteCSPHeader(w http.ResponseWriter, headerName, headerValue string, tokens *PageTokens) {
+	if headerName == "" || headerValue == "" {
+		return
+	}
+	val := headerValue
+	if strings.Contains(val, "__IBIS_CSP_NONCE__") {
+		val = strings.ReplaceAll(val, "__IBIS_CSP_NONCE__", tokens.CSPNonce())
+	}
+	w.Header().Set(headerName, val)
 }
 
 // SessionInteger returns a session value verified by CompiledPageSession.
@@ -126,7 +182,38 @@ func (c *SessionCodec) pageSession(r *http.Request, independent bool, requiredKe
 	if err != nil || len(data) != 32 {
 		return "", nil, ErrFallback
 	}
-	p := &PageTokens{sessionIDs: ids}
+	var wardenKeys map[string]wardenKey
+	if independent {
+		for k, v := range session {
+			if strings.HasPrefix(k, "warden.user.") && strings.HasSuffix(k, ".key") {
+				scope := strings.TrimSuffix(strings.TrimPrefix(k, "warden.user."), ".key")
+				if scope == "" {
+					continue
+				}
+				arr, ok := v.([]any)
+				if !ok || len(arr) != 2 {
+					continue
+				}
+				idArr, ok := arr[0].([]any)
+				if !ok || len(idArr) != 1 {
+					continue
+				}
+				id, ok := idArr[0].(float64)
+				if !ok || id <= 0 || id >= 1<<53 || math.Trunc(id) != id {
+					continue
+				}
+				salt, ok := arr[1].(string)
+				if !ok || salt == "" {
+					continue
+				}
+				if wardenKeys == nil {
+					wardenKeys = make(map[string]wardenKey)
+				}
+				wardenKeys[scope] = wardenKey{id: int64(id), salt: salt}
+			}
+		}
+	}
+	p := &PageTokens{sessionIDs: ids, wardenKeys: wardenKeys}
 	copy(p.raw[:], data)
 	return "", p, nil
 }
@@ -229,12 +316,7 @@ func anonymousRequest(r *http.Request, hosts []string, allowModern, allowQuery b
 		return false
 	}
 	if len(hosts) > 0 {
-		for _, host := range hosts {
-			if strings.EqualFold(host, stripPort(r.Host)) {
-				return true
-			}
-		}
-		return false
+		return AllowedHost(r, hosts)
 	}
 	return true
 }
@@ -341,6 +423,24 @@ func modernBrowser(ua string) bool {
 // rendering take place before this call so Rails can handle fallback cleanly.
 func WritePage(w http.ResponseWriter, r *http.Request, cookie, preloads string, body []byte, started time.Time) {
 	writePage(w, r, cookie, preloads, "text/html; charset=utf-8", body, started)
+}
+
+// WriteHealth writes Rails's /up health-check response with X-Ibis-Native when tracing.
+func WriteHealth(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "max-age=0, private, must-revalidate")
+	h.Set("Vary", "Accept, X-Requested-With")
+	if traceNative {
+		h.Set("X-Ibis-Native", "1")
+	}
+	RequestID()(SecurityHeaders()(func(w http.ResponseWriter, r *http.Request, _ Params) error {
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte(`<!DOCTYPE html><html><body style="background-color: green"></body></html>`))
+		}
+		return nil
+	}))(w, r, Params{})
 }
 
 func WriteJSONPage(w http.ResponseWriter, r *http.Request, body []byte, started time.Time) {

@@ -121,12 +121,18 @@ type Middleware func(HandlerFunc) HandlerFunc
 type SegmentConstraint struct {
 	Param   string
 	Pattern *regexp.Regexp
+	Exclude *regexp.Regexp
+}
+
+type compiledConstraint struct {
+	pattern *regexp.Regexp
+	exclude *regexp.Regexp
 }
 
 type compiledRoute struct {
 	exactPath   string
 	segments    []routeSegment
-	constraints map[string][]*regexp.Regexp
+	constraints map[string][]compiledConstraint
 	handler     HandlerFunc
 }
 
@@ -218,10 +224,10 @@ func (rt *Router) Handle(method, pattern string, h HandlerFunc, constraints ...S
 			}
 		}
 	}
-	cmap := make(map[string][]*regexp.Regexp, len(constraints))
+	cmap := make(map[string][]compiledConstraint, len(constraints))
 	for _, c := range constraints {
-		if c.Param != "" && c.Pattern != nil {
-			cmap[c.Param] = append(cmap[c.Param], c.Pattern)
+		if c.Param != "" && (c.Pattern != nil || c.Exclude != nil) {
+			cmap[c.Param] = append(cmap[c.Param], compiledConstraint{pattern: c.Pattern, exclude: c.Exclude})
 		}
 	}
 	idx := len(mr.routes)
@@ -311,8 +317,8 @@ func matchMethod(mr *methodRouter, path string) (HandlerFunc, Params, bool) {
 					matched = false
 					break
 				}
-				for _, rx := range cr.constraints[seg.param] {
-					if !rx.MatchString(value) {
+				for _, c := range cr.constraints[seg.param] {
+					if (c.pattern != nil && !c.pattern.MatchString(value)) || (c.exclude != nil && c.exclude.MatchString(value)) {
 						matched = false
 						break
 					}

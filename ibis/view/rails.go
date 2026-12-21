@@ -122,6 +122,16 @@ func TurboStream(w *bytes.Buffer, signed string) {
 	w.WriteString(`"></turbo-cable-stream-source>`)
 }
 
+// WriteCSPMetaTag writes ActionView's <meta name="csp-nonce" ...> tag when nonce is non-empty.
+func WriteCSPMetaTag(w *bytes.Buffer, nonce string) {
+	if nonce == "" {
+		return
+	}
+	w.WriteString(`<meta name="csp-nonce" content="`)
+	WriteEscaped(w, nonce)
+	w.WriteString(`" />`)
+}
+
 func Truncate(text string, length int) string {
 	if utf8.RuneCountInString(text) <= length {
 		return text

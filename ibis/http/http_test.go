@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRouterExactPatternAndFallback(t *testing.T) {
@@ -232,5 +233,245 @@ func TestSignedRequestInteger(t *testing.T) {
 				t.Fatalf("RequestInteger = %d, %v", id, err)
 			}
 		})
+	}
+}
+
+func TestHostPolicyAndCSP(t *testing.T) {
+	policy := NewHostPolicy(
+		[]string{"ducien.com", ".example.local"},
+		[]string{`^(?:.*\.trycloudflare\.com)$`, `(?i)^(?:dev\.internal)$`},
+		[]string{"10.0.0.0/8", "fd00::/8"},
+		true,
+	)
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{"ducien.com", true},
+		{"DUCIEN.COM:3000", true},
+		{"example.local", true},
+		{"app.example.local", true},
+		{"foo.trycloudflare.com", true},
+		{"DEV.INTERNAL", true},
+		{"10.1.2.3:8080", true},
+		{"[fd00::1]:3000", true},
+		{"unknown.test", false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/", nil)
+		if got := policy.Allows(req); got != tc.want {
+			t.Errorf("HostPolicy.Allows(%q) = %v, want %v", tc.host, got, tc.want)
+		}
+	}
+
+	dynamicOnly := NewHostPolicy(nil, nil, nil, true)
+	if dynamicOnly.Allows(httptest.NewRequest(http.MethodGet, "http://ducien.com/", nil)) {
+		t.Fatal("dynamicOnly HostPolicy should return false so Rails handles it")
+	}
+
+	// Static CSP header
+	rec := httptest.NewRecorder()
+	WriteCSPHeader(rec, "Content-Security-Policy", "default-src 'self'", nil)
+	if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'self'" {
+		t.Fatalf("static CSP header = %q", got)
+	}
+
+	// Nonce CSP header (reuses single per-request nonce)
+	tokens := &PageTokens{}
+	n1 := tokens.CSPNonce()
+	n2 := tokens.CSPNonce()
+	if n1 == "" || n1 != n2 {
+		t.Fatalf("expected stable non-empty nonce, got %q / %q", n1, n2)
+	}
+	recNonce := httptest.NewRecorder()
+	WriteCSPHeader(recNonce, "Content-Security-Policy-Report-Only", "script-src 'self' 'nonce-__IBIS_CSP_NONCE__'", tokens)
+	if got := recNonce.Header().Get("Content-Security-Policy-Report-Only"); got != "script-src 'self' 'nonce-"+n1+"'" {
+		t.Fatalf("nonce CSP header = %q", got)
+	}
+}
+
+func TestSegmentConstraintExcludeAndZeroAlloc(t *testing.T) {
+	rt := NewRouter(nil)
+	rt.HandlePattern("/:shortcode", func(w http.ResponseWriter, _ *http.Request, p Params) error {
+		_, _ = w.Write([]byte("org:" + p.Get("shortcode")))
+		return nil
+	}, SegmentConstraint{
+		Param:   "shortcode",
+		Pattern: regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9\-]{1,54}[A-Za-z0-9])$`),
+		Exclude: regexp.MustCompile(`^(?:(?i)(privacy|terms|about|api))$`),
+	})
+
+	for _, rejected := range []string{"/privacy", "/PRIVACY", "/about", "/api", "/a"} {
+		if rt.ServeFast(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, rejected, nil)) {
+			t.Fatalf("expected %s to be rejected by Exclude/Pattern constraint", rejected)
+		}
+	}
+	rec := httptest.NewRecorder()
+	if !rt.ServeFast(rec, httptest.NewRequest(http.MethodGet, "/ducien-1", nil)) || rec.Body.String() != "org:ducien-1" {
+		t.Fatalf("expected /ducien-1 to match, got %q", rec.Body.String())
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		_, p, ok := rt.match("/ducien-1")
+		if !ok || p.Get("shortcode") != "ducien-1" {
+			t.Fatal("match failed")
+		}
+	}); allocs != 0 {
+		t.Fatalf("exclude constraint match allocs = %v, want 0", allocs)
+	}
+}
+
+func TestHasCookieAndPublicResponseCache(t *testing.T) {
+	reqWith := httptest.NewRequest(http.MethodGet, "http://ducien.com/plans", nil)
+	reqWith.Header.Set("Cookie", "prefs=1; session_id=abc123")
+	if !HasCookie(reqWith, "session_id") || HasCookie(reqWith, "missing") {
+		t.Fatalf("HasCookie unexpected result")
+	}
+
+	calls := 0
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path == "/fail" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("down"))
+			return
+		}
+		if r.URL.Path == "/private" {
+			w.Header().Set("Cache-Control", "private, no-store")
+			_, _ = w.Write([]byte("secret"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		_, _ = w.Write([]byte(`[{"code":"FREE"}]`))
+	})
+
+	cache := NewPublicResponseCache(16)
+	// 1. Cache miss -> fallback executes
+	rec1 := httptest.NewRecorder()
+	r1 := httptest.NewRequest(http.MethodGet, "http://ducien.com/plans", nil)
+	cache.Serve(rec1, r1, fallback, 60*time.Second, time.Now())
+	if calls != 1 || rec1.Code != http.StatusOK || rec1.Body.String() != `[{"code":"FREE"}]` {
+		t.Fatalf("miss failed: calls=%d code=%d body=%q", calls, rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Cache hit -> fallback NOT called, ETag present
+	rec2 := httptest.NewRecorder()
+	r2 := httptest.NewRequest(http.MethodGet, "http://ducien.com/plans", nil)
+	cache.Serve(rec2, r2, fallback, 60*time.Second, time.Now())
+	etag := rec2.Header().Get("ETag")
+	if calls != 1 || rec2.Code != http.StatusOK || etag == "" || rec2.Body.String() != `[{"code":"FREE"}]` {
+		t.Fatalf("hit failed: calls=%d code=%d etag=%q", calls, rec2.Code, etag)
+	}
+
+	// 3. Conditional GET -> 304 Not Modified
+	rec3 := httptest.NewRecorder()
+	r3 := httptest.NewRequest(http.MethodGet, "http://ducien.com/plans", nil)
+	r3.Header.Set("If-None-Match", etag)
+	cache.Serve(rec3, r3, fallback, 60*time.Second, time.Now())
+	if calls != 1 || rec3.Code != http.StatusNotModified || rec3.Body.Len() != 0 {
+		t.Fatalf("304 failed: calls=%d code=%d len=%d", calls, rec3.Code, rec3.Body.Len())
+	}
+
+	// 4. HEAD on cached entry -> 200 with empty body
+	recHead := httptest.NewRecorder()
+	rHead := httptest.NewRequest(http.MethodHead, "http://ducien.com/plans", nil)
+	cache.Serve(recHead, rHead, fallback, 60*time.Second, time.Now())
+	if calls != 1 || recHead.Code != http.StatusOK || recHead.Body.Len() != 0 {
+		t.Fatalf("HEAD failed: calls=%d code=%d len=%d", calls, recHead.Code, recHead.Body.Len())
+	}
+
+	// 5. Non-200 or private responses are not cached
+	for _, p := range []string{"/fail", "/private"} {
+		cache.Serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://ducien.com"+p, nil), fallback, 60*time.Second, time.Now())
+		cache.Serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://ducien.com"+p, nil), fallback, 60*time.Second, time.Now())
+	}
+	if calls != 5 {
+		t.Fatalf("expected uncacheable routes to hit fallback every time, calls=%d", calls)
+	}
+}
+
+func TestAnonymousHTMLCacheAndWardenSalt(t *testing.T) {
+	codec, err := NewSessionCodec(SessionConfig{
+		SecretKeyBase: strings.Repeat("b", 64),
+		CookieName:    "_app_session",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path == "/form" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<meta name="csrf-token" content="ORIG"><form><input type="hidden" name="authenticity_token" value="FORM"></form>`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Link", `</app.css>; rel=preload; as=style; nopush`)
+		_, _ = w.Write([]byte(`<html><head><meta name="csrf-token" content="ORIG-CSRF" /></head><body>Privacy</body></html>`))
+	})
+
+	cache := NewAnonymousHTMLCache(16)
+	// 1. Miss delegates to fallback and caches
+	rec1 := httptest.NewRecorder()
+	r1 := httptest.NewRequest(http.MethodGet, "http://ducien.com/en/privacy", nil)
+	cache.Serve(rec1, r1, codec, fallback, 60*time.Second, time.Now())
+	if calls != 1 || rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "ORIG-CSRF") {
+		t.Fatalf("miss failed: calls=%d code=%d body=%q", calls, rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Hit splices fresh CSRF token without calling fallback
+	rec2 := httptest.NewRecorder()
+	r2 := httptest.NewRequest(http.MethodGet, "http://ducien.com/en/privacy", nil)
+	cache.Serve(rec2, r2, codec, fallback, 60*time.Second, time.Now())
+	body2 := rec2.Body.String()
+	etag2 := rec2.Header().Get("ETag")
+	if calls != 1 || rec2.Code != http.StatusOK || strings.Contains(body2, "ORIG-CSRF") || !strings.Contains(body2, "<body>Privacy</body>") || etag2 == "" {
+		t.Fatalf("hit failed: calls=%d code=%d etag=%q body=%q", calls, rec2.Code, etag2, body2)
+	}
+
+	// 3. Static HTML without CSRF meta tag -> 304 Not Modified on If-None-Match
+	staticFB := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><body>Static</body></html>`))
+	})
+	cache.Serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://ducien.com/static", nil), codec, staticFB, 60*time.Second, time.Now())
+	recS := httptest.NewRecorder()
+	cache.Serve(recS, httptest.NewRequest(http.MethodGet, "http://ducien.com/static", nil), codec, staticFB, 60*time.Second, time.Now())
+	rec3 := httptest.NewRecorder()
+	r3 := httptest.NewRequest(http.MethodGet, "http://ducien.com/static", nil)
+	r3.Header.Set("If-None-Match", recS.Header().Get("ETag"))
+	cache.Serve(rec3, r3, codec, staticFB, 60*time.Second, time.Now())
+	if rec3.Code != http.StatusNotModified {
+		t.Fatalf("304 failed: code=%d", rec3.Code)
+	}
+
+	// 4. HEAD -> 200 with empty body
+	recHead := httptest.NewRecorder()
+	rHead := httptest.NewRequest(http.MethodHead, "http://ducien.com/en/privacy", nil)
+	cache.Serve(recHead, rHead, codec, fallback, 60*time.Second, time.Now())
+	if calls != 1 || recHead.Code != http.StatusOK || recHead.Body.Len() != 0 {
+		t.Fatalf("HEAD failed: calls=%d code=%d len=%d", calls, recHead.Code, recHead.Body.Len())
+	}
+
+	// 5. HTML containing authenticity_token is NOT cached
+	cache.Serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://ducien.com/form", nil), codec, fallback, 60*time.Second, time.Now())
+	cache.Serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://ducien.com/form", nil), codec, fallback, 60*time.Second, time.Now())
+	if calls != 3 {
+		t.Fatalf("expected /form not to be cached, calls=%d", calls)
+	}
+
+	// 6. Authenticated/extra cookie bypasses cache
+	rAuth := httptest.NewRequest(http.MethodGet, "http://ducien.com/en/privacy", nil)
+	rAuth.Header.Set("Cookie", "_app_session=invalid-or-logged-in")
+	cache.Serve(httptest.NewRecorder(), rAuth, codec, fallback, 60*time.Second, time.Now())
+	if calls != 4 {
+		t.Fatalf("expected authenticated cookie to bypass cache, calls=%d", calls)
+	}
+
+	// 7. VerifyWardenSalt
+	enc := "$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"
+	if !VerifyWardenSalt(enc, enc[:29]) || VerifyWardenSalt(enc, "$2a$12$wrongwrongwrongwrongwr") {
+		t.Fatal("VerifyWardenSalt check failed")
 	}
 }

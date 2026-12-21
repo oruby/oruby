@@ -478,6 +478,14 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
         nil
       end
     end
+    capture_procs = ->(list) do
+      next nil unless defined?(IbisSnapshot)
+      procs = list.select { |c| c.is_a?(Proc) }.filter_map do |p|
+        body = IbisSnapshot.proc_body(p)
+        { name: "proc", rite_base64: [body].pack("m0") } if body
+      end
+      procs.empty? ? nil : procs
+    end
     {
       kind: callback.kind.to_s,
       filter: filter.is_a?(Symbol) ? filter.to_s : filter.class.name.to_s,
@@ -488,6 +496,8 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
       resolved_conditions: (ifs + unlesses).all? { |condition| condition.is_a?(Symbol) || action_filter.call(condition) },
       if_methods: ifs.grep(Symbol).map(&:to_s),
       unless_methods: unlesses.grep(Symbol).map(&:to_s),
+      if_procs: capture_procs.call(ifs),
+      unless_procs: capture_procs.call(unlesses),
       only: ifs.select(&action_filter).flat_map { |condition| condition.instance_variable_get(:@actions).to_a },
       except: unlesses.select(&action_filter).flat_map { |condition| condition.instance_variable_get(:@actions).to_a },
       source: source,
@@ -496,14 +506,27 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
     }.compact
   end
   layout = controller._layout
+  default_layout = File.exist?(Rails.root.join("app/views/layouts/#{path}.html.erb")) ? path : "application"
+  layout_method = layout.is_a?(Symbol) ? layout.to_s : nil
+  layout_proc = if layout.is_a?(Proc) && !layout.source_location&.first.to_s.include?("/turbo/frames/frame_request.rb") && defined?(IbisSnapshot)
+    body = IbisSnapshot.proc_body(layout)
+    { name: "layout", rite_base64: [body].pack("m0") } if body
+  end
   layout_name = if layout.is_a?(Proc) && layout.source_location&.first.to_s.include?("/turbo/frames/frame_request.rb")
-    File.exist?(Rails.root.join("app/views/layouts/#{path}.html.erb")) ? path : "application"
+    default_layout
   elsif layout.is_a?(String)
     layout
   end
-  native_view = [:process_action, :render, :default_render, :params, :default_url_options].all? do |name|
+  native_view = [:process_action, :render, :default_render, :params].all? do |name|
     method = controller.instance_method(name)
     method.owner == ActionController::Base.instance_method(name).owner && method.source_location&.first.to_s.match?(%r{/gems/(actionpack|activerecord)-[^/]+/})
+  end
+  custom_default_url_options = begin
+    duo = controller.instance_method(:default_url_options)
+    !(duo.owner == ActionController::Base.instance_method(:default_url_options).owner &&
+      duo.source_location&.first.to_s.match?(%r{/gems/(actionpack|activerecord)-[^/]+/}))
+  rescue StandardError
+    true
   end
   native_view &&= [:link_to, :button_to, :form_with, :dom_id, :truncate, :pluralize, :turbo_stream_from,
     :csrf_meta_tags, :content_for, :t, :translate, :stylesheet_link_tag, :javascript_importmap_tags, :csp_meta_tag, :notice].all? do |name|
@@ -569,14 +592,18 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
     native_html_helpers: native_html_helpers,
     helpers: helpers,
     layout: layout_name,
+    default_layout: default_layout,
+    layout_method: layout_method,
+    layout_proc: layout_proc,
     native_view: native_view,
+    custom_default_url_options: custom_default_url_options || nil,
     native_session_access: !!native_session_access,
     native_cookie_access: !!native_cookie_access,
     native_browser_request: !!native_browser_request,
     methods: methods,
     actions: actions.select { |action| controller.action_methods.include?(action) }.map { |action| capture_method(controller.instance_method(action)) },
     callbacks: callbacks
-  }
+  }.compact
 end
 
 views_root = Rails.root.join("app/views")
@@ -591,7 +618,50 @@ views = Dir.glob([views_root.join("**/*.html.erb"), views_root.join("**/*.json.j
   }
 end
 
-allowed_hosts = Array(Rails.application.config.hosts).select { |h| h.is_a?(String) }
+allowed_hosts = []
+allowed_host_patterns = []
+allowed_host_cidrs = []
+has_dynamic_hosts = false
+Array(Rails.application.config.hosts).each do |h|
+  if h.is_a?(String)
+    allowed_hosts << h
+  elsif h.is_a?(Regexp)
+    allowed_host_patterns << (h.casefold? ? "(?i)#{h.source}" : h.source)
+  elsif defined?(IPAddr) && h.is_a?(IPAddr)
+    allowed_host_cidrs << "#{h.to_s}/#{h.prefix}"
+  else
+    has_dynamic_hosts = true
+  end
+end
+
+csp_header_name = nil
+csp_header_value = nil
+csp_nonce = false
+csp_dynamic = false
+if (csp_policy = Rails.application.config.content_security_policy)
+  csp_header_name = Rails.application.config.content_security_policy_report_only ? "Content-Security-Policy-Report-Only" : "Content-Security-Policy"
+  nonce_gen = Rails.application.config.content_security_policy_nonce_generator
+  nonce_dirs = Array(Rails.application.config.content_security_policy_nonce_directives).map(&:to_s)
+  nonce_auto = !!Rails.application.config.content_security_policy_nonce_auto
+  if nonce_gen
+    if nonce_auto
+      csp_dynamic = true
+    else
+      begin
+        csp_header_value = csp_policy.build(nil, "__IBIS_CSP_NONCE__", nonce_dirs.empty? ? nil : nonce_dirs).to_s
+        csp_nonce = true
+      rescue StandardError
+        csp_dynamic = true
+      end
+    end
+  else
+    begin
+      csp_header_value = csp_policy.build(nil).to_s
+    rescue StandardError
+      csp_dynamic = true
+    end
+  end
+end
 session_key = Rails.application.config.session_options[:key].to_s
 app_module = Rails.application.class.module_parent_name.to_s
 
@@ -772,6 +842,8 @@ snapshot = {
   },
   security: {
     allowed_hosts: allowed_hosts,
+    allowed_host_patterns: allowed_host_patterns.empty? ? nil : allowed_host_patterns,
+    allowed_host_cidrs: allowed_host_cidrs.empty? ? nil : allowed_host_cidrs,
     session_cookie_name: session_key,
     signed_cookie_salt: "signed cookie",
     signed_cookie_digest: signed_digest,
@@ -782,8 +854,12 @@ snapshot = {
     default_security_headers: Rails.application.config.action_dispatch.default_headers == expected_headers,
     native_session: native_session,
     turbo_default_signer: !!(defined?(Turbo) && Rails.application.config.turbo.signed_stream_verifier_key.nil?),
-    host_patterns: Array(Rails.application.config.hosts).any? { |h| !h.is_a?(String) }
-  },
+    host_patterns: has_dynamic_hosts,
+    csp_header_name: csp_header_name,
+    csp_header_value: csp_header_value,
+    csp_nonce: csp_nonce || nil,
+    csp_dynamic: csp_dynamic || nil
+  }.compact,
   models: models,
   skipped_models: skipped_models,
   routes: routes,

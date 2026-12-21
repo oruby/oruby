@@ -193,3 +193,40 @@ func (d *decodedMethod) currentParameter(ops []pure.Insn, reg uint32) (string, i
 	}
 	return name + "." + member + "." + field, 3
 }
+
+func findSignedCookieInMethod(d *decodedMethod) string {
+	if d == nil {
+		return ""
+	}
+	for i := range d.ops {
+		if key := d.signedCookie(d.ops[i:], d.ops[i].A); key != "" {
+			return key
+		}
+	}
+	return ""
+}
+
+// lowerOptionalResume recognizes a non-redirecting resume_session callback that
+// checks a signed cookie (e.g. cookies.signed[:session_id]). Anonymous requests
+// without that cookie run natively in Go; requests carrying the cookie fall back
+// to Ruby so Rails can resume and authorize the session.
+func lowerOptionalResume(vm *pure.MrbState, snap *snapshot.Snapshot, controller *snapshot.Controller, method snapshot.Method) (string, bool) {
+	if !snap.Security.NativeSignedCookies || !controller.NativeCookieAccess {
+		return "", false
+	}
+	s := AnalyzeMethod(vm, method)
+	if s == nil || s.Effects.Calls["redirect_to"] || s.Effects.Calls["render"] {
+		return "", false
+	}
+	if key := findSignedCookieInMethod(readMethod(vm, method)); key != "" {
+		return key, true
+	}
+	for name := range s.Effects.Calls {
+		if d := controllerMethod(vm, controller, name); d != nil {
+			if key := findSignedCookieInMethod(d); key != "" {
+				return key, true
+			}
+		}
+	}
+	return "", false
+}

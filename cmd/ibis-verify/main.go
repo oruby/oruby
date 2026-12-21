@@ -19,6 +19,7 @@ func main() {
 	appDir := flag.String("app", ".", "Rails application directory")
 	reportPath := flag.String("report", "", "path to ibis-compilation.json")
 	pathsFlag := flag.String("paths", "", "comma-separated extra GET paths to verify")
+	hostFlag := flag.String("host", "", "Host header to send with parity requests")
 	fastURL := flag.String("fast-url", "", "existing ORUBY_IBIS_FAST=1 server URL")
 	refURL := flag.String("ref-url", "", "existing ORUBY_IBIS_FAST=0 server URL")
 	cmdFlag := flag.String("cmd", "", "user test command to run against live native binary (sets IBIS_TEST_URL)")
@@ -61,6 +62,14 @@ func main() {
 	}
 	if len(cases) == 0 {
 		cases = append(cases, verify.Case{Method: http.MethodGet, Path: "/"})
+	}
+	if *hostFlag != "" {
+		for i := range cases {
+			if cases[i].Headers == nil {
+				cases[i].Headers = map[string]string{}
+			}
+			cases[i].Headers["Host"] = *hostFlag
+		}
 	}
 
 	var sum *verify.Summary
