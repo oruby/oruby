@@ -4249,22 +4249,42 @@ func (r *pgResult) Memsize() int {
 	return 1024 + len(r.fields)*64 + len(r.rows)*128
 }
 
+// fnameCaches holds, per interpreter, the frozen field-name Strings by name,
+// so a lookup allocates nothing. The PG::Result @__fname_cache Hash keeps
+// the same Strings rooted for the GC.
+var fnameCaches sync.Map // *rt.MrbState -> *fnameCache
+
+type fnameCache struct {
+	mu    sync.Mutex
+	root  rt.Value
+	names map[string]rt.Value
+}
+
 func internFieldName(mrb *rt.MrbState, name string, asSym bool) rt.Value {
 	if asSym {
 		return mrb.SymbolValue(mrb.Intern(name))
 	}
-	resCls := rb.ClassPath(mrb, "PG::Result").Value()
-	cache := mrb.IVGet(resCls, mrb.Intern("@__fname_cache"))
-	if !cache.IsHash() {
-		cache = mrb.HashNew().Value()
-		mrb.IVSet(resCls, mrb.Intern("@__fname_cache"), cache)
+	v, ok := fnameCaches.Load(mrb)
+	if !ok {
+		v, _ = fnameCaches.LoadOrStore(mrb, &fnameCache{names: map[string]rt.Value{}})
 	}
-	key := mrb.StrNew(name)
-	if existing, err := rt.Funcall(mrb, cache, "[]", key); err == nil && !existing.IsNil() {
-		return existing
+	fc := v.(*fnameCache)
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if s, ok := fc.names[name]; ok {
+		return s
+	}
+	if !fc.root.IsHash() {
+		resCls := rb.ClassPath(mrb, "PG::Result").Value()
+		fc.root = mrb.IVGet(resCls, mrb.Intern("@__fname_cache"))
+		if !fc.root.IsHash() {
+			fc.root = mrb.HashNew().Value()
+			mrb.IVSet(resCls, mrb.Intern("@__fname_cache"), fc.root)
+		}
 	}
 	frozen := mrb.StrNewFrozen(name).Value()
-	mrb.HashSet(cache, frozen, frozen)
+	mrb.HashSet(fc.root, frozen, frozen)
+	fc.names[name] = frozen
 	return frozen
 }
 
