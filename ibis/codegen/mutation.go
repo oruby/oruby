@@ -216,7 +216,6 @@ func emitMutationHandler(b *bytes.Buffer, page *compiledPage, adapter string, us
 		}
 		b.WriteString("if err != nil || n != 1 { return ibishttp.ErrFallback }\n")
 		b.WriteString("view.DefaultFragmentCache.Clear()\n")
-		b.WriteString("ibishttp.InvalidateAllAuthHTMLCaches()\n")
 		b.WriteString("if bridge != nil { bridge.InvalidateAbilityCache() }\n")
 		fmt.Fprintf(b, "ibishttp.WriteMutationRedirect(w, r, %q, http.StatusSeeOther, started)\nreturn nil\n}", m.RedirectBase)
 	} else {
@@ -292,7 +291,6 @@ func emitMutationHandler(b *bytes.Buffer, page *compiledPage, adapter string, us
 					sqlStmt, strings.Join(args, ", "))
 			}
 			b.WriteString("view.DefaultFragmentCache.Clear()\n")
-			b.WriteString("ibishttp.InvalidateAllAuthHTMLCaches()\n")
 			b.WriteString("if bridge != nil { bridge.InvalidateAbilityCache() }\n")
 			fmt.Fprintf(b, "ibishttp.WriteMutationRedirect(w, r, %q + \"/\" + strconv.FormatInt(newID, 10), http.StatusSeeOther, started)\nreturn nil\n}", m.RedirectBase)
 		} else {
@@ -320,7 +318,6 @@ func emitMutationHandler(b *bytes.Buffer, page *compiledPage, adapter string, us
 			}
 			b.WriteString("if err != nil || n != 1 { return ibishttp.ErrFallback }\n")
 			b.WriteString("view.DefaultFragmentCache.Clear()\n")
-			b.WriteString("ibishttp.InvalidateAllAuthHTMLCaches()\n")
 			b.WriteString("if bridge != nil { bridge.InvalidateAbilityCache() }\n")
 			fmt.Fprintf(b, "ibishttp.WriteMutationRedirect(w, r, %q + \"/\" + strconv.FormatInt(id, 10), http.StatusSeeOther, started)\nreturn nil\n}", m.RedirectBase)
 		}

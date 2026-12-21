@@ -40,8 +40,11 @@ Ibis is a **Rails app compiler**, not a Ruby compiler.
   that uses the idiom. Ducien and the bench fixtures are test subjects, not
   targets. No rule may exist only to make one app's routes pass.
 - **Optimize execution, not responses.** Ibis makes the app's code paths faster.
-  Caching whole rendered responses is not an Ibis optimization, and it must
-  never be counted or reported as "native".
+  Caching whole rendered responses the app did not declare cacheable is not an
+  Ibis optimization. Implementing caching the app itself declares (e.g.
+  `Cache-Control: public, max-age=N`, `expires_in`, fragment `cache` blocks)
+  is a Rails idiom and fine. Cached responses are never counted or reported as
+  "native".
 - **Honest measurement.** Report compiled, cached and Ruby-fallback requests
   separately. Judge progress on realistic workloads (many users, writes, varied
   parameters, RSS), not on single-URL read loops or fixtures written alongside
