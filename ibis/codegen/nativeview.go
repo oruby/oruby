@@ -1041,6 +1041,15 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 				c.serial++
 				w = fmt.Sprintf("headSlot%d", c.serial)
 				fmt.Fprintf(out, "%s := view.AcquireBuffer(); defer view.ReleaseBuffer(%s)\n", w, w)
+			case strings.HasPrefix(stmt, "content_for :") && strings.HasSuffix(stmt, " do"):
+				slotName := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(stmt, "content_for :"), " do"))
+				if !queryParameterName(slotName) {
+					return false
+				}
+				blocks = append(blocks, "slot:"+slotName+":"+w)
+				c.serial++
+				w = fmt.Sprintf("cfSlot%d", c.serial)
+				fmt.Fprintf(out, "%s := view.AcquireBuffer(); defer view.ReleaseBuffer(%s)\n", w, w)
 			case strings.HasPrefix(stmt, "if ") && c.emptyErrors(strings.TrimPrefix(stmt, "if ")):
 				end, ok := findBlockEnd(nodes, i, true)
 				if !ok {
@@ -1148,6 +1157,11 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 				case strings.HasPrefix(block, "head:"):
 					fmt.Fprintf(out, "head.Write(%s.Bytes())\n", w)
 					w = strings.TrimPrefix(block, "head:")
+				case strings.HasPrefix(block, "slot:"):
+					rest := strings.TrimPrefix(block, "slot:")
+					_, prevW, _ := strings.Cut(rest, ":")
+					fmt.Fprintf(out, "_ = %s\n", w)
+					w = prevW
 				}
 			default:
 				return false

@@ -72,6 +72,18 @@ def ibis_relation(spec, conn, resolve, adapter)
         relation = relation.where(ibis_query_conditions(step.fetch("filters"), resolve))
       when "where_not"
         relation = relation.where.not(ibis_query_conditions(step.fetch("filters"), resolve))
+      when "where_lower"
+        step.fetch("filters").each do |filter|
+          c = col.call(filter.fetch("column"))
+          relation = relation.where("LOWER(#{parent}.#{c}) = ?", resolve.call(filter.fetch("value")))
+        end
+      when "where_slug_or_id"
+        filters = step.fetch("filters")
+        raise "where_slug_or_id requires 2 filters" unless filters.size == 2
+        slug_filter, id_filter = filters[0], filters[1]
+        slug_col = col.call(slug_filter.fetch("column"))
+        pk_col = col.call(model.primary_key)
+        relation = relation.where("(LOWER(#{parent}.#{slug_col}) = ? OR #{parent}.#{pk_col} = ?)", resolve.call(slug_filter.fetch("value")), resolve.call(id_filter.fetch("value")))
       when "unscope_where"
         relation = relation.unscope(where: resolve.call(step.fetch("value")).to_sym)
       when "order"

@@ -256,4 +256,7 @@ func TestNativeMutationSetModelCallback(t *testing.T) {
 	if !strings.Contains(string(src), "view.DefaultFragmentCache.Clear()") {
 		t.Fatalf("expected cache clear in mutation handler:\n%s", src)
 	}
+	if !strings.Contains(string(src), "bridge.InvalidateAbilityCache()") {
+		t.Fatalf("expected ability cache invalidation in mutation handler:\n%s", src)
+	}
 }

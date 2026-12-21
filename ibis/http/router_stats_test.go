@@ -24,3 +24,29 @@ func TestRouterStatsEndpoint(t *testing.T) {
 		t.Fatal("stats path served while disabled")
 	}
 }
+
+func TestRouterOnMutation(t *testing.T) {
+	calls := 0
+	rt := NewRouter(nil)
+	rt.OnMutation = func() {
+		calls++
+	}
+	rt.HandleExact("/items", func(w http.ResponseWriter, r *http.Request, _ Params) error {
+		w.WriteHeader(http.StatusOK)
+		return nil
+	})
+
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions} {
+		rt.ServeFast(httptest.NewRecorder(), httptest.NewRequest(method, "/items", nil))
+	}
+	if calls != 0 {
+		t.Fatalf("expected 0 OnMutation calls for read methods, got %d", calls)
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
+		rt.ServeFast(httptest.NewRecorder(), httptest.NewRequest(method, "/items", nil))
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 OnMutation calls for mutating methods, got %d", calls)
+	}
+}

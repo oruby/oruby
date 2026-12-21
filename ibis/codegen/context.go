@@ -16,6 +16,7 @@ type contextRecord struct {
 	context  snapshot.CurrentContext
 	query    *queryPlan
 	variable string
+	ivar     string
 }
 
 type contextBinding struct {
@@ -67,6 +68,9 @@ func (a *authPlan) bindings(snap *snapshot.Snapshot) map[string]contextBinding {
 	result := map[string]contextBinding{}
 	for _, r := range a.records() {
 		result[r.name()] = contextBinding{model: r.query.Model, query: r.query, expr: r.variable}
+		if r.ivar != "" {
+			result[r.ivar] = contextBinding{model: r.query.Model, query: r.query, expr: r.variable}
+		}
 		for _, name := range r.context.Delegates {
 			assoc := r.associations(snap, name)
 			if assoc != nil {
@@ -355,6 +359,146 @@ func (a *authPlan) lowerContextCallback(vm *pure.MrbState, snap *snapshot.Snapsh
 	return true
 }
 
+// lowerSlugOrIDContextCallback recognizes a set_organization-style before_action
+// that resolves a path parameter (:shortcode or :id) against a unique slug
+// column (LOWER(col) = ?) or integer primary key (id = ?), assigns @ivar (and
+// optionally Current.<attr>), and raises RecordNotFound if missing.
+func (a *authPlan) lowerSlugOrIDContextCallback(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Method, requiredParts []string) (string, bool) {
+	if !method.TopLevelConstants || !snap.App.NativeQueryParams {
+		return "", false
+	}
+	d, ops := decodeOuterIrepOps(vm, method)
+	if d == nil || len(ops) < 10 {
+		return "", false
+	}
+	var ivar string
+	var currentAttr string
+	var model *snapshot.Model
+	syms := map[string]bool{}
+	for _, op := range ops {
+		switch op.Op {
+		case pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST, pure.OpLAMBDA, pure.OpBLOCK:
+			return "", false
+		case pure.OpSETIV:
+			name := d.symbol(op.B)
+			if ivar != "" && ivar != name {
+				return "", false
+			}
+			ivar = name
+		case pure.OpGETCONST:
+			sym := d.symbol(op.B)
+			if m := modelByName(snap, sym); m != nil && m.NativeRead && m.NativeFindBy && m.NativeLookup && m.PrimaryKey == "id" && m.Adapter == a.query.Model.Adapter {
+				if model != nil && model != m {
+					return "", false
+				}
+				model = m
+			}
+		case pure.OpSEND, pure.OpSEND0, pure.OpSSEND, pure.OpSSEND0:
+			sym := d.symbol(op.B)
+			if attr, ok := strings.CutSuffix(sym, "="); ok && attr != "" && op.C == 1 {
+				for _, ctx := range snap.CurrentContexts {
+					if ctx.Name == "Current" && ctx.Attribute == attr {
+						currentAttr = attr
+						break
+					}
+				}
+			}
+		}
+	}
+	for i := range d.irep.Syms {
+		sym := d.symbol(uint16(i))
+		syms[sym] = true
+		switch sym {
+		case "save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete", "redirect_to", "render", "head":
+			return "", false
+		}
+	}
+	if ivar == "" || model == nil || !syms["find_by"] || !syms["downcase"] {
+		return "", false
+	}
+	var param string
+	for _, cand := range []string{"shortcode", "id"} {
+		if syms[cand] && containsString(requiredParts, cand) {
+			param = cand
+			break
+		}
+	}
+	if param == "" {
+		return "", false
+	}
+	var slugCol string
+	for _, p := range d.irep.Pool {
+		if p.Type != pure.PoolStr && p.Type != pure.PoolSStr {
+			continue
+		}
+		s := string(p.Str)
+		if idx := strings.Index(s, "LOWER("); idx >= 0 {
+			rest := s[idx+len("LOWER("):]
+			if closeIdx := strings.IndexByte(rest, ')'); closeIdx > 0 {
+				cand := strings.TrimSpace(rest[:closeIdx])
+				if col := columnByName(model, cand); col != nil && (snapshot.GoType(col.Type, false) == "string") && nativeScalarColumns([]snapshot.Column{*col}) {
+					slugCol = cand
+					break
+				}
+			}
+		}
+	}
+	if slugCol == "" {
+		return "", false
+	}
+	bindings := a.bindings(snap)
+	if _, exists := bindings[ivar]; exists {
+		return "", false
+	}
+	if currentAttr != "" {
+		ctxKey := "Current." + currentAttr
+		if existing, exists := bindings[ctxKey]; exists {
+			if existing.model != model {
+				return "", false
+			}
+			if a.aliases == nil {
+				a.aliases = map[string]contextBinding{}
+			}
+			a.aliases[ivar] = existing
+			return "", true
+		}
+	}
+	var ctxSpec snapshot.CurrentContext
+	if currentAttr != "" {
+		ctxSpec = snapshot.CurrentContext{Name: "Current", Attribute: currentAttr}
+	} else {
+		ctxSpec = snapshot.CurrentContext{Name: "Ivar", Attribute: strings.TrimPrefix(ivar, "@")}
+	}
+	slugInput := queryInput{Name: param, Type: "string", Lowercase: true}
+	optIDInput := queryInput{Name: param, Type: "int64", OptionalInt64: true}
+	limit := int64(2)
+	filters := []queryFilter{
+		{Column: slugCol, Value: slugInput},
+		{Column: "id", Value: optIDInput},
+	}
+	plan := &queryPlan{
+		Model:        model,
+		UniqueLookup: true,
+		Complex:      true,
+		Limit:        &limit,
+		Filters:      filters,
+		Steps: []relationStep{
+			{Name: "where_slug_or_id", Filters: filters},
+			{Name: "limit", Value: limit},
+		},
+	}
+	a.lookups = append(a.lookups, contextRecord{
+		context:  ctxSpec,
+		query:    plan,
+		variable: "context" + strconv.Itoa(len(a.lookups)),
+		ivar:     ivar,
+	})
+	if currentAttr != "" {
+		return ctxSpec.Name + "." + ctxSpec.Attribute, true
+	}
+	return "", true
+}
+
 // lowerContextGuard proves a short-circuit early return. Only homogeneous
 // AND or OR chains of verified, side-effect-free predicates are admitted.
 func (a *authPlan) lowerContextGuard(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Method) bool {
@@ -551,10 +695,20 @@ func pathParameters(auth *authPlan, plan *queryPlan) ([]pathParameter, bool) {
 		if name == "" {
 			return true
 		}
-		for _, path := range paths {
+		for i, path := range paths {
 			if path.name == name {
-				return path.typ == typ
+				if path.typ == typ {
+					return true
+				}
+				if (path.typ == "string" && typ == "optional_int64") || (path.typ == "optional_int64" && typ == "string") {
+					paths[i].typ = "string"
+					return true
+				}
+				return false
 			}
+		}
+		if typ == "optional_int64" {
+			typ = "string"
 		}
 		paths = append(paths, pathParameter{name, typ})
 		return true
@@ -568,7 +722,11 @@ func pathParameters(auth *authPlan, plan *queryPlan) ([]pathParameter, bool) {
 				if in.Current || in.Host {
 					continue
 				}
-				if !add(in.Name, in.Type) || !add(in.JoinParam, "string") {
+				inType := in.Type
+				if in.OptionalInt64 {
+					inType = "optional_int64"
+				}
+				if !add(in.Name, inType) || !add(in.JoinParam, "string") {
 					return nil, false
 				}
 			}
@@ -610,6 +768,8 @@ func emitContextInputs(b *bytes.Buffer, page *compiledPage) {
 			name := contextInputName(i, j)
 			if in.Host {
 				fmt.Fprintf(b, "%s, ok := ibishttp.RequestHost(r); if !ok { return ibishttp.ErrFallback }\n", name)
+			} else if in.OptionalInt64 {
+				fmt.Fprintf(b, "var %s int64\nif v, err := strconv.ParseInt(params.Get(%q), 10, 64); err == nil && v > 0 { %s = v }\n", name, in.Name, name)
 			} else if in.Type == "int64" {
 				fmt.Fprintf(b, "%s, err := strconv.ParseInt(params.Get(%q), 10, 64); if err != nil || %s <= 0 { return ibishttp.ErrFallback }\n", name, in.Name, name)
 			} else {

@@ -493,3 +493,160 @@ func TestStaticResponseHeadersLowering(t *testing.T) {
 		}
 	}
 }
+
+func TestCanCanCanAbilityIslandAndSlugOrIDLookup(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	resumeAction := compiledTestMethod(t, vm, `
+		class AbilityOrgsController
+			def require_authentication
+				resume_session || request_authentication
+			end
+		end
+	`, "AbilityOrgsController", "require_authentication")
+	resumeSession := compiledTestMethod(t, vm, `
+		class AbilityOrgsController
+			def resume_session
+				Current.session ||= find_session_by_cookie
+			end
+		end
+	`, "AbilityOrgsController", "resume_session")
+	findSession := compiledTestMethod(t, vm, `
+		class AbilityOrgsController
+			def find_session_by_cookie
+				Session.find_by(id: cookies.signed[:session_id])
+			end
+		end
+	`, "AbilityOrgsController", "find_session_by_cookie")
+	setOrg := compiledTestMethod(t, vm, `
+		class AbilityOrgsController
+			def set_organization
+				org_param = (request.path_parameters[:shortcode] || params[:id]).to_s.downcase
+				@organization = Organization.find_by("LOWER(shortcode) = :s", s: org_param) ||
+					(Organization.find_by(id: org_param) if org_param =~ /\A\d+\z/)
+				raise ActiveRecord::RecordNotFound unless @organization
+				Current.organization ||= @organization
+			end
+		end
+	`, "AbilityOrgsController", "set_organization")
+	membersAction := compiledTestMethod(t, vm, `
+		class AbilityOrgsController
+			def members
+				authorize! :manage, @organization
+			end
+		end
+	`, "AbilityOrgsController", "members")
+
+	for _, m := range []*snapshot.Method{&resumeAction, &resumeSession, &findSession, &setOrg, &membersAction} {
+		m.TopLevelConstants = true
+	}
+
+	userModel := snapshot.Model{
+		Name: "User", TableName: "users", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "name", Type: "string", ValueType: "ActiveModel::Type::String"},
+		},
+	}
+	sessionModel := snapshot.Model{
+		Name: "Session", TableName: "sessions", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true, NativeFindBy: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "user_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+		},
+		Associations: []snapshot.Association{{Name: "user", Macro: "belongs_to", ClassName: "User", ForeignKey: "user_id"}},
+	}
+	orgModel := snapshot.Model{
+		Name: "Organization", TableName: "organizations", Adapter: "postgresql", PrimaryKey: "id",
+		NativeRead: true, NativeFindBy: true, NativeLookup: true,
+		NativeRelationMethods: []string{"where", "limit"},
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "name", Type: "string", ValueType: "ActiveModel::Type::String"},
+			{Name: "shortcode", Type: "string", ValueType: "ActiveModel::Type::String"},
+		},
+	}
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name: "AbilityApp", ModuleName: "AbilityApp", Environment: "production", DefaultLocale: "en",
+			NativeQueryParams: true, NativePathParams: true, NativeStringHelpers: true, NativeStringDowncase: true,
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts: []string{"example.test"}, SessionCookieName: "_ab_session",
+			NativeSession: true, NativeSignedCookies: true, SignedCookieSalt: "signed cookie",
+			SignedCookieDigest: "SHA256", TurboDefaultSigner: true, DefaultSecurityHeader: true,
+		},
+		Middleware: []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"},
+		CurrentContexts: []snapshot.CurrentContext{
+			{Name: "Current", Attribute: "session", Delegates: []string{"user"}},
+			{Name: "Current", Attribute: "organization"},
+		},
+		Models: []snapshot.Model{userModel, sessionModel, orgModel},
+		Controllers: []snapshot.Controller{
+			{
+				Name: "OrganizationsController", Path: "organizations", Layout: "application", NativeView: true,
+				NativeCookieAccess: true, NativeSessionAccess: true,
+				Actions: []snapshot.Method{membersAction},
+				Methods: []snapshot.Method{resumeSession, findSession},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "require_authentication", Method: &resumeAction},
+					{Kind: "before", Filter: "set_organization", Method: &setOrg, Only: []string{"members"}},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/o/:id/members(.:format)", RequiredParts: []string{"id"}, Controller: "organizations", Action: "members", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+		Views: []snapshot.View{
+			{Path: "layouts/application.html.erb", Source: "<html><body><%= yield %></body></html>"},
+			{Path: "organizations/members.html.erb", Source: "<h1><%= @organization.name %></h1>"},
+		},
+	}
+
+	queries, _, _ := BuildSpecs(snap)
+	snap.Queries = map[string]snapshot.CapturedQuery{}
+	for _, q := range queries {
+		switch q.Model {
+		case "Session":
+			idx := -1
+			snap.Queries[q.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "sessions"."id", "sessions"."user_id", "ibis_join0"."id" FROM "sessions" LEFT JOIN "users" AS "ibis_join0" ON "sessions"."user_id" = "ibis_join0"."id" WHERE "sessions"."id" = $1 LIMIT 1`,
+				Binds: []snapshot.CapturedBind{{Input: &idx}},
+			}
+		case "Organization":
+			i0, i1 := 0, 1
+			snap.Queries[q.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "organizations"."id", "organizations"."name" FROM "organizations" WHERE (LOWER("organizations"."shortcode") = $1 OR "organizations"."id" = $2) LIMIT $3`,
+				Binds: []snapshot.CapturedBind{{Input: &i0}, {Input: &i1}, {Value: []byte("2")}},
+			}
+		}
+	}
+
+	var report CompilationReport
+	src, err := generateRoutes(snap, "main", &report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
+	}
+	if report.Native != 1 || len(report.Routes) != 1 {
+		t.Fatalf("expected 1 native route, got %+v", report.Routes)
+	}
+	code := string(src)
+	for _, want := range []string{
+		`bridge.InvalidateAbilityCache()`,
+		`bridge.EvalAbilityCached(r.Context(), "OrganizationsController", "manage", identity.User.ID, "Organization", context0.ID, 10*time.Second)`,
+		`ibisPage0FusedLoad(r.Context(), db, identityID, context0Input0, context0Input1)`,
+		`strings.ToLower(params.Get("id"))`,
+		`strconv.ParseInt(params.Get("id"), 10, 64)`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected %q in generated code:\n%s", want, code)
+		}
+	}
+}

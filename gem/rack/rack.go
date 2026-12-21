@@ -997,6 +997,10 @@ func (s *rackServer) serveFrom(mrb *rt.MrbState, self rt.Value, p *rackServer) r
 				return mrb.RaiseError(err)
 			}
 		default:
+			if req.execFn != nil {
+				req.execErrCh <- req.execFn(s.mrb)
+				continue
+			}
 			req.respCh <- s.dispatchRuby(req.w, req.r, req.body)
 		}
 	}

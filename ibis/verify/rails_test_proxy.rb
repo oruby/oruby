@@ -76,7 +76,13 @@ if ENV["IBIS_TEST_URL"] && !ENV["IBIS_TEST_URL"].empty?
       cookies = resp.get_fields("set-cookie")
       headers["set-cookie"] = cookies if cookies && !cookies.empty?
 
-      [resp.code.to_i, headers, [resp.body.to_s]]
+      body_str = resp.body.to_s
+      ct = headers["content-type"].to_s.downcase
+      if ct.include?("charset=utf-8") || ct.include?("text/") || ct.include?("application/json")
+        body_str = body_str.dup.force_encoding(Encoding::UTF_8)
+      end
+
+      [resp.code.to_i, headers, [body_str]]
     end
   end
 

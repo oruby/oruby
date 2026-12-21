@@ -29,12 +29,21 @@ type localePlan struct {
 // populated request-context language preference (including composite callbacks
 // whose trailing statements only inspect route params not present on this route).
 func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authPlan, method snapshot.Method, requiredParts []string) *localePlan {
+	plan, _ := lowerLocaleCallbackWithTenant(vm, snap, auth, method, requiredParts)
+	return plan
+}
+
+// lowerLocaleCallbackWithTenant recognizes the standard Rails locale setter
+// and, when auth != nil and the route carries tenant path parameters
+// (:shortcode / :project_nickname), lowers the trailing read-only tenant
+// context lookup into auth.lookups / auth.aliases.
+func lowerLocaleCallbackWithTenant(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authPlan, method snapshot.Method, requiredParts []string) (*localePlan, []string) {
 	if !method.TopLevelConstants || !snap.App.NativeLocale || !snap.App.NativeQueryParams || !snap.App.NativeStringHelpers {
-		return nil
+		return nil, nil
 	}
 	d := readMethod(vm, method)
 	if d == nil || len(d.ops) < 7 {
-		return nil
+		return nil, nil
 	}
 	o := d.ops
 	setIdx := -1
@@ -45,18 +54,19 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 		}
 	}
 	if setIdx < 4 {
-		return nil
+		return nil, nil
 	}
 	set := o[setIdx]
 	root := set.A
 	arg := root + 1
 	var end int
 	var targetAddr int
+	var pendingTenant bool
 	if setIdx == len(o)-2 {
 		end = setIdx - 1
 		move, ret := o[end], o[setIdx+1]
 		if move.Op != pure.OpMOVE || uint32(move.B) != arg || ret.Op != pure.OpRETURN || ret.A != move.A {
-			return nil
+			return nil, nil
 		}
 		targetAddr = move.Addr
 	} else {
@@ -68,17 +78,24 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 			targetAddr = set.Addr
 		}
 		if !safeTrailingLocaleContextOps(d, o[setIdx+1:], requiredParts) {
-			return nil
+			if auth == nil || !containsString(requiredParts, "shortcode") || !canLowerTrailingTenantContext(d, snap, auth, o[setIdx+1:], requiredParts) {
+				return nil, nil
+			}
+			pendingTenant = true
 		}
 	}
 
 	if end == 4 && o[1].Op == pure.OpGETCONST && o[1].A == root && d.symbol(o[1].B) == "I18n" &&
 		o[2].Op == pure.OpGETCONST && o[2].A == arg && d.symbol(o[2].B) == "I18n" &&
 		d.call(o[3], arg, "default_locale", 0) {
-		return &localePlan{staticDefault: true}
+		var tenantAttrs []string
+		if pendingTenant {
+			tenantAttrs = applyTrailingTenantContext(d, snap, auth, requiredParts)
+		}
+		return &localePlan{staticDefault: true}, tenantAttrs
 	}
 	if end < 8 {
-		return nil
+		return nil, nil
 	}
 	plan := &localePlan{}
 	if o[1].Op == pure.OpGETCONST && o[1].A == root && d.symbol(o[1].B) == "I18n" {
@@ -86,11 +103,11 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 		key, n := d.localeParameter(o[2:end], arg)
 		jump := 2 + n
 		if n == 0 || jump >= end || o[jump].Op != pure.OpJMPIF || o[jump].A != arg {
-			return nil
+			return nil, nil
 		}
 		account, guard, ok := d.localeFallback(snap, auth, o[jump+1:end], arg, targetAddr)
 		if !ok || (branchTarget(o[jump]) != targetAddr && branchTarget(o[jump]) != guard) {
-			return nil
+			return nil, nil
 		}
 		plan.param, plan.account = key, account
 	} else {
@@ -100,27 +117,27 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 		key, n := d.localeParameter(o[1:end], temp)
 		pos := 1 + n
 		if n == 0 || pos+4 >= end {
-			return nil
+			return nil, nil
 		}
 		save, receiver, load, branch := o[pos], o[pos+1], o[pos+2], o[pos+3]
 		if save.Op != pure.OpMOVE || uint32(save.B) != temp || save.A >= temp ||
 			receiver.Op != pure.OpGETCONST || receiver.A != root || d.symbol(receiver.B) != "I18n" ||
 			load.Op != pure.OpMOVE || load.A != arg || uint32(load.B) != save.A ||
 			branch.Op != pure.OpJMPNOT || branch.A != arg {
-			return nil
+			return nil, nil
 		}
 		pos += 4
 		for pos < end && o[pos].Op == pure.OpSTRING && o[pos].A == arg+uint32(len(plan.allowed)) {
 			if int(o[pos].B) >= len(d.irep.Pool) {
-				return nil
+				return nil, nil
 			}
 			pool := d.irep.Pool[o[pos].B]
 			if pool.Type != pure.PoolStr && pool.Type != pure.PoolSStr {
-				return nil
+				return nil, nil
 			}
 			value := string(pool.Str)
 			if !slugSegment.MatchString(value) {
-				return nil
+				return nil, nil
 			}
 			plan.allowed = append(plan.allowed, value)
 			pos++
@@ -133,11 +150,11 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 			o[pos+4].Op != pure.OpMOVE || o[pos+4].A != arg || uint32(o[pos+4].B) != save.A ||
 			o[pos+5].Op != pure.OpJMP || o[pos+5].Next+int(int16(o[pos+5].A)) != targetAddr ||
 			pos+6 >= end || branchTarget(o[pos+3]) != o[pos+6].Addr {
-			return nil
+			return nil, nil
 		}
 		account, _, ok := d.localeFallback(snap, auth, o[pos+6:end], arg, targetAddr)
 		if !ok {
-			return nil
+			return nil, nil
 		}
 		plan.param, plan.account = key, account
 	}
@@ -148,13 +165,17 @@ func lowerLocaleCallback(vm *pure.MrbState, snap *snapshot.Snapshot, auth *authP
 	}
 	sort.Strings(plan.locales)
 	if len(plan.locales) == 0 {
-		return nil
+		return nil, nil
 	}
 	plan.supported = make([]bool, len(plan.locales))
 	for i := range plan.supported {
 		plan.supported[i] = true
 	}
-	return plan
+	var tenantAttrs []string
+	if pendingTenant {
+		tenantAttrs = applyTrailingTenantContext(d, snap, auth, requiredParts)
+	}
+	return plan, tenantAttrs
 }
 
 func (d *decodedMethod) localeParameter(ops []pure.Insn, reg uint32) (string, int) {
@@ -193,6 +214,176 @@ func safeTrailingLocaleContextOps(d *decodedMethod, ops []pure.Insn, requiredPar
 		}
 	}
 	return true
+}
+
+func tenantNickParam(requiredParts []string) string {
+	if containsString(requiredParts, "project_nickname") {
+		return "project_nickname"
+	}
+	if containsString(requiredParts, "nickname") {
+		return "nickname"
+	}
+	return ""
+}
+
+func findCurrentContext(snap *snapshot.Snapshot, name, attr string) (snapshot.CurrentContext, bool) {
+	for _, c := range snap.CurrentContexts {
+		if c.Name == name && c.Attribute == attr {
+			return c, true
+		}
+	}
+	return snapshot.CurrentContext{}, false
+}
+
+func canLowerTrailingTenantContext(d *decodedMethod, snap *snapshot.Snapshot, auth *authPlan, ops []pure.Insn, requiredParts []string) bool {
+	if !snap.App.NativePathParams || !snap.App.NativeStringDowncase {
+		return false
+	}
+	reqSet := make(map[string]bool, len(requiredParts))
+	for _, p := range requiredParts {
+		if p != "shortcode" && p != "nickname" && p != "project_nickname" {
+			reqSet[p] = true
+		}
+	}
+	syms := map[string]bool{}
+	for _, op := range ops {
+		switch op.Op {
+		case pure.OpSETIV, pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST, pure.OpLAMBDA, pure.OpBLOCK:
+			return false
+		case pure.OpSEND, pure.OpSEND0, pure.OpSSEND, pure.OpSSEND0:
+			sym := d.symbol(op.B)
+			syms[sym] = true
+			switch sym {
+			case "redirect_to", "render", "head", "raise", "session", "cookies",
+				"save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete":
+				return false
+			}
+		case pure.OpGETCONST:
+			syms[d.symbol(op.B)] = true
+		case pure.OpLOADSYM:
+			sym := d.symbol(op.B)
+			syms[sym] = true
+			if reqSet[sym] {
+				return false
+			}
+		}
+	}
+	bindings := auth.bindings(snap)
+	nickParam := tenantNickParam(requiredParts)
+	if nickParam != "" {
+		if !snap.App.NativeStringHelpers || !syms["Project"] || !syms["eager_load"] || !syms["find_by"] || !syms["slug"] || !syms["downcase"] {
+			return false
+		}
+		if _, ok := findCurrentContext(snap, "Current", "project"); !ok {
+			return false
+		}
+		if _, ok := findCurrentContext(snap, "Current", "organization"); !ok {
+			return false
+		}
+		if _, exists := bindings["Current.project"]; exists {
+			return false
+		}
+		if _, exists := bindings["Current.organization"]; exists {
+			return false
+		}
+		proj := modelByName(snap, "Project")
+		if proj == nil || !proj.NativeRead || !proj.NativeFindBy || !proj.NativeLookup || proj.PrimaryKey != "id" || proj.Adapter != auth.query.Model.Adapter {
+			return false
+		}
+		slugCol := columnByName(proj, "slug")
+		if slugCol == nil || snapshot.GoType(slugCol.Type, false) != "string" || !nativeScalarColumns([]snapshot.Column{*slugCol}) {
+			return false
+		}
+		assoc := associationByName(proj, "organization")
+		return assoc != nil && assoc.Macro == "belongs_to" && validAssociation(snap, proj, assoc)
+	}
+	if !syms["Organization"] || !syms["find_by"] || !syms["downcase"] {
+		return false
+	}
+	hasLowerShortcode := false
+	for _, p := range d.irep.Pool {
+		if (p.Type == pure.PoolStr || p.Type == pure.PoolSStr) && strings.Contains(string(p.Str), "LOWER(shortcode)") {
+			hasLowerShortcode = true
+			break
+		}
+	}
+	if !hasLowerShortcode {
+		return false
+	}
+	if _, ok := findCurrentContext(snap, "Current", "organization"); !ok {
+		return false
+	}
+	if _, exists := bindings["Current.organization"]; exists {
+		return false
+	}
+	org := modelByName(snap, "Organization")
+	if org == nil || !org.NativeRead || !org.NativeFindBy || !org.NativeLookup || org.PrimaryKey != "id" || org.Adapter != auth.query.Model.Adapter {
+		return false
+	}
+	scCol := columnByName(org, "shortcode")
+	return scCol != nil && snapshot.GoType(scCol.Type, false) == "string" && nativeScalarColumns([]snapshot.Column{*scCol})
+}
+
+func applyTrailingTenantContext(d *decodedMethod, snap *snapshot.Snapshot, auth *authPlan, requiredParts []string) []string {
+	nickParam := tenantNickParam(requiredParts)
+	limit := int64(2)
+	if nickParam != "" {
+		projCtx, _ := findCurrentContext(snap, "Current", "project")
+		proj := modelByName(snap, "Project")
+		assoc := associationByName(proj, "organization")
+		slugInput := queryInput{Name: "shortcode", Type: "string", JoinParam: nickParam, Separator: "/", Lowercase: true}
+		filters := []queryFilter{{Column: "slug", Value: slugInput}}
+		plan := &queryPlan{
+			Model:        proj,
+			UniqueLookup: true,
+			Complex:      true,
+			Limit:        &limit,
+			Filters:      filters,
+			Steps: []relationStep{
+				{Name: "where", Filters: filters},
+				{Name: "limit", Value: limit},
+			},
+			Includes: []string{"organization"},
+		}
+		plan.association(assoc)
+		lookupVar := "context" + strconv.Itoa(len(auth.lookups))
+		auth.lookups = append(auth.lookups, contextRecord{
+			context:  projCtx,
+			query:    plan,
+			variable: lookupVar,
+		})
+		if auth.aliases == nil {
+			auth.aliases = map[string]contextBinding{}
+		}
+		auth.aliases["Current.organization"] = contextBinding{
+			model:       modelByName(snap, assoc.ClassName),
+			query:       plan,
+			expr:        lookupVar + "." + goIdent(assoc.Name),
+			association: assoc,
+		}
+		return []string{"Current.project", "Current.organization"}
+	}
+	orgCtx, _ := findCurrentContext(snap, "Current", "organization")
+	org := modelByName(snap, "Organization")
+	scInput := queryInput{Name: "shortcode", Type: "string", Lowercase: true}
+	filters := []queryFilter{{Column: "shortcode", Value: scInput}}
+	plan := &queryPlan{
+		Model:        org,
+		UniqueLookup: true,
+		Complex:      true,
+		Limit:        &limit,
+		Filters:      filters,
+		Steps: []relationStep{
+			{Name: "where_lower", Filters: filters},
+			{Name: "limit", Value: limit},
+		},
+	}
+	auth.lookups = append(auth.lookups, contextRecord{
+		context:  orgCtx,
+		query:    plan,
+		variable: "context" + strconv.Itoa(len(auth.lookups)),
+	})
+	return []string{"Current.organization"}
 }
 
 func (d *decodedMethod) localeFallback(snap *snapshot.Snapshot, auth *authPlan, ops []pure.Insn, reg uint32, end int) (string, int, bool) {
@@ -336,10 +527,14 @@ func pagePathParameters(auth *authPlan, plan *queryPlan, locale *localePlan) ([]
 }
 
 func optionalQueryKeys(page *compiledPage) []string {
+	var keys []string
 	if page.locale != nil && !page.locale.fromPath {
-		return []string{page.locale.param}
+		keys = append(keys, page.locale.param)
 	}
-	return nil
+	if page.plan != nil && page.plan.PageLimit > 0 && page.plan.OffsetParam != "" && !containsString(keys, page.plan.OffsetParam) {
+		keys = append(keys, page.plan.OffsetParam)
+	}
+	return keys
 }
 
 func localeTranslationExpr(c *pageCompiler, key string) (string, bool) {

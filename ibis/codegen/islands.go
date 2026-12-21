@@ -325,3 +325,71 @@ func extractStaticResponseHeaders(vm *pure.MrbState, method snapshot.Method) (ma
 	}
 	return nil, false
 }
+
+type abilityCheck struct {
+	action        string
+	targetExpr    string
+	resourceClass string
+	resourceID    string
+	userID        string
+}
+
+// extractLeadingAuthorize recognizes a leading `authorize! :action, @ivar` or
+// `authorize! :action, Current.attr` call at the start of a controller action.
+// If the action ends immediately after authorize!, remaining is nil.
+func extractLeadingAuthorize(vm *pure.MrbState, method snapshot.Method) (actionName, targetExpr string, remaining []pure.Insn, ok bool) {
+	d, rawOps := decodeOuterIrepOps(vm, method)
+	if d == nil || len(rawOps) < 5 {
+		return "", "", nil, false
+	}
+	ops := make([]pure.Insn, 0, len(rawOps))
+	for _, op := range rawOps {
+		if op.Op != pure.OpDEBUG {
+			ops = append(ops, op)
+		}
+	}
+	if len(ops) < 5 || ops[0].Op != pure.OpENTER {
+		return "", "", nil, false
+	}
+	if ops[1].Op != pure.OpLOADSYM {
+		return "", "", nil, false
+	}
+	symReg := ops[1].A
+	if symReg == 0 {
+		return "", "", nil, false
+	}
+	reg := symReg - 1
+	actionName = d.symbol(ops[1].B)
+	if !queryParameterName(actionName) {
+		return "", "", nil, false
+	}
+	pos := 2
+	if ops[pos].Op == pure.OpGETIV && ops[pos].A == reg+2 {
+		targetExpr = d.symbol(ops[pos].B)
+		pos++
+	} else if pos+1 < len(ops) && ops[pos].Op == pure.OpGETCONST && ops[pos].A == reg+2 &&
+		d.call(ops[pos+1], reg+2, d.symbol(ops[pos+1].B), 0) {
+		targetExpr = d.symbol(ops[pos].B) + "." + d.symbol(ops[pos+1].B)
+		pos += 2
+	} else {
+		return "", "", nil, false
+	}
+	if !strings.HasPrefix(targetExpr, "@") && !strings.Contains(targetExpr, ".") {
+		return "", "", nil, false
+	}
+	if pos >= len(ops) || ops[pos].A != reg || d.symbol(ops[pos].B) != "authorize!" || ops[pos].C != 2 ||
+		(ops[pos].Op != pure.OpSSEND && ops[pos].Op != pure.OpSEND) {
+		return "", "", nil, false
+	}
+	after := ops[pos+1:]
+	if len(after) == 0 {
+		return "", "", nil, false
+	}
+	if len(after) == 1 && after[0].Op == pure.OpRETURN {
+		return actionName, targetExpr, nil, true
+	}
+	rem := make([]pure.Insn, 0, len(after)+1)
+	rem = append(rem, ops[0])
+	rem = append(rem, after...)
+	return actionName, targetExpr, rem, true
+}

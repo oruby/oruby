@@ -278,3 +278,50 @@ func TestCurrentBooleanGuard(t *testing.T) {
 		t.Fatalf("unexpected boolField %q", a.guards[0].terms[0].boolField)
 	}
 }
+
+func TestSlugOrIDContextCallback(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	setOrg := compiledTestMethod(t, vm, `
+		class OrgsCtxController
+			def set_organization
+				org_param = (request.path_parameters[:shortcode] || params[:id]).to_s.downcase
+				@organization = Organization.find_by("LOWER(shortcode) = :s", s: org_param) ||
+					(Organization.find_by(id: org_param) if org_param =~ /\A\d+\z/)
+				raise ActiveRecord::RecordNotFound unless @organization
+				Current.organization ||= @organization
+			end
+		end
+	`, "OrgsCtxController", "set_organization")
+	setOrg.TopLevelConstants = true
+
+	orgModel := snapshot.Model{
+		Name: "Organization", TableName: "organizations", Adapter: "postgresql", PrimaryKey: "id",
+		NativeRead: true, NativeFindBy: true, NativeLookup: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "shortcode", Type: "string", ValueType: "ActiveModel::Type::String"},
+		},
+	}
+	snap := &snapshot.Snapshot{
+		App:             snapshot.AppConfig{NativeQueryParams: true},
+		Models:          []snapshot.Model{orgModel},
+		CurrentContexts: []snapshot.CurrentContext{{Name: "Current", Attribute: "organization"}},
+	}
+	a := &authPlan{
+		context: snapshot.CurrentContext{Name: "Current", Attribute: "session"},
+		query:   &queryPlan{Model: &snapshot.Model{Name: "Session", Adapter: "postgresql"}},
+	}
+	attr, ok := a.lowerSlugOrIDContextCallback(vm, snap, setOrg, []string{"id"})
+	if !ok || attr != "Current.organization" {
+		t.Fatalf("expected Current.organization lookup, got ok=%v attr=%q", ok, attr)
+	}
+	if len(a.lookups) != 1 || a.lookups[0].ivar != "@organization" || !a.lookups[0].query.UniqueLookup {
+		t.Fatalf("unexpected lookups: %+v", a.lookups)
+	}
+	paths, ok := pathParameters(a, &queryPlan{})
+	if !ok || len(paths) != 1 || paths[0].name != "id" || paths[0].typ != "string" {
+		t.Fatalf("expected string path parameter for slug/id, got ok=%v paths=%+v", ok, paths)
+	}
+}

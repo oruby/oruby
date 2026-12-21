@@ -85,15 +85,16 @@ type orderTerm struct {
 // input accepts only canonical nonnegative integers; other Ruby coercions
 // remain in Rails.
 type queryInput struct {
-	Name        string
-	Type        string
-	Nonnegative bool
-	Session     bool
-	Current     bool
-	Host        bool
-	JoinParam   string
-	Separator   string
-	Lowercase   bool
+	Name          string
+	Type          string
+	Nonnegative   bool
+	Session       bool
+	Current       bool
+	Host          bool
+	OptionalInt64 bool
+	JoinParam     string
+	Separator     string
+	Lowercase     bool
 }
 
 func (p *queryPlan) inputs() []queryInput {
@@ -304,7 +305,14 @@ func lowerQueryWithAuth(vm *pure.MrbState, snap *snapshot.Snapshot, method snaps
 }
 
 func lowerQueryCase(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Method, auth *authPlan, variant *queryCase) *queryPlan {
+	return lowerQueryCaseOps(vm, snap, method, auth, variant, nil)
+}
+
+func lowerQueryCaseOps(vm *pure.MrbState, snap *snapshot.Snapshot, method snapshot.Method, auth *authPlan, variant *queryCase, overrideOps []pure.Insn) *queryPlan {
 	d := readMethod(vm, method)
+	if d != nil && len(overrideOps) != 0 {
+		d.ops = overrideOps
+	}
 	if d != nil && variant != nil {
 		d.ops = variant.ops
 	}
@@ -682,13 +690,17 @@ func (d *decodedMethod) lowerPage(plan *queryPlan, ops []pure.Insn, reg uint32) 
 	return n + 1
 }
 
-// lowerKaminariPage recognizes `.page(params[:page]).per(N)` (with 1 <= N <= 100)
-// when no explicit limit/offset has been set yet.
+// lowerKaminariPage recognizes `.page(params[:page]).per(N)` (or `params_page`
+// and `params[:per_page] || N`, with 1 <= N <= 100) when no explicit limit/offset
+// has been set yet.
 func (d *decodedMethod) lowerKaminariPage(plan *queryPlan, ops []pure.Insn, reg uint32) int {
 	if plan.Limit != nil || plan.LimitParam != "" || plan.Offset != nil || plan.OffsetParam != "" {
 		return 0
 	}
 	name, n := d.parameter(ops, reg+1)
+	if n == 0 && len(ops) >= 1 && d.selfCall(ops[0], reg+1) && d.symbol(ops[0].B) == "params_page" {
+		name, n = "page", 1
+	}
 	if n == 0 {
 		return 0
 	}
@@ -698,13 +710,31 @@ func (d *decodedMethod) lowerKaminariPage(plan *queryPlan, ops []pure.Insn, reg 
 	if n+2 >= len(ops) || !d.call(ops[n], reg, "page", 1) {
 		return 0
 	}
-	perOp := ops[n+1]
-	perVal, ok := d.integer(perOp)
-	if perOp.A != reg+1 || !ok || perVal < 1 || perVal > 100 {
-		return 0
-	}
-	if !d.call(ops[n+2], reg, "per", 1) {
-		return 0
+	perIdx := n + 1
+	var perVal int64
+	var ok bool
+	var consumed int
+	if perParam, m := d.parameter(ops[perIdx:], reg+1); m != 0 && perIdx+m+2 < len(ops) {
+		jmp := ops[perIdx+m]
+		litOp := ops[perIdx+m+1]
+		perCall := ops[perIdx+m+2]
+		perVal, ok = d.integer(litOp)
+		if perParam != "" && jmp.Op == pure.OpJMPIF && jmp.A == reg+1 && branchTarget(jmp) == perCall.Addr &&
+			litOp.A == reg+1 && ok && perVal >= 1 && perVal <= 100 && d.call(perCall, reg, "per", 1) {
+			consumed = perIdx + m + 3
+		} else {
+			return 0
+		}
+	} else {
+		perOp := ops[perIdx]
+		perVal, ok = d.integer(perOp)
+		if perOp.A != reg+1 || !ok || perVal < 1 || perVal > 100 {
+			return 0
+		}
+		if !d.call(ops[perIdx+1], reg, "per", 1) {
+			return 0
+		}
+		consumed = perIdx + 2
 	}
 	plan.Limit = &perVal
 	plan.OffsetParam = name
@@ -714,7 +744,7 @@ func (d *decodedMethod) lowerKaminariPage(plan *queryPlan, ops []pure.Insn, reg 
 		relationStep{Name: "limit", Value: perVal},
 		relationStep{Name: "offset", Value: queryInput{Name: name, Type: "int64", Nonnegative: true}},
 	)
-	return n + 3
+	return consumed
 }
 
 func (d *decodedMethod) integer(op pure.Insn) (int64, bool) {

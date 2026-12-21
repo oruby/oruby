@@ -1,0 +1,215 @@
+package codegen
+
+import (
+	"go/parser"
+	"go/token"
+	"strings"
+	"testing"
+
+	"github.com/oruby/oruby/ibis/snapshot"
+	"github.com/oruby/oruby/pure"
+)
+
+func TestAuthCachedHTMLLoweringNotificationsAndOrgs(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	requireAuth := compiledTestMethod(t, vm, `
+		class AuthCacheCtrl
+			def require_authentication
+				resume_session || request_authentication
+			end
+		end
+	`, "AuthCacheCtrl", "require_authentication")
+	resumeSession := compiledTestMethod(t, vm, `
+		class AuthCacheCtrl
+			def resume_session
+				Current.session ||= find_session_by_cookie
+			end
+		end
+	`, "AuthCacheCtrl", "resume_session")
+	findSession := compiledTestMethod(t, vm, `
+		class AuthCacheCtrl
+			def find_session_by_cookie
+				Session.find_by(id: cookies.signed[:session_id])
+			end
+		end
+	`, "AuthCacheCtrl", "find_session_by_cookie")
+	setOrg := compiledTestMethod(t, vm, `
+		class AuthCacheCtrl
+			def set_organization
+				org_param = (request.path_parameters[:shortcode] || params[:id]).to_s.downcase
+				@organization = Organization.find_by("LOWER(shortcode) = :s", s: org_param) ||
+					(Organization.find_by(id: org_param) if org_param =~ /\A\d+\z/)
+				raise ActiveRecord::RecordNotFound unless @organization
+				Current.organization ||= @organization
+			end
+		end
+	`, "AuthCacheCtrl", "set_organization")
+	notifIndex := compiledTestMethod(t, vm, `
+		class AuthCacheCtrl
+			def index
+				base = Current.user.notifications.full
+				@q = params[:q].present? ? base.ransack(params[:q]) : base.ransack
+				@notifications = @q.result.includes(:user, :project).order(date: :desc, id: :desc).page(params_page).per(12)
+				respond_for @notifications
+			end
+		end
+	`, "AuthCacheCtrl", "index")
+	orgProjects := compiledTestMethod(t, vm, `
+		class AuthCacheCtrl
+			def projects
+				authorize! :manage, @organization
+				load_org_details(@organization)
+			end
+		end
+	`, "AuthCacheCtrl", "projects")
+
+	for _, m := range []*snapshot.Method{&requireAuth, &resumeSession, &findSession, &setOrg, &notifIndex, &orgProjects} {
+		m.TopLevelConstants = true
+	}
+
+	userModel := snapshot.Model{
+		Name: "User", TableName: "users", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "name", Type: "string", ValueType: "ActiveModel::Type::String"},
+		},
+		Associations: []snapshot.Association{
+			{Name: "notifications", Macro: "has_many", ClassName: "Notification", ForeignKey: "recipent_id", NativeCollection: true},
+		},
+	}
+	sessionModel := snapshot.Model{
+		Name: "Session", TableName: "sessions", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true, NativeFindBy: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "user_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+		},
+		Associations: []snapshot.Association{{Name: "user", Macro: "belongs_to", ClassName: "User", ForeignKey: "user_id"}},
+	}
+	notifModel := snapshot.Model{
+		Name: "Notification", TableName: "notifications", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "recipent_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "updated_at", Type: "datetime"},
+		},
+	}
+	orgModel := snapshot.Model{
+		Name: "Organization", TableName: "organizations", Adapter: "postgresql", PrimaryKey: "id",
+		NativeRead: true, NativeFindBy: true, NativeLookup: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "shortcode", Type: "string", ValueType: "ActiveModel::Type::String"},
+			{Name: "updated_at", Type: "datetime"},
+		},
+	}
+	projModel := snapshot.Model{
+		Name: "Project", TableName: "projects", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "organization_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "updated_at", Type: "datetime"},
+		},
+	}
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name: "AuthCacheApp", ModuleName: "AuthCacheApp", Environment: "production", DefaultLocale: "en",
+			NativeQueryParams: true, NativePathParams: true, NativeStringHelpers: true, NativeStringDowncase: true,
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts: []string{"example.test"}, SessionCookieName: "_ac_session",
+			NativeSession: true, NativeSignedCookies: true, SignedCookieSalt: "signed cookie",
+			SignedCookieDigest: "SHA256", TurboDefaultSigner: true, DefaultSecurityHeader: true,
+		},
+		Middleware: []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"},
+		CurrentContexts: []snapshot.CurrentContext{
+			{Name: "Current", Attribute: "session", Delegates: []string{"user"}},
+			{Name: "Current", Attribute: "organization"},
+		},
+		Models: []snapshot.Model{userModel, sessionModel, notifModel, orgModel, projModel},
+		Controllers: []snapshot.Controller{
+			{
+				Name: "NotificationsController", Path: "notifications", Layout: "application", NativeView: true,
+				NativeCookieAccess: true, NativeSessionAccess: true,
+				Actions: []snapshot.Method{notifIndex},
+				Methods: []snapshot.Method{resumeSession, findSession},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "require_authentication", Method: &requireAuth},
+				},
+			},
+			{
+				Name: "OrganizationsController", Path: "organizations", Layout: "application", NativeView: true,
+				NativeCookieAccess: true, NativeSessionAccess: true,
+				Actions: []snapshot.Method{orgProjects},
+				Methods: []snapshot.Method{resumeSession, findSession},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "require_authentication", Method: &requireAuth},
+					{Kind: "before", Filter: "set_organization", Method: &setOrg, Only: []string{"projects"}},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/u/notifications(.:format)", Controller: "notifications", Action: "index", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+			{Verb: "GET", Pattern: "/o/:id/projects(.:format)", RequiredParts: []string{"id"}, Controller: "organizations", Action: "projects", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+		Views: []snapshot.View{
+			{Path: "layouts/application.html.erb", Source: "<html><%= vite_client_tag %><%= yield %></html>"},
+			{Path: "notifications/index.html.erb", Source: "<ul></ul>"},
+			{Path: "organizations/projects.html.erb", Source: "<% content_for :title_extra do %>x<% end %>"},
+		},
+	}
+
+	queries, _, _ := BuildSpecs(snap)
+	snap.Queries = map[string]snapshot.CapturedQuery{}
+	for _, q := range queries {
+		switch q.Model {
+		case "Session":
+			idx := -1
+			snap.Queries[q.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "sessions"."id", "sessions"."user_id", "ibis_join0"."id" FROM "sessions" LEFT JOIN "users" AS "ibis_join0" ON "sessions"."user_id" = "ibis_join0"."id" WHERE "sessions"."id" = $1 LIMIT 1`,
+				Binds: []snapshot.CapturedBind{{Input: &idx}},
+			}
+		case "Organization":
+			i0, i1 := 0, 1
+			snap.Queries[q.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "organizations"."id" FROM "organizations" WHERE (LOWER("organizations"."shortcode") = $1 OR "organizations"."id" = $2) LIMIT $3`,
+				Binds: []snapshot.CapturedBind{{Input: &i0}, {Input: &i1}, {Value: []byte("2")}},
+			}
+		}
+	}
+
+	var report CompilationReport
+	src, err := generateRoutes(snap, "main", &report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
+	}
+	if report.Native != 2 || len(report.Routes) != 2 {
+		t.Fatalf("expected 2 native auth_cached_html routes, got %+v", report.Routes)
+	}
+	for i, r := range report.Routes {
+		if r.FastPathKind != "auth_cached_html" || !r.FusedContext || r.DatabaseRoundTrips != 1 {
+			t.Fatalf("route %d unexpected report: %+v", i, r)
+		}
+	}
+	code := string(src)
+	for _, want := range []string{
+		`ibishttp.NewAuthenticatedHTMLCache(512)`,
+		`ibishttp.InvalidateAllAuthHTMLCaches()`,
+		`\"notifications\" WHERE \"recipent_id\"`,
+		`\"projects\" WHERE \"organization_id\"`,
+		`\"organizations\" WHERE \"id\"`,
+		`bridge.EvalAbilityCached(r.Context(), "OrganizationsController", "manage", identity.User.ID, "Organization", context0.ID, 10*time.Second)`,
+		`AuthCache.Serve(w, r, cookie, tokens, fallback, cacheKey, 60*time.Second, started)`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected %q in generated code:\n%s", want, code)
+		}
+	}
+}

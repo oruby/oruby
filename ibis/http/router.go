@@ -182,6 +182,7 @@ type Router struct {
 	methods     map[string]*methodRouter
 	middlewares []Middleware
 	Fallback    http.Handler
+	OnMutation  func()
 }
 
 // NewRouter creates an empty Router with an optional fallback http.Handler.
@@ -405,6 +406,11 @@ func (rt *Router) ServeFast(w http.ResponseWriter, r *http.Request) bool {
 	if InfoPath != "" && r.Method == http.MethodGet && r.URL.Path == InfoPath {
 		Info.WriteJSON(w)
 		return true
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		if rt.OnMutation != nil {
+			rt.OnMutation()
+		}
 	}
 	h, params, ok, methodSupported := rt.matchRequest(r.Method, r.URL.Path)
 	if !methodSupported {
