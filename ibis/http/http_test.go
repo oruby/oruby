@@ -80,6 +80,73 @@ func TestRouterExactPatternAndFallback(t *testing.T) {
 	}
 }
 
+func TestRouterDeclarationOrderPerVerbAndZeroAlloc(t *testing.T) {
+	// Pattern registered BEFORE exact: pattern must win (Rails Journey precedence).
+	r1 := NewRouter(nil)
+	r1.HandlePattern("/:slug", func(w http.ResponseWriter, _ *http.Request, p Params) error {
+		_, _ = w.Write([]byte("slug:" + p.Get("slug")))
+		return nil
+	})
+	r1.HandleExact("/about", func(w http.ResponseWriter, _ *http.Request, _ Params) error {
+		_, _ = w.Write([]byte("exact-about"))
+		return nil
+	})
+	rec1 := httptest.NewRecorder()
+	if !r1.ServeFast(rec1, httptest.NewRequest(http.MethodGet, "/about", nil)) || rec1.Body.String() != "slug:about" {
+		t.Fatalf("pattern-first precedence failed: %q", rec1.Body.String())
+	}
+
+	// Exact registered BEFORE pattern: exact must win in O(1).
+	r2 := NewRouter(nil)
+	r2.HandleExact("/about", func(w http.ResponseWriter, _ *http.Request, _ Params) error {
+		_, _ = w.Write([]byte("exact-about"))
+		return nil
+	})
+	r2.HandlePattern("/:slug", func(w http.ResponseWriter, _ *http.Request, p Params) error {
+		_, _ = w.Write([]byte("slug:" + p.Get("slug")))
+		return nil
+	})
+	rec2 := httptest.NewRecorder()
+	if !r2.ServeFast(rec2, httptest.NewRequest(http.MethodGet, "/about", nil)) || rec2.Body.String() != "exact-about" {
+		t.Fatalf("exact-first precedence failed: %q", rec2.Body.String())
+	}
+
+	// Multi-verb dispatch & unregistered method counter.
+	r2.Handle(http.MethodPost, "/articles/:id/comments", func(w http.ResponseWriter, _ *http.Request, p Params) error {
+		_, _ = w.Write([]byte("post:" + p.Get("id")))
+		return nil
+	})
+	recPost := httptest.NewRecorder()
+	if !r2.ServeFast(recPost, httptest.NewRequest(http.MethodPost, "/articles/7/comments", nil)) || recPost.Body.String() != "post:7" {
+		t.Fatalf("POST dispatch failed: %q", recPost.Body.String())
+	}
+	beforeMethod := Stats.Method.Load()
+	if r2.ServeFast(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/articles/7/comments", nil)) {
+		t.Fatal("unregistered DELETE should fall back")
+	}
+	if Stats.Method.Load() != beforeMethod+1 {
+		t.Fatal("expected Stats.Method increment for unregistered DELETE")
+	}
+
+	// Zero allocations on match (both exact and parameterized).
+	if allocs := testing.AllocsPerRun(100, func() {
+		_, _, ok := r2.match("/about")
+		if !ok {
+			t.Fatal("exact match failed")
+		}
+	}); allocs != 0 {
+		t.Fatalf("exact match allocs = %v, want 0", allocs)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		_, p, ok := r2.match("/hello")
+		if !ok || p.Get("slug") != "hello" {
+			t.Fatal("pattern match failed")
+		}
+	}); allocs != 0 {
+		t.Fatalf("pattern match allocs = %v, want 0", allocs)
+	}
+}
+
 func TestSessionCodecAndSignedCookie(t *testing.T) {
 	secret := strings.Repeat("a", 64)
 	codec, err := NewSessionCodec(SessionConfig{

@@ -28,6 +28,7 @@ type compiledPage struct {
 	auth                 *authPlan
 	fused                *fusedQuery
 	excludedPaths        []string
+	excludedPrefixes     []string
 	variantGroup         string
 	conditions           []parameterCondition
 	locale               *localePlan
@@ -951,7 +952,7 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 						}
 					}
 					for _, earlier := range snap.Routes[:i] {
-						if !earlierRouteOverlap(earlier, route, slugs) {
+						if !earlierRouteOverlap(earlier, p.route, slugs) {
 							continue
 						}
 						literal := strings.TrimSuffix(earlier.Pattern, "(.:format)")
@@ -962,6 +963,12 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 							!strings.ContainsAny(literal, ":*()") {
 							if !containsString(p.excludedPaths, literal) {
 								p.excludedPaths = append(p.excludedPaths, literal)
+							}
+							continue
+						}
+						if earlier.Controller == "" && literal != "/" && !strings.ContainsAny(literal, ":*()") {
+							if !containsString(p.excludedPrefixes, literal) {
+								p.excludedPrefixes = append(p.excludedPrefixes, literal)
 							}
 							continue
 						}
@@ -1388,6 +1395,9 @@ return nil
 		}
 		for _, path := range page.excludedPaths {
 			fmt.Fprintf(&b, "if r.URL.Path == %q { return ibishttp.ErrFallback }\n", path)
+		}
+		for _, prefix := range page.excludedPrefixes {
+			fmt.Fprintf(&b, "if r.URL.Path == %q || strings.HasPrefix(r.URL.Path, %q) { return ibishttp.ErrFallback }\n", prefix, prefix+"/")
 		}
 		if page.plan.readsDB() && (page.fused == nil || page.plan.Param != "") {
 			b.WriteString("var id int64\n")

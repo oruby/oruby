@@ -6,6 +6,7 @@ package http
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,7 +20,7 @@ import (
 type RouterStats struct {
 	Handled      atomic.Int64 // written by a compiled handler (incl. 500s)
 	NotModified  atomic.Int64 // 304 Not Modified responses served natively
-	Method       atomic.Int64 // non-GET/HEAD, sent to Ruby
+	Method       atomic.Int64 // non-handled HTTP method, sent to Ruby
 	Miss         atomic.Int64 // no compiled route, sent to Ruby
 	Fallback     atomic.Int64 // compiled route returned ErrFallback
 	IslandCalls  atomic.Int64 // Ruby island helper/boundary calls
@@ -47,9 +48,12 @@ func (s *RouterStats) WriteJSON(w http.ResponseWriter) {
 // and the request should fall through to the embedded ORuby Rack stack.
 var ErrFallback = errors.New("ibis/http: fallback to ruby")
 
-// Params holds path parameters extracted during route matching.
+// Params holds path parameters extracted during route matching without heap
+// allocations for typical routes (up to 6 path parameters).
 type Params struct {
-	pairs []paramPair
+	fixed [6]paramPair
+	n     int
+	extra []paramPair
 	query url.Values
 }
 
@@ -58,9 +62,23 @@ type paramPair struct {
 	val string
 }
 
+func (p *Params) add(key, val string) {
+	if p.n < len(p.fixed) {
+		p.fixed[p.n] = paramPair{key: key, val: val}
+		p.n++
+		return
+	}
+	p.extra = append(p.extra, paramPair{key: key, val: val})
+}
+
 // Get returns the parameter value for key, or "" if absent.
 func (p Params) Get(key string) string {
-	for _, kv := range p.pairs {
+	for i := 0; i < p.n; i++ {
+		if p.fixed[i].key == key {
+			return p.fixed[i].val
+		}
+	}
+	for _, kv := range p.extra {
 		if kv.key == key {
 			return kv.val
 		}
@@ -73,10 +91,8 @@ func (p Params) WithDefault(key, val string) Params {
 	if p.Get(key) != "" {
 		return p
 	}
-	pairs := make([]paramPair, len(p.pairs)+1)
-	copy(pairs, p.pairs)
-	pairs[len(p.pairs)] = paramPair{key: key, val: val}
-	return Params{pairs: pairs, query: p.query}
+	p.add(key, val)
+	return p
 }
 
 // WithDefaultParams wraps h to inject default route parameters when absent
@@ -108,6 +124,7 @@ type SegmentConstraint struct {
 }
 
 type compiledRoute struct {
+	exactPath   string
 	segments    []routeSegment
 	constraints map[string][]*regexp.Regexp
 	handler     HandlerFunc
@@ -119,11 +136,16 @@ type routeSegment struct {
 	suffix  string
 }
 
-// Router dispatches GET/HEAD requests to compiled Go HandlerFuncs and falls back
-// to Fallback on any miss or ErrFallback.
+type methodRouter struct {
+	routes          []compiledRoute
+	exact           map[string]int
+	firstPatternIdx int
+}
+
+// Router dispatches HTTP requests to compiled Go HandlerFuncs in declaration
+// order (per HTTP verb) and falls back to Fallback on any miss or ErrFallback.
 type Router struct {
-	exact       map[string]HandlerFunc
-	pattern     []compiledRoute
+	methods     map[string]*methodRouter
 	middlewares []Middleware
 	Fallback    http.Handler
 }
@@ -131,7 +153,7 @@ type Router struct {
 // NewRouter creates an empty Router with an optional fallback http.Handler.
 func NewRouter(fallback http.Handler) *Router {
 	return &Router{
-		exact:    make(map[string]HandlerFunc),
+		methods:  make(map[string]*methodRouter),
 		Fallback: fallback,
 	}
 }
@@ -148,17 +170,39 @@ func (rt *Router) wrap(h HandlerFunc) HandlerFunc {
 	return h
 }
 
-// HandleExact registers a HandlerFunc for an exact URL path (GET/HEAD).
-func (rt *Router) HandleExact(path string, h HandlerFunc) {
-	if rt.exact == nil {
-		rt.exact = make(map[string]HandlerFunc)
+func (rt *Router) methodTable(method string) *methodRouter {
+	if rt.methods == nil {
+		rt.methods = make(map[string]*methodRouter)
 	}
-	rt.exact[path] = h
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	mr := rt.methods[method]
+	if mr == nil {
+		mr = &methodRouter{
+			exact:           make(map[string]int),
+			firstPatternIdx: math.MaxInt,
+		}
+		rt.methods[method] = mr
+	}
+	return mr
 }
 
-// HandlePattern registers a HandlerFunc for a parameterized path such as
-// "/:locale/privacy" with optional segment constraints.
-func (rt *Router) HandlePattern(pattern string, h HandlerFunc, constraints ...SegmentConstraint) {
+// Handle registers a HandlerFunc for method and pattern in declaration order.
+func (rt *Router) Handle(method, pattern string, h HandlerFunc, constraints ...SegmentConstraint) {
+	mr := rt.methodTable(method)
+	if !strings.Contains(pattern, ":") && len(constraints) == 0 {
+		idx := len(mr.routes)
+		mr.routes = append(mr.routes, compiledRoute{
+			exactPath: pattern,
+			handler:   h,
+		})
+		if _, exists := mr.exact[pattern]; !exists {
+			mr.exact[pattern] = idx
+		}
+		return
+	}
 	trimmed := strings.Trim(pattern, "/")
 	var segs []routeSegment
 	if trimmed != "" {
@@ -180,34 +224,89 @@ func (rt *Router) HandlePattern(pattern string, h HandlerFunc, constraints ...Se
 			cmap[c.Param] = append(cmap[c.Param], c.Pattern)
 		}
 	}
-	rt.pattern = append(rt.pattern, compiledRoute{
+	idx := len(mr.routes)
+	if idx < mr.firstPatternIdx {
+		mr.firstPatternIdx = idx
+	}
+	mr.routes = append(mr.routes, compiledRoute{
 		segments:    segs,
 		constraints: cmap,
 		handler:     h,
 	})
 }
 
-func (rt *Router) match(path string) (HandlerFunc, Params, bool) {
-	if h, ok := rt.exact[path]; ok && h != nil {
-		return h, Params{}, true
+// HandleExact registers a HandlerFunc for an exact URL path (GET/HEAD).
+func (rt *Router) HandleExact(path string, h HandlerFunc) {
+	rt.Handle(http.MethodGet, path, h)
+}
+
+// HandlePattern registers a HandlerFunc for a parameterized path such as
+// "/:locale/privacy" with optional segment constraints (GET/HEAD).
+func (rt *Router) HandlePattern(pattern string, h HandlerFunc, constraints ...SegmentConstraint) {
+	rt.Handle(http.MethodGet, pattern, h, constraints...)
+}
+
+// splitPathZeroAlloc splits path into trimmed '/' segments without heap
+// allocations for paths with up to 16 segments.
+func splitPathZeroAlloc(path string, buf *[16]string) []string {
+	s := strings.Trim(path, "/")
+	if s == "" {
+		return nil
 	}
-	if len(rt.pattern) == 0 {
+	n := 0
+	for {
+		idx := strings.IndexByte(s, '/')
+		if idx < 0 {
+			if n < len(buf) {
+				buf[n] = s
+				return buf[:n+1]
+			}
+			out := make([]string, n+1)
+			copy(out, buf[:n])
+			out[n] = s
+			return out
+		}
+		if n < len(buf) {
+			buf[n] = s[:idx]
+			n++
+			s = s[idx+1:]
+			continue
+		}
+		rest := strings.Split(s, "/")
+		out := make([]string, n+len(rest))
+		copy(out, buf[:n])
+		copy(out[n:], rest)
+		return out
+	}
+}
+
+func matchMethod(mr *methodRouter, path string) (HandlerFunc, Params, bool) {
+	if mr == nil {
 		return nil, Params{}, false
 	}
-	trimmed := strings.Trim(path, "/")
-	var parts []string
-	if trimmed != "" {
-		parts = strings.Split(trimmed, "/")
+	if idx, ok := mr.exact[path]; ok && idx < mr.firstPatternIdx {
+		if h := mr.routes[idx].handler; h != nil {
+			return h, Params{}, true
+		}
 	}
-	for _, cr := range rt.pattern {
+	var segBuf [16]string
+	parts := splitPathZeroAlloc(path, &segBuf)
+	for i := range mr.routes {
+		cr := &mr.routes[i]
+		if cr.exactPath != "" {
+			if cr.exactPath == path && cr.handler != nil {
+				return cr.handler, Params{}, true
+			}
+			continue
+		}
 		if len(parts) != len(cr.segments) {
 			continue
 		}
-		var pairs []paramPair
+		var params Params
 		matched := true
-		for i, seg := range cr.segments {
+		for j, seg := range cr.segments {
 			if seg.param != "" {
-				value, ok := strings.CutSuffix(parts[i], seg.suffix)
+				value, ok := strings.CutSuffix(parts[j], seg.suffix)
 				if !ok {
 					matched = false
 					break
@@ -221,17 +320,42 @@ func (rt *Router) match(path string) (HandlerFunc, Params, bool) {
 				if !matched {
 					break
 				}
-				pairs = append(pairs, paramPair{key: seg.param, val: value})
-			} else if parts[i] != seg.literal {
+				params.add(seg.param, value)
+			} else if parts[j] != seg.literal {
 				matched = false
 				break
 			}
 		}
 		if matched {
-			return cr.handler, Params{pairs: pairs}, true
+			return cr.handler, params, true
 		}
 	}
 	return nil, Params{}, false
+}
+
+func (rt *Router) match(path string) (HandlerFunc, Params, bool) {
+	return matchMethod(rt.methods[http.MethodGet], path)
+}
+
+func (rt *Router) matchRequest(method, path string) (HandlerFunc, Params, bool, bool) {
+	mr := rt.methods[method]
+	if mr == nil && method == http.MethodHead {
+		mr = rt.methods[http.MethodGet]
+	}
+	if mr == nil {
+		return nil, Params{}, false, false
+	}
+	if h, params, ok := matchMethod(mr, path); ok {
+		return h, params, true, true
+	}
+	if method == http.MethodHead {
+		if getMR := rt.methods[http.MethodGet]; getMR != nil && getMR != mr {
+			if h, params, ok := matchMethod(getMR, path); ok {
+				return h, params, true, true
+			}
+		}
+	}
+	return nil, Params{}, false, true
 }
 
 // ServeFast attempts to handle the request natively. It returns true if the
@@ -244,17 +368,19 @@ func (rt *Router) ServeFast(w http.ResponseWriter, r *http.Request) bool {
 		Stats.WriteJSON(w)
 		return true
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	h, params, ok, methodSupported := rt.matchRequest(r.Method, r.URL.Path)
+	if !methodSupported {
 		Stats.Method.Add(1)
 		return false
 	}
-	h, params, ok := rt.match(r.URL.Path)
 	if !ok {
 		Stats.Miss.Add(1)
 		return false
 	}
-	wrapped := rt.wrap(h)
-	err := wrapped(w, r, params)
+	if len(rt.middlewares) > 0 {
+		h = rt.wrap(h)
+	}
+	err := h(w, r, params)
 	if err == nil {
 		Stats.Handled.Add(1)
 		return true

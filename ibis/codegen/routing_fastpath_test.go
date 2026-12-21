@@ -78,10 +78,11 @@ func TestPhaseARoutingFastPaths(t *testing.T) {
 			},
 		},
 		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/jobs", Controller: "", Action: "", Endpoint: "Sidekiq::Web"},
 			{Verb: "GET", Pattern: "/up", Controller: "rails/health", Action: "show", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
 			{Verb: "GET", Pattern: "/old", RedirectStatus: 301, RedirectTarget: "/new", Endpoint: "ActionDispatch::Routing::Redirect"},
-			{Verb: "GET", Pattern: "/p/:id", RequiredParts: []string{"id"}, RedirectStatus: 302, RedirectTarget: "/posts/%{id}", Endpoint: "ActionDispatch::Routing::Redirect"},
 			{Verb: "GET", Pattern: "(/:locale)/about(.:format)", Controller: "pages", Action: "about", Defaults: map[string]string{"locale": "en"}, Constraints: map[string]string{"locale": "(?-mix:en|de)"}, Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+			{Verb: "GET", Pattern: "/p/:id", RequiredParts: []string{"id"}, RedirectStatus: 302, RedirectTarget: "/posts/%{id}", Endpoint: "ActionDispatch::Routing::Redirect"},
 			{Verb: "GET", Pattern: "/pcre/:slug", RequiredParts: []string{"slug"}, Controller: "pages", Action: "about", Constraints: map[string]string{"slug": "(?=foo)bar"}, Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
 		},
 		Views: []snapshot.View{
@@ -107,14 +108,14 @@ func TestPhaseARoutingFastPaths(t *testing.T) {
 	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
 		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
 	}
-	if report.Native != 4 || len(report.Routes) != 5 {
-		t.Fatalf("expected 4/5 native routes, got %+v", report)
+	if report.Native != 4 || len(report.Routes) != 6 {
+		t.Fatalf("expected 4/6 native routes, got %+v", report)
 	}
-	if report.Routes[0].FastPathKind != "health" || report.Routes[1].FastPathKind != "redirect" || report.Routes[2].FastPathKind != "redirect" {
-		t.Fatalf("unexpected fast path kinds: %+v", report.Routes[:3])
+	if report.Routes[0].Native || report.Routes[1].FastPathKind != "health" || report.Routes[2].FastPathKind != "redirect" || report.Routes[4].FastPathKind != "redirect" {
+		t.Fatalf("unexpected fast path kinds: %+v", report.Routes[:5])
 	}
-	if !report.Routes[3].Native || report.Routes[4].Native {
-		t.Fatalf("unexpected locale/pcre decisions: %+v %+v", report.Routes[3], report.Routes[4])
+	if !report.Routes[3].Native || report.Routes[5].Native {
+		t.Fatalf("unexpected locale/pcre decisions: %+v %+v", report.Routes[3], report.Routes[5])
 	}
 
 	code := string(src)
@@ -125,6 +126,7 @@ func TestPhaseARoutingFastPaths(t *testing.T) {
 		`rt.HandlePattern("/:locale/about"`,
 		`ibishttp.WithDefaultParams(`,
 		`^(?:en|de)$`,
+		`strings.HasPrefix(r.URL.Path, "/jobs/")`,
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("generated code missing %q:\n%s", want, code)
