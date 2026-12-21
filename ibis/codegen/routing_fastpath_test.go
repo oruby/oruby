@@ -153,3 +153,69 @@ func TestRailsVersionGate(t *testing.T) {
 		t.Fatalf("expected Rails version rejection, got %+v", report)
 	}
 }
+
+func TestMiddlewareProbeAndTestEnv(t *testing.T) {
+	baseSnap := func() *snapshot.Snapshot {
+		return &snapshot.Snapshot{
+			Version: 1,
+			App: snapshot.AppConfig{
+				Name:        "MwApp",
+				Environment: "test",
+			},
+			Security: snapshot.SecurityConfig{
+				AllowedHosts:          []string{"example.test"},
+				SessionCookieName:     "_mw_session",
+				NativeSession:         true,
+				TurboDefaultSigner:    true,
+				DefaultSecurityHeader: true,
+			},
+			Middleware: []string{
+				"Rack::ETag",
+				"Rack::ConditionalGet",
+				"ActionDispatch::Session::CookieStore",
+				"ActionDispatch::RequestId",
+				"ActionDispatch::Reloader",
+				"OmniAuth::Builder",
+			},
+			MiddlewareProbes: map[string]snapshot.MiddlewareProbe{
+				"OmniAuth::Builder": {PassThrough: true, ExcludePrefix: "/auth"},
+			},
+			Routes: []snapshot.Route{
+				{Verb: "GET", Pattern: "/up", Controller: "rails/health", Action: "show", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+				{Verb: "GET", Pattern: "/auth/google", Controller: "omni_auth/sessions", Action: "create", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+			},
+		}
+	}
+
+	report := &CompilationReport{}
+	if _, err := generateRoutes(baseSnap(), "main", report); err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	if report.Native != 1 || len(report.Routes) != 2 {
+		t.Fatalf("expected 1/2 native routes, got %+v", report)
+	}
+	if !report.Routes[0].Native || report.Routes[1].Native || !strings.Contains(report.Routes[1].Reason, "excluded by middleware prefix: /auth") {
+		t.Fatalf("unexpected probe route decisions: %+v", report.Routes)
+	}
+
+	// Mutating unknown middleware blocks lowering unless listed in MiddlewareIgnore.
+	mutSnap := baseSnap()
+	mutSnap.Middleware = append(mutSnap.Middleware, "Rack::Attack")
+	mutSnap.MiddlewareProbes["Rack::Attack"] = snapshot.MiddlewareProbe{PassThrough: false, MutatesHeaders: true}
+	repBlocked := &CompilationReport{}
+	if _, err := generateRoutes(mutSnap, "main", repBlocked); err != nil {
+		t.Fatalf("generateRoutes(mut): %v", err)
+	}
+	if repBlocked.Native != 0 || !strings.Contains(repBlocked.Routes[0].Reason, "unsupported middleware stack") {
+		t.Fatalf("expected mutating middleware to block, got %+v", repBlocked)
+	}
+
+	mutSnap.MiddlewareIgnore = []string{"Rack::Attack"}
+	repIgnored := &CompilationReport{}
+	if _, err := generateRoutes(mutSnap, "main", repIgnored); err != nil {
+		t.Fatalf("generateRoutes(ignore): %v", err)
+	}
+	if repIgnored.Native != 1 {
+		t.Fatalf("expected ignored middleware to allow native lowering, got %+v", repIgnored)
+	}
+}

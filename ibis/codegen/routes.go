@@ -74,10 +74,18 @@ func supportedMiddleware(snap *snapshot.Snapshot) bool {
 		"ActiveRecord::Migration::CheckPending", "ActionDispatch::Cookies", "ActionDispatch::Session::CookieStore",
 		"ActionDispatch::Flash", "ActionDispatch::ContentSecurityPolicy::Middleware", "Rack::Head", "Rack::ConditionalGet", "Rack::ETag", "Rack::TempfileReaper",
 	}
+	testOnly := []string{"ActionDispatch::Reloader", "WebConsole::Middleware", "ViteRuby::DevServerProxy"}
 	for _, middleware := range snap.Middleware {
-		if !containsString(allowed, middleware) {
-			return false
+		if containsString(allowed, middleware) || containsString(snap.MiddlewareIgnore, middleware) {
+			continue
 		}
+		if snap.App.Environment == "test" && containsString(testOnly, middleware) {
+			continue
+		}
+		if probe, ok := snap.MiddlewareProbes[middleware]; ok && probe.PassThrough && !probe.MutatesHeaders {
+			continue
+		}
+		return false
 	}
 	for _, required := range []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"} {
 		if !containsString(snap.Middleware, required) {
@@ -85,6 +93,42 @@ func supportedMiddleware(snap *snapshot.Snapshot) bool {
 		}
 	}
 	return true
+}
+
+func middlewareExcludedPrefixes(snap *snapshot.Snapshot) []string {
+	var prefixes []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "/" {
+			return
+		}
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		p = strings.TrimRight(p, "/")
+		if p != "" && !containsString(prefixes, p) {
+			prefixes = append(prefixes, p)
+		}
+	}
+	for _, p := range snap.FallbackPrefixes {
+		add(p)
+	}
+	for _, mw := range snap.Middleware {
+		if probe, ok := snap.MiddlewareProbes[mw]; ok && probe.ExcludePrefix != "" {
+			add(probe.ExcludePrefix)
+		}
+	}
+	return prefixes
+}
+
+func routeMatchesExcludedPrefix(pattern string, prefixes []string) string {
+	clean := strings.TrimSuffix(pattern, "(.:format)")
+	for _, prefix := range prefixes {
+		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return prefix
+		}
+	}
+	return ""
 }
 
 var stylesheetHref = regexp.MustCompile(`<link rel="stylesheet" href="([^"]+)"`)
@@ -893,8 +937,8 @@ func unsupportedApplication(snap *snapshot.Snapshot) string {
 	switch {
 	case !supportedRailsVersion(snap.App.RailsVersion):
 		return "unsupported Rails version: " + snap.App.RailsVersion
-	case snap.App.Environment != "production":
-		return "application environment is not production"
+	case snap.App.Environment != "production" && snap.App.Environment != "test":
+		return "application environment is not production or test"
 	case !snap.Security.NativeSession:
 		return "unsupported Rails session configuration"
 	case !snap.Security.TurboDefaultSigner:
@@ -922,7 +966,12 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 	defer vm.Close()
 	var pages []*compiledPage
 	adapter := ""
+	mwPrefixes := middlewareExcludedPrefixes(snap)
 	for i, route := range snap.Routes {
+		if prefix := routeMatchesExcludedPrefix(route.Pattern, mwPrefixes); prefix != "" {
+			report.add(route, "excluded by middleware prefix: "+prefix)
+			continue
+		}
 		if route.Verb == "POST" || route.Verb == "PATCH" || route.Verb == "PUT" || route.Verb == "DELETE" {
 			p, reason := compileMutationRoute(vm, snap, route, len(pages))
 			if p != nil {
@@ -1145,6 +1194,11 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 						} else {
 							row.SQLSource = "ibis"
 							row.SQLCaptureIssue = queryCaptureIssue(snap, p.plan)
+						}
+					}
+					for _, prefix := range mwPrefixes {
+						if strings.Contains(p.route.Pattern, ":") && !containsString(p.excludedPrefixes, prefix) {
+							p.excludedPrefixes = append(p.excludedPrefixes, prefix)
 						}
 					}
 					pages = append(pages, p)

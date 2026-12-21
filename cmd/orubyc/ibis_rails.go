@@ -49,6 +49,10 @@ func generateIbisRails(projectDir, orbPath, dir string) error {
 	if err != nil {
 		return fmt.Errorf("reading captured Rails snapshot: %w", err)
 	}
+	if cfg, cfgErr := LoadOrubyConfig(filepath.Join(projectDir, "oruby.yml")); cfgErr == nil && cfg != nil {
+		snap.MiddlewareIgnore = append(snap.MiddlewareIgnore, cfg.Compiler.IbisMiddlewareIgnore...)
+		snap.FallbackPrefixes = append(snap.FallbackPrefixes, cfg.Compiler.IbisFallbackPrefixes...)
+	}
 	report, err := codegen.GenerateWithReport(snap, filepath.Join(dir, "main"), "main")
 	if err != nil {
 		return fmt.Errorf("generating Rails specialization: %w", err)

@@ -661,6 +661,72 @@ rescue StandardError
   false
 end
 
+standard_middleware = %w[
+  ActionDispatch::HostAuthorization Rack::Sendfile ActionDispatch::Static Propshaft::Server
+  ActionDispatch::Executor ActionDispatch::ServerTiming ActiveSupport::Cache::Strategy::LocalCache
+  Rack::Runtime Rack::MethodOverride ActionDispatch::RequestId ActionDispatch::RemoteIp
+  Propshaft::QuietAssets Rails::Rack::Logger ActionDispatch::ShowExceptions
+  ActionDispatch::DebugExceptions ActionDispatch::ActionableExceptions ActionDispatch::Callbacks
+  ActiveRecord::Migration::CheckPending ActionDispatch::Cookies ActionDispatch::Session::CookieStore
+  ActionDispatch::Flash ActionDispatch::ContentSecurityPolicy::Middleware Rack::Head
+  Rack::ConditionalGet Rack::ETag Rack::TempfileReaper
+].freeze
+
+middleware_probes = {}
+Rails.application.middleware.each do |entry|
+  klass_name = entry.klass.name.to_s
+  next if standard_middleware.include?(klass_name) || middleware_probes.key?(klass_name)
+
+  probe = { pass_through: false }
+  if klass_name == "OmniAuth::Builder"
+    prefix = (defined?(OmniAuth) && OmniAuth.respond_to?(:config) && OmniAuth.config.respond_to?(:path_prefix)) ? OmniAuth.config.path_prefix.to_s : "/auth"
+    probe[:exclude_prefix] = prefix unless prefix.empty?
+  elsif klass_name == "WebConsole::Middleware"
+    probe[:exclude_prefix] = "/__web_console"
+  elsif klass_name == "ViteRuby::DevServerProxy"
+    probe[:exclude_prefix] = "/vite-dev"
+  end
+
+  begin
+    called = false
+    inner = lambda do |_env|
+      called = true
+      [200, { "content-type" => "text/html; charset=utf-8" }, ["IBIS_PROBE"]]
+    end
+    app = entry.build(inner)
+    env = if defined?(Rack::MockRequest)
+      Rack::MockRequest.env_for("http://127.0.0.1/__ibis_middleware_probe", "HTTP_ACCEPT" => "text/html", "rack.session" => {})
+    else
+      {
+        "REQUEST_METHOD" => "GET",
+        "PATH_INFO" => "/__ibis_middleware_probe",
+        "SCRIPT_NAME" => "",
+        "QUERY_STRING" => "",
+        "SERVER_NAME" => "127.0.0.1",
+        "SERVER_PORT" => "80",
+        "HTTP_HOST" => "127.0.0.1",
+        "HTTP_ACCEPT" => "text/html",
+        "rack.url_scheme" => "http",
+        "rack.session" => {},
+        "rack.input" => StringIO.new("")
+      }
+    end
+    status, headers, body = app.call(env)
+    chunks = []
+    body.each { |c| chunks << c.to_s }
+    body.close if body.respond_to?(:close)
+    norm_headers = headers.transform_keys { |k| k.to_s.downcase }
+    if called && status == 200 && chunks.join == "IBIS_PROBE" && norm_headers == { "content-type" => "text/html; charset=utf-8" }
+      probe[:pass_through] = true
+    else
+      probe[:mutates_headers] = norm_headers != { "content-type" => "text/html; charset=utf-8" }
+    end
+  rescue StandardError => e
+    probe[:error] = "#{e.class}: #{e.message}"
+  end
+  middleware_probes[klass_name] = probe.compact
+end
+
 snapshot = {
   version: 1,
   app: {
@@ -724,6 +790,7 @@ snapshot = {
   controllers: controllers,
   current_contexts: current_contexts,
   middleware: Rails.application.middleware.map { |entry| entry.klass.name.to_s },
+  middleware_probes: middleware_probes,
   i18n: i18n_map,
   views: views,
   assets: { static_helpers: static_helpers }

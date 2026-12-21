@@ -58,26 +58,28 @@ type ExtensionsConfig struct {
 }
 
 type CompilerConfig struct {
-	DebugInfo           bool     `yaml:"debug_info"`
-	RemoveLv            bool     `yaml:"remove_lv"`
-	NoExtOps            bool     `yaml:"no_ext_ops"`
-	NoOptimize          bool     `yaml:"no_optimize"`
-	NoOrbSource         bool     `yaml:"no_orb_source,omitempty"`
-	OrbSourceKeep       []string `yaml:"orb_source_keep,omitempty"`
-	RBS                 []string `yaml:"rbs"`
-	CheckRBS            bool     `yaml:"check_rbs"`
-	AOTScope            string   `yaml:"aot_scope,omitempty"` // all (default) or app
-	AOTVMFiles          []string `yaml:"aot_vm_files,omitempty"`
-	AOTGemFiles         []string `yaml:"aot_gem_files,omitempty"`
-	IbisProjections     string   `yaml:"ibis_projections,omitempty"`
-	IbisEvals           string   `yaml:"ibis_evals,omitempty"`
-	IbisSnapshot        string   `yaml:"ibis_snapshot,omitempty"`
-	IbisSnapshotMethods []string `yaml:"ibis_snapshot_methods,omitempty"`
-	IbisSnapshotProfile string   `yaml:"ibis_snapshot_profile,omitempty"`
-	IbisSnapshotTop     int      `yaml:"ibis_snapshot_top,omitempty"`
-	IbisTypeFeedback    string   `yaml:"ibis_type_feedback,omitempty"`
-	IbisDir             string   `yaml:"ibis_dir,omitempty"`
-	IbisRails           bool     `yaml:"ibis_rails,omitempty"`
+	DebugInfo            bool     `yaml:"debug_info"`
+	RemoveLv             bool     `yaml:"remove_lv"`
+	NoExtOps             bool     `yaml:"no_ext_ops"`
+	NoOptimize           bool     `yaml:"no_optimize"`
+	NoOrbSource          bool     `yaml:"no_orb_source,omitempty"`
+	OrbSourceKeep        []string `yaml:"orb_source_keep,omitempty"`
+	RBS                  []string `yaml:"rbs"`
+	CheckRBS             bool     `yaml:"check_rbs"`
+	AOTScope             string   `yaml:"aot_scope,omitempty"` // all (default) or app
+	AOTVMFiles           []string `yaml:"aot_vm_files,omitempty"`
+	AOTGemFiles          []string `yaml:"aot_gem_files,omitempty"`
+	IbisProjections      string   `yaml:"ibis_projections,omitempty"`
+	IbisEvals            string   `yaml:"ibis_evals,omitempty"`
+	IbisSnapshot         string   `yaml:"ibis_snapshot,omitempty"`
+	IbisSnapshotMethods  []string `yaml:"ibis_snapshot_methods,omitempty"`
+	IbisSnapshotProfile  string   `yaml:"ibis_snapshot_profile,omitempty"`
+	IbisSnapshotTop      int      `yaml:"ibis_snapshot_top,omitempty"`
+	IbisTypeFeedback     string   `yaml:"ibis_type_feedback,omitempty"`
+	IbisDir              string   `yaml:"ibis_dir,omitempty"`
+	IbisRails            bool     `yaml:"ibis_rails,omitempty"`
+	IbisMiddlewareIgnore []string `yaml:"ibis_middleware_ignore,omitempty"`
+	IbisFallbackPrefixes []string `yaml:"ibis_fallback_prefixes,omitempty"`
 }
 
 type GemsConfig struct {

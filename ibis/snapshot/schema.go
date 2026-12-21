@@ -19,6 +19,9 @@ type Snapshot struct {
 	CurrentContexts         []CurrentContext                          `json:"current_contexts,omitempty"`
 	Controllers             []Controller                              `json:"controllers,omitempty"`
 	Middleware              []string                                  `json:"middleware,omitempty"`
+	MiddlewareProbes        map[string]MiddlewareProbe                `json:"middleware_probes,omitempty"`
+	MiddlewareIgnore        []string                                  `json:"middleware_ignore,omitempty"`
+	FallbackPrefixes        []string                                  `json:"fallback_prefixes,omitempty"`
 	I18n                    I18nMap                                   `json:"i18n"`
 	Views                   []View                                    `json:"views"`
 	Assets                  AssetTags                                 `json:"assets"`
@@ -30,6 +33,15 @@ type Snapshot struct {
 	ResolvedTranslations    map[string]map[string]CapturedTranslation `json:"resolved_translations,omitempty"`
 	HelperCaptureAttempted  bool                                      `json:"helper_capture_attempted,omitempty"`
 	HelperCaptureError      string                                    `json:"helper_capture_error,omitempty"`
+}
+
+// MiddlewareProbe records the build-time pass-through probe outcome for a
+// non-standard Rack middleware in Rails.application.middleware.
+type MiddlewareProbe struct {
+	PassThrough    bool   `json:"pass_through,omitempty"`
+	ExcludePrefix  string `json:"exclude_prefix,omitempty"`
+	MutatesHeaders bool   `json:"mutates_headers,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 // AppConfig holds application-level defaults and branding metadata.
