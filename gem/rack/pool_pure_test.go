@@ -3,6 +3,7 @@
 package rack_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -86,5 +87,48 @@ func TestPurePoolConcurrentRackWithSharedCache(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Fatal(err)
+	}
+}
+
+func TestPoolServerExec(t *testing.T) {
+	srv, err := rack.NewPoolServer(rack.PoolOptions{
+		Workers: 2,
+		Port:    0,
+	}, func() (*pure.MrbState, pure.Value, error) {
+		mrb := pure.MrbOpen()
+		return mrb, mrb.NilValue(), nil
+	})
+	if err != nil {
+		t.Fatalf("NewPoolServer: %v", err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := srv.Exec(context.Background(), func(mrb *pure.MrbState) error {
+				v := mrb.StrNew(fmt.Sprintf("w-%d", i))
+				if v.String() != fmt.Sprintf("w-%d", i) {
+					return fmt.Errorf("got %q", v.String())
+				}
+				return nil
+			}); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := srv.Exec(canceled, func(mrb *pure.MrbState) error { return nil }); err == nil {
+		t.Fatal("expected canceled context error")
 	}
 }

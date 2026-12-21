@@ -119,12 +119,12 @@ func contentTagWrapper(vm *pure.MrbState, method snapshot.Method, arity int) boo
 	}
 	d := readMethodArity(vm, method, arity)
 	if d == nil || len(d.ops) < 5 {
-		return false
+		return AnalyzeMethod(vm, method).IsContentTagWrapper(arity)
 	}
 	call, ret := d.ops[len(d.ops)-2], d.ops[len(d.ops)-1]
 	if call.Op != pure.OpSSEND || d.symbol(call.B) != "content_tag" || call.C&15 != 2 ||
 		ret.Op != pure.OpRETURN || ret.A != call.A {
-		return false
+		return AnalyzeMethod(vm, method).IsContentTagWrapper(arity)
 	}
 	keywords := int(call.C >> 4)
 	if keywords > 14 {
@@ -177,11 +177,11 @@ func stringHelper(vm *pure.MrbState, method snapshot.Method, arity int) bool {
 	}
 	d := readMethodArity(vm, method, arity)
 	if d == nil || len(d.ops) < 3 {
-		return false
+		return AnalyzeMethod(vm, method).IsPureStringExpr(arity)
 	}
 	first, ret := d.ops[1], d.ops[len(d.ops)-1]
 	if first.Op != pure.OpSTRING || first.A <= uint32(arity) || ret.Op != pure.OpRETURN || ret.A != first.A {
-		return false
+		return AnalyzeMethod(vm, method).IsPureStringExpr(arity)
 	}
 	ops := d.ops[2 : len(d.ops)-1]
 	if len(ops)%2 != 0 {
@@ -224,19 +224,21 @@ func (c *pageCompiler) customHTMLHelper(out *strings.Builder, w, expr string) bo
 		if method.Name != name || !token.IsIdentifier("ibisHelper"+goIdent(name)) {
 			continue
 		}
-		if !(c.standardHTML("content_tag") && contentTagWrapper(c.vm, method, len(args))) &&
-			!(c.snap.App.NativeStringHelpers && stringHelper(c.vm, method, len(args))) {
-			continue
-		}
-		operands := make([]helperOperand, 0, len(args))
-		for _, arg := range args {
-			operand, ok := c.helperValue(arg)
-			if !ok {
-				return false
+		if (c.standardHTML("content_tag") && contentTagWrapper(c.vm, method, len(args))) ||
+			(c.snap.App.NativeStringHelpers && stringHelper(c.vm, method, len(args))) {
+			operands := make([]helperOperand, 0, len(args))
+			for _, arg := range args {
+				operand, ok := c.helperValue(arg)
+				if !ok {
+					return false
+				}
+				operands = append(operands, operand)
 			}
-			operands = append(operands, operand)
+			return c.emitHelper(out, w, name, method.RITE, operands)
 		}
-		return c.emitHelper(out, w, name, method.RITE, operands)
+		if c.rubyIslandHelper(out, w, method, args) {
+			return true
+		}
 	}
 	return false
 }

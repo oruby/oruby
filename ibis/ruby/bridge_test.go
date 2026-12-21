@@ -1,11 +1,15 @@
 package ruby
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	ibishttp "github.com/oruby/oruby/ibis/http"
 	"github.com/oruby/oruby/rt"
 )
 
@@ -41,5 +45,101 @@ func TestBridgeServeHTTPAndCallHelper(t *testing.T) {
 		}
 	} else if got != "3" {
 		t.Fatalf("Eval('1 + 2') = %q, want '3'", got)
+	}
+}
+
+type testWorkerPool struct {
+	ch chan *rt.MrbState
+}
+
+func (p *testWorkerPool) Exec(ctx context.Context, fn func(*rt.MrbState) error) error {
+	select {
+	case mrb := <-p.ch:
+		defer func() { p.ch <- mrb }()
+		return fn(mrb)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type testPoolFallback struct {
+	*testWorkerPool
+	http.Handler
+}
+
+func TestPooledBridgeAndRenderHelperHTML(t *testing.T) {
+	mrb1 := rt.MrbOpen()
+	defer mrb1.Close()
+	mrb2 := rt.MrbOpen()
+	defer mrb2.Close()
+
+	for _, mrb := range []*rt.MrbState{mrb1, mrb2} {
+		helperCls := mrb.DefineClass("IslandHelperView", mrb.ObjectClass())
+		helperCls.DefineMethod("safe_badge", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+			s := m.StrNew("<span>safe</span>")
+			m.SingletonClass(s).DefineMethod("html_safe?", func(m2 *rt.MrbState, _ rt.Value) rt.MrbValue {
+				return m2.TrueValue()
+			}, m.ArgsNone())
+			return s
+		}, mrb.ArgsNone())
+		helperCls.DefineMethod("plain_label", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+			arg := m.GetArgsFirst()
+			return m.StrNew("hi <" + arg.String() + ">")
+		}, mrb.ArgsReq(1))
+
+		ctrlCls := mrb.DefineClass("IslandController", mrb.ObjectClass())
+		ctrlCls.DefineClassMethod("helpers", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+			v, _ := rt.ObjNew(m, helperCls)
+			return v
+		}, mrb.ArgsNone())
+	}
+
+	pool := &testWorkerPool{ch: make(chan *rt.MrbState, 2)}
+	pool.ch <- mrb1
+	pool.ch <- mrb2
+
+	fb := testPoolFallback{
+		testWorkerPool: pool,
+		Handler:        http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
+	}
+	b := NewBridgeFromFallback(fb)
+	if !b.HasRuntime() {
+		t.Fatal("expected pooled bridge to report HasRuntime()")
+	}
+
+	beforeCalls := ibishttp.Stats.IslandCalls.Load()
+	beforeErrs := ibishttp.Stats.IslandErrors.Load()
+
+	var wg sync.WaitGroup
+	var failed atomic.Int64
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			html, safe, err := b.RenderHelperHTML(context.Background(), "IslandController", "safe_badge")
+			if err != nil || !safe || html != "<span>safe</span>" {
+				failed.Add(1)
+				return
+			}
+			plain, safe2, err := b.RenderHelperHTML(context.Background(), "IslandController", "plain_label", "ok")
+			if err != nil || safe2 || plain != "hi <ok>" {
+				failed.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if failed.Load() != 0 {
+		t.Fatalf("%d concurrent RenderHelperHTML calls failed", failed.Load())
+	}
+
+	if _, _, err := b.RenderHelperHTML(context.Background(), "MissingController", "nope"); err == nil {
+		t.Fatal("expected error for missing controller")
+	}
+
+	if got := ibishttp.Stats.IslandCalls.Load() - beforeCalls; got != 17 {
+		t.Fatalf("IslandCalls delta = %d, want 17", got)
+	}
+	if got := ibishttp.Stats.IslandErrors.Load() - beforeErrs; got != 1 {
+		t.Fatalf("IslandErrors delta = %d, want 1", got)
 	}
 }

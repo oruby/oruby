@@ -31,6 +31,7 @@ type compiledPage struct {
 	variantGroup  string
 	conditions    []parameterCondition
 	locale        *localePlan
+	islands       []string
 }
 
 func supportedFrameworkCallback(cb snapshot.Callback) bool {
@@ -360,7 +361,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		if len(compiler.needed) != 0 {
 			return nil, "association load without persisted record"
 		}
-		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 	}
 	for key, assoc := range compiler.needed {
 		if key != plan.Model.Name+"."+assoc.Name {
@@ -405,7 +406,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}
 	}
 
-	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 }
 
 func nativeScalarColumns(columns []snapshot.Column) bool {
@@ -921,6 +922,9 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 						}
 						report.Routes[len(report.Routes)-1].CapturedHelpers = len(seen)
 					}
+					if report != nil && len(p.islands) != 0 {
+						report.Routes[len(report.Routes)-1].RubyIslands = append([]string(nil), p.islands...)
+					}
 					if report != nil && p.plan.readsDB() {
 						row := &report.Routes[len(report.Routes)-1]
 						if p.fused == nil {
@@ -983,6 +987,13 @@ func generateRoutes(snap *snapshot.Snapshot, pkg string, report *CompilationRepo
 		b.WriteString("// No routes have been lowered: unsupported controller or view.\n")
 		return format.Source(b.Bytes())
 	}
+	hasIslands := false
+	for _, page := range pages {
+		if len(page.islands) != 0 {
+			hasIslands = true
+			break
+		}
+	}
 	b.WriteString(`import (
 "bytes"
 "context"
@@ -996,7 +1007,11 @@ func generateRoutes(snap *snapshot.Snapshot, pkg string, report *CompilationRepo
 "github.com/oruby/oruby/gem/rack"
 ibisdb "github.com/oruby/oruby/ibis/db"
 ibishttp "github.com/oruby/oruby/ibis/http"
-"github.com/oruby/oruby/ibis/view"
+`)
+	if hasIslands {
+		b.WriteString("ibisruby \"github.com/oruby/oruby/ibis/ruby\"\n")
+	}
+	b.WriteString(`"github.com/oruby/oruby/ibis/view"
 )
 var _ = context.Background
 var _ *sql.DB
@@ -1044,6 +1059,8 @@ var _ = strings.Repeat
 		}
 		if page.json {
 			fmt.Fprintf(&b, "func %sRender(w *bytes.Buffer, baseURL string%s) {\n%s}\n", page.name, params, page.body)
+		} else if len(page.islands) != 0 {
+			fmt.Fprintf(&b, "func %sRender(ctx context.Context, bridge *ibisruby.Bridge, w *bytes.Buffer, tokens *ibishttp.PageTokens, signer *ibishttp.TurboSigner%s) error {\n%s\nreturn nil\n}\n", page.name, params, page.body)
 		} else {
 			fmt.Fprintf(&b, "func %sRender(w *bytes.Buffer, tokens *ibishttp.PageTokens, signer *ibishttp.TurboSigner%s) {\n%s}\n", page.name, params, page.body)
 		}
@@ -1071,6 +1088,9 @@ closeDB := func() { db.Close() }
 `)
 	}
 	b.WriteString("rt := ibishttp.NewRouter(fallback)\n")
+	if hasIslands {
+		b.WriteString("bridge := ibisruby.NewBridgeFromFallback(fallback)\n")
+	}
 	fmt.Fprintf(&b, "hosts := %#v\n", snap.Security.AllowedHosts)
 	var groups [][]*compiledPage
 	for _, page := range pages {
@@ -1241,6 +1261,8 @@ closeDB := func() { db.Close() }
 		b.WriteString("buf := view.AcquireBuffer(); defer view.ReleaseBuffer(buf)\n")
 		if page.json {
 			fmt.Fprintf(&b, "%sRender(buf, \"http://\" + r.Host%s); ibishttp.WriteJSONPage(w,r,buf.Bytes(),started); return nil\n}", page.name, renderArgs)
+		} else if len(page.islands) != 0 {
+			fmt.Fprintf(&b, "if err := %sRender(r.Context(), bridge, buf, tokens, signer%s); err != nil { return err }; ibishttp.WritePage(w, r, cookie, %q, buf.Bytes(), started); return nil\n}", page.name, renderArgs, stylesheetPreloads(snap))
 		} else {
 			fmt.Fprintf(&b, "%sRender(buf, tokens, signer%s); ibishttp.WritePage(w, r, cookie, %q, buf.Bytes(), started); return nil\n}", page.name, renderArgs, stylesheetPreloads(snap))
 		}

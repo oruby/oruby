@@ -42,6 +42,7 @@ type pageCompiler struct {
 	failure          string
 	directory        string
 	locale           *localePlan
+	islands          []string
 }
 
 func (c *pageCompiler) view(name string) (string, bool) {

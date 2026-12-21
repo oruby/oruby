@@ -1056,7 +1056,7 @@ func NewSharedPoolServer(opts PoolOptions, factory SharedWorkerFactory) (*PoolSe
 		rel.ReleaseDecodedCode()
 	}
 	if p.opts.FastHandler == nil {
-		fh, err := buildDefaultFastHandler(http.HandlerFunc(p.ServeRuby))
+		fh, err := buildDefaultFastHandler(poolFallbackHandler{p: p})
 		if err != nil {
 			_ = p.Stop()
 			return nil, err
@@ -1132,6 +1132,54 @@ func (p *PoolServer) closeWorkers() {
 		w.mrb.Close()
 	}
 	p.workers = nil
+}
+
+type poolFallbackHandler struct {
+	p *PoolServer
+}
+
+func (h poolFallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.p.ServeRuby(w, r)
+}
+
+func (h poolFallbackHandler) Exec(ctx context.Context, fn func(*rt.MrbState) error) error {
+	return h.p.Exec(ctx, fn)
+}
+
+// Exec borrows an idle Ruby worker from the pool and runs fn against its
+// *rt.MrbState without GVL contention across workers.
+func (p *PoolServer) Exec(ctx context.Context, fn func(*rt.MrbState) error) error {
+	if p == nil {
+		return errors.New("rack: pool server is nil")
+	}
+	if p.stopped.Load() {
+		return errors.New("rack: pool server stopped")
+	}
+	if fn == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	} else if err := ctx.Err(); err != nil {
+		return err
+	}
+	var wk *poolWorker
+	select {
+	case wk = <-p.pool:
+	default:
+		select {
+		case wk = <-p.pool:
+		case <-p.stopCh:
+			return errors.New("rack: pool server stopped")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	defer func() { p.pool <- wk }()
+	if p.stopped.Load() {
+		return errors.New("rack: pool server stopped")
+	}
+	return fn(wk.mrb)
 }
 
 func (p *PoolServer) dispatchWorker(w *poolWorker, rw http.ResponseWriter, r *http.Request, body []byte) rackResponse {

@@ -17,10 +17,12 @@ import (
 // RouterStats counts how ServeFast resolved requests, to measure how much
 // traffic stays on compiled Go versus falling back to Ruby.
 type RouterStats struct {
-	Handled  atomic.Int64 // written by a compiled handler (incl. 500s)
-	Method   atomic.Int64 // non-GET/HEAD, sent to Ruby
-	Miss     atomic.Int64 // no compiled route, sent to Ruby
-	Fallback atomic.Int64 // compiled route returned ErrFallback
+	Handled      atomic.Int64 // written by a compiled handler (incl. 500s)
+	Method       atomic.Int64 // non-GET/HEAD, sent to Ruby
+	Miss         atomic.Int64 // no compiled route, sent to Ruby
+	Fallback     atomic.Int64 // compiled route returned ErrFallback
+	IslandCalls  atomic.Int64 // Ruby island helper/boundary calls
+	IslandErrors atomic.Int64 // Ruby island calls that failed and fell back
 }
 
 // Stats holds process-wide ServeFast counters.
@@ -35,8 +37,8 @@ var StatsPath = os.Getenv("IBIS_STATS_PATH")
 func (s *RouterStats) WriteJSON(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, `{"handled":%d,"method":%d,"miss":%d,"fallback":%d}`+"\n",
-		s.Handled.Load(), s.Method.Load(), s.Miss.Load(), s.Fallback.Load())
+	fmt.Fprintf(w, `{"handled":%d,"method":%d,"miss":%d,"fallback":%d,"island_calls":%d,"island_errors":%d}`+"\n",
+		s.Handled.Load(), s.Method.Load(), s.Miss.Load(), s.Fallback.Load(), s.IslandCalls.Load(), s.IslandErrors.Load())
 }
 
 // ErrFallback signals that a compiled route handler cannot handle the request
