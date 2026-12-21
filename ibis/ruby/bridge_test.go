@@ -400,3 +400,87 @@ func TestBridgeEvalAbilityCached(t *testing.T) {
 		t.Fatalf("expected false for missing user: (%v, %v)", ok4, err)
 	}
 }
+
+func TestBridgeEvalContextGuardCached(t *testing.T) {
+	mrb := rt.MrbOpen()
+	defer mrb.Close()
+
+	userCls := mrb.DefineClass("User", mrb.ObjectClass())
+	userCls.DefineClassMethod("find_by", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		kw := m.GetArgsFirst()
+		idVal, _ := rt.Funcall(m, kw, "[]", m.SymbolValue(m.Intern("id")))
+		v, _ := rt.ObjNew(m, userCls)
+		m.SetIV(v, "@id", idVal)
+		return v
+	}, mrb.ArgsReq(1))
+	projCls := mrb.DefineClass("Project", mrb.ObjectClass())
+	projCls.DefineClassMethod("find_by", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		kw := m.GetArgsFirst()
+		idVal, _ := rt.Funcall(m, kw, "[]", m.SymbolValue(m.Intern("id")))
+		v, _ := rt.ObjNew(m, projCls)
+		m.SetIV(v, "@id", idVal)
+		return v
+	}, mrb.ArgsReq(1))
+	orgCls := mrb.DefineClass("Organization", mrb.ObjectClass())
+	orgCls.DefineClassMethod("find_by", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		kw := m.GetArgsFirst()
+		idVal, _ := rt.Funcall(m, kw, "[]", m.SymbolValue(m.Intern("id")))
+		v, _ := rt.ObjNew(m, orgCls)
+		m.SetIV(v, "@id", idVal)
+		return v
+	}, mrb.ArgsReq(1))
+
+	curCls := mrb.DefineClass("Current", mrb.ObjectClass())
+	for _, attr := range []string{"api_user", "project", "organization"} {
+		a := attr
+		curCls.DefineClassMethod(a+"=", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+			v := m.GetArgsFirst()
+			m.SetIV(self, "@"+a, v)
+			return v
+		}, mrb.ArgsReq(1))
+		curCls.DefineClassMethod(a, func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+			return m.GetIV(self, "@"+a)
+		}, mrb.ArgsNone())
+	}
+	curCls.DefineClassMethod("reset", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		m.SetIV(self, "@api_user", m.NilValue())
+		m.SetIV(self, "@project", m.NilValue())
+		m.SetIV(self, "@organization", m.NilValue())
+		return m.NilValue()
+	}, mrb.ArgsNone())
+
+	var calls int
+	ctrlCls := mrb.DefineClass("TenantGuardController", mrb.ObjectClass())
+	ctrlCls.DefineMethod("performed?", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		return m.GetIV(self, "@performed")
+	}, mrb.ArgsNone())
+	ctrlCls.DefineMethod("enforce_subscription_expiration_access", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
+		calls++
+		org := m.GetIV(curCls.Value(), "@organization")
+		id := m.GetIV(org, "@id").Int()
+		m.SetIV(self, "@performed", m.BoolValue(id == 99))
+		return m.NilValue()
+	}, mrb.ArgsNone())
+
+	b := NewBridge(mrb, nil)
+	ok, err := b.EvalContextGuardCached(context.Background(), "TenantGuardController", "enforce_subscription_expiration_access", 1, 10, 20, 10*time.Second)
+	if err != nil || !ok || calls != 1 {
+		t.Fatalf("EvalContextGuardCached(allowed) = (%v, %v, calls=%d)", ok, err, calls)
+	}
+	// Cache hit
+	ok2, err := b.EvalContextGuardCached(context.Background(), "TenantGuardController", "enforce_subscription_expiration_access", 1, 10, 20, 10*time.Second)
+	if err != nil || !ok2 || calls != 1 {
+		t.Fatalf("expected cache hit: (%v, %v, calls=%d)", ok2, err, calls)
+	}
+	// InvalidateAbilityCache forces re-eval
+	b.InvalidateAbilityCache()
+	ok3, err := b.EvalContextGuardCached(context.Background(), "TenantGuardController", "enforce_subscription_expiration_access", 1, 10, 20, 10*time.Second)
+	if err != nil || !ok3 || calls != 2 {
+		t.Fatalf("expected cache miss after InvalidateAbilityCache: (%v, %v, calls=%d)", ok3, err, calls)
+	}
+	// Blocked org (id=99 -> performed?=true) returns false
+	ok4, err := b.EvalContextGuardCached(context.Background(), "TenantGuardController", "enforce_subscription_expiration_access", 1, 10, 99, 10*time.Second)
+	if err != nil || ok4 || calls != 3 {
+		t.Fatalf("expected false when performed?=true: (%v, %v, calls=%d)", ok4, err, calls)
+	}
+}

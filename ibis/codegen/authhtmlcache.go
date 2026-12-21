@@ -126,9 +126,32 @@ func tryLowerAuthCachedHTML(vm *pure.MrbState, snap *snapshot.Snapshot, controll
 				}
 			}
 		}
+		if m != nil && m.Name == "Project" {
+			for _, assoc := range m.Associations {
+				if assoc.Macro != "has_many" || assoc.Polymorphic || !syms[assoc.Name] {
+					continue
+				}
+				target := modelByName(snap, assoc.ClassName)
+				if target == nil || target.Adapter != "postgresql" {
+					continue
+				}
+				fk := columnByName(target, assoc.ForeignKey)
+				if fk == nil || snapshot.GoType(fk.Type, fk.Nullable) != "int64" {
+					continue
+				}
+				addVersionTable(target.TableName, assoc.ForeignKey, lookup.variable+".ID", columnByName(target, "updated_at") != nil)
+			}
+		}
 	}
 
 	var contextUpd []contextUpdateSpec
+	if userModel != nil && columnByName(userModel, "updated_at") != nil {
+		contextUpd = append(contextUpd, contextUpdateSpec{
+			tableName: userModel.TableName,
+			pkColumn:  userModel.PrimaryKey,
+			idExpr:    userIDExpr,
+		})
+	}
 	for _, lookup := range auth.lookups {
 		m := lookup.query.Model
 		if m != nil && columnByName(m, "updated_at") != nil {
@@ -136,6 +159,15 @@ func tryLowerAuthCachedHTML(vm *pure.MrbState, snap *snapshot.Snapshot, controll
 				tableName: m.TableName,
 				pkColumn:  m.PrimaryKey,
 				idExpr:    lookup.variable + "." + goIdent(m.PrimaryKey),
+			})
+		}
+	}
+	if orgB, ok := bindings["Current.organization"]; ok && orgB.association != nil && orgB.model != nil && columnByName(orgB.model, "updated_at") != nil {
+		if expr, col := auth.field(snap, "Current.organization.id", "int64"); col != nil && expr != "" {
+			contextUpd = append(contextUpd, contextUpdateSpec{
+				tableName: orgB.model.TableName,
+				pkColumn:  orgB.model.PrimaryKey,
+				idExpr:    expr,
 			})
 		}
 	}

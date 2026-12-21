@@ -546,6 +546,118 @@ func (b *Bridge) EvalAbilityCached(ctx context.Context, controllerClass, action 
 	return allowed, nil
 }
 
+// EvalContextGuardCached evaluates a Current-context-dependent before_action guard
+// (such as enforce_subscription_expiration_access) on a pooled Ruby worker with
+// Current.api_user, Current.project, and Current.organization populated, caching
+// the boolean outcome in abilityCache (invalidated on mutations) for ttl.
+func (b *Bridge) EvalContextGuardCached(ctx context.Context, controllerClass, methodName string, userID, projectID, orgID int64, ttl time.Duration) (bool, error) {
+	if b == nil {
+		return false, errors.New("ibis/ruby: bridge is nil")
+	}
+	key := "ctxguard\x00" + controllerClass + "\x00" + methodName + "\x00" +
+		strconv.FormatInt(userID, 10) + "\x00" + strconv.FormatInt(projectID, 10) + "\x00" + strconv.FormatInt(orgID, 10)
+	now := time.Now()
+	if ttl > 0 {
+		b.abilityMu.RLock()
+		entry, ok := b.abilityCache[key]
+		b.abilityMu.RUnlock()
+		if ok && now.Before(entry.expiresAt) {
+			return entry.allowed, nil
+		}
+	}
+
+	ibishttp.Stats.IslandCalls.Add(1)
+	var allowed bool
+	err := b.Exec(ctx, func(mrb *rt.MrbState) error {
+		cls, err := resolveConstPath(mrb, controllerClass)
+		if err != nil {
+			return err
+		}
+		currentCls, err := resolveConstPath(mrb, "Current")
+		if err != nil {
+			return err
+		}
+		findByID := func(className string, id int64) (rt.Value, error) {
+			if id <= 0 {
+				return mrb.NilValue(), nil
+			}
+			mCls, errResolve := resolveConstPath(mrb, className)
+			if errResolve != nil {
+				return mrb.NilValue(), errResolve
+			}
+			kw := mrb.HashNewCapa(1)
+			mrb.HashSet(kw, mrb.SymbolValue(mrb.Intern("id")), mrb.Value(id))
+			return rt.Funcall(mrb, mCls, "find_by", kw)
+		}
+		userVal, err := findByID("User", userID)
+		if err != nil {
+			return err
+		}
+		projVal, err := findByID("Project", projectID)
+		if err != nil {
+			return err
+		}
+		orgVal, err := findByID("Organization", orgID)
+		if err != nil {
+			return err
+		}
+		setCurrent := func(setter string, val rt.Value) {
+			if resp, errResp := rt.Funcall(mrb, currentCls, "respond_to?", mrb.SymbolValue(mrb.Intern(setter))); errResp == nil && resp.Bool() {
+				_, _ = rt.Funcall(mrb, currentCls, setter, val)
+			}
+		}
+		defer func() {
+			if resp, errResp := rt.Funcall(mrb, currentCls, "respond_to?", mrb.SymbolValue(mrb.Intern("reset"))); errResp == nil && resp.Bool() {
+				_, _ = rt.Funcall(mrb, currentCls, "reset")
+			}
+		}()
+		setCurrent("api_user=", userVal)
+		setCurrent("project=", projVal)
+		setCurrent("organization=", orgVal)
+
+		inst, err := rt.Funcall(mrb, cls, "new")
+		if err != nil {
+			return err
+		}
+		attachMinimalRequestResponse(mrb, inst, "localhost")
+		if _, errCall := rt.Funcall(mrb, inst, "send", mrb.SymbolValue(mrb.Intern(methodName))); errCall != nil {
+			return errCall
+		}
+		performed := false
+		if respPerf, errResp := rt.Funcall(mrb, inst, "respond_to?", mrb.SymbolValue(mrb.Intern("performed?"))); errResp == nil && respPerf.Bool() {
+			if perfVal, errPerf := rt.Funcall(mrb, inst, "performed?"); errPerf == nil {
+				performed = perfVal.Bool()
+			}
+		}
+		allowed = !performed
+		return nil
+	})
+	if err != nil {
+		ibishttp.Stats.IslandErrors.Add(1)
+		if traceBridge {
+			log.Printf("ibis/ruby: EvalContextGuardCached(%s#%s): %v", controllerClass, methodName, err)
+		}
+		return false, err
+	}
+	if ttl > 0 {
+		b.abilityMu.Lock()
+		if b.abilityCache == nil {
+			b.abilityCache = make(map[string]guardCacheEntry)
+		}
+		if len(b.abilityCache) >= 512 {
+			for k := range b.abilityCache {
+				delete(b.abilityCache, k)
+				if len(b.abilityCache) < 512 {
+					break
+				}
+			}
+		}
+		b.abilityCache[key] = guardCacheEntry{allowed: allowed, expiresAt: now.Add(ttl)}
+		b.abilityMu.Unlock()
+	}
+	return allowed, nil
+}
+
 // RenderPartialHTML renders an unlowered Rails partial with typed scalar locals
 // via ControllerClass.render(partial: ..., locals: ...) on a pooled Ruby worker.
 func (b *Bridge) RenderPartialHTML(ctx context.Context, controllerClass, partial string, locals map[string]any) (string, error) {

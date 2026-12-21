@@ -213,3 +213,201 @@ func TestAuthCachedHTMLLoweringNotificationsAndOrgs(t *testing.T) {
 		}
 	}
 }
+
+func TestTenantRouteAuthCachedHTMLWithContextGuard(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	requireAuth := compiledTestMethod(t, vm, `
+		class TenantGuardCtrl
+			def require_authentication
+				resume_session || request_authentication
+			end
+		end
+	`, "TenantGuardCtrl", "require_authentication")
+	resumeSession := compiledTestMethod(t, vm, `
+		class TenantGuardCtrl
+			def resume_session
+				Current.session ||= find_session_by_cookie
+			end
+		end
+	`, "TenantGuardCtrl", "resume_session")
+	findSession := compiledTestMethod(t, vm, `
+		class TenantGuardCtrl
+			def find_session_by_cookie
+				Session.find_by(id: cookies.signed[:session_id])
+			end
+		end
+	`, "TenantGuardCtrl", "find_session_by_cookie")
+	setLocale := compiledTestMethod(t, vm, `
+		class TenantGuardCtrl
+			def set_locale_and_current_project
+				requested_locale = params[:locale].to_s.presence
+				I18n.locale = if requested_locale && %w[en sr].include?(requested_locale)
+					requested_locale
+				else
+					Current.user.try(:lang).presence || I18n.default_locale
+				end
+				nickname = request.path_parameters[:nickname] || request.path_parameters[:project_nickname]
+				if nickname.present?
+					slug = "#{request.path_parameters[:shortcode]}/#{nickname}".downcase
+					Current.project = Project.eager_load(:organization).find_by(slug: slug)
+					Current.organization = Current.project&.organization
+				end
+			end
+		end
+	`, "TenantGuardCtrl", "set_locale_and_current_project")
+	expGuard := compiledTestMethod(t, vm, `
+		class TenantGuardCtrl
+			def enforce_subscription_expiration_access
+				return unless Current.project && Current.organization
+				return if Current.organization.active?
+				head :forbidden
+			end
+		end
+	`, "TenantGuardCtrl", "enforce_subscription_expiration_access")
+	ticketsIndex := compiledTestMethod(t, vm, `
+		class TenantGuardCtrl
+			def index
+				@tickets = Current.project.tickets.order(id: :desc)
+				respond_for @tickets
+			end
+		end
+	`, "TenantGuardCtrl", "index")
+
+	for _, m := range []*snapshot.Method{&requireAuth, &resumeSession, &findSession, &setLocale, &expGuard, &ticketsIndex} {
+		m.TopLevelConstants = true
+	}
+
+	userModel := snapshot.Model{
+		Name: "User", TableName: "users", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true, NativeTry: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "lang", Type: "string", Nullable: true, ValueType: "ActiveModel::Type::String"},
+			{Name: "updated_at", Type: "datetime"},
+		},
+	}
+	sessionModel := snapshot.Model{
+		Name: "Session", TableName: "sessions", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true, NativeFindBy: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "user_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+		},
+		Associations: []snapshot.Association{{Name: "user", Macro: "belongs_to", ClassName: "User", ForeignKey: "user_id"}},
+	}
+	orgModel := snapshot.Model{
+		Name: "Organization", TableName: "organizations", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "updated_at", Type: "datetime"},
+		},
+	}
+	projModel := snapshot.Model{
+		Name: "Project", TableName: "projects", Adapter: "postgresql", PrimaryKey: "id",
+		NativeRead: true, NativeFindBy: true, NativeLookup: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "organization_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "slug", Type: "string", ValueType: "ActiveModel::Type::String"},
+			{Name: "updated_at", Type: "datetime"},
+		},
+		Associations: []snapshot.Association{
+			{Name: "organization", Macro: "belongs_to", ClassName: "Organization", ForeignKey: "organization_id"},
+			{Name: "tickets", Macro: "has_many", ClassName: "Ticket", ForeignKey: "project_id", NativeCollection: true},
+		},
+	}
+	ticketModel := snapshot.Model{
+		Name: "Ticket", TableName: "tickets", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "project_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "updated_at", Type: "datetime"},
+		},
+	}
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name: "TenantGuardApp", ModuleName: "TenantGuardApp", Environment: "production",
+			DefaultLocale: "en", AvailableLocales: []string{"en", "sr"},
+			NativeLocale: true, NativeQueryParams: true, NativePathParams: true,
+			NativeStringHelpers: true, NativeStringDowncase: true,
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts: []string{"example.test"}, SessionCookieName: "_tg_session",
+			NativeSession: true, NativeSignedCookies: true, SignedCookieSalt: "signed cookie",
+			SignedCookieDigest: "SHA256", TurboDefaultSigner: true, DefaultSecurityHeader: true,
+		},
+		Middleware: []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"},
+		CurrentContexts: []snapshot.CurrentContext{
+			{Name: "Current", Attribute: "session", Delegates: []string{"user"}},
+			{Name: "Current", Attribute: "project"},
+			{Name: "Current", Attribute: "organization"},
+		},
+		Models: []snapshot.Model{userModel, sessionModel, orgModel, projModel, ticketModel},
+		Controllers: []snapshot.Controller{
+			{
+				Name: "TicketsController", Path: "tickets", Layout: "application", NativeView: true,
+				NativeCookieAccess: true, NativeSessionAccess: true,
+				Actions: []snapshot.Method{ticketsIndex},
+				Methods: []snapshot.Method{resumeSession, findSession},
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "require_authentication", Method: &requireAuth},
+					{Kind: "before", Filter: "set_locale_and_current_project", Method: &setLocale},
+					{Kind: "before", Filter: "enforce_subscription_expiration_access", Method: &expGuard},
+				},
+			},
+		},
+		Routes: []snapshot.Route{
+			{Verb: "GET", Pattern: "/:shortcode/:project_nickname/tickets(.:format)", RequiredParts: []string{"shortcode", "project_nickname"}, Controller: "tickets", Action: "index", Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher"},
+		},
+		Views: []snapshot.View{
+			{Path: "layouts/application.html.erb", Source: "<html><%= yield %></html>"},
+			{Path: "tickets/index.html.erb", Source: "<ul></ul>"},
+		},
+	}
+
+	queries, _, _ := BuildSpecs(snap)
+	snap.Queries = map[string]snapshot.CapturedQuery{}
+	for _, q := range queries {
+		switch q.Model {
+		case "Session":
+			idx := -1
+			snap.Queries[q.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "sessions"."id", "sessions"."user_id", "ibis_join0"."id", "ibis_join0"."lang" FROM "sessions" LEFT JOIN "users" AS "ibis_join0" ON "sessions"."user_id" = "ibis_join0"."id" WHERE "sessions"."id" = $1 LIMIT 1`,
+				Binds: []snapshot.CapturedBind{{Input: &idx}},
+			}
+		case "Project":
+			i0 := 0
+			snap.Queries[q.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "projects"."id", "ibis_join0"."id" FROM "projects" LEFT JOIN "organizations" AS "ibis_join0" ON "projects"."organization_id" = "ibis_join0"."id" WHERE "projects"."slug" = $1 LIMIT $2`,
+				Binds: []snapshot.CapturedBind{{Input: &i0}, {Value: []byte("2")}},
+			}
+		}
+	}
+
+	var report CompilationReport
+	src, err := generateRoutes(snap, "main", &report)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
+	}
+	if report.Native != 1 || report.Routes[0].FastPathKind != "auth_cached_html" {
+		t.Fatalf("expected 1 native auth_cached_html route, got %+v", report.Routes)
+	}
+	code := string(src)
+	for _, want := range []string{
+		`\"tickets\" WHERE \"project_id\"`,
+		`\"users\" WHERE \"id\"`,
+		`\"projects\" WHERE \"id\"`,
+		`\"organizations\" WHERE \"id\"`,
+		`bridge.EvalContextGuardCached(r.Context(), "TicketsController", "enforce_subscription_expiration_access", identity.User.ID, context0.ID, context0.Organization.ID, 10*time.Second)`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected %q in generated code:\n%s", want, code)
+		}
+	}
+}

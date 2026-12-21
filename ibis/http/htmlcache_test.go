@@ -136,3 +136,57 @@ func TestLayoutShellCacheRender(t *testing.T) {
 		t.Fatalf("unexpected rendered layout: %s", out)
 	}
 }
+
+func TestAuthenticatedHTMLCachePerFormCSRFVerification(t *testing.T) {
+	codec, err := NewSessionCodec(SessionConfig{
+		SecretKeyBase: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		CookieName:    "_test_session",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tokens, err := codec.MintPage()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><meta name="csrf-token" content="OLD"></head><body>` +
+			`<form method="post" action="/n/mark_all_read"><input type="hidden" name="authenticity_token" value="OLD1"></form>` +
+			`<form method="post" action="/n/42"><input type="hidden" name="_method" value="delete"><input type="hidden" name="authenticity_token" value="OLD2"></form>` +
+			`</body></html>`))
+	})
+
+	cache := NewAuthenticatedHTMLCache(8)
+	req := httptest.NewRequest(http.MethodGet, "/n", nil)
+	req.Host = "example.test"
+	req.Header.Set("Accept", "text/html")
+
+	// Prime cache
+	cache.Serve(httptest.NewRecorder(), req, "", tokens, fallback, "v1", 60*time.Second, time.Now())
+
+	// Hit cache with fresh tokens and verify both form CSRF tokens against VerifyCSRF
+	w := httptest.NewRecorder()
+	cache.Serve(w, req, "", tokens, fallback, "v1", 60*time.Second, time.Now())
+	body := w.Body.String()
+	matches := htmlInputTagRx.FindAllString(body, -1)
+	var postTok, delTok string
+	for _, tag := range matches {
+		if nm := htmlAttrNameRx.FindStringSubmatch(tag); nm != nil && nm[1] == "authenticity_token" {
+			if vm := htmlAttrValueRx.FindStringSubmatch(tag); vm != nil {
+				if postTok == "" {
+					postTok = vm[1]
+				} else {
+					delTok = vm[1]
+				}
+			}
+		}
+	}
+	if !tokens.VerifyCSRF(postTok, "/n/mark_all_read", http.MethodPost) {
+		t.Fatalf("spliced POST form CSRF token failed VerifyCSRF: %q", postTok)
+	}
+	if !tokens.VerifyCSRF(delTok, "/n/42", http.MethodDelete) {
+		t.Fatalf("spliced DELETE form CSRF token failed VerifyCSRF: %q", delTok)
+	}
+}

@@ -174,6 +174,60 @@ func isUnsetCurrentGuard(vm *pure.MrbState, method snapshot.Method, setCurrentAt
 	return !setCurrentAttrs[constName+"."+attr]
 }
 
+// isCurrentContextGuardCallback reports whether method is a read-only
+// before_action guard starting with `return unless Current.<attr> ...` where
+// Current.<attr> IS populated on this route (e.g. enforce_subscription_expiration_access).
+func isCurrentContextGuardCallback(vm *pure.MrbState, method snapshot.Method, setCurrentAttrs map[string]bool) bool {
+	d, ops := decodeOuterIrepOps(vm, method)
+	if d == nil || len(ops) < 5 {
+		return false
+	}
+	if ops[0].Op != pure.OpENTER || ops[1].Op != pure.OpGETCONST ||
+		!d.call(ops[2], ops[1].A, d.symbol(ops[2].B), 0) ||
+		ops[3].Op != pure.OpJMPNOT || ops[3].A != ops[1].A {
+		return false
+	}
+	constName := d.symbol(ops[1].B)
+	attr := d.symbol(ops[2].B)
+	if constName == "" || attr == "" || !setCurrentAttrs[constName+"."+attr] {
+		return false
+	}
+	for _, op := range ops {
+		switch op.Op {
+		case pure.OpSETIV, pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST:
+			return false
+		}
+	}
+	for i := range d.irep.Syms {
+		switch d.symbol(uint16(i)) {
+		case "params", "session", "cookies", "headers", "path_parameters", "query_parameters",
+			"save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete":
+			return false
+		}
+	}
+	return true
+}
+
+func contextGuardIDArgs(snap *snapshot.Snapshot, auth *authPlan) (string, string, string) {
+	uExpr, pExpr, oExpr := "int64(0)", "int64(0)", "int64(0)"
+	if auth == nil {
+		return uExpr, pExpr, oExpr
+	}
+	for _, cand := range []string{"Current.user", "current_user", auth.context.Name + "." + auth.context.Attribute} {
+		if expr, col := auth.field(snap, cand+".id", "int64"); col != nil && expr != "" {
+			uExpr = expr
+			break
+		}
+	}
+	if expr, col := auth.field(snap, "Current.project.id", "int64"); col != nil && expr != "" {
+		pExpr = expr
+	}
+	if expr, col := auth.field(snap, "Current.organization.id", "int64"); col != nil && expr != "" {
+		oExpr = expr
+	}
+	return uExpr, pExpr, oExpr
+}
+
 // procConditionFalseOnUnsetCurrent reports whether proc unconditionally checks
 // `Const.attr.present?` for a Current attribute not populated on this route.
 func procConditionFalseOnUnsetCurrent(vm *pure.MrbState, proc snapshot.Method, setCurrentAttrs map[string]bool) bool {

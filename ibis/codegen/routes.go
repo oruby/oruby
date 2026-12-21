@@ -36,6 +36,7 @@ type compiledPage struct {
 	islands              []string
 	policyIslands        []string
 	hostGuardIslands     []string
+	contextGuardIslands  []string
 	hostContextIslands   []hostContextIsland
 	abilityChecks        []abilityCheck
 	staticHeaders        map[string]string
@@ -460,6 +461,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	var browserCaches []string
 	var policyIslands []string
 	var hostGuardIslands []string
+	var contextGuardIslands []string
 	var hostContextIslands []hostContextIsland
 	var abilityChecks []abilityCheck
 	var staticHeaders map[string]string
@@ -590,6 +592,12 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			if isUnsetCurrentGuard(vm, *cb.Method, setCurrentAttrs) {
 				continue
 			}
+			if auth != nil && isCurrentContextGuardCallback(vm, *cb.Method, setCurrentAttrs) {
+				if !containsString(contextGuardIslands, cb.Filter) {
+					contextGuardIslands = append(contextGuardIslands, cb.Filter)
+				}
+				continue
+			}
 			if isHostOnlyGuardCallback(vm, *cb.Method) {
 				if !containsString(hostGuardIslands, cb.Filter) {
 					hostGuardIslands = append(hostGuardIslands, cb.Filter)
@@ -694,6 +702,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			browserOnly:         browserOnly,
 			policyIslands:       policyIslands,
 			hostGuardIslands:    hostGuardIslands,
+			contextGuardIslands: contextGuardIslands,
 			abilityChecks:       abilityChecks,
 			controllerName:      controller.Name,
 			constraints:         constraints,
@@ -704,7 +713,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}, true
 	}
 	if plan == nil {
-		if auth != nil && !jsonFormat {
+		if auth != nil && !jsonFormat && len(auth.lookups) == 0 {
 			if poll := lowerPollAction(vm, snap, auth, action); poll != nil {
 				pc := &pageCompiler{snap: snap, controller: controller, vm: vm, fields: map[string]map[string]bool{}}
 				if auth.project(pc) {
@@ -887,7 +896,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		if len(compiler.needed) != 0 {
 			return nil, "association load without persisted record"
 		}
-		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, policyIslands: policyIslands, hostGuardIslands: hostGuardIslands, hostContextIslands: hostContextIslands, abilityChecks: abilityChecks, staticHeaders: staticHeaders, controllerName: controller.Name, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth, optionalAuthCookies: optionalAuthCookies}, ""
+		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, policyIslands: policyIslands, hostGuardIslands: hostGuardIslands, contextGuardIslands: contextGuardIslands, hostContextIslands: hostContextIslands, abilityChecks: abilityChecks, staticHeaders: staticHeaders, controllerName: controller.Name, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth, optionalAuthCookies: optionalAuthCookies}, ""
 	}
 	for key, assoc := range compiler.needed {
 		if key != plan.Model.Name+"."+assoc.Name {
@@ -932,7 +941,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}
 	}
 
-	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, policyIslands: policyIslands, hostGuardIslands: hostGuardIslands, hostContextIslands: hostContextIslands, abilityChecks: abilityChecks, staticHeaders: staticHeaders, controllerName: controller.Name, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth, optionalAuthCookies: optionalAuthCookies}, ""
+	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, policyIslands: policyIslands, hostGuardIslands: hostGuardIslands, contextGuardIslands: contextGuardIslands, hostContextIslands: hostContextIslands, abilityChecks: abilityChecks, staticHeaders: staticHeaders, controllerName: controller.Name, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth, optionalAuthCookies: optionalAuthCookies}, ""
 }
 
 func nativeScalarColumns(columns []snapshot.Column) bool {
@@ -1572,6 +1581,11 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 							report.Routes[len(report.Routes)-1].PolicyIslands = append(report.Routes[len(report.Routes)-1].PolicyIslands, "host_guard:"+f)
 						}
 					}
+					if report != nil && len(p.contextGuardIslands) != 0 {
+						for _, f := range p.contextGuardIslands {
+							report.Routes[len(report.Routes)-1].PolicyIslands = append(report.Routes[len(report.Routes)-1].PolicyIslands, "context_guard:"+f)
+						}
+					}
 					if report != nil && len(p.hostContextIslands) != 0 {
 						for _, hc := range p.hostContextIslands {
 							report.Routes[len(report.Routes)-1].RubyIslands = append(report.Routes[len(report.Routes)-1].RubyIslands, "host_context:"+hc.filter)
@@ -1701,7 +1715,7 @@ func generateRoutes(snap *snapshot.Snapshot, pkg string, report *CompilationRepo
 	}
 	hasIslands := false
 	for _, page := range pages {
-		if len(page.islands) != 0 || len(page.policyIslands) != 0 || len(page.hostGuardIslands) != 0 || len(page.hostContextIslands) != 0 || len(page.abilityChecks) != 0 {
+		if len(page.islands) != 0 || len(page.policyIslands) != 0 || len(page.hostGuardIslands) != 0 || len(page.contextGuardIslands) != 0 || len(page.hostContextIslands) != 0 || len(page.abilityChecks) != 0 {
 			hasIslands = true
 			break
 		}
@@ -2075,6 +2089,11 @@ closeDB := func() { db.Close() }
 				fmt.Fprintf(&b, "if ok, err := bridge.EvalAbilityCached(r.Context(), %q, %q, %s, %q, %s, 10*time.Second); err != nil || !ok { return ibishttp.ErrFallback }\n",
 					page.controllerName, ac.action, ac.userID, ac.resourceClass, ac.resourceID)
 			}
+			for _, filter := range page.contextGuardIslands {
+				uExpr, pExpr, oExpr := contextGuardIDArgs(snap, page.auth)
+				fmt.Fprintf(&b, "if ok, err := bridge.EvalContextGuardCached(r.Context(), %q, %q, %s, %s, %s, 10*time.Second); err != nil || !ok { return ibishttp.ErrFallback }\n",
+					page.controllerName, filter, uExpr, pExpr, oExpr)
+			}
 			fmt.Fprintf(&b, "cacheKey := strings.ToLower(r.Host) + \"\\x00\" + r.URL.RequestURI() + \"\\x00\" + strconv.FormatInt(%s, 10) + \"\\x00\" + verKey\n", page.authCachedHTML.userIDExpr)
 			fmt.Fprintf(&b, "%sAuthCache.Serve(w, r, cookie, tokens, fallback, cacheKey, %d*time.Second, started)\nreturn nil\n}", page.name, page.authCachedHTML.ttlSeconds)
 			emitRouteConstraints(&b, page)
@@ -2254,6 +2273,11 @@ closeDB := func() { db.Close() }
 			fmt.Fprintf(&b, "if ok, err := bridge.EvalAbilityCached(r.Context(), %q, %q, %s, %q, %s, 10*time.Second); err != nil || !ok { return ibishttp.ErrFallback }\n",
 				page.controllerName, ac.action, ac.userID, ac.resourceClass, ac.resourceID)
 		}
+		for _, filter := range page.contextGuardIslands {
+			uExpr, pExpr, oExpr := contextGuardIDArgs(snap, page.auth)
+			fmt.Fprintf(&b, "if ok, err := bridge.EvalContextGuardCached(r.Context(), %q, %q, %s, %s, %s, 10*time.Second); err != nil || !ok { return ibishttp.ErrFallback }\n",
+				page.controllerName, filter, uExpr, pExpr, oExpr)
+		}
 		if page.auth != nil {
 			renderArgs += ", identity"
 			for _, lookup := range page.auth.lookups {
@@ -2344,6 +2368,11 @@ closeDB := func() { db.Close() }
 			for _, ac := range page.abilityChecks {
 				fmt.Fprintf(&b, "if ok, err := bridge.EvalAbilityCached(r.Context(), %q, %q, %s, %q, %s, 10*time.Second); err != nil || !ok { return ibishttp.ErrFallback }\n",
 					page.controllerName, ac.action, ac.userID, ac.resourceClass, ac.resourceID)
+			}
+			for _, filter := range page.contextGuardIslands {
+				uExpr, pExpr, oExpr := contextGuardIDArgs(snap, page.auth)
+				fmt.Fprintf(&b, "if ok, err := bridge.EvalContextGuardCached(r.Context(), %q, %q, %s, %s, %s, 10*time.Second); err != nil || !ok { return ibishttp.ErrFallback }\n",
+					page.controllerName, filter, uExpr, pExpr, oExpr)
 			}
 			fmt.Fprintf(&b, "cacheKey := strings.ToLower(r.Host) + \"\\x00\" + r.URL.RequestURI() + \"\\x00\" + strconv.FormatInt(%s, 10) + \"\\x00\" + verKey\n", page.authCachedHTML.userIDExpr)
 			fmt.Fprintf(&b, "%sAuthCache.Serve(w, r, cookie, tokens, fallback, cacheKey, %d*time.Second, started)\nreturn nil\n}", page.name, page.authCachedHTML.ttlSeconds)
