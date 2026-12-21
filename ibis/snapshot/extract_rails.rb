@@ -486,6 +486,21 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
         nil
       end
     end
+    cancan = if filter.is_a?(Proc) && source.to_s.end_with?("/cancan/controller_resource.rb") && filter.respond_to?(:binding)
+      begin
+        cc_method = filter.binding.local_variable_get(:method).to_s
+        cc_res = filter.binding.local_variable_get(:resource_name)&.to_s || path.split("/").last.singularize
+        cc_opts = filter.binding.local_variable_get(:options)
+        cc_class = cc_opts.is_a?(Hash) && cc_opts[:class] ? cc_opts[:class].to_s : nil
+        {
+          method: cc_method,
+          resource: cc_res,
+          class_name: cc_class
+        }.compact unless cc_method.empty?
+      rescue StandardError
+        nil
+      end
+    end
     capture_procs = ->(list) do
       next nil unless defined?(IbisSnapshot)
       procs = list.select { |c| c.is_a?(Proc) }.filter_map do |p|
@@ -510,6 +525,7 @@ controllers = routes.map { |r| r[:controller] }.reject(&:empty?).uniq.sort.filte
       except: unlesses.select(&action_filter).flat_map { |condition| condition.instance_variable_get(:@actions).to_a },
       source: source,
       browser_policy: browser_policy,
+      cancan: cancan,
       method: method && capture_method(method)
     }.compact
   end

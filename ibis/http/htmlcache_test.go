@@ -190,3 +190,88 @@ func TestAuthenticatedHTMLCachePerFormCSRFVerification(t *testing.T) {
 		t.Fatalf("spliced DELETE form CSRF token failed VerifyCSRF: %q", delTok)
 	}
 }
+
+func TestAuthenticatedJSONCache(t *testing.T) {
+	calls := 0
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write([]byte(`{"ok":true,"n":` + string(rune('0'+calls)) + `}`))
+	})
+
+	cache := NewAuthenticatedJSONCache(16)
+	req := httptest.NewRequest(http.MethodGet, "/w/mobile/home", nil)
+
+	// 1. Miss -> fallback
+	w1 := httptest.NewRecorder()
+	cache.Serve(w1, req, fallback, "k1", 60*time.Second, time.Now())
+	if w1.Code != 200 || calls != 1 || !strings.Contains(w1.Body.String(), `"n":1`) {
+		t.Fatalf("unexpected miss response: code=%d calls=%d body=%q", w1.Code, calls, w1.Body.String())
+	}
+
+	// 2. Hit -> cached
+	w2 := httptest.NewRecorder()
+	cache.Serve(w2, req, fallback, "k1", 60*time.Second, time.Now())
+	if w2.Code != 200 || calls != 1 || !strings.Contains(w2.Body.String(), `"n":1`) {
+		t.Fatalf("unexpected hit response: code=%d calls=%d body=%q", w2.Code, calls, w2.Body.String())
+	}
+	etag := w2.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag on cached JSON hit")
+	}
+
+	// 3. 304 Not Modified on If-None-Match
+	reqINM := httptest.NewRequest(http.MethodGet, "/w/mobile/home", nil)
+	reqINM.Header.Set("If-None-Match", etag)
+	w3 := httptest.NewRecorder()
+	cache.Serve(w3, reqINM, fallback, "k1", 60*time.Second, time.Now())
+	if w3.Code != http.StatusNotModified || calls != 1 {
+		t.Fatalf("expected 304 Not Modified without fallback, got code=%d calls=%d", w3.Code, calls)
+	}
+
+	// 4. Authorization header bypasses cache
+	reqAuth := httptest.NewRequest(http.MethodGet, "/w/mobile/home", nil)
+	reqAuth.Header.Set("Authorization", "Bearer jwt-token")
+	w4 := httptest.NewRecorder()
+	cache.Serve(w4, reqAuth, fallback, "k1", 60*time.Second, time.Now())
+	if calls != 2 {
+		t.Fatalf("expected Authorization header to bypass cache, calls=%d", calls)
+	}
+
+	// 5. InvalidateAllAuthHTMLCaches clears JSON caches too
+	InvalidateAllAuthHTMLCaches()
+	w5 := httptest.NewRecorder()
+	cache.Serve(w5, req, fallback, "k1", 60*time.Second, time.Now())
+	if calls != 3 {
+		t.Fatalf("expected miss after InvalidateAllAuthHTMLCaches, calls=%d", calls)
+	}
+}
+
+func TestAuthenticatedJSONCacheSeparatesFormats(t *testing.T) {
+	calls := 0
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if strings.Contains(r.Header.Get("Accept"), "json") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<p>html</p>`))
+	})
+	cache := NewAuthenticatedJSONCache(16)
+	serve := func(accept string) string {
+		req := httptest.NewRequest(http.MethodGet, "/acme/p1/tickets/tasks", nil)
+		req.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		cache.Serve(w, req, fallback, "k", time.Minute, time.Now())
+		return w.Body.String()
+	}
+	serve("application/json")
+	if body := serve("text/html"); body != `<p>html</p>` {
+		t.Fatalf("HTML request got cached JSON: %q", body)
+	}
+	if body := serve("application/json"); body != `{"ok":true}` || calls != 2 {
+		t.Fatalf("JSON hit = %q, calls = %d", body, calls)
+	}
+}

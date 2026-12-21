@@ -459,3 +459,208 @@ func TestResourceSetterAuthCachedHTML(t *testing.T) {
 		t.Fatalf("unexpected resource setter spec: ok=%v spec=%+v", ok, spec)
 	}
 }
+
+func TestIsCurrentContextIvarAlias(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	curHelper := compiledTestMethod(t, vm, `
+		class SetProjectCtrl
+			def current_project
+				@project || Current.project
+			end
+		end
+	`, "SetProjectCtrl", "current_project")
+	curHelper.TopLevelConstants = true
+	setProj := compiledTestMethod(t, vm, `
+		class SetProjectCtrl
+			def set_project
+				@project = current_project
+			end
+		end
+	`, "SetProjectCtrl", "set_project")
+	setProj.TopLevelConstants = true
+	setProjHead := compiledTestMethod(t, vm, `
+		class SetProjectCtrl
+			def set_project_with_head
+				@project = current_project
+				head :not_found unless @project
+			end
+		end
+	`, "SetProjectCtrl", "set_project_with_head")
+	setProjHead.TopLevelConstants = true
+
+	ctrl := &snapshot.Controller{Path: "costs", Methods: []snapshot.Method{curHelper}}
+	if !isCurrentContextIvarAlias(vm, ctrl, setProj, map[string]bool{"Current.project": true}) {
+		t.Fatal("expected @project = current_project to be recognized")
+	}
+	if !isCurrentContextIvarAlias(vm, ctrl, setProjHead, map[string]bool{"Current.project": true}) {
+		t.Fatal("expected @project = current_project; head :not_found unless @project to be recognized")
+	}
+	if isCurrentContextIvarAlias(vm, ctrl, setProj, map[string]bool{}) {
+		t.Fatal("expected false when Current.project is not set")
+	}
+
+	setOrg := compiledTestMethod(t, vm, `
+		class SetOrgCtrl
+			def set_organization
+				@organization = Current.user.owned_organizations.find_by(shortcode: request.path_parameters[:shortcode]&.downcase)
+			end
+		end
+	`, "SetOrgCtrl", "set_organization")
+	setOrg.TopLevelConstants = true
+	if !isOptionalPathParamNoopSetter(vm, setOrg, nil) {
+		t.Fatal("expected set_organization without :shortcode in requiredParts to be recognized as noop")
+	}
+	if isOptionalPathParamNoopSetter(vm, setOrg, []string{"shortcode"}) {
+		t.Fatal("expected set_organization with :shortcode in requiredParts NOT to be noop")
+	}
+}
+
+func TestCanCanAndAuthCachedJSONCodegen(t *testing.T) {
+	vm := pure.MrbOpen()
+	defer vm.Close()
+
+	requireAuth := compiledTestMethod(t, vm, `
+		class MobileCtrl
+			def require_authentication
+				resume_session || request_authentication
+			end
+		end
+	`, "MobileCtrl", "require_authentication")
+	resumeMethod := compiledTestMethod(t, vm, `
+		class MobileCtrl
+			def resume_session
+				Current.session ||= find_session_by_cookie
+			end
+		end
+	`, "MobileCtrl", "resume_session")
+	findSession := compiledTestMethod(t, vm, `
+		class MobileCtrl
+			def find_session_by_cookie
+				Session.find_by(id: cookies.signed[:session_id])
+			end
+		end
+	`, "MobileCtrl", "find_session_by_cookie")
+	indexAction := compiledTestMethod(t, vm, `
+		class MobileCtrl
+			def index
+				render json: { items: [] }
+			end
+		end
+	`, "MobileCtrl", "index")
+	pairAction := compiledTestMethod(t, vm, `
+		class MobileCtrl
+			def pair
+				render json: { token: Current.user.generate_token_for(:mobile_pairing) }
+			end
+		end
+	`, "MobileCtrl", "pair")
+	for _, m := range []*snapshot.Method{&requireAuth, &resumeMethod, &findSession, &indexAction, &pairAction} {
+		m.TopLevelConstants = true
+	}
+
+	userModel := snapshot.Model{
+		Name: "User", TableName: "users", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true, NativeFindBy: true, NativeLookup: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "updated_at", Type: "datetime"},
+		},
+	}
+	sessionModel := snapshot.Model{
+		Name: "Session", TableName: "sessions", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true, NativeFindBy: true, NativeLookup: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+			{Name: "user_id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+		},
+		Associations: []snapshot.Association{
+			{Name: "user", Macro: "belongs_to", ClassName: "User", ForeignKey: "user_id"},
+		},
+	}
+	projectModel := snapshot.Model{
+		Name: "Project", TableName: "projects", Adapter: "postgresql", PrimaryKey: "id", NativeRead: true, NativeFindBy: true, NativeLookup: true,
+		Columns: []snapshot.Column{
+			{Name: "id", Type: "integer", ValueType: "ActiveModel::Type::Integer"},
+		},
+	}
+
+	snap := &snapshot.Snapshot{
+		Version: 1,
+		App: snapshot.AppConfig{
+			Name: "MobileApp", ModuleName: "MobileApp", Environment: "production",
+			DefaultLocale: "en", AvailableLocales: []string{"en"},
+		},
+		Security: snapshot.SecurityConfig{
+			AllowedHosts: []string{"example.test"}, SessionCookieName: "_app_session",
+			NativeSession: true, NativeSignedCookies: true, SignedCookieSalt: "signed cookie",
+			SignedCookieDigest: "SHA256", TurboDefaultSigner: true, DefaultSecurityHeader: true,
+		},
+		Middleware: []string{"Rack::ETag", "Rack::ConditionalGet", "ActionDispatch::Session::CookieStore", "ActionDispatch::RequestId"},
+		Models:     []snapshot.Model{userModel, sessionModel, projectModel},
+		CurrentContexts: []snapshot.CurrentContext{
+			{Name: "Current", Attribute: "session", Delegates: []string{"user"}},
+		},
+		Controllers: []snapshot.Controller{
+			{
+				Name: "MobileCtrl", Path: "mobile", Layout: "application", NativeView: true, NativeCookieAccess: true, NativeSessionAccess: true,
+				Callbacks: []snapshot.Callback{
+					{Kind: "before", Filter: "require_authentication", Method: &requireAuth},
+					{Kind: "before", Filter: "Proc", CanCan: &snapshot.CanCanSpec{Method: "load_and_authorize_resource", Resource: "project"}},
+				},
+				Actions: []snapshot.Method{indexAction, pairAction},
+				Methods: []snapshot.Method{resumeMethod, findSession},
+			},
+		},
+		Routes: []snapshot.Route{
+			{
+				Verb: "GET", Pattern: "/w/mobile/home(.:format)",
+				Controller: "mobile", Action: "index",
+				Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher",
+			},
+			{
+				Verb: "GET", Pattern: "/w/mobile/pair(.:format)",
+				Controller: "mobile", Action: "pair",
+				Endpoint: "ActionDispatch::Routing::RouteSet::Dispatcher",
+			},
+		},
+	}
+
+	queries, _, _ := BuildSpecs(snap)
+	snap.Queries = map[string]snapshot.CapturedQuery{}
+	for _, q := range queries {
+		if q.Model == "Session" {
+			idx := -1
+			snap.Queries[q.Key] = snapshot.CapturedQuery{
+				SQL:   `SELECT "sessions"."id", "sessions"."user_id", "ibis_join0"."id" FROM "sessions" LEFT JOIN "users" AS "ibis_join0" ON "sessions"."user_id" = "ibis_join0"."id" WHERE "sessions"."id" = $1 LIMIT 1`,
+				Binds: []snapshot.CapturedBind{{Input: &idx}},
+			}
+		}
+	}
+
+	rep := &CompilationReport{}
+	src, err := generateRoutes(snap, "main", rep)
+	if err != nil {
+		t.Fatalf("generateRoutes: %v", err)
+	}
+	fset := token.NewFileSet()
+	if _, err := parser.ParseFile(fset, "ibis_routes_gen.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated Go does not parse: %v\n%s", err, src)
+	}
+	if rep.Native != 1 || rep.Routes[0].FastPathKind != "auth_cached_json" {
+		t.Fatalf("expected 1 native auth_cached_json route, got %+v", rep.Routes)
+	}
+	// A per-request token must never be replayed from the cache.
+	if rep.Routes[1].Native {
+		t.Fatalf("expected generate_token_for action to stay on Rails, got %+v", rep.Routes[1])
+	}
+	code := string(src)
+	for _, want := range []string{
+		"NewAuthenticatedJSONCache(512)",
+		`bridge.EvalAbilityCached(r.Context(), "MobileCtrl", "index", identity.User.ID, "Project", int64(0), 10*time.Second)`,
+		"AuthCache.Serve(w, r, fallback, cacheKey, 60*time.Second, started)",
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected generated code to contain %q\n%s", want, code)
+		}
+	}
+}

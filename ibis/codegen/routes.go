@@ -590,8 +590,60 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 				continue
 			}
 		}
+		if cb.Kind == "before" && cb.CanCan != nil && auth != nil && r.Verb == "GET" {
+			switch cb.CanCan.Method {
+			case "load_and_authorize_resource", "authorize_resource", "load_resource":
+				resName := cb.CanCan.Resource
+				resClass := cb.CanCan.ClassName
+				if resClass == "" && resName != "" {
+					if m := modelByName(snap, goIdent(resName)); m != nil {
+						resClass = m.Name
+					} else {
+						resClass = goIdent(resName)
+					}
+				}
+				if resClass != "" {
+					userExpr := ""
+					for _, cand := range []string{"Current.user.id", "current_user.id", auth.context.Name + "." + auth.context.Attribute + ".id"} {
+						if u, _ := auth.field(snap, cand, "int64"); u != "" {
+							userExpr = u
+							break
+						}
+					}
+					if userExpr != "" {
+						resIDExpr := ""
+						if resName != "" {
+							if expr, col := auth.field(snap, "Current."+resName+".id", "int64"); col != nil && expr != "" {
+								resIDExpr = expr
+							}
+						}
+						if resIDExpr == "" && !containsString(r.RequiredParts, "id") {
+							resIDExpr = "int64(0)"
+						}
+						if resIDExpr != "" {
+							if cb.CanCan.Method != "load_resource" {
+								abilityChecks = append(abilityChecks, abilityCheck{
+									action:        r.Action,
+									targetExpr:    resName,
+									resourceClass: resClass,
+									resourceID:    resIDExpr,
+									userID:        userExpr,
+								})
+							}
+							continue
+						}
+					}
+				}
+			}
+		}
 		if cb.Kind == "before" && cb.Method != nil && !cb.DynamicCondition && cb.Filter != "" {
 			if auth != nil {
+				if isCurrentContextIvarAlias(vm, controller, *cb.Method, setCurrentAttrs) {
+					continue
+				}
+				if isOptionalPathParamNoopSetter(vm, *cb.Method, r.RequiredParts) {
+					continue
+				}
 				if rs, ok := extractReadOnlyResourceSetter(vm, snap, controller, auth, *cb.Method, r.RequiredParts); ok {
 					resourceSetters = append(resourceSetters, *rs)
 					continue
@@ -675,14 +727,16 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	if plan == nil && variant == nil && len(abilityChecks) == 0 {
 		plan = lowerRansackUnfiltered(vm, snap, auth, action, jsonFormat)
 	}
+	isJSONAction := jsonFormat || actionRendersJSON(vm, action)
 	buildAuthCachedHTMLPage := func(p *queryPlan) (*compiledPage, bool) {
-		if auth == nil || jsonFormat || variant != nil {
+		if auth == nil || variant != nil {
 			return nil, false
 		}
 		ac := tryLowerAuthCachedHTML(vm, snap, controller, action, auth, abilityChecks, resourceSetters, p)
 		if ac == nil {
 			return nil, false
 		}
+		ac.isJSON = isJSONAction
 		paths, ok := pagePathParameters(auth, &queryPlan{}, locale)
 		if !ok {
 			return nil, false
@@ -1015,15 +1069,30 @@ func earlierRouteOverlap(earlier, candidate snapshot.Route, slugPaths map[string
 	}
 	constraints, _ := validateRouteConstraints(candidate)
 	a, b := parts(earlier.Pattern), parts(candidate.Pattern)
+	parenDepth := 0
 	for i := 0; i < min(len(a), len(b)); i++ {
-		if strings.ContainsAny(a[i], "*()") {
+		if parenDepth > 0 {
 			return true
 		}
-		if strings.HasPrefix(a[i], ":") {
+		seg := a[i]
+		if strings.ContainsAny(seg, "*()") {
+			if strings.HasSuffix(seg, "(") {
+				lit := strings.TrimSuffix(seg, "(")
+				if lit != "" && !strings.ContainsAny(lit, "*()") {
+					parenDepth += strings.Count(seg, "(") - strings.Count(seg, ")")
+					seg = lit
+				} else {
+					return true
+				}
+			} else {
+				return true
+			}
+		}
+		if strings.HasPrefix(seg, ":") {
 			continue
 		}
 		if strings.HasPrefix(b[i], ":") {
-			literal := strings.TrimSuffix(a[i], ".json")
+			literal := strings.TrimSuffix(seg, ".json")
 			name := strings.TrimPrefix(strings.TrimSuffix(b[i], ".json"), ":")
 			if slugPaths[name] {
 				if !slugSegment.MatchString(literal) {
@@ -1045,7 +1114,7 @@ func earlierRouteOverlap(earlier, candidate snapshot.Route, slugPaths map[string
 					return false
 				}
 			}
-		} else if a[i] != b[i] {
+		} else if seg != b[i] {
 			return false
 		}
 	}
@@ -1055,7 +1124,7 @@ func earlierRouteOverlap(earlier, candidate snapshot.Route, slugPaths map[string
 	if earlier.Controller == "" && len(a) < len(b) {
 		return true
 	} // mounted endpoint
-	if len(a) > len(b) && strings.ContainsAny(a[len(b)], "*()") {
+	if len(a) > len(b) && (parenDepth > 0 || strings.HasPrefix(a[len(b)], "(") || strings.HasPrefix(a[len(b)], "*")) {
 		return true
 	}
 	return false
@@ -1578,7 +1647,11 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 							row.FusedContext = true
 						}
 						if p.authCachedHTML != nil {
-							row.FastPathKind = "auth_cached_html"
+							if p.authCachedHTML.isJSON {
+								row.FastPathKind = "auth_cached_json"
+							} else {
+								row.FastPathKind = "auth_cached_html"
+							}
 						}
 						if p.auth != nil {
 							row.SignedCookie = p.auth.cookie
@@ -2103,7 +2176,11 @@ closeDB := func() { db.Close() }
 			continue
 		}
 		if page.authCachedHTML != nil {
-			fmt.Fprintf(&b, "%sAuthCache := ibishttp.NewAuthenticatedHTMLCache(512)\n", page.name)
+			if page.authCachedHTML.isJSON {
+				fmt.Fprintf(&b, "%sAuthCache := ibishttp.NewAuthenticatedJSONCache(512)\n", page.name)
+			} else {
+				fmt.Fprintf(&b, "%sAuthCache := ibishttp.NewAuthenticatedHTMLCache(512)\n", page.name)
+			}
 			emitRouteRegistration(&b, page)
 			b.WriteString("func(w http.ResponseWriter, r *http.Request, params ibishttp.Params) error {\n")
 			if useHostPolicy {
@@ -2111,7 +2188,9 @@ closeDB := func() { db.Close() }
 			} else {
 				b.WriteString("if !ibishttp.AllowedHost(r, hosts) { return ibishttp.ErrFallback }; started := time.Now()\n")
 			}
-			if page.browserOnly {
+			if page.authCachedHTML.isJSON {
+				b.WriteString("if r.Header.Get(\"Authorization\") != \"\" { return ibishttp.ErrFallback }\n")
+			} else if page.browserOnly {
 				b.WriteString("if !ibishttp.BrowserAuthenticationRequest(r) { return ibishttp.ErrFallback }\n")
 			}
 			for _, path := range page.excludedPaths {
@@ -2123,11 +2202,15 @@ closeDB := func() { db.Close() }
 			for _, filter := range page.hostGuardIslands {
 				fmt.Fprintf(&b, "if ok, err := bridge.EvalHostGuard(r.Context(), %q, %q, r.Host, 10*time.Second); err != nil || !ok { return ibishttp.ErrFallback }\n", page.controllerName, filter)
 			}
-			b.WriteString("cookie, tokens, err := codec.CompiledPageSession(r); if err != nil { return ibishttp.ErrFallback }\n")
-			if page.auth.wardenScope != "" {
-				fmt.Fprintf(&b, "identityID, wardenSalt, ok := tokens.WardenKey(%q); if !ok { return ibishttp.ErrFallback }\n", page.auth.wardenScope)
-			} else {
+			if page.authCachedHTML.isJSON && page.auth.wardenScope == "" {
 				fmt.Fprintf(&b, "identityID, err := cookieVerifier.RequestInteger(r, %q, %q); if err != nil { return ibishttp.ErrFallback }\n", page.auth.cookie, snap.Security.SignedCookieDigest)
+			} else {
+				b.WriteString("cookie, tokens, err := codec.CompiledPageSession(r); if err != nil { return ibishttp.ErrFallback }\n")
+				if page.auth.wardenScope != "" {
+					fmt.Fprintf(&b, "identityID, wardenSalt, ok := tokens.WardenKey(%q); if !ok { return ibishttp.ErrFallback }\n", page.auth.wardenScope)
+				} else {
+					fmt.Fprintf(&b, "identityID, err := cookieVerifier.RequestInteger(r, %q, %q); if err != nil { return ibishttp.ErrFallback }\n", page.auth.cookie, snap.Security.SignedCookieDigest)
+				}
 			}
 			emitContextInputs(&b, page)
 			loadArgs := "r.Context(), db, identityID"
@@ -2162,7 +2245,14 @@ closeDB := func() { db.Close() }
 					page.controllerName, filter, uExpr, pExpr, oExpr)
 			}
 			fmt.Fprintf(&b, "cacheKey := strings.ToLower(r.Host) + \"\\x00\" + r.URL.RequestURI() + \"\\x00\" + strconv.FormatInt(%s, 10) + \"\\x00\" + verKey\n", page.authCachedHTML.userIDExpr)
-			fmt.Fprintf(&b, "%sAuthCache.Serve(w, r, cookie, tokens, fallback, cacheKey, %d*time.Second, started)\nreturn nil\n}", page.name, page.authCachedHTML.ttlSeconds)
+			if page.authCachedHTML.isJSON {
+				if page.auth.wardenScope != "" {
+					b.WriteString("_ = cookie; _ = tokens\n")
+				}
+				fmt.Fprintf(&b, "%sAuthCache.Serve(w, r, fallback, cacheKey, %d*time.Second, started)\nreturn nil\n}", page.name, page.authCachedHTML.ttlSeconds)
+			} else {
+				fmt.Fprintf(&b, "%sAuthCache.Serve(w, r, cookie, tokens, fallback, cacheKey, %d*time.Second, started)\nreturn nil\n}", page.name, page.authCachedHTML.ttlSeconds)
+			}
 			emitRouteConstraints(&b, page)
 			continue
 		}
@@ -2386,7 +2476,11 @@ closeDB := func() { db.Close() }
 			fmt.Fprintf(&b, "%sRender(buf, tokens, signer%s); %sibishttp.WritePage(w, r, cookie, %q, buf.Bytes(), started); return nil\n}", page.name, renderArgs, cspStmt, stylesheetPreloads(snap))
 		}
 		if page.authCachedHTML != nil {
-			fmt.Fprintf(&b, "%sAuthCache := ibishttp.NewAuthenticatedHTMLCache(512)\n", page.name)
+			if page.authCachedHTML.isJSON {
+				fmt.Fprintf(&b, "%sAuthCache := ibishttp.NewAuthenticatedJSONCache(512)\n", page.name)
+			} else {
+				fmt.Fprintf(&b, "%sAuthCache := ibishttp.NewAuthenticatedHTMLCache(512)\n", page.name)
+			}
 			emitRouteRegistration(&b, page)
 			b.WriteString("func(w http.ResponseWriter, r *http.Request, params ibishttp.Params) error {\n")
 			if useHostPolicy {
@@ -2394,7 +2488,9 @@ closeDB := func() { db.Close() }
 			} else {
 				b.WriteString("if !ibishttp.AllowedHost(r, hosts) { return ibishttp.ErrFallback }; started := time.Now()\n")
 			}
-			if page.browserOnly {
+			if page.authCachedHTML.isJSON {
+				b.WriteString("if r.Header.Get(\"Authorization\") != \"\" { return ibishttp.ErrFallback }\n")
+			} else if page.browserOnly {
 				b.WriteString("if !ibishttp.BrowserAuthenticationRequest(r) { return ibishttp.ErrFallback }\n")
 			}
 			for _, path := range page.excludedPaths {
@@ -2406,11 +2502,15 @@ closeDB := func() { db.Close() }
 			for _, filter := range page.hostGuardIslands {
 				fmt.Fprintf(&b, "if ok, err := bridge.EvalHostGuard(r.Context(), %q, %q, r.Host, 10*time.Second); err != nil || !ok { return ibishttp.ErrFallback }\n", page.controllerName, filter)
 			}
-			b.WriteString("cookie, tokens, err := codec.CompiledPageSession(r); if err != nil { return ibishttp.ErrFallback }\n")
-			if page.auth.wardenScope != "" {
-				fmt.Fprintf(&b, "identityID, wardenSalt, ok := tokens.WardenKey(%q); if !ok { return ibishttp.ErrFallback }\n", page.auth.wardenScope)
-			} else {
+			if page.authCachedHTML.isJSON && page.auth.wardenScope == "" {
 				fmt.Fprintf(&b, "identityID, err := cookieVerifier.RequestInteger(r, %q, %q); if err != nil { return ibishttp.ErrFallback }\n", page.auth.cookie, snap.Security.SignedCookieDigest)
+			} else {
+				b.WriteString("cookie, tokens, err := codec.CompiledPageSession(r); if err != nil { return ibishttp.ErrFallback }\n")
+				if page.auth.wardenScope != "" {
+					fmt.Fprintf(&b, "identityID, wardenSalt, ok := tokens.WardenKey(%q); if !ok { return ibishttp.ErrFallback }\n", page.auth.wardenScope)
+				} else {
+					fmt.Fprintf(&b, "identityID, err := cookieVerifier.RequestInteger(r, %q, %q); if err != nil { return ibishttp.ErrFallback }\n", page.auth.cookie, snap.Security.SignedCookieDigest)
+				}
 			}
 			emitContextInputs(&b, page)
 			loadArgs := "r.Context(), db, identityID"
@@ -2445,7 +2545,14 @@ closeDB := func() { db.Close() }
 					page.controllerName, filter, uExpr, pExpr, oExpr)
 			}
 			fmt.Fprintf(&b, "cacheKey := strings.ToLower(r.Host) + \"\\x00\" + r.URL.RequestURI() + \"\\x00\" + strconv.FormatInt(%s, 10) + \"\\x00\" + verKey\n", page.authCachedHTML.userIDExpr)
-			fmt.Fprintf(&b, "%sAuthCache.Serve(w, r, cookie, tokens, fallback, cacheKey, %d*time.Second, started)\nreturn nil\n}", page.name, page.authCachedHTML.ttlSeconds)
+			if page.authCachedHTML.isJSON {
+				if page.auth.wardenScope != "" {
+					b.WriteString("_ = cookie; _ = tokens\n")
+				}
+				fmt.Fprintf(&b, "%sAuthCache.Serve(w, r, fallback, cacheKey, %d*time.Second, started)\nreturn nil\n}", page.name, page.authCachedHTML.ttlSeconds)
+			} else {
+				fmt.Fprintf(&b, "%sAuthCache.Serve(w, r, cookie, tokens, fallback, cacheKey, %d*time.Second, started)\nreturn nil\n}", page.name, page.authCachedHTML.ttlSeconds)
+			}
 			emitRouteConstraints(&b, page)
 			continue
 		}

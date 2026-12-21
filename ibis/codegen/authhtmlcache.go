@@ -25,6 +25,7 @@ type authCachedHTMLPlan struct {
 	fusedArgs     []string
 	fusedFields   sqlProjection
 	ttlSeconds    int
+	isJSON        bool
 }
 
 type contextUpdateSpec struct {
@@ -135,6 +136,132 @@ func extractReadOnlyResourceSetter(vm *pure.MrbState, snap *snapshot.Snapshot, c
 	return nil, false
 }
 
+// isCurrentContextIvarAlias reports whether method is a read-only before_action
+// that only assigns an @ivar from an already-populated Current.<attr> or its
+// controller helper alias (e.g. `@project = current_project`, optionally
+// followed by `head :not_found unless @project`).
+func isCurrentContextIvarAlias(vm *pure.MrbState, controller *snapshot.Controller, method snapshot.Method, setCurrentAttrs map[string]bool) bool {
+	if vm == nil || !method.TopLevelConstants || method.Closure || method.RITE == "" {
+		return false
+	}
+	d, rawOps := decodeOuterIrepOps(vm, method)
+	if d == nil || len(rawOps) < 4 {
+		return false
+	}
+	var ops []pure.Insn
+	hasSetIV := false
+	hasJump := false
+	for _, op := range rawOps {
+		if op.Op == pure.OpDEBUG {
+			continue
+		}
+		ops = append(ops, op)
+		switch op.Op {
+		case pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST, pure.OpLAMBDA, pure.OpBLOCK:
+			return false
+		case pure.OpSETIV:
+			hasSetIV = true
+		case pure.OpJMPNOT, pure.OpJMPIF:
+			hasJump = true
+		}
+	}
+	if !hasSetIV {
+		return false
+	}
+	hasHead := false
+	for i := range d.irep.Syms {
+		switch d.symbol(uint16(i)) {
+		case "save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete",
+			"params", "session", "cookies", "headers", "path_parameters", "query_parameters",
+			"redirect_to", "render":
+			return false
+		case "head":
+			hasHead = true
+		}
+	}
+	if hasHead && !hasJump {
+		return false
+	}
+	for i, op := range ops {
+		if i+1 < len(ops) && op.Op == pure.OpGETCONST && d.symbol(op.B) == "Current" &&
+			d.call(ops[i+1], op.A, d.symbol(ops[i+1].B), 0) {
+			attr := d.symbol(ops[i+1].B)
+			if attr != "" && setCurrentAttrs["Current."+attr] {
+				return true
+			}
+		}
+		if d.selfCall(op, op.A) {
+			if key := resolveCurrentHelperAlias(vm, controller, d.symbol(op.B)); key != "" && setCurrentAttrs[key] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isOptionalPathParamNoopSetter reports whether a read-only `set_*` callback
+// looks up a record solely from `request.path_parameters[:<param>]` where none
+// of its path_parameters keys are present in requiredParts, and it does not
+// raise/redirect/render/head when nil (e.g. ProjectsController#set_organization on /u).
+func isOptionalPathParamNoopSetter(vm *pure.MrbState, method snapshot.Method, requiredParts []string) bool {
+	if vm == nil || !method.TopLevelConstants || method.Closure || method.RITE == "" || !strings.HasPrefix(method.Name, "set_") {
+		return false
+	}
+	d, rawOps := decodeOuterIrepOps(vm, method)
+	if d == nil || len(rawOps) < 5 {
+		return false
+	}
+	hasSetIV := false
+	for _, op := range rawOps {
+		switch op.Op {
+		case pure.OpSETGV, pure.OpSETCV, pure.OpSETCONST, pure.OpLAMBDA, pure.OpBLOCK:
+			return false
+		case pure.OpSETIV:
+			hasSetIV = true
+		}
+	}
+	if !hasSetIV {
+		return false
+	}
+	hasPathParams := false
+	for i := range d.irep.Syms {
+		sym := d.symbol(uint16(i))
+		switch sym {
+		case "save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete",
+			"params", "session", "cookies", "headers", "query_parameters",
+			"redirect_to", "render", "head", "raise", "RecordNotFound":
+			return false
+		case "path_parameters":
+			hasPathParams = true
+		}
+		if containsString(requiredParts, sym) {
+			return false
+		}
+	}
+	return hasPathParams
+}
+
+// actionRendersJSON reports whether action's outer bytecode renders JSON
+// (`render json: ...`) without HTML/Turbo/respond_to branching.
+func actionRendersJSON(vm *pure.MrbState, action snapshot.Method) bool {
+	d, ops := decodeOuterIrepOps(vm, action)
+	if d == nil || len(ops) == 0 {
+		return false
+	}
+	hasRender, hasJSON := false, false
+	for i := range d.irep.Syms {
+		switch d.symbol(uint16(i)) {
+		case "render":
+			hasRender = true
+		case "json":
+			hasJSON = true
+		case "respond_to", "respond_for", "respond_for_partial":
+			return false
+		}
+	}
+	return hasRender && hasJSON
+}
+
 // tryLowerAuthCachedHTML builds a 1-RTT Postgres version-validated HTML cache
 // plan for authenticated GET routes whose controller action has no side effects.
 func tryLowerAuthCachedHTML(vm *pure.MrbState, snap *snapshot.Snapshot, controller *snapshot.Controller, action snapshot.Method, auth *authPlan, abilityChecks []abilityCheck, resourceSetters []resourceSetterSpec, plan *queryPlan) *authCachedHTMLPlan {
@@ -154,7 +281,11 @@ func tryLowerAuthCachedHTML(vm *pure.MrbState, snap *snapshot.Snapshot, controll
 		syms[sym] = true
 		switch sym {
 		case "save", "save!", "create", "create!", "update", "update!", "destroy", "destroy!", "delete",
-			"redirect_to", "head", "mark_as_read!", "update_all", "delete_all":
+			"redirect_to", "head", "mark_as_read!", "update_all", "delete_all",
+			// Per-request tokens and randomness: a cached copy would replay
+			// a one-time value (e.g. a device pairing token).
+			"generate_token_for", "signed_id", "to_sgid", "to_signed_global_id", "encrypt_and_sign",
+			"generate", "SecureRandom", "urlsafe_base64", "hex", "uuid", "rand", "random_number":
 			return nil
 		}
 	}

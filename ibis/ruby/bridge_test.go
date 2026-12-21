@@ -399,6 +399,11 @@ func TestBridgeEvalAbilityCached(t *testing.T) {
 	if err != nil || ok4 {
 		t.Fatalf("expected false for missing user: (%v, %v)", ok4, err)
 	}
+	// Class-level check (resourceID <= 0) passes the model class directly
+	ok5, err := b.EvalAbilityCached(context.Background(), "OrganizationsController", "manage", 7, "Organization", 0, 10*time.Second)
+	if err != nil || !ok5 || calls != 3 {
+		t.Fatalf("expected class-level check to succeed: (%v, %v, calls=%d)", ok5, err, calls)
+	}
 }
 
 func TestBridgeEvalContextGuardCached(t *testing.T) {

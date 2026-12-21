@@ -502,21 +502,25 @@ func (b *Bridge) EvalAbilityCached(ctx context.Context, controllerClass, action 
 			allowed = false
 			return nil
 		}
-		resKw := mrb.HashNewCapa(1)
-		mrb.HashSet(resKw, idSym, mrb.Value(resourceID))
-		res, err := rt.Funcall(mrb, resCls, "find_by", resKw)
-		if err != nil {
-			return err
-		}
-		if res.IsNil() {
-			allowed = false
-			return nil
+		resTarget := resCls
+		if resourceID > 0 {
+			resKw := mrb.HashNewCapa(1)
+			mrb.HashSet(resKw, idSym, mrb.Value(resourceID))
+			res, err := rt.Funcall(mrb, resCls, "find_by", resKw)
+			if err != nil {
+				return err
+			}
+			if res.IsNil() {
+				allowed = false
+				return nil
+			}
+			resTarget = res
 		}
 		ability, err := rt.Funcall(mrb, abilityCls, "new", user)
 		if err != nil {
 			return err
 		}
-		canVal, err := rt.Funcall(mrb, ability, "can?", mrb.SymbolValue(mrb.Intern(action)), res)
+		canVal, err := rt.Funcall(mrb, ability, "can?", mrb.SymbolValue(mrb.Intern(action)), resTarget)
 		if err != nil {
 			return err
 		}

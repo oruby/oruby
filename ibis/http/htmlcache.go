@@ -263,7 +263,8 @@ func (c *AuthenticatedHTMLCache) Invalidate() {
 	c.mu.Unlock()
 }
 
-// InvalidateAllAuthHTMLCaches clears every registered AuthenticatedHTMLCache.
+// InvalidateAllAuthHTMLCaches clears every registered AuthenticatedHTMLCache
+// and AuthenticatedJSONCache.
 func InvalidateAllAuthHTMLCaches() {
 	authHTMLCachesMu.Lock()
 	caches := append([]*AuthenticatedHTMLCache(nil), authHTMLCaches...)
@@ -271,6 +272,7 @@ func InvalidateAllAuthHTMLCaches() {
 	for _, c := range caches {
 		c.Invalidate()
 	}
+	InvalidateAllAuthJSONCaches()
 }
 
 // Serve serves a cached authenticated HTML response when cacheKey matches a

@@ -228,23 +228,30 @@ type Method struct {
 	TopLevelConstants bool   `json:"top_level_constants,omitempty"`
 }
 
+type CanCanSpec struct {
+	Method    string `json:"method"`
+	Resource  string `json:"resource"`
+	ClassName string `json:"class_name,omitempty"`
+}
+
 type Callback struct {
-	Kind               string   `json:"kind"`
-	Filter             string   `json:"filter,omitempty"`
-	Conditional        bool     `json:"conditional,omitempty"`
-	DynamicCondition   bool     `json:"dynamic_condition,omitempty"`
-	LeadingOnly        []string `json:"leading_only,omitempty"`
-	LeadingExcept      []string `json:"leading_except,omitempty"`
-	ResolvedConditions bool     `json:"resolved_conditions,omitempty"`
-	IfMethods          []string `json:"if_methods,omitempty"`
-	UnlessMethods      []string `json:"unless_methods,omitempty"`
-	IfProcs            []Method `json:"if_procs,omitempty"`
-	UnlessProcs        []Method `json:"unless_procs,omitempty"`
-	Only               []string `json:"only,omitempty"`
-	Except             []string `json:"except,omitempty"`
-	Source             string   `json:"source,omitempty"`
-	BrowserPolicy      string   `json:"browser_policy,omitempty"`
-	Method             *Method  `json:"method,omitempty"`
+	Kind               string      `json:"kind"`
+	Filter             string      `json:"filter,omitempty"`
+	Conditional        bool        `json:"conditional,omitempty"`
+	DynamicCondition   bool        `json:"dynamic_condition,omitempty"`
+	LeadingOnly        []string    `json:"leading_only,omitempty"`
+	LeadingExcept      []string    `json:"leading_except,omitempty"`
+	ResolvedConditions bool        `json:"resolved_conditions,omitempty"`
+	IfMethods          []string    `json:"if_methods,omitempty"`
+	UnlessMethods      []string    `json:"unless_methods,omitempty"`
+	IfProcs            []Method    `json:"if_procs,omitempty"`
+	UnlessProcs        []Method    `json:"unless_procs,omitempty"`
+	Only               []string    `json:"only,omitempty"`
+	Except             []string    `json:"except,omitempty"`
+	Source             string      `json:"source,omitempty"`
+	BrowserPolicy      string      `json:"browser_policy,omitempty"`
+	CanCan             *CanCanSpec `json:"cancan,omitempty"`
+	Method             *Method     `json:"method,omitempty"`
 }
 
 // I18nMap maps locale -> dotted translation key -> translation template string.

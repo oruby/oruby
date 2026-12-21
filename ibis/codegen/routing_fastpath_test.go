@@ -236,4 +236,17 @@ func TestEarlierRouteOverlapConstraintAware(t *testing.T) {
 	if earlierRouteOverlap(reserved, candidate, map[string]bool{"shortcode": true, "project_nickname": true}) {
 		t.Fatal("expected excluded /auth/callback not to overlap :shortcode constraint")
 	}
+
+	// Optional segment /u/avatar(/:id) must NOT block /u/home, /u/notifications, /u/n/poll, or /u,
+	// while still overlapping /u/avatar and /u/avatar/42.
+	for _, nonOverlap := range []string{"/u/home(.:format)", "/u/notifications(.:format)", "/u/n/poll(.:format)", "/u(.:format)"} {
+		if earlierRouteOverlap(earlier, snapshot.Route{Verb: "GET", Pattern: nonOverlap}, nil) {
+			t.Fatalf("expected %s not to overlap %s", earlier.Pattern, nonOverlap)
+		}
+	}
+	for _, overlap := range []string{"/u/avatar(.:format)", "/u/avatar/42(.:format)"} {
+		if !earlierRouteOverlap(earlier, snapshot.Route{Verb: "GET", Pattern: overlap}, nil) {
+			t.Fatalf("expected %s to overlap %s", earlier.Pattern, overlap)
+		}
+	}
 }
