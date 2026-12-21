@@ -8,6 +8,8 @@ Guidance for AI agents working in this repository.
 
 ORuby (`github.com/oruby/oruby`) is a Go package that embeds [mruby](https://github.com/mruby/mruby) via cgo and exposes Go types/functions to mruby scripts. Status: pre-release, API still changing.
 
+**Ibis (`ibis/`, `--target=ibis`):** before any Ibis work, read [docs/IBIS_VISION.md](docs/IBIS_VISION.md). It is the owner's definition of what Ibis is (a general Rails app compiler that optimizes Rails idioms and slow paths to native Go, with bytecode fallback) and overrides any brief or review that drifts from it.
+
 ## Setup & build
 
 mruby is a git submodule (`mruby/`, tracking upstream `master`: the `4.1.0` tag was cut from an older release branch and lacks fixes oruby needs, such as bare `raise`/`$!`, keyword arguments in bare `super`, native `autoload` and refinements) and must be built before any Go code compiles. mruby vendors Prism's C parser in its tree (no nested submodule since mruby f4f3a3f96).
