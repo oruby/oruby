@@ -3366,6 +3366,37 @@ p r
 	// a frame revisits one block literal after the callee kept the block
 	// it was given (&b, a proc or lambda that yields, Hash.new(&b)): the
 	// kept block is not the one the next visit reuses (makeProc's lazyP)
+	// a `recv.m(*ary)` site (opSplatSend) is polymorphic and its length
+	// varies; a minor GC that frees the primary entry's class (a singleton
+	// class here, like an ActiveRecord relation's `extending`) clears only
+	// the primary, so an old polymorphic entry for another length must not
+	// be invoked (it passed a stale register: reorder(nil) got [nil])
+	{"splat-site-argc-after-minor-gc", `
+module Paged; end
+class Rel; def m(*a) = a; end
+class Other; def m(*a) = a; end
+def go(r, a) = r.m(*a)
+def tmp_call = go(Rel.new.extend(Paged), [:y])
+def junk(i) = [i, "s#{i}"]
+def churn
+  i = 0
+  while i < 400_000
+    junk(i)
+    i += 1
+  end
+end
+GC.begin_nursery if GC.respond_to?(:begin_nursery)
+r = []
+3.times do
+  go(Rel.new, [:x])
+  tmp_call
+  churn
+  go(Other.new, [])
+  r << go(Rel.new, [])
+end
+p r
+`, `[[], [], []]
+`},
 	{"lazy-block-reuse-after-retain", `
 $kept = []
 def keep_amp(&b) = $kept << b

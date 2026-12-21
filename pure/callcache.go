@@ -69,6 +69,28 @@ func swapPicEntry(cc *callCache, e *picEntry) {
 	cc.inlineGo, e.inlineGo = e.inlineGo, cc.inlineGo
 }
 
+// pickedForOtherArgc reports whether the site or one of its polymorphic
+// entries chose its fast path for a call with other than argc arguments.
+// The invokers take the argument count from the entry, so a site whose
+// count varies (opSplatSend) must not reach such an entry. The primary
+// entry alone is not enough: a minor GC that frees the primary's class
+// clears only the primary and keeps the polymorphic entries, so the next
+// call can pick a new primary for this argc while an old entry still
+// holds another (a stale register then went in as an argument).
+func (cc *callCache) pickedForOtherArgc(argc uint8) bool {
+	if cc.picked && cc.argc != argc {
+		return true
+	}
+	if cc.ext != nil {
+		for i := uint8(0); i < cc.ext.picLen; i++ {
+			if e := &cc.ext.pic[i]; e.picked && e.argc != argc {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // siteExt is the extra state of a Class#new, attr_reader/attr_writer, or polymorphic site.
 type siteExt struct {
 	// Class#new (invokeNew): the initialize of class initFor at

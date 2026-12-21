@@ -459,8 +459,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						kind = sendSelf
 					}
 					site := &fs.cd.sites[in.x()]
-					if site.picked && site.argc != uint8(n) {
-						// the site chose its fast path for another length
+					if site.pickedForOtherArgc(uint8(n)) {
+						// the site chose a fast path for another length
 						*site = callCache{listed: site.listed}
 					}
 					st = mrb.vmSend(kind, sa, fs.irep.Syms[snd.b()], uint16(n), false, site)

@@ -343,7 +343,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 			continue
 		}
 		vm.markID(b.classID, id, "obj.c")
-		vm.markIV(vm.mrb.basicIV(b), id, "obj.iv")
+		vm.markIV(mrb.basicIV(b), id, "obj.iv")
 		switch b.tt {
 		case MrbTTArray:
 			a := (*RArray)(unsafe.Pointer(b))
