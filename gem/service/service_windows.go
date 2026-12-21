@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,6 +39,7 @@ const (
 	valArgs      = "Arguments"
 	valStop      = "StopTimeout"
 	valPath      = "Path"
+	valEnv       = "Environment"
 	scopeMachine = 'M' // encrypted for the machine, at install (an administrator)
 	scopeService = 'U' // encrypted for the service's account, at its first start
 
@@ -98,7 +100,7 @@ func Command(args []string, needCommand bool) int {
 
 type installOptions struct {
 	name, dir, account, display, desc string
-	secrets                           []string
+	secrets, env                      []string
 	stopTimeout                       int
 	manual                            bool
 	command                           []string
@@ -115,7 +117,7 @@ func parseInstall(args []string) (*installOptions, error) {
 		flag, val, hasVal := strings.Cut(a, "=")
 		takes := map[string]*string{"--dir": &o.dir, "--account": &o.account, "--display-name": &o.display, "--description": &o.desc}
 		switch {
-		case takes[flag] != nil || flag == "--secret" || flag == "--stop-timeout":
+		case takes[flag] != nil || flag == "--secret" || flag == "--env" || flag == "--stop-timeout":
 			if !hasVal {
 				if i+1 >= len(args) {
 					return nil, fmt.Errorf("%s needs a value", flag)
@@ -126,6 +128,11 @@ func parseInstall(args []string) (*installOptions, error) {
 			switch flag {
 			case "--secret":
 				o.secrets = append(o.secrets, val)
+			case "--env":
+				if k, _, ok := strings.Cut(val, "="); !ok || k == "" || strings.EqualFold(k, "PATH") {
+					return nil, fmt.Errorf("--env %s: NAME=VALUE (not PATH: install with the PATH the app needs)", val)
+				}
+				o.env = append(o.env, val)
 			case "--stop-timeout":
 				n, err := strconv.Atoi(val)
 				if err != nil || n <= 0 {
@@ -258,6 +265,9 @@ func install(args []string, needCommand bool) error {
 	// extension's DLLs (MSYS2's ucrt64\bin) are found through it
 	if err == nil && os.Getenv("PATH") != "" {
 		err = k.SetStringValue(valPath, os.Getenv("PATH"))
+	}
+	if err == nil && len(o.env) > 0 {
+		err = k.SetStringsValue(valEnv, o.env)
 	}
 	k.Close()
 	if err != nil {
@@ -649,6 +659,9 @@ func status(name string) error {
 	}
 	if cfg, err := readConfig(name); err == nil {
 		fmt.Printf("  oruby %s\n  in %s\n  log %s\n", strings.Join(cfg.args, " "), cfg.dir, logPath(name))
+		if len(cfg.env) > 0 {
+			fmt.Printf("  env %s\n", strings.Join(cfg.env, " "))
+		}
 	}
 	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, secretsRoot+`\`+name, registry.QUERY_VALUE); err == nil {
 		if names, err := k.ReadValueNames(0); err == nil && len(names) > 0 {
@@ -663,6 +676,7 @@ type config struct {
 	dir         string
 	args        []string
 	path        string
+	env         []string
 	stopTimeout time.Duration
 }
 
@@ -678,6 +692,7 @@ func readConfig(name string) (*config, error) {
 	}
 	c.args, _, _ = k.GetStringsValue(valArgs)
 	c.path, _, _ = k.GetStringValue(valPath)
+	c.env, _, _ = k.GetStringsValue(valEnv)
 	if n, _, err := k.GetIntegerValue(valStop); err == nil && n > 0 {
 		c.stopTimeout = time.Duration(n) * time.Second
 	}
@@ -799,6 +814,12 @@ func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- sv
 	}
 	if cfg.path != "" {
 		env = append(env, "PATH="+cfg.path)
+	}
+	// --env settings over the service's environment
+	for _, e := range cfg.env {
+		k, _, _ := strings.Cut(e, "=")
+		env = slices.DeleteFunc(env, func(x string) bool { xk, _, _ := strings.Cut(x, "="); return strings.EqualFold(xk, k) })
+		env = append(env, e)
 	}
 	cmd.Env = append(env, envName+"="+h.name, envStop+"="+strconv.FormatUint(uint64(ev), 10))
 	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(ev)}}

@@ -77,6 +77,8 @@ const usageText = `Usage: oruby service COMMAND NAME [options]
                          RAILS_MASTER_KEY is used by Rails credentials
       --account ACCOUNT  virtual (default: NT SERVICE\NAME), LocalService,
                          NetworkService or LocalSystem
+      --env NAME=VALUE   an environment setting of the app (RAILS_ENV,
+                         DISABLE_SSL...), not a secret; repeatable
       --stop-timeout SECONDS  graceful stop time before the app is ended (30)
       --manual           start on demand, not with Windows
       --display-name TEXT, --description TEXT

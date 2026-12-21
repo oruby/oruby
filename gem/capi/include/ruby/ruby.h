@@ -60,8 +60,11 @@ extern "C" {
    only a library that does (an MRI-built extension reads MRI's objects). */
 #define ORUBY_CAPI_ABI 1
 #ifdef _WIN32
-/* PE/COFF: link-once (COMDAT) in place of weak */
-__attribute__((selectany, used)) int oruby_capi_abi_1 = ORUBY_CAPI_ABI;
+/* PE/COFF: link-once (COMDAT) in place of weak, in a section of its own
+   (.orbabi), which oruby finds in the image: an export would turn off the
+   linker's export-all (a DLL without a .def file would export no Init_),
+   and a .def file names only Init_<target> */
+__attribute__((selectany, used, section(".orbabi"))) int oruby_capi_abi_1 = ORUBY_CAPI_ABI;
 #else
 __attribute__((weak, used, visibility("default"))) int oruby_capi_abi_1 = ORUBY_CAPI_ABI;
 #endif
@@ -84,7 +87,11 @@ __attribute__((weak, used, visibility("default"))) int oruby_capi_abi_1 = ORUBY_
 #else
 #define RUBY_EXTERN extern
 #endif
+#ifdef _WIN32
+#define RUBY_FUNC_EXPORTED __declspec(dllexport) extern /* MRI's MinGW config.h */
+#else
 #define RUBY_FUNC_EXPORTED __attribute__((__visibility__("default"))) /* Init_<name> under -fvisibility=hidden */
+#endif
 #define RUBY_SYMBOL_EXPORT_BEGIN
 #define RUBY_SYMBOL_EXPORT_END
 #define RBIMPL_ATTR_NORETURN() __attribute__((__noreturn__))
@@ -115,10 +122,16 @@ typedef uintptr_t VALUE;
 typedef uintptr_t ID;
 typedef intptr_t SIGNED_VALUE;
 #define SIZEOF_VALUE 8
+#ifdef _WIN32
+/* LLP64: a VALUE is a long long */
+#define SIZEOF_LONG 4
+#define PRI_VALUE_PREFIX "ll"
+#else
 #define SIZEOF_LONG 8
+#define PRI_VALUE_PREFIX "l"
+#endif
 #define SIZEOF_INT 4
 #define SIZEOF_VOIDP 8
-#define PRI_VALUE_PREFIX "l"
 #define PRI_LONG_PREFIX "l"
 #define PRI_SIZE_PREFIX "z"
 #define PRIdVALUE PRI_VALUE_PREFIX"d"
@@ -392,10 +405,33 @@ void rb_define_global_function(const char *, VALUE (*)(ANYARGS), int);
 #define rb_define_global_function(n, f, a) rb_define_global_function((n), RUBY_METHOD_FUNC(f), (a))
 #endif
 #ifdef _WIN32
+/* what MRI's win32.h and missing.h give an extension on MinGW */
+static inline struct tm *rb_w32_localtime_r(const time_t *t, struct tm *tm) {
+  return localtime_s(tm, t) == 0 ? tm : NULL;
+}
+static inline struct tm *rb_w32_gmtime_r(const time_t *t, struct tm *tm) {
+  return gmtime_s(tm, t) == 0 ? tm : NULL;
+}
+#undef localtime_r
+#undef gmtime_r
+#define localtime_r(t, tm) rb_w32_localtime_r((t), (tm))
+#define gmtime_r(t, tm) rb_w32_gmtime_r((t), (tm))
+static inline size_t ruby_strlcpy(char *dst, const char *src, size_t siz) {
+  size_t n = strlen(src);
+  if (siz) { size_t c = n < siz - 1 ? n : siz - 1; memcpy(dst, src, c); dst[c] = 0; }
+  return n;
+}
+static inline size_t ruby_strlcat(char *dst, const char *src, size_t siz) {
+  size_t d = strnlen(dst, siz);
+  return d == siz ? siz + strlen(src) : d + ruby_strlcpy(dst + d, src, siz - d);
+}
+#define strlcpy ruby_strlcpy
+#define strlcat ruby_strlcat
 /* MRI's win32 helpers extensions call (oj) */
 WCHAR *rb_w32_mbstr_to_wstr(UINT cp, const char *str, int clen, long *plen);
 int rb_w32_wopen(const WCHAR *path, int oflag, ...);
 int rb_w32_close(int fd);
+int rb_w32_map_errno(DWORD winerr);
 #endif
 void rb_undef_method(VALUE, const char *);
 void rb_define_alias(VALUE, const char *, const char *);

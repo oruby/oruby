@@ -189,7 +189,7 @@ func init() {
 		})
 	}
 	// open-uri: MRI 4.1's lib/open-uri.rb, unchanged (ruby/open-uri-mri.rb),
-	// on net/http; the cgo build's open-uri.rb is a Go-backed subset
+	// on net/http, as the cgo build
 	pure.LazyGem("open-uri", func(mrb *pure.MrbState) any {
 		loadPureRuby(mrb, "open-uri-mri")
 		return nil

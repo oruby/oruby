@@ -91,8 +91,9 @@ func sslError(mrb *rt.MrbState, err error) rt.MrbValue {
 // wraps the connected TCP socket fd (duplicated) into a TLS client.
 func tlsConnect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs().Slice()
-	f := os.NewFile(uintptr(a[0].Int64()), "tls")
-	conn, err := net.FileConn(f) // dups the descriptor
+	// a dup on Unix; Winsock calls on the Ruby socket's handle on Windows
+	// (net.FileConn cannot take one); the Ruby IO keeps its own descriptor
+	conn, err := socketConn(int(a[0].Int64()))
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

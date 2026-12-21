@@ -418,6 +418,31 @@ module Bundler
   end
 end
 `)
+	// Bundler restarts itself as the version a lockfile was BUNDLED WITH;
+	// oruby's own Bundler is the one that runs (bundle is oruby's), so the
+	// restarted process fails the version check: it stands in for the
+	// locked version, as an embedded gem does, and leaves BUNDLED WITH as
+	// it was (a team on MRI keeps its Bundler)
+	oruby.AfterLoad("bundler/self_manager.rb", `
+module Bundler
+  class SelfManager
+    private def autoswitching_applies? = false
+  end
+end
+`)
+	oruby.AfterLoad("bundler/definition.rb", `
+module Bundler
+  class Definition
+    module ORubyLockedBundler
+      def bundler_version_to_lock
+        v = super
+        @locked_bundler_version && !@resolved_bundler_version && @locked_bundler_version < v ? @locked_bundler_version : v
+      end
+    end
+    prepend ORubyLockedBundler
+  end
+end
+`)
 	oruby.AfterLoad("bundler/resolver.rb", `
 module Bundler
   class Resolver

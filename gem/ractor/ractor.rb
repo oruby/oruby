@@ -27,6 +27,29 @@ class Ractor
       __oruby_make_shareable(obj, copy ? true : false)
     end
 
+    # Ruby 4.0's shareable Proc and lambda (Rails defines constants with
+    # them). MRI gives the copy self: as its receiver; here the block keeps
+    # its own (no Ractor runs Ruby in parallel with another), which
+    # define_method rebinds as on MRI. A self: that is not shareable is an
+    # error, as there.
+    def shareable_proc(**kw, &block)
+      __oruby_shareable(kw, block, false)
+    end
+
+    def shareable_lambda(**kw, &block)
+      __oruby_shareable(kw, block, true)
+    end
+
+    private def __oruby_shareable(kw, block, lambda)
+      unknown = kw.keys - [:self]
+      raise ArgumentError, "unknown keyword#{"s" if unknown.size > 1}: #{unknown.map(&:inspect).join(", ")}" unless unknown.empty?
+      raise ArgumentError, "tried to create Proc object without a block" unless block
+      recv = kw[:self]
+      raise IsolationError, "self should be shareable: #{recv.inspect}" unless shareable?(recv)
+      return block if block.lambda? == lambda
+      lambda ? Kernel.send(:lambda, &block) : proc { |*a, **k, &b| block.call(*a, **k, &b) }
+    end
+
     def select(*ractors, yield_value: Ractor::ORUBY_UNDEFINED__, move: false)
       if yield_value.equal?(Ractor::ORUBY_UNDEFINED__)
         __oruby_select(ractors, false, nil, move ? true : false)

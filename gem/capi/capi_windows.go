@@ -7,6 +7,7 @@ int orb_capi_win_stub(const char *path, char *msg, size_t msglen);
 import "C"
 
 import (
+	"syscall"
 	"unsafe"
 
 	"github.com/oruby/oruby"
@@ -27,4 +28,12 @@ func loadStub() error {
 		return oruby.EError("LoadError", "%s", C.GoString(&msg[0]))
 	}
 	return nil
+}
+
+// orb_capi_map_errno is MRI's rb_w32_map_errno: the errno for a Win32 or
+// Winsock error code (openssl's SSL socket errors)
+//
+//export orb_capi_map_errno
+func orb_capi_map_errno(code C.ulong) C.int {
+	return C.int(oruby.RubyErrno(syscall.Errno(code)))
 }

@@ -100,4 +100,29 @@
 #define SIZEOF_INTPTR_T 8
 #define SIZEOF_UINTPTR_T 8
 #define SIZEOF_SSIZE_T 8
+#ifdef _WIN32
+/* MinGW (LLP64, no POSIX user/process/terminal headers): what MRI's
+   configure finds on x64-mingw-ucrt. localtime_r, gmtime_r and strlcpy are
+   ruby/ruby.h's, as MRI's win32.h and missing.h have them. */
+#undef SIZEOF_LONG
+#define SIZEOF_LONG 4
+#undef SIZEOF_CLOCK_T
+#define SIZEOF_CLOCK_T 4
+#undef HAVE_SYS_WAIT_H
+#undef HAVE_GRP_H
+#undef HAVE_PWD_H
+#undef HAVE_LANGINFO_H
+#undef HAVE_SYS_IOCTL_H
+#undef HAVE_SYS_RESOURCE_H
+#undef HAVE_SYS_SELECT_H
+#undef HAVE_SYS_SOCKET_H
+#undef HAVE_SYS_TIMES_H
+#undef HAVE_SYS_UIO_H
+#undef HAVE_SYS_FILE_H
+#undef HAVE_ALLOCA_H
+#undef HAVE_TIMEGM
+#undef HAVE_STRUCT_TM_TM_ZONE
+#undef HAVE_TM_ZONE
+#undef HAVE_STRUCT_TM_TM_GMTOFF
+#endif
 #endif

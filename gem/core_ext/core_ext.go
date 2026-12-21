@@ -215,7 +215,12 @@ func init() {
 			"LIBPATHENV":            "DYLD_LIBRARY_PATH",
 		}
 		if runtime.GOOS == "windows" && cpu == "x64" {
-			extraCfg["build"], extraCfg["build_cpu"] = "x86_64-w64-mingw32", "x86_64"
+			// MRI's x64-mingw-ucrt: the GNU triplet x86_64-w64-mingw32 (a
+			// configure --host, as nokogiri's ports pass it), but target_cpu x64
+			for _, k := range []string{"build", "host", "target"} {
+				extraCfg[k] = "x86_64-w64-mingw32"
+			}
+			extraCfg["build_cpu"], extraCfg["host_cpu"] = "x86_64", "x86_64"
 		}
 		for k, v := range extraCfg {
 			cfgMap[k] = v
@@ -229,6 +234,11 @@ func init() {
 			// DLL forwards to it), found as MRI's DLL is: in bindir, PATH
 			cfgMap["LIBRUBY_SO"] = cfgMap["ruby_install_name"] + cfgMap["EXEEXT"]
 			cfgMap["LIBPATHENV"] = "PATH"
+			// MRI's MinGW link: mkmf writes <target>-<arch>.def exporting
+			// Init_<target> (an extension linking a library whose objects
+			// dllexport, as nokogiri's libxml2, exports nothing else)
+			cfgMap["EXPORT_PREFIX"] = " "
+			cfgMap["EXTDLDFLAGS"] = "$(DEFFILE)"
 		}
 		cfgHash := mrb.HashNewCapa(len(cfgMap))
 		mkHash := mrb.HashNewCapa(len(cfgMap))
@@ -466,6 +476,7 @@ func buildConfigMap(prefix string) map[string]string {
 		// MinGW: gcc as MRI's x64-mingw-ucrt names it, no -fPIC, its LIBS
 		cc, cxx = "gcc", "g++"
 		ccdl = ""
+		dldflags = "-Wl,--enable-auto-image-base,--enable-auto-import"
 		libs = "-lshell32 -lws2_32 -liphlpapi -limagehlp -lshlwapi -lbcrypt"
 	}
 	librubyarg, librubyshared, ldflags := "-loruby-capi -lmruby -lm", "", "-L. -L"+libdir
@@ -497,7 +508,9 @@ func buildConfigMap(prefix string) map[string]string {
 		"RMALL": "rm -fr", "CP": "cp", "AR": "ar", "ARFLAGS": "rcu", "RANLIB": "ranlib", "NULLCMD": ":",
 		"THREAD_MODEL": "pthread", "configure_args": "", "PLATFORM_DIR": "", "ENCOBJS": "",
 		"COMMON_HEADERS": "", "COMMON_MACROS": "", "COMMON_LIBS": "", "includedir": filepath.Join(prefix, "include"),
-		"PATH_SEPARATOR": string(os.PathListSeparator),
+		// the build shell's (MSYS make's VPATH), ":" on Windows too as MRI's
+		// (File::PATH_SEPARATOR is ";" there)
+		"PATH_SEPARATOR": ":",
 		"sitearch":       oruby.RubyArch(),
 		"rubyarchprefix": filepath.Join(prefix, "lib", "oruby", oruby.RubyArch()),
 	}

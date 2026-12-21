@@ -9,17 +9,17 @@ import (
 
 func TestParseInstall(t *testing.T) {
 	o, err := parseInstall([]string{"web", "--dir", `C:\app`, "--secret", "RAILS_MASTER_KEY", "--secret=DB",
-		"--stop-timeout=45", "--manual", "--", "bin/rails", "server", "-e", "production"})
+		"--env", "RAILS_ENV=production", "--env=A=b=c", "--stop-timeout=45", "--manual", "--", "bin/rails", "server", "-e", "production"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &installOptions{name: "web", dir: `C:\app`, secrets: []string{"RAILS_MASTER_KEY", "DB"}, stopTimeout: 45,
+	want := &installOptions{name: "web", dir: `C:\app`, secrets: []string{"RAILS_MASTER_KEY", "DB"}, env: []string{"RAILS_ENV=production", "A=b=c"}, stopTimeout: 45,
 		manual: true, command: []string{"bin/rails", "server", "-e", "production"}}
 	if !reflect.DeepEqual(o, want) {
 		t.Fatalf("got %+v", o)
 	}
 	for _, bad := range [][]string{{}, {"web", "--bogus"}, {"web", "--stop-timeout", "0"}, {"web", "--dir"},
-		{"web", "extra"}, {"web", "--", "a", ""}} {
+		{"web", "extra"}, {"web", "--", "a", ""}, {"web", "--env", "NOVALUE"}, {"web", "--env", "Path=x"}} {
 		if _, err := parseInstall(bad); err == nil {
 			t.Errorf("parseInstall(%q) succeeded", bad)
 		}

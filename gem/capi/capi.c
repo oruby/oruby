@@ -1463,7 +1463,7 @@ static void vformat(mrb_value out, const char *fmt, va_list ap) {
     char conv = *q;
     if (!conv) break;
     q++;
-    if (conv == 'i' && lmod == 3 && *q == '\v') {
+    if (conv == 'i' && (lmod == 3 || lmod == 4) && *q == '\v') { /* l: LP64, ll: Windows */
       q++;
       VALUE v = va_arg(ap, VALUE);
       mrb_value s = plus ? mrb_inspect(M, MV(v)) : mrb_obj_as_string(M, MV(v));
@@ -1498,12 +1498,18 @@ static void vformat(mrb_value out, const char *fmt, va_list ap) {
     switch (conv) {
     case 'd': case 'i':
       if (lmod == 4) { long long a = va_arg(ap, long long); FMT(a); }
-      else if (lmod >= 3) { long a = va_arg(ap, long); FMT(a); }
+      else if (lmod == 5) { ssize_t a = va_arg(ap, ssize_t); FMT(a); }
+      else if (lmod == 6) { intmax_t a = va_arg(ap, intmax_t); FMT(a); }
+      else if (lmod == 7) { ptrdiff_t a = va_arg(ap, ptrdiff_t); FMT(a); }
+      else if (lmod == 3) { long a = va_arg(ap, long); FMT(a); }
       else { int a = va_arg(ap, int); FMT(a); }
       break;
     case 'u': case 'x': case 'X': case 'o':
       if (lmod == 4) { unsigned long long a = va_arg(ap, unsigned long long); FMT(a); }
-      else if (lmod >= 3) { unsigned long a = va_arg(ap, unsigned long); FMT(a); }
+      else if (lmod == 5) { size_t a = va_arg(ap, size_t); FMT(a); }
+      else if (lmod == 6) { uintmax_t a = va_arg(ap, uintmax_t); FMT(a); }
+      else if (lmod == 7) { size_t a = (size_t)va_arg(ap, ptrdiff_t); FMT(a); }
+      else if (lmod == 3) { unsigned long a = va_arg(ap, unsigned long); FMT(a); }
       else { unsigned int a = va_arg(ap, unsigned int); FMT(a); }
       break;
     case 'c': { int a = va_arg(ap, int); FMT(a); break; }
@@ -3252,6 +3258,21 @@ static int orb_capi_win_bind_all(char *msg, size_t msglen) {
   return 1;
 }
 
+/* the ABI marker's section (ruby/ruby.h) in a mapped image; an extension
+   built before it was there exports the marker */
+static int orb_capi_win_marked(HMODULE m) {
+  const unsigned char *base = (const unsigned char *)m;
+  const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+  const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+  if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+  const IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
+  for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+    if (memcmp(s[i].Name, ".orbabi", 8) == 0) return 1;
+  }
+  return 0;
+}
+
 void *orb_capi_dlopen(const char *path, const char *init, char *msg, size_t msglen) {
   wchar_t wpath[32768];
   if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 32768)) {
@@ -3265,7 +3286,7 @@ void *orb_capi_dlopen(const char *path, const char *init, char *msg, size_t msgl
     orb_capi_win_error(msg, msglen, path);
     return NULL;
   }
-  FARPROC marker = GetProcAddress(probe, "oruby_capi_abi_1");
+  int marker = orb_capi_win_marked(probe) || GetProcAddress(probe, "oruby_capi_abi_1") != NULL;
   FreeLibrary(probe);
   if (!marker) {
     snprintf(msg, msglen, "%s: not built against oruby's C API headers (an extension built for MRI?): rebuild it with oruby", path);
@@ -3337,6 +3358,9 @@ int rb_w32_wopen(const WCHAR *path, int oflag, ...) {
   return _wopen(path, oflag | O_NOINHERIT, pmode);
 }
 int rb_w32_close(int fd) { return _close(fd); }
+/* the errno of a Win32 or Winsock error code, as MRI's win32.c errmap */
+int orb_capi_map_errno(unsigned long code);
+int rb_w32_map_errno(DWORD winerr) { return orb_capi_map_errno(winerr); }
 #endif
 
 /* ------------------------------------------------------------------ */
