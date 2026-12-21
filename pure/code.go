@@ -293,6 +293,20 @@ const (
 	// the call, through a call site of its own (x); else it is the LOADNIL
 	// and the other three run as usual.
 	opSplatSend
+	// opArrayHash heads "ARRAY R[a],b; SEND0 R[a],:hash" (`[x, y].hash`).
+	// While the send's call site (x) holds the builtin Array#hash it hashes
+	// R[a]..R[a+b-1] in place, with no Array made; otherwise it is the ARRAY
+	// and the SEND0 runs as usual.
+	opArrayHash
+	// opFwdSend heads the argument-forwarding call `recv.m(*a, **k, &b)`
+	// (what `def m(...) = recv.m(...)`, and so Rails' delegate, compiles
+	// to): "LOADNIL R[a]; MOVE R[a+1],R[b]; ARYCAT R[a]" then, when c&1,
+	// "HASH R[a+1],0; MOVE R[a+2],R[kw]; HASHCAT R[a+1]", then, when c&2,
+	// "MOVE R[blk slot],R[blk]", then the send (SEND/SSEND, SENDB/SSENDB
+	// with c&2). While R[b] is an Array and R[kw] an empty Hash it sends
+	// the elements as positional arguments with no Array or Hash made, on
+	// call site x; otherwise it is the LOADNIL and the sequence runs.
+	opFwdSend
 	// opWide dispatches an instruction whose operands exceed the 64-bit
 	// packed dinsn format, indexing decodedCode.wide.
 	opWide
@@ -535,7 +549,11 @@ func decodeIrepShared(opHooks map[Opcode]extOp, ks *knownSyms, ir *Irep) *decode
 		sc.numFstr = fuseFrozenStrings(ks.uminus, ir, cd)
 		fuseDefinedIvars(ks.definedIvar, ir, cd)
 	}
+	fuseFwdSends(cd)
 	fuseSplatSends(cd)
+	if ks != nil {
+		fuseArrayHashes(ks.hash, ir, cd)
+	}
 	markLazyBlocks(cd)
 	fuseMoves(cd)
 	fuseMoveSends(cd)
@@ -656,6 +674,12 @@ func coalesceReturns(ir *Irep, cd *rawCode) {
 		case opSplatSend:
 			i += 3
 			continue
+		case opArrayHash:
+			i++
+			continue
+		case opFwdSend:
+			i += fwdSendLen(d1.c) - 1
+			continue
 		}
 		if d1.op == OpMOVE && d1.ext == 0 && d1.a == uint32(d1.b) {
 			d1.op = OpNOP
@@ -729,6 +753,108 @@ func fuseDefinedIvars(definedIvar MrbSym, ir *Irep, cd *rawCode) {
 		d.op = opDefinedIvar
 		d.b = ls.b
 		d.x = send.x
+	}
+}
+
+// fuseArrayHashes marks the `[x, y].hash` sequences opArrayHash heads,
+// unless something jumps into the send.
+func fuseArrayHashes(hash MrbSym, ir *Irep, cd *rawCode) {
+	if hash == 0 {
+		return
+	}
+	var entered map[int32]bool
+	for i := 0; i+1 < len(cd.insns); i++ {
+		ary, send := &cd.insns[i], &cd.insns[i+1]
+		if ary.op != OpARRAY || send.op != OpSEND0 || ary.ext|send.ext != 0 || send.a != ary.a ||
+			int(send.b) >= len(ir.Syms) || ir.Syms[send.b] != hash || !fitsStandard(ary) || !fitsStandard(send) {
+			continue
+		}
+		if entered == nil {
+			entered = enteredInsns(cd)
+		}
+		if entered[int32(i+1)] {
+			continue
+		}
+		ary.op = opArrayHash
+		ary.x = send.x
+	}
+}
+
+// fwdSendLen is the number of instructions of an opFwdSend sequence with
+// variant bits c.
+func fwdSendLen(c uint16) int {
+	n := 4
+	if c&1 != 0 {
+		n += 3
+	}
+	if c&2 != 0 {
+		n++
+	}
+	return n
+}
+
+// fuseFwdSends marks the `recv.m(*a, **k, &b)` sequences with keywords or
+// a block (opFwdSend; see there), unless something jumps into them, and
+// gives each its own call site. The plain `recv.m(*a)` is opSplatSend's.
+func fuseFwdSends(cd *rawCode) {
+	var entered map[int32]bool
+	for i := 0; i+4 < len(cd.insns); i++ {
+		ln, mv, cat := &cd.insns[i], &cd.insns[i+1], &cd.insns[i+2]
+		if ln.op != OpLOADNIL || mv.op != OpMOVE || cat.op != OpARYCAT || ln.ext|mv.ext|cat.ext != 0 ||
+			mv.a != ln.a+1 || cat.a != ln.a || ln.a == 0 || !fitsStandard(ln) || !fitsStandard(mv) {
+			continue
+		}
+		var c uint16
+		j := i + 3
+		if j+3 < len(cd.insns) {
+			h, km, hc := &cd.insns[j], &cd.insns[j+1], &cd.insns[j+2]
+			if h.op == OpHASH && km.op == OpMOVE && hc.op == OpHASHCAT && h.ext|km.ext|hc.ext == 0 &&
+				h.a == ln.a+1 && h.b == 0 && km.a == ln.a+2 && hc.a == ln.a+1 && fitsStandard(km) {
+				c |= 1
+				j += 3
+			}
+		}
+		slot := ln.a + 1 // the block slot of a send of R[a-1] with n=*
+		if c&1 != 0 {
+			slot++
+		}
+		if j < len(cd.insns) {
+			if bm := &cd.insns[j]; bm.op == OpMOVE && bm.ext == 0 && bm.a == slot && fitsStandard(bm) {
+				c |= 2
+				j++
+			}
+		}
+		if c == 0 || j >= len(cd.insns) {
+			continue
+		}
+		send := &cd.insns[j]
+		wantC := uint16(callMaxArgs)
+		if c&1 != 0 {
+			wantC |= callMaxArgs << 4
+		}
+		okOp := send.op == OpSEND || send.op == OpSSEND
+		if c&2 != 0 {
+			okOp = send.op == OpSENDB || send.op == OpSSENDB
+		}
+		if !okOp || send.ext != 0 || send.c != wantC || send.a+1 != ln.a || !fitsStandard(send) || cd.sc.numSites >= 0x10000 {
+			continue
+		}
+		if entered == nil {
+			entered = enteredInsns(cd)
+		}
+		inside := false
+		for k := i + 1; k <= j; k++ {
+			inside = inside || entered[int32(k)]
+		}
+		if inside {
+			continue
+		}
+		ln.op = opFwdSend
+		ln.b = uint16(mv.b)
+		ln.c = c
+		ln.x = int32(cd.sc.numSites)
+		cd.sc.numSites++
+		i = j
 	}
 }
 

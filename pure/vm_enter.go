@@ -254,7 +254,11 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 			}
 		}
 		if r != 0 {
-			regs[m1+o+1] = mrb.AryNew()
+			if m1+o < len(ir.Lv) && ir.Lv[m1+o] == mrb.sym.anonRest {
+				regs[m1+o+1] = mrb.emptyRestAry()
+			} else {
+				regs[m1+o+1] = mrb.AryNew()
+			}
 		}
 		if o > 0 && argc > m1+m2 {
 			ci.pc = mrb.skipOptInit(ir, ci.pc, argc-m1-m2)
@@ -281,7 +285,11 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 			// no keywords given: KARG, KEY_P and KEYEND take nil as an
 			// empty Hash; only a **rest parameter needs a Hash of its own
 			if a.kdict() != 0 {
-				kdict = newHash(mrb).Value()
+				if kwPos-1 < len(ir.Lv) && ir.Lv[kwPos-1] == mrb.sym.anonKwrest {
+					kdict = mrb.emptyKwHash()
+				} else {
+					kdict = newHash(mrb).Value()
+				}
 			}
 		} else if !kwFresh {
 			// the callee deletes keys as it reads them (OP_KARG): a Hash
@@ -341,4 +349,26 @@ func (mrb *MrbState) skipOptInit(ir *Irep, pc, n int) int {
 	}
 	cd := mrb.irepCode(ir)
 	return cd.indexAt(cd.byteAddr(pc) + n*3)
+}
+
+// emptyKwHash is mrb.emptyKw, made on first use.
+func (mrb *MrbState) emptyKwHash() Value {
+	if mrb.emptyKw == 0 {
+		h := newHash(mrb)
+		h.frozen = true
+		mrb.emptyKw = h.Value()
+		mrb.pinNursery(mrb.emptyKw)
+	}
+	return mrb.emptyKw
+}
+
+// emptyRestAry is mrb.emptyRest, made on first use.
+func (mrb *MrbState) emptyRestAry() Value {
+	if mrb.emptyRest == 0 {
+		v := mrb.AryNew()
+		v.basic().frozen = true
+		mrb.emptyRest = v
+		mrb.pinNursery(v)
+	}
+	return mrb.emptyRest
 }

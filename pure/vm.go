@@ -441,6 +441,58 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					}
 				}
 				fs.regs[ra] = self // only the LOADSELF
+			case opArrayHash:
+				b, ra := int(in.b()), int(in.a())
+				// `[x, y].hash` while the send's site holds the builtin
+				// Array#hash: hashed from the registers, no Array made
+				if site := &fs.cd.sites[in.x()]; site.m.special == methodAryHash && site.cls == mrb.arrayClass && site.serial == mrb.arrayClass.serial {
+					fs.ci.pc = pc + 2
+					fs.regs[ra] = mrb.elemsHash(fs.regs[ra:ra+b], nil)
+					pc++ // and the SEND0
+					break
+				}
+				fs.regs[ra] = mrb.AryNewFrom(fs.regs[ra : ra+b]) // only the ARRAY
+			case opFwdSend:
+				ra, c := int(in.a()), in.c()
+				// recv.m(*a, **k, &b) with the elements of a as the
+				// arguments, no Array or Hash made, while k has none
+				if v := fs.regs[in.b()]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(fs.irep.Nregs) {
+					kwOK := true
+					j := pc + 3
+					if c&1 != 0 {
+						kw := fs.regs[fs.cd.insns[pc+4].b()]
+						kwOK = kw.Type() == MrbTTHash && kw.hash().size() == 0
+						j += 3
+					}
+					if kwOK {
+						blk := nilValue
+						if c&2 != 0 {
+							blk = fs.regs[fs.cd.insns[j].b()]
+							j++
+						}
+						snd := fs.cd.insns[j]
+						sa := int(snd.a())
+						elems := v.ary().a
+						n := len(elems)
+						fs.ci.pc = j + 1
+						copy(fs.regs[sa+1:], elems)
+						kind := sendNormal
+						if op := snd.op(); op == OpSSEND || op == OpSSENDB {
+							fs.regs[sa] = fs.regs[0]
+							kind = sendSelf
+						}
+						if c&2 != 0 {
+							fs.regs[sa+n+1] = blk
+						}
+						site := &fs.cd.sites[in.x()]
+						if site.pickedForOtherArgc(uint8(n)) {
+							*site = callCache{listed: site.listed}
+						}
+						st = mrb.vmSend(kind, sa, fs.irep.Syms[snd.b()], uint16(n), c&2 != 0, site)
+						goto status
+					}
+				}
+				fs.regs[ra] = nilValue // only the LOADNIL
 			case opSplatSend:
 				ra := int(in.a())
 				// the arguments and the block slot must lie within this

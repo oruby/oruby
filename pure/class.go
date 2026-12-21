@@ -99,6 +99,7 @@ const (
 	methodOrubyKwsplat              // Kernel.__oruby_kwsplat
 	methodOrubyLiteralFreeze        // Kernel.__oruby_literal_freeze
 	methodDefinedIvar               // Kernel#__defined_ivar? (opDefinedIvar answers inline)
+	methodAryHash                   // Array#hash (opArrayHash hashes `[a, b].hash` without the Array)
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -112,7 +113,7 @@ func (m Method) frameless() bool {
 		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
-		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar:
+		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash:
 		return true
 	}
 	return false

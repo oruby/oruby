@@ -154,6 +154,15 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 	for _, v := range mrb.fstrings {
 		vm.markVal(v, 0, "mrb.fstrings")
 	}
+	for _, p := range mrb.symProcs {
+		vm.markVal(p.Value(), 0, "mrb.symProcs")
+	}
+	if mrb.emptyKw != 0 {
+		vm.markVal(mrb.emptyKw, 0, "mrb.emptyKw")
+	}
+	if mrb.emptyRest != 0 {
+		vm.markVal(mrb.emptyRest, 0, "mrb.emptyRest")
+	}
 	vm.markVals(mrb.kwScratch, 0, "mrb.kwScratch")
 	if mrb.fl.active {
 		vm.markVals(mrb.fl.args, 0, "mrb.fl.args")

@@ -160,3 +160,29 @@ func callProfClassName(mrb *MrbState, c *RClass) (name string) {
 	}()
 	return mrb.ClassName(c)
 }
+
+// CallProfileNotesDump writes and clears the event notes only (escapes,
+// env pops), counts divided by div, and clears the send counts unnamed:
+// naming a class of a collected object is not safe here.
+func CallProfileNotesDump(w io.Writer, div uint64) {
+	if div == 0 {
+		div = 1
+	}
+	callProfMu.Lock()
+	notes := callProfNotes
+	callProfNotes = map[string]uint64{}
+	callProfTab = map[callProfKey]*callProfEntry{}
+	callProfMu.Unlock()
+	type row struct {
+		k string
+		n uint64
+	}
+	rows := make([]row, 0, len(notes))
+	for k, n := range notes {
+		rows = append(rows, row{k, n})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].n > rows[j].n })
+	for _, r := range rows {
+		fmt.Fprintf(w, "%8.2f  [%s]\n", float64(r.n)/float64(div), r.k)
+	}
+}

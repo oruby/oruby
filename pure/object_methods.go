@@ -579,6 +579,21 @@ func objDup(mrb *MrbState, self Value) Value {
 	return dup
 }
 
+// emptySingleton reports whether sc, a singleton class of an instance of
+// origClass, holds nothing a clone could see: no methods, no extended
+// modules, no constants or class variables, no singleton of its own. pure
+// makes one where MRI would not (instance_exec's def target), so clone
+// leaves it behind as MRI has none to copy; the clone's own singleton class
+// is made when something needs it. (ActiveRecord's default_scope runs in
+// instance_exec on a relation, and every spawn clones it.)
+func emptySingleton(mrb *MrbState, sc, origClass *RClass) bool {
+	if sc.super != origClass || (sc.mt != nil && sc.mt.len() != 0) || (sc.iv != nil && sc.iv.len() != 0) || sc.frozen {
+		return false
+	}
+	meta := mrb.basicClass(&sc.RBasic)
+	return meta == nil || meta.tt != MrbTTSClass || meta.attached != sc.val
+}
+
 func objClone(mrb *MrbState, self Value) Value {
 	freezeMode := 0 // 0=preserve, 1=true, -1=false
 	if kw := mrb.GetArgsKw(); !kw.IsNil() && kw.Type() == MrbTTHash {
@@ -615,7 +630,7 @@ func objClone(mrb *MrbState, self Value) Value {
 	db := dup.basic()
 	// Clone singleton class and any extended modules (MrbTTIClass chain).
 	if sb != nil && db != nil {
-		if sc := mrb.basicClass(sb); sc != nil && sc.tt == MrbTTSClass {
+		if sc := mrb.basicClass(sb); sc != nil && sc.tt == MrbTTSClass && !emptySingleton(mrb, sc, mrb.ObjClass(self)) {
 			origClass := mrb.ObjClass(self)
 			newSC := mrb.allocClass(MrbTTSClass, mrb.basicClass(&sc.RBasic), origClass)
 			newSC.attached = dup

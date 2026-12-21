@@ -3397,6 +3397,264 @@ end
 p r
 `, `[[], [], []]
 `},
+	// `[x, y].hash` hashes the registers without an Array (opArrayHash):
+	// equal to the Array's #hash, element #hash and eql? honoured, and a
+	// redefined Array#hash is called once the site sees it
+	{"array-literal-hash", `
+class K
+  def initialize(v) = (@v = v)
+  def hash = @v.hash
+  def eql?(o) = o.is_a?(K) && @v == o.v
+  attr_reader :v
+end
+def h(a, b) = [a, b].hash
+def h3(a, b, c) = [a, b, c].hash
+r = []
+2.times do
+  r << (h(1, "x") == [1, "x"].hash)
+  r << (h(1, "x") == h(1, "x".dup))
+  r << (h(1, "x") != h("x", 1))
+  r << (h3(K.new(1), :s, 2.5) == h3(K.new(1), :s, 2.5))
+  r << (h3(K.new(1), :s, 2.5) != h3(K.new(2), :s, 2.5))
+  r << (h(nil, [1, [2]]) == [nil, [1, [2]]].hash)
+end
+p r.all?
+class Array
+  def hash = 42
+end
+p [h(1, 2), h3(1, 2, 3)]
+`, `true
+[42, 42]
+`},
+	// clone of an object whose singleton class pure made for instance_exec
+	// (and left empty) behaves as MRI's, which made none; a singleton with
+	// methods or extended modules is still copied
+	{"clone-after-instance-exec", `
+module M; def mm = :mm; end
+class Rel; def initialize = (@a = 1); attr_reader :a; end
+r = Rel.new
+r.instance_exec { @b = 2 }
+c = r.clone
+p [c.class, c.a, c.instance_variable_get(:@b), c.singleton_methods, c.singleton_class.superclass]
+def c.only_c = 1
+p [c.respond_to?(:only_c), r.respond_to?(:only_c)]
+r.instance_exec { def own = :own }
+r.extend(M)
+d = r.clone
+p [d.own, d.mm, d.singleton_methods.sort]
+f = Rel.new.freeze
+f.instance_eval { }
+p f.clone.frozen?
+`, `[Rel, 1, 2, [], Rel]
+[true, false]
+[:own, :mm, [:mm, :own]]
+true
+`},
+	// Symbol#to_proc is one Proc per symbol, as MRI's, and stays usable
+	// across collections
+	{"symbol-to-proc-cached", `
+def m(&b) = b
+a = :upcase.to_proc
+GC.begin_nursery if GC.respond_to?(:begin_nursery)
+i = 0
+while i < 200_000
+  [i, "x#{i}"]
+  i += 1
+end
+GC.start
+p [a.equal?(:upcase.to_proc), m(&:upcase).equal?(a), %w[a b].map(&:upcase), a.call("q"), :downcase.to_proc.equal?(a)]
+`, `[true, true, ["A", "B"], "Q", false]
+`},
+	// a frame's lazy block stands for its other block literals once their
+	// calls return; a kept block (an &b param stored, define_method, a
+	// Proc from Go) is a Proc of its own that later blocks leave alone
+	{"lazy-block-reuse-across-literals", `
+$kept = []
+def keep(&b) = ($kept << b; b.call)
+def run(x) = yield(x)
+def m(n)
+  r = []
+  r << run(1) { |v| v + n }
+  r << [1, 2].map { |v| v * n }
+  r << keep { :k1 }
+  r << run(2) { |v| v - n }
+  r << [3].each_with_object([]) { |v, acc| acc << v + n }
+  r << keep { :k2 }
+  r << run(3) { |v| [v, n] }
+  r
+end
+p m(10)
+p m(20)
+p $kept.map(&:call)
+p $kept.map(&:object_id).uniq.size
+def nested(n)
+  run(1) { |a| run(2) { |b| [a, b, n] } } + run(3) { |c| [c] }
+end
+p nested(5)
+def strict_mix
+  f = run(1) { |a, b| [a, b] }
+  g = run([1, 2]) { |a, b| [a, b] }
+  l = lambda { |a| a }
+  [f, g, l.call(7), run(4) { |a, b| [a, b] }]
+end
+p strict_mix
+`, `[11, [10, 20], :k1, -8, [13], :k2, [3, 10]]
+[21, [20, 40], :k1, -18, [23], :k2, [3, 20]]
+[:k1, :k2, :k1, :k2]
+4
+[1, 2, 5, 3]
+[[1, nil], [1, 2], 7, [4, nil]]
+`},
+	// argument forwarding (`def m(...) = t.m(...)`, `(*a, **k, &b)`) sends
+	// the elements without an Array or Hash (opFwdSend): positional, keyword
+	// and block arguments arrive as written, ruby2_keywords hashes stay
+	// keywords, argument errors are the callee's
+	{"argument-forwarding", `
+class T
+  def m(*a, **k, &b) = [a, k, b&.call]
+  def two(x, y = 2) = [x, y]
+  def kw(a, b: 1) = [a, b]
+  def blk = yield
+  ruby2_keywords def r2(*a) = a
+end
+class D
+  def initialize = (@t = T.new)
+  def m(...) = @t.m(...)
+  def two(...) = @t.two(...)
+  def kw(...) = @t.kw(...)
+  def blk(...) = @t.blk(...)
+  def expl(*a, **k, &b) = @t.m(*a, **k, &b)
+  def noblk(*a, **k) = @t.m(*a, **k)
+  def own(*a, &b) = mine(*a, &b)
+  def mine(*a) = [:mine, a, block_given?]
+  def r2(...) = @t.r2(...)
+end
+d = D.new
+2.times do
+  p d.m
+  p d.m(1, 2)
+  p d.m(1, k: 3) { :b }
+  p d.m(*[1, 2, 3]) { :c }
+  p d.two(5)
+  p d.two(5, 6)
+  p (d.two rescue $!.message)
+  p (d.two(1, 2, 3) rescue $!.message)
+  p d.kw(1)
+  p d.kw(1, b: 9)
+  p (d.kw(1, c: 2) rescue $!.class)
+  p d.blk { :yielded }
+  p d.expl(1, x: 2) { 3 }
+  p d.expl(*%w[a b c d e f g h i j k l m n])
+  p d.noblk(4)
+  p d.own(7) { }
+  p d.own
+  p d.r2(1, z: 2)
+end
+`, `[[], {}, nil]
+[[1, 2], {}, nil]
+[[1], {k: 3}, :b]
+[[1, 2, 3], {}, :c]
+[5, 2]
+[5, 6]
+"wrong number of arguments (given 0, expected 1..2)"
+"wrong number of arguments (given 3, expected 1..2)"
+[1, 1]
+[1, 9]
+ArgumentError
+:yielded
+[[1], {x: 2}, 3]
+[["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"], {}, nil]
+[[4], {}, nil]
+[:mine, [7], true]
+[:mine, [], false]
+[1, {z: 2}]
+[[], {}, nil]
+[[1, 2], {}, nil]
+[[1], {k: 3}, :b]
+[[1, 2, 3], {}, :c]
+[5, 2]
+[5, 6]
+"wrong number of arguments (given 0, expected 1..2)"
+"wrong number of arguments (given 3, expected 1..2)"
+[1, 1]
+[1, 9]
+ArgumentError
+:yielded
+[[1], {x: 2}, 3]
+[["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"], {}, nil]
+[[4], {}, nil]
+[:mine, [7], true]
+[:mine, [], false]
+[1, {z: 2}]
+`},
+	// an anonymous **rest (`**`, `...`) given no keywords is a shared empty
+	// Hash only forwarding reads (copies of it); named keywords beside it,
+	// super and Go callees see their own Hashes
+	{"anonymous-kwrest", `
+def g(*a, **k) = (k[:seen] = true; [a, k])
+def f(**) = g(**)
+def h(a: 1, **) = [a, g(**)]
+def r(b:, **) = [b, g(**)]
+class P; def m(*a, **k) = (k[:p] = 1; [a, k]); end
+class C < P
+  def m(**) = super
+  def n(...) = method(:m).call(...)
+end
+2.times do
+  p f
+  p f(x: 1)
+  p h
+  p h(a: 2, z: 3)
+  p (r rescue $!.message)
+  p r(b: 5)
+  p C.new.m
+  p C.new.m(q: 1)
+  p C.new.n(w: 2)
+  p({}.merge(**{}))
+end
+`, `[[], {seen: true}]
+[[], {x: 1, seen: true}]
+[1, [[], {seen: true}]]
+[2, [[], {z: 3, seen: true}]]
+"missing keyword: :b"
+[5, [[], {seen: true}]]
+[[], {p: 1}]
+[[], {q: 1, p: 1}]
+[[], {w: 2, p: 1}]
+{}
+[[], {seen: true}]
+[[], {x: 1, seen: true}]
+[1, [[], {seen: true}]]
+[2, [[], {z: 3, seen: true}]]
+"missing keyword: :b"
+[5, [[], {seen: true}]]
+[[], {p: 1}]
+[[], {q: 1, p: 1}]
+[[], {w: 2, p: 1}]
+{}
+`},
+	// an anonymous *rest (`*`, `...`) filled by no arguments is a shared
+	// empty Array only forwarding reads (copies of it)
+	{"anonymous-rest", `
+def g(*a) = (a << :g; a)
+def f(*) = g(*)
+def f2(*) = g(*, 1)
+def f3(x = 0, *) = [x, g(*)]
+class P; def m(*a) = (a << :p; a); def n(*a) = (a << :n; a); end
+class C < P
+  def m(*) = super
+  def n(*) = super(*)
+end
+def blk = [1].map { |*| g }
+2.times do
+  p [f, f(1), f2, f2(2), f3, f3(1, 2)]
+  p [C.new.m, C.new.m(3), C.new.n, C.new.n(4), blk]
+end
+`, `[[:g], [1, :g], [1, :g], [2, 1, :g], [0, [:g]], [1, [2, :g]]]
+[[:p], [3, :p], [:n], [4, :n], [[:g]]]
+[[:g], [1, :g], [1, :g], [2, 1, :g], [0, [:g]], [1, [2, :g]]]
+[[:p], [3, :p], [:n], [4, :n], [[:g]]]
+`},
 	{"lazy-block-reuse-after-retain", `
 $kept = []
 def keep_amp(&b) = $kept << b

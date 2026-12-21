@@ -55,9 +55,11 @@ const callMaxArgs = 15
 // (struct mrb_context). The root context runs the program; each Fiber has
 // its own.
 type Context struct {
-	stack  []Value
-	cis    []*CallInfo // frames; pointers stay valid when the slice grows
-	freePE []*procEnv  // lazy blocks' procEnvs to reuse (proc.go releaseEnv)
+	// keyBufs are keyOfSeen's scratch buffers for Array keys, per depth
+	keyBufs [][]byte
+	stack   []Value
+	cis     []*CallInfo // frames; pointers stay valid when the slice grows
+	freePE  []*procEnv  // lazy blocks' procEnvs to reuse (proc.go releaseEnv)
 	// compiled frames' envs to reuse, by register count (AotEnvRelease),
 	// and the blocks made with them
 	freeAotEnv [64][]*AotEnv

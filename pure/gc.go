@@ -168,6 +168,9 @@ func (mrb *MrbState) closeHeap() {
 }
 
 func (mrb *MrbState) registerObj(b *RBasic) Value {
+	if allocStatEnabled {
+		mrb.allocStatNote(b.tt)
+	}
 	var id uint32
 	if mrb.nurseryStart == 0 {
 		if n := len(mrb.gcFree); n > 0 {
@@ -428,6 +431,15 @@ func (mrb *MrbState) FullGC() {
 	gm.markVals(mrb.finalizers)
 	for _, v := range mrb.fstrings {
 		gm.markVal(v)
+	}
+	for _, p := range mrb.symProcs {
+		gm.markBasic(&p.RBasic)
+	}
+	if mrb.emptyKw != 0 {
+		gm.markVal(mrb.emptyKw)
+	}
+	if mrb.emptyRest != 0 {
+		gm.markVal(mrb.emptyRest)
 	}
 	gm.markVals(mrb.kwScratch)
 	if mrb.fl.active {

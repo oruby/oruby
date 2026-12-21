@@ -288,9 +288,15 @@ func (c *Context) releaseEnv(mrb *MrbState, e *REnv) {
 func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RProc {
 	capture := flags&opLCapture != 0
 	if lazy && !lazyCheck {
-		if p := ci.lazyP; p != nil && p.reusableLazy(ci, ir, flags) {
-			// the call it went to has returned and kept nothing of it
-			p.flags &^= procOrphan
+		if p := ci.lazyP; p != nil && p.reusableLazy(ci) {
+			// the call it went to has returned and kept nothing of it:
+			// it stands for this block, the same literal or another one
+			// of the frame (a method's second block makes no Proc)
+			p.irep = ir
+			p.flags &^= procOrphan | procStrict
+			if flags&opLStrict != 0 {
+				p.flags |= procStrict
+			}
 			return p
 		}
 	}
@@ -339,17 +345,14 @@ func (mrb *MrbState) makeProc(ci *CallInfo, ir *Irep, flags int, lazy bool) *RPr
 }
 
 // reusableLazy reports whether lazy block p, which frame ci made earlier,
-// can stand for a new closure of block ir: the same literal, still in the
-// state makeProc left it (an orphan mark aside), and not captured.
-func (p *RProc) reusableLazy(ci *CallInfo, ir *Irep, flags int) bool {
-	want := uint32(procLazy)
-	if flags&opLStrict != 0 {
-		want |= procStrict
-	}
+// can stand for a new closure of a block of the frame: still in the state
+// makeProc left it (orphan and strict marks aside), and not captured. The
+// frame runs OP_BLOCK only once the call p went to has returned.
+func (p *RProc) reusableLazy(ci *CallInfo) bool {
 	scope := ci.refinementScope()
-	return p.irep == ir && p.flags&^(procOrphan|procInPE) == want && p.env == ci.env && p.env != nil &&
+	return p.flags&^(procOrphan|procInPE|procStrict) == procLazy && p.env == ci.env && p.env != nil &&
 		p.env.flags&envEscaped == 0 && p.upper == ci.proc && p.tc == nil && p.fn == nil && p.aot == nil &&
-		len(p.refinements) == len(scope) && (len(scope) == 0 || &p.refinements[0] == &scope[0])
+		p.snapshot == nil && !p.r2kw && len(p.refinements) == len(scope) && (len(scope) == 0 || &p.refinements[0] == &scope[0])
 }
 
 func (mrb *MrbState) allocProc() *RProc {
@@ -437,8 +440,22 @@ func (mrb *MrbState) toProc(v Value) (Value, error) {
 	return r, nil
 }
 
-// symbolProc is Symbol#to_proc: a proc calling the method on its argument.
+// symbolProc is Symbol#to_proc: a proc calling the method on its argument,
+// the same one each time for a symbol (MRI's sym_proc_cache).
 func (mrb *MrbState) symbolProc(mid MrbSym) *RProc {
+	if p := mrb.symProcs[mid]; p != nil {
+		return p
+	}
+	p := mrb.newSymbolProc(mid)
+	if mrb.symProcs == nil {
+		mrb.symProcs = make(map[MrbSym]*RProc)
+	}
+	mrb.symProcs[mid] = p
+	mrb.pinNursery(p.Value())
+	return p
+}
+
+func (mrb *MrbState) newSymbolProc(mid MrbSym) *RProc {
 	return mrb.ProcNewFunc(func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 {

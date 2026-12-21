@@ -169,28 +169,21 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 			seen = seenBuf[:0]
 		}
 		seen = append(seen, ary)
-		// structural key for arrays of plain values
-		var sbBuf [64]byte
-		sb := sbBuf[:0]
-		structural := true
-		for _, e := range ary.a {
-			ek, ok := mrb.keyOfSeen(e, seen, false)
-			if !ok || ek.v != 0 {
-				structural = false
-				break
-			}
-			sb = append(sb, byte(ek.tt))
-			sb = binary.LittleEndian.AppendUint64(sb, ek.n)
-			sb = append(sb, ek.s...)
-			sb = append(sb, 0)
+		// a scratch buffer per nesting depth, this context's: the key is
+		// copied out (string(sb)), and a nested array builds at its depth
+		c, depth := mrb.c, len(seen)
+		for len(c.keyBufs) <= depth {
+			c.keyBufs = append(c.keyBufs, make([]byte, 0, 64))
 		}
+		sb, structural := mrb.aryKeyBytes(ary.a, seen, c.keyBufs[depth][:0])
+		c.keyBufs[depth] = sb[:0]
 		if structural {
 			return hashKey{tt: MrbTTArray, s: string(sb)}, true
 		}
 		// An element with its own #hash, or an object (identity): hashed
 		// from its elements and compared by eql?, as MRI. Rails' query
 		// cache keys on [sql, binds], and equal binds are different objects.
-		return hashKey{tt: MrbTTObject, n: mrb.aryDigest(ary, seen), s: "#"}, false
+		return hashKey{tt: MrbTTObject, n: mrb.aryDigest(ary.a, seen), s: "#"}, false
 	}
 	// objects with a user #hash
 	mid := mrb.sym.hash
@@ -210,14 +203,64 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 // aryDigest hashes an Array that has no structural key: each element's
 // structural key, #hash, or identity, mixed in order. seen holds the
 // Arrays being hashed (a recursive one is keyed by identity).
-func (mrb *MrbState) aryDigest(ary *RArray, seen []*RArray) uint64 {
+// aryKeyBytes appends the structural key of an array of plain values (seen
+// already holding ary) to sb; structural is false when an element has its
+// own #hash or is hashed by identity.
+func (mrb *MrbState) aryKeyBytes(elems []Value, seen []*RArray, sb []byte) ([]byte, bool) {
+	for _, e := range elems {
+		ek, ok := mrb.keyOfSeen(e, seen, false)
+		if !ok || ek.v != 0 {
+			return sb, false
+		}
+		sb = append(sb, byte(ek.tt))
+		sb = binary.LittleEndian.AppendUint64(sb, ek.n)
+		sb = append(sb, ek.s...)
+		sb = append(sb, 0)
+	}
+	return sb, true
+}
+
+// aryHash is Array#hash: the FNV-1a of the structural key, or the element
+// digest when there is none (equal to keyOf's hashing of the same array).
+func (mrb *MrbState) aryHash(ary *RArray) Value {
+	seenBuf := [4]*RArray{ary}
+	return mrb.elemsHash(ary.a, seenBuf[:1])
+}
+
+// elemsHash hashes elems as Array#hash hashes an Array of them; seen holds
+// the arrays being hashed (none for opArrayHash's array literal, which
+// nothing else can reach).
+func (mrb *MrbState) elemsHash(elems []Value, seen []*RArray) Value {
+	// the FNV-1a of aryKeyBytes's key, hashed as it goes (no buffer)
+	var h uint64 = 14695981039346656037
+	for _, e := range elems {
+		ek, ok := mrb.keyOfSeen(e, seen, false)
+		if !ok || ek.v != 0 {
+			return IntValue(int64(mrb.aryDigest(elems, seen) >> 2))
+		}
+		h ^= uint64(byte(ek.tt))
+		h *= 1099511628211
+		for i := 0; i < 8; i++ {
+			h ^= uint64(byte(ek.n >> (8 * i)))
+			h *= 1099511628211
+		}
+		for i := 0; i < len(ek.s); i++ {
+			h ^= uint64(ek.s[i])
+			h *= 1099511628211
+		}
+		h *= 1099511628211 // the 0 separator
+	}
+	return IntValue(int64(h >> 2))
+}
+
+func (mrb *MrbState) aryDigest(elems []Value, seen []*RArray) uint64 {
 	h := uint64(14695981039346656037)
 	mix := func(x uint64) {
 		h ^= x
 		h *= 1099511628211
 	}
-	mix(uint64(len(ary.a)))
-	for _, e := range ary.a {
+	mix(uint64(len(elems)))
+	for _, e := range elems {
 		ek, _ := mrb.keyOfSeen(e, seen, false)
 		if ek.v != 0 {
 			mix(uint64(ek.v))

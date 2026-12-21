@@ -144,6 +144,16 @@ type MrbState struct {
 	// fstring): frozen literals (opFString), Symbol#name, Module#name, as
 	// MRI's fstring table; bounded by the program's names and literals.
 	fstrings map[string]Value
+	// symProcs holds Symbol#to_proc's Proc per method name: one per
+	// symbol, as MRI's (`&:name` blocks make none per call)
+	symProcs map[MrbSym]*RProc
+	// emptyKw is the frozen empty Hash an anonymous **rest parameter
+	// (`**`, `...`) gets when no keywords are given: only forwarding,
+	// which copies it, can read it (vm_enter)
+	emptyKw Value
+	// emptyRest is the frozen empty Array an anonymous *rest parameter
+	// (`*`, `...`) gets when no arguments fill it (as emptyKw)
+	emptyRest Value
 	// definedStrs caches the fstrings defined? answers with (definedStr)
 	definedStrs [numDefinedKinds]Value
 	// weakFstrings interns other plain Strings (String#-@), held weakly

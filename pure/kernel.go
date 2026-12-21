@@ -843,10 +843,20 @@ func (mrb *MrbState) initKernel() {
 		}
 		return mrb.StrNewBytes(b)
 	}, ArgsReq(1))
+	freezeSym := mrb.Intern("freeze")
 	mrb.DefineMethodRaw(ks, mrb.Intern("__oruby_literal_freeze"), Method{Func: func(mrb *MrbState, _ Value) Value {
 		str := mrb.GetArgsFirst()
-		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
-			v, err := mrb.Yield(blk, str)
+		// the block (`{ |s| s.freeze }`) is the call to a redefined
+		// String#freeze; with the builtin the literal is frozen here, no
+		// Proc made (MRI's opt_str_freeze)
+		if m, _ := mrb.FindMethod(mrb.ClassOf(str), freezeSym); m.rubyCode() {
+			var v Value
+			var err error
+			if blk := mrb.iterBlock(); blk.IsNil() {
+				v, err = mrb.FuncallArgv(str, freezeSym, nil, nil)
+			} else {
+				v, err = mrb.Yield(blk, str)
+			}
 			if err != nil {
 				return mrb.RaiseError(err)
 			}

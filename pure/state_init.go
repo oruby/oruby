@@ -266,6 +266,7 @@ func (mrb *MrbState) initObjectSpace() {
 
 func (mrb *MrbState) initGC() {
 	gc := mrb.DefineModule("GC")
+	mrb.defineAllocStat(gc)
 	gc.DefineClassMethodV("start", func(mrb *MrbState, _ Value) Value {
 		mrb.FullGC()
 		runtime.GC()

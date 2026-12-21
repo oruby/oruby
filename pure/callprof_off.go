@@ -22,3 +22,6 @@ func CallProfileReset() {}
 
 // CallProfileDump writes the top sends (no-op without -tags pure_callprof).
 func CallProfileDump(w io.Writer, top int, div uint64) {}
+
+// CallProfileNotesDump writes the event notes (no-op without -tags pure_callprof).
+func CallProfileNotesDump(w io.Writer, div uint64) {}
