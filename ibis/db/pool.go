@@ -113,6 +113,15 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 	return p.pool.Query(ctx, sql, args...)
 }
 
+// Exec executes an INSERT/UPDATE/DELETE statement and returns rows affected.
+func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+	tag, err := p.pool.Exec(ctx, sql, args...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // Batch holds independent PostgreSQL statements in their result order.
 type Batch = pgx.Batch
 

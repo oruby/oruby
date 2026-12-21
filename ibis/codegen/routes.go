@@ -33,6 +33,8 @@ type compiledPage struct {
 	conditions           []parameterCondition
 	locale               *localePlan
 	islands              []string
+	policyIslands        []string
+	controllerName       string
 	constraints          map[string]string
 	optionalLocalePrefix bool
 	defaultLocale        string
@@ -40,6 +42,7 @@ type compiledPage struct {
 	redirectStatus       int
 	redirectTarget       string
 	redirectParams       []string
+	mutation             *mutationPlan
 }
 
 func supportedFrameworkCallback(cb snapshot.Callback) bool {
@@ -275,6 +278,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 	localeSelected := false
 	browserOnly := false
 	var browserCaches []string
+	var policyIslands []string
 	for _, cb := range controller.Callbacks {
 		if cb.DynamicCondition {
 			// Rails evaluates conditions in order. A leading action filter
@@ -356,6 +360,15 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 			plan = lowerQuery(vm, snap, *cb.Method)
 			if plan != nil && plan.Param != "" {
 				queryMethod = *cb.Method
+				continue
+			}
+		}
+		if cb.Kind == "before" && cb.Method != nil && !cb.Conditional && cb.Filter != "" {
+			if summary := AnalyzeMethod(vm, *cb.Method); summary != nil && !summary.Truncated &&
+				!summary.HasOptArgs && !summary.Closure && summary.Arity == 0 && summary.Effects.RequestIndependent() {
+				if !containsString(policyIslands, cb.Filter) {
+					policyIslands = append(policyIslands, cb.Filter)
+				}
 				continue
 			}
 		}
@@ -510,7 +523,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		if len(compiler.needed) != 0 {
 			return nil, "association load without persisted record"
 		}
-		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+		return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, policyIslands: policyIslands, controllerName: controller.Name, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 	}
 	for key, assoc := range compiler.needed {
 		if key != plan.Model.Name+"."+assoc.Name {
@@ -555,7 +568,7 @@ func compilePage(vm *pure.MrbState, snap *snapshot.Snapshot, r snapshot.Route, s
 		}
 	}
 
-	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
+	return &compiledPage{route: r, plan: plan, name: fmt.Sprintf("ibisPage%d", serial), body: body.String(), allowModern: hasBrowserPolicy && !unknownBrowserPolicy, browserOnly: browserOnly, locale: locale, helpers: compiler.helpers, islands: compiler.islands, policyIslands: policyIslands, controllerName: controller.Name, constraints: constraints, sessionAccess: controller.NativeSessionAccess, sessionKeys: sessionKeys, auth: auth}, ""
 }
 
 func nativeScalarColumns(columns []snapshot.Column) bool {
@@ -900,6 +913,22 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 	var pages []*compiledPage
 	adapter := ""
 	for i, route := range snap.Routes {
+		if route.Verb == "POST" || route.Verb == "PATCH" || route.Verb == "PUT" || route.Verb == "DELETE" {
+			p, reason := compileMutationRoute(vm, snap, route, len(pages))
+			if p != nil {
+				if adapter == "" {
+					adapter = p.mutation.Model.Adapter
+				} else if adapter != p.mutation.Model.Adapter {
+					p, reason = nil, "additional mutation database adapter"
+				}
+			}
+			report.add(route, reason)
+			if p != nil {
+				report.Routes[len(report.Routes)-1].FastPathKind = "mutation:" + p.mutation.Kind
+				pages = append(pages, p)
+			}
+			continue
+		}
 		if route.Verb != "GET" {
 			report.add(route, "unsupported HTTP verb")
 			continue
@@ -1093,6 +1122,9 @@ func analyzePages(snap *snapshot.Snapshot, report *CompilationReport, capturePla
 					if report != nil && len(p.islands) != 0 {
 						report.Routes[len(report.Routes)-1].RubyIslands = append([]string(nil), p.islands...)
 					}
+					if report != nil && len(p.policyIslands) != 0 {
+						report.Routes[len(report.Routes)-1].PolicyIslands = append([]string(nil), p.policyIslands...)
+					}
 					if report != nil && p.plan.readsDB() {
 						row := &report.Routes[len(report.Routes)-1]
 						if p.fused == nil {
@@ -1197,7 +1229,7 @@ func generateRoutes(snap *snapshot.Snapshot, pkg string, report *CompilationRepo
 	}
 	hasIslands := false
 	for _, page := range pages {
-		if len(page.islands) != 0 {
+		if len(page.islands) != 0 || len(page.policyIslands) != 0 {
 			hasIslands = true
 			break
 		}
@@ -1230,7 +1262,7 @@ var _ = strings.Repeat
 `)
 	emitHelperFunctions(&b, snap, pages)
 	for _, page := range pages {
-		if page.fastKind != "" {
+		if page.fastKind != "" || page.mutation != nil {
 			continue
 		}
 		params := ""
@@ -1289,14 +1321,33 @@ secret := os.Getenv("SECRET_KEY_BASE"); if secret == "" { return nil, nil }
 			break
 		}
 	}
+	hasReads, hasMutations := false, false
+	for _, page := range pages {
+		if page.mutation != nil {
+			hasMutations = true
+		} else if page.plan.readsDB() || page.auth != nil {
+			hasReads = true
+		}
+	}
 	switch adapter {
 	case "sqlite3":
-		b.WriteString(`db, err := ibisdb.OpenSQLiteReadOnly(os.Getenv("DATABASE_URL")); if err != nil { return nil, nil }
+		if hasReads {
+			b.WriteString(`db, err := ibisdb.OpenSQLiteReadOnly(os.Getenv("DATABASE_URL")); if err != nil { return nil, nil }
 closeDB := func() { db.Close() }
 `)
-	case "postgresql":
-		b.WriteString(`db, err := ibisdb.OpenPostgresReadOnly(context.Background(), os.Getenv("DATABASE_URL")); if err != nil { return nil, nil }
+		}
+		if hasMutations {
+			b.WriteString(`rwDB, err := ibisdb.OpenSQLiteReadWrite(os.Getenv("DATABASE_URL")); if err != nil { return nil, nil }
 `)
+		}
+	case "postgresql":
+		if hasMutations {
+			b.WriteString(`db, err := ibisdb.Open(context.Background(), os.Getenv("DATABASE_URL")); if err != nil { return nil, nil }
+`)
+		} else {
+			b.WriteString(`db, err := ibisdb.OpenPostgresReadOnly(context.Background(), os.Getenv("DATABASE_URL")); if err != nil { return nil, nil }
+`)
+		}
 	}
 	b.WriteString("rt := ibishttp.NewRouter(fallback)\n")
 	if hasIslands {
@@ -1305,6 +1356,10 @@ closeDB := func() { db.Close() }
 	fmt.Fprintf(&b, "hosts := %#v\n", snap.Security.AllowedHosts)
 	var groups [][]*compiledPage
 	for _, page := range pages {
+		if page.mutation != nil {
+			emitMutationHandler(&b, page, adapter)
+			continue
+		}
 		if page.fastKind != "" {
 			emitRouteRegistration(&b, page)
 			if page.fastKind == "health" {
@@ -1398,6 +1453,9 @@ return nil
 		}
 		for _, prefix := range page.excludedPrefixes {
 			fmt.Fprintf(&b, "if r.URL.Path == %q || strings.HasPrefix(r.URL.Path, %q) { return ibishttp.ErrFallback }\n", prefix, prefix+"/")
+		}
+		for _, filter := range page.policyIslands {
+			fmt.Fprintf(&b, "if ok, err := bridge.EvalPolicy(r.Context(), %q, %q); err != nil || !ok { return ibishttp.ErrFallback }\n", page.controllerName, filter)
 		}
 		if page.plan.readsDB() && (page.fused == nil || page.plan.Param != "") {
 			b.WriteString("var id int64\n")

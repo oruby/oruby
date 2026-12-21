@@ -165,6 +165,84 @@ func (b *Bridge) RenderHelperHTML(ctx context.Context, controllerClass, helperNa
 	return out, safe, nil
 }
 
+// EvalPolicy invokes a request-independent before_action policy predicate on a
+// pooled Ruby worker, returning its boolean outcome. Returning false or an error
+// signals the Go handler to fall back to Rails.
+func (b *Bridge) EvalPolicy(ctx context.Context, controllerClass, methodName string, args ...any) (bool, error) {
+	ibishttp.Stats.IslandCalls.Add(1)
+	var allowed bool
+	err := b.Exec(ctx, func(mrb *rt.MrbState) error {
+		var v rt.Value
+		var err error
+		if controllerClass == "" {
+			v, err = rt.Funcall(mrb, mrb.TopSelf(), methodName, args...)
+		} else {
+			cls, errResolve := resolveConstPath(mrb, controllerClass)
+			if errResolve != nil {
+				return errResolve
+			}
+			hasClassMethod, errResp := rt.Funcall(mrb, cls, "respond_to?", mrb.SymbolValue(mrb.Intern(methodName)))
+			if errResp == nil && hasClassMethod.Bool() {
+				v, err = rt.Funcall(mrb, cls, methodName, args...)
+			} else {
+				inst, errNew := rt.Funcall(mrb, cls, "new")
+				if errNew != nil {
+					return errNew
+				}
+				sendArgs := make([]any, 0, len(args)+1)
+				sendArgs = append(sendArgs, mrb.SymbolValue(mrb.Intern(methodName)))
+				sendArgs = append(sendArgs, args...)
+				v, err = rt.Funcall(mrb, inst, "send", sendArgs...)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		allowed = v.Bool()
+		return nil
+	})
+	if err != nil {
+		ibishttp.Stats.IslandErrors.Add(1)
+		return false, err
+	}
+	return allowed, nil
+}
+
+// RenderPartialHTML renders an unlowered Rails partial with typed scalar locals
+// via ControllerClass.render(partial: ..., locals: ...) on a pooled Ruby worker.
+func (b *Bridge) RenderPartialHTML(ctx context.Context, controllerClass, partial string, locals map[string]any) (string, error) {
+	ibishttp.Stats.IslandCalls.Add(1)
+	var out string
+	err := b.Exec(ctx, func(mrb *rt.MrbState) error {
+		target := mrb.TopSelf()
+		if controllerClass != "" {
+			cls, err := resolveConstPath(mrb, controllerClass)
+			if err != nil {
+				return err
+			}
+			target = cls
+		}
+		localsHash := mrb.HashNewCapa(len(locals))
+		for k, val := range locals {
+			mrb.HashSet(localsHash, mrb.SymbolValue(mrb.Intern(k)), mrb.Value(val))
+		}
+		opts := mrb.HashNewCapa(2)
+		mrb.HashSet(opts, mrb.SymbolValue(mrb.Intern("partial")), mrb.StrNew(partial))
+		mrb.HashSet(opts, mrb.SymbolValue(mrb.Intern("locals")), localsHash)
+		v, err := rt.Funcall(mrb, target, "render", opts)
+		if err != nil {
+			return err
+		}
+		out = v.String()
+		return nil
+	})
+	if err != nil {
+		ibishttp.Stats.IslandErrors.Add(1)
+		return "", err
+	}
+	return out, nil
+}
+
 func resolveConstPath(mrb *rt.MrbState, name string) (rt.Value, error) {
 	parts := strings.Split(strings.TrimPrefix(name, "::"), "::")
 	cur := mrb.ObjectClass().Value()

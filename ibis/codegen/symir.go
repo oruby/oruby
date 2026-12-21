@@ -294,7 +294,7 @@ func BuildCFG(ops []pure.Insn) *SymCFG {
 			if i+1 < len(ops) {
 				leaders[i+1] = true
 			}
-		case pure.OpRETURN, pure.OpRETURN_BLK:
+		case pure.OpRETURN, pure.OpRETURN_BLK, pure.OpRETSELF, pure.OpRETNIL, pure.OpRETTRUE, pure.OpRETFALSE:
 			if i+1 < len(ops) {
 				leaders[i+1] = true
 			}
@@ -329,7 +329,7 @@ func BuildCFG(ops []pure.Insn) *SymCFG {
 		}
 		last := b.Ops[len(b.Ops)-1]
 		switch last.Op {
-		case pure.OpRETURN, pure.OpRETURN_BLK:
+		case pure.OpRETURN, pure.OpRETURN_BLK, pure.OpRETSELF, pure.OpRETNIL, pure.OpRETTRUE, pure.OpRETFALSE:
 			// terminal
 		case pure.OpJMP:
 			if target, ok := byAddr[last.Next+int(int16(last.A))]; ok {
@@ -586,6 +586,25 @@ func evalBlock(
 				IvarWrites:  cloneIvars(ivarWrites),
 				SideEffects: append([]*SymVal(nil), sideEffects...),
 				Return:      regOrUnknown(regs, op.A),
+			})
+			return
+		case pure.OpRETSELF, pure.OpRETNIL, pure.OpRETTRUE, pure.OpRETFALSE:
+			var retVal *SymVal
+			switch op.Op {
+			case pure.OpRETSELF:
+				retVal = &SymVal{Kind: SymSelf}
+			case pure.OpRETNIL:
+				retVal = &SymVal{Kind: SymNil}
+			case pure.OpRETTRUE:
+				retVal = &SymVal{Kind: SymBool, Bool: true}
+			case pure.OpRETFALSE:
+				retVal = &SymVal{Kind: SymBool, Bool: false}
+			}
+			summary.Paths = append(summary.Paths, SymPath{
+				Guards:      append([]SymGuard(nil), guards...),
+				IvarWrites:  cloneIvars(ivarWrites),
+				SideEffects: append([]*SymVal(nil), sideEffects...),
+				Return:      retVal,
 			})
 			return
 		case pure.OpJMP:

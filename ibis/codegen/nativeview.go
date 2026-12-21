@@ -43,6 +43,8 @@ type pageCompiler struct {
 	directory        string
 	locale           *localePlan
 	islands          []string
+	loopDepth        int
+	cacheDepth       int
 }
 
 func (c *pageCompiler) view(name string) (string, bool) {
@@ -582,18 +584,26 @@ func (c *pageCompiler) renderPartial(out *strings.Builder, w, expr string) bool 
 		}
 		dir, base := path.Split(name)
 		locals := map[string]binding{}
+		rawLocals := map[string]string{}
+		localsOK := true
 		for _, arg := range args[1:] {
 			key, value, ok := strings.Cut(arg, ":")
 			if !ok || key == "" || strings.HasPrefix(key, "@") {
 				return false
 			}
-			b, ok := c.resolve(strings.TrimSpace(value))
+			valExpr := strings.TrimSpace(value)
+			rawLocals[key] = valExpr
+			b, ok := c.resolve(valExpr)
 			if !ok {
-				return false
+				localsOK = false
+			} else {
+				locals[key] = b
 			}
-			locals[key] = b
 		}
-		return c.compilePartial(out, w, dir+"_"+base+".html.erb", locals)
+		if localsOK && c.compilePartial(out, w, dir+"_"+base+".html.erb", locals) {
+			return true
+		}
+		return c.rubyIslandPartial(out, w, name, rawLocals)
 	}
 	if len(args) != 1 {
 		return false
@@ -613,7 +623,9 @@ func (c *pageCompiler) renderPartial(out *strings.Builder, w, expr string) bool 
 	c.serial++
 	item := fmt.Sprintf("record%d", c.serial)
 	fmt.Fprintf(out, "for _, %s := range %s { _ = %s\n", item, b.goExpr, item)
+	c.loopDepth++
 	ok = c.compilePartial(out, w, partial, map[string]binding{base: {model: b.model, goExpr: item, related: b.related}})
+	c.loopDepth--
 	out.WriteString("}\n")
 	return ok
 }
@@ -1010,7 +1022,9 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 				old, existed := c.vars[local]
 				c.vars[local] = binding{model: b.model, goExpr: item, related: b.related}
 				fmt.Fprintf(out, "for _, %s := range %s { _ = %s\n", item, b.goExpr, item)
+				c.loopDepth++
 				ok = c.compileNodes(out, w, nodes[i+1:end], depth+1)
+				c.loopDepth--
 				if existed {
 					c.vars[local] = old
 				} else {
@@ -1037,7 +1051,10 @@ func (c *pageCompiler) compileNodes(out *strings.Builder, w string, nodes []ERBN
 				}
 				islandsBefore := len(c.islands)
 				var inner strings.Builder
-				if !c.compileNodes(&inner, w, nodes[i+1:end], depth+1) {
+				c.cacheDepth++
+				compiledOK := c.compileNodes(&inner, w, nodes[i+1:end], depth+1)
+				c.cacheDepth--
+				if !compiledOK {
 					return false
 				}
 				if len(c.islands) > islandsBefore {

@@ -143,3 +143,37 @@ func TestPooledBridgeAndRenderHelperHTML(t *testing.T) {
 		t.Fatalf("IslandErrors delta = %d, want 1", got)
 	}
 }
+
+func TestBridgeEvalPolicyAndRenderPartialHTML(t *testing.T) {
+	mrb := rt.MrbOpen()
+	defer mrb.Close()
+
+	ctrlCls := mrb.DefineClass("PolicyController", mrb.ObjectClass())
+	ctrlCls.DefineClassMethod("feature_enabled?", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		return m.TrueValue()
+	}, mrb.ArgsNone())
+	ctrlCls.DefineMethod("maintenance_off?", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		return m.FalseValue()
+	}, mrb.ArgsNone())
+	ctrlCls.DefineClassMethod("render", func(m *rt.MrbState, _ rt.Value) rt.MrbValue {
+		opts := m.GetArgsFirst()
+		partial, _ := rt.Funcall(m, opts, "[]", m.SymbolValue(m.Intern("partial")))
+		locals, _ := rt.Funcall(m, opts, "[]", m.SymbolValue(m.Intern("locals")))
+		title, _ := rt.Funcall(m, locals, "[]", m.SymbolValue(m.Intern("title")))
+		return m.StrNew("<div>" + partial.String() + ":" + title.String() + "</div>")
+	}, mrb.ArgsReq(1))
+
+	b := NewBridge(mrb, nil)
+	ok, err := b.EvalPolicy(context.Background(), "PolicyController", "feature_enabled?")
+	if err != nil || !ok {
+		t.Fatalf("EvalPolicy class method = %v, %v", ok, err)
+	}
+	ok2, err := b.EvalPolicy(context.Background(), "PolicyController", "maintenance_off?")
+	if err != nil || ok2 {
+		t.Fatalf("EvalPolicy instance method = %v, %v", ok2, err)
+	}
+	html, err := b.RenderPartialHTML(context.Background(), "PolicyController", "shared/widget", map[string]any{"title": "News"})
+	if err != nil || html != "<div>shared/widget:News</div>" {
+		t.Fatalf("RenderPartialHTML = %q, %v", html, err)
+	}
+}

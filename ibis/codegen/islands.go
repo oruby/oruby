@@ -64,3 +64,34 @@ func (c *pageCompiler) rubyIslandHelper(out *strings.Builder, w string, method s
 	}
 	return true
 }
+
+// rubyIslandPartial lowers an unlowered literal partial with scalar locals
+// into a pooled Ruby island call, provided we are not inside an uncached loop.
+func (c *pageCompiler) rubyIslandPartial(out *strings.Builder, w, partial string, locals map[string]string) bool {
+	if c.controller == nil || c.loopDepth > 0 && c.cacheDepth == 0 {
+		return false
+	}
+	var pairs []string
+	for k, rawExpr := range locals {
+		goArg, ok := c.islandArg(rawExpr)
+		if !ok {
+			return false
+		}
+		pairs = append(pairs, fmt.Sprintf("%q: %s", k, goArg))
+	}
+	localsLiteral := "nil"
+	if len(pairs) > 0 {
+		localsLiteral = "map[string]any{" + strings.Join(pairs, ", ") + "}"
+	}
+	fmt.Fprintf(out, "if islandHTML, err := bridge.RenderPartialHTML(ctx, %q, %q, %s); err != nil {\n",
+		c.controller.Name, partial, localsLiteral)
+	out.WriteString("return ibishttp.ErrFallback\n")
+	out.WriteString("} else {\n")
+	fmt.Fprintf(out, "%s.WriteString(islandHTML)\n", w)
+	out.WriteString("}\n")
+	tag := "partial:" + partial
+	if !containsString(c.islands, tag) {
+		c.islands = append(c.islands, tag)
+	}
+	return true
+}

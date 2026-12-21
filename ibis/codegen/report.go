@@ -21,6 +21,7 @@ type RouteDecision struct {
 	SQLCaptureIssue       string               `json:"sql_capture_issue,omitempty"`
 	CapturedHelpers       int                  `json:"captured_helpers,omitempty"`
 	RubyIslands           []string             `json:"ruby_islands,omitempty"`
+	PolicyIslands         []string             `json:"policy_islands,omitempty"`
 	SessionKeys           []string             `json:"required_session_keys,omitempty"`
 	NamedScopes           []string             `json:"named_scopes,omitempty"`
 	Locales               []string             `json:"locales,omitempty"`

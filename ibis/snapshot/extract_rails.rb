@@ -255,6 +255,47 @@ models = ActiveRecord::Base.descendants
           method = m.method(name)
           method.owner == ActiveRecord::Base.method(name).owner && method.source_location&.first.to_s.match?(%r{/gems/activerecord-[^/]+/})
         }
+    validations = []
+    native_write = m.respond_to?(:validators)
+    if native_write
+      m.validators.each do |v|
+        opts = v.respond_to?(:options) ? v.options : {}
+        if opts[:if] || opts[:unless] || opts[:on]
+          native_write = false
+          break
+        end
+        case v.class.name
+        when "ActiveRecord::Validations::PresenceValidator", "ActiveModel::Validations::PresenceValidator"
+          v.attributes.each { |attr| validations << { column: attr.to_s, kind: "presence" } }
+        when "ActiveRecord::Validations::LengthValidator", "ActiveModel::Validations::LengthValidator"
+          v.attributes.each do |attr|
+            validations << {
+              column: attr.to_s,
+              kind: "length",
+              min: opts[:minimum].is_a?(Integer) ? opts[:minimum] : 0,
+              max: opts[:maximum].is_a?(Integer) ? opts[:maximum] : 0
+            }
+          end
+        when "ActiveModel::Validations::InclusionValidator"
+          in_vals = opts[:in] || opts[:within]
+          if in_vals.is_a?(Array) && in_vals.all? { |x| x.is_a?(String) }
+            v.attributes.each { |attr| validations << { column: attr.to_s, kind: "inclusion", in: in_vals } }
+          else
+            native_write = false
+            break
+          end
+        else
+          native_write = false
+          break
+        end
+      end
+      if native_write && m.respond_to?(:_save_callbacks)
+        has_custom_cb = %i[_save_callbacks _create_callbacks _update_callbacks _destroy_callbacks _commit_callbacks].any? do |cb_name|
+          m.respond_to?(cb_name) && !m.public_send(cb_name).empty?
+        end
+        native_write = false if has_custom_cb
+      end
+    end
     {
       name: m.name,
       table_name: m.table_name,
@@ -288,8 +329,10 @@ models = ActiveRecord::Base.descendants
       partial_path: m._to_partial_path,
       route_key: m.model_name.route_key,
       singular_key: m.model_name.singular_route_key,
+      native_write: native_write,
       columns: cols,
-      associations: assocs
+      associations: assocs,
+      validations: validations
     }
   rescue StandardError => e
     skipped_models << { name: m.name, reason: e.class.name.to_s }

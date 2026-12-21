@@ -98,11 +98,22 @@ type Model struct {
 	DefaultScopes         []Method      `json:"default_scopes,omitempty"`
 	NativeRead            bool          `json:"native_read,omitempty"`
 	NativeReadIssues      []string      `json:"native_read_issues,omitempty"`
+	NativeWrite           bool          `json:"native_write,omitempty"`
 	PartialPath           string        `json:"partial_path,omitempty"`
 	RouteKey              string        `json:"route_key,omitempty"`
 	SingularKey           string        `json:"singular_key,omitempty"`
 	Columns               []Column      `json:"columns"`
 	Associations          []Association `json:"associations,omitempty"`
+	Validations           []Validation  `json:"validations,omitempty"`
+}
+
+// Validation describes a standard ActiveModel attribute validator on a Model.
+type Validation struct {
+	Column string   `json:"column"`
+	Kind   string   `json:"kind"` // "presence", "length", "inclusion"
+	Min    int      `json:"min,omitempty"`
+	Max    int      `json:"max,omitempty"`
+	In     []string `json:"in,omitempty"`
 }
 
 // SkippedModel records a model whose schema could not be inspected in the
