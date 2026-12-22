@@ -6,6 +6,7 @@ package pure
 import (
 	"encoding/binary"
 	"math"
+	"strings"
 	"unsafe"
 )
 
@@ -175,15 +176,21 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		for len(c.keyBufs) <= depth {
 			c.keyBufs = append(c.keyBufs, make([]byte, 0, 64))
 		}
-		sb, structural := mrb.aryKeyBytes(ary.a, seen, c.keyBufs[depth][:0])
+		sb, structural, at, atKey := mrb.aryKeyBytes(ary.a, seen, c.keyBufs[depth][:0])
 		c.keyBufs[depth] = sb[:0]
 		if structural {
+			if !copyStr {
+				// a lookup's key, used before the buffer is next written:
+				// exact, so no Ruby code runs while the Hash compares it
+				// (RHash.set copies it to keep it)
+				return hashKey{tt: MrbTTArray, s: strUnsafeKey(sb)}, true
+			}
 			return hashKey{tt: MrbTTArray, s: string(sb)}, true
 		}
 		// An element with its own #hash, or an object (identity): hashed
 		// from its elements and compared by eql?, as MRI. Rails' query
 		// cache keys on [sql, binds], and equal binds are different objects.
-		return hashKey{tt: MrbTTObject, n: mrb.aryDigest(ary.a, seen), s: "#"}, false
+		return hashKey{tt: MrbTTObject, n: mrb.aryDigest(ary.a, seen, at, atKey), s: "#"}, false
 	}
 	// objects with their own #hash, in Ruby or in Go (Struct, Data): only
 	// Kernel#hash is identity
@@ -201,24 +208,24 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 	return hashKey{tt: MrbTTObject, v: k}, true
 }
 
-// aryDigest hashes an Array that has no structural key: each element's
-// structural key, #hash, or identity, mixed in order. seen holds the
-// Arrays being hashed (a recursive one is keyed by identity).
 // aryKeyBytes appends the structural key of an array of plain values (seen
 // already holding ary) to sb; structural is false when an element has its
 // own #hash or is hashed by identity.
-func (mrb *MrbState) aryKeyBytes(elems []Value, seen []*RArray, sb []byte) ([]byte, bool) {
-	for _, e := range elems {
+//
+// When it is false, at is the element it stopped at and atKey that
+// element's key (aryDigest goes on with it).
+func (mrb *MrbState) aryKeyBytes(elems []Value, seen []*RArray, sb []byte) (out []byte, structural bool, at int, atKey hashKey) {
+	for i, e := range elems {
 		ek, ok := mrb.keyOfSeen(e, seen, false)
 		if !ok || ek.v != 0 {
-			return sb, false
+			return sb, false, i, ek
 		}
 		sb = append(sb, byte(ek.tt))
 		sb = binary.LittleEndian.AppendUint64(sb, ek.n)
 		sb = append(sb, ek.s...)
 		sb = append(sb, 0)
 	}
-	return sb, true
+	return sb, true, -1, hashKey{}
 }
 
 // aryHash is Array#hash: the FNV-1a of the structural key, or the element
@@ -234,10 +241,10 @@ func (mrb *MrbState) aryHash(ary *RArray) Value {
 func (mrb *MrbState) elemsHash(elems []Value, seen []*RArray) Value {
 	// the FNV-1a of aryKeyBytes's key, hashed as it goes (no buffer)
 	var h uint64 = 14695981039346656037
-	for _, e := range elems {
+	for i, e := range elems {
 		ek, ok := mrb.keyOfSeen(e, seen, false)
 		if !ok || ek.v != 0 {
-			return IntValue(int64(mrb.aryDigest(elems, seen) >> 2))
+			return IntValue(int64(mrb.aryDigest(elems, seen, i, ek) >> 2))
 		}
 		h ^= uint64(byte(ek.tt))
 		h *= 1099511628211
@@ -254,15 +261,25 @@ func (mrb *MrbState) elemsHash(elems []Value, seen []*RArray) Value {
 	return IntValue(int64(h >> 2))
 }
 
-func (mrb *MrbState) aryDigest(elems []Value, seen []*RArray) uint64 {
+// aryDigest hashes an Array that has no structural key: each element's
+// structural key, #hash, or identity, mixed in order. seen holds the
+// Arrays being hashed (a recursive one is keyed by identity). The element
+// at index at has key atKey already (computed by the pass that gave up
+// there): its #hash is not called twice.
+func (mrb *MrbState) aryDigest(elems []Value, seen []*RArray, at int, atKey hashKey) uint64 {
 	h := uint64(14695981039346656037)
 	mix := func(x uint64) {
 		h ^= x
 		h *= 1099511628211
 	}
 	mix(uint64(len(elems)))
-	for _, e := range elems {
-		ek, _ := mrb.keyOfSeen(e, seen, false)
+	for i, e := range elems {
+		var ek hashKey
+		if i == at {
+			ek = atKey
+		} else {
+			ek, _ = mrb.keyOfSeen(e, seen, false)
+		}
 		if ek.v != 0 {
 			mix(uint64(ek.v))
 			continue
@@ -404,6 +421,10 @@ func (h *RHash) findStr(k Value) int {
 }
 
 func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
+	// an Array key can change after it went in (MRI compares the stored
+	// key itself): equal key bytes still need eql? (structural: plain
+	// values only, no Ruby code runs)
+	exact = exact && hk.tt != MrbTTArray
 	if h.ix.gen == nil {
 		for i := range h.ents {
 			if h.ix.hks[i] == hk && !h.ents[i].k.IsUndef() && (exact || mrb.eql(h.ents[i].k, k)) {
@@ -570,6 +591,8 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 	k = mrb.hashKeyCopy(k)
 	if k.Type() == MrbTTString {
 		hk.s = strUnsafeKey(k.str().b)
+	} else if hk.tt == MrbTTArray {
+		hk.s = strings.Clone(hk.s) // keyOfLookup's is the scratch buffer
 	}
 	i := h.push(k, v)
 	h.ix.hks = append(h.ix.hks, hk)

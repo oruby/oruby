@@ -540,6 +540,7 @@ func (mrb *MrbState) MinorGC() {
 	if aot := mrb.aot; aot != nil {
 		markClass(aot.breakClass)
 		markClass(aot.returnClass)
+		markVal(aot.unwindMsg)
 		markVals(aot.argBuf)
 		markVals(aot.keywordPairs[:aot.keywordPairCount])
 		if aot.topCx != nil {

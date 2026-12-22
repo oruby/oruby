@@ -152,7 +152,18 @@ func (mrb *MrbState) RaiseValue(exc Value) Value {
 
 func (mrb *MrbState) errExc(err error) *RBasic {
 	// the exception itself, also from compiled code (AotError) or wrapped
-	// (%w): re-raising keeps its class, message and backtrace
+	// (%w): re-raising keeps its class, message and backtrace. The common
+	// unwrapped errors first: errors.As's target escapes (an allocation)
+	switch e := err.(type) {
+	case *AotError:
+		if !e.Exc.IsNil() {
+			return e.Exc.basic()
+		}
+	case *RubyError:
+		if e.exc != nil {
+			return e.exc
+		}
+	}
 	var re *RubyError
 	if errors.As(err, &re) && re.exc != nil {
 		return re.exc

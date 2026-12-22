@@ -3010,6 +3010,32 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			}
 		}
 
+		// Peephole: `[x, y].hash` (Rails' #hash methods) hashes the elements
+		// without the Array while the site holds the builtin Array#hash,
+		// as the VM's opArrayHash does
+		if g.pure() && ins.Op == OpARRAY && ins.B > 0 && idx+1 < len(u.Instructions) {
+			nx := u.Instructions[idx+1]
+			if !e.targets[nx.Offset] && (nx.Op == OpSEND0 || nx.Op == OpSEND && nx.C == 0) && nx.A == ins.A && e.symAt(uint32(nx.B)) == "hash" {
+				var list []string
+				for i := 0; i < int(ins.B); i++ {
+					list = append(list, e.reg(ins.A+uint32(i)))
+				}
+				icIdx := g.icCount
+				g.icCount++
+				e.w("\tif _hv, _ok := mrb.AotAryLitHash(&_ic_%d, %s); _ok {\n\t\tr[%d] = _hv\n\t} else {\n", icIdx, strings.Join(list, ", "), ins.A)
+				e.w("\tr[%d] = mrb.AotAryNew(%s)\n", ins.A, strings.Join(list, ", "))
+				if e.hasFrame && nx.Line > 0 {
+					e.w("\tmrb.%s(_fp, %d)\n", frameLine, nx.Line)
+				}
+				if err := e.emitIns(idx+1, nx); err != nil {
+					return err
+				}
+				e.w("\t}\n")
+				idx++
+				continue
+			}
+		}
+
 		// Peephole: BLOCK + SENDB for hot Array, Range, and Integer iteration loops.
 		if !e.inline && ins.Op == OpBLOCK && idx+1 < len(u.Instructions) && int(ins.B) < len(u.Children) {
 			nx := u.Instructions[idx+1]

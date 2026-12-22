@@ -252,6 +252,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 	if aot := mrb.aot; aot != nil {
 		vm.markClass(aot.breakClass, 0, "aot.breakClass")
 		vm.markClass(aot.returnClass, 0, "aot.returnClass")
+		vm.markVal(aot.unwindMsg, 0, "aot.unwindMsg")
 		vm.markVals(aot.argBuf, 0, "aot.argBuf")
 		vm.markVals(aot.keywordPairs[:aot.keywordPairCount], 0, "aot.keywordPairs")
 		if aot.topCx != nil {

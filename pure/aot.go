@@ -182,14 +182,19 @@ type aotUnwind struct {
 	tag unsafe.Pointer
 	idx int
 	val Value
+	// err is the AotError compiled frames return for it (one allocation
+	// for both; exceptions are never recycled)
+	err AotError
 }
 
 type aotState struct {
 	breakClass, returnClass *RClass
-	topCx                   *AotCtx
-	scopePrivate            bool      // the definition scope: top level defs are private
-	defPublic               bool      // AotDefPublic
-	scope                   *AotScope // the innermost compiled body running
+	// unwindMsg is the frozen message every aotUnwind shares
+	unwindMsg    Value
+	topCx        *AotCtx
+	scopePrivate bool      // the definition scope: top level defs are private
+	defPublic    bool      // AotDefPublic
+	scope        *AotScope // the innermost compiled body running
 	// enterLast and enterKw: the call into a compiled method that is about
 	// to run (setEnterKw), so that its OP_ENTER knows whether the trailing
 	// Hash is keywords; matched by the address of the last argument
@@ -373,12 +378,7 @@ func (mrb *MrbState) AotBoundaryErr() error {
 // taken it) and returns the error compiled code passes on.
 func (mrb *MrbState) aotPend(err error) error {
 	if mrb.exc == nil {
-		var ae *AotError
-		if errors.As(err, &ae) && !ae.Exc.IsNil() {
-			mrb.exc = ae.Exc.basic()
-		} else {
-			mrb.exc = mrb.errExc(err)
-		}
+		mrb.exc = mrb.errExc(err) // also an AotError's exception
 	}
 	return mrb.AotErr()
 }
@@ -423,13 +423,21 @@ func (mrb *MrbState) aotUnwind(cls *RClass, val Value, tag unsafe.Pointer, idx i
 	e := &aotUnwind{tag: tag, idx: idx, val: val}
 	e.tt = MrbTTException
 	e.setClass(cls)
-	e.mesg = mrb.StrNew("unexpected break or return")
+	// one frozen message for all unwinds (aotState.unwindMsg)
+	st := mrb.aot
+	if st.unwindMsg.IsNil() {
+		st.unwindMsg = mrb.StrNew("unexpected break or return")
+		st.unwindMsg.basic().frozen = true
+	}
+	e.mesg = st.unwindMsg
 	// control flow, not an error: no backtrace (a LocalJumpError made of
 	// one that finds no target gets its own)
 	e.noBacktrace = true
 	mrb.registerObj(&e.RBasic)
 	mrb.exc = &e.RBasic
-	return mrb.AotErr()
+	e.err = AotError{mrb, objValue(&e.RBasic)}
+	mrb.aotLastErr = &e.err
+	return &e.err
 }
 
 func (mrb *MrbState) aotCatchUnwind(cls *RClass, tag unsafe.Pointer, idx int) (Value, bool) {

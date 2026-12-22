@@ -336,12 +336,21 @@ func (mrb *MrbState) pickErbInvoker(cls, owner *RClass, kind int, mid MrbSym, cc
 	}
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
-	s := idiomSite{cls: cls, owner: owner, mid: mid, argc: cc, m: m}
+	// the site passes through a func value, so a local would escape: the
+	// state's scratch site, or a new one when a pick re-enters
+	sp := &mrb.idiomSiteBuf
+	if mrb.idiomSiteBusy {
+		sp = new(idiomSite)
+	} else {
+		mrb.idiomSiteBusy = true
+		defer func() { mrb.idiomSiteBusy = false; mrb.idiomSiteBuf = idiomSite{} }()
+	}
+	*sp = idiomSite{cls: cls, owner: owner, mid: mid, argc: cc, m: m}
 	for i := range callSiteIdioms {
 		if idiomSkips[i] {
 			continue
 		}
-		if inv := callSiteIdioms[i].pick(mrb, ef, &s); inv != nil {
+		if inv := callSiteIdioms[i].pick(mrb, ef, sp); inv != nil {
 			if idiomCounting {
 				return countedIdiom(i, inv)
 			}

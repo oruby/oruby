@@ -2599,6 +2599,101 @@ Thread.report_on_exception = false
 t = Thread.new { raise "quiet" }
 p t.report_on_exception, (t.join rescue $!.message)
 `, "true\ntrue\nfalse\n\"quiet\"\n"},
+	// Array keys: structural keys looked up without a copy, elements with
+	// their own #hash hashed once; mutated, nested and recursive keys
+	{"array-hash-keys", `
+class CK
+  attr_reader :v
+  def initialize(v)
+    @v = v
+  end
+  def hash = [CK, v].hash
+  def eql?(o) = o.is_a?(CK) && v == o.v
+end
+h = {}
+h[[:a, "s", 1]] = 1
+h[[CK.new(1), "q"]] = 2
+h[[[1, 2], [:x]]] = 3
+h[["sql", [CK.new(7), CK.new(8)]]] = 4
+k = [:a, "s", 1]
+p h[k], h[[CK.new(1), "q"]], h[[[1, 2], [:x]]], h[["sql", [CK.new(7), CK.new(8)]]], h[["sql", [CK.new(8), CK.new(7)]]]
+m = [1, 2]
+h2 = { m => :m }
+m << 3
+p h2[[1, 2]], h2[[1, 2, 3]], h2.to_a.to_h[[1, 2, 3]]
+r = [1]
+r << r
+h3 = { r => :rec }
+p h3[r]
+p [CK.new(1), [String, :s]].hash == [CK.new(1), [String, :s]].hash
+s = "key"
+h4 = { [s] => 1 }
+s << "x"
+p h4[["key"]], h4.keys
+p h.size, h.key?([:a, "s", 1]), h.delete([CK.new(1), "q"]), h.size
+`, `1
+2
+3
+4
+nil
+nil
+nil
+:m
+:rec
+true
+nil
+[["keyx"]]
+4
+true
+2
+3
+`},
+	// `[x, y].hash` hashes the elements without the Array while Array#hash
+	// is the builtin (compiled: AotAryLitHash; VM: opArrayHash), as Rails'
+	// #hash methods do
+	{"array-literal-hash-rails-style", `
+class Pt
+  attr_reader :x, :y
+  def initialize(x, y)
+    @x = x
+    @y = y
+  end
+  def hash = [self.class, x, y].hash
+  def eql?(o) = o.is_a?(Pt) && x == o.x && y == o.y
+end
+class Ty; def hash = [self.class, :t].hash; def eql?(o) = o.class == Ty; end
+class Wrap
+  def initialize(t) = @t = t
+  def hash = [self.class, @t, "s", 1.5, nil].hash
+end
+p Pt.new(1, 2).hash == [Pt, 1, 2].hash
+p Pt.new(1, 2).hash == Pt.new(1, 2).hash
+p Pt.new(1, 2).hash == Pt.new(2, 1).hash
+p Wrap.new(Ty.new).hash == Wrap.new(Ty.new).hash
+h = { Pt.new(1, 2) => :a, [Ty.new, 3] => :b }
+p h[Pt.new(1, 2)], h[[Ty.new, 3]]
+def lit(a, b) = [a, b].hash
+p lit(1, 2) == [1, 2].hash
+class Array
+  alias_method :orig_hash, :hash
+  def hash = 42
+end
+p lit(1, 2), Pt.new(1, 2).hash
+class Array
+  alias_method :hash, :orig_hash
+end
+p lit(1, 2) == [1, 2].hash
+`, `true
+true
+false
+true
+:a
+:b
+true
+42
+42
+true
+`},
 	// compiled code calls audited Go iterators frameless with a compiled
 	// block (framelessCall.blk); a bytecode block keeps the frame vmBreak needs
 	{"frameless-go-iterator-with-block", `

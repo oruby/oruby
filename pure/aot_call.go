@@ -266,6 +266,16 @@ func (mrb *MrbState) AotKwSrc(x Value) Value {
 	return h
 }
 
+// AotAryLitHash is `[vals...].hash` without the Array while Array#hash is
+// the builtin (the site's cache says so); false: make the Array and send.
+func (mrb *MrbState) AotAryLitHash(ic *AotIC, vals ...Value) (Value, bool) {
+	e := mrb.aotLookup(ic, mrb.arrayClass, mrb.sym.hash)
+	if e.m.special != methodAryHash {
+		return nilValue, false
+	}
+	return mrb.elemsHash(vals, nil), true
+}
+
 // AotSplatSrc is [*x] for the splat of the call that follows (which copies
 // the elements): x itself when it is an Array, else x splatted.
 func (mrb *MrbState) AotSplatSrc(x Value) Value {

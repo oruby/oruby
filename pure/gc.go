@@ -527,6 +527,7 @@ func (mrb *MrbState) FullGC() {
 	if aot := mrb.aot; aot != nil {
 		gm.markClass(aot.breakClass)
 		gm.markClass(aot.returnClass)
+		gm.markVal(aot.unwindMsg)
 		gm.markVals(aot.argBuf)
 		gm.markVals(aot.keywordPairs[:aot.keywordPairCount])
 		if aot.topCx != nil {
