@@ -38,11 +38,26 @@ type EvalSource struct {
 	File string `json:"file"`
 	Line int    `json:"line"`
 	ERB  bool   `json:"erb,omitempty"`
+	// Scope is the caller's local names (JSON) of an eval recorded in a
+	// frame with locals (pure.EvalRecorderLocals); it is part of the key
+	Scope string `json:"scope,omitempty"`
 }
 
 // EvalKey identifies a recorded eval: FNV-1a 64 of file, line and source.
 // The pure runtime computes the same key (pure.AotEvalKey).
 func EvalKey(src, file string, line int) uint64 {
+	return evalKey(src, file, line)
+}
+
+// EvalKeyScoped is EvalKey of an eval with Scope (pure.AotEvalKeyScoped).
+func EvalKeyScoped(src, file string, line int, scope string) uint64 {
+	if scope == "" {
+		return evalKey(src, file, line)
+	}
+	return evalKey(src+"\x00\x01"+scope, file, line)
+}
+
+func evalKey(src, file string, line int) uint64 {
 	h := uint64(14695981039346656037)
 	add := func(s string) {
 		for i := 0; i < len(s); i++ {

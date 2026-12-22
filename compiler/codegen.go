@@ -2064,7 +2064,7 @@ func compiledFinish(mrb *oruby.MrbState, id string, success bool) {
 				continue
 			}
 			// a recorded eval: found by its source, not required
-			fmt.Fprintf(&evalEntries, "\t\t0x%x: %s,\n", EvalKey(mod.Eval.Src, mod.Eval.File, mod.Eval.Line), g.qualFn(g.info[mod.Root].fn))
+			fmt.Fprintf(&evalEntries, "\t\t0x%x: %s,\n", EvalKeyScoped(mod.Eval.Src, mod.Eval.File, mod.Eval.Line, mod.Eval.Scope), g.qualFn(g.info[mod.Root].fn))
 			continue
 		}
 		id := mod.FilePath

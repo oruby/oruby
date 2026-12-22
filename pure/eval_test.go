@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -253,6 +254,65 @@ c.class_eval("def x = 7; K = 3")
 [m(5), n(5), o(1), P.new(4).a, c.new.x, c::K].inspect
 `, "ce.rb", 1, mrb.TopSelf(), nil)
 	if err != nil || mrb.String(v) != "[6, 10, 11, 8, 7, 3]" {
+		t.Fatalf("got %v, %v", mrb.String(v), err)
+	}
+}
+
+// The eval recorder takes a class_eval string evaluated in a frame with
+// locals only when the string does not depend on that frame; a compiled
+// entry for it is used only from a frame with the same local names.
+func TestEvalRecorderSkipsCallerLocals(t *testing.T) {
+	orubyc := filepath.Join("..", "bin", "orubyc")
+	if _, err := os.Stat(orubyc); err != nil {
+		t.Skipf("bin/orubyc not built: %v", err)
+	}
+	sub := NewSubprocessEvalCompiler(orubyc)
+	defer sub.Close()
+	mrb := Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(sub)
+	var got, scopes []string
+	EvalRecorderLocals = func(src, file string, line int, scope string) {
+		if file == "r.rb" {
+			got, scopes = append(got, src), append(scopes, scope)
+		}
+	}
+	defer func() { EvalRecorderLocals = nil }()
+	_, err := mrb.EvalString(`def gen(klass, key)
+  klass.class_eval("def #{key} = 1", "r.rb", 1)
+  klass.class_eval("def b = key", "r.rb", 2)
+  klass.class_eval("[1].map { |x| x.to_s + key.to_s }", "r.rb", 3)
+  klass.class_eval("[1].map { |x| x + 1 }", "r.rb", 4)
+  klass.class_eval("binding", "r.rb", 5)
+  klass.class_eval("key = 3", "r.rb", 6)
+  klass.class_eval("send(:binding)", "r.rb", 7)
+  klass.class_eval("block_given?", "r.rb", 8)
+  klass.class_eval("$~", "r.rb", 9)
+  klass.class_eval("[2].map { |x| x * 3 }", "r.rb", 10)
+end
+gen(Class.new, :a)
+`, "rec.rb", 1, mrb.TopSelf(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "def b = key" calls a method key: a def body has no outer locals
+	want := []string{"def a = 1", "def b = key", "[1].map { |x| x + 1 }", "[2].map { |x| x * 3 }"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("recorded %q, want %q", got, want)
+	}
+	EvalRecorderLocals = nil
+	// a compiled entry for line 10, keyed with gen's locals
+	marker := mrb.Intern("compiled")
+	mrb.AotSetCompiledEvals(map[uint64]AotFunc{
+		AotEvalKeyScoped("[2].map { |x| x * 3 }", "r.rb", 10, scopes[3]): func(mrb *MrbState, self Value, args []Value, blk Value, cx *AotCtx, up *AotEnv) (Value, error) {
+			return SymbolValue(marker), nil
+		},
+	})
+	v, err := mrb.EvalString(`def same(klass, key) = klass.class_eval("[2].map { |x| x * 3 }", "r.rb", 10)
+def other(klass, x2) = klass.class_eval("[2].map { |x| x * 3 }", "r.rb", 10)
+[same(Class.new, 1), other(Class.new, 1)].inspect
+`, "rec2.rb", 1, mrb.TopSelf(), nil)
+	if err != nil || mrb.String(v) != "[:compiled, [6]]" {
 		t.Fatalf("got %v, %v", mrb.String(v), err)
 	}
 }

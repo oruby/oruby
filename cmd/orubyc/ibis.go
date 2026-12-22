@@ -44,6 +44,22 @@ func generateIbisProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Orub
 	if err := buildNativeProject(mrb, prog, projectDir, cfg, pol, orbPath, dir, verbose); err != nil {
 		return "", err
 	}
+	if cfg.Compiler.IbisRails && (cfg.Compiler.IbisBootEvals == nil || *cfg.Compiler.IbisBootEvals) {
+		// compile the methods Rails generates from strings while it boots
+		// (delegate, class_attribute, association builders): boot once,
+		// record them, and generate again with them
+		evals, err := ibisBootEvals(projectDir, orbPath, dir, cfg)
+		if err != nil {
+			return "", err
+		}
+		if evals != "" {
+			ibisCfg := *cfg
+			ibisCfg.Compiler.IbisEvals = evals
+			if err := buildNativeProject(mrb, prog, projectDir, &ibisCfg, pol, orbPath, dir, verbose); err != nil {
+				return "", err
+			}
+		}
+	}
 	if cfg.Compiler.IbisRails {
 		if err := generateIbisRails(projectDir, orbPath, dir, cfg); err != nil {
 			return "", err
@@ -130,4 +146,37 @@ func generateIbisProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Orub
 	}
 	complete = true
 	return dir, nil
+}
+
+// ibisBootEvals records the boot evals into dir and returns the evals file
+// to compile (with the configured ibis_evals, if any), "" when there are none.
+func ibisBootEvals(projectDir, orbPath, dir string, cfg *OrubyConfig) (string, error) {
+	path := filepath.Join(dir, "ibis-boot-evals.jsonl")
+	n, err := recordIbisBootEvals(projectDir, orbPath, dir, path)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(os.Stderr, "Ibis Rails: compiling %d string evals of the boot\n", n)
+	if conf := cfg.Compiler.IbisEvals; conf != "" {
+		if !filepath.IsAbs(conf) {
+			conf = filepath.Join(projectDir, conf)
+		}
+		extra, err := os.ReadFile(conf)
+		if err != nil {
+			return "", err
+		}
+		boot, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		if len(extra) > 0 && extra[len(extra)-1] != '\n' {
+			extra = append(extra, '\n')
+		}
+		if err := os.WriteFile(path, append(extra, boot...), 0o644); err != nil {
+			return "", err
+		}
+	} else if n == 0 {
+		return "", nil
+	}
+	return path, nil
 }

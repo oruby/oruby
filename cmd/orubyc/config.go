@@ -71,6 +71,7 @@ type CompilerConfig struct {
 	AOTGemFiles          []string `yaml:"aot_gem_files,omitempty"`
 	IbisProjections      string   `yaml:"ibis_projections,omitempty"`
 	IbisEvals            string   `yaml:"ibis_evals,omitempty"`
+	IbisBootEvals        *bool    `yaml:"ibis_boot_evals,omitempty"` // compile the string evals of the Rails boot (default true)
 	IbisSnapshot         string   `yaml:"ibis_snapshot,omitempty"`
 	IbisSnapshotMethods  []string `yaml:"ibis_snapshot_methods,omitempty"`
 	IbisSnapshotProfile  string   `yaml:"ibis_snapshot_profile,omitempty"`

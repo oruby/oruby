@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -312,6 +313,11 @@ func (mrb *MrbState) EvalString(src, filename string, line int, self Value, targ
 // string eval (to compile them ahead of time: oruby-compiler -evals).
 var EvalRecorder func(src, filename string, line int)
 
+// EvalRecorderLocals, when set, receives the class_eval strings evaluated
+// in a frame with locals that do not depend on that frame, with the frame's
+// local names (scope, for AotEvalKeyScoped).
+var EvalRecorderLocals func(src, filename string, line int, scope string)
+
 func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Value, targetClass *RClass, upper *RProc) (Value, error) {
 	if EvalRecorder != nil {
 		EvalRecorder(src, filename, line)
@@ -385,17 +391,11 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		}
 		return mrb.evalStringWithUpper(src, file, line, self, targetClass, upper)
 	}
-	if file != "" {
-		if _, ok := mrb.compiledEvals[AotEvalKey(src, file, max(line, 1))]; ok {
-			return fallback()
-		}
-	}
-	comp, ok := mrb.EvalCompiler().(interface {
+	// without an eval compiler, a compiled entry is still looked up with
+	// the caller's locals below
+	comp, haveComp := mrb.EvalCompiler().(interface {
 		CompileWithLocals(string, string, int, [][]string) ([]byte, error)
 	})
-	if !ok {
-		return fallback()
-	}
 	for ; idx >= 0; idx-- {
 		ci := c.cis[idx]
 		if ci.proc == nil || ci.proc.irep == nil {
@@ -428,6 +428,16 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 				return fallback()
 			}
 		}
+		var scopeKey string
+		if targetClass != nil {
+			// a class_eval string recorded in a frame with the same locals,
+			// checked not to depend on that frame (evalUsesOuterLocals)
+			b, _ := json.Marshal(scopes)
+			scopeKey = string(b)
+			if fn, ok := mrb.compiledEvals[AotEvalKeyScoped(src, cmp.Or(file, "(eval)"), max(line, 1), scopeKey)]; ok {
+				return mrb.runCompiledEval(fn, self, targetClass, upper, 0)
+			}
+		}
 		// Method definitions in Action View templates cannot capture the
 		// caller's locals. The compiler verifies the recorded root before
 		// admitting it to the template table.
@@ -436,6 +446,9 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 				EvalRecorder(src, file, line)
 			}
 		}
+		if !haveComp {
+			return fallback()
+		}
 		bin, err := comp.CompileWithLocals(src, file, line, scopes)
 		if err != nil {
 			return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
@@ -443,6 +456,12 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
 		if err != nil {
 			return nilValue, err
+		}
+		if EvalRecorderLocals != nil && targetClass != nil && !mrb.evalUsesOuterLocals(ir, 0) {
+			if _, _, erb := AotNormalizeERB(src, file); !erb {
+				// it runs the same compiled without the caller's frame
+				EvalRecorderLocals(src, file, line, scopeKey)
+			}
 		}
 		p := mrb.procAlloc(ir)
 		p.upper, p.env, p.tc = ci.proc, mrb.ciEnv(ci), ci.tc
@@ -461,6 +480,57 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		return mrb.CallProc(p, self, nil, nil)
 	}
 	return fallback()
+}
+
+// evalUsesOuterLocals reports whether eval'd code ir, at block depth depth
+// in the eval, may depend on the frame it was evaluated in: its locals,
+// block, method (super, __method__), $~ or binding. Method and class bodies
+// have no outer locals.
+func (mrb *MrbState) evalUsesOuterLocals(ir *Irep, depth int) bool {
+	ins, ok := rawInsns(ir)
+	if !ok {
+		return true
+	}
+	nested := make([]bool, len(ir.Reps)) // children with a scope of their own
+	for _, in := range ins {
+		switch in.Op {
+		case OpGETUPVAR, OpSETUPVAR:
+			if int(in.C) >= depth {
+				return true
+			}
+		case OpTDEF, OpSDEF:
+			if int(in.C) < len(nested) {
+				nested[in.C] = true
+			}
+		case OpMETHOD, OpEXEC:
+			if int(in.B) < len(nested) {
+				nested[in.B] = true
+			}
+		case OpSUPER, OpARGARY, OpBLKPUSH, OpGETSV, OpSETSV:
+			// the caller's method, block or $~/$_
+			return true
+		}
+	}
+	// a name that reaches the frame, called or passed as a Symbol
+	// (send(:binding), method(:local_variables)), or a send by name
+	for _, sym := range ir.Syms {
+		name := mrb.Name(sym)
+		if len(name) >= 2 && name[0] == '$' && strings.ContainsRune("~_&`'+123456789", rune(name[1])) {
+			return true // frame-local $~ and $_, and the match variables
+		}
+		switch name {
+		case "binding", "eval", "local_variables", "local_variable_get", "local_variable_set", "local_variable_defined?",
+			"block_given?", "iterator?", "__method__", "__callee__", "class_eval", "module_eval", "instance_eval",
+			"send", "__send__", "public_send", "method", "instance_method":
+			return true
+		}
+	}
+	for i, ch := range ir.Reps {
+		if !nested[i] && mrb.evalUsesOuterLocals(ch, depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 type bindingData struct {
@@ -612,7 +682,11 @@ func (mrb *MrbState) evalInBinding(bd *bindingData, src, file string, line int) 
 	// is the frame's (procBindingEval); a string compiled into the program
 	// runs compiled
 	if bd.proc != nil && bd.env != nil && len(bd.scopes) > 0 {
-		_, compiled := mrb.compiledEvals[AotEvalKey(src, cmp.Or(file, "(eval)"), max(line, 1))]
+		// an entry recorded without locals serves only a frame without any
+		compiled := false
+		if !scopesHaveLocals(bd.scopes) {
+			_, compiled = mrb.compiledEvals[AotEvalKey(src, cmp.Or(file, "(eval)"), max(line, 1))]
+		}
 		if !compiled {
 			if comp, ok := mrb.EvalCompiler().(interface {
 				CompileWithLocals(string, string, int, [][]string) ([]byte, error)
@@ -651,6 +725,27 @@ func AotEvalKey(src, file string, line int) uint64 {
 	return h
 }
 
+func scopesHaveLocals(scopes [][]string) bool {
+	for _, sc := range scopes {
+		for _, n := range sc {
+			if n != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AotEvalKeyScoped is AotEvalKey of an eval made in a frame with the local
+// names scope (JSON, innermost first): the same source parses differently
+// with other locals.
+func AotEvalKeyScoped(src, file string, line int, scope string) uint64 {
+	if scope == "" {
+		return AotEvalKey(src, file, line)
+	}
+	return AotEvalKey(src+"\x00\x01"+scope, file, line)
+}
+
 // AotSetCompiledEvals installs the string evals a compiled bundle carries
 // (oruby-compiler -evals): an eval of the same source, file and line runs
 // compiled instead of being compiled to bytecode.
@@ -673,13 +768,17 @@ func (mrb *MrbState) runCompiledEval(fn AotFunc, self Value, targetClass *RClass
 	}
 	cref := &AotCref{Class: targetClass.Value()}
 	tail := cref
+	// the caller's lexical scopes, as vmConstGet walks them
 	for p := upper; p != nil; p = p.upper {
-		if !p.isScope() {
+		if !p.isScope() || p.flags&procEvalTarget != 0 {
 			continue
 		}
 		tc := p.targetClass()
-		if tc == nil || tc == mrb.objectClass {
+		if tc == nil {
 			continue
+		}
+		if tc == mrb.objectClass {
+			break
 		}
 		tail.Up = &AotCref{Class: tc.Value()}
 		tail = tail.Up

@@ -418,6 +418,12 @@ module TemplateView
   def _app_views_home_html_erb___222_333(*) = :redefined
 end
 p view.__send__(name, {name: "template"}, +"")
+GSRC = "def gm = [:gm, CX]"
+module Outer
+  def self.gen(klass, name) = klass.class_eval(GSRC, "g.rb", 7)
+end
+Outer.gen(E, :unused)
+p E.new.gm
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -427,6 +433,9 @@ p view.__send__(name, {name: "template"}, +"")
 	duplicate, _ := json.Marshal(map[string]any{"src": strings.Replace(template, "__123_456", "___123_789", 1), "file": "/app/views/home.html.erb", "line": 0, "erb": true})
 	ev = append(append(ev, '\n'), view...)
 	ev = append(append(ev, '\n'), duplicate...)
+	// recorded from a frame with locals (name, klass) that it does not use
+	gev, _ := json.Marshal(map[string]any{"src": "def gm = [:gm, CX]", "file": "g.rb", "line": 7})
+	ev = append(append(ev, '\n'), gev...)
 	evals := filepath.Join(dir, "evals.jsonl")
 	if err := os.WriteFile(evals, append(ev, '\n'), 0o644); err != nil {
 		t.Fatal(err)
@@ -483,7 +492,7 @@ func main() {
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
-	want := ":ret\n[:hi, :outer_const]\ntrue\n:cm\n1\ntrue\n:_app_views_home_html_erb___222_333\n\"template\"\nfalse\n[\"/app/views/home.html.erb\", 1]\n:redefined\n"
+	want := ":ret\n[:hi, :outer_const]\ntrue\n:cm\n1\ntrue\n:_app_views_home_html_erb___222_333\n\"template\"\nfalse\n[\"/app/views/home.html.erb\", 1]\n:redefined\n[:gm, :outer_const]\n"
 	if string(out) != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}

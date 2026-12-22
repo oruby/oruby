@@ -204,7 +204,7 @@ func (c *Compiler) addEvals(r *DependencyResolver, modules []*ModuleUnit, skippe
 				seenERB[key] = true
 			}
 		} else {
-			k := EvalKey(ev.Src, ev.File, ev.Line)
+			k := EvalKeyScoped(ev.Src, ev.File, ev.Line, ev.Scope)
 			if seen[k] {
 				continue
 			}

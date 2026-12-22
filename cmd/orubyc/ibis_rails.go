@@ -13,38 +13,75 @@ import (
 	"github.com/oruby/oruby/ibis/snapshot"
 )
 
+// writeIbisCapture writes the capture program into a new directory under
+// dir, with the gem imports of the generated application.
+func writeIbisCapture(dir string) (string, error) {
+	captureDir, err := os.MkdirTemp(dir, "ibis_capture_")
+	if err != nil {
+		return "", err
+	}
+	imports, err := os.ReadFile(filepath.Join(dir, "main", "zz_oruby_build.go"))
+	if err == nil {
+		err = os.WriteFile(filepath.Join(captureDir, "gems.go"), imports, 0o644)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(captureDir, "main.go"), []byte(ibisRailsCaptureProgram), 0o644)
+	}
+	if err != nil {
+		os.RemoveAll(captureDir)
+		return "", err
+	}
+	return captureDir, nil
+}
+
+// runIbisCapture runs the capture program; env is added to its environment.
+func runIbisCapture(captureDir, dir, orbPath, projectDir, snapshotPath string, env ...string) ([]byte, error) {
+	compiler := os.Getenv("ORUBY_EVAL_COMPILER")
+	if compiler == "" {
+		var err error
+		if compiler, err = os.Executable(); err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.Command("go", "run", "-mod=mod", "-tags", pureBuildTags, "./"+filepath.Base(captureDir), orbPath, projectDir, snapshotPath)
+	cmd.Dir = dir
+	cmd.Env = append(append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "ORUBY_EVAL_COMPILER="+compiler), env...)
+	return cmd.CombinedOutput()
+}
+
+// recordIbisBootEvals boots the application from the generated tree in dir
+// and writes the string evals of its boot to path (JSON lines); it returns
+// how many it recorded. They are static after boot, so the build compiles
+// them (--ibis-evals) and the running app does not evaluate them.
+func recordIbisBootEvals(projectDir, orbPath, dir, path string) (int, error) {
+	captureDir, err := writeIbisCapture(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(captureDir)
+	fmt.Fprintln(os.Stderr, "Ibis Rails: recording the string evals of the boot")
+	out, err := runIbisCapture(captureDir, dir, orbPath, projectDir, "", "IBIS_CAPTURE_EVALS="+path, "IBIS_CAPTURE_EVALS_ONLY=1")
+	if err != nil {
+		return 0, fmt.Errorf("recording boot evals: %w\n%s", err, out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strings.Count(string(data), "\n"), nil
+}
+
 // generateIbisRails boots the original bytecode bundle with the same Go gems
 // selected for the final application, then specializes the resulting Rails app.
 func generateIbisRails(projectDir, orbPath, dir string, cfg *OrubyConfig) error {
-	captureDir, err := os.MkdirTemp(dir, "ibis_capture_")
+	captureDir, err := writeIbisCapture(dir)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(captureDir)
-
-	imports, err := os.ReadFile(filepath.Join(dir, "main", "zz_oruby_build.go"))
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(captureDir, "gems.go"), imports, 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(captureDir, "main.go"), []byte(ibisRailsCaptureProgram), 0o644); err != nil {
-		return err
-	}
-	compiler := os.Getenv("ORUBY_EVAL_COMPILER")
-	if compiler == "" {
-		compiler, err = os.Executable()
-		if err != nil {
-			return err
-		}
-	}
 	snapshotPath := filepath.Join(dir, "rails-snapshot.json")
-	cmd := exec.Command("go", "run", "-mod=mod", "-tags", pureBuildTags, "./"+filepath.Base(captureDir), orbPath, projectDir, snapshotPath)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "ORUBY_EVAL_COMPILER="+compiler)
 	fmt.Fprintln(os.Stderr, "Ibis Rails: capturing initialized application from bytecode")
-	out, err := cmd.CombinedOutput()
+	out, err := runIbisCapture(captureDir, dir, orbPath, projectDir, snapshotPath)
 	if err != nil {
 		return fmt.Errorf("capturing Rails semantic snapshot: %w\n%s", err, out)
 	}
@@ -171,10 +208,20 @@ func capture() error {
     mrb.SetEvalCompiler(compiler)
     if _, err := mrb.MountOrbBytes("ibis-capture", bundle); err != nil { return err }
     mrb.DefineGlobalConst("ARGV", mrb.Value([]string{}))
+    stopEvals, err := recordBootEvals(os.Getenv("IBIS_CAPTURE_EVALS"))
+    if err != nil { return err }
     if _, err := mrb.Require("/@orb/0/config/environment.rb"); err != nil {
         mrb.ReportException("Rails boot", err)
         return fmt.Errorf("initializing Rails: %w", err)
     }
+    if os.Getenv("IBIS_CAPTURE_EVALS_ONLY") != "" {
+        // the attribute methods Rails generates on a model's first use
+        if _, err := mrb.EvalString(defineAttributeMethodsScript, "ibis/snapshot/boot_evals.rb", 1, mrb.TopSelf(), nil); err != nil {
+            mrb.ReportException("Ibis boot evals", err)
+        }
+        return stopEvals()
+    }
+    if err := stopEvals(); err != nil { return err }
     mrb.DefineGlobalConst("ARGV", mrb.Value([]string{os.Args[3]}))
     if _, err := mrb.EvalString(snapshot.ExtractScript, "ibis/snapshot/extract_rails.rb", 1, mrb.TopSelf(), nil); err != nil {
         mrb.ReportException("Rails snapshot", err)
@@ -219,6 +266,54 @@ func capture() error {
     }
 
     return snapshot.WriteFile(os.Args[3],snap)
+}
+
+const defineAttributeMethodsScript = ` + "`" + `
+if defined?(ActiveRecord::Base)
+  ActiveRecord::Base.descendants.each do |m|
+    next if m.abstract_class?
+    begin
+      m.define_attribute_methods
+    rescue StandardError
+    end
+  end
+end
+` + "`" + `
+
+// recordBootEvals writes the string evals Rails makes while it boots
+// (delegate, class_attribute, association builders: static after boot) to
+// path as JSON lines, for orubyc --ibis-evals. ERB templates are left out.
+func recordBootEvals(path string) (func() error, error) {
+    if path == "" { return func() error { return nil }, nil }
+    out, err := os.Create(path)
+    if err != nil { return nil, err }
+    enc := json.NewEncoder(out)
+    seen := map[string]bool{}
+    var encErr error
+    record := func(src, file string, line int, scope string) {
+        if _, _, erb := pure.AotNormalizeERB(src, file); erb { return }
+        // the file and line the runtime looks the eval up with
+        if file == "" { file = "(eval)" }
+        if line < 1 { line = 1 }
+        k := file + "\x00" + fmt.Sprint(line) + "\x00" + scope + "\x00" + src
+        if seen[k] || encErr != nil { return }
+        seen[k] = true
+        encErr = enc.Encode(struct {
+            Src   string ` + "`json:\"src\"`" + `
+            File  string ` + "`json:\"file\"`" + `
+            Line  int    ` + "`json:\"line\"`" + `
+            Scope string ` + "`json:\"scope,omitempty\"`" + `
+        }{src, file, line, scope})
+    }
+    pure.EvalRecorder = func(src, file string, line int) { record(src, file, line, "") }
+    // class_eval strings from frames with locals, that do not use them
+    pure.EvalRecorderLocals = record
+    return func() error {
+        pure.EvalRecorder, pure.EvalRecorderLocals = nil, nil
+        fmt.Fprintf(os.Stderr, "Ibis Rails: recorded %d boot evals in %s\n", len(seen), path)
+        if encErr != nil { out.Close(); return encErr }
+        return out.Close()
+    }, nil
 }
 
 func main() {
