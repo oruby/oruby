@@ -66,7 +66,7 @@ func usage(name string) {
 		"  --ibis-snapshot=FILE            read a post-boot Rails capture",
 		"  --ibis-rails                    boot the Rails bytecode and generate application-specific Go",
 		"  --ibis-snapshot-method=OWNER#METHOD   generate one captured method (repeatable)",
-		"                                 in DIR: CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOMEMLIMIT=1GiB go build -p 1 -tags oruby_pure ./main",
+		"                                 in DIR: CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOMEMLIMIT=1GiB go build -p 1 -tags oruby_pure,sqlite_fts5 ./main",
 		"  --aot-scope=all|app             include gems in AOT or compile project code only (native or ibis)",
 		"  --aot-vm=ORB_PATH               load one file as Ruby bytecode (native or ibis, repeatable)",
 		"  --ext-mode=c|go|auto            extension backend (default: c)",

@@ -39,7 +39,7 @@ func generateIbisRails(projectDir, orbPath, dir string, cfg *OrubyConfig) error 
 		}
 	}
 	snapshotPath := filepath.Join(dir, "rails-snapshot.json")
-	cmd := exec.Command("go", "run", "-mod=mod", "-tags", "oruby_pure", "./"+filepath.Base(captureDir), orbPath, projectDir, snapshotPath)
+	cmd := exec.Command("go", "run", "-mod=mod", "-tags", pureBuildTags, "./"+filepath.Base(captureDir), orbPath, projectDir, snapshotPath)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "ORUBY_EVAL_COMPILER="+compiler)
 	fmt.Fprintln(os.Stderr, "Ibis Rails: capturing initialized application from bytecode")

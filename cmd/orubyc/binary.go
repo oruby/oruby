@@ -27,6 +27,11 @@ import (
 
 // orubySourceRoot is the ORuby source tree the binary is built from:
 // ORUBY_SRC, or the install prefix where it is one (an in-tree build).
+// pureBuildTags are the build tags of a pure-runtime Go build: sqlite_fts5
+// gives the cgo SQLite driver (mattn's, linked when cgo is on) the FTS5 the
+// sqlite3 gem's bundled SQLite has; the pure driver registers its own.
+const pureBuildTags = "oruby_pure,sqlite_fts5"
+
 func orubySourceRoot() (string, error) {
 	cands := []string{os.Getenv("ORUBY_SRC"), oruby.InstallPrefix()}
 	for _, c := range cands {
@@ -312,7 +317,7 @@ func buildPureExe(mrb *oruby.MrbState, prog, projectDir string, cfg *OrubyConfig
 			}
 		}
 	}
-	cmd := exec.Command("go", "build", "-tags", "oruby_pure", "-ldflags=-s -w", "-trimpath", "-o", exeOut, "./main")
+	cmd := exec.Command("go", "build", "-tags", pureBuildTags, "-ldflags=-s -w", "-trimpath", "-o", exeOut, "./main")
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(), "CGO_ENABLED="+cgoEnabled, "GOFLAGS=-mod=mod", "GOWORK=off")
 	out, err := cmd.CombinedOutput()

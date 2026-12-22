@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -45,6 +46,8 @@ type lockedGemSpec struct {
 	Name    string
 	Version string
 	Deps    []string
+	// GitDir is Bundler's checkout of a git source (bundler/gems/<repo>-<rev12>)
+	GitDir string
 }
 
 // orubyNativeGems lists gems that are either natively built into standalone ORuby
@@ -283,9 +286,25 @@ func parseGemfileLock(lockPath string) (map[string]*lockedGemSpec, error) {
 	lines := strings.Split(string(data), "\n")
 	inSpecs := false
 	var current *lockedGemSpec
+	// the current GIT section's checkout directory, "" in GEM and PATH
+	var section, gitRemote, gitRevision string
+	gitDir := func() string {
+		if section != "GIT" || gitRemote == "" || len(gitRevision) < 12 {
+			return ""
+		}
+		repo := strings.TrimSuffix(path.Base(strings.TrimRight(gitRemote, "/")), ".git")
+		return repo + "-" + gitRevision[:12]
+	}
 
 	for _, rawLine := range lines {
 		line := strings.TrimRight(rawLine, "\r")
+		if len(line) > 0 && line[0] != ' ' {
+			section, gitRemote, gitRevision = line, "", ""
+		} else if v, ok := strings.CutPrefix(line, "  remote: "); ok {
+			gitRemote = v
+		} else if v, ok := strings.CutPrefix(line, "  revision: "); ok {
+			gitRevision = v
+		}
 		if line == "  specs:" {
 			inSpecs = true
 			continue
@@ -308,7 +327,7 @@ func parseGemfileLock(lockPath string) (map[string]*lockedGemSpec, error) {
 			if existing, ok := specs[name]; ok {
 				current = existing
 			} else {
-				current = &lockedGemSpec{Name: name, Version: ver}
+				current = &lockedGemSpec{Name: name, Version: ver, GitDir: gitDir()}
 				specs[name] = current
 			}
 			continue
@@ -413,6 +432,9 @@ type resolvedGemDir struct {
 	Dir          string
 	GemRoot      string
 	RequirePaths []string
+	// Git marks a git checkout: a subdirectory with its own gemspec is
+	// another gem of the repository (rails's railties), packed on its own
+	Git bool
 }
 
 // compareGemVersionStrings compares two dotted version strings (e.g. "8.1.4.1" vs "8.0.4").
@@ -491,6 +513,28 @@ func findGemDir(name, exactVersion string, gemRoots []string) (*resolvedGemDir, 
 		}
 	}
 	return best, best != nil
+}
+
+// findGitGemDir locates a git-sourced gem in Bundler's checkout gitDir
+// (bundler/gems/<repo>-<rev12>) under gemRoots: the checkout itself, or the
+// subdirectory holding <name>.gemspec (a monorepo such as rails).
+func findGitGemDir(name, version, gitDir string, gemRoots []string) (*resolvedGemDir, bool) {
+	for _, root := range gemRoots {
+		base := filepath.Join(root, "bundler", "gems", gitDir)
+		if fi, err := os.Stat(base); err != nil || !fi.IsDir() {
+			continue
+		}
+		dirs := []string{base, filepath.Join(base, name)}
+		if m, _ := filepath.Glob(filepath.Join(base, "*", name+".gemspec")); len(m) > 0 {
+			dirs = append(dirs, filepath.Dir(m[0]))
+		}
+		for _, d := range dirs {
+			if _, err := os.Stat(filepath.Join(d, name+".gemspec")); err == nil {
+				return &resolvedGemDir{Name: name, Version: version, Dir: d, GemRoot: root, Git: true}, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // readInstalledGemspecInfo parses runtime dependencies and require_paths from an installed .gemspec file.
@@ -714,13 +758,18 @@ module Bundler
       next if (entry[:groups] & target_groups).empty?
       reqs = entry[:require]
       if reqs.nil?
+        # as Bundler's: only a missing file of the gem's own name is not an
+        # error (a LoadError from inside the gem is raised)
         begin
           Kernel.require(entry[:name])
-        rescue LoadError
+        rescue LoadError => e
+          raise if e.path && e.path != entry[:name]
           if entry[:name].include?("-")
+            namespaced = entry[:name].tr("-", "/")
             begin
-              Kernel.require(entry[:name].tr("-", "/"))
-            rescue LoadError
+              Kernel.require(namespaced)
+            rescue LoadError => e
+              raise if e.path && e.path != namespaced
             end
           end
         end
@@ -1062,9 +1111,9 @@ func resolveGemfileGemsWithPolicy(gemfilePath, projectRoot string, groups []stri
 			}
 		}
 
-		var lockedVer string
+		var lockedVer, lockedGit string
 		if spec, ok := lockedSpecs[name]; ok && spec != nil {
-			lockedVer = spec.Version
+			lockedVer, lockedGit = spec.Version, spec.GitDir
 			for _, dep := range spec.Deps {
 				enqueue(dep)
 			}
@@ -1095,7 +1144,14 @@ func resolveGemfileGemsWithPolicy(gemfilePath, projectRoot string, groups []stri
 			continue
 		}
 
-		gemDir, ok := findGemDir(name, lockedVer, gemRoots)
+		var gemDir *resolvedGemDir
+		ok := false
+		if lockedGit != "" {
+			gemDir, ok = findGitGemDir(name, lockedVer, lockedGit, gemRoots)
+		}
+		if !ok {
+			gemDir, ok = findGemDir(name, lockedVer, gemRoots)
+		}
 		if !ok {
 			if verbose {
 				fmt.Fprintf(os.Stderr, "orubyc: note: gem %q not found on disk (may be built-in or unused)\n", name)
@@ -1202,6 +1258,11 @@ func packGemfileGemsWithPolicy(
 				if shouldSkipGemFile(rel) {
 					return filepath.SkipDir
 				}
+				if g.Git {
+					if m, _ := filepath.Glob(filepath.Join(p, "*.gemspec")); len(m) > 0 {
+						return filepath.SkipDir
+					}
+				}
 				return nil
 			}
 			if info, iErr := d.Info(); iErr == nil {
@@ -1293,6 +1354,19 @@ func packGemfileGemsWithPolicy(
 				return nil, err
 			}
 		}
+		// libraries pure has no Go stand-in for, packed when the project or
+		// a gem of the bundle requires them
+		dirs := []string{projectRoot}
+		for _, g := range resolved {
+			dirs = append(dirs, g.Dir)
+		}
+		for _, lib := range optionalStdlib {
+			if anyFileRequires(dirs, lib) {
+				if err := packStdlibFeature(lib + ".rb"); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if err := filepath.WalkDir(filepath.Join(stdlib, "did_you_mean"), func(p string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() || filepath.Ext(p) != ".rb" {
 				return err
@@ -1311,8 +1385,10 @@ func packGemfileGemsWithPolicy(
 		// It stays bytecode in an AOT build (vmSupportFiles): compiled to
 		// Go, the cold parser library would add some 28 MB to the binary.
 		vmSupportFiles = nil
-		if projectUsesRipper(projectRoot) {
-			for _, feature := range []string{"ripper.rb", "ruby/prism.rb"} {
+		// a gem may need Prism too (Rails 8.2's ActionView::RenderParser
+		// requires "prism", the shim over Ruby::Prism)
+		if projectUsesRipper(projectRoot) || anyFileRequires(dirs[1:], "prism") {
+			for _, feature := range []string{"ripper.rb", "ruby/prism.rb", "prism.rb"} {
 				if _, err := os.Stat(filepath.Join(stdlib, feature)); err != nil {
 					return nil, fmt.Errorf("the project uses Ripper, but %s is not generated (run make bin in %s)", feature, root)
 				}
@@ -1368,6 +1444,47 @@ end
 var vmSupportFiles []string
 
 // rubyUsesRipper matches Ruby code that uses Ripper or Ruby::Prism.
+// optionalStdlib are lib/oruby libraries a pure bundle packs only when
+// required (anyFileRequires): resolv is surfguard's (Campfire).
+var optionalStdlib = []string{"resolv"}
+
+// anyFileRequires reports whether a .rb file under dirs (skipping the
+// project's tmp, log, node_modules and the like) requires feature.
+func anyFileRequires(dirs []string, feature string) bool {
+	re := regexp.MustCompile(`(?m)^\s*require\s*\(?\s*["']` + regexp.QuoteMeta(feature) + `["']`)
+	skip := map[string]bool{".git": true, "node_modules": true, "tmp": true, "log": true,
+		"storage": true, "public": true, "coverage": true, "test": true, "spec": true}
+	for _, root := range dirs {
+		if root == "" {
+			continue
+		}
+		found := false
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if p != root && (skip[d.Name()] || strings.HasPrefix(d.Name(), ".") || d.Name() == "vendor" && filepath.Dir(p) == root) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if filepath.Ext(p) != ".rb" {
+				return nil
+			}
+			if src, err := os.ReadFile(p); err == nil && re.Match(src) {
+				found = true
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
 var rubyUsesRipper = regexp.MustCompile(`\bRipper\b|\bRuby::Prism\b|require\s*\(?\s*["'](ripper|ruby/prism)["']`)
 
 // projectUsesRipper reports whether a Ruby file of the project (its own

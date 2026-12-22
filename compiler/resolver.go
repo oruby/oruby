@@ -426,13 +426,16 @@ func (r *DependencyResolver) resolveOrbBytes(absOrbPath, rootDir string, content
 		gemFiles[entry.Path] = true
 	}
 
+	// ORUBY_AOT_NONE=1 compiles only the entrypoint: everything else runs as
+	// bytecode, so a profile (pure_rbprof) sees every Ruby frame
+	aotNone := os.Getenv("ORUBY_AOT_NONE") == "1"
 	decoder := &Decoder{mrb: r.mrb, pureRuntime: r.pureRuntime}
 	for _, i := range order {
 		e := &orb.Entries[i]
 		if e.Kind != oruby.OrbKindMrb && e.Kind != oruby.OrbKindRuby {
 			continue
 		}
-		if i != epIdx && (vmFiles[e.Path] || (r.orbProjectOnly && strings.HasPrefix(e.Path, "gems/") && !gemFiles[e.Path])) {
+		if i != epIdx && (aotNone || vmFiles[e.Path] || (r.orbProjectOnly && strings.HasPrefix(e.Path, "gems/") && !gemFiles[e.Path])) {
 			continue
 		}
 		virtualPath := oruby.OrbVirtualRoot + "/0/" + filepath.ToSlash(e.Path)

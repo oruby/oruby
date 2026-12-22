@@ -300,3 +300,52 @@ end
 		t.Fatalf("got %s", got)
 	}
 }
+
+// Socket.tcp connects (redis-client probes its parameters at load time),
+// with or without a block.
+func TestSocketTCPPure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 4)
+				n, _ := c.Read(buf)
+				_, _ = c.Write(buf[:n])
+			}()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("socket"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.EvalString(fmt.Sprintf(`
+s = Socket.tcp("127.0.0.1", %[1]d, connect_timeout: 2)
+s.write("ping"); a = s.read(4); s.close
+b = Socket.tcp("127.0.0.1", %[1]d) { |t| t.write("pong"); t.read(4) }
+[a, b, Socket.respond_to?(:tcp)].inspect
+`, port), "tcp.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String(); got != `["ping", "pong", true]` {
+		t.Fatalf("got %s", got)
+	}
+}

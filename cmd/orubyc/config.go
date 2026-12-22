@@ -1114,7 +1114,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 		}
 		fmt.Printf("Generated Ibis Go project in %s\n", dir)
 		if cfg.Compiler.AOTScope == "all" {
-			fmt.Println("Build from that directory with CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOMEMLIMIT=1GiB go build -p 1 -tags oruby_pure ./main")
+			fmt.Println("Build from that directory with CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOMEMLIMIT=1GiB go build -p 1 -tags oruby_pure,sqlite_fts5 ./main")
 		}
 		return 0
 	}

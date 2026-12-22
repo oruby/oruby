@@ -57,7 +57,7 @@ func requireReadOnlySQLite(ctx context.Context, conn *sql.Conn, query string) er
 	})
 }
 
-func registerSQLiteFunction(conn *sql.Conn, name string, arity int, call func(...any) (any, error)) error {
+func registerSQLiteFunction(conn *sql.Conn, name string, arity int, deterministic bool, call func(...any) (any, error)) error {
 	var fn any
 	switch arity {
 	case 0:
@@ -74,7 +74,7 @@ func registerSQLiteFunction(conn *sql.Conn, name string, arity int, call func(..
 		fn = call
 	}
 	return conn.Raw(func(raw any) error {
-		return raw.(*sqlite.SQLiteConn).RegisterFunc(name, fn, false)
+		return raw.(*sqlite.SQLiteConn).RegisterFunc(name, fn, deterministic)
 	})
 }
 

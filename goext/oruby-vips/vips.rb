@@ -17,6 +17,12 @@ module Vips
     nil
   end
 
+  # ruby-vips's per-loader block (Campfire blocks VipsForeignLoadOpenslide):
+  # the Go backend has none of libvips's untrusted loaders to block
+  def self.block(_operation_name, _state)
+    nil
+  end
+
   def self.p2str(val)
     val.nil? ? "" : val.to_s
   end

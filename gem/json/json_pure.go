@@ -18,6 +18,7 @@ import (
 func init() {
 	pure.LazyGem("json", func(mrb *pure.MrbState) interface{} {
 		mod := mrb.DefineModule("JSON")
+		mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("2.10.2")) // as json.go
 		jsonErr := mrb.DefineClassUnder(mod, "JSONError", mrb.EStandardError())
 		mrb.DefineClassUnder(mod, "ParserError", jsonErr)
 		mrb.DefineClassUnder(mod, "GeneratorError", jsonErr)

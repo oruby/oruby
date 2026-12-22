@@ -158,6 +158,13 @@ func TestSQLite3StatementAndResultSetAndCustomFunc(t *testing.T) {
 			# Custom SQL function
 			db.create_function("double_it", 1) { |func, x| func.result = x * 2 }
 			raise "custom func" unless db.get_first_value("SELECT double_it(21)") == 42
+			# sqlite3-ruby 2.x define_function(_with_flags): the block's arity, its value
+			flags = SQLite3::Constants::TextRep::UTF8 | SQLite3::Constants::TextRep::DETERMINISTIC
+			db.define_function_with_flags("fold_it", flags) { |t| t&.downcase(:fold) }
+			raise "define_function_with_flags" unless db.get_first_value("SELECT fold_it('ÄB')") == "äb"
+			raise "define_function null" unless db.get_first_value("SELECT fold_it(NULL)").nil?
+			db.define_function("add_all") { |*a| a.sum }
+			raise "define_function" unless db.get_first_value("SELECT add_all(1, 2, 3)") == 6
 
 			# ForkSafety, Constants::Open, Pragmas, Statement#column_count
 			SQLite3::ForkSafety.suppress_warnings!

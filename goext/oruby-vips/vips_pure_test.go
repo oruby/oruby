@@ -46,7 +46,8 @@ r << back.width << back.height
 small = Vips::Image.black(40, 20).thumbnail_image(10)
 r << small.width << small.height
 r << img.crop(1, 1, 2, 2).width
+r << Vips.block("VipsForeignLoadOpenslide", true) << Vips.block_untrusted(true)
 r.inspect
 `
 
-const pureWant = `[4, 3, 1, "PNG", 4, 3, 10, 5, 2]`
+const pureWant = `[4, 3, 1, "PNG", 4, 3, 10, 5, 2, nil, nil]`

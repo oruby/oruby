@@ -14,7 +14,12 @@ import (
 
 	sqlite "github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 )
+
+// FTS5 on every connection, as the sqlite3 gem's bundled SQLite has it
+// (Campfire's message search)
+func init() { sqlite.AutoExtension(fts5.Register) }
 
 func openSQLite(dsn string) (*sql.DB, error) {
 	filename, query, hasQuery := strings.Cut(dsn, "?")
@@ -114,9 +119,13 @@ func requireReadOnlySQLite(ctx context.Context, conn *sql.Conn, query string) er
 	})
 }
 
-func registerSQLiteFunction(conn *sql.Conn, name string, arity int, call func(...any) (any, error)) error {
+func registerSQLiteFunction(conn *sql.Conn, name string, arity int, deterministic bool, call func(...any) (any, error)) error {
+	var flag sqlite.FunctionFlag
+	if deterministic {
+		flag = sqlite.DETERMINISTIC
+	}
 	return conn.Raw(func(raw any) error {
-		return raw.(driver.Conn).Raw().CreateFunction(name, arity, 0, func(ctx sqlite.Context, input ...sqlite.Value) {
+		return raw.(driver.Conn).Raw().CreateFunction(name, arity, flag, func(ctx sqlite.Context, input ...sqlite.Value) {
 			args := make([]any, len(input))
 			for i, val := range input {
 				switch val.Type() {

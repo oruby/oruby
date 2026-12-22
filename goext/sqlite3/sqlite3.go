@@ -191,6 +191,10 @@ func initSQLite3(mrb *rt.MrbState) any {
 	dbCls.DefineMethod("errcode", dbErrcode, mrb.ArgsNone())
 	dbCls.DefineMethod("errmsg", dbErrmsg, mrb.ArgsNone())
 	dbCls.DefineMethod("create_function", dbCreateFunction, mrb.ArgsArg(2, 1)|mrb.ArgsBlock())
+	// sqlite3-ruby 2.x: the block takes the SQL arguments and returns the
+	// result (arity from the block's)
+	dbCls.DefineMethod("define_function_with_flags", dbDefineFunction, mrb.ArgsReq(2)|mrb.ArgsBlock())
+	dbCls.DefineMethod("define_function", dbDefineFunction, mrb.ArgsReq(1)|mrb.ArgsBlock())
 
 	// SQLite3::ForkSafety (Rails 8.1 ActiveRecord SQLite3 adapter calls suppress_warnings!)
 	fsMod := mrb.DefineModuleUnder(mod, "ForkSafety")
@@ -199,91 +203,8 @@ func initSQLite3(mrb *rt.MrbState) any {
 	fsMod.DefineClassMethod("hook!", noop, mrb.ArgsNone())
 	fsMod.DefineClassMethod("discard", noop, mrb.ArgsNone())
 
-	// SQLite3::Constants::Open and SQLite3::Pragmas
-	loadSQLite3Ruby(mrb, `
-module SQLite3
-  module Constants
-    module Open
-      READONLY      = 0x00000001
-      READWRITE     = 0x00000002
-      CREATE        = 0x00000004
-      URI           = 0x00000040
-      MEMORY        = 0x00000080
-      NOMUTEX       = 0x00008000
-      FULLMUTEX     = 0x00010000
-      SHAREDCACHE   = 0x00020000
-      PRIVATECACHE  = 0x00040000
-      NOFOLLOW      = 0x01000000
-    end
-  end
-
-  module Pragmas
-    def get_boolean_pragma(name)
-      val = get_first_value("PRAGMA #{name}")
-      val == 1 || val == true || val.to_s.downcase == "on"
-    end
-
-    def set_boolean_pragma(name, mode)
-      case mode
-      when true, 1, "1", "on", "ON", "yes", "YES", "true", "TRUE", :on
-        execute("PRAGMA #{name} = ON")
-      when false, 0, "0", "off", "OFF", "no", "NO", "false", "FALSE", :off
-        execute("PRAGMA #{name} = OFF")
-      else
-        raise SQLite3::Exception, "unrecognized #{name} #{mode.inspect}"
-      end
-    end
-
-    def get_int_pragma(name)
-      get_first_value("PRAGMA #{name}").to_i
-    end
-
-    def set_int_pragma(name, value)
-      execute("PRAGMA #{name} = #{value.to_i}")
-    end
-
-    def get_enum_pragma(name)
-      get_first_value("PRAGMA #{name}")
-    end
-
-    def set_enum_pragma(name, value)
-      execute("PRAGMA #{name} = #{value}")
-    end
-
-    %w[
-      automatic_index case_sensitive_like cell_size_check checkpoint_fullfsync
-      defer_foreign_keys foreign_keys fullfsync ignore_check_constraints
-      legacy_alter_table legacy_file_format query_only read_uncommitted
-      recursive_triggers reverse_unordered_selects trusted_schema
-    ].each do |p|
-      define_method(p) { get_boolean_pragma(p) }
-      define_method("#{p}=") { |v| set_boolean_pragma(p, v) }
-    end
-
-    %w[
-      analysis_limit application_id busy_timeout cache_size cache_spill
-      hard_heap_limit incremental_vacuum journal_size_limit max_page_count
-      mmap_size page_size schema_version soft_heap_limit threads user_version
-      wal_autocheckpoint
-    ].each do |p|
-      define_method(p) { get_int_pragma(p) }
-      define_method("#{p}=") { |v| set_int_pragma(p, v) }
-    end
-
-    %w[
-      auto_vacuum encoding journal_mode locking_mode secure_delete
-      synchronous temp_store
-    ].each do |p|
-      define_method(p) { get_enum_pragma(p) }
-      define_method("#{p}=") { |v| set_enum_pragma(p, v) }
-    end
-  end
-
-  class Database
-    include Pragmas
-  end
-end
-`)
+	// SQLite3::Constants, SQLite3::Pragmas, SQLite3::FunctionProxy (sqlite3_ruby.rb)
+	loadSQLite3Ruby(mrb)
 
 	// SQLite3::Statement
 	stmtCls := rb.DataClass(mrb.DefineClassUnder(mod, "Statement", mrb.ObjectClass()))
@@ -1221,9 +1142,32 @@ func dbCreateFunction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if blk.IsNil() {
 		return mrb.Raise(mrb.EArgumentError(), "create_function requires a block")
 	}
-	name := mrb.String(args.Item(0))
-	arity := args.Item(1).Int()
+	return registerRubyFunction(mrb, self, d, mrb.String(args.Item(0)), int(args.Item(1).Int()), false, blk.Value(), true)
+}
 
+// dbDefineFunction is define_function(name) and
+// define_function_with_flags(name, flags): the block's arity is the
+// function's, its arguments the SQL ones, its value the result.
+func dbDefineFunction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	d := requireOpenDB(mrb, self)
+	if d == nil {
+		return mrb.NilValue()
+	}
+	args, blk := mrb.GetArgsWithBlock()
+	if blk.IsNil() {
+		return mrb.Raise(mrb.EArgumentError(), "define_function requires a block")
+	}
+	deterministic := args.Len() > 1 && args.Item(1).Int()&0x800 != 0
+	arity := int(mrb.Call(blk.Value(), "arity").Int())
+	if arity < 0 {
+		arity = -1
+	}
+	return registerRubyFunction(mrb, self, d, mrb.String(args.Item(0)), arity, deterministic, blk.Value(), false)
+}
+
+// registerRubyFunction makes the block an SQL function of d. With proxy
+// (create_function) it gets a FunctionProxy first and sets its result.
+func registerRubyFunction(mrb *rt.MrbState, self rt.Value, d *sqliteDB, name string, arity int, deterministic bool, blk rt.Value, proxy bool) rt.MrbValue {
 	// Keep the Ruby block reachable on the database object.
 	funcs := mrb.IVGet(self, mrb.Intern("@__functions"))
 	if funcs.IsNil() {
@@ -1233,21 +1177,24 @@ func dbCreateFunction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	mrb.AryPush(funcs, blk)
 
 	callRuby := func(goArgs ...any) (any, error) {
-		rbArgs := make([]any, len(goArgs))
-		for i, a := range goArgs {
-			rbArgs[i] = sqlToRuby(mrb, a)
+		allArgs := make([]rt.Value, 0, len(goArgs)+1)
+		var proxyObj rt.Value
+		if proxy {
+			proxyCls := mrb.ClassGetUnder(mrb.ModuleGet("SQLite3"), "FunctionProxy")
+			p, err := rt.Funcall(mrb, proxyCls.Value(), "new")
+			if err != nil {
+				return nil, err
+			}
+			proxyObj = p
+			allArgs = append(allArgs, proxyObj)
 		}
-		proxyCls := mrb.ClassGetUnder(mrb.ModuleGet("SQLite3"), "FunctionProxy")
-		proxyObj, err := rt.Funcall(mrb, proxyCls.Value(), "new")
-		if err != nil {
-			return nil, err
+		for _, a := range goArgs {
+			if b, ok := a.([]byte); ok && b == nil {
+				a = nil // the cgo driver's NULL (an empty BLOB is a non-nil slice)
+			}
+			allArgs = append(allArgs, sqlToRuby(mrb, a))
 		}
-		allArgs := make([]rt.Value, 0, len(rbArgs)+1)
-		allArgs = append(allArgs, proxyObj)
-		for _, a := range rbArgs {
-			allArgs = append(allArgs, mrb.Value(a))
-		}
-		ret, yerr := rt.YieldArgv(mrb, blk.Value(), allArgs)
+		ret, yerr := rt.YieldArgv(mrb, blk, allArgs)
 		if yerr != nil {
 			return nil, yerr
 		}
@@ -1256,13 +1203,13 @@ func dbCreateFunction(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			mrb.ExcClear()
 			return nil, errors.New(mrb.String(mrb.Call(exc.Value(), "message")))
 		}
-		if mrb.Call(proxyObj, "__set?").Bool() {
+		if proxy && mrb.Call(proxyObj, "__set?").Bool() {
 			ret = mrb.Call(proxyObj, "result")
 		}
 		return rubyToSQL(mrb, ret)
 	}
 
-	if err := registerSQLiteFunction(d.conn, name, int(arity), callRuby); err != nil {
+	if err := registerSQLiteFunction(d.conn, name, arity, deterministic, callRuby); err != nil {
 		return raiseSQLiteError(mrb, d, err)
 	}
 	d.functionsRegistered = true

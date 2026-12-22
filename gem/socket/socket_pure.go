@@ -650,6 +650,49 @@ func init() {
 			}
 			return sock
 		}, mrb.ArgsAny())
+		// Socket.tcp(host, port, local_host = nil, local_port = nil,
+		// connect_timeout:, resolv_timeout:, open_timeout:, fast_fallback:):
+		// a connected TCPSocket here (MRI's is a Socket; both are IO with the
+		// same reads and writes). A local address is not supported.
+		sockCls.DefineClassMethod("tcp", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+			args := mrb.GetArgs()
+			var timeout pure.Value
+			if n := len(args); n > 0 && args[n-1].IsHash() {
+				opts := args[n-1]
+				args = args[:n-1]
+				for _, k := range []string{"connect_timeout", "open_timeout"} {
+					if v := mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern(k))); !v.IsNil() {
+						timeout = v
+						break
+					}
+				}
+			}
+			if len(args) < 2 || len(args) > 4 {
+				return mrb.Raise(mrb.EArgumentError(), fmt.Sprintf("wrong number of arguments (given %d, expected 2..4)", len(args)))
+			}
+			if len(args) > 2 && !args[2].IsNil() {
+				return mrb.Raise(mrb.ENotImpError(), "Socket.tcp with a local address is not supported")
+			}
+			newArgs := []pure.Value{args[0], args[1]}
+			if !timeout.IsNil() && timeout != 0 {
+				opts := mrb.HashNew()
+				mrb.HashSet(opts, mrb.SymbolValue(mrb.Intern("connect_timeout")), timeout)
+				newArgs = append(newArgs, opts)
+			}
+			sock, err := mrb.Funcall(tcpSock.Value(), "new", newArgs...)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if blk := mrb.GetArgsBlock(); !blk.IsNil() {
+				res, err := mrb.Yield(blk, sock.Value())
+				_, _ = mrb.Funcall(sock, "close")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return res
+			}
+			return sock
+		}, mrb.ArgsAny())
 
 		// TCPServer
 		pure.MrbSetInstanceTT(tcpSrv, pure.MrbTTCData)

@@ -4,6 +4,7 @@ package sqlite3_test
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -192,4 +193,67 @@ func TestSQLite3SharedPoolConcurrentPure(t *testing.T) {
 		t.Fatalf("got %d rows, want %d", cnt, workers*iters)
 	}
 	_, _ = mrbCheck.Funcall(dbC, "close")
+}
+
+// sqlite3-ruby 2.x's define_function(_with_flags) and TextRep (Campfire
+// registers unicode_casefold with them).
+func TestSQLite3DefineFunctionPure(t *testing.T) {
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("sqlite3"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.EvalString(`
+db = SQLite3::Database.new(":memory:")
+flags = SQLite3::Constants::TextRep::UTF8 | SQLite3::Constants::TextRep::DETERMINISTIC
+db.define_function_with_flags("fold_it", flags) { |t| t&.downcase(:fold) }
+db.define_function("add_all") { |*a| a.sum }
+db.create_function("double_it", 1) { |func, x| func.result = x * 2 }
+[db.get_first_value("SELECT fold_it('ÄB')"), db.get_first_value("SELECT fold_it(NULL)"),
+ db.get_first_value("SELECT add_all(1, 2, 3)"), db.get_first_value("SELECT double_it(21)")].inspect
+`, "define_function.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String(); got != `["äb", nil, 6, 42]` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// FTS5 is there, as in the sqlite3 gem's bundled SQLite (Campfire's search)
+func TestSQLite3FTS5Pure(t *testing.T) {
+	if fts5Missing != "" {
+		t.Skip(fts5Missing)
+	}
+	compiler := filepath.Join("..", "..", "bin", "orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("sqlite3"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := mrb.EvalString(`
+db = SQLite3::Database.new(":memory:")
+db.execute("CREATE VIRTUAL TABLE docs USING fts5(body, tokenize='porter')")
+db.execute("INSERT INTO docs(rowid, body) VALUES (1, 'benchmarks are running'), (2, 'nothing here')")
+db.execute("SELECT rowid FROM docs WHERE docs MATCH 'benchmark'").inspect
+`, "fts5.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String(); got != `[[1]]` {
+		t.Fatalf("got %s", got)
+	}
 }

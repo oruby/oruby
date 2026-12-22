@@ -66,6 +66,7 @@ rescue JSON::ParserError
   trailing = true
 end
 raise "trailing" unless trailing
+raise "version" unless JSON::VERSION.to_i >= 2 # multi_json reads it
 `)
 }
 

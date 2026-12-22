@@ -120,7 +120,7 @@ func generateIbisProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Orub
 	}
 	// Resolve the pure dependency graph now so an ordinary go build can use
 	// the generated module without rewriting go.mod.
-	list := exec.Command("go", "list", "-mod=mod", "-deps", "-tags", "oruby_pure", "./main")
+	list := exec.Command("go", "list", "-mod=mod", "-deps", "-tags", pureBuildTags, "./main")
 	list.Dir = dir
 	list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
 	var stderr strings.Builder
