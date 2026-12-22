@@ -2465,6 +2465,26 @@ p Pg.new(2).instance_variables
 class Ad; def extra = :e; end
 p Pg.new(3).extra
 `, "[:@a]\n:e\n"},
+	// prepend checks only the class's own prepended modules: a module its
+	// superclass prepends is prepended to it again (Rails' UrlHelper and
+	// OptimizedUrlHelper patched by one module); include skips it
+	// GC.stat has MRI's :time (ms in GC) and the collection counts
+	{"gc-stat-time-and-counts", `
+n = GC.stat(:major_gc_count)
+GC.start
+p GC.stat(:time).is_a?(Integer), GC.stat[:major_gc_count] > n, GC.stat.key?(:minor_gc_count)
+`, "true\ntrue\ntrue\n"},
+	{"prepend-module-also-prepended-to-superclass", `
+module M; def f = [:m, *super]; end
+class A; def f = [:a]; end
+class B < A; def f = [:b, *super]; end
+A.prepend(M); B.prepend(M); B.prepend(M)
+p B.new.f, B.ancestors.take(4)
+module I; end
+class C; include I; end
+class D < C; include I; end
+p D.ancestors.take(4)
+`, "[:m, :b, :m, :a]\n[M, B, M, A]\n[D, C, I, Object]\n"},
 	// a Struct's or Data's #hash is Go code, and a hash key or an Array's
 	// hash must use it (Arel's attribute nodes are Structs: Rails' where
 	// clauses hashed by identity)

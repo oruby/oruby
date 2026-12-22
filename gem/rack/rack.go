@@ -515,6 +515,14 @@ func (s *rackServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	s.serveRubyHTTP(w, r)
 }
 
+// otherRubyThreads reports whether the interpreter runs Ruby threads
+// besides the main one (pure only: the cgo runtime always dispatches through
+// the main loop).
+func (s *rackServer) otherRubyThreads() bool {
+	t, ok := any(s.mrb).(interface{ OtherRubyThreads() bool })
+	return ok && t.OtherRubyThreads()
+}
+
 func (s *rackServer) serveRubyHTTP(w http.ResponseWriter, r *http.Request) {
 	var body []byte
 	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
@@ -528,7 +536,11 @@ func (s *rackServer) serveRubyHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var resp rackResponse
-	if s.blocking {
+	if s.blocking || s.otherRubyThreads() {
+		// with Ruby threads besides the main one, the request goes to the
+		// main thread's loop (srvRunBlocking), which waits for the
+		// interpreter its turn: run here, it would run on whichever
+		// thread's context is current
 		req := rackRequest{w: w, r: r, body: body, respCh: make(chan rackResponse, 1)}
 		select {
 		case s.reqCh <- req:

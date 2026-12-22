@@ -1072,13 +1072,22 @@ func (mrb *MrbState) PrependModule(c, m *RClass) {
 		c.super = orig
 		mrb.wbBasic(&c.RBasic, &orig.RBasic)
 	}
-	mrb.includeModuleAt(c, c, m)
+	mrb.insertModules(c, c, m, true)
 	if c.tt == MrbTTModule {
 		mrb.propagateInclude(c, m, true)
 	}
 }
 
 func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
+	mrb.insertModules(c, ins, m, false)
+}
+
+// insertModules puts m and the modules m includes into c's chain after
+// ins, skipping each one c already has. Include looks through c's whole
+// chain (superclasses too); prepend only through c's own prepended
+// modules, down to its origin (MRI's search_super): a module a superclass
+// prepends is prepended to a subclass again.
+func (mrb *MrbState) insertModules(c, ins, m *RClass, prepend bool) {
 	var mods []*RClass
 	for k := m; k != nil; k = k.super {
 		if k.flags&classIsPrepended != 0 {
@@ -1091,7 +1100,7 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 		}
 	}
 	for _, mod := range mods {
-		if mrb.includes(c, mod) {
+		if prepend && mrb.prependedTo(c, mod) || !prepend && mrb.includes(c, mod) {
 			continue
 		}
 		orig := originClass(mod)
@@ -1109,6 +1118,17 @@ func (mrb *MrbState) includeModuleAt(c, ins, m *RClass) {
 	}
 	mrb.methodsChanged(c)
 	mrb.constSerial++ // c's constants now include mod's
+}
+
+// prependedTo reports whether mod is among c's prepended modules (between
+// c and its origin).
+func (mrb *MrbState) prependedTo(c, mod *RClass) bool {
+	for k := c.super; k != nil && k.flags&classIsOrigin == 0; k = k.super {
+		if k.tt == MrbTTIClass && k.classID == classIDOf(mod) {
+			return true
+		}
+	}
+	return false
 }
 
 func (mrb *MrbState) includes(c, mod *RClass) bool {

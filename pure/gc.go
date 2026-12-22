@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -354,6 +355,8 @@ func (mrb *MrbState) FullGC() {
 	if n <= 1 {
 		return
 	}
+	mrb.gcMajor++
+	defer mrb.gcTimed(time.Now())
 	words := (n + 63) / 64
 	if cap(mrb.gcMarks) < words {
 		mrb.gcMarks = make([]uint64, words)

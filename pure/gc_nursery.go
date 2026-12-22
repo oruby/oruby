@@ -2,6 +2,7 @@ package pure
 
 import (
 	"reflect"
+	"time"
 	"unsafe"
 )
 
@@ -202,6 +203,9 @@ func (mrb *MrbState) MinorGCIfNeeded(minAlloc int) {
 
 // MinorGC collects only objects allocated since nurseryStart (the request
 // nursery) and truncates mrb.objs back to the highest surviving slot.
+// gcTimed adds the time since t0 to the GC time (GC.stat :time).
+func (mrb *MrbState) gcTimed(t0 time.Time) { mrb.gcNanos += int64(time.Since(t0)) }
+
 func (mrb *MrbState) MinorGC() {
 	start := mrb.nurseryStart
 	n := uint32(len(mrb.objs))
@@ -212,6 +216,8 @@ func (mrb *MrbState) MinorGC() {
 		rbProfGCStart(mrb)
 		defer rbProfGCEnd(mrb)
 	}
+	mrb.gcMinor++
+	defer mrb.gcTimed(time.Now())
 
 	nurseryLen := int(n - start)
 	words := (nurseryLen + 63) / 64

@@ -152,7 +152,7 @@ def main():
     for r in range(1, a.rounds + 1):
         for name, server, extra in variants:
             sv = servers[server]
-            env = dict(os.environ, **sv.get("env", {}), **extra)
+            env = {**os.environ, **sv.get("env", {}), **extra}
             cmd = sv["cmd"].replace("{port}", str(port)).replace("{here}", HERE)
             log = os.path.join(a.logs, f"ibis-gate-{cfg.get('name', 'app')}-{name}.log")
             with open(log, "w") as lf:

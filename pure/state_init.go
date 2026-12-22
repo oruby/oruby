@@ -314,6 +314,14 @@ func (mrb *MrbState) initGC() {
 		h := mrb.HashNew()
 		mrb.HashSet(h, SymbolValue(mrb.Intern("count")), IntValue(int64(ms.NumGC)))
 		mrb.HashSet(h, SymbolValue(mrb.Intern("heap_live_slots")), IntValue(int64(ms.HeapObjects)))
+		// as MRI: milliseconds in GC (here the interpreter's own collections;
+		// Go's collector runs concurrently), and the collections by kind
+		mrb.HashSet(h, SymbolValue(mrb.Intern("time")), IntValue(mrb.gcNanos/1e6))
+		mrb.HashSet(h, SymbolValue(mrb.Intern("major_gc_count")), IntValue(int64(mrb.gcMajor)))
+		mrb.HashSet(h, SymbolValue(mrb.Intern("minor_gc_count")), IntValue(int64(mrb.gcMinor)))
+		if k := mrb.GetArgsFirst(); k.Type() == MrbTTSymbol {
+			return mrb.HashGet(h, k)
+		}
 		return h
 	}, ArgsOpt(1))
 }

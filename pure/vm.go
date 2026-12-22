@@ -152,6 +152,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 		{
 			in := fs.cd.insns[pc]
 			op := in.op()
+			if opStatEnabled {
+				opStatCounts[op&0x1ff]++
+			}
 
 			switch op {
 			case OpNOP:

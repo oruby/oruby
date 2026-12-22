@@ -189,6 +189,10 @@ type MrbState struct {
 	gcLive         int
 	gcAllocSinceGC int
 	gcThreshold    int
+	// gcNanos is the time spent in FullGC and MinorGC, gcMajor and gcMinor
+	// their counts (GC.stat :time, :major_gc_count, :minor_gc_count)
+	gcNanos          int64
+	gcMajor, gcMinor int
 	// rngMT is the default random generator (Kernel#rand, Random.rand,
 	// Array#shuffle/#sample; random.go), its seed Random's hidden __seed
 	rngMT *mt19937

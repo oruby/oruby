@@ -158,6 +158,24 @@ func callProfClassName(mrb *MrbState, c *RClass) (name string) {
 			name = fmt.Sprintf("<class %p>", c)
 		}
 	}()
+	return callProfSafeName(mrb, c)
+}
+
+// callProfSafeName names c without running Ruby: the table holds classes
+// whose objects may have been collected since, so a singleton class is named
+// by its attached class or module, or by its object's class.
+func callProfSafeName(mrb *MrbState, c *RClass) string {
+	switch {
+	case c == nil:
+		return ""
+	case c.tt == MrbTTIClass:
+		return callProfSafeName(mrb, c.Class())
+	case c.tt == MrbTTSClass:
+		if a := c.attached; a.Type() == MrbTTClass || a.Type() == MrbTTModule || a.Type() == MrbTTSClass {
+			return "#<Class:" + callProfSafeName(mrb, (*RClass)(unsafePointer(a.basic()))) + ">"
+		}
+		return "#<Class:#<" + callProfSafeName(mrb, realClass(c)) + ">>"
+	}
 	return mrb.ClassName(c)
 }
 

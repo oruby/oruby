@@ -61,6 +61,9 @@ type threadScheduler struct {
 	// running thread got the interpreter (Unix nanoseconds)
 	tickStop   chan struct{}
 	sliceStart atomic.Int64
+	// nlive is len(live), readable from goroutines that do not own the
+	// interpreter (OtherRubyThreads)
+	nlive atomic.Int32
 }
 
 // Requests in MrbState.intr, served by safepoint.
@@ -379,6 +382,7 @@ func threadStart(mrb *MrbState, self Value) Value {
 		s.live = append(s.live, s.main)
 	}
 	s.live = append(s.live, t)
+	s.nlive.Store(int32(len(s.live)))
 	mrb.startSliceTicker()
 	go mrb.runThread(t, body.proc(), args, kw)
 	return self
@@ -413,6 +417,7 @@ func (s *threadScheduler) finish(t *rubyThread) *rubyThread {
 	t.fiber.cxt = nil
 	index := slices.Index(s.live, t)
 	s.live = slices.Delete(s.live, index, index+1)
+	s.nlive.Store(int32(len(s.live)))
 	if len(s.live) <= 1 {
 		s.stopSliceTicker()
 	}
@@ -602,6 +607,28 @@ func (s *threadScheduler) hasOtherRunnableOrSoon(current *rubyThread, horizon ti
 	return false
 }
 
+// OtherRubyThreads reports whether Ruby threads besides the main one are
+// alive. Safe from any goroutine: a host that runs Ruby from its own
+// goroutines (the Rack server's direct dispatch) must then hand the work to
+// the main thread, which the scheduler gives the interpreter, instead of
+// running it on whichever thread's context is current.
+func (mrb *MrbState) OtherRubyThreads() bool { return mrb.threads.nlive.Load() > 1 }
+
+// earliestOtherDeadline is the soonest wake-up of a thread other than
+// current that sleeps until a deadline (ok false when none does).
+func (s *threadScheduler) earliestOtherDeadline(current *rubyThread) (time.Time, bool) {
+	var earliest time.Time
+	for _, t := range s.live {
+		if t == nil || t == current || t.wait == nil || t.wait.deadline.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || t.wait.deadline.Before(earliest) {
+			earliest = t.wait.deadline
+		}
+	}
+	return earliest, !earliest.IsZero()
+}
+
 // Blocking runs a Go-only operation while other Ruby threads can run. The
 // caller must read or mutate Ruby state outside fn, as with ORuby's GVL.
 func (mrb *MrbState) Blocking(fn func()) {
@@ -611,7 +638,18 @@ func (mrb *MrbState) Blocking(fn func()) {
 		rbProfPollCaller(mrb)
 		defer rbProfPollCaller(mrb)
 	}
-	if len(mrb.threads.live) <= 1 || mrb.threads.closing || !mrb.threads.hasOtherRunnableOrSoon(mrb.c.thread, 50*time.Millisecond) {
+	if len(mrb.threads.live) <= 1 || mrb.threads.closing {
+		fn()
+		return
+	}
+	// No other thread is runnable soon: keep the interpreter while fn runs
+	// (a short read costs no hand-off), but only until the next sleeper's
+	// deadline. Past it, hand the interpreter over as below, or a thread
+	// that sleeps beside a long wait (a server waiting for its next
+	// request) would never run again.
+	inline := !mrb.threads.hasOtherRunnableOrSoon(mrb.c.thread, 50*time.Millisecond)
+	deadline, sleeper := mrb.threads.earliestOtherDeadline(mrb.c.thread)
+	if inline && !sleeper {
 		fn()
 		return
 	}
@@ -624,8 +662,20 @@ func (mrb *MrbState) Blocking(fn func()) {
 		}()
 		fn()
 	}()
-	if _, err := mrb.waitThreadFor(threadWait{event: done}); err != nil {
-		panic(err)
+	finished := false
+	if inline {
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case <-done:
+			finished = true
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	if !finished {
+		if _, err := mrb.waitThreadFor(threadWait{event: done}); err != nil {
+			panic(err)
+		}
 	}
 	if panicked != nil {
 		panic(panicked)

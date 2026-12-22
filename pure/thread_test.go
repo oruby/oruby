@@ -67,6 +67,35 @@ Thread.pass
 	}
 }
 
+// A thread that sleeps longer than the inline horizon still runs while the
+// main thread waits in Blocking for longer than that sleep (a server waiting
+// for its next request beside a periodic background thread).
+func TestThreadBlockingLongWaitLetsSleeperRun(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	// a Go method that waits in Blocking, called from Ruby as a server's
+	// loop waits for its next request
+	mrb.DefineMethodV(mrb.kernelModule, "wait_in_go", func(mrb *MrbState, _ Value) Value {
+		mrb.Blocking(func() { time.Sleep(650 * time.Millisecond) })
+		return nilValue
+	}, ArgsNone())
+	v, err := mrb.LoadIrepBytes(compile(t, `
+$ticks = 0
+bg = Thread.new { loop { $ticks += 1; sleep 0.1 } }
+sleep 0.02 # bg runs and goes to sleep for 0.1 s, longer than the inline horizon
+wait_in_go
+n = $ticks
+bg.kill
+n
+`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.IsInt() || v.Int() < 4 {
+		t.Fatalf("the sleeper ran %s times during a 650 ms Blocking wait; want >= 4", mrb.inspectString(v))
+	}
+}
+
 // runWithin runs src (run) and fails the test if it takes longer than d: a
 // missing preemption shows as a hang.
 func runWithin(t *testing.T, d time.Duration, src string) string {

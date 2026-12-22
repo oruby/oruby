@@ -299,12 +299,71 @@ pure bugs the gate found (fixed, with tests in `pure/vm_test.go`):
 - Data lacked `==`, `eql?`, `hash`, `inspect`, `with`, `deconstruct` and
   `deconstruct_keys`; hash patterns (`in {x:}`) failed on any receiver
   (`Hash#__pat_values`, `#__except` were not ported).
-- Open: a `Thread` started from a boot hook breaks request handling (Go
-  panic in `Rails::Application#env_config`).
+- A `Thread` started beside the server broke request handling: with one
+  worker, requests were dispatched straight from Go's HTTP goroutines and
+  ran on whichever Ruby thread's context was current (Go panic in
+  `Rails::Application#env_config`). They now go to the main thread's loop
+  while other Ruby threads live (`MrbState.OtherRubyThreads`). `Blocking`
+  kept the interpreter inline while the server waited for requests, so a
+  thread sleeping longer than 50 ms never ran again; it now hands over at
+  the next sleeper's deadline. With a background thread requests cost ~3%.
+- `prepend` of a module that a superclass already prepends was skipped
+  (MRI prepends it again; only `include` searches superclasses).
+
+**Render and URL ceilings (2026-12-22).** Campfire's render machinery
+bucket (3.25 ms) is diffuse like the others: lookup (path set search,
+resolver, details keys) about 0.7 ms, partial and template rendering,
+`dom_id`, none above 0.21 ms. URL generation (1.38 ms) is concentrated in
+the named-route helper and Journey's formatter.
+
+| fake | Ducien | Campfire |
+|---|---|---|
+| URL per route: the helper's result for equal route, args (`to_param`), options and url_options | +1.4% (-0.3 ms p50) | +8.3% (-2.5 ms p50; base ran low, ~+4-8%) |
+| template lookup: the path set's result for equal name, prefixes, partial, details key, locals | within noise | +4.2%, within noise |
+
+A prepared URL formatter per optimized route is the only candidate so far
+with a measurable ceiling, and only on Campfire.
 
 ### Later
 
 Memory per worker (~250 MB) by sharing code between workers.
+
+**Where pure's time goes (2026-12-22).** The comparison that matters is
+MRI's interpreter, not YJIT: at one client YJIT barely helps (Ducien 122
+req/s interpreted, 128 with YJIT; Campfire 51.5 and 50.5), and both are
+1.6x (Ducien) and 2.1x (Campfire) pure's 75 and 25 req/s.
+
+Per request, counted with `-tags pure_callprof` and `-tags pure_opstat`
+(`OpStatDump`), the counts gathered on the interpreter by a staging thread:
+
+| | Ducien | Campfire |
+|---|---|---|
+| instructions | 370k | 1.46M |
+| sends | 95k (36k to bytecode, 58k to Go) | 354k |
+| `Proc#call` | 330 | 1,369 |
+| pure's own GC (`GC.stat(:time)`) | 0.43 ms | 1.8 ms |
+
+`MOVE`, `RETURN`, the sends and jumps are 60% of the instructions. Calls cost
+2.2-2.4x MRI's interpreter (micro loops: plain call 18.5 vs 7.6 ns, yield
+62 vs 19, `super(x)` 97 vs 24, a two-key Hash literal 48 vs 11). Multiplying
+those gaps by the counts explains only ~0.6 ms of Ducien's ~6.5 ms gap, and
+no item tried here (inline `Proc#call`, arithmetic refinement check,
+`CallInfo` init) is worth more than 1-3%: the cost is per instruction
+everywhere.
+
+Compiled code does not have that cost (`PURE_AOT_BENCH=1 go test -run
+TestAOTBenchmarks ./pure`): Fib25 0.48 ms compiled, 6.65 interpreted, 3.89
+MRI; DeepDispatch 1.79 / 3.78 / 2.51; Blocks 0.16 / 0.78 / 0.39. But the Ibis
+target compiles only the app (`aot_scope: app` is its default): the gate
+builds compile Ducien's 679 own files and no gem, and only 0.14% of
+Ducien's sends reach compiled methods. Compiling the app alone gives 0%.
+
+`--aot-scope=all` compiles 5,273 files (Rails included; bounded, larger
+files stay bytecode): a 556 MB binary, 253 s Go build at 3.8 GB RSS. It boots
+but does not work: signed-in pages see `current_user` nil (500), and under
+load compiled `Concurrent::Map#each_value` (pool_manager) panics with a Go
+nil dereference. On pages without sign-in pure runs 439 req/s and MRI's
+interpreter 772 (1.76x).
 
 ## Rules for every wave
 
