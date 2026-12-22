@@ -185,14 +185,15 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		// cache keys on [sql, binds], and equal binds are different objects.
 		return hashKey{tt: MrbTTObject, n: mrb.aryDigest(ary.a, seen), s: "#"}, false
 	}
-	// objects with a user #hash
+	// objects with their own #hash, in Ruby or in Go (Struct, Data): only
+	// Kernel#hash is identity
 	mid := mrb.sym.hash
 	m, owner := mrb.FindMethod(mrb.ClassOf(k), mid)
 	if m.special == methodHashDigest {
 		if n, err := mrb.hashDigest(k.hash()); err == nil {
 			return hashKey{tt: MrbTTObject, n: uint64(n), s: "#"}, false
 		}
-	} else if m.Defined() && (m.rubyCode() || k.Type() == MrbTTHash) && realOwner(owner) != mrb.kernelModule {
+	} else if m.Defined() && realOwner(owner) != mrb.kernelModule {
 		if v, err := mrb.callFoundMethod(k, mid, m, owner, nil, nil); err == nil && v.IsInt() {
 			return hashKey{tt: MrbTTObject, n: uint64(v.Int()), s: "#"}, false
 		}

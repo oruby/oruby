@@ -361,7 +361,9 @@ func (c *RClass) addDependent(d *RClass) {
 
 // methodsChanged invalidates the lookups that pass through c: c's own and
 // those of every class depending on it, transitively (the per-class
-// version of mruby's mrb_mc_clear_by_class).
+// version of mruby's mrb_mc_clear_by_class). A lookup can also start at an
+// included module's iclass in a dependent's chain (super from a method of
+// the dependent): those iclasses are invalidated with their class.
 func (mrb *MrbState) methodsChanged(c *RClass) {
 	serial := mrb.newSerial()
 	stack := []*RClass{c}
@@ -371,11 +373,9 @@ func (mrb *MrbState) methodsChanged(c *RClass) {
 		if k.serial == serial {
 			continue // reached twice (a module included along two paths)
 		}
-		k.serial = serial
-		k.resolved = nil
-		if k.resolvedInlineLen > 0 {
-			clear(k.resolvedInline[:k.resolvedInlineLen])
-			k.resolvedInlineLen = 0
+		k.forgetLookups(serial)
+		for ic := k.super; ic != nil && ic.tt == MrbTTIClass && ic.serial != serial; ic = ic.super {
+			ic.forgetLookups(serial)
 		}
 		live := k.dependents[:0]
 		for _, w := range k.dependents {
@@ -386,6 +386,17 @@ func (mrb *MrbState) methodsChanged(c *RClass) {
 		}
 		clear(k.dependents[len(live):])
 		k.dependents = live
+	}
+}
+
+// forgetLookups drops k's cached lookups and moves its serial, so that
+// the call sites keyed on k miss.
+func (k *RClass) forgetLookups(serial uint32) {
+	k.serial = serial
+	k.resolved = nil
+	if k.resolvedInlineLen > 0 {
+		clear(k.resolvedInline[:k.resolvedInlineLen])
+		k.resolvedInlineLen = 0
 	}
 }
 

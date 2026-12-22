@@ -319,6 +319,10 @@ func init() {
 			}},
 	}
 	idiomCounters = make([]idiomCounter, len(callSiteIdioms))
+	idiomSkips = make([]bool, len(callSiteIdioms))
+	for i := range callSiteIdioms {
+		idiomSkips[i] = idiomSkipped(callSiteIdioms[i].name)
+	}
 }
 
 // pickErbInvoker chooses a catalog entry's Go body for a call site being
@@ -334,6 +338,9 @@ func (mrb *MrbState) pickErbInvoker(cls, owner *RClass, kind int, mid MrbSym, cc
 	ef.refresh(mrb)
 	s := idiomSite{cls: cls, owner: owner, mid: mid, argc: cc, m: m}
 	for i := range callSiteIdioms {
+		if idiomSkips[i] {
+			continue
+		}
 		if inv := callSiteIdioms[i].pick(mrb, ef, &s); inv != nil {
 			if idiomCounting {
 				return countedIdiom(i, inv)
@@ -351,14 +358,27 @@ type idiomCounter struct {
 }
 
 var (
-	idiomsOff      = os.Getenv("ORUBY_IDIOMS") == "off"
+	idiomsOff = os.Getenv("ORUBY_IDIOMS") == "off"
+	// ORUBY_IDIOMS_SKIP=a,b turns off the entries whose name contains a or b
+	// (one entry's gate: the app with and without it)
+	idiomSkip      = os.Getenv("ORUBY_IDIOMS_SKIP")
 	idiomStatsPath = os.Getenv("ORUBY_IDIOM_STATS")
 	// idiomCounting: call sites filled from now on count their calls
 	// (tests turn it on without a file)
 	idiomCounting = idiomStatsPath != ""
 	idiomCounters []idiomCounter // one per callSiteIdioms entry (init)
+	idiomSkips    []bool         // idiomSkipped per entry (init): sites are picked often
 	idiomDumpOnce sync.Once
 )
+
+func idiomSkipped(name string) bool {
+	for _, part := range strings.Split(idiomSkip, ",") {
+		if part = strings.TrimSpace(part); part != "" && strings.Contains(name, part) {
+			return true
+		}
+	}
+	return false
+}
 
 // countedIdiom wraps entry i's invoker to count its calls; the entry being
 // run is in mrb.idiomCur, where fallbackErbInvoker counts a fallback.

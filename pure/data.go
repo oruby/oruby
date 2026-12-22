@@ -161,4 +161,149 @@ func (mrb *MrbState) initDataClass() {
 		}
 		return mrb.ObjFreeze(self)
 	}, ArgsAny())
+
+	// the members of a Data instance's class and their values
+	memberValues := func(mrb *MrbState, self Value) ([]Value, []Value, error) {
+		list, err := mrb.ConstGet(mrb.ObjClass(self), membersSym)
+		if err != nil {
+			return nil, nil, err
+		}
+		members := RArraySlice(list)
+		values := make([]Value, len(members))
+		for i, m := range members {
+			values[i] = mrb.IVGet(self, mrb.symArg(m))
+		}
+		return members, values, nil
+	}
+	// == and eql?: the same class and members equal by op
+	equalBy := func(op string) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			other := mrb.GetArgsFirst()
+			if other == self {
+				return trueValue
+			}
+			if mrb.ObjClass(other) != mrb.ObjClass(self) {
+				return falseValue
+			}
+			_, a, err := memberValues(mrb, self)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			_, b, err := memberValues(mrb, other)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			for i := range a {
+				r, err := mrb.Funcall(a[i], op, b[i])
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if !r.Truthy() {
+					return falseValue
+				}
+			}
+			return trueValue
+		}
+	}
+	dataClass.DefineMethodV("==", equalBy("=="), ArgsReq(1))
+	dataClass.DefineMethodV("eql?", equalBy("eql?"), ArgsReq(1))
+	dataClass.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
+		_, values, err := memberValues(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.elemsHash(append([]Value{mrb.ObjClass(self).Value()}, values...), nil)
+	}, ArgsNone())
+	inspect := func(mrb *MrbState, self Value) Value {
+		members, values, err := memberValues(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		var b strings.Builder
+		b.WriteString("#<data ")
+		if name := mrb.ClassName(mrb.ObjClass(self)); name != "" && !strings.HasPrefix(name, "#<") {
+			b.WriteString(name)
+			b.WriteByte(' ')
+		}
+		for i, m := range members {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			s, err := mrb.Inspect(values[i])
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			b.WriteString(mrb.Name(mrb.symArg(m)))
+			b.WriteByte('=')
+			b.WriteString(s)
+		}
+		b.WriteByte('>')
+		return mrb.StrNew(b.String())
+	}
+	dataClass.DefineMethodV("inspect", inspect, ArgsNone())
+	dataClass.DefineMethodV("to_s", inspect, ArgsNone())
+	// with(**changes): a copy with some members replaced
+	dataClass.DefineMethodV("with", func(mrb *MrbState, self Value) Value {
+		if n := len(mrb.positionalArgs()); n > 0 {
+			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 0)", n)
+		}
+		kw := mrb.GetArgsKw()
+		if kw.IsNil() || kw.hash().size() == 0 {
+			return self
+		}
+		members, values, err := memberValues(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		h := mrb.HashNew()
+		for i, m := range members {
+			mrb.HashSet(h, m, values[i])
+		}
+		for _, e := range RHashEntries(kw) {
+			mrb.HashSet(h, e[0], e[1])
+		}
+		v, err := mrb.FuncallArgvKw(mrb.ObjClass(self).Value(), mrb.Intern("new"), nil, h, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsAny())
+	dataClass.DefineMethodV("deconstruct", func(mrb *MrbState, self Value) Value {
+		_, values, err := memberValues(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.AryNewFromValues(values...)
+	}, ArgsNone())
+	// deconstruct_keys(keys): the requested members, up to the first that
+	// is not one (all of them for nil)
+	dataClass.DefineMethodV("deconstruct_keys", func(mrb *MrbState, self Value) Value {
+		keys := mrb.GetArgsFirst()
+		members, values, err := memberValues(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		h := mrb.HashNew()
+		if keys.IsNil() {
+			for i, m := range members {
+				mrb.HashSet(h, m, values[i])
+			}
+			return h
+		}
+		if keys.Type() != MrbTTArray {
+			return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Array or nil)", mrb.ClassName(mrb.ObjClass(keys)))
+		}
+		want := RArraySlice(keys)
+		if len(want) > len(members) {
+			return h
+		}
+		for _, k := range want {
+			i := slices.Index(members, k)
+			if i < 0 {
+				break
+			}
+			mrb.HashSet(h, k, values[i])
+		}
+		return h
+	}, ArgsReq(1))
 }

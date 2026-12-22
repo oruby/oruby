@@ -2427,6 +2427,76 @@ p B.instance_method(:x).super_method.owner, B.instance_method(:x).super_method.s
 p A.instance_method(:x).super_method, M.instance_method(:x).super_method
 p B.new.method(:x).unbind.super_method&.owner
 `, "M\n:m\nA\nnil\nM\nA\nnil\nnil\nM\n"},
+	// after a prepend (a gem patching ActiveRecord's AbstractAdapter at
+	// runtime) the class's own methods move to its origin: super_method
+	// continues below it, not from the class again
+	{"super-method-prepended", `
+module Mon; def initialize(...) = super; end
+class Ad; include Mon; def initialize(a) = super(); end
+module P; def other; end; end
+Ad.prepend(P)
+chain = ->(m) { r = []; while m && r.size < 5; r << m.owner; m = m.super_method; end; r }
+p chain.(Ad.instance_method(:initialize)), chain.(Ad.new(1).method(:initialize))
+module Q; def initialize(a) = super; end
+Ad.prepend(Q)
+p chain.(Ad.instance_method(:initialize)), Ad.new(2).class
+`, "[Ad, Mon, BasicObject]\n[Ad, Mon, BasicObject]\n[Q, Ad, Mon, BasicObject]\nAd\n"},
+	// a prepend moves the class's methods to its origin: a lookup cached on
+	// an iclass in a subclass's chain (super from the subclass, which
+	// includes a module) must miss, or super from the moved method finds
+	// itself again (PostgreSQLAdapter#initialize after a gem prepends to
+	// AbstractAdapter)
+	{"prepend-invalidates-subclass-iclass-lookups", `
+class Ad
+  def initialize(a)
+    super()
+    @a = a
+  end
+end
+module PgQ; def q; end; end
+class Pg < Ad
+  include PgQ
+  def initialize(a) = super(a)
+end
+Pg.new(1)
+module P; def foo; end; end
+Ad.prepend(P)
+p Pg.new(2).instance_variables
+class Ad; def extra = :e; end
+p Pg.new(3).extra
+`, "[:@a]\n:e\n"},
+	// a Struct's or Data's #hash is Go code, and a hash key or an Array's
+	// hash must use it (Arel's attribute nodes are Structs: Rails' where
+	// clauses hashed by identity)
+	{"struct-data-hash-keys", `
+St = Struct.new(:a, :b)
+D = Data.define(:x)
+class Tbl; def initialize(n) = @n = n; def hash = @n.hash; def eql?(o) = true; end
+p({St.new(1, "b") => :ok}[St.new(1, "b")], {[St.new(1, 2)] => :ok}[[St.new(1, 2)]])
+p [St.new(1, Tbl.new("x"))].hash == [St.new(1, Tbl.new("x"))].hash, {D.new(x: 1) => :ok}[D.new(x: 1)]
+p({St.new(1, 2) => :ok}.key?(St.new(1, 3)))
+`, ":ok\n:ok\ntrue\n:ok\nfalse\n"},
+	{"data-value-methods", `
+D = Data.define(:x, :y)
+a = D.new(x: 1, y: "s"); b = D.new(1, "s")
+p a == b, a.eql?(b), a.hash == b.hash, a == D.new(x: 1.0, y: "s"), a.eql?(D.new(x: 1.0, y: "s"))
+p a, a.with(y: "t").to_h, a.with.equal?(a), a.deconstruct, a.deconstruct_keys([:y, :z]), a.deconstruct_keys(nil)
+p Data.define(:v).new(v: 2)
+`, "true\ntrue\ntrue\ntrue\nfalse\n#<data D x=1, y=\"s\">\n{x: 1, y: \"t\"}\ntrue\n[1, \"s\"]\n{y: \"s\"}\n{x: 1, y: \"s\"}\n#<data v=2>\n"},
+	// hash patterns: the compiler checks keys through __pat_values and
+	// takes **rest through __except
+	{"hash-patterns", `
+D = Data.define(:x, :y)
+S2 = Struct.new(:p, :q)
+p(case({x: 1, y: 2}); in {x: Integer => v}; v; end)
+p(case({x: 1, y: 2, z: 3}); in {x: 1, **rest}; rest; end)
+p(case D.new(x: 1, y: "s"); in D(x:, y:); [x, y]; end)
+p(case S2.new(1, 2); in {p: 1, q:}; q; end)
+p(case({x: 1}); in {y:}; :no; in {x:}; x; end)
+o = Object.new
+def o.deconstruct_keys(k) = 1
+p(begin; case o; in {a:}; end; rescue TypeError => e; e.message; end)
+`, "1\n{y: 2, z: 3}\n[1, \"s\"]\n2\n1\n\"deconstruct_keys must return Hash\"\n"},
 	// ActiveJob 8.1's own shape: initialize(...) forwards with super(...)
 	// to an included module's ruby2_keywords initialize(*arguments)
 	{"ruby2-keywords-super-forward", `

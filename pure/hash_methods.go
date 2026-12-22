@@ -41,6 +41,63 @@ var hashBuiltinAref = func(mrb *MrbState, self Value) Value {
 
 func (mrb *MrbState) initHash() {
 	hc := mrb.hashClass
+	// __pat_values(keys): the values of keys in order, or false when one is
+	// missing (the key check of a hash pattern, which the compiler emits)
+	// Port of: src/hash.c (mrb_hash_pat_values)
+	mrb.DefineMethodV(hc, "__pat_values", func(mrb *MrbState, self Value) Value {
+		keys := mrb.GetArgsFirst()
+		if keys.Type() != MrbTTArray {
+			return mrb.Raise(mrb.typeError, "expected Array")
+		}
+		h := self.hash()
+		out := make([]Value, 0, len(keys.ary().a))
+		// a key's #hash or #eql? can replace keys: read it afresh each time
+		for i := 0; i < len(keys.ary().a); i++ {
+			v, ok := h.get(mrb, keys.ary().a[i])
+			if !ok {
+				return falseValue
+			}
+			out = append(out, v)
+		}
+		return mrb.AryNewFromValues(out...)
+	}, ArgsReq(1))
+	// __except(keys): a new hash without keys (a hash pattern's **rest)
+	// Port of: src/hash.c (mrb_hash_except_keys)
+	mrb.DefineMethodV(hc, "__except", func(mrb *MrbState, self Value) Value {
+		keys := mrb.GetArgsFirst()
+		if keys.Type() != MrbTTArray {
+			return mrb.Raise(mrb.typeError, "expected Array")
+		}
+		var entries [][2]Value
+		self.hash().each(func(k, v Value) bool {
+			entries = append(entries, [2]Value{k, v})
+			return true
+		})
+		result := mrb.HashNew()
+		for _, e := range entries {
+			found := false
+			for i := 0; i < len(keys.ary().a); i++ {
+				eq, err := mrb.Funcall(e[0], "==", keys.ary().a[i])
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if eq.Truthy() {
+					found = true
+					break
+				}
+			}
+			if !found {
+				mrb.HashSet(result, e[0], e[1])
+			}
+		}
+		return result
+	}, ArgsReq(1))
+	// what a hash pattern reads from a #deconstruct_keys that answered no
+	// Hash: CRuby's TypeError
+	// Port of: src/kernel.c (obj_pat_values)
+	mrb.DefineMethodV(mrb.kernelModule, "__pat_values", func(mrb *MrbState, self Value) Value {
+		return mrb.Raise(mrb.typeError, "deconstruct_keys must return Hash")
+	}, ArgsReq(1))
 	// __value_eq(key, val): whether hsh[key] is val (identity, then a
 	// builtin ==), false without the key, :send when a Ruby == must decide
 	// (the helper of mruby-hash-ext's <, <=, >, >=)

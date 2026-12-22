@@ -408,6 +408,11 @@ func (mrb *MrbState) superMethodFrom(from, owner *RClass, mid MrbSym) (Method, *
 		if c != owner && realOwner(c) != owner {
 			continue
 		}
+		if c == owner && owner.flags&classIsPrepended != 0 {
+			// a prepended class's methods are in its origin, below the
+			// prepended modules: lookup above the head would find them again
+			continue
+		}
 		if c.super == nil {
 			return Method{}, nil, false
 		}
