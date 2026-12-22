@@ -429,8 +429,17 @@ func (mrb *MrbState) crefClass(ci *CallInfo) *RClass {
 }
 
 // classVarBase finds the class whose class variables the frame uses.
+// Lexical, as constants are: a class_eval block's class does not count.
 func (mrb *MrbState) classVarBase(ci *CallInfo) *RClass {
-	c := mrb.crefClass(ci)
+	var c *RClass
+	for p := ci.proc; p != nil && c == nil; p = p.upper {
+		if p.isScope() && p.flags&procEvalTarget == 0 {
+			c = p.targetClass()
+		}
+	}
+	if c == nil {
+		c = mrb.crefClass(ci)
+	}
 	for c != nil && (c.tt == MrbTTSClass || c.tt == MrbTTIClass) {
 		if c.tt == MrbTTSClass {
 			if ac := c.attached.Class(); ac != nil {

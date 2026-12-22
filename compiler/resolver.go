@@ -26,6 +26,7 @@ type ModuleUnit struct {
 	VM        bool           // runs as bytecode in the VM, not compiled to Go (see vmtier.go)
 	VMReason  string         // what in the file needs the VM
 	Bytecode  []byte         // the file's bytecode, when VM
+	vmMethods []vmFileMethod // method bodies of a VM file compiled to Go (vmtier.go)
 	Eval      *EvalSource    // a recorded string eval, not a requirable file
 }
 

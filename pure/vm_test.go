@@ -2694,6 +2694,22 @@ true
 42
 true
 `},
+	// class variables are lexical: a class_eval block does not change them
+	{"cvar-lexical-class-eval", `
+class CA; @@x = :from_a; end
+class CB; @@x = :from_b; end
+class CA
+  CB.class_eval { def get_x = @@x }
+  p CB.class_eval { @@x }
+end
+class CB; def own = @@x; end
+p [CB.new.get_x, CB.new.own]
+class CB; class << self; def sx = @@x; end; end
+p CB.sx
+`, `:from_a
+[:from_a, :from_b]
+:from_b
+`},
 	// compiled sites answer builtin Go methods inline (aotBuiltin0/1), and a
 	// case/when clause calls === directly, ignoring visibility
 	{"compiled-builtins-inline", `

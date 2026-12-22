@@ -1376,7 +1376,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				mid := fs.irep.Syms[b]
 				p := mrb.makeProc(fs.ci, fs.irep.Reps[cc], opLMethod, false)
-				mrb.DefineMethodRaw(sc, mid, Method{Proc: p})
+				sm := Method{Proc: p}
+				if p.irep.aotBody != nil {
+					sm = mrb.vmCompiledMethod(sc, mid, p)
+				}
+				mrb.DefineMethodRaw(sc, mid, sm)
 				fs.regs[ra] = SymbolValue(mid)
 				if err := mrb.methodAdded(sc, mid); err != nil {
 					mrb.exc = mrb.errExc(err)

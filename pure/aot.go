@@ -660,14 +660,7 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 	if cls == nil {
 		return nil
 	}
-	am := &aotMethod{fn: fn, fn0: fast.Fn0, fn1: fast.Fn1, fn2: fast.Fn2, cx: cx, needCtx: needCtx,
-		acceptsKw: sig.Known && sig.Aspec&0x7e != 0, keywordPairs: sig.KeywordPairs, mid: mid, defClass: cls}
-	aspec := MrbAspec(sig.Aspec)
-	if !sig.Known {
-		aspec = ArgsAny()
-	}
-	am.params, am.sigKnown = sig.Params, sig.Known
-	am.file, am.line = sig.File, sig.Line
+	am, m := newAotMethodEntry(cls, mid, cx, needCtx, fn, fast, sig)
 	vis := VisPublic
 	if !mrb.aot.defPublic {
 		if mrb.aot.scopePrivate && cls == mrb.objectClass {
@@ -688,11 +681,7 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 			}
 		}
 	}
-	var mFlags uint8
-	if needCtx {
-		mFlags |= methodFlagNeedsFrame
-	}
-	m := Method{Func: am.trampoline, Aspec: aspec, Vis: vis, aot: am, flags: mFlags}
+	m.Vis = vis
 	if modFunc {
 		// after a bare module_function: a public singleton method too, the
 		// instance method private (as defineMethodVM)
@@ -708,6 +697,23 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 		mrb.exc = mrb.errExc(err)
 	}
 	return am
+}
+
+// newAotMethodEntry is the method table entry of compiled method fn, public.
+func newAotMethodEntry(cls *RClass, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, fast AotFastFuncs, sig AotSig) (*aotMethod, Method) {
+	am := &aotMethod{fn: fn, fn0: fast.Fn0, fn1: fast.Fn1, fn2: fast.Fn2, cx: cx, needCtx: needCtx,
+		acceptsKw: sig.Known && sig.Aspec&0x7e != 0, keywordPairs: sig.KeywordPairs, mid: mid, defClass: cls}
+	aspec := MrbAspec(sig.Aspec)
+	if !sig.Known {
+		aspec = ArgsAny()
+	}
+	am.params, am.sigKnown = sig.Params, sig.Known
+	am.file, am.line = sig.File, sig.Line
+	var mFlags uint8
+	if needCtx {
+		mFlags |= methodFlagNeedsFrame
+	}
+	return am, Method{Func: am.trampoline, Aspec: aspec, Vis: VisPublic, aot: am, flags: mFlags}
 }
 
 // aotDefClass is the class a definition goes to; nil with an exception
@@ -868,6 +874,32 @@ func (mrb *MrbState) aotScopeProcs(cx *AotCtx) *RProc {
 
 // AotRunVM runs RITE bytecode at the top level, as a file loaded by require.
 func (mrb *MrbState) AotRunVM(codeBase64, file string) (Value, error) {
+	return mrb.AotRunVMMethods(codeBase64, file, nil)
+}
+
+// AotVMMethod is a method body of a bytecode file compiled to Go: Path
+// leads from the file's irep to the method's through child indexes.
+type AotVMMethod struct {
+	Path    []uint16
+	NeedCtx bool
+	Fn      AotFunc
+	Sig     AotSig
+	Fast    AotFastFuncs
+}
+
+// aotVMBody is the compiled body the VM defines for an irep (OP_DEF).
+type aotVMBody struct {
+	needCtx bool
+	fn      AotFunc
+	sig     AotSig
+	fast    AotFastFuncs
+}
+
+// AotRunVMMethods runs a file's bytecode as AotRunVM does; the methods it
+// defines whose bodies are in methods are defined compiled. The file runs in
+// the VM for a construct of its class bodies (a string class_eval), which
+// its method bodies, with no locals of the file, do not depend on.
+func (mrb *MrbState) AotRunVMMethods(codeBase64, file string, methods []AotVMMethod) (Value, error) {
 	code, err := base64.StdEncoding.DecodeString(codeBase64)
 	if err != nil {
 		return nilValue, err
@@ -875,11 +907,62 @@ func (mrb *MrbState) AotRunVM(codeBase64, file string) (Value, error) {
 	if len(code) == 0 {
 		return nilValue, errors.New("empty bytecode")
 	}
-	v, err := mrb.LoadIrepBytes(code)
+	lb, err := ReadIrep(mrb.SymbolTable, code)
+	if err != nil {
+		return nilValue, mrb.aotPend(err)
+	}
+	for i := range methods {
+		m := &methods[i]
+		ir := lb.Irep
+		for _, k := range m.Path {
+			if ir == nil || int(k) >= len(ir.Reps) {
+				ir = nil
+				break
+			}
+			ir = ir.Reps[k]
+		}
+		if ir != nil {
+			ir.aotBody = &aotVMBody{needCtx: m.NeedCtx, fn: m.Fn, sig: m.Sig, fast: m.Fast}
+		}
+	}
+	v, err := mrb.RunIrep(lb.Irep)
 	if err != nil {
 		return nilValue, mrb.aotPend(err)
 	}
 	return v, nil
+}
+
+// vmCompiledMethod is the entry of method p defined by the VM when its body
+// is compiled (AotRunVMMethods), with the lexical scope p runs in.
+func (mrb *MrbState) vmCompiledMethod(cls *RClass, mid MrbSym, p *RProc) Method {
+	b := p.irep.aotBody
+	mrb.AotInit()
+	// the classes vmConstGet searches from inside p, innermost first (p's
+	// own class is that of the scope it was written in); Object ends it
+	var classes []*RClass
+	for q := p.upper; q != nil; q = q.upper {
+		if !q.isScope() || q.flags&procEvalTarget != 0 {
+			continue
+		}
+		tc := q.targetClass()
+		if tc == nil {
+			continue
+		}
+		if tc == mrb.objectClass {
+			break
+		}
+		classes = append(classes, tc)
+	}
+	cx := mrb.aot.topCx
+	if len(classes) > 0 {
+		var cref *AotCref
+		for i := len(classes) - 1; i >= 0; i-- {
+			cref = &AotCref{Class: classes[i].Value(), Up: cref}
+		}
+		cx = &AotCtx{Cref: cref}
+	}
+	_, m := newAotMethodEntry(cls, mid, cx, b.needCtx, b.fn, b.fast, b.sig)
+	return m
 }
 
 // --- shadow frames, GC and hooks: nothing to do in this runtime -------------------

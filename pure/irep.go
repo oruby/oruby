@@ -131,6 +131,10 @@ type Irep struct {
 
 	lazyDebug *lazyDebugSection
 
+	// aotBody is the method body compiled to Go that OP_DEF defines in
+	// place of this irep (AotRunVMMethods)
+	aotBody *aotVMBody
+
 	// id is a dense 1-based identifier for per-MrbState execution state
 	// (mrb.irepCodes[id], mrb.irepGCGen[id]). Assigned before publication
 	// when shared, or lazily on first decode/GC when private.

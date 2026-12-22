@@ -518,11 +518,18 @@ func (mrb *MrbState) defineMethodVM(target *RClass, mid MrbSym, p *RProc, ci *Ca
 	if mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing {
 		vis = VisPrivate
 	}
+	m := Method{Proc: p}
+	if p != nil && p.irep != nil && p.irep.aotBody != nil {
+		m = mrb.vmCompiledMethod(target, mid, p)
+	}
 	if vis == visModuleFunc {
-		mrb.DefineMethodRaw(mrb.singletonClassOf(&target.RBasic), mid, Method{Proc: p, Vis: VisPublic})
+		sm := m
+		sm.Vis = VisPublic
+		mrb.DefineMethodRaw(mrb.singletonClassOf(&target.RBasic), mid, sm)
 		vis = VisPrivate
 	}
-	mrb.DefineMethodRaw(target, mid, Method{Proc: p, Vis: vis})
+	m.Vis = vis
+	mrb.DefineMethodRaw(target, mid, m)
 	mrb.noteRedefinition(target, mid)
 }
 

@@ -144,6 +144,13 @@ begin; m0(1); rescue ArgumentError => e; puts e.message; end
 // binary runs, so it has nothing but what it carries.
 func aotRunProject(t *testing.T, files map[string]string, loadPaths, extra, remove []string) string {
 	t.Helper()
+	return aotRunProjectWith(t, files, compiler.Options{PackageName: "main", Standalone: true, ModulePath: "aotbehavior"}, nil, loadPaths, extra, remove)
+}
+
+// aotRunProjectWith is aotRunProject with compiler options; gen, when not
+// nil, receives the generated Go source.
+func aotRunProjectWith(t *testing.T, files map[string]string, opts compiler.Options, gen func(string), loadPaths, extra, remove []string) string {
+	t.Helper()
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
@@ -168,9 +175,20 @@ func aotRunProject(t *testing.T, files map[string]string, loadPaths, extra, remo
 	}
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
-	comp := compiler.New(compiler.Options{PackageName: "main", Standalone: true, ModulePath: "aotbehavior"})
+	comp := compiler.New(opts)
 	if _, err := comp.CompilePackageDir(mrb, filepath.Join(proj, "app.rb"), extraPaths, lps, filepath.Join(work, "main")); err != nil {
 		t.Fatalf("CompilePackageDir: %v", err)
+	}
+	if gen != nil {
+		var all strings.Builder
+		entries, _ := os.ReadDir(filepath.Join(work, "main"))
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".go") {
+				b, _ := os.ReadFile(filepath.Join(work, "main", e.Name()))
+				all.Write(b)
+			}
+		}
+		gen(all.String())
 	}
 	mod := "module aotbehavior\n\ngo 1.27.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => " + root + "\n"
 	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte(mod), 0o644); err != nil {
@@ -180,9 +198,17 @@ func aotRunProject(t *testing.T, files map[string]string, loadPaths, extra, remo
 		_ = os.WriteFile(filepath.Join(work, "go.sum"), sum, 0o644)
 	}
 	bin := filepath.Join(work, "app_bin")
-	build := exec.Command("go", "build", "-o", bin, "./main")
+	gargs := []string{"build", "-o", bin}
+	if opts.Runtime == compiler.RuntimePure {
+		gargs = append(gargs, "-tags", "oruby_pure")
+	}
+	build := exec.Command("go", append(gargs, "./main")...)
 	build.Dir = work
-	build.Env = append(os.Environ(), "CGO_ENABLED=1", "GOFLAGS=-mod=mod", "GOWORK=off")
+	cgo := "1"
+	if opts.Runtime == compiler.RuntimePure {
+		cgo = "0"
+	}
+	build.Env = append(os.Environ(), "CGO_ENABLED="+cgo, "GOFLAGS=-mod=mod", "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build failed: %v\n%s", err, out)
 	}
@@ -233,12 +259,16 @@ func TestAOTVMTier(t *testing.T) {
 require_relative 'plain'
 require_relative 'framey'
 require_relative 'forwarder'
+require_relative 'indexy'
 puts Plain.twice(21)
+puts Indexy.kind(Struct.new(:using).new(:btree))
 puts Framey.render("x")
 puts Framey.refined
 puts Forwarder.new.forward(value: 42)
 `,
 		"plain.rb": "module Plain; def self.twice(n) = n * 2; end\n",
+		// x.using is an ordinary method, not a refinement: stays compiled
+		"indexy.rb": "module Indexy; def self.kind(i) = i.using; end\n",
 		"forwarder.rb": `
 class Forwarder
   def forward(*args, &block)
@@ -264,7 +294,7 @@ end
 `,
 	}
 	got := strings.TrimSpace(aotRunProject(t, files, nil, nil, nil))
-	if want := "42\n42x\nA!\n42"; got != want {
+	if want := "42\nbtree\n42x\nA!\n42"; got != want {
 		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
 	}
 
@@ -293,12 +323,106 @@ end
 		switch {
 		case strings.Contains(string(src), "AotRunVM("):
 			vm++
-		case strings.Contains(string(src), "oruby-module: plain.rb"):
+		case strings.Contains(string(src), "oruby-module: plain.rb"), strings.Contains(string(src), "oruby-module: indexy.rb"):
 			compiled++
 		}
 	}
-	if vm != 2 || compiled != 1 {
-		t.Fatalf("want 2 bytecode modules and 1 compiled module, got %d and %d", vm, compiled)
+	if vm != 2 || compiled != 2 {
+		t.Fatalf("want 2 bytecode modules and 2 compiled modules, got %d and %d", vm, compiled)
+	}
+}
+
+// On pure, a file run as bytecode for a construct of its class bodies
+// (binding here, a string class_eval in Rails) gets its method bodies
+// compiled: the VM defines them with its scope and visibility.
+func TestAOTVMFileCompiledMethods(t *testing.T) {
+	files := map[string]string{
+		"app.rb": "require_relative 'vmf'\n" + `k = VMF::Kid.make(a: 1)
+p [k.alpha, k.beta, k.greet(1), k.kw, k.bump, k.bump, k.each_twice([1, 2]), k.opt(1), k.opt(1, 4, 5, k: 6) { :b }, k.zb(1)]
+p [(k.hidden rescue :private), k.call_hidden, VMF::Util.twice(4), VMF.top_const, VMF::Kid.sing]
+p [VMF::Kid.private_method_defined?(:hidden), VMF::Util.private_method_defined?(:twice), VMF::Kid.instance_method(:opt).parameters]
+p (k.raiser rescue [$!.class, $!.message])
+`,
+		"vmf.rb": `module VMF
+  X = 10
+  class Base
+    def greet(n) = "base#{n}"
+  end
+  class Kid < Base
+    Y = 5
+    @@count = 0
+    %w(alpha beta).each do |name|
+      define_method(name) { "#{name}:" + X.to_s }
+    end
+    z = 7
+    ZB = binding.local_variable_get(:z)
+    def greet(n) = super(n) + "+kid" + (X + Y).to_s
+    def self.make(**kw) = new.tap { |k| k.instance_variable_set(:@kw, kw) }
+    def kw = @kw
+    def bump; @@count += 1; end
+    def each_twice(a) = a.map { |v| v * 2 + Y }
+    def opt(a, b = 2, *r, k: 3, &blk) = [a, b, r, k, blk&.call]
+    def zb(v) = v + ZB
+    private
+    def hidden = :h
+    public
+    def call_hidden = hidden
+    def raiser = raise(ArgumentError, "bad")
+    class << self
+      def sing = [:sing, Y]
+    end
+  end
+  module Util
+    module_function
+    def twice(x) = x * 2
+  end
+  def self.top_const = X
+end
+`,
+	}
+	var src string
+	opts := compiler.Options{PackageName: "main", Standalone: true, ModulePath: "aotbehavior", Runtime: compiler.RuntimePure}
+	got := aotRunProjectWith(t, files, opts, func(s string) { src = s }, nil, nil, nil)
+	want := `["alpha:10", "beta:10", "base1+kid15", {a: 1}, 1, 2, [7, 9], [1, 2, [], 3, nil], [1, 4, [5], 6, :b], 8]
+[:private, :h, 8, 10, [:sing, 5]]
+[true, true, [[:req, :a], [:opt, :b], [:rest, :r], [:key, :k], [:block, :blk]]]
+[ArgumentError, "bad"]
+`
+	if got != want {
+		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+	// vmf.rb runs as bytecode, with its plain method bodies compiled
+	if !strings.Contains(src, "AotRunVMMethods(") {
+		t.Fatal("vmf.rb is not run with compiled methods")
+	}
+	t.Logf("compiled method bodies: %d", strings.Count(src, "{Path: []uint16{"))
+}
+
+// A def in a file the VM runs is not bound statically (here
+// define_method replaces it), and send(:using, R) keeps a file bytecode.
+func TestAOTVMFileDefsNotStatic(t *testing.T) {
+	files := map[string]string{
+		"app.rb": "require_relative 'r'\nrequire_relative 'vm2'\nrequire_relative 'refy'\np greet(\"ok\")\n",
+		"r.rb":   "module R; refine(String) { def shout = upcase + \"!\" }; end\n",
+		"vm2.rb": `def greet(x) = "v1:#{x}"
+z = 1
+B = binding
+Object.send(:define_method, :greet) { |x| "v2:#{x}" } if z == 1
+`,
+		"refy.rb": `module M
+  send(:using, R) rescue nil # (pure's VM refuses using through send)
+  def self.f = "hi".shout
+end
+`,
+	}
+	var src string
+	opts := compiler.Options{PackageName: "main", Standalone: true, ModulePath: "aotbehavior", Runtime: compiler.RuntimePure}
+	got := aotRunProjectWith(t, files, opts, func(s string) { src = s }, nil, nil, nil)
+	if want := "\"v2:ok\"\n"; got != want {
+		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+	if !strings.Contains(src, "it uses using, which needs its own frame") {
+		t.Fatal("refy.rb (send(:using, R)) is not run as bytecode")
 	}
 }
 

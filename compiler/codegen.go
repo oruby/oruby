@@ -65,6 +65,7 @@ type unitInfo struct {
 	singleton bool      // true for `def self.foo` singleton methods
 	erbEval   bool
 	vmMethod  bool // true when this method runs as VM bytecode (AotDefineVMMethod)
+	vmFile    bool // in a file the VM runs (AotRunVMMethods): its defs are not static
 }
 
 // CodeGen translates an IRepUnit AST into Go source code.
@@ -290,6 +291,13 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 		}
 		g.opts.Progress.report("analyze", i+1, len(modules), file)
 		if mod.VM {
+			if g.vmFileMethodsOK(mod) {
+				// bytecode run by the VM, with its method bodies compiled
+				g.analyze(mod.Root, nil, kindTop, 0, prefix, file, "")
+				mod.vmMethods = g.vmFileMethods(mod.Root, nil, nil)
+				g.markVMFile(mod.Root)
+				continue
+			}
 			// bytecode run by the VM: no compiled functions, only the entry
 			g.info[mod.Root] = &unitInfo{kind: kindTop, fn: fmt.Sprintf("%sIRep_%d", prefix, mod.Root.Index)}
 			continue
@@ -312,6 +320,9 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 	for i, mod := range modules {
 		g.opts.Progress.report("emit", i+1, len(modules), mod.RelPath)
 		if mod.VM {
+			if err := g.emitVMFileMethods(&unitsBuf, mod); err != nil {
+				return "", err
+			}
 			g.emitVMStub(&unitsBuf, mod)
 			continue
 		}
@@ -482,6 +493,13 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 		}
 		g.opts.Progress.report("analyze", i+1, len(modules), file)
 		if mod.VM {
+			if g.vmFileMethodsOK(mod) {
+				// bytecode run by the VM, with its method bodies compiled
+				g.analyze(mod.Root, nil, kindTop, 0, prefix, file, "")
+				mod.vmMethods = g.vmFileMethods(mod.Root, nil, nil)
+				g.markVMFile(mod.Root)
+				continue
+			}
 			// bytecode run by the VM: no compiled functions, only the entry
 			g.info[mod.Root] = &unitInfo{kind: kindTop, fn: fmt.Sprintf("%sIRep_%d", prefix, mod.Root.Index)}
 			continue
@@ -521,6 +539,9 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 		g.modIntrinsics = make(map[string]bool)
 		var bodyBuf bytes.Buffer
 		if mod.VM {
+			if err := g.emitVMFileMethods(&bodyBuf, mod); err != nil {
+				return nil, err
+			}
 			g.emitVMStub(&bodyBuf, mod)
 		} else {
 			var allUnits []*IRepUnit
@@ -950,6 +971,12 @@ func (g *CodeGen) analyzeDefs(modules []*ModuleUnit) {
 			}
 		}
 		// method definitions
+		if inf.vmFile {
+			// the VM runs these: a def may be conditional or redone by eval,
+			// so it only makes its name ambiguous
+			vmFileDefs(g, u, inf)
+			continue
+		}
 		for _, ins := range u.Instructions {
 			switch ins.Op {
 			case OpTDEF, OpSDEF:

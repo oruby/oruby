@@ -69,17 +69,75 @@ func sendsLiteralEval(u *IRepUnit) bool {
 	return false
 }
 
+// selfSend reports whether the send at u.Instructions[i] may have self as
+// its receiver: an SSEND, or a SEND whose receiver register was last set by
+// LOADSELF or a MOVE from R0 (self.using), or by an instruction not found.
+func selfSend(u *IRepUnit, i int) bool {
+	ins := u.Instructions[i]
+	switch ins.Op {
+	case OpSSEND, OpSSEND0, OpSSENDB:
+		return true
+	}
+	// the instruction that set the receiver register; unknown (a jump in
+	// between, the start) counts as self, which keeps the file in the VM
+	for j := i - 1; j >= 0; j-- {
+		prev := u.Instructions[j]
+		if prev.IsJump() {
+			return true
+		}
+		if prev.A == ins.A {
+			return prev.Op == OpLOADSELF || prev.Op == OpMOVE && prev.B == 0
+		}
+	}
+	return true
+}
+
+// sentSymbol is the method name a send/__send__ at u.Instructions[i]
+// passes as a literal first argument, "" when it is not one.
+func sentSymbol(u *IRepUnit, i int) string {
+	ins := u.Instructions[i]
+	if ins.C&0xf == 0 {
+		return ""
+	}
+	for j := i - 1; j >= 0; j-- {
+		arg := u.Instructions[j]
+		if arg.IsJump() || isSendOp(arg.Op) {
+			return ""
+		}
+		if arg.A != ins.A+1 {
+			continue
+		}
+		if arg.Op == OpLOADSYM && int(arg.B) < len(u.Syms) {
+			return u.Syms[arg.B]
+		}
+		return ""
+	}
+	return ""
+}
+
 // unitDirectVMReason checks only u.Instructions (not children) for VM-tier constructs.
 func unitDirectVMReason(u *IRepUnit) (need bool, wholeModule bool, reason string) {
 	if u.reflectiveEval {
 		reason = "reflective eval"
 	}
-	for _, ins := range u.Instructions {
+	for i, ins := range u.Instructions {
 		switch {
 		case isSendOp(ins.Op):
 			name := ""
 			if int(ins.B) < len(u.Syms) {
 				name = u.Syms[ins.B]
+			}
+			// using and refine are private: only a call on self activates or
+			// defines a refinement (x.using is an ordinary method, e.g. an
+			// index's USING clause in Active Record)
+			if (name == "using" || name == "refine") && !selfSend(u, i) {
+				name = ""
+			}
+			if name == "send" || name == "__send__" || name == "public_send" {
+				// send(:using, R) activates a refinement as using does
+				if s := sentSymbol(u, i); s == "using" || s == "refine" {
+					name = s
+				}
 			}
 			if name == "using" || (name == "refine" && u.pureRuntime) || (name == "ruby2_keywords" && !u.pureRuntime) {
 				// on cgo, ruby2_keywords sets a flag on the target method's
@@ -191,7 +249,83 @@ func (g *CodeGen) emitVMStub(b *bytes.Buffer, mod *ModuleUnit) {
 	fmt.Fprintf(b, "// %s runs %s as bytecode: it uses %s, which needs its own frame\n", fn, mod.RelPath, mod.VMReason)
 	fmt.Fprintf(b, "func %s(mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, blk oruby.Value, cx *oruby.AotCtx, up *oruby.AotEnv) (oruby.Value, error) {\n", fn)
 	// base64: the text of a grouped package is searched for its sym_N names, which bytecode could hold
-	fmt.Fprintf(b, "\treturn mrb.AotRunVM(%q, %q)\n}\n\n", base64.StdEncoding.EncodeToString(mod.Bytecode), file)
+	code := base64.StdEncoding.EncodeToString(mod.Bytecode)
+	if len(mod.vmMethods) == 0 {
+		fmt.Fprintf(b, "\treturn mrb.AotRunVM(%q, %q)\n}\n\n", code, file)
+		return
+	}
+	fmt.Fprintf(b, "\treturn mrb.AotRunVMMethods(%q, %q, []oruby.AotVMMethod{\n", code, file)
+	for _, m := range mod.vmMethods {
+		inf := g.info[m.unit]
+		path := make([]string, len(m.path))
+		for i, k := range m.path {
+			path[i] = fmt.Sprint(k)
+		}
+		sig := signatureLiteral(m.unit, true)
+		if keywordPairMethod(m.unit) {
+			sig = strings.TrimSuffix(sig, "}") + ", KeywordPairs: true}"
+		}
+		fast := ""
+		if f := g.fastFuncsArg(inf.fn); f != "" {
+			fast = ", Fast: " + strings.TrimPrefix(f, ", ")
+		}
+		fmt.Fprintf(b, "\t\t{Path: []uint16{%s}, NeedCtx: %v, Fn: %s, Sig: %s%s},\n", strings.Join(path, ", "), inf.needCtx, inf.fn, sig, fast)
+	}
+	b.WriteString("\t})\n}\n\n")
+}
+
+// vmFileMethod is a method body of a VM tier file that is compiled to Go:
+// path leads to it from the file's irep through child indexes.
+type vmFileMethod struct {
+	unit *IRepUnit
+	path []int
+}
+
+// vmFileMethodsOK reports whether the method bodies of VM tier module mod
+// can be compiled. A file goes to the VM for a construct of its own frames
+// (a string class_eval in a class body, binding): a method body has no
+// locals of those frames and runs the same compiled. Refinements change the
+// calls of every method of the file, so a file with using stays bytecode.
+func (g *CodeGen) vmFileMethodsOK(mod *ModuleUnit) bool {
+	if !g.pure() || mod.Eval != nil || len(mod.Bytecode) == 0 {
+		return false
+	}
+	_, whole, _ := subtreeNeedsVM(mod.Root)
+	return !whole
+}
+
+// vmFileMethods lists the method bodies under u (outside other methods)
+// that need no VM frame themselves.
+func (g *CodeGen) vmFileMethods(u *IRepUnit, path []int, out []vmFileMethod) []vmFileMethod {
+	for i, ch := range u.Children {
+		p := append(append([]int(nil), path...), i)
+		inf := g.info[ch]
+		if inf == nil {
+			continue
+		}
+		if inf.kind == kindMethod {
+			if need, _, _ := subtreeNeedsVM(ch); !need && !inf.vmMethod {
+				out = append(out, vmFileMethod{unit: ch, path: p})
+			}
+			continue
+		}
+		out = g.vmFileMethods(ch, p, out)
+	}
+	return out
+}
+
+// emitVMFileMethods emits the compiled method bodies of a VM tier module.
+func (g *CodeGen) emitVMFileMethods(b *bytes.Buffer, mod *ModuleUnit) error {
+	for _, m := range mod.vmMethods {
+		var units []*IRepUnit
+		g.collectCompiledUnits(m.unit, &units)
+		for _, u := range units {
+			if err := g.emitUnit(b, u); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // compiledModules are the modules compiled to Go: the whole-program analysis
@@ -204,4 +338,38 @@ func compiledModules(modules []*ModuleUnit) []*ModuleUnit {
 		}
 	}
 	return out
+}
+
+// markVMFile marks the units of a VM tier file (vmFile).
+func (g *CodeGen) markVMFile(u *IRepUnit) {
+	if inf := g.info[u]; inf != nil {
+		inf.vmFile = true
+	}
+	for _, ch := range u.Children {
+		g.markVMFile(ch)
+	}
+}
+
+// vmFileDefs counts the definitions of a VM tier unit as ambiguous, so no
+// call binds statically to them (or to a compiled method of the same name).
+func vmFileDefs(g *CodeGen, u *IRepUnit, inf *unitInfo) {
+	for _, ins := range u.Instructions {
+		var name string
+		switch ins.Op {
+		case OpTDEF, OpSDEF, OpDEF:
+			if int(ins.B) < len(u.Syms) {
+				name = u.Syms[ins.B]
+			}
+		case OpALIAS, OpUNDEF:
+			if int(ins.A) < len(u.Syms) {
+				name = u.Syms[ins.A]
+			}
+		}
+		if name == "" {
+			continue
+		}
+		g.defCount[name] += 2
+		g.scopedDefCount[rbsMethodKey{className: inf.className, method: name, singleton: false}] += 2
+		g.scopedDefCount[rbsMethodKey{className: inf.className, method: name, singleton: true}] += 2
+	}
 }
