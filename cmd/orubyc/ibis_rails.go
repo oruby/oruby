@@ -53,14 +53,21 @@ func runIbisCapture(captureDir, dir, orbPath, projectDir, snapshotPath string, e
 // and writes the string evals of its boot to path (JSON lines); it returns
 // how many it recorded. They are static after boot, so the build compiles
 // them (--ibis-evals) and the running app does not evaluate them.
-func recordIbisBootEvals(projectDir, orbPath, dir, path string) (int, error) {
+func recordIbisBootEvals(projectDir, orbPath, dir, path string, templates, attributeMethods bool) (int, error) {
 	captureDir, err := writeIbisCapture(dir)
 	if err != nil {
 		return 0, err
 	}
 	defer os.RemoveAll(captureDir)
 	fmt.Fprintln(os.Stderr, "Ibis Rails: recording the string evals of the boot")
-	out, err := runIbisCapture(captureDir, dir, orbPath, projectDir, "", "IBIS_CAPTURE_EVALS="+path, "IBIS_CAPTURE_EVALS_ONLY=1")
+	env := []string{"IBIS_CAPTURE_EVALS=" + path, "IBIS_CAPTURE_EVALS_ONLY=1"}
+	if templates {
+		env = append(env, "IBIS_CAPTURE_TEMPLATES=1")
+	}
+	if attributeMethods {
+		env = append(env, "IBIS_CAPTURE_ATTRIBUTE_METHODS=1")
+	}
+	out, err := runIbisCapture(captureDir, dir, orbPath, projectDir, "", env...)
 	if err != nil {
 		return 0, fmt.Errorf("recording boot evals: %w\n%s", err, out)
 	}
@@ -215,9 +222,19 @@ func capture() error {
         return fmt.Errorf("initializing Rails: %w", err)
     }
     if os.Getenv("IBIS_CAPTURE_EVALS_ONLY") != "" {
+        if os.Getenv("IBIS_CAPTURE_TEMPLATES") != "" {
+            if _, err := mrb.EvalString(snapshot.TemplateLocalsScript, "ibis/snapshot/template_locals.rb", 1, mrb.TopSelf(), nil); err != nil {
+                mrb.ReportException("Ibis template locals", err)
+            }
+            if _, err := mrb.EvalString(compileTemplatesScript, "ibis/snapshot/boot_templates.rb", 1, mrb.TopSelf(), nil); err != nil {
+                mrb.ReportException("Ibis templates", err)
+            }
+        }
         // the attribute methods Rails generates on a model's first use
-        if _, err := mrb.EvalString(defineAttributeMethodsScript, "ibis/snapshot/boot_evals.rb", 1, mrb.TopSelf(), nil); err != nil {
-            mrb.ReportException("Ibis boot evals", err)
+        if os.Getenv("IBIS_CAPTURE_ATTRIBUTE_METHODS") != "" {
+            if _, err := mrb.EvalString(defineAttributeMethodsScript, "ibis/snapshot/boot_evals.rb", 1, mrb.TopSelf(), nil); err != nil {
+                mrb.ReportException("Ibis attribute methods", err)
+            }
         }
         return stopEvals()
     }
@@ -268,9 +285,46 @@ func capture() error {
     return snapshot.WriteFile(os.Args[3],snap)
 }
 
+const compileTemplatesScript = ` + "`" + `
+# Templates, compiled as Action View does on first render: each with no
+# locals, a partial also with each set of locals the app's render calls pass
+# it (template_locals.rb).
+if defined?(ActionView::LookupContext) && defined?(ApplicationController)
+  paths = ApplicationController.view_paths
+  scratch = Module.new
+  found_sets = begin
+    defined?(IbisLocalsExtractor) ? IbisLocalsExtractor.extract(Dir.pwd) : {}
+  rescue StandardError, ScriptError => e
+    warn "Ibis template locals: #{e.class}: #{e.message}"
+    {}
+  end
+  paths.each do |resolver|
+    base = resolver.respond_to?(:path) ? resolver.path.to_s : nil
+    next unless base
+    Dir.glob(File.join(base, "**", "*.erb")).sort.each do |file|
+      rel = file[(base.chomp("/").size + 1)..]
+      dir, leaf = File.split(rel)
+      stem = leaf.split(".").first
+      partial = stem.start_with?("_")
+      name = partial ? stem[1..] : stem
+      prefix = dir == "." ? "" : dir
+      sets = [[]]
+      sets |= found_sets.fetch(prefix.empty? ? name : "#{prefix}/#{name}", []) if partial
+      sets.each do |keys|
+        begin
+          tmpl = ActionView::LookupContext.new(paths).find_all(name, [prefix], partial, keys, {}).find { |t| t.identifier.to_s == file }
+          tmpl&.send(:compile, scratch)
+        rescue StandardError, ScriptError
+        end
+      end
+    end
+  end
+end
+` + "`" + `
+
 const defineAttributeMethodsScript = ` + "`" + `
 if defined?(ActiveRecord::Base)
-  ActiveRecord::Base.descendants.each do |m|
+  ActiveRecord::Base.descendants.sort_by { |m| m.name.to_s }.each do |m|
     next if m.abstract_class?
     begin
       m.define_attribute_methods
@@ -282,7 +336,8 @@ end
 
 // recordBootEvals writes the string evals Rails makes while it boots
 // (delegate, class_attribute, association builders: static after boot) to
-// path as JSON lines, for orubyc --ibis-evals. ERB templates are left out.
+// path as JSON lines, for orubyc --ibis-evals. Templates are recorded with
+// "erb": true, by their source with the method name normalized.
 func recordBootEvals(path string) (func() error, error) {
     if path == "" { return func() error { return nil }, nil }
     out, err := os.Create(path)
@@ -291,11 +346,16 @@ func recordBootEvals(path string) (func() error, error) {
     seen := map[string]bool{}
     var encErr error
     record := func(src, file string, line int, scope string) {
-        if _, _, erb := pure.AotNormalizeERB(src, file); erb { return }
-        // the file and line the runtime looks the eval up with
-        if file == "" { file = "(eval)" }
-        if line < 1 { line = 1 }
-        k := file + "\x00" + fmt.Sprint(line) + "\x00" + scope + "\x00" + src
+        canonical, _, erb := pure.AotNormalizeERB(src, file)
+        if erb {
+            scope = ""
+        } else {
+            // the file and line the runtime looks the eval up with
+            if file == "" { file = "(eval)" }
+            if line < 1 { line = 1 }
+            canonical = src
+        }
+        k := file + "\x00" + fmt.Sprint(line) + "\x00" + scope + "\x00" + canonical
         if seen[k] || encErr != nil { return }
         seen[k] = true
         encErr = enc.Encode(struct {
@@ -303,7 +363,8 @@ func recordBootEvals(path string) (func() error, error) {
             File  string ` + "`json:\"file\"`" + `
             Line  int    ` + "`json:\"line\"`" + `
             Scope string ` + "`json:\"scope,omitempty\"`" + `
-        }{src, file, line, scope})
+            ERB   bool   ` + "`json:\"erb,omitempty\"`" + `
+        }{src, file, line, scope, erb})
     }
     pure.EvalRecorder = func(src, file string, line int) { record(src, file, line, "") }
     // class_eval strings from frames with locals, that do not use them

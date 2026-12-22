@@ -32,3 +32,10 @@ var CompileTranslationScript string
 //
 //go:embed census.rb
 var CensusScript string
+
+// TemplateLocalsScript defines IbisLocalsExtractor, which finds the local
+// names each partial is rendered with (orubyc boot evals compile a partial
+// once per set).
+//
+//go:embed template_locals.rb
+var TemplateLocalsScript string

@@ -175,3 +175,35 @@ t7 = I18n.t(:hello)
 			ary[11].String(), ary[12].String())
 	}
 }
+
+// IbisDefineAttributeMethods defines attribute methods on the concrete
+// models in descendants order, skipping abstract ones, past a model that
+// raises.
+func TestIbisDefineAttributeMethods(t *testing.T) {
+	bin := compile(t, `
+$log = []
+module ActiveRecord
+  class Base
+    def self.descendants = [Abs, B, Bad, A]
+    def self.abstract_class? = false
+    def self.define_attribute_methods = $log << name
+  end
+end
+class Abs < ActiveRecord::Base; def self.abstract_class? = true; end
+class A < ActiveRecord::Base; end
+class Bad < ActiveRecord::Base; def self.define_attribute_methods = raise("db down"); end
+class B < ActiveRecord::Base; end
+`, true)
+	mrb := Open()
+	defer mrb.Close()
+	if _, err := mrb.LoadIrepBytes(bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := IbisDefineAttributeMethods(mrb); err != nil {
+		t.Fatal(err)
+	}
+	got, err := mrb.Inspect(mrb.GVGet(mrb.Intern("$log")))
+	if err != nil || got != `["A", "B"]` {
+		t.Fatalf("defined on %s", got)
+	}
+}

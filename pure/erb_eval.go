@@ -1,6 +1,8 @@
 package pure
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,9 +28,12 @@ func AotNormalizeERB(src, file string) (canonical, method string, ok bool) {
 	return src[:start] + AotERBMethodPlaceholder + src[end:], src[start:end], true
 }
 
-// AotERBKey matches the entire normalized source including its location.
+// AotERBKey matches the entire normalized source including its location:
+// the source by its SHA-256, so the binary need not carry every template's
+// source as a key.
 func AotERBKey(canonical, file string, line int) string {
-	return file + "\x00" + strconv.Itoa(max(line, 1)) + "\x00" + canonical
+	sum := sha256.Sum256([]byte(canonical))
+	return file + "\x00" + strconv.Itoa(max(line, 1)) + "\x00" + hex.EncodeToString(sum[:])
 }
 
 // AotSetCompiledERB installs the generated template definitions.

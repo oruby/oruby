@@ -58,20 +58,30 @@ type ExtensionsConfig struct {
 }
 
 type CompilerConfig struct {
-	DebugInfo            bool     `yaml:"debug_info"`
-	RemoveLv             bool     `yaml:"remove_lv"`
-	NoExtOps             bool     `yaml:"no_ext_ops"`
-	NoOptimize           bool     `yaml:"no_optimize"`
-	NoOrbSource          bool     `yaml:"no_orb_source,omitempty"`
-	OrbSourceKeep        []string `yaml:"orb_source_keep,omitempty"`
-	RBS                  []string `yaml:"rbs"`
-	CheckRBS             bool     `yaml:"check_rbs"`
-	AOTScope             string   `yaml:"aot_scope,omitempty"` // all (default) or app
-	AOTVMFiles           []string `yaml:"aot_vm_files,omitempty"`
-	AOTGemFiles          []string `yaml:"aot_gem_files,omitempty"`
-	IbisProjections      string   `yaml:"ibis_projections,omitempty"`
-	IbisEvals            string   `yaml:"ibis_evals,omitempty"`
-	IbisBootEvals        *bool    `yaml:"ibis_boot_evals,omitempty"` // compile the string evals of the Rails boot (default true)
+	DebugInfo       bool     `yaml:"debug_info"`
+	RemoveLv        bool     `yaml:"remove_lv"`
+	NoExtOps        bool     `yaml:"no_ext_ops"`
+	NoOptimize      bool     `yaml:"no_optimize"`
+	NoOrbSource     bool     `yaml:"no_orb_source,omitempty"`
+	OrbSourceKeep   []string `yaml:"orb_source_keep,omitempty"`
+	RBS             []string `yaml:"rbs"`
+	CheckRBS        bool     `yaml:"check_rbs"`
+	AOTScope        string   `yaml:"aot_scope,omitempty"` // all (default) or app
+	AOTVMFiles      []string `yaml:"aot_vm_files,omitempty"`
+	AOTGemFiles     []string `yaml:"aot_gem_files,omitempty"`
+	IbisProjections string   `yaml:"ibis_projections,omitempty"`
+	IbisEvals       string   `yaml:"ibis_evals,omitempty"`
+	IbisBootEvals   *bool    `yaml:"ibis_boot_evals,omitempty"` // compile the string evals of the Rails boot (default true)
+	// With boot evals, also compile every Action View template (with the
+	// locals sets its render calls pass). Off by default: Action View
+	// compiles a template once per process, so it saves no time per request
+	// and costs binary size and memory (Ducien: 0 req/s, +120 MB binary).
+	IbisTemplates bool `yaml:"ibis_templates,omitempty"`
+	// With boot evals, define every model's attribute methods at boot, as
+	// the capture did, so their generated sources run compiled. Off by
+	// default: it connects to the database at boot and costs memory for
+	// little gain (Ducien: ~+2% req/s, +90 MB RSS).
+	IbisAttributeMethods bool     `yaml:"ibis_attribute_methods,omitempty"`
 	IbisSnapshot         string   `yaml:"ibis_snapshot,omitempty"`
 	IbisSnapshotMethods  []string `yaml:"ibis_snapshot_methods,omitempty"`
 	IbisSnapshotProfile  string   `yaml:"ibis_snapshot_profile,omitempty"`
