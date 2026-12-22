@@ -208,6 +208,10 @@ func (mrb *MrbState) MinorGC() {
 	if start == 0 || n <= start {
 		return
 	}
+	if rbProfEnabled {
+		rbProfGCStart(mrb)
+		defer rbProfGCEnd(mrb)
+	}
 
 	nurseryLen := int(n - start)
 	words := (nurseryLen + 63) / 64

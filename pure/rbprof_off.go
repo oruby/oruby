@@ -10,3 +10,11 @@ const rbProfEnabled = false
 func rbProfRegister(mrb *MrbState) {}
 
 func rbProfPoll(mrb *MrbState) {}
+
+func rbProfPollGo(mrb *MrbState, leaf MrbSym) {}
+
+func rbProfPollCaller(mrb *MrbState) {}
+
+func rbProfGCStart(mrb *MrbState) {}
+
+func rbProfGCEnd(mrb *MrbState) {}

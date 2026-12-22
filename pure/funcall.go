@@ -119,6 +119,9 @@ func (mrb *MrbState) callFoundMethod(self Value, mid MrbSym, m Method, owner *RC
 }
 
 func (mrb *MrbState) callFoundMethodKw(self Value, mid MrbSym, m Method, owner *RClass, args []Value, kw Value, blk *RProc) (Value, error) {
+	if rbProfEnabled {
+		rbProfPollCaller(mrb)
+	}
 	c := mrb.c
 	saved := c.ci
 	cur := c.cis[c.ci]
@@ -200,6 +203,9 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 	var v Value
 	if m.isNoPanic() {
 		v = fn(mrb, self)
+		if rbProfEnabled {
+			rbProfPollGo(mrb, 0)
+		}
 	} else {
 		v = mrb.callGoRecover(fn, self)
 	}
@@ -357,10 +363,16 @@ func (mrb *MrbState) TryCallGoDirect(self Value, mid MrbSym, m Method, args []Va
 	if m.name != 0 {
 		name = m.name
 	}
+	if rbProfEnabled {
+		rbProfPollCaller(mrb)
+	}
 	saved := mrb.fl
 	mrb.fl = framelessCall{c: mrb.c, ci: mrb.c.ci, args: args, mid: name, active: true}
 	if m.isNoPanic() {
 		v = m.Func(mrb, self)
+		if rbProfEnabled {
+			rbProfPollGo(mrb, name)
+		}
 	} else {
 		v = mrb.callGoRecover(m.Func, self)
 	}

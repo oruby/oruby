@@ -346,6 +346,10 @@ func (g *fullGCMarker) markIV(t *ivTable) {
 
 // FullGC runs a mark-and-sweep collection over mrb's handle table.
 func (mrb *MrbState) FullGC() {
+	if rbProfEnabled {
+		rbProfGCStart(mrb)
+		defer rbProfGCEnd(mrb)
+	}
 	n := len(mrb.objs)
 	if n <= 1 {
 		return

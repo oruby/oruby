@@ -605,6 +605,12 @@ func (s *threadScheduler) hasOtherRunnableOrSoon(current *rubyThread, horizon ti
 // Blocking runs a Go-only operation while other Ruby threads can run. The
 // caller must read or mutate Ruby state outside fn, as with ORuby's GVL.
 func (mrb *MrbState) Blocking(fn func()) {
+	if rbProfEnabled {
+		// charge the wait to the running Go method, not to whatever
+		// returns first after it
+		rbProfPollCaller(mrb)
+		defer rbProfPollCaller(mrb)
+	}
 	if len(mrb.threads.live) <= 1 || mrb.threads.closing || !mrb.threads.hasOtherRunnableOrSoon(mrb.c.thread, 50*time.Millisecond) {
 		fn()
 		return

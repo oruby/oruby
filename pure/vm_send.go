@@ -304,6 +304,21 @@ func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
 
 // callGo runs a Go method directly (panics are caught at the vmExec boundary).
 func (mrb *MrbState) callGo(fn MrbFuncV, self Value) Value {
+	if rbProfEnabled {
+		v := fn(mrb, self)
+		rbProfPollGo(mrb, 0) // its frame is the top one
+		return v
+	}
+	return fn(mrb, self)
+}
+
+// callGoFrameless is callGo for a Go method mid called without a frame.
+func (mrb *MrbState) callGoFrameless(fn MrbFuncV, self Value, mid MrbSym) Value {
+	if rbProfEnabled {
+		v := fn(mrb, self)
+		rbProfPollGo(mrb, mid)
+		return v
+	}
 	return fn(mrb, self)
 }
 
