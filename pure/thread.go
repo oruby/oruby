@@ -1,7 +1,9 @@
 package pure
 
 import (
+	"fmt"
 	"math"
+	"os"
 	"reflect"
 	"runtime"
 	"slices"
@@ -26,9 +28,12 @@ type rubyThread struct {
 	turn     chan struct{}
 	wait     *threadWait
 	result   Value
-	err      error
-	dead     bool
-	stop     bool
+	// start holds the block, arguments and keywords the thread runs, as GC
+	// roots until its frame holds them (it may wait for its turn across a GC)
+	start []Value
+	err   error
+	dead  bool
+	stop  bool
 	// raised is an exception Thread#raise sent from another thread, raised
 	// in this one when it runs next (checkThreadStop)
 	raised error
@@ -37,6 +42,9 @@ type rubyThread struct {
 func (th *rubyThread) gcMark(mark func(Value)) {
 	mark(th.obj)
 	mark(th.result)
+	for _, v := range th.start {
+		mark(v)
+	}
 	if th.fiber != nil {
 		mark(th.fiber.val)
 	}
@@ -56,6 +64,8 @@ type threadScheduler struct {
 	live      []*rubyThread
 	closing   bool
 	stopClass *RClass
+	// noReportExc is Thread.report_on_exception = false
+	noReportExc bool
 	// tickStop stops the time-slice ticker (startSliceTicker), which runs
 	// while there are threads besides the main one; sliceStart is when the
 	// running thread got the interpreter (Unix nanoseconds)
@@ -327,6 +337,16 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 		_ = mrb.SetIV(self, "@__name", v)
 		return v
 	}, ArgsReq(1))
+	// as MRI: a thread that dies of an exception reports it on stderr unless
+	// its report_on_exception is false; a new thread takes the class value
+	threadCls.DefineClassMethodV("report_on_exception", func(mrb *MrbState, _ Value) Value {
+		return BoolValue(!mrb.threads.noReportExc)
+	}, ArgsNone())
+	threadCls.DefineClassMethodV("report_on_exception=", func(mrb *MrbState, _ Value) Value {
+		v := mrb.GetArgsFirst()
+		mrb.threads.noReportExc = !v.Truthy()
+		return v
+	}, ArgsReq(1))
 	threadCls.DefineMethodV("report_on_exception", func(mrb *MrbState, self Value) Value {
 		return BoolValue(mrb.GetIV(self, "@__report_exc").Truthy())
 	}, ArgsNone())
@@ -384,6 +404,8 @@ func threadStart(mrb *MrbState, self Value) Value {
 	s.live = append(s.live, t)
 	s.nlive.Store(int32(len(s.live)))
 	mrb.startSliceTicker()
+	t.start = append([]Value{body, kw}, args...)
+	_ = mrb.SetIV(self, "@__report_exc", BoolValue(!s.noReportExc))
 	go mrb.runThread(t, body.proc(), args, kw)
 	return self
 }
@@ -402,6 +424,9 @@ func (mrb *MrbState) runThread(t *rubyThread, body *RProc, args []Value, kw Valu
 		if re, ok := t.err.(*RubyError); ok && re.exc != nil && re.exc.classID == classIDOf(mrb.threads.stopClass) {
 			t.err = nil
 		}
+		if t.err != nil && mrb.GetIV(t.obj, "@__report_exc").Truthy() {
+			fmt.Fprintf(os.Stderr, "#<Thread:0x%016x run> terminated with exception (report_on_exception is true):\n%s\n", uint64(t.obj), t.err)
+		}
 		next := mrb.threads.finish(t)
 		next.turn <- struct{}{}
 	}()
@@ -409,6 +434,7 @@ func (mrb *MrbState) runThread(t *rubyThread, body *RProc, args []Value, kw Valu
 		return
 	}
 	t.result, t.err = mrb.CallProcKw(body, procSelf(body), args, kw, nil)
+	t.start = nil
 }
 
 func (s *threadScheduler) finish(t *rubyThread) *rubyThread {

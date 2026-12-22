@@ -162,6 +162,9 @@ type aotBlock struct {
 	sigKnown bool
 	aspec    MrbAspec
 	params   string // the compiler's parameter list, for Proc#parameters
+	// the context last derived for a define_method body or instance_exec
+	// (read-only, reused while its class and method name match)
+	bodyCx *AotCtx
 }
 
 // aotSlot is a compiled method a typed fast path relies on (AotCompiledMethodOK):
@@ -326,7 +329,17 @@ func (mrb *MrbState) AotErr() error {
 		return &AotError{mrb, nilValue}
 	}
 	mrb.aotCaptureBacktrace()
-	return &AotError{mrb, objValue(mrb.exc)}
+	// every compiled frame the exception passes returns it again: one
+	// AotError per exception (it is never changed)
+	// compared by value: the cached exception may since have been collected
+	// (its id then indexes nothing, or another object of the same value,
+	// for which this AotError is the same)
+	if l := mrb.aotLastErr; l != nil && l.Exc == objValue(mrb.exc) {
+		return l
+	}
+	l := &AotError{mrb, objValue(mrb.exc)}
+	mrb.aotLastErr = l
+	return l
 }
 
 // aotCaptureBacktrace gives a raised exception its backtrace when compiled
@@ -399,11 +412,17 @@ func (mrb *MrbState) AotArgnumError(argc, min, max int) error {
 // --- unwinding: break and non-local return across compiled frames ---------------
 
 func (mrb *MrbState) aotUnwind(cls *RClass, val Value, tag unsafe.Pointer, idx int) error {
+	if opStatEnabled {
+		opStatPaths[pathUnwind]++
+	}
 	mrb.AotInit()
 	e := &aotUnwind{tag: tag, idx: idx, val: val}
 	e.tt = MrbTTException
 	e.setClass(cls)
 	e.mesg = mrb.StrNew("unexpected break or return")
+	// control flow, not an error: no backtrace (a LocalJumpError made of
+	// one that finds no target gets its own)
+	e.noBacktrace = true
 	mrb.registerObj(&e.RBasic)
 	mrb.exc = &e.RBasic
 	return mrb.AotErr()

@@ -33,6 +33,9 @@ type aotEntry struct {
 }
 
 func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
+	if opStatEnabled {
+		opStatPaths[pathFill]++
+	}
 	m, owner := mrb.FindMethod(cls, mid)
 	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner, erbKind: mrb.pickErbAotKind(cls, owner, mid, m)}
 	if mrb.nurseryStart != 0 && (mrb.isNurseryVal(cls.val) ||
@@ -54,6 +57,9 @@ func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 // aotCallGo calls Go method fn frameless with args (in the argument buffer
 // or the caller's own slice).
 func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, args []Value) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathCallGo]++
+	}
 	c := mrb.c
 	saved := mrb.fl
 	mrb.fl = framelessCall{c: c, ci: c.ci, args: args, active: true}
@@ -71,6 +77,10 @@ type aotICExt struct {
 	ivc  ivCache       // attr_reader / attr_writer slot
 	init aotEntry      // Class#new: initialize of the class last made
 	cc   aotConstEntry // OpGETCONST inline cache
+	// poly holds the lookups for further receiver classes of a site that
+	// sees several (filled in turn, next): a polymorphic inline cache
+	poly [3]aotEntry
+	next uint8
 }
 
 // AotIC is the inline cache of one call site (its name never changes).
@@ -106,11 +116,35 @@ func (mrb *MrbState) aotLookup(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
 	var e *aotEntry
 	if ic != nil {
 		e = &ic.aotEntry
+		if (e.cls != cls || e.mid != mid) && e.cls != nil && !aotNoCache {
+			// another receiver class: the site's further entries, or the
+			// next of them refilled
+			x := ic.ensureExt()
+			for i := range x.poly {
+				if p := &x.poly[i]; p.cls == cls && p.serial == cls.serial && p.mid == mid {
+					return p
+				}
+			}
+			e = &x.poly[x.next]
+			x.next = (x.next + 1) % uint8(len(x.poly))
+		}
 	} else {
 		h := uint32(uintptr(unsafe.Pointer(cls))>>4) ^ uint32(mid)*0x9e3779b1
 		e = &mrb.aot.mcache[(h^h>>16)&(aotMcacheSize-1)]
 	}
 	if e.cls != cls || e.serial != cls.serial || e.mid != mid || aotNoCache {
+		if opStatEnabled && ic != nil {
+			switch {
+			case e.cls == nil:
+				opStatPaths[pathMissCold]++
+			case e.cls == cls:
+				opStatPaths[pathMissSerial]++
+			case cls.tt == MrbTTSClass:
+				opStatPaths[pathMissSingleton]++
+			default:
+				opStatPaths[pathMissClass]++
+			}
+		}
 		e.fill(mrb, cls, mid)
 	}
 	return e
@@ -144,8 +178,36 @@ func (st *aotState) release(n int) { st.argBuf = st.argBuf[:n] }
 // explicit receiver (private methods allowed); with kw the last element of
 // args is the keyword Hash.
 func (mrb *MrbState) AotCall(self, recv Value, mid MrbSym, args []Value, blk Value, fcall, kw bool) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathAotCall]++
+	}
 	e := mrb.aotLookup(nil, mrb.ClassOf(recv), mid)
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, blk, fcall, kw)
+}
+
+// AotCallN is AotCall for a site with its own inline cache ic whose
+// arguments (no splat, no keywords) are given one by one: they go in the
+// argument buffer, not in a slice allocated per call.
+func (mrb *MrbState) AotCallN(self, recv Value, mid MrbSym, blk Value, fcall bool, ic *AotIC, vals ...Value) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathAotCall]++
+	}
+	st := mrb.aot
+	args, mark := st.aotArgs(vals...)
+	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
+	res, err := mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, blk, fcall, false)
+	st.release(mark)
+	return res, err
+}
+
+// AotYieldN is AotYield with the arguments given one by one (argument
+// buffer, no slice per call).
+func (mrb *MrbState) AotYieldN(blk Value, vals ...Value) (Value, error) {
+	st := mrb.aot
+	args, mark := st.aotArgs(vals...)
+	res, err := mrb.AotYield(blk, args)
+	st.release(mark)
+	return res, err
 }
 
 // AotCall0 calls a method without arguments.
@@ -165,6 +227,9 @@ func (mrb *MrbState) AotCall2(self, recv Value, mid MrbSym, a, b Value, fcall bo
 
 // AotCall0IC is AotCall0 through the site's inline cache ic.
 func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *AotIC) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathIC0]++
+	}
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	if fcall || e.vis == VisPublic {
 		if e.erbKind != 0 {
@@ -229,6 +294,9 @@ func (mrb *MrbState) aotEnterSlow(st *aotState) error {
 
 // AotCall1IC is AotCall1 through the site's inline cache ic.
 func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall bool, ic *AotIC) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathIC1]++
+	}
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	if fcall || e.vis == VisPublic {
 		if e.erbKind != 0 {
@@ -300,6 +368,9 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 
 // AotCall2IC is AotCall2 through the site's inline cache ic.
 func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall bool, ic *AotIC) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathIC2]++
+	}
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	st := mrb.aot
 	if fcall || e.vis == VisPublic {
@@ -395,6 +466,9 @@ func (mrb *MrbState) aotStackError() error {
 
 // aotDispatch calls method m (found in owner) on recv.
 func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *RClass, args []Value, blk Value, fcall, kw bool) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathDispatch]++
+	}
 	if rbProfEnabled {
 		rbProfPoll(mrb)
 	}
@@ -426,6 +500,9 @@ func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *
 
 // aotInvoke runs a found method m.
 func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, args []Value, blk Value, kw bool) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathInvoke]++
+	}
 	if kw && len(args) > 0 {
 		if h := args[len(args)-1]; h.Type() == MrbTTHash && h.hash().size() == 0 {
 			args, kw = args[:len(args)-1], false // **{} passes nothing
@@ -477,6 +554,13 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 	if m.frameless() && blk.IsNil() && !kw && aspecFits(m.Aspec, len(args)) {
 		return mrb.aotCallGo(m.Func, recv, args)
 	}
+	if p := m.Proc; p != nil && p.aot != nil && p.flags&procMethodBody != 0 && owner != nil {
+		name := mid
+		if m.name != 0 {
+			name = m.name
+		}
+		return mrb.aotInvokeBody(p, recv, name, owner, args, blk, kw)
+	}
 	return mrb.aotCallFramed(recv, mid, m, owner, args, blk, kw)
 }
 
@@ -495,6 +579,9 @@ func (mrb *MrbState) aotNew(recv Value, args []Value) (Value, error) {
 // aotCallFramed pushes a frame entered from Go for m and runs it
 // (FuncallArgv with a found method and keyword arguments).
 func (mrb *MrbState) aotCallFramed(recv Value, mid MrbSym, m Method, owner *RClass, args []Value, blk Value, kw bool) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathFramed]++
+	}
 	c := mrb.c
 	saved := c.ci
 	cur := c.cis[c.ci]
@@ -613,6 +700,9 @@ func (mrb *MrbState) AotMethodIsKernel(self Value, mid MrbSym) bool {
 
 // AotSuper calls the super method of the current method context.
 func (mrb *MrbState) AotSuper(self Value, cx *AotCtx, args []Value, blk Value, kw bool) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathSuper]++
+	}
 	var mid MrbSym
 	var owner *RClass
 	if cx != nil {
@@ -659,6 +749,9 @@ func procSelf(p *RProc) Value {
 
 // AotYield calls block blk with args (OP_BLKCALL).
 func (mrb *MrbState) AotYield(blk Value, args []Value) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathYield]++
+	}
 	if blk.Type() != MrbTTProc {
 		if blk.IsNil() {
 			return nilValue, mrb.AotSetExc(mrb.newExc(mrb.localJumpError, "no block given (yield)"))
@@ -705,6 +798,9 @@ func (mrb *MrbState) AotBlock(fn AotFunc, outerSelf Value, cx *AotCtx, env *AotE
 
 // AotBlockSig is AotBlock with the block's signature.
 func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *AotEnv, lambda bool, sig AotSig) Value {
+	if opStatEnabled {
+		opStatPaths[pathBlockSig]++
+	}
 	mrb.AotInit()
 	if cx == nil {
 		cx = mrb.aot.topCx
@@ -713,7 +809,21 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	// up to aotEnvBlocks per env: one made in a loop is left to the GC
 	track := !lambda && env != nil && len(env.blocks) < aotEnvBlocks
 	var bp *aotBlockProc
-	if c := mrb.c; track && len(c.freeAotBlk) > 0 {
+	// the block this site made in this frame before (a loop runs it again):
+	// that call has returned, so unless it escaped its Proc is free
+	if !lambda && env != nil {
+		key := aotFuncKey(fn)
+		for i := len(env.blocks) - 1; i >= 0; i-- {
+			if b := env.blocks[i]; aotFuncKey(b.bd.fn) == key && b.bd.self == outerSelf && b.bd.cx == cx &&
+				b.p.flags&procEscaped == 0 && b.p.aot == &b.bd {
+				bp, track = b, false
+				break
+			}
+		}
+	}
+	if bp != nil {
+		// reused below
+	} else if c := mrb.c; track && len(c.freeAotBlk) > 0 {
 		bp = c.freeAotBlk[len(c.freeAotBlk)-1]
 		c.freeAotBlk = c.freeAotBlk[:len(c.freeAotBlk)-1]
 	} else {
@@ -762,6 +872,105 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	return p.Value()
 }
 
+// methodCtx is the context of the block as the body of method mid of class
+// tc (define_method): def and super go to that method's.
+func (bd *aotBlock) methodCtx(tc *RClass, mid MrbSym) *AotCtx {
+	if b := bd.bodyCx; b != nil && b.Super == unsafe.Pointer(tc) && b.Mid == mid && b.Cref == bd.cx.Cref {
+		return b
+	}
+	nc := *bd.cx
+	nc.DefTarget = tc.Value()
+	nc.Mid, nc.Super = mid, unsafe.Pointer(tc)
+	bd.bodyCx = &nc
+	return &nc
+}
+
+// aotInvokeBody calls a compiled define_method body p directly, as a
+// compiled method is called: no frame (aotCallFramed and the block call
+// would push one).
+func (mrb *MrbState) aotInvokeBody(p *RProc, recv Value, mid MrbSym, owner *RClass, args []Value, blk Value, kw bool) (Value, error) {
+	bd := p.aot
+	if p.r2kw && kw && len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+		args[len(args)-1].basic().flags |= hashFlagRuby2Kw
+	}
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, err
+		}
+	}
+	st.depth++
+	// return in the body returns from the method: the body is the target
+	// AotReturn finds (as a VM frame of it would be)
+	strict := p.strict() && p.flags&procScope == 0
+	if strict {
+		st.directStrict = append(st.directStrict, aotStrictFrame{p: p, ci: mrb.c.ci, seq: mrb.c.aotSeq})
+	}
+	mrb.setEnterKw(args, kw)
+	res, err := bd.fn(mrb, recv, args, blk, bd.methodCtx(owner, mid), bd.env)
+	if strict {
+		st.directStrict = st.directStrict[:len(st.directStrict)-1]
+	}
+	st.depth--
+	if err != nil && strict {
+		if v, ok := mrb.aotCatchUnwind(st.returnClass, unsafe.Pointer(p), 0); ok {
+			return v, nil
+		}
+	}
+	return res, err
+}
+
+// AotCtxMethod is __method__ in a compiled block outside a method: the name
+// of the method it is the body of (define_method), else nil.
+func (mrb *MrbState) AotCtxMethod(cx *AotCtx) Value {
+	if cx != nil && cx.Mid != 0 {
+		return SymbolValue(cx.Mid)
+	}
+	return nilValue
+}
+
+// callAotBlockDirect runs a compiled block a Go method yields to (Yield,
+// CallProc) without a frame, as compiled code yields (AotYield): no
+// keywords, no block argument, not a method body or instance_exec.
+func (mrb *MrbState) callAotBlockDirect(p *RProc, bd *aotBlock, self Value, args []Value) (Value, error) {
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, mrb.aotTake(err)
+		}
+	}
+	st.depth++
+	strict := p.strict()
+	if strict {
+		st.directStrict = append(st.directStrict, aotStrictFrame{p: p, ci: mrb.c.ci, seq: mrb.c.aotSeq})
+	}
+	mrb.setEnterKw(args, false)
+	res, err := bd.fn(mrb, self, args, nilValue, bd.cx, bd.env)
+	if strict {
+		st.directStrict = st.directStrict[:len(st.directStrict)-1]
+	}
+	st.depth--
+	if err != nil {
+		if strict {
+			if v, ok := mrb.aotCatchUnwind(st.returnClass, unsafe.Pointer(p), 0); ok {
+				return v, nil
+			}
+		}
+		return nilValue, mrb.aotTake(err)
+	}
+	return res, nil
+}
+
+// aotTake turns an error of compiled code into the error a Go caller of
+// CallProc gets (the pending exception taken).
+func (mrb *MrbState) aotTake(err error) error {
+	mrb.aotPend(err)
+	return mrb.takeError()
+}
+
+// aotFuncKey identifies a compiled function (Go func values do not compare).
+func aotFuncKey(fn AotFunc) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&fn)) }
+
 // callAotBlockFrame uses the Proc already installed by the caller. Storing a bound
 // method value in the Proc would allocate even when the Proc itself is reused.
 func callAotBlockFrame(mrb *MrbState, self Value) Value {
@@ -771,6 +980,9 @@ func callAotBlockFrame(mrb *MrbState, self Value) Value {
 // call runs a compiled block the VM or a Go method called (Yield, CallProc,
 // define_method, instance_exec).
 func (bd *aotBlock) call(mrb *MrbState, self Value) Value {
+	if opStatEnabled {
+		opStatPaths[pathBlockCall]++
+	}
 	args := mrb.GetArgs()
 	blk := mrb.GetArgsBlock()
 	cx := bd.cx
@@ -784,17 +996,19 @@ func (bd *aotBlock) call(mrb *MrbState, self Value) Value {
 		switch {
 		case p.flags&procMethodBody != 0:
 			// a method body (define_method): super is that method's
-			nc := *cx
 			if ci.tc != nil {
-				nc.DefTarget = ci.tc.Value()
-				nc.Mid, nc.Super = ci.mid, unsafe.Pointer(ci.tc)
+				cx = bd.methodCtx(ci.tc, ci.mid)
 			}
-			cx = &nc
 		case p.flags&procScope != 0 && p.tc != nil:
 			// instance_exec / class_exec: def goes to the given class
-			nc := *cx
-			nc.DefTarget = p.tc.Value()
-			cx = &nc
+			if b := bd.bodyCx; b != nil && b.DefTarget == p.tc.Value() && b.Mid == cx.Mid && b.Super == cx.Super && b.Cref == cx.Cref {
+				cx = b
+			} else {
+				nc := *cx
+				nc.DefTarget = p.tc.Value()
+				bd.bodyCx = &nc
+				cx = &nc
+			}
 		}
 	}
 	// whether the caller passed keywords is known here: a trailing Hash is
@@ -823,6 +1037,9 @@ func AotBlockGiven(blk Value) Value {
 
 // AotNewEnv allocates the register file of n registers blocks capture.
 func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
+	if opStatEnabled {
+		opStatPaths[pathNewEnv]++
+	}
 	c := mrb.c
 	if n < len(c.freeAotEnv) {
 		if l := c.freeAotEnv[n]; len(l) > 0 {
@@ -1032,6 +1249,9 @@ func (mrb *MrbState) AotApost(r []Value, a, pre, post int) {
 // AotSuperForwarded calls bare super with a snapshot of the method's current
 // arguments. The compiler uses it when only SUPER consumes ARGARY's results.
 func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b uint32) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathSuperFwd]++
+	}
 	m1 := int((b >> 11) & 0x3f)
 	rest := int((b >> 10) & 0x1)
 	m2 := int((b >> 5) & 0x1f)

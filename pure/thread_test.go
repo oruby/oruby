@@ -175,3 +175,31 @@ end
 		t.Fatalf("got %q", out)
 	}
 }
+
+// A thread that has not run yet keeps its block (and what the block
+// captured), arguments and keywords alive across a GC.
+func TestThreadStartSurvivesGCBeforeFirstRun(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	bin := compile(t, `
+def start
+  o = "captured" + "-local"
+  $t1 = Thread.new { o.upcase }
+  $t2 = Thread.new("arg" + "-value", k: "kw" + "-value") { |a, k:| [a, k] }
+end
+start
+:started
+`, false)
+	if _, err := mrb.LoadIrepBytes(bin); err != nil {
+		t.Fatal(err)
+	}
+	mrb.FullGC()
+	mrb.FullGC()
+	v, err := mrb.LoadIrepBytes(compile(t, `[$t1.value, $t2.value]`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.inspectString(v); got != `["CAPTURED-LOCAL", ["arg-value", "kw-value"]]` {
+		t.Fatalf("got %s", got)
+	}
+}

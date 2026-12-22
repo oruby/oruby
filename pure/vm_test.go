@@ -2592,6 +2592,58 @@ def test_rec
 end
 p test_rec
 `, ":expected\n[:outer, 1, 2]\n:returned\n[{x: 2}, 1]\nArgumentError\n1\n:ok\n"},
+	// Thread.report_on_exception: true by default, a new thread takes it
+	{"thread-report-on-exception", `
+p Thread.report_on_exception, Thread.new { Thread.current.report_on_exception }.value
+Thread.report_on_exception = false
+t = Thread.new { raise "quiet" }
+p t.report_on_exception, (t.join rescue $!.message)
+`, "true\ntrue\nfalse\n\"quiet\"\n"},
+	// define_method bodies called directly from compiled code: super, return,
+	// blocks, keywords, alias, arity, __method__
+	{"define-method-body-calls", `
+class DB0; def greet(x) = "base #{x}"; end
+class DM < DB0
+  define_method(:greet) { |x| "dm " + super(x) }
+  define_method(:early) { |x| [1, 2].each { |i| return i * x if i == 2 }; :no }
+  define_method(:blk) { |&b| b ? b.call(5) : :none }
+  define_method(:kw) { |a, k: 1, **o| [a, k, o] }
+  define_method(:who) { __method__ }
+  alias_method :greet2, :greet
+end
+d = DM.new
+p d.greet(1), d.greet2(2), d.early(3), d.blk { |v| v + 1 }, d.blk, d.kw(1, k: 2, z: 3), d.kw({a: 1})
+p((d.greet rescue $!.class), d.who)
+`, "\"dm base 1\"\n\"dm base 2\"\n6\n6\n:none\n[1, 2, {z: 3}]\n[{a: 1}, 1, {}]\nArgumentError\n:who\n"},
+	// define_method of a forwarded block (return), __callee__ in a body, a
+	// raise after a GC that collected the previous exception
+	{"define-method-forwarded-block-and-exc-after-gc", `
+class C
+  def self.def_it(name, &blk)
+    define_method(name, &blk)
+  end
+  def_it(:f) do |x|
+    return x + 10 if x > 0
+    0
+  end
+  define_method(:dm_name) { [__method__, __callee__] }
+  alias_method :dm_alias, :dm_name
+end
+def outer_caller(c) = [c.dm_name]
+p C.new.f(5), C.new.f(-1), outer_caller(C.new)
+a = Array.new(70_000) { |i| "x#{i}" }
+begin
+  raise "first"
+rescue => e
+end
+a = nil
+GC.start
+begin
+  raise "second"
+rescue => e
+  puts e.message
+end
+`, "15\n0\n[[:dm_name, :dm_name]]\nsecond\n"},
 	// Kernel#then without a block is an Enumerator, as in MRI
 	{"then-without-block", `
 p 1.then.class, 1.then { |x| x + 1 }

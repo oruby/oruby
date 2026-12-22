@@ -177,6 +177,9 @@ func (mrb *MrbState) callFoundMethodKw(self Value, mid MrbSym, m Method, owner *
 
 // runFrame runs method m in the frame ci that Go pushed.
 func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathRunFrame]++
+	}
 	c := mrb.c
 	if m.name != 0 && ci.mid != mrb.sym.methodMissing {
 		ci.mid = m.name
@@ -241,8 +244,15 @@ func (mrb *MrbState) CallProc(p *RProc, self Value, args []Value, blk *RProc) (V
 // CallProcKw is CallProc with keyword arguments: kw is a Hash (or nil for
 // none). The callee copies it before taking keys out (vmEnter).
 func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, blk *RProc) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathCallProcKw]++
+	}
 	if lazyCheck {
 		checkLive(p)
+	}
+	if bd := p.aot; bd != nil && blk == nil && p.flags&(procMethodBody|procScope) == 0 && !p.r2kw &&
+		(kw.IsNil() || kw.Type() == MrbTTHash && kw.hash().size() == 0) && mrb.aot != nil {
+		return mrb.callAotBlockDirect(p, bd, self, args)
 	}
 	c := mrb.c
 	saved := c.ci

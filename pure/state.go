@@ -23,6 +23,9 @@ type MrbState struct {
 	irepGCGen  []uint32
 	mu         sync.Mutex
 	orbs       []*OrbFile
+	// aotLastErr is the AotError of the exception compiled code last
+	// returned (AotErr), reused while that exception is in flight
+	aotLastErr *AotError
 	// orbAppRoot overrides the real-filesystem app root for externalized
 	// Rails subdirectories (tmp, log, public, storage) under /@orb/<n>/.
 	orbAppRoot string

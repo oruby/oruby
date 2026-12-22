@@ -319,6 +319,9 @@ func (mrb *MrbState) initGC() {
 		mrb.HashSet(h, SymbolValue(mrb.Intern("time")), IntValue(mrb.gcNanos/1e6))
 		mrb.HashSet(h, SymbolValue(mrb.Intern("major_gc_count")), IntValue(int64(mrb.gcMajor)))
 		mrb.HashSet(h, SymbolValue(mrb.Intern("minor_gc_count")), IntValue(int64(mrb.gcMinor)))
+		// Go heap allocations so far (objects and bytes), all goroutines
+		mrb.HashSet(h, SymbolValue(mrb.Intern("go_mallocs")), IntValue(int64(ms.Mallocs)))
+		mrb.HashSet(h, SymbolValue(mrb.Intern("go_alloc_bytes")), IntValue(int64(ms.TotalAlloc)))
 		if k := mrb.GetArgsFirst(); k.Type() == MrbTTSymbol {
 			return mrb.HashGet(h, k)
 		}

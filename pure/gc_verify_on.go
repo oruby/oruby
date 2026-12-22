@@ -217,6 +217,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		if th != nil {
 			vm.markVal(th.obj, 0, "th.obj")
 			vm.markVal(th.result, 0, "th.result")
+			vm.markVals(th.start, 0, "th.start")
 			if re, ok := th.err.(*RubyError); ok {
 				vm.markBasic(re.exc, 0, "th.err")
 			}

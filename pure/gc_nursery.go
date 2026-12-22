@@ -515,6 +515,7 @@ func (mrb *MrbState) MinorGC() {
 		if th != nil {
 			markVal(th.obj)
 			markVal(th.result)
+			markVals(th.start)
 			if re, ok := th.err.(*RubyError); ok {
 				markBasic(re.exc)
 			}

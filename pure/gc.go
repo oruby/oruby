@@ -504,6 +504,7 @@ func (mrb *MrbState) FullGC() {
 		if th != nil {
 			gm.markVal(th.obj)
 			gm.markVal(th.result)
+			gm.markVals(th.start)
 			if re, ok := th.err.(*RubyError); ok {
 				gm.markBasic(re.exc)
 			}

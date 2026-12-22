@@ -4354,7 +4354,11 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		for i := 1; i <= int(ins.B); i++ {
 			list = append(list, e.reg(a+uint32(i)))
 		}
-		e.w("\tr[%d], err = mrb.AotYield(r[%d], []oruby.Value{%s})\n\t%s\n", a, a, strings.Join(list, ", "), e.errChk(idx))
+		if g.pure() {
+			e.w("\tr[%d], err = mrb.AotYieldN(r[%d]%s)\n\t%s\n", a, a, prefixComma(list), e.errChk(idx))
+		} else {
+			e.w("\tr[%d], err = mrb.AotYield(r[%d], []oruby.Value{%s})\n\t%s\n", a, a, strings.Join(list, ", "), e.errChk(idx))
+		}
 
 	case OpKARG:
 		kd := "mrb.NilValue()"
@@ -4838,9 +4842,19 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 				e.w("\tr[%d] = oruby.AotBlockGiven(%s)\n", a, blk)
 				return
 			}
+		case "__callee__":
+			// a block outside a method: a define_method body, called without
+			// a frame for Kernel#__callee__ to find
+			if e.inf.method == "" && g.pure() {
+				e.w("\tr[%d] = mrb.AotCtxMethod(cx)\n", a)
+				return
+			}
 		case "__method__":
 			if e.inf.method != "" {
 				e.w("\tr[%d] = mrb.SymbolValue(%s)\n", a, e.sym(e.inf.method))
+			} else if g.pure() {
+				// a block outside a method: a define_method body's name
+				e.w("\tr[%d] = mrb.AotCtxMethod(cx)\n", a)
 			} else {
 				e.w("\tr[%d] = mrb.NilValue()\n", a)
 			}
@@ -4993,6 +5007,11 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 			}
 			e.w("%sr[%d], err = mrb.AotCall%dIC(self, %s, %s%s, %v, &_ic_%d)\n",
 				indent, a, n, recv, symVar, prefixComma(list), fcall, icIdx)
+		case g.pure() && splat == "" && kw == "":
+			// argument buffer and a per-site inline cache (block calls)
+			icIdx := g.icCount
+			g.icCount++
+			e.w("%sr[%d], err = mrb.AotCallN(self, %s, %s, %s, %v, &_ic_%d%s)\n", indent, a, recv, symVar, blkExpr, fcall, icIdx, prefixComma(list))
 		default:
 			e.w("%s{\n", indent)
 			if splat != "" {

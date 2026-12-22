@@ -20,7 +20,7 @@ const opStatEnabled = true
 var opStatCounts [512]uint64
 
 // OpStatReset clears the instruction counts.
-func OpStatReset() { opStatCounts = [512]uint64{} }
+func OpStatReset() { opStatCounts = [512]uint64{}; opStatPaths = [pathCount]uint64{} }
 
 // OpStatDump writes the executed instructions by opcode, most first, with
 // counts divided by div (e.g. the number of requests).
@@ -41,6 +41,12 @@ func OpStatDump(w io.Writer, div uint64) {
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].n > rows[j].n })
+	fmt.Fprintf(w, "call paths:\n")
+	for i, n := range opStatPaths {
+		if n > 0 {
+			fmt.Fprintf(w, "%12.1f  %s\n", float64(n)/float64(div), opStatPathNames[i])
+		}
+	}
 	fmt.Fprintf(w, "%12.1f  total\n", float64(total)/float64(div))
 	for _, r := range rows {
 		fmt.Fprintf(w, "%12.1f  %5.1f%%  %s\n", float64(r.n)/float64(div), 100*float64(r.n)/float64(total), opStatName(r.op))
