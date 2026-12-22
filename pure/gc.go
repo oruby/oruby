@@ -451,6 +451,7 @@ func (mrb *MrbState) FullGC() {
 	gm.markVals(mrb.kwScratch)
 	if mrb.fl.active {
 		gm.markVals(mrb.fl.args)
+		gm.markVal(mrb.fl.blk)
 	}
 	for _, b := range mrb.inspecting {
 		gm.markBasic(b)

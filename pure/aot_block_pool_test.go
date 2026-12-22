@@ -79,3 +79,32 @@ func TestYieldPassesNoBlockToGoBlock(t *testing.T) {
 		t.Fatalf("the Go block got block %s from yield; want nil", mrb.inspectString(got))
 	}
 }
+
+// A bytecode block passed through a compiled method to a Go iterator keeps
+// the iterator's frame: vmBreak unwinds to it (only compiled blocks run the
+// iterator frameless, methodFlagFramelessBlock).
+func TestBytecodeBlockBreaksThroughCompiledCallToGoIterator(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	mrb.AotInit()
+	cx := mrb.AotTopCtx()
+	each := mrb.Intern("each")
+	var ic AotIC
+	var fn AotFunc = func(mrb *MrbState, self Value, args []Value, blk Value, cx *AotCtx, env *AotEnv) (Value, error) {
+		return mrb.AotCallN(self, args[0], each, blk, false, &ic)
+	}
+	mrb.AotDefineMethodSig(mrb.objectClass.Value(), mrb.Intern("run_each"), cx, false, fn,
+		AotSig{Aspec: uint32(ArgsReq(1) | ArgsBlock()), Known: true, Params: "req:arr;block:b"})
+	src := `seen = []
+res = run_each([1, 2, 3]) do |x|
+  seen << x
+  break :stopped if x == 1
+end
+$out = [res, seen].inspect`
+	if _, err := mrb.LoadIrepBytes(compile(t, src, false)); err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.inspectString(mrb.GVGet(mrb.Intern("$out"))); got != `"[:stopped, [1]]"` {
+		t.Fatalf("got %s, want \"[:stopped, [1]]\"", got)
+	}
+}

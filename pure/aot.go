@@ -210,6 +210,10 @@ type aotState struct {
 	keywordPairs        [2 * (callMaxArgs - 1)]Value
 	keywordPairCount    int
 	directStrict        []aotStrictFrame
+	// ownedKw is a keyword Hash a call made from literal pairs for the
+	// compiled method it calls: that method's **rest may take it uncopied
+	// (the first aotEnter takes or drops it)
+	ownedKw Value
 }
 
 type aotStrictFrame struct {
@@ -734,6 +738,7 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 	cx := am.cx
 	if mrb.frameless() {
 		args = mrb.fl.args
+		blk = mrb.GetArgsBlock()
 	} else {
 		args = mrb.GetArgs()
 		blk = mrb.GetArgsBlock()

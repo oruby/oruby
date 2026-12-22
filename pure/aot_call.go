@@ -54,6 +54,23 @@ func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	}
 }
 
+// aotCallGoBlock is aotCallGo for an iterator (methodFlagFramelessBlock)
+// with compiled block blk.
+func (mrb *MrbState) aotCallGoBlock(fn MrbFuncV, recv Value, mid MrbSym, args []Value, blk Value) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathCallGo]++
+	}
+	c := mrb.c
+	saved := mrb.fl
+	mrb.fl = framelessCall{c: c, ci: c.ci, args: args, blk: blk, mid: mid, active: true}
+	res := mrb.callGo(fn, recv)
+	mrb.fl = saved
+	if mrb.exc != nil {
+		return nilValue, mrb.AotErr()
+	}
+	return res, nil
+}
+
 // aotCallGo calls Go method fn frameless with args (in the argument buffer
 // or the caller's own slice).
 func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, args []Value) (Value, error) {
@@ -198,6 +215,69 @@ func (mrb *MrbState) AotCallN(self, recv Value, mid MrbSym, blk Value, fcall boo
 	res, err := mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, blk, fcall, false)
 	st.release(mark)
 	return res, err
+}
+
+// AotCallSplat is AotCall for a site with a splat (f(*a), f(...)): the
+// elements of ary (or ary itself when it is no Array) and the keyword Hash
+// kw (none when nil or empty) go in the argument buffer, not in a copy of
+// the Array with the Hash appended.
+// kwShared: kw is the caller's own Hash (f(...), f(*a, **h)); only a
+// compiled callee with keyword parameters gets it uncopied (it copies it
+// for **rest, reads it otherwise), any other callee a copy.
+func (mrb *MrbState) AotCallSplat(self, recv Value, mid MrbSym, ary, kw, blk Value, fcall, kwShared bool, ic *AotIC) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathAotCall]++
+	}
+	st := mrb.aot
+	mark := len(st.argBuf)
+	if ary.Type() == MrbTTArray {
+		st.argBuf = append(st.argBuf, ary.ary().a...)
+	} else {
+		st.argBuf = append(st.argBuf, ary)
+	}
+	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
+	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
+	if hasKw {
+		// a call the method's visibility refuses goes to method_missing,
+		// which gets the arguments as they are: a copy then too
+		if am := e.m.aot; kwShared && (am == nil || !am.acceptsKw || am.r2kw || !fcall && e.vis != VisPublic ||
+			kw.basic().flags&hashFlagRuby2Kw != 0) {
+			kw = mrb.hashDup(kw)
+		}
+		st.argBuf = append(st.argBuf, kw)
+	}
+	args := st.argBuf[mark:len(st.argBuf):len(st.argBuf)]
+	res, err := mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, blk, fcall, hasKw)
+	st.release(mark)
+	return res, err
+}
+
+// AotKwSrc is {**x} for the keywords of the splat call that follows
+// (AotCallSplat, kwShared): x itself when it is a Hash.
+func (mrb *MrbState) AotKwSrc(x Value) Value {
+	if x.Type() == MrbTTHash {
+		return x
+	}
+	h := mrb.AotKwHash()
+	if mrb.exc != nil {
+		return nilValue
+	}
+	mrb.AotOp(AotOpHashCat, h, x, nilValue, 0)
+	return h
+}
+
+// AotSplatSrc is [*x] for the splat of the call that follows (which copies
+// the elements): x itself when it is an Array, else x splatted.
+func (mrb *MrbState) AotSplatSrc(x Value) Value {
+	if x.Type() == MrbTTArray {
+		return x
+	}
+	v, err := mrb.splat(x)
+	if err != nil {
+		mrb.aotPend(err)
+		return nilValue
+	}
+	return v
 }
 
 // AotYieldN is AotYield with the arguments given one by one (argument
@@ -551,8 +631,16 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 	if m.special == methodClassNew && blk.IsNil() && !kw {
 		return mrb.aotNew(recv, args)
 	}
-	if m.frameless() && blk.IsNil() && !kw && aspecFits(m.Aspec, len(args)) {
-		return mrb.aotCallGo(m.Func, recv, args)
+	if !kw && aspecFits(m.Aspec, len(args)) {
+		if blk.IsNil() {
+			if m.frameless() {
+				return mrb.aotCallGo(m.Func, recv, args)
+			}
+		} else if blk.Type() == MrbTTProc && blk.proc().aot != nil && m.framelessBlock() {
+			// a compiled block: its break unwinds as an error (AotBreak), not
+			// to a frame (vmBreak needs the iterator's frame)
+			return mrb.aotCallGoBlock(m.Func, recv, mid, args, blk)
+		}
 	}
 	if p := m.Proc; p != nil && p.aot != nil && p.flags&procMethodBody != 0 && owner != nil {
 		name := mid
@@ -1095,7 +1183,7 @@ func (mrb *MrbState) AotEnvRelease(env *AotEnv) {
 // the last one.
 func (mrb *MrbState) AotArgs() ([]Value, Value) {
 	if mrb.frameless() {
-		return append([]Value(nil), mrb.fl.args...), nilValue
+		return append([]Value(nil), mrb.fl.args...), mrb.GetArgsBlock()
 	}
 	return append([]Value(nil), mrb.GetArgs()...), mrb.GetArgsBlock()
 }
@@ -1162,11 +1250,14 @@ func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 	}
 	kdict := nilValue
 	argc := len(args)
+	owned := mrb.aot.ownedKw
+	mrb.aot.ownedKw = nilValue
 	if !keywordPairs && kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && (callKw || !known && argc > m1+m2 || args[argc-1].basic().flags&hashFlagRuby2Kw != 0) {
 		kdict = args[argc-1]
-		if kdictFlag != 0 {
+		if kdictFlag != 0 && kdict != owned {
 			// **rest: the generated code takes the keywords out of a copy
-			// (without **rest it only reads them: AotKArgN)
+			// (without **rest it only reads them: AotKArgN), unless the
+			// call made the Hash for this call alone (ownedKw)
 			kdict = mrb.hashDup(kdict)
 		}
 		args = args[:argc-1]

@@ -166,6 +166,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 	vm.markVals(mrb.kwScratch, 0, "mrb.kwScratch")
 	if mrb.fl.active {
 		vm.markVals(mrb.fl.args, 0, "mrb.fl.args")
+		vm.markVal(mrb.fl.blk, 0, "mrb.fl.blk")
 	}
 	for _, b := range mrb.inspecting {
 		vm.markBasic(b, 0, "mrb.inspecting")

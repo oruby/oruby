@@ -55,11 +55,21 @@ const (
 	// a `super` in its body starts after that owner, not after the module
 	// that changed the visibility; the entry gives only the visibility.
 	methodFlagZsuper
+	// methodFlagFramelessBlock: an audited Go iterator that reads its block
+	// only through iterBlock/GetArgsBlock, so compiled code may call it
+	// frameless with a compiled block (framelessCall.blk)
+	methodFlagFramelessBlock
 )
 
 func (m Method) isUndef() bool      { return m.flags&methodFlagUndef != 0 }
 func (m Method) isNeedsFrame() bool { return m.flags&methodFlagNeedsFrame != 0 }
 func (m Method) isNoPanic() bool    { return m.flags&methodFlagNoPanic != 0 }
+
+// framelessBlock reports whether compiled code may call m frameless with a
+// compiled block (methodFlagFramelessBlock).
+func (m Method) framelessBlock() bool {
+	return m.flags&methodFlagFramelessBlock != 0 && m.frameless()
+}
 
 // Method.special values.
 const (

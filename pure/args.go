@@ -14,6 +14,7 @@ type framelessCall struct {
 	c      *Context
 	ci     int
 	args   []Value
+	blk    Value // a compiled block (methodFlagFramelessBlock), else nil
 	mid    MrbSym
 	active bool
 }
@@ -161,7 +162,7 @@ func (mrb *MrbState) GetArgsBlock() Value {
 // iterator such as Array#each. The block stays lazy.
 func (mrb *MrbState) iterBlock() Value {
 	if mrb.frameless() {
-		return nilValue
+		return mrb.fl.blk
 	}
 	ci := mrb.goFrame()
 	return mrb.c.stack[ci.base+ciBidx(ci)]

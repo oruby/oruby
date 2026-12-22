@@ -120,6 +120,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initPrism()
 	mrb.loadMrbgems()
 	mrb.initEnumFast()
+	mrb.initFramelessBlock()
 	mrb.bopRedefined = false
 }
 

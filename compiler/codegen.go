@@ -2377,6 +2377,9 @@ func enterLayout(u *IRepUnit) (kidx, bidx int) {
 
 // unitEmitter generates Go code of a single irep.
 type unitEmitter struct {
+	// kwShared: the next splat send's keyword Hash is the caller's own
+	// (HASHCAT peephole, kwSrcForSend)
+	kwShared            bool
 	g                   *CodeGen
 	u                   *IRepUnit
 	inf                 *unitInfo
@@ -4501,6 +4504,12 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		}
 		e.w("\tr[%d] = mrb.AotAryNew(%s)\n", a, strings.Join(list, ", "))
 	case OpARYCAT:
+		if g.pure() && e.splatOnlyForSend(idx) {
+			// [*x] only for the splat of the next call, which copies the
+			// elements: x itself when it is an Array
+			e.w("\tr[%d] = mrb.AotSplatSrc(r[%d])\n\t%s\n", a, a+1, e.chk(idx))
+			break
+		}
 		e.w("\tr[%d] = mrb.AotOp(oruby.AotOpAryCat, r[%d], r[%d], mrb.NilValue(), 0)\n\t%s\n", a, a, a+1, e.chk(idx))
 	case OpARYPUSH:
 		if ins.B == 1 {
@@ -4533,6 +4542,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		e.w("\terr = fastSetIdx(mrb, self, r[%d], r[%d], r[%d])\n\t%s\n", a, a+1, a+2, e.errChk(idx))
 
 	case OpHASH:
+		if g.pure() && ins.B == 0 && idx+2 < len(u.Instructions) && e.kwSrcForSend(idx+2) {
+			break // the HASHCAT that follows makes the Hash
+		}
 		var list []string
 		for i := 0; i < 2*int(ins.B); i++ {
 			list = append(list, e.reg(a+uint32(i)))
@@ -4541,6 +4553,14 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpHASHADD:
 		e.w("\tmrb.AotHashAdd(r[%d], r[%d:%d])\n\t%s\n", a, a+1, a+1+2*uint32(ins.B), e.chk(idx))
 	case OpHASHCAT:
+		if g.pure() && e.kwSrcForSend(idx) {
+			// {**h} only for the keywords of the next splat call: h itself
+			// when it is a Hash (AotCallSplat copies it for a callee that
+			// is not compiled)
+			e.w("\tr[%d] = mrb.AotKwSrc(r[%d])\n\t%s\n", a, a+1, e.chk(idx))
+			e.kwShared = true
+			break
+		}
 		e.w("\tmrb.AotOp(oruby.AotOpHashCat, r[%d], r[%d], mrb.NilValue(), 0)\n\t%s\n", a, a+1, e.chk(idx))
 
 	case OpGETCONST:
@@ -4630,6 +4650,90 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		return fmt.Errorf("%s: unsupported opcode %s in irep %d", e.file, ins.Op, u.Index)
 	}
 	return nil
+}
+
+// splatOnlyForSend reports whether ARYCAT idx is LOADNIL a; ...; ARYCAT a
+// whose result is only the splat of a send that follows in the same basic
+// block (the send's A is a-1, n 15): the instructions between write only
+// registers above a and read only registers above a or the send's
+// receiver register below it, and none is a jump target.
+func (e *unitEmitter) splatOnlyForSend(idx int) bool {
+	u := e.u
+	ins := u.Instructions[idx]
+	a := ins.A
+	if idx < 2 || a == 0 || e.targets[ins.Offset] {
+		return false
+	}
+	if p := u.Instructions[idx-2]; p.Op != OpLOADNIL || p.A != a || e.targets[u.Instructions[idx-1].Offset] {
+		return false
+	}
+	if m := u.Instructions[idx-1]; m.Op != OpMOVE || m.A != a+1 {
+		return false
+	}
+	for j := idx + 1; j < len(u.Instructions) && j <= idx+8; j++ {
+		nx := u.Instructions[j]
+		if e.targets[nx.Offset] {
+			return false
+		}
+		switch nx.Op {
+		case OpSEND, OpSSEND, OpSENDB, OpSSENDB:
+			return nx.A == a-1 && nx.C&0xf == 15
+		case OpMOVE:
+			if nx.A <= a || uint32(nx.B) == a {
+				return false
+			}
+		case OpLOADNIL, OpLOADSELF, OpLOADSYM, OpLOADI8, OpLOADI16, OpLOADI32, OpLOADINEG, OpLOADI__1, OpLOADI_0, OpLOADI_1,
+			OpLOADI_2, OpLOADI_3, OpLOADI_4, OpLOADI_5, OpLOADI_6, OpLOADI_7, OpLOADTRUE, OpLOADFALSE, OpLOADL:
+			if nx.A <= a {
+				return false
+			}
+		case OpHASH, OpHASHCAT, OpHASHADD:
+			if nx.A <= a {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// kwSrcForSend reports whether HASHCAT idx is HASH a 0; MOVE a+1; HASHCAT a
+// whose result is only the keyword Hash of a splat send that follows in the
+// same basic block (see splatOnlyForSend).
+func (e *unitEmitter) kwSrcForSend(idx int) bool {
+	u := e.u
+	if idx < 2 || idx >= len(u.Instructions) {
+		return false
+	}
+	ins := u.Instructions[idx]
+	a := ins.A
+	if ins.Op != OpHASHCAT || e.targets[ins.Offset] || e.targets[u.Instructions[idx-1].Offset] {
+		return false
+	}
+	if p := u.Instructions[idx-2]; p.Op != OpHASH || p.A != a || p.B != 0 {
+		return false
+	}
+	if m := u.Instructions[idx-1]; m.Op != OpMOVE || m.A != a+1 {
+		return false
+	}
+	for j := idx + 1; j < len(u.Instructions) && j <= idx+8; j++ {
+		nx := u.Instructions[j]
+		if e.targets[nx.Offset] {
+			return false
+		}
+		switch nx.Op {
+		case OpSEND, OpSSEND, OpSENDB, OpSSENDB:
+			return nx.C&0xf == 15 && (nx.C>>4)&0xf == 15 && nx.A+2 == a
+		case OpMOVE:
+			if nx.A <= a || uint32(nx.B) == a {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // exceptRegs lists the registers the unit's OP_EXCEPT instructions write.
@@ -5007,6 +5111,19 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 			}
 			e.w("%sr[%d], err = mrb.AotCall%dIC(self, %s, %s%s, %v, &_ic_%d)\n",
 				indent, a, n, recv, symVar, prefixComma(list), fcall, icIdx)
+		case g.pure() && splat != "" && n == 15:
+			// f(*a, **h) and f(...): the Array's elements and the Hash go in
+			// the argument buffer
+			icIdx := g.icCount
+			g.icCount++
+			kwExpr := "mrb.NilValue()"
+			e.w("%s{\n", indent)
+			if kw != "" {
+				e.w("%s\t_kw := %s\n%s\t%s\n", indent, kw, indent, e.chk(idx))
+				kwExpr = "_kw"
+			}
+			e.w("%s\tr[%d], err = mrb.AotCallSplat(self, %s, %s, r[%d], %s, %s, %v, %v, &_ic_%d)\n%s}\n", indent, a, recv, symVar, a+1, kwExpr, blkExpr, fcall, e.kwShared, icIdx, indent)
+			e.kwShared = false
 		case g.pure() && splat == "" && kw == "":
 			// argument buffer and a per-site inline cache (block calls)
 			icIdx := g.icCount

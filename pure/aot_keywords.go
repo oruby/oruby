@@ -50,7 +50,11 @@ func (mrb *MrbState) AotCallKeywordPairs(self, recv Value, mid MrbSym, args, pai
 	st.argBuf = append(st.argBuf, args...)
 	st.argBuf = append(st.argBuf, hash)
 	callArgs := st.argBuf[mark:len(st.argBuf):len(st.argBuf)]
+	if entry.m.aot != nil && (fcall || entry.vis == VisPublic) {
+		st.ownedKw = hash
+	}
 	res, err := mrb.aotDispatch(self, recv, mid, entry.m, entry.owner, callArgs, blk, fcall, true)
+	st.ownedKw = nilValue
 	st.release(mark)
 	return res, err
 }

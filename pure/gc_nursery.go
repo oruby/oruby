@@ -482,6 +482,9 @@ func (mrb *MrbState) MinorGC() {
 	markVals(mrb.kwScratch)
 	if mrb.fl.active {
 		markVals(mrb.fl.args)
+		if mrb.fl.blk.Type() == MrbTTProc {
+			markProc(mrb.fl.blk.proc())
+		}
 	}
 	for _, b := range mrb.inspecting {
 		markBasic(b)

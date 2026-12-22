@@ -2599,6 +2599,135 @@ Thread.report_on_exception = false
 t = Thread.new { raise "quiet" }
 p t.report_on_exception, (t.join rescue $!.message)
 `, "true\ntrue\nfalse\n\"quiet\"\n"},
+	// compiled code calls audited Go iterators frameless with a compiled
+	// block (framelessCall.blk); a bytecode block keeps the frame vmBreak needs
+	{"frameless-go-iterator-with-block", `
+def run_each(arr, &b) = arr.each(&b)
+def test_break_via_block
+  seen = []
+  res = run_each([1, 2, 3]) do |x|
+    seen << x
+    break :stopped if x == 1
+  end
+  [res, seen]
+end
+p test_break_via_block
+def cbreak = [[1, 2, 3].each { |x| break x * 5 if x == 2 }, 4.times.to_a]
+p cbreak
+out = []
+[1, 2].tap { |a| a.each { |x| x.then { |v| out << v * 10 } } }
+p out
+res = nil
+1.tap { |x| GC.start; res = x + 41 }
+p res
+f1 = Fiber.new { [1, 2].map { |x| Fiber.yield(x); x * 10 } }
+f2 = Fiber.new { [3, 4].map { |x| Fiber.yield(x); x * 100 } }
+p [f1.resume, f2.resume, f1.resume, f2.resume, f1.resume, f2.resume]
+def outer_m
+  1.tap { |x| return [block_given?, __method__, yield] }
+end
+p outer_m { :caller_blk }
+class IE; def initialize; @v = 7; end; end
+p IE.new.instance_exec(3) { |a| @v + a }
+p catch(:done) { 1.tap { throw :done, :ok }; :bad }
+def nx = [1, 2, 3].map { |x| next x * 2 if x.odd?; x }
+p nx
+p({a: 1, b: 2}.each_with_object([]) { |(k, v), acc| acc << k << v })
+p [3, 1, 2].sort_by { -_1 }, (1..4).select(&:even?), 3.times.map { it }
+def err_in_block
+  [1].each { raise "boom" }
+rescue => e
+  p e.message
+end
+err_in_block
+p [1, 2].each { |x| GC.start; [x].map { |y| y } }
+`, `[:stopped, [1]]
+[10, [0, 1, 2, 3]]
+[10, 20]
+42
+[1, 3, 2, 4, [10, 20], [300, 400]]
+[true, :outer_m, :caller_blk]
+10
+:ok
+[2, 2, 6]
+[:a, 1, :b, 2]
+[3, 2, 1]
+[2, 4]
+[0, 1, 2]
+"boom"
+[1, 2]
+`},
+	// splat and ... sends pass the elements in the argument buffer; **rest
+	// takes a call's own literal keyword Hash uncopied, never the caller's
+	{"splat-forward-and-owned-kwrest", `
+class SP
+  def n(a, b = :d, *r, k: 0, **o, &blk) = [a, b, r, k, o, blk&.call]
+  def m(...) = n(...)
+  def s(x) = n(*x)
+  def sk(x, h) = n(*x, **h)
+  def kr(**o) = (o[:z] = 1; o)
+  def mut(a) = (a << 9; n(*a))
+end
+sp = SP.new
+p sp.m(1)
+p sp.m(1, 2, 3, k: 4, q: 5) { :b }
+p sp.s([1, 2])
+p sp.s(nil) rescue p $!.class
+o = Object.new; def o.to_a = [7, 8]
+p sp.s(o)
+p sp.s(5)
+arr = [1, 2]; p sp.sk(arr, {k: 3}); p arr
+p sp.sk([1], {})
+h = {a: 1}; p sp.kr(**h); p h
+p sp.kr(a: 1, b: 2)
+p sp.mut([1])
+class SP2
+  def pos(*a) = (a.last[:z] = 1; a)
+  def kw(k: 0, **o) = (o[:z] = 2; [k, o])
+  def fw(...) = pos(...)
+  def g(*a, **h) = [pos(*a, **h), kw(*a, **h), h]
+  def gs(**h) = send(:pos, **h)
+end
+s2 = SP2.new
+h = {k: 1}
+p s2.g(**h); p h
+p s2.fw(1, b: 2)
+p s2.gs(**h); p h
+class PrivMM
+  def method_missing(m, *args)
+    args.last[:mutated] = 1
+    [m, args]
+  end
+  private
+  def secret(a: 1) = a
+end
+h = { a: 2 }
+a = []
+p PrivMM.new.secret(*a, **h)
+p h
+p PrivMM.new.secret(a: 3)
+`, `[1, :d, [], 0, {}, nil]
+[1, 2, [3], 4, {q: 5}, :b]
+[1, 2, [], 0, {}, nil]
+ArgumentError
+[7, 8, [], 0, {}, nil]
+[5, :d, [], 0, {}, nil]
+[1, 2, [], 3, {}, nil]
+[1, 2]
+[1, :d, [], 0, {}, nil]
+{a: 1, z: 1}
+{a: 1}
+{a: 1, b: 2, z: 1}
+[1, 9, [], 0, {}, nil]
+[[{k: 1, z: 1}], [1, {z: 2}], {k: 1}]
+{k: 1}
+[1, {b: 2, z: 1}]
+[{k: 1, z: 1}]
+{k: 1}
+[:secret, [{a: 2, mutated: 1}]]
+{a: 2}
+[:secret, [{a: 3, mutated: 1}]]
+`},
 	// define_method bodies called directly from compiled code: super, return,
 	// blocks, keywords, alias, arity, __method__
 	{"define-method-body-calls", `
