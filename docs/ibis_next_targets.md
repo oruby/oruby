@@ -1,62 +1,201 @@
-# Ibis Next Targets: Ruby Islands (#3), Happy-Path Mutations (#4), and Middleware Trade-offs (#5)
+# Ibis next targets (agreed 2026-12-21)
 
-This note evaluates the next two high-ROI targets (**#3** and **#4**) and lays out a pragmatic, low-maintenance stance on **#5** (Go-handled Rack middleware) so Ibis stays a fast, drop-in build-time optimizer rather than a second Rails framework to maintain.
+Read [IBIS_VISION.md](IBIS_VISION.md) first. This replaces the earlier
+route-level plan (islands, native mutations, Go middleware), which the
+vision rules out.
 
----
+## Direction
 
-## 1. #3 — Expanding Ruby Islands to Partials & Policy Callbacks
+Ibis replaces slow paths **inside** a Rails request that keeps running;
+it does not replace whole routes.
 
-Today, [ibis/codegen/islands.go](file:///Users/dmajkic/code/oruby/ibis/codegen/islands.go) handles **request-independent application helpers** via `bridge.RenderHelperHTML(...)` over the pooled `ORuby::Rack` workers. Two high-impact extensions share the same pooled boundary:
+- Before: Go replaces the route, Rails is the fallback. One unknown
+  helper, callback or partial loses the whole request (Ducien: 0 of 674
+  views native).
+- Now: Rails runs every request; Go replaces each idiom it recognizes
+  inside it, each with its own guard and Ruby fallback. The fallback unit
+  is small: a template, a helper call, a relation.
 
-### 1.1 Policy / Authorization Callback Islands (`before_action` → `bool`)
-In real apps (e.g., Ducien's subscription checks, Pundit policies, or custom role guards), a route often has one non-lowerable `before_action` predicate while the rest of the query and ERB view are completely standard.
-- **Boundary contract:** Add `bridge.EvalPolicy(ctx, controllerClass, methodName, identityID int64, resourceIDs ...int64) (bool, error)` (or pass a small JSON/scalar map of verified context IDs).
-- **Semantics:**
-  - If `EvalPolicy` returns `(true, nil)`, the native Go handler continues with its 1-RT fused SQL and compiled ERB view.
-  - If `EvalPolicy` returns `(false, nil)` or an error, the Go handler **immediately returns `ibishttp.ErrFallback`** so Rails executes the real redirect, 403/404 status, or flash message.
-- **Why it wins:** Denials and edge cases are rare; 99% of authorized requests keep native Go speed for SQL + view rendering, and Rails remains the single source of truth for authorization failure behavior.
+Kept from the route-level work: `/up`, polls, redirects, caching the app
+itself declares, compile + boot + captured state, the Ruby fallback,
+workers without a GVL.
 
-### 1.2 Unlowered Partial Islands (`render "shared/widget", item: @item`)
-When a page has one complex partial (e.g., a third-party gem helper, markdown renderer, or polymorphic partial), rejecting the whole route throws away native auth, fused SQL, and the surrounding layout.
-- **Boundary contract:**
-  - For partials taking **scalar locals** or a **single model**, marshal only the projected scalar fields (`id`, `title`, `slug`, etc.) into a lightweight `OpenStruct` / `Data.define` / `Struct` proxy on the Ruby worker (avoiding a redundant `SELECT` in Ruby), and invoke `ApplicationController.render(partial: ..., locals: ...)`.
-  - **Guardrail against N+1 worker hops:** Never emit a partial island *inside* a collection loop (`@articles.each`) unless the collection is statically bounded or wrapped in a single `<% cache ... do %>` fragment (now supported via `view.RenderCachedErr`). Crossing the Go→Ruby boundary once per page (~50–150 µs) is a huge win over full Rack (~1,600 µs); crossing it 50 times in a loop is slower than Rack.
+## Phases
 
----
+### Phase 0: idiom profile and go/no-go
 
-## 2. #4 — Native Happy-Path Mutations (`POST` / `PATCH` / `DELETE`)
+Attribute pure's request time to Rails idioms (routing and middleware,
+controller callbacks, relation building vs database wait vs row
+instantiation, ERB template code, each helper by name, partial lookup and
+rendering, I18n, the rest), and MRI's the same way. Apps: Ducien and
+Campfire (both run on oruby), plus a scaffold-style app.
 
-Read-only routes are now 6–10× faster than MRI+YJIT, but 100% of writes still hit the ~1,600 µs Ruby fallback. Lowering the **happy path** of standard CRUD mutations (`create`, `update`, `destroy`) captures most write traffic without duplicating Rails' complex callback/error machinery:
+- **Go** if a handful of idioms cover at least 60% of pure's request time
+  in every app.
+- **Stop native work** if the time is spread thin. Ibis's value is then
+  deployment (one static binary, small image, Windows service), and speed
+  comes only from the VM.
 
-### 2.1 Execution Flow
-1. **Route & CSRF Guard (Go):**
-   - Match `POST` / `PATCH` / `PUT` / `DELETE` in [ibis/http/router.go](file:///Users/dmajkic/code/oruby/ibis/http/router.go).
-   - Verify the encrypted session cookie via `SessionCodec` and validate `authenticity_token` (form param or `X-CSRF-Token` header) against `PageTokens.Form(path, method)` / `PageTokens.Global()`. Any mismatch returns `ErrFallback` (let Rails return 422 InvalidAuthenticityToken).
-2. **Strong Parameters & Standard Validations (Go):**
-   - Capture `permit(...)` keys from controller bytecode (`params.require(:article).permit(:title, :body)`). Unexpected/nested keys return `ErrFallback`.
-   - Capture standard ActiveModel validations from `extract_rails.rb` (`validates :title, presence: true, length: { minimum: 3, maximum: 200 }`, `numericality`, `inclusion`).
-   - **Crucial rule:** On **any** validation failure, custom `before_save`/`after_commit` callback, or Turbo Stream `format.turbo_stream` request, **immediately return `ErrFallback`**. Rails renders the 422 form with `errors`, runs callbacks, and broadcasts Turbo Streams.
-3. **Prepared SQL Write + `303 See Other` Redirect (Go):**
-   - Run the ActiveRecord-captured `INSERT` / `UPDATE` / `DELETE` (with `created_at`/`updated_at` timestamps) over `pgxpool` or `database/sql` (read-write pool).
-   - Mint/update the session cookie if needed (or set a standard flash notice if supported) and return `303 See Other` to the captured redirect target (`/articles/:id` or `/articles`).
+How to measure: `scripts/ibis_idiom_profile.py` buckets folded stacks by
+the innermost frame an idiom rule matches. pure writes them with
+`-tags pure_rbprof` (`ORUBY_RBPROF=out`, SIGUSR1/SIGUSR2,
+`ORUBY_RBPROF_US=1000`) from a build with `ORUBY_AOT_NONE=1`, so gem and app
+code keeps its bytecode frames. MRI uses stackprof in wall mode with raw
+stacks, written in the same format (staging-only initializer). One Puma
+thread, one worker, the Ducien route mix at c=1.
 
-### 2.2 Why "Happy-Path Only" Fits Ibis
-- Validation errors, complex callbacks, file uploads (ActiveStorage), and Turbo broadcasts are the minority of requests and are where Rails' semantics are richest. Falling back to Ruby on those cases keeps the Go codegen small, deterministic, and easy to verify.
+Campfire runs uncached (its response and fragment caches off), with Erubi
+instead of Herb (a C extension) on both runtimes, and its own route mix
+(room, older messages, sidebar, search) at c=1. The profiler charges a
+collection to a `(garbage collection)` leaf, as stackprof does MRI's, and a
+Go method's own work to it rather than to a method it calls from Go.
+"Ruby time" below is request time without database wait and GC.
 
----
+#### Ducien result (2026-12-22)
 
-## 3. #5 — Go-Handled Rack Middleware & Architectural Guardrails
+pure 13.0 ms per request (81 rps) against MRI 4.0.10 + YJIT's 8.1 ms
+(129 rps). Database wait is 2.7 against 4.4 ms (pure's Go driver against
+libpq; the same statements per request), GC 0.45 against 0.38 ms, so Ruby
+time is 9.8 against 3.3 ms (2.9x).
 
-Moving Rack middleware (`Static`/`Propshaft`, `HostAuthorization`, `RequestId`, `RemoteIp`, `SecurityHeaders`) into Go can shave ~100–300 µs off fallback requests—but **only** if it doesn't turn Ibis into "rebuilding Rails in Go."
+| idiom | pure ms/req | MRI ms/req |
+|---|---|---|
+| AR relation building and Arel to SQL | 3.09 | 0.86 |
+| AR adapter, connection, logging | 1.10 | 0.31 |
+| AR rows to objects, attributes | 1.01 | 0.33 |
+| routing: URL generation | 0.53 | 0.16 |
+| I18n | 0.49 | 0.15 |
+| all views (templates, render, helpers, buffer) | ~0.6 | ~0.3 |
 
-### Recommended Stance for a Solo Maintainer
-1. **Measure *after* #1–#4 first:**
-   - Once fragment caching (#1), Phase A routing (#2), partial/policy islands (#3), and happy-path mutations (#4) are in place, benchmark a realistic mixed workload (e.g. 85–90% native + 10–15% fallback) against MRI+YJIT.
-   - If p95 is already 4–8× MRI+YJIT, rebuilding ActionDispatch middleware in Go is **not** worth the maintenance burden.
-2. **Only take "zero-semantic-drift" low-hanging fruit:**
-   - **Static assets (`public/assets/*`, `public/packs/*`):** `PoolServer.serveHTTP` already checks `PublicDir` in Go (`serveStaticOrHealth`). Ensuring `Propshaft` fingerprinted assets (`Cache-Control: public, max-age=31536000, immutable`) are served directly by Go before hitting Ruby is ~20 lines and 100% Rails-version-independent.
-   - **Do NOT** reimplement `ActionDispatch::ShowExceptions`, `Cookies`/`Flash` edge cases, or `Executor`/`Reloader` in Go—those change across Rails minor versions and are exactly what the embedded ORuby fallback already handles faithfully.
-3. **Rails-Versioned Compatibility & User Test Reuse (Future Gate):**
-   - Before any deeper Rails-semantic lowering (#4 or #5), two lightweight investments pay for themselves:
-     1. **Versioned capability checks in `extract_rails.rb`:** Record `rails_version` (major.minor) in `Snapshot` and gate version-sensitive assumptions explicitly so an unsupported Rails upgrade cleanly falls back to Ruby rather than silently misbehaving.
-     2. **Parity test harness (`oruby test --verify-ibis` / `bench/rails/run-blog.py` pattern):** Run the target app's existing Rails integration/system tests against the compiled Ibis binary (`ORUBY_IBIS_FAST=1`) and compare status, headers, and masked body against `ORUBY_IBIS_FAST=0` (pure Ruby fallback). That turns the user's *own* Rails test suite into the compatibility oracle without inventing a new Go test framework.
+The top five cover 64% of pure's Ruby time (top eight 75%), and
+ActiveRecord alone 53%. The relation bucket is spread over many small Arel
+and Relation methods, so the idiom to compile is "relation to SQL and binds
+for one call site's shape".
+
+#### Campfire result (2026-12-22)
+
+pure 42.0 ms per request (25 rps) against MRI's 21.4 ms (49 rps; 53
+unprofiled). SQLite runs in process (no wait on either). GC is 1.9 against
+3.1 ms, so Ruby time is 40 against 18 ms (2.2x).
+
+| idiom | pure ms/req | MRI ms/req |
+|---|---|---|
+| rich text: Loofah, ActionText, rails-html-sanitizer, rails_autolink | 12.5 | 8.4 |
+| AR rows to objects, attributes | 4.18 | 1.00 |
+| view render machinery (lookup, partials, layout) | 3.25 | 0.87 |
+| AR relation building and Arel to SQL | 2.69 | 0.80 |
+| ActiveSupport (other) | 2.56 | 1.19 |
+| app helpers | 1.80 | 1.18 |
+| AR adapter (SQLite in process) | 1.44 | 0.18 |
+| routing: URL generation | 1.38 | 0.27 |
+
+By the script's fine buckets the top five cover 48% of Ruby time and the
+top eight 65%. By idiom family, rich text (31%), ActiveRecord (22%) and
+view rendering (21%) cover 74%. Rich text is HTML parsing and scrubbing on
+Nokogiri (C libxml2 on MRI, the Go Nokogiri on pure): it is the gem, not
+Rails, and only 1.5x MRI's.
+
+#### Gate decision
+
+Go, narrowly: Ducien passes on five idioms, Campfire on eight (or three
+families). In both apps the largest Rails idiom family is ActiveRecord
+(relation to SQL, rows to objects), then view rendering. Templates
+(Phase 2) are a small part of Ducien (~0.6 ms) and a fifth of Campfire.
+Order: Phase 1 (the catalog), then Phase 3 (queries: both apps), then
+Phase 2.
+
+Measurement fixes made on the way (each skewed Phase 0 numbers):
+pure_rbprof charged a Go method's work to the method it called from Go
+(Nokogiri's `css` showed as `const_get`) and hid GC in the frame that
+triggered it; the classifier missed bundler git checkouts (Rails main) and
+MRI's app frames under a staging directory named `app`. Running Campfire
+also exposed an Array aliasing the VM registers (`aryValue(GetArgs())` in
+multi-value yields), which the nursery GC turned into wrong objects.
+
+### Phase 1: the idiom catalog is the platform
+
+One documented mechanism for the existing per-method fast paths
+(`pure/erb_fast.go`, `pure/ibis_tag_helper.go`, `pure/snapshot_spec.go`,
+`pure/ibis_hooks.go`, `ibis/codegen/callback_idioms.go`). Each entry has:
+
+- a recognizer (bytecode + captured state, at build time);
+- a runtime guard (class serial, method not redefined);
+- the Go implementation, with Ruby as the fallback;
+- a parity test against the Ruby version.
+
+This is the shareable format other users extend.
+
+#### Phase 1 result (2026-12-22)
+
+Done: `pure/idioms.go` holds the catalog and
+[ibis_idioms.md](ibis_idioms.md) documents it. Each entry has a
+recognizer/guard, a Go body, a Ruby fallback and a parity test that must
+make it run in Go. `ORUBY_IDIOMS=off` turns the catalog off, and
+`ORUBY_IDIOM_STATS` counts, per entry, the calls that ran in Go and those
+that fell back to Ruby.
+
+Gate (c=1, one worker, catalog off against on): Ducien 72 to 75 rps (+4%),
+Campfire 22.5 to 25 rps (+11%).
+
+What the stats found on the first run:
+- seven entries no test reached;
+- a guard that never held on Rails 8 (`SafeBuffer#html_safe?` is
+  `@html_unsafe.nil?`), so `String#html_safe` ran in Go for 0% of calls and
+  `OutputBuffer#<<` for 27-47%. Now 100% and 99%.
+
+The gain did not show in throughput: those calls were cheap either way.
+
+### Phase 2: compiled templates inside ActionView
+
+Compile each ERB template to a Go function registered as that template's
+render method. Rails still runs the controller, layout and `content_for`.
+Recognized expressions (ivar attributes, known helpers, `link_to`, `t`,
+route helpers) become Go; anything else is a small call back into Ruby.
+Measure the Ruby calls per template: if frequent, the gain drops.
+
+### Phase 3: queries (only if Phase 0 shows Ruby time there)
+
+Precompute SQL per relation shape (no Arel rebuild per request); rows to
+objects in Go. ActiveRecord time already matched MRI's on Ducien.
+
+#### Phase 3 ceiling (2026-12-22, measured before starting)
+
+Inclusive share of pure's Ducien request time:
+
+| part | share | ms/req |
+|---|---|---|
+| `to_sql_and_binds` (Arel to SQL) | 4.9% | 0.64 |
+| `build_arel` | 4.7% | 0.61 |
+| where-clause building | 5.4% | 0.70 |
+| spawn/merge | 4.1% | 0.53 |
+
+The parts overlap. Caching SQL per relation shape removes at most the
+first two, about 1.2 ms of 13.0 (under 10%). Relation building around it
+is spread over dozens of small methods, none above 1%.
+
+Rows to objects is the larger gap in Campfire: 4.18 ms against MRI's
+1.00. In Ducien it is 1.01 against 0.33.
+
+So Phase 3 starts with rows to objects (instantiate and attribute
+reads), then SQL per shape. Both need parity tests against a real
+adapter, not fixtures.
+
+### Later
+
+Memory per worker (~250 MB) by sharing code between workers.
+
+## Rules for every wave
+
+1. One fixed benchmark gate, set before the wave starts: many users,
+   2-5% writes, varied parameters, RSS; time split into Go fast paths,
+   calls back into Ruby and plain Ruby; compared with MRI+YJIT on the same
+   cores. A change stays only if the gate improves.
+2. Two real apps in every evaluation. Fixtures written alongside the
+   compiler are not evidence.
+3. Don't do: more route-level lowering heuristics, response caches the app
+   did not declare, rules for a single app, gem AOT (measured ~3%).
+
+## Risk
+
+Beating YJIT on a real app is not guaranteed. Phase 0 exists to learn that
+early. If the answer is no, Ibis is still a useful deployment tool.
