@@ -250,15 +250,39 @@ func (mrb *MrbState) initObjectSpace() {
 			}
 			return mrb.aryValue(out)
 		}, ArgsNone())
-		cls.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
-			blk := mrb.GetArgsBlock()
-			for _, e := range getWM(self).m {
-				if _, err := mrb.Yield(blk, e.k, e.v); err != nil {
-					return mrb.RaiseError(err)
+		// each/each_pair, each_key, each_value: over a snapshot, so that the
+		// block may change the map
+		eachWM := func(key, val bool) func(mrb *MrbState, self Value) Value {
+			return func(mrb *MrbState, self Value) Value {
+				blk := mrb.GetArgsBlock()
+				m := getWM(self).m
+				entries := make([]weakEntry, 0, len(m))
+				for _, e := range m {
+					entries = append(entries, e)
 				}
+				for _, e := range entries {
+					var err error
+					switch {
+					case key && val:
+						_, err = mrb.Yield(blk, e.k, e.v)
+					case key:
+						_, err = mrb.Yield(blk, e.k)
+					default:
+						_, err = mrb.Yield(blk, e.v)
+					}
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+				}
+				return self
 			}
-			return self
-		}, ArgsNone())
+		}
+		cls.DefineMethodV("each", eachWM(true, true), ArgsNone())
+		if name == "WeakMap" {
+			cls.DefineMethodV("each_pair", eachWM(true, true), ArgsNone())
+			cls.DefineMethodV("each_key", eachWM(true, false), ArgsNone())
+			cls.DefineMethodV("each_value", eachWM(false, true), ArgsNone())
+		}
 	}
 	defineWeakMap("WeakMap")
 	defineWeakMap("WeakKeyMap")

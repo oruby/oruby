@@ -3655,6 +3655,164 @@ end
 [[:g], [1, :g], [1, :g], [2, 1, :g], [0, [:g]], [1, [2, :g]]]
 [[:p], [3, :p], [:n], [4, :n], [[:g]]]
 `},
+	// an item packed from a multi-value yield is a copy, not the yielding
+	// frame's registers (the nursery GC reused such a buffer under another
+	// Array: Campfire rendered wrong objects); the same for Struct#values_at
+	// and sort_by!, which shared another object's buffer
+	{"packed-yield-items-copied", `
+class Pairs
+  include Enumerable
+  def each
+    yield 1, 2
+    yield 3, 4
+    yield 5, 6
+  end
+end
+pr = Pairs.new
+r = []
+r << pr.each_with_object([]) { |item, acc| acc << item }
+r << pr.to_h
+r << pr.first(2)
+r << pr.count([3, 4])
+r << pr.to_enum.with_index.map { |item, i| [item, i] }
+r << pr.to_enum.with_object([]) { |item, acc| acc << item }
+r << pr.lazy.drop_while { |a, b| a < 3 }.to_a
+r << pr.lazy.select { |a, b| a > 1 }.to_a
+S2 = Struct.new(:a, :b, :c)
+s = S2.new(1, 2, 3)
+v = s.values_at(0, 2)
+v[0] = :changed
+r << s.to_a
+a = [3, 1, 2]
+a.sort_by! { |x| x }
+r << a
+p r
+`, `[[[1, 2], [3, 4], [5, 6]], {1 => 2, 3 => 4, 5 => 6}, [[1, 2], [3, 4]], 1, [[[1, 2], 0], [[3, 4], 1], [[5, 6], 2]], [[1, 2], [3, 4], [5, 6]], [[3, 4], [5, 6]], [[3, 4], [5, 6]], [1, 2, 3], [1, 2, 3]]
+`},
+	// Method#parameters names a block without keywords (lexxy reads
+	// ActionText::Editor#editor_tag's &block)
+	{"parameters-block-layout", `
+class E
+  def editor_tag(options = {}, &block); end
+  def h(a, &b); b; end
+  def k(&b); end
+  def g(a, *r, k:, o: 1, **kw, &b); end
+  def kw(x:, **); end
+  def anon(*, **, &); end
+  def fwd(...); end
+  def local(a); x = 1; x; end
+end
+p %i[editor_tag h k g kw anon fwd local].map { |m| E.instance_method(m).parameters }
+p ->(x, &b) {}.parameters, proc { |x, &b| }.parameters
+`, `[[[:opt, :options], [:block, :block]], [[:req, :a], [:block, :b]], [[:block, :b]], [[:req, :a], [:rest, :r], [:keyreq, :k], [:key, :o], [:keyrest, :kw], [:block, :b]], [[:keyreq, :x], [:keyrest, :**]], [[:rest, :*], [:keyrest, :**], [:block, :&]], [[:rest, :*], [:keyrest, :**], [:block, :&]], [[:req, :a]]]
+[[:req, :x], [:block, :b]]
+[[:opt, :x], [:block, :b]]
+`},
+	// make_shareable sends #freeze before walking the object
+	// (ActiveModel::Name memoizes in its freeze)
+	{"make-shareable-sends-freeze", `
+class N
+  def initialize; @a = [+"x"]; end
+  def keys; @keys ||= [+"k"]; end
+  def freeze; keys; super; end
+end
+class Bad
+  def freeze; self; end
+end
+n = Ractor.make_shareable(N.new)
+e = begin; Ractor.make_shareable(Bad.new); rescue => ex; [ex.class, ex.message]; end
+p [n.frozen?, n.keys, n.keys.frozen?, n.keys[0].frozen?, Ractor.shareable?(n), e]
+`, `[true, ["k"], true, true, true, [Ractor::Error, "#freeze does not freeze object correctly"]]
+`},
+	// ObjectSpace::WeakMap iteration (Rails 8.2 caches)
+	{"weakmap-each", `
+k1, k2 = "a", "b"
+w = ObjectSpace::WeakMap.new
+w[k1] = 1
+w[k2] = 2
+r = []
+w.each_value { |v| r << v }
+w.each_key { |k| r << k }
+w.each_pair { |k, v| r << [k, v]; w.delete(k) }
+p r.sort_by(&:to_s), w.size
+`, `[1, 2, ["a", 1], ["b", 2], "a", "b"]
+0
+`},
+	// Enumerator#with_object (Rails' Request#headers walk)
+	{"enumerator-with-object", `
+r = [1, 2, 3].each.with_object([]) { |x, acc| acc << x * 2 }
+h = {a: 1}.each.with_object({}) { |(k, v), acc| acc[v] = k }
+e = [1, 2].each.with_object(+"")
+p [r, h, e.class, e.each { |x, s| s << x.to_s }]
+`, `[[2, 4, 6], {1 => :a}, Enumerator, "12"]
+`},
+	// attr_* return the names they define (Rails: private attr_reader :x)
+	{"attr-returns-names", `
+class S
+  p attr_reader(:a, :b), attr_writer(:w), attr_accessor(:c, :d)
+  private attr_reader :x
+  p private_instance_methods(false)
+end
+`, `[:a, :b]
+[:w=]
+[:c, :c=, :d, :d=]
+[:x]
+`},
+	// String#upcase/downcase options (Campfire folds case in SQL with
+	// downcase(:fold))
+	{"string-case-options", `
+s = "ÄBc Straße İI"
+r = [s.downcase(:fold), "Игорь".downcase(:fold), "ÄBc".downcase(:ascii), "äbc".upcase(:ascii), "iI".upcase(:turkic), "Iİ".downcase(:turkic)]
+e = [("x".upcase(:fold) rescue $!.message), ("x".downcase(:bogus) rescue $!.message)]
+t = +"ABC"; t.downcase!(:fold); u = +"abc"; v = u.downcase!(:ascii)
+p r + e + [t, v]
+`, `["äbc strasse i̇i", "игорь", "Äbc", "äBC", "İI", "ıi", "option :fold only allowed for downcasing", "invalid option", "abc", nil]
+`},
+	// mrbgems methods that need a C helper of mruby's: Array#combination
+	// and kin (__combination_init/next), Hash#< and kin (__value_eq)
+	{"array-combination-hash-compare", `
+a = [1, 2, 3]
+p [a.combination(2).to_a, a.permutation(2).to_a, a.repeated_combination(2).to_a.size, a.repeated_permutation(2).to_a.size, a.combination(0).to_a, a.combination(4).to_a, a.permutation.to_a.size]
+h = {a: 1, b: [2]}
+p [{a: 1} <= h, {a: 1} < h, h < h, h <= h, h > {a: 1}, h >= {b: [2]}, {a: 2} <= h, {c: 1} <= h]
+`, `[[[1, 2], [1, 3], [2, 3]], [[1, 2], [1, 3], [2, 1], [2, 3], [3, 1], [3, 2]], 6, 9, [[]], [], 6]
+[true, true, false, true, true, true, false, false]
+`},
+	// Range#overlap? (mruby-range-ext's, on the __empty_range helper);
+	// Rails aliases it at load time
+	{"range-overlap", `
+r = [(1..5).overlap?(4..6), (1..5).overlap?(7..9), (1...5).overlap?(5..6), (1..).overlap?(..0), (1..5).overlap?(3...3), ("a".."c").overlap?("b".."d")]
+e = ((1..2).overlap?(1) rescue $!.class)
+class Range; alias :overlaps? :overlap?; end
+p r + [e, (1..2).overlaps?(2..3)]
+`, `[true, false, false, false, false, true, TypeError, true]
+`},
+	// Module#set_temporary_name until a constant names the module
+	{"set-temporary-name", `
+m = Module.new
+m.set_temporary_name("fake<name>")
+r = [m.name, m.inspect]
+e = [(m.set_temporary_name("Foo") rescue $!.message), (m.set_temporary_name("") rescue $!.message)]
+Named = m
+r << m.name << (m.set_temporary_name("x") rescue $!.message)
+c = Class.new.set_temporary_name("tmp")
+c.set_temporary_name(nil)
+p r + e + [c.name]
+`, `["fake<name>", "fake<name>", "Named", "can't change permanent name", "the temporary name must not be a constant path to avoid confusion", "empty class/module name", nil]
+`},
+	// Ruby 4.0's shareable Procs (Rails main defines constants with them)
+	{"ractor-shareable-proc", `
+l = Ractor.shareable_lambda { |x| x * 2 }
+pr = Ractor.shareable_proc { |x| x }
+r = [l.lambda?, l.call(3), pr.lambda?, Ractor.shareable_proc(self: 1) { 1 }.call]
+e1 = begin; Ractor.shareable_proc(foo: 1) { }; rescue ArgumentError => e; e.message; end
+e2 = begin; Ractor.shareable_proc; rescue ArgumentError => e; e.message; end
+e3 = begin; Ractor.shareable_proc(self: Object.new) { }; rescue Ractor::IsolationError => e; e.class; end
+# a lambda passed with & stays one: its return is local (net-imap)
+lam = Ractor.shareable_proc(&->(v) { return v * 3 if v; :none })
+p r + [e1, e2, e3, lam.lambda?, lam.call(2), lam.call(nil)]
+`, `[true, 6, false, 1, "unknown keyword: :foo", "tried to create Proc object without a block", Ractor::IsolationError, true, 6, :none]
+`},
 	{"lazy-block-reuse-after-retain", `
 $kept = []
 def keep_amp(&b) = $kept << b

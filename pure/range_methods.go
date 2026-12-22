@@ -25,6 +25,24 @@ func (mrb *MrbState) initRange() {
 		}
 		return self
 	}, ArgsArg(2, 1))
+	// __empty_range?(b, e, excl): whether such a range is empty, the helper
+	// of mruby-range-ext's overlap? (range.c range_empty_p)
+	mrb.DefineMethodV(rc, "__empty_range?", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		b, e, excl := a[0], a[1], a[2].Truthy()
+		if b.IsNil() || e.IsNil() {
+			return falseValue
+		}
+		c, err := mrb.FuncallArgv(b, mrb.sym.cmp, []Value{e}, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !c.IsInt() { // incomparable (mrb_cmp's -2)
+			return trueValue
+		}
+		n := c.Int()
+		return BoolValue(n > 0 || n == 0 && excl)
+	}, ArgsReq(3))
 	// first and last, with a count: Port of: mruby-range-ext (range.rb)
 	mrb.DefineMethodV(rc, "first", func(mrb *MrbState, self Value) Value {
 		r := self.rng()

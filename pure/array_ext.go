@@ -85,6 +85,7 @@ func (mrb *MrbState) aryCheckFrozen(self Value) error {
 
 func (mrb *MrbState) initArrayExt() {
 	ac := mrb.arrayClass
+	mrb.initArrayCombination()
 	mrb.DefineMethodV(ac, "at", func(mrb *MrbState, self Value) Value {
 		i, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTInteger, "Integer", "to_int")
 		if err != nil {
@@ -455,4 +456,143 @@ func (mrb *MrbState) initArrayExt() {
 		}
 		return out
 	}, ArgsAny())
+}
+
+// combinationState is __combination_init's iterator over index tuples, for
+// mruby-array-ext's permutation, combination and their repeated forms.
+// Port of: mrbgems/mruby-array-ext/src/array.c (mrb_combination_state)
+type combinationState struct {
+	mode    int // combFinished .. combCombination
+	n, k    int
+	indices []int
+}
+
+const (
+	combFinished = iota
+	combRepeatedPermutation
+	combRepeatedCombination
+	combPermutation
+	combCombination
+)
+
+func (st *combinationState) adjustPermutation(i int) {
+	for j := i - 1; j >= 0; j-- {
+		if st.indices[i] == st.indices[j] {
+			st.indices[i]++
+			j = i
+		}
+	}
+}
+
+// initArrayCombination defines __combination_init(mode, k) and
+// __combination_next(state), the helpers of mrblib's __combination.
+// Port of: mrbgems/mruby-array-ext/src/array.c (ary_combination_init,
+// ary_combination_next)
+func (mrb *MrbState) initArrayCombination() {
+	ac := mrb.arrayClass
+	mrb.DefineMethodV(ac, "__combination_init", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if a[0].Type() != MrbTTSymbol {
+			return mrb.Raise(mrb.argumentError, "wrong mode")
+		}
+		kv, err := mrb.convertType(a[1], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		k, n := int(kv.Int()), len(self.ary().a)
+		if k < 1 || n < 1 {
+			return nilValue
+		}
+		st := &combinationState{n: n, k: k}
+		switch mrb.Name(a[0].Sym()) {
+		case "repeated_permutation":
+			st.mode = combRepeatedPermutation
+		case "repeated_combination":
+			st.mode = combRepeatedCombination
+		case "permutation":
+			if k > n {
+				return nilValue
+			}
+			st.mode = combPermutation
+		case "combination":
+			if k > n {
+				return nilValue
+			}
+			st.mode = combCombination
+		default:
+			return mrb.Raise(mrb.argumentError, "wrong mode")
+		}
+		st.indices = make([]int, k)
+		if st.mode == combPermutation || st.mode == combCombination {
+			for i := range st.indices {
+				st.indices[i] = i
+			}
+		}
+		return mrb.DataWrapInterface(mrb.objectClass, st).Value()
+	}, ArgsReq(2))
+	mrb.DefineMethodV(ac, "__combination_next", func(mrb *MrbState, self Value) Value {
+		st, _ := mrb.DataGetInterface(mrb.GetArgsFirst()).(*combinationState)
+		if st == nil {
+			return mrb.Raise(mrb.typeError, "wrong argument type (expected combination state)")
+		}
+		if st.mode == combFinished {
+			return nilValue
+		}
+		elems := self.ary().a
+		if len(elems) != st.n {
+			return mrb.Raise(mrb.runtimeError, "array modified during iteration")
+		}
+		for _, i := range st.indices {
+			if i >= st.n {
+				st.mode, st.indices = combFinished, nil
+				return nilValue
+			}
+		}
+		out := make([]Value, st.k)
+		for i, j := range st.indices {
+			out[i] = elems[j]
+		}
+		result := mrb.aryValue(out)
+		ix := st.indices
+		switch st.mode {
+		case combRepeatedPermutation, combRepeatedCombination:
+			for i := st.k - 1; i >= 0; i-- {
+				ix[i]++
+				if ix[i] < st.n {
+					reset := 0
+					if st.mode == combRepeatedCombination {
+						reset = ix[i]
+					}
+					for i++; i < st.k; i++ {
+						ix[i] = reset
+					}
+					return result
+				}
+			}
+		case combPermutation:
+			for i := st.k - 1; i >= 0; i-- {
+				ix[i]++
+				st.adjustPermutation(i)
+				if ix[i] < st.n {
+					for i++; i < st.k; i++ {
+						ix[i] = 0
+						st.adjustPermutation(i)
+					}
+					return result
+				}
+			}
+		case combCombination:
+			for i := st.k - 1; i >= 0; i-- {
+				ix[i]++
+				if ix[i] <= st.n-st.k+i {
+					for i++; i < st.k; i++ {
+						ix[i] = ix[i-1] + 1
+					}
+					return result
+				}
+			}
+		}
+		st.mode, st.indices = combFinished, nil
+		return result
+	}, ArgsReq(1))
 }

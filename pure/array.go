@@ -80,6 +80,10 @@ func (mrb *MrbState) allocAry() *RArray {
 	return &RArray{}
 }
 
+// aryValue makes an Array owning a: its buffer, which the nursery GC
+// clears and reuses for another Array once this one is garbage. a must be
+// a fresh slice nothing else holds: never GetArgs (the caller's registers),
+// a frame's stack, or another object's storage (use AryNewFrom to copy).
 func (mrb *MrbState) aryValue(a []Value) Value {
 	r := mrb.allocAry()
 	r.a = a

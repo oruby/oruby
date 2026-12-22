@@ -22,7 +22,7 @@ func (mrb *MrbState) initSet() {
 	}
 
 	sc.DefineClassMethodV("[]", func(mrb *MrbState, self Value) Value {
-		s, err := mrb.Funcall(self, "new", mrb.aryValue(mrb.GetArgs()))
+		s, err := mrb.Funcall(self, "new", mrb.AryNewFrom(mrb.GetArgs()))
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

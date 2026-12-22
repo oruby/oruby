@@ -137,6 +137,8 @@ type RClass struct {
 	mt    *methodTable
 	super *RClass
 	name  string // set when assigned to a constant (classname cache)
+	// tmpName marks name as set_temporary_name's: a constant still names it
+	tmpName bool
 	// attached is the object a singleton class belongs to.
 	attached      Value
 	refinements   map[*RClass]*RClass

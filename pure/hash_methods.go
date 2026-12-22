@@ -41,6 +41,21 @@ var hashBuiltinAref = func(mrb *MrbState, self Value) Value {
 
 func (mrb *MrbState) initHash() {
 	hc := mrb.hashClass
+	// __value_eq(key, val): whether hsh[key] is val (identity, then a
+	// builtin ==), false without the key, :send when a Ruby == must decide
+	// (the helper of mruby-hash-ext's <, <=, >, >=)
+	// Port of: mrbgems/mruby-hash-ext/src/hash_ext.c (hash_value_eq)
+	mrb.DefineMethodV(hc, "__value_eq", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		v, ok := self.hash().get(mrb, a[0])
+		if !ok {
+			return falseValue
+		}
+		if v == a[1] {
+			return trueValue
+		}
+		return SymbolValue(mrb.Intern("send"))
+	}, ArgsReq(2))
 	mrb.DefineClassMethodV(hc, "ruby2_keywords_hash", func(mrb *MrbState, _ Value) Value {
 		h := mrb.GetArgsFirst()
 		if h.Type() != MrbTTHash {

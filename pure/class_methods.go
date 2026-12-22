@@ -19,6 +19,31 @@ func (mrb *MrbState) initModuleAndClass() {
 		}
 		return mrb.fstring(c.name) // frozen and shared, as MRI's
 	}, ArgsNone())
+	// Module#set_temporary_name (rb_mod_set_temporary_name): a name for an
+	// anonymous module until a constant names it
+	mrb.DefineMethodV(mc, "set_temporary_name", func(mrb *MrbState, self Value) Value {
+		c := self.class()
+		if c.name != "" && !c.tmpName {
+			return mrb.Raise(mrb.runtimeError, "can't change permanent name")
+		}
+		arg := mrb.GetArgsFirst()
+		if arg.IsNil() {
+			c.name, c.tmpName = "", false
+			return self
+		}
+		if arg.Type() != MrbTTString {
+			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(arg))
+		}
+		name := string(arg.str().b)
+		if name == "" {
+			return mrb.Raise(mrb.argumentError, "empty class/module name")
+		}
+		if constPathName(name) {
+			return mrb.Raise(mrb.argumentError, "the temporary name must not be a constant path to avoid confusion")
+		}
+		c.name, c.tmpName = name, true
+		return self
+	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "singleton_class?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(self.Type() == MrbTTSClass)
 	}, ArgsNone())
@@ -152,10 +177,7 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "attr_reader", modAttrReader, ArgsAny())
 	mrb.DefineMethodV(mc, "attr_writer", modAttrWriter, ArgsAny())
 	mrb.DefineMethodV(mc, "attr_accessor", func(mrb *MrbState, self Value) Value {
-		if v := modAttrReader(mrb, self); mrb.HasExc() {
-			return v
-		}
-		return modAttrWriter(mrb, self)
+		return modAttrs(mrb, self, true, true)
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "attr", modAttrReader, ArgsAny())
 	// Module#const_missing: the default raises NameError (a Ruby one, which
@@ -632,44 +654,51 @@ func (mrb *MrbState) initModuleAndClass() {
 
 func modToS(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.ClassName(self.class())) }
 
-func modAttrReader(mrb *MrbState, self Value) Value {
-	c := self.class()
-	for _, a := range mrb.GetArgs() {
-		name := mrb.Name(mrb.symArg(a))
-		iv := mrb.Intern("@" + name)
-		mrb.DefineMethodRaw(c, mrb.Intern(name), Method{
-			Func:    func(mrb *MrbState, self Value) Value { return mrb.IVGet(self, iv) },
-			Aspec:   ArgsNone(),
-			special: methodAttrReader, attr: iv,
-		})
-		if err := mrb.methodAdded(c, mrb.Intern(name)); err != nil {
-			return mrb.RaiseError(err)
-		}
-	}
-	return nilValue
-}
+func modAttrReader(mrb *MrbState, self Value) Value { return modAttrs(mrb, self, true, false) }
+func modAttrWriter(mrb *MrbState, self Value) Value { return modAttrs(mrb, self, false, true) }
 
-func modAttrWriter(mrb *MrbState, self Value) Value {
+// modAttrs defines the readers and/or writers attr_reader, attr_writer and
+// attr_accessor name, and returns their names, as MRI's (so that
+// `private attr_reader :x` works): per attribute the reader, then the writer.
+func modAttrs(mrb *MrbState, self Value, reader, writer bool) Value {
 	c := self.class()
-	for _, a := range mrb.GetArgs() {
+	args := mrb.GetArgs()
+	names := make([]Value, 0, 2*len(args))
+	for _, a := range args {
 		name := mrb.Name(mrb.symArg(a))
 		iv := mrb.Intern("@" + name)
-		mrb.DefineMethodRaw(c, mrb.Intern(name+"="), Method{
-			Func: func(mrb *MrbState, self Value) Value {
-				v := mrb.GetArgsFirst()
-				if err := mrb.IVSet(self, iv, v); err != nil {
-					return mrb.RaiseError(err)
-				}
-				return v
-			},
-			Aspec:   ArgsReq(1),
-			special: methodAttrWriter, attr: iv,
-		})
-		if err := mrb.methodAdded(c, mrb.Intern(name+"=")); err != nil {
-			return mrb.RaiseError(err)
+		if reader {
+			mid := mrb.Intern(name)
+			mrb.DefineMethodRaw(c, mid, Method{
+				Func:    func(mrb *MrbState, self Value) Value { return mrb.IVGet(self, iv) },
+				Aspec:   ArgsNone(),
+				special: methodAttrReader, attr: iv,
+			})
+			if err := mrb.methodAdded(c, mid); err != nil {
+				return mrb.RaiseError(err)
+			}
+			names = append(names, SymbolValue(mid))
+		}
+		if writer {
+			mid := mrb.Intern(name + "=")
+			mrb.DefineMethodRaw(c, mid, Method{
+				Func: func(mrb *MrbState, self Value) Value {
+					v := mrb.GetArgsFirst()
+					if err := mrb.IVSet(self, iv, v); err != nil {
+						return mrb.RaiseError(err)
+					}
+					return v
+				},
+				Aspec:   ArgsReq(1),
+				special: methodAttrWriter, attr: iv,
+			})
+			if err := mrb.methodAdded(c, mid); err != nil {
+				return mrb.RaiseError(err)
+			}
+			names = append(names, SymbolValue(mid))
 		}
 	}
-	return nilValue
+	return mrb.aryValue(names)
 }
 
 func modDefineMethod(mrb *MrbState, self Value) Value {
@@ -789,4 +818,22 @@ func classNew(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(err)
 	}
 	return obj
+}
+
+// constPathName reports whether s is a constant path ("A", "::A::B"), which
+// set_temporary_name refuses.
+func constPathName(s string) bool {
+	s = strings.TrimPrefix(s, "::")
+	for _, part := range strings.Split(s, "::") {
+		if part == "" || part[0] < 'A' || part[0] > 'Z' {
+			return false
+		}
+		for i := 1; i < len(part); i++ {
+			b := part[i]
+			if !(b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80) {
+				return false
+			}
+		}
+	}
+	return true
 }

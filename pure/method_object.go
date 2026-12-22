@@ -162,17 +162,21 @@ func methodParameters(mrb *MrbState, m Method) Value {
 	if as.key() != 0 && m.Proc != nil && m.Proc.irep != nil {
 		out = append(out, irepKeywords(mrb, m.Proc.irep, as.key())...)
 	}
+	// then, as mruby's mrb_proc_parameters reads OP_ENTER's registers: the
+	// keyword dictionary (with keywords or **), the block, a named block's
+	// copy of it, and the keywords
+	kidx := -1
 	if as.key() != 0 || as.kdict() != 0 {
-		// two slots: the keyword Hash (the **rest name, or "**") and an
-		// unnamed one, then the block
-		if as.kdict() != 0 {
-			add("keyrest")
-		} else {
-			idx++
-		}
+		kidx = idx
 		idx++
 	}
-	if !as.noblock() && m.Proc != nil && idx < len(lv) && lv[idx] != 0 {
+	bidx := idx
+	if as.kdict() != 0 {
+		idx = kidx
+		add("keyrest")
+	}
+	if as&1 != 0 && m.Proc != nil {
+		idx = bidx + 1
 		add("block")
 	}
 	return mrb.aryValue(out)

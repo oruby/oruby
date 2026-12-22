@@ -35,7 +35,7 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 		if len(args) == 1 {
 			return args[0]
 		}
-		return mrb.aryValue(args)
+		return mrb.AryNewFrom(args) // args may be the caller's registers
 	}
 	yieldArgs := func(y Value, args []Value) error {
 		blk := mrb.GetIV(y, "@blk")

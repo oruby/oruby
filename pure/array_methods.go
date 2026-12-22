@@ -611,7 +611,7 @@ func (mrb *MrbState) initArray() {
 			if len(args) == 1 {
 				item = args[0]
 			} else {
-				item = mrb.aryValue(args)
+				item = mrb.AryNewFrom(args)
 			}
 			if _, err := mrb.Yield(blk, item, memo); err != nil {
 				return mrb.RaiseError(err)
@@ -916,7 +916,7 @@ func (mrb *MrbState) initArray() {
 			if len(args) == 1 {
 				item = args[0]
 			} else {
-				item = mrb.aryValue(args)
+				item = mrb.AryNewFrom(args)
 			}
 			pair := item
 			if !blk.IsNil() {
@@ -980,7 +980,7 @@ func (mrb *MrbState) initArray() {
 			if len(ea) == 1 {
 				item = ea[0]
 			} else {
-				item = mrb.aryValue(ea)
+				item = mrb.AryNewFrom(ea)
 			}
 			var match bool
 			if len(args) > 0 {
@@ -1021,7 +1021,7 @@ func (mrb *MrbState) initArray() {
 			if len(ea) == 1 {
 				item = ea[0]
 			} else {
-				item = mrb.aryValue(ea)
+				item = mrb.AryNewFrom(ea)
 			}
 			if len(args) > 0 {
 				eq, err := mrb.eqValue(item, args[0])
@@ -1141,7 +1141,8 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		self.ary().a = res.ary().a
+		// copied: res's buffer is reused once res is garbage
+		self.ary().a = append(self.ary().a[:0], res.ary().a...)
 		mrb.wbSlice(&self.ary().RBasic, self.ary().a)
 		return self
 	}, ArgsNone())

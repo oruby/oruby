@@ -205,20 +205,37 @@ func (mrb *MrbState) initString() {
 		return IntValue(int64(h >> 2))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "upcase", func(mrb *MrbState, self Value) Value {
+		if args := mrb.GetArgs(); len(args) > 0 {
+			out, err := mrb.strCaseOpts(self, args, true)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.strValue(out)
+		}
 		if out, ok := asciiCaseBytes(self.str().b, true); ok {
 			return mrb.strValue(out)
 		}
 		return mrb.StrNew(strings.ToUpper(self.String()))
-	}, ArgsNone())
+	}, ArgsAny())
 	mrb.DefineMethodV(sc, "downcase", func(mrb *MrbState, self Value) Value {
+		if args := mrb.GetArgs(); len(args) > 0 {
+			out, err := mrb.strCaseOpts(self, args, false)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.strValue(out)
+		}
 		if out, ok := asciiCaseBytes(self.str().b, false); ok {
 			return mrb.strValue(out)
 		}
 		return mrb.StrNew(strings.ToLower(self.String()))
-	}, ArgsNone())
+	}, ArgsAny())
 	mrb.DefineMethodV(sc, "upcase!", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
 			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+		}
+		if args := mrb.GetArgs(); len(args) > 0 {
+			return mrb.strCaseOptsBang(self, args, true)
 		}
 		rs := self.str()
 		if changed, ascii := asciiCaseInPlace(rs, true); ascii {
@@ -235,10 +252,13 @@ func (mrb *MrbState) initString() {
 		rs.b = []byte(up)
 		rs.flags &^= strFlagShared
 		return self
-	}, ArgsNone())
+	}, ArgsAny())
 	mrb.DefineMethodV(sc, "downcase!", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
 			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+		}
+		if args := mrb.GetArgs(); len(args) > 0 {
+			return mrb.strCaseOptsBang(self, args, false)
 		}
 		rs := self.str()
 		if changed, ascii := asciiCaseInPlace(rs, false); ascii {
@@ -255,7 +275,7 @@ func (mrb *MrbState) initString() {
 		rs.b = []byte(lo)
 		rs.flags &^= strFlagShared
 		return self
-	}, ArgsNone())
+	}, ArgsAny())
 	mrb.DefineMethodV(sc, "chop", func(mrb *MrbState, self Value) Value {
 		b := self.str().b
 		if len(b) == 0 {

@@ -58,6 +58,10 @@ func (mrb *MrbState) initMrblib() {
 // loadMrbgems loads mrbgems.mrb once pure's Go methods exist (its class
 // bodies alias some, as `alias append push`), adding only the methods pure
 // does not define: a method a class had before is put back afterwards.
+// droppedMrbgems lists the mrbgems methods the last loadMrbgems dropped for
+// a missing helper (TestMrbgemsHelpersPresent keeps it to known ones).
+var droppedMrbgems []string
+
 func (mrb *MrbState) loadMrbgems() {
 	classes := []*RClass{mrb.arrayClass, mrb.hashClass, mrb.stringClass, mrb.enumerableModule,
 		mrb.numericClass, mrb.integerClass, mrb.floatClass, mrb.rangeClass, mrb.symbolClass,
@@ -83,6 +87,8 @@ func (mrb *MrbState) loadMrbgems() {
 	} else if _, err := mrb.LoadIrepBytes(mrbgemsBytes); err != nil {
 		panic("pure: load mrbgems.mrb: " + err.Error())
 	}
+	var dropped []string
+	defer func() { droppedMrbgems = dropped }()
 	for i, c := range classes {
 		// a new method that calls an internal helper only mruby's C side has
 		// (__min, __fill_exec, ...) is dropped: the inherited one stays
@@ -92,6 +98,7 @@ func (mrb *MrbState) loadMrbgems() {
 				return
 			}
 			if h := mrb.missingHelper(c, m.Proc.irep); h != "" {
+				dropped = append(dropped, c.name+"#"+mrb.Name(k))
 				toDrop = append(toDrop, k)
 			}
 		})

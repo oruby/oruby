@@ -48,6 +48,8 @@ func (mrb *MrbState) initRactor() {
 		return BoolValue(pureIsShareable(mrb, mrb.GetArgsFirst(), make(map[*RBasic]bool)))
 	}, ArgsReq(1))
 	cRactor.DefineClassMethodV("make_shareable", pureRactorMakeShareable, ArgsReq(1)|ArgsOpt(1))
+	cRactor.DefineClassMethodV("shareable_proc", pureRactorShareableProc(false), ArgsAny()|ArgsBlock())
+	cRactor.DefineClassMethodV("shareable_lambda", pureRactorShareableProc(true), ArgsAny()|ArgsBlock())
 	cRactor.DefineClassMethodV("select", pureRactorSelect, ArgsAny())
 	cRactor.DefineClassMethodV("[]", func(mrb *MrbState, _ Value) Value {
 		return pureRactorLocalGet(mrb, mrb.GetArgsFirst())
@@ -277,7 +279,8 @@ func pureRaiseRactorErr(mrb *MrbState, err error) {
 		}
 		return
 	}
-	mrb.Raise(mrb.runtimeError, err.Error())
+	// an exception of a Ruby method it called (an object's own #freeze)
+	mrb.RaiseError(err)
 }
 
 func pureRaiseRemoteError(mrb *MrbState, h *pureRactorHandle, rf *pureRemoteErr) {
@@ -1308,6 +1311,22 @@ func pureIsShareable(mrb *MrbState, v Value, seen map[*RBasic]bool) bool {
 	}
 }
 
+// pureSendFreeze freezes v as MRI's make_shareable does, before its
+// references are walked: by sending it freeze, so that an override runs
+// (ActiveModel::Name#freeze memoizes its i18n keys first).
+func pureSendFreeze(mrb *MrbState, v Value) error {
+	if ObjFrozen(v) {
+		return nil
+	}
+	if _, err := mrb.Funcall(v, "freeze"); err != nil {
+		return err
+	}
+	if !ObjFrozen(v) {
+		return &pureRactorErr{kind: pErrRactor, msg: "#freeze does not freeze object correctly"}
+	}
+	return nil
+}
+
 func pureFreezeForShare(mrb *MrbState, v Value, seen map[*RBasic]bool) error {
 	switch v.Type() {
 	case MrbTTFalse, MrbTTTrue, MrbTTInteger, MrbTTFloat, MrbTTSymbol,
@@ -1350,28 +1369,31 @@ func pureFreezeForShare(mrb *MrbState, v Value, seen map[*RBasic]bool) error {
 			return nil
 		}
 		seen[ptr] = true
+		if err := pureSendFreeze(mrb, v); err != nil {
+			return err
+		}
 		for _, iv := range v.obj().ivs.vals {
 			if err := pureFreezeForShare(mrb, iv, seen); err != nil {
 				return err
 			}
 		}
-		v.Freeze()
 		return nil
 	case MrbTTString:
-		v.Freeze()
-		return nil
+		return pureSendFreeze(mrb, v)
 	case MrbTTArray:
 		ptr := v.objBasic()
 		if seen[ptr] {
 			return nil
 		}
 		seen[ptr] = true
+		if err := pureSendFreeze(mrb, v); err != nil {
+			return err
+		}
 		for _, el := range v.ary().a {
 			if err := pureFreezeForShare(mrb, el, seen); err != nil {
 				return err
 			}
 		}
-		v.Freeze()
 		return nil
 	case MrbTTHash:
 		ptr := v.objBasic()
@@ -1379,6 +1401,9 @@ func pureFreezeForShare(mrb *MrbState, v Value, seen map[*RBasic]bool) error {
 			return nil
 		}
 		seen[ptr] = true
+		if err := pureSendFreeze(mrb, v); err != nil {
+			return err
+		}
 		var ferr error
 		v.hash().each(func(k, val Value) bool {
 			if err := pureFreezeForShare(mrb, k, seen); err != nil {
@@ -1394,7 +1419,6 @@ func pureFreezeForShare(mrb *MrbState, v Value, seen map[*RBasic]bool) error {
 		if ferr != nil {
 			return ferr
 		}
-		v.Freeze()
 		return nil
 	case MrbTTRange:
 		ptr := v.objBasic()
@@ -1592,4 +1616,59 @@ func (p *pureProcPayload) materialize(dst *MrbState) (*RProc, error) {
 		proc.upper = up
 	}
 	return proc, nil
+}
+
+// pureRactorShareableProc is Ruby 4.0's Ractor.shareable_proc and
+// shareable_lambda (Rails defines constants with them), as gem/ractor's
+// ractor.rb: the block keeps its own self (no Ractor runs Ruby in parallel
+// with another), which define_method rebinds as on MRI; a self: that is not
+// shareable is an error, as there.
+func pureRactorShareableProc(lambda bool) MrbFuncV {
+	return func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		if n := len(args); n > 0 && args[n-1].Type() == MrbTTHash {
+			kw := args[n-1].hash()
+			selfSym := SymbolValue(mrb.Intern("self"))
+			var unknown []string
+			kw.each(func(k, _ Value) bool {
+				if k != selfSym {
+					unknown = append(unknown, mrb.inspectString(k))
+				}
+				return true
+			})
+			if len(unknown) > 0 {
+				word := "keyword"
+				if len(unknown) > 1 {
+					word = "keywords"
+				}
+				return mrb.Raise(mrb.argumentError, "unknown "+word+": "+strings.Join(unknown, ", "))
+			}
+			if recv, ok := kw.get(mrb, selfSym); ok && !pureIsShareable(mrb, recv, make(map[*RBasic]bool)) {
+				return mrb.Raise(mrb.ClassGetUnder(mrb.ClassGet("Ractor"), "IsolationError"), "self should be shareable: "+mrb.inspectString(recv))
+			}
+			args = args[:n-1]
+		}
+		if len(args) > 0 {
+			return mrb.Raise(mrb.argumentError, fmt.Sprintf("wrong number of arguments (given %d, expected 0)", len(args)))
+		}
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
+		}
+		// MRI converts only a literal block and returns a Proc passed with
+		// & as it is. A literal block is never a lambda, so shareable_proc
+		// keeps a lambda (net-imap passes one with &, its return must stay
+		// local); shareable_lambda converts any proc, as Kernel#lambda here
+		// (a Proc does not record whether it was literal)
+		escapeValue(blk)
+		src := blk.proc()
+		if src.strict() == lambda || !lambda {
+			return blk
+		}
+		p := mrb.procAlloc(src.irep)
+		p.fn, p.upper, p.env, p.tc, p.aot, p.r2kw = src.fn, src.upper, src.env, src.tc, src.aot, src.r2kw
+		p.refinements = src.refinements
+		p.flags = src.flags&^(procLazy|procOrphan|procInPE) | procStrict
+		return p.Value()
+	}
 }

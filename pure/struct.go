@@ -321,7 +321,7 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 	}, ArgsNone())
 	sc.DefineMethodV("values_at", func(mrb *MrbState, self Value) Value {
 		vals := mrb.structValues(self)
-		v, err := mrb.FuncallArgv(mrb.aryValue(vals), mrb.Intern("values_at"), mrb.GetArgs(), nil)
+		v, err := mrb.FuncallArgv(mrb.AryNewFrom(vals), mrb.Intern("values_at"), mrb.GetArgs(), nil)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

@@ -210,7 +210,7 @@ func (mrb *MrbState) initEnumerator() {
 			if len(args) == 1 {
 				item = args[0]
 			} else {
-				item = mrb.aryValue(args)
+				item = mrb.AryNewFrom(args)
 			}
 			r, err := mrb.Yield(blk, item, IntValue(idx))
 			idx++
@@ -221,6 +221,39 @@ func (mrb *MrbState) initEnumerator() {
 		})
 		return enumEach(mrb, self, cb.Value())
 	}, ArgsOpt(1))
+
+	// Enumerator#with_object(memo): each item with memo, then memo
+	enumCls.DefineMethodV("with_object", func(mrb *MrbState, self Value) Value {
+		memo := mrb.GetArgsFirst()
+		blk := mrb.GetArgsBlock()
+		if blk.Type() != MrbTTProc {
+			obj := mrb.allocObject(enumCls)
+			mrb.DataSetInterface(obj, &enumeratorData{
+				obj:  self,
+				mid:  mrb.Intern("with_object"),
+				args: []Value{memo},
+			})
+			return obj
+		}
+		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+			args := mrb.GetArgs()
+			var item Value
+			if len(args) == 1 {
+				item = args[0]
+			} else {
+				item = mrb.AryNewFrom(args)
+			}
+			r, err := mrb.Yield(blk, item, memo)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return r
+		})
+		if v := enumEach(mrb, self, cb.Value()); mrb.HasExc() {
+			return v
+		}
+		return memo
+	}, ArgsReq(1))
 
 	toEnum := func(mrb *MrbState, self Value) Value {
 		args, kw := mrb.enumArgsKw()

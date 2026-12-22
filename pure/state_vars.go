@@ -24,7 +24,8 @@ func (mrb *MrbState) GVSet(k MrbSym, v Value) {
 // ConstSet sets c::k (mrb_const_set); a class assigned to a constant takes
 // its name.
 func (mrb *MrbState) ConstSet(c *RClass, k MrbSym, v Value) {
-	if vc := v.Class(); vc != nil && vc.name == "" && vc.tt != MrbTTSClass {
+	if vc := v.Class(); vc != nil && (vc.name == "" || vc.tmpName) && vc.tt != MrbTTSClass {
+		vc.tmpName = false
 		if c == mrb.objectClass {
 			vc.name = mrb.Name(k)
 		} else {
