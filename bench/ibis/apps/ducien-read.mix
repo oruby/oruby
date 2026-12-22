@@ -1,0 +1,9 @@
+# weight class METHOD path [accept]  (Ducien read mix: benchorg seed data)
+20 rails GET /u/notifications
+15 rails GET /u
+15 rails GET /benchorg/bench1/tickets
+10 rails GET /benchorg/bench1/books
+10 rails GET /benchorg/bench1/docs
+10 rails GET /benchorg/bench1/employees
+5 rails GET /benchorg/bench1/timesheets
+5 rails GET /benchorg/bench1

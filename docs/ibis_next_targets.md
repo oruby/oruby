@@ -253,6 +253,55 @@ Suggested order: query SQL per shape plus rows by model (largest in both
 apps), then render machinery and URL generation (Campfire), then I18n and
 tag helpers.
 
+### Gate and first measured shortcuts (2026-12-22)
+
+`bench/ibis/gate.py` (see `bench/ibis/README.md`) runs variants of one
+binary, or pure against MRI, in alternating rounds and reports whether a
+difference beats the run-to-run spread. Baseline at c=1, one worker:
+
+| app | pure | MRI 4.0.10 + YJIT |
+|---|---|---|
+| Ducien (read mix) | 75.5 req/s, p50 13.8 ms | 122 req/s, p50 8.2 ms |
+| Campfire | 24.5 req/s, p50 41.2 ms | 52.5 req/s, p50 19.2 ms |
+
+**Association statement cache (built, measured, removed).** The census
+proved 47 of 49 declared association scopes in Ducien and 11 of 11 in
+Campfire literal, and a generated boot hook sent their reads to Rails'
+statement cache. Pages were identical, but neither app got faster: 1-2
+such reads per request, and Rails builds the association scope before it
+consults the cache. An apparent +13% came from the on/off switch itself
+(`ORUBY_IDIOMS_SKIP` was split per call-site fill; it is now resolved once).
+
+**Ceilings, effect faked in Ruby through a staging boot hook:**
+
+| fake | hit rate | Ducien | Campfire |
+|---|---|---|---|
+| SQL per shape: reuse the Arel tree and SQL of a relation with equal class and values | 82% / 94% | -2.6% | within noise |
+| rows to objects: reuse cast attribute sets; only allocate + init_with_attributes run | 35% / 99% | within noise | within noise |
+
+The SQL fake pays for its key (hashing the where clause in Ruby), so it
+bounds less than it seems. The rows fake is clean on Campfire (99% hits)
+and gains nothing: building attribute sets and casting is not where the
+time is. The Phase 0 "rows to objects, attributes" bucket (4.18 ms) is
+association readers, `respond_to?`, attribute reads (`_read_attribute`),
+`to_key`/`to_param` and the preloader, none above 0.35 ms; instantiation is
+0.12 ms. Like relation building, it is per-call cost spread over many small
+Ruby methods: no single prepared shortcut removes it.
+
+pure bugs the gate found (fixed, with tests in `pure/vm_test.go`):
+- `super` after a runtime `prepend` re-entered the same method: lookups
+  cached on included-module iclasses in a subclass's chain survived the
+  prepend (PostgreSQLAdapter#initialize looped once a module was prepended
+  to AbstractAdapter). `Method#super_method` looped the same way.
+- A Struct's or Data's `#hash` (Go code) was ignored for hash keys and
+  `Array#hash`: Struct/Data keys never matched, and Rails' where clauses
+  (Arel attribute nodes are Structs) hashed by identity.
+- Data lacked `==`, `eql?`, `hash`, `inspect`, `with`, `deconstruct` and
+  `deconstruct_keys`; hash patterns (`in {x:}`) failed on any receiver
+  (`Hash#__pat_values`, `#__except` were not ported).
+- Open: a `Thread` started from a boot hook breaks request handling (Go
+  panic in `Rails::Application#env_config`).
+
 ### Later
 
 Memory per worker (~250 MB) by sharing code between workers.

@@ -1,0 +1,25 @@
+{
+  "name": "campfire",
+  "comment": "Staging copy in /tmp/campfire-ibis-stage (never ../campfire): app/, runtime.env, cookie.txt, serve.sh; BIN is the pure binary in that directory.",
+  "port": 45490,
+  "up": "/up",
+  "servers": {
+    "pure": {
+      "cmd": "/tmp/campfire-ibis-stage/serve.sh {port}",
+      "env": {
+        "BIN": "bin-gate",
+        "ORUBY_WORKERS": "1"
+      }
+    },
+    "mri": {
+      "cmd": "env PATH=\"$HOME/.local/share/mise/installs/ruby/4.0.10/bin:$PATH\" RUBY_YJIT_ENABLE=1 sh -c '. /tmp/campfire-ibis-stage/runtime.env && cd /tmp/campfire-ibis-stage/app && exec bundle exec puma -C {here}/puma-1t.rb -p {port} config.ru'"
+    }
+  },
+  "mixes": {
+    "read": "campfire.mix"
+  },
+  "loadgen": {
+    "host": "127.0.0.1",
+    "cookie": "/tmp/campfire-ibis-stage/cookie.txt"
+  }
+}

@@ -1,0 +1,11 @@
+# weight class METHOD path [accept]  (Ducien with 2% writes: each creates a notification)
+18 rails GET /u/notifications
+14 rails GET /u
+14 rails GET /benchorg/bench1/tickets
+9 rails GET /benchorg/bench1/books
+9 rails GET /benchorg/bench1/docs
+9 rails GET /benchorg/bench1/employees
+9 rails GET /u/n/poll application/json
+8 rails GET /benchorg/bench1/timesheets
+8 rails GET /benchorg/bench1
+2 write POST /n

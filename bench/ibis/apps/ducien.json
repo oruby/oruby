@@ -1,0 +1,31 @@
+{
+  "name": "ducien",
+  "comment": "Staging copy in /tmp/ducien-ibis-stage (never ../ducien): app/, runtime.env, cookie.txt, serve.sh; BIN is the pure binary in that directory. ORUBY_IBIS_FAST=0: no native fast path, Rails serves every request.",
+  "port": 45490,
+  "up": "/up",
+  "servers": {
+    "pure": {
+      "cmd": "/tmp/ducien-ibis-stage/serve.sh {port}",
+      "env": {
+        "BIN": "bin-gate",
+        "ORUBY_WORKERS": "1",
+        "ORUBY_IBIS_FAST": "0"
+      }
+    },
+    "mri": {
+      "cmd": "env PATH=\"$HOME/.local/share/mise/installs/ruby/4.0.10/bin:$PATH\" RUBY_YJIT_ENABLE=1 sh -c '. /tmp/ducien-ibis-stage/runtime.env && cd /tmp/ducien-ibis-stage/app && exec bundle exec puma -C {here}/puma-1t.rb -p {port} config.ru'"
+    }
+  },
+  "mixes": {
+    "read": "ducien-read.mix",
+    "write": "ducien-write.mix"
+  },
+  "loadgen": {
+    "host": "ducien.com",
+    "cookie": "/tmp/ducien-ibis-stage/cookie.txt",
+    "token-page": "/u/n/new",
+    "form-action": "/n",
+    "form": "notification[description]=bench-load-%d&notification[kind]=general"
+  },
+  "after_run": "psql -h 127.0.0.1 ducien_production -qAtc \"delete from notifications where description like 'bench-load-%'\""
+}

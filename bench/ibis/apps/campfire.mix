@@ -1,0 +1,5 @@
+# weight class METHOD path [accept]  (campfire's own bench routes)
+30 rails GET /rooms/654632876
+25 rails GET /rooms/654632876/messages?before=933434733
+30 rails GET /users/me/sidebar
+15 rails GET /searches?q=Bench
