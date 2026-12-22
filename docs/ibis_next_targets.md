@@ -180,6 +180,79 @@ So Phase 3 starts with rows to objects (instantiate and attribute
 reads), then SQL per shape. Both need parity tests against a real
 adapter, not fixtures.
 
+### Static census (2026-12-22)
+
+Ibis recognizes idioms in the build, from bytecode and captured state only
+(no warm-up run). Before building shortcuts, a census measures how much of
+the profiled time sits under call sites the build could prepare.
+
+`orubyc build --target=ibis --ibis-rails` now runs it after the snapshot:
+`ibis/snapshot/census.rb` collects every app method, every template under
+`app/views` (compiled as ActionView does), each scope body and the captured
+state (route helpers, models, associations, scopes, instrumentation
+listeners); `ibis/census` classifies each call site and writes
+`ibis-census.txt` and `ibis-census.json` into the build directory.
+`scripts/ibis_census_join.py` joins the JSON with a Phase 0 profile.
+
+A site is **static** when its shape is literal and its model or route is
+known (a query with literal condition keys on a known model, a named route
+helper, a literal I18n key or partial name); **per-class** when one guard
+on the receiver's class would choose the prepared path (`render @record`,
+`link_to name, record`); otherwise dynamic. Model roots are followed through
+chains, associations, locals reassigned with refinements
+(`scope = scope.where(...) if x`), the app's own methods that return a
+relation, and instance variables the controllers assign (`@posts`, read in
+views). A scope's closure values count as captured state.
+
+| app | sites | query chains static | named URL helpers | I18n keys | render | tag helpers |
+|---|---|---|---|---|---|---|
+| Ducien | 95,802 in 2,489 methods, 697 templates | 96% of 2,507 | 100% of 1,256 | 97% of 4,290 | 93% of 821 | 73% (+26% per-class) |
+| Campfire | 10,465 in 884 methods, 118 templates | 89% of 293 | 100% of 194 | none | 98% of 93 | 79% (+20% per-class) |
+
+Joined with the Phase 0 profiles (ms per request, time in the idiom's
+profile buckets; "static" is that time under app frames weighted by the
+frame's static share):
+
+| idiom | Ducien time | Ducien static | Campfire time | Campfire static |
+|---|---|---|---|---|
+| query: relation and SQL building | 3.09 | 2.69 | 2.69 | 1.25 |
+| query: rows to objects | 1.01 | 0.91 | 4.18 | 1.86 |
+| query: adapter, connection, logging | 1.10 | 0.97 | 1.44 | 0.74 |
+| URL generation | 0.53 | 0.48 | 1.38 | 1.36 |
+| I18n | 0.49 | 0.48 | 0.04 | 0 |
+| render machinery | 0.23 | 0.13 | 3.25 | 3.13 |
+| tag helpers | 0.24 | 0.21 | 2.37 | 1.53 (+0.53) |
+| all | 6.94 of 12.97 | 5.88 | 15.84 of 42.0 | 9.87 |
+
+Not all time under a static site is removable: binds, rows and output
+stay. Assuming relation building and SQL 85% removable, URL generation 80%,
+I18n 90%, render machinery 65%, rows 50%, tag helpers 50% and the adapter
+40%, the build could save about 4.2 ms of Ducien's 13.0 (about 32%: near
+MRI's 8.1) and about 6.3 ms of Campfire's 42 (15%). Those fractions are
+assumptions until each shortcut is measured.
+
+What static analysis does not reach:
+- Campfire's largest query item (3.3 ms) is the association preloader
+  behind the app's own `Page` wrapper (`@relation.preload_associations`):
+  the relation arrives as a constructor argument. The preload set comes from
+  literal `includes` elsewhere, so following values through objects would
+  reach it.
+- Enum `not_*` scopes build an Arel node from captured values
+  (`predicate_builder[...]`), counted as dynamic.
+- Instrumentation: 15 of 18 per-request events in Ducien and 12 of 18 in
+  Campfire have no listener at boot. Rails already skips notifying them;
+  only payload building is left (0.25 and 0.47 ms of all instrumentation
+  time).
+
+Gaps in the census itself: association reads are matched by name; a chain
+split across two locals is counted twice; template call sites report one
+line late (pure ignores the negative line offset ActionView passes to
+`module_eval`).
+
+Suggested order: query SQL per shape plus rows by model (largest in both
+apps), then render machinery and URL generation (Campfire), then I18n and
+tag helpers.
+
 ### Later
 
 Memory per worker (~250 MB) by sharing code between workers.

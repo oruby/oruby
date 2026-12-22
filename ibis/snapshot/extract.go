@@ -25,3 +25,10 @@ var CompileHelperScript string
 //
 //go:embed compile_translations.rb
 var CompileTranslationScript string
+
+// CensusScript collects the bytecode and captured state the static census
+// (ibis/census) classifies: app methods, compiled templates, scope bodies,
+// route helpers, models and instrumentation listeners.
+//
+//go:embed census.rb
+var CensusScript string

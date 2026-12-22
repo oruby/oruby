@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/oruby/oruby/ibis/census"
 	"github.com/oruby/oruby/ibis/codegen"
 	"github.com/oruby/oruby/ibis/snapshot"
 )
@@ -43,8 +44,16 @@ func generateIbisRails(projectDir, orbPath, dir string, cfg *OrubyConfig) error 
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "ORUBY_EVAL_COMPILER="+compiler)
 	fmt.Fprintln(os.Stderr, "Ibis Rails: capturing initialized application from bytecode")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		return fmt.Errorf("capturing Rails semantic snapshot: %w\n%s", err, out)
+	}
+	if _, err := os.Stat(snapshotPath + ".census"); err != nil {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) > 30 {
+			lines = lines[len(lines)-30:]
+		}
+		fmt.Fprintf(os.Stderr, "Ibis census: no input written; capture output:\n%s\n", strings.Join(lines, "\n"))
 	}
 	snap, err := snapshot.ReadFile(snapshotPath)
 	if err != nil {
@@ -64,10 +73,36 @@ func generateIbisRails(projectDir, orbPath, dir string, cfg *OrubyConfig) error 
 	}
 	fmt.Fprintf(os.Stderr, "Ibis Rails: captured %d models (%d skipped), %d routes, %d controllers, %d views\n", len(snap.Models), len(snap.SkippedModels), len(snap.Routes), len(snap.Controllers), len(snap.Views))
 	fmt.Fprintf(os.Stderr, "Ibis Rails: lowered %d of %d route variants; diagnostics in %s\n", report.Native, len(report.Routes), filepath.Join(dir, "main", "ibis-compilation.json"))
+	writeIbisCensus(snapshotPath+".census", dir)
 	if err := copyCustomIbisDir(projectDir, filepath.Join(dir, "main"), cfg); err != nil {
 		return err
 	}
 	return nil
+}
+
+// writeIbisCensus analyzes the census input the capture wrote and leaves
+// ibis-census.json and ibis-census.txt in the project directory. A missing or
+// broken census is reported, never fatal.
+func writeIbisCensus(inputPath, dir string) {
+	in, err := census.ReadInput(inputPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Ibis census: skipped (%v)\n", err)
+		return
+	}
+	rep := census.Run(in)
+	var text strings.Builder
+	rep.WriteText(&text)
+	if err := os.WriteFile(filepath.Join(dir, "ibis-census.txt"), []byte(text.String()), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "Ibis census: %v\n", err)
+	}
+	if err := rep.WriteJSON(filepath.Join(dir, "ibis-census.json")); err != nil {
+		fmt.Fprintf(os.Stderr, "Ibis census: %v\n", err)
+	}
+	if err := os.Rename(inputPath, filepath.Join(dir, "ibis-census-input.json")); err != nil {
+		fmt.Fprintf(os.Stderr, "Ibis census: %v\n", err)
+	}
+	fmt.Fprintf(os.Stderr, "Ibis census: %d call sites in %d methods and %d templates; report in %s\n",
+		rep.Inputs.Sites, rep.Inputs.Methods, rep.Inputs.Templates, filepath.Join(dir, "ibis-census.txt"))
 }
 
 func copyCustomIbisDir(projectDir, mainDir string, cfg *OrubyConfig) error {
@@ -174,6 +209,13 @@ func capture() error {
     if len(translations)!=0 {
         data,err:=captureJSON("translation",snapshot.CompileTranslationScript,translations)
         if err!=nil { snap.TranslationCaptureError=err.Error() } else if err:=json.Unmarshal(data,&snap.ResolvedTranslations); err!=nil { return err }
+    }
+
+    // The static census reads the same booted application; it never fails
+    // the build (ibis/census).
+    mrb.DefineGlobalConst("ARGV", mrb.Value([]string{os.Args[3] + ".census"}))
+    if _, err := mrb.EvalString(snapshot.CensusScript, "ibis/snapshot/census.rb", 1, mrb.TopSelf(), nil); err != nil {
+        mrb.ReportException("Ibis census", err)
     }
 
     return snapshot.WriteFile(os.Args[3],snap)
