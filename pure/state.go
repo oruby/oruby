@@ -231,6 +231,7 @@ type MrbState struct {
 	freeObj4            []*robj4
 
 	erbFast          erbFastState
+	idiomCur         int32 // the call-site idiom running, with ORUBY_IDIOM_STATS (idioms.go)
 	relitVals        []Value
 	relitTab         Value // the Hash of relit ids past 65536 (Kernel's @__oruby_relit)
 	ibisHooksRan     bool
@@ -391,6 +392,9 @@ func (mrb *MrbState) TrimAfterBoot() {
 // Close releases the interpreter (mrb_close), stopping parked fiber workers
 // before dropping the execution contexts. Ruby objects are garbage-collected.
 func (mrb *MrbState) Close() {
+	if idiomStatsPath != "" {
+		writeIdiomStats()
+	}
 	mrb.closeThreads()
 	mrb.closeFibers()
 	mrb.c, mrb.rootC = nil, nil

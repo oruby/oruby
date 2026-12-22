@@ -12,23 +12,23 @@ type erbFastState struct {
 	init        bool
 	constSerial uint32
 
-	outBufCls        *RClass
-	safeBufCls       *RClass
-	erbUtilMod       *RClass
-	erbUtilSC        *RClass
-	i18nProxyCls      *RClass
-	concurrentMapCls  *RClass
-	concurrentHashCls *RClass
-	adRequestCls     *RClass
-	rackRequestCls   *RClass
-	adResponseCls    *RClass
-	rackHeadersCls   *RClass
-	tagHelperMod     *RClass
-	tagHelperSC      *RClass
-	tagBuilderCls    *RClass
-	rfpMod           *RClass
-	i18nMod          *RClass
-	i18nSC           *RClass
+	outBufCls            *RClass
+	safeBufCls           *RClass
+	erbUtilMod           *RClass
+	erbUtilSC            *RClass
+	i18nProxyCls         *RClass
+	concurrentMapCls     *RClass
+	concurrentHashCls    *RClass
+	adRequestCls         *RClass
+	rackRequestCls       *RClass
+	adResponseCls        *RClass
+	rackHeadersCls       *RClass
+	tagHelperMod         *RClass
+	tagHelperSC          *RClass
+	tagBuilderCls        *RClass
+	rfpMod               *RClass
+	i18nMod              *RClass
+	i18nSC               *RClass
 	i18nBaseMod          *RClass
 	i18nConfigCls        *RClass
 	i18nSimpleMod        *RClass
@@ -46,6 +46,8 @@ type erbFastState struct {
 	strHtmlSafeNOK  bool
 	safeBufSerial   uint32
 	safeBufOK       bool
+	symNilQ         MrbSym
+	safeBufUnsafeIV MrbSym // with safeBufOK: html_safe? is this ivar's nil? (0: always true)
 	intSerial       uint32
 	intToSOK        bool
 	erbUtilSerial   uint32
@@ -143,6 +145,7 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symToS = mrb.Intern("to_s")
 		e.symEmptyQ = mrb.Intern("empty?")
 		e.symBlankQ = mrb.Intern("blank?")
+		e.symNilQ = mrb.Intern("nil?")
 		e.symPresentQ = mrb.Intern("present?")
 		e.symBlankRe = mrb.Intern("BLANK_RE")
 		e.symUnwrappedEsc = mrb.Intern("unwrapped_html_escape")
@@ -283,10 +286,53 @@ func (e *erbFastState) checkSafeBuf(mrb *MrbState) bool {
 		e.safeBufSerial = sc.serial
 		ms, _ := mrb.FindMethod(sc, e.symHtmlSafeQ)
 		mt, _ := mrb.FindMethod(sc, e.symToS)
-		e.safeBufOK = ms.Proc != nil && ms.Proc.irep != nil && irepReturnsConstBool(ms.Proc.irep, true) &&
-			mt.Proc != nil && mt.Proc.irep != nil && irepReturnsSelf(mt.Proc.irep)
+		e.safeBufOK, e.safeBufUnsafeIV = false, 0
+		if mt.Proc != nil && mt.Proc.irep != nil && irepReturnsSelf(mt.Proc.irep) && ms.Proc != nil && ms.Proc.irep != nil {
+			if irepReturnsConstBool(ms.Proc.irep, true) {
+				e.safeBufOK = true
+			} else if iv, ok := irepReturnsIvarNil(ms.Proc.irep, e.symNilQ); ok {
+				// Rails 7.1+: html_safe? is @html_unsafe.nil?
+				e.safeBufOK, e.safeBufUnsafeIV = true, iv
+			}
+		}
 	}
 	return e.safeBufOK
+}
+
+// safeBufIsSafe reports whether v, a SafeBuffer, is html_safe? by the
+// SafeBuffer#html_safe? checkSafeBuf recognized.
+func (e *erbFastState) safeBufIsSafe(mrb *MrbState, v Value) bool {
+	if !e.checkSafeBuf(mrb) {
+		return false
+	}
+	if e.safeBufUnsafeIV == 0 {
+		return true
+	}
+	t := mrb.basicIV(v.basic())
+	if t == nil {
+		return true
+	}
+	u, ok := t.get(e.safeBufUnsafeIV)
+	return !ok || u.IsNil()
+}
+
+// irepReturnsIvarNil recognizes a body that is only `@x.nil?` and
+// returns @x's name.
+func irepReturnsIvarNil(ir *Irep, nilQ MrbSym) (MrbSym, bool) {
+	if ir == nil || len(ir.Reps) != 0 || len(ir.Catch) != 0 {
+		return 0, false
+	}
+	ops, ok := rawInsns(ir)
+	if !ok || len(ops) != 4 || ops[0].Op != OpENTER || ops[0].A != 0 ||
+		ops[1].Op != OpGETIV || ops[2].Op != OpSEND0 || ops[3].Op != OpRETURN ||
+		ops[1].A != ops[2].A || ops[2].A != ops[3].A ||
+		int(ops[1].B) >= len(ir.Syms) || int(ops[2].B) >= len(ir.Syms) {
+		return 0, false
+	}
+	if ir.Syms[ops[2].B] != nilQ {
+		return 0, false
+	}
+	return ir.Syms[ops[1].B], true
 }
 
 func (e *erbFastState) checkIntToS(mrb *MrbState) bool {
@@ -559,7 +605,12 @@ func (mrb *MrbState) runErbAot2(kind uint8, recv, a, b Value) (Value, bool) {
 	return 0, false
 }
 
+// fallbackErbInvoker runs the Ruby method of a call a catalog entry
+// (idioms.go) does not handle.
 func fallbackErbInvoker(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	if idiomCounting {
+		mrb.countIdiomFallback()
+	}
 	if cc.m.aot != nil && !cc.m.aot.needCtx {
 		switch {
 		case cc.argc == 0 && cc.m.aot.fn0 != nil:
@@ -580,150 +631,6 @@ func fallbackErbInvoker(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		kind = sendSelf
 	}
 	return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), false, nil, cc)
-}
-
-func (mrb *MrbState) pickErbInvoker(cls, owner *RClass, kind int, mid MrbSym, cc uint16, withBlock bool, m Method) invoker {
-	if withBlock || !m.Defined() || ((m.Proc == nil || m.Proc.irep == nil) && m.aot == nil) || cls == nil {
-		return nil
-	}
-	if m.Vis != VisPublic && kind != sendSelf {
-		return nil
-	}
-	ef := &mrb.erbFast
-	ef.refresh(mrb)
-	if cls == ef.outBufCls && cc == 1 {
-		switch mid {
-		case ef.symSafeAppend, ef.symSafeConcat:
-			return invokeErbSafeAppend
-		case ef.symAppend, ef.symConcat, ef.symLShift:
-			return invokeErbAppend
-		case ef.symSafeExprAppend:
-			return invokeErbSafeExprAppend
-		}
-		return nil
-	}
-	if cls == mrb.stringClass {
-		if cc == 0 && mid == ef.symBlankQ {
-			if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
-				return invokeStrBlank
-			}
-		} else if cc == 0 && mid == ef.symPresentQ {
-			if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
-				return invokeStrPresent
-			}
-		} else if cc == 0 && mid == ef.symHtmlSafeQ && m.Proc != nil && m.Proc.irep != nil && irepReturnsConstBool(m.Proc.irep, false) {
-			return invokeRetFalse
-		} else if cc == 0 && mid == ef.symHtmlSafe && ef.safeBufCls != nil {
-			return invokeStrHtmlSafe
-		}
-		return nil
-	}
-	if cls == mrb.nilClass && cc == 0 && mid == ef.symPresentQ && m.Proc != nil && m.Proc.irep != nil && irepReturnsConstBool(m.Proc.irep, false) {
-		return invokeRetFalse
-	}
-	if cls == ef.safeBufCls && cc == 0 && mid == ef.symHtmlSafeQ && m.Proc != nil && m.Proc.irep != nil && irepReturnsConstBool(m.Proc.irep, true) {
-		return invokeRetTrue
-	}
-	if cls == ef.erbUtilSC && cc == 1 && mid == ef.symUnwrappedEsc {
-		return invokeErbUnwrappedEscape
-	}
-	if cls == ef.erbUtilSC && cc == 1 && mid == ef.symXmlNameEsc {
-		return invokeErbXmlNameEscape
-	}
-	if cls == ef.i18nProxyCls && cc == 1 && mid == ef.symOwnedByQ {
-		return invokeI18nProxyOwnedBy
-	}
-	if (cls == ef.adRequestCls || cls == ef.rackRequestCls) && cc == 1 && mid == ef.symGetHeader {
-		return invokeReqGetHeader
-	}
-	if cls == ef.adRequestCls && cc == 2 && mid == ef.symSetHeader {
-		return invokeReqSetHeader
-	}
-	if cls == ef.adRequestCls && cc == 1 && mid == ef.symFetchHeader {
-		return invokeReqFetchHeader
-	}
-	if cls == ef.rackHeadersCls {
-		if cc == 1 && mid == ef.symAref {
-			return invokeRackHeadersGet
-		}
-		if cc == 2 && mid == ef.symAset {
-			return invokeRackHeadersSet
-		}
-		if cc == 1 && mid == ef.symDowncaseKey {
-			return invokeRackHeadersDowncaseKey
-		}
-	}
-	if cls == ef.concurrentMapCls {
-		if cc == 1 && (mid == ef.symAref || mid == ef.symGet) {
-			return invokeConcurrentMapGet
-		}
-		if cc == 2 && (mid == ef.symAset || mid == ef.symPut) {
-			return invokeConcurrentMapSet
-		}
-	}
-	if cls == ef.tagBuilderCls {
-		switch mid {
-		case ef.symTagOptions:
-			if cc == 1 || cc == 2 {
-				return invokeTagOptions
-			}
-		case ef.symTagOption:
-			if cc == 3 {
-				return invokeTagOption
-			}
-		case ef.symContentTagString:
-			if cc == 3 || cc == 4 {
-				return invokeContentTagString
-			}
-		case ef.symSelfClosingTagString:
-			if cc >= 2 && cc <= 4 {
-				return invokeSelfClosingTagString
-			}
-		}
-	}
-	if cc == 1 && mid == ef.symEnsureValidHtml5TagName && ef.tagHelperMod != nil && (cls == ef.tagHelperSC || realOwner(owner) == ef.tagHelperMod) {
-		return invokeEnsureValidHtml5TagName
-	}
-	if cc == 2 && mid == ef.symXorByteStrings && ef.rfpMod != nil && realOwner(owner) == ef.rfpMod {
-		return invokeXorByteStrings
-	}
-	if cls == ef.i18nSC {
-		switch mid {
-		case ef.symConfig:
-			if cc == 0 {
-				return invokeI18nConfig
-			}
-		case ef.symNormalizeKey:
-			if cc == 2 {
-				return invokeI18nNormalizeKey
-			}
-		case ef.symNormalizeKeys:
-			if cc == 3 || cc == 4 {
-				return invokeI18nNormalizeKeys
-			}
-		}
-	}
-	if (cc >= 2 && cc <= 4) && mid == ef.symLookup && ef.i18nSimpleMod != nil && realOwner(owner) == ef.i18nSimpleMod {
-		return invokeI18nSimpleLookup
-	}
-	if (cc == 2 || cc == 3) && mid == ef.symTranslate && ef.i18nBackendBaseMod != nil && realOwner(owner) == ef.i18nBackendBaseMod {
-		return invokeI18nBackendTranslate
-	}
-	if cls == mrb.hashClass && cc == 0 {
-		if mid == ef.symStringifyKeys {
-			return invokeHashStringifyKeys
-		}
-		if mid == ef.symSymbolizeKeys || mid == ef.symToOptions {
-			return invokeHashSymbolizeKeys
-		}
-	}
-	if cls == ef.adResponseCls && cc == 1 && mid == ef.symParseContentType {
-		return invokeParseContentType
-	}
-	if (cc == 1 || cc == 2) && mid == ef.symCamelize && ef.inflectorMod != nil && (cls == ef.inflectorSC || realOwner(owner) == ef.inflectorMod) {
-		return invokeCamelize
-	}
-	return nil
 }
 
 func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
@@ -859,7 +766,7 @@ func invokeErbAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		return fallbackErbInvoker(mrb, cc, a, recv)
 	}
 	acid := arg.basic().classID
-	if acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb) {
+	if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
 		raw.b = appendBytesSmart(raw.b, arg.str().b)
 		mrb.c.stack[base] = recv
 		return stNext
@@ -891,7 +798,7 @@ func invokeErbSafeExprAppend(mrb *MrbState, cc *callCache, a int, recv Value) in
 	}
 	if arg.Type() == MrbTTString {
 		acid := arg.basic().classID
-		if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb)) {
+		if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
 			raw.b = appendBytesSmart(raw.b, arg.str().b)
 			mrb.c.stack[base] = recv
 			return stNext
@@ -1123,7 +1030,7 @@ func (mrb *MrbState) AotErbAppendDirect(raw *RString, arg Value) bool {
 	}
 	ef := &mrb.erbFast
 	acid := arg.basic().classID
-	if acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb) {
+	if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
 		raw.b = appendBytesSmart(raw.b, arg.str().b)
 		return true
 	}
@@ -1146,7 +1053,7 @@ func (mrb *MrbState) AotErbAppendVal(self, recv, arg Value, ic *AotIC) (Value, e
 			}
 			if arg.Type() == MrbTTString {
 				acid := arg.basic().classID
-				if acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb) {
+				if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
 					raw.b = appendBytesSmart(raw.b, arg.str().b)
 					return recv, nil
 				}
@@ -1172,7 +1079,7 @@ func (mrb *MrbState) AotErbSafeExprAppendVal(self, recv, arg Value, ic *AotIC) (
 			}
 			if arg.Type() == MrbTTString {
 				acid := arg.basic().classID
-				if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb)) {
+				if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
 					raw.b = appendBytesSmart(raw.b, arg.str().b)
 					return recv, nil
 				}
@@ -1502,7 +1409,7 @@ func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
 		return 0, false
 	}
 	acid := arg.basic().classID
-	if acid == classIDOf(ef.safeBufCls) && ef.checkSafeBuf(mrb) {
+	if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
 		return arg, true
 	}
 	if acid != classIDOf(mrb.stringClass) || !ef.strToSOK || !ef.strHtmlSafeNOK {

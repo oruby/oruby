@@ -1,0 +1,115 @@
+# The Ibis idiom catalog
+
+Rails programs spend much of their time in a few dozen small framework
+methods: appending to the ERB output buffer, `String#blank?`, header reads,
+`I18n.config`, tag attribute building. pure runs these in Go when it can
+prove the call means what Rails means by it, and runs the Ruby method
+otherwise. The catalog is the one place that lists them:
+`pure/idioms.go`, `callSiteIdioms`.
+
+This is the Phase 1 mechanism of [ibis_next_targets.md](ibis_next_targets.md).
+Rails keeps running every request; an entry replaces one call, never a route.
+
+## An entry
+
+```go
+{"actionview: OutputBuffer#safe_append=, #safe_concat", "TestErbFastOutputBuffer",
+    func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
+        if s.cls == ef.outBufCls && s.argc == 1 && (s.mid == ef.symSafeAppend || s.mid == ef.symSafeConcat) {
+            return invokeErbSafeAppend
+        }
+        return nil
+    }},
+```
+
+Each entry has four parts.
+
+1. **Recognizer and guard (pick).** It runs once per call site, when the
+   site's method cache is filled. It sees the receiver class, the method's
+   owner, the argument count, and the method itself, including its bytecode.
+   The site is refilled whenever the method or class changes: redefinition,
+   include, a new singleton class. An app or gem that overrides the method
+   therefore loses the fast path, never its own behaviour. Some entries
+   read the bytecode they replace. For example, `irepReturnsConstBool`
+   checks that `NilClass#present?` really is `false`, and
+   `irepReturnsIvarNil` checks that `SafeBuffer#html_safe?` is
+   `@html_unsafe.nil?`.
+2. **Go body (the invoker).** It writes the result into the caller's
+   register and returns.
+3. **Ruby fallback.** If the body is handed an argument it does not handle
+   (another type, a subclass, a frozen buffer, a Hash with mixed key types),
+   it calls `fallbackErbInvoker`. That runs the Ruby method as an ordinary
+   call, so a guard that is too strict costs speed, never correctness.
+4. **Parity test.** The test the entry names must:
+   - check that the Go and Ruby results agree;
+   - make the entry run in Go at least once.
+
+   `TestIdiomCatalogEntriesHaveParityTests` enforces both for every entry. A
+   test that passes because the fast path never fired proves nothing.
+
+   `runIdiomParity` runs a program with the catalog off and on and returns
+   both results. It is the simplest way to write a new parity test.
+
+## Switches
+
+- `ORUBY_IDIOMS=off` turns the catalog off: every call runs its Ruby method.
+  Use it to rule the catalog in or out when an app misbehaves.
+- `ORUBY_IDIOM_STATS=<file>` counts three things per entry:
+  - the call sites that took the entry;
+  - the calls it ran;
+  - how many of those calls fell back to Ruby.
+
+  The file is rewritten every two seconds and when a state closes. Without
+  the variable, no call touches the counters.
+
+Read the stats file before optimizing an entry. A guard that rejects most
+real calls looks fine in tests that use the guard's own assumptions. The
+first real-app run found exactly that: Rails 8's `SafeBuffer#html_safe?` is
+`@html_unsafe.nil?`, not `true`, so every SafeBuffer fell back.
+
+## Adding an entry
+
+1. Find the method in a profile (`scripts/ibis_idiom_profile.py --detail`)
+   and confirm that its call count is high (`ORUBY_IDIOM_STATS` of a similar
+   entry, or the profile's inclusive time).
+2. Write the Go body against the Ruby source of the gem version the app
+   bundles. Hand anything unusual to `fallbackErbInvoker`.
+3. Add the entry with the narrowest recognizer that still matches the real
+   app: class identity, argument count, and the bytecode if the method is
+   one an app might redefine.
+4. Add a parity test, preferably with `runIdiomParity`, and the gem's own
+   method body copied as the Ruby side.
+5. Gate it on two apps: `ORUBY_IDIOMS=off` against on, plus the share of
+   calls the stats file shows running in Go.
+
+## Measured (2026-12-22, c=1, one worker)
+
+| app | catalog off | catalog on |
+|---|---|---|
+| Ducien | 72 rps | 75 rps (+4%) |
+| Campfire (uncached) | 22.5 rps | 25 rps (+11%) |
+
+Share of calls that run in Go after the SafeBuffer fix:
+
+| entry | Ducien | Campfire |
+|---|---|---|
+| `OutputBuffer#<<` | 98.7% (was 47%) | 99.9% (was 27%) |
+| `String#html_safe` | 100% (was 0%) | 100% (was 0%) |
+
+Open: `Concurrent::Map#[]` runs only 38% of Ducien's calls in Go (about 450
+Ruby fallbacks per request). The backend Hash mixes key types or has a
+default proc. Each fallback is a tiny Ruby method, so the total is under 1%
+of request time.
+
+## Not in the catalog (yet)
+
+Other fast-path mechanisms still sit outside it:
+
+- `pure/snapshot_spec.go`: specialized bodies the compiler generates per
+  method;
+- `pure/ibis_hooks.go`: boot hooks and TTL caches an app installs;
+- `ibis/codegen/callback_idioms.go`: build-time recognizers for controller
+  callbacks.
+
+They have their own guards. Moving them into the catalog is worth doing
+when one of them needs the stats.

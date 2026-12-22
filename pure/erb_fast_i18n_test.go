@@ -21,7 +21,10 @@ module ActionView
   module Helpers
     module TagHelper
       def ensure_valid_html5_tag_name(name)
-        raise ArgumentError, "Invalid HTML5 tag name: #{name.inspect}" unless name == :div_1
+        # Rails: unless /\A[a-zA-Z][^\s\/>]*\z/.match?(name) (no Regexp here)
+        s = name.to_s
+        ok = !s.empty? && ("a".."z").include?(s[0].downcase) && s.each_char.none? { |c| " \t\n\r\f/>".include?(c) }
+        raise ArgumentError, "Invalid HTML5 tag name: #{name.inspect}" unless ok
       end
       module_function :ensure_valid_html5_tag_name
 
@@ -57,9 +60,10 @@ res = nil
   opt1 = tb.tag_option(:id, "x<y", true)
   ct = tb.content_tag_string(:div, "hi & <there>", { id: "main" })
   sct = tb.self_closing_tag_string(:input, { type: "text", required: true })
-  v_ok = tc.run_valid(:div_1)
+  v_ok = tc.run_valid(:div_1) # "_": Go hands it to Ruby
+  v_go = tc.run_valid(:div)    # runs in Go
   v_bad = begin
-    ActionView::Helpers::TagHelper.ensure_valid_html5_tag_name("bad<tag")
+    ActionView::Helpers::TagHelper.ensure_valid_html5_tag_name("bad>tag")
     :no_raise
   rescue ArgumentError
     :raised_arg
@@ -71,14 +75,14 @@ res = nil
   rescue NoMethodError
     :raised_priv
   end
-  res = [opts, opt1, ct, ct.is_a?(ActiveSupport::SafeBuffer), sct, v_ok, v_bad, x_ok, x_priv]
+  res = [opts, opt1, ct, ct.is_a?(ActiveSupport::SafeBuffer), sct, v_ok, v_go, v_bad, x_ok, x_priv]
 end
 p res
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "[\" class=\\\"a &amp; b\\\" disabled=\\\"disabled\\\" data-x=\\\"1\\\"\", \"id=\\\"x&lt;y\\\"\", \"<div id=\\\"main\\\">hi &amp; &lt;there&gt;</div>\", true, \"<input type=\\\"text\\\" required=\\\"required\\\" />\", nil, :raised_arg, [32, 32], :raised_priv]\n"
+	want := "[\" class=\\\"a &amp; b\\\" disabled=\\\"disabled\\\" data-x=\\\"1\\\"\", \"id=\\\"x&lt;y\\\"\", \"<div id=\\\"main\\\">hi &amp; &lt;there&gt;</div>\", true, \"<input type=\\\"text\\\" required=\\\"required\\\" />\", nil, nil, :raised_arg, [32, 32], :raised_priv]\n"
 	if got != want {
 		t.Fatalf("got:\n  %q\nwant:\n  %q", got, want)
 	}

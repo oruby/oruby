@@ -189,6 +189,15 @@ m = Concurrent::Map.new
   res << m[:missing]
 end
 
+# one key type per map (as Rails' caches use it) runs in Go; the mixed
+# map above is handed to Ruby
+sm = Concurrent::Map.new
+3.times do |i|
+  sm[:a] = i
+  sm[:b] = i * 2
+  res << (sm[:a] + sm[:b])
+end
+
 class String
   def blank?
     self == "custom"
@@ -217,6 +226,12 @@ res
 			t.Fatalf("Concurrent::Map iter %d mismatch", i)
 		}
 	}
+	for i := 0; i < 3; i++ {
+		if ary[24+i].Int() != int64(3*i) {
+			t.Fatalf("symbol-keyed Concurrent::Map iter %d: got %v", i, ary[24+i].Int())
+		}
+	}
+	ary = ary[3:]
 	if !ary[24].Bool() || ary[25].Bool() {
 		t.Fatalf("after String#blank? override: got %v, %v", ary[24].Bool(), ary[25].Bool())
 	}
@@ -358,5 +373,102 @@ out
 			ary[off+5].String() != "text/html" || ary[off+6].String() != "text/html" {
 			t.Fatalf("iter %d mismatch", i)
 		}
+	}
+}
+
+// Entries the other parity tests do not reach: each call runs at its own
+// call site (the catalog's Go body) and through __send__ (the Ruby method),
+// and both must agree.
+func TestRailsHeaderWritesAndStringHelpersFast(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	v, err := mrb.LoadIrepBytes(compile(t, `
+class String
+  BLANK_RE = true
+  def blank?
+    i = 0
+    while i < bytesize
+      b = getbyte(i)
+      return false unless b == 32 || b == 9 || b == 10 || b == 13
+      i += 1
+    end
+    true
+  end
+  def present? = !blank?
+  def html_safe = ActiveSupport::SafeBuffer.new(self)
+  def html_safe? = false
+end
+module ActiveSupport
+  class SafeBuffer < String
+    def html_safe? = true
+    def to_s = self
+  end
+end
+module ERB
+  module Util
+    def self.xml_name_escape(name)
+      name = name.to_s
+      return "" if name.empty?
+      out = +""
+      name.each_char { |c| out << (("a".."z").include?(c.downcase) || ("0".."9").include?(c) || "-_:.".include?(c) ? c : "_") }
+      out
+    end
+  end
+end
+module ActionDispatch
+  class Request
+    def initialize(env) = @env = env
+    def set_header(name, value) = @env[name] = value
+    def fetch_header(name)
+      @env.fetch(name) { |k| block_given? ? yield(k) : raise(KeyError, k) }
+    end
+  end
+end
+module Rack
+  class Headers < Hash
+    def []=(key, value)
+      super(downcase_key(key), value)
+    end
+    def downcase_key(key) = key.is_a?(String) ? key.downcase : key
+  end
+end
+
+def both(recv, m, *args)
+  [yield, recv.__send__(m, *args)]
+end
+
+req = ActionDispatch::Request.new({ "A" => "1" })
+hdr = Rack::Headers.new
+out = []
+3.times do |i|
+  out << both("x", :present?) { "x".present? }
+  out << both("  ", :present?) { "  ".present? }
+  s = "a<b"
+  out << both(s, :html_safe) { s.html_safe }.map { |x| [x, x.class] }
+  out << both(ERB::Util, :xml_name_escape, "data-x:y.z") { ERB::Util.xml_name_escape("data-x:y.z") }
+  out << both(ERB::Util, :xml_name_escape, "a b") { ERB::Util.xml_name_escape("a b") }
+  out << both(req, :set_header, "K#{i}", i) { req.set_header("K#{i}", i) }
+  out << both(req, :fetch_header, "A") { req.fetch_header("A") }
+  out << both(hdr, :[]=, "Content-Type", "t#{i}") { hdr["Content-Type"] = "t#{i}" }
+  out << both(hdr, :downcase_key, "X-Up") { hdr.downcase_key("X-Up") }
+  out << both(hdr, :downcase_key, "low") { hdr.downcase_key("low") }
+end
+out << hdr.to_a << req.fetch_header("K2")
+out.inspect
+`, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mrb.String(v)
+	row := func(i int) string {
+		n := string(rune('0' + i))
+		return `[true, true], [false, false], [["a<b", ActiveSupport::SafeBuffer], ["a<b", ActiveSupport::SafeBuffer]], ` +
+			`["data-x:y.z", "data-x:y.z"], ["a_b", "a_b"], [` + n + `, ` + n + `], ["1", "1"], ` +
+			`["t` + n + `", "t` + n + `"], ["x-up", "x-up"], ["low", "low"]`
+	}
+	want := "[" + row(0) + ", " + row(1) + ", " + row(2) + `, [["content-type", "t2"]], 2]`
+	if got != want {
+		t.Fatalf("got:\n  %s\nwant:\n  %s", got, want)
 	}
 }
