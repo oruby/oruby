@@ -316,25 +316,43 @@ func rangeNumToA(mrb *MrbState, self Value) Value {
 func rangeInclude(mrb *MrbState, self Value) Value {
 	r := self.rng()
 	v := mrb.GetArgsFirst()
-	lo, err := mrb.Funcall(r.beg, "<=", v)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	if !lo.Truthy() {
-		return falseValue
+	if !r.beg.IsNil() {
+		c, ok, err := mrb.rangeCmp(r.beg, v)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !ok || c > 0 {
+			return falseValue
+		}
 	}
 	if r.end.IsNil() {
 		return trueValue
 	}
-	op := "<="
-	if r.excl {
-		op = "<"
-	}
-	hi, err := mrb.Funcall(v, op, r.end)
+	c, ok, err := mrb.rangeCmp(v, r.end)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	return BoolValue(hi.Truthy())
+	return BoolValue(ok && (c < 0 || c == 0 && !r.excl))
+}
+
+// rangeCmp is a <=> b as an int; ok is false when they do not compare (<=>
+// returns nil), which makes a cover test false, as in MRI. Port of: range.c
+// (r_less) of MRI 4.1.
+func (mrb *MrbState) rangeCmp(a, b Value) (int, bool, error) {
+	v, err := mrb.FuncallArgv(a, mrb.sym.cmp, []Value{b}, nil)
+	if err != nil || v.IsNil() {
+		return 0, false, err
+	}
+	if !v.IsInt() {
+		return 0, false, nil
+	}
+	switch n := v.Int(); {
+	case n < 0:
+		return -1, true, nil
+	case n > 0:
+		return 1, true, nil
+	}
+	return 0, true, nil
 }
 
 // rangeEachSucc calls fn with each value from #succ, comparing with <=> (a

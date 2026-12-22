@@ -12,6 +12,9 @@ func (mrb *MrbState) AotCallKeywordPairs(self, recv Value, mid MrbSym, args, pai
 	if am := entry.m.aot; am != nil && am.keywordPairs && !am.r2kw && (fcall || entry.vis == VisPublic) &&
 		(blk.IsNil() || blk.Type() == MrbTTProc) && uniqueSymbolPairs(pairs) {
 		// The generated prologue takes the pairs before it can run Ruby.
+		if callProfEnabled {
+			callProfNote("kw: literal pairs passed directly")
+		}
 		state := mrb.aot
 		state.keywordPairCount = copy(state.keywordPairs[:], pairs)
 		result, err := mrb.aotInvoke(recv, mid, entry.m, entry.owner, args, blk, false)
@@ -24,7 +27,14 @@ func (mrb *MrbState) AotCallKeywordPairs(self, recv Value, mid MrbSym, args, pai
 	}
 	if mrb.kwUnpackTarget(entry.m, kind) && (blk.IsNil() || blk.Type() == MrbTTProc) &&
 		len(pairs) > 0 && len(pairs)%2 == 0 && len(pairs)/2 < callMaxArgs && uniqueSymbolPairs(pairs) {
+		if callProfEnabled {
+			callProfNote("kw: literal pairs unpacked into a VM frame")
+		}
 		return mrb.aotCallFramedKwPairs(recv, mid, entry.m, entry.owner, args, pairs, blk)
+	}
+	if callProfEnabled {
+		callProfNote("kw: literal pairs built into a Hash")
+		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfKw)
 	}
 	hash := mrb.AotKwHash(pairs...)
 	if mrb.exc != nil {

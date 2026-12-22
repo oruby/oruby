@@ -47,7 +47,7 @@ func (mrb *MrbState) initObject() {
 		return modDefineMethod(mrb, sc.Value())
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodRaw(k, mrb.sym.eqlP, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodIdentityEql})
-	mrb.DefineMethodV(k, "===", objCaseEq, ArgsReq(1))
+	mrb.DefineMethodRaw(k, mrb.sym.eqq, Method{Func: objCaseEq, Aspec: ArgsReq(1), special: methodObjCaseEq})
 	mrb.DefineMethodV(k, "<=>", func(mrb *MrbState, self Value) Value {
 		other := mrb.GetArgsFirst()
 		if self.Identical(other) {

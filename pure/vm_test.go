@@ -2694,6 +2694,80 @@ true
 42
 true
 `},
+	// compiled sites answer builtin Go methods inline (aotBuiltin0/1), and a
+	// case/when clause calls === directly, ignoring visibility
+	{"compiled-builtins-inline", `
+class Eq
+  def initialize(v); @v = v; end
+  attr_reader :v
+  def ==(o); o.is_a?(Eq) && o.v == v; end
+end
+class PrivEqq
+  private def ===(x); x == :hit; end
+end
+class Boom
+  def ==(o); raise ArgumentError, "boom"; end
+end
+class NotMe
+  def !; :custom_not; end
+end
+class MyHash < Hash
+  def [](k); "sub:#{k}"; end
+end
+def kase(x)
+  case x
+  when :a then 1
+  when Integer then 2
+  when "str" then 3
+  when 1.0..2.0 then 4
+  when ->(s) { s == "are" } then 5
+  when nil then 6
+  when Eq.new(7) then 7
+  else 0
+  end
+end
+p [kase(:a), kase(5), kase("str"), kase(1.5), kase("are"), kase(nil), kase(Eq.new(7)), kase(Eq.new(8)), kase(false)]
+pe = PrivEqq.new
+p(case :hit when pe then :priv_ok else :no end)
+begin
+  case 1 when Boom.new then :x end
+rescue ArgumentError => e
+  p [:raised, e.message]
+end
+p [!Object.new, !nil, !false, !true, !NotMe.new, !BasicObject.new]
+p [Object.new.nil?, nil.nil?]
+p [1.class, "s".class, :s.class, nil.class, Eq.new(1).class]
+o = Object.new
+p [o == o, o == Object.new, o.equal?(o), Eq.new(1) == Eq.new(1)]
+p ["s".is_a?(String), "s".is_a?(Comparable), 1.is_a?(String)]
+begin
+  "s".is_a?(3)
+rescue TypeError => e
+  p [:typeerror, e.message]
+end
+p [Integer === 3, Comparable === "x", String === 3]
+h = Hash.new(:dflt); h[:a] = 1
+hp = Hash.new { |hh, k| hh[k] = k.to_s * 2 }
+p [h[:a], h[:zz], hp[:ab], hp.size, MyHash.new[:q], {1 => 2}[1], {"k" => 3}["k"]]
+p [h.key?(:a), h.key?(:b), {}.empty?, [].empty?, "".empty?, [1].empty?, "x".empty?]
+p ["ab" == "ab", "ab" == "ac", "ab" == :ab]
+class Object; def ===(x); :patched_eqq; end; end
+p(case 9 when Object.new then :patched else :not_patched end)
+`, `[1, 2, 3, 4, 5, 6, 7, 0, 0]
+:priv_ok
+[:raised, "boom"]
+[false, true, true, false, :custom_not, false]
+[false, true]
+[Integer, String, Symbol, NilClass, Eq]
+[true, false, true, true]
+[true, true, false]
+[:typeerror, "class or module required"]
+[true, true, false]
+[1, :dflt, "abab", 1, "sub:q", 2, 3]
+[true, false, true, true, true, false, false]
+[true, false, false]
+:patched
+`},
 	// compiled code calls audited Go iterators frameless with a compiled
 	// block (framelessCall.blk); a bytecode block keeps the frame vmBreak needs
 	{"frameless-go-iterator-with-block", `

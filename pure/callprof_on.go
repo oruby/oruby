@@ -19,7 +19,29 @@ const callProfEnabled = true
 type callProfKey struct {
 	cls     *RClass
 	mid     MrbSym
-	missing bool // a send that found no method (prepareMissing)
+	missing bool  // a send that found no method (prepareMissing)
+	tag     uint8 // callProfKw / callProfOptHash: an argument-shape record, not a send
+}
+
+// Argument-shape records (callProfShape), reported apart from the sends.
+const (
+	callProfKw      uint8 = 1 + iota // keywords passed as a Hash
+	callProfOptHash                  // last positional argument is a Hash
+)
+
+// callProfArgs records the argument shape of a call of mid on recv: kw
+// (the last argument is the keyword Hash) or a Hash as last positional one.
+func (mrb *MrbState) callProfArgs(recv Value, mid MrbSym, args []Value, kw bool) {
+	if kw {
+		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfKw)
+	} else if len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
+		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfOptHash)
+	}
+}
+
+// callProfShape records one call of mid on cls with argument shape tag.
+func (mrb *MrbState) callProfShape(cls *RClass, mid MrbSym, tag uint8) {
+	mrb.callProfAdd(callProfKey{cls: cls, mid: mid, tag: tag})
 }
 
 type callProfEntry struct {
@@ -108,9 +130,16 @@ func CallProfileDump(w io.Writer, top int, div uint64) {
 	}
 	agg := map[string]uint64{}
 	kinds := map[string]uint64{}
+	shapes := [3]map[string]uint64{nil, {}, {}}
+	var shapeTotal [3]uint64
 	var total uint64
 	for k, e := range tab {
 		name := callProfClassName(e.mrb, k.cls) + "#" + e.mrb.Name(k.mid)
+		if k.tag != 0 {
+			shapes[k.tag][name] += e.n
+			shapeTotal[k.tag] += e.n
+			continue
+		}
 		if k.missing {
 			name = "MISSING " + name
 		} else if m, _ := e.mrb.FindMethod(k.cls, k.mid); m.Defined() {
@@ -146,6 +175,23 @@ func CallProfileDump(w io.Writer, top int, div uint64) {
 			break
 		}
 		fmt.Fprintf(w, "%8.2f  %s\n", float64(r.n)/float64(div), r.name)
+	}
+	for tag, title := range []string{"", "calls with keywords as a Hash", "calls with a Hash as last positional argument"} {
+		if tag == 0 {
+			continue
+		}
+		rows = rows[:0]
+		for n, c := range shapes[tag] {
+			rows = append(rows, row{n, c})
+		}
+		sort.Slice(rows, func(i, j int) bool { return rows[i].n > rows[j].n })
+		fmt.Fprintf(w, "%s: %.1f per unit, %d distinct\n", title, float64(shapeTotal[tag])/float64(div), len(rows))
+		for i, r := range rows {
+			if i >= 60 {
+				break
+			}
+			fmt.Fprintf(w, "%8.2f  %s\n", float64(r.n)/float64(div), r.name)
+		}
 	}
 }
 

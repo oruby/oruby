@@ -20,7 +20,14 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 	}
 	if callProfEnabled {
 		c := mrb.c
-		mrb.callProfCount(mrb.ClassOf(c.stack[c.cis[c.ci].base+a]), mid)
+		regs := c.stack[c.cis[c.ci].base+a:]
+		cls := mrb.ClassOf(regs[0])
+		mrb.callProfCount(cls, mid)
+		if n, nk := int(cc&0xf), int(cc>>4)&0xf; nk > 0 {
+			mrb.callProfShape(cls, mid, callProfKw)
+		} else if n > 0 && n < callMaxArgs && regs[n].Type() == MrbTTHash {
+			mrb.callProfShape(cls, mid, callProfOptHash)
+		}
 	}
 	if rbProfEnabled {
 		// before the cached paths, which return without vmSendFrom: every

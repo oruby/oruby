@@ -1783,6 +1783,23 @@ func (mrb *MrbState) AotStrToS(recv Value) (Value, bool) {
 	return recv, true
 }
 
+// AotNot is `!recv` at a site with inline cache ic: true, false and nil
+// inline while their builtin #! is in force, any other receiver through the
+// site (a builtin BasicObject#! is answered there without a call).
+func (mrb *MrbState) AotNot(self, recv Value, sym MrbSym, ic *AotIC) (Value, error) {
+	switch recv.Type() {
+	case MrbTTTrue:
+		if mrb.AotCoreClassOK(AotCoreTrueNot) {
+			return falseValue, nil
+		}
+	case MrbTTFalse:
+		if recv.IsNil() && mrb.AotCoreClassOK(AotCoreNilNot) || !recv.IsNil() && mrb.AotCoreClassOK(AotCoreFalseNot) {
+			return trueValue, nil
+		}
+	}
+	return mrb.AotCall0IC(self, recv, sym, false, ic)
+}
+
 // AotIsASite evaluates Object#is_a? / kind_of? inline with a per-site cache.
 func (mrb *MrbState) AotIsASite(recv, mod Value, slot AotCoreID, ic *AotIC) (Value, bool) {
 	if mod.Type() != MrbTTClass && mod.Type() != MrbTTModule {

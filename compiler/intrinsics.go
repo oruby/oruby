@@ -248,7 +248,24 @@ func (g *CodeGen) emitCoreStdlibIntrinsic(e *unitEmitter, idx int, a uint32, rec
 		if n != 0 {
 			return false
 		}
+		if g.pure() {
+			icIdx := g.icCount
+			g.icCount++
+			e.w("\tr[%d], err = mrb.AotNot(self, %s, %s, &_ic_%d)\n\t%s\n", a, recv, symVar, icIdx, e.errChk(idx))
+			return true
+		}
 		e.w("\tr[%d], err = aotOpNot(mrb, self, %s, %s)\n\t%s\n", a, recv, symVar, e.errChk(idx))
+		return true
+
+	case "__oruby_case_equal":
+		// a case/when clause: pattern === value ignoring visibility, as the
+		// VM's sendCaseEq does (not a second dispatch through a Go method)
+		if n != 1 || !g.pure() {
+			return false
+		}
+		icIdx := g.icCount
+		g.icCount++
+		e.w("\tr[%d], err = mrb.AotCall1IC(self, %s, %s, %s, true, &_ic_%d)\n\t%s\n", a, recv, e.sym("==="), list[0], icIdx, e.errChk(idx))
 		return true
 
 	case "to_s":

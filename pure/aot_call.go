@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"bytes"
 	"os"
 	"unsafe"
 )
@@ -130,6 +131,9 @@ func (mrb *MrbState) aotInit(ic *AotIC, klass *RClass) *aotEntry {
 // for a site without one (ic nil) the state's method cache's. The entry is
 // read before the call it leads to (a nested call may refill a shared one).
 func (mrb *MrbState) aotLookup(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
+	if callProfEnabled {
+		mrb.callProfCount(cls, mid)
+	}
 	var e *aotEntry
 	if ic != nil {
 		e = &ic.aotEntry
@@ -198,6 +202,9 @@ func (mrb *MrbState) AotCall(self, recv Value, mid MrbSym, args []Value, blk Val
 	if opStatEnabled {
 		opStatPaths[pathAotCall]++
 	}
+	if callProfEnabled {
+		mrb.callProfArgs(recv, mid, args, kw)
+	}
 	e := mrb.aotLookup(nil, mrb.ClassOf(recv), mid)
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, blk, fcall, kw)
 }
@@ -208,6 +215,9 @@ func (mrb *MrbState) AotCall(self, recv Value, mid MrbSym, args []Value, blk Val
 func (mrb *MrbState) AotCallN(self, recv Value, mid MrbSym, blk Value, fcall bool, ic *AotIC, vals ...Value) (Value, error) {
 	if opStatEnabled {
 		opStatPaths[pathAotCall]++
+	}
+	if callProfEnabled {
+		mrb.callProfArgs(recv, mid, vals, false)
 	}
 	st := mrb.aot
 	args, mark := st.aotArgs(vals...)
@@ -237,6 +247,9 @@ func (mrb *MrbState) AotCallSplat(self, recv Value, mid MrbSym, ary, kw, blk Val
 	}
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
+	if callProfEnabled && hasKw {
+		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfKw)
+	}
 	if hasKw {
 		// a call the method's visibility refuses goes to method_missing,
 		// which gets the arguments as they are: a copy then too
@@ -349,6 +362,17 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 			st.depth--
 			return res, err
 		}
+		if e.m.special != methodPlain {
+			if e.m.special == methodAttrReader {
+				if ic == nil {
+					return mrb.IVGet(recv, e.m.attr), nil
+				}
+				return mrb.getIV(&ic.ensureExt().ivc, recv, e.m.attr), nil
+			}
+			if v, ok := mrb.aotBuiltin0(e.m.special, recv); ok {
+				return v, nil
+			}
+		}
 		if e.goArgc&1 != 0 {
 			return mrb.aotCallGo(e.m.Func, recv, nil)
 		}
@@ -361,12 +385,6 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 				}
 				return obj, nil
 			}
-		}
-		if e.m.special == methodAttrReader {
-			if ic == nil {
-				return mrb.IVGet(recv, e.m.attr), nil
-			}
-			return mrb.getIV(&ic.ensureExt().ivc, recv, e.m.attr), nil
 		}
 	}
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, nil, nilValue, fcall, false)
@@ -382,10 +400,82 @@ func (mrb *MrbState) aotEnterSlow(st *aotState) error {
 	return mrb.safepoint()
 }
 
+// aotBuiltin0 answers a call of a builtin Go method tagged special on recv
+// without calling it, as the VM's callGoSite does for its sites (the caller
+// found the method through its inline cache, so it is in force).
+func (mrb *MrbState) aotBuiltin0(special uint8, recv Value) (Value, bool) {
+	switch special {
+	case methodObjNot:
+		return BoolValue(!recv.Truthy()), true
+	case methodObjNilP:
+		return BoolValue(recv.IsNil()), true
+	case methodObjClass:
+		return mrb.ObjClass(recv).Value(), true
+	case methodHashEmptyP:
+		if recv.Type() == MrbTTHash {
+			return BoolValue(recv.hash().nlive == 0), true
+		}
+	case methodStrEmptyP:
+		if recv.Type() == MrbTTString {
+			return BoolValue(len(recv.str().b) == 0), true
+		}
+	case methodAryEmptyP:
+		if recv.Type() == MrbTTArray {
+			return BoolValue(len(recv.ary().a) == 0), true
+		}
+	}
+	return nilValue, false
+}
+
+// aotBuiltin1 is aotBuiltin0 for a call with one argument a.
+func (mrb *MrbState) aotBuiltin1(special uint8, recv, a Value) (Value, bool, error) {
+	switch special {
+	case methodObjEqual, methodIdentityEql:
+		return BoolValue(recv.Identical(a)), true, nil
+	case methodObjIsA:
+		if kc := a.Class(); kc != nil {
+			return BoolValue(mrb.IsKindOf(recv, kc)), true, nil
+		}
+	case methodModEqq:
+		return BoolValue(mrb.IsKindOf(a, recv.class())), true, nil
+	case methodObjCaseEq:
+		if recv.Identical(a) {
+			return trueValue, true, nil
+		}
+		v, err := mrb.eqValue(recv, a)
+		if err != nil {
+			return nilValue, true, mrb.aotPend(err)
+		}
+		return BoolValue(v.Truthy()), true, nil
+	case methodHashAref:
+		if recv.Type() == MrbTTHash {
+			if h := recv.hash(); h.kind != hashMixed && h.defProc == nil {
+				if v, ok := h.get(mrb, a); ok {
+					return v, true, nil
+				}
+				return h.ifnone, true, nil
+			}
+		}
+	case methodHashKeyP:
+		if recv.Type() == MrbTTHash && recv.hash().kind != hashMixed {
+			_, found := recv.hash().get(mrb, a)
+			return BoolValue(found), true, nil
+		}
+	case methodStrEq:
+		if recv.Type() == MrbTTString && a.Type() == MrbTTString {
+			return BoolValue(bytes.Equal(recv.str().b, a.str().b)), true, nil
+		}
+	}
+	return nilValue, false, nil
+}
+
 // AotCall1IC is AotCall1 through the site's inline cache ic.
 func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall bool, ic *AotIC) (Value, error) {
 	if opStatEnabled {
 		opStatPaths[pathIC1]++
+	}
+	if callProfEnabled && a.Type() == MrbTTHash {
+		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfOptHash)
 	}
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	if fcall || e.vis == VisPublic {
@@ -417,6 +507,11 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			}
 			st.depth--
 			return res, err
+		}
+		if e.m.special != methodPlain {
+			if v, ok, err := mrb.aotBuiltin1(e.m.special, recv, a); ok {
+				return v, err
+			}
 		}
 		if e.m.special == methodAryPush && recv.Type() == MrbTTArray && !recv.basic().frozen {
 			// Array#<<, the builtin: append here (no frame, no Go-method call)
@@ -460,6 +555,9 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall bool, ic *AotIC) (Value, error) {
 	if opStatEnabled {
 		opStatPaths[pathIC2]++
+	}
+	if callProfEnabled && b.Type() == MrbTTHash {
+		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfOptHash)
 	}
 	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
 	st := mrb.aot
