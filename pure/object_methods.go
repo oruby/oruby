@@ -179,7 +179,16 @@ func (mrb *MrbState) initObject() {
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(k, "then", func(mrb *MrbState, self Value) Value {
-		v, err := mrb.Yield(mrb.iterBlock(), self)
+		blk := mrb.iterBlock()
+		if blk.IsNil() {
+			// as MRI: an Enumerator over the one value
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("then")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		v, err := mrb.Yield(blk, self)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

@@ -72,6 +72,8 @@ type AotEnv struct {
 	Root   unsafe.Pointer // *Context the frame runs in
 	Active uint64         // block literal call sites (by child index) currently running
 	Done   bool           // frame has returned
+	ci     int            // c.ci when the frame began
+	seq    uint64         // Context.aotSeq when the frame began
 	// escaped: a block made with this env (or an inner one) may outlive the
 	// frame (proc.go escapeProc); otherwise AotEnvRelease reuses the env
 	escaped bool
@@ -208,8 +210,9 @@ type aotState struct {
 }
 
 type aotStrictFrame struct {
-	p  *RProc
-	ci int
+	p   *RProc
+	ci  int
+	seq uint64 // Context.aotSeq when the lambda was called
 }
 
 // aotMaxDepth bounds nested direct Go calls between compiled methods; deeper
@@ -440,13 +443,17 @@ func (mrb *MrbState) AotCatchBreak(env *AotEnv, idx int) (Value, bool) {
 func (mrb *MrbState) AotReturn(val Value, home *AotEnv) error {
 	mrb.AotInit()
 	st := mrb.aot
+	// A running lambda is the target only when it began after the return's
+	// home method frame: one that was already running when home was called
+	// (an ActiveSupport callback lambda calling the method) is not inside it.
+	live := home != nil && !home.Done && home.Root == unsafe.Pointer(mrb.c)
 	if n := len(st.directStrict); n > 0 {
 		sf := st.directStrict[n-1]
-		if mrb.c.ci == sf.ci {
+		if mrb.c.ci == sf.ci && (!live || sf.seq > home.seq) {
 			return mrb.aotUnwind(st.returnClass, val, unsafe.Pointer(sf.p), 0)
 		}
 	}
-	for i := mrb.c.ci; i >= 0; i-- {
+	for i := mrb.c.ci; i >= 0 && (!live || i > home.ci); i-- {
 		p := mrb.c.cis[i].proc
 		if p == nil {
 			continue

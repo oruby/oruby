@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"go/format"
 	"math"
+	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -1879,6 +1881,12 @@ func keepOrbSourceEntry(path string, keep []string) bool {
 	return false
 }
 
+// keepCompiledBytecode (ORUBY_AOT_KEEP_BYTECODE=1) keeps the bytecode of
+// compiled files in the embedded bundle instead of a placeholder: the
+// runtime's ORUBY_AOT_SKIP / ORUBY_AOT_ONLY can then run any of them as
+// bytecode, to find a miscompiled file without rebuilding.
+var keepCompiledBytecode = os.Getenv("ORUBY_AOT_KEEP_BYTECODE") == "1"
+
 func buildEmbeddedVirtualOrbWithOptions(modules []*ModuleUnit, noOrbSource bool, orbSourceKeep []string) ([]byte, error) {
 	builder := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
 	backed := make(map[string]bool, len(modules))
@@ -1899,7 +1907,7 @@ func buildEmbeddedVirtualOrbWithOptions(modules []*ModuleUnit, noOrbSource bool,
 				continue
 			}
 			data := srcOrb.EntryData(entry)
-			if backed[entry.Path] && entry.Kind == oruby.OrbKindMrb {
+			if backed[entry.Path] && entry.Kind == oruby.OrbKindMrb && !keepCompiledBytecode {
 				data = []byte{0}
 			}
 			if err := builder.AddEntry(entry.Path, entry.Kind, entry.Flags, entry.Mode, data); err != nil {
@@ -2753,6 +2761,12 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 	}
 	if e.unwind {
 		out.WriteString("\tvar _uwk, _uwt int\n\tvar _uwv oruby.Value\n\t_, _, _ = _uwk, _uwt, _uwv\n")
+		// each ensure keeps the return or jump it runs for while its body
+		// runs (mruby keeps it in the EXCEPT register), so a rescue or
+		// ensure nested in that body cannot lose or start it
+		for _, a := range e.exceptRegs() {
+			fmt.Fprintf(out, "\tvar _pk%[1]d, _pt%[1]d int\n\tvar _pv%[1]d oruby.Value\n\t_, _, _ = _pk%[1]d, _pt%[1]d, _pv%[1]d\n", a)
+		}
 	}
 	if hasDebug {
 		var quotedLocals []string
@@ -4579,7 +4593,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 
 	case OpEXCEPT:
 		if e.unwind {
-			e.w("\tif _uwk != 0 { r[%d] = oruby.AotPending } else { r[%d] = mrb.AotExcept() }\n", a, a)
+			e.w("\tif _uwk != 0 {\n\t\t_pk%[1]d, _pt%[1]d, _pv%[1]d = _uwk, _uwt, _uwv\n\t\t_uwk = 0\n\t\tr[%[1]d] = oruby.AotPending\n\t} else {\n\t\tr[%[1]d] = mrb.AotExcept()\n\t}\n", a)
 		} else {
 			e.w("\tr[%d] = mrb.AotExcept()\n", a)
 		}
@@ -4589,6 +4603,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpRAISEIF:
 		if e.unwind {
 			e.w("\tif r[%d] == oruby.AotPending {\n", a)
+			if e.isExceptReg(int(a)) {
+				e.w("\t\t_uwk, _uwt, _uwv = _pk%[1]d, _pt%[1]d, _pv%[1]d\n", a)
+			}
 			e.emitPendingDispatch(idx)
 			e.w("\t} else if !r[%d].AotIsNil() {\n\t\terr = mrb.AotSetExc(r[%d])\n\t\tgoto %s\n\t}\n", a, a, e.exc(idx))
 		} else {
@@ -4609,6 +4626,21 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		return fmt.Errorf("%s: unsupported opcode %s in irep %d", e.file, ins.Op, u.Index)
 	}
 	return nil
+}
+
+// exceptRegs lists the registers the unit's OP_EXCEPT instructions write.
+func (e *unitEmitter) exceptRegs() []int {
+	var regs []int
+	for _, ins := range e.u.Instructions {
+		if ins.Op == OpEXCEPT && !slices.Contains(regs, int(ins.A)) {
+			regs = append(regs, int(ins.A))
+		}
+	}
+	return regs
+}
+
+func (e *unitEmitter) isExceptReg(a int) bool {
+	return slices.Contains(e.exceptRegs(), a)
 }
 
 // emitPendingDispatch continues return or jump pending through ensure at RAISEIF idx

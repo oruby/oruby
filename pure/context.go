@@ -63,6 +63,7 @@ type Context struct {
 	// compiled frames' envs to reuse, by register count (AotEnvRelease),
 	// and the blocks made with them
 	freeAotEnv [64][]*AotEnv
+	aotSeq     uint64 // compiled frames begun (AotEnv.seq)
 	freeAotBlk []*aotBlockProc
 	aotFrames  []aotSourceFrame
 	// values Go code keeps between the steps of an #each it walks

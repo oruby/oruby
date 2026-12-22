@@ -409,7 +409,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					goto raise
 				}
 				ex := fs.regs[ra]
-				fs.regs[b] = BoolValue(ex.Type() != MrbTTBreak && mrb.IsKindOf(ex, ec))
+				fs.regs[b] = BoolValue(!mrb.AotIsUnwindValue(ex) && mrb.IsKindOf(ex, ec)) // a compiled break or return is never rescued
 			case OpRAISEIF:
 				ra := int(in.a())
 				fs.ci.pc = pc + 1

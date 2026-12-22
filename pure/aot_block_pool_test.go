@@ -58,3 +58,24 @@ func TestAotBlockPoolSurvivesGC(t *testing.T) {
 	blk = mrb.AotBlockSig(fn, nilValue, cx, env, false, AotSig{})
 	call(blk, "block from the pool after its id was reused")
 }
+
+// `yield` (BLKCALL) passes no block: a Go-backed block (as compiled blocks
+// are) must not find the stale register in its block slot, here the Proc
+// the Array literal left there (R5 = R3 + 1 argument + 1).
+func TestYieldPassesNoBlockToGoBlock(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	var got Value
+	gp := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+		got = mrb.GetArgsBlock()
+		return nilValue
+	})
+	mrb.GVSet(mrb.Intern("$gp"), gp.Value())
+	src := `def yielder; a = [1, 2, proc { :stale }]; yield 1; end; yielder(&$gp)`
+	if _, err := mrb.LoadIrepBytes(compile(t, src, false)); err != nil {
+		t.Fatal(err)
+	}
+	if !got.IsNil() {
+		t.Fatalf("the Go block got block %s from yield; want nil", mrb.inspectString(got))
+	}
+}

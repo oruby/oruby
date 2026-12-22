@@ -213,7 +213,7 @@ func (o *OrbFile) EntryData(e *OrbEntry) []byte {
 }
 
 func (o *OrbFile) RegisterAotFunc(vpath string, fn func(*MrbState) (Value, error)) {
-	if o == nil || fn == nil {
+	if o == nil || fn == nil || !aotFileWanted(vpath) {
 		return
 	}
 	if o.aot == nil {
@@ -466,4 +466,37 @@ func (mrb *MrbState) OrbExternalPath(p string) (string, bool) {
 		return "", false
 	}
 	return filepath.Join(mrb.orbAppRootDir(), filepath.FromSlash(rel)), true
+}
+
+// aotSkip and aotOnly are ORUBY_AOT_SKIP and ORUBY_AOT_ONLY, comma-separated
+// path substrings, for finding a miscompiled file without rebuilding: a
+// compiled file whose path matches a SKIP entry, or no ONLY entry, is not
+// registered, so its bundle entry runs as bytecode.
+var aotSkip, aotOnly = splitList(os.Getenv("ORUBY_AOT_SKIP")), splitList(os.Getenv("ORUBY_AOT_ONLY"))
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func aotFileWanted(vpath string) bool {
+	for _, p := range aotSkip {
+		if strings.Contains(vpath, p) {
+			return false
+		}
+	}
+	if len(aotOnly) == 0 {
+		return true
+	}
+	for _, p := range aotOnly {
+		if strings.Contains(vpath, p) {
+			return true
+		}
+	}
+	return false
 }

@@ -41,7 +41,11 @@ func (mrb *MrbState) TopRun(p *RProc, self Value) (Value, error) {
 	c := mrb.c
 	var ci *CallInfo
 	saved := c.ci
-	if c.ci == 0 && c.cis[0].proc == nil {
+	// frame 0 is free only when no compiled code runs there either: a file
+	// a compiled program requires runs in a frame of its own, or the source
+	// frames (caller, require_relative, __dir__) put the compiled caller in
+	// front of it
+	if c.ci == 0 && c.cis[0].proc == nil && len(c.aotFrames) == 0 {
 		ci = c.cis[0]
 		*ci = CallInfo{proc: p, tc: mrb.objectClass}
 	} else {

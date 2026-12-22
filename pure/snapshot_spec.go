@@ -433,7 +433,7 @@ func SpecRescueMatch(mrb *MrbState, exc, cls Value) (Value, bool) {
 		mrb.exc = mrb.newExc(mrb.typeError, "class or module required for rescue clause").basic()
 		return 0, false
 	}
-	return BoolValue(exc.Type() != MrbTTBreak && mrb.IsKindOf(exc, ec)), true
+	return BoolValue(!mrb.AotIsUnwindValue(exc) && mrb.IsKindOf(exc, ec)), true
 }
 
 // SpecRaiseIf sets mrb.exc when v is non-nil (OpRAISEIF). Returns true if raised.

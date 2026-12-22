@@ -2468,6 +2468,134 @@ p Pg.new(3).extra
 	// prepend checks only the class's own prepended modules: a module its
 	// superclass prepends is prepended to it again (Rails' UrlHelper and
 	// OptimizedUrlHelper patched by one module); include skips it
+	// a call site that cached a method sees a module prepended later, also
+	// when it is the class's singleton (CurrentAttributes' delegators) or a
+	// superclass that changes
+	{"call-site-sees-later-prepend", `
+class Cur; def v=(x); @v = x; end; def self.v=(x); new.v = x; end; end
+class Sub < Cur; end
+def set(o) = (o.v = 1)
+r = []
+2.times { set(Cur.new); set(Sub.new); Cur.v = 2 }
+Cur.prepend(Module.new { def v=(x); $log << [:inst, x]; super; end })
+Cur.singleton_class.prepend(Module.new { def v=(x); $log << [:cls, x]; super; end })
+$log = []
+set(Cur.new); set(Sub.new); Cur.v = 3
+p $log
+`, "[[:inst, 1], [:inst, 1], [:cls, 3], [:inst, 3]]\n"},
+	// `return` from a block given to catch returns from the method that
+	// wrote it, not from its caller (ActiveSupport::Messages::Codec's
+	// catch_and_ignore, nested in MessageVerifier#verified)
+	{"return-from-catch-block-returns-from-its-method", `
+class Codec
+  def catch_and_ignore(t, &b)
+    catch(t) { return b.call }
+    nil
+  end
+  def catch_and_raise(t, &b)
+    err = catch(t) { return b.call }
+    raise ArgumentError, err.inspect
+  end
+  def verified(m)
+    catch_and_ignore(:fmt) { catch_and_raise(:ser) { catch_and_ignore(:content) { m * 2 } } }
+  end
+  def bad(m) = catch_and_ignore(:fmt) { throw :fmt, :thrown }
+end
+def resume(c)
+  @session = c.verified(21)
+  [:after, @session, c.bad(1)]
+end
+p resume(Codec.new)
+p resume(Codec.new)
+# return super (zsuper with a defaulted keyword) from a catch block, reached
+# through a prepended module's super(message, **options)
+class Base0; def decode(e, url_safe: false) = [e, url_safe]; end
+class Ver < Base0
+  def initialize = (@url_safe = true)
+  def decode(e, url_safe: @url_safe)
+    catch(:fmt) { return super }
+    :fell_through
+  end
+  def read_message(m, **o) = decode(m)
+end
+module Rot
+  def read_message(m, on_rotation: nil, **o)
+    thrown, err = catch(:rot) { return super(m, **o) }
+    [:rot, thrown, err]
+  end
+end
+Ver.prepend(Rot)
+def find(v) = (s = v.read_message(:m, purpose: "x"); [:found, s])
+p find(Ver.new), find(Ver.new)
+# ... called from a lambda (ActiveSupport::Callbacks' make_lambda): the
+# return ends catch_and_ignore, not the lambda
+def resume2(c) = (@s2 = c.verified(5); [:set, @s2])
+cb = lambda { |t| t.send(:resume2, Codec.new) }
+p cb.call(self), @s2
+# a return inside a lambda still ends the lambda
+def in_lambda = (l = lambda { [1].each { return :from_lambda }; :no }; [l.call, :after])
+p in_lambda
+`, "[:after, 42, nil]\n[:after, 42, nil]\n[:found, [:m, true]]\n[:found, [:m, true]]\n[:set, 10]\n10\n[:from_lambda, :after]\n"},
+	// a return through an ensure whose body rescues or has its own ensure,
+	// keywords vs a positional Hash in a lambda, **obj#to_hash, break from a
+	// block re-entered recursively
+	{"ensure-pending-return-kwargs-and-break", `
+def f2
+  begin
+    return :expected
+  ensure
+    begin
+      raise "ignored"
+    rescue
+      nil
+    end
+  end
+  :wrong_fallthrough
+end
+p f2
+def f3
+  begin
+    return :outer
+  ensure
+    begin; :x; ensure; @e1 = 1; end
+    @e2 = 2
+  end
+end
+p [f3, @e1, @e2]
+def wrapper
+  yield
+rescue Exception
+  :swallowed
+end
+def caller_m
+  wrapper { return :returned }
+  :after
+end
+p caller_m
+f = lambda { |a = nil, k: 1| [a, k] }
+p f.call({ x: 2 })
+g = lambda { |a, k: 1| [a, k] }
+p((g.call(k: 2) rescue $!.class))
+class KwObj; def to_hash; { a: 1 }; end; end
+def target(a: 0); a; end
+p target(**KwObj.new)
+def rec(n, &b)
+  if n == 0
+    b.call(0)
+  else
+    rec(n - 1, &b)
+    b.call(n)
+  end
+end
+def test_rec
+  rec(1) { |x| break :ok if x == 1 }
+end
+p test_rec
+`, ":expected\n[:outer, 1, 2]\n:returned\n[{x: 2}, 1]\nArgumentError\n1\n:ok\n"},
+	// Kernel#then without a block is an Enumerator, as in MRI
+	{"then-without-block", `
+p 1.then.class, 1.then { |x| x + 1 }
+`, "Enumerator\n2\n"},
 	// GC.stat has MRI's :time (ms in GC) and the collection counts
 	{"gc-stat-time-and-counts", `
 n = GC.stat(:major_gc_count)

@@ -3,7 +3,10 @@
 
 package pure
 
-import "unsafe"
+import (
+	"os"
+	"unsafe"
+)
 
 // A call from compiled code looks the method up (behind the site's AotIC when
 // it has one), checks visibility, and then:
@@ -107,11 +110,15 @@ func (mrb *MrbState) aotLookup(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
 		h := uint32(uintptr(unsafe.Pointer(cls))>>4) ^ uint32(mid)*0x9e3779b1
 		e = &mrb.aot.mcache[(h^h>>16)&(aotMcacheSize-1)]
 	}
-	if e.cls != cls || e.serial != cls.serial || e.mid != mid {
+	if e.cls != cls || e.serial != cls.serial || e.mid != mid || aotNoCache {
 		e.fill(mrb, cls, mid)
 	}
 	return e
 }
+
+// aotNoCache (ORUBY_AOT_NOCACHE=1) looks every compiled call up again, to
+// tell a stale cached method from a miscompile.
+var aotNoCache = os.Getenv("ORUBY_AOT_NOCACHE") == "1"
 
 const aotMcacheSize = 512
 
@@ -669,7 +676,7 @@ func (mrb *MrbState) AotYield(blk Value, args []Value) (Value, error) {
 		st.depth++
 		strict := p.strict() && p.flags&procScope == 0
 		if strict {
-			st.directStrict = append(st.directStrict, aotStrictFrame{p: p, ci: mrb.c.ci})
+			st.directStrict = append(st.directStrict, aotStrictFrame{p: p, ci: mrb.c.ci, seq: mrb.c.aotSeq})
 		}
 		res, err := bd.fn(mrb, bd.self, args, nilValue, bd.cx, bd.env)
 		if strict {
@@ -790,6 +797,10 @@ func (bd *aotBlock) call(mrb *MrbState, self Value) Value {
 			cx = &nc
 		}
 	}
+	// whether the caller passed keywords is known here: a trailing Hash is
+	// not guessed to be keywords (lambda { |a = nil, k: 1| }.call({x: 2}))
+	mrb.AotInit()
+	mrb.setEnterKw(args, ci.kw)
 	res, err := bd.fn(mrb, self, args, blk, cx, bd.env)
 	if err != nil {
 		if p := ci.proc; p != nil && p.strict() && p.flags&procScope == 0 {
@@ -818,10 +829,13 @@ func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
 			env := l[len(l)-1]
 			c.freeAotEnv[n] = l[:len(l)-1]
 			env.Up, env.Root = up, unsafe.Pointer(c)
+			env.ci, env.seq = c.ci, c.aotSeq
+			c.aotSeq++
 			return env
 		}
 	}
-	return &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(c)}
+	c.aotSeq++
+	return &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(c), ci: c.ci, seq: c.aotSeq - 1}
 }
 
 // aotEnvBlocks bounds the blocks an env keeps for reuse.

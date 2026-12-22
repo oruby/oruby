@@ -418,6 +418,12 @@ func (mrb *MrbState) vmBlkCall(a, argc int) int {
 	if !ok {
 		return stRaise
 	}
+	// `yield` passes no block, and its register is not written by the
+	// caller: clear it, or a compiled block (which reads its block
+	// argument) gets whatever a stale register holds
+	bidx := ciBidx(nci)
+	c.stackExtend(nci.base, bidx+1)
+	c.stack[nci.base+bidx] = nilValue
 	return mrb.vmCallProc(nci, v.proc(), argc+1)
 }
 
