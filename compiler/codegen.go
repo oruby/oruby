@@ -2430,7 +2430,10 @@ func enterLayout(u *IRepUnit) (kidx, bidx int) {
 type unitEmitter struct {
 	// kwShared: the next splat send's keyword Hash is the caller's own
 	// (HASHCAT peephole, kwSrcForSend)
-	kwShared            bool
+	kwShared bool
+	// fwdSend: index of the one splat send a `def f(*r, **k, &b)` method
+	// hands its arguments on to (forwardSend), -1 when none
+	fwdSend             int
 	g                   *CodeGen
 	u                   *IRepUnit
 	inf                 *unitInfo
@@ -2711,6 +2714,7 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 	for _, h := range unit.Catch {
 		e.targets[h.Target] = true
 	}
+	e.fwdSend = e.forwardSend()
 
 	hasDebug := g.opts.Debug || unitHasDebugCall(unit)
 	fn := inf.fn
@@ -2811,6 +2815,9 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 	out.WriteString("\tr[0] = self\n")
 	out.WriteString("\t_ai := mrb.GCArenaSave()\n\t_ = _ai\n")
 	out.WriteString("\tvar _k int\n\t_ = _k\n")
+	if e.fwdSend >= 0 {
+		out.WriteString("\tvar _fargs []oruby.Value\n\tvar _fkw oruby.Value\n")
+	}
 	if e.readOnlyKw() {
 		out.WriteString("\tvar _kwn int\n\t_ = _kwn\n")
 	}
@@ -3000,10 +3007,19 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 	if !g.opts.Debug && !e.inline {
 		intLoops = findIntLoops(u)
 	}
+	// the line the frame holds on the straight path here (-1: unknown); a
+	// call on that line needs no AotSourceLine (calls do not change it)
+	frameLineNow := -1
+	if g.pure() && len(u.Instructions) > 0 && u.Instructions[0].Line > 0 {
+		frameLineNow = u.Instructions[0].Line // AotSourcePushMeta's
+	}
 	for idx := 0; idx < len(u.Instructions); idx++ {
 		ins := u.Instructions[idx]
 		if l := intLoops[idx]; l != nil && e.targets[ins.Offset] {
 			e.emitIntLoop(l) // its typed form, tried before the generic loop below
+		}
+		if e.targets[ins.Offset] {
+			frameLineNow = -1 // reached from elsewhere too
 		}
 		if e.targets[ins.Offset] {
 			if e.inline {
@@ -3019,7 +3035,10 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 		if e.hasFrame && !e.inline && ins.Line > 0 {
 			switch ins.Op {
 			case OpSEND, OpSEND0, OpSENDB, OpSSEND, OpSSEND0, OpSSENDB, OpSUPER, OpBLKCALL, OpCLASS, OpMODULE, OpEXEC:
-				e.w("\tmrb.%s(_fp, %d)\n", frameLine, ins.Line)
+				if !g.pure() || ins.Line != frameLineNow {
+					e.w("\tmrb.%s(_fp, %d)\n", frameLine, ins.Line)
+					frameLineNow = ins.Line
+				}
 			}
 		}
 
@@ -3033,8 +3052,9 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			}
 			if nx.Op == OpSUPER && nx.A+1 == ins.A && int(ins.A) >= u.NLocals &&
 				nx.B == argc && !e.targets[nx.Offset] {
-				if e.hasFrame && nx.Line > 0 {
+				if e.hasFrame && nx.Line > 0 && (!g.pure() || nx.Line != frameLineNow) {
 					e.w("\tmrb.%s(_fp, %d)\n", frameLine, nx.Line)
+					frameLineNow = nx.Line
 				}
 				e.w("\tr[%d], err = mrb.AotSuperForwarded(self, cx, %s, %d)\n\t%s\n",
 					nx.A, e.argaryRegisters(ins.B), ins.B, e.errChk(idx+1))
@@ -3086,6 +3106,9 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 					return err
 				}
 				e.w("\t}\n")
+				if e.hasFrame && nx.Line > 0 && nx.Line != frameLineNow {
+					frameLineNow = -1 // written on one branch only
+				}
 				idx++
 				continue
 			}
@@ -3096,6 +3119,11 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			nx := u.Instructions[idx+1]
 			child := e.childFn(ins.B)
 			if !e.targets[nx.Offset] && nx.Op == OpSENDB && !g.opts.Debug {
+				// the iterating call's line (its block's frames sit above it)
+				if e.hasFrame && nx.Line > 0 && (!g.pure() || nx.Line != frameLineNow) {
+					e.w("\tmrb.%s(_fp, %d)\n", frameLine, nx.Line)
+					frameLineNow = nx.Line
+				}
 				if e.emitBlockLoopPeephole(idx, ins, nx, child) {
 					idx++
 					continue
@@ -4585,6 +4613,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		}
 		e.w("\tr[%d] = mrb.AotAryNew(%s)\n", a, strings.Join(list, ", "))
 	case OpARYCAT:
+		if e.fwdSend >= 0 && idx < e.fwdSend && idx+8 >= e.fwdSend && e.u.Instructions[idx-1].B == 1 && e.u.Instructions[idx-1].Op == OpMOVE {
+			break // the forwarded arguments: AotCallFwd
+		}
 		if g.pure() && e.splatOnlyForSend(idx) {
 			// [*x] only for the splat of the next call, which copies the
 			// elements: x itself when it is an Array
@@ -4634,6 +4665,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpHASHADD:
 		e.w("\tmrb.AotHashAdd(r[%d], r[%d:%d])\n\t%s\n", a, a+1, a+1+2*uint32(ins.B), e.chk(idx))
 	case OpHASHCAT:
+		if e.fwdSend >= 0 && idx < e.fwdSend && idx+8 >= e.fwdSend && e.u.Instructions[idx-1].B == 2 && e.u.Instructions[idx-1].Op == OpMOVE {
+			break // the forwarded keywords: AotCallFwd
+		}
 		if g.pure() && e.kwSrcForSend(idx) {
 			// {**h} only for the keywords of the next splat call: h itself
 			// when it is a Hash (AotCallSplat copies it for a callee that
@@ -4817,6 +4851,84 @@ func (e *unitEmitter) kwSrcForSend(idx int) bool {
 	return false
 }
 
+// forwardSend returns the index of the send a method `def f(*rest, **kw,
+// &blk)` hands all its arguments on to (`def f(...)`, delegate), when rest
+// and kw are read nowhere else: the method then binds them with
+// AotEnterForward and that send passes them with AotCallFwd, with no rest
+// Array or keyword Hash. -1 otherwise.
+func (e *unitEmitter) forwardSend() int {
+	g, u := e.g, e.u
+	ins := u.Instructions
+	if !g.pure() || e.inf.kind != kindMethod || e.inf.vmMethod || e.fixed >= 0 || e.inline || !u.forwardBlock ||
+		len(ins) < 8 || ins[0].Op != OpENTER || ins[0].A != 0x1003 || e.keywordPairs() || e.readOnlyKw() {
+		return -1
+	}
+	cat, hcat := -1, -1
+	for i := 1; i < len(ins); i++ {
+		in := ins[i]
+		switch in.Op {
+		case OpARGARY, OpBLKPUSH, OpKARG, OpKEY_P, OpKEYEND:
+			return -1 // read the arguments through the frame
+		}
+		if in.A == 1 || in.A == 2 {
+			return -1
+		}
+		switch in.Op {
+		case OpMOVE, OpAREF, OpASET, OpGETIDX0:
+			if in.B != 1 && in.B != 2 {
+				continue
+			}
+			if in.Op != OpMOVE || i+1 >= len(ins) || ins[i+1].A+1 != in.A {
+				return -1
+			}
+			if in.B == 1 && cat < 0 && ins[i+1].Op == OpARYCAT && e.splatOnlyForSend(i+1) {
+				cat = i + 1
+			} else if in.B == 2 && hcat < 0 && ins[i+1].Op == OpHASHCAT && e.kwSrcForSend(i+1) {
+				hcat = i + 1
+			} else {
+				return -1
+			}
+		case OpARRAY2:
+			if in.B <= 2 {
+				return -1
+			}
+		}
+	}
+	if cat < 0 || hcat < 0 || hcat < cat || !childrenLeaveLocals(u.Children, 0) {
+		return -1
+	}
+	// the send both feed: splat at a+1, keywords at a+2
+	for j := hcat + 1; j < len(ins) && j <= hcat+8; j++ {
+		switch nx := ins[j]; nx.Op {
+		case OpSEND, OpSSEND, OpSENDB, OpSSENDB:
+			if nx.A+1 == ins[cat].A && nx.A+2 == ins[hcat].A {
+				return j
+			}
+			return -1
+		}
+	}
+	return -1
+}
+
+// childrenLeaveLocals reports whether no closure in units (depth levels
+// below the method) reads or writes the method's registers 1 and 2.
+func childrenLeaveLocals(units []*IRepUnit, depth uint16) bool {
+	for _, c := range units {
+		for _, in := range c.Instructions {
+			if (in.Op == OpGETUPVAR || in.Op == OpSETUPVAR) && (in.B == 1 || in.B == 2) && in.C == depth {
+				return false
+			}
+			if in.Op == OpARGARY || in.Op == OpBLKPUSH {
+				return false
+			}
+		}
+		if !childrenLeaveLocals(c.Children, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
 // exceptRegs lists the registers the unit's OP_EXCEPT instructions write.
 func (e *unitEmitter) exceptRegs() []int {
 	var regs []int
@@ -4954,6 +5066,12 @@ func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 		return
 	}
 	forwardBlock := e.g.pure() && e.u.forwardBlock
+	if e.fwdSend >= 0 {
+		// rest and keywords only go on to one send (forwardSend)
+		_, params := methodSignature(e.u, true)
+		e.w("\t_fargs, _fkw = mrb.AotEnterForward(args, %v)\n\tr[3] = blk\n", !strings.Contains(params, "keyrest:**;") && !strings.HasSuffix(params, "keyrest:**"))
+		return
+	}
 	if e.keywordPairs() || forwardBlock {
 		pairs := "false"
 		if e.keywordPairs() {
@@ -5196,6 +5314,11 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 			}
 			e.w("%sr[%d], err = mrb.AotCall%dIC(self, %s, %s%s, %v, &_ic_%d)\n",
 				indent, a, n, recv, symVar, prefixComma(list), fcall, icIdx)
+		case idx == e.fwdSend:
+			// the method's own arguments, handed on (forwardSend)
+			icIdx := g.icCount
+			g.icCount++
+			e.w("%sr[%d], err = mrb.AotCallFwd(self, %s, %s, _fargs, _fkw, %s, %v, &_ic_%d)\n", indent, a, recv, symVar, blkExpr, fcall, icIdx)
 		case g.pure() && splat != "" && n == 15:
 			// f(*a, **h) and f(...): the Array's elements and the Hash go in
 			// the argument buffer

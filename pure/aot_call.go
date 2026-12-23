@@ -268,6 +268,58 @@ func (mrb *MrbState) AotCallSplat(self, recv Value, mid MrbSym, ary, kw, blk Val
 	} else {
 		st.argBuf = append(st.argBuf, ary)
 	}
+	return mrb.aotCallSplatBuf(self, recv, mid, mark, kw, blk, fcall, kwShared, ic)
+}
+
+// AotEnterForward binds the arguments of a compiled method
+// `def f(*rest, **kw, &blk)` whose rest and keywords only go on to one
+// splat call (the compiler proves it; f(...) and delegate): the positional
+// arguments as the caller's slice and the keyword Hash (nil when none),
+// instead of a rest Array (and a Hash only when keywords were passed). The call that follows
+// (AotCallFwd) copies them into the argument buffer.
+func (mrb *MrbState) AotEnterForward(args []Value, copyKw bool) ([]Value, Value) {
+	st := mrb.aot
+	callKw, known := false, false
+	if st.enterLast != nil {
+		if len(args) > 0 && st.enterLast == &args[len(args)-1] {
+			callKw, known = st.enterKw, true
+		}
+		st.enterLast = nil
+	}
+	owned := st.ownedKw
+	st.ownedKw = nilValue
+	// as aotEnter: a trailing Hash is the keywords unless the caller said
+	// it passed none. A named **kw is the method's own Hash, so one the
+	// caller still holds is copied (code before the send may change it);
+	// MRI hands the caller's on for ... and an anonymous **
+	if n := len(args); n > 0 {
+		if h := args[n-1]; h.Type() == MrbTTHash && (callKw || !known || h.basic().flags&hashFlagRuby2Kw != 0) {
+			if copyKw && h != owned && h.hash().size() > 0 {
+				h = mrb.hashDup(h)
+			}
+			return args[: n-1 : n-1], h
+		}
+	}
+	return args[:len(args):len(args)], nilValue
+}
+
+// AotCallFwd is AotCallSplat for the forwarded arguments of
+// AotEnterForward: the positional ones and the keyword Hash kw (the
+// caller's own: kwShared).
+func (mrb *MrbState) AotCallFwd(self, recv Value, mid MrbSym, args []Value, kw, blk Value, fcall bool, ic *AotIC) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathAotCall]++
+	}
+	st := mrb.aot
+	mark := len(st.argBuf)
+	st.argBuf = append(st.argBuf, args...)
+	return mrb.aotCallSplatBuf(self, recv, mid, mark, kw, blk, fcall, true, ic)
+}
+
+// aotCallSplatBuf ends AotCallSplat and AotCallFwd: the positional
+// arguments are in the argument buffer from mark.
+func (mrb *MrbState) aotCallSplatBuf(self, recv Value, mid MrbSym, mark int, kw, blk Value, fcall, kwShared bool, ic *AotIC) (Value, error) {
+	st := mrb.aot
 	e := mrb.aotLookupIC(ic, mrb.ClassOf(recv), mid)
 	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
 	if callProfEnabled && hasKw {

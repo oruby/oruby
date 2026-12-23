@@ -11,6 +11,111 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// compiled frames keep the line of each call (one line write per line)
+	{"source-lines", `def where = caller_locations(1, 1)[0].lineno
+def id(x) = x
+def m(flag)
+  out = [where, id(1).then { where }]
+  out << where
+  2.times { out << where }
+  out << where
+  if flag
+    out << where
+  else
+    out << where
+  end
+  out << where
+  begin
+    raise "x" if flag
+    out << where
+  rescue
+    out << where
+  end
+  out << id(where) << where
+  out
+end
+p m(true), m(false)
+def deep = raise("boom")
+def a
+  x = 1
+  deep
+end
+begin; a; rescue => e; p e.backtrace_locations.first(2).map(&:lineno); end
+`, `[4, 4, 5, 6, 6, 7, 9, 13, 18, 20, 20]
+[4, 4, 5, 6, 6, 7, 11, 13, 16, 20, 20]
+[24, 27]
+`},
+	// def f(...) / delegate: rest and keywords handed on without copies (AotEnterForward)
+	{"forward-args", `
+class Target
+  def pos(*a) = a
+  def kw(a = 0, k: 1, **rest) = [a, k, rest]
+  def blk(x) = yield(x)
+  def h(x) = x
+  def boom = raise(NoMethodError.new("boom", :boom))
+end
+class Fwd
+  def initialize; @t = Target.new; @a = []; end
+  def pos(...) = @t.pos(...)
+  def kw(...) = @t.kw(...)
+  def blk(...) = @t.blk(...)
+  def h(*args, **opts, &b) = @t.h(*args, **opts, &b)
+  def push(...) = @a.push(...)
+  def a = @a
+  def nested(...) = pos(...)
+  def boom(...)
+    @t.boom(...)
+  rescue NoMethodError => e
+    [:rescued, e.message]
+  end
+  def first(...)
+    x = @t
+    x.pos(...)
+  end
+end
+f = Fwd.new
+p f.pos, f.pos(1, 2), f.pos(1, {a: 1}), f.pos(*[3, 4])
+p f.kw, f.kw(5), f.kw(k: 2), f.kw(5, k: 3, z: 4), f.kw(**{}), f.kw(1, **{k: 9})
+p f.blk(2) { |x| x * 10 }
+p f.h({a: 1}), f.h(a: 2)
+p f.push(1, 2), f.push(*[3]), f.a
+p f.nested(7, 8), f.boom, f.first(:x)
+h = {k: 5}
+r = f.kw(**h); h[:k] = 6; p r, h
+3.times { |i| p f.blk(i) { |x| x + 100 } }
+p f.method(:pos).arity, f.method(:h).parameters
+o = Object.new
+def o.m(*a, **k) = [a, k]
+class Fwd; ruby2_keywords def r2(*a) = @t.kw(*a); end
+p f.r2(1, k: 2)
+`, `[]
+[1, 2]
+[1, {a: 1}]
+[3, 4]
+[0, 1, {}]
+[5, 1, {}]
+[0, 2, {}]
+[5, 3, {z: 4}]
+[0, 1, {}]
+[1, 9, {}]
+20
+{a: 1}
+{a: 2}
+[1, 2, 3]
+[1, 2, 3]
+[1, 2, 3]
+[7, 8]
+[:rescued, "boom"]
+[:x]
+[0, 5, {}]
+{k: 6}
+100
+101
+102
+-1
+[[:rest, :args], [:keyrest, :opts], [:block, :b]]
+[1, 2, {}]
+`},
 	// a fixed-arity entry with an &blk parameter keeps the blocks it stores
 	{"block-param-fixed-arity", `
 class Keeper
