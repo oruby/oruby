@@ -50,7 +50,13 @@ func TestDeadlineAndOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.FindAtDeadline("abc", 0, time.Now().Add(-time.Second)); !errors.Is(err, ErrMatchTimeout) {
+	// the deadline is polled as the match steps: a match that runs long
+	// stops at it; one that ends first reads no clock
+	slow, err := Compile(`(a+)+b`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slow.FindAtDeadline(strings.Repeat("a", 5000)+"cb", 0, time.Now().Add(-time.Second)); !errors.Is(err, ErrMatchTimeout) {
 		t.Fatalf("expired deadline returned %v", err)
 	}
 	got, err := p.FindAtOrigin("abc", 0, 1, time.Time{})

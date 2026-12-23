@@ -256,15 +256,11 @@ func (p *Pattern) findAt(s string, pos, origin int, deadline time.Time) ([]int, 
 	return append([]int(nil), scratch[:2*len(p.names)]...), nil
 }
 
+// execDeadline runs the match; the engines poll deadline as they step
+// (matchPoll), so a match reads the clock only when it runs long, not
+// before and after every search (Rails sets Regexp.timeout).
 func (p *Pattern) execDeadline(s string, pos, origin int, deadline time.Time, out []int) (bool, error) {
-	if !deadline.IsZero() && !time.Now().Before(deadline) {
-		return false, ErrMatchTimeout
-	}
-	ok, err := p.execRange(s, pos, origin, len(s), deadline, out)
-	if !deadline.IsZero() && !time.Now().Before(deadline) {
-		return false, ErrMatchTimeout
-	}
-	return ok, err
+	return p.execRange(s, pos, origin, len(s), deadline, out)
 }
 
 func (p *Pattern) execRange(s string, pos, origin, limit int, deadline time.Time, out []int) (bool, error) {

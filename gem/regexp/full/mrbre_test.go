@@ -246,7 +246,8 @@ func TestMrbreNativeLimits(t *testing.T) {
 	if _, err := goRE.FindAt(subject, 0); err == nil {
 		t.Error("expected the backtracking stack limit")
 	}
-	compareMrbreMatch(t, goRE, cRE, tc, "ab", 0, time.Now().Add(-time.Second))
+	// (an expired deadline: the Go engine reads it only as a long match
+	// steps, see mrbre TestDeadlineAndOrigin; C checks before the search)
 }
 
 // TestMrbreNestedRepeat: after a lookahead (the backtracker), {n,m}'s
