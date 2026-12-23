@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -578,6 +579,23 @@ func TestBoundedOrbAOTPreservesOversizedBytecode(t *testing.T) {
 }
 
 func TestPureAOTOrbCallerLocations(t *testing.T) {
+	// eager: each frame records its lines; lazy: they come from the Go stack
+	// and line tables; method: the method's first line (bridge.rb runs in
+	// the VM, its line exact)
+	for _, mode := range []struct {
+		name         string
+		lazy, method bool
+		lines        [3]int
+	}{
+		{"eager", false, false, [3]int{2, 2, 2}},
+		{"lazy", true, false, [3]int{2, 2, 2}},
+		{"method", true, true, [3]int{1, 2, 1}},
+	} {
+		t.Run(mode.name, func(t *testing.T) { testPureAOTOrbCallerLocations(t, mode.lazy, mode.method, mode.lines) })
+	}
+}
+
+func testPureAOTOrbCallerLocations(t *testing.T, lazy, method bool, lines [3]int) {
 	mrb := oruby.MrbOpen()
 	defer mrb.Close()
 	work := t.TempDir()
@@ -589,10 +607,11 @@ func TestPureAOTOrbCallerLocations(t *testing.T) {
 		"bridge.rb": "def bridge\n  locate\nend\n",
 		"feature.rb": `raise __FILE__ unless __FILE__ == "/@orb/0/feature.rb"
 actual = bridge
-expected = [["/@orb/0/loader.rb", 2], ["/@orb/0/bridge.rb", 2], ["/@orb/0/feature.rb", 2]]
+expected = [["/@orb/0/loader.rb", LOADER], ["/@orb/0/bridge.rb", BRIDGE], ["/@orb/0/feature.rb", FEATURE]]
 raise actual.inspect unless actual == expected
 `,
 	} {
+		source = strings.NewReplacer("LOADER", strconv.Itoa(lines[0]), "BRIDGE", strconv.Itoa(lines[1]), "FEATURE", strconv.Itoa(lines[2])).Replace(source)
 		irep, err := resolver.compileSource(source, name, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -611,6 +630,7 @@ raise actual.inspect unless actual == expected
 		t.Fatal(err)
 	}
 	comp := New(Options{Runtime: RuntimePure, Standalone: true, PureSourceFrames: true,
+		LazySourceFrames: lazy, MethodFrames: method,
 		GroupSize: 1, ModulePath: "sourceframes/main", OrbVMFiles: []string{"bridge.rb"}})
 	if _, err := comp.CompilePackageDir(mrb, orb, nil, nil, filepath.Join(work, "main")); err != nil {
 		t.Fatal(err)

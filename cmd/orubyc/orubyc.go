@@ -68,7 +68,7 @@ func usage(name string) {
 		"  --ibis-snapshot-method=OWNER#METHOD   generate one captured method (repeatable)",
 		"                                 in DIR: CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOMEMLIMIT=1GiB go build -p 1 -tags oruby_pure,sqlite_fts5 ./main",
 		"  --aot-scope=all|app             include gems in AOT or compile project code only (native or ibis)",
-		"  --eager-frames                  ibis: record compiled source frames per call (for pure_rbprof)",
+		"  --debug-frames                  ibis: exact lines and frames in backtraces (debug/test build; pure_rbprof)",
 		"  --aot-vm=ORB_PATH               load one file as Ruby bytecode (native or ibis, repeatable)",
 		"  --ext-mode=c|go|auto            extension backend (default: c)",
 		"  --go-ext=a,b                    use goext/ Go extensions for the listed gems",

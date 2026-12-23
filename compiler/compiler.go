@@ -35,6 +35,8 @@ type Options struct {
 	BoundedOrbAOT    bool         // Keep oversized ORB entries in the VM and shard large Go packages
 	PureSourceFrames bool         // Record source frames for caller_locations in pure AOT bundles
 	LazySourceFrames bool         // With PureSourceFrames: recover the frames from the Go stack when read, recording nothing per call
+	MethodFrames     bool         // With LazySourceFrames: frames name the method and its first line only (no line tables)
+	DebugFrames      bool         // Debug/test build: no optimization that hides a Ruby frame (block inlining)
 	NoOrbSource      bool         // Omit .orb-source/ Ruby source entries from embedded aot_bundle.orb
 	OrbSourceKeep    []string     // Substrings of .orb-source/ paths to retain even when NoOrbSource is true
 	Evals            []EvalSource // recorded string evals compiled into the bundle (pure)
@@ -106,6 +108,8 @@ func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, i
 		NoFormat:         c.opts.NoFormat,
 		PureSourceFrames: c.opts.PureSourceFrames,
 		LazySourceFrames: c.opts.LazySourceFrames,
+		MethodFrames:     c.opts.MethodFrames,
+		DebugFrames:      c.opts.DebugFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
@@ -271,6 +275,8 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 		NoFormat:         c.opts.NoFormat,
 		PureSourceFrames: c.opts.PureSourceFrames,
 		LazySourceFrames: c.opts.LazySourceFrames,
+		MethodFrames:     c.opts.MethodFrames,
+		DebugFrames:      c.opts.DebugFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
@@ -331,6 +337,8 @@ func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extr
 		maxGroupBytes:    maxGroupBytes,
 		PureSourceFrames: c.opts.PureSourceFrames,
 		LazySourceFrames: c.opts.LazySourceFrames,
+		MethodFrames:     c.opts.MethodFrames,
+		DebugFrames:      c.opts.DebugFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 		NoFormat:         c.opts.NoFormat,

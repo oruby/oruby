@@ -34,6 +34,8 @@ type CodeGenOptions struct {
 	maxGroupBytes    int
 	PureSourceFrames bool
 	LazySourceFrames bool // see Options.LazySourceFrames
+	MethodFrames     bool // see Options.MethodFrames
+	DebugFrames      bool // see Options.DebugFrames
 	noOrbSource      bool
 	orbSourceKeep    []string
 }
@@ -2494,6 +2496,9 @@ const lazyLineMark = "//oruby:line "
 // frameLineW sets the current line of the unit's source frame.
 func (e *unitEmitter) frameLineW(frameLine string, line int) {
 	if e.g.lazyFrames() {
+		if e.g.opts.MethodFrames {
+			return // the method's first line only (the prologue's mark)
+		}
 		if line != e.lazyLine {
 			e.w("\t%s%d\n", lazyLineMark, line)
 			e.lazyLine = line
@@ -3052,7 +3057,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 	// lazy source frames: a line mark costs nothing at run time, so every
 	// instruction's line is marked (the line of a Go stack frame is that of
 	// the mark before it in the text: a jump target needs its own)
-	lazy := g.lazyFrames() && e.hasFrame && !e.inline
+	lazy := g.lazyFrames() && !g.opts.MethodFrames && e.hasFrame && !e.inline
 	e.lazyLine = frameLineNow
 	for idx := 0; idx < len(u.Instructions); idx++ {
 		ins := u.Instructions[idx]
@@ -3219,7 +3224,7 @@ func readOnlyLevel0Upvars(parent *IRepUnit) map[uint32]bool {
 
 func (e *unitEmitter) canInlineLoopBlock(child *IRepUnit, yieldArity int) (m1 int, hasEnter bool, ok bool) {
 	inf := e.g.info[child]
-	if inf == nil || inf.kind != kindBlock || inf.needEnv || len(child.Catch) > 0 || len(child.Instructions) == 0 || len(child.Instructions) > 64 || unitHasDebugCall(child) {
+	if e.g.opts.DebugFrames || inf == nil || inf.kind != kindBlock || inf.needEnv || len(child.Catch) > 0 || len(child.Instructions) == 0 || len(child.Instructions) > 64 || unitHasDebugCall(child) {
 		return 0, false, false
 	}
 	start := 0

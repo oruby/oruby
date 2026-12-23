@@ -404,7 +404,9 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 		OrbVMFiles:       append(append([]string(nil), cfg.Compiler.AOTVMFiles...), vmSupportFiles...),
 		BoundedOrbAOT:    isIbis && cfg.Compiler.AOTScope == "all",
 		PureSourceFrames: isIbis && cfg.Compiler.AOTScope == "all",
-		LazySourceFrames: !cfg.Compiler.IbisEagerFrames,
+		LazySourceFrames: !cfg.Compiler.IbisDebugFrames,
+		MethodFrames:     !cfg.Compiler.IbisDebugFrames,
+		DebugFrames:      cfg.Compiler.IbisDebugFrames,
 		NoOrbSource:      cfg.Compiler.NoOrbSource,
 		OrbSourceKeep:    cfg.Compiler.OrbSourceKeep,
 		Progress: func(stage string, _, _ int, item string) {

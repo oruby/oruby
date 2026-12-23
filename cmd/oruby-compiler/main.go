@@ -15,34 +15,35 @@ import (
 )
 
 var (
-	outFile    = flag.String("o", "", "Output Go source file path (or '-' for stdout)")
-	outDir     = flag.String("outdir", "", "Output directory for multi-file Go package emission")
-	pkgName    = flag.String("pkg", "main", "Target Go package name")
-	buildBin   = flag.String("build", "", "Directly compile generated Go code into binary executable")
-	disasmOnly = flag.Bool("disasm", false, "Disassemble bytecode and print without generating Go code")
-	bundle     = flag.Bool("bundle", true, "Resolve, precompile, and bundle required ruby files")
-	loadPath   = flag.String("I", "", "Colon/comma-separated directories to search for required files")
-	target     = flag.String("target", "", "Cross-compile target (e.g. linux/amd64, linux/arm64)")
-	docker     = flag.Bool("docker", false, "Compile Linux binary inside a Docker container")
-	dockerfile = flag.String("dockerfile", "", "Generate multi-stage Dockerfile for containerized deployment")
-	embedDirs  = flag.String("embed", "", "Optional comma-separated directories to embed via //go:embed (empty = files on disk)")
-	debugMode  = flag.Bool("debug", false, "Emit line-stepping debug hooks for IDE / debugger integration")
-	extraFiles = flag.String("add", "", "Comma-separated extra Ruby files or globs compiled into the bundle (loadable by path at runtime)")
-	goExtFlag  = flag.String("go-ext", "", "Comma-separated opt-in Go extensions from goext/ to link and optimize (e.g. pg,zstd-ruby,fast_blank)")
-	rbsFlag    = flag.String("rbs", "", "Comma-separated .rbs files or directories (e.g. sig) for RBS-guided AOT type specialization")
-	checkRBS   = flag.Bool("check-rbs", false, "Fail compilation if RBS arity/return type mismatches are found")
-	verbose    = flag.Bool("v", false, "Verbose output")
-	pkgSize    = flag.Int("pkgsize", -1, "Split the bundle into Go packages of about N modules each (-1 = auto (>40 modules), 0 = one package)")
-	evalsFile  = flag.String("evals", "", "JSON lines of recorded string evals ({\"src\",\"file\",\"line\"}) to compile into the bundle (-runtime pure)")
-	lazyFrames = flag.Bool("lazy-frames", false, "With -source-frames: recover compiled frames from the Go stack when read instead of recording them per call")
-	srcFrames  = flag.Bool("source-frames", false, "Record compiled frames for backtraces and caller_locations (-runtime pure; on in oruby build with aot_scope: all)")
-	modulePath = flag.String("module", "", "Go import path of the -outdir package, for its group packages gNNN (default \"app\")")
-	gemsFlag   = flag.String("gems", compiler.GemsAll, "Gems to link: all, core (without the web gems: HTTP, Rack, sockets, TLS, open-uri; about 7 MB smaller) or auto (core unless the program requires them)")
-	stripFlag  = flag.Bool("strip", false, "Strip symbols and DWARF from the binary (about 8 MB smaller; Go debuggers need them)")
-	fastFlag   = flag.Bool("fast", false, "Faster compilation by disabling Go SSA optimization and inlining (-gcflags=all=-N -l)")
-	runtimeF   = flag.String("runtime", compiler.RuntimeCgo, "Runtime of the generated code: cgo (mruby in C) or pure (the Go port, github.com/oruby/oruby/pure; builds with CGO_ENABLED=0)")
-	mrbcF      = flag.String("mrbc", "", "mrbc that compiles Ruby source for -runtime pure (default: $ORUBY_MRBC, the oruby tree's mruby/build/host/bin/mrbc, or PATH)")
-	progressF  = flag.String("progress", "auto", "Progress reporting on stderr: auto (when stderr is a terminal), on, off")
+	outFile      = flag.String("o", "", "Output Go source file path (or '-' for stdout)")
+	outDir       = flag.String("outdir", "", "Output directory for multi-file Go package emission")
+	pkgName      = flag.String("pkg", "main", "Target Go package name")
+	buildBin     = flag.String("build", "", "Directly compile generated Go code into binary executable")
+	disasmOnly   = flag.Bool("disasm", false, "Disassemble bytecode and print without generating Go code")
+	bundle       = flag.Bool("bundle", true, "Resolve, precompile, and bundle required ruby files")
+	loadPath     = flag.String("I", "", "Colon/comma-separated directories to search for required files")
+	target       = flag.String("target", "", "Cross-compile target (e.g. linux/amd64, linux/arm64)")
+	docker       = flag.Bool("docker", false, "Compile Linux binary inside a Docker container")
+	dockerfile   = flag.String("dockerfile", "", "Generate multi-stage Dockerfile for containerized deployment")
+	embedDirs    = flag.String("embed", "", "Optional comma-separated directories to embed via //go:embed (empty = files on disk)")
+	debugMode    = flag.Bool("debug", false, "Emit line-stepping debug hooks for IDE / debugger integration")
+	extraFiles   = flag.String("add", "", "Comma-separated extra Ruby files or globs compiled into the bundle (loadable by path at runtime)")
+	goExtFlag    = flag.String("go-ext", "", "Comma-separated opt-in Go extensions from goext/ to link and optimize (e.g. pg,zstd-ruby,fast_blank)")
+	rbsFlag      = flag.String("rbs", "", "Comma-separated .rbs files or directories (e.g. sig) for RBS-guided AOT type specialization")
+	checkRBS     = flag.Bool("check-rbs", false, "Fail compilation if RBS arity/return type mismatches are found")
+	verbose      = flag.Bool("v", false, "Verbose output")
+	pkgSize      = flag.Int("pkgsize", -1, "Split the bundle into Go packages of about N modules each (-1 = auto (>40 modules), 0 = one package)")
+	evalsFile    = flag.String("evals", "", "JSON lines of recorded string evals ({\"src\",\"file\",\"line\"}) to compile into the bundle (-runtime pure)")
+	methodFrames = flag.Bool("method-frames", false, "Like -lazy-frames, with frames that name the method and its first line only (no line tables)")
+	lazyFrames   = flag.Bool("lazy-frames", false, "With -source-frames: recover compiled frames from the Go stack when read instead of recording them per call")
+	srcFrames    = flag.Bool("source-frames", false, "Record compiled frames for backtraces and caller_locations (-runtime pure; on in oruby build with aot_scope: all)")
+	modulePath   = flag.String("module", "", "Go import path of the -outdir package, for its group packages gNNN (default \"app\")")
+	gemsFlag     = flag.String("gems", compiler.GemsAll, "Gems to link: all, core (without the web gems: HTTP, Rack, sockets, TLS, open-uri; about 7 MB smaller) or auto (core unless the program requires them)")
+	stripFlag    = flag.Bool("strip", false, "Strip symbols and DWARF from the binary (about 8 MB smaller; Go debuggers need them)")
+	fastFlag     = flag.Bool("fast", false, "Faster compilation by disabling Go SSA optimization and inlining (-gcflags=all=-N -l)")
+	runtimeF     = flag.String("runtime", compiler.RuntimeCgo, "Runtime of the generated code: cgo (mruby in C) or pure (the Go port, github.com/oruby/oruby/pure; builds with CGO_ENABLED=0)")
+	mrbcF        = flag.String("mrbc", "", "mrbc that compiles Ruby source for -runtime pure (default: $ORUBY_MRBC, the oruby tree's mruby/build/host/bin/mrbc, or PATH)")
+	progressF    = flag.String("progress", "auto", "Progress reporting on stderr: auto (when stderr is a terminal), on, off")
 )
 
 func generateDockerfile(embed string, outPath string) error {
@@ -279,8 +280,9 @@ func main() {
 		NoFormat:    noFormat,
 		Runtime:     *runtimeF,
 
-		PureSourceFrames: *srcFrames || *lazyFrames,
-		LazySourceFrames: *lazyFrames,
+		PureSourceFrames: *srcFrames || *lazyFrames || *methodFrames,
+		LazySourceFrames: *lazyFrames || *methodFrames,
+		MethodFrames:     *methodFrames,
 	})
 
 	var goSrc string
@@ -371,8 +373,9 @@ func main() {
 			CheckRBS:    *checkRBS,
 			Runtime:     *runtimeF,
 
-			PureSourceFrames: *srcFrames || *lazyFrames,
-			LazySourceFrames: *lazyFrames,
+			PureSourceFrames: *srcFrames || *lazyFrames || *methodFrames,
+			LazySourceFrames: *lazyFrames || *methodFrames,
+			MethodFrames:     *methodFrames,
 		})
 		goSrc, err = codegen.GenerateIrep(mrb, irep)
 		for _, d := range codegen.Diagnostics() {
