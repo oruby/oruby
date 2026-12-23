@@ -158,6 +158,16 @@ func (mrb *MrbState) constSourceLocation(c *RClass, k MrbSym, inherit bool) Valu
 		}
 		return mrb.aryValue(nil)
 	}
+	if x := mrb.constHolder(c, k, inherit); x != nil {
+		return found(x)
+	}
+	return nilValue
+}
+
+// constHolder is the class or module whose table (or pending autoload)
+// constSourceLocation finds k in, nil for none: const_defined? and
+// defined?(Const) need no [file, line] made.
+func (mrb *MrbState) constHolder(c *RClass, k MrbSym, inherit bool) *RClass {
 	has := func(x *RClass) bool {
 		if _, ok := x.iv.get(k); ok {
 			return true
@@ -171,16 +181,16 @@ func (mrb *MrbState) constSourceLocation(c *RClass, k MrbSym, inherit bool) Valu
 	}
 	for x := c; x != nil; x = x.super {
 		if has(x) {
-			return found(x)
+			return x
 		}
 		if !inherit {
-			return nilValue
+			return nil
 		}
 	}
 	if c.tt == MrbTTModule && has(mrb.objectClass) {
-		return found(mrb.objectClass)
+		return mrb.objectClass
 	}
-	return nilValue
+	return nil
 }
 
 // SetAutoload registers a lazy require path for c::k.

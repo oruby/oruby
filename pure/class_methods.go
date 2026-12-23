@@ -248,7 +248,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		if a := mrb.GetArgs(); len(a) > 1 {
 			inherit = a[1].Truthy()
 		}
-		return BoolValue(!mrb.constSourceLocation(self.class(), mrb.symArg(arg), inherit).IsNil())
+		return BoolValue(mrb.constHolder(self.class(), mrb.symArg(arg), inherit) != nil)
 	}, ArgsArg(1, 1))
 	// Module#const_added: private, a no-op unless overridden (constAdded)
 	mrb.DefineMethodRaw(mc, mrb.Intern("const_added"), Method{

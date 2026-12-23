@@ -29,6 +29,9 @@ func RArrayLen(v Value) int {
 
 // AryNew makes an empty Array (mrb_ary_new).
 func (mrb *MrbState) AryNew() Value {
+	if allocStatEnabled {
+		mrb.aryStatNote(0)
+	}
 	r := mrb.allocAry()
 	r.a = r.a[:0]
 	r.tt = MrbTTArray
@@ -40,6 +43,9 @@ func (mrb *MrbState) AryNew() Value {
 func (mrb *MrbState) AryNewCapa(capa int) Value {
 	if capa <= 0 {
 		return mrb.AryNew()
+	}
+	if allocStatEnabled {
+		mrb.aryStatNote(0)
 	}
 	r := mrb.allocAry()
 	if cap(r.a) >= capa {
@@ -54,6 +60,9 @@ func (mrb *MrbState) AryNewCapa(capa int) Value {
 
 // AryNewFrom makes an Array of a copy of vals (mrb_ary_new_from_values).
 func (mrb *MrbState) AryNewFrom(vals []Value) Value {
+	if allocStatEnabled {
+		mrb.aryStatNote(len(vals))
+	}
 	r := mrb.allocAry()
 	if len(vals) == 0 {
 		r.a = r.a[:0]
@@ -85,6 +94,9 @@ func (mrb *MrbState) allocAry() *RArray {
 // a fresh slice nothing else holds: never GetArgs (the caller's registers),
 // a frame's stack, or another object's storage (use AryNewFrom to copy).
 func (mrb *MrbState) aryValue(a []Value) Value {
+	if allocStatEnabled {
+		mrb.aryStatNote(len(a))
+	}
 	r := mrb.allocAry()
 	r.a = a
 	r.tt = MrbTTArray

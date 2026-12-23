@@ -574,12 +574,22 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		}
 		return k.Value(), nil
 	case AotOpAryCat:
-		splat, err := mrb.splat(b)
-		if err != nil {
-			return nilValue, err
-		}
 		if a.IsNil() {
-			return splat, nil
+			if allocStatEnabled {
+				aryStatTag = "catNew"
+			}
+			return mrb.splat(b)
+		}
+		// an Array's elements go in directly: no copy of it first
+		splat := b
+		if b.Type() != MrbTTArray {
+			if allocStatEnabled {
+				aryStatTag = "catTmp"
+			}
+			var err error
+			if splat, err = mrb.splat(b); err != nil {
+				return nilValue, err
+			}
 		}
 		if a.Type() != MrbTTArray {
 			return nilValue, mrb.errorf(mrb.typeError, "expected Array")
@@ -1076,7 +1086,7 @@ func (mrb *MrbState) AotDefinedConstPath(cx *AotCtx, start, path Value) Value {
 		// the last name counts while its autoload is pending (not loaded),
 		// as the interpreter's kernelDefinedConstPath
 		if i == len(names)-1 {
-			if mrb.constSourceLocation(c, names[i].Sym(), true).IsNil() {
+			if mrb.constHolder(c, names[i].Sym(), true) == nil {
 				return nilValue
 			}
 			break

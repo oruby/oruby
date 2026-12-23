@@ -150,11 +150,70 @@ func (mrb *MrbState) defineAllocStat(gc *RClass) {
 		sort.Slice(all, func(i, j int) bool { return all[i].v > all[j].v })
 		var sb strings.Builder
 		for i, e := range all {
-			if i >= 400 {
+			if i >= 3000 {
 				break
 			}
 			fmt.Fprintf(&sb, "%d\t%s\t%s\n", e.v, allocTypeName(e.k.tt), e.k.desc)
 		}
 		return mrb.StrNew(sb.String())
 	}, ArgsReq(1))
+}
+
+// aryStatTag names the purpose of the next Array made (set just before it
+// by sites a Go caller name does not tell apart; cleared by aryStatNote).
+var aryStatTag string
+
+var aryStatSkip = map[string]bool{
+	"AryNew": true, "AryNewCapa": true, "AryNewFrom": true, "aryValue": true,
+	"AryNewFromValues": true, "AotAryNew": true, "AotAryNewCapa": true, "splat": true,
+}
+
+// aryStatNote attributes a new Array of n elements to the Go functions and
+// the Ruby frame that made it: "ARY <go site> len=<bucket> @ <frame>".
+func (mrb *MrbState) aryStatNote(n int) {
+	tag := aryStatTag
+	aryStatTag = ""
+	if !allocSiteOn || mrb.c == nil || mrb.c.ci < 0 || !allocSiteBusy.CompareAndSwap(false, true) {
+		return
+	}
+	defer allocSiteBusy.Store(false)
+	var pcs [12]uintptr
+	fr := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	var path []string
+	for len(path) < 3 {
+		f, more := fr.Next()
+		name := f.Function
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			name = name[i+1:]
+		}
+		if aryStatSkip[name] {
+			if len(path) == 0 && (name == "AotAryNew" || name == "AotAryNewCapa" || name == "splat") {
+				path = append(path, name)
+			}
+		} else if !strings.HasPrefix(name, "func") {
+			path = append(path, name)
+		} else {
+			path = append(path, name)
+		}
+		if !more {
+			break
+		}
+	}
+	if tag != "" {
+		path = append([]string{tag}, path...)
+	}
+	b := strconv.Itoa(n)
+	switch {
+	case n > 16:
+		b = "17+"
+	case n > 8:
+		b = "9-16"
+	case n > 4:
+		b = "5-8"
+	}
+	ci := mrb.c.cis[mrb.c.ci]
+	d := "ARY " + strings.Join(path, "<") + " len=" + b + " @ " + mrb.allocFrameDesc(ci)
+	allocSiteMu.Lock()
+	allocSites[allocSite{MrbTTArray, d}]++
+	allocSiteMu.Unlock()
 }

@@ -1056,7 +1056,7 @@ func kernelDefinedConstPath(mrb *MrbState, self Value) Value {
 		}
 		k := names[i].Sym()
 		if i == len(names)-1 {
-			if mrb.constSourceLocation(c, k, true).IsNil() {
+			if mrb.constHolder(c, k, true) == nil {
 				return nilValue
 			}
 			break

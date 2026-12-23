@@ -1153,19 +1153,25 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				if fs.regs[ra].IsNil() {
 					fs.regs[ra] = mrb.AryNew()
 				}
-				splat, err := mrb.splat(fs.regs[ra+1])
-				if err != nil {
-					mrb.exc = mrb.errExc(err)
-					goto raise
+				// an Array's elements go in directly: no copy of it first
+				src := fs.regs[ra+1]
+				if src.Type() != MrbTTArray {
+					splat, err := mrb.splat(src)
+					if err != nil {
+						mrb.exc = mrb.errExc(err)
+						goto raise
+					}
+					fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
+					src = splat
 				}
-				fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 				if fs.regs[ra].Type() != MrbTTArray {
 					mrb.exc = mrb.newExc(mrb.typeError, "expected Array").basic()
 					goto raise
 				}
 				ary := fs.regs[ra].ary()
-				ary.a = aryCat(ary.a, splat.ary().a)
-				mrb.wbSlice(&ary.RBasic, splat.ary().a)
+				elems := src.ary().a
+				ary.a = aryCat(ary.a, elems)
+				mrb.wbSlice(&ary.RBasic, elems)
 			case OpARYPUSH:
 				b, ra := in.b(), int(in.a())
 				ary := fs.regs[ra].ary()
