@@ -59,6 +59,11 @@ const (
 	// only through iterBlock/GetArgsBlock, so compiled code may call it
 	// frameless with a compiled block (framelessCall.blk)
 	methodFlagFramelessBlock
+	// methodFlagSend: the built-in send/__send__ (methodFlagPublicSend:
+	// public_send), which compiled call sites dispatch to the named method
+	// themselves (aotSend) instead of calling objSend
+	methodFlagSend
+	methodFlagPublicSend
 )
 
 func (m Method) isUndef() bool      { return m.flags&methodFlagUndef != 0 }

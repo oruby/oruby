@@ -13,7 +13,7 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodRaw(bo, mrb.Intern("!"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(!self.Truthy()) }, Aspec: ArgsNone(), special: methodObjNot})
 	mrb.DefineMethodV(bo, "!=", objNotEqual, ArgsReq(1))
 	mrb.DefineMethodV(bo, "__id__", objectID, ArgsNone())
-	mrb.DefineMethodV(bo, "__send__", objSend, ArgsAny())
+	mrb.DefineMethodRaw(bo, mrb.Intern("__send__"), Method{Func: objSend, Aspec: ArgsAny(), flags: methodFlagSend})
 	mrb.DefineMethodV(bo, "instance_eval", objInstanceEval, ArgsAny())
 	mrb.DefineMethodV(bo, "instance_exec", objInstanceExec, ArgsAny())
 	mrb.DefineMethodV(bo, "__oruby_deconstructed", func(mrb *MrbState, self Value) Value {
@@ -73,8 +73,8 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "hash", objID, ArgsNone())
 	mrb.DefineMethodV(k, "object_id", objectID, ArgsNone())
-	mrb.DefineMethodV(k, "send", objSend, ArgsAny())
-	mrb.DefineMethodV(k, "public_send", objSend, ArgsAny())
+	mrb.DefineMethodRaw(k, mrb.Intern("send"), Method{Func: objSend, Aspec: ArgsAny(), flags: methodFlagSend})
+	mrb.DefineMethodRaw(k, mrb.Intern("public_send"), Method{Func: objPublicSend, Aspec: ArgsAny(), flags: methodFlagPublicSend})
 	mrb.DefineMethodRaw(k, mrb.Intern("nil?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(self.IsNil()) }, Aspec: ArgsNone(), special: methodObjNilP})
 	mrb.DefineMethodV(k, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew(mrb.anyToS(self)) }, ArgsNone())
 	mrb.DefineMethodV(k, "inspect", objInspect, ArgsNone())
@@ -314,7 +314,16 @@ func (mrb *MrbState) forgetObjectID(b *RBasic) {
 	b.hasID = false
 }
 
+// objPublicSend is Kernel#public_send: send for public methods only.
+func objPublicSend(mrb *MrbState, self Value) Value {
+	return objSendVis(mrb, self, true)
+}
+
 func objSend(mrb *MrbState, self Value) Value {
+	return objSendVis(mrb, self, false)
+}
+
+func objSendVis(mrb *MrbState, self Value, public bool) Value {
 	var args []Value
 	var argBuf [8]Value
 	kw := nilValue
@@ -347,6 +356,17 @@ func objSend(mrb *MrbState, self Value) Value {
 	mid := mrb.symArg(args[0])
 	callArgs := args[1:]
 	m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
+	if public && m.Defined() && m.Vis != VisPublic {
+		if mm, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.sym.methodMissing); mm.Defined() && mm.rubyCode() {
+			m = Method{}
+		} else {
+			what := "private"
+			if m.Vis == VisProtected {
+				what = "protected"
+			}
+			return mrb.Raise(mrb.noMethodError, what+" method '"+mrb.Name(mid)+"' called for "+mrb.describeForError(self))
+		}
+	}
 	if m.Defined() {
 		if m.attr != 0 && kw.IsNil() && blk == nil {
 			if len(callArgs) == 0 {

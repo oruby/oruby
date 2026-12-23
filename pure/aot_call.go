@@ -46,7 +46,7 @@ func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	}
 	if m.aot != nil && !m.aot.needCtx {
 		e.am = m.aot
-	} else if m.frameless() {
+	} else if m.frameless() && m.flags&(methodFlagSend|methodFlagPublicSend) == 0 {
 		for n := 0; n <= 2; n++ {
 			if aspecFits(m.Aspec, n) {
 				e.goArgc |= 1 << n
@@ -192,6 +192,32 @@ func (mrb *MrbState) aotLookup(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
 		}
 	}
 	return e
+}
+
+// aotSend is the built-in send/__send__/public_send called from compiled
+// code: the named method dispatched as a call from recv itself, with no
+// frame for send and no second argument copy. ok is false when objSend
+// must answer (no name, a name that is no Symbol or String, public_send of a
+// method that is not public).
+func (mrb *MrbState) aotSend(recv Value, m Method, args []Value, blk Value, kw bool) (Value, error, bool) {
+	if len(args) == 0 || (kw && len(args) == 1) {
+		return nilValue, nil, false
+	}
+	var mid MrbSym
+	switch args[0].Type() {
+	case MrbTTSymbol:
+		mid = args[0].Sym()
+	case MrbTTString:
+		mid = mrb.InternBytes(args[0].str().b)
+	default:
+		return nilValue, nil, false
+	}
+	e := mrb.aotLookup(nil, mrb.ClassOf(recv), mid)
+	if m.flags&methodFlagPublicSend != 0 && (!e.m.Defined() || e.m.Vis != VisPublic) {
+		return nilValue, nil, false
+	}
+	res, err := mrb.aotDispatch(recv, recv, mid, e.m, e.owner, args[1:], blk, true, kw)
+	return res, err, true
 }
 
 // aotNoCache (ORUBY_AOT_NOCACHE=1) looks every compiled call up again, to
@@ -768,6 +794,11 @@ func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *
 			}
 			mrb.exc = mrb.newExc(mrb.noMethodError, what+" method '"+mrb.Name(mid)+"' called for "+mrb.describeForError(recv)).basic()
 			return nilValue, mrb.AotErr()
+		}
+	}
+	if m.flags&(methodFlagSend|methodFlagPublicSend) != 0 {
+		if res, err, ok := mrb.aotSend(recv, m, args, blk, kw); ok {
+			return res, err
 		}
 	}
 	return mrb.aotInvoke(recv, mid, m, owner, args, blk, kw)

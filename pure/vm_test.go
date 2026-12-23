@@ -11,6 +11,81 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// send/__send__/public_send: compiled sites dispatch the named method (aotSend)
+	{"send-dispatch", `class S
+  def pub(a = 0, *r, k: 1, &b) = [a, r, k, b ? b.call : nil]
+  def bang! = :bang
+  private def priv(x) = [:priv, x]
+  protected def prot = :prot
+  def method_missing(n, *a, **kw) = n.to_s.start_with?("dyn_") ? [:mm, n, a, kw] : super
+  def respond_to_missing?(n, p = false) = n.to_s.start_with?("dyn_") || super
+  def via_self = [send(:priv, 1), __send__(:prot), public_send(:pub, 2)]
+end
+class T < S
+  def send(*a) = [:own_send, a]
+end
+s = S.new
+p s.send(:pub)
+p s.send(:pub, 1, 2, 3, k: 4) { :blk }
+p s.__send__(:priv, 5)
+p s.send("priv", 6)
+p s.send(:prot)
+p s.send(:dyn_x, 1, z: 2)
+p s.public_send(:pub, 7, k: 8)
+p s.public_send(:dyn_y)
+p s.via_self
+p T.new.send(:pub, 9)
+p T.new.__send__(:pub, 9)
+class U
+  private def priv(x) = x
+  protected def prot(x) = x
+end
+%i[priv prot].each do |m|
+  begin
+    U.new.public_send(m, 1)
+  rescue NoMethodError => e
+    p [m, e.message.split(" ").first(2).join(" ")]
+  end
+end
+begin
+  s.send(:nope)
+rescue NoMethodError => e
+  p e.name
+end
+begin
+  s.send
+rescue ArgumentError => e
+  p e.class
+end
+names = %i[pub bang!]
+p names.map { |n| s.send(n) }
+a = [:pub, 3]
+p s.send(*a)
+h = {k: 5}
+p s.send(:pub, 1, **h)
+p 3.send(:+, 4), "ab".public_send(:upcase), [1, 2].send(:map) { _1 * 2 }
+`, `[0, [], 1, nil]
+[1, [2, 3], 4, :blk]
+[:priv, 5]
+[:priv, 6]
+:prot
+[:mm, :dyn_x, [1], {z: 2}]
+[7, [], 8, nil]
+[:mm, :dyn_y, [], {}]
+[[:priv, 1], :prot, [2, [], 1, nil]]
+[:own_send, [:pub, 9]]
+[9, [], 1, nil]
+[:priv, "private method"]
+[:prot, "protected method"]
+:nope
+ArgumentError
+[[0, [], 1, nil], :bang]
+[3, [], 1, nil]
+[1, [], 5, nil]
+7
+"AB"
+[2, 4]
+`},
 	// call sites that see many receiver classes, and singleton receivers
 	{"megamorphic-sites", `classes = (1..10).map { |i| Class.new { define_method(:k) { i } } }
 def call_k(o) = o.k
