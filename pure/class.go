@@ -150,6 +150,10 @@ type RClass struct {
 	name  string // set when assigned to a constant (classname cache)
 	// tmpName marks name as set_temporary_name's: a constant still names it
 	tmpName bool
+	// constScope marks a singleton class a constant lookup started from
+	// (the innermost lexical scope: `class << obj`, an eval on obj): only
+	// then can a module extending its object change a cached lookup
+	constScope bool
 	// attached is the object a singleton class belongs to.
 	attached      Value
 	refinements   map[*RClass]*RClass
@@ -1128,7 +1132,12 @@ func (mrb *MrbState) insertModules(c, ins, m *RClass, prepend bool) {
 		mod.addDependent(c)
 	}
 	mrb.methodsChanged(c)
-	mrb.constSerial++ // c's constants now include mod's
+	// c's constants now include mod's; an object extended (Kaminari's
+	// relation.extend, per query) changes no cached lookup unless one
+	// started from its singleton class
+	if c.tt != MrbTTSClass || c.constScope || c.attached.Type() == MrbTTClass || c.attached.Type() == MrbTTModule || c.attached.Type() == MrbTTSClass {
+		mrb.constSerial++
+	}
 }
 
 // prependedTo reports whether mod is among c's prepended modules (between

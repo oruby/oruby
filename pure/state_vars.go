@@ -337,6 +337,9 @@ func (mrb *MrbState) vmConstGet(ci *CallInfo, k MrbSym) (Value, error) {
 		}
 		if cref == nil {
 			cref = tc
+			if tc.tt == MrbTTSClass {
+				tc.constScope = true // see insertModules
+			}
 		}
 		// the top level is not a lexical scope: Object is searched as an
 		// ancestor, after the modules the class includes

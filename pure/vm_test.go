@@ -82,6 +82,41 @@ begin; a; rescue => e; p e.backtrace_locations.first(2).map(&:lineno); end
 [4, 4, 5, 6, 6, 7, 11, 13, 16, 20, 20]
 [24, 27]
 `},
+	// remove_const: cached lookups of the constant see it gone
+	{"remove-const-cache", `class K
+  X = 1
+  def self.x = X
+end
+module M; Y = 2; end
+class K2; include M; def self.y = Y; end
+p [K.x, K2.y]
+K.send(:remove_const, :X)
+M.send(:remove_const, :Y)
+p [(K.x rescue $!.class), (K2.y rescue $!.class)]
+`, `[1, 2]
+[NameError, NameError]
+`},
+	// extend: a lookup from the object's singleton class sees the module's
+	// constants; extending other objects changes no cached lookup
+	{"extend-const-cache", `Z = :top
+module Ext; Z = :ext; end
+module Other; Z = :other; end
+o = Object.new
+class << o
+  def z = Z
+end
+class Plain; def z = Z; end
+pl = Plain.new
+p [o.z, pl.z]
+x = Object.new
+x.extend(Other)
+p [o.z, pl.z, x.singleton_class.const_get(:Z)]
+o.extend(Ext)
+p [o.z, pl.z]
+`, `[:top, :top]
+[:top, :top, :other]
+[:ext, :top]
+`},
 	// caller and backtraces across compiled, Go and bytecode frames (lazy source frames)
 	{"frames-mixed", `def locs(n = 2) = caller_locations(1, 8).map(&:lineno).chunk_while { |a, b| a == b }.map(&:first).first(n)
 class C

@@ -290,11 +290,13 @@ func (mrb *MrbState) initModuleAndClass() {
 		k := mrb.symArg(mrb.GetArgsFirst())
 		c := self.class()
 		if v, ok := c.iv.del(mrb, k); ok {
+			mrb.constSerial++ // cached lookups of it are stale
 			return v
 		}
 		if mrb.autoloads != nil && mrb.autoloads[c] != nil {
 			if _, ok := mrb.autoloads[c][k]; ok {
 				delete(mrb.autoloads[c], k)
+				mrb.constSerial++
 				return nilValue
 			}
 		}

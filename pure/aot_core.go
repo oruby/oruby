@@ -818,6 +818,9 @@ func (mrb *MrbState) aotConstLookup(cref *AotCref, sym MrbSym) (Value, bool, err
 		}
 		if base == nil {
 			base = tc
+			if tc.tt == MrbTTSClass {
+				tc.constScope = true
+			}
 		}
 		if tc == mrb.objectClass {
 			break
