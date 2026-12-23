@@ -78,22 +78,24 @@ type CodeGen struct {
 	scopedDefCount map[rbsMethodKey]int
 	scopedDefs     map[rbsMethodKey]*IRepUnit
 	compiledArity  map[string]int
-	typedPlans     map[string]*TypedPlan
-	flatOf         map[*IRepUnit]*IRepUnit // method -> its block-inlined copy (inline.go), typed analysis only
-	flatOrig       map[*IRepUnit]*IRepUnit // block-inlined copy -> the method
-	inlineGuards   map[*IRepUnit][]string  // block-inlined copy -> core methods its iterators rely on
-	trackedSlots   map[*IRepUnit]int
-	rbsDiagnostics []RBSDiagnostic
-	symMap         map[string]string
-	symList        []string
-	strMap         map[string]string
-	strList        []string
-	extEnabled     map[string]bool
-	usedIntrinsics map[string]bool
-	modIntrinsics  map[string]bool
-	icCount        int
-	fnPkg          map[string]string // root function name -> group package, in a grouped package build
-	groups         []groupPackage
+	// fixed-arity methods with an &blk parameter (pure runtime)
+	fixedBlockParam map[string]bool
+	typedPlans      map[string]*TypedPlan
+	flatOf          map[*IRepUnit]*IRepUnit // method -> its block-inlined copy (inline.go), typed analysis only
+	flatOrig        map[*IRepUnit]*IRepUnit // block-inlined copy -> the method
+	inlineGuards    map[*IRepUnit][]string  // block-inlined copy -> core methods its iterators rely on
+	trackedSlots    map[*IRepUnit]int
+	rbsDiagnostics  []RBSDiagnostic
+	symMap          map[string]string
+	symList         []string
+	strMap          map[string]string
+	strList         []string
+	extEnabled      map[string]bool
+	usedIntrinsics  map[string]bool
+	modIntrinsics   map[string]bool
+	icCount         int
+	fnPkg           map[string]string // root function name -> group package, in a grouped package build
+	groups          []groupPackage
 }
 
 // NewCodeGen creates a new code generator.
@@ -184,6 +186,7 @@ func (g *CodeGen) reset() {
 	g.scopedDefCount = make(map[rbsMethodKey]int)
 	g.scopedDefs = make(map[rbsMethodKey]*IRepUnit)
 	g.compiledArity = make(map[string]int)
+	g.fixedBlockParam = make(map[string]bool)
 	g.typedPlans = make(map[string]*TypedPlan)
 	g.trackedSlots = make(map[*IRepUnit]int)
 	g.rbsDiagnostics = nil
@@ -1025,6 +1028,10 @@ func (g *CodeGen) analyzeDefs(modules []*ModuleUnit) {
 		}
 		if arity := unitFixedArity(u); arity >= 0 {
 			g.compiledArity[inf.fn] = arity
+		} else if arity := unitFixedArityBlockParam(u); arity >= 0 && g.pure() {
+			// an &blk parameter binds the block the entry gets anyway
+			g.compiledArity[inf.fn] = arity
+			g.fixedBlockParam[inf.fn] = true
 		}
 	}
 }
@@ -2330,6 +2337,23 @@ func unitFixedArity(unit *IRepUnit) int {
 	}
 	req := int((first.A >> 18) & 0x1f)
 	if first.A == uint32(req)<<18 && req >= 0 && req <= 6 {
+		return req
+	}
+	return -1
+}
+
+// unitFixedArityBlockParam is unitFixedArity for a method of required
+// parameters and an &blk parameter (aspec bit 0), -1 otherwise.
+func unitFixedArityBlockParam(unit *IRepUnit) int {
+	if len(unit.Instructions) == 0 || unitUsesUpvars(unit) {
+		return -1
+	}
+	first := unit.Instructions[0]
+	if first.Op != OpENTER {
+		return -1
+	}
+	req := int((first.A >> 18) & 0x1f)
+	if first.A == uint32(req)<<18|1 && req <= 6 {
 		return req
 	}
 	return -1
@@ -4903,6 +4927,10 @@ func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 	if e.fixed >= 0 {
 		for i := 0; i < e.fixed; i++ {
 			e.w("\tr[%d] = _a%d\n", i+1, i+1)
+		}
+		if e.g.fixedBlockParam[e.inf.fn] && !e.u.forwardBlock {
+			// an &blk parameter: the block becomes a local the code can keep
+			e.w("\toruby.AotEscapeBlock(blk)\n")
 		}
 		e.w("\tr[%d] = blk\n", e.fixed+1)
 		return

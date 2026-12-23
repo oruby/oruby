@@ -1032,7 +1032,9 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	if opStatEnabled {
 		opStatPaths[pathBlockSig]++
 	}
-	mrb.AotInit()
+	if mrb.aot == nil {
+		mrb.AotInit()
+	}
 	if cx == nil {
 		cx = mrb.aot.topCx
 	}
@@ -1089,7 +1091,7 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 		escapeProc(p)
 	}
 	if cx.Cref != nil {
-		p.tc = cx.Cref.Class.Class()
+		p.tc = cx.Cref.class()
 	}
 	if mrb.nurseryStart != 0 && uint32(p.val>>8) < mrb.nurseryStart {
 		mrb.wb(&p.RBasic, outerSelf)
@@ -1283,7 +1285,9 @@ func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
 		}
 	}
 	c.aotSeq++
-	return &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(c), ci: c.ci, seq: c.aotSeq - 1}
+	env := &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(c), ci: c.ci, seq: c.aotSeq - 1}
+	env.blocks = env.blocksBuf[:0]
+	return env
 }
 
 // aotEnvBlocks bounds the blocks an env keeps for reuse.
@@ -1294,7 +1298,11 @@ const aotEnvBlocks = 32
 // escaped, it is cleared and kept for the next frame of that size, as
 // Context.releaseEnv does for bytecode.
 func (mrb *MrbState) AotEnvRelease(env *AotEnv) {
-	if env == nil || env.escaped {
+	if env == nil {
+		return
+	}
+	if env.escaped {
+		mrb.aotReleaseLocalBlocks(env)
 		return
 	}
 	if lazyCheck {
@@ -1318,8 +1326,45 @@ func (mrb *MrbState) AotEnvRelease(env *AotEnv) {
 	}
 	clear(env.R)
 	clear(env.blocks)
-	*env = AotEnv{R: env.R, blocks: env.blocks[:0]}
+	blocks := env.blocks[:0]
+	if cap(blocks) <= len(env.blocksBuf) {
+		blocks = env.blocksBuf[:0]
+	}
+	*env = AotEnv{R: env.R}
+	env.blocks = blocks
 	c.freeAotEnv[n] = append(c.freeAotEnv[n], env)
+}
+
+// aotReleaseLocalBlocks pools the blocks of an escaped env that did not
+// escape themselves: the env lives on for the ones that did, but a block
+// that only went to the call it was written for is free once the frame
+// returns (AotBlockSig reuses one in a loop on the same rule).
+func (mrb *MrbState) aotReleaseLocalBlocks(env *AotEnv) {
+	c := (*Context)(env.Root)
+	if c == nil || len(env.blocks) == 0 {
+		return
+	}
+	kept := env.blocks[:0]
+	for _, bp := range env.blocks {
+		if bp.p.flags&procEscaped != 0 || bp.p.aot != &bp.bd {
+			kept = append(kept, bp)
+			continue
+		}
+		if lazyCheck {
+			poisonAotBlock(bp)
+			continue
+		}
+		if len(c.freeAotBlk) >= 4*maxFreePE {
+			continue // the pool is full: left to the GC
+		}
+		pval := bp.p.val
+		*bp = aotBlockProc{}
+		bp.p.val = pval
+		bp.p.tt = MrbTTProc
+		c.freeAotBlk = append(c.freeAotBlk, bp)
+	}
+	clear(env.blocks[len(kept):])
+	env.blocks = kept
 }
 
 // AotArgs returns the arguments of the running Go method; a keyword Hash is

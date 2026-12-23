@@ -196,6 +196,10 @@ func escapeValue(v Value) {
 	}
 }
 
+// AotEscapeBlock marks the block a compiled method binds to its &blk
+// parameter as escaped (the fixed-arity entry's part of AotEnter).
+func AotEscapeBlock(blk Value) { escapeValue(blk) }
+
 // noteEscape counts, in a -tags pure_callprof build, why a still-lazy
 // block escapes (call it before escapeValue).
 func (mrb *MrbState) noteEscape(v Value, why string, mid MrbSym) {

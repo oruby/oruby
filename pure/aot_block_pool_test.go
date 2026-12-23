@@ -108,3 +108,42 @@ $out = [res, seen].inspect`
 		t.Fatalf("got %s, want \"[:stopped, [1]]\"", got)
 	}
 }
+
+// TestAotEscapedEnvPoolsLocalBlocks: when one block of a frame escapes,
+// its env lives on, but the frame's other blocks, which only went to their
+// calls, return to the pool; the escaped one stays with the env.
+func TestAotEscapedEnvPoolsLocalBlocks(t *testing.T) {
+	if lazyCheck {
+		t.Skip("lazy check poisons instead of pooling")
+	}
+	mrb := Open()
+	defer mrb.Close()
+	mrb.AotInit()
+	cx := mrb.AotTopCtx()
+	var f1 AotFunc = func(mrb *MrbState, self Value, args []Value, blk Value, cx *AotCtx, env *AotEnv) (Value, error) {
+		return IntValue(1), nil
+	}
+	var f2 AotFunc = func(mrb *MrbState, self Value, args []Value, blk Value, cx *AotCtx, env *AotEnv) (Value, error) {
+		return IntValue(2), nil
+	}
+	env := mrb.AotNewEnv(2, nil)
+	kept := mrb.AotBlockSig(f1, nilValue, cx, env, false, AotSig{})
+	mrb.AotBlockSig(f2, nilValue, cx, env, false, AotSig{})
+	escapeProc(kept.proc())
+	if !env.escaped {
+		t.Fatal("env not escaped")
+	}
+	free := len(mrb.c.freeAotBlk)
+	env.Done = true
+	mrb.AotEnvRelease(env)
+	if got := len(mrb.c.freeAotBlk) - free; got != 1 {
+		t.Fatalf("pooled %d blocks, want 1", got)
+	}
+	if len(env.blocks) != 1 || &env.blocks[0].p != kept.proc() {
+		t.Fatalf("escaped block not kept with its env")
+	}
+	r, err := mrb.Funcall(kept, "call")
+	if err != nil || r != IntValue(1) {
+		t.Fatalf("escaped block call = %v, %v", r, err)
+	}
+}

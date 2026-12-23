@@ -53,6 +53,16 @@ func AotNextPkgID() int { return int(nextAotPkgID.Add(1) - 1) }
 type AotCref struct {
 	Class Value
 	Up    *AotCref
+	cls   *RClass // Class as a class, filled by class()
+}
+
+// class is Class as *RClass (nil when it is not a class or module),
+// cached: a block made under this cref takes it as its target class.
+func (cr *AotCref) class() *RClass {
+	if cr.cls == nil {
+		cr.cls = cr.Class.Class()
+	}
+	return cr.cls
 }
 
 // AotCtx is the method level context a method shares with its blocks.
@@ -77,8 +87,10 @@ type AotEnv struct {
 	// escaped: a block made with this env (or an inner one) may outlive the
 	// frame (proc.go escapeProc); otherwise AotEnvRelease reuses the env
 	escaped bool
-	// blocks made with this env (AotBlockSig), reused with it
-	blocks []*aotBlockProc
+	// blocks made with this env (AotBlockSig), reused with it; blocksBuf
+	// holds the first few without a separate allocation
+	blocks    []*aotBlockProc
+	blocksBuf [4]*aotBlockProc
 }
 
 // aotBlockProc is a compiled block's Proc and state in one allocation.
@@ -836,7 +848,7 @@ func (mrb *MrbState) AotDefineVMMethod(target Value, mid MrbSym, cx *AotCtx, cod
 	if cx != nil && !cx.DefTarget.IsNil() {
 		p.tc = cx.DefTarget.Class()
 	} else if cx != nil && cx.Cref != nil {
-		p.tc = cx.Cref.Class.Class()
+		p.tc = cx.Cref.class()
 	}
 	p.flags |= procScope | procStrict | procCref
 	vis := VisPublic

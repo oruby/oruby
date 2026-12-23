@@ -303,7 +303,7 @@ func (g *CodeGen) typedArityOf(u *IRepUnit) (int, bool) {
 	if inf == nil {
 		return 0, false
 	}
-	if a, ok := g.compiledArity[inf.fn]; ok {
+	if a, ok := g.compiledArity[inf.fn]; ok && !g.fixedBlockParam[inf.fn] {
 		return a, true
 	}
 	if inf.kind != kindMethod || inf.vmMethod || len(u.Instructions) == 0 || g.typedUnitFor(u) == u {

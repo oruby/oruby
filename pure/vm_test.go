@@ -11,6 +11,34 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// a fixed-arity entry with an &blk parameter keeps the blocks it stores
+	{"block-param-fixed-arity", `
+class Keeper
+  def initialize; @kept = []; end
+  def keep(&blk) = (@kept << blk; blk)
+  def keep2(a, b, &blk)
+    @kept << blk
+    a + b + (blk ? blk.call : 0)
+  end
+  def fwd(x, &blk) = keep2(x, 1, &blk)
+  def run = @kept.compact.map(&:call)
+end
+k = Keeper.new
+3.times { |i| k.keep { i * 10 } }
+p k.keep2(1, 2) { 100 }
+p k.fwd(5) { 7 }
+p k.keep
+p k.run
+p k.method(:keep2).arity, k.method(:keep2).parameters
+begin; k.keep2(1); rescue ArgumentError => e; p e.message; end
+`, `103
+13
+nil
+[0, 10, 20, 100, 7]
+2
+[[:req, :a], [:req, :b], [:block, :blk]]
+"wrong number of arguments (given 1, expected 2)"
+`},
 	// MRI 4.1 output (mri_compat_test.go has them too); here also compiled
 	{"const-missing", `
 module M

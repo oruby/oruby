@@ -21,9 +21,15 @@ func poisonAotEnv(env *AotEnv) {
 	env.R = nil
 	env.Done = true
 	for _, bp := range env.blocks {
-		bp.bd.fn = func(*MrbState, Value, []Value, Value, *AotCtx, *AotEnv) (Value, error) {
-			panic("pure: compiled block used after its frame returned (missed escape)")
-		}
+		poisonAotBlock(bp)
+	}
+}
+
+// poisonAotBlock makes a compiled block that AotEnvRelease would reuse
+// panic when it is called again.
+func poisonAotBlock(bp *aotBlockProc) {
+	bp.bd.fn = func(*MrbState, Value, []Value, Value, *AotCtx, *AotEnv) (Value, error) {
+		panic("pure: compiled block used after its frame returned (missed escape)")
 	}
 }
 

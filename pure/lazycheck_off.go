@@ -13,4 +13,5 @@ func poisonAotEnv(env *AotEnv) {}
 
 func checkLive(p *RProc) {}
 
-func checkLiveEnv(e *REnv) {}
+func checkLiveEnv(e *REnv)            {}
+func poisonAotBlock(bp *aotBlockProc) {}

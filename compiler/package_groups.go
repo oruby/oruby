@@ -64,7 +64,39 @@ func rewriteTableRefs(s string) string {
 	s = symUseRe.ReplaceAllString(s, "_t.Syms[$1]")
 	s = strUseRe.ReplaceAllString(s, "_t.Strs[$1]")
 	s = icUseRe.ReplaceAllString(s, "_t.ICs[$1]")
-	return s
+	return dropUnusedPkgTables(s)
+}
+
+const pkgTablesPrologue = "\t_t := mrb.AotPkg(aotPkgID)\n\t_ = _t\n"
+
+var pkgTablesUseRe = regexp.MustCompile(`\b_t\b`)
+
+// dropUnusedPkgTables removes the package-table load from the functions in
+// s that read no symbol, string or cache from it, so a small method does
+// not pay a load it never uses.
+func dropUnusedPkgTables(s string) string {
+	if !strings.Contains(s, pkgTablesPrologue) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for len(s) > 0 {
+		// one top-level function (or what precedes the first) at a time
+		end := strings.Index(s[1:], "\nfunc ")
+		if end < 0 {
+			end = len(s)
+		} else {
+			end += 2
+		}
+		chunk := s[:end]
+		s = s[end:]
+		if i := strings.Index(chunk, pkgTablesPrologue); i >= 0 &&
+			len(pkgTablesUseRe.FindAllStringIndex(chunk, 3)) == 2 {
+			chunk = chunk[:i] + chunk[i+len(pkgTablesPrologue):]
+		}
+		b.WriteString(chunk)
+	}
+	return b.String()
 }
 
 // planGroups packs the modules into packages of about size modules, keeping
@@ -235,7 +267,7 @@ func (g *CodeGen) localizeTables(texts []string) (out []string, vars, initBody s
 			k, _ := strconv.Atoi(s[4:])
 			return "_t.ICs[" + strconv.Itoa(icLocal[k]) + "]"
 		})
-		out[i] = t
+		out[i] = dropUnusedPkgTables(t)
 	}
 
 	vars = "var aotPkgID = oruby.AotNextPkgID()\n\n"
