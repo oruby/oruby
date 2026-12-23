@@ -8,7 +8,7 @@ import (
 // AotCallKeywordPairs sends literal keyword pairs. Methods compiled to read
 // pairs can consume them directly. All other dispatch uses Ruby's keyword Hash.
 func (mrb *MrbState) AotCallKeywordPairs(self, recv Value, mid MrbSym, args, pairs []Value, blk Value, fcall bool, ic *AotIC) (Value, error) {
-	entry := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
+	entry := mrb.aotLookupIC(ic, mrb.ClassOf(recv), mid)
 	if am := entry.m.aot; am != nil && am.keywordPairs && !am.r2kw && (fcall || entry.vis == VisPublic) &&
 		(blk.IsNil() || blk.Type() == MrbTTProc) && uniqueSymbolPairs(pairs) {
 		// The generated prologue takes the pairs before it can run Ruby.

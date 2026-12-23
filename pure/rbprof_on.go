@@ -284,7 +284,7 @@ func rbProfSample(mrb *MrbState, w int, leaf MrbSym) {
 		}
 	}
 	if fr := c.aotFrames; len(fr) > 0 {
-		top := fr[len(fr)-1]
+		top := fr[len(fr)-1].source()
 		rbProfAot[fmt.Sprintf("%s:%d %s", top.file, top.line, top.label)] += w
 	}
 	// the folded stack, root first, compiled frames after the VM frame
@@ -299,8 +299,9 @@ func rbProfSample(mrb *MrbState, w int, leaf MrbSym) {
 			}
 			st = append(st, rbProfID(mrb, f))
 		}
-		for aot < len(c.aotFrames) && c.aotFrames[aot].ci == i {
-			k := [2]string{c.aotFrames[aot].file, c.aotFrames[aot].label}
+		for aot < len(c.aotFrames) && int(c.aotFrames[aot].ci) == i {
+			sf := c.aotFrames[aot].source()
+			k := [2]string{sf.file, sf.label}
 			id, ok := rbProfAotID[k]
 			if !ok {
 				id = int32(len(rbProfNames))

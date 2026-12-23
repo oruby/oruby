@@ -22,11 +22,11 @@ import (
 // cls at cls.serial under name mid, and, when it is a compiled method that
 // can be called directly (no per-call context), that method.
 type aotEntry struct {
-	cls    *RClass
-	am     *aotMethod // m.aot when callable directly, else nil
-	owner  *RClass
-	m      Method
-	serial uint32
+	cls     *RClass
+	am      *aotMethod // m.aot when callable directly, else nil
+	owner   *RClass
+	m       Method
+	serial  uint32
 	mid     MrbSym
 	vis     uint8
 	goArgc  uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
@@ -130,7 +130,25 @@ func (mrb *MrbState) aotInit(ic *AotIC, klass *RClass) *aotEntry {
 // aotLookup returns the cache entry for mid on receiver class cls: ic's, or
 // for a site without one (ic nil) the state's method cache's. The entry is
 // read before the call it leads to (a nested call may refill a shared one).
+// aotLookupIC is aotLookup for a call site: the site's first entry is
+// checked first, the rest out of line (AotCall0IC/1IC/2IC write it out).
+// ic must not be nil: a call without a site passes aotNoSite.
+func (mrb *MrbState) aotLookupIC(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
+	if ic.cls == cls && ic.serial == cls.serial && ic.mid == mid {
+		return &ic.aotEntry
+	}
+	return mrb.aotLookup(ic, cls, mid)
+}
+
+// aotNoSite is the site of calls that have none (AotCall0, ...): it is
+// never filled, so aotLookupIC's check fails and aotLookup uses the shared
+// method cache.
+var aotNoSite AotIC
+
 func (mrb *MrbState) aotLookup(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
+	if ic == &aotNoSite {
+		ic = nil
+	}
 	if callProfEnabled {
 		mrb.callProfCount(cls, mid)
 	}
@@ -167,6 +185,11 @@ func (mrb *MrbState) aotLookup(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
 			}
 		}
 		e.fill(mrb, cls, mid)
+		if aotNoCache || callProfEnabled {
+			// never matches aotLookupIC's inline check, so every call
+			// comes here (to be looked up again, or counted)
+			e.serial = ^cls.serial
+		}
 	}
 	return e
 }
@@ -221,7 +244,7 @@ func (mrb *MrbState) AotCallN(self, recv Value, mid MrbSym, blk Value, fcall boo
 	}
 	st := mrb.aot
 	args, mark := st.aotArgs(vals...)
-	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
+	e := mrb.aotLookupIC(ic, mrb.ClassOf(recv), mid)
 	res, err := mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, blk, fcall, false)
 	st.release(mark)
 	return res, err
@@ -245,7 +268,7 @@ func (mrb *MrbState) AotCallSplat(self, recv Value, mid MrbSym, ary, kw, blk Val
 	} else {
 		st.argBuf = append(st.argBuf, ary)
 	}
-	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
+	e := mrb.aotLookupIC(ic, mrb.ClassOf(recv), mid)
 	hasKw := kw.Type() == MrbTTHash && kw.hash().size() > 0
 	if callProfEnabled && hasKw {
 		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfKw)
@@ -282,7 +305,7 @@ func (mrb *MrbState) AotKwSrc(x Value) Value {
 // AotAryLitHash is `[vals...].hash` without the Array while Array#hash is
 // the builtin (the site's cache says so); false: make the Array and send.
 func (mrb *MrbState) AotAryLitHash(ic *AotIC, vals ...Value) (Value, bool) {
-	e := mrb.aotLookup(ic, mrb.arrayClass, mrb.sym.hash)
+	e := mrb.aotLookupIC(ic, mrb.arrayClass, mrb.sym.hash)
 	if e.m.special != methodAryHash {
 		return nilValue, false
 	}
@@ -315,17 +338,17 @@ func (mrb *MrbState) AotYieldN(blk Value, vals ...Value) (Value, error) {
 
 // AotCall0 calls a method without arguments.
 func (mrb *MrbState) AotCall0(self, recv Value, mid MrbSym, fcall bool) (Value, error) {
-	return mrb.AotCall0IC(self, recv, mid, fcall, nil)
+	return mrb.AotCall0IC(self, recv, mid, fcall, &aotNoSite)
 }
 
 // AotCall1 calls a method with one argument.
 func (mrb *MrbState) AotCall1(self, recv Value, mid MrbSym, a Value, fcall bool) (Value, error) {
-	return mrb.AotCall1IC(self, recv, mid, a, fcall, nil)
+	return mrb.AotCall1IC(self, recv, mid, a, fcall, &aotNoSite)
 }
 
 // AotCall2 calls a method with two arguments.
 func (mrb *MrbState) AotCall2(self, recv Value, mid MrbSym, a, b Value, fcall bool) (Value, error) {
-	return mrb.AotCall2IC(self, recv, mid, a, b, fcall, nil)
+	return mrb.AotCall2IC(self, recv, mid, a, b, fcall, &aotNoSite)
 }
 
 // AotCall0IC is AotCall0 through the site's inline cache ic.
@@ -333,7 +356,11 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 	if opStatEnabled {
 		opStatPaths[pathIC0]++
 	}
-	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
+	// aotLookupIC, written out: too big for the compiler to inline
+	e := &ic.aotEntry
+	if cls := mrb.ClassOf(recv); e.cls != cls || e.serial != cls.serial || e.mid != mid {
+		e = mrb.aotLookup(ic, cls, mid)
+	}
 	if fcall || e.vis == VisPublic {
 		if e.erbKind != 0 {
 			if res, ok := mrb.runErbAot0(e.erbKind, recv); ok {
@@ -477,7 +504,11 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 	if callProfEnabled && a.Type() == MrbTTHash {
 		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfOptHash)
 	}
-	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
+	// aotLookupIC, written out: too big for the compiler to inline
+	e := &ic.aotEntry
+	if cls := mrb.ClassOf(recv); e.cls != cls || e.serial != cls.serial || e.mid != mid {
+		e = mrb.aotLookup(ic, cls, mid)
+	}
 	if fcall || e.vis == VisPublic {
 		if e.erbKind != 0 {
 			if res, ok := mrb.runErbAot1(e.erbKind, recv, a); ok {
@@ -559,7 +590,11 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 	if callProfEnabled && b.Type() == MrbTTHash {
 		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfOptHash)
 	}
-	e := mrb.aotLookup(ic, mrb.ClassOf(recv), mid)
+	// aotLookupIC, written out: too big for the compiler to inline
+	e := &ic.aotEntry
+	if cls := mrb.ClassOf(recv); e.cls != cls || e.serial != cls.serial || e.mid != mid {
+		e = mrb.aotLookup(ic, cls, mid)
+	}
 	st := mrb.aot
 	if fcall || e.vis == VisPublic {
 		if e.erbKind != 0 {

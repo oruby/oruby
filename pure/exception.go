@@ -408,7 +408,7 @@ func (mrb *MrbState) captureRawBacktrace() []rawBacktraceFrame {
 	}
 	start := c.ci
 	aot := len(c.aotFrames) - 1
-	for aot >= 0 && c.aotFrames[aot].ci > start {
+	for aot >= 0 && int(c.aotFrames[aot].ci) > start {
 		aot--
 	}
 	capHint := start + 1
@@ -420,8 +420,8 @@ func (mrb *MrbState) captureRawBacktrace() []rawBacktraceFrame {
 	}
 	frames := make([]rawBacktraceFrame, 0, capHint)
 	for i := start; i >= 0; i-- {
-		for aot >= 0 && c.aotFrames[aot].ci == i {
-			af := c.aotFrames[aot].rubySourceFrame
+		for aot >= 0 && int(c.aotFrames[aot].ci) == i {
+			af := c.aotFrames[aot].source()
 			frames = append(frames, rawBacktraceFrame{
 				aot: &af,
 			})

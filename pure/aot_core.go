@@ -1769,7 +1769,7 @@ func (mrb *MrbState) aotCoreSiteOK(id AotCoreID, cls *RClass, ic *AotIC) bool {
 		return true
 	}
 	if ic != nil {
-		e := mrb.aotLookup(ic, cls, s.mid)
+		e := mrb.aotLookupIC(ic, cls, s.mid)
 		return e.m.Defined() && e.owner == s.owner && methodIdentity(e.m) == s.fn
 	}
 	return mrb.inForce(s, cls)
@@ -1913,7 +1913,7 @@ func (mrb *MrbState) AotStrBlank(recv Value, ic *AotIC) (Value, bool) {
 	if !ef.strEmptyOK {
 		return 0, false
 	}
-	e := mrb.aotLookup(ic, mrb.stringClass, ef.symBlankQ)
+	e := mrb.aotLookupIC(ic, mrb.stringClass, ef.symBlankQ)
 	if e.owner != mrb.stringClass {
 		return 0, false
 	}

@@ -2692,6 +2692,14 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 	fn := inf.fn
 	sig := "mrb *oruby.MrbState, self oruby.Value, args []oruby.Value, blk oruby.Value, cx *oruby.AotCtx, up *oruby.AotEnv"
 
+	srcLabel := inf.method
+	if inf.kind == kindTop {
+		srcLabel = "<main>"
+	}
+	if e.hasFrame && g.pure() {
+		// the file and label of its source frames, by id (AotSourcePushMeta)
+		out.WriteString(fmt.Sprintf("var %s_src = oruby.AotSourceMeta(%q, %q)\n\n", fn, e.file, srcLabel))
+	}
 	out.WriteString(fmt.Sprintf("// %s implements compiled irep %d (%s)\n", fn, unit.Index, kindName(inf.kind)))
 	if e.fixed >= 0 {
 		if plan := g.typedPlans[fn]; plan != nil {
@@ -2742,11 +2750,7 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 			firstLine = unit.Instructions[0].Line
 		}
 		if g.pure() {
-			label := inf.method
-			if inf.kind == kindTop {
-				label = "<main>"
-			}
-			out.WriteString(fmt.Sprintf("\t_fp := mrb.AotSourcePush(%q, %d, %q)\n\tdefer mrb.AotSourcePop(_fp)\n", e.file, firstLine, label))
+			out.WriteString(fmt.Sprintf("\t_fp := mrb.AotSourcePushMeta(%s_src, %d)\n\tdefer mrb.AotSourcePop(_fp)\n", fn, firstLine))
 		} else {
 			btKind := 0
 			btDepth := 0
