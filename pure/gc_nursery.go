@@ -1,7 +1,10 @@
 package pure
 
 import (
+	"fmt"
+	"os"
 	"reflect"
+	"sort"
 	"time"
 	"unsafe"
 )
@@ -112,14 +115,9 @@ func (mrb *MrbState) BeginNursery() {
 
 func (mrb *MrbState) addOldAotEnv(env *AotEnv) {
 	for ; env != nil; env = env.Up {
-		found := false
-		for _, e := range mrb.oldAotEnvs {
-			if e == env {
-				found = true
-				break
-			}
-		}
-		if !found {
+		env.gcScan = true
+		if !env.gcOld {
+			env.gcOld = true
 			mrb.oldAotEnvs = append(mrb.oldAotEnvs, env)
 		}
 	}
@@ -150,8 +148,11 @@ func (mrb *MrbState) resetNurseryState() {
 	mrb.dirtyAotSlots = mrb.dirtyAotSlots[:0]
 	mrb.oldDataMarker = mrb.oldDataMarker[:0]
 	mrb.oldDataReflect = mrb.oldDataReflect[:0]
+	for _, env := range mrb.oldAotEnvs {
+		env.gcOld = false
+	}
+	clear(mrb.oldAotEnvs)
 	mrb.oldAotEnvs = mrb.oldAotEnvs[:0]
-	var seenAotEnv map[*AotEnv]struct{}
 	for id := uint32(1); id < n; id++ {
 		b := mrb.objs[id]
 		if b == nil {
@@ -162,11 +163,8 @@ func (mrb *MrbState) resetNurseryState() {
 			p := (*RProc)(unsafe.Pointer(b))
 			if p.aot != nil && p.aot.env != nil {
 				for env := p.aot.env; env != nil; env = env.Up {
-					if seenAotEnv == nil {
-						seenAotEnv = make(map[*AotEnv]struct{}, 32)
-					}
-					if _, ok := seenAotEnv[env]; !ok {
-						seenAotEnv[env] = struct{}{}
+					if !env.gcOld {
+						env.gcOld, env.gcScan = true, true
 						mrb.oldAotEnvs = append(mrb.oldAotEnvs, env)
 					}
 				}
@@ -174,6 +172,9 @@ func (mrb *MrbState) resetNurseryState() {
 		case MrbTTCData:
 			d := (*RData)(unsafe.Pointer(b))
 			if d.Data == nil {
+				continue
+			}
+			if _, ok := d.Data.(GCLeaf); ok {
 				continue
 			}
 			if _, ok := d.Data.(gcMarker); ok {
@@ -184,6 +185,45 @@ func (mrb *MrbState) resetNurseryState() {
 				mrb.oldDataReflect = append(mrb.oldDataReflect, oldDataReflectEntry{id: id, plan: plan})
 			}
 		}
+	}
+	if gcOldStat {
+		mrb.printOldRoots()
+	}
+}
+
+// gcOldStat (ORUBY_GC_OLDSTAT=1) prints, at each nursery reset, the old
+// objects every minor collection scans as roots (no write barrier): Data
+// marked by reflection or gcMarker, by Go type, and compiled environments.
+var gcOldStat = os.Getenv("ORUBY_GC_OLDSTAT") == "1"
+
+func (mrb *MrbState) printOldRoots() {
+	count := map[string]int{}
+	for _, e := range mrb.oldDataReflect {
+		if b := mrb.objs[e.id]; b != nil {
+			count["reflect "+reflect.TypeOf((*RData)(unsafe.Pointer(b)).Data).String()]++
+		}
+	}
+	for _, id := range mrb.oldDataMarker {
+		if b := mrb.objs[id]; b != nil {
+			count["marker "+reflect.TypeOf((*RData)(unsafe.Pointer(b)).Data).String()]++
+		}
+	}
+	vals := 0
+	for _, env := range mrb.oldAotEnvs {
+		vals += len(env.R)
+	}
+	fmt.Fprintf(os.Stderr, "gc-oldstat: objs=%d aotEnvs=%d envVals=%d reflect=%d marker=%d\n",
+		len(mrb.objs), len(mrb.oldAotEnvs), vals, len(mrb.oldDataReflect), len(mrb.oldDataMarker))
+	keys := make([]string, 0, len(count))
+	for k := range count {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return count[keys[i]] > count[keys[j]] })
+	for i, k := range keys {
+		if i == 15 {
+			break
+		}
+		fmt.Fprintf(os.Stderr, "gc-oldstat:   %6d %s\n", count[k], k)
 	}
 }
 
@@ -445,7 +485,9 @@ func (mrb *MrbState) MinorGC() {
 			}
 		case MrbTTCData:
 			d := (*RData)(unsafe.Pointer(b))
-			if gm, ok := d.Data.(gcMarker); ok {
+			if _, ok := d.Data.(GCLeaf); ok {
+				// no Values
+			} else if gm, ok := d.Data.(gcMarker); ok {
 				gm.gcMark(markVal)
 			} else if gm, ok := d.Data.(GCMarker); ok {
 				gm.GCMark(markVal)
@@ -574,7 +616,14 @@ func (mrb *MrbState) MinorGC() {
 		}
 	}
 	for _, env := range mrb.oldAotEnvs {
-		markVals(env.R)
+		// a finished frame's env changes only through AotWBVal: scan it
+		// while its frame runs, after a nursery store, and until a scan
+		// finds no nursery value in it
+		if env.gcScan || !env.Done {
+			sawNursery = false
+			markVals(env.R)
+			env.gcScan = sawNursery || !env.Done
+		}
 		markVal(env.Ary)
 		for _, bp := range env.blocks {
 			if bp != nil {

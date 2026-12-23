@@ -45,6 +45,26 @@ type pureMutex struct {
 	owner *RFiber
 }
 
+// gcMark marks the owning fiber (the GC scans the fiber itself), not
+// what reflection would walk through it.
+func (m *pureMutex) gcMark(mark func(Value)) {
+	if m.owner != nil {
+		mark(m.owner.val)
+	}
+}
+
+func (m *pureMonitor) gcMark(mark func(Value)) {
+	if m.owner != nil {
+		mark(m.owner.val)
+	}
+}
+
+func (cv *rubyCondition) gcMark(mark func(Value)) {
+	if cv.monitor != nil {
+		cv.monitor.gcMark(mark)
+	}
+}
+
 func (m *pureMutex) locked() bool {
 	return m.owner != nil && m.owner.status != FiberTerminated
 }

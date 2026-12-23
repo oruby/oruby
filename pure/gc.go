@@ -91,6 +91,13 @@ type GCMarker interface {
 	GCMark(mark func(Value))
 }
 
+// GCLeaf may be implemented by RData.Data values that hold no Ruby Values
+// (a compiled regexp): the collectors skip them, and a minor collection
+// does not scan them as old roots.
+type GCLeaf interface {
+	GCLeaf()
+}
+
 func (mrb *MrbState) initHeap() {
 	stateMu.Lock()
 	var sid uint16
@@ -146,6 +153,9 @@ func (mrb *MrbState) closeHeap() {
 	mrb.nurseryWeakFstrings = nil
 	mrb.oldDataMarker = nil
 	mrb.oldDataReflect = nil
+	for _, env := range mrb.oldAotEnvs {
+		env.gcOld = false
+	}
 	mrb.oldAotEnvs = nil
 	mrb.gcReflectSeen = nil
 	mrb.remembered = nil
@@ -748,7 +758,9 @@ func (mrb *MrbState) FullGC() {
 			}
 		case MrbTTCData:
 			d := (*RData)(unsafe.Pointer(b))
-			if m, ok := d.Data.(gcMarker); ok {
+			if _, ok := d.Data.(GCLeaf); ok {
+				// no Values
+			} else if m, ok := d.Data.(gcMarker); ok {
 				m.gcMark(gm.markVal)
 			} else if m, ok := d.Data.(GCMarker); ok {
 				m.GCMark(gm.markVal)

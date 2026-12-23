@@ -91,6 +91,10 @@ type AotEnv struct {
 	// holds the first few without a separate allocation
 	blocks    []*aotBlockProc
 	blocksBuf [4]*aotBlockProc
+	// gcOld: in MrbState.oldAotEnvs, which minor collections scan as roots;
+	// gcScan: the next one must scan it (its frame still runs, a nursery
+	// value was stored in it since, or the last scan saw one)
+	gcOld, gcScan bool
 }
 
 // aotBlockProc is a compiled block's Proc and state in one allocation.
@@ -1007,8 +1011,14 @@ func (mrb *MrbState) AotKeep(v Value) {}
 // AotWB is the write barrier of an env register file (nothing to do).
 func (mrb *MrbState) AotWB(env *AotEnv) {}
 
-// AotWBVal is AotWB for a stored value (nothing to do).
-func (mrb *MrbState) AotWBVal(env *AotEnv, v Value) {}
+// AotWBVal is the write barrier of a store into an enclosing frame's
+// env (SETUPVAR): a nursery value makes the next minor collection scan
+// the env if it is old.
+func (mrb *MrbState) AotWBVal(env *AotEnv, v Value) {
+	if v&7 == 0 && v != 0 && uint32(v>>8) >= mrb.nurseryStart && mrb.nurseryStart != 0 {
+		env.gcScan = true
+	}
+}
 
 // AotHasHook is typed code's safepoint, polled at loop back edges: a time
 // slice ends in place; true when the typed code must leave for the generic

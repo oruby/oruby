@@ -147,6 +147,9 @@ type Regexp struct {
 	toSCache string
 }
 
+// GCLeaf tells pure's collectors that a Regexp holds no Ruby Values.
+func (*Regexp) GCLeaf() {}
+
 // RegexpError is a pattern compile error; the gem raises it as RegexpError.
 type RegexpError struct{ msg string }
 
