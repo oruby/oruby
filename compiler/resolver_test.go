@@ -602,13 +602,17 @@ func testPureAOTOrbCallerLocations(t *testing.T, lazy, method bool, lines [3]int
 	bundle := oruby.NewOrbBuilder(oruby.OrbHdrDebugInfo)
 	resolver := NewDependencyResolver(mrb, nil)
 	for name, source := range map[string]string{
-		"app.rb":    "require_relative 'loader'\nrequire_relative 'bridge'\nrequire_relative 'feature'\n",
+		"app.rb":    "require_relative 'loader'\nrequire_relative 'bridge'\nrequire_relative 'vmb'\nrequire_relative 'feature'\n",
 		"loader.rb": "def locate\n  caller_locations(0, 3).map { |loc| [loc.path, loc.lineno] }\nend\n",
 		"bridge.rb": "def bridge\n  locate\nend\n",
+		"vmb.rb":    "class VmB\n  B = binding\n  def x = 1\nend\nVM_PATH = __FILE__\n",
 		"feature.rb": `raise __FILE__ unless __FILE__ == "/@orb/0/feature.rb"
 actual = bridge
 expected = [["/@orb/0/loader.rb", LOADER], ["/@orb/0/bridge.rb", BRIDGE], ["/@orb/0/feature.rb", FEATURE]]
 raise actual.inspect unless actual == expected
+# vmb.rb runs as bytecode with compiled methods (AotRunVMMethods): its
+# __FILE__ is the bundle path too, the key of the string evals recorded at boot
+raise VM_PATH unless VM_PATH == "/@orb/0/vmb.rb" && VmB.new.x == 1
 `,
 	} {
 		source = strings.NewReplacer("LOADER", strconv.Itoa(lines[0]), "BRIDGE", strconv.Itoa(lines[1]), "FEATURE", strconv.Itoa(lines[2])).Replace(source)
@@ -643,7 +647,8 @@ raise actual.inspect unless actual == expected
 	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte(mod), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	run := exec.Command("go", "run", "-p", "1", "-mod=mod", "./main")
+	// (oruby_pure: a program with VM files links the Go JSON gem)
+	run := exec.Command("go", "run", "-p", "1", "-mod=mod", "-tags", "oruby_pure", "./main")
 	run.Dir = work
 	run.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
 	if out, err := run.CombinedOutput(); err != nil {

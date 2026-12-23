@@ -923,6 +923,11 @@ func (mrb *MrbState) AotRunVMMethods(codeBase64, file string, methods []AotVMMet
 	if err != nil {
 		return nilValue, mrb.aotPend(err)
 	}
+	// its __FILE__ and frames name the file as a mounted bundle's do (the
+	// string evals recorded at boot are keyed by that path)
+	if old := lb.Irep.FirstFilename(); old != "" && file != "" && old != file {
+		relocateIrep(lb.Irep, old, file)
+	}
 	for i := range methods {
 		m := &methods[i]
 		ir := lb.Irep
