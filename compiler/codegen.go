@@ -2461,6 +2461,7 @@ type unitEmitter struct {
 	litArg              map[int]string  // SEND `<<` / `safe_append=` index -> pre-interned literal Value
 	litStr              map[int]string  // SEND `safe_append=` index -> raw Go string literal
 	skipIns             map[int]bool    // instructions folded into litArg
+	litCat              map[int]string  // STRCAT index -> the literal its operand was (foldLiteralCat)
 	targets             map[int]bool    // offsets which may get a label
 	refs                map[string]bool // referenced labels
 	stubs               map[string][]int
@@ -4254,6 +4255,41 @@ func (e *unitEmitter) foldLiteralAppend(idx int, ins Instruction, proto, rawStr 
 	return true
 }
 
+// foldLiteralCat recognizes the literal piece of an interpolation: STRING
+// into R[a+1] (and its chilled marker), then STRCAT R[a]. R[a+1] is scratch
+// above the expression once STRCAT consumes it (as foldLiteralAppend
+// relies on for a SEND's argument), so on the pure runtime the STRCAT
+// appends the shared literal's bytes and no String is made for it.
+func (e *unitEmitter) foldLiteralCat(idx int, ins Instruction, proto string) bool {
+	if !e.g.pure() || ins.A == 0 {
+		return false
+	}
+	insns := e.u.Instructions
+	j := idx + 1
+	skip := -1
+	if j < len(insns) && insns[j].Op == OpDEBUG && insns[j].A == ins.A && insns[j].B == oruby.AotChilledLiteralTag && insns[j].C <= 1 {
+		if e.targets[insns[j].Offset] {
+			return false
+		}
+		skip = j
+		j++
+	}
+	if j >= len(insns) || e.targets[insns[j].Offset] || insns[j].Op != OpSTRCAT || insns[j].A+1 != ins.A {
+		return false
+	}
+	if e.litCat == nil {
+		e.litCat = map[int]string{}
+	}
+	if e.skipIns == nil {
+		e.skipIns = map[int]bool{}
+	}
+	e.litCat[j] = proto
+	if skip >= 0 {
+		e.skipIns[skip] = true
+	}
+	return true
+}
+
 // foldFrozenLiteral recognizes a frozen literal, "lit".-@ (prism.go's
 // frozen_string_literal rewrite): STRING, its chilled marker, then SEND0 of
 // -@ on the same register. On the pure runtime it becomes one
@@ -4339,12 +4375,19 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 				strVal = s
 			}
 		}
-		if e.foldLiteralAppend(idx, ins, g.internStr(strVal), strVal) || e.foldFrozenLiteral(idx, ins, g.internStr(strVal)) {
+		if e.foldLiteralAppend(idx, ins, g.internStr(strVal), strVal) || e.foldFrozenLiteral(idx, ins, g.internStr(strVal)) ||
+			e.foldLiteralCat(idx, ins, g.internStr(strVal)) {
 			break
 		}
 		e.w("\tr[%d] = mrb.AotStrDup(%s)\n", a, g.internStr(strVal))
 
 	case OpSTRCAT:
+		if lit, ok := e.litCat[idx]; ok {
+			// a literal piece of an interpolation: its bytes are appended
+			// from the shared literal, no String made for it
+			e.w("\tif !mrb.AotStrConcatInPlace(r[%d], %s) {\n\t\tmrb.AotOp(oruby.AotOpStrCat, r[%d], mrb.AotStrDup(%s), mrb.NilValue(), 0)\n\t\t%s\n\t}\n", a, lit, a, lit, e.chk(idx))
+			break
+		}
 		e.w("\tif r[%d].Type() != oruby.MrbTTString || !aotStrCat(mrb, r[%d], r[%d]) {\n\t\tmrb.AotOp(oruby.AotOpStrCat, r[%d], r[%d], mrb.NilValue(), 0)\n\t\t%s\n\t}\n", a, a, a+1, a, a+1, e.chk(idx))
 
 	case OpSYMBOL:

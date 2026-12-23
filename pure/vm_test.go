@@ -55,6 +55,36 @@ r << [Base, Sub, Outer, Mix, Base].map { rd2(_1) }
 p r
 `, `[1, [:base_y, :none], 2, [:sub_y, :none], [:sub_y, :mix], [:base_y, :mix], [:missing, :Nope], [:missing, :Nope], 3, ["Base", "Sub", "Outer", "Mix", "Base"]]
 `},
+	// Array#join of Strings is built at its size (joinStrings)
+	{"join-strings", `class MyS < String; end
+p [%w[a b c].join, %w[a b c].join("-"), [].join(","), ["x"].join(","), ["é", "ü"].join("ß"), [MyS.new("m"), "n"].join("+")]
+p [[1, "a", :b, nil].join("|"), ["a", ["b", ["c"]]].join("/"), ["a", 2].join]
+j = %w[a b].join(","); j << "!"; p [j, j.frozen?, %w[a b].join.class]
+a = ["x"]; a << a
+p((a.join rescue $!.class))
+`, `["abc", "a-b-c", "", "x", "éßü", "m+n"]
+["1|a|b|", "a/b/c", "a2"]
+["a,b!", false, String]
+ArgumentError
+`},
+	// interpolation: compiled literal pieces append from the shared literal
+	{"interp-literal-cat", `class Tos; def to_s = "T!"; end
+class MyS < String; end
+def f(b, d) = "a#{b}c#{d}e"
+r = []
+r << f(1, :x) << f(nil, "y") << f(Tos.new, 2.5) << f(MyS.new("s"), [1])
+r << "é#{1}ü#{"ß"}ø"
+s = f(1, 2); s << "!"; r << s
+r << f(1, 2).frozen?
+r << "#{1}#{2}#{3}" << "lit only" << "#{}x"
+t = <<~H
+  line #{1 + 1} of #{"heredoc"}
+  end
+H
+r << t
+p r
+`, `["a1cxe", "acye", "aT!c2.5e", "asc[1]e", "é1üßø", "a1c2e!", false, "123", "lit only", "x", "line 2 of heredoc\nend\n"]
+`},
 	// [x, *a] appends a's elements without copying a first; const_defined?
 	// and defined?(Const) make no [file, line]
 	{"splat-cat", `a = [1, 2]
