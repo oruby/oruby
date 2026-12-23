@@ -408,13 +408,16 @@ func (f *SSAFunc) lowerInsn(b *SSABlock, idx int, ins Instruction) {
 	}
 }
 
+// ARYCAT (a new Array when R[a] is nil), ARYSPLAT and HASHCAT (AotKwSrc
+// may put R[a+1] itself in R[a]) replace R[a]: a MOVE from it after them
+// must not see the value before (a LOADNIL forwarded made [*a] nil).
 func insWritesRegA(op Opcode) bool {
 	switch op {
 	case OpNOP, OpJMP, OpJMPIF, OpJMPNOT, OpJMPNIL, OpJMPUW,
 		OpRETURN, OpRETURN_BLK, OpRETSELF, OpRETNIL, OpRETTRUE, OpRETFALSE,
 		OpBREAK, OpRAISEIF, OpSTOP, OpENTER, OpDEBUG, OpERR,
 		OpSETGV, OpSETSV, OpSETIV, OpSETCV, OpSETCONST, OpSETMCNST, OpSETUPVAR,
-		OpSETIDX, OpARYPUSH, OpARYCAT, OpARYSPLAT, OpHASHADD, OpHASHCAT,
+		OpSETIDX, OpARYPUSH, OpHASHADD,
 		OpDEF, OpTDEF, OpSDEF, OpALIAS, OpUNDEF, OpCLASS, OpMODULE, OpEXEC, OpMETHOD:
 		return false
 	default:

@@ -55,6 +55,36 @@ r << [Base, Sub, Outer, Mix, Base].map { rd2(_1) }
 p r
 `, `[1, [:base_y, :none], 2, [:sub_y, :none], [:sub_y, :mix], [:base_y, :mix], [:missing, :Nope], [:missing, :Nope], 3, ["Base", "Sub", "Outer", "Mix", "Base"]]
 `},
+	// [x, *a] appends a's elements without copying a first; const_defined?
+	// and defined?(Const) make no [file, line]
+	{"splat-cat", `a = [1, 2]
+b = [0, *a]
+b << 9
+p [b, a]
+c = [*a, *a, 3]
+p c
+class Sp; def to_a = [7, 8]; end
+p [0, *Sp.new, *nil, *5]
+d = [*a]
+d << 1
+p [a, d]
+def f(*r) = r
+p f(1, *a)
+p f(*a, 2)
+x = a
+p [*x, *x].size
+module CD; X = 1; end
+class CDK; include CD; end
+p [CD.const_defined?(:X), CDK.const_defined?(:X), CDK.const_defined?(:X, false), CDK.const_defined?(:Nope), defined?(CD::X), defined?(CD::Nope)]
+`, `[[0, 1, 2, 9], [1, 2]]
+[1, 2, 1, 2, 3]
+[0, 7, 8, 5]
+[[1, 2], [1, 2, 1]]
+[1, 1, 2]
+[1, 2, 2]
+4
+[true, true, false, false, "constant", nil]
+`},
 	// send/__send__/public_send: compiled sites dispatch the named method (aotSend)
 	{"send-dispatch", `class S
   def pub(a = 0, *r, k: 1, &b) = [a, r, k, b ? b.call : nil]

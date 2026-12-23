@@ -173,3 +173,24 @@ C.new.run(10)
 		t.Fatalf("expected typed functions for helper and run, got TypedMethods=%v", c.TypedMethods)
 	}
 }
+
+// TestSSAKeepsMovesAfterAryCat: ARYCAT, ARYSPLAT and HASHCAT replace R[a],
+// so a MOVE from it after them is not the LOADNIL before ([*a] was nil).
+func TestSSAKeepsMovesAfterAryCat(t *testing.T) {
+	for _, op := range []Opcode{OpARYCAT, OpARYSPLAT, OpHASHCAT} {
+		u := &IRepUnit{
+			Name: "cat", NLocals: 3, NRegs: 5,
+			Instructions: []Instruction{
+				{Offset: 0, Op: OpLOADNIL, A: 3, Next: 2},
+				{Offset: 2, Op: OpMOVE, A: 4, B: 1, Next: 5},
+				{Offset: 5, Op: op, A: 3, Next: 7},
+				{Offset: 7, Op: OpMOVE, A: 2, B: 3, Next: 10},
+				{Offset: 10, Op: OpRETURN, A: 2, Next: 12},
+			},
+		}
+		OptimizeUnitSSA(u)
+		if in := u.Instructions[3]; in.Op != OpMOVE || in.B != 3 {
+			t.Fatalf("%v: the MOVE after it became %v", op, in)
+		}
+	}
+}
