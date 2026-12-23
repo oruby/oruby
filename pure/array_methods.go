@@ -429,6 +429,9 @@ func (mrb *MrbState) initArray() {
 		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
 			sep = a[0].String()
 		}
+		if v, ok := mrb.joinStrings(self.ary().a, sep); ok {
+			return v
+		}
 		var sb strings.Builder
 		var seen []*RArray
 		var join func(v Value) error
@@ -1958,4 +1961,34 @@ func aryFlatten(mrb *MrbState, items []Value, depth int, seen map[*RArray]bool) 
 		changed = true
 	}
 	return out, changed, nil
+}
+
+// joinStrings is Array#join of elements that are all Strings: the result
+// is built once at its size, with no builder, closure or seen list.
+func (mrb *MrbState) joinStrings(elems []Value, sep string) (Value, bool) {
+	n := 0
+	for _, e := range elems {
+		if e.Type() != MrbTTString {
+			return nilValue, false
+		}
+		n += len(e.str().b)
+	}
+	if len(elems) > 1 {
+		n += len(sep) * (len(elems) - 1)
+	}
+	s := mrb.allocStr()
+	buf := s.b[:0]
+	if cap(buf) < n {
+		buf = make([]byte, 0, n)
+	}
+	for i, e := range elems {
+		if i > 0 {
+			buf = append(buf, sep...)
+		}
+		buf = append(buf, e.str().b...)
+	}
+	s.b = buf
+	s.tt = MrbTTString
+	s.setClass(mrb.stringClass)
+	return mrb.registerObj(&s.RBasic), true
 }
