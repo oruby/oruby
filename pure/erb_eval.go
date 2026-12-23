@@ -12,7 +12,7 @@ const AotERBMethodPlaceholder = "__oruby_erb_template__"
 
 // Action View derives the method name from the template path, a process-local
 // hash and an object ID. Only the declared name may vary between builds.
-var erbMethodHeader = regexp.MustCompile(`\A(?:[ \t]*#[^\n]*\n)*[ \t]*def[ \t]+(_[a-z_]+_erb___?[0-9]+_[0-9]+)\(`)
+var erbMethodHeader = regexp.MustCompile(`\A(?:[ \t]*#[^\n]*\n)*[ \t]*def[ \t]+(_[a-z0-9_]+_erb___?[0-9]+_[0-9]+)\(`)
 
 // AotNormalizeERB returns a template's source with a stable declaration name,
 // and the original name to use when defining the method.
