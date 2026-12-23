@@ -30,6 +30,31 @@ r << K::X
 p r
 `, `[:ax, :by, :ax, :by, [3, :ay, :bx, 2], :k, :k, NameError, 1]
 `},
+	// Base::Name sites cache per base class and constant serial (AotScopedConstGetIC)
+	{"scoped-const-cache", `module Outer; X = 1; end
+class Base; Y = :base_y; end
+class Sub < Base; end
+module Mix; Z = :mix; end
+def rd(k) = [k::Y, (k::Z rescue :none)]
+r = []
+r << Outer::X << rd(Sub)
+Outer.send(:remove_const, :X); Outer.const_set(:X, 2)
+r << Outer::X
+Sub.const_set(:Y, :sub_y)
+r << rd(Sub)
+Sub.include(Mix)
+r << rd(Sub)
+Sub.send(:remove_const, :Y)
+r << rd(Sub)
+class Base; def self.const_missing(n) = [:missing, n]; end
+r << Sub::Nope << Sub::Nope
+r << 3.times.map { |i| [Outer, Base][i % 2]::const_get(:X) rescue :err }.size
+def rd2(k) = k::Q
+[Base, Sub, Outer, Mix].each { |k| k.const_set(:Q, k.name) }
+r << [Base, Sub, Outer, Mix, Base].map { rd2(_1) }
+p r
+`, `[1, [:base_y, :none], 2, [:sub_y, :none], [:sub_y, :mix], [:base_y, :mix], [:missing, :Nope], [:missing, :Nope], 3, ["Base", "Sub", "Outer", "Mix", "Base"]]
+`},
 	// send/__send__/public_send: compiled sites dispatch the named method (aotSend)
 	{"send-dispatch", `class S
   def pub(a = 0, *r, k: 1, &b) = [a, r, k, b ? b.call : nil]

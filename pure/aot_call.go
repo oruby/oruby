@@ -98,6 +98,7 @@ type aotICExt struct {
 	ivc  ivCache       // attr_reader / attr_writer slot
 	init aotEntry      // Class#new: initialize of the class last made
 	cc   aotConstEntry // OpGETCONST inline cache
+	mc   aotScopedConst // OpGETMCNST (Base::Name) inline cache
 	// poly holds the lookups for further receiver classes of a site that
 	// sees several (filled in turn, next): a polymorphic inline cache
 	poly [3]aotEntry

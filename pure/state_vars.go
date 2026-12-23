@@ -198,6 +198,8 @@ func (mrb *MrbState) SetAutoload(c *RClass, k MrbSym, path string) {
 	}
 	mrb.autoloads[c][k] = path
 	mrb.pinNursery(c.val)
+	// a cached read of k that found it further out is stale
+	mrb.constSerial++
 }
 
 // GetAutoload returns the registered autoload path for c::k, if any.
@@ -237,6 +239,9 @@ func (mrb *MrbState) triggerAutoload(c *RClass, k MrbSym) error {
 			mrb.autoloading[key] = true
 			_, err := mrb.Funcall(mrb.topSelf, "require", mrb.StrNew(p))
 			delete(mrb.autoloading, key)
+			// a read of k from inside the file, cached while it loaded,
+			// found k further out (or the load failed): read it again
+			mrb.constSerial++
 			if err == nil && am[k] == p {
 				delete(am, k)
 			}

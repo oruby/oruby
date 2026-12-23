@@ -884,6 +884,49 @@ func (mrb *MrbState) AotConstGet(cx *AotCtx, sym MrbSym) Value {
 	return v
 }
 
+// aotScopedConst caches Base::Name for one site: the base class and the
+// constant serial it was read at.
+type aotScopedConst struct {
+	base   *RClass
+	sym    MrbSym
+	serial uint32
+	val    Value
+}
+
+// AotScopedConstGetIC is Base::Name (OpGETMCNST) behind the site's cache.
+// A singleton-class base is not cached: extending its object need not
+// move the constant serial.
+func (mrb *MrbState) AotScopedConstGetIC(base Value, sym MrbSym, ic *AotIC) Value {
+	k := base.Class()
+	if k != nil && ic.ext != nil {
+		if mc := &ic.ext.mc; mc.base == k && mc.sym == sym && mc.serial == mrb.constSerial {
+			return mc.val
+		}
+	}
+	if k == nil {
+		return mrb.AotOp(AotOpConstGet, base, nilValue, nilValue, sym)
+	}
+	v, err := mrb.constGetOptErr(k, sym)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
+		return nilValue
+	}
+	if v.IsUndef() {
+		// const_missing's answer is not cached: it runs for each read
+		v, err = mrb.constMissing(k, sym)
+		if err != nil {
+			mrb.exc = mrb.errExc(err)
+		}
+		return v
+	}
+	if k.tt != MrbTTSClass {
+		mrb.pinNursery(v)
+		mrb.pinNursery(k.val)
+		ic.ensureExt().mc = aotScopedConst{base: k, sym: sym, serial: mrb.constSerial, val: v}
+	}
+	return v
+}
+
 // AotConstGetIC looks a constant up using a per-call-site inline cache.
 func (mrb *MrbState) AotConstGetIC(cx *AotCtx, sym MrbSym, ic *AotIC) Value {
 	var cref *AotCref

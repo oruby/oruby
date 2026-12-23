@@ -555,6 +555,8 @@ func (mrb *MrbState) FullGC() {
 						for cr := ic.ext.cc.cref; cr != nil; cr = cr.Up {
 							gm.markVal(cr.Class)
 						}
+						gm.markClass(ic.ext.mc.base)
+						gm.markVal(ic.ext.mc.val)
 					}
 				}
 			}

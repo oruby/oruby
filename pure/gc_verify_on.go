@@ -280,6 +280,8 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 						for cr := ic.ext.cc.cref; cr != nil; cr = cr.Up {
 							vm.markVal(cr.Class, 0, "aot.ic.ext.cc.cref")
 						}
+						vm.markClass(ic.ext.mc.base, 0, "aot.ic.ext.mc.base")
+						vm.markVal(ic.ext.mc.val, 0, "aot.ic.ext.mc.val")
 					}
 				}
 			}

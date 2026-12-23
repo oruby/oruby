@@ -4739,7 +4739,13 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpSETCONST:
 		e.w("\tmrb.AotConstSet(cx, %s, r[%d])\n\t%s\n", e.sym(e.symAt(uint32(ins.B))), a, e.chk(idx))
 	case OpGETMCNST:
-		e.w("\tr[%d] = mrb.AotOp(oruby.AotOpConstGet, r[%d], mrb.NilValue(), mrb.NilValue(), %s)\n\t%s\n", a, a, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+		if g.pure() {
+			icIdx := g.icCount
+			g.icCount++
+			e.w("\tr[%d] = mrb.AotScopedConstGetIC(r[%d], %s, &_ic_%d)\n\t%s\n", a, a, e.sym(e.symAt(uint32(ins.B))), icIdx, e.chk(idx))
+		} else {
+			e.w("\tr[%d] = mrb.AotOp(oruby.AotOpConstGet, r[%d], mrb.NilValue(), mrb.NilValue(), %s)\n\t%s\n", a, a, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+		}
 	case OpSETMCNST:
 		e.w("\tmrb.AotOp(oruby.AotOpConstSet, r[%d], r[%d], mrb.NilValue(), %s)\n\t%s\n", a+1, a, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
 
