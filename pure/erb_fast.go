@@ -842,13 +842,6 @@ func invokeErbAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		mrb.c.stack[base] = recv
 		return stNext
 	}
-	switch {
-	case acid == classIDOf(ef.safeBufCls):
-	case acid != classIDOf(mrb.stringClass):
-	case !ef.strToSOK:
-	case !ef.strHtmlSafeNOK:
-	default:
-	}
 	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
@@ -1458,7 +1451,7 @@ func (mrb *MrbState) erbStrHtmlSafe(recv Value) (Value, bool) {
 	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || ef.safeBufCls == nil || !ef.checkSafeBuf(mrb) {
 		return 0, false
 	}
-	sv := mrb.StrNewBytes(cloneBytes(recv.str().b))
+	sv := mrb.StrNewBytes(recv.str().b)
 	sb := sv.str()
 	sb.setClass(ef.safeBufCls)
 	if recv.str().flags&strFlagBinary != 0 {
@@ -2199,7 +2192,7 @@ func (mrb *MrbState) erbI18nBackendTranslate(recv Value, args []Value) (Value, b
 	if bytes.Contains(sb, []byte("%{")) {
 		return 0, false
 	}
-	res := mrb.StrNewBytes(cloneBytes(sb))
+	res := mrb.StrNewBytes(sb)
 	res.str().flags |= entry.str().flags & strFlagBinary
 	return res, true
 }

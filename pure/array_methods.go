@@ -425,13 +425,14 @@ func (mrb *MrbState) initArray() {
 	}, ArgsOpt(2))
 	mrb.Funcall(ac.Value(), "alias_method", SymbolValue(mrb.Intern("reduce")), SymbolValue(mrb.Intern("inject")))
 	mrb.DefineMethodV(ac, "join", func(mrb *MrbState, self Value) Value {
-		sep := ""
+		var sepb []byte
 		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
-			sep = a[0].String()
+			sepb = a[0].str().b
 		}
-		if v, ok := mrb.joinStrings(self.ary().a, sep); ok {
+		if v, ok := mrb.joinStrings(self.ary().a, sepb); ok {
 			return v
 		}
+		sep := string(sepb)
 		var sb strings.Builder
 		var seen []*RArray
 		var join func(v Value) error
@@ -1965,7 +1966,7 @@ func aryFlatten(mrb *MrbState, items []Value, depth int, seen map[*RArray]bool) 
 
 // joinStrings is Array#join of elements that are all Strings: the result
 // is built once at its size, with no builder, closure or seen list.
-func (mrb *MrbState) joinStrings(elems []Value, sep string) (Value, bool) {
+func (mrb *MrbState) joinStrings(elems []Value, sep []byte) (Value, bool) {
 	n := 0
 	for _, e := range elems {
 		if e.Type() != MrbTTString {

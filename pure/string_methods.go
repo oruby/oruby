@@ -1716,8 +1716,17 @@ func strLength(mrb *MrbState, self Value) Value {
 
 func appendBytesSmart(dst, src []byte) []byte {
 	need := len(dst) + len(src)
-	if need > cap(dst) && len(dst) >= 2048 && need < 16384 {
-		b := make([]byte, need, 16384)
+	if need > cap(dst) && len(dst) >= 2048 {
+		// a buffer that is growing (an ERB output buffer) doubles: Go's
+		// append grows a large slice by ~1.25x, copying it many times
+		c := 16384
+		if need >= c {
+			c = 2 * cap(dst)
+			if c < need {
+				c = need
+			}
+		}
+		b := make([]byte, need, c)
 		copy(b, dst)
 		copy(b[len(dst):], src)
 		return b
