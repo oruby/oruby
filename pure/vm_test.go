@@ -11,6 +11,43 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// call sites that see many receiver classes, and singleton receivers
+	{"megamorphic-sites", `classes = (1..10).map { |i| Class.new { define_method(:k) { i } } }
+def call_k(o) = o.k
+objs = classes.map(&:new)
+p 3.times.map { objs.map { |o| call_k(o) }.sum }
+classes[4].define_method(:k) { :redefined }
+p objs.map { |o| call_k(o) }
+module Extra; def k = :extra; end
+classes[7].include(Extra)
+classes[8].prepend(Extra)
+p objs.map { |o| call_k(o) }
+class Base; def who = :base; end
+def call_who(o) = o.who
+a, b, c = Base.new, Base.new, Base.new
+a.singleton_class; b.singleton_class
+p [call_who(a), call_who(b), call_who(c)]
+def a.who = :a_own
+p [call_who(a), call_who(b), call_who(c)]
+module Ext; def who = :ext; end
+b.extend(Ext)
+p [call_who(a), call_who(b), call_who(c)]
+class Base; def who = :base2; end
+p [call_who(a), call_who(b), call_who(c)]
+ms = (1..12).map { |i| Class.new(Base) }
+p ms.map { |k| call_who(k.new) }.uniq
+ms[3].define_method(:who) { :sub }
+p ms.map { |k| call_who(k.new) }.uniq
+`, `[55, 55, 55]
+[1, 2, 3, 4, :redefined, 6, 7, 8, 9, 10]
+[1, 2, 3, 4, :redefined, 6, 7, 8, :extra, 10]
+[:base, :base, :base]
+[:a_own, :base, :base]
+[:a_own, :ext, :base]
+[:a_own, :ext, :base2]
+[:base2]
+[:base2, :sub]
+`},
 	// compiled frames keep the line of each call (one line write per line)
 	{"source-lines", `def where = caller_locations(1, 1)[0].lineno
 def id(x) = x

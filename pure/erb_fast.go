@@ -9,6 +9,8 @@ import (
 )
 
 type erbFastState struct {
+	// pickMids: the method names pickErbAotKind can answer for
+	pickMids    map[MrbSym]struct{}
 	init        bool
 	constSerial uint32
 
@@ -209,6 +211,10 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symAtAcronyms = mrb.Intern("@acronyms")
 		e.symAtInstances = mrb.Intern("@__instances__")
 		e.symEn = mrb.Intern("en")
+		e.pickMids = map[MrbSym]struct{}{}
+		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings} {
+			e.pickMids[m] = struct{}{}
+		}
 	}
 	if e.constSerial == mrb.constSerial {
 		return
@@ -420,6 +426,13 @@ func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) ui
 		return erbAotNone
 	}
 	ef := &mrb.erbFast
+	if ef.init {
+		// most fills (a cache miss at a call site) are for other names:
+		// no class lookups (refresh) for them
+		if _, ok := ef.pickMids[mid]; !ok {
+			return erbAotNone
+		}
+	}
 	ef.refresh(mrb)
 	switch cls {
 	case mrb.stringClass:
