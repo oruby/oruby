@@ -180,6 +180,18 @@ type RClass struct {
 	// classes that include it. Weak, so an anonymous or singleton class can
 	// still be collected.
 	dependents []weak.Pointer[RClass]
+	// kindOf caches IsKindOf answers for objects of this class, keyed on
+	// the module and on serial, which moves whenever the ancestry does
+	// (methodsChanged on include/prepend/extend): Rails models have long
+	// chains that a negative kind_of?/=== otherwise walks to the end.
+	kindOf     [4]kindOfEntry
+	kindOfNext uint8
+}
+
+type kindOfEntry struct {
+	mod    *RClass
+	serial uint32
+	is     bool
 }
 
 const resolvedInlineCap = 2
@@ -1152,8 +1164,9 @@ func (mrb *MrbState) prependedTo(c, mod *RClass) bool {
 }
 
 func (mrb *MrbState) includes(c, mod *RClass) bool {
+	id := classIDOf(mod)
 	for k := c; k != nil; k = k.super {
-		if k == mod || (k.tt == MrbTTIClass && k.classID == classIDOf(mod)) {
+		if k == mod || (k.tt == MrbTTIClass && k.classID == id) {
 			return true
 		}
 	}
@@ -1163,7 +1176,38 @@ func (mrb *MrbState) includes(c, mod *RClass) bool {
 // IsKindOf reports whether v is an instance of c or of a subclass, or
 // includes module c (mrb_obj_is_kind_of).
 func (mrb *MrbState) IsKindOf(v Value, c *RClass) bool {
-	return mrb.includes(mrb.ClassOf(v), c)
+	return mrb.kindOf(mrb.ClassOf(v), c)
+}
+
+// kindOf is includes behind k's kindOf cache. Short chains are walked:
+// a hit in the first few ancestors costs less than the cache.
+func (mrb *MrbState) kindOf(k, mod *RClass) bool {
+	id := classIDOf(mod)
+	n := k
+	for i := 0; i < 4; i++ {
+		if n == nil {
+			return false
+		}
+		if n == mod || (n.tt == MrbTTIClass && n.classID == id) {
+			return true
+		}
+		n = n.super
+	}
+	for i := range k.kindOf {
+		if e := &k.kindOf[i]; e.mod == mod && e.serial == k.serial {
+			return e.is
+		}
+	}
+	is := false
+	for ; n != nil; n = n.super {
+		if n == mod || (n.tt == MrbTTIClass && n.classID == id) {
+			is = true
+			break
+		}
+	}
+	k.kindOf[k.kindOfNext&3] = kindOfEntry{mod: mod, serial: k.serial, is: is}
+	k.kindOfNext++
+	return is
 }
 
 // Ancestors lists c's ancestry (Module#ancestors).
