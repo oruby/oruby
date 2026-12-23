@@ -11,6 +11,9 @@ import (
 type erbFastState struct {
 	// pickMids: the method names pickErbAotKind can answer for
 	pickMids    map[MrbSym]struct{}
+	// pickBits is pickMids as a bitset by symbol, which aotEntry.fill
+	// reads before it calls pickErbAotKind
+	pickBits []uint64
 	init        bool
 	constSerial uint32
 
@@ -214,6 +217,10 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.pickMids = map[MrbSym]struct{}{}
 		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings} {
 			e.pickMids[m] = struct{}{}
+			if w := int(m >> 6); w >= len(e.pickBits) {
+				e.pickBits = append(e.pickBits, make([]uint64, w+1-len(e.pickBits))...)
+			}
+			e.pickBits[m>>6] |= 1 << (m & 63)
 		}
 	}
 	if e.constSerial == mrb.constSerial {
@@ -420,6 +427,17 @@ const (
 	erbAotParseContentType
 	erbAotCamelize1
 )
+
+// erbPickable reports whether pickErbAotKind may answer for mid: false
+// for most names once the names are known.
+func (mrb *MrbState) erbPickable(mid MrbSym) bool {
+	ef := &mrb.erbFast
+	if !ef.init {
+		return true
+	}
+	w := int(mid >> 6)
+	return w < len(ef.pickBits) && ef.pickBits[w]&(1<<(mid&63)) != 0
+}
 
 func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) uint8 {
 	if !m.Defined() || cls == nil || ((m.Proc == nil || m.Proc.irep == nil) && m.aot == nil) {

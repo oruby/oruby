@@ -38,7 +38,10 @@ func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 		opStatPaths[pathFill]++
 	}
 	m, owner := mrb.FindMethod(cls, mid)
-	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner, erbKind: mrb.pickErbAotKind(cls, owner, mid, m)}
+	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner}
+	if mrb.erbPickable(mid) {
+		e.erbKind = mrb.pickErbAotKind(cls, owner, mid, m)
+	}
 	if mrb.nurseryStart != 0 && (mrb.isNurseryVal(cls.val) ||
 		(owner != nil && mrb.isNurseryVal(owner.val)) ||
 		(m.Proc != nil && mrb.isNurseryVal(m.Proc.val))) {
