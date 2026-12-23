@@ -5072,6 +5072,9 @@ func (e *unitEmitter) methodSig(u *IRepUnit) string {
 	if e.g.pure() && keywordPairMethod(u) {
 		s = strings.TrimSuffix(s, "}") + ", KeywordPairs: true}"
 	}
+	if e.g.pure() {
+		s = e.g.withTrivialBody(s, u)
+	}
 	if e.inf.erbEval && u.File != "" && len(u.Instructions) > 0 {
 		s = fmt.Sprintf("%s, File: %q, Line: %d}", strings.TrimSuffix(s, "}"), u.File, u.Instructions[0].Line)
 	}
@@ -5424,4 +5427,66 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 	}
 	generic("\t")
 	e.w("\t%s\n", e.errChk(idx))
+}
+
+// withTrivialBody adds u's trivialBody shape to signature literal sig.
+func (g *CodeGen) withTrivialBody(sig string, u *IRepUnit) string {
+	switch body, iv := trivialBody(u); body {
+	case "":
+		return sig
+	case "AotBodyIvarNil":
+		return fmt.Sprintf("%s, Body: oruby.%s, BodyIV: %q}", strings.TrimSuffix(sig, "}"), body, iv)
+	default:
+		return fmt.Sprintf("%s, Body: oruby.%s}", strings.TrimSuffix(sig, "}"), body)
+	}
+}
+
+// trivialBody names the pure runtime's AotBody* shape of method u when its
+// body only returns true, false, self or @x.nil? (and the instance variable
+// for the last): the idioms that check a method's result (erb_fast.go
+// methodReturnsConstBool & co.) cannot read a compiled method's bytecode.
+// The patterns are the ones irepReturnsConstBool and co. match.
+func trivialBody(u *IRepUnit) (string, string) {
+	if len(u.Children) != 0 || len(u.Catch) != 0 {
+		return "", ""
+	}
+	var ops []Instruction
+	for _, ins := range u.Instructions {
+		if ins.Op != OpNOP {
+			ops = append(ops, ins)
+		}
+	}
+	if len(ops) < 2 || ops[0].Op != OpENTER || ops[0].A != 0 {
+		return "", ""
+	}
+	switch len(ops) {
+	case 2:
+		switch ops[1].Op {
+		case OpRETTRUE:
+			return "AotBodyTrue", ""
+		case OpRETFALSE:
+			return "AotBodyFalse", ""
+		case OpRETSELF:
+			return "AotBodySelf", ""
+		}
+	case 3:
+		if ops[2].Op != OpRETURN || ops[1].A != ops[2].A {
+			return "", ""
+		}
+		switch ops[1].Op {
+		case OpLOADTRUE:
+			return "AotBodyTrue", ""
+		case OpLOADFALSE:
+			return "AotBodyFalse", ""
+		case OpLOADSELF:
+			return "AotBodySelf", ""
+		}
+	case 4:
+		iv, send, ret := ops[1], ops[2], ops[3]
+		if iv.Op == OpGETIV && send.Op == OpSEND0 && ret.Op == OpRETURN && iv.A == send.A && send.A == ret.A &&
+			int(iv.B) < len(u.Syms) && int(send.B) < len(u.Syms) && u.Syms[send.B] == "nil?" {
+			return "AotBodyIvarNil", u.Syms[iv.B]
+		}
+	}
+	return "", ""
 }

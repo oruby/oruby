@@ -129,7 +129,22 @@ type AotSig struct {
 	KeywordPairs bool // the generated prologue can consume literal keyword pairs
 	File         string
 	Line         int
+	// Body is the shape of a trivial method body the compiler saw (AotBody*),
+	// for the idioms that check what a method returns (erb_fast.go); BodyIV
+	// names the instance variable of AotBodyIvarNil
+	Body   uint8
+	BodyIV string
 }
+
+// Trivial method bodies (AotSig.Body), as irepReturnsConstBool,
+// irepReturnsSelf and irepReturnsIvarNil recognize them in bytecode.
+const (
+	AotBodyNone    uint8 = iota
+	AotBodyTrue          // only returns true
+	AotBodyFalse         // only returns false
+	AotBodySelf          // only returns self
+	AotBodyIvarNil       // only returns @x.nil?
+)
 
 // AotScope is the method definition scope saved by AotScopePush.
 type AotScope struct {
@@ -145,6 +160,8 @@ type AotScope struct {
 
 // aotMethod is a compiled method: what a Method of kind "compiled" calls.
 type aotMethod struct {
+	body   uint8 // AotSig.Body
+	bodyIV MrbSym
 	// ctxc is the last AotCtx made for a call (needCtx): reused while the
 	// method name and owner are the same (an AotCtx is never written)
 	ctxc *AotCtx
@@ -676,7 +693,7 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 	if cls == nil {
 		return nil
 	}
-	am, m := newAotMethodEntry(cls, mid, cx, needCtx, fn, fast, sig)
+	am, m := mrb.newAotMethodEntry(cls, mid, cx, needCtx, fn, fast, sig)
 	vis := VisPublic
 	if !mrb.aot.defPublic {
 		if mrb.aot.scopePrivate && cls == mrb.objectClass {
@@ -716,7 +733,7 @@ func (mrb *MrbState) aotDefine(target Value, mid MrbSym, cx *AotCtx, needCtx boo
 }
 
 // newAotMethodEntry is the method table entry of compiled method fn, public.
-func newAotMethodEntry(cls *RClass, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, fast AotFastFuncs, sig AotSig) (*aotMethod, Method) {
+func (mrb *MrbState) newAotMethodEntry(cls *RClass, mid MrbSym, cx *AotCtx, needCtx bool, fn AotFunc, fast AotFastFuncs, sig AotSig) (*aotMethod, Method) {
 	am := &aotMethod{fn: fn, fn0: fast.Fn0, fn1: fast.Fn1, fn2: fast.Fn2, cx: cx, needCtx: needCtx,
 		acceptsKw: sig.Known && sig.Aspec&0x7e != 0, keywordPairs: sig.KeywordPairs, mid: mid, defClass: cls}
 	aspec := MrbAspec(sig.Aspec)
@@ -724,6 +741,10 @@ func newAotMethodEntry(cls *RClass, mid MrbSym, cx *AotCtx, needCtx bool, fn Aot
 		aspec = ArgsAny()
 	}
 	am.params, am.sigKnown = sig.Params, sig.Known
+	am.body = sig.Body
+	if sig.BodyIV != "" {
+		am.bodyIV = mrb.Intern(sig.BodyIV)
+	}
 	am.file, am.line = sig.File, sig.Line
 	var mFlags uint8
 	if needCtx {
@@ -982,7 +1003,7 @@ func (mrb *MrbState) vmCompiledMethod(cls *RClass, mid MrbSym, p *RProc) Method 
 		}
 		cx = &AotCtx{Cref: cref}
 	}
-	_, m := newAotMethodEntry(cls, mid, cx, b.needCtx, b.fn, b.fast, b.sig)
+	_, m := mrb.newAotMethodEntry(cls, mid, cx, b.needCtx, b.fn, b.fast, b.sig)
 	return m
 }
 

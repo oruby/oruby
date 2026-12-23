@@ -10,10 +10,10 @@ import (
 
 type erbFastState struct {
 	// pickMids: the method names pickErbAotKind can answer for
-	pickMids    map[MrbSym]struct{}
+	pickMids map[MrbSym]struct{}
 	// pickBits is pickMids as a bitset by symbol, which aotEntry.fill
 	// reads before it calls pickErbAotKind
-	pickBits []uint64
+	pickBits    []uint64
 	init        bool
 	constSerial uint32
 
@@ -287,7 +287,7 @@ func (e *erbFastState) checkString(mrb *MrbState) {
 	me, _ := mrb.FindMethod(sc, e.symEmptyQ)
 	e.strEmptyOK = me.special == methodStrEmptyP
 	mh, _ := mrb.FindMethod(sc, e.symHtmlSafeQ)
-	e.strHtmlSafeNOK = mh.Proc != nil && mh.Proc.irep != nil && irepReturnsConstBool(mh.Proc.irep, false)
+	e.strHtmlSafeNOK = methodReturnsConstBool(mh, false)
 }
 
 func (e *erbFastState) checkSafeBuf(mrb *MrbState) bool {
@@ -300,10 +300,10 @@ func (e *erbFastState) checkSafeBuf(mrb *MrbState) bool {
 		ms, _ := mrb.FindMethod(sc, e.symHtmlSafeQ)
 		mt, _ := mrb.FindMethod(sc, e.symToS)
 		e.safeBufOK, e.safeBufUnsafeIV = false, 0
-		if mt.Proc != nil && mt.Proc.irep != nil && irepReturnsSelf(mt.Proc.irep) && ms.Proc != nil && ms.Proc.irep != nil {
-			if irepReturnsConstBool(ms.Proc.irep, true) {
+		if methodReturnsSelf(mt) {
+			if methodReturnsConstBool(ms, true) {
 				e.safeBufOK = true
-			} else if iv, ok := irepReturnsIvarNil(ms.Proc.irep, e.symNilQ); ok {
+			} else if iv, ok := methodReturnsIvarNil(ms, e.symNilQ); ok {
 				// Rails 7.1+: html_safe? is @html_unsafe.nil?
 				e.safeBufOK, e.safeBufUnsafeIV = true, iv
 			}
@@ -464,7 +464,7 @@ func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) ui
 				return erbAotStrPresent
 			}
 		case ef.symHtmlSafeQ:
-			if m.Proc != nil && m.Proc.irep != nil && irepReturnsConstBool(m.Proc.irep, false) {
+			if methodReturnsConstBool(m, false) {
 				return erbAotRetFalse
 			}
 		case ef.symHtmlSafe:
@@ -473,11 +473,11 @@ func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) ui
 			}
 		}
 	case mrb.nilClass:
-		if mid == ef.symPresentQ && m.Proc != nil && m.Proc.irep != nil && irepReturnsConstBool(m.Proc.irep, false) {
+		if mid == ef.symPresentQ && methodReturnsConstBool(m, false) {
 			return erbAotRetFalse
 		}
 	case ef.safeBufCls:
-		if mid == ef.symHtmlSafeQ && m.Proc != nil && m.Proc.irep != nil && irepReturnsConstBool(m.Proc.irep, true) {
+		if mid == ef.symHtmlSafeQ && methodReturnsConstBool(m, true) {
 			return erbAotRetTrue
 		}
 	case ef.erbUtilSC:
@@ -685,6 +685,41 @@ func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 	return rawStr, true
 }
 
+// methodReturnsConstBool reports whether m's body only returns want: its
+// bytecode, or for a compiled method the shape the compiler recorded.
+func methodReturnsConstBool(m Method, want bool) bool {
+	if m.Proc != nil && m.Proc.irep != nil {
+		return irepReturnsConstBool(m.Proc.irep, want)
+	}
+	if m.aot != nil {
+		if want {
+			return m.aot.body == AotBodyTrue
+		}
+		return m.aot.body == AotBodyFalse
+	}
+	return false
+}
+
+// methodReturnsSelf is methodReturnsConstBool for a body that only
+// returns self.
+func methodReturnsSelf(m Method) bool {
+	if m.Proc != nil && m.Proc.irep != nil {
+		return irepReturnsSelf(m.Proc.irep)
+	}
+	return m.aot != nil && m.aot.body == AotBodySelf
+}
+
+// methodReturnsIvarNil is irepReturnsIvarNil for a method, compiled or not.
+func methodReturnsIvarNil(m Method, nilQ MrbSym) (MrbSym, bool) {
+	if m.Proc != nil && m.Proc.irep != nil {
+		return irepReturnsIvarNil(m.Proc.irep, nilQ)
+	}
+	if m.aot != nil && m.aot.body == AotBodyIvarNil {
+		return m.aot.bodyIV, true
+	}
+	return 0, false
+}
+
 func irepReturnsConstBool(ir *Irep, want bool) bool {
 	if ir == nil || len(ir.Reps) != 0 || len(ir.Catch) != 0 {
 		return false
@@ -806,6 +841,13 @@ func invokeErbAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
 		appendHTMLEscaped(&raw.b, arg.str().b)
 		mrb.c.stack[base] = recv
 		return stNext
+	}
+	switch {
+	case acid == classIDOf(ef.safeBufCls):
+	case acid != classIDOf(mrb.stringClass):
+	case !ef.strToSOK:
+	case !ef.strHtmlSafeNOK:
+	default:
 	}
 	return fallbackErbInvoker(mrb, cc, a, recv)
 }

@@ -265,6 +265,7 @@ func (g *CodeGen) emitVMStub(b *bytes.Buffer, mod *ModuleUnit) {
 		if keywordPairMethod(m.unit) {
 			sig = strings.TrimSuffix(sig, "}") + ", KeywordPairs: true}"
 		}
+		sig = g.withTrivialBody(sig, m.unit) // the VM tier is pure only
 		fast := ""
 		if f := g.fastFuncsArg(inf.fn); f != "" {
 			fast = ", Fast: " + strings.TrimPrefix(f, ", ")

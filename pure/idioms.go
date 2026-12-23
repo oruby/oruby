@@ -47,7 +47,7 @@ type idiomSite struct {
 
 // irepConst reports whether the method's Ruby body only returns want.
 func (s *idiomSite) irepConst(want bool) bool {
-	return s.m.Proc != nil && s.m.Proc.irep != nil && irepReturnsConstBool(s.m.Proc.irep, want)
+	return methodReturnsConstBool(s.m, want)
 }
 
 // definedIn reports whether the method found is the one mod defines.
