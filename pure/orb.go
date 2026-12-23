@@ -375,28 +375,42 @@ func (mrb *MrbState) orbAppRootDir() string {
 		return env
 	}
 	cwd, cwdErr := os.Getwd()
+	if cwdErr == nil && cwd != "" && cwd == mrb.orbAppRootCwd {
+		return mrb.orbAppRootAt
+	}
+	root, sure := orbProbeAppRoot(cwd, cwdErr)
+	if sure && cwdErr == nil && cwd != "" {
+		mrb.orbAppRootCwd, mrb.orbAppRootAt = cwd, root
+	}
+	return root
+}
+
+// orbProbeAppRoot finds the app root; sure is false for the fallback
+// answers, which a directory created later (Rails makes tmp/) can change,
+// so they are not cached.
+func orbProbeAppRoot(cwd string, cwdErr error) (root string, sure bool) {
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		exeDir := filepath.Dir(exe)
 		tmpDir := filepath.Clean(os.TempDir())
 		isTest := strings.HasSuffix(exe, ".test") || (tmpDir != "" && strings.HasPrefix(filepath.Clean(exeDir), tmpDir))
 		if isTest {
 			if cwdErr == nil && cwd != "" {
-				return cwd
+				return cwd, true
 			}
-			return exeDir
+			return exeDir, false
 		}
 		if dirHasAppMarker(exeDir) {
-			return exeDir
+			return exeDir, true
 		}
 		if cwdErr == nil && dirHasAppMarker(cwd) {
-			return cwd
+			return cwd, true
 		}
-		return exeDir
+		return exeDir, false
 	}
 	if cwdErr == nil && cwd != "" {
-		return cwd
+		return cwd, false
 	}
-	return "."
+	return ".", false
 }
 
 func stripOrbVirtualRel(p string) (string, bool) {
