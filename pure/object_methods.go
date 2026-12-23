@@ -202,6 +202,9 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "remove_instance_variable", func(mrb *MrbState, self Value) Value {
 		sym := mrb.symArg(mrb.GetArgsFirst())
+		if n := mrb.Name(sym); len(n) < 2 || n[0] != '@' || n[1] == '@' {
+			return mrb.RaiseError(mrb.errorf(mrb.nameError, "'%s' is not allowed as an instance variable name", n))
+		}
 		if t := mrb.basicIV(self.basic()); t != nil {
 			if v, ok := t.del(mrb, sym); ok {
 				return v

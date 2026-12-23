@@ -11,6 +11,25 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// one attr_reader/attr_writer site reaching readers of different
+	// variables on objects of one shape; class-level ivar reads
+	{"ivar-cache-names", `class A; attr_accessor :x, :y; def initialize = (@x = :ax; @y = :ay); end
+class B; attr_accessor :y, :x; def initialize = (@x = :bx; @y = :by); end
+class A; alias foo x; alias foo= x=; end
+class B; alias foo y; alias foo= y=; end
+def rd(o) = o.foo
+def wr(o, v) = (o.foo = v)
+a, b = A.new, B.new
+r = [rd(a), rd(b), rd(a), rd(b)]
+wr(a, 1); wr(b, 2); wr(a, 3)
+r << [a.x, a.y, b.x, b.y]
+class K; @civ = :k; X = 1; def self.civ = @civ; end
+r << K.civ << K.civ
+begin; K.remove_instance_variable(:X); rescue NameError => e; r << e.class; end
+r << K::X
+p r
+`, `[:ax, :by, :ax, :by, [3, :ay, :bx, 2], :k, :k, NameError, 1]
+`},
 	// send/__send__/public_send: compiled sites dispatch the named method (aotSend)
 	{"send-dispatch", `class S
   def pub(a = 0, *r, k: 1, &b) = [a, r, k, b ? b.call : nil]

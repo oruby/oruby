@@ -316,6 +316,14 @@ type ivCache struct {
 	shape    *shape
 	idx      int32
 	from, to *shape
+	// shape2/idx2: getIV's second entry, for a read site that sees two
+	// shapes (Rails objects of one class built in different orders)
+	shape2 *shape
+	idx2   int32
+	// name is the variable getIV's entries are for: an attr_reader call
+	// site can reach readers of different variables, and shapes are
+	// shared between classes
+	name MrbSym
 }
 
 // objectIVs returns the variable table of v when v is a plain object.
@@ -328,16 +336,30 @@ func objectIVs(v Value) *ivTable {
 
 // getIV reads name from self through cache ic.
 func (mrb *MrbState) getIV(ic *ivCache, self Value, name MrbSym) Value {
-	if self == 0 || self&7 != 0 || Type((self>>3)&0x1f) != MrbTTObject {
+	var t *ivTable
+	if self == 0 || self&7 != 0 {
 		return mrb.IVGet(self, name)
+	} else if Type((self>>3)&0x1f) == MrbTTObject {
+		t = &mrb.obj(self).ivs
+	} else if t = mrb.basicIV(self.basic()); t == nil {
+		return nilValue
 	}
-	t := &mrb.obj(self).ivs
-	if t.shape == ic.shape && t.shape != nil {
-		return t.vals[ic.idx]
+	if ic.name == name && t.shape != nil {
+		if t.shape == ic.shape {
+			return t.vals[ic.idx]
+		}
+		if t.shape == ic.shape2 {
+			return t.vals[ic.idx2]
+		}
 	}
 	i := t.shape.slot(name)
 	if i < 0 {
 		return nilValue
+	}
+	if ic.name != name {
+		ic.name, ic.shape2 = name, nil
+	} else {
+		ic.shape2, ic.idx2 = ic.shape, ic.idx
 	}
 	ic.shape, ic.idx = t.shape, int32(i)
 	return t.vals[i]
@@ -352,6 +374,9 @@ func (mrb *MrbState) setIV(ic *ivCache, self Value, name MrbSym, v Value) error 
 	t := &o.ivs
 	if o.frozen {
 		return mrb.IVSet(self, name, v)
+	}
+	if ic.name != name {
+		*ic = ivCache{name: name}
 	}
 	if t.shape == ic.shape && t.shape != nil {
 		t.vals[ic.idx] = v
