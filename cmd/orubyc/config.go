@@ -81,7 +81,12 @@ type CompilerConfig struct {
 	// the capture did, so their generated sources run compiled. Off by
 	// default: it connects to the database at boot and costs memory for
 	// little gain (Ducien: ~+2% req/s, +90 MB RSS).
-	IbisAttributeMethods bool     `yaml:"ibis_attribute_methods,omitempty"`
+	IbisAttributeMethods bool `yaml:"ibis_attribute_methods,omitempty"`
+	// Record each compiled call's source frame (file, line, method) as it
+	// runs, instead of recovering the frames of backtraces and caller from
+	// the Go stack when they are read (the default; Ducien: +3% req/s).
+	// The pure_rbprof sampler needs it (--eager-frames).
+	IbisEagerFrames      bool     `yaml:"ibis_eager_frames,omitempty"`
 	IbisSnapshot         string   `yaml:"ibis_snapshot,omitempty"`
 	IbisSnapshotMethods  []string `yaml:"ibis_snapshot_methods,omitempty"`
 	IbisSnapshotProfile  string   `yaml:"ibis_snapshot_profile,omitempty"`
@@ -604,6 +609,7 @@ func runInitSubcommand(args []string) int {
 func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	configFile := DefaultConfigFilename
 	var overrideOutput, overrideEntry, overrideTarget, overrideRuntime string
+	var overrideEagerFrames bool
 	var overrideExtMode, overrideAOTScope, overrideIbisProjections, overrideIbisEvals string
 	var overrideAOTVMFiles []string
 	var overrideGoExts, overrideCExts, overrideRBS, overrideIbisSnapshotMethods, overrideOrbSourceKeep []string
@@ -741,6 +747,8 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			overrideIbisDir = strings.TrimPrefix(a, "--ibis-dir=")
 		case a == "--ibis-rails":
 			overrideIbisRails = true
+		case a == "--eager-frames":
+			overrideEagerFrames = true
 		case a == "--check-rbs":
 			overrideCheckRBS = true
 		case a == "--embed-public":
@@ -874,6 +882,9 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideCheckRBS {
 		cfg.Compiler.CheckRBS = true
+	}
+	if overrideEagerFrames {
+		cfg.Compiler.IbisEagerFrames = true
 	}
 	if overrideAOTScope != "" {
 		cfg.Compiler.AOTScope = overrideAOTScope

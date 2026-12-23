@@ -45,7 +45,8 @@ func (mrb *MrbState) TopRun(p *RProc, self Value) (Value, error) {
 	// a compiled program requires runs in a frame of its own, or the source
 	// frames (caller, require_relative, __dir__) put the compiled caller in
 	// front of it
-	if c.ci == 0 && c.cis[0].proc == nil && len(c.aotFrames) == 0 {
+	root := c.ci == 0 && c.cis[0].proc == nil && len(c.aotFrames) == 0 && !aotLazyFrames()
+	if root {
 		ci = c.cis[0]
 		*ci = CallInfo{proc: p, tc: mrb.objectClass}
 	} else {
@@ -61,7 +62,9 @@ func (mrb *MrbState) TopRun(p *RProc, self Value) (Value, error) {
 	c.stack[ci.base] = self
 	ci.pc = 0
 	v := mrb.vmExec()
-	if saved == 0 {
+	// (a frame pushed here, the VM popped; with lazy source frames, frame 0
+	// is the compiled program's)
+	if root || saved == 0 && !aotLazyFrames() {
 		// the root frame stays for the next run, emptied; its env is closed
 		// first, as cipop does, so an at_exit block or finalizer keeps the
 		// program's locals

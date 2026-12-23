@@ -86,35 +86,21 @@ func (mrb *MrbState) AotSourcePop(index int) {
 }
 
 // walkSourceFrames merges compiled bodies and bytecode frames in Ruby call
-// order. Several direct compiled calls can share one VM frame index.
+// order, from VM frame start down. Several direct compiled calls can share
+// one VM frame index.
 func (mrb *MrbState) walkSourceFrames(start int, yield func(rubySourceFrame) bool) {
-	c := mrb.c
-	aot := len(c.aotFrames) - 1
-	for aot >= 0 && int(c.aotFrames[aot].ci) > start {
-		aot--
-	}
-	for i := start; i >= 0; i-- {
-		for aot >= 0 && int(c.aotFrames[aot].ci) == i {
-			if !yield(c.aotFrames[aot].source()) {
-				return
-			}
-			aot--
-		}
-		ci := c.cis[i]
-		if ci.proc == nil || ci.proc.irep == nil {
+	for _, it := range mrb.sourceItems() {
+		if int(it.ci) > start {
 			continue
 		}
-		ir := ci.proc.irep
-		pc := ci.pc - 1
-		if cd := mrb.irepCode(ir); cd != nil {
-			pc = cd.byteAddr(pc)
+		f := it.src
+		if it.vm {
+			var ok bool
+			if f, ok = mrb.vmSourceFrame(int(it.ci)); !ok {
+				continue
+			}
 		}
-		pc = max(pc, 0)
-		frame := rubySourceFrame{file: ir.Filename(pc), line: ir.Line(pc)}
-		if ci.mid != 0 {
-			frame.label = mrb.Name(ci.mid)
-		}
-		if !yield(frame) {
+		if !yield(f) {
 			return
 		}
 	}

@@ -15,8 +15,9 @@ import (
 	"testing"
 )
 
-// aotBuild is the binary of all compiled programs, built once per test run.
-var aotBuild struct {
+// aotBuildState is the binary of all compiled programs, built once per test
+// run.
+type aotBuildState struct {
 	once sync.Once
 	dir  string
 	bin  string
@@ -24,10 +25,16 @@ var aotBuild struct {
 	err  error
 }
 
+// aotBuild records source frames per call; aotLazyBuild recovers them from
+// the Go stack (-lazy-frames).
+var aotBuild, aotLazyBuild aotBuildState
+
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if aotBuild.dir != "" {
-		os.RemoveAll(aotBuild.dir)
+	for _, b := range []*aotBuildState{&aotBuild, &aotLazyBuild} {
+		if b.dir != "" {
+			os.RemoveAll(b.dir)
+		}
 	}
 	os.Exit(code)
 }
@@ -35,27 +42,29 @@ func TestMain(m *testing.M) {
 // aotBinary compiles runTests and benchPrograms with the AOT compiler and
 // builds them into one program: `bin NAME` runs program NAME, `bin -bench`
 // times the benchmark programs compiled and interpreted.
-func aotBinary(t *testing.T) string {
+func aotBinary(t *testing.T) string { return aotBinaryOf(t, &aotBuild, false) }
+
+func aotBinaryOf(t *testing.T, b *aotBuildState, lazy bool) string {
 	t.Helper()
-	aotBuild.once.Do(func() {
+	b.once.Do(func() {
 		dir, err := os.MkdirTemp("", "pure-aot-*")
 		if err != nil {
-			aotBuild.err = err
+			b.err = err
 			return
 		}
-		aotBuild.dir = dir
-		aotBuild.bin, aotBuild.skip, aotBuild.err = buildAOT(t, dir)
+		b.dir = dir
+		b.bin, b.skip, b.err = buildAOT(t, dir, lazy)
 	})
-	if aotBuild.skip != "" {
-		t.Skip(aotBuild.skip)
+	if b.skip != "" {
+		t.Skip(b.skip)
 	}
-	if aotBuild.err != nil {
-		t.Fatal(aotBuild.err)
+	if b.err != nil {
+		t.Fatal(b.err)
 	}
-	return aotBuild.bin
+	return b.bin
 }
 
-func buildAOT(t *testing.T, dir string) (bin, skip string, err error) {
+func buildAOT(t *testing.T, dir string, lazy bool) (bin, skip string, err error) {
 	root, err := filepath.Abs("..")
 	if err != nil {
 		return "", "", err
@@ -92,7 +101,11 @@ func buildAOT(t *testing.T, dir string) (bin, skip string, err error) {
 		if err := os.MkdirAll(filepath.Join(mod, p.pkg), 0o755); err != nil {
 			return "", "", err
 		}
-		gen := exec.Command(orc, "-runtime", "pure", "-source-frames", "-mrbc", mrbc, "-bundle=false", "-progress", "off",
+		frames := "-source-frames"
+		if lazy {
+			frames = "-lazy-frames"
+		}
+		gen := exec.Command(orc, "-runtime", "pure", frames, "-mrbc", mrbc, "-bundle=false", "-progress", "off",
 			"-pkg", p.pkg, "-o", filepath.Join(mod, p.pkg, "gen.go"), rb)
 		if out, err := gen.CombinedOutput(); err != nil {
 			return "", "", fmt.Errorf("compiling %s: %v\n%s", p.name, err, out)
@@ -216,7 +229,19 @@ func TestAOTPrograms(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short: the AOT build takes a while")
 	}
-	bin := aotBinary(t)
+	runAOTPrograms(t, aotBinary(t))
+}
+
+// TestAOTProgramsLazyFrames runs them compiled with lazy source frames,
+// recovered from the Go stack when read: the same output.
+func TestAOTProgramsLazyFrames(t *testing.T) {
+	if testing.Short() {
+		t.Skip("-short: the AOT build takes a while")
+	}
+	runAOTPrograms(t, aotBinaryOf(t, &aotLazyBuild, true))
+}
+
+func runAOTPrograms(t *testing.T, bin string) {
 	for _, tc := range runTests {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := exec.Command(bin, tc.name).CombinedOutput()

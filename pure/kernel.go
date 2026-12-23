@@ -1905,15 +1905,24 @@ func parseCallerArgs(mrb *MrbState) (start, length int, hasLen bool, err error) 
 func collectCallerFrames(mrb *MrbState, start, length int, hasLen bool) []rubySourceFrame {
 	c := mrb.c
 	var frames []rubySourceFrame
-	mrb.walkSourceFrames(c.ci-1, func(f rubySourceFrame) bool {
+	items := mrb.sourceItems()
+	for _, it := range items {
+		if int(it.ci) > c.ci-1 {
+			continue
+		}
+		f := it.src
+		if it.vm {
+			var ok bool
+			if f, ok = mrb.vmSourceFrame(int(it.ci)); !ok {
+				continue
+			}
+		}
 		if f.file == "" {
 			f.file = "-"
 		}
 		frames = append(frames, f)
-		return true
-	})
-	hasCompiledRoot := len(c.aotFrames) > 0 && c.aotFrames[0].ci == 0
-	if !hasCompiledRoot && c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
+	}
+	if !compiledRoot(items) && c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
 		wd, _ := os.Getwd()
 		frames = append(frames, rubySourceFrame{file: filepath.Join(wd, "app.rb"), line: 1, label: "<main>"})
 	}

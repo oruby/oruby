@@ -321,14 +321,14 @@ func (g *CodeGen) emitGroupPackages(files map[string]string, modules []*ModuleUn
 		put := func(name, src string) error {
 			path := grp.dir + "/" + name
 			if g.opts.NoFormat {
-				files[path] = src
+				files[path] = g.finishFile(src)
 				return nil
 			}
 			formatted, err := format.Source([]byte(src))
 			if err != nil {
 				return fmt.Errorf("formatting %s: %w\nSource:\n%s", path, err, src)
 			}
-			files[path] = string(formatted)
+			files[path] = g.finishFile(string(formatted))
 			return nil
 		}
 		if err := put("aot_helpers.go", local[0]); err != nil {

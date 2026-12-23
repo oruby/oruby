@@ -406,28 +406,15 @@ func (mrb *MrbState) captureRawBacktrace() []rawBacktraceFrame {
 	if c == nil {
 		return nil
 	}
-	start := c.ci
-	aot := len(c.aotFrames) - 1
-	for aot >= 0 && int(c.aotFrames[aot].ci) > start {
-		aot--
-	}
-	capHint := start + 1
-	if capHint < 0 {
-		capHint = 0
-	}
-	if aot >= 0 {
-		capHint += aot + 1
-	}
-	frames := make([]rawBacktraceFrame, 0, capHint)
-	for i := start; i >= 0; i-- {
-		for aot >= 0 && int(c.aotFrames[aot].ci) == i {
-			af := c.aotFrames[aot].source()
-			frames = append(frames, rawBacktraceFrame{
-				aot: &af,
-			})
-			aot--
+	items := mrb.sourceItems()
+	frames := make([]rawBacktraceFrame, 0, len(items))
+	for _, it := range items {
+		if !it.vm {
+			af := it.src
+			frames = append(frames, rawBacktraceFrame{aot: &af})
+			continue
 		}
-		ci := c.cis[i]
+		ci := c.cis[it.ci]
 		if ci.proc == nil || ci.proc.irep == nil {
 			continue
 		}

@@ -34,6 +34,7 @@ var (
 	verbose    = flag.Bool("v", false, "Verbose output")
 	pkgSize    = flag.Int("pkgsize", -1, "Split the bundle into Go packages of about N modules each (-1 = auto (>40 modules), 0 = one package)")
 	evalsFile  = flag.String("evals", "", "JSON lines of recorded string evals ({\"src\",\"file\",\"line\"}) to compile into the bundle (-runtime pure)")
+	lazyFrames = flag.Bool("lazy-frames", false, "With -source-frames: recover compiled frames from the Go stack when read instead of recording them per call")
 	srcFrames  = flag.Bool("source-frames", false, "Record compiled frames for backtraces and caller_locations (-runtime pure; on in oruby build with aot_scope: all)")
 	modulePath = flag.String("module", "", "Go import path of the -outdir package, for its group packages gNNN (default \"app\")")
 	gemsFlag   = flag.String("gems", compiler.GemsAll, "Gems to link: all, core (without the web gems: HTTP, Rack, sockets, TLS, open-uri; about 7 MB smaller) or auto (core unless the program requires them)")
@@ -278,7 +279,8 @@ func main() {
 		NoFormat:    noFormat,
 		Runtime:     *runtimeF,
 
-		PureSourceFrames: *srcFrames,
+		PureSourceFrames: *srcFrames || *lazyFrames,
+		LazySourceFrames: *lazyFrames,
 	})
 
 	var goSrc string
@@ -369,7 +371,8 @@ func main() {
 			CheckRBS:    *checkRBS,
 			Runtime:     *runtimeF,
 
-			PureSourceFrames: *srcFrames,
+			PureSourceFrames: *srcFrames || *lazyFrames,
+			LazySourceFrames: *lazyFrames,
 		})
 		goSrc, err = codegen.GenerateIrep(mrb, irep)
 		for _, d := range codegen.Diagnostics() {

@@ -33,6 +33,7 @@ type CodeGenOptions struct {
 	NoFormat         bool         // Skip go/format on generated code
 	maxGroupBytes    int
 	PureSourceFrames bool
+	LazySourceFrames bool // see Options.LazySourceFrames
 	noOrbSource      bool
 	orbSourceKeep    []string
 }
@@ -122,6 +123,21 @@ const (
 func (g *CodeGen) pure() bool { return g.opts.Runtime == RuntimePure }
 
 // runtimeImport is the import line of the runtime package.
+// lazyFrames reports whether compiled frames are recovered from the Go
+// stack (pure source frames, lazy).
+func (g *CodeGen) lazyFrames() bool {
+	return g.pure() && g.opts.PureSourceFrames && g.opts.LazySourceFrames
+}
+
+// finishFile is the last step for a generated Go file of compiled units,
+// after formatting.
+func (g *CodeGen) finishFile(src string) string {
+	if g.lazyFrames() {
+		return lazySourceTables(src)
+	}
+	return src
+}
+
 func (g *CodeGen) runtimeImport() string {
 	if g.pure() {
 		return "\toruby \"github.com/oruby/oruby/pure\"\n"
@@ -454,7 +470,7 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 
 	rawSrc := rewriteTableRefs(buf.String())
 	if g.opts.NoFormat {
-		return rawSrc, nil
+		return g.finishFile(rawSrc), nil
 	}
 	g.opts.Progress.report("format", 0, 0, fmt.Sprintf("%d bytes of Go source", len(rawSrc)))
 	formatted, err := format.Source([]byte(rawSrc))
@@ -462,7 +478,7 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 		return rawSrc, fmt.Errorf("formatting generated Go code: %w\nSource:\n%s", err, rawSrc)
 	}
 
-	return string(formatted), nil
+	return g.finishFile(string(formatted)), nil
 }
 
 // GeneratePackageFiles produces a multi-file Go package (aot_runtime.go + one
@@ -579,14 +595,14 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 			modText = rewriteTableRefs(modText)
 		}
 		if g.opts.NoFormat {
-			files[fileName] = modText
+			files[fileName] = g.finishFile(modText)
 			continue
 		}
 		formattedMod, err := format.Source([]byte(modText))
 		if err != nil {
 			return nil, fmt.Errorf("formatting module %d (%s): %w\nSource:\n%s", i, mod.RelPath, err, modText)
 		}
-		files[fileName] = string(formattedMod)
+		files[fileName] = g.finishFile(string(formattedMod))
 	}
 	g.modIntrinsics = nil
 	if grouped {
@@ -2467,6 +2483,24 @@ type unitEmitter struct {
 	readOnlyUp0         map[uint32]bool
 	envDepthShift       int
 	hasFrame            bool
+	lazyLine            int // lazy source frames: the line of the last line mark (-1: none on this path)
+}
+
+// lazyLineMark starts a Ruby line in lazy source frames: a comment that
+// lazySourceTables turns, after formatting, into the function's table from
+// Go line to Ruby line.
+const lazyLineMark = "//oruby:line "
+
+// frameLineW sets the current line of the unit's source frame.
+func (e *unitEmitter) frameLineW(frameLine string, line int) {
+	if e.g.lazyFrames() {
+		if line != e.lazyLine {
+			e.w("\t%s%d\n", lazyLineMark, line)
+			e.lazyLine = line
+		}
+		return
+	}
+	e.w("\tmrb.%s(_fp, %d)\n", frameLine, line)
 }
 
 func (e *unitEmitter) w(format string, args ...interface{}) {
@@ -2777,7 +2811,9 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		if len(unit.Instructions) > 0 && unit.Instructions[0].Line > 0 {
 			firstLine = unit.Instructions[0].Line
 		}
-		if g.pure() {
+		if g.lazyFrames() {
+			out.WriteString(fmt.Sprintf("\t%s%d\n", lazyLineMark, firstLine))
+		} else if g.pure() {
 			out.WriteString(fmt.Sprintf("\t_fp := mrb.AotSourcePushMeta(%s_src, %d)\n\tdefer mrb.AotSourcePop(_fp)\n", fn, firstLine))
 		} else {
 			btKind := 0
@@ -3013,6 +3049,11 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 	if g.pure() && len(u.Instructions) > 0 && u.Instructions[0].Line > 0 {
 		frameLineNow = u.Instructions[0].Line // AotSourcePushMeta's
 	}
+	// lazy source frames: a line mark costs nothing at run time, so every
+	// instruction's line is marked (the line of a Go stack frame is that of
+	// the mark before it in the text: a jump target needs its own)
+	lazy := g.lazyFrames() && e.hasFrame && !e.inline
+	e.lazyLine = frameLineNow
 	for idx := 0; idx < len(u.Instructions); idx++ {
 		ins := u.Instructions[idx]
 		if l := intLoops[idx]; l != nil && e.targets[ins.Offset] {
@@ -3027,6 +3068,10 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			} else {
 				e.w("L_%04d:\n", ins.Offset)
 			}
+			e.lazyLine = -1
+		}
+		if lazy && ins.Line > 0 {
+			e.frameLineW(frameLine, ins.Line)
 		}
 		if g.opts.Debug && ins.Line > 0 && ins.Op != OpENTER && (ins.Line != lastDebugLine || e.targets[ins.Offset]) {
 			e.w("\tif mrb.LineDebug() {\n\t\tmrb.TriggerDebug(\"step\", %q, %d, self, nil, r[:], _locals)\n\t}\n", e.file, ins.Line)
@@ -3036,7 +3081,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			switch ins.Op {
 			case OpSEND, OpSEND0, OpSENDB, OpSSEND, OpSSEND0, OpSSENDB, OpSUPER, OpBLKCALL, OpCLASS, OpMODULE, OpEXEC:
 				if !g.pure() || ins.Line != frameLineNow {
-					e.w("\tmrb.%s(_fp, %d)\n", frameLine, ins.Line)
+					e.frameLineW(frameLine, ins.Line)
 					frameLineNow = ins.Line
 				}
 			}
@@ -3053,7 +3098,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			if nx.Op == OpSUPER && nx.A+1 == ins.A && int(ins.A) >= u.NLocals &&
 				nx.B == argc && !e.targets[nx.Offset] {
 				if e.hasFrame && nx.Line > 0 && (!g.pure() || nx.Line != frameLineNow) {
-					e.w("\tmrb.%s(_fp, %d)\n", frameLine, nx.Line)
+					e.frameLineW(frameLine, nx.Line)
 					frameLineNow = nx.Line
 				}
 				e.w("\tr[%d], err = mrb.AotSuperForwarded(self, cx, %s, %d)\n\t%s\n",
@@ -3100,7 +3145,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 				e.w("\tif _hv, _ok := mrb.AotAryLitHash(&_ic_%d, %s); _ok {\n\t\tr[%d] = _hv\n\t} else {\n", icIdx, strings.Join(list, ", "), ins.A)
 				e.w("\tr[%d] = mrb.AotAryNew(%s)\n", ins.A, strings.Join(list, ", "))
 				if e.hasFrame && nx.Line > 0 {
-					e.w("\tmrb.%s(_fp, %d)\n", frameLine, nx.Line)
+					e.frameLineW(frameLine, nx.Line)
 				}
 				if err := e.emitIns(idx+1, nx); err != nil {
 					return err
@@ -3121,7 +3166,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 			if !e.targets[nx.Offset] && nx.Op == OpSENDB && !g.opts.Debug {
 				// the iterating call's line (its block's frames sit above it)
 				if e.hasFrame && nx.Line > 0 && (!g.pure() || nx.Line != frameLineNow) {
-					e.w("\tmrb.%s(_fp, %d)\n", frameLine, nx.Line)
+					e.frameLineW(frameLine, nx.Line)
 					frameLineNow = nx.Line
 				}
 				if e.emitBlockLoopPeephole(idx, ins, nx, child) {

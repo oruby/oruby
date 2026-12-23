@@ -34,6 +34,7 @@ type Options struct {
 	OrbVMFiles       []string     // Additional ORB paths to load through the Ruby VM
 	BoundedOrbAOT    bool         // Keep oversized ORB entries in the VM and shard large Go packages
 	PureSourceFrames bool         // Record source frames for caller_locations in pure AOT bundles
+	LazySourceFrames bool         // With PureSourceFrames: recover the frames from the Go stack when read, recording nothing per call
 	NoOrbSource      bool         // Omit .orb-source/ Ruby source entries from embedded aot_bundle.orb
 	OrbSourceKeep    []string     // Substrings of .orb-source/ paths to retain even when NoOrbSource is true
 	Evals            []EvalSource // recorded string evals compiled into the bundle (pure)
@@ -104,6 +105,7 @@ func (c *Compiler) compileIrepWithRBS(mrb *oruby.MrbState, irep oruby.MrbIrep, i
 		ModulePath:       c.opts.ModulePath,
 		NoFormat:         c.opts.NoFormat,
 		PureSourceFrames: c.opts.PureSourceFrames,
+		LazySourceFrames: c.opts.LazySourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
@@ -268,6 +270,7 @@ func (c *Compiler) CompileBundleWith(mrb *oruby.MrbState, entryFile string, extr
 		ModulePath:       c.opts.ModulePath,
 		NoFormat:         c.opts.NoFormat,
 		PureSourceFrames: c.opts.PureSourceFrames,
+		LazySourceFrames: c.opts.LazySourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 	})
@@ -327,6 +330,7 @@ func (c *Compiler) CompilePackageDir(mrb *oruby.MrbState, entryFile string, extr
 		SourceNames:      c.opts.SourceNames,
 		maxGroupBytes:    maxGroupBytes,
 		PureSourceFrames: c.opts.PureSourceFrames,
+		LazySourceFrames: c.opts.LazySourceFrames,
 		noOrbSource:      c.opts.NoOrbSource,
 		orbSourceKeep:    c.opts.OrbSourceKeep,
 		NoFormat:         c.opts.NoFormat,

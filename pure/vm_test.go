@@ -82,6 +82,66 @@ begin; a; rescue => e; p e.backtrace_locations.first(2).map(&:lineno); end
 [4, 4, 5, 6, 6, 7, 11, 13, 16, 20, 20]
 [24, 27]
 `},
+	// caller and backtraces across compiled, Go and bytecode frames (lazy source frames)
+	{"frames-mixed", `def locs(n = 2) = caller_locations(1, 8).map(&:lineno).chunk_while { |a, b| a == b }.map(&:first).first(n)
+class C
+  def via_send = send(:inner)
+  def inner = locs
+  def via_each = [1].map { |x| locs(3) }.first
+  def via_exec = instance_exec(2) { |k| locs(k) }
+  define_method(:dm) { locs(2) }
+  def method_missing(name, *) = name == :ghost ? locs(2) : super
+  def respond_to_missing?(*) = true
+  def tap_it = 1.tap { return locs(3) }
+end
+c = C.new
+p c.via_send
+p c.via_each
+p c.via_exec
+p c.dm
+p c.ghost
+p c.tap_it
+p Fiber.new { c.inner }.resume
+def boom(n) = n.zero? ? raise("x") : boom(n - 1)
+begin
+  boom(2)
+rescue => e
+  p e.backtrace_locations.first(4).map(&:lineno)
+end
+def wrap
+  yield
+rescue => e
+  e.backtrace_locations.first(1).map(&:lineno)
+end
+p wrap { [1].each { raise "y" } }
+p [3, 1, 2].sort_by { |x| locs(1)[0][0] + x }
+def outer = Array.new(1) { locs(3) }.first
+p outer
+def via_exec2(o) = o.instance_exec { Array.new(1) { locs(4) }.first }
+p via_exec2(c)
+def missing(o)
+  o.public_send(:nope_x)
+rescue NoMethodError => e
+  e.backtrace_locations.map(&:lineno).first(1)
+end
+p missing(Object.new)
+def h_each = {a: 1}.each { |k, v| return locs(3) }
+p h_each
+`, `[4, 3]
+[5, 14]
+[6, 15]
+[7, 16]
+[8, 17]
+[10, 18]
+[4, 19]
+[20, 20, 20, 22]
+[31]
+[1, 2, 3]
+[33, 34]
+[35, 36]
+[38]
+[43, 44]
+`},
 	// def f(...) / delegate: rest and keywords handed on without copies (AotEnterForward)
 	{"forward-args", `
 class Target
