@@ -11,6 +11,32 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// a call with a block to a compiled method of fixed arity runs its
+	// fixed-arity function directly (AotCallN, aotInvoke): yield, &blk,
+	// block_given?, break/next/return, a lambda or &:sym as the block
+	{"fixed-arity-with-block", `class FB
+  def y0 = yield
+  def y1(a) = yield(a)
+  def y2(a, b) = yield(a, b)
+  def g0 = block_given?
+  def keep(&b) = b
+  def m1(a) = [a, block_given? ? yield(a) : :none]
+end
+o = FB.new
+r = []
+r << o.y0 { 1 } << o.y1(2) { |x| x * 10 } << o.y2(3, 4) { |a, b| a + b }
+r << o.g0 << o.g0 { }
+k = o.keep { |x| x + 1 }
+r << k.call(5) << k.lambda?
+r << [1, 2, 3].map { |i| o.y1(i) { |x| break x * 100 if x == 2; x } }
+r << o.y1(7) { |x| next x - 1 }
+l = ->(x) { x * 3 }
+r << o.y1(4, &l) << o.m1(1) << o.m1(2) { |x| -x } << o.m1(:s, &:to_s)
+def outer(o) = o.y0 { return :early }
+r << outer(o)
+p r
+`, `[1, 20, 7, false, true, 6, false, [1, 200, 3], 6, 12, [1, :none], [2, -2], [:s, "s"], :early]
+`},
 	// a compiled method called from Go with keywords (Method#call: the
 	// trampoline) gets them in the argument buffer, not a copy per call
 	{"trampoline-kwargs", `def keep(*a, **k) = [a, k]

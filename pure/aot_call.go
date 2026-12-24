@@ -294,6 +294,26 @@ func (mrb *MrbState) AotCallN(self, recv Value, mid MrbSym, blk Value, fcall boo
 	if callProfEnabled {
 		mrb.callProfArgs(recv, mid, vals, false)
 	}
+	if opStatEnabled {
+		if blk.IsNil() {
+			opStatPaths[pathNNoBlk]++
+		} else {
+			opStatPaths[pathNBlk]++
+		}
+	}
+	// a compiled callee with a fixed-arity function for this many arguments,
+	// from the site's first entry: called directly, the block passed
+	// through, as AotCall0IC/1IC/2IC do (aotDispatch's checks are the
+	// entry's: defined, visible here, not send)
+	if len(vals) <= 2 && (blk.IsNil() || blk.Type() == MrbTTProc) {
+		if cls := mrb.ClassOf(recv); ic.cls == cls && ic.serial == cls.serial && ic.mid == mid && (fcall || ic.vis == VisPublic) {
+			if am := ic.am; am != nil && !am.needCtx && ic.erbKind == 0 {
+				if res, err, ok := mrb.aotRunFixed(am, recv, blk, vals); ok {
+					return res, err
+				}
+			}
+		}
+	}
 	st := mrb.aot
 	args, mark := st.aotArgs(vals...)
 	e := mrb.aotLookupIC(ic, mrb.ClassOf(recv), mid)
@@ -487,6 +507,13 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 			st.depth++
 			var res Value
 			var err error
+			if opStatEnabled {
+				if am.fn0 != nil {
+					opStatPaths[pathICAotFast]++
+				} else {
+					opStatPaths[pathICAotGen]++
+				}
+			}
 			if am.fn0 != nil {
 				res, err = am.fn0(mrb, recv, nilValue, am.cx)
 			} else {
@@ -520,6 +547,9 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 				return obj, nil
 			}
 		}
+	}
+	if opStatEnabled {
+		opStatPaths[pathICFall]++
 	}
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, nil, nilValue, fcall, false)
 }
@@ -641,6 +671,13 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 			st.depth++
 			var res Value
 			var err error
+			if opStatEnabled {
+				if am.fn1 != nil {
+					opStatPaths[pathICAotFast]++
+				} else {
+					opStatPaths[pathICAotGen]++
+				}
+			}
 			if am.fn1 != nil {
 				res, err = am.fn1(mrb, recv, nilValue, am.cx, a)
 			} else {
@@ -690,6 +727,9 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 	}
 	st := mrb.aot
 	args, n := st.aotArgs(a)
+	if opStatEnabled {
+		opStatPaths[pathICFall]++
+	}
 	res, err := mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, nilValue, fcall, false)
 	st.release(n)
 	return res, err
@@ -727,6 +767,13 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 			st.depth++
 			var res Value
 			var err error
+			if opStatEnabled {
+				if am.fn2 != nil {
+					opStatPaths[pathICAotFast]++
+				} else {
+					opStatPaths[pathICAotGen]++
+				}
+			}
 			if am.fn2 != nil {
 				res, err = am.fn2(mrb, recv, nilValue, am.cx, a, b)
 			} else {
@@ -764,6 +811,9 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 		}
 	}
 	args, n := st.aotArgs(a, b)
+	if opStatEnabled {
+		opStatPaths[pathICFall]++
+	}
 	res, err := mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, nilValue, fcall, false)
 	st.release(n)
 	return res, err
@@ -867,20 +917,32 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 			}
 			cx = am.ctxFor(name, unsafe.Pointer(owner))
 		}
+		if opStatEnabled {
+			switch {
+			case kw:
+				opStatPaths[pathInvAotBlk]++
+			case len(args) == 0 && am.fn0 != nil, len(args) == 1 && am.fn1 != nil, len(args) == 2 && am.fn2 != nil:
+				opStatPaths[pathInvAotFast]++
+			default:
+				opStatPaths[pathInvAotGen]++
+			}
+		}
 		st.depth++
 		var res Value
 		var err error
-		if blk.IsNil() && !kw {
+		if !kw {
+			// a fixed-arity function takes the block too: the generic one
+			// only checks the count and passes it on
 			switch {
 			case len(args) == 0 && am.fn0 != nil:
-				res, err = am.fn0(mrb, recv, nilValue, cx)
+				res, err = am.fn0(mrb, recv, blk, cx)
 			case len(args) == 1 && am.fn1 != nil:
-				res, err = am.fn1(mrb, recv, nilValue, cx, args[0])
+				res, err = am.fn1(mrb, recv, blk, cx, args[0])
 			case len(args) == 2 && am.fn2 != nil:
-				res, err = am.fn2(mrb, recv, nilValue, cx, args[0], args[1])
+				res, err = am.fn2(mrb, recv, blk, cx, args[0], args[1])
 			default:
 				mrb.setEnterKw(args, false)
-				res, err = am.fn(mrb, recv, args, nilValue, cx, nil)
+				res, err = am.fn(mrb, recv, args, blk, cx, nil)
 			}
 		} else {
 			mrb.setEnterKw(args, kw)
@@ -890,14 +952,23 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 		return res, err
 	}
 	if m.special == methodClassNew && blk.IsNil() && !kw {
+		if opStatEnabled {
+			opStatPaths[pathInvNew]++
+		}
 		return mrb.aotNew(recv, args)
 	}
 	if !kw && aspecFits(m.Aspec, len(args)) {
 		if blk.IsNil() {
 			if m.frameless() {
+				if opStatEnabled {
+					opStatPaths[pathInvGo]++
+				}
 				return mrb.aotCallGo(m.Func, recv, args)
 			}
 		} else if blk.Type() == MrbTTProc && blk.proc().aot != nil && m.framelessBlock() {
+			if opStatEnabled {
+				opStatPaths[pathInvGoBlk]++
+			}
 			// a compiled block: its break unwinds as an error (AotBreak), not
 			// to a frame (vmBreak needs the iterator's frame)
 			return mrb.aotCallGoBlock(m.Func, recv, mid, args, blk)
@@ -907,6 +978,9 @@ func (mrb *MrbState) aotInvoke(recv Value, mid MrbSym, m Method, owner *RClass, 
 		name := mid
 		if m.name != 0 {
 			name = m.name
+		}
+		if opStatEnabled {
+			opStatPaths[pathInvBody]++
 		}
 		return mrb.aotInvokeBody(p, recv, name, owner, args, blk, kw)
 	}
@@ -1827,4 +1901,50 @@ func (mrb *MrbState) AotResolvePureAccessor(recv Value, mid MrbSym) (*Value, boo
 		return nil, false
 	}
 	return &t.vals[i], true
+}
+
+// aotRunFixed calls compiled am's fixed-arity function for len(args) (0 to
+// 2) with block blk (nil or a Proc); ok is false when it has none.
+func (mrb *MrbState) aotRunFixed(am *aotMethod, recv, blk Value, args []Value) (Value, error, bool) {
+	switch len(args) {
+	case 0:
+		if am.fn0 == nil {
+			return nilValue, nil, false
+		}
+	case 1:
+		if am.fn1 == nil {
+			return nilValue, nil, false
+		}
+	case 2:
+		if am.fn2 == nil {
+			return nilValue, nil, false
+		}
+	default:
+		return nilValue, nil, false
+	}
+	if opStatEnabled {
+		opStatPaths[pathICAotFast]++
+	}
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
+	st := mrb.aot
+	if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+		if err := mrb.aotEnterSlow(st); err != nil {
+			return nilValue, err, true
+		}
+	}
+	st.depth++
+	var res Value
+	var err error
+	switch len(args) {
+	case 0:
+		res, err = am.fn0(mrb, recv, blk, am.cx)
+	case 1:
+		res, err = am.fn1(mrb, recv, blk, am.cx, args[0])
+	default:
+		res, err = am.fn2(mrb, recv, blk, am.cx, args[0], args[1])
+	}
+	st.depth--
+	return res, err, true
 }
