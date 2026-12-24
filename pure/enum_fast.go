@@ -1015,7 +1015,172 @@ func (mrb *MrbState) initEnumFast() {
 		return mrb.bigArith(OpADD, toBig(init), s), true
 	}
 
+	builtin := func(v Value, c *RClass, mid MrbSym) bool {
+		m, owner := mrb.FindMethod(mrb.ClassOf(v), mid)
+		return owner == c && m.Func != nil && m.Proc == nil
+	}
+	symKeys, symValues := mrb.Intern("keys"), mrb.Intern("values")
+	symAref, symAset := mrb.Intern("[]"), mrb.Intern("[]=")
+
+	// Hash#each_key / #each_value: `self.keys.each {|k| yield(k)}; self`
+	hashEachPart := func(values bool) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			mid := symKeys
+			if values {
+				mid = symValues
+			}
+			if !isBlk(blk) || len(args) > 0 || self.Type() != MrbTTHash || !builtin(self, mrb.hashClass, mid) {
+				return nilValue, false
+			}
+			var out []Value
+			self.hash().each(func(k, v Value) bool {
+				if values {
+					out = append(out, v)
+				} else {
+					out = append(out, k)
+				}
+				return true
+			})
+			snap := mrb.enumKeeper().keep(mrb.aryValue(out))
+			a := snap.ary()
+			var one [1]Value
+			for i := 0; i < len(a.a); i++ {
+				one[0] = a.a[i]
+				if _, err := mrb.YieldArgv(blk, one[:]); err != nil {
+					return mrb.raised(err)
+				}
+			}
+			return self, true
+		}
+	}
+	// Array#collect! / #map!: `self[idx] = yield(self[idx])` per element
+	aryCollectBang := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if !isBlk(blk) || len(args) > 0 || self.Type() != MrbTTArray ||
+			!builtin(self, mrb.arrayClass, symAref) || !builtin(self, mrb.arrayClass, symAset) {
+			return nilValue, false
+		}
+		if self.basic().frozen {
+			return mrb.raised(mrb.frozenErr(self))
+		}
+		// MRI's rb_ary_collect_bang: up to the size the Array has now (a
+		// block that shrinks it ends the walk)
+		a := self.ary()
+		var one [1]Value
+		for i := 0; i < len(a.a); i++ {
+			one[0] = a.a[i]
+			v, err := mrb.YieldArgv(blk, one[:])
+			if err != nil {
+				return mrb.raised(err)
+			}
+			if self.basic().frozen {
+				return mrb.raised(mrb.frozenErr(self))
+			}
+			mrb.arySet(a, i, v)
+		}
+		return self, true
+	}
+	// drop_while / take_while: `block.call(*val)` per step, keeping
+	// val.__svalue after the first false (drop) or until it (take)
+	whileFn := func(take bool) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if !isBlk(blk) || len(args) > 0 {
+				return nilValue, false
+			}
+			k := mrb.enumKeeper()
+			out := []Value{}
+			state := false
+			spread := self.Type() == MrbTTHash && hashLambdaSpreadsPair(blk)
+			err := mrb.enumEachFastSpread(self, blk, spread, func(ea []Value) (bool, error) {
+				if take || !state {
+					v, err := mrb.Yield(blk, ea...)
+					if err != nil {
+						return false, err
+					}
+					if take && !v.Truthy() {
+						return false, nil
+					}
+					if !take && !v.Truthy() {
+						state = true
+					}
+				}
+				if take || state {
+					out = append(out, k.keep(mrb.enumSvalue(ea)))
+				}
+				return true, nil
+			})
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return mrb.aryValue(out), true
+		}
+	}
+	// drop(n) for an Integer n >= 0 (anything else: the Ruby method)
+	drop := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if len(args) != 1 || !args[0].IsInt() || args[0].Int() < 0 {
+			return nilValue, false
+		}
+		n := args[0].Int()
+		k := mrb.enumKeeper()
+		out := []Value{}
+		err := mrb.enumEachFast(self, nilValue, func(ea []Value) (bool, error) {
+			if n == 0 {
+				out = append(out, k.keep(mrb.enumSvalue(ea)))
+			} else {
+				n--
+			}
+			return true, nil
+		})
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return mrb.aryValue(out), true
+	}
+	// Comparable#>=: `cmp = self <=> other`, ArgumentError for nil, `cmp >= 0`
+	cmpGE := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if len(args) != 1 {
+			return nilValue, false
+		}
+		c, err := mrb.FuncallArgv(self, mrb.sym.cmp, []Value{args[0]}, nil)
+		if err != nil {
+			return mrb.raised(err)
+		}
+		if c.IsNil() {
+			// rb_cmperr: a special constant is shown inspected
+			o := args[0]
+			desc := mrb.ClassName(mrb.ObjClass(o))
+			switch o.Type() {
+			case MrbTTInteger, MrbTTFloat, MrbTTSymbol, MrbTTTrue, MrbTTFalse:
+				if o.Type() != MrbTTFloat || o&3 == 2 {
+					desc = mrb.inspectString(o)
+				}
+			}
+			if o.IsNil() {
+				desc = "nil"
+			}
+			return mrb.raised(mrb.errorf(mrb.argumentError, "comparison of %s with %s failed: comparator returned nil",
+				mrb.ClassName(mrb.ObjClass(self)), desc))
+		}
+		if c.IsInt() {
+			return BoolValue(c.Int() >= 0), true
+		}
+		if v, ok := mrb.fastCompare(OpGE, c, IntValue(0)); ok {
+			return v, true
+		}
+		v, err := mrb.FuncallArgv(c, mrb.Intern(">="), []Value{IntValue(0)}, nil)
+		if err != nil {
+			return mrb.raised(err)
+		}
+		return v, true
+	}
+
 	defs := []enumFastDef{
+		{en, []string{"drop_while"}, whileFn(false)},
+		{en, []string{"take_while"}, whileFn(true)},
+		{en, []string{"drop"}, drop},
+		{hc, []string{"each_key"}, hashEachPart(false)},
+		{hc, []string{"each_value"}, hashEachPart(true)},
+		{ac, []string{"collect!", "map!"}, aryCollectBang},
+		{mrb.comparableModule, []string{">="}, cmpGE},
 		{en, []string{"map", "collect"}, collect},
 		{en, []string{"select", "filter", "find_all"}, filter(true)},
 		{en, []string{"grep"}, grep(true)},
