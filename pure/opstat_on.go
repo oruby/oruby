@@ -21,7 +21,41 @@ const opStatEnabled = true
 var opStatCounts [512]uint64
 
 // OpStatReset clears the instruction counts.
-func OpStatReset() { opStatCounts = [512]uint64{}; opStatPaths = [pathCount]uint64{} }
+func OpStatReset() {
+	opStatCounts = [512]uint64{}
+	opStatPaths = [pathCount]uint64{}
+	clear(opStatIreps)
+}
+
+// opStatIreps counts instructions by the bytecode body they belong to: the
+// methods, blocks and templates that run interpreted.
+var opStatIreps = map[*Irep]uint64{}
+
+func opStatIrep(p *RProc) {
+	if p != nil && p.irep != nil {
+		opStatIreps[p.irep]++
+	}
+}
+
+// opStatDumpIreps writes the 60 bodies that ran most, by first source line.
+func opStatDumpIreps(w io.Writer, div uint64) {
+	type row struct {
+		ir *Irep
+		n  uint64
+	}
+	var rows []row
+	for ir, n := range opStatIreps {
+		rows = append(rows, row{ir, n})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].n > rows[j].n })
+	fmt.Fprintf(w, "bytecode bodies (%d):\n", len(rows))
+	for i, r := range rows {
+		if i == 60 {
+			break
+		}
+		fmt.Fprintf(w, "%12.1f  %s:%d\n", float64(r.n)/float64(div), r.ir.FirstFilename(), r.ir.Line(0))
+	}
+}
 
 // OpStatDump writes the executed instructions by opcode, most first, with
 // counts divided by div (e.g. the number of requests).
@@ -52,6 +86,7 @@ func OpStatDump(w io.Writer, div uint64) {
 	for _, r := range rows {
 		fmt.Fprintf(w, "%12.1f  %5.1f%%  %s\n", float64(r.n)/float64(div), 100*float64(r.n)/float64(total), opStatName(r.op))
 	}
+	opStatDumpIreps(w, div)
 }
 
 // opStatName names op, a fused one (code.go) by its constant.

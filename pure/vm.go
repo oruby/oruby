@@ -154,6 +154,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			op := in.op()
 			if opStatEnabled {
 				opStatCounts[op&0x1ff]++
+				opStatIrep(fs.ci.proc)
 			}
 
 			switch op {
