@@ -21,13 +21,23 @@ const (
 	stackLimit = 2048
 )
 
+// matchPoll is how a running match notices its deadline: it reads the clock
+// once every 256 steps. With a timeout instead of a deadline the clock first
+// starts at that first poll, so a match that ends sooner never reads it.
 type matchPoll struct {
 	deadline time.Time
+	timeout  time.Duration
 	left     uint8
 }
 
 func (m *matchPoll) expired() bool {
 	if m.deadline.IsZero() {
+		if m.timeout > 0 {
+			m.left--
+			if m.left == 0 {
+				m.deadline = time.Now().Add(m.timeout)
+			}
+		}
 		return false
 	}
 	m.left--
@@ -219,6 +229,34 @@ func (p *Pattern) candidate(s string, sp int, eol *int) int {
 	return found
 }
 
+// endCanMatch reports whether a match from pos can end where the end
+// anchor allows, by the bytes before each such place (lastSets). A subject
+// with a line break after pos under $ is left to the engine.
+func (p *Pattern) endCanMatch(s string, pos int) bool {
+	n := len(s)
+	ends := func(end int) bool {
+		for k := range p.nLast {
+			i := end - 1 - k
+			if i < pos || p.lastSets[k][s[i]>>3]&(1<<(s[i]&7)) == 0 {
+				return false
+			}
+			if s[i] >= 0x80 && p.lastWide&(1<<k) != 0 {
+				return true // a wider character: bytes back from here are not characters
+			}
+		}
+		return true
+	}
+	switch p.endAnchor {
+	case endEOT:
+		return ends(n)
+	case endEOTNL:
+		return ends(n) || n > 0 && s[n-1] == '\n' && ends(n-1)
+	case endEOL:
+		return strings.IndexByte(s[pos:], '\n') >= 0 || ends(n)
+	}
+	return true
+}
+
 type matchSpace struct {
 	pike pikeState
 	bt   backtrackState
@@ -244,26 +282,39 @@ func (p *Pattern) FindAtOrigin(s string, pos, origin int, deadline time.Time) ([
 // MatchAtDeadline searches without allocating a result slice.
 func (p *Pattern) MatchAtDeadline(s string, pos int, deadline time.Time) (bool, error) {
 	var scratch [maxCaptures*2 + 2]int
-	return p.execDeadline(s, pos, pos, deadline, scratch[:])
+	return p.execRange(s, pos, pos, len(s), matchPoll{deadline: deadline}, scratch[:])
+}
+
+// FindAtOriginTimeout is FindAtOrigin given a time budget rather than a
+// deadline. The clock starts only once the match runs long (see matchPoll),
+// so the caller need not read it before every search: Rails sets
+// Regexp.timeout, and most searches end within a few steps.
+func (p *Pattern) FindAtOriginTimeout(s string, pos, origin int, timeout time.Duration) ([]int, error) {
+	return p.findPoll(s, pos, origin, matchPoll{timeout: timeout})
+}
+
+// MatchAtTimeout is MatchAtDeadline given a time budget (FindAtOriginTimeout).
+func (p *Pattern) MatchAtTimeout(s string, pos int, timeout time.Duration) (bool, error) {
+	var scratch [maxCaptures*2 + 2]int
+	return p.execRange(s, pos, pos, len(s), matchPoll{timeout: timeout}, scratch[:])
 }
 
 func (p *Pattern) findAt(s string, pos, origin int, deadline time.Time) ([]int, error) {
+	return p.findPoll(s, pos, origin, matchPoll{deadline: deadline})
+}
+
+func (p *Pattern) findPoll(s string, pos, origin int, poll matchPoll) ([]int, error) {
 	var scratch [maxCaptures*2 + 2]int
-	ok, err := p.execDeadline(s, pos, origin, deadline, scratch[:])
+	ok, err := p.execRange(s, pos, origin, len(s), poll, scratch[:])
 	if err != nil || !ok {
 		return nil, err
 	}
 	return append([]int(nil), scratch[:2*len(p.names)]...), nil
 }
 
-// execDeadline runs the match; the engines poll deadline as they step
-// (matchPoll), so a match reads the clock only when it runs long, not
-// before and after every search (Rails sets Regexp.timeout).
-func (p *Pattern) execDeadline(s string, pos, origin int, deadline time.Time, out []int) (bool, error) {
-	return p.execRange(s, pos, origin, len(s), deadline, out)
-}
-
-func (p *Pattern) execRange(s string, pos, origin, limit int, deadline time.Time, out []int) (bool, error) {
+// execRange runs the match; the engines poll the deadline as they step
+// (matchPoll), so a match reads the clock only when it runs long.
+func (p *Pattern) execRange(s string, pos, origin, limit int, poll matchPoll, out []int) (bool, error) {
 	if pos < 0 || pos > limit || p.anchor == anchorBOT && pos != 0 {
 		return false, nil
 	}
@@ -284,12 +335,14 @@ func (p *Pattern) execRange(s string, pos, origin, limit int, deadline time.Time
 	if p.required != "" && !strings.Contains(s[pos:], p.required) {
 		return false, nil
 	}
+	if p.hasLast && !p.endCanMatch(s, pos) {
+		return false, nil
+	}
 	if p.anchor == anchorBOT {
 		limit = 0
 	}
 	space := matchPool.Get().(*matchSpace)
 	defer matchPool.Put(space)
-	poll := matchPoll{deadline: deadline}
 	if p.backtrack {
 		return space.bt.run(p, s, pos, origin, limit, &poll, out)
 	}
@@ -309,7 +362,7 @@ func (p *Pattern) FindLastAtDeadline(s string, limit int, deadline time.Time) ([
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			return false, ErrMatchTimeout
 		}
-		ok, err := p.execRange(s, pos, pos, limit, deadline, capture[:])
+		ok, err := p.execRange(s, pos, pos, limit, matchPoll{deadline: deadline}, capture[:])
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			return false, ErrMatchTimeout
 		}

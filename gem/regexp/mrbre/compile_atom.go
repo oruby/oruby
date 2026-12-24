@@ -277,6 +277,15 @@ type Pattern struct {
 	hasFirst, literal           bool
 	anchor, endAnchor, endReach int
 	loopDepth                   uint32
+	// lastSets[k] holds the bytes a match can have k bytes before its end,
+	// for a pattern whose every match ends at an end anchor (hasLast, with
+	// nLast such sets; see computeLastSets)
+	lastSets [4][32]byte
+	nLast    int
+	hasLast  bool
+	// lastWide: bit k is set when the character k bytes back can be wider
+	// than a byte; a byte from 0x80 up there ends the check
+	lastWide uint8
 }
 
 func (p *Pattern) NestedRepeat() bool { return p.nestedRepeat }

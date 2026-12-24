@@ -134,13 +134,21 @@ func (m *backtrackState) run(p *Pattern, s string, start, origin, limit int, pol
 	if p.keepSlot != 0 {
 		m.ncap += 2
 	}
-	size := m.ncap + 3*m.ncode
+	// after the captures, three slots per instruction for the empty-loop
+	// checks (iterEmpty/iterBegin), which run only at an instruction that
+	// markEmptyLoops marked: none to set up without one
+	size := m.ncap
+	if p.loopDepth != 0 {
+		size += 3 * m.ncode
+	}
 	m.slots = slices.Grow(m.slots[:0], size)[:size]
 	m.cp = m.cp[:0]
 	m.undo = m.undo[:0]
 	m.history = m.history[:0]
-	resetCaptures(m.slots[:m.ncap+m.ncode])
-	clear(m.slots[m.ncap+m.ncode:])
+	if p.loopDepth != 0 {
+		resetCaptures(m.slots[:m.ncap+m.ncode])
+		clear(m.slots[m.ncap+m.ncode:])
+	}
 	eol := -1
 	for sp := start; sp <= limit; sp++ {
 		sp = p.candidate(s, sp, &eol)

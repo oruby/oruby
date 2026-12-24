@@ -333,7 +333,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if start > len(s) {
 				break
 			}
-			m, err := re.findText(input, start, deadline)
+			m, err := re.findText(input, start, &deadline)
 			if err != nil {
 				return raiseTimeout(mrb, err)
 			}
@@ -1178,7 +1178,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 		}
 	}
 	deadline := re.deadline()
-	find := func(pos int) ([]int, error) { return re.findText(input, pos, deadline) }
+	find := func(pos int) ([]int, error) { return re.findText(input, pos, &deadline) }
 	// Each candidate moves backwards, while \G stays at the given offset.
 	if engine, ok := re.engine.(interface {
 		WithSearchOrigin(string, int) (Engine, error)
@@ -1191,7 +1191,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 			return raiseRegexpError(mrb, err)
 		}
 		find = func(pos int) ([]int, error) {
-			match, err := re.findWithText(fixed, input, input.engineOffset(pos), deadline)
+			match, err := re.findWithText(fixed, input, input.engineOffset(pos), &deadline)
 			return input.sourceMatch(match), err
 		}
 	}
@@ -1246,7 +1246,8 @@ func stringByteindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !input.boundary(s, pos) {
 		return mrb.Raise(mrb.EIndexError(), "offset "+strconv.Itoa(pos)+" does not land on character boundary")
 	}
-	result, err := re.findText(input, pos, re.deadline())
+	dl := re.deadline()
+	result, err := re.findText(input, pos, &dl)
 	if err != nil {
 		return raiseTimeout(mrb, err)
 	}

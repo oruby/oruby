@@ -59,6 +59,14 @@ func TestDeadlineAndOrigin(t *testing.T) {
 	if _, err := slow.FindAtDeadline(strings.Repeat("a", 5000)+"cb", 0, time.Now().Add(-time.Second)); !errors.Is(err, ErrMatchTimeout) {
 		t.Fatalf("expired deadline returned %v", err)
 	}
+	// a budget starts its clock at the first poll: a long match still stops
+	// at a later one, a short one never reads the clock and matches
+	if _, err := slow.FindAtOriginTimeout(strings.Repeat("a", 5000)+"cb", 0, 0, time.Nanosecond); !errors.Is(err, ErrMatchTimeout) {
+		t.Fatalf("timeout budget returned %v", err)
+	}
+	if ok, err := slow.MatchAtTimeout("aab", 0, time.Nanosecond); !ok || err != nil {
+		t.Fatalf("short match under a budget returned %v, %v", ok, err)
+	}
 	got, err := p.FindAtOrigin("abc", 0, 1, time.Time{})
 	if err != nil || !slices.Equal(got, []int{0, 2, 1, 2}) {
 		t.Fatalf("fixed search origin returned %v, %v", got, err)

@@ -71,6 +71,14 @@ type TimedEngine interface {
 	FindAtDeadline(s string, pos int, deadline time.Time) ([]int, error)
 }
 
+// TimeoutEngine takes Regexp.timeout as a budget and starts its clock only
+// once a search runs long, so a search that ends quickly never reads it.
+// The encoding is "" for the engine's own.
+type TimeoutEngine interface {
+	FindAtTimeout(s, encoding string, pos int, timeout time.Duration) ([]int, error)
+	MatchAtTimeout(s, encoding string, pos int, timeout time.Duration) (bool, error)
+}
+
 var ErrMatchTimeout = errors.New("regexp match timeout")
 
 // FallbackFunc compiles a Ruby regexp that the RE2 engine cannot express.
@@ -342,16 +350,19 @@ func (r *Regexp) findErr(s string, pos int, encoding ...string) ([]int, error) {
 	if pos < 0 || pos > len(s) {
 		return nil, nil
 	}
+	t0 := reStatStart()
 	deadline := r.deadline()
 	enc := r.enc
 	if len(encoding) > 0 {
 		enc = encoding[0]
 	}
 	input := r.regexpText(s, enc)
-	return r.findText(input, pos, deadline)
+	m, err := r.findText(input, pos, &deadline)
+	r.reStatDone(t0, "find", len(s)-pos)
+	return m, err
 }
 
-func (r *Regexp) findText(input regexpText, pos int, deadline time.Time) ([]int, error) {
+func (r *Regexp) findText(input regexpText, pos int, deadline *matchDeadline) ([]int, error) {
 	at := input.engineOffset(pos)
 	match, err := r.findWithText(r.searchEngine(input.text, at), input, at, deadline)
 	return input.sourceMatch(match), err
@@ -363,10 +374,22 @@ func (r *Regexp) matches(s string, pos int, enc string) (bool, error) {
 	if pos < 0 || pos > len(s) {
 		return false, nil
 	}
-	deadline := r.deadline()
-	input := r.regexpText(s, enc)
+	t0 := reStatStart()
+	ok, err := r.matchesText(r.regexpText(s, enc), pos)
+	r.reStatDone(t0, "match?", len(s)-pos)
+	return ok, err
+}
+
+func (r *Regexp) matchesText(input regexpText, pos int) (bool, error) {
+	dl := r.deadline()
 	at := input.engineOffset(pos)
 	eng := r.searchEngine(input.text, at)
+	if dl.d > 0 {
+		if te, ok := eng.(TimeoutEngine); ok {
+			return te.MatchAtTimeout(input.text, input.encoding, at, dl.d)
+		}
+	}
+	deadline := dl.abs()
 	if input.encoding != "" {
 		if matcher, ok := eng.(interface {
 			MatchAtEncodedDeadline(string, string, int, time.Time) (bool, error)
@@ -389,18 +412,38 @@ func (r *Regexp) matches(s string, pos int, enc string) (bool, error) {
 	return match != nil, err
 }
 
-func (r *Regexp) deadline() time.Time {
+// matchDeadline is Regexp.timeout for one operation. It holds the budget
+// and reads the clock only for an engine that is not a TimeoutEngine; a
+// TimeoutEngine gets the budget per search, as Onigmo times each search.
+type matchDeadline struct {
+	d  time.Duration
+	at time.Time
+}
+
+func (r *Regexp) deadline() matchDeadline {
 	d := r.timeout
 	if d == 0 {
 		d = MatchTimeout()
 	}
-	if d > 0 {
-		return time.Now().Add(d)
-	}
-	return time.Time{}
+	return matchDeadline{d: max(d, 0)}
 }
 
-func (r *Regexp) findWithText(eng Engine, input regexpText, pos int, deadline time.Time) ([]int, error) {
+// abs is the deadline as a clock time, fixed at its first use, or zero when
+// there is no timeout.
+func (m *matchDeadline) abs() time.Time {
+	if m.d > 0 && m.at.IsZero() {
+		m.at = time.Now().Add(m.d)
+	}
+	return m.at
+}
+
+func (r *Regexp) findWithText(eng Engine, input regexpText, pos int, dl *matchDeadline) ([]int, error) {
+	if dl.d > 0 {
+		if te, ok := eng.(TimeoutEngine); ok {
+			return te.FindAtTimeout(input.text, input.encoding, pos, dl.d)
+		}
+	}
+	deadline := dl.abs()
 	if input.encoding != "" {
 		if matcher, ok := eng.(interface {
 			FindAtEncodedDeadline(string, string, int, time.Time) ([]int, error)
@@ -468,7 +511,7 @@ func (r *Regexp) findAll(s string, encoding ...string) ([][]int, error) {
 	input := r.regexpText(s, enc)
 	s = input.text
 	eng := r.searchEngine(s, 0)
-	if e, ok := eng.(*re2Engine); ok && deadline.IsZero() {
+	if e, ok := eng.(*re2Engine); ok && deadline.d == 0 {
 		all := e.findAllRuby(s)
 		if input.source != nil {
 			for _, match := range all {
@@ -480,7 +523,7 @@ func (r *Regexp) findAll(s string, encoding ...string) ([][]int, error) {
 	var out [][]int
 	pos := 0
 	for pos <= len(s) {
-		m, err := r.findWithText(r.searchEngine(s, pos), input, pos, deadline)
+		m, err := r.findWithText(r.searchEngine(s, pos), input, pos, &deadline)
 		if err != nil {
 			return out, err
 		}

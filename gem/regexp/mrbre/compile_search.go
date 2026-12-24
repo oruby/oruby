@@ -65,6 +65,10 @@ func (p *Pattern) analyze() {
 		}
 	}
 	p.endAnchor, p.endReach = p.computeEndAnchor()
+	if p.endAnchor != endNone && !p.encoding.japanese() {
+		p.nLast = p.computeLastSets()
+		p.hasLast = p.nLast > 0
+	}
 	if !p.literal && p.anchor != anchorBOT {
 		p.required = p.computeRequired()
 	}
@@ -394,4 +398,139 @@ func matchReachable(code []inst, seen []bool, stack []uint32) bool {
 		}
 	}
 	return false
+}
+
+// computeLastSets fills lastSets: the bytes a match can end with, then the
+// bytes before those, up to len(lastSets) back. It walks from the
+// instructions that consume a match's last character back to those that can
+// consume the one before, over zero-width steps. A depth counts while every
+// match is longer than it;
+// it returns how many count. Behind a character that can be wider than a
+// byte the sets still hold where the subject has an ASCII byte (a character
+// of its own in UTF-8): lastWide marks those depths. A superset is safe (the engine still decides);
+// assertions are walked over, which only lets more bytes in. Zero: a match
+// can be empty, or an instruction consumes a character it does not describe
+// byte by byte (., grapheme, backreference).
+func (p *Pattern) computeLastSets() int {
+	seen := make([]bool, len(p.code))
+	var stack []uint32
+	// next walks zero-width steps from pc: the consuming instructions it
+	// gets to, and whether it gets to an end anchor; ok is false at an
+	// instruction it cannot see past
+	next := func(pc uint32, into []uint32) (out []uint32, end, ok bool) {
+		clear(seen)
+		out = into[:0]
+		stack = append(stack[:0], pc)
+		for len(stack) > 0 {
+			pc := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for pc < uint32(len(p.code)) && !seen[pc] {
+				seen[pc] = true
+				in := p.code[pc]
+				switch in.op {
+				case reEOT, reEOTNL, reEOL:
+					end = true
+				case reSave, reBOL, reBOT, reGPos, reWBound, reNWBound, reAtomic, reAtomicEnd:
+					pc++
+					continue
+				case reJmp, reLookahead, reNegLookahead, reLookbehind, reNegLookbehind:
+					pc = in.offset
+					continue
+				case reSplit, reSplitNG, reCond:
+					stack = append(stack, pc+1)
+					pc = in.offset
+					continue
+				case reChar, reByte, reClass:
+					out = append(out, pc)
+				default:
+					return nil, false, false
+				}
+				break
+			}
+			if pc >= uint32(len(p.code)) {
+				return nil, false, false
+			}
+		}
+		return out, end, true
+	}
+	first, end, ok := next(0, nil)
+	if end || !ok {
+		return 0 // an empty match ends after any byte
+	}
+	isFirst := make([]bool, len(p.code))
+	for _, pc := range first {
+		isFirst[pc] = true
+	}
+	// succ[pc]: the consuming instructions after consuming instruction pc;
+	// atEnd: the ones after which the match can end
+	succ := make([][]uint32, len(p.code))
+	var atEnd []uint32
+	for pc := 0; pc < len(p.code); pc++ {
+		in := p.code[pc]
+		switch in.op {
+		case reChar, reByte, reClass:
+		case reLookahead, reNegLookahead, reLookbehind, reNegLookbehind:
+			// what a look-around consumes is not the match's: past its body
+			pc = int(in.offset) - 1
+			continue
+		default:
+			continue
+		}
+		out, end, ok := next(uint32(pc)+1, nil)
+		if !ok {
+			return 0
+		}
+		succ[pc] = out
+		if end {
+			atEnd = append(atEnd, uint32(pc))
+		}
+	}
+	level := make([]bool, len(p.code))
+	for _, pc := range atEnd {
+		level[pc] = true
+	}
+	for depth := range p.lastSets {
+		set := &p.lastSets[depth]
+		starts := false
+		for pc, on := range level {
+			if !on {
+				continue
+			}
+			in := p.code[pc]
+			switch in.op {
+			case reChar, reByte:
+				set[in.a>>3] |= 1 << (in.a & 7)
+			case reClass:
+				cc := &p.classes[in.offset]
+				for i, b := range cc.bitmap {
+					set[i] |= b
+				}
+				// a character from 0x80 up ends with a byte from 0x80 up
+				// (and an invalid byte decodes as itself)
+				if cc.utf8Any || cc.hasCtype() || len(cc.ranges) != 0 {
+					for i := 16; i < 32; i++ {
+						set[i] = 0xff
+					}
+					p.lastWide |= 1 << depth
+				}
+			}
+			starts = starts || isFirst[pc]
+		}
+		// past a character a match can start with, the next byte back says
+		// nothing
+		if starts || depth+1 == len(p.lastSets) {
+			return depth + 1
+		}
+		prev := make([]bool, len(p.code))
+		for pc, out := range succ {
+			for _, n := range out {
+				if level[n] {
+					prev[pc] = true
+					break
+				}
+			}
+		}
+		level = prev
+	}
+	return len(p.lastSets)
 }

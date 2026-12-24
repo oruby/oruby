@@ -147,6 +147,40 @@ func (e *goEngine) MatchAtEncodedDeadline(s, encoding string, pos int, deadline 
 	return ok, regexpMatchError(err)
 }
 
+// FindAtTimeout and MatchAtTimeout are the searches above given Regexp.timeout
+// as a budget, so no clock is read before a search (rx.TimeoutEngine).
+func (e *goEngine) FindAtTimeout(s, encoding string, pos int, timeout time.Duration) ([]int, error) {
+	p := e.Pattern
+	if encoding != "" {
+		var err error
+		if p, err = e.encodedPattern(encoding); err != nil {
+			return nil, rx.NewRegexpError(err.Error())
+		}
+	}
+	origin := pos
+	if e.origin >= 0 {
+		origin = e.origin
+	}
+	match, err := p.FindAtOriginTimeout(s, pos, origin, timeout)
+	return match, regexpMatchError(err)
+}
+
+func (e *goEngine) MatchAtTimeout(s, encoding string, pos int, timeout time.Duration) (bool, error) {
+	if e.origin >= 0 {
+		match, err := e.FindAtTimeout(s, encoding, pos, timeout)
+		return match != nil, err
+	}
+	p := e.Pattern
+	if encoding != "" {
+		var err error
+		if p, err = e.encodedPattern(encoding); err != nil {
+			return false, rx.NewRegexpError(err.Error())
+		}
+	}
+	ok, err := p.MatchAtTimeout(s, pos, timeout)
+	return ok, regexpMatchError(err)
+}
+
 func regexpMatchError(err error) error {
 	if err == mrbre.ErrMatchTimeout {
 		return rx.ErrMatchTimeout
@@ -155,6 +189,7 @@ func regexpMatchError(err error) error {
 }
 
 var (
-	_ rx.Engine      = (*goEngine)(nil)
-	_ rx.TimedEngine = (*goEngine)(nil)
+	_ rx.Engine        = (*goEngine)(nil)
+	_ rx.TimedEngine   = (*goEngine)(nil)
+	_ rx.TimeoutEngine = (*goEngine)(nil)
 )
