@@ -239,6 +239,18 @@ func (mrb *MrbState) GCProtect(v Value) {
 	}
 }
 
+// arenaTailHas reports whether id is among the arena's last few entries,
+// so protecting it again would add nothing.
+func (mrb *MrbState) arenaTailHas(id uint32) bool {
+	a := mrb.gcArena
+	for i, n := len(a)-1, 0; i >= 0 && n < 4; i, n = i-1, n+1 {
+		if a[i] == id {
+			return true
+		}
+	}
+	return false
+}
+
 // GCRegister pins v as a persistent GC root until GCUnregister is called.
 func (mrb *MrbState) GCRegister(v Value) {
 	if v != 0 && v&7 == 0 && uint16(v>>52) == mrb.stateID {

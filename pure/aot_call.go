@@ -1198,8 +1198,9 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 		// frame's registers are not roots): its id may be another object's
 		p.val = 0
 		mrb.registerObj(&p.RBasic)
-	} else {
-		// a reused proc is protected for this frame as a new one is
+	} else if !mrb.arenaTailHas(uint32(p.val >> 8)) {
+		// a reused proc is protected for this frame as a new one is (a
+		// loop that makes it again finds it still at the arena's end)
 		mrb.GCProtect(p.val)
 	}
 	if track {
