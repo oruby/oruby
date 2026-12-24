@@ -58,16 +58,22 @@ type ExtensionsConfig struct {
 }
 
 type CompilerConfig struct {
-	DebugInfo       bool     `yaml:"debug_info"`
-	RemoveLv        bool     `yaml:"remove_lv"`
-	NoExtOps        bool     `yaml:"no_ext_ops"`
-	NoOptimize      bool     `yaml:"no_optimize"`
-	NoOrbSource     bool     `yaml:"no_orb_source,omitempty"`
-	OrbSourceKeep   []string `yaml:"orb_source_keep,omitempty"`
-	RBS             []string `yaml:"rbs"`
-	CheckRBS        bool     `yaml:"check_rbs"`
-	AOTScope        string   `yaml:"aot_scope,omitempty"` // all (default) or app
-	AOTVMFiles      []string `yaml:"aot_vm_files,omitempty"`
+	DebugInfo     bool     `yaml:"debug_info"`
+	RemoveLv      bool     `yaml:"remove_lv"`
+	NoExtOps      bool     `yaml:"no_ext_ops"`
+	NoOptimize    bool     `yaml:"no_optimize"`
+	NoOrbSource   bool     `yaml:"no_orb_source,omitempty"`
+	OrbSourceKeep []string `yaml:"orb_source_keep,omitempty"`
+	RBS           []string `yaml:"rbs"`
+	CheckRBS      bool     `yaml:"check_rbs"`
+	AOTScope      string   `yaml:"aot_scope,omitempty"` // all (default) or app
+	AOTVMFiles    []string `yaml:"aot_vm_files,omitempty"`
+	// GCPercent (--gc-percent=N) is the program's default GOGC: how much the
+	// Go heap may grow, in percent of the live data, before the next
+	// collection. 0 leaves Go's default (100). A higher value spends memory
+	// to collect less often (Ducien at 200: about 4% fewer instructions per
+	// request, +200 MB). GOGC in the program's environment wins.
+	GCPercent       int      `yaml:"gc_percent,omitempty"`
 	AOTGemFiles     []string `yaml:"aot_gem_files,omitempty"`
 	IbisProjections string   `yaml:"ibis_projections,omitempty"`
 	IbisEvals       string   `yaml:"ibis_evals,omitempty"`
@@ -611,6 +617,7 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	configFile := DefaultConfigFilename
 	var overrideOutput, overrideEntry, overrideTarget, overrideRuntime string
 	var overrideDebugFrames bool
+	var overrideGCPercent int
 	var overrideExtMode, overrideAOTScope, overrideIbisProjections, overrideIbisEvals string
 	var overrideAOTVMFiles []string
 	var overrideGoExts, overrideCExts, overrideRBS, overrideIbisSnapshotMethods, overrideOrbSourceKeep []string
@@ -715,6 +722,12 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 			if overrideAOTScope == "" {
 				return exitFailure("%s build: --aot-scope requires all or app\n", prog)
 			}
+		case strings.HasPrefix(a, "--gc-percent="):
+			n, err := strconv.Atoi(strings.TrimPrefix(a, "--gc-percent="))
+			if err != nil || n <= 0 {
+				return exitFailure("%s build: --gc-percent requires a positive integer\n", prog)
+			}
+			overrideGCPercent = n
 		case strings.HasPrefix(a, "--aot-vm="):
 			overrideAOTVMFiles = append(overrideAOTVMFiles, strings.TrimPrefix(a, "--aot-vm="))
 		case strings.HasPrefix(a, "--ibis-projections="):
@@ -886,6 +899,15 @@ func runBuildSubcommand(mrb *oruby.MrbState, prog string, args []string) int {
 	}
 	if overrideDebugFrames {
 		cfg.Compiler.IbisDebugFrames = true
+	}
+	if overrideGCPercent != 0 {
+		cfg.Compiler.GCPercent = overrideGCPercent
+	}
+	if cfg.Compiler.GCPercent < 0 {
+		return exitFailure("%s build: gc_percent must be positive, not %d\n", prog, cfg.Compiler.GCPercent)
+	}
+	if cfg.Compiler.GCPercent != 0 && !isIbis && !strings.EqualFold(cfg.Target, "native") {
+		return exitFailure("%s build: gc_percent requires target: native or ibis\n", prog)
 	}
 	if overrideAOTScope != "" {
 		cfg.Compiler.AOTScope = overrideAOTScope

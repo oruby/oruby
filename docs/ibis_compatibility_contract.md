@@ -31,6 +31,7 @@ Ibis is a **build-time optimizer** for Rails applications built with ORuby. Its 
 
 ### `oruby.yml` (`compiler:`)
 - `ibis_rails: true` — enable Ibis Rails semantic snapshot capture and Go lowering.
+- `gc_percent: 200` (or `--gc-percent=200`; `target: native` and `ibis`) — the program's default `GOGC`: collect garbage less often in exchange for memory (Ducien at 200: about 4% fewer instructions per request, +200 MB). Unset keeps Go's 100; a `GOGC` environment variable at run time wins.
 - `ibis_middleware_ignore: [...]` — Rack middleware class names to allow through without disabling native lowering.
 - `ibis_fallback_prefixes: [...]` — URL path prefixes (e.g. `/auth`, `/admin`) always routed to Ruby.
 - `ibis_cache_routes: [...]` — anonymous HTML routes to accelerate with `AnonymousHTMLCache` (e.g. `"/:locale/privacy=120"`, default TTL `60`s).
