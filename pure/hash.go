@@ -208,8 +208,12 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 	}
 	// objects with their own #hash, in Ruby or in Go (Struct, Data): only
 	// Kernel#hash is identity
+	cls := mrb.ClassOf(k)
+	if cls.identHash == cls.serial && cls.serial != 0 {
+		return hashKey{tt: MrbTTObject, v: k}, true
+	}
 	mid := mrb.sym.hash
-	m, owner := mrb.FindMethod(mrb.ClassOf(k), mid)
+	m, owner := mrb.FindMethod(cls, mid)
 	if m.special == methodHashDigest {
 		if n, err := mrb.hashDigest(k.hash()); err == nil {
 			return hashKey{tt: MrbTTObject, n: uint64(n), s: "#"}, false
@@ -218,6 +222,9 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		if v, err := mrb.callFoundMethod(k, mid, m, owner, nil, nil); err == nil && v.IsInt() {
 			return hashKey{tt: MrbTTObject, n: uint64(v.Int()), s: "#"}, false
 		}
+	} else {
+		// Kernel#hash or none: identity, until a method changes (serial)
+		cls.identHash = cls.serial
 	}
 	return hashKey{tt: MrbTTObject, v: k}, true
 }

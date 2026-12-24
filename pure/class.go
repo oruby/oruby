@@ -191,6 +191,10 @@ type RClass struct {
 	// chains that a negative kind_of?/=== otherwise walks to the end.
 	kindOf     [4]kindOfEntry
 	kindOfNext uint8
+	// identHash is the serial at which #hash, looked up from here, was
+	// Kernel#hash (identity): a Hash keyed on such objects (classes,
+	// models' singletons, plain objects) skips the lookup. 0: unknown.
+	identHash uint32
 }
 
 type kindOfEntry struct {

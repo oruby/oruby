@@ -154,6 +154,10 @@ type MrbState struct {
 	// fstring): frozen literals (opFString), Symbol#name, Module#name, as
 	// MRI's fstring table; bounded by the program's names and literals.
 	fstrings map[string]Value
+	// fstrLit caches AotFStringLiteral's answer by the literal's proto (a
+	// package-table String that lives as long as the program): the frozen
+	// String, which fstrings keeps alive, without hashing the bytes.
+	fstrLit [512]fstrLitEntry
 	// symProcs holds Symbol#to_proc's Proc per method name: one per
 	// symbol, as MRI's (`&:name` blocks make none per call)
 	symProcs map[MrbSym]*RProc

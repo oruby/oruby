@@ -1559,11 +1559,22 @@ func (mrb *MrbState) AotStrDup(s Value) Value {
 // (as the interpreter's opFString), otherwise a copy of proto sent -@.
 func (mrb *MrbState) AotFStringLiteral(self, proto Value, uminus MrbSym) (Value, error) {
 	if proto.Type() == MrbTTString {
-		if v, ok := mrb.fstringLiteral(proto.str().b); ok {
+		rs := proto.str()
+		e := &mrb.fstrLit[(uintptr(unsafe.Pointer(rs))>>4)&(uintptr(len(mrb.fstrLit))-1)]
+		if e.proto == rs && mrb.strUminusOK() {
+			return e.v, nil
+		}
+		if v, ok := mrb.fstringLiteral(rs.b); ok {
+			*e = fstrLitEntry{proto: rs, v: v}
 			return v, nil
 		}
 	}
 	return mrb.AotCall0(self, mrb.AotStrDup(proto), uminus, false)
+}
+
+type fstrLitEntry struct {
+	proto *RString
+	v     Value
 }
 
 // AotChillString does nothing: this runtime has no chilled strings, and the
