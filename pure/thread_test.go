@@ -96,6 +96,85 @@ n
 	}
 }
 
+// A short Blocking call beside a thread that sleeps for long runs on the
+// caller's goroutine, allocates nothing once warm, and passes a panic on.
+func TestThreadBlockingShortCallInline(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	if _, err := mrb.LoadIrepBytes(compile(t, "$bg = Thread.new { sleep 60 }; sleep 0.001", false)); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	fn := func() { n++ }
+	mrb.Blocking(fn)
+	h := mrb.threads.handoff
+	if h == nil {
+		t.Fatal("no hand-off kept: the call did not run beside a sleeper")
+	}
+	if a := testing.AllocsPerRun(100, func() { mrb.Blocking(fn) }); a != 0 {
+		t.Errorf("%v allocations per call", a)
+	}
+	if n != 102 || mrb.threads.handoff != h {
+		t.Errorf("ran %d times, hand-off reused: %v", n, mrb.threads.handoff == h)
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != "boom" {
+				t.Errorf("recovered %v", r)
+			}
+		}()
+		mrb.Blocking(func() { panic("boom") })
+	}()
+	mrb.Blocking(fn)
+	if n != 103 {
+		t.Error("no call after a panic")
+	}
+}
+
+// Calls that end around the sleeper's deadline: the interpreter always comes
+// back to the caller, and a panic after the hand-off is the caller's too.
+// Two threads may be in Blocking at once.
+func TestThreadBlockingAroundDeadline(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	mrb.DefineMethodV(mrb.kernelModule, "wait_in_go", func(mrb *MrbState, _ Value) Value {
+		d := time.Duration(mrb.GetArgsFirst().Int()) * time.Microsecond
+		mrb.Blocking(func() { time.Sleep(d) })
+		return nilValue
+	}, ArgsReq(1))
+	v, err := mrb.LoadIrepBytes(compile(t, `
+$ticks = 0
+$sum = 0
+bg = Thread.new { loop { $ticks += 1; sleep 0.052; wait_in_go(2000) } }
+sleep 0.001
+60.times { |i| wait_in_go(i * 150); a = [i] * 50; $sum += a.size }
+n = $ticks
+bg.kill
+[n > 2, $sum]
+`, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mrb.inspectString(v); got != "[true, 3000]" {
+		t.Fatalf("got %s", got)
+	}
+	if _, err := mrb.LoadIrepBytes(compile(t, "$bg = Thread.new { sleep 0.06; $woke = true; sleep 60 }; sleep 0.001", false)); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != "late" {
+				t.Errorf("recovered %v", r)
+			}
+		}()
+		mrb.Blocking(func() { time.Sleep(120 * time.Millisecond); panic("late") })
+	}()
+	v, err = mrb.LoadIrepBytes(compile(t, "[$woke, Thread.current == Thread.main]", false))
+	if err != nil || mrb.inspectString(v) != "[true, true]" {
+		t.Fatalf("%v %v", mrb.inspectString(v), err)
+	}
+}
+
 // runWithin runs src (run) and fails the test if it takes longer than d: a
 // missing preemption shows as a hang.
 func runWithin(t *testing.T, d time.Duration, src string) string {

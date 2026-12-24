@@ -60,6 +60,7 @@ type threadWait struct {
 }
 
 type threadScheduler struct {
+	handoff   *blockingHandoff // an unused one, for blockingUntil
 	main      *rubyThread
 	live      []*rubyThread
 	closing   bool
@@ -670,13 +671,17 @@ func (mrb *MrbState) Blocking(fn func()) {
 	}
 	// No other thread is runnable soon: keep the interpreter while fn runs
 	// (a short read costs no hand-off), but only until the next sleeper's
-	// deadline. Past it, hand the interpreter over as below, or a thread
+	// deadline. Past it, hand the interpreter over (blockingUntil), or a thread
 	// that sleeps beside a long wait (a server waiting for its next
 	// request) would never run again.
 	inline := !mrb.threads.hasOtherRunnableOrSoon(mrb.c.thread, 50*time.Millisecond)
 	deadline, sleeper := mrb.threads.earliestOtherDeadline(mrb.c.thread)
 	if inline && !sleeper {
 		fn()
+		return
+	}
+	if inline {
+		mrb.blockingUntil(fn, deadline)
 		return
 	}
 	done := make(chan struct{})
@@ -688,24 +693,58 @@ func (mrb *MrbState) Blocking(fn func()) {
 		}()
 		fn()
 	}()
-	finished := false
-	if inline {
-		timer := time.NewTimer(time.Until(deadline))
-		select {
-		case <-done:
-			finished = true
-		case <-timer.C:
-		}
-		timer.Stop()
-	}
-	if !finished {
-		if _, err := mrb.waitThreadFor(threadWait{event: done}); err != nil {
-			panic(err)
-		}
+	if _, err := mrb.waitThreadFor(threadWait{event: done}); err != nil {
+		panic(err)
 	}
 	if panicked != nil {
 		panic(panicked)
 	}
+}
+
+// blockingHandoff lets the other threads run when a Blocking call that runs
+// on its own goroutine outlasts a sleeper's deadline: the timer's goroutine
+// then waits as the blocked thread does, giving the interpreter away and
+// taking it back, while the thread's goroutine is still in the call.
+type blockingHandoff struct {
+	timer *time.Timer
+	done  chan struct{} // closed when the call has returned
+	over  chan struct{} // closed when the thread has the interpreter again
+	err   error
+	ended bool // the wait returned (it can end in Goexit: the state closes)
+}
+
+// blockingUntil runs fn at once, keeping the interpreter until deadline. A
+// short call (a database query beside a thread that sleeps for seconds)
+// costs a timer set and stopped: no goroutine and no thread wake-up.
+func (mrb *MrbState) blockingUntil(fn func(), deadline time.Time) {
+	s := &mrb.threads
+	h := s.handoff
+	s.handoff = nil // taken until this call ends
+	if h == nil {
+		h = &blockingHandoff{done: make(chan struct{}), over: make(chan struct{})}
+		h.timer = time.AfterFunc(time.Until(deadline), func() {
+			defer close(h.over)
+			_, h.err = mrb.waitThreadFor(threadWait{event: h.done})
+			h.ended = true
+		})
+	} else {
+		h.timer.Reset(time.Until(deadline))
+	}
+	defer func() {
+		if h.timer.Stop() {
+			s.handoff = h // never fired: the next call's
+			return
+		}
+		close(h.done)
+		<-h.over
+		if !h.ended {
+			runtime.Goexit()
+		}
+		if h.err != nil {
+			panic(h.err)
+		}
+	}()
+	fn()
 }
 
 func (mrb *MrbState) checkThreadStop() error {
