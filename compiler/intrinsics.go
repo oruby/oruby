@@ -265,7 +265,7 @@ func (g *CodeGen) emitCoreStdlibIntrinsic(e *unitEmitter, idx int, a uint32, rec
 		}
 		icIdx := g.icCount
 		g.icCount++
-		e.w("\tr[%d], err = mrb.AotCall1IC(self, %s, %s, %s, true, &_ic_%d)\n\t%s\n", a, recv, e.sym("==="), list[0], icIdx, e.errChk(idx))
+		e.w("\tr[%d], err = mrb.AotCaseEqIC(self, %s, %s, %s, &_ic_%d)\n\t%s\n", a, recv, e.sym("==="), list[0], icIdx, e.errChk(idx))
 		return true
 
 	case "to_s":

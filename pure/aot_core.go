@@ -1903,26 +1903,76 @@ func (mrb *MrbState) AotNot(self, recv Value, sym MrbSym, ic *AotIC) (Value, err
 	return mrb.AotCall0IC(self, recv, sym, false, ic)
 }
 
-// AotIsASite evaluates Object#is_a? / kind_of? inline with a per-site cache.
-func (mrb *MrbState) AotIsASite(recv, mod Value, slot AotCoreID, ic *AotIC) (Value, bool) {
-	if mod.Type() != MrbTTClass && mod.Type() != MrbTTModule {
-		return 0, false
-	}
-	if !mrb.aotCoreSiteOK(slot, mrb.ClassOf(recv), ic) {
-		return 0, false
-	}
-	return BoolValue(mrb.IsKindOf(recv, mod.class())), true
+// kindSite is a site's last class check: whether objects of class cls are a
+// kind of mod, as of cls's serial. For Module#=== modCls is mod's own class,
+// whose === was the builtin at serial mser.
+type kindSite struct {
+	mod, cls, modCls *RClass
+	serial, mser     uint32
+	is               bool
 }
 
-// AotModCaseEq evaluates Module#=== inline when not overridden on recv's singleton class.
-func (mrb *MrbState) AotModCaseEq(recv, arg Value, ic *AotIC) (Value, bool) {
-	if recv.Type() != MrbTTClass && recv.Type() != MrbTTModule {
+// icModule is the class or module v is, nil for anything else.
+func icModule(mrb *MrbState, v Value) *RClass {
+	if t := Type((v >> 3) & 0x1f); v&7 != 0 || v == 0 || t != MrbTTClass && t != MrbTTModule || uint16(v>>52) != mrb.stateID {
+		return nil
+	}
+	return (*RClass)(unsafe.Pointer(mrb.objs[uint32(v>>8)]))
+}
+
+// AotIsASite evaluates recv.is_a?(mod) (slot names is_a? or kind_of?) while
+// the builtin is in force for recv's class.
+func (mrb *MrbState) AotIsASite(recv, mod Value, slot AotCoreID, ic *AotIC) (Value, bool) {
+	cls, m := icHeapClass(mrb, recv), icModule(mrb, mod)
+	if cls == nil {
+		cls = mrb.ClassOf(recv)
+	}
+	if m == nil {
 		return 0, false
 	}
-	if !mrb.aotCoreSiteOK(AotCoreModCaseEq, mrb.ClassOf(recv), ic) {
+	if x := ic.ext; x != nil && x.kind.cls == cls && x.kind.mod == m && x.kind.serial == cls.serial {
+		return BoolValue(x.kind.is), true
+	}
+	if !mrb.aotCoreSiteOK(slot, cls, ic) {
 		return 0, false
 	}
-	return BoolValue(mrb.IsKindOf(arg, recv.class())), true
+	is := mrb.kindOf(cls, m)
+	ic.ensureExt().kind = kindSite{mod: m, cls: cls, serial: cls.serial, is: is}
+	return BoolValue(is), true
+}
+
+// AotModCaseEq evaluates mod === arg while mod's === is Module's.
+func (mrb *MrbState) AotModCaseEq(mod, arg Value, ic *AotIC) (Value, bool) {
+	m := icModule(mrb, mod)
+	if m == nil {
+		return 0, false
+	}
+	cls := icHeapClass(mrb, arg)
+	if cls == nil {
+		cls = mrb.ClassOf(arg)
+	}
+	k := &ic.ensureExt().kind
+	if k.mod != m || k.modCls != icHeapClass(mrb, mod) || k.modCls == nil || k.mser != k.modCls.serial {
+		mc := mrb.ClassOf(mod)
+		if !mrb.aotCoreSiteOK(AotCoreModCaseEq, mc, ic) {
+			return 0, false
+		}
+		*k = kindSite{mod: m, modCls: mc, mser: mc.serial}
+	}
+	if k.cls != cls || k.serial != cls.serial {
+		k.cls, k.serial, k.is = cls, cls.serial, mrb.kindOf(cls, m)
+	}
+	return BoolValue(k.is), true
+}
+
+// AotCaseEqIC is the test of a case/when clause, pattern === arg.
+func (mrb *MrbState) AotCaseEqIC(self, pattern Value, mid MrbSym, arg Value, ic *AotIC) (Value, error) {
+	if t := Type((pattern >> 3) & 0x1f); pattern&7 == 0 && (t == MrbTTClass || t == MrbTTModule) {
+		if v, ok := mrb.AotModCaseEq(pattern, arg, ic); ok {
+			return v, nil
+		}
+	}
+	return mrb.AotCall1IC(self, pattern, mid, arg, true, ic)
 }
 
 // AotHashFetch1 evaluates Hash#fetch(key) when key is present in an exact Hash.

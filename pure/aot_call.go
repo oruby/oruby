@@ -100,6 +100,7 @@ type aotICExt struct {
 	// reading through ivc (AotAttr0IC)
 	attrCls    *RClass
 	attrSerial uint32
+	kind       kindSite       // is_a? and Module#===: the last answer
 	init       aotEntry       // Class#new: initialize of the class last made
 	cc         aotConstEntry  // OpGETCONST inline cache
 	mc         aotScopedConst // OpGETMCNST (Base::Name) inline cache

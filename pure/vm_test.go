@@ -216,6 +216,91 @@ p [CD.const_defined?(:X), CDK.const_defined?(:X), CDK.const_defined?(:X, false),
 4
 [true, true, false, false, "constant", nil]
 `},
+	// is_a?, Module#=== and case/when sites: repeated, polymorphic and redefined
+	{"kind-sites", `module Mo; end
+class Pa; end
+class Ch < Pa; end
+class Odd; def self.===(o) = :odd; def is_a?(c) = :mine; end
+def isa(o, c) = o.is_a?(c)
+def kof(o, c) = o.kind_of?(c)
+def eqq(c, o) = c === o
+def cs(o, a, b)
+  case o
+  when a then :a
+  when b then :b
+  else :none
+  end
+end
+def lit(o)
+  case o
+  when Integer, Float then :num
+  when nil then :nil
+  when Mo then :mo
+  when Pa then :pa
+  when String, Symbol then :text
+  when 1..2 then :never
+  end
+end
+def err
+  yield
+rescue TypeError, NoMethodError => e
+  puts e.class
+end
+pa, ch = Pa.new, Ch.new
+2.times do
+  p [isa(pa, Pa), isa(ch, Pa), isa(pa, Ch), isa(1, Integer), isa(nil, NilClass), isa(:a, Pa), isa(Pa, Class), isa(Pa, Module), isa(Odd.new, Pa), isa(ch, Mo)]
+  p [kof(pa, Pa), kof(1.5, Float), kof(ch, Comparable), kof("", Comparable)]
+  p [eqq(Pa, ch), eqq(Pa, 1), eqq(Ch, pa), eqq(Odd, 1), eqq(1, 1), eqq(1..3, 2), eqq(Mo, ch), eqq(Integer, 2), eqq(:a, :a)]
+  p [cs(ch, Ch, Pa), cs(pa, Ch, Pa), cs(1, 1..2, 3), cs(:x, Symbol, :x), cs(5, Odd, 1), cs("", Mo, Pa)]
+  p [1, 2.0, nil, ch, pa, "s", :s, [], true].map { |o| lit(o) }
+end
+err { isa(1, 2) }
+err { isa(pa, nil) }
+err { isa(BasicObject.new, Pa) }
+r = [eqq(Mo, ch), isa(ch, Mo), lit(ch)]
+class Pa; include Mo; end
+p r, [eqq(Mo, ch), isa(ch, Mo), lit(ch), eqq(Mo, Ch.new), isa(pa, Mo)]
+s = Object.new
+x = [eqq(Comparable, s), isa(s, Comparable)]
+s.extend(Comparable)
+p x, [eqq(Comparable, s), isa(s, Comparable), eqq(Comparable, Object.new)]
+def Mo.===(o) = :mo_eqq
+p [eqq(Mo, 1), eqq(Mo, ch), eqq(Pa, ch), lit([]), cs(1, Mo, 1)]
+def ch.is_a?(c) = :single
+p [isa(ch, Pa), isa(Ch.new, Pa), kof(ch, Pa)]
+class Pa; def is_a?(c) = :redef; end
+p [isa(pa, Pa), isa(Ch.new, Pa), isa(ch, Pa), isa(1, Integer)]
+class Module; alias old_eqq ===; def ===(o) = [:mod, old_eqq(o)]; end
+p [eqq(Pa, ch), eqq(Pa, 1), eqq(Mo, 1)]
+class Module; alias === old_eqq; end
+p [eqq(Pa, ch), eqq(Pa, 1)]
+n = 0
+400.times { |i| c = Class.new(i.even? ? Pa : Object); o = c.new; n += 1 if eqq(Pa, o); n += 1 if eqq(c, o); n += 1 if kof(o, c); n += 1 if eqq(c, pa); n += 1 if kof(o, Mo) }
+p n
+`, `[true, true, false, true, true, false, true, true, :mine, false]
+[true, true, false, true]
+[true, false, false, :odd, true, true, false, true, true]
+[:a, :b, :a, :a, :a, :none]
+[:num, :num, :nil, :pa, :pa, :text, :text, nil, nil]
+[true, true, false, true, true, false, true, true, :mine, false]
+[true, true, false, true]
+[true, false, false, :odd, true, true, false, true, true]
+[:a, :b, :a, :a, :a, :none]
+[:num, :num, :nil, :pa, :pa, :text, :text, nil, nil]
+TypeError
+TypeError
+NoMethodError
+[false, false, :pa]
+[true, true, :mo, true, true]
+[false, false]
+[true, true, false]
+[:mo_eqq, :mo_eqq, true, :mo, :a]
+[:single, true, true]
+[:redef, :redef, :single, true]
+[[:mod, true], [:mod, false], :mo_eqq]
+[true, false]
+1200
+`},
 	// attr_reader sites: other classes, shapes, visibility and redefinition
 	{"attr-sites", `class A
   attr_reader :x, :late
