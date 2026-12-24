@@ -109,7 +109,7 @@ func strOrNil(mrb *rt.MrbState, s *string) rt.MrbValue {
 // piece is yielded and self returned. The pieces are Strings (not of a
 // subclass) in self's encoding.
 func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	args, block := mrb.GetArgsWithBlock()
+	args, block := mrb.GetArgsWithIterBlock()
 	if args.Len() > 2 {
 		return mrb.ArgnumError(args.Len(), 0, 2)
 	}
@@ -785,7 +785,7 @@ func (e *encBuf) result(mrb *rt.MrbState) rt.MrbValue {
 }
 
 func doSubst(mrb *rt.MrbState, self rt.Value, all bool, name string) (rt.MrbValue, bool) {
-	args, block := mrb.GetArgsWithBlock()
+	args, block := mrb.GetArgsWithIterBlock()
 	pattern := args.Item(0)
 	replace := args.ItemDef(1, mrb.NilValue()).Value()
 	nargs := args.Len()
@@ -956,7 +956,7 @@ func stringIsMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func stringMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	args, block := mrb.GetArgsWithBlock()
+	args, block := mrb.GetArgsWithIterBlock()
 	re, reValue, exc := patternRegexp(mrb, args.Item(0))
 	if exc != nil {
 		return exc
@@ -1053,7 +1053,7 @@ func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func stringScan(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	args, block := mrb.GetArgsWithBlock()
+	args, block := mrb.GetArgsWithIterBlock()
 	arg := args.Item(0)
 	r := getRegexp(mrb, arg)
 	if r == nil {

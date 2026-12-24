@@ -829,7 +829,7 @@ func matchDataEnc(mrb *rt.MrbState, subjectValue rt.Value, enc string) string {
 }
 
 func regexMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	args, block := mrb.GetArgsWithBlock()
+	args, block := mrb.GetArgsWithIterBlock()
 	regx, s, subjectValue, enc, pos, ret, done := regexMatchArgs(mrb, self, args)
 	if done {
 		return ret
@@ -906,7 +906,16 @@ func regexCaseEq(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 // regexEqualMatch is Regexp#match?: does not set $~
 func regexEqualMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
-	s, subjectValue, ok := subject(mrb, args.Item(0))
+	var s string
+	var subjectValue rt.Value
+	ok := true
+	if v := args.Item(0); v.Type() == rt.MrbTTString {
+		// nothing keeps the subject, and no Ruby code runs while the
+		// search reads it: the String's own bytes, not a copy
+		s, subjectValue = rstrRO(v), v
+	} else {
+		s, subjectValue, ok = subject(mrb, v)
+	}
 	if !ok {
 		if mrb.HasExc() {
 			return mrb.Exc().Value()

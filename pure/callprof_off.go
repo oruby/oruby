@@ -26,6 +26,8 @@ func callProfEnvPop(e *REnv) {}
 
 func callProfNote(name string) {}
 
+func callProfCaller() string { return "" }
+
 // CallProfileReset clears the send counts (no-op without -tags pure_callprof).
 func CallProfileReset() {}
 

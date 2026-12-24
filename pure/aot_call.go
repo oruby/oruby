@@ -1181,6 +1181,9 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 		bp = c.freeAotBlk[len(c.freeAotBlk)-1]
 		c.freeAotBlk = c.freeAotBlk[:len(c.freeAotBlk)-1]
 	} else {
+		if callProfEnabled {
+			callProfNote("block made: new proc")
+		}
 		bp = &aotBlockProc{}
 	}
 	bd := &bp.bd
@@ -1205,6 +1208,14 @@ func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *A
 	}
 	if track {
 		env.blocks = append(env.blocks, bp)
+	}
+	if callProfEnabled {
+		switch {
+		case lambda:
+			callProfNote("block made: lambda")
+		case env == nil:
+			callProfNote("block made: no env")
+		}
 	}
 	if lambda {
 		p.flags |= procStrict
@@ -1409,6 +1420,9 @@ func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
 			return env
 		}
 	}
+	if callProfEnabled {
+		callProfNote("env made: new")
+	}
 	c.aotSeq++
 	env := &AotEnv{R: make([]Value, n), Up: up, Root: unsafe.Pointer(c), ci: c.ci, seq: c.aotSeq - 1}
 	env.blocks = env.blocksBuf[:0]
@@ -1425,6 +1439,15 @@ const aotEnvBlocks = 32
 func (mrb *MrbState) AotEnvRelease(env *AotEnv) {
 	if env == nil {
 		return
+	}
+	if callProfEnabled {
+		if env.escaped {
+			callProfNote("env release: escaped")
+		} else if c := (*Context)(env.Root); c != nil && (len(env.R) >= len(c.freeAotEnv) || len(c.freeAotEnv[len(env.R)]) >= maxFreePE) {
+			callProfNote("env release: pool full or too big")
+		} else {
+			callProfNote("env release: pooled")
+		}
 	}
 	if env.escaped {
 		mrb.aotReleaseLocalBlocks(env)

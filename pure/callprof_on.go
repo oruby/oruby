@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -337,4 +339,28 @@ func (mrb *MrbState) callShapeTick() {
 	w.Flush()
 	f.Close()
 	os.Rename(callShapeOut+".tmp", callShapeOut)
+}
+
+// callProfCaller names the first Go functions above the escape helpers
+// (escapeAotEnv/escapeProc/escapeValue...), for an escape census row.
+func callProfCaller() string {
+	var pcs [16]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	var out []string
+	for {
+		f, more := frames.Next()
+		name := f.Function[strings.LastIndex(f.Function, "/")+1:]
+		name = strings.TrimPrefix(name, "pure.")
+		if !strings.Contains(name, "escape") && !strings.Contains(name, "Escape") {
+			out = append(out, name)
+			if len(out) == 4 {
+				break
+			}
+		}
+		if !more {
+			break
+		}
+	}
+	return strings.Join(out, " < ")
 }

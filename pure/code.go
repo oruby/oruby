@@ -1179,7 +1179,7 @@ func blockParamOnlyHandedOn(ir *Irep, call MrbSym, name func(MrbSym) string, com
 		if reflectiveBlockSend(ir, in, name, compiled) {
 			return false
 		}
-		if in.A == L {
+		if in.A == L && opARegister(in.Op) {
 			return false
 		}
 		if int(in.B) == local && readsRegB(in.Op) {
@@ -1323,6 +1323,16 @@ func evalLikeName(name string) bool {
 }
 
 // readsRegB reports opcodes whose b operand is a register they read.
+// opARegister reports whether op's operand a names a register (a JMP's or
+// ENTER's is an offset or an aspec, which can equal the block's register).
+func opARegister(op Opcode) bool {
+	switch OpTable[op].Format {
+	case FmtZ, FmtS, FmtW:
+		return false
+	}
+	return true
+}
+
 func readsRegB(op Opcode) bool {
 	switch op {
 	case OpMOVE, OpARRAY2, OpAREF, OpRESCUE:

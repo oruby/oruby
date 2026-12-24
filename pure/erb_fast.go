@@ -679,8 +679,11 @@ func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 	}
 	rawStr := raw.str()
 	rawStr.ensureUnshared()
-	if len(rawStr.b) == 0 && cap(rawStr.b) < 4096 {
-		rawStr.b = make([]byte, 0, 4096)
+	// room for a short capture or tag body; a page's buffer doubles
+	// (appendBytesSmart), so most output buffers, which stay small, do
+	// not each hold 4 KB
+	if len(rawStr.b) == 0 && cap(rawStr.b) < 512 {
+		rawStr.b = make([]byte, 0, 512)
 	}
 	return rawStr, true
 }
@@ -1451,8 +1454,17 @@ func (mrb *MrbState) erbStrHtmlSafe(recv Value) (Value, bool) {
 	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || ef.safeBufCls == nil || !ef.checkSafeBuf(mrb) {
 		return 0, false
 	}
-	sv := mrb.StrNewBytes(recv.str().b)
+	// the SafeBuffer shares the String's bytes until either is written
+	// (strFlagShared, as String#initialize_copy): the receiver is most often
+	// a fresh interpolation that is dropped right after
+	rs := recv.str()
+	sv := mrb.StrNewBytes(nil)
 	sb := sv.str()
+	sb.b = rs.b[:len(rs.b):len(rs.b)]
+	sb.flags |= strFlagShared
+	if !recv.basic().frozen {
+		rs.flags |= strFlagShared
+	}
 	sb.setClass(ef.safeBufCls)
 	if recv.str().flags&strFlagBinary != 0 {
 		sb.flags |= strFlagBinary

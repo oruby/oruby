@@ -170,6 +170,9 @@ func escapeProc(p *RProc) {
 // nested in: they are not reused (AotEnvRelease), and the procs in their
 // registers (a method's block) escape too.
 func escapeAotEnv(e *AotEnv) {
+	if callProfEnabled && e != nil && !e.escaped {
+		callProfNote("env escaped by " + callProfCaller())
+	}
 	for ; e != nil && !e.escaped; e = e.Up {
 		e.escaped = true
 		for _, v := range e.R {
@@ -201,7 +204,14 @@ func escapeValue(v Value) {
 
 // AotEscapeBlock marks the block a compiled method binds to its &blk
 // parameter as escaped (the fixed-arity entry's part of AotEnter).
-func AotEscapeBlock(blk Value) { escapeValue(blk) }
+func AotEscapeBlock(blk Value) {
+	if callProfEnabled && blk.Type() == MrbTTProc {
+		if p := blk.proc(); p.flags&(procLazy|procEscaped) == procLazy {
+			callProfNote("escape: compiled &blk param")
+		}
+	}
+	escapeValue(blk)
+}
 
 // noteEscape counts, in a -tags pure_callprof build, why a still-lazy
 // block escapes (call it before escapeValue).

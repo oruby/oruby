@@ -57,6 +57,13 @@ func (mrb *MrbState) GetArgsWithBlock() (ValueSlice, Value) {
 	return mrb.GetArgs(), mrb.GetArgsBlock()
 }
 
+// GetArgsWithIterBlock is GetArgsWithBlock for a method that only calls
+// its block (or passes it on) before it returns, never keeping it, such as
+// String#gsub: the block stays lazy (iterBlock).
+func (mrb *MrbState) GetArgsWithIterBlock() (ValueSlice, Value) {
+	return mrb.GetArgs(), mrb.iterBlock()
+}
+
 // KeywordArgsValue returns the keyword arguments hash for the current frame, or nil.
 func (mrb *MrbState) KeywordArgsValue() Value {
 	if mrb.frameless() {
@@ -150,8 +157,12 @@ func (mrb *MrbState) GetArgsKw() Value {
 // only calls it while it runs uses iterBlock.
 func (mrb *MrbState) GetArgsBlock() Value {
 	blk := mrb.iterBlock()
-	if callProfEnabled && !mrb.frameless() {
-		mrb.noteEscape(blk, "Go method", mrb.goFrame().mid)
+	if callProfEnabled {
+		mid := mrb.fl.mid
+		if !mrb.frameless() {
+			mid = mrb.goFrame().mid
+		}
+		mrb.noteEscape(blk, "Go method", mid)
 	}
 	escapeValue(blk)
 	return blk

@@ -112,6 +112,11 @@ func TestPureDecoderBlockForwarding(t *testing.T) {
 def forward(values, &block) = values.each(&block)
 def store(&block) = (@saved = block)
 def reflective(&block) = __send__(:eval, "block")
+def yields(&)
+  if left.is_a?(String)
+    yield left
+  end
+end
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -121,8 +126,12 @@ def reflective(&block) = __send__(:eval, "block")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(unit.Children) != 3 {
-		t.Fatalf("got %d methods, want 3", len(unit.Children))
+	if len(unit.Children) != 4 {
+		t.Fatalf("got %d methods, want 4", len(unit.Children))
+	}
+	// its JMP's offset equals the block local's register: not a write of it
+	if !unit.Children[3].forwardBlock {
+		t.Error("a block only yielded should remain lazy")
 	}
 	forward, store, reflective := unit.Children[0], unit.Children[1], unit.Children[2]
 	if !forward.forwardBlock {

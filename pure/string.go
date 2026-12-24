@@ -293,7 +293,13 @@ func (mrb *MrbState) StrResize(s Value, n int) Value {
 	if s.Type() == MrbTTString {
 		rs := s.str()
 		if n < len(rs.b) {
-			rs.b = rs.b[:n]
+			// a shared buffer keeps no room past n, so an append cannot
+			// write over the bytes the other String still has
+			if rs.flags&strFlagShared != 0 {
+				rs.b = rs.b[:n:n]
+			} else {
+				rs.b = rs.b[:n]
+			}
 		} else if n > len(rs.b) {
 			grow := make([]byte, n)
 			copy(grow, rs.b)

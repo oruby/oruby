@@ -199,6 +199,12 @@ func (mrb *MrbState) GetArgsWithBlock(defaults ...interface{}) (RArgs, RProc) {
 	return mrb.GetArgs(defaults...), mrb.GetArgsBlock()
 }
 
+// GetArgsWithIterBlock is GetArgsWithBlock for a method that only calls
+// its block before it returns (the pure runtime keeps such a block lazy).
+func (mrb *MrbState) GetArgsWithIterBlock(defaults ...interface{}) (RArgs, RProc) {
+	return mrb.GetArgsWithBlock(defaults...)
+}
+
 func (mrb *MrbState) GetAllArgs(defaults ...interface{}) (RArgs, RHash, RProc) {
 	return mrb.GetArgs(defaults...), mrb.KeywordArgs(), mrb.GetArgsBlock()
 }
