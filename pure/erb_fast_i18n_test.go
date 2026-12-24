@@ -195,6 +195,9 @@ res = nil
   h_miss = hdrs["X-Missing"]
 
   nk1 = I18n.normalize_key("a.b.1.true.false", ".")
+  # one Array per key and separator, as I18n's @@normalized_key_cache
+  nk_same = I18n.normalize_key("a.b", ".").equal?(I18n.normalize_key(+"a.b", "."))
+  nk_more = [I18n.normalize_key("a/b.c", "/"), I18n.normalize_key("a/b.c", "."), I18n.normalize_key(:"x.y", "."), I18n.normalize_key("x.y", ".")]
   nks1 = I18n.normalize_keys(:en, "title.0", [:pages, :privacy])
 
   l1 = store.lookup(:en, :title, [:pages, :privacy])
@@ -207,14 +210,14 @@ res = nil
   l_alias = store.lookup(:en, "pages.privacy.alias_key")
   l_sep = store.lookup(:en, "pages/privacy/title", [], { separator: "/" })
   l_uninit = uninit.lookup(:en, :title, [:pages, :privacy])
-  res = [c1, c_proxy, p_unset, p_set, c2, h_ct, h_req, h_miss, nk1, nks1, l1, l2, l3, l4, l5, l_miss, l_not_hash, l_alias, l_sep, l_uninit]
+  res = [c1, c_proxy, p_unset, p_set, c2, h_ct, h_req, h_miss, nk1, nks1, l1, l2, l3, l4, l5, l_miss, l_not_hash, l_alias, l_sep, l_uninit, nk_same, nk_more]
 end
 p res
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "[true, true, false, true, :ruby_config, \"text/html\", \"req-1\", nil, [:a, :b, 1, true, false], [:en, :pages, :privacy, :title, 0], \"Privacy\", \"Privacy\", \"Zero\", \"One\", \"Yes\", nil, nil, :ruby_lookup, \"Privacy\", :ruby_lookup]\n"
+	want := "[true, true, false, true, :ruby_config, \"text/html\", \"req-1\", nil, [:a, :b, 1, true, false], [:en, :pages, :privacy, :title, 0], \"Privacy\", \"Privacy\", \"Zero\", \"One\", \"Yes\", nil, nil, :ruby_lookup, \"Privacy\", :ruby_lookup, true, [[:a, :\"b.c\"], [:\"a/b\", :c], [:x, :y], [:x, :y]]]\n"
 	if got != want {
 		t.Fatalf("got:\n  %q\nwant:\n  %q", got, want)
 	}

@@ -33,6 +33,10 @@ type erbFastState struct {
 	tagBuilderCls        *RClass
 	rfpMod               *RClass
 	i18nMod              *RClass
+	// i18nNormKeys: I18n.normalize_key's result per Symbol or String key and
+	// separator, the same Array each time, as I18n's @@normalized_key_cache
+	// (pinned GC roots; at most i18nNormKeysMax)
+	i18nNormKeys map[i18nNormKey]Value
 	i18nSC               *RClass
 	i18nBaseMod          *RClass
 	i18nConfigCls        *RClass
@@ -1951,6 +1955,20 @@ func (mrb *MrbState) erbI18nNormalizeKey(key, sepVal Value) (Value, bool) {
 	if sepVal.Type() != MrbTTString || sepVal.basic().classID != classIDOf(mrb.stringClass) || len(sepVal.str().b) == 0 {
 		return 0, false
 	}
+	var ck i18nNormKey
+	cacheable := false
+	switch {
+	case key.IsSym():
+		ck, cacheable = i18nNormKey{sep: string(sepVal.str().b), sym: key.Sym()}, true
+	case key.Type() == MrbTTString && key.basic().classID == classIDOf(mrb.stringClass):
+		ck, cacheable = i18nNormKey{sep: string(sepVal.str().b), str: string(key.str().b), isStr: true}, true
+	}
+	ef := &mrb.erbFast
+	if cacheable {
+		if v, ok := ef.i18nNormKeys[ck]; ok {
+			return v, true
+		}
+	}
 	sep := string(sepVal.str().b)
 	var buf [8]Value
 	out, ok := erbAppendNormalizedKey(mrb, buf[:0], key, sep)
@@ -1959,8 +1977,27 @@ func (mrb *MrbState) erbI18nNormalizeKey(key, sepVal Value) (Value, bool) {
 	}
 	res := make([]Value, len(out))
 	copy(res, out)
-	return mrb.aryValue(res), true
+	v := mrb.aryValue(res)
+	if cacheable && len(ef.i18nNormKeys) < i18nNormKeysMax {
+		if ef.i18nNormKeys == nil {
+			ef.i18nNormKeys = make(map[i18nNormKey]Value)
+		}
+		mrb.GCRegister(v)
+		ef.i18nNormKeys[ck] = v
+	}
+	return v, true
 }
+
+// i18nNormKey is a key of erbFastState.i18nNormKeys: a Symbol key, or a
+// String key by its text (as Hash#[] finds it), with its separator.
+type i18nNormKey struct {
+	sep   string
+	sym   MrbSym
+	str   string
+	isStr bool
+}
+
+const i18nNormKeysMax = 8192
 
 func invokeI18nNormalizeKey(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	base := mrb.c.cis[mrb.c.ci].base + a
