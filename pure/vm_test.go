@@ -11,6 +11,21 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// a compiled method called from Go with keywords (Method#call: the
+	// trampoline) gets them in the argument buffer, not a copy per call
+	{"trampoline-kwargs", `def keep(*a, **k) = [a, k]
+def kw2(a, b: 0, **r) = [a, b, r]
+def nest(*a, **k) = (inner = keep(9, y: 8); [a, k, inner, keep(*a, **k)])
+r = []
+r << method(:keep).call(1, 2, x: 3)
+r << method(:kw2).call(1, b: 2, c: 3)
+r << method(:nest).call(5, z: 6)
+r << method(:keep).call(1, **{})
+h = {q: 1}
+r << method(:keep).call(**h) << h
+p r
+`, `[[[1, 2], {x: 3}], [1, 2, {c: 3}], [[5], {z: 6}, [[9], {y: 8}], [[5], {z: 6}]], [[1], {}], [[], {q: 1}], {q: 1}]
+`},
 	// Array#include? as rb_equal: identity first, no call for elements whose
 	// == is BasicObject's, the live length for an == that grows the Array
 	{"ary-include-equal", `class Q; def ==(o) = o == :q; end

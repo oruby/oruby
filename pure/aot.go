@@ -785,13 +785,26 @@ func (am *aotMethod) ctxFor(name MrbSym, owner unsafe.Pointer) *AotCtx {
 // a Go method.
 func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 	var args []Value
+	mark, buffered := 0, false
 	blk := nilValue
 	cx := am.cx
 	if mrb.frameless() {
 		args = mrb.fl.args
 		blk = mrb.GetArgsBlock()
 	} else {
-		args = mrb.GetArgs()
+		// GetArgs, with the keyword Hash appended in the argument buffer
+		// instead of a copy of the arguments per call (released below)
+		ci := mrb.goFrame()
+		args = mrb.frameArgs(ci)
+		if ci.kw {
+			if kwv := mrb.c.stack[ci.base+mrb.kwIndex(ci)]; kwv.Type() == MrbTTHash && kwv.hash().size() > 0 {
+				st := mrb.aot
+				mark = len(st.argBuf)
+				st.argBuf = append(append(st.argBuf, args...), kwv)
+				args = st.argBuf[mark:len(st.argBuf):len(st.argBuf)]
+				buffered = true
+			}
+		}
 		blk = mrb.GetArgsBlock()
 		if am.needCtx {
 			ci := mrb.goFrame()
@@ -829,6 +842,9 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 	} else {
 		mrb.setEnterKw(args, kw)
 		res, err = am.fn(mrb, self, args, blk, cx, nil)
+	}
+	if buffered {
+		mrb.aot.release(mark)
 	}
 	if err != nil {
 		return mrb.AotRaiseValue(err)
