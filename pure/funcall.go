@@ -234,8 +234,20 @@ func (mrb *MrbState) Yield(blk Value, args ...Value) (Value, error) {
 	if blk.Type() != MrbTTProc {
 		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
 	}
-	p := blk.proc()
-	return mrb.CallProc(p, procSelf(p), args, nil)
+	return mrb.yieldProc(blk.proc(), args)
+}
+
+// yieldProc calls block p with a copy of args in the compiled code's
+// argument stack (a GC root): a block from a Go method's loop takes no
+// slice per call, and the caller's arguments do not escape.
+func (mrb *MrbState) yieldProc(p *RProc, args []Value) (Value, error) {
+	if st := mrb.aot; st != nil {
+		buf, mark := st.aotArgs(args...)
+		v, err := mrb.CallProc(p, procSelf(p), buf, nil)
+		st.release(mark)
+		return v, err
+	}
+	return mrb.CallProc(p, procSelf(p), append([]Value(nil), args...), nil)
 }
 
 func (mrb *MrbState) YieldArgv(blk Value, args []Value) (Value, error) {
@@ -449,10 +461,7 @@ func (mrb *MrbState) yield1OrRaise(blk Value, arg Value) (Value, bool) {
 		mrb.RaiseError(mrb.errorf(mrb.localJumpError, "no block given (yield)"))
 		return nilValue, false
 	}
-	p := blk.proc()
-	var one [1]Value
-	one[0] = arg
-	v, err := mrb.CallProcKw(p, procSelf(p), one[:], nilValue, nil)
+	v, err := mrb.yieldProc(blk.proc(), []Value{arg})
 	if err != nil {
 		mrb.RaiseError(err)
 		return nilValue, false
