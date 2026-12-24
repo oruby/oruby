@@ -2006,3 +2006,21 @@ func (mrb *MrbState) AotStrBlank(recv Value, ic *AotIC) (Value, bool) {
 	}
 	return BoolValue(blank), true
 }
+
+// AotIdentEq answers a == b for a compiled ==/!= site whose operands are
+// not numbers or Strings: by identity while the receiver's class resolves
+// both == and != to BasicObject's (cached per class and serial). ok false:
+// send the operator.
+func (mrb *MrbState) AotIdentEq(a, b Value) (eq, ok bool) {
+	cls := mrb.ClassOf(a)
+	if cls.identEq != cls.serial || cls.serial == 0 {
+		m, _ := mrb.FindMethod(cls, mrb.sym.eq)
+		n, _ := mrb.FindMethod(cls, mrb.sym.neq)
+		cls.identEq = cls.serial
+		cls.identEqOK = m.special == methodObjEqual && n.special == methodObjNotEqual
+	}
+	if !cls.identEqOK {
+		return false, false
+	}
+	return a.Identical(b), true
+}

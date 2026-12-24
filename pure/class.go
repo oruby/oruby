@@ -116,6 +116,7 @@ const (
 	methodDefinedIvar               // Kernel#__defined_ivar? (opDefinedIvar answers inline)
 	methodAryHash                   // Array#hash (opArrayHash hashes `[a, b].hash` without the Array)
 	methodObjCaseEq                 // Kernel#=== (case/when): rb_equal
+	methodObjNotEqual               // BasicObject#!=: !(a == b)
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -129,7 +130,7 @@ func (m Method) frameless() bool {
 		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
-		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash, methodObjCaseEq:
+		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash, methodObjCaseEq, methodObjNotEqual:
 		return true
 	}
 	return false
@@ -195,6 +196,10 @@ type RClass struct {
 	// Kernel#hash (identity): a Hash keyed on such objects (classes,
 	// models' singletons, plain objects) skips the lookup. 0: unknown.
 	identHash uint32
+	// identEq is the serial at which == and != here were BasicObject's
+	// (identity), identEqOK the answer then; 0: unknown
+	identEq   uint32
+	identEqOK bool
 }
 
 type kindOfEntry struct {

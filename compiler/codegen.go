@@ -1636,6 +1636,9 @@ func fastNeq(mrb *oruby.MrbState, a, b oruby.Value) oruby.Value {
 	if eq, ok := mrb.AotStrEq(a, b); ok && mrb.AotCoreClassOK(oruby.AotCoreStrNeq) {
 		return mrb.BoolValue(!eq)
 	}
+	if eq, ok := mrb.AotIdentEq(a, b); ok {
+		return mrb.BoolValue(!eq)
+	}
 	_t := mrb.AotPkg(aotPkgID)
 	return aotSend1(mrb, a, %s, b)
 }
@@ -1646,7 +1649,8 @@ func fastNeq(mrb *oruby.MrbState, a, b oruby.Value) oruby.Value {
 	for _, h := range cmps {
 		extra := ""
 		if h.name == "fastEq" {
-			extra = "\tif eq, ok := mrb.AotStrEq(a, b); ok {\n\t\treturn mrb.BoolValue(eq)\n\t}\n"
+			extra = "\tif eq, ok := mrb.AotStrEq(a, b); ok {\n\t\treturn mrb.BoolValue(eq)\n\t}\n" +
+				"\tif eq, ok := mrb.AotIdentEq(a, b); ok {\n\t\treturn mrb.BoolValue(eq)\n\t}\n"
 		}
 		b.WriteString(fmt.Sprintf(`
 func %s(mrb *oruby.MrbState, a, b oruby.Value) oruby.Value {

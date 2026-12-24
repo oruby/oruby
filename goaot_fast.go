@@ -2112,3 +2112,8 @@ func (mrb *MrbState) AotNilP(recv Value) (Value, bool) {
 	}
 	return False.Value(), true
 }
+
+// AotIdentEq is the pure runtime's identity shortcut for compiled ==/!=
+// sites (BasicObject's == and != in force). The cgo build sends the
+// operator as before: ok is always false.
+func (mrb *MrbState) AotIdentEq(a, b Value) (eq, ok bool) { return false, false }

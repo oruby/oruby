@@ -572,6 +572,12 @@ func (mrb *MrbState) aotBuiltin1(special uint8, recv, a Value) (Value, bool, err
 		}
 	case methodModEqq:
 		return BoolValue(mrb.IsKindOf(a, recv.class())), true, nil
+	case methodObjNotEqual:
+		v, err := mrb.eqValue(recv, a)
+		if err != nil {
+			return nilValue, true, mrb.aotPend(err)
+		}
+		return BoolValue(!v.Truthy()), true, nil
 	case methodObjCaseEq:
 		if recv.Identical(a) {
 			return trueValue, true, nil

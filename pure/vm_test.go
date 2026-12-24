@@ -11,6 +11,20 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// BasicObject#!= answered without a call (methodObjNotEqual): identity
+	// while == is BasicObject's, else !(a == b) through the receiver's ==
+	{"neq-builtin", `class E1; def ==(o) = o.is_a?(E1); end
+class E2; def ==(o) = raise("boom"); end
+class E3; def !=(o) = :mine; end
+def ne(a, b) = a != b
+x, y = Object.new, Object.new
+r = [ne(x, y), ne(x, x), ne(E1.new, E1.new), ne(E1.new, 1), ne(E3.new, 1), ne(:a, :a), ne(:a, :b), ne(nil, false), ne("a", "a"), ne(1, 1.0)]
+r << (begin; ne(E2.new, 1); rescue => e; e.message; end)
+class Object; def ==(o) = true; end
+r << ne(x, y)
+p r
+`, `[true, false, false, true, :mine, false, true, true, false, false, "boom", false]
+`},
 	// !obj answers false inline while the receiver's class's #! is still
 	// BasicObject's (AotNot, AotCoreObjNot); a #! defined later, on the
 	// class or a singleton, is called

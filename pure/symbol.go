@@ -142,7 +142,7 @@ func Sym_aset(mrb *MrbState) MrbSym { return mrb.sym.aset }
 // would show in the profile.
 type knownSyms struct {
 	initialize, initializeCopy, respondToMissing, methodMissing MrbSym
-	aref, aset, add, sub, mul, div, eq, lt, le, gt, ge          MrbSym
+	aref, aset, add, sub, mul, div, eq, neq, lt, le, gt, ge     MrbSym
 	eqq, cmp, orubyCaseEqual                                    MrbSym
 	hash, eqlP, toA, coerce, inherited, exception, new, errinfo MrbSym
 	uminus, lastMatch, toS                                      MrbSym
@@ -159,7 +159,7 @@ func (k *knownSyms) intern(t *SymbolTable) {
 		methodAdded: t.Intern("method_added"), singletonMethodAdded: t.Intern("singleton_method_added"),
 		constMissing: t.Intern("const_missing"),
 		aref:         t.Intern("[]"), aset: t.Intern("[]="), add: t.Intern("+"), sub: t.Intern("-"),
-		mul: t.Intern("*"), div: t.Intern("/"), eq: t.Intern("=="), lt: t.Intern("<"),
+		mul: t.Intern("*"), div: t.Intern("/"), eq: t.Intern("=="), neq: t.Intern("!="), lt: t.Intern("<"),
 		le: t.Intern("<="), gt: t.Intern(">"), ge: t.Intern(">="),
 		eqq: t.Intern("==="), cmp: t.Intern("<=>"), orubyCaseEqual: t.Intern("__oruby_case_equal"),
 		hash: t.Intern("hash"), eqlP: t.Intern("eql?"), toA: t.Intern("to_a"), coerce: t.Intern("coerce"),

@@ -667,6 +667,12 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 		return BoolValue(recv.IsNil()), true
 	case methodObjEqual, methodIdentityEql:
 		return BoolValue(recv.Identical(regs[ra+1])), true
+	case methodObjNotEqual:
+		// identity while the receiver's == is BasicObject's; any other ==
+		// runs through the normal invoker
+		if m, _ := mrb.FindMethod(cls, mrb.sym.eq); m.special == methodObjEqual {
+			return BoolValue(!recv.Identical(regs[ra+1])), true
+		}
 	case methodObjIsA:
 		kc := regs[ra+1].Class()
 		if kc == nil {

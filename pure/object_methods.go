@@ -11,7 +11,7 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodRaw(bo, mrb.sym.eq, Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
 	mrb.DefineMethodRaw(bo, mrb.Intern("equal?"), Method{Func: objEqual, Aspec: ArgsReq(1), special: methodObjEqual})
 	mrb.DefineMethodRaw(bo, mrb.Intern("!"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(!self.Truthy()) }, Aspec: ArgsNone(), special: methodObjNot})
-	mrb.DefineMethodV(bo, "!=", objNotEqual, ArgsReq(1))
+	mrb.DefineMethodRaw(bo, mrb.Intern("!="), Method{Func: objNotEqual, Aspec: ArgsReq(1), special: methodObjNotEqual})
 	mrb.DefineMethodV(bo, "__id__", objectID, ArgsNone())
 	mrb.DefineMethodRaw(bo, mrb.Intern("__send__"), Method{Func: objSend, Aspec: ArgsAny(), flags: methodFlagSend})
 	mrb.DefineMethodV(bo, "instance_eval", objInstanceEval, ArgsAny())
