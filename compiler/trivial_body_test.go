@@ -18,7 +18,10 @@ func TestTrivialBody(t *testing.T) {
 		{[]Instruction{enter, {Op: OpLOADSELF, A: 2}, {Op: OpNOP}, {Op: OpRETURN, A: 2}}, nil, "AotBodySelf", ""},
 		{[]Instruction{enter, {Op: OpGETIV, A: 2, B: 0}, {Op: OpSEND0, A: 2, B: 1}, {Op: OpRETURN, A: 2}},
 			[]string{"@html_unsafe", "nil?"}, "AotBodyIvarNil", "@html_unsafe"},
+		{[]Instruction{enter, {Op: OpSSEND0, A: 2, B: 0}, {Op: OpRETURN, A: 2}}, []string{"hidden"}, "AotBodySelfCall", "hidden"},
+		{[]Instruction{enter, {Op: OpSSEND, A: 2, B: 0}, {Op: OpRETURN, A: 2}}, []string{"hidden"}, "AotBodySelfCall", "hidden"},
 		// not trivial
+		{[]Instruction{enter, {Op: OpSSEND, A: 2, B: 0, C: 1}, {Op: OpRETURN, A: 2}}, []string{"hidden"}, "", ""},
 		{[]Instruction{enter, {Op: OpGETIV, A: 2, B: 0}, {Op: OpSEND0, A: 2, B: 1}, {Op: OpRETURN, A: 2}},
 			[]string{"@x", "empty?"}, "", ""},
 		{[]Instruction{enter, {Op: OpLOADFALSE, A: 2}, {Op: OpRETURN, A: 3}}, nil, "", ""},

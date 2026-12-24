@@ -2879,7 +2879,7 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		out.WriteString(fmt.Sprintf("var %s_src = oruby.AotSourceMeta(%q, %q)\n\n", fn, e.file, srcLabel))
 	}
 	if g.pure() && (inf.kind == kindBlock || inf.kind == kindLambda) {
-		out.WriteString(fmt.Sprintf("var %s_sig = %s\n\n", fn, signatureLiteral(unit, inf.kind == kindLambda)))
+		out.WriteString(fmt.Sprintf("var %s_sig = %s\n\n", fn, withCapture(signatureLiteral(unit, inf.kind == kindLambda), unit)))
 	}
 	out.WriteString(fmt.Sprintf("// %s implements compiled irep %d (%s)\n", fn, unit.Index, kindName(inf.kind)))
 	if e.fixed >= 0 {
@@ -4745,7 +4745,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			child := u.Children[u.Instructions[idx-1].B]
 			ci := g.info[child]
 			if ci.vmMethod {
-				e.w("\tmrb.AotDefineVMMethod(r[%d], %s, cx, %q)\n\t%s\n", a, e.sym(symName), base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
+				e.w("\t%s\n\t%s\n", e.defineVMMethod(fmt.Sprintf("r[%d]", a), e.sym(symName), child), e.chk(idx))
 			} else {
 				fast := g.fastFuncsArg(ci.fn)
 				if slot, tracked := g.trackedSlots[child]; tracked {
@@ -4777,7 +4777,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		slot, tracked := g.trackedSlots[child]
 		if ins.Op == OpTDEF {
 			if ci.vmMethod {
-				e.w("\tmrb.AotDefineVMMethod(mrb.AotDefTarget(cx), %s, cx, %q)\n\t%s\n", sym, base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
+				e.w("\t%s\n\t%s\n", e.defineVMMethod("mrb.AotDefTarget(cx)", sym, child), e.chk(idx))
 			} else if tracked {
 				e.w("\tmrb.AotDefineMethodTrackedSig(%d, mrb.AotDefTarget(cx), %s, cx, %v, %s, %s%s)\n\t%s\n", slot, sym, ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			} else {
@@ -4786,7 +4786,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		} else {
 			e.w("\t{\n\t\t_sc := mrb.AotOp(oruby.AotOpSingletonClass, r[%d], mrb.NilValue(), mrb.NilValue(), 0)\n\t\t%s\n\t\tmrb.AotDefPublic(true)\n", a, e.chk(idx))
 			if ci.vmMethod {
-				e.w("\t\tmrb.AotDefineVMMethod(_sc, %s, cx, %q)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", sym, base64.StdEncoding.EncodeToString(child.VMBytecode), e.chk(idx))
+				e.w("\t\t%s\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", e.defineVMMethod("_sc", sym, child), e.chk(idx))
 			} else if tracked {
 				e.w("\t\tmrb.AotDefineMethodTrackedSig(%d, _sc, %s, cx, %v, %s, %s%s)\n\t\tmrb.AotDefPublic(false)\n\t\t%s\n\t}\n", slot, sym, ci.needCtx, ci.fn, e.methodSig(child), fast, e.chk(idx))
 			} else {
@@ -5660,12 +5660,40 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 	e.w("\t%s\n", e.errChk(idx))
 }
 
+// defineVMMethod is the call defining method sym of target from child's
+// bytecode. The pure runtime also gets the file the body's __FILE__ must name.
+func (e *unitEmitter) defineVMMethod(target, sym string, child *IRepUnit) string {
+	code := base64.StdEncoding.EncodeToString(child.VMBytecode)
+	if e.g.pure() && e.file != "" {
+		return fmt.Sprintf("mrb.AotDefineVMMethodIn(%s, %s, cx, %q, %q)", target, sym, code, e.file)
+	}
+	return fmt.Sprintf("mrb.AotDefineVMMethod(%s, %s, cx, %q)", target, sym, code)
+}
+
+// withCapture notes in block signature sig that block u only returns a local
+// variable of the frame around it (AotSig.Capture).
+func withCapture(sig string, u *IRepUnit) string {
+	if len(u.Children) != 0 || len(u.Catch) != 0 {
+		return sig
+	}
+	var ops []Instruction
+	for _, ins := range u.Instructions {
+		if ins.Op != OpNOP && !(ins.Op == OpENTER && ins.A == 0) {
+			ops = append(ops, ins)
+		}
+	}
+	if len(ops) != 2 || ops[0].Op != OpGETUPVAR || ops[0].C != 0 || ops[1].Op != OpRETURN || ops[0].A != ops[1].A {
+		return sig
+	}
+	return fmt.Sprintf("%s, Capture: %d}", strings.TrimSuffix(sig, "}"), ops[0].B+1)
+}
+
 // withTrivialBody adds u's trivialBody shape to signature literal sig.
 func (g *CodeGen) withTrivialBody(sig string, u *IRepUnit) string {
 	switch body, iv := trivialBody(u); body {
 	case "":
 		return sig
-	case "AotBodyIvarNil":
+	case "AotBodyIvarNil", "AotBodySelfCall":
 		return fmt.Sprintf("%s, Body: oruby.%s, BodyIV: %q}", strings.TrimSuffix(sig, "}"), body, iv)
 	default:
 		return fmt.Sprintf("%s, Body: oruby.%s}", strings.TrimSuffix(sig, "}"), body)
@@ -5673,8 +5701,9 @@ func (g *CodeGen) withTrivialBody(sig string, u *IRepUnit) string {
 }
 
 // trivialBody names the pure runtime's AotBody* shape of method u when its
-// body only returns true, false, self or @x.nil? (and the instance variable
-// for the last): the idioms that check a method's result (erb_fast.go
+// body only returns true, false, self, @x.nil? or a call of one method on
+// self without arguments (and the instance variable or method name for the
+// last two): the idioms that check a method's result (erb_fast.go
 // methodReturnsConstBool & co.) cannot read a compiled method's bytecode.
 // The patterns are the ones irepReturnsConstBool and co. match.
 func trivialBody(u *IRepUnit) (string, string) {
@@ -5711,6 +5740,10 @@ func trivialBody(u *IRepUnit) (string, string) {
 			return "AotBodyFalse", ""
 		case OpLOADSELF:
 			return "AotBodySelf", ""
+		case OpSSEND0, OpSSEND:
+			if (ops[1].Op == OpSSEND0 || ops[1].C == 0) && int(ops[1].B) < len(u.Syms) {
+				return "AotBodySelfCall", u.Syms[ops[1].B]
+			}
 		}
 	case 4:
 		iv, send, ret := ops[1], ops[2], ops[3]

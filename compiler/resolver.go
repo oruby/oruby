@@ -43,7 +43,8 @@ type EvalSource struct {
 	Scope string `json:"scope,omitempty"`
 }
 
-// EvalKey identifies a recorded eval: FNV-1a 64 of file, line and source.
+// EvalKey identifies a recorded eval: FNV-1a 64 of file, source and, for a
+// source that says __LINE__, the line.
 // The pure runtime computes the same key (pure.AotEvalKey).
 func EvalKey(src, file string, line int) uint64 {
 	return evalKey(src, file, line)
@@ -58,6 +59,9 @@ func EvalKeyScoped(src, file string, line int, scope string) uint64 {
 }
 
 func evalKey(src, file string, line int) uint64 {
+	if !strings.Contains(src, "__LINE__") {
+		line = 0
+	}
 	h := uint64(14695981039346656037)
 	add := func(s string) {
 		for i := 0; i < len(s); i++ {

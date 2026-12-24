@@ -216,6 +216,59 @@ p [CD.const_defined?(:X), CDK.const_defined?(:X), CDK.const_defined?(:X, false),
 4
 [true, true, false, false, "constant", nil]
 `},
+	// define_method of a block that only returns a variable around it
+	// (class_attribute): written through its writer, shadowed, redefined
+	{"captured-readers", `module CA
+  def self.define(owner, name, value)
+    owner.define_singleton_method(name) { value }
+    owner.define_singleton_method(:"#{name}=") do |v|
+      if owner.equal?(self) then value = v else CA.define(self, name, v) end
+    end
+  end
+end
+class Ka; end
+class Kb < Ka; end
+class Kc < Kb; def self.own = hidden; private_class_method def self.hidden = 5; end
+CA.define(Ka, :foo, "a")
+CA.define(Ka, :bar, nil)
+def rd(k) = k.foo
+def rb(k) = k.bar
+def both = p([rd(Ka), rd(Kb), rd(Kc), rb(Ka), rb(Kc)])
+2.times { both }
+Ka.foo = "a2"
+both
+Kb.foo = [1]
+both
+Kb.foo << 2
+Ka.foo = "a3"
+both
+Kc.bar = :c
+both
+def Kb.foo = "mine"
+both
+class << Kb; remove_method :foo; end
+both
+p Kc.own
+begin; Kc.hidden; rescue NoMethodError => e; p e.class; end
+begin; Kc.foo(1); rescue ArgumentError => e; puts e.message; end
+i = 0
+x = 0
+c = Class.new { define_method(:x) { x } }.new
+while i < 5; x += i; i += 1; print c.x, " "; end
+puts
+`, `["a", "a", "a", nil, nil]
+["a", "a", "a", nil, nil]
+["a2", "a2", "a2", nil, nil]
+["a2", [1], [1], nil, nil]
+["a3", [1, 2], [1, 2], nil, nil]
+["a3", [1, 2], [1, 2], nil, :c]
+["a3", "mine", "mine", nil, :c]
+["a3", "a3", "a3", nil, :c]
+5
+NoMethodError
+wrong number of arguments (given 1, expected 0)
+0 1 3 6 10 
+`},
 	// is_a?, Module#=== and case/when sites: repeated, polymorphic and redefined
 	{"kind-sites", `module Mo; end
 class Pa; end

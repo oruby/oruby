@@ -710,8 +710,15 @@ func (mrb *MrbState) evalInBinding(bd *bindingData, src, file string, line int) 
 }
 
 // AotEvalKey identifies a string eval compiled ahead of time: FNV-1a 64 of
-// file, line and source (as the compiler's EvalKey).
+// file, source and, for a source that says __LINE__, the line (as the
+// compiler's EvalKey). Any other source compiles the same at every line, and
+// the line may differ from the recorded one: a caller that takes it from
+// caller_locations (class_attribute, delegate) gets the method's or block's
+// line from a compiled frame.
 func AotEvalKey(src, file string, line int) uint64 {
+	if !strings.Contains(src, "__LINE__") {
+		line = 0
+	}
 	h := uint64(14695981039346656037)
 	add := func(s string) {
 		for i := 0; i < len(s); i++ {

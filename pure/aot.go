@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"unsafe"
 )
@@ -131,19 +132,24 @@ type AotSig struct {
 	Line         int
 	// Body is the shape of a trivial method body the compiler saw (AotBody*),
 	// for the idioms that check what a method returns (erb_fast.go); BodyIV
-	// names the instance variable of AotBodyIvarNil
+	// names the instance variable of AotBodyIvarNil and the method of
+	// AotBodySelfCall
 	Body   uint8
 	BodyIV string
+	// Capture is 1 + the outer frame's register the block's whole body reads
+	// (`{ value }`), 0 for any other body (aotEntry.pickCaptured)
+	Capture int
 }
 
 // Trivial method bodies (AotSig.Body), as irepReturnsConstBool,
 // irepReturnsSelf and irepReturnsIvarNil recognize them in bytecode.
 const (
-	AotBodyNone    uint8 = iota
-	AotBodyTrue          // only returns true
-	AotBodyFalse         // only returns false
-	AotBodySelf          // only returns self
-	AotBodyIvarNil       // only returns @x.nil?
+	AotBodyNone     uint8 = iota
+	AotBodyTrue           // only returns true
+	AotBodyFalse          // only returns false
+	AotBodySelf           // only returns self
+	AotBodyIvarNil        // only returns @x.nil?
+	AotBodySelfCall       // only returns a call of BodyIV on self, without arguments
 )
 
 // AotScope is the method definition scope saved by AotScopePush.
@@ -851,6 +857,29 @@ func (am *aotMethod) trampoline(mrb *MrbState, self Value) Value {
 
 // AotDefineVMMethod defines a method whose body stays bytecode (RITE).
 func (mrb *MrbState) AotDefineVMMethod(target Value, mid MrbSym, cx *AotCtx, codeBase64 string) {
+	mrb.AotDefineVMMethodIn(target, mid, cx, codeBase64, "")
+}
+
+// relocateVMMethod makes __FILE__ and the frames of a bytecode method body
+// name file, the bundle path its compiled neighbours use (AotRunVMMethods
+// does it for a whole file).
+func relocateVMMethod(ir *Irep, file string) {
+	if file == "" {
+		return
+	}
+	old := ir.FirstFilename()
+	if old == "" {
+		old = strings.TrimPrefix(file, orbVirtualFirst)
+	}
+	if old != file {
+		relocateIrep(ir, old, file)
+	}
+}
+
+const orbVirtualFirst = "/@orb/0/" // the bundle a compiled program carries
+
+// AotDefineVMMethodIn is AotDefineVMMethod for a method written in file.
+func (mrb *MrbState) AotDefineVMMethodIn(target Value, mid MrbSym, cx *AotCtx, codeBase64, file string) {
 	cls := mrb.aotDefClass(target)
 	if cls == nil {
 		return
@@ -858,7 +887,7 @@ func (mrb *MrbState) AotDefineVMMethod(target Value, mid MrbSym, cx *AotCtx, cod
 	var ir *Irep
 	if mrb.shared != nil {
 		var err error
-		ir, err = mrb.shared.getOrLoadVMMethod(codeBase64)
+		ir, err = mrb.shared.getOrLoadVMMethod(codeBase64, file)
 		if err != nil {
 			if err.Error() == "invalid VM method bytecode" {
 				mrb.Raise(mrb.runtimeError, "invalid VM method bytecode")
@@ -879,6 +908,7 @@ func (mrb *MrbState) AotDefineVMMethod(target Value, mid MrbSym, cx *AotCtx, cod
 			return
 		}
 		ir = lb.Irep
+		relocateVMMethod(ir, file)
 	}
 	p := mrb.procAlloc(ir)
 	p.upper = mrb.aotScopeProcs(cx)

@@ -31,6 +31,60 @@ type aotEntry struct {
 	vis     uint8
 	goArgc  uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
 	erbKind uint8 // erb_fast.go fast path kind (0 = none)
+	// captured is the variable the method returns (erbAotCaptured)
+	captured *Value
+}
+
+// capturedVar is the variable method m only returns: m is a define_method
+// whose compiled block is `{ value }`. The variable stays where it is while
+// the block lives: its env has escaped, so no other frame takes it.
+func (m Method) capturedVar() *Value {
+	if m.Proc == nil || m.Proc.aot == nil {
+		return nil
+	}
+	bd := m.Proc.aot
+	if bd.sig == nil || bd.sig.Capture == 0 || bd.env == nil || !bd.env.escaped || bd.sig.Capture > len(bd.env.R) {
+		return nil
+	}
+	return &bd.env.R[bd.sig.Capture-1]
+}
+
+// pickCaptured recognizes the two methods a class_attribute reader consists
+// of (ActiveSupport::ClassAttribute, but any code that does the same): the
+// define_method of `{ value }`, and the method whose whole body is a call of
+// such a method on self (`def name; __class_attr_name; end`), compiled or
+// bytecode. A call
+// without arguments then reads the variable. Both lookups are on e.cls, so
+// e.serial covers them.
+func (e *aotEntry) pickCaptured(mrb *MrbState) {
+	if callProfEnabled || e.erbKind != erbAotNone || idiomsOff {
+		return
+	}
+	if am := e.m.aot; am != nil {
+		if am.body == AotBodySelfCall {
+			m, _ := mrb.FindMethod(e.cls, am.bodyIV)
+			if v := m.capturedVar(); v != nil {
+				e.erbKind, e.captured = erbAotCaptured, v
+			}
+		}
+		return
+	}
+	p := e.m.Proc
+	v := e.m.capturedVar()
+	if ir := p.irep; v == nil && ir != nil && len(ir.Iseq) <= 12 && len(ir.Reps) == 0 && len(ir.Catch) == 0 {
+		ops, ok := rawInsns(ir)
+		if ok && len(ops) > 0 && ops[0].Op == OpENTER && ops[0].A == 0 {
+			ops = ops[1:]
+		}
+		if !ok || len(ops) != 2 || ops[0].Op != OpSSEND0 && (ops[0].Op != OpSSEND || ops[0].C != 0) || ops[1].Op != OpRETURN || ops[0].A != ops[1].A {
+			return
+		}
+		m, _ := mrb.FindMethod(e.cls, ir.Syms[ops[0].B])
+		v = m.capturedVar()
+	}
+	if v != nil {
+		e.erbKind, e.captured = erbAotCaptured, v
+	}
 }
 
 func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
@@ -41,6 +95,9 @@ func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner}
 	if mrb.erbPickable(mid) {
 		e.erbKind = mrb.pickErbAotKind(cls, owner, mid, m)
+	}
+	if m.Proc != nil || m.aot != nil && m.aot.body == AotBodySelfCall {
+		e.pickCaptured(mrb)
 	}
 	if mrb.nurseryStart != 0 && (mrb.isNurseryVal(cls.val) ||
 		(owner != nil && mrb.isNurseryVal(owner.val)) ||
@@ -639,6 +696,11 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 	}
 	if fcall || e.vis == VisPublic {
 		if e.erbKind != 0 {
+			if e.erbKind == erbAotCaptured {
+				v := *e.captured
+				mrb.GCProtect(v)
+				return v, nil
+			}
 			if res, ok := mrb.runErbAot0(e.erbKind, recv); ok {
 				if mrb.exc != nil {
 					return nilValue, mrb.AotErr()

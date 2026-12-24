@@ -195,7 +195,7 @@ func (s *SharedRuntime) getOrLoadIrep(scope string, bin []byte, relocate func(ir
 	return lb.Irep, nil
 }
 
-func (s *SharedRuntime) getOrLoadVMMethod(codeBase64 string) (*Irep, error) {
+func (s *SharedRuntime) getOrLoadVMMethod(codeBase64, file string) (*Irep, error) {
 	key := irepCacheKey{scope: "vm", ptr: unsafe.StringData(codeBase64), n: len(codeBase64)}
 	s.irepMu.RLock()
 	ir := s.irepCache[key]
@@ -211,6 +211,7 @@ func (s *SharedRuntime) getOrLoadVMMethod(codeBase64 string) (*Irep, error) {
 	if err != nil {
 		return nil, err
 	}
+	relocateVMMethod(lb.Irep, file)
 	s.assignIrepIDs(lb.Irep)
 
 	s.irepMu.Lock()

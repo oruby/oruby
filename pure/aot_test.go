@@ -449,6 +449,10 @@ module Outer
 end
 Outer.gen(E, :unused)
 p E.new.gm
+E.class_eval("def ln = __LINE__", "l.rb", 20)
+print E.new.ln, " "
+E.class_eval("def ln = __LINE__", "l.rb", 30)
+p E.new.ln
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -459,8 +463,13 @@ p E.new.gm
 	ev = append(append(ev, '\n'), view...)
 	ev = append(append(ev, '\n'), duplicate...)
 	// recorded from a frame with locals (name, klass) that it does not use
-	gev, _ := json.Marshal(map[string]any{"src": "def gm = [:gm, CX]", "file": "g.rb", "line": 7})
+	gev, _ := json.Marshal(map[string]any{"src": "def gm = [:gm, CX]", "file": "g.rb", "line": 9})
 	ev = append(append(ev, '\n'), gev...)
+	// the line counts only for a source that says __LINE__
+	for _, line := range []int{20, 30} {
+		lev, _ := json.Marshal(map[string]any{"src": "def ln = __LINE__", "file": "l.rb", "line": line})
+		ev = append(append(ev, '\n'), lev...)
+	}
 	evals := filepath.Join(dir, "evals.jsonl")
 	if err := os.WriteFile(evals, append(ev, '\n'), 0o644); err != nil {
 		t.Fatal(err)
@@ -517,7 +526,7 @@ func main() {
 	if err != nil {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
-	want := ":ret\n[:hi, :outer_const]\ntrue\n:cm\n1\ntrue\n:_app_views_home_html_erb___222_333\n\"template\"\nfalse\n[\"/app/views/home.html.erb\", 1]\n:redefined\n[:gm, :outer_const]\n"
+	want := ":ret\n[:hi, :outer_const]\ntrue\n:cm\n1\ntrue\n:_app_views_home_html_erb___222_333\n\"template\"\nfalse\n[\"/app/views/home.html.erb\", 1]\n:redefined\n[:gm, :outer_const]\n20 30\n"
 	if string(out) != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}

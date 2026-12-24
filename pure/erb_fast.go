@@ -431,6 +431,7 @@ const (
 	erbAotParseContentType
 	erbAotCamelize1
 	erbAotArelCompile
+	erbAotCaptured // aotEntry.captured
 )
 
 // erbPickable reports whether pickErbAotKind may answer for mid: false
