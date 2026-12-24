@@ -260,6 +260,10 @@ func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, bl
 		(kw.IsNil() || kw.Type() == MrbTTHash && kw.hash().size() == 0) && mrb.aot != nil {
 		return mrb.callAotBlockDirect(p, bd, self, args)
 	}
+	if p.symMid != 0 && blk == nil && len(args) > 0 && kw.IsNil() {
+		// &:name: the call its proc makes, without the proc's own frame
+		return mrb.symProcCall(p.symMid, args[0], args[1:])
+	}
 	c := mrb.c
 	saved := c.ci
 	cur := c.cis[c.ci]
