@@ -756,6 +756,8 @@ func (mrb *MrbState) FullGC() {
 			gm.markVal(e.mesg)
 			gm.markVal(e.backtrace)
 			gm.markVal(e.locations)
+			gm.markVal(e.throwTag)
+			gm.markVal(e.throwVal)
 		case MrbTTBreak:
 			br := (*RBreak)(unsafe.Pointer(b))
 			gm.markVal(br.val)

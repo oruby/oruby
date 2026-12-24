@@ -436,6 +436,8 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 			vm.markVal(e.mesg, id, "exc.mesg")
 			vm.markVal(e.backtrace, id, "exc.backtrace")
 			vm.markVal(e.locations, id, "exc.locations")
+			vm.markVal(e.throwTag, id, "exc.throwTag")
+			vm.markVal(e.throwVal, id, "exc.throwVal")
 		case MrbTTBreak:
 			br := (*RBreak)(unsafe.Pointer(b))
 			vm.markVal(br.val, id, "break.val")

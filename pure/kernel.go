@@ -269,6 +269,7 @@ func (mrb *MrbState) initKernel() {
 	}, ArgsReq(1))
 	uncaughtThrowErr := mrb.DefineClass("UncaughtThrowError", mrb.argumentError)
 	throwClass := mrb.newClass(nil)
+	var throwMsg Value // the shared frozen message, made on the first throw
 	mrb.DefineModuleFunctionV(k, "catch", func(mrb *MrbState, _ Value) Value {
 		blk := mrb.iterBlock()
 		if blk.Type() != MrbTTProc {
@@ -289,9 +290,9 @@ func (mrb *MrbState) initKernel() {
 			return v
 		}
 		if re, ok := err.(*RubyError); ok && re.exc != nil && re.exc.classID == classIDOf(throwClass) {
-			tTag := mrb.GetIV(re.Exception(), "@__tag")
-			tVal := mrb.GetIV(re.Exception(), "@__val")
-			if eq, eqErr := mrb.Funcall(tTag, "==", tag); eqErr == nil && eq.Truthy() {
+			te := re.Exception().exc()
+			tTag, tVal := te.throwTag, te.throwVal
+			if eq, eqErr := mrb.eqValue(tTag, tag); eqErr == nil && eq.Truthy() {
 				return tVal
 			}
 			if mrb.c.catchDepth == 0 {
@@ -310,11 +311,18 @@ func (mrb *MrbState) initKernel() {
 		if mrb.c.catchDepth == 0 {
 			return mrb.Raisef(uncaughtThrowErr, "uncaught throw %s", mrb.inspectString(tag))
 		}
-		exc := mrb.newExc(throwClass, "uncaught throw")
-		exc.exc().noBacktrace = true
-		_ = mrb.SetIV(exc.Value(), "@__tag", tag)
-		_ = mrb.SetIV(exc.Value(), "@__val", val)
-		mrb.exc = exc.basic()
+		// tag and value in the exception's own fields, and one shared
+		// frozen message: a throw makes only the exception object
+		e := &RException{}
+		e.tt = MrbTTException
+		e.setClass(throwClass)
+		if throwMsg == 0 {
+			throwMsg = mrb.fstring("uncaught throw")
+		}
+		e.mesg = throwMsg
+		e.noBacktrace = true
+		e.throwTag, e.throwVal = tag, val
+		mrb.exc = mrb.registerObj(&e.RBasic).basic()
 		return nilValue
 	}, ArgsArg(1, 1))
 	// Kernel.__responds?(obj, meth) and Kernel.__cname(obj): the helpers the

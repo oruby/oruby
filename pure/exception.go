@@ -31,6 +31,8 @@ type RException struct {
 	noBacktrace bool
 	errno       int64 // SystemCallError#errno, when hasErrno
 	hasErrno    bool
+	// throwTag/throwVal: what Kernel#throw carries to its catch
+	throwTag, throwVal Value
 }
 
 func (e *RException) Value() Value { return objValue(&e.RBasic) }
