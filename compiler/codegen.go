@@ -2664,6 +2664,20 @@ func (e *unitEmitter) childFn(i uint16) string {
 	return ""
 }
 
+// blockLit is the expression that makes the Proc of block or lambda literal
+// child in a frame with env. On the pure runtime its signature is static
+// data (emitUnit of the child writes it).
+func (e *unitEmitter) blockLit(child *IRepUnit, lambda bool) string {
+	inf := e.g.info[child]
+	if e.g.pure() && lambda == (inf.kind == kindLambda) {
+		if lambda {
+			return fmt.Sprintf("mrb.AotLambdaLit(%s, self, cx, env, &%s_sig)", inf.fn, inf.fn)
+		}
+		return fmt.Sprintf("mrb.AotBlockLit(%s, self, cx, env, &%s_sig)", inf.fn, inf.fn)
+	}
+	return fmt.Sprintf("mrb.AotBlockSig(%s, self, cx, env, %v, %s)", inf.fn, lambda, signatureLiteral(child, lambda))
+}
+
 func unitMayReadMatchData(u *IRepUnit) bool {
 	if u == nil {
 		return false
@@ -2772,6 +2786,9 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		// the file and label of its source frames, by id (AotSourcePushMeta)
 		out.WriteString(fmt.Sprintf("var %s_src = oruby.AotSourceMeta(%q, %q)\n\n", fn, e.file, srcLabel))
 	}
+	if g.pure() && (inf.kind == kindBlock || inf.kind == kindLambda) {
+		out.WriteString(fmt.Sprintf("var %s_sig = %s\n\n", fn, signatureLiteral(unit, inf.kind == kindLambda)))
+	}
 	out.WriteString(fmt.Sprintf("// %s implements compiled irep %d (%s)\n", fn, unit.Index, kindName(inf.kind)))
 	if e.fixed >= 0 {
 		if plan := g.typedPlans[fn]; plan != nil {
@@ -2868,7 +2885,7 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		out.WriteString("\tvar _kwn int\n\t_ = _kwn\n")
 	}
 	if e.keywordPairs() {
-		out.WriteString("\tvar _kwstorage [28]oruby.Value\n\t_kwpairs := mrb.AotTakeKeywordPairs(_kwstorage[:])\n\t_ = _kwpairs\n")
+		out.WriteString("\t_kwpairs := mrb.AotTakeKeywordPairs()\n\t_kwi := -1\n\t_, _ = _kwpairs, _kwi\n")
 	}
 	if e.unwind {
 		out.WriteString("\tvar _uwk, _uwt int\n\tvar _uwv oruby.Value\n\t_, _, _ = _uwk, _uwt, _uwv\n")
@@ -3185,7 +3202,7 @@ func (e *unitEmitter) emitBody(hasDebug bool) error {
 				}
 			}
 			if !e.targets[nx.Offset] && isLambdaCall(u, idx) {
-				e.w("\tr[%d] = mrb.AotBlockSig(%s, self, cx, env, true, %s)\n", nx.A, child, signatureLiteral(u.Children[ins.B], true))
+				e.w("\tr[%d] = %s\n", nx.A, e.blockLit(u.Children[ins.B], true))
 				idx++
 				continue
 			}
@@ -3401,7 +3418,7 @@ func (e *unitEmitter) emitBlockLoopPeephole(idx int, ins, nx Instruction, child 
 		if inlined {
 			e.w("\t\tenv.AotBlockCallBegin(%d)\n", ins.B)
 		}
-		e.w("\t\tr[%d] = mrb.AotBlockSig(%s, self, cx, env, false, %s)\n", ins.A, child, signatureLiteral(childUnit, false))
+		e.w("\t\tr[%d] = %s\n", ins.A, e.blockLit(childUnit, false))
 		e.w("\t\tr[%d], err = mrb.AotCall(self, r[%d], %s, %s, r[%d], false, false)\n", nx.A, nx.A, symVar, fallbackArgs, ins.A)
 		if inlined {
 			e.w("\t\tenv.AotBlockCallEnd(%d)\n", ins.B)
@@ -4556,6 +4573,10 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		if lv > 0 {
 			stack = e.upEnv(lv-1) + ".R"
 		}
+		if off := int((ins.B>>11)&0x3f + (ins.B>>10)&1 + (ins.B>>5)&0x1f + (ins.B>>4)&1 + 1); g.pure() && lv == 0 && off < e.nregs {
+			e.w("\tif r[%d] = r[%d]; r[%d].IsNil() {\n\t\tr[%d], err = mrb.AotBlkPush(%s, %d)\n\t\t%s\n\t}\n", a, off, a, a, stack, ins.B, e.errChk(idx))
+			break
+		}
 		e.w("\tr[%d], err = mrb.AotBlkPush(%s, %d)\n\t%s\n", a, stack, ins.B, e.errChk(idx))
 
 	case OpBLKCALL:
@@ -4564,7 +4585,11 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			list = append(list, e.reg(a+uint32(i)))
 		}
 		if g.pure() {
-			e.w("\tr[%d], err = mrb.AotYieldN(r[%d]%s)\n\t%s\n", a, a, prefixComma(list), e.errChk(idx))
+			fn := "N"
+			if len(list) <= 2 {
+				fn = fmt.Sprint(len(list))
+			}
+			e.w("\tr[%d], err = mrb.AotYield%s(r[%d]%s)\n\t%s\n", a, fn, a, prefixComma(list), e.errChk(idx))
 		} else {
 			e.w("\tr[%d], err = mrb.AotYield(r[%d], []oruby.Value{%s})\n\t%s\n", a, a, strings.Join(list, ", "), e.errChk(idx))
 		}
@@ -4575,6 +4600,12 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			kd = e.reg(uint32(e.kidx))
 		}
 		if e.keywordPairs() {
+			if e.kwArgAfterKeyP(idx) {
+				// OP_KEY_P found it (_kwi)
+				e.w("\tif _kwi >= 0 {\n\t\tr[%d] = _kwpairs[_kwi]\n\t\t_kwn++\n\t} else {\n\t", a)
+				e.w("\tr[%d], _kwn = mrb.AotKeywordPairArg(_kwpairs, %s, %s, _kwn)\n\t\t%s\n\t}\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+				break
+			}
 			e.w("\tr[%d], _kwn = mrb.AotKeywordPairArg(_kwpairs, %s, %s, _kwn)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
 			break
 		}
@@ -4590,7 +4621,8 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			kd = e.reg(uint32(e.kidx))
 		}
 		if e.keywordPairs() {
-			e.w("\tr[%d] = mrb.AotKeywordPairPresent(_kwpairs, %s, %s)\n", a, kd, e.sym(e.symAt(uint32(ins.B))))
+			sym := e.sym(e.symAt(uint32(ins.B)))
+			e.w("\tif len(_kwpairs) != 0 {\n\t\t_kwi = oruby.AotKwIndex(_kwpairs, %s)\n\t\tr[%d] = mrb.BoolValue(_kwi >= 0)\n\t} else {\n\t\t_kwi = -1\n\t\tr[%d] = mrb.AotKeyP(%s, %s)\n\t}\n", sym, a, a, kd, sym)
 		} else {
 			e.w("\tr[%d] = mrb.AotKeyP(%s, %s)\n", a, kd, e.sym(e.symAt(uint32(ins.B))))
 		}
@@ -4603,7 +4635,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 				}
 			}
 			if e.keywordPairs() {
-				e.w("\tmrb.AotKeywordPairsEnd(_kwpairs, r[%d], _kwn, []oruby.MrbSym{%s})\n\t%s\n", e.kidx, strings.Join(syms, ", "), e.chk(idx))
+				e.w("\tif len(_kwpairs) != 0 && len(_kwpairs) != 2*_kwn || len(_kwpairs) == 0 && mrb.AotKwExtra(r[%d], _kwn) {\n\t\tmrb.AotKeywordPairsEnd(_kwpairs, r[%d], _kwn, []oruby.MrbSym{%s})\n\t\t%s\n\t}\n", e.kidx, e.kidx, strings.Join(syms, ", "), e.chk(idx))
 			} else {
 				e.w("\tif mrb.AotKwExtra(r[%d], _kwn) {\n\t\tmrb.AotUnknownKw(r[%d], []oruby.MrbSym{%s})\n\t\t%s\n\t}\n", e.kidx, e.kidx, strings.Join(syms, ", "), e.chk(idx))
 			}
@@ -4685,7 +4717,7 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 	case OpBLOCK, OpLAMBDA:
 		{
 			lam := ins.Op == OpLAMBDA || g.info[u.Children[ins.B]].kind == kindLambda
-			e.w("\tr[%d] = mrb.AotBlockSig(%s, self, cx, env, %v, %s)\n", a, e.childFn(ins.B), lam, signatureLiteral(u.Children[ins.B], lam))
+			e.w("\tr[%d] = %s\n", a, e.blockLit(u.Children[ins.B], lam))
 		}
 
 	case OpGETUPVAR:
@@ -5095,6 +5127,27 @@ func keywordPairMethod(u *IRepUnit) bool {
 	return !forwardsKeywordArgs(u)
 }
 
+// kwArgAfterKeyP reports whether the OP_KARG at idx is reached only from the
+// OP_KEY_P of the same keyword that found it given: `k: default` compiles to
+// KEY_P r k; JMPIF r set; r = default; JMP done; set: KARG r k.
+func (e *unitEmitter) kwArgAfterKeyP(idx int) bool {
+	ins := e.u.Instructions
+	karg := ins[idx]
+	if idx == 0 || ins[idx-1].Op != OpJMP {
+		return false // code before it runs into it
+	}
+	jumps, found := 0, false
+	for i, in := range ins {
+		if in.Op == OpENTER || !in.IsJump() || in.Target != karg.Offset {
+			continue
+		}
+		jumps++
+		found = in.Op == OpJMPIF && i > 0 && ins[i-1].Op == OpKEY_P && ins[i-1].A == in.A &&
+			e.symAt(uint32(ins[i-1].B)) == e.symAt(uint32(karg.B))
+	}
+	return jumps == 1 && found
+}
+
 func forwardsKeywordArgs(u *IRepUnit) bool {
 	for _, ins := range u.Instructions {
 		switch ins.Op {
@@ -5183,8 +5236,23 @@ func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 		if e.keywordPairs() {
 			pairs = "len(_kwpairs) != 0"
 		}
+		direct := e.keywordPairs() && e.strict() && a&^(uint32(0x1f)<<18|uint32(0x1f)<<2|1) == 0
+		if direct {
+			// required parameters and keywords only, given as pairs
+			e.w("\tif len(_kwpairs) != 0 && len(args) == %d {\n", m1)
+			if a&1 != 0 && !forwardBlock {
+				e.w("\t\toruby.AotEscapeBlock(blk)\n")
+			}
+			for i := 0; i < m1; i++ {
+				e.w("\t\tr[%d] = args[%d]\n", i+1, i)
+			}
+			e.w("\t\tr[%d], r[%d] = mrb.NilValue(), blk\n\t} else {\n\t", e.kidx, e.bidx)
+		}
 		e.w("\t_k, err = mrb.AotEnterOptimized(r[:], args, blk, 0x%x, %v, %s, %v)\n\t%s\n",
 			a, e.strict(), pairs, forwardBlock, e.errChk(idx))
+		if direct {
+			e.w("\t}\n")
+		}
 	} else {
 		e.w("\t_k, err = mrb.AotEnter(r[:], args, blk, 0x%x, %v)\n\t%s\n", a, e.strict(), e.errChk(idx))
 	}
@@ -5379,12 +5447,8 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 		case g.pure() && nk > 0 && nk < 15 && splat == "":
 			icIdx := g.icCount
 			g.icCount++
-			args := "nil"
-			if len(list) > 0 {
-				args = "[]oruby.Value{" + strings.Join(list, ", ") + "}"
-			}
-			e.w("%sr[%d], err = mrb.AotCallKeywordPairs(self, %s, %s, %s, r[%d:%d], %s, %v, &_ic_%d)\n",
-				indent, a, recv, symVar, args, a+1+uint32(n), blkReg, blkExpr, fcall, icIdx)
+			e.w("%sr[%d], err = mrb.AotCallKw(self, %s, %s, r[%d:%d], %s, %v, &_ic_%d%s)\n",
+				indent, a, recv, symVar, a+1+uint32(n), blkReg, blkExpr, fcall, icIdx, prefixComma(list))
 		case splat == "" && kw == "" && !hasBlock && n <= 2:
 			icIdx := g.icCount
 			g.icCount++
@@ -5442,7 +5506,11 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 			// argument buffer and a per-site inline cache (block calls)
 			icIdx := g.icCount
 			g.icCount++
-			e.w("%sr[%d], err = mrb.AotCallN(self, %s, %s, %s, %v, &_ic_%d%s)\n", indent, a, recv, symVar, blkExpr, fcall, icIdx, prefixComma(list))
+			fn := "AotCallN"
+			if hasBlock && n <= 2 {
+				fn = fmt.Sprintf("AotCall%dBlk", n)
+			}
+			e.w("%sr[%d], err = mrb.%s(self, %s, %s, %s, %v, &_ic_%d%s)\n", indent, a, fn, recv, symVar, blkExpr, fcall, icIdx, prefixComma(list))
 		default:
 			e.w("%s{\n", indent)
 			if splat != "" {

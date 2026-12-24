@@ -551,7 +551,6 @@ func (mrb *MrbState) FullGC() {
 		gm.markClass(aot.returnClass)
 		gm.markVal(aot.unwindMsg)
 		gm.markVals(aot.argBuf)
-		gm.markVals(aot.keywordPairs[:aot.keywordPairCount])
 		if aot.topCx != nil {
 			gm.markVal(aot.topCx.DefTarget)
 			for cr := aot.topCx.Cref; cr != nil; cr = cr.Up {

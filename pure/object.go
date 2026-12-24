@@ -53,6 +53,15 @@ func (mrb *MrbState) DataValue(obj any) Value {
 }
 
 func (mrb *MrbState) allocObject(c *RClass) Value {
+	if opStatEnabled {
+		opStatPaths[pathAllocObj]++
+	}
+	if c.instTT == MrbTTObject {
+		if c.tt == MrbTTClass {
+			return mrb.newObject(c, int(c.ivHint))
+		}
+		return mrb.newObject(c, int(realClassOrSelf(c).ivHint))
+	}
 	// what kind of object a class makes is fixed once it exists: cache it
 	if c.instTT == 0 {
 		switch {

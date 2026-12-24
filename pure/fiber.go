@@ -60,8 +60,6 @@ type fiberStack struct {
 	aotDepth    int
 	aotDisabled int
 	aotArgs     []Value
-	aotKeywords [2 * (callMaxArgs - 1)]Value
-	aotKeyCount int
 	// errinfo is $!, which MRI keeps per thread and fiber (ec->errinfo)
 	errinfo Value
 	// arena is the GC arena: each fiber has its own, as each thread does
@@ -79,7 +77,7 @@ func (mrb *MrbState) fiberStack() fiberStack {
 	if aot := mrb.aot; aot != nil {
 		s.aotScope, s.aotPrivate, s.aotPublic = aot.scope, aot.scopePrivate, aot.defPublic
 		s.aotDepth, s.aotDisabled = aot.depth, aot.intDisabled
-		s.aotArgs, s.aotKeywords, s.aotKeyCount = aot.argBuf, aot.keywordPairs, aot.keywordPairCount
+		s.aotArgs = aot.argBuf
 	}
 	return s
 }
@@ -101,7 +99,6 @@ func (s *fiberStack) gcMark(markVal func(Value), markBasic func(*RBasic), markVa
 	}
 	markVals(s.kwScratch)
 	markVals(s.aotArgs)
-	markVals(s.aotKeywords[:s.aotKeyCount])
 	markVal(s.errinfo)
 }
 
@@ -119,7 +116,7 @@ func (mrb *MrbState) setFiberStack(s fiberStack) {
 	if aot := mrb.aot; aot != nil {
 		aot.scope, aot.scopePrivate, aot.defPublic = s.aotScope, s.aotPrivate, s.aotPublic
 		aot.depth, aot.intDisabled = s.aotDepth, s.aotDisabled
-		aot.argBuf, aot.keywordPairs, aot.keywordPairCount = s.aotArgs, s.aotKeywords, s.aotKeyCount
+		aot.argBuf = s.aotArgs
 	}
 }
 

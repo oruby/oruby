@@ -1154,6 +1154,34 @@ func (mrb *MrbState) AotIVGetShaped(obj Value, sym MrbSym) (Value, bool) {
 // AotIVSetFastIC writes an instance variable of an unfrozen plain object
 // through the site's cache; false sends the caller to AotOpIVSet.
 func (mrb *MrbState) AotIVSetFastIC(obj Value, sym MrbSym, val Value, ic *AotIC) bool {
+	if opStatEnabled {
+		opStatPaths[pathIVSetIC]++
+	}
+	// setIV's hits, with one look at the object. A new variable that needs
+	// more room than the object has goes to setIV, which also notes the
+	// class's new size (ivHint)
+	if x := ic.ext; x != nil && obj&7 == 0 && Type((obj>>3)&0x1f) == MrbTTObject && uint16(obj>>52) == mrb.stateID {
+		o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(obj>>8)]))
+		c, t := &x.ivc, &o.ivs
+		if !o.frozen && c.name == sym {
+			if t.shape == c.shape && t.shape != nil {
+				t.vals[c.idx] = val
+				if val&7 == 0 && val != 0 {
+					mrb.wb(&o.RBasic, val)
+				}
+				return true
+			}
+			if n := len(t.vals); t.shape == c.from && c.to != nil && n < cap(t.vals) {
+				t.vals = t.vals[:n+1]
+				t.vals[n] = val
+				t.shape = c.to
+				if val&7 == 0 && val != 0 {
+					mrb.wb(&o.RBasic, val)
+				}
+				return true
+			}
+		}
+	}
 	if obj.Type() != MrbTTObject || obj.obj().frozen {
 		return false
 	}

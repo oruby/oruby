@@ -65,8 +65,8 @@ func (mrb *MrbState) initProc() {
 		p := self.proc()
 		var a MrbAspec
 		switch {
-		case p.aot != nil && p.aot.sigKnown:
-			a = p.aot.aspec
+		case p.aot != nil && p.aot.sig.Known:
+			a = MrbAspec(p.aot.sig.Aspec)
 		case p.irep != nil && len(p.irep.Iseq) >= 4 && Opcode(p.irep.Iseq[0]) == OpENTER:
 			a = MrbAspec(uint32(p.irep.Iseq[1])<<16 | uint32(p.irep.Iseq[2])<<8 | uint32(p.irep.Iseq[3]))
 		default:
@@ -91,8 +91,8 @@ func (mrb *MrbState) initProc() {
 	mrb.DefineMethodV(pc, "parameters", func(mrb *MrbState, self Value) Value {
 		p := self.proc()
 		var out Value
-		if p.aot != nil && p.aot.sigKnown {
-			out = aotParameters(mrb, p.aot.params)
+		if p.aot != nil && p.aot.sig.Known {
+			out = aotParameters(mrb, p.aot.sig.Params)
 		} else {
 			out = methodParameters(mrb, Method{Proc: p})
 		}
@@ -114,8 +114,8 @@ func (mrb *MrbState) initProc() {
 
 // procHasKeyreq: p has a required keyword parameter
 func procHasKeyreq(mrb *MrbState, p *RProc) bool {
-	if p.aot != nil && p.aot.sigKnown {
-		return strings.Contains(p.aot.params, "keyreq:")
+	if p.aot != nil && p.aot.sig.Known {
+		return strings.Contains(p.aot.sig.Params, "keyreq:")
 	}
 	if p.irep == nil {
 		return false

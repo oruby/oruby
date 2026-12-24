@@ -216,6 +216,157 @@ p [CD.const_defined?(:X), CDK.const_defined?(:X), CDK.const_defined?(:X, false),
 4
 [true, true, false, false, "constant", nil]
 `},
+	// literal keyword pairs, yield and Class#new through the compiled fast paths
+	{"kw-yield-new", `class K
+  def req(x, k:) = [x, k]
+  def opt(x, k: 1, j: x) = [x, k, j]
+  def none(k: 1, j: 2) = [k, j]
+  def pos(a, b = 5, k: 1) = [a, b, k]
+  def rest(a, *r, k: 1) = [a, r, k]
+  def deep(n, k: nil, z: deflt(1, m: 7)) = n == 0 ? [k, z] : deep(n - 1, k: [n, k])
+  def deflt(a, m: 0) = opt(a, j: m, k: opt(m, k: 3))
+  def keep(x, k: 1, &b) = [x, k, b]
+  def yl(x, k: 0) = yield(x, k)
+  def redefault(k: 1)
+    k = none(k: k, j: k) if k == 1
+    k
+  end
+  protected def prot(k: 1) = k
+  def callprot(o) = o.prot(k: 4)
+end
+class K2 < K
+  def opt(x, k: 9, j: 8)
+    super(x, k: k, j: j) + [:sub]
+  end
+end
+def err
+  yield
+rescue ArgumentError, NoMethodError, LocalJumpError, FrozenError => e
+  puts "#{e.class}: #{e.message.split("#<")[0]}"
+end
+o = K.new
+p o.req(1, k: 2), o.opt(1), o.opt(1, k: 2), o.opt(1, j: 3), o.opt(1, j: 3, k: 4)
+p o.none, o.none(j: 5), o.pos(1, k: 2), o.pos(1, 2, k: 3), o.rest(1, 2, 3, k: 4), o.rest(1, k: nil)
+p o.deep(3, k: :a), o.redefault, o.redefault(k: 1), o.redefault(k: 2)
+p K2.new.opt(1), K2.new.opt(1, k: 2), o.callprot(K.new)
+x, k, b = o.keep(1, k: 2) { |v| [v, x] }
+p x, k, b.call(3)
+p o.yl(1, k: 2) { |a, c| [c, a] }, o.yl([1, 2]) { |a| a }
+err { o.req(1) }
+err { o.req(1, z: 1) }
+err { o.req(1, k: 1, z: 1) }
+err { o.opt(k: 1) }
+err { o.opt(1, 2, k: 1) }
+err { o.prot(k: 1) }
+def y0 = yield
+def y1(a) = yield(a)
+def y2(a, b) = yield(a, b)
+def y3(a, b, c) = yield(a, b, c)
+p y0 { 1 }, y1(2) { |a| a }, y1([3, 4]) { |a, b| [b, a] }, y2(5, 6) { |a| a }, y2(5, 6) { |a, b, c| [a, b, c] }
+p y3(1, 2, 3) { |*a| a }, y1([1, [2, 3]]) { |a, (b, c)| [a, b, c] }, y1(7, &:to_s), y2(7, 2, &:to_s)
+p y1(3, &->(a) { a * 2 }), y2(3, 4, &->(a, b) { return a * b }), y1("x", &method(:String))
+err { y0 }
+err { y1(1) }
+err { y2(1, 2, &->(a) { a }) }
+p y1(1) { |a| y1(a + 1) { |c| y2(a, c) { |d, e| [a, c, d, e] } } }
+p y1(1) { |a| break [:brk, a] }, y1(1) { next :nxt }
+def nl(a) = y1(a) { |v| return [:ret, v] }
+p nl(4)
+def many(n)
+  out = []
+  n.times { |i| y1(i) { |v| out << [v, y2(v, i) { |a, b| a + b }] } }
+  procs = (0...3).map { |i| keepb { |v| [i, v] } }
+  out << procs.map { |q| q.call(1) }
+  out
+end
+def keepb(&b) = b
+p many(4)
+class I
+  attr_reader :a, :b, :c, :d, :e, :f
+  def initialize(n = 0)
+    @a = n.to_s; @b = [n]; @c = n; @d = nil; @e = 1.5; @f = :f
+    @a = "#{@a}!"
+  end
+  def set(v) = @c = v
+end
+class I1; def initialize(x); @x = x; end; end
+class I2 < I1; def initialize(x, y); super(x); @y = y; end; end
+class I3; def initialize; raise ArgumentError, "no"; end; end
+class I4; private_class_method :new; def self.make = new; end
+is = (0...200).map { |i| I.new(i) }
+400.times { I1.new("g") }
+GC.start
+p is.all? { |i| i.a == "#{i.c}!" && i.b == [i.c] && i.d.nil? && i.e == 1.5 && i.f == :f }
+is.each { |i| i.set([i.c]) }
+GC.start
+p is.sum { |i| i.c[0] }, I.new.b
+p I2.new(1, 2).instance_variables, I1.new(3).instance_variables
+err { I3.new }
+err { I1.new }
+err { I4.new }
+p I4.make.class
+err { I.new(1).freeze.set(2) }
+p Class.new(Array) { def initialize(n); super(n, 0); end }.new(2)`, `[1, 2]
+[1, 1, 1]
+[1, 2, 1]
+[1, 1, 3]
+[1, 4, 3]
+[1, 2]
+[1, 5]
+[1, 5, 2]
+[1, 2, 3]
+[1, [2, 3], 4]
+[1, [], nil]
+[[1, [2, [3, :a]]], [1, [7, 3, 7], 7]]
+[1, 1]
+[1, 1]
+2
+[1, 9, 8, :sub]
+[1, 2, 8, :sub]
+4
+1
+2
+[3, 1]
+[2, 1]
+[1, 2]
+ArgumentError: missing keyword: :k
+ArgumentError: missing keyword: :k
+ArgumentError: unknown keyword: :z
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+NoMethodError: protected method 'prot' called for an instance of K
+1
+2
+[4, 3]
+5
+[5, 6, nil]
+[1, 2, 3]
+[1, 2, 3]
+"7"
+"111"
+6
+12
+"x"
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+[1, 2, 1, 2]
+[:brk, 1]
+:nxt
+[:ret, 4]
+[[0, 0], [1, 2], [2, 4], [3, 6], [[0, 1], [1, 1], [2, 1]]]
+true
+19900
+[0]
+[:@x, :@y]
+[:@x]
+ArgumentError: no
+ArgumentError: wrong number of arguments (given 0, expected 1)
+NoMethodError: private method 'new' called for class I4
+I4
+FrozenError: can't modify frozen I: 
+[0, 0]
+`},
 	// send/__send__/public_send: compiled sites dispatch the named method (aotSend)
 	{"send-dispatch", `class S
   def pub(a = 0, *r, k: 1, &b) = [a, r, k, b ? b.call : nil]

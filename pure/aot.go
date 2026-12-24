@@ -186,15 +186,11 @@ type aotMethod struct {
 
 // aotBlock is the state of a compiled block Proc (RProc.aot).
 type aotBlock struct {
-	fn       AotFunc
-	self     Value
-	cx       *AotCtx
-	env      *AotEnv
-	direct   bool // proc.call may run fn from Go: a lambda of required parameters only
-	pairArgs bool // exactly two required positional parameters
-	sigKnown bool
-	aspec    MrbAspec
-	params   string // the compiler's parameter list, for Proc#parameters
+	fn   AotFunc
+	self Value
+	cx   *AotCtx
+	env  *AotEnv
+	sig  *AotSig
 	// the context last derived for a define_method body or instance_exec
 	// (read-only, reused while its class and method name match)
 	bodyCx *AotCtx
@@ -245,9 +241,10 @@ type aotState struct {
 	symToProc           MrbSym
 	mcache              [aotMcacheSize]aotEntry
 	argBuf              []Value
-	keywordPairs        [2 * (callMaxArgs - 1)]Value
-	keywordPairCount    int
-	directStrict        []aotStrictFrame
+	// kwPairs are the literal keyword pairs of the call being made, in
+	// argBuf (AotCallKw to AotTakeKeywordPairs)
+	kwPairs      []Value
+	directStrict []aotStrictFrame
 	// ownedKw is a keyword Hash a call made from literal pairs for the
 	// compiled method it calls: that method's **rest may take it uncopied
 	// (the first aotEnter takes or drops it)

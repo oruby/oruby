@@ -3,23 +3,64 @@ package pure
 import (
 	"slices"
 	"strings"
+	"unsafe"
 )
 
-// AotCallKeywordPairs sends literal keyword pairs. Methods compiled to read
-// pairs can consume them directly. All other dispatch uses Ruby's keyword Hash.
-func (mrb *MrbState) AotCallKeywordPairs(self, recv Value, mid MrbSym, args, pairs []Value, blk Value, fcall bool, ic *AotIC) (Value, error) {
-	entry := mrb.aotLookupIC(ic, mrb.ClassOf(recv), mid)
+// AotCallKw calls a method with literal keyword pairs (key, value, ...)
+// after the positional arguments vals. A method compiled to read pairs
+// gets them where they are, behind the arguments in the argument buffer;
+// every other callee gets Ruby's keyword Hash.
+func (mrb *MrbState) AotCallKw(self, recv Value, mid MrbSym, pairs []Value, blk Value, fcall bool, ic *AotIC, vals ...Value) (Value, error) {
+	cls := icHeapClass(mrb, recv)
+	if cls == nil {
+		cls = mrb.ClassOf(recv)
+	}
+	entry := mrb.aotLookupIC(ic, cls, mid)
+	st := mrb.aot
+	mark := len(st.argBuf)
+	st.argBuf = append(st.argBuf, vals...)
+	n := len(st.argBuf)
 	if am := entry.m.aot; am != nil && am.keywordPairs && !am.r2kw && (fcall || entry.vis == VisPublic) &&
-		(blk.IsNil() || blk.Type() == MrbTTProc) && uniqueSymbolPairs(pairs) {
-		// The generated prologue takes the pairs before it can run Ruby.
+		(blk.IsNil() || blk.Type() == MrbTTProc) && (len(pairs) == 2 && pairs[0]&0xff == symTag || uniqueSymbolPairs(pairs)) {
 		if callProfEnabled {
 			callProfNote("kw: literal pairs passed directly")
 		}
-		state := mrb.aot
-		state.keywordPairCount = copy(state.keywordPairs[:], pairs)
-		result, err := mrb.aotInvoke(recv, mid, entry.m, entry.owner, args, blk, false)
-		state.clearKeywordPairs() // also clear on a stack-limit failure
-		return result, err
+		if opStatEnabled {
+			opStatPaths[pathKwDirect]++
+		}
+		cx := am.cx
+		if am.needCtx {
+			name := mid
+			if entry.m.name != 0 {
+				name = entry.m.name
+			}
+			cx = am.ctxFor(name, unsafe.Pointer(entry.owner))
+		}
+		if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
+			if err := mrb.aotEnterSlow(st); err != nil {
+				st.release(mark)
+				return nilValue, err
+			}
+		}
+		st.argBuf = append(st.argBuf, pairs...)
+		buf := st.argBuf
+		// the generated prologue takes them before anything else runs
+		st.kwPairs = buf[n:len(buf):len(buf)]
+		st.depth++
+		res, err := am.fn(mrb, recv, buf[mark:n:n], blk, cx, nil)
+		st.depth--
+		st.release(mark)
+		return res, err
+	}
+	res, err := mrb.aotCallKwSlow(self, recv, mid, entry, st.argBuf[mark:n:n], pairs, blk, fcall)
+	st.release(mark)
+	return res, err
+}
+
+// aotCallKwSlow is AotCallKw for a callee that takes no pairs.
+func (mrb *MrbState) aotCallKwSlow(self, recv Value, mid MrbSym, entry *aotEntry, args, pairs []Value, blk Value, fcall bool) (Value, error) {
+	if opStatEnabled {
+		opStatPaths[pathKwOther]++
 	}
 	kind := sendNormal
 	if fcall {
@@ -87,46 +128,38 @@ func uniqueSymbolPairs(pairs []Value) bool {
 	return true
 }
 
-// AotTakeKeywordPairs runs in the prologue of a compatible compiled method.
-func (mrb *MrbState) AotTakeKeywordPairs(dst []Value) []Value {
-	state := mrb.aot
-	n := copy(dst, state.keywordPairs[:state.keywordPairCount])
-	state.clearKeywordPairs()
-	return dst[:n]
+// AotTakeKeywordPairs runs in the prologue of a compatible compiled method:
+// the pairs its call passed, valid while the method runs, or none.
+func (mrb *MrbState) AotTakeKeywordPairs() []Value {
+	st := mrb.aot
+	if len(st.kwPairs) == 0 {
+		return nil
+	}
+	p := st.kwPairs
+	st.kwPairs = nil
+	return p
 }
 
-func (st *aotState) clearKeywordPairs() {
-	clear(st.keywordPairs[:st.keywordPairCount])
-	st.keywordPairCount = 0
-}
-
-func keywordPair(pairs []Value, sym MrbSym) (Value, bool) {
+// AotKwIndex is the index in pairs of the value for keyword sym, or -1.
+func AotKwIndex(pairs []Value, sym MrbSym) int {
 	key := SymbolValue(sym)
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i].Identical(key) {
-			return pairs[i+1], true
+	for i := 1; i < len(pairs); i += 2 {
+		if pairs[i-1] == key {
+			return i
 		}
 	}
-	return nilValue, false
+	return -1
 }
 
 func (mrb *MrbState) AotKeywordPairArg(pairs []Value, hash Value, sym MrbSym, n int) (Value, int) {
 	if len(pairs) == 0 {
 		return mrb.AotKArgN(hash, sym, n)
 	}
-	if v, ok := keywordPair(pairs, sym); ok {
-		return v, n + 1
+	if i := AotKwIndex(pairs, sym); i >= 0 {
+		return pairs[i], n + 1
 	}
 	mrb.exc = mrb.errExc(mrb.errorf(mrb.argumentError, "missing keyword: %s", mrb.inspectString(SymbolValue(sym))))
 	return nilValue, n
-}
-
-func (mrb *MrbState) AotKeywordPairPresent(pairs []Value, hash Value, sym MrbSym) Value {
-	if len(pairs) == 0 {
-		return mrb.AotKeyP(hash, sym)
-	}
-	_, ok := keywordPair(pairs, sym)
-	return BoolValue(ok)
 }
 
 func (mrb *MrbState) AotKeywordPairsEnd(pairs []Value, hash Value, n int, declared []MrbSym) {

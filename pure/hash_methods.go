@@ -858,10 +858,10 @@ func hashLambdaSpreadsPair(blk Value) bool {
 	var a MrbAspec
 	switch {
 	case p.aot != nil:
-		if !p.aot.sigKnown {
+		if !p.aot.sig.Known {
 			return false
 		}
-		a = p.aot.aspec
+		a = MrbAspec(p.aot.sig.Aspec)
 	case p.irep != nil && len(p.irep.Iseq) >= 4:
 		enter := Decode(p.irep.Iseq, 0)
 		if enter.Invalid || enter.Op != OpENTER {
@@ -883,7 +883,7 @@ func hashBlockDestructuresPair(blk Value) bool {
 		return false
 	}
 	if p.aot != nil {
-		return p.aot.pairArgs
+		return p.aot.sig.Known && MrbAspec(p.aot.sig.Aspec) == ArgsReq(2)
 	}
 	if p.irep == nil || len(p.irep.Iseq) < 4 {
 		return false

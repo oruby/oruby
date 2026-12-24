@@ -41,6 +41,15 @@ const (
 	pathInvGoBlk   // aotInvoke: Go iterator with a compiled block
 	pathInvBody    // aotInvoke: define_method body
 	pathInvNew     // aotInvoke: Class#new
+	pathKwDirect
+	pathKwOther
+	pathSiteNew
+	pathAllocObj
+	pathIVSetIC
+	pathBlkReuse
+	pathBlkPool
+	pathBlkAlloc
+	pathEnvPool
 	pathCount
 )
 
@@ -51,6 +60,8 @@ var opStatPathNames = [pathCount]string{"AotCall", "AotCall0IC", "AotCall1IC", "
 	"IC: compiled fixed", "IC: compiled generic", "IC: inline", "IC: Go", "IC: to aotDispatch",
 	"AotCallN with block", "AotCallN no block",
 	"invoke: compiled fixed", "invoke: compiled generic", "invoke: compiled blk/kw", "invoke: Go", "invoke: Go iterator",
-	"invoke: method body", "invoke: Class#new"}
+	"invoke: method body", "invoke: Class#new",
+	"kw pairs: passed directly", "kw pairs: Hash or VM frame", "Class#new from a site", "allocObject", "ivar set (site)",
+	"block: reused in its frame", "block: from the pool", "block: allocated", "env: from the pool"}
 
 var opStatPaths [pathCount]uint64
