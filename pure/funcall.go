@@ -228,6 +228,9 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 
 // Yield calls a block with args (mrb_yield_argv).
 func (mrb *MrbState) Yield(blk Value, args ...Value) (Value, error) {
+	if callProfEnabled {
+		callProfNote("yield from Go")
+	}
 	if blk.Type() != MrbTTProc {
 		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
 	}

@@ -8,8 +8,10 @@
 package pure
 
 import (
+	"bufio"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"sync"
 )
@@ -57,6 +59,7 @@ var (
 // callProfCount records one send of mid to an instance of cls.
 func (mrb *MrbState) callProfCount(cls *RClass, mid MrbSym) {
 	mrb.callProfAdd(callProfKey{cls: cls, mid: mid})
+	mrb.callShapeTick()
 }
 
 // callProfMissing records one send of mid that found no method on cls.
@@ -249,4 +252,89 @@ func CallProfileNotesDump(w io.Writer, div uint64) {
 	for _, r := range rows {
 		fmt.Fprintf(w, "%8.2f  [%s]\n", float64(r.n)/float64(div), r.k)
 	}
+}
+
+// Call-shape census (diagnostic): ORUBY_CALLSHAPE=<file> rewrites <file>
+// every 2,000,000 counted sends with the cumulative sends by what they
+// resolve to, one TSV row each: count, kind, receiver class, owner#method,
+// source file:line (compiled and bytecode methods).
+var (
+	callShapeOut   = os.Getenv("ORUBY_CALLSHAPE")
+	callShapeTotal uint64
+)
+
+func (mrb *MrbState) callShapeTick() {
+	callShapeTotal++
+	if callShapeOut == "" || callShapeTotal%2000000 != 0 {
+		return
+	}
+	callProfMu.Lock()
+	type snap struct {
+		k callProfKey
+		e *callProfEntry
+		n uint64
+	}
+	rows := make([]snap, 0, len(callProfTab))
+	for k, e := range callProfTab {
+		if e.mrb == mrb {
+			rows = append(rows, snap{k, e, e.n})
+		}
+	}
+	notes := make(map[string]uint64, len(callProfNotes))
+	for k, n := range callProfNotes {
+		notes[k] = n
+	}
+	callProfMu.Unlock()
+	f, err := os.Create(callShapeOut + ".tmp")
+	if err != nil {
+		return
+	}
+	w := bufio.NewWriter(f)
+	fmt.Fprintf(w, "#total\t%d\n", callShapeTotal)
+	for k, n := range notes {
+		fmt.Fprintf(w, "%d\tnote\t-\t%s\t\n", n, k)
+	}
+	for _, r := range rows {
+		if r.k.tag != 0 {
+			tag := "kwhash"
+			if r.k.tag == callProfOptHash {
+				tag = "opthash"
+			}
+			fmt.Fprintf(w, "%d\t%s\t%s\t#%s\t\n", r.n, tag, callProfSafeName(mrb, r.k.cls), mrb.Name(r.k.mid))
+			continue
+		}
+		kind, where := "missing", ""
+		owner := ""
+		if !r.k.missing {
+			m, o := mrb.FindMethod(r.k.cls, r.k.mid)
+			owner = callProfSafeName(mrb, o)
+			switch {
+			case !m.Defined():
+				kind = "undefined"
+			case m.special == methodAttrReader:
+				kind = "attr_reader"
+			case m.special == methodAttrWriter:
+				kind = "attr_writer"
+			case m.aot != nil:
+				kind = "aot"
+				if m.aot.body != AotBodyNone {
+					kind = "aot_trivial"
+				}
+				where = fmt.Sprintf("%s:%d", m.aot.file, m.aot.line)
+			case m.Proc != nil && m.Proc.aot != nil:
+				kind = "aot_proc" // define_method with a compiled block
+			case m.Proc != nil && m.Proc.irep != nil:
+				kind = "vm"
+				where = fmt.Sprintf("%s:%d", m.Proc.irep.FirstFilename(), m.Proc.irep.Line(0))
+			case m.special != methodPlain:
+				kind = "go_special"
+			default:
+				kind = "go"
+			}
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s#%s\t%s\n", r.n, kind, callProfSafeName(mrb, r.k.cls), owner, mrb.Name(r.k.mid), where)
+	}
+	w.Flush()
+	f.Close()
+	os.Rename(callShapeOut+".tmp", callShapeOut)
 }

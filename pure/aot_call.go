@@ -433,6 +433,9 @@ func (mrb *MrbState) AotSplatSrc(x Value) Value {
 // AotYieldN is AotYield with the arguments given one by one (argument
 // buffer, no slice per call).
 func (mrb *MrbState) AotYieldN(blk Value, vals ...Value) (Value, error) {
+	if callProfEnabled {
+		callProfNote("yield AotYieldN")
+	}
 	st := mrb.aot
 	args, mark := st.aotArgs(vals...)
 	res, err := mrb.AotYield(blk, args)
@@ -1040,6 +1043,9 @@ func (mrb *MrbState) AotMethodIsKernel(self Value, mid MrbSym) bool {
 
 // AotSuper calls the super method of the current method context.
 func (mrb *MrbState) AotSuper(self Value, cx *AotCtx, args []Value, blk Value, kw bool) (Value, error) {
+	if callProfEnabled {
+		callProfNote("super")
+	}
 	if opStatEnabled {
 		opStatPaths[pathSuper]++
 	}
@@ -1089,6 +1095,9 @@ func procSelf(p *RProc) Value {
 
 // AotYield calls block blk with args (OP_BLKCALL).
 func (mrb *MrbState) AotYield(blk Value, args []Value) (Value, error) {
+	if callProfEnabled {
+		callProfNote("yield AotYield")
+	}
 	if opStatEnabled {
 		opStatPaths[pathYield]++
 	}
@@ -1138,6 +1147,9 @@ func (mrb *MrbState) AotBlock(fn AotFunc, outerSelf Value, cx *AotCtx, env *AotE
 
 // AotBlockSig is AotBlock with the block's signature.
 func (mrb *MrbState) AotBlockSig(fn AotFunc, outerSelf Value, cx *AotCtx, env *AotEnv, lambda bool, sig AotSig) Value {
+	if callProfEnabled {
+		callProfNote("block made")
+	}
 	if opStatEnabled {
 		opStatPaths[pathBlockSig]++
 	}
@@ -1379,6 +1391,9 @@ func AotBlockGiven(blk Value) Value {
 
 // AotNewEnv allocates the register file of n registers blocks capture.
 func (mrb *MrbState) AotNewEnv(n int, up *AotEnv) *AotEnv {
+	if callProfEnabled {
+		callProfNote("env made")
+	}
 	if opStatEnabled {
 		opStatPaths[pathNewEnv]++
 	}
@@ -1637,6 +1652,9 @@ func (mrb *MrbState) AotApost(r []Value, a, pre, post int) {
 // AotSuperForwarded calls bare super with a snapshot of the method's current
 // arguments. The compiler uses it when only SUPER consumes ARGARY's results.
 func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b uint32) (Value, error) {
+	if callProfEnabled {
+		callProfNote("super forwarded")
+	}
 	if opStatEnabled {
 		opStatPaths[pathSuperFwd]++
 	}
