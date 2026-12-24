@@ -216,6 +216,240 @@ p [CD.const_defined?(:X), CDK.const_defined?(:X), CDK.const_defined?(:X, false),
 4
 [true, true, false, false, "constant", nil]
 `},
+	// attr_reader sites: other classes, shapes, visibility and redefinition
+	{"attr-sites", `class A
+  attr_reader :x, :late
+  attr_accessor :y
+  def initialize(x, y = nil)
+    @x = x
+    @y = y
+  end
+  def set(k, v) = instance_variable_set(k, v)
+  def priv = hid
+  def me = self.x
+  private attr_reader :hid
+end
+class B < A
+  def initialize(x)
+    @z = 0
+    @y = x
+    @x = [x]
+  end
+end
+class C
+  def x = :c
+  def y = :cy
+end
+class D
+  def method_missing(n, *) = [:mm, n]
+  def respond_to_missing?(*) = true
+end
+class S1 < String
+  attr_reader :x
+  def initialize(x) = (@x = x; super())
+end
+M = Module.new { attr_accessor :x }
+def rx(o) = o.x
+def ry(o) = o.y
+def late(o) = o.late
+def try(o) = o.hid
+def err
+  yield
+rescue NoMethodError => e
+  puts e.message.split(" for ")[0]
+end
+a = A.new(1, 2)
+b = B.new(3)
+p [rx(a), rx(a), rx(b), rx(a), rx(C.new), rx(D.new), rx(a), rx(S1.new(7)), rx(S1.new(8)), rx(b)]
+p [ry(a), ry(b), ry(b), ry(C.new), ry(a)]
+p [late(a), late(a)]
+a.set(:@late, 5)
+p [late(a), late(A.new(1)), late(a), rx(a), a.me, a.me, a.priv, a.priv]
+a.y = 9
+p [ry(a), ry(a)]
+def a.x = :single
+p [rx(a), rx(A.new(4)), rx(a)]
+c = A.new(6)
+p [rx(c), rx(c)]
+class A; def x = [:redef, @x]; end
+p [rx(c), rx(c), rx(b)]
+class B; attr_reader :x; end
+p [rx(b), rx(b), rx(c)]
+class A; attr_reader :x; end
+p [rx(c), rx(c)]
+c.singleton_class.include(M)
+p [rx(c), rx(c)]
+c.freeze
+p [rx(c), ry(c)]
+c = A.new(1).tap { |o| o.remove_instance_variable(:@x) }
+p [rx(c), ry(c), ry(c)]
+class A; undef_method :y; end
+err { ry(c) }
+err { try(c) }
+err { rx(nil) }
+err { rx(5) }
+class A; public :hid; end
+p [try(c), try(c)]
+class A; private :hid; end
+err { try(c) }
+n = 0
+300.times { |i| n += rx(A.new(i)) + rx(B.new(i))[0] }
+p n
+`, `[1, 1, [3], 1, :c, [:mm, :x], 1, 7, 8, [3]]
+[2, 3, 3, :cy, 2]
+[nil, nil]
+[5, nil, 5, 1, 1, 1, nil, nil]
+[9, 9]
+[:single, 4, :single]
+[6, 6]
+[[:redef, 6], [:redef, 6], [:redef, [3]]]
+[[3], [3], [:redef, 6]]
+[6, 6]
+[6, 6]
+[6, nil]
+[nil, nil, nil]
+undefined method 'y'
+private method 'hid' called
+undefined method 'x'
+undefined method 'x'
+[nil, nil]
+private method 'hid' called
+89700
+`},
+	// methods with optional parameters or closures through their fixed-arity entries
+	{"opt-closure-entries", `def err
+  yield
+rescue ArgumentError, NoMethodError => e
+  puts "#{e.class}: #{e.message.split(" for ")[0]}"
+end
+class O
+  def o1(a = :d) = [a]
+  def o2(a, b = a, c = [a, b]) = [a, b, c]
+  def o3(a, b, c = b, d = 4) = [a, b, c, d]
+  def seven(a, b, c, d, e, f, g = 7) = [a, g]
+  def blk(a, b = 2, &k) = [a, b, k ? k.call(a, b) : nil]
+  def given(a = 1) = [a, block_given?, block_given? ? yield(a) : nil]
+  def fwd(a, b = 5, &k) = [a, b].map(&k)
+  def nilopt(a = nil, b = (a.nil? ? :n : a)) = [a, b]
+  def counter(n = 0) = -> { n += 1 }
+  def c0 = [1, 2].map { |x| [x, self.class] }
+  def c1(a) = [1, 2].map { |x| a += x }
+  def c2(a, b)
+    [1, 2, 3].each { |x| return [:ret, x, b] if x == a }
+    a = 9
+    [1].each { b = a }
+    b
+  end
+  def cb(a, &k) = [a].map { |x| k ? k.call(x) : x }
+  def cy(a) = [a, a].map { |x| yield x }
+  def keep(&k) = -> { k }
+  def rec(n, acc = []) = n == 0 ? acc : rec(n - 1, acc + [n])
+  def ens(a = 1, b = 2)
+    return [a, b].each { |x| return x if x > 1 }
+  ensure
+    a = b
+  end
+end
+class O2 < O
+  def o1(a = :sub) = super + [:s]
+  def o2(a, b = 7, *) = super(a, b)
+  def o3(a, b, c = 0, d = 1)
+    c = :mod
+    super
+  end
+  def c1(a) = [0].flat_map { super }
+  def blk(a, b = 3) = super
+end
+o = O.new
+p o.o1, o.o1(nil), o.o1({k: 1}), o.o1(k: 1), o.o2(1), o.o2(1, nil), o.o2(1, 2, 3), o.o3(1, 2), o.o3(1, 2, 3), o.o3(1, 2, 3, 5)
+p o.seven(1, 2, 3, 4, 5, 6), o.seven(1, 2, 3, 4, 5, 6, 8)
+p o.blk(1), o.blk(1) { |a, b| a + b }, o.blk(3, 4) { |a| a }, o.blk(1, &:+), o.given, o.given(2) { |a| a * 3 }, o.given { |a| a }
+p o.fwd(1, &:to_s), o.fwd(1, 2) { |a| a + 1 }, o.nilopt, o.nilopt(3), o.nilopt(3, nil)
+k = o.counter
+k2 = o.counter(10)
+p [k.call, k.call, k2.call, k.call, k2.call]
+p o.c0, o.c1(5), o.c2(2, :b), o.c2(7, :b), o.cb(1), o.cb(1) { |x| x + 1 }, o.cy(4) { |x| -x }, o.cy([1, 2]) { |a, b| b }
+p o.keep { 42 }.call.call, o.keep.call, o.rec(4), o.ens, o.ens(5), o.ens(0, 1)
+s = O2.new
+p s.o1, s.o1(1), s.o2(1), s.o3(1, 2), s.o3(1, 2, 3, 4), s.c1(1), s.blk(1) { |a, b| [b, a] }, s.blk(1, 2)
+err { o.o1(1, 2) }
+err { o.o2 }
+err { o.o3(1) }
+err { o.o3(1, 2, 3, 4, 5) }
+err { o.c1 }
+err { o.c2(1) }
+err { o.cb(1, 2) { } }
+err { o.send(:o2, *[1, 2, 3, 4]) }
+p o.send(:o2, *[1, 2]), o.public_send(:o1, 3), o.method(:o2).call(1), o.method(:c1).to_proc.call(1), o.method(:o2).arity, o.method(:o2).parameters
+p [3, 4].map(&o.method(:o1)), O.instance_method(:blk).bind_call(o, 6) { |*a| a }
+r = 0
+500.times { |i| r += o.o2(i)[1] + o.c1(i).size + o.rec(3).size + o.fwd(i) { |x| x }.size }
+p r
+`, `[:d]
+[nil]
+[{k: 1}]
+[{k: 1}]
+[1, 1, [1, 1]]
+[1, nil, [1, nil]]
+[1, 2, 3]
+[1, 2, 2, 4]
+[1, 2, 3, 4]
+[1, 2, 3, 5]
+[1, 7]
+[1, 8]
+[1, 2, nil]
+[1, 2, 3]
+[3, 4, 3]
+[1, 2, 3]
+[1, false, nil]
+[2, true, 6]
+[1, true, 1]
+["1", "5"]
+[2, 3]
+[nil, :n]
+[3, 3]
+[3, nil]
+[1, 2, 11, 3, 12]
+[[1, O], [2, O]]
+[6, 8]
+[:ret, 2, :b]
+9
+[1]
+[2]
+[-4, -4]
+[2, 2]
+42
+nil
+[4, 3, 2, 1]
+2
+5
+[0, 1]
+[:sub, :s]
+[1, :s]
+[1, 7, [1, 7]]
+[1, 2, :mod, 1]
+[1, 2, :mod, 4]
+[2, 4]
+[1, 3, [3, 1]]
+[1, 2, nil]
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+ArgumentError: wrong number of arguments (given 0, expected 1..3)
+ArgumentError: wrong number of arguments (given 1, expected 2..4)
+ArgumentError: wrong number of arguments (given 5, expected 2..4)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 1, expected 2)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 4, expected 1..3)
+[1, 2, [1, 2]]
+[3]
+[1, 1, [1, 1]]
+[2, 4]
+-2
+[[:req, :a], [:opt, :b], [:opt, :c]]
+[[3], [4]]
+[6, 2, [6, 2]]
+128250
+`},
 	// literal keyword pairs, yield and Class#new through the compiled fast paths
 	{"kw-yield-new", `class K
   def req(x, k:) = [x, k]

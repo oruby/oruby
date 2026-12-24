@@ -83,22 +83,29 @@ type CodeGen struct {
 	compiledArity  map[string]int
 	// fixed-arity methods with an &blk parameter (pure runtime)
 	fixedBlockParam map[string]bool
-	typedPlans      map[string]*TypedPlan
-	flatOf          map[*IRepUnit]*IRepUnit // method -> its block-inlined copy (inline.go), typed analysis only
-	flatOrig        map[*IRepUnit]*IRepUnit // block-inlined copy -> the method
-	inlineGuards    map[*IRepUnit][]string  // block-inlined copy -> core methods its iterators rely on
-	trackedSlots    map[*IRepUnit]int
-	rbsDiagnostics  []RBSDiagnostic
-	symMap          map[string]string
-	symList         []string
-	strMap          map[string]string
-	strList         []string
-	extEnabled      map[string]bool
-	usedIntrinsics  map[string]bool
-	modIntrinsics   map[string]bool
-	icCount         int
-	fnPkg           map[string]string // root function name -> group package, in a grouped package build
-	groups          []groupPackage
+	// methods with closures that still have a fixed-arity entry (pure runtime)
+	fixedClosure map[string]bool
+	// methods with optional parameters bound by an argument count and
+	// positional parameters: their required and optional counts (pure runtime)
+	optArity map[string][2]int
+	// names given to attr_reader or attr_accessor anywhere in the program
+	attrNames      map[string]bool
+	typedPlans     map[string]*TypedPlan
+	flatOf         map[*IRepUnit]*IRepUnit // method -> its block-inlined copy (inline.go), typed analysis only
+	flatOrig       map[*IRepUnit]*IRepUnit // block-inlined copy -> the method
+	inlineGuards   map[*IRepUnit][]string  // block-inlined copy -> core methods its iterators rely on
+	trackedSlots   map[*IRepUnit]int
+	rbsDiagnostics []RBSDiagnostic
+	symMap         map[string]string
+	symList        []string
+	strMap         map[string]string
+	strList        []string
+	extEnabled     map[string]bool
+	usedIntrinsics map[string]bool
+	modIntrinsics  map[string]bool
+	icCount        int
+	fnPkg          map[string]string // root function name -> group package, in a grouped package build
+	groups         []groupPackage
 }
 
 // NewCodeGen creates a new code generator.
@@ -205,6 +212,9 @@ func (g *CodeGen) reset() {
 	g.scopedDefs = make(map[rbsMethodKey]*IRepUnit)
 	g.compiledArity = make(map[string]int)
 	g.fixedBlockParam = make(map[string]bool)
+	g.fixedClosure = make(map[string]bool)
+	g.optArity = make(map[string][2]int)
+	g.attrNames = make(map[string]bool)
 	g.typedPlans = make(map[string]*TypedPlan)
 	g.trackedSlots = make(map[*IRepUnit]int)
 	g.rbsDiagnostics = nil
@@ -964,8 +974,26 @@ func subtreeHas(g *CodeGen, u *IRepUnit, pred func(*IRepUnit, Instruction) bool)
 	return false
 }
 
+// noteAttrNames records the literal names unit gives to attr_reader and
+// attr_accessor.
+func (g *CodeGen) noteAttrNames(u *IRepUnit) {
+	for i, ins := range u.Instructions {
+		if ins.Op != OpSSEND || int(ins.B) >= len(u.Syms) || u.Syms[ins.B] != "attr_reader" && u.Syms[ins.B] != "attr_accessor" {
+			continue
+		}
+		for j := i - 1; j >= 0 && u.Instructions[j].Op == OpLOADSYM && u.Instructions[j].A > ins.A; j-- {
+			if s := int(u.Instructions[j].B); s < len(u.Syms) {
+				g.attrNames[u.Syms[s]] = true
+			}
+		}
+	}
+}
+
 func (g *CodeGen) analyzeDefs(modules []*ModuleUnit) {
 	for u, inf := range g.info {
+		if g.pure() {
+			g.noteAttrNames(u)
+		}
 		// block homes
 		if inf.kind == kindBlock {
 			depth := 1
@@ -1050,6 +1078,20 @@ func (g *CodeGen) analyzeDefs(modules []*ModuleUnit) {
 			// an &blk parameter binds the block the entry gets anyway
 			g.compiledArity[inf.fn] = arity
 			g.fixedBlockParam[inf.fn] = true
+		} else if g.pure() && len(u.Instructions) > 0 && u.Instructions[0].Op == OpENTER {
+			a := u.Instructions[0].A
+			req, opt := aspecReq(a), aspecOpt(a)
+			if a&^(uint32(0x1f)<<18|uint32(0x1f)<<13|1) != 0 || req+opt > 6 {
+				continue // rest, post, keyword parameters or &nil
+			}
+			if opt > 0 {
+				g.optArity[inf.fn] = [2]int{req, opt}
+				continue
+			}
+			// the method creates closures: its registers are in an AotEnv
+			g.compiledArity[inf.fn] = req
+			g.fixedClosure[inf.fn] = true
+			g.fixedBlockParam[inf.fn] = a&1 != 0
 		}
 	}
 }
@@ -1069,13 +1111,23 @@ func (g *CodeGen) directTarget(name string, numArgs int) (string, bool) {
 		return "", false
 	}
 	arity, ok := g.compiledArity[inf.fn]
-	if !ok || arity != numArgs {
+	if !ok || arity != numArgs || g.fixedClosure[inf.fn] {
 		return "", false
 	}
 	return inf.fn, true
 }
 
 func (g *CodeGen) fastFuncsArg(fn string) string {
+	if o, ok := g.optArity[fn]; ok {
+		var fns []string
+		for n := o[0]; n <= o[0]+o[1] && n <= 2; n++ {
+			fns = append(fns, fmt.Sprintf("Fn%d: %s_f%d", n, fn, n))
+		}
+		if len(fns) == 0 {
+			return ""
+		}
+		return fmt.Sprintf(", oruby.AotFastFuncs{%s}", strings.Join(fns, ", "))
+	}
 	arity, ok := g.compiledArity[fn]
 	if !ok {
 		return ""
@@ -2720,6 +2772,46 @@ func unitNeedsShadowFrame(u *IRepUnit) bool {
 	return false
 }
 
+// emitOptEntries writes the entry points of a method with optional
+// parameters and opens the function with its body, fn_fo: that one gets the
+// argument count and every positional parameter, so the entries for a known
+// count (fn_f0..fn_f2) and the variable-arity one only pass them on.
+func (g *CodeGen) emitOptEntries(out *bytes.Buffer, fn, sig string, req, opt int) {
+	call := func(n int, arg string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s_fo(mrb, self, blk, cx, %d", fn, n)
+		for i := 0; i < req+opt; i++ {
+			if i < n {
+				fmt.Fprintf(&b, ", "+arg, i)
+			} else {
+				b.WriteString(", _z")
+			}
+		}
+		return b.String() + ")"
+	}
+	params := func(n int) string {
+		var b strings.Builder
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, ", _a%d oruby.Value", i)
+		}
+		return b.String()
+	}
+	fmt.Fprintf(out, "func %s(%s) (oruby.Value, error) {\n\tvar _z oruby.Value\n\t_ = _z\n\tswitch len(args) {\n", fn, sig)
+	for n := req; n <= req+opt; n++ {
+		fmt.Fprintf(out, "\tcase %d:\n\t\treturn %s\n", n, call(n, "args[%d]"))
+	}
+	fmt.Fprintf(out, "\t}\n\treturn mrb.NilValue(), mrb.AotArgnumError(len(args), %d, %d)\n}\n\n", req, req+opt)
+	for n := req; n <= req+opt && n <= 2; n++ {
+		fmt.Fprintf(out, "func %s_f%d(mrb *oruby.MrbState, self oruby.Value, blk oruby.Value, cx *oruby.AotCtx%s) (oruby.Value, error) {\n", fn, n, params(n))
+		if n < req+opt {
+			out.WriteString("\tvar _z oruby.Value\n")
+		}
+		fmt.Fprintf(out, "\treturn %s\n}\n\n", call(n, "_a%d"))
+	}
+	fmt.Fprintf(out, "func %s_fo(mrb *oruby.MrbState, self oruby.Value, blk oruby.Value, cx *oruby.AotCtx, _argc int%s) (oruby.Value, error) {\n", fn, params(req+opt))
+	out.WriteString("\t_t := mrb.AotPkg(aotPkgID)\n\t_ = _t\n\tvar up *oruby.AotEnv\n\t_ = up\n")
+}
+
 func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 	inf := g.info[unit]
 	e := &unitEmitter{
@@ -2812,6 +2904,8 @@ func (g *CodeGen) emitUnit(out *bytes.Buffer, unit *IRepUnit) error {
 		if plan := g.typedPlans[fn]; plan != nil {
 			g.emitTypedEntryGuard(out, plan)
 		}
+	} else if o, ok := g.optArity[fn]; ok {
+		g.emitOptEntries(out, fn, sig, o[0], o[1])
 	} else {
 		// a method with blocks has no fixed-arity entry; when its blocks
 		// inline into a typed function, that function is tried first
@@ -5206,6 +5300,19 @@ func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 		e.w("\tr[%d] = blk\n", e.fixed+1)
 		return
 	}
+	if o, ok := e.g.optArity[e.inf.fn]; ok {
+		n := o[0] + o[1]
+		for i := 0; i < n; i++ {
+			e.w("\tr[%d] = _a%d\n", i+1, i)
+		}
+		if a&1 != 0 && !e.u.forwardBlock {
+			// an &blk parameter: the block becomes a local the code can keep
+			e.w("\toruby.AotEscapeBlock(blk)\n")
+		}
+		e.w("\tr[%d] = blk\n\t_k = _argc - %d\n", n+1, m1)
+		e.emitOptSkip(idx, a)
+		return
+	}
 	simple := a == uint32(m1)<<18
 	if simple {
 		if e.strict() {
@@ -5256,6 +5363,11 @@ func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 	} else {
 		e.w("\t_k, err = mrb.AotEnter(r[:], args, blk, 0x%x, %v)\n\t%s\n", a, e.strict(), e.errChk(idx))
 	}
+	e.emitOptSkip(idx, a)
+}
+
+// emitOptSkip jumps over the defaults of the _k optional arguments given.
+func (e *unitEmitter) emitOptSkip(idx int, a uint32) {
 	o := aspecOpt(a)
 	if o > 0 {
 		e.w("\tswitch _k {\n")
@@ -5482,8 +5594,12 @@ func (e *unitEmitter) emitSend(idx int, ins Instruction) {
 					return
 				}
 			}
-			e.w("%sr[%d], err = mrb.AotCall%dIC(self, %s, %s%s, %v, &_ic_%d)\n",
-				indent, a, n, recv, symVar, prefixComma(list), fcall, icIdx)
+			call := fmt.Sprintf("AotCall%dIC", n)
+			if n == 0 && g.attrNames[symName] {
+				call = "AotAttr0IC"
+			}
+			e.w("%sr[%d], err = mrb.%s(self, %s, %s%s, %v, &_ic_%d)\n",
+				indent, a, call, recv, symVar, prefixComma(list), fcall, icIdx)
 		case idx == e.fwdSend:
 			// the method's own arguments, handed on (forwardSend)
 			icIdx := g.icCount

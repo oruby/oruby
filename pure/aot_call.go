@@ -95,10 +95,14 @@ func (mrb *MrbState) aotCallGo(fn MrbFuncV, recv Value, args []Value) (Value, er
 // aotICExt holds the cold per-site caches (attr iv, Class#new init, const)
 // allocated lazily only for sites that actually use them.
 type aotICExt struct {
-	ivc  ivCache        // attr_reader / attr_writer slot
-	init aotEntry       // Class#new: initialize of the class last made
-	cc   aotConstEntry  // OpGETCONST inline cache
-	mc   aotScopedConst // OpGETMCNST (Base::Name) inline cache
+	ivc ivCache // attr_reader / attr_writer slot
+	// attrCls at attrSerial: the class whose attr_reader the site last ran,
+	// reading through ivc (AotAttr0IC)
+	attrCls    *RClass
+	attrSerial uint32
+	init       aotEntry       // Class#new: initialize of the class last made
+	cc         aotConstEntry  // OpGETCONST inline cache
+	mc         aotScopedConst // OpGETMCNST (Base::Name) inline cache
 	// poly holds the lookups for further receiver classes of a site that
 	// sees several (filled in turn, next): a polymorphic inline cache
 	poly [3]aotEntry
@@ -695,7 +699,11 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 				if ic == nil {
 					return mrb.IVGet(recv, e.m.attr), nil
 				}
-				return mrb.getIV(&ic.ensureExt().ivc, recv, e.m.attr), nil
+				x := ic.ensureExt()
+				if !callProfEnabled && !rbProfEnabled && ic != &aotNoSite {
+					x.attrCls, x.attrSerial = cls, cls.serial
+				}
+				return mrb.getIV(&x.ivc, recv, e.m.attr), nil
 			}
 			if v, ok := mrb.aotBuiltin0(e.m.special, recv); ok {
 				return v, nil
@@ -710,6 +718,21 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 		opStatPaths[pathICFall]++
 	}
 	return mrb.aotDispatch(self, recv, mid, e.m, e.owner, nil, nilValue, fcall, false)
+}
+
+// AotAttr0IC is AotCall0IC for a name some attr_reader defines: a site that
+// ran one reads the variable again when the receiver has the same class,
+// unchanged, and the same shape.
+func (mrb *MrbState) AotAttr0IC(self, recv Value, mid MrbSym, fcall bool, ic *AotIC) (Value, error) {
+	if x := ic.ext; x != nil && recv&7 == 0 && Type((recv>>3)&0x1f) == MrbTTObject && uint16(recv>>52) == mrb.stateID {
+		objs := mrb.objs
+		o := (*RObject)(unsafe.Pointer(objs[uint32(recv>>8)]))
+		if id := int(o.classID); id < len(objs) && x.attrCls != nil && (*RClass)(unsafe.Pointer(objs[id])) == x.attrCls &&
+			x.attrCls.serial == x.attrSerial && o.ivs.shape == x.ivc.shape && uint(x.ivc.idx) < uint(len(o.ivs.vals)) {
+			return o.ivs.vals[x.ivc.idx], nil
+		}
+	}
+	return mrb.AotCall0IC(self, recv, mid, fcall, ic)
 }
 
 // aotEnterSlow is the rare case of a call into a compiled method: the
