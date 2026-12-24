@@ -522,6 +522,9 @@ func (mrb *MrbState) FullGC() {
 			gm.markBasic(&f.RBasic)
 		}
 	}
+	for h := range mrb.url.helpers {
+		gm.markVal(h)
+	}
 	gm.markClass(mrb.threads.stopClass)
 	for _, th := range mrb.threads.live {
 		if th != nil {

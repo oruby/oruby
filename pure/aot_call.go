@@ -370,6 +370,17 @@ func (mrb *MrbState) AotCallN(self, recv Value, mid MrbSym, blk Value, fcall boo
 	st := mrb.aot
 	args, mark := st.aotArgs(vals...)
 	e := mrb.aotLookupIC(ic, cls, mid)
+	if e.erbKind == erbAotURLHelper && len(vals) == 5 && blk.IsNil() {
+		if res, ok := mrb.urlHelperCall(recv, args); ok {
+			st.release(mark)
+			if mrb.exc != nil {
+				return nilValue, mrb.AotErr()
+			}
+			return res, nil
+		}
+		// a call from there may have refilled the site
+		e = mrb.aotLookupIC(ic, cls, mid)
+	}
 	res, err := mrb.aotDispatch(self, recv, mid, e.m, e.owner, args, blk, fcall, false)
 	st.release(mark)
 	return res, err

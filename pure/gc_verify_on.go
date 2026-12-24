@@ -213,6 +213,9 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 			vm.markBasic(&f.RBasic, 0, "mrb.fibers")
 		}
 	}
+	for h := range mrb.url.helpers {
+		vm.markVal(h, 0, "mrb.url.helpers")
+	}
 	vm.markClass(mrb.threads.stopClass, 0, "mrb.threads.stopClass")
 	for _, th := range mrb.threads.live {
 		if th != nil {

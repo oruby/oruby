@@ -17,26 +17,26 @@ type erbFastState struct {
 	init        bool
 	constSerial uint32
 
-	outBufCls            *RClass
-	safeBufCls           *RClass
-	erbUtilMod           *RClass
-	erbUtilSC            *RClass
-	i18nProxyCls         *RClass
-	concurrentMapCls     *RClass
-	concurrentHashCls    *RClass
-	adRequestCls         *RClass
-	rackRequestCls       *RClass
-	adResponseCls        *RClass
-	rackHeadersCls       *RClass
-	tagHelperMod         *RClass
-	tagHelperSC          *RClass
-	tagBuilderCls        *RClass
-	rfpMod               *RClass
-	i18nMod              *RClass
+	outBufCls         *RClass
+	safeBufCls        *RClass
+	erbUtilMod        *RClass
+	erbUtilSC         *RClass
+	i18nProxyCls      *RClass
+	concurrentMapCls  *RClass
+	concurrentHashCls *RClass
+	adRequestCls      *RClass
+	rackRequestCls    *RClass
+	adResponseCls     *RClass
+	rackHeadersCls    *RClass
+	tagHelperMod      *RClass
+	tagHelperSC       *RClass
+	tagBuilderCls     *RClass
+	rfpMod            *RClass
+	i18nMod           *RClass
 	// i18nNormKeys: I18n.normalize_key's result per Symbol or String key and
 	// separator, the same Array each time, as I18n's @@normalized_key_cache
 	// (pinned GC roots; at most i18nNormKeysMax)
-	i18nNormKeys map[i18nNormKey]Value
+	i18nNormKeys         map[i18nNormKey]Value
 	i18nSC               *RClass
 	i18nBaseMod          *RClass
 	i18nConfigCls        *RClass
@@ -219,7 +219,7 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symAtInstances = mrb.Intern("@__instances__")
 		e.symEn = mrb.Intern("en")
 		e.pickMids = map[MrbSym]struct{}{}
-		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings, mrb.Intern("compile")} {
+		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings, mrb.Intern("compile"), mrb.Intern("call")} {
 			e.pickMids[m] = struct{}{}
 			if w := int(m >> 6); w >= len(e.pickBits) {
 				e.pickBits = append(e.pickBits, make([]uint64, w+1-len(e.pickBits))...)
@@ -431,7 +431,8 @@ const (
 	erbAotParseContentType
 	erbAotCamelize1
 	erbAotArelCompile
-	erbAotCaptured // aotEntry.captured
+	erbAotCaptured  // aotEntry.captured
+	erbAotURLHelper // five arguments: AotCallN
 )
 
 // erbPickable reports whether pickErbAotKind may answer for mid: false
@@ -456,6 +457,9 @@ func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) ui
 		if _, ok := ef.pickMids[mid]; !ok {
 			return erbAotNone
 		}
+	}
+	if mrb.urlPickable(cls, owner, mid) {
+		return erbAotURLHelper
 	}
 	ef.refresh(mrb)
 	switch cls {

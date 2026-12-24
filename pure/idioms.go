@@ -324,6 +324,13 @@ func init() {
 				}
 				return nil
 			}},
+		{urlIdiomName, "TestURLHelperParity",
+			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
+				if s.argc == 5 && mrb.urlPickable(s.cls, s.owner, s.mid) {
+					return invokeURLHelper
+				}
+				return nil
+			}},
 	}
 	idiomCounters = make([]idiomCounter, len(callSiteIdioms))
 	idiomSkips = make([]bool, len(callSiteIdioms))
@@ -457,6 +464,8 @@ func IdiomStats() string {
 		fmt.Fprintf(&b, "  to Ruby at %s: %d\n", k, n.(*atomic.Uint64).Load())
 		return true
 	})
+	fmt.Fprintf(&b, "Route helpers: %d paths by Go, %d by both (new shapes), %d by Ruby; %d shapes differed\n",
+		urlCounts.fast.Load(), urlCounts.checked.Load(), urlCounts.ruby.Load(), urlCounts.differ.Load())
 	return b.String()
 }
 
