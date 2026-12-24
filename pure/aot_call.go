@@ -163,29 +163,45 @@ func (mrb *MrbState) aotLookup(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
 			// another receiver class: the site's further entries, or the
 			// next of them refilled
 			x := ic.ensureExt()
+			stale := -1
 			for i := range x.poly {
-				if p := &x.poly[i]; p.cls == cls && p.serial == cls.serial && p.mid == mid {
-					return p
+				if p := &x.poly[i]; p.cls == cls && p.mid == mid {
+					if p.serial == cls.serial {
+						return p
+					}
+					stale = i // the class changed: its slot is refilled
 				}
 			}
-			e = &x.poly[x.next]
-			x.next = (x.next + 1) % uint8(len(x.poly))
+			if stale >= 0 {
+				e = &x.poly[stale]
+			} else if x.next < uint8(len(x.poly)) {
+				e = &x.poly[x.next]
+				x.next++
+			} else {
+				// megamorphic (Arel's visit(o.class), case/when on
+				// classes, a Relation subclass per model): the state's
+				// method cache, not a refill of the site per call
+				e = mrb.aotMcacheEntry(cls, mid)
+			}
 		}
 	} else {
-		h := uint32(uintptr(unsafe.Pointer(cls))>>4) ^ uint32(mid)*0x9e3779b1
-		e = &mrb.aot.mcache[(h^h>>16)&(aotMcacheSize-1)]
+		e = mrb.aotMcacheEntry(cls, mid)
 	}
 	if e.cls != cls || e.serial != cls.serial || e.mid != mid || aotNoCache {
 		if opStatEnabled && ic != nil {
 			switch {
 			case e.cls == nil:
 				opStatPaths[pathMissCold]++
+				mrb.noteFill(cls, mid, 0)
 			case e.cls == cls:
 				opStatPaths[pathMissSerial]++
+				mrb.noteFill(cls, mid, 1)
 			case cls.tt == MrbTTSClass:
 				opStatPaths[pathMissSingleton]++
+				mrb.noteFill(cls, mid, 3)
 			default:
 				opStatPaths[pathMissClass]++
+				mrb.noteFill(cls, mid, 2)
 			}
 		}
 		e.fill(mrb, cls, mid)
@@ -228,7 +244,13 @@ func (mrb *MrbState) aotSend(recv Value, m Method, args []Value, blk Value, kw b
 // tell a stale cached method from a miscompile.
 var aotNoCache = os.Getenv("ORUBY_AOT_NOCACHE") == "1"
 
-const aotMcacheSize = 512
+const aotMcacheSize = 32768
+
+// aotMcacheEntry is the state method cache's slot for (cls, mid).
+func (mrb *MrbState) aotMcacheEntry(cls *RClass, mid MrbSym) *aotEntry {
+	h := uint32(uintptr(unsafe.Pointer(cls))>>4) ^ uint32(mid)*0x9e3779b1
+	return &mrb.aot.mcache[(h^h>>16)&(aotMcacheSize-1)]
+}
 
 // aotFind is FindMethod behind the state's method cache.
 func (mrb *MrbState) aotFind(cls *RClass, mid MrbSym) (Method, *RClass) {

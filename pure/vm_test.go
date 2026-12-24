@@ -55,6 +55,23 @@ r << [Base, Sub, Outer, Mix, Base].map { rd2(_1) }
 p r
 `, `[1, [:base_y, :none], 2, [:sub_y, :none], [:sub_y, :mix], [:base_y, :mix], [:missing, :Nope], [:missing, :Nope], 3, ["Base", "Sub", "Outer", "Mix", "Base"]]
 `},
+	// a call site past its polymorphic entries uses the method cache; redefinitions still apply
+	{"megamorphic-site", `cs = (1..7).map { |i| Class.new { define_method(:foo) { i } } }
+def call_foo(o) = o.foo
+def kind(o) = case o when Range then :r when Array then :a when Hash then :h when String then :s else :x end
+objs = cs.map(&:new)
+r = []
+2.times { r << objs.map { |o| call_foo(o) } }
+cs[5].class_eval { def foo = :redefined }
+r << objs.map { |o| call_foo(o) }
+s = objs[2]; def s.foo = :single
+r << objs.map { |o| call_foo(o) }
+cs[0].send(:remove_method, :foo)
+r << (call_foo(objs[0]) rescue $!.class)
+r << [1..2, [1], {a: 1}, "s", 3, nil, :y].map { |o| kind(o) }
+p r
+`, `[[1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, 6, 7], [1, 2, 3, 4, 5, :redefined, 7], [1, 2, :single, 4, 5, :redefined, 7], NoMethodError, [:r, :a, :h, :s, :x, :x, :x]]
+`},
 	// Array#join of Strings is built at its size (joinStrings)
 	{"join-strings", `class MyS < String; end
 p [%w[a b c].join, %w[a b c].join("-"), [].join(","), ["x"].join(","), ["é", "ü"].join("ß"), [MyS.new("m"), "n"].join("+")]

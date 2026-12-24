@@ -10,6 +10,7 @@ package pure
 import (
 	"fmt"
 	"io"
+	"os"
 	"sort"
 )
 
@@ -65,4 +66,68 @@ func opStatName(op Opcode) string {
 		return fused[i]
 	}
 	return fmt.Sprintf("op_%#x", int(op))
+}
+
+// IC fill census (diagnostic): ORUBY_FILLSTAT=<file> rewrites <file> every
+// 200000 fills with the fills by receiver class, method and reason.
+type fillKey struct {
+	cls    *RClass
+	mid    MrbSym
+	reason uint8
+}
+
+var (
+	fillCounts = map[fillKey]uint64{}
+	fillTotal  uint64
+	fillOut    = os.Getenv("ORUBY_FILLSTAT")
+)
+
+func (mrb *MrbState) noteFill(cls *RClass, mid MrbSym, reason uint8) {
+	if fillOut == "" {
+		return
+	}
+	fillCounts[fillKey{cls, mid, reason}]++
+	fillTotal++
+	if fillTotal%200000 != 0 {
+		return
+	}
+	name := func(c *RClass) string {
+		if c.tt == MrbTTSClass {
+			if c.attached.Type() == MrbTTClass || c.attached.Type() == MrbTTModule {
+				return "S(" + mrb.ClassName(c.attached.class()) + ")"
+			}
+			s := c.super
+			for s != nil && (s.tt == MrbTTIClass || s.tt == MrbTTSClass) {
+				s = s.super
+			}
+			return "S(#<" + mrb.ClassName(s) + ">)"
+		}
+		return mrb.ClassName(c)
+	}
+	type row struct {
+		k string
+		n uint64
+	}
+	agg := map[string]uint64{}
+	reasons := []string{"cold", "serial", "class", "singleton"}
+	for k, n := range fillCounts {
+		agg[fmt.Sprintf("%-10s %s#%s", reasons[k.reason], name(k.cls), mrb.SymName(k.mid))] += n
+	}
+	var rows []row
+	for k, n := range agg {
+		rows = append(rows, row{k, n})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].n > rows[j].n })
+	f, err := os.Create(fillOut)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "fills %d\n", fillTotal)
+	for i, r := range rows {
+		if i == 300 {
+			break
+		}
+		fmt.Fprintf(f, "%9d  %s\n", r.n, r.k)
+	}
 }

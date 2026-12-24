@@ -15,3 +15,5 @@ func OpStatReset() {}
 
 // OpStatDump writes the instruction counts (no-op without -tags pure_opstat).
 func OpStatDump(w io.Writer, div uint64) {}
+
+func (mrb *MrbState) noteFill(cls *RClass, mid MrbSym, reason uint8) {}
