@@ -485,7 +485,11 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 	}
 	// aotLookupIC, written out: too big for the compiler to inline
 	e := &ic.aotEntry
-	if cls := mrb.ClassOf(recv); e.cls != cls || e.serial != cls.serial || e.mid != mid {
+	cls := icHeapClass(mrb, recv)
+	if cls == nil {
+		cls = mrb.ClassOf(recv)
+	}
+	if e.cls != cls || e.serial != cls.serial || e.mid != mid {
 		e = mrb.aotLookup(ic, cls, mid)
 	}
 	if fcall || e.vis == VisPublic {
@@ -649,7 +653,11 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 	}
 	// aotLookupIC, written out: too big for the compiler to inline
 	e := &ic.aotEntry
-	if cls := mrb.ClassOf(recv); e.cls != cls || e.serial != cls.serial || e.mid != mid {
+	cls := icHeapClass(mrb, recv)
+	if cls == nil {
+		cls = mrb.ClassOf(recv)
+	}
+	if e.cls != cls || e.serial != cls.serial || e.mid != mid {
 		e = mrb.aotLookup(ic, cls, mid)
 	}
 	if fcall || e.vis == VisPublic {
@@ -745,7 +753,11 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 	}
 	// aotLookupIC, written out: too big for the compiler to inline
 	e := &ic.aotEntry
-	if cls := mrb.ClassOf(recv); e.cls != cls || e.serial != cls.serial || e.mid != mid {
+	cls := icHeapClass(mrb, recv)
+	if cls == nil {
+		cls = mrb.ClassOf(recv)
+	}
+	if e.cls != cls || e.serial != cls.serial || e.mid != mid {
 		e = mrb.aotLookup(ic, cls, mid)
 	}
 	st := mrb.aot

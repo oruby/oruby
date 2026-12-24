@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"reflect"
 	"slices"
+	"unsafe"
 	"weak"
 )
 
@@ -547,6 +548,21 @@ func (mrb *MrbState) ClassOf(v Value) *RClass {
 		return mrb.trueClass
 	}
 	return mrb.floatClass
+}
+
+// icHeapClass is ClassOf for a heap object of this state, small enough to
+// inline into an inline-cache check (aot_call.go): the object table, as
+// objBasic and basicClass read it; nil sends the caller to ClassOf.
+func icHeapClass(mrb *MrbState, v Value) *RClass {
+	if v&7 != 0 || v == 0 || uint16(v>>52) != mrb.stateID {
+		return nil
+	}
+	objs := mrb.objs
+	b := objs[uint32(v>>8)]
+	if b == nil || b.classID == 0 || int(b.classID) >= len(objs) {
+		return nil
+	}
+	return (*RClass)(unsafe.Pointer(objs[b.classID]))
 }
 
 // ObjClass returns v's real class, skipping singleton and include classes
