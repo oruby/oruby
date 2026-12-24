@@ -706,7 +706,9 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 		if exc != nil {
 			return nil, exc
 		}
-		str := mrb.String(rs)
+		// read in place: rs is the caller's argument for the whole call and
+		// no Ruby code runs while the template is expanded
+		str := rstrRO(rs)
 		// an ASCII-only template's non-ASCII comes from self's captures
 		enc := selfEnc
 		if !isASCII(str) {
@@ -737,6 +739,7 @@ func substitute(mrb *rt.MrbState, re *Regexp, s string, all bool, rep replacer, 
 		matches = [][]int{m}
 	}
 	b := encBuf{enc: selfEnc, ascii: true}
+	b.b.Grow(len(s))
 	if len(matches) == 0 {
 		setLastMatch(mrb, mrb.NilValue())
 		b.add(mrb, s, selfEnc)
@@ -853,7 +856,7 @@ func doSubst(mrb *rt.MrbState, self rt.Value, all bool, name string) (rt.MrbValu
 	if exc != nil {
 		return exc, false
 	}
-	res, matched, exc := substitute(mrb, r, mrb.String(self), all, rep, selfEnc, needsMatch(replace, blk))
+	res, matched, exc := substitute(mrb, r, rstr(self), all, rep, selfEnc, needsMatch(replace, blk))
 	if exc != nil {
 		return exc, false
 	}
@@ -1015,7 +1018,7 @@ func stringMatchEqual(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !matchCheck(mrb, arg, self) {
 		return mrb.Exc().Value()
 	}
-	s := mrb.String(self)
+	s := rstr(self)
 	enc := encName(mrb, strEnc(mrb, self))
 	result, ret, ok := matchLazy(mrb, pendingMatch{re: re, s: s, enc: enc}, 0, regexpSubjectEncoding(mrb, self))
 	if !ok || result == nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 )
 
 const (
@@ -340,4 +341,23 @@ func (mrb *MrbState) FSPath(v Value) (string, error) {
 		return "", EArgumentError("path name contains null byte")
 	}
 	return s, nil
+}
+
+// StrSnapshot returns String v's bytes as a Go string the caller may keep
+// (a MatchData's subject, $~), without a copy: a String not frozen is
+// marked shared, so its next write in place copies first (ensureUnshared)
+// and an append, the view ending at len, cannot reach the bytes kept; the
+// nursery does not recycle a shared buffer. ok is false for a non-String.
+func StrSnapshot(v Value) (string, bool) {
+	if v.Type() != MrbTTString {
+		return "", false
+	}
+	rs := v.str()
+	if len(rs.b) == 0 {
+		return "", true
+	}
+	if !v.basic().frozen {
+		rs.flags |= strFlagShared
+	}
+	return unsafe.String(&rs.b[0], len(rs.b)), true
 }

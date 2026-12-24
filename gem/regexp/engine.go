@@ -681,6 +681,9 @@ func rstrRO(v rt.MrbValue) string {
 // accepts strings containing NUL bytes. Frozen strings are returned zero-copy.
 func rstr(v rt.MrbValue) string {
 	val := v.Value()
+	if s, ok := rt.StrSnapshot(val); ok {
+		return s // the pure runtime: shared until either side changes
+	}
 	if val.Type() == rt.MrbTTString && rt.IsFrozen(val) {
 		return rstrRO(v)
 	}

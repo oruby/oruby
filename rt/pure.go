@@ -133,6 +133,10 @@ func HasBasic(v Value) bool               { return v.Type() >= pure.MrbTTObject 
 func IsFrozen(v Value) bool               { return pure.ObjFrozen(v) }
 func SetFrozen(v Value, frozen bool)      { pure.ObjSetFrozen(v, frozen) }
 func RStringLen(v Value) int              { return len(v.Bytes()) }
+
+// StrSnapshot: String v's bytes as a string the caller may keep, shared
+// copy-on-write with v (ok false: not a String)
+func StrSnapshot(v Value) (string, bool) { return pure.StrSnapshot(v) }
 func MrbStringP(v Value) bool             { return v.IsString() }
 func RStringMem(v Value) (*byte, int) {
 	b := v.Bytes()

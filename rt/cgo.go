@@ -142,6 +142,10 @@ func SetFrozen(v Value, frozen bool) {
 	}
 }
 func RStringLen(v Value) int               { return oruby.RStringLen(v) }
+
+// StrSnapshot: the cgo runtime has no shared Go view of a String: ok is
+// false and the caller copies
+func StrSnapshot(v Value) (string, bool) { return "", false }
 func MrbStringP(v Value) bool              { return oruby.MrbStringP(v) }
 func RStringMem(v Value) (*byte, int)      { return oruby.RStringMem(v) }
 func AryPush(mrb *MrbState, a, v Value)    { mrb.AryPush(a, v) }
