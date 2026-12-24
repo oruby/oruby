@@ -739,7 +739,6 @@ func substitute(mrb *rt.MrbState, re *Regexp, s string, all bool, rep replacer, 
 		matches = [][]int{m}
 	}
 	b := encBuf{enc: selfEnc, ascii: true}
-	b.b.Grow(len(s))
 	if len(matches) == 0 {
 		setLastMatch(mrb, mrb.NilValue())
 		b.add(mrb, s, selfEnc)
