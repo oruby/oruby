@@ -46,7 +46,7 @@ class Integer
 end
 p [1, 2, 3].include?(2)
 p 1 != 1
-`, "true\nfalse\ntrue\n"},
+`, "true\ntrue\ntrue\n"}, // include? as MRI's rb_equal: the identical 2 matches without ==
 		{"symbol", `
 class Symbol
   def ==(o)
@@ -55,7 +55,7 @@ class Symbol
 end
 p %i[a b].include?(:a)
 p %i[a b].include?(:flipped)
-`, "false\ntrue\n"},
+`, "true\ntrue\n"}, // :a is identical (rb_equal), :flipped through the redefined ==
 		{"string", `
 class String
   def ==(o)

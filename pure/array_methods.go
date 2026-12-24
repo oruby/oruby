@@ -811,7 +811,28 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodRaw(ac, mrb.sym.hash, Method{Func: func(mrb *MrbState, self Value) Value { return mrb.aryHash(self.ary()) }, Aspec: ArgsNone(), special: methodAryHash})
 	mrb.DefineMethodV(ac, "include?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		for _, e := range self.ary().a {
+		// rb_equal: an identical element matches without a call; an element
+		// whose == is BasicObject's (Symbols, nil, plain objects) needs no
+		// call either, looked up once per run of one class. The length is
+		// read each time round, as MRI's, for an == that changes the Array.
+		var lastCls *RClass
+		var lastSerial uint32
+		identOnly := false
+		for i := 0; i < len(self.ary().a); i++ {
+			e := self.ary().a[i]
+			// Floats are immediates here: two NaNs, distinct objects in MRI,
+			// would be identical, so they go through Float#==
+			if e.Identical(o) && e.Type() != MrbTTFloat {
+				return trueValue
+			}
+			if cls := mrb.ClassOf(e); cls != lastCls || cls.serial != lastSerial {
+				lastCls, lastSerial = cls, cls.serial
+				m, _ := mrb.FindMethod(cls, mrb.sym.eq)
+				identOnly = m.special == methodObjEqual
+			}
+			if identOnly {
+				continue
+			}
 			v, err := mrb.eqValue(e, o)
 			if err != nil {
 				return mrb.RaiseError(err)

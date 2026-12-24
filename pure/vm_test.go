@@ -11,6 +11,18 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// Array#include? as rb_equal: identity first, no call for elements whose
+	// == is BasicObject's, the live length for an == that grows the Array
+	{"ary-include-equal", `class Q; def ==(o) = o == :q; end
+class Mut; def initialize(a) = @a = a; def ==(o) = (@a << :late; false); end
+o = Object.new
+a = [:a, nil, 1, 2.0, "s", o, Q.new]
+r = [a.include?(:a), a.include?(nil), a.include?(1.0), a.include?(2), a.include?("s"), a.include?(o), a.include?(Object.new), a.include?(:q), a.include?(:zz)]
+m = []; m << Mut.new(m); r << m.include?(:late)
+r << [0.0/0.0].include?(0.0/0.0)
+p r
+`, `[true, true, true, true, true, true, false, true, false, true, false]
+`},
 	// BasicObject#!= answered without a call (methodObjNotEqual): identity
 	// while == is BasicObject's, else !(a == b) through the receiver's ==
 	{"neq-builtin", `class E1; def ==(o) = o.is_a?(E1); end
