@@ -21,10 +21,11 @@ import (
 // kind (Symbols: keyword arguments, options, literals; Strings: headers,
 // params, JSON objects; Integers: ids, counters):
 //
-//   - only Symbols, or only Integers: up to hashScanMax entries a scan
-//     comparing the payload, then an index by it (numIdx);
-//   - only Strings: a scan comparing bytes, then an index by the bytes
-//     (strIdx; a lookup converts without allocating);
+//   - only Symbols, or only Integers: a scan comparing the payload, and
+//     past hashScanMax entries an index by it (numIdx) once the Hash is
+//     large or often read (hashIndexAt, hashIndexScans);
+//   - only Strings: a scan comparing bytes, then likewise an index by the
+//     bytes (strIdx; a lookup converts without allocating);
 //   - anything else (mixed): each entry's hashKey beside it (hks, so #hash
 //     runs once per key); a scan of those, then an index by hashKey (gen),
 //     whose entries sharing a key (objects with their own #hash) are
@@ -41,7 +42,10 @@ type RHash struct {
 	nlive      int32
 	dead       int32
 	kind       uint8
-	ix         *hashIndex // nil for a small Symbol, Integer or String Hash
+	// scans counts lookups by scanning in a Symbol, Integer or String Hash
+	// past hashScanMax without an index (see hashIndexAt)
+	scans uint8
+	ix    *hashIndex // nil for a small Symbol, Integer or String Hash
 	ifnone     Value
 	defProc    *RProc
 }
@@ -77,6 +81,16 @@ const (
 // hashScanMax is the most entries a Hash finds keys in by scanning: below it
 // a scan beats a Go map (1.7 vs 3.5 ns for 8 Symbols).
 const hashScanMax = 8
+
+// A Symbol, Integer or String Hash past hashScanMax gets its index (a Go map,
+// costly to make) only at hashIndexAt entries, or after hashIndexScans
+// lookups by scanning: options Hashes (url_for's, a log payload's) are
+// built, merged and read a few times, and scanning 9-31 keys costs about
+// what a map lookup does.
+const (
+	hashIndexAt    = 32
+	hashIndexScans = 16
+)
 
 func (h *RHash) Value() Value { return objValue(&h.RBasic) }
 
@@ -368,22 +382,38 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 		if !k.IsSym() {
 			return -1
 		}
+		h.noteScan()
 		return h.findNum(k)
 	case hashInts:
 		if !k.IsInt() {
 			return -1
 		}
+		h.noteScan()
 		return h.findNum(k)
 	case hashStrs:
 		if k.Type() != MrbTTString {
 			return -1
 		}
+		h.noteScan()
 		return h.findStr(k)
 	case hashIdent:
+		h.noteScan()
 		return h.findNum(k)
 	}
 	hk, exact := mrb.keyOfLookup(k)
 	return h.findMixed(mrb, k, hk, exact)
+}
+
+// noteScan counts a lookup that is about to scan a Symbol, Integer or
+// String Hash past hashScanMax, and gives the Hash its index at the
+// hashIndexScans-th.
+func (h *RHash) noteScan() {
+	if h.ix != nil || len(h.ents) <= hashScanMax {
+		return
+	}
+	if h.scans++; h.scans >= hashIndexScans {
+		h.buildIndex()
+	}
 }
 
 // findNum finds a Symbol in a Symbol Hash or an Integer in an Integer
@@ -542,8 +572,8 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		i := h.push(k, v)
 		if h.ix != nil {
 			h.ix.numIdx[uint64(k)] = int32(i)
-		} else if len(h.ents) > hashScanMax {
-			h.reindex(mrb)
+		} else if len(h.ents) >= hashIndexAt {
+			h.buildIndex()
 		}
 		return
 	case k.IsSym() && (h.kind == hashSyms || h.kind == hashEmpty),
@@ -560,8 +590,8 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		i := h.push(k, v)
 		if h.ix != nil {
 			h.ix.numIdx[uint64(k)] = int32(i)
-		} else if len(h.ents) > hashScanMax {
-			h.reindex(mrb)
+		} else if len(h.ents) >= hashIndexAt {
+			h.buildIndex()
 		}
 		return
 	case k.Type() == MrbTTString && (h.kind == hashStrs || h.kind == hashEmpty):
@@ -574,8 +604,8 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		i := h.push(k, v)
 		if h.ix != nil {
 			h.ix.strIdx[strUnsafeKey(k.str().b)] = int32(i)
-		} else if len(h.ents) > hashScanMax {
-			h.reindex(mrb)
+		} else if len(h.ents) >= hashIndexAt {
+			h.buildIndex()
 		}
 		return
 	}
@@ -636,6 +666,7 @@ func (h *RHash) link(hk hashKey, i int) {
 // small Symbol or String Hash. The index is made for at least 16 entries:
 // the one place an initial capacity pays (a small Hash never gets one).
 func (h *RHash) reindex(mrb *MrbState) {
+	had := h.ix != nil
 	if h.kind == hashMixed {
 		if h.ix == nil {
 			h.ix = &hashIndex{}
@@ -646,25 +677,10 @@ func (h *RHash) reindex(mrb *MrbState) {
 	}
 	n := max(2*int(h.nlive), 16)
 	switch h.kind {
-	case hashSyms, hashInts, hashIdent:
-		if len(h.ents) <= hashScanMax {
-			return
-		}
-		h.ix = &hashIndex{numIdx: make(map[uint64]int32, n)}
-		for i, e := range h.ents {
-			if !e.k.IsUndef() {
-				h.ix.numIdx[uint64(e.k)] = int32(i)
-			}
-		}
-	case hashStrs:
-		if len(h.ents) <= hashScanMax {
-			return
-		}
-		h.ix = &hashIndex{strIdx: make(map[string]int32, n)}
-		for i, e := range h.ents {
-			if !e.k.IsUndef() {
-				h.ix.strIdx[strUnsafeKey(e.k.str().b)] = int32(i)
-			}
+	case hashSyms, hashInts, hashIdent, hashStrs:
+		// one that had an index keeps one; otherwise as set and find give it
+		if len(h.ents) > hashScanMax && (had || len(h.ents) >= hashIndexAt || h.scans >= hashIndexScans) {
+			h.buildIndex()
 		}
 	case hashMixed:
 		if len(h.ix.hks) != len(h.ents) {
@@ -688,6 +704,26 @@ func (h *RHash) reindex(mrb *MrbState) {
 				continue
 			}
 			h.link(h.ix.hks[i], i)
+		}
+	}
+}
+
+// buildIndex makes the index of a Symbol, Integer, identity or String Hash.
+func (h *RHash) buildIndex() {
+	n := max(2*int(h.nlive), 16)
+	if h.kind == hashStrs {
+		h.ix = &hashIndex{strIdx: make(map[string]int32, n)}
+		for i, e := range h.ents {
+			if !e.k.IsUndef() {
+				h.ix.strIdx[strUnsafeKey(e.k.str().b)] = int32(i)
+			}
+		}
+		return
+	}
+	h.ix = &hashIndex{numIdx: make(map[uint64]int32, n)}
+	for i, e := range h.ents {
+		if !e.k.IsUndef() {
+			h.ix.numIdx[uint64(e.k)] = int32(i)
 		}
 	}
 }
