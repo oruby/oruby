@@ -14,6 +14,7 @@ var idiomParityTests = map[string]func(*testing.T){
 	"TestErbFastI18n":                                  TestErbFastI18n,
 	"TestErbFastTranslateHashResponseCamelize":         TestErbFastTranslateHashResponseCamelize,
 	"TestRailsHeaderWritesAndStringHelpersFast":        TestRailsHeaderWritesAndStringHelpersFast,
+	"TestArelCompileParity":                            TestArelCompileParity,
 }
 
 func resetIdiomCounters() {

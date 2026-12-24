@@ -317,6 +317,13 @@ func init() {
 				}
 				return nil
 			}},
+		{arelIdiomName, "TestArelCompileParity",
+			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
+				if s.argc == 2 && s.mid == mrb.arel.pickMid(mrb) && mrb.arelPickable(s.owner) {
+					return invokeArelCompile
+				}
+				return nil
+			}},
 	}
 	idiomCounters = make([]idiomCounter, len(callSiteIdioms))
 	idiomSkips = make([]bool, len(callSiteIdioms))
@@ -444,6 +451,12 @@ func IdiomStats() string {
 		}
 		fmt.Fprintf(&b, "%-62s %7d %12d %12d %7s\n", r.name, r.sites, r.hits, r.fallbacks, inGo)
 	}
+	fmt.Fprintf(&b, "\nArel queries: %d by Go, %d by both (new shapes), %d by Ruby; %d shapes differed\n",
+		arelCounts.fast.Load(), arelCounts.checked.Load(), arelCounts.ruby.Load(), arelCounts.differ.Load())
+	arelStops.Range(func(k, n any) bool {
+		fmt.Fprintf(&b, "  to Ruby at %s: %d\n", k, n.(*atomic.Uint64).Load())
+		return true
+	})
 	return b.String()
 }
 

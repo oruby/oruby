@@ -67,6 +67,27 @@ real calls looks fine in tests that use the guard's own assumptions. The
 first real-app run found exactly that: Rails 8's `SafeBuffer#html_safe?` is
 `@html_unsafe.nil?`, not `true`, so every SafeBuffer fell back.
 
+## Arel queries
+
+`activerecord: Arel::Visitors::ToSql#compile` (`pure/arel_fast.go`) is the
+largest entry: it walks the Arel tree of a SELECT and builds the SQL and the
+bind list in Go. It is not a cache. Every query is built from its own tree.
+
+- It covers ActiveRecord 8.1 with prepared statements on, and visitors that
+  leave `ToSql`'s methods alone apart from the overrides it knows (PostgreSQL's
+  `$1` binds and `CROSS JOIN`, SQLite's `OFFSET` without `LIMIT`).
+- The walk changes no Ruby object, so at anything it does not know it stops
+  and the Ruby visitor compiles the query from the start: CTEs, windows,
+  optimizer hints, comments, writes, a node class of the app's own, or an Arel
+  class with a method redefined or a module prepended.
+- The first query of each new shape (node classes and branches taken) is
+  compiled by both. Go compiles that shape alone only if the SQL, binds and
+  collector flags agreed.
+
+`ORUBY_AREL_CHECK=1` compiles every query with both and prints any that
+differ to stderr. The stats file ends with a line that counts the queries
+compiled by Go, by both and by Ruby.
+
 ## Adding an entry
 
 1. Find the method in a profile (`scripts/ibis_idiom_profile.py --detail`)

@@ -176,6 +176,9 @@ type RClass struct {
 	// differently: a method defined, removed or made undefined here or in
 	// an ancestor, or a module included. Call-site caches compare it.
 	serial uint32
+	// methodReplaced: a method of the class's own was defined again or
+	// removed after its first definition (someone patched the class)
+	methodReplaced bool
 	// resolved caches FindMethod answers for lookups that start here
 	// (dropped when serial changes). Small classes/singletons stay in the
 	// inline array before promoting to a Go map.
@@ -925,6 +928,9 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	if m.Vis == VisPublic && (mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing) {
 		m.Vis = VisPrivate
 	}
+	if old, ok := orig.mt.get(mid); ok && !old.isUndef() && methodIdentity(old) != methodIdentity(m) {
+		c.methodReplaced = true
+	}
 	orig.mt.set(mid, m)
 	if (mid == mrb.sym.methodAdded || mid == mrb.sym.singletonMethodAdded) && m.rubyCode() {
 		mrb.methodAddedHooks = true
@@ -947,6 +953,7 @@ func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
 	orig.mt.del(mid)
+	c.methodReplaced = true
 	mrb.methodsChanged(c)
 	return nil
 }

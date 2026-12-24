@@ -219,7 +219,7 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symAtInstances = mrb.Intern("@__instances__")
 		e.symEn = mrb.Intern("en")
 		e.pickMids = map[MrbSym]struct{}{}
-		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings} {
+		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings, mrb.Intern("compile")} {
 			e.pickMids[m] = struct{}{}
 			if w := int(m >> 6); w >= len(e.pickBits) {
 				e.pickBits = append(e.pickBits, make([]uint64, w+1-len(e.pickBits))...)
@@ -430,6 +430,7 @@ const (
 	erbAotHashSymbolizeKeys
 	erbAotParseContentType
 	erbAotCamelize1
+	erbAotArelCompile
 )
 
 // erbPickable reports whether pickErbAotKind may answer for mid: false
@@ -563,6 +564,9 @@ func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) ui
 	if mid == ef.symCamelize && ef.inflectorMod != nil && (cls == ef.inflectorSC || ro == ef.inflectorMod) {
 		return erbAotCamelize1
 	}
+	if ro != nil && mrb.arel.pickMid(mrb) == mid && mrb.arelPickable(owner) {
+		return erbAotArelCompile
+	}
 	return erbAotNone
 }
 
@@ -636,6 +640,8 @@ func (mrb *MrbState) runErbAot2(kind uint8, recv, a, b Value) (Value, bool) {
 		return mrb.erbI18nNormalizeKey(a, b)
 	case erbAotI18nSimpleLookup2:
 		return mrb.erbI18nSimpleLookup(recv, []Value{a, b})
+	case erbAotArelCompile:
+		return mrb.arelCompile(recv, a, b)
 	}
 	return 0, false
 }
