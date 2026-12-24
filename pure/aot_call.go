@@ -1531,10 +1531,12 @@ func (mrb *MrbState) AotArgs() ([]Value, Value) {
 }
 
 // AotBlockArgs spreads a single Array argument for a block with more than
-// one parameter.
+// one parameter: the Array's own elements, not a copy. The block (codegen's
+// only use, required parameters alone) reads them into its registers before
+// any Ruby code runs, so nothing can change the Array in between.
 func (mrb *MrbState) AotBlockArgs(args []Value) []Value {
 	if len(args) == 1 && args[0].Type() == MrbTTArray {
-		return append([]Value(nil), args[0].ary().a...)
+		return args[0].ary().a
 	}
 	return args
 }
