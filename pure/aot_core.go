@@ -189,6 +189,7 @@ const (
 	AotCoreHashDelete
 	AotCoreSymName
 	AotCoreSymToSym
+	AotCoreObjNot
 	aotCoreCount
 )
 
@@ -278,6 +279,7 @@ func (mrb *MrbState) aotInitCore() {
 		{AotCoreHashKeyP, hc, "key?"}, {AotCoreHashHasKeyP, hc, "has_key?"}, {AotCoreHashInit, hc, "initialize"},
 		{AotCoreHashFetch, hc, "fetch"}, {AotCoreHashDelete, hc, "delete"},
 		{AotCoreSymName, mrb.symbolClass, "name"}, {AotCoreSymToSym, mrb.symbolClass, "to_sym"},
+		{AotCoreObjNot, mrb.objectClass, "!"},
 		{AotCoreProcCall, mrb.procClass, "call"},
 	} {
 		reg(x.id, x.cls, x.name)
@@ -1862,6 +1864,12 @@ func (mrb *MrbState) AotNot(self, recv Value, sym MrbSym, ic *AotIC) (Value, err
 	case MrbTTFalse:
 		if recv.IsNil() && mrb.AotCoreClassOK(AotCoreNilNot) || !recv.IsNil() && mrb.AotCoreClassOK(AotCoreFalseNot) {
 			return trueValue, nil
+		}
+	default:
+		// any other object is truthy: false while its class's #! is still
+		// BasicObject's
+		if mrb.aotCoreSiteOK(AotCoreObjNot, mrb.ClassOf(recv), ic) {
+			return falseValue, nil
 		}
 	}
 	return mrb.AotCall0IC(self, recv, sym, false, ic)

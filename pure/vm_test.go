@@ -11,6 +11,23 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// !obj answers false inline while the receiver's class's #! is still
+	// BasicObject's (AotNot, AotCoreObjNot); a #! defined later, on the
+	// class or a singleton, is called
+	{"not-object-site", `class NA; end
+class NB; def !; :custom; end; end
+def neg(o) = !o
+a = NA.new
+r = [neg(a), neg(a), neg(nil), neg(false), neg(1), neg(NB.new), neg(a)]
+class NA; def !; :late; end; end
+r << neg(a)
+o = Object.new
+r << neg(o)
+def o.!; :single; end
+r << neg(o) << neg(Object.new)
+p r
+`, `[false, false, true, true, false, :custom, false, :late, false, :single, false]
+`},
 	// one attr_reader/attr_writer site reaching readers of different
 	// variables on objects of one shape; class-level ivar reads
 	{"ivar-cache-names", `class A; attr_accessor :x, :y; def initialize = (@x = :ax; @y = :ay); end
