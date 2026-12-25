@@ -25,6 +25,9 @@
 /* A spare class flag on the state's Kernel module. */
 #define ORUBY_KERNEL_CHILLED_WARNING (1u << 15)
 #define ORUBY_KERNEL_UNUSED_BLOCK_WARNING (1u << 12)
+/* `**h` into a new Hash, and what follows it (hash.c, ORubyVMCompat.hash_splat) */
+void oruby_hash_splat(mrb_state *, mrb_value hash, mrb_value src);
+void oruby_hash_no_default(mrb_state *, mrb_value hash);
 void oruby_chilled_warning_refresh(mrb_state *, mrb_value);
 void oruby_chilled_warn(mrb_state *, struct RBasic *);
 

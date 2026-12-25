@@ -263,12 +263,12 @@ class Data
         end
       end
     end
+    if norm.size < mems.size
+      missing = mems.reject { |m| norm.key?(m) }
+      raise ArgumentError, "missing keyword#{missing.size > 1 ? 's' : ''}: #{missing.map(&:inspect).join(', ')}"
+    end
     unless unknown.empty?
       raise ArgumentError, "unknown keyword#{unknown.size > 1 ? 's' : ''}: #{unknown.join(', ')}"
-    end
-    missing = mems.reject { |m| norm.key?(m) }
-    unless missing.empty?
-      raise ArgumentError, "missing keyword#{missing.size > 1 ? 's' : ''}: #{missing.map(&:inspect).join(', ')}"
     end
     __orig_initialize(**norm)
   end

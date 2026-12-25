@@ -1859,7 +1859,7 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 			mrb.AotOp(AotOpArgnumError, mrb.FixnumValue(argc), mrb.FixnumValue(m1+m2), mrb.FixnumValue(maxArgs), 0)
 			return 0, mrb.aotExc()
 		}
-	} else if length > 1 && argc == 1 && args[0].Type() == MrbTTArray {
+	} else if length > 1 && argc == 1 && !takesKw && args[0].Type() == MrbTTArray {
 		args = append([]Value(nil), RArraySlice(args[0])...)
 		argc = len(args)
 	}
@@ -1928,6 +1928,26 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 func (mrb *MrbState) AotArgnumError(argc, min, max int) error {
 	mrb.AotOp(AotOpArgnumError, mrb.FixnumValue(argc), mrb.FixnumValue(min), mrb.FixnumValue(max), 0)
 	return mrb.aotExc()
+}
+
+// AotEnterKwErr completes the count error of AotEnter with the method's
+// required keywords.
+func (mrb *MrbState) AotEnterKwErr(err error, required []MrbSym) error {
+	_, count, ok := strings.Cut(err.Error(), "wrong number of arguments (")
+	if !ok {
+		return err
+	}
+	count, _, _ = strings.Cut(count, ")")
+	names := make([]string, len(required))
+	for i, sym := range required {
+		names[i] = mrb.SymString(sym)
+	}
+	note := "; required keyword: "
+	if len(names) > 1 {
+		note = "; required keywords: "
+	}
+	mrb.p.exc = nil
+	return mrb.AotSetExc(mrb.ExcNew(mrb.EArgumentError(), "wrong number of arguments ("+count+note+strings.Join(names, ", ")+")"))
 }
 
 // AotBlockArgs expands single Array argument for non-lambda blocks with

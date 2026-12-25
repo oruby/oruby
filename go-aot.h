@@ -215,7 +215,7 @@ _aot_op_impl(mrb_state *mrb, int op, mrb_value a, mrb_value b, mrb_value c, mrb_
     AOT_PROTECT(result = mrb_hash_get(mrb, a, b));
     break;
   case AOT_OP_HASH_CAT:
-    AOT_PROTECT(mrb_ensure_hash_type(mrb, a); mrb_hash_merge(mrb, a, b); result = a);
+    AOT_PROTECT(mrb_ensure_hash_type(mrb, a); oruby_hash_splat(mrb, a, b); result = a);
     break;
   case AOT_OP_STR_CAT:
     AOT_PROTECT(mrb_ensure_string_type(mrb, a); mrb_str_concat(mrb, a, b); result = a);
@@ -358,7 +358,11 @@ _aot_hash_pairs_body(mrb_state *mrb, void *ud)
   struct aot_hash_pairs *x = (struct aot_hash_pairs*)ud;
   mrb_value hash = x->hash;
   if (x->create) hash = mrb_hash_new_capa(mrb, x->pairs);
-  else mrb_ensure_hash_type(mrb, hash);
+  else {
+    mrb_ensure_hash_type(mrb, hash);
+    if (mrb_unlikely(mrb_hash_ptr(hash)->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT)))
+      oruby_hash_no_default(mrb, hash);
+  }
   for (mrb_int i = 0; i < x->pairs; i++) {
     mrb_hash_set(mrb, hash, x->kv[2*i], x->kv[2*i+1]);
   }

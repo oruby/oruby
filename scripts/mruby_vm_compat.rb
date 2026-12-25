@@ -79,6 +79,7 @@ module ORubyVMCompat
   end
 
   def self.vm(source)
+    keyword_splats(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/debug.h>\n#include \"oruby-vm-compat.h\"")
     # An alias can now resolve to a compiled C-function proc. Resolve before
     # selecting the C or bytecode path in both C entry points.
@@ -536,6 +537,70 @@ module ORubyVMCompat
       "  if (h_identity_p(h)) return self;\n  hash_modify(mrb, self);\n" \
       "  if (mrb_unlikely(h->flags & ORUBY_HASH_ITERATING)) {\n" \
       "    mrb_raise(mrb, E_RUNTIME_ERROR, \"compare_by_identity during iteration\");\n  }\n")
+    hash_splat(source)
+  end
+
+  # `**h` in a call or a Hash literal (OP_HASHCAT, OP_HASHADD). As in MRI, a
+  # lone `**h` is a copy with h's default and compare_by_identity (which is
+  # also cheaper than inserting its pairs); with anything after it the Hash
+  # has no default. Appended to hash.c.
+  def self.hash_splat(source)
+    source << <<~'C'
+
+      /* drops the default a `**h` before brought */
+      void
+      oruby_hash_no_default(mrb_state *mrb, mrb_value hash)
+      {
+        mrb_iv_remove(mrb, hash, MRB_SYM(ifnone));
+        mrb_hash_ptr(hash)->flags &= ~(MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT);
+      }
+
+      void
+      oruby_hash_splat(mrb_state *mrb, mrb_value hash, mrb_value src)
+      {
+        struct RHash *h = mrb_hash_ptr(hash);
+        if (h->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT)) {
+          oruby_hash_no_default(mrb, hash);
+        }
+        else if (h_size(h) == 0 && !h_identity_p(h) && mrb_hash_p(src) && mrb_hash_ptr(src) != h) {
+          struct RHash *s = mrb_hash_ptr(src);
+          uint32_t special = s->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT | MRB_HASH_COMPARE_BY_IDENTITY);
+          if (h_size(s) == 0 && !special) return;
+          if (h_ar_p(s) && !special) {
+            /* a small one, with room for a key after it: {**h, k: 1} */
+            uint32_t n = ar_ea_n_used(s), capa = n + 2 < 4 ? 4 : n + 2 < 16 ? n + 2 : 16; /* AR_MAX_SIZE */
+            hash_entry *ea = (hash_entry*)mrb_malloc(mrb, sizeof(hash_entry) * capa);
+            memcpy(ea, ar_ea(s), sizeof(hash_entry) * n);
+            for (uint32_t i = n; i < capa; i++) entry_delete(&ea[i]);
+            uint32_t size = ar_size(s);
+            h_free_table(mrb, h);
+            ar_init(h, size, ea, capa, n);
+          }
+          else {
+            hash_replace(mrb, hash, src);
+          }
+          mrb_write_barrier(mrb, (struct RBasic*)h);
+          return;
+        }
+        mrb_hash_merge(mrb, hash, src);
+      }
+    C
+  end
+
+  # A block that takes keywords spreads no Array when the call passed some
+  # (OP_ENTER clears ci->kw for a block without keywords); see hash_splat.
+  def self.keyword_splats(source)
+    replace(source, "  else if (len > 1 && argc == 1 && mrb_array_p(argv[0])) {",
+      "  else if (len > 1 && argc == 1 && !ci->kw && mrb_array_p(argv[0])) {")
+    replace(source, "      mrb_hash_merge(mrb, hash, regs[a+1]);\n      ci = mrb->c->ci;",
+      "      oruby_hash_splat(mrb, hash, regs[a+1]);\n      ci = mrb->c->ci;")
+    replace(source, "      mrb_ensure_hash_type(mrb, hash);\n      for (int i=a+1; i<lim; i+=2) {", <<~'C'.chomp.gsub(/^/, "      "))
+      mrb_ensure_hash_type(mrb, hash);
+      if (mrb_unlikely(mrb_hash_ptr(hash)->flags & (MRB_HASH_DEFAULT | MRB_HASH_PROC_DEFAULT))) {
+        oruby_hash_no_default(mrb, hash);
+      }
+      for (int i=a+1; i<lim; i+=2) {
+    C
   end
 
   def self.strcat_encoding_check(source)

@@ -958,8 +958,26 @@ func isMethodBodyBlock(u *IRepUnit, idx int) bool {
 	if (nx.Op != OpSSENDB && nx.Op != OpSENDB) || int(nx.B) >= len(u.Syms) || int(nx.A)+1+int(nx.C) != int(ins.A) {
 		return false
 	}
-	name := u.Syms[nx.B]
-	return name == "define_method" || name == "define_singleton_method"
+	switch u.Syms[nx.B] {
+	case "define_method", "define_singleton_method":
+		return true
+	case "send", "__send__", "public_send":
+		// send(:define_method, name) { }: the method's name as a literal in
+		// the first argument, which is loaded last into its register
+		for j := idx - 1; j >= 0; j-- {
+			switch in := u.Instructions[j]; {
+			case in.Op == OpJMP || in.Op == OpDEBUG || in.A > nx.A+1:
+			case in.A == nx.A+1 && in.Op == OpLOADSYM && int(in.B) < len(u.Syms):
+				return u.Syms[in.B] == "define_method" || u.Syms[in.B] == "define_singleton_method"
+			case in.A == nx.A+1 && in.Op == OpSTRING && int(in.B) < len(u.Pool):
+				s, _ := u.Pool[in.B].(string)
+				return s == "define_method" || s == "define_singleton_method"
+			default:
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // subtreeHas checks unit and its blocks/lambdas (not nested methods or classes)
@@ -2692,10 +2710,10 @@ func (e *unitEmitter) kwChk(idx int, pairs, hash string) string {
 	return e.chk(idx)
 }
 
-// enterChk is errChk after AotEnter. On pure the error of a wrong count names
-// the required keywords, and **nil refuses keywords first.
+// enterChk is errChk after AotEnter. The error of a wrong count names the
+// required keywords; on pure **nil refuses keywords first.
 func (e *unitEmitter) enterChk(idx int) string {
-	if e.g.pure() && e.strict() {
+	if e.strict() {
 		if syms := e.requiredKw(0); len(syms) > 0 {
 			return fmt.Sprintf("if err != nil { err = mrb.AotEnterKwErr(err, []oruby.MrbSym{%s}); goto %s }", strings.Join(syms, ", "), e.exc(idx))
 		}
