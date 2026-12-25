@@ -5311,6 +5311,20 @@ end
 	// frame's registers (the nursery GC reused such a buffer under another
 	// Array: Campfire rendered wrong objects); the same for Struct#values_at
 	// and sort_by!, which shared another object's buffer
+	{"hash-each-with-object-kept-pairs", `
+kept = { a: 1, b: 2, c: 3 }.each_with_object([]) { |pair, acc| acc << pair }
+kept[0] << :more
+200.times { |i| { x: i }.each_with_object([]) { |(k, v), acc| acc << v } }
+p kept
+p({ a: 1, b: 2 }.each_with_object({}) { |(k, v), h| h[v] = k })
+p [1, 2] | [2, 3], ["a", "b"] | ["b", "c"], [1.0, 1] | [1], [:a] | []
+`, `[[:a, 1, :more], [:b, 2], [:c, 3]]
+{1 => :a, 2 => :b}
+[1, 2, 3]
+["a", "b", "c"]
+[1.0, 1]
+[:a]
+`},
 	{"packed-yield-items-copied", `
 class Pairs
   include Enumerable

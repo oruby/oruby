@@ -602,7 +602,8 @@ func (mrb *MrbState) initArray() {
 				if e.k.IsUndef() {
 					continue
 				}
-				pair[0] = mrb.aryValue([]Value{e.k, e.v})
+				kv := [2]Value{e.k, e.v}
+				pair[0] = mrb.AryNewFrom(kv[:])
 				if _, err := mrb.YieldArgv(blk, pair[:]); err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -1193,12 +1194,19 @@ func (mrb *MrbState) initArray() {
 			}
 			o = v
 		}
-		return mrb.aryValue(append(append([]Value(nil), self.ary().a...), o.ary().a...))
+		x, y := self.ary().a, o.ary().a
+		v := mrb.AryNewCapa(len(x) + len(y))
+		r := v.ary()
+		r.a = append(append(r.a, x...), y...)
+		return v
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "|", func(mrb *MrbState, self Value) Value {
 		ov, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTArray, "Array", "to_ary")
 		if err != nil {
 			return mrb.RaiseError(err)
+		}
+		if v, ok := mrb.arySmallUnion(self.ary().a, ov.ary().a); ok {
+			return v
 		}
 		seen := mrb.HashNew().hash()
 		var out []Value
@@ -2013,4 +2021,43 @@ func (mrb *MrbState) joinStrings(elems []Value, sep []byte) (Value, bool) {
 	s.tt = MrbTTString
 	s.setClass(mrb.stringClass)
 	return mrb.registerObj(&s.RBasic), true
+}
+
+// arySmallUnion is x | y for few elements that compare without calling a
+// method (nil, true, false, Symbols, small Integers, plain Strings of one
+// encoding), found by scanning instead of in a Hash. ok is false for others.
+func (mrb *MrbState) arySmallUnion(x, y []Value) (Value, bool) {
+	if len(x)+len(y) > 16 {
+		return nilValue, false
+	}
+	str, enc := classIDOf(mrb.stringClass), int64(-1)
+	for _, vs := range [2][]Value{x, y} {
+		for _, v := range vs {
+			switch v.Type() {
+			case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger:
+			case MrbTTString:
+				e := int64(v.str().flags & strEncodingMask)
+				if v.basic().classID != str || (enc >= 0 && enc != e) {
+					return nilValue, false
+				}
+				enc = e
+			default:
+				return nilValue, false
+			}
+		}
+	}
+	out := mrb.AryNewCapa(len(x) + len(y))
+	r := out.ary()
+	for _, vs := range [2][]Value{x, y} {
+	next:
+		for _, v := range vs {
+			for _, o := range r.a {
+				if o == v || v.Type() == MrbTTString && o.Type() == MrbTTString && bytes.Equal(o.str().b, v.str().b) {
+					continue next
+				}
+			}
+			r.a = append(r.a, v)
+		}
+	}
+	return out, true
 }

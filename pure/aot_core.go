@@ -1247,7 +1247,7 @@ func (mrb *MrbState) AotShapedWriteImm(obj Value, valsPtr unsafe.Pointer, idx in
 func (mrb *MrbState) AotAryNew(vals ...Value) Value { return mrb.AryNewFrom(vals) }
 
 // AotAryNewCapa makes an empty Array with room for n elements.
-func (mrb *MrbState) AotAryNewCapa(n int) Value { return mrb.aryValue(make([]Value, 0, n)) }
+func (mrb *MrbState) AotAryNewCapa(n int) Value { return mrb.AryNewCapa(n) }
 
 // AotAryLen is the length of an Array (0 for anything else).
 func (mrb *MrbState) AotAryLen(ary Value) int {
