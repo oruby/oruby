@@ -16,6 +16,10 @@ import (
 	_ "github.com/oruby/oruby/goext/commonmarker"
 	_ "github.com/oruby/oruby/goext/concurrent-ruby"
 	_ "github.com/oruby/oruby/goext/ed25519"
+	_ "github.com/oruby/oruby/goext/gosql"
+	_ "github.com/oruby/oruby/goext/gosql-mysql"
+	_ "github.com/oruby/oruby/goext/gosql-postgres"
+	_ "github.com/oruby/oruby/goext/gosql-sqlite"
 	_ "github.com/oruby/oruby/goext/hiredis"
 	_ "github.com/oruby/oruby/goext/msgpack"
 	_ "github.com/oruby/oruby/goext/mysql2"
@@ -53,6 +57,10 @@ func TestGoExtGemSpecVersions(t *testing.T) {
 		"concurrent-ruby": "Concurrent::VERSION",
 		"ed25519":         "Ed25519::VERSION",
 		"escape_utils":    "EscapeUtils::VERSION",
+		"gosql":           "GoSQL::VERSION",
+		"gosql-mysql":     "GoSQL::MySQL::VERSION",
+		"gosql-postgres":  "GoSQL::Postgres::VERSION",
+		"gosql-sqlite":    "GoSQL::SQLite::VERSION",
 		"hiredis":         "Hiredis::VERSION",
 		"lz4-ruby":        "LZ4::VERSION",
 		"msgpack":         "MessagePack::VERSION",

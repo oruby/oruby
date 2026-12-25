@@ -17,3 +17,9 @@ func Load(mrb *oruby.MrbState, name string, _, mrbc []byte) {
 		panic(fmt.Sprintf("%s: %v", name, err))
 	}
 }
+
+// LoadE is Load for Ruby that can fail: what it raised is the error.
+func LoadE(mrb *oruby.MrbState, _ string, _, mrbc []byte) error {
+	_, err := mrb.LoadIrepBytes(mrbc)
+	return err
+}

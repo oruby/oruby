@@ -14,3 +14,8 @@ import (
 func Load(mrb *oruby.MrbState, name string, src, _ []byte) {
 	rb.LoadRuby(mrb, name, src)
 }
+
+// LoadE is Load for Ruby that can fail: what it raised is the error.
+func LoadE(mrb *oruby.MrbState, name string, src, _ []byte) error {
+	return rb.LoadRubyE(mrb, name, src)
+}
