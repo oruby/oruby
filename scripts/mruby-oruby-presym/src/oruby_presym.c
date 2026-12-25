@@ -1015,6 +1015,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__gravity");
   (void)mrb_intern_lit(mrb, "__group");
   (void)mrb_intern_lit(mrb, "__gunzip");
+  (void)mrb_intern_lit(mrb, "__held");
   (void)mrb_intern_lit(mrb, "__hmac");
   (void)mrb_intern_lit(mrb, "__identical");
   (void)mrb_intern_lit(mrb, "__implicit");
@@ -1076,6 +1077,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_buffered?");
   (void)mrb_intern_lit(mrb, "__oruby_builtin_specs_data");
   (void)mrb_intern_lit(mrb, "__oruby_case_equal");
+  (void)mrb_intern_lit(mrb, "__oruby_clone_freeze");
   (void)mrb_intern_lit(mrb, "__oruby_clone_unfreeze");
   (void)mrb_intern_lit(mrb, "__oruby_compile_keywords");
   (void)mrb_intern_lit(mrb, "__oruby_const_location");

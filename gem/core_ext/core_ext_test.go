@@ -1253,3 +1253,63 @@ false
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// A clone is frozen after its initialize_clone ran, not before, and without
+// calling its #freeze (CRuby's results).
+func TestCloneFreezesAfterHook(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	v, err := mrb.Eval(`
+$out = []
+def t; r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message.sub(/0x\h+/, '')}"; end; $out << r; end
+class F; attr_reader :log; def initialize_clone(o, freeze: :none) = (super(o); @log = freeze); end
+class C; attr_reader :c; def initialize_copy(o) = @c = 1; end
+class B; attr_reader :c; def initialize_clone(o, **k) = (super; @c = [@c, frozen?]); def initialize_copy(o) = @c = 1; end
+class Z; attr_reader :c; def freeze = raise("called"); def initialize_clone(o, **) = @c = 1; end
+class R; def initialize_clone(o) = raise("boom"); end
+class A < Array; attr_reader :c; def initialize_clone(o, **) = (super; push(9)); end
+class T < String; def initialize_clone(o, **) = (super; self << "!"); end
+[F, C, B].each { |k| [nil, true, false].each { |f| t { o = k.new.freeze; x = o.clone(freeze: f); [x.frozen?, x.instance_variables, x.instance_variable_get(:@c), o.frozen?] }; t { x = k.new.clone(freeze: f); [x.frozen?, x.instance_variables] } } }
+t { x = F.new.freeze.clone; [x.log, x.frozen?] }
+t { o = Object.instance_method(:freeze).bind_call(Z.new); x = o.clone; [x.c, x.frozen?] }
+t { x = Z.new.clone(freeze: true); [x.c, x.frozen?] }
+t { R.new.freeze.clone }
+t { x = A.new([1]).freeze.clone; [x, x.frozen?] }
+t { x = T.new("a").freeze.clone; [x, x.frozen?] }
+t { o = F.new; def o.s = 1; o.freeze; x = o.clone; [x.s, x.frozen?, x.singleton_class.frozen?] }
+t { x = F.new.freeze.dup; [x.frozen?, x.log] }
+$out.join("\n")
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[true, [:@log], nil, true]
+[false, [:@log]]
+[true, [:@log], nil, true]
+[true, [:@log]]
+[false, [:@log], nil, true]
+[false, [:@log]]
+[true, [:@c], 1, true]
+[false, [:@c]]
+[true, [:@c], 1, true]
+[true, [:@c]]
+[false, [:@c], 1, true]
+[false, [:@c]]
+[true, [:@c], [1, false], true]
+[false, [:@c]]
+[true, [:@c], [1, false], true]
+[true, [:@c]]
+[false, [:@c], [1, false], true]
+[false, [:@c]]
+[:none, true]
+[1, true]
+[1, true]
+RuntimeError: boom
+[[1, 9], true]
+["a!", true]
+[1, true, true]
+[false, nil]`
+	if got := mrb.String(v); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

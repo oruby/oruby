@@ -98,7 +98,9 @@ class Object
     end
     copy = __orig_clone__
     custom = Kernel.__oruby_own_hook?(copy, :initialize_clone)
-    copy.__oruby_clone_unfreeze if !freeze.nil? && copy.frozen?
+    # the hook may still change the copy: it is frozen after it
+    frozen = freeze.nil? ? copy.frozen? : freeze
+    copy.__oruby_clone_unfreeze if copy.frozen? && (custom || !frozen)
     if custom
       Kernel.__oruby_copied[copy.__id__] = true
       begin
@@ -107,7 +109,7 @@ class Object
         Kernel.__oruby_copied.delete(copy.__id__)
       end
     end
-    copy.freeze if freeze
+    copy.__oruby_clone_freeze if frozen && !copy.frozen?
     fins = ObjectSpace._finalizers[object_id]
     if fins
       fins.each { |f| ObjectSpace.define_finalizer(copy, f) }
