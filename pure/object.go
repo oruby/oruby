@@ -176,6 +176,16 @@ func (mrb *MrbState) allocFreeObj4() *robj4 {
 	return &robj4{}
 }
 
+func (mrb *MrbState) allocFreeObj8() *robj8 {
+	if n := len(mrb.freeObj8); n > 0 {
+		o := mrb.freeObj8[n-1]
+		mrb.freeObj8[n-1] = nil
+		mrb.freeObj8 = mrb.freeObj8[:n-1]
+		return o
+	}
+	return &robj8{}
+}
+
 func (mrb *MrbState) newObject(c *RClass, n int) Value {
 	var o *RObject
 	switch {
@@ -192,7 +202,7 @@ func (mrb *MrbState) newObject(c *RClass, n int) Value {
 		x.inlineCap = 4
 		o = &x.RObject
 	case n <= 8:
-		x := &robj8{}
+		x := mrb.allocFreeObj8()
 		x.ivs.vals = x.slots[:0:8]
 		x.inlineCap = 8
 		o = &x.RObject

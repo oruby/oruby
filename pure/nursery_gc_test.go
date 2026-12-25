@@ -489,3 +489,45 @@ func TestNurseryStringAndArrayBufferRecycling(t *testing.T) {
 		t.Fatalf("live array corrupted")
 	}
 }
+
+// Objects of 5 to 8 instance variables are recycled as the smaller ones: a
+// reused one starts empty, also when its last user had outgrown it.
+func TestNurseryRecyclesEightSlotObjects(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	cls := mrb.DefineClass("EightSlots", mrb.ObjectClass())
+	syms := make([]MrbSym, 10)
+	for i := range syms {
+		syms[i] = mrb.Intern("@v" + string(rune('a'+i)))
+	}
+	mrb.BeginNursery()
+	keep := mrb.newObject(cls, 8)
+	mrb.SetGV("$keep_eight", keep)
+	mrb.IVSet(keep, syms[0], IntValue(7))
+	ai := mrb.GCArenaSave()
+	for _, n := range []int{6, 10} {
+		o := mrb.newObject(cls, 8)
+		for i := 0; i < n; i++ {
+			mrb.IVSet(o, syms[i], IntValue(int64(i)))
+		}
+	}
+	mrb.GCArenaRestore(ai)
+	mrb.MinorGC()
+	if n := len(mrb.freeObj8); n != 2 {
+		t.Fatalf("%d objects kept for reuse, want 2", n)
+	}
+	for range 2 {
+		o := mrb.newObject(cls, 8)
+		for _, s := range syms {
+			if v := mrb.IVGet(o, s); !v.IsNil() {
+				t.Fatalf("a reused object has %s = %v", mrb.Name(s), v.Int())
+			}
+		}
+	}
+	if len(mrb.freeObj8) != 0 {
+		t.Fatal("dead objects were not reused")
+	}
+	if v := mrb.IVGet(keep, syms[0]); v.Int() != 7 {
+		t.Fatal("a live object changed")
+	}
+}

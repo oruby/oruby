@@ -247,6 +247,7 @@ type MrbState struct {
 	freeObjs            []*RObject
 	freeObj2            []*robj2
 	freeObj4            []*robj4
+	freeObj8            []*robj8
 
 	erbFast          erbFastState
 	arel             arelState

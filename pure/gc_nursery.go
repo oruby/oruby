@@ -891,9 +891,13 @@ func (mrb *MrbState) MinorGC() {
 	}
 }
 
+// How many dead objects of a type a minor collection keeps for reuse. A
+// Rails request makes ~10,000 objects, 40% of them Arrays and 30% Strings,
+// and a collection runs every 131,072: with 16,384 two thirds of the Arrays
+// came from Go's allocator.
 const (
-	maxNurseryFreePool    = 16384
-	maxNurseryFreeStrPool = 16384
+	maxNurseryFreePool    = 32768
+	maxNurseryFreeStrPool = 32768
 )
 
 func (mrb *MrbState) recycleNurseryObj(b *RBasic, start, n uint32) {
@@ -968,6 +972,12 @@ func (mrb *MrbState) recycleNurseryObj(b *RBasic, start, n uint32) {
 				r := (*robj4)(unsafe.Pointer(b))
 				*r = robj4{}
 				mrb.freeObj4 = append(mrb.freeObj4, r)
+			}
+		case 8:
+			if len(mrb.freeObj8) < maxNurseryFreePool {
+				r := (*robj8)(unsafe.Pointer(b))
+				*r = robj8{}
+				mrb.freeObj8 = append(mrb.freeObj8, r)
 			}
 		}
 	}

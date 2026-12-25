@@ -175,6 +175,7 @@ func (mrb *MrbState) closeHeap() {
 	mrb.freeObjs = nil
 	mrb.freeObj2 = nil
 	mrb.freeObj4 = nil
+	mrb.freeObj8 = nil
 	mrb.genericIVs = nil
 }
 
@@ -920,6 +921,10 @@ func (mrb *MrbState) FullGC() {
 	if len(mrb.freeObj4) > 0 {
 		clear(mrb.freeObj4)
 		mrb.freeObj4 = mrb.freeObj4[:0]
+	}
+	if len(mrb.freeObj8) > 0 {
+		clear(mrb.freeObj8)
+		mrb.freeObj8 = mrb.freeObj8[:0]
 	}
 }
 
