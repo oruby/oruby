@@ -489,6 +489,12 @@ func (mrb *MrbState) AotCallSplat(self, recv Value, mid MrbSym, ary, kw, blk Val
 	mark := len(st.argBuf)
 	if ary.Type() == MrbTTArray {
 		st.argBuf = append(st.argBuf, ary.ary().a...)
+		if kw.Type() != MrbTTHash {
+			if rest, h, ok := mrb.splatKeywords(st.argBuf[mark:]); ok {
+				st.argBuf = st.argBuf[:mark+len(rest)]
+				kw, kwShared = h, false
+			}
+		}
 	} else {
 		st.argBuf = append(st.argBuf, ary)
 	}
@@ -517,7 +523,7 @@ func (mrb *MrbState) AotEnterForward(args []Value, copyKw bool) ([]Value, Value)
 	// caller still holds is copied (code before the send may change it);
 	// MRI hands the caller's on for ... and an anonymous **
 	if n := len(args); n > 0 {
-		if h := args[n-1]; h.Type() == MrbTTHash && (callKw || !known || h.basic().flags&hashFlagRuby2Kw != 0) {
+		if h := args[n-1]; h.Type() == MrbTTHash && (callKw || !known) {
 			if copyKw && h != owned && h.hash().size() > 0 {
 				h = mrb.hashDup(h)
 			}
@@ -660,7 +666,9 @@ func (mrb *MrbState) AotYield1(blk, a Value) (Value, error) {
 	n := len(st.argBuf)
 	st.argBuf = append(st.argBuf, a)
 	st.depth++
+	st.enterLast, st.enterKw = &st.argBuf[n], false // a Hash is no keywords (setEnterKw)
 	res, err := bd.fn(mrb, bd.self, st.argBuf[n:n+1:n+1], nilValue, bd.cx, bd.env)
+	st.enterLast = nil
 	st.depth--
 	st.argBuf = st.argBuf[:n]
 	return res, err
@@ -679,7 +687,9 @@ func (mrb *MrbState) AotYield2(blk, a, b Value) (Value, error) {
 	n := len(st.argBuf)
 	st.argBuf = append(st.argBuf, a, b)
 	st.depth++
+	st.enterLast, st.enterKw = &st.argBuf[n+1], false
 	res, err := bd.fn(mrb, bd.self, st.argBuf[n:n+2:n+2], nilValue, bd.cx, bd.env)
+	st.enterLast = nil
 	st.depth--
 	st.argBuf = st.argBuf[:n]
 	return res, err
@@ -1472,7 +1482,9 @@ func (mrb *MrbState) AotYield(blk Value, args []Value) (Value, error) {
 		if strict {
 			st.directStrict = append(st.directStrict, aotStrictFrame{p: p, ci: mrb.c.ci, seq: mrb.c.aotSeq})
 		}
+		mrb.setEnterKw(args, false)
 		res, err := bd.fn(mrb, bd.self, args, nilValue, bd.cx, bd.env)
+		st.enterLast = nil
 		if strict {
 			st.directStrict = st.directStrict[:len(st.directStrict)-1]
 			if err != nil {
@@ -1984,7 +1996,7 @@ func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 	argc := len(args)
 	owned := mrb.aot.ownedKw
 	mrb.aot.ownedKw = nilValue
-	if !keywordPairs && kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && (callKw || !known && argc > m1+m2 || args[argc-1].basic().flags&hashFlagRuby2Kw != 0) {
+	if !keywordPairs && kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && (callKw || !known && (argc > m1+m2 || args[argc-1].basic().flags&hashFlagRuby2Kw != 0)) {
 		kdict = args[argc-1]
 		if kdictFlag != 0 && kdict != owned {
 			// **rest: the generated code takes the keywords out of a copy
@@ -2069,6 +2081,16 @@ func (mrb *MrbState) AotApost(r []Value, a, pre, post int) {
 	r[a] = mrb.vmApost(r[a], r[a:], pre, post)
 }
 
+// AotSplatKw is splatKeywords for super(*args): the arguments with the marked
+// Hash replaced by the keywords to pass, and whether there are any.
+func (mrb *MrbState) AotSplatKw(args []Value) ([]Value, bool) {
+	rest, kw, ok := mrb.splatKeywords(args)
+	if !ok {
+		return args, false
+	}
+	return append(rest, kw), true
+}
+
 // AotSuperForwarded calls bare super with a snapshot of the method's current
 // arguments. The compiler uses it when only SUPER consumes ARGARY's results.
 func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b uint32) (Value, error) {
@@ -2104,6 +2126,8 @@ func (mrb *MrbState) AotSuperForwarded(self Value, cx *AotCtx, stack []Value, b 
 	kw := keyword.Type() == MrbTTHash
 	if kw {
 		args = append(args, keyword)
+	} else if rest != 0 && m2 == 0 {
+		args, kw = mrb.AotSplatKw(args)
 	}
 	return mrb.AotSuper(self, cx, args, block, kw)
 }

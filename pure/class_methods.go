@@ -810,9 +810,6 @@ func classNew(mrb *MrbState, self Value) Value {
 		if k.Type() == MrbTTHash && k.hash().size() > 0 {
 			kw = k
 		}
-	} else if len(args) > 0 && args[len(args)-1].Type() == MrbTTHash && args[len(args)-1].basic().flags&hashFlagRuby2Kw != 0 {
-		kw = args[len(args)-1]
-		args = args[:len(args)-1]
 	}
 	if _, err := mrb.FuncallArgvKw(obj, mrb.sym.initialize, args, kw, blk); err != nil {
 		return mrb.RaiseError(err)

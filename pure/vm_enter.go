@@ -3,6 +3,8 @@
 
 package pure
 
+import "strconv"
+
 // enterKwpos is the register of the keyword dictionary, from the frame's
 // OP_ENTER (enter_kwpos).
 func enterKwpos(ir *Irep) int {
@@ -96,6 +98,29 @@ func (mrb *MrbState) vmArgary(ci *CallInfo, regs []Value, a int, b uint16) error
 	return nil
 }
 
+// kwGivenEmpty reports whether the call passed keywords that turned out to be none
+// (m(**{})): not an argument to a method without keywords.
+func (mrb *MrbState) kwGivenEmpty(ci *CallInfo, regs []Value) bool {
+	kd := regs[mrb.kwIndex(ci)]
+	return kd.Type() == MrbTTHash && kd.hash().size() == 0
+}
+
+// argnumErrorKeywords is the count error of a method with required keywords:
+// "wrong number of arguments (given 1, expected 0; required keyword: a)".
+func (mrb *MrbState) argnumErrorKeywords(argc, lo, hi int, rest bool, req []Value) error {
+	want := strconv.Itoa(lo)
+	if rest {
+		want += "+"
+	} else if hi > lo {
+		want += ".." + strconv.Itoa(hi)
+	}
+	syms := make([]MrbSym, len(req))
+	for i, k := range req {
+		syms[i] = k.Sym()
+	}
+	return mrb.errorf(mrb.argumentError, "wrong number of arguments (given %d, expected %s%s)", argc, want, mrb.requiredNote(syms))
+}
+
 // vmEnter lays the arguments of the current frame out as the method's
 // aspec says (vm_op_enter).
 func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
@@ -115,7 +140,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 	}
 
 	// fast path: required arguments only
-	if a&^0x7c0001 == 0 && argc < 15 && ci.proc.strict() {
+	if a&^0x7c0001 == 0 && argc < 15 && ci.proc.strict() && !(ci.kw && mrb.kwGivenEmpty(ci, regs)) {
 		given := argc
 		if ci.kw {
 			given++
@@ -194,13 +219,16 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 		argc = len(argv)
 		packed = true
 	}
-	if !ci.kw && ci.nkw == 0 && kd != 0 && argc > 0 && argv[argc-1].Type() == MrbTTHash && argv[argc-1].basic().flags&hashFlagRuby2Kw != 0 {
-		kdict = argv[argc-1]
-		argc--
-		ci.kw = true
-	}
 	if ci.proc.strict() {
 		if argc < m1+m2 || (r == 0 && argc > ln) {
+			if a.kdict() != 0 && ci.kw && irepNoKeywords(mrb, ir) {
+				return mrb.errorf(mrb.argumentError, "no keywords accepted")
+			}
+			if a.key() != 0 {
+				if req := requiredKeywords(mrb, ir); len(req) != 0 {
+					return mrb.argnumErrorKeywords(argc, m1+m2, ln, r != 0, req)
+				}
+			}
 			if r != 0 || o > 0 {
 				hi := ln
 				if r != 0 {

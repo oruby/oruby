@@ -11,6 +11,193 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// a ruby2_keywords Hash is keywords where *args is written, not elsewhere
+	{"ruby2-keywords", `def t(n); r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end; puts "#{n}: #{r}"; end
+class R
+  ruby2_keywords def last(*a) = a.last
+  ruby2_keywords def fwd(*a, &b) = g(*a, &b)
+  ruby2_keywords def snd(*a) = send(:g, *a)
+  ruby2_keywords def psnd(*a) = public_send(:g, *a)
+  ruby2_keywords def one(*a) = g(1, *a)
+  ruby2_keywords def yld(*a) = yield(*a)
+  ruby2_keywords def cal(*a, &b) = b.call(*a)
+  ruby2_keywords def mth(*a) = method(:g).call(*a)
+  ruby2_keywords def umt(*a) = R.instance_method(:g).bind_call(self, *a)
+  ruby2_keywords def iex(*a, &b) = instance_exec(*a, &b)
+  ruby2_keywords def neu(*a) = N.new(*a)
+  ruby2_keywords def mm(*a) = zork(*a)
+  ruby2_keywords def cur(*a) = L.curry.call(*a)
+  ruby2_keywords def twice(*a) = fwd(*a)
+  ruby2_keywords def none(*a) = rst(*a)
+  ruby2_keywords def pls(*a) = g(a.last)
+  ruby2_keywords def pls2(*a) = send(:g, a.last)
+  ruby2_keywords def pls3(*a, &b) = b.call(a.last)
+  ruby2_keywords def pls4(*a) = yield(a.last)
+  ruby2_keywords def pls5(*a) = N.new(a.last)
+  ruby2_keywords def pls6(*a) = g(1, a.last)
+  ruby2_keywords def pls7(*a) = g(a.last, z: 1)
+  ruby2_keywords def pls8(*a) = zork(a.last)
+  ruby2_keywords def id(*a) = rst(a.last)[0].equal?(a.last)
+  def g(*a, **k) = [a, k]
+  def rst(*a) = a
+  def method_missing(n, *a, **k) = [n, a, k]
+  def respond_to_missing?(*) = true
+end
+class N; attr_reader :v; def initialize(x = nil, a: 0) = @v = [x, a]; end
+class S0; attr_reader :v; def initialize(x = nil, a: 0) = @v = [x, a]; end
+class S1 < S0; ruby2_keywords def initialize(*a) = super; end
+class S2 < S0; ruby2_keywords def initialize(*a) = super(*a); end
+class S3 < S0; ruby2_keywords def initialize(*a) = super(a.last); end
+L = ->(*a, **k) { [a, k] }
+r = R.new
+%i[fwd snd psnd one mth umt mm twice none pls pls2 pls6 pls7 pls8 id].each { |m| t(m) { [r.send(m, a: 2), r.public_send(m, 5, a: 2), r.method(m).call(a: 3)] } }
+%i[yld cal iex pls3 pls4].each { |m| t(m) { [r.send(m, a: 2) { |x = 7, a: 0| [x, a] }, r.send(m, 5, a: 2) { |x = 7, a: 0| [x, a] }] } }
+%i[neu pls5].each { |m| t(m) { [r.send(m, a: 2).v, r.send(m, 5, a: 2).v] } }
+[S1, S2, S3].each { |c| t(c) { [c.new(a: 2).v, c.new(5, a: 2).v] } }
+t("flag") { h = r.last(a: 1); [Hash.ruby2_keywords_hash?(h), Hash.ruby2_keywords_hash?(r.none(*[h])[0]), Hash.ruby2_keywords_hash?(r.rst(h)[0]), Hash.ruby2_keywords_hash?(h)] }
+t("big") { r.fwd(*(1..20), a: 1) }
+`, `fwd: [[[], {a: 2}], [[5], {a: 2}], [[], {a: 3}]]
+snd: [[[], {a: 2}], [[5], {a: 2}], [[], {a: 3}]]
+psnd: [[[], {a: 2}], [[5], {a: 2}], [[], {a: 3}]]
+one: [[[1], {a: 2}], [[1, 5], {a: 2}], [[1], {a: 3}]]
+mth: [[[], {a: 2}], [[5], {a: 2}], [[], {a: 3}]]
+umt: [[[], {a: 2}], [[5], {a: 2}], [[], {a: 3}]]
+mm: [[:zork, [], {a: 2}], [:zork, [5], {a: 2}], [:zork, [], {a: 3}]]
+twice: [[[], {a: 2}], [[5], {a: 2}], [[], {a: 3}]]
+none: [[{a: 2}], [5, {a: 2}], [{a: 3}]]
+pls: [[[{a: 2}], {}], [[{a: 2}], {}], [[{a: 3}], {}]]
+pls2: [[[{a: 2}], {}], [[{a: 2}], {}], [[{a: 3}], {}]]
+pls6: [[[1, {a: 2}], {}], [[1, {a: 2}], {}], [[1, {a: 3}], {}]]
+pls7: [[[{a: 2}], {z: 1}], [[{a: 2}], {z: 1}], [[{a: 3}], {z: 1}]]
+pls8: [[:zork, [{a: 2}], {}], [:zork, [{a: 2}], {}], [:zork, [{a: 3}], {}]]
+id: [true, true, true]
+yld: [[7, 2], [5, 2]]
+cal: [[7, 2], [5, 2]]
+iex: [[7, 2], [5, 2]]
+pls3: [[{a: 2}, 0], [{a: 2}, 0]]
+pls4: [[{a: 2}, 0], [{a: 2}, 0]]
+neu: [[nil, 2], [5, 2]]
+pls5: [[{a: 2}, 0], [{a: 2}, 0]]
+S1: [[nil, 2], [5, 2]]
+S2: [[nil, 2], [5, 2]]
+S3: [[{a: 2}, 0], [{a: 2}, 0]]
+flag: [true, false, true, true]
+big: [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], {a: 1}]
+`},
+	{"ruby2-keywords-forwarded", `class R
+  ruby2_keywords def last(*a) = a.last
+  def g(*a, **k) = [a, k]
+  def e(*a, **k) = g(*a, **k)
+  def f(*a, **k, &b) = g(*a, **k, &b)
+  def d(...) = g(...)
+  def r(*a) = g(*a)
+  def s(*a, &b) = g(*a, &b)
+end
+r = R.new; h = r.last(a: 2)
+p r.e(h), r.f(h), r.d(h), r.r(h), r.s(h), r.e(1, h), r.g(*[1, h], **{}), r.r({a: 2})
+`, `[[{a: 2}], {}]
+[[{a: 2}], {}]
+[[{a: 2}], {}]
+[[], {a: 2}]
+[[], {a: 2}]
+[[1, {a: 2}], {}]
+[[1, {a: 2}], {}]
+[[{a: 2}], {}]
+`},
+	// keyword errors, counts and entry as CRuby has them (its output)
+	{"keyword-errors", `def t; r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end; puts r; end
+def two(a:, b:) = [a, b]
+def mix(a, b:, c: 1, d:, **r) = [a, b, c, d, r]
+def nokw(a) = a
+def nokw0 = :ok
+def nn(a, **nil) = a
+def opt(a, k: 0) = [a, k]
+def ob(a, b = 1, *c, k:) = k
+t { two(a: 1, b: 2, x: 1, y: 2) }
+t { two(**{a: 1, b: 2, x: 1, "y" => 2}) }
+t { two(b: 1) }
+t { two }
+t { two(x: 1) }
+t { two(**{b: 2, x: 1}) }
+t { mix(1) }
+t { mix(1, d: 2) }
+t { mix(1, **{b: 2}) }
+t { two({a: 1}) }
+t { two(1, a: 1, b: 2) }
+t { ob }
+t { ob(1) }
+t { nokw(**{}) }
+t { nokw(1, **{}) }
+t { nokw0(**{}) }
+t { h = {}; [nokw0(**h), nokw(1, **h) ] }
+t { nn(a: 2) }
+t { nn(1, a: 2) }
+t { nn(1, **{}) }
+t { opt(k: 1) }
+t { [method(:two).arity, method(:mix).arity, method(:nokw).arity, method(:nn).arity, method(:opt).arity, method(:ob).arity] }
+t { [method(:nn).parameters, ->(**nil) {}.parameters, ->(**nil) {}.arity, method(:mix).parameters] }
+t { ->(a:, b:) { a }.call(c: 1) }
+t { ->(a: 1) { a }.call(c: 1, d: 2) }
+t { proc { |a, k: 1| [a, k] }.call(**{}) }
+D = Data.define(:x, :y, :w)
+t { D.new(x: 1) }
+t { D.new(x: 1, z: 2, q: 3) }
+t { D.new(x: 1, y: 2, w: 3, z: 4, q: 5) }
+t { Enumerator.new { |y| y.yield(1, a: 2) }.each { |x, a: 0| break [x, a] } }
+t { Enumerator.new { |y| y.yield(1, a: 2); y.yield(a: 3); y << 4; y.yield }.to_a }
+t { Enumerator.new { |y| y.yield(1, a: 2) }.next }
+t { Enumerator.new { |y| y.yield(1, a: 2) }.each_with_index.to_a }
+t { Enumerator.new { |y| [5, 6].each(&y) }.to_a }
+t { Enumerator.new { |y| y.to_proc.call(1, a: 2) }.each { |x, a: 0| break [x, a] } }
+t { Enumerator.new { |y| y.yield({a: 2}) }.each { |x = 7, a: 0| break [x, a] } }
+t { b = proc { |x = 7, a: 0| [x, a] }; [b.call({a: 2}), [{a: 2}].map(&b), b.call(a: 2), {a: 2}.then(&b)] }
+t { Enumerator.new { |y| p((y << 1 << 2).equal?(y)) }.each { |x| x } }
+def y1 = yield({a: 2})
+t { y1 { |x = 7, a: 0| [x, a] } }
+def rest(*a, k: 0) = [a, k]
+t { [rest({k: 1}), rest(k: 1), rest(1, {k: 1}), send(:rest, {k: 2}), method(:rest).call({k: 3}), [{k: 4}].map(&method(:rest))] }
+`, `ArgumentError: unknown keywords: :x, :y
+ArgumentError: unknown keywords: :x, "y"
+ArgumentError: missing keyword: :a
+ArgumentError: missing keywords: :a, :b
+ArgumentError: missing keywords: :a, :b
+ArgumentError: missing keyword: :a
+ArgumentError: missing keywords: :b, :d
+ArgumentError: missing keyword: :b
+ArgumentError: missing keyword: :d
+ArgumentError: wrong number of arguments (given 1, expected 0; required keywords: a, b)
+ArgumentError: wrong number of arguments (given 1, expected 0; required keywords: a, b)
+ArgumentError: wrong number of arguments (given 0, expected 1+; required keyword: k)
+ArgumentError: missing keyword: :k
+ArgumentError: wrong number of arguments (given 0, expected 1)
+1
+:ok
+[:ok, 1]
+ArgumentError: no keywords accepted
+ArgumentError: no keywords accepted
+1
+ArgumentError: wrong number of arguments (given 0, expected 1)
+[1, 2, 1, 1, -2, -3]
+[[[:req, :a], [:nokey]], [[:nokey]], 0, [[:req, :a], [:keyreq, :b], [:keyreq, :d], [:key, :c], [:keyrest, :r]]]
+ArgumentError: missing keywords: :a, :b
+ArgumentError: unknown keywords: :c, :d
+[nil, 1]
+ArgumentError: missing keywords: :y, :w
+ArgumentError: missing keywords: :y, :w
+ArgumentError: unknown keywords: :z, :q
+[1, 2]
+[[1, {a: 2}], {a: 3}, 4, nil]
+[1, {a: 2}]
+[[[1, {a: 2}], 0]]
+[5, 6]
+[1, 2]
+[{a: 2}, 0]
+[[{a: 2}, 0], [[{a: 2}, 0]], [7, 2], [{a: 2}, 0]]
+true
+true
+[{a: 2}, 0]
+[[[{k: 1}], 0], [[], 1], [[1, {k: 1}], 0], [[{k: 2}], 0], [[{k: 3}], 0], [[[{k: 4}], 0]]]
+`},
 	// an alias of an inherited method belongs to the class that made it, but
 	// super in its body goes on from the class the method is from
 	// (Concurrent::Map aliases []=, which locks a Mutex around super)

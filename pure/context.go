@@ -186,6 +186,17 @@ func (ci *CallInfo) kwUnused() (Value, bool) {
 	return nilValue, false
 }
 
+// kwUnusedAll are the unpacked keywords no OP_KARG took.
+func (ci *CallInfo) kwUnusedAll() []Value {
+	var out []Value
+	for j := 0; j < int(ci.nkw); j++ {
+		if ci.kwUsed&(1<<j) == 0 {
+			out = append(out, ci.kwbuf[2*j])
+		}
+	}
+	return out
+}
+
 // cipop pops the current frame, closing its env (cipop).
 func (mrb *MrbState) cipop() *CallInfo {
 	c := mrb.c

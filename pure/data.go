@@ -136,6 +136,7 @@ func (mrb *MrbState) initDataClass() {
 		}
 		members := RArraySlice(list)
 		values := make(map[MrbSym]Value, len(members))
+		var unknown, missing []Value
 		kw := mrb.GetArgsKw()
 		if !kw.IsNil() {
 			for _, entry := range RHashEntries(kw) {
@@ -144,18 +145,26 @@ func (mrb *MrbState) initDataClass() {
 				}
 				sym := mrb.symArg(entry[0])
 				if !slices.Contains(members, SymbolValue(sym)) {
-					return mrb.Raisef(mrb.argumentError, "unknown keyword: :%s", mrb.Name(sym))
+					unknown = append(unknown, SymbolValue(sym))
+					continue
 				}
 				values[sym] = entry[1]
 			}
 		}
 		for _, member := range members {
-			sym := mrb.symArg(member)
-			v, ok := values[sym]
-			if !ok {
-				return mrb.Raisef(mrb.argumentError, "missing keyword: :%s", mrb.Name(sym))
+			if _, ok := values[mrb.symArg(member)]; !ok {
+				missing = append(missing, member)
 			}
-			if err := mrb.IVSet(self, sym, v); err != nil {
+		}
+		if len(missing) > 0 {
+			return mrb.RaiseObj(mrb.keywordsExc("missing", missing))
+		}
+		if len(unknown) > 0 {
+			return mrb.RaiseObj(mrb.keywordsExc("unknown", unknown))
+		}
+		for _, member := range members {
+			sym := mrb.symArg(member)
+			if err := mrb.IVSet(self, sym, values[sym]); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}

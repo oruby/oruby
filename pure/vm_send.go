@@ -3,6 +3,8 @@
 
 package pure
 
+import "slices"
+
 // send kinds: how a call site was written, for visibility checks.
 const (
 	sendNormal = iota // recv.m (SEND*)
@@ -59,6 +61,25 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 	return mrb.vmSendFrom(kind, a, mid, cc, withBlock, nil, site)
 }
 
+// splatKeywords splits the arguments of a call written f(*args): a last Hash
+// that a ruby2_keywords method marked is passed as keywords (a copy without
+// the mark). Only the splat does this: f(args.last) passes the Hash itself.
+func (mrb *MrbState) splatKeywords(args []Value) ([]Value, Value, bool) {
+	if !endsInMarkedKw(args) {
+		return args, nilValue, false
+	}
+	n := len(args) - 1
+	return args[:n:n], mrb.hashDup(args[n]), true
+}
+
+func endsInMarkedKw(args []Value) bool {
+	if len(args) == 0 {
+		return false
+	}
+	h := args[len(args)-1]
+	return h.Type() == MrbTTHash && h.basic().flags&hashFlagRuby2Kw != 0
+}
+
 func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBlock bool, superFrom *RClass, site *callCache) int {
 	if rbProfEnabled {
 		rbProfPoll(mrb)
@@ -74,6 +95,18 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	} else {
 		n = int(cc & 0xf)
 		nk = int(cc>>4) & 0xf
+		if n == callMaxArgs && nk == 0 {
+			// f(*args): a ruby2_keywords Hash at the end is the keywords
+			if rest, kw, ok := mrb.splatKeywords(regs[a+1].ary().a); ok {
+				c.stackExtend(ci.base, a+5)
+				regs = c.stack[ci.base:]
+				regs[a+3] = regs[a+2]
+				regs[a+1], regs[a+2] = mrb.AryNewFrom(slices.Clone(rest)), kw
+				nk = callMaxArgs
+				cc |= callMaxArgs << 4
+				kwFresh = true
+			}
+		}
 		bidx = a + bidxOf(n, nk)
 		kidx = a + 1
 		if n == callMaxArgs {
@@ -352,14 +385,6 @@ func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
 		kw := mrb.c.stack[ci.base+ciBidx(ci)-1]
 		if kw.Type() != MrbTTHash || kw.hash().size() > 0 {
 			argc++
-		}
-	} else if !ci.kw && argc > 0 && (aspec.key() != 0 || aspec.kdict() != 0) {
-		// a trailing ruby2_keywords Hash is the keywords (the method's
-		// entry takes it so: aotEnter, vm_enter), not a positional argument
-		if args := mrb.frameArgs(ci); len(args) > 0 {
-			if h := args[len(args)-1]; h.Type() == MrbTTHash && h.basic().flags&hashFlagRuby2Kw != 0 {
-				argc--
-			}
 		}
 	}
 	lo := aspec.req() + aspec.post()

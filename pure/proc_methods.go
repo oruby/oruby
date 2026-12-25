@@ -79,7 +79,8 @@ func (mrb *MrbState) initProc() {
 		if p.strict() && (a.key() != 0 || a.kdict() != 0) {
 			if procHasKeyreq(mrb, p) {
 				req++
-			} else {
+			} else if none := p.aot != nil && p.aot.sig != nil && p.aot.sig.Known && strings.Contains(p.aot.sig.Params, "nokey:") ||
+				p.irep != nil && irepNoKeywords(mrb, p.irep); !none {
 				variable = true
 			}
 		}

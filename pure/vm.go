@@ -460,7 +460,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				ra, c := int(in.a()), in.c()
 				// recv.m(*a, **k, &b) with the elements of a as the
 				// arguments, no Array or Hash made, while k has none
-				if v := fs.regs[in.b()]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(fs.irep.Nregs) {
+				if v := fs.regs[in.b()]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(fs.irep.Nregs) && !endsInMarkedKw(v.ary().a) {
 					kwOK := true
 					j := pc + 3
 					if c&1 != 0 {
@@ -502,7 +502,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				// the arguments and the block slot must lie within this
 				// frame's registers: a Go method that calls back into Ruby
 				// pushes that frame above them (frameTop)
-				if v := fs.regs[fs.cd.insns[pc+1].b()]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(fs.irep.Nregs) {
+				if v := fs.regs[fs.cd.insns[pc+1].b()]; v.Type() == MrbTTArray && len(v.ary().a) < callMaxArgs && ra+len(v.ary().a) < int(fs.irep.Nregs) && !endsInMarkedKw(v.ary().a) {
 					snd := fs.cd.insns[pc+3]
 					sa := int(snd.a())
 					elems := v.ary().a
@@ -789,7 +789,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					// keywords passed without a Hash (CallInfo.kwbuf)
 					v, ok := fs.ci.kwTake(k)
 					if !ok {
-						mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
+						mrb.exc = mrb.missingKeywords(fs.ci, fs.irep, k)
 						goto raise
 					}
 					fs.regs[ra] = v
@@ -797,20 +797,20 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				kd := fs.regs[enterKwpos(fs.irep)]
 				if kd.Type() != MrbTTHash {
-					mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
+					mrb.exc = mrb.missingKeywords(fs.ci, fs.irep, k)
 					goto raise
 				}
 				v, ok := kd.hash().delete(mrb, k)
 				if !ok {
-					mrb.exc = mrb.newExc(mrb.argumentError, "missing keyword: "+mrb.inspectString(k)).basic()
+					mrb.exc = mrb.missingKeywords(fs.ci, fs.irep, k)
 					goto raise
 				}
 				fs.regs = fs.c.stack[fs.ci.base:]
 				fs.regs[ra] = v
 			case OpKEYEND:
 				if fs.ci.nkw > 0 {
-					if k, ok := fs.ci.kwUnused(); ok {
-						mrb.exc = mrb.newExc(mrb.argumentError, "unknown keyword: "+mrb.inspectString(k)).basic()
+					if _, ok := fs.ci.kwUnused(); ok {
+						mrb.exc = mrb.unknownKeywords(fs.ci.kwUnusedAll())
 						goto raise
 					}
 					break
@@ -821,7 +821,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					if aspec.kdict() != 0 {
 						mrb.exc = mrb.newExc(mrb.argumentError, "no keywords accepted").basic()
 					} else {
-						mrb.exc = mrb.newExc(mrb.argumentError, "unknown keyword: "+mrb.inspectString(kd.hash().keyAt(0))).basic()
+						mrb.exc = mrb.unknownKeywords(hashKeysOf(kd))
 					}
 					goto raise
 				}

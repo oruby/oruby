@@ -2646,6 +2646,57 @@ func (e *unitEmitter) errChk(idx int) string {
 	return fmt.Sprintf("if err != nil { goto %s }", e.exc(idx))
 }
 
+// requiredKw are the required keywords (no OP_KEY_P tests them) from
+// instruction from on.
+func (e *unitEmitter) requiredKw(from int) []string {
+	tested := map[uint32]bool{}
+	var syms []string
+	for i, in := range e.u.Instructions {
+		switch {
+		case in.Op == OpKEY_P:
+			tested[uint32(in.B)] = true
+		case in.Op == OpKARG && !tested[uint32(in.B)] && i >= from:
+			syms = append(syms, e.sym(e.symAt(uint32(in.B))))
+		}
+	}
+	return syms
+}
+
+// noKeywords reports whether the method or block is declared with **nil
+// (pure: cgo names the error itself).
+func (e *unitEmitter) noKeywords() bool {
+	if !e.g.pure() || len(e.u.Instructions) == 0 || e.u.Instructions[0].Op != OpENTER || aspecKdict(e.u.Instructions[0].A) == 0 {
+		return false
+	}
+	_, params := methodSignature(e.u, true)
+	return strings.Contains(params, "nokey:")
+}
+
+// kwChk is chk after an OP_KARG. On pure the error of a missing keyword names
+// the other missing ones too.
+func (e *unitEmitter) kwChk(idx int, pairs, hash string) string {
+	if e.g.pure() {
+		if syms := e.requiredKw(idx); len(syms) > 1 && e.u.Instructions[idx].Op == OpKARG && e.sym(e.symAt(uint32(e.u.Instructions[idx].B))) == syms[0] {
+			return fmt.Sprintf("if mrb.HasExc() { mrb.AotMissingKw(%s, %s, []oruby.MrbSym{%s}); goto %s }", pairs, hash, strings.Join(syms, ", "), e.exc(idx))
+		}
+	}
+	return e.chk(idx)
+}
+
+// enterChk is errChk after AotEnter. On pure the error of a wrong count names
+// the required keywords, and **nil refuses keywords first.
+func (e *unitEmitter) enterChk(idx int) string {
+	if e.g.pure() && e.strict() {
+		if syms := e.requiredKw(0); len(syms) > 0 {
+			return fmt.Sprintf("if err != nil { err = mrb.AotEnterKwErr(err, []oruby.MrbSym{%s}); goto %s }", strings.Join(syms, ", "), e.exc(idx))
+		}
+		if e.noKeywords() {
+			return fmt.Sprintf("if err != nil { err = mrb.AotNoKwErr(err, args); goto %s }", e.exc(idx))
+		}
+	}
+	return e.errChk(idx)
+}
+
 func (e *unitEmitter) backEdge(idx int) string {
 	if e.inf.needEnv {
 		return fmt.Sprintf("if mrb.AotNeedBackEdge(_ai) { if mrb.AotBackEdge(_ai, env) { goto %s } }; ", e.exc(idx))
@@ -4635,6 +4686,9 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		if kw != "" {
 			e.w("\t\t_kw := %s\n\t\t%s\n\t\tif _kw.Type() == oruby.MrbTTHash { _args = append(_args, _kw) }\n", kw, e.chk(idx))
 			kwFlag = "_kw.Type() == oruby.MrbTTHash"
+		} else if splat != "" && g.pure() {
+			e.w("\t\t_args, _skw := mrb.AotSplatKw(_args)\n")
+			kwFlag = "_skw"
 		}
 		lit := -1
 		if idx > 0 {
@@ -4700,15 +4754,15 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 				e.w("\tr[%d], _kwn = mrb.AotKeywordPairArg(_kwpairs, %s, %s, _kwn)\n\t\t%s\n\t}\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
 				break
 			}
-			e.w("\tr[%d], _kwn = mrb.AotKeywordPairArg(_kwpairs, %s, %s, _kwn)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+			e.w("\tr[%d], _kwn = mrb.AotKeywordPairArg(_kwpairs, %s, %s, _kwn)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.kwChk(idx, "_kwpairs", kd))
 			break
 		}
 		if e.readOnlyKw() {
 			// pure, no **rest: read the caller's Hash, count what was taken
-			e.w("\tr[%d], _kwn = mrb.AotKArgN(%s, %s, _kwn)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+			e.w("\tr[%d], _kwn = mrb.AotKArgN(%s, %s, _kwn)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.kwChk(idx, "nil", kd))
 			break
 		}
-		e.w("\tr[%d] = mrb.AotOp(oruby.AotOpKArg, %s, mrb.NilValue(), mrb.NilValue(), %s)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.chk(idx))
+		e.w("\tr[%d] = mrb.AotOp(oruby.AotOpKArg, %s, mrb.NilValue(), mrb.NilValue(), %s)\n\t%s\n", a, kd, e.sym(e.symAt(uint32(ins.B))), e.kwChk(idx, "nil", kd))
 	case OpKEY_P:
 		kd := "mrb.NilValue()"
 		if e.kidx >= 0 {
@@ -4733,6 +4787,10 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 			} else {
 				e.w("\tif mrb.AotKwExtra(r[%d], _kwn) {\n\t\tmrb.AotUnknownKw(r[%d], []oruby.MrbSym{%s})\n\t\t%s\n\t}\n", e.kidx, e.kidx, strings.Join(syms, ", "), e.chk(idx))
 			}
+			break
+		}
+		if e.kidx >= 0 && e.noKeywords() {
+			e.w("\tif mrb.AotKwExtra(r[%d], 0) {\n\t\tmrb.AotNoKeywords()\n\t\t%s\n\t}\n", e.kidx, e.chk(idx))
 			break
 		}
 		if e.kidx >= 0 {
@@ -5356,12 +5414,12 @@ func (e *unitEmitter) emitEnter(idx int, ins Instruction) {
 			e.w("\t\tr[%d], r[%d] = mrb.NilValue(), blk\n\t} else {\n\t", e.kidx, e.bidx)
 		}
 		e.w("\t_k, err = mrb.AotEnterOptimized(r[:], args, blk, 0x%x, %v, %s, %v)\n\t%s\n",
-			a, e.strict(), pairs, forwardBlock, e.errChk(idx))
+			a, e.strict(), pairs, forwardBlock, e.enterChk(idx))
 		if direct {
 			e.w("\t}\n")
 		}
 	} else {
-		e.w("\t_k, err = mrb.AotEnter(r[:], args, blk, 0x%x, %v)\n\t%s\n", a, e.strict(), e.errChk(idx))
+		e.w("\t_k, err = mrb.AotEnter(r[:], args, blk, 0x%x, %v)\n\t%s\n", a, e.strict(), e.enterChk(idx))
 	}
 	e.emitOptSkip(idx, a)
 }

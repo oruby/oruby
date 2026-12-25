@@ -337,7 +337,7 @@ func SpecKwEnd(mrb *MrbState, kw Value, hasKdict bool) bool {
 	if hasKdict {
 		mrb.exc = mrb.newExc(mrb.argumentError, "no keywords accepted").basic()
 	} else {
-		mrb.exc = mrb.newExc(mrb.argumentError, "unknown keyword: "+mrb.inspectString(kw.hash().keyAt(0))).basic()
+		mrb.exc = mrb.unknownKeywords(hashKeysOf(kw))
 	}
 	return false
 }

@@ -196,9 +196,141 @@ func (mrb *MrbState) AotKeywordPairsEnd(pairs []Value, hash Value, n int, declar
 }
 
 func (mrb *MrbState) raiseUnknownKeywords(unknown []string) {
-	msg := "unknown keyword: "
-	if len(unknown) > 1 {
-		msg = "unknown keywords: "
+	mrb.exc = mrb.errExc(mrb.errorf(mrb.argumentError, "%s", keywordsMessage("unknown", unknown)))
+}
+
+// keywordsMessage is CRuby's "unknown keyword: :a", "missing keywords: :a, :b".
+func keywordsMessage(what string, keys []string) string {
+	s := ""
+	if len(keys) != 1 {
+		s = "s"
 	}
-	mrb.exc = mrb.errExc(mrb.errorf(mrb.argumentError, "%s", msg+strings.Join(unknown, ", ")))
+	return what + " keyword" + s + ": " + strings.Join(keys, ", ")
+}
+
+func (mrb *MrbState) keywordsExc(what string, keys []Value) Value {
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = mrb.inspectString(k)
+	}
+	return mrb.newExc(mrb.argumentError, keywordsMessage(what, names))
+}
+
+func (mrb *MrbState) unknownKeywords(keys []Value) *RBasic {
+	return mrb.keywordsExc("unknown", keys).basic()
+}
+
+func hashKeysOf(h Value) []Value {
+	var keys []Value
+	h.hash().each(func(k, _ Value) bool {
+		keys = append(keys, k)
+		return true
+	})
+	return keys
+}
+
+// missingKeywords is the error of OP_KARG for k, the first required keyword
+// the frame's call did not pass: it names all of them.
+func (mrb *MrbState) missingKeywords(ci *CallInfo, ir *Irep, k Value) *RBasic {
+	kd := nilValue
+	if pos := enterKwpos(ir); ci.nkw == 0 && ci.base+pos < len(mrb.c.stack) {
+		kd = mrb.c.stack[ci.base+pos]
+	}
+	missing := []Value{k}
+	from := false
+	for _, name := range requiredKeywords(mrb, ir) {
+		if name == k {
+			from = true
+			continue
+		}
+		if !from {
+			continue // taken before k
+		}
+		has := false
+		if ci.nkw > 0 {
+			has = ci.kwFind(name) >= 0
+		} else if kd.Type() == MrbTTHash {
+			_, has = kd.hash().get(mrb, name)
+		}
+		if !has {
+			missing = append(missing, name)
+		}
+	}
+	return mrb.keywordsExc("missing", missing).basic()
+}
+
+// AotMissingKw completes the error of a compiled method's OP_KARG: declared are
+// the required keywords from the missing one on.
+func (mrb *MrbState) AotMissingKw(pairs []Value, hash Value, declared []MrbSym) {
+	mrb.exc = nil // #inspect below runs without it
+	var missing []Value
+	for _, sym := range declared {
+		k := SymbolValue(sym)
+		has := AotKwIndex(pairs, sym) >= 0
+		if !has && hash.Type() == MrbTTHash {
+			_, has = hash.hash().get(mrb, k)
+		}
+		if !has {
+			missing = append(missing, k)
+		}
+	}
+	mrb.exc = mrb.keywordsExc("missing", missing).basic()
+}
+
+// AotEnterKwErr completes the count error of AotEnter with the method's
+// required keywords.
+func (mrb *MrbState) AotEnterKwErr(err error, required []MrbSym) error {
+	_, count, ok := strings.Cut(err.Error(), "wrong number of arguments (")
+	if !ok {
+		return err
+	}
+	count, _, _ = strings.Cut(count, ")")
+	mrb.exc = nil
+	return mrb.AotSetExc(mrb.newExc(mrb.argumentError, "wrong number of arguments ("+count+mrb.requiredNote(required)+")"))
+}
+
+// requiredNote is the end of such an error: "; required keyword: a".
+func (mrb *MrbState) requiredNote(required []MrbSym) string {
+	names := make([]string, len(required))
+	for i, k := range required {
+		names[i] = mrb.Name(k)
+	}
+	s := ""
+	if len(names) > 1 {
+		s = "s"
+	}
+	return "; required keyword" + s + ": " + strings.Join(names, ", ")
+}
+
+// AotNoKwErr is the error of a compiled method with **nil whose AotEnter
+// found a wrong count: keywords are the error if the call passed some.
+func (mrb *MrbState) AotNoKwErr(err error, args []Value) error {
+	if n := len(args); n > 0 && mrb.aot.enterKw && args[n-1].Type() == MrbTTHash {
+		mrb.AotNoKeywords()
+		return mrb.AotErr()
+	}
+	return err
+}
+
+// AotNoKeywords raises for keywords given to a method with **nil.
+func (mrb *MrbState) AotNoKeywords() {
+	mrb.exc = mrb.newExc(mrb.argumentError, "no keywords accepted").basic()
+}
+
+// requiredKeywords are the Symbols of a method's required keywords.
+func requiredKeywords(mrb *MrbState, ir *Irep) []Value {
+	var out []Value
+	keyreq := SymbolValue(mrb.Intern("keyreq"))
+	for _, kv := range irepKeywords(mrb, ir, 1<<30) {
+		if a := kv.ary().a; a[0] == keyreq {
+			out = append(out, a[1])
+		}
+	}
+	return out
+}
+
+// irepNoKeywords reports whether the method or block is declared with **nil.
+func irepNoKeywords(mrb *MrbState, ir *Irep) bool {
+	i := enterKwpos(ir) - 1
+	return i < len(ir.Lv) && mrb.Name(ir.Lv[i]) == "**nil"
 }

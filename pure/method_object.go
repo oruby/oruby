@@ -54,7 +54,7 @@ func (b *boundMethodData) gcMark(mark func(Value)) {
 	}
 }
 
-func methodArity(m Method) int64 {
+func methodArity(mrb *MrbState, m Method) int64 {
 	var as MrbAspec
 	if m.Proc != nil && m.Proc.irep != nil {
 		ir := m.Proc.irep
@@ -66,7 +66,28 @@ func methodArity(m Method) int64 {
 		as = m.Aspec
 	}
 	req := as.req() + as.post()
-	if as.rest() != 0 || as.opt() > 0 {
+	variable := as.rest() != 0 || as.opt() > 0
+	// required keywords count as one more required argument, optional ones
+	// alone make it variable, as Proc#arity's
+	if as.key() != 0 || as.kdict() != 0 {
+		var required, none, known bool
+		switch {
+		case m.aot != nil && m.aot.sigKnown:
+			known = true
+			required = strings.Contains(m.aot.params, "keyreq:")
+			none = strings.Contains(m.aot.params, "nokey:")
+		case m.Proc != nil && m.Proc.irep != nil:
+			known = true
+			required = procHasKeyreq(mrb, m.Proc)
+			none = irepNoKeywords(mrb, m.Proc.irep)
+		}
+		if required {
+			req++
+		} else if known && !none {
+			variable = true
+		}
+	}
+	if variable {
 		return int64(-req - 1)
 	}
 	return int64(req)
@@ -184,7 +205,11 @@ func methodParameters(mrb *MrbState, m Method) Value {
 	bidx := idx
 	if as.kdict() != 0 {
 		idx = kidx
-		add("keyrest")
+		if kidx < len(lv) && mrb.Name(lv[kidx]) == "**nil" {
+			out = append(out, mrb.aryValue([]Value{SymbolValue(mrb.Intern("nokey"))}))
+		} else {
+			add("keyrest")
+		}
 	}
 	if as&1 != 0 && m.Proc != nil {
 		idx = bidx + 1
@@ -280,7 +305,7 @@ func (mrb *MrbState) initMethodObject() {
 		return nilValue
 	}, ArgsNone())
 	umCls.DefineMethodV("arity", func(mrb *MrbState, self Value) Value {
-		return IntValue(methodArity(getUM(self).m))
+		return IntValue(methodArity(mrb, getUM(self).m))
 	}, ArgsNone())
 	umCls.DefineMethodV("parameters", func(mrb *MrbState, self Value) Value {
 		return methodParameters(mrb, getUM(self).m)
@@ -341,7 +366,7 @@ func (mrb *MrbState) initMethodObject() {
 		return getM(self).recv
 	}, ArgsNone())
 	mCls.DefineMethodV("arity", func(mrb *MrbState, self Value) Value {
-		return IntValue(methodArity(getM(self).m))
+		return IntValue(methodArity(mrb, getM(self).m))
 	}, ArgsNone())
 	mCls.DefineMethodV("parameters", func(mrb *MrbState, self Value) Value {
 		return methodParameters(mrb, getM(self).m)
