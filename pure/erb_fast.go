@@ -1665,7 +1665,7 @@ func invokeTagOption(mrb *MrbState, cc *callCache, a int, recv Value) int {
 func (mrb *MrbState) erbContentTagString(name, content, options, escapeVal Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
-	if ef.safeBufCls == nil {
+	if ef.safeBufCls == nil || !ef.checkSafeBuf(mrb) {
 		return 0, false
 	}
 	nameBytes, ok := tagNameBytes(mrb, name)
@@ -1744,7 +1744,7 @@ func (mrb *MrbState) erbSelfClosingTagString(args []Value) (Value, bool) {
 	}
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
-	if ef.safeBufCls == nil {
+	if ef.safeBufCls == nil || !ef.checkSafeBuf(mrb) {
 		return 0, false
 	}
 	nameBytes, ok := tagNameBytes(mrb, args[0])

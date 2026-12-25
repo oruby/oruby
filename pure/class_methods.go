@@ -432,22 +432,20 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "protected_instance_methods", func(mrb *MrbState, self Value) Value {
 		return collectMethods(mrb, self, func(v uint8) bool { return v == VisProtected })
 	}, ArgsOpt(1))
-	mrb.DefineMethodV(mc, "method_defined?", func(mrb *MrbState, self Value) Value {
-		m, _ := mrb.FindMethod(self.class(), mrb.symArg(mrb.GetArgsFirst()))
-		return BoolValue(m.Defined() && m.Vis != VisPrivate)
-	}, ArgsArg(1, 1))
-	mrb.DefineMethodV(mc, "public_method_defined?", func(mrb *MrbState, self Value) Value {
-		m, _ := mrb.FindMethod(self.class(), mrb.symArg(mrb.GetArgsFirst()))
-		return BoolValue(m.Defined() && m.Vis == VisPublic)
-	}, ArgsArg(1, 1))
-	mrb.DefineMethodV(mc, "private_method_defined?", func(mrb *MrbState, self Value) Value {
-		m, _ := mrb.FindMethod(self.class(), mrb.symArg(mrb.GetArgsFirst()))
-		return BoolValue(m.Defined() && m.Vis == VisPrivate)
-	}, ArgsArg(1, 1))
-	mrb.DefineMethodV(mc, "protected_method_defined?", func(mrb *MrbState, self Value) Value {
-		m, _ := mrb.FindMethod(self.class(), mrb.symArg(mrb.GetArgsFirst()))
-		return BoolValue(m.Defined() && m.Vis == VisProtected)
-	}, ArgsArg(1, 1))
+	// method_defined?(name, inherit = true) & co.: without inherit only the
+	// module's own method counts
+	defined := func(name string, wantVis func(uint8) bool) {
+		mrb.DefineMethodV(mc, name, func(mrb *MrbState, self Value) Value {
+			args := mrb.GetArgs()
+			c := self.class()
+			m, owner := mrb.FindMethod(c, mrb.symArg(args[0]))
+			return BoolValue(m.Defined() && wantVis(m.Vis) && (len(args) < 2 || args[1].Truthy() || owner == c || owner == originClass(c)))
+		}, ArgsArg(1, 1))
+	}
+	defined("method_defined?", func(v uint8) bool { return v != VisPrivate })
+	defined("public_method_defined?", func(v uint8) bool { return v == VisPublic })
+	defined("private_method_defined?", func(v uint8) bool { return v == VisPrivate })
+	defined("protected_method_defined?", func(v uint8) bool { return v == VisProtected })
 	mrb.DefineMethodV(mc, "define_method", modDefineMethod, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "undef_method", func(mrb *MrbState, self Value) Value {
 		for _, a := range mrb.GetArgs() {

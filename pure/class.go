@@ -971,6 +971,9 @@ func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
 // AliasMethod copies old as name in c (mrb_alias_method).
 func (mrb *MrbState) AliasMethod(c *RClass, name, old MrbSym) error {
 	m, _ := mrb.FindMethod(c, old)
+	if !m.Defined() && c.tt == MrbTTModule {
+		m, _ = mrb.FindMethod(mrb.objectClass, old) // as rb_alias
+	}
 	if !m.Defined() {
 		return mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(old), mrb.ClassName(c))
 	}
