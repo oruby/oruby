@@ -15,42 +15,57 @@ import (
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
+
+//go:embed converter.rb
+var converterRb []byte
 
 //go:embed transcode.rb
 var transcodeRb []byte
 
 func init() {
-	oruby.Gem("transcode", func(mrb *oruby.MrbState) interface{} {
+	if rt.Pure {
+		oruby.LazyGem("transcode", initTranscode)
+	} else {
+		oruby.Gem("transcode", initTranscode)
+	}
+}
+
+func initTranscode(mrb *oruby.MrbState) interface{} {
+	if !rt.Pure {
 		if _, err := mrb.Resolve("core_ext"); err != nil {
 			panic(err)
 		}
-		cls := rb.DataClass(mrb.EncodingClass().DefineClassUnder("Converter", mrb.ObjectClass()))
-		cls.DefineMethod("__setup", convSetup, mrb.ArgsReq(3))
-		cls.DefineMethod("__convert", convConvert, mrb.ArgsReq(3))
-		cls.DefineMethod("__errinfo", convErrinfo, mrb.ArgsNone())
-		cls.DefineMethod("__putback", convPutback, mrb.ArgsReq(1))
-		cls.DefineMethod("__insert", convInsert, mrb.ArgsReq(2))
-		cls.DefineMethod("__replacement", convReplacement, mrb.ArgsNone())
-		cls.DefineMethod("__set_replacement", convSetReplacement, mrb.ArgsReq(2))
-		cls.DefineMethod("__names", convNames, mrb.ArgsNone())
-		cls.DefineClassMethod("__path", convPath, mrb.ArgsReq(2))
-		cls.DefineClassMethod("__invalid_spans", convInvalidSpans, mrb.ArgsReq(2))
-		cls.DefineClassMethod("__char_len", convCharLen, mrb.ArgsReq(3))
-		for name, v := range map[string]int{
-			"INVALID_MASK": InvalidMask, "INVALID_REPLACE": InvalidReplace,
-			"UNDEF_MASK": UndefMask, "UNDEF_REPLACE": UndefReplace, "UNDEF_HEX_CHARREF": UndefHexCharref,
-			"PARTIAL_INPUT": PartialInput, "AFTER_OUTPUT": AfterOutput,
-			"UNIVERSAL_NEWLINE_DECORATOR": UniversalNewline, "LF_NEWLINE_DECORATOR": LFNewline,
-			"CRLF_NEWLINE_DECORATOR": CRLFNewline, "CR_NEWLINE_DECORATOR": CRNewline,
-			"XML_TEXT_DECORATOR": XMLText, "XML_ATTR_CONTENT_DECORATOR": XMLAttrContent,
-			"XML_ATTR_QUOTE_DECORATOR": XMLAttrQuote,
-		} {
-			cls.Const(name, v)
-		}
+	}
+	cls := rb.DataClass(mrb.EncodingClass().DefineClassUnder("Converter", mrb.ObjectClass()))
+	cls.DefineMethod("__setup", convSetup, mrb.ArgsReq(3))
+	cls.DefineMethod("__convert", convConvert, mrb.ArgsReq(3))
+	cls.DefineMethod("__errinfo", convErrinfo, mrb.ArgsNone())
+	cls.DefineMethod("__putback", convPutback, mrb.ArgsReq(1))
+	cls.DefineMethod("__insert", convInsert, mrb.ArgsReq(2))
+	cls.DefineMethod("__replacement", convReplacement, mrb.ArgsNone())
+	cls.DefineMethod("__set_replacement", convSetReplacement, mrb.ArgsReq(2))
+	cls.DefineMethod("__names", convNames, mrb.ArgsNone())
+	cls.DefineClassMethod("__path", convPath, mrb.ArgsReq(2))
+	cls.DefineClassMethod("__invalid_spans", convInvalidSpans, mrb.ArgsReq(2))
+	cls.DefineClassMethod("__char_len", convCharLen, mrb.ArgsReq(3))
+	for name, v := range map[string]int{
+		"INVALID_MASK": InvalidMask, "INVALID_REPLACE": InvalidReplace,
+		"UNDEF_MASK": UndefMask, "UNDEF_REPLACE": UndefReplace, "UNDEF_HEX_CHARREF": UndefHexCharref,
+		"PARTIAL_INPUT": PartialInput, "AFTER_OUTPUT": AfterOutput,
+		"UNIVERSAL_NEWLINE_DECORATOR": UniversalNewline, "LF_NEWLINE_DECORATOR": LFNewline,
+		"CRLF_NEWLINE_DECORATOR": CRLFNewline, "CR_NEWLINE_DECORATOR": CRNewline,
+		"XML_TEXT_DECORATOR": XMLText, "XML_ATTR_CONTENT_DECORATOR": XMLAttrContent,
+		"XML_ATTR_QUOTE_DECORATOR": XMLAttrQuote,
+	} {
+		cls.Const(name, v)
+	}
+	rb.LoadRuby(mrb, "converter.rb", converterRb)
+	if !rt.Pure {
 		rb.LoadRuby(mrb, "transcode.rb", transcodeRb)
-		return nil
-	})
+	}
+	return nil
 }
 
 func get(mrb *oruby.MrbState, self oruby.Value) (*Converter, oruby.MrbValue) {
@@ -75,7 +90,7 @@ func sym(mrb *oruby.MrbState, s Status) oruby.Value {
 // __setup(src, dst, flags): false when there is no converter
 func convSetup(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	src, dst, flags := mrb.GetArgs3()
-	c, err := New(src.String(), dst.String(), flags.Int())
+	c, err := New(src.String(), dst.String(), int(flags.Int()))
 	if err != nil {
 		var nf ErrNotFound
 		if errors.As(err, &nf) {
@@ -98,8 +113,8 @@ func convConvert(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if !in.IsNil() {
 		input = in.Bytes()
 	}
-	st, consumed, out := c.Convert(input, !in.IsNil(), limit.Int(), flags.Int())
-	return mrb.AryNewFromValues(sym(mrb, st), mrb.FixnumValue(consumed), mrb.BytesValue(out))
+	st, consumed, out := c.Convert(input, !in.IsNil(), int(limit.Int()), int(flags.Int()))
+	return mrb.AryNewFromValues(sym(mrb, st), rt.Int(consumed), mrb.BytesValue(out))
 }
 
 // __errinfo -> [status, source, destination, error bytes, read-again bytes]
@@ -122,7 +137,7 @@ func convPutback(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	if c == nil {
 		return e
 	}
-	return mrb.BytesValue(c.Putback(mrb.GetArgsFirst().Int()))
+	return mrb.BytesValue(c.Putback(int(mrb.GetArgsFirst().Int())))
 }
 
 // __insert(str, encoding name): false when str cannot be converted
@@ -190,7 +205,7 @@ func convInvalidSpans(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	}
 	vals := make([]oruby.Value, 0, 2*len(spans))
 	for _, s := range spans {
-		vals = append(vals, mrb.FixnumValue(s[0]), mrb.FixnumValue(s[1]))
+		vals = append(vals, rt.Int(s[0]), rt.Int(s[1]))
 	}
 	return mrb.AryNewFromValues(vals...)
 }
@@ -199,19 +214,19 @@ func convInvalidSpans(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 func convCharLen(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 	a := mrb.GetArgs().Slice()
 	b := a[0].Bytes()
-	pos := a[1].Int()
+	pos := int(a[1].Int())
 	if pos < 0 || pos >= len(b) {
-		return mrb.FixnumValue(0)
+		return rt.Int(0)
 	}
 	c, ok := codecs[strings.ToUpper(a[2].String())]
 	if !ok {
-		return mrb.FixnumValue(1)
+		return rt.Int(1)
 	}
 	dec := c.dec()
 	var buf [8]byte
 	_, n, res, _ := dec.decode(buf[:0], b[pos:])
 	if res == rInvalid || n <= 0 {
-		return mrb.FixnumValue(1)
+		return rt.Int(1)
 	}
-	return mrb.FixnumValue(n)
+	return rt.Int(n)
 }

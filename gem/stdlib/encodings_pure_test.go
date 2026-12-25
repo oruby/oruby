@@ -21,7 +21,7 @@ func TestEncodingsPure(t *testing.T) {
 	if _, err := os.Stat(compiler); err != nil {
 		t.Skipf("bin/orubyc unavailable: %v", err)
 	}
-	for _, name := range []string{"encodings", "encodings_io", "weakmaps", "popen", "trap", "undump", "unixpair"} {
+	for _, name := range []string{"encodings", "encodings_io", "weakmaps", "popen", "trap", "undump", "unixpair", "converter"} {
 		t.Run(name, func(t *testing.T) {
 			if out := os.Getenv("ENCODINGS_CHILD"); out != "" {
 				c := pure.NewSubprocessEvalCompiler(compiler)

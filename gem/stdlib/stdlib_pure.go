@@ -34,6 +34,7 @@ import (
 	_ "github.com/oruby/oruby/gem/socket"
 	_ "github.com/oruby/oruby/gem/strscan"
 	_ "github.com/oruby/oruby/gem/time"
+	_ "github.com/oruby/oruby/gem/transcode"
 	_ "github.com/oruby/oruby/gem/uri"
 	_ "github.com/oruby/oruby/gem/yaml"
 	_ "github.com/oruby/oruby/gem/zlibgo"
@@ -309,6 +310,10 @@ func init() {
 	// autoload, so a program that does not use it does not load it
 	pure.Gem("pathname_core", func(mrb *pure.MrbState) any {
 		mrb.SetAutoload(mrb.ObjectClass(), mrb.Intern("Pathname"), "pathname")
+		return nil
+	})
+	pure.Gem("transcode_core", func(mrb *pure.MrbState) any {
+		mrb.SetAutoload(mrb.EncodingClass(), mrb.Intern("Converter"), "transcode")
 		return nil
 	})
 	pure.LazyGem("pathname", func(mrb *pure.MrbState) any {
