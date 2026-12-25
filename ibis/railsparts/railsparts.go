@@ -1,0 +1,26 @@
+// Package railsparts names pure's Go shortcuts for Rails methods and the
+// differences between releases that they handle. The build decides which fit
+// an application's gems (ibis/railscheck); the generated program tells the
+// runtime (oruby.SetRailsParts).
+package railsparts
+
+// Variant is a known difference between releases, chosen once at boot.
+type Variant uint32
+
+const (
+	// I18nThreadVariable: I18n.config is a thread variable (i18n 1.14.8).
+	I18nThreadVariable Variant = 1 << iota
+	// I18nThreadLocal: I18n.config is in Thread.current[] (i18n before 1.14.8).
+	I18nThreadLocal
+	// I18nFallbacksLocal: I18n.fallbacks is in Thread.current[] (i18n before 1.15).
+	I18nFallbacksLocal
+)
+
+// The parts.
+const (
+	Arel      = "arel"      // SQL for SELECT queries (pure/arel_fast.go)
+	Routes    = "routes"    // paths of named routes (url_fast.go)
+	Relations = "relations" // merge, where, association loads (relation_fast.go)
+	I18n      = "i18n"      // I18n.t (i18n_fast.go)
+	ViewI18n  = "view_i18n" // t in views
+)

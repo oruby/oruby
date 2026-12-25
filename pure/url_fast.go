@@ -32,6 +32,8 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/oruby/oruby/ibis/railsparts"
 )
 
 const (
@@ -207,11 +209,7 @@ func (st *urlState) refresh(mrb *MrbState) {
 		v, _ := c.iv.get(mrb.Intern(name))
 		return v
 	}
-	st.version = false
-	if v := get("ActionPack::VERSION"); v != nil {
-		major, minor := iv(v, "MAJOR"), iv(v, "MINOR")
-		st.version = major.IsInt() && major.Int() == 8 && minor.IsInt() && minor.Int() == 1
-	}
+	_, st.version = railsPart(railsparts.Routes, mrb.railsVersion("ActionPack::VERSION") == 81)
 	const set, journey = "ActionDispatch::Routing::RouteSet", "ActionDispatch::Journey::"
 	st.helper, st.optimized = get(set+"::NamedRouteCollection::UrlHelper"), get(set+"::NamedRouteCollection::UrlHelper::OptimizedUrlHelper")
 	st.routeSet, st.format, st.parameter = get(set), get(journey+"Format"), get(journey+"Format::Parameter")

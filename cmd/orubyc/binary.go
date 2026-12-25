@@ -241,7 +241,7 @@ func buildBinary(root string, o binaryOptions) error {
 
 // resolveProjectExtensions resolves both C extensions (via mkmf/gem/capi) and
 // opt-in Go extensions (from goext/) for projectDir according to cfg and pol.
-func resolveProjectExtensions(prog, projectDir string, cfg *OrubyConfig, groups []string, work string, pol *extPolicy, verbose bool) ([]*nativeExt, []compiler.GoExtSpec, error) {
+func resolveProjectExtensions(prog, projectDir string, cfg *OrubyConfig, groups []string, work string, pol *extPolicy, verbose bool) ([]*nativeExt, []compiler.GoExtSpec, []*resolvedGemDir, error) {
 	var gems []*resolvedGemDir
 	var preselectedGo []compiler.GoExtSpec
 	if cfg.Gems.Enabled {
@@ -256,7 +256,7 @@ func resolveProjectExtensions(prog, projectDir string, cfg *OrubyConfig, groups 
 			var err error
 			_, gems, preselectedGo, err = resolveGemfileGemsWithPolicy(gemfile, projectDir, groups, pol, verbose)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 	}
@@ -274,7 +274,7 @@ func resolveProjectExtensions(prog, projectDir string, cfg *OrubyConfig, groups 
 	for _, ge := range goExts {
 		fmt.Printf("Go extension %s (%s)\n", ge.Gem, ge.ImportPath)
 	}
-	return exts, goExts, nil
+	return exts, goExts, gems, nil
 }
 
 // buildProjectBinary builds the project's executable: the gems' C extensions
@@ -286,7 +286,7 @@ func buildProjectBinary(prog, projectDir string, cfg *OrubyConfig, groups []stri
 		return err
 	}
 	work := filepath.Join(projectDir, "tmp", "oruby-build")
-	exts, goExts, err := resolveProjectExtensions(prog, projectDir, cfg, groups, work, pol, verbose)
+	exts, goExts, _, err := resolveProjectExtensions(prog, projectDir, cfg, groups, work, pol, verbose)
 	if err != nil {
 		return err
 	}
@@ -309,7 +309,7 @@ func buildPureExe(mrb *oruby.MrbState, prog, projectDir string, cfg *OrubyConfig
 		return err
 	}
 	cgoEnabled := "0"
-	if _, goExts, err := resolveProjectExtensions(prog, projectDir, cfg, cfg.Gems.Groups, work, pol, false); err == nil {
+	if _, goExts, _, err := resolveProjectExtensions(prog, projectDir, cfg, cfg.Gems.Groups, work, pol, false); err == nil {
 		for _, ge := range goExts {
 			if !ge.PureGo {
 				cgoEnabled = "1"
@@ -341,7 +341,7 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 	if err != nil {
 		return err
 	}
-	exts, goExts, err := resolveProjectExtensions(prog, projectDir, cfg, cfg.Gems.Groups, goOutDir, pol, verbose)
+	exts, goExts, gems, err := resolveProjectExtensions(prog, projectDir, cfg, cfg.Gems.Groups, goOutDir, pol, verbose)
 	if err != nil {
 		return err
 	}
@@ -489,6 +489,11 @@ func buildNativeProject(mrb *oruby.MrbState, prog, projectDir string, cfg *Oruby
 	}
 	if err := writeFastPathFile(mainDir, cfg.FastPath); err != nil {
 		return err
+	}
+	if isPure && len(gems) > 0 {
+		if err := writeRailsPartsFile(mainDir, prog, gems); err != nil {
+			return err
+		}
 	}
 
 	// Replace the generated package tree after codegen succeeds so rebuilding

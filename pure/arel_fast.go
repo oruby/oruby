@@ -32,6 +32,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+
+	"github.com/oruby/oruby/ibis/railsparts"
 )
 
 const (
@@ -135,7 +137,7 @@ type arelClass struct {
 type arelState struct {
 	init        bool
 	constSerial uint32
-	version     bool // ActiveRecord 8.1
+	version     bool // the build found it to fit, or ActiveRecord 8.1
 
 	toSQL, visitor, composite, sqlString, bind *RClass
 	node, attribute, sqlLiteral                *RClass
@@ -213,12 +215,7 @@ func (st *arelState) refresh(mrb *MrbState) {
 	st.node, st.attribute, st.sqlLiteral = get("Arel::Nodes::Node"), get("Arel::Attributes::Attribute"), get("Arel::Nodes::SqlLiteral")
 	st.pg, st.sqlite = get("Arel::Visitors::PostgreSQL"), get("Arel::Visitors::SQLite")
 	st.plainString = get("Arel::Collectors::PlainString")
-	st.version = false
-	if v := get("ActiveRecord::VERSION"); v != nil {
-		major, _ := v.iv.get(mrb.Intern("MAJOR"))
-		minor, _ := v.iv.get(mrb.Intern("MINOR"))
-		st.version = major.IsInt() && major.Int() == 8 && minor.IsInt() && minor.Int() == 1
-	}
+	_, st.version = railsPart(railsparts.Arel, mrb.railsVersion("ActiveRecord::VERSION") == 81)
 	st.cls = nil
 }
 

@@ -252,11 +252,21 @@ module ActionView
           first_key ||= key
           key = alternatives&.shift
         end
-        translation = "missing #{first_key}" if key.nil? && !first_key.nil?
+        if key.nil? && !first_key.nil?
+          translation = missing_translation(first_key, options)
+          key = first_key
+        end
         block_given? ? yield(translation, key) : translation
       end
       alias :t :translate
       private
+      def missing_translation(key, options)
+        locale = options[:locale] || I18n.locale
+        $handler.call(locale, key, options)
+        title = +"translation missing: #{I18n.normalize_keys(locale, key, options[:scope]).join(".")}"
+        options.each { |n, v| title << ", #{n}: #{v}" }
+        "<span title=\"#{title}\">#{key.class}</span>".html_safe
+      end
       def scope_key_by_partial(key)
         return key unless key&.to_s&.start_with?(".")
         raise "Cannot use t(#{key.inspect})" unless @virtual_path
@@ -286,6 +296,8 @@ end
 `
 
 const translateParityRun = `
+$missed = []
+$handler = ->(l, k, o) { $missed << [l, k, k.class, o] }
 PR = ->(*a, **o) { "called" }
 def PR.inspect = "PR"
 B = I18n::Config.new.backend
@@ -321,6 +333,16 @@ I18n.config = ActionView::I18nProxy.new(I18n::Config.new)
 round
 I18n.locale = "sr"
 round
+# missing in every locale: the handler hears of each, and may raise
+class OwnMissing < ActionView::Base; private def missing_translation(k, o) = "own #{k}"; end
+MISS = [:nowhere, "nowhere", "a.b.nowhere", ".nowhere", :".nowhere", "nowhere_html", "no.1.true", "no <b>&"]
+3.times { [V[0], V[1], V[2], OwnMissing.new("posts/index")].each { |v| MISS.each { |k| $out << show { v.plain(k) } << show { v.long(k) } } } }
+seen, $handler = $handler, ->(l, k, o) { raise "missing #{k}" }
+3.times { MISS.each { |k| $out << show { V[0].plain(k) } } }
+$handler = seen
+B.store(:en, { nowhere: "Now here" }); $out << show { V[0].plain(:nowhere) }
+B.translations[:en].delete(:nowhere); $out << show { V[0].plain(:nowhere) }
+$out << $missed.size << $missed.inspect
 # the text given out is the caller's own
 s = V[0].plain(:hello); s << "!"; $out << s << V[0].plain(:hello)
 s = V[0].plain(:body_html); s << "!"; $out << s << V[0].plain(:body_html)

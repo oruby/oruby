@@ -10,9 +10,10 @@ package pure
 // call; a text is never kept.
 //
 // It calls no Ruby method and changes no Ruby object, so at anything it does
-// not know (another option, a text with %{...}, a Hash, a Symbol link, a
-// missing text without a default) it gives up and Ruby translates from the
-// start. As for the route helpers (url_fast.go):
+// not know (another option, a text with %{...}, a Hash, a Symbol link) it
+// gives up and Ruby translates from the start. A view's text that no locale
+// has goes straight to Rails' last step for it, missing_translation, which
+// tells the application's exception handler and builds the <span>. As for the route helpers (url_fast.go):
 //   - none of the classes involved may have had a method redefined or a
 //     module prepended, and the backend is I18n::Backend::Simple, with or
 //     without Fallbacks; a module that brings its own lookup (Cascade,
@@ -30,6 +31,8 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+
+	"github.com/oruby/oruby/ibis/railsparts"
 )
 
 const (
@@ -61,9 +64,11 @@ const (
 	trFound   uint8 = iota // no default: given
 	trFoundD               // found, though there is a default
 	trDefault              // the default
+	trMissing              // none, in a view: TranslationHelper#missing_translation
 )
 
 type trEntry struct {
+	full string  // the key with the template's path
 	keys []Value // I18n.normalize_keys of the key: Symbols, Integers, true, false
 	html bool    // HtmlSafeTranslation.html_safe_translation_key?
 	seen []trSeen
@@ -74,6 +79,7 @@ type trState struct {
 	constSerial uint32
 	ok          bool // the versions this file is a port of
 	view        bool // ActionView's helper too
+	variants    railsparts.Variant
 
 	helper, safe, config, proxy, simple, fallbacks, table, set *RClass
 	i18n                                                       *RClass
@@ -84,10 +90,10 @@ type trState struct {
 
 	keys map[trKey]*trEntry
 
-	t, translate, scopeKey, ivRaise, ivVirtualPath, ivOriginalConfig, ivLocale, cvDefaultLocale, cvEnforce, cvLocales,
-	cvBackend, cvFallbacks, ivHash MrbSym
-	symDefault, symFallbacks Value
-	backendNames, i18nNames  []MrbSym
+	t, translate, scopeKey, missing, ivRaise, ivVirtualPath, ivOriginalConfig, ivLocale, cvDefaultLocale, cvEnforce, cvLocales,
+	cvBackend, cvFallbacks, ivHash, ivThreadVars MrbSym
+	symDefault, symFallbacks, symConfig Value
+	backendNames, i18nNames             []MrbSym
 }
 
 func (st *trState) refresh(mrb *MrbState) {
@@ -97,15 +103,16 @@ func (st *trState) refresh(mrb *MrbState) {
 			p *MrbSym
 			n string
 		}{
-			{&st.t, "t"}, {&st.translate, "translate"}, {&st.scopeKey, "scope_key_by_partial"},
+			{&st.t, "t"}, {&st.translate, "translate"}, {&st.scopeKey, "scope_key_by_partial"}, {&st.missing, "missing_translation"},
 			{&st.ivRaise, "@raise_on_missing_translations"}, {&st.ivVirtualPath, "@virtual_path"},
 			{&st.ivOriginalConfig, "@original_config"}, {&st.ivLocale, "@locale"}, {&st.cvDefaultLocale, "@@default_locale"},
 			{&st.cvEnforce, "@@enforce_available_locales"}, {&st.cvLocales, "@@available_locales_set"},
-			{&st.cvBackend, "@@backend"}, {&st.cvFallbacks, "@@fallbacks"}, {&st.ivHash, "@hash"},
+			{&st.cvBackend, "@@backend"}, {&st.cvFallbacks, "@@fallbacks"}, {&st.ivHash, "@hash"}, {&st.ivThreadVars, "@__tvars"},
 		} {
 			*s.p = mrb.Intern(s.n)
 		}
 		st.symDefault, st.symFallbacks = SymbolValue(mrb.Intern("default")), SymbolValue(mrb.Intern("i18n_fallbacks"))
+		st.symConfig = SymbolValue(mrb.Intern("i18n_config"))
 		for _, n := range []string{"translate", "lookup", "translations", "initialized?", "resolve_entry", "resolve", "default",
 			"subtrees?", "extract_non_symbol_default!", "on_fallback"} {
 			st.backendNames = append(st.backendNames, mrb.Intern(n))
@@ -124,8 +131,9 @@ func (st *trState) refresh(mrb *MrbState) {
 	if st.i18n = get("I18n"); st.i18n == nil {
 		return
 	}
-	if v, _ := st.i18n.iv.get(mrb.Intern("VERSION")); v.Type() != MrbTTString ||
-		!bytes.HasPrefix(v.str().b, []byte("1.14.")) && !bytes.HasPrefix(v.str().b, []byte("1.15.")) {
+	version, _ := st.i18n.iv.get(mrb.Intern("VERSION"))
+	var fits bool
+	if st.variants, fits = railsPart(railsparts.I18n, version.Type() == MrbTTString && bytes.HasPrefix(version.str().b, []byte("1.15."))); !fits {
 		return
 	}
 	st.config, st.simple, st.set = get("I18n::Config"), get("I18n::Backend::Simple"), get("Set")
@@ -139,11 +147,8 @@ func (st *trState) refresh(mrb *MrbState) {
 		classes = append(classes, st.fallbacks, st.table)
 	}
 	st.helper, st.safe, st.proxy = get("ActionView::Helpers::TranslationHelper"), get("ActiveSupport::HtmlSafeTranslation"), get("ActionView::I18nProxy")
-	if v := get("ActionView::VERSION"); v != nil && st.helper != nil && st.safe != nil && st.proxy != nil {
-		major, _ := v.iv.get(mrb.Intern("MAJOR"))
-		minor, _ := v.iv.get(mrb.Intern("MINOR"))
-		if major.IsInt() && major.Int() == 8 && minor.IsInt() && minor.Int() == 1 {
-			st.view = true
+	if st.helper != nil && st.safe != nil && st.proxy != nil {
+		if _, st.view = railsPart(railsparts.ViewI18n, mrb.railsVersion("ActionView::VERSION") == 81); st.view {
 			classes = append(classes, st.helper, st.safe, mrb.ClassOf(st.safe.Value()), st.proxy)
 		}
 	}
@@ -219,9 +224,38 @@ func (mrb *MrbState) trPick(cls, owner *RClass, mid MrbSym) (view, ok bool) {
 	return true, realOwner(o) == st.helper
 }
 
+// trConfig is I18n.config, when there is one.
+func (st *trState) trConfig(mrb *MrbState) (Value, bool) {
+	var vars Value
+	switch f := mrb.c.fib; {
+	case st.variants&railsparts.I18nThreadVariable != 0:
+		t := mrb.c.thread
+		if t == nil {
+			return nilValue, false
+		}
+		ivs := mrb.basicIV(t.obj.basic())
+		if ivs == nil {
+			return nilValue, false
+		}
+		vars, _ = ivs.get(st.ivThreadVars)
+	case st.variants&railsparts.I18nThreadLocal != 0:
+		if f == nil {
+			return nilValue, false
+		}
+		vars = f.threadLocals
+	default:
+		return mrb.erbI18nConfig()
+	}
+	if !vars.IsHash() {
+		return nilValue, false
+	}
+	cfg, _ := vars.hash().get(mrb, st.symConfig)
+	return cfg, cfg.Type() == MrbTTObject
+}
+
 // trLocale is the current locale, when it is one I18n would accept.
 func (st *trState) trLocale(mrb *MrbState) (Value, bool) {
-	cfg, ok := mrb.erbI18nConfig()
+	cfg, ok := st.trConfig(mrb)
 	if !ok {
 		return nilValue, false
 	}
@@ -261,8 +295,14 @@ func (st *trState) trLocales(mrb *MrbState, locale Value, one *[1]Value) []Value
 		return one[:]
 	}
 	all := nilValue
-	if f := mrb.c.fib; f != nil && f.storage.IsHash() {
-		all, _ = f.storage.hash().get(mrb, st.symFallbacks)
+	if f := mrb.c.fib; f != nil {
+		vars := f.storage
+		if st.variants&railsparts.I18nFallbacksLocal != 0 {
+			vars = f.threadLocals
+		}
+		if vars.IsHash() {
+			all, _ = vars.hash().get(mrb, st.symFallbacks)
+		}
 	}
 	if !all.Truthy() {
 		all, _ = st.i18n.iv.get(st.cvFallbacks)
@@ -314,7 +354,7 @@ func (st *trState) entryOf(mrb *MrbState, recv, key Value, view bool) *trEntry {
 	} else if e := st.keys[k]; e != nil {
 		return e
 	}
-	e := &trEntry{}
+	e := &trEntry{full: strings.Clone(full)}
 	if head, ok := strings.CutSuffix(full, "html"); ok {
 		// /(?:_|\b)html\z/
 		if head == "" {
@@ -391,6 +431,9 @@ func (mrb *MrbState) trText(recv, key, def Value, view bool) (src, locale Value,
 		break
 	}
 	if e == nil {
+		if !hasDef && view {
+			return nilValue, locale, entry, trMissing
+		}
 		if !hasDef || entry.html {
 			return
 		}
@@ -415,6 +458,9 @@ func (mrb *MrbState) trCall(recv Value, mid MrbSym, key, def Value, view bool) (
 		idiomDumpOnce.Do(startIdiomStatsWriter)
 	}
 	src, locale, e, kind := mrb.trText(recv, key, def, view)
+	if e != nil && kind == trMissing {
+		return mrb.trMissingCall(recv, mid, key, locale, e)
+	}
 	html := e != nil && view && e.html
 	if e == nil || html && (ef.safeBufCls == nil || !ef.checkSafeBuf(mrb)) {
 		trCounts.ruby.Add(1)
@@ -473,6 +519,69 @@ func (mrb *MrbState) trCall(recv Value, mid MrbSym, key, def Value, view bool) (
 	}
 	if at < 0 {
 		e.seen = append(e.seen, trSeen{locale, kind, same})
+	} else {
+		e.seen[at].ok = same
+	}
+	trCounts.checked.Add(1)
+	return res, true
+}
+
+// trKeyPart is a normalized key's to_s.
+func (mrb *MrbState) trKeyPart(k Value) string {
+	if k.IsSym() {
+		return mrb.SymString(k.Sym())
+	}
+	return mrb.inspectString(k) // an Integer, true or false
+}
+
+// trMissingCall is recv.t(key) for a view's key that no locale has. The first
+// time Ruby does all of it, and the title it gives must name the key looked
+// for here.
+func (mrb *MrbState) trMissingCall(recv Value, mid MrbSym, key, locale Value, e *trEntry) (Value, bool) {
+	st := &mrb.tr
+	at := -1
+	for i := range e.seen {
+		if e.seen[i].locale == locale && e.seen[i].kind == trMissing {
+			at = i
+		}
+	}
+	_, owner := mrb.FindMethod(mrb.ClassOf(recv), st.missing)
+	if at >= 0 && !e.seen[at].ok || realOwner(owner) != st.helper {
+		trCounts.ruby.Add(1)
+		return nilValue, false
+	}
+	ai := mrb.GCArenaSave()
+	args, n := [2]Value{key}, 1
+	if at >= 0 && !trCheckAll {
+		mid, n = st.missing, 2
+		if key.Type() == MrbTTString && len(e.full) != len(key.str().b) || key.IsSym() && mrb.SymString(key.Sym()) != e.full {
+			args[0] = mrb.StrNew(e.full)
+		}
+		args[1] = mrb.HashNew()
+	}
+	res, err := mrb.FuncallArgvKw(recv, mid, args[:n], nilValue, nil)
+	mrb.GCArenaRestore(ai)
+	if err != nil {
+		return mrb.RaiseError(err), true
+	}
+	mrb.GCProtect(res)
+	if n == 2 {
+		trCounts.fast.Add(1)
+		return res, true
+	}
+	want := append([]byte("translation missing: "), mrb.SymString(locale.Sym())...)
+	for _, k := range e.keys {
+		want = append(append(want, '.'), mrb.trKeyPart(k)...)
+	}
+	same := res.Type() == MrbTTString && bytes.Contains(res.str().b, want)
+	if !same {
+		trCounts.differ.Add(1)
+		if trCheckAll {
+			fmt.Fprintf(os.Stderr, "i18n check: Go and Ruby differ for missing %s\n  go:   %q\n  ruby: %s\n", mrb.inspectString(key), want, mrb.inspectString(res))
+		}
+	}
+	if at < 0 {
+		e.seen = append(e.seen, trSeen{locale, trMissing, same})
 	} else {
 		e.seen[at].ok = same
 	}

@@ -119,11 +119,14 @@ is kept: the current locale and the backend's translations are read at the
 call.
 
 - It covers i18n 1.14 and 1.15 with `I18n::Backend::Simple`, with or without
-  `Fallbacks`, and ActionView 8.1's helper: lazy keys (`t(".title")`) and
-  `_html` keys too.
+  `Fallbacks`, and ActionView's helper: lazy keys (`t(".title")`) and `_html`
+  keys too.
+- A view's text that no locale has goes straight to Rails' own last step
+  (`missing_translation`), which tells the application's exception handler
+  and builds the `<span>`: about 7 instead of 17 us.
 - It leaves to Ruby: any other option (`count:`, a value to interpolate,
   `locale:`, `scope:`), a text with `%{...}`, a Hash, Array, number or Symbol
-  link, a missing text without a default, `raise_on_missing_translations`, a
+  link, `I18n.t` of a missing text without a default, `raise_on_missing_translations`, a
   backend or module with its own lookup, a class of I18n or the helper with a
   method redefined or a module prepended.
 - The first translation of each key in a locale is made by both.
@@ -134,7 +137,7 @@ differ to stderr. The stats file counts the texts by Go, by both and by Ruby.
 ## Relations
 
 `activerecord: Merger#merge, build_where_clause, find_target (plain)`
-(`pure/relation_fast.go`) skips steps of ActiveRecord 8.1 that cannot change
+(`pure/relation_fast.go`) skips steps of ActiveRecord that cannot change
 the result. The relations, clauses and Arel nodes are the ones Ruby makes.
 
 - `merge` of a relation that sets nothing (every association load merges its
@@ -152,6 +155,39 @@ A gem that redefines a method of these classes, or prepends to them, turns
 all of it off; the stats file then names the class. `ORUBY_RELATION_CHECK=1`
 builds every `where` with both and prints any that differ to stderr (NaN and
 non-deterministic encryption never equal themselves and stay in Ruby).
+
+## Rails versions
+
+The shortcuts for SQL, routes, relations and translations stand in for Rails
+methods, so they are right only while those methods say what they said when
+the shortcut was written. Rails changes them in patch releases too, so the
+build looks at the code and not at the version number:
+
+- `ibis/railscheck/parts.go` lists the methods each shortcut relies on,
+  `known.go` the fingerprint of every reviewed text of them (Rails 8.1.0 to
+  8.1.4.1, i18n 1.14.0 to 1.15.2). Comments and layout do not count.
+- `oruby build` fingerprints the gems it packs. A shortcut with a method it
+  does not know stays off, by itself, and Ruby runs that part:
+
+  ```
+  oruby build: 4 of 5 Rails shortcuts fit activerecord 8.2.0, ...
+    paths of named routes: off, Ruby runs it (changed: action_dispatch/journey/formatter.rb#generate)
+  ```
+
+- Where releases differ in a way a shortcut handles, the fingerprint carries
+  a variant (`ibis/railsparts`), chosen once at boot. The
+  only ones now: where i18n 1.14 keeps its config and fallbacks.
+- Rails before 8.1 is not supported: Ruby runs the parts whose methods differ.
+- A program without this check (not an Ibis build, the tests) runs them for
+  Rails 8.1 and i18n 1.15 only.
+
+For a new release, unpack its gems into a directory as `NAME-VERSION` and run
+`go run ./cmd/ibis-railscheck DIR`, then `-diff OLD NEW` for the texts that
+changed. Review them against the shortcut, compare results with the real gems
+with the catalog on and off, and add the lines `-table DIR` prints to
+`known.go`, with a variant if one is needed. The view and tag helpers of
+`pure/erb_fast.go` are not part of this check: they look at the methods they
+find at run time.
 
 ## Adding an entry
 

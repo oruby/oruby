@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"os"
 	"sync/atomic"
+
+	"github.com/oruby/oruby/ibis/railsparts"
 )
 
 const (
@@ -114,7 +116,7 @@ func (st *relState) refresh(mrb *MrbState) {
 			{&st.typeFor, "type_for_attribute"}, {&st.aref, "[]"}, {&st.newM, "new"}, {&st.targetScope, "target_scope"},
 			{&st.assocScope, "association_scope"}, {&st.violates, "violates_strict_loading?"},
 			{&st.ivRelation, "@relation"}, {&st.ivOther, "@other"}, {&st.ivValues, "@values"}, {&st.ivLoaded, "@loaded"},
-			{&st.ivArel, "@arel"}, {&st.ivNone, "@none"}, {&st.ivPredicates, "@predicates"}, {&st.ivModel, "@model"},
+			{&st.ivArel, "@arel"}, {&st.ivNone, "@none"}, {&st.ivPredicates, "@predicates"},
 			{&st.ivBuilder, "@predicate_builder"}, {&st.ivTable, "@table"}, {&st.ivHandlers, "@handlers"}, {&st.ivArelTable, "@arel_table"},
 			{&st.ivKlass, "@klass"}, {&st.ivLeft, "@left"}, {&st.ivRight, "@right"}, {&st.ivReflection, "@reflection"},
 			{&st.ivDisableJoins, "@disable_joins"}, {&st.ivScope, "@scope"}, {&st.ivActiveRecord, "@active_record"},
@@ -130,15 +132,11 @@ func (st *relState) refresh(mrb *MrbState) {
 	st.constSerial = mrb.constSerial
 	st.ok, st.clean, st.watch = false, false, nil
 	get := func(name string) *RClass { c, _ := resolveSnapshotOwner(mrb, name); return c }
-	v := get("ActiveRecord::VERSION")
-	if v == nil {
+	_, ok := railsPart(railsparts.Relations, mrb.railsVersion("ActiveRecord::VERSION") == 81)
+	if !ok {
 		return
 	}
-	major, _ := v.iv.get(mrb.Intern("MAJOR"))
-	minor, _ := v.iv.get(mrb.Intern("MINOR"))
-	if !major.IsInt() || major.Int() != 8 || !minor.IsInt() || minor.Int() != 1 {
-		return
-	}
+	st.ivModel = mrb.Intern("@model")
 	const ar = "ActiveRecord::"
 	for _, c := range []struct {
 		p     **RClass
