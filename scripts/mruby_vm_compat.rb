@@ -1749,6 +1749,53 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     C
     replace(source, '  return fiber_switch(mrb, self, len, a, FALSE, FALSE);',
       '  return fiber_switch(mrb, self, len, a, FALSE, drive);')
+    fiber_keywords(source)
+  end
+
+  # Keywords given to the resume or transfer that starts a fiber reach its
+  # block as keywords. mrb_get_args counts their Hash as the last argument
+  # and clears ci->kw, so it is read before.
+  def self.fiber_keywords(source)
+    replace(source, "fiber_switch(mrb_state *mrb, mrb_value self, mrb_int len, const mrb_value *a, mrb_bool resume, mrb_bool vmexec)\n{",
+      "fiber_switch(mrb_state *mrb, mrb_value self, mrb_int len, const mrb_value *a, mrb_bool kw, mrb_bool resume, mrb_bool vmexec)\n{")
+    replace(source, "  return fiber_switch(mrb, fib, len, a, TRUE, TRUE);", "  return fiber_switch(mrb, fib, len, a, FALSE, TRUE, TRUE);")
+    replace(source, "  return fiber_switch(mrb, self, len, a, TRUE, vmexec);", "  return fiber_switch(mrb, self, len, a, kw, TRUE, vmexec);")
+    replace(source, "  return fiber_switch(mrb, self, len, a, FALSE, drive);", "  return fiber_switch(mrb, self, len, a, kw, FALSE, drive);")
+    replace(source, "/* This function must be called as `return fiber_switch(...)` */", <<~'C'.chomp)
+      /* whether the running method was given (non-empty) keywords */
+      static mrb_bool
+      fiber_keywords_p(mrb_state *mrb)
+      {
+        mrb_callinfo *ci = mrb->c->ci;
+        if (!ci->kw) return FALSE;
+        mrb_value kdict = ci->stack[mrb_ci_bidx(ci)-1];
+        return mrb_hash_p(kdict) && mrb_hash_size(mrb, kdict) > 0;
+      }
+
+      /* This function must be called as `return fiber_switch(...)` */
+    C
+    %w[resume transfer].each do |name|
+      source.sub!(/^fiber_#{name}\(mrb_state \*mrb, mrb_value self\)\n\{.*?(?=^  mrb_get_args)/m) { |head| "#{head}  mrb_bool kw = fiber_keywords_p(mrb);\n" } or
+        raise "fiber_#{name}: arguments not found"
+    end
+    replace(source, "    if (len >= 15) {\n      mrb_stack_extend(mrb, 3);", <<~'C'.chomp.gsub(/^/, "    "))
+      mrb_value kdict = mrb_nil_value();
+      if (kw && len > 0) kdict = a[--len];
+      else kw = FALSE;
+      if (len >= 15) {
+        mrb_stack_extend(mrb, 4);
+    C
+    replace(source, "      mrb_stack_extend(mrb, len+2); /* for receiver and (optional) block */",
+      "      mrb_stack_extend(mrb, len+3); /* for receiver, (optional) keywords and block */")
+    replace(source, "    c->cibase->n = (uint8_t)len;", <<~'C'.chomp.gsub(/^/, "    "))
+      c->cibase->n = (uint8_t)len;
+      if (kw) {
+        mrb_value *k = c->stbase + 1 + (len == 15 ? 1 : len);
+        k[0] = kdict;
+        k[1] = mrb_nil_value();
+        c->cibase->kw = TRUE;
+      }
+    C
   end
 
   def self.class_method_definitions(source)

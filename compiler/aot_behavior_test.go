@@ -583,6 +583,12 @@ t("resume a resuming fiber") { root = Fiber.current; f = Fiber.new { root.resume
 t("transfer") { begin; Fiber.new { 1 }.transfer; rescue FiberError => e; e.message[0, 31]; end }
 t("storage") { Fiber[:k] = 1; [Fiber.new { Fiber[:k] }.resume, Fiber.new(storage: nil) { Fiber[:k] }.resume, Fiber.new(storage: {k: 2}) { Fiber[:k] }.resume] }
 t("root status") { Fiber.current.inspect.end_with?("(resumed)>") }
+t("keywords") { f = Fiber.new { |x, a: 0, **k| y = Fiber.yield([x, a, k]); y }; [f.resume(1, a: 2, b: 3), f.resume(4, c: 5)] }
+t("only keywords") { [Fiber.new { |a:| a }.resume(a: 2), Fiber.new { |*x| x }.resume(1, a: 2)] }
+t("unknown keyword") { Fiber.new { |a: 0| a }.resume(b: 2) }
+t("raise after keywords") { f = Fiber.new { |a:| raise IOError, "k#{a}" }; begin; f.resume(a: 2); rescue => e; [e.class, e.message, f.alive?]; end }
+t("keywords, exc left") { [$!, Fiber.new { |a:| a }.resume(a: 1)] }
+t("thread keywords") { [Thread.new(1, a: 2) { |x, a: 0| [x, a] }.value, Thread.start(a: 2) { |**k| k }.value] }
 `
 	want := strings.Join([]string{
 		`basic: [2, 20, :done, false]`,
@@ -604,6 +610,12 @@ t("root status") { Fiber.current.inspect.end_with?("(resumed)>") }
 		`transfer: "Fiber#transfer is not supported"`,
 		`storage: [1, nil, 2]`,
 		`root status: true`,
+		`keywords: [[1, 2, {b: 3}], [4, {c: 5}]]`,
+		`only keywords: [2, [1, {a: 2}]]`,
+		`unknown keyword: RAISED ArgumentError: unknown keyword: :b`,
+		`raise after keywords: [IOError, "k2", false]`,
+		`keywords, exc left: [nil, 1]`,
+		`thread keywords: [[1, 2], {a: 2}]`,
 	}, "\n")
 	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
 		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)

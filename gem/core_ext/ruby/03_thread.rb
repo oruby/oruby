@@ -39,6 +39,10 @@ class Thread
       t
     end
     alias fork start
+    # the block takes keywords as given (Module#ruby2_keywords, which a later
+    # file defines)
+    instance_method(:new).__oruby_ruby2_keywords
+    instance_method(:start).__oruby_ruby2_keywords
 
     def report_on_exception = @__oruby_report
     def report_on_exception=(v)
@@ -201,6 +205,7 @@ class Thread
     ::Kernel.raise ThreadError, "already initialized thread" if @__oruby_started
     __oruby_init(args, block)
   end
+  instance_method(:initialize).__oruby_ruby2_keywords
   private :initialize
 
   define_method(:__oruby_init) do |args, block|

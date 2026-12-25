@@ -181,6 +181,11 @@ func fiberResume(mrb *MrbState, self Value) MrbValue {
 		return mrb.fiberError("attempt to resume the current fiber")
 	}
 	args := append([]Value(nil), mrb.GetArgs().Slice()...)
+	kw := mrb.KeywordArgsValue()
+	hasKw := kw.IsHash() && mrb.HashSize(kw) > 0
+	if hasKw {
+		args = append(args, kw) // the block's keywords, or part of what yield returns
+	}
 
 	ru := mrb.curFiber
 	if ru == nil {
@@ -191,7 +196,7 @@ func fiberResume(mrb *MrbState, self Value) MrbValue {
 	mrb.fiberOut(ru)
 	if !u.started {
 		u.started = true
-		go mrb.fiberMain(u, args)
+		go mrb.fiberMain(u, args, hasKw)
 	} else {
 		u.resumeCh <- args
 	}
@@ -226,14 +231,26 @@ func fiberYield(mrb *MrbState, self Value) MrbValue {
 }
 
 // fiberMain is the goroutine of fiber u: it runs the block, and hands the
-// result (or the exception) to the resumer when it ends
-func (mrb *MrbState) fiberMain(u *fiberUnit, args []Value) {
+// result (or the exception) to the resumer when it ends. With kw the last of
+// args is the block's keyword Hash.
+func (mrb *MrbState) fiberMain(u *fiberUnit, args []Value, kw bool) {
 	mrb.fiberIn(u)
-	var res C.mrb_value
-	status := C._orb_fiber_run(mrb.p, u.body.v, C.mrb_int(len(args)), valuesPtr(args), &res)
+	var r Value
+	var ok bool
+	if kw {
+		var err error
+		if r, err = mrb.AotCall(u.body, u.body, Sym_call, args, nilValue, true, true); err != nil {
+			r = mrb.AotRaiseValue(err).Value()
+			mrb.ExcClear()
+		}
+		ok = err == nil
+	} else {
+		var res C.mrb_value
+		ok = C._orb_fiber_run(mrb.p, u.body.v, C.mrb_int(len(args)), valuesPtr(args), &res) == C.GO_MRB_OUTCOME_SUCCESS
+		r = Value{res}
+	}
 	back := fiberBack{done: true}
-	r := Value{res}
-	if status == C.GO_MRB_OUTCOME_SUCCESS {
+	if ok {
 		back.vals = []Value{r}
 	} else {
 		back.exc = r

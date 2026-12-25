@@ -33,6 +33,7 @@ class Fiber
   end
 
   alias_method :__oruby_initialize, :initialize
+  keywords_marked = false
   define_method(:initialize) do |blocking: false, **opts, &block|
     ::Kernel.raise ArgumentError, "tried to create Proc object without a block" unless block
     storage = opts[:storage]
@@ -49,6 +50,8 @@ class Fiber
         block.call(*args)
       end
     end
+    # the block takes keywords as given; the mark is on the code, made once
+    keywords_marked ||= body.__send__(:__oruby_ruby2_keywords)
     __oruby_initialize(**opts, &body)
   end
   private :initialize
@@ -114,6 +117,9 @@ class Fiber
     end
     r
   end
+  # the block takes keywords as given (Module#ruby2_keywords, which a later file
+  # defines)
+  instance_method(:resume).__oruby_ruby2_keywords
 
   # a fiber belongs to the thread that made it
   define_method(:__oruby_same_thread?) do
@@ -136,6 +142,7 @@ class Fiber
     Fiber.current.__send__(:__oruby_kill_pending)
     r
   end
+  instance_method(:transfer).__oruby_ruby2_keywords
 
   # a fiber transferred to is resumed by transfer only
   alias_method :__oruby_transfer_raw, :__oruby_transfer
@@ -143,6 +150,7 @@ class Fiber
     instance_variable_set(:@__oruby_transferred, true)
     __oruby_transfer_raw(*args)
   end
+  instance_method(:__oruby_transfer).__oruby_ruby2_keywords
   private :__oruby_transfer, :__oruby_transfer_raw
 
   define_method(:raise) do |*args, **kw|

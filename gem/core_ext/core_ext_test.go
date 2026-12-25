@@ -1142,3 +1142,92 @@ func TestTracePointHandlerGrowsCallStack(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+// Keywords given to a new thread, or to the resume or transfer that starts a
+// fiber, are its block's keywords (the expected text is CRuby's).
+func TestBlockTakesKeywords(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	v, err := mrb.Eval(`
+def kk(x = nil, a: 0) = [x, a]
+seen = []
+seen << Thread.new(1, a: 2) { |x, a: 0| [x, a] }.value
+seen << Thread.start(1, a: 2) { |x, **k| [x, k] }.value
+seen << Thread.fork(a: 2, &method(:kk)).value
+seen << Thread.new(1, a: 2) { |*x| x }.value
+seen << Thread.new({a: 2}) { |x = 7, a: 0| [x, a] }.value
+seen << Thread.new(1, **{}) { |*x, **k| [x, k] }.value
+seen << Class.new(Thread) { def initialize(x, a:) = super(x, b: a) { |y, b: 0| [y, b] } }.new(1, a: 2).value
+seen << (Thread.new(1, z: 2) { |x, a: 0| Thread.current.report_on_exception = false; [x, a] }.value rescue $!.message)
+seen << Fiber.new { |x, a: 0| [x, a] }.resume(1, a: 2)
+seen << Fiber.new { |x = nil, **k| [x, k] }.resume(a: 2)
+seen << Fiber.new { |x = 7, a: 0| [x, a] }.resume({a: 2})
+seen << Fiber.new { |*x| x }.resume(1, a: 2)
+seen << Fiber.new { |x, y| [x, y] }.resume(1, a: 2)
+seen << Fiber.new { |*x, **k, &b| [x, k, b] }.resume(1, **{})
+seen << Fiber.new(&method(:kk)).resume(1, a: 2)
+seen << (Fiber.new { |x, a: 0| [x, a] }.resume(1, z: 2) rescue $!.message)
+seen << Fiber.new { |x, a: 0| [x, a] }.transfer(1, a: 2)
+[12, 13, 14, 15, 16, 40].each do |n|
+  seen << Fiber.new { |*x, a: 0, &b| [x.size, x.last, a, b] }.resume(*(1..n), a: 2)
+  seen << [1].map { Fiber.new { |x, *y, a: 0, &b| [x, y.size, y.last, a, b] }.resume(*(1..n), a: 2) }
+  seen << Fiber.new { |*x| [x.size, x.last] }.resume(*(1..n), a: 2)
+end
+f = Fiber.new { |a:| b = Fiber.yield(a); Fiber.yield(b); GC.start; [a, b] }
+seen << f.resume(a: 2) << f.resume(3, a: 4) << f.resume(5) << f.alive?
+seen << Fiber.new { |a: 0| Fiber.new { |b: 0| [a, b] }.resume(b: 3) }.resume(a: 2)
+seen << Enumerator.new { |y| y << Fiber.new { |a: 0| a }.resume(a: 2) }.next
+h = {a: 1}
+Fiber.new { |**k| k[:b] = 2 }.resume(**h); Thread.new(**h) { |**k| k[:b] = 2 }.join
+seen << h
+seen.map(&:inspect).join("\n")
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `[1, 2]
+[1, {a: 2}]
+[nil, 2]
+[1, {a: 2}]
+[{a: 2}, 0]
+[[1], {}]
+[1, 2]
+"unknown keyword: :z"
+[1, 2]
+[nil, {a: 2}]
+[{a: 2}, 0]
+[1, {a: 2}]
+[1, {a: 2}]
+[[1], {}, nil]
+[1, 2]
+"unknown keyword: :z"
+[1, 2]
+[12, 12, 2, nil]
+[[1, 11, 12, 2, nil]]
+[13, {a: 2}]
+[13, 13, 2, nil]
+[[1, 12, 13, 2, nil]]
+[14, {a: 2}]
+[14, 14, 2, nil]
+[[1, 13, 14, 2, nil]]
+[15, {a: 2}]
+[15, 15, 2, nil]
+[[1, 14, 15, 2, nil]]
+[16, {a: 2}]
+[16, 16, 2, nil]
+[[1, 15, 16, 2, nil]]
+[17, {a: 2}]
+[40, 40, 2, nil]
+[[1, 39, 40, 2, nil]]
+[41, {a: 2}]
+2
+[3, {a: 4}]
+[2, [3, {a: 4}]]
+false
+[2, 3]
+2
+{a: 1}`
+	if got := v.String(); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
