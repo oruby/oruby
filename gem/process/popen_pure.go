@@ -71,15 +71,10 @@ func (p *popenPipe) Close() error {
 	if p.r != nil {
 		_ = p.r.Close()
 	}
-	var raw syscall.WaitStatus
-	var err error
-	p.mrb.Blocking(func() {
-		for {
-			if _, err = syscall.Wait4(p.pid, &raw, 0, nil); err != syscall.EINTR {
-				return
-			}
-		}
-	})
+	_, raw, err, interrupted := waitChild(p.mrb, p.pid, 0)
+	if interrupted != nil {
+		return interrupted
+	}
 	st := pure.NilValue() // Process.wait had it already
 	if err == nil {
 		st = processStatus(p.mrb, p.status, int64(p.pid), raw)

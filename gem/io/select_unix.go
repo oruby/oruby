@@ -106,6 +106,27 @@ func PollWakeFD(mrb *rt.MrbState, ctx context.Context) (fd int, finish func() bo
 	}
 }
 
+// waitStdin waits until reading os.Stdin does not block; the error is what
+// a signal's handler or a Timeout deadline raised.
+func waitStdin(mrb *rt.MrbState, ctx context.Context) error {
+	fds := []unix.PollFd{{Fd: int32(os.Stdin.Fd()), Events: unix.POLLIN}}
+	for {
+		if n, err := waitReady(fds, 0); n > 0 || err != nil && !errors.Is(err, syscall.EINTR) {
+			return nil // ready, or the read tells what is wrong
+		}
+		fd, finish := PollWakeFD(mrb, ctx)
+		if fd < 0 {
+			return nil
+		}
+		mrb.Blocking(func() { _, _ = waitReady([]unix.PollFd{fds[0], {Fd: int32(fd), Events: unix.POLLIN}}, int(time.Hour/time.Millisecond)) })
+		if finish() {
+			if err := interrupted(mrb, ctx); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 // __poll(read_fds, write_fds, err_fds, timeout_ms) -> [ready_r_idx, ready_w_idx, ready_e_idx] or nil
 //
 // A descriptor in more than one list is one poll entry (Darwin's poll

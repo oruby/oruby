@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -427,6 +428,7 @@ func (mrb *MrbState) Close() {
 	if idiomStatsPath != "" {
 		writeIdiomStats()
 	}
+	mrb.signalRelease()
 	mrb.closeThreads()
 	mrb.closeFibers()
 	mrb.c, mrb.rootC = nil, nil
@@ -496,6 +498,18 @@ func (mrb *MrbState) ReportException(prog string, err error) (code int, done boo
 	// error (exit.go)
 	if status, ok := mrb.systemExitStatus(err); ok {
 		return mrb.runAtExit(status), true
+	}
+	var re *RubyError
+	if errors.As(err, &re) && re.exc != nil {
+		mrb.GCProtect(re.Exception())
+		// by a signal: only Interrupt is reported (MRI's error_handle)
+		if status, ok := mrb.signalExit(re.Exception()); ok {
+			mrb.runAtExit(status)
+			if mrb.IsKindOf(re.Exception(), mrb.ClassGet("Interrupt")) {
+				mrb.printError(prog, err)
+			}
+			return status, true
+		}
 	}
 	defer func() { code = mrb.runAtExit(code) }()
 	mrb.printError(prog, err)

@@ -775,6 +775,7 @@ func writeStandaloneMain(buf *bytes.Buffer, entry string, pureMode bool) {
 		buf.WriteString("\t} else {\n")
 		buf.WriteString("\t\tmrb = oruby.MrbOpen()\n")
 		buf.WriteString("\t}\n")
+		buf.WriteString("\tmrb.SignalDefaults()\n")
 		buf.WriteString("\tmrb.DefineGlobalConst(\"ARGV\", mrb.Value(os.Args[1:]))\n")
 		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$0\", %q)\n", entry))
 		buf.WriteString(fmt.Sprintf("\tmrb.SetGV(\"$PROGRAM_NAME\", %q)\n", entry))
@@ -791,7 +792,7 @@ func writeStandaloneMain(buf *bytes.Buffer, entry string, pureMode bool) {
 		buf.WriteString("func main() {\n")
 		buf.WriteString("\tworkers, _ := strconv.Atoi(os.Getenv(\"ORUBY_WORKERS\"))\n")
 		buf.WriteString("\tif workers <= 1 {\n")
-		buf.WriteString("\t\tos.Exit(runWorker(nil))\n")
+		buf.WriteString("\t\toruby.ExitProcess(runWorker(nil))\n")
 		buf.WriteString("\t}\n")
 		buf.WriteString("\tshared := oruby.NewSharedRuntime()\n")
 		buf.WriteString("\tvar wg sync.WaitGroup\n")
@@ -803,6 +804,7 @@ func writeStandaloneMain(buf *bytes.Buffer, entry string, pureMode bool) {
 		buf.WriteString("\t\t}()\n")
 		buf.WriteString("\t}\n")
 		buf.WriteString("\twg.Wait()\n")
+		buf.WriteString("\toruby.ExitProcess(0)\n")
 		buf.WriteString("}\n\n")
 		return
 	}

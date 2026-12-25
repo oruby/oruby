@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	_ "github.com/oruby/oruby/gem/signal"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -20,7 +21,7 @@ func TestEncodingsPure(t *testing.T) {
 	if _, err := os.Stat(compiler); err != nil {
 		t.Skipf("bin/orubyc unavailable: %v", err)
 	}
-	for _, name := range []string{"encodings", "encodings_io", "weakmaps", "popen"} {
+	for _, name := range []string{"encodings", "encodings_io", "weakmaps", "popen", "trap"} {
 		t.Run(name, func(t *testing.T) {
 			if out := os.Getenv("ENCODINGS_CHILD"); out != "" {
 				c := pure.NewSubprocessEvalCompiler(compiler)
@@ -28,6 +29,7 @@ func TestEncodingsPure(t *testing.T) {
 				mrb := pure.Open()
 				defer mrb.Close()
 				mrb.SetEvalCompiler(c)
+				mrb.SignalDefaults()
 				src, err := os.ReadFile(filepath.Join("testdata", name+".rb"))
 				if err != nil {
 					t.Fatal(err)

@@ -18,6 +18,7 @@ var monoEpoch = time.Now()
 func init() {
 	pure.Gem("process", func(mrb *pure.MrbState) any {
 		proc := mrb.DefineModule("Process")
+		mrb.GVSet(mrb.Intern("$$"), pure.IntValue(int64(os.Getpid())))
 
 		proc.Const("CLOCK_REALTIME", pure.IntValue(0))
 		proc.Const("CLOCK_MONOTONIC", pure.IntValue(1))
@@ -132,6 +133,13 @@ func init() {
 					return mrb.SysFail(err)
 				}
 				sent++
+				if sig != 0 && (pid == os.Getpid() || pid == 0 || pid == -syscall.Getpgrp()) {
+					// to itself: the handler runs before kill returns (MRI)
+					mrb.SignalWait(sig)
+					if err := mrb.CheckSignals(); err != nil {
+						return mrb.RaiseError(err)
+					}
+				}
 			}
 			return pure.IntValue(int64(sent))
 		}, mrb.ArgsAny())

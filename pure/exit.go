@@ -137,6 +137,17 @@ func (mrb *MrbState) systemExitStatus(err error) (int, bool) {
 // returns the exit status: code, or the status of an exit one calls. An
 // error one raises is reported and the others still run (MRI).
 func (mrb *MrbState) runAtExit(code int) int {
+	if run := mrb.threads.sig.exitTrap; run != nil {
+		mrb.threads.sig.exitTrap = nil
+		if err := run(); err != nil {
+			if status, ok := mrb.systemExitStatus(err); ok {
+				code = status
+			} else {
+				mrb.printError(mrb.GVGet(mrb.Intern("$0")).String(), err)
+				code = 1
+			}
+		}
+	}
 	for len(mrb.atExit) > 0 {
 		blk := mrb.atExit[len(mrb.atExit)-1]
 		mrb.atExit = mrb.atExit[:len(mrb.atExit)-1]

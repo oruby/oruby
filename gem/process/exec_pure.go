@@ -393,7 +393,14 @@ func runExec(mrb *pure.MrbState, statusCls *pure.RClass, spec *execSpec) (syscal
 		return 0, err
 	}
 	var werr error
-	mrb.Blocking(func() { werr = spec.cmd.Wait() })
+	done := make(chan struct{})
+	go func() {
+		werr = spec.cmd.Wait()
+		close(done)
+	}()
+	if err := waitDone(mrb, done); err != nil {
+		return 0, err // the goroutine reaps the child
+	}
 	var raw syscall.WaitStatus
 	if st := spec.cmd.ProcessState; st != nil {
 		raw, _ = st.Sys().(syscall.WaitStatus)
@@ -409,7 +416,10 @@ func runExec(mrb *pure.MrbState, statusCls *pure.RClass, spec *execSpec) (syscal
 func raiseExecError(mrb *pure.MrbState, name string, err error) pure.Value {
 	errno := syscall.ENOENT
 	var en syscall.Errno
-	if errors.As(err, &en) {
+	var re *pure.RubyError
+	if errors.As(err, &re) {
+		return mrb.RaiseError(err)
+	} else if errors.As(err, &en) {
 		errno = en
 	} else if !errors.Is(err, exec.ErrNotFound) && !errors.Is(err, os.ErrNotExist) {
 		return mrb.RaiseError(err)
@@ -430,6 +440,10 @@ func initExec(mrb *pure.MrbState, statusCls *pure.RClass) {
 		}
 		raw, err := runExec(mrb, statusCls, spec)
 		if err != nil {
+			var re *pure.RubyError
+			if errors.As(err, &re) { // a signal's handler raised
+				return mrb.RaiseError(err)
+			}
 			if spec.exception {
 				return raiseExecError(mrb, spec.name, err)
 			}
@@ -499,17 +513,10 @@ func initExec(mrb *pure.MrbState, statusCls *pure.RClass) {
 		if pid == -1 {
 			pid = 0
 		}
-		var raw syscall.WaitStatus
-		var got int
-		var err error
-		mrb.Blocking(func() {
-			for {
-				got, err = syscall.Wait4(pid, &raw, flags, nil)
-				if err != syscall.EINTR {
-					return
-				}
-			}
-		})
+		got, raw, err, interrupted := waitChild(mrb, pid, flags)
+		if interrupted != nil {
+			return 0, mrb.RaiseError(interrupted), false
+		}
 		if err != nil {
 			return 0, mrb.SysFail(err), false
 		}

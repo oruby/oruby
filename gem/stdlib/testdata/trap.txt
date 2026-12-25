@@ -1,0 +1,44 @@
+self kill: ["USR1"]
+default USR2: [SignalException, "SIGUSR2", "USR2"]
+default TERM: [SignalException, "SIGTERM", "TERM"]
+default INT: [Interrupt, "", "INT"]
+handler raises: [RuntimeError, "in handler", nil]
+EXIT cmd: [SystemExit, "exit", nil]
+String cmd: 5
+ignore: :alive
+nil: :alive
+restore: [SignalException, "SIGHUP", "HUP"]
+callable: "USR1"
+prev callable: Object
+busy loop: true
+busy while: true
+sleep resumes: [[:s], true, true]
+sleep raises: [SignalException, "SIGTERM", "TERM"]
+sleep forever: [IOError, "wake", nil]
+thread: [:done, [true]]
+from thread: [true]
+queue: :item
+read: "x\n"
+select: "x\n"
+wait forwards: [true, 15]
+wait raises: [IOError, true]
+ensure: [1, "x"]
+nested: [1, 2]
+new: [2, "SIGTERM", "SIGTERM", "m", "SIGHUP", "Interrupt", "z", 2]
+new bad: [ArgumentError, "unsupported signal 'SIGNOPE'", nil]
+new none: [ArgumentError, "wrong number of arguments (given 0, expected 1)", nil]
+new bad no: [ArgumentError, "invalid signal number (4000)", nil]
+new 2: [ArgumentError, "wrong number of arguments (given 2, expected 1)", nil]
+reserved: [ArgumentError, "can't trap reserved signal: SIGSEGV", nil]
+no block: [ArgumentError, "tried to create Proc object without a block", nil]
+bad no: [ArgumentError, "invalid signal number (4000)", nil]
+reports: [Proc, "SYSTEM_DEFAULT", "DEFAULT", "EXIT", "IGNORE", nil, "foo", "DEFAULT", nil, "SYSTEM_DEFAULT", NilClass, Proc]
+system: [true, [:sys]]
+system raises: [IOError, "sys", nil]
+backtick raises: [IOError, "sys", nil]
+many: true
+mutex: [true]
+in fiber: [:f]
+timeout: [Timeout::Error, [:t]]
+wait timeout: [Timeout::Error, true, true]
+catch throw: 7

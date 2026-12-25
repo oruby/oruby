@@ -3,6 +3,7 @@
 package io
 
 import (
+	"context"
 	"errors"
 	"os"
 	"sync"
@@ -350,3 +351,5 @@ func ioWriteNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	return rt.Int(n)
 }
+
+func waitStdin(*rt.MrbState, context.Context) error { return nil }

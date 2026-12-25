@@ -81,9 +81,12 @@ func (mrb *MrbState) TimeoutStop(token int64) {
 // deadline that passed is raised (the error to RaiseError)
 func (mrb *MrbState) ContextErr(context.Context) error { return mrb.CheckSignals() }
 
-// CheckSignals raises the outermost Timeout deadline that passed
+// CheckSignals runs the handlers of pending OS signals (signal.go) and raises the outermost Timeout deadline that passed
 // (Timeout.__oruby_expire); nil when none did
 func (mrb *MrbState) CheckSignals() error {
+	if err := mrb.runSignals(); err != nil {
+		return err
+	}
 	for _, e := range mrb.timeouts {
 		// the context's own timer may not have run yet at its deadline
 		d, _ := e.ctx.Deadline()
@@ -99,6 +102,3 @@ func (mrb *MrbState) CheckSignals() error {
 	}
 	return nil
 }
-
-// SignalWake: pure has no OS-signal requests yet
-func (mrb *MrbState) SignalWake() <-chan struct{} { return nil }

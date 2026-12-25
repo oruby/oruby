@@ -906,13 +906,15 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	debug.FreeOSMemory()
 	releaseBootPages(mrb)
 
+	ctx := mrb.GoContext()
+	sigWake := mrb.SignalWake()
+	holdSignals(mrb)
+	defer releaseSignals(mrb)
+
 	serveDone := make(chan error, 1)
 	go func() {
 		serveDone <- s.server.Serve(s.listener)
 	}()
-
-	ctx := mrb.GoContext()
-	sigWake := mrb.SignalWake()
 
 	const (
 		request = iota
@@ -960,7 +962,7 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if !blocking {
 				s.mrb.Lock()
 			}
-			err := mrb.CheckSignals()
+			err := checkHeldSignals(mrb)
 			if !blocking {
 				s.mrb.Unlock()
 			}
@@ -985,6 +987,33 @@ func releaseBootPages(mrb any) {
 	}
 }
 
+// signalHolder is a state that can keep signals for the server's loop
+// (pure): one raised in a request would end in the app's error handling, and
+// the server would go on.
+type signalHolder interface {
+	HoldSignals()
+	ReleaseSignals()
+}
+
+func holdSignals(mrb any) {
+	if h, ok := mrb.(signalHolder); ok {
+		h.HoldSignals()
+	}
+}
+
+func releaseSignals(mrb any) {
+	if h, ok := mrb.(signalHolder); ok {
+		h.ReleaseSignals()
+	}
+}
+
+// checkHeldSignals is CheckSignals in the server's loop, between requests.
+func checkHeldSignals(mrb *rt.MrbState) error {
+	releaseSignals(mrb)
+	defer holdSignals(mrb)
+	return mrb.CheckSignals()
+}
+
 // In-process workers (ORUBY_WORKERS=n, set by a program that runs n
 // interpreters): the first server of an address listens, the servers of the
 // other interpreters take requests from it, each with its own app.
@@ -1002,6 +1031,8 @@ func inProcessWorkers() bool {
 func (s *rackServer) serveFrom(mrb *rt.MrbState, self rt.Value, p *rackServer) rt.MrbValue {
 	ctx := mrb.GoContext()
 	sigWake := mrb.SignalWake()
+	holdSignals(mrb)
+	defer releaseSignals(mrb)
 	for {
 		var req rackRequest
 		var stop, canceled, signaled bool
@@ -1025,7 +1056,7 @@ func (s *rackServer) serveFrom(mrb *rt.MrbState, self rt.Value, p *rackServer) r
 			}
 			return self
 		case signaled:
-			if err := mrb.CheckSignals(); err != nil {
+			if err := checkHeldSignals(mrb); err != nil {
 				return mrb.RaiseError(err)
 			}
 		default:

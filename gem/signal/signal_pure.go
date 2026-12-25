@@ -8,23 +8,90 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/pure"
 )
 
-// On pure, Signal records trap handlers and returns the previous one, as
-// MRI does, but the runtime does not deliver signals to Ruby yet (pure has
-// no asynchronous interrupt of the VM): a trapped signal keeps Go's
-// default action.
+// Signal.trap, SignalException and Interrupt as MRI's signal.c and signal.rb
+// (the cgo build's) have them; pure/signal.go brings the signals to the
+// running VM.
 func init() {
 	pure.Gem("signal", func(mrb *pure.MrbState) any {
 		sig := mrb.DefineModule("Signal")
 		sig.DefineModuleFunction("list", sigListPure, mrb.ArgsNone())
 		sig.DefineModuleFunction("signame", sigNamePure, mrb.ArgsReq(1))
-		sig.DefineModuleFunction("trap", sigTrapPure, mrb.ArgsArg(1, 1))
-		mrb.KernelModule().DefineModuleFunction("trap", sigTrapPure, mrb.ArgsArg(1, 1))
+		t := &traps{cmd: map[int]pure.Value{}, how: map[int]trapHow{}}
+		sig.DefineModuleFunction("trap", t.trap, mrb.ArgsArg(1, 1))
+		mrb.KernelModule().DefineModuleFunction("trap", t.trap, mrb.ArgsArg(1, 1))
+		mrb.SignalTraps(func(signo int) (bool, error) { return t.run(mrb, signo) })
+
+		exc := mrb.ClassGet("SignalException")
+		exc.DefineMethod("initialize", sigExcInit, mrb.ArgsAny())
+		exc.DefineMethod("signo", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			return mrb.GetIV(self, "@signo")
+		}, mrb.ArgsNone())
+		exc.DefineMethod("signm", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			return mrb.Call(self, "message")
+		}, mrb.ArgsNone())
+		mrb.ClassGet("Interrupt").DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			args := mrb.GetArgs()
+			if len(args) > 1 {
+				return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 0..1)", len(args))
+			}
+			msg := mrb.StrNew("Interrupt")
+			if len(args) == 1 {
+				msg = args[0]
+			}
+			return setSigExc(mrb, self, int(syscall.SIGINT), msg)
+		}, mrb.ArgsOpt(1))
 		return nil
 	})
 }
+
+func setSigExc(mrb *pure.MrbState, self pure.Value, signo int, msg pure.Value) pure.MrbValue {
+	mrb.SetExcMessage(self, msg)
+	_ = mrb.SetIV(self, "@signo", pure.IntValue(int64(signo)))
+	return self
+}
+
+func sigExcInit(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+	args := mrb.GetArgs()
+	if len(args) == 0 || len(args) > 2 {
+		want := "1..2"
+		if len(args) == 0 {
+			want = "1"
+		}
+		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected %s)", len(args), want)
+	}
+	if !isName(args[0]) {
+		if n, err := rb.Int(mrb, args[0]); err == nil {
+			if n < 0 || n > platformNSIG {
+				return mrb.Raisef(mrb.EArgumentError(), "invalid signal number (%d)", n)
+			}
+			msg := mrb.StrNew(fmt.Sprintf("SIG%d", n))
+			if len(args) > 1 {
+				msg = args[1]
+			} else if name, ok := signame(int(n)); ok {
+				msg = mrb.StrNew("SIG" + name)
+			}
+			return setSigExc(mrb, self, int(n), msg)
+		}
+	}
+	if len(args) > 1 {
+		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given 2, expected 1)")
+	}
+	n, name, err := sigNumber(args[0], mrb)
+	if err == "" && n == 0 {
+		err = "unsupported signal 'SIG" + name + "'"
+	}
+	if err != "" {
+		return mrb.Raisef(mrb.EArgumentError(), "%s", err)
+	}
+	name, _ = signame(n)
+	return setSigExc(mrb, self, n, mrb.StrNew("SIG"+name))
+}
+
+func isName(v pure.Value) bool { return v.IsString() || v.IsSym() }
 
 func sigListPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	names := make([]string, 0, len(signals))
@@ -73,54 +140,170 @@ func sigNamePure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	return pure.NilValue()
 }
 
-// handlers are each state's trap handlers by signal number.
-var handlers = map[*pure.MrbState]map[int]pure.Value{}
+// trapHow is what handles a signal (MRI's trap_handler func).
+type trapHow int
 
-func sigTrapPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
+const (
+	howInitial trapHow = iota // no trap yet
+	howRuby                   // the trap's command, or without one Ruby's default: raise
+	howIgnore
+	howSystem // the OS default action
+	howChild  // MRI's SIGCHLD handler: nothing visible
+	howOther  // MRI's SIGPIPE one: ignored, a write raises EPIPE
+)
+
+// traps are a state's handlers: a callable, a String to evaluate, nil
+// (ignored, and reported so).
+type traps struct {
+	cmd     map[int]pure.Value
+	how     map[int]trapHow
+	exitCmd pure.Value // trap("EXIT")'s, held as the others
+	hasExit bool
+}
+
+func defaultHow(signo int) trapHow {
+	switch name, _ := signame(signo); {
+	case pure.RubySignal(syscall.Signal(signo)):
+		return howRuby
+	case name == "CHLD":
+		return howChild
+	case name == "PIPE":
+		return howOther
+	}
+	return howSystem
+}
+
+// report is what trap returns for the handler it replaces.
+func (t *traps) report(mrb *pure.MrbState, signo int) pure.Value {
+	if cmd, ok := t.cmd[signo]; ok {
+		return cmd
+	}
+	how := t.how[signo]
+	if how == howInitial {
+		how = howSystem
+		if mrb.SignalDefaultsOn() {
+			how = defaultHow(signo)
+		}
+	}
+	switch how {
+	case howIgnore:
+		return mrb.StrNew("IGNORE")
+	case howSystem:
+		return mrb.StrNew("SYSTEM_DEFAULT")
+	case howRuby, howChild:
+		return mrb.StrNew("DEFAULT")
+	}
+	return pure.NilValue()
+}
+
+func (t *traps) trap(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	args := mrb.GetArgs()
-	if len(args) == 0 {
-		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given 0, expected 1..2)")
+	if len(args) == 0 || len(args) > 2 {
+		return mrb.Raisef(mrb.EArgumentError(), "wrong number of arguments (given %d, expected 1..2)", len(args))
 	}
-	signo, name, err := sigNumber(args[0], mrb)
-	if err != "" {
-		return mrb.Raisef(mrb.EArgumentError(), "%s", err)
-	}
-	if signo == int(syscall.SIGKILL) || signo == int(syscall.SIGSTOP) {
-		einval, _ := mrb.ConstGet(mrb.ModuleGet("Errno"), mrb.Intern("EINVAL"))
-		return mrb.Raisef(einval.Class(), "Invalid argument - SIG%s", name)
+	signo, name, msg := sigNumber(args[0], mrb)
+	if msg != "" {
+		return mrb.Raisef(mrb.EArgumentError(), "%s", msg)
 	}
 	cmd := mrb.GetArgsBlock()
 	if len(args) > 1 {
 		cmd = args[1]
+	} else if cmd.IsNil() {
+		return mrb.Raisef(mrb.EArgumentError(), "tried to create Proc object without a block")
 	}
-	if cmd.IsString() || cmd.IsSym() {
+	switch name, _ = signame(signo); name {
+	case "SEGV", "BUS", "ILL", "FPE", "VTALRM":
+		return mrb.Raisef(mrb.EArgumentError(), "can't trap reserved signal: SIG%s", name)
+	case "KILL", "STOP":
+		einval, _ := mrb.ConstGet(mrb.ModuleGet("Errno"), mrb.Intern("EINVAL"))
+		return mrb.Raisef(einval.Class(), "Invalid argument - SIG%s", name)
+	}
+
+	// what the command means (MRI's trap_handler)
+	how, keep := howRuby, true // keep: cmd is the command itself
+	if cmd.IsNil() {
+		how = howIgnore
+	} else if isName(cmd) {
 		switch s := mrb.String(cmd); s {
-		case "SIG_IGN", "IGNORE", "":
-			cmd = mrb.StrNew("IGNORE")
+		case "", "SIG_IGN", "IGNORE":
+			how, keep = howIgnore, false
+		case "SYSTEM_DEFAULT":
+			how, keep = howSystem, false
 		case "SIG_DFL", "DEFAULT":
-			cmd = mrb.StrNew("DEFAULT")
+			how, keep = defaultHow(signo), false
+		default:
+			cmd = mrb.StrNew(s).Freeze()
 		}
 	}
-	hs := handlers[mrb]
-	if hs == nil {
-		hs = map[int]pure.Value{}
-		handlers[mrb] = hs
+	if signo == 0 {
+		return t.trapExit(mrb, cmd, keep && how == howRuby && !(isName(cmd) && mrb.String(cmd) == "EXIT"))
 	}
-	prev, ok := hs[signo]
-	if !ok {
-		prev = mrb.StrNew("DEFAULT")
-		if signo == 0 {
-			prev = pure.NilValue()
-		}
+	prev := t.report(mrb, signo)
+	if old, ok := t.cmd[signo]; ok {
+		mrb.GCProtect(old)
+		mrb.GCUnregister(old)
+		delete(t.cmd, signo)
 	}
-	// only this map holds the handler: it is a root while it is in it
-	mrb.GCRegister(cmd)
-	hs[signo] = cmd
-	if ok {
+	if keep {
+		// only this map holds the handler: it is a root while it is in it
+		mrb.GCRegister(cmd)
+		t.cmd[signo] = cmd
+	}
+	t.how[signo] = how
+	switch how {
+	case howRuby:
+		mrb.SignalCatch(syscall.Signal(signo), !keep)
+	case howIgnore, howOther:
+		mrb.SignalIgnore(syscall.Signal(signo))
+	default:
+		mrb.SignalSystemDefault(syscall.Signal(signo))
+	}
+	return prev
+}
+
+// trapExit is trap("EXIT"): the handler runs at exit, before the at_exit ones.
+func (t *traps) trapExit(mrb *pure.MrbState, cmd pure.Value, set bool) pure.MrbValue {
+	prev := pure.NilValue()
+	if t.hasExit {
+		prev = t.exitCmd
 		mrb.GCProtect(prev)
 		mrb.GCUnregister(prev)
 	}
+	t.hasExit = set
+	if !set {
+		mrb.SetExitTrap(nil)
+		return prev
+	}
+	mrb.GCRegister(cmd)
+	t.exitCmd = cmd
+	mrb.SetExitTrap(func() error { return call(mrb, cmd, 0) })
 	return prev
+}
+
+// run runs signo's handler; false when it has none.
+func (t *traps) run(mrb *pure.MrbState, signo int) (bool, error) {
+	cmd, ok := t.cmd[signo]
+	if !ok {
+		return false, nil
+	}
+	if cmd.IsNil() {
+		return true, nil
+	}
+	mrb.GCProtect(cmd) // the handler may set another one
+	return true, call(mrb, cmd, signo)
+}
+
+func call(mrb *pure.MrbState, cmd pure.Value, signo int) error {
+	if !cmd.IsString() {
+		_, err := mrb.Funcall(cmd, "call", pure.IntValue(int64(signo)))
+		return err
+	}
+	if mrb.String(cmd) == "EXIT" {
+		_, err := mrb.Funcall(mrb.TopSelf(), "exit")
+		return err
+	}
+	_, err := mrb.EvalString(mrb.String(cmd), "(eval)", 1, mrb.TopSelf(), mrb.ObjectClass())
+	return err
 }
 
 // sigNumber resolves "INT", "SIGINT", :INT or 2; err is ArgumentError's
@@ -128,10 +311,18 @@ func sigTrapPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 func sigNumber(v pure.Value, mrb *pure.MrbState) (int, string, string) {
 	if v.IsInt() {
 		n := int(v.Int())
-		if name, ok := signame(n); ok {
-			return n, name, ""
+		if n < 0 || n >= platformNSIG {
+			return 0, "", fmt.Sprintf("invalid signal number (%d)", n)
 		}
-		return 0, "", fmt.Sprintf("invalid signal number (%d)", n)
+		name, _ := signame(n)
+		return n, name, ""
+	}
+	if !isName(v) {
+		str, err := rb.Str(mrb, v)
+		if err != nil {
+			return 0, "", "bad signal type " + mrb.ClassName(mrb.ClassOf(v))
+		}
+		v = mrb.StrNew(str)
 	}
 	s := strings.TrimPrefix(mrb.String(v), "SIG")
 	if n, ok := signals[s]; ok {

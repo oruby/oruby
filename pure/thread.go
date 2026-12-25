@@ -59,6 +59,8 @@ type threadWait struct {
 	ready    func() bool
 	deadline time.Time
 	event    <-chan struct{}
+	// forever: a sleep without a limit, which a signal may end; no deadlock
+	forever bool
 }
 
 type threadScheduler struct {
@@ -74,6 +76,7 @@ type threadScheduler struct {
 	// running thread got the interpreter (Unix nanoseconds)
 	tickStop   chan struct{}
 	sliceStart atomic.Int64
+	sig        signalState // OS signals (signal.go)
 	// nlive is len(live), readable from goroutines that do not own the
 	// interpreter (OtherRubyThreads)
 	nlive atomic.Int32
@@ -83,6 +86,7 @@ type threadScheduler struct {
 const (
 	intrSlice   = 1 << iota // the running thread's time slice ended
 	intrTimeout             // a Timeout.timeout deadline may have passed
+	intrSignal              // an OS signal waits for the main thread (signal.go)
 )
 
 // threadQuantum is MRI's time slice (TIME_QUANTUM_MSEC, thread.c): a
@@ -130,6 +134,12 @@ func (s *threadScheduler) stopSliceTicker() {
 // deadline interrupts a busy loop, as in MRI.
 func (mrb *MrbState) safepoint() error {
 	bits := mrb.intr.Swap(0)
+	if bits&intrSignal != 0 && mrb.threads.sig.ready() {
+		if err := mrb.safepointSignal(); err != nil {
+			mrb.intr.Or(bits &^ intrSignal)
+			return err
+		}
+	}
 	if bits&intrTimeout != 0 && len(mrb.timeouts) > 0 {
 		if err := mrb.CheckSignals(); err != nil {
 			return err
@@ -140,6 +150,20 @@ func (mrb *MrbState) safepoint() error {
 		return mrb.passThread()
 	}
 	return nil
+}
+
+// safepointSignal runs the pending signals' handlers, or lets the main
+// thread run, which does.
+func (mrb *MrbState) safepointSignal() error {
+	s := &mrb.threads
+	current := mrb.c.thread
+	if current == s.main {
+		return mrb.runSignals()
+	}
+	if current == nil || s.closing || s.main.dead || s.main.wait != nil && s.main.wait.event != nil {
+		return nil // it runs them when its wait ends (switchThreadRaw)
+	}
+	return mrb.switchThread(current, s.main)
 }
 
 func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
@@ -183,6 +207,7 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	mrb.DataSetInterface(main, t)
 	mrb.c.thread, mrb.c.fib.thread = t, t
 	mrb.threads.main = t
+	mrb.threads.sig.wake = make(chan struct{}, 1)
 
 	threadCls.DefineClassMethodV("current", func(mrb *MrbState, _ Value) Value {
 		return mrb.c.thread.obj
@@ -521,7 +546,7 @@ func (s *threadScheduler) next(start int) (*rubyThread, time.Time) {
 	for i := range s.live {
 		t := s.live[(start+i)%len(s.live)]
 		w := t.wait
-		if w == nil || w.isReady() || (t.stop || t.raised != nil) && (w.event == nil || s.closing) {
+		if w == nil || w.isReady() || (t.stop || t.raised != nil || t == s.main && s.sig.ready()) && (w.event == nil || s.closing) {
 			return t, time.Time{}
 		}
 		if !w.deadline.IsZero() {
@@ -556,11 +581,23 @@ func (s *threadScheduler) await(deadline time.Time) bool {
 		}
 	}
 	if len(cases) == 0 {
-		if deadline.IsZero() {
+		if deadline.IsZero() && !s.sleepsForever() {
 			return false
 		}
-		time.Sleep(time.Until(deadline))
+		var timeout <-chan time.Time
+		if !deadline.IsZero() {
+			timer := time.NewTimer(time.Until(deadline))
+			defer timer.Stop()
+			timeout = timer.C
+		}
+		select {
+		case <-timeout:
+		case <-s.mainWake():
+		}
 		return true
+	}
+	if wake := s.mainWake(); wake != nil {
+		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(wake)})
 	}
 	if !deadline.IsZero() {
 		timer := time.NewTimer(time.Until(deadline))
@@ -569,6 +606,27 @@ func (s *threadScheduler) await(deadline time.Time) bool {
 	}
 	reflect.Select(cases)
 	return true
+}
+
+// mainWake tells of a signal for the main thread while it sleeps or waits
+// for another thread; one that waits in Go code selects on it there.
+func (s *threadScheduler) mainWake() <-chan struct{} {
+	if w := s.main.wait; w != nil && w.event == nil {
+		return s.sig.wake
+	}
+	return nil
+}
+
+func (s *threadScheduler) sleepsForever() bool {
+	if w := s.main.wait; w != nil && w.forever {
+		return true
+	}
+	for _, t := range s.live {
+		if t.wait != nil && t.wait.forever {
+			return true
+		}
+	}
+	return false
 }
 
 func (mrb *MrbState) switchThread(current, next *rubyThread) error {
@@ -591,6 +649,9 @@ func (mrb *MrbState) switchThreadRaw(current, next *rubyThread) {
 	if len(mrb.timeouts) > 0 {
 		// a deadline that passed while another thread ran
 		mrb.intr.Or(intrTimeout)
+	}
+	if current == mrb.threads.main {
+		mrb.rearmSignals()
 	}
 }
 
@@ -649,6 +710,14 @@ func (mrb *MrbState) waitThreadFor(w threadWait) (bool, error) {
 	current.wait = &w
 	defer func() { current.wait = nil }()
 	for {
+		if w.event == nil && current == s.main && s.sig.ready() {
+			// as MRI: the handler runs and the wait goes on
+			current.wait = nil
+			if err := mrb.runSignals(); err != nil {
+				return false, err
+			}
+			current.wait = &w
+		}
 		if w.isReady() {
 			return true, nil
 		}
@@ -898,7 +967,7 @@ func threadSleep(mrb *MrbState, _ Value) Value {
 	}
 	t := mrb.c.thread
 	t.woken = false
-	if _, err := mrb.waitThread(func() bool { return t.woken }, deadline); err != nil {
+	if _, err := mrb.waitThreadFor(threadWait{ready: func() bool { return t.woken }, deadline: deadline, forever: deadline.IsZero()}); err != nil {
 		return mrb.RaiseError(err)
 	}
 	if err := mrb.CheckSignals(); err != nil {
