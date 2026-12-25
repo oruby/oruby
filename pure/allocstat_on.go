@@ -97,6 +97,7 @@ func (mrb *MrbState) defineAllocStat(gc *RClass) {
 				mrb.HashSet(h, mrb.StrNew(allocTypeName(Type(i))), IntValue(int64(c)))
 			}
 		}
+		mrb.icStat(func(k string, n int) { mrb.HashSet(h, mrb.StrNew(k), IntValue(int64(n))) })
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		mrb.HashSet(h, mrb.StrNew("go_mallocs"), IntValue(int64(ms.Mallocs)))
@@ -216,4 +217,50 @@ func (mrb *MrbState) aryStatNote(n int) {
 	allocSiteMu.Lock()
 	allocSites[allocSite{MrbTTArray, d}]++
 	allocSiteMu.Unlock()
+}
+
+// icStat counts the compiled call sites (AotPkgTables.ICs): all, used, with
+// an extension, and the blocks of 16 and 64 neighbours with a used one,
+// which is what tables made on first use would hold.
+func (mrb *MrbState) icStat(put func(string, int)) {
+	if mrb.aot == nil {
+		return
+	}
+	var sites, used, ext, b16, b64, pkgs int
+	for _, t := range mrb.aot.pkgTables {
+		if t == nil {
+			continue
+		}
+		any := false
+		last16, last64 := -1, -1
+		for i := range t.ICs {
+			ic := &t.ICs[i]
+			sites++
+			if ic.ext != nil {
+				ext++
+			}
+			if ic.cls == nil && ic.ext == nil {
+				continue
+			}
+			used++
+			any = true
+			if i/16 != last16 {
+				last16 = i / 16
+				b16++
+			}
+			if i/64 != last64 {
+				last64 = i / 64
+				b64++
+			}
+		}
+		if any {
+			pkgs++
+		}
+	}
+	put("ic_sites", sites)
+	put("ic_used", used)
+	put("ic_ext", ext)
+	put("ic_blocks16", b16)
+	put("ic_blocks64", b64)
+	put("ic_pkgs_used", pkgs)
 }

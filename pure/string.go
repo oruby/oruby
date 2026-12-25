@@ -154,13 +154,14 @@ func (mrb *MrbState) fstring(s string) Value {
 // strings are held weakly (weakFstrings), so interning strings made at run
 // time does not keep them alive.
 func (mrb *MrbState) internString(self Value) Value {
-	key := string(self.str().b)
-	if v, ok := mrb.fstrings[key]; ok {
+	b := self.str().b
+	if v, ok := mrb.fstrings[string(b)]; ok { // no copy for a lookup
 		return v
 	}
-	if v, ok := mrb.weakFstrings[key]; ok {
+	if v, ok := mrb.weakFstrings[string(b)]; ok {
 		return v
 	}
+	key := string(b)
 	v := self
 	if !self.basic().frozen {
 		v = mrb.StrNewBytes(self.str().b)
