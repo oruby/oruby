@@ -104,6 +104,95 @@ p r.e(h), r.f(h), r.d(h), r.r(h), r.s(h), r.e(1, h), r.g(*[1, h], **{}), r.r({a:
 [[1, {a: 2}], {}]
 [[{a: 2}], {}]
 `},
+	// Method#curry, >> and <<, method() through respond_to_missing?, clone(freeze:)
+	{"method-objects", `def t; r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end; puts r; end
+class G
+  def add(a, b = 0, *r, k: 0) = [a, b, r, k]
+  def two(a, b) = a * 10 + b
+  def three(a, b, c) = [a, b, c]
+  def method_missing(n, *a, **k, &b) = n.to_s.start_with?("dyn") ? [n, a, k, b&.call] : super
+  def respond_to_missing?(n, all = false) = n == :dyn || all && n == :dyn_private || super
+end
+g = G.new; m = g.method(:dyn)
+t { [m.call(1, k: 2), m.call { 5 }, m.(1), m[2], m === 3] }
+t { [m.name, m.arity, m.parameters, m.owner, m.receiver.equal?(g), m.source_location] }
+t { [1, 2].map(&m) }
+t { m.to_proc.call(1, z: 2) }
+t { m.unbind.bind(g).call(9) }
+t { g.method(:dyn_private).call }
+t { g.public_method(:dyn).call }
+t { g.public_method(:dyn_private) rescue $!.is_a?(NameError) }
+t { g.method(:nope) rescue [$!.is_a?(NameError), $!.name] }
+class H; def respond_to_missing?(*) = raise(RangeError, "x"); end
+t { H.new.method(:q) }
+t { H.new.method(:to_s).name }
+t { c = g.method(:three).curry; [c[1][2][3], c[1, 2][3], c.(1).(2, 3), c.lambda?] }
+t { g.method(:add).curry[1] }
+t { g.method(:add).curry(3)[1][2][3] }
+t { g.method(:three).curry(2) }
+t { g.method(:two).curry(2)[1][2] }
+t { m.curry(2)[1][2] }
+sq = ->(x) { x * x }
+t { (g.method(:two) >> sq).call(1, 2) }
+t { (g.method(:two) >> g.method(:add)).call(1, 2) }
+t { (g.method(:two).unbind.bind(g) << ->(x) { x }).call(1) }
+t { (g.method(:add) << sq).call(4) }
+t { (g.method(:add) >> sq.method(:class).unbind.bind(sq)).call(1) rescue $!.class }
+t { (g.method(:add) >> :first.to_proc).call(7, k: 3) }
+t { ((g.method(:add) >> ->((*, k)) { k })).call(7, k: 3) }
+t { g.method(:add) >> 3 }
+t { g.method(:add) << nil }
+t { (g.method(:add) >> sq).lambda? }
+t { o = Object.new; def o.call(x) = [:o, x]; [(g.method(:two) >> o).call(1, 2), (g.method(:two) >> o).class] }
+class F
+  attr_reader :log
+  def initialize_clone(o, freeze: :none) = (super(o); @log = freeze)
+end
+t { f = F.new; [f.clone.log, f.clone(freeze: nil).log, f.clone(freeze: false).log] }
+t { f = F.new.clone(freeze: true); [f.log, f.frozen?] }
+t { f = F.new.freeze; [f.clone(freeze: false).frozen?, f.clone.frozen?] }
+class F2; def initialize_clone(o) = super; end
+t { F2.new.clone.class }
+t { F2.new.clone(freeze: true) }
+class F3; def initialize_clone(o, freeze: nil) = super; attr_accessor :c; def initialize_copy(o) = @c = 1; end
+t { [F3.new.clone(freeze: false).c, F3.new.clone(freeze: true).frozen?, F3.new.dup.c] }
+t { ["a".clone(freeze: true).frozen?, [1].freeze.clone(freeze: false).frozen?, {a: 1}.clone(freeze: true).frozen?] }
+`, `[[:dyn, [1], {k: 2}, nil], [:dyn, [], {}, 5], [:dyn, [1], {}, nil], [:dyn, [2], {}, nil], [:dyn, [3], {}, nil]]
+[:dyn, -1, [[:rest]], G, true, nil]
+[[:dyn, [1], {}, nil], [:dyn, [2], {}, nil]]
+[:dyn, [1], {z: 2}, nil]
+[:dyn, [9], {}, nil]
+[:dyn_private, [], {}, nil]
+[:dyn, [], {}, nil]
+true
+[true, :nope]
+RangeError: x
+:to_s
+[[1, 2, 3], [1, 2, 3], [1, 2, 3], true]
+[1, 0, [], 0]
+[1, 2, [3], 0]
+ArgumentError: wrong number of arguments (given 2, expected 3)
+12
+[:dyn, [1, 2], {}, nil]
+144
+[12, 0, [], 0]
+ArgumentError: wrong number of arguments (given 1, expected 2)
+[16, 0, [], 0]
+ArgumentError
+7
+3
+TypeError: callable object is expected
+TypeError: callable object is expected
+true
+[[:o, 12], Proc]
+[:none, :none, false]
+[true, true]
+[false, true]
+F2
+ArgumentError: wrong number of arguments (given 2, expected 1)
+[1, true, 1]
+[true, false, true]
+`},
 	// keyword errors, counts and entry as CRuby has them (its output)
 	{"keyword-errors", `def t; r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end; puts r; end
 def two(a:, b:) = [a, b]

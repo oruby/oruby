@@ -585,12 +585,9 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 	return dup
 }
 
-func objInvokeCopyHook(mrb *MrbState, dup, self Value, hookSym MrbSym, extra ...Value) error {
+func objInvokeCopyHook(mrb *MrbState, dup, self Value, hookSym MrbSym, kw Value) error {
 	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), hookSym); m.Defined() && m.special != methodInitCopyNop {
-		args := make([]Value, 1+len(extra))
-		args[0] = self
-		copy(args[1:], extra)
-		_, err := mrb.FuncallArgv(dup, hookSym, args, nil)
+		_, err := mrb.FuncallArgvKw(dup, hookSym, []Value{self}, kw, nil)
 		return err
 	}
 	if m, _ := mrb.FindMethod(mrb.ClassOf(dup), mrb.sym.initializeCopy); m.Defined() && m.special != methodInitCopyNop {
@@ -605,7 +602,7 @@ func objDup(mrb *MrbState, self Value) Value {
 		return self
 	}
 	dup := objCopyBasic(mrb, self)
-	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_dup")); err != nil {
+	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_dup"), nilValue); err != nil {
 		return mrb.RaiseError(err)
 	}
 	return dup
@@ -690,7 +687,11 @@ func objClone(mrb *MrbState, self Value) Value {
 			mrb.wbBasic(db, &newSC.RBasic)
 		}
 	}
-	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_clone")); err != nil {
+	kw := nilValue
+	if freezeMode != 0 {
+		kw = mrb.AotKwHash(SymbolValue(mrb.Intern("freeze")), BoolValue(freezeMode == 1))
+	}
+	if err := objInvokeCopyHook(mrb, dup, self, mrb.Intern("initialize_clone"), kw); err != nil {
 		return mrb.RaiseError(err)
 	}
 	if db != nil {

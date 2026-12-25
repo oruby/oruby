@@ -3,6 +3,7 @@ package pure
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -271,13 +272,39 @@ func (mrb *MrbState) initMethodObject() {
 		return newUnboundFrom(realOwner(owner), mid, m, self.class())
 	}, ArgsReq(1))
 
+	// a method that only respond_to_missing? knows: calls go to method_missing
+	missing := func(mrb *MrbState, self Value, mid MrbSym, all bool) Value {
+		cls := mrb.ClassOf(self)
+		if hook, _ := mrb.FindMethod(cls, mrb.sym.respondToMissing); hook.Defined() && hook.special != methodRespondMissingFalse {
+			ok, err := mrb.FuncallArgv(self, mrb.sym.respondToMissing, []Value{SymbolValue(mid), BoolValue(all)}, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if ok.Truthy() {
+				return newBound(self, mrb.ObjClass(self), mid, Method{Func: func(mrb *MrbState, self Value) Value {
+					var blk *RProc
+					if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
+						blk = b.proc()
+					}
+					args := append([]Value{SymbolValue(mid)}, mrb.positionalArgs()...)
+					v, err := mrb.FuncallArgvKw(self, mrb.sym.methodMissing, args, mrb.GetArgsKw(), blk)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					return v
+				}, Aspec: ArgsAny()})
+			}
+		}
+		return mrb.RaiseError(mrb.noMethodErr(self, mid))
+	}
+
 	// Kernel#method, Kernel#public_method
 	k := mrb.kernelModule
 	mrb.DefineMethodV(k, "method", func(mrb *MrbState, self Value) Value {
 		mid := mrb.symArg(mrb.GetArgsFirst())
 		m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
 		if !m.Defined() {
-			return mrb.RaiseError(mrb.noMethodErr(self, mid))
+			return missing(mrb, self, mid, true)
 		}
 		return newBound(self, realOwner(owner), mid, m)
 	}, ArgsReq(1))
@@ -285,7 +312,7 @@ func (mrb *MrbState) initMethodObject() {
 		mid := mrb.symArg(mrb.GetArgsFirst())
 		m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
 		if !m.Defined() || m.Vis != VisPublic {
-			return mrb.RaiseError(mrb.noMethodErr(self, mid))
+			return missing(mrb, self, mid, false)
 		}
 		return newBound(self, realOwner(owner), mid, m)
 	}, ArgsReq(1))
@@ -415,21 +442,117 @@ func (mrb *MrbState) initMethodObject() {
 		}
 		return newUnboundFrom(realOwner(owner), um.mid, m, from)
 	}, ArgsNone())
+	// callM is the bound method called from Go
+	callM := func(mrb *MrbState, bm *boundMethodData, args []Value, kw Value, blk *RProc) (Value, error) {
+		return mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, originClass(bm.owner), args, kw, blk)
+	}
+	argsBlock := func(mrb *MrbState) *RProc {
+		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
+			return b.proc()
+		}
+		return nil
+	}
+	lambda := func(mrb *MrbState, keep []Value, f MrbFuncV) Value {
+		p := mrb.ProcNewFunc(f)
+		p.flags |= procStrict
+		v := p.Value()
+		// the GC does not see what a Go closure uses
+		if err := mrb.IVSet(v, mrb.Intern("__held"), mrb.AryNewFrom(keep)); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
 	mCls.DefineMethodV("to_proc", func(mrb *MrbState, self Value) Value {
-		bm := getM(self)
-		p := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
-			var blk *RProc
-			if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
-				blk = b.proc()
-			}
-			v, err := mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, originClass(bm.owner), mrb.positionalArgs(), mrb.GetArgsKw(), blk)
+		return lambda(mrb, []Value{self}, func(mrb *MrbState, _ Value) Value {
+			v, err := callM(mrb, getM(self), mrb.positionalArgs(), mrb.GetArgsKw(), argsBlock(mrb))
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
 			return v
 		})
-		return p.Value()
 	}, ArgsNone())
+	// Method#curry
+	var curry func(mrb *MrbState, self Value, n int, given []Value) Value
+	curry = func(mrb *MrbState, self Value, n int, given []Value) Value {
+		return lambda(mrb, append([]Value{self}, given...), func(mrb *MrbState, _ Value) Value {
+			args := append(slices.Clone(given), mrb.positionalArgs()...)
+			if len(args) < n {
+				return curry(mrb, self, n, args)
+			}
+			v, err := callM(mrb, getM(self), args, mrb.GetArgsKw(), argsBlock(mrb))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		})
+	}
+	mCls.DefineMethodV("curry", func(mrb *MrbState, self Value) Value {
+		m := getM(self).m
+		arity := int(methodArity(mrb, m))
+		n, lo, hi := arity, arity, arity
+		if arity < 0 {
+			lo = -arity - 1
+			n, hi = lo, 0
+			for _, p := range methodParameters(mrb, m).ary().a {
+				switch mrb.Name(p.ary().a[0].Sym()) {
+				case "rest":
+					hi = -1
+				case "req", "opt":
+					if hi >= 0 {
+						hi++
+					}
+				}
+			}
+		}
+		if args := mrb.positionalArgs(); len(args) > 0 && !args[0].IsNil() {
+			i, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if n = int(i.Int()); n < lo || hi >= 0 && n > hi {
+				return mrb.RaiseError(mrb.argnumErrorRange(n, lo, hi))
+			}
+		}
+		if n == 0 {
+			v, err := callM(mrb, getM(self), nil, nilValue, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		return curry(mrb, self, n, nil)
+	}, ArgsOpt(1))
+	// Method#>> and #<<: a lambda that calls first and gives its result to next
+	compose := func(selfFirst bool) MrbFuncV {
+		return func(mrb *MrbState, self Value) Value {
+			g := mrb.GetArgsFirst()
+			call := mrb.Intern("call")
+			if g.Type() != MrbTTProc && !mrb.RespondTo(g, call) && !mrb.respondToMissing(g, call) {
+				return mrb.Raise(mrb.typeError, "callable object is expected")
+			}
+			callG := func(mrb *MrbState, args []Value, kw Value, blk *RProc) (Value, error) {
+				return mrb.FuncallArgvKw(g, call, args, kw, blk)
+			}
+			return lambda(mrb, []Value{self, g}, func(mrb *MrbState, _ Value) Value {
+				args, kw, blk := slices.Clone(mrb.positionalArgs()), mrb.GetArgsKw(), argsBlock(mrb)
+				var v Value
+				var err error
+				if selfFirst {
+					if v, err = callM(mrb, getM(self), args, kw, blk); err == nil {
+						v, err = callG(mrb, []Value{v}, nilValue, nil)
+					}
+				} else if v, err = callG(mrb, args, kw, blk); err == nil {
+					v, err = callM(mrb, getM(self), []Value{v}, nilValue, nil)
+				}
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			})
+		}
+	}
+	mCls.DefineMethodV(">>", compose(true), ArgsReq(1))
+	mCls.DefineMethodV("<<", compose(false), ArgsReq(1))
 	mCls.DefineMethodV("inspect", func(mrb *MrbState, self Value) Value {
 		bm := getM(self)
 		return mrb.StrNew(fmt.Sprintf("#<Method: %s#%s>", mrb.ClassName(cmp.Or(bm.table, bm.owner)), mrb.Name(bm.mid)))
