@@ -84,8 +84,7 @@ type trState struct {
 	helper, safe, config, proxy, simple, fallbacks, table, set *RClass
 	i18n                                                       *RClass
 
-	watch        []urlWatch
-	clean        bool
+	guard        classGuard
 	hasFallbacks bool
 
 	keys map[trKey]*trEntry
@@ -99,18 +98,13 @@ type trState struct {
 func (st *trState) refresh(mrb *MrbState) {
 	if !st.init {
 		st.init = true
-		for _, s := range []struct {
-			p *MrbSym
-			n string
-		}{
+		mrb.internAll([]symName{
 			{&st.t, "t"}, {&st.translate, "translate"}, {&st.scopeKey, "scope_key_by_partial"}, {&st.missing, "missing_translation"},
 			{&st.ivRaise, "@raise_on_missing_translations"}, {&st.ivVirtualPath, "@virtual_path"},
 			{&st.ivOriginalConfig, "@original_config"}, {&st.ivLocale, "@locale"}, {&st.cvDefaultLocale, "@@default_locale"},
 			{&st.cvEnforce, "@@enforce_available_locales"}, {&st.cvLocales, "@@available_locales_set"},
 			{&st.cvBackend, "@@backend"}, {&st.cvFallbacks, "@@fallbacks"}, {&st.ivHash, "@hash"}, {&st.ivThreadVars, "@__tvars"},
-		} {
-			*s.p = mrb.Intern(s.n)
-		}
+		})
 		st.symDefault, st.symFallbacks = SymbolValue(mrb.Intern("default")), SymbolValue(mrb.Intern("i18n_fallbacks"))
 		st.symConfig = SymbolValue(mrb.Intern("i18n_config"))
 		for _, n := range []string{"translate", "lookup", "translations", "initialized?", "resolve_entry", "resolve", "default",
@@ -126,7 +120,8 @@ func (st *trState) refresh(mrb *MrbState) {
 		return
 	}
 	st.constSerial = mrb.constSerial
-	st.ok, st.view, st.clean, st.watch = false, false, false, nil
+	st.ok, st.view = false, false
+	st.guard.reset()
 	get := func(name string) *RClass { c, _ := resolveSnapshotOwner(mrb, name); return c }
 	if st.i18n = get("I18n"); st.i18n == nil {
 		return
@@ -152,26 +147,18 @@ func (st *trState) refresh(mrb *MrbState) {
 			classes = append(classes, st.helper, st.safe, mrb.ClassOf(st.safe.Value()), st.proxy)
 		}
 	}
-	for _, c := range classes {
-		st.watch = append(st.watch, urlWatch{c: c, serial: c.serial - 1})
-	}
+	st.guard.add(classes...)
 	st.ok = true
 }
 
 // unpatched reports whether the classes the Go body stands in for are as
 // I18n and Rails define them.
 func (st *trState) unpatched(mrb *MrbState) bool {
-	for i := range st.watch {
-		if w := &st.watch[i]; w.serial != w.c.serial {
-			st.clean = st.plainBackend(mrb)
-			for j := range st.watch {
-				st.watch[j].serial = st.watch[j].c.serial
-				st.clean = st.clean && !arelPatched(st.watch[j].c)
-			}
-			break
-		}
+	if st.guard.changed() {
+		st.guard.look()
+		st.guard.clean = st.plainBackend(mrb) && st.guard.clean
 	}
-	return st.clean
+	return st.guard.clean
 }
 
 // plainBackend reports whether Backend::Simple and I18n find the methods

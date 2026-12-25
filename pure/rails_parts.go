@@ -41,3 +41,73 @@ func (mrb *MrbState) railsVersion(module string) int64 {
 	}
 	return major.Int()*10 + minor.Int()
 }
+
+// classGuard watches the classes a shortcut stands in for: a gem or the
+// application may define their methods again, or prepend to them, at any time.
+type classGuard struct {
+	watch []watchedClass
+	clean bool // none was patched when last looked at
+}
+
+type watchedClass struct {
+	c      *RClass
+	serial uint32
+}
+
+// reset forgets the classes; until some are added nothing is unpatched.
+func (g *classGuard) reset() { *g = classGuard{} }
+
+// add watches classes, to be looked at before their first use.
+func (g *classGuard) add(classes ...*RClass) {
+	for _, c := range classes {
+		g.watch = append(g.watch, watchedClass{c: c, serial: c.serial - 1})
+	}
+}
+
+// changed reports whether a class has changed since look.
+func (g *classGuard) changed() bool {
+	for i := range g.watch {
+		if w := &g.watch[i]; w.serial != w.c.serial {
+			return true
+		}
+	}
+	return false
+}
+
+// look judges the classes as they are now and returns one that is patched.
+func (g *classGuard) look() (patched *RClass) {
+	for i := range g.watch {
+		w := &g.watch[i]
+		w.serial = w.c.serial
+		if classPatched(w.c) {
+			patched = w.c
+		}
+	}
+	g.clean = patched == nil
+	return patched
+}
+
+// unpatched reports whether the classes are as their gem defines them.
+func (g *classGuard) unpatched() bool {
+	if g.changed() {
+		g.look()
+	}
+	return g.clean
+}
+
+// classPatched reports whether c is not as it was first defined.
+func classPatched(c *RClass) bool {
+	return c != nil && (c.methodReplaced || c.flags&classIsPrepended != 0)
+}
+
+// symName is a Symbol a shortcut uses, and its name.
+type symName struct {
+	p *MrbSym
+	n string
+}
+
+func (mrb *MrbState) internAll(names []symName) {
+	for _, s := range names {
+		*s.p = mrb.Intern(s.n)
+	}
+}

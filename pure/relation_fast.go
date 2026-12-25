@@ -80,8 +80,7 @@ type relState struct {
 	scopeBuilder, runtimeRefl                                                                                   *RClass
 	reflections                                                                                                 [3]*RClass
 
-	watch []urlWatch
-	clean bool
+	guard classGuard
 
 	classes map[*RClass]relClass // relations that keep Relation's own methods
 	assocs  map[*RClass]relClass // the same for associations
@@ -109,10 +108,7 @@ func (st *relState) refresh(mrb *MrbState) {
 	if !st.init {
 		st.init = true
 		st.lazy = nilValue
-		for _, s := range []struct {
-			p *MrbSym
-			n string
-		}{
+		mrb.internAll([]symName{
 			{&st.merge, "merge"}, {&st.buildWhere, "build_where_clause"}, {&st.findTarget, "find_target"}, {&st.scope, "scope"},
 			{&st.skipCache, "skip_statement_cache?"}, {&st.whereClauseM, "where_clause"}, {&st.whereClauseSet, "where_clause="},
 			{&st.extendingValues, "extending_values"}, {&st.values, "values"}, {&st.eqeq, "=="}, {&st.klass, "klass"},
@@ -129,9 +125,7 @@ func (st *relState) refresh(mrb *MrbState) {
 			{&st.joinFK, "join_foreign_key"}, {&st.readAttr, "_read_attribute"}, {&st.ivOwner, "@owner"},
 			{&st.instance, "INSTANCE"}, {&st.polyName, "polymorphic_name"}, {&st.arelTable, "arel_table"},
 			{&st.buildScope, "build_scope"}, {&st.instanceExec, "instance_exec"},
-		} {
-			*s.p = mrb.Intern(s.n)
-		}
+		})
 		sym := func(n string) Value { return SymbolValue(mrb.Intern(n)) }
 		st.includes, st.unscope, st.order = sym("includes"), sym("unscope"), sym("order")
 		st.where, st.extending, st.having, st.limit, st.asyncKey = sym("where"), sym("extending"), sym("having"), sym("limit"), sym("async")
@@ -140,7 +134,8 @@ func (st *relState) refresh(mrb *MrbState) {
 		return
 	}
 	st.constSerial = mrb.constSerial
-	st.ok, st.clean, st.watch = false, false, nil
+	st.ok = false
+	st.guard.reset()
 	get := func(name string) *RClass { c, _ := resolveSnapshotOwner(mrb, name); return c }
 	_, ok := railsPart(railsparts.Relations, mrb.railsVersion("ActiveRecord::VERSION") == 81)
 	if !ok {
@@ -166,7 +161,7 @@ func (st *relState) refresh(mrb *MrbState) {
 			return
 		}
 		if c.watch {
-			st.watch = append(st.watch, urlWatch{c: *c.p, serial: (*c.p).serial - 1})
+			st.guard.add(*c.p)
 		}
 	}
 	// not AbstractReflection: Ransack patches its join_scope, which none of
@@ -176,7 +171,7 @@ func (st *relState) refresh(mrb *MrbState) {
 		if c == nil {
 			return
 		}
-		st.watch = append(st.watch, urlWatch{c: c, serial: c.serial - 1})
+		st.guard.add(c)
 	}
 	// these two switch off only relBuildScope
 	st.scopeBuilder, st.runtimeRefl = get(ar+"Associations::AssociationScope"), get(ar+"Reflection::RuntimeReflection")
@@ -184,20 +179,12 @@ func (st *relState) refresh(mrb *MrbState) {
 }
 
 func (st *relState) unpatched() bool {
-	for i := range st.watch {
-		if w := &st.watch[i]; w.serial != w.c.serial {
-			st.clean = true
-			for j := range st.watch {
-				st.watch[j].serial = st.watch[j].c.serial
-				if c := st.watch[j].c; arelPatched(c) {
-					st.clean = false
-					relPatched.Store(c.name)
-				}
-			}
-			break
+	if st.guard.changed() {
+		if c := st.guard.look(); c != nil {
+			relPatched.Store(c.name)
 		}
 	}
-	return st.clean
+	return st.guard.clean
 }
 
 const (
@@ -627,7 +614,7 @@ func (mrb *MrbState) relSkipCacheCall(scope Value) (Value, bool) {
 func (mrb *MrbState) relBuildScopeCall(builder, a Value) (Value, bool) {
 	st := &mrb.rel
 	st.refresh(mrb)
-	if !st.ok || !st.unpatched() || arelPatched(st.scopeBuilder) || arelPatched(st.runtimeRefl) || a.Type() != MrbTTObject {
+	if !st.ok || !st.unpatched() || classPatched(st.scopeBuilder) || classPatched(st.runtimeRefl) || a.Type() != MrbTTObject {
 		return nilValue, false
 	}
 	// a statement being cached has placeholders for values: another builder

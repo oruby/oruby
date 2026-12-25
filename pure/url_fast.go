@@ -136,11 +136,6 @@ type urlHelper struct {
 	shapes    map[uint64]urlShape
 }
 
-type urlWatch struct {
-	c      *RClass
-	serial uint32
-}
-
 type urlState struct {
 	init        bool
 	constSerial uint32
@@ -155,8 +150,7 @@ type urlState struct {
 	escPath     Value
 	escSegment  Value
 
-	watch []urlWatch // the classes whose methods the Go body stands in for
-	clean bool       // none was patched when last looked at
+	guard classGuard // the classes whose methods the Go body stands in for
 
 	// the RouteSet class last seen, while its serial holds
 	set       *RClass
@@ -174,18 +168,13 @@ type urlState struct {
 func (st *urlState) refresh(mrb *MrbState) {
 	if !st.init {
 		st.init = true
-		for _, s := range []struct {
-			p *MrbSym
-			n string
-		}{
+		mrb.internAll([]symName{
 			{&st.call, "call"}, {&st.urlOptions, "url_options"}, {&st.routes, "_routes"}, {&st.optimize, "optimize_routes_generation?"},
 			{&st.toParam, "to_param"}, {&st.matchQ, "match?"}, {&st.ivOptions, "@options"}, {&st.ivRoute, "@route"},
 			{&st.ivRouteName, "@route_name"}, {&st.ivSegmentKeys, "@segment_keys"}, {&st.ivArgSize, "@arg_size"},
 			{&st.ivNamedRoutes, "@named_routes"}, {&st.ivRoutes, "@routes"}, {&st.ivDefaultURLOptions, "@default_url_options"},
 			{&st.ivParts, "@parts"},
-		} {
-			*s.p = mrb.Intern(s.n)
-		}
+		})
 		sym := func(n string) Value { return SymbolValue(mrb.Intern(n)) }
 		st.recall, st.scriptName, st.controller, st.action, st.formatKey =
 			sym("_recall"), sym("script_name"), sym("controller"), sym("action"), sym("format")
@@ -214,7 +203,8 @@ func (st *urlState) refresh(mrb *MrbState) {
 	st.helper, st.optimized = get(set+"::NamedRouteCollection::UrlHelper"), get(set+"::NamedRouteCollection::UrlHelper::OptimizedUrlHelper")
 	st.routeSet, st.format, st.parameter = get(set), get(journey+"Format"), get(journey+"Format::Parameter")
 	st.path, st.escPath, st.escSegment = iv(st.routeSet, "PATH"), iv(st.format, "ESCAPE_PATH"), iv(st.format, "ESCAPE_SEGMENT")
-	st.watch, st.clean, st.set = nil, false, nil
+	st.guard.reset()
+	st.set = nil
 	if !st.version {
 		return
 	}
@@ -231,25 +221,7 @@ func (st *urlState) refresh(mrb *MrbState) {
 		st.version = false
 		return
 	}
-	for _, c := range classes {
-		st.watch = append(st.watch, urlWatch{c: c, serial: c.serial - 1})
-	}
-}
-
-// unpatched reports whether the classes the Go body stands in for are as
-// Rails defines them.
-func (st *urlState) unpatched() bool {
-	for i := range st.watch {
-		if w := &st.watch[i]; w.serial != w.c.serial {
-			st.clean = true
-			for j := range st.watch {
-				st.watch[j].serial = st.watch[j].c.serial
-				st.clean = st.clean && !arelPatched(st.watch[j].c)
-			}
-			break
-		}
-	}
-	return st.clean
+	st.guard.add(classes...)
 }
 
 // urlPickable reports whether method mid, found on owner for receivers of
@@ -549,7 +521,7 @@ func appendURLSegs(dst []byte, segs []urlSeg, vals *[urlMaxParts]urlValue) []byt
 func (mrb *MrbState) urlHelperCall(h Value, args []Value) (Value, bool) {
 	st := &mrb.url
 	st.refresh(mrb)
-	if !st.version || len(args) != 5 || args[4] != st.path || h.Type() != MrbTTObject || !st.unpatched() {
+	if !st.version || len(args) != 5 || args[4] != st.path || h.Type() != MrbTTObject || !st.guard.unpatched() {
 		return nilValue, false
 	}
 	if idiomStatsPath != "" {

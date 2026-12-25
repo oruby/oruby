@@ -185,10 +185,7 @@ func noteArelStop(name string) {
 func (st *arelState) refresh(mrb *MrbState) {
 	if !st.init {
 		st.init = true
-		for _, s := range []struct {
-			p *MrbSym
-			n string
-		}{
+		mrb.internAll([]symName{
 			{&st.compile, "compile"}, {&st.unboundable, "unboundable?"}, {&st.ivUnboundable, "@_unboundable"}, {&st.nilQ, "nil?"},
 			{&st.casted, "casted_values"}, {&st.procForBinds, "proc_for_binds"}, {&st.castBound, "cast_bound_value"},
 			{&st.quoteTable, "quote_table_name"}, {&st.quoteColumn, "quote_column_name"}, {&st.quoteValue, "quote"},
@@ -201,9 +198,7 @@ func (st *arelState) refresh(mrb *MrbState) {
 			{&st.retryable, "@retryable"}, {&st.preparable, "@preparable"}, {&st.str, "@str"}, {&st.bindIndex, "@bind_index"},
 			{&st.bindsIV, "@binds"}, {&st.connection, "@connection"}, {&st.placeholders, "@sql_with_placeholders"},
 			{&st.positional, "@positional_binds"}, {&st.named, "@named_binds"}, {&st.typ, "@type"}, {&st.in, "in"}, {&st.bindBlock, "bind_block"},
-		} {
-			*s.p = mrb.Intern(s.n)
-		}
+		})
 	}
 	if st.constSerial == mrb.constSerial {
 		return
@@ -270,7 +265,7 @@ func (st *arelState) classOf(mrb *MrbState, v Value) *arelClass {
 	m, _ := mrb.FindMethod(cls, st.nilQ)
 	c.ownNil = m.special != methodObjNilP
 	for _, k := range mrb.Ancestors(realClass(cls)) {
-		if strings.HasPrefix(mrb.ClassName(k), "Arel::") && arelPatched(k) {
+		if strings.HasPrefix(mrb.ClassName(k), "Arel::") && classPatched(k) {
 			st.classes[cls] = c
 			return c
 		}
@@ -303,11 +298,6 @@ func (st *arelState) classOf(mrb *MrbState, v Value) *arelClass {
 	}
 	st.classes[cls] = c
 	return c
-}
-
-// arelPatched reports whether c is not as it was first defined.
-func arelPatched(c *RClass) bool {
-	return c != nil && (c.methodReplaced || c.flags&classIsPrepended != 0)
 }
 
 // arelWalk is one query being compiled.
@@ -895,8 +885,8 @@ func (mrb *MrbState) arelCompile(visitor, node, collector Value) (Value, bool) {
 	st.refresh(mrb)
 	vc := mrb.ClassOf(visitor)
 	if st.busy || visitor.Type() != MrbTTObject || collector.Type() != MrbTTObject || !st.use(mrb, vc) ||
-		mrb.ClassOf(collector) != st.composite || arelPatched(st.toSQL) || arelPatched(st.visitor) || arelPatched(vc) ||
-		arelPatched(st.composite) || arelPatched(st.sqlString) || arelPatched(st.plainString) || arelPatched(st.bind) {
+		mrb.ClassOf(collector) != st.composite || classPatched(st.toSQL) || classPatched(st.visitor) || classPatched(vc) ||
+		classPatched(st.composite) || classPatched(st.sqlString) || classPatched(st.plainString) || classPatched(st.bind) {
 		return nilValue, false
 	}
 	ivs := func(o Value, name MrbSym) Value { v, _ := o.obj().ivs.get(name); return v }

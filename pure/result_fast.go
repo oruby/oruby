@@ -58,10 +58,10 @@ type resShape struct {
 type resState struct {
 	init        bool
 	constSerial uint32
-	ok, clean   bool
+	ok          bool
 
 	statements, adapter, result, typeMap *RClass
-	watch                                []urlWatch
+	guard                                classGuard
 	adapters                             map[*RClass]relClass
 
 	castResult, getOidType, typeMapM, newM                           MrbSym
@@ -76,23 +76,19 @@ type resState struct {
 func (st *resState) refresh(mrb *MrbState) {
 	if !st.init {
 		st.init = true
-		for _, s := range []struct {
-			p *MrbSym
-			n string
-		}{
+		mrb.internAll([]symName{
 			{&st.castResult, "cast_result"}, {&st.getOidType, "get_oid_type"}, {&st.typeMapM, "type_map"}, {&st.newM, "new"},
 			{&st.ivTypeMap, "@type_map"}, {&st.ivCache, "@cache"}, {&st.ivBackend, "@backend"},
 			{&st.ivColumns, "@columns"}, {&st.ivRows, "@rows"}, {&st.ivHashRows, "@hash_rows"}, {&st.ivTypes, "@column_types"},
 			{&st.ivByName, "@types_hash"}, {&st.ivIx, "@column_indexes"}, {&st.ivAffect, "@affected_rows"},
-		} {
-			*s.p = mrb.Intern(s.n)
-		}
+		})
 	}
 	if st.constSerial == mrb.constSerial {
 		return
 	}
 	st.constSerial = mrb.constSerial
-	st.ok, st.clean, st.watch = false, false, nil
+	st.ok = false
+	st.guard.reset()
 	if _, ok := railsPart(railsparts.Results, mrb.railsVersion("ActiveRecord::VERSION") == 81); !ok {
 		return
 	}
@@ -106,7 +102,7 @@ func (st *resState) refresh(mrb *MrbState) {
 		if *c.p, _ = resolveSnapshotOwner(mrb, "ActiveRecord::"+c.n); *c.p == nil {
 			return
 		}
-		st.watch = append(st.watch, urlWatch{c: *c.p, serial: (*c.p).serial - 1})
+		st.guard.add(*c.p)
 	}
 	st.ok = true
 }
@@ -114,23 +110,14 @@ func (st *resState) refresh(mrb *MrbState) {
 // unpatched reports whether the classes still have the methods Rails gave
 // them, looked at again when one has changed.
 func (st *resState) unpatched(mrb *MrbState) bool {
-	for i := range st.watch {
-		if w := &st.watch[i]; w.serial != w.c.serial {
-			st.clean = true
-			for j := range st.watch {
-				c := st.watch[j].c
-				st.watch[j].serial = c.serial
-				if arelPatched(c) {
-					st.clean = false
-					resStop(mrb.ClassName(c) + " is patched")
-				}
-			}
-			m, _ := mrb.FindMethod(mrb.ClassOf(st.result.Value()), st.newM)
-			st.clean = st.clean && (m.Proc == nil || m.Proc.irep == nil) && m.aot == nil
-			break
+	if st.guard.changed() {
+		if c := st.guard.look(); c != nil {
+			resStop(mrb.ClassName(c) + " is patched")
 		}
+		m, _ := mrb.FindMethod(mrb.ClassOf(st.result.Value()), st.newM)
+		st.guard.clean = st.guard.clean && (m.Proc == nil || m.Proc.irep == nil) && m.aot == nil
 	}
-	return st.clean
+	return st.guard.clean
 }
 
 // resStop counts a result left to Ruby.
