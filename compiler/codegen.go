@@ -76,6 +76,7 @@ type CodeGen struct {
 	opts           CodeGenOptions
 	isBundle       bool
 	info           map[*IRepUnit]*unitInfo
+	units          []*IRepUnit // info's units in analysis order, parents before children
 	defCount       map[string]int
 	topDefs        map[string]*IRepUnit
 	scopedDefCount map[rbsMethodKey]int
@@ -206,6 +207,7 @@ func (g *CodeGen) checkRuntime(isBundle bool) error {
 
 func (g *CodeGen) reset() {
 	g.info = make(map[*IRepUnit]*unitInfo)
+	g.units = nil
 	g.defCount = make(map[string]int)
 	g.topDefs = make(map[string]*IRepUnit)
 	g.scopedDefCount = make(map[rbsMethodKey]int)
@@ -331,6 +333,7 @@ func (g *CodeGen) GenerateBundle(modules []*ModuleUnit) (string, error) {
 			}
 			// bytecode run by the VM: no compiled functions, only the entry
 			g.info[mod.Root] = &unitInfo{kind: kindTop, fn: fmt.Sprintf("%sIRep_%d", prefix, mod.Root.Index)}
+			g.units = append(g.units, mod.Root)
 			continue
 		}
 		g.analyze(mod.Root, nil, kindTop, 0, prefix, file, "")
@@ -533,6 +536,7 @@ func (g *CodeGen) GeneratePackageFiles(modules []*ModuleUnit) (map[string]string
 			}
 			// bytecode run by the VM: no compiled functions, only the entry
 			g.info[mod.Root] = &unitInfo{kind: kindTop, fn: fmt.Sprintf("%sIRep_%d", prefix, mod.Root.Index)}
+			g.units = append(g.units, mod.Root)
 			continue
 		}
 		g.analyze(mod.Root, nil, kindTop, 0, prefix, file, "")
@@ -852,6 +856,7 @@ func (g *CodeGen) analyze(u *IRepUnit, parent *IRepUnit, kind unitKind, childIdx
 		className: normalizeRBSClass(className),
 	}
 	g.info[u] = inf
+	g.units = append(g.units, u)
 
 	kinds := make([]unitKind, len(u.Children))
 	names := make([]string, len(u.Children))
@@ -990,7 +995,10 @@ func (g *CodeGen) noteAttrNames(u *IRepUnit) {
 }
 
 func (g *CodeGen) analyzeDefs(modules []*ModuleUnit) {
-	for u, inf := range g.info {
+	// in order: a block nested in a block or lambda takes its method's name
+	// from the outer one, and the output must not change between runs
+	for _, u := range g.units {
+		inf := g.info[u]
 		if g.pure() {
 			g.noteAttrNames(u)
 		}
@@ -1068,7 +1076,8 @@ func (g *CodeGen) analyzeDefs(modules []*ModuleUnit) {
 		}
 	}
 	// fixed arity methods get positional fast entry points
-	for u, inf := range g.info {
+	for _, u := range g.units {
+		inf := g.info[u]
 		if inf.kind != kindMethod || inf.vmMethod {
 			continue
 		}
