@@ -49,7 +49,7 @@ func (ir *interruptReader) Read(p []byte) (int, error) {
 		return n, err
 	}
 	ctx := ir.mrb.GoContext()
-	if rt.Pure && ir.f == os.Stdin {
+	if ir.f == os.Stdin {
 		// a terminal or pipe Go has no deadlines for: Ctrl-C ends the wait
 		if err := waitStdin(ir.mrb, ctx); err != nil {
 			return 0, err

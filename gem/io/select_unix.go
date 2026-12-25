@@ -118,7 +118,9 @@ func waitStdin(mrb *rt.MrbState, ctx context.Context) error {
 		if fd < 0 {
 			return nil
 		}
-		mrb.Blocking(func() { _, _ = waitReady([]unix.PollFd{fds[0], {Fd: int32(fd), Events: unix.POLLIN}}, int(time.Hour/time.Millisecond)) })
+		mrb.Blocking(func() {
+			_, _ = waitReady([]unix.PollFd{fds[0], {Fd: int32(fd), Events: unix.POLLIN}}, int(time.Hour/time.Millisecond))
+		})
 		if finish() {
 			if err := interrupted(mrb, ctx); err != nil {
 				return err
