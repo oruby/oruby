@@ -244,6 +244,7 @@ type MrbState struct {
 	freeArys            []*RArray // with a buffer to reuse
 	freeArysBare        []*RArray // without one
 	freeHashes          []*RHash
+	freeEnts            [4][][]hashEntry // dead Hashes' entries: room for 8, 16, 32, 64
 	freeProcs           []*RProc
 	freeEnvs            []*REnv
 	freePE              []*procEnv

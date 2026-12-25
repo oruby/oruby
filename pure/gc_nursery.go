@@ -957,8 +957,9 @@ func (mrb *MrbState) recycleNurseryObj(b *RBasic, start, n uint32) {
 			}
 		}
 	case MrbTTHash:
+		h := (*RHash)(unsafe.Pointer(b))
+		mrb.recycleEnts(h.ents)
 		if len(mrb.freeHashes) < maxNurseryFreePool {
-			h := (*RHash)(unsafe.Pointer(b))
 			*h = RHash{}
 			mrb.freeHashes = append(mrb.freeHashes, h)
 		}

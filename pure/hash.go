@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"math/bits"
 	"encoding/binary"
 	"math"
 	"strings"
@@ -120,11 +121,49 @@ func newHash(mrb *MrbState) *RHash {
 	return h
 }
 
+// maxFreeEnts is how many dead Hashes' entry buffers of a size are kept: up
+// to 8 MB in all.
+const maxFreeEnts = 4096
+
+// entsClass is the index in freeEnts of the smallest buffers with room for
+// n > 4 entries (8, 16, 32, 64); past the last for more.
+func entsClass(n int) int { return max(bits.Len(uint(n-1))-3, 0) }
+
+// newEnts is an empty buffer for n > 4 entries or more, a dead Hash's when
+// there is one.
+func (mrb *MrbState) newEnts(n int) []hashEntry {
+	c := entsClass(n)
+	if c >= len(mrb.freeEnts) {
+		return make([]hashEntry, 0, n)
+	}
+	l := mrb.freeEnts[c]
+	if len(l) == 0 {
+		return make([]hashEntry, 0, 8<<c)
+	}
+	e := l[len(l)-1]
+	l[len(l)-1] = nil
+	mrb.freeEnts[c] = l[:len(l)-1]
+	return e
+}
+
+// recycleEnts keeps the entries of a dead Hash for newEnts. Hashes never
+// share them, and only a collection between requests may call this: a buffer
+// that a living Hash outgrew can still be read by a loop over it.
+func (mrb *MrbState) recycleEnts(e []hashEntry) {
+	n := cap(e)
+	if n < 8 || n > 64 || n&(n-1) != 0 {
+		return // inline, or not a size newEnts makes
+	}
+	if c := entsClass(n); len(mrb.freeEnts[c]) < maxFreeEnts {
+		mrb.freeEnts[c] = append(mrb.freeEnts[c], e[:0])
+	}
+}
+
 // newHashCap makes a Hash with room for n entries (a literal of n pairs).
 func newHashCap(mrb *MrbState, n int) *RHash {
 	h := newHash(mrb)
 	if n > len(h.inlineEnts) {
-		h.ents = make([]hashEntry, 0, n)
+		h.ents = mrb.newEnts(n)
 	}
 	return h
 }
@@ -135,7 +174,7 @@ func (mrb *MrbState) HashNew() Value { return newHash(mrb).Value() }
 func (mrb *MrbState) HashNewCapa(capa int) Value {
 	h := newHash(mrb)
 	if capa > len(h.inlineEnts) {
-		h.ents = make([]hashEntry, 0, capa)
+		h.ents = mrb.newEnts(capa)
 	}
 	return h.Value()
 }
@@ -576,7 +615,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 			h.ents[i].v = v
 			return
 		}
-		i := h.push(k, v)
+		i := h.push(mrb, k, v)
 		if h.ix != nil {
 			h.ix.numIdx[uint64(k)] = int32(i)
 		} else if len(h.ents) >= hashIndexAt {
@@ -594,7 +633,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		} else {
 			h.kind = hashInts
 		}
-		i := h.push(k, v)
+		i := h.push(mrb, k, v)
 		if h.ix != nil {
 			h.ix.numIdx[uint64(k)] = int32(i)
 		} else if len(h.ents) >= hashIndexAt {
@@ -608,7 +647,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		}
 		h.kind = hashStrs
 		k = mrb.hashKeyCopy(k)
-		i := h.push(k, v)
+		i := h.push(mrb, k, v)
 		if h.ix != nil {
 			h.ix.strIdx[strUnsafeKey(k.str().b)] = int32(i)
 		} else if len(h.ents) >= hashIndexAt {
@@ -631,7 +670,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 	} else if hk.tt == MrbTTArray {
 		hk.s = strings.Clone(hk.s) // keyOfLookup's is the scratch buffer
 	}
-	i := h.push(k, v)
+	i := h.push(mrb, k, v)
 	h.ix.hks = append(h.ix.hks, hk)
 	if h.ix.gen != nil {
 		h.link(hk, i)
@@ -641,15 +680,13 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 }
 
 // push appends an entry (the capacity doubles, at least 4) and returns its index.
-func (h *RHash) push(k, v Value) int {
+func (h *RHash) push(mrb *MrbState, k, v Value) int {
 	if len(h.ents) == cap(h.ents) {
-		c := 2 * cap(h.ents)
-		if c < 4 {
-			c = 4
+		if c := 2 * cap(h.ents); c > 4 {
+			h.ents = append(mrb.newEnts(c), h.ents...)
+		} else {
+			h.ents = append(make([]hashEntry, 0, 4), h.ents...)
 		}
-		ne := make([]hashEntry, len(h.ents), c)
-		copy(ne, h.ents)
-		h.ents = ne
 	}
 	h.ents = append(h.ents, hashEntry{k, v})
 	h.nlive++

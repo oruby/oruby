@@ -169,6 +169,7 @@ func (mrb *MrbState) closeHeap() {
 	mrb.freeArys = nil
 	mrb.freeArysBare = nil
 	mrb.freeHashes = nil
+	mrb.freeEnts = [4][][]hashEntry{}
 	mrb.freeProcs = nil
 	mrb.freeEnvs = nil
 	mrb.freePE = nil
@@ -899,6 +900,10 @@ func (mrb *MrbState) FullGC() {
 	if len(mrb.freeHashes) > 0 {
 		clear(mrb.freeHashes)
 		mrb.freeHashes = mrb.freeHashes[:0]
+	}
+	for i := range mrb.freeEnts {
+		clear(mrb.freeEnts[i])
+		mrb.freeEnts[i] = mrb.freeEnts[i][:0]
 	}
 	if len(mrb.freeProcs) > 0 {
 		clear(mrb.freeProcs)
