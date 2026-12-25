@@ -205,7 +205,7 @@ func (mrb *MrbState) runFrame(ci *CallInfo, m Method, self Value, saved int) (Va
 		ci.proc, ci.cd = m.Proc, nil
 	}
 	if m.Func != nil {
-		if err := mrb.checkArgc(ci, m.Aspec); err != nil {
+		if err := mrb.checkArgc(ci, m.Aspec, m.aot); err != nil {
 			c.ci = saved
 			return nilValue, err
 		}

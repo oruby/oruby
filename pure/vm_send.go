@@ -3,7 +3,10 @@
 
 package pure
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // send kinds: how a call site was written, for visibility checks.
 const (
@@ -325,7 +328,7 @@ func (mrb *MrbState) vmInvoke(ci *CallInfo, m Method, recv Value) int {
 		ci.proc, ci.cd = m.Proc, nil
 	}
 	if m.Func != nil {
-		if err := mrb.checkArgc(ci, m.Aspec); err != nil {
+		if err := mrb.checkArgc(ci, m.Aspec, m.aot); err != nil {
 			mrb.exc = mrb.errExc(err)
 			return stRaise
 		}
@@ -379,7 +382,7 @@ func (mrb *MrbState) callGoRecover(fn MrbFuncV, self Value) (res Value) {
 
 // checkArgc checks a Go method's argument count against its aspec
 // (check_argument_count).
-func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
+func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec, am *aotMethod) error {
 	argc := mrb.ciArgc(ci)
 	if ci.kw && aspec.key() == 0 && aspec.kdict() == 0 {
 		kw := mrb.c.stack[ci.base+ciBidx(ci)-1]
@@ -393,6 +396,21 @@ func (mrb *MrbState) checkArgc(ci *CallInfo, aspec MrbAspec) error {
 		hi = -1
 	}
 	if argc < lo || (hi >= 0 && argc > hi) {
+		if am != nil {
+			// a compiled method: the errors of its own entry
+			if ci.kw && strings.Contains(am.params, "nokey") && !mrb.kwGivenEmpty(ci, mrb.c.stack[ci.base:]) {
+				return mrb.errorf(mrb.argumentError, "no keywords accepted")
+			}
+			var req []Value
+			for _, p := range strings.Split(am.params, ";") {
+				if name, ok := strings.CutPrefix(p, "keyreq:"); ok {
+					req = append(req, SymbolValue(mrb.Intern(name)))
+				}
+			}
+			if len(req) > 0 {
+				return mrb.argnumErrorKeywords(argc, lo, hi, hi < 0, req)
+			}
+		}
 		return mrb.argnumErrorRange(argc, lo, hi)
 	}
 	return nil

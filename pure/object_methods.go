@@ -3,7 +3,10 @@
 
 package pure
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 func (mrb *MrbState) initObject() {
 	bo := mrb.basicObjectClass
@@ -155,7 +158,16 @@ func (mrb *MrbState) initObject() {
 		return objMethods(mrb, self, func(v uint8) bool { return v != VisPrivate }, true)
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(k, "frozen?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(self.Immediate() || self.basic().frozen)
+		if self.Immediate() || self.basic().frozen {
+			return trueValue
+		}
+		// the singleton class of a frozen object is frozen with it
+		if self.Type() == MrbTTSClass {
+			if o := self.class().attached; !o.IsNil() && !o.Immediate() {
+				return BoolValue(o.basic().frozen)
+			}
+		}
+		return falseValue
 	}, ArgsNone())
 	mrb.DefineMethodRaw(k, mrb.Intern("__check_frozen"), Method{Func: func(mrb *MrbState, self Value) Value {
 		if err := mrb.CheckFrozen(self); err != nil {
@@ -636,7 +648,7 @@ func objClone(mrb *MrbState, self Value) Value {
 			case falseValue:
 				freezeMode = -1
 			default:
-				return mrb.Raise(mrb.argumentError, "unexpected value for freeze")
+				return mrb.Raisef(mrb.argumentError, "unexpected value for freeze: %s", mrb.ClassName(mrb.ObjClass(v)))
 			}
 		}
 		// Reject unknown keyword arguments
@@ -645,7 +657,8 @@ func objClone(mrb *MrbState, self Value) Value {
 			expected = 1
 		}
 		if h.size() > expected {
-			return mrb.Raise(mrb.argumentError, "unknown keyword")
+			unknown := slices.DeleteFunc(hashKeysOf(kw), func(k Value) bool { return k == freezeSym })
+			return mrb.RaiseObj(mrb.keywordsExc("unknown", unknown))
 		}
 	}
 	if self.Immediate() {

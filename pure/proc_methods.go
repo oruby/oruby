@@ -70,6 +70,9 @@ func (mrb *MrbState) initProc() {
 		case p.irep != nil && len(p.irep.Iseq) >= 4 && Opcode(p.irep.Iseq[0]) == OpENTER:
 			a = MrbAspec(uint32(p.irep.Iseq[1])<<16 | uint32(p.irep.Iseq[2])<<8 | uint32(p.irep.Iseq[3]))
 		default:
+			if m, ok := procMethod(mrb, p); ok {
+				return IntValue(methodArity(mrb, m))
+			}
 			return IntValue(-1)
 		}
 		req := a.req() + a.post()
@@ -94,6 +97,8 @@ func (mrb *MrbState) initProc() {
 		var out Value
 		if p.aot != nil && p.aot.sig.Known {
 			out = aotParameters(mrb, p.aot.sig.Params)
+		} else if m, ok := procMethod(mrb, p); ok {
+			out = methodParameters(mrb, m)
 		} else {
 			out = methodParameters(mrb, Method{Proc: p})
 		}

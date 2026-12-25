@@ -55,6 +55,22 @@ func (b *boundMethodData) gcMark(mark func(Value)) {
 	}
 }
 
+// procMethod is the method a Method#to_proc proc calls.
+func procMethod(mrb *MrbState, p *RProc) (Method, bool) {
+	if p.fn == nil || p.aot != nil || !p.hasGenericIV {
+		return Method{}, false
+	}
+	v := mrb.IVGet(p.Value(), mrb.Intern("__method"))
+	if v.IsNil() {
+		return Method{}, false
+	}
+	bm, ok := mrb.DataGetInterface(v).(*boundMethodData)
+	if !ok {
+		return Method{}, false
+	}
+	return bm.m, true
+}
+
 func methodArity(mrb *MrbState, m Method) int64 {
 	var as MrbAspec
 	if m.Proc != nil && m.Proc.irep != nil {
@@ -463,13 +479,18 @@ func (mrb *MrbState) initMethodObject() {
 		return v
 	}
 	mCls.DefineMethodV("to_proc", func(mrb *MrbState, self Value) Value {
-		return lambda(mrb, []Value{self}, func(mrb *MrbState, _ Value) Value {
+		p := lambda(mrb, nil, func(mrb *MrbState, _ Value) Value {
 			v, err := callM(mrb, getM(self), mrb.positionalArgs(), mrb.GetArgsKw(), argsBlock(mrb))
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
 			return v
 		})
+		// Proc#arity and #parameters answer from it (procMethod)
+		if err := mrb.IVSet(p, mrb.Intern("__method"), self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return p
 	}, ArgsNone())
 	// Method#curry
 	var curry func(mrb *MrbState, self Value, n int, given []Value) Value
