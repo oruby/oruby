@@ -16,6 +16,15 @@ func (mrb *MrbState) AotCallKw(self, recv Value, mid MrbSym, pairs []Value, blk 
 		cls = mrb.ClassOf(recv)
 	}
 	entry := mrb.aotLookupIC(ic, cls, mid)
+	if k := entry.erbKind; k >= erbAotViewT && k <= erbAotI18nTranslate && len(vals) == 1 && len(pairs) == 2 && blk.IsNil() &&
+		(fcall || entry.vis == VisPublic) && mrb.trDefaultArg(pairs[0], pairs[1]) {
+		if res, ok := mrb.trCall(recv, mid, vals[0], pairs[1], k <= erbAotViewTranslate); ok {
+			if mrb.exc != nil {
+				return nilValue, mrb.AotErr()
+			}
+			return res, nil
+		}
+	}
 	st := mrb.aot
 	mark := len(st.argBuf)
 	st.argBuf = append(st.argBuf, vals...)

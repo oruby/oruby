@@ -219,7 +219,7 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symAtInstances = mrb.Intern("@__instances__")
 		e.symEn = mrb.Intern("en")
 		e.pickMids = map[MrbSym]struct{}{}
-		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings, mrb.Intern("compile"), mrb.Intern("call")} {
+		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings, mrb.Intern("compile"), mrb.Intern("call"), mrb.Intern("t"), mrb.Intern("translate")} {
 			e.pickMids[m] = struct{}{}
 			if w := int(m >> 6); w >= len(e.pickBits) {
 				e.pickBits = append(e.pickBits, make([]uint64, w+1-len(e.pickBits))...)
@@ -433,6 +433,10 @@ const (
 	erbAotArelCompile
 	erbAotCaptured  // aotEntry.captured
 	erbAotURLHelper // five arguments: AotCallN
+	erbAotViewT     // one argument, or one and default: (AotCallKw)
+	erbAotViewTranslate
+	erbAotI18nT
+	erbAotI18nTranslate
 )
 
 // erbPickable reports whether pickErbAotKind may answer for mid: false
@@ -460,6 +464,16 @@ func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) ui
 	}
 	if mrb.urlPickable(cls, owner, mid) {
 		return erbAotURLHelper
+	}
+	if view, ok := mrb.trPick(cls, owner, mid); ok {
+		kind := erbAotI18nT
+		if view {
+			kind = erbAotViewT
+		}
+		if mid == mrb.tr.translate {
+			kind++
+		}
+		return kind
 	}
 	ef.refresh(mrb)
 	switch cls {
@@ -623,6 +637,10 @@ func (mrb *MrbState) runErbAot1(kind uint8, recv, a Value) (Value, bool) {
 		return mrb.erbParseContentType(a)
 	case erbAotCamelize1:
 		return mrb.erbCamelize(a, trueValue)
+	case erbAotViewT, erbAotI18nT:
+		return mrb.trCall(recv, mrb.tr.t, a, undefValue, kind == erbAotViewT)
+	case erbAotViewTranslate, erbAotI18nTranslate:
+		return mrb.trCall(recv, mrb.tr.translate, a, undefValue, kind == erbAotViewTranslate)
 	}
 	return 0, false
 }
@@ -2119,6 +2137,13 @@ func (mrb *MrbState) erbI18nSimpleLookup(recv Value, args []Value) (Value, bool)
 	if !ok {
 		return 0, false
 	}
+	return mrb.i18nWalk(cur, keys)
+}
+
+// i18nWalk is the inject of Simple::Implementation#lookup from cur on;
+// false at a Symbol, which Ruby resolves, or a Hash that is not plain.
+func (mrb *MrbState) i18nWalk(cur Value, keys []Value) (Value, bool) {
+	ef := &mrb.erbFast
 	for _, k := range keys {
 		if cur.Type() != MrbTTHash {
 			return nilValue, true

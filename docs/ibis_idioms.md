@@ -110,6 +110,27 @@ from its own arguments.
 `ORUBY_URL_CHECK=1` generates every path with both and prints any that
 differ to stderr. The stats file counts the paths by Go, by both and by Ruby.
 
+## Translations
+
+`i18n: TranslationHelper#t, I18n.t (plain)` (`pure/i18n_fast.go`) translates a
+view's `t(key)` and `I18n.t(key)`, with or without a String `default:`. Rails
+goes through four `translate` methods and copies the options at each. No text
+is kept: the current locale and the backend's translations are read at the
+call.
+
+- It covers i18n 1.14 and 1.15 with `I18n::Backend::Simple`, with or without
+  `Fallbacks`, and ActionView 8.1's helper: lazy keys (`t(".title")`) and
+  `_html` keys too.
+- It leaves to Ruby: any other option (`count:`, a value to interpolate,
+  `locale:`, `scope:`), a text with `%{...}`, a Hash, Array, number or Symbol
+  link, a missing text without a default, `raise_on_missing_translations`, a
+  backend or module with its own lookup, a class of I18n or the helper with a
+  method redefined or a module prepended.
+- The first translation of each key in a locale is made by both.
+
+`ORUBY_I18N_CHECK=1` translates everything with both and prints any that
+differ to stderr. The stats file counts the texts by Go, by both and by Ruby.
+
 ## Adding an entry
 
 1. Find the method in a profile (`scripts/ibis_idiom_profile.py --detail`)
