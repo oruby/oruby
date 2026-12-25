@@ -62,8 +62,10 @@ end
 
 at_exit { ObjectSpace._run_finalizers }
 
-class Object
+# in Kernel, as MRI: Delegator, a BasicObject, includes a copy of it
+module Kernel
   alias __orig_dup__ dup
+  private :__orig_dup__
   def dup
     copy = __orig_dup__
     # mruby's dup calls initialize_copy; MRI calls initialize_dup, which
@@ -88,6 +90,7 @@ class Object
   # initialize_clone gets freeze: as a keyword. Numerics and immediates are
   # their own clones.
   alias __orig_clone__ clone
+  private :__orig_clone__
   def clone(freeze: nil)
     unless freeze.nil? || true.equal?(freeze) || false.equal?(freeze)
       raise ArgumentError, "unexpected value for freeze: #{Kernel.__cname(freeze)}"
