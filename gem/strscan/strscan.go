@@ -41,7 +41,7 @@ func (sc *scanner) clearMatch() {
 func (sc *scanner) rawString(mrb *rt.MrbState, self rt.Value) string {
 	sv := mrb.GetIV(self, "@string")
 	if sv.IsString() {
-		return sv.String()
+		return view(mrb, sv)
 	}
 	return ""
 }
@@ -60,7 +60,7 @@ func (sc *scanner) encName(mrb *rt.MrbState, self rt.Value) string {
 
 func (sc *scanner) sliceRubyChecked(mrb *rt.MrbState, self rt.Value, start, length int) rt.Value {
 	sv := mrb.GetIV(self, "@string")
-	s := sv.String()
+	s := view(mrb, sv)
 	if start < 0 || start > len(s) {
 		return mrb.NilValue()
 	}
@@ -97,7 +97,7 @@ func isAtCharBoundary(s string, pos int, enc string) bool {
 
 func (sc *scanner) sliceRuby(mrb *rt.MrbState, self rt.Value, start, length int) rt.Value {
 	sv := mrb.GetIV(self, "@string")
-	s := sv.String()
+	s := view(mrb, sv)
 	if start < 0 {
 		start = 0
 	}

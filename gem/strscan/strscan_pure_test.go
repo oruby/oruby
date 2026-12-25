@@ -3,6 +3,8 @@
 package strscan_test
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 
 	_ "github.com/oruby/oruby/gem/regexp"
@@ -56,5 +58,40 @@ func TestStrscanPure(t *testing.T) {
 	eos, err := mrb.Funcall(sc, "eos?")
 	if err != nil || eos.Bool() {
 		t.Fatalf("eos? = %v, %v; want false", eos, err)
+	}
+}
+
+// A scan does not copy the String: csv's parser took 10 s for 25,000 rows.
+func TestStrscanDoesNotCopyPure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	if _, err := mrb.Require("strscan"); err != nil {
+		t.Fatal(err)
+	}
+	const size = 1 << 20
+	sc, err := mrb.Funcall(mrb.ClassGet("StringScanner").Value(), "new", mrb.StrNew(strings.Repeat("ab ", size/3)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	re, err := mrb.Funcall(mrb.ClassGet("Regexp").Value(), "new", mrb.StrNew(`\w+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range 100 {
+		for name, arg := range map[string]pure.Value{"scan": re, "getch": pure.NilValue(), "check": mrb.StrNew("ab")} {
+			args := []pure.Value{arg}
+			if arg.IsNil() {
+				args = nil
+			}
+			if _, err := mrb.Funcall(sc, name, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 2*size {
+		t.Fatalf("300 calls allocated %d bytes", n)
 	}
 }
