@@ -412,6 +412,10 @@ func ioEachCodepoint(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if v, err := rt.Funcall(mrb, self, "binmode?"); err == nil {
 		binary = v.Bool()
 	}
+	if rt.Pure { // its binmode? is always true
+		ext := mrb.GetIV(self, "@external_encoding")
+		binary = !ext.IsNil() && mrb.String(mrb.Call(ext, "to_s")) == "ASCII-8BIT"
+	}
 	for {
 		var cp int
 		if binary {
@@ -434,8 +438,11 @@ func ioEachCodepoint(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if !ok && c[0] >= 0x80 {
 				return mrb.Raise(mrb.EArgumentError(), "invalid byte sequence in UTF-8")
 			}
-			r, _ := utf8.DecodeRune(c)
-			cp = int(r)
+			cp = int(c[0])
+			if len(c) > 1 {
+				r, _ := utf8.DecodeRune(c)
+				cp = int(r)
+			}
 		}
 		mrb.Yield(block, rt.Int(cp))
 		if rt.HasExc(mrb) {

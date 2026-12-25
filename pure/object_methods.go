@@ -579,6 +579,16 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
 			mrb.setBasicIV(&d.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
 		}
+	case MrbTTException:
+		src := self.exc()
+		e := &RException{}
+		*e = *src
+		e.RBasic = RBasic{tt: MrbTTException}
+		e.setClass(mrb.ObjClass(self))
+		dup = mrb.registerObj(&e.RBasic)
+		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
+			mrb.setBasicIV(&e.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
+		}
 	default:
 		return self
 	}

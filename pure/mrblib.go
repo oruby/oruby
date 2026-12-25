@@ -19,7 +19,7 @@ var mrblibBytes []byte
 // and Comparable methods beyond the core. Loaded after mrblib.mrb, before
 // pure's Go methods are defined, so a Go method of the same name wins.
 //
-//go:generate ../mruby/build/host/bin/mrbc -o mrbgems.mrb ../mruby/mrbgems/mruby-array-ext/mrblib/array.rb ../mruby/mrbgems/mruby-hash-ext/mrblib/hash.rb ../mruby/mrbgems/mruby-string-ext/mrblib/string.rb ../mruby/mrbgems/mruby-enum-ext/mrblib/enum.rb ../mruby/mrbgems/mruby-enum-ext/mrblib/array.rb ../mruby/mrbgems/mruby-numeric-ext/mrblib/numeric_ext.rb ../mruby/mrbgems/mruby-range-ext/mrblib/range.rb ../mruby/mrbgems/mruby-symbol-ext/mrblib/symbol.rb ../mruby/mrbgems/mruby-proc-ext/mrblib/proc.rb ../mruby/mrbgems/mruby-object-ext/mrblib/object.rb ../mruby/mrbgems/mruby-compar-ext/mrblib/compar.rb enum_ext.rb
+//go:generate ../mruby/build/host/bin/mrbc -o mrbgems.mrb ../mruby/mrbgems/mruby-array-ext/mrblib/array.rb ../mruby/mrbgems/mruby-hash-ext/mrblib/hash.rb ../mruby/mrbgems/mruby-string-ext/mrblib/string.rb ../mruby/mrbgems/mruby-enum-ext/mrblib/enum.rb ../mruby/mrbgems/mruby-enum-ext/mrblib/array.rb ../mruby/mrbgems/mruby-numeric-ext/mrblib/numeric_ext.rb ../mruby/mrbgems/mruby-range-ext/mrblib/range.rb ../mruby/mrbgems/mruby-symbol-ext/mrblib/symbol.rb ../mruby/mrbgems/mruby-proc-ext/mrblib/proc.rb ../mruby/mrbgems/mruby-object-ext/mrblib/object.rb ../mruby/mrbgems/mruby-compar-ext/mrblib/compar.rb enum_ext.rb core_more.rb
 //go:embed mrbgems.mrb
 var mrbgemsBytes []byte
 
@@ -95,7 +95,7 @@ func (mrb *MrbState) loadMrbgems() {
 		// (__min, __fill_exec, ...) is dropped: the inherited one stays
 		var toDrop []MrbSym
 		c.mt.each(func(k MrbSym, m Method) {
-			if _, had := saved[i][k]; had || m.Proc == nil || m.Proc.irep == nil {
+			if old, had := saved[i][k]; had && !rubyMethod(old) || m.Proc == nil || m.Proc.irep == nil {
 				return
 			}
 			if h := mrb.missingHelper(c, m.Proc.irep); h != "" {
@@ -107,10 +107,17 @@ func (mrb *MrbState) loadMrbgems() {
 			c.mt.del(k)
 		}
 		for k, m := range saved[i] {
+			// a gem's own Ruby version of a Ruby method of mrblib stays
+			// (Enumerable#any?(pattern) in enum-ext)
+			if now, ok := c.mt.get(k); ok && rubyMethod(m) && rubyMethod(now) {
+				continue
+			}
 			mrb.DefineMethodRaw(c, k, m)
 		}
 	}
 }
+
+func rubyMethod(m Method) bool { return m.Proc != nil && m.Proc.irep != nil }
 
 // missingHelper is the first internal helper (a __name method) ir or its
 // blocks call that no core class defines (for instances of c, Array, Hash,
@@ -124,7 +131,7 @@ func (mrb *MrbState) missingHelper(c *RClass, ir *Irep) string {
 		found := false
 		// on the receiver's class, or on another core class (enum-ext calls
 		// x.__svalue on a block's Array), or Integer.__ensure
-		for _, k := range []*RClass{c, mrb.arrayClass, mrb.hashClass, mrb.stringClass, mrb.objectClass, mrb.ClassOf(mrb.integerClass.Value())} {
+		for _, k := range []*RClass{c, mrb.arrayClass, mrb.hashClass, mrb.stringClass, mrb.objectClass, mrb.ClassOf(mrb.integerClass.Value()), mrb.ClassOf(mrb.rangeClass.Value())} {
 			if m, _ := mrb.FindMethod(k, sym); m.Defined() {
 				found = true
 				break

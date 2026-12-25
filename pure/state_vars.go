@@ -337,6 +337,18 @@ func (mrb *MrbState) constMissing(base *RClass, k MrbSym) (Value, error) {
 	return nilValue, mrb.uninitializedConstant(base, k)
 }
 
+// constPrivate is what c::k gives for a private constant: const_missing's
+// answer or a NameError.
+func (mrb *MrbState) constPrivate(c *RClass, k MrbSym) (Value, error) {
+	if m, _ := mrb.FindMethod(mrb.ClassOf(c.Value()), mrb.sym.constMissing); m.Defined() && m.rubyCode() {
+		return mrb.constMissing(c, k)
+	}
+	exc := mrb.newExc(mrb.nameError, "private constant "+mrb.ClassName(c)+"::"+mrb.Name(k)+" referenced")
+	_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(k))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), c.Value())
+	return nilValue, mrb.rubyError(exc.basic())
+}
+
 // uninitializedConstant is the NameError for a missing base::k, with the
 // name and receiver MRI gives it.
 func (mrb *MrbState) uninitializedConstant(base *RClass, k MrbSym) error {

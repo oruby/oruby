@@ -98,6 +98,7 @@ func init() {
 		t.DefineMethod("to_a", timeToA, mrb.ArgsNone())
 		t.DefineMethod("strftime", timeStrftime, mrb.ArgsReq(1))
 		t.DefineMethodV("utc_offset", timeUTCOffset, mrb.ArgsNone())
+		initMore(mrb, t)
 		t.DefineAlias("gmt_offset", "utc_offset")
 		t.DefineAlias("gmtoff", "utc_offset")
 

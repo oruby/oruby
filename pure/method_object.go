@@ -3,6 +3,7 @@ package pure
 import (
 	"cmp"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -414,6 +415,40 @@ func (mrb *MrbState) initMethodObject() {
 		d, _ := mrb.DataGetInterface(self).(*boundMethodData)
 		return d
 	}
+	// the same method: the same code, whatever name it was looked up by
+	sameCode := func(a, b Method) bool {
+		if a.Proc != nil || b.Proc != nil {
+			return a.Proc == b.Proc || a.Proc != nil && b.Proc != nil && a.Proc.irep != nil && a.Proc.irep == b.Proc.irep
+		}
+		return reflect.ValueOf(a.Func).Pointer() == reflect.ValueOf(b.Func).Pointer()
+	}
+	bmEq := func(mrb *MrbState, self Value) Value {
+		a, b := getM(self), getM(mrb.GetArgsFirst())
+		return BoolValue(b != nil && a.recv.Identical(b.recv) && a.owner == b.owner && a.mid == b.mid && sameCode(a.m, b.m))
+	}
+	umEq := func(mrb *MrbState, self Value) Value {
+		a, b := getUM(self), getUM(mrb.GetArgsFirst())
+		return BoolValue(b != nil && a.owner == b.owner && a.mid == b.mid && sameCode(a.m, b.m))
+	}
+	for _, name := range []string{"==", "eql?"} {
+		mCls.DefineMethodV(name, bmEq, ArgsReq(1))
+		umCls.DefineMethodV(name, umEq, ArgsReq(1))
+	}
+	mHash := func(owner *RClass, mid MrbSym, recv Value) Value {
+		h := int64(mid)*1000003 ^ int64(classIDOf(owner))<<20
+		if b := recv.basic(); b != nil {
+			h ^= int64(mrb.ObjID(recv)) * 31
+		} else if recv.IsInt() {
+			h ^= recv.Int() * 31
+		}
+		return IntValue(h & (1<<61 - 1))
+	}
+	mCls.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
+		return mHash(getM(self).owner, getM(self).mid, getM(self).recv)
+	}, ArgsNone())
+	umCls.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
+		return mHash(getUM(self).owner, getUM(self).mid, nilValue)
+	}, ArgsNone())
 	mCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value {
 		return SymbolValue(getM(self).mid)
 	}, ArgsNone())

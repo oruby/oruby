@@ -409,7 +409,17 @@ func (mrb *MrbState) Exc() Value { return objValue(mrb.exc) }
 func (mrb *MrbState) ClearExc() { mrb.exc = nil }
 
 func (mrb *MrbState) frozenErr(v Value) error {
-	return mrb.errorf(mrb.frozenError, "can't modify frozen %s: %s", mrb.ClassName(mrb.ObjClass(v)), mrb.inspectString(v))
+	exc := mrb.newExc(mrb.frozenError, fmt.Sprintf("can't modify frozen %s: %s", mrb.ClassName(mrb.ObjClass(v)), mrb.inspectString(v)))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), v)
+	return mrb.rubyError(exc.basic())
+}
+
+// keyErr is the KeyError for a missing key of recv, with #receiver and #key.
+func (mrb *MrbState) keyErr(recv, key Value) error {
+	exc := mrb.newExc(mrb.keyError, "key not found: "+mrb.inspectString(key))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), recv)
+	_ = mrb.IVSet(exc, mrb.Intern("@key"), key)
+	return mrb.rubyError(exc.basic())
 }
 
 func (mrb *MrbState) argnumError(given, req int) error {

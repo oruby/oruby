@@ -213,6 +213,12 @@ func StrInspect(b []byte) string {
 	return quoteRubyString(b, false, false)
 }
 
+// noPrint: control, private use and noncharacters, which #inspect escapes.
+func noPrint(r rune) bool {
+	return r < 0xa0 || r == 0x2028 || r == 0x2029 || r >= 0xe000 && r <= 0xf8ff || r >= 0xf0000 ||
+		r&0xfffe == 0xfffe || r >= 0xfdd0 && r <= 0xfdef
+}
+
 func quoteRubyString(b []byte, dump, binary bool) string {
 	var sb strings.Builder
 	sb.WriteByte('"')
@@ -251,8 +257,20 @@ func quoteRubyString(b []byte, dump, binary bool) string {
 			}
 		default:
 			switch {
-			case r == utf8.RuneError && n == 1, binary && c >= 0x80, r < 0x20, r == 0x7f:
+			case r == utf8.RuneError && n == 1, binary && c >= 0x80:
 				fmt.Fprintf(&sb, "\\x%02X", c)
+			case r < 0x20, r == 0x7f:
+				if binary || dump {
+					fmt.Fprintf(&sb, "\\x%02X", c)
+				} else {
+					fmt.Fprintf(&sb, "\\u%04X", c)
+				}
+			case !dump && r > 0x7e && noPrint(r):
+				if r > 0xffff {
+					fmt.Fprintf(&sb, "\\u{%X}", r)
+				} else {
+					fmt.Fprintf(&sb, "\\u%04X", r)
+				}
 			case dump && r > 0xffff:
 				fmt.Fprintf(&sb, "\\u{%X}", r)
 			case dump && r > 0x7f:

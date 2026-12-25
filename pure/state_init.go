@@ -116,6 +116,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initMethodObject()
 	mrb.initProcess()
 	mrb.initMath()
+	mrb.initCoreMore()
 	mrb.initGC()
 	mrb.initObjectSpace()
 	mrb.initPrism()

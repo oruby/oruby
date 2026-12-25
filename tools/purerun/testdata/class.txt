@@ -1,0 +1,5 @@
+allocate: skips initialize => "[CBase, nil]"
+attached_object: singleton class => "true"
+new: calls initialize => "42"
+subclasses: direct => "[CSub]"
+superclass: basic => "[CBase, nil]"

@@ -4,8 +4,10 @@ package process
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
+	"syscall"
 
 	"github.com/oruby/oruby/pure"
 )
@@ -58,6 +60,14 @@ var leftWaits struct {
 // waitChild is wait4 for a Ruby thread; interrupted is what a signal's
 // handler raised.
 func waitChild(mrb *pure.MrbState, pid, flags int) (got int, raw waitStatus, err, interrupted error) {
+	defer func() {
+		switch {
+		case got > 0 && (raw.Exited() || raw.Signaled()):
+			forgetChild(got)
+		case errors.Is(err, syscall.ECHILD) && pid > 0:
+			forgetChild(pid)
+		}
+	}()
 	leftWaits.Lock()
 	var w *childWait
 	for i, l := range leftWaits.list {

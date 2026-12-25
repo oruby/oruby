@@ -56,6 +56,7 @@ func TrackChild(pid int) {
 
 // leaveChild leaves a started child for Process.wait to reap.
 func leaveChild(p *os.Process) {
+	noteChild(p.Pid)
 	TrackChild(p.Pid)
 	_ = p.Release()
 }

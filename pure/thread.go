@@ -71,6 +71,8 @@ type threadScheduler struct {
 	stopClass *RClass
 	// noReportExc is Thread.report_on_exception = false
 	noReportExc bool
+	// abortExc is Thread.abort_on_exception
+	abortExc bool
 	// tickStop stops the time-slice ticker (startSliceTicker), which runs
 	// while there are threads besides the main one; sliceStart is when the
 	// running thread got the interpreter (Unix nanoseconds)
@@ -436,6 +438,16 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 		_ = mrb.SetIV(self, "@__report_exc", v)
 		return v
 	}, ArgsReq(1))
+	// abort_on_exception, of the class or one thread: its error is raised in
+	// the main thread
+	threadCls.DefineClassMethodV("abort_on_exception", func(mrb *MrbState, _ Value) Value {
+		return BoolValue(mrb.threads.abortExc)
+	}, ArgsNone())
+	threadCls.DefineClassMethodV("abort_on_exception=", func(mrb *MrbState, _ Value) Value {
+		v := mrb.GetArgsFirst()
+		mrb.threads.abortExc = v.Truthy()
+		return v
+	}, ArgsReq(1))
 	threadCls.DefineMethodV("abort_on_exception", func(mrb *MrbState, self Value) Value {
 		return BoolValue(mrb.GetIV(self, "@__abort_exc").Truthy())
 	}, ArgsNone())
@@ -507,6 +519,9 @@ func (mrb *MrbState) runThread(t *rubyThread, body *RProc, args []Value, kw Valu
 		}
 		if t.err != nil && mrb.GetIV(t.obj, "@__report_exc").Truthy() {
 			fmt.Fprintf(os.Stderr, "#<Thread:0x%016x run> terminated with exception (report_on_exception is true):\n%s\n", uint64(t.obj), t.err)
+		}
+		if t.err != nil && (mrb.threads.abortExc || mrb.GetIV(t.obj, "@__abort_exc").Truthy()) && mrb.threads.main.raised == nil {
+			mrb.threads.main.raised = t.err
 		}
 		next := mrb.threads.finish(t)
 		next.turn <- struct{}{}

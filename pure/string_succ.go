@@ -166,7 +166,7 @@ func (mrb *MrbState) initStringSucc(sc *RClass) {
 	}
 	succBang := func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		self.str().b = strSucc(self.str().b, !StrBinary(self))
 		return self

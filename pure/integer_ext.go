@@ -57,6 +57,10 @@ func (mrb *MrbState) initIntegerExt() {
 		return norm(mrb, z.Not(z))
 	}, ArgsNone())
 	mrb.DefineMethodV(ic, "[]", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if len(a) == 2 || a[0].Type() == MrbTTRange {
+			return intBits(mrb, self, a)
+		}
 		n, err := intArg(mrb, mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -77,7 +81,7 @@ func (mrb *MrbState) initIntegerExt() {
 		}
 		t := new(big.Int).Not(z) // -z-1 >= 0: bit of z is the inverse
 		return IntValue(int64(1 - t.Bit(int(n.Int64()))))
-	}, ArgsReq(1))
+	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(ic, "bit_length", func(mrb *MrbState, self Value) Value {
 		if self.IsInt() {
 			v := self.Int()
@@ -224,4 +228,49 @@ func (mrb *MrbState) initIntegerExt() {
 		}
 		return r
 	}, ArgsReq(1))
+}
+
+// intBits is int[at, len] and int[range]: those bits as an Integer.
+// Port of: numeric.c (int_aref2, rb_int_aref1) of MRI 4.1.
+func intBits(mrb *MrbState, self Value, a []Value) Value {
+	x, count, open := new(big.Int).Set(toBig(self)), int64(0), false
+	var at int64
+	var err error
+	if len(a) == 2 {
+		if at, err = mrb.implicitInt(a[0]); err == nil {
+			count, err = mrb.implicitInt(a[1])
+		}
+	} else {
+		r := a[0].rng()
+		end := int64(0)
+		if !r.end.IsNil() {
+			if end, err = mrb.implicitInt(r.end); r.excl {
+				end--
+			}
+		}
+		switch {
+		case err != nil:
+		case r.beg.IsNil():
+			mask := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(max(end+1, 0))), big.NewInt(1))
+			if mask.And(mask, x).Sign() != 0 {
+				return mrb.Raise(mrb.argumentError, "The beginless range for Integer#[] results in infinity")
+			}
+			return IntValue(0)
+		default:
+			at, err = mrb.implicitInt(r.beg)
+			count, open = end-at+1, r.end.IsNil() || end < at
+		}
+	}
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if at < 0 {
+		x.Lsh(x, uint(-at))
+	} else {
+		x.Rsh(x, uint(at))
+	}
+	if !open && count >= 0 {
+		x.And(x, new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(count)), big.NewInt(1)))
+	}
+	return mrb.bigValue(x)
 }

@@ -270,7 +270,7 @@ func (mrb *MrbState) initHash() {
 			v, _ := mrb.yieldOrRaise(b, a[0])
 			return v
 		}
-		return mrb.Raisef(mrb.keyError, "key not found: %s", mrb.inspectString(a[0]))
+		return mrb.RaiseError(mrb.keyErr(self, a[0]))
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodRaw(hc, mrb.Intern("key?"), Method{Func: func(mrb *MrbState, self Value) Value {
 		_, ok := self.hash().get(mrb, mrb.GetArgsFirst())
@@ -278,6 +278,7 @@ func (mrb *MrbState) initHash() {
 	}, Aspec: ArgsReq(1), special: methodHashKeyP})
 	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("has_key?")), SymbolValue(mrb.Intern("key?")))
 	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("include?")), SymbolValue(mrb.Intern("key?")))
+	mrb.Funcall(hc.Value(), "alias_method", SymbolValue(mrb.Intern("member?")), SymbolValue(mrb.Intern("key?")))
 	hasVal := func(mrb *MrbState, self Value) Value {
 		target := mrb.GetArgsFirst()
 		found := false
@@ -330,7 +331,7 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodV(hc, "delete", func(mrb *MrbState, self Value) Value {
 		key := mrb.GetArgsFirst()
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		v, found := self.hash().delete(mrb, key)
 		if found {
@@ -351,7 +352,7 @@ func (mrb *MrbState) initHash() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(hc, "shift", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		h := self.hash()
 		var fk, fv Value
@@ -362,21 +363,14 @@ func (mrb *MrbState) initHash() {
 			return false
 		})
 		if !found {
-			if h.defProc != nil {
-				v, err := mrb.CallProc(h.defProc, h.defProc.Value(), []Value{self, nilValue}, nil)
-				if err != nil {
-					return mrb.RaiseError(err)
-				}
-				return v
-			}
-			return h.ifnone
+			return nilValue // not the default, since Ruby 3.2
 		}
 		h.delete(mrb, fk)
 		return mrb.aryValue([]Value{fk, fv})
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "__merge", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		h := self.hash()
 		for _, other := range mrb.GetArgs() {
@@ -392,7 +386,7 @@ func (mrb *MrbState) initHash() {
 	}, ArgsAny())
 	hashMergeInto := func(mrb *MrbState, self Value, args []Value, blk Value) Value {
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		h := self.hash()
 		var err error
@@ -431,7 +425,7 @@ func (mrb *MrbState) initHash() {
 	}, ArgsAny())
 	mrb.DefineMethodV(hc, "replace", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen Hash")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		other, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTHash, "Hash", "to_hash")
 		if err != nil {
@@ -488,8 +482,18 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodV(hc, "values_at", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		out := make([]Value, len(args))
+		h := self.hash()
 		for i, k := range args {
-			out[i] = mrb.HashGet(self, k)
+			if v, ok := h.get(mrb, k); ok {
+				out[i] = v
+				continue
+			}
+			v, err := mrb.Funcall(self, "default", k)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			mrb.GCProtect(v)
+			out[i] = v
 		}
 		return mrb.aryValue(out)
 	}, ArgsAny())

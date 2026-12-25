@@ -106,6 +106,23 @@ func (mrb *MrbState) initRange() {
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(rc, "end", func(mrb *MrbState, self Value) Value { return self.rng().end }, ArgsNone())
 	mrb.DefineMethodV(rc, "exclude_end?", func(mrb *MrbState, self Value) Value { return BoolValue(self.rng().excl) }, ArgsNone())
+	rangeEql := func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if other.Type() != MrbTTRange || self.rng().excl != other.rng().excl {
+			return falseValue
+		}
+		a, b := self.rng(), other.rng()
+		for _, p := range [][2]Value{{a.beg, b.beg}, {a.end, b.end}} {
+			eq, err := mrb.Funcall(p[0], "eql?", p[1])
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !eq.Truthy() {
+				return falseValue
+			}
+		}
+		return trueValue
+	}
 	rangeEq := func(mrb *MrbState, self Value) Value {
 		other := mrb.GetArgsFirst()
 		if other.Type() != MrbTTRange {
@@ -126,7 +143,7 @@ func (mrb *MrbState) initRange() {
 		return TrueValue()
 	}
 	mrb.DefineMethodV(rc, "==", rangeEq, ArgsReq(1))
-	mrb.DefineMethodV(rc, "eql?", rangeEq, ArgsReq(1))
+	mrb.DefineMethodV(rc, "eql?", rangeEql, ArgsReq(1))
 	mrb.DefineMethodV(rc, "each", func(mrb *MrbState, self Value) Value {
 		r := self.rng()
 		blk := mrb.iterBlock()
@@ -155,7 +172,7 @@ func (mrb *MrbState) initRange() {
 	}, ArgsNone())
 	mrb.DefineMethodV(rc, "include?", rangeInclude, ArgsReq(1))
 	mrb.DefineMethodV(rc, "member?", rangeInclude, ArgsReq(1))
-	mrb.DefineMethodV(rc, "cover?", rangeInclude, ArgsReq(1))
+	mrb.DefineMethodV(rc, "cover?", rangeCover, ArgsReq(1))
 	mrb.DefineMethodV(rc, "===", rangeInclude, ArgsReq(1))
 	inspect := func(mrb *MrbState, self Value) Value {
 		r := self.rng()
@@ -311,6 +328,57 @@ func rangeNumToA(mrb *MrbState, self Value) Value {
 		}
 	}
 	return nilValue
+}
+
+// rangeCover is Range#cover?: a value, or a Range that lies within self.
+// Port of: range.c (r_cover_range_p) of MRI 4.1.
+func rangeCover(mrb *MrbState, self Value) Value {
+	v := mrb.GetArgsFirst()
+	if v.Type() != MrbTTRange {
+		return rangeInclude(mrb, self)
+	}
+	r, o := self.rng(), v.rng()
+	fail := func(err error) Value {
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return falseValue
+	}
+	if !o.beg.IsNil() && !o.end.IsNil() { // an empty Range is in none
+		if c, ok, err := mrb.rangeCmp(o.beg, o.end); err != nil || !ok || c > 0 || c == 0 && o.excl {
+			return fail(err)
+		}
+	}
+	if !r.beg.IsNil() {
+		if o.beg.IsNil() {
+			return falseValue
+		}
+		if c, ok, err := mrb.rangeCmp(r.beg, o.beg); err != nil || !ok || c > 0 {
+			return fail(err)
+		}
+	}
+	if r.end.IsNil() {
+		return trueValue
+	}
+	if o.end.IsNil() {
+		return falseValue
+	}
+	c, ok, err := mrb.rangeCmp(o.end, r.end)
+	if err != nil || !ok {
+		return fail(err)
+	}
+	if c < 0 || c == 0 && (!r.excl || o.excl) {
+		return trueValue
+	}
+	// (1..5) covers (1...6): the last Integer decides
+	if o.excl && o.end.IsInt() && o.beg.IsInt() {
+		c, ok, err := mrb.rangeCmp(IntValue(o.end.Int()-1), r.end)
+		if err != nil || !ok {
+			return fail(err)
+		}
+		return BoolValue(c < 0 || c == 0 && !r.excl)
+	}
+	return falseValue
 }
 
 func rangeInclude(mrb *MrbState, self Value) Value {

@@ -334,10 +334,16 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 		}
 		v, err := mrb.Funcall(self, "[]", args[0])
 		if err != nil {
+			if e := mrb.errExc(err); mrb.ObjIsKindOf(objValue(e), mrb.nameError) && !mrb.ObjIsKindOf(objValue(e), mrb.noMethodError) {
+				return nilValue // no such member
+			}
 			return mrb.RaiseError(err)
 		}
 		if len(args) == 1 || v.IsNil() {
 			return v
+		}
+		if !mrb.RespondTo(v, mrb.Intern("dig")) {
+			return mrb.Raisef(mrb.typeError, "%s does not have #dig method", mrb.ClassName(mrb.ObjClass(v)))
 		}
 		r, err := mrb.FuncallArgv(v, mrb.Intern("dig"), args[1:], nil)
 		if err != nil {

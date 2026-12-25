@@ -6,6 +6,7 @@ package pure
 import (
 	"bytes"
 	"encoding/hex"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -184,9 +185,17 @@ func (mrb *MrbState) initString() {
 		return v
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "*", func(mrb *MrbState, self Value) Value {
-		n := mrb.GetArgsFirst().Int()
+		n, err := mrb.implicitInt(mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
 		if n < 0 {
 			return mrb.Raise(mrb.argumentError, "negative argument")
+		}
+		if l := int64(len(self.str().b)); l > 0 && n > math.MaxInt64/l {
+			return mrb.Raise(mrb.argumentError, "argument too big")
+		} else if l*n > 1<<40 {
+			return mrb.Raise(mrb.ClassGet("NoMemoryError"), "failed to allocate memory")
 		}
 		v := mrb.strValue(bytes.Repeat(self.str().b, int(n)))
 		v.str().flags |= self.str().flags & strEncodingMask
@@ -252,7 +261,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "upcase!", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		if args := mrb.GetArgs(); len(args) > 0 {
 			return mrb.strCaseOptsBang(self, args, true)
@@ -275,7 +284,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "downcase!", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		if args := mrb.GetArgs(); len(args) > 0 {
 			return mrb.strCaseOptsBang(self, args, false)
@@ -462,16 +471,27 @@ func (mrb *MrbState) initString() {
 		return self
 	}, ArgsOpt(1))
 	splitLines := func(mrb *MrbState, self Value) ([]Value, error) {
-		sep := "\n"
-		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
-			sep = a[0].String()
+		sep, chomp := "\n", false
+		if kw := mrb.KeywordArgsValue(); kw.IsHash() {
+			chomp = mrb.HashGet(kw, SymbolValue(mrb.Intern("chomp"))).Truthy()
 		}
 		s := self.String()
+		if a := mrb.positionalArgs(); len(a) > 0 {
+			if a[0].IsNil() {
+				return []Value{mrb.strDerive(self, []byte(s))}, nil
+			}
+			v, err := mrb.convertType(a[0], MrbTTString, "String", "to_str")
+			if err != nil {
+				return nil, err
+			}
+			sep = v.String()
+		}
 		if s == "" {
 			return nil, nil
 		}
-		if sep == "" {
-			return []Value{self}, nil
+		para := sep == "" // paragraphs: two newlines or more end one
+		if para {
+			sep = "\n\n"
 		}
 		var out []Value
 		for len(s) > 0 {
@@ -481,8 +501,18 @@ func (mrb *MrbState) initString() {
 				break
 			}
 			end := idx + len(sep)
-			out = append(out, mrb.strDerive(self, []byte(s[:end])))
+			line := s[:end]
+			if chomp {
+				line = s[:idx]
+				if sep == "\n" {
+					line = strings.TrimSuffix(line, "\r")
+				}
+			}
 			s = s[end:]
+			if para {
+				s = strings.TrimLeft(s, "\n")
+			}
+			out = append(out, mrb.strDerive(self, []byte(line)))
 		}
 		return out, nil
 	}
@@ -500,7 +530,7 @@ func (mrb *MrbState) initString() {
 			return self
 		}
 		return mrb.aryValue(lines)
-	}, ArgsOpt(1))
+	}, ArgsOpt(1)|ArgsKey(1, false))
 	mrb.DefineMethodV(sc, "each_line", func(mrb *MrbState, self Value) Value {
 		lines, err := splitLines(mrb, self)
 		if err != nil {
@@ -508,7 +538,7 @@ func (mrb *MrbState) initString() {
 		}
 		blk := mrb.iterBlock()
 		if blk.IsNil() {
-			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each_line")))
+			v, err := mrb.FuncallArgvKw(self, mrb.Intern("to_enum"), append([]Value{SymbolValue(mrb.Intern("each_line"))}, mrb.positionalArgs()...), mrb.KeywordArgsValue(), nil)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -520,7 +550,7 @@ func (mrb *MrbState) initString() {
 			}
 		}
 		return self
-	}, ArgsOpt(1))
+	}, ArgsOpt(1)|ArgsKey(1, false))
 	mrb.DefineMethodV(sc, "%", func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
 		var fargs []Value
@@ -1122,6 +1152,52 @@ func (mrb *MrbState) initString() {
 		}
 		return mrb.Value(names)
 	}, ArgsNone())
+	encCls.DefineClassMethod("list", func(mrb *MrbState, _ Value) MrbValue {
+		out := []Value{utf8Enc, binEnc, usAsciiEnc, gb18030Enc, utf16BEEnc, utf16LEEnc, utf16Enc, utf32BEEnc, utf32LEEnc, utf32Enc,
+			iso2022JpEnc, eucJpEnc, sjisEnc, windows31JEnc, utf7Enc}
+		return mrb.aryValue(append(out, sbObjs...))
+	}, ArgsNone())
+	// encAliases are the names of an encoding besides its own
+	encAliases := func(name string) []string {
+		switch name {
+		case "UTF-8":
+			return []string{"CP65001"}
+		case "ASCII-8BIT":
+			return []string{"BINARY"}
+		case "US-ASCII":
+			return []string{"ASCII"}
+		case "EUC-JP":
+			return []string{"eucJP"}
+		case "Windows-31J":
+			return []string{"CP932", "csWindows31J", "SJIS", "PCK"}
+		}
+		if i, ok := sbByName[strings.ToUpper(name)]; ok {
+			return sbEncodings[i].aliases
+		}
+		return nil
+	}
+	encCls.DefineMethod("names", func(mrb *MrbState, self Value) MrbValue {
+		name := mrb.GetIV(self, "@name").String()
+		names := append([]string{name}, encAliases(name)...)
+		if self == encFind("locale") {
+			names = append(names, "locale", "external", "filesystem")
+		}
+		return mrb.Value(names)
+	}, ArgsNone())
+	encCls.DefineClassMethod("aliases", func(mrb *MrbState, _ Value) MrbValue {
+		h := mrb.HashNew()
+		names := []string{"UTF-8", "ASCII-8BIT", "US-ASCII", "EUC-JP", "Windows-31J"}
+		for _, e := range sbEncodings {
+			names = append(names, e.name)
+		}
+		for _, n := range names {
+			for _, a := range encAliases(n) {
+				mrb.HashSet(h, mrb.StrNew(a), mrb.StrNew(n))
+			}
+		}
+		mrb.HashSet(h, mrb.StrNew("locale"), mrb.StrNew("UTF-8"))
+		return h
+	}, ArgsNone())
 	defaultExt := utf8Enc
 	defaultInt := nilValue
 	encCls.DefineClassMethod("default_external", func(mrb *MrbState, _ Value) MrbValue { return defaultExt }, ArgsNone())
@@ -1596,7 +1672,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsReq(3))
 	mrb.DefineMethodV(sc, "replace", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTString {
@@ -1747,7 +1823,7 @@ func strSubReplace(mrb *MrbState, self Value) Value {
 
 func strAset(mrb *MrbState, self Value) Value {
 	if self.basic().frozen {
-		return mrb.Raise(mrb.frozenError, "can't modify frozen String")
+		return mrb.RaiseError(mrb.frozenErr(self))
 	}
 	a := mrb.GetArgs()
 	val := a[len(a)-1]

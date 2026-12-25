@@ -318,7 +318,7 @@ func (mrb *MrbState) initModuleAndClass() {
 			if x.iv != nil {
 				for _, s := range x.iv.keys() {
 					name := mrb.Name(s)
-					if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' && !seen[s] {
+					if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' && !seen[s] && !x.privConst[s] {
 						seen[s] = true
 						out = append(out, SymbolValue(s))
 					}
@@ -478,7 +478,30 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "private", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPrivate) }, ArgsAny())
 	mrb.DefineMethodV(mc, "public", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPublic) }, ArgsAny())
 	mrb.DefineMethodV(mc, "protected", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisProtected) }, ArgsAny())
-	mrb.DefineMethodV(mc, "private_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
+	for _, private := range []bool{true, false} {
+		name := "public_constant"
+		if private {
+			name = "private_constant"
+		}
+		mrb.DefineMethodV(mc, name, func(mrb *MrbState, self Value) Value {
+			c := self.class()
+			for _, a := range mrb.GetArgs() {
+				k := mrb.symArg(a)
+				if _, ok := c.iv.get(k); !ok && mrb.autoloads[c][k] == "" {
+					return mrb.RaiseError(mrb.errorf(mrb.nameError, "constant %s not defined", mrb.constPath(c, k)))
+				}
+				switch {
+				case !private:
+					delete(c.privConst, k)
+				case c.privConst == nil:
+					c.privConst = map[MrbSym]bool{k: true}
+				default:
+					c.privConst[k] = true
+				}
+			}
+			return self
+		}, ArgsAny())
+	}
 	mrb.DefineMethodV(mc, "deprecate_constant", func(mrb *MrbState, self Value) Value { return self }, ArgsAny())
 	mrb.DefineMethodV(mc, "ruby2_keywords", func(mrb *MrbState, self Value) Value {
 		c := self.class()

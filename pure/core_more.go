@@ -1,0 +1,385 @@
+// Core methods beyond mruby's: Integer.sqrt, Float and Rational arithmetic,
+// Hash#assoc, Module#included_modules, Encoding.list, Thread#fetch, ...
+// Port of: numeric.c, rational.c, hash.c, class.c, encoding.c, thread.c,
+// math.c of MRI 4.1.
+
+package pure
+
+import (
+	"math"
+	"math/big"
+)
+
+func (mrb *MrbState) initCoreMore() {
+	mrb.initNumericMore()
+	mrb.initRationalMore()
+
+	hc := mrb.hashClass
+	pairBy := func(at int) func(mrb *MrbState, self Value) Value {
+		return func(mrb *MrbState, self Value) Value {
+			want := mrb.GetArgsFirst()
+			for _, kv := range RHashEntries(self) {
+				eq, err := mrb.enumEq(kv[at], want)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if eq {
+					return mrb.AryNewFromValues(kv[0], kv[1])
+				}
+			}
+			return nilValue
+		}
+	}
+	mrb.DefineMethodV(hc, "assoc", pairBy(0), ArgsReq(1))
+	mrb.DefineMethodV(hc, "rassoc", pairBy(1), ArgsReq(1))
+	mrb.DefineMethodV(hc, "rehash", func(mrb *MrbState, self Value) Value {
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		self.hash().rehash(mrb)
+		return self
+	}, ArgsNone())
+
+	mc := mrb.moduleClass
+	mrb.DefineMethodV(mc, "included_modules", func(mrb *MrbState, self Value) Value {
+		var out []Value
+		for _, c := range mrb.Ancestors(self.class()) {
+			if v := c.Value(); v.Type() == MrbTTModule && v != self {
+				out = append(out, v)
+			}
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(mc, "remove_class_variable", func(mrb *MrbState, self Value) Value {
+		k, c := mrb.symArg(mrb.GetArgsFirst()), self.class()
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		if v, ok := c.iv.del(mrb, k); ok {
+			return v
+		}
+		return mrb.RaiseError(mrb.errorf(mrb.nameError, "class variable %s not defined for %s", mrb.Name(k), mrb.ClassName(c)))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(mrb.procClass, "ruby2_keywords", func(mrb *MrbState, self Value) Value {
+		self.proc().r2kw = true
+		return self
+	}, ArgsNone())
+	mrb.DefineModuleFunctionV(mrb.kernelModule, "global_variables", func(mrb *MrbState, self Value) Value {
+		var out []Value
+		for _, k := range mrb.globals.keys() {
+			out = append(out, SymbolValue(k))
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.symbolClass, "encoding", func(mrb *MrbState, self Value) Value {
+		s := mrb.Name(self.Sym())
+		name := "US-ASCII"
+		for i := 0; i < len(s); i++ {
+			if s[i] >= 0x80 {
+				name = "UTF-8"
+				break
+			}
+		}
+		v, err := mrb.Funcall(mrb.ClassGet("Encoding").Value(), "find", mrb.StrNew(name))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsNone())
+
+	mm := mrb.DefineModule("Math")
+	mrb.DefineModuleFunctionV(mm, "gamma", func(mrb *MrbState, self Value) Value {
+		x, ok := mathArgFloat(mrb, mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		if x == 0 {
+			return FloatValue(math.Copysign(math.Inf(1), x))
+		}
+		if math.IsInf(x, -1) || x < 0 && x == math.Floor(x) {
+			return mathDomainError(mrb, "gamma")
+		}
+		if x == math.Floor(x) && x <= 23 { // exact, as MRI's table
+			f := 1.0
+			for i := 2.0; i < x; i++ {
+				f *= i
+			}
+			return FloatValue(f)
+		}
+		return FloatValue(math.Gamma(x))
+	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(mm, "lgamma", func(mrb *MrbState, self Value) Value {
+		x, ok := mathArgFloat(mrb, mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		if math.IsInf(x, -1) {
+			return mathDomainError(mrb, "lgamma")
+		}
+		if x == 0 {
+			sign := int64(1)
+			if math.Signbit(x) {
+				sign = -1
+			}
+			return mrb.AryNewFromValues(FloatValue(math.Inf(1)), IntValue(sign))
+		}
+		f, sign := math.Lgamma(x)
+		return mrb.AryNewFromValues(FloatValue(f), IntValue(int64(sign)))
+	}, ArgsReq(1))
+}
+
+// simplestBetween is the rational of the smallest denominator in [a, b],
+// 0 < a <= b (nurat_rationalize_internal).
+func simplestBetween(a, b *big.Rat) *big.Rat {
+	one := big.NewRat(1, 1)
+	c := new(big.Rat).SetInt(ratRound(a, "ceil"))
+	if c.Cmp(b) <= 0 {
+		return c
+	}
+	k := new(big.Rat).Sub(c, one)
+	r := simplestBetween(
+		new(big.Rat).Inv(new(big.Rat).Sub(b, k)),
+		new(big.Rat).Inv(new(big.Rat).Sub(a, k)))
+	return k.Add(k, r.Inv(r))
+}
+
+// ratNear is the simplest rational within e of x.
+func ratNear(x, e *big.Rat) *big.Rat {
+	if x.Sign() < 0 {
+		r := ratNear(new(big.Rat).Neg(x), e)
+		return r.Neg(r)
+	}
+	e = new(big.Rat).Abs(e)
+	a, b := new(big.Rat).Sub(x, e), new(big.Rat).Add(x, e)
+	switch {
+	case a.Cmp(b) == 0:
+		return x
+	case a.Sign() <= 0:
+		return new(big.Rat)
+	}
+	return simplestBetween(a, b)
+}
+
+// floatRationalize is the simplest rational that is f as a Float.
+func floatRationalize(f float64) *big.Rat {
+	if f < 0 {
+		r := floatRationalize(-f)
+		return r.Neg(r)
+	}
+	frac, exp := math.Frexp(f)
+	m := new(big.Int).SetInt64(int64(math.Ldexp(frac, 53)))
+	if exp -= 53; m.Sign() == 0 || exp >= 0 {
+		return new(big.Rat).SetInt(m.Lsh(m, uint(max(exp, 0))))
+	}
+	two := new(big.Int).Lsh(m, 1)
+	den := new(big.Int).Lsh(big.NewInt(1), uint(1-exp))
+	return simplestBetween(
+		new(big.Rat).SetFrac(new(big.Int).Sub(two, big.NewInt(1)), den),
+		new(big.Rat).SetFrac(new(big.Int).Add(two, big.NewInt(1)), den))
+}
+
+func (mrb *MrbState) initNumericMore() {
+	ic, fc := mrb.integerClass, mrb.floatClass
+	mrb.DefineClassMethodV(ic, "sqrt", func(mrb *MrbState, self Value) Value {
+		v, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		n := toBig(v)
+		if n.Sign() < 0 {
+			return mathDomainError(mrb, `"isqrt"`)
+		}
+		return mrb.bigValue(new(big.Int).Sqrt(n))
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(ic, "try_convert", func(mrb *MrbState, self Value) Value {
+		v := mrb.GetArgsFirst()
+		if v.IsInteger() || !mrb.RespondTo(v, mrb.Intern("to_int")) {
+			if v.IsInteger() {
+				return v
+			}
+			return nilValue
+		}
+		r, err := mrb.Funcall(v, "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !r.IsInteger() && !r.IsNil() {
+			return mrb.Raisef(mrb.typeError, "can't convert %s to Integer (%s#to_int gives %s)", mrb.typeNameForError(v), mrb.typeNameForError(v), mrb.typeNameForError(r))
+		}
+		return r
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "rationalize", func(mrb *MrbState, self Value) Value {
+		r, _ := mrb.toRat(self)
+		return mrb.rationalValue(r)
+	}, ArgsOpt(1))
+
+	// Range#bsearch over Floats: their order as Integers (range.c
+	// double_as_int64, int64_as_double)
+	mrb.DefineClassMethodV(mrb.rangeClass, "__float_ord", func(mrb *MrbState, self Value) Value {
+		f := mrb.GetArgsFirst().Float()
+		n := int64(math.Float64bits(math.Abs(f)))
+		if f < 0 {
+			n = -n
+		}
+		return mrb.bigValue(big.NewInt(n))
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(mrb.rangeClass, "__ord_float", func(mrb *MrbState, self Value) Value {
+		n := toBig(mrb.GetArgsFirst()).Int64()
+		if n < 0 {
+			return FloatValue(-math.Float64frombits(uint64(-n)))
+		}
+		return FloatValue(math.Float64frombits(uint64(n)))
+	}, ArgsReq(1))
+	mrb.DefineMethodV(ic, "quo", func(mrb *MrbState, self Value) Value {
+		recv := self
+		if o := mrb.GetArgsFirst(); !o.IsFloat() {
+			r, _ := mrb.toRat(self)
+			recv = mrb.rationalValue(r)
+		}
+		v, err := mrb.Funcall(recv, "/", mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(1))
+
+	quo := func(mrb *MrbState, self Value) Value {
+		v, err := mrb.Funcall(self, "/", mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	mrb.DefineMethodV(fc, "quo", quo, ArgsReq(1))
+	mrb.DefineMethodV(fc, "fdiv", quo, ArgsReq(1))
+	fc.DefineAlias("modulo", "%")
+	mrb.DefineMethodV(fc, "coerce", func(mrb *MrbState, self Value) Value {
+		if mrb.GetArgsFirst().IsNil() {
+			return mrb.Raise(mrb.typeError, "can't convert nil into Float")
+		}
+		v, err := mrb.Funcall(mrb.kernelModule.Value(), "Float", mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.AryNewFromValues(v, self)
+	}, ArgsReq(1))
+	mrb.DefineMethodV(fc, "next_float", func(mrb *MrbState, self Value) Value {
+		return FloatValue(math.Nextafter(self.Float(), math.Inf(1)))
+	}, ArgsNone())
+	mrb.DefineMethodV(fc, "prev_float", func(mrb *MrbState, self Value) Value {
+		return FloatValue(math.Nextafter(self.Float(), math.Inf(-1)))
+	}, ArgsNone())
+	mrb.DefineMethodV(fc, "numerator", func(mrb *MrbState, self Value) Value {
+		r, ok := mrb.toRat(self)
+		if !ok {
+			return self
+		}
+		return mrb.bigValue(new(big.Int).Set(r.Num()))
+	}, ArgsNone())
+	mrb.DefineMethodV(fc, "denominator", func(mrb *MrbState, self Value) Value {
+		r, ok := mrb.toRat(self)
+		if !ok {
+			return IntValue(1)
+		}
+		return mrb.bigValue(new(big.Int).Set(r.Denom()))
+	}, ArgsNone())
+	mrb.DefineMethodV(fc, "rationalize", func(mrb *MrbState, self Value) Value {
+		x, ok := mrb.toRat(self)
+		if !ok {
+			return mrb.Raise(mrb.floatDomainError, FloatToS(self.Float()))
+		}
+		if a := mrb.GetArgs(); len(a) > 0 {
+			e, err := mrb.toRatArg(a[0])
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.rationalValue(ratNear(x, e))
+		}
+		return mrb.rationalValue(floatRationalize(self.Float()))
+	}, ArgsOpt(1))
+}
+
+func (mrb *MrbState) initRationalMore() {
+	rc := mrb.rationalClass
+	rc.DefineAlias("magnitude", "abs")
+	mrb.DefineMethodV(rc, "rationalize", func(mrb *MrbState, self Value) Value {
+		a := mrb.GetArgs()
+		if len(a) == 0 {
+			return self
+		}
+		e, err := mrb.toRatArg(a[0])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.rationalValue(ratNear(self.rat().r, e))
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(rc, "fdiv", func(mrb *MrbState, self Value) Value {
+		f, _ := self.rat().r.Float64()
+		v, err := mrb.Funcall(FloatValue(f), "/", mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(1))
+	mrb.DefineMethodV(rc, "**", func(mrb *MrbState, self Value) Value {
+		x, y := self.rat().r, mrb.GetArgsFirst()
+		var n *big.Int
+		switch y.Type() {
+		case MrbTTInteger, MrbTTBigInt:
+			n = toBig(y)
+		case MrbTTRational:
+			if y.rat().r.IsInt() {
+				n = y.rat().r.Num()
+			}
+		case MrbTTFloat:
+		default:
+			// another Numeric does it (Complex)
+			pair, err := mrb.Funcall(y, "coerce", self)
+			if err != nil {
+				return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(y))
+			}
+			v, err := mrb.Funcall(pair.ary().a[0], "**", pair.ary().a[1])
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		one := big.NewInt(1)
+		switch {
+		case n == nil:
+			f, _ := x.Float64()
+			v, err := mrb.Funcall(FloatValue(f), "**", FloatValue(mrb.ratFloat(y)))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		case n.Sign() == 0:
+			return mrb.rationalValue(big.NewRat(1, 1))
+		case x.Sign() == 0 && n.Sign() < 0:
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		case x.Sign() == 0:
+			return mrb.rationalValue(new(big.Rat))
+		case x.IsInt() && x.Num().CmpAbs(one) == 0:
+			if x.Sign() < 0 && n.Bit(0) == 1 {
+				return self
+			}
+			return mrb.rationalValue(big.NewRat(1, 1))
+		case !n.IsInt64() || abs64(n.Int64()) > 1<<25:
+			return mrb.Raise(mrb.argumentError, "Number is too big")
+		}
+		e := big.NewInt(abs64(n.Int64()))
+		num, den := new(big.Int).Exp(x.Num(), e, nil), new(big.Int).Exp(x.Denom(), e, nil)
+		if n.Sign() < 0 {
+			num, den = den, num
+		}
+		return mrb.rationalValue(new(big.Rat).SetFrac(num, den))
+	}, ArgsReq(1))
+}
+
+func (mrb *MrbState) ratFloat(v Value) float64 {
+	if v.Type() == MrbTTRational {
+		f, _ := v.rat().r.Float64()
+		return f
+	}
+	return v.Float()
+}

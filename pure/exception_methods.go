@@ -16,13 +16,45 @@ func (mrb *MrbState) initException() {
 	}, ArgsAny())
 	mrb.DefineMethodV(ec, "exception", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
-		if len(a) == 0 {
+		if len(a) == 0 || a[0].Identical(self) {
 			return self
 		}
-		e := *self.exc()
-		e.mesg = a[0]
-		return e.Value()
+		v, err := mrb.Funcall(self, "clone")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		v.exc().mesg = a[0]
+		mrb.wb(&v.exc().RBasic, a[0])
+		return v
 	}, ArgsOpt(1))
+	mrb.DefineMethodV(ec, "==", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if o.Identical(self) {
+			return trueValue
+		}
+		if o.Type() != MrbTTException || mrb.ObjClass(o) != mrb.ObjClass(self) {
+			return falseValue
+		}
+		for _, name := range []string{"message", "backtrace"} {
+			a, err := mrb.Funcall(self, name)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			mrb.GCProtect(a)
+			b, err := mrb.Funcall(o, name)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			eq, err := mrb.eqValue(a, b)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !eq.Truthy() {
+				return falseValue
+			}
+		}
+		return trueValue
+	}, ArgsReq(1))
 	mrb.DefineMethodV(ec, "initialize", func(mrb *MrbState, self Value) Value {
 		if a := mrb.GetArgs(); len(a) > 0 {
 			self.exc().mesg = a[0]

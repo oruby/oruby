@@ -12,37 +12,6 @@ import (
 )
 
 func (mrb *MrbState) initNumeric() {
-	mrb.DefineMethodV(mrb.comparableModule, "clamp", func(mrb *MrbState, self Value) Value {
-		args := mrb.GetArgs()
-		var lo, hi Value
-		if len(args) == 1 && args[0].Type() == MrbTTRange {
-			r := args[0].rng()
-			lo, hi = r.beg, r.end
-		} else if len(args) == 2 {
-			lo, hi = args[0], args[1]
-		} else {
-			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..2)", len(args))
-		}
-		if !lo.IsNil() {
-			c, err := mrb.Funcall(self, "<=>", lo)
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			if c.IsInt() && c.Int() < 0 {
-				return lo
-			}
-		}
-		if !hi.IsNil() {
-			c, err := mrb.Funcall(self, "<=>", hi)
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			if c.IsInt() && c.Int() > 0 {
-				return hi
-			}
-		}
-		return self
-	}, ArgsArg(1, 1))
 	ic, fc, nc := mrb.integerClass, mrb.floatClass, mrb.numericClass
 	for _, op := range []Opcode{OpADD, OpSUB, OpMUL, OpDIV} {
 		op := op
@@ -207,7 +176,10 @@ func (mrb *MrbState) initNumeric() {
 			}
 			return v
 		}
-		to := toArg.Int()
+		to, ok := mrb.stepLimit(self, toArg, math.Floor)
+		if !ok {
+			return nilValue
+		}
 		for i := self.Int(); i <= to; i++ {
 			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
 				return mrb.RaiseError(err)
@@ -225,7 +197,10 @@ func (mrb *MrbState) initNumeric() {
 			}
 			return v
 		}
-		to := toArg.Int()
+		to, ok := mrb.stepLimit(self, toArg, math.Ceil)
+		if !ok {
+			return nilValue
+		}
 		for i := self.Int(); i >= to; i-- {
 			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
 				return mrb.RaiseError(err)
@@ -277,32 +252,22 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(fc, "to_f", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(fc, "to_i", floatToI, ArgsNone())
 	mrb.DefineMethodV(fc, "to_int", floatToI, ArgsNone())
-	mrb.DefineMethodV(fc, "truncate", floatToI, ArgsNone())
-	mrb.DefineMethodV(fc, "floor", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Floor(self.Float())) }, ArgsNone())
-	mrb.DefineMethodV(fc, "ceil", func(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Ceil(self.Float())) }, ArgsNone())
+	mrb.DefineMethodV(fc, "truncate", func(mrb *MrbState, self Value) Value {
+		if self.Float() < 0 {
+			return mrb.floatRound(self, "ceil")
+		}
+		return mrb.floatRound(self, "floor")
+	}, ArgsOpt(1))
+	mrb.DefineMethodV(fc, "floor", func(mrb *MrbState, self Value) Value { return mrb.floatRound(self, "floor") }, ArgsOpt(1))
+	mrb.DefineMethodV(fc, "ceil", func(mrb *MrbState, self Value) Value { return mrb.floatRound(self, "ceil") }, ArgsOpt(1))
 	mrb.DefineMethodV(fc, "round", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		f := self.Float()
 		if len(args) == 0 {
 			return mrb.floatToInt(math.Round(f))
 		}
-		if !args[0].IsInt() {
-			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
-		}
-		ndigits := args[0].Int64()
-		if ndigits == 0 {
-			return mrb.floatToInt(math.Round(f))
-		}
-		if math.IsNaN(f) || math.IsInf(f, 0) || ndigits >= 308 {
-			return self
-		}
-		if ndigits > 0 {
-			pow := math.Pow10(int(ndigits))
-			return FloatValue(math.Round(f*pow) / pow)
-		}
-		pow := math.Pow10(int(-ndigits))
-		return mrb.floatToInt(math.Round(f/pow) * pow)
-	}, ArgsOpt(1))
+		return mrb.floatRound(self, "round")
+	}, ArgsOpt(1)|ArgsKey(1, false))
 	mrb.DefineMethodV(nc, "infinite?", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
 	mrb.DefineMethodV(nc, "finite?", func(mrb *MrbState, self Value) Value { return trueValue }, ArgsNone())
 	mrb.DefineMethodV(fc, "nan?", func(mrb *MrbState, self Value) Value { return BoolValue(math.IsNaN(self.Float())) }, ArgsNone())
@@ -330,7 +295,16 @@ func (mrb *MrbState) initNumeric() {
 		return FloatValue(m)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(fc, "**", func(mrb *MrbState, self Value) Value {
-		return FloatValue(math.Pow(self.Float(), mrb.GetArgsFirst().Float()))
+		x, y := self.Float(), 0.0
+		switch o := mrb.GetArgsFirst(); o.Type() {
+		case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
+			y = numToF(o)
+		case MrbTTRational:
+			y = mrb.ratFloat(o)
+		default:
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Float", mrb.typeNameForError(o))
+		}
+		return mrb.floatPow(x, y)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(fc, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
@@ -561,15 +535,26 @@ func intPow(mrb *MrbState, self Value) Value {
 	y := mrb.GetArgsFirst()
 	switch y.Type() {
 	case MrbTTFloat:
-		return FloatValue(math.Pow(numToF(self), y.Float()))
+		return mrb.floatPow(numToF(self), y.Float())
 	case MrbTTInteger:
 		e := y.Int()
-		if e < 0 {
-			return FloatValue(math.Pow(numToF(self), float64(e)))
+		if e < 0 { // a Rational
+			v, err := mrb.Funcall(mrb.rationalValue(new(big.Rat).SetInt(toBig(self))), "**", y)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
 		}
 		return mrb.bigValue(new(big.Int).Exp(toBig(self), big.NewInt(e), nil))
 	}
-	return mrb.Raise(mrb.typeError, "Integer can't be coerced")
+	if y.Type() == MrbTTRational || y.Type() >= MrbTTObject && mrb.RespondTo(y, mrb.Intern("coerce")) {
+		v, err := mrb.Funcall(mrb.rationalValue(new(big.Rat).SetInt(toBig(self))), "**", y)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
 }
 
 func intBitop(op byte) MrbFuncV {
@@ -752,4 +737,157 @@ func (mrb *MrbState) cmpErrDesc(v Value) string {
 		return mrb.inspectString(v)
 	}
 	return mrb.ClassName(mrb.ObjClass(v))
+}
+
+// stepLimit is the limit of Integer#upto and #downto as an Integer; false
+// after raising.
+func (mrb *MrbState) stepLimit(self, to Value, round func(float64) float64) (int64, bool) {
+	switch to.Type() {
+	case MrbTTInteger:
+		return to.Int(), true
+	case MrbTTFloat:
+		switch f := round(to.Float()); {
+		case f >= math.MaxInt64:
+			return math.MaxInt64 - 1, true
+		case f <= math.MinInt64:
+			return math.MinInt64 + 1, true
+		case !math.IsNaN(f):
+			return int64(f), true
+		}
+	case MrbTTRational:
+		return int64(round(mrb.ratFloat(to))), true
+	case MrbTTBigInt:
+		if toBig(to).Sign() > 0 {
+			return math.MaxInt64 - 1, true
+		}
+		return math.MinInt64 + 1, true
+	}
+	mrb.RaiseError(mrb.enumCmpFailed(self, to))
+	return 0, false
+}
+
+// floatRound is Float#floor, #ceil and #round (mode) with ndigits and, for
+// round, half:. Port of: numeric.c (flo_floor, flo_ceil, flo_round) of MRI 4.1.
+func (mrb *MrbState) floatRound(self Value, mode string) Value {
+	x := self.Float()
+	if kw := mrb.KeywordArgsValue(); mode == "round" && kw.IsHash() {
+		switch h := mrb.HashGet(kw, SymbolValue(mrb.Intern("half"))); mrb.String(h) {
+		case "", "up":
+		case "even":
+			mode = "even"
+		case "down":
+			mode = "down"
+		default:
+			return mrb.Raisef(mrb.argumentError, "invalid rounding mode: %s", mrb.String(h))
+		}
+	}
+	whole := func(x float64) float64 {
+		switch mode {
+		case "floor":
+			return math.Floor(x)
+		case "ceil":
+			return math.Ceil(x)
+		case "even":
+			return math.RoundToEven(x)
+		case "down":
+			if t := math.Trunc(x); math.Abs(x-t) == 0.5 {
+				return t
+			}
+		}
+		return math.Round(x)
+	}
+	nd := int64(0)
+	if a := mrb.positionalArgs(); len(a) > 0 && !a[0].IsNil() {
+		v, err := mrb.implicitInt(a[0])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		nd = v
+	}
+	if nd == 0 {
+		return mrb.floatToInt(whole(x))
+	}
+	r, finite := mrb.toRat(self)
+	if nd > 0 {
+		_, exp := math.Frexp(x)
+		over, under := exp/3-1, -(exp / 4)
+		if exp > 0 {
+			over, under = exp/4, -(exp/3 + 1)
+		}
+		switch {
+		case !finite || x == 0 || nd >= int64(17-over):
+			return self
+		case nd < int64(under):
+			if x < 0 && mode == "floor" || x > 0 && mode == "ceil" {
+				break
+			}
+			return FloatValue(0)
+		}
+		if nd <= 14 {
+			s := math.Pow10(int(nd))
+			f := whole(x * s)
+			switch mode { // the product may have been rounded past a step
+			case "floor":
+				if (f+1)/s <= x {
+					f++
+				}
+			case "ceil":
+				if (f-1)/s >= x {
+					f--
+				}
+			case "round":
+				if x > 0 && (f+0.5)/s <= x {
+					f++
+				} else if x < 0 && (f-0.5)/s >= x {
+					f--
+				}
+			}
+			return FloatValue(f / s)
+		}
+	}
+	if !finite {
+		return mrb.Raise(mrb.floatDomainError, FloatToS(x))
+	}
+	if nd < -400 {
+		return IntValue(0)
+	}
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(abs64(nd)), nil)
+	q := new(big.Rat)
+	if nd > 0 {
+		q.Mul(r, new(big.Rat).SetInt(scale))
+	} else {
+		q.Quo(r, new(big.Rat).SetInt(scale))
+	}
+	// floor, then one more where the mode says so
+	n := new(big.Int).Div(q.Num(), q.Denom())
+	if rest := new(big.Rat).Sub(q, new(big.Rat).SetInt(n)); rest.Sign() != 0 {
+		c := rest.Cmp(big.NewRat(1, 2))
+		if mode == "ceil" || mode != "floor" && (c > 0 || c == 0 &&
+			(mode == "round" && x > 0 || mode == "down" && x < 0 || mode == "even" && n.Bit(0) == 1)) {
+			n.Add(n, big.NewInt(1))
+		}
+	}
+	if nd > 0 {
+		f, _ := new(big.Rat).SetFrac(n, scale).Float64()
+		return FloatValue(f)
+	}
+	return mrb.bigValue(n.Mul(n, scale))
+}
+
+// floatPow is x ** y; a Complex for a negative x with a fraction.
+func (mrb *MrbState) floatPow(x, y float64) Value {
+	if x >= 0 || y == math.Trunc(y) || math.IsNaN(y) || math.IsInf(x, 0) {
+		return FloatValue(math.Pow(x, y))
+	}
+	c, err := mrb.Funcall(mrb.kernelModule.Value(), "Complex", FloatValue(x), IntValue(0))
+	if err == nil {
+		c, err = mrb.Funcall(c, "**", FloatValue(y))
+	}
+	if err != nil {
+		if mrb.ObjIsKindOf(objValue(mrb.errExc(err)), mrb.noMethodError) {
+			return FloatValue(math.NaN()) // without the standard library
+		}
+		return mrb.RaiseError(err)
+	}
+	return c
 }

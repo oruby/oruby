@@ -270,7 +270,7 @@ func strFromRunes(b []byte, enc uint32) []byte {
 // encInspect is String#inspect of a String that is not UTF-8.
 func encInspect(s *RString) string {
 	if !strWide(s.flags) && bytesASCII(s.b) {
-		return StrInspect(s.b)
+		return quoteRubyString(s.b, false, !strWide(s.flags))
 	}
 	const hex = "0123456789ABCDEF"
 	out := []byte{'"'}

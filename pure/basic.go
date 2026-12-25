@@ -82,7 +82,7 @@ func ObjSetFrozen(v Value, frozen bool) {
 // CheckFrozen returns a FrozenError if v is frozen.
 func (mrb *MrbState) CheckFrozen(v Value) error {
 	if b := v.basic(); b != nil && b.frozen {
-		return mrb.errorf(mrb.frozenError, "can't modify frozen %s", mrb.ClassName(mrb.ClassOf(v)))
+		return mrb.frozenErr(v)
 	}
 	return nil
 }

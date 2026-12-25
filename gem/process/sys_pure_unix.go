@@ -38,7 +38,10 @@ func wait4(pid int, st *waitStatus, flags int) (got int, err error) {
 }
 
 // leaveChild leaves a started child for Process.wait to reap.
-func leaveChild(p *os.Process) { _ = p.Release() }
+func leaveChild(p *os.Process) {
+	noteChild(p.Pid)
+	_ = p.Release()
+}
 
 func kill(_ *pure.MrbState, pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
 

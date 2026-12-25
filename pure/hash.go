@@ -810,6 +810,18 @@ func (h *RHash) clear() {
 	h.ix = nil
 }
 
+// rehash enters every key again by its present #hash; of equal keys the first
+// stays, with the last one's value.
+func (h *RHash) rehash(mrb *MrbState) {
+	ents := h.ents
+	h.clear()
+	for _, e := range ents {
+		if !e.k.IsUndef() {
+			h.set(mrb, e.k, e.v)
+		}
+	}
+}
+
 // compact drops deleted entries and rebuilds the index.
 func (h *RHash) compact(mrb *MrbState) {
 	live := make([]hashEntry, 0, max(int(h.nlive), 4))

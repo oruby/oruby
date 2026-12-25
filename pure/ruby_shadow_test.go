@@ -14,12 +14,16 @@ import (
 // inherited method on purpose.
 func TestNoRubyMethodHidesGo(t *testing.T) {
 	allowed := map[string]string{
-		"Integer#integer?":     "answers true where Numeric#integer? answers false",
-		"NameError#initialize": "takes name: and receiver:",
-		"Range#entries":        "raises for an endless Range before Enumerable#entries",
-		"Range#to_a":           "raises for an endless Range before Enumerable#to_a",
-		"Range#min":            "answers a numeric Range from its ends, raises for an endless one",
-		"Range#max":            "answers a numeric Range from its ends, raises for an endless one",
+		"Integer#integer?":       "answers true where Numeric#integer? answers false",
+		"NameError#initialize":   "takes name: and receiver:",
+		"Range#entries":          "raises for an endless Range before Enumerable#entries",
+		"Range#to_a":             "raises for an endless Range before Enumerable#to_a",
+		"Range#min":              "answers a numeric Range from its ends, raises for an endless one",
+		"Range#max":              "answers a numeric Range from its ends, raises for an endless one",
+		"Range#minmax":           "answers from the ends, as Range#min and #max",
+		"FrozenError#initialize": "takes receiver:",
+		"KeyError#initialize":    "takes receiver: and key:",
+		"Mutex#sleep":            "unlocks the Mutex meanwhile",
 	}
 	mrb := Open()
 	defer mrb.Close()

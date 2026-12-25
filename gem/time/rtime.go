@@ -327,6 +327,9 @@ func timeIsSaturday(mrb *rt.MrbState, self rt.Value) rt.Value {
 func timeZone(mrb *rt.MrbState, self rt.Value) rt.Value {
 	t := getTime(mrb, self)
 	zone, _ := t.Zone()
+	if zone == "" && rt.Pure { // a fixed offset has no name
+		return mrb.NilValue()
+	}
 	return mrb.StrNew(zone)
 }
 

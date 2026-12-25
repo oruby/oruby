@@ -1,0 +1,75 @@
+array combination: size
+array cycle: negative and wrong type
+array permutation: normal and size
+array repeated_combination: basic and size
+array repeated_permutation: basic and size
+array to_h: wrong element
+array transpose: ragged
+array transpose: wrong type
+edges (-8)**(1.0/3)
+edges (1..3).to_enum.size
+edges Time.at(0).getlocal(3600.5)
+edges [1,2].cycle(3).size
+edges [1,2].cycle.size
+edges [1,2].to_enum.size
+edges [3,nil].max
+edges [].cycle.size
+edges [kq,kr]
+edges [nil,3].min
+edges defined?(Mx::P).inspect
+enumerable count: too many args
+enumerable cycle: wrong type
+enumerable find_index: too many args
+enumerable inject: wrong arg count
+enumerable slice_after: both arg and block
+enumerator size: basic
+exception to_tty?: missing check
+hash <: wrong type
+integer bit_count: missing check
+integer downto: basic
+integer upto: basic
+io lineno=: basic
+io reopen: missing check
+io set_encoding_by_bom: missing check
+io timeout: missing check
+io timeout=: missing check
+kernel Pathname: missing check
+kernel __callee__: alias
+kernel autoload_relative: missing check
+kernel iterator?: missing check
+kernel local_variables: missing check
+kernel set_trace_func: missing check
+kernel test: missing check
+kernel trace_var: missing check
+kernel untrace_var: missing check
+matchdata integer_at: missing check
+method box: missing check
+method original_name: missing check
+method source_range: missing check
+method syntax_tree: missing check
+module autoload_relative: missing check
+module descendants: missing check
+module nesting: missing check
+module refinements: missing check
+module undefined_instance_methods: missing check
+module used_modules: missing check
+module used_refinements: missing check
+proc refined: missing check
+proc source_range: missing check
+proc syntax_tree: missing check
+string bit_clear: missing check
+string bit_count: missing check
+string bit_flip: missing check
+string bit_get: missing check
+string bit_set: missing check
+string bit_set?: missing check
+string bitwise_and!: missing check
+string bitwise_and: missing check
+string bitwise_not!: missing check
+string bitwise_not: missing check
+string bitwise_or!: missing check
+string bitwise_or: missing check
+string bitwise_xor!: missing check
+string bitwise_xor: missing check
+string crypt: missing check
+symbol all_symbols: missing check

@@ -177,6 +177,12 @@ func (mrb *MrbState) FinishProgram(prog string) int {
 	return mrb.runAtExit(0)
 }
 
+// FlushOutput writes what $stdout and $stderr hold back.
+func (mrb *MrbState) FlushOutput() {
+	flushWriter(mrb.Stdout)
+	flushWriter(mrb.Stderr)
+}
+
 func flushWriter(w io.Writer) {
 	if f, ok := w.(interface{ Flush() error }); ok {
 		_ = f.Flush()

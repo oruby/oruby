@@ -165,6 +165,7 @@ type RClass struct {
 	// attached is the object a singleton class belongs to.
 	attached      Value
 	refinements   map[*RClass]*RClass
+	privConst     map[MrbSym]bool // private_constant's names
 	refinedTarget *RClass
 
 	// instTT is the type of the objects allocObject makes for this class

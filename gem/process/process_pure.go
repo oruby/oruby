@@ -176,6 +176,7 @@ func init() {
 			return processStatus(mrb, statusCls, pid.Int(), statusOf(raw.Int()))
 		}, mrb.ArgsReq(2))
 		initExec(mrb, statusCls)
+		initMore(mrb, proc, statusCls)
 		waiterCls := mrb.DefineClassUnder(proc, "Waiter", mrb.ClassGet("Thread"))
 		waiterCls.DefineMethod("pid", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			return mrb.GetIV(self, "@pid")

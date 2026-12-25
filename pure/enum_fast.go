@@ -21,6 +21,7 @@
 package pure
 
 import (
+	"math"
 	"math/big"
 )
 
@@ -255,8 +256,8 @@ func (c *enumCmp) cmp(a, b Value) (Value, error) {
 // cmpFailed is the Ruby code's
 // `raise ArgumentError, "comparison of #{a.class} with #{b.class} failed"`.
 func (mrb *MrbState) enumCmpFailed(a, b Value) error {
-	return mrb.errorf(mrb.argumentError, "comparison of %s with %s failed",
-		mrb.ClassName(mrb.ObjClass(a)), mrb.ClassName(mrb.ObjClass(b)))
+	return mrb.errorf(mrb.argumentError, "comparison of %s with %s failed: comparator returned nil",
+		mrb.ClassName(mrb.ObjClass(a)), mrb.cmpErrDesc(b))
 }
 
 // enumSign is `cmp > 0` (op OpGT) or `cmp < 0` (op OpLT), as the VM runs it.
@@ -272,6 +273,74 @@ func (mrb *MrbState) enumSign(cmp Value, op Opcode) (bool, error) {
 	}
 	v, err := mrb.FuncallArgv(cmp, arithSym(mrb, op), []Value{IntValue(0)}, nil)
 	return v.Truthy(), err
+}
+
+// sumAcc is the running total of Enumerable#sum: numbers and a Float are
+// added with Kahan-Babuska compensation (enum.c sum_iter), all else by #+.
+type sumAcc struct {
+	v       Value
+	f, c    float64
+	isF     bool // the total is f+c, not v
+	generic bool // something other than a number was added
+}
+
+func (s *sumAcc) add(mrb *MrbState, e Value) error {
+	num := false
+	switch e.Type() {
+	case MrbTTFloat, MrbTTInteger, MrbTTBigInt, MrbTTRational:
+		num = true
+	}
+	if !s.isF && num && e.IsFloat() && !s.generic {
+		switch s.v.Type() {
+		case MrbTTInteger, MrbTTBigInt:
+			s.isF, s.f = true, numToF(s.v)
+		case MrbTTRational:
+			s.isF, s.f = true, mrb.ratFloat(s.v)
+		}
+	}
+	if s.isF && num {
+		x := 0.0
+		if e.Type() == MrbTTRational {
+			x = mrb.ratFloat(e)
+		} else {
+			x = numToF(e)
+		}
+		switch {
+		case math.IsNaN(s.f):
+		case math.IsNaN(x):
+			s.f = x
+		case math.IsInf(x, 0):
+			if math.IsInf(s.f, 0) && math.Signbit(x) != math.Signbit(s.f) {
+				s.f = math.NaN()
+			} else {
+				s.f = x
+			}
+		case math.IsInf(s.f, 0):
+		default:
+			t := s.f + x
+			if math.Abs(s.f) >= math.Abs(x) {
+				s.c += (s.f - t) + x
+			} else {
+				s.c += (x - t) + s.f
+			}
+			s.f = t
+		}
+		return nil
+	}
+	if s.isF {
+		s.isF, s.v = false, FloatValue(s.f) // as MRI: without the compensation
+	}
+	s.generic = s.generic || !num
+	v, err := mrb.enumAdd(s.v, e)
+	s.v = v
+	return err
+}
+
+func (s *sumAcc) value() Value {
+	if s.isF {
+		return FloatValue(s.f + s.c)
+	}
+	return s.v
 }
 
 // enumAdd is `x += y` as the VM runs it (OP_ADD).
@@ -600,6 +669,7 @@ func (mrb *MrbState) initEnumFast() {
 		if len(args) > 2 {
 			return nilValue, false
 		}
+		args = mrb.injectOp(args, blk)
 		var op MrbSym
 		if len(args) > 0 && args[len(args)-1].IsSym() {
 			op = args[len(args)-1].Sym()
@@ -649,6 +719,10 @@ func (mrb *MrbState) initEnumFast() {
 		}
 		k := mrb.enumKeeper()
 		memo := k.slot()
+		acc := sumAcc{v: result}
+		if result.IsFloat() {
+			acc.isF, acc.f = true, result.Float()
+		}
 		err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 			var x Value
 			if isBlk(blk) {
@@ -659,15 +733,16 @@ func (mrb *MrbState) initEnumFast() {
 			} else {
 				x = mrb.enumSvalue(ea)
 			}
-			var err error
-			result, err = mrb.enumAdd(result, x)
-			k.set(memo, result)
+			err := acc.add(mrb, x)
+			if !acc.isF {
+				k.set(memo, acc.v)
+			}
 			return true, err
 		})
 		if err != nil {
 			return mrb.raised(err)
 		}
-		return result, true
+		return acc.value(), true
 	}
 	// min (op OpLT) / max (OpGT) without a block
 	extreme := func(op Opcode) enumFast {
@@ -876,7 +951,7 @@ func (mrb *MrbState) initEnumFast() {
 			if err != nil {
 				return mrb.raised(err)
 			}
-			return nilValue, true
+			return self, true
 		}
 	}
 	eachWithIndex := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {

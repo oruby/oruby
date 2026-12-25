@@ -280,7 +280,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					mrb.exc = mrb.newExc(mrb.typeError, mrb.inspectString(fs.regs[ra])+" is not a class/module").basic()
 					goto raise
 				}
-				v, err := mrb.ConstGet(cls, fs.irep.Syms[b])
+				var v Value
+				var err error
+				if cls.privConst != nil && cls.privConst[fs.irep.Syms[b]] {
+					v, err = mrb.constPrivate(cls, fs.irep.Syms[b])
+				} else {
+					v, err = mrb.ConstGet(cls, fs.irep.Syms[b])
+				}
 				fs.regs = fs.c.stack[fs.ci.base:]
 				if err != nil {
 					mrb.exc = mrb.errExc(err)
