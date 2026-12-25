@@ -59,6 +59,9 @@ var errnoNames = func() map[syscall.Errno]string {
 // C library's in lower case, with a capital (MRI's "No such file or
 // directory"), or "Unknown error" for a code with none.
 func strerror(code int64) string {
+	if s, ok := osStrerror(code); ok {
+		return s
+	}
 	if code > 0 && code < 1<<16 {
 		if s := syscall.Errno(code).Error(); !strings.HasPrefix(s, "errno ") {
 			r, n := utf8.DecodeRuneInString(s)

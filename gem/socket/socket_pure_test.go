@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -173,7 +174,11 @@ end
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf(`[Errno::ECONNREFUSED, true, "Connection refused - connect(2) for \"127.0.0.1\" port %d"]`, port)
+	refused := "Connection refused"
+	if runtime.GOOS == "windows" {
+		refused = "No connection could be made because the target machine actively refused it." // MRI's there
+	}
+	want := fmt.Sprintf(`[Errno::ECONNREFUSED, true, "%s - connect(2) for \"127.0.0.1\" port %d"]`, refused, port)
 	if got := mrb.String(v); got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
@@ -256,7 +261,7 @@ out.inspect
 }
 
 // Writing to a connection the peer closed raises Errno::EPIPE (or
-// ECONNRESET), a SystemCallError Puma rescues as a client gone away, not
+// ECONNRESET, ECONNABORTED on Windows), a SystemCallError Puma rescues as a client gone away, not
 // SocketError with Go's message.
 func TestSocketWriteClosedPeerPure(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -290,7 +295,7 @@ begin
   200.times { s.write("x" * 65536) }
   "written"
 rescue SystemCallError => e
-  [[Errno::EPIPE, Errno::ECONNRESET].include?(e.class), e.message.include?("tcp")].inspect
+  [[Errno::EPIPE, Errno::ECONNRESET, Errno::ECONNABORTED].include?(e.class), e.message.include?("tcp")].inspect
 end
 `, port), "epipe.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
 	if err != nil {

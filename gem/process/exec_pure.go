@@ -399,8 +399,8 @@ func raiseExecError(mrb *pure.MrbState, name string, err error) pure.Value {
 	if errors.As(err, &re) {
 		return mrb.RaiseError(err)
 	} else if errors.As(err, &en) {
-		errno = en
-	} else if !errors.Is(err, exec.ErrNotFound) && !errors.Is(err, os.ErrNotExist) {
+		errno = pure.OSErrno(en)
+	} else if !errors.Is(err, exec.ErrNotFound) && !errors.Is(err, exec.ErrDot) && !errors.Is(err, os.ErrNotExist) {
 		return mrb.RaiseError(err)
 	}
 	// SystemCallError.new(name, errno) is the Errno subclass, as in MRI

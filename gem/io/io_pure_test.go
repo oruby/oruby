@@ -112,7 +112,7 @@ func TestIOPure(t *testing.T) {
 		t.Fatalf("File.expand_path: %v", err)
 	}
 	realTmp, _ := filepath.EvalSymlinks(tmp)
-	if exp.String() != filepath.Join(tmp, "hello.txt") && exp.String() != filepath.Join(realTmp, "hello.txt") {
+	if p := filepath.FromSlash(exp.String()); p != filepath.Join(tmp, "hello.txt") && p != filepath.Join(realTmp, "hello.txt") {
 		t.Fatalf("File.expand_path got %q", exp.String())
 	}
 

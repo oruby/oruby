@@ -9,6 +9,7 @@ package process
 import (
 	"errors"
 	"os"
+	"strings"
 	"sync/atomic"
 	"syscall"
 
@@ -122,11 +123,24 @@ func popenAccess(mrb *pure.MrbState, mode, flags pure.Value) (read, write bool, 
 	return acc != os.O_WRONLY, acc != os.O_RDONLY, nil
 }
 
+// popenBinary: a stream opened in binary mode, which only Windows has apart.
+func popenBinary(mrb *pure.MrbState, mode, opts pure.Value) bool {
+	if mrb.HashGet(opts, mrb.SymbolValue(mrb.Intern("binmode"))).Truthy() {
+		return true
+	}
+	if !mode.IsString() {
+		return false
+	}
+	access, _, _ := strings.Cut(mode.String(), ":")
+	return strings.Contains(access, "b")
+}
+
 func initPopen(mrb *pure.MrbState, statusCls *pure.RClass) {
 	if _, err := mrb.Require("io"); err != nil {
 		return
 	}
 	cIO := mrb.ClassGet("IO")
+	initPopenText(mrb, cIO)
 	pipeOf := func(mrb *pure.MrbState, self pure.Value) *popenPipe {
 		p, _ := mrb.Data(self).(*popenPipe)
 		return p
@@ -328,6 +342,9 @@ func popenStart(mrb *pure.MrbState, self pure.Value, statusCls *pure.RClass) (pu
 	_ = mrb.SetIV(stream, "@mode", pure.IntValue(int64(acc)))
 	enc.Label(mrb, stream)
 	_ = mrb.SetIV(stream, "@__oruby_sync", pure.BoolValue(true)) // as MRI's
+	if !popenBinary(mrb, mode, ioOpts) {
+		popenText(mrb, stream)
+	}
 	return stream, nil
 }
 

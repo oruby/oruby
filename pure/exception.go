@@ -189,6 +189,7 @@ func (mrb *MrbState) errExc(err error) *RBasic {
 	// Errno, as the cgo build's getErrorKlass maps it
 	var en syscall.Errno
 	if errors.As(err, &en) {
+		en = osErrno(en)
 		if name, ok := errnoNames[en]; ok {
 			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
 				exc := mrb.newExc(c.Class(), pipeErrMessage(err, en))
@@ -271,6 +272,10 @@ func pipeErrMessage(err error, en syscall.Errno) string {
 	return err.Error()
 }
 
+// OSErrno is the errno of a system call's error, as the Errno classes have
+// it (a Win32 error code's on Windows).
+func OSErrno(e syscall.Errno) syscall.Errno { return osErrno(e) }
+
 // SysFail raises err, an OS error, as its Errno class (Errno::ENOENT for a
 // missing file), as MRI's rb_sys_fail; SystemCallError for a code pure has no
 // class for.
@@ -280,6 +285,7 @@ func (mrb *MrbState) SysFail(err error) Value {
 	}
 	var en syscall.Errno
 	if errors.As(err, &en) {
+		en = osErrno(en)
 		if name, ok := errnoNames[en]; ok {
 			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
 				exc := mrb.newExc(c.Class(), errnoMessage(err, en))
@@ -299,6 +305,7 @@ func (mrb *MrbState) SysFailDetail(err error, detail string) (Value, bool) {
 	if !errors.As(err, &en) {
 		return nilValue, false
 	}
+	en = osErrno(en)
 	name, ok := errnoNames[en]
 	if !ok {
 		return nilValue, false

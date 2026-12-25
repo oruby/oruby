@@ -4,8 +4,10 @@ package process
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
+	_ "github.com/oruby/oruby/gem/io/file"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -62,4 +64,58 @@ func TestWindowsPure(t *testing.T) {
 	}
 	mrb.Call(io, "close")
 	check("popen's status", status("exitstatus"), "0")
+}
+
+// TestWindowsTextPure: line ends of IO.popen and the errors of missing
+// files; the values are MRI 4.0.10's on Windows.
+func TestWindowsTextPure(t *testing.T) {
+	compiler, _ := filepath.Abs("../../bin/orubyc")
+	if _, err := os.Stat(compiler); err != nil {
+		t.Skipf("bin/orubyc unavailable: %v", err)
+	}
+	if os.Getenv("ZZ_TEXT_CHILD") != "" {
+		os.Stdout.WriteString("a\r\nb\rc\nd\r\n")
+		os.Exit(0)
+	}
+	t.Setenv("ZZ_TEXT_CHILD", "1")
+	c := pure.NewSubprocessEvalCompiler(compiler)
+	defer c.Close()
+	mrb := pure.Open()
+	defer mrb.Close()
+	mrb.SetEvalCompiler(c)
+	if _, err := mrb.Require("process"); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrb.GVSet(mrb.Intern("$gen"), mrb.AryNewFromValues(mrb.StrNew(self), mrb.StrNew("-test.run=^TestWindowsTextPure$")))
+	for _, c := range [][2]string{
+		{`IO.popen($gen, &:read)`, `"a\nb\nc\nd\n"`},
+		{`IO.popen($gen, "rb", &:read)`, `"a\r\nb\rc\nd\r\n"`},
+		{`IO.popen($gen) { |i| i.binmode; i.read }`, `"a\r\nb\rc\nd\r\n"`},
+		{`IO.popen($gen) { |i| [i.gets, i.gets, i.gets] }`, `["a\n", "b\n", "c\n"]`},
+		{`IO.popen($gen) { |i| i.read(4) }`, `"a\r\nb"`},
+		{`IO.popen($gen) { |i| i.readpartial(100) }`, `"a\r\nb\rc\nd\r\n"`},
+		{`IO.popen($gen) { |i| [i.getc, i.getc, i.getbyte, i.getbyte, i.getbyte] }`, `["a", "\n", 98, 13, 99]`},
+		{`IO.popen($gen) { |i| i.each_line.to_a }`, `["a\n", "b\n", "c\n", "d\n"]`},
+		{`IO.popen($gen) { |i| i.readlines(chomp: true) }`, `["a", "b", "c", "d"]`},
+		{`IO.popen($gen, binmode: true, &:read)`, `"a\r\nb\rc\nd\r\n"`},
+		{`IO.popen($gen, textmode: true, &:read)`, `"a\nb\nc\nd\n"`},
+		{`begin; File.open("C:/zz_no/dir/x"); rescue SystemCallError => e; e.class; end`, `Errno::ENOENT`},
+		{`begin; File.open("C:/zz_nofile"); rescue SystemCallError => e; e.class; end`, `Errno::ENOENT`},
+		{`[Errno::ENOENT.new.message, Errno::EACCES.new("x").message, Errno::ENOTDIR.new.message]`,
+			`["No such file or directory", "Permission denied - x", "Not a directory"]`},
+		{`begin; spawn("C:/zz_no/dir/x"); rescue SystemCallError => e; [e.class, e.message]; end`,
+			`[Errno::ENOENT, "No such file or directory - C:/zz_no/dir/x"]`},
+		{`begin; spawn("t.exe"); rescue SystemCallError => e; e.class; end`, `Errno::ENOENT`}, // not looked for here
+	} {
+		v, err := mrb.EvalString(c[0], "text.rb", 1, mrb.TopSelf(), mrb.ObjectClass())
+		if err != nil {
+			t.Errorf("%s: %v", c[0], err)
+		} else if got := mrb.Call(v, "inspect").String(); got != c[1] {
+			t.Errorf("%s\n got %s\nwant %s", c[0], got, c[1])
+		}
+	}
 }
