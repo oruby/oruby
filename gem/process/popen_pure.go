@@ -95,7 +95,7 @@ var popenIOOptions = map[string]bool{
 // popenExecOptions are the ones parseExecWith knows; popen passes over what
 // neither side does, as MRI.
 var popenExecOptions = map[string]bool{
-	"chdir": true, "unsetenv_others": true, "pgroup": true, "close_others": true, "in": true, "out": true, "err": true,
+	"chdir": true, "unsetenv_others": true, "pgroup": true, "new_pgroup": true, "close_others": true, "in": true, "out": true, "err": true,
 }
 
 // popenAccess is how a mode (String, Integer or nil) opens the stream.
@@ -301,7 +301,7 @@ func popenStart(mrb *pure.MrbState, self pure.Value, statusCls *pure.RClass) (pu
 	err = spec.cmd.Start()
 	spec.close()
 	if err != nil {
-		mrb.GVSet(mrb.Intern("$?"), processStatus(mrb, statusCls, 0, syscall.WaitStatus(127<<8)))
+		mrb.GVSet(mrb.Intern("$?"), processStatus(mrb, statusCls, 0, exitedWith(127)))
 		name := spec.name
 		var pe *os.PathError
 		if errors.As(err, &pe) && pe.Op == "chdir" {
@@ -315,7 +315,7 @@ func popenStart(mrb *pure.MrbState, self pure.Value, statusCls *pure.RClass) (pu
 		}
 	}
 	p.pid = spec.cmd.Process.Pid
-	_ = spec.cmd.Process.Release() // Close, or Process.wait, reaps it
+	leaveChild(spec.cmd.Process) // Close, or Process.wait, reaps it
 
 	stream := mrb.DataWrapInterface(mrb.ClassPtr(self), p).Value()
 	acc := os.O_RDONLY

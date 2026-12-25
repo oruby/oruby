@@ -1,4 +1,4 @@
-//go:build oruby_pure
+//go:build oruby_pure && !windows
 
 package signal_test
 

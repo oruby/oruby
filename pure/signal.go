@@ -154,23 +154,40 @@ func signalLoop(ch chan os.Signal) {
 		if !ok || sig <= 0 || sig >= 64 {
 			continue
 		}
-		stuck := false
-		signalProc.Lock()
-		for mrb, raising := range signalProc.states[sig] {
-			st := &mrb.threads.sig
-			if st.pending.Or(1<<sig)&(1<<sig) != 0 && raising {
-				stuck = true
-			}
-			mrb.intr.Or(intrSignal)
-			select {
-			case st.wake <- struct{}{}:
-			default:
-			}
+		signalArrived(sig)
+	}
+}
+
+// SignalSelf is a signal the process sends itself where the OS has none to
+// send (Process.kill on Windows). One no state catches ends the process.
+func (mrb *MrbState) SignalSelf(sig syscall.Signal) {
+	signalProc.Lock()
+	caught := len(signalProc.states[sig]) > 0
+	signalProc.Unlock()
+	if !caught && !signal.Ignored(sig) {
+		SignalKillSelf(sig)
+	}
+	signalArrived(sig)
+}
+
+// signalArrived marks sig pending in the states that catch it.
+func signalArrived(sig syscall.Signal) {
+	stuck := false
+	signalProc.Lock()
+	for mrb, raising := range signalProc.states[sig] {
+		st := &mrb.threads.sig
+		if st.pending.Or(1<<sig)&(1<<sig) != 0 && raising {
+			stuck = true
 		}
-		signalProc.Unlock()
-		if stuck {
-			SignalKillSelf(sig)
+		mrb.intr.Or(intrSignal)
+		select {
+		case st.wake <- struct{}{}:
+		default:
 		}
+	}
+	signalProc.Unlock()
+	if stuck {
+		SignalKillSelf(sig)
 	}
 }
 

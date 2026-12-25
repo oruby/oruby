@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -570,7 +569,7 @@ func (c *pgConn) signalWake() {
 	fd := c.wakeFd
 	c.wakeMu.Unlock()
 	if fd >= 0 {
-		_, _ = syscall.Write(fd, []byte{1})
+		wakeSend(fd)
 	}
 }
 
@@ -579,20 +578,14 @@ func (c *pgConn) drainWake() {
 	fd := c.sockFd
 	c.wakeMu.Unlock()
 	if fd >= 0 {
-		var buf [64]byte
-		for {
-			n, _ := syscall.Read(fd, buf[:])
-			if n <= 0 {
-				break
-			}
-		}
+		wakeDrain(fd)
 	}
 }
 
 func (c *pgConn) closeSocketIO(mrb *rt.MrbState) {
 	c.wakeMu.Lock()
 	if c.wakeFd >= 0 {
-		_ = syscall.Close(c.wakeFd)
+		wakeClose(c.wakeFd)
 		c.wakeFd = -1
 	}
 	c.sockFd = -1
@@ -2131,22 +2124,20 @@ func defineConnection(mrb *rt.MrbState, mod, consts rt.RClass) {
 			}
 			c.closeSocketIO(mrb)
 		}
-		fds, serr := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+		sock, wake, serr := wakePair()
 		if serr != nil {
 			return raiseConnError(mrb, self, "PG::ConnectionBad", serr.Error())
 		}
-		_ = syscall.SetNonblock(fds[0], true)
-		_ = syscall.SetNonblock(fds[1], true)
 		ioCls := mrb.ClassGet("IO")
-		ioVal, ierr := rt.Funcall(mrb, ioCls.Value(), "for_fd", rt.Integer(fds[0]))
+		ioVal, ierr := rt.Funcall(mrb, ioCls.Value(), "for_fd", rt.Integer(sock))
 		if ierr != nil {
-			_ = syscall.Close(fds[0])
-			_ = syscall.Close(fds[1])
+			wakeClose(sock)
+			wakeClose(wake)
 			return mrb.RaiseError(ierr)
 		}
 		c.wakeMu.Lock()
-		c.sockFd = fds[0]
-		c.wakeFd = fds[1]
+		c.sockFd = sock
+		c.wakeFd = wake
 		c.wakeMu.Unlock()
 		c.socketIO = ioVal
 		mrb.IVSet(self, mrb.Intern("@__socket_io"), ioVal)

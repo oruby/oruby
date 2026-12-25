@@ -17,25 +17,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 
 	"github.com/oruby/oruby/pure"
 )
-
-// shellMeta are the characters for which MRI runs a command string with
-// /bin/sh rather than splitting it into words (rb_exec_fillarg).
-const shellMeta = "*?{}[]<>()~&|\\$;'`\"\n#="
-
-// shellWords are the reserved words and special built-ins that make MRI run
-// a command string with the shell.
-var shellWords = map[string]bool{
-	"case": true, "do": true, "done": true, "elif": true, "else": true, "esac": true, "fi": true,
-	"for": true, "if": true, "in": true, "then": true, "until": true, "while": true, "!": true,
-	".": true, ":": true, "break": true, "continue": true, "eval": true, "exec": true, "exit": true,
-	"export": true, "readonly": true, "return": true, "set": true, "shift": true, "times": true,
-	"trap": true, "unset": true,
-}
 
 type execSpec struct {
 	cmd       *exec.Cmd
@@ -105,20 +92,12 @@ func parseExecWith(mrb *pure.MrbState, args []pure.Value, base execBase) (*execS
 	}
 	spec := &execSpec{}
 	if len(words) == 1 && argv0 == "" && !base.argv {
-		line := words[0]
-		fields := strings.Fields(line)
-		if strings.ContainsAny(line, shellMeta) || len(fields) > 0 && shellWords[fields[0]] {
-			spec.cmd = exec.Command("/bin/sh", "-c", line)
-			spec.name = line
-		} else {
-			if len(fields) == 0 {
-				return nil, &os.PathError{Op: "exec", Path: line, Err: syscall.ENOENT}
-			}
-			spec.cmd = exec.Command(fields[0], fields[1:]...)
-			spec.name = fields[0]
+		var err error
+		if spec.cmd, spec.name, err = lineCommand(words[0]); err != nil {
+			return nil, err
 		}
 	} else {
-		spec.cmd = exec.Command(words[0], words[1:]...)
+		spec.cmd = wordsCommand(words)
 		spec.name = words[0]
 		if argv0 != "" {
 			spec.cmd.Args[0] = argv0
@@ -173,7 +152,11 @@ func parseExecWith(mrb *pure.MrbState, args []pure.Value, base execBase) (*execS
 				}
 			case "unsetenv_others":
 				unsetOthers = v.Truthy()
-			case "pgroup":
+			case "pgroup", "new_pgroup":
+				if (key == "new_pgroup") != (runtime.GOOS == "windows") {
+					spec.close()
+					return nil, pure.EArgumentError("wrong exec option symbol: %s", key)
+				}
 				// true or 0: a new group; an Integer: join it; nil/false: none
 				switch {
 				case v.IsInt():
@@ -333,12 +316,8 @@ func redirectSource(mrb *pure.MrbState, v pure.Value, read bool) (f *os.File, ch
 		return nil, 0, err
 	} else if ok {
 		// a duplicate, so closing ours leaves the Ruby IO open
-		nfd, err := syscall.Dup(fd)
-		if err != nil {
-			return nil, 0, err
-		}
-		syscall.CloseOnExec(nfd)
-		return os.NewFile(uintptr(nfd), "redirect"), 0, nil
+		f, err := dupFile(fd)
+		return f, 0, err
 	}
 	if path.Type() != pure.MrbTTString && !mrb.RespondTo(path, mrb.Intern("to_path")) {
 		return nil, 0, pure.EArgumentError("wrong exec redirect action")
@@ -375,7 +354,7 @@ func openFlags(mode string) (int, error) {
 func removeEnv(env []string, name string) []string {
 	out := env[:0]
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, name+"=") {
+		if key, _, _ := strings.Cut(kv, "="); !sameEnvName(key, name) {
 			out = append(out, kv)
 		}
 	}
@@ -385,11 +364,11 @@ func removeEnv(env []string, name string) []string {
 // runExec starts and waits for the command (other Ruby threads run while it
 // does), sets $? and returns the wait status, or the error that kept it from
 // starting.
-func runExec(mrb *pure.MrbState, statusCls *pure.RClass, spec *execSpec) (syscall.WaitStatus, error) {
+func runExec(mrb *pure.MrbState, statusCls *pure.RClass, spec *execSpec) (waitStatus, error) {
 	defer spec.close()
 	if err := spec.cmd.Start(); err != nil {
 		// as MRI: a command that cannot run leaves $? at exit 127
-		mrb.GVSet(mrb.Intern("$?"), processStatus(mrb, statusCls, 0, syscall.WaitStatus(127<<8)))
+		mrb.GVSet(mrb.Intern("$?"), processStatus(mrb, statusCls, 0, exitedWith(127)))
 		return 0, err
 	}
 	var werr error
@@ -401,9 +380,9 @@ func runExec(mrb *pure.MrbState, statusCls *pure.RClass, spec *execSpec) (syscal
 	if err := waitDone(mrb, done); err != nil {
 		return 0, err // the goroutine reaps the child
 	}
-	var raw syscall.WaitStatus
+	var raw waitStatus
 	if st := spec.cmd.ProcessState; st != nil {
-		raw, _ = st.Sys().(syscall.WaitStatus)
+		raw = stateStatus(st)
 	} else if werr != nil {
 		return 0, werr
 	}
@@ -449,8 +428,8 @@ func initExec(mrb *pure.MrbState, statusCls *pure.RClass) {
 			}
 			return pure.NilValue()
 		}
-		if raw.Exited() && raw.ExitStatus() == 127 && spec.cmd.Path == "/bin/sh" {
-			return pure.NilValue() // the shell found no such command
+		if shellNotFound(spec.cmd, raw) {
+			return pure.NilValue()
 		}
 		ok := raw.Exited() && raw.ExitStatus() == 0
 		if !ok && spec.exception {
@@ -476,7 +455,7 @@ func initExec(mrb *pure.MrbState, statusCls *pure.RClass) {
 		if _, err := runExec(mrb, statusCls, spec); err != nil {
 			return raiseExecError(mrb, spec.name, err)
 		}
-		return mrb.StrNew(out.String())
+		return mrb.StrNew(textOutput(out.String()))
 	}
 	spawn := func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 		spec, err := parseExec(mrb, mrb.GetArgs())
@@ -495,7 +474,7 @@ func initExec(mrb *pure.MrbState, statusCls *pure.RClass) {
 			return raiseExecError(mrb, name, err)
 		}
 		pid := spec.cmd.Process.Pid
-		_ = spec.cmd.Process.Release() // Process.wait reaps it
+		leaveChild(spec.cmd.Process)
 		return pure.IntValue(int64(pid))
 	}
 	// wait: Process.wait(pid = -1, flags = 0), its pid (nil for WNOHANG and
@@ -553,8 +532,8 @@ func initExec(mrb *pure.MrbState, statusCls *pure.RClass) {
 	proc.DefineModuleFunction("last_status", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 		return mrb.GVGet(mrb.Intern("$?"))
 	}, mrb.ArgsNone())
-	mrb.ConstSet(proc, mrb.Intern("WNOHANG"), pure.IntValue(syscall.WNOHANG))
-	mrb.ConstSet(proc, mrb.Intern("WUNTRACED"), pure.IntValue(syscall.WUNTRACED))
+	mrb.ConstSet(proc, mrb.Intern("WNOHANG"), pure.IntValue(wNoHang))
+	mrb.ConstSet(proc, mrb.Intern("WUNTRACED"), pure.IntValue(wUntraced))
 	k := mrb.KernelModule()
 	k.DefineModuleFunction("spawn", spawn, mrb.ArgsAny())
 	k.DefineModuleFunction("system", system, mrb.ArgsAny())

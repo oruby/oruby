@@ -129,11 +129,11 @@ func init() {
 				if group {
 					pid = -pid
 				}
-				if err := syscall.Kill(pid, sig); err != nil {
+				if err := kill(mrb, pid, sig); err != nil {
 					return mrb.SysFail(err)
 				}
 				sent++
-				if sig != 0 && (pid == os.Getpid() || pid == 0 || pid == -syscall.Getpgrp()) {
+				if sig != 0 && killsSelf(pid) {
 					// to itself: the handler runs before kill returns (MRI)
 					mrb.SignalWait(sig)
 					if err := mrb.CheckSignals(); err != nil {
@@ -148,7 +148,7 @@ func init() {
 			if !pid.IsInt() {
 				return mrb.Raise(mrb.ETypeError(), "no implicit conversion into Integer")
 			}
-			pg, err := syscall.Getpgid(int(pid.Int()))
+			pg, err := getpgid(int(pid.Int()))
 			if err != nil {
 				return mrb.SysFail(err)
 			}
@@ -162,12 +162,7 @@ func init() {
 		tmsCls.DefineMethod("cstime", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue { return mrb.GetIV(self, "@cstime") }, mrb.ArgsNone())
 		proc.DefineModuleFunction("times", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			obj := mrb.Call(tmsCls, "allocate")
-			var ru syscall.Rusage
-			var utime, stime float64
-			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err == nil {
-				utime = float64(ru.Utime.Sec) + float64(ru.Utime.Usec)/1e6
-				stime = float64(ru.Stime.Sec) + float64(ru.Stime.Usec)/1e6
-			}
+			utime, stime := cpuTimes()
 			_ = mrb.SetIV(obj, "@utime", pure.FloatValue(utime))
 			_ = mrb.SetIV(obj, "@stime", pure.FloatValue(stime))
 			_ = mrb.SetIV(obj, "@cutime", pure.FloatValue(0))
@@ -178,7 +173,7 @@ func init() {
 		statusCls := mrb.DefineClassUnder(proc, "Status", mrb.ObjectClass())
 		statusCls.DefineClassMethod("__oruby_for", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			pid, raw := mrb.GetArgs2()
-			return processStatus(mrb, statusCls, pid.Int(), syscall.WaitStatus(raw.Int()))
+			return processStatus(mrb, statusCls, pid.Int(), statusOf(raw.Int()))
 		}, mrb.ArgsReq(2))
 		initExec(mrb, statusCls)
 		waiterCls := mrb.DefineClassUnder(proc, "Waiter", mrb.ClassGet("Thread"))
@@ -191,7 +186,7 @@ func init() {
 				return rb.TypeError(mrb, err)
 			}
 			type waitResult struct {
-				raw syscall.WaitStatus
+				raw waitStatus
 				err error
 			}
 			completion := make(chan waitResult, 1)
@@ -216,12 +211,7 @@ func init() {
 				if pid <= 0 || int64(int(pid)) != pid {
 					r.err = syscall.ECHILD
 				} else {
-					for {
-						_, r.err = syscall.Wait4(int(pid), &r.raw, 0, nil)
-						if !errors.Is(r.err, syscall.EINTR) {
-							break
-						}
-					}
+					_, r.err = wait4(int(pid), &r.raw, 0)
 				}
 				completion <- r
 			}()
@@ -261,10 +251,10 @@ func init() {
 	})
 }
 
-func processStatus(mrb *pure.MrbState, cls *pure.RClass, pid int64, raw syscall.WaitStatus) pure.Value {
+func processStatus(mrb *pure.MrbState, cls *pure.RClass, pid int64, raw waitStatus) pure.Value {
 	obj := mrb.Call(cls, "allocate")
 	_ = mrb.SetIV(obj, "@pid", pure.IntValue(pid))
-	_ = mrb.SetIV(obj, "@raw", pure.IntValue(int64(raw)))
+	_ = mrb.SetIV(obj, "@raw", pure.IntValue(statusInt(raw)))
 	if raw.Exited() {
 		_ = mrb.SetIV(obj, "@exitstatus", pure.IntValue(int64(raw.ExitStatus())))
 	}
@@ -278,15 +268,4 @@ func processStatus(mrb *pure.MrbState, cls *pure.RClass, pid int64, raw syscall.
 func signalNumber(name string) (int64, bool) {
 	n, ok := signalNumbers[name]
 	return int64(n), ok
-}
-
-var signalNumbers = map[string]syscall.Signal{
-	"EXIT": 0, "HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "QUIT": syscall.SIGQUIT,
-	"ILL": syscall.SIGILL, "TRAP": syscall.SIGTRAP, "ABRT": syscall.SIGABRT, "IOT": syscall.SIGIOT,
-	"BUS": syscall.SIGBUS, "FPE": syscall.SIGFPE, "KILL": syscall.SIGKILL, "USR1": syscall.SIGUSR1,
-	"SEGV": syscall.SIGSEGV, "USR2": syscall.SIGUSR2, "PIPE": syscall.SIGPIPE, "ALRM": syscall.SIGALRM,
-	"TERM": syscall.SIGTERM, "CHLD": syscall.SIGCHLD, "CLD": syscall.SIGCHLD, "CONT": syscall.SIGCONT,
-	"STOP": syscall.SIGSTOP, "TSTP": syscall.SIGTSTP, "TTIN": syscall.SIGTTIN, "TTOU": syscall.SIGTTOU,
-	"URG": syscall.SIGURG, "XCPU": syscall.SIGXCPU, "XFSZ": syscall.SIGXFSZ, "VTALRM": syscall.SIGVTALRM,
-	"PROF": syscall.SIGPROF, "WINCH": syscall.SIGWINCH, "IO": syscall.SIGIO, "SYS": syscall.SIGSYS,
 }

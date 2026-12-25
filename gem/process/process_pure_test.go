@@ -5,10 +5,20 @@ package process
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/oruby/oruby/pure"
 )
+
+// unixOnly skips a test of sh, sleep and process groups on Windows, which has
+// TestWindowsPure.
+func unixOnly(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix commands")
+	}
+}
 
 func TestProcessPure(t *testing.T) {
 	mrb := pure.Open()
@@ -46,6 +56,7 @@ func TestProcessPure(t *testing.T) {
 // TestSystemPure: Kernel#system and #` as MRI 4.1 runs them (its output):
 // shell or direct exec, env, exception:, out:/err:, $?.
 func TestSystemPure(t *testing.T) {
+	unixOnly(t)
 	compiler, _ := filepath.Abs("../../bin/orubyc")
 	if _, err := os.Stat(compiler); err != nil {
 		t.Skipf("bin/orubyc unavailable: %v", err)
@@ -67,6 +78,7 @@ func TestSystemPure(t *testing.T) {
 // TestSpawnPure checks spawn, Process.wait/wait2/waitpid/waitpid2 and
 // last_status against MRI 4.1's output for the same script.
 func TestSpawnPure(t *testing.T) {
+	unixOnly(t)
 	compiler, _ := filepath.Abs("../../bin/orubyc")
 	if _, err := os.Stat(compiler); err != nil {
 		t.Skipf("bin/orubyc unavailable: %v", err)
@@ -89,6 +101,7 @@ func TestSpawnPure(t *testing.T) {
 // negative number for the process group, and raises Errno::ESRCH; spawn's
 // pgroup: makes the child its group's leader (Ferrum stops Chrome so).
 func TestKillSignalNamesPure(t *testing.T) {
+	unixOnly(t)
 	compiler := filepath.Join("..", "..", "bin", "orubyc")
 	if _, err := os.Stat(compiler); err != nil {
 		t.Skipf("bin/orubyc unavailable: %v", err)

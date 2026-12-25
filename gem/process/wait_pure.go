@@ -6,7 +6,6 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"syscall"
 
 	"github.com/oruby/oruby/pure"
 )
@@ -45,7 +44,7 @@ type childWait struct {
 	pid, flags int
 	done       chan struct{}
 	got        int
-	raw        syscall.WaitStatus
+	raw        waitStatus
 	err        error
 }
 
@@ -58,11 +57,11 @@ var leftWaits struct {
 
 // waitChild is wait4 for a Ruby thread; interrupted is what a signal's
 // handler raised.
-func waitChild(mrb *pure.MrbState, pid, flags int) (got int, raw syscall.WaitStatus, err, interrupted error) {
+func waitChild(mrb *pure.MrbState, pid, flags int) (got int, raw waitStatus, err, interrupted error) {
 	leftWaits.Lock()
 	var w *childWait
 	for i, l := range leftWaits.list {
-		if l.pid == pid && l.flags == flags&^syscall.WNOHANG {
+		if l.pid == pid && l.flags == flags&^wNoHang {
 			w = l
 			leftWaits.list = slices.Delete(leftWaits.list, i, i+1)
 			break
@@ -70,24 +69,14 @@ func waitChild(mrb *pure.MrbState, pid, flags int) (got int, raw syscall.WaitSta
 	}
 	leftWaits.Unlock()
 	if w == nil {
-		for {
-			got, err = syscall.Wait4(pid, &raw, flags|syscall.WNOHANG, nil)
-			if err != syscall.EINTR {
-				break
-			}
-		}
-		if got != 0 || err != nil || flags&syscall.WNOHANG != 0 {
+		got, err = wait4(pid, &raw, flags|wNoHang)
+		if got != 0 || err != nil || flags&wNoHang != 0 {
 			return got, raw, err, nil
 		}
 		w = &childWait{pid: pid, flags: flags, done: make(chan struct{})}
 		go func() {
 			defer close(w.done)
-			for {
-				w.got, w.err = syscall.Wait4(pid, &w.raw, flags, nil)
-				if w.err != syscall.EINTR {
-					return
-				}
-			}
+			w.got, w.err = wait4(pid, &w.raw, flags)
 		}()
 	}
 	leave := func() {
@@ -95,7 +84,7 @@ func waitChild(mrb *pure.MrbState, pid, flags int) (got int, raw syscall.WaitSta
 		leftWaits.list = append(leftWaits.list, w)
 		leftWaits.Unlock()
 	}
-	if flags&syscall.WNOHANG != 0 {
+	if flags&wNoHang != 0 {
 		select {
 		case <-w.done:
 		default:
