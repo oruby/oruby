@@ -551,7 +551,7 @@ func (mrb *MrbState) initKernel() {
 			return mrb.RaiseError(err)
 		}
 		relDir := ""
-		if cf := callerFile(mrb); cf != "" {
+		if cf := callerFile(mrb); cf != "" && !filepath.IsAbs(v.String()) {
 			relDir = filepath.Dir(mrb.orbSourcePath(cf))
 		}
 		ok, err := requireFile(mrb, v.String(), relDir)
@@ -566,6 +566,11 @@ func (mrb *MrbState) initKernel() {
 		m.flags |= methodFlagNeedsFrame
 		mrb.DefineMethodRaw(c, rrSym, m)
 	}
+	// alias $new $old: the compiler rewrites the references (prism.go) and
+	// keeps the alias for what it compiles later; running it does nothing here.
+	// A source evaluated in a program that has the alias as bytecode only does
+	// not know it.
+	mrb.DefineClassMethodV(k, "__oruby_alias_gvar__", func(*MrbState, Value) Value { return nilValue }, ArgsReq(2))
 	mrb.DefineModuleFunctionV(k, "load", kernelLoad, ArgsArg(1, 1))
 	mrb.DefineModuleFunctionV(k, "eval", kernelEval, ArgsArg(1, 3))
 	mrb.DefineModuleFunctionV(k, "autoload", func(mrb *MrbState, _ Value) Value {
