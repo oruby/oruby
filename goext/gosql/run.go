@@ -71,20 +71,25 @@ func connLost(d Dialect, err error) bool {
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) || errors.As(err, &op)
 }
 
-// runSQL runs one statement, which returns rows or does not.
-func runSQL(ctx context.Context, d Dialect, conn *sql.Conn, query string, binds []any, opts RunOptions) (*Result, error) {
+// backslashEscapes reports whether \ escapes in d's string literals.
+func backslashEscapes(d Dialect) bool {
+	b, ok := d.(interface{ BackslashEscapes() bool })
+	return ok && b.BackslashEscapes()
+}
+
+// runStatement runs one statement, which returns rows or does not.
+func runStatement(ctx context.Context, d Dialect, conn *sql.Conn, query string, binds []any, opts RunOptions) (*Result, error) {
 	if r, ok := d.(Runner); ok {
 		return r.Run(ctx, conn, query, binds, opts)
 	}
-	backslash := false
-	if b, ok := d.(interface{ BackslashEscapes() bool }); ok {
-		backslash = b.BackslashEscapes()
+	if opts.NoRows {
+		return ExecSQL(ctx, conn, query, binds)
 	}
 	args, err := plainBinds(binds)
 	if err != nil {
 		return nil, err
 	}
-	if ReturnsRows(query, backslash) {
+	if ReturnsRows(query, backslashEscapes(d)) {
 		return queryRows(ctx, conn, query, args)
 	}
 	return ExecSQL(ctx, conn, query, args)

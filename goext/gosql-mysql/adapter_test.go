@@ -120,3 +120,7 @@ func TestVerifyCA(t *testing.T) {
 		}
 	}
 }
+
+func TestPool(t *testing.T) {
+	gemtest.Pool(t, "gosql/mysql", "mysql", testConfig(t))
+}

@@ -26,10 +26,15 @@ type Dialect interface {
 }
 
 // ConnConfigurer is an optional interface implemented by Dialects that need to
-// run session-level setup statements (e.g. SET / PRAGMA) on a newly pinned
-// *sql.Conn.
+// run session-level setup statements (e.g. SET / PRAGMA) on each new
+// connection, before its first use.
 type ConnConfigurer interface {
-	ConfigureConn(ctx context.Context, conn *sql.Conn, cfg map[string]any) error
+	ConfigureConn(ctx context.Context, conn Execer, cfg map[string]any) error
+}
+
+// Execer runs a statement without rows; ConfigureConn's takes no arguments.
+type Execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // IsSafeIdent reports whether s is a valid SQL identifier (or dot-separated

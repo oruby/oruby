@@ -19,6 +19,48 @@ module GoSQL
     end
   end
 
+  # Up to size connections that threads share. A statement runs on any free
+  # one; what needs the same connection for several (a transaction, SET, a
+  # temporary table, an advisory lock, a prepared statement) takes one with
+  # checkout or transaction. Connections open when needed, and close when idle
+  # for idle_timeout or older than max_lifetime. All times are in seconds, nil
+  # for none. Waiting longer than checkout_timeout for a free connection
+  # raises TimeoutError.
+  class Pool
+    def initialize(driver, config = nil, size: 5, checkout_timeout: 5, idle_timeout: 300, max_lifetime: nil)
+      __open(driver, config, size, checkout_timeout, idle_timeout, max_lifetime)
+    end
+
+    # Yields a Connection that is the block's alone, and closed to it after. A
+    # transaction left open is rolled back; other settings are the block's to
+    # undo.
+    def checkout
+      connection = __checkout
+      begin
+        yield connection
+      ensure
+        connection.close
+      end
+    end
+
+    # Commits when the block ends; an exception, break, return or throw rolls
+    # back. begin_statement: how to begin, e.g. "BEGIN ISOLATION LEVEL SERIALIZABLE".
+    def transaction(begin_statement = begin_sql)
+      checkout do |connection|
+        connection.exec(begin_statement)
+        result = yield connection
+        connection.commit
+        result
+      end
+    end
+
+    private :__open, :__checkout, :begin_sql
+  end
+
+  def self.pool(driver, config = nil, **options)
+    Pool.new(driver, config, **options)
+  end
+
   ADAPTERS = {
     "gosql_mysql" => "GoSQLMySQLAdapter",
     "gosql_postgres" => "GoSQLPostgresAdapter",

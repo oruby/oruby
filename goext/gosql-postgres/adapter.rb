@@ -22,7 +22,7 @@ module ActiveRecord
         end
 
         def values
-          @values ||= decode(@result.rows, @decoders)
+          @values ||= ::GoSQL::Postgres.decode_rows(@result, @decoders)
         end
 
         def decode(rows, decoders)

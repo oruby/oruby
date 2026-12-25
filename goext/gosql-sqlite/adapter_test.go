@@ -47,3 +47,21 @@ func TestAdapterLoadOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) { gemtest.Run(t, paths+load+use) })
 	}
 }
+
+func TestPool(t *testing.T) {
+	db := strconv.Quote(filepath.Join(t.TempDir(), "pool.db"))
+	gemtest.Pool(t, "gosql/sqlite", "sqlite", `{ timeout: 5000, database: `+db+` }`)
+}
+
+// each connection to :memory: is another database, so its pool has only one
+func TestMemoryPool(t *testing.T) {
+	gemtest.Run(t, `
+		require "gosql/sqlite"
+		pool = GoSQL.pool("sqlite", ":memory:", size: 5, idle_timeout: 0.001)
+		pool.exec("CREATE TABLE t (n)")
+		8.times.map { |i| Thread.new { pool.transaction { |c| c.exec("INSERT INTO t VALUES (?)", [i]) } } }.each(&:join)
+		sleep 0.01
+		raise "rows" unless pool.query("SELECT COUNT(*) FROM t").rows == [[8]]
+		raise pool.stats.inspect unless pool.stats[:size] == 1
+	`)
+}

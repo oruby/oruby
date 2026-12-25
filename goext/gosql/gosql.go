@@ -72,6 +72,7 @@ func initGoSQL(mrb *oruby.MrbState) any {
 	defineModuleMethods(mrb, mod)
 	defineResult(mrb, mod)
 	defineConnection(mrb, mod)
+	definePool(mrb, mod)
 
 	glue.Load(mrb, "<internal:gosql>", gosqlRb, gosqlMrb)
 	return nil
@@ -247,6 +248,15 @@ func goToRubyValue(mrb *oruby.MrbState, v any) oruby.Value {
 		return mrb.StrNew(fmt.Sprint(x))
 	}
 }
+
+// ResultOf is the Result of a GoSQL::Result.
+func ResultOf(mrb *oruby.MrbState, v oruby.Value) (*Result, bool) {
+	r, ok := rb.Get[*Result](mrb, v)
+	return r, ok && r != nil
+}
+
+// RubyValue is a Result's value in Ruby.
+func RubyValue(mrb *oruby.MrbState, v any) oruby.Value { return goToRubyValue(mrb, v) }
 
 func rubyBindsToGo(mrb *oruby.MrbState, v oruby.Value) ([]any, error) {
 	if !v.IsArray() {
@@ -476,9 +486,11 @@ type goSQLConn struct {
 	dialect Dialect
 
 	mu   sync.Mutex
-	db   *sql.DB
+	db   *sql.DB    // its own, or
+	pool *goSQLPool // the one it is from
 	conn *sql.Conn
 
+	prepared     bool // under mu: it has named statements
 	closed       atomic.Bool
 	rawBytea     atomic.Bool
 	lastInsertID atomic.Int64
@@ -521,13 +533,40 @@ func (c *goSQLConn) close() {
 	if c.conn == nil {
 		return
 	}
-	_ = c.conn.Close()
-	_ = c.db.Close()
-	c.conn, c.db = nil, nil
+	if c.pool != nil {
+		giveBack(c.dialect, c.conn, c.prepared)
+	} else {
+		_ = c.conn.Close()
+		_ = c.db.Close()
+	}
+	c.conn, c.db, c.pool = nil, nil, nil
 	runtime.SetFinalizer(c, nil)
 }
 
 func (c *goSQLConn) options() RunOptions { return RunOptions{RawBytea: c.rawBytea.Load()} }
+
+// connectArgs reads a driver name and its config: a DSN String or a Hash.
+func connectArgs(mrb *oruby.MrbState, name, cfg oruby.Value) (driverName string, dialect Dialect, dsn string, cfgMap map[string]any, raised oruby.MrbValue) {
+	driverName = mrb.String(name)
+	dialect = resolveDialect(driverName)
+	cfgMap = map[string]any{}
+	var err error
+	switch {
+	case cfg.IsString():
+		dsn = cfg.String()
+	case cfg.IsHash() || cfg.IsNil():
+		if cfgMap, err = rubyHashToGoMap(mrb, cfg); err != nil {
+			return "", nil, "", nil, mrb.RaiseError(err)
+		}
+		dsn, err = dialect.BuildDSN(cfgMap)
+	default:
+		err = fmt.Errorf("gosql: expected DSN String or config Hash, got %s", mrb.ClassName(mrb.ClassOf(cfg)))
+	}
+	if err != nil {
+		return "", nil, "", nil, raiseGoSQLError(mrb, dialect, err, true)
+	}
+	return driverName, dialect, dsn, cfgMap, nil
+}
 
 func defineConnection(mrb *oruby.MrbState, mod oruby.RClass) {
 	cls := mrb.DefineClassUnder(mod, "Connection", mrb.ObjectClass())
@@ -535,47 +574,25 @@ func defineConnection(mrb *oruby.MrbState, mod oruby.RClass) {
 
 	cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		args := mrb.GetArgs()
-		driverName := mrb.String(args.Item(0))
-		dialect := resolveDialect(driverName)
-
-		var dsn string
-		var err error
-		cfgMap := map[string]any{}
 		cfg := mrb.NilValue()
 		if args.Len() >= 2 {
 			cfg = args.Item(1)
 		}
-		switch {
-		case cfg.IsString():
-			dsn = cfg.String()
-		case cfg.IsHash() || cfg.IsNil():
-			if cfgMap, err = rubyHashToGoMap(mrb, cfg); err != nil {
-				return mrb.RaiseError(err)
-			}
-			dsn, err = dialect.BuildDSN(cfgMap)
-		default:
-			err = fmt.Errorf("gosql: expected DSN String or config Hash, got %s", mrb.ClassName(mrb.ClassOf(cfg)))
-		}
-		if err != nil {
-			return raiseGoSQLError(mrb, dialect, err, true)
+		driverName, dialect, dsn, cfgMap, raised := connectArgs(mrb, args.Item(0), cfg)
+		if raised != nil {
+			return raised
 		}
 
 		ctx := mrb.GoContext()
 		c := &goSQLConn{driver: driverName, dialect: dialect}
+		var err error
 		mrb.Blocking(func() {
-			if c.db, err = sql.Open(dialect.SQLDriver(), dsn); err != nil {
+			if c.db, err = openDB(dialect, dsn, cfgMap); err != nil {
 				return
 			}
 			c.db.SetMaxOpenConns(1)
 			if c.conn, err = c.db.Conn(ctx); err != nil {
 				_ = c.db.Close()
-				return
-			}
-			if cc, ok := dialect.(ConnConfigurer); ok {
-				if err = cc.ConfigureConn(ctx, c.conn, cfgMap); err != nil {
-					_ = c.conn.Close()
-					_ = c.db.Close()
-				}
 			}
 		})
 		if err != nil {
@@ -628,23 +645,21 @@ func defineConnection(mrb *oruby.MrbState, mod oruby.RClass) {
 	}
 
 	run := func(ctx context.Context, c *goSQLConn, conn *sql.Conn, text []string, binds []any) (*Result, error) {
-		return runSQL(ctx, c.dialect, conn, text[0], binds, c.options())
+		return runStatement(ctx, c.dialect, conn, text[0], binds, c.options())
 	}
 	statement("query", 1, run, mrb.ArgsArg(1, 1))
 	statement("execute", 1, run, mrb.ArgsArg(1, 1))
 	statement("exec", 1, func(ctx context.Context, c *goSQLConn, conn *sql.Conn, text []string, binds []any) (*Result, error) {
-		if _, ok := c.dialect.(Runner); ok {
-			opts := c.options()
-			opts.NoRows = true
-			return runSQL(ctx, c.dialect, conn, text[0], binds, opts)
-		}
-		return ExecSQL(ctx, conn, text[0], binds)
+		opts := c.options()
+		opts.NoRows = true
+		return runStatement(ctx, c.dialect, conn, text[0], binds, opts)
 	}, mrb.ArgsArg(1, 1))
 	statement("prepare", 2, func(ctx context.Context, c *goSQLConn, conn *sql.Conn, text []string, _ []any) (*Result, error) {
 		p, ok := c.dialect.(Preparer)
 		if !ok {
 			return nil, fmt.Errorf("gosql: %s has no named prepared statements", c.driver)
 		}
+		c.prepared = true
 		return &Result{}, p.Prepare(ctx, conn, text[0], text[1])
 	}, mrb.ArgsReq(2))
 	statement("exec_prepared", 1, func(ctx context.Context, c *goSQLConn, conn *sql.Conn, text []string, binds []any) (*Result, error) {

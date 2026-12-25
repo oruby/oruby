@@ -26,6 +26,8 @@ func sqliteErrorCode(err error) (int, string, bool) {
 	return 0, "", false
 }
 
+func autocommit(dc any) bool { return dc.(driver.Conn).Raw().GetAutocommit() }
+
 // queryStatement runs query's first statement if it has columns, else gives nil.
 func queryStatement(ctx context.Context, dc any, query string, binds []any) (*gosql.Result, error) {
 	c := dc.(driver.Conn).Raw()

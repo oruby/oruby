@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -243,7 +242,7 @@ func (mysqlDialect) ConnLost(err error) bool { return errors.Is(err, gomysql.Err
 // BackslashEscapes tells gosql how MySQL's string literals escape.
 func (mysqlDialect) BackslashEscapes() bool { return true }
 
-func (d mysqlDialect) ConfigureConn(ctx context.Context, conn *sql.Conn, cfg map[string]any) error {
+func (d mysqlDialect) ConfigureConn(ctx context.Context, conn gosql.Execer, cfg map[string]any) error {
 	vars := map[string]any{}
 	if userVars, ok := cfg["variables"].(map[string]any); ok {
 		for k, v := range userVars {

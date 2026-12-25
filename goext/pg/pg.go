@@ -4434,6 +4434,21 @@ func parsePGDigits2(b []byte) (int, bool) {
 	return int(b[0]-'0')*10 + int(b[1]-'0'), true
 }
 
+// TimestampDecoder gives what the class of that name in PG::TextDecoder does
+// with a timestamp, for other drivers; it answers false for a text Ruby has
+// to decode (a year of more than 4 digits, BC, infinity). It is nil if the
+// class decodes no timestamps.
+func TimestampDecoder(class string) func(text []byte) (time.Time, bool) {
+	mode, ok := map[string]uint8{
+		"TimestampUtc": pgDecTimestampUtc, "TimestampWithoutTimeZone": pgDecTimestampLocal,
+		"TimestampWithTimeZone": pgDecTimestampWithTZ, "TimestampUtcToLocal": pgDecTimestampUtcToLocal,
+	}[class]
+	if !ok {
+		return nil
+	}
+	return func(text []byte) (time.Time, bool) { return parsePGTimestamp(text, mode) }
+}
+
 func parsePGTimestamp(cell []byte, mode uint8) (time.Time, bool) {
 	n := len(cell)
 	if n < 19 || cell[0] <= ' ' || cell[n-1] <= ' ' {

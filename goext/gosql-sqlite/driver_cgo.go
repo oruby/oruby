@@ -24,6 +24,8 @@ func sqliteErrorCode(err error) (int, string, bool) {
 	return int(failure.Code), "", true
 }
 
+func autocommit(dc any) bool { return dc.(*sqlite.SQLiteConn).AutoCommit() }
+
 // queryStatement runs query's first statement if it has columns, else gives nil.
 func queryStatement(ctx context.Context, dc any, query string, binds []any) (*gosql.Result, error) {
 	prepared, err := dc.(*sqlite.SQLiteConn).PrepareContext(ctx, query)

@@ -92,3 +92,13 @@ func Connection(t *testing.T, feature, db, config string) {
 	t.Helper()
 	Run(t, fmt.Sprintf("require %q\nDB = %q\nCONFIG = %s\n", feature, db, config)+connectionTest)
 }
+
+//go:embed pool.rb
+var poolTest string
+
+// Pool runs pool.rb, the behavior of a GoSQL::Pool, on the database db that
+// config, a Ruby Hash literal, connects to.
+func Pool(t *testing.T, feature, db, config string) {
+	t.Helper()
+	Run(t, fmt.Sprintf("require %q\nDB = %q\nCONFIG = %s\n", feature, db, config)+poolTest)
+}

@@ -4,7 +4,6 @@ package gosqlpostgres
 
 import (
 	"context"
-	"database/sql"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/goext/gosql"
-	_ "github.com/oruby/oruby/goext/pg" // Rails' PostgreSQL adapter requires it
 )
 
 const Version = "0.1.0"
@@ -137,7 +135,7 @@ func libpqOnlyOptions(cfg map[string]any, q url.Values) error {
 	return nil
 }
 
-func (d postgresDialect) ConfigureConn(ctx context.Context, conn *sql.Conn, cfg map[string]any) error {
+func (d postgresDialect) ConfigureConn(ctx context.Context, conn gosql.Execer, cfg map[string]any) error {
 	// Match Rails PostgreSQLAdapter#configure_connection defaults.
 	for _, stmt := range []string{
 		"SET standard_conforming_strings = on",
@@ -268,5 +266,6 @@ func initGoSQLPostgres(mrb *oruby.MrbState) any {
 	mod := gosql.Ensure(mrb)
 	sub := mrb.DefineModuleUnder(mod, "Postgres")
 	mrb.ConstSet(sub, mrb.Intern("VERSION"), mrb.StrNew(Version))
+	mrb.DefineModuleFunction(sub, "decode_rows", decodeRows, mrb.ArgsReq(2))
 	return nil
 }

@@ -66,7 +66,7 @@ var defaultPragmas = map[string]any{
 	"cache_size":         2000,
 }
 
-func (d sqliteDialect) ConfigureConn(ctx context.Context, conn *sql.Conn, cfg map[string]any) error {
+func (d sqliteDialect) ConfigureConn(ctx context.Context, conn gosql.Execer, cfg map[string]any) error {
 	if t := strOpt(cfg, "timeout", "busy_timeout"); t != "" {
 		if ms, err := strconv.Atoi(t); err == nil && ms >= 0 {
 			if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d", ms)); err != nil {
@@ -174,6 +174,27 @@ func strOpt(cfg map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// OneConnection: each connection to :memory: is a database of its own, so a
+// pool has only one, which it keeps.
+func (sqliteDialect) OneConnection(dsn string) bool {
+	return dsn == "" || strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory")
+}
+
+// BeginSQL takes the write lock at once, as Rails' adapter does: waiting for
+// it later, after a read, would fail (SQLITE_BUSY) however long the timeout.
+func (sqliteDialect) BeginSQL() string { return "BEGIN IMMEDIATE" }
+
+func (sqliteDialect) TxStatus(conn *sql.Conn) (status byte) {
+	_ = conn.Raw(func(dc any) error {
+		status = 'T'
+		if autocommit(dc) {
+			status = 'I'
+		}
+		return nil
+	})
+	return status
 }
 
 // Run runs query on SQLite's own statement: whether it has columns decides if
