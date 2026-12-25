@@ -9,6 +9,8 @@ package pure
 //     dotted names, associations, aggregations and ranges.
 //   - Association#find_target builds the association's scope only to ask
 //     whether it eager loads, then runs the statement it has cached.
+//   - AssociationScope#scope wraps an association of one step and one key in
+//     chains, proxies and an alias tracker to add one condition.
 //
 // The relations, clauses and Arel nodes are the ones Ruby makes, and nothing
 // is kept but which names are plain columns of a model. Whatever is not one of
@@ -40,7 +42,7 @@ var (
 	relCheckAll = os.Getenv("ORUBY_RELATION_CHECK") == "1"
 	// relPatched names a patched class that keeps all of this in Ruby
 	relPatched atomic.Value
-	relCounts  struct{ merges, wheres, checked, targets, differ atomic.Uint64 }
+	relCounts  struct{ merges, wheres, checked, targets, scopes, differ atomic.Uint64 }
 )
 
 // relColumn: name is a plain column of model for values of kind.
@@ -75,6 +77,7 @@ type relState struct {
 	ok          bool
 
 	queryMethods, relation, merger, whereClause, builder, metadata, equality, association, collection, singular *RClass
+	scopeBuilder, runtimeRefl                                                                                   *RClass
 	reflections                                                                                                 [3]*RClass
 
 	watch []urlWatch
@@ -96,8 +99,10 @@ type relState struct {
 	targetScope, assocScope, violates MrbSym
 	ivRelation, ivOther, ivValues, ivLoaded, ivArel, ivNone, ivPredicates, ivModel, ivBuilder, ivTable, ivHandlers, ivArelTable,
 	ivKlass, ivLeft, ivRight, ivReflection, ivDisableJoins, ivScope, ivActiveRecord MrbSym
-	where, extending, having, asyncKey Value
-	attribute                          *RClass // Relation::QueryAttribute
+	polyName, arelTable, buildScope, instanceExec, unscoped, reflType, extensions, joinPK, joinFK, readAttr, ivOwner, instance MrbSym
+	otherScopes                                                                                                                map[Value]bool // Procs that scopeConditions is not for
+	where, extending, having, limit, includes, unscope, order, asyncKey                                                        Value
+	attribute                                                                                                                  *RClass // Relation::QueryAttribute
 }
 
 func (st *relState) refresh(mrb *MrbState) {
@@ -120,11 +125,16 @@ func (st *relState) refresh(mrb *MrbState) {
 			{&st.ivBuilder, "@predicate_builder"}, {&st.ivTable, "@table"}, {&st.ivHandlers, "@handlers"}, {&st.ivArelTable, "@arel_table"},
 			{&st.ivKlass, "@klass"}, {&st.ivLeft, "@left"}, {&st.ivRight, "@right"}, {&st.ivReflection, "@reflection"},
 			{&st.ivDisableJoins, "@disable_joins"}, {&st.ivScope, "@scope"}, {&st.ivActiveRecord, "@active_record"},
+			{&st.unscoped, "unscoped"}, {&st.reflType, "type"}, {&st.extensions, "extensions"}, {&st.joinPK, "join_primary_key"},
+			{&st.joinFK, "join_foreign_key"}, {&st.readAttr, "_read_attribute"}, {&st.ivOwner, "@owner"},
+			{&st.instance, "INSTANCE"}, {&st.polyName, "polymorphic_name"}, {&st.arelTable, "arel_table"},
+			{&st.buildScope, "build_scope"}, {&st.instanceExec, "instance_exec"},
 		} {
 			*s.p = mrb.Intern(s.n)
 		}
 		sym := func(n string) Value { return SymbolValue(mrb.Intern(n)) }
-		st.where, st.extending, st.having, st.asyncKey = sym("where"), sym("extending"), sym("having"), sym("async")
+		st.includes, st.unscope, st.order = sym("includes"), sym("unscope"), sym("order")
+		st.where, st.extending, st.having, st.limit, st.asyncKey = sym("where"), sym("extending"), sym("having"), sym("limit"), sym("async")
 	}
 	if st.constSerial == mrb.constSerial {
 		return
@@ -168,6 +178,8 @@ func (st *relState) refresh(mrb *MrbState) {
 		}
 		st.watch = append(st.watch, urlWatch{c: c, serial: c.serial - 1})
 	}
+	// these two switch off only relBuildScope
+	st.scopeBuilder, st.runtimeRefl = get(ar+"Associations::AssociationScope"), get(ar+"Reflection::RuntimeReflection")
 	st.ok = true
 }
 
@@ -194,6 +206,7 @@ const (
 	relFindTarget
 	relScope
 	relSkipCache
+	relBuildScope
 )
 
 // relPick names the part of this file that stands in for method mid, found on
@@ -223,6 +236,9 @@ func (mrb *MrbState) relPick(cls, owner *RClass, mid MrbSym) uint8 {
 	case st.scope:
 		if ro == st.association || ro == st.collection {
 			return relScope
+		}
+		if cls == st.scopeBuilder && ro == cls && st.runtimeRefl != nil {
+			return relBuildScope
 		}
 	case st.skipCache:
 		if ro == st.association {
@@ -604,6 +620,181 @@ func (mrb *MrbState) relSkipCacheCall(scope Value) (Value, bool) {
 	return falseValue, scope.IsNil()
 }
 
+// relBuildScopeCall is AssociationScope#scope for a belongs_to, has_one or
+// has_many with one key and no extensions: the model's unscoped relation with
+// the conditions of that key, of the type (as:), and of a scope of its own
+// that only sets conditions (Active Storage, Action Text).
+func (mrb *MrbState) relBuildScopeCall(builder, a Value) (Value, bool) {
+	st := &mrb.rel
+	st.refresh(mrb)
+	if !st.ok || !st.unpatched() || arelPatched(st.scopeBuilder) || arelPatched(st.runtimeRefl) || a.Type() != MrbTTObject {
+		return nilValue, false
+	}
+	// a statement being cached has placeholders for values: another builder
+	if inst, err := mrb.ConstGet(st.scopeBuilder, st.instance); err != nil || inst != builder {
+		return nilValue, false
+	}
+	r, owner := objIV(a, st.ivReflection), objIV(a, st.ivOwner)
+	if r.Type() != MrbTTObject {
+		return nilValue, false
+	}
+	own := objIV(r, st.ivScope)
+	if !own.IsNil() && (own.Type() != MrbTTProc || st.otherScopes[own]) {
+		return nilValue, false
+	}
+	kind := mrb.ClassOf(r)
+	if kind != st.reflections[0] && kind != st.reflections[1] && kind != st.reflections[2] {
+		return nilValue, false
+	}
+	ai := mrb.GCArenaSave()
+	give := func() (Value, bool) { mrb.GCArenaRestore(ai); return nilValue, false }
+	klass, ok := mrb.urlCall(a, st.klass)
+	if !ok || klass.Type() != MrbTTClass {
+		return give()
+	}
+	typeKey, ok := mrb.urlCall(r, st.reflType)
+	if !ok || !typeKey.IsNil() && typeKey.Type() != MrbTTString && !typeKey.IsSym() {
+		return give()
+	}
+	if v, ok := mrb.urlCall(r, st.extensions); !ok || v.Type() != MrbTTArray || len(v.ary().a) != 0 {
+		return give()
+	}
+	key, ok1 := mrb.urlCall(r, st.joinPK, klass)
+	from, ok2 := mrb.urlCall(r, st.joinFK)
+	if !ok1 || !ok2 || key.Type() != MrbTTString || from.Type() != MrbTTString && !from.IsSym() {
+		return give()
+	}
+	value, ok := mrb.urlCall(owner, st.readAttr, from)
+	if !ok {
+		return give()
+	}
+	rel, ok := mrb.urlCall(klass, st.unscoped)
+	if !ok || !st.plainRelation(mrb, rel) || objIV(rel, st.ivModel) != klass {
+		return give()
+	}
+	vals := objIV(rel, st.ivValues)
+	if vals.Type() != MrbTTHash || vals.basic().frozen {
+		return give()
+	}
+	var preds []Value
+	if have, _ := vals.hash().get(mrb, st.where); !have.IsNil() { // the type of a subclass
+		ours, ok := st.predicates(mrb, have)
+		if !ok {
+			return give()
+		}
+		preds = append(preds, ours...)
+	}
+	add := func(key, value Value) bool {
+		opts := mrb.HashNew()
+		mrb.GCProtect(opts)
+		mrb.HashSet(opts, key, value)
+		clause, ok := mrb.relWhereCall(rel, opts, nilValue)
+		if !ok || mrb.exc != nil {
+			return false
+		}
+		more, ok := st.predicates(mrb, clause)
+		preds = append(preds, more...)
+		return ok
+	}
+	ok = add(key, value)
+	if ok && !typeKey.IsNil() {
+		var name Value
+		if name, ok = mrb.urlCall(mrb.ClassOf(owner).Value(), st.polyName); ok {
+			ok = add(typeKey, name)
+		}
+	}
+	if mrb.exc != nil {
+		mrb.GCArenaRestore(ai)
+		return nilValue, true
+	}
+	if !ok {
+		return give()
+	}
+	if !own.IsNil() {
+		more, ok := st.scopeConditions(mrb, r, klass, owner, own)
+		if mrb.exc != nil {
+			mrb.GCArenaRestore(ai)
+			return nilValue, true
+		}
+		if !ok {
+			// Ruby runs it, this time again
+			if st.otherScopes == nil || len(st.otherScopes) >= 4096 {
+				st.otherScopes = map[Value]bool{}
+			}
+			st.otherScopes[own] = true
+			return give()
+		}
+		preds = append(preds, more...)
+	}
+	mrb.HashSet(vals, st.extending, mrb.AryNew())
+	mrb.HashSet(vals, st.where, mrb.newWhereClause(preds))
+	if !own.IsNil() { // add_constraints sets these, to nothing
+		mrb.HashSet(vals, st.includes, mrb.AryNew())
+		mrb.HashSet(vals, st.unscope, mrb.AryNew())
+		mrb.HashSet(vals, st.order, mrb.AryNew())
+	}
+	if kind != st.reflections[2] {
+		mrb.HashSet(vals, st.limit, IntValue(1))
+	}
+	relCounts.scopes.Add(1)
+	if relCheckAll {
+		theirs, err := mrb.FuncallArgv(builder, st.scope, []Value{a}, nil)
+		if err != nil {
+			return mrb.raised(err)
+		}
+		mrb.GCProtect(theirs)
+		if same, ok := mrb.urlCall(vals, st.eqeq, objIV(theirs, st.ivValues)); !ok || !same.Truthy() {
+			relCounts.differ.Add(1)
+			fmt.Fprintf(os.Stderr, "relation check: Go and Ruby differ for the scope of %s\n", mrb.inspectString(r))
+		}
+	}
+	mrb.GCArenaRestore(ai)
+	mrb.GCProtect(rel)
+	return rel, true
+}
+
+// scopeConditions evaluates an association's own scope, as eval_scope does,
+// and answers its conditions; not ok if it sets anything else.
+func (st *relState) scopeConditions(mrb *MrbState, r, klass, owner, own Value) ([]Value, bool) {
+	table, ok := mrb.urlCall(klass, st.arelTable)
+	if !ok {
+		return nil, false
+	}
+	item, ok := mrb.urlCall(r, st.buildScope, table, nilValue, klass)
+	if !ok {
+		return nil, false
+	}
+	res, err := mrb.FuncallArgv(item, st.instanceExec, []Value{owner}, own.proc())
+	if err != nil {
+		mrb.RaiseError(err)
+		return nil, false
+	}
+	if res.Truthy() {
+		item = res
+		mrb.GCProtect(item)
+	}
+	if !st.plainRelation(mrb, item) || objIV(item, st.ivNone).Truthy() || objIV(item, st.ivModel) != klass {
+		return nil, false
+	}
+	vals := objIV(item, st.ivValues)
+	if vals.Type() != MrbTTHash {
+		return nil, false
+	}
+	var preds []Value
+	for _, e := range vals.hash().ents {
+		if e.k.IsUndef() {
+			continue
+		}
+		if e.k != st.where {
+			return nil, false
+		}
+		if preds, ok = st.predicates(mrb, e.v); !ok {
+			return nil, false
+		}
+	}
+	return preds, true
+}
+
 func pickRelation(mrb *MrbState, s *idiomSite) invoker {
 	switch mrb.relPick(s.cls, s.owner, s.mid) {
 	case relMerge:
@@ -625,6 +816,10 @@ func pickRelation(mrb *MrbState, s *idiomSite) invoker {
 	case relSkipCache:
 		if s.argc == 1 {
 			return invokeRelSkipCache
+		}
+	case relBuildScope:
+		if s.argc == 1 {
+			return invokeRelBuildScope
 		}
 	}
 	return nil
@@ -659,6 +854,11 @@ func invokeRelWhere(mrb *MrbState, cc *callCache, a int, recv Value) int {
 
 func invokeRelScope(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	v, ok := mrb.relScopeCall(recv)
+	return relDone(mrb, cc, a, recv, v, ok)
+}
+
+func invokeRelBuildScope(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	v, ok := mrb.relBuildScopeCall(recv, mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a+1])
 	return relDone(mrb, cc, a, recv, v, ok)
 }
 

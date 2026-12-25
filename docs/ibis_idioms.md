@@ -150,6 +150,10 @@ the result. The relations, clauses and Arel nodes are the ones Ruby makes.
 - An association without a scope of its own, on models without default or
   current scopes, runs its cached statement without first building the
   relation that Rails only asks whether it eager loads.
+- The scope of a `belongs_to`, `has_one` or `has_many` with one key, also with
+  a type (`as:`) or a scope of its own that only sets conditions, as Active
+  Storage and Action Text declare theirs. `through`, composite keys,
+  extensions and scopes that order, limit or include run in Ruby.
 
 A gem that redefines a method of these classes, or prepends to them, turns
 all of it off; the stats file then names the class. `ORUBY_RELATION_CHECK=1`

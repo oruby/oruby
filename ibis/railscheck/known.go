@@ -811,6 +811,79 @@ var known = map[string]map[string]Variant{
 	"active_record/reflection.rb#strict_loading?": {
 		"65e0576689f0": 0, // 8.1.0-8.1.4.1
 	},
+	"active_record/relation/query_methods.rb#where!": {
+		"eae4c845b20c": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/relation/query_methods.rb#extending!": {
+		"55585759aadd": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/relation/query_methods.rb#limit!": {
+		"dbcdb3dbe0f7": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#INSTANCE": {
+		"c325965b4c95": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#attr": {
+		"4fdfb30a8fcc": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#create": {
+		"d48fb2f7e23f": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#initialize": {
+		"458bee5410c8": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#scope": {
+		"24701e55999f": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#last_chain_scope": {
+		"bf51596199f3": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#transform_value": {
+		"886ac6c363e3": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#get_chain": {
+		"3fd5ee68a776": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#add_constraints": {
+		"f5f29f8393f8": 0, // 8.1.0-8.1.3.1
+		"5fa106e2ed0e": 0, // 8.1.4-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#apply_scope": {
+		"17ea1b86e04d": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#chain": {
+		"793748960be9": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#collect_join_chain": {
+		"af78239f9b11": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#constraints": {
+		"5ce31a59ad9e": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#scopes": {
+		"137742c422f5": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#extensions": {
+		"832db17242e2": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#aliased_table": {
+		"023fd359f627": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#join_primary_key": {
+		"6ab30bbc7854": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#join_foreign_key": {
+		"5f05794deffc": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#all_includes": {
+		"eed43a39c326": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/associations/association_scope.rb#eval_scope": {
+		"11c05e445d01": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/reflection.rb#build_scope": {
+		"5d46cc69924f": 0, // 8.1.0-8.1.4.1
+	},
 	"active_record/connection_adapters/postgresql/database_statements.rb#cast_result": {
 		"bebc81bf3ff9": 0, // 8.1.0-8.1.4.1
 	},

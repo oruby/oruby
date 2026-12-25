@@ -479,8 +479,8 @@ func IdiomStats() string {
 		urlCounts.fast.Load(), urlCounts.checked.Load(), urlCounts.ruby.Load(), urlCounts.differ.Load())
 	fmt.Fprintf(&b, "Translations: %d by Go, %d by both (new keys), %d by Ruby; %d keys differed\n",
 		trCounts.fast.Load(), trCounts.checked.Load(), trCounts.ruby.Load(), trCounts.differ.Load())
-	fmt.Fprintf(&b, "Relations by Go: %d merges, %d wheres (%d by both), %d association loads without a scope; %d wheres differed\n",
-		relCounts.merges.Load(), relCounts.wheres.Load(), relCounts.checked.Load(), relCounts.targets.Load(), relCounts.differ.Load())
+	fmt.Fprintf(&b, "Relations by Go: %d merges, %d wheres (%d by both), %d association loads without a scope, %d association scopes; %d differed\n",
+		relCounts.merges.Load(), relCounts.wheres.Load(), relCounts.checked.Load(), relCounts.targets.Load(), relCounts.scopes.Load(), relCounts.differ.Load())
 	if c := relPatched.Load(); c != nil {
 		fmt.Fprintf(&b, "  to Ruby: %v is patched\n", c)
 	}

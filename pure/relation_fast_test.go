@@ -305,3 +305,154 @@ func TestRelationParity(t *testing.T) {
 		t.Errorf("%d wheres differed", d)
 	}
 }
+
+// miniAssociationScope is Rails' AssociationScope for associations of one step.
+const miniAssociationScope = `
+module ActiveRecord
+  module QueryMethods
+    def extending!(*m) = set!(:extending, extending_values | m)
+  end
+  class Relation; attr_reader :table; end
+  module Reflection
+    class MacroReflection
+      attr_accessor :type, :key, :from, :extend_with, :log
+      def extensions = Array(extend_with)
+      def join_primary_key(k = nil) = key
+      def join_foreign_key = from
+      def chain = [self]
+      def constraints = scope ? [scope] : []
+      def collection? = is_a?(HasManyReflection)
+      def build_scope(table, pb = nil, k = klass) = Relation.new(k)
+    end
+    class RuntimeReflection < AbstractReflection
+      def initialize(r, a) = (@r = r; @a = a; $log << :runtime)
+      def klass = @a.klass
+      def type = @r.type
+      def constraints = @r.constraints
+      def join_primary_key(k = klass) = @r.join_primary_key(k)
+      def join_foreign_key = @r.join_foreign_key
+      def aliased_table = klass.arel_table
+    end
+  end
+  module Associations
+    class Association
+      attr_accessor :owner
+    end
+    class AssociationScope
+      def self.scope(a) = INSTANCE.scope(a)
+      def self.create(&b) = new(b || lambda { |v| v })
+      def initialize(t) = @value_transformation = t
+      INSTANCE = create
+      def scope(association)
+        klass = association.klass
+        reflection = association.reflection
+        scope = klass.unscoped
+        owner = association.owner
+        chain = [Reflection::RuntimeReflection.new(reflection, association)]
+        scope.extending!(*reflection.extensions)
+        scope = last_chain_scope(scope, chain.last, owner)
+        chain.last.constraints.each do |c|
+          relation = reflection.build_scope(klass.arel_table, nil, klass)
+          item = relation.instance_exec(owner, &c) || relation
+          scope.set!(:limit, item.values[:limit]) if item.values[:limit]
+          %i[includes unscope].each { |k| scope.set!(k, (scope.values[k] || []) | (item.values[k] || [])) }
+          scope.where_clause += item.where_clause
+          scope.set!(:order, item.order_values | scope.order_values)
+        end
+        scope.limit!(1) unless reflection.collection?
+        scope
+      end
+      private
+      def transform_value(v) = @value_transformation.call(v)
+      def last_chain_scope(scope, reflection, owner)
+        Array(reflection.join_primary_key).zip(Array(reflection.join_foreign_key)).each do |k, f|
+          scope = scope.where!(k => transform_value(owner._read_attribute(f)))
+        end
+        scope = scope.where!(reflection.type => transform_value(owner.class.polymorphic_name)) if reflection.type
+        scope
+      end
+    end
+  end
+end
+class Model
+  class << self
+    attr_accessor :sti
+    def unscoped = (r = ActiveRecord::Relation.new(self); sti ? r.where!("kind" => sti) : r)
+  end
+end
+class Owner
+  def self.polymorphic_name = "Owner"
+  def initialize(h) = @h = h
+  def _read_attribute(n) = @h.fetch(n.to_s) { raise KeyError, "missing attribute: #{n}" }
+end
+R = ActiveRecord::Reflection
+AS = ActiveRecord::Associations
+OW = Owner.new("id" => 5, "s" => "uuid", "n" => nil, "f" => 1.5, "l" => [1, 2], "y" => :z)
+def try(rc, m, key, from, scope: nil, type: nil, ext: nil, with: AS::AssociationScope::INSTANCE)
+  r = rc.new(m, scope, A); r.key = key; r.from = from; r.type = type; r.extend_with = ext
+  a = AS::Association.new(r); a.owner = OW
+  x = show { with.scope(a) }
+  y = show { with.scope(a).where!(b: 2).limit!(9) }
+  $out << x << y << show { with.scope(a) }
+end
+`
+
+const associationScopeRun = `
+def all
+  [R::BelongsToReflection, R::HasOneReflection, R::HasManyReflection, R::ThroughReflection].each do |rc|
+    [A, B].each do |m|
+      %w[id s n f l y missing].each { |f| try(rc, m, "a", f) }
+      try(rc, m, "a", :id)
+      try(rc, m, "al", "id")
+      try(rc, m, "owner", "id")
+      try(rc, m, %w[a b], %w[id s])
+      try(rc, m, "a", "id", type: "owner_type")
+      try(rc, m, "a", "id", ext: [Comparable])
+      try(rc, m, "a", "id", scope: ->(o) { where!(c: 3) })
+      try(rc, m, "a", "id", type: "owner_type", scope: ->(o) { where!(c: "n").where!(b: o._read_attribute("s")) })
+      try(rc, m, "a", "id", scope: ->(o) { where!(c: 1..3) })
+      try(rc, m, "a", "id", scope: ->(o) { nil })
+      try(rc, m, "a", "id", scope: ->(o) { where!(c: 3).order!(:c).limit!(5) })
+      try(rc, m, "a", "id", scope: ->(o) { set!(:includes, [:x]) })
+      try(rc, m, "a", "id", scope: ->(o) { raise ArgumentError, "in the scope" })
+      try(rc, m, "a", "id", with: AS::AssociationScope.create { |v| "placeholder" })
+    end
+  end
+end
+2.times { all }
+B.sti = "sub"; all; B.sti = nil
+$steps = $log.tally.sort.inspect
+class AS::AssociationScope
+  def last_chain_scope(s, *) = s.where!("patched" => 1)
+end
+all
+`
+
+func TestAssociationScopeParity(t *testing.T) {
+	n0, d0 := relCounts.scopes.Load(), relCounts.differ.Load()
+	src := miniRelation + miniAssociationScope + associationScopeRun + "$out.join(\"\\n\") + \"\\nsteps #{$steps}\"\n"
+	for _, check := range []bool{false, true} {
+		saved := relCheckAll
+		relCheckAll = check
+		ruby, fast := runIdiomParity(t, src)
+		relCheckAll = saved
+		r, f := strings.Split(ruby, "\n"), strings.Split(fast, "\n")
+		for i := range r[:len(r)-1] {
+			if i >= len(f) || r[i] != f[i] {
+				t.Fatalf("check %v, result %d:\nruby: %.400q\nfast: %.400q", check, i, r[i], f[min(i, len(f)-1)])
+			}
+		}
+		for _, want := range []string{"extending=[] where=", " limit=1", "placeholder", "owner_type", "patched", "missing attribute", "kind", "includes=[] unscope=[] order=[]", "in the scope", "order=[:c]"} {
+			if !strings.Contains(ruby, want) {
+				t.Errorf("no %s in the result", want)
+			}
+		}
+		t.Logf("%d results, %d scopes by Go; ruby %s, fast %s", len(r), relCounts.scopes.Load()-n0, r[len(r)-1], f[len(f)-1])
+	}
+	if n := relCounts.scopes.Load() - n0; n < 300 {
+		t.Errorf("only %d scopes by Go", n)
+	}
+	if d := relCounts.differ.Load() - d0; d != 0 {
+		t.Errorf("%d differed", d)
+	}
+}

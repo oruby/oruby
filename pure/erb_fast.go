@@ -659,6 +659,8 @@ func (mrb *MrbState) runErbAot1(kind uint8, recv, a Value) (Value, bool) {
 		return mrb.relWhereCall(recv, a, nilValue)
 	case erbAotRelation + relSkipCache:
 		return mrb.relSkipCacheCall(a)
+	case erbAotRelation + relBuildScope:
+		return mrb.relBuildScopeCall(recv, a)
 	case erbAotCastResult:
 		return mrb.resCastCall(recv, a)
 	}
