@@ -45,13 +45,27 @@ p r
 const subjectSnapshotWant = `["o w", "w", "hell", "hello world", "JELLO WORLD!", "aXcaXc", "abcabc", "abca", "zzz", "axbXc", "aXbXc", "q2q4", "q1q2", "il", "tail", "Tail-more", "froZen lit", 7, "frozen lit", false, "sasamee"]` + "\n"
 
 func TestSubjectSnapshotPure(t *testing.T) {
+	if got := runPure(t, subjectSnapshotProgram); got != subjectSnapshotWant {
+		t.Errorf("got:\n%swant:\n%s", got, subjectSnapshotWant)
+	}
+}
+
+func TestSubBang(t *testing.T) {
+	if got := runPure(t, "puts begin\n"+subBangProgram+"end\n"); got != subBangWant+"\n" {
+		t.Errorf("got:\n%swant:\n%s", got, subBangWant)
+	}
+}
+
+// runPure runs a program on the pure runtime and returns what it prints.
+func runPure(t *testing.T, program string) string {
+	t.Helper()
 	mrbc, _ := filepath.Abs("../../mruby/build/host/bin/mrbc")
 	if _, err := os.Stat(mrbc); err != nil {
 		t.Skip("mrbc not built (run make)")
 	}
 	dir := t.TempDir()
 	src, out := filepath.Join(dir, "ss.rb"), filepath.Join(dir, "ss.mrb")
-	if err := os.WriteFile(src, []byte(subjectSnapshotProgram), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := exec.Command(mrbc, "-o", out, src).CombinedOutput(); err != nil {
@@ -75,7 +89,5 @@ func TestSubjectSnapshotPure(t *testing.T) {
 	if _, err := mrb.RunIrep(lb.Irep); err != nil {
 		t.Fatalf("run: %v\noutput so far:\n%s", err, buf.String())
 	}
-	if buf.String() != subjectSnapshotWant {
-		t.Errorf("got:\n%swant:\n%s", buf.String(), subjectSnapshotWant)
-	}
+	return buf.String()
 }

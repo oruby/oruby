@@ -724,25 +724,26 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 	}
 }
 
-// substitute replaces the first (all=false) or every match of re in s
-func substitute(mrb *rt.MrbState, re *Regexp, s string, all bool, rep replacer, selfEnc rt.Value, eachMatch bool) (rt.MrbValue, bool, rt.MrbValue) {
-	var matches [][]int
-	enc := encName(mrb, selfEnc)
+// substMatches finds the first (all=false) or every match of re in s.
+func substMatches(re *Regexp, s string, all bool, enc string) ([][]int, error) {
 	if all {
-		var err error
-		if matches, err = re.findAll(s, enc); err != nil {
-			return nil, false, raiseTimeout(mrb, err)
-		}
-	} else if m, err := re.findErr(s, 0, enc); err != nil {
-		return nil, false, raiseTimeout(mrb, err)
-	} else if m != nil {
-		matches = [][]int{m}
+		return re.findAll(s, enc)
 	}
+	m, err := re.findErr(s, 0, enc)
+	if m == nil || err != nil {
+		return nil, err
+	}
+	return [][]int{m}, nil
+}
+
+// substitute replaces matches, those of re in s.
+func substitute(mrb *rt.MrbState, re *Regexp, s string, matches [][]int, rep replacer, selfEnc rt.Value, eachMatch bool) (rt.MrbValue, rt.MrbValue) {
+	enc := encName(mrb, selfEnc)
 	b := encBuf{enc: selfEnc, ascii: true}
 	if len(matches) == 0 {
 		setLastMatch(mrb, mrb.NilValue())
 		b.add(mrb, s, selfEnc)
-		return b.result(mrb), false, nil
+		return b.result(mrb), nil
 	}
 	last := 0
 	md := rt.Nil
@@ -757,24 +758,24 @@ func substitute(mrb *rt.MrbState, re *Regexp, s string, all bool, rep replacer, 
 		}
 		repl, enc, exc := rep(md, data)
 		if exc != nil {
-			return nil, false, exc
+			return nil, exc
 		}
 		if exc := b.add(mrb, s[last:m[0]], selfEnc); exc != nil {
-			return nil, false, exc
+			return nil, exc
 		}
 		if exc := b.add(mrb, repl, enc); exc != nil {
-			return nil, false, exc
+			return nil, exc
 		}
 		last = m[1]
 	}
 	if exc := b.add(mrb, s[last:], selfEnc); exc != nil {
-		return nil, false, exc
+		return nil, exc
 	}
 	if !eachMatch {
 		md = mrb.DataWrapInterface(mrb.ClassGetID(mrb.Intern("MatchData")), data).Value()
 	}
 	setLastMatch(mrb, md)
-	return b.result(mrb), true, nil
+	return b.result(mrb), nil
 }
 
 // result is the String, in the encoding reached
@@ -851,15 +852,44 @@ func doSubst(mrb *rt.MrbState, self rt.Value, all bool, name string) (rt.MrbValu
 		blk = mrb.NilValue()
 	}
 	selfEnc := strEnc(mrb, self)
+	eachMatch := needsMatch(replace, blk)
+	if bang := strings.HasSuffix(name, "!"); bang && (eachMatch || replace.Type() == rt.MrbTTString) {
+		// sub!/gsub! mostly find nothing (the inflector tries rule after
+		// rule): look in place first, no Ruby code runs meanwhile. A
+		// replacement to convert with #to_str is converted before the search.
+		matches, err := substMatches(r, rstrRO(self), all, encName(mrb, selfEnc))
+		if err != nil {
+			return raiseTimeout(mrb, err), false
+		}
+		if len(matches) == 0 {
+			setLastMatch(mrb, mrb.NilValue())
+			return mrb.NilValue(), false
+		}
+		s := rstr(self)
+		rep, exc := makeReplacer(mrb, self, replace, blk, selfEnc)
+		if exc != nil {
+			return exc, false
+		}
+		res, exc := substitute(mrb, r, s, matches, rep, selfEnc, eachMatch)
+		if exc != nil {
+			return exc, false
+		}
+		return res, true
+	}
 	rep, exc := makeReplacer(mrb, self, replace, blk, selfEnc)
 	if exc != nil {
 		return exc, false
 	}
-	res, matched, exc := substitute(mrb, r, rstr(self), all, rep, selfEnc, needsMatch(replace, blk))
+	s := rstr(self)
+	matches, err := substMatches(r, s, all, encName(mrb, selfEnc))
+	if err != nil {
+		return raiseTimeout(mrb, err), false
+	}
+	res, exc := substitute(mrb, r, s, matches, rep, selfEnc, eachMatch)
 	if exc != nil {
 		return exc, false
 	}
-	return res, matched
+	return res, len(matches) > 0
 }
 
 func stringSub(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
