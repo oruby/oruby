@@ -1,0 +1,100 @@
+to ISO-8859-1: "e9"
+round ISO-8859-1: [true, "UTF-8"]
+to ISO-8859-2: "be"
+round ISO-8859-2: [true, "UTF-8"]
+to ISO-8859-15: "a4"
+round ISO-8859-15: [true, "UTF-8"]
+to Windows-1250: "9a"
+round Windows-1250: [true, "UTF-8"]
+to Windows-1251: "c6"
+round Windows-1251: [true, "UTF-8"]
+to Windows-1252: "80"
+round Windows-1252: [true, "UTF-8"]
+to IBM437: "82"
+round IBM437: [true, "UTF-8"]
+to KOI8-R: "f6"
+round KOI8-R: [true, "UTF-8"]
+to UTF-16BE: "0061d83dde00"
+round UTF-16BE: [true, "UTF-8"]
+to UTF-16LE: "61003dd800de"
+round UTF-16LE: [true, "UTF-8"]
+to UTF-32BE: "000000610001f600"
+round UTF-32BE: [true, "UTF-8"]
+to UTF-32LE: "6100000000f60100"
+round UTF-32LE: [true, "UTF-8"]
+to UTF-16: "feff006100e9"
+round UTF-16: [true, "UTF-8"]
+to UTF-32: "0000feff00000061000000e9"
+round UTF-32: [true, "UTF-8"]
+to EUC-JP: "a4a2b4c1"
+round EUC-JP: [true, "UTF-8"]
+to Shift_JIS: "82a08abf"
+round Shift_JIS: [true, "UTF-8"]
+to Windows-31J: "8740"
+round Windows-31J: [true, "UTF-8"]
+to ISO-2022-JP: "611b244224221b284262"
+round ISO-2022-JP: [true, "UTF-8"]
+to EUC-KR: "c7d1"
+round EUC-KR: [true, "UTF-8"]
+to CP949: "8c63"
+round CP949: [true, "UTF-8"]
+to GBK: "baba"
+round GBK: [true, "UTF-8"]
+to GB2312: "baba"
+round GB2312: [true, "UTF-8"]
+to GB18030: "baba9439fc36"
+round GB18030: [true, "UTF-8"]
+to Big5: "ba7e"
+round Big5: [true, "UTF-8"]
+two steps: "82a0"
+result encoding: "ISO-8859-1"
+empty: ""
+inspect: "#<Encoding::Converter: UTF-8 to ISO-8859-1>"
+encodings: ["UTF-8", "ISO-8859-1"]
+unknown: Encoding::ConverterNotFoundError: "code converter not found (UTF-8 to nope)"
+unknown src: Encoding::ConverterNotFoundError: "code converter not found (nope to UTF-8)"
+same: Encoding::ConverterNotFoundError: "code converter not found (UTF-8 to UTF-8)"
+nil arg: TypeError: "no implicit conversion of nil into String"
+int arg: TypeError: "no implicit conversion of Integer into String"
+bad invalid:: ArgumentError: "unknown value for invalid character option"
+undef: Encoding::UndefinedConversionError: "U+3042 from UTF-8 to ISO-8859-1"
+invalid: Encoding::InvalidByteSequenceError: "\"\\xFF\" on UTF-8"
+invalid followed: Encoding::InvalidByteSequenceError: "\"\\xF1\" followed by \"a\" on UTF-8"
+undef two steps: Encoding::UndefinedConversionError: "U+3042 to ISO-8859-1 in conversion from EUC-JP to UTF-8 to ISO-8859-1"
+incomplete: Encoding::InvalidByteSequenceError: "incomplete \"\\xA4\" on EUC-JP"
+undef attrs: ["UTF-8", "ISO-8859-1", "UTF-8", "ISO-8859-1", "e38182", "UTF-8"]
+invalid attrs: ["UTF-8", "ISO-8859-1", "f1", "61", false]
+last_error none: nil
+last_error: [Encoding::UndefinedConversionError, "U+3042 from UTF-8 to ISO-8859-1"]
+undef replace: "a?b"
+invalid replace: "a?b"
+replace: "a[?]b"
+replacement: ["?", "efbfbd"]
+replacement=: "<u>"
+xml text: "&lt;&#xE9;&amp;&gt;"
+xml attr: "\"&lt;&quot;&#xE9;\""
+crlf: "a\r\nb\r\n"
+universal: "a\nb\nc\n"
+newline: :cr: "a\rb"
+flags: "?\r\n"
+split char: ["", "a4a2", ""]
+stateful: ["1b24422422", "2424", "1b2842"]
+source kept: "[\"\xC3\xA9\", \"UTF-8\"]"
+primitive: [:finished, "", "61e962", "ISO-8859-1"]
+primitive partial: [:source_buffer_empty, "", :finished, "a4a2"]
+primitive offset: [:finished, "xab"]
+primitive nil source: [:source_buffer_empty, :finished, "1b244224221b2842"]
+primitive frozen: FrozenError: "can't modify frozen String: \"\""
+errinfo: [:invalid_byte_sequence, "bcd", [:invalid_byte_sequence, "UTF-8", "ISO-8859-1", "\xF1", "a"]]
+errinfo ok: [:finished, nil, nil, nil, nil]
+putback: ["d", ""]
+insert_output: [:undefined_conversion, nil, :finished, "a?b"]
+search_convpath: [[#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>], "universal_newline"]
+search_convpath none: Encoding::ConverterNotFoundError: "code converter not found (ISO-8859-1 to nope)"
+asciicompat: [#<Encoding:UTF-8>, nil, nil]
+constants: [[:AFTER_OUTPUT, 262144], [:CRLF_NEWLINE_DECORATOR, 4096], [:CR_NEWLINE_DECORATOR, 8192], [:INVALID_MASK, 15], [:INVALID_REPLACE, 2], [:LF_NEWLINE_DECORATOR, 16384], [:PARTIAL_INPUT, 131072], [:UNDEF_HEX_CHARREF, 48], [:UNDEF_MASK, 240], [:UNDEF_REPLACE, 32], [:UNIVERSAL_NEWLINE_DECORATOR, 256], [:XML_ATTR_CONTENT_DECORATOR, 65536], [:XML_ATTR_QUOTE_DECORATOR, 1048576], [:XML_TEXT_DECORATOR, 32768]]
+superclass: [Object, "Encoding::Converter"]
+encode: ["e9", "82a0", "e900"]
+encode undef: Encoding::UndefinedConversionError: "U+3042 from UTF-8 to ISO-8859-1"
+scrub: "a?b"
+valid: [false, true]
