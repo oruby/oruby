@@ -483,6 +483,7 @@ func (mrb *MrbState) AotSetExc(exc Value) error {
 func (mrb *MrbState) AotExcept() Value {
 	v := objValue(mrb.exc)
 	mrb.exc = nil
+	mrb.GCProtect(v) // as aotCatchUnwind: a compiled register is no GC root
 	return v
 }
 
@@ -528,6 +529,9 @@ func (mrb *MrbState) aotCatchUnwind(cls *RClass, tag unsafe.Pointer, idx int) (V
 		return nilValue, false
 	}
 	mrb.exc = nil
+	// Only the unwind held the value once a VM loop it passed trimmed the
+	// arena, and the compiled frame that gets it is no GC root.
+	mrb.GCProtect(u.val)
 	return u.val, true
 }
 

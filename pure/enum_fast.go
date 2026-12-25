@@ -101,6 +101,7 @@ func enumSvalueTruthy(ea []Value) bool {
 func (mrb *MrbState) enumEach(self Value, fn func(ea []Value) (bool, error)) error {
 	if mrb.enumStop == nil {
 		mrb.enumStop = mrb.newClass(nil)
+		mrb.GCRegister(mrb.enumStop.Value()) // only this field refers to it
 		mrb.enumEachSym = mrb.Intern("each")
 	}
 	var stop *RBasic

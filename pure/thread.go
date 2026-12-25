@@ -317,6 +317,20 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	threadCls.DefineMethodV("kill", stop, ArgsNone())
 	mrb.AliasMethod(threadCls, mrb.Intern("exit"), mrb.Intern("kill"))
 	mrb.AliasMethod(threadCls, mrb.Intern("terminate"), mrb.Intern("kill"))
+	// Thread.exit is Thread.current.kill, Thread.kill(t) t.kill
+	mrb.DefineClassMethodV(threadCls, "exit", func(mrb *MrbState, _ Value) Value {
+		if mrb.c.thread == nil || mrb.c.thread == mrb.threads.main {
+			return mrb.raiseSystemExit(0, mrb.StrNew("exit"))
+		}
+		return stop(mrb, mrb.c.thread.obj)
+	}, ArgsNone())
+	mrb.DefineClassMethodV(threadCls, "kill", func(mrb *MrbState, _ Value) Value {
+		t := mrb.GetArgsFirst()
+		if mrb.rubyThread(t) == nil {
+			return mrb.Raise(mrb.typeError, "wrong argument type "+mrb.ClassName(mrb.ClassOf(t))+" (expected VM/thread)")
+		}
+		return stop(mrb, t)
+	}, ArgsReq(1))
 	// Thread#raise(...): the exception Kernel#raise would raise with these
 	// arguments, raised in the thread the next time it runs (at once in the
 	// current one). Ferrum raises a page's JavaScript errors in Thread.main.
