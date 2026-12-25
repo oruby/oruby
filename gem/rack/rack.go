@@ -861,6 +861,7 @@ func srvStartAsync(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	runtime.GC()
 	debug.FreeOSMemory()
+	releaseBootPages(mrb)
 	go func() {
 		_ = s.server.Serve(s.listener)
 	}()
@@ -884,6 +885,7 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 				}
 				runtime.GC()
 				debug.FreeOSMemory()
+				releaseBootPages(mrb)
 			}
 			return s.serveFrom(mrb, self, p)
 		}
@@ -902,6 +904,7 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	runtime.GC()
 	debug.FreeOSMemory()
+	releaseBootPages(mrb)
 
 	serveDone := make(chan error, 1)
 	go func() {
@@ -971,6 +974,14 @@ func srvRunBlocking(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			}
 			return self
 		}
+	}
+}
+
+// releaseBootPages gives back the program's own pages that only booting used,
+// where the runtime can (pure on Linux).
+func releaseBootPages(mrb any) {
+	if r, ok := mrb.(interface{ ReleaseBootPages() }); ok {
+		r.ReleaseBootPages()
 	}
 }
 
@@ -1147,6 +1158,7 @@ func NewSharedPoolServer(opts PoolOptions, factory SharedWorkerFactory) (*PoolSe
 	}
 	runtime.GC()
 	debug.FreeOSMemory()
+	releaseBootPages(p.workers[0].mrb)
 	ln, err := net.Listen("tcp", net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port)))
 	if err != nil {
 		_ = p.Stop()
