@@ -3,16 +3,12 @@ package brotli_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/goext/brotli"
-	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/gem/load"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 )
 
 func TestBrotli(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "brotli"
 
 plain = "Hello Brotli! " * 200
@@ -45,7 +41,4 @@ r = Brotli::Reader.new(io)
 raise "reader read" unless r.read == "part1-part2"
 raise "reader eof" unless r.eof?
 `)
-	if err != nil {
-		t.Fatalf("brotli test failed: %v", err)
-	}
 }

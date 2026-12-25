@@ -7,10 +7,20 @@ import (
 	"bytes"
 	"io"
 
+	_ "embed"
 	"github.com/klauspost/compress/s2"
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
 )
+
+//go:generate ../../mruby/build/host/bin/mrbc -o snappy_ruby.mrb snappy_ruby.rb
+
+//go:embed snappy_ruby.rb
+var rubySrc []byte
+
+//go:embed snappy_ruby.mrb
+var rubyMrb []byte
 
 func init() {
 	oruby.LazyGem("oruby-snappy", initSnappy)
@@ -76,52 +86,6 @@ func initSnappy(mrb *oruby.MrbState) any {
 		return mrb.Call(mrb.BytesValue(out), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 	}, mrb.ArgsReq(1))
 
-	rb.LoadRuby(mrb, "<internal:oruby-snappy>", []byte(`
-module Snappy
-  class Writer
-    def initialize(io)
-      @io = io
-      @buf = +"".b
-      if block_given?
-        begin
-          yield self
-        ensure
-          flush
-        end
-      end
-    end
-
-    def <<(data)
-      @buf << data.to_s.b
-      self
-    end
-    alias write <<
-
-    def flush
-      unless @buf.empty?
-        @io.write(Snappy.__frame_encode(@buf))
-        @buf = +"".b
-      end
-      self
-    end
-    alias dump! flush
-  end
-
-  class Reader
-    def initialize(io)
-      @io = io
-    end
-
-    def read
-      Snappy.__frame_decode(@io.read)
-    end
-
-    def each
-      return to_enum(:each) unless block_given?
-      yield read
-    end
-  end
-end
-`))
+	glue.Load(mrb, "<internal:oruby-snappy>", rubySrc, rubyMrb)
 	return nil
 }

@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package oruby
 
 // #include "go-orb.h"

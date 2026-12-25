@@ -3,16 +3,12 @@ package oj_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
-	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/gem/load"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-oj"
 )
 
 func TestOj(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "oj"
 
 # Round-trip load/dump
@@ -67,7 +63,4 @@ Oj.default_options = { symbol_keys: true }
 raise "default_options" unless Oj.load('{"k":1}')[:k] == 1
 Oj.default_options = { symbol_keys: false }
 `)
-	if err != nil {
-		t.Fatalf("oj test failed: %v", err)
-	}
 }

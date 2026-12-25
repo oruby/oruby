@@ -3,15 +3,12 @@ package orubydigestcrc_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-digest-crc"
-	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
 func TestDigestCRC(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "digest/crc32"
 require "digest/crc32c"
 require "digest/crc64_xz"
@@ -31,7 +28,4 @@ c.reset
 c.update("123456789")
 raise "reset" unless c.hexdigest == "e3069283"
 `)
-	if err != nil {
-		t.Fatalf("digest-crc test failed: %v", err)
-	}
 }

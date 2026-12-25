@@ -12,6 +12,7 @@ import (
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -96,7 +97,7 @@ func parseArgonOpts(mrb *oruby.MrbState, base pwHasher, h oruby.Value) pwHasher 
 		return base
 	}
 	get := func(k string) (oruby.Value, bool) {
-		if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern(k).Value()); err == nil && !v.IsNil() {
+		if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern(k))); err == nil && !v.IsNil() {
 			return v, true
 		}
 		return mrb.NilValue(), false

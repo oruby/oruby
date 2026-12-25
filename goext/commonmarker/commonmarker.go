@@ -9,6 +9,7 @@ import (
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
@@ -89,10 +90,10 @@ func parseModernOpts(mrb *oruby.MrbState, h oruby.Value) mdOpts {
 		return o
 	}
 	lookup := func(hash oruby.Value, key string) (oruby.Value, bool) {
-		if v, err := mrb.Funcall(hash, mrb.Intern("[]"), mrb.Intern(key).Value()); err == nil && !v.IsNil() {
+		if v, err := rt.Funcall(mrb, hash, "[]", mrb.SymbolValue(mrb.Intern(key))); err == nil && !v.IsNil() {
 			return v, true
 		}
-		if v, err := mrb.Funcall(hash, mrb.Intern("[]"), mrb.StrNew(key)); err == nil && !v.IsNil() {
+		if v, err := rt.Funcall(mrb, hash, "[]", mrb.StrNew(key)); err == nil && !v.IsNil() {
 			return v, true
 		}
 		return mrb.NilValue(), false
@@ -189,7 +190,7 @@ func initCommonmarker(mrb *oruby.MrbState) any {
 		}
 		o := dn.opts
 		if kw := mrb.KeywordArgs().Value(); !kw.IsNil() && kw.IsHash() {
-			if ov, err := mrb.Funcall(kw, mrb.Intern("[]"), mrb.Intern("options").Value()); err == nil && ov.IsHash() {
+			if ov, err := rt.Funcall(mrb, kw, "[]", mrb.SymbolValue(mrb.Intern("options"))); err == nil && ov.IsHash() {
 				o = parseModernOpts(mrb, ov)
 			}
 		}
@@ -209,7 +210,7 @@ func initCommonmarker(mrb *oruby.MrbState) any {
 	}, mrb.ArgsOpt(1)|mrb.ArgsKey(0, 1))
 
 	nodeCls.DefineMethod("type", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
-		return mrb.Intern("document").Value()
+		return mrb.SymbolValue(mrb.Intern("document"))
 	}, mrb.ArgsNone())
 
 	mod.DefineClassMethod("to_html", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -217,7 +218,7 @@ func initCommonmarker(mrb *oruby.MrbState) any {
 		src := args.Item(0).String()
 		o := defaultMDOpts()
 		if kw := mrb.KeywordArgs().Value(); !kw.IsNil() && kw.IsHash() {
-			if ov, err := mrb.Funcall(kw, mrb.Intern("[]"), mrb.Intern("options").Value()); err == nil && ov.IsHash() {
+			if ov, err := rt.Funcall(mrb, kw, "[]", mrb.SymbolValue(mrb.Intern("options"))); err == nil && ov.IsHash() {
 				o = parseModernOpts(mrb, ov)
 			}
 		}
@@ -233,7 +234,7 @@ func initCommonmarker(mrb *oruby.MrbState) any {
 		src := args.Item(0).String()
 		o := defaultMDOpts()
 		if kw := mrb.KeywordArgs().Value(); !kw.IsNil() && kw.IsHash() {
-			if ov, err := mrb.Funcall(kw, mrb.Intern("[]"), mrb.Intern("options").Value()); err == nil && ov.IsHash() {
+			if ov, err := rt.Funcall(mrb, kw, "[]", mrb.SymbolValue(mrb.Intern("options"))); err == nil && ov.IsHash() {
 				o = parseModernOpts(mrb, ov)
 			}
 		}

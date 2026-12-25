@@ -3,15 +3,12 @@ package orubyxxhash_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-xxhash"
-	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
 func TestXXhash(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "xxhash"
 require "stringio"
 
@@ -35,7 +32,4 @@ raise "stream64" unless s64.digest == h64
 raise "io32" unless XXhash.xxh32_stream(StringIO.new(payload), 0, 5) == h32
 raise "io64" unless XXhash.xxh64_stream(StringIO.new(payload), 0, 5) == h64
 `)
-	if err != nil {
-		t.Fatalf("xxhash test failed: %v", err)
-	}
 }

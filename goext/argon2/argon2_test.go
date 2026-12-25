@@ -3,16 +3,12 @@ package argon2_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/goext/argon2"
-	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/gem/load"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 )
 
 func TestArgon2(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "argon2"
 
 h = Argon2::Password.create("s3cr3t", t_cost: 1, m_cost: 12, p_cost: 1)
@@ -30,7 +26,4 @@ raise "pepper bad" if Argon2::Password.verify_password("pw", h2, "nope")
 hi = Argon2::Engine.hash_argon2i_encode("pw", "1234567890123456", 1, 10, 1)
 raise "argon2i" unless hi.start_with?("$argon2i$") && Argon2::Engine.argon2_verify("pw", hi)
 `)
-	if err != nil {
-		t.Fatalf("argon2 test failed: %v", err)
-	}
 }

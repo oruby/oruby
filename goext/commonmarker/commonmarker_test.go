@@ -3,16 +3,12 @@ package commonmarker_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
 	_ "github.com/oruby/oruby/goext/commonmarker"
-	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/gem/load"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 )
 
 func TestCommonmarker(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "commonmarker"
 
 html = Commonmarker.to_html("# Hello\n\n**bold** ~~strike~~ https://example.com\n\n| A | B |\n|---|---|\n| 1 | 2 |\n")
@@ -37,7 +33,4 @@ raise "doc html" unless doc.to_html.include?("<li>item 1</li>")
 legacy = CommonMarker.render_html("**hi** ~~no~~", :DEFAULT, [:strikethrough])
 raise "legacy" unless legacy.include?("<strong>hi</strong>") && legacy.include?("<del>no</del>")
 `)
-	if err != nil {
-		t.Fatalf("commonmarker test failed: %v", err)
-	}
 }

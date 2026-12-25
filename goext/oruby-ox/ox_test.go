@@ -3,15 +3,12 @@ package orubyox_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-ox"
-	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
 func TestOx(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "ox"
 
 xml = '<catalog><book id="1"><title>ORuby</title><price>10</price></book><book id="2"><title>Go</title></book></catalog>'
@@ -42,7 +39,4 @@ end.new
 Ox.sax_parse(handler, '<a k="v">hi</a>')
 raise "sax: #{events}" unless events == [[:start, :a], [:attr, :k, "v"], [:text, "hi"], [:end, :a]]
 `)
-	if err != nil {
-		t.Fatalf("ox test failed: %v", err)
-	}
 }

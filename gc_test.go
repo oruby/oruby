@@ -1,5 +1,4 @@
-//go:build gc
-// +build gc
+//go:build gc && !oruby_pure
 
 package oruby
 

@@ -382,8 +382,9 @@ func (mrb *MrbState) AotIdxArmed(slot AotIdxSlot) bool {
 	return s.cls != nil && mrb.inForce(s, s.cls)
 }
 
-// AotIntrinsicID names a Go-extension method of the cgo build (goext/); this
-// runtime has none, so every intrinsic fast path falls back to a call.
+// AotIntrinsicID names a Go-extension method (goext/) that compiled code
+// calls directly with cgo. This runtime calls it by name: every intrinsic
+// fast path falls back to a call.
 type AotIntrinsicID int
 
 const (
@@ -403,6 +404,11 @@ const (
 
 // AotIntrinsicOK reports whether a Go-extension intrinsic applies (never here).
 func (mrb *MrbState) AotIntrinsicOK(id AotIntrinsicID, recv Value) bool { return false }
+
+// The registrations of a Go gem's intrinsics (goaot.go) do nothing here.
+func (mrb *MrbState) AotRegisterInstanceIntrinsic(AotIntrinsicID, *RClass, MrbSym) {}
+func (mrb *MrbState) AotRegisterModuleIntrinsic(AotIntrinsicID, *RClass, MrbSym)   {}
+func (mrb *MrbState) AotSetIntrinsicFlag(AotIntrinsicID, bool)                     {}
 
 // AotIntrinsicFlag reads an intrinsic's runtime flag.
 func (mrb *MrbState) AotIntrinsicFlag(id AotIntrinsicID) bool { return false }

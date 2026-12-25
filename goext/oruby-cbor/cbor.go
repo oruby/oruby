@@ -11,10 +11,21 @@ import (
 	"math/big"
 	"time"
 
+	_ "embed"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
+	"github.com/oruby/oruby/rt"
 )
+
+//go:generate ../../mruby/build/host/bin/mrbc -o cbor_ruby.mrb cbor_ruby.rb
+
+//go:embed cbor_ruby.rb
+var rubySrc []byte
+
+//go:embed cbor_ruby.mrb
+var rubyMrb []byte
 
 func init() {
 	oruby.LazyGem("oruby-cbor", initCBOR)
@@ -25,8 +36,8 @@ func isBinaryRubyString(mrb *oruby.MrbState, v oruby.Value) bool {
 	if !v.IsString() {
 		return false
 	}
-	if enc, err := mrb.Funcall(v, mrb.Intern("encoding")); err == nil && !enc.IsNil() {
-		if name, err := mrb.Funcall(enc, mrb.Intern("name")); err == nil && name.IsString() {
+	if enc, err := rt.Funcall(mrb, v, "encoding"); err == nil && !enc.IsNil() {
+		if name, err := rt.Funcall(mrb, enc, "name"); err == nil && name.IsString() {
 			n := name.String()
 			return n == "ASCII-8BIT" || n == "BINARY"
 		}
@@ -74,7 +85,7 @@ func rubyToGoCBOR(mrb *oruby.MrbState, v oruby.Value, taggedCls, simpleCls oruby
 		out := make(map[any]any, n)
 		for i := 0; i < n; i++ {
 			k := mrb.AryRef(keys, i)
-			val, err := mrb.Funcall(v, mrb.Intern("[]"), k)
+			val, err := rt.Funcall(mrb, v, "[]", k)
 			if err != nil {
 				return nil, err
 			}
@@ -90,12 +101,12 @@ func rubyToGoCBOR(mrb *oruby.MrbState, v oruby.Value, taggedCls, simpleCls oruby
 		}
 		return out, nil
 	default:
-		if isA, err := mrb.Funcall(v, mrb.Intern("is_a?"), taggedCls.Value()); err == nil && isA.Bool() {
-			tagV, err := mrb.Funcall(v, mrb.Intern("tag"))
+		if isA, err := rt.Funcall(mrb, v, "is_a?", taggedCls.Value()); err == nil && isA.Bool() {
+			tagV, err := rt.Funcall(mrb, v, "tag")
 			if err != nil {
 				return nil, err
 			}
-			valV, err := mrb.Funcall(v, mrb.Intern("value"))
+			valV, err := rt.Funcall(mrb, v, "value")
 			if err != nil {
 				return nil, err
 			}
@@ -105,8 +116,8 @@ func rubyToGoCBOR(mrb *oruby.MrbState, v oruby.Value, taggedCls, simpleCls oruby
 			}
 			return cbor.Tag{Number: uint64(tagV.Int64()), Content: content}, nil
 		}
-		if isA, err := mrb.Funcall(v, mrb.Intern("is_a?"), simpleCls.Value()); err == nil && isA.Bool() {
-			valV, err := mrb.Funcall(v, mrb.Intern("value"))
+		if isA, err := rt.Funcall(mrb, v, "is_a?", simpleCls.Value()); err == nil && isA.Bool() {
+			valV, err := rt.Funcall(mrb, v, "value")
 			if err != nil {
 				return nil, err
 			}
@@ -158,7 +169,7 @@ func goCBORToRuby(mrb *oruby.MrbState, g any, taggedCls, simpleCls oruby.RClass)
 			if err != nil {
 				return mrb.NilValue(), err
 			}
-			if _, err := mrb.Funcall(h, mrb.Intern("[]="), rk, rv); err != nil {
+			if _, err := rt.Funcall(mrb, h.Value(), "[]=", rk, rv); err != nil {
 				return mrb.NilValue(), err
 			}
 		}
@@ -168,16 +179,16 @@ func goCBORToRuby(mrb *oruby.MrbState, g any, taggedCls, simpleCls oruby.RClass)
 		if err != nil {
 			return mrb.NilValue(), err
 		}
-		return mrb.Funcall(taggedCls, mrb.Intern("new"), mrb.Uint64Value(x.Number), inner)
+		return rt.Funcall(mrb, taggedCls.Value(), "new", mrb.Uint64Value(x.Number), inner)
 	case time.Time:
-		return mrb.Funcall(taggedCls, mrb.Intern("new"), mrb.FixnumValue(1), mrb.Int64Value(x.Unix()))
+		return rt.Funcall(mrb, taggedCls.Value(), "new", mrb.FixnumValue(1), mrb.Int64Value(x.Unix()))
 	case *big.Int:
 		if x.IsInt64() {
 			return mrb.Int64Value(x.Int64()), nil
 		}
 		return mrb.Call(mrb.StrNew(x.String()), "to_i"), nil
 	case cbor.SimpleValue:
-		return mrb.Funcall(simpleCls, mrb.Intern("new"), mrb.FixnumValue(int(x)))
+		return rt.Funcall(mrb, simpleCls.Value(), "new", rt.Int(int(x)))
 	default:
 		return mrb.StrNew(fmt.Sprint(x)), nil
 	}
@@ -254,95 +265,6 @@ func initCBOR(mrb *oruby.MrbState) any {
 		return ary
 	}, mrb.ArgsReq(1))
 
-	rb.LoadRuby(mrb, "<internal:oruby-cbor>", []byte(`
-module CBOR
-  class Tagged
-    attr_reader :tag, :value
-
-    def initialize(tag, value)
-      @tag = tag.to_i
-      @value = value
-    end
-
-    def ==(other)
-      other.is_a?(Tagged) && @tag == other.tag && @value == other.value
-    end
-
-    def to_cbor
-      CBOR.encode(self)
-    end
-  end
-
-  class Simple
-    attr_reader :value
-
-    def initialize(value)
-      @value = value.to_i
-    end
-
-    def ==(other)
-      other.is_a?(Simple) && @value == other.value
-    end
-
-    def to_cbor
-      CBOR.encode(self)
-    end
-  end
-
-  class Packer
-    def initialize(io = nil)
-      @io = io
-      @buf = +"".b
-    end
-
-    def write(obj)
-      @buf << CBOR.encode(obj)
-      self
-    end
-    alias pack write
-
-    def flush
-      if @io
-        @io.write(@buf)
-        @buf = +"".b
-      end
-      self
-    end
-
-    def to_s
-      @buf.dup
-    end
-  end
-
-  class Unpacker
-    def initialize(io = nil)
-      @io = io
-      @buf = +"".b
-    end
-
-    def feed(data)
-      @buf << data.to_s.b
-      self
-    end
-
-    def each(&block)
-      return to_enum(:each) unless block_given?
-      src = @io ? @io.read.to_s.b : @buf
-      CBOR.__decode_stream(src).each(&block)
-    end
-
-    def read
-      src = @io ? @io.read.to_s.b : @buf
-      CBOR.decode(src)
-    end
-  end
-end
-
-class Object
-  def to_cbor
-    CBOR.encode(self)
-  end
-end
-`))
+	glue.Load(mrb, "<internal:oruby-cbor>", rubySrc, rubyMrb)
 	return nil
 }

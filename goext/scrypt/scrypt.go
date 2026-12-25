@@ -10,10 +10,21 @@ import (
 	"strconv"
 	"strings"
 
+	_ "embed"
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
+	"github.com/oruby/oruby/rt"
 	"golang.org/x/crypto/scrypt"
 )
+
+//go:generate ../../mruby/build/host/bin/mrbc -o scrypt_ruby.mrb scrypt_ruby.rb
+
+//go:embed scrypt_ruby.rb
+var rubySrc []byte
+
+//go:embed scrypt_ruby.mrb
+var rubyMrb []byte
 
 func init() {
 	oruby.LazyGem("scrypt", initSCrypt)
@@ -103,10 +114,10 @@ func initSCrypt(mrb *oruby.MrbState) any {
 		cost := "4000$8$1$"
 		saltSize := 8
 		parse := func(h oruby.Value) {
-			if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern("cost").Value()); err == nil && v.IsString() {
+			if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern("cost"))); err == nil && v.IsString() {
 				cost = v.String()
 			}
-			if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern("salt_size").Value()); err == nil && v.IsInt() {
+			if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern("salt_size"))); err == nil && v.IsInt() {
 				saltSize = int(v.Int64())
 			}
 		}
@@ -146,35 +157,7 @@ func initSCrypt(mrb *oruby.MrbState) any {
 	}, mrb.ArgsArg(2, 1))
 
 	// SCrypt::Password < String (Ruby wrapper for clean String subclass behavior)
-	rb.LoadRuby(mrb, "<internal:scrypt>", []byte(`
-module SCrypt
-  class Password < String
-    attr_reader :cost, :salt, :digest
-
-    def self.create(secret, options = {}, **kw)
-      opts = options.merge(kw)
-      key_len = opts[:key_len] || 32
-      salt = Engine.generate_salt(opts)
-      new(Engine.hash_secret(secret.to_s, salt, key_len))
-    end
-
-    def initialize(raw_hash)
-      parts = raw_hash.to_s.split("$")
-      raise Errors::InvalidHash, "invalid scrypt hash" unless parts.length == 5
-      @cost = "#{parts[0]}$#{parts[1]}$#{parts[2]}$"
-      @salt = parts[3]
-      @digest = parts[4]
-      super(raw_hash.to_s)
-    end
-
-    def ==(secret)
-      expected = Engine.hash_secret(secret.to_s, "#{@cost}#{@salt}", @digest.bytesize / 2)
-      SCrypt.__secure_eql(to_s, expected)
-    end
-    alias is_password? ==
-  end
-end
-`))
+	glue.Load(mrb, "<internal:scrypt>", rubySrc, rubyMrb)
 
 	mod.DefineClassMethod("__secure_eql", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		a := mrb.GetArgs().Slice()

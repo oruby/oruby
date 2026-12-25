@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package oruby
 
 func (mrb *MrbState) VmExec(proc *RProc, pc MrbCode) Value {

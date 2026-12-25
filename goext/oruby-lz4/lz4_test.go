@@ -3,15 +3,12 @@ package orubylz4_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-lz4"
-	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
 func TestLZ4(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "lz4-ruby"
 
 data = ("ORuby LZ4 compression test payload! " * 100).b
@@ -28,7 +25,4 @@ raise "raw roundtrip" unless LZ4.raw_uncompress(raw, data.bytesize) == data
 fr = LZ4::Frame.compress(data)
 raise "frame roundtrip" unless LZ4::Frame.decompress(fr) == data
 `)
-	if err != nil {
-		t.Fatalf("lz4 test failed: %v", err)
-	}
 }

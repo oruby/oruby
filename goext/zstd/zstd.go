@@ -14,6 +14,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
 )
 
 // zstdruby.rb is the Ruby half of zstdruby.so; lib/ is zstd-ruby 2.0.10's
@@ -21,6 +22,11 @@ import (
 //
 //go:embed zstdruby.rb
 var zstdrubyRb []byte
+
+//go:generate sh -c "for f in zstdruby lib/zstd-ruby lib/zstd-ruby/version lib/zstd-ruby/stream_writer lib/zstd-ruby/stream_reader; do ../../mruby/build/host/bin/mrbc -o $f.mrb $f.rb; done"
+
+//go:embed zstdruby.mrb
+var zstdrubyMrb []byte
 
 //go:embed lib
 var libFS embed.FS
@@ -43,13 +49,12 @@ func init() {
 			panic(err)
 		}
 		name := f
+		bytecode, err := libFS.ReadFile("lib/" + f + ".mrb")
+		if err != nil {
+			panic(err)
+		}
 		oruby.LazyGem(name, func(mrb *oruby.MrbState) interface{} {
-			c := mrb.MrbCcontextNew()
-			defer c.Free()
-			c.Filename("<internal:" + name + ".rb>")
-			if _, err := mrb.LoadBytesCxt(src, c); err != nil {
-				return &oruby.InitError{Err: err}
-			}
+			glue.Load(mrb, "<internal:"+name+".rb>", src, bytecode)
 			return nil
 		})
 	}
@@ -687,7 +692,7 @@ func initZstd(mrb *oruby.MrbState) any {
 		return binStr(mrb, out)
 	}, mrb.ArgsReq(1))
 
-	rb.LoadRuby(mrb, "<internal:zstd-ruby/zstdruby.so>", zstdrubyRb)
+	glue.Load(mrb, "<internal:zstd-ruby/zstdruby.so>", zstdrubyRb, zstdrubyMrb)
 	mrb.AotRegisterModuleIntrinsic(oruby.AotIntrinsicZstdCompress, mod, mrb.Intern("compress"))
 	mrb.AotRegisterModuleIntrinsic(oruby.AotIntrinsicZstdDecompress, mod, mrb.Intern("decompress"))
 	return nil

@@ -12,6 +12,7 @@ import (
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 func init() {
@@ -279,7 +280,7 @@ func defineCRCClass(mrb *oruby.MrbState, digestMod, baseCls oruby.RClass, name s
 	cls.DefineAlias("to_s", "hexdigest")
 
 	cls.DefineMethod("digest_length", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(getSt(mrb, self).digestLen())
+		return rt.Int(getSt(mrb, self).digestLen())
 	}, mrb.ArgsNone())
 
 	cls.DefineMethod("block_length", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {

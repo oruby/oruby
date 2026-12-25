@@ -9,6 +9,7 @@ import (
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 func init() {
@@ -188,7 +189,7 @@ func initEscapeUtils(mrb *oruby.MrbState) any {
 		}
 		res := mrb.StrNew(s)
 		if mrb.RespondTo(res, mrb.Intern("html_safe")) {
-			if hs, err := mrb.Funcall(res, mrb.Intern("html_safe")); err == nil {
+			if hs, err := rt.Funcall(mrb, res, "html_safe"); err == nil {
 				return hs
 			}
 		}

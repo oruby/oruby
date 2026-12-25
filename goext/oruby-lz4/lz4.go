@@ -80,7 +80,7 @@ func initLZ4(mrb *oruby.MrbState) any {
 			return rb.TypeError(mrb, err)
 		}
 		if len(args) >= 2 && args[1].IsInt() {
-			sz := args[1].Int()
+			sz := int(args[1].Int())
 			if sz >= 0 && sz < len(src) {
 				src = src[:sz]
 			}

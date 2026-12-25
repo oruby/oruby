@@ -3,15 +3,12 @@ package orubyyajl_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-yajl"
-	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
 func TestYajl(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "yajl"
 require "stringio"
 
@@ -46,7 +43,4 @@ io = StringIO.new
 Yajl::Encoder.encode([1, 2, 3], io)
 raise "io: #{io.string}" unless io.string == "[1,2,3]"
 `)
-	if err != nil {
-		t.Fatalf("yajl test failed: %v", err)
-	}
 }

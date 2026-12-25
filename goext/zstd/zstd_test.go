@@ -3,17 +3,12 @@ package zstd_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
-	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/gem/load"
-	_ "github.com/oruby/oruby/gem/stdlib"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/zstd"
 )
 
 func TestZstd(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "zstd-ruby"
 
 plain = "Hello Zstandard compression! " * 200
@@ -55,7 +50,4 @@ w.write("hello ", "world")
 w.finish
 raise "stream writer" unless Zstd.decompress(io.string) == "hello world"
 `)
-	if err != nil {
-		t.Fatalf("zstd test failed: %v", err)
-	}
 }

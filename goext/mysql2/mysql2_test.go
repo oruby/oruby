@@ -8,9 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/oruby/oruby"
-	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/gem/load"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/mysql2"
 )
 
@@ -211,10 +209,7 @@ func TestMySQL2WireProtocolAndAPI(t *testing.T) {
 	host, port, cleanup := startMockMySQLServer(t)
 	defer cleanup()
 
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-
-	_, err := mrb.Eval(fmt.Sprintf(`
+	gemtest.Run(t, fmt.Sprintf(`
 		require "mysql2"
 
 		# Static escape
@@ -271,7 +266,4 @@ func TestMySQL2WireProtocolAndAPI(t *testing.T) {
 		client.close
 		raise "client closed?" unless client.closed?
 	`, host, port))
-	if err != nil {
-		t.Fatalf("Mysql2 wire protocol test failed: %v", err)
-	}
 }

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/rt"
 )
 
 func init() {
@@ -71,10 +72,10 @@ func parseOjOpts(mrb *oruby.MrbState, base ojOpts, h oruby.Value) ojOpts {
 		return base
 	}
 	get := func(k string) (oruby.Value, bool) {
-		if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern(k).Value()); err == nil && !v.IsNil() {
+		if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern(k))); err == nil && !v.IsNil() {
 			return v, true
 		}
-		if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.StrNew(k)); err == nil && !v.IsNil() {
+		if v, err := rt.Funcall(mrb, h, "[]", mrb.StrNew(k)); err == nil && !v.IsNil() {
 			return v, true
 		}
 		return mrb.NilValue(), false
@@ -142,7 +143,7 @@ func parseOjOpts(mrb *oruby.MrbState, base ojOpts, h oruby.Value) ojOpts {
 
 func currentDefaultOpts(mrb *oruby.MrbState, mod oruby.RClass) ojOpts {
 	o := defaultOjOpts()
-	h := mrb.IVGet(mod, mrb.Intern("@default_options"))
+	h := mrb.IVGet(mod.Value(), mrb.Intern("@default_options"))
 	if !h.IsNil() && h.IsHash() {
 		o = parseOjOpts(mrb, o, h)
 	}
@@ -349,7 +350,7 @@ func (p *jsonParser) parseObject(depth int) (oruby.Value, error) {
 		}
 		var kVal oruby.Value
 		if p.opts.symbolKeys {
-			kVal = p.mrb.Intern(key).Value()
+			kVal = p.mrb.SymbolValue(p.mrb.Intern(key))
 		} else {
 			kVal = p.mrb.StrNew(key)
 		}
@@ -523,7 +524,7 @@ func (p *jsonParser) parseNumber() (oruby.Value, error) {
 			return p.mrb.Int64Value(iv), nil
 		}
 		// Big integer fallback via Ruby String#to_i
-		if bi, err := p.mrb.Funcall(p.mrb.StrNew(raw), oruby.Sym_to_i); err == nil {
+		if bi, err := rt.Funcall(p.mrb, p.mrb.StrNew(raw).Value(), "to_i"); err == nil {
 			return bi, nil
 		}
 	}
@@ -706,7 +707,7 @@ func (e *jsonEncoder) encode(v oruby.Value, depth int) error {
 			} else {
 				e.buf.WriteByte(':')
 			}
-			val, err := e.mrb.Funcall(v, e.mrb.Intern("[]"), k)
+			val, err := rt.Funcall(e.mrb, v, "[]", k)
 			if err != nil {
 				return err
 			}
@@ -727,7 +728,7 @@ func (e *jsonEncoder) encode(v oruby.Value, depth int) error {
 		}
 		clsName := e.mrb.ClassOf(v).Name()
 		if clsName == "BigInt" || clsName == "Integer" {
-			if sv, err := e.mrb.Funcall(v, oruby.Sym_to_s); err == nil {
+			if sv, err := rt.Funcall(e.mrb, v, "to_s"); err == nil {
 				e.buf.WriteString(sv.String())
 				return nil
 			}
@@ -735,40 +736,40 @@ func (e *jsonEncoder) encode(v oruby.Value, depth int) error {
 		if clsName == "Time" {
 			switch e.opts.timeFormat {
 			case "unix", "unix_zone":
-				if fv, err := e.mrb.Funcall(v, e.mrb.Intern("to_f")); err == nil {
+				if fv, err := rt.Funcall(e.mrb, v, "to_f"); err == nil {
 					e.buf.WriteString(strconv.FormatFloat(fv.Float64(), 'f', -1, 64))
 					return nil
 				}
 			case "xmlschema":
 				if e.mrb.RespondTo(v, e.mrb.Intern("iso8601")) {
-					if sv, err := e.mrb.Funcall(v, e.mrb.Intern("iso8601")); err == nil {
+					if sv, err := rt.Funcall(e.mrb, v, "iso8601"); err == nil {
 						e.writeString(sv.String())
 						return nil
 					}
 				}
 			}
-			if sv, err := e.mrb.Funcall(v, oruby.Sym_to_s); err == nil {
+			if sv, err := rt.Funcall(e.mrb, v, "to_s"); err == nil {
 				e.writeString(sv.String())
 				return nil
 			}
 		}
 		if e.opts.useAsJSON && e.mrb.RespondTo(v, e.mrb.Intern("as_json")) {
-			if aj, err := e.mrb.Funcall(v, e.mrb.Intern("as_json")); err == nil && aj != v {
+			if aj, err := rt.Funcall(e.mrb, v, "as_json"); err == nil && aj != v {
 				return e.encode(aj, depth+1)
 			}
 		}
 		if e.opts.useToJSON && e.mrb.RespondTo(v, e.mrb.Intern("to_json")) {
-			if tj, err := e.mrb.Funcall(v, e.mrb.Intern("to_json")); err == nil && tj.IsString() {
+			if tj, err := rt.Funcall(e.mrb, v, "to_json"); err == nil && tj.IsString() {
 				e.buf.WriteString(tj.String())
 				return nil
 			}
 		}
 		if e.mrb.RespondTo(v, e.mrb.Intern("to_h")) {
-			if hv, err := e.mrb.Funcall(v, e.mrb.Intern("to_h")); err == nil && hv.IsHash() {
+			if hv, err := rt.Funcall(e.mrb, v, "to_h"); err == nil && hv.IsHash() {
 				return e.encode(hv, depth+1)
 			}
 		}
-		if sv, err := e.mrb.Funcall(v, oruby.Sym_to_s); err == nil {
+		if sv, err := rt.Funcall(e.mrb, v, "to_s"); err == nil {
 			e.writeString(sv.String())
 			return nil
 		}
@@ -788,14 +789,14 @@ func initOj(mrb *oruby.MrbState) any {
 
 	// Default options hash
 	defH := mrb.HashNew()
-	mrb.HashSet(defH, mrb.Intern("mode").Value(), mrb.Intern("compat").Value())
-	mrb.HashSet(defH, mrb.Intern("symbol_keys").Value(), mrb.FalseValue())
-	mrb.HashSet(defH, mrb.Intern("indent").Value(), mrb.FixnumValue(0))
-	mrb.IVSet(mod, mrb.Intern("@default_options"), defH.Value())
+	mrb.HashSet(defH, mrb.SymbolValue(mrb.Intern("mode")), mrb.SymbolValue(mrb.Intern("compat")))
+	mrb.HashSet(defH, mrb.SymbolValue(mrb.Intern("symbol_keys")), mrb.FalseValue())
+	mrb.HashSet(defH, mrb.SymbolValue(mrb.Intern("indent")), mrb.FixnumValue(0))
+	mrb.IVSet(mod.Value(), mrb.Intern("@default_options"), defH.Value())
 
 	mod.DefineClassMethod("default_options", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
-		h := mrb.IVGet(mod, mrb.Intern("@default_options"))
-		if cp, err := mrb.Funcall(h, mrb.Intern("dup")); err == nil {
+		h := mrb.IVGet(mod.Value(), mrb.Intern("@default_options"))
+		if cp, err := rt.Funcall(mrb, h, "dup"); err == nil {
 			return cp
 		}
 		return h
@@ -806,14 +807,14 @@ func initOj(mrb *oruby.MrbState) any {
 		if !arg.IsHash() {
 			return mrb.Raise(mrb.ETypeError(), "expected Hash")
 		}
-		h := mrb.IVGet(mod, mrb.Intern("@default_options"))
+		h := mrb.IVGet(mod.Value(), mrb.Intern("@default_options"))
 		mrb.AotSetIntrinsicFlag(oruby.AotIntrinsicOjStrictLoad, false)
 		mrb.AotSetIntrinsicFlag(oruby.AotIntrinsicOjDump, false)
-		_, _ = mrb.Funcall(h, mrb.Intern("merge!"), arg)
+		_, _ = rt.Funcall(mrb, h, "merge!", arg)
 		return arg
 	}, mrb.ArgsReq(1))
 
-	doLoad := func(mrb *oruby.MrbState, srcVal oruby.Value, o ojOpts, blk oruby.RProc) oruby.MrbValue {
+	doLoad := func(mrb *oruby.MrbState, srcVal oruby.Value, o ojOpts, blk oruby.Value) oruby.MrbValue {
 		if srcVal.IsNil() {
 			if o.allowNil {
 				return mrb.NilValue()
@@ -824,7 +825,7 @@ func initOj(mrb *oruby.MrbState) any {
 		if srcVal.IsString() {
 			s = srcVal.String()
 		} else if mrb.RespondTo(srcVal, mrb.Intern("read")) {
-			rv, err := mrb.Funcall(srcVal, mrb.Intern("read"))
+			rv, err := rt.Funcall(mrb, srcVal, "read")
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -864,7 +865,7 @@ func initOj(mrb *oruby.MrbState) any {
 				if err != nil {
 					return mrb.Raise(parseErr, err.Error())
 				}
-				if _, err := mrb.YieldE(blk, v); err != nil {
+				if _, err := rt.YieldE(mrb, blk.Value(), v); err != nil {
 					return mrb.RaiseError(err)
 				}
 			}
@@ -885,7 +886,7 @@ func initOj(mrb *oruby.MrbState) any {
 		args := mrb.GetArgs()
 		blk := mrb.GetArgsBlock()
 		o := collectOpts(mrb, mod, currentDefaultOpts(mrb, mod), args, 1)
-		return doLoad(mrb, args.Item(0), o, blk)
+		return doLoad(mrb, args.Item(0), o, blk.Value())
 	}, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
 
 	mod.DefineClassMethod("strict_load", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -894,7 +895,7 @@ func initOj(mrb *oruby.MrbState) any {
 		base := currentDefaultOpts(mrb, mod)
 		base.mode = modeStrict
 		o := collectOpts(mrb, mod, base, args, 1)
-		return doLoad(mrb, args.Item(0), o, blk)
+		return doLoad(mrb, args.Item(0), o, blk.Value())
 	}, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
 
 	mod.DefineClassMethod("compat_load", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -903,7 +904,7 @@ func initOj(mrb *oruby.MrbState) any {
 		base := currentDefaultOpts(mrb, mod)
 		base.mode = modeCompat
 		o := collectOpts(mrb, mod, base, args, 1)
-		return doLoad(mrb, args.Item(0), o, blk)
+		return doLoad(mrb, args.Item(0), o, blk.Value())
 	}, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
 	mod.DefineClassMethod("safe_load", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		args := mrb.GetArgs()
@@ -911,7 +912,7 @@ func initOj(mrb *oruby.MrbState) any {
 		base := currentDefaultOpts(mrb, mod)
 		base.mode = modeStrict
 		o := collectOpts(mrb, mod, base, args, 1)
-		return doLoad(mrb, args.Item(0), o, blk)
+		return doLoad(mrb, args.Item(0), o, blk.Value())
 	}, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
 
 	mod.DefineClassMethod("load_file", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -922,7 +923,7 @@ func initOj(mrb *oruby.MrbState) any {
 			return mrb.RaiseError(err)
 		}
 		o := collectOpts(mrb, mod, currentDefaultOpts(mrb, mod), args, 1)
-		return doLoad(mrb, mrb.StrNew(string(data)), o, blk)
+		return doLoad(mrb, mrb.StrNew(string(data)), o, blk.Value())
 	}, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1)|mrb.ArgsBlock())
 
 	dumpFn := func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
@@ -1187,7 +1188,7 @@ func materializeGoJSON(mrb *oruby.MrbState, n goJSONNode, o ojOpts) oruby.Value 
 		for _, kv := range n.obj {
 			var kVal oruby.Value
 			if o.symbolKeys {
-				kVal = mrb.Intern(kv.k).Value()
+				kVal = mrb.SymbolValue(mrb.Intern(kv.k))
 			} else {
 				kVal = mrb.StrNew(kv.k)
 			}

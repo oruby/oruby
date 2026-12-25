@@ -14,14 +14,25 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	_ "embed"
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
+	"github.com/oruby/oruby/rt"
 	"golang.org/x/crypto/blake2b"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/nacl/box"
 	"golang.org/x/crypto/nacl/secretbox"
 )
+
+//go:generate ../../mruby/build/host/bin/mrbc -o rbnacl_ruby.mrb rbnacl_ruby.rb
+
+//go:embed rbnacl_ruby.rb
+var rubySrc []byte
+
+//go:embed rbnacl_ruby.mrb
+var rubyMrb []byte
 
 func init() {
 	oruby.LazyGem("rbnacl", initRbNaCl)
@@ -132,10 +143,10 @@ func initRbNaCl(mrb *oruby.MrbState) any {
 		var key []byte
 		digestSize := 64
 		parse := func(h oruby.Value) {
-			if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern("key").Value()); err == nil && v.IsString() {
+			if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern("key"))); err == nil && v.IsString() {
 				key = v.Bytes()
 			}
-			if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern("digest_size").Value()); err == nil && v.IsInt() {
+			if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern("digest_size"))); err == nil && v.IsInt() {
 				digestSize = int(v.Int64())
 			}
 		}
@@ -419,9 +430,9 @@ func initRbNaCl(mrb *oruby.MrbState) any {
 		}
 		cls := rb.DataClass(mrb.DefineClassUnder(aeadMod, name, mrb.ObjectClass()))
 		cls.DefineClassMethod("key_bytes", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue { return mrb.FixnumValue(32) }, mrb.ArgsNone())
-		cls.DefineClassMethod("nonce_bytes", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue { return mrb.FixnumValue(nonceLen) }, mrb.ArgsNone())
+		cls.DefineClassMethod("nonce_bytes", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue { return rt.Int(nonceLen) }, mrb.ArgsNone())
 		cls.DefineMethod("key_bytes", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue { return mrb.FixnumValue(32) }, mrb.ArgsNone())
-		cls.DefineMethod("nonce_bytes", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue { return mrb.FixnumValue(nonceLen) }, mrb.ArgsNone())
+		cls.DefineMethod("nonce_bytes", func(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue { return rt.Int(nonceLen) }, mrb.ArgsNone())
 
 		cls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 			k := mrb.GetArgsFirst().Bytes()
@@ -496,37 +507,7 @@ func initRbNaCl(mrb *oruby.MrbState) any {
 	defineAEAD("XChaCha20Poly1305IETF", true)
 
 	// RbNaCl::SimpleBox (Ruby convenience wrapper)
-	rb.LoadRuby(mrb, "<internal:rbnacl>", []byte(`
-module RbNaCl
-  class SimpleBox
-    def self.from_secret_key(key)
-      new(SecretBox.new(key))
-    end
-
-    def self.from_keypair(public_key, private_key)
-      new(Box.new(public_key, private_key))
-    end
-
-    def initialize(box)
-      @box = box
-    end
-
-    def encrypt(message)
-      nonce = Random.random_bytes(@box.nonce_bytes)
-      nonce + @box.encrypt(nonce, message)
-    end
-    alias box encrypt
-
-    def decrypt(ciphertext)
-      nb = @box.nonce_bytes
-      nonce = ciphertext.byteslice(0, nb)
-      ct = ciphertext.byteslice(nb, ciphertext.bytesize - nb)
-      @box.decrypt(nonce, ct)
-    end
-    alias open decrypt
-  end
-end
-`))
+	glue.Load(mrb, "<internal:rbnacl>", rubySrc, rubyMrb)
 
 	return nil
 }

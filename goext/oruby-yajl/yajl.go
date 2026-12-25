@@ -13,9 +13,19 @@ import (
 	"strconv"
 	"strings"
 
+	_ "embed"
 	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
+	"github.com/oruby/oruby/rt"
 )
+
+//go:generate ../../mruby/build/host/bin/mrbc -o yajl_ruby.mrb yajl_ruby.rb
+
+//go:embed yajl_ruby.rb
+var rubySrc []byte
+
+//go:embed yajl_ruby.mrb
+var rubyMrb []byte
 
 func init() {
 	oruby.LazyGem("oruby-yajl", initYajl)
@@ -80,11 +90,11 @@ func decodeValue(mrb *oruby.MrbState, dec *jsontext.Decoder, symKeys bool) (orub
 			}
 			var k oruby.Value
 			if symKeys {
-				k = mrb.Intern(keyStr).Value()
+				k = mrb.SymbolValue(mrb.Intern(keyStr))
 			} else {
 				k = mrb.StrNew(keyStr)
 			}
-			if _, err := mrb.Funcall(h, mrb.Intern("[]="), k, val); err != nil {
+			if _, err := rt.Funcall(mrb, h.Value(), "[]=", k, val); err != nil {
 				return mrb.NilValue(), err
 			}
 		}
@@ -137,7 +147,7 @@ func encodeRubyValue(mrb *oruby.MrbState, enc *jsontext.Encoder, v oruby.Value) 
 		n := oruby.RArrayLen(keys)
 		for i := 0; i < n; i++ {
 			k := mrb.AryRef(keys, i)
-			val, err := mrb.Funcall(v, mrb.Intern("[]"), k)
+			val, err := rt.Funcall(mrb, v, "[]", k)
 			if err != nil {
 				return err
 			}
@@ -152,7 +162,7 @@ func encodeRubyValue(mrb *oruby.MrbState, enc *jsontext.Encoder, v oruby.Value) 
 		return enc.WriteToken(jsontext.EndObject)
 	default:
 		if mrb.RespondTo(v, mrb.Intern("to_json")) {
-			raw, err := mrb.Funcall(v, mrb.Intern("to_json"))
+			raw, err := rt.Funcall(mrb, v, "to_json")
 			if err == nil && raw.IsString() {
 				return enc.WriteValue(jsontext.Value(raw.String()))
 			}
@@ -223,85 +233,6 @@ func initYajl(mrb *oruby.MrbState) any {
 	// Reference json.Marshal to keep encoding/json/v2 imported and available.
 	_ = json.Marshal
 
-	rb.LoadRuby(mrb, "<internal:oruby-yajl>", []byte(`
-module Yajl
-  class Parser
-    attr_accessor :on_parse_complete
-
-    def self.parse(str_or_io, options = {}, &block)
-      new(options).parse(str_or_io, &block)
-    end
-
-    def initialize(options = {})
-      @options = options || {}
-      @sym_keys = !!@options[:symbolize_keys]
-      @buf = +""
-      @on_parse_complete = nil
-    end
-
-    def parse(str_or_io, _buffer_size = nil, &block)
-      src = str_or_io.respond_to?(:read) ? str_or_io.read : str_or_io.to_s
-      vals = Yajl.__parse_stream(src, @sym_keys)
-      cb = block || @on_parse_complete
-      if cb
-        vals.each { |v| cb.call(v) }
-        nil
-      else
-        vals.length <= 1 ? vals.first : vals
-      end
-    end
-
-    def <<(chunk)
-      @buf << chunk.to_s
-      begin
-        vals = Yajl.__parse_stream(@buf, @sym_keys)
-        @buf = +""
-        vals.each { |v| @on_parse_complete.call(v) } if @on_parse_complete
-      rescue ParseError
-        # Wait for remaining chunk bytes
-      end
-      self
-    end
-  end
-
-  class Encoder
-    def self.encode(obj, io = nil, options = {}, &block)
-      if io.is_a?(Hash) && options.empty?
-        options = io
-        io = nil
-      end
-      new(options).encode(obj, io, &block)
-    end
-
-    def initialize(options = {})
-      @options = options || {}
-      @pretty = !!@options[:pretty]
-      @indent = @options[:indent] || "  "
-      @html_safe = !!@options[:html_safe]
-    end
-
-    def encode(obj, io = nil, &block)
-      out = Yajl.__encode(obj, @pretty, @indent, @html_safe)
-      if io
-        io.write(out)
-        nil
-      elsif block
-        block.call(out)
-        nil
-      else
-        out
-      end
-    end
-  end
-
-  def self.load(str_or_io, options = {}, &block)
-    Parser.parse(str_or_io, options, &block)
-  end
-
-  def self.dump(obj, io = nil, options = {}, &block)
-    Encoder.encode(obj, io, options, &block)
-  end
-end
-`))
+	glue.Load(mrb, "<internal:oruby-yajl>", rubySrc, rubyMrb)
 	return nil
 }

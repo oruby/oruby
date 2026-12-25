@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package oruby
 
 // Functions that are similar to MRI API

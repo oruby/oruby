@@ -9,6 +9,7 @@ import (
 	"github.com/andybalholm/brotli"
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/rt"
 )
 
 func init() {
@@ -126,7 +127,7 @@ func initBrotli(mrb *oruby.MrbState) any {
 		}
 		chunk := mrb.Call(mrb.BytesValue(ww.buf.Bytes()), "force_encoding", mrb.StrNew("ASCII-8BIT"))
 		ww.buf.Reset()
-		_, err := mrb.Funcall(ww.ioVal, mrb.Intern("write"), chunk)
+		_, err := rt.Funcall(mrb, ww.ioVal, "write", chunk)
 		return err
 	}
 
@@ -146,7 +147,7 @@ func initBrotli(mrb *oruby.MrbState) any {
 		if err := flushBuf(mrb, ww); err != nil {
 			return mrb.RaiseError(err)
 		}
-		return mrb.FixnumValue(n)
+		return rt.Int(n)
 	}, mrb.ArgsReq(1))
 	wCls.DefineAlias("<<", "write")
 
@@ -192,7 +193,7 @@ func initBrotli(mrb *oruby.MrbState) any {
 			return mrb.RaiseError(err)
 		}
 		if mrb.RespondTo(ww.ioVal, mrb.Intern("close")) {
-			_, _ = mrb.Funcall(ww.ioVal, mrb.Intern("close"))
+			_, _ = rt.Funcall(mrb, ww.ioVal, "close")
 		}
 		return mrb.NilValue()
 	}, mrb.ArgsNone())
@@ -201,7 +202,7 @@ func initBrotli(mrb *oruby.MrbState) any {
 	rCls := rb.DataClass(mrb.DefineClassUnder(mod, "Reader", mrb.ObjectClass()))
 	rCls.DefineMethod("initialize", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 		ioVal := mrb.GetArgsFirst()
-		rawVal, err := mrb.Funcall(ioVal, mrb.Intern("read"))
+		rawVal, err := rt.Funcall(mrb, ioVal, "read")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -266,10 +267,10 @@ func initBrotli(mrb *oruby.MrbState) any {
 }
 
 func parseBrotliOpts(mrb *oruby.MrbState, h oruby.Value, quality, lgwin int) (int, int) {
-	if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern("quality").Value()); err == nil && v.IsInt() {
+	if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern("quality"))); err == nil && v.IsInt() {
 		quality = int(v.Int64())
 	}
-	if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern("lgwin").Value()); err == nil && v.IsInt() {
+	if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern("lgwin"))); err == nil && v.IsInt() {
 		lgwin = int(v.Int64())
 	}
 	return quality, lgwin

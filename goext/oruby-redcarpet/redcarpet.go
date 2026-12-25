@@ -7,14 +7,24 @@ import (
 	"regexp"
 	"strings"
 
+	_ "embed"
 	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
+	"github.com/oruby/oruby/rt"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/renderer/html"
 )
+
+//go:generate ../../mruby/build/host/bin/mrbc -o redcarpet_ruby.mrb redcarpet_ruby.rb
+
+//go:embed redcarpet_ruby.rb
+var rubySrc []byte
+
+//go:embed redcarpet_ruby.mrb
+var rubyMrb []byte
 
 func init() {
 	oruby.LazyGem("oruby-redcarpet", initRedcarpet)
@@ -26,10 +36,10 @@ func hashBool(mrb *oruby.MrbState, h oruby.Value, key string) bool {
 	if h.IsNil() || !h.IsHash() {
 		return false
 	}
-	if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern(key).Value()); err == nil && !v.IsNil() {
+	if v, err := rt.Funcall(mrb, h, "[]", mrb.SymbolValue(mrb.Intern(key))); err == nil && !v.IsNil() {
 		return v.Bool()
 	}
-	if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.StrNew(key)); err == nil && !v.IsNil() {
+	if v, err := rt.Funcall(mrb, h, "[]", mrb.StrNew(key)); err == nil && !v.IsNil() {
 		return v.Bool()
 	}
 	return false
@@ -137,78 +147,6 @@ func initRedcarpet(mrb *oruby.MrbState) any {
 		return mrb.StrNew(out)
 	}, mrb.ArgsReq(4))
 
-	rb.LoadRuby(mrb, "<internal:oruby-redcarpet>", []byte(`
-module Redcarpet
-  module Render
-    class Base
-      attr_reader :options
-
-      def initialize(options = {})
-        @options = options || {}
-      end
-
-      def __mode
-        "html"
-      end
-    end
-
-    class HTML < Base
-    end
-
-    class XHTML < HTML
-      def initialize(options = {})
-        super({ xhtml: true }.merge(options || {}))
-      end
-
-      def __mode
-        "xhtml"
-      end
-    end
-
-    class Safe < HTML
-      def initialize(options = {})
-        super({ filter_html: true, no_styles: true, safe_links_only: true }.merge(options || {}))
-      end
-    end
-
-    class SmartyHTML < HTML
-      def __mode
-        "smarty"
-      end
-    end
-
-    class HTML_TOC < Base
-      def __mode
-        "toc"
-      end
-    end
-
-    class StripDown < Base
-      def __mode
-        "strip"
-      end
-    end
-  end
-
-  class Markdown
-    attr_reader :renderer, :extensions
-
-    def initialize(renderer, extensions = {})
-      @renderer = renderer.is_a?(Class) ? renderer.new : renderer
-      @extensions = extensions || {}
-    end
-
-    def render(text)
-      src = text.to_s
-      src = @renderer.preprocess(src) if @renderer.respond_to?(:preprocess)
-      opts = @renderer.respond_to?(:options) ? @renderer.options : {}
-      mode = @renderer.respond_to?(:__mode) ? @renderer.__mode : "html"
-      out = Redcarpet.__render(src, opts, @extensions, mode)
-      out = @renderer.postprocess(out) if @renderer.respond_to?(:postprocess)
-      out
-    end
-  end
-end
-`))
+	glue.Load(mrb, "<internal:oruby-redcarpet>", rubySrc, rubyMrb)
 	return nil
 }

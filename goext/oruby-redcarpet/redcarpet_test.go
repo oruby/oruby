@@ -3,15 +3,12 @@ package orubyredcarpet_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-redcarpet"
-	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
 func TestRedcarpet(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "redcarpet"
 
 md = Redcarpet::Markdown.new(Redcarpet::Render::HTML.new(hard_wrap: true, with_toc_data: true), tables: true, strikethrough: true, autolink: true)
@@ -34,7 +31,4 @@ custom = Class.new(Redcarpet::Render::HTML) do
 end
 raise "postprocess" unless Redcarpet::Markdown.new(custom.new).render("hi").include?("<P>HI</P>")
 `)
-	if err != nil {
-		t.Fatalf("redcarpet test failed: %v", err)
-	}
 }

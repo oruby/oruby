@@ -3,16 +3,12 @@ package rbnacl_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
-	_ "github.com/oruby/oruby/gem/core_ext"
-	_ "github.com/oruby/oruby/gem/load"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/rbnacl"
 )
 
 func TestRbNaCl(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "rbnacl"
 
 # Random & Hash & Util
@@ -68,7 +64,4 @@ n24 = RbNaCl::Random.random_bytes(24)
 c24 = xaead.encrypt(n24, "xpayload", "xaad")
 raise "xchacha" unless xaead.decrypt(n24, c24, "xaad") == "xpayload"
 `)
-	if err != nil {
-		t.Fatalf("rbnacl test failed: %v", err)
-	}
 }

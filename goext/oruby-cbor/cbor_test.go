@@ -3,15 +3,12 @@ package orubycbor_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-cbor"
-	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
 func TestCBORWebAuthnCOSE(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "cbor"
 
 # COSE EC2 public key map (integer & negative integer keys + binary strings)
@@ -51,7 +48,4 @@ unpacker.feed(packer.to_s)
 items = unpacker.each.to_a
 raise "stream: #{items}" unless items == ["one", 2, [3]]
 `)
-	if err != nil {
-		t.Fatalf("cbor test failed: %v", err)
-	}
 }

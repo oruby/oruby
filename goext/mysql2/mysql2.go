@@ -16,10 +16,17 @@ import (
 
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
+	"github.com/oruby/oruby/rt"
 )
 
 //go:embed mysql2.rb
 var mysql2Rb []byte
+
+//go:generate ../../mruby/build/host/bin/mrbc -o mysql2.mrb mysql2.rb
+
+//go:embed mysql2.mrb
+var mysql2Mrb []byte
 
 const (
 	flagFoundRows       = 2
@@ -53,7 +60,7 @@ func initMySQL2(mrb *oruby.MrbState) any {
 	defineResult(mrb, mod)
 	defineStatement(mrb, mod)
 
-	rb.LoadRuby(mrb, "<internal:mysql2>", mysql2Rb)
+	glue.Load(mrb, "<internal:mysql2>", mysql2Rb, mysql2Mrb)
 	return nil
 }
 
@@ -72,11 +79,11 @@ func raiseMySQLError(mrb *oruby.MrbState, err error, connErr bool) oruby.MrbValu
 		errno = int(me.Number)
 		sqlState = string(me.SQLState[:])
 	}
-	exc, callErr := mrb.Funcall(cls, mrb.Intern("new"), mrb.StrNew(err.Error()))
+	exc, callErr := rt.Funcall(mrb, cls.Value(), "new", mrb.StrNew(err.Error()))
 	if callErr != nil {
 		return mrb.Raise(cls, err.Error())
 	}
-	mrb.IVSet(exc, mrb.Intern("@error_number"), mrb.FixnumValue(errno))
+	mrb.IVSet(exc, mrb.Intern("@error_number"), rt.Int(errno))
 	mrb.IVSet(exc, mrb.Intern("@sql_state"), mrb.StrNew(sqlState))
 	mrb.ExcRaise(exc)
 	return mrb.NilValue()
@@ -118,10 +125,10 @@ func hashGetOpt(mrb *oruby.MrbState, h oruby.Value, names ...string) oruby.Value
 		return mrb.NilValue()
 	}
 	for _, name := range names {
-		if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.Intern(name).Value()); err == nil && !v.IsNil() {
+		if v, err := rt.Funcall(mrb, h.Value(), "[]", mrb.SymbolValue(mrb.Intern(name))); err == nil && !v.IsNil() {
 			return v
 		}
-		if v, err := mrb.Funcall(h, mrb.Intern("[]"), mrb.StrNew(name)); err == nil && !v.IsNil() {
+		if v, err := rt.Funcall(mrb, h.Value(), "[]", mrb.StrNew(name)); err == nil && !v.IsNil() {
 			return v
 		}
 	}
@@ -131,7 +138,7 @@ func hashGetOpt(mrb *oruby.MrbState, h oruby.Value, names ...string) oruby.Value
 func mergeOpts(mrb *oruby.MrbState, pos oruby.Value, kw oruby.Value) oruby.Value {
 	if !pos.IsNil() && pos.IsHash() {
 		if !kw.IsNil() && kw.IsHash() {
-			if merged, err := mrb.Funcall(pos, mrb.Intern("merge"), kw); err == nil {
+			if merged, err := rt.Funcall(mrb, pos, "merge", kw); err == nil {
 				return merged
 			}
 		}
@@ -196,7 +203,7 @@ func buildMySQLConfig(mrb *oruby.MrbState, opts oruby.Value) (*gomysql.Config, b
 		}
 		if v := hashGetOpt(mrb, opts, "port"); !v.IsNil() {
 			if v.IsInt() {
-				port = v.Int()
+				port = int(v.Int())
 			} else if n, err := strconv.Atoi(v.String()); err == nil {
 				port = n
 			}
@@ -697,7 +704,7 @@ func defineResult(mrb *oruby.MrbState, mod oruby.RClass) {
 	mrb.IncludeModule(cls, mrb.ModuleGet("Enumerable"))
 
 	countFn := func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(len(getRes(mrb, self).rows))
+		return rt.Int(len(getRes(mrb, self).rows))
 	}
 	cls.DefineMethod("count", countFn, mrb.ArgsNone())
 	cls.DefineMethod("size", countFn, mrb.ArgsNone())
@@ -728,9 +735,9 @@ func defineResult(mrb *oruby.MrbState, mod oruby.RClass) {
 		opts := mergeOpts(mrb, posOpt, mrb.KeywordArgs().Value())
 		if blk.IsNil() {
 			if !opts.IsNil() {
-				return mrb.Call(self, "to_enum", mrb.Intern("each").Value(), opts)
+				return mrb.Call(self, "to_enum", mrb.SymbolValue(mrb.Intern("each")), opts)
 			}
-			return mrb.Call(self, "to_enum", mrb.Intern("each").Value())
+			return mrb.Call(self, "to_enum", mrb.SymbolValue(mrb.Intern("each")))
 		}
 
 		asArray := r.asArray
@@ -775,7 +782,7 @@ func defineResult(mrb *oruby.MrbState, mod oruby.RClass) {
 				for i, col := range r.cols {
 					var k oruby.Value
 					if symKeys {
-						k = mrb.Intern(col.name).Value()
+						k = mrb.SymbolValue(mrb.Intern(col.name))
 					} else {
 						k = mrb.StrNew(col.name)
 					}
@@ -783,7 +790,7 @@ func defineResult(mrb *oruby.MrbState, mod oruby.RClass) {
 				}
 				rowVal = h.Value()
 			}
-			if _, err := mrb.YieldE(blk, rowVal); err != nil {
+			if _, err := rt.YieldE(mrb, blk.Value(), rowVal); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
@@ -838,7 +845,7 @@ func defineStatement(mrb *oruby.MrbState, mod oruby.RClass) {
 	rb.DataClass(cls)
 
 	cls.DefineMethod("param_count", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-		return mrb.FixnumValue(getStmt(mrb, self).params)
+		return rt.Int(getStmt(mrb, self).params)
 	}, mrb.ArgsNone())
 
 	cls.DefineMethod("last_id", func(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {

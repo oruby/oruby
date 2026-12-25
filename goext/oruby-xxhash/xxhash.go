@@ -7,9 +7,19 @@ import (
 	"encoding/binary"
 	"math/bits"
 
+	_ "embed"
 	"github.com/oruby/oruby"
 	"github.com/oruby/oruby/gem/rb"
+	"github.com/oruby/oruby/goext/internal/glue"
 )
+
+//go:generate ../../mruby/build/host/bin/mrbc -o xxhash_ruby.mrb xxhash_ruby.rb
+
+//go:embed xxhash_ruby.rb
+var rubySrc []byte
+
+//go:embed xxhash_ruby.mrb
+var rubyMrb []byte
 
 func init() {
 	oruby.LazyGem("oruby-xxhash", initXXhash)
@@ -343,25 +353,7 @@ func initXXhash(mrb *oruby.MrbState) any {
 		return self
 	}, mrb.ArgsNone())
 
-	rb.LoadRuby(mrb, "<internal:oruby-xxhash>", []byte(`
-module XXhash
-  def self.xxh32_stream(io, seed = 0, chunk_size = 32768)
-    h = StreamingHash32.new(seed)
-    while (chunk = io.read(chunk_size))
-      h.update(chunk)
-    end
-    h.digest
-  end
-
-  def self.xxh64_stream(io, seed = 0, chunk_size = 32768)
-    h = StreamingHash64.new(seed)
-    while (chunk = io.read(chunk_size))
-      h.update(chunk)
-    end
-    h.digest
-  end
-end
-`))
+	glue.Load(mrb, "<internal:oruby-xxhash>", rubySrc, rubyMrb)
 	mrb.AotRegisterModuleIntrinsic(oruby.AotIntrinsicXXH32, mod, mrb.Intern("xxh32"))
 	mrb.AotRegisterModuleIntrinsic(oruby.AotIntrinsicXXH64, mod, mrb.Intern("xxh64"))
 	return nil

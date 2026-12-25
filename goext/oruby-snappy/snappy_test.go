@@ -3,15 +3,12 @@ package orubysnappy_test
 import (
 	"testing"
 
-	"github.com/oruby/oruby"
+	"github.com/oruby/oruby/goext/internal/gemtest"
 	_ "github.com/oruby/oruby/goext/oruby-snappy"
-	_ "github.com/oruby/oruby/gem/stdlib"
 )
 
 func TestSnappy(t *testing.T) {
-	mrb := oruby.MrbOpen()
-	defer mrb.Close()
-	_, err := mrb.Eval(`
+	gemtest.Run(t, `
 require "snappy"
 require "stringio"
 
@@ -28,7 +25,4 @@ io.rewind
 out = Snappy::Reader.new(io).read
 raise "framing" unless out == "part1-part2-" + ("z" * 100)
 `)
-	if err != nil {
-		t.Fatalf("snappy test failed: %v", err)
-	}
 }

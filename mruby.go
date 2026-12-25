@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 package oruby
 
 // #cgo CFLAGS: -I${SRCDIR}/mruby/include -I${SRCDIR}/mruby/build/host/include

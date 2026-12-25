@@ -974,3 +974,6 @@ func callerLine(f rubySourceFrame) string {
 	}
 	return fmt.Sprintf("%s:%d:in '%s'", f.file, f.line, f.label)
 }
+
+// ThreadsActive reports whether there are Ruby threads besides the main one.
+func (mrb *MrbState) ThreadsActive() bool { return len(mrb.threads.live) > 1 }
