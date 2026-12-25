@@ -71,6 +71,50 @@ const pkgTablesPrologue = "\t_t := mrb.AotPkg(aotPkgID)\n\t_ = _t\n"
 
 var pkgTablesUseRe = regexp.MustCompile(`\b_t\b`)
 
+// localizeFnICs gives each top-level function in s its own block of inline
+// caches, numbered by *fns: the function takes it at entry (FnICs, which
+// makes it at the first call) and its sites index it. Most functions of a
+// bundle never run (on a Rails app 85% of the sites are never used), so one
+// table for the package would mostly be garbage that is never freed.
+func localizeFnICs(s string, fns *int) string {
+	var b strings.Builder
+	b.Grow(len(s) + len(s)/64)
+	for len(s) > 0 {
+		chunk := nextTopLevelFunc(s)
+		s = s[len(chunk):]
+		local := map[string]int{}
+		chunk = icUseRe.ReplaceAllStringFunc(chunk, func(ic string) string {
+			k, ok := local[ic]
+			if !ok {
+				k = len(local)
+				local[ic] = k
+			}
+			return "_ics[" + strconv.Itoa(k) + "]"
+		})
+		if len(local) > 0 {
+			i := strings.Index(chunk, pkgTablesPrologue)
+			if i < 0 {
+				panic("compiler: a function with inline caches does not load its package tables")
+			}
+			i += len(pkgTablesPrologue)
+			chunk = chunk[:i] + fmt.Sprintf("\t_ics := (*[%d]oruby.AotIC)(_t.FnICs(%d, %d))\n", len(local), *fns, len(local)) + chunk[i:]
+			*fns++
+		}
+		b.WriteString(chunk)
+	}
+	return b.String()
+}
+
+// nextTopLevelFunc is the start of s up to its next top-level function: one
+// function, or what precedes the first.
+func nextTopLevelFunc(s string) string {
+	end := strings.Index(s[1:], "\nfunc ")
+	if end < 0 {
+		return s
+	}
+	return s[:end+2]
+}
+
 // dropUnusedPkgTables removes the package-table load from the functions in
 // s that read no symbol, string or cache from it, so a small method does
 // not pay a load it never uses.
@@ -81,15 +125,8 @@ func dropUnusedPkgTables(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for len(s) > 0 {
-		// one top-level function (or what precedes the first) at a time
-		end := strings.Index(s[1:], "\nfunc ")
-		if end < 0 {
-			end = len(s)
-		} else {
-			end += 2
-		}
-		chunk := s[:end]
-		s = s[end:]
+		chunk := nextTopLevelFunc(s)
+		s = s[len(chunk):]
 		if i := strings.Index(chunk, pkgTablesPrologue); i >= 0 &&
 			len(pkgTablesUseRe.FindAllStringIndex(chunk, 3)) == 2 {
 			chunk = chunk[:i] + chunk[i+len(pkgTablesPrologue):]
@@ -254,7 +291,11 @@ func (g *CodeGen) localizeTables(texts []string) (out []string, vars, initBody s
 		note(icUseRe, icLocal, nil, t)
 	}
 	out = make([]string, len(texts))
+	icFns := 0
 	for i, t := range texts {
+		if g.pure() {
+			t = localizeFnICs(t, &icFns)
+		}
 		t = symUseRe.ReplaceAllStringFunc(t, func(s string) string {
 			k, _ := strconv.Atoi(s[4:])
 			return "_t.Syms[" + strconv.Itoa(symLocal[k]) + "]"
@@ -287,7 +328,11 @@ func (g *CodeGen) localizeTables(texts []string) (out []string, vars, initBody s
 		}
 		strsLit = "[]string{" + strings.Join(strs, ", ") + "}"
 	}
-	fmt.Fprintf(&b, "\tmrb.AotInitPkg(aotPkgID, %s, %s, %d)\n", symsLit, strsLit, len(icLocal))
+	if g.pure() {
+		fmt.Fprintf(&b, "\tmrb.AotInitPkgFns(aotPkgID, %s, %s, %d)\n", symsLit, strsLit, icFns)
+	} else {
+		fmt.Fprintf(&b, "\tmrb.AotInitPkg(aotPkgID, %s, %s, %d)\n", symsLit, strsLit, len(icLocal))
+	}
 	return out, vars, b.String()
 }
 

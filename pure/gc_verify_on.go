@@ -269,8 +269,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		for _, pt := range aot.pkgTables {
 			if pt != nil {
 				vm.markVals(pt.Strs, 0, "aot.pkg.Strs")
-				for i := range pt.ICs {
-					ic := &pt.ICs[i]
+				pt.eachIC(func(ic *AotIC) {
 					vm.markClass(ic.cls, 0, "aot.ic.cls")
 					vm.markClass(ic.owner, 0, "aot.ic.owner")
 					vm.markProc(ic.m.Proc, 0, "aot.ic.m.Proc")
@@ -287,7 +286,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 						vm.markClass(ic.ext.mc.base, 0, "aot.ic.ext.mc.base")
 						vm.markVal(ic.ext.mc.val, 0, "aot.ic.ext.mc.val")
 					}
-				}
+				})
 			}
 		}
 		for i := range aot.mcache {

@@ -43,6 +43,11 @@ type AotPkgTables struct {
 	Syms []MrbSym
 	Strs []Value
 	ICs  []AotIC
+	// fnICs are the inline caches by function, for packages of a grouped
+	// build: a block (*[n]AotIC) made when the function first runs (FnICs).
+	// icBlocks lists the blocks made, for the collector.
+	fnICs    []unsafe.Pointer
+	icBlocks [][]AotIC
 }
 
 var nextAotPkgID atomic.Int32
@@ -335,6 +340,44 @@ func (mrb *MrbState) AotInitPkg(pkgID int, syms []string, strs []string, numICs 
 	}
 	st.pkgTables[pkgID] = t
 	return t
+}
+
+// AotInitPkgFns is AotInitPkg for a package whose functions take their
+// inline caches from FnICs, numFns of them.
+func (mrb *MrbState) AotInitPkgFns(pkgID int, syms []string, strs []string, numFns int) *AotPkgTables {
+	t := mrb.AotInitPkg(pkgID, syms, strs, 0)
+	t.fnICs = make([]unsafe.Pointer, numFns)
+	return t
+}
+
+// FnICs is the block of n inline caches (*[n]AotIC) of the package's
+// function fn, which calls this at entry.
+func (t *AotPkgTables) FnICs(fn, n int) unsafe.Pointer {
+	if p := t.fnICs[fn]; p != nil {
+		return p
+	}
+	return t.newFnICs(fn, n)
+}
+
+//go:noinline
+func (t *AotPkgTables) newFnICs(fn, n int) unsafe.Pointer {
+	b := make([]AotIC, n)
+	t.icBlocks = append(t.icBlocks, b)
+	p := unsafe.Pointer(unsafe.SliceData(b))
+	t.fnICs[fn] = p
+	return p
+}
+
+// eachIC calls f with every inline cache there is.
+func (t *AotPkgTables) eachIC(f func(*AotIC)) {
+	for i := range t.ICs {
+		f(&t.ICs[i])
+	}
+	for _, b := range t.icBlocks {
+		for i := range b {
+			f(&b[i])
+		}
+	}
 }
 
 // AotPkg returns the tables of compiled package pkgID.

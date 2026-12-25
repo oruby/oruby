@@ -567,8 +567,7 @@ func (mrb *MrbState) FullGC() {
 		for _, pt := range aot.pkgTables {
 			if pt != nil {
 				gm.markVals(pt.Strs)
-				for i := range pt.ICs {
-					ic := &pt.ICs[i]
+				pt.eachIC(func(ic *AotIC) {
 					gm.markClass(ic.cls)
 					gm.markClass(ic.owner)
 					gm.markProc(ic.m.Proc)
@@ -585,7 +584,7 @@ func (mrb *MrbState) FullGC() {
 						gm.markClass(ic.ext.mc.base)
 						gm.markVal(ic.ext.mc.val)
 					}
-				}
+				})
 			}
 		}
 		for i := range aot.mcache {

@@ -181,13 +181,13 @@ func aotRunProjectWith(t *testing.T, files map[string]string, opts compiler.Opti
 	}
 	if gen != nil {
 		var all strings.Builder
-		entries, _ := os.ReadDir(filepath.Join(work, "main"))
-		for _, e := range entries {
-			if strings.HasSuffix(e.Name(), ".go") {
-				b, _ := os.ReadFile(filepath.Join(work, "main", e.Name()))
+		_ = filepath.WalkDir(filepath.Join(work, "main"), func(path string, _ os.DirEntry, err error) error {
+			if err == nil && strings.HasSuffix(path, ".go") {
+				b, _ := os.ReadFile(path)
 				all.Write(b)
 			}
-		}
+			return err
+		})
 		gen(all.String())
 	}
 	mod := "module aotbehavior\n\ngo 1.27.0\n\nrequire github.com/oruby/oruby v0.0.0\n\nreplace github.com/oruby/oruby => " + root + "\n"
@@ -396,6 +396,68 @@ end
 		t.Fatal("vmf.rb is not run with compiled methods")
 	}
 	t.Logf("compiled method bodies: %d", strings.Count(src, "{Path: []uint16{"))
+}
+
+// A grouped pure build, as `oruby build` makes for an application: every
+// function has its own inline caches, made when it first runs (FnICs), which
+// the collector must see.
+func TestAOTPureGrouped(t *testing.T) {
+	files := map[string]string{
+		"app.rb": `
+require_relative 'shapes'
+require_relative 'work'
+3.times { |i| puts Work.new(i).run.inspect; GC.start }
+Shape.class_eval { def area = 42 }
+puts Work.new(1).run.inspect
+o = Object.new
+def o.area = :singleton
+2.times { puts Work.area_of(o).inspect; GC.start }
+begin
+  Work.never(1)
+rescue NoMethodError => e
+  puts e.class
+end
+`,
+		"shapes.rb": `
+class Shape; attr_reader :n; def initialize(n) = @n = n; def area = n; end
+class Sq < Shape; def area = n * n; end
+class Tri < Shape; def area = n * n / 2; end
+class Hex < Shape; SIDES = 6; def area = SIDES * n; end
+class Pent < Shape; def area = Hex::SIDES - 1; end
+`,
+		"work.rb": `
+class Work
+  KINDS = [Shape, Sq, Tri, Hex, Pent].freeze
+  def initialize(i) = @i = i
+  def self.area_of(s) = s.area
+  def self.never(x) = x.missing(KINDS).other
+  def run
+    200.times { |j| KINDS.map { |k| k.new(j) } }
+    KINDS.map { |k| Work.area_of(k.new(@i + 2)) }
+  end
+end
+`,
+	}
+	for _, size := range []int{1, 8} {
+		opts := compiler.Options{PackageName: "main", Standalone: true, GroupSize: size,
+			ModulePath: "aotbehavior/main", Runtime: compiler.RuntimePure}
+		var src string
+		got := aotRunProjectWith(t, files, opts, func(s string) { src = s }, nil, nil, nil)
+		if !strings.Contains(src, "_t.FnICs(") || strings.Contains(src, "_t.ICs[") {
+			t.Fatalf("GroupSize %d: functions do not have their own inline caches", size)
+		}
+		want := `[2, 4, 2, 12, 5]
+[3, 9, 4, 18, 5]
+[4, 16, 8, 24, 5]
+[42, 9, 4, 18, 5]
+:singleton
+:singleton
+NoMethodError
+`
+		if got != want {
+			t.Fatalf("GroupSize %d: got:\n%s\nwant:\n%s", size, got, want)
+		}
+	}
 }
 
 // A def in a file the VM runs is not bound statically (here
