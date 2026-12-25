@@ -529,12 +529,5 @@ func invokeTranslate(mrb *MrbState, cc *callCache, a int, recv Value, view bool)
 	if !kw {
 		return fallbackErbInvoker(mrb, cc, a, recv)
 	}
-	if idiomCounting {
-		mrb.countIdiomFallback()
-	}
-	kind := sendNormal
-	if cc.m.Vis != VisPublic {
-		kind = sendSelf
-	}
-	return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), false, nil, cc)
+	return invokeKwFallback(mrb, cc, a)
 }

@@ -131,6 +131,28 @@ call.
 `ORUBY_I18N_CHECK=1` translates everything with both and prints any that
 differ to stderr. The stats file counts the texts by Go, by both and by Ruby.
 
+## Relations
+
+`activerecord: Merger#merge, build_where_clause, find_target (plain)`
+(`pure/relation_fast.go`) skips steps of ActiveRecord 8.1 that cannot change
+the result. The relations, clauses and Arel nodes are the ones Ruby makes.
+
+- `merge` of a relation that sets nothing (every association load merges its
+  model's default scope, mostly empty) or only conditions.
+- `where(column: value)` with a number, String, Symbol, `true`, `false` or
+  `nil`, when the name is a plain column: not an alias, association,
+  aggregation or dotted name. A Range, Array, record, Float or relation runs
+  in Ruby. The first `where` of each model, column and kind of value is built
+  by both.
+- An association without a scope of its own, on models without default or
+  current scopes, runs its cached statement without first building the
+  relation that Rails only asks whether it eager loads.
+
+A gem that redefines a method of these classes, or prepends to them, turns
+all of it off; the stats file then names the class. `ORUBY_RELATION_CHECK=1`
+builds every `where` with both and prints any that differ to stderr (NaN and
+non-deterministic encryption never equal themselves and stay in Ruby).
+
 ## Adding an entry
 
 1. Find the method in a profile (`scripts/ibis_idiom_profile.py --detail`)

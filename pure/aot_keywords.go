@@ -25,6 +25,16 @@ func (mrb *MrbState) AotCallKw(self, recv Value, mid MrbSym, pairs []Value, blk 
 			return res, nil
 		}
 	}
+	if entry.erbKind == erbAotRelation+relFindTarget && len(vals) == 0 && len(pairs) == 2 && pairs[0] == mrb.rel.asyncKey && blk.IsNil() &&
+		(fcall || entry.vis == VisPublic) {
+		if res, ok := mrb.relFindTargetCall(recv, pairs[1]); ok {
+			if mrb.exc != nil {
+				return nilValue, mrb.AotErr()
+			}
+			return res, nil
+		}
+		entry = mrb.aotLookupIC(ic, cls, mid) // Ruby ran: the site may be another's
+	}
 	st := mrb.aot
 	mark := len(st.argBuf)
 	st.argBuf = append(st.argBuf, vals...)
