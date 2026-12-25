@@ -11,6 +11,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
 {
   if (mrb) return;
   (void)mrb_intern_lit(mrb, "!");
+  (void)mrb_intern_lit(mrb, "!=");
   (void)mrb_intern_lit(mrb, "$!");
   (void)mrb_intern_lit(mrb, "$\"");
   (void)mrb_intern_lit(mrb, "$$");
@@ -78,6 +79,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, ">=");
   (void)mrb_intern_lit(mrb, ">>");
   (void)mrb_intern_lit(mrb, "@@current");
+  (void)mrb_intern_lit(mrb, "@@default_separator");
   (void)mrb_intern_lit(mrb, "@__abort_exc");
   (void)mrb_intern_lit(mrb, "@__arg");
   (void)mrb_intern_lit(mrb, "@__args");
@@ -85,6 +87,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__buf");
   (void)mrb_intern_lit(mrb, "@__cbi");
   (void)mrb_intern_lit(mrb, "@__client");
+  (void)mrb_intern_lit(mrb, "@__database");
   (void)mrb_intern_lit(mrb, "@__def");
   (void)mrb_intern_lit(mrb, "@__default");
   (void)mrb_intern_lit(mrb, "@__default_proc");
@@ -95,6 +98,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__functions");
   (void)mrb_intern_lit(mrb, "@__h");
   (void)mrb_intern_lit(mrb, "@__i");
+  (void)mrb_intern_lit(mrb, "@__instances__");
   (void)mrb_intern_lit(mrb, "@__int_enc");
   (void)mrb_intern_lit(mrb, "@__io");
   (void)mrb_intern_lit(mrb, "@__isolated_worker_result");
@@ -114,15 +118,18 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__oruby_fstr");
   (void)mrb_intern_lit(mrb, "@__oruby_keep_script_lines");
   (void)mrb_intern_lit(mrb, "@__oruby_lazy_default_map");
-  (void)mrb_intern_lit(mrb, "@__oruby_masgn");
   (void)mrb_intern_lit(mrb, "@__oruby_method");
+  (void)mrb_intern_lit(mrb, "@__oruby_moved");
   (void)mrb_intern_lit(mrb, "@__oruby_oflags");
   (void)mrb_intern_lit(mrb, "@__oruby_path");
+  (void)mrb_intern_lit(mrb, "@__oruby_ractor_locals");
   (void)mrb_intern_lit(mrb, "@__oruby_relit");
   (void)mrb_intern_lit(mrb, "@__oruby_site");
   (void)mrb_intern_lit(mrb, "@__oruby_svar_root");
   (void)mrb_intern_lit(mrb, "@__oruby_symproc");
+  (void)mrb_intern_lit(mrb, "@__oruby_sync");
   (void)mrb_intern_lit(mrb, "@__oruby_trace_var");
+  (void)mrb_intern_lit(mrb, "@__owner");
   (void)mrb_intern_lit(mrb, "@__params");
   (void)mrb_intern_lit(mrb, "@__parser");
   (void)mrb_intern_lit(mrb, "@__proc");
@@ -135,7 +142,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__socket_io");
   (void)mrb_intern_lit(mrb, "@__state");
   (void)mrb_intern_lit(mrb, "@__t");
-  (void)mrb_intern_lit(mrb, "@__tag");
   (void)mrb_intern_lit(mrb, "@__timeout");
   (void)mrb_intern_lit(mrb, "@__tm_qry");
   (void)mrb_intern_lit(mrb, "@__tm_res");
@@ -146,6 +152,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__val");
   (void)mrb_intern_lit(mrb, "@__value");
   (void)mrb_intern_lit(mrb, "@__vstack");
+  (void)mrb_intern_lit(mrb, "@acronyms");
   (void)mrb_intern_lit(mrb, "@addr");
   (void)mrb_intern_lit(mrb, "@allow_duplicate_key");
   (void)mrb_intern_lit(mrb, "@allow_nan");
@@ -206,9 +213,9 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@formatter");
   (void)mrb_intern_lit(mrb, "@gem_prelude_index");
   (void)mrb_intern_lit(mrb, "@hash");
-  (void)mrb_intern_lit(mrb, "@headers");
   (void)mrb_intern_lit(mrb, "@ifindex");
   (void)mrb_intern_lit(mrb, "@indent");
+  (void)mrb_intern_lit(mrb, "@initialized");
   (void)mrb_intern_lit(mrb, "@internal_encoding");
   (void)mrb_intern_lit(mrb, "@invalid_object");
   (void)mrb_intern_lit(mrb, "@io");
@@ -222,10 +229,10 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@line");
   (void)mrb_intern_lit(mrb, "@lineno");
   (void)mrb_intern_lit(mrb, "@load_tags");
-  (void)mrb_intern_lit(mrb, "@lookup_context");
   (void)mrb_intern_lit(mrb, "@max_nesting");
   (void)mrb_intern_lit(mrb, "@max_rows_for_online_lookup");
   (void)mrb_intern_lit(mrb, "@mode");
+  (void)mrb_intern_lit(mrb, "@model");
   (void)mrb_intern_lit(mrb, "@name");
   (void)mrb_intern_lit(mrb, "@netmask");
   (void)mrb_intern_lit(mrb, "@notice_processor");
@@ -235,14 +242,17 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@opt");
   (void)mrb_intern_lit(mrb, "@options");
   (void)mrb_intern_lit(mrb, "@output_buffer");
+  (void)mrb_intern_lit(mrb, "@owner");
   (void)mrb_intern_lit(mrb, "@parse_options");
   (void)mrb_intern_lit(mrb, "@path");
+  (void)mrb_intern_lit(mrb, "@path_formatter");
   (void)mrb_intern_lit(mrb, "@path_to_default_spec_map");
   (void)mrb_intern_lit(mrb, "@pid");
   (void)mrb_intern_lit(mrb, "@port");
   (void)mrb_intern_lit(mrb, "@pos");
   (void)mrb_intern_lit(mrb, "@public_key");
   (void)mrb_intern_lit(mrb, "@racc_error_status");
+  (void)mrb_intern_lit(mrb, "@ractor");
   (void)mrb_intern_lit(mrb, "@raw");
   (void)mrb_intern_lit(mrb, "@raw_buffer");
   (void)mrb_intern_lit(mrb, "@reason");
@@ -272,6 +282,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@tmp_mode");
   (void)mrb_intern_lit(mrb, "@tmp_opts");
   (void)mrb_intern_lit(mrb, "@tmp_path");
+  (void)mrb_intern_lit(mrb, "@translations");
   (void)mrb_intern_lit(mrb, "@tstack");
   (void)mrb_intern_lit(mrb, "@unlinked");
   (void)mrb_intern_lit(mrb, "@unresolved_deps");
@@ -292,11 +303,12 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "ASCII_8BIT");
   (void)mrb_intern_lit(mrb, "ASN1");
   (void)mrb_intern_lit(mrb, "ASN1Error");
-  (void)mrb_intern_lit(mrb, "ASYNC");
   (void)mrb_intern_lit(mrb, "AbstractMemory");
   (void)mrb_intern_lit(mrb, "ActionView");
+  (void)mrb_intern_lit(mrb, "ActiveRecord");
   (void)mrb_intern_lit(mrb, "Addrinfo");
   (void)mrb_intern_lit(mrb, "AliasesNotEnabled");
+  (void)mrb_intern_lit(mrb, "AncillaryData");
   (void)mrb_intern_lit(mrb, "Argon2");
   (void)mrb_intern_lit(mrb, "ArgonHashFail");
   (void)mrb_intern_lit(mrb, "ArgumentError");
@@ -326,7 +338,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Base64");
   (void)mrb_intern_lit(mrb, "BasicObject");
   (void)mrb_intern_lit(mrb, "BasicSocket");
-  (void)mrb_intern_lit(mrb, "BenchRouteStages");
   (void)mrb_intern_lit(mrb, "Benchmark");
   (void)mrb_intern_lit(mrb, "BigDecimal");
   (void)mrb_intern_lit(mrb, "BigInt");
@@ -352,7 +363,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "CLOCK_THREAD_CPUTIME_ID");
   (void)mrb_intern_lit(mrb, "CLOCK_UPTIME_RAW");
   (void)mrb_intern_lit(mrb, "CLOCK_UPTIME_RAW_APPROX");
-  (void)mrb_intern_lit(mrb, "CLOEXEC");
   (void)mrb_intern_lit(mrb, "CONFIG");
   (void)mrb_intern_lit(mrb, "CONTEXT_SPECIFIC");
   (void)mrb_intern_lit(mrb, "COPYRIGHT");
@@ -370,6 +380,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "CipherError");
   (void)mrb_intern_lit(mrb, "Class");
   (void)mrb_intern_lit(mrb, "Client");
+  (void)mrb_intern_lit(mrb, "ClosedError");
   (void)mrb_intern_lit(mrb, "ClosedQueueError");
   (void)mrb_intern_lit(mrb, "Comment");
   (void)mrb_intern_lit(mrb, "CommonMarker");
@@ -500,14 +511,12 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "HTML4");
   (void)mrb_intern_lit(mrb, "HTML5");
   (void)mrb_intern_lit(mrb, "HTTP");
-  (void)mrb_intern_lit(mrb, "HTTPError");
   (void)mrb_intern_lit(mrb, "Hash");
   (void)mrb_intern_lit(mrb, "Helpers");
   (void)mrb_intern_lit(mrb, "Hiredis");
   (void)mrb_intern_lit(mrb, "HttpParser");
   (void)mrb_intern_lit(mrb, "HttpParserError");
   (void)mrb_intern_lit(mrb, "IA5STRING");
-  (void)mrb_intern_lit(mrb, "IBIS_DIRECT_POST_APP");
   (void)mrb_intern_lit(mrb, "IGNORECASE");
   (void)mrb_intern_lit(mrb, "INFINITY");
   (void)mrb_intern_lit(mrb, "INFO");
@@ -531,6 +540,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Image");
   (void)mrb_intern_lit(mrb, "IndexError");
   (void)mrb_intern_lit(mrb, "Infinity");
+  (void)mrb_intern_lit(mrb, "Inflate");
   (void)mrb_intern_lit(mrb, "Instance");
   (void)mrb_intern_lit(mrb, "Integer");
   (void)mrb_intern_lit(mrb, "InternalObjectWrapper");
@@ -540,6 +550,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "InvalidSalt");
   (void)mrb_intern_lit(mrb, "InvalidSecret");
   (void)mrb_intern_lit(mrb, "IsolatedWorker");
+  (void)mrb_intern_lit(mrb, "IsolationError");
   (void)mrb_intern_lit(mrb, "JSON");
   (void)mrb_intern_lit(mrb, "JSONError");
   (void)mrb_intern_lit(mrb, "KDF");
@@ -565,6 +576,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Location");
   (void)mrb_intern_lit(mrb, "LogDevice");
   (void)mrb_intern_lit(mrb, "Logger");
+  (void)mrb_intern_lit(mrb, "MAJOR");
   (void)mrb_intern_lit(mrb, "MAJOR_VERSION");
   (void)mrb_intern_lit(mrb, "MAKEFILE_CONFIG");
   (void)mrb_intern_lit(mrb, "MANT_DIG");
@@ -572,6 +584,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "MAX_10_EXP");
   (void)mrb_intern_lit(mrb, "MAX_EXP");
   (void)mrb_intern_lit(mrb, "MIN");
+  (void)mrb_intern_lit(mrb, "MINOR");
   (void)mrb_intern_lit(mrb, "MINOR_VERSION");
   (void)mrb_intern_lit(mrb, "MIN_10_EXP");
   (void)mrb_intern_lit(mrb, "MIN_EXP");
@@ -592,6 +605,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Mode");
   (void)mrb_intern_lit(mrb, "Monitor");
   (void)mrb_intern_lit(mrb, "MonitorMixin");
+  (void)mrb_intern_lit(mrb, "MovedError");
   (void)mrb_intern_lit(mrb, "Mrbtest");
   (void)mrb_intern_lit(mrb, "MultipleAssignmentError");
   (void)mrb_intern_lit(mrb, "Mutex");
@@ -622,6 +636,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Nodes");
   (void)mrb_intern_lit(mrb, "Nokogiri");
   (void)mrb_intern_lit(mrb, "NotImplementedError");
+  (void)mrb_intern_lit(mrb, "NullContentTypeHeader");
   (void)mrb_intern_lit(mrb, "Numeric");
   (void)mrb_intern_lit(mrb, "OBJECT");
   (void)mrb_intern_lit(mrb, "OCTET_STRING");
@@ -637,7 +652,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "OpenSSL");
   (void)mrb_intern_lit(mrb, "OpenSSLError");
   (void)mrb_intern_lit(mrb, "OpenStruct");
-  (void)mrb_intern_lit(mrb, "OpenURI");
   (void)mrb_intern_lit(mrb, "OverflowError");
   (void)mrb_intern_lit(mrb, "Ox");
   (void)mrb_intern_lit(mrb, "PAGE_SIZE");
@@ -669,6 +683,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Platform");
   (void)mrb_intern_lit(mrb, "Point");
   (void)mrb_intern_lit(mrb, "Pointer");
+  (void)mrb_intern_lit(mrb, "Port");
   (void)mrb_intern_lit(mrb, "Prime");
   (void)mrb_intern_lit(mrb, "PrivateKey");
   (void)mrb_intern_lit(mrb, "Proc");
@@ -708,6 +723,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Racc_Runtime_Core_Version_C");
   (void)mrb_intern_lit(mrb, "Rack");
   (void)mrb_intern_lit(mrb, "RackSQLiteApp");
+  (void)mrb_intern_lit(mrb, "Ractor");
   (void)mrb_intern_lit(mrb, "Random");
   (void)mrb_intern_lit(mrb, "Range");
   (void)mrb_intern_lit(mrb, "RangeError");
@@ -723,6 +739,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "Regexp");
   (void)mrb_intern_lit(mrb, "RegexpError");
   (void)mrb_intern_lit(mrb, "RelaxNG");
+  (void)mrb_intern_lit(mrb, "RemoteError");
   (void)mrb_intern_lit(mrb, "Request");
   (void)mrb_intern_lit(mrb, "RequestError");
   (void)mrb_intern_lit(mrb, "Response");
@@ -862,6 +879,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "UnknownExtTypeError");
   (void)mrb_intern_lit(mrb, "UnpackError");
   (void)mrb_intern_lit(mrb, "Unpacker");
+  (void)mrb_intern_lit(mrb, "UnsafeError");
   (void)mrb_intern_lit(mrb, "Util");
   (void)mrb_intern_lit(mrb, "VERSION");
   (void)mrb_intern_lit(mrb, "V_ERR_CERT_HAS_EXPIRED");
@@ -1105,6 +1123,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_gv_raw_set");
   (void)mrb_intern_lit(mrb, "__oruby_gvcheck");
   (void)mrb_intern_lit(mrb, "__oruby_gvget");
+  (void)mrb_intern_lit(mrb, "__oruby_id");
   (void)mrb_intern_lit(mrb, "__oruby_implicit_c");
   (void)mrb_intern_lit(mrb, "__oruby_implicit_params");
   (void)mrb_intern_lit(mrb, "__oruby_implicit_rest");
@@ -1140,9 +1159,11 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_load_gemspec");
   (void)mrb_intern_lit(mrb, "__oruby_load_wrapper");
   (void)mrb_intern_lit(mrb, "__oruby_locale_charmap");
+  (void)mrb_intern_lit(mrb, "__oruby_locals");
   (void)mrb_intern_lit(mrb, "__oruby_lookup_class");
   (void)mrb_intern_lit(mrb, "__oruby_main__");
   (void)mrb_intern_lit(mrb, "__oruby_main_binding");
+  (void)mrb_intern_lit(mrb, "__oruby_make_shareable");
   (void)mrb_intern_lit(mrb, "__oruby_masgn_ary");
   (void)mrb_intern_lit(mrb, "__oruby_md");
   (void)mrb_intern_lit(mrb, "__oruby_md_slow_aref");
@@ -1160,8 +1181,10 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_mx_wait");
   (void)mrb_intern_lit(mrb, "__oruby_native_extension?");
   (void)mrb_intern_lit(mrb, "__oruby_native_gem?");
+  (void)mrb_intern_lit(mrb, "__oruby_new");
   (void)mrb_intern_lit(mrb, "__oruby_new__");
   (void)mrb_intern_lit(mrb, "__oruby_new_regexp");
+  (void)mrb_intern_lit(mrb, "__oruby_nlconv");
   (void)mrb_intern_lit(mrb, "__oruby_nmembers");
   (void)mrb_intern_lit(mrb, "__oruby_nochild");
   (void)mrb_intern_lit(mrb, "__oruby_nsig__");
@@ -1219,6 +1242,8 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_scan");
   (void)mrb_intern_lit(mrb, "__oruby_sched");
   (void)mrb_intern_lit(mrb, "__oruby_scheduler_flag");
+  (void)mrb_intern_lit(mrb, "__oruby_select");
+  (void)mrb_intern_lit(mrb, "__oruby_send");
   (void)mrb_intern_lit(mrb, "__oruby_set_status");
   (void)mrb_intern_lit(mrb, "__oruby_signal");
   (void)mrb_intern_lit(mrb, "__oruby_signal__");
@@ -1234,6 +1259,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_string");
   (void)mrb_intern_lit(mrb, "__oruby_string_temp_lock");
   (void)mrb_intern_lit(mrb, "__oruby_stub");
+  (void)mrb_intern_lit(mrb, "__oruby_subclass_cache");
   (void)mrb_intern_lit(mrb, "__oruby_sym_procs");
   (void)mrb_intern_lit(mrb, "__oruby_symproc");
   (void)mrb_intern_lit(mrb, "__oruby_symproc_sym");
@@ -1251,7 +1277,10 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_tsym");
   (void)mrb_intern_lit(mrb, "__oruby_unpack");
   (void)mrb_intern_lit(mrb, "__oruby_warn_here");
+  (void)mrb_intern_lit(mrb, "__oruby_wbuf?");
+  (void)mrb_intern_lit(mrb, "__oruby_wflush");
   (void)mrb_intern_lit(mrb, "__oruby_writable?");
+  (void)mrb_intern_lit(mrb, "__oruby_write_conv");
   (void)mrb_intern_lit(mrb, "__oruby_yield");
   (void)mrb_intern_lit(mrb, "__oruby_zip_arrays");
   (void)mrb_intern_lit(mrb, "__owners__");
@@ -1326,6 +1355,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__thumbnail_image");
   (void)mrb_intern_lit(mrb, "__tls_read");
   (void)mrb_intern_lit(mrb, "__tmpname__");
+  (void)mrb_intern_lit(mrb, "__to_html_slow");
   (void)mrb_intern_lit(mrb, "__to_int");
   (void)mrb_intern_lit(mrb, "__to_s__");
   (void)mrb_intern_lit(mrb, "__type_sym");
@@ -1373,6 +1403,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "abs");
   (void)mrb_intern_lit(mrb, "absolute_path");
   (void)mrb_intern_lit(mrb, "absolute_path?");
+  (void)mrb_intern_lit(mrb, "abstract_class?");
   (void)mrb_intern_lit(mrb, "accept");
   (void)mrb_intern_lit(mrb, "accept_nonblock");
   (void)mrb_intern_lit(mrb, "acquire_read_lock");
@@ -1518,11 +1549,13 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "call");
   (void)mrb_intern_lit(mrb, "caller");
   (void)mrb_intern_lit(mrb, "caller_locations");
+  (void)mrb_intern_lit(mrb, "can?");
   (void)mrb_intern_lit(mrb, "cancel");
   (void)mrb_intern_lit(mrb, "canonicalize");
   (void)mrb_intern_lit(mrb, "capacity");
   (void)mrb_intern_lit(mrb, "capitalize");
   (void)mrb_intern_lit(mrb, "captures");
+  (void)mrb_intern_lit(mrb, "cascade");
   (void)mrb_intern_lit(mrb, "catch");
   (void)mrb_intern_lit(mrb, "category");
   (void)mrb_intern_lit(mrb, "cause");
@@ -1535,6 +1568,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "changes");
   (void)mrb_intern_lit(mrb, "chardev?");
   (void)mrb_intern_lit(mrb, "chars");
+  (void)mrb_intern_lit(mrb, "charset");
   (void)mrb_intern_lit(mrb, "chdir");
   (void)mrb_intern_lit(mrb, "check");
   (void)mrb_intern_lit(mrb, "check_key");
@@ -1561,8 +1595,10 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "clone");
   (void)mrb_intern_lit(mrb, "close");
   (void)mrb_intern_lit(mrb, "close!");
+  (void)mrb_intern_lit(mrb, "close_incoming");
   (void)mrb_intern_lit(mrb, "close_on_exec=");
   (void)mrb_intern_lit(mrb, "close_on_exec?");
+  (void)mrb_intern_lit(mrb, "close_outgoing");
   (void)mrb_intern_lit(mrb, "closed?");
   (void)mrb_intern_lit(mrb, "cmd_status");
   (void)mrb_intern_lit(mrb, "cmd_tuples");
@@ -1591,6 +1627,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "compute_if_absent");
   (void)mrb_intern_lit(mrb, "compute_if_present");
   (void)mrb_intern_lit(mrb, "concat");
+  (void)mrb_intern_lit(mrb, "config");
   (void)mrb_intern_lit(mrb, "configure");
   (void)mrb_intern_lit(mrb, "conndefaults_hash");
   (void)mrb_intern_lit(mrb, "connect");
@@ -1610,6 +1647,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "const_get");
   (void)mrb_intern_lit(mrb, "const_missing");
   (void)mrb_intern_lit(mrb, "const_set");
+  (void)mrb_intern_lit(mrb, "constants");
   (void)mrb_intern_lit(mrb, "consume_input");
   (void)mrb_intern_lit(mrb, "content");
   (void)mrb_intern_lit(mrb, "content=");
@@ -1654,6 +1692,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "decorators");
   (void)mrb_intern_lit(mrb, "decrement");
   (void)mrb_intern_lit(mrb, "decrypt");
+  (void)mrb_intern_lit(mrb, "deep_interpolation");
   (void)mrb_intern_lit(mrb, "def_class");
   (void)mrb_intern_lit(mrb, "def_method");
   (void)mrb_intern_lit(mrb, "def_module");
@@ -1668,7 +1707,11 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "default_namespace=");
   (void)mrb_intern_lit(mrb, "default_options");
   (void)mrb_intern_lit(mrb, "default_options=");
+  (void)mrb_intern_lit(mrb, "default_port");
   (void)mrb_intern_lit(mrb, "define");
+  (void)mrb_intern_lit(mrb, "define_attribute_methods");
+  (void)mrb_intern_lit(mrb, "define_function");
+  (void)mrb_intern_lit(mrb, "define_function_with_flags");
   (void)mrb_intern_lit(mrb, "define_method");
   (void)mrb_intern_lit(mrb, "defined?");
   (void)mrb_intern_lit(mrb, "deflate");
@@ -1685,6 +1728,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "deq");
   (void)mrb_intern_lit(mrb, "deregister");
   (void)mrb_intern_lit(mrb, "derive");
+  (void)mrb_intern_lit(mrb, "descendants");
   (void)mrb_intern_lit(mrb, "describe_portal");
   (void)mrb_intern_lit(mrb, "describe_prepared");
   (void)mrb_intern_lit(mrb, "detach");
@@ -1714,7 +1758,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "document=");
   (void)mrb_intern_lit(mrb, "done?");
   (void)mrb_intern_lit(mrb, "downcase");
-  (void)mrb_intern_lit(mrb, "downcase_key");
   (void)mrb_intern_lit(mrb, "downto");
   (void)mrb_intern_lit(mrb, "dsa_sign_asn1");
   (void)mrb_intern_lit(mrb, "dsa_verify_asn1");
@@ -1747,6 +1790,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "elements");
   (void)mrb_intern_lit(mrb, "empty?");
   (void)mrb_intern_lit(mrb, "empty_element?");
+  (void)mrb_intern_lit(mrb, "en");
   (void)mrb_intern_lit(mrb, "encode");
   (void)mrb_intern_lit(mrb, "encode!");
   (void)mrb_intern_lit(mrb, "encode64");
@@ -1795,6 +1839,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "escape_uri");
   (void)mrb_intern_lit(mrb, "escape_url");
   (void)mrb_intern_lit(mrb, "escape_xml");
+  (void)mrb_intern_lit(mrb, "escaper");
   (void)mrb_intern_lit(mrb, "euid");
   (void)mrb_intern_lit(mrb, "euid=");
   (void)mrb_intern_lit(mrb, "eval");
@@ -1834,6 +1879,9 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "extra_chain_cert=");
   (void)mrb_intern_lit(mrb, "fail");
   (void)mrb_intern_lit(mrb, "fallback");
+  (void)mrb_intern_lit(mrb, "fallback_in_progress");
+  (void)mrb_intern_lit(mrb, "fallback_original_locale");
+  (void)mrb_intern_lit(mrb, "false");
   (void)mrb_intern_lit(mrb, "false?");
   (void)mrb_intern_lit(mrb, "fast_generate");
   (void)mrb_intern_lit(mrb, "fatal");
@@ -1844,7 +1892,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "feed_each");
   (void)mrb_intern_lit(mrb, "feed_reference");
   (void)mrb_intern_lit(mrb, "fetch");
-  (void)mrb_intern_lit(mrb, "fetch_header");
   (void)mrb_intern_lit(mrb, "fetch_or_store");
   (void)mrb_intern_lit(mrb, "fformat");
   (void)mrb_intern_lit(mrb, "field_name_type");
@@ -1859,6 +1906,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "final");
   (void)mrb_intern_lit(mrb, "find");
   (void)mrb_intern_lit(mrb, "find_all");
+  (void)mrb_intern_lit(mrb, "find_by");
   (void)mrb_intern_lit(mrb, "find_function");
   (void)mrb_intern_lit(mrb, "find_index");
   (void)mrb_intern_lit(mrb, "find_symbol");
@@ -1923,7 +1971,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "get_first_value");
   (void)mrb_intern_lit(mrb, "get_float32");
   (void)mrb_intern_lit(mrb, "get_float64");
-  (void)mrb_intern_lit(mrb, "get_header");
   (void)mrb_intern_lit(mrb, "get_int16");
   (void)mrb_intern_lit(mrb, "get_int32");
   (void)mrb_intern_lit(mrb, "get_int64");
@@ -1962,6 +2009,8 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "gid=");
   (void)mrb_intern_lit(mrb, "gmt_offset");
   (void)mrb_intern_lit(mrb, "gmtoff");
+  (void)mrb_intern_lit(mrb, "go_alloc_bytes");
+  (void)mrb_intern_lit(mrb, "go_mallocs");
   (void)mrb_intern_lit(mrb, "grant_privilege");
   (void)mrb_intern_lit(mrb, "greater_equal_operator");
   (void)mrb_intern_lit(mrb, "greater_operator");
@@ -1989,6 +2038,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "headers");
   (void)mrb_intern_lit(mrb, "heap_live_slots");
   (void)mrb_intern_lit(mrb, "height");
+  (void)mrb_intern_lit(mrb, "helpers");
   (void)mrb_intern_lit(mrb, "hex2bin");
   (void)mrb_intern_lit(mrb, "hexdigest");
   (void)mrb_intern_lit(mrb, "highlight");
@@ -2009,6 +2059,9 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "html_secure");
   (void)mrb_intern_lit(mrb, "html_secure=");
   (void)mrb_intern_lit(mrb, "httpdate");
+  (void)mrb_intern_lit(mrb, "i18n_config");
+  (void)mrb_intern_lit(mrb, "i18n_fallbacks");
+  (void)mrb_intern_lit(mrb, "id");
   (void)mrb_intern_lit(mrb, "id2name");
   (void)mrb_intern_lit(mrb, "identical?");
   (void)mrb_intern_lit(mrb, "ifindex");
@@ -2114,6 +2167,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "lchmod");
   (void)mrb_intern_lit(mrb, "lchown");
   (void)mrb_intern_lit(mrb, "ldexp");
+  (void)mrb_intern_lit(mrb, "left");
   (void)mrb_intern_lit(mrb, "left_shift_operator");
   (void)mrb_intern_lit(mrb, "length");
   (void)mrb_intern_lit(mrb, "less_equal_operator");
@@ -2146,17 +2200,24 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "local_variables");
   (void)mrb_intern_lit(mrb, "locale");
   (void)mrb_intern_lit(mrb, "locale_charmap");
+  (void)mrb_intern_lit(mrb, "locals");
+  (void)mrb_intern_lit(mrb, "localtime");
   (void)mrb_intern_lit(mrb, "location=");
   (void)mrb_intern_lit(mrb, "lock");
   (void)mrb_intern_lit(mrb, "locked?");
   (void)mrb_intern_lit(mrb, "log1p");
   (void)mrb_intern_lit(mrb, "log2");
+  (void)mrb_intern_lit(mrb, "lookup");
+  (void)mrb_intern_lit(mrb, "lower");
   (void)mrb_intern_lit(mrb, "lstat");
   (void)mrb_intern_lit(mrb, "lstrip");
   (void)mrb_intern_lit(mrb, "lstrip!");
   (void)mrb_intern_lit(mrb, "lutime");
   (void)mrb_intern_lit(mrb, "machine");
   (void)mrb_intern_lit(mrb, "magnitude");
+  (void)mrb_intern_lit(mrb, "main");
+  (void)mrb_intern_lit(mrb, "main?");
+  (void)mrb_intern_lit(mrb, "major_gc_count");
   (void)mrb_intern_lit(mrb, "make_false");
   (void)mrb_intern_lit(mrb, "make_true");
   (void)mrb_intern_lit(mrb, "malloc");
@@ -2186,10 +2247,12 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "method");
   (void)mrb_intern_lit(mrb, "method_added");
   (void)mrb_intern_lit(mrb, "method_missing");
+  (void)mrb_intern_lit(mrb, "mime_type");
   (void)mrb_intern_lit(mrb, "mimic_JSON");
   (void)mrb_intern_lit(mrb, "min");
   (void)mrb_intern_lit(mrb, "min=");
   (void)mrb_intern_lit(mrb, "min_version=");
+  (void)mrb_intern_lit(mrb, "minor_gc_count");
   (void)mrb_intern_lit(mrb, "minus_operator");
   (void)mrb_intern_lit(mrb, "misses");
   (void)mrb_intern_lit(mrb, "mkdir");
@@ -2206,11 +2269,13 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "mon_synchronize");
   (void)mrb_intern_lit(mrb, "mon_try_enter");
   (void)mrb_intern_lit(mrb, "mount");
+  (void)mrb_intern_lit(mrb, "move");
   (void)mrb_intern_lit(mrb, "mtime");
   (void)mrb_intern_lit(mrb, "multiply_operator");
   (void)mrb_intern_lit(mrb, "n");
   (void)mrb_intern_lit(mrb, "name");
   (void)mrb_intern_lit(mrb, "name=");
+  (void)mrb_intern_lit(mrb, "name_list");
   (void)mrb_intern_lit(mrb, "named_captures");
   (void)mrb_intern_lit(mrb, "names");
   (void)mrb_intern_lit(mrb, "namespace");
@@ -2226,7 +2291,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "netmask");
   (void)mrb_intern_lit(mrb, "never");
   (void)mrb_intern_lit(mrb, "new");
-  (void)mrb_intern_lit(mrb, "new_pgroup");
   (void)mrb_intern_lit(mrb, "new_raw_private_key");
   (void)mrb_intern_lit(mrb, "new_raw_public_key");
   (void)mrb_intern_lit(mrb, "newline");
@@ -2247,6 +2311,8 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "nodename");
   (void)mrb_intern_lit(mrb, "nokey");
   (void)mrb_intern_lit(mrb, "nonce_bytes");
+  (void)mrb_intern_lit(mrb, "normalize_key");
+  (void)mrb_intern_lit(mrb, "normalize_keys");
   (void)mrb_intern_lit(mrb, "not_after");
   (void)mrb_intern_lit(mrb, "not_after=");
   (void)mrb_intern_lit(mrb, "not_before");
@@ -2264,6 +2330,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "num_fields");
   (void)mrb_intern_lit(mrb, "num_tuples");
   (void)mrb_intern_lit(mrb, "numerator");
+  (void)mrb_intern_lit(mrb, "object");
   (void)mrb_intern_lit(mrb, "odd?");
   (void)mrb_intern_lit(mrb, "offset");
   (void)mrb_intern_lit(mrb, "oflush");
@@ -2295,7 +2362,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "out");
   (void)mrb_intern_lit(mrb, "outer_xml");
   (void)mrb_intern_lit(mrb, "owned?");
-  (void)mrb_intern_lit(mrb, "owned_by?");
   (void)mrb_intern_lit(mrb, "owner");
   (void)mrb_intern_lit(mrb, "p");
   (void)mrb_intern_lit(mrb, "pack");
@@ -2315,6 +2381,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "parse_file");
   (void)mrb_intern_lit(mrb, "parse_noscript_content_as_text");
   (void)mrb_intern_lit(mrb, "parse_noscript_content_as_text=");
+  (void)mrb_intern_lit(mrb, "partial");
   (void)mrb_intern_lit(mrb, "partition");
   (void)mrb_intern_lit(mrb, "pass");
   (void)mrb_intern_lit(mrb, "path");
@@ -2327,6 +2394,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "peer_cert_chain");
   (void)mrb_intern_lit(mrb, "peer_cert_subject");
   (void)mrb_intern_lit(mrb, "peeraddr");
+  (void)mrb_intern_lit(mrb, "performed?");
   (void)mrb_intern_lit(mrb, "perm");
   (void)mrb_intern_lit(mrb, "pid");
   (void)mrb_intern_lit(mrb, "ping");
@@ -2356,7 +2424,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "prepend");
   (void)mrb_intern_lit(mrb, "prepend_features");
   (void)mrb_intern_lit(mrb, "prepended");
-  (void)mrb_intern_lit(mrb, "present?");
   (void)mrb_intern_lit(mrb, "pretty_generate");
   (void)mrb_intern_lit(mrb, "previous");
   (void)mrb_intern_lit(mrb, "previous_element");
@@ -2450,6 +2517,8 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "realdirpath");
   (void)mrb_intern_lit(mrb, "realloc");
   (void)mrb_intern_lit(mrb, "realpath");
+  (void)mrb_intern_lit(mrb, "receive");
+  (void)mrb_intern_lit(mrb, "receive_if");
   (void)mrb_intern_lit(mrb, "rect");
   (void)mrb_intern_lit(mrb, "recv");
   (void)mrb_intern_lit(mrb, "reduce");
@@ -2474,15 +2543,18 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "remove_namespaces!");
   (void)mrb_intern_lit(mrb, "remove_type");
   (void)mrb_intern_lit(mrb, "rename");
+  (void)mrb_intern_lit(mrb, "render");
   (void)mrb_intern_lit(mrb, "render_doc");
   (void)mrb_intern_lit(mrb, "render_html");
   (void)mrb_intern_lit(mrb, "replace");
   (void)mrb_intern_lit(mrb, "req");
+  (void)mrb_intern_lit(mrb, "request=");
   (void)mrb_intern_lit(mrb, "require");
   (void)mrb_intern_lit(mrb, "require_paths");
   (void)mrb_intern_lit(mrb, "require_relative");
   (void)mrb_intern_lit(mrb, "reset");
   (void)mrb_intern_lit(mrb, "reset!");
+  (void)mrb_intern_lit(mrb, "resolve");
   (void)mrb_intern_lit(mrb, "resolve_feature_path");
   (void)mrb_intern_lit(mrb, "respond_to?");
   (void)mrb_intern_lit(mrb, "respond_to_missing?");
@@ -2521,8 +2593,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "run");
   (void)mrb_intern_lit(mrb, "running?");
   (void)mrb_intern_lit(mrb, "rw");
-  (void)mrb_intern_lit(mrb, "safe_append=");
-  (void)mrb_intern_lit(mrb, "safe_concat");
   (void)mrb_intern_lit(mrb, "safe_dump");
   (void)mrb_intern_lit(mrb, "safe_expr_append=");
   (void)mrb_intern_lit(mrb, "safe_load");
@@ -2535,11 +2605,13 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "scrub");
   (void)mrb_intern_lit(mrb, "scrypt");
   (void)mrb_intern_lit(mrb, "search_full");
+  (void)mrb_intern_lit(mrb, "secret");
   (void)mrb_intern_lit(mrb, "seek");
   (void)mrb_intern_lit(mrb, "select");
   (void)mrb_intern_lit(mrb, "select!");
   (void)mrb_intern_lit(mrb, "select_db");
   (void)mrb_intern_lit(mrb, "selector");
+  (void)mrb_intern_lit(mrb, "self");
   (void)mrb_intern_lit(mrb, "self_closing?");
   (void)mrb_intern_lit(mrb, "send");
   (void)mrb_intern_lit(mrb, "send_describe_portal");
@@ -2549,6 +2621,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "send_query");
   (void)mrb_intern_lit(mrb, "send_query_params");
   (void)mrb_intern_lit(mrb, "send_query_prepared");
+  (void)mrb_intern_lit(mrb, "separator");
   (void)mrb_intern_lit(mrb, "serial");
   (void)mrb_intern_lit(mrb, "serial=");
   (void)mrb_intern_lit(mrb, "server_version");
@@ -2559,7 +2632,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "set_default_encoding");
   (void)mrb_intern_lit(mrb, "set_default_paths");
   (void)mrb_intern_lit(mrb, "set_encoding");
-  (void)mrb_intern_lit(mrb, "set_header");
+  (void)mrb_intern_lit(mrb, "set_response!");
   (void)mrb_intern_lit(mrb, "set_single_row_mode");
   (void)mrb_intern_lit(mrb, "set_temporary_name");
   (void)mrb_intern_lit(mrb, "setegid");
@@ -2579,6 +2652,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "setuid?");
   (void)mrb_intern_lit(mrb, "sha256");
   (void)mrb_intern_lit(mrb, "sha512");
+  (void)mrb_intern_lit(mrb, "shareable?");
   (void)mrb_intern_lit(mrb, "shift");
   (void)mrb_intern_lit(mrb, "shutdown");
   (void)mrb_intern_lit(mrb, "sid_available?");
@@ -2594,6 +2668,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "size?");
   (void)mrb_intern_lit(mrb, "skip");
   (void)mrb_intern_lit(mrb, "skip_all");
+  (void)mrb_intern_lit(mrb, "skip_interpolation");
   (void)mrb_intern_lit(mrb, "skip_nil");
   (void)mrb_intern_lit(mrb, "sleep");
   (void)mrb_intern_lit(mrb, "slice");
@@ -2642,6 +2717,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "strip!");
   (void)mrb_intern_lit(mrb, "sub");
   (void)mrb_intern_lit(mrb, "sub!");
+  (void)mrb_intern_lit(mrb, "subclasses");
   (void)mrb_intern_lit(mrb, "subject");
   (void)mrb_intern_lit(mrb, "subject=");
   (void)mrb_intern_lit(mrb, "subject_certificate");
@@ -2684,8 +2760,10 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "termsig");
   (void)mrb_intern_lit(mrb, "text");
   (void)mrb_intern_lit(mrb, "textmode");
+  (void)mrb_intern_lit(mrb, "then");
   (void)mrb_intern_lit(mrb, "threadsafe");
   (void)mrb_intern_lit(mrb, "threadsafe?");
+  (void)mrb_intern_lit(mrb, "throw");
   (void)mrb_intern_lit(mrb, "time");
   (void)mrb_intern_lit(mrb, "time=");
   (void)mrb_intern_lit(mrb, "timeout");
@@ -2737,6 +2815,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "translate");
   (void)mrb_intern_lit(mrb, "trap");
   (void)mrb_intern_lit(mrb, "trim_mode");
+  (void)mrb_intern_lit(mrb, "true");
   (void)mrb_intern_lit(mrb, "true?");
   (void)mrb_intern_lit(mrb, "truncate");
   (void)mrb_intern_lit(mrb, "try_lock");
@@ -2836,6 +2915,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "winsize");
   (void)mrb_intern_lit(mrb, "winsize=");
   (void)mrb_intern_lit(mrb, "with_index");
+  (void)mrb_intern_lit(mrb, "with_object");
   (void)mrb_intern_lit(mrb, "with_read_lock");
   (void)mrb_intern_lit(mrb, "with_write_lock");
   (void)mrb_intern_lit(mrb, "world_readable?");
@@ -2864,7 +2944,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "write_to_memory");
   (void)mrb_intern_lit(mrb, "write_true");
   (void)mrb_intern_lit(mrb, "writeable?");
-  (void)mrb_intern_lit(mrb, "xml_name_escape");
   (void)mrb_intern_lit(mrb, "xml_version");
   (void)mrb_intern_lit(mrb, "xmlschema");
   (void)mrb_intern_lit(mrb, "xxh32");

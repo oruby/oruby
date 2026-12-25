@@ -44,3 +44,6 @@ lib/oruby/4.1.0/*-linux*/
 
 # Local-only Rails application tooling and artifacts
 /bench/ducien/
+
+# Python scripts
+__pycache__/
