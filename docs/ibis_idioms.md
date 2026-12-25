@@ -50,6 +50,15 @@ Each entry has four parts.
    `runIdiomParity` runs a program with the catalog off and on and returns
    both results. It is the simplest way to write a new parity test.
 
+The parity tests run small copies of Rails' methods, so they are always there
+but only as good as the copy. `TestRailsShortcutsRealGems` (`cmd/orubyc`)
+runs programs over the installed gems of Rails itself, with the catalog off
+and on, and compares about 28,000 results: SQL, relations and association
+loads (SQLite, and PostgreSQL's visitor), translations, and query results of
+the PostgreSQL adapter. It is skipped where the gems are not installed. The
+programs are in `cmd/orubyc/testdata/rails_shortcuts`; add to them with every
+shortcut.
+
 ## Switches
 
 - `ORUBY_IDIOMS=off` turns the catalog off: every call runs its Ruby method.

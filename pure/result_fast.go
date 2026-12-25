@@ -63,7 +63,7 @@ type resState struct {
 	adapters                             map[*RClass]relClass
 
 	castResult, getOidType, typeMapM, newM                           MrbSym
-	ivTypeMap, ivCache, ivBackend                                    MrbSym
+	ivTypeMap, ivCache, ivBackend, ivGoMap                           MrbSym
 	ivColumns, ivRows, ivHashRows, ivTypes, ivByName, ivIx, ivAffect MrbSym
 
 	shapes map[string]*resShape // by type map and columns
@@ -76,7 +76,7 @@ func (st *resState) refresh(mrb *MrbState) {
 		st.init = true
 		mrb.internAll([]symName{
 			{&st.castResult, "cast_result"}, {&st.getOidType, "get_oid_type"}, {&st.typeMapM, "type_map"}, {&st.newM, "new"},
-			{&st.ivTypeMap, "@type_map"}, {&st.ivCache, "@cache"}, {&st.ivBackend, "@backend"},
+			{&st.ivTypeMap, "@type_map"}, {&st.ivCache, "@cache"}, {&st.ivBackend, "@backend"}, {&st.ivGoMap, "@__h"},
 			{&st.ivColumns, "@columns"}, {&st.ivRows, "@rows"}, {&st.ivHashRows, "@hash_rows"}, {&st.ivTypes, "@column_types"},
 			{&st.ivByName, "@types_hash"}, {&st.ivIx, "@column_indexes"}, {&st.ivAffect, "@affected_rows"},
 		})
@@ -137,7 +137,11 @@ func (mrb *MrbState) resPickable(owner *RClass) bool {
 // resTypeCache is what the type map tm has cached for a type: an object that
 // is a new one once the map has emptied its cache.
 func (st *resState) resTypeCache(mrb *MrbState, tm Value, oid int64) Value {
-	backend := objIV(objIV(tm, st.ivCache), st.ivBackend)
+	cache := objIV(tm, st.ivCache)
+	backend := objIV(cache, st.ivBackend)
+	if backend.IsNil() {
+		backend = objIV(cache, st.ivGoMap) // pure's own Concurrent::Map (concurrency.go)
+	}
 	if backend.Type() != MrbTTHash {
 		return nilValue
 	}

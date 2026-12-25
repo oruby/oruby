@@ -558,37 +558,9 @@ puts BCrypt::Password.new(h) == "secret123"
 	}
 }
 
-func TestBuildPureRailsAPI(t *testing.T) {
-	orubycBin, err := filepath.Abs(filepath.Join("..", "..", "bin", "orubyc"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(orubycBin); err != nil {
-		t.Skipf("bin/orubyc not built: %v", err)
-	}
-	home, _ := os.UserHomeDir()
-	gemsDir := filepath.Join(home, ".local", "share", "mise", "installs", "ruby", "4.0.10", "lib", "ruby", "gems", "4.0.0", "gems")
-	if _, err := os.Stat(filepath.Join(gemsDir, "railties-8.1.4.1", "lib")); err != nil {
-		t.Skipf("Rails 8.1 gems not found under %s", gemsDir)
-	}
-
-	dir := t.TempDir()
-	writeSkeleton := func(rel, content string) {
-		p := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	writeSkeleton("oruby.yml", `entrypoint: app.rb
-include:
-  - app.rb
-`)
-	writeSkeleton("config.ru", "# Rackup entrypoint\n")
-	writeSkeleton("config/boot.rb", `module Nokogiri
+// railsGemsBoot puts the installed gems of Rails 8.1.4.1 under RAILS_GEMS_DIR
+// on the load path.
+const railsGemsBoot = `module Nokogiri
   VERSION = "1.19.7"
   def self.uses_gumbo?; false; end
   module XML
@@ -659,7 +631,39 @@ gems_dir = ENV.fetch("RAILS_GEMS_DIR")
   lib = File.join(gems_dir, g, "lib")
   $LOAD_PATH << lib if File.directory?(lib)
 end
+`
+
+func TestBuildPureRailsAPI(t *testing.T) {
+	orubycBin, err := filepath.Abs(filepath.Join("..", "..", "bin", "orubyc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orubycBin); err != nil {
+		t.Skipf("bin/orubyc not built: %v", err)
+	}
+	home, _ := os.UserHomeDir()
+	gemsDir := filepath.Join(home, ".local", "share", "mise", "installs", "ruby", "4.0.10", "lib", "ruby", "gems", "4.0.0", "gems")
+	if _, err := os.Stat(filepath.Join(gemsDir, "railties-8.1.4.1", "lib")); err != nil {
+		t.Skipf("Rails 8.1 gems not found under %s", gemsDir)
+	}
+
+	dir := t.TempDir()
+	writeSkeleton := func(rel, content string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeSkeleton("oruby.yml", `entrypoint: app.rb
+include:
+  - app.rb
 `)
+	writeSkeleton("config.ru", "# Rackup entrypoint\n")
+	writeSkeleton("config/boot.rb", railsGemsBoot)
 	writeSkeleton("config/application.rb", `require_relative "boot"
 require "rails"
 require "active_model/railtie"
