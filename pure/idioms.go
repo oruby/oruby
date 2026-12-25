@@ -59,7 +59,10 @@ type callSiteIdiom struct {
 	name    string
 	parity  string   // the test that checks the Go body against the Ruby one
 	methods []string // the names is may recognize
-	is      func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool
+	// prepended is the module the gem itself prepends with the method; from
+	// any other prepended module it is a patch
+	prepended string
+	is        func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool
 	idiomCalls
 }
 
@@ -110,7 +113,8 @@ func init() {
 		{name: "activesupport: String#present?", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"present?"},
 			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
 				_, ok := mrb.stringClass.iv.get(ef.symBlankRe)
-				return ok && s.cls == mrb.stringClass
+				_, patched := methodOverridden(mrb.stringClass, ef.symBlankQ) // it calls blank?
+				return ok && s.cls == mrb.stringClass && !patched
 			},
 			idiomCalls: idiomCalls{fn0: (*MrbState).erbStrPresent}},
 		{name: "activesupport: String#html_safe? (returns false)", parity: "TestErbFastOutputBuffer", methods: []string{"html_safe?"},
@@ -134,6 +138,7 @@ func init() {
 			},
 			idiomCalls: idiomCalls{fn0: func(mrb *MrbState, recv Value) (Value, bool) { return trueValue, true }}},
 		{name: "erb: ERB::Util.unwrapped_html_escape", parity: "TestErbFastOutputBuffer", methods: []string{"unwrapped_html_escape"},
+			prepended:  "ActiveSupport::CoreExt::ERBUtil",
 			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.erbUtilSC },
 			idiomCalls: idiomCalls{fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.erbUnwrappedEscape(a) }}},
 		{name: "erb: ERB::Util.xml_name_escape", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"xml_name_escape"},
@@ -372,7 +377,10 @@ func (mrb *MrbState) pickIdiom(cls *RClass, mid MrbSym, m Method) uint8 {
 	}
 	*s = idiomSite{cls: cls, owner: methodClass(cls, mid), mid: mid, m: m}
 	for _, i := range entries {
-		if callSiteIdioms[i].is(mrb, ef, s) {
+		if e := &callSiteIdioms[i]; e.is(mrb, ef, s) {
+			if by, over := methodOverridden(cls, mid); over && (by == nil || e.prepended == "" || mrb.ClassName(by) != e.prepended) {
+				return 0 // an app's or gem's own version: no Go body stands in for it
+			}
 			return i + 1
 		}
 	}

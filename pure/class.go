@@ -180,6 +180,8 @@ type RClass struct {
 	// methodReplaced: a method of the class's own was defined again or
 	// removed after its first definition (someone patched the class)
 	methodReplaced bool
+	// replacedMethods names them
+	replacedMethods map[MrbSym]struct{}
 	// resolved caches FindMethod answers for lookups that start here
 	// (dropped when serial changes). Small classes/singletons stay in the
 	// inline array before promoting to a Go map.
@@ -936,7 +938,7 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	if old, ok := orig.mt.get(mid); ok && methodIdentity(old) != methodIdentity(m) {
 		delete(orig.mt.aliased, mid)
 		if !old.isUndef() {
-			c.methodReplaced = true
+			c.noteReplaced(mid)
 		}
 	}
 	orig.mt.set(mid, m)
@@ -950,6 +952,38 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	mrb.methodsChanged(c)
 }
 
+// noteReplaced records that c's own method mid was defined again or removed.
+func (c *RClass) noteReplaced(mid MrbSym) {
+	c.methodReplaced = true
+	if c.replacedMethods == nil {
+		c.replacedMethods = map[MrbSym]struct{}{}
+	}
+	c.replacedMethods[mid] = struct{}{}
+}
+
+// methodOverridden reports whether the method cls answers mid with is not
+// the first its owner had, or comes from a module prepended to a class (by).
+func methodOverridden(cls *RClass, mid MrbSym) (by *RClass, over bool) {
+	var origin *RClass // of the prepended class being walked, until reached
+	for k := cls; k != nil; k = k.super {
+		if k == origin {
+			origin = nil
+		} else if k.tt != MrbTTIClass && k.flags&classIsPrepended != 0 {
+			origin = originClass(k)
+		}
+		if _, ok := realOwner(k).replacedMethods[mid]; ok {
+			return nil, true
+		}
+		if m, ok := k.mt.get(mid); ok && m.flags&methodFlagZsuper == 0 {
+			if origin != nil {
+				return realOwner(k), true
+			}
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
 // RemoveMethod deletes mid from c's own table, so the lookup goes on to the
 // ancestors (mrb_remove_method).
 func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
@@ -961,7 +995,7 @@ func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
 	}
 	orig.mt.del(mid)
-	c.methodReplaced = true
+	c.noteReplaced(mid)
 	mrb.methodsChanged(c)
 	return nil
 }

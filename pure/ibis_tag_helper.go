@@ -110,6 +110,9 @@ func appendTagAttrValue(mrb *MrbState, dst *[]byte, v Value, escape bool, safeBu
 		cls := mrb.basicClass(v.basic())
 		src := v.str().b
 		if safeBufCls != nil && cls == safeBufCls {
+			if escape && !mrb.erbFast.safeBufIsSafe(mrb, v) {
+				return false // changed since html_safe: Ruby escapes it
+			}
 			appendAttrValQuoted(dst, src)
 			return true
 		}
@@ -127,9 +130,6 @@ func appendTagAttrValue(mrb *MrbState, dst *[]byte, v Value, escape bool, safeBu
 			return false
 		}
 		*dst = strconv.AppendInt(*dst, v.Int(), 10)
-		return true
-	case MrbTTFloat:
-		*dst = strconv.AppendFloat(*dst, v.Float(), 'g', -1, 64)
 		return true
 	case MrbTTTrue:
 		*dst = append(*dst, "true"...)

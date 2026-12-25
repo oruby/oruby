@@ -913,7 +913,7 @@ func (mrb *MrbState) erbReqGetHeader(recv, key Value) (Value, bool) {
 
 func isLowerASCIIBytes(b []byte) bool {
 	for _, c := range b {
-		if c >= 'A' && c <= 'Z' {
+		if c >= 'A' && c <= 'Z' || c >= 0x80 {
 			return false
 		}
 	}
@@ -1114,15 +1114,14 @@ func (mrb *MrbState) erbStrHtmlSafe(recv Value) (Value, bool) {
 		rs.flags |= strFlagShared
 	}
 	sb.setClass(ef.safeBufCls)
-	if recv.str().flags&strFlagBinary != 0 {
-		sb.flags |= strFlagBinary
-	}
+	sb.flags |= rs.flags & strEncodingMask
 	return sv, true
 }
 
 func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
+	ef.checkString(mrb)
 	if arg.Type() != MrbTTString {
 		return 0, false
 	}
@@ -1140,9 +1139,7 @@ func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
 		return arg, true
 	}
 	sv := mrb.StrNewBytes(out)
-	if arg.str().flags&strFlagBinary != 0 {
-		sv.str().flags |= strFlagBinary
-	}
+	sv.str().flags |= arg.str().flags & strEncodingMask
 	return sv, true
 }
 
@@ -1233,6 +1230,9 @@ func (mrb *MrbState) erbContentTagString(name, content, options, escapeVal Value
 			ccls := mrb.basicClass(content.basic())
 			src := content.str().b
 			if ccls == ef.safeBufCls {
+				if escape && !ef.safeBufIsSafe(mrb, content) {
+					return 0, false // changed since html_safe: Ruby escapes it
+				}
 				buf = append(buf, src...)
 			} else if ccls == mrb.stringClass {
 				if escape && len(src) > 0 {

@@ -971,7 +971,7 @@ func (mrb *MrbState) initString() {
 	encCls.DefineMethod("ascii_compatible?", func(mrb *MrbState, self Value) MrbValue { return mrb.GetIV(self, "@ascii") }, ArgsNone())
 	encCls.DefineMethod("dummy?", func(mrb *MrbState, self Value) MrbValue {
 		switch mrb.GetIV(self, "@name").String() {
-		case "ISO-2022-JP", "UTF-7", "UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE":
+		case "ISO-2022-JP", "UTF-7":
 			return trueValue
 		}
 		return falseValue
@@ -1010,11 +1010,26 @@ func (mrb *MrbState) initString() {
 			if i, ok := sbByName[strings.ToUpper(name)]; ok {
 				return sbObjs[i]
 			}
+			return nilValue
+		case "UTF-8", "CP65001", "LOCALE", "EXTERNAL", "FILESYSTEM":
 			return utf8Enc
 		}
 	}
+	// findEnc is encFind of a name from Ruby: an unknown one raises
+	findEnc := func(mrb *MrbState, name string) (Value, bool) {
+		e := encFind(name)
+		if e.IsNil() {
+			mrb.Raisef(mrb.argumentError, "unknown encoding name - %s", name)
+		}
+		return e, !e.IsNil()
+	}
 	encCls.DefineClassMethod("find", func(mrb *MrbState, _ Value) MrbValue {
-		return encFind(mrb.GetArgsFirst().String())
+		if arg := mrb.GetArgsFirst(); arg.Type() == MrbTTObject {
+			return arg // an Encoding
+		} else {
+			e, _ := findEnc(mrb, arg.String())
+			return e
+		}
 	}, ArgsReq(1))
 	encCls.DefineClassMethod("name_list", func(mrb *MrbState, _ Value) MrbValue {
 		names := []string{"UTF-8", "ASCII-8BIT", "BINARY", "US-ASCII", "ASCII", "GB18030", "UTF-16BE", "UTF-16LE", "UTF-16", "UTF-32BE", "UTF-32LE", "UTF-32", "ISO-2022-JP", "EUC-JP", "EUCJP", "Shift_JIS", "Windows-31J", "CP932", "SJIS", "UTF-7"}
@@ -1031,8 +1046,10 @@ func (mrb *MrbState) initString() {
 		arg := mrb.GetArgsFirst()
 		if arg.Type() == MrbTTObject {
 			defaultExt = arg
+		} else if e, ok := findEnc(mrb, arg.String()); ok {
+			defaultExt = e
 		} else {
-			defaultExt = encFind(arg.String())
+			return nilValue
 		}
 		return defaultExt
 	}, ArgsReq(1))
@@ -1043,8 +1060,10 @@ func (mrb *MrbState) initString() {
 			defaultInt = nilValue
 		} else if arg.Type() == MrbTTObject {
 			defaultInt = arg
+		} else if e, ok := findEnc(mrb, arg.String()); ok {
+			defaultInt = e
 		} else {
-			defaultInt = encFind(arg.String())
+			return nilValue
 		}
 		return defaultInt
 	}, ArgsReq(1))
