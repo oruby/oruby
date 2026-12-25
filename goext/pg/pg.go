@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -4294,6 +4295,25 @@ func getRes(mrb *rt.MrbState, self rt.Value) (*pgResult, error) {
 		return nil, errors.New("PG::Result is not initialized")
 	}
 	return r, nil
+}
+
+// AppendColumns describes the columns for pure's cast_result
+// (pure.ColumnsResult).
+func (r *pgResult) AppendColumns(buf []byte) ([]byte, bool) {
+	if r.cleared || len(r.fields) == 0 || r.fieldNameSym || r.singleRow {
+		return buf, false
+	}
+	r.fieldsCalled = true
+	le := binary.LittleEndian
+	buf = le.AppendUint32(buf, uint32(len(r.fields)))
+	for i := range r.fields {
+		f := &r.fields[i]
+		buf = le.AppendUint32(buf, f.DataTypeOID)
+		buf = le.AppendUint32(buf, uint32(f.TypeModifier))
+		buf = le.AppendUint32(buf, uint32(len(f.Name)))
+		buf = append(buf, f.Name...)
+	}
+	return buf, true
 }
 
 func (r *pgResult) checkNotCleared() error {

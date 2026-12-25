@@ -335,6 +335,13 @@ func init() {
 			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker { return pickTranslate(mrb, s) }},
 		{relIdiomName, "TestRelationParity",
 			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker { return pickRelation(mrb, s) }},
+		{resIdiomName, "TestCastResultParity",
+			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
+				if s.argc == 1 && mrb.resPick(s.owner, s.mid) {
+					return invokeCastResult
+				}
+				return nil
+			}},
 	}
 	idiomCounters = make([]idiomCounter, len(callSiteIdioms))
 	idiomSkips = make([]bool, len(callSiteIdioms))
@@ -477,6 +484,11 @@ func IdiomStats() string {
 	if c := relPatched.Load(); c != nil {
 		fmt.Fprintf(&b, "  to Ruby: %v is patched\n", c)
 	}
+	fmt.Fprintf(&b, "Query results: %d with known columns, %d with new ones\n", resCounts.hits.Load(), resCounts.made.Load())
+	resStops.Range(func(k, n any) bool {
+		fmt.Fprintf(&b, "  to Ruby, %s: %d\n", k, n.(*atomic.Uint64).Load())
+		return true
+	})
 	return b.String()
 }
 

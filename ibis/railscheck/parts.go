@@ -82,6 +82,13 @@ var Parts = []Part{
 		{"activerecord", "active_record/associations/collection_association.rb", []string{"scope"}},
 		{"activerecord", "active_record/reflection.rb", []string{"has_scope?", "strict_loading?"}},
 	}},
+	{Results, "column types of query results", []Source{
+		{"activerecord", "active_record/connection_adapters/postgresql/database_statements.rb", []string{"cast_result"}},
+		{"activerecord", "active_record/connection_adapters/postgresql_adapter.rb", []string{"get_oid_type", "reload_type_map"}},
+		{"activerecord", "active_record/result.rb", []string{"attr", "initialize", "column_types", "column_indexes", "initialize_copy", "freeze",
+			"indexed_rows", "hash_rows"}},
+		{"activerecord", "active_record/type/hash_lookup_type_map.rb", []string{"initialize", "fetch", "register_type", "clear", "perform_fetch", "key?"}},
+	}},
 	{I18n, "I18n.t", []Source{
 		{"i18n", "i18n.rb", []string{"RESERVED_KEYS", "EMPTY_HASH", "reserve_key", "reserved_keys_pattern", "config", "translate", "attr", "translate_key",
 			"normalize_keys", "normalize_key", "locale_available?", "enforce_available_locales!", "handle_exception"}},

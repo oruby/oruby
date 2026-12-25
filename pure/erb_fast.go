@@ -219,7 +219,7 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symAtInstances = mrb.Intern("@__instances__")
 		e.symEn = mrb.Intern("en")
 		e.pickMids = map[MrbSym]struct{}{}
-		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings, mrb.Intern("compile"), mrb.Intern("call"), mrb.Intern("t"), mrb.Intern("translate"), mrb.Intern("merge"), mrb.Intern("build_where_clause"), mrb.Intern("find_target"), mrb.Intern("scope"), mrb.Intern("skip_statement_cache?")} {
+		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings, mrb.Intern("compile"), mrb.Intern("call"), mrb.Intern("t"), mrb.Intern("translate"), mrb.Intern("merge"), mrb.Intern("build_where_clause"), mrb.Intern("find_target"), mrb.Intern("scope"), mrb.Intern("skip_statement_cache?"), mrb.Intern("cast_result")} {
 			e.pickMids[m] = struct{}{}
 			if w := int(m >> 6); w >= len(e.pickBits) {
 				e.pickBits = append(e.pickBits, make([]uint64, w+1-len(e.pickBits))...)
@@ -437,6 +437,7 @@ const (
 	erbAotViewTranslate
 	erbAotI18nT
 	erbAotI18nTranslate
+	erbAotCastResult
 	erbAotRelation // + relMerge...: relation_fast.go
 )
 
@@ -478,6 +479,9 @@ func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) ui
 	}
 	if k := mrb.relPick(cls, owner, mid); k != 0 {
 		return erbAotRelation + k
+	}
+	if mrb.resPick(owner, mid) {
+		return erbAotCastResult
 	}
 	ef.refresh(mrb)
 	switch cls {
@@ -655,6 +659,8 @@ func (mrb *MrbState) runErbAot1(kind uint8, recv, a Value) (Value, bool) {
 		return mrb.relWhereCall(recv, a, nilValue)
 	case erbAotRelation + relSkipCache:
 		return mrb.relSkipCacheCall(a)
+	case erbAotCastResult:
+		return mrb.resCastCall(recv, a)
 	}
 	return 0, false
 }

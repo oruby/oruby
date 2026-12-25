@@ -260,6 +260,7 @@ type MrbState struct {
 	url              urlState
 	tr               trState
 	rel              relState
+	res              resState
 	idiomCur         int32 // the call-site idiom running, with ORUBY_IDIOM_STATS (idioms.go)
 	relitVals        []Value
 	relitTab         Value // the Hash of relit ids past 65536 (Kernel's @__oruby_relit)

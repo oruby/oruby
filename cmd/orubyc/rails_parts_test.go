@@ -23,7 +23,7 @@ func TestWriteRailsPartsFile(t *testing.T) {
 	if strings.Contains(string(src), `"arel"`) || !strings.Contains(string(src), "SetRailsParts") {
 		t.Fatalf("%s", src)
 	}
-	if !strings.Contains(railsPartsReported, "0 of 2 Rails shortcuts fit activerecord 9.0") || !strings.Contains(railsPartsReported, "off, Ruby runs it (changed: ") {
+	if !strings.Contains(railsPartsReported, "0 of 3 Rails shortcuts fit activerecord 9.0") || !strings.Contains(railsPartsReported, "off, Ruby runs it (changed: ") {
 		t.Fatalf("report: %s", railsPartsReported)
 	}
 }

@@ -21,6 +21,7 @@ const (
 	Arel      = "arel"      // SQL for SELECT queries (pure/arel_fast.go)
 	Routes    = "routes"    // paths of named routes (url_fast.go)
 	Relations = "relations" // merge, where, association loads (relation_fast.go)
+	Results   = "results"   // cast_result of PostgreSQL (result_fast.go)
 	I18n      = "i18n"      // I18n.t (i18n_fast.go)
 	ViewI18n  = "view_i18n" // t in views
 )

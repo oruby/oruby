@@ -156,9 +156,25 @@ all of it off; the stats file then names the class. `ORUBY_RELATION_CHECK=1`
 builds every `where` with both and prints any that differ to stderr (NaN and
 non-deterministic encryption never equal themselves and stay in Ruby).
 
+## Query results
+
+`activerecord: PostgreSQL cast_result` (`pure/result_fast.go`) keeps what
+Rails works out again for every query: the type of each column, and the
+Hashes of types and positions by name that a Result makes when first asked.
+
+- They depend on the names, type OIDs and modifiers of the columns, and on
+  the adapter's type map. The first result with a list of columns asks Rails'
+  own `get_oid_type`; later ones share the frozen Arrays and Hashes. Rows are
+  never kept.
+- When the type map changes (an extension, enum or type registered or loaded
+  again) the types are asked for again.
+- A result without columns, one in single row mode, and an adapter with its
+  own `get_oid_type` run in Ruby, as does everything once a gem redefines or
+  prepends to a method of these classes.
+
 ## Rails versions
 
-The shortcuts for SQL, routes, relations and translations stand in for Rails
+The shortcuts for SQL, routes, relations, results and translations stand in for Rails
 methods, so they are right only while those methods say what they said when
 the shortcut was written. Rails changes them in patch releases too, so the
 build looks at the code and not at the version number:
@@ -170,7 +186,7 @@ build looks at the code and not at the version number:
   does not know stays off, by itself, and Ruby runs that part:
 
   ```
-  oruby build: 4 of 5 Rails shortcuts fit activerecord 8.2.0, ...
+  oruby build: 5 of 6 Rails shortcuts fit activerecord 8.2.0, ...
     paths of named routes: off, Ruby runs it (changed: action_dispatch/journey/formatter.rb#generate)
   ```
 

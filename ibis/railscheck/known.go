@@ -811,6 +811,57 @@ var known = map[string]map[string]Variant{
 	"active_record/reflection.rb#strict_loading?": {
 		"65e0576689f0": 0, // 8.1.0-8.1.4.1
 	},
+	"active_record/connection_adapters/postgresql/database_statements.rb#cast_result": {
+		"bebc81bf3ff9": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/connection_adapters/postgresql_adapter.rb#get_oid_type": {
+		"33a67a0ad692": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/connection_adapters/postgresql_adapter.rb#reload_type_map": {
+		"1a3fc761a46a": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/result.rb#attr": {
+		"293be80060c8": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/result.rb#initialize": {
+		"038630c00072": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/result.rb#column_types": {
+		"933c6d4dbbdb": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/result.rb#column_indexes": {
+		"477189a68654": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/result.rb#initialize_copy": {
+		"940fdddaaaf6": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/result.rb#freeze": {
+		"ccc96f7c51cd": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/result.rb#indexed_rows": {
+		"ad403effd379": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/result.rb#hash_rows": {
+		"a4554be397e1": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/type/hash_lookup_type_map.rb#initialize": {
+		"c2df8cb7558e": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/type/hash_lookup_type_map.rb#fetch": {
+		"a0d8499aa6a8": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/type/hash_lookup_type_map.rb#register_type": {
+		"8ec7192412d6": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/type/hash_lookup_type_map.rb#clear": {
+		"91ff17bc00ab": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/type/hash_lookup_type_map.rb#perform_fetch": {
+		"64c283691897": 0, // 8.1.0-8.1.4.1
+	},
+	"active_record/type/hash_lookup_type_map.rb#key?": {
+		"511337a2349c": 0, // 8.1.0-8.1.4.1
+	},
 	"i18n.rb#RESERVED_KEYS": {
 		"260f76c1433b": 0, // 1.14.0-1.14.5
 		"8637229f25a2": 0, // 1.14.6-1.15.2
