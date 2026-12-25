@@ -174,6 +174,10 @@ func (mrb *MrbState) initConcurrency() {
 		if mx.locked() && mx.owner.thread == mrb.c.thread {
 			return mrb.errorf(threadErr, "deadlock; recursive locking")
 		}
+		if !mx.locked() {
+			mx.owner = mrb.c.fib
+			return nil
+		}
 		_, err := mrb.waitThread(func() bool { return !mx.locked() }, time.Time{})
 		if err == nil {
 			mx.owner = mrb.c.fib
