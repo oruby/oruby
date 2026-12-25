@@ -37,6 +37,12 @@ func sockFail(mrb *pure.MrbState, err error) pure.MrbValue {
 	return mrb.Raise(mrb.ClassGet("SocketError"), err.Error())
 }
 
+// halfCloser is a connection whose directions close apart: TCP and UNIX.
+type halfCloser interface {
+	CloseRead() error
+	CloseWrite() error
+}
+
 type pureSocketConn struct {
 	mu       sync.Mutex
 	conn     net.Conn
@@ -47,6 +53,9 @@ type pureSocketConn struct {
 	closed   bool
 	eof      bool
 	path     string // a UNIXServer's path
+	dgram    bool   // conn reads whole messages: never through reader
+
+	readClosed, writeClosed bool // by close_read, close_write
 }
 
 func (s *pureSocketConn) ensureReader() *bufio.Reader {
@@ -54,6 +63,69 @@ func (s *pureSocketConn) ensureReader() *bufio.Reader {
 		s.reader = bufio.NewReader(s.conn)
 	}
 	return s.reader
+}
+
+func closeConn(s *pureSocketConn) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+	if s.listener != nil {
+		_ = s.listener.Close()
+	}
+	if s.udp != nil {
+		_ = s.udp.Close()
+	}
+	if s.file != nil {
+		_ = s.file.Close()
+		s.file = nil
+	}
+}
+
+// read is one read of what the socket has, waiting for it.
+func (s *pureSocketConn) read(buf []byte) (int, error) {
+	if s.dgram {
+		return s.conn.Read(buf)
+	}
+	return s.ensureReader().Read(buf)
+}
+
+// socketType is a socket type as Ruby gives it: a number, or a name with or
+// without SOCK_.
+func socketType(mrb *pure.MrbState, v pure.Value) (int, error) {
+	if v.IsInt() {
+		return int(v.Int()), nil
+	}
+	if v.Type() == pure.MrbTTFloat {
+		return int(v.Float()), nil
+	}
+	if !v.IsString() && !v.IsSymbol() {
+		name := mrb.ClassName(mrb.ObjClass(v))
+		if v.IsNil() {
+			name = "nil"
+		}
+		return 0, mrb.Errorf(mrb.ETypeError(), "no implicit conversion of %s into Integer", name)
+	}
+	name := mrb.String(v)
+	switch strings.TrimPrefix(name, "SOCK_") {
+	case "STREAM":
+		return 1, nil
+	case "DGRAM":
+		return 2, nil
+	case "RAW":
+		return 3, nil
+	case "SEQPACKET":
+		return 5, nil
+	}
+	return 0, mrb.Errorf(mrb.ClassGet("SocketError"), "unknown socket type: %s", name)
 }
 
 func netAddrToRuby(mrb *pure.MrbState, a net.Addr) pure.Value {
@@ -185,29 +257,7 @@ func init() {
 			return mrb.GetArgsFirst()
 		}, mrb.ArgsReq(1))
 		basicSock.DefineMethod("close", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			s := getSock(self)
-			if s == nil {
-				return pure.NilValue()
-			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.closed {
-				return pure.NilValue()
-			}
-			s.closed = true
-			if s.conn != nil {
-				_ = s.conn.Close()
-			}
-			if s.listener != nil {
-				_ = s.listener.Close()
-			}
-			if s.udp != nil {
-				_ = s.udp.Close()
-			}
-			if s.file != nil {
-				_ = s.file.Close()
-				s.file = nil
-			}
+			closeConn(getSock(self))
 			return pure.NilValue()
 		}, mrb.ArgsNone())
 		basicSock.DefineMethod("closed?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
@@ -215,23 +265,43 @@ func init() {
 			return pure.BoolValue(s == nil || s.closed)
 		}, mrb.ArgsNone())
 		basicSock.DefineMethod("flush", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue { return self }, mrb.ArgsNone())
+		// true until sync= says otherwise
+		basicSock.DefineMethod("sync", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			v := mrb.GetIV(self, "@__oruby_sync")
+			return pure.BoolValue(v.IsNil() || v.Truthy())
+		}, mrb.ArgsNone())
 		basicSock.DefineMethod("setsockopt", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue { return pure.IntValue(0) }, mrb.ArgsAny())
 		basicSock.DefineMethod("getsockopt", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue { return mrb.StringValue("\x00\x00\x00\x00") }, mrb.ArgsAny())
 		basicSock.DefineMethod("shutdown", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			s := getSock(self)
 			if s != nil && s.conn != nil {
 				how := 2
-				if a := mrb.GetArgs(); len(a) > 0 && a[0].IsInt() {
-					how = int(a[0].Int())
+				if a := mrb.GetArgs(); len(a) > 0 {
+					if a[0].IsInt() {
+						how = int(a[0].Int())
+					} else {
+						name := mrb.String(a[0])
+						var ok bool
+						if how, ok = map[string]int{"RD": 0, "WR": 1, "RDWR": 2}[strings.TrimPrefix(name, "SHUT_")]; !ok {
+							return mrb.Raise(sockErr, "unknown shutdown argument: "+name)
+						}
+					}
+					if how < 0 || how > 2 {
+						return mrb.Raise(mrb.EArgumentError(), "`how' should be either :SHUT_RD, :SHUT_WR, :SHUT_RDWR")
+					}
 				}
-				if tc, ok := s.conn.(*net.TCPConn); ok {
+				if tc, ok := s.conn.(halfCloser); ok {
 					switch how {
 					case 0:
 						_ = tc.CloseRead()
 					case 1:
 						_ = tc.CloseWrite()
 					default:
-						_ = tc.Close()
+						if _, ok := s.conn.(*net.UnixConn); ok {
+							_, _ = tc.CloseRead(), tc.CloseWrite()
+						} else {
+							_ = s.conn.Close()
+						}
 					}
 				}
 			}
@@ -241,6 +311,9 @@ func init() {
 			s := getSock(self)
 			if s == nil || s.closed || s.conn == nil {
 				return mrb.Raise(ioErr, "closed stream")
+			}
+			if s.readClosed {
+				return mrb.Raise(ioErr, "not opened for reading")
 			}
 			args := mrb.GetArgs()
 			var n int64 = -1
@@ -276,6 +349,9 @@ func init() {
 			if s == nil || s.closed || s.conn == nil {
 				return mrb.Raise(ioErr, "closed stream")
 			}
+			if s.readClosed {
+				return mrb.Raise(ioErr, "not opened for reading")
+			}
 			n := int(mrb.GetArgsFirst().Int())
 			if n <= 0 {
 				return mrb.StringValue("")
@@ -283,7 +359,7 @@ func init() {
 			buf := make([]byte, n)
 			var readN int
 			var err error
-			mrb.Blocking(func() { readN, err = s.ensureReader().Read(buf) })
+			mrb.Blocking(func() { readN, err = s.read(buf) })
 			if readN == 0 && err == io.EOF {
 				s.eof = true
 				return mrb.Raise(eofErr, "end of file reached")
@@ -295,11 +371,44 @@ func init() {
 		}
 		basicSock.DefineMethod("readpartial", readPartialFn, mrb.ArgsArg(1, 1))
 		basicSock.DefineMethod("sysread", readPartialFn, mrb.ArgsArg(1, 1))
-		basicSock.DefineMethod("recv", readPartialFn, mrb.ArgsArg(1, 1))
+		// recvMsg is a recv(2): ok is false at the end of a stream, or when v
+		// is the error raised
+		recvMsg := func(mrb *pure.MrbState, self pure.Value) (v pure.MrbValue, ok bool) {
+			s := getSock(self)
+			if s == nil || s.closed || s.conn == nil {
+				return mrb.Raise(ioErr, "closed stream"), false
+			}
+			if s.readClosed {
+				return mrb.Raise(ioErr, "not opened for reading"), false
+			}
+			n := mrb.GetArgsFirst().Int()
+			if n < 0 {
+				return mrb.Raise(mrb.EArgumentError(), fmt.Sprintf("negative length %d given", n)), false
+			}
+			buf := make([]byte, n)
+			var readN int
+			var err error
+			mrb.Blocking(func() { readN, err = s.read(buf) })
+			if err == io.EOF {
+				s.eof = true
+				return pure.NilValue(), false
+			}
+			if err != nil {
+				return sockFail(mrb, err), false
+			}
+			return mrb.StrNewBinaryOwned(buf[:readN]), true
+		}
+		basicSock.DefineMethod("recv", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			v, _ := recvMsg(mrb, self)
+			return v
+		}, mrb.ArgsArg(1, 1))
 		basicSock.DefineMethod("read_nonblock", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			s := getSock(self)
 			if s == nil || s.closed || s.conn == nil {
 				return mrb.Raise(ioErr, "closed stream")
+			}
+			if s.readClosed {
+				return mrb.Raise(ioErr, "not opened for reading")
 			}
 			args := mrb.GetArgs()
 			exc := true
@@ -329,8 +438,8 @@ func init() {
 			buf := make([]byte, n)
 			var readN int
 			var err error
-			if r := s.ensureReader(); r.Buffered() > 0 {
-				readN, err = r.Read(buf)
+			if !s.dgram && s.ensureReader().Buffered() > 0 {
+				readN, err = s.reader.Read(buf)
 			} else {
 				// one read(2) of what is there, as MRI's read_nonblock
 				readN, err = readNonblock(s.conn, buf)
@@ -369,6 +478,9 @@ func init() {
 			s := getSock(self)
 			if s == nil || s.closed || s.conn == nil {
 				return mrb.Raise(ioErr, "closed stream")
+			}
+			if s.writeClosed {
+				return mrb.Raise(ioErr, "not opened for writing")
 			}
 			args := mrb.GetArgs()
 			if len(args) > 1 && args[len(args)-1].IsHash() {
@@ -450,6 +562,9 @@ func init() {
 			if s == nil || s.closed || s.conn == nil {
 				return mrb.Raise(ioErr, "closed stream")
 			}
+			if s.readClosed {
+				return mrb.Raise(ioErr, "not opened for reading")
+			}
 			var line []byte
 			var err error
 			mrb.Blocking(func() { line, err = s.ensureReader().ReadBytes('\n') })
@@ -467,6 +582,9 @@ func init() {
 			if s == nil || s.closed || s.conn == nil {
 				return mrb.Raise(ioErr, "closed stream")
 			}
+			if s.writeClosed {
+				return mrb.Raise(ioErr, "not opened for writing")
+			}
 			total := 0
 			for _, a := range mrb.GetArgs() {
 				b := []byte(mrb.String(a))
@@ -481,11 +599,62 @@ func init() {
 			return pure.IntValue(int64(total))
 		}
 		basicSock.DefineMethod("write", writeFn, mrb.ArgsAny())
+		// send(mesg, flags): the flags are not supported
+		basicSock.DefineMethod("send", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			s := getSock(self)
+			if s == nil || s.closed || s.conn == nil {
+				return mrb.Raise(ioErr, "closed stream")
+			}
+			msg := mrb.GetArgsFirst()
+			if !msg.IsString() {
+				return mrb.Raise(mrb.ETypeError(), fmt.Sprintf("no implicit conversion of %s into String", mrb.ClassName(mrb.ObjClass(msg))))
+			}
+			b := []byte(msg.String())
+			var n int
+			var err error
+			mrb.Blocking(func() { n, err = s.conn.Write(b) })
+			if err != nil {
+				return sockFail(mrb, err)
+			}
+			return pure.IntValue(int64(n))
+		}, mrb.ArgsArg(2, 1))
+		// close_read, close_write: one direction, the socket with the second
+		closeHalf := func(read bool) pure.MrbFuncT {
+			return func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+				s := getSock(self)
+				if s == nil || s.closed {
+					return pure.NilValue()
+				}
+				c, ok := s.conn.(halfCloser)
+				if !ok {
+					return mrb.Raise(ioErr, "closing non-duplex IO")
+				}
+				var err error
+				if read && !s.readClosed {
+					s.readClosed, err = true, c.CloseRead()
+				} else if !read && !s.writeClosed {
+					s.writeClosed, err = true, c.CloseWrite()
+				}
+				if s.readClosed && s.writeClosed {
+					return mrb.Call(self, "close").Value()
+				}
+				// as MRI, nothing to say of a peer that went away
+				if err != nil && !errors.Is(err, syscall.ENOTCONN) {
+					return sockFail(mrb, err)
+				}
+				return pure.NilValue()
+			}
+		}
+		basicSock.DefineMethod("close_read", closeHalf(true), mrb.ArgsNone())
+		basicSock.DefineMethod("close_write", closeHalf(false), mrb.ArgsNone())
 		basicSock.DefineMethod("syswrite", writeFn, mrb.ArgsReq(1))
 		basicSock.DefineMethod("puts", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			s := getSock(self)
 			if s == nil || s.closed || s.conn == nil {
 				return mrb.Raise(ioErr, "closed stream")
+			}
+			if s.writeClosed {
+				return mrb.Raise(ioErr, "not opened for writing")
 			}
 			for _, a := range mrb.GetArgs() {
 				str := mrb.String(a)
@@ -822,6 +991,58 @@ func init() {
 			}
 			return sock
 		}, mrb.ArgsReq(1))
+		// pair(type = SOCK_STREAM, protocol = 0): two connected sockets, or
+		// the block's value, closing them
+		pairFn := func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			args := mrb.GetArgs()
+			socktype, protocol := 1, 0
+			var err error
+			if len(args) > 0 {
+				if socktype, err = socketType(mrb, args[0]); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			if len(args) > 1 {
+				protocol = int(args[1].Int())
+			}
+			conns, err := socketPair(socktype, protocol)
+			if err != nil {
+				if v, ok := mrb.SysFailDetail(err, "socketpair(2)"); ok {
+					return v
+				}
+				return sockFail(mrb, err)
+			}
+			var socks [2]pure.Value
+			for i, c := range conns {
+				socks[i] = mrb.Call(self, "allocate").Value()
+				mrb.DataSetInterface(socks[i], &pureSocketConn{conn: c, dgram: socktype != 1})
+			}
+			pair := mrb.AryNewFromValues(socks[0], socks[1])
+			blk := mrb.GetArgsBlock()
+			if blk.IsNil() {
+				return pair
+			}
+			// also when the block breaks or throws
+			defer func() {
+				for _, c := range socks {
+					closeConn(getSock(c))
+				}
+			}()
+			res, err := mrb.Yield(blk, pair)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return res
+		}
+		unixSock.DefineClassMethod("pair", pairFn, mrb.ArgsOpt(2))
+		unixSock.DefineClassMethod("socketpair", pairFn, mrb.ArgsOpt(2))
+		unixSock.DefineMethod("recvfrom", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			data, ok := recvMsg(mrb, self)
+			if !ok {
+				return data
+			}
+			return mrb.AryNewFromValues(data.Value(), mrb.AryNewFromValues(mrb.StringValue("AF_UNIX"), mrb.StringValue("")))
+		}, mrb.ArgsArg(1, 1))
 		// the socket's own path: the server's, "" for a client (as MRI)
 		unixSock.DefineMethod("path", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			if s := getSock(self); s != nil {

@@ -114,8 +114,15 @@ func (mrb *MrbState) initString() {
 		return mrb.StrNew(StrInspect(self.str().b))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "dump", func(mrb *MrbState, self Value) Value {
-		out := mrb.StrNew(quoteRubyString(self.str().b, true, StrBinary(self)))
-		out.str().flags |= self.str().flags & strEncodingMask
+		s := self.str()
+		if strWide(s.flags) {
+			// ASCII that says what it stands for (rb_str_dump)
+			out := mrb.StrNew(quoteRubyString(s.b, true, true) + `.dup.force_encoding("` + strEncName(s.flags) + `")`)
+			out.str().flags |= strFlagBinary
+			return out
+		}
+		out := mrb.StrNew(quoteRubyString(s.b, true, s.flags&strEncodingMask != 0))
+		out.str().flags |= s.flags & strEncodingMask
 		return out
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "to_sym", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
@@ -1301,6 +1308,33 @@ func (mrb *MrbState) initString() {
 		self.str().flags = self.str().flags&^strEncodingMask | flags
 		return self
 	}, Aspec: ArgsReq(1), special: methodStrForceEncoding})
+	mrb.DefineMethodV(sc, "undump", func(mrb *MrbState, self Value) Value {
+		s := self.str()
+		if strWide(s.flags) {
+			return mrb.Raisef(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"),
+				"ASCII incompatible encoding: %s", strEncName(s.flags))
+		}
+		b, isUTF8, encName, named, err := strUndump(s.b)
+		if err != nil {
+			return mrb.Raise(mrb.ClassGet("RuntimeError"), err.Error())
+		}
+		enc := s.flags & strEncodingMask
+		if isUTF8 {
+			enc = 0
+		}
+		if named {
+			var ok bool
+			if enc, _, ok = encodingArg(mrb, mrb.StrNew(encName)); !ok {
+				if mrb.exc != nil {
+					return nilValue
+				}
+				return mrb.Raise(mrb.ClassGet("RuntimeError"), "dumped string has unknown encoding name")
+			}
+		}
+		out := mrb.strValue(b)
+		out.str().flags |= enc
+		return out
+	}, ArgsNone())
 	// encode(dst = default, src = self's, **opts)
 	strApplyEnc := func(mrb *MrbState, dst Value) Value {
 		args := mrb.positionalArgs()

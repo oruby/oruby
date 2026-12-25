@@ -1,0 +1,100 @@
+"\"abc\"" UTF-8 => "abc" UTF-8 [97, 98, 99]
+"\"a\\nb\\r\\t\\f\\v\\b\\a\\e\"" UTF-8 => "a\nb\r\t\f\v\b\a\e" UTF-8 [97, 10, 98, 13, 9, 12, 11, 8, 7, 27]
+"\"\\\\ \\\" \\\#{x} \\\#$a\"" UTF-8 => "\\ \" \#{x} \#$a" UTF-8 [92, 32, 34, 32, 35, 123, 120, 125, 32, 35, 36, 97]
+"\"\\q\\0\\7\"" UTF-8 => "\\q\\0\\7" UTF-8 [92, 113, 92, 48, 92, 55]
+"\"\\u00e9\"" UTF-8 => "é" UTF-8 [195, 169]
+"\"\\u{e9 1F600}\"" UTF-8 => "é😀" UTF-8 [195, 169, 240, 159, 152, 128]
+"\"\\u{e9}x\"" UTF-8 => "éx" UTF-8 [195, 169, 120]
+"\"\\xE9\"" UTF-8 => "\xE9" UTF-8 [233]
+"\"\\xC5\\xBD\"" UTF-8 => "Ž" UTF-8 [197, 189]
+"\"\\xe9\\u00e9\"" UTF-8 => RuntimeError: hex escape and Unicode escape are mixed
+"\"\\u00e9\\xe9\"" UTF-8 => RuntimeError: hex escape and Unicode escape are mixed
+"\"\\x\"" UTF-8 => RuntimeError: invalid hex escape
+"\"\\xZ1\"" UTF-8 => RuntimeError: invalid hex escape
+"\"\\x4\"" UTF-8 => RuntimeError: invalid hex escape
+"\"\\u12\"" UTF-8 => RuntimeError: invalid Unicode escape
+"\"\\u{}\"" UTF-8 => "" UTF-8 []
+"\"\\u{110000}\"" UTF-8 => RuntimeError: invalid Unicode codepoint (too large)
+"\"\\u{12\"" UTF-8 => RuntimeError: invalid Unicode escape
+"\"\\u{zz}\"" UTF-8 => RuntimeError: invalid Unicode escape
+"\"\\uD800\"" UTF-8 => RuntimeError: invalid Unicode codepoint
+"\"\\u{1234567}\"" UTF-8 => RuntimeError: invalid Unicode escape
+"\"\\u{ e9 }\"" UTF-8 => "é" UTF-8 [195, 169]
+"\"\\u{e9  ea}\"" UTF-8 => "éê" UTF-8 [195, 169, 195, 170]
+"" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"abc" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"abc" UTF-8 => RuntimeError: unterminated dumped string
+"\"abc\\" UTF-8 => RuntimeError: invalid escape
+"\"abc\\\"" UTF-8 => RuntimeError: unterminated dumped string
+"\"abc\"x" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"a\"b\"" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"\"" UTF-8 => "" UTF-8 []
+"\"" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"\\xE9\".force_encoding(\"ISO-8859-1\")" UTF-8 => "\xE9" ISO-8859-1 [233]
+"\"\\xE9\".dup.force_encoding(\"ISO-8859-1\")" UTF-8 => "\xE9" ISO-8859-1 [233]
+"\"a\".force_encoding(\"nope\")" UTF-8 => RuntimeError: dumped string has unknown encoding name
+"\"a\".force_encoding(\"UTF-8\"" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"a\".force_encoding(\"UTF-8" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"a\".force_encoding(UTF-8)" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"a\".force_encoding(\"UTF-8\")x" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"a\".dup" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"a\".force_encoding(\"\")" UTF-8 => RuntimeError: dumped string has unknown encoding name
+"\"\\u00e9\".force_encoding(\"UTF-8\")" UTF-8 => RuntimeError: dumped string contained Unicode escape but used force_encoding
+"\"\\u00e9\".force_encoding(\"ISO-8859-1\")" UTF-8 => RuntimeError: dumped string contained Unicode escape but used force_encoding
+"\"\u00E9\"" UTF-8 => RuntimeError: non-ASCII character detected
+"\"a\x00b\"" UTF-8 => RuntimeError: string contains null byte
+"\"a\"\x00" UTF-8 => RuntimeError: string contains null byte
+"\"\\xFE\\xFF\\x00a\".dup.force_encoding(\"UTF-16BE\")" UTF-8 => "\uFEFFa" UTF-16BE [254, 255, 0, 97]
+"'a'" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+" \"a\"" UTF-8 => RuntimeError: invalid dumped string; not wrapped with '"' nor '"...".force_encoding("...")' form
+"\"\\M\"" UTF-8 => "\\M" UTF-8 [92, 77]
+"\"\\u00\"" UTF-8 => RuntimeError: invalid Unicode escape
+"\"\\u\"" UTF-8 => RuntimeError: invalid Unicode escape
+"\"\\" UTF-8 => RuntimeError: invalid escape
+"\"a\\u00e9\"" ASCII-8BIT => "aé" UTF-8 [97, 195, 169]
+"\"\\xE9\"" ASCII-8BIT => "\xE9" ASCII-8BIT [233]
+"\"\\xE9\"" ISO-8859-1 => "\xE9" ISO-8859-1 [233]
+"\"\\u00e9\"" ISO-8859-1 => "é" UTF-8 [195, 169]
+"\"\xA4\xA2\"" EUC-JP => RuntimeError: non-ASCII character detected
+"\"\x00a\x00\"\x00".dup.force_encoding("UTF-16LE") UTF-16LE => Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+"\"abc\"" Shift_JIS => "abc" Shift_JIS [97, 98, 99]
+"\"\\u3042\"" Shift_JIS => "あ" UTF-8 [227, 129, 130]
+"" true UTF-8
+"h\u00E9llo \u{1F600}" true UTF-8
+"a\xFFb" true UTF-8
+"\x00\x7F\e" true UTF-8
+"\#{a} \#$b \#@c #d" true UTF-8
+"\xE9" true ASCII-8BIT
+"\xAE" true ISO-8859-2
+"h\x00\xE9\x00".dup.force_encoding("UTF-16LE") true UTF-16LE
+"\x00\x01\x02\x03\x04\x05\x06\a\b\t\n\v\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\e\x1C\x1D\x1E\x1F !\"\#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7F\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8A\x8B\x8C\x8D\x8E\x8F\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9A\x9B\x9C\x9D\x9E\x9F\xA0\xA1\xA2\xA3\xA4\xA5\xA6\xA7\xA8\xA9\xAA\xAB\xAC\xAD\xAE\xAF\xB0\xB1\xB2\xB3\xB4\xB5\xB6\xB7\xB8\xB9\xBA\xBB\xBC\xBD\xBE\xBF\xC0\xC1\xC2\xC3\xC4\xC5\xC6\xC7\xC8\xC9\xCA\xCB\xCC\xCD\xCE\xCF\xD0\xD1\xD2\xD3\xD4\xD5\xD6\xD7\xD8\xD9\xDA\xDB\xDC\xDD\xDE\xDF\xE0\xE1\xE2\xE3\xE4\xE5\xE6\xE7\xE8\xE9\xEA\xEB\xEC\xED\xEE\xEF\xF0\xF1\xF2\xF3\xF4\xF5\xF6\xF7\xF8\xF9\xFA\xFB\xFC\xFD\xFE\xFF" true ASCII-8BIT
+String
+false
+"\"ab\\u3042\""
+#<Encoding:UTF-8>
+true
+#<Encoding:UTF-8>
+"\"\\x82\\xA0\""
+#<Encoding:Shift_JIS>
+true
+#<Encoding:Shift_JIS>
+"\"\\xA4\\xA2\""
+#<Encoding:EUC-JP>
+true
+#<Encoding:EUC-JP>
+"\"\\xE9\""
+#<Encoding:ISO-8859-1>
+true
+#<Encoding:ISO-8859-1>
+"\"\\x00a\\xD8=\\xDE\\x00\".dup.force_encoding(\"UTF-16BE\")"
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:UTF-16BE>
+"\"a\\x00\\x00\\x00\".dup.force_encoding(\"UTF-32LE\")"
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:UTF-32LE>
+"\"\\xE9\""
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:BINARY (ASCII-8BIT)>

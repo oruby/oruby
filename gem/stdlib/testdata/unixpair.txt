@@ -1,0 +1,73 @@
+UNIXSocket
+UNIXSocket
+"hello\n"
+"back\n"
+["AF_UNIX", ""]
+["AF_UNIX", ""]
+["AF_UNIX", ""]
+["AF_UNIX", ""]
+""
+true
+true
+:wait_readable
+IO::EAGAINWaitReadable
+"Resource temporarily unavailable - read would block"
+nil
+true
+"x"
+""
+"after"
+true
+Errno::EPIPE
+"Broken pipe"
+"q"
+true
+true
+"threaded\n"
+nil
+nil
+"one"
+"two"
+["m", ["AF_UNIX", ""]]
+""
+UNIXSocket
+SocketError
+"unknown socket type: FOO"
+SocketError
+"unknown socket type: SOCK_FOO"
+Errno::EPROTONOSUPPORT
+"Protocol not supported - socketpair(2)"
+ArgumentError
+"wrong number of arguments (given 3, expected 0..2)"
+Sub
+IOError
+"not opened for reading"
+true
+0
+nil
+0
+SocketError
+"unknown shutdown argument: X"
+ArgumentError
+"`how' should be either :SHUT_RD, :SHUT_WR, :SHUT_RDWR"
+nil
+nil
+TypeError
+"no implicit conversion of nil into Integer"
+RuntimeError
+"in"
+Array
+1
+5
+1
+true
+false
+nil
+["", ["AF_UNIX", ""]]
+"a"
+:wait_readable
+IOError
+"not opened for writing"
+IOError
+"not opened for writing"
+true
