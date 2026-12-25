@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -666,4 +667,20 @@ C.new.foo
 `)
 	ExpectNilError(t, err)
 	ExpectEql(t, mrb.String(v), "from_M")
+}
+
+// --enable-frozen-string-literal freezes the literals of code compiled
+// afterwards; a string built at run time stays unfrozen.
+func TestSetFrozenStringLiteral(t *testing.T) {
+	defer atomic.StoreInt32(&frozenStringDefault, atomic.LoadInt32(&frozenStringDefault))
+	SetFrozenStringLiteral(true)
+	mrb := MrbOpen()
+	defer mrb.Close()
+	v, err := mrb.Eval(`["a".frozen?, "a#{1}".frozen?, String.new("a").frozen?, (("a" << "b") rescue $!.class)].inspect`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := mrb.String(v), `[true, false, false, FrozenError]`; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
 }

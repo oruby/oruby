@@ -232,7 +232,9 @@ func parseStringHooked(mrb *MrbState, src []byte, cxt *MrbCcontext, opts *Prepro
 	if len(src) == 0 || !mayNeedRewrite(src, opts) {
 		return parseNstringBytes(mrb, src, cxtPtr)
 	}
-	if opts != nil && (opts.NoRegexpLiterals || opts.SourceEncoding != "") {
+	// the single pass parses without options, so --enable-frozen-string-literal
+	// takes the scan that has them too
+	if opts != nil && (opts.NoRegexpLiterals || opts.SourceEncoding != "") || atomic.LoadInt32(&frozenStringDefault) == 1 {
 		buf, err := preprocessRuby(mrb, src, opts)
 		if err != nil {
 			return MrbParserState{nil}, err
