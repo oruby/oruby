@@ -207,6 +207,9 @@ type MrbState struct {
 	// their counts (GC.stat :time, :major_gc_count, :minor_gc_count)
 	gcNanos          int64
 	gcMajor, gcMinor int
+	// minor collections in a row that found many survivors, and how many it
+	// takes until they are promoted (promoteSurvivors)
+	gcSurvived, gcPromoteAfter int
 	// rngMT is the default random generator (Kernel#rand, Random.rand,
 	// Array#shuffle/#sample; random.go), its seed Random's hidden __seed
 	rngMT *mt19937

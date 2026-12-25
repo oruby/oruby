@@ -128,6 +128,7 @@ func (mrb *MrbState) resetNurseryState() {
 	n := uint32(len(mrb.objs))
 	mrb.nurseryBase = n
 	mrb.nurseryStart = n
+	mrb.gcSurvived = 0
 	mrb.gcFree = nil
 	mrb.nurseryFree = mrb.nurseryFree[:0]
 	mrb.nurseryWeakFstrings = mrb.nurseryWeakFstrings[:0]
@@ -887,9 +888,37 @@ func (mrb *MrbState) MinorGC() {
 
 	mrb.gcAllocSinceGC = 0
 
-	if liveNursery >= 65536 {
+	if mrb.promoteSurvivors(liveNursery) {
 		mrb.FullGC()
 	}
+}
+
+// What an application sets up during its first requests (caches, memoized
+// values, classes loaded late) lives on in the nursery, and every minor
+// collection marks it again. When that many objects survive that many
+// collections in a row, a full collection makes them old.
+const (
+	nurseryPromoteLive  = 4096
+	nurseryPromoteAfter = 8
+)
+
+// promoteSurvivors reports whether the live objects of the nursery should be
+// made old now. The wait doubles each time, so that a program whose
+// survivors keep changing pays for few full collections.
+func (mrb *MrbState) promoteSurvivors(live int) bool {
+	if live >= 65536 {
+		return true
+	}
+	if live < nurseryPromoteLive {
+		mrb.gcSurvived = 0
+		return false
+	}
+	mrb.gcSurvived++
+	if mrb.gcSurvived < max(mrb.gcPromoteAfter, nurseryPromoteAfter) {
+		return false
+	}
+	mrb.gcPromoteAfter = 2 * mrb.gcSurvived
+	return true
 }
 
 // How many dead objects of a type a minor collection keeps for reuse. A

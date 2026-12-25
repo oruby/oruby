@@ -1,6 +1,9 @@
 package pure
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 func TestCollectAfterRequestThreshold(t *testing.T) {
 	for _, tc := range []struct {
@@ -529,5 +532,67 @@ func TestNurseryRecyclesEightSlotObjects(t *testing.T) {
 	}
 	if v := mrb.IVGet(keep, syms[0]); v.Int() != 7 {
 		t.Fatal("a live object changed")
+	}
+}
+
+// Many objects that survive several minor collections in a row become old
+// ones; the next time it takes twice as many collections, and fewer objects
+// than that stay in the nursery.
+func TestNurserySurvivorsPromoted(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+	mrb.BeginNursery()
+	keep := func(name string, n int) {
+		ai := mrb.GCArenaSave()
+		ary := mrb.AryNew()
+		mrb.GVSet(mrb.Intern(name), ary)
+		for i := range n {
+			mrb.AryPush(ary, mrb.StrNew("kept "+strconv.Itoa(i)))
+		}
+		mrb.GCArenaRestore(ai)
+	}
+	collections := func(limit int) int {
+		start := mrb.nurseryStart
+		for i := 1; i <= limit; i++ {
+			ai := mrb.GCArenaSave()
+			for range 100 {
+				mrb.StrNew("garbage")
+			}
+			mrb.GCArenaRestore(ai)
+			mrb.MinorGC()
+			if mrb.nurseryStart != start {
+				return i
+			}
+		}
+		return 0
+	}
+	keep("$few", nurseryPromoteLive/2)
+	if n := collections(3 * nurseryPromoteAfter); n != 0 {
+		t.Fatalf("a few survivors were promoted after %d collections", n)
+	}
+	keep("$many", nurseryPromoteLive)
+	if n := collections(100); n != nurseryPromoteAfter {
+		t.Fatalf("promoted after %d collections, want %d", n, nurseryPromoteAfter)
+	}
+	if v := mrb.GVGet(mrb.Intern("$many")); mrb.isNurseryVal(v) || mrb.isNurseryVal(v.ary().a[0]) {
+		t.Fatal("a survivor is still in the nursery")
+	}
+	// an old object keeps a new one alive
+	young := mrb.StrNew("young")
+	mrb.AryPush(mrb.GVGet(mrb.Intern("$many")), young)
+	keep("$more", nurseryPromoteLive)
+	if n := collections(100); n != 2*nurseryPromoteAfter {
+		t.Fatalf("promoted again after %d collections, want %d", n, 2*nurseryPromoteAfter)
+	}
+	for name, n := range map[string]int{"$few": nurseryPromoteLive / 2, "$many": nurseryPromoteLive + 1, "$more": nurseryPromoteLive} {
+		a := mrb.GVGet(mrb.Intern(name)).ary().a
+		if len(a) != n {
+			t.Fatalf("%s has %d elements, want %d", name, len(a), n)
+		}
+		for i, v := range a {
+			if want := "kept " + strconv.Itoa(i); v.String() != want && (i != nurseryPromoteLive || v.String() != "young") {
+				t.Fatalf("%s[%d] = %q, want %q", name, i, v.String(), want)
+			}
+		}
 	}
 }
