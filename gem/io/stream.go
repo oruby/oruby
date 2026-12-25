@@ -115,7 +115,35 @@ func ioBinmode(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err := closedCheck(mrb, self); err != nil {
 		return mrb.RaiseError(err)
 	}
+	if rt.Pure {
+		if enc := mrb.EncodingClass(); !enc.IsNil() {
+			rt.SetIV(mrb, self, "@external_encoding", rt.ConstGet(mrb, enc, mrb.Intern("BINARY")))
+		}
+	}
 	return self
+}
+
+// readStr makes a String of text read from self. On pure it gets the
+// stream's external encoding here (with cgo, core_ext's Ruby does that).
+func readStr(mrb *rt.MrbState, self rt.Value, text string) rt.Value {
+	v := mrb.StrNew(text)
+	if rt.Pure {
+		if ext := mrb.GetIV(self, "@external_encoding"); !ext.IsNil() {
+			rt.Funcall(mrb, v, "force_encoding", ext)
+		}
+	}
+	return v
+}
+
+// readCharOf is readChar, a byte at a time from a binary stream on pure.
+func readCharOf(mrb *rt.MrbState, self rt.Value, sr *streamReader) ([]byte, bool, error) {
+	if rt.Pure {
+		if ext := mrb.GetIV(self, "@external_encoding"); !ext.IsNil() && mrb.String(mrb.Call(ext, "to_s")) == "ASCII-8BIT" {
+			b, err := sr.ReadByte()
+			return []byte{b}, true, err
+		}
+	}
+	return readChar(sr)
 }
 
 func ioIsBinbode(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -357,14 +385,14 @@ func ioEachChar(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.RaiseError(err)
 	}
 	for {
-		c, _, err := readChar(sr)
+		c, _, err := readCharOf(mrb, self, sr)
 		if errors.Is(err, io.EOF) {
 			return self
 		}
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		mrb.Yield(block, mrb.StrNew(string(c)))
+		mrb.Yield(block, readStr(mrb, self, string(c)))
 		if rt.HasExc(mrb) {
 			return mrb.RaiseError(mrb.Err())
 		}
@@ -498,18 +526,18 @@ func ioGetc(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	c, _, err := readChar(sr)
+	c, _, err := readCharOf(mrb, self, sr)
 	if errors.Is(err, io.EOF) {
 		return mrb.NilValue()
 	}
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	return mrb.StrNew(string(c))
+	return readStr(mrb, self, string(c))
 }
 
 func setLastLine(mrb *rt.MrbState, self rt.Value, line string) rt.Value {
-	v := mrb.StrNew(line)
+	v := readStr(mrb, self, line)
 	mrb.GVSet(mrb.Intern("$_"), v)
 
 	lineno := mrb.Intern("@lineno")
@@ -932,11 +960,11 @@ func ioReadchar(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	c, _, err := readChar(sr)
+	c, _, err := readCharOf(mrb, self, sr)
 	if err != nil {
 		return raiseRead(mrb, err)
 	}
-	return mrb.StrNew(string(c))
+	return readStr(mrb, self, string(c))
 }
 
 func ioReadline(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -961,7 +989,7 @@ func ioReadlines(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return mrb.RaiseError(err)
 		}
 		setLastLine(mrb, self, string(line))
-		rt.AryPush(mrb, lines.Value(), mrb.StrNew(string(line)))
+		rt.AryPush(mrb, lines.Value(), readStr(mrb, self, string(line)))
 	}
 	return lines
 }

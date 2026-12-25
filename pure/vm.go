@@ -214,7 +214,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs[ra] = mrb.GVGet(fs.irep.Syms[b])
 			case OpSETGV, OpSETSV:
 				b, ra := in.b(), int(in.a())
-				mrb.GVSet(fs.irep.Syms[b], fs.regs[ra])
+				fs.ci.pc = pc + 1
+				if err := mrb.gvAssign(fs.irep.Syms[b], fs.regs[ra]); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
 			case OpGETIV:
 				b, ra := in.b(), int(in.a())
 				fs.regs[ra] = mrb.getIV(&fs.cd.ivc[in.x()], fs.regs[0], fs.irep.Syms[b])
@@ -1231,18 +1235,16 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpSTRCAT:
 				ra := int(in.a())
 				fs.ci.pc = pc + 1
-				s, err := mrb.objAsString(fs.regs[ra+1])
-				if err != nil {
-					mrb.exc = mrb.errExc(err)
-					goto raise
-				}
-				fs.regs = fs.c.stack[fs.ci.base:]
 				dst := fs.regs[ra]
 				if dst.Type() != MrbTTString {
 					mrb.exc = mrb.newExc(mrb.typeError, "expected String").basic()
 					goto raise
 				}
-				dst.str().b = append(dst.str().b, s...)
+				if err := mrb.strCatValue(dst.str(), fs.regs[ra+1]); err != nil {
+					mrb.exc = mrb.errExc(err)
+					goto raise
+				}
+				fs.regs = fs.c.stack[fs.ci.base:]
 			case OpHASH:
 				b, ra := in.b(), int(in.a())
 				h := newHashCap(mrb, int(b))

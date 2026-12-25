@@ -177,7 +177,7 @@ module ActiveSupport
 end
 module ActionView
   class OutputBuffer
-    def initialize = @raw_buffer = String.new
+    def initialize = @raw_buffer = String.new("")
     attr_reader :raw_buffer
     def <<(value)
       unless value.nil?

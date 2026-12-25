@@ -322,7 +322,7 @@ func (r *reader) symreal(ivar bool) (rt.MrbSym, error) {
 		}
 	}
 	sym := r.mrb.Intern(string(name))
-	if enc != "" {
+	if enc != "" && !rt.Pure { // pure has one Symbol for a name
 		v, err := rt.Funcall(r.mrb, r.mrb.StringValue(string(name)).Value(), "__oruby_intern_enc", enc)
 		if err != nil {
 			return 0, err

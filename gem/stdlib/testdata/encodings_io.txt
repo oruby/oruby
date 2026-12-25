@@ -1,0 +1,86 @@
+read => "ASCII-8BIT"
+readn => "ASCII-8BIT"
+gets => "ASCII-8BIT"
+rp => "ASCII-8BIT"
+nb => "ASCII-8BIT"
+recv => "ASCII-8BIT"
+sysread => "ASCII-8BIT"
+rpbuf => "UTF-8"
+http => ["ASCII-8BIT", "ASCII-8BIT"]
+pipeb => "ASCII-8BIT"
+each_line rb => "ASCII-8BIT"
+readline rb => "ASCII-8BIT"
+readlines rb => "ASCII-8BIT"
+getc rb => "ASCII-8BIT"
+readchar rb => [195]
+each_char => "UTF-8"
+foreach => "ASCII-8BIT"
+read0 => "ASCII-8BIT"
+read lat => [195, 131, 194, 169, 10, 98]
+bom => [97, 98]
+setenc => "ASCII-8BIT"
+extenc => "ASCII-8BIT"
+marshalf => ["UTF-8", "ASCII-8BIT", "UTF-8"]
+sio r => "ASCII-8BIT"
+sio enc => "ASCII-8BIT"
+sio wbin => 11
+sio def => "UTF-8"
+sio wbin => [4, "UTF-8"]
+sio def => ["UTF-8", 2]
+sio bin => ["ASCII-8BIT", 2]
+sio lat => ["UTF-8", [195, 169]]
+sio over => ["UTF-8", [195, 169, 195, 169]]
+sio over2 => ["UTF-8", [120, 169, 97, 98]]
+euro => "Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8"
+idx => 1
+ridx => 1
+find_index => Enumerator
+bt n => [2, 1, nil]
+bl => Integer
+other => true
+status => "sleep"
+dead => [nil, nil]
+wk => [1, true, false, nil, 1]
+wk2 => [2, true]
+wkarr => [:a, true]
+wks => 5
+wkdel => [2, nil, "zzzz", nil]
+wkclr => nil
+wkm => [:[], :[]=, :clear, :delete, :getkey, :key?]
+wm => [nil, 1]
+"a\n1\n2\nb1:c\n\"d\"\n{a: 1}\nxy3é"
+"a\nb1\n"
+"$stdout must have write method, Object given"
+"1\n"
+{a:
+  [1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1],
+ b: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}

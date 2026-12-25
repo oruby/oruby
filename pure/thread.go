@@ -34,6 +34,8 @@ type rubyThread struct {
 	err   error
 	dead  bool
 	stop  bool
+	// woken: Thread#wakeup ended its sleep
+	woken bool
 	// raised is an exception Thread#raise sent from another thread, raised
 	// in this one when it runs next (checkThreadStop)
 	raised error
@@ -278,6 +280,45 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	threadCls.DefineMethodV("alive?", func(mrb *MrbState, self Value) Value {
 		t := mrb.rubyThread(self)
 		return BoolValue(t != nil && !t.dead)
+	}, ArgsNone())
+	threadCls.DefineMethodV("backtrace", func(mrb *MrbState, self Value) Value {
+		return mrb.threadBacktrace(self, "backtrace", func(f rubySourceFrame) Value { return mrb.StrNew(callerLine(f)) })
+	}, ArgsOpt(2))
+	threadCls.DefineMethodV("backtrace_locations", func(mrb *MrbState, self Value) Value {
+		return mrb.threadBacktrace(self, "backtrace_locations", mrb.newBacktraceLocation)
+	}, ArgsOpt(2))
+	for _, name := range []string{"backtrace", "backtrace_locations"} {
+		sym := mrb.Intern(name)
+		m, _ := threadCls.mt.get(sym)
+		m.flags |= methodFlagNeedsFrame
+		mrb.DefineMethodRaw(threadCls, sym, m)
+	}
+	// Thread.stop sleeps until Thread#wakeup or #run
+	threadCls.DefineClassMethodV("stop", func(mrb *MrbState, _ Value) Value {
+		t := mrb.c.thread
+		t.woken = false
+		if _, err := mrb.waitThread(func() bool { return t.woken }, time.Time{}); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return nilValue
+	}, ArgsNone())
+	wakeup := func(mrb *MrbState, self Value) Value {
+		t := mrb.rubyThread(self)
+		if t == nil || t.dead {
+			return mrb.Raise(mrb.ClassGet("ThreadError"), "killed thread")
+		}
+		t.woken = true
+		return self
+	}
+	threadCls.DefineMethodV("wakeup", wakeup, ArgsNone())
+	threadCls.DefineMethodV("run", func(mrb *MrbState, self Value) Value {
+		v := wakeup(mrb, self)
+		if mrb.exc == nil {
+			if err := mrb.passThread(); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return v
 	}, ArgsNone())
 	threadCls.DefineMethodV("status", func(mrb *MrbState, self Value) Value {
 		t := mrb.rubyThread(self)
@@ -855,7 +896,9 @@ func threadSleep(mrb *MrbState, _ Value) Value {
 	if d, ok := mrb.GoContext().Deadline(); ok && (deadline.IsZero() || d.Before(deadline)) {
 		deadline = d
 	}
-	if _, err := mrb.waitThread(nil, deadline); err != nil {
+	t := mrb.c.thread
+	t.woken = false
+	if _, err := mrb.waitThread(func() bool { return t.woken }, deadline); err != nil {
 		return mrb.RaiseError(err)
 	}
 	if err := mrb.CheckSignals(); err != nil {
@@ -870,4 +913,64 @@ func threadSeconds(v Value) float64 {
 		return n
 	}
 	return v.Float()
+}
+
+// threadBacktrace is Thread#backtrace(start = 0, length = nil), each frame
+// made by mk: nil for a dead thread. For a thread that is not running it has
+// the VM frames only, as compiled frames are read from the running Go stack.
+func (mrb *MrbState) threadBacktrace(self Value, method string, mk func(rubySourceFrame) Value) Value {
+	t := mrb.rubyThread(self)
+	if t == nil || t.dead {
+		return nilValue
+	}
+	start, length, hasLen, err := parseCallerArgs(mrb)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if args := mrb.GetArgs(); len(args) == 0 || args[0].IsNil() {
+		start = 0
+	}
+	var frames []rubySourceFrame
+	if t == mrb.c.thread {
+		// the innermost frame is this method's, at its caller's line
+		frames = collectCallerFrames(mrb, 0, 0, false)
+		if len(frames) > 0 {
+			f := frames[0]
+			f.label = "Thread#" + method
+			frames = append([]rubySourceFrame{f}, frames...)
+		}
+	} else {
+		c := t.stack.context
+		if c == nil {
+			return mrb.aryValue(nil) // not started
+		}
+		running := mrb.c
+		mrb.c = c
+		for i := c.ci; i >= 0; i-- {
+			if f, ok := mrb.vmSourceFrame(i); ok {
+				frames = append(frames, f)
+			}
+		}
+		mrb.c = running
+	}
+	if start > len(frames) {
+		return nilValue
+	}
+	frames = frames[start:]
+	if hasLen && length < len(frames) {
+		frames = frames[:length]
+	}
+	out := mrb.aryValue(make([]Value, 0, len(frames)))
+	for _, f := range frames {
+		mrb.AryPush(out, mk(f))
+	}
+	return out
+}
+
+// callerLine is a frame as caller and backtrace write it.
+func callerLine(f rubySourceFrame) string {
+	if f.label == "" {
+		return fmt.Sprintf("%s:%d", f.file, f.line)
+	}
+	return fmt.Sprintf("%s:%d:in '%s'", f.file, f.line, f.label)
 }

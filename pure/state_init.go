@@ -101,6 +101,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initStringSwapcase()
 	mrb.initStringSucc(mrb.stringClass)
 	mrb.initStringExtra(mrb.stringClass)
+	mrb.initStringEncoded(mrb.stringClass)
 	mrb.initWarning()
 	mrb.initPack()
 	mrb.initArray()
@@ -222,15 +223,6 @@ func (mrb *MrbState) initObjectSpace() {
 			clear(getWM(self).m)
 			return self
 		}, ArgsNone())
-		if name == "WeakKeyMap" {
-			// the key stored for k, or nil
-			cls.DefineMethodV("getkey", func(mrb *MrbState, self Value) Value {
-				if e, ok := getWM(self).m[objID(mrb, mrb.GetArgsFirst()).Int()]; ok {
-					return e.k
-				}
-				return nilValue
-			}, ArgsReq(1))
-		}
 		cls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
 			return IntValue(int64(len(getWM(self).m)))
 		}, ArgsNone())
@@ -279,14 +271,12 @@ func (mrb *MrbState) initObjectSpace() {
 			}
 		}
 		cls.DefineMethodV("each", eachWM(true, true), ArgsNone())
-		if name == "WeakMap" {
-			cls.DefineMethodV("each_pair", eachWM(true, true), ArgsNone())
-			cls.DefineMethodV("each_key", eachWM(true, false), ArgsNone())
-			cls.DefineMethodV("each_value", eachWM(false, true), ArgsNone())
-		}
+		cls.DefineMethodV("each_pair", eachWM(true, true), ArgsNone())
+		cls.DefineMethodV("each_key", eachWM(true, false), ArgsNone())
+		cls.DefineMethodV("each_value", eachWM(false, true), ArgsNone())
 	}
 	defineWeakMap("WeakMap")
-	defineWeakMap("WeakKeyMap")
+	mrb.initWeakKeyMap(osMod)
 }
 
 func (mrb *MrbState) initGC() {

@@ -85,13 +85,15 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 			return mrb.FloatValue(a / b), true
 		}
 	case op == OpADD && x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().classID == classIDOf(mrb.stringClass):
+		enc, ok := strCompat(x.str(), y.str())
+		if !ok {
+			return nilValue, false // String#+ raises
+		}
 		xs, ys := x.str().b, y.str().b
 		nb := make([]byte, 0, len(xs)+len(ys))
 		nb = append(append(nb, xs...), ys...)
 		v := mrb.strValue(nb)
-		if enc := x.str().flags | y.str().flags; enc&strEncodingMask != 0 {
-			v.str().flags |= strResultEnc(x.str(), y.str())
-		}
+		v.str().flags |= enc
 		return v, true
 	}
 	return nilValue, false
@@ -111,7 +113,7 @@ func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 			return falseValue, true
 		}
 		if x.Type() == MrbTTString && y.Type() == MrbTTString && x.str().classID == classIDOf(mrb.stringClass) {
-			return BoolValue(string(x.str().b) == string(y.str().b)), true
+			return BoolValue(strEqual(x.str(), y.str())), true
 		}
 	}
 	isNum := func(v Value) bool { return v.IsInt() || v.IsFloat() }

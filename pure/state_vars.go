@@ -8,6 +8,9 @@ func (mrb *MrbState) GVGet(k MrbSym) Value {
 	if k == mrb.sym.lastMatch {
 		return mrb.LastMatch() // frame-local (svar.go)
 	}
+	if k == mrb.sym.defout {
+		k = mrb.sym.stdout
+	}
 	x, _ := mrb.globals.get(k)
 	return x
 }
@@ -18,7 +21,20 @@ func (mrb *MrbState) GVSet(k MrbSym, v Value) {
 		mrb.SetLastMatch(v) // frame-local (svar.go)
 		return
 	}
+	if k == mrb.sym.defout {
+		k = mrb.sym.stdout
+	}
 	mrb.globals.set(mrb, k, v)
+}
+
+// gvAssign is an assignment to a global variable in Ruby code: $stdout takes
+// only what has a #write.
+func (mrb *MrbState) gvAssign(k MrbSym, v Value) error {
+	if (k == mrb.sym.stdout || k == mrb.sym.defout) && !mrb.RespondTo(v, mrb.Intern("write")) {
+		return mrb.errorf(mrb.typeError, "$stdout must have write method, %s given", mrb.ClassName(mrb.ObjClass(v)))
+	}
+	mrb.GVSet(k, v)
+	return nil
 }
 
 // ConstSet sets c::k (mrb_const_set); a class assigned to a constant takes

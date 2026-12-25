@@ -216,6 +216,9 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			pattern = fs
 		}
 	}
+	if exc := patternCompat(mrb, self, pattern); exc != nil {
+		return exc
+	}
 	var re *Regexp
 	mode := "awk"
 	spat := ""
@@ -618,6 +621,23 @@ func (e *encBuf) add(mrb *rt.MrbState, s string, enc rt.Value) rt.MrbValue {
 	}
 	e.ascii = e.ascii && sa
 	e.b.WriteString(s)
+	return nil
+}
+
+// patternCompat is the Encoding::CompatibilityError of a String pattern that
+// self cannot hold, nil if it can. core_ext checks it with cgo.
+func patternCompat(mrb *rt.MrbState, self, pattern rt.Value) rt.MrbValue {
+	if !rt.Pure || !pattern.IsString() || !rt.StrEncoded(self) && !rt.StrEncoded(pattern) {
+		return nil
+	}
+	v, err := rt.Funcall(mrb, mrb.EncodingClass().Value(), "compatible?", self, pattern)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if v.IsNil() {
+		return mrb.Raisef(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"),
+			"incompatible character encodings: %s and %s", encLabel(mrb, strEnc(mrb, self)), encLabel(mrb, strEnc(mrb, pattern)))
+	}
 	return nil
 }
 
@@ -1087,6 +1107,9 @@ func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func stringScan(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args, block := mrb.GetArgsWithIterBlock()
 	arg := args.Item(0)
+	if exc := patternCompat(mrb, self, arg); exc != nil {
+		return exc
+	}
 	r := getRegexp(mrb, arg)
 	if r == nil {
 		return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(arg)))

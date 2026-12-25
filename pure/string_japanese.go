@@ -1,9 +1,6 @@
 package pure
 
 import (
-	"bytes"
-	"unicode/utf8"
-
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
 )
@@ -63,39 +60,4 @@ func japaneseValid(b []byte, flags uint32) bool {
 		b = b[width:]
 	}
 	return true
-}
-
-func (mrb *MrbState) transcodeJapanese(dst Value, target uint32) Value {
-	s := dst.str()
-	source := s.flags & strEncodingMask
-	if source == target || target == strFlagBinary {
-		s.flags = s.flags&^strEncodingMask | target
-		return dst
-	}
-	text := s.b
-	if source&strJapaneseMask != 0 {
-		if !japaneseValid(text, source) {
-			return mrb.Raise(mrb.ClassGetUnder(mrb.EncodingClass(), "InvalidByteSequenceError"),
-				"invalid byte sequence in Japanese string").Value()
-		}
-		var err error
-		text, err = japaneseCodec(source).NewDecoder().Bytes(text)
-		if err != nil || bytes.Contains(text, []byte("\uFFFD")) {
-			return mrb.Raise(mrb.ClassGetUnder(mrb.EncodingClass(), "UndefinedConversionError"),
-				"undefined conversion from Japanese string").Value()
-		}
-	} else if !utf8.Valid(text) {
-		return mrb.Raise(mrb.ClassGetUnder(mrb.EncodingClass(), "InvalidByteSequenceError"),
-			"invalid byte sequence in UTF-8").Value()
-	}
-	if target&strJapaneseMask != 0 {
-		var err error
-		text, err = japaneseCodec(target).NewEncoder().Bytes(text)
-		if err != nil {
-			return mrb.Raise(mrb.ClassGetUnder(mrb.EncodingClass(), "UndefinedConversionError"), err.Error()).Value()
-		}
-	}
-	s.b = text
-	s.flags = s.flags&^(strEncodingMask|strFlagShared) | target
-	return dst
 }

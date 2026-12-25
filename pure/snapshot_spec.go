@@ -108,7 +108,7 @@ func SpecStrEq(mrb *MrbState, recv, other Value) (Value, bool) {
 	if m.special != methodStrEq {
 		return 0, false
 	}
-	return BoolValue(string(recv.str().b) == string(other.str().b)), true
+	return BoolValue(strEqual(recv.str(), other.str())), true
 }
 
 // SpecIntArith performs Fixnum +, -, * when integer operators are not redefined.
@@ -562,6 +562,10 @@ func SpecStrCat(mrb *MrbState, dst, src Value) (Value, bool) {
 	}
 	if dst.Type() == MrbTTString && dst.basic().classID == classIDOf(mrb.stringClass) && !dst.basic().frozen &&
 		src.Type() == MrbTTString && src.basic().classID == classIDOf(mrb.stringClass) {
+		if err := mrb.strTake(dst.str(), src.str()); err != nil {
+			mrb.exc = mrb.errExc(err)
+			return 0, true
+		}
 		dst.str().b = appendBytesSmart(dst.str().b, src.str().b)
 		return dst, true
 	}

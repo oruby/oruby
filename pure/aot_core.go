@@ -665,11 +665,9 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if a.Type() != MrbTTString {
 			return nilValue, mrb.errorf(mrb.typeError, "expected String")
 		}
-		s, err := mrb.objAsString(b)
-		if err != nil {
+		if err := mrb.strCatValue(a.str(), b); err != nil {
 			return nilValue, err
 		}
-		a.str().b = append(a.str().b, s...)
 		return a, nil
 	case AotOpRangeNew:
 		return mrb.RangeNew(a, b, c.Truthy()), nil
@@ -707,8 +705,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		}
 		return BoolValue(a.Type() != MrbTTBreak && mrb.IsKindOf(a, b.class())), nil
 	case AotOpGVSet:
-		mrb.GVSet(sym, a)
-		return a, nil
+		return a, mrb.gvAssign(sym, a)
 	case AotOpArgnumError:
 		return nilValue, mrb.argnumErrorRange(int(a.Int()), int(b.Int()), int(c.Int()))
 	case AotOpRaise:
@@ -1716,7 +1713,7 @@ func (mrb *MrbState) AotStrEq(a, b Value) (bool, bool) {
 	if !mrb.AotIdxOK(AotIdxStrEq, a) || b.Type() != MrbTTString || b.basic().classID != classIDOf(mrb.stringClass) {
 		return false, false
 	}
-	return bytes.Equal(a.str().b, b.str().b), true
+	return strEqual(a.str(), b.str()), true
 }
 
 // AotStrConcatInPlace appends src to dst (String#<<) when dst is an unfrozen

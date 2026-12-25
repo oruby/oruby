@@ -4,7 +4,6 @@
 package pure
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 )
@@ -431,7 +430,7 @@ func (mrb *MrbState) eqValue(a, b Value) (Value, error) {
 		return BoolValue(a.Identical(b)), nil
 	case methodStrEq:
 		if a.Type() == MrbTTString && b.Type() == MrbTTString {
-			return BoolValue(bytes.Equal(a.str().b, b.str().b)), nil
+			return BoolValue(strEqual(a.str(), b.str())), nil
 		}
 	case methodNumEqual:
 		if a.IsInt() && b.IsInt() {

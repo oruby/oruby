@@ -4,7 +4,6 @@
 package pure
 
 import (
-	"bytes"
 	"os"
 	"unsafe"
 )
@@ -909,7 +908,7 @@ func (mrb *MrbState) aotBuiltin1(special uint8, recv, a Value) (Value, bool, err
 		}
 	case methodStrEq:
 		if recv.Type() == MrbTTString && a.Type() == MrbTTString {
-			return BoolValue(bytes.Equal(recv.str().b, a.str().b)), true, nil
+			return BoolValue(strEqual(recv.str(), a.str())), true, nil
 		}
 	}
 	return nilValue, false, nil

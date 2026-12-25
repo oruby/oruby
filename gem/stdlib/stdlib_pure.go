@@ -180,6 +180,7 @@ func init() {
 			panic(err)
 		}
 		rb.LoadRuby(mrb, "<internal:stringio>", src)
+		mrb.DefineStringIOWrite()
 	}
 	// pure-Ruby libraries the cgo build lists in stdlib2.go
 	for _, name := range []string{"matrix", "getoptlong"} {

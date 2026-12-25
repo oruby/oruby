@@ -370,7 +370,7 @@ func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 		return nil, false
 	}
 	rb := raw.basic()
-	if rb.classID != classIDOf(mrb.stringClass) || rb.frozen {
+	if rb.classID != classIDOf(mrb.stringClass) || rb.frozen || rb.flags&strEncodingMask != 0 {
 		return nil, false
 	}
 	rawStr := raw.str()
@@ -562,7 +562,7 @@ func (mrb *MrbState) erbSafeAppend(recv, arg Value) (Value, bool) {
 	if !ok {
 		return 0, false
 	}
-	if arg.Type() != MrbTTString {
+	if arg.Type() != MrbTTString || strOdd(arg.str()) {
 		return 0, false
 	}
 	mrb.erbAppend(raw, arg.str().b)
@@ -583,7 +583,7 @@ func (mrb *MrbState) erbBufAppend(recv, arg Value) (Value, bool) {
 	if arg.IsNil() {
 		return recv, true
 	}
-	if arg.Type() != MrbTTString {
+	if arg.Type() != MrbTTString || strOdd(arg.str()) {
 		return 0, false
 	}
 	acid := arg.basic().classID
@@ -613,7 +613,7 @@ func (mrb *MrbState) erbSafeExprAppend(recv, arg Value) (Value, bool) {
 	if arg.IsNil() {
 		return recv, true
 	}
-	if arg.Type() == MrbTTString {
+	if arg.Type() == MrbTTString && !strOdd(arg.str()) {
 		acid := arg.basic().classID
 		if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
 			mrb.erbAppend(raw, arg.str().b)
@@ -734,7 +734,7 @@ func (mrb *MrbState) AotErbSafeAppendVal(self, recv, arg Value, mid MrbSym, ic *
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK && arg.Type() == MrbTTString {
+	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK && arg.Type() == MrbTTString && !strOdd(arg.str()) {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
 			mrb.erbAppend(raw, arg.str().b)
 			return recv, nil
@@ -814,7 +814,7 @@ func (mrb *MrbState) AotErbAppendDirect(raw *RString, arg Value) bool {
 	if arg.IsNil() {
 		return true
 	}
-	if arg.Type() != MrbTTString {
+	if arg.Type() != MrbTTString || strOdd(arg.str()) {
 		return false
 	}
 	ef := &mrb.erbFast
@@ -841,7 +841,7 @@ func (mrb *MrbState) AotErbAppendVal(self, recv, arg Value, ic *AotIC) (Value, e
 			if arg.IsNil() {
 				return recv, nil
 			}
-			if arg.Type() == MrbTTString {
+			if arg.Type() == MrbTTString && !strOdd(arg.str()) {
 				acid := arg.basic().classID
 				if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
 					mrb.erbAppend(raw, arg.str().b)
@@ -868,7 +868,7 @@ func (mrb *MrbState) AotErbSafeExprAppendVal(self, recv, arg Value, ic *AotIC) (
 			if arg.IsNil() {
 				return recv, nil
 			}
-			if arg.Type() == MrbTTString {
+			if arg.Type() == MrbTTString && !strOdd(arg.str()) {
 				acid := arg.basic().classID
 				if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
 					mrb.erbAppend(raw, arg.str().b)
@@ -1122,7 +1122,7 @@ func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
-	if arg.Type() != MrbTTString {
+	if arg.Type() != MrbTTString || strOdd(arg.str()) {
 		return 0, false
 	}
 	acid := arg.basic().classID
@@ -1229,6 +1229,9 @@ func (mrb *MrbState) erbContentTagString(name, content, options, escapeVal Value
 		case MrbTTString:
 			ccls := mrb.basicClass(content.basic())
 			src := content.str().b
+			if strOdd(content.str()) {
+				return 0, false
+			}
 			if ccls == ef.safeBufCls {
 				if escape && !ef.safeBufIsSafe(mrb, content) {
 					return 0, false // changed since html_safe: Ruby escapes it
@@ -1758,7 +1761,7 @@ func (mrb *MrbState) erbI18nBackendTranslate(recv Value, args []Value) (Value, b
 		return 0, false
 	}
 	res := mrb.StrNewBytes(sb)
-	res.str().flags |= entry.str().flags & strFlagBinary
+	res.str().flags |= entry.str().flags & strEncodingMask
 	return res, true
 }
 

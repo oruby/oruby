@@ -6,9 +6,7 @@
 package pure
 
 import (
-	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/text/encoding/charmap"
 )
@@ -95,26 +93,29 @@ func sbIndex(flags uint32) (int, bool) {
 	return int(flags&strSBIndexMask) >> strSBShift, true
 }
 
-// transcodeName is the name transcoding errors give an encoding: MRI's
-// transcoder names, upper case.
-func transcodeName(flags uint32) string {
-	if i, ok := sbIndex(flags); ok {
-		return strings.ToUpper(sbEncodings[i].name)
-	}
-	if flags&strFlagBinary != 0 {
-		return "ASCII-8BIT"
-	}
-	return "UTF-8"
-}
-
-// encodeOpts are String#encode's invalid:, undef:, replace: and fallback:.
+// encodeOpts are String#encode's options.
 type encodeOpts struct {
 	invalidReplace bool
 	undefReplace   bool
 	replace        []byte
+	replaceEnc     uint32 // replace's encoding flags
 	hasReplace     bool
 	fallback       Value
+	xml            uint8 // xmlText, xmlAttr
+	newline        uint8 // nlUniversal, nlCRLF, nlCR
+	decorated      bool  // xml or newline given
 }
+
+const (
+	xmlText = iota + 1
+	xmlAttr
+)
+
+const (
+	nlUniversal = iota + 1
+	nlCRLF
+	nlCR
+)
 
 func (mrb *MrbState) encodeOptions(opts Value) encodeOpts {
 	var o encodeOpts
@@ -130,184 +131,59 @@ func (mrb *MrbState) encodeOptions(opts Value) encodeOpts {
 	o.invalidReplace = isReplace("invalid")
 	o.undefReplace = isReplace("undef")
 	if v, _ := h.get(mrb, SymbolValue(mrb.Intern("replace"))); v.Type() == MrbTTString {
-		o.replace, o.hasReplace = v.str().b, true
+		o.replace, o.replaceEnc, o.hasReplace = v.str().b, v.str().flags&strEncodingMask, true
 	}
 	if v, _ := h.get(mrb, SymbolValue(mrb.Intern("fallback"))); !v.IsNil() {
 		o.fallback = v
 	}
+	opt := func(key string) Value {
+		v, _ := h.get(mrb, SymbolValue(mrb.Intern(key)))
+		return v
+	}
+	if v := opt("xml"); v.IsSym() {
+		switch mrb.Name(v.Sym()) {
+		case "text":
+			o.xml = xmlText
+		case "attr":
+			o.xml = xmlAttr
+		}
+	}
+	if v := opt("newline"); v.IsSym() {
+		switch mrb.Name(v.Sym()) {
+		case "universal":
+			o.newline = nlUniversal
+		case "crlf":
+			o.newline = nlCRLF
+		case "cr":
+			o.newline = nlCR
+		}
+	}
+	switch {
+	case opt("universal_newline").Truthy():
+		o.newline = nlUniversal
+	case opt("crlf_newline").Truthy():
+		o.newline = nlCRLF
+	case opt("cr_newline").Truthy():
+		o.newline = nlCR
+	}
+	o.decorated = o.xml != 0 || o.newline != 0
 	return o
-}
-
-// sbTranscode converts b from encoding flags src to dst, where one side is
-// single-byte and the other single-byte or UTF-8. ok is false when it
-// raised (mrb.exc is set).
-func (mrb *MrbState) sbTranscode(b []byte, src, dst uint32, o encodeOpts) ([]byte, bool) {
-	si, srcSB := sbIndex(src)
-	di, dstSB := sbIndex(dst)
-	var srcCM, dstCM *charmap.Charmap
-	if srcSB {
-		srcCM = sbEncodings[si].cm
-	}
-	if dstSB {
-		dstCM = sbEncodings[di].cm
-	}
-	srcName, dstName := transcodeName(src), transcodeName(dst)
-	encErr := func(class, msg string) ([]byte, bool) {
-		mrb.Raise(mrb.ClassGetUnder(mrb.EncodingClass(), class), msg)
-		return nil, false
-	}
-	// replacement written in the target encoding: "\uFFFD" for UTF-8,
-	// "?" otherwise, as MRI's rb_econv_set_replacement default
-	replacement := func() []byte {
-		if !o.hasReplace {
-			if dstSB {
-				return []byte("?")
-			}
-			return []byte("\uFFFD")
-		}
-		if !dstSB {
-			return o.replace
-		}
-		out := make([]byte, 0, len(o.replace))
-		for _, r := range string(o.replace) {
-			if r < 0x80 {
-				out = append(out, byte(r))
-			} else if c, ok := dstCM.EncodeRune(r); ok {
-				out = append(out, c)
-			} else {
-				out = append(out, '?')
-			}
-		}
-		return out
-	}
-	fallback := func(key string) ([]byte, bool, bool) {
-		if o.fallback.IsNil() {
-			return nil, false, true
-		}
-		k := mrb.StrNew(key)
-		var v Value
-		var err error
-		if o.fallback.Type() == MrbTTHash {
-			v = mrb.HashGet(o.fallback, k)
-		} else if mrb.RespondTo(o.fallback, mrb.Intern("call")) {
-			v, err = mrb.Funcall(o.fallback, "call", k)
-		} else {
-			v, err = mrb.Funcall(o.fallback, "[]", k)
-		}
-		if err != nil {
-			mrb.RaiseError(err)
-			return nil, false, false
-		}
-		if v.IsNil() {
-			return nil, false, true
-		}
-		if v.Type() != MrbTTString {
-			mrb.Raise(mrb.typeError, "no implicit conversion into String")
-			return nil, false, false
-		}
-		return v.str().b, true, true
-	}
-	out := make([]byte, 0, len(b)+len(b)/4)
-	for i := 0; i < len(b); {
-		var r rune
-		size := 1
-		c := b[i]
-		switch {
-		case c < 0x80:
-			r = rune(c)
-		case srcSB:
-			r = srcCM.DecodeByte(c)
-			if r == utf8.RuneError {
-				if rep, ok, cont := fallback(string(b[i : i+1])); !cont {
-					return nil, false
-				} else if ok {
-					out = append(out, rep...)
-				} else if o.undefReplace {
-					out = append(out, replacement()...)
-				} else {
-					return encErr("UndefinedConversionError",
-						fmt.Sprintf("\"\\x%02X\" from %s to %s", c, srcName, viaUTF8(dstName, dstSB)))
-				}
-				i++
-				continue
-			}
-		default:
-			r, size = utf8.DecodeRune(b[i:])
-			if r == utf8.RuneError && size <= 1 {
-				if o.invalidReplace {
-					out = append(out, replacement()...)
-					i++
-					continue
-				}
-				return encErr("InvalidByteSequenceError", fmt.Sprintf("\"\\x%02X\" on %s", c, srcName))
-			}
-		}
-		i += size
-		if r < 0x80 || !dstSB {
-			out = utf8.AppendRune(out, r)
-			continue
-		}
-		if e, ok := dstCM.EncodeRune(r); ok {
-			out = append(out, e)
-			continue
-		}
-		if rep, ok, cont := fallback(string(r)); !cont {
-			return nil, false
-		} else if ok {
-			out = append(out, rep...)
-		} else if o.undefReplace {
-			out = append(out, replacement()...)
-		} else if srcSB {
-			return encErr("UndefinedConversionError",
-				fmt.Sprintf("U+%04X to %s in conversion from %s to UTF-8 to %s", r, dstName, srcName, dstName))
-		} else {
-			return encErr("UndefinedConversionError", fmt.Sprintf("U+%04X from UTF-8 to %s", r, dstName))
-		}
-	}
-	return out, true
-}
-
-// viaUTF8 names the target of a failed single-byte decode: MRI's message
-// for a single-byte to single-byte conversion stops at UTF-8.
-func viaUTF8(dstName string, dstSB bool) string {
-	if dstSB {
-		return "UTF-8"
-	}
-	return dstName
 }
 
 // scrubUTF8 replaces each invalid byte of b, for encode to its own UTF-8
 // with invalid: :replace.
 func scrubUTF8(b, rep []byte) []byte {
 	out := make([]byte, 0, len(b))
-	for i := 0; i < len(b); {
-		r, size := utf8.DecodeRune(b[i:])
-		if r == utf8.RuneError && size <= 1 {
+	for len(b) > 0 {
+		_, n, st := encDecode(b, 0)
+		if st != encOK {
 			out = append(out, rep...)
-			i++
-			continue
+		} else {
+			out = append(out, b[:n]...)
 		}
-		out = append(out, b[i:i+size]...)
-		i += size
+		b = b[n:]
 	}
 	return out
-}
-
-// strResultEnc is the encoding flags of a String made from x's and y's
-// bytes: theirs when they agree, else the one that is not ASCII only, as
-// rb_enc_compatible picks it (pure raises no incompatibility: x's wins).
-func strResultEnc(x, y *RString) uint32 {
-	xe, ye := x.flags&strEncodingMask, y.flags&strEncodingMask
-	if xe == ye {
-		return xe
-	}
-	if bytesASCII(y.b) {
-		return xe
-	}
-	if bytesASCII(x.b) {
-		return ye
-	}
-	return xe
 }
 
 func bytesASCII(b []byte) bool {

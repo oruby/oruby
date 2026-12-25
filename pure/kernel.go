@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 func (mrb *MrbState) initKernel() {
@@ -32,6 +33,37 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "print", kernelPrint, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "printf", kernelPrintf, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "p", kernelP, ArgsAny())
+	mrb.DefineModuleFunctionV(k, "putc", func(mrb *MrbState, _ Value) Value {
+		c := mrb.GetArgsFirst()
+		b := []byte{0}
+		if c.Type() == MrbTTString {
+			b = c.str().b
+			_, n := utf8.DecodeRune(b)
+			b = b[:n]
+		} else {
+			n, err := mrb.convertType(c, MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			b[0] = byte(n.Int())
+		}
+		if err := mrb.writeOut(b); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return c
+	}, ArgsReq(1))
+	// Kernel#pp loads pp.rb, which defines the real one (MRI's prelude.rb)
+	mrb.DefineModuleFunctionV(k, "pp", func(mrb *MrbState, self Value) Value {
+		args := append([]Value(nil), mrb.GetArgs()...)
+		if _, err := mrb.Require("pp"); err != nil {
+			return mrb.RaiseError(err)
+		}
+		v, err := mrb.FuncallArgv(self, mrb.Intern("pp"), args, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsAny())
 	mrb.DefineModuleFunctionV(k, "raise", kernelRaise, ArgsOpt(3)|ArgsKey(1, false))
 	mrb.DefineModuleFunctionV(k, "fail", kernelRaise, ArgsOpt(3)|ArgsKey(1, false))
 	mrb.DefineModuleFunctionV(k, "block_given?", kernelBlockGiven, ArgsNone())
@@ -1259,10 +1291,16 @@ func kernelMethodRecursiveP(mrb *MrbState, self Value) Value {
 	return falseValue
 }
 
-func (mrb *MrbState) writeOut(b []byte) {
-	if mrb.Stdout != nil {
-		mrb.Stdout.Write(b)
+// writeOut writes b to $stdout (its #write unless it is STDOUT).
+func (mrb *MrbState) writeOut(b []byte) error {
+	if out := mrb.GVGet(mrb.sym.stdout); !out.IsNil() && out != mrb.constGetOpt(mrb.objectClass, mrb.sym.stdoutConst) {
+		_, err := mrb.Funcall(out, "write", mrb.StrNewBytes(b))
+		return err
 	}
+	if mrb.Stdout != nil {
+		_, _ = mrb.Stdout.Write(b)
+	}
+	return nil
 }
 
 func kernelPuts(mrb *MrbState, self Value) Value {
@@ -1299,7 +1337,9 @@ func kernelPuts(mrb *MrbState, self Value) Value {
 			return mrb.RaiseError(err)
 		}
 	}
-	mrb.writeOut(buf.Bytes())
+	if err := mrb.writeOut(buf.Bytes()); err != nil {
+		return mrb.RaiseError(err)
+	}
 	return nilValue
 }
 
@@ -1360,7 +1400,9 @@ func kernelPrint(mrb *MrbState, self Value) Value {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		mrb.writeOut(s)
+		if err := mrb.writeOut(s); err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
 	return nilValue
 }
@@ -1372,7 +1414,9 @@ func kernelP(mrb *MrbState, self Value) Value {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		mrb.writeOut([]byte(s + "\n"))
+		if err := mrb.writeOut([]byte(s + "\n")); err != nil {
+			return mrb.RaiseError(err)
+		}
 	}
 	switch len(args) {
 	case 0:
@@ -1653,7 +1697,9 @@ func kernelPrintf(mrb *MrbState, _ Value) Value {
 		return mrb.RaiseError(err)
 	}
 	if output.IsNil() && !explicitOutput {
-		mrb.writeOut([]byte(text))
+		if err := mrb.writeOut([]byte(text)); err != nil {
+			return mrb.RaiseError(err)
+		}
 	} else if _, err := mrb.Funcall(output, "write", mrb.StrNew(text)); err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -1669,7 +1715,46 @@ func kernelFormat(mrb *MrbState, self Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	return mrb.StrNew(text)
+	enc, err := mrb.formatEnc(args)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	v := mrb.StrNew(text)
+	v.str().flags |= enc
+	return v
+}
+
+// formatEnc is the encoding of what format makes of args: the format's, or
+// that of a String argument that is not ASCII.
+func (mrb *MrbState) formatEnc(args []Value) (uint32, error) {
+	acc := *args[0].str()
+	acc.flags &= strEncodingMask
+	take := func(v Value) error {
+		if v.Type() != MrbTTString || acc.flags == 0 && v.str().flags&strEncodingMask == 0 && bytesASCII(acc.b) {
+			if v.Type() == MrbTTString && !bytesASCII(v.str().b) {
+				acc.b = v.str().b
+			}
+			return nil
+		}
+		return mrb.strJoinTake(&acc, v.str())
+	}
+	inspects := bytes.Contains(acc.b, []byte("p")) // %p writes ASCII for other encodings
+	for _, a := range args[1:] {
+		var err error
+		if a.Type() == MrbTTHash {
+			for _, e := range a.hash().ents {
+				if err = take(e.v); err != nil {
+					break
+				}
+			}
+		} else {
+			err = take(a)
+		}
+		if err != nil && !inspects {
+			return 0, err
+		}
+	}
+	return acc.flags, nil
 }
 
 var integerFormatDirective = regexp.MustCompile(`%%|%[+\-# 0-9.*\[\]]*i`)
@@ -1980,11 +2065,7 @@ func kernelCaller(mrb *MrbState, _ Value) Value {
 	}
 	out := make([]Value, len(frames))
 	for i, f := range frames {
-		if f.label == "" {
-			out[i] = mrb.StrNew(fmt.Sprintf("%s:%d", f.file, f.line))
-		} else {
-			out[i] = mrb.StrNew(fmt.Sprintf("%s:%d:in '%s'", f.file, f.line, f.label))
-		}
+		out[i] = mrb.StrNew(callerLine(f))
 	}
 	return mrb.aryValue(out)
 }

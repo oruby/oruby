@@ -302,6 +302,17 @@ func ioReadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 
+	if rt.Pure && !hasLength {
+		enc, err := gemIO.ReadEncOf(mrb, opts)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		ret, err := enc.Apply(mrb, mrb.StrNew(string(enc.SkipBOM(buf[:n]))).Value())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return ret
+	}
 	ret := mrb.StrNew(string(buf[:n]))
 	if hasLength {
 		if mrb.RespondTo(ret, mrb.Intern("force_encoding")) {

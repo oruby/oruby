@@ -8,7 +8,6 @@
 package pure
 
 import (
-	"bytes"
 	"cmp"
 	"slices"
 	"sort"
@@ -96,7 +95,7 @@ func (mrb *MrbState) cmpTyped(kind cmpKindT, a, b Value) int {
 		}
 		return 0
 	case cmpStr:
-		return bytes.Compare(a.str().b, b.str().b)
+		return strCompare(a.str(), b.str())
 	case cmpSym:
 		return strings.Compare(mrb.Name(a.Sym()), mrb.Name(b.Sym()))
 	}

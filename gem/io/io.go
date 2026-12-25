@@ -555,15 +555,35 @@ func ioSReadlines(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return raiseOpenErr(mrb, err)
 	}
 
+	enc, err := ReadEncOf(mrb, mrb.KeywordArgs().Value())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
 	ret := mrb.AryNewCapa(15)
-	for reader.Scan() {
-		rt.AryPush(mrb, ret.Value(), mrb.StrNew(reader.Text()))
+	for first := true; reader.Scan(); first = false {
+		line, err := lineOf(mrb, enc, reader, first)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		rt.AryPush(mrb, ret.Value(), line)
 	}
 	if closer != nil {
 		_ = closer.Close()
 	}
 
 	return ret
+}
+
+// lineOf is the line r scanned, in the encoding enc.
+func lineOf(mrb *rt.MrbState, enc ReadEnc, r *bufio.Scanner, first bool) (rt.Value, error) {
+	if !rt.Pure {
+		return mrb.StrNew(r.Text()).Value(), nil
+	}
+	b := r.Bytes()
+	if first {
+		b = enc.SkipBOM(b)
+	}
+	return enc.Apply(mrb, mrb.StrNew(string(b)).Value())
 }
 
 func ioForeach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -575,13 +595,21 @@ func ioForeach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return raiseOpenErr(mrb, err)
 	}
 
+	enc, err := ReadEncOf(mrb, kwargs.Value())
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
 	lines := mrb.AryNewCapa(15)
-	for reader.Scan() {
-		if block.IsNil() {
-			rt.AryPush(mrb, lines.Value(), mrb.StrNew(reader.Text()))
+	for first := true; reader.Scan(); first = false {
+		line, err := lineOf(mrb, enc, reader, first)
+		if err == nil && block.IsNil() {
+			rt.AryPush(mrb, lines.Value(), line)
 			continue
 		}
-		if _, err := rt.Yield1(mrb, block, mrb.StrNew(reader.Text())); err != nil {
+		if err == nil {
+			_, err = rt.Yield1(mrb, block, line)
+		}
+		if err != nil {
 			if closer != nil {
 				_ = closer.Close()
 			}

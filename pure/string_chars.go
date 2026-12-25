@@ -56,7 +56,16 @@ func (c charSpan) off(i int) int {
 // strCharSpan is v's characters: a binary string's are its bytes
 func strCharSpan(v Value) charSpan {
 	b := v.str().b
-	if StrBinary(v) {
+	if flags := v.str().flags; flags&strEncodingMask != 0 {
+		if strWide(flags) || flags&strJapaneseMask != 0 && !bytesASCII(b) {
+			offs := make([]int, 0, len(b)/2+1)
+			for i := 0; i < len(b); {
+				offs = append(offs, i)
+				_, n, _ := encDecode(b[i:], flags)
+				i += n
+			}
+			return charSpan{b: b, offs: append(offs, len(b))}
+		}
 		return charSpan{b: b}
 	}
 	return newCharSpan(b)

@@ -256,7 +256,7 @@ func init() {
 					return sockFail(mrb, err)
 				}
 				s.eof = true
-				return mrb.BytesValue(b)
+				return mrb.StrNewBinaryOwned(b)
 			}
 			buf := make([]byte, n)
 			var readN int
@@ -269,7 +269,7 @@ func init() {
 			if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 				return sockFail(mrb, err)
 			}
-			return mrb.BytesValue(buf[:readN])
+			return mrb.StrNewBinaryOwned(buf[:readN])
 		}, mrb.ArgsOpt(2))
 		readPartialFn := func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			s := getSock(self)
@@ -291,7 +291,7 @@ func init() {
 			if err != nil && err != io.EOF {
 				return sockFail(mrb, err)
 			}
-			return mrb.BytesValue(buf[:readN])
+			return mrb.StrNewBinaryOwned(buf[:readN])
 		}
 		basicSock.DefineMethod("readpartial", readPartialFn, mrb.ArgsArg(1, 1))
 		basicSock.DefineMethod("sysread", readPartialFn, mrb.ArgsArg(1, 1))
@@ -358,7 +358,7 @@ func init() {
 			if err != nil && err != io.EOF {
 				return sockFail(mrb, err)
 			}
-			data := mrb.BytesValue(buf[:readN])
+			data := mrb.StrNewBinaryOwned(buf[:readN])
 			if !bufVal.IsNil() {
 				_, _ = mrb.Funcall(bufVal, "replace", data)
 				return bufVal
@@ -460,7 +460,7 @@ func init() {
 			if err != nil && err != io.EOF {
 				return sockFail(mrb, err)
 			}
-			return mrb.BytesValue(line)
+			return mrb.StrNewBinaryOwned(line)
 		}, mrb.ArgsOpt(2))
 		writeFn := func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			s := getSock(self)
@@ -922,7 +922,7 @@ func init() {
 			buf[1] = 2 // AF_INET
 			binary.BigEndian.PutUint16(buf[2:4], port)
 			copy(buf[4:8], ip.To4())
-			return mrb.BytesValue(buf)
+			return mrb.StrNewBinaryOwned(buf)
 		}, mrb.ArgsReq(2))
 		sockCls.DefineClassMethod("unpack_sockaddr_in", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			b := mrb.GetArgsFirst().Bytes()

@@ -2026,6 +2026,21 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		rt.SetIV(mrb, self, "@internal_encoding", intEnc)
 	}
 
+	if rt.Pure {
+		// "BOM|": a file read from its start is read after its mark
+		spec := modeStr
+		if !optHash.IsNil() {
+			if v := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("encoding")), mrb.NilValue()); v.IsString() {
+				spec += ":" + v.String()
+			}
+		}
+		if strings.Contains(strings.ToUpper(spec), ":BOM|") {
+			var mark [3]byte
+			if n, _ := f.ReadAt(mark[:], 0); n == 3 && string(mark[:]) == "\uFEFF" {
+				_, _ = f.Seek(3, 0)
+			}
+		}
+	}
 	mrb.DataSetInterface(self, f)
 	return self
 }

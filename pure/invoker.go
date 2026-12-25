@@ -4,8 +4,6 @@
 
 package pure
 
-import "bytes"
-
 // invoker runs the method a call site has cached, for a receiver whose
 // class matched the cache. It takes the place of vmSendFrom and returns the
 // same loop status.
@@ -716,7 +714,7 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 	case methodStrEq:
 		// a non-String argument may answer through to_str (strEqOther)
 		if o := regs[ra+1]; recv.Type() == MrbTTString && o.Type() == MrbTTString {
-			return BoolValue(bytes.Equal(recv.str().b, o.str().b)), true
+			return BoolValue(strEqual(recv.str(), o.str())), true
 		}
 	case methodAryEmptyP:
 		if recv.Type() == MrbTTArray {

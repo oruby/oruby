@@ -37,6 +37,19 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 
 	codepoints := func(mrb *MrbState, self Value) ([]Value, bool) {
 		b := self.str().b
+		if flags := self.str().flags; strWide(flags) {
+			var out []Value
+			for len(b) > 0 {
+				r, n, st := encDecode(b, flags)
+				if st != encOK {
+					mrb.Raisef(mrb.argumentError, "invalid byte sequence in %s", strEncName(flags))
+					return nil, false
+				}
+				out = append(out, IntValue(int64(r)))
+				b = b[n:]
+			}
+			return out, true
+		}
 		if StrBinary(self) {
 			out := make([]Value, len(b))
 			for i, c := range b {
@@ -128,6 +141,9 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 			return mrb.Raisef(mrb.indexError, "index %d out of string", orig)
 		}
 		rs := self.str()
+		if err := mrb.strTake(rs, other.str()); err != nil {
+			return mrb.RaiseError(err)
+		}
 		rs.ensureUnshared()
 		at := cs.off(idx)
 		ob := other.str().b

@@ -4,9 +4,9 @@
 package pure
 
 import (
-	"math/bits"
 	"encoding/binary"
 	"math"
+	"math/bits"
 	"strings"
 	"unsafe"
 )
@@ -45,10 +45,10 @@ type RHash struct {
 	kind       uint8
 	// scans counts lookups by scanning in a Symbol, Integer or String Hash
 	// past hashScanMax without an index (see hashIndexAt)
-	scans uint8
-	ix    *hashIndex // nil for a small Symbol, Integer or String Hash
-	ifnone     Value
-	defProc    *RProc
+	scans   uint8
+	ix      *hashIndex // nil for a small Symbol, Integer or String Hash
+	ifnone  Value
+	defProc *RProc
 }
 
 // hashIndex is the part of a Hash only a large or mixed one uses, apart so
@@ -202,11 +202,15 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		}
 		return hashKey{tt: kt, n: math.Float64bits(f)}, true
 	case MrbTTString:
-		b := k.str().b
-		if !copyStr {
-			return hashKey{tt: kt, s: strUnsafeKey(b)}, true
+		// the encoding is part of the key where the bytes alone do not tell
+		s, n := k.str(), uint64(0)
+		if s.flags&strEncodingMask != 0 && strOdd(s) {
+			n = uint64(s.flags & strEncodingMask)
 		}
-		return hashKey{tt: kt, s: string(b)}, true
+		if !copyStr {
+			return hashKey{tt: kt, n: n, s: strUnsafeKey(s.b)}, true
+		}
+		return hashKey{tt: kt, n: n, s: string(s.b)}, true
 	case MrbTTBigInt:
 		return hashKey{tt: kt, s: k.bigint().b.String()}, true
 	case MrbTTRational:
@@ -437,8 +441,8 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 		h.noteScan()
 		return h.findNum(k)
 	case hashStrs:
-		if k.Type() != MrbTTString {
-			return -1
+		if k.Type() != MrbTTString || strOdd(k.str()) {
+			return -1 // hashStrs has no key that strOdd is true of
 		}
 		h.noteScan()
 		return h.findStr(k)
@@ -640,7 +644,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 			h.buildIndex()
 		}
 		return
-	case k.Type() == MrbTTString && (h.kind == hashStrs || h.kind == hashEmpty):
+	case k.Type() == MrbTTString && (h.kind == hashStrs || h.kind == hashEmpty) && !strOdd(k.str()):
 		if i := h.findStr(k); i >= 0 {
 			h.ents[i].v = v
 			return

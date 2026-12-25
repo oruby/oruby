@@ -72,6 +72,15 @@ func aryPack(mrb *MrbState, self Value) Value {
 		return v, true
 	}
 
+	// the result's encoding (enc_info of pack.c): US-ASCII while there is
+	// only base64 and the like, UTF-8 when a U comes first, else binary
+	const (
+		packASCII = iota
+		packUTF8
+		packBinary
+	)
+	encInfo := packASCII
+
 	for i := 0; i < len(fmtStr); {
 		ch := fmtStr[i]
 		i++
@@ -83,6 +92,15 @@ func aryPack(mrb *MrbState, self Value) Value {
 				i++
 			}
 			continue
+		}
+		switch ch {
+		case 'U':
+			if encInfo == packASCII {
+				encInfo = packUTF8
+			}
+		case 'm', 'M', 'u':
+		default:
+			encInfo = packBinary
 		}
 
 		// Parse modifiers (<, >, !, _)
@@ -439,11 +457,16 @@ func aryPack(mrb *MrbState, self Value) Value {
 
 	if buf != nil {
 		buf.b = out
-		buf.flags |= strFlagBinary
+		buf.flags &^= strFlagShared
+		if encInfo != packBinary {
+			buf.flags &^= strEncodingMask
+		}
 		return buf.Value()
 	}
 	res := mrb.StrNewBytes(out)
-	res.basic().flags |= strFlagBinary
+	if encInfo == packBinary {
+		res.basic().flags |= strFlagBinary
+	}
 	return res
 }
 

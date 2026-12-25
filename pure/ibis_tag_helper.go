@@ -71,7 +71,7 @@ func tagNameBytes(mrb *MrbState, v Value) ([]byte, bool) {
 	case MrbTTSymbol:
 		return []byte(mrb.Name(v.Sym())), true
 	case MrbTTString:
-		if v.basic().classID == classIDOf(mrb.stringClass) {
+		if v.basic().classID == classIDOf(mrb.stringClass) && !strOdd(v.str()) {
 			return v.str().b, true
 		}
 	}
@@ -109,6 +109,9 @@ func appendTagAttrValue(mrb *MrbState, dst *[]byte, v Value, escape bool, safeBu
 	case MrbTTString:
 		cls := mrb.basicClass(v.basic())
 		src := v.str().b
+		if strOdd(v.str()) {
+			return false
+		}
 		if safeBufCls != nil && cls == safeBufCls {
 			if escape && !mrb.erbFast.safeBufIsSafe(mrb, v) {
 				return false // changed since html_safe: Ruby escapes it
@@ -440,6 +443,9 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 			case MrbTTString:
 				ccls := m.basicClass(content.basic())
 				src := content.str().b
+				if strOdd(content.str()) {
+					return fallback()
+				}
 				if ccls == ef.safeBufCls {
 					buf = append(buf, src...)
 				} else if ccls == m.stringClass {

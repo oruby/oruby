@@ -37,7 +37,7 @@ func ioEachLine(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			}
 			return mrb.RaiseError(err)
 		}
-		mrb.Yield(block, mrb.StrNew(string(line)))
+		mrb.Yield(block, readStr(mrb, self, string(line)))
 		if rt.HasExc(mrb) {
 			return mrb.RaiseError(mrb.Err())
 		}

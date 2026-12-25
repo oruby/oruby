@@ -21,7 +21,6 @@
 package pure
 
 import (
-	"bytes"
 	"math/big"
 )
 
@@ -248,7 +247,7 @@ func (c *enumCmp) cmp(a, b Value) (Value, error) {
 		return IntValue(0), nil
 	case a.Type() == MrbTTString && b.Type() == MrbTTString && c.strOK &&
 		a.str().classID == classIDOf(mrb.stringClass) && b.str().classID == classIDOf(mrb.stringClass):
-		return IntValue(int64(bytes.Compare(a.str().b, b.str().b))), nil
+		return IntValue(int64(strCompare(a.str(), b.str()))), nil
 	}
 	return mrb.FuncallArgv(a, mrb.sym.cmp, []Value{b}, nil)
 }
@@ -301,7 +300,7 @@ func (mrb *MrbState) enumEq(v, other Value) (bool, error) {
 	case MrbTTString:
 		if other.Type() == MrbTTString {
 			if m, _ := mrb.FindMethod(mrb.ClassOf(v), mrb.sym.eq); !m.rubyCode() {
-				return bytes.Equal(v.str().b, other.str().b), nil
+				return strEqual(v.str(), other.str()), nil
 			}
 		}
 	}

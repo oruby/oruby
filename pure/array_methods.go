@@ -4,7 +4,6 @@
 package pure
 
 import (
-	"bytes"
 	"math"
 	"math/big"
 	"sort"
@@ -429,7 +428,12 @@ func (mrb *MrbState) initArray() {
 		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
 			sepb = a[0].str().b
 		}
-		if v, ok := mrb.joinStrings(self.ary().a, sepb); ok {
+		var enc RString // the joined String's encoding, as far as known
+		var sepStr *RString
+		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
+			sepStr = a[0].str()
+		}
+		if v, ok := mrb.joinStrings(self.ary().a, sepb, sepStr); ok {
 			return v
 		}
 		sep := string(sepb)
@@ -454,11 +458,22 @@ func (mrb *MrbState) initArray() {
 					continue
 				}
 				if !first {
+					if sepStr != nil {
+						if err := mrb.strJoinTake(&enc, sepStr); err != nil {
+							return err
+						}
+					}
 					sb.WriteString(sep)
 				}
-				first = false
-				s, err := mrb.objAsString(e)
+				s, e2, err := mrb.objAsStringEnc(e)
 				if err != nil {
+					return err
+				}
+				if first {
+					enc.flags = e2
+				}
+				first = false
+				if err := mrb.strJoinTake(&enc, &RString{RBasic: RBasic{flags: e2}, b: s}); err != nil {
 					return err
 				}
 				sb.Write(s)
@@ -468,7 +483,9 @@ func (mrb *MrbState) initArray() {
 		if err := join(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		return mrb.StrNew(sb.String())
+		v := mrb.StrNew(sb.String())
+		v.str().flags |= enc.flags & strEncodingMask
+		return v
 	}, ArgsOpt(1))
 	inspect := func(mrb *MrbState, self Value) Value {
 		if !mrb.inspectPush(self.basic()) {
@@ -1541,7 +1558,7 @@ func (mrb *MrbState) initArray() {
 			if other.Type() == MrbTTString {
 				m, _ := mrb.FindMethod(mrb.ClassOf(v), mrb.sym.eq)
 				if !m.rubyCode() {
-					return BoolValue(bytes.Equal(v.str().b, other.str().b))
+					return BoolValue(strEqual(v.str(), other.str()))
 				}
 			}
 		}
@@ -1598,7 +1615,15 @@ func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
 		return nilValue
 	}
 	if blk.IsNil() {
-		return mrb.Raise(mrb.notImpError, "Enumerator is not ported yet")
+		name := "index"
+		if rev {
+			name = "rindex"
+		}
+		v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern(name)))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
 	}
 	for k := 0; k < len(a); k++ {
 		i := k
@@ -2000,13 +2025,20 @@ func aryFlatten(mrb *MrbState, items []Value, depth int, seen map[*RArray]bool) 
 
 // joinStrings is Array#join of elements that are all Strings: the result
 // is built once at its size, with no builder, closure or seen list.
-func (mrb *MrbState) joinStrings(elems []Value, sep []byte) (Value, bool) {
-	n := 0
+func (mrb *MrbState) joinStrings(elems []Value, sep []byte, sepStr *RString) (Value, bool) {
+	n, odd := 0, uint32(0)
+	if sepStr != nil {
+		odd = sepStr.flags
+	}
 	for _, e := range elems {
 		if e.Type() != MrbTTString {
 			return nilValue, false
 		}
+		odd |= e.str().flags
 		n += len(e.str().b)
+	}
+	if odd&strEncodingMask != 0 {
+		return nilValue, false // Array#join works out the encoding
 	}
 	if len(elems) > 1 {
 		n += len(sep) * (len(elems) - 1)
@@ -2058,7 +2090,7 @@ func (mrb *MrbState) arySmallPlain(x, y []Value) bool {
 // arySmallHas reports whether vs has an element eql to v (arySmallPlain).
 func arySmallHas(vs []Value, v Value) bool {
 	for _, o := range vs {
-		if o == v || v.Type() == MrbTTString && o.Type() == MrbTTString && bytes.Equal(o.str().b, v.str().b) {
+		if o == v || v.Type() == MrbTTString && o.Type() == MrbTTString && strEqual(o.str(), v.str()) {
 			return true
 		}
 	}

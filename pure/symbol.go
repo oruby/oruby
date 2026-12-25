@@ -145,7 +145,7 @@ type knownSyms struct {
 	aref, aset, add, sub, mul, div, eq, neq, lt, le, gt, ge     MrbSym
 	eqq, cmp, orubyCaseEqual                                    MrbSym
 	hash, eqlP, toA, coerce, inherited, exception, new, errinfo MrbSym
-	uminus, lastMatch, toS                                      MrbSym
+	uminus, lastMatch, toS, stdout, defout, stdoutConst         MrbSym
 	definedIvar                                                 MrbSym
 	anonKwrest, anonRest                                        MrbSym
 	methodAdded, singletonMethodAdded                           MrbSym
@@ -164,7 +164,7 @@ func (k *knownSyms) intern(t *SymbolTable) {
 		eqq: t.Intern("==="), cmp: t.Intern("<=>"), orubyCaseEqual: t.Intern("__oruby_case_equal"),
 		hash: t.Intern("hash"), eqlP: t.Intern("eql?"), toA: t.Intern("to_a"), coerce: t.Intern("coerce"),
 		inherited: t.Intern("inherited"), exception: t.Intern("exception"), new: t.Intern("new"),
-		errinfo: t.Intern("$!"), uminus: t.Intern("-@"), lastMatch: t.Intern("$~"), toS: t.Intern("to_s"),
+		errinfo: t.Intern("$!"), uminus: t.Intern("-@"), lastMatch: t.Intern("$~"), stdout: t.Intern("$stdout"), defout: t.Intern("$>"), stdoutConst: t.Intern("STDOUT"), toS: t.Intern("to_s"),
 		definedIvar: t.Intern("__defined_ivar?"), anonKwrest: t.Intern("**"), anonRest: t.Intern("*"),
 	}
 }

@@ -160,10 +160,9 @@ func strSucc(src []byte, chars bool) []byte {
 func (mrb *MrbState) initStringSucc(sc *RClass) {
 	succ := func(mrb *MrbState, self Value) Value {
 		b := strSucc(self.str().b, !StrBinary(self))
-		if StrBinary(self) {
-			return mrb.StrNewBinaryOwned(b)
-		}
-		return mrb.StrNewOwned(b)
+		v := mrb.StrNewOwned(b)
+		v.str().flags |= self.str().flags & strEncodingMask
+		return v
 	}
 	succBang := func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {

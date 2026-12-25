@@ -234,7 +234,7 @@ func (mrb *MrbState) eql(a, b Value) bool {
 	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger:
 		return false // a.Identical(b) was already false above
 	case MrbTTString:
-		return string(a.str().b) == string(b.str().b)
+		return strEqual(a.str(), b.str())
 	case MrbTTArray:
 		x, y := a.ary().a, b.ary().a
 		if len(x) != len(y) {
@@ -342,22 +342,28 @@ func (mrb *MrbState) typeNameForError(v Value) string {
 
 // objAsString is the to_s of string interpolation (mrb_obj_as_string).
 func (mrb *MrbState) objAsString(v Value) ([]byte, error) {
+	b, _, err := mrb.objAsStringEnc(v)
+	return b, err
+}
+
+// objAsStringEnc is objAsString and the String's encoding flags.
+func (mrb *MrbState) objAsStringEnc(v Value) (b []byte, enc uint32, err error) {
 	if v.Type() == MrbTTString {
-		return v.str().b, nil
+		return v.str().b, v.str().flags & strEncodingMask, nil
 	}
 	mid := mrb.sym.toS
 	method, owner := mrb.FindMethod(mrb.ClassOf(v), mid)
 	if v.IsSym() && method.special == methodSymName && mrb.exc == nil {
-		return mrb.fstring(mrb.Name(v.Sym())).str().b, nil
+		return mrb.fstring(mrb.Name(v.Sym())).str().b, 0, nil
 	}
 	r, err := mrb.callFoundMethod(v, mid, method, owner, nil, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if r.Type() == MrbTTString {
-		return r.str().b, nil
+		return r.str().b, r.str().flags & strEncodingMask, nil
 	}
-	return []byte(mrb.anyToS(v)), nil
+	return []byte(mrb.anyToS(v)), 0, nil
 }
 
 // ToS returns v.to_s as a Go string.
