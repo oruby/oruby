@@ -490,6 +490,20 @@ func getFile(mrb *rt.MrbState, self rt.Value) (*os.File, error) {
 	if f, ok := mrb.Data(self).(*os.File); ok {
 		return f, nil
 	}
+	if rt.Pure {
+		// IO.popen's: the pipe it reads, else the one it writes
+		if p, ok := mrb.Data(self).(interface {
+			ReadFile() *os.File
+			WriteFile() *os.File
+		}); ok {
+			if f := p.ReadFile(); f != nil {
+				return f, nil
+			}
+			if f := p.WriteFile(); f != nil {
+				return f, nil
+			}
+		}
+	}
 	return nil, rt.EError("IOError", "IO stream is not a file")
 }
 
@@ -590,6 +604,10 @@ func ioInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if fd := Fileno(f); fd >= 0 {
 				what = fmt.Sprintf("fd %d", fd)
 			}
+		}
+	} else if rt.Pure {
+		if f, err := getFile(mrb, self); err == nil && !isClosed(mrb, self) {
+			what = fmt.Sprintf("fd %d", RawFd(f))
 		}
 	}
 	if isClosed(mrb, self) {

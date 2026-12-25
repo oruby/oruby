@@ -113,7 +113,13 @@ func sigTrapPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			prev = pure.NilValue()
 		}
 	}
+	// only this map holds the handler: it is a root while it is in it
+	mrb.GCRegister(cmd)
 	hs[signo] = cmd
+	if ok {
+		mrb.GCProtect(prev)
+		mrb.GCUnregister(prev)
+	}
 	return prev
 }
 

@@ -219,7 +219,7 @@ func (mrb *MrbState) initObject() {
 		}
 		if t := mrb.basicIV(self.basic()); t != nil {
 			if v, ok := t.del(mrb, sym); ok {
-				return v
+				return mrb.takenOut(v)
 			}
 		}
 		return mrb.RaiseError(mrb.errorf(mrb.nameError, "instance variable %s not defined", mrb.Name(sym)))

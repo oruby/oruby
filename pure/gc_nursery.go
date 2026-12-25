@@ -179,6 +179,9 @@ func (mrb *MrbState) resetNurseryState() {
 			if _, ok := d.Data.(GCLeaf); ok {
 				continue
 			}
+			if _, ok := d.Data.(*weakKeyMap); ok {
+				continue // has a write barrier
+			}
 			if _, ok := d.Data.(gcMarker); ok {
 				mrb.oldDataMarker = append(mrb.oldDataMarker, id)
 			} else if _, ok := d.Data.(GCMarker); ok {
@@ -820,6 +823,20 @@ func (mrb *MrbState) MinorGC() {
 		}
 	}
 	mrb.nurseryWeakFstrings = keepWeak
+
+	if len(mrb.weakTables) > 0 {
+		mrb.sweepWeakTables(func(v Value) bool {
+			if v == 0 || v&7 != 0 || uint16(v>>52) != sid {
+				return false
+			}
+			id := uint32(v >> 8)
+			if id < start {
+				return false
+			}
+			rel := id - start
+			return id >= n || mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0
+		}, true)
+	}
 
 	// Two-phase nursery sweep keeping nurseryStart fixed:
 	// 1) Trim trailing dead/nil slots.

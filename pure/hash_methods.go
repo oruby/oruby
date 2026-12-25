@@ -334,7 +334,7 @@ func (mrb *MrbState) initHash() {
 		}
 		v, found := self.hash().delete(mrb, key)
 		if found {
-			return v
+			return mrb.takenOut(v)
 		}
 		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 			r, err := mrb.Yield(b, key)
@@ -347,7 +347,7 @@ func (mrb *MrbState) initHash() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(hc, "__delete", func(mrb *MrbState, self Value) Value {
 		v, _ := self.hash().delete(mrb, mrb.GetArgsFirst())
-		return v
+		return mrb.takenOut(v)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(hc, "shift", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {

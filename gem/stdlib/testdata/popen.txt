@@ -1,0 +1,88 @@
+string: ["hi\n", 0, Process::Status, true]
+shell: ["a\n", 3]
+array: "a  b $HOME\n"
+argv0: "myname\n"
+array one: Errno::ENOENT: No such file or directory - echo hi
+env: "1\n"
+env array: "2\n"
+env both: "11\n"
+env unset: "[]\n"
+chdir: "/usr\n"
+chdir array: "/usr\n"
+chdir missing: Errno::ENOENT: No such file or directory - chdir
+missing: Errno::ENOENT: No such file or directory - nonexistent-popen-x
+missing args: Errno::ENOENT: No such file or directory - nonexistent-popen-x
+missing status: 127
+missing shell: ""
+w: [2, 2]
+w out: 7
+w read: IOError: not opened for reading
+r write: IOError: not opened for writing
+r+: "a\n"
+r+ talk: ["a\n", "b\n"]
+r+ close_read: IOError
+r+ both: [false, true, 0]
+r+ write closed: IOError: not opened for writing
+w+: "q"
+close_write r: nil
+close_read r: [true, 4]
+close_write w: [nil, true, 3]
+pos: Errno::ESPIPE: Illegal seek
+inspect: ["#<IO:fd N>", "#<IO:(closed)>"]
+rb: [#<Encoding:BINARY (ASCII-8BIT)>, 2, #<Encoding:BINARY (ASCII-8BIT)>]
+mode kw: #<Encoding:BINARY (ASCII-8BIT)>
+enc: [#<Encoding:ISO-8859-1>, true, #<Encoding:ISO-8859-1>]
+enc kw: #<Encoding:EUC-JP>
+enc default: ["é", #<Encoding:UTF-8>]
+int mode: "q"
+int mode w: 5
+err child out: "o\ne\n"
+err child out kw: "o\ne\n"
+err null: "o\n"
+err path mode: "o\n"
+err close: "o\n"
+in null: "done\n"
+in io: "piped"
+fd keys: "o\ne\n"
+unsetenv: ""
+unsetenv env: "A=b\n"
+bad opt: "\n"
+bad mode: ArgumentError: invalid access mode q
+no args: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+many: ArgumentError: wrong number of arguments (given 4, expected 1..2)
+nil: TypeError: no implicit conversion of nil into String
+empty array: ArgumentError: wrong number of arguments (given 0, expected 1+)
+empty: Errno::ENOENT: No such file or directory - 
+nul: ArgumentError: string contains null byte
+int: TypeError: no implicit conversion of Integer into String
+pid: [true, true, true, nil]
+pid closed: IOError: closed stream
+pid status: [true, 9]
+pid none: nil
+closed twice: [nil, nil, true]
+block value: 42
+block raise: RuntimeError: boom
+after raise: [true, 6]
+block break: [:brk, true, 7]
+throw: [1, true, 8]
+subclass: SubIO
+each_line: ["a", "b", "c"]
+getc: ["é", "a", nil, true]
+readpartial: ["ab", "c", EOFError]
+sync: [true, true]
+fileno: [true, false, true, true]
+select: true
+nonblock: :wait_readable
+signaled: [true, 9]
+big: 1000000
+thread: [5, "t\n"]
+epipe: Errno::EPIPE: Broken pipe
+binmode: #<Encoding:BINARY (ASCII-8BIT)>
+copy_stream: "cs\n"
+seek: Errno::ESPIPE: Illegal seek
+system err out: "o\ne\n"
+system 2=>1: "o\ne\n"
+system both: "o\ne\n"
+system fd: "o\n"
+spawn append: "l\nl\n"
+system bad: ArgumentError: wrong exec redirect action

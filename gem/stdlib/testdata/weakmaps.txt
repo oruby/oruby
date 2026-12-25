@@ -1,0 +1,46 @@
+set: 3
+keys: true
+values: [1, :s, "a"]
+get other: [nil, 1, :s]
+int: [2, nil, 3, true, false]
+delete: [2, nil, 79]
+each: [6, true]
+each_noblk: LocalJumpError: no block given
+each_key_noblk: LocalJumpError: no block given
+inspect: "#<ObjectSpace::WeakMap:X>"
+inspect2: "#<ObjectSpace::WeakMap:X: 1 => 2, :a => nil>"
+inspect3: "#<ObjectSpace::WeakMap:X: #<String:X> => #<Object:X>>"
+enum: [true, true, false]
+methods: [:[], :[]=, :delete, :each, :each_key, :each_pair, :each_value, :include?, :inspect, :key?, :keys, :length, :member?, :size, :values]
+kmethods: [:[], :[]=, :clear, :delete, :getkey, :inspect, :key?]
+dup: 0
+clone: 0
+kdup: ["#<ObjectSpace::WeakKeyMap:X size=0>", nil]
+frozen: 1
+kfrozen: 1
+kfrozen2: 1
+kfrozen3: true
+wfrozen2: 1
+ret: [5, 6]
+k int: ArgumentError: WeakKeyMap keys must be garbage collectable
+k sym: ArgumentError: WeakKeyMap keys must be garbage collectable
+k sym2: nil
+k nil: ArgumentError: WeakKeyMap keys must be garbage collectable
+k flo: ArgumentError: WeakKeyMap keys must be garbage collectable
+k big: ArgumentError: WeakKeyMap keys must be garbage collectable
+k str: [1, 2, true, nil]
+k arr: [:arr, true]
+k struct: [:st, nil]
+k eql: [2, true]
+k del: [2, nil, "aa"]
+k clear: true
+k insp: "#<ObjectSpace::WeakKeyMap:X size=0>"
+k size: NoMethodError: undefined method 'size' for an instance of ObjectSpace::WeakKeyMap
+gone: true
+values gone: [true, true]
+stay: [1000, true, true, true]
+k gone: true
+k stay: ["1000", true]
+k some: [true, true]
+weakref: [true, [WeakRef::RefError, "Invalid Reference - probably recycled"]]
+weakref live: [true, "ALIVE", true]

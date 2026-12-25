@@ -173,6 +173,8 @@ type MrbState struct {
 	// weakFstrings interns other plain Strings (String#-@), held weakly
 	// (purged on sweep in FullGC / MinorGC).
 	weakFstrings map[string]Value
+	// weakTables are the live WeakMaps and WeakKeyMaps (weak_map.go)
+	weakTables []Value
 
 	// compiledEvals are the string evals a compiled bundle carries, by
 	// AotEvalKey (AotSetCompiledEvals)

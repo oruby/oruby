@@ -461,7 +461,9 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 			}
 		case MrbTTCData:
 			d := (*RData)(unsafe.Pointer(b))
-			if m, ok := d.Data.(gcMarker); ok {
+			if _, ok := d.Data.(GCLeaf); ok {
+				// no Values, or weak ones
+			} else if m, ok := d.Data.(gcMarker); ok {
 				m.gcMark(func(v Value) { vm.markVal(v, id, "rdata.gcMarker") })
 			} else if m, ok := d.Data.(GCMarker); ok {
 				m.GCMark(func(v Value) { vm.markVal(v, id, "rdata.GCMarker") })

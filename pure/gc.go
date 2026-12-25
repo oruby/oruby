@@ -151,6 +151,7 @@ func (mrb *MrbState) closeHeap() {
 	mrb.nurseryStart = 0
 	mrb.nurseryFree = nil
 	mrb.nurseryWeakFstrings = nil
+	mrb.weakTables = nil
 	mrb.oldDataMarker = nil
 	mrb.oldDataReflect = nil
 	for _, env := range mrb.oldAotEnvs {
@@ -240,6 +241,16 @@ func (mrb *MrbState) GCProtect(v Value) {
 	if v != 0 && v&7 == 0 && uint16(v>>52) == mrb.stateID {
 		mrb.gcArena = append(mrb.gcArena, uint32(v>>8))
 	}
+}
+
+// takenOut protects v, which a method takes out of the only place that may
+// have held it (Hash#delete, Array#pop, a weak map's []): compiled code keeps
+// the result in a register, which is no root.
+func (mrb *MrbState) takenOut(v Value) Value {
+	if v&7 == 0 && !mrb.arenaTailHas(uint32(v>>8)) {
+		mrb.GCProtect(v)
+	}
+	return v
 }
 
 // arenaTailHas reports whether id is among the arena's last few entries,
@@ -820,6 +831,16 @@ func (mrb *MrbState) FullGC() {
 		if v == 0 || int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
 			delete(mrb.weakFstrings, k)
 		}
+	}
+
+	if len(mrb.weakTables) > 0 {
+		mrb.sweepWeakTables(func(v Value) bool {
+			if v == 0 || v&7 != 0 || uint16(v>>52) != gm.sid {
+				return false
+			}
+			id := uint32(v >> 8)
+			return int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0
+		}, false)
 	}
 
 	// Sweep unmarked slots, shrink over-allocated live arrays, and compact trailing free slots.

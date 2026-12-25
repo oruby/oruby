@@ -744,7 +744,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		k := SymbolValue(sym)
 		if a.Type() == MrbTTHash {
 			if v, ok := a.hash().delete(mrb, k); ok {
-				return v, nil
+				return mrb.takenOut(v), nil
 			}
 		}
 		return nilValue, mrb.errorf(mrb.argumentError, "missing keyword: %s", mrb.inspectString(k))
@@ -2023,7 +2023,7 @@ func (mrb *MrbState) AotHashDelete(recv, key Value) (Value, bool) {
 	if !ok {
 		return nilValue, true
 	}
-	return v, true
+	return mrb.takenOut(v), true
 }
 
 // AotStrSetbyte evaluates String#setbyte(idx, byte) in place when in bounds.

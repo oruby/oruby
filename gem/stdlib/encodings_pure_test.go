@@ -13,14 +13,14 @@ import (
 	"github.com/oruby/oruby/pure"
 )
 
-// TestEncodingsPure runs testdata/encodings*.rb and compares what they print
+// TestEncodingsPure runs the testdata/*.rb below and compares what they print
 // with Ruby 4.1.0's output, kept beside them.
 func TestEncodingsPure(t *testing.T) {
 	compiler := filepath.Join("..", "..", "bin", "orubyc")
 	if _, err := os.Stat(compiler); err != nil {
 		t.Skipf("bin/orubyc unavailable: %v", err)
 	}
-	for _, name := range []string{"encodings", "encodings_io"} {
+	for _, name := range []string{"encodings", "encodings_io", "weakmaps", "popen"} {
 		t.Run(name, func(t *testing.T) {
 			if out := os.Getenv("ENCODINGS_CHILD"); out != "" {
 				c := pure.NewSubprocessEvalCompiler(compiler)

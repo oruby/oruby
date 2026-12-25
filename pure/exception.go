@@ -6,7 +6,9 @@ package pure
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -189,7 +191,7 @@ func (mrb *MrbState) errExc(err error) *RBasic {
 	if errors.As(err, &en) {
 		if name, ok := errnoNames[en]; ok {
 			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
-				exc := mrb.newExc(c.Class(), err.Error())
+				exc := mrb.newExc(c.Class(), pipeErrMessage(err, en))
 				exc.exc().errno, exc.exc().hasErrno = int64(en), true
 				return exc.basic()
 			}
@@ -251,6 +253,24 @@ func (mrb *MrbState) NotImplemented() Value {
 	return mrb.Raise(mrb.notImpError, "not implemented")
 }
 
+// errnoMessage is the text of err, an OS error: MRI's own for a bare errno
+// ("No child processes").
+func errnoMessage(err error, en syscall.Errno) string {
+	if _, bare := err.(syscall.Errno); bare {
+		return strerror(int64(en))
+	}
+	return pipeErrMessage(err, en)
+}
+
+// pipeErrMessage leaves out the name os.Pipe gives a pipe: "Broken pipe",
+// not "write |1: broken pipe".
+func pipeErrMessage(err error, en syscall.Errno) string {
+	if pe, ok := err.(*os.PathError); ok && strings.HasPrefix(pe.Path, "|") {
+		return strerror(int64(en))
+	}
+	return err.Error()
+}
+
 // SysFail raises err, an OS error, as its Errno class (Errno::ENOENT for a
 // missing file), as MRI's rb_sys_fail; SystemCallError for a code pure has no
 // class for.
@@ -262,11 +282,7 @@ func (mrb *MrbState) SysFail(err error) Value {
 	if errors.As(err, &en) {
 		if name, ok := errnoNames[en]; ok {
 			if c := mrb.constGetOpt(mrb.ModuleGet("Errno"), mrb.Intern(name)); c.Class() != nil {
-				msg := err.Error()
-				if e, bare := err.(syscall.Errno); bare {
-					msg = strerror(int64(e)) // MRI's text: "No child processes"
-				}
-				exc := mrb.newExc(c.Class(), msg)
+				exc := mrb.newExc(c.Class(), errnoMessage(err, en))
 				exc.exc().errno, exc.exc().hasErrno = int64(en), true
 				return mrb.ExcRaise(exc.Value())
 			}

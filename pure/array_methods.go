@@ -178,7 +178,7 @@ func (mrb *MrbState) initArray() {
 			}
 			v := a.a[len(a.a)-1]
 			a.a = a.a[:len(a.a)-1]
-			return v
+			return mrb.takenOut(v)
 		}
 		if !args[0].IsInt() {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
@@ -204,7 +204,7 @@ func (mrb *MrbState) initArray() {
 			}
 			v := a.a[0]
 			a.a = append([]Value(nil), a.a[1:]...)
-			return v
+			return mrb.takenOut(v)
 		}
 		if !args[0].IsInt() {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[0]))
@@ -428,7 +428,6 @@ func (mrb *MrbState) initArray() {
 		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
 			sepb = a[0].str().b
 		}
-		var enc RString // the joined String's encoding, as far as known
 		var sepStr *RString
 		if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == MrbTTString {
 			sepStr = a[0].str()
@@ -436,6 +435,7 @@ func (mrb *MrbState) initArray() {
 		if v, ok := mrb.joinStrings(self.ary().a, sepb, sepStr); ok {
 			return v
 		}
+		var enc RString // the joined String's encoding, as far as known
 		sep := string(sepb)
 		var sb strings.Builder
 		var seen []*RArray
@@ -1415,7 +1415,7 @@ func (mrb *MrbState) initArray() {
 		}
 		v := ary.a[i]
 		ary.a = append(ary.a[:i], ary.a[i+1:]...)
-		return v
+		return mrb.takenOut(v)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "delete", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {

@@ -70,6 +70,12 @@ func ReadEncOf(mrb *rt.MrbState, opts rt.Value) (ReadEnc, error) {
 	return r, err
 }
 
+// Label gives the stream self r's encodings (IO.popen on pure).
+func (r ReadEnc) Label(mrb *rt.MrbState, self rt.Value) {
+	rt.SetIV(mrb, self, "@external_encoding", r.ext)
+	rt.SetIV(mrb, self, "@internal_encoding", r.internal)
+}
+
 // SkipBOM is b without the byte order mark r asks to skip.
 func (r ReadEnc) SkipBOM(b []byte) []byte {
 	if r.bom {

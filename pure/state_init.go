@@ -125,19 +125,6 @@ func (mrb *MrbState) initCore() {
 	mrb.bopRedefined = false
 }
 
-type weakEntry struct{ k, v Value }
-
-type weakMap struct {
-	m map[int64]weakEntry
-}
-
-func (w *weakMap) gcMark(mark func(Value)) {
-	for _, e := range w.m {
-		mark(e.k)
-		mark(e.v)
-	}
-}
-
 func (mrb *MrbState) initObjectSpace() {
 	osMod := mrb.DefineModule("ObjectSpace")
 	// define_finalizer(obj, callable = block): the callable runs with obj's
@@ -174,108 +161,7 @@ func (mrb *MrbState) initObjectSpace() {
 		return obj
 	}, ArgsReq(1))
 
-	getWM := func(self Value) *weakMap {
-		w, _ := mrb.DataGetInterface(self).(*weakMap)
-		if w == nil {
-			w = &weakMap{m: map[int64]weakEntry{}}
-			mrb.DataSetInterface(self, w)
-		}
-		return w
-	}
-	defineWeakMap := func(name string) {
-		cls := mrb.DefineClassUnder(osMod, name, mrb.objectClass)
-		MrbSetInstanceTT(cls, MrbTTCData)
-		cls.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
-			mrb.DataSetInterface(self, &weakMap{m: map[int64]weakEntry{}})
-			return self
-		}, ArgsNone())
-		cls.DefineMethodV("[]", func(mrb *MrbState, self Value) Value {
-			k := mrb.GetArgsFirst()
-			if e, ok := getWM(self).m[objID(mrb, k).Int()]; ok {
-				return e.v
-			}
-			return nilValue
-		}, ArgsReq(1))
-		cls.DefineMethodV("[]=", func(mrb *MrbState, self Value) Value {
-			k, v := mrb.GetArgs2()
-			getWM(self).m[objID(mrb, k).Int()] = weakEntry{k: k, v: v}
-			return v
-		}, ArgsReq(2))
-		keyP := func(mrb *MrbState, self Value) Value {
-			k := mrb.GetArgsFirst()
-			_, ok := getWM(self).m[objID(mrb, k).Int()]
-			return BoolValue(ok)
-		}
-		cls.DefineMethodV("key?", keyP, ArgsReq(1))
-		cls.DefineMethodV("include?", keyP, ArgsReq(1))
-		cls.DefineMethodV("member?", keyP, ArgsReq(1))
-		cls.DefineMethodV("delete", func(mrb *MrbState, self Value) Value {
-			k := mrb.GetArgsFirst()
-			id := objID(mrb, k).Int()
-			w := getWM(self)
-			if e, ok := w.m[id]; ok {
-				delete(w.m, id)
-				return e.v
-			}
-			return nilValue
-		}, ArgsReq(1))
-		cls.DefineMethodV("clear", func(mrb *MrbState, self Value) Value {
-			clear(getWM(self).m)
-			return self
-		}, ArgsNone())
-		cls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
-			return IntValue(int64(len(getWM(self).m)))
-		}, ArgsNone())
-		mrb.AliasMethod(cls, mrb.Intern("length"), mrb.Intern("size"))
-		cls.DefineMethodV("keys", func(mrb *MrbState, self Value) Value {
-			w := getWM(self)
-			out := make([]Value, 0, len(w.m))
-			for _, e := range w.m {
-				out = append(out, e.k)
-			}
-			return mrb.aryValue(out)
-		}, ArgsNone())
-		cls.DefineMethodV("values", func(mrb *MrbState, self Value) Value {
-			w := getWM(self)
-			out := make([]Value, 0, len(w.m))
-			for _, e := range w.m {
-				out = append(out, e.v)
-			}
-			return mrb.aryValue(out)
-		}, ArgsNone())
-		// each/each_pair, each_key, each_value: over a snapshot, so that the
-		// block may change the map
-		eachWM := func(key, val bool) func(mrb *MrbState, self Value) Value {
-			return func(mrb *MrbState, self Value) Value {
-				blk := mrb.GetArgsBlock()
-				m := getWM(self).m
-				entries := make([]weakEntry, 0, len(m))
-				for _, e := range m {
-					entries = append(entries, e)
-				}
-				for _, e := range entries {
-					var err error
-					switch {
-					case key && val:
-						_, err = mrb.Yield(blk, e.k, e.v)
-					case key:
-						_, err = mrb.Yield(blk, e.k)
-					default:
-						_, err = mrb.Yield(blk, e.v)
-					}
-					if err != nil {
-						return mrb.RaiseError(err)
-					}
-				}
-				return self
-			}
-		}
-		cls.DefineMethodV("each", eachWM(true, true), ArgsNone())
-		cls.DefineMethodV("each_pair", eachWM(true, true), ArgsNone())
-		cls.DefineMethodV("each_key", eachWM(true, false), ArgsNone())
-		cls.DefineMethodV("each_value", eachWM(false, true), ArgsNone())
-	}
-	defineWeakMap("WeakMap")
+	mrb.initWeakMap(osMod)
 	mrb.initWeakKeyMap(osMod)
 }
 

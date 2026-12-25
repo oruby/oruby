@@ -338,7 +338,7 @@ func (mrb *MrbState) initConcurrency() {
 		v := q.items[0]
 		q.items[0] = nilValue
 		q.items = q.items[1:]
-		return v
+		return mrb.takenOut(v)
 	}
 	queueCls.DefineMethodV("pop", qPop, ArgsOpt(1)|ArgsKey(0, true))
 	queueCls.DefineMethodV("num_waiting", func(mrb *MrbState, self Value) Value {
@@ -723,7 +723,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 	mrb.AliasMethod(mapCls, mrb.Intern("each_pair"), mrb.Intern("each"))
 	mapCls.DefineMethodV("delete", func(mrb *MrbState, self Value) Value {
 		v, _ := getMapHash(mrb, self).hash().delete(mrb, mrb.GetArgsFirst())
-		return v
+		return mrb.takenOut(v)
 	}, ArgsReq(1))
 	mapCls.DefineMethodV("delete_pair", func(mrb *MrbState, self Value) Value {
 		k, expected := mrb.GetArgs2()
@@ -904,7 +904,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 	arCls.DefineMethodV("get_and_set", func(mrb *MrbState, self Value) Value {
 		old := mrb.GetIV(self, "@__val")
 		_ = mrb.SetIV(self, "@__val", mrb.GetArgsFirst())
-		return old
+		return mrb.takenOut(old)
 	}, ArgsReq(1))
 	mrb.AliasMethod(arCls, mrb.Intern("swap"), mrb.Intern("get_and_set"))
 	arCls.DefineMethodV("compare_and_set", func(mrb *MrbState, self Value) Value {

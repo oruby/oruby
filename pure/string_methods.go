@@ -1245,8 +1245,19 @@ func (mrb *MrbState) initString() {
 	}
 	// encodingArg is an encoding a method is given: its flags, name, and
 	// whether there is one
+	type encodingName struct {
+		flags uint32
+		name  string
+	}
+	encodingNames := map[string]encodingName{} // as programs spell them
 	encodingArg := func(mrb *MrbState, arg Value) (flags uint32, name string, ok bool) {
 		if arg.Type() == MrbTTObject {
+			switch arg {
+			case utf8Enc:
+				return 0, "UTF-8", true
+			case binEnc:
+				return strFlagBinary, "ASCII-8BIT", true
+			}
 			name = mrb.GetIV(arg, "@name").String()
 			return encodingFlag(mrb, arg), name, true
 		}
@@ -1258,11 +1269,19 @@ func (mrb *MrbState) initString() {
 			}
 			arg = sv
 		}
-		e := encFind(arg.String())
-		if e.IsNil() {
-			return 0, arg.String(), false
+		if n, ok := encodingNames[strUnsafeKey(arg.str().b)]; ok {
+			return n.flags, n.name, true
 		}
-		return encodingFlag(mrb, e), mrb.GetIV(e, "@name").String(), true
+		spelled := arg.String()
+		e := encFind(spelled)
+		if e.IsNil() {
+			return 0, spelled, false
+		}
+		n := encodingName{encodingFlag(mrb, e), mrb.GetIV(e, "@name").String()}
+		if len(encodingNames) < 64 {
+			encodingNames[spelled] = n
+		}
+		return n.flags, n.name, true
 	}
 	mrb.DefineMethodRaw(sc, mrb.Intern("force_encoding"), Method{Func: func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
@@ -1298,7 +1317,7 @@ func (mrb *MrbState) initString() {
 			srcArg = args[1]
 		}
 		t := transcoding{src: s.flags & strEncodingMask}
-		srcName, dstName, srcOK, dstOK := strEncName(t.src), "", true, true
+		srcName, dstName, srcOK, dstOK := "", "", true, true
 		if !srcArg.IsNil() {
 			t.src, srcName, srcOK = encodingArg(mrb, srcArg)
 		}
@@ -1310,6 +1329,9 @@ func (mrb *MrbState) initString() {
 		if !srcOK || !dstOK {
 			if mrb.exc != nil {
 				return nilValue
+			}
+			if srcArg.IsNil() {
+				srcName = strEncName(t.src)
 			}
 			return mrb.Raisef(mrb.ClassGetUnder(encCls, "ConverterNotFoundError"),
 				"code converter not found (%s to %s)", srcName, dstName)
