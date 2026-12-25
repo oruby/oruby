@@ -250,6 +250,7 @@ type MrbState struct {
 	freeObj8            []*robj8
 
 	erbFast          erbFastState
+	erbSpare         erbSpares
 	arel             arelState
 	url              urlState
 	tr               trState

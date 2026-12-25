@@ -737,6 +737,68 @@ func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 	return rawStr, true
 }
 
+// The buffers a page's output outgrows, kept for the next pages: 16, 32 and
+// 64 KB, erbSpareMax of each. Growing one page through them made a tenth of
+// all the bytes a request allocates.
+const (
+	erbSpareMin = 16 << 10
+	erbSpareMax = 4
+)
+
+type erbSpares [3][][]byte
+
+// erbSpareClass is the index in erbSpares of buffers of capacity c, -1 for
+// a capacity that is not kept.
+func erbSpareClass(c int) int {
+	switch c {
+	case erbSpareMin:
+		return 0
+	case 2 * erbSpareMin:
+		return 1
+	case 4 * erbSpareMin:
+		return 2
+	}
+	return -1
+}
+
+// erbRoom makes room for n more bytes in output buffer raw, which
+// erbRawBuffer returned. The buffer it outgrows is free at once, unless
+// another String or Go code shares it: compiled templates hold raw across
+// calls (AotErbAppendDirect), in which it can become shared.
+func (mrb *MrbState) erbRoom(raw *RString, n int) {
+	old := raw.b
+	need := len(old) + n
+	if need <= cap(old) || len(old) < 2048 {
+		return // enough, or small: append grows it
+	}
+	c := erbSpareMin
+	for c < need {
+		c *= 2
+	}
+	var b []byte
+	if i := erbSpareClass(c); i >= 0 && len(mrb.erbSpare[i]) > 0 {
+		l := mrb.erbSpare[i]
+		b = l[len(l)-1]
+		mrb.erbSpare[i] = l[:len(l)-1]
+	} else {
+		b = make([]byte, 0, c)
+	}
+	raw.b = append(b, old...)
+	if raw.flags&strFlagShared != 0 {
+		raw.flags &^= strFlagShared // the new buffer is raw's alone
+	} else if i := erbSpareClass(cap(old)); i >= 0 && len(mrb.erbSpare[i]) < erbSpareMax {
+		mrb.erbSpare[i] = append(mrb.erbSpare[i], old[:0])
+	}
+}
+
+// erbAppend appends src to output buffer raw. src may be a view of raw's
+// own bytes: a buffer given up by erbRoom keeps its content until the next
+// page grows into it.
+func (mrb *MrbState) erbAppend(raw *RString, src []byte) {
+	mrb.erbRoom(raw, len(src))
+	raw.b = append(raw.b, src...)
+}
+
 // methodReturnsConstBool reports whether m's body only returns want: its
 // bytecode, or for a compiled method the shape the compiler recorded.
 func methodReturnsConstBool(m Method, want bool) bool {
@@ -858,7 +920,7 @@ func invokeErbSafeAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	if arg.Type() != MrbTTString {
 		return fallbackErbInvoker(mrb, cc, a, recv)
 	}
-	raw.b = appendBytesSmart(raw.b, arg.str().b)
+	mrb.erbAppend(raw, arg.str().b)
 	mrb.c.stack[base] = recv
 	return stNext
 }
@@ -885,11 +947,12 @@ func invokeErbAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	}
 	acid := arg.basic().classID
 	if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
-		raw.b = appendBytesSmart(raw.b, arg.str().b)
+		mrb.erbAppend(raw, arg.str().b)
 		mrb.c.stack[base] = recv
 		return stNext
 	}
 	if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
+		mrb.erbRoom(raw, len(arg.str().b))
 		appendHTMLEscaped(&raw.b, arg.str().b)
 		mrb.c.stack[base] = recv
 		return stNext
@@ -917,7 +980,7 @@ func invokeErbSafeExprAppend(mrb *MrbState, cc *callCache, a int, recv Value) in
 	if arg.Type() == MrbTTString {
 		acid := arg.basic().classID
 		if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
-			raw.b = appendBytesSmart(raw.b, arg.str().b)
+			mrb.erbAppend(raw, arg.str().b)
 			mrb.c.stack[base] = recv
 			return stNext
 		}
@@ -1065,7 +1128,7 @@ func (mrb *MrbState) AotErbSafeAppendVal(self, recv, arg Value, mid MrbSym, ic *
 	ef.checkString(mrb)
 	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK && arg.Type() == MrbTTString {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
-			raw.b = appendBytesSmart(raw.b, arg.str().b)
+			mrb.erbAppend(raw, arg.str().b)
 			return recv, nil
 		}
 	}
@@ -1080,7 +1143,7 @@ func (mrb *MrbState) AotErbSafeAppendLit(self, recv, lit Value, mid MrbSym, ic *
 	ef.checkString(mrb)
 	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK && lit.Type() == MrbTTString {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
-			raw.b = appendBytesSmart(raw.b, lit.str().b)
+			mrb.erbAppend(raw, lit.str().b)
 			return recv, nil
 		}
 	}
@@ -1149,10 +1212,11 @@ func (mrb *MrbState) AotErbAppendDirect(raw *RString, arg Value) bool {
 	ef := &mrb.erbFast
 	acid := arg.basic().classID
 	if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
-		raw.b = appendBytesSmart(raw.b, arg.str().b)
+		mrb.erbAppend(raw, arg.str().b)
 		return true
 	}
 	if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
+		mrb.erbRoom(raw, len(arg.str().b))
 		appendHTMLEscaped(&raw.b, arg.str().b)
 		return true
 	}
@@ -1172,10 +1236,11 @@ func (mrb *MrbState) AotErbAppendVal(self, recv, arg Value, ic *AotIC) (Value, e
 			if arg.Type() == MrbTTString {
 				acid := arg.basic().classID
 				if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
-					raw.b = appendBytesSmart(raw.b, arg.str().b)
+					mrb.erbAppend(raw, arg.str().b)
 					return recv, nil
 				}
 				if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
+					mrb.erbRoom(raw, len(arg.str().b))
 					appendHTMLEscaped(&raw.b, arg.str().b)
 					return recv, nil
 				}
@@ -1198,7 +1263,7 @@ func (mrb *MrbState) AotErbSafeExprAppendVal(self, recv, arg Value, ic *AotIC) (
 			if arg.Type() == MrbTTString {
 				acid := arg.basic().classID
 				if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
-					raw.b = appendBytesSmart(raw.b, arg.str().b)
+					mrb.erbAppend(raw, arg.str().b)
 					return recv, nil
 				}
 			} else if arg.Type() == MrbTTInteger && arg&1 == 1 && ef.checkIntToS(mrb) {
