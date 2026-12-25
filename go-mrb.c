@@ -2853,7 +2853,7 @@ static void argnum_fix(mrb_state *mrb, struct RObject *exc) {
   if (!mrb_string_p(mesg)) return;
   int given, expected;
   char tail;
-  if (sscanf(RSTRING_CSTR(mrb, mesg), "wrong number of arguments (given %d, expected %d%c", &given, &expected, &tail) != 3 || tail != ')') return;
+  if (sscanf(RSTRING_CSTR(mrb, mesg), "wrong number of arguments (given %d, expected %d%c", &given, &expected, &tail) != 3) return;
   uint32_t a = PEEK_W(irep->iseq + 1);
   int m1 = MRB_ASPEC_REQ(a), o = MRB_ASPEC_OPT(a), r = MRB_ASPEC_REST(a), m2 = MRB_ASPEC_POST(a);
   if (MRB_ASPEC_KDICT(a) && ci->kw) {
@@ -2867,6 +2867,29 @@ static void argnum_fix(mrb_state *mrb, struct RObject *exc) {
       }
     }
   }
+  if (MRB_ASPEC_KEY(a) || MRB_ASPEC_KDICT(a)) {
+    /* keywords are no argument here (mruby counts them when they are all the
+       call passed), and MRI names the required ones */
+    mrb_int argc = ci->n;
+    if (argc == 15 && mrb_array_p(ci->stack[1])) argc = RARRAY_LEN(ci->stack[1]);
+    mrb_value s = mrb_format(mrb, "wrong number of arguments (given %i, expected %d", argc, m1 + m2);
+    if (r) mrb_str_cat_lit(mrb, s, "+");
+    else if (o) mrb_str_cat_str(mrb, s, mrb_format(mrb, "..%d", m1 + m2 + o));
+    mrb_value params = orb_params_c(mrb, mrb_obj_value((struct RProc*)ci->proc));
+    mrb_value names = mrb_ary_new(mrb);
+    for (mrb_int i = 0; i < RARRAY_LEN(params); i++) {
+      mrb_value pr = RARRAY_PTR(params)[i];
+      if (mrb_array_p(pr) && RARRAY_LEN(pr) >= 2 && mrb_symbol(RARRAY_PTR(pr)[0]) == MRB_SYM(keyreq))
+        mrb_ary_push(mrb, names, mrb_sym_str(mrb, mrb_symbol(RARRAY_PTR(pr)[1])));
+    }
+    if (RARRAY_LEN(names) > 0) {
+      mrb_str_cat_cstr(mrb, s, RARRAY_LEN(names) > 1 ? "; required keywords: " : "; required keyword: ");
+      mrb_str_cat_str(mrb, s, mrb_ary_join(mrb, names, mrb_str_new_lit(mrb, ", ")));
+    }
+    mrb_str_cat_lit(mrb, s, ")");
+    mrb_exc_mesg_set(mrb, (struct RException*)exc, s);
+    return;
+  }
   /* keywords to a method that takes none are one more positional argument */
   mrb_bool kw_counted = FALSE;
   if (!MRB_ASPEC_KEY(a) && !MRB_ASPEC_KDICT(a) && ci->kw && ci->n < 15 && given == ci->n && ci->n > 0) {
@@ -2874,7 +2897,7 @@ static void argnum_fix(mrb_state *mrb, struct RObject *exc) {
     if (mrb_hash_p(kd) && !mrb_hash_empty_p(mrb, kd)) { given++; kw_counted = TRUE; }
   }
   /* a range of counts mruby names itself (upstream 81a486dbf) */
-  if (m1 + m2 != expected || o != 0 || r != 0) return;
+  if (tail != ')' || m1 + m2 != expected || o != 0 || r != 0) return;
   if (kw_counted)
     mrb_exc_mesg_set(mrb, (struct RException*)exc, mrb_format(mrb, "wrong number of arguments (given %d, expected %d)", given, expected));
 }
@@ -4213,6 +4236,22 @@ static mrb_value k_own_hook_p(mrb_state *mrb, mrb_value self) {
   return mrb_bool_value(owner != mrb->kernel_module && owner != mrb_class_get_id(mrb, MRB_SYM(BasicObject)));
 }
 
+/* Kernel#clone's freeze: (11_finalizer.rb): the fresh copy made mutable for
+   its hook, then frozen with its singleton class, without its own #freeze */
+static mrb_value k_clone_unfreeze_m(mrb_state *mrb, mrb_value self) {
+  if (!mrb_immediate_p(self)) mrb_basic_ptr(self)->frozen = 0;
+  return self;
+}
+
+static mrb_value k_clone_freeze_m(mrb_state *mrb, mrb_value self) {
+  if (!mrb_immediate_p(self)) {
+    struct RBasic *b = mrb_basic_ptr(self);
+    b->frozen = 1;
+    if (b->c->tt == MRB_TT_SCLASS) b->c->frozen = 1;
+  }
+  return self;
+}
+
 /* Kernel.__oruby_fwd(:* / :** / :&): the value of the method's anonymous
    parameter, for eval'd code forwarding it (prism.go's ORB_ANON_ARG): the
    local of that name, through the eval'd code's enclosing frames */
@@ -4282,6 +4321,8 @@ static void install_method_identity(mrb_state *mrb) {
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_fwd), k_fwd_m, MRB_ARGS_REQ(1));
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_dsym), k_dsym_m, MRB_ARGS_REQ(1));
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_dsyms), k_dsyms_m, MRB_ARGS_REQ(1));
+  mrb_define_private_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_clone_unfreeze), k_clone_unfreeze_m, MRB_ARGS_NONE());
+  mrb_define_private_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_clone_freeze), k_clone_freeze_m, MRB_ARGS_NONE());
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM_Q(__oruby_own_hook), k_own_hook_p, MRB_ARGS_REQ(2));
   if (mrb_class_defined_id(mrb, MRB_SYM(Method))) {
     mrb_define_method_id(mrb, mrb_class_get_id(mrb, MRB_SYM(Method)), MRB_SYM(super_method), meth_super_method_m, MRB_ARGS_NONE());

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"sync/atomic"
 	"unsafe"
 )
@@ -702,11 +703,15 @@ type AotSig struct {
 }
 
 // info is the argument spec as the env of a compiled method or block keeps
-// it: the spec, with bit 24 set when a keyword is required.
+// it: the spec, with bit 24 set when a keyword is required and bit 25 for
+// **nil.
 func (s AotSig) info() C.mrb_int {
 	info := C.mrb_int(s.Aspec)
 	if s.KeyReq {
 		info |= 1 << 24
+	}
+	if strings.Contains(s.Params, "nokey:") {
+		info |= 1 << 25
 	}
 	return info
 }

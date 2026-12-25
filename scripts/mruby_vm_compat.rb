@@ -2288,7 +2288,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
         else if (MRB_PROC_CFUNC_P(p2)) return FALSE;
     C
     # a compiled method or block (go-aot.h) keeps its argument spec in the last
-    # slots of its env: spec | keyreq << 24, then the marker 0x4f524241
+    # slots of its env: spec | keyreq << 24 | nokey << 25, then the marker 0x4f524241
     replace(source, "  if (MRB_PROC_CFUNC_P(p)) {\n    uint32_t caspec_bits = p->flags & MRB_PROC_CASPEC_MASK;\n    if (caspec_bits != 0) {\n      aspec = mrb_proc_decompress_caspec(caspec_bits);\n      ma = MRB_ASPEC_REQ(aspec);", <<~'C'.chomp)
       if (MRB_PROC_CFUNC_P(p)) {
         if (MRB_PROC_ENV_P(p)) {
@@ -2302,7 +2302,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
             op = MRB_ASPEC_OPT(aspec);
             ra = MRB_ASPEC_REST(aspec);
             pa = MRB_ASPEC_POST(aspec);
-            kw = MRB_ASPEC_KEY(aspec) > 0 || MRB_ASPEC_KDICT(aspec);
+            kw = MRB_ASPEC_KEY(aspec) > 0 || (MRB_ASPEC_KDICT(aspec) && !((info >> 25) & 1));
             min = ma + pa + (int)((info >> 24) & 1);
             if (ra) { return -(min + 1); }
             if (MRB_PROC_STRICT_P(p) && ma + op + pa + kw != min) return -(min + 1);
@@ -2314,6 +2314,27 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
           aspec = mrb_proc_decompress_caspec(caspec_bits);
           ma = MRB_ASPEC_REQ(aspec);
     C
+    # **nil takes no keywords: its KEYEND follows the optional parameters,
+    # which **rest has none of
+    replace(source, "static mrb_bool\nirep_keyreq_p(", <<~'C'.chomp)
+      static mrb_bool
+      oruby_irep_nokey_p(const mrb_irep *irep, mrb_aspec aspec)
+      {
+        const mrb_code *pc = irep->iseq + 4, *end = irep->iseq + irep->ilen;
+        int op = MRB_ASPEC_OPT(aspec);
+        if (MRB_ASPEC_KEY(aspec) > 0 || !MRB_ASPEC_KDICT(aspec)) return FALSE;
+        if (op > 0) {
+          pc += op * 3;
+          if (pc + 3 > end || *pc != OP_JMP) return FALSE;
+          pc += 3 + (int16_t)PEEK_S(pc+1);
+        }
+        return pc >= irep->iseq && pc < end && *pc == OP_KEYEND;
+      }
+
+      static mrb_bool
+      irep_keyreq_p(
+    C
+    replace(source, "  min = ma + pa;\n  if (MRB_ASPEC_KEY(aspec) > 0 && irep_keyreq_p", "  if (kw && oruby_irep_nokey_p(irep, aspec)) kw = 0;\n  min = ma + pa;\n  if (MRB_ASPEC_KEY(aspec) > 0 && irep_keyreq_p")
     replace(source, '  if (ra) return -(min + 1);', <<~'C'.chomp.gsub(/^/, "  "))
       if (ra && (!irep->lv || ma + op >= irep->nlocals - 1 ||
                  irep->lv[ma + op] != MRB_SYM(__oruby_implicit_rest))) return -(min + 1);

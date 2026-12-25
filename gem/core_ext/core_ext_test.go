@@ -1313,3 +1313,139 @@ RuntimeError: boom
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// Argument count errors and arity of methods with keywords and **nil, and
+// frozen singleton classes (CRuby's results).
+func TestCountsArityFrozen(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	v, err := mrb.Eval(`
+$out = []
+def t; r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message.sub(/0x\h+/, "")}"; end; $out << r; end
+def req1(a, k: 0) = [a, k]
+def rk(a, k:) = [a, k]
+def two(a:, b:) = [a, b]
+def ob(a, b = 1, *c, k:) = k
+def oo(a, b = 1, k:, j: 2) = k
+def kr(a, **o) = [a, o]
+def nn(a, **nil) = a
+def n0(**nil) = 1
+def pl(a) = a
+t { req1(k: 1) }
+t { req1(1, 2, k: 1) }
+t { req1(1, 2, 3) }
+t { req1 }
+t { rk }
+t { rk(k: 1) }
+t { rk(1, 2, k: 1) }
+t { two(1, a: 1, b: 2) }
+t { two({a: 1}) }
+t { ob }
+t { ob(k: 1) }
+t { oo(1, 2, 3, k: 1) }
+t { oo }
+t { kr(z: 1) }
+t { kr }
+t { nn(a: 1) }
+t { nn }
+t { nn(1, 2) }
+t { n0(1) }
+t { pl(k: 1) }
+t { pl(1, k: 1) }
+t { pl }
+t { ->(a, k: 1) { a }.call(k: 2) }
+t { ->(a, k:) { a }.call }
+t { ->(a, k:) { a }.call(*(1..20), k: 3) }
+class Object; define_method(:dm) { |a, k:| a }; end
+t { dm }
+t { dm(k: 1) }
+class C; def initialize(a, k:) = 1; end
+t { C.new }
+t { C.new(k: 1) }
+t { C.new(1, 2, k: 1) }
+t { send(:rk, k: 1) }
+t { method(:rk).call(k: 1) }
+t { ruby = ->(a, b = 2, k:, j:) { 1 }; ruby.call(1, 2, 3, k: 1, j: 2) }
+t { [method(:nn).arity, method(:n0).arity, ->(**nil) {}.arity, ->(a, **nil) {}.arity, ->(a, b = 1, **nil) {}.arity, proc { |a, **nil| }.arity, method(:nn).unbind.arity] }
+t { [method(:rk).arity, method(:kr).arity, method(:req1).arity, method(:oo).arity, ->(a, *b, **nil) {}.arity] }
+t { [method(:nn).to_proc.arity, ->(k: 1) {}.arity, ->(k:) {}.arity] }
+class M; def nn(a, **nil) = a; end
+t { M.instance_method(:nn).arity }
+t { "a".clone(freeze: 3) }
+t { "a".clone(freeze: "x") }
+t { 5.clone(freeze: 1) }
+t { Object.new.clone(freeze: []) }
+t { Object.new.clone(1) }
+t { Object.new.clone(z: 1) }
+t { 5.clone(freeze: false) }
+t { o = Object.new; def o.s = 1; o.freeze; [o.singleton_class.frozen?, o.clone.singleton_class.frozen?, o.clone(freeze: false).singleton_class.frozen?, o.dup.singleton_class.frozen?] }
+t { o = Object.new; def o.s = 1; c = o.clone(freeze: true); [c.singleton_class.frozen?, o.singleton_class.frozen?] }
+t { o = Object.new.freeze; [o.singleton_class.frozen?, o.clone.singleton_class.frozen?] }
+t { o = Object.new; def o.s = 1; o.freeze; c = o.clone; def c.z = 1 }
+t { o = Object.new.freeze; def o.z = 1 }
+t { o = Object.new; o.singleton_class; o.freeze; o.singleton_class.frozen? }
+t { [method(:nn).to_proc.parameters, method(:rk).to_proc.parameters, method(:rk).to_proc.lambda?] }
+t { [->(a = 1, **nil) {}.arity, ->(*a, **nil) {}.arity, ->(a, b = {x: 1}, **nil) { a }.arity, ->(a = 1, **r) {}.arity] }
+t { String.singleton_class.frozen? }
+$out.join("\n")
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 3, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 2, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 1, expected 0; required keywords: a, b)
+ArgumentError: wrong number of arguments (given 1, expected 0; required keywords: a, b)
+ArgumentError: wrong number of arguments (given 0, expected 1+; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1+; required keyword: k)
+ArgumentError: wrong number of arguments (given 3, expected 1..2; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1..2; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: no keywords accepted
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+{k: 1}
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 20, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 2, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+ArgumentError: wrong number of arguments (given 3, expected 1..2; required keywords: k, j)
+[1, 0, 0, 1, -2, 1, 1]
+[2, -2, -2, -3, -2]
+[1, -1, 1]
+1
+ArgumentError: unexpected value for freeze: Integer
+ArgumentError: unexpected value for freeze: String
+ArgumentError: unexpected value for freeze: Integer
+ArgumentError: unexpected value for freeze: Array
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: unknown keyword: :z
+ArgumentError: can't unfreeze Integer
+[true, true, false, false]
+[true, false]
+[true, true]
+FrozenError: can't modify frozen Object: #<Object:>
+FrozenError: can't modify frozen Object: #<Object:>
+true
+[[[:req, :a], [:nokey]], [[:req, :a], [:keyreq, :k]], true]
+[-1, -1, -2, -1]
+false`
+	if got := mrb.String(v); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

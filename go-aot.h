@@ -660,13 +660,14 @@ struct aot_def_args {
   mrb_int idx;
   mrb_bool known;       /* the signature below is the method's real one */
   uint32_t aspec;
-  mrb_int info;         /* aspec | keyreq << 24 */
+  mrb_int info;         /* aspec | keyreq << 24 | nokey << 25 */
   mrb_value params;     /* the [kind] / [kind, name] pairs Method#parameters shows */
   mrb_bool pub;         /* public whatever the scope's default is: OP_SDEF (def obj.x) */
 };
 
 /* The last env slot of a compiled method or block that carries its signature:
-   ..., params, info (the argument spec, bit 24 set when a keyword is required),
+   ..., params, info (the argument spec, bit 24 set when a keyword is required,
+   bit 25 for **nil),
    ORB_AOT_SIG_MARK. mrb_proc_arity (scripts/mruby_vm_compat.rb) and go-mrb.c's
    orb_params read them. */
 

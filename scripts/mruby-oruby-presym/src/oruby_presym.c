@@ -1037,6 +1037,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__match_raw");
   (void)mrb_intern_lit(mrb, "__members__");
   (void)mrb_intern_lit(mrb, "__merge");
+  (void)mrb_intern_lit(mrb, "__method");
   (void)mrb_intern_lit(mrb, "__method__");
   (void)mrb_intern_lit(mrb, "__method_recursive?");
   (void)mrb_intern_lit(mrb, "__mkdtemp");

@@ -124,7 +124,7 @@ begin; m0(1); rescue ArgumentError => e; puts e.message; end
 		`m1: [[:req, :a], [:opt, :b], [:rest, :r], [:req, :c], [:keyreq, :k], [:key, :o], [:keyrest, :kr], [:block, :blk]] -4`,
 		`m2: [[:req, :a], [:key, :k]] -2`,
 		`m3: [[:req, :a], [:keyreq, :k]] 2`,
-		`m4: [[:nokey]] -1`, // mruby's arity of a method with **nil (MRI: 0), as the interpreter's
+		`m4: [[:nokey]] 0`, // mruby's arity of a method with **nil (MRI: 0), as the interpreter's
 		`[[:opt, :x], [:opt, :y]] 2`,
 		`[[:req, :a], [:opt, :b]] -2`,
 		`wrong number of arguments (given 0, expected 1..2)`,
@@ -1653,5 +1653,23 @@ t { Enumerator.new { |y| y.yield({a: 2}); y.yield(1, a: 3) }.each { |x = 7, a: 0
 :done`
 	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
 		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Method#arity and Proc#arity of compiled code with keywords and **nil.
+func TestAOTKeywordArity(t *testing.T) {
+	src := `
+def nn(a, **nil) = a
+def n0(**nil) = 1
+def rk(a, k:) = a
+def kr(a, **o) = a
+def ok(a, k: 1) = a
+p [method(:nn).arity, method(:n0).arity, method(:rk).arity, method(:kr).arity, method(:ok).arity]
+p [->(**nil) {}.arity, ->(a, **nil) {}.arity, ->(a, b = 1, **nil) {}.arity, ->(k: 1) {}.arity, ->(k:) {}.arity]
+p method(:nn).parameters
+`
+	want := "[1, 0, 2, -2, -2]\n[0, 1, -2, -1, 1]\n[[:req, :a], [:nokey]]"
+	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }

@@ -220,16 +220,6 @@ func NewCore() (*MrbState, error) {
 	}
 	mrb.SetGV("$VERBOSE", mrb.FalseValue())
 	mrb.DefineModuleFunction(mrb.KernelModule(), "debug", kernelDebug, mrb.ArgsAny())
-	// Kernel#clone(freeze: false) (11_finalizer.rb): the fresh copy of a
-	// frozen object made mutable
-	mrb.DefineMethod(mrb.KernelModule(), "__oruby_clone_unfreeze", func(mrb *MrbState, self Value) MrbValue {
-		C._mrb_clone_unfreeze(self.v)
-		return self
-	}, mrb.ArgsNone())
-	// ... and frozen again, without the object's own #freeze
-	mrb.DefineMethod(mrb.KernelModule(), "__oruby_clone_freeze", func(mrb *MrbState, self Value) MrbValue {
-		return mrb.ObjFreeze(self)
-	}, mrb.ArgsNone())
 	mrb.DefineModuleFunction(mrb.KernelModule(), "__preprocess_ruby", func(mrb *MrbState, self Value) MrbValue {
 		args := mrb.GetArgs()
 		if args.Len() == 0 {

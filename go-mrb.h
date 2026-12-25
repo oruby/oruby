@@ -718,11 +718,6 @@ _mrb_load_nstring_cxt(mrb_state *mrb, const char *source, size_t length, mrb_cco
   return _go_mrb_protect(mrb, _go_mrb_load_nstring_body, &load, result);
 }
 
-// Kernel#clone(freeze: false): the copy of a frozen object is not frozen
-static void _mrb_clone_unfreeze(mrb_value v) {
-  if (!mrb_immediate_p(v)) mrb_basic_ptr(v)->frozen = 0;
-}
-
 // Kernel#load(file, wrap): the code compiles with the wrap module as its
 // target class (methods, constants, class bodies) and runs with self (a
 // copy of main extended with it)
