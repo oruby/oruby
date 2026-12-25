@@ -79,14 +79,55 @@ func (mrb *MrbState) AryNewFromValues(vals ...Value) Value {
 	return mrb.AryNewFrom(vals)
 }
 
+// allocAry is an Array to fill in, with a dead one's buffer when there is
+// one.
 func (mrb *MrbState) allocAry() *RArray {
-	if n := len(mrb.freeArys); n > 0 {
-		a := mrb.freeArys[n-1]
-		mrb.freeArys[n-1] = nil
-		mrb.freeArys = mrb.freeArys[:n-1]
+	if a := popAry(&mrb.freeArys); a != nil {
+		return a
+	}
+	if a := popAry(&mrb.freeArysBare); a != nil {
 		return a
 	}
 	return &RArray{}
+}
+
+// allocAryBare is allocAry for a caller that brings its own buffer.
+func (mrb *MrbState) allocAryBare() *RArray {
+	if a := popAry(&mrb.freeArysBare); a != nil {
+		return a
+	}
+	if a := popAry(&mrb.freeArys); a != nil {
+		return a
+	}
+	return &RArray{}
+}
+
+func popAry(l *[]*RArray) *RArray {
+	n := len(*l)
+	if n == 0 {
+		return nil
+	}
+	a := (*l)[n-1]
+	(*l)[n-1] = nil
+	*l = (*l)[:n-1]
+	return a
+}
+
+// aryBuf is an empty buffer for n elements to build a result in, a dead
+// Array's when the next one is large enough. It is the caller's alone, who
+// makes an Array of it with aryValue (or drops it).
+func (mrb *MrbState) aryBuf(n int) []Value {
+	if n == 0 {
+		return nil
+	}
+	if l := len(mrb.freeArys); l > 0 && cap(mrb.freeArys[l-1].a) >= n {
+		a := popAry(&mrb.freeArys)
+		b := a.a[:0]
+		a.a = nil
+		mrb.freeArysBare = append(mrb.freeArysBare, a)
+		return b
+	}
+	return make([]Value, 0, n)
 }
 
 // aryValue makes an Array owning a: its buffer, which the nursery GC
@@ -97,7 +138,7 @@ func (mrb *MrbState) aryValue(a []Value) Value {
 	if allocStatEnabled {
 		mrb.aryStatNote(len(a))
 	}
-	r := mrb.allocAry()
+	r := mrb.allocAryBare()
 	r.a = a
 	r.tt = MrbTTArray
 	r.setClass(mrb.arrayClass)

@@ -238,7 +238,8 @@ type MrbState struct {
 	dirtyAotEntries     []*aotEntry
 	dirtyAotSlots       []*aotSlot
 	freeStrs            []*RString
-	freeArys            []*RArray
+	freeArys            []*RArray // with a buffer to reuse
+	freeArysBare        []*RArray // without one
 	freeHashes          []*RHash
 	freeProcs           []*RProc
 	freeEnvs            []*REnv

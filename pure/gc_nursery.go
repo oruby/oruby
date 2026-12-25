@@ -915,16 +915,17 @@ func (mrb *MrbState) recycleNurseryObj(b *RBasic, start, n uint32) {
 			mrb.freeStrs = append(mrb.freeStrs, s)
 		}
 	case MrbTTArray:
-		if len(mrb.freeArys) < maxNurseryFreePool {
+		if len(mrb.freeArys)+len(mrb.freeArysBare) < maxNurseryFreePool {
 			a := (*RArray)(unsafe.Pointer(b))
 			if cap(a.a) > 0 && cap(a.a) <= 32 {
 				clear(a.a[:cap(a.a)])
 				buf := a.a[:0]
 				*a = RArray{a: buf}
+				mrb.freeArys = append(mrb.freeArys, a)
 			} else {
 				*a = RArray{}
+				mrb.freeArysBare = append(mrb.freeArysBare, a)
 			}
-			mrb.freeArys = append(mrb.freeArys, a)
 		}
 	case MrbTTHash:
 		if len(mrb.freeHashes) < maxNurseryFreePool {

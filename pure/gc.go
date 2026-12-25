@@ -167,6 +167,7 @@ func (mrb *MrbState) closeHeap() {
 	mrb.dirtyAotSlots = nil
 	mrb.freeStrs = nil
 	mrb.freeArys = nil
+	mrb.freeArysBare = nil
 	mrb.freeHashes = nil
 	mrb.freeProcs = nil
 	mrb.freeEnvs = nil
@@ -890,6 +891,10 @@ func (mrb *MrbState) FullGC() {
 	if len(mrb.freeArys) > 0 {
 		clear(mrb.freeArys)
 		mrb.freeArys = mrb.freeArys[:0]
+	}
+	if len(mrb.freeArysBare) > 0 {
+		clear(mrb.freeArysBare)
+		mrb.freeArysBare = mrb.freeArysBare[:0]
 	}
 	if len(mrb.freeHashes) > 0 {
 		clear(mrb.freeHashes)

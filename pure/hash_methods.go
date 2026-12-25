@@ -476,12 +476,12 @@ func (mrb *MrbState) initHash() {
 		return BoolValue(self.hash().kind == hashIdent)
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "keys", func(mrb *MrbState, self Value) Value {
-		var out []Value
+		out := mrb.aryBuf(self.hash().size())
 		self.hash().each(func(k, v Value) bool { out = append(out, k); return true })
 		return mrb.aryValue(out)
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "values", func(mrb *MrbState, self Value) Value {
-		var out []Value
+		out := mrb.aryBuf(self.hash().size())
 		self.hash().each(func(k, v Value) bool { out = append(out, v); return true })
 		return mrb.aryValue(out)
 	}, ArgsNone())
@@ -716,7 +716,7 @@ func (mrb *MrbState) initHash() {
 				if e.k.IsUndef() {
 					continue
 				}
-				one[0] = mrb.aryValue([]Value{e.k, e.v})
+				one[0] = mrb.AryNewFromValues(e.k, e.v)
 				if _, err := mrb.YieldArgv(blk, one[:]); err != nil {
 					return mrb.RaiseError(err)
 				}

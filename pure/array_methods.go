@@ -602,8 +602,7 @@ func (mrb *MrbState) initArray() {
 				if e.k.IsUndef() {
 					continue
 				}
-				kv := [2]Value{e.k, e.v}
-				pair[0] = mrb.AryNewFrom(kv[:])
+				pair[0] = mrb.AryNewFromValues(e.k, e.v)
 				if _, err := mrb.YieldArgv(blk, pair[:]); err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -1205,8 +1204,8 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if v, ok := mrb.arySmallUnion(self.ary().a, ov.ary().a); ok {
-			return v
+		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
+			return mrb.arySmallUnion(x, y)
 		}
 		seen := mrb.HashNew().hash()
 		var out []Value
@@ -1224,6 +1223,9 @@ func (mrb *MrbState) initArray() {
 		ov, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTArray, "Array", "to_ary")
 		if err != nil {
 			return mrb.RaiseError(err)
+		}
+		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
+			return mrb.arySmallAnd(x, y)
 		}
 		other := mrb.HashNew().hash()
 		for _, v := range ov.ary().a {
@@ -1245,6 +1247,9 @@ func (mrb *MrbState) initArray() {
 		ov, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTArray, "Array", "to_ary")
 		if err != nil {
 			return mrb.RaiseError(err)
+		}
+		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
+			return mrb.arySmallDiff(x, y)
 		}
 		excl := mrb.HashNew().hash()
 		for _, v := range ov.ary().a {
@@ -2023,12 +2028,13 @@ func (mrb *MrbState) joinStrings(elems []Value, sep []byte) (Value, bool) {
 	return mrb.registerObj(&s.RBasic), true
 }
 
-// arySmallUnion is x | y for few elements that compare without calling a
-// method (nil, true, false, Symbols, small Integers, plain Strings of one
-// encoding), found by scanning instead of in a Hash. ok is false for others.
-func (mrb *MrbState) arySmallUnion(x, y []Value) (Value, bool) {
+// arySmallPlain reports whether x and y are few elements that compare
+// without calling a method (nil, true, false, Symbols, small Integers, plain
+// Strings of one encoding): Array#|, #& and #- then scan (arySmallHas)
+// instead of filling a Hash.
+func (mrb *MrbState) arySmallPlain(x, y []Value) bool {
 	if len(x)+len(y) > 16 {
-		return nilValue, false
+		return false
 	}
 	str, enc := classIDOf(mrb.stringClass), int64(-1)
 	for _, vs := range [2][]Value{x, y} {
@@ -2038,26 +2044,60 @@ func (mrb *MrbState) arySmallUnion(x, y []Value) (Value, bool) {
 			case MrbTTString:
 				e := int64(v.str().flags & strEncodingMask)
 				if v.basic().classID != str || (enc >= 0 && enc != e) {
-					return nilValue, false
+					return false
 				}
 				enc = e
 			default:
-				return nilValue, false
+				return false
 			}
 		}
 	}
+	return true
+}
+
+// arySmallHas reports whether vs has an element eql to v (arySmallPlain).
+func arySmallHas(vs []Value, v Value) bool {
+	for _, o := range vs {
+		if o == v || v.Type() == MrbTTString && o.Type() == MrbTTString && bytes.Equal(o.str().b, v.str().b) {
+			return true
+		}
+	}
+	return false
+}
+
+// arySmallUnion is x | y, arySmallAnd x & y and arySmallDiff x - y for
+// arrays that arySmallPlain accepts.
+func (mrb *MrbState) arySmallUnion(x, y []Value) Value {
 	out := mrb.AryNewCapa(len(x) + len(y))
 	r := out.ary()
 	for _, vs := range [2][]Value{x, y} {
-	next:
 		for _, v := range vs {
-			for _, o := range r.a {
-				if o == v || v.Type() == MrbTTString && o.Type() == MrbTTString && bytes.Equal(o.str().b, v.str().b) {
-					continue next
-				}
+			if !arySmallHas(r.a, v) {
+				r.a = append(r.a, v)
 			}
+		}
+	}
+	return out
+}
+
+func (mrb *MrbState) arySmallAnd(x, y []Value) Value {
+	out := mrb.AryNewCapa(min(len(x), len(y)))
+	r := out.ary()
+	for _, v := range x {
+		if arySmallHas(y, v) && !arySmallHas(r.a, v) {
 			r.a = append(r.a, v)
 		}
 	}
-	return out, true
+	return out
+}
+
+func (mrb *MrbState) arySmallDiff(x, y []Value) Value {
+	out := mrb.AryNewCapa(len(x))
+	r := out.ary()
+	for _, v := range x {
+		if !arySmallHas(y, v) {
+			r.a = append(r.a, v)
+		}
+	}
+	return out
 }
