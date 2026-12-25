@@ -100,6 +100,7 @@ const (
 	IvSym___report_exc                          MrbSym = C.MRB_IVSYM____report_exc                          // "@__report_exc"
 	IvSym___ret                                 MrbSym = C.MRB_IVSYM____ret                                 // "@__ret"
 	IvSym___roots                               MrbSym = C.MRB_IVSYM____roots                               // "@__roots"
+	IvSym___ruby2_keywords                      MrbSym = C.MRB_IVSYM____ruby2_keywords                      // "@__ruby2_keywords"
 	IvSym___sel                                 MrbSym = C.MRB_IVSYM____sel                                 // "@__sel"
 	IvSym___socket_io                           MrbSym = C.MRB_IVSYM____socket_io                           // "@__socket_io"
 	IvSym___state                               MrbSym = C.MRB_IVSYM____state                               // "@__state"

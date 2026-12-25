@@ -138,6 +138,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__report_exc");
   (void)mrb_intern_lit(mrb, "@__ret");
   (void)mrb_intern_lit(mrb, "@__roots");
+  (void)mrb_intern_lit(mrb, "@__ruby2_keywords");
   (void)mrb_intern_lit(mrb, "@__sel");
   (void)mrb_intern_lit(mrb, "@__socket_io");
   (void)mrb_intern_lit(mrb, "@__state");
