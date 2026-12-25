@@ -114,8 +114,11 @@ class String
       return out << '"'
     end
     r = b.__oruby_mrb_dump
-    return r if enc.equal?(Encoding::UTF_8) || enc.equal?(Encoding::BINARY)
-    return r << ".dup.force_encoding(\"#{enc.name}\")" unless enc.ascii_compatible?
+    return r if enc.equal?(Encoding::UTF_8)
+    unless enc.ascii_compatible?
+      r << ".dup.force_encoding(\"#{enc.name}\")"
+      enc = Encoding::BINARY
+    end
     r.force_encoding(enc)
   end
 

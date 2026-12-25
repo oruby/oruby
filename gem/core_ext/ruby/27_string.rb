@@ -218,7 +218,12 @@ class String
     raise RuntimeError, "string contains null byte" if s.include?("\0")
     raise RuntimeError, "non-ASCII character detected" unless s.ascii_only?
     invalid = "invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form"
-    raise RuntimeError, invalid unless s.start_with?('"')
+    raise RuntimeError, invalid unless s.start_with?('"') && s.bytesize > 1
+    char = ->(cp) do
+      raise RuntimeError, "invalid Unicode codepoint (too large)" if cp > 0x10FFFF
+      raise RuntimeError, "invalid Unicode codepoint" if cp >= 0xD800 && cp <= 0xDFFF
+      cp.chr(Encoding::UTF_8).b
+    end
     out = "".b
     utf8 = binary = false
     i = 1
@@ -256,16 +261,23 @@ class String
           raise RuntimeError, "hex escape and Unicode escape are mixed" if binary
           utf8 = true
           if s[i] == "{"
-            j = s.index("}", i)
-            raise RuntimeError, "invalid Unicode escape" unless j
-            cps = s[i + 1...j].split(" ")
-            raise RuntimeError, "invalid Unicode escape" if cps.empty? || cps.any? { |h| !h.match?(/\A\h{1,6}\z/) }
-            cps.each { |h| out << h.to_i(16).chr(Encoding::UTF_8).b }
-            i = j + 1
+            i += 1
+            until s[i] == "}"
+              raise RuntimeError, "unterminated Unicode escape" if i >= n
+              if s[i].match?(/\s/)
+                i += 1
+                next
+              end
+              hex = s[i, 7][/\A\h*/]
+              raise RuntimeError, "invalid Unicode escape" if hex.empty? || hex.size > 6
+              out << char.(hex.to_i(16))
+              i += hex.size
+            end
+            i += 1
           else
             hex = s[i, 4]
             raise RuntimeError, "invalid Unicode escape" unless hex.match?(/\A\h{4}\z/)
-            out << hex.to_i(16).chr(Encoding::UTF_8).b
+            out << char.(hex.to_i(16))
             i += 4
           end
         else
@@ -280,7 +292,10 @@ class String
     rest = s[i..]
     enc = encoding
     unless rest.empty?
-      m = rest.match(/\A\.(?:dup\.)?force_encoding\("([^"]+)"\)\z/)
+      m = rest.match(/\A(?:\.dup)?\.force_encoding\("(.*)\z/m)
+      raise RuntimeError, invalid if m.nil? || m[1].empty?
+      raise RuntimeError, "dumped string contained Unicode escape but used force_encoding" if utf8
+      m = m[1].match(/\A([^"]*)"\)\z/)
       raise RuntimeError, invalid unless m
       enc = begin
         Encoding.find(m[1])
