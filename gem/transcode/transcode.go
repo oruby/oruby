@@ -71,7 +71,7 @@ func initTranscode(mrb *oruby.MrbState) interface{} {
 func get(mrb *oruby.MrbState, self oruby.Value) (*Converter, oruby.MrbValue) {
 	c, ok := rb.Get[*Converter](mrb, self)
 	if !ok || c == nil {
-		return nil, rb.Raise(mrb, "TypeError", "uninitialized converter")
+		return nil, rb.Raise(mrb, "TypeError", "uninitialized encoding converter")
 	}
 	return c, nil
 }

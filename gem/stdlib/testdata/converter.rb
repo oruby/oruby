@@ -100,6 +100,76 @@ t("asciicompat") { [C.asciicompat_encoding("UTF-16BE"), C.asciicompat_encoding("
 t("constants") { C.constants.sort.map { |k| [k, C.const_get(k)] } }
 t("superclass") { [C.superclass, C.name] }
 
+# arguments, finished converters, buffer limits
+t("no args") { C.new }
+t("bad newline:") { C.new("UTF-8", "EUC-JP", newline: :x) }
+t("replacement= bad") { C.new("UTF-8", "ISO-8859-1").replacement = "あ" }
+t("after finish") { e = C.new("UTF-8", "EUC-JP"); e.finish; e.convert("a") }
+t("primitive bad offset") { C.new("UTF-8", "ISO-8859-1").primitive_convert(+"ab", +"", 5) }
+t("convpath") { C.new("EUC-JP", "Shift_JIS", crlf_newline: true).convpath }
+["abc", "a😀b"].each do |str|
+  [0, 1, 2, 3, 4, 5].each do |n|
+    t("limit #{n} #{str.size}") do
+      e = C.new("UTF-8", "UTF-16BE"); s = str.dup
+      Array.new(5) { d = +""; [e.primitive_convert(s, d, nil, n), x[s], x[d]] }
+    end
+  end
+end
+t("after_output") do
+  e = C.new("UTF-8", "ISO-8859-1"); s = +"aéb"
+  Array.new(4) { d = +""; [e.primitive_convert(s, d, nil, nil, after_output: true), x[s], x[d]] }
+end
+t("decorator order") { C.search_convpath("ISO-8859-1", "UTF-8", crlf_newline: true, xml: :attr) }
+t("decorator order2") { C.search_convpath("ISO-8859-1", "UTF-8", universal_newline: true, xml: :text) }
+t("private const") { C.constants.grep(/DECORATOR_NAMES/) }
+t("deco enc") { d = +""; e = C.new("", "", crlf_newline: true); [e.primitive_convert(+"a\n", d), d.encoding.name, e.convert("b").encoding.name, e.source_encoding, e.inspect] }
+t("deco putback enc") { C.new("", "", crlf_newline: true).putback.encoding.name }
+t("putback enc") { C.new("EUC-JP", "UTF-8").putback.encoding.name }
+t("big5 convpath") { C.new("UTF-8", "Big5").convpath.size }
+t("big5 search") { C.search_convpath("EUC-KR", "Big5").size }
+t("big5 obj") { C.new("UTF-8", "Big5").inspect }
+t("big5 undef") { C.new("UTF-8", "Big5").convert("😀") }
+t("big5 err") { begin; C.new("Big5", "UTF-8").convert("\xFF\xFF"); rescue => e; [e.class, e.message, e.source_encoding_name]; end }
+t("big5 repl") { C.new("UTF-8", "Big5", undef: :replace).convert("a😀").bytes }
+t("big5 insert") { e = C.new("UTF-8", "Big5"); d = +""; e.primitive_convert(+"😀", d); e.insert_output("漢"); e.primitive_convert(+"", d); d.bytes }
+t("big5 replacement=") { e = C.new("UTF-8", "Big5", undef: :replace); e.replacement = "漢"; e.convert("😀").bytes }
+t("dup") { C.allocate.convert("a") }
+t("big") { C.new("UTF-8", "Shift_JIS").convert("あ" * 100_000).bytesize }
+t("subclass") { Class.new(C).new("UTF-8", "EUC-JP").convert("あ").bytes }
+t("frozen opts") { C.new("UTF-8", "EUC-JP", {undef: :replace}.freeze).convert("😀") }
+t("deco inspect") { C.new("", "", crlf_newline: true).inspect }
+t("deco convpath") { C.new("", "", crlf_newline: true).convpath }
+t("finish twice") { e = C.new("UTF-8", "ISO-2022-JP"); e.convert("あ"); [e.finish.b, e.finish.b, (e.convert("a") rescue $!.message)] }
+t("prim after") { e = C.new("UTF-8", "EUC-JP"); e.finish; s = +"abc"; [e.primitive_convert(s, d = +""), s, d] }
+t("xml sym") { C.new("UTF-8", "EUC-JP", xml: :x) }
+t("xml str") { C.new("UTF-8", "EUC-JP", xml: "x") }
+t("nl str") { C.new("UTF-8", "EUC-JP", newline: "x") }
+t("neg off") { C.new("UTF-8", "EUC-JP").primitive_convert(+"a", +"", -1) }
+t("neg size") { C.new("UTF-8", "EUC-JP").primitive_convert(+"a", +"", nil, -1) }
+t("flags+opts") { C.new("UTF-8", "EUC-JP", 0, undef: :replace) }
+t("4 args") { C.new("UTF-8", "EUC-JP", 0, 0) }
+t("float") { C.new("UTF-8", "EUC-JP", 2.5).class }
+t("str flag") { C.new("UTF-8", "EUC-JP", "x") }
+t("nil flag") { C.new("UTF-8", "EUC-JP", nil).class }
+t("nil flag opts") { C.new("UTF-8", "EUC-JP", nil, undef: :replace).convert("😀") }
+t("encode xml") { "a".encode("EUC-JP", xml: :x) }
+t("encode direct") { "\x8F\xB0\xA1".dup.force_encoding("EUC-JP").encode("Shift_JIS") }
+t("encode direct2") { "\xA4\xA2".dup.force_encoding("EUC-JP").encode("Shift_JIS").bytes }
+t("inspect decorators") { [C.new("UTF-8","EUC-JP",crlf_newline: true), C.new("UTF-8","EUC-JP",universal_newline: true, xml: :attr), C.new("","",newline: :lf), C.new("","",cr_newline: true, xml: :text), C.new("","",universal_newline: true), C.new("","")].map(&:inspect) }
+
+t("limit 0, then more input") do
+  e = C.new("UTF-8", "ISO-8859-1"); d = +"aa"
+  [0, 1, 2].map { |n| [e.primitive_convert(+"b", d, nil, n), d.dup] }
+end
+
+# String#encode
+%i[xml newline invalid undef].each { |k| [:x, "x", 1, nil, false, true].each { |v| t("#{k} #{v.inspect}") { "a\n".encode("EUC-JP", k => v) } } }
+t("euc undef") { "\x8F\xB0\xA1".dup.force_encoding("EUC-JP").encode("Shift_JIS") }
+t("sjis undef utf8") { "\x81\xAD".dup.force_encoding("Shift_JIS").encode("UTF-8") }
+t("sjis iso") { "\x81\xAD".dup.force_encoding("Shift_JIS").encode("ISO-8859-1") }
+t("sjis bad") { "\xFF".dup.force_encoding("Shift_JIS").encode("EUC-JP") }
+t("encode names") { %w[Windows-31J Shift_JIS].map { |n| "😀".encode(n) rescue $!.message } }
+
 # what must stay as it is
 t("encode") { [x["é".encode("ISO-8859-1")], x["あ".encode("Shift_JIS")], x["é".encode("UTF-16LE")]] }
 t("encode undef") { "あ".encode("ISO-8859-1") }

@@ -94,6 +94,92 @@ search_convpath none: Encoding::ConverterNotFoundError: "code converter not foun
 asciicompat: [#<Encoding:UTF-8>, nil, nil]
 constants: [[:AFTER_OUTPUT, 262144], [:CRLF_NEWLINE_DECORATOR, 4096], [:CR_NEWLINE_DECORATOR, 8192], [:INVALID_MASK, 15], [:INVALID_REPLACE, 2], [:LF_NEWLINE_DECORATOR, 16384], [:PARTIAL_INPUT, 131072], [:UNDEF_HEX_CHARREF, 48], [:UNDEF_MASK, 240], [:UNDEF_REPLACE, 32], [:UNIVERSAL_NEWLINE_DECORATOR, 256], [:XML_ATTR_CONTENT_DECORATOR, 65536], [:XML_ATTR_QUOTE_DECORATOR, 1048576], [:XML_TEXT_DECORATOR, 32768]]
 superclass: [Object, "Encoding::Converter"]
+no args: ArgumentError: "wrong number of arguments (given 0, expected 2..3)"
+bad newline:: ArgumentError: "unexpected value for newline option: x"
+replacement= bad: Encoding::UndefinedConversionError: "replacement character setup failed"
+after finish: ArgumentError: "converter already finished"
+primitive bad offset: ArgumentError: "output_byteoffset too big"
+convpath: [[#<Encoding:EUC-JP>, #<Encoding:Shift_JIS>], "crlf_newline"]
+limit 0 3: [[:destination_buffer_full, "6263", ""], [:destination_buffer_full, "6263", ""], [:destination_buffer_full, "6263", ""], [:destination_buffer_full, "6263", ""], [:destination_buffer_full, "6263", ""]]
+limit 1 3: [[:destination_buffer_full, "6263", "00"], [:destination_buffer_full, "63", "61"], [:destination_buffer_full, "63", "00"], [:destination_buffer_full, "", "62"], [:destination_buffer_full, "", "00"]]
+limit 2 3: [[:destination_buffer_full, "63", "0061"], [:destination_buffer_full, "", "0062"], [:finished, "", "0063"], [:finished, "", ""], [:finished, "", ""]]
+limit 3 3: [[:destination_buffer_full, "63", "006100"], [:finished, "", "620063"], [:finished, "", ""], [:finished, "", ""], [:finished, "", ""]]
+limit 4 3: [[:destination_buffer_full, "", "00610062"], [:finished, "", "0063"], [:finished, "", ""], [:finished, "", ""], [:finished, "", ""]]
+limit 5 3: [[:destination_buffer_full, "", "0061006200"], [:finished, "", "63"], [:finished, "", ""], [:finished, "", ""], [:finished, "", ""]]
+limit 0 3: [[:destination_buffer_full, "f09f988062", ""], [:destination_buffer_full, "f09f988062", ""], [:destination_buffer_full, "f09f988062", ""], [:destination_buffer_full, "f09f988062", ""], [:destination_buffer_full, "f09f988062", ""]]
+limit 1 3: [[:destination_buffer_full, "f09f988062", "00"], [:destination_buffer_full, "62", "61"], [:destination_buffer_full, "62", "d8"], [:destination_buffer_full, "62", "3d"], [:destination_buffer_full, "62", "de"]]
+limit 2 3: [[:destination_buffer_full, "62", "0061"], [:destination_buffer_full, "62", "d83d"], [:destination_buffer_full, "", "de00"], [:finished, "", "0062"], [:finished, "", ""]]
+limit 3 3: [[:destination_buffer_full, "62", "0061d8"], [:destination_buffer_full, "", "3dde00"], [:finished, "", "0062"], [:finished, "", ""], [:finished, "", ""]]
+limit 4 3: [[:destination_buffer_full, "62", "0061d83d"], [:finished, "", "de000062"], [:finished, "", ""], [:finished, "", ""], [:finished, "", ""]]
+limit 5 3: [[:destination_buffer_full, "62", "0061d83dde"], [:finished, "", "000062"], [:finished, "", ""], [:finished, "", ""], [:finished, "", ""]]
+after_output: [[:after_output, "c3a962", "61"], [:after_output, "62", "e9"], [:after_output, "", "62"], [:finished, "", ""]]
+decorator order: [[#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>], "xml_attr_content_escape", "xml_attr_quote", "crlf_newline"]
+decorator order2: [[#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>], "xml_text_escape", "universal_newline"]
+private const: []
+deco enc: ArgumentError: "converter already finished"
+deco putback enc: "ASCII-8BIT"
+putback enc: "EUC-JP"
+big5 convpath: 1
+big5 search: 2
+big5 obj: "#<Encoding::Converter: UTF-8 to Big5>"
+big5 undef: Encoding::UndefinedConversionError: "U+1F600 from UTF-8 to Big5"
+big5 err: [Encoding::InvalidByteSequenceError, "\"\\xFF\" on Big5", "Big5"]
+big5 repl: [97, 63]
+big5 insert: [186, 126]
+big5 replacement=: [186, 126]
+dup: TypeError: "uninitialized encoding converter"
+big: 200000
+subclass: [164, 162]
+frozen opts: TypeError: "no implicit conversion of Hash into Integer"
+deco inspect: "#<Encoding::Converter: crlf_newline>"
+deco convpath: ["crlf_newline"]
+finish twice: ["\e(B", "", "converter already finished"]
+prim after: [:finished, "abc", ""]
+xml sym: ArgumentError: "unexpected value for xml option: x"
+xml str: ArgumentError: "unexpected value for xml option"
+nl str: ArgumentError: "unexpected value for newline option"
+neg off: ArgumentError: "negative output_byteoffset"
+neg size: ArgumentError: "negative output_bytesize"
+flags+opts: ArgumentError: "wrong number of arguments (given 4, expected 2..3)"
+4 args: ArgumentError: "wrong number of arguments (given 4, expected 2..3)"
+float: Encoding::Converter
+str flag: TypeError: "no implicit conversion of String into Integer"
+nil flag: Encoding::Converter
+nil flag opts: "?"
+encode xml: ArgumentError: "unexpected value for xml option: x"
+encode direct: Encoding::UndefinedConversionError: "\"\\x8F\\xB0\\xA1\" from EUC-JP to Shift_JIS"
+encode direct2: [130, 160]
+inspect decorators: ["#<Encoding::Converter: UTF-8 to EUC-JP with crlf_newline>", "#<Encoding::Converter: UTF-8 to EUC-JP with universal_newline,xml_attr_content,xml_attr_quote>", "#<Encoding::Converter: lf_newline>", "#<Encoding::Converter: cr_newline,xml_text>", "#<Encoding::Converter: universal_newline>", "#<Encoding::Converter: no-conversion>"]
+limit 0, then more input: [[:destination_buffer_full, "aa"], [:destination_buffer_full, "aab"], [:finished, "aabbb"]]
+xml :x: ArgumentError: "unexpected value for xml option: x"
+xml "x": ArgumentError: "unexpected value for xml option"
+xml 1: ArgumentError: "unexpected value for xml option"
+xml nil: "a\n"
+xml false: ArgumentError: "unexpected value for xml option"
+xml true: ArgumentError: "unexpected value for xml option"
+newline :x: ArgumentError: "unexpected value for newline option: x"
+newline "x": ArgumentError: "unexpected value for newline option"
+newline 1: ArgumentError: "unexpected value for newline option"
+newline nil: "a\n"
+newline false: ArgumentError: "unexpected value for newline option"
+newline true: ArgumentError: "unexpected value for newline option"
+invalid :x: ArgumentError: "unknown value for invalid character option"
+invalid "x": ArgumentError: "unknown value for invalid character option"
+invalid 1: ArgumentError: "unknown value for invalid character option"
+invalid nil: "a\n"
+invalid false: ArgumentError: "unknown value for invalid character option"
+invalid true: ArgumentError: "unknown value for invalid character option"
+undef :x: ArgumentError: "unknown value for undefined character option"
+undef "x": ArgumentError: "unknown value for undefined character option"
+undef 1: ArgumentError: "unknown value for undefined character option"
+undef nil: "a\n"
+undef false: ArgumentError: "unknown value for undefined character option"
+undef true: ArgumentError: "unknown value for undefined character option"
+euc undef: Encoding::UndefinedConversionError: "\"\\x8F\\xB0\\xA1\" from EUC-JP to Shift_JIS"
+sjis undef utf8: Encoding::UndefinedConversionError: "\"\\x81\\xAD\" from Shift_JIS to UTF-8"
+sjis iso: Encoding::UndefinedConversionError: "\"\\x81\\xAD\" to UTF-8 in conversion from Shift_JIS to UTF-8 to ISO-8859-1"
+sjis bad: Encoding::InvalidByteSequenceError: "\"\\xFF\" on Shift_JIS"
+encode names: ["U+1F600 from UTF-8 to Windows-31J", "U+1F600 from UTF-8 to Shift_JIS"]
 encode: ["e9", "82a0", "e900"]
 encode undef: Encoding::UndefinedConversionError: "U+3042 from UTF-8 to ISO-8859-1"
 scrub: "a?b"

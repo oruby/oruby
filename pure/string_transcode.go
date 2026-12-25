@@ -250,8 +250,23 @@ type transcoding struct {
 	o        encodeOpts
 }
 
+// encErrName is an encoding as MRI's converters call it in their errors.
+func encErrName(flags uint32) string {
+	name := strEncName(flags)
+	if flags&strFlagBinary == 0 && flags&strJapaneseMask != 0 {
+		return name
+	}
+	return strings.ToUpper(name)
+}
+
+// direct: MRI converts between EUC-JP and Shift_JIS without UTF-8 in between.
+func (t *transcoding) direct() bool {
+	src, dst := t.src&strEncodingMask, t.dst&strEncodingMask
+	return !t.ascii && (src == strFlagEUCJP && dst == strFlagShiftJIS || src == strFlagShiftJIS && dst == strFlagEUCJP)
+}
+
 func (t *transcoding) names() (src, dst string) {
-	src, dst = strings.ToUpper(strEncName(t.src)), strings.ToUpper(strEncName(t.dst))
+	src, dst = encErrName(t.src), encErrName(t.dst)
 	if t.ascii {
 		dst = "US-ASCII"
 	}
@@ -404,7 +419,7 @@ func (mrb *MrbState) strTranscode(b []byte, t transcoding) (res []byte, ok bool)
 				b = b[n:]
 				continue
 			}
-			name := strings.ToUpper(strEncName(src))
+			name := encErrName(src)
 			if st == encIncomplete {
 				return raise("InvalidByteSequenceError", "incomplete "+quoteBytes(b[:n])+" on "+name)
 			}
@@ -436,6 +451,8 @@ func (mrb *MrbState) strTranscode(b []byte, t transcoding) (res []byte, ok bool)
 				out = append(out, replacement()...)
 			case t.dst&strEncodingMask == 0 && !t.ascii:
 				return raise("UndefinedConversionError", fmt.Sprintf("%s from %s to UTF-8", quoteBytes(b[:n]), srcName))
+			case t.direct():
+				return raise("UndefinedConversionError", quoteBytes(b[:n])+" from "+srcName+" to "+dstName)
 			default:
 				return raise("UndefinedConversionError", fmt.Sprintf("%s to UTF-8 in conversion from %s to UTF-8 to %s",
 					quoteBytes(b[:n]), srcName, dstName))
@@ -443,6 +460,7 @@ func (mrb *MrbState) strTranscode(b []byte, t transcoding) (res []byte, ok bool)
 			b = b[n:]
 			continue
 		}
+		char := b[:n]
 		b = b[n:]
 		if r < 0x80 && o.decorated {
 			switch {
@@ -492,6 +510,8 @@ func (mrb *MrbState) strTranscode(b []byte, t transcoding) (res []byte, ok bool)
 			out = append(out, replacement()...)
 		case t.src&strEncodingMask == 0:
 			return raise("UndefinedConversionError", fmt.Sprintf("U+%04X from UTF-8 to %s", r, dstName))
+		case t.direct():
+			return raise("UndefinedConversionError", quoteBytes(char)+" from "+srcName+" to "+dstName)
 		default:
 			return raise("UndefinedConversionError",
 				fmt.Sprintf("U+%04X to %s in conversion from %s to UTF-8 to %s", r, dstName, srcName, dstName))

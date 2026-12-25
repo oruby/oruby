@@ -72,7 +72,7 @@ class Encoding
       when nil
       when :text then flags |= XML_TEXT_DECORATOR | UNDEF_HEX_CHARREF
       when :attr then flags |= XML_ATTR_CONTENT_DECORATOR | XML_ATTR_QUOTE_DECORATOR | UNDEF_HEX_CHARREF
-      else raise ArgumentError, "unexpected value for xml option: #{opts[:xml].inspect}"
+      else raise ArgumentError, "unexpected value for xml option#{": #{opts[:xml]}" if opts[:xml].is_a?(Symbol)}"
       end
       case opts[:newline]
       when nil
@@ -80,7 +80,7 @@ class Encoding
       when :crlf then flags |= CRLF_NEWLINE_DECORATOR
       when :cr then flags |= CR_NEWLINE_DECORATOR
       when :lf then flags |= LF_NEWLINE_DECORATOR
-      else raise ArgumentError, "unexpected value for newline option: #{opts[:newline].inspect}"
+      else raise ArgumentError, "unexpected value for newline option#{": #{opts[:newline]}" if opts[:newline].is_a?(Symbol)}"
       end
       flags |= UNIVERSAL_NEWLINE_DECORATOR if opts[:universal_newline]
       flags |= CRLF_NEWLINE_DECORATOR if opts[:crlf_newline]
@@ -91,13 +91,13 @@ class Encoding
 
     def self.__decorators(flags)
       {
-        UNIVERSAL_NEWLINE_DECORATOR => "universal_newline",
         XML_TEXT_DECORATOR => "xml_text_escape",
         XML_ATTR_CONTENT_DECORATOR => "xml_attr_content_escape",
         XML_ATTR_QUOTE_DECORATOR => "xml_attr_quote",
         CRLF_NEWLINE_DECORATOR => "crlf_newline",
         CR_NEWLINE_DECORATOR => "cr_newline",
         LF_NEWLINE_DECORATOR => "lf_newline",
+        UNIVERSAL_NEWLINE_DECORATOR => "universal_newline",
       }.select { |bit, _| flags & bit != 0 }.map { |_, name| name }
     end
 
@@ -143,18 +143,17 @@ class Encoding
       ec
     end
 
-    def initialize(src, dst, *rest, **opts)
-      raise ArgumentError, "wrong number of arguments (given #{rest.size + 2}, expected 2..3)" if rest.size > 1
+    def initialize(*args, **opts)
+      if args.size < 2 || args.size > 3
+        raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2..3)"
+      end
+      src, dst, opt = args
       flags = 0
       rep = nil
-      if rest.size == 1
-        opt = rest[0]
-        if opt.is_a?(Integer)
-          flags = opt
-        elsif opt.nil?
-        else
-          opts = opt.to_hash.merge(opts)
-        end
+      unless opt.nil?
+        raise ArgumentError, "wrong number of arguments (given 4, expected 2..3)" unless opts.empty?
+        raise TypeError, "no implicit conversion of #{opt.class} into Integer" unless opt.respond_to?(:to_int)
+        flags = opt.to_int
       end
       unless opts.empty?
         f, rep = Converter.__econv_opts(opts)
@@ -171,7 +170,6 @@ class Encoding
       @source_encoding = sname.empty? ? nil : Converter.__find(sname)
       @destination_encoding = dname.empty? ? nil : Converter.__find(dname)
       @flags = flags
-      @finished = false
       self.replacement = rep if rep_given && !rep.nil?
     end
     private :__init
@@ -180,7 +178,15 @@ class Encoding
 
     def inspect
       sname, dname, = __names
-      "#<Encoding::Converter: #{@source_encoding&.name || sname} to #{@destination_encoding&.name || dname}>"
+      desc = [:UNIVERSAL_NEWLINE, :CRLF_NEWLINE, :CR_NEWLINE, :LF_NEWLINE, :XML_TEXT, :XML_ATTR_CONTENT, :XML_ATTR_QUOTE]
+             .select { |n| @flags & Converter.const_get(:"#{n}_DECORATOR") != 0 }.map { |n| n.to_s.downcase }.join(",")
+      if !sname.empty? || !dname.empty?
+        names = "#{@source_encoding&.name || sname} to #{@destination_encoding&.name || dname}"
+        desc = desc.empty? ? names : "#{names} with #{desc}"
+      elsif desc.empty?
+        desc = "no-conversion"
+      end
+      "#<Encoding::Converter: #{desc}>"
     end
 
     def convpath
@@ -197,8 +203,7 @@ class Encoding
       str = str.to_str if !str.is_a?(String) && str.respond_to?(:to_str)
       raise TypeError, "no implicit conversion of #{str.nil? ? 'nil' : str.class} into String" unless str.is_a?(String)
       unless __set_replacement(str.b, str.encoding.name)
-        sname, dname, = __names
-        raise UndefinedConversionError, "#{str.dump} from #{str.encoding} to #{dname}"
+        raise UndefinedConversionError, "replacement character setup failed"
       end
       str
     end
@@ -216,9 +221,10 @@ class Encoding
       flags |= PARTIAL_INPUT if partial_input
       flags |= AFTER_OUTPUT if after_output
       start = dst_start.nil? ? dst.bytesize : dst_start.to_int
-      raise ArgumentError, "dstsize is too small" if start > dst.bytesize
-      raise ArgumentError, "negative offset" if start < 0
+      raise ArgumentError, "output_byteoffset too big" if start > dst.bytesize
+      raise ArgumentError, "negative output_byteoffset" if start < 0
       size = dst_size.nil? ? -1 : dst_size.to_int
+      raise ArgumentError, "negative output_bytesize" if dst_size && size < 0
       input = src.nil? ? nil : src.b
       status, consumed, out = __convert(input, size, flags)
       if src && consumed > 0
@@ -233,14 +239,14 @@ class Encoding
     end
 
     def convert(str)
-      raise ArgumentError, "convert() called after finish()" if @finished
       str = str.to_str unless str.is_a?(String)
       src = str.b
       dst = String.new
       loop do
         status = primitive_convert(src, dst, nil, nil, PARTIAL_INPUT)
         case status
-        when :source_buffer_empty, :finished then break
+        when :source_buffer_empty then break
+        when :finished then raise ArgumentError, "converter already finished"
         when :destination_buffer_full, :after_output then next
         else raise last_error
         end
@@ -250,7 +256,6 @@ class Encoding
 
     def finish
       dst = String.new
-      @finished = true
       loop do
         status = primitive_convert(nil, dst, nil, nil, 0)
         case status

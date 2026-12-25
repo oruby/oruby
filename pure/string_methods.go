@@ -1370,7 +1370,10 @@ func (mrb *MrbState) initString() {
 			return mrb.Raisef(mrb.ClassGetUnder(encCls, "ConverterNotFoundError"),
 				"code converter not found (%s to %s)", srcName, dstName)
 		}
-		t.o = mrb.encodeOptions(opts)
+		var ok bool
+		if t.o, ok = mrb.encodeOptions(opts); !ok {
+			return nilValue
+		}
 		if t.src == t.dst && !t.o.decorated && !(t.ascii && t.src == 0) {
 			s.flags = s.flags&^strEncodingMask | t.dst
 			// MRI scrubs a string encoded to its own encoding only with

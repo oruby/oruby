@@ -117,19 +117,31 @@ const (
 	nlCR
 )
 
-func (mrb *MrbState) encodeOptions(opts Value) encodeOpts {
-	var o encodeOpts
+// encodeOptions reads them; ok is false when it raised.
+func (mrb *MrbState) encodeOptions(opts Value) (o encodeOpts, ok bool) {
 	o.fallback = nilValue
 	if opts.Type() != MrbTTHash {
-		return o
+		return o, true
 	}
 	h := opts.hash()
-	isReplace := func(key string) bool {
-		v, _ := h.get(mrb, SymbolValue(mrb.Intern(key)))
-		return v.IsSym() && mrb.Name(v.Sym()) == "replace"
+	bad := func(msg string, v Value) (encodeOpts, bool) {
+		if v.IsSym() {
+			msg += ": " + mrb.Name(v.Sym())
+		}
+		mrb.Raise(mrb.argumentError, msg)
+		return o, false
 	}
-	o.invalidReplace = isReplace("invalid")
-	o.undefReplace = isReplace("undef")
+	isReplace := func(key string) (set, ok bool) {
+		v, _ := h.get(mrb, SymbolValue(mrb.Intern(key)))
+		set = v.IsSym() && mrb.Name(v.Sym()) == "replace"
+		return set, set || v.IsNil()
+	}
+	if o.invalidReplace, ok = isReplace("invalid"); !ok {
+		return bad("unknown value for invalid character option", nilValue)
+	}
+	if o.undefReplace, ok = isReplace("undef"); !ok {
+		return bad("unknown value for undefined character option", nilValue)
+	}
 	if v, _ := h.get(mrb, SymbolValue(mrb.Intern("replace"))); v.Type() == MrbTTString {
 		o.replace, o.replaceEnc, o.hasReplace = v.str().b, v.str().flags&strEncodingMask, true
 	}
@@ -146,7 +158,11 @@ func (mrb *MrbState) encodeOptions(opts Value) encodeOpts {
 			o.xml = xmlText
 		case "attr":
 			o.xml = xmlAttr
+		default:
+			return bad("unexpected value for xml option", v)
 		}
+	} else if !v.IsNil() {
+		return bad("unexpected value for xml option", v)
 	}
 	if v := opt("newline"); v.IsSym() {
 		switch mrb.Name(v.Sym()) {
@@ -156,7 +172,12 @@ func (mrb *MrbState) encodeOptions(opts Value) encodeOpts {
 			o.newline = nlCRLF
 		case "cr":
 			o.newline = nlCR
+		case "lf":
+		default:
+			return bad("unexpected value for newline option", v)
 		}
+	} else if !v.IsNil() {
+		return bad("unexpected value for newline option", v)
 	}
 	switch {
 	case opt("universal_newline").Truthy():
@@ -167,7 +188,7 @@ func (mrb *MrbState) encodeOptions(opts Value) encodeOpts {
 		o.newline = nlCR
 	}
 	o.decorated = o.xml != 0 || o.newline != 0
-	return o
+	return o, true
 }
 
 // scrubUTF8 replaces each invalid byte of b, for encode to its own UTF-8

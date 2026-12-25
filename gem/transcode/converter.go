@@ -96,34 +96,12 @@ func Path(src, dst string) [][2]string {
 	if strings.EqualFold(src, "UTF-8") || strings.EqualFold(dst, "UTF-8") {
 		return [][2]string{{src, dst}}
 	}
+	// the two that MRI converts without going through UTF-8
+	if strings.EqualFold(src, "EUC-JP") && strings.EqualFold(dst, "Shift_JIS") ||
+		strings.EqualFold(src, "Shift_JIS") && strings.EqualFold(dst, "EUC-JP") {
+		return [][2]string{{src, dst}}
+	}
 	return [][2]string{{src, "UTF-8"}, {"UTF-8", dst}}
-}
-
-// Decorators names the decorators flags add, in MRI's convpath spelling.
-func Decorators(flags int) []string {
-	var d []string
-	if flags&UniversalNewline != 0 {
-		d = append(d, "universal_newline")
-	}
-	if flags&XMLText != 0 {
-		d = append(d, "xml_text_escape")
-	}
-	if flags&XMLAttrContent != 0 {
-		d = append(d, "xml_attr_content_escape")
-	}
-	if flags&XMLAttrQuote != 0 {
-		d = append(d, "xml_attr_quote")
-	}
-	if flags&CRLFNewline != 0 {
-		d = append(d, "crlf_newline")
-	}
-	if flags&CRNewline != 0 {
-		d = append(d, "cr_newline")
-	}
-	if flags&LFNewline != 0 {
-		d = append(d, "lf_newline")
-	}
-	return d
 }
 
 // New opens a converter from src to dst; src and dst both "" make one that
@@ -133,13 +111,14 @@ func New(src, dst string, flags int) (*Converter, error) {
 	if src == "" && dst == "" {
 		c.dec, c.enc = rawDec{}, rawEnc{}
 	} else {
-		if Path(src, dst) == nil {
+		path := Path(src, dst)
+		if path == nil {
 			return nil, ErrNotFound{src, dst}
 		}
 		sc, _ := lookup(src)
 		dc, _ := lookup(dst)
 		c.dec, c.enc = sc.dec(), dc.enc()
-		c.twoStep = !strings.EqualFold(src, "UTF-8") && !strings.EqualFold(dst, "UTF-8")
+		c.twoStep = len(path) > 1
 	}
 	if unicodeDst(dst) {
 		dc, _ := lookup(dst)
@@ -243,7 +222,7 @@ func (c *Converter) Convert(input []byte, have bool, limit int, flags int) (Stat
 	held := len(c.pending)
 	buf := append(append([]byte(nil), c.pending...), input...)
 	c.pending = nil
-	st, pos := c.run(buf, partial)
+	st, pos := c.run(buf, partial, limit, flags&AfterOutput != 0)
 	consumed := pos - held
 	if consumed < 0 {
 		c.pending = append(append([]byte(nil), buf[pos:held]...), c.pending...)
@@ -256,7 +235,7 @@ func (c *Converter) Convert(input []byte, have bool, limit int, flags int) (Stat
 	if limit >= 0 && len(out) > limit {
 		c.out = append([]byte(nil), out[limit:]...)
 		out = out[:limit]
-		if st == Finished || st == SourceBufferEmpty {
+		if st == Finished || st == SourceBufferEmpty || st == AfterOutputStatus {
 			st = DestinationBufferFull
 		}
 	} else {
@@ -274,7 +253,12 @@ func (c *Converter) setErr(st Status, src, dst string, errBytes, readagain []byt
 	c.errinfo = ErrInfo{st, src, dst, append([]byte(nil), errBytes...), append([]byte(nil), readagain...)}
 }
 
-func (c *Converter) run(buf []byte, partial bool) (Status, int) {
+// run converts buf until the output is over limit (when it is not negative)
+// or, with afterOutput, there is some.
+func (c *Converter) run(buf []byte, partial bool, limit int, afterOutput bool) (Status, int) {
+	if c.ended {
+		return Finished, 0
+	}
 	if !c.started {
 		c.started = true
 		if c.Flags&XMLAttrQuote != 0 {
@@ -287,6 +271,12 @@ func (c *Converter) run(buf []byte, partial bool) (Status, int) {
 	}
 	pos := 0
 	for pos < len(buf) {
+		if limit >= 0 && len(c.out) > limit {
+			return DestinationBufferFull, pos
+		}
+		if afterOutput && len(c.out) > 0 {
+			return AfterOutputStatus, pos
+		}
 		u, n, res, ra := c.dec.decode(c.u[:0], buf[pos:])
 		c.u = u
 		switch res {
@@ -337,15 +327,19 @@ func (c *Converter) run(buf []byte, partial bool) (Status, int) {
 			return IncompleteInput, len(buf)
 		}
 	}
+	if limit >= 0 && len(c.out) > limit {
+		return DestinationBufferFull, pos // not finished: more input may come
+	}
+	if afterOutput && len(c.out) > 0 {
+		return AfterOutputStatus, pos
+	}
 	if partial {
 		return SourceBufferEmpty, pos
 	}
-	if !c.ended {
-		c.ended = true
-		c.out = c.enc.finish(c.out)
-		if c.Flags&XMLAttrQuote != 0 {
-			c.putASCII('"')
-		}
+	c.ended = true
+	c.out = c.enc.finish(c.out)
+	if c.Flags&XMLAttrQuote != 0 {
+		c.putASCII('"')
 	}
 	return Finished, pos
 }
