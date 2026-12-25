@@ -292,12 +292,12 @@ func initStrscan(mrb *rt.MrbState) any {
 
 	cls.DefineMethodV("charpos", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		sc := getSC(mrb, self)
+		enc := sc.encName(mrb, self)
 		s := sc.rawString(mrb, self)
 		p := sc.pos
 		if p > len(s) {
 			p = len(s)
 		}
-		enc := sc.encName(mrb, self)
 		if enc == "UTF-8" || enc == "US-ASCII" {
 			return rt.MrbFixnumValue(utf8.RuneCountInString(s[:p]))
 		}
@@ -382,6 +382,7 @@ func initStrscan(mrb *rt.MrbState) any {
 	doScan := func(mrb *rt.MrbState, self rt.Value, pattern rt.Value, advance, returnString, anchored bool) rt.MrbValue {
 		sc := getSC(mrb, self)
 		sc.clearMatch()
+		enc := sc.encName(mrb, self)
 		s := sc.rawString(mrb, self)
 		if sc.pos > len(s) {
 			sc.pos = len(s)
@@ -393,7 +394,6 @@ func initStrscan(mrb *rt.MrbState) any {
 		var names []string
 		var base int
 
-		enc := sc.encName(mrb, self)
 		if !isAtCharBoundary(s, sc.pos, enc) {
 			return mrb.NilValue()
 		}
@@ -405,6 +405,8 @@ func initStrscan(mrb *rt.MrbState) any {
 					return rb.Raise(mrb, "Encoding::CompatibilityError", "incompatible encoding regexp match (%s regexp with %s string)", enc, enc)
 				}
 			}
+			s = sc.rawString(mrb, self) // again: Ruby ran
+			rest = s[min(sc.pos, len(s)):]
 			pat := pattern.String()
 			if anchored {
 				if !strings.HasPrefix(rest, pat) {
@@ -505,12 +507,12 @@ func initStrscan(mrb *rt.MrbState) any {
 	// Single char / byte helpers
 	cls.DefineMethodV("getch", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		sc := getSC(mrb, self)
+		enc := sc.encName(mrb, self)
 		s := sc.rawString(mrb, self)
 		if sc.pos >= len(s) {
 			sc.clearMatch()
 			return mrb.NilValue()
 		}
-		enc := sc.encName(mrb, self)
 		clen := 1
 		if enc == "UTF-8" {
 			_, clen = utf8.DecodeRuneInString(s[sc.pos:])
@@ -876,19 +878,19 @@ func initStrscan(mrb *rt.MrbState) any {
 		if sc.pos >= len(s) {
 			return mrb.StrNew("#<StringScanner fin>")
 		}
-		after := s[sc.pos:]
+		after, before := s[sc.pos:], s[:sc.pos]
 		if len(after) > 5 {
 			after = after[:5] + "..."
 		}
+		if len(before) > 5 {
+			before = "..." + before[len(before)-5:]
+		}
+		beforeV := mrb.StrNew(before)
 		afterQ, _ := rt.Funcall(mrb, mrb.StrNew(after), "inspect")
 		if sc.pos == 0 {
 			return mrb.StrNew(fmt.Sprintf("#<StringScanner 0/%d @ %s>", len(s), afterQ.String()))
 		}
-		before := s[:sc.pos]
-		if len(before) > 5 {
-			before = "..." + before[len(before)-5:]
-		}
-		beforeQ, _ := rt.Funcall(mrb, mrb.StrNew(before), "inspect")
+		beforeQ, _ := rt.Funcall(mrb, beforeV, "inspect")
 		return mrb.StrNew(fmt.Sprintf("#<StringScanner %d/%d %s @ %s>", sc.pos, len(s), beforeQ.String(), afterQ.String()))
 	}, mrb.ArgsNone())
 

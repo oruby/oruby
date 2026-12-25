@@ -16,7 +16,7 @@ Dir.mktmpdir do |dir|
   t("gets") { [gets, ARGV.size, gets(chomp: true)] }
   t("filename") { ARGF.filename.delete_prefix(dir) }
   t("readline") { [readline, ARGF.filename.delete_prefix(dir), ARGF.lineno] }
-  t("getc") { respond_to?(:getc, true) }
+  t("getc") { [respond_to?(:getc, true), 1.respond_to?(:readbyte, true)] }
   t("readlines") { readlines }
 
   other = ->(*fs) { ARGF.class.new(*(fs.empty? ? names : fs)) }

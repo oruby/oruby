@@ -2,7 +2,7 @@ respond_to gets: [false, false, false]
 gets: ["a\n", 2, "b"]
 filename: "/f0"
 readline: ["c\n", "/f1", 3]
-getc: false
+getc: [false, false]
 readlines: ["d", "é\n"]
 each_line: ["a\n", "b\n", "c\n", "d", "é\n"]
 each_line chomp: ["a", "b", "c", "d", "é"]

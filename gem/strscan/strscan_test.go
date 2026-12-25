@@ -3,6 +3,7 @@
 package strscan_test
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/oruby/oruby"
@@ -113,5 +114,23 @@ raise "union named_captures: #{su.named_captures.inspect}" unless su.named_captu
 `)
 	if err != nil {
 		t.Fatalf("strscan test failed: %v", err)
+	}
+}
+
+// A scan does not copy the String.
+func TestStrscanDoesNotCopy(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	const size = 1 << 20
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := mrb.Eval(`require "strscan"
+s = StringScanner.new("ab " * 350_000)
+100.times { s.scan(/\w+/); s.getch; s.check("ab"); s.eos? }`); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 20*size {
+		t.Fatalf("400 calls allocated %d bytes", n)
 	}
 }

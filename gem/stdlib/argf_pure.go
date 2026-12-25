@@ -26,13 +26,8 @@ func init() {
 			return err
 		}
 		// the source defines them as public methods: every object would
-		// respond to gets; and four that Ruby's Kernel does not have
+		// respond to gets
 		defineKernelReads(mrb)
-		for _, name := range []string{"getc", "getbyte", "readchar", "readbyte"} {
-			if _, err := mrb.Funcall(mrb.KernelModule().Value(), "remove_method", mrb.SymbolValue(mrb.Intern(name))); err != nil {
-				return err
-			}
-		}
 		return nil
 	})
 }

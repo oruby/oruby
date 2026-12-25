@@ -530,22 +530,6 @@ module Kernel
     kw.empty? ? ARGF.readline(*args) : ARGF.readline(*args, **kw)
   end
 
-  def getc
-    ARGF.getc
-  end
-
-  def getbyte
-    ARGF.getbyte
-  end
-
-  def readchar
-    ARGF.readchar
-  end
-
-  def readbyte
-    ARGF.readbyte
-  end
-
   def readlines(*args, **kw)
     kw.empty? ? ARGF.readlines(*args) : ARGF.readlines(*args, **kw)
   end
