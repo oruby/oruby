@@ -275,9 +275,11 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 					vm.markClass(ic.owner, 0, "aot.ic.owner")
 					vm.markProc(ic.m.Proc, 0, "aot.ic.m.Proc")
 					if ic.ext != nil {
-						vm.markClass(ic.ext.init.cls, 0, "aot.ic.ext.cls")
-						vm.markClass(ic.ext.init.owner, 0, "aot.ic.ext.owner")
-						vm.markProc(ic.ext.init.m.Proc, 0, "aot.ic.ext.Proc")
+						if e := ic.ext.init; e != nil {
+							vm.markClass(e.cls, 0, "aot.ic.ext.cls")
+							vm.markClass(e.owner, 0, "aot.ic.ext.owner")
+							vm.markProc(e.m.Proc, 0, "aot.ic.ext.Proc")
+						}
 						vm.markVal(ic.ext.cc.val, 0, "aot.ic.ext.cc.val")
 						for cr := ic.ext.cc.cref; cr != nil; cr = cr.Up {
 							vm.markVal(cr.Class, 0, "aot.ic.ext.cc.cref")

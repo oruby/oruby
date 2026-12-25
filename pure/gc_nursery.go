@@ -111,6 +111,7 @@ type oldDataReflectEntry struct {
 func (mrb *MrbState) BeginNursery() {
 	mrb.FullGC()
 	mrb.resetNurseryState()
+	dropSourceMetaIDs()
 }
 
 func (mrb *MrbState) addOldAotEnv(env *AotEnv) {

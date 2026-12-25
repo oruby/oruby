@@ -38,15 +38,18 @@ func AotSourceMeta(file, label string) uint32 {
 	m.Lock()
 	defer m.Unlock()
 	k := aotSourceMeta{file, label}
-	if id, ok := m.ids[k]; ok {
-		return id
-	}
-	if m.ids == nil {
-		m.ids = map[aotSourceMeta]uint32{}
-	}
 	var old []aotSourceMeta
 	if p := m.list.Load(); p != nil {
 		old = *p
+	}
+	if m.ids == nil {
+		m.ids = make(map[aotSourceMeta]uint32, len(old))
+		for i, o := range old {
+			m.ids[o] = uint32(i)
+		}
+	}
+	if id, ok := m.ids[k]; ok {
+		return id
 	}
 	id := uint32(len(old))
 	// a new backing array when it grows; appending in place within capacity
@@ -55,6 +58,19 @@ func AotSourceMeta(file, label string) uint32 {
 	m.list.Store(&list)
 	m.ids[k] = id
 	return id
+}
+
+// dropSourceMetaIDs frees the index AotSourceMeta finds known methods by:
+// once a program serves requests its packages are initialized, and with
+// lazy frames nothing else asks for an id. A later AotSourceMeta builds the
+// index again.
+func dropSourceMetaIDs() {
+	if !aotLazyFrames() {
+		return
+	}
+	aotSourceMetas.Lock()
+	aotSourceMetas.ids = nil
+	aotSourceMetas.Unlock()
 }
 
 func (f aotSourceFrame) source() rubySourceFrame {

@@ -573,9 +573,11 @@ func (mrb *MrbState) FullGC() {
 					gm.markClass(ic.owner)
 					gm.markProc(ic.m.Proc)
 					if ic.ext != nil {
-						gm.markClass(ic.ext.init.cls)
-						gm.markClass(ic.ext.init.owner)
-						gm.markProc(ic.ext.init.m.Proc)
+						if e := ic.ext.init; e != nil {
+							gm.markClass(e.cls)
+							gm.markClass(e.owner)
+							gm.markProc(e.m.Proc)
+						}
 						gm.markVal(ic.ext.cc.val)
 						for cr := ic.ext.cc.cref; cr != nil; cr = cr.Up {
 							gm.markVal(cr.Class)

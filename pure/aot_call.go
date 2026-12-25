@@ -158,12 +158,15 @@ type aotICExt struct {
 	attrCls    *RClass
 	attrSerial uint32
 	kind       kindSite       // is_a? and Module#===: the last answer
-	init       aotEntry       // Class#new: initialize of the class last made
 	cc         aotConstEntry  // OpGETCONST inline cache
 	mc         aotScopedConst // OpGETMCNST (Base::Name) inline cache
+	// init and poly are apart, for the sites that need them: most have only
+	// a constant or an attribute, and there are tens of thousands of sites.
+	// init is, for Class#new, initialize of the class last made
+	init *aotEntry
 	// poly holds the lookups for further receiver classes of a site that
 	// sees several (filled in turn, next): a polymorphic inline cache
-	poly [3]aotEntry
+	poly *[3]aotEntry
 	next uint8
 }
 
@@ -186,7 +189,11 @@ func (mrb *MrbState) aotInit(ic *AotIC, klass *RClass) *aotEntry {
 	if ic == nil {
 		return mrb.aotLookup(nil, klass, mrb.sym.initialize)
 	}
-	e := &ic.ensureExt().init
+	x := ic.ensureExt()
+	if x.init == nil {
+		x.init = &aotEntry{}
+	}
+	e := x.init
 	if e.cls != klass || e.serial != klass.serial {
 		e.fill(mrb, klass, mrb.sym.initialize)
 	}
@@ -225,6 +232,9 @@ func (mrb *MrbState) aotLookup(ic *AotIC, cls *RClass, mid MrbSym) *aotEntry {
 			// another receiver class: the site's further entries, or the
 			// next of them refilled
 			x := ic.ensureExt()
+			if x.poly == nil {
+				x.poly = new([3]aotEntry)
+			}
 			stale := -1
 			for i := range x.poly {
 				if p := &x.poly[i]; p.cls == cls && p.mid == mid {
