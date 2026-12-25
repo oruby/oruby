@@ -1,5 +1,7 @@
 package pure
 
+import "slices"
+
 type enumeratorData struct {
 	obj  Value
 	mid  MrbSym
@@ -53,14 +55,28 @@ func (mrb *MrbState) initEnumerator() {
 		if blk.IsNil() {
 			return nilValue
 		}
-		v, err := mrb.Yield(blk, mrb.GetArgs()...)
+		var v Value
+		var err error
+		if kw := mrb.KeywordArgsValue(); kw.IsHash() && kw.hash().size() > 0 && blk.Type() == MrbTTProc {
+			v, err = mrb.CallProcKw(blk.proc(), procSelf(blk.proc()), slices.Clone(mrb.positionalArgs()), kw, nil)
+		} else {
+			v, err = mrb.Yield(blk, mrb.GetArgs()...)
+		}
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return v
 	}
 	yielderCls.DefineMethodV("yield", yieldFn, ArgsAny())
-	mrb.AliasMethod(yielderCls, mrb.Intern("<<"), mrb.Intern("yield"))
+	yielderCls.DefineMethodV("<<", func(mrb *MrbState, self Value) Value {
+		if v := yieldFn(mrb, self); mrb.exc != nil {
+			return v
+		}
+		return self
+	}, ArgsReq(1))
+	yielderCls.DefineMethodV("to_proc", func(mrb *MrbState, self Value) Value {
+		return mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value { return yieldFn(mrb, self) }).Value()
+	}, ArgsNone())
 
 	enumCls.DefineMethodV("initialize", func(mrb *MrbState, self Value) Value {
 		args, kw := mrb.enumArgsKw()

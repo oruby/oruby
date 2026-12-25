@@ -17,8 +17,14 @@ end
 class Enumerator
   class Yielder
     def to_proc
-      ->(*args, **kw) { kw.empty? ? self.yield(*args) : self.yield(*args, kw) }
+      ->(*args, **kw) { self.yield(*args, **kw) }
     end
+
+    # the block takes keywords as given
+    def yield(*args)
+      @proc.call(*args)
+    end
+    instance_method(:yield).__oruby_ruby2_keywords
 
     def <<(arg)
       self.yield(arg)

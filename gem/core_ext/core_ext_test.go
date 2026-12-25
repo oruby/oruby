@@ -1143,6 +1143,28 @@ func TestTracePointHandlerGrowsCallStack(t *testing.T) {
 	}
 }
 
+// Enumerator::Yielder#yield passes keywords to the block (CRuby's results).
+func TestYielderKeywords(t *testing.T) {
+	mrb := oruby.MrbOpen()
+	defer mrb.Close()
+	v, err := mrb.Eval(`
+[
+  Enumerator.new { |y| y.yield(1, a: 2) }.each { |x, a: 0| break [x, a] },
+  Enumerator.new { |y| y.yield(1, a: 2); y.yield(a: 3); y << 4; y.yield }.to_a,
+  Enumerator.new { |y| y.yield(1, a: 2) }.next,
+  Enumerator.new { |y| y.yield({a: 2}) }.each { |x = 7, a: 0| break [x, a] },
+  Enumerator.new { |y| y.to_proc.call(1, a: 2) }.each { |x, a: 0| break [x, a] },
+  Enumerator.new { |y| [5, 6].each(&y) }.to_a
+].inspect
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := mrb.String(v), `[[1, 2], [[1, {a: 2}], {a: 3}, 4, nil], [1, {a: 2}], [{a: 2}, 0], [1, 2], [5, 6]]`; got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
 // Keywords given to a new thread, or to the resume or transfer that starts a
 // fiber, are its block's keywords (the expected text is CRuby's).
 func TestBlockTakesKeywords(t *testing.T) {
