@@ -238,7 +238,7 @@ func (mrb *MrbState) vmEnter(ci *CallInfo, a MrbAspec) error {
 			}
 			return mrb.argnumError(argc, m1+m2)
 		}
-	} else if ln > 1 && argc == 1 && argv[0].Type() == MrbTTArray {
+	} else if ln > 1 && argc == 1 && argv[0].Type() == MrbTTArray && !(ci.kw && kd == 1) {
 		argv = argv[0].ary().a
 		argc = len(argv)
 		packed = true

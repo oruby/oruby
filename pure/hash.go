@@ -872,6 +872,31 @@ func (mrb *MrbState) hashDup(v Value) Value {
 	return h.Value()
 }
 
+// hasDefault reports a default value or block.
+func (h *RHash) hasDefault() bool { return h.defProc != nil || !h.ifnone.IsNil() }
+
+// splat is `**src` in a call or a Hash literal h (OP_HASHCAT). As in MRI, a
+// lone one copies src's default and compare_by_identity; with anything after
+// it (here, or an OP_HASHADD) the Hash has no default.
+func (h *RHash) splat(mrb *MrbState, src *RHash) {
+	switch {
+	case h.hasDefault():
+		h.ifnone, h.defProc = nilValue, nil
+	case h.nlive == 0 && h.kind != hashIdent:
+		if src.kind == hashIdent {
+			h.kind = hashIdent
+		}
+		if src.hasDefault() {
+			h.ifnone, h.defProc = src.ifnone, src.defProc
+			mrb.wb(&h.RBasic, h.ifnone)
+			if h.defProc != nil {
+				mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
+			}
+		}
+	}
+	src.each(func(k, v Value) bool { h.set(mrb, k, v); return true })
+}
+
 // HashSet and HashGet are the Go API (mrb_hash_set / mrb_hash_get).
 func (mrb *MrbState) HashSet(h, k, v Value) { h.hash().set(mrb, k, v) }
 

@@ -659,8 +659,7 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 			}
 			src = v
 		}
-		h := a.hash()
-		src.hash().each(func(k, v Value) bool { h.set(mrb, k, v); return true })
+		a.hash().splat(mrb, src.hash())
 		return a, nil
 	case AotOpStrCat:
 		if a.Type() != MrbTTString {
@@ -1486,6 +1485,9 @@ func (mrb *MrbState) AotHashAdd(hash Value, kv []Value) {
 		return
 	}
 	h := hash.hash()
+	if h.hasDefault() {
+		h.ifnone, h.defProc = nilValue, nil // of a `**h` before
+	}
 	for i := 0; i+1 < len(kv); i += 2 {
 		h.set(mrb, kv[i], kv[i+1])
 	}

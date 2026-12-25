@@ -316,6 +316,146 @@ true
 [-1, -1, -2, -1]
 false
 `},
+	// send(:define_method), keywords with an Array for a block, the default of **h
+	{"define-method-splats", `def t; r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end; puts r; end
+class K
+  send(:define_method, :a1) { |a| a }
+  send(:define_method, :a2) { |a, b| [a, b] }
+  __send__(:define_method, :a3) { |a, k:| [a, k] }
+  public_send(:define_method, :a4) { |a, b = 2| return [a, b] }
+  send("define_method", :a5) { |a, b| [a, b] }
+  [:a6, :a7].each { |n| send(:define_method, n) { |a, b| return [n, a, b] } }
+end
+K.send(:define_method, :b1) { |a, b| [a, b] }
+K.send(:define_method, :b2) { |a| return a }
+o = K.new
+o.send(:define_singleton_method, :s1) { |a, b| return [a, b] }
+t { o.a1 }
+t { o.a1([1, 2]) }
+t { o.a2([1, 2]) }
+t { o.a2(1, 2) }
+t { o.a3(k: 1) }
+t { o.a4([1, 2]) }
+t { o.a4 }
+t { o.a5([1, 2]) }
+t { o.a6([1, 2]) }
+t { o.a7(1, 2) }
+t { o.b1([1, 2]) }
+t { o.b2(4) }
+t { o.b2 }
+t { o.s1([1]) }
+t { o.s1(1, 2) }
+t { [o.method(:a1).arity, o.method(:a2).arity, o.method(:a4).arity, o.method(:b1).arity] }
+t { o.method(:b1).parameters }
+t { [1, 2].send(:each_with_index) { |a, i| } }
+t { [[1, 2]].send(:map) { |a, b| b } }
+t { proc { |a, b = 5, *c, k: 1| [a, b, c, k] }.call([1, 2, 3], k: 4) }
+t { proc { |a, b = 5, *c, k: 1| [a, b, c, k] }.call([1, 2, 3]) }
+t { proc { |a, b, k: 1| [a, b, k] }.call([1, 2], k: 3) }
+t { proc { |a, k: 1| [a, k] }.call([1, 2], k: 3) }
+t { proc { |a, b, **k| [a, b, k] }.call([1, 2], k: 3) }
+t { proc { |a, b| [a, b] }.call([1, 2], k: 3) }
+t { proc { |a, *b, k: 0| [a, b, k] }.call([1, 2], k: 3) }
+t { proc { |a, b, k:| [a, b, k] }.call([1, 2], k: 3) }
+def y1 = yield([1, 2], k: 3)
+def y2 = yield([1, 2])
+t { y1 { |a, b, k: 0| [a, b, k] } }
+t { y2 { |a, b, k: 0| [a, b, k] } }
+t { y1 { |a, *b, **k| [a, b, k] } }
+t { instance_exec([1, 2], k: 3) { |a, b, k: 0| [a, b, k] } }
+def rk(**k) = k
+def ra(a, *r, j: 0, **k) = k
+def rb(k: 1, **o) = o
+def fw(**) = rk(**)
+def df(h) = [h.default, h.default_proc.nil?, h.compare_by_identity?]
+$d = Hash.new(5); $d[:a] = 1
+$p = Hash.new { |h, q| 7 }; $p[:a] = 1
+$i = {}.compare_by_identity; $i["a"] = 1
+t { df(rk(**$d)) }
+t { df(rk(**$p)) }
+t { df(rk(**$i)) }
+t { df(ra(1, **$d)) }
+t { df(rb(**$d)) }
+t { df(rk(**$d, b: 1)) }
+t { df(rk(b: 1, **$d)) }
+t { df(rk(**$d, **$i)) }
+t { df(fw(**$d)) }
+t { df({**$d}) }
+t { df({**$i}) }
+t { df(rk(a: 1)) }
+def sb(**k) = [k, k.size]
+t { sb(**$i, "a" => 2, c: 3) }
+t { h = {}.compare_by_identity; h["a".dup] = 1; h["a".dup] = 2; [{**h}.size, {**h, b: 1}] }
+t { h = {**$i, b: 1}; [h.compare_by_identity?, {**$d, **$i}.compare_by_identity?, {b: 1, **$i}.compare_by_identity?] }
+t { h = $d; df(rk(**h)) }
+t { h = $d; a = [1]; df(ra(*a, **h)) }
+t { h = {a: 1}; k = rk(**h); k[:b] = 1; h }
+t { rk(**nil) }
+t { o = Object.new; def o.to_hash = {q: 1}; rk(**o) }
+t { x, y = {a: 1}, {a: 3, b: 4}; {**x, a: 2, **y} }
+t { x = rk(**$d); x[:n] = 1; $d.key?(:n) }
+t { $d.freeze; rk(**$d).frozen? }
+t { proc { |**k| df(k) }.call(**$d) }
+t { df(method(:rk).call(**$d)) }
+t { df(send(:rk, **$d)) }
+`, `ArgumentError: wrong number of arguments (given 0, expected 1)
+[1, 2]
+ArgumentError: wrong number of arguments (given 1, expected 2)
+[1, 2]
+ArgumentError: wrong number of arguments (given 0, expected 1; required keyword: k)
+[[1, 2], 2]
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 1, expected 2)
+ArgumentError: wrong number of arguments (given 1, expected 2)
+[:a7, 1, 2]
+ArgumentError: wrong number of arguments (given 1, expected 2)
+4
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 1, expected 2)
+[1, 2]
+[1, 2, -2, 2]
+[[:req, :a], [:req, :b]]
+[1, 2]
+[2]
+[[1, 2, 3], 5, [], 4]
+[1, 2, [3], 1]
+[[1, 2], nil, 3]
+[[1, 2], 3]
+[[1, 2], nil, {k: 3}]
+[[1, 2], {k: 3}]
+[[1, 2], [], 3]
+[[1, 2], nil, 3]
+[[1, 2], nil, 3]
+[1, 2, 0]
+[[1, 2], [], {k: 3}]
+[[1, 2], nil, 3]
+[5, true, false]
+[nil, false, false]
+[nil, true, true]
+[5, true, false]
+[5, true, false]
+[nil, true, false]
+[nil, true, false]
+[nil, true, false]
+[5, true, false]
+[5, true, false]
+[nil, true, true]
+[nil, true, false]
+[{"a" => 1, "a" => 2, c: 3}, 3]
+[2, {"a" => 1, "a" => 2, b: 1}]
+[true, false, false]
+[5, true, false]
+[5, true, false]
+{a: 1}
+{}
+{q: 1}
+{a: 3, b: 4}
+false
+false
+[5, true, false]
+[5, true, false]
+[5, true, false]
+`},
 	// keyword errors, counts and entry as CRuby has them (its output)
 	{"keyword-errors", `def t; r = begin; yield.inspect; rescue Exception => e; "#{e.class}: #{e.message}"; end; puts r; end
 def two(a:, b:) = [a, b]

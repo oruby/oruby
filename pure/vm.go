@@ -1254,6 +1254,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpHASHADD:
 				b, ra := in.b(), int(in.a())
 				h := fs.regs[ra].hash()
+				if h.hasDefault() {
+					h.ifnone, h.defProc = nilValue, nil // of a `**h` before
+				}
 				for i := 0; i < int(b); i++ {
 					h.set(mrb, fs.regs[ra+1+2*i], fs.regs[ra+2+2*i])
 				}
@@ -1275,7 +1278,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					fs.regs = fs.c.stack[fs.ci.base:]
 				}
 				h := fs.regs[ra].hash()
-				src.hash().each(func(k, v Value) bool { h.set(mrb, k, v); return true })
+				h.splat(mrb, src.hash())
 				fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 			case OpLAMBDA, OpBLOCK, OpMETHOD:
 				b, cc, ra := in.b(), in.c(), int(in.a())

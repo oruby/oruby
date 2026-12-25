@@ -71,14 +71,25 @@ func procMethod(mrb *MrbState, p *RProc) (Method, bool) {
 	return bm.m, true
 }
 
+// aotBodySig is the signature of a compiled define_method body, else nil.
+func (m *Method) aotBodySig() *AotSig {
+	if m.Proc == nil || m.Proc.aot == nil || m.Proc.aot.sig == nil || !m.Proc.aot.sig.Known {
+		return nil
+	}
+	return m.Proc.aot.sig
+}
+
 func methodArity(mrb *MrbState, m Method) int64 {
 	var as MrbAspec
+	body := m.aotBodySig()
 	if m.Proc != nil && m.Proc.irep != nil {
 		ir := m.Proc.irep
 		if len(ir.Iseq) < 4 || Opcode(ir.Iseq[0]) != OpENTER {
 			return 0
 		}
 		as = MrbAspec(uint32(ir.Iseq[1])<<16 | uint32(ir.Iseq[2])<<8 | uint32(ir.Iseq[3]))
+	} else if body != nil {
+		as = MrbAspec(body.Aspec)
 	} else {
 		as = m.Aspec
 	}
@@ -89,6 +100,10 @@ func methodArity(mrb *MrbState, m Method) int64 {
 	if as.key() != 0 || as.kdict() != 0 {
 		var required, none, known bool
 		switch {
+		case body != nil:
+			known = true
+			required = strings.Contains(body.Params, "keyreq:")
+			none = strings.Contains(body.Params, "nokey:")
 		case m.aot != nil && m.aot.sigKnown:
 			known = true
 			required = strings.Contains(m.aot.params, "keyreq:")
@@ -164,6 +179,9 @@ func irepKeywords(mrb *MrbState, ir *Irep, n int) []Value {
 func methodParameters(mrb *MrbState, m Method) Value {
 	if m.aot != nil && m.aot.sigKnown {
 		return aotParameters(mrb, m.aot.params)
+	}
+	if body := m.aotBodySig(); body != nil {
+		return aotParameters(mrb, body.Params)
 	}
 	var as MrbAspec
 	var lv []MrbSym

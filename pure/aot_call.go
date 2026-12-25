@@ -2015,7 +2015,7 @@ func (mrb *MrbState) aotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 			}
 			return 0, mrb.AotArgnumError(argc, m1+m2, hi)
 		}
-	} else if length > 1 && argc == 1 && args[0].Type() == MrbTTArray {
+	} else if length > 1 && argc == 1 && kdict.IsNil() && args[0].Type() == MrbTTArray {
 		args = append([]Value(nil), args[0].ary().a...)
 		argc = len(args)
 	}
