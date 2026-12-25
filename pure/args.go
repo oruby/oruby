@@ -26,6 +26,19 @@ func (mrb *MrbState) frameless() bool {
 	return mrb.fl.active && mrb.fl.ci == mrb.c.ci && mrb.fl.c == mrb.c
 }
 
+// rubyCaller is the frame that called the running Go method, whether or not
+// the method has one of its own; nil at the bottom of the stack.
+func (mrb *MrbState) rubyCaller() *CallInfo {
+	i := mrb.c.ci
+	if !mrb.frameless() {
+		i--
+	}
+	if i < 0 {
+		return nil
+	}
+	return mrb.c.cis[i]
+}
+
 // ValueSlice is []Value with Slice/Len/Item helpers matching oruby's RArgs.
 type ValueSlice []Value
 

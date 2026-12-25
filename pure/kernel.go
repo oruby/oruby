@@ -644,8 +644,8 @@ func (mrb *MrbState) initKernel() {
 		return nilValue
 	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "__defined_cvar?", func(mrb *MrbState, _ Value) Value {
-		if mrb.c.ci > 0 {
-			if _, err := mrb.cvGet(mrb.c.cis[mrb.c.ci-1], mrb.symArg(mrb.GetArgsFirst())); err == nil {
+		if ci := mrb.rubyCaller(); ci != nil {
+			if _, err := mrb.cvGet(ci, mrb.symArg(mrb.GetArgsFirst())); err == nil {
 				return mrb.definedStr(definedCvar)
 			}
 		}
@@ -813,10 +813,11 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineClassMethodV(k, "__oruby_ary_of", kernelOrubyAryOf, ArgsReq(1))
 	mrb.DefineClassMethodV(k, "__oruby_bta?", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
-		if len(args) < 1 || mrb.c.ci <= 0 {
+		ci := mrb.rubyCaller()
+		if len(args) < 1 || ci == nil {
 			return falseValue
 		}
-		p := mrb.c.cis[mrb.c.ci-1].proc
+		p := ci.proc
 		if p == nil || p.strict() || args[0].Type() == MrbTTArray {
 			return falseValue
 		}
@@ -1004,12 +1005,7 @@ func kernelDefinedConst(mrb *MrbState, self Value) Value {
 	if sym == 0 {
 		return nilValue
 	}
-	var ci *CallInfo
-	if mrb.frameless() {
-		ci = mrb.c.cis[mrb.c.ci]
-	} else if mrb.c.ci > 0 {
-		ci = mrb.c.cis[mrb.c.ci-1]
-	}
+	ci := mrb.rubyCaller()
 	if ci != nil && ci.proc != nil && mrb.vmConstDefined(ci, sym) {
 		return mrb.definedStr(definedConst)
 	}
@@ -1035,12 +1031,7 @@ func kernelDefinedConstPath(mrb *MrbState, self Value) Value {
 	}
 	outer, i := start, 0
 	if start.IsNil() {
-		var ci *CallInfo
-		if mrb.frameless() {
-			ci = mrb.c.cis[mrb.c.ci]
-		} else if mrb.c.ci > 0 {
-			ci = mrb.c.cis[mrb.c.ci-1]
-		}
+		ci := mrb.rubyCaller()
 		if ci == nil || ci.proc == nil {
 			return nilValue
 		}

@@ -12,6 +12,37 @@ import (
 	"github.com/oruby/oruby/pure"
 )
 
+// copy_stream from what is not a regular file writes chunk by chunk.
+func TestCopyStreamToFilePure(t *testing.T) {
+	mrb := pure.Open()
+	defer mrb.Close()
+	cls := mrb.DefineClass("ChunkSource", mrb.ObjectClass())
+	left := []string{"cop", "ied"}
+	mrb.DefineMethodV(cls, "read", func(m *pure.MrbState, _ pure.Value) pure.Value {
+		if len(left) == 0 {
+			return m.Value(nil)
+		}
+		buf := m.GetArgs()[1]
+		if _, err := m.Funcall(buf, "replace", m.StrNew(left[0])); err != nil {
+			return m.RaiseError(err)
+		}
+		left = left[1:]
+		return buf
+	}, pure.ArgsReq(2))
+	src, err := mrb.Funcall(cls.Value(), "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "out")
+	n, err := mrb.Funcall(mrb.ClassGet("IO").Value(), "copy_stream", src, mrb.StrNew(path))
+	if err != nil || n.Int() != 6 {
+		t.Fatalf("copy_stream = %v, %v", n, err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "copied" {
+		t.Fatalf("file holds %q", b)
+	}
+}
+
 func TestIOPure(t *testing.T) {
 	mrb := pure.Open()
 	defer mrb.Close()
