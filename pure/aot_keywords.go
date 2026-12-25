@@ -90,6 +90,9 @@ func (mrb *MrbState) aotCallKwSlow(self, recv Value, mid MrbSym, entry *aotEntry
 	if callProfEnabled {
 		callProfNote("kw: literal pairs built into a Hash")
 		mrb.callProfShape(mrb.ClassOf(recv), mid, callProfKw)
+		if am := entry.m.aot; am != nil && strings.Contains(am.params, "keyrest") {
+			mrb.callProfShape(mrb.ClassOf(recv), mid, callProfKwRest)
+		}
 	}
 	hash := mrb.AotKwHash(pairs...)
 	if mrb.exc != nil {

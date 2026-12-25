@@ -31,7 +31,23 @@ type callProfKey struct {
 const (
 	callProfKw      uint8 = 1 + iota // keywords passed as a Hash
 	callProfOptHash                  // last positional argument is a Hash
+	// literal k: v pairs for a compiled callee that become a Hash:
+	callProfVMPairs  // from bytecode, though the callee takes pairs
+	callProfKwRest   // from compiled code, for a callee with **rest
+	callProfVMKwRest // from bytecode, for a callee with **rest
 )
+
+// callProfVMKw records a bytecode call of mid with literal k: v pairs.
+func (mrb *MrbState) callProfVMKw(cls *RClass, mid MrbSym) {
+	m, _ := mrb.FindMethod(cls, mid)
+	switch {
+	case m.aot == nil:
+	case m.aot.keywordPairs:
+		mrb.callProfShape(cls, mid, callProfVMPairs)
+	case strings.Contains(m.aot.params, "keyrest"):
+		mrb.callProfShape(cls, mid, callProfVMKwRest)
+	}
+}
 
 // callProfArgs records the argument shape of a call of mid on recv: kw
 // (the last argument is the keyword Hash) or a Hash as last positional one.
@@ -298,11 +314,14 @@ func (mrb *MrbState) callShapeTick() {
 	}
 	for _, r := range rows {
 		if r.k.tag != 0 {
-			tag := "kwhash"
-			if r.k.tag == callProfOptHash {
-				tag = "opthash"
+			tag := [...]string{callProfKw: "kwhash", callProfOptHash: "opthash", callProfVMPairs: "vmpairs",
+				callProfKwRest: "kwrest", callProfVMKwRest: "vmkwrest"}[r.k.tag]
+			where := ""
+			m, o := mrb.FindMethod(r.k.cls, r.k.mid)
+			if m.aot != nil {
+				where = fmt.Sprintf("%s:%d", m.aot.file, m.aot.line)
 			}
-			fmt.Fprintf(w, "%d\t%s\t%s\t#%s\t\n", r.n, tag, callProfSafeName(mrb, r.k.cls), mrb.Name(r.k.mid))
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s#%s\t%s\n", r.n, tag, callProfSafeName(mrb, r.k.cls), callProfSafeName(mrb, o), mrb.Name(r.k.mid), where)
 			continue
 		}
 		kind, where := "missing", ""

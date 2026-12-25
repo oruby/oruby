@@ -16,7 +16,10 @@ func (mrb *MrbState) callProfMissing(cls *RClass, mid MrbSym) {}
 const (
 	callProfKw      uint8 = 1
 	callProfOptHash uint8 = 2
+	callProfKwRest  uint8 = 4
 )
+
+func (mrb *MrbState) callProfVMKw(cls *RClass, mid MrbSym) {}
 
 func (mrb *MrbState) callProfShape(cls *RClass, mid MrbSym, tag uint8) {}
 

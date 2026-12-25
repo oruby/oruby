@@ -30,6 +30,9 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 		mrb.callProfCount(cls, mid)
 		if n, nk := int(cc&0xf), int(cc>>4)&0xf; nk > 0 {
 			mrb.callProfShape(cls, mid, callProfKw)
+			if nk < callMaxArgs {
+				mrb.callProfVMKw(cls, mid)
+			}
 		} else if n > 0 && n < callMaxArgs && regs[n].Type() == MrbTTHash {
 			mrb.callProfShape(cls, mid, callProfOptHash)
 		}
