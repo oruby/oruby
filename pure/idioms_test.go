@@ -18,6 +18,7 @@ var idiomParityTests = map[string]func(*testing.T){
 	"TestURLHelperParity":                              TestURLHelperParity,
 	"TestTranslateParity":                              TestTranslateParity,
 	"TestRelationParity":                               TestRelationParity,
+	"TestAssociationScopeParity":                       TestAssociationScopeParity,
 	"TestCastResultParity":                             TestCastResultParity,
 }
 
@@ -39,26 +40,30 @@ func TestIdiomCatalogEntriesHaveParityTests(t *testing.T) {
 	defer func() { idiomCounting = saved; resetIdiomCounters() }()
 
 	seen := map[string]bool{}
+	entries := map[string][]int{} // by parity test
 	for i, e := range callSiteIdioms {
 		if seen[e.name] {
 			t.Errorf("duplicate catalog entry %q", e.name)
 		}
 		seen[e.name] = true
-		fn := idiomParityTests[e.parity]
-		if fn == nil {
+		if idiomParityTests[e.parity] == nil {
 			t.Errorf("%s: parity test %q is not in idiomParityTests", e.name, e.parity)
 			continue
 		}
+		entries[e.parity] = append(entries[e.parity], i)
+	}
+	for parity, list := range entries {
 		resetIdiomCounters()
-		if !t.Run(e.parity+"/"+strings.ReplaceAll(e.name, " ", "_"), fn) {
+		if !t.Run(parity, idiomParityTests[parity]) {
 			continue
 		}
-		c := &idiomCounters[i]
-		if c.hits.Load() == 0 {
-			t.Errorf("%s: %s never ran it in Go (sites %d)", e.name, e.parity, c.sites.Load())
-		}
-		if c.fallbacks.Load() == c.hits.Load() {
-			t.Errorf("%s: every call in %s fell back to Ruby", e.name, e.parity)
+		for _, i := range list {
+			c, name := &idiomCounters[i], callSiteIdioms[i].name
+			if c.hits.Load() == 0 {
+				t.Errorf("%s: %s never ran it in Go (sites %d)", name, parity, c.sites.Load())
+			} else if c.fallbacks.Load() == c.hits.Load() {
+				t.Errorf("%s: every call in %s fell back to Ruby", name, parity)
+			}
 		}
 	}
 }

@@ -37,7 +37,6 @@ import (
 )
 
 const (
-	urlIdiomName  = "actionpack: UrlHelper#call (*_path)"
 	urlMaxOpts    = 24
 	urlMaxParts   = 8
 	urlMaxShapes  = 256  // per helper
@@ -46,7 +45,6 @@ const (
 )
 
 var (
-	urlSkipped = idiomSkipped(urlIdiomName)
 	// ORUBY_URL_CHECK=1 generates every path with both and prints the ones
 	// that differ
 	urlCheckAll = os.Getenv("ORUBY_URL_CHECK") == "1"
@@ -224,15 +222,12 @@ func (st *urlState) refresh(mrb *MrbState) {
 	st.guard.add(classes...)
 }
 
-// urlPickable reports whether method mid, found on owner for receivers of
-// class cls, is the one urlHelperCall stands in for.
-func (mrb *MrbState) urlPickable(cls, owner *RClass, mid MrbSym) bool {
+// urlPickable reports whether call, found on owner for receivers of class
+// cls, is the one urlHelperCall stands in for.
+func (mrb *MrbState) urlPickable(cls, owner *RClass) bool {
 	st := &mrb.url
-	if st.call != mid && st.init || idiomsOff || urlSkipped {
-		return false
-	}
 	st.refresh(mrb)
-	return st.call == mid && st.version && (cls == st.helper || cls == st.optimized) && realOwner(owner) == cls
+	return st.version && (cls == st.helper || cls == st.optimized) && realOwner(owner) == cls
 }
 
 func objIV(o Value, name MrbSym) Value {
@@ -817,17 +812,4 @@ func (mrb *MrbState) urlPath(h Value, args []Value, dst []byte) (path []byte, sh
 		dst = append(dst, q[p.from:p.to]...)
 	}
 	return dst, shape, u
-}
-
-func invokeURLHelper(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	args := [5]Value(mrb.c.stack[base+1 : base+6])
-	if v, ok := mrb.urlHelperCall(recv, args[:]); ok {
-		if mrb.exc != nil {
-			return stRaise
-		}
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }

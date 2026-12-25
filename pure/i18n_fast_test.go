@@ -287,6 +287,8 @@ module ActionView
 end
 def it(k) = I18n.t(k)
 def itd(k, d) = I18n.t(k, default: d)
+def itl(k) = I18n.translate(k)
+def itld(k, d) = I18n.translate(k, default: d)
 def show
   r = yield
   "#{r.class}:#{r.inspect}#{r.html_safe? if r.is_a?(String)}#{r.frozen? ? " frozen" : ""}"
@@ -319,6 +321,7 @@ def round
         ["dflt", "", "has %{name}", :hello, nil, ["x"], [:nope, "y"]].each { |d| $out << show { v.dflt(k, d) } }
       end
       $out << show { it(k) } << show { itd(k, "dflt") } << show { itd(k, :hello) } << show { itd(k, "%{scope}") }
+      $out << show { itl(k) } << show { itld(k, "dflt") } << show { itld(k, :hello) }
       $out << show { V[0].other(k, locale: :sr) } << show { V[0].named(k) } << show { V[0].blk(k) }
     end
   end

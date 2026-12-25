@@ -31,12 +31,10 @@ import (
 )
 
 const (
-	relIdiomName  = "activerecord: Merger#merge, build_where_clause, find_target (plain)"
 	relMaxColumns = 8192 // then the table starts over
 )
 
 var (
-	relSkipped = idiomSkipped(relIdiomName)
 	// ORUBY_RELATION_CHECK=1 builds every where clause with both and prints
 	// what differs
 	relCheckAll = os.Getenv("ORUBY_RELATION_CHECK") == "1"
@@ -187,52 +185,11 @@ func (st *relState) unpatched() bool {
 	return st.guard.clean
 }
 
-const (
-	relMerge uint8 = iota + 1
-	relWhere
-	relFindTarget
-	relScope
-	relSkipCache
-	relBuildScope
-)
-
-// relPick names the part of this file that stands in for method mid, found on
-// owner for receivers of class cls (0: none).
-func (mrb *MrbState) relPick(cls, owner *RClass, mid MrbSym) uint8 {
-	st := &mrb.rel
-	if st.init && mid != st.merge && mid != st.buildWhere && mid != st.findTarget && mid != st.scope && mid != st.skipCache || idiomsOff || relSkipped {
-		return 0
-	}
-	st.refresh(mrb)
-	if !st.ok {
-		return 0
-	}
-	switch ro := realOwner(owner); mid {
-	case st.merge:
-		if cls == st.merger && ro == cls {
-			return relMerge
-		}
-	case st.buildWhere:
-		if ro == st.queryMethods {
-			return relWhere
-		}
-	case st.findTarget:
-		if ro == st.association || ro == st.singular {
-			return relFindTarget
-		}
-	case st.scope:
-		if ro == st.association || ro == st.collection {
-			return relScope
-		}
-		if cls == st.scopeBuilder && ro == cls && st.runtimeRefl != nil {
-			return relBuildScope
-		}
-	case st.skipCache:
-		if ro == st.association {
-			return relSkipCache
-		}
-	}
-	return 0
+// relRefresh reports whether the application's Rails is one this file is a
+// port of; mrb.rel's classes are then set.
+func (mrb *MrbState) relRefresh() bool {
+	mrb.rel.refresh(mrb)
+	return mrb.rel.ok
 }
 
 // ownMethods reports whether cls finds each of mids on one of owners.
@@ -780,102 +737,4 @@ func (st *relState) scopeConditions(mrb *MrbState, r, klass, owner, own Value) (
 		}
 	}
 	return preds, true
-}
-
-func pickRelation(mrb *MrbState, s *idiomSite) invoker {
-	switch mrb.relPick(s.cls, s.owner, s.mid) {
-	case relMerge:
-		if s.argc == 0 {
-			return invokeRelMerge
-		}
-	case relWhere:
-		if s.argc == 1 || s.argc == 2 {
-			return invokeRelWhere
-		}
-	case relFindTarget:
-		if s.argc == 0 || s.argc == 1<<4 {
-			return invokeRelFindTarget
-		}
-	case relScope:
-		if s.argc == 0 {
-			return invokeRelScope
-		}
-	case relSkipCache:
-		if s.argc == 1 {
-			return invokeRelSkipCache
-		}
-	case relBuildScope:
-		if s.argc == 1 {
-			return invokeRelBuildScope
-		}
-	}
-	return nil
-}
-
-// relDone ends an invoker: v, if ok, else the Ruby method.
-func relDone(mrb *MrbState, cc *callCache, a int, recv, v Value, ok bool) int {
-	if ok {
-		if mrb.exc != nil {
-			return stRaise
-		}
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
-func invokeRelMerge(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	v, ok := mrb.relMergeCall(recv)
-	return relDone(mrb, cc, a, recv, v, ok)
-}
-
-func invokeRelWhere(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	regs := mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a:]
-	rest := nilValue
-	if cc.argc == 2 {
-		rest = regs[2]
-	}
-	v, ok := mrb.relWhereCall(recv, regs[1], rest)
-	return relDone(mrb, cc, a, recv, v, ok)
-}
-
-func invokeRelScope(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	v, ok := mrb.relScopeCall(recv)
-	return relDone(mrb, cc, a, recv, v, ok)
-}
-
-func invokeRelBuildScope(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	v, ok := mrb.relBuildScopeCall(recv, mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a+1])
-	return relDone(mrb, cc, a, recv, v, ok)
-}
-
-func invokeRelSkipCache(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	v, ok := mrb.relSkipCacheCall(mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a+1])
-	return relDone(mrb, cc, a, recv, v, ok)
-}
-
-func invokeRelFindTarget(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	regs := mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a:]
-	if cc.argc == 0 {
-		v, ok := mrb.relFindTargetCall(recv, undefValue)
-		return relDone(mrb, cc, a, recv, v, ok)
-	}
-	if regs[1] == mrb.rel.asyncKey {
-		if v, ok := mrb.relFindTargetCall(recv, regs[2]); ok {
-			return relDone(mrb, cc, a, recv, v, true)
-		}
-	}
-	return invokeKwFallback(mrb, cc, a)
-}
-
-// invokeKwFallback is fallbackErbInvoker for a site with literal keywords.
-func invokeKwFallback(mrb *MrbState, cc *callCache, a int) int {
-	if idiomCounting {
-		mrb.countIdiomFallback()
-	}
-	kind := sendNormal
-	if cc.m.Vis != VisPublic {
-		kind = sendSelf
-	}
-	return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), false, nil, cc)
 }

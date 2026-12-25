@@ -5,16 +5,17 @@ package pure
 // An entry names one Ruby method (or a few aliases of it) that Rails
 // programs call often, and says when a call site may skip the Ruby body:
 //
-//   - recognizer and guard: pick looks at the call site once, when its
-//     cache is filled (receiver class, method owner, argument count, the
-//     method's own bytecode for the "returns a constant" entries). The site
+//   - recognizer and guard: is looks at the call site once, when its
+//     cache is filled (receiver class, method owner, the method's own
+//     bytecode for the "returns a constant" entries). The site
 //     is refilled whenever the method or its class changes (redefinition,
 //     include, a new singleton), so an app or gem that overrides the method
 //     loses the fast path, never its own behaviour;
-//   - Go body: the invoker pick returns;
-//   - Ruby fallback: an invoker whose arguments it does not handle (an
-//     unexpected type, a frozen buffer, a subclass) calls fallbackErbInvoker,
-//     which runs the Ruby method as an ordinary call;
+//   - Go body: one function per argument count (idiomCalls), which bytecode
+//     (pickIdiomInvoker) and compiled code (aotEntry.idiom) both call;
+//   - Ruby fallback: a body returns false for arguments it does not handle
+//     (an unexpected type, a frozen buffer, a subclass), and the Ruby method
+//     runs as an ordinary call;
 //   - parity test: each entry names a test that runs the Ruby version and
 //     the Go version on the same input and checks the idiom fired
 //     (TestIdiomCatalogEntriesHaveParityTests keeps the list complete).
@@ -41,7 +42,6 @@ import (
 type idiomSite struct {
 	cls, owner *RClass
 	mid        MrbSym
-	argc       uint16
 	m          Method
 }
 
@@ -56,333 +56,432 @@ func (s *idiomSite) definedIn(mod *RClass) bool {
 }
 
 type callSiteIdiom struct {
-	name   string // "<gem>: <owner>#<method>", as docs and stats print it
-	parity string // the test that checks the Go body against the Ruby one
-	pick   func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker
+	name    string
+	parity  string   // the test that checks the Go body against the Ruby one
+	methods []string // the names is may recognize
+	is      func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool
+	idiomCalls
 }
 
-// callSiteIdioms is the catalog. Entries are tried in order; most match on
-// the receiver class, so their order only matters within one class.
-// (filled in init: the invokers reach pickErbInvoker through the VM)
+// idiomCalls are an entry's Go bodies by argument count: the result, or
+// false, with nothing changed, for a call that is Ruby's. An exception
+// raised is in mrb.exc, with true. Calls with other counts run the Ruby
+// method.
+type idiomCalls struct {
+	fn0      func(mrb *MrbState, recv Value) (Value, bool)
+	fn1      func(mrb *MrbState, recv, a Value) (Value, bool)
+	fn2      func(mrb *MrbState, recv, a, b Value) (Value, bool)
+	fnN      func(mrb *MrbState, recv Value, args []Value) (Value, bool)
+	min, max uint8 // fnN's counts, above 2
+	// fnKw: kwArgs (0 or 1) arguments and one literal keyword
+	kwArgs uint8
+	fnKw   func(mrb *MrbState, recv, a, key, val Value) (Value, bool)
+}
+
+// callSiteIdioms is the catalog. An entry's index + 1 is its number in
+// aotEntry.idiom, for calls from compiled code, and in idiomFns.
+// (filled in init: the bodies reach pickIdiom through the VM)
 var callSiteIdioms []callSiteIdiom
+
+// idiomCaptured in aotEntry.idiom is no entry of the catalog: a method that
+// returns aotEntry.captured.
+const idiomCaptured = 255
+
+// idiomFns holds the entries' bodies by number; 0 and idiomCaptured have none.
+var idiomFns [256]idiomCalls
 
 func init() {
 	callSiteIdioms = []callSiteIdiom{
-		{"actionview: OutputBuffer#safe_append=, #safe_concat", "TestErbFastOutputBuffer",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.outBufCls && s.argc == 1 && (s.mid == ef.symSafeAppend || s.mid == ef.symSafeConcat) {
-					return invokeErbSafeAppend
-				}
-				return nil
+		{name: "actionview: OutputBuffer#safe_append=, #safe_concat", parity: "TestErbFastOutputBuffer", methods: []string{"safe_append=", "safe_concat"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.outBufCls },
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbSafeAppend}},
+		{name: "actionview: OutputBuffer#<<, #concat, #append=", parity: "TestErbFastOutputBuffer", methods: []string{"<<", "concat", "append="},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.outBufCls },
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbBufAppend}},
+		{name: "actionview: OutputBuffer#safe_expr_append=", parity: "TestErbFastOutputBuffer", methods: []string{"safe_expr_append="},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.outBufCls },
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbSafeExprAppend}},
+		{name: "activesupport: String#blank?", parity: "TestStrBlankAndConcurrentMapFast", methods: []string{"blank?"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				_, ok := mrb.stringClass.iv.get(ef.symBlankRe)
+				return ok && s.cls == mrb.stringClass
+			},
+			idiomCalls: idiomCalls{fn0: (*MrbState).erbStrBlank}},
+		{name: "activesupport: String#present?", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"present?"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				_, ok := mrb.stringClass.iv.get(ef.symBlankRe)
+				return ok && s.cls == mrb.stringClass
+			},
+			idiomCalls: idiomCalls{fn0: (*MrbState).erbStrPresent}},
+		{name: "activesupport: String#html_safe? (returns false)", parity: "TestErbFastOutputBuffer", methods: []string{"html_safe?"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return s.cls == mrb.stringClass && s.irepConst(false)
+			},
+			idiomCalls: idiomCalls{fn0: func(mrb *MrbState, recv Value) (Value, bool) { return falseValue, true }}},
+		{name: "activesupport: String#html_safe", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"html_safe"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return s.cls == mrb.stringClass && ef.safeBufCls != nil
+			},
+			idiomCalls: idiomCalls{fn0: (*MrbState).erbStrHtmlSafe}},
+		{name: "activesupport: NilClass#present? (returns false)", parity: "TestRailsRequestHeadersAndPredicatesFast", methods: []string{"present?"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return s.cls == mrb.nilClass && s.irepConst(false)
+			},
+			idiomCalls: idiomCalls{fn0: func(mrb *MrbState, recv Value) (Value, bool) { return falseValue, true }}},
+		{name: "activesupport: SafeBuffer#html_safe? (returns true)", parity: "TestRailsRequestHeadersAndPredicatesFast", methods: []string{"html_safe?"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return s.cls == ef.safeBufCls && s.irepConst(true)
+			},
+			idiomCalls: idiomCalls{fn0: func(mrb *MrbState, recv Value) (Value, bool) { return trueValue, true }}},
+		{name: "erb: ERB::Util.unwrapped_html_escape", parity: "TestErbFastOutputBuffer", methods: []string{"unwrapped_html_escape"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.erbUtilSC },
+			idiomCalls: idiomCalls{fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.erbUnwrappedEscape(a) }}},
+		{name: "erb: ERB::Util.xml_name_escape", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"xml_name_escape"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.erbUtilSC },
+			idiomCalls: idiomCalls{fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.erbXmlNameEscape(a) }}},
+		{name: "i18n: I18n::Config::...#owned_by?", parity: "TestErbFastI18n", methods: []string{"owned_by?"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.i18nProxyCls },
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbI18nProxyOwnedBy}},
+		{name: "actionpack: Request#get_header", parity: "TestRailsRequestHeadersAndPredicatesFast", methods: []string{"get_header"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return s.cls == ef.adRequestCls || s.cls == ef.rackRequestCls
+			},
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbReqGetHeader}},
+		{name: "actionpack: Request#set_header", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"set_header"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.adRequestCls },
+			idiomCalls: idiomCalls{fn2: (*MrbState).erbReqSetHeader}},
+		{name: "actionpack: Request#fetch_header", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"fetch_header"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.adRequestCls },
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbReqFetchHeader}},
+		{name: "rack: Rack::Headers#[]", parity: "TestRailsRequestHeadersAndPredicatesFast", methods: []string{"[]"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.rackHeadersCls },
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbRackHeadersGet}},
+		{name: "rack: Rack::Headers#[]=", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"[]="},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.rackHeadersCls },
+			idiomCalls: idiomCalls{fn2: (*MrbState).erbRackHeadersSet}},
+		{name: "rack: Rack::Headers#downcase_key", parity: "TestRailsHeaderWritesAndStringHelpersFast", methods: []string{"downcase_key"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.rackHeadersCls },
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbRackHeadersDowncaseKey}},
+		{name: "concurrent-ruby: Concurrent::Map#[], #get", parity: "TestStrBlankAndConcurrentMapFast", methods: []string{"[]", "get"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.concurrentMapCls },
+			idiomCalls: idiomCalls{fn1: (*MrbState).erbConcurrentMapGet}},
+		{name: "concurrent-ruby: Concurrent::Map#[]=, #put", parity: "TestStrBlankAndConcurrentMapFast", methods: []string{"[]=", "put"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.concurrentMapCls },
+			idiomCalls: idiomCalls{fn2: (*MrbState).erbConcurrentMapSet}},
+		{name: "actionview: TagBuilder#tag_options", parity: "TestErbFastTagBuilderAndRequestForgeryProtection", methods: []string{"tag_options"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.tagBuilderCls },
+			idiomCalls: idiomCalls{
+				fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.erbTagOptions(a, trueValue) },
+				fn2: func(mrb *MrbState, recv, a, b Value) (Value, bool) { return mrb.erbTagOptions(a, b) },
 			}},
-		{"actionview: OutputBuffer#<<, #concat, #append=", "TestErbFastOutputBuffer",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.outBufCls && s.argc == 1 && (s.mid == ef.symAppend || s.mid == ef.symConcat || s.mid == ef.symLShift) {
-					return invokeErbAppend
+		{name: "actionview: TagBuilder#tag_option", parity: "TestErbFastTagBuilderAndRequestForgeryProtection", methods: []string{"tag_option"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.tagBuilderCls },
+			idiomCalls: idiomCalls{min: 3, max: 3, fnN: func(mrb *MrbState, recv Value, args []Value) (Value, bool) {
+				return mrb.erbTagOption(args[0], args[1], args[2])
+			}}},
+		{name: "actionview: TagBuilder#content_tag_string", parity: "TestErbFastTagBuilderAndRequestForgeryProtection", methods: []string{"content_tag_string"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.tagBuilderCls },
+			idiomCalls: idiomCalls{min: 3, max: 4, fnN: func(mrb *MrbState, recv Value, args []Value) (Value, bool) {
+				escape := trueValue
+				if len(args) == 4 {
+					escape = args[3]
 				}
-				return nil
+				return mrb.erbContentTagString(args[0], args[1], args[2], escape)
+			}}},
+		{name: "actionview: TagBuilder#self_closing_tag_string", parity: "TestErbFastTagBuilderAndRequestForgeryProtection", methods: []string{"self_closing_tag_string"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.tagBuilderCls },
+			idiomCalls: idiomCalls{
+				fn2: func(mrb *MrbState, recv, a, b Value) (Value, bool) { return mrb.erbSelfClosingTagString([]Value{a, b}) },
+				min: 3, max: 4, fnN: func(mrb *MrbState, recv Value, args []Value) (Value, bool) { return mrb.erbSelfClosingTagString(args) },
 			}},
-		{"actionview: OutputBuffer#safe_expr_append=", "TestErbFastOutputBuffer",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.outBufCls && s.argc == 1 && s.mid == ef.symSafeExprAppend {
-					return invokeErbSafeExprAppend
-				}
-				return nil
+		{name: "actionview: TagHelper.ensure_valid_html5_tag_name", parity: "TestErbFastTagBuilderAndRequestForgeryProtection", methods: []string{"ensure_valid_html5_tag_name"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return ef.tagHelperMod != nil && (s.cls == ef.tagHelperSC || s.definedIn(ef.tagHelperMod))
+			},
+			idiomCalls: idiomCalls{fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.erbEnsureValidHtml5TagName(a) }}},
+		{name: "actionpack: RequestForgeryProtection#xor_byte_strings", parity: "TestErbFastTagBuilderAndRequestForgeryProtection", methods: []string{"xor_byte_strings"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.definedIn(ef.rfpMod) },
+			idiomCalls: idiomCalls{fn2: func(mrb *MrbState, recv, a, b Value) (Value, bool) { return mrb.erbXorByteStrings(a, b) }}},
+		{name: "i18n: I18n.config", parity: "TestErbFastI18n", methods: []string{"config"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.i18nSC },
+			idiomCalls: idiomCalls{fn0: func(mrb *MrbState, recv Value) (Value, bool) { return mrb.erbI18nConfig() }}},
+		{name: "i18n: I18n.normalize_key", parity: "TestErbFastI18n", methods: []string{"normalize_key"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.i18nSC },
+			idiomCalls: idiomCalls{fn2: func(mrb *MrbState, recv, a, b Value) (Value, bool) { return mrb.erbI18nNormalizeKey(a, b) }}},
+		{name: "i18n: I18n.normalize_keys", parity: "TestErbFastI18n", methods: []string{"normalize_keys"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.i18nSC },
+			idiomCalls: idiomCalls{min: 3, max: 4, fnN: func(mrb *MrbState, recv Value, args []Value) (Value, bool) { return mrb.erbI18nNormalizeKeys(args) }}},
+		{name: "i18n: I18n::Backend::Simple::Implementation#lookup", parity: "TestErbFastI18n", methods: []string{"lookup"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.definedIn(ef.i18nSimpleMod) },
+			idiomCalls: idiomCalls{
+				fn2: func(mrb *MrbState, recv, a, b Value) (Value, bool) {
+					return mrb.erbI18nSimpleLookup(recv, []Value{a, b})
+				},
+				min: 3, max: 4, fnN: (*MrbState).erbI18nSimpleLookup,
 			}},
-		{"activesupport: String#blank?", "TestStrBlankAndConcurrentMapFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == mrb.stringClass && s.argc == 0 && s.mid == ef.symBlankQ {
-					if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
-						return invokeStrBlank
+		{name: "i18n: I18n::Backend::Base#translate", parity: "TestErbFastTranslateHashResponseCamelize", methods: []string{"translate"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.definedIn(ef.i18nBackendBaseMod) },
+			idiomCalls: idiomCalls{
+				fn2: func(mrb *MrbState, recv, a, b Value) (Value, bool) {
+					return mrb.erbI18nBackendTranslate(recv, []Value{a, b})
+				},
+				min: 3, max: 3, fnN: (*MrbState).erbI18nBackendTranslate,
+			}},
+		{name: "activesupport: Hash#stringify_keys", parity: "TestErbFastTranslateHashResponseCamelize", methods: []string{"stringify_keys"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == mrb.hashClass },
+			idiomCalls: idiomCalls{fn0: (*MrbState).erbHashStringifyKeys}},
+		{name: "activesupport: Hash#symbolize_keys, #to_options", parity: "TestErbFastTranslateHashResponseCamelize", methods: []string{"symbolize_keys", "to_options"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == mrb.hashClass },
+			idiomCalls: idiomCalls{fn0: (*MrbState).erbHashSymbolizeKeys}},
+		{name: "actionpack: Response#parse_content_type", parity: "TestErbFastTranslateHashResponseCamelize", methods: []string{"parse_content_type"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.adResponseCls },
+			idiomCalls: idiomCalls{fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.erbParseContentType(a) }}},
+		{name: "activesupport: Inflector#camelize", parity: "TestErbFastTranslateHashResponseCamelize", methods: []string{"camelize"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return ef.inflectorMod != nil && (s.cls == ef.inflectorSC || s.definedIn(ef.inflectorMod))
+			},
+			idiomCalls: idiomCalls{
+				fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.erbCamelize(a, trueValue) },
+				fn2: func(mrb *MrbState, recv, a, b Value) (Value, bool) { return mrb.erbCamelize(a, b) },
+			}},
+		{name: "activerecord: Arel::Visitors::ToSql#compile", parity: "TestArelCompileParity", methods: []string{"compile"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.arelPickable(s.owner) },
+			idiomCalls: idiomCalls{fn2: (*MrbState).arelCompile}},
+		{name: "actionpack: UrlHelper#call (*_path)", parity: "TestURLHelperParity", methods: []string{"call"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.urlPickable(s.cls, s.owner) },
+			idiomCalls: idiomCalls{min: 5, max: 5, fnN: (*MrbState).urlHelperCall}},
+		{name: "i18n: TranslationHelper#t (plain)", parity: "TestTranslateParity", methods: []string{"t"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.trPickable(s, true) },
+			idiomCalls: trCalls("t", true)},
+		{name: "i18n: TranslationHelper#translate (plain)", parity: "TestTranslateParity", methods: []string{"translate"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.trPickable(s, true) },
+			idiomCalls: trCalls("translate", true)},
+		{name: "i18n: I18n.t (plain)", parity: "TestTranslateParity", methods: []string{"t"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.trPickable(s, false) },
+			idiomCalls: trCalls("t", false)},
+		{name: "i18n: I18n.translate (plain)", parity: "TestTranslateParity", methods: []string{"translate"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.trPickable(s, false) },
+			idiomCalls: trCalls("translate", false)},
+		{name: "activerecord: Relation::Merger#merge", parity: "TestRelationParity", methods: []string{"merge"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.relRefresh() && s.cls == mrb.rel.merger && s.definedIn(s.cls)
+			},
+			idiomCalls: idiomCalls{fn0: (*MrbState).relMergeCall}},
+		{name: "activerecord: QueryMethods#build_where_clause", parity: "TestRelationParity", methods: []string{"build_where_clause"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.relRefresh() && s.definedIn(mrb.rel.queryMethods)
+			},
+			idiomCalls: idiomCalls{
+				fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.relWhereCall(recv, a, nilValue) },
+				fn2: (*MrbState).relWhereCall,
+			}},
+		{name: "activerecord: Association#find_target (plain)", parity: "TestRelationParity", methods: []string{"find_target"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.relRefresh() && (s.definedIn(mrb.rel.association) || s.definedIn(mrb.rel.singular))
+			},
+			idiomCalls: idiomCalls{
+				fn0: func(mrb *MrbState, recv Value) (Value, bool) { return mrb.relFindTargetCall(recv, undefValue) },
+				fnKw: func(mrb *MrbState, recv, _, key, val Value) (Value, bool) {
+					if key != mrb.rel.asyncKey {
+						return nilValue, false
 					}
-				}
-				return nil
+					return mrb.relFindTargetCall(recv, val)
+				},
 			}},
-		{"activesupport: String#present?", "TestRailsHeaderWritesAndStringHelpersFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == mrb.stringClass && s.argc == 0 && s.mid == ef.symPresentQ {
-					if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
-						return invokeStrPresent
-					}
-				}
-				return nil
-			}},
-		{"activesupport: String#html_safe? (returns false)", "TestErbFastOutputBuffer",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == mrb.stringClass && s.argc == 0 && s.mid == ef.symHtmlSafeQ && s.irepConst(false) {
-					return invokeRetFalse
-				}
-				return nil
-			}},
-		{"activesupport: String#html_safe", "TestRailsHeaderWritesAndStringHelpersFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == mrb.stringClass && s.argc == 0 && s.mid == ef.symHtmlSafe && ef.safeBufCls != nil {
-					return invokeStrHtmlSafe
-				}
-				return nil
-			}},
-		{"activesupport: NilClass#present? (returns false)", "TestRailsRequestHeadersAndPredicatesFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == mrb.nilClass && s.argc == 0 && s.mid == ef.symPresentQ && s.irepConst(false) {
-					return invokeRetFalse
-				}
-				return nil
-			}},
-		{"activesupport: SafeBuffer#html_safe? (returns true)", "TestRailsRequestHeadersAndPredicatesFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.safeBufCls && s.argc == 0 && s.mid == ef.symHtmlSafeQ && s.irepConst(true) {
-					return invokeRetTrue
-				}
-				return nil
-			}},
-		{"erb: ERB::Util.unwrapped_html_escape", "TestErbFastOutputBuffer",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.erbUtilSC && s.argc == 1 && s.mid == ef.symUnwrappedEsc {
-					return invokeErbUnwrappedEscape
-				}
-				return nil
-			}},
-		{"erb: ERB::Util.xml_name_escape", "TestRailsHeaderWritesAndStringHelpersFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.erbUtilSC && s.argc == 1 && s.mid == ef.symXmlNameEsc {
-					return invokeErbXmlNameEscape
-				}
-				return nil
-			}},
-		{"i18n: I18n::Config::...#owned_by?", "TestErbFastI18n",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.i18nProxyCls && s.argc == 1 && s.mid == ef.symOwnedByQ {
-					return invokeI18nProxyOwnedBy
-				}
-				return nil
-			}},
-		{"actionpack: Request#get_header", "TestRailsRequestHeadersAndPredicatesFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if (s.cls == ef.adRequestCls || s.cls == ef.rackRequestCls) && s.argc == 1 && s.mid == ef.symGetHeader {
-					return invokeReqGetHeader
-				}
-				return nil
-			}},
-		{"actionpack: Request#set_header", "TestRailsHeaderWritesAndStringHelpersFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.adRequestCls && s.argc == 2 && s.mid == ef.symSetHeader {
-					return invokeReqSetHeader
-				}
-				return nil
-			}},
-		{"actionpack: Request#fetch_header", "TestRailsHeaderWritesAndStringHelpersFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.adRequestCls && s.argc == 1 && s.mid == ef.symFetchHeader {
-					return invokeReqFetchHeader
-				}
-				return nil
-			}},
-		{"rack: Rack::Headers#[]", "TestRailsRequestHeadersAndPredicatesFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.rackHeadersCls && s.argc == 1 && s.mid == ef.symAref {
-					return invokeRackHeadersGet
-				}
-				return nil
-			}},
-		{"rack: Rack::Headers#[]=", "TestRailsHeaderWritesAndStringHelpersFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.rackHeadersCls && s.argc == 2 && s.mid == ef.symAset {
-					return invokeRackHeadersSet
-				}
-				return nil
-			}},
-		{"rack: Rack::Headers#downcase_key", "TestRailsHeaderWritesAndStringHelpersFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.rackHeadersCls && s.argc == 1 && s.mid == ef.symDowncaseKey {
-					return invokeRackHeadersDowncaseKey
-				}
-				return nil
-			}},
-		{"concurrent-ruby: Concurrent::Map#[], #get", "TestStrBlankAndConcurrentMapFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.concurrentMapCls && s.argc == 1 && (s.mid == ef.symAref || s.mid == ef.symGet) {
-					return invokeConcurrentMapGet
-				}
-				return nil
-			}},
-		{"concurrent-ruby: Concurrent::Map#[]=, #put", "TestStrBlankAndConcurrentMapFast",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.concurrentMapCls && s.argc == 2 && (s.mid == ef.symAset || s.mid == ef.symPut) {
-					return invokeConcurrentMapSet
-				}
-				return nil
-			}},
-		{"actionview: TagBuilder#tag_options", "TestErbFastTagBuilderAndRequestForgeryProtection",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.tagBuilderCls && s.mid == ef.symTagOptions && (s.argc == 1 || s.argc == 2) {
-					return invokeTagOptions
-				}
-				return nil
-			}},
-		{"actionview: TagBuilder#tag_option", "TestErbFastTagBuilderAndRequestForgeryProtection",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.tagBuilderCls && s.mid == ef.symTagOption && s.argc == 3 {
-					return invokeTagOption
-				}
-				return nil
-			}},
-		{"actionview: TagBuilder#content_tag_string", "TestErbFastTagBuilderAndRequestForgeryProtection",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.tagBuilderCls && s.mid == ef.symContentTagString && (s.argc == 3 || s.argc == 4) {
-					return invokeContentTagString
-				}
-				return nil
-			}},
-		{"actionview: TagBuilder#self_closing_tag_string", "TestErbFastTagBuilderAndRequestForgeryProtection",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.tagBuilderCls && s.mid == ef.symSelfClosingTagString && s.argc >= 2 && s.argc <= 4 {
-					return invokeSelfClosingTagString
-				}
-				return nil
-			}},
-		{"actionview: TagHelper.ensure_valid_html5_tag_name", "TestErbFastTagBuilderAndRequestForgeryProtection",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.argc == 1 && s.mid == ef.symEnsureValidHtml5TagName && ef.tagHelperMod != nil && (s.cls == ef.tagHelperSC || s.definedIn(ef.tagHelperMod)) {
-					return invokeEnsureValidHtml5TagName
-				}
-				return nil
-			}},
-		{"actionpack: RequestForgeryProtection#xor_byte_strings", "TestErbFastTagBuilderAndRequestForgeryProtection",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.argc == 2 && s.mid == ef.symXorByteStrings && s.definedIn(ef.rfpMod) {
-					return invokeXorByteStrings
-				}
-				return nil
-			}},
-		{"i18n: I18n.config", "TestErbFastI18n",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.i18nSC && s.mid == ef.symConfig && s.argc == 0 {
-					return invokeI18nConfig
-				}
-				return nil
-			}},
-		{"i18n: I18n.normalize_key", "TestErbFastI18n",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.i18nSC && s.mid == ef.symNormalizeKey && s.argc == 2 {
-					return invokeI18nNormalizeKey
-				}
-				return nil
-			}},
-		{"i18n: I18n.normalize_keys", "TestErbFastI18n",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.i18nSC && s.mid == ef.symNormalizeKeys && (s.argc == 3 || s.argc == 4) {
-					return invokeI18nNormalizeKeys
-				}
-				return nil
-			}},
-		{"i18n: I18n::Backend::Simple::Implementation#lookup", "TestErbFastI18n",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.argc >= 2 && s.argc <= 4 && s.mid == ef.symLookup && s.definedIn(ef.i18nSimpleMod) {
-					return invokeI18nSimpleLookup
-				}
-				return nil
-			}},
-		{"i18n: I18n::Backend::Base#translate", "TestErbFastTranslateHashResponseCamelize",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if (s.argc == 2 || s.argc == 3) && s.mid == ef.symTranslate && s.definedIn(ef.i18nBackendBaseMod) {
-					return invokeI18nBackendTranslate
-				}
-				return nil
-			}},
-		{"activesupport: Hash#stringify_keys", "TestErbFastTranslateHashResponseCamelize",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == mrb.hashClass && s.argc == 0 && s.mid == ef.symStringifyKeys {
-					return invokeHashStringifyKeys
-				}
-				return nil
-			}},
-		{"activesupport: Hash#symbolize_keys, #to_options", "TestErbFastTranslateHashResponseCamelize",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == mrb.hashClass && s.argc == 0 && (s.mid == ef.symSymbolizeKeys || s.mid == ef.symToOptions) {
-					return invokeHashSymbolizeKeys
-				}
-				return nil
-			}},
-		{"actionpack: Response#parse_content_type", "TestErbFastTranslateHashResponseCamelize",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.cls == ef.adResponseCls && s.argc == 1 && s.mid == ef.symParseContentType {
-					return invokeParseContentType
-				}
-				return nil
-			}},
-		{"activesupport: Inflector#camelize", "TestErbFastTranslateHashResponseCamelize",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if (s.argc == 1 || s.argc == 2) && s.mid == ef.symCamelize && ef.inflectorMod != nil && (s.cls == ef.inflectorSC || s.definedIn(ef.inflectorMod)) {
-					return invokeCamelize
-				}
-				return nil
-			}},
-		{arelIdiomName, "TestArelCompileParity",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.argc == 2 && s.mid == mrb.arel.pickMid(mrb) && mrb.arelPickable(s.owner) {
-					return invokeArelCompile
-				}
-				return nil
-			}},
-		{urlIdiomName, "TestURLHelperParity",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.argc == 5 && mrb.urlPickable(s.cls, s.owner, s.mid) {
-					return invokeURLHelper
-				}
-				return nil
-			}},
-		{i18nIdiomName, "TestTranslateParity",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker { return pickTranslate(mrb, s) }},
-		{relIdiomName, "TestRelationParity",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker { return pickRelation(mrb, s) }},
-		{resIdiomName, "TestCastResultParity",
-			func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-				if s.argc == 1 && mrb.resPick(s.owner, s.mid) {
-					return invokeCastResult
-				}
-				return nil
-			}},
+		{name: "activerecord: Association#scope", parity: "TestRelationParity", methods: []string{"scope"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.relRefresh() && (s.definedIn(mrb.rel.association) || s.definedIn(mrb.rel.collection))
+			},
+			idiomCalls: idiomCalls{fn0: (*MrbState).relScopeCall}},
+		{name: "activerecord: AssociationScope#scope (one step)", parity: "TestAssociationScopeParity", methods: []string{"scope"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.relRefresh() && s.cls == mrb.rel.scopeBuilder && s.definedIn(s.cls) && mrb.rel.runtimeRefl != nil
+			},
+			idiomCalls: idiomCalls{fn1: (*MrbState).relBuildScopeCall}},
+		{name: "activerecord: Association#skip_statement_cache?", parity: "TestRelationParity", methods: []string{"skip_statement_cache?"},
+			is: func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool {
+				return mrb.relRefresh() && s.definedIn(mrb.rel.association)
+			},
+			idiomCalls: idiomCalls{fn1: func(mrb *MrbState, recv, a Value) (Value, bool) { return mrb.relSkipCacheCall(a) }}},
+		{name: "activerecord: PostgreSQL cast_result", parity: "TestCastResultParity", methods: []string{"cast_result"},
+			is:         func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return mrb.resPickable(s.owner) },
+			idiomCalls: idiomCalls{fn1: (*MrbState).resCastCall}},
+	}
+	if len(callSiteIdioms) >= idiomCaptured {
+		panic("too many call-site idioms")
 	}
 	idiomCounters = make([]idiomCounter, len(callSiteIdioms))
-	idiomSkips = make([]bool, len(callSiteIdioms))
+	idiomInvokers = make([]idiomInvoker, len(callSiteIdioms))
 	for i := range callSiteIdioms {
-		idiomSkips[i] = idiomSkipped(callSiteIdioms[i].name)
+		idiomFns[i+1] = callSiteIdioms[i].idiomCalls
+		idiomInvokers[i] = callSiteIdioms[i].invokers()
 	}
 }
 
-// pickErbInvoker chooses a catalog entry's Go body for a call site being
-// filled, or nil for the ordinary call.
-func (mrb *MrbState) pickErbInvoker(cls, owner *RClass, kind int, mid MrbSym, cc uint16, withBlock bool, m Method) invoker {
-	if withBlock || !m.Defined() || ((m.Proc == nil || m.Proc.irep == nil) && m.aot == nil) || cls == nil {
-		return nil
+// internIdioms collects the entries by method name: most calls are for other
+// names, and a name has a few entries at most. idiomBits has the same names
+// as a set of bits by symbol.
+func (e *erbFastState) internIdioms(mrb *MrbState) {
+	e.idiomsByName = map[MrbSym][]uint8{}
+	for i := range callSiteIdioms {
+		if idiomSkipped(callSiteIdioms[i].name) {
+			continue
+		}
+		for _, name := range callSiteIdioms[i].methods {
+			m := mrb.Intern(name)
+			e.idiomsByName[m] = append(e.idiomsByName[m], uint8(i))
+			if w := int(m >> 6); w >= len(e.idiomBits) {
+				e.idiomBits = append(e.idiomBits, make([]uint64, w+1-len(e.idiomBits))...)
+			}
+			e.idiomBits[m>>6] |= 1 << (m & 63)
+		}
 	}
-	if m.Vis != VisPublic && kind != sendSelf || idiomsOff {
-		return nil
+}
+
+// idiomName reports whether an entry has a method named mid (true for all
+// until the names are known).
+func (mrb *MrbState) idiomName(mid MrbSym) bool {
+	ef := &mrb.erbFast
+	if !ef.init {
+		return true
+	}
+	w := int(mid >> 6)
+	return w < len(ef.idiomBits) && ef.idiomBits[w]&(1<<(mid&63)) != 0
+}
+
+// pickIdiom returns the number of the entry that stands in for method m,
+// found on owner under name mid for receivers of class cls, or 0.
+func (mrb *MrbState) pickIdiom(cls, owner *RClass, mid MrbSym, m Method) uint8 {
+	if !mrb.idiomName(mid) || cls == nil || !m.Defined() || (m.Proc == nil || m.Proc.irep == nil) && m.aot == nil || idiomsOff {
+		return 0
 	}
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
+	entries := ef.idiomsByName[mid]
+	if len(entries) == 0 {
+		return 0
+	}
 	// the site passes through a func value, so a local would escape: the
-	// state's scratch site, or a new one when a pick re-enters
-	sp := &mrb.idiomSiteBuf
+	// state's scratch site, or a new one when a recognizer re-enters
+	s := &mrb.idiomSiteBuf
 	if mrb.idiomSiteBusy {
-		sp = new(idiomSite)
+		s = new(idiomSite)
 	} else {
 		mrb.idiomSiteBusy = true
 		defer func() { mrb.idiomSiteBusy = false; mrb.idiomSiteBuf = idiomSite{} }()
 	}
-	*sp = idiomSite{cls: cls, owner: owner, mid: mid, argc: cc, m: m}
-	for i := range callSiteIdioms {
-		if idiomSkips[i] {
-			continue
-		}
-		if inv := callSiteIdioms[i].pick(mrb, ef, sp); inv != nil {
-			if idiomCounting {
-				return countedIdiom(i, inv)
-			}
-			return inv
+	*s = idiomSite{cls: cls, owner: owner, mid: mid, m: m}
+	for _, i := range entries {
+		if callSiteIdioms[i].is(mrb, ef, s) {
+			return i + 1
 		}
 	}
+	return 0
+}
+
+// pickIdiomInvoker chooses a catalog entry's Go body for a bytecode call
+// site being filled, or nil for the ordinary call.
+func (mrb *MrbState) pickIdiomInvoker(cls, owner *RClass, kind int, mid MrbSym, cc uint16, withBlock bool, m Method) invoker {
+	if withBlock || m.Vis != VisPublic && kind != sendSelf {
+		return nil
+	}
+	n := mrb.pickIdiom(cls, owner, mid, m)
+	if n == 0 {
+		return nil
+	}
+	i := int(n - 1)
+	inv := idiomInvokers[i].forArgs(&callSiteIdioms[i].idiomCalls, cc)
+	if inv != nil && idiomCounting {
+		return countedIdiom(i, inv)
+	}
+	return inv
+}
+
+// idiomInvoker holds the invokers of an entry's bodies, made once.
+type idiomInvoker struct{ inv0, inv1, inv2, invN, invKw invoker }
+
+var idiomInvokers []idiomInvoker
+
+// forArgs is the invoker for a send with argument field cc (nil: none).
+func (v *idiomInvoker) forArgs(c *idiomCalls, cc uint16) invoker {
+	switch {
+	case cc == 0:
+		return v.inv0
+	case cc == 1:
+		return v.inv1
+	case cc == 2:
+		return v.inv2
+	case cc >= uint16(c.min) && cc <= uint16(c.max):
+		return v.invN
+	case cc == uint16(c.kwArgs)|1<<4:
+		return v.invKw
+	}
 	return nil
+}
+
+func (c idiomCalls) invokers() (v idiomInvoker) {
+	if fn := c.fn0; fn != nil {
+		v.inv0 = func(mrb *MrbState, cc *callCache, a int, recv Value) int {
+			res, ok := fn(mrb, recv)
+			if !ok {
+				return fallbackIdiom(mrb, cc, a, recv)
+			}
+			return mrb.idiomDone(a, res)
+		}
+	}
+	if fn := c.fn1; fn != nil {
+		v.inv1 = func(mrb *MrbState, cc *callCache, a int, recv Value) int {
+			res, ok := fn(mrb, recv, mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a+1])
+			if !ok {
+				return fallbackIdiom(mrb, cc, a, recv)
+			}
+			return mrb.idiomDone(a, res)
+		}
+	}
+	if fn := c.fn2; fn != nil {
+		v.inv2 = func(mrb *MrbState, cc *callCache, a int, recv Value) int {
+			base := mrb.c.cis[mrb.c.ci].base + a
+			res, ok := fn(mrb, recv, mrb.c.stack[base+1], mrb.c.stack[base+2])
+			if !ok {
+				return fallbackIdiom(mrb, cc, a, recv)
+			}
+			return mrb.idiomDone(a, res)
+		}
+	}
+	if fn := c.fnN; fn != nil {
+		v.invN = func(mrb *MrbState, cc *callCache, a int, recv Value) int {
+			base := mrb.c.cis[mrb.c.ci].base + a
+			res, ok := fn(mrb, recv, mrb.c.stack[base+1:base+1+int(cc.argc)])
+			if !ok {
+				return fallbackIdiom(mrb, cc, a, recv)
+			}
+			return mrb.idiomDone(a, res)
+		}
+	}
+	if fn, n := c.fnKw, int(c.kwArgs); fn != nil {
+		v.invKw = func(mrb *MrbState, cc *callCache, a int, recv Value) int {
+			regs := mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a:]
+			arg := undefValue
+			if n == 1 {
+				arg = regs[1]
+			}
+			res, ok := fn(mrb, recv, arg, regs[n+1], regs[n+2])
+			if !ok {
+				return fallbackIdiomKw(mrb, cc, a)
+			}
+			return mrb.idiomDone(a, res)
+		}
+	}
+	return v
+}
+
+// idiomDone ends a call at register a that Go answered with v.
+func (mrb *MrbState) idiomDone(a int, v Value) int {
+	if mrb.exc != nil {
+		return stRaise
+	}
+	mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
+	return stNext
 }
 
 // ---- ORUBY_IDIOM_STATS ----
@@ -401,7 +500,6 @@ var (
 	// (tests turn it on without a file)
 	idiomCounting = idiomStatsPath != ""
 	idiomCounters []idiomCounter // one per callSiteIdioms entry (init)
-	idiomSkips    []bool         // idiomSkipped per entry (init): sites are picked often
 	idiomDumpOnce sync.Once
 )
 
@@ -415,7 +513,7 @@ func idiomSkipped(name string) bool {
 }
 
 // countedIdiom wraps entry i's invoker to count its calls; the entry being
-// run is in mrb.idiomCur, where fallbackErbInvoker counts a fallback.
+// run is in mrb.idiomCur, where fallbackIdiom counts a fallback.
 func countedIdiom(i int, inv invoker) invoker {
 	c := &idiomCounters[i]
 	c.sites.Add(1)

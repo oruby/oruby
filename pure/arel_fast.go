@@ -853,30 +853,18 @@ func (w *arelWalk) boundValue(v Value) bool {
 	return true
 }
 
-// pickMid is the symbol compile.
-func (st *arelState) pickMid(mrb *MrbState) MrbSym {
-	if st.compile == 0 {
-		st.compile = mrb.Intern("compile")
-	}
-	return st.compile
-}
-
 // arelPickable reports whether compile, found on owner for receiver class
 // cls, is the method arelCompile stands in for.
 func (mrb *MrbState) arelPickable(owner *RClass) bool {
 	st := &mrb.arel
 	st.refresh(mrb)
-	return !idiomsOff && !arelSkipped && st.version && st.toSQL != nil && realOwner(owner) == st.toSQL
+	return st.version && st.toSQL != nil && realOwner(owner) == st.toSQL
 }
-
-var arelSkipped = idiomSkipped(arelIdiomName)
 
 // arelCheckAll (ORUBY_AREL_CHECK=1) compiles every query with both and
 // prints the ones for which they differ: a check of the walk on an app's own
 // queries.
 var arelCheckAll = os.Getenv("ORUBY_AREL_CHECK") == "1"
-
-const arelIdiomName = "activerecord: Arel::Visitors::ToSql#compile"
 
 // arelCompile is visitor.compile(node, collector) in Go; false leaves the
 // call to Ruby, with nothing changed.
@@ -1022,16 +1010,4 @@ func (w *arelWalk) agrees(res, collector Value, sql []byte, binds []Value, prepa
 		return false
 	}
 	return w.iv(collector, st.preparable) == preparable
-}
-
-func invokeArelCompile(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.arelCompile(recv, mrb.c.stack[base+1], mrb.c.stack[base+2]); ok {
-		if mrb.exc != nil {
-			return stRaise
-		}
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }

@@ -49,7 +49,7 @@ class CapSub < Cap; end`, true)); err != nil {
 		if err != nil || v != IntValue(want) {
 			t.Fatalf("read %v, %v, want %d", v, err, want)
 		}
-		if got := site.erbKind == erbAotCaptured; got != (captured && !callProfEnabled) {
+		if got := site.idiom == idiomCaptured; got != (captured && !callProfEnabled) {
 			t.Fatalf("site reads the variable: %v, want %v", got, captured)
 		}
 	}

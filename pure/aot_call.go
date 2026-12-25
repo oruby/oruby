@@ -22,16 +22,16 @@ import (
 // cls at cls.serial under name mid, and, when it is a compiled method that
 // can be called directly (no per-call context), that method.
 type aotEntry struct {
-	cls     *RClass
-	am      *aotMethod // m.aot when callable directly, else nil
-	owner   *RClass
-	m       Method
-	serial  uint32
-	mid     MrbSym
-	vis     uint8
-	goArgc  uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
-	erbKind uint8 // erb_fast.go fast path kind (0 = none)
-	// captured is the variable the method returns (erbAotCaptured)
+	cls    *RClass
+	am     *aotMethod // m.aot when callable directly, else nil
+	owner  *RClass
+	m      Method
+	serial uint32
+	mid    MrbSym
+	vis    uint8
+	goArgc uint8 // bit n: a Go method that runs frameless with n (0..2) arguments
+	idiom  uint8 // the catalog entry that stands in for m (idioms.go; 0 = none)
+	// captured is the variable the method returns (idiomCaptured)
 	captured *Value
 }
 
@@ -57,14 +57,14 @@ func (m Method) capturedVar() *Value {
 // without arguments then reads the variable. Both lookups are on e.cls, so
 // e.serial covers them.
 func (e *aotEntry) pickCaptured(mrb *MrbState) {
-	if callProfEnabled || e.erbKind != erbAotNone || idiomsOff {
+	if callProfEnabled || e.idiom != 0 || idiomsOff {
 		return
 	}
 	if am := e.m.aot; am != nil {
 		if am.body == AotBodySelfCall {
 			m, _ := mrb.FindMethod(e.cls, am.bodyIV)
 			if v := m.capturedVar(); v != nil {
-				e.erbKind, e.captured = erbAotCaptured, v
+				e.idiom, e.captured = idiomCaptured, v
 			}
 		}
 		return
@@ -83,7 +83,7 @@ func (e *aotEntry) pickCaptured(mrb *MrbState) {
 		v = m.capturedVar()
 	}
 	if v != nil {
-		e.erbKind, e.captured = erbAotCaptured, v
+		e.idiom, e.captured = idiomCaptured, v
 	}
 }
 
@@ -93,9 +93,7 @@ func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	}
 	m, owner := mrb.FindMethod(cls, mid)
 	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner}
-	if mrb.erbPickable(mid) {
-		e.erbKind = mrb.pickErbAotKind(cls, owner, mid, m)
-	}
+	e.idiom = mrb.pickIdiom(cls, owner, mid, m)
 	if m.Proc != nil || m.aot != nil && m.aot.body == AotBodySelfCall {
 		e.pickCaptured(mrb)
 	}
@@ -380,8 +378,9 @@ func (mrb *MrbState) AotCallN(self, recv Value, mid MrbSym, blk Value, fcall boo
 	st := mrb.aot
 	args, mark := st.aotArgs(vals...)
 	e := mrb.aotLookupIC(ic, cls, mid)
-	if e.erbKind == erbAotURLHelper && len(vals) == 5 && blk.IsNil() {
-		if res, ok := mrb.urlHelperCall(recv, args); ok {
+	if c := &idiomFns[e.idiom]; e.idiom != 0 && c.fnN != nil && len(vals) >= int(c.min) && len(vals) <= int(c.max) && blk.IsNil() &&
+		(fcall || e.vis == VisPublic) {
+		if res, ok := c.fnN(mrb, recv, args); ok {
 			st.release(mark)
 			if mrb.exc != nil {
 				return nilValue, mrb.AotErr()
@@ -404,7 +403,7 @@ func (mrb *MrbState) AotCallN(self, recv Value, mid MrbSym, blk Value, fcall boo
 func (mrb *MrbState) AotCall0Blk(self, recv Value, mid MrbSym, blk Value, fcall bool, ic *AotIC) (Value, error) {
 	e := &ic.aotEntry
 	if cls := icHeapClass(mrb, recv); cls != nil && e.cls == cls && e.serial == cls.serial && e.mid == mid && (fcall || e.vis == VisPublic) {
-		if am := e.am; am != nil && am.fn0 != nil && e.erbKind == 0 && !callProfEnabled && !rbProfEnabled &&
+		if am := e.am; am != nil && am.fn0 != nil && e.idiom == 0 && !callProfEnabled && !rbProfEnabled &&
 			(blk == 0 || Type((blk>>3)&0x1f) == MrbTTProc && blk&7 == 0) {
 			st := mrb.aot
 			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
@@ -429,7 +428,7 @@ func (mrb *MrbState) AotCall0Blk(self, recv Value, mid MrbSym, blk Value, fcall 
 func (mrb *MrbState) AotCall1Blk(self, recv Value, mid MrbSym, blk Value, fcall bool, ic *AotIC, a Value) (Value, error) {
 	e := &ic.aotEntry
 	if cls := icHeapClass(mrb, recv); cls != nil && e.cls == cls && e.serial == cls.serial && e.mid == mid && (fcall || e.vis == VisPublic) {
-		if am := e.am; am != nil && am.fn1 != nil && e.erbKind == 0 && !callProfEnabled && !rbProfEnabled &&
+		if am := e.am; am != nil && am.fn1 != nil && e.idiom == 0 && !callProfEnabled && !rbProfEnabled &&
 			(blk == 0 || Type((blk>>3)&0x1f) == MrbTTProc && blk&7 == 0) {
 			st := mrb.aot
 			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
@@ -454,7 +453,7 @@ func (mrb *MrbState) AotCall1Blk(self, recv Value, mid MrbSym, blk Value, fcall 
 func (mrb *MrbState) AotCall2Blk(self, recv Value, mid MrbSym, blk Value, fcall bool, ic *AotIC, a, b Value) (Value, error) {
 	e := &ic.aotEntry
 	if cls := icHeapClass(mrb, recv); cls != nil && e.cls == cls && e.serial == cls.serial && e.mid == mid && (fcall || e.vis == VisPublic) {
-		if am := e.am; am != nil && am.fn2 != nil && e.erbKind == 0 && !callProfEnabled && !rbProfEnabled &&
+		if am := e.am; am != nil && am.fn2 != nil && e.idiom == 0 && !callProfEnabled && !rbProfEnabled &&
 			(blk == 0 || Type((blk>>3)&0x1f) == MrbTTProc && blk&7 == 0) {
 			st := mrb.aot
 			if st.depth >= aotMaxDepth || mrb.intr.Load() != 0 {
@@ -716,17 +715,19 @@ func (mrb *MrbState) AotCall0IC(self, recv Value, mid MrbSym, fcall bool, ic *Ao
 		e = mrb.aotLookup(ic, cls, mid)
 	}
 	if fcall || e.vis == VisPublic {
-		if e.erbKind != 0 {
-			if e.erbKind == erbAotCaptured {
+		if e.idiom != 0 {
+			if e.idiom == idiomCaptured {
 				v := *e.captured
 				mrb.GCProtect(v)
 				return v, nil
 			}
-			if res, ok := mrb.runErbAot0(e.erbKind, recv); ok {
-				if mrb.exc != nil {
-					return nilValue, mrb.AotErr()
+			if fn := idiomFns[e.idiom].fn0; fn != nil {
+				if res, ok := fn(mrb, recv); ok {
+					if mrb.exc != nil {
+						return nilValue, mrb.AotErr()
+					}
+					return res, nil
 				}
-				return res, nil
 			}
 		}
 		if am := e.am; am != nil {
@@ -922,12 +923,14 @@ func (mrb *MrbState) AotCall1IC(self, recv Value, mid MrbSym, a Value, fcall boo
 		e = mrb.aotLookup(ic, cls, mid)
 	}
 	if fcall || e.vis == VisPublic {
-		if e.erbKind != 0 {
-			if res, ok := mrb.runErbAot1(e.erbKind, recv, a); ok {
-				if mrb.exc != nil {
-					return nilValue, mrb.AotErr()
+		if e.idiom != 0 {
+			if fn := idiomFns[e.idiom].fn1; fn != nil {
+				if res, ok := fn(mrb, recv, a); ok {
+					if mrb.exc != nil {
+						return nilValue, mrb.AotErr()
+					}
+					return res, nil
 				}
-				return res, nil
 			}
 		}
 		if am := e.am; am != nil {
@@ -1037,12 +1040,14 @@ func (mrb *MrbState) AotCall2IC(self, recv Value, mid MrbSym, a, b Value, fcall 
 	}
 	st := mrb.aot
 	if fcall || e.vis == VisPublic {
-		if e.erbKind != 0 {
-			if res, ok := mrb.runErbAot2(e.erbKind, recv, a, b); ok {
-				if mrb.exc != nil {
-					return nilValue, mrb.AotErr()
+		if e.idiom != 0 {
+			if fn := idiomFns[e.idiom].fn2; fn != nil {
+				if res, ok := fn(mrb, recv, a, b); ok {
+					if mrb.exc != nil {
+						return nilValue, mrb.AotErr()
+					}
+					return res, nil
 				}
-				return res, nil
 			}
 		}
 		if am := e.am; am != nil {

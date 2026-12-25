@@ -16,18 +16,13 @@ func (mrb *MrbState) AotCallKw(self, recv Value, mid MrbSym, pairs []Value, blk 
 		cls = mrb.ClassOf(recv)
 	}
 	entry := mrb.aotLookupIC(ic, cls, mid)
-	if k := entry.erbKind; k >= erbAotViewT && k <= erbAotI18nTranslate && len(vals) == 1 && len(pairs) == 2 && blk.IsNil() &&
-		(fcall || entry.vis == VisPublic) && mrb.trDefaultArg(pairs[0], pairs[1]) {
-		if res, ok := mrb.trCall(recv, mid, vals[0], pairs[1], k <= erbAotViewTranslate); ok {
-			if mrb.exc != nil {
-				return nilValue, mrb.AotErr()
-			}
-			return res, nil
-		}
-	}
-	if entry.erbKind == erbAotRelation+relFindTarget && len(vals) == 0 && len(pairs) == 2 && pairs[0] == mrb.rel.asyncKey && blk.IsNil() &&
+	if c := &idiomFns[entry.idiom]; entry.idiom != 0 && c.fnKw != nil && len(vals) == int(c.kwArgs) && len(pairs) == 2 && blk.IsNil() &&
 		(fcall || entry.vis == VisPublic) {
-		if res, ok := mrb.relFindTargetCall(recv, pairs[1]); ok {
+		arg := undefValue
+		if len(vals) == 1 {
+			arg = vals[0]
+		}
+		if res, ok := c.fnKw(mrb, recv, arg, pairs[0], pairs[1]); ok {
 			if mrb.exc != nil {
 				return nilValue, mrb.AotErr()
 			}

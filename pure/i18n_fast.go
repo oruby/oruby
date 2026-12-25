@@ -36,13 +36,11 @@ import (
 )
 
 const (
-	i18nIdiomName = "i18n: TranslationHelper#t, I18n.t (plain)"
-	trMaxKeys     = 8192 // then the table starts over
-	trEncFlags    = strFlagBinary | strJapaneseMask | strFlagSingleByte
+	trMaxKeys  = 8192 // then the table starts over
+	trEncFlags = strFlagBinary | strJapaneseMask | strFlagSingleByte
 )
 
 var (
-	trSkipped = idiomSkipped(i18nIdiomName)
 	// ORUBY_I18N_CHECK=1 translates everything with both and prints what
 	// differs
 	trCheckAll = os.Getenv("ORUBY_I18N_CHECK") == "1"
@@ -190,25 +188,45 @@ func (st *trState) plainBackend(mrb *MrbState) bool {
 	return true
 }
 
-// trPick reports whether method mid, found on owner for receivers of class
-// cls, is one trCall stands in for: a view's (view) or I18n's own.
-func (mrb *MrbState) trPick(cls, owner *RClass, mid MrbSym) (view, ok bool) {
+// trPickable reports whether t or translate at s is one trCall stands in
+// for: a view's (view) or I18n's own.
+func (mrb *MrbState) trPickable(s *idiomSite, view bool) bool {
 	st := &mrb.tr
-	if st.init && mid != st.t && mid != st.translate || idiomsOff || trSkipped {
-		return false, false
-	}
 	st.refresh(mrb)
-	if !st.ok || mid != st.t && mid != st.translate {
-		return false, false
+	if !st.ok {
+		return false
 	}
-	if cls == mrb.ClassOf(st.i18n.Value()) {
-		return false, true // the owner: plainBackend
+	if i18n := s.cls == mrb.ClassOf(st.i18n.Value()); i18n || !view {
+		return i18n && !view // the owner: plainBackend
 	}
-	if !st.view || realOwner(owner) != st.helper {
-		return false, false
+	if !st.view || !s.definedIn(st.helper) {
+		return false
 	}
-	_, o := mrb.FindMethod(cls, st.scopeKey)
-	return true, realOwner(o) == st.helper
+	_, o := mrb.FindMethod(s.cls, st.scopeKey)
+	return realOwner(o) == st.helper
+}
+
+// trCalls are the bodies of t or translate (method): a key, or a key and
+// default:.
+func trCalls(method string, view bool) idiomCalls {
+	mid := func(mrb *MrbState) MrbSym {
+		if method == "t" {
+			return mrb.tr.t
+		}
+		return mrb.tr.translate
+	}
+	return idiomCalls{
+		fn1: func(mrb *MrbState, recv, key Value) (Value, bool) {
+			return mrb.trCall(recv, mid(mrb), key, undefValue, view)
+		},
+		kwArgs: 1,
+		fnKw: func(mrb *MrbState, recv, key, k, def Value) (Value, bool) {
+			if !mrb.trDefaultArg(k, def) {
+				return nilValue, false
+			}
+			return mrb.trCall(recv, mid(mrb), key, def, view)
+		},
+	}
 }
 
 // trConfig is I18n.config, when there is one.
@@ -580,50 +598,4 @@ func (mrb *MrbState) trMissingCall(recv Value, mid MrbSym, key, locale Value, e 
 // a plain String.
 func (mrb *MrbState) trDefaultArg(k, v Value) bool {
 	return k == mrb.tr.symDefault && v.Type() == MrbTTString && v.basic().classID == classIDOf(mrb.stringClass)
-}
-
-// pickTranslate: argc 1, or 1 and one keyword (n | nk<<4).
-func pickTranslate(mrb *MrbState, s *idiomSite) invoker {
-	if s.argc != 1 && s.argc != 1|1<<4 {
-		return nil
-	}
-	view, ok := mrb.trPick(s.cls, s.owner, s.mid)
-	switch {
-	case !ok:
-		return nil
-	case view:
-		return invokeViewTranslate
-	}
-	return invokeI18nTranslate
-}
-
-func invokeViewTranslate(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	return invokeTranslate(mrb, cc, a, recv, true)
-}
-
-func invokeI18nTranslate(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	return invokeTranslate(mrb, cc, a, recv, false)
-}
-
-func invokeTranslate(mrb *MrbState, cc *callCache, a int, recv Value, view bool) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	regs := mrb.c.stack[base:]
-	kw := cc.argc != 1
-	def := undefValue
-	if kw {
-		def = regs[3]
-	}
-	if !kw || mrb.trDefaultArg(regs[2], def) {
-		if v, ok := mrb.trCall(recv, cc.mid, regs[1], def, view); ok {
-			if mrb.exc != nil {
-				return stRaise
-			}
-			mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-			return stNext
-		}
-	}
-	if !kw {
-		return fallbackErbInvoker(mrb, cc, a, recv)
-	}
-	return invokeKwFallback(mrb, cc, a)
 }

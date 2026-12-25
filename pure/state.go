@@ -26,7 +26,7 @@ type MrbState struct {
 	// aotLastErr is the AotError of the exception compiled code last
 	// returned (AotErr), reused while that exception is in flight
 	aotLastErr *AotError
-	// idiomSiteBuf: pickErbInvoker's site (idiomSiteBusy while in use)
+	// idiomSiteBuf: pickIdiom's site (idiomSiteBusy while in use)
 	idiomSiteBuf  idiomSite
 	idiomSiteBusy bool
 	// orbAppRoot overrides the real-filesystem app root for externalized

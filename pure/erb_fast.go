@@ -9,13 +9,11 @@ import (
 )
 
 type erbFastState struct {
-	// pickMids: the method names pickErbAotKind can answer for
-	pickMids map[MrbSym]struct{}
-	// pickBits is pickMids as a bitset by symbol, which aotEntry.fill
-	// reads before it calls pickErbAotKind
-	pickBits    []uint64
-	init        bool
-	constSerial uint32
+	// the catalog's entries by method name (internIdioms)
+	idiomsByName map[MrbSym][]uint8
+	idiomBits    []uint64
+	init         bool
+	constSerial  uint32
 
 	outBufCls         *RClass
 	safeBufCls        *RClass
@@ -64,90 +62,56 @@ type erbFastState struct {
 	i18nSCSerial    uint32
 	i18nNormOK      bool
 
-	symRawBuffer               MrbSym
-	symSafeAppend              MrbSym
-	symSafeConcat              MrbSym
-	symAppend                  MrbSym
-	symConcat                  MrbSym
-	symLShift                  MrbSym
-	symSafeExprAppend          MrbSym
-	symHtmlSafeQ               MrbSym
-	symToS                     MrbSym
-	symEmptyQ                  MrbSym
-	symBlankQ                  MrbSym
-	symPresentQ                MrbSym
-	symBlankRe                 MrbSym
-	symUnwrappedEsc            MrbSym
-	symBackend                 MrbSym
-	symDefaultBlock            MrbSym
-	symAref                    MrbSym
-	symGet                     MrbSym
-	symAset                    MrbSym
-	symPut                     MrbSym
-	symEnv                     MrbSym
-	symHeaders                 MrbSym
-	symGetHeader               MrbSym
-	symSetHeader               MrbSym
-	symFetchHeader             MrbSym
-	symDowncaseKey             MrbSym
-	symHtmlSafe                MrbSym
-	symHtmlEscape              MrbSym
-	symXmlNameEsc              MrbSym
-	symOwnedByQ                MrbSym
-	symLookupContext           MrbSym
-	symTagOptions              MrbSym
-	symTagOption               MrbSym
-	symContentTagString        MrbSym
-	symSelfClosingTagString    MrbSym
-	symEnsureValidHtml5TagName MrbSym
-	symXorByteStrings          MrbSym
-	symConfig                  MrbSym
-	symI18nConfig              MrbSym
-	symOwner                   MrbSym
-	symNormalizeKey            MrbSym
-	symNormalizeKeys           MrbSym
-	symLookup                  MrbSym
-	symCVarDefaultSeparator    MrbSym
-	symInitialized             MrbSym
-	symTranslations            MrbSym
-	symSeparator               MrbSym
-	symTranslate               MrbSym
-	symScope                   MrbSym
-	symDefault                 MrbSym
-	symCount                   MrbSym
-	symThrow                   MrbSym
-	symRaise                   MrbSym
-	symFallback                MrbSym
-	symFallbackInProgress      MrbSym
-	symFallbackOrigLocale      MrbSym
-	symResolve                 MrbSym
-	symDeepInterp              MrbSym
-	symSkipInterp              MrbSym
-	symObject                  MrbSym
-	symFormat                  MrbSym
-	symCascade                 MrbSym
-	symStringifyKeys           MrbSym
-	symSymbolizeKeys           MrbSym
-	symToOptions               MrbSym
-	symParseContentType        MrbSym
-	symMimeType                MrbSym
-	symCharset                 MrbSym
-	symNullContentTypeHeader   MrbSym
-	symCamelize                MrbSym
-	symLower                   MrbSym
-	symAtAcronyms              MrbSym
-	symAtInstances             MrbSym
-	symEn                      MrbSym
+	symRawBuffer             MrbSym
+	symAppend                MrbSym
+	symLShift                MrbSym
+	symSafeExprAppend        MrbSym
+	symHtmlSafeQ             MrbSym
+	symToS                   MrbSym
+	symEmptyQ                MrbSym
+	symBlankQ                MrbSym
+	symBlankRe               MrbSym
+	symUnwrappedEsc          MrbSym
+	symBackend               MrbSym
+	symDefaultBlock          MrbSym
+	symEnv                   MrbSym
+	symConfig                MrbSym
+	symI18nConfig            MrbSym
+	symOwner                 MrbSym
+	symNormalizeKey          MrbSym
+	symNormalizeKeys         MrbSym
+	symLookup                MrbSym
+	symCVarDefaultSeparator  MrbSym
+	symInitialized           MrbSym
+	symTranslations          MrbSym
+	symSeparator             MrbSym
+	symScope                 MrbSym
+	symDefault               MrbSym
+	symThrow                 MrbSym
+	symRaise                 MrbSym
+	symFallback              MrbSym
+	symFallbackInProgress    MrbSym
+	symFallbackOrigLocale    MrbSym
+	symResolve               MrbSym
+	symDeepInterp            MrbSym
+	symSkipInterp            MrbSym
+	symObject                MrbSym
+	symFormat                MrbSym
+	symCascade               MrbSym
+	symMimeType              MrbSym
+	symCharset               MrbSym
+	symNullContentTypeHeader MrbSym
+	symLower                 MrbSym
+	symAtAcronyms            MrbSym
+	symAtInstances           MrbSym
+	symEn                    MrbSym
 }
 
 func (e *erbFastState) refresh(mrb *MrbState) {
 	if !e.init {
 		e.init = true
 		e.symRawBuffer = mrb.Intern("@raw_buffer")
-		e.symSafeAppend = mrb.Intern("safe_append=")
-		e.symSafeConcat = mrb.Intern("safe_concat")
 		e.symAppend = mrb.Intern("append=")
-		e.symConcat = mrb.Intern("concat")
 		e.symLShift = mrb.Intern("<<")
 		e.symSafeExprAppend = mrb.Intern("safe_expr_append=")
 		e.symHtmlSafeQ = mrb.Intern("html_safe?")
@@ -155,32 +119,11 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symEmptyQ = mrb.Intern("empty?")
 		e.symBlankQ = mrb.Intern("blank?")
 		e.symNilQ = mrb.Intern("nil?")
-		e.symPresentQ = mrb.Intern("present?")
 		e.symBlankRe = mrb.Intern("BLANK_RE")
 		e.symUnwrappedEsc = mrb.Intern("unwrapped_html_escape")
 		e.symBackend = mrb.Intern("@backend")
 		e.symDefaultBlock = mrb.Intern("@default_block")
-		e.symAref = mrb.Intern("[]")
-		e.symGet = mrb.Intern("get")
-		e.symAset = mrb.Intern("[]=")
-		e.symPut = mrb.Intern("put")
 		e.symEnv = mrb.Intern("@env")
-		e.symHeaders = mrb.Intern("@headers")
-		e.symGetHeader = mrb.Intern("get_header")
-		e.symSetHeader = mrb.Intern("set_header")
-		e.symFetchHeader = mrb.Intern("fetch_header")
-		e.symDowncaseKey = mrb.Intern("downcase_key")
-		e.symHtmlSafe = mrb.Intern("html_safe")
-		e.symHtmlEscape = mrb.Intern("html_escape")
-		e.symXmlNameEsc = mrb.Intern("xml_name_escape")
-		e.symOwnedByQ = mrb.Intern("owned_by?")
-		e.symLookupContext = mrb.Intern("@lookup_context")
-		e.symTagOptions = mrb.Intern("tag_options")
-		e.symTagOption = mrb.Intern("tag_option")
-		e.symContentTagString = mrb.Intern("content_tag_string")
-		e.symSelfClosingTagString = mrb.Intern("self_closing_tag_string")
-		e.symEnsureValidHtml5TagName = mrb.Intern("ensure_valid_html5_tag_name")
-		e.symXorByteStrings = mrb.Intern("xor_byte_strings")
 		e.symConfig = mrb.Intern("config")
 		e.symI18nConfig = mrb.Intern("i18n_config")
 		e.symOwner = mrb.Intern("@owner")
@@ -191,10 +134,8 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symInitialized = mrb.Intern("@initialized")
 		e.symTranslations = mrb.Intern("@translations")
 		e.symSeparator = mrb.Intern("separator")
-		e.symTranslate = mrb.Intern("translate")
 		e.symScope = mrb.Intern("scope")
 		e.symDefault = mrb.Intern("default")
-		e.symCount = mrb.Intern("count")
 		e.symThrow = mrb.Intern("throw")
 		e.symRaise = mrb.Intern("raise")
 		e.symFallback = mrb.Intern("fallback")
@@ -206,26 +147,14 @@ func (e *erbFastState) refresh(mrb *MrbState) {
 		e.symObject = mrb.Intern("object")
 		e.symFormat = mrb.Intern("format")
 		e.symCascade = mrb.Intern("cascade")
-		e.symStringifyKeys = mrb.Intern("stringify_keys")
-		e.symSymbolizeKeys = mrb.Intern("symbolize_keys")
-		e.symToOptions = mrb.Intern("to_options")
-		e.symParseContentType = mrb.Intern("parse_content_type")
 		e.symMimeType = mrb.Intern("mime_type")
 		e.symCharset = mrb.Intern("charset")
 		e.symNullContentTypeHeader = mrb.Intern("NullContentTypeHeader")
-		e.symCamelize = mrb.Intern("camelize")
 		e.symLower = mrb.Intern("lower")
 		e.symAtAcronyms = mrb.Intern("@acronyms")
 		e.symAtInstances = mrb.Intern("@__instances__")
 		e.symEn = mrb.Intern("en")
-		e.pickMids = map[MrbSym]struct{}{}
-		for _, m := range []MrbSym{e.symAref, e.symAset, e.symBlankQ, e.symCamelize, e.symConfig, e.symDowncaseKey, e.symEnsureValidHtml5TagName, e.symFetchHeader, e.symGet, e.symGetHeader, e.symHtmlSafe, e.symHtmlSafeQ, e.symLookup, e.symNormalizeKey, e.symOwnedByQ, e.symParseContentType, e.symPresentQ, e.symPut, e.symSelfClosingTagString, e.symSetHeader, e.symStringifyKeys, e.symSymbolizeKeys, e.symTagOptions, e.symToOptions, e.symUnwrappedEsc, e.symXmlNameEsc, e.symXorByteStrings, mrb.Intern("compile"), mrb.Intern("call"), mrb.Intern("t"), mrb.Intern("translate"), mrb.Intern("merge"), mrb.Intern("build_where_clause"), mrb.Intern("find_target"), mrb.Intern("scope"), mrb.Intern("skip_statement_cache?"), mrb.Intern("cast_result")} {
-			e.pickMids[m] = struct{}{}
-			if w := int(m >> 6); w >= len(e.pickBits) {
-				e.pickBits = append(e.pickBits, make([]uint64, w+1-len(e.pickBits))...)
-			}
-			e.pickBits[m>>6] |= 1 << (m & 63)
-		}
+		e.internIdioms(mrb)
 	}
 	if e.constSerial == mrb.constSerial {
 		return
@@ -391,311 +320,9 @@ func lookupNestedClass(mrb *MrbState, outerName, innerName string, wantTT Type) 
 	return iv.Class()
 }
 
-const (
-	erbAotNone uint8 = iota
-	erbAotStrBlank
-	erbAotStrPresent
-	erbAotStrHtmlSafe
-	erbAotRetFalse
-	erbAotRetTrue
-	erbAotUnwrappedEsc
-	erbAotXmlNameEsc
-	erbAotI18nOwnedBy
-	erbAotReqGetHeader
-	erbAotReqFetchHeader
-	erbAotRackHeadersGet
-	erbAotRackHeadersDowncaseKey
-	erbAotConcurrentMapGet
-	erbAotReqSetHeader
-	erbAotRackHeadersSet
-	erbAotConcurrentMapSet
-	erbAotTagOptions1
-	erbAotTagOptions2
-	erbAotTagOption
-	erbAotContentTagString3
-	erbAotContentTagString4
-	erbAotSelfClosingTagString2
-	erbAotSelfClosingTagString3
-	erbAotSelfClosingTagString4
-	erbAotEnsureValidHtml5TagName
-	erbAotXorByteStrings
-	erbAotI18nConfig
-	erbAotI18nNormalizeKey
-	erbAotI18nNormalizeKeys3
-	erbAotI18nNormalizeKeys4
-	erbAotI18nSimpleLookup2
-	erbAotI18nSimpleLookup3
-	erbAotI18nSimpleLookup4
-	erbAotHashStringifyKeys
-	erbAotHashSymbolizeKeys
-	erbAotParseContentType
-	erbAotCamelize1
-	erbAotArelCompile
-	erbAotCaptured  // aotEntry.captured
-	erbAotURLHelper // five arguments: AotCallN
-	erbAotViewT     // one argument, or one and default: (AotCallKw)
-	erbAotViewTranslate
-	erbAotI18nT
-	erbAotI18nTranslate
-	erbAotCastResult
-	erbAotRelation // + relMerge...: relation_fast.go
-)
-
-// erbPickable reports whether pickErbAotKind may answer for mid: false
-// for most names once the names are known.
-func (mrb *MrbState) erbPickable(mid MrbSym) bool {
-	ef := &mrb.erbFast
-	if !ef.init {
-		return true
-	}
-	w := int(mid >> 6)
-	return w < len(ef.pickBits) && ef.pickBits[w]&(1<<(mid&63)) != 0
-}
-
-func (mrb *MrbState) pickErbAotKind(cls, owner *RClass, mid MrbSym, m Method) uint8 {
-	if !m.Defined() || cls == nil || ((m.Proc == nil || m.Proc.irep == nil) && m.aot == nil) {
-		return erbAotNone
-	}
-	ef := &mrb.erbFast
-	if ef.init {
-		// most fills (a cache miss at a call site) are for other names:
-		// no class lookups (refresh) for them
-		if _, ok := ef.pickMids[mid]; !ok {
-			return erbAotNone
-		}
-	}
-	if mrb.urlPickable(cls, owner, mid) {
-		return erbAotURLHelper
-	}
-	if view, ok := mrb.trPick(cls, owner, mid); ok {
-		kind := erbAotI18nT
-		if view {
-			kind = erbAotViewT
-		}
-		if mid == mrb.tr.translate {
-			kind++
-		}
-		return kind
-	}
-	if k := mrb.relPick(cls, owner, mid); k != 0 {
-		return erbAotRelation + k
-	}
-	if mrb.resPick(owner, mid) {
-		return erbAotCastResult
-	}
-	ef.refresh(mrb)
-	switch cls {
-	case mrb.stringClass:
-		switch mid {
-		case ef.symBlankQ:
-			if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
-				return erbAotStrBlank
-			}
-		case ef.symPresentQ:
-			if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); ok {
-				return erbAotStrPresent
-			}
-		case ef.symHtmlSafeQ:
-			if methodReturnsConstBool(m, false) {
-				return erbAotRetFalse
-			}
-		case ef.symHtmlSafe:
-			if ef.safeBufCls != nil {
-				return erbAotStrHtmlSafe
-			}
-		}
-	case mrb.nilClass:
-		if mid == ef.symPresentQ && methodReturnsConstBool(m, false) {
-			return erbAotRetFalse
-		}
-	case ef.safeBufCls:
-		if mid == ef.symHtmlSafeQ && methodReturnsConstBool(m, true) {
-			return erbAotRetTrue
-		}
-	case ef.erbUtilSC:
-		if mid == ef.symUnwrappedEsc {
-			return erbAotUnwrappedEsc
-		}
-		if mid == ef.symXmlNameEsc {
-			return erbAotXmlNameEsc
-		}
-	case ef.i18nProxyCls:
-		if mid == ef.symOwnedByQ {
-			return erbAotI18nOwnedBy
-		}
-	case ef.adRequestCls, ef.rackRequestCls:
-		switch mid {
-		case ef.symGetHeader:
-			return erbAotReqGetHeader
-		case ef.symSetHeader:
-			if cls == ef.adRequestCls {
-				return erbAotReqSetHeader
-			}
-		case ef.symFetchHeader:
-			if cls == ef.adRequestCls {
-				return erbAotReqFetchHeader
-			}
-		}
-	case ef.rackHeadersCls:
-		switch mid {
-		case ef.symAref:
-			return erbAotRackHeadersGet
-		case ef.symAset:
-			return erbAotRackHeadersSet
-		case ef.symDowncaseKey:
-			return erbAotRackHeadersDowncaseKey
-		}
-	case ef.concurrentMapCls:
-		switch mid {
-		case ef.symAref, ef.symGet:
-			return erbAotConcurrentMapGet
-		case ef.symAset, ef.symPut:
-			return erbAotConcurrentMapSet
-		}
-	case ef.tagBuilderCls:
-		switch mid {
-		case ef.symTagOptions:
-			return erbAotTagOptions1
-		case ef.symSelfClosingTagString:
-			return erbAotSelfClosingTagString2
-		}
-	case ef.i18nSC:
-		switch mid {
-		case ef.symConfig:
-			return erbAotI18nConfig
-		case ef.symNormalizeKey:
-			return erbAotI18nNormalizeKey
-		}
-	case mrb.hashClass:
-		switch mid {
-		case ef.symStringifyKeys:
-			return erbAotHashStringifyKeys
-		case ef.symSymbolizeKeys, ef.symToOptions:
-			return erbAotHashSymbolizeKeys
-		}
-	case ef.adResponseCls:
-		if mid == ef.symParseContentType {
-			return erbAotParseContentType
-		}
-	}
-	ro := realOwner(owner)
-	if mid == ef.symEnsureValidHtml5TagName && ef.tagHelperMod != nil && (cls == ef.tagHelperSC || ro == ef.tagHelperMod) {
-		return erbAotEnsureValidHtml5TagName
-	}
-	if mid == ef.symXorByteStrings && ef.rfpMod != nil && ro == ef.rfpMod {
-		return erbAotXorByteStrings
-	}
-	if mid == ef.symLookup && ef.i18nSimpleMod != nil && ro == ef.i18nSimpleMod {
-		return erbAotI18nSimpleLookup2
-	}
-	if mid == ef.symCamelize && ef.inflectorMod != nil && (cls == ef.inflectorSC || ro == ef.inflectorMod) {
-		return erbAotCamelize1
-	}
-	if ro != nil && mrb.arel.pickMid(mrb) == mid && mrb.arelPickable(owner) {
-		return erbAotArelCompile
-	}
-	return erbAotNone
-}
-
-func (mrb *MrbState) runErbAot0(kind uint8, recv Value) (Value, bool) {
-	switch kind {
-	case erbAotStrBlank:
-		return mrb.erbStrBlank(recv)
-	case erbAotStrPresent:
-		return mrb.erbStrPresent(recv)
-	case erbAotStrHtmlSafe:
-		return mrb.erbStrHtmlSafe(recv)
-	case erbAotRetFalse:
-		return falseValue, true
-	case erbAotRetTrue:
-		return trueValue, true
-	case erbAotI18nConfig:
-		return mrb.erbI18nConfig()
-	case erbAotHashStringifyKeys:
-		return mrb.erbHashStringifyKeys(recv)
-	case erbAotHashSymbolizeKeys:
-		return mrb.erbHashSymbolizeKeys(recv)
-	case erbAotRelation + relMerge:
-		return mrb.relMergeCall(recv)
-	case erbAotRelation + relFindTarget:
-		return mrb.relFindTargetCall(recv, undefValue)
-	case erbAotRelation + relScope:
-		return mrb.relScopeCall(recv)
-	}
-	return 0, false
-}
-
-func (mrb *MrbState) runErbAot1(kind uint8, recv, a Value) (Value, bool) {
-	switch kind {
-	case erbAotUnwrappedEsc:
-		return mrb.erbUnwrappedEscape(a)
-	case erbAotXmlNameEsc:
-		return mrb.erbXmlNameEscape(a)
-	case erbAotI18nOwnedBy:
-		return mrb.erbI18nProxyOwnedBy(recv, a)
-	case erbAotReqGetHeader:
-		return mrb.erbReqGetHeader(recv, a)
-	case erbAotReqFetchHeader:
-		return mrb.erbReqFetchHeader(recv, a)
-	case erbAotRackHeadersGet:
-		return mrb.erbRackHeadersGet(recv, a)
-	case erbAotRackHeadersDowncaseKey:
-		return mrb.erbRackHeadersDowncaseKey(recv, a)
-	case erbAotConcurrentMapGet:
-		return mrb.erbConcurrentMapGet(recv, a)
-	case erbAotTagOptions1:
-		return mrb.erbTagOptions(a, trueValue)
-	case erbAotEnsureValidHtml5TagName:
-		return mrb.erbEnsureValidHtml5TagName(a)
-	case erbAotParseContentType:
-		return mrb.erbParseContentType(a)
-	case erbAotCamelize1:
-		return mrb.erbCamelize(a, trueValue)
-	case erbAotViewT, erbAotI18nT:
-		return mrb.trCall(recv, mrb.tr.t, a, undefValue, kind == erbAotViewT)
-	case erbAotViewTranslate, erbAotI18nTranslate:
-		return mrb.trCall(recv, mrb.tr.translate, a, undefValue, kind == erbAotViewTranslate)
-	case erbAotRelation + relWhere:
-		return mrb.relWhereCall(recv, a, nilValue)
-	case erbAotRelation + relSkipCache:
-		return mrb.relSkipCacheCall(a)
-	case erbAotRelation + relBuildScope:
-		return mrb.relBuildScopeCall(recv, a)
-	case erbAotCastResult:
-		return mrb.resCastCall(recv, a)
-	}
-	return 0, false
-}
-
-func (mrb *MrbState) runErbAot2(kind uint8, recv, a, b Value) (Value, bool) {
-	switch kind {
-	case erbAotReqSetHeader:
-		return mrb.erbReqSetHeader(recv, a, b)
-	case erbAotRackHeadersSet:
-		return mrb.erbRackHeadersSet(recv, a, b)
-	case erbAotConcurrentMapSet:
-		return mrb.erbConcurrentMapSet(recv, a, b)
-	case erbAotTagOptions1:
-		return mrb.erbTagOptions(a, b)
-	case erbAotSelfClosingTagString2:
-		return mrb.erbSelfClosingTagString([]Value{a, b})
-	case erbAotXorByteStrings:
-		return mrb.erbXorByteStrings(a, b)
-	case erbAotI18nNormalizeKey:
-		return mrb.erbI18nNormalizeKey(a, b)
-	case erbAotI18nSimpleLookup2:
-		return mrb.erbI18nSimpleLookup(recv, []Value{a, b})
-	case erbAotArelCompile:
-		return mrb.arelCompile(recv, a, b)
-	case erbAotRelation + relWhere:
-		return mrb.relWhereCall(recv, a, b)
-	}
-	return 0, false
-}
-
-// fallbackErbInvoker runs the Ruby method of a call a catalog entry
+// fallbackIdiom runs the Ruby method of a call a catalog entry
 // (idioms.go) does not handle.
-func fallbackErbInvoker(mrb *MrbState, cc *callCache, a int, recv Value) int {
+func fallbackIdiom(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	if idiomCounting {
 		mrb.countIdiomFallback()
 	}
@@ -713,6 +340,18 @@ func fallbackErbInvoker(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	}
 	if cc.m.Proc != nil && cc.m.Proc.irep != nil {
 		return invokeIrep(mrb, cc, a, recv)
+	}
+	kind := sendNormal
+	if cc.m.Vis != VisPublic {
+		kind = sendSelf
+	}
+	return mrb.vmSendFrom(kind, a, cc.mid, uint16(cc.argc), false, nil, cc)
+}
+
+// fallbackIdiomKw is fallbackIdiom for a site with literal keywords.
+func fallbackIdiomKw(mrb *MrbState, cc *callCache, a int) int {
+	if idiomCounting {
+		mrb.countIdiomFallback()
 	}
 	kind := sendNormal
 	if cc.m.Vis != VisPublic {
@@ -912,94 +551,81 @@ func appendHTMLEscaped(dst *[]byte, src []byte) {
 	}
 }
 
-func invokeErbSafeAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
+func (mrb *MrbState) erbSafeAppend(recv, arg Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
 	if recv.basic().classID != classIDOf(ef.outBufCls) || !ef.strConcatOK {
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
 	raw, ok := erbRawBuffer(mrb, recv)
 	if !ok {
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
-	base := mrb.c.cis[mrb.c.ci].base + a
-	arg := mrb.c.stack[base+1]
 	if arg.Type() != MrbTTString {
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
 	mrb.erbAppend(raw, arg.str().b)
-	mrb.c.stack[base] = recv
-	return stNext
+	return recv, true
 }
 
-func invokeErbAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
+func (mrb *MrbState) erbBufAppend(recv, arg Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
 	if recv.basic().classID != classIDOf(ef.outBufCls) || !ef.strConcatOK {
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
 	raw, ok := erbRawBuffer(mrb, recv)
 	if !ok {
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
-	base := mrb.c.cis[mrb.c.ci].base + a
-	arg := mrb.c.stack[base+1]
 	if arg.IsNil() {
-		mrb.c.stack[base] = recv
-		return stNext
+		return recv, true
 	}
 	if arg.Type() != MrbTTString {
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
 	acid := arg.basic().classID
 	if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
 		mrb.erbAppend(raw, arg.str().b)
-		mrb.c.stack[base] = recv
-		return stNext
+		return recv, true
 	}
 	if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
 		mrb.erbRoom(raw, len(arg.str().b))
 		appendHTMLEscaped(&raw.b, arg.str().b)
-		mrb.c.stack[base] = recv
-		return stNext
+		return recv, true
 	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
+	return 0, false
 }
 
-func invokeErbSafeExprAppend(mrb *MrbState, cc *callCache, a int, recv Value) int {
+func (mrb *MrbState) erbSafeExprAppend(recv, arg Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
 	ef.checkString(mrb)
 	if recv.basic().classID != classIDOf(ef.outBufCls) || !ef.strConcatOK {
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
 	raw, ok := erbRawBuffer(mrb, recv)
 	if !ok {
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
-	base := mrb.c.cis[mrb.c.ci].base + a
-	arg := mrb.c.stack[base+1]
 	if arg.IsNil() {
-		mrb.c.stack[base] = recv
-		return stNext
+		return recv, true
 	}
 	if arg.Type() == MrbTTString {
 		acid := arg.basic().classID
 		if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
 			mrb.erbAppend(raw, arg.str().b)
-			mrb.c.stack[base] = recv
-			return stNext
+			return recv, true
 		}
-		return fallbackErbInvoker(mrb, cc, a, recv)
+		return 0, false
 	}
 	if arg.Type() == MrbTTInteger && arg&1 == 1 && ef.checkIntToS(mrb) {
 		raw.b = strconv.AppendInt(raw.b, arg.Int(), 10)
-		mrb.c.stack[base] = recv
-		return stNext
+		return recv, true
 	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
+	return 0, false
 }
 
 func isBlankBytesCheck(b []byte) (blank, ok bool) {
@@ -1037,14 +663,6 @@ func (mrb *MrbState) erbStrBlank(recv Value) (Value, bool) {
 		return 0, false
 	}
 	return BoolValue(blank), true
-}
-
-func invokeStrBlank(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	if v, ok := mrb.erbStrBlank(recv); ok {
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func isPrimitiveMapKey(v Value, strCls *RClass) bool {
@@ -1085,15 +703,6 @@ func (mrb *MrbState) erbConcurrentMapGet(recv, key Value) (Value, bool) {
 	return h.ifnone, true
 }
 
-func invokeConcurrentMapGet(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbConcurrentMapGet(recv, mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbConcurrentMapSet(recv, key, val Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
@@ -1118,15 +727,6 @@ func (mrb *MrbState) erbConcurrentMapSet(recv, key, val Value) (Value, bool) {
 	}
 	h.set(mrb, key, val)
 	return val, true
-}
-
-func invokeConcurrentMapSet(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbConcurrentMapSet(recv, mrb.c.stack[base+1], mrb.c.stack[base+2]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 // AotErbSafeAppendVal is the AOT fast path for ActionView::OutputBuffer#safe_append= / #safe_concat.
@@ -1283,18 +883,6 @@ func (mrb *MrbState) AotErbSafeExprAppendVal(self, recv, arg Value, ic *AotIC) (
 	return mrb.AotCall1IC(self, recv, ef.symSafeExprAppend, arg, false, ic)
 }
 
-func invokeRetFalse(mrb *MrbState, _ *callCache, a int, _ Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	mrb.c.stack[base] = falseValue
-	return stNext
-}
-
-func invokeRetTrue(mrb *MrbState, _ *callCache, a int, _ Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	mrb.c.stack[base] = trueValue
-	return stNext
-}
-
 func (mrb *MrbState) erbReqGetHeader(recv, key Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
@@ -1321,15 +909,6 @@ func (mrb *MrbState) erbReqGetHeader(recv, key Value) (Value, bool) {
 		return v, true
 	}
 	return h.ifnone, true
-}
-
-func invokeReqGetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbReqGetHeader(recv, mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func isLowerASCIIBytes(b []byte) bool {
@@ -1391,15 +970,6 @@ func (mrb *MrbState) erbRackHeadersGet(recv, key Value) (Value, bool) {
 	return h.ifnone, true
 }
 
-func invokeRackHeadersGet(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbRackHeadersGet(recv, mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbReqSetHeader(recv, key, val Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
@@ -1424,15 +994,6 @@ func (mrb *MrbState) erbReqSetHeader(recv, key, val Value) (Value, bool) {
 	}
 	h.set(mrb, key, val)
 	return val, true
-}
-
-func invokeReqSetHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbReqSetHeader(recv, mrb.c.stack[base+1], mrb.c.stack[base+2]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbReqFetchHeader(recv, key Value) (Value, bool) {
@@ -1461,15 +1022,6 @@ func (mrb *MrbState) erbReqFetchHeader(recv, key Value) (Value, bool) {
 		return v, true
 	}
 	return 0, false
-}
-
-func invokeReqFetchHeader(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbReqFetchHeader(recv, mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbRackHeadersSet(recv, key, val Value) (Value, bool) {
@@ -1505,15 +1057,6 @@ func (mrb *MrbState) erbRackHeadersSet(recv, key, val Value) (Value, bool) {
 	return val, true
 }
 
-func invokeRackHeadersSet(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbRackHeadersSet(recv, mrb.c.stack[base+1], mrb.c.stack[base+2]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbRackHeadersDowncaseKey(recv, key Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
@@ -1542,15 +1085,6 @@ func (mrb *MrbState) erbRackHeadersDowncaseKey(recv, key Value) (Value, bool) {
 	return mrb.StrNewBytes(lc), true
 }
 
-func invokeRackHeadersDowncaseKey(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbRackHeadersDowncaseKey(recv, mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbStrPresent(recv Value) (Value, bool) {
 	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || StrBinary(recv) {
 		return 0, false
@@ -1560,14 +1094,6 @@ func (mrb *MrbState) erbStrPresent(recv Value) (Value, bool) {
 		return 0, false
 	}
 	return BoolValue(!blank), true
-}
-
-func invokeStrPresent(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	if v, ok := mrb.erbStrPresent(recv); ok {
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbStrHtmlSafe(recv Value) (Value, bool) {
@@ -1592,14 +1118,6 @@ func (mrb *MrbState) erbStrHtmlSafe(recv Value) (Value, bool) {
 		sb.flags |= strFlagBinary
 	}
 	return sv, true
-}
-
-func invokeStrHtmlSafe(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	if v, ok := mrb.erbStrHtmlSafe(recv); ok {
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
@@ -1628,15 +1146,6 @@ func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
 	return sv, true
 }
 
-func invokeErbUnwrappedEscape(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbUnwrappedEscape(mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbXmlNameEscape(arg Value) (Value, bool) {
 	if arg.Type() != MrbTTString || arg.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
@@ -1648,15 +1157,6 @@ func (mrb *MrbState) erbXmlNameEscape(arg Value) (Value, bool) {
 		return 0, false
 	}
 	return arg, true
-}
-
-func invokeErbXmlNameEscape(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbXmlNameEscape(mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbI18nProxyOwnedBy(recv, arg Value) (Value, bool) {
@@ -1677,15 +1177,6 @@ func (mrb *MrbState) erbI18nProxyOwnedBy(recv, arg Value) (Value, bool) {
 	return BoolValue(owner.Identical(arg)), true
 }
 
-func invokeI18nProxyOwnedBy(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbI18nProxyOwnedBy(recv, mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbTagOptions(options, escape Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
@@ -1697,19 +1188,6 @@ func (mrb *MrbState) erbTagOptions(options, escape Value) (Value, bool) {
 		return nilValue, true
 	}
 	return mrb.StrNewBytes(buf), true
-}
-
-func invokeTagOptions(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	escape := trueValue
-	if cc.argc == 2 {
-		escape = mrb.c.stack[base+2]
-	}
-	if v, ok := mrb.erbTagOptions(mrb.c.stack[base+1], escape); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbTagOption(key, val, escape Value) (Value, bool) {
@@ -1724,15 +1202,6 @@ func (mrb *MrbState) erbTagOption(key, val, escape Value) (Value, bool) {
 		return 0, false
 	}
 	return mrb.StrNewBytes(buf), true
-}
-
-func invokeTagOption(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbTagOption(mrb.c.stack[base+1], mrb.c.stack[base+2], mrb.c.stack[base+3]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbContentTagString(name, content, options, escapeVal Value) (Value, bool) {
@@ -1798,19 +1267,6 @@ func (mrb *MrbState) erbContentTagString(name, content, options, escapeVal Value
 	return res, true
 }
 
-func invokeContentTagString(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	escape := trueValue
-	if cc.argc == 4 {
-		escape = mrb.c.stack[base+4]
-	}
-	if v, ok := mrb.erbContentTagString(mrb.c.stack[base+1], mrb.c.stack[base+2], mrb.c.stack[base+3], escape); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbSelfClosingTagString(args []Value) (Value, bool) {
 	if len(args) < 2 || len(args) > 4 {
 		return 0, false
@@ -1850,16 +1306,6 @@ func (mrb *MrbState) erbSelfClosingTagString(args []Value) (Value, bool) {
 	return res, true
 }
 
-func invokeSelfClosingTagString(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	args := mrb.c.stack[base+1 : base+1+int(cc.argc)]
-	if v, ok := mrb.erbSelfClosingTagString(args); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbEnsureValidHtml5TagName(arg Value) (Value, bool) {
 	nameBytes, ok := tagNameBytes(mrb, arg)
 	if !ok || len(nameBytes) == 0 {
@@ -1875,15 +1321,6 @@ func (mrb *MrbState) erbEnsureValidHtml5TagName(arg Value) (Value, bool) {
 		}
 	}
 	return nilValue, true
-}
-
-func invokeEnsureValidHtml5TagName(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbEnsureValidHtml5TagName(mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbXorByteStrings(s1, s2 Value) (Value, bool) {
@@ -1903,15 +1340,6 @@ func (mrb *MrbState) erbXorByteStrings(s1, s2 Value) (Value, bool) {
 	res := mrb.StrNewBytes(out)
 	res.str().flags |= s2.str().flags & strFlagBinary
 	return res, true
-}
-
-func invokeXorByteStrings(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbXorByteStrings(mrb.c.stack[base+1], mrb.c.stack[base+2]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (e *erbFastState) checkI18nNorm(mrb *MrbState) bool {
@@ -1963,14 +1391,6 @@ func (mrb *MrbState) erbI18nConfig() (Value, bool) {
 		return 0, false
 	}
 	return 0, false
-}
-
-func invokeI18nConfig(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	if v, ok := mrb.erbI18nConfig(); ok {
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func erbParseI18nInt(s string) (int64, bool) {
@@ -2117,15 +1537,6 @@ type i18nNormKey struct {
 
 const i18nNormKeysMax = 8192
 
-func invokeI18nNormalizeKey(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbI18nNormalizeKey(mrb.c.stack[base+1], mrb.c.stack[base+2]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbI18nNormalizeKeys(args []Value) (Value, bool) {
 	ef := &mrb.erbFast
 	ef.refresh(mrb)
@@ -2158,16 +1569,6 @@ func (mrb *MrbState) erbI18nNormalizeKeys(args []Value) (Value, bool) {
 	res := make([]Value, len(out))
 	copy(res, out)
 	return mrb.aryValue(res), true
-}
-
-func invokeI18nNormalizeKeys(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	args := mrb.c.stack[base+1 : base+1+int(cc.argc)]
-	if v, ok := mrb.erbI18nNormalizeKeys(args); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbI18nSimpleLookup(recv Value, args []Value) (Value, bool) {
@@ -2271,16 +1672,6 @@ func (mrb *MrbState) i18nWalk(cur Value, keys []Value) (Value, bool) {
 	return cur, true
 }
 
-func invokeI18nSimpleLookup(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	args := mrb.c.stack[base+1 : base+1+int(cc.argc)]
-	if v, ok := mrb.erbI18nSimpleLookup(recv, args); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (e *erbFastState) isI18nReservedKey(sym MrbSym) bool {
 	switch sym {
 	case e.symScope, e.symDefault, e.symSeparator, e.symThrow, e.symRaise,
@@ -2371,16 +1762,6 @@ func (mrb *MrbState) erbI18nBackendTranslate(recv Value, args []Value) (Value, b
 	return res, true
 }
 
-func invokeI18nBackendTranslate(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	args := mrb.c.stack[base+1 : base+1+int(cc.argc)]
-	if v, ok := mrb.erbI18nBackendTranslate(recv, args); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbHashStringifyKeys(recv Value) (Value, bool) {
 	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(mrb.hashClass) {
 		return 0, false
@@ -2408,14 +1789,6 @@ func (mrb *MrbState) erbHashStringifyKeys(recv Value) (Value, bool) {
 	return nh.Value(), true
 }
 
-func invokeHashStringifyKeys(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	if v, ok := mrb.erbHashStringifyKeys(recv); ok {
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
-}
-
 func (mrb *MrbState) erbHashSymbolizeKeys(recv Value) (Value, bool) {
 	if recv.Type() != MrbTTHash || recv.basic().classID != classIDOf(mrb.hashClass) {
 		return 0, false
@@ -2441,14 +1814,6 @@ func (mrb *MrbState) erbHashSymbolizeKeys(recv Value) (Value, bool) {
 		nh.set(mrb, nk, e.v)
 	}
 	return nh.Value(), true
-}
-
-func invokeHashSymbolizeKeys(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	if v, ok := mrb.erbHashSymbolizeKeys(recv); ok {
-		mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbParseContentType(ct Value) (Value, bool) {
@@ -2526,15 +1891,6 @@ func (mrb *MrbState) erbParseContentType(ct Value) (Value, bool) {
 		_ = mrb.IVSet(obj, ef.symCharset, nilValue)
 	}
 	return obj, true
-}
-
-func invokeParseContentType(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	if v, ok := mrb.erbParseContentType(mrb.c.stack[base+1]); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }
 
 func (mrb *MrbState) erbCamelize(term, upper Value) (Value, bool) {
@@ -2623,17 +1979,4 @@ func (mrb *MrbState) erbCamelize(term, upper Value) (Value, bool) {
 		}
 	}
 	return mrb.StrNewBytes(out), true
-}
-
-func invokeCamelize(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	base := mrb.c.cis[mrb.c.ci].base + a
-	upper := trueValue
-	if cc.argc == 2 {
-		upper = mrb.c.stack[base+2]
-	}
-	if v, ok := mrb.erbCamelize(mrb.c.stack[base+1], upper); ok {
-		mrb.c.stack[base] = v
-		return stNext
-	}
-	return fallbackErbInvoker(mrb, cc, a, recv)
 }

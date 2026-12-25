@@ -13,20 +13,18 @@ Rails keeps running every request; an entry replaces one call, never a route.
 ## An entry
 
 ```go
-{"actionview: OutputBuffer#safe_append=, #safe_concat", "TestErbFastOutputBuffer",
-    func(mrb *MrbState, ef *erbFastState, s *idiomSite) invoker {
-        if s.cls == ef.outBufCls && s.argc == 1 && (s.mid == ef.symSafeAppend || s.mid == ef.symSafeConcat) {
-            return invokeErbSafeAppend
-        }
-        return nil
-    }},
+{name: "actionview: OutputBuffer#safe_append=, #safe_concat", parity: "TestErbFastOutputBuffer",
+    methods: []string{"safe_append=", "safe_concat"},
+    is:      func(mrb *MrbState, ef *erbFastState, s *idiomSite) bool { return s.cls == ef.outBufCls },
+    idiomCalls: idiomCalls{fn1: (*MrbState).erbSafeAppend}},
 ```
 
 Each entry has four parts.
 
-1. **Recognizer and guard (pick).** It runs once per call site, when the
-   site's method cache is filled. It sees the receiver class, the method's
-   owner, the argument count, and the method itself, including its bytecode.
+1. **Recognizer and guard (`methods` and `is`).** It runs once per call site,
+   when the site's method cache is filled with a method of one of those names.
+   It sees the receiver class, the method's owner, and the method itself,
+   including its bytecode.
    The site is refilled whenever the method or class changes: redefinition,
    include, a new singleton class. An app or gem that overrides the method
    therefore loses the fast path, never its own behaviour. Some entries
@@ -34,12 +32,14 @@ Each entry has four parts.
    checks that `NilClass#present?` really is `false`, and
    `irepReturnsIvarNil` checks that `SafeBuffer#html_safe?` is
    `@html_unsafe.nil?`.
-2. **Go body (the invoker).** It writes the result into the caller's
-   register and returns.
+2. **Go body (`idiomCalls`).** One function per argument count: `fn0`, `fn1`,
+   `fn2`, `fnN` for more, `fnKw` for one literal keyword. It returns the
+   result and true. Bytecode and compiled code call the same functions; calls
+   with other counts run the Ruby method.
 3. **Ruby fallback.** If the body is handed an argument it does not handle
    (another type, a subclass, a frozen buffer, a Hash with mixed key types),
-   it calls `fallbackErbInvoker`. That runs the Ruby method as an ordinary
-   call, so a guard that is too strict costs speed, never correctness.
+   it returns false, with nothing changed. The Ruby method then runs as an
+   ordinary call, so a guard that is too strict costs speed, never correctness.
 4. **Parity test.** The test the entry names must:
    - check that the Go and Ruby results agree;
    - make the entry run in Go at least once.
@@ -215,10 +215,11 @@ find at run time.
    and confirm that its call count is high (`ORUBY_IDIOM_STATS` of a similar
    entry, or the profile's inclusive time).
 2. Write the Go body against the Ruby source of the gem version the app
-   bundles. Hand anything unusual to `fallbackErbInvoker`.
+   bundles. Return false for anything unusual.
 3. Add the entry with the narrowest recognizer that still matches the real
-   app: class identity, argument count, and the bytecode if the method is
-   one an app might redefine.
+   app: class identity, and the bytecode if the method is one an app might
+   redefine. A shortcut for a whole part of Rails watches the classes it
+   stands in for with a `classGuard` (`pure/rails_parts.go`).
 4. Add a parity test, preferably with `runIdiomParity`, and the gem's own
    method body copied as the Ruby side.
 5. Gate it on two apps: `ORUBY_IDIOMS=off` against on, plus the share of

@@ -27,14 +27,12 @@ import (
 )
 
 const (
-	resIdiomName = "activerecord: PostgreSQL cast_result"
 	resMaxShapes = 4096 // then the table starts over
 )
 
 var (
-	resSkipped = idiomSkipped(resIdiomName)
-	resCounts  struct{ hits, made atomic.Uint64 }
-	resStops   sync.Map // with ORUBY_IDIOM_STATS: why Ruby ran it (string) to *atomic.Uint64
+	resCounts struct{ hits, made atomic.Uint64 }
+	resStops  sync.Map // with ORUBY_IDIOM_STATS: why Ruby ran it (string) to *atomic.Uint64
 )
 
 // ColumnsResult is a database driver's result that can tell its columns:
@@ -129,14 +127,11 @@ func resStop(why string) (Value, bool) {
 	return nilValue, false
 }
 
-// resPick reports whether method mid, found on owner, is cast_result.
-func (mrb *MrbState) resPick(owner *RClass, mid MrbSym) bool {
+// resPickable reports whether cast_result, found on owner, is Rails' own.
+func (mrb *MrbState) resPickable(owner *RClass) bool {
 	st := &mrb.res
-	if st.init && mid != st.castResult || idiomsOff || resSkipped {
-		return false
-	}
 	st.refresh(mrb)
-	return st.ok && mid == st.castResult && realOwner(owner) == st.statements
+	return st.ok && realOwner(owner) == st.statements
 }
 
 // resTypeCache is what the type map tm has cached for a type: an object that
@@ -299,10 +294,4 @@ func (st *resState) makeHashes(mrb *MrbState, sh *resShape) {
 	}
 	byName.basic().frozen, indexes.basic().frozen = true, true
 	sh.byName, sh.indexes = byName, indexes
-}
-
-func invokeCastResult(mrb *MrbState, cc *callCache, a int, recv Value) int {
-	arg := mrb.c.stack[mrb.c.cis[mrb.c.ci].base+a+1]
-	v, ok := mrb.resCastCall(recv, arg)
-	return relDone(mrb, cc, a, recv, v, ok)
 }
