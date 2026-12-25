@@ -662,7 +662,7 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, w http.Resp
 		n := rt.RArrayLen(bodyVal)
 		chunks = make([][]byte, 0, n)
 		for i := 0; i < n; i++ {
-			chunks = append(chunks, mrb.AryRef(bodyVal, i).Bytes())
+			chunks = append(chunks, bodyChunk(mrb.AryRef(bodyVal, i)))
 		}
 	} else {
 		// Collect via Ruby helper (handles #each and Rack 3 callable body + #close)
@@ -678,7 +678,7 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, w http.Resp
 			n := rt.RArrayLen(collected)
 			chunks = make([][]byte, 0, n)
 			for i := 0; i < n; i++ {
-				chunks = append(chunks, mrb.AryRef(collected, i).Bytes())
+				chunks = append(chunks, bodyChunk(mrb.AryRef(collected, i)))
 			}
 		}
 	}
@@ -691,6 +691,15 @@ func dispatchRack(mrb *rt.MrbState, app rt.Value, keys *rackEnvKeys, w http.Resp
 		timing.Response = time.Since(start)
 	}
 	return rackResponse{status: int(status), headers: hdrs, body: chunks}
+}
+
+// bodyChunk is the bytes of a body String, written to the client once the
+// interpreter may already run another request. On pure they are the String's
+// own buffer: StrSnapshot marks it as shared, so a later write to the String
+// copies it first and the collector does not reuse it for another String.
+func bodyChunk(v rt.Value) []byte {
+	rt.StrSnapshot(v)
+	return v.Bytes()
 }
 
 func rackHeaders(mrb *rt.MrbState, value rt.Value) []rackHeaderPair {
