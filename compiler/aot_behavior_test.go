@@ -584,7 +584,7 @@ t("transfer") { begin; Fiber.new { 1 }.transfer; rescue FiberError => e; e.messa
 t("storage") { Fiber[:k] = 1; [Fiber.new { Fiber[:k] }.resume, Fiber.new(storage: nil) { Fiber[:k] }.resume, Fiber.new(storage: {k: 2}) { Fiber[:k] }.resume] }
 t("root status") { Fiber.current.inspect.end_with?("(resumed)>") }
 t("keywords") { f = Fiber.new { |x, a: 0, **k| y = Fiber.yield([x, a, k]); y }; [f.resume(1, a: 2, b: 3), f.resume(4, c: 5)] }
-t("only keywords") { [Fiber.new { |a:| a }.resume(a: 2), Fiber.new { |*x| x }.resume(1, a: 2)] }
+t("only keywords") { [Fiber.new { |a:| a }.resume(a: 2), Fiber.new { |*x| x }.resume(1, a: 2), Fiber.new { |x = 7, a: 0| [x, a] }.resume({a: 2})] }
 t("unknown keyword") { Fiber.new { |a: 0| a }.resume(b: 2) }
 t("raise after keywords") { f = Fiber.new { |a:| raise IOError, "k#{a}" }; begin; f.resume(a: 2); rescue => e; [e.class, e.message, f.alive?]; end }
 t("keywords, exc left") { [$!, Fiber.new { |a:| a }.resume(a: 1)] }
@@ -611,7 +611,7 @@ t("thread keywords") { [Thread.new(1, a: 2) { |x, a: 0| [x, a] }.value, Thread.s
 		`storage: [1, nil, 2]`,
 		`root status: true`,
 		`keywords: [[1, 2, {b: 3}], [4, {c: 5}]]`,
-		`only keywords: [2, [1, {a: 2}]]`,
+		`only keywords: [2, [1, {a: 2}], [{a: 2}, 0]]`,
 		`unknown keyword: RAISED ArgumentError: unknown keyword: :b`,
 		`raise after keywords: [IOError, "k2", false]`,
 		`keywords, exc left: [nil, 1]`,
@@ -1606,6 +1606,51 @@ p pa.require(:a), pa.require([:a, :b]), pa.load(:x)
 p require("set")
 `
 	want := "1\n[1, 2]\n[:own_load, :x]\nfalse"
+	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
+		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A Hash given to a compiled block or method is keywords only when the call
+// wrote keywords (or splatted a ruby2_keywords Hash). CRuby's results.
+func TestAOTBlockHashIsNotKeywords(t *testing.T) {
+	src := `
+def t; puts yield.inspect; rescue ArgumentError => e; puts e.message; end
+b = proc { |x = 7, a: 0| [x, a] }
+t { [b.call({a: 2}), b.call(a: 2), b.call(1, a: 2), b.call(1, {a: 2}), b.({a: 3}), b[{a: 4}], b.yield({a: 5})] }
+t { [[{a: 2}].map(&b), {a: 2}.then(&b), 3.instance_exec({a: 2}, &b), 3.instance_exec(a: 2, &b)] }
+def y1 = yield({a: 2})
+def y2 = yield(1, {a: 2})
+def yk = yield(a: 2)
+def ys(*a) = yield(*a)
+def yks(**k) = yield(**k)
+t { [y1(&b), y2(&b), yk(&b), ys({a: 2}, &b), yks(&b), yks(a: 3, &b)] }
+def m(x = 7, a: 0) = [x, a]
+def r(*x, a: 0) = [x, a]
+def one(x, k: 0) = [x, k]
+t { h = {a: 2}; [m({a: 2}), m(h), m(**h), m(*[h]), m(*[1], a: 2), send(:m, h), method(:m).call(h)] }
+t { [r({a: 2}), r(1, {a: 2}), r(a: 2), one({k: 1})] }
+class C
+  ruby2_keywords def fwd(*a, &b) = m2(*a, &b)
+  ruby2_keywords def pos(*a) = m2(a.last)
+  ruby2_keywords def blk(*a, &b) = b.call(*a)
+  def m2(x = 7, a: 0) = [x, a]
+end
+t { c = C.new; [c.fwd(a: 2), c.fwd({a: 2}), c.fwd(1, a: 2), c.pos(a: 2), c.blk(a: 2, &b), c.blk({a: 2}, &b)] }
+define_method(:dm) { |x = 7, a: 0| [x, a] } rescue self.class.define_method(:dm) { |x = 7, a: 0| [x, a] }
+t { [dm({a: 2}), dm(a: 2), ->(x = 7, a: 0) { [x, a] }.call({a: 2}), ->(x = 7, a: 0) { [x, a] }.(a: 2)] }
+t { Enumerator.new { |y| y.yield({a: 2}); y.yield(1, a: 3) }.each { |x = 7, a: 0| p [x, a] }; :done }
+`
+	want := `[[{a: 2}, 0], [7, 2], [1, 2], [1, 0], [{a: 3}, 0], [{a: 4}, 0], [{a: 5}, 0]]
+[[[{a: 2}, 0]], [{a: 2}, 0], [{a: 2}, 0], [7, 2]]
+[[{a: 2}, 0], [1, 0], [7, 2], [{a: 2}, 0], [7, 0], [7, 3]]
+[[{a: 2}, 0], [{a: 2}, 0], [7, 2], [{a: 2}, 0], [1, 2], [{a: 2}, 0], [{a: 2}, 0]]
+[[[{a: 2}], 0], [[1, {a: 2}], 0], [[], 2], [{k: 1}, 0]]
+[[7, 2], [{a: 2}, 0], [1, 2], [{a: 2}, 0], [7, 2], [{a: 2}, 0]]
+[[{a: 2}, 0], [7, 2], [{a: 2}, 0], [7, 2]]
+[{a: 2}, 0]
+[1, 3]
+:done`
 	if got := strings.TrimSpace(aotRun(t, src, 0)); got != want {
 		t.Fatalf("output differs\n got:\n%s\nwant:\n%s", got, want)
 	}

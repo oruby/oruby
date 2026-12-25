@@ -223,6 +223,8 @@ type aotState struct {
 	methods           []*aotMethod
 	depth             int
 	intDisabled       int
+	enterLast         *Value // see setEnterKw
+	enterKw           bool
 	envCallbackPtr    unsafe.Pointer
 	attrReaderPtr     unsafe.Pointer
 	attrWriterPtr     unsafe.Pointer
@@ -1129,9 +1131,39 @@ func (mrb *MrbState) AotArgs() ([]Value, Value) {
 		args := make([]Value, len(positional)+1)
 		copy(args, positional)
 		args[len(positional)] = stack[n+1]
+		mrb.setEnterKw(args, true)
 		return args, block
 	}
-	return append([]Value(nil), positional...), block
+	args := append([]Value(nil), positional...)
+	mrb.setEnterKw(args, false)
+	return args, block
+}
+
+// setEnterKw records, for the compiled method or block called next with args,
+// whether the call passed keywords (as args' last element): AotEnter cannot
+// tell them from a Hash given as the last argument.
+func (mrb *MrbState) setEnterKw(args []Value, kw bool) {
+	st := mrb.aot
+	if st == nil {
+		return
+	}
+	if len(args) == 0 {
+		st.enterLast = nil
+		return
+	}
+	st.enterLast, st.enterKw = &args[len(args)-1], kw
+}
+
+// aotTakesKw reports whether the last of args, a Hash, is keywords. A call
+// that did not say (setEnterKw) passes them if there are more arguments than
+// the min required ones. So does a splat of a ruby2_keywords method's
+// arguments, whose Hash is marked.
+func (mrb *MrbState) aotTakesKw(args []Value, min int) bool {
+	last := &args[len(args)-1]
+	if st := mrb.aot; st != nil && st.enterLast == last {
+		return st.enterKw || mrb.IVGet(*last, mrb.Intern("@__ruby2_keywords")).Bool()
+	}
+	return len(args) > min
 }
 
 func (mrb *MrbState) aotCiInfo() (MrbSym, unsafe.Pointer) {
@@ -1619,7 +1651,7 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 		}
 		// Match the C trampoline's AotArgs convention for an empty keyword hash.
 		if mrb.AotHashSize(args[len(args)-1]) == 0 {
-			args = args[:len(args)-1]
+			args, kw = args[:len(args)-1], false
 		}
 	}
 	if mrb.p.code_fetch_hook != nil {
@@ -1662,6 +1694,7 @@ func (mrb *MrbState) aotDirect(recv Value, mid MrbSym, args []Value, blk Value, 
 			}
 		}
 	}
+	mrb.setEnterKw(args, kw)
 	res, err = mi.fn(mrb, recv, args, blk, mcx, nil)
 	st.depth--
 	mrb.p.c.ci.vis = vis
@@ -1701,6 +1734,7 @@ func (mrb *MrbState) aotYieldDirect(blk Value, args []Value) (res Value, err err
 		}
 	}
 	st.depth++
+	mrb.setEnterKw(args, false)
 	res, err = bd.fn(mrb, bd.outerSelf, args, nilValue, bd.cx, bd.env)
 	st.depth--
 	return res, err, true
@@ -1797,7 +1831,11 @@ func (mrb *MrbState) AotEnter(r []Value, args []Value, blk Value, aspec uint32, 
 
 	kdict := nilValue
 	argc := len(args)
-	if kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && argc > m1+m2 {
+	takesKw := kd == 1 && argc > 0 && args[argc-1].Type() == MrbTTHash && mrb.aotTakesKw(args, m1+m2)
+	if mrb.aot != nil {
+		mrb.aot.enterLast = nil
+	}
+	if takesKw {
 		kdict = mrb.AotOp(AotOpHashDup, args[argc-1], nilValue, nilValue, 0)
 		if mrb.p.exc != nil {
 			return 0, mrb.aotExc()

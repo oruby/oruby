@@ -1266,6 +1266,7 @@ func (mrb *MrbState) aotCall1ICCompiled(recv, a Value, slot int32) (Value, error
 			} else {
 				argSlot := &st.argBuf[st.depth-1]
 				argSlot[0] = a
+				mrb.setEnterKw(argSlot[:1], false)
 				res, err = mi.fn(mrb, recv, argSlot[:1], nilValue, mi.cx, nil)
 			}
 			st.depth--
@@ -1406,6 +1407,7 @@ func (mrb *MrbState) aotCall1ICSlow(self, recv Value, mid MrbSym, a Value, fcall
 			} else {
 				slot := &st.argBuf[st.depth-1]
 				slot[0] = a
+				mrb.setEnterKw(slot[:1], false)
 				res, err = mi.fn(mrb, recv, slot[:1], nilValue, mcx, nil)
 			}
 			st.depth--
@@ -1434,6 +1436,7 @@ func (mrb *MrbState) aotCall2ICCompiled(recv, a, b Value, slot int32) (Value, er
 				argSlot := &st.argBuf[st.depth-1]
 				argSlot[0] = a
 				argSlot[1] = b
+				mrb.setEnterKw(argSlot[:2], false)
 				res, err = mi.fn(mrb, recv, argSlot[:2], nilValue, mi.cx, nil)
 			}
 			st.depth--
@@ -1523,6 +1526,7 @@ func (mrb *MrbState) aotCall2ICSlow(self, recv Value, mid MrbSym, a, b Value, fc
 				slot := &st.argBuf[st.depth-1]
 				slot[0] = a
 				slot[1] = b
+				mrb.setEnterKw(slot[:2], false)
 				res, err = mi.fn(mrb, recv, slot[:2], nilValue, mcx, nil)
 			}
 			st.depth--
