@@ -199,7 +199,7 @@ func ownMethods(mrb *MrbState, seen *map[*RClass]relClass, cls *RClass, owners [
 	}
 	ok := true
 	for _, mid := range mids {
-		_, o := mrb.FindMethod(cls, mid)
+		_, o := mrb.methodIn(cls, mid)
 		o = realOwner(o)
 		found := false
 		for _, w := range owners {

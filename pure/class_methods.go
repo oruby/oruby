@@ -438,8 +438,8 @@ func (mrb *MrbState) initModuleAndClass() {
 		mrb.DefineMethodV(mc, name, func(mrb *MrbState, self Value) Value {
 			args := mrb.GetArgs()
 			c := self.class()
-			m, owner := mrb.FindMethod(c, mrb.symArg(args[0]))
-			return BoolValue(m.Defined() && wantVis(m.Vis) && (len(args) < 2 || args[1].Truthy() || owner == c || owner == originClass(c)))
+			m, _ := mrb.FindMethod(c, mrb.symArg(args[0]))
+			return BoolValue(m.Defined() && wantVis(m.Vis) && (len(args) < 2 || args[1].Truthy() || methodClass(c, mrb.symArg(args[0])) == c))
 		}, ArgsArg(1, 1))
 	}
 	defined("method_defined?", func(v uint8) bool { return v != VisPrivate })
@@ -772,14 +772,14 @@ func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 		}
 		for _, n := range names {
 			mid := mrb.symArg(n)
-			m, owner := mrb.FindMethod(self.class(), mid)
+			m, owner := mrb.methodIn(self.class(), mid)
 			if !m.Defined() {
 				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
 			}
 			m.Vis = vis
 			// an inherited method: an entry standing for it (MRI's ZSUPER),
 			// so its `super` still starts after its own owner
-			if owner != originClass(self.class()) && owner != self.class() {
+			if owner != self.class() {
 				m.flags |= methodFlagZsuper
 			} else {
 				m.flags &^= methodFlagZsuper

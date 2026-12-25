@@ -159,7 +159,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 	if site != nil && superFrom == nil && len(scope) == 0 && !site.picked {
 		// the site holds this lookup now: choose its fast path once (from
 		// the call as written: a keyword call takes no fast path)
-		if inv := mrb.pickIdiomInvoker(site.cls, site.owner, kind, mid, origCC, withBlock, m); inv != nil {
+		if inv := mrb.pickIdiomInvoker(site.cls, kind, mid, origCC, withBlock, m); inv != nil {
 			site.invoke = inv
 			site.skipEnter = false
 			site.argc = uint8(origCC)

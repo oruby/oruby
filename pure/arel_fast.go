@@ -226,12 +226,12 @@ func (st *arelState) use(mrb *MrbState, cls *RClass) bool {
 		return false
 	}
 	for _, h := range arelHelpers {
-		m, owner := mrb.FindMethod(cls, mrb.Intern(h))
+		m, owner := mrb.methodIn(cls, mrb.Intern(h))
 		if o := realOwner(owner); !m.Defined() || o != st.toSQL && o != st.visitor {
 			return false
 		}
 	}
-	_, owner := mrb.FindMethod(cls, st.bindBlock)
+	_, owner := mrb.methodIn(cls, st.bindBlock)
 	switch realOwner(owner) {
 	case st.toSQL:
 		st.numbered = false
@@ -274,7 +274,7 @@ func (st *arelState) classOf(mrb *MrbState, v Value) *arelClass {
 	// ancestor that has one
 	for _, k := range mrb.Ancestors(realClass(cls)) {
 		name := "visit_" + strings.ReplaceAll(mrb.ClassName(k), "::", "_")
-		m, owner := mrb.FindMethod(st.cls, mrb.Intern(name))
+		m, owner := mrb.methodIn(st.cls, mrb.Intern(name))
 		if !m.Defined() {
 			continue
 		}

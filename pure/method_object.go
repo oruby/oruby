@@ -1,6 +1,7 @@
 package pure
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 )
@@ -12,11 +13,17 @@ type unboundMethodData struct {
 	// from is the class the method was looked up in (instance_method's
 	// receiver), where super_method continues; nil for unbind's
 	from *RClass
+	// table is the class that has the method, for an alias of an inherited
+	// one; owner is then the class it is from
+	table *RClass
 }
 
 func (u *unboundMethodData) gcMark(mark func(Value)) {
 	if u.owner != nil {
 		mark(u.owner.Value())
+	}
+	if u.table != nil {
+		mark(u.table.Value())
 	}
 	if u.from != nil {
 		mark(u.from.Value())
@@ -31,10 +38,14 @@ type boundMethodData struct {
 	owner *RClass
 	mid   MrbSym
 	m     Method
+	table *RClass // as unboundMethodData.table
 }
 
 func (b *boundMethodData) gcMark(mark func(Value)) {
 	mark(b.recv)
+	if b.table != nil {
+		mark(b.table.Value())
+	}
 	if b.owner != nil {
 		mark(b.owner.Value())
 	}
@@ -204,7 +215,7 @@ func (mrb *MrbState) initMethodObject() {
 
 	newUnboundFrom := func(owner *RClass, mid MrbSym, m Method, from *RClass) Value {
 		obj := mrb.allocObject(umCls)
-		mrb.DataSetInterface(obj, &unboundMethodData{owner: owner, mid: mid, m: m, from: from})
+		mrb.DataSetInterface(obj, &unboundMethodData{owner: owner, mid: mid, m: m, from: from, table: from.aliasTable(owner, mid)})
 		return obj
 	}
 	newUnbound := func(owner *RClass, mid MrbSym, m Method) Value {
@@ -212,7 +223,7 @@ func (mrb *MrbState) initMethodObject() {
 	}
 	newBound := func(recv Value, owner *RClass, mid MrbSym, m Method) Value {
 		obj := mrb.allocObject(mCls)
-		mrb.DataSetInterface(obj, &boundMethodData{recv: recv, owner: owner, mid: mid, m: m})
+		mrb.DataSetInterface(obj, &boundMethodData{recv: recv, owner: owner, mid: mid, m: m, table: mrb.ClassOf(recv).aliasTable(owner, mid)})
 		return obj
 	}
 
@@ -263,7 +274,7 @@ func (mrb *MrbState) initMethodObject() {
 		return SymbolValue(getUM(self).mid)
 	}, ArgsNone())
 	umCls.DefineMethodV("owner", func(mrb *MrbState, self Value) Value {
-		if o := getUM(self).owner; o != nil {
+		if o := cmp.Or(getUM(self).table, getUM(self).owner); o != nil {
 			return o.Value()
 		}
 		return nilValue
@@ -300,7 +311,7 @@ func (mrb *MrbState) initMethodObject() {
 			blk = b.proc()
 		}
 		// keywords stay keywords (GetArgs would make them a positional Hash)
-		v, err := mrb.callFoundMethodKw(obj, um.mid, um.m, um.owner, args[1:], mrb.GetArgsKw(), blk)
+		v, err := mrb.callFoundMethodKw(obj, um.mid, um.m, originClass(um.owner), args[1:], mrb.GetArgsKw(), blk)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -308,7 +319,7 @@ func (mrb *MrbState) initMethodObject() {
 	}, ArgsAny())
 	umCls.DefineMethodV("inspect", func(mrb *MrbState, self Value) Value {
 		um := getUM(self)
-		return mrb.StrNew(fmt.Sprintf("#<UnboundMethod: %s#%s>", mrb.ClassName(um.owner), mrb.Name(um.mid)))
+		return mrb.StrNew(fmt.Sprintf("#<UnboundMethod: %s#%s>", mrb.ClassName(cmp.Or(um.table, um.owner)), mrb.Name(um.mid)))
 	}, ArgsNone())
 	mrb.AliasMethod(umCls, mrb.Intern("to_s"), mrb.Intern("inspect"))
 
@@ -321,7 +332,7 @@ func (mrb *MrbState) initMethodObject() {
 		return SymbolValue(getM(self).mid)
 	}, ArgsNone())
 	mCls.DefineMethodV("owner", func(mrb *MrbState, self Value) Value {
-		if o := getM(self).owner; o != nil {
+		if o := cmp.Or(getM(self).table, getM(self).owner); o != nil {
 			return o.Value()
 		}
 		return nilValue
@@ -349,7 +360,7 @@ func (mrb *MrbState) initMethodObject() {
 			blk = b.proc()
 		}
 		// keywords stay keywords (GetArgs would make them a positional Hash)
-		v, err := mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, bm.owner, mrb.positionalArgs(), mrb.GetArgsKw(), blk)
+		v, err := mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, originClass(bm.owner), mrb.positionalArgs(), mrb.GetArgsKw(), blk)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -386,7 +397,7 @@ func (mrb *MrbState) initMethodObject() {
 			if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 				blk = b.proc()
 			}
-			v, err := mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, bm.owner, mrb.positionalArgs(), mrb.GetArgsKw(), blk)
+			v, err := mrb.callFoundMethodKw(bm.recv, bm.mid, bm.m, originClass(bm.owner), mrb.positionalArgs(), mrb.GetArgsKw(), blk)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -396,9 +407,20 @@ func (mrb *MrbState) initMethodObject() {
 	}, ArgsNone())
 	mCls.DefineMethodV("inspect", func(mrb *MrbState, self Value) Value {
 		bm := getM(self)
-		return mrb.StrNew(fmt.Sprintf("#<Method: %s#%s>", mrb.ClassName(bm.owner), mrb.Name(bm.mid)))
+		return mrb.StrNew(fmt.Sprintf("#<Method: %s#%s>", mrb.ClassName(cmp.Or(bm.table, bm.owner)), mrb.Name(bm.mid)))
 	}, ArgsNone())
 	mrb.AliasMethod(mCls, mrb.Intern("to_s"), mrb.Intern("inspect"))
+}
+
+// aliasTable is the class in c's lookup chain that has mid as an alias of
+// owner's method, or nil when there is none.
+func (c *RClass) aliasTable(owner *RClass, mid MrbSym) *RClass {
+	for k := c; k != nil; k = k.super {
+		if k.mt != nil && k.mt.aliased[mid] == owner && owner != nil {
+			return realOwner(k)
+		}
+	}
+	return nil
 }
 
 // superMethodFrom finds, in from's lookup chain, the class or included

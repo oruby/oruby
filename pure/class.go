@@ -5,6 +5,7 @@ package pure
 
 import (
 	"cmp"
+	"maps"
 	"reflect"
 	"slices"
 	"unsafe"
@@ -250,6 +251,9 @@ type methodEntry struct {
 type methodTable struct {
 	small []methodEntry
 	m     map[MrbSym]Method // nil while len(small) <= methodTableSmallMax
+	// aliased: for an alias of an inherited method, the class or module the
+	// method is from. `super` in its body starts there (lookupMethod).
+	aliased map[MrbSym]*RClass
 }
 
 func newMethodTable() *methodTable { return &methodTable{} }
@@ -298,6 +302,7 @@ func (mt *methodTable) del(mid MrbSym) {
 	if mt == nil {
 		return
 	}
+	delete(mt.aliased, mid)
 	if mt.m != nil {
 		delete(mt.m, mid)
 		return
@@ -337,14 +342,14 @@ func (mt *methodTable) clone() *methodTable {
 		for mid, m := range mt.m {
 			cp[mid] = m
 		}
-		return &methodTable{m: cp}
+		return &methodTable{m: cp, aliased: maps.Clone(mt.aliased)}
 	}
 	if len(mt.small) == 0 {
 		return &methodTable{}
 	}
 	cp := make([]methodEntry, len(mt.small))
 	copy(cp, mt.small)
-	return &methodTable{small: cp}
+	return &methodTable{small: cp, aliased: maps.Clone(mt.aliased)}
 }
 
 func (mt *methodTable) len() int {
@@ -928,8 +933,11 @@ func (mrb *MrbState) DefineMethodRaw(c *RClass, mid MrbSym, m Method) {
 	if m.Vis == VisPublic && (mid == mrb.sym.initialize || mid == mrb.sym.initializeCopy || mid == mrb.sym.respondToMissing) {
 		m.Vis = VisPrivate
 	}
-	if old, ok := orig.mt.get(mid); ok && !old.isUndef() && methodIdentity(old) != methodIdentity(m) {
-		c.methodReplaced = true
+	if old, ok := orig.mt.get(mid); ok && methodIdentity(old) != methodIdentity(m) {
+		delete(orig.mt.aliased, mid)
+		if !old.isUndef() {
+			c.methodReplaced = true
+		}
 	}
 	orig.mt.set(mid, m)
 	if (mid == mrb.sym.methodAdded || mid == mrb.sym.singletonMethodAdded) && m.rubyCode() {
@@ -970,20 +978,62 @@ func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
 
 // AliasMethod copies old as name in c (mrb_alias_method).
 func (mrb *MrbState) AliasMethod(c *RClass, name, old MrbSym) error {
-	m, _ := mrb.FindMethod(c, old)
+	m, owner := mrb.FindMethod(c, old)
 	if !m.Defined() && c.tt == MrbTTModule {
-		m, _ = mrb.FindMethod(mrb.objectClass, old) // as rb_alias
+		m, owner = mrb.FindMethod(mrb.objectClass, old) // as rb_alias
 	}
 	if !m.Defined() {
 		return mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(old), mrb.ClassName(c))
 	}
 	mrb.DefineMethodRaw(c, name, m)
+	mt := originClass(c).mt
+	delete(mt.aliased, name)
+	if from := realOwner(owner); from != c && m.rubyCode() {
+		if mt.aliased == nil {
+			mt.aliased = map[MrbSym]*RClass{}
+		}
+		mt.aliased[name] = from
+	}
 	return nil
+}
+
+// aliasOwner is where, above class k, the method is from that k has as an
+// alias mid, or k.
+func aliasOwner(k *RClass, mid MrbSym) *RClass {
+	from := k.mt.aliased[mid]
+	if from == nil {
+		return k
+	}
+	for c := k.super; c != nil; c = c.super {
+		if realOwner(c) == from {
+			return originClass(c)
+		}
+	}
+	return k
+}
+
+// methodClass is the class or module of c's ancestors that has method mid in
+// its own table: Method#owner. FindMethod's owner differs for an alias.
+func methodClass(c *RClass, mid MrbSym) *RClass {
+	for k := c; k != nil; k = k.super {
+		if m, ok := k.mt.get(mid); ok && m.flags&methodFlagZsuper == 0 {
+			return realOwner(k)
+		}
+	}
+	return nil
+}
+
+// methodIn is FindMethod with methodClass: whose method it is for a caller,
+// where FindMethod answers what its body belongs to.
+func (mrb *MrbState) methodIn(c *RClass, mid MrbSym) (Method, *RClass) {
+	m, _ := mrb.FindMethod(c, mid)
+	return m, methodClass(c, mid)
 }
 
 // FindMethod looks mid up from c along the superclass chain
 // (mrb_vm_find_method). It returns the method and the class (or ICLASS)
-// whose table holds it.
+// whose table holds it; for an alias of an inherited method, the one the
+// method is from, after which `super` in it goes on.
 //
 // The answer is cached in c (RClass.resolved) until a change in c or an
 // ancestor; call sites add their own cache in front (callCache).
@@ -1052,6 +1102,9 @@ func lookupMethod(c *RClass, mid MrbSym) resolvedMethod {
 					return r
 				}
 				m.flags &^= methodFlagZsuper // nothing above: the copy itself
+			}
+			if k.mt.aliased != nil {
+				return resolvedMethod{m, aliasOwner(k, mid)}
 			}
 			return resolvedMethod{m, k}
 		}

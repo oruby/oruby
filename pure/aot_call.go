@@ -93,7 +93,7 @@ func (e *aotEntry) fill(mrb *MrbState, cls *RClass, mid MrbSym) {
 	}
 	m, owner := mrb.FindMethod(cls, mid)
 	*e = aotEntry{cls: cls, serial: cls.serial, mid: mid, vis: m.Vis, m: m, owner: owner}
-	e.idiom = mrb.pickIdiom(cls, owner, mid, m)
+	e.idiom = mrb.pickIdiom(cls, mid, m)
 	if m.Proc != nil || m.aot != nil && m.aot.body == AotBodySelfCall {
 		e.pickCaptured(mrb)
 	}

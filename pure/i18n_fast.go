@@ -167,7 +167,7 @@ func (st *trState) plainBackend(mrb *MrbState) bool {
 	bbase, _ := resolveSnapshotOwner(mrb, "I18n::Backend::Base")
 	sc := mrb.ClassOf(st.i18n.Value())
 	for _, n := range st.i18nNames {
-		if m, owner := mrb.FindMethod(sc, n); !m.Defined() || realOwner(owner) != base {
+		if m, owner := mrb.methodIn(sc, n); !m.Defined() || realOwner(owner) != base {
 			return false
 		}
 	}
@@ -202,7 +202,7 @@ func (mrb *MrbState) trPickable(s *idiomSite, view bool) bool {
 	if !st.view || !s.definedIn(st.helper) {
 		return false
 	}
-	_, o := mrb.FindMethod(s.cls, st.scopeKey)
+	_, o := mrb.methodIn(s.cls, st.scopeKey)
 	return realOwner(o) == st.helper
 }
 
@@ -550,7 +550,7 @@ func (mrb *MrbState) trMissingCall(recv Value, mid MrbSym, key, locale Value, e 
 			at = i
 		}
 	}
-	_, owner := mrb.FindMethod(mrb.ClassOf(recv), st.missing)
+	_, owner := mrb.methodIn(mrb.ClassOf(recv), st.missing)
 	if at >= 0 && !e.seen[at].ok || realOwner(owner) != st.helper {
 		trCounts.ruby.Add(1)
 		return nilValue, false

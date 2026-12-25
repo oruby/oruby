@@ -11,6 +11,45 @@ import (
 )
 
 var runTests = []struct{ name, src, want string }{
+	// an alias of an inherited method belongs to the class that made it, but
+	// super in its body goes on from the class the method is from
+	// (Concurrent::Map aliases []=, which locks a Mutex around super)
+	{"alias_inherited_super", `
+class A; def f(x) = "A#{x}"; def g(x) = "Ag#{x}"; end
+class B < A
+  def f(x) = "B" + super
+  def g(x) = [1].map { "B" + super }.first
+end
+class C < B
+  alias_method :pf, :f
+  alias pg g
+end
+module Mo; def f(x) = "M" + super; end
+class D < A; include Mo; alias_method :mf, :f; end
+module Al; def t(x) = "Al" + super; end
+module Bl; include Al; alias_method :u, :t; end
+class H; def t(x) = "H#{x}"; end
+class I < H; include Bl; end
+class S; class << self; def x = "S"; end; end
+class S2 < S; class << self; def x = "2" + super; end; end
+class S3 < S2; class << self; alias_method :z, :x; end; end
+out = [C.new.pf(1), C.new.pg(1), D.new.mf(1), I.new.u(3), S3.z, C.instance_method(:pf).owner, C.new.method(:pf).owner,
+  C.method_defined?(:pf, false), B.method_defined?(:pf), C.instance_method(:pf).bind(C.new).call(4), C.new.method(:pf).call(5)]
+class C; private :pg; end
+out << C.new.send(:pg, 2)
+class C4 < C; alias_method :pf4, :pf; end
+out << C4.new.pf4(6) << C4.instance_method(:pf4).owner
+class B; def f(x) = "new"; end     # the alias keeps the old body and its super
+out << C.new.pf(8)
+module Pre; def f(x) = "P" + super; end
+class B; prepend Pre; end
+out << C.new.pf(9) << C.new.method(:pf).call(9)
+class C; def pf(x) = "own" + (super rescue "none"); end
+out << C.new.pf(1)
+class C; undef pf; end
+out << C.new.respond_to?(:pf)
+puts out.join(" ")
+`, "BA1 BAg1 MA1 AlH3 2S C C true false BA4 BA5 BAg2 BA6 C4 BA8 BA9 BA9 ownnone false\n"},
 	// a call with a block to a compiled method of fixed arity runs its
 	// fixed-arity function directly (AotCallN, aotInvoke): yield, &blk,
 	// block_given?, break/next/return, a lambda or &:sym as the block

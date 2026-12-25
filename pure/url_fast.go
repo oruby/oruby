@@ -398,7 +398,7 @@ func (st *urlState) usableSet(mrb *MrbState, set Value, u *urlHelper) bool {
 	if cls != st.set || cls.serial != st.setSerial {
 		st.set, st.setSerial, st.setOK = cls, cls.serial, true
 		for _, n := range []string{"url_for", "generate", "find_script_name", "default_url_options", "named_routes", "formatter"} {
-			m, owner := mrb.FindMethod(cls, mrb.Intern(n))
+			m, owner := mrb.methodIn(cls, mrb.Intern(n))
 			st.setOK = st.setOK && m.Defined() && realOwner(owner) == st.routeSet
 		}
 	}

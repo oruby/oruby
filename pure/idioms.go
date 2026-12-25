@@ -350,8 +350,8 @@ func (mrb *MrbState) idiomName(mid MrbSym) bool {
 }
 
 // pickIdiom returns the number of the entry that stands in for method m,
-// found on owner under name mid for receivers of class cls, or 0.
-func (mrb *MrbState) pickIdiom(cls, owner *RClass, mid MrbSym, m Method) uint8 {
+// found under name mid for receivers of class cls, or 0.
+func (mrb *MrbState) pickIdiom(cls *RClass, mid MrbSym, m Method) uint8 {
 	if !mrb.idiomName(mid) || cls == nil || !m.Defined() || (m.Proc == nil || m.Proc.irep == nil) && m.aot == nil || idiomsOff {
 		return 0
 	}
@@ -370,7 +370,7 @@ func (mrb *MrbState) pickIdiom(cls, owner *RClass, mid MrbSym, m Method) uint8 {
 		mrb.idiomSiteBusy = true
 		defer func() { mrb.idiomSiteBusy = false; mrb.idiomSiteBuf = idiomSite{} }()
 	}
-	*s = idiomSite{cls: cls, owner: owner, mid: mid, m: m}
+	*s = idiomSite{cls: cls, owner: methodClass(cls, mid), mid: mid, m: m}
 	for _, i := range entries {
 		if callSiteIdioms[i].is(mrb, ef, s) {
 			return i + 1
@@ -381,11 +381,11 @@ func (mrb *MrbState) pickIdiom(cls, owner *RClass, mid MrbSym, m Method) uint8 {
 
 // pickIdiomInvoker chooses a catalog entry's Go body for a bytecode call
 // site being filled, or nil for the ordinary call.
-func (mrb *MrbState) pickIdiomInvoker(cls, owner *RClass, kind int, mid MrbSym, cc uint16, withBlock bool, m Method) invoker {
+func (mrb *MrbState) pickIdiomInvoker(cls *RClass, kind int, mid MrbSym, cc uint16, withBlock bool, m Method) invoker {
 	if withBlock || m.Vis != VisPublic && kind != sendSelf {
 		return nil
 	}
-	n := mrb.pickIdiom(cls, owner, mid, m)
+	n := mrb.pickIdiom(cls, mid, m)
 	if n == 0 {
 		return nil
 	}
