@@ -31,12 +31,15 @@ class Encoding
       end
       name = enc.to_str
       raise TypeError, "can't convert #{enc.class} to String" unless name.is_a?(String)
-      e = begin
-        Encoding.find(name)
-      rescue ArgumentError
-        nil
-      end
+      e = __find(name)
       [e, e ? e.name : name]
+    end
+
+    # nil for an encoding pure's Strings cannot have (Big5)
+    def self.__find(name)
+      Encoding.find(name)
+    rescue ArgumentError
+      nil
     end
 
     def self.__not_found(src, dst)
@@ -101,7 +104,7 @@ class Encoding
     def self.__convpath(sname, dname, flags)
       steps = __path(sname, dname)
       raise __not_found(sname, dname) if steps.nil?
-      steps.map { |a, b| [Encoding.find(a), Encoding.find(b)] } + __decorators(flags)
+      steps.map { |step| step.map { |name| __find(name) || name } } + __decorators(flags)
     end
 
     def self.search_convpath(src, dst, **opts)
@@ -165,8 +168,8 @@ class Encoding
 
     def __init(sname, dname, flags, rep, rep_given = !rep.nil?)
       raise Converter.__not_found(sname, dname) unless __setup(sname, dname, flags)
-      @source_encoding = sname.empty? ? nil : (Encoding.find(sname) rescue nil)
-      @destination_encoding = dname.empty? ? nil : (Encoding.find(dname) rescue nil)
+      @source_encoding = sname.empty? ? nil : Converter.__find(sname)
+      @destination_encoding = dname.empty? ? nil : Converter.__find(dname)
       @flags = flags
       @finished = false
       self.replacement = rep if rep_given && !rep.nil?
@@ -176,7 +179,8 @@ class Encoding
     attr_reader :source_encoding, :destination_encoding
 
     def inspect
-      "#<Encoding::Converter: #{@source_encoding&.name} to #{@destination_encoding&.name}>"
+      sname, dname, = __names
+      "#<Encoding::Converter: #{@source_encoding&.name || sname} to #{@destination_encoding&.name || dname}>"
     end
 
     def convpath
@@ -186,7 +190,7 @@ class Encoding
 
     def replacement
       bytes, enc = __replacement
-      bytes.force_encoding((Encoding.find(enc) rescue Encoding::BINARY))
+      bytes.force_encoding(Converter.__find(enc) || Encoding::BINARY)
     end
 
     def replacement=(str)
@@ -312,8 +316,8 @@ class Encoding
       end
       e.instance_variable_set(:@source_encoding_name, esrc)
       e.instance_variable_set(:@destination_encoding_name, edst)
-      e.instance_variable_set(:@source_encoding, (Encoding.find(esrc) rescue nil))
-      e.instance_variable_set(:@destination_encoding, (Encoding.find(edst) rescue nil))
+      e.instance_variable_set(:@source_encoding, Converter.__find(esrc))
+      e.instance_variable_set(:@destination_encoding, Converter.__find(edst))
       e
     end
   end
