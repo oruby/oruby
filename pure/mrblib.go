@@ -6,6 +6,7 @@ package pure
 import (
 	_ "embed"
 	"strings"
+	"sync/atomic"
 )
 
 //go:generate ../mruby/build/host/bin/mrbc -o mrblib.mrb ../mruby/mrblib/10error.rb ../mruby/mrblib/array.rb ../mruby/mrblib/compar.rb ../mruby/mrblib/enum.rb ../mruby/mrblib/hash.rb ../mruby/mrblib/kernel.rb ../mruby/mrblib/numeric.rb ../mruby/mrblib/range.rb ../mruby/mrblib/string.rb ../mruby/mrblib/symbol.rb
@@ -60,7 +61,7 @@ func (mrb *MrbState) initMrblib() {
 // does not define: a method a class had before is put back afterwards.
 // droppedMrbgems lists the mrbgems methods the last loadMrbgems dropped for
 // a missing helper (TestMrbgemsHelpersPresent keeps it to known ones).
-var droppedMrbgems []string
+var droppedMrbgems atomic.Pointer[[]string]
 
 func (mrb *MrbState) loadMrbgems() {
 	classes := []*RClass{mrb.arrayClass, mrb.hashClass, mrb.stringClass, mrb.enumerableModule,
@@ -88,7 +89,7 @@ func (mrb *MrbState) loadMrbgems() {
 		panic("pure: load mrbgems.mrb: " + err.Error())
 	}
 	var dropped []string
-	defer func() { droppedMrbgems = dropped }()
+	defer func() { droppedMrbgems.Store(&dropped) }()
 	for i, c := range classes {
 		// a new method that calls an internal helper only mruby's C side has
 		// (__min, __fill_exec, ...) is dropped: the inherited one stays
