@@ -1,0 +1,18 @@
+respond_to gets: [false, false, false]
+gets: ["a\n", 2, "b"]
+filename: "/f0"
+readline: ["c\n", "/f1", 3]
+getc: false
+readlines: ["d", "é\n"]
+each_line: ["a\n", "b\n", "c\n", "d", "é\n"]
+each_line chomp: ["a", "b", "c", "d", "é"]
+read: "a\nb\nc\ndé\n"
+read n: ["a\nb", "\n"]
+map: ["a", "b", "c", "d", "é"]
+bytes: [97, "\n", "b", 10]
+eof: [false, "b\n", true]
+lineno: 3
+after ARGF, respond_to gets: [false, false, false]
+private: NoMethodError
+Kernel private: true
+inspect: ["ARGF", true]

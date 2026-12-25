@@ -1,0 +1,15 @@
+first: [1, true]
+first n: [[], [1], [1, [2, 3]], [1, [2, 3], nil], [1, [2, 3], nil, [4]]]
+reverse_each: [[[4], nil, [2, 3], 1], Own]
+endless: ["111", ["111", "222", "333"]]
+negative: ArgumentError: attempt to take negative size
+nil: TypeError: no implicit conversion of nil into Integer
+string: TypeError: no implicit conversion of String into Integer
+to_int: [1, [2, 3]]
+empty: [nil, []]
+raises: RuntimeError: no
+raises, 0: []
+hash: [[:a, 1], [[:a, 1]], [[:b, 2], [:a, 1]]]
+enumerator: [1, [5, 0], [[5, 0]], [1, 2]]
+break: [4]
+many: [4000, "s3999s3999s3999s3999s3999"]

@@ -993,11 +993,14 @@ func (mrb *MrbState) initArray() {
 			}
 			return v
 		}
-		ary, err := mrb.Funcall(self, "to_a")
-		if err != nil {
+		defer mrb.enumRootsMark().release()
+		elems, k := []Value{}, mrb.enumKeeper()
+		if err := mrb.enumEachFast(self, nilValue, func(ea []Value) (bool, error) {
+			elems = append(elems, k.keep(mrb.enumSvalue(ea)))
+			return true, nil
+		}); err != nil {
 			return mrb.RaiseError(err)
 		}
-		elems := ary.ary().a
 		for i := len(elems) - 1; i >= 0; i-- {
 			if _, ok := mrb.yieldOrRaise(blk, elems[i]); !ok {
 				return nilValue
@@ -1006,11 +1009,35 @@ func (mrb *MrbState) initArray() {
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(mrb.enumerableModule, "first", func(mrb *MrbState, self Value) Value {
-		ary, err := mrb.Funcall(self, "to_a")
-		if err != nil {
-			return mrb.RaiseError(err)
+		// by #each, not #to_a: that may be the class's own (CSV::Table), and
+		// the walk ends where it has enough
+		n, one := int64(1), true
+		if args := mrb.GetArgs(); len(args) > 0 {
+			v, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if n, one = v.Int(), false; n < 0 {
+				return mrb.Raise(mrb.argumentError, "attempt to take negative size")
+			}
 		}
-		return aryFirstLast(mrb, ary, false)
+		defer mrb.enumRootsMark().release()
+		res, k := []Value{}, mrb.enumKeeper()
+		if n > 0 {
+			if err := mrb.enumEachFast(self, nilValue, func(ea []Value) (bool, error) {
+				res = append(res, k.keep(mrb.enumSvalue(ea)))
+				return int64(len(res)) < n, nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		switch {
+		case !one:
+			return mrb.aryValue(res)
+		case len(res) > 0:
+			return res[0]
+		}
+		return nilValue
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(mrb.enumerableModule, "one?", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()

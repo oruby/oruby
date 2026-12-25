@@ -122,7 +122,8 @@ func buildRbOrb(mrb *oruby.MrbState) error {
 		return err
 	}
 	const arithmeticSequence = "gem/core_ext/ruby/23_step.rb"
-	paths = append(paths, filepath.FromSlash(arithmeticSequence))
+	paths = append(paths, filepath.FromSlash(arithmeticSequence),
+		"gem/core_ext/ruby/12_argf.rb") // gem/stdlib on pure
 	// MrbOpen's own Ruby (mruby.go evalInternal)
 	const orubyInternal = "oruby_internal.rb"
 	paths = append(paths, orubyInternal)
