@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/oruby/oruby/gem/stdlib"
 	"github.com/oruby/oruby/pure"
@@ -209,6 +210,10 @@ func TestFileUtilsOrbExternalPathPure(t *testing.T) {
 	}
 	appRoot := t.TempDir()
 	mrb.SetOrbAppRoot(appRoot)
+	// as in a compiled application, whose bundle is /@orb/0
+	if _, err := mrb.MountOrbBytes("app", orbOf(map[string]string{"config.ru": "run App\n"}, []string{"config.ru"})); err != nil {
+		t.Fatal(err)
+	}
 
 	fu := mrb.ModuleGet("FileUtils").Value()
 	if _, err := mrb.Funcall(fu, "mkdir_p", mrb.StrNew("/@orb/0/tmp/sub")); err != nil {
@@ -221,6 +226,39 @@ func TestFileUtilsOrbExternalPathPure(t *testing.T) {
 	realFile := filepath.Join(appRoot, "tmp", "sub", "secret.txt")
 	if _, err := os.Stat(realFile); err != nil {
 		t.Fatalf("expected %s to exist on disk: %v", realFile, err)
+	}
+
+	// an existing file gets the present time; copies, moves and removals
+	old := time.Unix(1000, 0)
+	if err := os.Chtimes(realFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range [][]string{
+		{"touch", "sub/secret.txt"},
+		{"cp", "sub/secret.txt", "sub/b.txt"},
+		{"cp_r", "sub", "copy"},
+		{"mv", "sub/b.txt", "moved.txt"},
+		{"rm_rf", "copy/secret.txt"},
+		{"rm_r", "sub/b.txt", ""},
+	} {
+		var args []pure.Value
+		for _, p := range call[1:] {
+			if p != "" {
+				args = append(args, mrb.StrNew("/@orb/0/tmp/"+p))
+			}
+		}
+		_, err := mrb.Funcall(fu, call[0], args...)
+		if missing := call[len(call)-1] == ""; (err != nil) != missing {
+			t.Fatalf("FileUtils.%v: %v", call, err)
+		}
+	}
+	if fi, err := os.Stat(realFile); err != nil || time.Since(fi.ModTime()) > time.Minute {
+		t.Fatalf("touch left the time %v, %v", fi, err)
+	}
+	for name, want := range map[string]bool{"copy/b.txt": true, "copy/secret.txt": false, "moved.txt": true, "sub/b.txt": false} {
+		if _, err := os.Stat(filepath.Join(appRoot, "tmp", name)); (err == nil) != want {
+			t.Fatalf("%s: %v, want it there: %v", name, err, want)
+		}
 	}
 }
 

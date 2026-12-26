@@ -2363,7 +2363,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "notations");
   (void)mrb_intern_lit(mrb, "notifies");
   (void)mrb_intern_lit(mrb, "nparams");
-  (void)mrb_intern_lit(mrb, "nprocessors");
   (void)mrb_intern_lit(mrb, "nread");
   (void)mrb_intern_lit(mrb, "nsec");
   (void)mrb_intern_lit(mrb, "ntuples");
@@ -2894,7 +2893,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "uid");
   (void)mrb_intern_lit(mrb, "uid=");
   (void)mrb_intern_lit(mrb, "umask");
-  (void)mrb_intern_lit(mrb, "uname");
   (void)mrb_intern_lit(mrb, "unary_minus_operator");
   (void)mrb_intern_lit(mrb, "unary_plus_operator");
   (void)mrb_intern_lit(mrb, "unblock");

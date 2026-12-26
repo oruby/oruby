@@ -545,6 +545,8 @@ func (mrb *MrbState) Value(x any) Value {
 		return v
 	case bool:
 		return BoolValue(v)
+	case MrbSym:
+		return SymbolValue(v)
 	case int:
 		return IntValue(int64(v))
 	case int64:
@@ -555,6 +557,24 @@ func (mrb *MrbState) Value(x any) Value {
 		return mrb.StrNew(v)
 	case []byte:
 		return mrb.StrNewBytes(v)
+	case int8:
+		return IntValue(int64(v))
+	case int16:
+		return IntValue(int64(v))
+	case int32:
+		return IntValue(int64(v))
+	case uint8:
+		return IntValue(int64(v))
+	case uint16:
+		return IntValue(int64(v))
+	case uint32:
+		return IntValue(int64(v))
+	case uint:
+		return mrb.Uint64Value(uint64(v))
+	case uint64:
+		return mrb.Uint64Value(v)
+	case float32:
+		return FloatValue(float64(v))
 	case []int:
 		vals := make([]Value, len(v))
 		for i, n := range v {

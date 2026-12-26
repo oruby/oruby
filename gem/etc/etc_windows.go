@@ -1,3 +1,5 @@
+//go:build !oruby_pure
+
 // Package etc implements Ruby's etc library. On Windows, as MRI's: no
 // passwd or group database (the lookups give nil), getlogin, nprocessors,
 // uname from the OS version, and the system's directories.

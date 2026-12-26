@@ -371,7 +371,7 @@ func fileChown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := chownPath(p, uid, gid); err != nil {
+		if err := chownPath(purePath(mrb, p), uid, gid); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -397,7 +397,7 @@ func fileLchown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := lchownPath(p, uid, gid); err != nil {
+		if err := lchownPath(purePath(mrb, p), uid, gid); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -477,6 +477,15 @@ func resolveOrbPath(mrb *rt.MrbState, p string) string {
 	}
 	if real, ok := mrb.OrbExternalPath(p); ok {
 		return real
+	}
+	return p
+}
+
+// purePath is resolveOrbPath on pure, whose FileUtils is Ruby's and has to find
+// the application's tmp through File.utime and chown.
+func purePath(mrb *rt.MrbState, p string) string {
+	if rt.Pure {
+		return resolveOrbPath(mrb, p)
 	}
 	return p
 }
@@ -2135,7 +2144,7 @@ func fileUtime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := setTimes(name, atime, mtime, false); err != nil {
+		if err := setTimes(purePath(mrb, name), atime, mtime, false); err != nil {
 			return mrb.SysFail(err)
 		}
 	}

@@ -491,7 +491,7 @@ func (mrb *MrbState) Call(recv MrbValue, name string, args ...any) Value {
 		case nil:
 			vals[i] = nilValue
 		default:
-			vals[i] = mrb.StrNew(fmt.Sprint(x))
+			vals[i] = mrb.Value(x)
 		}
 	}
 	self := recv.Value()

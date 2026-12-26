@@ -211,6 +211,18 @@ func ErrClassName(mrb *MrbState, err error) string {
 func Funcall(mrb *MrbState, self Value, name string, args ...interface{}) (Value, error) {
 	return mrb.Funcall(self, mrb.Intern(name), args...)
 }
+// ToEnum is self.to_enum(mid) with the running method's arguments and keywords.
+func ToEnum(mrb *MrbState, self Value, mid MrbSym) Value {
+	args := mrb.GetArgs()
+	callArgs := []interface{}{mid}
+	for i := 0; i < args.Len(); i++ {
+		callArgs = append(callArgs, args.Item(i))
+	}
+	if kw := mrb.KeywordArgs(); !kw.IsNil() {
+		callArgs = append(callArgs, kw.Value())
+	}
+	return mrb.Call(self, "to_enum", callArgs...).Value()
+}
 func FuncallWithBlock(mrb *MrbState, self Value, name string, args ...interface{}) (Value, error) {
 	return mrb.FuncallWithBlock(self, mrb.Intern(name), args...)
 }

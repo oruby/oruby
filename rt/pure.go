@@ -209,6 +209,18 @@ func Funcall(mrb *MrbState, self Value, name string, args ...interface{}) (Value
 	}
 	return mrb.Funcall(self, name, vals...)
 }
+// ToEnum is self.to_enum(mid) with the running method's arguments and keywords.
+func ToEnum(mrb *MrbState, self Value, mid MrbSym) Value {
+	vals := append([]Value{pure.SymbolValue(mid)}, mrb.GetArgs()...)
+	if n := len(vals) - 1; n > 0 && !mrb.GetArgsKw().IsNil() && vals[n].Identical(mrb.GetArgsKw()) {
+		vals = vals[:n]
+	}
+	v, err := mrb.FuncallArgvKw(self, mrb.Intern("to_enum"), vals, mrb.GetArgsKw(), nil)
+	if err != nil {
+		return mrb.RaiseError(err).Value()
+	}
+	return v
+}
 func FuncallWithBlock(mrb *MrbState, self Value, name string, args ...interface{}) (Value, error) {
 	return mrb.FuncallWithBlock(self, name, args...)
 }

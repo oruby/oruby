@@ -20,6 +20,7 @@ import (
 	_ "github.com/oruby/oruby/gem/digest"
 	_ "github.com/oruby/oruby/gem/env"
 	_ "github.com/oruby/oruby/gem/erubi"
+	_ "github.com/oruby/oruby/gem/etc"
 	rbio "github.com/oruby/oruby/gem/io"
 	_ "github.com/oruby/oruby/gem/io/file"
 	_ "github.com/oruby/oruby/gem/json"
@@ -359,21 +360,6 @@ func init() {
 			return mrb.StringValue(exe)
 		}, mrb.ArgsNone())
 		return rc
-	})
-	pure.LazyGem("etc", func(mrb *pure.MrbState) any {
-		etc := mrb.DefineModule("Etc")
-		etc.DefineClassMethod("nprocessors", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			return pure.IntValue(int64(runtime.NumCPU()))
-		}, mrb.ArgsNone())
-		etc.DefineClassMethod("uname", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			h := mrb.HashNew()
-			host, _ := os.Hostname()
-			mrb.HashSet(h, pure.SymbolValue(mrb.Intern("sysname")), mrb.StringValue(runtime.GOOS))
-			mrb.HashSet(h, pure.SymbolValue(mrb.Intern("nodename")), mrb.StringValue(host))
-			mrb.HashSet(h, pure.SymbolValue(mrb.Intern("machine")), mrb.StringValue(runtime.GOARCH))
-			return h
-		}, mrb.ArgsNone())
-		return etc
 	})
 	// partial stand-ins: an app bundle's logger and ostruct gems win
 	pure.MarkFallbackGem("logger")

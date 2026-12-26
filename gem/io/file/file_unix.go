@@ -145,7 +145,7 @@ func fileLutime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := setTimes(name, atime, mtime, true); err != nil {
+		if err := setTimes(purePath(mrb, name), atime, mtime, true); err != nil {
 			return mrb.SysFail(err)
 		}
 	}

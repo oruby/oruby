@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "04f2d4b2653ed820"
+const presymTable = "ecd83039e0f91901"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -2449,7 +2449,6 @@ const (
 	Sym_notations                               MrbSym = C.MRB_SYM__notations                               // "notations"
 	Sym_notifies                                MrbSym = C.MRB_SYM__notifies                                // "notifies"
 	Sym_nparams                                 MrbSym = C.MRB_SYM__nparams                                 // "nparams"
-	Sym_nprocessors                             MrbSym = C.MRB_SYM__nprocessors                             // "nprocessors"
 	Sym_nread                                   MrbSym = C.MRB_SYM__nread                                   // "nread"
 	Sym_nsec                                    MrbSym = C.MRB_SYM__nsec                                    // "nsec"
 	Sym_ntuples                                 MrbSym = C.MRB_SYM__ntuples                                 // "ntuples"
@@ -2898,7 +2897,6 @@ const (
 	Sym_types                                   MrbSym = C.MRB_SYM__types                                   // "types"
 	Sym_uid                                     MrbSym = C.MRB_SYM__uid                                     // "uid"
 	Sym_umask                                   MrbSym = C.MRB_SYM__umask                                   // "umask"
-	Sym_uname                                   MrbSym = C.MRB_SYM__uname                                   // "uname"
 	Sym_unary_minus_operator                    MrbSym = C.MRB_SYM__unary_minus_operator                    // "unary_minus_operator"
 	Sym_unary_plus_operator                     MrbSym = C.MRB_SYM__unary_plus_operator                     // "unary_plus_operator"
 	Sym_unblock                                 MrbSym = C.MRB_SYM__unblock                                 // "unblock"

@@ -301,16 +301,7 @@ func dirDoForeach(mrb *rt.MrbState, self rt.Value, dir string, enc rt.Value, ski
 }
 
 func dirForeachEnum(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-	args := mrb.GetArgs()
-	var callArgs []interface{}
-	callArgs = append(callArgs, mrb.GetMID())
-	for i := 0; i < args.Len(); i++ {
-		callArgs = append(callArgs, args.Item(i))
-	}
-	if kw := mrb.KeywordArgs(); !kw.IsNil() {
-		callArgs = append(callArgs, kw.Value())
-	}
-	return mrb.Call(self, "to_enum", callArgs...)
+	return rt.ToEnum(mrb, self, mrb.GetMID())
 }
 
 func dirForeach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {

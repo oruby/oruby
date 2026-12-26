@@ -127,3 +127,13 @@ binding yield in binding
 erb_hard error: syntax error in template raises SyntaxError
 erb_hard flow: block scalar with yield
 erb_hard result_with_hash: missing var raises NameError
+dir_hard []: shorthand with base
+dir_hard glob: **/*.rb recursive with base
+dir_hard glob: *.rb with base
+dir_hard glob: FNM_EXTGLOB braces
+dir_hard glob: block form returns nil and yields
+dir_hard glob: sort true returns sorted array
+fileutilsmore chmod g+s
+fileutilsmore chmod o+t
+pathname_hard new: nil raises TypeError
+tempfile_hard <<: chains and returns self

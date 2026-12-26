@@ -1,4 +1,4 @@
-//go:build darwin || linux || freebsd
+//go:build (darwin || linux || freebsd) && !oruby_pure
 
 // Package etc implements Ruby's etc library (passwd/group database,
 // sysconf, confstr, uname) using libc via cgo.
