@@ -2,8 +2,10 @@ package base64
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 
+	"github.com/oruby/oruby/gem/rb"
 	oruby "github.com/oruby/oruby/rt"
 )
 
@@ -11,29 +13,60 @@ func init() {
 	oruby.Gem("base64", func(mrb *oruby.MrbState) interface{} {
 		bas64 := mrb.DefineModule("Base64")
 
-		bas64.DefineClassMethod("decode64", base64Decode, mrb.ArgsReq(1))
-		bas64.DefineClassMethod("encode64", base64Encode, mrb.ArgsReq(1))
-		bas64.DefineClassMethod("strict_decode64", base64StrictDecode, mrb.ArgsReq(1))
-		bas64.DefineClassMethod("strict_encode64", base64StrictEncode, mrb.ArgsReq(1))
-		bas64.DefineClassMethod("urlsafe_decode64", base64UrlSafeDecode, mrb.ArgsReq(1))
-		bas64.DefineClassMethod("urlsafe_encode64", base64UrlSafeEncode, mrb.ArgsReq(1)|mrb.ArgsKey(0, 1))
+		bas64.Const("VERSION", "0.3.0")
+		one := mrb.ArgsReq(1)
+		bas64.DefineModuleFunction("decode64", base64Decode, one)
+		bas64.DefineModuleFunction("encode64", base64Encode, one)
+		bas64.DefineModuleFunction("strict_decode64", base64StrictDecode, one)
+		bas64.DefineModuleFunction("strict_encode64", base64StrictEncode, one)
+		bas64.DefineModuleFunction("urlsafe_decode64", base64UrlSafeDecode, one)
+		bas64.DefineModuleFunction("urlsafe_encode64", base64UrlSafeEncode, one|mrb.ArgsKey(0, 1))
 
 		return nil
 	})
 }
 
+// arity raises for a call without exactly one argument.
+func arity(mrb *oruby.MrbState) oruby.MrbValue {
+	if n := mrb.GetArgsCount(); n != 1 {
+		return mrb.Raise(mrb.EArgumentError(), fmt.Sprintf("wrong number of arguments (given %d, expected 1)", n))
+	}
+	return nil
+}
+
+// binArg is the argument of an encoder, as pack takes it.
+func binArg(mrb *oruby.MrbState) (string, oruby.MrbValue) {
+	if exc := arity(mrb); exc != nil {
+		return "", exc
+	}
+	s, err := rb.Str(mrb, mrb.GetArgsFirst())
+	if err != nil {
+		return "", rb.TypeError(mrb, err)
+	}
+	return s, nil
+}
+
 // base64Decode returns the Base64-decoded version of str. This method complies with RFC 2045.
 // Characters outside the base alphabet are ignored.
 func base64Decode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	str := mrb.String(mrb.GetArgsFirst())
-	data := decodeBase64Permissive(str)
+	if exc := arity(mrb); exc != nil {
+		return exc
+	}
+	arg := mrb.GetArgsFirst()
+	if !arg.IsString() {
+		return mrb.Call(arg, "unpack1", "m") // Ruby's: what has no unpack1 raises
+	}
+	data := decodeBase64Permissive(mrb.String(arg))
 	return stringWithEncoding(mrb, mrb.BytesValue(data), "ASCII-8BIT")
 }
 
 // base64Encode returns the Base64-encoded version of bin. This method complies with RFC 2045.
 // Line feeds are added to every 60 encoded characters.
 func base64Encode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	str := mrb.String(mrb.GetArgsFirst())
+	str, exc := binArg(mrb)
+	if exc != nil {
+		return exc
+	}
 	data := base64.StdEncoding.EncodeToString([]byte(str))
 	if data == "" {
 		// pack("m") of "" is "": no line at all
@@ -103,20 +136,30 @@ func decodeBase64Permissive(str string) []byte {
 // ArgumentError is raised if str is incorrectly padded or contains non-alphabet characters.
 // Note that CR or LF are also rejected.
 func base64StrictDecode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	str := mrb.String(mrb.GetArgsFirst())
-	if strings.ContainsAny(str, "\r\n") {
-		return mrb.Raise(mrb.EArgumentError(), "invalid base64")
+	if exc := arity(mrb); exc != nil {
+		return exc
 	}
+	arg := mrb.GetArgsFirst()
+	if !arg.IsString() {
+		return mrb.Call(arg, "unpack1", "m0")
+	}
+	return strictDecode(mrb, mrb.String(arg))
+}
+
+func strictDecode(mrb *oruby.MrbState, str string) oruby.MrbValue {
 	data, err := base64.StdEncoding.Strict().DecodeString(str)
-	if err != nil {
-		return mrb.Raise(mrb.EArgumentError(), err.Error())
+	if err != nil || strings.ContainsAny(str, "\r\n") { // which Go skips
+		return mrb.Raise(mrb.EArgumentError(), "invalid base64")
 	}
 	return stringWithEncoding(mrb, mrb.BytesValue(data), "ASCII-8BIT")
 }
 
 // Returns the Base64-encoded version of bin. This method complies with RFC 4648. No line feeds are added.
 func base64StrictEncode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	str := mrb.String(mrb.GetArgsFirst())
+	str, exc := binArg(mrb)
+	if exc != nil {
+		return exc
+	}
 	data := base64.StdEncoding.Strict().EncodeToString([]byte(str))
 	return stringWithEncoding(mrb, mrb.StringValue(data), "US-ASCII")
 }
@@ -128,34 +171,43 @@ func base64StrictEncode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
 // is optional. This method accepts both correctly-padded and unpadded input.
 // Note that it still rejects incorrectly-padded input.
 func base64UrlSafeDecode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	str := mrb.String(mrb.GetArgsFirst())
-	if strings.ContainsAny(str, "\r\n") {
-		return mrb.Raise(mrb.EArgumentError(), "invalid base64")
+	if exc := arity(mrb); exc != nil {
+		return exc
 	}
-	b64 := base64.RawURLEncoding
-	if strings.Contains(str, "=") {
-		b64 = base64.URLEncoding
+	arg := mrb.GetArgsFirst()
+	if !arg.IsString() {
+		// Ruby's first calls: what has not these raises
+		if v := mrb.Call(arg, "end_with?", "="); mrb.HasExc() {
+			return v
+		}
+		return mrb.Call(arg, "ljust", 0, "=")
 	}
-
-	data, err := b64.DecodeString(str)
-	if err != nil {
-		return mrb.Raise(mrb.EArgumentError(), err.Error())
+	str := mrb.String(arg)
+	if n := len(str) % 4; n != 0 && !strings.HasSuffix(str, "=") {
+		str += "==="[n-1:]
 	}
-	return stringWithEncoding(mrb, mrb.BytesValue(data), "ASCII-8BIT")
+	return strictDecode(mrb, urlToStd.Replace(str))
 }
+
+var urlToStd = strings.NewReplacer("-", "+", "_", "/")
 
 // Returns the Base64-encoded version of bin. This method complies with “Base 64 Encoding with URL and Filename
 // Safe Alphabet” in RFC 4648. The alphabet uses '-' instead of '+' and '_' instead of '/'.
 // Note that the result can still contain '='. You can remove the padding by setting padding as false.
 func base64UrlSafeEncode(mrb *oruby.MrbState, self oruby.Value) oruby.MrbValue {
-	if mrb.GetArgsCount() != 1 {
-		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
+	str, exc := binArg(mrb)
+	if exc != nil {
+		return exc
 	}
-	str := mrb.String(mrb.GetArgsFirst())
 	kwargs := mrb.KeywordArgs()
 	paddingKey := mrb.SymbolValue(mrb.Intern("padding"))
-	if kwargs.Size(kwargs.Value()) > 1 || (!kwargs.EmptyP() && !kwargs.KeyP(paddingKey)) {
-		return mrb.Raise(mrb.EArgumentError(), "unknown keyword")
+	if !kwargs.EmptyP() {
+		keys := kwargs.Keys()
+		for i := 0; i < oruby.RArrayLen(keys.Value()); i++ {
+			if k := mrb.AryRef(keys.Value(), i); k.Type() != oruby.MrbTTSymbol || mrb.SymName(k.Symbol()) != "padding" {
+				return mrb.Raise(mrb.EArgumentError(), "unknown keyword: "+mrb.Call(k, "inspect").String())
+			}
+		}
 	}
 	padding := !kwargs.KeyP(paddingKey) || kwargs.Get(paddingKey).Bool()
 	var b64 *base64.Encoding

@@ -24,6 +24,3 @@ func init() {
 		rt.GemAlias("erb/"+alias, "erb")
 	}
 }
-
-// initErubiERB: Erubi has no ERB, and pure's is Ruby's own.
-func initErubiERB(*rt.MrbState) {}

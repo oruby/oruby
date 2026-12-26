@@ -5,8 +5,9 @@
 package stdlib
 
 import (
-	"html"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/oruby/oruby/gem/rb"
 	rt "github.com/oruby/oruby/rt"
@@ -25,12 +26,20 @@ func cgiEscapeHTML(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 // unescapes the entities Ruby's CGI.unescapeHTML knows: named amp/quot/gt/lt/apos
 // and numeric (decimal/hex) references
 func cgiUnescapeHTML(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
-	s, err := rb.Str(mrb, mrb.GetArgsFirst())
+	str, enc := mrb.GetArgs2()
+	s, err := rb.Str(mrb, str)
 	if err != nil {
 		return rb.TypeError(mrb, err)
 	}
 	if !strings.Contains(s, "&") {
 		return mrb.StrNew(s)
+	}
+	limit := uint64(128) // the characters a number may name
+	switch enc.String() {
+	case "UTF-8":
+		limit = utf8.MaxRune + 1
+	case "ISO-8859-1":
+		limit = 256
 	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -57,11 +66,8 @@ func cgiUnescapeHTML(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		case "apos":
 			repl, ok = "'", true
 		default:
-			if strings.HasPrefix(ent, "#") && len(ent) > 1 {
-				u := html.UnescapeString("&" + ent + ";")
-				if u != "&"+ent+";" {
-					repl, ok = u, true
-				}
+			if n, valid := entityNumber(ent); valid && n < limit {
+				repl, ok = charBytes(uint32(n), limit == 256), true
 			}
 		}
 		if ok {
@@ -72,6 +78,32 @@ func cgiUnescapeHTML(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		}
 	}
 	return mrb.StrNew(b.String())
+}
+
+// entityNumber is the number of "#65" or "#x41".
+func entityNumber(ent string) (uint64, bool) {
+	digits, ok := strings.CutPrefix(ent, "#")
+	if !ok || digits == "" {
+		return 0, false
+	}
+	base := 10
+	if digits[0] == 'x' || digits[0] == 'X' {
+		digits, base = digits[1:], 16
+	}
+	n, err := strconv.ParseUint(digits, base, 32)
+	return n, err == nil
+}
+
+// charBytes is character c in UTF-8, or as a byte. A surrogate has its three
+// bytes, as in Ruby.
+func charBytes(c uint32, latin1 bool) string {
+	switch {
+	case latin1:
+		return string([]byte{byte(c)})
+	case c >= 0xD800 && c < 0xE000:
+		return string([]byte{0xE0 | byte(c>>12), 0x80 | byte(c>>6)&0x3F, 0x80 | byte(c)&0x3F})
+	}
+	return string(rune(c))
 }
 
 // CGI.__escape(str, space_as_plus)

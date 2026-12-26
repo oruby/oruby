@@ -266,7 +266,7 @@ func init() {
 		cgi.DefineClassMethod("__escape", cgiEscape, mrb.ArgsReq(2))
 		cgi.DefineClassMethod("__unescape", cgiUnescape, mrb.ArgsReq(2))
 		cgi.DefineClassMethod("__escape_html", cgiEscapeHTML, mrb.ArgsReq(1))
-		cgi.DefineClassMethod("__unescape_html", cgiUnescapeHTML, mrb.ArgsReq(1))
+		cgi.DefineClassMethod("__unescape_html", cgiUnescapeHTML, mrb.ArgsReq(2))
 		cgi.DefineClassMethod("__oruby_accept_charset", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 			return mrb.StringValue("UTF-8")
 		}, mrb.ArgsNone())

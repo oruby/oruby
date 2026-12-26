@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "3af1dd4189666cf3"
+const presymTable = "04f2d4b2653ed820"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -489,6 +489,7 @@ const (
 	SymQ_element                                MrbSym = C.MRB_SYM_Q__element                               // "element?"
 	SymQ_empty                                  MrbSym = C.MRB_SYM_Q__empty                                 // "empty?"
 	SymQ_empty_element                          MrbSym = C.MRB_SYM_Q__empty_element                         // "empty_element?"
+	SymQ_end_with                               MrbSym = C.MRB_SYM_Q__end_with                              // "end_with?"
 	SymQ_eof                                    MrbSym = C.MRB_SYM_Q__eof                                   // "eof?"
 	SymQ_eos                                    MrbSym = C.MRB_SYM_Q__eos                                   // "eos?"
 	SymQ_eql                                    MrbSym = C.MRB_SYM_Q__eql                                   // "eql?"
@@ -2360,6 +2361,8 @@ const (
 	Sym_lstat                                   MrbSym = C.MRB_SYM__lstat                                   // "lstat"
 	Sym_lstrip                                  MrbSym = C.MRB_SYM__lstrip                                  // "lstrip"
 	Sym_lutime                                  MrbSym = C.MRB_SYM__lutime                                  // "lutime"
+	Sym_m                                       MrbSym = C.MRB_SYM__m                                       // "m"
+	Sym_m0                                      MrbSym = C.MRB_SYM__m0                                      // "m0"
 	Sym_machine                                 MrbSym = C.MRB_SYM__machine                                 // "machine"
 	Sym_magnitude                               MrbSym = C.MRB_SYM__magnitude                               // "magnitude"
 	Sym_main                                    MrbSym = C.MRB_SYM__main                                    // "main"
@@ -2911,6 +2914,7 @@ const (
 	Sym_unlock                                  MrbSym = C.MRB_SYM__unlock                                  // "unlock"
 	Sym_unmarshal                               MrbSym = C.MRB_SYM__unmarshal                               // "unmarshal"
 	Sym_unpack                                  MrbSym = C.MRB_SYM__unpack                                  // "unpack"
+	Sym_unpack1                                 MrbSym = C.MRB_SYM__unpack1                                 // "unpack1"
 	Sym_unpack_sockaddr_in                      MrbSym = C.MRB_SYM__unpack_sockaddr_in                      // "unpack_sockaddr_in"
 	Sym_unpacker                                MrbSym = C.MRB_SYM__unpacker                                // "unpacker"
 	Sym_unsafe_load                             MrbSym = C.MRB_SYM__unsafe_load                             // "unsafe_load"

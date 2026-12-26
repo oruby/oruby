@@ -26,8 +26,6 @@ func init() {
 
 		engine := mrb.DefineClassUnder(erubi, "Engine", mrb.ObjectClass())
 		initEngine(mrb, engine)
-
-		initErubiERB(mrb)
 		return nil
 	})
 }

@@ -27,13 +27,15 @@ class CGI
     alias unescape_uri_component unescapeURIComponent
 
     def escapeHTML(string)
+      string = Kernel.__implicit(string, String)
       enc = string.encoding
       CGI.__escape_html(string).force_encoding(enc)
     end
 
     def unescapeHTML(string)
+      string = Kernel.__implicit(string, String)
       enc = string.encoding
-      CGI.__unescape_html(string).force_encoding(enc)
+      CGI.__unescape_html(string, enc.to_s).force_encoding(enc)
     end
 
     alias escape_html escapeHTML

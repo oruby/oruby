@@ -115,18 +115,7 @@ json_hard parse: comment raises ParserError
 json_hard fast_generate: emits compact JSON
 timeparse_hard iso8601: invalid non-leap 2025-02-29 raises ArgumentError
 base64_hard encode64: output encoding is US-ASCII
-base64_hard error: decode64 integer raises
-base64_hard error: encode64 nil raises
-base64_hard strict_decode64: rejects - and _
-base64_hard strict_decode64: rejects bad length
-base64_hard strict_decode64: rejects extra padding
-base64_hard strict_decode64: rejects invalid char
-base64_hard strict_decode64: rejects missing padding
-base64_hard strict_decode64: rejects space
 base64_hard strict_encode64: output encoding is US-ASCII
-base64_hard urlsafe_decode64: rejects + and /
-base64_hard urlsafe_decode64: rejects bad length mod 4 == 1
-base64_hard urlsafe_decode64: rejects invalid char
 base64_hard urlsafe_encode64: output encoding is US-ASCII
 binding block_given in binding
 binding dup separate
@@ -135,17 +124,6 @@ binding plain eval keeps none
 binding return in eval
 binding undefined name
 binding yield in binding
-cgi_escape_hard unescapeHTML: malformed &#x; preserved
-cgimore escapeHTML nil
-cgimore unescapeHTML &#0;
-cgimore unescapeHTML &#1114112;
-cgimore unescapeHTML &#99999999999999;
-cgimore unescapeHTML &#x110000;
-cgimore unescapeHTML &#x4g;
-cgimore unescapeHTML &#x;
-cgimore unescapeHTML &#xD800;
-cgimore unescapeHTML latin1
 erb_hard error: syntax error in template raises SyntaxError
 erb_hard flow: block scalar with yield
 erb_hard result_with_hash: missing var raises NameError
-securerandom_hard random_number: empty range returns float in [0, 1)

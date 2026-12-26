@@ -1834,6 +1834,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "encrypt");
   (void)mrb_intern_lit(mrb, "encrypt_password");
   (void)mrb_intern_lit(mrb, "end");
+  (void)mrb_intern_lit(mrb, "end_with?");
   (void)mrb_intern_lit(mrb, "enq");
   (void)mrb_intern_lit(mrb, "enter_pipeline_mode");
   (void)mrb_intern_lit(mrb, "entities");
@@ -2253,6 +2254,8 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "lstrip");
   (void)mrb_intern_lit(mrb, "lstrip!");
   (void)mrb_intern_lit(mrb, "lutime");
+  (void)mrb_intern_lit(mrb, "m");
+  (void)mrb_intern_lit(mrb, "m0");
   (void)mrb_intern_lit(mrb, "machine");
   (void)mrb_intern_lit(mrb, "magnitude");
   (void)mrb_intern_lit(mrb, "main");
@@ -2907,6 +2910,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "unlock");
   (void)mrb_intern_lit(mrb, "unmarshal");
   (void)mrb_intern_lit(mrb, "unpack");
+  (void)mrb_intern_lit(mrb, "unpack1");
   (void)mrb_intern_lit(mrb, "unpack_sockaddr_in");
   (void)mrb_intern_lit(mrb, "unpacker");
   (void)mrb_intern_lit(mrb, "unsafe_load");

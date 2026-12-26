@@ -45,12 +45,15 @@ class Random
     end
 
     def random_number(n = 0)
-      __random_value(n, true)
+      case n
+      when nil then __random_float
+      when Integer then n > 0 ? __random_int(n) : __random_float
+      when Float then n > 0 ? __random_float * n : __random_float
+      when Range then __random_range(n)
+      else raise ArgumentError, "invalid argument - #{n}"
+      end
     end
-
-    def rand(n = 0)
-      __random_value(n, false)
-    end
+    alias rand random_number
 
     private
 
@@ -82,29 +85,19 @@ class Random
       __random_int(1 << 53) / 9007199254740992.0
     end
 
-    def __random_value(n, lenient)
-      case n
-      when nil
-        __random_float
-      when Integer
-        n > 0 ? __random_int(n) : (lenient ? __random_float : raise(ArgumentError, "invalid argument - #{n}"))
-      when Float
-        n > 0 ? __random_float * n : (lenient ? __random_float : raise(ArgumentError, "invalid argument - #{n}"))
-      when Range
-        first, last = n.begin, n.end
-        if first.is_a?(Integer) && last.is_a?(Integer)
-          last -= 1 if n.exclude_end?
-          return nil if last < first && lenient
-          raise ArgumentError, "invalid argument - #{n}" if last < first
-          first + __random_int(last - first + 1)
-        else
-          first = first.to_f
-          last = last.to_f
-          first + __random_float * (last - first)
-        end
-      else
-        raise ArgumentError, "invalid argument - #{n.inspect}"
+    # a Range without members gives a Float below 1, as no limit does
+    def __random_range(range)
+      first, last = range.begin, range.end
+      raise Errno::EDOM if first.nil? || last.nil?
+      if first.is_a?(Integer) && last.is_a?(Integer)
+        last -= 1 if range.exclude_end?
+        return last < first ? __random_float : first + __random_int(last - first + 1)
       end
+      raise ArgumentError, "invalid argument - #{range}" unless first.is_a?(Numeric) && last.is_a?(Numeric)
+      first = first.to_f
+      last = last.to_f
+      return __random_float if last < first || first == last && range.exclude_end?
+      first + __random_float * (last - first)
     end
   end
 end

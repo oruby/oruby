@@ -62,13 +62,6 @@ func init() {
 	rt.GemAlias("erb/util", "erb")
 }
 
-// initErubiERB gives require "erubi" alone an ERB.
-func initErubiERB(mrb *rt.MrbState) {
-	erb := mrb.DefineClass("ERB", mrb.ObjectClass())
-	erb.DefineClassMethod("version", erbVersion, mrb.ArgsNone())
-	erb.DefineMethod("initialize", erbInit, mrb.ArgsArg(1, 3))
-}
-
 func erbVersion(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	return mrb.StringValue("erubi.rb [2.2.0 2018-11-12]")
 }
