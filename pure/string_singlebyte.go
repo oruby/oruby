@@ -6,6 +6,7 @@
 package pure
 
 import (
+	"encoding/binary"
 	"strings"
 
 	"golang.org/x/text/encoding/charmap"
@@ -208,6 +209,12 @@ func scrubUTF8(b, rep []byte) []byte {
 }
 
 func bytesASCII(b []byte) bool {
+	for len(b) >= 8 {
+		if binary.LittleEndian.Uint64(b)&0x8080808080808080 != 0 {
+			return false
+		}
+		b = b[8:]
+	}
 	for _, c := range b {
 		if c >= 0x80 {
 			return false

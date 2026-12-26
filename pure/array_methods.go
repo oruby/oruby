@@ -217,7 +217,7 @@ func (mrb *MrbState) initArray() {
 				return nilValue
 			}
 			v := a.a[0]
-			a.a = append([]Value(nil), a.a[1:]...)
+			a.a = a.a[1:] // the next append that needs room copies only what is left
 			return mrb.takenOut(v)
 		}
 		n, err := mrb.implicitInt(args[0])
@@ -231,7 +231,7 @@ func (mrb *MrbState) initArray() {
 			n = int64(len(a.a))
 		}
 		out := append([]Value(nil), a.a[:int(n)]...)
-		a.a = append([]Value(nil), a.a[int(n):]...)
+		a.a = a.a[int(n):]
 		return mrb.AryNewFromValues(out...)
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "unshift", func(mrb *MrbState, self Value) Value {
@@ -240,7 +240,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		args := mrb.GetArgs()
-		a.a = append(append([]Value(nil), args...), a.a...)
+		mrb.aryUnshift(a, args)
 		mrb.wbSlice(&a.RBasic, args)
 		return self
 	}, ArgsAny())
@@ -648,7 +648,7 @@ func (mrb *MrbState) initArray() {
 			h := self.hash()
 			var pair [2]Value
 			pair[1] = memo
-			for i := 0; i < len(h.ents); i++ {
+			for i := int(h.head); i < len(h.ents); i++ {
 				e := h.ents[i]
 				if e.k.IsUndef() {
 					continue

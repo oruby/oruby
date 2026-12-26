@@ -30,8 +30,22 @@ class String
   end
 
   def each_char(&block)
-    return __oruby_plain_each_char(&block) unless __encoding_tag
     return to_enum(:each_char) { size } unless block
+    unless __encoding_tag
+      # of the String as it is now, by 4096 bytes: self[i] in a loop would
+      # count the characters from the start each time
+      s = frozen? ? self : dup
+      n = s.bytesize
+      return (s.__oruby_plain_chars.each(&block); self) if n <= 4096
+      pos = 0
+      while pos < n
+        stop = pos + 4096
+        stop += 1 while stop < n && (s.getbyte(stop) & 0xC0) == 0x80
+        s.byteslice(pos, stop - pos).__oruby_plain_chars.each(&block)
+        pos = stop
+      end
+      return self
+    end
     __oruby_enc_chars.each(&block)
     self
   end

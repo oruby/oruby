@@ -13,6 +13,7 @@ import (
 const (
 	strFlagBinary = 16
 	strFlagShared = 32
+	strFlagSpan   = 1 << 20 // mrb.strSpans knows its characters
 
 	StrASCII  = 1
 	StrValid  = 2
@@ -42,16 +43,13 @@ func (mrb *MrbState) StrCoderange(v Value) int {
 		}
 		return StrBytes
 	}
-	b := s.b
-	for _, c := range b {
-		if c >= 0x80 {
-			if utf8.Valid(b) {
-				return StrValid
-			}
-			return StrBroken
-		}
+	switch {
+	case bytesASCII(s.b):
+		return StrASCII
+	case utf8.Valid(s.b):
+		return StrValid
 	}
-	return StrASCII
+	return StrBroken
 }
 
 // RString is a String: mutable bytes plus flags (struct RString). Encoding
@@ -284,7 +282,9 @@ func quoteRubyString(b []byte, dump, binary bool) string {
 	return sb.String()
 }
 
+// ensureUnshared comes before every write to s's bytes in place.
 func (s *RString) ensureUnshared() {
+	s.flags &^= strFlagSpan
 	if s.flags&strFlagShared != 0 {
 		s.b = cloneBytes(s.b)
 		s.flags &^= strFlagShared
@@ -312,6 +312,7 @@ func (mrb *MrbState) StrCatCstr(s Value, str string) Value {
 func (mrb *MrbState) StrResize(s Value, n int) Value {
 	if s.Type() == MrbTTString {
 		rs := s.str()
+		rs.flags &^= strFlagSpan
 		if n < len(rs.b) {
 			// a shared buffer keeps no room past n, so an append cannot
 			// write over the bytes the other String still has

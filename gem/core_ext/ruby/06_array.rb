@@ -586,10 +586,10 @@ class Array
   alias __orig_pop pop
   def pop(*args)
     if args.empty?
-      raise FrozenError, "can't modify frozen Array" if frozen?
+      raise FrozenError, "can't modify frozen Array: #{inspect}" if frozen?
       __orig_pop
     elsif args.size == 1
-      raise FrozenError, "can't modify frozen Array" if frozen?
+      raise FrozenError, "can't modify frozen Array: #{inspect}" if frozen?
       n = Array.__coerce_to_int(args[0])
       raise ArgumentError, "negative array size" if n < 0
       return [] if n == 0
@@ -605,10 +605,10 @@ class Array
   alias __orig_shift shift
   def shift(*args)
     if args.empty?
-      raise FrozenError, "can't modify frozen Array" if frozen?
+      raise FrozenError, "can't modify frozen Array: #{inspect}" if frozen?
       __orig_shift
     elsif args.size == 1
-      raise FrozenError, "can't modify frozen Array" if frozen?
+      raise FrozenError, "can't modify frozen Array: #{inspect}" if frozen?
       n = Array.__coerce_to_int(args[0])
       raise ArgumentError, "negative array size" if n < 0
       return [] if n == 0

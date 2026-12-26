@@ -474,6 +474,15 @@ static mrb_bool p_e_n(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_va
 static mrb_bool p_hash_each(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   return argc == 0 && mrb_proc_p(blk) && root_fiber(mrb) && mrb_hash_p(self);
 }
+/* Hash#first: the first pair, without the keys and values of all */
+static mrb_bool p_hash_first(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 0 && mrb_hash_p(self) && each_is(mrb, self, hash_each_fn);
+}
+static mrb_value d_hash_first(mrb_state *mrb, mrb_value self) {
+  mrb_value k, v;
+  if (!oruby_hash_first(mrb, self, &k, &v)) return mrb_nil_value();
+  return mrb_assoc_new(mrb, k, v);
+}
 static mrb_bool p_range_each(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
   return argc == 0 && mrb_proc_p(blk) && root_fiber(mrb) && int_range(self);
 }
@@ -1155,10 +1164,15 @@ static mrb_bool str_tagged(mrb_state *mrb, mrb_value s) {
   return RSTR_ENCODING(mrb_str_ptr(s)) == ORB_ENC_BINARY && mrb_iv_defined(mrb, s, MRB_SYM(__encoding));
 }
 
+/* the answer is left on the String for the next to ask, as mruby's own
+   str_ascii_p does: s[i] = c in a loop asks each time */
 static mrb_bool ascii_only(mrb_value s) {
-  const unsigned char *p = (const unsigned char *)RSTRING_PTR(s);
-  mrb_int n = RSTRING_LEN(s);
+  struct RString *str = mrb_str_ptr(s);
+  if (RSTR_CODERANGE(str) == MRB_STR_CODERANGE_7BIT) return TRUE;
+  const unsigned char *p = (const unsigned char *)RSTR_PTR(str);
+  mrb_int n = RSTR_LEN(str);
   for (mrb_int i = 0; i < n; i++) if (p[i] & 0x80) return FALSE;
+  RSTR_CODERANGE_SET(str, MRB_STR_CODERANGE_7BIT);
   return TRUE;
 }
 
@@ -1897,6 +1911,7 @@ static const fast_def fast_defs[] = {
   {"Hash", 0, "each_slice", p_e_n, d_e_each_slice, -1, 1},
   {"Hash", 0, "each_cons", p_e_n, d_e_each_cons, -1, 1},
   {"Hash", 0, "each_key", p_hash_each, d_hash_each_key, -1, 1},
+  {"Hash", 0, "first", p_hash_first, d_hash_first, -1},
   {"Hash", 0, "each_value", p_hash_each, d_hash_each_value, -1, 1},
   {"Range", 0, "select", p_e_blk, d_e_select, -1},
   {"Range", 0, "reject", p_e_blk, d_e_reject, -1},

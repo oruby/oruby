@@ -130,7 +130,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		cs := strCharSpan(self)
+		cs := mrb.strCharSpan(self)
 		n := cs.n()
 		orig := int(idxV.Int64())
 		idx := orig
@@ -156,7 +156,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 	}, ArgsReq(2))
 
 	mrb.DefineMethodV(sc, "chr", func(mrb *MrbState, self Value) Value {
-		cs := strCharSpan(self)
+		cs := mrb.strCharSpan(self)
 		v := mrb.StrNewBytes(nil)
 		if cs.n() > 0 {
 			v = mrb.StrNewBytes(self.str().b[:cs.off(1)])
@@ -195,7 +195,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		cs := strCharSpan(self)
+		cs := mrb.strCharSpan(self)
 		rs := self.str()
 		b := rs.b
 		out := make([]byte, 0, len(b))

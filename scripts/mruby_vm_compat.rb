@@ -516,6 +516,148 @@ module ORubyVMCompat
     C
   end
 
+  # Hash#shift, #first and every other walk start behind the entries deleted
+  # at the front: the first entry, once deleted, keeps how many (its key is
+  # undef, whose payload nothing reads; entry_delete writes 0 there). Walking
+  # over them each time makes `h.shift while` cost the square of the size.
+  def self.hash_front(source)
+    replace(source, "#define EA_EACH_USED(ea, n_used, entry_var)", <<~'C'.chomp)
+      static hash_entry *oruby_ea_front(hash_entry *ea, uint32_t capa);
+
+      #define EA_EACH_USED(ea, n_used, entry_var)
+    C
+    replace(source, "    for (hash_entry *entry_var = (ea),                                        \\\n" \
+                    "                    *ea_end__ = (entry_var) + (ea_capa);                      \\\n",
+      "    for (hash_entry *entry_var = oruby_ea_front((ea), (ea_capa)),             \\\n" \
+      "                    *ea_end__ = (ea) + (ea_capa);                             \\\n")
+    replace(source, "    for (hash_entry *entry_var = (h_ar_p(h) ? ar_ea(h) : ht_ea(h)),           \\\n" \
+                    "                    *ea_end__ = entry_var +                                   \\\n",
+      "    for (hash_entry *entry_var = oruby_ea_front((h_ar_p(h) ? ar_ea(h) : ht_ea(h)), \\\n" \
+      "                      (h_ar_p(h) ? ar_ea_capa(h) : ht_ea_capa(h))),           \\\n" \
+      "                    *ea_end__ = (h_ar_p(h) ? ar_ea(h) : ht_ea(h)) +           \\\n")
+    replace(source, "static uint32_t\nea_next_capa_for(", <<~'C'.chomp)
+      static hash_entry*
+      oruby_ea_front(hash_entry *ea, uint32_t capa)
+      {
+        if (!entry_deleted_p(ea)) return ea;
+        mrb_int n = ea->key.value.i;
+        if (n < 0 || n > (mrb_int)capa) n = 0;
+        hash_entry *e = entry_skip_deleted_bounded(ea + n, ea + capa);
+        ea->key.value.i = (mrb_int)(e - ea);
+        return e;
+      }
+
+      static uint32_t
+      ea_next_capa_for(
+    C
+    source << <<~'C'
+
+      /* the first pair; FALSE: h is empty */
+      mrb_bool
+      oruby_hash_first(mrb_state *mrb, mrb_value hash, mrb_value *key, mrb_value *val)
+      {
+        struct RHash *h = mrb_hash_ptr(hash);
+        H_EACH(h, entry) {
+          *key = entry->key;
+          *val = entry->val;
+          return TRUE;
+        }
+        return FALSE;
+      }
+    C
+  end
+
+  # An Array used as a queue. Array#shift leaves the buffer shared with one
+  # owner and a gap in front; a push then copied all of it, and unshift moved
+  # all of it, each time. Both now use the owner's buffer: push the room
+  # behind the elements (moving them down over the gap when that is large,
+  # else doubling), unshift the gap, or one it makes of half the length.
+  def self.array_queue(source)
+    replace(source, "  struct RArray *a = mrb_ary_ptr(ary);\n  mrb_int len = ARY_LEN(a);\n\n  ary_modify(mrb, a);\n  if (len == ARY_CAPA(a))\n", <<~'C')
+        struct RArray *a = mrb_ary_ptr(ary);
+        mrb_int len = ARY_LEN(a);
+
+        if (ARY_SHARED_P(a) && len > ARY_SHIFT_SHARED_MIN && a->as.heap.aux.shared->refcnt == 1) {
+          mrb_shared_array *shared = a->as.heap.aux.shared;
+          mrb_int gap = a->as.heap.ptr - shared->ptr;
+          ary_modify_check(mrb, a);
+          if (gap + len >= shared->len) {
+            if (gap >= len / 2 + 1) {
+              value_move(shared->ptr, a->as.heap.ptr, len);
+              a->as.heap.ptr = shared->ptr;
+            }
+            else {
+              mrb_int capa = gap + len * 2;
+              if (len > ARY_MAX_SIZE / 4) goto plain;
+              shared->ptr = (mrb_value*)mrb_realloc(mrb, shared->ptr, sizeof(mrb_value)*capa);
+              shared->len = capa;
+              a->as.heap.ptr = shared->ptr + gap;
+            }
+          }
+          a->as.heap.ptr[len] = elem;
+          a->as.heap.len = len + 1;
+          mrb_field_write_barrier_value(mrb, (struct RBasic*)a, elem);
+          return;
+        }
+      plain:
+        ary_modify(mrb, a);
+        if (len == ARY_CAPA(a))
+    C
+    replace(source, "#define ARY_SHIFT_SHARED_MIN 10\n", "")
+    replace(source, "/* Converts array to shared representation", "#define ARY_SHIFT_SHARED_MIN 10\n\n/* Converts array to shared representation")
+    replace(source, "    ptr = a->as.heap.ptr;\n  }\n  else {\n    mrb_bool same = argv == ARY_PTR(a);\n", <<~'C')
+          ptr = a->as.heap.ptr;
+        }
+        else if (len >= 32 && len < ARY_MAX_SIZE / 4 && argc < ARY_MAX_SIZE / 4) {
+          ary_modify_check(mrb, a);
+          mrb_int room = len / 2 + 16, capa = room + argc + len;
+          mrb_value *buf = (mrb_value*)mrb_malloc(mrb, sizeof(mrb_value) * capa);
+          mrb_shared_array *shared = (mrb_shared_array*)mrb_malloc_simple(mrb, sizeof(mrb_shared_array));
+          if (!shared) {
+            mrb_free(mrb, buf);
+            mrb_exc_raise(mrb, mrb_obj_value(mrb->nomem_err));
+          }
+          ptr = buf + room;
+          array_copy(ptr, argv, argc);
+          array_copy(ptr + argc, ARY_PTR(a), len);
+          if (ARY_SHARED_P(a)) mrb_ary_decref(mrb, a->as.heap.aux.shared);
+          else if (!ARY_EMBED_P(a)) mrb_free(mrb, a->as.heap.ptr);
+          ARY_UNSET_EMBED_FLAG(a);
+          shared->refcnt = 1;
+          shared->ptr = buf;
+          shared->len = capa;
+          a->as.heap.aux.shared = shared;
+          a->as.heap.ptr = ptr;
+          a->as.heap.len = len + argc;
+          ARY_SET_SHARED_FLAG(a);
+          while (argc--) {
+            mrb_field_write_barrier_value(mrb, (struct RBasic *)a, ptr[argc]);
+          }
+          return self;
+        }
+        else {
+          mrb_bool same = argv == ARY_PTR(a);
+    C
+  end
+
+  # `s[i] = "x"` on ASCII text with ASCII leaves ASCII: known, so that the
+  # next index into it need not read the whole String again
+  def self.string_splice(source)
+    replace(source, "  mrb_str_modify(mrb, str);\n\n  if (len < newlen) {\n", <<~'C')
+        mrb_bool ascii = RSTR_CODERANGE(str) == MRB_STR_CODERANGE_7BIT &&
+                         (mrb_nil_p(rep) || str_ascii_p(mrb_str_ptr(rep)));
+        mrb_str_modify(mrb, str);
+
+        if (len < newlen) {
+    C
+    replace(source, "  strp[newlen] = '\\0';\n\n  if (len - newlen >= shrink_threshold) {\n", <<~'C')
+        strp[newlen] = '\0';
+        if (ascii) RSTR_CODERANGE_SET(str, MRB_STR_CODERANGE_7BIT);
+
+        if (len - newlen >= shrink_threshold) {
+    C
+  end
+
   # Adding a key to a Hash that a block is iterating over raises, as MRI's
   # iter_lev check does: go-fast.c sets ORUBY_HASH_ITERATING around Hash#each
   # and the Enumerable methods over it. A Hash without the flag pays one bit
@@ -2900,6 +3042,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.array_splat(source)
+    array_queue(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/variable.h>")
     replace(source, '  if (!mrb_respond_to(mrb, v, MRB_SYM(to_a))) {', <<~'C'.chomp.gsub(/^/, "  "))
       if (mrb_nil_p(v)) return mrb_ary_new(mrb);
@@ -3152,7 +3295,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       "vm" => :vm, "gc" => :gc, "state" => :state, "class" => :const_names, "refinement" => :refinement,
       "proc" => :proc_identity, "array" => :array_splat, "variable" => :variable,
       "error" => :chilled_mutation, "kernel" => :defined_queries, "object" => :kind_of_mt,
-      "symbol" => :symbol_encodings, "numeric" => :numeric
+      "symbol" => :symbol_encodings, "numeric" => :numeric, "string" => :string_splice
     }.each do |name, patch|
       original = File.join(inputs, "#{name}.c")
       generated = File.join(overrides, "#{name}.c")

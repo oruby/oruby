@@ -309,7 +309,7 @@ func (mrb *MrbState) initString() {
 			return mrb.strDerive(self, b[:len(b)-2])
 		}
 		if self.str().flags&strEncodingMask != 0 {
-			cs := strCharSpan(self)
+			cs := mrb.strCharSpan(self)
 			return mrb.strDerive(self, b[:cs.off(cs.n()-1)])
 		}
 		_, sz := utf8.DecodeLastRune(b)
@@ -319,7 +319,7 @@ func (mrb *MrbState) initString() {
 		return FloatValue(strToF(self.String()))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "reverse", func(mrb *MrbState, self Value) Value {
-		cs := strCharSpan(self)
+		cs := mrb.strCharSpan(self)
 		b := self.str().b
 		out := make([]byte, 0, len(b))
 		for i := cs.n() - 1; i >= 0; i-- {
@@ -829,7 +829,7 @@ func (mrb *MrbState) initString() {
 		// character indexes: an invalid byte is one character, kept as is
 		// (MRI's rb_enc_mbclen on a broken string)
 		b := self.str().b
-		cs := strCharSpan(self)
+		cs := mrb.strCharSpan(self)
 		nc := cs.n()
 		sub := func(beg, end int) Value { return mrb.strDerive(self, b[cs.off(beg):cs.off(end)]) }
 		if len(a) == 1 && a[0].Type() == MrbTTRange {
@@ -966,7 +966,7 @@ func (mrb *MrbState) initString() {
 				return IntValue(int64(r))
 			}
 			c := 0
-			for _, x := range b[:strCharSpan(self).off(1)] {
+			for _, x := range b[:mrb.strCharSpan(self).off(1)] {
 				c = c<<8 | int(x)
 			}
 			return IntValue(int64(c))
@@ -1026,8 +1026,19 @@ func (mrb *MrbState) initString() {
 		return v
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "b", func(mrb *MrbState, self Value) Value {
-		v := mrb.StrNewBytes(self.str().b)
-		v.basic().flags |= strFlagBinary
+		src := self.str()
+		if len(src.b) < 256 {
+			v := mrb.StrNewBytes(src.b)
+			v.basic().flags |= strFlagBinary
+			return v
+		}
+		// a longer one shares the bytes until either String is written to
+		v := mrb.StrNew("")
+		v.str().b = src.b[:len(src.b):len(src.b)]
+		v.basic().flags |= strFlagBinary | strFlagShared
+		if !src.frozen {
+			src.flags |= strFlagShared
+		}
 		return v
 	}, ArgsNone())
 	encCls := mrb.DefineClass("Encoding", mrb.objectClass)
@@ -1614,7 +1625,7 @@ func (mrb *MrbState) initString() {
 			}
 			return v
 		}
-		cs := strCharSpan(self)
+		cs := mrb.strCharSpan(self)
 		for i, n := 0, cs.n(); i < n; i++ {
 			if _, err := mrb.Yield(blk, mrb.strDerive(self, cs.b[cs.off(i):cs.off(i+1)])); err != nil {
 				return mrb.RaiseError(err)
@@ -1623,7 +1634,7 @@ func (mrb *MrbState) initString() {
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "chars", func(mrb *MrbState, self Value) Value {
-		cs := strCharSpan(self)
+		cs := mrb.strCharSpan(self)
 		out := make([]Value, cs.n())
 		for i := range out {
 			out[i] = mrb.strDerive(self, cs.b[cs.off(i):cs.off(i+1)])
@@ -1755,7 +1766,7 @@ func strIndex(mrb *MrbState, self Value, byBytes bool) Value {
 		}
 		return IntValue(int64(off + idx))
 	}
-	cs := strCharSpan(self)
+	cs := mrb.strCharSpan(self)
 	if off < 0 {
 		off += cs.n()
 	}
@@ -1867,7 +1878,7 @@ func strAset(mrb *MrbState, self Value) Value {
 	}
 	rep := val.str().b
 	b := self.str().b
-	cs := strCharSpan(self)
+	cs := mrb.strCharSpan(self)
 	nc := cs.n()
 	enc, err := mrb.strCheck(self.str(), val.str())
 	if err != nil {
@@ -1940,7 +1951,16 @@ func strAset(mrb *MrbState, self Value) Value {
 		return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(a[0]))
 	}
 	bb, eb := cs.off(beg), cs.off(end)
-	self.str().b = append(append(append(make([]byte, 0, len(b)-(eb-bb)+len(rep)), b[:bb]...), rep...), b[eb:]...)
+	if s := self.str(); eb-bb == len(rep) {
+		ascii := cs.offs == nil && len(b) >= strSpanMin && s.flags&strEncodingMask == 0 && bytesASCII(rep)
+		s.ensureUnshared()
+		copy(s.b[bb:eb], rep)
+		if ascii {
+			mrb.keepCharSpan(s, nil)
+		}
+	} else {
+		s.b = append(append(append(make([]byte, 0, len(b)-(eb-bb)+len(rep)), b[:bb]...), rep...), b[eb:]...)
+	}
 	setEnc()
 	return val
 }
@@ -1959,7 +1979,7 @@ func strRindex(mrb *MrbState, self Value) Value {
 	}
 	sub := a[0].str().b
 	b := self.str().b
-	cs := strCharSpan(self)
+	cs := mrb.strCharSpan(self)
 	off := cs.n()
 	if len(a) > 1 {
 		off = int(a[1].Int())
@@ -2104,7 +2124,7 @@ func strLength(mrb *MrbState, self Value) Value {
 	s := self.str()
 	if s.flags&strFlagBinary != 0 {
 		if strWide(s.flags) {
-			return IntValue(int64(strCharSpan(self).n()))
+			return IntValue(int64(mrb.strCharSpan(self).n()))
 		}
 		return IntValue(int64(len(s.b)))
 	}

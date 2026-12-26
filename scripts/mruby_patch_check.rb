@@ -29,10 +29,10 @@ module ORubyVMCompat
   end
 end
 
-SRC = %w[vm gc state class refinement proc array variable error kernel object symbol numeric].to_h do |n|
+SRC = %w[vm gc state class refinement proc array variable error kernel object symbol numeric string].to_h do |n|
   ["src/#{n}.c", { "vm" => :vm, "class" => :const_names, "refinement" => :refinement, "proc" => :proc_identity,
                    "array" => :array_splat, "error" => :chilled_mutation, "kernel" => :defined_queries,
-                   "object" => :kind_of_mt, "symbol" => :symbol_encodings }.fetch(n, n.to_sym)]
+                   "object" => :kind_of_mt, "symbol" => :symbol_encodings, "string" => :string_splice }.fetch(n, n.to_sym)]
 end
 GEMS = {
   "mruby-objectspace-weakmap/src/weakmap.c" => :weakmap,
@@ -68,6 +68,7 @@ begin
   hash = File.binread(File.join(MRUBY_ROOT, "src/hash.c"))
   ORubyHashCodes.patch(hash)
   ORubyVMCompat.hash_iteration(hash)
+  ORubyVMCompat.hash_front(hash)
 rescue => e
   errors << "src/hash.c: #{e.class}: #{e.message}"
 end

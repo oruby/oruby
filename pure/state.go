@@ -18,12 +18,18 @@ import (
 // MrbState is an interpreter (struct mrb_state). It is not goroutine-safe.
 type MrbState struct {
 	*SymbolTable
-	shared     *SharedRuntime
-	nextIrepID uint32
-	irepCodes  []*code
-	irepGCGen  []uint32
-	mu         sync.Mutex
-	orbs       []*OrbFile
+	// the characters of the last long Strings indexed (strCharSpan), and the
+	// buffers of the last Arrays unshift made room in (aryUnshift)
+	strSpans    [4]strSpan
+	aryRooms    [4]aryRoom
+	strSpanNext uint8
+	aryRoomNext uint8
+	shared      *SharedRuntime
+	nextIrepID  uint32
+	irepCodes   []*code
+	irepGCGen   []uint32
+	mu          sync.Mutex
+	orbs        []*OrbFile
 	// aotLastErr is the AotError of the exception compiled code last
 	// returned (AotErr), reused while that exception is in flight
 	aotLastErr *AotError

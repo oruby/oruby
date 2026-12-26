@@ -6,6 +6,8 @@
 
 package pure
 
+import "slices"
+
 // arySpan resolves [] style arguments against n elements: an index (single),
 // start and length, or a Range. ok is false when they select nothing at all
 // (an out-of-range start); a span past the end is cut to it.
@@ -196,21 +198,15 @@ func (mrb *MrbState) initArrayExt() {
 			}
 			i += n + 1
 		}
-		out := make([]Value, 0, max(n, i)+len(objs))
-		if i <= n {
-			out = append(out, ra.a[:i]...)
+		if i == 0 {
+			mrb.aryUnshift(ra, objs)
 		} else {
-			out = append(out, ra.a...)
-			for len(out) < i {
-				out = append(out, nilValue)
+			for len(ra.a) < i {
+				ra.a = append(ra.a, nilValue)
 			}
+			ra.a = slices.Insert(ra.a, i, objs...)
 		}
-		out = append(out, objs...)
-		if i < n {
-			out = append(out, ra.a[i:]...)
-		}
-		ra.a = out
-		mrb.wbSlice(&ra.RBasic, out)
+		mrb.wbSlice(&ra.RBasic, objs)
 		return self
 	}, ArgsAny())
 	assoc := func(pos int) MrbFuncV {

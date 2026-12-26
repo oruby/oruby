@@ -768,7 +768,7 @@ func (mrb *MrbState) initHash() {
 		defer func() { h.iter-- }()
 		if hashBlockDestructuresPair(blk) {
 			var pair [2]Value
-			for i := 0; i < len(h.ents); i++ {
+			for i := int(h.head); i < len(h.ents); i++ {
 				e := h.ents[i]
 				if e.k.IsUndef() {
 					continue
@@ -780,7 +780,7 @@ func (mrb *MrbState) initHash() {
 			}
 		} else {
 			var one [1]Value
-			for i := 0; i < len(h.ents); i++ {
+			for i := int(h.head); i < len(h.ents); i++ {
 				e := h.ents[i]
 				if e.k.IsUndef() {
 					continue

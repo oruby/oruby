@@ -1149,14 +1149,21 @@ static inline mrb_value _mrb_exec_batch_ops(mrb_state *mrb, const mrb_batch_op *
   int ai = mrb_gc_arena_save(mrb);
   mrb_value stack_buf[256];
   mrb_value *stack = stack_buf;
+  /* the arena index from before stack[n] was made: an Array or a Hash takes
+     its elements off the arena with one restore, and only it goes on. To
+     protect the whole stack again each time costs the square of its size. */
+  int below_buf[256];
+  int *below = below_buf;
   mrb_int stack_cap = 256;
   if (nops > stack_cap) {
     stack_cap = nops;
-    stack = (mrb_value *)mrb_malloc(mrb, sizeof(mrb_value) * (size_t)stack_cap);
+    stack = (mrb_value *)mrb_malloc(mrb, (sizeof(mrb_value) + sizeof(int)) * (size_t)stack_cap);
+    below = (int *)(stack + stack_cap);
   }
   mrb_int sp = 0;
   for (mrb_int k = 0; k < nops; k++) {
     const mrb_batch_op *op = &ops[k];
+    if (op->op < 6) below[sp] = mrb_gc_arena_save(mrb);
     switch (op->op) {
     case 0:
       stack[sp++] = mrb_nil_value();
@@ -1179,26 +1186,24 @@ static inline mrb_value _mrb_exec_batch_ops(mrb_state *mrb, const mrb_batch_op *
     case 6: {
       mrb_int cnt = (mrb_int)op->i;
       sp -= cnt;
+      if (cnt == 0) below[sp] = mrb_gc_arena_save(mrb);
       stack[sp] = mrb_ary_new_from_values(mrb, cnt, &stack[sp]);
       sp++;
-      mrb_gc_arena_restore(mrb, ai);
-      for (mrb_int s = 0; s < sp; s++) {
-        if (!mrb_immediate_p(stack[s])) mrb_gc_protect(mrb, stack[s]);
-      }
+      mrb_gc_arena_restore(mrb, below[sp - 1]);
+      mrb_gc_protect(mrb, stack[sp - 1]);
       break;
     }
     case 7: {
       mrb_int pairs = (mrb_int)op->i;
       sp -= pairs * 2;
+      if (pairs == 0) below[sp] = mrb_gc_arena_save(mrb);
       mrb_value h = mrb_hash_new_capa(mrb, pairs);
       for (mrb_int j = 0; j < pairs; j++) {
         mrb_hash_set(mrb, h, stack[sp + j*2], stack[sp + j*2 + 1]);
       }
       stack[sp++] = h;
-      mrb_gc_arena_restore(mrb, ai);
-      for (mrb_int s = 0; s < sp; s++) {
-        if (!mrb_immediate_p(stack[s])) mrb_gc_protect(mrb, stack[s]);
-      }
+      mrb_gc_arena_restore(mrb, below[sp - 1]);
+      mrb_gc_protect(mrb, stack[sp - 1]);
       break;
     }
     }

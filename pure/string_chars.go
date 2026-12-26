@@ -3,6 +3,7 @@ package pure
 import (
 	"sort"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // charSpan maps the character indexes of a UTF-8 string to byte offsets: an
@@ -14,14 +15,7 @@ type charSpan struct {
 }
 
 func newCharSpan(b []byte) charSpan {
-	ascii := true
-	for _, c := range b {
-		if c >= 0x80 {
-			ascii = false
-			break
-		}
-	}
-	if ascii {
+	if bytesASCII(b) {
 		return charSpan{b: b}
 	}
 	offs := make([]int, 0, len(b)+1)
@@ -53,10 +47,62 @@ func (c charSpan) off(i int) int {
 	return c.offs[i]
 }
 
-// strCharSpan is v's characters: a binary string's are its bytes
-func strCharSpan(v Value) charSpan {
-	b := v.str().b
-	if flags := v.str().flags; flags&strEncodingMask != 0 {
+// strSpanMin is from how many bytes on a String's charSpan is remembered.
+const strSpanMin = 64
+
+// strSpan is a remembered charSpan: s.str()[i] in a loop asks for the same
+// one each time. It holds for as long as s has the same bytes: the same
+// buffer and length, and strFlagSpan, which every write in place takes off
+// (ensureUnshared). A String frozen when it was made needs no flag.
+type strSpan struct {
+	s      *RString
+	p      *byte
+	n      int
+	enc    uint32
+	frozen bool
+	offs   []int
+}
+
+// strCharSpan is v's characters, remembered for the last few long Strings.
+func (mrb *MrbState) strCharSpan(v Value) charSpan {
+	s := v.str()
+	if len(s.b) < strSpanMin {
+		return makeCharSpan(s)
+	}
+	for i := range mrb.strSpans {
+		e := &mrb.strSpans[i]
+		if e.s == s && e.p == unsafe.SliceData(s.b) && e.n == len(s.b) &&
+			e.enc == s.flags&strEncodingMask && (e.frozen || s.flags&strFlagSpan != 0) {
+			return charSpan{b: s.b, offs: e.offs}
+		}
+	}
+	cs := makeCharSpan(s)
+	mrb.keepCharSpan(s, cs.offs)
+	return cs
+}
+
+// keepCharSpan remembers offs as the table of s's present bytes.
+func (mrb *MrbState) keepCharSpan(s *RString, offs []int) {
+	i := int(mrb.strSpanNext)
+	for j := range mrb.strSpans {
+		if mrb.strSpans[j].s == s {
+			i = j
+			break
+		}
+	}
+	if i == int(mrb.strSpanNext) {
+		mrb.strSpanNext = uint8((i + 1) % len(mrb.strSpans))
+	}
+	mrb.strSpans[i] = strSpan{s: s, p: unsafe.SliceData(s.b), n: len(s.b), enc: s.flags & strEncodingMask, frozen: s.frozen, offs: offs}
+	if !s.frozen {
+		s.flags |= strFlagSpan
+	}
+}
+
+// makeCharSpan works s's characters out: a binary string's are its bytes
+func makeCharSpan(s *RString) charSpan {
+	b := s.b
+	if flags := s.flags; flags&strEncodingMask != 0 {
 		if strWide(flags) || flags&strJapaneseMask != 0 && !bytesASCII(b) {
 			offs := make([]int, 0, len(b)/2+1)
 			for i := 0; i < len(b); {

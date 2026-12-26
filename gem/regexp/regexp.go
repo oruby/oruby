@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/oruby/oruby/rt"
 )
@@ -693,9 +694,10 @@ func charIndex(s string, byteOff int) int {
 	if byteOff <= 0 {
 		return byteOff
 	}
-	n := 0
-	for i := range s {
-		if i >= byteOff {
+	run := asciiRun(s, byteOff)
+	n := run
+	for i := range s[run:] {
+		if run+i >= byteOff {
 			break
 		}
 		n++
@@ -703,14 +705,23 @@ func charIndex(s string, byteOff int) int {
 	return n
 }
 
+// asciiRun is how many of s's first limit bytes are known, 8 at a time, to
+// be ASCII: characters of one byte.
+func asciiRun(s string, limit int) int {
+	i := 0
+	for limit = min(limit, len(s)); i+8 <= limit; i += 8 {
+		w := s[i : i+8]
+		if (w[0]|w[1]|w[2]|w[3]|w[4]|w[5]|w[6]|w[7])&0x80 != 0 {
+			break
+		}
+	}
+	return i
+}
+
 // byteIndex converts a character index (negative from the end) to a byte offset
 func byteIndex(s string, pos int) (int, bool) {
 	if pos < 0 {
-		n := 0
-		for range s {
-			n++
-		}
-		pos += n
+		pos += utf8.RuneCountInString(s)
 		if pos < 0 {
 			return 0, false
 		}
@@ -718,10 +729,11 @@ func byteIndex(s string, pos int) (int, bool) {
 	if pos == 0 {
 		return 0, true
 	}
-	i := 0
-	for b := range s {
+	i := asciiRun(s, pos)
+	skip := i
+	for b := range s[skip:] {
 		if i == pos {
-			return b, true
+			return skip + b, true
 		}
 		i++
 	}

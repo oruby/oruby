@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "f98dc40262779df0"
+const presymTable = "203a74c33241dd93"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -193,6 +193,7 @@ const (
 	IvSym_line                                  MrbSym = C.MRB_IVSYM__line                                  // "@line"
 	IvSym_lineno                                MrbSym = C.MRB_IVSYM__lineno                                // "@lineno"
 	IvSym_load_tags                             MrbSym = C.MRB_IVSYM__load_tags                             // "@load_tags"
+	IvSym_matchee                               MrbSym = C.MRB_IVSYM__matchee                               // "@matchee"
 	IvSym_max_nesting                           MrbSym = C.MRB_IVSYM__max_nesting                           // "@max_nesting"
 	IvSym_max_rows_for_online_lookup            MrbSym = C.MRB_IVSYM__max_rows_for_online_lookup            // "@max_rows_for_online_lookup"
 	IvSym_mode                                  MrbSym = C.MRB_IVSYM__mode                                  // "@mode"
@@ -693,6 +694,7 @@ const (
 	Sym_Coverage                                MrbSym = C.MRB_SYM__Coverage                                // "Coverage"
 	Sym_CparseParams                            MrbSym = C.MRB_SYM__CparseParams                            // "CparseParams"
 	Sym_CryptoError                             MrbSym = C.MRB_SYM__CryptoError                             // "CryptoError"
+	Sym_DATA                                    MrbSym = C.MRB_SYM__DATA                                    // "DATA"
 	Sym_DB                                      MrbSym = C.MRB_SYM__DB                                      // "DB"
 	Sym_DEFAULTS                                MrbSym = C.MRB_SYM__DEFAULTS                                // "DEFAULTS"
 	Sym_DEFAULT_SORT_KEYS                       MrbSym = C.MRB_SYM__DEFAULT_SORT_KEYS                       // "DEFAULT_SORT_KEYS"
@@ -1007,6 +1009,7 @@ const (
 	Sym_RTLD_LAZY                               MrbSym = C.MRB_SYM__RTLD_LAZY                               // "RTLD_LAZY"
 	Sym_RTLD_LOCAL                              MrbSym = C.MRB_SYM__RTLD_LOCAL                              // "RTLD_LOCAL"
 	Sym_RTLD_NOW                                MrbSym = C.MRB_SYM__RTLD_NOW                                // "RTLD_NOW"
+	Sym_RUBY_DESCRIPTION                        MrbSym = C.MRB_SYM__RUBY_DESCRIPTION                        // "RUBY_DESCRIPTION"
 	Sym_RUBY_FREE                               MrbSym = C.MRB_SYM__RUBY_FREE                               // "RUBY_FREE"
 	Sym_Racc                                    MrbSym = C.MRB_SYM__Racc                                    // "Racc"
 	Sym_Racc_Runtime_Core_Id_C                  MrbSym = C.MRB_SYM__Racc_Runtime_Core_Id_C                  // "Racc_Runtime_Core_Id_C"
@@ -1901,6 +1904,7 @@ const (
 	Sym_decode_rows                             MrbSym = C.MRB_SYM__decode_rows                             // "decode_rows"
 	Sym_decompress                              MrbSym = C.MRB_SYM__decompress                              // "decompress"
 	Sym_deconstruct                             MrbSym = C.MRB_SYM__deconstruct                             // "deconstruct"
+	Sym_deconstruct_keys                        MrbSym = C.MRB_SYM__deconstruct_keys                        // "deconstruct_keys"
 	Sym_decorate                                MrbSym = C.MRB_SYM__decorate                                // "decorate"
 	Sym_decorators                              MrbSym = C.MRB_SYM__decorators                              // "decorators"
 	Sym_decrement                               MrbSym = C.MRB_SYM__decrement                               // "decrement"
@@ -2351,6 +2355,8 @@ const (
 	Sym_mask                                    MrbSym = C.MRB_SYM__mask                                    // "mask"
 	Sym_match                                   MrbSym = C.MRB_SYM__match                                   // "match"
 	Sym_match_length                            MrbSym = C.MRB_SYM__match_length                            // "match_length"
+	Sym_matchee                                 MrbSym = C.MRB_SYM__matchee                                 // "matchee"
+	Sym_max                                     MrbSym = C.MRB_SYM__max                                     // "max"
 	Sym_max_entries                             MrbSym = C.MRB_SYM__max_entries                             // "max_entries"
 	Sym_max_errors                              MrbSym = C.MRB_SYM__max_errors                              // "max_errors"
 	Sym_max_tree_depth                          MrbSym = C.MRB_SYM__max_tree_depth                          // "max_tree_depth"
@@ -2396,6 +2402,7 @@ const (
 	Sym_namespace_scopes                        MrbSym = C.MRB_SYM__namespace_scopes                        // "namespace_scopes"
 	Sym_namespace_uri                           MrbSym = C.MRB_SYM__namespace_uri                           // "namespace_uri"
 	Sym_namespaces                              MrbSym = C.MRB_SYM__namespaces                              // "namespaces"
+	Sym_nesting                                 MrbSym = C.MRB_SYM__nesting                                 // "nesting"
 	Sym_netmask                                 MrbSym = C.MRB_SYM__netmask                                 // "netmask"
 	Sym_never                                   MrbSym = C.MRB_SYM__never                                   // "never"
 	Sym_new                                     MrbSym = C.MRB_SYM__new                                     // "new"
@@ -2875,6 +2882,7 @@ const (
 	Sym_unary_plus_operator                     MrbSym = C.MRB_SYM__unary_plus_operator                     // "unary_plus_operator"
 	Sym_unblock                                 MrbSym = C.MRB_SYM__unblock                                 // "unblock"
 	Sym_uncompress                              MrbSym = C.MRB_SYM__uncompress                              // "uncompress"
+	Sym_undef_method                            MrbSym = C.MRB_SYM__undef_method                            // "undef_method"
 	Sym_unescape_bytea                          MrbSym = C.MRB_SYM__unescape_bytea                          // "unescape_bytea"
 	Sym_unescape_html                           MrbSym = C.MRB_SYM__unescape_html                           // "unescape_html"
 	Sym_unescape_uri                            MrbSym = C.MRB_SYM__unescape_uri                            // "unescape_uri"

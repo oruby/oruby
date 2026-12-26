@@ -42,6 +42,7 @@ type RHash struct {
 	inlineEnts [4]hashEntry
 	nlive      int32
 	dead       int32
+	head       int32 // the entries before it are deleted (shift, first)
 	kind       uint8
 	// scans counts lookups by scanning in a Symbol, Integer or String Hash
 	// past hashScanMax without an index (see hashIndexAt)
@@ -451,7 +452,7 @@ func (mrb *MrbState) hashDigest(h *RHash) (int64, error) {
 	}
 	defer mrb.c.hashLeave(outer)
 	digest := uint64(h.nlive)
-	for i := 0; i < len(h.ents); i++ {
+	for i := int(h.head); i < len(h.ents); i++ {
 		e := h.ents[i]
 		if e.k.IsUndef() {
 			continue
@@ -943,6 +944,9 @@ func (h *RHash) add(mrb *MrbState, k Value) bool {
 
 // push appends an entry (the capacity doubles, at least 4) and returns its index.
 func (h *RHash) push(mrb *MrbState, k, v Value) int {
+	if h.dead > hashScanMax && int(h.dead) > len(h.ents)/2 {
+		h.compact(mrb)
+	}
 	if len(h.ents) == cap(h.ents) {
 		if c := 2 * cap(h.ents); c > 4 {
 			h.ents = append(mrb.newEnts(c), h.ents...)
@@ -1051,17 +1055,20 @@ func (h *RHash) delete(mrb *MrbState, k Value) (Value, bool) {
 	*e = hashEntry{k: undefValue}
 	h.nlive--
 	h.dead++
+	for int(h.head) < len(h.ents) && h.ents[h.head].k.IsUndef() {
+		h.head++
+	}
+	// push compacts: a block going over the Hash may delete from it, and the
+	// entries must stay where they are until it is done
 	if h.nlive == 0 {
 		h.clear()
-	} else if h.dead > hashScanMax && int(h.dead) > len(h.ents)/2 {
-		h.compact(mrb)
 	}
 	return v, true
 }
 
 func (h *RHash) clear() {
 	h.ents = nil
-	h.nlive, h.dead = 0, 0
+	h.nlive, h.dead, h.head = 0, 0, 0
 	if h.kind != hashIdent {
 		h.kind = hashEmpty
 	}
@@ -1098,7 +1105,7 @@ func (h *RHash) compact(mrb *MrbState) {
 			}
 		}
 	}
-	h.ents, h.dead = live, 0
+	h.ents, h.dead, h.head = live, 0, 0
 	if hks != nil {
 		h.ix.hks = hks
 	}
@@ -1122,7 +1129,7 @@ func (h *RHash) keyAt(n int) Value {
 // each calls f for each pair in order; f returns false to stop. Entries
 // added by f are visited too.
 func (h *RHash) each(f func(k, v Value) bool) {
-	for i := 0; i < len(h.ents); i++ {
+	for i := int(h.head); i < len(h.ents); i++ {
 		if e := h.ents[i]; !e.k.IsUndef() && !f(e.k, e.v) {
 			return
 		}

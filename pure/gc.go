@@ -392,6 +392,7 @@ func (mrb *MrbState) FullGC() {
 		return
 	}
 	mrb.gcMajor++
+	mrb.strSpans, mrb.aryRooms = [4]strSpan{}, [4]aryRoom{} // they keep buffers alive
 	defer mrb.gcTimed(time.Now())
 	words := (n + 63) / 64
 	if cap(mrb.gcMarks) < words {

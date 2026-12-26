@@ -3,10 +3,59 @@
 
 package pure
 
+import "unsafe"
+
 // RArray is an Array (struct RArray).
 type RArray struct {
 	RBasic
 	a []Value
+}
+
+// aryRoom is the buffer aryUnshift gave ary, with free slots before the
+// elements. ary.a still lies in buf as long as nothing has replaced it.
+type aryRoom struct {
+	ary *RArray
+	buf []Value
+}
+
+// aryUnshift puts vals before a's elements. A longer Array gets room at the
+// front for the next ones, half its length, so n calls cost n, not n*n.
+func (mrb *MrbState) aryUnshift(a *RArray, vals []Value) {
+	k, n := len(vals), len(a.a)
+	if k == 0 {
+		return
+	}
+	if n < 32 {
+		a.a = append(append([]Value(nil), vals...), a.a...)
+		return
+	}
+	slot := int(mrb.aryRoomNext)
+	for i := range mrb.aryRooms {
+		e := &mrb.aryRooms[i]
+		if e.ary != a {
+			continue
+		}
+		slot = i
+		base, at := uintptr(unsafe.Pointer(unsafe.SliceData(e.buf))), uintptr(unsafe.Pointer(unsafe.SliceData(a.a)))
+		if at < base || at >= base+uintptr(cap(e.buf))*unsafe.Sizeof(Value(0)) {
+			break // a new buffer since
+		}
+		if off := int((at - base) / unsafe.Sizeof(Value(0))); off >= k {
+			copy(e.buf[off-k:off], vals)
+			a.a = e.buf[off-k : off+n]
+			return
+		}
+		break
+	}
+	if slot == int(mrb.aryRoomNext) {
+		mrb.aryRoomNext = uint8((slot + 1) % len(mrb.aryRooms))
+	}
+	room := n/2 + 16
+	buf := make([]Value, room+k+n, room+k+n+n/8)
+	copy(buf[room:], vals)
+	copy(buf[room+k:], a.a)
+	a.a = buf[room:]
+	mrb.aryRooms[slot] = aryRoom{ary: a, buf: buf}
 }
 
 func (a *RArray) Value() Value { return objValue(&a.RBasic) }

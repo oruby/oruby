@@ -431,6 +431,7 @@ func (mrb *MrbState) erbRoom(raw *RString, n int) {
 		b = make([]byte, 0, c)
 	}
 	raw.b = append(b, old...)
+	raw.flags &^= strFlagSpan
 	if raw.flags&strFlagShared != 0 {
 		raw.flags &^= strFlagShared // the new buffer is raw's alone
 	} else if i := erbSpareClass(cap(old)); i >= 0 && len(mrb.erbSpare[i]) < erbSpareMax {

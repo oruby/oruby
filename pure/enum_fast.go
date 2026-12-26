@@ -420,7 +420,7 @@ func (mrb *MrbState) initEnumFast() {
 			out := mrb.aryBuf(h.size())
 			if hashLambdaSpreadsPair(blk) || hashBlockDestructuresPair(blk) {
 				var two [2]Value
-				for i := 0; i < len(h.ents); i++ {
+				for i := int(h.head); i < len(h.ents); i++ {
 					e := h.ents[i]
 					if e.k.IsUndef() {
 						continue
@@ -434,7 +434,7 @@ func (mrb *MrbState) initEnumFast() {
 				}
 			} else {
 				var one [1]Value
-				for i := 0; i < len(h.ents); i++ {
+				for i := int(h.head); i < len(h.ents); i++ {
 					e := h.ents[i]
 					if e.k.IsUndef() {
 						continue
@@ -489,7 +489,7 @@ func (mrb *MrbState) initEnumFast() {
 				out := []Value{}
 				if hashBlockDestructuresPair(blk) {
 					var two [2]Value
-					for i := 0; i < len(h.ents); i++ {
+					for i := int(h.head); i < len(h.ents); i++ {
 						e := h.ents[i]
 						if e.k.IsUndef() {
 							continue
@@ -505,7 +505,7 @@ func (mrb *MrbState) initEnumFast() {
 					}
 				} else {
 					var one [1]Value
-					for i := 0; i < len(h.ents); i++ {
+					for i := int(h.head); i < len(h.ents); i++ {
 						e := h.ents[i]
 						if e.k.IsUndef() {
 							continue
