@@ -90,7 +90,10 @@ class Enumerator
   alias __orig_enum_inspect inspect
   def inspect
     return "#<#{self.class}: uninitialized>" unless defined?(@obj) && !@obj.nil?
-    __orig_enum_inspect
+    args = @args ? @args.map(&:inspect) : []
+    @kwd.each { |k, v| args << "#{k}: #{v}" } if @kwd
+    return __orig_enum_inspect if args.empty?
+    "#<#{self.class}: #{@obj.inspect}:#{@meth}(#{args.join(", ")})>"
   end
 
   def each(*argv, &block)

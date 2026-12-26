@@ -59,6 +59,9 @@ func initDir(mrb *rt.MrbState) {
 	if err := evalFileHelper(mrb, "dir_glob", dirGlobRb); err != nil {
 		panic(err)
 	}
+	if err := initDirEach(mrb); err != nil {
+		panic(err)
+	}
 }
 
 func toInt(mrb *rt.MrbState, v rt.Value) (int, error) {
@@ -425,19 +428,7 @@ func dirMkdir(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			return raisePathError(mrb, err)
 		}
 	}
-	// os.Mkdir takes the sticky and set-id bits as FileMode flags, not as the
-	// raw 01000/02000/04000 of mkdir(2)
-	mode := os.FileMode(perm & 0777)
-	if perm&01000 != 0 {
-		mode |= os.ModeSticky
-	}
-	if perm&02000 != 0 {
-		mode |= os.ModeSetgid
-	}
-	if perm&04000 != 0 {
-		mode |= os.ModeSetuid
-	}
-	err = os.Mkdir(resolveOrbPath(mrb, dir), mode)
+	err = os.Mkdir(resolveOrbPath(mrb, dir), permMode(perm))
 	if err != nil {
 		return mrb.SysFail(err)
 	}

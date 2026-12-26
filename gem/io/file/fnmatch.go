@@ -1,9 +1,6 @@
 package file
 
-import (
-	"unicode"
-	"unicode/utf8"
-)
+import "unicode/utf8"
 
 // File.fnmatch and the per-component matching of Dir.glob, ported from MRI's
 // dir.c (bracket, fnmatch_helper, fnmatch, ruby_brace_expand). Strings are
@@ -23,6 +20,14 @@ func runeAt(s string, i int) rune {
 	return r
 }
 
+// upper folds ASCII letters only, as MRI's rb_enc_toupper
+func upper(r rune) rune {
+	if 'a' <= r && r <= 'z' {
+		return r - 'a' + 'A'
+	}
+	return r
+}
+
 // bracket matches the character at s[si] against the bracket expression
 // starting at p[pi] (after '['); it returns the index after ']' or -1
 func bracket(p string, pi int, s string, si int, flags int) int {
@@ -39,7 +44,7 @@ func bracket(p string, pi int, s string, si int, flags int) int {
 	}
 	sc := runeAt(s, si)
 	if nocase {
-		sc = unicode.ToUpper(sc)
+		sc = upper(sc)
 	}
 	for {
 		if pi >= len(p) {
@@ -62,7 +67,7 @@ func bracket(p string, pi int, s string, si int, flags int) int {
 		}
 		c1 := runeAt(p, t1)
 		if nocase {
-			c1 = unicode.ToUpper(c1)
+			c1 = upper(c1)
 		}
 		if p[pi] == '-' && pi+1 < len(p) && p[pi+1] != ']' {
 			t2 := pi + 1
@@ -78,7 +83,7 @@ func bracket(p string, pi int, s string, si int, flags int) int {
 			}
 			c2 := runeAt(p, t2)
 			if nocase {
-				c2 = unicode.ToUpper(c2)
+				c2 = upper(c2)
 			}
 			if sc >= c1 && sc <= c2 {
 				ok = true
@@ -169,7 +174,7 @@ func fnmatchHelper(p string, pi int, s string, si int, flags int) (bool, int, in
 				si += r
 				continue
 			}
-			if !nocase || unicode.ToUpper(runeAt(p, pi)) != unicode.ToUpper(runeAt(s, si)) {
+			if !nocase || upper(runeAt(p, pi)) != upper(runeAt(s, si)) {
 				goto failed
 			}
 			pi += r

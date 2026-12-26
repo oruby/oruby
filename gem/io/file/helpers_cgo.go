@@ -19,3 +19,14 @@ func waitFlock(mrb *rt.MrbState, d time.Duration) error {
 	_, err := mrb.ThreadWait(nil, d, false)
 	return err
 }
+
+// atExit adds to Kernel#at_exit's list.
+func atExit(mrb *rt.MrbState, handler rt.RProc) {
+	list := mrb.GetGV("$__at_exit_list__")
+	if list.IsNil() {
+		l := mrb.AryNew()
+		mrb.SetGV("$__at_exit_list__", l.Value())
+		list = l.Value()
+	}
+	_, _ = rt.Funcall(mrb, list, "push", handler.Value())
+}

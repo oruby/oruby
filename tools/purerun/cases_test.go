@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,10 @@ func TestCases(t *testing.T) {
 	for _, f := range files {
 		name := strings.TrimSuffix(filepath.Base(f), ".rb")
 		t.Run(name, func(t *testing.T) {
+			// a macos_ file: its volumes ignore case
+			if strings.HasPrefix(name, "macos_") && runtime.GOOS != "darwin" {
+				t.Skip("macOS only")
+			}
 			t.Parallel()
 			src := filepath.Join(t.TempDir(), name+".rb")
 			if err := os.WriteFile(src, append(bytes.Clone(prelude), read(name+".rb")...), 0o644); err != nil {

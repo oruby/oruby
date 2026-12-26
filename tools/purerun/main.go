@@ -62,8 +62,8 @@ func run(compiler, file string) int {
 	defer mrb.Close()
 	mrb.SetEvalCompiler(c)
 	if _, err := mrb.EvalString(string(src), file, 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
+		code, _ := mrb.ReportException(file, err)
+		return code
 	}
-	return 0
+	return mrb.FinishProgram(file)
 }

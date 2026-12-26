@@ -89,6 +89,13 @@ func (mrb *MrbState) initExit() {
 	}, ArgsNone())
 }
 
+// AtExit runs blk with the at_exit handlers.
+func (mrb *MrbState) AtExit(blk *RProc) {
+	v := blk.Value()
+	escapeValue(v)
+	mrb.atExit = append(mrb.atExit, v)
+}
+
 // exitStatus is exit's or exit!'s status argument: true 0, false 1, an
 // Integer; def when absent.
 func exitStatus(mrb *MrbState, args []Value, def int64) (int64, error) {

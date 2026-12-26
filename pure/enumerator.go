@@ -300,7 +300,7 @@ func (mrb *MrbState) initEnumerator() {
 				if e[0].IsSym() {
 					k = strings.TrimPrefix(mrb.inspectString(e[0]), ":") + ": "
 				}
-				args = append(args, k+mrb.inspectString(e[1]))
+				args = append(args, k+mrb.Call(e[1], "to_s").String()) // MRI: not inspected
 			}
 		}
 		s := "#<" + name + ": " + mrb.inspectString(d.obj) + ":" + mrb.Name(d.mid)

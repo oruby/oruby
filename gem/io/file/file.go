@@ -330,6 +330,22 @@ func parseID(mrb *rt.MrbState, arg rt.Value) (int, error) {
 	return parseMode(mrb, arg)
 }
 
+// permMode is chmod(2)'s mode in Go, which has its own bits for setuid, setgid
+// and sticky.
+func permMode(mode int) os.FileMode {
+	m := os.FileMode(mode & 0777)
+	if mode&04000 != 0 {
+		m |= os.ModeSetuid
+	}
+	if mode&02000 != 0 {
+		m |= os.ModeSetgid
+	}
+	if mode&01000 != 0 {
+		m |= os.ModeSticky
+	}
+	return m
+}
+
 func fileChmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs().Slice()
 	if len(args) < 1 {
@@ -339,7 +355,7 @@ func fileChmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	mode := os.FileMode(modeInt)
+	mode := permMode(modeInt)
 	for _, pathArg := range args[1:] {
 		p, err := pathString(mrb, pathArg)
 		if err != nil {
@@ -371,7 +387,7 @@ func fileChown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := chownPath(purePath(mrb, p), uid, gid); err != nil {
+		if err := chownPath(resolveOrbPath(mrb, p), uid, gid); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -397,7 +413,7 @@ func fileLchown(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := lchownPath(purePath(mrb, p), uid, gid); err != nil {
+		if err := lchownPath(resolveOrbPath(mrb, p), uid, gid); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -477,15 +493,6 @@ func resolveOrbPath(mrb *rt.MrbState, p string) string {
 	}
 	if real, ok := mrb.OrbExternalPath(p); ok {
 		return real
-	}
-	return p
-}
-
-// purePath is resolveOrbPath on pure, whose FileUtils is Ruby's and has to find
-// the application's tmp through File.utime and chown.
-func purePath(mrb *rt.MrbState, p string) string {
-	if rt.Pure {
-		return resolveOrbPath(mrb, p)
 	}
 	return p
 }
@@ -1672,7 +1679,7 @@ func fileFChmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.RaiseError(err)
 	}
 
-	if err := f.Chmod(os.FileMode(modeInt)); err != nil {
+	if err := f.Chmod(permMode(modeInt)); err != nil {
 		return mrb.SysFail(err)
 	}
 	return rt.Integer(0)
@@ -2144,7 +2151,7 @@ func fileUtime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := setTimes(purePath(mrb, name), atime, mtime, false); err != nil {
+		if err := setTimes(resolveOrbPath(mrb, name), atime, mtime, false); err != nil {
 			return mrb.SysFail(err)
 		}
 	}

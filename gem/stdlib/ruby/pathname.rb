@@ -20,9 +20,12 @@ class Pathname
   TO_PATH = :to_path
 
   def initialize(path)
-    path = path.to_path if path.respond_to?(:to_path)
-    raise TypeError, "no implicit conversion of #{path.class} into String" unless path.is_a?(String)
-    raise ArgumentError, "pathname contains null byte" if path.include?("\0")
+    unless String === path
+      path = path.to_path if path.respond_to?(:to_path)
+      path = path.to_str if !(String === path) && path.respond_to?(:to_str)
+      raise TypeError, "Pathname.new requires a String, #to_path or #to_str" unless String === path
+    end
+    raise ArgumentError, "path name contains null byte" if path.include?("\0")
     @path = path.dup
   end
 

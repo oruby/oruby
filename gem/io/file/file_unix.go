@@ -145,7 +145,7 @@ func fileLutime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := setTimes(purePath(mrb, name), atime, mtime, true); err != nil {
+		if err := setTimes(resolveOrbPath(mrb, name), atime, mtime, true); err != nil {
 			return mrb.SysFail(err)
 		}
 	}
@@ -166,7 +166,7 @@ func fileLchmod(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raisePathError(mrb, err)
 		}
-		if err := unix.Fchmodat(unix.AT_FDCWD, p, uint32(modeInt), unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if err := unix.Fchmodat(unix.AT_FDCWD, resolveOrbPath(mrb, p), uint32(modeInt), unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			return mrb.SysFail(err)
 		}
 	}

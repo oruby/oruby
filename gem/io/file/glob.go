@@ -23,6 +23,9 @@ import (
 //     FNM_DOTMATCH); recursion skips dot directories the same way
 //   - "**/" does not descend into symlinks; "***/" does, and stops at a
 //     directory already on its way (matching the link, not entering it)
+//   - on a volume that does not tell upper from lower case (macOS), entries
+//     are matched so too, and a component without wildcards gets the name
+//     the volume has for it
 //   - a trailing "/" matches directories only and is kept
 //   - braces are expanded where they are reached, into the rest of the
 //     pattern (each expansion's results in turn); one in the last component
@@ -231,6 +234,7 @@ type globState struct {
 	sep       string // the separator before the next component
 	pos       []int  // components to match next (len(segs): the end)
 	fromEntry bool   // path's last component is a directory entry
+	fold      bool   // on a volume that ignores case
 	endOnly   bool   // a "***/" cycle: the link matches, nothing in it
 	ancestors []fileID
 }
@@ -293,7 +297,7 @@ func (g *globber) helper(gp globPattern, st globState) {
 					}
 					if len(sub.segs) > 0 || sub.root != "" {
 						g.helper(sub, globState{path: path, sep: st.sep, pos: []int{0}, fromEntry: st.fromEntry,
-							ancestors: st.ancestors})
+							fold: st.fold, ancestors: st.ancestors})
 					}
 					return true
 				})
@@ -319,13 +323,19 @@ func (g *globber) helper(gp globPattern, st globState) {
 		return
 	}
 	if !needRead {
-		// plain components only: the names as written, no directory read
+		// plain components only: no directory read
 		for _, i := range pos {
 			if i == len(gp.segs) {
 				continue
 			}
 			s := gp.segs[i]
-			g.helper(gp, globState{path: join(st.path, st.sep, s.plain), sep: s.sep, pos: []int{i + 1},
+			path := join(st.path, st.sep, s.plain)
+			if hasLetter(s.plain) {
+				if real := g.onDisk(path, nameOnDisk); real != "" {
+					path = join(st.path, st.sep, real)
+				}
+			}
+			g.helper(gp, globState{path: path, sep: s.sep, pos: []int{i + 1}, fold: st.fold,
 				ancestors: st.ancestors})
 		}
 		return
@@ -335,7 +345,14 @@ func (g *globber) helper(gp globPattern, st globState) {
 	if err != nil && len(entries) == 0 {
 		return
 	}
-	dotmatch := g.flags&fnmDotmatch != 0
+	if !st.fold {
+		g.onDisk(st.path, func(p string) string { st.fold = foldsCase(p); return "" })
+	}
+	flags := g.flags
+	if st.fold {
+		flags |= fnmCasefold
+	}
+	dotmatch := flags&fnmDotmatch != 0
 	names := make([]string, 0, len(entries)+1)
 	types := make(map[string]os.FileMode, len(entries)+1)
 	if !st.fromEntry && (!recursive || dotmatch) {
@@ -427,20 +444,39 @@ func (g *globber) helper(gp globPattern, st globState) {
 				addPos(s.sep, i, false)
 			case segBrace:
 				// the last component, matched per entry
-				if fnmatchBraceSeg(s.text, name, g.flags) {
+				if fnmatchBraceSeg(s.text, name, flags) {
 					addPos("", len(gp.segs), false)
 				}
 			default:
-				if fnmatchSeg(s.text, name, g.flags) {
+				if fnmatchSeg(s.text, name, flags) {
 					addPos(s.sep, i+1, false)
 				}
 			}
 		}
 		for _, n := range nexts {
 			g.helper(gp, globState{path: childPath, sep: n.sep, pos: n.pos, fromEntry: true,
-				endOnly: n.endOnly, ancestors: childAnc})
+				fold: st.fold, endOnly: n.endOnly, ancestors: childAnc})
 		}
 	}
+}
+
+// onDisk is f of path's place on the file system, "" in the program's bundle.
+func (g *globber) onDisk(path string, f func(string) string) string {
+	p := resolveOrbPath(g.mrb, g.fsPath(path))
+	if g.mrb != nil && rt.IsOrbVirtualPath(p) {
+		return ""
+	}
+	return f(p)
+}
+
+// hasLetter: s may be spelled in another case
+func hasLetter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i] | 0x20; s[i] >= 0x80 || c >= 'a' && c <= 'z' {
+			return true
+		}
+	}
+	return false
 }
 
 // matchEnd: the whole pattern matched path (if it is there)

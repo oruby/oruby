@@ -69,7 +69,7 @@ func tmpTrack(mrb *rt.MrbState, path string) {
 	if ok {
 		return
 	}
-	// one at_exit handler per state (Kernel#at_exit's list)
+	// one at_exit handler per state
 	cleanup := mrb.ProcNewCFunc(func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		tmpLiveMu.Lock()
 		paths := tmpLive[mrb]
@@ -80,13 +80,7 @@ func tmpTrack(mrb *rt.MrbState, path string) {
 		}
 		return mrb.NilValue()
 	})
-	list := mrb.GetGV("$__at_exit_list__")
-	if list.IsNil() {
-		l := mrb.AryNew()
-		mrb.SetGV("$__at_exit_list__", l.Value())
-		list = l.Value()
-	}
-	_, _ = rt.Funcall(mrb, list, "push", cleanup.Value())
+	atExit(mrb, cleanup)
 }
 
 func tmpUntrack(mrb *rt.MrbState, path string) {

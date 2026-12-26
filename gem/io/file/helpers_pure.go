@@ -37,3 +37,5 @@ func waitFlock(_ *rt.MrbState, d time.Duration) error {
 	time.Sleep(d)
 	return nil
 }
+
+func atExit(mrb *rt.MrbState, handler rt.RProc) { mrb.AtExit(handler) }
