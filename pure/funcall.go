@@ -273,7 +273,7 @@ func (mrb *MrbState) CallProcKw(p *RProc, self Value, args []Value, kw Value, bl
 	}
 	if p.symMid != 0 && blk == nil && len(args) > 0 && kw.IsNil() {
 		// &:name: the call its proc makes, without the proc's own frame
-		return mrb.symProcCall(p.symMid, args[0], args[1:])
+		return mrb.symProcCall(p.symMid, args[0], args[1:], nilValue, nil)
 	}
 	c := mrb.c
 	saved := c.ci

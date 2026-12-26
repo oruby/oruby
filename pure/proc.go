@@ -474,11 +474,15 @@ func (mrb *MrbState) symbolProc(mid MrbSym) *RProc {
 
 func (mrb *MrbState) newSymbolProc(mid MrbSym) *RProc {
 	p := mrb.ProcNewFunc(func(mrb *MrbState, self Value) Value {
-		args := mrb.GetArgs()
+		args, kw := mrb.positionalArgs(), mrb.KeywordArgsValue()
 		if len(args) == 0 {
 			return mrb.Raise(mrb.argumentError, "no receiver given")
 		}
-		v, err := mrb.symProcCall(mid, args[0], args[1:])
+		var blk *RProc
+		if b := mrb.iterBlock(); b.Type() == MrbTTProc {
+			blk = b.proc()
+		}
+		v, err := mrb.symProcCall(mid, args[0], args[1:], kw, blk)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -491,7 +495,7 @@ func (mrb *MrbState) newSymbolProc(mid MrbSym) *RProc {
 // symProcCall is what &:mid does with its arguments: recv.mid(*args), a
 // call from outside, so a private or protected method raises as for
 // public_send (unless a Ruby method_missing takes it).
-func (mrb *MrbState) symProcCall(mid MrbSym, recv Value, args []Value) (Value, error) {
+func (mrb *MrbState) symProcCall(mid MrbSym, recv Value, args []Value, kw Value, blk *RProc) (Value, error) {
 	m, owner := mrb.FindMethod(mrb.ClassOf(recv), mid)
 	if m.Defined() && m.Vis != VisPublic {
 		if mm, _ := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing); mm.Defined() && mm.rubyCode() {
@@ -504,7 +508,7 @@ func (mrb *MrbState) symProcCall(mid MrbSym, recv Value, args []Value) (Value, e
 			return nilValue, mrb.errorf(mrb.noMethodError, "%s method '%s' called for %s", what, mrb.Name(mid), mrb.describeForError(recv))
 		}
 	}
-	return mrb.callFoundMethod(recv, mid, m, owner, args, nil)
+	return mrb.callFoundMethodKw(recv, mid, m, owner, args, kw, blk)
 }
 
 // CallProcUnder calls p with a different self and target class (the

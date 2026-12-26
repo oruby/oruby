@@ -1114,6 +1114,15 @@ func (mrb *MrbState) initArray() {
 		if len(args) == 0 && blk.Type() != MrbTTProc && self.Type() == MrbTTArray {
 			return IntValue(int64(len(self.ary().a)))
 		}
+		if len(args) == 0 && blk.Type() != MrbTTProc && self.Type() == MrbTTRange {
+			// Port of: range.c (range_count)
+			switch r := self.rng(); {
+			case r.beg.IsNil() || r.end.IsNil():
+				return FloatValue(math.Inf(1))
+			case r.beg.IsInteger() && r.end.IsInteger():
+				return rangeSize(mrb, self)
+			}
+		}
 		var n int64
 		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
 			ea := mrb.GetArgs()

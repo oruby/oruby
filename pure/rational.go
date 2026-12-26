@@ -80,7 +80,7 @@ func (mrb *MrbState) toRatArg(v Value) (*big.Rat, error) {
 		return r, nil
 	}
 	if v.Type() == MrbTTFloat {
-		return nil, mrb.errorf(mrb.floatDomainError, "Infinity or NaN")
+		return nil, mrb.errorf(mrb.floatDomainError, "%s", FloatToS(v.Float()))
 	}
 	return nil, mrb.errorf(mrb.typeError, "can't convert %s into Rational", mrb.typeNameForError(v))
 }
@@ -120,7 +120,7 @@ func (mrb *MrbState) initRational() {
 	mrb.DefineMethodV(mrb.floatClass, "to_r", func(mrb *MrbState, self Value) Value {
 		r, ok := mrb.toRat(self)
 		if !ok {
-			return mrb.Raise(mrb.floatDomainError, "Infinity or NaN")
+			return mrb.Raise(mrb.floatDomainError, FloatToS(self.Float()))
 		}
 		return mrb.rationalValue(r)
 	}, ArgsNone())

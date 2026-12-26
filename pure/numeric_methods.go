@@ -237,7 +237,7 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(ic, "abs", func(mrb *MrbState, self Value) Value {
 		return mrb.bigValue(new(big.Int).Abs(toBig(self)))
 	}, ArgsNone())
-	mrb.DefineMethodV(ic, "round", func(mrb *MrbState, self Value) Value { return intRound(mrb, self, 0) }, ArgsOpt(1))
+	mrb.DefineMethodV(ic, "round", func(mrb *MrbState, self Value) Value { return intRound(mrb, self, 0) }, ArgsOpt(1)|ArgsKey(1, false))
 	mrb.DefineMethodV(ic, "floor", func(mrb *MrbState, self Value) Value { return intRound(mrb, self, -1) }, ArgsOpt(1))
 	mrb.DefineMethodV(ic, "ceil", func(mrb *MrbState, self Value) Value { return intRound(mrb, self, 1) }, ArgsOpt(1))
 
@@ -268,6 +268,23 @@ func (mrb *MrbState) initNumeric() {
 		}
 		return mrb.floatRound(self, "round")
 	}, ArgsOpt(1)|ArgsKey(1, false))
+	mrb.DefineMethodV(fc, "hash", func(mrb *MrbState, self Value) Value {
+		if self.Float() == 0 {
+			self = FloatValue(0) // -0.0 eql? 0.0
+		}
+		return objID(mrb, self)
+	}, ArgsNone())
+	// Numeric#remainder: x - y * (x / y).truncate
+	mrb.DefineMethodV(fc, "remainder", func(mrb *MrbState, self Value) Value {
+		y, err := mrb.floatArg(mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if y == 0 {
+			return mrb.Raise(mrb.zeroDivError, "divided by 0")
+		}
+		return FloatValue(math.Mod(self.Float(), y))
+	}, ArgsReq(1))
 	mrb.DefineMethodV(nc, "infinite?", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsNone())
 	mrb.DefineMethodV(nc, "finite?", func(mrb *MrbState, self Value) Value { return trueValue }, ArgsNone())
 	mrb.DefineMethodV(fc, "nan?", func(mrb *MrbState, self Value) Value { return BoolValue(math.IsNaN(self.Float())) }, ArgsNone())
@@ -287,24 +304,18 @@ func (mrb *MrbState) initNumeric() {
 	}, ArgsNone())
 	mrb.DefineMethodV(fc, "-@", func(mrb *MrbState, self Value) Value { return FloatValue(-self.Float()) }, ArgsNone())
 	mrb.DefineMethodV(fc, "%", func(mrb *MrbState, self Value) Value {
-		x, y := self.Float(), mrb.GetArgsFirst().Float()
-		m := math.Mod(x, y)
-		if m != 0 && (m < 0) != (y < 0) {
-			m += y
+		y, err := mrb.floatArg(mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
-		return FloatValue(m)
+		return mrb.floatMod(self.Float(), y)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(fc, "**", func(mrb *MrbState, self Value) Value {
-		x, y := self.Float(), 0.0
-		switch o := mrb.GetArgsFirst(); o.Type() {
-		case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
-			y = numToF(o)
-		case MrbTTRational:
-			y = mrb.ratFloat(o)
-		default:
-			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Float", mrb.typeNameForError(o))
+		y, err := mrb.floatArg(mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
-		return mrb.floatPow(x, y)
+		return mrb.floatPow(self.Float(), y)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(fc, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
@@ -399,12 +410,7 @@ func intMod(mrb *MrbState, self Value) Value {
 		return IntValue(m)
 	}
 	if y.IsFloat() {
-		x, f := numToF(self), y.Float()
-		m := math.Mod(x, f)
-		if m != 0 && (m < 0) != (f < 0) {
-			m += f
-		}
-		return FloatValue(m)
+		return mrb.floatMod(numToF(self), y.Float())
 	}
 	yb := toBig(y)
 	if yb == nil {
@@ -450,6 +456,29 @@ func intDivmod(mrb *MrbState, self Value) Value {
 		m.Add(m, yb)
 	}
 	return mrb.aryValue([]Value{mrb.bigValue(q), mrb.bigValue(m)})
+}
+
+// floatArg is a number o as the other operand of a Float.
+func (mrb *MrbState) floatArg(o Value) (float64, error) {
+	switch o.Type() {
+	case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
+		return numToF(o), nil
+	case MrbTTRational:
+		return mrb.ratFloat(o), nil
+	}
+	return 0, mrb.errorf(mrb.typeError, "%s can't be coerced into Float", mrb.typeNameForError(o))
+}
+
+// floatMod is x % y with y's sign (flodivmod_mod); as of 4.1 zero raises.
+func (mrb *MrbState) floatMod(x, y float64) Value {
+	if y == 0 {
+		return mrb.Raise(mrb.zeroDivError, "divided by 0")
+	}
+	m := math.Mod(x, y)
+	if m != 0 && (m < 0) != (y < 0) {
+		m += y
+	}
+	return FloatValue(m)
 }
 
 // floatDivmod is flodivmod: [the floored quotient as an Integer, the
@@ -607,7 +636,14 @@ func intToS(mrb *MrbState, self Value) Value {
 func floatToI(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Trunc(self.Float())) }
 
 func intRound(mrb *MrbState, self Value, mode int) Value {
-	a := mrb.GetArgs()
+	a := mrb.positionalArgs()
+	half := "up"
+	if kw := mrb.KeywordArgsValue(); mode == 0 && kw.IsHash() {
+		var err error
+		if half, err = mrb.roundHalf(kw); err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
 	if len(a) == 0 {
 		return self
 	}
@@ -635,10 +671,10 @@ func intRound(mrb *MrbState, self Value, mode int) Value {
 		if x.Sign() > 0 {
 			q.Add(q, big.NewInt(1))
 		}
-	default: // round half away from zero
+	default: // round half away from zero, unless half: says otherwise
 		absR := new(big.Int).Abs(r)
 		absR.Lsh(absR, 1)
-		if absR.Cmp(pow) >= 0 {
+		if c := absR.Cmp(pow); c > 0 || c == 0 && (half == "up" || half == "even" && q.Bit(0) == 1) {
 			if x.Sign() >= 0 {
 				q.Add(q, big.NewInt(1))
 			} else {
@@ -766,19 +802,29 @@ func (mrb *MrbState) stepLimit(self, to Value, round func(float64) float64) (int
 	return 0, false
 }
 
+// roundHalf is the half: of round's keywords kw: up, even or down.
+func (mrb *MrbState) roundHalf(kw Value) (string, error) {
+	switch h := mrb.String(mrb.HashGet(kw, SymbolValue(mrb.Intern("half")))); h {
+	case "":
+		return "up", nil
+	case "up", "even", "down":
+		return h, nil
+	default:
+		return "", mrb.errorf(mrb.argumentError, "invalid rounding mode: %s", h)
+	}
+}
+
 // floatRound is Float#floor, #ceil and #round (mode) with ndigits and, for
 // round, half:. Port of: numeric.c (flo_floor, flo_ceil, flo_round) of MRI 4.1.
 func (mrb *MrbState) floatRound(self Value, mode string) Value {
 	x := self.Float()
 	if kw := mrb.KeywordArgsValue(); mode == "round" && kw.IsHash() {
-		switch h := mrb.HashGet(kw, SymbolValue(mrb.Intern("half"))); mrb.String(h) {
-		case "", "up":
-		case "even":
-			mode = "even"
-		case "down":
-			mode = "down"
-		default:
-			return mrb.Raisef(mrb.argumentError, "invalid rounding mode: %s", mrb.String(h))
+		h, err := mrb.roundHalf(kw)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if h != "up" {
+			mode = h
 		}
 	}
 	whole := func(x float64) float64 {

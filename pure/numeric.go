@@ -150,6 +150,34 @@ func numToF(v Value) float64 {
 	return v.Float()
 }
 
+// intFloatCompare is x op y for an Integer and a Float by their exact values
+// (rb_integer_float_cmp): 2**53 + 1 is not 9007199254740992.0.
+func intFloatCompare(op Opcode, x, y Value) bool {
+	c := 0
+	if y.IsFloat() {
+		if math.IsNaN(y.Float()) {
+			return false
+		}
+		c = new(big.Float).SetInt(toBig(x)).Cmp(big.NewFloat(y.Float()))
+	} else {
+		if math.IsNaN(x.Float()) {
+			return false
+		}
+		c = big.NewFloat(x.Float()).Cmp(new(big.Float).SetInt(toBig(y)))
+	}
+	switch op {
+	case OpEQ:
+		return c == 0
+	case OpLT:
+		return c < 0
+	case OpLE:
+		return c <= 0
+	case OpGT:
+		return c > 0
+	}
+	return c >= 0
+}
+
 func (mrb *MrbState) numCompare(op Opcode, x, y Value) (Value, bool) {
 	saved := mrb.bopRedefined
 	mrb.bopRedefined = false
@@ -174,8 +202,8 @@ func (mrb *MrbState) numCompare(op Opcode, x, y Value) (Value, bool) {
 		}
 	}
 	if x.Type() == MrbTTBigInt || y.Type() == MrbTTBigInt {
-		if x.IsFloat() || y.IsFloat() {
-			return mrb.numCompare(op, FloatValue(numToF(x)), FloatValue(numToF(y)))
+		if x.IsFloat() && y.IsInteger() || x.IsInteger() && y.IsFloat() {
+			return BoolValue(intFloatCompare(op, x, y)), true
 		}
 	}
 	return nilValue, false

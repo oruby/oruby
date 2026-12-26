@@ -71,22 +71,13 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 		y := mrb.allocObject(yielderCls)
 		_ = mrb.SetIV(y, "@blk", blk)
 		stopped := false
-		var stopErr error
-		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
+		if err := mrb.enumEach(d.src, func(args []Value) (bool, error) {
 			if stopped {
-				return mrb.Raise(mrb.stopIteration, "iteration reached an end")
+				return false, nil
 			}
-			args := mrb.GetArgs()
 			var err error
 			if d.step != nil {
-				var stop bool
-				stop, err = d.step(mrb, y, args)
-				if stop {
-					stopped = true
-					if err == nil {
-						return mrb.Raise(mrb.stopIteration, "iteration reached an end")
-					}
-				}
+				stopped, err = d.step(mrb, y, args)
 			} else if d.fn != nil {
 				callArgs := make([]Value, 1, 1+len(args))
 				callArgs[0] = y
@@ -95,17 +86,8 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 			} else {
 				err = yieldArgs(y, args)
 			}
-			if err != nil {
-				stopErr = err
-				return mrb.RaiseError(err)
-			}
-			return nilValue
-		})
-		_, err := mrb.FuncallArgv(d.src, mrb.Intern("each"), nil, cb)
-		if err != nil {
-			if re, ok := err.(*RubyError); ok && re.exc != nil && mrb.IsKindOf(re.Exception(), mrb.stopIteration) && stopped && stopErr == nil {
-				return self
-			}
+			return !stopped, err
+		}); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return self

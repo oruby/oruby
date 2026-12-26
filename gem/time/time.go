@@ -287,7 +287,7 @@ func timeCreate(mrb *rt.MrbState, a []rt.Value, loc *time.Location) (time.Time, 
 		if m == 0 {
 			m = 1
 		} else if m < 0 || m > 12 {
-			return time.Time{}, rt.EArgumentError("month out of range")
+			return time.Time{}, rt.EArgumentError(monthRange)
 		}
 	}
 

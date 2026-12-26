@@ -1301,6 +1301,15 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs[ra] = mrb.makeProc(fs.ci, fs.irep.Reps[b], flags, in.op() == OpBLOCK && cc == 1).Value()
 			case OpRANGE_INC, OpRANGE_EXC:
 				ra := int(in.a())
+				if !fs.regs[ra].IsInt() || !fs.regs[ra+1].IsInt() {
+					fs.ci.pc = pc + 1
+					err := mrb.rangeCheck(fs.regs[ra], fs.regs[ra+1])
+					fs.regs = fs.c.stack[fs.ci.base:] // <=> may have run Ruby code
+					if err != nil {
+						mrb.exc = mrb.errExc(err)
+						goto raise
+					}
+				}
 				fs.regs[ra] = mrb.RangeNew(fs.regs[ra], fs.regs[ra+1], in.op() == OpRANGE_EXC)
 			case OpOCLASS:
 				ra := int(in.a())

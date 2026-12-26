@@ -12,12 +12,32 @@ func (mrb *MrbState) initRange() {
 	rc := mrb.rangeClass
 	mrb.DefineClassMethodV(rc, "new", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
+		if self.Type() == MrbTTClass && self.class() != rc { // a subclass may have its own initialize
+			obj := mrb.allocObject(self.class())
+			var blk *RProc
+			if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
+				blk = b.proc()
+			}
+			if _, err := mrb.FuncallArgv(obj, mrb.Intern("initialize"), a, blk); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return obj
+		}
+		if len(a) < 2 || len(a) > 3 {
+			return mrb.RaiseError(mrb.argnumErrorRange(len(a), 2, 3))
+		}
 		excl := len(a) > 2 && a[2].Truthy()
+		if err := mrb.rangeCheck(a[0], a[1]); err != nil {
+			return mrb.RaiseError(err)
+		}
 		return mrb.RangeNew(a[0], a[1], excl)
-	}, ArgsArg(2, 1))
+	}, ArgsAny())
 	mrb.DefineMethodV(rc, "initialize", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		if self.Type() == MrbTTRange {
+			if err := mrb.rangeCheck(a[0], a[1]); err != nil {
+				return mrb.RaiseError(err)
+			}
 			r := self.rng()
 			r.beg = a[0]
 			r.end = a[1]
@@ -170,8 +190,8 @@ func (mrb *MrbState) initRange() {
 		}
 		return self
 	}, ArgsNone())
-	mrb.DefineMethodV(rc, "include?", rangeInclude, ArgsReq(1))
-	mrb.DefineMethodV(rc, "member?", rangeInclude, ArgsReq(1))
+	mrb.DefineMethodV(rc, "include?", rangeMember, ArgsReq(1))
+	mrb.DefineMethodV(rc, "member?", rangeMember, ArgsReq(1))
 	mrb.DefineMethodV(rc, "cover?", rangeCover, ArgsReq(1))
 	mrb.DefineMethodV(rc, "===", rangeInclude, ArgsReq(1))
 	inspect := func(mrb *MrbState, self Value) Value {
@@ -181,16 +201,33 @@ func (mrb *MrbState) initRange() {
 			dots = "..."
 		}
 		b, e := "", ""
-		if !r.beg.IsNil() {
+		both := r.beg.IsNil() && r.end.IsNil() // nil..nil
+		if !r.beg.IsNil() || both {
 			b = mrb.inspectString(r.beg)
 		}
-		if !r.end.IsNil() {
+		if !r.end.IsNil() || both {
 			e = mrb.inspectString(r.end)
 		}
 		return mrb.StrNew(b + dots + e)
 	}
 	mrb.DefineMethodV(rc, "inspect", inspect, ArgsNone())
-	mrb.DefineMethodV(rc, "to_s", inspect, ArgsNone())
+	mrb.DefineMethodV(rc, "to_s", func(mrb *MrbState, self Value) Value {
+		r := self.rng()
+		dots := ".."
+		if r.excl {
+			dots = "..."
+		}
+		out := mrb.StrNew("")
+		for i, v := range []Value{r.beg, r.end} {
+			if i == 1 {
+				out.str().b = append(out.str().b, dots...)
+			}
+			if err := mrb.strCatValue(out.str(), v); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return out
+	}, ArgsNone())
 	mrb.DefineMethodV(rc, "__num_to_a", rangeNumToA, ArgsNone())
 	mrb.DefineMethodV(rc, "size", rangeSize, ArgsNone())
 }
@@ -379,6 +416,45 @@ func rangeCover(mrb *MrbState, self Value) Value {
 		return BoolValue(c < 0 || c == 0 && !r.excl)
 	}
 	return falseValue
+}
+
+// Port of: range.c (range_include) of MRI 4.1: numbers and Times by their
+// ends, Strings and other objects by walking the Range.
+func rangeMember(mrb *MrbState, self Value) Value {
+	r, v := self.rng(), mrb.GetArgsFirst()
+	linear := func(e Value) bool {
+		return e.IsInteger() || e.IsFloat() || !e.Immediate() && e.Type() != MrbTTString &&
+			(mrb.ObjIsKindOf(e, mrb.numericClass) || mrb.ObjIsKindOf(e, mrb.ClassGet("Time")) || mrb.RespondTo(e, mrb.Intern("to_int")))
+	}
+	if linear(r.beg) || linear(r.end) || r.beg.IsNil() && r.end.IsNil() {
+		return rangeInclude(mrb, self)
+	}
+	if r.beg.IsNil() || r.end.IsNil() {
+		return mrb.Raise(mrb.typeError, "cannot determine inclusion in beginless/endless ranges")
+	}
+	if r.beg.Type() == MrbTTString && r.end.Type() == MrbTTString {
+		if v.Type() != MrbTTString {
+			if !mrb.RespondTo(v, mrb.Intern("to_str")) {
+				return falseValue
+			}
+			var err error
+			if v, err = mrb.convertType(v, MrbTTString, "String", "to_str"); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		if b, e, s := r.beg.str().b, r.end.str().b, v.str().b; len(b) == 1 && len(e) == 1 && b[0] < 0x80 && e[0] < 0x80 {
+			return BoolValue(len(s) == 1 && b[0] <= s[0] && (s[0] < e[0] || s[0] == e[0] && !r.excl))
+		}
+	}
+	found := false
+	if err := mrb.enumEachFast(self, nilValue, func(ea []Value) (bool, error) {
+		eq, err := mrb.eqValue(mrb.enumSvalue(ea), v)
+		found = err == nil && eq.Truthy()
+		return !found, err
+	}); err != nil {
+		return mrb.RaiseError(err)
+	}
+	return BoolValue(found)
 }
 
 func rangeInclude(mrb *MrbState, self Value) Value {

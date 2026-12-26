@@ -70,3 +70,4 @@ string bitwise_xor: missing check
 string crypt: missing check
 symbol all_symbols: missing check
 hash_hard default_proc: merge does not copy default_proc
+symbol_hard =~: string raises TypeError

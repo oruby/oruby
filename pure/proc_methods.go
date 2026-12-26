@@ -60,11 +60,15 @@ func (mrb *MrbState) initProc() {
 		mrb.DataSetInterface(obj, mrb.procBinding(self.proc()))
 		return obj
 	}, ArgsNone())
-	mrb.DefineMethodV(pc, "lambda?", func(mrb *MrbState, self Value) Value { return BoolValue(self.proc().strict()) }, ArgsNone())
+	mrb.DefineMethodV(pc, "lambda?", func(mrb *MrbState, self Value) Value {
+		return BoolValue(self.proc().strict() || self.proc().symMid != 0)
+	}, ArgsNone())
 	mrb.DefineMethodV(pc, "arity", func(mrb *MrbState, self Value) Value {
 		p := self.proc()
 		var a MrbAspec
 		switch {
+		case p.symMid != 0:
+			return IntValue(-2)
 		case p.aot != nil && p.aot.sig.Known:
 			a = MrbAspec(p.aot.sig.Aspec)
 		case p.irep != nil && len(p.irep.Iseq) >= 4 && Opcode(p.irep.Iseq[0]) == OpENTER:
@@ -95,6 +99,10 @@ func (mrb *MrbState) initProc() {
 	mrb.DefineMethodV(pc, "parameters", func(mrb *MrbState, self Value) Value {
 		p := self.proc()
 		var out Value
+		if p.symMid != 0 {
+			pair := func(kind string) Value { return mrb.aryValue([]Value{SymbolValue(mrb.Intern(kind))}) }
+			return mrb.aryValue([]Value{pair("req"), pair("rest")})
+		}
 		if p.aot != nil && p.aot.sig.Known {
 			out = aotParameters(mrb, p.aot.sig.Params)
 		} else if m, ok := procMethod(mrb, p); ok {

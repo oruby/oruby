@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -170,7 +171,10 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "+", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTString {
-			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(o))
+			var err error
+			if o, err = mrb.convertType(o, MrbTTString, "String", "to_str"); err != nil {
+				return mrb.RaiseError(err)
+			}
 		}
 		enc, err := mrb.strCheck(self.str(), o.str())
 		if err != nil {
@@ -431,6 +435,9 @@ func (mrb *MrbState) initString() {
 	}
 	mrb.DefineMethodV(sc, "chomp", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
+		if len(args) > 0 && args[0].IsNil() {
+			return mrb.strDerive(self, self.str().b)
+		}
 		hasSep := len(args) > 0 && !args[0].IsNil()
 		var sep []byte
 		if hasSep {
@@ -451,6 +458,9 @@ func (mrb *MrbState) initString() {
 			return mrb.RaiseError(err)
 		}
 		args := mrb.GetArgs()
+		if len(args) > 0 && args[0].IsNil() {
+			return nilValue
+		}
 		hasSep := len(args) > 0 && !args[0].IsNil()
 		var sep []byte
 		if hasSep {
@@ -744,6 +754,17 @@ func (mrb *MrbState) initString() {
 				return mrb.RaiseError(err)
 			}
 		}
+		if len(a) == 2 && !(a[0].IsInt() && a[1].IsInt()) || len(a) == 1 && !a[0].IsInt() && a[0].Type() != MrbTTRange && a[0].Type() != MrbTTString {
+			ix := make([]Value, len(a))
+			for i, v := range a {
+				n, err := mrb.implicitInt(v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				ix[i] = IntValue(n)
+			}
+			a = ix
+		}
 		if StrBinary(self) && !strWide(self.str().flags) {
 			b := self.str().b
 			enc := self.str().flags & strEncodingMask
@@ -871,25 +892,49 @@ func (mrb *MrbState) initString() {
 	strCapitalize := func(s string) string {
 		r := []rune(strings.ToLower(s))
 		if len(r) > 0 {
-			r = append([]rune(strings.ToUpper(string(r[0]))), r[1:]...)
+			first := []rune{unicode.ToTitle(r[0])}
+			if r[0] == 'ß' {
+				first = []rune("Ss")
+			}
+			r = append(first, r[1:]...)
 		}
 		return string(r)
 	}
+	// capitalized is self capitalized, with the options of upcase and downcase
+	capitalized := func(mrb *MrbState, self Value) (string, error) {
+		s, args := self.String(), mrb.GetArgs()
+		if len(args) == 0 {
+			return strCapitalize(s), nil
+		}
+		low, err := mrb.strCaseOpts(self, args, false)
+		if err != nil || len(low) == 0 {
+			return "", err
+		}
+		_, n := utf8.DecodeRune(low)
+		first, err := mrb.strCaseOpts(mrb.strDerive(self, low[:n]), args, true)
+		return string(first) + string(low[n:]), err
+	}
 	mrb.DefineMethodV(sc, "capitalize", func(mrb *MrbState, self Value) Value {
-		return mrb.StrNew(strCapitalize(self.String()))
-	}, ArgsNone())
+		s, err := capitalized(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.StrNew(s)
+	}, ArgsAny())
 	mrb.DefineMethodV(sc, "capitalize!", func(mrb *MrbState, self Value) Value {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		orig := self.String()
-		next := strCapitalize(orig)
-		if next == orig {
+		next, err := capitalized(mrb, self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if next == self.String() {
 			return nilValue
 		}
 		self.str().b = []byte(next)
 		return self
-	}, ArgsNone())
+	}, ArgsAny())
 	mrb.DefineMethodV(sc, "count", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 {

@@ -274,6 +274,12 @@ class FrozenError
 end
 
 class Range
+  alias __overlap? overlap?
+  def overlap?(other)
+    raise TypeError, "wrong argument type #{other.class} (expected Range)" unless Range === other
+    __overlap?(other)
+  end
+
   def max(n = nil, &block)
     b = self.begin
     e = self.end

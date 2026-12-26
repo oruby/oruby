@@ -142,6 +142,12 @@ func (mrb *MrbState) initIntegerExt() {
 			}
 			return v
 		}
+		if !args[0].IsInteger() {
+			return mrb.Raise(mrb.typeError, "Integer#pow() 2nd argument not allowed unless a 1st argument is integer")
+		}
+		if !args[1].IsInteger() {
+			return mrb.Raise(mrb.typeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers")
+		}
 		e, err := intArg(mrb, args[0])
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -151,7 +157,7 @@ func (mrb *MrbState) initIntegerExt() {
 			return mrb.RaiseError(err)
 		}
 		if e.Sign() < 0 {
-			return mrb.Raise(mrb.rangeError, "Integer#pow() 2nd argument not allowed to be negative when 3rd argument specified")
+			return mrb.Raise(mrb.rangeError, "Integer#pow() 1st argument cannot be negative when 2nd argument specified")
 		}
 		if m.Sign() == 0 {
 			return mrb.Raise(mrb.zeroDivError, "divided by 0")

@@ -15,7 +15,21 @@ func (mrb *MrbState) RangeNew(beg, end Value, excl bool) Value {
 	r := &RRange{beg: beg, end: end, excl: excl}
 	r.tt = MrbTTRange
 	r.setClass(mrb.rangeClass)
+	r.frozen = true // Range literals and Range.new; not a subclass's
 	return mrb.registerObj(&r.RBasic)
+}
+
+// rangeCheck is range_init's test: ends that do not compare make no Range.
+func (mrb *MrbState) rangeCheck(beg, end Value) error {
+	if beg.IsInt() && end.IsInt() || beg.IsNil() || end.IsNil() ||
+		beg.Type() == MrbTTString && end.Type() == MrbTTString {
+		return nil
+	}
+	v, err := mrb.FuncallArgv(beg, mrb.sym.cmp, []Value{end}, nil)
+	if err == nil && v.IsNil() {
+		err = mrb.errorf(mrb.argumentError, "bad value for range")
+	}
+	return err
 }
 
 func (r *RRange) Begin() Value    { return r.beg }

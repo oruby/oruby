@@ -3,6 +3,7 @@
 package time
 
 import (
+	"math"
 	"math/big"
 	"strings"
 	"time"
@@ -12,9 +13,129 @@ import (
 	"github.com/oruby/oruby/rt"
 )
 
+const monthRange = "mon out of range"
+
+// timeAtFull is Time.at(time or seconds, sub = 0, unit = :microsecond, in: nil).
+func timeAtFull(mrb *rt.MrbState, self rt.Value) rt.Value {
+	args := argSlice(mrb.GetArgs())
+	var loc *time.Location
+	if kw := mrb.KeywordArgsValue(); kw.IsHash() {
+		args = args[:len(args)-1]
+		if z := mrb.HashGet(kw, mrb.SymbolValue(mrb.Intern("in"))); !z.IsNil() {
+			var err error
+			if loc, err = zoneLocation(mrb, z); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+	}
+	if len(args) == 0 || len(args) > 3 {
+		return mrb.RaiseError(rt.EArgumentError("wrong number of arguments (given %d, expected 1..3)", len(args)))
+	}
+	tm, err := getTimeCheck(mrb, args[0])
+	isTime := err == nil
+	if !isTime {
+		sec, ns, err := secondsOf(mrb, args[0])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		tm = time.Unix(sec, ns)
+	}
+	if len(args) > 1 {
+		unit, name := int64(1000), "microsecond"
+		if len(args) > 2 {
+			name = mrb.String(args[2])
+		}
+		switch name {
+		case "millisecond":
+			unit = 1_000_000
+		case "usec", "microsecond":
+		case "nsec", "nanosecond":
+			unit = 1
+		default:
+			return mrb.RaiseError(rt.EArgumentError("unexpected unit: %s", name))
+		}
+		// sub is in units: whole ones, and the rest as a fraction of one
+		n, rest, err := secondsOf(mrb, args[1])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		perSec := 1_000_000_000 / unit
+		tm = tm.Add(time.Duration(n%perSec*unit + rest*unit/1_000_000_000))
+		tm = time.Unix(tm.Unix()+n/perSec, int64(tm.Nanosecond())).In(tm.Location())
+	}
+	if loc != nil {
+		tm = tm.In(loc)
+	}
+	return timeValue(mrb, self, tm)
+}
+
+// secondsOf is a number of seconds v as whole ones and nanoseconds (num_exact).
+func secondsOf(mrb *rt.MrbState, v rt.Value) (int64, int64, error) {
+	switch {
+	case v.IsInt():
+		return v.Int64(), 0, nil
+	case v.IsFloat():
+		f := v.Float64()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, 0, rt.EFloatDomainError("%s", mrb.String(v))
+		}
+		sec, ns := floatSecNsec(f)
+		return sec, ns, nil
+	case v.IsNil(), v.IsString(), !mrb.RespondTo(v, mrb.Intern("to_r")):
+		what := "nil"
+		if !v.IsNil() {
+			what = mrb.ClassOf(v).Name()
+		}
+		return 0, 0, rt.ETypeError("can't convert %s into an exact number", what)
+	}
+	sec, ns, err := exactSeconds(mrb, v)
+	return int64(sec), ns, err
+}
+
 // initMore defines Time#round, #floor, #ceil, #iso8601, #to_r, #subsec and
 // #deconstruct_keys. Port of: time.c of MRI 4.1.
 func initMore(mrb *rt.MrbState, t rt.RClass) {
+	t.DefineClassMethodV("at", timeAtFull, mrb.ArgsAny())
+	for _, name := range []string{"+", "-"} {
+		shared := timePlus
+		if name == "-" {
+			shared = timeMinus
+		}
+		t.DefineMethodV(name, func(mrb *rt.MrbState, self rt.Value) rt.Value {
+			v := mrb.GetArgsFirst()
+			if v.IsInt() || v.IsFloat() || v.IsNil() {
+				return shared(mrb, self)
+			}
+			if _, err := getTimeCheck(mrb, v); err == nil {
+				if name == "+" {
+					return mrb.RaiseError(rt.ETypeError("time + time?"))
+				}
+				return shared(mrb, self)
+			}
+			switch mrb.Data(v).(type) {
+			case time.Duration, *time.Duration:
+				return shared(mrb, self)
+			}
+			sec, ns, err := secondsOf(mrb, v)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if name == "-" {
+				sec, ns = -sec, -ns
+			}
+			tm := getTime(mrb, self)
+			return timeValue(mrb, self, time.Unix(tm.Unix()+sec, int64(tm.Nanosecond())+ns).In(tm.Location()))
+		}, mrb.ArgsReq(1))
+	}
+	for _, name := range []string{"utc", "gmtime"} {
+		t.DefineMethodV(name, func(mrb *rt.MrbState, self rt.Value) rt.Value {
+			// a UTC time may be frozen: nothing changes
+			if err := mrb.CheckFrozen(self); err != nil && getTime(mrb, self).Location() != time.UTC {
+				return mrb.RaiseError(err)
+			}
+			return timeUtc(mrb, self)
+		}, mrb.ArgsNone())
+	}
 	for _, name := range []string{"getlocal", "localtime"} {
 		t.DefineMethodV(name, func(mrb *rt.MrbState, self rt.Value) rt.Value {
 			tm := getTime(mrb, self)
@@ -28,6 +149,9 @@ func initMore(mrb *rt.MrbState, t rt.RClass) {
 				tm = tm.In(loc)
 			}
 			if name == "localtime" {
+				if err := mrb.CheckFrozen(self); err != nil {
+					return mrb.RaiseError(err)
+				}
 				setTime(mrb, self, tm)
 				return self
 			}

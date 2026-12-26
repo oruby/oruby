@@ -100,6 +100,9 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 }
 
 // fastCompare is the builtin path of OP_EQ/LT/LE/GT/GE (OP_CMP).
+// pastFloat reports an Integer a Float may not hold exactly.
+func pastFloat(i int64) bool { return i > 1<<53 || i < -1<<53 }
+
 func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 	if mrb.bopRedefined {
 		return nilValue, false
@@ -135,6 +138,8 @@ func (mrb *MrbState) fastCompare(op Opcode, x, y Value) (Value, bool) {
 		case OpGE:
 			r = a >= b
 		}
+	} else if x.IsInt() && pastFloat(x.Int()) || y.IsInt() && pastFloat(y.Int()) {
+		r = intFloatCompare(op, x, y)
 	} else {
 		a, b := x.Float(), y.Float()
 		switch op {

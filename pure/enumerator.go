@@ -1,6 +1,7 @@
 package pure
 
 import (
+	"math"
 	"math/big"
 	"slices"
 )
@@ -188,6 +189,36 @@ func (mrb *MrbState) initEnumerator() {
 				return IntValue(0)
 			}
 			return d.obj
+		case (d.mid == mrb.Intern("upto") || d.mid == mrb.Intern("downto")) && d.obj.IsInt() && len(d.args) > 0:
+			a, b := d.obj, d.args[0]
+			if !b.IsInteger() && !b.IsFloat() {
+				return nilValue
+			}
+			if b.IsFloat() {
+				f := b.Float()
+				if math.IsInf(f, 0) {
+					if f > 0 == (d.mid == mrb.Intern("upto")) {
+						return FloatValue(math.Inf(1))
+					}
+					return IntValue(0)
+				}
+				if d.mid == mrb.Intern("upto") {
+					f = math.Floor(f)
+				} else {
+					f = math.Ceil(f)
+				}
+				if b = mrb.floatToInt(f); mrb.exc != nil {
+					return nilValue
+				}
+			}
+			if d.mid == mrb.Intern("downto") {
+				a, b = b, a
+			}
+			n := new(big.Int).Sub(toBig(b), toBig(a))
+			if n.Add(n, big.NewInt(1)); n.Sign() < 0 {
+				return IntValue(0)
+			}
+			return mrb.IntValueBig(n)
 		case combinations[d.mid] != 0 && d.obj.Type() == MrbTTArray && len(d.args) > 0 && d.args[0].IsInt():
 			return mrb.IntValueBig(combinationCount(combinations[d.mid], int64(len(d.obj.ary().a)), d.args[0].Int()))
 		case d.mid == mrb.Intern("find_index") && len(d.args) > 0:

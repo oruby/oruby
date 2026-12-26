@@ -681,6 +681,9 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		}
 		return a, nil
 	case AotOpRangeNew:
+		if err := mrb.rangeCheck(a, b); err != nil {
+			return nilValue, err
+		}
 		return mrb.RangeNew(a, b, c.Truthy()), nil
 	case AotOpIntern:
 		if a.Type() != MrbTTString {
