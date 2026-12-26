@@ -122,7 +122,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@__oruby_moved");
   (void)mrb_intern_lit(mrb, "@__oruby_oflags");
   (void)mrb_intern_lit(mrb, "@__oruby_path");
-  (void)mrb_intern_lit(mrb, "@__oruby_popen_bin");
   (void)mrb_intern_lit(mrb, "@__oruby_ractor_locals");
   (void)mrb_intern_lit(mrb, "@__oruby_relit");
   (void)mrb_intern_lit(mrb, "@__oruby_site");

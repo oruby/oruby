@@ -648,6 +648,7 @@ func init() {
 		basicSock.DefineMethod("close_read", closeHalf(true), mrb.ArgsNone())
 		basicSock.DefineMethod("close_write", closeHalf(false), mrb.ArgsNone())
 		basicSock.DefineMethod("syswrite", writeFn, mrb.ArgsReq(1))
+		basicSock.DefineMethod("__oruby_go_syswrite", writeFn, mrb.ArgsReq(1)) // IO.copy_stream's
 		basicSock.DefineMethod("puts", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			s := getSock(self)
 			if s == nil || s.closed || s.conn == nil {

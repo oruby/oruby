@@ -249,6 +249,8 @@ class IO
     io.stat.file?
   rescue IOError, SystemCallError
     true # the Go copy raises what MRI does about it
+  rescue ArgumentError
+    false # no #stat: pure's sockets
   end
 
   # as MRI's copy_stream_body: an object that is no IO, String or #to_path

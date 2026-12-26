@@ -257,6 +257,19 @@ func resolveStreamArg(mrb *rt.MrbState, v rt.Value) (rt.Value, error) {
 	return v, nil
 }
 
+// methodWriter writes with v's own #write.
+type methodWriter struct {
+	mrb *rt.MrbState
+	v   rt.Value
+}
+
+func (w methodWriter) Write(b []byte) (int, error) {
+	if _, err := rt.Funcall(w.mrb, w.v, "write", w.mrb.StrNew(string(b))); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
 func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	from := args.Item(0)
@@ -269,8 +282,11 @@ func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if err := wbufFlush(mrb, v); err != nil {
 				return mrb.RaiseError(mapWriteErr(err))
 			}
-			if rt.Pure { // and what was read ahead goes back
-				rbufDrop(mrb, v)
+			// and what was read ahead goes back; a socket or pipe keeps it
+			if s, ok := mrb.Data(v).(io.Seeker); ok {
+				if _, err := s.Seek(0, io.SeekCurrent); err == nil {
+					rbufDrop(mrb, v)
+				}
 			}
 		}
 	}
@@ -345,6 +361,9 @@ func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 
+	if _, ok := dest.(io.Writer); rt.Pure && !ok && !toResolved.IsString() {
+		dest = methodWriter{mrb, toResolved} // pure's sockets
+	}
 	writer, ok := dest.(io.Writer)
 	if !ok || writer == nil {
 		_ = closeStream(dest, toResolved.IsString())
