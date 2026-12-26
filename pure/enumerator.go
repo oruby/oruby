@@ -1,6 +1,9 @@
 package pure
 
-import "slices"
+import (
+	"math/big"
+	"slices"
+)
 
 type enumeratorData struct {
 	obj  Value
@@ -158,6 +161,8 @@ func (mrb *MrbState) initEnumerator() {
 		"select!", "filter!", "reject!", "map!", "collect!", "delete_if", "keep_if", "each_with_object"} {
 		sizeOfEach[mrb.Intern(name)] = true
 	}
+	combinations := map[MrbSym]byte{mrb.Intern("combination"): 'c', mrb.Intern("permutation"): 'p',
+		mrb.Intern("repeated_combination"): 'C', mrb.Intern("repeated_permutation"): 'P'}
 	enumCls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
 		d := getEnum(self)
 		switch {
@@ -183,6 +188,8 @@ func (mrb *MrbState) initEnumerator() {
 				return IntValue(0)
 			}
 			return d.obj
+		case combinations[d.mid] != 0 && d.obj.Type() == MrbTTArray && len(d.args) > 0 && d.args[0].IsInt():
+			return mrb.IntValueBig(combinationCount(combinations[d.mid], int64(len(d.obj.ary().a)), d.args[0].Int()))
 		case d.mid == mrb.Intern("find_index") && len(d.args) > 0:
 			return nilValue
 		case sizeOfEach[d.mid]:
@@ -358,4 +365,28 @@ func (mrb *MrbState) initEnumerator() {
 	enumWithoutBlock(mrb.integerClass, true, "times", "upto", "downto")
 	enumWithoutBlock(mrb.rangeClass, true, "each")
 	mrb.initEnumeratorLazy(enumCls, yielderCls)
+}
+
+// combinationCount is how many Arrays Array#combination (kind c),
+// #permutation (p) and their repeated_ forms (C, P) yield for n elements
+// taken k at a time (rb_ary_combination_size and the others).
+func combinationCount(kind byte, n, k int64) *big.Int {
+	zero := new(big.Int)
+	switch {
+	case k < 0:
+		return zero
+	case k == 0:
+		return big.NewInt(1)
+	case kind == 'P':
+		return zero.Exp(big.NewInt(n), big.NewInt(k), nil)
+	case n == 0:
+		return zero
+	case kind == 'C':
+		return zero.Binomial(n+k-1, k)
+	case k > n:
+		return zero
+	case kind == 'c':
+		return zero.Binomial(n, k)
+	}
+	return zero.MulRange(n-k+1, n)
 }

@@ -789,11 +789,22 @@ func (mrb *MrbState) initArray() {
 		if o.Type() != MrbTTArray {
 			return falseValue
 		}
-		x, y := self.ary().a, o.ary().a
-		if len(x) != len(y) {
+		if self.Identical(o) {
+			return trueValue
+		}
+		if len(self.ary().a) != len(o.ary().a) {
 			return falseValue
 		}
-		for i := range x {
+		if mrb.eqEnter(self, o) {
+			return trueValue
+		}
+		defer mrb.eqLeave()
+		// both are read again each step: == may be Ruby code that changes them
+		for i := 0; i < len(self.ary().a); i++ {
+			x, y := self.ary().a, o.ary().a
+			if len(x) != len(y) {
+				return falseValue
+			}
 			v, err := mrb.eqValue(x[i], y[i])
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -1065,8 +1076,7 @@ func (mrb *MrbState) initArray() {
 		args := mrb.GetArgs()
 		blk := mrb.iterBlock()
 		count := 0
-		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
-			ea := mrb.GetArgs()
+		if err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
 			var item Value
 			if len(ea) == 1 {
 				item = ea[0]
@@ -1077,13 +1087,13 @@ func (mrb *MrbState) initArray() {
 			if len(args) > 0 {
 				r, err := mrb.Funcall(args[0], "===", item)
 				if err != nil {
-					return mrb.RaiseError(err)
+					return false, err
 				}
 				match = r.Truthy()
 			} else if blk.Type() == MrbTTProc {
 				r, err := mrb.Yield(blk, ea...)
 				if err != nil {
-					return mrb.RaiseError(err)
+					return false, err
 				}
 				match = r.Truthy()
 			} else {
@@ -1092,9 +1102,8 @@ func (mrb *MrbState) initArray() {
 			if match {
 				count++
 			}
-			return nilValue
-		})
-		if _, err := mrb.FuncallArgv(self, mrb.Intern("each"), nil, cb); err != nil {
+			return count < 2, nil // a second one settles it: each may be endless
+		}); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return BoolValue(count == 1)
@@ -1502,7 +1511,7 @@ func (mrb *MrbState) initArray() {
 			return deleted
 		}
 		if blk := mrb.iterBlock(); !blk.IsNil() {
-			res, err := mrb.Yield(blk)
+			res, err := mrb.Yield(blk, target)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}

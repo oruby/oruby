@@ -646,6 +646,11 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if a.basic().frozen {
 			return nilValue, mrb.frozenErr(a)
 		}
+		if h := a.hash(); h.iter > 0 {
+			if err := h.addErr(mrb, b); err != nil {
+				return nilValue, err
+			}
+		}
 		a.hash().set(mrb, b, c)
 		return c, nil
 	case AotOpHashGet:

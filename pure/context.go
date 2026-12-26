@@ -82,6 +82,8 @@ type Context struct {
 	thread     *rubyThread
 	catchDepth int
 	hashEql    []hashEqlPair
+	eqDepth    int        // Array#== and Hash#== calls under way (eqEnter)
+	eqPairs    [][2]Value // the operands of those past eqTrackAt
 	hashing    []*RHash
 	hashCycle  bool
 }

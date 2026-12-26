@@ -45,7 +45,9 @@ type RHash struct {
 	kind       uint8
 	// scans counts lookups by scanning in a Symbol, Integer or String Hash
 	// past hashScanMax without an index (see hashIndexAt)
-	scans   uint8
+	scans uint8
+	// iter counts the each calls under way: no key may be added then
+	iter    uint16
 	ix      *hashIndex // nil for a small Symbol, Integer or String Hash
 	ifnone  Value
 	defProc *RProc
@@ -598,6 +600,45 @@ func (mrb *MrbState) hashEql(a, b Value) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// eqTrackAt is how deep Array#== and Hash#== nest before their operands are
+// recorded: only one that contains itself gets much deeper, so the plain ones
+// cost a counter.
+const eqTrackAt = 8
+
+// eqEnter starts a == of two Arrays or Hashes. True means the same two are
+// being compared already: a recursive pair is equal until another element
+// proves otherwise (rb_exec_recursive_paired), and eqLeave is not called.
+func (mrb *MrbState) eqEnter(a, b Value) bool {
+	c := mrb.c
+	if c.eqDepth >= eqTrackAt {
+		for _, p := range c.eqPairs {
+			if p[0].Identical(a) && p[1].Identical(b) {
+				return true
+			}
+		}
+		c.eqPairs = append(c.eqPairs, [2]Value{a, b})
+	}
+	c.eqDepth++
+	return false
+}
+
+func (mrb *MrbState) eqLeave() {
+	c := mrb.c
+	c.eqDepth--
+	if c.eqDepth >= eqTrackAt {
+		c.eqPairs = c.eqPairs[:c.eqDepth-eqTrackAt]
+	}
+}
+
+// addErr is the error for a store of k while each runs over h, nil when the
+// key is there already.
+func (h *RHash) addErr(mrb *MrbState, k Value) error {
+	if _, ok := h.get(mrb, k); ok {
+		return nil
+	}
+	return mrb.errorf(mrb.runtimeError, "can't add a new key into hash during iteration")
 }
 
 // hashKeyCopy is the key a Hash stores for k: an unfrozen String is copied

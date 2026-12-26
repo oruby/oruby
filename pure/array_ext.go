@@ -249,11 +249,11 @@ func (mrb *MrbState) initArrayExt() {
 	rotated := func(mrb *MrbState, a []Value, args []Value) ([]Value, error) {
 		k := 1
 		if len(args) > 0 {
-			kv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+			n, err := mrb.implicitInt(args[0])
 			if err != nil {
 				return nil, err
 			}
-			k = int(kv.Int())
+			k = int(n)
 		}
 		out := make([]Value, len(a))
 		if len(a) == 0 {

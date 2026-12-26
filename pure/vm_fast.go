@@ -208,6 +208,9 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 		if recv.hash().classID != classIDOf(mrb.hashClass) || recv.basic().frozen {
 			return false
 		}
+		if recv.hash().iter > 0 {
+			return false // Hash#[]= checks for a new key
+		}
 		recv.hash().set(mrb, idx, v)
 		return true
 	}

@@ -1190,7 +1190,20 @@ func (mrb *MrbState) initEnumFast() {
 		}
 	}
 	// drop(n) for an Integer n >= 0 (anything else: the Ruby method)
+	// countTooBig raises for a count past 64 bits (rb_num2long)
+	countTooBig := func(mrb *MrbState, args []Value) (Value, bool) {
+		if len(args) != 1 || args[0].IsInt() || !args[0].IsInteger() {
+			return nilValue, false
+		}
+		if _, err := mrb.implicitInt(args[0]); err != nil {
+			return mrb.raised(err)
+		}
+		return nilValue, false
+	}
 	drop := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+		if v, ok := countTooBig(mrb, args); ok {
+			return v, true
+		}
 		if len(args) != 1 || !args[0].IsInt() || args[0].Int() < 0 {
 			return nilValue, false
 		}
@@ -1252,6 +1265,9 @@ func (mrb *MrbState) initEnumFast() {
 		{en, []string{"drop_while"}, whileFn(false)},
 		{en, []string{"take_while"}, whileFn(true)},
 		{en, []string{"drop"}, drop},
+		{en, []string{"take"}, func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			return countTooBig(mrb, args)
+		}},
 		{hc, []string{"each_key"}, hashEachPart(false)},
 		{hc, []string{"each_value"}, hashEachPart(true)},
 		{ac, []string{"collect!", "map!"}, aryCollectBang},

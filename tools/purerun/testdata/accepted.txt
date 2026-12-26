@@ -1,8 +1,4 @@
-array combination: size
 array cycle: negative and wrong type
-array permutation: normal and size
-array repeated_combination: basic and size
-array repeated_permutation: basic and size
 array to_h: wrong element
 array transpose: ragged
 array transpose: wrong type
@@ -73,3 +69,4 @@ string bitwise_xor!: missing check
 string bitwise_xor: missing check
 string crypt: missing check
 symbol all_symbols: missing check
+hash_hard default_proc: merge does not copy default_proc

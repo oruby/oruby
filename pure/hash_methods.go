@@ -186,11 +186,15 @@ func (mrb *MrbState) initHash() {
 	}, ArgsAny())
 	mrb.DefineMethodV(hc, "initialize", func(mrb *MrbState, self Value) Value {
 		h := self.hash()
-		if a := mrb.GetArgs(); len(a) > 0 {
+		a, b := mrb.GetArgs(), mrb.GetArgsBlock()
+		if len(a) > 0 {
+			if b.Type() == MrbTTProc {
+				return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 0)", len(a))
+			}
 			h.ifnone = a[0]
 			mrb.wb(&h.RBasic, h.ifnone)
 		}
-		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
+		if b.Type() == MrbTTProc {
 			h.defProc = b.proc()
 			mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
 		}
@@ -231,7 +235,7 @@ func (mrb *MrbState) initHash() {
 		v := mrb.GetArgsFirst()
 		h := self.hash()
 		if v.IsNil() {
-			h.defProc = nil
+			h.defProc, h.ifnone = nil, nilValue
 			return nilValue
 		}
 		if v.Type() != MrbTTProc {
@@ -255,7 +259,13 @@ func (mrb *MrbState) initHash() {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
 		a := mrb.GetArgs()
-		self.hash().set(mrb, a[0], a[1])
+		h := self.hash()
+		if h.iter > 0 {
+			if err := h.addErr(mrb, a[0]); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		h.set(mrb, a[0], a[1])
 		return a[1]
 	}, ArgsReq(2))
 	mrb.DefineMethodV(hc, "fetch", func(mrb *MrbState, self Value) Value {
@@ -421,6 +431,7 @@ func (mrb *MrbState) initHash() {
 	mrb.AliasMethod(hc, mrb.Intern("update"), mrb.Intern("merge!"))
 	mrb.DefineMethodV(hc, "merge", func(mrb *MrbState, self Value) Value {
 		dup := mrb.hashDup(self)
+		dup.basic().classID = self.basic().classID // a subclass's own (rb_hash_dup)
 		return hashMergeInto(mrb, dup, mrb.GetArgs(), mrb.iterBlock())
 	}, ArgsAny())
 	mrb.DefineMethodV(hc, "replace", func(mrb *MrbState, self Value) Value {
@@ -565,10 +576,28 @@ func (mrb *MrbState) initHash() {
 			vals = append(vals, v)
 			return true
 		})
+		h := self.hash()
 		if err != nil {
+			// the pairs before the one that raised have moved
+			made := mrb.HashNew()
+			i := 0
+			var old []Value
+			h.each(func(k, _ Value) bool {
+				if i++; i > len(keys) {
+					return false
+				}
+				old = append(old, k)
+				return true
+			})
+			for i, k := range old {
+				if _, ok := made.hash().get(mrb, k); !ok {
+					h.delete(mrb, k)
+				}
+				h.set(mrb, keys[i], vals[i])
+				made.hash().set(mrb, keys[i], trueValue)
+			}
 			return mrb.RaiseError(err)
 		}
-		h := self.hash()
 		h.clear()
 		for i := range keys {
 			h.set(mrb, keys[i], vals[i])
@@ -644,14 +673,15 @@ func (mrb *MrbState) initHash() {
 			}
 			return true
 		})
+		// also when the block raised: what it chose before that is gone
+		for _, k := range toDelete {
+			h.delete(mrb, k)
+		}
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		if len(toDelete) == 0 && nilIfUnchanged {
 			return nilValue
-		}
-		for _, k := range toDelete {
-			h.delete(mrb, k)
 		}
 		return self
 	}
@@ -701,6 +731,8 @@ func (mrb *MrbState) initHash() {
 	each := func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
 		h := self.hash()
+		h.iter++
+		defer func() { h.iter-- }()
 		if hashBlockDestructuresPair(blk) {
 			var pair [2]Value
 			for i := 0; i < len(h.ents); i++ {
@@ -776,23 +808,34 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodRaw(hc, mrb.sym.hash, Method{Func: hashDigestMethod, Aspec: ArgsNone(), special: methodHashDigest})
 	mrb.DefineMethodV(hc, "==", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
+		if self.Identical(o) {
+			return trueValue
+		}
 		if o.Type() != MrbTTHash || o.hash().size() != self.hash().size() {
 			return falseValue
 		}
+		if mrb.eqEnter(self, o) {
+			return trueValue
+		}
+		defer mrb.eqLeave()
 		eq := true
+		var err error
 		self.hash().each(func(k, v Value) bool {
 			w, ok := o.hash().get(mrb, k)
 			if !ok {
 				eq = false
 				return false
 			}
-			r, err := mrb.Funcall(v, "==", w)
-			if err != nil || !r.Truthy() {
+			var r Value
+			if r, err = mrb.eqValue(v, w); err != nil || !r.Truthy() {
 				eq = false
 				return false
 			}
 			return true
 		})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
 		return BoolValue(eq)
 	}, ArgsReq(1))
 }
