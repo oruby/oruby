@@ -140,7 +140,6 @@ func initPopen(mrb *pure.MrbState, statusCls *pure.RClass) {
 		return
 	}
 	cIO := mrb.ClassGet("IO")
-	initPopenText(mrb, cIO)
 	pipeOf := func(mrb *pure.MrbState, self pure.Value) *popenPipe {
 		p, _ := mrb.Data(self).(*popenPipe)
 		return p
@@ -343,7 +342,9 @@ func popenStart(mrb *pure.MrbState, self pure.Value, statusCls *pure.RClass) (pu
 	enc.Label(mrb, stream)
 	_ = mrb.SetIV(stream, "@__oruby_sync", pure.BoolValue(true)) // as MRI's
 	if !popenBinary(mrb, mode, ioOpts) {
-		popenText(mrb, stream)
+		rbio.SetTextMode(mrb, stream, rbio.TextPipe)
+	} else {
+		_ = mrb.SetIV(stream, "@binmode", pure.TrueValue())
 	}
 	return stream, nil
 }

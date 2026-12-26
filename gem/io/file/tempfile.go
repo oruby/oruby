@@ -229,7 +229,7 @@ func fileInitialize(mrb *rt.MrbState, obj rt.Value, args ...interface{}) error {
 func tmpArgs(mrb *rt.MrbState) (rt.RArgs, rt.Value, rt.Value) {
 	args, block := mrb.GetArgsWithBlock()
 	kw := mrb.KeywordArgs().Value()
-	return args, kw, block.Value()
+	return gemIO.WithoutKw(args, mrb.KeywordArgs()), kw, block.Value()
 }
 
 // Tempfile.new(basename = "", tmpdir = nil, mode: 0, **options)

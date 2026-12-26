@@ -160,7 +160,7 @@ func init() {
 		cIO.DefineMethod("syswrite", ioSyswrite, mrb.ArgsReq(1))
 		if rt.Pure {
 			// IO.copy_stream's (io_methods.rb); cgo's is in core_ext
-			cIO.DefineAlias("__oruby_go_syswrite", "syswrite")
+			cIO.DefineMethod("__oruby_go_syswrite", ioRawSyswrite, mrb.ArgsReq(1))
 		}
 		cIO.DefineMethod("tell", ioPos, mrb.ArgsNone())
 		cIO.DefineMethod("to_i", ioFileno, mrb.ArgsNone())
@@ -268,6 +268,9 @@ func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if v.Type() == rt.MrbTTCData {
 			if err := wbufFlush(mrb, v); err != nil {
 				return mrb.RaiseError(mapWriteErr(err))
+			}
+			if rt.Pure { // and what was read ahead goes back
+				rbufDrop(mrb, v)
 			}
 		}
 	}
@@ -408,6 +411,7 @@ func ioInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 	mrb.DataSetInterface(self, ioObject)
+	InitTextMode(mrb, self, ioObject, mode, opt)
 	return self
 }
 
@@ -430,6 +434,7 @@ func ioNew(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 	mrb.SetIV(self, "@mode", mode)
 	mrb.SetIV(self, "@opt", opt)
+	InitTextMode(mrb, ret, ioObject, mode, opt)
 
 	return ret
 }
@@ -451,6 +456,7 @@ func ioOpen(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 	mrb.SetIV(self, "@mode", mode)
 	mrb.SetIV(self, "@opt", opt)
+	InitTextMode(mrb, ret, ioObject, mode, opt)
 
 	if block.IsNil() {
 		return ret
@@ -543,6 +549,8 @@ func ioPipe(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	cIO := mrb.ClassGet("IO")
 	rVal := mrb.DataWrapInterface(cIO, r).Value()
 	wVal := mrb.DataWrapInterface(cIO, w).Value()
+	SetTextMode(mrb, rVal, TextPipe)
+	SetTextMode(mrb, wVal, TextPipe)
 
 	return mrb.AryNewFromValues(rVal, wVal)
 }

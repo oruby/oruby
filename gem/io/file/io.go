@@ -22,7 +22,7 @@ func initIOMethods(mrb *rt.MrbState) rt.RClass {
 	cIO.DefineClassMethod("_binread", ioBinreadInternal, mrb.ArgsArg(1, 2))
 	cIO.DefineClassMethod("_read", ioReadInternal, mrb.ArgsArg(1, 3))
 	cIO.DefineClassMethod("_binwrite", ioBinwriteInternal, mrb.ArgsArg(2, 2))
-	cIO.DefineClassMethod("_write", ioBinwriteInternal, mrb.ArgsArg(2, 2))
+	cIO.DefineClassMethod("_write", ioWriteInternal, mrb.ArgsArg(2, 2))
 	cIO.DefineMethod("__oruby_reopen_io", ioReopenIO, mrb.ArgsReq(1))
 	cIO.DefineMethod("__oruby_reopen_path", ioReopenPath, mrb.ArgsReq(3))
 
@@ -307,7 +307,11 @@ func ioReadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		ret, err := enc.Apply(mrb, mrb.StrNew(string(enc.SkipBOM(buf[:n]))).Value())
+		text := enc.SkipBOM(buf[:n])
+		if offset == 0 { // MRI seeks, which leaves its text mode
+			text = enc.Text(text)
+		}
+		ret, err := enc.Apply(mrb, mrb.StrNew(string(text)).Value())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -341,6 +345,13 @@ func ioReadInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func ioBinwriteInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	return ioWriteFile(mrb, false)
+}
+
+func ioWriteInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue { return ioWriteFile(mrb, true) }
+
+// ioWriteFile is IO.binwrite, or IO.write (text: Windows text mode applies)
+func ioWriteFile(mrb *rt.MrbState, text bool) rt.MrbValue {
 	rawArgs := mrb.GetArgs().Slice()
 	if len(rawArgs) < 2 {
 		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments (given 0, expected 2..4)")
@@ -428,6 +439,18 @@ func ioBinwriteInternal(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	var n int
 	if hasOffset {
 		n, err = f.WriteAt(strBytes, offset)
+	} else if text {
+		opts := rt.Nil
+		if len(rawArgs) >= 4 {
+			opts = rawArgs[3]
+		}
+		var count int
+		if strBytes, count, err = gemIO.WrittenText(mrb, opts, strBytes); err != nil {
+			return mrb.RaiseError(err)
+		}
+		if n, err = f.Write(strBytes); err == nil {
+			n = count
+		}
 	} else {
 		n, err = f.Write(strBytes)
 	}
@@ -535,6 +558,7 @@ func ioReopenIO(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			}
 			takeOver(f, nf)
 			mrb.DataSetInterface(self, nf)
+			gemIO.CopyTextMode(mrb, self, other)
 			rt.SetIV(mrb, self, "@lineno", 0)
 			mrb.ObjSetClass(self, mrb.ObjClass(other))
 			return self
@@ -545,6 +569,7 @@ func ioReopenIO(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if fd > 2 {
 		_ = gemIO.SetCloseOnExec(f, true)
 	}
+	gemIO.CopyTextMode(mrb, self, other)
 	rt.SetIV(mrb, self, "@lineno", 0)
 	mrb.ObjSetClass(self, mrb.ObjClass(other))
 	return self
@@ -576,6 +601,9 @@ func ioReopenPath(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.SysFail(err)
 	}
 	gemIO.ResetReadBuffer(mrb, self)
+	if !modeV.IsNil() || !optV.IsNil() {
+		gemIO.InitTextMode(mrb, self, nf, modeV, optV)
+	}
 	rt.SetIV(mrb, self, "@lineno", 0)
 	rt.SetIV(mrb, self, "@path", pathV)
 

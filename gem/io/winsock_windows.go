@@ -253,3 +253,5 @@ func socketWait(mrb *rt.MrbState, ctx context.Context, h uintptr, write bool) er
 	}
 	return interrupted(mrb, ctx)
 }
+
+func isSocketFile(f *os.File) bool { return IsSocket(uintptr(RawFd(f))) }

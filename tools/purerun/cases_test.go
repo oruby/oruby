@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	rbio "github.com/oruby/oruby/gem/io"
 )
 
 // TestCases runs each testdata/NAME.rb (after _prelude.rb) and compares the
@@ -21,6 +23,8 @@ import (
 //	cat _prelude.rb NAME.rb > x.rb; ruby -W0 x.rb > NAME.txt
 func TestCases(t *testing.T) {
 	if f := os.Getenv("PURERUN_CASE"); f != "" {
+		// a windows_ file: files are text there
+		rbio.TextMode = rbio.TextMode || strings.HasPrefix(filepath.Base(f), "windows_")
 		os.Exit(run(os.Getenv("PURERUN_ORUBYC"), f))
 	}
 	orubyc, err := filepath.Abs("../../bin/orubyc")
@@ -65,7 +69,7 @@ func TestCases(t *testing.T) {
 				t.Errorf("%v\n%s", err, errs.Bytes())
 			}
 			got := map[string]string{}
-			for _, l := range strings.Split(out.String(), "\n") {
+			for _, l := range strings.Split(strings.ReplaceAll(out.String(), "\r\n", "\n"), "\n") {
 				if k, v, ok := strings.Cut(l, " => \""); ok {
 					got[k] = v
 				}

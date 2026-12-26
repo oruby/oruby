@@ -116,6 +116,8 @@ func ioBinmode(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return mrb.RaiseError(err)
 	}
 	if rt.Pure {
+		SetTextMode(mrb, self, 0)
+		rt.SetIV(mrb, self, "@binmode", rt.True)
 		if enc := mrb.EncodingClass(); !enc.IsNil() {
 			rt.SetIV(mrb, self, "@external_encoding", rt.ConstGet(mrb, enc, mrb.Intern("BINARY")))
 		}
@@ -147,6 +149,16 @@ func readCharOf(mrb *rt.MrbState, self rt.Value, sr *streamReader) ([]byte, bool
 }
 
 func ioIsBinbode(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if rt.Pure {
+		if err := closedCheck(mrb, self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		if TextMode {
+			return rt.Bool(textModeSet(mrb, self) == 0)
+		}
+		return rt.Bool(mrb.GetIV(self, "@binmode").Bool() ||
+			mrb.ClassDefined("BasicSocket") && mrb.ObjIsKindOf(self, mrb.ClassGet("BasicSocket")))
+	}
 	return rt.True
 }
 
@@ -331,6 +343,7 @@ func ioEachByte(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	sr.text = textModeSet(mrb, self).bytes()
 	for {
 		b, err := sr.ReadByte()
 		if errors.Is(err, io.EOF) {
@@ -543,6 +556,7 @@ func ioGetbyte(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	sr.text = textModeSet(mrb, self).bytes()
 	b, err := sr.ReadByte()
 	if errors.Is(err, io.EOF) {
 		return mrb.NilValue()
@@ -930,6 +944,11 @@ func ioRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
+				if l.IsNil() && value.IsString() && sr.text.on {
+					text := sr.text.all(append([]byte(nil), value.Bytes()...))
+					mrb.StrResize(value, 0)
+					mrb.StrCatBytes(value, text)
+				}
 				if !internal.IsNil() && value.IsString() {
 					return ioReadTranscoded(mrb, self, value.Bytes(), outbuf, internal)
 				}
@@ -942,6 +961,7 @@ func ioRead(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if l.IsNil() {
 		buf, err = sr.ReadAll()
 	} else {
+		sr.text = newlines{} // the file's own bytes
 		buf, err = sr.ReadN(int(length))
 		if errors.Is(err, io.EOF) {
 			buf, err = nil, nil
@@ -1010,6 +1030,7 @@ func ioReadbyte(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
+	sr.text = textModeSet(mrb, self).bytes()
 	b, err := sr.ReadByte()
 	if err != nil {
 		return raiseRead(mrb, err)
@@ -1121,6 +1142,21 @@ func ioSysread(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return RaiseIOError(mrb, "sysread for buffered IO")
 	}
 	chunk := make([]byte, length)
+	if textModeSet(mrb, self)&textFile != 0 {
+		b, err := sr.partialText(int(length))
+		if err != nil {
+			if outbuf.IsString() {
+				mrb.StrResize(outbuf, 0)
+			}
+			return raiseRead(mrb, err)
+		}
+		if outbuf.IsString() {
+			mrb.StrResize(outbuf, 0)
+			mrb.StrCatBytes(outbuf, b)
+			return outbuf
+		}
+		return binaryStringValue(mrb, b)
+	}
 	n, err := interruptible(mrb, sr.r).Read(chunk)
 	if n == 0 {
 		if outbuf.IsString() {
@@ -1345,8 +1381,14 @@ func ioWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok || w == nil {
 		return RaiseIOError(mrb, "not opened for writing")
 	}
-	conv := writeConvOf(mrb, self)
-	total := 0
+	conv := convNone
+	var text textBits
+	if rt.Pure {
+		text = textModeSet(mrb, self)
+	} else {
+		conv = writeConvOf(mrb, self)
+	}
+	total, added := 0, 0
 	var singlePart [1][]byte
 	parts := singlePart[:0]
 	if args.Len() > 1 {
@@ -1370,6 +1412,11 @@ func ioWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		default:
 			// a view: the buffer copies it now; a direct write copies first
 			b = rubyBytesView(s)
+			if text&textFile != 0 && text&textWriteLF == 0 {
+				n := len(b)
+				b = crlfBytes(b)
+				added += len(b) - n
+			}
 		}
 		total += len(b)
 		parts = append(parts, b)
@@ -1402,6 +1449,9 @@ func ioWrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return raiseWriteErr(mrb, self, err)
 		}
+	}
+	if added > 0 && mrb.GetIV(self, "@external_encoding").IsNil() {
+		cnt -= int64(added) // MRI counts the "\r" only if there is an encoding
 	}
 	return rt.Int64(cnt)
 }
@@ -1501,7 +1551,12 @@ func raiseWriteErr(mrb *rt.MrbState, self rt.Value, err error) rt.MrbValue {
 }
 
 // ioSyswrite is IO#syswrite: the bytes of to_s, written at once
-func ioSyswrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+func ioSyswrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue { return sysWrite(mrb, self, true) }
+
+// ioRawSyswrite is IO.copy_stream's: no text mode
+func ioRawSyswrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue { return sysWrite(mrb, self, false) }
+
+func sysWrite(mrb *rt.MrbState, self rt.Value, text bool) rt.MrbValue {
 	if err := openCheck(mrb, self); err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -1518,9 +1573,16 @@ func ioSyswrite(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return rt.Int(0)
 	}
 	rbufDrop(mrb, self)
+	size := len(b)
+	if text {
+		b = textWritten(mrb, self, b)
+	}
 	n, err := writeOnce(mrb, f, b)
 	if err != nil {
 		return mrb.RaiseError(mapWriteErr(err))
+	}
+	if n == len(b) {
+		n = size
 	}
 	return rt.Int(n)
 }

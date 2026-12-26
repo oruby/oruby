@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1324,11 +1325,21 @@ func kernelMethodRecursiveP(mrb *MrbState, self Value) Value {
 	return falseValue
 }
 
+// textStd: STDOUT and STDERR are Windows text streams ("\n" is written as
+// "\r\n"), which their #write knows (gem/io).
+const textStd = runtime.GOOS == "windows"
+
 // writeOut writes b to $stdout (its #write unless it is STDOUT).
 func (mrb *MrbState) writeOut(b []byte) error {
 	if out := mrb.GVGet(mrb.sym.stdout); !out.IsNil() && out != mrb.constGetOpt(mrb.objectClass, mrb.sym.stdoutConst) {
 		_, err := mrb.Funcall(out, "write", mrb.StrNewBytes(b))
 		return err
+	}
+	if textStd && mrb.Stdout == os.Stdout {
+		if out := mrb.constGetOpt(mrb.objectClass, mrb.sym.stdoutConst); !out.IsNil() {
+			_, err := mrb.Funcall(out, "write", mrb.StrNewBytes(b))
+			return err
+		}
 	}
 	if mrb.Stdout != nil {
 		_, _ = mrb.Stdout.Write(b)
@@ -1410,7 +1421,7 @@ func kernelWarn(mrb *MrbState, self Value) Value {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if !stderr.IsNil() && stderr != standard {
+		if !stderr.IsNil() && (stderr != standard || textStd && mrb.Stderr == os.Stderr) {
 			if len(s) == 0 || s[len(s)-1] != '\n' {
 				s = append(append([]byte(nil), s...), '\n')
 			}

@@ -157,6 +157,7 @@ type streamReader struct {
 	mrb  *rt.MrbState
 	self rt.Value
 	r    io.Reader
+	text newlines // what is taken out is converted (textmode.go)
 }
 
 // ioReader is the reader of self, or an IOError for a stream not open for
@@ -175,7 +176,7 @@ func ioReader(mrb *rt.MrbState, self rt.Value) (*streamReader, error) {
 	if err := wbufFlush(mrb, self); err != nil {
 		return nil, mapWriteErr(err)
 	}
-	return &streamReader{mrb, self, interruptible(mrb, r)}, nil
+	return &streamReader{mrb, self, interruptible(mrb, r), textModeSet(mrb, self).chars()}, nil
 }
 
 // rubyReadable asks the Ruby side (33_io_encoding.rb) about the open mode;
@@ -235,6 +236,13 @@ func (s *streamReader) fill() (bool, error) {
 
 // ReadByte is one byte, nil-safe at EOF (io.EOF)
 func (s *streamReader) ReadByte() (byte, error) {
+	if s.text.on {
+		b, err := s.readText(nil, 1)
+		if err != nil {
+			return 0, err
+		}
+		return b[0], nil
+	}
 	var b [1]byte
 	for {
 		n, err := s.Read(b[:])
@@ -250,6 +258,9 @@ func (s *streamReader) ReadByte() (byte, error) {
 // ReadUntil reads up to and including sep, or limit bytes (limit > 0), or
 // to EOF; through the buffer, a chunk at a time
 func (s *streamReader) ReadUntil(sep []byte, limit int) ([]byte, error) {
+	if s.text.on {
+		return s.readText(sep, limit)
+	}
 	var out []byte
 	for {
 		buf := rbufView(s.mrb, s.self)
@@ -294,6 +305,9 @@ func (s *streamReader) ReadUntil(sep []byte, limit int) ([]byte, error) {
 
 // ReadN reads n bytes (fewer only at EOF)
 func (s *streamReader) ReadN(n int) ([]byte, error) {
+	if s.text.on && n > 0 {
+		return s.readText(nil, n)
+	}
 	out := make([]byte, 0, n)
 	for len(out) < n {
 		if buf := rbufView(s.mrb, s.self); len(buf) > 0 {
@@ -334,12 +348,15 @@ func (s *streamReader) ReadAll() ([]byte, error) {
 	if err != nil && len(out) == 0 {
 		return nil, mapReadErr(err)
 	}
-	return out, nil
+	return s.text.all(out), nil
 }
 
 // Partial is readpartial: the buffered bytes if any, else what one read of
 // the descriptor gives
 func (s *streamReader) Partial(n int) ([]byte, error) {
+	if textModeSet(s.mrb, s.self)&textFile != 0 {
+		return s.partialText(n)
+	}
 	if len(rbufView(s.mrb, s.self)) == 0 {
 		more, err := s.fill()
 		if err != nil {
@@ -369,7 +386,7 @@ func (s *streamReader) AtEOF() (bool, error) {
 			return true, nil
 		}
 	}
-	return false, nil
+	return s.text.ctrlZ && rbufView(s.mrb, s.self)[0] == ctrlZ, nil
 }
 
 // mapReadErr: a descriptor not open for reading is MRI's IOError; one

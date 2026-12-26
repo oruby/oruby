@@ -13,12 +13,16 @@ import (
 type ReadEnc struct {
 	ext, internal rt.Value // Nil: UTF-8, no conversion
 	bom           bool     // "BOM|": a UTF-8 byte order mark is skipped
+	text          textBits // Windows text mode (textmode.go)
 }
 
 // ReadEncOf reads the mode:, binmode:, encoding:, external_encoding: and
 // internal_encoding: options in opts (Nil or a Hash).
 func ReadEncOf(mrb *rt.MrbState, opts rt.Value) (ReadEnc, error) {
-	r := ReadEnc{rt.Nil, rt.Nil, false}
+	r := ReadEnc{ext: rt.Nil, internal: rt.Nil}
+	if TextMode {
+		r.text = textModeOf(mrb, rt.Nil, opts)
+	}
 	if !rt.Pure || opts.Type() != rt.MrbTTHash {
 		return r, nil
 	}

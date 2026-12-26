@@ -3,6 +3,8 @@ package file
 import (
 	rt "github.com/oruby/oruby/rt"
 	"os"
+
+	gemIO "github.com/oruby/oruby/gem/io"
 )
 
 const (
@@ -23,6 +25,8 @@ func initFileConsts(mrb *rt.MrbState, cIO, fileClass rt.RClass) rt.RClass {
 	rt.SetIV(mrb, stdin, "@__oruby_path", mrb.StrNew("<STDIN>"))
 	rt.SetIV(mrb, stdout, "@__oruby_path", mrb.StrNew("<STDOUT>"))
 	rt.SetIV(mrb, stderr, "@__oruby_path", mrb.StrNew("<STDERR>"))
+
+	gemIO.InitStdTextMode(mrb, stdin, stdout, stderr)
 
 	mrb.DefineGlobalConst("STDIN", stdin)
 	mrb.DefineGlobalConst("STDOUT", stdout)

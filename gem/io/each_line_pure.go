@@ -49,7 +49,7 @@ func ioEachLine(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 // linesEnum is the Enumerator of this call of meth on self.
 func linesEnum(mrb *rt.MrbState, self rt.Value, meth string) rt.MrbValue {
 	kw := mrb.GetArgsKw()
-	args := withoutKw(mrb.GetArgs(), mrb.KeywordArgs())
+	args := WithoutKw(mrb.GetArgs(), mrb.KeywordArgs())
 	if kw.IsNil() {
 		kw = mrb.HashNew()
 	}
@@ -61,8 +61,8 @@ func linesEnum(mrb *rt.MrbState, self rt.Value, meth string) rt.MrbValue {
 	return v
 }
 
-// withoutKw is args without the keyword Hash GetArgs puts last.
-func withoutKw(args rt.RArgs, kwargs rt.RHash) rt.RArgs {
+// WithoutKw is args without the keyword Hash GetArgs puts last.
+func WithoutKw(args rt.RArgs, kwargs rt.RHash) rt.RArgs {
 	if n := len(args); n > 0 && !kwargs.IsNil() && args[n-1] == kwargs.Value() {
 		return args[:n-1]
 	}
@@ -100,7 +100,7 @@ type lineArgs struct {
 // A limit of 0 is an error for the methods that read until the end; who names
 // them ("" for gets). Port of: io.c (prepare_getline_args) of MRI 4.1.
 func lineArgsOf(mrb *rt.MrbState, args rt.RArgs, kwargs rt.RHash, index int, who string) (lineArgs, error) {
-	args = withoutKw(args, kwargs)
+	args = WithoutKw(args, kwargs)
 	how := lineArgs{limit: -1, chomp: kwargs.Get(mrb.SymbolValue(mrb.Intern("chomp"))).Bool()}
 	sep, limit := mrb.GetGV("$/"), rt.Nil
 	switch n := args.Len() - index; {
@@ -329,6 +329,9 @@ func eachFileLine(mrb *rt.MrbState, args rt.RArgs, kwargs rt.RHash, who string, 
 	}
 	if c, ok := f.(io.Closer); ok && args.Item(0).Type() != rt.MrbTTCData {
 		defer c.Close()
+	}
+	if text := enc.text.chars(); text.on && args.Item(0).Type() != rt.MrbTTCData {
+		r = &textSource{r: r, text: text}
 	}
 	src := fileLines{bufio.NewReader(r)}
 	for no := 1; ; no++ {

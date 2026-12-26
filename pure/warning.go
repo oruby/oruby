@@ -5,6 +5,8 @@
 
 package pure
 
+import "os"
+
 // warningCategories are MRI 4.1's, in Warning.categories order.
 var warningCategories = []string{"deprecated", "experimental", "performance", "strict_unused_block"}
 
@@ -96,7 +98,7 @@ func (mrb *MrbState) warningWarnHook() bool {
 // writeErr writes b to $stderr (its #write unless it is STDERR).
 func (mrb *MrbState) writeErr(b []byte) {
 	stderr := mrb.GVGet(mrb.Intern("$stderr"))
-	if !stderr.IsNil() && stderr != mrb.constGetOpt(mrb.objectClass, mrb.Intern("STDERR")) {
+	if !stderr.IsNil() && (textStd && mrb.Stderr == os.Stderr || stderr != mrb.constGetOpt(mrb.objectClass, mrb.Intern("STDERR"))) {
 		_, _ = mrb.Funcall(stderr, "write", mrb.StrNew(string(b)))
 		return
 	}

@@ -18,3 +18,6 @@ var (
 	linesEnum      func(*rt.MrbState, rt.Value, string) rt.MrbValue
 	countLine      func(*rt.MrbState, rt.Value)
 )
+
+// WithoutKw: with cgo, GetArgs leaves the keywords out itself
+func WithoutKw(args rt.RArgs, _ rt.RHash) rt.RArgs { return args }

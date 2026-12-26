@@ -5,6 +5,7 @@ package io
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"sync"
 	"syscall"
@@ -201,6 +202,16 @@ func ioReadNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		return RaiseIOError(mrb, "closed stream")
 	}
 	maxlen := int(mrb.GetArgsFirst().Int64())
+	if sr := textFileReader(mrb, self); sr != nil && maxlen > 0 {
+		b, err := sr.partialText(maxlen)
+		if errors.Is(err, io.EOF) {
+			return mrb.NilValue()
+		}
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return binaryStringValue(mrb, b)
+	}
 	// what ungetc pushed back or a read took ahead comes first (MRI)
 	if view := rbufView(mrb, self); len(view) > 0 {
 		if maxlen > len(view) {
@@ -345,9 +356,14 @@ func ioWriteNonblock(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 		return rt.Int(n)
 	}
+	size := len(data)
+	data = textWritten(mrb, self, data)
 	n, err := syscall.Write(syscall.Handle(fd), data)
 	if err != nil {
 		return mrb.SysFail(err)
+	}
+	if n == len(data) {
+		n = size
 	}
 	return rt.Int(n)
 }

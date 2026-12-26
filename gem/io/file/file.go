@@ -1760,7 +1760,7 @@ func openFile(mrb *rt.MrbState, args rt.RArgs) (*os.File, error) {
 	if !kw.IsNil() && mrb.HashSize(kw.Value()) > 0 {
 		optHash = kw.Value()
 	} else if args.Len() > 0 {
-		last := args.Item(-1)
+		last := args.Item(args.Len() - 1)
 		if last.IsHash() {
 			optHash = last
 		} else if mrb.RespondTo(last, mrb.Intern("to_hash")) {
@@ -1937,8 +1937,8 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	var optHash rt.Value
 	if !opt.IsNil() && mrb.HashSize(opt.Value()) > 0 {
 		optHash = opt.Value()
-	} else if args.Len() > 0 && args.Item(-1).IsHash() {
-		optHash = args.Item(-1)
+	} else if args.Len() > 0 && args.Item(args.Len()-1).IsHash() {
+		optHash = args.Item(args.Len() - 1)
 	}
 	if rt.Pure && modeStr == "" && !optHash.IsNil() {
 		if mode := mrb.HashFetch(optHash, mrb.SymbolValue(mrb.Intern("mode")), mrb.NilValue()); mode.IsString() {
@@ -2042,6 +2042,11 @@ func fileInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	}
 	mrb.DataSetInterface(self, f)
+	mode := rt.Nil
+	if args.Len() > 1 && !args.Item(1).IsHash() {
+		mode = args.Item(1)
+	}
+	gemIO.InitTextMode(mrb, self, f, mode, optHash)
 	return self
 }
 

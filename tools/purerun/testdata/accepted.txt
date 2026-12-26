@@ -71,3 +71,39 @@ hash_hard default_proc: merge does not copy default_proc
 symbol_hard =~: string raises TypeError
 module_hard hooks: included prepended extended fired
 comparable_hard chain: map clamp sort uniq
+windows_textmode text o2 gets
+windows_textmode text o4 read
+windows_textmode text o6 read
+windows_textmode text o6 gets
+windows_textmode text o6 chomp
+windows_textmode text o6 readn
+windows_textmode text o6 File.read
+windows_textmode text o6 File.readlines
+windows_textmode text o6 File.foreach
+windows_textmode text o7 gets
+windows_textmode text o10 gets
+windows_textmode text o11 gets
+windows_textmode text o12 gets
+windows_textmode text o15 gets
+windows_textmode text o17 gets
+windows_textmode text o18 gets
+windows_textmode text o19 gets
+windows_textmode text o20 gets
+windows_textmode text o23 gets
+windows_textmode text o28 gets
+windows_textmode text w5 write
+windows_textmode text w5 putc
+windows_textmode text w5 binary str
+windows_textmode text w5 File.write
+windows_textmode text w10 write
+windows_textmode text w10 binary str
+windows_textmode text w10 File.write
+windows_textmode text w12 write
+windows_textmode text w12 putc
+windows_textmode text w12 binary str
+windows_textmode text w12 File.write
+windows_textmode text ungetbyte pos
+windows_textmode text IO.new rb
+windows_textmode text z0 rt
+windows_textmode text z0 File.read enc
+windows_textmode text z0 a+
