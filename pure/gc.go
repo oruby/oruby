@@ -502,7 +502,7 @@ func (mrb *MrbState) FullGC() {
 		mrb.argumentError, mrb.typeError, mrb.nameError, mrb.noMethodError,
 		mrb.localJumpError, mrb.zeroDivError, mrb.rangeError, mrb.indexError,
 		mrb.keyError, mrb.frozenError, mrb.stopIteration, mrb.fiberError,
-		mrb.notImpError, mrb.scriptError, mrb.loadError, mrb.floatDomainError,
+		mrb.notImpError, mrb.scriptError, mrb.syntaxError, mrb.loadError, mrb.floatDomainError,
 		mrb.mathDomainError,
 	} {
 		gm.markClass(c)

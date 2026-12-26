@@ -13,3 +13,15 @@ func setLastMatchPending(mrb *rt.MrbState, p *pendingMatch) { mrb.SetLastMatchLa
 
 // Materialize builds the MatchData (pure.LazyValue).
 func (p *pendingMatch) Materialize(mrb *pure.MrbState) pure.Value { return p.build(mrb) }
+
+// matchDataLastGroup is $+, which compiles to $~.__last_group: the last group
+// that matched.
+func matchDataLastGroup(mrb *rt.MrbState, self rt.Value) rt.Value {
+	groups := mdToA(mrb, matchDataOf(mrb, self), 1)
+	for i := rt.RArrayLen(groups) - 1; i >= 0; i-- {
+		if v := mrb.AryRef(groups, i); !v.IsNil() {
+			return v
+		}
+	}
+	return rt.Nil
+}

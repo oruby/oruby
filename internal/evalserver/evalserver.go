@@ -99,9 +99,15 @@ func Serve(mrb *oruby.MrbState, in io.Reader, out io.Writer) int {
 			fmt.Fprintf(os.Stderr, "eval-server: read line: %v\n", err)
 			return 1
 		}
-		line := int(binary.BigEndian.Uint32(hdr4[:]))
-		if line <= 0 {
+		line := int(int32(binary.BigEndian.Uint32(hdr4[:])))
+		if line == 0 {
+			// 0 is no line to the compiler; ERB's source starts there with
+			// a comment
 			line = 1
+			if first, rest, ok := bytes.Cut(src, []byte("\n")); ok && (len(first) == 0 ||
+				first[0] == '#' && !bytes.Contains(first, []byte("literal"))) {
+				src = rest
+			}
 		}
 		filename := string(fileBytes)
 		if filename == "" {
@@ -241,6 +247,22 @@ func Prism(mrb *oruby.MrbState, op, arg int, src, opts []byte) ([]byte, error) {
 	return nil, fmt.Errorf("unknown prism op %d", op)
 }
 
+// syntaxError is err, of compiling src, with the file and line of the first
+// error in front, as SyntaxError#message has them.
+func syntaxError(mrb *oruby.MrbState, c *oruby.MrbCcontext, src []byte, filename string, line int, err error) error {
+	p, perr := mrb.ParseStringWith(string(src), c, &oruby.PreprocessOptions{Filename: filename})
+	if perr != nil {
+		mrb.ExcClear()
+		return err
+	}
+	defer p.Free()
+	if p.NErr() == 0 {
+		return err
+	}
+	m := p.ErrorBuffer(0)
+	return fmt.Errorf("%s:%d: %s", filename, line+m.LineNo-1, m.Message)
+}
+
 // Compile compiles src at filename:line, inside the lexical scopes given
 // innermost first, into RITE bytecode with debug info.
 func Compile(mrb *oruby.MrbState, src []byte, filename string, line int, scopes [][]string) ([]byte, error) {
@@ -266,7 +288,8 @@ func Compile(mrb *oruby.MrbState, src []byte, filename string, line int, scopes 
 	}
 	procVal, err := c.LoadEvalBytes(src)
 	if err != nil {
-		return nil, err
+		mrb.ExcClear()
+		return nil, syntaxError(mrb, c, src, filename, line, err)
 	}
 	if procVal.IsNil() || mrb.UndefP(procVal) {
 		return nil, fmt.Errorf("syntax error in %s:%d", filename, line)

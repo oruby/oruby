@@ -318,6 +318,11 @@ var EvalRecorder func(src, filename string, line int)
 // local names (scope, for AotEvalKeyScoped).
 var EvalRecorderLocals func(src, filename string, line int, scope string)
 
+// evalSyntaxError is the SyntaxError for err, the eval compiler's.
+func (mrb *MrbState) evalSyntaxError(err error) error {
+	return mrb.rubyError(mrb.newExc(mrb.syntaxError, strings.TrimSuffix(err.Error(), " (SyntaxError)")).basic())
+}
+
 func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Value, targetClass *RClass, upper *RProc) (Value, error) {
 	if EvalRecorder != nil {
 		EvalRecorder(src, filename, line)
@@ -325,10 +330,7 @@ func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Va
 	if filename == "" {
 		filename = "(eval)"
 	}
-	if line <= 0 {
-		line = 1
-	}
-	if fn, ok := mrb.compiledEvals[AotEvalKey(src, filename, line)]; ok {
+	if fn, ok := mrb.compiledEvals[AotEvalKey(src, filename, max(line, 1))]; ok {
 		return mrb.runCompiledEval(fn, self, targetClass, upper, 0)
 	}
 	comp := mrb.EvalCompiler()
@@ -337,7 +339,7 @@ func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Va
 	}
 	bin, err := comp.Compile(src, filename, line)
 	if err != nil {
-		return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
+		return nilValue, mrb.evalSyntaxError(err)
 	}
 	ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
 	if err != nil {
@@ -451,7 +453,7 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		}
 		bin, err := comp.CompileWithLocals(src, file, line, scopes)
 		if err != nil {
-			return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
+			return nilValue, mrb.evalSyntaxError(err)
 		}
 		ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
 		if err != nil {
@@ -539,9 +541,37 @@ type bindingData struct {
 	env    *REnv
 	tc     *RClass
 	scopes [][]string
-	// extra holds the variables local_variable_set made: MRI keeps them in
-	// the binding, not in the frame it was taken from
-	extra map[MrbSym]Value
+}
+
+// addLocals gives the binding new local variables, nil at first. They are in
+// a scope of their own inside the frame's, as in MRI: the frame and the
+// other bindings of it do not see them.
+func (mrb *MrbState) addLocals(b *bindingData, names []MrbSym) {
+	ir := &Irep{Nlocals: uint16(len(names) + 1), Nregs: uint16(len(names) + 1), Lv: names}
+	p := mrb.procAlloc(ir)
+	p.upper, p.env, p.tc = b.proc, b.env, b.tc
+	p.flags |= procScope | procBindingEval | procBindingScope
+	e := &REnv{n: len(names) + 1, tc: b.tc}
+	e.tt = MrbTTEnv
+	if b.env != nil {
+		e.cxt, e.mid = b.env.cxt, b.env.mid
+	}
+	e.heap = make([]Value, e.n)
+	for i := range e.heap {
+		e.heap[i] = nilValue
+	}
+	e.heap[0] = b.self
+	mrb.registerObj(&e.RBasic)
+	escapeEnv(e)
+	scope := make([]string, len(names))
+	for i, n := range names {
+		scope[i] = mrb.Name(n)
+	}
+	b.proc, b.env, b.scopes = p, e, append([][]string{scope}, b.scopes...)
+}
+
+func localVariableName(n string) bool {
+	return n != "" && (n[0] == '_' || n[0] >= 'a' && n[0] <= 'z' || n[0] >= 0x80)
 }
 
 func (b *bindingData) gcMark(mark func(Value)) {
@@ -554,9 +584,6 @@ func (b *bindingData) gcMark(mark func(Value)) {
 	}
 	if b.tc != nil {
 		mark(b.tc.val)
-	}
-	for _, v := range b.extra {
-		mark(v)
 	}
 }
 
@@ -588,7 +615,7 @@ func (b *bindingData) localNames() []string {
 	seen := map[string]bool{}
 	for _, names := range b.scopes {
 		for _, n := range names {
-			if n == "" || seen[n] || !(n[0] == '_' || n[0] >= 'a' && n[0] <= 'z' || n[0] >= 0x80) {
+			if seen[n] || !localVariableName(n) {
 				continue
 			}
 			seen[n] = true
@@ -678,35 +705,53 @@ func (mrb *MrbState) captureBinding(self Value) *bindingData {
 }
 
 func (mrb *MrbState) evalInBinding(bd *bindingData, src, file string, line int) (Value, error) {
-	// compiled against the binding's frame even without locals, so that $~
-	// is the frame's (procBindingEval); a string compiled into the program
-	// runs compiled
-	if bd.proc != nil && bd.env != nil && len(bd.scopes) > 0 {
-		// an entry recorded without locals serves only a frame without any
-		compiled := false
-		if !scopesHaveLocals(bd.scopes) {
-			_, compiled = mrb.compiledEvals[AotEvalKey(src, cmp.Or(file, "(eval)"), max(line, 1))]
-		}
-		if !compiled {
-			if comp, ok := mrb.EvalCompiler().(interface {
-				CompileWithLocals(string, string, int, [][]string) ([]byte, error)
-			}); ok {
-				bin, err := comp.CompileWithLocals(src, file, line, bd.scopes)
-				if err != nil {
-					return nilValue, mrb.rubyError(mrb.newExc(mrb.scriptError, err.Error()).basic())
-				}
-				ir, err := mrb.loadSharedOrPrivateIrep("eval", bin)
-				if err != nil {
-					return nilValue, err
-				}
-				p := mrb.procAlloc(ir)
-				p.upper, p.env, p.tc = bd.proc, bd.env, bd.tc
-				p.flags |= procScope | procBindingEval
-				return mrb.CallProc(p, bd.self, nil, nil)
-			}
+	// a string compiled into the program runs compiled; such an entry,
+	// recorded without locals, serves only a frame without any
+	if !scopesHaveLocals(bd.scopes) {
+		if _, ok := mrb.compiledEvals[AotEvalKey(src, cmp.Or(file, "(eval)"), max(line, 1))]; ok {
+			return mrb.EvalString(src, file, line, bd.self, bd.tc)
 		}
 	}
-	return mrb.EvalString(src, file, line, bd.self, bd.tc)
+	comp, ok := mrb.EvalCompiler().(interface {
+		CompileWithLocals(string, string, int, [][]string) ([]byte, error)
+	})
+	if !ok {
+		return mrb.EvalString(src, file, line, bd.self, bd.tc)
+	}
+	// compiled against the binding's frame even without locals, so that $~
+	// is the frame's (procBindingEval)
+	compile := func() (*Irep, error) {
+		bin, err := comp.CompileWithLocals(src, file, line, bd.scopes)
+		if err != nil {
+			return nil, mrb.evalSyntaxError(err)
+		}
+		return mrb.loadSharedOrPrivateIrep("eval", bin)
+	}
+	ir, err := compile()
+	if err != nil {
+		return nilValue, err
+	}
+	// variables the code makes stay in the binding: they become its own and
+	// the code is compiled to use those
+	var made []MrbSym
+	for _, sym := range ir.Lv {
+		if sym != 0 && localVariableName(mrb.Name(sym)) {
+			made = append(made, sym)
+		}
+	}
+	if len(made) > 0 {
+		mrb.addLocals(bd, made)
+		if ir, err = compile(); err != nil {
+			return nilValue, err
+		}
+	}
+	if bd.proc == nil || bd.env == nil || len(bd.scopes) == 0 {
+		return mrb.EvalString(src, file, line, bd.self, bd.tc)
+	}
+	p := mrb.procAlloc(ir)
+	p.upper, p.env, p.tc = bd.proc, bd.env, bd.tc
+	p.flags |= procScope | procBindingEval
+	return mrb.CallProc(p, bd.self, nil, nil)
 }
 
 // AotEvalKey identifies a string eval compiled ahead of time: FNV-1a 64 of

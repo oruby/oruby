@@ -771,11 +771,6 @@ func (mrb *MrbState) initKernel() {
 		for _, n := range bd.localNames() {
 			out = append(out, SymbolValue(mrb.Intern(n)))
 		}
-		for sym := range bd.extra {
-			if _, _, ok := bd.slot(mrb.Name(sym)); !ok {
-				out = append(out, SymbolValue(sym))
-			}
-		}
 		return mrb.aryValue(out)
 	}, ArgsNone())
 	mrb.DefineMethodV(mrb.bindingClass, "local_variable_get", func(mrb *MrbState, self Value) Value {
@@ -789,9 +784,6 @@ func (mrb *MrbState) initKernel() {
 		}
 		if env, i, ok := bd.slot(mrb.Name(sym)); ok {
 			return env.get(i)
-		}
-		if v, ok := bd.extra[sym]; ok {
-			return v
 		}
 		exc := mrb.newExc(mrb.nameError, "local variable '"+mrb.Name(sym)+"' is not defined for "+mrb.inspectString(self))
 		_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(sym))
@@ -812,12 +804,26 @@ func (mrb *MrbState) initKernel() {
 			env.set(mrb, i, args[1])
 			return args[1]
 		}
-		if bd.extra == nil {
-			bd.extra = map[MrbSym]Value{}
+		if !localVariableName(mrb.Name(sym)) {
+			exc := mrb.newExc(mrb.nameError, "wrong local variable name '"+mrb.Name(sym)+"' for "+mrb.inspectString(self))
+			_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(sym))
+			_ = mrb.IVSet(exc, mrb.Intern("@receiver"), self)
+			return mrb.RaiseError(mrb.rubyError(exc.basic()))
 		}
-		bd.extra[sym] = args[1]
+		mrb.addLocals(bd, []MrbSym{sym})
+		bd.env.set(mrb, 1, args[1])
 		return args[1]
 	}, ArgsReq(2))
+	// a copy shares the frame's variables and gets its new ones for itself
+	mrb.DefineMethodV(mrb.bindingClass, "initialize_copy", func(mrb *MrbState, self Value) Value {
+		bd, err := bindingOf(mrb, mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		c := *bd
+		mrb.DataSetInterface(self, &c)
+		return self
+	}, ArgsReq(1))
 	mrb.DefineMethodV(mrb.bindingClass, "local_variable_defined?", func(mrb *MrbState, self Value) Value {
 		bd, err := bindingOf(mrb, self)
 		if err != nil {
@@ -828,8 +834,7 @@ func (mrb *MrbState) initKernel() {
 			return mrb.RaiseError(err)
 		}
 		_, _, ok := bd.slot(mrb.Name(sym))
-		_, extra := bd.extra[sym]
-		return BoolValue(ok || extra)
+		return BoolValue(ok)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mrb.bindingClass, "eval", func(mrb *MrbState, self Value) Value {
 		bd, ok := mrb.Data(self).(*bindingData)

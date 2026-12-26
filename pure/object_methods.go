@@ -281,7 +281,22 @@ func (mrb *MrbState) initObject() {
 	sc := mrb.singletonClassOf(mrb.topSelf.basic())
 	mrb.DefineMethodV(sc, "to_s", func(mrb *MrbState, self Value) Value { return mrb.StrNew("main") }, ArgsNone())
 	mrb.DefineMethodV(sc, "inspect", func(mrb *MrbState, self Value) Value { return mrb.StrNew("main") }, ArgsNone())
-
+	// and its private methods, which are Object's
+	object := func(name string, f func(mrb *MrbState, class Value) Value) {
+		mrb.DefineMethodRaw(sc, mrb.Intern(name), Method{Func: func(mrb *MrbState, _ Value) Value {
+			return f(mrb, mrb.objectClass.Value())
+		}, Aspec: ArgsAny(), Vis: VisPrivate})
+	}
+	object("include", func(mrb *MrbState, class Value) Value {
+		v, err := mrb.Funcall(class, "include", append([]Value(nil), mrb.GetArgs()...)...)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	})
+	object("define_method", modDefineMethod)
+	object("public", func(mrb *MrbState, class Value) Value { return modSetVis(mrb, class, VisPublic) })
+	object("private", func(mrb *MrbState, class Value) Value { return modSetVis(mrb, class, VisPrivate) })
 }
 
 func objEqual(mrb *MrbState, self Value) Value {

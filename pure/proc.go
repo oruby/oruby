@@ -20,6 +20,8 @@ const (
 	// procBindingEval: code eval'd in a Binding or by Kernel#eval; its $~ is the binding's
 	// frame's (svarFrame), as MRI's svars live in the binding's local env
 	procBindingEval = 1 << 20
+	// procBindingScope: no code, the scope of a Binding's own variables
+	procBindingScope = 1 << 22
 	// procInPE marks an RProc embedded in a procEnv (recycled with its REnv
 	// as a pair into freePE rather than freeProcs).
 	procInPE = 1 << 21

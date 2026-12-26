@@ -119,6 +119,7 @@ type MrbState struct {
 	fiberError       *RClass
 	notImpError      *RClass
 	scriptError      *RClass
+	syntaxError      *RClass
 	loadError        *RClass
 	floatDomainError *RClass
 	mathDomainError  *RClass

@@ -26,9 +26,6 @@ func makeEvalCacheKey(source, filename string, line int, scope string) evalCache
 	if filename == "" {
 		filename = "(eval)"
 	}
-	if line <= 0 {
-		line = 1
-	}
 	return evalCacheKey{filename, line, sha256.Sum256([]byte(source)), scope}
 }
 

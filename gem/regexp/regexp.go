@@ -27,6 +27,7 @@ func init() {
 		data.DefineMethodV("to_a", matchDataToA, mrb.ArgsNone())
 		data.DefineMethodV("captures", matchDataCaptures, mrb.ArgsNone())
 		if rt.Pure {
+			data.DefineMethodV("__last_group", matchDataLastGroup, mrb.ArgsNone())
 			singleton := rt.SingletonClass(mrb, data.Value())
 			singleton.UndefMethod("allocate")
 			singleton.UndefMethod("new")

@@ -31,6 +31,10 @@ func (mrb *MrbState) svarFrame() *CallInfo {
 	}
 	ci := c.cis[i]
 	for p := ci.proc; p != nil && (!p.isScope() || p.flags&procBindingEval != 0) && p.env != nil; {
+		if p.upper != nil && p.upper.flags&procBindingScope != 0 {
+			p = p.upper // no frame of its own
+			continue
+		}
 		j := i - 1
 		for j >= 0 && c.cis[j].env != p.env {
 			j--
