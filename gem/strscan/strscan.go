@@ -331,7 +331,7 @@ func initStrscan(mrb *rt.MrbState) any {
 	cls.DefineMethodV("unscan", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		sc := getSC(mrb, self)
 		if !sc.matched {
-			return mrb.Raise(errCls, "unscan error: not scanned yet")
+			return mrb.Raise(errCls, "unscan failed: previous match record not exist")
 		}
 		sc.pos = sc.prev
 		sc.clearMatch()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/oruby/oruby/gem/rb"
@@ -23,9 +24,82 @@ type unsafeYAMLError struct{ message string }
 
 func (e unsafeYAMLError) Error() string { return e.message }
 
-type yamlSyntaxError struct{ err error }
+// yamlSyntaxError is a Psych::SyntaxError. One of the parser's has its
+// problem and where it is.
+type yamlSyntaxError struct {
+	err              error
+	problem, context string
+	line, column     int
+	offset           int
+}
 
 func (e yamlSyntaxError) Error() string { return e.err.Error() }
+
+// syntaxError is err, of dec's Decode, with what libyaml tells Psych: the
+// yaml package leaves out the context and the column, but dec's parser still
+// has them.
+func syntaxError(dec *yamllib.Decoder, err error) error {
+	e := yamlSyntaxError{err: err}
+	if name, ok := strings.CutPrefix(err.Error(), "yaml: unknown anchor '"); ok {
+		return anchorError{strings.TrimSuffix(name, "' referenced")}
+	}
+	field := func(v reflect.Value, names ...string) reflect.Value {
+		for _, n := range names {
+			if v.Kind() == reflect.Pointer {
+				v = v.Elem()
+			}
+			if v.Kind() != reflect.Struct {
+				return reflect.Value{}
+			}
+			v = v.FieldByName(n)
+		}
+		return v
+	}
+	number := func(v reflect.Value) int {
+		if v.CanInt() {
+			return int(v.Int())
+		}
+		return 0
+	}
+	p := field(reflect.ValueOf(dec), "parser", "parser")
+	if problem := field(p, "problem"); problem.Kind() == reflect.String {
+		e.problem = problem.String()
+	}
+	if context := field(p, "context"); context.Kind() == reflect.String {
+		e.context = context.String()
+	}
+	e.line = number(field(p, "context_mark", "line")) + 1
+	e.column = number(field(p, "context_mark", "column")) + 1
+	e.offset = number(field(p, "problem_offset"))
+	return e
+}
+
+// raiseSyntax raises e as Psych::SyntaxError, of a source called filename.
+func raiseSyntax(mrb *rt.MrbState, e yamlSyntaxError, filename string) rt.MrbValue {
+	cls := rb.ClassPath(mrb, "Psych::SyntaxError")
+	if e.problem == "" {
+		return mrb.Raise(cls, e.Error())
+	}
+	file, text, context := rt.Nil, e.problem, rt.Nil
+	if filename != "" {
+		file = mrb.StrNew(filename).Value()
+	} else {
+		filename = "<unknown>"
+	}
+	if e.context != "" {
+		text += " " + e.context
+		context = mrb.StrNew(e.context).Value()
+	}
+	exc := mrb.ExcNew(cls, fmt.Sprintf("(%s): %s at line %d column %d", filename, text, e.line, e.column)).Value()
+	rt.SetIV(mrb, exc, "@file", file)
+	rt.SetIV(mrb, exc, "@line", e.line)
+	rt.SetIV(mrb, exc, "@column", e.column)
+	rt.SetIV(mrb, exc, "@offset", e.offset)
+	rt.SetIV(mrb, exc, "@problem", mrb.StrNew(e.problem))
+	rt.SetIV(mrb, exc, "@context", context)
+	mrb.ExcRaise(exc)
+	return exc
+}
 
 func init() {
 	rt.LazyGem("yaml", initYAML)
@@ -36,10 +110,16 @@ func initYAML(mrb *rt.MrbState) interface{} {
 	psych := mrb.DefineModule("Psych")
 	psych.Const("VERSION", "5.2.0")
 	psychErr := mrb.DefineClassUnder(psych, "Exception", mrb.ClassGet("RuntimeError"))
-	mrb.DefineClassUnder(psych, "SyntaxError", psychErr)
+	syntaxErr := mrb.DefineClassUnder(psych, "SyntaxError", psychErr)
+	for _, name := range []string{"file", "line", "column", "offset", "problem", "context"} {
+		syntaxErr.DefineMethod(name, func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+			return mrb.GetIV(self, "@"+name)
+		}, mrb.ArgsNone())
+	}
 	mrb.DefineClassUnder(psych, "DisallowedClass", psychErr)
 	badAlias := mrb.DefineClassUnder(psych, "BadAlias", psychErr)
 	mrb.DefineClassUnder(psych, "AliasesNotEnabled", badAlias)
+	mrb.DefineClassUnder(psych, "AnchorNotDefined", badAlias)
 	loadAspec := mrb.ArgsArg(1, 3) | mrb.ArgsKey(1, 0)
 	psych.DefineClassMethod("load", yamlLoadMode(modeLoad), loadAspec)
 	psych.DefineClassMethod("safe_load", yamlLoadMode(modeSafe), loadAspec)
@@ -47,7 +127,8 @@ func initYAML(mrb *rt.MrbState) interface{} {
 	psych.DefineClassMethod("load_file", yamlLoadFileMode(modeLoad), loadAspec)
 	psych.DefineClassMethod("safe_load_file", yamlLoadFileMode(modeSafe), loadAspec)
 	psych.DefineClassMethod("unsafe_load_file", yamlLoadFileMode(modeUnsafe), loadAspec)
-	psych.DefineClassMethod("load_stream", yamlLoadStream, mrb.ArgsReq(1)|mrb.ArgsBlock())
+	psych.DefineClassMethod("load_stream", yamlLoadStream(modeUnsafe), mrb.ArgsReq(1)|mrb.ArgsKey(1, 0)|mrb.ArgsBlock())
+	psych.DefineClassMethod("safe_load_stream", yamlLoadStream(modeSafe), mrb.ArgsReq(1)|mrb.ArgsKey(1, 0)|mrb.ArgsBlock())
 	psych.DefineClassMethod("parse", yamlParse, mrb.ArgsReq(1))
 	psych.DefineClassMethod("parse_file", yamlParseFile, mrb.ArgsReq(1))
 	psych.DefineClassMethod("dump", yamlDump, mrb.ArgsArg(1, 1))
@@ -101,6 +182,9 @@ func yamlLoadFileMode(mode int) rt.MrbFuncT {
 		if filename == "" {
 			return mrb.Raise(mrb.ExcGet("TypeError"), "YAML filename must be a String")
 		}
+		if o.filename == "" {
+			o.filename = filename
+		}
 		if rt.IsOrbVirtualPath(filename) {
 			data, ok := mrb.OrbReadAsset(filename)
 			if !ok {
@@ -127,9 +211,10 @@ func loadYAMLText(mrb *rt.MrbState, text string, o *loadOpts) rt.MrbValue {
 		return mrb.Raise(mrb.EArgumentError(), "YAML input exceeds size limit")
 	}
 	var document yamllib.Node
-	if err := yamllib.NewDecoder(strings.NewReader(text)).Decode(&document); err != nil {
+	dec := yamllib.NewDecoder(strings.NewReader(text))
+	if err := dec.Decode(&document); err != nil {
 		if !errors.Is(err, io.EOF) {
-			return raiseYAML(mrb, yamlSyntaxError{err: err})
+			return raiseYAML(mrb, syntaxError(dec, err), o)
 		}
 	}
 	if len(document.Content) == 0 {
@@ -143,7 +228,7 @@ func loadYAMLText(mrb *rt.MrbState, text string, o *loadOpts) rt.MrbValue {
 	}
 	v, err := newDecoder(mrb, o).decode(&document, 0)
 	if err != nil {
-		return raiseYAML(mrb, err)
+		return raiseYAML(mrb, err, o)
 	}
 	return v
 }
@@ -165,8 +250,14 @@ func yamlReadSource(mrb *rt.MrbState, source rt.Value) (string, rt.MrbValue) {
 	return "", mrb.Raise(mrb.ExcGet("TypeError"), fmt.Sprintf("YAML source must be a String, got %s", rb.TypeName(mrb, source)))
 }
 
-func yamlLoadStream(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
-	o, exc := parseLoadOpts(mrb, modeUnsafe)
+// yamlLoadStream is load_stream and, with modeSafe, safe_load_stream, which
+// yields only once every document is read.
+func yamlLoadStream(mode int) rt.MrbFuncT {
+	return func(mrb *rt.MrbState, _ rt.Value) rt.MrbValue { return loadStream(mrb, mode) }
+}
+
+func loadStream(mrb *rt.MrbState, mode int) rt.MrbValue {
+	o, exc := parseLoadOpts(mrb, mode)
 	if exc != nil {
 		return exc
 	}
@@ -186,13 +277,13 @@ func yamlLoadStream(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return raiseYAML(mrb, yamlSyntaxError{err: err})
+			return raiseYAML(mrb, syntaxError(decoder, err), o)
 		}
 		rv, err := newDecoder(mrb, o).decode(&document, 0)
 		if err != nil {
-			return raiseYAML(mrb, err)
+			return raiseYAML(mrb, err, o)
 		}
-		if !blk.IsNil() {
+		if !blk.IsNil() && mode != modeSafe {
 			_, _ = rt.Yield1(mrb, blk, rv)
 			if mrb.HasExc() {
 				return mrb.Exc().Value()
@@ -202,6 +293,13 @@ func yamlLoadStream(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
 		}
 	}
 	if !blk.IsNil() {
+		if mode == modeSafe {
+			for _, v := range rt.RArraySlice(out.Value()) {
+				if _, _ = rt.Yield1(mrb, blk, v); mrb.HasExc() {
+					return mrb.Exc().Value()
+				}
+			}
+		}
 		return mrb.NilValue()
 	}
 	return out

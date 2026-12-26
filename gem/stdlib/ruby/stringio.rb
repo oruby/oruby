@@ -82,7 +82,7 @@ class StringIO
   def pos=(n)
     __check_open
     n = __to_int(n)
-    raise Errno::EINVAL, "Invalid argument" if n < 0
+    raise Errno::EINVAL if n < 0
     @pos = n
   end
 
@@ -104,10 +104,10 @@ class StringIO
            when 0, :SET, IO::SEEK_SET then 0
            when 1, :CUR, IO::SEEK_CUR then @pos
            when 2, :END, IO::SEEK_END then @string.bytesize
-           else raise Errno::EINVAL, "Invalid argument - invalid whence"
+           else raise Errno::EINVAL, "invalid whence"
            end
     n = base + offset
-    raise Errno::EINVAL, "Invalid argument" if n < 0
+    raise Errno::EINVAL if n < 0
     @pos = n
     0
   end
@@ -257,7 +257,7 @@ class StringIO
     maxlen = __to_int(maxlen)
     offset = __to_int(offset)
     raise ArgumentError, "negative string size (or size too big): #{maxlen}" if maxlen < 0
-    raise Errno::EINVAL, "Invalid argument - pread: Invalid offset argument" if offset < 0
+    raise Errno::EINVAL, "pread: Invalid offset argument" if offset < 0
     return (outbuf ? outbuf.replace("") : +"") if maxlen == 0
     raise EOFError, "end of file reached" if offset >= @string.bytesize
     data = @string.byteslice(offset, maxlen).b
@@ -489,7 +489,7 @@ class StringIO
     end
     readable, writable, append, truncate = __mode(mode, string)
     if writable && string.frozen?
-      raise Errno::EACCES, "Permission denied"
+      raise Errno::EACCES
     end
     if truncate
       raise FrozenError, "can't modify frozen String" if string.frozen?

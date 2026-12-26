@@ -3,12 +3,35 @@
 package yaml
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/oruby/oruby/pure"
 )
+
+var timestampRe = regexp.MustCompile(`^(-?\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt]|\s+)(\d{1,2}):(\d\d):(\d\d)(?:\.(\d*))?\s*(Z|([-+])(\d{1,2}):?(\d\d)?)?$`)
+
+func timestampDate(mrb *pure.MrbState, s string) pure.Value {
+	if _, err := mrb.Require("date"); err != nil {
+		return mrb.RaiseError(err)
+	}
+	parts := strings.Split(s, "-")
+	if len(parts) != 3 {
+		return mrb.Raise(mrb.EArgumentError(), "invalid date")
+	}
+	cls := mrb.ClassGet("Date")
+	args := make([]any, 0, 4)
+	for _, p := range parts {
+		n, _ := strconv.Atoi(p)
+		args = append(args, n)
+	}
+	if gregorian, err := mrb.ConstGet(cls, mrb.Intern("GREGORIAN")); err == nil {
+		args = append(args, gregorian)
+	}
+	return mrb.Call(cls, "new", args...)
+}
 
 func initPsychRuby(mrb *pure.MrbState, psych *pure.RClass) error {
 	pv := psych.Value()
@@ -58,37 +81,36 @@ func initPsychRuby(mrb *pure.MrbState, psych *pure.RClass) error {
 	}, mrb.ArgsReq(1))
 
 	psych.DefineClassMethod("__oruby_timestamp", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-		s := strings.TrimSpace(mrb.GetArgsFirst().String())
-		if !strings.ContainsAny(s, " tT") {
-			if _, err := mrb.Require("date"); err == nil {
-				parts := strings.Split(s, "-")
-				if len(parts) == 3 {
-					y, _ := strconv.Atoi(parts[0])
-					mo, _ := strconv.Atoi(parts[1])
-					d, _ := strconv.Atoi(parts[2])
-					if dateCls := mrb.ClassGet("Date"); !dateCls.IsNil() {
-						if dv, err := mrb.Funcall(dateCls.Value(), "new", pure.IntValue(int64(y)), pure.IntValue(int64(mo)), pure.IntValue(int64(d))); err == nil {
-							return dv
-						}
-					}
-				}
-			}
+		s := mrb.GetArgsFirst().String()
+		if !strings.ContainsAny(s, " \t\r\v\fTt") {
+			return timestampDate(mrb, s)
 		}
-		for _, layout := range []string{
-			time.RFC3339Nano,
-			time.RFC3339,
-			"2006-01-02 15:04:05.999999999 Z07:00",
-			"2006-01-02 15:04:05 Z07:00",
-			"2006-01-02 15:04:05.999999999",
-			"2006-01-02 15:04:05",
-		} {
-			if tm, err := time.Parse(layout, s); err == nil {
-				if tCls := mrb.ClassGet("Time"); !tCls.IsNil() {
-					return mrb.DataWrapInterface(tCls, tm).Value()
-				}
-			}
+		m := timestampRe.FindStringSubmatch(s)
+		if m == nil {
+			return mrb.Raise(mrb.EArgumentError(), "invalid timestamp: "+s)
 		}
-		return mrb.StrNew(s)
+		n := func(i int) int { v, _ := strconv.Atoi(m[i]); return v }
+		nsec, _ := strconv.Atoi((m[7] + "000000000")[:9])
+		month, day, hour, min, sec := n(2), n(3), n(4), n(5), n(6)
+		if month < 1 || month > 12 || day < 1 || day > 31 || hour > 24 || min > 59 || sec > 60 ||
+			hour == 24 && (min > 0 || sec > 0) {
+			return mrb.Raise(mrb.EArgumentError(), "argument out of range")
+		}
+		loc := time.UTC
+		if zone := m[8]; zone != "" && zone != "Z" {
+			h, _ := strconv.Atoi(m[10])
+			mi, _ := strconv.Atoi(m[11])
+			off := h*3600 + mi*60
+			if m[9] == "-" {
+				off = -off
+			}
+			loc = time.FixedZone("", off)
+		}
+		tm := time.Date(n(1), time.Month(month), day, hour, min, sec, nsec, loc)
+		if m[8] == "" { // UTC, shown in the local zone
+			tm = tm.Local()
+		}
+		return mrb.DataWrapInterface(mrb.ClassGet("Time"), tm).Value()
 	}, mrb.ArgsReq(1))
 
 	return nil

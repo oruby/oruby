@@ -241,6 +241,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@notice_processor");
   (void)mrb_intern_lit(mrb, "@notice_receiver");
   (void)mrb_intern_lit(mrb, "@object_nl");
+  (void)mrb_intern_lit(mrb, "@offset");
   (void)mrb_intern_lit(mrb, "@oid");
   (void)mrb_intern_lit(mrb, "@opt");
   (void)mrb_intern_lit(mrb, "@options");
@@ -254,6 +255,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "@port");
   (void)mrb_intern_lit(mrb, "@pos");
   (void)mrb_intern_lit(mrb, "@private_call");
+  (void)mrb_intern_lit(mrb, "@problem");
   (void)mrb_intern_lit(mrb, "@public_key");
   (void)mrb_intern_lit(mrb, "@racc_error_status");
   (void)mrb_intern_lit(mrb, "@ractor");
@@ -314,6 +316,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "ActiveRecord");
   (void)mrb_intern_lit(mrb, "Addrinfo");
   (void)mrb_intern_lit(mrb, "AliasesNotEnabled");
+  (void)mrb_intern_lit(mrb, "AnchorNotDefined");
   (void)mrb_intern_lit(mrb, "AncillaryData");
   (void)mrb_intern_lit(mrb, "Argon2");
   (void)mrb_intern_lit(mrb, "ArgonHashFail");
@@ -507,6 +510,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "GC");
   (void)mrb_intern_lit(mrb, "GENERALIZEDTIME");
   (void)mrb_intern_lit(mrb, "GID");
+  (void)mrb_intern_lit(mrb, "GREGORIAN");
   (void)mrb_intern_lit(mrb, "Gem");
   (void)mrb_intern_lit(mrb, "Generator");
   (void)mrb_intern_lit(mrb, "GeneratorError");
@@ -1954,6 +1958,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "flat_map");
   (void)mrb_intern_lit(mrb, "flip");
   (void)mrb_intern_lit(mrb, "flock");
+  (void)mrb_intern_lit(mrb, "floor");
   (void)mrb_intern_lit(mrb, "flush");
   (void)mrb_intern_lit(mrb, "fmod");
   (void)mrb_intern_lit(mrb, "fname");
@@ -2640,6 +2645,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "safe_expr_append=");
   (void)mrb_intern_lit(mrb, "safe_load");
   (void)mrb_intern_lit(mrb, "safe_load_file");
+  (void)mrb_intern_lit(mrb, "safe_load_stream");
   (void)mrb_intern_lit(mrb, "salt_size");
   (void)mrb_intern_lit(mrb, "scan");
   (void)mrb_intern_lit(mrb, "scan_full");

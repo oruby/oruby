@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "8a7b99bd05c7e533"
+const presymTable = "3af1dd4189666cf3"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -205,6 +205,7 @@ const (
 	IvSym_notice_processor                      MrbSym = C.MRB_IVSYM__notice_processor                      // "@notice_processor"
 	IvSym_notice_receiver                       MrbSym = C.MRB_IVSYM__notice_receiver                       // "@notice_receiver"
 	IvSym_object_nl                             MrbSym = C.MRB_IVSYM__object_nl                             // "@object_nl"
+	IvSym_offset                                MrbSym = C.MRB_IVSYM__offset                                // "@offset"
 	IvSym_oid                                   MrbSym = C.MRB_IVSYM__oid                                   // "@oid"
 	IvSym_opt                                   MrbSym = C.MRB_IVSYM__opt                                   // "@opt"
 	IvSym_options                               MrbSym = C.MRB_IVSYM__options                               // "@options"
@@ -218,6 +219,7 @@ const (
 	IvSym_port                                  MrbSym = C.MRB_IVSYM__port                                  // "@port"
 	IvSym_pos                                   MrbSym = C.MRB_IVSYM__pos                                   // "@pos"
 	IvSym_private_call                          MrbSym = C.MRB_IVSYM__private_call                          // "@private_call"
+	IvSym_problem                               MrbSym = C.MRB_IVSYM__problem                               // "@problem"
 	IvSym_public_key                            MrbSym = C.MRB_IVSYM__public_key                            // "@public_key"
 	IvSym_racc_error_status                     MrbSym = C.MRB_IVSYM__racc_error_status                     // "@racc_error_status"
 	IvSym_ractor                                MrbSym = C.MRB_IVSYM__ractor                                // "@ractor"
@@ -607,6 +609,7 @@ const (
 	Sym_ActiveRecord                            MrbSym = C.MRB_SYM__ActiveRecord                            // "ActiveRecord"
 	Sym_Addrinfo                                MrbSym = C.MRB_SYM__Addrinfo                                // "Addrinfo"
 	Sym_AliasesNotEnabled                       MrbSym = C.MRB_SYM__AliasesNotEnabled                       // "AliasesNotEnabled"
+	Sym_AnchorNotDefined                        MrbSym = C.MRB_SYM__AnchorNotDefined                        // "AnchorNotDefined"
 	Sym_AncillaryData                           MrbSym = C.MRB_SYM__AncillaryData                           // "AncillaryData"
 	Sym_Argon2                                  MrbSym = C.MRB_SYM__Argon2                                  // "Argon2"
 	Sym_ArgonHashFail                           MrbSym = C.MRB_SYM__ArgonHashFail                           // "ArgonHashFail"
@@ -800,6 +803,7 @@ const (
 	Sym_GC                                      MrbSym = C.MRB_SYM__GC                                      // "GC"
 	Sym_GENERALIZEDTIME                         MrbSym = C.MRB_SYM__GENERALIZEDTIME                         // "GENERALIZEDTIME"
 	Sym_GID                                     MrbSym = C.MRB_SYM__GID                                     // "GID"
+	Sym_GREGORIAN                               MrbSym = C.MRB_SYM__GREGORIAN                               // "GREGORIAN"
 	Sym_Gem                                     MrbSym = C.MRB_SYM__Gem                                     // "Gem"
 	Sym_Generator                               MrbSym = C.MRB_SYM__Generator                               // "Generator"
 	Sym_GeneratorError                          MrbSym = C.MRB_SYM__GeneratorError                          // "GeneratorError"
@@ -2111,6 +2115,7 @@ const (
 	Sym_flat_map                                MrbSym = C.MRB_SYM__flat_map                                // "flat_map"
 	Sym_flip                                    MrbSym = C.MRB_SYM__flip                                    // "flip"
 	Sym_flock                                   MrbSym = C.MRB_SYM__flock                                   // "flock"
+	Sym_floor                                   MrbSym = C.MRB_SYM__floor                                   // "floor"
 	Sym_flush                                   MrbSym = C.MRB_SYM__flush                                   // "flush"
 	Sym_fmod                                    MrbSym = C.MRB_SYM__fmod                                    // "fmod"
 	Sym_fname                                   MrbSym = C.MRB_SYM__fname                                   // "fname"
@@ -2687,6 +2692,7 @@ const (
 	Sym_safe_dump                               MrbSym = C.MRB_SYM__safe_dump                               // "safe_dump"
 	Sym_safe_load                               MrbSym = C.MRB_SYM__safe_load                               // "safe_load"
 	Sym_safe_load_file                          MrbSym = C.MRB_SYM__safe_load_file                          // "safe_load_file"
+	Sym_safe_load_stream                        MrbSym = C.MRB_SYM__safe_load_stream                        // "safe_load_stream"
 	Sym_salt_size                               MrbSym = C.MRB_SYM__salt_size                               // "salt_size"
 	Sym_scan                                    MrbSym = C.MRB_SYM__scan                                    // "scan"
 	Sym_scan_full                               MrbSym = C.MRB_SYM__scan_full                               // "scan_full"

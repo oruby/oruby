@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math"
-	"math/big"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -36,6 +35,9 @@ type loadOpts struct {
 	permittedSyms  map[string]bool // nil: any Symbol (when Symbol is permitted)
 	fallback       rt.Value
 	hasFallback    bool
+	filename       string
+	strictInteger  bool // no "," in an Integer
+	noSymbols      bool // parse_symbols: false
 }
 
 // errors raised as Psych's
@@ -48,6 +50,10 @@ type aliasError struct{}
 func (aliasError) Error() string {
 	return "Alias parsing was not enabled. To enable it, pass `aliases: true` to `Psych::load` or `Psych::safe_load`."
 }
+
+type anchorError struct{ name string }
+
+func (e anchorError) Error() string { return "An alias referenced an unknown anchor: " + e.name }
 
 // rubyError: an exception Ruby raised while a value was made (pending in mrb)
 type rubyError struct{}
@@ -84,7 +90,14 @@ func parseLoadOpts(mrb *rt.MrbState, mode int) (*loadOpts, rt.MrbValue) {
 			o.freeze = v.Bool()
 		case "fallback":
 			o.fallback, o.hasFallback = v, true
-		case "filename", "strict_integer", "parse_symbols":
+		case "filename":
+			if v.IsString() {
+				o.filename = mrb.String(v)
+			}
+		case "strict_integer":
+			o.strictInteger = v.Bool()
+		case "parse_symbols":
+			o.noSymbols = !v.Bool()
 		case "permitted_classes":
 			if mode == modeUnsafe {
 				return nil, mrb.Raise(mrb.EArgumentError(), "unknown keyword: :permitted_classes")
@@ -118,7 +131,7 @@ func parseLoadOpts(mrb *rt.MrbState, mode int) (*loadOpts, rt.MrbValue) {
 }
 
 // raiseYAML raises err as Psych does
-func raiseYAML(mrb *rt.MrbState, err error) rt.MrbValue {
+func raiseYAML(mrb *rt.MrbState, err error, o *loadOpts) rt.MrbValue {
 	switch e := err.(type) {
 	case rubyError:
 		if mrb.HasExc() {
@@ -130,7 +143,12 @@ func raiseYAML(mrb *rt.MrbState, err error) rt.MrbValue {
 	case aliasError:
 		return mrb.Raise(rb.ClassPath(mrb, "Psych::AliasesNotEnabled"), e.Error())
 	case yamlSyntaxError:
-		return mrb.Raise(rb.ClassPath(mrb, "Psych::SyntaxError"), e.Error())
+		return raiseSyntax(mrb, e, o.filename)
+	case anchorError:
+		if !o.aliases {
+			return raiseYAML(mrb, aliasError{}, o)
+		}
+		return mrb.Raise(rb.ClassPath(mrb, "Psych::AnchorNotDefined"), e.Error())
 	}
 	return mrb.Raise(mrb.EArgumentError(), err.Error())
 }
@@ -237,25 +255,18 @@ func (d *rdec) scalar(node *yamllib.Node) (rt.Value, error) {
 	mrb := d.mrb
 	tag := node.ShortTag()
 	val := node.Value
+	if node.Style == 0 { // plain, and without a tag of its own
+		return d.plain(val)
+	}
 	switch tag {
-	case "!!null":
-		return rt.Nil, nil
-	case "!!bool":
-		var b bool
-		if err := node.Decode(&b); err != nil {
-			return rt.Nil, yamlSyntaxError{err: err}
-		}
-		return mrb.BoolValue(b), nil
+	case "!!null", "!!bool":
+		return d.plain(val) // as without the tag
 	case "!!int":
 		var i int64
 		if err := node.Decode(&i); err == nil {
 			return mrb.Int64Value(i), nil
 		}
-		z, ok := new(big.Int).SetString(strings.ReplaceAll(val, "_", ""), 0)
-		if !ok {
-			return d.str(val), nil
-		}
-		return mrb.BigIntValue(z), nil
+		return d.plain(val)
 	case "!!float":
 		var f float64
 		if err := node.Decode(&f); err != nil {
@@ -278,14 +289,6 @@ func (d *rdec) scalar(node *yamllib.Node) (rt.Value, error) {
 		}
 		return d.call(mrb.ModuleGet("Psych").Value(), "__oruby_timestamp", val)
 	case "!!str", "!str", "!", "tag:yaml.org,2002:str":
-		// a plain :name is a Symbol (Psych's ScalarScanner)
-		if tag == "!!str" && node.Style == 0 && len(val) > 1 && val[0] == ':' {
-			name := val[1:]
-			if len(name) >= 2 && (name[0] == '"' && name[len(name)-1] == '"' || name[0] == '\'' && name[len(name)-1] == '\'') {
-				name = name[1 : len(name)-1]
-			}
-			return d.symbol(name)
-		}
 		return d.str(val), nil
 	case "!ruby/sym", "!ruby/symbol":
 		return d.symbol(val)
@@ -345,8 +348,8 @@ func (d *rdec) scalar(node *yamllib.Node) (rt.Value, error) {
 		}
 		return d.call(k, "allocate")
 	}
-	// an unknown tag: the value as a String (Psych's)
-	return d.str(val), nil
+	// an unknown tag: as without one (Psych's)
+	return d.plain(val)
 }
 
 func (d *rdec) sequence(node *yamllib.Node, depth int) (rt.Value, error) {
@@ -689,7 +692,7 @@ func (e *renc) encode(v rt.Value, depth int) (*yamllib.Node, error) {
 		n := scalar("!!str", s)
 		// quoted where a plain scalar would read back as something else
 		// (Psych's single quotes; double where it needs escapes)
-		if strings.HasPrefix(s, ":") || (&yamllib.Node{Kind: yamllib.ScalarNode, Value: s}).ShortTag() != "!!str" {
+		if strings.HasPrefix(s, ":") || plainKind(s, false) != plainString || (&yamllib.Node{Kind: yamllib.ScalarNode, Value: s}).ShortTag() != "!!str" {
 			n.Style = yamllib.DoubleQuotedStyle
 			if !strings.HasPrefix(s, ":") && !strings.ContainsAny(s, "\n\r\t\\\"") && utf8.ValidString(s) {
 				n.Style = yamllib.SingleQuotedStyle
@@ -893,10 +896,10 @@ module Psych
     yy, m, dd = date.match(/^(-?\d{4})-(\d{1,2})-(\d{1,2})/).captures.map { |x| x.to_i }
     md = time.match(/(\d+:\d+:\d+)(?:\.(\d*))?\s*(Z|[-+]\d+(:\d\d)?)?/)
     hh, mm, ss = md[1].split(":").map { |x| x.to_i }
-    us = (md[2] ? Rational("0.#{md[2]}") : 0) * 1000000
-    time = Time.utc(yy, m, dd, hh, mm, ss, us.to_i)
+    us = (md[2] ? Rational("0.#{md[2]}0") : 0) * 1000000
+    time = Time.utc(yy, m, dd, hh, mm, ss, us)
     return time if md[3] == "Z"
-    return Time.at(time.to_i, us.to_i) unless md[3]
+    return Time.at(time.to_i, us) unless md[3]
     tz = md[3].match(/^([+\-]?\d{1,2})\:?(\d{1,2})?$/)[1..-1].compact.map { |digit| Integer(digit, 10) }
     offset = tz.first * 3600
     if offset < 0
@@ -904,7 +907,7 @@ module Psych
     else
       offset += ((tz[1] || 0) * 60)
     end
-    Time.new(yy, m, dd, hh, mm, ss + us.to_i / 1_000_000r, offset)
+    Time.new(yy, m, dd, hh, mm, ss + us / 1_000_000r, offset)
   end
 end
 `
