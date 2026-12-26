@@ -61,6 +61,7 @@ func run(compiler, file string) int {
 	mrb := pure.Open()
 	defer mrb.Close()
 	mrb.SetEvalCompiler(c)
+	mrb.SetGV("$0", mrb.StrNew(file))
 	if _, err := mrb.EvalString(string(src), file, 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
 		code, _ := mrb.ReportException(file, err)
 		return code

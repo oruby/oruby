@@ -128,3 +128,21 @@ erb_hard error: syntax error in template raises SyntaxError
 erb_hard flow: block scalar with yield
 erb_hard result_with_hash: missing var raises NameError
 tempfile_hard <<: chains and returns self
+conversions A fmt conv
+conversions A fmt deleg
+conversions A transpose conv
+conversions A transpose deleg
+conversions H cmp conv
+conversions H cmp deleg
+conversions H fmt conv
+conversions H fmt deleg
+conversions S []= conv
+conversions S []= deleg
+conversions S sym conv
+conversions S sym deleg
+conversions S upto conv
+conversions S upto deleg
+delegate_hard DelegateClass: forwards kwargs through super
+forwardable_hard def_delegator: constant accessor
+frozen ary
+frozen sclass vis

@@ -92,7 +92,7 @@ func (mrb *MrbState) initObject() {
 		includeAll := len(args) > 1 && args[1].Truthy()
 		cls := mrb.ClassOf(self)
 		m, _ := mrb.FindMethod(cls, mid)
-		if m.Defined() && (includeAll || m.Vis != VisPrivate) {
+		if m.Defined() && (includeAll || m.Vis == VisPublic) {
 			return trueValue
 		}
 		hook := mrb.sym.respondToMissing

@@ -266,9 +266,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
 				target := mrb.lexicalClass(fs.ci)
-				if target.frozen {
+				if err := mrb.CheckFrozen(target.Value()); err != nil {
 					fs.ci.pc = pc + 1
-					mrb.exc = mrb.errExc(mrb.frozenErr(target.Value()))
+					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
 				mrb.ConstSet(target, fs.irep.Syms[b], fs.regs[ra])
@@ -1374,9 +1374,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpDEF:
 				b, ra := in.b(), int(in.a())
 				target := fs.regs[ra].Class()
-				if target.frozen {
+				if err := mrb.CheckFrozen(target.Value()); err != nil {
 					fs.ci.pc = pc + 1
-					mrb.exc = mrb.errExc(mrb.frozenErr(target.Value()))
+					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
 				p := fs.regs[ra+1].proc()
@@ -1393,9 +1393,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpTDEF:
 				b, cc, ra := in.b(), in.c(), int(in.a())
 				target := mrb.crefClass(fs.ci)
-				if target.frozen {
+				if err := mrb.CheckFrozen(target.Value()); err != nil {
 					fs.ci.pc = pc + 1
-					mrb.exc = mrb.errExc(mrb.frozenErr(target.Value()))
+					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
 				mid := fs.irep.Syms[b]

@@ -615,6 +615,14 @@ func intBitop(op byte) MrbFuncV {
 	return func(mrb *MrbState, self Value) Value {
 		y := mrb.GetArgsFirst()
 		yb := toBig(y)
+		if yb == nil && (op == '<' || op == '>') && y.Type() >= MrbTTObject {
+			// a shift converts (rb_int_lshift: to_int)
+			v, err := mrb.convertType(y, MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			yb = toBig(v)
+		}
 		if yb == nil {
 			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
 		}

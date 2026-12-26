@@ -456,6 +456,19 @@ func (mrb *MrbState) initArray() {
 			seen = append(seen, ary)
 			defer func() { seen = seen[:len(seen)-1] }()
 			for _, e := range ary.a {
+				if e.Type() >= MrbTTObject && e.Type() != MrbTTString && e.Type() != MrbTTArray {
+					// to_str, to_ary, and only then to_s (MRI's ary_join_1)
+					v := mrb.tryConvert(e, MrbTTString, "String", "to_str")
+					if mrb.exc == nil && v.IsNil() {
+						v = mrb.tryConvert(e, MrbTTArray, "Array", "to_ary")
+					}
+					if mrb.exc != nil {
+						return mrb.takeError()
+					}
+					if !v.IsNil() {
+						e = v
+					}
+				}
 				if e.Type() == MrbTTArray {
 					if err := join(e); err != nil {
 						return err
@@ -787,7 +800,7 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "==", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTArray {
-			return falseValue
+			return mrb.eqOther(self, o, "to_ary")
 		}
 		if self.Identical(o) {
 			return trueValue
@@ -818,7 +831,9 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "<=>", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() != MrbTTArray {
-			return nilValue
+			if o = mrb.tryConvert(o, MrbTTArray, "Array", "to_ary"); o.IsNil() {
+				return nilValue
+			}
 		}
 		x, y := self.ary().a, o.ary().a
 		n := len(x)

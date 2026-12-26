@@ -5,7 +5,6 @@ package stdlib
 import (
 	"crypto/rand"
 	"embed"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -41,7 +40,7 @@ import (
 	"github.com/oruby/oruby/pure"
 )
 
-//go:embed ruby/*.rb ruby/drb/*.rb ruby/matrix/*.rb
+//go:embed ruby/*.rb ruby/drb/*.rb ruby/matrix/*.rb ruby/mri/*.rb
 var rubyFSPure embed.FS
 
 var benchmarkStartPure = time.Now()
@@ -159,6 +158,17 @@ func init() {
 		pure.LazyGem(n, func(mrb *pure.MrbState) any {
 			loadPureRuby(mrb, n)
 			return nil
+		})
+	}
+
+	// Ruby's own, as the cgo build has them in lib/oruby
+	for _, name := range []string{"logger", "ostruct", "shellwords"} {
+		pure.LazyGem(name, func(mrb *pure.MrbState) any {
+			src, err := rubyFSPure.ReadFile("ruby/mri/" + name + ".rb")
+			if err != nil {
+				return err
+			}
+			return rb.LoadRubyE(mrb, name+".rb", src)
 		})
 	}
 
@@ -361,131 +371,11 @@ func init() {
 		}, mrb.ArgsNone())
 		return rc
 	})
-	// partial stand-ins: an app bundle's logger and ostruct gems win
+	// an app bundle's logger and ostruct gems win
 	pure.MarkFallbackGem("logger")
 	pure.MarkFallbackGem("ostruct")
 	// a bundle carrying Prism's Ripper translation (lib/oruby/4.1.0/ripper.rb) loads it
 	pure.MarkFallbackGem("ripper")
-	pure.LazyGem("logger", func(mrb *pure.MrbState) any {
-		cls := mrb.DefineClass("Logger", mrb.ObjectClass())
-		cls.Const("DEBUG", pure.IntValue(0))
-		cls.Const("INFO", pure.IntValue(1))
-		cls.Const("WARN", pure.IntValue(2))
-		cls.Const("ERROR", pure.IntValue(3))
-		cls.Const("FATAL", pure.IntValue(4))
-		cls.Const("UNKNOWN", pure.IntValue(5))
-		sev := mrb.DefineModuleUnder(cls, "Severity")
-		sev.Const("DEBUG", pure.IntValue(0))
-		sev.Const("INFO", pure.IntValue(1))
-		sev.Const("WARN", pure.IntValue(2))
-		sev.Const("ERROR", pure.IntValue(3))
-		sev.Const("FATAL", pure.IntValue(4))
-		sev.Const("UNKNOWN", pure.IntValue(5))
-		mrb.IncludeModule(cls, sev)
-		fmtCls := mrb.DefineClassUnder(cls, "Formatter", mrb.ObjectClass())
-		fmtCls.DefineMethod("datetime_format", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return mrb.GetIV(self, "@datetime_format")
-		}, mrb.ArgsNone())
-		fmtCls.DefineMethod("datetime_format=", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			v := mrb.GetArgsFirst()
-			_ = mrb.SetIV(self, "@datetime_format", v)
-			return v
-		}, mrb.ArgsReq(1))
-		fmtCls.DefineMethod("call", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			args := mrb.GetArgs()
-			if len(args) >= 4 {
-				return mrb.StringValue(mrb.String(args[3]) + "\n")
-			}
-			return mrb.StringValue("\n")
-		}, mrb.ArgsAny())
-		mrb.DefineClassUnder(cls, "LogDevice", mrb.ObjectClass())
-		cls.DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			args := mrb.GetArgs()
-			dev := pure.NilValue()
-			if len(args) > 0 {
-				dev = args[0]
-			}
-			_ = mrb.SetIV(self, "@dev", dev)
-			_ = mrb.SetIV(self, "@level", pure.IntValue(0))
-			return self
-		}, mrb.ArgsAny())
-		cls.DefineMethod("level", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return mrb.GetIV(self, "@level")
-		}, mrb.ArgsNone())
-		cls.DefineMethod("level=", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			v := mrb.GetArgsFirst()
-			_ = mrb.SetIV(self, "@level", v)
-			return v
-		}, mrb.ArgsReq(1))
-		cls.DefineMethod("formatter", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return mrb.GetIV(self, "@formatter")
-		}, mrb.ArgsNone())
-		cls.DefineMethod("formatter=", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			v := mrb.GetArgsFirst()
-			_ = mrb.SetIV(self, "@formatter", v)
-			return v
-		}, mrb.ArgsReq(1))
-		logAt := func(lvl int64) func(*pure.MrbState, pure.Value) pure.MrbValue {
-			return func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-				cur := mrb.GetIV(self, "@level")
-				if cur.IsInt() && lvl < cur.Int() {
-					return pure.TrueValue()
-				}
-				dev := mrb.GetIV(self, "@dev")
-				if dev.IsNil() {
-					return pure.TrueValue()
-				}
-				var msg string
-				if a := mrb.GetArgs(); len(a) > 0 && !a[0].IsNil() {
-					msg = mrb.String(a[0])
-				} else if blk := mrb.GetArgsBlock(); !blk.IsNil() {
-					v, err := mrb.Yield(blk)
-					if err != nil {
-						return mrb.RaiseError(err)
-					}
-					msg = mrb.String(v)
-				}
-				if msg != "" && mrb.RespondTo(dev, mrb.Intern("write")) {
-					_, _ = mrb.Funcall(dev, "write", mrb.StringValue(msg+"\n"))
-				}
-				return pure.TrueValue()
-			}
-		}
-		cls.DefineMethod("debug", logAt(0), mrb.ArgsOpt(1))
-		cls.DefineMethod("info", logAt(1), mrb.ArgsOpt(1))
-		cls.DefineMethod("warn", logAt(2), mrb.ArgsOpt(1))
-		cls.DefineMethod("error", logAt(3), mrb.ArgsOpt(1))
-		cls.DefineMethod("fatal", logAt(4), mrb.ArgsOpt(1))
-		cls.DefineMethod("debug?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return pure.BoolValue(mrb.GetIV(self, "@level").Int() <= 0)
-		}, mrb.ArgsNone())
-		cls.DefineMethod("info?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return pure.BoolValue(mrb.GetIV(self, "@level").Int() <= 1)
-		}, mrb.ArgsNone())
-		cls.DefineMethod("warn?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return pure.BoolValue(mrb.GetIV(self, "@level").Int() <= 2)
-		}, mrb.ArgsNone())
-		cls.DefineMethod("error?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return pure.BoolValue(mrb.GetIV(self, "@level").Int() <= 3)
-		}, mrb.ArgsNone())
-		cls.DefineMethod("fatal?", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return pure.BoolValue(mrb.GetIV(self, "@level").Int() <= 4)
-		}, mrb.ArgsNone())
-		cls.DefineMethod("add", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			args := mrb.GetArgs()
-			lvl := int64(5)
-			if len(args) > 0 && args[0].IsInt() {
-				lvl = args[0].Int()
-			}
-			cur := mrb.GetIV(self, "@level")
-			if cur.IsInt() && lvl < cur.Int() {
-				return pure.TrueValue()
-			}
-			return pure.TrueValue()
-		}, mrb.ArgsAny())
-		cls.DefineMethod("close", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue { return pure.NilValue() }, mrb.ArgsNone())
-		return cls
-	})
 	pure.MarkFallbackGem("ipaddr")
 	pure.LazyGem("ipaddr", func(mrb *pure.MrbState) any {
 		cls := mrb.DefineClass("IPAddr", mrb.ObjectClass())
@@ -527,47 +417,6 @@ func init() {
 		}, mrb.ArgsReq(1))
 		cls.DefineMethod("to_s", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
 			return mrb.GetIV(self, "@ip")
-		}, mrb.ArgsNone())
-		return cls
-	})
-	pure.LazyGem("ostruct", func(mrb *pure.MrbState) any {
-		cls := mrb.DefineClass("OpenStruct", mrb.ObjectClass())
-		cls.DefineMethod("initialize", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			tbl := mrb.HashNew()
-			if a := mrb.GetArgs(); len(a) > 0 && a[0].Type() == pure.MrbTTHash {
-				tbl = mrb.Call(a[0], "dup").Value()
-			}
-			_ = mrb.SetIV(self, "@table", tbl)
-			return self
-		}, mrb.ArgsOpt(1))
-		cls.DefineMethod("[]", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			tbl := mrb.GetIV(self, "@table")
-			k := pure.SymbolValue(mrb.Intern(mrb.String(mrb.GetArgsFirst())))
-			return mrb.HashGet(tbl, k)
-		}, mrb.ArgsReq(1))
-		cls.DefineMethod("[]=", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			tbl := mrb.GetIV(self, "@table")
-			k, v := mrb.GetArgs2()
-			sym := pure.SymbolValue(mrb.Intern(mrb.String(k)))
-			mrb.HashSet(tbl, sym, v)
-			return v
-		}, mrb.ArgsReq(2))
-		cls.DefineMethod("to_h", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return mrb.GetIV(self, "@table")
-		}, mrb.ArgsNone())
-		cls.DefineMethod("method_missing", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			args := mrb.GetArgs()
-			name := mrb.Name(args[0].Sym())
-			tbl := mrb.GetIV(self, "@table")
-			if strings.HasSuffix(name, "=") && len(args) == 2 {
-				sym := pure.SymbolValue(mrb.Intern(strings.TrimSuffix(name, "=")))
-				mrb.HashSet(tbl, sym, args[1])
-				return args[1]
-			}
-			return mrb.HashGet(tbl, pure.SymbolValue(args[0].Sym()))
-		}, mrb.ArgsAny())
-		cls.DefineMethod("inspect", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			return mrb.StringValue(fmt.Sprintf("#<OpenStruct %s>", mrb.Call(mrb.GetIV(self, "@table"), "inspect").String()))
 		}, mrb.ArgsNone())
 		return cls
 	})

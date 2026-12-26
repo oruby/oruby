@@ -1200,7 +1200,7 @@ func lookupMethod(c *RClass, mid MrbSym) resolvedMethod {
 // RespondTo reports whether v has a method mid (mrb_respond_to).
 func (mrb *MrbState) RespondTo(v Value, mid MrbSym) bool {
 	m, _ := mrb.FindMethod(mrb.ClassOf(v), mid)
-	return m.Defined()
+	return m.Defined() || mrb.respondToMissing(v, mid)
 }
 
 // IncludeModule inserts m (and the modules it includes) above c

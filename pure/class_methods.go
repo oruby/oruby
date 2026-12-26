@@ -169,6 +169,9 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "prepended", func(mrb *MrbState, self Value) Value { return nilValue }, ArgsAny())
 	mrb.DefineMethodV(mc, "extend_object", func(mrb *MrbState, self Value) Value {
 		obj := mrb.GetArgsFirst()
+		if err := mrb.CheckFrozen(obj); err != nil {
+			return mrb.RaiseError(err)
+		}
 		sc, err := mrb.SingletonClass(obj)
 		if err != nil {
 			return mrb.RaiseError(err)

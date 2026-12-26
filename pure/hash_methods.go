@@ -143,6 +143,21 @@ func (mrb *MrbState) initHash() {
 		}
 		if len(args) == 1 {
 			a := args[0]
+			if a.Type() != MrbTTHash && a.Type() != MrbTTArray {
+				for _, c := range []struct {
+					tt           Type
+					name, method string
+				}{{MrbTTHash, "Hash", "to_hash"}, {MrbTTArray, "Array", "to_ary"}} {
+					v := mrb.tryConvert(a, c.tt, c.name, c.method)
+					if mrb.exc != nil {
+						return nilValue
+					}
+					if !v.IsNil() {
+						a = v
+						break
+					}
+				}
+			}
 			if a.Type() == MrbTTHash {
 				h := mrb.hashDup(a)
 				h.hash().ifnone, h.hash().defProc = nilValue, nil
@@ -811,7 +826,10 @@ func (mrb *MrbState) initHash() {
 		if self.Identical(o) {
 			return trueValue
 		}
-		if o.Type() != MrbTTHash || o.hash().size() != self.hash().size() {
+		if o.Type() != MrbTTHash {
+			return mrb.eqOther(self, o, "to_hash")
+		}
+		if o.hash().size() != self.hash().size() {
 			return falseValue
 		}
 		if mrb.eqEnter(self, o) {
@@ -940,7 +958,20 @@ func hashBlockDestructuresPair(blk Value) bool {
 }
 
 func hashEqlMethod(mrb *MrbState, self Value) Value {
-	equal, err := mrb.hashEql(self, mrb.GetArgsFirst())
+	o := mrb.GetArgsFirst()
+	if o.Type() >= MrbTTObject && o.Type() != MrbTTHash {
+		// an object with to_hash decides (MRI's hash_equal)
+		ok, err := mrb.respondsTo(o, mrb.Intern("to_hash"))
+		if err == nil && ok {
+			o, err = mrb.FuncallArgv(o, mrb.sym.eqlP, []Value{self}, nil)
+			ok = err == nil && o.Truthy()
+		}
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(ok)
+	}
+	equal, err := mrb.hashEql(self, o)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}

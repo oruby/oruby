@@ -217,6 +217,11 @@ func (mrb *MrbState) initArrayExt() {
 		return func(mrb *MrbState, self Value) Value {
 			key := mrb.GetArgsFirst()
 			for _, e := range self.ary().a {
+				if e.Type() != MrbTTArray {
+					if e = mrb.tryConvert(e, MrbTTArray, "Array", "to_ary"); mrb.exc != nil {
+						return nilValue
+					}
+				}
 				if e.Type() != MrbTTArray || len(e.ary().a) <= pos {
 					continue
 				}

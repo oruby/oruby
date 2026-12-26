@@ -212,7 +212,7 @@ func (mrb *MrbState) initString() {
 		if o.Type() == MrbTTString {
 			return BoolValue(strEqual(self.str(), o.str()))
 		}
-		return mrb.strEqOther(self, o)
+		return mrb.eqOther(self, o, "to_str")
 	}, Aspec: ArgsReq(1), special: methodStrEq})
 	mrb.DefineMethodV(sc, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
@@ -1722,9 +1722,9 @@ func (mrb *MrbState) initString() {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		o := mrb.GetArgsFirst()
-		if o.Type() != MrbTTString {
-			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(o))
+		o, err := mrb.convertType(mrb.GetArgsFirst(), MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
 		rs := self.str()
 		rs.flags = rs.flags&^strEncodingMask | o.str().flags&strEncodingMask
@@ -1744,7 +1744,14 @@ func (mrb *MrbState) initString() {
 func strIndex(mrb *MrbState, self Value, byBytes bool) Value {
 	a := mrb.GetArgs()
 	if a[0].Type() != MrbTTString {
-		return mrb.Raisef(mrb.typeError, "type mismatch: %s given", mrb.typeNameForError(a[0]))
+		s := mrb.tryConvert(a[0], MrbTTString, "String", "to_str")
+		if mrb.exc != nil {
+			return nilValue
+		}
+		if s.IsNil() {
+			return mrb.Raisef(mrb.typeError, "type mismatch: %s given", mrb.typeNameForError(a[0]))
+		}
+		a = append([]Value{s}, a[1:]...)
 	}
 	if _, err := mrb.strCheck(self.str(), a[0].str()); err != nil {
 		return mrb.RaiseError(err)
@@ -1961,7 +1968,14 @@ func strAset(mrb *MrbState, self Value) Value {
 func strRindex(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
 	if a[0].Type() != MrbTTString {
-		return mrb.Raisef(mrb.typeError, "type mismatch: %s given", mrb.typeNameForError(a[0]))
+		s := mrb.tryConvert(a[0], MrbTTString, "String", "to_str")
+		if mrb.exc != nil {
+			return nilValue
+		}
+		if s.IsNil() {
+			return mrb.Raisef(mrb.typeError, "type mismatch: %s given", mrb.typeNameForError(a[0]))
+		}
+		a = append([]Value{s}, a[1:]...)
 	}
 	if _, err := mrb.strCheck(self.str(), a[0].str()); err != nil {
 		return mrb.RaiseError(err)
@@ -2675,20 +2689,6 @@ func strBytesplice(mrb *MrbState, self Value) Value {
 	rs.b = out
 	rs.flags &^= strFlagShared
 	return self
-}
-
-// strEqOther is String#== with a non-String o (rb_str_equal): an object
-// that responds to to_str decides, through its own ==, as MRI asks it
-// (ActionController compares a media type String with a Mime::Type).
-func (mrb *MrbState) strEqOther(self, o Value) Value {
-	if !mrb.RespondTo(o, mrb.Intern("to_str")) {
-		return falseValue
-	}
-	v, err := mrb.FuncallArgv(o, mrb.sym.eq, []Value{self}, nil)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	return BoolValue(v.Truthy())
 }
 
 // strCmpOther is String#<=> with a non-String o (rb_str_cmp_m): o.to_str

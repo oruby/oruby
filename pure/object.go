@@ -280,7 +280,7 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 	if match(v) {
 		return v, nil
 	}
-	if mid := mrb.Intern(method); !mrb.RespondTo(v, mid) && !mrb.respondToMissing(v, mid) {
+	if mid := mrb.Intern(method); !mrb.RespondTo(v, mid) {
 		return nilValue, mrb.errorf(mrb.typeError, "no implicit conversion of %s into %s", mrb.typeNameForError(v), tname)
 	}
 	r, err := mrb.Funcall(v, method)
@@ -301,11 +301,56 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 func (mrb *MrbState) respondToMissing(v Value, mid MrbSym) bool {
 	rtm := mrb.sym.respondToMissing
 	m, owner := mrb.FindMethod(mrb.ClassOf(v), rtm)
-	if !m.Defined() || owner == mrb.kernelModule || owner == mrb.objectClass {
+	if !m.Defined() || m.special == methodRespondMissingFalse {
 		return false
 	}
-	r, err := mrb.FuncallArgv(v, rtm, []Value{mrb.SymbolValue(mid), TrueValue()}, nil)
+	r, err := mrb.callFoundMethod(v, rtm, m, owner, []Value{SymbolValue(mid), trueValue}, nil)
 	return err == nil && r.Truthy()
+}
+
+// respondsTo is MRI's rb_respond_to: a respond_to? or respond_to_missing? of
+// v's own is asked.
+func (mrb *MrbState) respondsTo(v Value, mid MrbSym) (bool, error) {
+	cls := mrb.ClassOf(v)
+	respondTo := mrb.Intern("respond_to?")
+	m, owner := mrb.FindMethod(cls, respondTo)
+	if m.Defined() && owner != mrb.kernelModule {
+		r, err := mrb.callFoundMethod(v, respondTo, m, owner, []Value{SymbolValue(mid)}, nil)
+		return err == nil && r.Truthy(), err
+	}
+	if m, _ := mrb.FindMethod(cls, mid); m.Defined() {
+		return m.Vis == VisPublic, nil
+	}
+	m, owner = mrb.FindMethod(cls, mrb.sym.respondToMissing)
+	if !m.Defined() || m.special == methodRespondMissingFalse {
+		return false, nil
+	}
+	r, err := mrb.callFoundMethod(v, mrb.sym.respondToMissing, m, owner, []Value{SymbolValue(mid), falseValue}, nil)
+	return err == nil && r.Truthy(), err
+}
+
+// eqOther is String#==, Array#== and Hash#== with an o of another kind: one
+// that responds to conversion decides, through its own ==, as MRI asks it (a
+// delegator, an ActiveRecord relation, a Mime::Type).
+func (mrb *MrbState) eqOther(self, o Value, conversion string) Value {
+	if o.IsNil() {
+		return falseValue
+	}
+	switch o.Type() {
+	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger, MrbTTFloat, MrbTTString, MrbTTArray, MrbTTHash:
+		return falseValue
+	}
+	ok, err := mrb.respondsTo(o, mrb.Intern(conversion))
+	if err == nil && ok {
+		var v Value
+		if v, err = mrb.FuncallArgv(o, mrb.sym.eq, []Value{self}, nil); err == nil {
+			return BoolValue(v.Truthy())
+		}
+	}
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return falseValue
 }
 
 // tryConvert is Array.try_convert / String.try_convert / Hash.try_convert

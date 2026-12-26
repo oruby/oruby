@@ -81,8 +81,18 @@ func ObjSetFrozen(v Value, frozen bool) {
 
 // CheckFrozen returns a FrozenError if v is frozen.
 func (mrb *MrbState) CheckFrozen(v Value) error {
-	if b := v.basic(); b != nil && b.frozen {
+	b := v.basic()
+	if b == nil {
+		return nil
+	}
+	if b.frozen {
 		return mrb.frozenErr(v)
+	}
+	// the singleton class of a frozen object is frozen with it
+	if b.tt == MrbTTSClass {
+		if o := v.class().attached.basic(); o != nil && o.frozen {
+			return mrb.frozenErr(v.class().attached)
+		}
 	}
 	return nil
 }

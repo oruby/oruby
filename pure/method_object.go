@@ -621,7 +621,7 @@ func (mrb *MrbState) initMethodObject() {
 		return func(mrb *MrbState, self Value) Value {
 			g := mrb.GetArgsFirst()
 			call := mrb.Intern("call")
-			if g.Type() != MrbTTProc && !mrb.RespondTo(g, call) && !mrb.respondToMissing(g, call) {
+			if g.Type() != MrbTTProc && !mrb.RespondTo(g, call) {
 				return mrb.Raise(mrb.typeError, "callable object is expected")
 			}
 			callG := func(mrb *MrbState, args []Value, kw Value, blk *RProc) (Value, error) {
