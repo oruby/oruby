@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "bb91fdd85dfe6cf5"
+const presymTable = "8a7b99bd05c7e533"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -300,6 +300,7 @@ const (
 	SymB_generate_key                           MrbSym = C.MRB_SYM_B__generate_key                          // "generate_key!"
 	SymB_gsub                                   MrbSym = C.MRB_SYM_B__gsub                                  // "gsub!"
 	SymB_hook                                   MrbSym = C.MRB_SYM_B__hook                                  // "hook!"
+	SymB_load_file                              MrbSym = C.MRB_SYM_B__load_file                             // "load_file!"
 	SymB_lstrip                                 MrbSym = C.MRB_SYM_B__lstrip                                // "lstrip!"
 	SymB_map_types                              MrbSym = C.MRB_SYM_B__map_types                             // "map_types!"
 	SymB_merge                                  MrbSym = C.MRB_SYM_B__merge                                 // "merge!"
@@ -1702,7 +1703,6 @@ const (
 	Sym_alignment                               MrbSym = C.MRB_SYM__alignment                               // "alignment"
 	Sym_all_symbols                             MrbSym = C.MRB_SYM__all_symbols                             // "all_symbols"
 	Sym_allocate                                MrbSym = C.MRB_SYM__allocate                                // "allocate"
-	Sym_allow_nan                               MrbSym = C.MRB_SYM__allow_nan                               // "allow_nan"
 	Sym_alpn_protocol                           MrbSym = C.MRB_SYM__alpn_protocol                           // "alpn_protocol"
 	Sym_alpn_protocols                          MrbSym = C.MRB_SYM__alpn_protocols                          // "alpn_protocols"
 	Sym_ancestors                               MrbSym = C.MRB_SYM__ancestors                               // "ancestors"
@@ -2755,6 +2755,7 @@ const (
 	Sym_socket                                  MrbSym = C.MRB_SYM__socket                                  // "socket"
 	Sym_socket_io                               MrbSym = C.MRB_SYM__socket_io                               // "socket_io"
 	Sym_socketpair                              MrbSym = C.MRB_SYM__socketpair                              // "socketpair"
+	Sym_sort                                    MrbSym = C.MRB_SYM__sort                                    // "sort"
 	Sym_sort_by                                 MrbSym = C.MRB_SYM__sort_by                                 // "sort_by"
 	Sym_source                                  MrbSym = C.MRB_SYM__source                                  // "source"
 	Sym_source_location                         MrbSym = C.MRB_SYM__source_location                         // "source_location"

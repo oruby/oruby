@@ -282,12 +282,7 @@ func ioCopyStream(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			if err := wbufFlush(mrb, v); err != nil {
 				return mrb.RaiseError(mapWriteErr(err))
 			}
-			// and what was read ahead goes back; a socket or pipe keeps it
-			if s, ok := mrb.Data(v).(io.Seeker); ok {
-				if _, err := s.Seek(0, io.SeekCurrent); err == nil {
-					rbufDrop(mrb, v)
-				}
-			}
+			rbufDrop(mrb, v) // and what was read ahead goes back
 		}
 	}
 

@@ -122,7 +122,9 @@ func rbufDrop(mrb *rt.MrbState, self rt.Value) {
 		return
 	}
 	if s, ok := mrb.Data(self).(io.Seeker); ok {
-		_, _ = s.Seek(-int64(n), io.SeekCurrent)
+		if _, err := s.Seek(-int64(n), io.SeekCurrent); err != nil {
+			return // a socket or pipe: it is still to be read
+		}
 	}
 	rbufSet(mrb, self, nil)
 }

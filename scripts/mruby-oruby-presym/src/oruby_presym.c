@@ -1450,7 +1450,6 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "alignment");
   (void)mrb_intern_lit(mrb, "all_symbols");
   (void)mrb_intern_lit(mrb, "allocate");
-  (void)mrb_intern_lit(mrb, "allow_nan");
   (void)mrb_intern_lit(mrb, "allow_unknown_ext?");
   (void)mrb_intern_lit(mrb, "alpn_protocol");
   (void)mrb_intern_lit(mrb, "alpn_protocols");
@@ -2227,6 +2226,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "ljust");
   (void)mrb_intern_lit(mrb, "load");
   (void)mrb_intern_lit(mrb, "load_file");
+  (void)mrb_intern_lit(mrb, "load_file!");
   (void)mrb_intern_lit(mrb, "load_stream");
   (void)mrb_intern_lit(mrb, "local_address");
   (void)mrb_intern_lit(mrb, "local_name");
@@ -2720,6 +2720,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "socket?");
   (void)mrb_intern_lit(mrb, "socket_io");
   (void)mrb_intern_lit(mrb, "socketpair");
+  (void)mrb_intern_lit(mrb, "sort");
   (void)mrb_intern_lit(mrb, "sort_by");
   (void)mrb_intern_lit(mrb, "sort_by!");
   (void)mrb_intern_lit(mrb, "source");
