@@ -62,6 +62,9 @@ func openLineReader(mrb *rt.MrbState, fd rt.Value, args rt.RArgs, kwargs rt.RHas
 }
 
 func readLine(mrb *rt.MrbState, fd rt.Value, args rt.RArgs, kwargs rt.RHash, index int) ([]byte, error) {
+	if rt.Pure && fd.Type() == rt.MrbTTCData {
+		return readLinePure(mrb, fd, args, kwargs, index)
+	}
 	var sep *string
 	limit := 0
 

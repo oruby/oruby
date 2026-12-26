@@ -548,6 +548,9 @@ func ioPipe(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func ioSReadlines(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if rt.Pure {
+		return sReadlinesPure(mrb)
+	}
 	a := mrb.GetArgs()
 
 	reader, closer, err := openLineReader(mrb, a.Item(0), a, mrb.KeywordArgs(), 1)
@@ -590,6 +593,12 @@ func ioForeach(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	a := mrb.GetArgs()
 	kwargs := rt.GetArgsKwHash(mrb)
 	block := mrb.GetArgsBlock()
+	if rt.Pure {
+		if block.IsNil() {
+			return linesEnum(mrb, self, "foreach")
+		}
+		return sForeachPure(mrb, block.Value())
+	}
 	reader, closer, err := openLineReader(mrb, a.Item(0), a, kwargs, 1)
 	if err != nil {
 		return raiseOpenErr(mrb, err)

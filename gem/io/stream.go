@@ -308,6 +308,20 @@ func raiseRead(mrb *rt.MrbState, err error) rt.MrbValue {
 	return mrb.RaiseError(mapReadErr(err))
 }
 
+// yieldOne calls block with v; the error is what it raised, or on pure its
+// break.
+func yieldOne(mrb *rt.MrbState, block rt.Value, v rt.MrbValue) error {
+	if rt.Pure {
+		_, err := rt.Yield1(mrb, block, v)
+		return err
+	}
+	mrb.Yield(block, v.Value())
+	if rt.HasExc(mrb) {
+		return mrb.Err()
+	}
+	return nil
+}
+
 func ioEachByte(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	block := mrb.GetArgsBlock()
 	if block.IsNil() {
@@ -325,9 +339,8 @@ func ioEachByte(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		mrb.Yield(block, rt.Int(int(b)))
-		if rt.HasExc(mrb) {
-			return mrb.RaiseError(mrb.Err())
+		if err := yieldOne(mrb, block.Value(), rt.Int(int(b))); err != nil {
+			return mrb.RaiseError(err)
 		}
 	}
 }
@@ -392,9 +405,8 @@ func ioEachChar(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		mrb.Yield(block, readStr(mrb, self, string(c)))
-		if rt.HasExc(mrb) {
-			return mrb.RaiseError(mrb.Err())
+		if err := yieldOne(mrb, block.Value(), readStr(mrb, self, string(c))); err != nil {
+			return mrb.RaiseError(err)
 		}
 	}
 }
@@ -444,9 +456,8 @@ func ioEachCodepoint(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 				cp = int(r)
 			}
 		}
-		mrb.Yield(block, rt.Int(cp))
-		if rt.HasExc(mrb) {
-			return mrb.RaiseError(mrb.Err())
+		if err := yieldOne(mrb, block.Value(), rt.Int(cp)); err != nil {
+			return mrb.RaiseError(err)
 		}
 	}
 }
@@ -560,6 +571,10 @@ func ioGetc(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func setLastLine(mrb *rt.MrbState, self rt.Value, line string) rt.Value {
 	v := readStr(mrb, self, line)
 	mrb.GVSet(mrb.Intern("$_"), v)
+	if rt.Pure {
+		countLine(mrb, self)
+		return v
+	}
 
 	lineno := mrb.Intern("@lineno")
 	noV := mrb.IVGet(self, lineno)
@@ -627,10 +642,32 @@ func ioInspect(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func ioLineno(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if rt.Pure {
+		if err := readableCheck(mrb, self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		if mrb.IVGet(self, mrb.Intern("@lineno")).IsNil() {
+			return rt.Int(0)
+		}
+	}
 	return mrb.IVGet(self, mrb.Intern("@lineno"))
 }
 
 func ioSetLineno(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if rt.Pure {
+		if err := readableCheck(mrb, self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		n, err := offArg(mrb, mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if n != int64(int32(n)) {
+			return mrb.RaiseError(rt.ERangeError("integer %d too big to convert to 'int'", n))
+		}
+		setLineNo(mrb, self, int(n))
+		return rt.Int(int(n))
+	}
 	no := int(mrb.GetArgsFirst().Int())
 	setLineNo(mrb, self, no)
 	return rt.Int(no)
@@ -1002,6 +1039,9 @@ func ioReadline(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 }
 
 func ioReadlines(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	if rt.Pure {
+		return readlinesPure(mrb, self)
+	}
 	a := mrb.GetArgs()
 	kwargs := mrb.KeywordArgs()
 	lines := mrb.AryNewCapa(15)
