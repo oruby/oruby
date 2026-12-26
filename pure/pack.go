@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"math"
+	"math/big"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -20,12 +21,29 @@ func packToInt64(mrb *MrbState, v Value) (int64, error) {
 	if v.IsInt() {
 		return v.Int(), nil
 	}
+	if v.Type() == MrbTTBigInt {
+		return int64(bigToUint64(IntegerBig(v))), nil
+	}
 	iv, err := mrb.convertType(v, MrbTTInteger, "Integer", "to_int")
 	if err != nil {
 		return 0, err
 	}
+	if iv.Type() == MrbTTBigInt {
+		return int64(bigToUint64(IntegerBig(iv))), nil
+	}
 	return iv.Int(), nil
 }
+
+var packMask64 = new(big.Int).SetUint64(^uint64(0))
+
+func bigToUint64(bi *big.Int) uint64 {
+	if bi == nil {
+		return 0
+	}
+	return new(big.Int).And(bi, packMask64).Uint64()
+}
+
+const packPtrSize = int(unsafe.Sizeof(uintptr(0)))
 
 func packToFloat64(mrb *MrbState, v Value) (float64, error) {
 	if v.IsFloat() {
@@ -254,6 +272,29 @@ func aryPack(mrb *MrbState, self Value) Value {
 				}
 				order.PutUint64(tmp[:], uint64(iv))
 				out = append(out, tmp[:]...)
+			}
+		case 'j', 'J':
+			n := count
+			if star {
+				n = len(elems) - idx
+			}
+			var tmp [8]byte
+			for k := 0; k < n; k++ {
+				v, ok := nextElem()
+				if !ok {
+					return mrb.Raise(mrb.argumentError, "too few arguments")
+				}
+				iv, err := packToInt64(mrb, v)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if packPtrSize == 4 {
+					order.PutUint32(tmp[:4], uint32(iv))
+					out = append(out, tmp[:4]...)
+				} else {
+					order.PutUint64(tmp[:8], uint64(iv))
+					out = append(out, tmp[:8]...)
+				}
 			}
 		case 'e', 'f', 'F', 'g':
 			if ch == 'e' && !explicitEndian {
@@ -664,6 +705,33 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 				u := order.Uint64(b[pos : pos+8])
 				push(IntValue(int64(u)))
 				pos += 8
+			}
+		case 'j', 'J':
+			n := count
+			if star {
+				n = (len(b) - pos) / packPtrSize
+			}
+			for k := 0; k < n; k++ {
+				if pos+packPtrSize > len(b) {
+					push(nilValue)
+					continue
+				}
+				if packPtrSize == 4 {
+					u := order.Uint32(b[pos : pos+4])
+					if ch == 'j' {
+						push(IntValue(int64(int32(u))))
+					} else {
+						push(IntValue(int64(u)))
+					}
+				} else {
+					u := order.Uint64(b[pos : pos+8])
+					if ch == 'j' {
+						push(IntValue(int64(u)))
+					} else {
+						push(mrb.Uint64Value(u))
+					}
+				}
+				pos += packPtrSize
 			}
 		case 'e', 'f', 'F', 'g':
 			if ch == 'e' && !explicitEndian {
