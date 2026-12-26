@@ -78,7 +78,20 @@ module ORubyVMCompat
     C
   end
 
+  # send(obj): the name by #to_str, as every other name argument
+  def self.send_name(source)
+    replace(source, "    mrb_argnum_error(mrb, 0, 1, -1);\n  }\n  else if (n == 15) {\n    if (RARRAY_LEN(regs[0]) == 0) goto argnum_error;\n    name = mrb_obj_to_sym(mrb, RARRAY_PTR(regs[0])[0]);",
+      "    mrb_raise(mrb, E_ARGUMENT_ERROR, \"no method name given\");\n  }\n  else if (n == 15) {\n    if (RARRAY_LEN(regs[0]) == 0) goto argnum_error;\n" \
+      "    mrb_value nv = RARRAY_PTR(regs[0])[0];\n    oruby_name_arg(mrb, &nv);\n" \
+      "    ci = mrb->c->ci;\n    regs = ci->stack+1;\n    name = mrb_obj_to_sym(mrb, nv);")
+    replace(source, "  else {\n    name = mrb_obj_to_sym(mrb, regs[0]);",
+      "  else {\n    if (!mrb_symbol_p(regs[0])) {\n      oruby_name_arg(mrb, &regs[0]);\n      ci = mrb->c->ci;\n      regs = ci->stack+1;\n    }\n" \
+      "    name = mrb_obj_to_sym(mrb, regs[0]);")
+    replace(source, "static mrb_value\nsend_method(", "void oruby_name_arg(mrb_state*, mrb_value*);\n\nstatic mrb_value\nsend_method(")
+  end
+
   def self.vm(source)
+    send_name(source)
     keyword_splats(source)
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/debug.h>\n#include \"oruby-vm-compat.h\"")
     # An alias can now resolve to a compiled C-function proc. Resolve before
@@ -488,6 +501,19 @@ module ORubyVMCompat
   def self.numeric(source)
     float_divmod(source)
     numeric_coerce_failed(source)
+    # Integer#to_s(obj): the radix by #to_int
+    replace(source, "    base = mrb_as_int(mrb, mrb_get_arg1(mrb));\n  }\n  else {\n    base = 10;", <<~'C'.chomp.gsub(/^/, "    "))
+      extern mrb_value oruby_check_funcall(mrb_state*, mrb_value, mrb_sym, mrb_int, const mrb_value*);
+      mrb_value radix = mrb_get_arg1(mrb);
+      if (!mrb_immediate_p(radix) && !mrb_float_p(radix) && !mrb_string_p(radix)) {
+        mrb_value r = oruby_check_funcall(mrb, radix, MRB_SYM(to_int), 0, NULL);
+        if (!mrb_undef_p(r)) radix = r;
+      }
+      base = mrb_as_int(mrb, radix);
+      }
+      else {
+      base = 10;
+    C
   end
 
   # Adding a key to a Hash that a block is iterating over raises, as MRI's
@@ -971,6 +997,8 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   # rb_respond_to: an object's own #respond_to? decides, and a method only
   # #respond_to_missing? answers for counts (a delegator's #to_str).
   RESPONDS = <<~'C'
+    #include <mruby/error.h>
+
     static mrb_bool
     oruby_as_object_p(mrb_state *mrb, mrb_value v, mrb_sym mid, mrb_method_t *found)
     {
@@ -1003,13 +1031,88 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       return mrb_test(mrb_funcall_argv(mrb, v, MRB_SYM_Q(respond_to_missing), 2, args));
     }
 
+    struct oruby_check_call { mrb_value v; mrb_sym mid; mrb_int argc; const mrb_value *argv; };
+
+    static mrb_value
+    oruby_check_call_body(mrb_state *mrb, void *p)
+    {
+      struct oruby_check_call *d = (struct oruby_check_call*)p;
+      return mrb_funcall_argv(mrb, d->v, d->mid, d->argc, d->argv);
+    }
+
+    /* CRuby's rb_check_funcall: v.mid(*argv), or undef when v has no such
+       method: its #respond_to? says no, or neither a method nor a
+       #method_missing of its own answers */
+    mrb_value
+    oruby_check_funcall(mrb_state *mrb, mrb_value v, mrb_sym mid, mrb_int argc, const mrb_value *argv)
+    {
+      mrb_method_t m;
+      mrb_bool said_yes = FALSE;
+      if (!oruby_as_object_p(mrb, v, MRB_SYM_Q(respond_to), &m)) {
+        if (!oruby_responds(mrb, v, mid, TRUE)) return mrb_undef_value();
+        said_yes = TRUE;
+      }
+      struct RClass *c = mrb_class(mrb, v);
+      m = mrb_method_search_vm(mrb, &c, mid);
+      if (!MRB_METHOD_UNDEF_P(m)) return mrb_funcall_argv(mrb, v, mid, argc, argv);
+      if (!oruby_as_object_p(mrb, v, MRB_SYM_Q(respond_to_missing), &m)) {
+        mrb_value args[2] = {mrb_symbol_value(mid), mrb_true_value()};
+        if (!mrb_test(mrb_funcall_argv(mrb, v, MRB_SYM_Q(respond_to_missing), 2, args))) return mrb_undef_value();
+        said_yes = TRUE;
+      }
+      if (oruby_as_object_p(mrb, v, MRB_SYM(method_missing), &m)) return mrb_undef_value();
+      if (said_yes) return mrb_funcall_argv(mrb, v, mid, argc, argv);
+      /* only #method_missing can tell: its NoMethodError is a no */
+      struct oruby_check_call d = {v, mid, argc, argv};
+      mrb_bool err = FALSE;
+      mrb_value r = mrb_protect_error(mrb, oruby_check_call_body, &d, &err);
+      if (!err) return r;
+      if (mrb_type(r) == MRB_TT_EXCEPTION &&
+          mrb_obj_is_kind_of(mrb, r, mrb_exc_get_id(mrb, MRB_ERROR_SYM(NoMethodError)))) {
+        return mrb_undef_value();
+      }
+      mrb_exc_raise(mrb, r);
+    }
+
+    /* whether oruby_check_funcall would find a method, as far as v tells
+       without being called */
+    mrb_bool
+    oruby_convertible(mrb_state *mrb, mrb_value v, mrb_sym mid)
+    {
+      mrb_method_t m;
+      if (!oruby_responds(mrb, v, mid, TRUE)) return FALSE;
+      struct RClass *c = mrb_class(mrb, v);
+      m = mrb_method_search_vm(mrb, &c, mid);
+      return !MRB_METHOD_UNDEF_P(m) || !oruby_as_object_p(mrb, v, MRB_SYM(method_missing), &m);
+    }
+
+    /* a name argument (Symbol or String) by #to_str; v is an argument of the
+       running method, whose stack the call may move */
+    void
+    oruby_name_arg(mrb_state *mrb, mrb_value *v)
+    {
+      if (mrb_symbol_p(*v) || mrb_string_p(*v)) return;
+      mrb_value o = *v;
+      ptrdiff_t off = v - mrb->c->ci->stack;
+      mrb_bool on_stack = v >= mrb->c->stbase && v < mrb->c->stend;
+      mrb_value r = oruby_check_funcall(mrb, o, MRB_SYM(to_str), 0, NULL);
+      if (mrb_undef_p(r)) mrb_raisef(mrb, E_TYPE_ERROR, "%!v is not a symbol nor a string", o);
+      if (!mrb_string_p(r)) {
+        mrb_raisef(mrb, E_TYPE_ERROR, "can't convert %T into String (%T#to_str gives %T)", o, o, r);
+      }
+      if (on_stack) mrb->c->ci->stack[off] = r;
+      else *v = r;
+    }
+
   C
 
   # 1 + obj asks a delegator for #coerce too
   def self.coerce_missing(source)
     replace(source, "  if (!mrb_respond_to(mrb, y, MRB_SYM(coerce))) return mrb_undef_value();",
-      "  extern mrb_bool oruby_responds(mrb_state*, mrb_value, mrb_sym, mrb_bool);\n" \
-      "  if (!oruby_responds(mrb, y, MRB_SYM(coerce), TRUE)) return mrb_undef_value();")
+      "  extern mrb_value oruby_check_funcall(mrb_state*, mrb_value, mrb_sym, mrb_int, const mrb_value*);\n" \
+      "  mrb_value pair = oruby_check_funcall(mrb, y, MRB_SYM(coerce), 1, &x);\n" \
+      "  if (mrb_undef_p(pair)) return mrb_undef_value();")
+    replace(source, "  mrb_value pair = mrb_funcall_argv(mrb, y, MRB_SYM(coerce), 1, &x);\n", "")
   end
 
   # Hash#== and #eql? with an object that has #to_hash: that object decides
@@ -1040,7 +1143,17 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     replace(source, "static mrb_value\nconvert_type(", RESPONDS + "static mrb_value\nconvert_type(")
     replace(source, "  if (!mrb_respond_to(mrb, val, method)) {\n    if (raise) {",
       "  /* CRuby calls #to_s and a block's #to_proc without asking #respond_to? */\n" \
-      "  if (!(method == MRB_SYM(to_s) || method == MRB_SYM(to_proc) ? mrb_respond_to(mrb, val, method) : oruby_responds(mrb, val, method, TRUE))) {\n    if (raise) {")
+      "  if (method != MRB_SYM(to_s) && method != MRB_SYM(to_proc)) {\n" \
+      "    mrb_value r = oruby_check_funcall(mrb, val, method, 0, NULL);\n" \
+      "    if (!mrb_undef_p(r)) return r;\n" \
+      "  }\n" \
+      "  if (method != MRB_SYM(to_s) && method != MRB_SYM(to_proc) ? TRUE : !mrb_respond_to(mrb, val, method)) {\n    if (raise) {")
+    # an argument of the wrong type: CRuby's words
+    %w[Integer String Array Hash].each do |type|
+      var = { "Integer" => "val", "String" => "str", "Array" => "ary", "Hash" => "hash" }[type]
+      replace(source, "\"%Y cannot be converted to #{type}\", #{var});", "\"no implicit conversion of %Y into #{type}\", #{var});")
+    end
+    replace(source, '"%Y cannot be converted to Float", val);', '"can\'t convert %Y into Float", val);')
     replace(source, '    if (cl == c || cl->mt == c->mt)',
       '    if (cl == c || (cl->tt == MRB_TT_ICLASS && cl->c == c) || (cl->mt && cl->mt == c->mt))')
     # a conversion method's wrong result (&obj's #to_proc, ...): CRuby's message
@@ -1229,6 +1342,15 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   end
 
   def self.defined_queries(source)
+    # respond_to?(obj): a name by #to_str
+    replace(source, "  mrb_bool priv = FALSE;\n\n  mrb_get_args(mrb, \"n|b\", &id, &priv);\n  return mrb_bool_value(obj_respond_to_p(", <<~'C'.chomp.gsub(/^/, "  "))
+      mrb_bool priv = FALSE;
+      extern void oruby_name_arg(mrb_state*, mrb_value*);
+
+      if (mrb->c->ci->n > 0 && mrb->c->ci->n < 15) oruby_name_arg(mrb, (mrb_value*)mrb_get_argv(mrb));
+      mrb_get_args(mrb, "n|b", &id, &priv);
+      return mrb_bool_value(obj_respond_to_p(
+    C
     replace(source, '#include <mruby.h>', "#include <mruby.h>\n#include <mruby/debug.h>\n#include \"oruby-vm-compat.h\"")
     replace(source, '  if (mid != 0 && tc != NULL && tc->super != NULL) {', <<~'C'.chomp.gsub(/^/, "  "))
       /* A block in define_method closes over the installed method frame.

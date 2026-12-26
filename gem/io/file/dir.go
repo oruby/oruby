@@ -88,19 +88,17 @@ func pathValueAndString(mrb *rt.MrbState, v rt.Value) (rt.Value, string, error) 
 	}
 	orig := v
 	if !rt.MrbStringP(orig) {
-		if mrb.RespondTo(orig, mrb.Intern("to_path")) {
-			ret, err := rt.Funcall(mrb, orig, "to_path")
+		for _, name := range []string{"to_path", "to_str"} {
+			if rt.MrbStringP(orig) {
+				break
+			}
+			ret, found, err := rt.CheckFuncall(mrb, orig, name)
 			if err != nil {
 				return mrb.NilValue(), "", err
 			}
-			orig = ret
-		}
-		if !rt.MrbStringP(orig) && mrb.RespondTo(orig, mrb.Intern("to_str")) {
-			ret, err := rt.Funcall(mrb, orig, "to_str")
-			if err != nil {
-				return mrb.NilValue(), "", err
+			if found {
+				orig = ret
 			}
-			orig = ret
 		}
 		if !rt.MrbStringP(orig) {
 			return mrb.NilValue(), "", &typeError{msg: fmt.Sprintf("no implicit conversion of %s into String", mrb.ClassName(mrb.ClassOf(v)))}

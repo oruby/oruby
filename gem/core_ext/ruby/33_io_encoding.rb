@@ -785,7 +785,7 @@ class IO
   def initialize(fd, *rest, **opts, &block)
     raise ArgumentError, "wrong number of arguments (given #{rest.size + 1}, expected 1..2)" if rest.size > 1
     if fd.is_a?(IO) && (fd.instance_variable_defined?(:@__fmode) || fd.equal?(STDIN) || fd.equal?(STDOUT) || fd.equal?(STDERR))
-      raise TypeError, "no implicit conversion of #{fd.class} into Integer"
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(fd)} into Integer"
     end
     unless fd.is_a?(Integer) || fd.nil? || Kernel.__responds?(fd, :to_int)
       # a Go stream (io.Reader, *os.File ...) wrapped by an embedding program

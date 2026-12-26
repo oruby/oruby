@@ -109,43 +109,14 @@ class Method
 end
 
 module Kernel
-  # rb_check_funcall: a method obj answers, by its respond_to? when that is
-  # its own, else by its methods, or through its own method_missing
-  def self.__oruby_check_call(obj, meth)
-    ro = ::Kernel.instance_method(:respond_to?)
-    if ::Kernel === obj
-      own_rt = obj.method(:respond_to?).owner != ::Kernel rescue false
-      if own_rt
-        return [false, nil] unless obj.respond_to?(meth, true)
-        begin
-          return [true, obj.__send__(meth)]
-        rescue ::NoMethodError => e
-          raise unless e.name == meth
-          return [false, nil]
-        end
-      end
-      return [true, obj.__send__(meth)] if ro.bind_call(obj, meth, true)
-    elsif __responds?(obj, meth)
-      return [true, obj.__send__(meth)]
-    end
-    mm = __oruby_lookup_class(obj).instance_method(:method_missing) rescue nil
-    return [false, nil] if mm.nil? || mm.owner == ::BasicObject
-    begin
-      [true, obj.__send__(meth)]
-    rescue ::NoMethodError => e
-      raise unless e.name == meth
-      [false, nil]
-    end
-  end
-
   # Kernel#String as MRI's rb_String: #to_str, else #to_s
   def String(obj)
     return obj if ::String === obj
     s = Kernel.__check_implicit(obj, ::String)
     return s unless nil.equal?(s)
-    ok, r = Kernel.__oruby_check_call(obj, :to_s)
+    r = Kernel.__oruby_check_funcall(obj, :to_s)
     name = Kernel.__cname(obj)
-    raise TypeError, "can't convert #{name} into String" unless ok
+    raise TypeError, "can't convert #{name} into String" if Kernel.equal?(r)
     raise TypeError, "can't convert #{name} into String (#{name}#to_s gives #{Kernel.__cname(r)})" unless ::String === r
     r
   end

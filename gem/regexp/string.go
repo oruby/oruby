@@ -227,12 +227,12 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			re, mode = r, "regexp"
 		} else {
 			if !pattern.IsString() {
-				if !mrb.RespondTo(pattern, mrb.Intern("to_str")) {
-					return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(pattern)))
-				}
-				p, err := rt.Funcall(mrb, pattern, "to_str")
+				p, found, err := rt.CheckFuncall(mrb, pattern, "to_str")
 				if err != nil {
 					return mrb.RaiseError(err)
+				}
+				if !found {
+					return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(pattern)))
 				}
 				pattern = p.Value()
 			}
@@ -650,12 +650,12 @@ func implicitStr(mrb *rt.MrbState, v rt.Value) (rt.Value, rt.MrbValue) {
 	if v.IsNil() {
 		cname = "nil"
 	}
-	if !mrb.RespondTo(v, mrb.Intern("to_str")) {
-		return rt.Nil, mrb.ETypeError().Raisef("no implicit conversion of %s into String", cname)
-	}
-	r, err := rt.Funcall(mrb, v, "to_str")
+	r, found, err := rt.CheckFuncall(mrb, v, "to_str")
 	if err != nil {
 		return rt.Nil, mrb.RaiseError(err)
+	}
+	if !found {
+		return rt.Nil, mrb.ETypeError().Raisef("no implicit conversion of %s into String", cname)
 	}
 	if r.Type() != rt.MrbTTString {
 		return rt.Nil, mrb.ETypeError().Raisef("can't convert %s into String (%s#to_str gives %s)", cname, cname, mrb.ClassName(mrb.ObjClass(r.Value())))
@@ -822,12 +822,12 @@ func doSubst(mrb *rt.MrbState, self rt.Value, all bool, name string) (rt.MrbValu
 	if r == nil && !pattern.IsString() {
 		// MRI's get_pat_quoted: a pattern other than a Regexp is a String
 		// by #to_str
-		if !mrb.RespondTo(pattern, mrb.Intern("to_str")) {
-			return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(pattern))), false
-		}
-		p, err := rt.Funcall(mrb, pattern, "to_str")
+		p, found, err := rt.CheckFuncall(mrb, pattern, "to_str")
 		if err != nil {
 			return mrb.RaiseError(err), false
+		}
+		if !found {
+			return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(pattern))), false
 		}
 		if p.Type() != rt.MrbTTString {
 			return mrb.ETypeError().Raisef("wrong argument type %s (expected Regexp)", mrb.ClassName(mrb.ObjClass(pattern))), false

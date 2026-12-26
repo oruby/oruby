@@ -19,7 +19,7 @@ module Warning
   end
 
   def [](category)
-    raise TypeError, "no implicit conversion of #{category.class} into Symbol" unless category.is_a?(Symbol)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(category)} into Symbol" unless category.is_a?(Symbol)
     raise ArgumentError, "unknown category: #{category}" unless CATEGORIES.include?(category)
     @settings ||= {}
     return @settings[category] if @settings.key?(category)
@@ -34,7 +34,7 @@ module Warning
   end
 
   def []=(category, val)
-    raise TypeError, "no implicit conversion of #{category.class} into Symbol" unless category.is_a?(Symbol)
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(category)} into Symbol" unless category.is_a?(Symbol)
     raise ArgumentError, "unknown category: #{category}" unless CATEGORIES.include?(category)
     @settings ||= {}
     enabled = @settings[category] = !!val

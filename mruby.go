@@ -600,7 +600,7 @@ func (mrb *MrbState) FlushIO() {
 }
 
 // FlushStdIO writes out what $stdout and $stderr hold, as MRI does before a
-// child process starts (process.c prefork: spawn, system, popen, ``)
+// child process starts (process.c prefork: spawn, system, popen, “)
 func (mrb *MrbState) FlushStdIO() {
 	if ioFlusher != nil && mrb != nil && mrb.p != nil {
 		ioFlusher(mrb, false)
@@ -3061,6 +3061,17 @@ func (mrb *MrbState) DefineGlobalConst(name string, val MrbValue) {
 // AttrGet sets attr_get :symbol for attribute getter
 func (mrb *MrbState) AttrGet(obj MrbValue, id MrbSym) Value {
 	return Value{C.mrb_attr_get(mrb.p, obj.Value().v, C.mrb_sym(id))}
+}
+
+// CheckFuncall calls v.mid() if v has the method, as MRI's rb_check_funcall
+// tells: its own respond_to? may say no, and method_missing may answer. ok is
+// false when it has none.
+func (mrb *MrbState) CheckFuncall(v MrbValue, mid MrbSym) (ret Value, ok bool, err error) {
+	var result C.mrb_value
+	var found C.mrb_bool
+	status := C._mrb_check_funcall(mrb.p, v.Value().v, C.mrb_sym(mid), &found, &result)
+	ret, err = mrb.protectedResult(Value{result}, status)
+	return ret, bool(found), err
 }
 
 // RespondTo checks if object responds to method id, by itself or by its

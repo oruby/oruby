@@ -267,10 +267,11 @@ func regexLinearTime(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		}
 	} else {
 		if source.Type() != rt.MrbTTString {
-			if !mrb.RespondTo(source, mrb.Intern("to_str")) {
-				return mrb.Raise(mrb.ETypeError(), "no implicit conversion into String")
+			s, exc := implicitStr(mrb, source)
+			if exc != nil {
+				return exc
 			}
-			source = mrb.Call(source, "to_str")
+			source = s
 		}
 		src := mrb.String(source)
 		opts := rubyOptions(mrb, args.ItemDef(1, mrb.NilValue()))
@@ -781,14 +782,11 @@ func subject(mrb *rt.MrbState, v rt.Value) (string, rt.Value, bool) {
 	if v.IsNil() {
 		return "", rt.Nil, false
 	}
-	if mrb.RespondTo(v, mrb.Intern("to_str")) {
-		if s, err := rt.Funcall(mrb, v, "to_str"); err == nil && s.Type() == rt.MrbTTString {
-			return rstr(s), s.Value(), true
-		}
-		mrb.ExcClear()
+	s, exc := implicitStr(mrb, v)
+	if exc != nil {
+		return "", rt.Nil, false
 	}
-	mrb.Raise(mrb.ETypeError(), "no implicit conversion into String")
-	return "", rt.Nil, false
+	return rstr(s), s, true
 }
 
 // regexMatchArgs parses the arguments of Regexp#match and #=~ (subject,
@@ -881,11 +879,14 @@ func regexCaseEq(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	case rt.MrbTTString:
 		s = rstr(dest)
 	default:
-		if dest.IsNil() || !mrb.RespondTo(dest, mrb.Intern("to_str")) {
+		v, found, err := rt.Nil, false, error(nil)
+		if !dest.IsNil() {
+			v, found, err = rt.CheckFuncall(mrb, dest, "to_str")
+		}
+		if !found && err == nil {
 			setLastMatch(mrb, mrb.NilValue())
 			return rt.False
 		}
-		v, err := rt.Funcall(mrb, dest, "to_str")
 		if err != nil || v.Type() != rt.MrbTTString {
 			mrb.ExcClear()
 			return rt.False

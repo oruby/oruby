@@ -1080,6 +1080,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_buffered?");
   (void)mrb_intern_lit(mrb, "__oruby_builtin_specs_data");
   (void)mrb_intern_lit(mrb, "__oruby_case_equal");
+  (void)mrb_intern_lit(mrb, "__oruby_check_funcall");
   (void)mrb_intern_lit(mrb, "__oruby_clone_freeze");
   (void)mrb_intern_lit(mrb, "__oruby_clone_unfreeze");
   (void)mrb_intern_lit(mrb, "__oruby_compile_keywords");
@@ -1331,6 +1332,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__replacement");
   (void)mrb_intern_lit(mrb, "__reset");
   (void)mrb_intern_lit(mrb, "__resize");
+  (void)mrb_intern_lit(mrb, "__responds?");
   (void)mrb_intern_lit(mrb, "__retval");
   (void)mrb_intern_lit(mrb, "__rotate_angle");
   (void)mrb_intern_lit(mrb, "__sax_parse");

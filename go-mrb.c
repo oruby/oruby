@@ -1941,15 +1941,11 @@ static mrb_func_t attr_orig, attr_writer_fn, attr_reader_orig, attr_writer_orig,
    obsolete true/false second argument */
 static void attr_names(mrb_state *mrb, mrb_bool skip_bool) {
   mrb_int argc = mrb_get_argc(mrb);
-  mrb_value *argv = (mrb_value *)mrb_get_argv(mrb);
   for (mrb_int i = 0; i < argc; i++) {
+    mrb_value *argv = (mrb_value *)mrb_get_argv(mrb); /* #to_str may move the stack */
     if (mrb_symbol_p(argv[i]) || mrb_string_p(argv[i])) continue;
     if (skip_bool && i == 1 && argc == 2 && (mrb_true_p(argv[1]) || mrb_false_p(argv[1]))) continue;
-    if (!mrb_respond_to(mrb, argv[i], MRB_SYM(to_str))) {
-      mrb_raisef(mrb, E_TYPE_ERROR, "%!v is not a symbol nor a string", argv[i]);
-    }
-    mrb_value cv[2] = {argv[i], mrb_obj_value(mrb->string_class)};
-    argv[i] = mrb_funcall_argv(mrb, mrb_obj_value(mrb->kernel_module), MRB_SYM(__implicit), 2, cv);
+    oruby_name_arg(mrb, &argv[i]);
   }
 }
 
@@ -2241,16 +2237,24 @@ static mrb_value method_params_m(mrb_state *mrb, mrb_value self) {
    ("can't convert X into String (X#to_str gives Y)" when it does not), and
    for anything else "... is not a symbol nor a string". Converted in place,
    in the method's own frame (some read their caller's), before the C. */
-static void name_arg(mrb_state *mrb, mrb_value *v) {
-  if (mrb_symbol_p(*v) || mrb_string_p(*v)) return;
-  if (!oruby_responds(mrb, *v, MRB_SYM(to_str), TRUE)) {
-    mrb_raisef(mrb, E_TYPE_ERROR, "%!v is not a symbol nor a string", *v);
-  }
-  mrb_value r = mrb_funcall_id(mrb, *v, MRB_SYM(to_str), 0);
-  if (!mrb_string_p(r)) {
-    mrb_raisef(mrb, E_TYPE_ERROR, "can't convert %T into String (%T#to_str gives %T)", *v, *v, r);
-  }
-  *v = r;
+#define name_arg oruby_name_arg /* build-time object.c: respond_to? uses it too */
+
+/* Kernel.__oruby_check_funcall(obj, meth): rb_check_funcall; Kernel itself
+   when obj has no such method */
+static mrb_value check_funcall_m(mrb_state *mrb, mrb_value self) {
+  mrb_value o;
+  mrb_sym mid;
+  mrb_get_args(mrb, "on", &o, &mid);
+  mrb_value r = oruby_check_funcall(mrb, o, mid, 0, NULL);
+  return mrb_undef_p(r) ? self : r;
+}
+
+/* Kernel.__responds?(obj, meth): a conversion method to call */
+static mrb_value convertible_m(mrb_state *mrb, mrb_value self) {
+  mrb_value o;
+  mrb_sym mid;
+  mrb_get_args(mrb, "on", &o, &mid);
+  return mrb_bool_value(oruby_convertible(mrb, o, mid));
 }
 
 #define NAME_ALL 0xff
@@ -2273,9 +2277,8 @@ static mrb_value name_call(mrb_state *mrb, mrb_value self, int n) {
   mrb_callinfo *ci = mrb->c->ci;
   if (ci->n < 15) { /* not packed */
     mrb_int argc = mrb_get_argc(mrb);
-    mrb_value *argv = (mrb_value *)mrb_get_argv(mrb);
     for (mrb_int i = 0; i < argc && i < 8; i++) {
-      if (name_defs[n].mask & (1 << i)) name_arg(mrb, &argv[i]);
+      if (name_defs[n].mask & (1 << i)) name_arg(mrb, (mrb_value *)mrb_get_argv(mrb) + i);
     }
   }
   return name_orig[n](mrb, self);
@@ -3174,7 +3177,16 @@ void _orb_frozen_fix(mrb_state *mrb, struct RObject *exc) {
   if (mrb_iv_defined(mrb, e, MRB_IVSYM(receiver))) {
     /* mruby's frozen_error records the object (upstream 2976b93cb) but
        says only its class: MRI's message adds its inspect (frozen_error_to_s) */
-    mrb_value r = frz_candidate(mrb, mrb_iv_get(mrb, e, MRB_IVSYM(receiver)));
+    mrb_value own = mrb_iv_get(mrb, e, MRB_IVSYM(receiver));
+    mrb_value r = frz_candidate(mrb, own);
+    if (mrb_type(own) == MRB_TT_SCLASS && clen == 5 && memcmp(cname, "Class", 5) == 0 &&
+        !frz_match(mrb, r, cname, clen) && (mrb_immediate_p(r) || mrb_frozen_p(mrb_basic_ptr(r)))) {
+      /* the singleton class of a frozen object: the object (extend, undef) */
+      mrb_exc_mesg_set(mrb, (struct RException*)exc, mrb_format(mrb, "can't modify frozen %T", r));
+      mrb_iv_set(mrb, e, MRB_IVSYM(receiver), r);
+      mrb_iv_set(mrb, e, MRB_SYM(__oruby_frz__), mrb_true_value());
+      return;
+    }
     if (frz_match(mrb, r, cname, clen)) {
       mrb_iv_set(mrb, e, MRB_IVSYM(receiver), r);
       mrb_iv_set(mrb, e, MRB_SYM(__oruby_frz__), mrb_true_value());
@@ -3641,8 +3653,8 @@ static mrb_value chk_run(mrb_state *mrb, mrb_value self, int i) {
     if (argc != 1 || !mrb_string_p(self)) break;
     mrb_value o = argv[0];
     if (!mrb_string_p(o)) {
-      if (oruby_responds(mrb, o, MRB_SYM(to_str), TRUE)) {
-        mrb_value t = mrb_funcall_id(mrb, o, MRB_SYM(to_str), 0);
+      if (!mrb_immediate_p(o)) {
+        mrb_value t = oruby_check_funcall(mrb, o, MRB_SYM(to_str), 0, NULL);
         if (mrb_string_p(t)) return mrb_funcall_id(mrb, self, MRB_OPSYM(cmp), 1, t);
       }
       if (!oruby_responds(mrb, o, MRB_OPSYM(cmp), TRUE)) return mrb_nil_value();
@@ -4663,6 +4675,8 @@ void _mrb_init_oruby_core(mrb_state *mrb) {
   }
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_refresh_chilled_warning), chilled_warning_refresh_m, MRB_ARGS_NONE());
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_lookup_class), lookup_class_m, MRB_ARGS_REQ(1));
+  mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_check_funcall), check_funcall_m, MRB_ARGS_REQ(2));
+  mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM_Q(__responds), convertible_m, MRB_ARGS_REQ(2));
   mrb_define_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_rescue_splat), rescue_splat_m, MRB_ARGS_REQ(1));
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_debug_fstring), debug_fstring_m, MRB_ARGS_REQ(2));
   mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_regexp_part), regexp_part_m, MRB_ARGS_REQ(1));

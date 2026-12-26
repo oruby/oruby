@@ -2209,6 +2209,7 @@ static mrb_bool imp_unconvertible(mrb_state *mrb, mrb_value a, mrb_sym conv) {
   if (mrb_immediate_p(a) && !mrb_symbol_p(a)) return FALSE;
   if (mrb_respond_to(mrb, a, conv)) return FALSE;
   struct RClass *c = mrb_class(mrb, a);
+  if (!same_as_object(mrb, c, MRB_SYM(method_missing))) return FALSE;
   /* (a BasicObject finds no respond_to?, or its own: Ruby's rules then) */
   return same_as_object(mrb, c, MRB_SYM_Q(respond_to)) && same_as_object(mrb, c, MRB_SYM_Q(respond_to_missing));
 }

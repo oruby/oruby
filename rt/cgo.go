@@ -211,6 +211,12 @@ func ErrClassName(mrb *MrbState, err error) string {
 func Funcall(mrb *MrbState, self Value, name string, args ...interface{}) (Value, error) {
 	return mrb.Funcall(self, mrb.Intern(name), args...)
 }
+// CheckFuncall is v.name() if v has the method (MRI's rb_check_funcall); ok is
+// false when it has none.
+func CheckFuncall(mrb *MrbState, v Value, name string) (ret Value, ok bool, err error) {
+	return mrb.CheckFuncall(v, mrb.Intern(name))
+}
+
 // ToEnum is self.to_enum(mid) with the running method's arguments and keywords.
 func ToEnum(mrb *MrbState, self Value, mid MrbSym) Value {
 	args := mrb.GetArgs()

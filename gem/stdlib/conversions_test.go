@@ -23,17 +23,13 @@ func TestConversionCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// mruby's wording of an error, and names and radixes that do not convert
-	accepted := map[string]bool{
-		"S [] conv": true, "S [] deleg": true, "S sym conv": true, "S sym deleg": true,
-		"N to_s conv": true, "N to_s deleg": true,
-		"sclass undef": true, "sclass vis": true, "extend": true,
-		// a respond_to? that says no, yes or takes one argument, asked in Ruby code
-		"no: to_s": true, "no: + str": true, "no: index": true,
-		"yes: + str": true, "yes: flatten": true, "one arg": true,
-	}
-	for _, name := range []string{"equality", "conversions", "frozen", "delegate_hard", "delegateclass", "respondto"} {
+	accepted := map[string]bool{"sclass vis": true} // names the object, not its class
+	for _, name := range []string{"equality", "conversions", "frozen", "delegate_hard", "delegateclass", "respondto", "implicit"} {
 		t.Run(name, func(t *testing.T) {
+			dir := dir
+			if name == "implicit" { // pure does not have these yet
+				dir = "testdata"
+			}
 			src, err := os.ReadFile(filepath.Join(dir, name+".rb"))
 			if err != nil {
 				t.Fatal(err)

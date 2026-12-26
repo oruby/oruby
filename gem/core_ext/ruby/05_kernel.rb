@@ -219,14 +219,10 @@ module Kernel
     when String, Symbol, Integer, Float, true, false then return [arg]
     when Hash then return arg.to_a
     end
-    if Kernel.__responds?(arg, :to_ary)
-      r = arg.__send__(:to_ary)
-      return Kernel.__oruby_ary_conv(arg, r, :to_ary) unless r.nil?
-    end
-    if Kernel.__responds?(arg, :to_a)
-      r = arg.__send__(:to_a)
-      return Kernel.__oruby_ary_conv(arg, r, :to_a) unless r.nil?
-    end
+    r = Kernel.__oruby_check_funcall(arg, :to_ary)
+    return Kernel.__oruby_ary_conv(arg, r, :to_ary) unless nil.equal?(r) || Kernel.equal?(r)
+    r = Kernel.__oruby_check_funcall(arg, :to_a)
+    return Kernel.__oruby_ary_conv(arg, r, :to_a) unless nil.equal?(r) || Kernel.equal?(r)
     [arg]
   end
 

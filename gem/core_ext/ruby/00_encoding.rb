@@ -250,7 +250,7 @@ class Encoding
 
     def find(name)
       return name if name.is_a?(Encoding)
-      raise TypeError, "no implicit conversion of #{name.class} into String" unless name.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(name)} into String" unless name.respond_to?(:to_str)
       key = name.to_str
       unless key.is_a?(String)
         raise TypeError, "can't convert #{name.class} into String (#{name.class}#to_str gives #{key.class})"
@@ -381,7 +381,7 @@ class String
 
   def force_encoding(enc)
     unless enc.is_a?(Encoding)
-      raise TypeError, "no implicit conversion of #{enc.class} into String" unless enc.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(enc)} into String" unless enc.respond_to?(:to_str)
       enc = Encoding.find(enc.to_str)
     end
     __mrb_force_encoding(enc.equal?(Encoding::UTF_8) ? "UTF-8" : "BINARY")

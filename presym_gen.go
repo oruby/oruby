@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "07c1e52462bdac8d"
+const presymTable = "f98dc40262779df0"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -436,6 +436,7 @@ const (
 	SymQ___oruby_writable                       MrbSym = C.MRB_SYM_Q____oruby_writable                      // "__oruby_writable?"
 	SymQ___re_slow_start_with                   MrbSym = C.MRB_SYM_Q____re_slow_start_with                  // "__re_slow_start_with?"
 	SymQ___reader_gone                          MrbSym = C.MRB_SYM_Q____reader_gone                         // "__reader_gone?"
+	SymQ___responds                             MrbSym = C.MRB_SYM_Q____responds                            // "__responds?"
 	SymQ___set                                  MrbSym = C.MRB_SYM_Q____set                                 // "__set?"
 	SymQ___should_break                         MrbSym = C.MRB_SYM_Q____should_break                        // "__should_break?"
 	SymQ___single_row                           MrbSym = C.MRB_SYM_Q____single_row                          // "__single_row?"
@@ -1350,6 +1351,7 @@ const (
 	Sym___oruby_buffer_string_write             MrbSym = C.MRB_SYM____oruby_buffer_string_write             // "__oruby_buffer_string_write"
 	Sym___oruby_builtin_specs_data              MrbSym = C.MRB_SYM____oruby_builtin_specs_data              // "__oruby_builtin_specs_data"
 	Sym___oruby_case_equal                      MrbSym = C.MRB_SYM____oruby_case_equal                      // "__oruby_case_equal"
+	Sym___oruby_check_funcall                   MrbSym = C.MRB_SYM____oruby_check_funcall                   // "__oruby_check_funcall"
 	Sym___oruby_clone_freeze                    MrbSym = C.MRB_SYM____oruby_clone_freeze                    // "__oruby_clone_freeze"
 	Sym___oruby_clone_unfreeze                  MrbSym = C.MRB_SYM____oruby_clone_unfreeze                  // "__oruby_clone_unfreeze"
 	Sym___oruby_compile_keywords                MrbSym = C.MRB_SYM____oruby_compile_keywords                // "__oruby_compile_keywords"

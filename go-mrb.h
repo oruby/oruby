@@ -451,11 +451,31 @@ _mrb_funcall_with_block(mrb_state *mrb, mrb_value receiver, mrb_sym mid, mrb_int
 
 /* as CRuby's rb_check_funcall asks (build-time object.c, mruby_vm_compat.rb) */
 mrb_bool oruby_responds(mrb_state *mrb, mrb_value v, mrb_sym mid, mrb_bool priv);
+void oruby_name_arg(mrb_state *mrb, mrb_value *v);
+mrb_bool oruby_convertible(mrb_state *mrb, mrb_value v, mrb_sym mid);
+mrb_value oruby_check_funcall(mrb_state *mrb, mrb_value v, mrb_sym mid, mrb_int argc, const mrb_value *argv);
 
 static mrb_value
 _go_mrb_responds_body(mrb_state *mrb, void *data) {
   _go_mrb_call_data *call = (_go_mrb_call_data *)data;
-  return mrb_bool_value(oruby_responds(mrb, call->receiver, call->mid, TRUE));
+  return mrb_bool_value(oruby_convertible(mrb, call->receiver, call->mid));
+}
+
+static mrb_value
+_go_mrb_check_funcall_body(mrb_state *mrb, void *data) {
+  _go_mrb_call_data *call = (_go_mrb_call_data *)data;
+  mrb_value r = oruby_check_funcall(mrb, call->receiver, call->mid, 0, NULL);
+  if (mrb_undef_p(r)) call->argc = -1;
+  return mrb_undef_p(r) ? mrb_nil_value() : r;
+}
+
+/* found: whether the object has the method */
+static int
+_mrb_check_funcall(mrb_state *mrb, mrb_value v, mrb_sym mid, mrb_bool *found, mrb_value *result) {
+  _go_mrb_call_data call = { v, mid, 0, NULL, mrb_nil_value() };
+  int status = _go_mrb_protect(mrb, _go_mrb_check_funcall_body, &call, result);
+  *found = call.argc == 0;
+  return status;
 }
 
 /* a method the object has, or only #respond_to_missing? answers for; an

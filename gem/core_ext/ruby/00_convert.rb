@@ -28,35 +28,25 @@ module Kernel
       end
     end
 
-    def __responds?(obj, meth)
-      if ::Kernel === obj
-        obj.respond_to?(meth, true)
-      else # BasicObject: its own respond_to? when it defines one, as MRI
-        klass = __oruby_lookup_class(obj)
-        if klass.method_defined?(:respond_to?) || klass.private_method_defined?(:respond_to?)
-          return obj.__send__(:respond_to?, meth, true)
-        end
-        klass.method_defined?(meth) || klass.private_method_defined?(meth)
-      end
-    end
+    # __responds?(obj, meth) and __oruby_check_funcall(obj, meth), MRI's
+    # rb_check_funcall (Kernel itself: no such method), are in C (go-mrb.c)
 
     # rb_convert_type: obj converted to klass or TypeError
     def __implicit(obj, klass, meth = __conv_method(klass))
       return obj if klass === obj
-      if !nil.equal?(obj) && __responds?(obj, meth)
-        r = obj.__send__(meth)
-        return r if klass === r
-        raise TypeError, "can't convert #{__cname(obj)} into #{klass} (#{__cname(obj)}##{meth} gives #{__cname(r)})"
-      end
-      raise TypeError, "no implicit conversion of #{__cname(obj)} into #{klass}"
+      r = nil.equal?(obj) ? self : __oruby_check_funcall(obj, meth)
+      return r if klass === r
+      raise TypeError, "no implicit conversion of #{__cname(obj)} into #{klass}" if equal?(r)
+      raise TypeError, "can't convert #{__cname(obj)} into #{klass} (#{__cname(obj)}##{meth} gives #{__cname(r)})"
     end
 
     # rb_check_convert_type: converted obj, or nil when obj has no conversion
     def __check_implicit(obj, klass, meth = __conv_method(klass))
       return obj if klass === obj
-      return nil if nil.equal?(obj) || !__responds?(obj, meth)
-      r = obj.__send__(meth)
+      return nil if nil.equal?(obj)
+      r = __oruby_check_funcall(obj, meth)
       return r if klass === r || nil.equal?(r)
+      return nil if equal?(r)
       raise TypeError, "can't convert #{__cname(obj)} into #{klass} (#{__cname(obj)}##{meth} gives #{__cname(r)})"
     end
 

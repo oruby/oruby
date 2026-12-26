@@ -505,34 +505,28 @@ func pathString(mrb *rt.MrbState, v rt.Value) (string, error) {
 	var orig rt.Value = v
 	if rt.MrbStringP(v) {
 		s = v.String()
-	} else if mrb.RespondTo(v, mrb.Intern("to_path")) {
-		ret, err := rt.Funcall(mrb, v, "to_path")
+	} else {
+		// rb_get_path: #to_path if v has it, then StringValue of that (#to_str)
+		ret, found, err := rt.CheckFuncall(mrb, v, "to_path")
 		if err != nil {
 			return "", err
 		}
-		// rb_get_path: StringValue of what #to_path gives (its #to_str)
-		if !rt.MrbStringP(ret) && mrb.RespondTo(ret, mrb.Intern("to_str")) {
-			if ret, err = rt.Funcall(mrb, ret, "to_str"); err != nil {
+		if !found {
+			ret = v
+		}
+		if !rt.MrbStringP(ret) {
+			if ret, found, err = rt.CheckFuncall(mrb, ret, "to_str"); err != nil {
 				return "", err
 			}
-		}
-		if !rt.MrbStringP(ret) {
-			return "", &typeError{msg: "no implicit conversion into String"}
-		}
-		orig = ret
-		s = ret.String()
-	} else if mrb.RespondTo(v, mrb.Intern("to_str")) {
-		ret, err := rt.Funcall(mrb, v, "to_str")
-		if err != nil {
-			return "", err
-		}
-		if !rt.MrbStringP(ret) {
-			return "", &typeError{msg: "no implicit conversion into String"}
+			if !found {
+				return "", &typeError{msg: fmt.Sprintf("no implicit conversion of %s into String", mrb.ClassOf(v).Name())}
+			}
+			if !rt.MrbStringP(ret) {
+				return "", &typeError{msg: "no implicit conversion into String"}
+			}
 		}
 		orig = ret
 		s = ret.String()
-	} else {
-		return "", &typeError{msg: fmt.Sprintf("no implicit conversion of %s into String", mrb.ClassOf(v).Name())}
 	}
 
 	if mrb.RespondTo(orig, mrb.Intern("encoding")) {

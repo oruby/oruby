@@ -70,96 +70,25 @@ class Array
       raise RangeError, "bignum too big to convert into 'long'" if idx > 0x7fff_ffff_ffff_ffff || idx < -0x8000_0000_0000_0000
       return idx
     end
-    if idx.respond_to?(:to_int)
-      val = idx.to_int
-      if val.is_a?(Integer) && (val > 0x7fff_ffff_ffff_ffff || val < -0x8000_0000_0000_0000)
-        raise RangeError, "bignum too big to convert into 'long'"
-      end
-      raise TypeError, "can't convert #{idx.class} into Integer (#{idx.class}#to_int gives #{val.class})" unless val.is_a?(Integer)
-      val
-    elsif idx.is_a?(Float)
-      begin
-        idx.to_i
-      rescue RangeError
-        raise RangeError, "float too big to convert into long"
-      end
-    else
-      raise TypeError, "no implicit conversion of #{idx.class} into Integer"
+    val = nil.equal?(idx) ? Kernel : Kernel.__oruby_check_funcall(idx, :to_int)
+    if val.is_a?(Integer)
+      raise RangeError, "bignum too big to convert into 'long'" if val > 0x7fff_ffff_ffff_ffff || val < -0x8000_0000_0000_0000
+      return val
     end
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(idx)} into Integer" if Kernel.equal?(val)
+    raise TypeError, "can't convert #{idx.class} into Integer (#{idx.class}#to_int gives #{val.class})"
   end
 
   def self.__coerce_to_ary(obj)
     return obj if obj.is_a?(Array)
     val = __check_to_ary(obj)
     return val if val
-    raise TypeError, "no implicit conversion of #{obj.class} into Array"
+    raise TypeError, "no implicit conversion of #{Kernel.__cname(obj)} into Array"
   end
 
-  def self.__coerce_to_str(obj)
-    return obj if obj.is_a?(String)
-    if obj.respond_to?(:to_str)
-      val = obj.to_str
-      raise TypeError, "can't convert #{obj.class} into String (#{obj.class}#to_str gives #{val.class})" unless val.is_a?(String)
-      val
-    else
-      raise TypeError, "no implicit conversion of #{obj.class} into String"
-    end
-  end
+  def self.__coerce_to_str(obj) = Kernel.__implicit(obj, String)
 
-  # whether a class of item's below Object defines sym itself (any
-  # visibility): asked per class, not by listing each class's methods
-  def self.__has_custom_method?(item, sym)
-    sc = Kernel.__oruby_lookup_class(item)
-    if sc.singleton_class?
-      return true if (sc.method_defined?(sym, false) || sc.private_method_defined?(sym, false) rescue false)
-    end
-    k = item.class rescue nil
-    while k && k != Object && k != Kernel && k != BasicObject
-      return true if (k.method_defined?(sym, false) || k.private_method_defined?(sym, false) rescue false)
-      k = k.superclass rescue nil
-    end
-    false
-  end
-
-  def self.__check_to_ary(item)
-    return item if Array === item
-
-    if __has_custom_method?(item, :respond_to_missing?)
-      res = (item.__send__(:respond_to_missing?, :to_ary, true) rescue nil)
-      return nil unless res
-      val = item.__send__(:to_ary)
-      return nil if val.nil?
-      raise TypeError, "can't convert #{item.class} into Array (#{item.class}#to_ary gives #{val.class})" unless Array === val
-      val
-    elsif __has_custom_method?(item, :respond_to?)
-      res = (item.respond_to?(:to_ary, true) rescue false)
-      return nil unless res
-      val = item.__send__(:to_ary)
-      return nil if val.nil?
-      raise TypeError, "can't convert #{item.class} into Array (#{item.class}#to_ary gives #{val.class})" unless Array === val
-      val
-    elsif __has_custom_method?(item, :method_missing)
-      begin
-        val = item.__send__(:to_ary)
-        return nil if val.nil?
-        raise TypeError, "can't convert #{item.class} into Array (#{item.class}#to_ary gives #{val.class})" unless Array === val
-        val
-      rescue NoMethodError => e
-        if e.name == :to_ary
-          nil
-        else
-          raise e
-        end
-      end
-    elsif (item.respond_to?(:to_ary, true) rescue false)
-      val = item.__send__(:to_ary)
-      return nil if val.nil?
-      raise TypeError, "can't convert #{item.class} into Array (#{item.class}#to_ary gives #{val.class})" unless Array === val
-      val
-    else
-      nil
-    end
-  end
+  def self.__check_to_ary(item) = Kernel.__check_implicit(item, Array)
 
   def __ensure_array(res)
     if res.is_a?(Array) && res.class != Array
@@ -169,14 +98,7 @@ class Array
     end
   end
 
-  def self.try_convert(obj)
-    return obj if obj.is_a?(Array)
-    return nil unless obj.respond_to?(:to_ary)
-    res = obj.to_ary
-    return nil if res.nil?
-    raise TypeError, "can't convert #{obj.class} into Array (#{obj.class}#to_ary gives #{res.class})" unless res.is_a?(Array)
-    res
-  end
+  def self.try_convert(obj) = Kernel.__check_implicit(obj, Array)
 
   alias __orig_at at
   def at(idx)
@@ -809,21 +731,20 @@ class Array
 
     begin
       parts = map do |x|
-        if x.is_a?(String)
-          x
+        case x
+        when String then x
+        when nil, Symbol, Integer, Float, true, false then x.to_s
         else
-          str = (x.to_str rescue nil) if x.respond_to?(:to_str)
-          if str.is_a?(String)
-            str
+          # MRI's ary_join_1: #to_str, #to_ary, and only then #to_s
+          r = Kernel.__oruby_check_funcall(x, :to_str)
+          if String === r
+            r
+          elsif !nil.equal?(r) && !Kernel.equal?(r)
+            Kernel.__implicit(x, String) # not a String: its TypeError
+          elsif (ary = Array === x ? x : Kernel.__check_implicit(x, Array))
+            ary.join(sep)
           else
-            ary = (x.to_ary rescue nil) if x.respond_to?(:to_ary)
-            if ary.is_a?(Array)
-              ary.join(sep)
-            elsif x.respond_to?(:to_s)
-              x.to_s
-            else
-              raise NoMethodError, "undefined method 'to_s' for #{x.inspect}"
-            end
+            x.to_s
           end
         end
       end
@@ -1216,7 +1137,7 @@ class Array
     elsif arg.is_a?(String)
       join(arg)
     else
-      raise TypeError, "no implicit conversion of #{arg.class} into Integer"
+      raise TypeError, "no implicit conversion of #{Kernel.__cname(arg)} into Integer"
     end
   end
 

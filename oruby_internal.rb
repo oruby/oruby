@@ -133,10 +133,9 @@ module Kernel
     def __oruby_to_ary(site, obj)
       (@__oruby_masgn ||= {})[site] = obj
       return obj if Array === obj
-      return [obj] unless ::Kernel.__responds?(obj, :to_ary)
-      a = obj.__send__(:to_ary)
-      return [obj] if a.nil?
+      a = ::Kernel.__oruby_check_funcall(obj, :to_ary)
       return a if Array === a
+      return [obj] if nil.equal?(a) || ::Kernel.equal?(a)
       c = ::Kernel.__cname(obj)
       raise TypeError, "can't convert #{c} into Array (#{c}#to_ary gives #{::Kernel.__cname(a)})"
     end
@@ -145,10 +144,9 @@ module Kernel
     # or the object itself as the only element
     def __oruby_ary_of(obj)
       return obj if Array === obj
-      return [obj] unless ::Kernel.__responds?(obj, :to_ary)
-      a = obj.__send__(:to_ary)
-      return [obj] if a.nil?
+      a = ::Kernel.__oruby_check_funcall(obj, :to_ary)
       return a if Array === a
+      return [obj] if nil.equal?(a) || ::Kernel.equal?(a)
       c = ::Kernel.__cname(obj)
       raise TypeError, "can't convert #{c} into Array (#{c}#to_ary gives #{::Kernel.__cname(a)})"
     end

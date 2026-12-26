@@ -209,6 +209,16 @@ func Funcall(mrb *MrbState, self Value, name string, args ...interface{}) (Value
 	}
 	return mrb.Funcall(self, name, vals...)
 }
+// CheckFuncall is v.name() if v has the method (MRI's rb_check_funcall); ok is
+// false when it has none.
+func CheckFuncall(mrb *MrbState, v Value, name string) (ret Value, ok bool, err error) {
+	if !mrb.RespondTo(v, mrb.Intern(name)) {
+		return Nil, false, nil
+	}
+	ret, err = mrb.Funcall(v, name)
+	return ret, true, err
+}
+
 // ToEnum is self.to_enum(mid) with the running method's arguments and keywords.
 func ToEnum(mrb *MrbState, self Value, mid MrbSym) Value {
 	vals := append([]Value{pure.SymbolValue(mid)}, mrb.GetArgs()...)
