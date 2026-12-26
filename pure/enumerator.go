@@ -256,6 +256,8 @@ func (mrb *MrbState) initEnumerator() {
 			}
 		case d.mid == mrb.Intern("find_index") && len(d.args) > 0:
 			return nilValue
+		case d.mid == mrb.Intern("reverse_each") && d.obj.Type() == MrbTTRange:
+			return rangeReverseEachSize(mrb, d.obj)
 		case sizeOfEach[d.mid]:
 			switch d.obj.Type() {
 			case MrbTTArray, MrbTTHash, MrbTTStruct, MrbTTRange:

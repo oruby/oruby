@@ -779,6 +779,28 @@ func (mrb *MrbState) initModuleAndClass() {
 		}
 		return m.Value()
 	}, Aspec: ArgsAny(), flags: methodFlagNeedsFrame})
+	mrb.DefineMethodRaw(mrb.singletonClassOf(&mc.RBasic), mrb.Intern("nesting"), Method{Func: func(mrb *MrbState, _ Value) Value {
+		c := mrb.c
+		idx := c.ci
+		if !mrb.frameless() {
+			idx--
+		}
+		var out []Value
+		for ; idx >= 0; idx-- {
+			ci := c.cis[idx]
+			if ci.proc != nil && ci.proc.irep != nil {
+				for p := ci.proc; p != nil; p = p.upper {
+					if p.flags&procNesting != 0 && p.flags&procEvalTarget == 0 {
+						if tc := p.targetClass(); tc != nil {
+							out = append(out, tc.Value())
+						}
+					}
+				}
+				break
+			}
+		}
+		return mrb.aryValue(out)
+	}, Aspec: ArgsNone(), flags: methodFlagNeedsFrame})
 
 }
 
@@ -965,8 +987,18 @@ func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 				return nilValue
 			}
 			m, owner := mrb.methodIn(self.class(), mid)
+			kind := "class"
+			if self.class().tt == MrbTTModule {
+				kind = "module"
+				if !m.Defined() {
+					m, owner = mrb.methodIn(mrb.objectClass, mid)
+				}
+			}
 			if !m.Defined() {
-				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
+				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for %s '%s'", mrb.Name(mid), kind, mrb.ClassName(self.class())))
+			}
+			if m.Vis == vis && owner != self.class() {
+				continue // nothing to change (rb_export_method)
 			}
 			m.Vis = vis
 			// an inherited method: an entry standing for it (MRI's ZSUPER),

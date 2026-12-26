@@ -1,0 +1,53 @@
+[0, 10, 10, -10, 42]
+[10, 8, 10, 10, 10, 8, 8]
+[2, 2, 16, 16, 16, 16, 16]
+[9223372036854775808, -9223372036854775808, 18446744073709551616]
+[nil, nil, nil]
+ArgumentError: invalid value for Integer(): "1__0"
+ArgumentError: invalid value for Integer(): "_1"
+ArgumentError: invalid value for Integer(): "1_"
+ArgumentError: invalid value for Integer(): "0x_1"
+ArgumentError: invalid value for Integer(): "0_x1"
+ArgumentError: invalid value for Integer(): "0b_1"
+ArgumentError: invalid value for Integer(): "0o_1"
+ArgumentError: invalid value for Integer(): "0d_1"
+ArgumentError: invalid value for Integer(): "1\u0000"
+ArgumentError: invalid value for Integer(): "0x10"
+ArgumentError: invalid radix 1
+ArgumentError: invalid radix 37
+ArgumentError: invalid radix 37
+ArgumentError: invalid radix 1
+ArgumentError: expected true or false as exception: :bad
+ArgumentError: expected true or false as exception: nil
+ArgumentError: base specified for non string value
+ArgumentError: base specified for non string value
+[0.0, 12.34, 0.5, 5.0, 105000000000.0, 3.5]
+[31.0, -31.0, 6.0, 0.5, 8.0, 4.0, 0.25, 31.0]
+[Infinity, -Infinity, 0.0, Infinity, -Infinity]
+[nil, nil, nil]
+[true]
+ArgumentError: invalid value for Float(): "1__0"
+ArgumentError: invalid value for Float(): "_1"
+ArgumentError: invalid value for Float(): "1_"
+ArgumentError: invalid value for Float(): "1._5"
+ArgumentError: invalid value for Float(): "1_.5"
+ArgumentError: invalid value for Float(): "1e_5"
+ArgumentError: invalid value for Float(): "1_e5"
+ArgumentError: invalid value for Float(): "1e+_5"
+ArgumentError: invalid value for Float(): "1e5_"
+ArgumentError: invalid value for Float(): "0x_1"
+ArgumentError: invalid value for Float(): "0x1.8p_2"
+ArgumentError: invalid value for Float(): "0x1_.8p2"
+ArgumentError: invalid value for Float(): "0x1._8p2"
+ArgumentError: invalid value for Float(): "nan"
+ArgumentError: invalid value for Float(): "NaN"
+ArgumentError: invalid value for Float(): "Infinity"
+ArgumentError: invalid value for Float(): "-Infinity"
+ArgumentError: invalid value for Float(): "Inf"
+ArgumentError: string for Float contains null byte
+ArgumentError: expected true or false as exception: :bad
+ArgumentError: expected true or false as exception: nil
+[nil, nil]
+ArgumentError: string contains null byte
+ArgumentError: expected true or false as exception: :bad
+ArgumentError: expected true or false as exception: nil

@@ -337,6 +337,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					fs.regs[ra] = v
 					break
 				}
+				if mrb.exc != nil {
+					goto raise
+				}
 				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &fs.cd.sites[in.x()])
 				goto status
 			case OpGETIDX0:
@@ -349,6 +352,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				fs.regs[ra] = fs.regs[b]
 				fs.regs[ra+1] = IntValue(0)
+				if mrb.exc != nil {
+					goto raise
+				}
 				st = mrb.vmSend(sendOp, ra, Sym_aref(mrb), 1, false, &fs.cd.sites[in.x()])
 				goto status
 			case OpSETIDX:
@@ -357,6 +363,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				if mrb.vmFastAset(fs.ci, fs.regs[ra], fs.regs[ra+1], fs.regs[ra+2]) {
 					fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 					break
+				}
+				if mrb.exc != nil {
+					goto raise
 				}
 				st = mrb.vmSend(sendOp, ra, Sym_aset(mrb), 2, false, &fs.cd.sites[in.x()])
 				goto status
@@ -472,6 +481,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				if site := &fs.cd.sites[in.x()]; site.m.special == methodAryHash && site.cls == mrb.arrayClass && site.serial == mrb.arrayClass.serial {
 					fs.ci.pc = pc + 2
 					fs.regs[ra] = mrb.elemsHash(fs.regs[ra:ra+b], nil)
+					if mrb.exc != nil {
+						goto raise
+					}
 					pc++ // and the SEND0
 					break
 				}
@@ -1266,6 +1278,10 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				h := newHashCap(mrb, int(b))
 				for i := 0; i < int(b); i++ {
 					h.set(mrb, fs.regs[ra+2*i], fs.regs[ra+2*i+1])
+					if mrb.exc != nil {
+						fs.ci.pc = pc + 1
+						goto raise
+					}
 				}
 				fs.regs = fs.c.stack[fs.ci.base:]
 				fs.regs[ra] = h.Value()
@@ -1277,6 +1293,10 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				for i := 0; i < int(b); i++ {
 					h.set(mrb, fs.regs[ra+1+2*i], fs.regs[ra+2+2*i])
+					if mrb.exc != nil {
+						fs.ci.pc = pc + 1
+						goto raise
+					}
 				}
 				fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 			case OpHASHCAT:
@@ -1360,7 +1380,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				p.upper = fs.ci.proc
 				p.refinements = fs.ci.refinementScope()
 				p.tc = cls
-				p.flags |= procScope | procCref
+				p.flags |= procScope | procCref | procNesting
 				nci, ok := mrb.cipush(ra, cinfoNone, cls, p, nil, 0, 0)
 				if !ok {
 					goto raise

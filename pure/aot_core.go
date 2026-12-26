@@ -655,6 +655,11 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 			}
 		}
 		a.hash().set(mrb, b, c)
+		if mrb.exc != nil {
+			err := mrb.rubyError(mrb.exc)
+			mrb.exc = nil
+			return nilValue, err
+		}
 		return c, nil
 	case AotOpHashGet:
 		return mrb.aotHashGet(a, b)
@@ -1433,6 +1438,11 @@ func (mrb *MrbState) aotHashGet(hv, key Value) (Value, error) {
 	if v, ok := h.get(mrb, key); ok {
 		return v, nil
 	}
+	if mrb.exc != nil {
+		err := mrb.rubyError(mrb.exc)
+		mrb.exc = nil
+		return nilValue, err
+	}
 	if h.defProc != nil {
 		return mrb.Yield(h.defProc.Value(), hv, key)
 	}
@@ -1459,6 +1469,9 @@ func (mrb *MrbState) AotKwHash(kv ...Value) Value {
 	h := newHashCap(mrb, len(kv)/2)
 	for i := 0; i+1 < len(kv); i += 2 {
 		h.set(mrb, kv[i], kv[i+1])
+		if mrb.exc != nil {
+			return nilValue
+		}
 	}
 	return h.Value()
 }
@@ -1506,7 +1519,7 @@ func (mrb *MrbState) AotHashAdd(hash Value, kv []Value) {
 	if h.hasDefault() {
 		h.ifnone, h.defProc = nilValue, nil // of a `**h` before
 	}
-	for i := 0; i+1 < len(kv); i += 2 {
+	for i := 0; i+1 < len(kv) && mrb.exc == nil; i += 2 {
 		h.set(mrb, kv[i], kv[i+1])
 	}
 }

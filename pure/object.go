@@ -236,21 +236,23 @@ func (mrb *MrbState) eql(a, b Value) bool {
 	case MrbTTString:
 		return strEqual(a.str(), b.str())
 	case MrbTTArray:
-		x, y := a.ary().a, b.ary().a
-		if len(x) != len(y) {
-			return false
-		}
-		for i := range x {
-			if !mrb.eql(x[i], y[i]) {
+		if a.basic().classID == classIDOf(mrb.arrayClass) {
+			equal, err := mrb.aryEql(a, b)
+			if err != nil {
+				mrb.RaiseError(err)
 				return false
 			}
+			return equal
 		}
-		return true
 	case MrbTTFloat:
 		return a.Float() == b.Float()
 	}
 	equal, err := mrb.callEql(a, b)
-	return err == nil && equal
+	if err != nil {
+		mrb.RaiseError(err)
+		return false
+	}
+	return equal
 }
 
 // callEql performs Ruby equality, skipping the call frame only after lookup
@@ -266,6 +268,8 @@ func (mrb *MrbState) callEql(a, b Value) (bool, error) {
 		return false, nil
 	case methodHashEql:
 		return mrb.hashEql(a, b)
+	case methodAryEql:
+		return mrb.aryEql(a, b)
 	}
 	v, err := mrb.callFoundMethod(a, mid, m, owner, []Value{b}, nil)
 	return v.Truthy(), err
@@ -383,7 +387,7 @@ func (mrb *MrbState) respondsTo(v Value, mid MrbSym) (bool, error) {
 		return err == nil && r.Truthy(), err
 	}
 	if m, _ := mrb.FindMethod(cls, mid); m.Defined() {
-		return m.Vis == VisPublic, nil
+		return m.special != methodNotImplement && m.Vis == VisPublic, nil
 	}
 	m, owner = mrb.FindMethod(cls, mrb.sym.respondToMissing)
 	if !m.Defined() || m.special == methodRespondMissingFalse {

@@ -22,6 +22,9 @@ const (
 	procBindingEval = 1 << 20
 	// procBindingScope: no code, the scope of a Binding's own variables
 	procBindingScope = 1 << 22
+	// procNesting marks a proc that opens a lexical class/module nesting entry
+	// (class/module/class<<obj via OpEXEC, or class_eval/instance_eval with a string).
+	procNesting = 1 << 23
 	// procInPE marks an RProc embedded in a procEnv (recycled with its REnv
 	// as a pair into freePE rather than freeProcs).
 	procInPE = 1 << 21

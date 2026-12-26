@@ -448,7 +448,11 @@ func (mrb *MrbState) vmConstDefined(ci *CallInfo, k MrbSym) bool {
 // lexicalClass is the class a bare class/module statement or constant
 // assignment belongs to. A class_eval block keeps its lexical nesting.
 func (mrb *MrbState) lexicalClass(ci *CallInfo) *RClass {
+	evald := false
 	for p := ci.proc; p != nil; p = p.upper {
+		if p.skipForEval(&evald) {
+			continue
+		}
 		if p.isScope() && p.flags&procEvalTarget == 0 {
 			if tc := p.targetClass(); tc != nil {
 				return tc
@@ -461,17 +465,33 @@ func (mrb *MrbState) lexicalClass(ci *CallInfo) *RClass {
 // crefClass is the class a `def` or a constant assignment in the frame
 // targets (mrb_vm_cref_class / check_target_class).
 func (mrb *MrbState) crefClass(ci *CallInfo) *RClass {
+	evald := false
 	for p := ci.proc; p != nil; p = p.upper {
+		if p.skipForEval(&evald) {
+			continue
+		}
 		if p.isScope() {
 			if tc := p.targetClass(); tc != nil {
 				return tc
 			}
 		}
 	}
-	if ci.tc != nil {
+	if ci.tc != nil && !evald {
 		return ci.tc
 	}
 	return mrb.objectClass
+}
+
+// skipForEval reports whether p does not count when the class of code eval'd
+// by Kernel#eval or a Binding is looked for: that code's own proc and the
+// method around it carry the class the method was found in (a singleton
+// class for `def self.x`), while a class, a constant or a def in the String
+// goes to the class or module body around the method.
+func (p *RProc) skipForEval(evald *bool) bool {
+	if p.flags&procBindingEval != 0 {
+		*evald = true
+	}
+	return *evald && p.flags&(procNesting|procEvalTarget) == 0
 }
 
 // classVarBase finds the class whose class variables the frame uses.

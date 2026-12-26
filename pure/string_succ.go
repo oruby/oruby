@@ -203,12 +203,23 @@ func (mrb *MrbState) strUpto(begV, endV Value, excl bool, blk Value) bool {
 		}
 		return mrb.StrNew(s)
 	}
-	yield := func(s string) bool {
+	return strUptoEach(beg, !endV.IsNil(), func() string { return endV.String() }, binary, excl, func(s string) bool {
 		_, ok := mrb.yieldOrRaise(blk, mk(s))
 		return ok
-	}
+	})
+}
+
+// symUpto yields Symbols from beg to end using the same stepping rules as strUpto.
+func (mrb *MrbState) symUpto(begV, endV Value, excl bool, blk Value) bool {
+	return strUptoEach(mrb.Name(begV.Sym()), !endV.IsNil(), func() string { return mrb.Name(endV.Sym()) }, false, excl, func(s string) bool {
+		_, ok := mrb.yieldOrRaise(blk, SymbolValue(mrb.Intern(s)))
+		return ok
+	})
+}
+
+func strUptoEach(beg string, hasEnd bool, getEnd func() string, binary, excl bool, yield func(string) bool) bool {
 	succ := func(s string) string { return string(strSucc([]byte(s), !binary)) }
-	if endV.IsNil() {
+	if !hasEnd {
 		if allASCIIDigits(beg) {
 			width := len(beg)
 			for n, err := strconv.ParseInt(beg, 10, 64); err == nil; n++ {
@@ -223,7 +234,7 @@ func (mrb *MrbState) strUpto(begV, endV Value, excl bool, blk Value) bool {
 			}
 		}
 	}
-	end := endV.String()
+	end := getEnd()
 	if len(beg) == 1 && len(end) == 1 && beg[0] < 0x80 && end[0] < 0x80 {
 		c, e := beg[0], end[0]
 		if c > e || excl && c == e {

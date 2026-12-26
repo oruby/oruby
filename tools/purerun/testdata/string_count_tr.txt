@@ -1,0 +1,17 @@
+[3, 2, 3, 1]
+["xyz", "zzz", "xyz"]
+["xyz", "x"]
+["x\u0000\u0001"]
+[3]
+["xyz", "xyz"]
+["xyz", "xyz"]
+0: ArgumentError: invalid range "c-a" in string transliteration
+1: ArgumentError: invalid range "c-a" in string transliteration
+2: ArgumentError: invalid range "c-a" in string transliteration
+3: ArgumentError: invalid range "c-a" in string transliteration
+4: ArgumentError: invalid range "z-a" in string transliteration
+5: ArgumentError: invalid range "c-a" in string transliteration
+6: ArgumentError: invalid range "c-a" in string transliteration
+7: ArgumentError: invalid range "z-a" in string transliteration
+8: ArgumentError: invalid range "c-a" in string transliteration
+9: ArgumentError: invalid range "c-a" in string transliteration

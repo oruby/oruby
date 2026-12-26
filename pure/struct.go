@@ -318,7 +318,7 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 		}
 		return self
 	}, ArgsNone())
-	equal := func(op string) MrbFuncV {
+	equal := func(op string, tag byte) MrbFuncV {
 		return func(mrb *MrbState, self Value) Value {
 			other := mrb.GetArgsFirst()
 			if self == other {
@@ -327,10 +327,10 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 			if mrb.ObjClass(self) != mrb.ObjClass(other) {
 				return FalseValue()
 			}
-			if mrb.eqEnter(self, other) {
+			if mrb.pairEnter(tag, self, other) {
 				return TrueValue()
 			}
-			defer mrb.eqLeave()
+			defer mrb.pairLeave()
 			a, b := mrb.structValues(self), mrb.structValues(other)
 			for i := range a {
 				eq, err := mrb.Funcall(a[i], op, b[i])
@@ -344,18 +344,22 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 			return TrueValue()
 		}
 	}
-	sc.DefineMethodV("==", equal("=="), ArgsReq(1))
-	sc.DefineMethodV("eql?", equal("eql?"), ArgsReq(1))
+	sc.DefineMethodV("==", equal("==", '='), ArgsReq(1))
+	sc.DefineMethodV("eql?", equal("eql?", 'e'), ArgsReq(1))
 	sc.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
-		if !mrb.c.hashEnter(self.basic()) {
-			return IntValue(int64(mrb.ObjClass(self).classID)) // the struct contains itself
+		entered, outer := mrb.c.hashEnter(self.basic())
+		if !entered {
+			return IntValue(0)
 		}
-		defer mrb.c.hashLeave()
-		v, err := mrb.Funcall(mrb.aryValue(append([]Value{mrb.ObjClass(self).Value()}, mrb.structValues(self)...)), "hash")
+		defer mrb.c.hashLeave(outer)
+		h, err := mrb.elemsHashUint64(append([]Value{mrb.ObjClass(self).Value()}, mrb.structValues(self)...))
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		return v
+		if mrb.c.hashCycle {
+			return IntValue(0)
+		}
+		return IntValue(int64(h))
 	}, ArgsNone())
 	sc.DefineMethodV("values_at", func(mrb *MrbState, self Value) Value {
 		vals := mrb.structValues(self)

@@ -4,6 +4,7 @@
 package pure
 
 import (
+	"cmp"
 	"math"
 	"math/big"
 	"sort"
@@ -607,6 +608,9 @@ func (mrb *MrbState) initArray() {
 			}
 			bucket, ok := rh.get(mrb, key)
 			if !ok {
+				if mrb.exc != nil {
+					return nilValue
+				}
 				bucket = mrb.AryNew()
 				rh.set(mrb, key, bucket)
 			}
@@ -825,6 +829,9 @@ func (mrb *MrbState) initArray() {
 			if len(x) != len(y) {
 				return falseValue
 			}
+			if x[i].Identical(y[i]) {
+				continue
+			}
 			v, err := mrb.eqValue(x[i], y[i])
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -837,17 +844,30 @@ func (mrb *MrbState) initArray() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ac, "<=>", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
+		if self.Identical(o) {
+			return IntValue(0)
+		}
 		if o.Type() != MrbTTArray {
 			if o = mrb.tryConvert(o, MrbTTArray, "Array", "to_ary"); o.IsNil() {
 				return nilValue
 			}
 		}
-		x, y := self.ary().a, o.ary().a
-		n := len(x)
-		if len(y) < n {
-			n = len(y)
+		if mrb.pairEnter('c', self, o) {
+			// under way already: by the lengths (recursive_cmp)
+			return IntValue(int64(cmp.Compare(len(self.ary().a), len(o.ary().a))))
 		}
-		for i := 0; i < n; i++ {
+		defer mrb.pairLeave()
+		for i := 0; ; i++ {
+			x, y := self.ary().a, o.ary().a
+			if i >= len(x) || i >= len(y) {
+				if len(x) < len(y) {
+					return IntValue(-1)
+				}
+				if len(x) > len(y) {
+					return IntValue(1)
+				}
+				return IntValue(0)
+			}
 			v, err := mrb.Funcall(x[i], "<=>", y[i])
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -859,15 +879,14 @@ func (mrb *MrbState) initArray() {
 				return v
 			}
 		}
-		if len(x) < len(y) {
-			return IntValue(-1)
-		}
-		if len(x) > len(y) {
-			return IntValue(1)
-		}
-		return IntValue(0)
 	}, ArgsReq(1))
-	mrb.DefineMethodV(ac, "eql?", func(mrb *MrbState, self Value) Value { return BoolValue(mrb.eql(self, mrb.GetArgsFirst())) }, ArgsReq(1))
+	mrb.DefineMethodRaw(ac, mrb.sym.eqlP, Method{Func: func(mrb *MrbState, self Value) Value {
+		eq, err := mrb.aryEql(self, mrb.GetArgsFirst())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(eq)
+	}, Aspec: ArgsReq(1), special: methodAryEql})
 	mrb.DefineMethodRaw(ac, mrb.sym.hash, Method{Func: func(mrb *MrbState, self Value) Value { return mrb.aryHash(self.ary()) }, Aspec: ArgsNone(), special: methodAryHash})
 	mrb.DefineMethodV(ac, "include?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
@@ -1140,7 +1159,7 @@ func (mrb *MrbState) initArray() {
 			switch r := self.rng(); {
 			case r.beg.IsNil() || r.end.IsNil():
 				return FloatValue(math.Inf(1))
-			case r.beg.IsInteger() && r.end.IsInteger():
+			case r.beg.IsInteger() && (r.end.IsInteger() || r.end.IsFloat() || mrb.ObjIsKindOf(r.end, mrb.numericClass)):
 				return rangeSize(mrb, self)
 			}
 		}
@@ -1311,14 +1330,17 @@ func (mrb *MrbState) initArray() {
 		}
 		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
 			return mrb.arySmallUnion(x, y)
+		} else if len(x)+len(y) <= arySmallLen {
+			return mrb.arySetOpEql(x, y, '|')
 		}
 		seen := mrb.HashNew().hash()
 		var out []Value
 		for _, slice := range [][]Value{self.ary().a, ov.ary().a} {
 			for _, v := range slice {
-				if _, ok := seen.get(mrb, v); !ok {
-					seen.set(mrb, v, TrueValue())
+				if seen.add(mrb, v) {
 					out = append(out, v)
+				} else if mrb.exc != nil {
+					return nilValue
 				}
 			}
 		}
@@ -1331,18 +1353,28 @@ func (mrb *MrbState) initArray() {
 		}
 		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
 			return mrb.arySmallAnd(x, y)
+		} else if len(x) <= arySmallLen && len(y) <= arySmallLen {
+			return mrb.arySetOpEql(x, y, '&')
 		}
 		other := mrb.HashNew().hash()
 		for _, v := range ov.ary().a {
 			other.set(mrb, v, TrueValue())
+			if mrb.exc != nil {
+				return nilValue
+			}
 		}
 		seen := mrb.HashNew().hash()
 		var out []Value
 		for _, v := range self.ary().a {
-			if _, ok := other.get(mrb, v); ok {
-				if _, dup := seen.get(mrb, v); !dup {
-					seen.set(mrb, v, TrueValue())
+			_, ok := other.get(mrb, v)
+			if mrb.exc != nil {
+				return nilValue
+			}
+			if ok {
+				if seen.add(mrb, v) {
 					out = append(out, v)
+				} else if mrb.exc != nil {
+					return nilValue
 				}
 			}
 		}
@@ -1355,14 +1387,23 @@ func (mrb *MrbState) initArray() {
 		}
 		if x, y := self.ary().a, ov.ary().a; mrb.arySmallPlain(x, y) {
 			return mrb.arySmallDiff(x, y)
+		} else if len(x) <= arySmallLen || len(y) <= arySmallLen {
+			return mrb.arySetOpEql(x, y, '-')
 		}
 		excl := mrb.HashNew().hash()
 		for _, v := range ov.ary().a {
 			excl.set(mrb, v, TrueValue())
+			if mrb.exc != nil {
+				return nilValue
+			}
 		}
 		var out []Value
 		for _, v := range self.ary().a {
-			if _, ok := excl.get(mrb, v); !ok {
+			_, ok := excl.get(mrb, v)
+			if mrb.exc != nil {
+				return nilValue
+			}
+			if !ok {
 				out = append(out, v)
 			}
 		}
@@ -1373,13 +1414,28 @@ func (mrb *MrbState) initArray() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
+		if x, y := self.ary().a, ov.ary().a; len(x) <= arySmallLen && len(y) <= arySmallLen {
+			for _, v := range x {
+				if ok, err := mrb.aryHasEql(y, v); err != nil {
+					return mrb.RaiseError(err)
+				} else if ok {
+					return trueValue
+				}
+			}
+			return falseValue
+		}
 		other := mrb.HashNew().hash()
 		for _, v := range ov.ary().a {
 			other.set(mrb, v, TrueValue())
+			if mrb.exc != nil {
+				return nilValue
+			}
 		}
 		for _, v := range self.ary().a {
 			if _, ok := other.get(mrb, v); ok {
 				return trueValue
+			} else if mrb.exc != nil {
+				return nilValue
 			}
 		}
 		return falseValue
@@ -1587,6 +1643,9 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "select!", aryFilterInPlace(true, true), ArgsNone())
 	mrb.DefineMethodV(ac, "keep_if", aryFilterInPlace(true, false), ArgsNone())
 	aryUniq := func(mrb *MrbState, items []Value, blk Value) ([]Value, bool, error) {
+		if blk.IsNil() && len(items) <= 1 {
+			return append([]Value(nil), items...), false, nil
+		}
 		seen := mrb.HashNew().hash()
 		out := make([]Value, 0, len(items))
 		changed := false
@@ -1599,9 +1658,10 @@ func (mrb *MrbState) initArray() {
 					return nil, false, err
 				}
 			}
-			if _, ok := seen.get(mrb, key); !ok {
-				seen.set(mrb, key, TrueValue())
+			if seen.add(mrb, key) {
 				out = append(out, v)
+			} else if err := mrb.takeError(); err != nil {
+				return nil, false, err
 			} else {
 				changed = true
 			}
@@ -2220,6 +2280,101 @@ func (mrb *MrbState) arySmallPlain(x, y []Value) bool {
 		}
 	}
 	return true
+}
+
+// arySmallLen is up to how many elements Array's set operations compare by
+// eql? alone, without #hash (SMALL_ARRAY_LEN of array.c).
+const arySmallLen = 16
+
+// plainEql reports whether v's #hash and #eql? are known without a call.
+func (mrb *MrbState) plainEql(v Value) bool {
+	switch v.Type() {
+	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger, MrbTTFloat:
+		return true
+	case MrbTTString:
+		return v.basic().classID == classIDOf(mrb.stringClass)
+	}
+	return false
+}
+
+// aryHasEql reports whether v.eql? of an element of vs
+// (rb_ary_includes_by_eql).
+func (mrb *MrbState) aryHasEql(vs []Value, v Value) (bool, error) {
+	vt, plain := v.Type(), mrb.plainEql(v)
+	for _, o := range vs {
+		if o == v {
+			return true, nil
+		}
+		if plain {
+			if vt == MrbTTString || vt == MrbTTFloat {
+				if o.Type() == vt && mrb.eql(v, o) {
+					return true, nil
+				}
+			}
+			continue
+		}
+		if ok, err := mrb.callEql(v, o); ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+// arySetOpEql is x op y (one of | & -) by eql?, for small Arrays.
+func (mrb *MrbState) arySetOpEql(x, y []Value, op byte) Value {
+	out := mrb.AryNewCapa(min(len(x), 16))
+	r := out.ary()
+	add := func(v Value, unless []Value) error {
+		has, err := mrb.aryHasEql(unless, v)
+		if err == nil && !has {
+			r.a = append(r.a, v)
+		}
+		return err
+	}
+	// a long Array less a short one of plain values: a Hash finds those
+	// without asking anything of them
+	var excl *RHash
+	if op == '-' && len(x)*len(y) > 64 {
+		excl = mrb.HashNew().hash()
+		for _, v := range y {
+			if !mrb.plainEql(v) {
+				excl = nil
+				break
+			}
+			excl.set(mrb, v, trueValue)
+		}
+	}
+	for _, v := range x {
+		if excl != nil && mrb.plainEql(v) {
+			if excl.find(mrb, v) < 0 {
+				r.a = append(r.a, v)
+			}
+			continue
+		}
+		var err error
+		switch op {
+		case '|':
+			err = add(v, r.a)
+		case '-':
+			err = add(v, y)
+		default:
+			var has bool
+			if has, err = mrb.aryHasEql(y, v); has {
+				err = add(v, r.a)
+			}
+		}
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+	}
+	if op == '|' {
+		for _, v := range y {
+			if err := add(v, r.a); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+	}
+	return out
 }
 
 // arySmallHas reports whether vs has an element eql to v (arySmallPlain).

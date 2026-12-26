@@ -182,15 +182,15 @@ func (mrb *MrbState) fastAref(recv, idx Value) (Value, bool) {
 		if v, ok := h.get(mrb, idx); ok {
 			return v, true
 		}
-		if h.defProc != nil || !h.ifnone.IsNil() {
-			return nilValue, false
+		if h.defProc != nil || !h.ifnone.IsNil() || mrb.exc != nil {
+			return nilValue, false // exc: of the key's #hash or #eql?
 		}
 		return nilValue, true
 	}
 	return nilValue, false
 }
 
-// fastAset is OP_SETIDX's builtin path.
+// fastAset is OP_SETIDX's builtin path; false with mrb.exc set: it raised.
 func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 	if mrb.bopRedefined {
 		return false
@@ -217,7 +217,7 @@ func (mrb *MrbState) fastAset(recv, idx, v Value) bool {
 			return false // Hash#[]= checks for a new key
 		}
 		recv.hash().set(mrb, idx, v)
-		return true
+		return mrb.exc == nil
 	}
 	return false
 }

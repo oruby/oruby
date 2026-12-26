@@ -62,7 +62,7 @@ func (mrb *MrbState) initSet() {
 		h := getHash(mrb, self)
 		return items(mrb, from, func(v Value) error {
 			mrb.HashSet(h, v, trueValue)
-			return nil
+			return mrb.takeError()
 		})
 	}
 	// blank is a new Set of self's class with the elements of h
@@ -87,7 +87,7 @@ func (mrb *MrbState) initSet() {
 		in := true
 		a.each(func(k, _ Value) bool {
 			_, in = b.get(mrb, k)
-			return in
+			return in // also false when k's #hash raised
 		})
 		return in
 	}
@@ -133,7 +133,7 @@ func (mrb *MrbState) initSet() {
 				}
 			}
 			mrb.HashSet(h, v, trueValue)
-			return nil
+			return mrb.takeError()
 		}); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -157,11 +157,9 @@ func (mrb *MrbState) initSet() {
 		if !ok {
 			return nilValue
 		}
-		v := mrb.GetArgsFirst()
-		if _, ok := h.get(mrb, v); ok {
+		if !h.add(mrb, mrb.GetArgsFirst()) {
 			return nilValue
 		}
-		h.set(mrb, v, trueValue)
 		return self
 	}, "add?")
 	def(ArgsReq(1), func(mrb *MrbState, self Value) Value {
@@ -329,6 +327,9 @@ func (mrb *MrbState) initSet() {
 			}
 			g, ok := groups.hash().get(mrb, k)
 			if !ok {
+				if mrb.exc != nil {
+					return nilValue
+				}
 				g = blank(mrb, self, mrb.HashNew())
 				mrb.HashSet(groups, k, g)
 			}
@@ -391,6 +392,9 @@ func (mrb *MrbState) initSet() {
 			r := find(i)
 			g, ok := parts[r]
 			if !ok {
+				if mrb.exc != nil {
+					return nilValue
+				}
 				g = blank(mrb, self, mrb.HashNew())
 				parts[r] = g
 				mrb.AryPush(order, g)
@@ -415,7 +419,7 @@ func (mrb *MrbState) initSet() {
 		obj := blank(mrb, self, nh)
 		if err := items(mrb, mrb.GetArgsFirst(), func(v Value) error {
 			nh.hash().delete(mrb, v)
-			return nil
+			return mrb.takeError()
 		}); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -433,7 +437,7 @@ func (mrb *MrbState) initSet() {
 			if _, ok := in.get(mrb, v); ok {
 				mrb.HashSet(nh, v, trueValue)
 			}
-			return nil
+			return mrb.takeError()
 		}); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -450,8 +454,11 @@ func (mrb *MrbState) initSet() {
 		add := func(v Value) error { mrb.HashSet(nh, v, trueValue); return nil }
 		_ = items(mrb, self, add)
 		for _, kv := range RHashEntries(oh) {
-			if _, had := nh.hash().delete(mrb, kv[0]); !had {
+			if _, had := nh.hash().delete(mrb, kv[0]); !had && mrb.exc == nil {
 				mrb.HashSet(nh, kv[0], trueValue)
+			}
+			if mrb.exc != nil {
+				return nilValue
 			}
 		}
 		return obj

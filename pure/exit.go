@@ -78,6 +78,7 @@ func (mrb *MrbState) initExit() {
 		}
 		return mrb.raiseSystemExit(1, msg)
 	}, ArgsOpt(1))
+	mrb.DefineNotImplemented(k, "fork")
 	mrb.DefineModuleFunctionV(k, "at_exit", func(mrb *MrbState, self Value) Value {
 		blk := mrb.GetArgsBlock()
 		if blk.Type() != MrbTTProc {

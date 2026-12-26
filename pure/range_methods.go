@@ -6,6 +6,7 @@ package pure
 import (
 	"math"
 	"math/big"
+	"slices"
 )
 
 func (mrb *MrbState) initRange() {
@@ -77,6 +78,9 @@ func (mrb *MrbState) initRange() {
 		if !ok {
 			return nilValue
 		}
+		if !r.beg.IsInteger() && !mrb.RespondTo(r.beg, mrb.Intern("succ")) {
+			return mrb.Raisef(mrb.typeError, "can't iterate from %s", mrb.ClassName(mrb.ObjClass(r.beg)))
+		}
 		var out []Value
 		if n == 0 {
 			return mrb.aryValue(out)
@@ -87,13 +91,24 @@ func (mrb *MrbState) initRange() {
 			}
 			return mrb.aryValue(out)
 		}
-		if r.beg.Type() == MrbTTString {
-			all, err := mrb.Funcall(self, "to_a")
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			a := all.ary().a
-			return mrb.aryValue(append(out, a[:min(int64(len(a)), n)]...))
+		if r.beg.Type() == MrbTTString && (r.end.IsNil() || r.end.Type() == MrbTTString) {
+			binary := StrBinary(r.beg)
+			strUptoEach(r.beg.String(), !r.end.IsNil(), func() string { return r.end.String() }, binary, r.excl, func(s string) bool {
+				if binary {
+					out = append(out, mrb.StrNewBinaryOwned([]byte(s)))
+				} else {
+					out = append(out, mrb.StrNew(s))
+				}
+				return int64(len(out)) < n
+			})
+			return mrb.aryValue(out)
+		}
+		if r.beg.IsSym() && (r.end.IsNil() || r.end.IsSym()) {
+			strUptoEach(mrb.Name(r.beg.Sym()), !r.end.IsNil(), func() string { return mrb.Name(r.end.Sym()) }, false, r.excl, func(s string) bool {
+				out = append(out, SymbolValue(mrb.Intern(s)))
+				return int64(len(out)) < n
+			})
+			return mrb.aryValue(out)
 		}
 		if !mrb.rangeEachSucc(r, func(v Value) bool {
 			out = append(out, v)
@@ -116,6 +131,19 @@ func (mrb *MrbState) initRange() {
 		n, ok := rangeCountArg(mrb, args[0])
 		if !ok {
 			return nilValue
+		}
+		if r.end.IsInt() && (r.beg.IsNil() || r.beg.IsInt()) {
+			// from the end, without the elements before (rb_int_range_last)
+			var out []Value
+			i := r.end.Int()
+			if r.excl {
+				i--
+			}
+			for ; int64(len(out)) < n && (r.beg.IsNil() || i >= r.beg.Int()); i-- {
+				out = append(out, mrb.IntValue(i))
+			}
+			slices.Reverse(out)
+			return mrb.aryValue(out)
 		}
 		all, err := mrb.Funcall(self, "to_a")
 		if err != nil {
@@ -169,6 +197,12 @@ func (mrb *MrbState) initRange() {
 		blk := mrb.iterBlock()
 		if r.beg.Type() == MrbTTString && (r.end.IsNil() || r.end.Type() == MrbTTString) {
 			if !mrb.strUpto(r.beg, r.end, r.excl, blk) {
+				return nilValue
+			}
+			return self
+		}
+		if r.beg.IsSym() && (r.end.IsNil() || r.end.IsSym()) {
+			if !mrb.symUpto(r.beg, r.end, r.excl, blk) {
 				return nilValue
 			}
 			return self
@@ -230,6 +264,244 @@ func (mrb *MrbState) initRange() {
 	}, ArgsNone())
 	mrb.DefineMethodV(rc, "__num_to_a", rangeNumToA, ArgsNone())
 	mrb.DefineMethodV(rc, "size", rangeSize, ArgsNone())
+	mrb.DefineMethodV(rc, "reverse_each", rangeReverseEach, ArgsNone())
+	mrb.DefineMethodV(rc, "max", rangeMax, ArgsOpt(1))
+	mrb.DefineMethodV(rc, "to_set", rangeToSet, ArgsNone())
+}
+
+func rangeToSet(mrb *MrbState, self Value) Value {
+	if self.rng().end.IsNil() {
+		return mrb.Raise(mrb.rangeError, "cannot convert endless range to a set")
+	}
+	var blk *RProc
+	if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
+		blk = b.proc()
+	}
+	setCls := mrb.ClassGet("Set")
+	s, err := mrb.FuncallArgv(setCls.Value(), mrb.Intern("new"), []Value{self}, blk)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return s
+}
+
+func rangeReverseEachSize(mrb *MrbState, self Value) Value {
+	r := self.rng()
+	b, e := r.beg, r.end
+	if e.IsNil() {
+		return mrb.Raise(mrb.typeError, "can't iterate from NilClass")
+	}
+	if e.IsInteger() && b.IsNil() {
+		return FloatValue(math.Inf(1))
+	}
+	if !b.IsNil() && b.IsInteger() && (e.IsInteger() || e.IsFloat() || mrb.ObjIsKindOf(e, mrb.numericClass)) {
+		return rangeSize(mrb, self)
+	}
+	if b.IsNil() || !mrb.RespondTo(b, mrb.Intern("succ")) {
+		return mrb.Raisef(mrb.typeError, "can't iterate from %s", mrb.ClassName(mrb.ObjClass(e)))
+	}
+	return nilValue
+}
+
+func rangeReverseEach(mrb *MrbState, self Value) Value {
+	blk := mrb.GetArgsBlock()
+	if blk.IsNil() {
+		v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("reverse_each")))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	r := self.rng()
+	b, e := r.beg, r.end
+	if e.IsNil() {
+		return mrb.Raise(mrb.typeError, "can't iterate from NilClass")
+	}
+	if e.IsInteger() && (b.IsNil() || b.IsInteger()) {
+		if e.IsInt() && (b.IsNil() || b.IsInt()) {
+			cur := e.Int()
+			if r.excl {
+				if cur == fixnumMin {
+					goto bigIntRev
+				}
+				cur--
+			}
+			hasBeg := !b.IsNil()
+			beg := int64(0)
+			if hasBeg {
+				beg = b.Int()
+				if cur < beg {
+					return self
+				}
+			}
+			for {
+				if _, ok := mrb.yieldOrRaise(blk, IntValue(cur)); !ok {
+					return nilValue
+				}
+				if hasBeg && cur == beg {
+					return self
+				}
+				if cur == fixnumMin {
+					// transition seamlessly to BigInt downward iteration
+					cb := big.NewInt(cur)
+					one := big.NewInt(1)
+					for {
+						cb.Sub(cb, one)
+						if _, ok := mrb.yieldOrRaise(blk, mrb.bigValue(new(big.Int).Set(cb))); !ok {
+							return nilValue
+						}
+					}
+				}
+				cur--
+			}
+		}
+	bigIntRev:
+		cur := new(big.Int).Set(toBig(e))
+		one := big.NewInt(1)
+		if r.excl {
+			cur.Sub(cur, one)
+		}
+		var beg *big.Int
+		if !b.IsNil() {
+			beg = toBig(b)
+			if cur.Cmp(beg) < 0 {
+				return self
+			}
+		}
+		for {
+			if _, ok := mrb.yieldOrRaise(blk, mrb.bigValue(new(big.Int).Set(cur))); !ok {
+				return nilValue
+			}
+			if beg != nil && cur.Cmp(beg) == 0 {
+				return self
+			}
+			cur.Sub(cur, one)
+		}
+	}
+	if b.IsNil() {
+		return mrb.Raise(mrb.typeError, "can't iterate from NilClass")
+	}
+	// Collect via Range#each (which checks #succ / handles String, Symbol, Int..Float, etc.) and yield reversed.
+	all, err := mrb.Funcall(self, "to_a")
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	a := all.ary().a
+	for i := len(a) - 1; i >= 0; i-- {
+		if _, ok := mrb.yieldOrRaise(blk, a[i]); !ok {
+			return nilValue
+		}
+	}
+	return self
+}
+
+func rangeMax(mrb *MrbState, self Value) Value {
+	r := self.rng()
+	b, e, excl := r.beg, r.end, r.excl
+	args := mrb.GetArgs()
+	blk := mrb.GetArgsBlock()
+	if e.IsNil() {
+		return mrb.Raise(mrb.rangeError, "cannot get the maximum of endless range")
+	}
+	callEnumMax := func() Value {
+		var bp *RProc
+		if blk.Type() == MrbTTProc {
+			bp = blk.proc()
+		}
+		mid := mrb.Intern("max")
+		m, owner := mrb.FindMethod(mrb.enumerableModule, mid)
+		v, err := mrb.callFoundMethod(self, mid, m, owner, args, bp)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	// as range_max: a block, a count or an excluded end that is no number
+	// takes Enumerable#max
+	if !blk.IsNil() || excl && !mrb.ObjIsKindOf(e, mrb.numericClass) {
+		if b.IsNil() {
+			return mrb.Raise(mrb.rangeError, "cannot get the maximum of beginless range with custom comparison method")
+		}
+		return callEnumMax()
+	}
+	if len(args) > 0 {
+		iv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if iv.Type() == MrbTTBigInt {
+			if iv.bigint().b.Sign() < 0 {
+				return mrb.Raise(mrb.argumentError, "negative size")
+			}
+			return mrb.Raise(mrb.rangeError, "bignum too big to convert into 'long'")
+		}
+		n := iv.Int()
+		if n < 0 {
+			return mrb.Raise(mrb.argumentError, "negative array size (or size too big)")
+		}
+		if e.IsInteger() && (b.IsNil() || b.IsInteger()) {
+			cur := new(big.Int).Set(toBig(e))
+			one := big.NewInt(1)
+			if excl {
+				cur.Sub(cur, one)
+			}
+			var beg *big.Int
+			if !b.IsNil() {
+				beg = toBig(b)
+				if cur.Cmp(beg) < 0 {
+					return mrb.AryNew()
+				}
+			}
+			out := make([]Value, 0, min(n, 64))
+			for i := int64(0); i < n; i++ {
+				out = append(out, mrb.bigValue(new(big.Int).Set(cur)))
+				if beg != nil && cur.Cmp(beg) == 0 {
+					break
+				}
+				cur.Sub(cur, one)
+			}
+			return mrb.aryValue(out)
+		}
+		if b.IsNil() {
+			return mrb.Raise(mrb.typeError, "can't iterate from NilClass")
+		}
+		return callEnumMax()
+	}
+	if excl {
+		c := -1
+		if !b.IsNil() {
+			var ok bool
+			var err error
+			if c, ok, err = mrb.rangeCmp(b, e); err != nil {
+				return mrb.RaiseError(err)
+			} else if !ok || c > 0 {
+				return nilValue
+			}
+		}
+		if !e.IsInteger() {
+			return mrb.Raise(mrb.typeError, "cannot exclude non Integer end value")
+		}
+		if c == 0 {
+			return nilValue
+		}
+		if !b.IsNil() && !b.IsInteger() {
+			return mrb.Raise(mrb.typeError, "cannot exclude end value with non Integer begin value")
+		}
+		if e.IsInt() && e.Int() > fixnumMin {
+			return IntValue(e.Int() - 1)
+		}
+		return mrb.bigValue(new(big.Int).Sub(toBig(e), big.NewInt(1)))
+	}
+	if !b.IsNil() {
+		c, ok, err := mrb.rangeCmp(b, e)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !ok || c > 0 {
+			return nilValue
+		}
+	}
+	return e
 }
 
 // rangeSize is Range#size as MRI 4.1 has it (range.c range_size): an

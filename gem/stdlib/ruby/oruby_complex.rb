@@ -38,7 +38,8 @@ class Complex < Numeric
 
     # the Complex at the start of s, or (strict) nil unless s is one
     def __parse(s, strict)
-      num = '(?:\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][-+]?\d+(?:_\d+)*)?(?:/\d+(?:_\d+)*)?)'
+      raise ArgumentError, "string contains null byte" if strict && s.include?("\0")
+      num = '(?:(?:\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?|\.\d+(?:_\d+)*)(?:[eE][-+]?\d+(?:_\d+)*)?(?:/\d+(?:_\d+)*)?)'
       text = strict ? s.strip : s.lstrip
       tail = strict ? '\z' : ""
       if (m = Regexp.new('\A([-+]?' + num + ')@([-+]?' + num + ')' + tail).match(text))
@@ -61,26 +62,31 @@ class Complex < Numeric
     end
 
     def __convert(a, b, exception)
-      parts = [a, b].map do |x|
-        case x
-        when nil
-          raise TypeError, "can't convert nil into Complex"
-        when String
-          __parse(x, true) or raise ArgumentError, "invalid value for convert(): #{x.inspect}"
-        when Numeric
-          x
-        else
-          raise TypeError, "can't convert #{x.class} into Complex" unless x.respond_to?(:to_c)
-          x.to_c
-        end
+      unless exception.equal?(true) || exception.equal?(false)
+        raise ArgumentError, "expected true or false as exception: #{exception.inspect}"
       end
-      a, b = parts
-      return a if Complex === a && b == 0 && !(Float === b)
-      return new(a, b) if a.real? && b.real?
-      a + b * new(0, 1)
-    rescue ArgumentError, TypeError
-      raise if exception
-      nil
+      begin
+        parts = [a, b].map do |x|
+          case x
+          when nil
+            raise TypeError, "can't convert nil into Complex"
+          when String
+            __parse(x, true) or raise ArgumentError, "invalid value for convert(): #{x.inspect}"
+          when Numeric
+            x
+          else
+            raise TypeError, "can't convert #{x.class} into Complex" unless x.respond_to?(:to_c)
+            x.to_c
+          end
+        end
+        a, b = parts
+        return a if Complex === a && b == 0 && !(Float === b)
+        return new(a, b) if a.real? && b.real?
+        a + b * new(0, 1)
+      rescue ArgumentError, TypeError
+        raise if exception
+        nil
+      end
     end
   end
 

@@ -3,7 +3,10 @@
 
 package pure
 
-import "math"
+import (
+	"math"
+	"math/big"
+)
 
 func (mrb *MrbState) initMath() {
 	mm := mrb.DefineModule("Math")
@@ -67,27 +70,38 @@ func (mrb *MrbState) initMath() {
 	regDom1("log1p", func(x float64) bool { return x < -1 }, math.Log1p)
 	mrb.DefineModuleFunctionV(mm, "log", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
-		x, ok := mathArgFloat(mrb, a[0])
-		if !ok {
-			return nilValue
-		}
-		if x < 0 {
-			return mathDomainError(mrb, "log")
-		}
 		if len(a) == 1 {
-			return FloatValue(math.Log(x))
+			lv, ok := mathLogVal(mrb, a[0], "log", math.Log, math.Ln2)
+			if !ok {
+				return nilValue
+			}
+			return FloatValue(lv)
 		}
-		base, ok := mathArgFloat(mrb, a[1])
+		// by log2, as Ruby since 4.1: Math.log(1000, 10) is 3.0
+		lv, ok := mathLogVal(mrb, a[0], "log", math.Log2, 1)
 		if !ok {
 			return nilValue
 		}
-		if base < 0 {
-			return mathDomainError(mrb, "log")
+		lb, ok := mathLogVal(mrb, a[1], "log", math.Log2, 1)
+		if !ok {
+			return nilValue
 		}
-		return FloatValue(math.Log(x) / math.Log(base))
+		return FloatValue(lv / lb)
 	}, ArgsArg(1, 1))
-	regDom1("log2", func(x float64) bool { return x < 0 }, math.Log2)
-	regDom1("log10", func(x float64) bool { return x < 0 }, math.Log10)
+	mrb.DefineModuleFunctionV(mm, "log2", func(mrb *MrbState, self Value) Value {
+		lv, ok := mathLogVal(mrb, mrb.GetArgsFirst(), "log2", math.Log2, 1)
+		if !ok {
+			return nilValue
+		}
+		return FloatValue(lv)
+	}, ArgsReq(1))
+	mrb.DefineModuleFunctionV(mm, "log10", func(mrb *MrbState, self Value) Value {
+		lv, ok := mathLogVal(mrb, mrb.GetArgsFirst(), "log10", math.Log10, math.Ln2/math.Ln10)
+		if !ok {
+			return nilValue
+		}
+		return FloatValue(lv)
+	}, ArgsReq(1))
 	regDom1("sqrt", func(x float64) bool { return x < 0 }, math.Sqrt)
 	reg1("cbrt", math.Cbrt)
 
@@ -118,14 +132,52 @@ func (mrb *MrbState) initMath() {
 	reg1("erfc", math.Erfc)
 }
 
+func mathLogVal(mrb *MrbState, v Value, name string, fn func(float64) float64, log2Scale float64) (float64, bool) {
+	if v.Type() == MrbTTBigInt {
+		b := v.bigint().b
+		if b.Sign() < 0 {
+			mathDomainError(mrb, name)
+			return 0, false
+		}
+		if bl := b.BitLen(); bl > 1000 {
+			shift := bl - 54
+			mant := new(big.Int).Rsh(b, uint(shift))
+			return fn(float64(mant.Uint64())) + float64(shift)*log2Scale, true
+		}
+	}
+	x, ok := mathArgFloat(mrb, v)
+	if !ok {
+		return 0, false
+	}
+	if x < 0 {
+		mathDomainError(mrb, name)
+		return 0, false
+	}
+	return fn(x), true
+}
+
 func mathArgFloat(mrb *MrbState, v Value) (float64, bool) {
 	switch v.Type() {
 	case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
 		return numToF(v), true
 	}
-	f, err := mrb.convertType(v, MrbTTFloat, "Float", "to_f")
+	if !mrb.ObjIsKindOf(v, mrb.numericClass) {
+		mrb.Raisef(mrb.typeError, "can't convert %s into Float", mrb.typeNameForError(v))
+		return 0, false
+	}
+	f, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_f"))
 	if err != nil {
 		mrb.RaiseError(err)
+		return 0, false
+	}
+	if !ok {
+		mrb.Raisef(mrb.typeError, "can't convert %s into Float", mrb.ClassName(mrb.ObjClass(v)))
+		return 0, false
+	}
+	if !f.IsFloat() {
+		cname := mrb.ClassName(mrb.ObjClass(v))
+		mrb.Raisef(mrb.typeError, "can't convert %s into Float (%s#to_f gives %s)",
+			cname, cname, mrb.ClassName(mrb.ObjClass(f)))
 		return 0, false
 	}
 	return f.Float(), true

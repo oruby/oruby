@@ -67,10 +67,6 @@ type hashEntry struct {
 	k, v Value
 }
 
-type hashEqlPair struct {
-	left, right *RHash
-}
-
 // Hash key kinds (RHash.kind).
 const (
 	hashEmpty uint8 = iota
@@ -218,12 +214,27 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 	case MrbTTRational:
 		return hashKey{tt: kt, s: k.rat().r.RatString()}, true
 	case MrbTTArray:
+		if k.basic().classID != classIDOf(mrb.arrayClass) {
+			// a subclass or a singleton class: an equal key to an Array
+			// unless it has its own #hash
+			if m, _ := mrb.FindMethod(mrb.ClassOf(k), mrb.sym.hash); m.special != methodAryHash {
+				break
+			}
+		}
 		ary := k.ary()
 		for _, s := range seen {
 			if s == ary {
-				return hashKey{tt: MrbTTObject, v: k}, false
+				mrb.c.hashCycle = true
+				return hashKey{tt: MrbTTObject, n: 0, s: "#"}, false
 			}
 		}
+		for _, b := range mrb.c.hashingObj {
+			if b == &ary.RBasic {
+				mrb.c.hashCycle = true
+				return hashKey{tt: MrbTTObject, n: 0, s: "#"}, false
+			}
+		}
+		outerKey := seen == nil && len(mrb.c.hashingObj) == 0
 		if seen == nil {
 			var seenBuf [4]*RArray
 			seen = seenBuf[:0]
@@ -237,6 +248,18 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		}
 		sb, structural, at, atKey := mrb.aryKeyBytes(ary.a, seen, c.keyBufs[depth][:0])
 		c.keyBufs[depth] = sb[:0]
+		if mrb.exc != nil {
+			if outerKey {
+				c.hashCycle = false
+			}
+			return hashKey{tt: MrbTTObject}, false
+		}
+		if c.hashCycle {
+			if outerKey {
+				c.hashCycle = false
+			}
+			return hashKey{tt: MrbTTObject, n: 0, s: "#"}, false
+		}
 		if structural {
 			if !copyStr {
 				// a lookup's key, used before the buffer is next written:
@@ -249,7 +272,20 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		// An element with its own #hash, or an object (identity): hashed
 		// from its elements and compared by eql?, as MRI. Rails' query
 		// cache keys on [sql, binds], and equal binds are different objects.
-		return hashKey{tt: MrbTTObject, n: mrb.aryDigest(ary.a, seen, at, atKey), s: "#"}, false
+		d := mrb.aryDigest(ary.a, seen, at, atKey)
+		if mrb.exc != nil {
+			if outerKey {
+				c.hashCycle = false
+			}
+			return hashKey{tt: MrbTTObject}, false
+		}
+		if c.hashCycle {
+			if outerKey {
+				c.hashCycle = false
+			}
+			return hashKey{tt: MrbTTObject, n: 0, s: "#"}, false
+		}
+		return hashKey{tt: MrbTTObject, n: d, s: "#"}, false
 	}
 	// objects with their own #hash, in Ruby or in Go (Struct, Data): only
 	// Kernel#hash is identity
@@ -260,13 +296,34 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 	mid := mrb.sym.hash
 	m, owner := mrb.FindMethod(cls, mid)
 	if m.special == methodHashDigest {
-		if n, err := mrb.hashDigest(k.hash()); err == nil {
-			return hashKey{tt: MrbTTObject, n: uint64(n), s: "#"}, false
+		n, err := mrb.hashDigest(k.hash())
+		if err != nil {
+			mrb.RaiseError(err)
+			return hashKey{tt: MrbTTObject}, false
 		}
+		return hashKey{tt: MrbTTObject, n: uint64(n), s: "#"}, false
 	} else if m.Defined() && realOwner(owner) != mrb.kernelModule {
-		if v, err := mrb.callFoundMethod(k, mid, m, owner, nil, nil); err == nil && v.IsInt() {
-			return hashKey{tt: MrbTTObject, n: uint64(v.Int()), s: "#"}, false
+		v, err := mrb.callFoundMethod(k, mid, m, owner, nil, nil)
+		if err != nil {
+			mrb.RaiseError(err)
+			return hashKey{tt: MrbTTObject}, false
 		}
+		if !v.IsInt() {
+			v, err = mrb.convertType(v, MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				mrb.RaiseError(err)
+				return hashKey{tt: MrbTTObject}, false
+			}
+		}
+		if v.Type() == MrbTTBigInt {
+			n := v.bigint().b
+			bits := n.Uint64()
+			if n.Sign() < 0 {
+				bits = -bits
+			}
+			return hashKey{tt: MrbTTObject, n: bits, s: "#"}, false
+		}
+		return hashKey{tt: MrbTTObject, n: uint64(v.Int()), s: "#"}, false
 	} else {
 		// Kernel#hash or none: identity, until a method changes (serial)
 		cls.identHash = cls.serial
@@ -283,6 +340,9 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 func (mrb *MrbState) aryKeyBytes(elems []Value, seen []*RArray, sb []byte) (out []byte, structural bool, at int, atKey hashKey) {
 	for i, e := range elems {
 		ek, ok := mrb.keyOfSeen(e, seen, false)
+		if mrb.exc != nil {
+			return sb, false, i, ek
+		}
 		if !ok || ek.v != 0 {
 			return sb, false, i, ek
 		}
@@ -294,37 +354,59 @@ func (mrb *MrbState) aryKeyBytes(elems []Value, seen []*RArray, sb []byte) (out 
 	return sb, true, -1, hashKey{}
 }
 
-// aryHash is Array#hash: the FNV-1a of the structural key, or the element
-// digest when there is none (equal to keyOf's hashing of the same array).
+// aryHash is Array#hash: mixes each element's #hash (with to_int), returning 0
+// when any recursive cycle is encountered so equal recursive arrays share a hash.
 func (mrb *MrbState) aryHash(ary *RArray) Value {
-	seenBuf := [4]*RArray{ary}
-	return mrb.elemsHash(ary.a, seenBuf[:1])
+	h, err := mrb.aryHashUint64(ary)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return IntValue(int64(h))
 }
 
-// elemsHash hashes elems as Array#hash hashes an Array of them; seen holds
-// the arrays being hashed (none for opArrayHash's array literal, which
-// nothing else can reach).
-func (mrb *MrbState) elemsHash(elems []Value, seen []*RArray) Value {
-	// the FNV-1a of aryKeyBytes's key, hashed as it goes (no buffer)
-	var h uint64 = 14695981039346656037
-	for i, e := range elems {
-		ek, ok := mrb.keyOfSeen(e, seen, false)
-		if !ok || ek.v != 0 {
-			return IntValue(int64(mrb.aryDigest(elems, seen, i, ek) >> 2))
-		}
-		h ^= uint64(byte(ek.tt))
-		h *= 1099511628211
-		for i := 0; i < 8; i++ {
-			h ^= uint64(byte(ek.n >> (8 * i)))
-			h *= 1099511628211
-		}
-		for i := 0; i < len(ek.s); i++ {
-			h ^= uint64(ek.s[i])
-			h *= 1099511628211
-		}
-		h *= 1099511628211 // the 0 separator
+func (mrb *MrbState) aryHashUint64(ary *RArray) (uint64, error) {
+	entered, outer := mrb.c.hashEnter(&ary.RBasic)
+	if !entered {
+		return 0, nil
 	}
-	return IntValue(int64(h >> 2))
+	defer mrb.c.hashLeave(outer)
+	return mrb.elemsHashUint64(ary.a)
+}
+
+// elemsHash hashes elems as Array#hash hashes an Array of them (used by
+// opArrayHash for `[a, b].hash` without allocating the Array, and Struct/Data).
+func (mrb *MrbState) elemsHash(elems []Value, _ []*RArray) Value {
+	entered, outer := mrb.c.hashEnter(nil)
+	if !entered {
+		return IntValue(0)
+	}
+	defer mrb.c.hashLeave(outer)
+	h, err := mrb.elemsHashUint64(elems)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return IntValue(int64(h))
+}
+
+func (mrb *MrbState) elemsHashUint64(elems []Value) (uint64, error) {
+	var h uint64 = 14695981039346656037
+	h ^= uint64(len(elems))
+	h *= 1099511628211
+	for _, e := range elems {
+		eh, err := mrb.hashMemberDigest(e)
+		if err != nil {
+			return 0, err
+		}
+		if mrb.c.hashCycle {
+			return 0, nil
+		}
+		h ^= eh
+		h *= 1099511628211
+	}
+	if mrb.c.hashCycle {
+		return 0, nil
+	}
+	return h >> 2, nil
 }
 
 // aryDigest hashes an Array that has no structural key: each element's
@@ -345,6 +427,9 @@ func (mrb *MrbState) aryDigest(elems []Value, seen []*RArray, at int, atKey hash
 			ek = atKey
 		} else {
 			ek, _ = mrb.keyOfSeen(e, seen, false)
+			if mrb.exc != nil {
+				return 0
+			}
 		}
 		if ek.v != 0 {
 			mix(uint64(ek.v))
@@ -360,22 +445,11 @@ func (mrb *MrbState) aryDigest(elems []Value, seen []*RArray, at int, atKey hash
 }
 
 func (mrb *MrbState) hashDigest(h *RHash) (int64, error) {
-	c := mrb.c
-	for _, active := range c.hashing {
-		if h == active {
-			c.hashCycle = true
-			return 0, nil
-		}
+	entered, outer := mrb.c.hashEnter(&h.RBasic)
+	if !entered {
+		return 0, nil
 	}
-	n := len(c.hashing)
-	c.hashing = append(c.hashing, h)
-	defer func() {
-		c.hashing[n] = nil
-		c.hashing = c.hashing[:n]
-		if n == 0 {
-			c.hashCycle = false
-		}
-	}()
+	defer mrb.c.hashLeave(outer)
 	digest := uint64(h.nlive)
 	for i := 0; i < len(h.ents); i++ {
 		e := h.ents[i]
@@ -386,29 +460,61 @@ func (mrb *MrbState) hashDigest(h *RHash) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
+		if mrb.c.hashCycle {
+			return 0, nil
+		}
 		value, err := mrb.hashMemberDigest(e.v)
 		if err != nil {
 			return 0, err
 		}
+		if mrb.c.hashCycle {
+			return 0, nil
+		}
 		// Keep the same entry mix as the core extension's Hash#hash.
 		digest += key ^ (value * 31)
 	}
-	if c.hashCycle {
+	if mrb.c.hashCycle {
 		return 0, nil
 	}
 	return int64(digest & 0x3fffffff), nil
 }
 
+// hashMemberDigest is v.hash. The plain values, most of what is hashed, are
+// done here without the call: the same as their #hash.
 func (mrb *MrbState) hashMemberDigest(v Value) (uint64, error) {
+	switch v.Type() {
+	case MrbTTInteger:
+		return uint64(v.Int()), nil
+	case MrbTTFalse, MrbTTTrue, MrbTTSymbol:
+		return uint64(objID(mrb, v).Int()), nil
+	case MrbTTFloat:
+		if v.Float() == 0 {
+			v = FloatValue(0) // -0.0 eql? 0.0
+		}
+		return uint64(objID(mrb, v).Int()), nil
+	case MrbTTString:
+		if mrb.ClassOf(v) == mrb.stringClass {
+			return strDigest(v.str()), nil
+		}
+	}
 	mid := mrb.sym.hash
 	m, owner := mrb.FindMethod(mrb.ClassOf(v), mid)
-	if m.special == methodHashDigest {
+	switch m.special {
+	case methodHashDigest:
 		n, err := mrb.hashDigest(v.hash())
 		return uint64(n), err
+	case methodAryHash:
+		return mrb.aryHashUint64(v.ary())
+	}
+	if m.Defined() && realOwner(owner) == mrb.kernelModule {
+		return uint64(objID(mrb, v).Int()), nil
 	}
 	result, err := mrb.callFoundMethod(v, mid, m, owner, nil, nil)
 	if err != nil {
 		return 0, err
+	}
+	if result.IsInt() {
+		return uint64(result.Int()), nil
 	}
 	result, err = mrb.convertType(result, MrbTTInteger, "Integer", "to_int")
 	if err != nil {
@@ -425,6 +531,17 @@ func (mrb *MrbState) hashMemberDigest(v Value) (uint64, error) {
 	return uint64(result.Int()), nil
 }
 
+// findForeign is find of k in a Hash that has only keys of another type: -1,
+// but k's own #hash is asked, as Ruby does, and may raise.
+func (mrb *MrbState) findForeign(k Value) int {
+	switch k.Type() {
+	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger, MrbTTFloat, MrbTTString, MrbTTBigInt, MrbTTRational:
+	default:
+		mrb.keyOfLookup(k)
+	}
+	return -1
+}
+
 // find returns the entry index of key k, or -1.
 func (h *RHash) find(mrb *MrbState, k Value) int {
 	switch h.kind {
@@ -432,19 +549,19 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 		return -1
 	case hashSyms:
 		if !k.IsSym() {
-			return -1
+			return mrb.findForeign(k)
 		}
 		h.noteScan()
 		return h.findNum(k)
 	case hashInts:
 		if !k.IsInt() {
-			return -1
+			return mrb.findForeign(k)
 		}
 		h.noteScan()
 		return h.findNum(k)
 	case hashStrs:
 		if k.Type() != MrbTTString || strOdd(k.str()) {
-			return -1 // hashStrs has no key that strOdd is true of
+			return mrb.findForeign(k) // hashStrs has no key that strOdd is true of
 		}
 		h.noteScan()
 		return h.findStr(k)
@@ -453,6 +570,9 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 		return h.findNum(k)
 	}
 	hk, exact := mrb.keyOfLookup(k)
+	if mrb.exc != nil {
+		return -1
+	}
 	return h.findMixed(mrb, k, hk, exact)
 }
 
@@ -509,8 +629,13 @@ func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
 	exact = exact && hk.tt != MrbTTArray
 	if h.ix.gen == nil {
 		for i := range h.ents {
-			if h.ix.hks[i] == hk && !h.ents[i].k.IsUndef() && (exact || mrb.eql(h.ents[i].k, k)) {
-				return i
+			if h.ix.hks[i] == hk && !h.ents[i].k.IsUndef() {
+				if exact || mrb.eql(h.ents[i].k, k) {
+					return i
+				}
+				if mrb.exc != nil {
+					return -1
+				}
 			}
 		}
 		return -1
@@ -520,8 +645,13 @@ func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
 		return -1
 	}
 	for ; i >= 0; i = h.ix.next[i] {
-		if e := &h.ents[i]; !e.k.IsUndef() && (exact || mrb.eql(e.k, k)) {
-			return int(i)
+		if e := &h.ents[i]; !e.k.IsUndef() {
+			if exact || mrb.eql(e.k, k) {
+				return int(i)
+			}
+			if mrb.exc != nil {
+				return -1
+			}
 		}
 	}
 	return -1
@@ -571,27 +701,22 @@ func (mrb *MrbState) hashEql(a, b Value) (bool, error) {
 		return false, nil
 	}
 
-	// Recursive pairs are equal until another entry proves otherwise. Keep
-	// the active pairs on the current fiber so Ruby callbacks can reenter.
-	c := mrb.c
-	pair := hashEqlPair{left, right}
-	for _, active := range c.hashEql {
-		if pair == active {
-			return true, nil
-		}
+	// Recursive pairs are equal until another entry proves otherwise.
+	if mrb.pairEnter('e', a, b) {
+		return true, nil
 	}
-	n := len(c.hashEql)
-	c.hashEql = append(c.hashEql, pair)
-	defer func() {
-		c.hashEql[n] = hashEqlPair{}
-		c.hashEql = c.hashEql[:n]
-	}()
+	defer mrb.pairLeave()
 	for i := 0; i < len(left.ents); i++ {
 		e := left.ents[i]
 		if e.k.IsUndef() {
 			continue
 		}
 		v, ok := right.get(mrb, e.k)
+		if mrb.exc != nil {
+			err := mrb.rubyError(mrb.exc)
+			mrb.exc = nil
+			return false, err
+		}
 		if !ok {
 			return false, nil
 		}
@@ -602,35 +727,107 @@ func (mrb *MrbState) hashEql(a, b Value) (bool, error) {
 	return true, nil
 }
 
-// eqTrackAt is how deep Array#== and Hash#== nest before their operands are
-// recorded: only one that contains itself gets much deeper, so the plain ones
-// cost a counter.
-const eqTrackAt = 8
-
-// eqEnter starts a == of two Arrays or Hashes. True means the same two are
-// being compared already: a recursive pair is equal until another element
-// proves otherwise (rb_exec_recursive_paired), and eqLeave is not called.
-func (mrb *MrbState) eqEnter(a, b Value) bool {
-	c := mrb.c
-	if c.eqDepth >= eqTrackAt {
-		for _, p := range c.eqPairs {
-			if p[0].Identical(a) && p[1].Identical(b) {
-				return true
-			}
-		}
-		c.eqPairs = append(c.eqPairs, [2]Value{a, b})
+func (mrb *MrbState) aryEql(a, b Value) (bool, error) {
+	if a.Identical(b) {
+		return true, nil
 	}
-	c.eqDepth++
+	if a.Type() != MrbTTArray || b.Type() != MrbTTArray {
+		return false, nil
+	}
+	if len(a.ary().a) != len(b.ary().a) {
+		return false, nil
+	}
+	// Arrays of plain values cannot contain themselves, and no Ruby code runs
+	// to compare them
+	i := 0
+	x, y := a.ary().a, b.ary().a
+	for ; i < len(x); i++ {
+		if x[i].Identical(y[i]) {
+			continue
+		}
+		t := x[i].Type()
+		if t == MrbTTString && mrb.ClassOf(x[i]) == mrb.stringClass {
+			if y[i].Type() != MrbTTString || !strEqual(x[i].str(), y[i].str()) {
+				return false, nil
+			}
+			continue
+		}
+		if t == MrbTTFalse || t == MrbTTTrue || t == MrbTTSymbol || t == MrbTTInteger {
+			return false, nil
+		}
+		break
+	}
+	if i == len(x) {
+		return true, nil
+	}
+	if mrb.pairEnter('e', a, b) {
+		return true, nil
+	}
+	defer mrb.pairLeave()
+	for ; i < len(a.ary().a); i++ {
+		x, y := a.ary().a, b.ary().a
+		if len(x) != len(y) {
+			return false, nil
+		}
+		if x[i].Identical(y[i]) {
+			continue
+		}
+		if equal, err := mrb.callEql(x[i], y[i]); err != nil || !equal {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// pairEnter starts a recursive paired operation (op: '=' for ==, 'e' for eql?,
+// 'c' for <=>) of two containers. True means the same pair and op are already
+// in progress (rb_exec_recursive_paired), and pairLeave must not be called.
+func (mrb *MrbState) pairEnter(op byte, a, b Value) bool {
+	c := mrb.c
+	n := c.eqDepth
+	p := eqPair{a, b, op}
+	if n == 0 {
+		c.eqStack[0] = p
+		c.eqDepth = 1
+		return false
+	}
+	lim := n
+	if lim > len(c.eqStack) {
+		lim = len(c.eqStack)
+	}
+	for i := 0; i < lim; i++ {
+		if c.eqStack[i] == p {
+			return true
+		}
+	}
+	for i := range c.eqOverflow {
+		if c.eqOverflow[i] == p {
+			return true
+		}
+	}
+	if n < len(c.eqStack) {
+		c.eqStack[n] = p
+	} else {
+		c.eqOverflow = append(c.eqOverflow, p)
+	}
+	c.eqDepth = n + 1
 	return false
 }
 
-func (mrb *MrbState) eqLeave() {
+func (mrb *MrbState) pairLeave() {
 	c := mrb.c
 	c.eqDepth--
-	if c.eqDepth >= eqTrackAt {
-		c.eqPairs = c.eqPairs[:c.eqDepth-eqTrackAt]
+	if c.eqDepth < len(c.eqStack) {
+		c.eqStack[c.eqDepth] = eqPair{}
+	} else {
+		k := c.eqDepth - len(c.eqStack)
+		c.eqOverflow[k] = eqPair{}
+		c.eqOverflow = c.eqOverflow[:k]
 	}
 }
+
+func (mrb *MrbState) eqEnter(a, b Value) bool { return mrb.pairEnter('=', a, b) }
+func (mrb *MrbState) eqLeave()                { mrb.pairLeave() }
 
 // addErr is the error for a store of k while each runs over h, nil when the
 // key is there already.
@@ -705,8 +902,13 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		h.reindex(mrb)
 	}
 	hk, exact := mrb.keyOfLookup(k)
+	if mrb.exc != nil {
+		return
+	}
 	if i := h.findMixed(mrb, k, hk, exact); i >= 0 {
 		h.ents[i].v = v
+		return
+	} else if mrb.exc != nil {
 		return
 	}
 	k = mrb.hashKeyCopy(k)
@@ -722,6 +924,21 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 	} else if len(h.ents) > hashScanMax {
 		h.reindex(mrb)
 	}
+}
+
+// add enters k (value true) and reports whether it is new: get and set in
+// one, so that k's #hash is asked once. False also when mrb.exc is set.
+func (h *RHash) add(mrb *MrbState, k Value) bool {
+	switch k.Type() {
+	case MrbTTFalse, MrbTTTrue, MrbTTSymbol, MrbTTInteger, MrbTTString:
+		// no #hash to ask: a lookup costs less than a set
+		if h.find(mrb, k) >= 0 {
+			return false
+		}
+	}
+	n := h.nlive
+	h.set(mrb, k, trueValue)
+	return h.nlive > n
 }
 
 // push appends an entry (the capacity doubles, at least 4) and returns its index.
@@ -859,6 +1076,9 @@ func (h *RHash) rehash(mrb *MrbState) {
 	for _, e := range ents {
 		if !e.k.IsUndef() {
 			h.set(mrb, e.k, e.v)
+			if mrb.exc != nil {
+				return
+			}
 		}
 	}
 }
@@ -951,7 +1171,7 @@ func (h *RHash) splat(mrb *MrbState, src *RHash) {
 			}
 		}
 	}
-	src.each(func(k, v Value) bool { h.set(mrb, k, v); return true })
+	src.each(func(k, v Value) bool { h.set(mrb, k, v); return mrb.exc == nil })
 }
 
 // HashSet and HashGet are the Go API (mrb_hash_set / mrb_hash_get).

@@ -1,0 +1,12 @@
+Infinity
+Infinity
+0
+10
+10
+2
+Infinity
+Infinity
+0
+10
+9
+TypeError: can't iterate from Float

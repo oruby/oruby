@@ -306,7 +306,7 @@ func (s *SubprocessEvalCompiler) Close() error {
 // EvalString compiles src via the configured EvalCompiler and executes it with
 // self as the receiver and targetClass as the definee (defaults to Object).
 func (mrb *MrbState) EvalString(src, filename string, line int, self Value, targetClass *RClass) (Value, error) {
-	return mrb.evalStringWithUpper(src, filename, line, self, targetClass, nil)
+	return mrb.evalStringWithUpper(src, filename, line, self, targetClass, nil, false)
 }
 
 // EvalRecorder, when set, receives the source, filename and line of every
@@ -323,7 +323,7 @@ func (mrb *MrbState) evalSyntaxError(err error) error {
 	return mrb.rubyError(mrb.newExc(mrb.syntaxError, strings.TrimSuffix(err.Error(), " (SyntaxError)")).basic())
 }
 
-func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Value, targetClass *RClass, upper *RProc) (Value, error) {
+func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Value, targetClass *RClass, upper *RProc, addNesting bool) (Value, error) {
 	if EvalRecorder != nil {
 		EvalRecorder(src, filename, line)
 	}
@@ -352,6 +352,9 @@ func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Va
 	p.tc = targetClass
 	p.upper = upper
 	p.flags |= procScope
+	if addNesting {
+		p.flags |= procNesting
+	}
 	return mrb.CallProcUnder(p, self, targetClass, nil)
 }
 
@@ -387,11 +390,18 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 			}
 		}
 	}
+	var callerProc *RProc
+	for i := idx; i >= 0; i-- {
+		if c.cis[i].proc != nil && c.cis[i].proc.irep != nil {
+			callerProc = c.cis[i].proc
+			break
+		}
+	}
 	fallback := func() (Value, error) {
 		if targetClass == nil {
-			return mrb.EvalString(src, file, line, self, mrb.objectClass)
+			return mrb.evalStringWithUpper(src, file, line, self, mrb.objectClass, callerProc, false)
 		}
-		return mrb.evalStringWithUpper(src, file, line, self, targetClass, upper)
+		return mrb.evalStringWithUpper(src, file, line, self, targetClass, upper, true)
 	}
 	// without an eval compiler, a compiled entry is still looked up with
 	// the caller's locals below
@@ -477,6 +487,7 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		}
 		if targetClass != nil {
 			p.tc = targetClass
+			p.flags |= procNesting
 			return mrb.CallProcUnder(p, self, targetClass, nil)
 		}
 		return mrb.CallProc(p, self, nil, nil)

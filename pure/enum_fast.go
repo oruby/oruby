@@ -903,7 +903,7 @@ func (mrb *MrbState) initEnumFast() {
 				n = v.Int() + 1
 			}
 			rh.set(mrb, x, IntValue(n))
-			return true, nil
+			return true, mrb.takeError()
 		})
 		if err != nil {
 			return mrb.raised(err)

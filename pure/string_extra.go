@@ -273,7 +273,10 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		out, changed := strTranslateSqueeze(self.String(), fromS.String(), toS.String(), true)
+		out, changed, err := strTranslateSqueeze(mrb, self.String(), fromS.String(), toS.String(), true)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
 		if !bang {
 			return mrb.StrNew(out)
 		}

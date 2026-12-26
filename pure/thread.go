@@ -1025,17 +1025,10 @@ func (mrb *MrbState) threadBacktrace(self Value, method string, mk func(rubySour
 	if t == nil || t.dead {
 		return nilValue
 	}
-	start, length, hasLen, err := parseCallerArgs(mrb)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	if args := mrb.GetArgs(); len(args) == 0 || args[0].IsNil() {
-		start = 0
-	}
 	var frames []rubySourceFrame
 	if t == mrb.c.thread {
 		// the innermost frame is this method's, at its caller's line
-		frames = collectCallerFrames(mrb, 0, 0, false)
+		frames = collectAllCallerFrames(mrb)
 		if len(frames) > 0 {
 			f := frames[0]
 			f.label = "Thread#" + method
@@ -1055,12 +1048,12 @@ func (mrb *MrbState) threadBacktrace(self Value, method string, mk func(rubySour
 		}
 		mrb.c = running
 	}
-	if start > len(frames) {
-		return nilValue
+	frames, err := sliceCallerFrames(mrb, frames, 0)
+	if err != nil {
+		return mrb.RaiseError(err)
 	}
-	frames = frames[start:]
-	if hasLen && length < len(frames) {
-		frames = frames[:length]
+	if frames == nil {
+		return nilValue
 	}
 	out := mrb.aryValue(make([]Value, 0, len(frames)))
 	for _, f := range frames {

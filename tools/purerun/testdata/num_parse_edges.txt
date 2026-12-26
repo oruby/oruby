@@ -1,0 +1,80 @@
+Integer["1", 1]: ArgumentError: invalid radix 1
+Integer["+", 1]: ArgumentError: invalid value for Integer(): "+"
+Integer[" ", 37]: ArgumentError: invalid value for Integer(): " "
+Integer["", 37]: ArgumentError: invalid radix 37
+Integer["1", 37]: ArgumentError: invalid radix 37
+Integer["1", -1]: 1
+Integer["09", -1]: ArgumentError: invalid value for Integer(): "09"
+Integer["-1", -1]: -1
+Integer["0x1", -37]: 1
+Integer["1", -37]: ArgumentError: invalid radix 37
+Integer["08", -10]: ArgumentError: invalid value for Integer(): "08"
+Integer["0x1f", 16]: 31
+Integer["0x1f", 8]: ArgumentError: invalid value for Integer(): "0x1f"
+Integer["0_8"]: ArgumentError: invalid value for Integer(): "0_8"
+Integer["0b_1"]: ArgumentError: invalid value for Integer(): "0b_1"
+Integer["1__0"]: ArgumentError: invalid value for Integer(): "1__0"
+Integer["_1"]: ArgumentError: invalid value for Integer(): "_1"
+Integer["1_"]: ArgumentError: invalid value for Integer(): "1_"
+Integer["- 1"]: ArgumentError: invalid value for Integer(): "- 1"
+Integer[" \n12\t "]: 12
+radix with exception: false: ArgumentError: invalid radix 1
+sign with exception: false: nil
+to_int raises: 3
+unknown keyword: ArgumentError: unknown keyword: :foo
+UTF-16: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+UTF-16 Float: Encoding::CompatibilityError: ASCII incompatible encoding: UTF-16LE
+Float({}): TypeError: can't convert Hash into Float
+Complex(.5): (0.5+0i)
+to_c .5: (0.5+0i)
+Complex(.5i): (0+0.5i)
+to_c .5i: (0+0.5i)
+Complex(1+.5i): (1+0.5i)
+to_c 1+.5i: (1+0.5i)
+Complex(-.1i): (0-0.1i)
+to_c -.1i: (0-0.1i)
+Complex(.1/3): ((1/30)+0i)
+to_c .1/3: ((1/30)+0i)
+Complex(1.): ArgumentError: invalid value for convert(): "1."
+to_c 1.: (1+0i)
+Complex(.): ArgumentError: invalid value for convert(): "."
+to_c .: (0+0i)
+Complex(5e2i): (0+500.0i)
+to_c 5e2i: (0+500.0i)
+tr a: ArgumentError: invalid byte sequence in UTF-8
+tr_s a: ArgumentError: invalid byte sequence in UTF-8
+tr! a: ArgumentError: invalid byte sequence in UTF-8
+count a: ArgumentError: invalid byte sequence in UTF-8
+count a binary: 2
+delete a: ArgumentError: invalid byte sequence in UTF-8
+delete a binary: "\xFF"
+squeeze a: ArgumentError: invalid byte sequence in UTF-8
+squeeze a binary: "\xFFa"
+tr ^a: ArgumentError: invalid byte sequence in UTF-8
+tr_s ^a: ArgumentError: invalid byte sequence in UTF-8
+tr! ^a: ArgumentError: invalid byte sequence in UTF-8
+count ^a: ArgumentError: invalid byte sequence in UTF-8
+count ^a binary: 1
+delete ^a: ArgumentError: invalid byte sequence in UTF-8
+delete ^a binary: "aa"
+squeeze ^a: ArgumentError: invalid byte sequence in UTF-8
+squeeze ^a binary: "\xFFaa"
+tr : ArgumentError: invalid byte sequence in UTF-8
+tr_s : ArgumentError: invalid byte sequence in UTF-8
+tr! : ArgumentError: invalid byte sequence in UTF-8
+count : ArgumentError: invalid byte sequence in UTF-8
+count  binary: 0
+delete : ArgumentError: invalid byte sequence in UTF-8
+delete  binary: "\xFFaa"
+squeeze : ArgumentError: invalid byte sequence in UTF-8
+squeeze  binary: "\xFFaa"
+tr a: ArgumentError: invalid byte sequence in UTF-8
+tr_s a: ArgumentError: invalid byte sequence in UTF-8
+tr! a: ArgumentError: invalid byte sequence in UTF-8
+count a: ArgumentError: invalid byte sequence in UTF-8
+count a binary: 2
+delete a: ArgumentError: invalid byte sequence in UTF-8
+delete a binary: "\xFF"
+squeeze a: ArgumentError: invalid byte sequence in UTF-8
+squeeze a binary: "\xFFa"
+tr broken to: ArgumentError: invalid byte sequence in UTF-8

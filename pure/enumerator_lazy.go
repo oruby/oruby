@@ -548,10 +548,9 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 						return false, err
 					}
 				}
-				if _, ok := seen.hash().get(mrb, key); ok {
-					return false, nil
+				if !seen.hash().add(mrb, key) {
+					return false, mrb.takeError()
 				}
-				mrb.HashSet(seen, key, TrueValue())
 				return false, yieldArgs(y, args)
 			}, nil
 		}

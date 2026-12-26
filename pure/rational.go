@@ -53,7 +53,7 @@ func (mrb *MrbState) toRat(v Value) (*big.Rat, bool) {
 func (mrb *MrbState) parseRationalString(v Value) (*big.Rat, error) {
 	parts := rationalStrict.FindStringSubmatch(v.String())
 	if parts == nil {
-		return nil, mrb.errorf(mrb.argumentError, "invalid value for Rational(): %s", mrb.inspectString(v))
+		return nil, mrb.errorf(mrb.argumentError, "invalid value for convert(): %s", mrb.inspectString(v))
 	}
 	r := new(big.Rat)
 	if _, ok := r.SetString(strings.ReplaceAll(parts[1], "_", "")); !ok {

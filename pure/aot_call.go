@@ -898,12 +898,18 @@ func (mrb *MrbState) aotBuiltin1(special uint8, recv, a Value) (Value, bool, err
 				if v, ok := h.get(mrb, a); ok {
 					return v, true, nil
 				}
+				if mrb.exc != nil {
+					return nilValue, true, mrb.AotErr()
+				}
 				return h.ifnone, true, nil
 			}
 		}
 	case methodHashKeyP:
 		if recv.Type() == MrbTTHash && recv.hash().kind != hashMixed {
 			_, found := recv.hash().get(mrb, a)
+			if mrb.exc != nil {
+				return nilValue, true, mrb.AotErr()
+			}
 			return BoolValue(found), true, nil
 		}
 	case methodStrEq:

@@ -130,7 +130,7 @@ func (mrb *MrbState) numArith(op Opcode, x, y Value) Value {
 				return r
 			}
 		}
-		what := mrb.typeNameForError(y)
+		what := mrb.cmpErrDesc(y)
 		if y.Type() == MrbTTString || y.Type() == MrbTTArray {
 			return mrb.Raisef(mrb.typeError, "%s can't be coerced into %s", what, mrb.ClassName(mrb.ObjClass(x)))
 		}

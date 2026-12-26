@@ -29,6 +29,9 @@ var hashBuiltinAref = func(mrb *MrbState, self Value) Value {
 	if v, ok := h.get(mrb, k); ok {
 		return v
 	}
+	if mrb.exc != nil {
+		return nilValue
+	}
 	if h.defProc != nil {
 		v, err := mrb.Yield(h.defProc.Value(), self, k)
 		if err != nil {
@@ -279,14 +282,23 @@ func (mrb *MrbState) initHash() {
 			if err := h.addErr(mrb, a[0]); err != nil {
 				return mrb.RaiseError(err)
 			}
+			if mrb.exc != nil {
+				return nilValue
+			}
 		}
 		h.set(mrb, a[0], a[1])
+		if mrb.exc != nil {
+			return nilValue
+		}
 		return a[1]
 	}, ArgsReq(2))
 	mrb.DefineMethodV(hc, "fetch", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		if v, ok := self.hash().get(mrb, a[0]); ok {
 			return v
+		}
+		if mrb.exc != nil {
+			return nilValue
 		}
 		if len(a) > 1 {
 			return a[1]
@@ -361,6 +373,9 @@ func (mrb *MrbState) initHash() {
 		v, found := self.hash().delete(mrb, key)
 		if found {
 			return mrb.takenOut(v)
+		}
+		if mrb.exc != nil {
+			return nilValue
 		}
 		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 			r, err := mrb.Yield(b, key)
@@ -472,7 +487,7 @@ func (mrb *MrbState) initHash() {
 		}
 		oh.each(func(k, v Value) bool {
 			h.set(mrb, k, v)
-			return true
+			return mrb.exc == nil
 		})
 		return self
 	}, ArgsReq(1))
@@ -616,6 +631,9 @@ func (mrb *MrbState) initHash() {
 		h.clear()
 		for i := range keys {
 			h.set(mrb, keys[i], vals[i])
+			if mrb.exc != nil {
+				return nilValue
+			}
 		}
 		return self
 	}, ArgsOpt(1))

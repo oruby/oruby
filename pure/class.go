@@ -90,6 +90,7 @@ const (
 	methodConstAddedNop             // Module#const_added: no hook to call (constAdded)
 	methodIdentityEql               // Kernel#eql? compares object identity
 	methodHashEql                   // Hash#eql? compares entries
+	methodAryEql                    // Array#eql? compares elements
 	methodHashDigest                // Hash#hash hashes entries
 	methodBuiltinCmp                // Integer/Float/String/Symbol#<=> (sorts compare inline: cmp_fast.go)
 	methodObjNot                    // BasicObject#!
@@ -119,6 +120,7 @@ const (
 	methodAryHash                   // Array#hash (opArrayHash hashes `[a, b].hash` without the Array)
 	methodObjCaseEq                 // Kernel#=== (case/when): rb_equal
 	methodObjNotEqual               // BasicObject#!=: !(a == b)
+	methodNotImplement              // rb_f_notimplement: exists, raises NotImplementedError, respond_to? is false
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -128,7 +130,7 @@ func (m Method) frameless() bool {
 		return false
 	}
 	switch m.special {
-	case methodPlain, methodAryPush, methodStrUminus, methodIdentityEql, methodHashEql, methodHashDigest, methodBuiltinCmp,
+	case methodPlain, methodAryPush, methodStrUminus, methodIdentityEql, methodHashEql, methodAryEql, methodHashDigest, methodBuiltinCmp,
 		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
@@ -718,6 +720,18 @@ func (mrb *MrbState) DefineModuleFunctionV(c *RClass, name string, f MrbFuncV, a
 	mrb.DefineMethodRaw(c, mrb.Intern(name), Method{Func: f, Aspec: aspec, Vis: VisPrivate})
 }
 
+// DefineNotImplemented defines a module function (public singleton + private
+// instance method) that raises NotImplementedError and makes respond_to? false,
+// as MRI's rb_f_notimplement (e.g. fork on platforms without fork).
+func (mrb *MrbState) DefineNotImplemented(c *RClass, name string) {
+	id := mrb.Intern(name)
+	fn := func(mrb *MrbState, _ Value) Value {
+		return mrb.Raisef(mrb.notImpError, "%s() function is unimplemented on this machine", name)
+	}
+	mrb.DefineMethodRaw(mrb.singletonClassOf(&c.RBasic), id, Method{Func: fn, Aspec: ArgsAny(), special: methodNotImplement})
+	mrb.DefineMethodRaw(c, id, Method{Func: fn, Aspec: ArgsAny(), Vis: VisPrivate, special: methodNotImplement})
+}
+
 // DefineModuleFunction defines a private instance method and a singleton
 // method with MrbFuncT.
 func (mrb *MrbState) DefineModuleFunction(c *RClass, name string, f MrbFuncT, aspec MrbAspec) {
@@ -1204,7 +1218,7 @@ func lookupMethod(c *RClass, mid MrbSym) resolvedMethod {
 // RespondTo reports whether v has a method mid (mrb_respond_to).
 func (mrb *MrbState) RespondTo(v Value, mid MrbSym) bool {
 	m, _ := mrb.FindMethod(mrb.ClassOf(v), mid)
-	return m.Defined() || mrb.respondToMissing(v, mid)
+	return (m.Defined() && m.special != methodNotImplement) || mrb.respondToMissing(v, mid)
 }
 
 // IncludeModule inserts m (and the modules it includes) above c

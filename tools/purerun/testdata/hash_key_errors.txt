@@ -1,0 +1,18 @@
+0: RuntimeError: boom_hash
+1: RuntimeError: boom_hash
+2: no error
+3: no error
+4: RuntimeError: boom_eql
+5: RuntimeError: boom_eql
+6: RuntimeError: boom_eql
+7: RuntimeError: boom_eql
+8: RuntimeError: boom_eql
+9: RuntimeError: boom_hash
+10: RuntimeError: boom_eql
+11: TypeError: no implicit conversion of String into Integer
+12: TypeError: no implicit conversion of String into Integer
+13: TypeError: no implicit conversion of String into Integer
+[:uniq_single, 1]
+[:to_int_hash, :ok]
+[:sub_arr, :va, :vb, nil]
+[:singleton_arr, :singleton, nil]

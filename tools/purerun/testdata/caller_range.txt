@@ -1,0 +1,26 @@
+[:caller_1_2, true, 2]
+[:caller_1_excl_2, true, 1]
+[:caller_1_1, true, 1]
+[:caller_1_excl_1, true, 0]
+[:caller_endless, true]
+[:caller_beginless, 3, 2, true]
+[:caller_neg_end, true, true]
+[:caller_neg_beg, true, [], nil]
+[:caller_past, nil, nil]
+[:caller_exact, [], [], [], []]
+[:caller_default, true]
+[:caller_float, true]
+[:caller_range_nil, true]
+[:loc_1_2, true]
+[:loc_endless, true]
+[:loc_beginless, 3, 2]
+[:loc_neg, true, true]
+[:loc_past, nil, []]
+[:loc_default, true]
+[:loc_float, true]
+[:tbt_range, true, true]
+[:tbtl_range, true, true]
+TypeError: no implicit conversion of Range into Integer
+TypeError: no implicit conversion of String into Integer
+ArgumentError: negative level (-1)
+ArgumentError: negative size (-1)

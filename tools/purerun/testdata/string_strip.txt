@@ -1,0 +1,25 @@
+["hello", "goodbye"]
+["hello\u0000 \u0000", "\u0000 \u0000hello"]
+["hello", "o", "ll", "ello", "hell yeah"]
+["hello  ", "o", "ello", "hell yeah"]
+["  hello", "ll", "hell yeah"]
+["ell", "o", "ello", "o"]
+["ello", "h", "a"]
+["he", "llo", "el-lo", "hel-l"]
+["defg", "defg", "b", "abcde"]
+["defgh", "abcdefg"]
+["四", "月", "我倒", "月", "四"]
+["", "", "", "a"]
+["goodbye", "goodbye", nil, "", nil]
+["hi---", "---hi", nil, nil]
+["ello world", "hello worl"]
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+TypeError
+TypeError
+TypeError
+FrozenError
+FrozenError
+FrozenError

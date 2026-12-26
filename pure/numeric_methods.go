@@ -249,6 +249,21 @@ func (mrb *MrbState) initNumeric() {
 		}
 		return self
 	}, ArgsReq(1))
+	mrb.DefineMethodV(nc, "coerce", func(mrb *MrbState, self Value) Value {
+		other := mrb.GetArgsFirst()
+		if mrb.ObjClass(self) == mrb.ObjClass(other) {
+			return mrb.AryNewFromValues(other, self)
+		}
+		y, err := mrb.Funcall(mrb.kernelModule.Value(), "Float", other)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		x, err := mrb.Funcall(mrb.kernelModule.Value(), "Float", self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return mrb.AryNewFromValues(y, x)
+	}, ArgsReq(1))
 	mrb.DefineMethodV(fc, "to_f", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(fc, "to_i", floatToI, ArgsNone())
 	mrb.DefineMethodV(fc, "to_int", floatToI, ArgsNone())
@@ -482,7 +497,7 @@ func (mrb *MrbState) floatArg(o Value) (float64, error) {
 	case MrbTTRational:
 		return mrb.ratFloat(o), nil
 	}
-	return 0, mrb.errorf(mrb.typeError, "%s can't be coerced into Float", mrb.typeNameForError(o))
+	return 0, mrb.errorf(mrb.typeError, "%s can't be coerced into Float", mrb.cmpErrDesc(o))
 }
 
 // floatMod is x % y with y's sign (flodivmod_mod); as of 4.1 zero raises.
@@ -576,55 +591,180 @@ func intDigits(mrb *MrbState, self Value) Value {
 	return mrb.aryValue(out)
 }
 
+const maxIntBits = uint64(1 << 29) // 536,870,912 bits (~64 MiB): allows Ruby 3.4+ 40M-bit specs, guards OOM/hangs
+
+// fixPow is x**y in int64; false when that does not hold it.
+func fixPow(x, y int64) (int64, bool) {
+	mul := func(a, b int64) (int64, bool) {
+		if a == 0 || b == 0 {
+			return 0, true
+		}
+		c := a * b
+		return c, c/b == a && !(a == -1 && b == math.MinInt64) && !(b == -1 && a == math.MinInt64)
+	}
+	z, ok := int64(1), true
+	for {
+		if y&1 != 0 {
+			if z, ok = mul(z, x); !ok {
+				return 0, false
+			}
+		}
+		if y >>= 1; y == 0 {
+			return z, true
+		}
+		if x, ok = mul(x, x); !ok {
+			return 0, false
+		}
+	}
+}
+
 func intPow(mrb *MrbState, self Value) Value {
 	y := mrb.GetArgsFirst()
 	switch y.Type() {
 	case MrbTTFloat:
 		return mrb.floatPow(numToF(self), y.Float())
-	case MrbTTBigInt:
-		if e := toBig(y); self.IsInt() && e.Sign() > 0 {
-			switch n := self.Int(); {
-			case n == 0 || n == 1 || n == -1 && e.Bit(0) == 1:
-				return self
-			case n == -1:
-				return IntValue(1)
+	case MrbTTInteger, MrbTTBigInt:
+		if self.IsInt() && y.IsInt() && y.Int() >= 0 {
+			if n, ok := fixPow(self.Int(), y.Int()); ok {
+				return mrb.IntValue(n)
 			}
 		}
-	case MrbTTInteger:
-		e := y.Int()
-		if e < 0 { // a Rational
-			v, err := mrb.Funcall(mrb.rationalValue(new(big.Rat).SetInt(toBig(self))), "**", y)
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			return v
+		e := toBig(y)
+		if e.Sign() == 0 {
+			return IntValue(1)
 		}
-		return mrb.bigValue(new(big.Int).Exp(toBig(self), big.NewInt(e), nil))
-	}
-	if y.Type() == MrbTTRational || y.Type() >= MrbTTObject && mrb.RespondTo(y, mrb.Intern("coerce")) {
+		x := toBig(self)
+		if x.Sign() == 0 {
+			if e.Sign() < 0 {
+				return mrb.Raise(mrb.zeroDivError, "divided by 0")
+			}
+			return IntValue(0)
+		}
+		one := big.NewInt(1)
+		if x.CmpAbs(one) == 0 {
+			if x.Sign() < 0 && e.Bit(0) == 1 {
+				return IntValue(-1)
+			}
+			return IntValue(1)
+		}
+		absE := e
+		negExp := e.Sign() < 0
+		if negExp {
+			absE = new(big.Int).Neg(e)
+		}
+		if !absE.IsUint64() {
+			return mrb.Raise(mrb.argumentError, "exponent is too large")
+		}
+		eu := absE.Uint64()
+		minLog2 := uint64(x.BitLen() - 1) // |x| >= 2 so BitLen >= 2, minLog2 >= 1
+		if eu > maxIntBits/minLog2 {
+			return mrb.Raise(mrb.argumentError, "exponent is too large")
+		}
+		// Factor out trailing zero bits so powers of 2 (e.g. 2**40_000_000) use Lsh.
+		var res *big.Int
+		absX := new(big.Int).Abs(x)
+		if tz := absX.TrailingZeroBits(); tz > 0 {
+			shiftBits := uint64(tz) * eu
+			if shiftBits > maxIntBits {
+				return mrb.Raise(mrb.argumentError, "exponent is too large")
+			}
+			odd := new(big.Int).Rsh(absX, tz)
+			if odd.Cmp(one) == 0 {
+				res = new(big.Int).Lsh(one, uint(shiftBits))
+			} else {
+				res = new(big.Int).Exp(odd, absE, nil)
+				res.Lsh(res, uint(shiftBits))
+			}
+			if x.Sign() < 0 && (eu&1) == 1 {
+				res.Neg(res)
+			}
+		} else {
+			res = new(big.Int).Exp(x, absE, nil)
+		}
+		if negExp {
+			return mrb.rationalValue(new(big.Rat).SetFrac(one, res))
+		}
+		return mrb.bigValue(res)
+	case MrbTTRational:
 		v, err := mrb.Funcall(mrb.rationalValue(new(big.Rat).SetInt(toBig(self))), "**", y)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return v
 	}
-	return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
+	return mrb.coerceOp(self, y, "**", "Integer")
+}
+
+func intShift(mrb *MrbState, self, y Value, left bool) Value {
+	if !y.IsInteger() {
+		v, err := mrb.convertType(y, MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		y = v
+	}
+	if self.IsInt() && y.IsInt() {
+		x, s := self.Int(), y.Int()
+		if x == 0 || s == 0 {
+			return self
+		}
+		dirLeft := left
+		if s < 0 {
+			dirLeft = !dirLeft
+			s = -s // safe: y is Fixnum (<= 2^62-1, >= -2^62)
+		}
+		if !dirLeft {
+			if s >= 63 {
+				if x < 0 {
+					return IntValue(-1)
+				}
+				return IntValue(0)
+			}
+			return IntValue(x >> uint(s))
+		}
+		if s <= 30 && x >= -(1<<30) && x < (1<<30) {
+			return IntValue(x << uint(s))
+		}
+	}
+	x := toBig(self)
+	n := toBig(y)
+	if n.Sign() < 0 {
+		left = !left
+		n = new(big.Int).Neg(n)
+	}
+	if x.Sign() == 0 {
+		return IntValue(0)
+	}
+	if n.Sign() == 0 {
+		return self
+	}
+	if !left {
+		if !n.IsUint64() || n.Uint64() >= uint64(x.BitLen()) {
+			if x.Sign() < 0 {
+				return IntValue(-1)
+			}
+			return IntValue(0)
+		}
+		return mrb.bigValue(new(big.Int).Rsh(x, uint(n.Uint64())))
+	}
+	if !n.IsUint64() || n.Uint64() > maxIntBits || uint64(x.BitLen())+n.Uint64() > maxIntBits {
+		return mrb.Raise(mrb.rangeError, "shift width too big")
+	}
+	return mrb.bigValue(new(big.Int).Lsh(x, uint(n.Uint64())))
 }
 
 func intBitop(op byte) MrbFuncV {
+	if op == '<' || op == '>' {
+		left := op == '<'
+		return func(mrb *MrbState, self Value) Value {
+			return intShift(mrb, self, mrb.GetArgsFirst(), left)
+		}
+	}
 	return func(mrb *MrbState, self Value) Value {
 		y := mrb.GetArgsFirst()
 		yb := toBig(y)
-		if yb == nil && (op == '<' || op == '>') && y.Type() >= MrbTTObject {
-			// a shift converts (rb_int_lshift: to_int)
-			v, err := mrb.convertType(y, MrbTTInteger, "Integer", "to_int")
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			yb = toBig(v)
-		}
 		if yb == nil {
-			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.cmpErrDesc(y))
 		}
 		x := toBig(self)
 		z := new(big.Int)
@@ -635,18 +775,6 @@ func intBitop(op byte) MrbFuncV {
 			z.Or(x, yb)
 		case '^':
 			z.Xor(x, yb)
-		case '<':
-			if yb.Sign() >= 0 {
-				z.Lsh(x, uint(yb.Int64()))
-			} else {
-				z.Rsh(x, uint(-yb.Int64()))
-			}
-		case '>':
-			if yb.Sign() >= 0 {
-				z.Rsh(x, uint(yb.Int64()))
-			} else {
-				z.Lsh(x, uint(-yb.Int64()))
-			}
 		}
 		return mrb.bigValue(z)
 	}
@@ -794,7 +922,7 @@ func intDiv(mrb *MrbState, self Value) Value {
 func (mrb *MrbState) coerceOp(x, y Value, op, into string) Value {
 	a, b, ok, err := mrb.numCoerce(x, y)
 	if err == nil && !ok {
-		return mrb.Raisef(mrb.typeError, "%s can't be coerced into %s", mrb.typeNameForError(y), into)
+		return mrb.Raisef(mrb.typeError, "%s can't be coerced into %s", mrb.cmpErrDesc(y), into)
 	}
 	if err == nil {
 		a, err = mrb.Funcall(a, op, b)

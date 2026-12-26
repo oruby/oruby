@@ -83,26 +83,38 @@ type Context struct {
 	fib        *RFiber
 	thread     *rubyThread
 	catchDepth int
-	hashEql    []hashEqlPair
-	eqDepth    int        // Array#== and Hash#== calls under way (eqEnter)
-	eqPairs    [][2]Value // the operands of those past eqTrackAt
-	hashing    []*RHash
+	eqStack    [8]eqPair
+	eqOverflow []eqPair
+	eqDepth    int // Array/Hash/Struct/Data ==, eql?, <=> calls under way
 	hashCycle  bool
-	hashingObj []*RBasic // the Structs and Data being hashed
+	hashingObj []*RBasic // Arrays, Hashes, Structs and Data being hashed
 }
 
-// hashEnter starts the #hash of b; false when it is under way already (b
-// contains itself), and then hashLeave is not called.
-func (c *Context) hashEnter(b *RBasic) bool {
-	if slices.Contains(c.hashingObj, b) {
-		return false
+type eqPair struct {
+	a, b Value
+	op   byte
+}
+
+// hashEnter starts the #hash of b (or nil for an anonymous array literal);
+// entered is false when b is under way already (b contains itself), in which
+// case hashCycle is set and hashLeave must not be called.
+func (c *Context) hashEnter(b *RBasic) (entered, outer bool) {
+	if b != nil && slices.Contains(c.hashingObj, b) {
+		c.hashCycle = true
+		return false, false
 	}
+	outer = len(c.hashingObj) == 0
 	c.hashingObj = append(c.hashingObj, b)
-	return true
+	return true, outer
 }
 
-func (c *Context) hashLeave() {
-	c.hashingObj = c.hashingObj[:len(c.hashingObj)-1]
+func (c *Context) hashLeave(outer bool) {
+	n := len(c.hashingObj) - 1
+	c.hashingObj[n] = nil
+	c.hashingObj = c.hashingObj[:n]
+	if outer {
+		c.hashCycle = false
+	}
 }
 
 func newContext() *Context {

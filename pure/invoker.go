@@ -691,6 +691,9 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 				if v, ok := h.get(mrb, regs[ra+1]); ok {
 					return v, true
 				}
+				if mrb.exc != nil {
+					return nilValue, true
+				}
 				return h.ifnone, true
 			}
 		}

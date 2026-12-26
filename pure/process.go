@@ -19,6 +19,7 @@ func (mrb *MrbState) initProcess() {
 	mrb.ConstSet(pm, mrb.Intern("CLOCK_REALTIME"), IntValue(clockRealtime))
 	mrb.ConstSet(pm, mrb.Intern("CLOCK_MONOTONIC"), IntValue(clockMonotonic))
 	mrb.DefineClassMethodV(pm, "clock_gettime", processClockGettime, ArgsArg(1, 1))
+	mrb.DefineNotImplemented(pm, "fork")
 }
 
 // processClockGettime is Process.clock_gettime(clock_id, unit = :float_second).

@@ -226,16 +226,7 @@ func (mrb *MrbState) initString() {
 		return IntValue(int64(strCompare(self.str(), o.str())))
 	}, Aspec: ArgsReq(1), special: methodBuiltinCmp})
 	mrb.DefineMethodV(sc, "hash", func(mrb *MrbState, self Value) Value {
-		var h uint64 = 14695981039346656037
-		for _, c := range self.str().b {
-			h ^= uint64(c)
-			h *= 1099511628211
-		}
-		if s := self.str(); strOdd(s) {
-			h ^= uint64(s.flags & strEncodingMask)
-			h *= 1099511628211
-		}
-		return IntValue(int64(h >> 2))
+		return IntValue(int64(strDigest(self.str())))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "upcase", func(mrb *MrbState, self Value) Value {
 		if args := mrb.GetArgs(); len(args) > 0 {
@@ -374,37 +365,35 @@ func (mrb *MrbState) initString() {
 		}
 		return falseValue
 	}, ArgsAny())
-	mrb.DefineMethodV(sc, "strip", func(mrb *MrbState, self Value) Value {
-		return mrb.strDerive(self, bytes.TrimSpace(self.str().b))
-	}, ArgsNone())
-	stripBang := func(trim func([]byte) []byte) func(*MrbState, Value) Value {
+	strStripImpl := func(left, right, bang bool) MrbFuncV {
 		return func(mrb *MrbState, self Value) Value {
-			if err := mrb.CheckFrozen(self); err != nil {
+			if bang {
+				if err := mrb.CheckFrozen(self); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			args := mrb.GetArgs()
+			start, end, err := mrb.strStripBounds(self, args, left, right)
+			if err != nil {
 				return mrb.RaiseError(err)
 			}
 			orig := self.str().b
-			next := trim(orig)
-			if len(next) == len(orig) {
-				return nilValue
+			if bang {
+				if start == 0 && end == len(orig) {
+					return nilValue
+				}
+				self.str().b = append([]byte(nil), orig[start:end]...)
+				return self
 			}
-			self.str().b = append([]byte(nil), next...)
-			return self
+			return mrb.strDerive(self, orig[start:end])
 		}
 	}
-	isAsciiSpace := func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f' || r == 0
-	}
-	trimLeftSpace := func(b []byte) []byte { return bytes.TrimLeftFunc(b, isAsciiSpace) }
-	trimRightSpace := func(b []byte) []byte { return bytes.TrimRightFunc(b, isAsciiSpace) }
-	mrb.DefineMethodV(sc, "strip!", stripBang(bytes.TrimSpace), ArgsNone())
-	mrb.DefineMethodV(sc, "lstrip", func(mrb *MrbState, self Value) Value {
-		return mrb.strDerive(self, trimLeftSpace(self.str().b))
-	}, ArgsNone())
-	mrb.DefineMethodV(sc, "lstrip!", stripBang(trimLeftSpace), ArgsNone())
-	mrb.DefineMethodV(sc, "rstrip", func(mrb *MrbState, self Value) Value {
-		return mrb.strDerive(self, trimRightSpace(self.str().b))
-	}, ArgsNone())
-	mrb.DefineMethodV(sc, "rstrip!", stripBang(trimRightSpace), ArgsNone())
+	mrb.DefineMethodV(sc, "strip", strStripImpl(true, true, false), ArgsAny())
+	mrb.DefineMethodV(sc, "strip!", strStripImpl(true, true, true), ArgsAny())
+	mrb.DefineMethodV(sc, "lstrip", strStripImpl(true, false, false), ArgsAny())
+	mrb.DefineMethodV(sc, "lstrip!", strStripImpl(true, false, true), ArgsAny())
+	mrb.DefineMethodV(sc, "rstrip", strStripImpl(false, true, false), ArgsAny())
+	mrb.DefineMethodV(sc, "rstrip!", strStripImpl(false, true, true), ArgsAny())
 	strChompBytes := func(b []byte, hasSep bool, sep []byte) ([]byte, bool) {
 		if !hasSep {
 			if len(b) >= 2 && b[len(b)-2] == '\r' && b[len(b)-1] == '\n' {
@@ -563,9 +552,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsOpt(1)|ArgsKey(1, false))
 	mrb.DefineMethodV(sc, "%", func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
-		var fargs []Value
 		if arg.Type() >= MrbTTObject && arg.Type() != MrbTTString && arg.Type() != MrbTTArray && arg.Type() != MrbTTHash {
-			// an object that converts to the arguments
 			v := mrb.tryConvert(arg, MrbTTArray, "Array", "to_ary")
 			if mrb.exc != nil {
 				return nilValue
@@ -574,14 +561,15 @@ func (mrb *MrbState) initString() {
 				arg = v
 			}
 		}
+		var fargs []Value
+		var one [1]Value
 		if arg.Type() == MrbTTArray {
-			fargs = make([]Value, 1+len(arg.ary().a))
-			fargs[0] = self
-			copy(fargs[1:], arg.ary().a)
+			fargs = arg.ary().a
 		} else {
-			fargs = []Value{self, arg}
+			one[0] = arg
+			fargs = one[:]
 		}
-		v, err := mrb.FuncallArgv(mrb.topSelf, mrb.Intern("format"), fargs, nil)
+		v, err := mrb.formatValues(self, fargs)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -953,37 +941,16 @@ func (mrb *MrbState) initString() {
 		if len(args) == 0 {
 			return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
 		}
-		type matcher struct {
-			negate bool
-			set    map[rune]bool
+		match, err := strBuildMatcherFor(mrb, self, args)
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
-		matchers := make([]matcher, len(args))
-		for i, a := range args {
-			sv, err := mrb.convertType(a, MrbTTString, "String", "to_str")
-			if err != nil {
-				return mrb.RaiseError(err)
-			}
-			sel := sv.String()
-			neg := len(sel) > 1 && sel[0] == '^'
-			if neg {
-				sel = sel[1:]
-			}
-			set := make(map[rune]bool)
-			for _, r := range expandTrRunes(sel) {
-				set[r] = true
-			}
-			matchers[i] = matcher{negate: neg, set: set}
+		if err := mrb.strCheckValid(self, args); err != nil {
+			return mrb.RaiseError(err)
 		}
 		var n int64
 		for _, r := range self.String() {
-			ok := true
-			for _, m := range matchers {
-				if m.set[r] == m.negate {
-					ok = false
-					break
-				}
-			}
-			if ok {
+			if match(r) {
 				n++
 			}
 		}
@@ -1020,7 +987,10 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		out, _ := strTranslate(self.String(), fromS.String(), toS.String())
+		out, _, err := strTranslate(mrb, self.String(), fromS.String(), toS.String())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
 		return mrb.StrNew(out)
 	}, ArgsReq(2))
 	mrb.DefineMethodV(sc, "tr!", func(mrb *MrbState, self Value) Value {
@@ -1036,7 +1006,10 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		out, changed := strTranslate(self.String(), fromS.String(), toS.String())
+		out, changed, err := strTranslate(mrb, self.String(), fromS.String(), toS.String())
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
 		if !changed {
 			return nilValue
 		}
@@ -2284,45 +2257,183 @@ func strSliceBang(mrb *MrbState, self Value) Value {
 	return res
 }
 
+// strDigest is String#hash: of the bytes, and of the encoding where the
+// bytes alone do not tell.
+func strDigest(s *RString) uint64 {
+	var h uint64 = 14695981039346656037
+	for _, c := range s.b {
+		h ^= uint64(c)
+		h *= 1099511628211
+	}
+	if strOdd(s) {
+		h ^= uint64(s.flags & strEncodingMask)
+		h *= 1099511628211
+	}
+	return h >> 2
+}
+
+type strSelector struct {
+	neg    bool
+	chars  []rune
+	ranges [][2]rune
+}
+
+func (s *strSelector) matches(r rune) bool {
+	inSet := false
+	for _, c := range s.chars {
+		if r == c {
+			inSet = true
+			break
+		}
+	}
+	if !inSet {
+		for _, rg := range s.ranges {
+			if r >= rg[0] && r <= rg[1] {
+				inSet = true
+				break
+			}
+		}
+	}
+	if s.neg {
+		return !inSet
+	}
+	return inSet
+}
+
+func parseStrSelector(mrb *MrbState, sel string) (strSelector, error) {
+	var out strSelector
+	runes := []rune(sel)
+	if len(runes) > 1 && runes[0] == '^' {
+		out.neg = true
+		runes = runes[1:]
+	}
+	nextTok := func(i int) (r rune, escaped bool, next int) {
+		if runes[i] == '\\' && i+1 < len(runes) {
+			return runes[i+1], true, i + 2
+		}
+		return runes[i], false, i + 1
+	}
+	for i := 0; i < len(runes); {
+		c1, _, n1 := nextTok(i)
+		if n1 < len(runes) && runes[n1] == '-' && n1+1 < len(runes) {
+			c2, _, n2 := nextTok(n1 + 1)
+			if c1 > c2 {
+				return strSelector{}, mrb.errorf(mrb.argumentError, "invalid range \"%c-%c\" in string transliteration", c1, c2)
+			}
+			out.ranges = append(out.ranges, [2]rune{c1, c2})
+			i = n2
+		} else {
+			out.chars = append(out.chars, c1)
+			i = n1
+		}
+	}
+	return out, nil
+}
+
 func strBuildMatcher(mrb *MrbState, args []Value) (func(rune) bool, error) {
-	sels := make([]string, len(args))
+	return strBuildMatcherFor(mrb, nilValue, args)
+}
+
+func strBuildMatcherFor(mrb *MrbState, self Value, args []Value) (func(rune) bool, error) {
+	sels := make([]strSelector, len(args))
 	for i, a := range args {
 		sv, err := mrb.convertType(a, MrbTTString, "String", "to_str")
 		if err != nil {
 			return nil, err
 		}
-		sels[i] = sv.String()
+		if !self.IsNil() {
+			if _, err := mrb.strCheck(self.str(), sv.str()); err != nil {
+				return nil, err
+			}
+		}
+		parsed, err := parseStrSelector(mrb, sv.String())
+		if err != nil {
+			return nil, err
+		}
+		sels[i] = parsed
 	}
 	return func(r rune) bool {
-		for _, sel := range sels {
-			neg := false
-			if strings.HasPrefix(sel, "^") && len(sel) > 1 {
-				neg = true
-				sel = sel[1:]
-			}
-			inSet := false
-			runes := []rune(sel)
-			for i := 0; i < len(runes); i++ {
-				if i+2 < len(runes) && runes[i+1] == '-' {
-					if r >= runes[i] && r <= runes[i+2] {
-						inSet = true
-						break
-					}
-					i += 2
-				} else if r == runes[i] {
-					inSet = true
-					break
-				}
-			}
-			if neg {
-				inSet = !inSet
-			}
-			if !inSet {
+		for i := range sels {
+			if !sels[i].matches(r) {
 				return false
 			}
 		}
 		return true
 	}, nil
+}
+
+func isAsciiStripByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || c == 0
+}
+
+func (mrb *MrbState) strStripBounds(self Value, args []Value, left, right bool) (int, int, error) {
+	b := self.str().b
+	start, end := 0, len(b)
+	binary := StrBinary(self)
+	if len(args) == 0 {
+		if left {
+			for start < end && isAsciiStripByte(b[start]) {
+				start++
+			}
+			if start < end && !binary && b[start] >= 0x80 {
+				if r, sz := utf8.DecodeRune(b[start:end]); r == utf8.RuneError && sz == 1 {
+					return 0, 0, mrb.errorf(mrb.argumentError, "invalid byte sequence in UTF-8")
+				}
+			}
+		}
+		if right {
+			// a String broken anywhere, as Ruby (rstrip_offset)
+			if !binary && !utf8.Valid(b) {
+				return 0, 0, mrb.errorf(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"), "invalid byte sequence in UTF-8")
+			}
+			for end > start && isAsciiStripByte(b[end-1]) {
+				end--
+			}
+		}
+		return start, end, nil
+	}
+	match, err := strBuildMatcherFor(mrb, self, args)
+	if err != nil {
+		return 0, 0, err
+	}
+	if binary {
+		if left {
+			for start < end && match(rune(b[start])) {
+				start++
+			}
+		}
+		if right {
+			for end > start && match(rune(b[end-1])) {
+				end--
+			}
+		}
+		return start, end, nil
+	}
+	if left {
+		for start < end {
+			r, sz := utf8.DecodeRune(b[start:end])
+			if r == utf8.RuneError && sz == 1 {
+				return 0, 0, mrb.errorf(mrb.argumentError, "invalid byte sequence in UTF-8")
+			}
+			if !match(r) {
+				break
+			}
+			start += sz
+		}
+	}
+	if right {
+		if !utf8.Valid(b) {
+			return 0, 0, mrb.errorf(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"), "invalid byte sequence in UTF-8")
+		}
+		for end > start {
+			r, sz := utf8.DecodeLastRune(b[start:end])
+			if !match(r) {
+				break
+			}
+			end -= sz
+		}
+	}
+	return start, end, nil
 }
 
 func strDeleteRun(s string, matchAll func(rune) bool) (string, bool) {
@@ -2344,6 +2455,9 @@ func strDelete(mrb *MrbState, self Value) Value {
 		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
 	}
 	matchAll, err := strBuildMatcher(mrb, args)
+	if err == nil {
+		err = mrb.strCheckValid(self, args)
+	}
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -2360,6 +2474,9 @@ func strDeleteBang(mrb *MrbState, self Value) Value {
 		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
 	}
 	matchAll, err := strBuildMatcher(mrb, args)
+	if err == nil {
+		err = mrb.strCheckValid(self, args)
+	}
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -2392,8 +2509,24 @@ func strSqueezeRun(s string, match func(rune) bool) (string, bool) {
 	return sb.String(), true
 }
 
+// strCheckValid is what count, delete and squeeze ask first: an error for a
+// broken self or selector. (A binary String comes here converted.)
+func (mrb *MrbState) strCheckValid(self Value, args []Value) error {
+	ok := utf8.Valid(self.str().b)
+	for _, a := range args {
+		ok = ok && (a.Type() != MrbTTString || utf8.Valid(a.str().b))
+	}
+	if !ok {
+		return mrb.errorf(mrb.argumentError, "invalid byte sequence in UTF-8")
+	}
+	return nil
+}
+
 func strSqueeze(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
+	if err := mrb.strCheckValid(self, args); err != nil {
+		return mrb.RaiseError(err)
+	}
 	var match func(rune) bool
 	if len(args) > 0 {
 		var err error
@@ -2411,6 +2544,9 @@ func strSqueezeBang(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(err)
 	}
 	args := mrb.GetArgs()
+	if err := mrb.strCheckValid(self, args); err != nil {
+		return mrb.RaiseError(err)
+	}
 	var match func(rune) bool
 	if len(args) > 0 {
 		var err error
@@ -2450,62 +2586,111 @@ func strPrepend(mrb *MrbState, self Value) Value {
 	return self
 }
 
-func expandTrRunes(s string) []rune {
-	rs := []rune(s)
-	out := make([]rune, 0, len(rs))
-	for i := 0; i < len(rs); i++ {
-		if rs[i] == '\\' && i+1 < len(rs) {
-			i++
-			out = append(out, rs[i])
-			continue
-		}
-		if i+2 < len(rs) && rs[i+1] == '-' {
-			lo, hi := rs[i], rs[i+2]
-			for c := lo; c <= hi; c++ {
-				out = append(out, c)
-			}
-			i += 2
-			continue
-		}
-		out = append(out, rs[i])
-	}
-	return out
+type trRange struct {
+	lo, hi rune
+	offset int64
 }
 
-func strTranslate(s, fromStr, toStr string) (string, bool) {
-	return strTranslateSqueeze(s, fromStr, toStr, false)
+type trSeq struct {
+	ranges []trRange
+	total  int64
+}
+
+func parseTrSeq(mrb *MrbState, s string) (trSeq, error) {
+	var seq trSeq
+	rs := []rune(s)
+	nextTok := func(i int) (rune, int) {
+		if rs[i] == '\\' && i+1 < len(rs) {
+			return rs[i+1], i + 2
+		}
+		return rs[i], i + 1
+	}
+	for i := 0; i < len(rs); {
+		lo, n1 := nextTok(i)
+		if n1 < len(rs) && rs[n1] == '-' && n1+1 < len(rs) {
+			hi, n2 := nextTok(n1 + 1)
+			if lo > hi {
+				return trSeq{}, mrb.errorf(mrb.argumentError, "invalid range \"%c-%c\" in string transliteration", lo, hi)
+			}
+			seq.ranges = append(seq.ranges, trRange{lo: lo, hi: hi, offset: seq.total})
+			seq.total += int64(hi-lo) + 1
+			i = n2
+		} else {
+			seq.ranges = append(seq.ranges, trRange{lo: lo, hi: lo, offset: seq.total})
+			seq.total++
+			i = n1
+		}
+	}
+	return seq, nil
+}
+
+func (s trSeq) indexOf(r rune) (int64, bool) {
+	for i := len(s.ranges) - 1; i >= 0; i-- {
+		rg := s.ranges[i]
+		if r >= rg.lo && r <= rg.hi {
+			return rg.offset + int64(r-rg.lo), true
+		}
+	}
+	return -1, false
+}
+
+func (s trSeq) runeAt(idx int64) rune {
+	if idx >= s.total {
+		idx = s.total - 1
+	}
+	for _, rg := range s.ranges {
+		n := int64(rg.hi-rg.lo) + 1
+		if idx < n {
+			return rg.lo + rune(idx)
+		}
+		idx -= n
+	}
+	return s.ranges[len(s.ranges)-1].hi
+}
+
+func (s trSeq) last() rune {
+	return s.ranges[len(s.ranges)-1].hi
+}
+
+func strTranslate(mrb *MrbState, s, fromStr, toStr string) (string, bool, error) {
+	return strTranslateSqueeze(mrb, s, fromStr, toStr, false)
 }
 
 // strTranslateSqueeze is tr, or with squeeze tr_s: a run of one translated
 // character becomes one.
-func strTranslateSqueeze(s, fromStr, toStr string, squeeze bool) (string, bool) {
+func strTranslateSqueeze(mrb *MrbState, s, fromStr, toStr string, squeeze bool) (string, bool, error) {
+	if !utf8.ValidString(s) || fromStr != "" && (!utf8.ValidString(fromStr) || !utf8.ValidString(toStr)) {
+		return "", false, mrb.errorf(mrb.argumentError, "invalid byte sequence in UTF-8")
+	}
 	if fromStr == "" {
-		return s, false
+		return s, false, nil
 	}
 	negate := false
 	if len(fromStr) > 1 && fromStr[0] == '^' {
 		negate = true
 		fromStr = fromStr[1:]
 	}
-	from := expandTrRunes(fromStr)
-	to := expandTrRunes(toStr)
+	from, err := parseTrSeq(mrb, fromStr)
+	if err != nil {
+		return "", false, err
+	}
+	to, err := parseTrSeq(mrb, toStr)
+	if err != nil {
+		return "", false, err
+	}
 
 	var sb strings.Builder
 	sb.Grow(len(s))
 	changed := false
 	if negate {
-		set := make(map[rune]bool, len(from))
-		for _, r := range from {
-			set[r] = true
-		}
 		var repl rune
-		hasRepl := len(to) > 0
+		hasRepl := to.total > 0
 		if hasRepl {
-			repl = to[len(to)-1]
+			repl = to.last()
 		}
 		lastTr := false
 		for _, r := range s {
-			if !set[r] {
+			if _, ok := from.indexOf(r); !ok {
 				if hasRepl {
 					if squeeze && lastTr {
 						changed = true
@@ -2524,26 +2709,18 @@ func strTranslateSqueeze(s, fromStr, toStr string, squeeze bool) (string, bool) 
 				sb.WriteRune(r)
 			}
 		}
-		return sb.String(), changed
+		return sb.String(), changed, nil
 	}
 
-	mapping := make(map[rune]int, len(from))
-	for idx, r := range from {
-		mapping[r] = idx
-	}
 	var last rune
 	lastTr := false
 	for _, r := range s {
-		if idx, ok := mapping[r]; ok {
-			if len(to) == 0 {
+		if idx, ok := from.indexOf(r); ok {
+			if to.total == 0 {
 				changed = true
 				continue
 			}
-			ti := idx
-			if ti >= len(to) {
-				ti = len(to) - 1
-			}
-			nr := to[ti]
+			nr := to.runeAt(idx)
 			if squeeze && lastTr && nr == last {
 				changed = true
 				continue
@@ -2558,7 +2735,7 @@ func strTranslateSqueeze(s, fromStr, toStr string, squeeze bool) (string, bool) 
 			sb.WriteRune(r)
 		}
 	}
-	return sb.String(), changed
+	return sb.String(), changed, nil
 }
 
 // strBytesplice is String#bytesplice(index, length, str [, str_index,

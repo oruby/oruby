@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -158,28 +157,17 @@ func (mrb *MrbState) initKernel() {
 	}, ArgsReq(1))
 	mrb.DefineModuleFunctionV(k, "Integer", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
-		exc := true
-		if len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
-			if ev, ok := args[len(args)-1].hash().get(mrb, SymbolValue(mrb.Intern("exception"))); ok {
-				exc = ev.Truthy()
-			}
-			args = args[:len(args)-1]
+		exc, ok := mrb.parseExceptionKw(&args)
+		if !ok {
+			return nilValue
 		}
 		if len(args) < 1 || len(args) > 2 {
 			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..2)", len(args))
 		}
 		v := args[0]
-		if v.IsNil() || len(args) == 2 && (v.IsInteger() || v.IsFloat()) {
-			switch {
-			case !exc:
-				return nilValue
-			case len(args) == 2:
-				return mrb.Raise(mrb.argumentError, "base specified for non string value")
-			}
-			return mrb.Raise(mrb.typeError, "can't convert nil into Integer")
-		}
 		base := 0
-		if len(args) == 2 {
+		hasBase := len(args) == 2
+		if hasBase {
 			bv, err := mrb.convertType(args[1], MrbTTInteger, "Integer", "to_int")
 			if err != nil {
 				if !exc {
@@ -187,46 +175,87 @@ func (mrb *MrbState) initKernel() {
 				}
 				return mrb.RaiseError(err)
 			}
+			if !bv.IsInt() {
+				return mrb.Raise(mrb.rangeError, "bignum too big to convert into 'long'")
+			}
 			base = int(bv.Int())
 		}
-		if v.Type() == MrbTTInteger {
+		if v.IsNil() {
+			if !exc {
+				return nilValue
+			}
+			if hasBase {
+				return mrb.Raise(mrb.argumentError, "base specified for non string value")
+			}
+			return mrb.Raise(mrb.typeError, "can't convert nil into Integer")
+		}
+		if v.IsInteger() {
+			if hasBase {
+				if !exc {
+					return nilValue
+				}
+				return mrb.Raise(mrb.argumentError, "base specified for non string value")
+			}
 			return v
 		}
 		if v.Type() == MrbTTFloat {
+			if hasBase {
+				if !exc {
+					return nilValue
+				}
+				return mrb.Raise(mrb.argumentError, "base specified for non string value")
+			}
+			if !exc && (math.IsNaN(v.Float()) || math.IsInf(v.Float(), 0)) {
+				return nilValue
+			}
 			return mrb.floatToInt(v.Float())
 		}
-		if v.Type() == MrbTTString {
-			s := strings.TrimSpace(strings.ReplaceAll(v.String(), "_", ""))
-			if s == "" {
-				if !exc {
-					return nilValue
+		if v.Type() != MrbTTString {
+			// an error of to_int does not count (rb_convert_to_integer)
+			if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_int")); ok && err == nil {
+				if r.IsInteger() {
+					if hasBase {
+						if !exc {
+							return nilValue
+						}
+						return mrb.Raise(mrb.argumentError, "base specified for non string value")
+					}
+					return r
 				}
-				return mrb.Raisef(mrb.argumentError, "invalid value for Integer(): %q", v.String())
 			}
-			n, err := strconv.ParseInt(s, base, 64)
-			if errors.Is(err, strconv.ErrRange) {
-				if z, ok := new(big.Int).SetString(s, base); ok {
-					return mrb.bigValue(z)
+			if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_str")); ok || err != nil {
+				if err != nil {
+					if !exc {
+						return nilValue
+					}
+					return mrb.RaiseError(err)
+				}
+				if r.Type() == MrbTTString {
+					v = r
 				}
 			}
-			if err != nil {
-				if !exc {
-					return nilValue
-				}
-				return mrb.Raisef(mrb.argumentError, "invalid value for Integer(): %q", v.String())
-			}
-			return mrb.IntValue(n)
 		}
-		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_int")); ok || err != nil {
+		if v.Type() == MrbTTString {
+			if err := mrb.asciiCompat(v); err != nil {
+				return mrb.RaiseError(err)
+			}
+			res, err := parseRubyInt(mrb, v.String(), base, exc)
+			if mrb.exc != nil {
+				return nilValue // the radix: also with exception: false
+			}
 			if err != nil {
 				if !exc {
 					return nilValue
 				}
 				return mrb.RaiseError(err)
 			}
-			if r.Type() == MrbTTInteger {
-				return r
+			return res
+		}
+		if hasBase {
+			if !exc {
+				return nilValue
 			}
+			return mrb.Raise(mrb.argumentError, "base specified for non string value")
 		}
 		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_i")); ok || err != nil {
 			if err != nil {
@@ -235,9 +264,14 @@ func (mrb *MrbState) initKernel() {
 				}
 				return mrb.RaiseError(err)
 			}
-			if r.Type() == MrbTTInteger {
+			if r.IsInteger() {
 				return r
 			}
+			if !exc {
+				return nilValue
+			}
+			name := mrb.typeNameForError(v)
+			return mrb.Raisef(mrb.typeError, "can't convert %s into Integer (%s#to_i gives %s)", name, name, mrb.typeNameForError(r))
 		}
 		if !exc {
 			return nilValue
@@ -246,30 +280,34 @@ func (mrb *MrbState) initKernel() {
 	}, ArgsArg(1, 2))
 	mrb.DefineModuleFunctionV(k, "Float", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
-		exc := true
-		if len(args) > 0 && args[len(args)-1].Type() == MrbTTHash {
-			if ev, ok := args[len(args)-1].hash().get(mrb, SymbolValue(mrb.Intern("exception"))); ok {
-				exc = ev.Truthy()
-			}
-			args = args[:len(args)-1]
+		exc, ok := mrb.parseExceptionKw(&args)
+		if !ok {
+			return nilValue
 		}
 		if len(args) != 1 {
 			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1)", len(args))
 		}
 		v := args[0]
 		switch v.Type() {
+		case MrbTTFalse, MrbTTTrue: // nil has a to_f, which is not asked
+			if !exc {
+				return nilValue
+			}
+			return mrb.Raisef(mrb.typeError, "can't convert %s into Float", mrb.typeNameForError(v))
 		case MrbTTFloat:
 			return v
-		case MrbTTInteger:
-			return FloatValue(float64(v.Int()))
+		case MrbTTInteger, MrbTTBigInt:
+			return FloatValue(numToF(v))
 		case MrbTTString:
-			s := strings.TrimSpace(strings.ReplaceAll(v.String(), "_", ""))
-			f, err := strconv.ParseFloat(s, 64)
+			if err := mrb.asciiCompat(v); err != nil {
+				return mrb.RaiseError(err)
+			}
+			f, err := parseRubyFloat(mrb, v.String(), exc)
 			if err != nil {
 				if !exc {
 					return nilValue
 				}
-				return mrb.Raisef(mrb.argumentError, "invalid value for Float(): %q", v.String())
+				return mrb.RaiseError(err)
 			}
 			return FloatValue(f)
 		}
@@ -283,6 +321,11 @@ func (mrb *MrbState) initKernel() {
 			if r.Type() == MrbTTFloat {
 				return r
 			}
+			if !exc {
+				return nilValue
+			}
+			name := mrb.typeNameForError(v)
+			return mrb.Raisef(mrb.typeError, "can't convert %s into Float (%s#to_f gives %s)", name, name, mrb.typeNameForError(r))
 		}
 		if !exc {
 			return nilValue
@@ -2025,8 +2068,6 @@ func (mrb *MrbState) loadOrbFile(req string, wrap bool) (bool, error) {
 	return true, err
 }
 
-var inspectFormatDirective = regexp.MustCompile(`%%|%[+\-# 0]*[0-9]*(?:\.[0-9]*)?(?:\[[0-9]+\])?p`)
-
 func kernelPrintf(mrb *MrbState, _ Value) Value {
 	args := mrb.GetArgs()
 	if len(args) == 0 {
@@ -2044,15 +2085,15 @@ func kernelPrintf(mrb *MrbState, _ Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	text, err := formatString(mrb, format.String(), args[1:])
+	v, err := mrb.formatValues(format, args[1:])
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
 	if output.IsNil() && !explicitOutput {
-		if err := mrb.writeOut([]byte(text)); err != nil {
+		if err := mrb.writeOut(v.Bytes()); err != nil {
 			return mrb.RaiseError(err)
 		}
-	} else if _, err := mrb.Funcall(output, "write", mrb.StrNew(text)); err != nil {
+	} else if _, err := mrb.Funcall(output, "write", v); err != nil {
 		return mrb.RaiseError(err)
 	}
 	return nilValue
@@ -2060,200 +2101,18 @@ func kernelPrintf(mrb *MrbState, _ Value) Value {
 
 func kernelFormat(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
-	if len(args) == 0 || args[0].Type() != MrbTTString {
+	if len(args) == 0 {
 		return mrb.Raise(mrb.argumentError, "too few arguments")
 	}
-	text, err := formatString(mrb, args[0].String(), args[1:])
+	fmtStr, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	enc, err := mrb.formatEnc(args)
+	v, err := mrb.formatValues(fmtStr, args[1:])
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	v := mrb.StrNew(text)
-	v.str().flags |= enc
 	return v
-}
-
-// formatEnc is the encoding of what format makes of args: the format's, or
-// that of a String argument that is not ASCII.
-func (mrb *MrbState) formatEnc(args []Value) (uint32, error) {
-	acc := *args[0].str()
-	acc.flags &= strEncodingMask
-	take := func(v Value) error {
-		if v.Type() != MrbTTString || acc.flags == 0 && v.str().flags&strEncodingMask == 0 && bytesASCII(acc.b) {
-			if v.Type() == MrbTTString && !bytesASCII(v.str().b) {
-				acc.b = v.str().b
-			}
-			return nil
-		}
-		return mrb.strJoinTake(&acc, v.str())
-	}
-	inspects := bytes.Contains(acc.b, []byte("p")) // %p writes ASCII for other encodings
-	for _, a := range args[1:] {
-		var err error
-		if a.Type() == MrbTTHash {
-			for _, e := range a.hash().ents {
-				if err = take(e.v); err != nil {
-					break
-				}
-			}
-		} else {
-			err = take(a)
-		}
-		if err != nil && !inspects {
-			return 0, err
-		}
-	}
-	return acc.flags, nil
-}
-
-var integerFormatDirective = regexp.MustCompile(`%%|%[+\-# 0-9.*\[\]]*i`)
-
-// namedReference: a format's first named reference.
-var namedReference = regexp.MustCompile(`^(?:[^%]|%[-+ 0#*.1-9]*[^-+ 0#*.1-9<{])*%[-+ 0#*.1-9]*[<{]`)
-
-func formatString(mrb *MrbState, format string, args []Value) (string, error) {
-	if (len(args) != 1 || args[0].Type() != MrbTTHash) && (strings.Contains(format, "{") || strings.Contains(format, "<")) && namedReference.MatchString(format) {
-		h := nilValue
-		if len(args) == 1 {
-			if h = mrb.tryConvert(args[0], MrbTTHash, "Hash", "to_hash"); mrb.exc != nil {
-				return "", mrb.takeError()
-			}
-		}
-		if h.IsNil() {
-			return "", mrb.errorf(mrb.argumentError, "one hash required")
-		}
-		args = []Value{h}
-	}
-	if len(args) == 1 && args[0].Type() == MrbTTHash && (strings.Contains(format, "{") || strings.Contains(format, "<")) {
-		var err error
-		if format, args, err = namedFormat(mrb, format, args[0]); err != nil {
-			return "", err
-		}
-	}
-	if strings.ContainsRune(format, 'i') {
-		format = integerFormatDirective.ReplaceAllStringFunc(format, func(directive string) string {
-			if directive == "%%" {
-				return directive
-			}
-			return directive[:len(directive)-1] + "d"
-		})
-	}
-	// fmt needs plain positional integers when a width or precision uses *.
-	star := strings.ContainsRune(format, '*')
-	if strings.ContainsRune(format, 'p') && !star {
-		format = inspectFormatDirective.ReplaceAllStringFunc(format, func(directive string) string {
-			if directive == "%%" {
-				return directive
-			}
-			// fmt handles %p before checking the Formatter interface.
-			return directive[:len(directive)-1] + "P"
-		})
-	}
-	vals := make([]any, 0, len(args))
-	var err error
-	for _, a := range args {
-		if star && a.IsInt() {
-			vals = append(vals, a.Int())
-			continue
-		}
-		vals = append(vals, formatArgument{mrb, a, &err})
-	}
-	out := fmt.Sprintf(format, vals...)
-	return out, err
-}
-
-// formatArgument is a Ruby value given to fmt for a directive: converted
-// the way Ruby's sprintf converts it for the directive's kind, as fmt would
-// otherwise print a Go type's %!s(int64=1) where Ruby has "1"
-type formatArgument struct {
-	mrb  *MrbState
-	ruby Value
-	err  *error // the first conversion error (fmt recovers a Format's panics)
-}
-
-func (arg formatArgument) fail(err error) {
-	if *arg.err == nil {
-		*arg.err = err
-	}
-}
-
-func (arg formatArgument) Format(state fmt.State, verb rune) {
-	mrb, v := arg.mrb, arg.ruby
-	var value any
-	switch verb {
-	case 'P': // %p
-		value, verb = mrb.inspectString(v), 's'
-	case 'd', 'x', 'X', 'o', 'b', 'B':
-		value = arg.integer()
-	case 'f', 'e', 'E', 'g', 'G', 'a', 'A':
-		switch {
-		case v.Type() == MrbTTFloat:
-			value = v.Float()
-		case v.IsInt():
-			value = float64(v.Int())
-		default:
-			f, err := mrb.Funcall(mrb.topSelf, "Float", v)
-			if err != nil {
-				arg.fail(err)
-				return
-			}
-			value = f.Float()
-		}
-	case 'c':
-		if v.Type() == MrbTTString {
-			value, verb = string([]rune(v.String() + "\x00")[:1]), 's'
-		} else {
-			i, ok := arg.integer().(int64)
-			if !ok {
-				arg.fail(mrb.errorf(mrb.rangeError, "%s out of char range", mrb.inspectString(v)))
-				return
-			}
-			value = rune(i)
-		}
-	default: // s, and what fmt reports as a bad verb
-		if v.Type() == MrbTTString {
-			value = v.String()
-		} else {
-			str, err := mrb.ToS(v)
-			if err != nil {
-				arg.fail(err)
-				return
-			}
-			value = str
-		}
-	}
-	fmt.Fprintf(state, fmt.FormatString(state, verb), value)
-}
-
-// integer is the argument of an integer directive: an Integer, a Float
-// truncated, anything else through Kernel#Integer.
-func (arg formatArgument) integer() any {
-	mrb, v := arg.mrb, arg.ruby
-	switch {
-	case v.IsInt():
-		return v.Int()
-	case v.Type() == MrbTTBigInt:
-		return toBig(v)
-	case v.Type() == MrbTTFloat:
-		f := v.Float()
-		if f >= -9.2e18 && f <= 9.2e18 {
-			return int64(f)
-		}
-		b, _ := big.NewFloat(f).Int(nil)
-		return b
-	}
-	iv, err := mrb.Funcall(mrb.topSelf, "Integer", v)
-	if err != nil {
-		arg.fail(err)
-		return int64(0)
-	}
-	if iv.Type() == MrbTTBigInt {
-		return toBig(iv)
-	}
-	return iv.Int()
 }
 
 func kernelEval(mrb *MrbState, self Value) Value {
@@ -2326,34 +2185,85 @@ func kernelDir(mrb *MrbState, _ Value) Value {
 	return mrb.StrNew(filepath.Dir(mrb.orbSourcePath(file)))
 }
 
-func parseCallerArgs(mrb *MrbState) (start, length int, hasLen bool, err error) {
-	start = 1
+func sliceCallerFrames(mrb *MrbState, frames []rubySourceFrame, defaultStart int) ([]rubySourceFrame, error) {
 	args := mrb.GetArgs()
-	if len(args) >= 1 && !args[0].IsNil() {
+	if len(args) >= 1 && args[0].Type() == MrbTTRange && (len(args) == 1 || args[1].IsNil()) {
+		beg, length, ok, err := mrb.rangeSpan(args[0], int64(len(frames)))
+		if err != nil {
+			return nil, err
+		}
+		if !ok || beg > int64(len(frames)) {
+			return nil, nil
+		}
+		end := beg + length
+		if end > int64(len(frames)) {
+			end = int64(len(frames))
+		}
+		res := frames[beg:end]
+		if res == nil {
+			return []rubySourceFrame{}, nil
+		}
+		return res, nil
+	}
+	start := defaultStart
+	hasLen := false
+	length := 0
+	if len(args) >= 1 {
 		iv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
 		if err != nil {
-			return 0, 0, false, err
+			return nil, err
+		}
+		if !iv.IsInt() {
+			return nil, mrb.errorf(mrb.rangeError, "bignum too big to convert into 'long'")
 		}
 		start = int(iv.Int())
 		if start < 0 {
-			return 0, 0, false, mrb.errorf(mrb.argumentError, "negative level (%d)", start)
+			return nil, mrb.errorf(mrb.argumentError, "negative level (%d)", start)
 		}
 	}
 	if len(args) >= 2 && !args[1].IsNil() {
 		iv, err := mrb.convertType(args[1], MrbTTInteger, "Integer", "to_int")
 		if err != nil {
-			return 0, 0, false, err
+			return nil, err
+		}
+		if !iv.IsInt() {
+			return nil, mrb.errorf(mrb.rangeError, "bignum too big to convert into 'long'")
 		}
 		length = int(iv.Int())
 		if length < 0 {
-			return 0, 0, false, mrb.errorf(mrb.argumentError, "negative size (%d)", length)
+			return nil, mrb.errorf(mrb.argumentError, "negative size (%d)", length)
 		}
 		hasLen = true
 	}
-	return start, length, hasLen, nil
+	if start > len(frames) {
+		return nil, nil
+	}
+	frames = frames[start:]
+	if hasLen && length < len(frames) {
+		frames = frames[:length]
+	}
+	if frames == nil {
+		return []rubySourceFrame{}, nil
+	}
+	return frames, nil
 }
 
 func collectCallerFrames(mrb *MrbState, start, length int, hasLen bool) []rubySourceFrame {
+	frames := collectAllCallerFrames(mrb)
+	if start > len(frames) {
+		return nil
+	}
+	frames = frames[start:]
+	if hasLen && length < len(frames) {
+		frames = frames[:length]
+	}
+	if frames == nil {
+		return []rubySourceFrame{}
+	}
+	return frames
+}
+
+func collectAllCallerFrames(mrb *MrbState) []rubySourceFrame {
 	c := mrb.c
 	var frames []rubySourceFrame
 	items := mrb.sourceItems()
@@ -2377,25 +2287,14 @@ func collectCallerFrames(mrb *MrbState, start, length int, hasLen bool) []rubySo
 		wd, _ := os.Getwd()
 		frames = append(frames, rubySourceFrame{file: filepath.Join(wd, "app.rb"), line: 1, label: "<main>"})
 	}
-	if start > len(frames) {
-		return nil
-	}
-	frames = frames[start:]
-	if hasLen && length < len(frames) {
-		frames = frames[:length]
-	}
-	if frames == nil {
-		return []rubySourceFrame{}
-	}
 	return frames
 }
 
 func kernelCallerLocations(mrb *MrbState, _ Value) Value {
-	start, length, hasLen, err := parseCallerArgs(mrb)
+	frames, err := sliceCallerFrames(mrb, collectAllCallerFrames(mrb), 1)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	frames := collectCallerFrames(mrb, start, length, hasLen)
 	if frames == nil {
 		return nilValue
 	}
@@ -2422,11 +2321,10 @@ func (mrb *MrbState) newBacktraceLocation(f rubySourceFrame) Value {
 }
 
 func kernelCaller(mrb *MrbState, _ Value) Value {
-	start, length, hasLen, err := parseCallerArgs(mrb)
+	frames, err := sliceCallerFrames(mrb, collectAllCallerFrames(mrb), 1)
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	frames := collectCallerFrames(mrb, start, length, hasLen)
 	if frames == nil {
 		return nilValue
 	}
@@ -2468,97 +2366,325 @@ func (mrb *MrbState) definedIvarOf(self Value, name MrbSym) Value {
 	return nilValue
 }
 
-// namedFormat rewrites a format's named references to positional ones, for
-// a Hash argument: %<name>d is the value formatted as %d, %{name} its to_s
-// (as %s, with the flags and width before the brace). The value is the
-// Hash's, its default for a missing key, or a KeyError when it has none.
-// Port of: sprintf.c (GETNAMEARG) of MRI 4.1.
-func namedFormat(mrb *MrbState, format string, hash Value) (string, []Value, error) {
-	var out strings.Builder
-	var args []Value
-	lookup := func(name string, brace bool) (Value, error) {
-		key := SymbolValue(mrb.Intern(name))
-		has, err := mrb.Funcall(hash, "key?", key)
-		if err != nil {
-			return nilValue, err
-		}
-		if !has.Truthy() {
-			def, err := mrb.Funcall(hash, "default", key)
-			if err != nil {
-				return nilValue, err
-			}
-			if def.IsNil() && hash.hash().defProc == nil {
-				open, closing := "<", ">"
-				if brace {
-					open, closing = "{", "}"
-				}
-				return nilValue, mrb.errorf(mrb.keyError, "key%s%s%s not found", open, name, closing)
-			}
-		}
-		return mrb.Funcall(hash, "[]", key)
-	}
-	for i := 0; i < len(format); i++ {
-		c := format[i]
-		if c != '%' {
-			out.WriteByte(c)
-			continue
-		}
-		j := i + 1
-		for j < len(format) && strings.IndexByte("-+ 0#*.123456789", format[j]) >= 0 {
-			j++
-		}
-		if j >= len(format) || format[j] != '{' && format[j] != '<' {
-			// %% or a positional directive: as it is
-			out.WriteString(format[i:j])
-			i = j - 1
-			if j < len(format) {
-				out.WriteByte(format[j])
-				i = j
-			}
-			continue
-		}
-		closing := byte('>')
-		if format[j] == '{' {
-			closing = '}'
-		}
-		end := strings.IndexByte(format[j+1:], closing)
-		if end < 0 {
-			out.WriteString(format[i:])
-			break
-		}
-		name := format[j+1 : j+1+end]
-		v, err := lookup(name, closing == '}')
-		if err != nil {
-			return "", nil, err
-		}
-		flags := format[i+1 : j]
-		k := j + 2 + end
-		if closing == '}' {
-			s, err := mrb.Funcall(v, "to_s")
-			if err != nil {
-				return "", nil, err
-			}
-			out.WriteString("%" + flags + "s")
-			args = append(args, s)
-			i = k - 1
-			continue
-		}
-		// %<name> takes its flags, width, precision and conversion after it
-		m := k
-		for m < len(format) && strings.IndexByte("-+ 0#*.0123456789", format[m]) >= 0 {
-			m++
-		}
-		if m < len(format) {
-			m++
-		}
-		out.WriteString("%" + flags + format[k:m])
-		args = append(args, v)
-		i = m - 1
-	}
-	return out.String(), args, nil
-}
-
 func ivHas(t *ivTable, k MrbSym) bool {
 	_, ok := t.get(k)
 	return ok
+}
+
+// parseExceptionKw extracts and validates the optional `exception:` keyword
+// argument (must be strictly true or false, as Ruby's rb_get_kwargs check).
+func (mrb *MrbState) parseExceptionKw(args *ValueSlice) (bool, bool) {
+	a := *args
+	if !mrb.GetArgsKw().IsNil() && len(a) > 0 && a[len(a)-1].Type() == MrbTTHash {
+		h := a[len(a)-1].hash()
+		for _, e := range h.ents {
+			if !e.k.IsUndef() && e.k != SymbolValue(mrb.Intern("exception")) {
+				mrb.Raisef(mrb.argumentError, "unknown keyword: %s", mrb.inspectString(e.k))
+				return false, false
+			}
+		}
+		if ev, ok := h.get(mrb, SymbolValue(mrb.Intern("exception"))); ok {
+			if ev != trueValue && ev != falseValue {
+				mrb.Raisef(mrb.argumentError, "expected true or false as exception: %s", mrb.inspectString(ev))
+				return false, false
+			}
+			*args = a[:len(a)-1]
+			return ev == trueValue, true
+		}
+		*args = a[:len(a)-1]
+	}
+	return true, true
+}
+
+// asciiCompat is rb_must_asciicompat: an error for a UTF-16 or UTF-32 String.
+func (mrb *MrbState) asciiCompat(s Value) error {
+	if f := s.str().flags; strWide(f) {
+		return mrb.errorf(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"), "ASCII incompatible encoding: %s", strEncName(f))
+	}
+	return nil
+}
+
+func trimASCIISpace(s string) string {
+	start, end := 0, len(s)
+	for start < end {
+		c := s[start]
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			break
+		}
+		start++
+	}
+	for end > start {
+		c := s[end-1]
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			break
+		}
+		end--
+	}
+	return s[start:end]
+}
+
+func isDigitForBase(c byte, base int) bool {
+	var d int
+	switch {
+	case c >= '0' && c <= '9':
+		d = int(c - '0')
+	case c >= 'a' && c <= 'z':
+		d = int(c-'a') + 10
+	case c >= 'A' && c <= 'Z':
+		d = int(c-'A') + 10
+	default:
+		return false
+	}
+	return d < base
+}
+
+func (mrb *MrbState) parseRubyIntErr(raw string) error {
+	return mrb.errorf(mrb.argumentError, "invalid value for Integer(): %s", mrb.inspectString(mrb.StrNew(raw)))
+}
+
+// errNotNumber is parseRubyInt's and parseRubyFloat's error with exception:
+// false, where no one reads it (a Ruby exception costs more than the parse).
+var errNotNumber = errors.New("not a number")
+
+func parseRubyInt(mrb *MrbState, raw string, base int, exc bool) (Value, error) {
+	bad := func() error {
+		if !exc {
+			return errNotNumber
+		}
+		return mrb.parseRubyIntErr(raw)
+	}
+	radix := base
+	switch {
+	case base == -1:
+		radix = 0
+	case base < 0:
+		radix = -base
+	}
+	badRadix := func() bool {
+		if radix == 1 || radix > 36 || radix < 0 {
+			mrb.Raisef(mrb.argumentError, "invalid radix %d", radix)
+			return true
+		}
+		return false
+	}
+	if raw == "" || strings.IndexByte(raw, 0) >= 0 {
+		if badRadix() {
+			return nilValue, nil
+		}
+		return nilValue, bad()
+	}
+	s := trimASCIISpace(raw)
+	if len(s) == 0 {
+		return nilValue, bad()
+	}
+	neg := false
+	switch s[0] {
+	case '+':
+		s = s[1:]
+	case '-':
+		neg = true
+		s = s[1:]
+	}
+	if len(s) == 0 {
+		return nilValue, bad()
+	}
+	if len(s) >= 2 && s[0] == '0' {
+		switch s[1] {
+		case 'x', 'X':
+			if base <= 0 || base == 16 {
+				radix = 16
+				s = s[2:]
+			}
+		case 'b', 'B':
+			if base <= 0 || base == 2 {
+				radix = 2
+				s = s[2:]
+			}
+		case 'o', 'O':
+			if base <= 0 || base == 8 {
+				radix = 8
+				s = s[2:]
+			}
+		case 'd', 'D':
+			if base <= 0 || base == 10 {
+				radix = 10
+				s = s[2:]
+			}
+		default:
+			if base <= 0 { // a negative base only when there is no prefix
+				radix = 8
+			}
+		}
+	}
+	if radix == 0 {
+		radix = 10
+	}
+	if badRadix() {
+		return nilValue, nil
+	}
+	if len(s) == 0 || !isDigitForBase(s[0], radix) || !isDigitForBase(s[len(s)-1], radix) {
+		return nilValue, bad()
+	}
+	hasUnderscore := false
+	prevUnder := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '_' {
+			if prevUnder {
+				return nilValue, bad()
+			}
+			hasUnderscore = true
+			prevUnder = true
+			continue
+		}
+		if !isDigitForBase(c, radix) {
+			return nilValue, bad()
+		}
+		prevUnder = false
+	}
+	clean := s
+	if hasUnderscore || neg {
+		var buf [64]byte
+		out := buf[:0]
+		if cap(out) < len(s)+1 {
+			out = make([]byte, 0, len(s)+1)
+		}
+		if neg {
+			out = append(out, '-')
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] != '_' {
+				out = append(out, s[i])
+			}
+		}
+		clean = string(out)
+	}
+	n, err := strconv.ParseInt(clean, radix, 64)
+	if err == nil {
+		return mrb.IntValue(n), nil
+	}
+	if errors.Is(err, strconv.ErrRange) {
+		if z, ok := new(big.Int).SetString(clean, radix); ok {
+			return mrb.bigValue(z), nil
+		}
+	}
+	return nilValue, bad()
+}
+
+func scanDigitsWithUnderscore(s string, i int, hex bool) (end int, digits int, hasUnder bool, ok bool) {
+	isDig := func(c byte) bool {
+		if c >= '0' && c <= '9' {
+			return true
+		}
+		return hex && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
+	}
+	if i >= len(s) || !isDig(s[i]) {
+		return i, 0, false, true
+	}
+	prevUnder := false
+	for i < len(s) {
+		c := s[i]
+		if c == '_' {
+			if prevUnder {
+				return i, digits, true, false
+			}
+			hasUnder = true
+			prevUnder = true
+			i++
+			continue
+		}
+		if !isDig(c) {
+			break
+		}
+		digits++
+		prevUnder = false
+		i++
+	}
+	if prevUnder {
+		return i, digits, hasUnder, false
+	}
+	return i, digits, hasUnder, true
+}
+
+func parseRubyFloat(mrb *MrbState, raw string, exc bool) (float64, error) {
+	if strings.IndexByte(raw, 0) >= 0 {
+		if !exc {
+			return 0, errNotNumber
+		}
+		return 0, mrb.errorf(mrb.argumentError, "string for Float contains null byte")
+	}
+	bad := func() (float64, error) {
+		if !exc {
+			return 0, errNotNumber
+		}
+		return 0, mrb.errorf(mrb.argumentError, "invalid value for Float(): %s", mrb.inspectString(mrb.StrNew(raw)))
+	}
+	s := trimASCIISpace(raw)
+	if len(s) == 0 {
+		return bad()
+	}
+	i := 0
+	if s[i] == '+' || s[i] == '-' {
+		i++
+	}
+	if i >= len(s) {
+		return bad()
+	}
+	isHex := i+1 < len(s) && s[i] == '0' && (s[i+1] == 'x' || s[i+1] == 'X')
+	if isHex {
+		i += 2
+	}
+	var intDigits, fracDigits, expDigits int
+	var u1, u2, u3, ok bool
+	i, intDigits, u1, ok = scanDigitsWithUnderscore(s, i, isHex)
+	if !ok {
+		return bad()
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		i, fracDigits, u2, ok = scanDigitsWithUnderscore(s, i, isHex)
+		if !ok {
+			return bad()
+		}
+	}
+	if intDigits == 0 && fracDigits == 0 {
+		return bad()
+	}
+	hasExp := false
+	if i < len(s) && ((isHex && (s[i] == 'p' || s[i] == 'P')) || (!isHex && (s[i] == 'e' || s[i] == 'E'))) {
+		hasExp = true
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		i, expDigits, u3, ok = scanDigitsWithUnderscore(s, i, false)
+		if !ok || expDigits == 0 {
+			return bad()
+		}
+	}
+	if i != len(s) {
+		return bad()
+	}
+	clean := s
+	if u1 || u2 || u3 || (isHex && !hasExp) {
+		var buf [64]byte
+		out := buf[:0]
+		if cap(out) < len(s)+2 {
+			out = make([]byte, 0, len(s)+2)
+		}
+		for j := 0; j < len(s); j++ {
+			if s[j] != '_' {
+				out = append(out, s[j])
+			}
+		}
+		if isHex && !hasExp {
+			out = append(out, 'p', '0')
+		}
+		clean = string(out)
+	}
+	f, err := strconv.ParseFloat(clean, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return bad()
+	}
+	return f, nil
 }

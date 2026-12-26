@@ -1,0 +1,27 @@
+[1, 0, 0]
+[1, 1, 1, 1, 1]
+[1, -1, 1, -1, 1]
+[1, -1, 1, -1]
+[(1/2), (1/8), (-1/8), 1, 1]
+40000001
+35000001
+ArgumentError: exponent is too large
+ArgumentError: exponent is too large
+ArgumentError: exponent is too large
+ArgumentError: exponent is too large
+ArgumentError: exponent is too large
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+[6, -4, 4, -8, 0]
+[0, 0, 0, 0]
+[0, -1, 0, -1]
+[0, -1, 0, -1]
+[2, 4, 16, 0]
+[-3, -2, -1, -1]
+[34359738368, 0, -34359738368, -1]
+RangeError: shift width too big
+RangeError: shift width too big
+RangeError: shift width too big
+RangeError: shift width too big
+RangeError: shift width too big
+900

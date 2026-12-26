@@ -188,7 +188,7 @@ func (mrb *MrbState) initDataClass() {
 		return members, values, nil
 	}
 	// == and eql?: the same class and members equal by op
-	equalBy := func(op string) MrbFuncV {
+	equalBy := func(op string, tag byte) MrbFuncV {
 		return func(mrb *MrbState, self Value) Value {
 			other := mrb.GetArgsFirst()
 			if other == self {
@@ -197,10 +197,10 @@ func (mrb *MrbState) initDataClass() {
 			if mrb.ObjClass(other) != mrb.ObjClass(self) {
 				return falseValue
 			}
-			if mrb.eqEnter(self, other) {
+			if mrb.pairEnter(tag, self, other) {
 				return trueValue
 			}
-			defer mrb.eqLeave()
+			defer mrb.pairLeave()
 			_, a, err := memberValues(mrb, self)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -221,18 +221,26 @@ func (mrb *MrbState) initDataClass() {
 			return trueValue
 		}
 	}
-	dataClass.DefineMethodV("==", equalBy("=="), ArgsReq(1))
-	dataClass.DefineMethodV("eql?", equalBy("eql?"), ArgsReq(1))
+	dataClass.DefineMethodV("==", equalBy("==", '='), ArgsReq(1))
+	dataClass.DefineMethodV("eql?", equalBy("eql?", 'e'), ArgsReq(1))
 	dataClass.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
 		_, values, err := memberValues(mrb, self)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if !mrb.c.hashEnter(self.basic()) {
-			return IntValue(int64(mrb.ObjClass(self).classID)) // the Data contains itself
+		entered, outer := mrb.c.hashEnter(self.basic())
+		if !entered {
+			return IntValue(0)
 		}
-		defer mrb.c.hashLeave()
-		return mrb.elemsHash(append([]Value{mrb.ObjClass(self).Value()}, values...), nil)
+		defer mrb.c.hashLeave(outer)
+		h, err := mrb.elemsHashUint64(append([]Value{mrb.ObjClass(self).Value()}, values...))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if mrb.c.hashCycle {
+			return IntValue(0)
+		}
+		return IntValue(int64(h))
 	}, ArgsNone())
 	inspect := func(mrb *MrbState, self Value) Value {
 		members, values, err := memberValues(mrb, self)

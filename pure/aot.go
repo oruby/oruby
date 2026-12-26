@@ -993,7 +993,7 @@ func (mrb *MrbState) aotScopeProcs(cx *AotCtx) *RProc {
 		sp := mrb.procAlloc(nil)
 		sp.upper = up
 		sp.tc = classes[i]
-		sp.flags |= procScope | procCref
+		sp.flags |= procScope | procCref | procNesting
 		up = sp
 	}
 	return up
