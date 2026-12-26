@@ -707,25 +707,14 @@ class StringIO
     return nil if @pos >= size
     return +"" if limit == 0
     start = @pos
-    paragraph = sep == ""
-    if paragraph
-      # skip leading newlines
-      start += 1 while start < size && @string.getbyte(start) == 10
-      return nil if start >= size
-      sep_used = "\n\n"
-    else
-      sep_used = sep
-    end
-    if sep_used.nil?
+    return __getparagraph(limit, chomp) if sep == ""
+    if sep.nil?
       stop = size
       sep_len = 0
     else
-      idx = @string.b.byteindex(sep_used.b, start)
+      idx = @string.b.byteindex(sep.b, start)
       if idx
-        stop = idx + sep_used.bytesize
-        if paragraph
-          stop += 1 while stop < size && @string.getbyte(stop) == 10
-        end
+        stop = idx + sep.bytesize
         sep_len = stop - idx
       else
         stop = size
@@ -733,32 +722,64 @@ class StringIO
       end
     end
     if limit && stop - start > limit
-      if __binary?
-        stop = start + limit
-      else
-        p = start
-        target = start + limit
-        while p < target && p < size
-          n = __char_len(p)
-          p += n > 0 ? n : 1
-        end
-        stop = p
-      end
+      stop = __limit_end(start, limit)
       sep_len = 0
     end
     line = @string.byteslice(start, stop - start)
     @pos = stop
     line.force_encoding(external_encoding) if external_encoding
-    if chomp
-      if paragraph
-        line = line.sub(/\n+\z/, "")
-      elsif sep_len > 0 && line.end_with?(sep_used)
-        line = line.byteslice(0, line.bytesize - sep_len)
-        line = line.chomp("\r") if sep_used == "\n"
-      elsif sep_used.nil?
-        # chomp only removes a trailing default separator for nil separator? no
+    if chomp && sep_len > 0 && line.end_with?(sep)
+      line = line.byteslice(0, line.bytesize - sep_len)
+      line = line.chomp("\r") if sep == "\n"
+    end
+    line
+  end
+
+  # where limit bytes from start end, the last character whole
+  def __limit_end(start, limit)
+    size = @string.bytesize
+    target = start + limit
+    return size if target >= size
+    return target if __binary?
+    while start < target
+      n = __char_len(start)
+      start += n > 0 ? n : 1
+    end
+    start > size ? size : start
+  end
+
+  # gets(""): the limit counts the newlines skipped before the paragraph, an
+  # empty line may be "\r\n", and a last paragraph without an empty line after
+  # it keeps its newline (chomp). Port of: stringio.c (strio_getline).
+  def __getparagraph(limit, chomp)
+    str = @string
+    stop = limit ? __limit_end(@pos, limit) : str.bytesize
+    start = @pos
+    start += 1 while start < stop && str.getbyte(start) == 10
+    return nil if start >= stop
+    last = nil # where the text of the paragraph ends
+    bytes = str.b
+    pos = start
+    while (nl = bytes.index("\n", pos)) && nl < stop
+      pos = nl + 1
+      while pos < stop
+        if str.getbyte(pos) == 10
+          pos += 1
+        elsif str.getbyte(pos) == 13 && pos + 1 < stop && str.getbyte(pos + 1) == 10
+          pos += 2
+        else
+          break
+        end
+        last ||= nl > start && str.getbyte(nl - 1) == 13 ? nl - 1 : nl
+      end
+      if last
+        stop = pos
+        break
       end
     end
+    line = str.byteslice(start, (chomp && last || stop) - start)
+    @pos = stop
+    line.force_encoding(external_encoding) if external_encoding
     line
   end
 
