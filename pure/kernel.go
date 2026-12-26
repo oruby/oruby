@@ -5,6 +5,7 @@ package pure
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -192,7 +193,7 @@ func (mrb *MrbState) initKernel() {
 			return v
 		}
 		if v.Type() == MrbTTFloat {
-			return IntValue(int64(v.Float()))
+			return mrb.floatToInt(v.Float())
 		}
 		if v.Type() == MrbTTString {
 			s := strings.TrimSpace(strings.ReplaceAll(v.String(), "_", ""))
@@ -203,13 +204,18 @@ func (mrb *MrbState) initKernel() {
 				return mrb.Raisef(mrb.argumentError, "invalid value for Integer(): %q", v.String())
 			}
 			n, err := strconv.ParseInt(s, base, 64)
+			if errors.Is(err, strconv.ErrRange) {
+				if z, ok := new(big.Int).SetString(s, base); ok {
+					return mrb.bigValue(z)
+				}
+			}
 			if err != nil {
 				if !exc {
 					return nilValue
 				}
 				return mrb.Raisef(mrb.argumentError, "invalid value for Integer(): %q", v.String())
 			}
-			return IntValue(n)
+			return mrb.IntValue(n)
 		}
 		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_int")); ok || err != nil {
 			if err != nil {
@@ -996,6 +1002,285 @@ func (mrb *MrbState) initKernel() {
 			return mrb.AryNewFromValues(h)
 		}
 		return mrb.AryNew()
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_alias__", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		scope, newName, oldName := args[0], args[1], args[2]
+		target := scope
+		if scope.Type() != MrbTTClass && scope.Type() != MrbTTModule && scope.Type() != MrbTTSClass {
+			target = mrb.ClassOf(scope).Value()
+		}
+		if _, err := mrb.Funcall(target, "alias_method", newName, oldName); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return nilValue
+	}, ArgsReq(3))
+	mrb.DefineClassMethodV(k, "__oruby_undef__", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		scope := args[0]
+		target := scope
+		if scope.Type() != MrbTTClass && scope.Type() != MrbTTModule && scope.Type() != MrbTTSClass {
+			target = mrb.ClassOf(scope).Value()
+		}
+		for _, n := range args[1:] {
+			if _, err := mrb.Funcall(target, "undef_method", n); err != nil {
+				return mrb.RaiseError(err)
+			}
+		}
+		return nilValue
+	}, ArgsReq(1)|ArgsRest())
+	mrb.DefineClassMethodV(k, "__oruby_ff__", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		id := args[0].Int()
+		exclusive := args[1].Truthy()
+		left, right := args[2], args[3]
+		if mrb.ffState == nil {
+			mrb.ffState = make(map[int64]bool)
+		}
+		if mrb.ffState[id] {
+			rv, err := mrb.Funcall(right, "call")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if rv.Truthy() {
+				mrb.ffState[id] = false
+			}
+			return trueValue
+		}
+		lv, err := mrb.Funcall(left, "call")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if lv.Truthy() {
+			mrb.ffState[id] = true
+			if !exclusive {
+				rv, err := mrb.Funcall(right, "call")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if rv.Truthy() {
+					mrb.ffState[id] = false
+				}
+			}
+			return trueValue
+		}
+		return falseValue
+	}, ArgsReq(4))
+	mrb.DefineClassMethodV(k, "__oruby_end__", func(mrb *MrbState, _ Value) Value {
+		id := mrb.GetArgsFirst().Int()
+		blk := mrb.GetArgsBlock()
+		if mrb.endSeen == nil {
+			mrb.endSeen = make(map[int64]bool)
+		}
+		if mrb.endSeen[id] {
+			return nilValue
+		}
+		mrb.endSeen[id] = true
+		if blk.Type() == MrbTTProc {
+			escapeValue(blk)
+			mrb.atExit = append(mrb.atExit, blk)
+		}
+		return nilValue
+	}, ArgsReq(1)|ArgsBlock())
+	mrb.DefineClassMethodV(k, "__oruby_cpath_or__", func(mrb *MrbState, _ Value) Value {
+		mod, name := mrb.GetArgs2()
+		blk := mrb.GetArgsBlock()
+		def, err := mrb.Funcall(mod, "const_defined?", name)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if def.Truthy() {
+			v, err := mrb.Funcall(mod, "const_get", name)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if v.Truthy() {
+				return v
+			}
+		}
+		val, err := mrb.Yield(blk)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		res, err := mrb.Funcall(mod, "const_set", name, val)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return res
+	}, ArgsReq(2)|ArgsBlock())
+	mrb.DefineClassMethodV(k, "__oruby_cpath_and__", func(mrb *MrbState, _ Value) Value {
+		mod, name := mrb.GetArgs2()
+		blk := mrb.GetArgsBlock()
+		v, err := mrb.Funcall(mod, "const_get", name)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !v.Truthy() {
+			return v
+		}
+		val, err := mrb.Yield(blk)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		res, err := mrb.Funcall(mod, "const_set", name, val)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return res
+	}, ArgsReq(2)|ArgsBlock())
+	mrb.DefineClassMethodV(k, "__oruby_cpath_op__", func(mrb *MrbState, _ Value) Value {
+		args := mrb.GetArgs()
+		mod, name, op := args[0], args[1], args[2]
+		blk := mrb.GetArgsBlock()
+		cur, err := mrb.Funcall(mod, "const_get", name)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		rhs, err := mrb.Yield(blk)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		opSym, ok := mrb.nameArg(op)
+		if !ok {
+			return nilValue
+		}
+		val, err := mrb.FuncallArgv(cur, opSym, []Value{rhs}, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		res, err := mrb.Funcall(mod, "const_set", name, val)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return res
+	}, ArgsReq(3)|ArgsBlock())
+	mrb.DefineClassMethodV(k, "__oruby_gv_readonly", func(mrb *MrbState, _ Value) Value {
+		name := mrb.GetArgsFirst().String()
+		exc := mrb.newExc(mrb.nameError, name+" is a read-only variable")
+		_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(mrb.Intern(name)))
+		return mrb.RaiseValue(exc)
+	}, ArgsReq(2))
+	mrb.DefineClassMethodV(k, "__oruby_class_base", func(mrb *MrbState, _ Value) Value {
+		base := mrb.GetArgsFirst()
+		if base.Type() == MrbTTClass || base.Type() == MrbTTModule || base.Type() == MrbTTSClass {
+			return base
+		}
+		shown, err := mrb.Inspect(base)
+		if err != nil {
+			shown = mrb.ClassName(mrb.ClassOf(base))
+		}
+		return mrb.Raisef(mrb.typeError, "%s is not a class/module", shown)
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_lambda_arg", func(mrb *MrbState, _ Value) Value {
+		x := mrb.GetArgsFirst()
+		if x.Type() == MrbTTProc && !x.proc().strict() {
+			return mrb.Raise(mrb.argumentError, "the lambda method requires a literal block")
+		}
+		return x
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_zsuper", func(mrb *MrbState, _ Value) Value {
+		if mrb.GetArgsFirst().Truthy() {
+			return mrb.Raise(mrb.runtimeError, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly.")
+		}
+		return mrb.Raise(mrb.noMethodError, "super called outside of method")
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_nomatch", func(mrb *MrbState, _ Value) Value {
+		v := mrb.GetArgsFirst()
+		shown, err := mrb.Inspect(v)
+		if err != nil {
+			shown = mrb.ClassName(mrb.ClassOf(v))
+		}
+		return mrb.Raise(mrb.ClassGet("NoMatchingPatternError"), shown)
+	}, ArgsReq(1))
+	mrb.DefineClassMethodV(k, "__oruby_nomatch_key", func(mrb *MrbState, _ Value) Value {
+		v, keys := mrb.GetArgs2()
+		shown, err := mrb.Inspect(v)
+		if err != nil {
+			shown = mrb.ClassName(mrb.ClassOf(v))
+		}
+		if !mrb.RespondTo(v, mrb.Intern("deconstruct_keys")) {
+			return mrb.Raisef(mrb.ClassGet("NoMatchingPatternError"), "%s: %s does not respond to #deconstruct_keys", shown, shown)
+		}
+		h, err := mrb.Funcall(v, "deconstruct_keys", keys)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if h.Type() == MrbTTHash && keys.Type() == MrbTTArray {
+			for _, key := range keys.ary().a {
+				if _, ok := h.hash().get(mrb, key); ok {
+					continue
+				}
+				ks, _ := mrb.Inspect(key)
+				exc := mrb.newExc(mrb.ClassGet("NoMatchingPatternKeyError"), fmt.Sprintf("%s: key not found: %s", shown, ks))
+				_ = mrb.SetIV(exc, "@matchee", h)
+				_ = mrb.SetIV(exc, "@key", key)
+				return mrb.RaiseValue(exc)
+			}
+		}
+		return mrb.Raise(mrb.ClassGet("NoMatchingPatternError"), shown)
+	}, ArgsReq(2))
+	mrb.DefineClassMethodV(k, "__oruby_parse_warn", func(mrb *MrbState, _ Value) Value {
+		verb := mrb.GVGet(mrb.Intern("$VERBOSE"))
+		if verb.IsNil() {
+			return nilValue
+		}
+		fileVal, warns := mrb.GetArgs2()
+		file := fileVal.String()
+		if warns.Type() == MrbTTArray {
+			for _, item := range warns.ary().a {
+				if item.Type() != MrbTTArray || len(item.ary().a) < 3 {
+					continue
+				}
+				row := item.ary().a
+				if row[1].Truthy() && !verb.Truthy() {
+					continue
+				}
+				msg := fmt.Sprintf("%s:%d: warning: %s", file, row[0].Int(), row[2].String())
+				if _, err := mrb.Funcall(mrb.topSelf, "warn", mrb.StrNew(msg)); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+		}
+		return nilValue
+	}, ArgsReq(2))
+	mrb.DefineClassMethodV(k, "__oruby_fwd", func(mrb *MrbState, _ Value) Value {
+		symVal := mrb.GetArgsFirst()
+		sym, ok := mrb.nameArg(symVal)
+		if !ok {
+			return nilValue
+		}
+		if ci := mrb.rubyCaller(); ci != nil && ci.proc != nil {
+			q := ci.proc
+			var env *REnv
+			onCaller := true
+			for q != nil && q.irep != nil {
+				for i, lv := range q.irep.Lv {
+					if lv == sym {
+						if onCaller {
+							if ci.base+i+1 < len(mrb.c.stack) {
+								return mrb.c.stack[ci.base+i+1]
+							}
+						} else if env != nil {
+							return env.get(i + 1)
+						}
+					}
+				}
+				if q.upper == nil || q.env == nil {
+					break
+				}
+				env = q.env
+				q = q.upper
+				onCaller = false
+			}
+		}
+		what := "block"
+		switch mrb.Name(sym) {
+		case "*":
+			what = "rest"
+		case "**":
+			what = "keyword rest"
+		}
+		return mrb.Raisef(mrb.syntaxError, "no anonymous %s parameter", what)
 	}, ArgsReq(1))
 	dy := mrb.Intern("__defined_yield?")
 	for _, c := range []*RClass{k, mrb.singletonClassOf(&k.RBasic)} {

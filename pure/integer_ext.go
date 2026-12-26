@@ -17,7 +17,7 @@ func (mrb *MrbState) initIntegerExt() {
 	bigOf := func(mrb *MrbState, v Value) (*big.Int, error) { return mrb.BigInt(v) }
 	norm := func(mrb *MrbState, z *big.Int) Value {
 		if z.IsInt64() {
-			return IntValue(z.Int64())
+			return mrb.IntValue(z.Int64())
 		}
 		return mrb.BigIntValue(z)
 	}

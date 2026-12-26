@@ -211,7 +211,7 @@ func (mrb *MrbState) floatToInt(f float64) Value {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return mrb.Raise(mrb.floatDomainError, FloatToS(f))
 	}
-	if f >= float64(fixnumMin) && f <= float64(fixnumMax) {
+	if f >= float64(fixnumMin) && f < -float64(fixnumMin) {
 		return IntValue(int64(f))
 	}
 	z, _ := new(big.Float).SetFloat64(f).Int(nil)

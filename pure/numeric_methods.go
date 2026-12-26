@@ -768,7 +768,7 @@ func intDiv(mrb *MrbState, self Value) Value {
 			return mrb.Raise(mrb.floatDomainError, "Infinity or NaN")
 		}
 		if q >= -9223372036854775808 && q < 9223372036854775808 {
-			return IntValue(int64(q))
+			return mrb.IntValue(int64(q))
 		}
 		bf, _ := new(big.Float).SetFloat64(q).Int(nil)
 		return mrb.bigValue(bf)

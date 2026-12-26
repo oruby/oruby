@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"math"
 	"math/big"
+	"runtime"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -44,6 +45,15 @@ func bigToUint64(bi *big.Int) uint64 {
 }
 
 const packPtrSize = int(unsafe.Sizeof(uintptr(0)))
+
+// packLongSize is C's sizeof(long): 8 on 64-bit Unix (LP64), 4 on Windows
+// (LLP64) and 32-bit platforms (ILP32).
+var packLongSize = func() int {
+	if packPtrSize == 8 && runtime.GOOS != "windows" {
+		return 8
+	}
+	return 4
+}()
 
 func packToFloat64(mrb *MrbState, v Value) (float64, error) {
 	if v.IsFloat() {
@@ -124,6 +134,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		// Parse modifiers (<, >, !, _)
 		le := nativeLittleEndian
 		explicitEndian := false
+		nativeSize := false
 		for i < len(fmtStr) {
 			m := fmtStr[i]
 			if m == '<' {
@@ -135,6 +146,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 				explicitEndian = true
 				i++
 			} else if m == '!' || m == '_' {
+				nativeSize = true
 				i++
 			} else {
 				break
@@ -242,7 +254,8 @@ func aryPack(mrb *MrbState, self Value) Value {
 			if star {
 				n = len(elems) - idx
 			}
-			var tmp [4]byte
+			long64 := (ch == 'l' || ch == 'L') && nativeSize && packLongSize == 8
+			var tmp [8]byte
 			for k := 0; k < n; k++ {
 				v, ok := nextElem()
 				if !ok {
@@ -252,8 +265,13 @@ func aryPack(mrb *MrbState, self Value) Value {
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
-				order.PutUint32(tmp[:], uint32(iv))
-				out = append(out, tmp[:]...)
+				if long64 {
+					order.PutUint64(tmp[:8], uint64(iv))
+					out = append(out, tmp[:8]...)
+				} else {
+					order.PutUint32(tmp[:4], uint32(iv))
+					out = append(out, tmp[:4]...)
+				}
 			}
 		case 'q', 'Q':
 			n := count
@@ -575,6 +593,7 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 
 		le := nativeLittleEndian
 		explicitEndian := false
+		nativeSize := false
 		for i < len(fmtStr) {
 			m := fmtStr[i]
 			if m == '<' {
@@ -586,6 +605,7 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 				explicitEndian = true
 				i++
 			} else if m == '!' || m == '_' {
+				nativeSize = true
 				i++
 			} else {
 				break
@@ -649,7 +669,7 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 			for k := 0; k < n; k++ {
 				if pos >= len(b) {
 					push(nilValue)
-					break
+					continue
 				}
 				if ch == 'c' {
 					push(IntValue(int64(int8(b[pos]))))
@@ -668,7 +688,11 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 			if star {
 				n = (len(b) - pos) / 2
 			}
-			for k := 0; k < n && pos+2 <= len(b); k++ {
+			for k := 0; k < n; k++ {
+				if pos+2 > len(b) {
+					push(nilValue)
+					continue
+				}
 				u := order.Uint16(b[pos : pos+2])
 				if ch == 's' {
 					push(IntValue(int64(int16(u))))
@@ -683,27 +707,53 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 			} else if ch == 'N' && !explicitEndian {
 				order = binary.BigEndian
 			}
+			long64 := (ch == 'l' || ch == 'L') && nativeSize && packLongSize == 8
+			elemSize := 4
+			if long64 {
+				elemSize = 8
+			}
 			n := count
 			if star {
-				n = (len(b) - pos) / 4
+				n = (len(b) - pos) / elemSize
 			}
-			for k := 0; k < n && pos+4 <= len(b); k++ {
-				u := order.Uint32(b[pos : pos+4])
-				if ch == 'i' || ch == 'l' {
-					push(IntValue(int64(int32(u))))
-				} else {
-					push(IntValue(int64(u)))
+			for k := 0; k < n; k++ {
+				if pos+elemSize > len(b) {
+					push(nilValue)
+					continue
 				}
-				pos += 4
+				if long64 {
+					u := order.Uint64(b[pos : pos+8])
+					if ch == 'l' {
+						push(mrb.IntValue(int64(u)))
+					} else {
+						push(mrb.Uint64Value(u))
+					}
+				} else {
+					u := order.Uint32(b[pos : pos+4])
+					if ch == 'i' || ch == 'l' {
+						push(IntValue(int64(int32(u))))
+					} else {
+						push(IntValue(int64(u)))
+					}
+				}
+				pos += elemSize
 			}
 		case 'q', 'Q':
 			n := count
 			if star {
 				n = (len(b) - pos) / 8
 			}
-			for k := 0; k < n && pos+8 <= len(b); k++ {
+			for k := 0; k < n; k++ {
+				if pos+8 > len(b) {
+					push(nilValue)
+					continue
+				}
 				u := order.Uint64(b[pos : pos+8])
-				push(IntValue(int64(u)))
+				if ch == 'q' {
+					push(mrb.IntValue(int64(u)))
+				} else {
+					push(mrb.Uint64Value(u))
+				}
 				pos += 8
 			}
 		case 'j', 'J':
@@ -726,7 +776,7 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 				} else {
 					u := order.Uint64(b[pos : pos+8])
 					if ch == 'j' {
-						push(IntValue(int64(u)))
+						push(mrb.IntValue(int64(u)))
 					} else {
 						push(mrb.Uint64Value(u))
 					}
@@ -743,7 +793,11 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 			if star {
 				n = (len(b) - pos) / 4
 			}
-			for k := 0; k < n && pos+4 <= len(b); k++ {
+			for k := 0; k < n; k++ {
+				if pos+4 > len(b) {
+					push(nilValue)
+					continue
+				}
 				u := order.Uint32(b[pos : pos+4])
 				push(FloatValue(float64(math.Float32frombits(u))))
 				pos += 4
@@ -758,7 +812,11 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 			if star {
 				n = (len(b) - pos) / 8
 			}
-			for k := 0; k < n && pos+8 <= len(b); k++ {
+			for k := 0; k < n; k++ {
+				if pos+8 > len(b) {
+					push(nilValue)
+					continue
+				}
 				u := order.Uint64(b[pos : pos+8])
 				push(FloatValue(math.Float64frombits(u)))
 				pos += 8

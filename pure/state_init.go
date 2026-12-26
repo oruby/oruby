@@ -75,7 +75,36 @@ func (mrb *MrbState) initCore() {
 	mrb.frozenError = mrb.DefineClass("FrozenError", mrb.runtimeError)
 	mrb.zeroDivError = mrb.DefineClass("ZeroDivisionError", mrb.standardError)
 	mrb.DefineClass("FiberError", mrb.standardError)
-	mrb.DefineClass("NoMatchingPatternError", mrb.standardError)
+	nmpe := mrb.DefineClass("NoMatchingPatternError", mrb.standardError)
+	nmpke := mrb.DefineClass("NoMatchingPatternKeyError", nmpe)
+	mrb.DefineMethodV(nmpke, "initialize", func(mrb *MrbState, self Value) Value {
+		args := mrb.positionalArgs()
+		kw := mrb.GetArgsKw()
+		if len(args) > 0 && !args[0].IsNil() && self.Type() == MrbTTException {
+			self.exc().mesg = args[0]
+		}
+		if kw.Type() == MrbTTHash {
+			if v, ok := kw.hash().get(mrb, SymbolValue(mrb.Intern("matchee"))); ok {
+				_ = mrb.SetIV(self, "@matchee", v)
+			}
+			if v, ok := kw.hash().get(mrb, SymbolValue(mrb.Intern("key"))); ok {
+				_ = mrb.SetIV(self, "@key", v)
+			}
+		}
+		return self
+	}, ArgsAny())
+	mrb.DefineMethodV(nmpke, "matchee", func(mrb *MrbState, self Value) Value {
+		if !mrb.IVDefined(self, mrb.Intern("@matchee")) {
+			return mrb.Raise(mrb.argumentError, "no matchee is available")
+		}
+		return mrb.GetIV(self, "@matchee")
+	}, ArgsNone())
+	mrb.DefineMethodV(nmpke, "key", func(mrb *MrbState, self Value) Value {
+		if !mrb.IVDefined(self, mrb.Intern("@key")) {
+			return mrb.Raise(mrb.argumentError, "no key is available")
+		}
+		return mrb.GetIV(self, "@key")
+	}, ArgsNone())
 	mrb.DefineClass("SystemStackError", mrb.exceptionClass)
 	mrb.initErrno()
 

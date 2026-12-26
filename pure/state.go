@@ -45,6 +45,9 @@ type MrbState struct {
 	autoloading map[autoloadKey]bool
 	// atExit are the at_exit handlers, in registration order (exit.go)
 	atExit []Value
+	// ffState tracks flip-flop sites (__oruby_ff__), endSeen tracks END { } sites (__oruby_end__)
+	ffState map[int64]bool
+	endSeen map[int64]bool
 	// finalizers are ObjectSpace.define_finalizer's procs and the object
 	// ids they get, run at exit after the at_exit handlers (exit.go)
 	finalizers   []Value
@@ -548,9 +551,9 @@ func (mrb *MrbState) Value(x any) Value {
 	case MrbSym:
 		return SymbolValue(v)
 	case int:
-		return IntValue(int64(v))
+		return mrb.IntValue(int64(v))
 	case int64:
-		return IntValue(v)
+		return mrb.IntValue(v)
 	case float64:
 		return FloatValue(v)
 	case string:
@@ -578,7 +581,7 @@ func (mrb *MrbState) Value(x any) Value {
 	case []int:
 		vals := make([]Value, len(v))
 		for i, n := range v {
-			vals[i] = IntValue(int64(n))
+			vals[i] = mrb.IntValue(int64(n))
 		}
 		return mrb.aryValue(vals)
 	case []string:

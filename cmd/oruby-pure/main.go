@@ -204,6 +204,108 @@ func (o *options) parseLong(arg string) error {
 	}
 }
 
+// parseShebang reads Ruby switches from a #!...ruby line, matching MRI's
+// moreswitches behaviour (e.g. `#!ruby -w`, `#!/usr/bin/env ruby -w`, and
+// after `-x`).
+func (o *options) parseShebang(line []byte) error {
+	line = bytes.TrimRight(line, "\r\n")
+	if !bytes.HasPrefix(line, []byte("#!")) {
+		return nil
+	}
+	idx := bytes.Index(line[2:], []byte("ruby"))
+	if idx < 0 {
+		return nil
+	}
+	rest := string(line[2+idx+4:])
+	// Skip the remainder of the token containing "ruby" (e.g. oruby-pure, ruby4.1).
+	j := 0
+	for j < len(rest) && rest[j] != ' ' && rest[j] != '\t' {
+		j++
+	}
+	tokens := strings.Fields(rest[j:])
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "--" || len(tok) < 2 || tok[0] != '-' {
+			break
+		}
+		if tok[1] == '-' {
+			switch tok {
+			case "--disable-gems", "--disable=gems":
+				continue
+			default:
+				return fmt.Errorf("invalid option %s", tok)
+			}
+		}
+		s := tok[1:]
+		next := func(rem string) (string, bool) {
+			if rem != "" {
+				return rem, true
+			}
+			if i+1 < len(tokens) {
+				i++
+				return tokens[i], true
+			}
+			return "", false
+		}
+	cluster:
+		for len(s) > 0 {
+			c := s[0]
+			s = s[1:]
+			switch c {
+			case 'a':
+				o.dashA = true
+			case 'c':
+				o.checkSyntax = true
+			case 'd':
+				o.debug = true
+				o.verbose = 2
+			case 'l':
+				o.dashL = true
+			case 'n':
+				o.dashN = true
+			case 'p':
+				o.dashP = true
+			case 'v':
+				o.verbose = 2
+			case 'w':
+				o.verbose = 2
+			case 'W':
+				switch s {
+				case "", "2":
+					o.verbose = 2
+				case "0":
+					o.verbose = 0
+				case "1":
+					o.verbose = 1
+				default:
+					return fmt.Errorf("invalid option -W%s", s)
+				}
+				break cluster
+			case 'I':
+				if v, ok := next(s); ok {
+					wd, wdErr := os.Getwd()
+					for _, entry := range filepath.SplitList(v) {
+						if entry == "" {
+							continue
+						}
+						if !filepath.IsAbs(entry) && wdErr == nil {
+							entry = filepath.Join(wd, entry)
+						}
+						o.incs = append(o.incs, filepath.ToSlash(entry))
+					}
+				}
+				break cluster
+			case 'e', 'r', 'C', 'x':
+				// MRI ignores these on the #! line (script is already chosen).
+				break cluster
+			default:
+				return fmt.Errorf("invalid option -%c", c)
+			}
+		}
+	}
+	return nil
+}
+
 func findEvalCompiler() (string, error) {
 	if p := os.Getenv("ORUBY_EVAL_COMPILER"); p != "" {
 		if !strings.ContainsRune(p, filepath.Separator) {
@@ -544,6 +646,9 @@ func run() int {
 			}
 			src = stripped
 			strippedStart = startOff
+		}
+		if err := o.parseShebang(firstLine(origSrc[strippedStart:])); err != nil {
+			fatal("RuntimeError", "%s", err.Error())
 		}
 	}
 

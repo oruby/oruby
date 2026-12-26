@@ -753,7 +753,7 @@ func (mrb *MrbState) initString() {
 		}
 		digits := sign + strings.ReplaceAll(s[:i], "_", "")
 		if n, err := strconv.ParseInt(digits, 16, 64); err == nil {
-			return IntValue(n)
+			return mrb.IntValue(n)
 		}
 		if n, ok := new(big.Int).SetString(digits, 16); ok {
 			return mrb.bigValue(n)
