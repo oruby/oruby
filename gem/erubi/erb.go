@@ -1,9 +1,10 @@
+//go:build !oruby_pure
+
 package erubi
 
 import (
 	_ "embed"
 	"regexp"
-	"strings"
 
 	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/rt"
@@ -53,9 +54,7 @@ func init() {
 		//erubi.DefineMethod("result_with_hash", erbResultWithHash, mrb.Args);
 		//erubi.DefineMethod("run", erbRun, mrb.Args);
 		//erubi.DefineMethod("set_eoutvar", erbsetEoutvar, mrb.Args);
-		escMod := mrb.DefineModuleUnder(erb, "Escape")
-		escMod.DefineModuleFunction("html_escape", erbHTMLEscape, mrb.ArgsReq(1))
-		escMod.DefineModuleFunction("__url_encode", erbURLEncode, mrb.ArgsReq(1))
+		defineERBEscape(mrb, erb)
 		rb.LoadRuby(mrb, "erb.rb", erbRuby)
 		return nil
 	})
@@ -63,69 +62,11 @@ func init() {
 	rt.GemAlias("erb/util", "erb")
 }
 
-func erbURLEncode(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
-	arg := mrb.GetArgsFirst()
-	var s string
-	if arg.IsString() {
-		s = arg.String()
-	} else {
-		sv, err := rt.Funcall(mrb, arg, "to_s")
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		s = sv.String()
-	}
-	const hex = "0123456789ABCDEF"
-	var b strings.Builder
-	b.Grow(len(s) + 16)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '-' || c == '.' || c == '_' || c == '~' {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte('%')
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&0x0F])
-		}
-	}
-	return mrb.StrNew(b.String())
-}
-
-func erbHTMLEscape(mrb *rt.MrbState, _ rt.Value) rt.MrbValue {
-	arg := mrb.GetArgsFirst()
-	var s string
-	if arg.IsString() {
-		s = arg.String()
-	} else {
-		sv, err := rt.Funcall(mrb, arg, "to_s")
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		s = sv.String()
-	}
-	if !strings.ContainsAny(s, `&<>"'`) {
-		return mrb.StrNew(s)
-	}
-	var b strings.Builder
-	b.Grow(len(s) + 16)
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '&':
-			b.WriteString("&amp;")
-		case '<':
-			b.WriteString("&lt;")
-		case '>':
-			b.WriteString("&gt;")
-		case '"':
-			b.WriteString("&quot;")
-		case '\'':
-			b.WriteString("&#39;")
-		default:
-			b.WriteByte(s[i])
-		}
-	}
-	return mrb.StrNew(b.String())
+// initErubiERB gives require "erubi" alone an ERB.
+func initErubiERB(mrb *rt.MrbState) {
+	erb := mrb.DefineClass("ERB", mrb.ObjectClass())
+	erb.DefineClassMethod("version", erbVersion, mrb.ArgsNone())
+	erb.DefineMethod("initialize", erbInit, mrb.ArgsArg(1, 3))
 }
 
 func erbVersion(mrb *rt.MrbState, self rt.Value) rt.MrbValue {

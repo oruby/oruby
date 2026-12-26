@@ -2108,6 +2108,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "imaginary");
   (void)mrb_intern_lit(mrb, "immediate");
   (void)mrb_intern_lit(mrb, "in");
+  (void)mrb_intern_lit(mrb, "include");
   (void)mrb_intern_lit(mrb, "include?");
   (void)mrb_intern_lit(mrb, "included");
   (void)mrb_intern_lit(mrb, "increment");

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,7 +67,7 @@ func secureBytesPure(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
 	}
 	n := size.Int()
 	if n < 0 {
-		return mrb.Raise(mrb.EArgumentError(), "negative string size")
+		return mrb.Raise(mrb.EArgumentError(), "negative string size (or size too big)")
 	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
@@ -264,28 +263,8 @@ func init() {
 	})
 	pure.LazyGem("cgi/escape", func(mrb *pure.MrbState) any {
 		cgi := mrb.DefineClass("CGI", mrb.ObjectClass())
-		cgi.DefineClassMethod("__escape", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			s, plus := mrb.GetArgs2()
-			if plus.Truthy() {
-				return mrb.StringValue(url.QueryEscape(s.String()))
-			}
-			return mrb.StringValue(url.PathEscape(s.String()))
-		}, mrb.ArgsReq(2))
-		cgi.DefineClassMethod("__unescape", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-			s, plus := mrb.GetArgs2()
-			if plus.Truthy() {
-				out, err := url.QueryUnescape(s.String())
-				if err != nil {
-					return s
-				}
-				return mrb.StringValue(out)
-			}
-			out, err := url.PathUnescape(s.String())
-			if err != nil {
-				return s
-			}
-			return mrb.StringValue(out)
-		}, mrb.ArgsReq(2))
+		cgi.DefineClassMethod("__escape", cgiEscape, mrb.ArgsReq(2))
+		cgi.DefineClassMethod("__unescape", cgiUnescape, mrb.ArgsReq(2))
 		cgi.DefineClassMethod("__escape_html", cgiEscapeHTML, mrb.ArgsReq(1))
 		cgi.DefineClassMethod("__unescape_html", cgiUnescapeHTML, mrb.ArgsReq(1))
 		cgi.DefineClassMethod("__oruby_accept_charset", func(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {

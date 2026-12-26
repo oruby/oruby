@@ -2243,6 +2243,7 @@ const (
 	Sym_imaginary                               MrbSym = C.MRB_SYM__imaginary                               // "imaginary"
 	Sym_immediate                               MrbSym = C.MRB_SYM__immediate                               // "immediate"
 	Sym_in                                      MrbSym = C.MRB_SYM__in                                      // "in"
+	Sym_include                                 MrbSym = C.MRB_SYM__include                                 // "include"
 	Sym_included                                MrbSym = C.MRB_SYM__included                                // "included"
 	Sym_increment                               MrbSym = C.MRB_SYM__increment                               // "increment"
 	Sym_indent                                  MrbSym = C.MRB_SYM__indent                                  // "indent"

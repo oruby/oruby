@@ -4,10 +4,8 @@ package stdlib
 
 import (
 	"math/big"
-	"strings"
 
 	"github.com/oruby/oruby"
-	"github.com/oruby/oruby/gem/rb"
 )
 
 // pure Ruby libraries (ruby/<name>.rb), loaded on require
@@ -92,66 +90,4 @@ func probablyPrime(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
 		return oruby.False
 	}
 	return mrb.BoolValue(n.ProbablyPrime(20))
-}
-
-// CGI.__escape(str, space_as_plus)
-func cgiEscape(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
-	a := mrb.GetArgs().Slice()
-	s, err := rb.Str(mrb, a[0])
-	if err != nil {
-		return rb.TypeError(mrb, err)
-	}
-	var b strings.Builder
-	const hex = "0123456789ABCDEF"
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '.', c == '_', c == '~':
-			b.WriteByte(c)
-		case c == ' ' && a[1].Bool():
-			b.WriteByte('+')
-		default:
-			b.WriteByte('%')
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&15])
-		}
-	}
-	return mrb.StrNew(b.String())
-}
-
-// CGI.__unescape(str, plus_as_space)
-func cgiUnescape(mrb *oruby.MrbState, _ oruby.Value) oruby.MrbValue {
-	a := mrb.GetArgs().Slice()
-	s, err := rb.Str(mrb, a[0])
-	if err != nil {
-		return rb.TypeError(mrb, err)
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '+' && a[1].Bool():
-			b.WriteByte(' ')
-		case c == '%' && i+2 < len(s) && ishex(s[i+1]) && ishex(s[i+2]):
-			b.WriteByte(unhex(s[i+1])<<4 | unhex(s[i+2]))
-			i += 2
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return mrb.StrNew(b.String())
-}
-
-func ishex(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
-}
-
-func unhex(c byte) byte {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0'
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10
-	}
-	return c - 'A' + 10
 }
