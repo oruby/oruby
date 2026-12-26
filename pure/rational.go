@@ -332,9 +332,12 @@ func (mrb *MrbState) initRational() {
 		return mrb.bigValue(q)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(rc, "coerce", func(mrb *MrbState, self Value) Value {
+		if o := mrb.GetArgsFirst(); o.IsFloat() {
+			return mrb.AryNewFromValues(o, FloatValue(mrb.ratFloat(self)))
+		}
 		other, ok := mrb.toRat(mrb.GetArgsFirst())
 		if !ok {
-			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(mrb.GetArgsFirst()))
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.ClassName(mrb.ObjClass(mrb.GetArgsFirst())))
 		}
 		return mrb.AryNewFromValues(mrb.rationalValue(other), self)
 	}, ArgsReq(1))

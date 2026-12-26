@@ -712,6 +712,9 @@ func (mrb *MrbState) initString() {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
+			if !bv.IsInt() {
+				return mrb.Raise(mrb.rangeError, "bignum too big to convert into 'long'")
+			}
 			base = bv.Int64()
 			if base < 0 || base == 1 || base > 36 {
 				return mrb.Raisef(mrb.argumentError, "invalid radix %d", base)

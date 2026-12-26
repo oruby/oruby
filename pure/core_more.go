@@ -314,13 +314,57 @@ func (mrb *MrbState) initRationalMore() {
 		return mrb.rationalValue(ratNear(self.rat().r, e))
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(rc, "fdiv", func(mrb *MrbState, self Value) Value {
-		f, _ := self.rat().r.Float64()
-		v, err := mrb.Funcall(FloatValue(f), "/", mrb.GetArgsFirst())
-		if err != nil {
-			return mrb.RaiseError(err)
+		x, arg := self.rat().r, mrb.GetArgsFirst()
+		y, ok := mrb.toRat(arg)
+		if arg.Type() == MrbTTFloat || ok && y.Sign() == 0 {
+			f, _ := x.Float64()
+			d := 0.0
+			if arg.Type() == MrbTTFloat {
+				d = arg.Float()
+			}
+			return FloatValue(f / d)
 		}
-		return v
+		if !ok {
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(arg))
+		}
+		f, _ := new(big.Rat).Quo(x, y).Float64()
+		return FloatValue(f)
 	}, ArgsReq(1))
+	// divmod, % and remainder: of a Rational, or of Floats with a Float
+	for _, op := range []string{"divmod", "%", "modulo", "remainder"} {
+		mrb.DefineMethodV(rc, op, func(mrb *MrbState, self Value) Value {
+			x, arg := self.rat().r, mrb.GetArgsFirst()
+			if arg.Type() == MrbTTFloat {
+				if arg.Float() == 0 {
+					return mrb.Raise(mrb.zeroDivError, "divided by 0")
+				}
+				f, _ := x.Float64()
+				v, err := mrb.Funcall(FloatValue(f), op, arg)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			}
+			y, ok := mrb.toRat(arg)
+			if !ok {
+				return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(arg))
+			}
+			if y.Sign() == 0 {
+				return mrb.Raise(mrb.zeroDivError, "divided by 0")
+			}
+			mode := "floor"
+			if op == "remainder" {
+				mode = "truncate"
+			}
+			q := ratRound(new(big.Rat).Quo(x, y), mode)
+			rest := new(big.Rat).SetInt(q)
+			rest.Sub(x, rest.Mul(rest, y))
+			if op == "divmod" {
+				return mrb.AryNewFromValues(mrb.bigValue(q), mrb.rationalValue(rest))
+			}
+			return mrb.rationalValue(rest)
+		}, ArgsReq(1))
+	}
 	mrb.DefineMethodV(rc, "**", func(mrb *MrbState, self Value) Value {
 		x, y := self.rat().r, mrb.GetArgsFirst()
 		var n *big.Int
@@ -330,6 +374,12 @@ func (mrb *MrbState) initRationalMore() {
 		case MrbTTRational:
 			if y.rat().r.IsInt() {
 				n = y.rat().r.Num()
+			}
+			if x.Sign() == 0 && n == nil {
+				if y.rat().r.Sign() < 0 {
+					return mrb.Raise(mrb.zeroDivError, "divided by 0")
+				}
+				return mrb.rationalValue(new(big.Rat))
 			}
 		case MrbTTFloat:
 		default:
@@ -365,7 +415,7 @@ func (mrb *MrbState) initRationalMore() {
 			}
 			return mrb.rationalValue(big.NewRat(1, 1))
 		case !n.IsInt64() || abs64(n.Int64()) > 1<<25:
-			return mrb.Raise(mrb.argumentError, "Number is too big")
+			return mrb.Raise(mrb.argumentError, "exponent is too large")
 		}
 		e := big.NewInt(abs64(n.Int64()))
 		num, den := new(big.Int).Exp(x.Num(), e, nil), new(big.Int).Exp(x.Denom(), e, nil)

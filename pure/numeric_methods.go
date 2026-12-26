@@ -306,7 +306,7 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(fc, "%", func(mrb *MrbState, self Value) Value {
 		y, err := mrb.floatArg(mrb.GetArgsFirst())
 		if err != nil {
-			return mrb.RaiseError(err)
+			return mrb.coerceOp(self, mrb.GetArgsFirst(), "%", "Float")
 		}
 		return mrb.floatMod(self.Float(), y)
 	}, ArgsReq(1))
@@ -331,7 +331,23 @@ func (mrb *MrbState) initNumeric() {
 		case MrbTTFloat, MrbTTInteger, MrbTTBigInt:
 			return mrb.floatDivmod(self.Float(), numToF(y))
 		}
-		return mrb.Raisef(mrb.typeError, "%s can't be coerced into Float", mrb.typeNameForError(y))
+		return mrb.coerceOp(self, y, "divmod", "Float")
+	}, ArgsReq(1))
+	mrb.DefineMethodV(fc, "div", func(mrb *MrbState, self Value) Value {
+		y := mrb.GetArgsFirst()
+		switch y.Type() {
+		case MrbTTFloat, MrbTTInteger, MrbTTBigInt, MrbTTRational:
+			f, _ := mrb.floatArg(y)
+			if f == 0 {
+				return mrb.Raise(mrb.zeroDivError, "divided by 0")
+			}
+			v, err := mrb.Funcall(FloatValue(self.Float()/f), "floor")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		return mrb.coerceOp(self, y, "div", "Float")
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ic, "digits", intDigits, ArgsOpt(1))
 	mrb.ConstSet(fc, mrb.Intern("INFINITY"), FloatValue(math.Inf(1)))
@@ -414,7 +430,7 @@ func intMod(mrb *MrbState, self Value) Value {
 	}
 	yb := toBig(y)
 	if yb == nil {
-		return mrb.Raise(mrb.typeError, "Integer can't be coerced")
+		return mrb.coerceOp(self, y, "%", "Integer")
 	}
 	if yb.Sign() == 0 {
 		return mrb.Raise(mrb.zeroDivError, "divided by 0")
@@ -435,7 +451,7 @@ func intDivmod(mrb *MrbState, self Value) Value {
 		return mrb.floatDivmod(numToF(self), y.Float())
 	case MrbTTInteger, MrbTTBigInt:
 	default:
-		return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(y))
+		return mrb.coerceOp(self, y, "divmod", "Integer")
 	}
 	if self.IsInt() && y.IsInt() && !(self.Int() == fixnumMin && y.Int() == -1) {
 		a, b := self.Int(), y.Int()
@@ -565,6 +581,15 @@ func intPow(mrb *MrbState, self Value) Value {
 	switch y.Type() {
 	case MrbTTFloat:
 		return mrb.floatPow(numToF(self), y.Float())
+	case MrbTTBigInt:
+		if e := toBig(y); self.IsInt() && e.Sign() > 0 {
+			switch n := self.Int(); {
+			case n == 0 || n == 1 || n == -1 && e.Bit(0) == 1:
+				return self
+			case n == -1:
+				return IntValue(1)
+			}
+		}
 	case MrbTTInteger:
 		e := y.Int()
 		if e < 0 { // a Rational
@@ -622,7 +647,14 @@ func intBitop(op byte) MrbFuncV {
 func intToS(mrb *MrbState, self Value) Value {
 	base := 10
 	if a := mrb.GetArgs(); len(a) > 0 {
-		base = int(a[0].Int())
+		v, err := mrb.convertType(a[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if !v.IsInt() {
+			return mrb.Raise(mrb.rangeError, "bignum too big to convert into 'long'")
+		}
+		base = int(v.Int())
 		if base < 2 || base > 36 {
 			return mrb.Raisef(mrb.argumentError, "invalid radix %d", base)
 		}
@@ -746,7 +778,23 @@ func intDiv(mrb *MrbState, self Value) Value {
 		}
 		return mrb.bigValue(q)
 	}
-	return mrb.Raisef(mrb.typeError, "%s can't be coerced into Integer", mrb.typeNameForError(o))
+	return mrb.coerceOp(self, o, "div", "Integer")
+}
+
+// coerceOp is x op y for a y that x's class (into) does not know: y's coerce
+// has the pair to do it with (rb_num_coerce_bin).
+func (mrb *MrbState) coerceOp(x, y Value, op, into string) Value {
+	a, b, ok, err := mrb.numCoerce(x, y)
+	if err == nil && !ok {
+		return mrb.Raisef(mrb.typeError, "%s can't be coerced into %s", mrb.typeNameForError(y), into)
+	}
+	if err == nil {
+		a, err = mrb.Funcall(a, op, b)
+	}
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	return a
 }
 
 // numCoerce is do_coerce without raising: y.coerce(x) as the pair [a, b],

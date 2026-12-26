@@ -172,7 +172,11 @@ func (mrb *MrbState) initIntegerExt() {
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(ic, "remainder", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
-		if o.Type() != MrbTTInteger && o.Type() != MrbTTBigInt {
+		switch o.Type() {
+		case MrbTTInteger, MrbTTBigInt:
+		default:
+			return mrb.coerceOp(self, o, "remainder", "Integer")
+		case MrbTTFloat:
 			v, err := mrb.Funcall(FloatValue(numToF(self)), "remainder", o)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -187,6 +191,11 @@ func (mrb *MrbState) initIntegerExt() {
 		return norm(mrb, new(big.Int).Rem(z, ob))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ic, "fdiv", func(mrb *MrbState, self Value) Value {
+		switch o := mrb.GetArgsFirst(); o.Type() {
+		case MrbTTInteger, MrbTTBigInt, MrbTTFloat:
+		default:
+			return mrb.coerceOp(self, o, "fdiv", "Integer")
+		}
 		v, err := mrb.Funcall(FloatValue(numToF(self)), "/", mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -198,7 +207,10 @@ func (mrb *MrbState) initIntegerExt() {
 		if o.Type() == MrbTTInteger || o.Type() == MrbTTBigInt {
 			return mrb.aryValue([]Value{o, self})
 		}
-		f, err := mrb.Funcall(o, "to_f")
+		if o.IsNil() {
+			return mrb.Raise(mrb.typeError, "can't convert nil into Float")
+		}
+		f, err := mrb.Funcall(mrb.kernelModule.Value(), "Float", o)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
