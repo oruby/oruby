@@ -158,30 +158,41 @@ module Comparable
     c > 0
   end
 
-  def __cmp_failed(other)
+  def __cmp_failed(other, what = self)
     desc = case other
     when nil, true, false, Symbol, Integer, Float then other.inspect
     else other.class
     end
-    raise ArgumentError, "comparison of #{self.class} with #{desc} failed: comparator returned nil"
+    raise ArgumentError, "comparison of #{what.class} with #{desc} failed: comparator returned nil"
   end
 
   def ==(other)
     return true if equal?(other)
     c = self <=> other
-    c.nil? ? false : c == 0
+    return false if c.nil?
+    # as rb_cmpint: a result that is no Integer is compared with 0
+    Integer === c ? c == 0 : !(c > 0 || c < 0)
+  end
+
+  def between?(min, max)
+    c = self <=> min
+    __cmp_failed(min) if c.nil?
+    return false if c < 0
+    c = self <=> max
+    __cmp_failed(max) if c.nil?
+    c <= 0
   end
 
   def clamp(min, max = (range = true; nil))
     if range
-      raise TypeError, "wrong argument type #{min.class} (expected Range)" unless Range === min
+      raise TypeError, "wrong argument type #{min.nil? || min == true || min == false ? min.inspect : min.class} (expected Range)" unless Range === min
       max = min.end
       raise ArgumentError, "cannot clamp with an exclusive range" if !max.nil? && min.exclude_end?
       min = min.begin
     end
     if !min.nil? && !max.nil?
       c = min <=> max
-      raise ArgumentError, "comparison of #{min.class} with #{max.class} failed" if c.nil?
+      __cmp_failed(max, min) if c.nil?
       raise ArgumentError, "min argument must be less than or equal to max argument" if c > 0
     end
     unless min.nil?
@@ -435,26 +446,6 @@ module Kernel
   end
 end
 
-class Enumerator::Lazy
-  def with_index(offset = 0, &block)
-    offset = offset.nil? ? 0 : Integer.__ensure(offset)
-    src = self
-    Enumerator.new do |y|
-      n = offset - 1
-      src.each do |*v|
-        v = v.__svalue
-        n += 1
-        if block
-          block.call(v, n)
-          y << v
-        else
-          y.yield(v, n)
-        end
-      end
-    end.lazy
-  end
-end
-
 class Thread
   def fetch(key, *default)
     return self[key] if key?(key)
@@ -502,4 +493,40 @@ class String
     end
     nil
   end
+end
+
+class NoMethodError
+  def initialize(message = nil, name = nil, args = nil, private_call = false, **opts)
+    @args = args
+    @private_call = private_call
+    super(message, name, **opts)
+  end
+
+  def private_call? = @private_call ? true : false
+end
+
+class Proc
+  def <<(other)
+    raise TypeError, "callable object is expected" unless other.respond_to?(:call)
+    ->(*args, **opts, &block) { call(other.call(*args, **opts, &block)) }
+  end
+
+  def >>(other)
+    raise TypeError, "callable object is expected" unless other.respond_to?(:call)
+    ->(*args, **opts, &block) { other.call(call(*args, **opts, &block)) }
+  end
+end
+
+# the methods of Enumerable that give an Enumerator give a Lazy here
+class Enumerator::Lazy
+  def each_slice(n, &block) = block ? super : super.lazy
+  def each_cons(n, &block) = block ? super : super.lazy
+  def each_entry(*args, &block) = block ? super : super.lazy
+  def each_with_object(memo, &block) = block ? super : super.lazy
+  def with_object(memo, &block) = block ? each_with_object(memo, &block) : super.lazy
+  def chunk(&block) = super.lazy
+  def chunk_while(&block) = super.lazy
+  def slice_when(&block) = super.lazy
+  def slice_before(*args, &block) = super.lazy
+  def slice_after(*args, &block) = super.lazy
 end

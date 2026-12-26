@@ -1,6 +1,9 @@
 package pure
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 func (mrb *MrbState) initStruct() {
 	sc := mrb.DefineClass("Struct", mrb.objectClass)
@@ -86,6 +89,9 @@ func (mrb *MrbState) initStruct() {
 		memberVals := make([]Value, 0, len(args)-start)
 		for _, a := range args[start:] {
 			sym := mrb.symArg(a)
+			if slices.Contains(members, sym) {
+				return mrb.Raisef(mrb.argumentError, "duplicate member: %s", mrb.Name(sym))
+			}
 			members = append(members, sym)
 			memberVals = append(memberVals, SymbolValue(sym))
 		}
@@ -98,6 +104,7 @@ func (mrb *MrbState) initStruct() {
 		}
 		sub := mrb.newClass(parent)
 		mrb.DefineMethodRaw(mrb.singletonClassOf(&sub.RBasic), mrb.Intern("new"), Method{Func: classNew, Aspec: ArgsAny(), special: methodClassNew, flags: methodFlagNeedsFrame})
+		mrb.DefineMethodRaw(mrb.singletonClassOf(&sub.RBasic), mrb.Intern("[]"), Method{Func: classNew, Aspec: ArgsAny(), flags: methodFlagNeedsFrame})
 		if className != "" {
 			mrb.ConstSet(parent, mrb.Intern(className), sub.Value())
 		}
@@ -113,7 +120,9 @@ func (mrb *MrbState) initStruct() {
 			}, ArgsNone())
 			sub.DefineMethodV(name+"=", func(mrb *MrbState, self Value) Value {
 				v := mrb.GetArgsFirst()
-				_ = mrb.IVSet(self, s, v)
+				if err := mrb.IVSet(self, s, v); err != nil {
+					return mrb.RaiseError(err)
+				}
 				return v
 			}, ArgsReq(1))
 		}
@@ -178,6 +187,16 @@ func (mrb *MrbState) structIndex(self, k Value) (MrbSym, bool) {
 		mrb.Raisef(mrb.nameError, "no member '%s' in struct", mrb.Name(sym))
 	}
 	return 0, false
+}
+
+// structOffset is the member at an Integer offset (or one to_int gives).
+func (mrb *MrbState) structOffset(self, k Value) (MrbSym, bool) {
+	iv, err := mrb.convertType(k, MrbTTInteger, "Integer", "to_int")
+	if err != nil {
+		mrb.RaiseError(err)
+		return 0, false
+	}
+	return mrb.structIndex(self, iv)
 }
 
 func (mrb *MrbState) structValues(self Value) []Value {
@@ -297,6 +316,10 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 			if mrb.ObjClass(self) != mrb.ObjClass(other) {
 				return FalseValue()
 			}
+			if mrb.eqEnter(self, other) {
+				return TrueValue()
+			}
+			defer mrb.eqLeave()
 			a, b := mrb.structValues(self), mrb.structValues(other)
 			for i := range a {
 				eq, err := mrb.Funcall(a[i], op, b[i])
@@ -313,6 +336,10 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 	sc.DefineMethodV("==", equal("=="), ArgsReq(1))
 	sc.DefineMethodV("eql?", equal("eql?"), ArgsReq(1))
 	sc.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
+		if !mrb.c.hashEnter(self.basic()) {
+			return IntValue(int64(mrb.ObjClass(self).classID)) // the struct contains itself
+		}
+		defer mrb.c.hashLeave()
 		v, err := mrb.Funcall(mrb.aryValue(append([]Value{mrb.ObjClass(self).Value()}, mrb.structValues(self)...)), "hash")
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -321,11 +348,32 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 	}, ArgsNone())
 	sc.DefineMethodV("values_at", func(mrb *MrbState, self Value) Value {
 		vals := mrb.structValues(self)
-		v, err := mrb.FuncallArgv(mrb.AryNewFrom(vals), mrb.Intern("values_at"), mrb.GetArgs(), nil)
-		if err != nil {
-			return mrb.RaiseError(err)
+		var out []Value
+		for _, a := range mrb.GetArgs() {
+			if a.Type() != MrbTTRange {
+				sym, ok := mrb.structOffset(self, a)
+				if !ok {
+					return nilValue
+				}
+				out = append(out, mrb.IVGet(self, sym))
+				continue
+			}
+			beg, n, ok, err := mrb.rangeSpan(a, int64(len(vals)))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !ok {
+				return mrb.Raisef(mrb.rangeError, "%s out of range", mrb.inspectString(a))
+			}
+			for i := beg; i < beg+n; i++ {
+				if i < int64(len(vals)) {
+					out = append(out, vals[i])
+				} else {
+					out = append(out, nilValue)
+				}
+			}
 		}
-		return v
+		return mrb.aryValue(out)
 	}, ArgsAny())
 	sc.DefineMethodV("dig", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
@@ -400,15 +448,21 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 	// #<struct Name a=1, b="x"> (rb_struct_inspect)
 	inspect := func(mrb *MrbState, self Value) Value {
 		var b strings.Builder
-		b.WriteString("#<struct ")
-		if name := mrb.ClassName(mrb.ObjClass(self)); name != "" && !strings.HasPrefix(name, "#<") {
-			b.WriteString(name)
+		b.WriteString("#<struct")
+		name := mrb.ClassName(mrb.ObjClass(self))
+		if !mrb.inspectPush(self.basic()) {
+			return mrb.StrNew("#<struct " + name + ":...>")
+		}
+		defer mrb.inspectPop()
+		if name != "" && !strings.HasPrefix(name, "#<") {
 			b.WriteByte(' ')
+			b.WriteString(name)
 		}
 		for i, sym := range mrb.structMembers(self) {
 			if i > 0 {
-				b.WriteString(", ")
+				b.WriteByte(',')
 			}
+			b.WriteByte(' ')
 			b.WriteString(mrb.Name(sym))
 			b.WriteByte('=')
 			b.WriteString(mrb.inspectString(mrb.IVGet(self, sym)))

@@ -428,12 +428,12 @@ func SpecPopExc(mrb *MrbState) Value {
 
 // SpecRescueMatch checks whether exc matches rescue class/module cls (OpRESCUE).
 func SpecRescueMatch(mrb *MrbState, exc, cls Value) (Value, bool) {
-	ec := cls.Class()
-	if ec == nil {
-		mrb.exc = mrb.newExc(mrb.typeError, "class or module required for rescue clause").basic()
+	ok, err := mrb.rescueMatch(exc, cls)
+	if err != nil {
+		mrb.exc = mrb.errExc(err)
 		return 0, false
 	}
-	return BoolValue(!mrb.AotIsUnwindValue(exc) && mrb.IsKindOf(exc, ec)), true
+	return BoolValue(ok), true
 }
 
 // SpecRaiseIf sets mrb.exc when v is non-nil (OpRAISEIF). Returns true if raised.

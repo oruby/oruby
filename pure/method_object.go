@@ -3,9 +3,9 @@ package pure
 import (
 	"cmp"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
+	"unsafe"
 )
 
 type unboundMethodData struct {
@@ -294,20 +294,30 @@ func (mrb *MrbState) initMethodObject() {
 		mid := mrb.symArg(mrb.GetArgsFirst())
 		m, owner := mrb.FindMethod(self.class(), mid)
 		if !m.Defined() {
-			return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
+			return mrb.RaiseError(mrb.undefinedMethodErr(self.class(), mid))
 		}
 		return newUnboundFrom(realOwner(owner), mid, m, self.class())
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "public_instance_method", func(mrb *MrbState, self Value) Value {
 		mid := mrb.symArg(mrb.GetArgsFirst())
 		m, owner := mrb.FindMethod(self.class(), mid)
-		if !m.Defined() || m.Vis != VisPublic {
-			return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
+		if !m.Defined() {
+			return mrb.RaiseError(mrb.undefinedMethodErr(self.class(), mid))
+		}
+		if m.Vis != VisPublic {
+			return mrb.RaiseError(mrb.inaccessibleMethodErr(self.class(), mid, m.Vis))
 		}
 		return newUnboundFrom(realOwner(owner), mid, m, self.class())
 	}, ArgsReq(1))
 
 	// a method that only respond_to_missing? knows: calls go to method_missing
+	namedClass := func(self Value) *RClass {
+		c := mrb.ClassOf(self)
+		if c.tt == MrbTTSClass && self.Type() != MrbTTClass && emptySingleton(mrb, c, mrb.ObjClass(self)) {
+			return mrb.ObjClass(self) // MRI has no singleton class there
+		}
+		return c
+	}
 	missing := func(mrb *MrbState, self Value, mid MrbSym, all bool) Value {
 		cls := mrb.ClassOf(self)
 		if hook, _ := mrb.FindMethod(cls, mrb.sym.respondToMissing); hook.Defined() && hook.special != methodRespondMissingFalse {
@@ -330,7 +340,7 @@ func (mrb *MrbState) initMethodObject() {
 				}, Aspec: ArgsAny()})
 			}
 		}
-		return mrb.RaiseError(mrb.noMethodErr(self, mid))
+		return mrb.RaiseError(mrb.undefinedMethodErr(namedClass(self), mid))
 	}
 
 	// Kernel#method, Kernel#public_method
@@ -346,8 +356,11 @@ func (mrb *MrbState) initMethodObject() {
 	mrb.DefineMethodV(k, "public_method", func(mrb *MrbState, self Value) Value {
 		mid := mrb.symArg(mrb.GetArgsFirst())
 		m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
-		if !m.Defined() || m.Vis != VisPublic {
+		if !m.Defined() {
 			return missing(mrb, self, mid, false)
+		}
+		if m.Vis != VisPublic {
+			return mrb.RaiseError(mrb.inaccessibleMethodErr(namedClass(self), mid, m.Vis))
 		}
 		return newBound(self, realOwner(owner), mid, m)
 	}, ArgsReq(1))
@@ -416,26 +429,33 @@ func (mrb *MrbState) initMethodObject() {
 		return d
 	}
 	// the same method: the same code, whatever name it was looked up by
-	sameCode := func(a, b Method) bool {
-		if a.Proc != nil || b.Proc != nil {
-			return a.Proc == b.Proc || a.Proc != nil && b.Proc != nil && a.Proc.irep != nil && a.Proc.irep == b.Proc.irep
+	// (a Go function is its closure: the accessors of two attributes differ)
+	codeOf := func(m Method) unsafe.Pointer {
+		switch {
+		case m.aot != nil:
+			return unsafe.Pointer(m.aot)
+		case m.Proc != nil && m.Proc.irep != nil:
+			return unsafe.Pointer(m.Proc.irep)
+		case m.Proc != nil:
+			return unsafe.Pointer(m.Proc)
 		}
-		return reflect.ValueOf(a.Func).Pointer() == reflect.ValueOf(b.Func).Pointer()
+		return *(*unsafe.Pointer)(unsafe.Pointer(&m.Func))
 	}
+	sameCode := func(a, b Method) bool { return codeOf(a) == codeOf(b) }
 	bmEq := func(mrb *MrbState, self Value) Value {
 		a, b := getM(self), getM(mrb.GetArgsFirst())
-		return BoolValue(b != nil && a.recv.Identical(b.recv) && a.owner == b.owner && a.mid == b.mid && sameCode(a.m, b.m))
+		return BoolValue(b != nil && a.recv.Identical(b.recv) && a.owner == b.owner && sameCode(a.m, b.m))
 	}
 	umEq := func(mrb *MrbState, self Value) Value {
 		a, b := getUM(self), getUM(mrb.GetArgsFirst())
-		return BoolValue(b != nil && a.owner == b.owner && a.mid == b.mid && sameCode(a.m, b.m))
+		return BoolValue(b != nil && a.owner == b.owner && sameCode(a.m, b.m))
 	}
 	for _, name := range []string{"==", "eql?"} {
 		mCls.DefineMethodV(name, bmEq, ArgsReq(1))
 		umCls.DefineMethodV(name, umEq, ArgsReq(1))
 	}
-	mHash := func(owner *RClass, mid MrbSym, recv Value) Value {
-		h := int64(mid)*1000003 ^ int64(classIDOf(owner))<<20
+	mHash := func(owner *RClass, m Method, recv Value) Value {
+		h := int64(uintptr(codeOf(m)))*1000003 ^ int64(classIDOf(owner))<<20
 		if b := recv.basic(); b != nil {
 			h ^= int64(mrb.ObjID(recv)) * 31
 		} else if recv.IsInt() {
@@ -444,10 +464,10 @@ func (mrb *MrbState) initMethodObject() {
 		return IntValue(h & (1<<61 - 1))
 	}
 	mCls.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
-		return mHash(getM(self).owner, getM(self).mid, getM(self).recv)
+		return mHash(getM(self).owner, getM(self).m, getM(self).recv)
 	}, ArgsNone())
 	umCls.DefineMethodV("hash", func(mrb *MrbState, self Value) Value {
-		return mHash(getUM(self).owner, getUM(self).mid, nilValue)
+		return mHash(getUM(self).owner, getUM(self).m, nilValue)
 	}, ArgsNone())
 	mCls.DefineMethodV("name", func(mrb *MrbState, self Value) Value {
 		return SymbolValue(getM(self).mid)

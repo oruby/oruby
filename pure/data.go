@@ -69,8 +69,11 @@ func (mrb *MrbState) initDataClass() {
 				return mrb.Raise(mrb.typeError, "Data member name must be a Symbol or String")
 			}
 			sym := mrb.symArg(name)
-			if strings.HasSuffix(mrb.Name(sym), "=") || fields[sym] {
-				return mrb.Raisef(mrb.argumentError, "invalid or duplicate member: %s", mrb.Name(sym))
+			if strings.HasSuffix(mrb.Name(sym), "=") {
+				return mrb.Raisef(mrb.argumentError, "invalid data member: %s", mrb.Name(sym))
+			}
+			if fields[sym] {
+				return mrb.Raisef(mrb.argumentError, "duplicate member: %s", mrb.Name(sym))
 			}
 			fields[sym] = true
 			members = append(members, SymbolValue(sym))
@@ -194,6 +197,10 @@ func (mrb *MrbState) initDataClass() {
 			if mrb.ObjClass(other) != mrb.ObjClass(self) {
 				return falseValue
 			}
+			if mrb.eqEnter(self, other) {
+				return trueValue
+			}
+			defer mrb.eqLeave()
 			_, a, err := memberValues(mrb, self)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -221,6 +228,10 @@ func (mrb *MrbState) initDataClass() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
+		if !mrb.c.hashEnter(self.basic()) {
+			return IntValue(int64(mrb.ObjClass(self).classID)) // the Data contains itself
+		}
+		defer mrb.c.hashLeave()
 		return mrb.elemsHash(append([]Value{mrb.ObjClass(self).Value()}, values...), nil)
 	}, ArgsNone())
 	inspect := func(mrb *MrbState, self Value) Value {
@@ -228,16 +239,22 @@ func (mrb *MrbState) initDataClass() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
+		name := mrb.ClassName(mrb.ObjClass(self))
+		if !mrb.inspectPush(self.basic()) {
+			return mrb.StrNew("#<data " + name + ":...>")
+		}
+		defer mrb.inspectPop()
 		var b strings.Builder
-		b.WriteString("#<data ")
-		if name := mrb.ClassName(mrb.ObjClass(self)); name != "" && !strings.HasPrefix(name, "#<") {
-			b.WriteString(name)
+		b.WriteString("#<data")
+		if name != "" && !strings.HasPrefix(name, "#<") {
 			b.WriteByte(' ')
+			b.WriteString(name)
 		}
 		for i, m := range members {
 			if i > 0 {
-				b.WriteString(", ")
+				b.WriteByte(',')
 			}
+			b.WriteByte(' ')
 			s, err := mrb.Inspect(values[i])
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -249,6 +266,10 @@ func (mrb *MrbState) initDataClass() {
 		b.WriteByte('>')
 		return mrb.StrNew(b.String())
 	}
+	// a copy is frozen too (rb_struct_init_copy)
+	dataClass.DefineMethodV("initialize_copy", func(mrb *MrbState, self Value) Value {
+		return self.Freeze()
+	}, ArgsReq(1))
 	dataClass.DefineMethodV("inspect", inspect, ArgsNone())
 	dataClass.DefineMethodV("to_s", inspect, ArgsNone())
 	// with(**changes): a copy with some members replaced

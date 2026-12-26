@@ -501,11 +501,7 @@ func (mrb *MrbState) symProcCall(mid MrbSym, recv Value, args []Value, kw Value,
 		if mm, _ := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing); mm.Defined() && mm.rubyCode() {
 			m = Method{}
 		} else {
-			what := "private"
-			if m.Vis == VisProtected {
-				what = "protected"
-			}
-			return nilValue, mrb.errorf(mrb.noMethodError, "%s method '%s' called for %s", what, mrb.Name(mid), mrb.describeForError(recv))
+			return nilValue, mrb.visibilityErr(recv, mid, m.Vis, args)
 		}
 	}
 	return mrb.callFoundMethodKw(recv, mid, m, owner, args, kw, blk)

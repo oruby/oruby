@@ -91,16 +91,30 @@ func (mrb *MrbState) initRational() {
 	mrb.rationalClass = rc
 
 	mrb.DefineModuleFunctionV(mrb.kernelModule, "Rational", func(mrb *MrbState, self Value) Value {
-		a := mrb.GetArgs()
+		a := mrb.positionalArgs()
+		exception := true
+		if kw := mrb.KeywordArgsValue(); kw.IsHash() {
+			if v, ok := kw.hash().get(mrb, SymbolValue(mrb.sym.exception)); ok {
+				exception = v.Truthy()
+			}
+		}
 		if len(a) < 1 || len(a) > 2 {
 			return mrb.RaiseError(mrb.argnumErrorRange(len(a), 1, 2))
 		}
 		num, err := mrb.toRatArg(a[0])
+		if err != nil && !exception {
+			mrb.ClearExc()
+			return nilValue
+		}
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		if len(a) == 2 {
 			den, err2 := mrb.toRatArg(a[1])
+			if err2 != nil && !exception {
+				mrb.ClearExc()
+				return nilValue
+			}
 			if err2 != nil {
 				return mrb.RaiseError(err2)
 			}
@@ -110,7 +124,7 @@ func (mrb *MrbState) initRational() {
 			num.Quo(num, den)
 		}
 		return mrb.rationalValue(num)
-	}, ArgsArg(1, 1))
+	}, ArgsAny())
 
 	mrb.DefineMethodV(mrb.integerClass, "to_r", func(mrb *MrbState, self Value) Value {
 		r, _ := mrb.toRat(self)

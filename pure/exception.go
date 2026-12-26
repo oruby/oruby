@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
 type rawBacktraceFrame struct {
@@ -543,6 +544,23 @@ func (mrb *MrbState) backtrace() []string {
 	return lines
 }
 
+// rescueMatch is the test of a rescue clause: mod === exc, which only a ===
+// written in Ruby makes different from kind_of?.
+func (mrb *MrbState) rescueMatch(exc, mod Value) (bool, error) {
+	c := mod.Class()
+	if c == nil {
+		return false, mrb.errorf(mrb.typeError, "class or module required for rescue clause")
+	}
+	if mrb.AotIsUnwindValue(exc) {
+		return false, nil // a compiled break or return is never rescued
+	}
+	if m, _ := mrb.FindMethod(mrb.ClassOf(mod), mrb.sym.eqq); m.rubyCode() {
+		v, err := mrb.FuncallArgv(mod, mrb.sym.eqq, []Value{exc}, nil)
+		return v.Truthy(), err
+	}
+	return mrb.IsKindOf(exc, c), nil
+}
+
 func (mrb *MrbState) scriptErrorClass() *RClass { return mrb.scriptError }
 
 func (mrb *MrbState) noMethodErr(recv Value, mid MrbSym) error {
@@ -558,6 +576,18 @@ func (mrb *MrbState) noMethodErrArgs(recv Value, mid MrbSym, args []Value) error
 	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), recv)
 	_ = mrb.IVSet(exc, mrb.Intern("@args"), mrb.AryNewFrom(args))
 	return mrb.rubyError(exc.basic())
+}
+
+// visibilityErr is the NoMethodError of calling recv's private or protected
+// method mid from outside.
+func (mrb *MrbState) visibilityErr(recv Value, mid MrbSym, vis uint8, args []Value) error {
+	what := "private"
+	if vis == VisProtected {
+		what = "protected"
+	}
+	err := mrb.noMethodErrArgs(recv, mid, args)
+	(*RException)(unsafe.Pointer(mrb.errExc(err))).mesg = mrb.StrNew(what + " method '" + mrb.Name(mid) + "' called for " + mrb.describeForError(recv))
+	return err
 }
 
 // describeForError renders the receiver part of a NoMethodError message

@@ -988,6 +988,9 @@ func methodOverridden(cls *RClass, mid MrbSym) (by *RClass, over bool) {
 // RemoveMethod deletes mid from c's own table, so the lookup goes on to the
 // ancestors (mrb_remove_method).
 func (mrb *MrbState) RemoveMethod(c *RClass, mid MrbSym) error {
+	if err := mrb.CheckFrozen(c.Value()); err != nil {
+		return err
+	}
 	orig := originClass(c)
 	if orig.mt == nil {
 		return mrb.errorf(mrb.nameError, "method '%s' not defined in %s", mrb.Name(mid), mrb.ClassName(c))
@@ -1011,14 +1014,61 @@ func (mrb *MrbState) UndefMethod(c *RClass, mid MrbSym) {
 	mrb.methodsChanged(c)
 }
 
+// usesSym reports whether the code or a block in it names sym.
+func (ir *Irep) usesSym(sym MrbSym) bool {
+	return slices.Contains(ir.Syms, sym) || slices.ContainsFunc(ir.Reps, func(r *Irep) bool { return r.usesSym(sym) })
+}
+
+// undefinedMethodErr is the NameError of naming a method mid that c lacks.
+func (mrb *MrbState) undefinedMethodErr(c *RClass, mid MrbSym) error {
+	return mrb.methodNameErr(c, mid, "undefined method '"+mrb.Name(mid)+"' for ")
+}
+
+// inaccessibleMethodErr is the NameError of asking for c's method mid, which
+// is private or protected, where only a public one is given.
+func (mrb *MrbState) inaccessibleMethodErr(c *RClass, mid MrbSym, vis uint8) error {
+	what := "private"
+	if vis == VisProtected {
+		what = "protected"
+	}
+	err := mrb.methodNameErr(c, mid, "method '"+mrb.Name(mid)+"' for ")
+	e := mrb.errExc(err)
+	(*RException)(unsafe.Pointer(e)).mesg = mrb.StrNew(mrb.excMessage(objValue(e)) + " is " + what)
+	return err
+}
+
+func (mrb *MrbState) methodNameErr(c *RClass, mid MrbSym, what string) error {
+	kind := "class"
+	if c.tt == MrbTTModule {
+		kind = "module"
+	}
+	exc := mrb.newExc(mrb.nameError, what+kind+" '"+mrb.ClassName(c)+"'")
+	_ = mrb.IVSet(exc, mrb.Intern("@name"), SymbolValue(mid))
+	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), c.Value())
+	return mrb.rubyError(exc.basic())
+}
+
 // AliasMethod copies old as name in c (mrb_alias_method).
 func (mrb *MrbState) AliasMethod(c *RClass, name, old MrbSym) error {
+	if err := mrb.CheckFrozen(c.Value()); err != nil {
+		return err
+	}
 	m, owner := mrb.FindMethod(c, old)
 	if !m.Defined() && c.tt == MrbTTModule {
 		m, owner = mrb.FindMethod(mrb.objectClass, old) // as rb_alias
 	}
 	if !m.Defined() {
-		return mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(old), mrb.ClassName(c))
+		return mrb.undefinedMethodErr(c, old)
+	}
+	if m.Proc != nil && m.Proc.irep != nil && m.Proc.irep.usesSym(mrb.Intern("__callee__")) {
+		// a frame has the original's name: the alias gets a proc of its own
+		// to find this one by
+		p := *m.Proc
+		m.Proc = &p
+		if mrb.calleeNames == nil {
+			mrb.calleeNames = map[*RProc]MrbSym{}
+		}
+		mrb.calleeNames[&p] = name
 	}
 	mrb.DefineMethodRaw(c, name, m)
 	mt := originClass(c).mt

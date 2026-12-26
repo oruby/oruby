@@ -42,3 +42,42 @@ func (mrb *MrbState) MrbRangePtr(v Value) (*RRange, error) {
 	}
 	return v.rng(), nil
 }
+
+// rangeSpan is where Range r starts in a sequence of n elements and how many
+// it covers, which may reach past the end; ok is false when it starts before
+// the first. Port of: range.c (rb_range_beg_len with err 1) of MRI 4.1.
+func (mrb *MrbState) rangeSpan(v Value, n int64) (beg, length int64, ok bool, err error) {
+	r := v.rng()
+	bound := func(x Value, none int64) (int64, error) {
+		if x.IsNil() {
+			return none, nil
+		}
+		iv, err := mrb.convertType(x, MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, err
+		}
+		if !iv.IsInt() {
+			return 0, mrb.errorf(mrb.rangeError, "bignum too big to convert into 'long'")
+		}
+		return iv.Int(), nil
+	}
+	if beg, err = bound(r.beg, 0); err != nil {
+		return 0, 0, false, err
+	}
+	end, err := bound(r.end, -1)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if beg < 0 {
+		if beg += n; beg < 0 {
+			return 0, 0, false, nil
+		}
+	}
+	if end < 0 {
+		end += n
+	}
+	if !r.excl || r.end.IsNil() {
+		end++
+	}
+	return beg, max(end-beg, 0), true, nil
+}

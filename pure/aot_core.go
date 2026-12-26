@@ -435,6 +435,9 @@ func (mrb *MrbState) AotRescueP(exc, mod Value) (Value, bool) {
 	if mod.Type() != MrbTTClass && mod.Type() != MrbTTModule {
 		return nilValue, false
 	}
+	if m, _ := mrb.FindMethod(mrb.ClassOf(mod), mrb.sym.eqq); m.rubyCode() {
+		return nilValue, false // AotOpRescueP calls it
+	}
 	return BoolValue(exc.Type() != MrbTTBreak && mrb.IsKindOf(exc, mod.class())), true
 }
 
@@ -717,7 +720,11 @@ func (mrb *MrbState) aotOp(op int, a, b, c Value, sym MrbSym) (Value, error) {
 		if b.Type() != MrbTTClass && b.Type() != MrbTTModule && b.Type() != MrbTTSClass {
 			return nilValue, mrb.errorf(mrb.typeError, "class or module required for rescue clause")
 		}
-		return BoolValue(a.Type() != MrbTTBreak && mrb.IsKindOf(a, b.class())), nil
+		if a.Type() == MrbTTBreak {
+			return falseValue, nil
+		}
+		ok, err := mrb.rescueMatch(a, b)
+		return BoolValue(ok), err
 	case AotOpGVSet:
 		return a, mrb.gvAssign(sym, a)
 	case AotOpArgnumError:

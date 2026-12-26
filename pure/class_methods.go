@@ -6,6 +6,8 @@ package pure
 import (
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 func (mrb *MrbState) initModuleAndClass() {
@@ -124,6 +126,12 @@ func (mrb *MrbState) initModuleAndClass() {
 		if t.Type() != MrbTTClass && t.Type() != MrbTTModule && t.Type() != MrbTTSClass {
 			return mrb.Raise(mrb.typeError, "wrong argument type (expected Class or Module)")
 		}
+		if err := mrb.CheckFrozen(t); err != nil {
+			return mrb.RaiseError(err)
+		}
+		if t.Identical(self) || mrb.includes(self.class(), t.class()) {
+			return mrb.Raise(mrb.argumentError, "cyclic include detected")
+		}
 		mrb.IncludeModule(t.class(), self.class())
 		return self
 	}, ArgsReq(1))
@@ -148,6 +156,12 @@ func (mrb *MrbState) initModuleAndClass() {
 		t := mrb.GetArgsFirst()
 		if t.Type() != MrbTTClass && t.Type() != MrbTTModule && t.Type() != MrbTTSClass {
 			return mrb.Raise(mrb.typeError, "wrong argument type (expected Class or Module)")
+		}
+		if err := mrb.CheckFrozen(t); err != nil {
+			return mrb.RaiseError(err)
+		}
+		if t.Identical(self) || mrb.includes(self.class(), t.class()) {
+			return mrb.Raise(mrb.argumentError, "cyclic prepend detected")
 		}
 		mrb.PrependModule(t.class(), self.class())
 		return self
@@ -191,6 +205,15 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "const_get", func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
+		get := mrb.ConstGet
+		if a := mrb.GetArgs(); len(a) > 1 && !a[1].Truthy() {
+			get = func(c *RClass, k MrbSym) (Value, error) { // c's own constants only
+				if mrb.constHolder(c, k, false) == nil {
+					return mrb.constMissing(c, k)
+				}
+				return mrb.ConstGet(c, k)
+			}
+		}
 		if arg.Type() == MrbTTString && strings.Contains(arg.String(), "::") {
 			path := strings.TrimPrefix(arg.String(), "::")
 			cur := self.class()
@@ -199,10 +222,13 @@ func (mrb *MrbState) initModuleAndClass() {
 			}
 			var val Value
 			for _, seg := range strings.Split(path, "::") {
+				if err := mrb.checkConstName(arg, seg); err != nil {
+					return mrb.RaiseError(err)
+				}
 				if cur == nil {
 					return mrb.RaiseError(mrb.errorf(mrb.nameError, "uninitialized constant %s", arg.String()))
 				}
-				v, err := mrb.ConstGet(cur, mrb.Intern(seg))
+				v, err := get(cur, mrb.Intern(seg))
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -211,7 +237,11 @@ func (mrb *MrbState) initModuleAndClass() {
 			}
 			return val
 		}
-		v, err := mrb.ConstGet(self.class(), mrb.symArg(arg))
+		name, err := mrb.constNameArg(arg)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		v, err := get(self.class(), mrb.Intern(name))
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -219,7 +249,14 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "const_set", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
-		mrb.ConstSet(self.class(), mrb.symArg(a[0]), a[1])
+		name, err := mrb.constNameArg(a[0])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
+		mrb.ConstSet(self.class(), mrb.Intern(name), a[1])
 		return a[1]
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "const_defined?", func(mrb *MrbState, self Value) Value {
@@ -233,6 +270,9 @@ func (mrb *MrbState) initModuleAndClass() {
 			for _, seg := range strings.Split(path, "::") {
 				if cur == nil {
 					return falseValue
+				}
+				if err := mrb.checkConstName(arg, seg); err != nil {
+					return mrb.RaiseError(err)
 				}
 				v := mrb.constGetOpt(cur, mrb.Intern(seg))
 				if v.IsUndef() {
@@ -248,7 +288,11 @@ func (mrb *MrbState) initModuleAndClass() {
 		if a := mrb.GetArgs(); len(a) > 1 {
 			inherit = a[1].Truthy()
 		}
-		return BoolValue(mrb.constHolder(self.class(), mrb.symArg(arg), inherit) != nil)
+		name, err := mrb.constNameArg(arg)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return BoolValue(mrb.constHolder(self.class(), mrb.Intern(name), inherit) != nil)
 	}, ArgsArg(1, 1))
 	// Module#const_added: private, a no-op unless overridden (constAdded)
 	mrb.DefineMethodRaw(mc, mrb.Intern("const_added"), Method{
@@ -350,6 +394,9 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "class_variable_set", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
 		k := mrb.symArg(a[0])
+		if err := mrb.CheckFrozen(self); err != nil {
+			return mrb.RaiseError(err)
+		}
 		for x := self.class(); x != nil; x = x.super {
 			if _, ok := x.iv.get(k); ok {
 				x.iv.set(mrb, k, a[1])
@@ -451,7 +498,10 @@ func (mrb *MrbState) initModuleAndClass() {
 		for _, a := range mrb.GetArgs() {
 			mid := mrb.symArg(a)
 			if m, _ := mrb.FindMethod(self.class(), mid); !m.Defined() {
-				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))
+				return mrb.RaiseError(mrb.undefinedMethodErr(self.class(), mid))
+			}
+			if err := mrb.CheckFrozen(self); err != nil {
+				return mrb.RaiseError(err)
 			}
 			mrb.UndefMethod(self.class(), mid)
 		}
@@ -685,6 +735,9 @@ func modAttrWriter(mrb *MrbState, self Value) Value { return modAttrs(mrb, self,
 // `private attr_reader :x` works): per attribute the reader, then the writer.
 func modAttrs(mrb *MrbState, self Value, reader, writer bool) Value {
 	c := self.class()
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(err)
+	}
 	args := mrb.GetArgs()
 	names := make([]Value, 0, 2*len(args))
 	for _, a := range args {
@@ -724,6 +777,39 @@ func modAttrs(mrb *MrbState, self Value, reader, writer bool) Value {
 	return mrb.aryValue(names)
 }
 
+// checkConstName is the error of a name (or a segment of the path name) that
+// cannot be a constant's.
+func (mrb *MrbState) checkConstName(name Value, seg string) error {
+	if r, _ := utf8.DecodeRuneInString(seg); (unicode.IsUpper(r) || unicode.IsTitle(r)) && !strings.ContainsFunc(seg, func(r rune) bool {
+		return r < utf8.RuneSelf && r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		return nil
+	}
+	exc := mrb.newExc(mrb.nameError, "wrong constant name "+mrb.constNameText(name))
+	_ = mrb.IVSet(exc, mrb.Intern("@name"), name)
+	return mrb.rubyError(exc.basic())
+}
+
+// constNameArg is the constant name v, a Symbol or a String.
+func (mrb *MrbState) constNameArg(v Value) (string, error) {
+	if !v.IsSym() && !v.IsString() {
+		s, err := mrb.convertType(v, MrbTTString, "String", "to_str")
+		if err != nil {
+			return "", mrb.errorf(mrb.typeError, "%s is not a symbol nor a string", mrb.inspectString(v))
+		}
+		v = s
+	}
+	name := mrb.constNameText(v)
+	return name, mrb.checkConstName(v, name)
+}
+
+func (mrb *MrbState) constNameText(v Value) string {
+	if v.IsSym() {
+		return mrb.Name(v.Sym())
+	}
+	return v.String()
+}
+
 func modDefineMethod(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
 	mid := mrb.symArg(a[0])
@@ -733,16 +819,29 @@ func modDefineMethod(mrb *MrbState, self Value) Value {
 	} else {
 		body = mrb.GetArgsBlock()
 	}
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(err)
+	}
 	if body.Type() != MrbTTProc {
-		if body.Type() == MrbTTCData {
+		if len(a) > 1 {
+			var owner *RClass
+			var m Method
 			switch d := mrb.DataGetInterface(body).(type) {
 			case *unboundMethodData:
-				mrb.DefineMethodRaw(self.class(), mid, d.m)
+				owner, m = d.owner, d.m
 			case *boundMethodData:
-				mrb.DefineMethodRaw(self.class(), mid, d.m)
+				owner, m = d.owner, d.m
 			default:
-				return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
+				return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected Proc/Method/UnboundMethod)", mrb.ClassName(mrb.ObjClass(body)))
 			}
+			// its self must be one the method can have
+			if c := self.class(); owner != nil && owner.tt != MrbTTModule && owner != c && !mrb.includes(c, owner) {
+				if owner.tt == MrbTTSClass {
+					return mrb.Raise(mrb.typeError, "can't bind singleton method to a different class")
+				}
+				return mrb.Raisef(mrb.typeError, "bind argument must be a subclass of %s", mrb.ClassName(owner))
+			}
+			mrb.DefineMethodRaw(self.class(), mid, m)
 			if err := mrb.methodAdded(self.class(), mid); err != nil {
 				return mrb.RaiseError(err)
 			}

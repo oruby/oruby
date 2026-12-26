@@ -257,6 +257,9 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 		m, owner, err = mrb.prepareMissing(nci, recv, mid, superFrom != nil)
 		if err != nil {
 			mrb.exc = mrb.errExc(err)
+			if kind == sendSelf {
+				_ = mrb.IVSet(objValue(mrb.exc), mrb.Intern("@private_call"), trueValue) // NoMethodError#private_call?
+			}
 			return stRaise
 		}
 		nci.tc = owner
@@ -274,11 +277,7 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 				nci.tc = owner
 				return mrb.vmInvoke(nci, m, recv)
 			}
-			what := "private"
-			if m.Vis == VisProtected {
-				what = "protected"
-			}
-			mrb.exc = mrb.newExc(mrb.noMethodError, what+" method '"+mrb.Name(mid)+"' called for "+mrb.describeForError(recv)).basic()
+			mrb.exc = mrb.errExc(mrb.visibilityErr(recv, mid, m.Vis, mrb.frameArgs(nci)))
 			return stRaise
 		}
 	}

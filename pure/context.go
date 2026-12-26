@@ -3,6 +3,8 @@
 
 package pure
 
+import "slices"
+
 // CallInfo is one call frame (mrb_callinfo).
 type CallInfo struct {
 	n  uint8 // positional argument count; 15 = packed in an Array
@@ -86,6 +88,21 @@ type Context struct {
 	eqPairs    [][2]Value // the operands of those past eqTrackAt
 	hashing    []*RHash
 	hashCycle  bool
+	hashingObj []*RBasic // the Structs and Data being hashed
+}
+
+// hashEnter starts the #hash of b; false when it is under way already (b
+// contains itself), and then hashLeave is not called.
+func (c *Context) hashEnter(b *RBasic) bool {
+	if slices.Contains(c.hashingObj, b) {
+		return false
+	}
+	c.hashingObj = append(c.hashingObj, b)
+	return true
+}
+
+func (c *Context) hashLeave() {
+	c.hashingObj = c.hashingObj[:len(c.hashingObj)-1]
 }
 
 func newContext() *Context {

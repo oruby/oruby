@@ -101,28 +101,15 @@ func (mrb *MrbState) initArrayExt() {
 		for _, arg := range mrb.GetArgs() {
 			if arg.Type() == MrbTTRange {
 				// a Range selects its span; past the end the elements are nil
-				r := arg.rng()
-				b, e := 0, len(ary)
-				if !r.beg.IsNil() {
-					b = int(r.beg.Int())
+				b, n, ok, err := mrb.rangeSpan(arg, int64(len(ary)))
+				if err != nil {
+					return mrb.RaiseError(err)
 				}
-				if !r.end.IsNil() {
-					e = int(r.end.Int())
-					if e < 0 {
-						e += len(ary)
-					}
-					if !r.excl {
-						e++
-					}
+				if !ok {
+					return mrb.Raisef(mrb.rangeError, "%s out of range", mrb.inspectString(arg))
 				}
-				if b < 0 {
-					b += len(ary)
-				}
-				if b < 0 || b > len(ary) {
-					continue
-				}
-				for i := b; i < e; i++ {
-					out = append(out, aryEntry(ary, i))
+				for i := b; i < b+n; i++ {
+					out = append(out, aryEntry(ary, int(i)))
 				}
 				continue
 			}

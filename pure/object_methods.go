@@ -265,7 +265,14 @@ func (mrb *MrbState) initObject() {
 	// BasicObject#method_missing is the default the VM recognises
 	mrb.DefineMethodRaw(bo, mrb.Intern("method_missing"), Method{Func: func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
-		return mrb.RaiseError(mrb.noMethodErr(self, a[0].Sym()))
+		mid := a[0].Sym()
+		err := mrb.noMethodErrArgs(self, mid, a[1:])
+		// a Ruby method_missing that calls super for a call that broke the
+		// method's visibility
+		if m, _ := mrb.FindMethod(mrb.ClassOf(self), mid); m.Defined() && m.Vis != VisPublic {
+			err = mrb.visibilityErr(self, mid, m.Vis, a[1:])
+		}
+		return mrb.RaiseError(err)
 	}, Aspec: ArgsAny(), Vis: VisPrivate})
 	mrb.UndefMethod(k, mrb.Intern("method_missing"))
 	k.mt.del(mrb.Intern("method_missing"))
@@ -375,11 +382,7 @@ func objSendVis(mrb *MrbState, self Value, public bool) Value {
 		if mm, _ := mrb.FindMethod(mrb.ClassOf(self), mrb.sym.methodMissing); mm.Defined() && mm.rubyCode() {
 			m = Method{}
 		} else {
-			what := "private"
-			if m.Vis == VisProtected {
-				what = "protected"
-			}
-			return mrb.Raise(mrb.noMethodError, what+" method '"+mrb.Name(mid)+"' called for "+mrb.describeForError(self))
+			return mrb.RaiseError(mrb.visibilityErr(self, mid, m.Vis, callArgs))
 		}
 	}
 	if m.Defined() {
@@ -579,6 +582,16 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
 			mrb.setBasicIV(&d.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
 		}
+	case MrbTTProc:
+		escapeValue(self) // the copy shares its env
+		src := self.proc()
+		p := mrb.procCopy(src)
+		p.flags = src.flags &^ (procLazy | procInPE)
+		p.setClass(mrb.ObjClass(self))
+		dup = p.Value()
+		if srcIV := mrb.basicIV(&src.RBasic); srcIV != nil {
+			mrb.setBasicIV(&p.RBasic, &ivTable{shape: srcIV.shape, vals: append([]Value(nil), srcIV.vals...)})
+		}
 	case MrbTTException:
 		src := self.exc()
 		e := &RException{}
@@ -720,8 +733,6 @@ func objClone(mrb *MrbState, self Value) Value {
 	if db != nil {
 		if freezeMode == 1 || (freezeMode == 0 && sb != nil && sb.frozen) {
 			db.frozen = true
-		} else if freezeMode == -1 {
-			db.frozen = false
 		}
 	}
 	return dup

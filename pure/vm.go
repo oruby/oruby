@@ -265,7 +265,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpSETCONST:
 				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
-				mrb.ConstSet(mrb.lexicalClass(fs.ci), fs.irep.Syms[b], fs.regs[ra])
+				target := mrb.lexicalClass(fs.ci)
+				if target.frozen {
+					fs.ci.pc = pc + 1
+					mrb.exc = mrb.errExc(mrb.frozenErr(target.Value()))
+					goto raise
+				}
+				mrb.ConstSet(target, fs.irep.Syms[b], fs.regs[ra])
 				// a const_added hook ran Ruby: the stack may have moved, and
 				// an exception it raised is pending
 				fs.regs = fs.c.stack[fs.ci.base:]
@@ -299,6 +305,10 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				cls := fs.regs[ra+1].Class()
 				if cls == nil {
 					mrb.exc = mrb.newExc(mrb.typeError, mrb.inspectString(fs.regs[ra+1])+" is not a class/module").basic()
+					goto raise
+				}
+				if cls.frozen {
+					mrb.exc = mrb.errExc(mrb.frozenErr(cls.Value()))
 					goto raise
 				}
 				mrb.ConstSet(cls, fs.irep.Syms[b], fs.regs[ra])
@@ -414,13 +424,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpRESCUE:
 				b, ra := in.b(), int(in.a())
 				fs.ci.pc = pc + 1
-				ec := fs.regs[b].Class()
-				if ec == nil {
-					mrb.exc = mrb.newExc(mrb.typeError, "class or module required for rescue clause").basic()
+				ok, err := mrb.rescueMatch(fs.regs[ra], fs.regs[b])
+				if err != nil {
+					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
-				ex := fs.regs[ra]
-				fs.regs[b] = BoolValue(!mrb.AotIsUnwindValue(ex) && mrb.IsKindOf(ex, ec)) // a compiled break or return is never rescued
+				fs.regs = fs.c.stack[fs.ci.base:]
+				fs.regs[b] = BoolValue(ok)
 			case OpRAISEIF:
 				ra := int(in.a())
 				fs.ci.pc = pc + 1
@@ -1364,6 +1374,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpDEF:
 				b, ra := in.b(), int(in.a())
 				target := fs.regs[ra].Class()
+				if target.frozen {
+					fs.ci.pc = pc + 1
+					mrb.exc = mrb.errExc(mrb.frozenErr(target.Value()))
+					goto raise
+				}
 				p := fs.regs[ra+1].proc()
 				mid := fs.irep.Syms[b]
 				mrb.defineMethodVM(target, mid, p, fs.ci)
@@ -1378,6 +1393,11 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpTDEF:
 				b, cc, ra := in.b(), in.c(), int(in.a())
 				target := mrb.crefClass(fs.ci)
+				if target.frozen {
+					fs.ci.pc = pc + 1
+					mrb.exc = mrb.errExc(mrb.frozenErr(target.Value()))
+					goto raise
+				}
 				mid := fs.irep.Syms[b]
 				p := mrb.makeProc(fs.ci, fs.irep.Reps[cc], opLMethod, false)
 				mrb.defineMethodVM(target, mid, p, fs.ci)

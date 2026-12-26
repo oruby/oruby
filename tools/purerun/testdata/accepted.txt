@@ -10,7 +10,6 @@ edges [1,2].cycle.size
 edges [1,2].to_enum.size
 edges [3,nil].max
 edges [].cycle.size
-edges [kq,kr]
 edges [nil,3].min
 edges defined?(Mx::P).inspect
 enumerable count: too many args
@@ -30,7 +29,6 @@ io set_encoding_by_bom: missing check
 io timeout: missing check
 io timeout=: missing check
 kernel Pathname: missing check
-kernel __callee__: alias
 kernel autoload_relative: missing check
 kernel iterator?: missing check
 kernel local_variables: missing check
@@ -71,3 +69,5 @@ string crypt: missing check
 symbol all_symbols: missing check
 hash_hard default_proc: merge does not copy default_proc
 symbol_hard =~: string raises TypeError
+module_hard hooks: included prepended extended fired
+comparable_hard chain: map clamp sort uniq

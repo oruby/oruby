@@ -79,6 +79,7 @@ type MrbState struct {
 	// compare it.
 	constSerial uint32
 	inspecting  []*RBasic
+	calleeNames map[*RProc]MrbSym // the names of aliases of methods that use __callee__
 
 	basicObjectClass *RClass
 	objectClass      *RClass

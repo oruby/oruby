@@ -235,7 +235,8 @@ class Enumerator
     def inspect
       "#<Enumerator::Chain: [#{@__enums.map(&:inspect).join(", ")}]>"
     end
-    alias to_s inspect
+
+    undef next, next_values, peek, peek_values, feed
   end
 
   def +(other)

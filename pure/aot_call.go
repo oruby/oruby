@@ -1154,11 +1154,7 @@ func (mrb *MrbState) aotDispatch(self, recv Value, mid MrbSym, m Method, owner *
 			if mm, _ := mrb.FindMethod(mrb.ClassOf(recv), mrb.sym.methodMissing); mm.Defined() && mm.rubyCode() {
 				return mrb.aotMissing(recv, mid, args, blk, kw, false)
 			}
-			what := "private"
-			if m.Vis == VisProtected {
-				what = "protected"
-			}
-			mrb.exc = mrb.newExc(mrb.noMethodError, what+" method '"+mrb.Name(mid)+"' called for "+mrb.describeForError(recv)).basic()
+			mrb.exc = mrb.errExc(mrb.visibilityErr(recv, mid, m.Vis, args))
 			return nilValue, mrb.AotErr()
 		}
 	}

@@ -170,6 +170,15 @@ func (mrb *MrbState) initKernel() {
 			return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected 1..2)", len(args))
 		}
 		v := args[0]
+		if v.IsNil() || len(args) == 2 && (v.IsInteger() || v.IsFloat()) {
+			switch {
+			case !exc:
+				return nilValue
+			case len(args) == 2:
+				return mrb.Raise(mrb.argumentError, "base specified for non string value")
+			}
+			return mrb.Raise(mrb.typeError, "can't convert nil into Integer")
+		}
 		base := 0
 		if len(args) == 2 {
 			bv, err := mrb.convertType(args[1], MrbTTInteger, "Integer", "to_int")
@@ -300,6 +309,14 @@ func (mrb *MrbState) initKernel() {
 		return r
 	}, ArgsReq(1))
 	uncaughtThrowErr := mrb.DefineClass("UncaughtThrowError", mrb.argumentError)
+	mrb.DefineMethodV(uncaughtThrowErr, "tag", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "tag") }, ArgsNone())
+	mrb.DefineMethodV(uncaughtThrowErr, "value", func(mrb *MrbState, self Value) Value { return mrb.GetIV(self, "value") }, ArgsNone())
+	uncaughtThrow := func(tag, val Value) Value {
+		exc := mrb.newExc(uncaughtThrowErr, "uncaught throw "+mrb.inspectString(tag))
+		_ = mrb.SetIV(exc, "tag", tag) // hidden, as MRI's
+		_ = mrb.SetIV(exc, "value", val)
+		return mrb.RaiseError(mrb.rubyError(exc.basic()))
+	}
 	throwClass := mrb.newClass(nil)
 	var throwMsg Value // the shared frozen message, made on the first throw
 	mrb.DefineModuleFunctionV(k, "catch", func(mrb *MrbState, _ Value) Value {
@@ -328,7 +345,7 @@ func (mrb *MrbState) initKernel() {
 				return tVal
 			}
 			if mrb.c.catchDepth == 0 {
-				return mrb.Raisef(uncaughtThrowErr, "uncaught throw %s", mrb.inspectString(tTag))
+				return uncaughtThrow(tTag, tVal)
 			}
 		}
 		return mrb.RaiseError(err)
@@ -341,7 +358,7 @@ func (mrb *MrbState) initKernel() {
 			val = args[1]
 		}
 		if mrb.c.catchDepth == 0 {
-			return mrb.Raisef(uncaughtThrowErr, "uncaught throw %s", mrb.inspectString(tag))
+			return uncaughtThrow(tag, val)
 		}
 		// tag and value in the exception's own fields, and one shared
 		// frozen message: a throw makes only the exception object
@@ -697,7 +714,18 @@ func (mrb *MrbState) initKernel() {
 		}
 		return nilValue
 	}
-	mrb.DefineModuleFunctionV(k, "__callee__", calleeFn, ArgsNone())
+	mrb.DefineModuleFunctionV(k, "__callee__", func(mrb *MrbState, self Value) Value {
+		if len(mrb.calleeNames) > 0 {
+			if ci := mrb.rubyCaller(); ci != nil {
+				for p := ci.proc; p != nil; p = p.upper {
+					if name, ok := mrb.calleeNames[p]; ok {
+						return SymbolValue(name)
+					}
+				}
+			}
+		}
+		return calleeFn(mrb, self)
+	}, ArgsNone())
 	mrb.DefineModuleFunctionV(k, "__method__", calleeFn, ArgsNone())
 	for _, fnName := range []string{"__callee__", "__method__"} {
 		sym := mrb.Intern(fnName)
@@ -1577,11 +1605,18 @@ func kernelLambda(mrb *MrbState, self Value) Value {
 	}
 	escapeValue(blk) // the copy shares its env
 	src := blk.proc()
-	p := mrb.procAlloc(src.irep)
-	p.fn, p.upper, p.env, p.tc, p.aot, p.r2kw = src.fn, src.upper, src.env, src.tc, src.aot, src.r2kw
-	p.refinements = src.refinements
+	p := mrb.procCopy(src)
 	p.flags = src.flags&^(procLazy|procOrphan|procInPE) | procStrict
 	return p.Value()
+}
+
+// procCopy is a new proc with src's code and env; the caller sets its flags
+// (and has escaped src).
+func (mrb *MrbState) procCopy(src *RProc) *RProc {
+	p := mrb.procAlloc(src.irep)
+	p.fn, p.upper, p.env, p.tc, p.aot, p.r2kw = src.fn, src.upper, src.env, src.tc, src.aot, src.r2kw
+	p.refinements, p.symMid = src.refinements, src.symMid
+	return p
 }
 
 // kernelProc is Kernel#proc: the block itself.

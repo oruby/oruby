@@ -3,7 +3,10 @@
 
 package pure
 
-import "strings"
+import (
+	"strings"
+	"unsafe"
+)
 
 func (mrb *MrbState) initProc() {
 	pc := mrb.procClass
@@ -16,8 +19,50 @@ func (mrb *MrbState) initProc() {
 		if blk.Type() != MrbTTProc {
 			return mrb.Raise(mrb.argumentError, "tried to create Proc object without a block")
 		}
+		if c := self.class(); c != pc { // a subclass: a copy of that class
+			v := objCopyBasic(mrb, blk)
+			v.basic().setClass(c)
+			if m, _ := mrb.FindMethod(c, mrb.sym.initialize); m.rubyCode() {
+				if _, err := mrb.FuncallArgvKw(v, mrb.sym.initialize, mrb.positionalArgs(), mrb.GetArgsKw(), blk.proc()); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return v
+		}
 		return blk
 	}, ArgsAny())
+	// a dup or clone equals its original: the same code in the same env
+	same := func(a, b *RProc) bool {
+		return a == b || a.irep == b.irep && a.env == b.env && a.aot == b.aot && a.symMid == b.symMid && a.strict() == b.strict() &&
+			*(*unsafe.Pointer)(unsafe.Pointer(&a.fn)) == *(*unsafe.Pointer)(unsafe.Pointer(&b.fn))
+	}
+	equal := func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		return BoolValue(o.Type() == MrbTTProc && same(self.proc(), o.proc()))
+	}
+	mrb.DefineMethodV(pc, "==", equal, ArgsReq(1))
+	mrb.DefineMethodV(pc, "eql?", equal, ArgsReq(1))
+	mrb.DefineMethodV(pc, "hash", func(mrb *MrbState, self Value) Value {
+		p := self.proc()
+		h := uintptr(unsafe.Pointer(p.irep))*31 ^ uintptr(unsafe.Pointer(p.env)) ^ uintptr(*(*unsafe.Pointer)(unsafe.Pointer(&p.fn)))*17 ^ uintptr(p.symMid)
+		return IntValue(int64(h) & (1<<61 - 1))
+	}, ArgsNone())
+	// #<Proc:0x... file:line (lambda)>. Port of: proc.c (rb_block_to_s)
+	inspect := func(mrb *MrbState, self Value) Value {
+		p := self.proc()
+		s := strings.TrimSuffix(mrb.anyToS(self), ">")
+		if p.symMid != 0 {
+			s += "(" + "&" + mrb.inspectString(SymbolValue(p.symMid)) + ")"
+		} else if loc := methodSourceLocation(mrb, Method{Proc: p}); loc.Type() == MrbTTArray {
+			s += " " + mrb.String(loc.ary().a[0]) + ":" + mrb.String(loc.ary().a[1])
+		}
+		if p.strict() || p.symMid != 0 {
+			s += " (lambda)"
+		}
+		return mrb.StrNew(s + ">")
+	}
+	mrb.DefineMethodV(pc, "inspect", inspect, ArgsNone())
+	mrb.DefineMethodV(pc, "to_s", inspect, ArgsNone())
 	sc := mrb.singletonClassOf(&pc.RBasic)
 	newSym := mrb.Intern("new")
 	m, _ := sc.mt.get(newSym)

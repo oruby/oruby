@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/big"
 	"slices"
+	"strings"
 )
 
 type enumeratorData struct {
@@ -159,9 +160,11 @@ func (mrb *MrbState) initEnumerator() {
 	for _, name := range []string{"each", "map", "collect", "flat_map", "collect_concat", "each_with_index",
 		"select", "filter", "reject", "filter_map", "each_entry", "each_index", "reverse_each", "each_key",
 		"each_value", "each_pair", "sort_by", "min_by", "max_by", "group_by", "partition", "find_index",
-		"select!", "filter!", "reject!", "map!", "collect!", "delete_if", "keep_if", "each_with_object"} {
+		"select!", "filter!", "reject!", "map!", "collect!", "delete_if", "keep_if", "each_with_object",
+		"with_index", "with_object", "find_all"} {
 		sizeOfEach[mrb.Intern(name)] = true
 	}
+	structCls := mrb.DefineClass("Struct", mrb.objectClass)
 	combinations := map[MrbSym]byte{mrb.Intern("combination"): 'c', mrb.Intern("permutation"): 'p',
 		mrb.Intern("repeated_combination"): 'C', mrb.Intern("repeated_permutation"): 'P'}
 	enumCls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
@@ -221,6 +224,24 @@ func (mrb *MrbState) initEnumerator() {
 			return mrb.IntValueBig(n)
 		case combinations[d.mid] != 0 && d.obj.Type() == MrbTTArray && len(d.args) > 0 && d.args[0].IsInt():
 			return mrb.IntValueBig(combinationCount(combinations[d.mid], int64(len(d.obj.ary().a)), d.args[0].Int()))
+		case d.mid == mrb.Intern("loop"):
+			return FloatValue(math.Inf(1))
+		case (d.mid == mrb.Intern("each_slice") || d.mid == mrb.Intern("each_cons")) && len(d.args) > 0 && d.args[0].IsInt() && d.args[0].Int() > 0:
+			if !mrb.RespondTo(d.obj, mrb.Intern("size")) {
+				return nilValue
+			}
+			v, err := mrb.Funcall(d.obj, "size")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !v.IsInt() {
+				return v
+			}
+			if n := d.args[0].Int(); d.mid == mrb.Intern("each_cons") {
+				return IntValue(max(v.Int()-n+1, 0))
+			} else {
+				return IntValue((v.Int() + n - 1) / n)
+			}
 		case d.mid == mrb.Intern("find_index") && len(d.args) > 0:
 			return nilValue
 		case sizeOfEach[d.mid]:
@@ -232,7 +253,7 @@ func (mrb *MrbState) initEnumerator() {
 				}
 				return v
 			}
-			if mrb.ObjIsKindOf(d.obj, enumCls) {
+			if mrb.ObjIsKindOf(d.obj, enumCls) || mrb.ObjIsKindOf(d.obj, structCls) {
 				v, err := mrb.Funcall(d.obj, "size")
 				if err != nil {
 					return mrb.RaiseError(err)
@@ -243,10 +264,45 @@ func (mrb *MrbState) initEnumerator() {
 		return nilValue
 	}, ArgsNone())
 
+	enumCls.DefineMethodV("inspect", func(mrb *MrbState, self Value) Value {
+		d := getEnum(self)
+		name := mrb.ClassName(mrb.ObjClass(self))
+		if d == nil {
+			return mrb.StrNew("#<" + name + ": uninitialized>")
+		}
+		if !mrb.inspectPush(self.basic()) {
+			return mrb.StrNew("#<" + name + ": ...>")
+		}
+		defer mrb.inspectPop()
+		if d.gen != nil {
+			addr := strings.TrimPrefix(mrb.anyToS(self), "#<"+name)
+			return mrb.StrNew("#<" + name + ": #<Enumerator::Generator" + addr + ":each>")
+		}
+		var args []string
+		for _, a := range d.args {
+			args = append(args, mrb.inspectString(a))
+		}
+		if d.kw.IsHash() {
+			for _, e := range RHashEntries(d.kw) {
+				k := mrb.inspectString(e[0]) + " => "
+				if e[0].IsSym() {
+					k = strings.TrimPrefix(mrb.inspectString(e[0]), ":") + ": "
+				}
+				args = append(args, k+mrb.inspectString(e[1]))
+			}
+		}
+		s := "#<" + name + ": " + mrb.inspectString(d.obj) + ":" + mrb.Name(d.mid)
+		if len(args) > 0 {
+			s += "(" + strings.Join(args, ", ") + ")"
+		}
+		return mrb.StrNew(s + ">")
+	}, ArgsNone())
+
 	enumCls.DefineMethodV("with_index", func(mrb *MrbState, self Value) Value {
 		idx := int64(0)
-		if a := mrb.GetArgs(); len(a) > 0 && a[0].IsInt() {
-			idx = a[0].Int()
+		given := slices.Clone(mrb.GetArgs())
+		if len(given) > 0 && given[0].IsInt() {
+			idx = given[0].Int()
 		}
 		blk := mrb.GetArgsBlock()
 		if blk.Type() != MrbTTProc {
@@ -254,7 +310,7 @@ func (mrb *MrbState) initEnumerator() {
 			mrb.DataSetInterface(obj, &enumeratorData{
 				obj:  self,
 				mid:  mrb.Intern("with_index"),
-				args: []Value{IntValue(idx)},
+				args: given,
 			})
 			return obj
 		}
