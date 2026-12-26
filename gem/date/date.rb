@@ -562,7 +562,7 @@ class Date
     "#<#{self.class}: #{to_s} ((#{@jd}j,#{@df}s,#{@sf.is_a?(Integer) ? @sf : (@sf * 1_000_000_000).to_i}n),#{@of >= 0 ? '+' : '-'}#{@of.abs}s,#{@sg.is_a?(Float) && @sg.infinite? ? (@sg > 0 ? 'Inf' : '-Inf') : @sg.to_i}j)>"
   end
 
-  def to_date = Date.__new_jd(jd, @sg)
+  def to_date = self
 
   def to_datetime
     DateTime.__new_jd(@jd, @sg, @df, @sf, @of)
