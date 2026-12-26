@@ -167,6 +167,18 @@ func (mrb *MrbState) initEnumerator() {
 	structCls := mrb.DefineClass("Struct", mrb.objectClass)
 	combinations := map[MrbSym]byte{mrb.Intern("combination"): 'c', mrb.Intern("permutation"): 'p',
 		mrb.Intern("repeated_combination"): 'C', mrb.Intern("repeated_permutation"): 'P'}
+	// Enumerator#rewind also calls the receiver's own (an IO's)
+	enumCls.DefineMethodV("__rewind_receiver", func(mrb *MrbState, self Value) Value {
+		d := getEnum(self)
+		if d == nil || d.gen != nil || !mrb.RespondTo(d.obj, mrb.Intern("rewind")) {
+			return nilValue
+		}
+		if _, err := mrb.Funcall(d.obj, "rewind"); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return nilValue
+	}, ArgsNone())
+
 	enumCls.DefineMethodV("size", func(mrb *MrbState, self Value) Value {
 		d := getEnum(self)
 		switch {

@@ -201,6 +201,7 @@ class Enumerator
   end
 
   def rewind
+    __rewind_receiver
     @__fib = nil
     @__lookahead = nil
     @__feedvalue = nil

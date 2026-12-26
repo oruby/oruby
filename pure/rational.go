@@ -235,7 +235,7 @@ func (mrb *MrbState) initRational() {
 		return FloatValue(f)
 	}, ArgsNone())
 	mrb.DefineMethodV(rc, "to_s", func(mrb *MrbState, self Value) Value {
-		return mrb.StrNew(self.rat().r.RatString())
+		return mrb.StrNew(self.rat().r.String())
 	}, ArgsNone())
 	mrb.DefineMethodV(rc, "inspect", func(mrb *MrbState, self Value) Value {
 		r := self.rat().r

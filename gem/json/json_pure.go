@@ -3,7 +3,6 @@
 package json
 
 import (
-	"bytes"
 	"fmt"
 	"math"
 	"strconv"
@@ -11,7 +10,6 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/oruby/oruby/gem/rb"
 	"github.com/oruby/oruby/pure"
 )
 
@@ -19,35 +17,55 @@ func init() {
 	pure.LazyGem("json", func(mrb *pure.MrbState) interface{} {
 		mod := mrb.DefineModule("JSON")
 		mrb.ConstSet(mod, mrb.Intern("VERSION"), mrb.StrNew("2.10.2")) // as json.go
+		mrb.ConstSet(mod, mrb.Intern("NaN"), pure.FloatValue(math.NaN()))
+		mrb.ConstSet(mod, mrb.Intern("Infinity"), pure.FloatValue(math.Inf(1)))
+		mrb.ConstSet(mod, mrb.Intern("MinusInfinity"), pure.FloatValue(math.Inf(-1)))
 		jsonErr := mrb.DefineClassUnder(mod, "JSONError", mrb.EStandardError())
-		mrb.DefineClassUnder(mod, "ParserError", jsonErr)
-		mrb.DefineClassUnder(mod, "GeneratorError", jsonErr)
+		parseErr := mrb.DefineClassUnder(mod, "ParserError", jsonErr)
+		mrb.DefineClassUnder(mod, "NestingError", parseErr)
+		genErr := mrb.DefineClassUnder(mod, "GeneratorError", jsonErr)
+		reader := func(c *pure.RClass, name string) {
+			c.DefineMethod(name, func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+				return mrb.GetIV(self, "@"+name)
+			}, mrb.ArgsNone())
+		}
+		reader(parseErr, "line")
+		reader(parseErr, "column")
+		reader(genErr, "invalid_object")
 
-		mod.DefineClassMethod("parse", jsonParse, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1))
-		mod.DefineClassMethod("parse!", jsonParse, mrb.ArgsArg(1, 1)|mrb.ArgsKey(0, 1))
+		parseArgs := mrb.ArgsArg(1, 1) | mrb.ArgsKey(0, 1)
+		mod.DefineClassMethod("parse", jsonParse, parseArgs)
+		mod.DefineClassMethod("parse!", jsonParseBang, parseArgs)
+		mod.DefineClassMethod("load_file", jsonLoadFile(false), parseArgs)
+		mod.DefineClassMethod("load_file!", jsonLoadFile(true), parseArgs)
+		mod.DefineClassMethod("load", jsonLoad, mrb.ArgsArg(1, 2))
+		mod.DefineClassMethod("unsafe_load", jsonLoad, mrb.ArgsArg(1, 2))
 		// generate(obj, opts = nil), as json's: no keyword parameters, so
 		// JSON.generate(a: 1) passes its keywords as the object
 		mod.DefineClassMethod("generate", jsonGenerate, mrb.ArgsArg(1, 1))
 		mod.DefineClassMethod("fast_generate", jsonGenerate, mrb.ArgsArg(1, 1))
-		mod.DefineClassMethod("dump", jsonDump, mrb.ArgsArg(1, 2))
-		mod.DefineClassMethod("load", jsonLoad, mrb.ArgsArg(1, 2))
+		mod.DefineClassMethod("dump", jsonDump, mrb.ArgsArg(1, 3))
 		mod.DefineClassMethod("pretty_generate", jsonPrettyGenerate, mrb.ArgsArg(1, 1))
+		// JSON[obj, opts]: parse a String, generate anything else
+		mod.DefineClassMethod("[]", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			if a := mrb.GetArgsFirst(); a.IsString() || mrb.RespondTo(a, mrb.Intern("to_str")) {
+				return jsonParse(mrb, self)
+			}
+			return jsonGenerate(mrb, self)
+		}, mrb.ArgsArg(1, 1))
 
 		toJSON := func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-			buf := make([]byte, 0, 128)
-			var err error
+			v := self
 			if !jsonNative(self) {
 				// any other object is its to_s, as json's generic to_json
 				s, err := mrb.Funcall(self, "to_s")
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
-				return mrb.StrNewOwned(appendJSONString(buf, s.String()))
+				mrb.GCProtect(s)
+				v = s
 			}
-			if buf, err = appendJSON(buf, mrb, self, false, 0); err != nil {
-				return mrb.RaiseError(err)
-			}
-			return mrb.StrNewOwned(buf)
+			return generateTop(mrb, v, mrb.GetArgs().Item(0), pure.NilValue(), true)
 		}
 		defineJSONState(mrb, mod)
 		// One JSON::GeneratorMethods#to_json, included into Object, as json
@@ -60,403 +78,199 @@ func init() {
 	})
 }
 
-func jsonParse(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-	args := mrb.GetArgs()
-	if len(args) == 0 {
-		return mrb.Raise(mrb.EArgumentError(), "wrong number of arguments")
-	}
-	src, err := rb.Bytes(mrb, args[0])
-	if err != nil {
-		return rb.TypeError(mrb, err)
-	}
-	symbolize, allowNaN := false, false
-	if kw := mrb.KeywordArgs(); !kw.EmptyP() {
-		symbolize = kw.Get(pure.SymbolValue(mrb.Intern("symbolize_names"))).Truthy()
-		allowNaN = kw.Get(pure.SymbolValue(mrb.Intern("allow_nan"))).Truthy()
-	} else if len(args) > 1 && args[1].Type() == pure.MrbTTHash {
-		r, _ := mrb.Funcall(args[1], "[]", pure.SymbolValue(mrb.Intern("symbolize_names")))
-		symbolize = r.Truthy()
-		r, _ = mrb.Funcall(args[1], "[]", pure.SymbolValue(mrb.Intern("allow_nan")))
-		allowNaN = r.Truthy()
-	}
-	return jsonParseBytes(mrb, src, symbolize, allowNaN)
-}
-
-func jsonParseBytes(mrb *pure.MrbState, src []byte, symbolize, allowNaN bool) pure.MrbValue {
-	p := jsonParser{src: src, mrb: mrb, symbolize: symbolize, allowNaN: allowNaN}
-	v, ok := p.parseValue()
-	if !ok {
-		return raiseParserError(mrb, p.err)
-	}
-	p.skipWS()
-	if p.pos < len(p.src) {
-		return raiseParserError(mrb, "unexpected trailing token")
-	}
-	return v
-}
-
-func raiseParserError(mrb *pure.MrbState, msg string) pure.Value {
+// jsonClass is JSON::name.
+func jsonClass(mrb *pure.MrbState, name string) *pure.RClass {
 	modv, _ := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("JSON"))
-	clsv, _ := mrb.ConstGet(modv.Class(), mrb.Intern("ParserError"))
-	return mrb.Raise(clsv.Class(), msg)
+	clsv, _ := mrb.ConstGet(modv.Class(), mrb.Intern(name))
+	return clsv.Class()
 }
 
-type jsonParser struct {
-	src       []byte
-	pos       int
-	mrb       *pure.MrbState
-	symbolize bool
-	// allowNaN takes NaN, Infinity and -Infinity (allow_nan: true)
-	allowNaN bool
-	err      string
-	depth     int
+// excError is exc as the error that RaiseError raises.
+func excError(mrb *pure.MrbState, exc pure.Value) error {
+	mrb.RaiseValue(exc)
+	err := mrb.Err()
+	mrb.ClearExc()
+	return err
 }
 
-func (p *jsonParser) fail(msg string) (pure.Value, bool) {
-	if p.err == "" {
-		p.err = msg
-	}
-	return pure.NilValue(), false
+// generatorError is a JSON::GeneratorError about v.
+func generatorError(mrb *pure.MrbState, v pure.Value, format string, args ...any) error {
+	exc := mrb.ExcNew(jsonClass(mrb, "GeneratorError"), fmt.Sprintf(format, args...))
+	mrb.SetIV(exc, "@invalid_object", v)
+	return excError(mrb, exc)
 }
 
-func (p *jsonParser) skipWS() {
-	for p.pos < len(p.src) {
-		switch p.src[p.pos] {
-		case ' ', '\t', '\n', '\r':
-			p.pos++
-		default:
-			return
+// jsonGen writes JSON. Port of: json's ext/json/ext/generator/generator.c.
+type jsonGen struct {
+	mrb                                             *pure.MrbState
+	indent, space, spaceBefore, objectNL, arrayNL   string
+	allowNaN, asciiOnly, scriptSafe, strict, pretty bool
+	maxNesting, depth                               int
+	sortKeys                                        pure.Value
+	// state is the JSON::State the objects' to_json get, made when first
+	// needed, with opts
+	state, opts pure.Value
+}
+
+func newGen(mrb *pure.MrbState) jsonGen {
+	return jsonGen{mrb: mrb, maxNesting: 100, sortKeys: pure.NilValue(), state: pure.NilValue(), opts: pure.NilValue()}
+}
+
+func (g *jsonGen) set(h pure.Value) {
+	str := func(v pure.Value) string {
+		if v.IsString() {
+			return v.String()
 		}
+		return ""
 	}
-}
-
-func (p *jsonParser) parseValue() (pure.Value, bool) {
-	p.skipWS()
-	if p.pos >= len(p.src) {
-		return p.fail("unexpected end of JSON input")
-	}
-	if p.allowNaN {
-		for _, lit := range []struct {
-			s string
-			f float64
-		}{{"NaN", math.NaN()}, {"Infinity", math.Inf(1)}, {"-Infinity", math.Inf(-1)}} {
-			if bytes.HasPrefix(p.src[p.pos:], []byte(lit.s)) {
-				p.pos += len(lit.s)
-				return p.mrb.FloatValue(lit.f).Value(), true
+	optsEach(g.mrb, h, func(name string, v pure.Value) {
+		switch name {
+		case "indent":
+			g.indent = str(v)
+			if v.Type() == pure.MrbTTInteger {
+				g.indent = strings.Repeat(" ", max(0, int(v.Int())))
 			}
+		case "space":
+			g.space = str(v)
+		case "space_before":
+			g.spaceBefore = str(v)
+		case "object_nl":
+			g.objectNL = str(v)
+		case "array_nl":
+			g.arrayNL = str(v)
+		case "allow_nan":
+			g.allowNaN = v.Truthy()
+		case "ascii_only":
+			g.asciiOnly = v.Truthy()
+		case "script_safe", "escape_slash":
+			g.scriptSafe = v.Truthy()
+		case "strict":
+			g.strict = v.Truthy()
+		case "sort_keys":
+			g.sortKeys = v
+		case "max_nesting":
+			g.maxNesting = nestingOf(v)
+		case "depth":
+			g.depth = nestingOf(v)
 		}
-	}
-	switch p.src[p.pos] {
-	case '{':
-		return p.parseObject()
-	case '[':
-		return p.parseArray()
-	case '"':
-		s, ok := p.parseStringBytes()
-		if !ok {
-			return pure.NilValue(), false
-		}
-		return p.mrb.StrNewOwned(s), true
-	case 't':
-		if bytes.HasPrefix(p.src[p.pos:], []byte("true")) {
-			p.pos += 4
-			return pure.TrueValue(), true
-		}
-		return p.fail("invalid literal")
-	case 'f':
-		if bytes.HasPrefix(p.src[p.pos:], []byte("false")) {
-			p.pos += 5
-			return pure.FalseValue(), true
-		}
-		return p.fail("invalid literal")
-	case 'n':
-		if bytes.HasPrefix(p.src[p.pos:], []byte("null")) {
-			p.pos += 4
-			return pure.NilValue(), true
-		}
-		return p.fail("invalid literal")
-	default:
-		if p.src[p.pos] == '-' || (p.src[p.pos] >= '0' && p.src[p.pos] <= '9') {
-			return p.parseNumber()
-		}
-		return p.fail("unexpected character")
-	}
+	})
+	g.pretty = g.indent != "" || g.space != "" || g.spaceBefore != "" || g.objectNL != "" || g.arrayNL != ""
 }
 
-func (p *jsonParser) parseObject() (pure.Value, bool) {
-	p.depth++
-	if p.depth > 512 {
-		return p.fail("nesting too deep")
+// generateTop is v as JSON with opts (nil, a Hash or a JSON::State), written
+// to out unless that is nil.
+func generateTop(mrb *pure.MrbState, v, opts, out pure.Value, native bool) pure.MrbValue {
+	g := newGen(mrb)
+	switch {
+	case opts.Type() == pure.MrbTTHash:
+		g.opts = opts
+		g.set(opts)
+	case opts.Type() == pure.MrbTTObject && mrb.ObjIsKindOf(opts, jsonClass(mrb, "State")):
+		g.state = opts
+		g.set(mrb.GetIV(opts, "opts"))
 	}
-	defer func() { p.depth-- }()
-
-	p.pos++ // '{'
-	p.skipWS()
-	h := p.mrb.HashNew()
-	if p.pos < len(p.src) && p.src[p.pos] == '}' {
-		p.pos++
-		return h, true
-	}
-	for {
-		p.skipWS()
-		if p.pos >= len(p.src) || p.src[p.pos] != '"' {
-			return p.fail("expected object key string")
-		}
-		kb, ok := p.parseStringBytes()
-		if !ok {
-			return pure.NilValue(), false
-		}
-		p.skipWS()
-		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
-			return p.fail("expected ':'")
-		}
-		p.pos++
-		val, ok := p.parseValue()
-		if !ok {
-			return pure.NilValue(), false
-		}
-		var key pure.Value
-		if p.symbolize {
-			key = pure.SymbolValue(p.mrb.Intern(string(kb)))
-		} else {
-			key = p.mrb.StrNewOwned(kb)
-		}
-		p.mrb.HashSet(h, key, val)
-		p.skipWS()
-		if p.pos >= len(p.src) {
-			return p.fail("unexpected end of object")
-		}
-		switch p.src[p.pos] {
-		case ',':
-			p.pos++
-		case '}':
-			p.pos++
-			return h, true
-		default:
-			return p.fail("expected ',' or '}'")
-		}
-	}
+	return g.finish(v, out, native)
 }
 
-func (p *jsonParser) parseArray() (pure.Value, bool) {
-	p.depth++
-	if p.depth > 512 {
-		return p.fail("nesting too deep")
-	}
-	defer func() { p.depth-- }()
-
-	p.pos++ // '['
-	p.skipWS()
-	if p.pos < len(p.src) && p.src[p.pos] == ']' {
-		p.pos++
-		return p.mrb.AryNew(), true
-	}
-	var elems []pure.Value
-	for {
-		val, ok := p.parseValue()
-		if !ok {
-			return pure.NilValue(), false
-		}
-		elems = append(elems, val)
-		p.skipWS()
-		if p.pos >= len(p.src) {
-			return p.fail("unexpected end of array")
-		}
-		switch p.src[p.pos] {
-		case ',':
-			p.pos++
-		case ']':
-			p.pos++
-			return p.mrb.AryNewFrom(elems), true
-		default:
-			return p.fail("expected ',' or ']'")
-		}
-	}
+func generateWith(mrb *pure.MrbState, v, opts, out pure.Value) pure.MrbValue {
+	return generateTop(mrb, v, opts, out, false)
 }
 
-func (p *jsonParser) parseStringBytes() ([]byte, bool) {
-	p.pos++ // '"'
-	start := p.pos
-	hasEsc := false
-	for p.pos < len(p.src) {
-		c := p.src[p.pos]
-		if c == '"' {
-			raw := p.src[start:p.pos]
-			p.pos++
-			if !hasEsc {
-				out := make([]byte, len(raw))
-				copy(out, raw)
-				return out, true
-			}
-			return p.unescapeString(raw)
-		}
-		if c == '\\' {
-			hasEsc = true
-			p.pos += 2
-			continue
-		}
-		if c < 0x20 {
-			p.fail("unescaped control character in string")
-			return nil, false
-		}
-		p.pos++
-	}
-	p.fail("unterminated string")
-	return nil, false
-}
-
-func (p *jsonParser) unescapeString(raw []byte) ([]byte, bool) {
-	out := make([]byte, 0, len(raw))
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c != '\\' {
-			out = append(out, c)
-			continue
-		}
-		i++
-		if i >= len(raw) {
-			p.fail("incomplete escape")
-			return nil, false
-		}
-		switch raw[i] {
-		case '"', '\\', '/':
-			out = append(out, raw[i])
-		case 'b':
-			out = append(out, '\b')
-		case 'f':
-			out = append(out, '\f')
-		case 'n':
-			out = append(out, '\n')
-		case 'r':
-			out = append(out, '\r')
-		case 't':
-			out = append(out, '\t')
-		case 'u':
-			if i+4 >= len(raw) {
-				p.fail("invalid unicode escape")
-				return nil, false
-			}
-			r1, ok := parseHex4(raw[i+1 : i+5])
-			if !ok {
-				p.fail("invalid unicode escape")
-				return nil, false
-			}
-			i += 4
-			if utf16.IsSurrogate(r1) && i+6 < len(raw) && raw[i+1] == '\\' && raw[i+2] == 'u' {
-				if r2, ok2 := parseHex4(raw[i+3 : i+7]); ok2 {
-					r1 = utf16.DecodeRune(r1, r2)
-					i += 6
-				}
-			}
-			out = utf8.AppendRune(out, r1)
-		default:
-			p.fail("invalid escape sequence")
-			return nil, false
-		}
-	}
-	return out, true
-}
-
-func parseHex4(b []byte) (rune, bool) {
-	var r rune
-	for _, c := range b {
-		r <<= 4
-		switch {
-		case c >= '0' && c <= '9':
-			r |= rune(c - '0')
-		case c >= 'a' && c <= 'f':
-			r |= rune(c - 'a' + 10)
-		case c >= 'A' && c <= 'F':
-			r |= rune(c - 'A' + 10)
-		default:
-			return 0, false
-		}
-	}
-	return r, true
-}
-
-func (p *jsonParser) parseNumber() (pure.Value, bool) {
-	start := p.pos
-	isFloat := false
-	if p.src[p.pos] == '-' {
-		p.pos++
-	}
-	if p.pos >= len(p.src) {
-		return p.fail("invalid number")
-	}
-	if p.src[p.pos] == '0' {
-		p.pos++
-	} else if p.src[p.pos] >= '1' && p.src[p.pos] <= '9' {
-		for p.pos < len(p.src) && p.src[p.pos] >= '0' && p.src[p.pos] <= '9' {
-			p.pos++
-		}
-	} else {
-		return p.fail("invalid number")
-	}
-	if p.pos < len(p.src) && p.src[p.pos] == '.' {
-		isFloat = true
-		p.pos++
-		if p.pos >= len(p.src) || p.src[p.pos] < '0' || p.src[p.pos] > '9' {
-			return p.fail("invalid fraction")
-		}
-		for p.pos < len(p.src) && p.src[p.pos] >= '0' && p.src[p.pos] <= '9' {
-			p.pos++
-		}
-	}
-	if p.pos < len(p.src) && (p.src[p.pos] == 'e' || p.src[p.pos] == 'E') {
-		isFloat = true
-		p.pos++
-		if p.pos < len(p.src) && (p.src[p.pos] == '+' || p.src[p.pos] == '-') {
-			p.pos++
-		}
-		if p.pos >= len(p.src) || p.src[p.pos] < '0' || p.src[p.pos] > '9' {
-			return p.fail("invalid exponent")
-		}
-		for p.pos < len(p.src) && p.src[p.pos] >= '0' && p.src[p.pos] <= '9' {
-			p.pos++
-		}
-	}
-	numStr := string(p.src[start:p.pos])
-	if !isFloat {
-		if n, err := strconv.ParseInt(numStr, 10, 64); err == nil {
-			return pure.IntValue(n), true
-		}
-	}
-	f, err := strconv.ParseFloat(numStr, 64)
+func (g *jsonGen) finish(v, out pure.Value, native bool) pure.MrbValue {
+	mrb := g.mrb
+	buf, err := g.value(make([]byte, 0, 256), v, native)
 	if err != nil {
-		return p.fail("invalid number")
+		return mrb.RaiseError(err)
 	}
-	return pure.FloatValue(f), true
+	s := mrb.StrNewOwned(buf)
+	if out.IsNil() {
+		return s
+	}
+	if _, err := mrb.Funcall(out, "write", s); err != nil {
+		return mrb.RaiseError(err)
+	}
+	return out
 }
 
 func jsonGenerate(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-	buf := make([]byte, 0, 256)
-	var err error
-	if buf, err = appendJSON(buf, mrb, mrb.GetArgsFirst(), false, 0); err != nil {
-		return mrb.RaiseError(err)
-	}
-	return mrb.StrNewOwned(buf)
+	return generateWith(mrb, mrb.GetArgsFirst(), mrb.GetArgs().Item(1), pure.NilValue())
 }
 
 func jsonPrettyGenerate(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-	buf := make([]byte, 0, 256)
-	var err error
-	if buf, err = appendJSON(buf, mrb, mrb.GetArgsFirst(), true, 0); err != nil {
-		return mrb.RaiseError(err)
+	opts := mrb.GetArgs().Item(1)
+	if !opts.IsNil() && opts.Type() != pure.MrbTTHash {
+		return generateWith(mrb, mrb.GetArgsFirst(), opts, pure.NilValue())
 	}
-	return mrb.StrNewOwned(buf)
+	all := mrb.HashNew()
+	for _, kv := range [][2]string{{"indent", "  "}, {"space", " "}, {"object_nl", "\n"}, {"array_nl", "\n"}} {
+		mrb.HashSet(all, pure.SymbolValue(mrb.Intern(kv[0])), mrb.StrNew(kv[1]))
+	}
+	if !opts.IsNil() {
+		for _, kv := range pure.RHashEntries(opts) {
+			mrb.HashSet(all, kv[0], kv[1])
+		}
+	}
+	return generateWith(mrb, mrb.GetArgsFirst(), all, pure.NilValue())
 }
 
+// JSON.dump(obj, io = nil, limit = nil, opts = nil): NaN is allowed, and as
+// in json 2 there is no nesting limit unless one is given
 func jsonDump(mrb *pure.MrbState, _ pure.Value) pure.MrbValue {
-	buf := make([]byte, 0, 256)
-	var err error
-	if buf, err = appendJSON(buf, mrb, mrb.GetArgsFirst(), false, 0); err != nil {
-		return mrb.RaiseError(err)
+	args := mrb.GetArgs()
+	out, limit, opts := args.Item(1), args.Item(2), args.Item(3)
+	if n := len(args); n > 1 && n < 4 && args[n-1].Type() == pure.MrbTTHash {
+		opts = args[n-1]
+		if n == 2 {
+			out = pure.NilValue()
+		} else {
+			limit = pure.NilValue()
+		}
 	}
-	return mrb.StrNewOwned(buf)
+	if !out.IsNil() {
+		if mrb.RespondTo(out, mrb.Intern("to_io")) {
+			v, err := mrb.Funcall(out, "to_io")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			out = v
+		} else if limit.IsNil() && !mrb.RespondTo(out, mrb.Intern("write")) {
+			out, limit = pure.NilValue(), out
+		}
+	}
+	all := mrb.HashNew()
+	set := func(name string, v pure.Value) { mrb.HashSet(all, pure.SymbolValue(mrb.Intern(name)), v) }
+	set("allow_nan", pure.TrueValue())
+	set("max_nesting", limit)
+	if opts.Type() == pure.MrbTTHash {
+		for _, kv := range pure.RHashEntries(opts) {
+			mrb.HashSet(all, kv[0], kv[1])
+		}
+	}
+	return generateWith(mrb, args.Item(0), all, out)
 }
 
-func appendJSON(buf []byte, mrb *pure.MrbState, v pure.Value, pretty bool, depth int) ([]byte, error) {
+func (g *jsonGen) enter() error {
+	g.depth++
+	if g.maxNesting > 0 && g.depth > g.maxNesting || g.depth > maxDepth {
+		return excError(g.mrb, g.mrb.ExcNew(jsonClass(g.mrb, "NestingError"),
+			fmt.Sprintf("nesting of %d is too deep. Did you try to serialize objects with circular references?", g.depth)))
+	}
+	return nil
+}
+
+func (g *jsonGen) indentTo(buf []byte) []byte {
+	if g.indent != "" {
+		for i := 0; i < g.depth; i++ {
+			buf = append(buf, g.indent...)
+		}
+	}
+	return buf
+}
+
+// value appends v. native: not v's own to_json if v is of a subclass of
+// Array, Hash or String (what GeneratorMethods#to_json asks for).
+func (g *jsonGen) value(buf []byte, v pure.Value, native bool) ([]byte, error) {
+	mrb := g.mrb
 	switch v.Type() {
 	case pure.MrbTTFalse:
 		if v.IsNil() {
@@ -467,10 +281,19 @@ func appendJSON(buf []byte, mrb *pure.MrbState, v pure.Value, pretty bool, depth
 		return append(buf, "true"...), nil
 	case pure.MrbTTInteger:
 		return strconv.AppendInt(buf, v.Int(), 10), nil
+	case pure.MrbTTBigInt:
+		z, err := mrb.BigInt(v)
+		if err != nil {
+			return nil, err
+		}
+		return z.Append(buf, 10), nil
 	case pure.MrbTTFloat:
 		f := v.Float()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, fmt.Errorf("NaN or Infinity not allowed in JSON")
+			if !g.allowNaN {
+				return nil, generatorError(mrb, v, "%s not allowed in JSON", mrb.String(v))
+			}
+			return append(buf, mrb.String(v)...), nil
 		}
 		// MRI uses fixed notation in this range. Appending directly avoids
 		// allocating a temporary scientific representation for ordinary values.
@@ -483,112 +306,240 @@ func appendJSON(buf []byte, mrb *pure.MrbState, v pure.Value, pretty bool, depth
 		}
 		return appendRubyFloat(buf, f), nil
 	case pure.MrbTTString:
-		return appendJSONString(buf, v.String()), nil
+		if native || mrb.ClassOf(v) == mrb.StringClass() {
+			return g.str(buf, v)
+		}
 	case pure.MrbTTSymbol:
-		return appendJSONString(buf, mrb.Name(v.Sym())), nil
+		return g.escaped(buf, mrb.Name(v.Sym())), nil
 	case pure.MrbTTArray:
-		a := v.Array()
-		if len(a) == 0 {
-			return append(buf, "[]"...), nil
+		if native || mrb.ClassOf(v) == mrb.ArrayClass() {
+			return g.array(buf, v)
 		}
-		buf = append(buf, '[')
-		var err error
-		for i, elem := range a {
-			if i > 0 {
-				buf = append(buf, ',')
-			}
-			if pretty {
-				buf = append(buf, '\n')
-				buf = appendIndent(buf, depth+1)
-			}
-			if buf, err = appendJSON(buf, mrb, elem, pretty, depth+1); err != nil {
-				return nil, err
-			}
-		}
-		if pretty {
-			buf = append(buf, '\n')
-			buf = appendIndent(buf, depth)
-		}
-		return append(buf, ']'), nil
 	case pure.MrbTTHash:
-		entries := pure.RHashEntries(v)
-		if len(entries) == 0 {
-			return append(buf, "{}"...), nil
+		if native || mrb.ClassOf(v) == mrb.HashClass() {
+			return g.hash(buf, v)
 		}
-		buf = append(buf, '{')
-		var err error
-		for i, kv := range entries {
-			if i > 0 {
-				buf = append(buf, ',')
-			}
-			if pretty {
-				buf = append(buf, '\n')
-				buf = appendIndent(buf, depth+1)
-			}
-			k := kv[0]
-			var keyStr string
-			switch k.Type() {
-			case pure.MrbTTString:
-				keyStr = k.String()
-			case pure.MrbTTSymbol:
-				keyStr = mrb.Name(k.Sym())
-			default:
-				keyStr = mrb.String(k)
-			}
-			buf = appendJSONString(buf, keyStr)
-			buf = append(buf, ':')
-			if pretty {
-				buf = append(buf, ' ')
-			}
-			if buf, err = appendJSON(buf, mrb, kv[1], pretty, depth+1); err != nil {
-				return nil, err
-			}
-		}
-		if pretty {
-			buf = append(buf, '\n')
-			buf = appendIndent(buf, depth)
-		}
-		return append(buf, '}'), nil
-	default:
-		// obj.to_json(state), as json's generator: a class's own to_json,
-		// ActiveSupport's, else GeneratorMethods' (to_s)
-		state, err := jsonStateValue(mrb)
-		if err != nil {
-			return nil, err
-		}
-		s, err := mrb.Funcall(v, "to_json", state)
-		if err != nil {
-			return nil, err
-		}
-		if !s.IsString() {
-			return nil, fmt.Errorf("%s#to_json returned a %s, not a String", mrb.ClassName(mrb.ObjClass(v)), mrb.ClassName(mrb.ObjClass(s)))
-		}
-		return append(buf, s.Bytes()...), nil
 	}
+	return g.object(buf, v)
+}
+
+func (g *jsonGen) array(buf []byte, v pure.Value) ([]byte, error) {
+	if err := g.enter(); err != nil {
+		return nil, err
+	}
+	items := v.Array()
+	if len(items) == 0 {
+		g.depth--
+		return append(buf, "[]"...), nil
+	}
+	buf = append(buf, '[')
+	buf = append(buf, g.arrayNL...)
+	var err error
+	for i, x := range items {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		if g.pretty {
+			if i > 0 {
+				buf = append(buf, g.arrayNL...)
+			}
+			buf = g.indentTo(buf)
+		}
+		if buf, err = g.value(buf, x, false); err != nil {
+			return nil, err
+		}
+	}
+	g.depth--
+	if g.arrayNL != "" {
+		buf = append(buf, g.arrayNL...)
+		buf = g.indentTo(buf)
+	}
+	return append(buf, ']'), nil
+}
+
+func (g *jsonGen) hash(buf []byte, v pure.Value) ([]byte, error) {
+	mrb := g.mrb
+	if g.sortKeys.Truthy() {
+		var err error
+		if g.sortKeys.Type() == pure.MrbTTTrue {
+			if v, err = mrb.Funcall(v, "sort"); err == nil {
+				v, err = mrb.Funcall(v, "to_h")
+			}
+		} else {
+			v, err = mrb.Funcall(g.sortKeys, "call", v)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if v.Type() != pure.MrbTTHash {
+			return nil, pure.ETypeError("wrong argument type %s (expected Hash)", mrb.ClassName(mrb.ObjClass(v)))
+		}
+		mrb.GCProtect(v)
+	}
+	if err := g.enter(); err != nil {
+		return nil, err
+	}
+	entries := pure.RHashEntries(v)
+	if len(entries) == 0 {
+		g.depth--
+		return append(buf, "{}"...), nil
+	}
+	buf = append(buf, '{')
+	var err error
+	for i, kv := range entries {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		if g.pretty {
+			buf = append(buf, g.objectNL...)
+			buf = g.indentTo(buf)
+		}
+		switch k := kv[0]; k.Type() {
+		case pure.MrbTTString:
+			buf, err = g.str(buf, k)
+		case pure.MrbTTSymbol:
+			buf = g.escaped(buf, mrb.Name(k.Sym()))
+		default:
+			if g.strict {
+				return nil, generatorError(mrb, k, "%s not allowed as object key in JSON", mrb.ClassName(mrb.ObjClass(k)))
+			}
+			var s pure.Value
+			if s, err = mrb.Funcall(k, "to_s"); err == nil {
+				buf, err = g.str(buf, s)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if g.pretty {
+			buf = append(buf, g.spaceBefore...)
+			buf = append(buf, ':')
+			buf = append(buf, g.space...)
+		} else {
+			buf = append(buf, ':')
+		}
+		if buf, err = g.value(buf, kv[1], false); err != nil {
+			return nil, err
+		}
+	}
+	g.depth--
+	if g.objectNL != "" {
+		buf = append(buf, g.objectNL...)
+		buf = g.indentTo(buf)
+	}
+	return append(buf, '}'), nil
+}
+
+// object is obj.to_json(state), as json's generator: a class's own to_json,
+// ActiveSupport's, else GeneratorMethods' (to_s).
+func (g *jsonGen) object(buf []byte, v pure.Value) ([]byte, error) {
+	mrb := g.mrb
+	if g.strict {
+		return nil, generatorError(mrb, v, "%s not allowed in JSON", mrb.ClassName(mrb.ObjClass(v)))
+	}
+	if g.state.IsNil() {
+		var args []pure.Value
+		if !g.opts.IsNil() {
+			args = append(args, g.opts)
+		}
+		st, err := mrb.ObjNew(jsonClass(mrb, "State"), args...)
+		if err != nil {
+			return nil, err
+		}
+		mrb.GCProtect(st)
+		g.state = st
+	}
+	// what it generates is nested here
+	h := mrb.GetIV(g.state, "opts")
+	depth := pure.SymbolValue(mrb.Intern("depth"))
+	if h.Type() == pure.MrbTTHash {
+		old := mrb.HashFetch(h, depth, pure.IntValue(0))
+		mrb.HashSet(h, depth, pure.IntValue(int64(g.depth)))
+		defer mrb.HashSet(h, depth, old)
+	}
+	s, err := mrb.Funcall(v, "to_json", g.state)
+	if err != nil {
+		return nil, err
+	}
+	if !s.IsString() {
+		return nil, pure.ETypeError("wrong argument type %s (expected String)", mrb.ClassName(mrb.ObjClass(s)))
+	}
+	return append(buf, s.Bytes()...), nil
 }
 
 // jsonNative: a value the generator writes itself
 func jsonNative(v pure.Value) bool {
 	switch v.Type() {
-	case pure.MrbTTFalse, pure.MrbTTTrue, pure.MrbTTInteger, pure.MrbTTFloat,
+	case pure.MrbTTFalse, pure.MrbTTTrue, pure.MrbTTInteger, pure.MrbTTBigInt, pure.MrbTTFloat,
 		pure.MrbTTString, pure.MrbTTSymbol, pure.MrbTTArray, pure.MrbTTHash:
 		return true
 	}
 	return v.IsNil()
 }
 
-// jsonStateValue is a new JSON::State, the argument the generator passes to
-// an object's to_json
-func jsonStateValue(mrb *pure.MrbState) (pure.Value, error) {
-	mod, err := mrb.ConstGet(mrb.ObjectClass(), mrb.Intern("JSON"))
-	if err != nil {
-		return pure.NilValue(), err
+// str appends the String v, in UTF-8.
+func (g *jsonGen) str(buf []byte, v pure.Value) ([]byte, error) {
+	mrb := g.mrb
+	if !g.asciiOnly && !g.scriptSafe && !pure.StrEncoded(v) {
+		// one pass over the common ones
+		s := v.String()
+		out, ascii := appendEscaped(buf, s)
+		if ascii || utf8.ValidString(s) {
+			return out, nil
+		}
 	}
-	c, err := mrb.ConstGet(mod.Class(), mrb.Intern("State"))
-	if err != nil {
-		return pure.NilValue(), err
+	switch mrb.StrCoderange(v) {
+	case pure.StrASCII, pure.StrValid:
+	case pure.StrBytes:
+		if enc, err := mrb.Funcall(v, "encoding"); err == nil && mrb.String(enc) == "ASCII-8BIT" && utf8.Valid(v.Bytes()) {
+			break // binary, but UTF-8 all the same
+		}
+		s, err := mrb.Funcall(v, "encode", mrb.StrNew("UTF-8"))
+		if err != nil {
+			return nil, generatorError(mrb, v, "%s", mrb.String(mrb.ExcMessage(errValue(err))))
+		}
+		v = s
+	default:
+		return nil, generatorError(mrb, v, "source sequence is illegal/malformed utf-8")
 	}
-	return mrb.ObjNew(c.Class())
+	return g.escaped(buf, v.String()), nil
+}
+
+// errValue is the exception of err, nil if it is none.
+func errValue(err error) pure.Value {
+	if e, ok := err.(*pure.RubyError); ok {
+		return e.Exception()
+	}
+	return pure.NilValue()
+}
+
+func (g *jsonGen) escaped(buf []byte, s string) []byte {
+	if !g.asciiOnly && !g.scriptSafe {
+		return appendJSONString(buf, s)
+	}
+	const hex = "0123456789abcdef"
+	u := func(r rune) {
+		buf = append(buf, '\\', 'u', hex[r>>12&15], hex[r>>8&15], hex[r>>4&15], hex[r&15])
+	}
+	buf = append(buf, '"')
+	for _, r := range s {
+		switch {
+		case r == '/' && g.scriptSafe:
+			buf = append(buf, '\\', '/')
+		case r < 0x80:
+			b := appendJSONString(nil, string(r))
+			buf = append(buf, b[1:len(b)-1]...)
+		case g.asciiOnly && r > 0xFFFF:
+			hi, lo := utf16.EncodeRune(r)
+			u(hi)
+			u(lo)
+		case g.asciiOnly, r == 0x2028, r == 0x2029:
+			u(r)
+		default:
+			buf = utf8.AppendRune(buf, r)
+		}
+	}
+	return append(buf, '"')
 }
 
 // defineJSONState defines JSON::Ext::Generator::State (JSON::State): the
@@ -641,11 +592,7 @@ func defineJSONState(mrb *pure.MrbState, mod *pure.RClass) {
 	st.DefineMethod("to_h", toH, mrb.ArgsNone())
 	st.DefineMethod("to_hash", toH, mrb.ArgsNone())
 	st.DefineMethod("generate", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-		buf, err := appendJSON(nil, mrb, mrb.GetArgsFirst(), false, 0)
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		return mrb.StrNewOwned(buf)
+		return generateWith(mrb, mrb.GetArgsFirst(), self, mrb.GetArgs().Item(1))
 	}, mrb.ArgsArg(1, 1))
 	opt := func(name string, def func(*pure.MrbState) pure.Value) {
 		key := pure.SymbolValue(mrb.Intern(strings.TrimSuffix(name, "?")))
@@ -656,6 +603,11 @@ func defineJSONState(mrb *pure.MrbState, mod *pure.RClass) {
 			}
 			return v
 		}, mrb.ArgsNone())
+		st.DefineMethod(strings.TrimSuffix(name, "?")+"=", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
+			v := mrb.GetArgsFirst()
+			mrb.HashSet(optsOf(mrb, self), key, v)
+			return v
+		}, mrb.ArgsReq(1))
 	}
 	empty := func(mrb *pure.MrbState) pure.Value { return mrb.StrNew("") }
 	for _, n := range []string{"indent", "space", "space_before", "object_nl", "array_nl"} {
@@ -685,19 +637,20 @@ func defineJSONState(mrb *pure.MrbState, mod *pure.RClass) {
 	mod.DefineClassMethod("state", func(mrb *pure.MrbState, self pure.Value) pure.MrbValue { return st.Value() }, mrb.ArgsNone())
 }
 
-func appendIndent(buf []byte, depth int) []byte {
-	for i := 0; i < depth; i++ {
-		buf = append(buf, "  "...)
-	}
+func appendJSONString(buf []byte, s string) []byte {
+	buf, _ = appendEscaped(buf, s)
 	return buf
 }
 
-func appendJSONString(buf []byte, s string) []byte {
+// appendEscaped appends s as a JSON string; ascii: it is only ASCII.
+func appendEscaped(buf []byte, s string) (_ []byte, ascii bool) {
+	var all byte
 	const hex = "0123456789abcdef"
 	buf = append(buf, '"')
 	start := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		all |= c
 		if c >= 0x20 && c != '"' && c != '\\' {
 			continue
 		}
@@ -728,90 +681,5 @@ func appendJSONString(buf []byte, s string) []byte {
 	if start < len(s) {
 		buf = append(buf, s[start:]...)
 	}
-	return append(buf, '"')
-}
-
-// jsonLoad is JSON.load(source, proc = nil, options = nil), as json's: a
-// String (#to_str), or what #read or #to_io.read gives; nil or "" is nil;
-// NaN and Infinity are allowed. proc, when given, replaces each value
-// (keys too) with what it returns, depth first, a container after its
-// contents. Port of: json/common.rb (load) of json 2.x (MRI 4.1).
-func jsonLoad(mrb *pure.MrbState, self pure.Value) pure.MrbValue {
-	args := mrb.GetArgs()
-	src := args[0]
-	var err error
-	switch {
-	case src.IsNil():
-	case mrb.RespondTo(src, mrb.Intern("to_str")):
-		src, err = mrb.Funcall(src, "to_str")
-	case mrb.RespondTo(src, mrb.Intern("read")):
-		src, err = mrb.Funcall(src, "read")
-	case mrb.RespondTo(src, mrb.Intern("to_io")):
-		if src, err = mrb.Funcall(src, "to_io"); err == nil {
-			src, err = mrb.Funcall(src, "read")
-		}
-	}
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	if src.IsNil() || src.IsString() && len(src.Bytes()) == 0 {
-		return pure.NilValue()
-	}
-	symbolize := false
-	if len(args) > 2 && args[2].Type() == pure.MrbTTHash {
-		r, _ := mrb.Funcall(args[2], "[]", pure.SymbolValue(mrb.Intern("symbolize_names")))
-		symbolize = r.Truthy()
-	}
-	b, err := rb.Bytes(mrb, src)
-	if err != nil {
-		return rb.TypeError(mrb, err)
-	}
-	v := jsonParseBytes(mrb, b, symbolize, true).Value()
-	if rt := mrb.Err(); rt != nil || len(args) < 2 || args[1].IsNil() {
-		return v
-	}
-	fn := args[1]
-	var walk func(v pure.Value) (pure.Value, error)
-	walk = func(v pure.Value) (pure.Value, error) {
-		switch v.Type() {
-		case pure.MrbTTArray:
-			items := v.Array()
-			for i, x := range items {
-				y, err := walk(x)
-				if err != nil {
-					return v, err
-				}
-				if _, err := mrb.Funcall(v, "[]=", pure.IntValue(int64(i)), y); err != nil {
-					return v, err
-				}
-			}
-		case pure.MrbTTHash:
-			pairs, err := mrb.Funcall(v, "to_a")
-			if err != nil {
-				return v, err
-			}
-			out := mrb.HashNew()
-			for _, pair := range pairs.Array() {
-				kv := pair.Array()
-				k, err := walk(kv[0])
-				if err != nil {
-					return v, err
-				}
-				x, err := walk(kv[1])
-				if err != nil {
-					return v, err
-				}
-				if _, err := mrb.Funcall(out, "[]=", k, x); err != nil {
-					return v, err
-				}
-			}
-			v = out
-		}
-		return mrb.Funcall(fn, "call", v)
-	}
-	r, err := walk(v)
-	if err != nil {
-		return mrb.RaiseError(err)
-	}
-	return r
+	return append(buf, '"'), all < 0x80
 }
