@@ -142,7 +142,13 @@ conversions S sym conv
 conversions S sym deleg
 conversions S upto conv
 conversions S upto deleg
-delegate_hard DelegateClass: forwards kwargs through super
 forwardable_hard def_delegator: constant accessor
 frozen ary
 frozen sclass vis
+respondto no: to_s
+respondto no: + str
+respondto no: <=>
+respondto no: int
+respondto no: coerce
+respondto no: merge
+respondto no: index

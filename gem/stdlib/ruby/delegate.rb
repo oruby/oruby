@@ -176,14 +176,14 @@ def DelegateClass(superclass, &block)
     end
 
     protected_instance_methods.each do |method|
-      define_method(method) do |*args, &blk|
-        __getobj__.__send__(method, *args, &blk)
+      define_method(method) do |*args, **kw, &blk|
+        kw.empty? ? __getobj__.__send__(method, *args, &blk) : __getobj__.__send__(method, *args, **kw, &blk)
       end
       protected method
     end
     public_instance_methods.each do |method|
-      define_method(method) do |*args, &blk|
-        __getobj__.__send__(method, *args, &blk)
+      define_method(method) do |*args, **kw, &blk|
+        kw.empty? ? __getobj__.__send__(method, *args, &blk) : __getobj__.__send__(method, *args, **kw, &blk)
       end
     end
   end

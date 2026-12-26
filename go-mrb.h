@@ -449,6 +449,26 @@ _mrb_funcall_with_block(mrb_state *mrb, mrb_value receiver, mrb_sym mid, mrb_int
   return _go_mrb_protect(mrb, _go_mrb_funcall_body, &call, result);
 }
 
+/* as CRuby's rb_check_funcall asks (build-time object.c, mruby_vm_compat.rb) */
+mrb_bool oruby_responds(mrb_state *mrb, mrb_value v, mrb_sym mid, mrb_bool priv);
+
+static mrb_value
+_go_mrb_responds_body(mrb_state *mrb, void *data) {
+  _go_mrb_call_data *call = (_go_mrb_call_data *)data;
+  return mrb_bool_value(oruby_responds(mrb, call->receiver, call->mid, TRUE));
+}
+
+/* a method the object has, or only #respond_to_missing? answers for; an
+   exception raised there is a no */
+static mrb_bool
+_mrb_respond_to(mrb_state *mrb, mrb_value v, mrb_sym mid) {
+  if (mrb_respond_to(mrb, v, mid)) return TRUE;
+  if (mrb_immediate_p(v) || mrb_string_p(v) || mrb_array_p(v) || mrb_hash_p(v)) return FALSE;
+  _go_mrb_call_data call = { v, mid, 0, NULL, mrb_nil_value() };
+  mrb_value result;
+  return _go_mrb_protect(mrb, _go_mrb_responds_body, &call, &result) == GO_MRB_OUTCOME_SUCCESS && mrb_test(result);
+}
+
 typedef struct { mrb_value block; mrb_value arg; } _go_mrb_yield_data;
 typedef struct { mrb_value block; mrb_int argc; const mrb_value *argv; } _go_mrb_yield_argv_data;
 typedef struct { mrb_value block; mrb_int argc; const mrb_value *argv; mrb_value self; struct RClass *klass; } _go_mrb_yield_class_data;

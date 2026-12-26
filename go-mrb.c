@@ -2243,7 +2243,7 @@ static mrb_value method_params_m(mrb_state *mrb, mrb_value self) {
    in the method's own frame (some read their caller's), before the C. */
 static void name_arg(mrb_state *mrb, mrb_value *v) {
   if (mrb_symbol_p(*v) || mrb_string_p(*v)) return;
-  if (!mrb_respond_to(mrb, *v, MRB_SYM(to_str))) {
+  if (!oruby_responds(mrb, *v, MRB_SYM(to_str), TRUE)) {
     mrb_raisef(mrb, E_TYPE_ERROR, "%!v is not a symbol nor a string", *v);
   }
   mrb_value r = mrb_funcall_id(mrb, *v, MRB_SYM(to_str), 0);
@@ -3626,7 +3626,8 @@ static mrb_value chk_run(mrb_state *mrb, mrb_value self, int i) {
     mrb_value o = argv[0];
     if (!mrb_string_p(o)) {
       if (d->msg[0] == 'e') return mrb_false_value();
-      if (!mrb_obj_eq(mrb, o, self) && mrb_respond_to(mrb, o, MRB_SYM(to_str)))
+      if (mrb_immediate_p(o) && !mrb_respond_to(mrb, o, MRB_SYM(to_str))) return mrb_false_value();
+      if (!mrb_obj_eq(mrb, o, self) && oruby_responds(mrb, o, MRB_SYM(to_str), FALSE))
         return mrb_bool_value(mrb_test(mrb_funcall_id(mrb, o, MRB_OPSYM(eq), 1, self)));
       return mrb_false_value();
     }
@@ -3640,11 +3641,11 @@ static mrb_value chk_run(mrb_state *mrb, mrb_value self, int i) {
     if (argc != 1 || !mrb_string_p(self)) break;
     mrb_value o = argv[0];
     if (!mrb_string_p(o)) {
-      if (mrb_respond_to(mrb, o, MRB_SYM(to_str))) {
+      if (oruby_responds(mrb, o, MRB_SYM(to_str), TRUE)) {
         mrb_value t = mrb_funcall_id(mrb, o, MRB_SYM(to_str), 0);
         if (mrb_string_p(t)) return mrb_funcall_id(mrb, self, MRB_OPSYM(cmp), 1, t);
       }
-      if (!mrb_respond_to(mrb, o, MRB_OPSYM(cmp))) return mrb_nil_value();
+      if (!oruby_responds(mrb, o, MRB_OPSYM(cmp), TRUE)) return mrb_nil_value();
       return str_invcmp(mrb, self, o);
     }
     if (enc_plain_same(mrb, self, o) || RSTRING_LEN(self) != RSTRING_LEN(o) ||

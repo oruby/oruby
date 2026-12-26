@@ -3063,9 +3063,10 @@ func (mrb *MrbState) AttrGet(obj MrbValue, id MrbSym) Value {
 	return Value{C.mrb_attr_get(mrb.p, obj.Value().v, C.mrb_sym(id))}
 }
 
-// RespondTo checks if object responds to method id
+// RespondTo checks if object responds to method id, by itself or by its
+// respond_to_missing?
 func (mrb *MrbState) RespondTo(obj MrbValue, mid MrbSym) bool {
-	return C.mrb_respond_to(mrb.p, obj.Value().v, C.mrb_sym(mid)) != false
+	return C._mrb_respond_to(mrb.p, obj.Value().v, C.mrb_sym(mid)) != false
 }
 
 // ObjIsInstanceOf checks if oruby object is direct instance of class

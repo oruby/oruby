@@ -31,10 +31,9 @@ class Array
     return 0 if equal?(other)
     r = __oruby_cmp_fast(other)
     return r unless r == false
-    unless other.is_a?(Array)
-      return nil unless other.respond_to?(:to_ary)
-      other = other.to_ary
-      return nil unless other.is_a?(Array)
+    unless Array === other
+      other = Kernel.__check_implicit(other, Array)
+      return nil if other.nil?
     end
     pair_id = [object_id, other.object_id]
     Thread.current[:__array_cmp_pairs] ||= {}
@@ -58,12 +57,10 @@ class Array
   alias __orig_eq ==
   def ==(other)
     return true if equal?(other)
-    unless other.is_a?(Array)
-      if other.respond_to?(:to_ary)
-        return other == self
-      else
-        return false
-      end
+    unless Array === other
+      # an object with to_ary decides (a BasicObject has no respond_to?)
+      return false unless Kernel === other ? other.respond_to?(:to_ary) : Kernel.__responds?(other, :to_ary)
+      return other == self ? true : false
     end
     __orig_eq(other)
   end

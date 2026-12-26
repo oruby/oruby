@@ -967,7 +967,80 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
   # what the test compares; tables of two classes without methods are both
   # NULL, so a metaclass (whose chain now runs through the method-less
   # #<Class:Object>) was "a kind of" every method-less singleton class
+  # What mruby has as mrb_respond_to where CRuby asks rb_check_funcall or
+  # rb_respond_to: an object's own #respond_to? decides, and a method only
+  # #respond_to_missing? answers for counts (a delegator's #to_str).
+  RESPONDS = <<~'C'
+    static mrb_bool
+    oruby_as_object_p(mrb_state *mrb, mrb_value v, mrb_sym mid, mrb_method_t *found)
+    {
+      struct RClass *c = mrb_class(mrb, v), *o = mrb->object_class;
+      mrb_method_t a = *found = mrb_method_search_vm(mrb, &c, mid);
+      mrb_method_t b = mrb_method_search_vm(mrb, &o, mid);
+      if (MRB_METHOD_UNDEF_P(a)) return TRUE;
+      if (MRB_METHOD_UNDEF_P(b) || MRB_METHOD_FUNC_P(a) != MRB_METHOD_FUNC_P(b)) return FALSE;
+      return MRB_METHOD_FUNC_P(a) ? MRB_METHOD_FUNC(a) == MRB_METHOD_FUNC(b)
+                                  : MRB_METHOD_PROC(a) == MRB_METHOD_PROC(b);
+    }
+
+    /* priv: a private or protected method counts too, as in a conversion */
+    mrb_bool
+    oruby_responds(mrb_state *mrb, mrb_value v, mrb_sym mid, mrb_bool priv)
+    {
+      mrb_value args[2] = {mrb_symbol_value(mid), mrb_bool_value(priv)};
+      mrb_method_t m;
+      if (!oruby_as_object_p(mrb, v, MRB_SYM_Q(respond_to), &m)) {
+        mrb_int argc = priv ? 2 : 1;
+        if (MRB_METHOD_PROC_P(m) && mrb_proc_arity(MRB_METHOD_PROC(m)) == 1) argc = 1;
+        return mrb_test(mrb_funcall_argv(mrb, v, MRB_SYM_Q(respond_to), argc, args));
+      }
+      struct RClass *c = mrb_class(mrb, v);
+      m = mrb_method_search_vm(mrb, &c, mid);
+      if (!MRB_METHOD_UNDEF_P(m)) {
+        return priv || !(m.flags & (MRB_METHOD_PRIVATE_FL | MRB_METHOD_PROTECTED_FL));
+      }
+      if (oruby_as_object_p(mrb, v, MRB_SYM_Q(respond_to_missing), &m)) return FALSE;
+      return mrb_test(mrb_funcall_argv(mrb, v, MRB_SYM_Q(respond_to_missing), 2, args));
+    }
+
+  C
+
+  # 1 + obj asks a delegator for #coerce too
+  def self.coerce_missing(source)
+    replace(source, "  if (!mrb_respond_to(mrb, y, MRB_SYM(coerce))) return mrb_undef_value();",
+      "  extern mrb_bool oruby_responds(mrb_state*, mrb_value, mrb_sym, mrb_bool);\n" \
+      "  if (!oruby_responds(mrb, y, MRB_SYM(coerce), TRUE)) return mrb_undef_value();")
+  end
+
+  # Hash#== and #eql? with an object that has #to_hash: that object decides
+  def self.hash_equal_other(source)
+    replace(source, <<~'C', <<~'C')
+      hash_equal(mrb_state *mrb, mrb_value hash, mrb_bool eql)
+      {
+        mrb_value hash2 = mrb_get_arg1(mrb);
+
+        if (mrb_obj_equal(mrb, hash, hash2)) return mrb_true_value();
+        if (!mrb_hash_p(hash2)) {
+    C
+      hash_equal(mrb_state *mrb, mrb_value hash, mrb_bool eql)
+      {
+        extern mrb_bool oruby_responds(mrb_state*, mrb_value, mrb_sym, mrb_bool);
+        mrb_value hash2 = mrb_get_arg1(mrb);
+
+        if (mrb_obj_equal(mrb, hash, hash2)) return mrb_true_value();
+        if (!mrb_hash_p(hash2)) {
+          if (!mrb_immediate_p(hash2) && oruby_responds(mrb, hash2, MRB_SYM(to_hash), FALSE)) {
+            return mrb_bool_value(mrb_test(mrb_funcall_argv(mrb, hash2,
+              eql ? MRB_SYM_Q(eql) : MRB_OPSYM(eq), 1, &hash)));
+          }
+    C
+  end
+
   def self.kind_of_mt(source)
+    replace(source, "static mrb_value\nconvert_type(", RESPONDS + "static mrb_value\nconvert_type(")
+    replace(source, "  if (!mrb_respond_to(mrb, val, method)) {\n    if (raise) {",
+      "  /* CRuby calls #to_s and a block's #to_proc without asking #respond_to? */\n" \
+      "  if (!(method == MRB_SYM(to_s) || method == MRB_SYM(to_proc) ? mrb_respond_to(mrb, val, method) : oruby_responds(mrb, val, method, TRUE))) {\n    if (raise) {")
     replace(source, '    if (cl == c || cl->mt == c->mt)',
       '    if (cl == c || (cl->tt == MRB_TT_ICLASS && cl->c == c) || (cl->mt && cl->mt == c->mt))')
     # a conversion method's wrong result (&obj's #to_proc, ...): CRuby's message
@@ -2981,6 +3054,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
       ["mruby-string-ext", "string.c", :chilled_uplus],
       ["mruby-fiber", "fiber.c", :fiber_root_transfer],
       ["mruby-method", "method.c", :method_lookup],
+      ["mruby-coerce", "coerce.c", :coerce_missing],
       ["mruby-eval", "eval.c", :eval_source],
       ["mruby-metaprog", "metaprog.c", :metaclass_singleton_methods]
     ].each do |name, file, patch|
@@ -2989,7 +3063,7 @@ prepare_exec_strcat_post_func(", <<~'C'.chomp)
     end
     [
       "mruby-objectspace-weakmap", "mruby-objectspace", "mruby-compiler", "mruby-string-ext",
-      "mruby-fiber", "mruby-method", "mruby-eval", "mruby-metaprog"
+      "mruby-fiber", "mruby-method", "mruby-eval", "mruby-metaprog", "mruby-coerce"
     ].each do |name|
       relative = File.join("mrbgems", name, "src")
       gem_output = File.join(build.build_dir, relative)
