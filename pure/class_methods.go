@@ -331,10 +331,17 @@ func (mrb *MrbState) initModuleAndClass() {
 			}
 			return mrb.constSourceLocation(cur, mrb.Intern(segs[len(segs)-1]), inherit)
 		}
-		return mrb.constSourceLocation(cur, mrb.symArg(name), inherit)
+		k, ok := mrb.nameArg(name)
+		if !ok {
+			return nilValue
+		}
+		return mrb.constSourceLocation(cur, k, inherit)
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "remove_const", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		c := self.class()
 		if v, ok := c.iv.del(mrb, k); ok {
 			mrb.constSerial++ // cached lookups of it are stale
@@ -386,7 +393,10 @@ func (mrb *MrbState) initModuleAndClass() {
 		return mrb.aryValue(out)
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(mc, "class_variable_get", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		for x := self.class(); x != nil; x = x.super {
 			if v, ok := x.iv.get(k); ok {
 				return v
@@ -396,7 +406,10 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "class_variable_set", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
-		k := mrb.symArg(a[0])
+		k, ok := mrb.nameArg(a[0])
+		if !ok {
+			return nilValue
+		}
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -410,7 +423,10 @@ func (mrb *MrbState) initModuleAndClass() {
 		return a[1]
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "class_variable_defined?", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		for x := self.class(); x != nil; x = x.super {
 			if _, ok := x.iv.get(k); ok {
 				return trueValue
@@ -488,8 +504,12 @@ func (mrb *MrbState) initModuleAndClass() {
 		mrb.DefineMethodV(mc, name, func(mrb *MrbState, self Value) Value {
 			args := mrb.GetArgs()
 			c := self.class()
-			m, _ := mrb.FindMethod(c, mrb.symArg(args[0]))
-			return BoolValue(m.Defined() && wantVis(m.Vis) && (len(args) < 2 || args[1].Truthy() || methodClass(c, mrb.symArg(args[0])) == c))
+			mid, ok := mrb.nameArg(args[0])
+			if !ok {
+				return nilValue
+			}
+			m, _ := mrb.FindMethod(c, mid)
+			return BoolValue(m.Defined() && wantVis(m.Vis) && (len(args) < 2 || args[1].Truthy() || methodClass(c, mid) == c))
 		}, ArgsArg(1, 1))
 	}
 	defined("method_defined?", func(v uint8) bool { return v != VisPrivate })
@@ -499,7 +519,10 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "define_method", modDefineMethod, ArgsArg(1, 1))
 	mrb.DefineMethodV(mc, "undef_method", func(mrb *MrbState, self Value) Value {
 		for _, a := range mrb.GetArgs() {
-			mid := mrb.symArg(a)
+			mid, ok := mrb.nameArg(a)
+			if !ok {
+				return nilValue
+			}
 			if m, _ := mrb.FindMethod(self.class(), mid); !m.Defined() {
 				return mrb.RaiseError(mrb.undefinedMethodErr(self.class(), mid))
 			}
@@ -512,7 +535,11 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "remove_method", func(mrb *MrbState, self Value) Value {
 		for _, a := range mrb.GetArgs() {
-			if err := mrb.RemoveMethod(self.class(), mrb.symArg(a)); err != nil {
+			mid, ok := mrb.nameArg(a)
+			if !ok {
+				return nilValue
+			}
+			if err := mrb.RemoveMethod(self.class(), mid); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
@@ -520,13 +547,21 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "alias_method", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
-		if err := mrb.AliasMethod(self.class(), mrb.symArg(a[0]), mrb.symArg(a[1])); err != nil {
+		to, ok := mrb.nameArg(a[0])
+		if !ok {
+			return nilValue
+		}
+		from, ok := mrb.nameArg(a[1])
+		if !ok {
+			return nilValue
+		}
+		if err := mrb.AliasMethod(self.class(), to, from); err != nil {
 			return mrb.RaiseError(err)
 		}
-		if err := mrb.methodAdded(self.class(), mrb.symArg(a[0])); err != nil {
+		if err := mrb.methodAdded(self.class(), to); err != nil {
 			return mrb.RaiseError(err)
 		}
-		return a[0]
+		return SymbolValue(to)
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "private", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPrivate) }, ArgsAny())
 	mrb.DefineMethodV(mc, "public", func(mrb *MrbState, self Value) Value { return modSetVis(mrb, self, VisPublic) }, ArgsAny())
@@ -539,7 +574,10 @@ func (mrb *MrbState) initModuleAndClass() {
 		mrb.DefineMethodV(mc, name, func(mrb *MrbState, self Value) Value {
 			c := self.class()
 			for _, a := range mrb.GetArgs() {
-				k := mrb.symArg(a)
+				k, ok := mrb.nameArg(a)
+				if !ok {
+					return nilValue
+				}
 				if _, ok := c.iv.get(k); !ok && mrb.autoloads[c][k] == "" {
 					return mrb.RaiseError(mrb.errorf(mrb.nameError, "constant %s not defined", mrb.constPath(c, k)))
 				}
@@ -559,7 +597,10 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "ruby2_keywords", func(mrb *MrbState, self Value) Value {
 		c := self.class()
 		for _, a := range mrb.GetArgs() {
-			mid := mrb.symArg(a)
+			mid, ok := mrb.nameArg(a)
+			if !ok {
+				return nilValue
+			}
 			if m, _ := mrb.FindMethod(c, mid); m.Defined() {
 				if m.Proc != nil {
 					m.Proc.r2kw = true
@@ -573,12 +614,19 @@ func (mrb *MrbState) initModuleAndClass() {
 	}, ArgsAny())
 	mrb.DefineMethodV(mc, "autoload", func(mrb *MrbState, self Value) Value {
 		name, file := mrb.GetArgs2()
-		mrb.SetAutoload(self.class(), mrb.symArg(name), file.String())
+		k, ok := mrb.nameArg(name)
+		if !ok {
+			return nilValue
+		}
+		mrb.SetAutoload(self.class(), k, file.String())
 		return nilValue
 	}, ArgsReq(2))
 	mrb.DefineMethodV(mc, "autoload?", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
-		sym := mrb.symArg(args[0])
+		sym, ok := mrb.nameArg(args[0])
+		if !ok {
+			return nilValue
+		}
 		inherit := len(args) < 2 || (!args[1].IsNil() && !args[1].IsFalse())
 		for c := self.class(); c != nil; c = c.super {
 			if p, ok := mrb.GetAutoload(c, sym); ok {
@@ -593,7 +641,10 @@ func (mrb *MrbState) initModuleAndClass() {
 	mrb.DefineMethodV(mc, "private_class_method", func(mrb *MrbState, self Value) Value {
 		sc := mrb.singletonClassOf(self.basic())
 		for _, a := range mrb.GetArgs() {
-			mid := mrb.symArg(a)
+			mid, ok := mrb.nameArg(a)
+			if !ok {
+				return nilValue
+			}
 			m, _ := mrb.FindMethod(sc, mid)
 			if m.isUndef() && self.Type() == MrbTTModule {
 				if im, ok := self.class().mt.get(mid); ok && !im.isUndef() {
@@ -621,7 +672,10 @@ func (mrb *MrbState) initModuleAndClass() {
 			return self
 		}
 		for _, a := range args {
-			mid := mrb.symArg(a)
+			mid, ok := mrb.nameArg(a)
+			if !ok {
+				return nilValue
+			}
 			m, _ := mrb.FindMethod(self.class(), mid)
 			m.Vis = VisPublic
 			mrb.DefineMethodRaw(mrb.singletonClassOf(self.basic()), mid, m)
@@ -744,7 +798,11 @@ func modAttrs(mrb *MrbState, self Value, reader, writer bool) Value {
 	args := mrb.GetArgs()
 	names := make([]Value, 0, 2*len(args))
 	for _, a := range args {
-		name := mrb.Name(mrb.symArg(a))
+		sym, ok := mrb.nameArg(a)
+		if !ok {
+			return nilValue
+		}
+		name := mrb.Name(sym)
 		iv := mrb.Intern("@" + name)
 		if reader {
 			mid := mrb.Intern(name)
@@ -815,7 +873,10 @@ func (mrb *MrbState) constNameText(v Value) string {
 
 func modDefineMethod(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
-	mid := mrb.symArg(a[0])
+	mid, ok := mrb.nameArg(a[0])
+	if !ok {
+		return nilValue
+	}
 	var body Value
 	if len(a) > 1 {
 		body = a[1]
@@ -888,7 +949,10 @@ func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 	args := mrb.GetArgs()
 	if len(args) == 0 {
 		mrb.setDefaultVis(self, vis)
-		return self
+		return nilValue
+	}
+	if err := mrb.CheckFrozen(self); err != nil {
+		return mrb.RaiseError(mrb.frozenErr(self)) // the class, a singleton class too
 	}
 	for _, a := range args {
 		names := []Value{a}
@@ -896,7 +960,10 @@ func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 			names = a.ary().a
 		}
 		for _, n := range names {
-			mid := mrb.symArg(n)
+			mid, ok := mrb.nameArg(n)
+			if !ok {
+				return nilValue
+			}
 			m, owner := mrb.methodIn(self.class(), mid)
 			if !m.Defined() {
 				return mrb.RaiseError(mrb.errorf(mrb.nameError, "undefined method '%s' for class '%s'", mrb.Name(mid), mrb.ClassName(self.class())))

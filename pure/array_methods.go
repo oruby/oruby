@@ -107,12 +107,14 @@ func (mrb *MrbState) initArray() {
 		}
 		if len(a) == 1 && !a[0].IsInt() {
 			src := a[0]
-			if src.Type() != MrbTTArray && mrb.RespondTo(src, mrb.Intern("to_ary")) {
-				v, err := mrb.Funcall(src, "to_ary")
+			if src.Type() != MrbTTArray {
+				v, ok, err := mrb.CheckFuncall(src, mrb.Intern("to_ary"))
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
-				src = v
+				if ok {
+					src = v
+				}
 			}
 			if src.Type() == MrbTTArray {
 				self.ary().a = append([]Value(nil), src.ary().a...)
@@ -121,12 +123,14 @@ func (mrb *MrbState) initArray() {
 			}
 		}
 		size := a[0]
-		if !size.IsInt() && mrb.RespondTo(size, mrb.Intern("to_int")) {
-			v, err := mrb.Funcall(size, "to_int")
+		if !size.IsInt() {
+			v, ok, err := mrb.CheckFuncall(size, mrb.Intern("to_int"))
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			size = v
+			if ok {
+				size = v
+			}
 		}
 		if size.Type() == MrbTTBigInt || size.IsInt() && size.Int() > 1<<60 {
 			return mrb.Raise(mrb.argumentError, "array size too big")
@@ -536,7 +540,7 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "to_h", func(mrb *MrbState, self Value) Value {
 		h := mrb.HashNew()
 		blk := mrb.iterBlock()
-		for _, elem := range self.ary().a {
+		for i, elem := range self.ary().a {
 			pair := elem
 			if !blk.IsNil() {
 				var err error
@@ -545,13 +549,16 @@ func (mrb *MrbState) initArray() {
 					return mrb.RaiseError(err)
 				}
 			}
-			pv, err := mrb.convertType(pair, MrbTTArray, "Array", "to_ary")
-			if err != nil {
-				return mrb.RaiseError(err)
+			pv := mrb.tryConvert(pair, MrbTTArray, "Array", "to_ary")
+			if mrb.exc != nil {
+				return nilValue
+			}
+			if pv.IsNil() {
+				return mrb.Raisef(mrb.typeError, "wrong element type %s at %d (expected array)", mrb.ClassName(mrb.ObjClass(pair)), i)
 			}
 			pa := pv.ary().a
 			if len(pa) != 2 {
-				return mrb.Raisef(mrb.argumentError, "wrong array length (expected 2, was %d)", len(pa))
+				return mrb.Raisef(mrb.argumentError, "wrong array length at %d (expected 2, was %d)", i, len(pa))
 			}
 			mrb.HashSet(h, pa[0], pa[1])
 		}
@@ -941,8 +948,7 @@ func (mrb *MrbState) initArray() {
 			*out = append(*out, r.ary().a...)
 			return nil
 		}
-		if mrb.RespondTo(r, mrb.Intern("to_ary")) {
-			av, err := mrb.Funcall(r, "to_ary")
+		if av, ok, err := mrb.CheckFuncall(r, mrb.Intern("to_ary")); ok || err != nil {
 			if err != nil {
 				return err
 			}
@@ -2081,18 +2087,15 @@ func (mrb *MrbState) arySplice(a *RArray, beg, n int, val Value) error {
 	switch {
 	case val.Type() == MrbTTArray:
 		rpl = append([]Value(nil), val.ary().a...)
-	case mrb.RespondTo(val, mrb.Intern("to_ary")):
-		r, err := mrb.Funcall(val, "to_ary")
-		if err != nil {
-			return err
-		}
-		if r.Type() != MrbTTArray {
-			return mrb.errorf(mrb.typeError, "can't convert %s into Array (%s#to_ary gives %s)",
-				mrb.typeNameForError(val), mrb.typeNameForError(val), mrb.typeNameForError(r))
-		}
-		rpl = append([]Value(nil), r.ary().a...)
 	default:
 		rpl = []Value{val}
+		r := mrb.tryConvert(val, MrbTTArray, "Array", "to_ary")
+		if mrb.exc != nil {
+			return mrb.takeError()
+		}
+		if !r.IsNil() {
+			rpl = append([]Value(nil), r.ary().a...)
+		}
 	}
 	if beg >= olen {
 		out := make([]Value, beg, beg+len(rpl))
@@ -2120,8 +2123,7 @@ func aryFlatten(mrb *MrbState, items []Value, depth int, seen map[*RArray]bool) 
 		var sub *RArray
 		if v.Type() == MrbTTArray {
 			sub = v.ary()
-		} else if mrb.RespondTo(v, mrb.Intern("to_ary")) {
-			res, err := mrb.Funcall(v, "to_ary")
+		} else if res, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_ary")); ok || err != nil {
 			if err != nil {
 				return nil, false, err
 			}

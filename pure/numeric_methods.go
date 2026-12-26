@@ -809,11 +809,8 @@ func (mrb *MrbState) coerceOp(x, y Value, op, into string) Value {
 // ok false when y has no coerce or it gives no pair; an error it raises is
 // returned.
 func (mrb *MrbState) numCoerce(x, y Value) (a, b Value, ok bool, err error) {
-	if !mrb.RespondTo(y, mrb.Intern("coerce")) {
-		return nilValue, nilValue, false, nil
-	}
-	r, err := mrb.Funcall(y, "coerce", x)
-	if err != nil {
+	r, ok, err := mrb.CheckFuncall(y, mrb.sym.coerce, x)
+	if err != nil || !ok {
 		return nilValue, nilValue, false, err
 	}
 	if r.Type() != MrbTTArray || len(r.ary().a) != 2 {

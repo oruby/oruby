@@ -26,10 +26,6 @@ func TestConversionCases(t *testing.T) {
 	accepted := map[string]bool{"sclass vis": true} // names the object, not its class
 	for _, name := range []string{"equality", "conversions", "frozen", "delegate_hard", "delegateclass", "respondto", "implicit"} {
 		t.Run(name, func(t *testing.T) {
-			dir := dir
-			if name == "implicit" { // pure does not have these yet
-				dir = "testdata"
-			}
 			src, err := os.ReadFile(filepath.Join(dir, name+".rb"))
 			if err != nil {
 				t.Fatal(err)

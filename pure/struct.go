@@ -81,14 +81,25 @@ func (mrb *MrbState) initStruct() {
 		}
 		var className string
 		start := 0
-		if len(args) > 0 && args[0].IsString() {
-			className = args[0].String()
+		if len(args) > 0 && args[0].IsNil() {
+			start = 1 // no name
+		} else if len(args) > 0 && !args[0].IsSym() {
+			name, err := mrb.convertType(args[0], MrbTTString, "String", "to_str")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if className = name.String(); !isConstName(className) {
+				return mrb.RaiseError(mrb.errorf(mrb.nameError, "identifier %s needs to be constant", className))
+			}
 			start = 1
 		}
 		members := make([]MrbSym, 0, len(args)-start)
 		memberVals := make([]Value, 0, len(args)-start)
 		for _, a := range args[start:] {
-			sym := mrb.symArg(a)
+			sym, ok := mrb.nameArg(a)
+			if !ok {
+				return nilValue
+			}
 			if slices.Contains(members, sym) {
 				return mrb.Raisef(mrb.argumentError, "duplicate member: %s", mrb.Name(sym))
 			}

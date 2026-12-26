@@ -564,6 +564,16 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "%", func(mrb *MrbState, self Value) Value {
 		arg := mrb.GetArgsFirst()
 		var fargs []Value
+		if arg.Type() >= MrbTTObject && arg.Type() != MrbTTString && arg.Type() != MrbTTArray && arg.Type() != MrbTTHash {
+			// an object that converts to the arguments
+			v := mrb.tryConvert(arg, MrbTTArray, "Array", "to_ary")
+			if mrb.exc != nil {
+				return nilValue
+			}
+			if !v.IsNil() {
+				arg = v
+			}
+		}
 		if arg.Type() == MrbTTArray {
 			fargs = make([]Value, 1+len(arg.ary().a))
 			fargs[0] = self
@@ -1744,12 +1754,9 @@ func (mrb *MrbState) initString() {
 func strIndex(mrb *MrbState, self Value, byBytes bool) Value {
 	a := mrb.GetArgs()
 	if a[0].Type() != MrbTTString {
-		s := mrb.tryConvert(a[0], MrbTTString, "String", "to_str")
-		if mrb.exc != nil {
-			return nilValue
-		}
-		if s.IsNil() {
-			return mrb.Raisef(mrb.typeError, "type mismatch: %s given", mrb.typeNameForError(a[0]))
+		s, err := mrb.convertType(a[0], MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
 		a = append([]Value{s}, a[1:]...)
 	}
@@ -1881,9 +1888,9 @@ func strAset(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(mrb.frozenErr(self))
 	}
 	a := mrb.GetArgs()
-	val := a[len(a)-1]
-	if val.Type() != MrbTTString {
-		return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(val))
+	val, err := mrb.convertType(a[len(a)-1], MrbTTString, "String", "to_str")
+	if err != nil {
+		return mrb.RaiseError(err)
 	}
 	rep := val.str().b
 	b := self.str().b
@@ -1957,7 +1964,7 @@ func strAset(mrb *MrbState, self Value) Value {
 		setEnc()
 		return val
 	default:
-		return mrb.Raise(mrb.typeError, "no implicit conversion into Integer")
+		return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(a[0]))
 	}
 	bb, eb := cs.off(beg), cs.off(end)
 	self.str().b = append(append(append(make([]byte, 0, len(b)-(eb-bb)+len(rep)), b[:bb]...), rep...), b[eb:]...)
@@ -1968,12 +1975,9 @@ func strAset(mrb *MrbState, self Value) Value {
 func strRindex(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
 	if a[0].Type() != MrbTTString {
-		s := mrb.tryConvert(a[0], MrbTTString, "String", "to_str")
-		if mrb.exc != nil {
-			return nilValue
-		}
-		if s.IsNil() {
-			return mrb.Raisef(mrb.typeError, "type mismatch: %s given", mrb.typeNameForError(a[0]))
+		s, err := mrb.convertType(a[0], MrbTTString, "String", "to_str")
+		if err != nil {
+			return mrb.RaiseError(err)
 		}
 		a = append([]Value{s}, a[1:]...)
 	}
@@ -2695,8 +2699,7 @@ func strBytesplice(mrb *MrbState, self Value) Value {
 // when that gives a String, otherwise -(o <=> self) when o answers one.
 func (mrb *MrbState) strCmpOther(self, o Value) Value {
 	toStr := mrb.Intern("to_str")
-	if mrb.RespondTo(o, toStr) {
-		t, err := mrb.FuncallArgv(o, toStr, nil, nil)
+	if t, ok, err := mrb.CheckFuncall(o, toStr); ok || err != nil {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

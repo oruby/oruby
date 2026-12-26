@@ -113,8 +113,7 @@ func (mrb *MrbState) initKernel() {
 		if v.Type() == MrbTTArray {
 			return v
 		}
-		if mrb.RespondTo(v, mrb.Intern("to_ary")) {
-			r, err := mrb.Funcall(v, "to_ary")
+		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_ary")); ok || err != nil {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -125,8 +124,7 @@ func (mrb *MrbState) initKernel() {
 				return r
 			}
 		}
-		if mrb.RespondTo(v, mrb.Intern("to_a")) {
-			r, err := mrb.Funcall(v, "to_a")
+		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_a")); ok || err != nil {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -147,8 +145,7 @@ func (mrb *MrbState) initKernel() {
 		if v.Type() == MrbTTHash {
 			return v
 		}
-		if mrb.RespondTo(v, mrb.Intern("to_hash")) {
-			r, err := mrb.Funcall(v, "to_hash")
+		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_hash")); ok || err != nil {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -214,8 +211,7 @@ func (mrb *MrbState) initKernel() {
 			}
 			return IntValue(n)
 		}
-		if mrb.RespondTo(v, mrb.Intern("to_int")) {
-			r, err := mrb.Funcall(v, "to_int")
+		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_int")); ok || err != nil {
 			if err != nil {
 				if !exc {
 					return nilValue
@@ -226,8 +222,7 @@ func (mrb *MrbState) initKernel() {
 				return r
 			}
 		}
-		if mrb.RespondTo(v, mrb.Intern("to_i")) {
-			r, err := mrb.Funcall(v, "to_i")
+		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_i")); ok || err != nil {
 			if err != nil {
 				if !exc {
 					return nilValue
@@ -272,8 +267,7 @@ func (mrb *MrbState) initKernel() {
 			}
 			return FloatValue(f)
 		}
-		if mrb.RespondTo(v, mrb.Intern("to_f")) {
-			r, err := mrb.Funcall(v, "to_f")
+		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_f")); ok || err != nil {
 			if err != nil {
 				if !exc {
 					return nilValue
@@ -294,8 +288,7 @@ func (mrb *MrbState) initKernel() {
 		if v.Type() == MrbTTString {
 			return v
 		}
-		if mrb.RespondTo(v, mrb.Intern("to_str")) {
-			r, err := mrb.Funcall(v, "to_str")
+		if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_str")); ok || err != nil {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -303,9 +296,16 @@ func (mrb *MrbState) initKernel() {
 				return r
 			}
 		}
-		r, err := mrb.Funcall(v, "to_s")
+		r, ok, err := mrb.CheckFuncall(v, mrb.sym.toS)
 		if err != nil {
 			return mrb.RaiseError(err)
+		}
+		name := mrb.typeNameForError(v)
+		if !ok {
+			return mrb.Raisef(mrb.typeError, "can't convert %s into String", name)
+		}
+		if r.Type() != MrbTTString {
+			return mrb.Raisef(mrb.typeError, "can't convert %s into String (%s#to_s gives %s)", name, name, mrb.typeNameForError(r))
 		}
 		return r
 	}, ArgsReq(1))
@@ -593,7 +593,11 @@ func (mrb *MrbState) initKernel() {
 	mrb.DefineModuleFunctionV(k, "eval", kernelEval, ArgsArg(1, 3))
 	mrb.DefineModuleFunctionV(k, "autoload", func(mrb *MrbState, _ Value) Value {
 		name, file := mrb.GetArgs2()
-		mrb.SetAutoload(mrb.objectClass, mrb.symArg(name), file.String())
+		k, ok := mrb.nameArg(name)
+		if !ok {
+			return nilValue
+		}
+		mrb.SetAutoload(mrb.objectClass, k, file.String())
 		return nilValue
 	}, ArgsReq(2))
 	mrb.DefineModuleFunctionV(k, "autoload?", func(mrb *MrbState, _ Value) Value {
@@ -974,10 +978,10 @@ func (mrb *MrbState) initKernel() {
 		if obj.IsNil() {
 			return mrb.HashNew()
 		}
-		if !mrb.RespondTo(obj, mrb.Intern("to_hash")) {
+		h, ok, err := mrb.CheckFuncall(obj, mrb.Intern("to_hash"))
+		if err == nil && !ok {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Hash", mrb.ClassName(mrb.ClassOf(obj)))
 		}
-		h, err := mrb.Funcall(obj, "to_hash")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -1025,7 +1029,10 @@ func kernelDefinedSuper(mrb *MrbState, _ Value) Value {
 // has evaluated the receiver. Visibility and refinements depend on the caller.
 func kernelDefinedMethodOn(mrb *MrbState, self Value) Value {
 	recv, name := mrb.GetArgs2()
-	mid := mrb.symArg(name)
+	mid, ok := mrb.nameArg(name)
+	if !ok {
+		return nilValue
+	}
 	cls := mrb.ClassOf(recv)
 	i := mrb.c.ci
 	if !mrb.frameless() {
@@ -1072,7 +1079,10 @@ func kernelDefinedMethodOn(mrb *MrbState, self Value) Value {
 }
 
 func kernelDefinedConst(mrb *MrbState, self Value) Value {
-	sym := mrb.symArg(mrb.GetArgsFirst())
+	sym, ok := mrb.nameArg(mrb.GetArgsFirst())
+	if !ok {
+		return nilValue
+	}
 	if sym == 0 {
 		return nilValue
 	}
@@ -1153,8 +1163,7 @@ func kernelOrubyAryOf(mrb *MrbState, self Value) Value {
 	if obj.Type() == MrbTTArray {
 		return obj
 	}
-	if mrb.RespondTo(obj, mrb.Intern("to_ary")) {
-		res, err := mrb.Funcall(obj, "to_ary")
+	if res, ok, err := mrb.CheckFuncall(obj, mrb.Intern("to_ary")); ok || err != nil {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -1194,8 +1203,7 @@ func kernelOrubyToAry(mrb *MrbState, self Value) Value {
 	if obj.Type() == MrbTTArray {
 		return obj
 	}
-	if mrb.RespondTo(obj, mrb.Intern("to_ary")) {
-		res, err := mrb.Funcall(obj, "to_ary")
+	if res, ok, err := mrb.CheckFuncall(obj, mrb.Intern("to_ary")); ok || err != nil {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -1310,7 +1318,10 @@ func kernelOrubyRescueSplat(mrb *MrbState, self Value) Value {
 
 func kernelMethodRecursiveP(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
-	mid := mrb.symArg(args[0])
+	mid, ok := mrb.nameArg(args[0])
+	if !ok {
+		return nilValue
+	}
 	var arg2 Value
 	hasArg2 := len(args) > 1 && !args[1].IsNil()
 	if hasArg2 {
@@ -1815,7 +1826,22 @@ func (mrb *MrbState) formatEnc(args []Value) (uint32, error) {
 
 var integerFormatDirective = regexp.MustCompile(`%%|%[+\-# 0-9.*\[\]]*i`)
 
+// namedReference: a format's first named reference.
+var namedReference = regexp.MustCompile(`^(?:[^%]|%[-+ 0#*.1-9]*[^-+ 0#*.1-9<{])*%[-+ 0#*.1-9]*[<{]`)
+
 func formatString(mrb *MrbState, format string, args []Value) (string, error) {
+	if (len(args) != 1 || args[0].Type() != MrbTTHash) && (strings.Contains(format, "{") || strings.Contains(format, "<")) && namedReference.MatchString(format) {
+		h := nilValue
+		if len(args) == 1 {
+			if h = mrb.tryConvert(args[0], MrbTTHash, "Hash", "to_hash"); mrb.exc != nil {
+				return "", mrb.takeError()
+			}
+		}
+		if h.IsNil() {
+			return "", mrb.errorf(mrb.argumentError, "one hash required")
+		}
+		args = []Value{h}
+	}
 	if len(args) == 1 && args[0].Type() == MrbTTHash && (strings.Contains(format, "{") || strings.Contains(format, "<")) {
 		var err error
 		if format, args, err = namedFormat(mrb, format, args[0]); err != nil {

@@ -291,7 +291,10 @@ func (mrb *MrbState) initMethodObject() {
 	// Module#instance_method, Module#public_instance_method
 	mc := mrb.moduleClass
 	mrb.DefineMethodV(mc, "instance_method", func(mrb *MrbState, self Value) Value {
-		mid := mrb.symArg(mrb.GetArgsFirst())
+		mid, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		m, owner := mrb.FindMethod(self.class(), mid)
 		if !m.Defined() {
 			return mrb.RaiseError(mrb.undefinedMethodErr(self.class(), mid))
@@ -299,7 +302,10 @@ func (mrb *MrbState) initMethodObject() {
 		return newUnboundFrom(realOwner(owner), mid, m, self.class())
 	}, ArgsReq(1))
 	mrb.DefineMethodV(mc, "public_instance_method", func(mrb *MrbState, self Value) Value {
-		mid := mrb.symArg(mrb.GetArgsFirst())
+		mid, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		m, owner := mrb.FindMethod(self.class(), mid)
 		if !m.Defined() {
 			return mrb.RaiseError(mrb.undefinedMethodErr(self.class(), mid))
@@ -346,7 +352,10 @@ func (mrb *MrbState) initMethodObject() {
 	// Kernel#method, Kernel#public_method
 	k := mrb.kernelModule
 	mrb.DefineMethodV(k, "method", func(mrb *MrbState, self Value) Value {
-		mid := mrb.symArg(mrb.GetArgsFirst())
+		mid, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
 		if !m.Defined() {
 			return missing(mrb, self, mid, true)
@@ -354,7 +363,10 @@ func (mrb *MrbState) initMethodObject() {
 		return newBound(self, realOwner(owner), mid, m)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "public_method", func(mrb *MrbState, self Value) Value {
-		mid := mrb.symArg(mrb.GetArgsFirst())
+		mid, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
 		if !m.Defined() {
 			return missing(mrb, self, mid, false)

@@ -88,7 +88,10 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "respond_to?", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
-		mid := mrb.symArg(args[0])
+		mid, ok := mrb.nameArg(args[0])
+		if !ok {
+			return nilValue
+		}
 		includeAll := len(args) > 1 && args[1].Truthy()
 		cls := mrb.ClassOf(self)
 		m, _ := mrb.FindMethod(cls, mid)
@@ -207,13 +210,24 @@ func (mrb *MrbState) initObject() {
 		return v
 	}, ArgsNone())
 	mrb.DefineMethodV(k, "instance_variable_get", func(mrb *MrbState, self Value) Value {
-		return mrb.IVGet(self, mrb.symArg(mrb.GetArgsFirst()))
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		return mrb.IVGet(self, k)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "instance_variable_defined?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(mrb.IVDefined(self, mrb.symArg(mrb.GetArgsFirst())))
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		return BoolValue(mrb.IVDefined(self, k))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "remove_instance_variable", func(mrb *MrbState, self Value) Value {
-		sym := mrb.symArg(mrb.GetArgsFirst())
+		sym, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		if n := mrb.Name(sym); len(n) < 2 || n[0] != '@' || n[1] == '@' {
 			return mrb.RaiseError(mrb.errorf(mrb.nameError, "'%s' is not allowed as an instance variable name", n))
 		}
@@ -226,7 +240,11 @@ func (mrb *MrbState) initObject() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(k, "instance_variable_set", func(mrb *MrbState, self Value) Value {
 		a := mrb.GetArgs()
-		if err := mrb.IVSet(self, mrb.symArg(a[0]), a[1]); err != nil {
+		k, ok := mrb.nameArg(a[0])
+		if !ok {
+			return nilValue
+		}
+		if err := mrb.IVSet(self, k, a[1]); err != nil {
 			return mrb.RaiseError(err)
 		}
 		return a[1]
@@ -390,7 +408,10 @@ func objSendVis(mrb *MrbState, self Value, public bool) Value {
 	if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
 		blk = b.proc()
 	}
-	mid := mrb.symArg(args[0])
+	mid, ok := mrb.nameArg(args[0])
+	if !ok {
+		return nilValue
+	}
 	callArgs := args[1:]
 	m, owner := mrb.FindMethod(mrb.ClassOf(self), mid)
 	if public && m.Defined() && m.Vis != VisPublic {

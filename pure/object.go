@@ -280,12 +280,22 @@ func (mrb *MrbState) convertType(v Value, tt Type, tname, method string) (Value,
 	if match(v) {
 		return v, nil
 	}
-	if mid := mrb.Intern(method); !mrb.RespondTo(v, mid) {
-		return nilValue, mrb.errorf(mrb.typeError, "no implicit conversion of %s into %s", mrb.typeNameForError(v), tname)
+	mid := mrb.Intern(method)
+	var r Value
+	var ok bool
+	var err error
+	if method == "to_proc" { // a block's: called without asking respond_to?
+		if ok = mrb.RespondTo(v, mid); ok {
+			r, err = mrb.FuncallArgv(v, mid, nil, nil)
+		}
+	} else {
+		r, ok, err = mrb.CheckFuncall(v, mid)
 	}
-	r, err := mrb.Funcall(v, method)
 	if err != nil {
 		return nilValue, err
+	}
+	if !ok {
+		return nilValue, mrb.errorf(mrb.typeError, "no implicit conversion of %s into %s", mrb.typeNameForError(v), tname)
 	}
 	if !match(r) {
 		cname := mrb.ClassName(mrb.ObjClass(v))
@@ -308,13 +318,67 @@ func (mrb *MrbState) respondToMissing(v Value, mid MrbSym) bool {
 	return err == nil && r.Truthy()
 }
 
+// CheckFuncall is v.mid(args...) if v has such a method (MRI's
+// rb_check_funcall); ok is false, and nothing raised, when its own
+// respond_to? says no or neither a method nor a method_missing of its own
+// answers.
+func (mrb *MrbState) CheckFuncall(v Value, mid MrbSym, args ...Value) (r Value, ok bool, err error) {
+	cls := mrb.ClassOf(v)
+	if cls.tt == MrbTTSClass && cls.mt == nil && cls.super != nil && cls.super.tt != MrbTTIClass {
+		cls = cls.super // a singleton class without methods, as FindMethod
+	}
+	if cls.plainAnswer == cls.serial+1 {
+		m, owner := mrb.FindMethod(cls, mid)
+		if !m.Defined() {
+			return nilValue, false, nil
+		}
+		r, err = mrb.callFoundMethod(v, mid, m, owner, args, nil)
+		return r, true, err
+	}
+	saidYes := false
+	respondTo := mrb.sym.respondTo
+	plain := true
+	if m, owner := mrb.FindMethod(cls, respondTo); m.Defined() && realOwner(owner) != mrb.kernelModule {
+		ask := []Value{SymbolValue(mid), trueValue}
+		if methodArity(mrb, m) == 1 {
+			ask = ask[:1]
+		}
+		if r, err = mrb.callFoundMethod(v, respondTo, m, owner, ask, nil); err != nil || !r.Truthy() {
+			return nilValue, false, err
+		}
+		saidYes, plain = true, false
+	}
+	if m, owner := mrb.FindMethod(cls, mid); m.Defined() {
+		r, err = mrb.callFoundMethod(v, mid, m, owner, args, nil)
+		return r, true, err
+	}
+	rtm := mrb.sym.respondToMissing
+	if m, owner := mrb.FindMethod(cls, rtm); m.Defined() && m.special != methodRespondMissingFalse {
+		if r, err = mrb.callFoundMethod(v, rtm, m, owner, []Value{SymbolValue(mid), trueValue}, nil); err != nil || !r.Truthy() {
+			return nilValue, false, err
+		}
+		saidYes, plain = true, false
+	}
+	if m, owner := mrb.FindMethod(cls, mrb.sym.methodMissing); !m.Defined() || !m.rubyCode() && realOwner(owner) == mrb.basicObjectClass {
+		if plain {
+			cls.plainAnswer = cls.serial + 1
+		}
+		return nilValue, false, nil
+	}
+	r, err = mrb.FuncallArgv(v, mid, args, nil)
+	if err != nil && !saidYes && mrb.ObjIsKindOf(objValue(mrb.errExc(err)), mrb.noMethodError) {
+		return nilValue, false, nil // only method_missing could tell: a no
+	}
+	return r, true, err
+}
+
 // respondsTo is MRI's rb_respond_to: a respond_to? or respond_to_missing? of
 // v's own is asked.
 func (mrb *MrbState) respondsTo(v Value, mid MrbSym) (bool, error) {
 	cls := mrb.ClassOf(v)
 	respondTo := mrb.Intern("respond_to?")
 	m, owner := mrb.FindMethod(cls, respondTo)
-	if m.Defined() && owner != mrb.kernelModule {
+	if m.Defined() && realOwner(owner) != mrb.kernelModule {
 		r, err := mrb.callFoundMethod(v, respondTo, m, owner, []Value{SymbolValue(mid)}, nil)
 		return err == nil && r.Truthy(), err
 	}
@@ -360,14 +424,11 @@ func (mrb *MrbState) tryConvert(v Value, tt Type, tname, method string) Value {
 	if v.Type() == tt {
 		return v
 	}
-	if !mrb.RespondTo(v, mrb.Intern(method)) {
-		return nilValue
-	}
-	r, err := mrb.Funcall(v, method)
+	r, ok, err := mrb.CheckFuncall(v, mrb.Intern(method))
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	if r.IsNil() || r.Type() == tt {
+	if !ok || r.IsNil() || r.Type() == tt {
 		return r
 	}
 	return mrb.Raisef(mrb.typeError, "can't convert %s into %s (%s#%s gives %s)", mrb.typeNameForError(v), tname, mrb.typeNameForError(v), method, mrb.typeNameForError(r))

@@ -885,11 +885,12 @@ func hashToH(mrb *MrbState, self Value) Value {
 		}
 		pv := r
 		if r.Type() != MrbTTArray {
-			if mrb.RespondTo(r, mrb.Intern("to_ary")) {
-				pv, err = mrb.Funcall(r, "to_ary")
-				if err != nil {
-					return false
-				}
+			var ok bool
+			if pv, ok, err = mrb.CheckFuncall(r, mrb.Intern("to_ary")); err != nil {
+				return false
+			}
+			if !ok {
+				pv = r
 			}
 			if pv.Type() != MrbTTArray {
 				err = mrb.errorf(mrb.typeError, "wrong element type %s (expected array)", mrb.typeNameForError(r))

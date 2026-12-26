@@ -481,6 +481,7 @@ end
 class String
   # with a String (gem/regexp's takes a Regexp first)
   def byterindex(sub, pos = bytesize)
+    sub = ::Kernel.__implicit(sub, String) unless String === sub || Regexp === sub
     pos = Integer.__ensure(pos)
     pos += bytesize if pos < 0
     return nil if pos < 0
@@ -529,4 +530,37 @@ class Enumerator::Lazy
   def slice_when(&block) = super.lazy
   def slice_before(*args, &block) = super.lazy
   def slice_after(*args, &block) = super.lazy
+end
+
+# mruby's own take only an Array, a String or a Hash: MRI converts
+class Array
+  def transpose
+    return [] if empty?
+    n = nil
+    each do |r|
+      return map { |x| ::Kernel.__implicit(x, Array) }.transpose unless Array === r
+      n ||= r.size
+      raise IndexError, "element size differs (#{r.size} should be #{n})" if r.size != n
+    end
+    Array.new(n) { |i| map { |r| r[i] } }
+  end
+end
+
+class String
+  alias __upto upto
+  def upto(max, exclusive = false, &block)
+    return to_enum(:upto, max, exclusive) unless block
+    __upto(String === max ? max : ::Kernel.__implicit(max, String), exclusive, &block)
+  end
+end
+
+class Hash
+  alias __lt <
+  alias __le <=
+  alias __gt >
+  alias __ge >=
+  def <(other) = __lt(Hash === other ? other : ::Kernel.__implicit(other, Hash))
+  def <=(other) = __le(Hash === other ? other : ::Kernel.__implicit(other, Hash))
+  def >(other) = __gt(Hash === other ? other : ::Kernel.__implicit(other, Hash))
+  def >=(other) = __ge(Hash === other ? other : ::Kernel.__implicit(other, Hash))
 end

@@ -29,8 +29,7 @@ func (mrb *MrbState) Float(v Value) (Value, error) {
 		f, _ := new(big.Float).SetInt(v.bigint().b).Float64()
 		return mrb.FloatValue(f), nil
 	}
-	if mrb.RespondTo(v, mrb.Intern("to_f")) {
-		r, err := mrb.Funcall(v, "to_f")
+	if r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_f")); ok || err != nil {
 		if err != nil {
 			return nilValue, err
 		}
@@ -119,8 +118,7 @@ func (mrb *MrbState) numArith(op Opcode, x, y Value) Value {
 	}
 	if !y.IsInt() && !y.IsFloat() && y.Type() != MrbTTBigInt {
 		// coerce
-		if mrb.RespondTo(y, mrb.sym.coerce) {
-			pair, err := mrb.Funcall(y, "coerce", x)
+		if pair, ok, err := mrb.CheckFuncall(y, mrb.sym.coerce, x); ok || err != nil {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}

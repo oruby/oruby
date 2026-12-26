@@ -51,7 +51,11 @@ func (mrb *MrbState) initCoreMore() {
 		return mrb.aryValue(out)
 	}, ArgsNone())
 	mrb.DefineMethodV(mc, "remove_class_variable", func(mrb *MrbState, self Value) Value {
-		k, c := mrb.symArg(mrb.GetArgsFirst()), self.class()
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		c := self.class()
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -193,13 +197,13 @@ func (mrb *MrbState) initNumericMore() {
 	}, ArgsReq(1))
 	mrb.DefineClassMethodV(ic, "try_convert", func(mrb *MrbState, self Value) Value {
 		v := mrb.GetArgsFirst()
-		if v.IsInteger() || !mrb.RespondTo(v, mrb.Intern("to_int")) {
-			if v.IsInteger() {
-				return v
-			}
+		if v.IsInteger() {
+			return v
+		}
+		r, ok, err := mrb.CheckFuncall(v, mrb.Intern("to_int"))
+		if err == nil && !ok {
 			return nilValue
 		}
-		r, err := mrb.Funcall(v, "to_int")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

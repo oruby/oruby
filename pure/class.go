@@ -178,6 +178,10 @@ type RClass struct {
 	// differently: a method defined, removed or made undefined here or in
 	// an ancestor, or a module included. Call-site caches compare it.
 	serial uint32
+	// plainAnswer is serial+1 when CheckFuncall found that nothing but
+	// mruby's own respond_to?, respond_to_missing? and method_missing
+	// answers for instances
+	plainAnswer uint32
 	// methodReplaced: a method of the class's own was defined again or
 	// removed after its first definition (someone patched the class)
 	methodReplaced bool

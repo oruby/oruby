@@ -142,6 +142,7 @@ func Sym_aset(mrb *MrbState) MrbSym { return mrb.sym.aset }
 // would show in the profile.
 type knownSyms struct {
 	initialize, initializeCopy, respondToMissing, methodMissing MrbSym
+	respondTo                                                   MrbSym
 	aref, aset, add, sub, mul, div, eq, neq, lt, le, gt, ge     MrbSym
 	eqq, cmp, orubyCaseEqual                                    MrbSym
 	hash, eqlP, toA, coerce, inherited, exception, new, errinfo MrbSym
@@ -155,7 +156,7 @@ type knownSyms struct {
 func (k *knownSyms) intern(t *SymbolTable) {
 	*k = knownSyms{
 		initialize: t.Intern("initialize"), initializeCopy: t.Intern("initialize_copy"),
-		respondToMissing: t.Intern("respond_to_missing?"), methodMissing: t.Intern("method_missing"),
+		respondTo: t.Intern("respond_to?"), respondToMissing: t.Intern("respond_to_missing?"), methodMissing: t.Intern("method_missing"),
 		methodAdded: t.Intern("method_added"), singletonMethodAdded: t.Intern("singleton_method_added"),
 		constMissing: t.Intern("const_missing"),
 		aref:         t.Intern("[]"), aset: t.Intern("[]="), add: t.Intern("+"), sub: t.Intern("-"),
@@ -219,4 +220,28 @@ func (mrb *MrbState) symArg(v Value) MrbSym {
 		return v.Sym()
 	}
 	return mrb.InternBytes(v.Bytes())
+}
+
+// nameArg is a method's name argument v, a Symbol, a String or an object with
+// #to_str (rb_check_id); false after raising for anything else.
+func (mrb *MrbState) nameArg(v Value) (MrbSym, bool) {
+	if v.IsSym() {
+		return v.Sym(), true
+	}
+	return mrb.nameArgStr(v)
+}
+
+func (mrb *MrbState) nameArgStr(v Value) (MrbSym, bool) {
+	if v.Type() != MrbTTString {
+		s := mrb.tryConvert(v, MrbTTString, "String", "to_str")
+		if mrb.exc != nil {
+			return 0, false
+		}
+		if s.IsNil() {
+			mrb.Raisef(mrb.typeError, "%s is not a symbol nor a string", mrb.inspectString(v))
+			return 0, false
+		}
+		v = s
+	}
+	return mrb.InternBytes(v.Bytes()), true
 }

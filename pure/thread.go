@@ -267,18 +267,27 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	}
 
 	threadCls.DefineMethodV("[]", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		return mrb.HashGet(threadLocals(mrb, self), SymbolValue(k))
 	}, ArgsReq(1))
 	threadCls.DefineMethodV("[]=", func(mrb *MrbState, self Value) Value {
 		k, v := mrb.GetArgs2()
-		sym := mrb.symArg(k)
+		sym, ok := mrb.nameArg(k)
+		if !ok {
+			return nilValue
+		}
 		mrb.HashSet(threadLocals(mrb, self), SymbolValue(sym), v)
 		return v
 	}, ArgsReq(2))
 	threadCls.DefineMethodV("key?", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
-		_, ok := threadLocals(mrb, self).hash().get(mrb, SymbolValue(k))
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		_, ok = threadLocals(mrb, self).hash().get(mrb, SymbolValue(k))
 		return BoolValue(ok)
 	}, ArgsReq(1))
 	threadCls.DefineMethodV("keys", func(mrb *MrbState, self Value) Value {
@@ -286,18 +295,27 @@ func (mrb *MrbState) initThreads(threadErr *RClass) *RClass {
 	}, ArgsNone())
 
 	threadCls.DefineMethodV("thread_variable_get", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
 		return mrb.HashGet(ensureLocals(mrb, self, "@__tvars"), SymbolValue(k))
 	}, ArgsReq(1))
 	threadCls.DefineMethodV("thread_variable_set", func(mrb *MrbState, self Value) Value {
 		k, v := mrb.GetArgs2()
-		sym := mrb.symArg(k)
+		sym, ok := mrb.nameArg(k)
+		if !ok {
+			return nilValue
+		}
 		mrb.HashSet(ensureLocals(mrb, self, "@__tvars"), SymbolValue(sym), v)
 		return v
 	}, ArgsReq(2))
 	threadCls.DefineMethodV("thread_variable?", func(mrb *MrbState, self Value) Value {
-		k := mrb.symArg(mrb.GetArgsFirst())
-		_, ok := ensureLocals(mrb, self, "@__tvars").hash().get(mrb, SymbolValue(k))
+		k, ok := mrb.nameArg(mrb.GetArgsFirst())
+		if !ok {
+			return nilValue
+		}
+		_, ok = ensureLocals(mrb, self, "@__tvars").hash().get(mrb, SymbolValue(k))
 		return BoolValue(ok)
 	}, ArgsReq(1))
 	threadCls.DefineMethodV("thread_variables", func(mrb *MrbState, self Value) Value {
