@@ -279,7 +279,6 @@ func init() {
 		// calls the original, which must be the encoding-checking one
 		mrb.WrapStringConcat()
 		initCrypt(mrb)
-		initSortBy(mrb)
 		initArrayFast(mrb)
 		initISeq(mrb)
 		// IO::Buffer (ruby/32_io_buffer.rb) sizes its mappings by the page size

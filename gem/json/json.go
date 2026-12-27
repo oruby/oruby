@@ -1088,7 +1088,25 @@ func isScriptSafeLT(s string, i int) bool {
 	return false
 }
 
+// jsonPlain is what goes into a JSON text as it is under any options: ASCII
+// but controls, quotes, \, <, >, &, / and DEL
+var jsonPlain = func() (t [256]bool) {
+	for c := ' '; c < 0x7f; c++ {
+		t[c] = !strings.ContainsRune("\"\\<>&/", c)
+	}
+	return
+}()
+
 func appendJSONString(buf []byte, s string, opts *jsonGenOpts, origVal oruby.Value) ([]byte, error) {
+	plain := 0
+	for plain < len(s) && jsonPlain[s[plain]] {
+		plain++
+	}
+	if plain == len(s) {
+		buf = append(buf, '"')
+		buf = append(buf, s...)
+		return append(buf, '"'), nil
+	}
 	if !utf8.ValidString(s) {
 		return nil, &genError{
 			err:        errors.New("source sequence is illegal/malformed utf-8"),
@@ -1385,6 +1403,15 @@ func encodeStringUTF8WithCause(mrb *oruby.MrbState, val oruby.Value) (oruby.Valu
 }
 
 func convertRubyStringToUTF8(mrb *oruby.MrbState, val oruby.Value) (string, error) {
+	// what the String knows of itself: an ASCII or valid UTF-8 one is as it is
+	switch mrb.StrCoderange(val) {
+	case oruby.StrASCII, oruby.StrValid:
+		ptr, n := oruby.RStringMem(val)
+		if n <= 0 || ptr == nil {
+			return "", nil
+		}
+		return unsafe.String(ptr, n), nil
+	}
 	encName := rubyStringEncodingName(mrb, val)
 	if encName == "ASCII-8BIT" {
 		ptr, n := oruby.RStringMem(val)
@@ -1444,6 +1471,20 @@ func convertRubyStringToUTF8(mrb *oruby.MrbState, val oruby.Value) (string, erro
 
 func hasCustomToJSON(mrb *oruby.MrbState, val oruby.Value, baseClass oruby.MrbSym) bool {
 	cls := mrb.ClassOf(val)
+	switch val.Type() {
+	case oruby.MrbTTString:
+		if cls == mrb.StringClass() {
+			return false
+		}
+	case oruby.MrbTTArray:
+		if cls == mrb.ArrayClass() {
+			return false
+		}
+	case oruby.MrbTTHash:
+		if cls == mrb.HashClass() {
+			return false
+		}
+	}
 	baseCls := mrb.ClassGetID(baseClass)
 	if cls == baseCls {
 		return false
@@ -1465,6 +1506,7 @@ func hasCustomToJSON(mrb *oruby.MrbState, val oruby.Value, baseClass oruby.MrbSy
 	return true
 }
 
+// setStateDepth is for a #to_json that is given the State: called before each
 func setStateDepth(mrb *oruby.MrbState, opts *jsonGenOpts, depth int) {
 	if !opts.stateVal.IsNil() {
 		mrb.IVSet(opts.stateVal, mrb.Intern("@depth"), mrb.FixnumValue(depth))
@@ -1600,7 +1642,6 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			c.skipRootToJSON = false
 			childOpts = &c
 		}
-		setStateDepth(mrb, opts, nextDepth)
 		buf = append(buf, '[')
 		if opts.arrayNL != "" {
 			buf = append(buf, opts.arrayNL...)
@@ -1618,11 +1659,9 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			var err error
 			buf, err = appendJSONValue(mrb, buf, elem, nextDepth, childOpts)
 			if err != nil {
-				setStateDepth(mrb, opts, depth)
 				return nil, err
 			}
 		}
-		setStateDepth(mrb, opts, depth)
 		if opts.arrayNL != "" {
 			buf = append(buf, opts.arrayNL...)
 			buf = appendIndent(buf, opts.indent, depth)
@@ -1662,7 +1701,7 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			kvs = make([]kvPair, 0, len(entries))
 		}
 		var seenKeys map[string]struct{}
-		if !opts.allowDuplicateKey {
+		if !opts.allowDuplicateKey && len(entries) > len(stackKVs) {
 			seenKeys = make(map[string]struct{}, len(entries))
 		}
 		strCls := mrb.StringClass()
@@ -1801,8 +1840,16 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 					}
 				}
 			}
-			if seenKeys != nil {
-				if _, dup := seenKeys[keyStr]; dup {
+			if !opts.allowDuplicateKey {
+				dup := false
+				if seenKeys != nil {
+					_, dup = seenKeys[keyStr]
+				} else {
+					for j := range kvs {
+						dup = dup || kvs[j].k == keyStr
+					}
+				}
+				if dup {
 					hashInspect := mrb.String(mrb.Inspect(val))
 					return nil, &genError{
 						err:        fmt.Errorf("detected duplicate key %q in %s", keyStr, hashInspect),
@@ -1810,7 +1857,9 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 						hasInvalid: true,
 					}
 				}
-				seenKeys[keyStr] = struct{}{}
+				if seenKeys != nil {
+					seenKeys[keyStr] = struct{}{}
+				}
 			}
 			kvs = append(kvs, kvPair{k: keyStr, val: entries[i][1], raw: keyRaw, isRaw: isRawKey})
 		}
@@ -1832,7 +1881,6 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			c.skipRootToJSON = false
 			childOpts = &c
 		}
-		setStateDepth(mrb, opts, nextDepth)
 		buf = append(buf, '{')
 		if opts.objectNL != "" {
 			buf = append(buf, opts.objectNL...)
@@ -1853,7 +1901,6 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			} else {
 				buf, err = appendJSONString(buf, kv.k, opts, kv.raw)
 				if err != nil {
-					setStateDepth(mrb, opts, depth)
 					return nil, err
 				}
 			}
@@ -1866,11 +1913,9 @@ func appendJSONValue(mrb *oruby.MrbState, buf []byte, val oruby.Value, depth int
 			}
 			buf, err = appendJSONValue(mrb, buf, kv.val, nextDepth, childOpts)
 			if err != nil {
-				setStateDepth(mrb, opts, depth)
 				return nil, err
 			}
 		}
-		setStateDepth(mrb, opts, depth)
 		if opts.objectNL != "" {
 			buf = append(buf, opts.objectNL...)
 			buf = appendIndent(buf, opts.indent, depth)

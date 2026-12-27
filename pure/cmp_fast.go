@@ -148,16 +148,28 @@ func (mrb *MrbState) sortByKeys(keys, items []Value) ([]Value, error) {
 			if sortErr != nil {
 				return 0
 			}
-			c, err := mrb.Funcall(keys[i], "<=>", keys[j])
+			// asked of the earlier one, as Ruby does (slices gives the later
+			// first): an error names them in this order
+			a, b := keys[j], keys[i]
+			c, err := mrb.Funcall(a, "<=>", b)
 			if err != nil {
 				sortErr = err
 				return 0
 			}
 			if c.IsNil() {
-				sortErr = mrb.errorf(mrb.argumentError, "comparison failed")
+				sortErr = mrb.enumCmpFailed(a, b)
 				return 0
 			}
-			return cmp.Compare(c.Int(), 0)
+			if c.IsInt() {
+				return cmp.Compare(0, c.Int())
+			}
+			if yes, err := mrb.enumSign(c, OpGT); yes || err != nil {
+				sortErr = err
+				return -1
+			}
+			yes, err := mrb.enumSign(c, OpLT)
+			sortErr = err
+			return boolInt(yes)
 		})
 	case cmpInt:
 		v := make([]int64, n)

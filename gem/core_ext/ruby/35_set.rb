@@ -44,8 +44,8 @@ class Set
     super - [:@__cbi, :@__iter]
   end
 
-  private def __check_iterating
-    raise RuntimeError, "can't add a new key into hash during iteration" if @__iter && @__iter > 0
+  private def __check_iterating(what = "cannot add to set")
+    raise RuntimeError, "#{what} during iteration" if @__iter && @__iter > 0
   end
 
   private def __new_like_self
@@ -57,6 +57,7 @@ class Set
   def compare_by_identity
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
     unless compare_by_identity?
+      __check_iterating("compare_by_identity")
       h = {}.compare_by_identity
       to_a.each { |e| h[e] = true }
       __orig_clear
@@ -73,9 +74,7 @@ class Set
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
     __orig_init_copy(orig)
     if (oh = orig.instance_variable_get(:@__cbi))
-      h = oh.compare_by_identity? ? {}.compare_by_identity : {}
-      oh.each_key { |k| h[k] = true }
-      @__cbi = h
+      @__cbi = oh.dup
     else
       @__cbi = nil
     end
@@ -94,7 +93,6 @@ class Set
 
   def clear
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
-    __check_iterating
     @__cbi ? @__cbi.clear : __orig_clear
     self
   end
@@ -118,7 +116,8 @@ class Set
 
   def add(o)
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
-    __check_iterating
+    return self if @__iter && @__iter > 0 && include?(o)
+    __check_iterating("can't add a new item into set")
     if @__cbi
       @__cbi[o] = true
       self
@@ -130,11 +129,8 @@ class Set
 
   def add?(o)
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
-    __check_iterating
     if @__cbi
-      return nil if @__cbi.include?(o)
-      @__cbi[o] = true
-      self
+      include?(o) ? nil : add(o)
     else
       __orig_add?(o)
     end
@@ -161,7 +157,7 @@ class Set
 
   def reset
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
-    __check_iterating
+    __check_iterating("reset")
     if @__cbi
       @__cbi.rehash
       self
@@ -210,7 +206,7 @@ class Set
 
   def replace(enum)
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
-    __check_iterating
+    __check_iterating("cannot replace set")
     if Set === enum
       @__cbi = enum.compare_by_identity? ? {}.compare_by_identity : {}
       __orig_clear
@@ -226,7 +222,6 @@ class Set
 
   def subtract(enum)
     raise FrozenError, "can't modify frozen Set: #{inspect}" if frozen?
-    __check_iterating
     if Set === enum && !@__cbi && !enum.compare_by_identity?
       __subtract(enum)
     else

@@ -1255,6 +1255,11 @@ func (mrb *MrbState) initArray() {
 			}
 			return v
 		}
+		if !mrb.builtinEach(self, ac) {
+			// a subclass with its own #each: Enumerable's
+			m, _ := mrb.FindMethod(mrb.enumerableModule, mrb.Intern("sort_by"))
+			return m.Func(mrb, self)
+		}
 		a := self.ary()
 		keys := make([]Value, 0, len(a.a))
 		items := make([]Value, 0, len(a.a))

@@ -1056,6 +1056,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__new_from_buffer");
   (void)mrb_intern_lit(mrb, "__new_from_file");
   (void)mrb_intern_lit(mrb, "__new_from_memory");
+  (void)mrb_intern_lit(mrb, "__new_like_self");
   (void)mrb_intern_lit(mrb, "__nogvl");
   (void)mrb_intern_lit(mrb, "__nonblock");
   (void)mrb_intern_lit(mrb, "__nonblock?");
@@ -1267,6 +1268,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_slow_join");
   (void)mrb_intern_lit(mrb, "__oruby_slow_new");
   (void)mrb_intern_lit(mrb, "__oruby_slow_to_proc");
+  (void)mrb_intern_lit(mrb, "__oruby_sort_by_keys");
   (void)mrb_intern_lit(mrb, "__oruby_source_paths");
   (void)mrb_intern_lit(mrb, "__oruby_status");
   (void)mrb_intern_lit(mrb, "__oruby_str_comparable?");
@@ -1426,6 +1428,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "acquire_write_lock");
   (void)mrb_intern_lit(mrb, "active");
   (void)mrb_intern_lit(mrb, "active?");
+  (void)mrb_intern_lit(mrb, "add");
   (void)mrb_intern_lit(mrb, "add_alpha");
   (void)mrb_intern_lit(mrb, "add_builtin_type");
   (void)mrb_intern_lit(mrb, "add_cert");

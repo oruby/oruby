@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "203a74c33241dd93"
+const presymTable = "c5b51a59983e05d5"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -1327,6 +1327,7 @@ const (
 	Sym___new_from_buffer                       MrbSym = C.MRB_SYM____new_from_buffer                       // "__new_from_buffer"
 	Sym___new_from_file                         MrbSym = C.MRB_SYM____new_from_file                         // "__new_from_file"
 	Sym___new_from_memory                       MrbSym = C.MRB_SYM____new_from_memory                       // "__new_from_memory"
+	Sym___new_like_self                         MrbSym = C.MRB_SYM____new_like_self                         // "__new_like_self"
 	Sym___nogvl                                 MrbSym = C.MRB_SYM____nogvl                                 // "__nogvl"
 	Sym___nonblock                              MrbSym = C.MRB_SYM____nonblock                              // "__nonblock"
 	Sym___obj_address                           MrbSym = C.MRB_SYM____obj_address                           // "__obj_address"
@@ -1524,6 +1525,7 @@ const (
 	Sym___oruby_slow_join                       MrbSym = C.MRB_SYM____oruby_slow_join                       // "__oruby_slow_join"
 	Sym___oruby_slow_new                        MrbSym = C.MRB_SYM____oruby_slow_new                        // "__oruby_slow_new"
 	Sym___oruby_slow_to_proc                    MrbSym = C.MRB_SYM____oruby_slow_to_proc                    // "__oruby_slow_to_proc"
+	Sym___oruby_sort_by_keys                    MrbSym = C.MRB_SYM____oruby_sort_by_keys                    // "__oruby_sort_by_keys"
 	Sym___oruby_source_paths                    MrbSym = C.MRB_SYM____oruby_source_paths                    // "__oruby_source_paths"
 	Sym___oruby_status                          MrbSym = C.MRB_SYM____oruby_status                          // "__oruby_status"
 	Sym___oruby_str_enc_cmp                     MrbSym = C.MRB_SYM____oruby_str_enc_cmp                     // "__oruby_str_enc_cmp"
@@ -1669,6 +1671,7 @@ const (
 	Sym_acquire_read_lock                       MrbSym = C.MRB_SYM__acquire_read_lock                       // "acquire_read_lock"
 	Sym_acquire_write_lock                      MrbSym = C.MRB_SYM__acquire_write_lock                      // "acquire_write_lock"
 	Sym_active                                  MrbSym = C.MRB_SYM__active                                  // "active"
+	Sym_add                                     MrbSym = C.MRB_SYM__add                                     // "add"
 	Sym_add_alpha                               MrbSym = C.MRB_SYM__add_alpha                               // "add_alpha"
 	Sym_add_builtin_type                        MrbSym = C.MRB_SYM__add_builtin_type                        // "add_builtin_type"
 	Sym_add_cert                                MrbSym = C.MRB_SYM__add_cert                                // "add_cert"

@@ -1019,19 +1019,21 @@ class Array
     res.class == Array ? res : Array.new(res)
   end
 
-  # sort_by orders by the keys the block gives, in Go (Array#__oruby_order,
-  # sortby.go): mruby's version sorted [key, index] pairs with Array#<=>
+  # sort_by orders by the keys the block gives, in C (go-fast.c, which
+  # answers for all of it outside a Fiber): mruby's version sorted
+  # [key, index] pairs with Array#<=>
   def sort_by(&block)
     return to_enum(:sort_by) { size } unless block
 
+    elems = []
     keys = []
-    each { |e| keys << block.call(e) }
-    __oruby_order(keys).map { |i| self[i] }
+    each { |e| elems << e; keys << block.call(e) }
+    elems.__oruby_sort_by_keys(keys)
   end
 
   def sort_by!(&block)
     return to_enum(:sort_by!) { size } unless block_given?
-    raise FrozenError, "can't modify frozen #{self.class}" if frozen?
+    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
     self.replace(self.sort_by(&block))
   end
 

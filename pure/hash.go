@@ -43,6 +43,7 @@ type RHash struct {
 	nlive      int32
 	dead       int32
 	head       int32 // the entries before it are deleted (shift, first)
+	setIter    int32 // a Set's: the #each calls running over it (set.go)
 	kind       uint8
 	// scans counts lookups by scanning in a Symbol, Integer or String Hash
 	// past hashScanMax without an index (see hashIndexAt)

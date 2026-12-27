@@ -58,12 +58,34 @@ func (mrb *MrbState) initSet() {
 			return true, fn(mrb.enumSvalue(ea))
 		})
 	}
+	// ownAdd: self's class has an #add of its own, which #initialize, #merge
+	// and the operators then go through
+	ownAdd := func(mrb *MrbState, self Value) bool {
+		if self.basic().classID == classIDOf(sc) {
+			return false
+		}
+		_, owner := mrb.FindMethod(mrb.ClassOf(self), mrb.Intern("add"))
+		return owner != sc
+	}
+	// idle raises when an #each runs over self
+	idle := func(mrb *MrbState, self Value, what string) bool {
+		if getHash(mrb, self).hash().setIter > 0 {
+			mrb.Raise(mrb.runtimeError, what+" during iteration")
+			return false
+		}
+		return true
+	}
+	addOne := func(mrb *MrbState, self, h Value, own bool, v Value) error {
+		if own {
+			_, err := mrb.FuncallArgv(self, mrb.Intern("add"), []Value{v}, nil)
+			return err
+		}
+		mrb.HashSet(h, v, trueValue)
+		return mrb.takeError()
+	}
 	addAll := func(mrb *MrbState, self, from Value) error {
-		h := getHash(mrb, self)
-		return items(mrb, from, func(v Value) error {
-			mrb.HashSet(h, v, trueValue)
-			return mrb.takeError()
-		})
+		h, own := getHash(mrb, self), ownAdd(mrb, self)
+		return items(mrb, from, func(v Value) error { return addOne(mrb, self, h, own, v) })
 	}
 	// blank is a new Set of self's class with the elements of h
 	blank := func(mrb *MrbState, self, h Value) Value {
@@ -126,14 +148,14 @@ func (mrb *MrbState) initSet() {
 		if len(args) == 0 || args[0].IsNil() {
 			return self
 		}
+		own := ownAdd(mrb, self)
 		if err := items(mrb, args[0], func(v Value) (err error) {
 			if blk.Type() == MrbTTProc {
 				if v, err = mrb.Yield(blk, v); err != nil {
 					return err
 				}
 			}
-			mrb.HashSet(h, v, trueValue)
-			return mrb.takeError()
+			return addOne(mrb, self, h, own, v)
 		}); err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -149,7 +171,13 @@ func (mrb *MrbState) initSet() {
 		if !ok {
 			return nilValue
 		}
-		h.set(mrb, mrb.GetArgsFirst(), trueValue)
+		v := mrb.GetArgsFirst()
+		if h.setIter > 0 {
+			if _, ok := h.get(mrb, v); ok || mrb.exc != nil || !idle(mrb, self, "can't add a new item into set") {
+				return self
+			}
+		}
+		h.set(mrb, v, trueValue)
 		return self
 	}, "add", "<<")
 	def(ArgsReq(1), func(mrb *MrbState, self Value) Value {
@@ -157,7 +185,19 @@ func (mrb *MrbState) initSet() {
 		if !ok {
 			return nilValue
 		}
-		if !h.add(mrb, mrb.GetArgsFirst()) {
+		v := mrb.GetArgsFirst()
+		if own := ownAdd(mrb, self); own || h.setIter > 0 {
+			if _, ok := h.get(mrb, v); ok || mrb.exc != nil || !own && !idle(mrb, self, "can't add a new item into set") {
+				return nilValue
+			}
+			if own {
+				if err := addOne(mrb, self, nilValue, true, v); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return self
+			}
+		}
+		if !h.add(mrb, v) {
 			return nilValue
 		}
 		return self
@@ -178,6 +218,9 @@ func (mrb *MrbState) initSet() {
 	}, "delete?")
 	sc.DefineMethodV("compare_by_identity", func(mrb *MrbState, self Value) Value {
 		if _, ok := mut(mrb, self); !ok {
+			return nilValue
+		}
+		if !idle(mrb, self, "compare_by_identity") {
 			return nilValue
 		}
 		h := getHash(mrb, self)
@@ -220,7 +263,10 @@ func (mrb *MrbState) initSet() {
 		return mrb.HashKeys(getHash(mrb, self))
 	}, "to_a")
 	defBlock(func(mrb *MrbState, self, blk Value) Value {
-		for _, kv := range RHashEntries(getHash(mrb, self)) {
+		h := getHash(mrb, self).hash()
+		h.setIter++
+		defer func() { h.setIter-- }()
+		for _, kv := range RHashEntries(h.Value()) {
 			if _, ok := mrb.yieldOrRaise(blk, kv[0]); !ok {
 				return nilValue
 			}
@@ -230,6 +276,9 @@ func (mrb *MrbState) initSet() {
 
 	def(ArgsAny(), func(mrb *MrbState, self Value) Value {
 		if _, ok := mut(mrb, self); !ok {
+			return nilValue
+		}
+		if !idle(mrb, self, "cannot add to set") {
 			return nilValue
 		}
 		for _, a := range mrb.GetArgs() {
@@ -256,8 +305,19 @@ func (mrb *MrbState) initSet() {
 		if _, ok := mut(mrb, self); !ok {
 			return nilValue
 		}
+		if !idle(mrb, self, "cannot replace set") {
+			return nilValue
+		}
 		nh := mrb.HashNew()
-		if v := mrb.GetArgsFirst(); isSet(v) {
+		if v := mrb.GetArgsFirst(); ownAdd(mrb, self) {
+			old := getHash(mrb, self)
+			_ = mrb.SetIV(self, "@hash", nh)
+			if err := addAll(mrb, self, v); err != nil {
+				_ = mrb.SetIV(self, "@hash", old)
+				return mrb.RaiseError(err)
+			}
+			return self
+		} else if isSet(v) {
 			nh = mrb.hashDup(getHash(mrb, v))
 		} else if err := items(mrb, v, func(v Value) error {
 			mrb.HashSet(nh, v, trueValue)
@@ -269,7 +329,7 @@ func (mrb *MrbState) initSet() {
 		return self
 	}, "replace")
 	def(ArgsNone(), func(mrb *MrbState, self Value) Value {
-		if h, ok := mut(mrb, self); ok {
+		if h, ok := mut(mrb, self); ok && idle(mrb, self, "reset") {
 			h.rehash(mrb)
 		}
 		return self
@@ -284,6 +344,8 @@ func (mrb *MrbState) initSet() {
 				return nilValue
 			}
 			n := h.nlive
+			h.setIter++
+			defer func() { h.setIter-- }()
 			for _, kv := range RHashEntries(h.Value()) {
 				v, ok := mrb.yieldOrRaise(blk, kv[0])
 				if !ok {
@@ -307,6 +369,9 @@ func (mrb *MrbState) initSet() {
 		if _, ok := mut(mrb, self); !ok {
 			return nilValue
 		}
+		h := getHash(mrb, self).hash()
+		h.setIter++
+		defer func() { h.setIter-- }()
 		nh := mrb.HashNew()
 		for _, kv := range RHashEntries(getHash(mrb, self)) {
 			v, ok := mrb.yieldOrRaise(blk, kv[0])
@@ -433,9 +498,10 @@ func (mrb *MrbState) initSet() {
 		if isSet(from) && in.nlive < getHash(mrb, from).hash().nlive {
 			in, from = getHash(mrb, from).hash(), self
 		}
+		own := ownAdd(mrb, obj)
 		if err := items(mrb, from, func(v Value) error {
 			if _, ok := in.get(mrb, v); ok {
-				mrb.HashSet(nh, v, trueValue)
+				return addOne(mrb, obj, nh, own, v)
 			}
 			return mrb.takeError()
 		}); err != nil {

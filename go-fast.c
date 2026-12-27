@@ -1786,33 +1786,371 @@ static mrb_value d_struct_each(mrb_state *mrb, mrb_value self) {
 }
 
 /* ---- Set ----
-   35_set.rb keeps a compare_by_identity Set in a Hash (@__cbi), counts the
-   iterations running (@__iter) and asks MRI's way round for a member with an
-   eql? of its own; without those, mruby-set's C answers as that Ruby does */
+   35_set.rb keeps the members in a Hash (@__cbi, an identity Hash after
+   compare_by_identity) and counts the iterations running (@__iter). A Set
+   without that Hash (its initialize did not call super) goes to Ruby, and so
+   do the ones a subclass's own #add would have to see. */
 
-static mrb_bool set_plain(mrb_state *mrb, mrb_value self) {
-  return !mrb_test(mrb_iv_get(mrb, self, MRB_IVSYM(__cbi)));
+static mrb_func_t set_add_fn; /* our #add, once installed */
+
+/* the Hash of members, or nil */
+static mrb_value set_hash(mrb_state *mrb, mrb_value self) {
+  mrb_value h = mrb_iv_get(mrb, self, MRB_IVSYM(__cbi));
+  return mrb_hash_p(h) ? h : mrb_nil_value();
 }
 static mrb_bool set_idle(mrb_state *mrb, mrb_value self) {
   mrb_value it = mrb_iv_get(mrb, self, MRB_IVSYM(__iter));
   return mrb_nil_p(it) || (mrb_integer_p(it) && mrb_integer(it) <= 0);
 }
-static mrb_bool no_singleton(mrb_value o) {
-  if (mrb_immediate_p(o)) return TRUE;
-  struct RClass *c = mrb_basic_ptr(o)->c;
-  return !c || c->tt != MRB_TT_SCLASS;
+/* a Set whose #add is Set's */
+static mrb_bool set_exact(mrb_state *mrb, mrb_value v) {
+  if (mrb_type(v) != MRB_TT_SET || !set_add_fn) return FALSE;
+  struct RClass *c = mrb_class(mrb, v);
+  mrb_method_t m = mrb_method_search_vm(mrb, &c, MRB_SYM(add));
+  return !MRB_METHOD_UNDEF_P(m) && MRB_METHOD_FUNC_P(m) && MRB_METHOD_FUNC(m) == set_add_fn;
 }
+/* what another argument's members are: a Set's Hash, an Array; undef: other */
+static mrb_value set_members(mrb_state *mrb, mrb_value v) {
+  if (mrb_array_p(v)) return ary_plain_each(mrb, v) ? v : mrb_undef_value();
+  if (set_exact(mrb, v)) {
+    mrb_value h = set_hash(mrb, v);
+    if (!mrb_nil_p(h)) return mrb_hash_keys(mrb, h);
+  }
+  return mrb_undef_value();
+}
+static mrb_bool set_arg_ok(mrb_state *mrb, mrb_value v) {
+  return mrb_array_p(v) ? ary_plain_each(mrb, v) : set_exact(mrb, v) && !mrb_nil_p(set_hash(mrb, v));
+}
+
 static mrb_bool p_set_read(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
-  return argc == 0 && mrb_nil_p(blk) && set_plain(mrb, self);
+  return argc == 0 && mrb_nil_p(blk) && !mrb_nil_p(set_hash(mrb, self));
 }
 static mrb_bool p_set_include(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
-  return argc == 1 && mrb_nil_p(blk) && no_singleton(argv[0]) && set_plain(mrb, self);
-}
-static mrb_bool p_set_add(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
-  return argc == 1 && mrb_nil_p(blk) && !mrb_frozen_p(mrb_basic_ptr(self)) && set_plain(mrb, self) && set_idle(mrb, self);
+  return argc == 1 && mrb_nil_p(blk) && !mrb_nil_p(set_hash(mrb, self));
 }
 static mrb_bool p_set_delete(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
-  return argc == 1 && mrb_nil_p(blk) && !mrb_frozen_p(mrb_basic_ptr(self)) && set_plain(mrb, self);
+  return p_set_include(mrb, self, argc, argv, blk) && !mrb_frozen_p(mrb_basic_ptr(self));
+}
+static mrb_bool p_set_add(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return p_set_delete(mrb, self, argc, argv, blk) && set_idle(mrb, self);
+}
+static mrb_bool p_set_add_p(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return p_set_add(mrb, self, argc, argv, blk) && set_exact(mrb, self);
+}
+/* set op enum, enum a Set or an Array */
+static mrb_bool p_set_op(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return argc == 1 && mrb_nil_p(blk) && set_exact(mrb, self) && !mrb_nil_p(set_hash(mrb, self)) && set_arg_ok(mrb, argv[0]);
+}
+static mrb_bool p_set_merge(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return p_set_op(mrb, self, argc, argv, blk) && !mrb_frozen_p(mrb_basic_ptr(self)) && set_idle(mrb, self);
+}
+/* set op set */
+static mrb_bool p_set_rel(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return p_set_op(mrb, self, argc, argv, blk) && !mrb_array_p(argv[0]);
+}
+
+static mrb_value d_set_include(mrb_state *mrb, mrb_value self) {
+  return mrb_bool_value(mrb_hash_key_p(mrb, set_hash(mrb, self), mrb_get_argv(mrb)[0]));
+}
+static mrb_value d_set_add(mrb_state *mrb, mrb_value self) {
+  mrb_hash_set(mrb, set_hash(mrb, self), mrb_get_argv(mrb)[0], mrb_true_value());
+  return self;
+}
+static mrb_value d_set_add_p(mrb_state *mrb, mrb_value self) {
+  mrb_value h = set_hash(mrb, self);
+  mrb_int n = mrb_hash_size(mrb, h);
+  mrb_hash_set(mrb, h, mrb_get_argv(mrb)[0], mrb_true_value());
+  return mrb_hash_size(mrb, h) == n ? mrb_nil_value() : self;
+}
+static mrb_value d_set_delete(mrb_state *mrb, mrb_value self) {
+  mrb_hash_delete_key(mrb, set_hash(mrb, self), mrb_get_argv(mrb)[0]);
+  return self;
+}
+static mrb_value d_set_size(mrb_state *mrb, mrb_value self) { return mrb_int_value(mrb, mrb_hash_size(mrb, set_hash(mrb, self))); }
+static mrb_value d_set_empty(mrb_state *mrb, mrb_value self) { return mrb_bool_value(mrb_hash_size(mrb, set_hash(mrb, self)) == 0); }
+static mrb_value d_set_to_a(mrb_state *mrb, mrb_value self) { return mrb_hash_keys(mrb, set_hash(mrb, self)); }
+
+/* the members are taken from the argument before the first is looked at: a
+   #hash or #eql? of theirs may change it. An Array is walked by index. */
+static void set_add_all(mrb_state *mrb, mrb_value h, mrb_value members) {
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; i < RARRAY_LEN(members); i++) {
+    mrb_hash_set(mrb, h, RARRAY_PTR(members)[i], mrb_true_value());
+    mrb_gc_arena_restore(mrb, ai);
+  }
+}
+static mrb_value d_set_merge(mrb_state *mrb, mrb_value self) {
+  set_add_all(mrb, set_hash(mrb, self), set_members(mrb, mrb_get_argv(mrb)[0]));
+  return self;
+}
+static mrb_value d_set_union(mrb_state *mrb, mrb_value self) {
+  mrb_value members = set_members(mrb, mrb_get_argv(mrb)[0]);
+  mrb_value r = mrb_obj_dup(mrb, self);
+  set_add_all(mrb, set_hash(mrb, r), members);
+  return r;
+}
+static mrb_value d_set_difference(mrb_state *mrb, mrb_value self) {
+  mrb_value members = set_members(mrb, mrb_get_argv(mrb)[0]);
+  mrb_value r = mrb_obj_dup(mrb, self), h = set_hash(mrb, r);
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; i < RARRAY_LEN(members) && mrb_hash_size(mrb, h) > 0; i++) {
+    mrb_hash_delete_key(mrb, h, RARRAY_PTR(members)[i]);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return r;
+}
+/* in the order of the argument, as MRI's */
+static mrb_value d_set_intersection(mrb_state *mrb, mrb_value self) {
+  mrb_value members = set_members(mrb, mrb_get_argv(mrb)[0]), h = set_hash(mrb, self);
+  mrb_value r = mrb_funcall_id(mrb, self, MRB_SYM(__new_like_self), 0), to = set_hash(mrb, r);
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; i < RARRAY_LEN(members); i++) {
+    mrb_value o = RARRAY_PTR(members)[i];
+    if (mrb_hash_key_p(mrb, h, o)) mrb_hash_set(mrb, to, o, mrb_true_value());
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return r;
+}
+/* whether all (or any) of a's members are in b */
+static mrb_bool set_in(mrb_state *mrb, mrb_value a, mrb_value b, mrb_bool any) {
+  mrb_value members = mrb_hash_keys(mrb, a);
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int i = 0; i < RARRAY_LEN(members); i++) {
+    if (mrb_hash_key_p(mrb, b, RARRAY_PTR(members)[i]) == any) return any;
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return !any;
+}
+static mrb_value d_set_subset(mrb_state *mrb, mrb_value self) {
+  mrb_value a = set_hash(mrb, self), b = set_hash(mrb, mrb_get_argv(mrb)[0]);
+  return mrb_bool_value(mrb_hash_size(mrb, a) <= mrb_hash_size(mrb, b) && set_in(mrb, a, b, FALSE));
+}
+static mrb_value d_set_superset(mrb_state *mrb, mrb_value self) {
+  mrb_value b = set_hash(mrb, self), a = set_hash(mrb, mrb_get_argv(mrb)[0]);
+  return mrb_bool_value(mrb_hash_size(mrb, a) <= mrb_hash_size(mrb, b) && set_in(mrb, a, b, FALSE));
+}
+static mrb_value d_set_intersect(mrb_state *mrb, mrb_value self) {
+  mrb_value a = set_hash(mrb, self), b = set_hash(mrb, mrb_get_argv(mrb)[0]);
+  if (mrb_hash_size(mrb, a) > mrb_hash_size(mrb, b)) { mrb_value t = a; a = b; b = t; }
+  return mrb_bool_value(set_in(mrb, a, b, TRUE));
+}
+/* (an identity Set equals none that is not one: 35_set.rb) */
+static mrb_bool p_set_eq(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (!p_set_rel(mrb, self, argc, argv, blk)) return FALSE;
+  return ((mrb_hash_ptr(set_hash(mrb, self))->flags ^ mrb_hash_ptr(set_hash(mrb, argv[0]))->flags) & MRB_HASH_COMPARE_BY_IDENTITY) == 0;
+}
+static mrb_value d_set_eq(mrb_state *mrb, mrb_value self) {
+  mrb_value a = set_hash(mrb, self), b = set_hash(mrb, mrb_get_argv(mrb)[0]);
+  return mrb_bool_value(mrb_hash_size(mrb, a) == mrb_hash_size(mrb, b) && set_in(mrb, b, a, FALSE));
+}
+
+/* ---- sort_by ----
+   the elements and their keys, then a stable merge sort of the indexes. Keys
+   that are all Integers, all Floats, all Strings or all Symbols are compared
+   here, as long as their class's <=> is the builtin; others by #<=>. The
+   work space is a String's, so that an exception out of <=> leaks nothing. */
+
+typedef union { mrb_int i; mrb_float f; } sort_num;
+typedef struct { sort_num n; mrb_int at; } sort_ent;
+enum { SORT_CALL, SORT_INT, SORT_FLO, SORT_STR };
+static mrb_func_t sort_cmp_fn[4]; /* the builtin <=> by kind */
+
+static mrb_noreturn void cmperr_nil(mrb_state *mrb, mrb_value a, mrb_value b);
+
+static mrb_bool sort_le(mrb_state *mrb, int kind, const mrb_value *keys, const sort_ent *a, const sort_ent *b) {
+  switch (kind) {
+  case SORT_INT: return a->n.i <= b->n.i;
+  case SORT_FLO: return a->n.f <= b->n.f;
+  case SORT_STR: return mrb_str_cmp(mrb, keys[a->at], keys[b->at]) <= 0;
+  }
+  mrb_value x = keys[a->at], y = keys[b->at];
+  int ai = mrb_gc_arena_save(mrb);
+  mrb_value c = mrb_funcall_argv(mrb, x, MRB_OPSYM(cmp), 1, &y);
+  mrb_bool le;
+  if (mrb_nil_p(c)) cmperr_nil(mrb, x, y);
+  if (mrb_integer_p(c)) le = mrb_integer(c) <= 0;
+  else {
+    mrb_value zero = mrb_fixnum_value(0);
+    le = !mrb_test(mrb_funcall_argv(mrb, c, MRB_OPSYM(gt), 1, &zero));
+  }
+  mrb_gc_arena_restore(mrb, ai);
+  return le;
+}
+
+static int sort_kind(mrb_state *mrb, const mrb_value *keys, mrb_int n) {
+  int kind;
+  struct RClass *c;
+  if (mrb_integer_p(keys[0])) { kind = SORT_INT; c = mrb->integer_class; }
+  else if (mrb_float_p(keys[0])) { kind = SORT_FLO; c = mrb->float_class; }
+  else if (mrb_string_p(keys[0])) { kind = SORT_STR; c = mrb->string_class; }
+  else return SORT_CALL;
+  for (mrb_int i = 0; i < n; i++) {
+    switch (kind) {
+    case SORT_INT: if (!mrb_integer_p(keys[i])) return SORT_CALL; break;
+    case SORT_FLO: if (!mrb_float_p(keys[i]) || isnan(mrb_float(keys[i]))) return SORT_CALL; break;
+    default: if (!mrb_string_p(keys[i]) || mrb_basic_ptr(keys[i])->c != c) return SORT_CALL;
+    }
+  }
+  mrb_method_t m = mrb_method_search_vm(mrb, &c, MRB_OPSYM(cmp));
+  return !MRB_METHOD_UNDEF_P(m) && MRB_METHOD_FUNC_P(m) && MRB_METHOD_FUNC(m) == sort_cmp_fn[kind] ? kind : SORT_CALL;
+}
+
+#define SORT_RUN 8
+static __attribute__((always_inline)) inline void sort_merge(mrb_state *mrb, int kind, const mrb_value *keys, sort_ent **pa, sort_ent **pb, mrb_int n) {
+  sort_ent *a = *pa, *b = *pb;
+  for (mrb_int lo = 0; lo < n; lo += SORT_RUN) {
+    mrb_int hi = lo + SORT_RUN < n ? lo + SORT_RUN : n;
+    for (mrb_int i = lo + 1; i < hi; i++) {
+      sort_ent e = a[i];
+      mrb_int j = i;
+      while (j > lo && !sort_le(mrb, kind, keys, &a[j - 1], &e)) { a[j] = a[j - 1]; j--; }
+      a[j] = e;
+    }
+  }
+  for (mrb_int w = SORT_RUN; w < n; w *= 2) {
+    for (mrb_int lo = 0; lo < n; lo += 2 * w) {
+      mrb_int mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
+      mrb_int i = lo, j = mid, k = lo;
+      if (mid == hi || sort_le(mrb, kind, keys, &a[mid - 1], &a[mid])) {
+        memcpy(b + lo, a + lo, sizeof(sort_ent) * (size_t)(hi - lo));
+        continue;
+      }
+      while (i < mid && j < hi) b[k++] = sort_le(mrb, kind, keys, &a[i], &a[j]) ? a[i++] : a[j++];
+      if (i < mid) memcpy(b + k, a + i, sizeof(sort_ent) * (size_t)(mid - i));
+      else memcpy(b + k, a + j, sizeof(sort_ent) * (size_t)(hi - j));
+    }
+    sort_ent *t = a; a = b; b = t;
+  }
+  *pa = a;
+  *pb = b;
+}
+
+/* elems in the order of their keys, a new Array */
+static mrb_value sort_by_keys(mrb_state *mrb, mrb_value elems, mrb_value keys) {
+  mrb_int n = RARRAY_LEN(keys);
+  if (n < 2) return elems;
+  const mrb_value *k = RARRAY_PTR(keys);
+  int kind = sort_kind(mrb, k, n);
+  if (n > (mrb_int)(INT32_MAX / (2 * sizeof(sort_ent)))) mrb_raise(mrb, E_ARGUMENT_ERROR, "array size too big");
+  mrb_value space = mrb_str_new(mrb, NULL, (mrb_int)(sizeof(sort_ent) * 2 * (size_t)n));
+  sort_ent *a = (sort_ent *)RSTRING_PTR(space), *b = a + n;
+  for (mrb_int i = 0; i < n; i++) {
+    a[i].at = i;
+    if (kind == SORT_INT) a[i].n.i = mrb_integer(k[i]);
+    else if (kind == SORT_FLO) a[i].n.f = mrb_float(k[i]);
+  }
+  switch (kind) {
+  case SORT_INT: sort_merge(mrb, SORT_INT, k, &a, &b, n); break;
+  case SORT_FLO: sort_merge(mrb, SORT_FLO, k, &a, &b, n); break;
+  default: sort_merge(mrb, kind, k, &a, &b, n);
+  }
+  mrb_value out = mrb_ary_new_capa(mrb, n);
+  mrb_value *to = RARRAY_PTR(out);
+  for (mrb_int i = 0; i < n; i++) to[i] = RARRAY_PTR(elems)[a[i].at];
+  ARY_SET_LEN(mrb_ary_ptr(out), n);
+  return out;
+}
+/* Array#__oruby_sort_by_keys(keys): sort_by's Ruby definition (06_array.rb,
+   for a call inside a Fiber) ends with it; self and keys are its own */
+static mrb_value ary_sort_by_keys_m(mrb_state *mrb, mrb_value self) {
+  mrb_value keys = mrb_get_arg1(mrb);
+  if (!mrb_array_p(keys) || RARRAY_LEN(keys) != RARRAY_LEN(self)) mrb_raise(mrb, E_ARGUMENT_ERROR, "a key for each element");
+  return sort_by_keys(mrb, self, keys);
+}
+
+static mrb_value d_e_sort_by(mrb_state *mrb, mrb_value self) {
+  mrb_value blk = cur_blk(mrb), e;
+  mrb_sym sym = blk_sym(blk);
+  mrb_value elems = mrb_ary_new(mrb), keys = mrb_ary_new(mrb);
+  eiter it;
+  eiter_init(mrb, &it, self, enum_kind(mrb, self));
+  int ai = mrb_gc_arena_save(mrb);
+  while (eiter_next(mrb, &it, &e)) {
+    mrb_ary_push(mrb, elems, e);
+    mrb_ary_push(mrb, keys, yield1(mrb, blk, sym, e));
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return sort_by_keys(mrb, elems, keys);
+}
+
+/* ---- Array#rotate, #transpose ---- */
+static mrb_bool p_ary_rotate(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  return mrb_nil_p(blk) && (argc == 0 || (argc == 1 && mrb_integer_p(argv[0])));
+}
+static mrb_value d_ary_rotate(mrb_state *mrb, mrb_value self) {
+  mrb_int n = RARRAY_LEN(self), k = mrb_get_argc(mrb) ? mrb_integer(mrb_get_argv(mrb)[0]) : 1;
+  if (n == 0) return mrb_ary_new(mrb);
+  k %= n;
+  if (k < 0) k += n;
+  mrb_value r = mrb_ary_new_from_values(mrb, n, RARRAY_PTR(self));
+  mrb_value *to = RARRAY_PTR(r);
+  const mrb_value *from = RARRAY_PTR(self);
+  for (mrb_int i = 0; i < n - k; i++) to[i] = from[i + k];
+  for (mrb_int i = 0; i < k; i++) to[n - k + i] = from[i];
+  return r;
+}
+static mrb_bool p_ary_transpose(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (argc != 0 || !mrb_nil_p(blk)) return FALSE;
+  for (mrb_int i = 0; i < RARRAY_LEN(self); i++) if (!mrb_array_p(RARRAY_PTR(self)[i])) return FALSE;
+  return TRUE;
+}
+static mrb_value d_ary_transpose(mrb_state *mrb, mrb_value self) {
+  mrb_int rows = RARRAY_LEN(self);
+  if (rows == 0) return mrb_ary_new(mrb);
+  mrb_int cols = RARRAY_LEN(RARRAY_PTR(self)[0]);
+  for (mrb_int r = 1; r < rows; r++) {
+    mrb_int c = RARRAY_LEN(RARRAY_PTR(self)[r]);
+    if (c != cols) mrb_raisef(mrb, E_INDEX_ERROR, "element size differs (%i should be %i)", c, cols);
+  }
+  mrb_value out = mrb_ary_new_capa(mrb, cols);
+  int ai = mrb_gc_arena_save(mrb);
+  for (mrb_int c = 0; c < cols; c++) {
+    mrb_value line = mrb_ary_new_capa(mrb, rows);
+    /* (nothing is allocated until it is full) */
+    mrb_value *to = RARRAY_PTR(line);
+    for (mrb_int r = 0; r < rows; r++) to[r] = RARRAY_PTR(RARRAY_PTR(self)[r])[c];
+    ARY_SET_LEN(mrb_ary_ptr(line), rows);
+    mrb_ary_push(mrb, out, line);
+    mrb_gc_arena_restore(mrb, ai);
+  }
+  return out;
+}
+
+/* ---- Range#===, #cover?, #include? ----
+   of Integers (either end open), of Floats, and for === and cover? of
+   ASCII or plain Strings: compared here */
+static mrb_bool p_range_has(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (argc != 1 || !mrb_nil_p(blk)) return FALSE;
+  struct RRange *r = mrb_range_raw_ptr(self);
+  mrb_value b = RANGE_BEG(r), e = RANGE_END(r), v = argv[0];
+  if (mrb_integer_p(v)) return (mrb_integer_p(b) && (mrb_integer_p(e) || mrb_nil_p(e))) || (mrb_nil_p(b) && mrb_integer_p(e));
+  return mrb_float_p(v) && mrb_float_p(b) && mrb_float_p(e);
+}
+static mrb_bool p_range_cover(mrb_state *mrb, mrb_value self, mrb_int argc, const mrb_value *argv, mrb_value blk) {
+  if (p_range_has(mrb, self, argc, argv, blk)) return TRUE;
+  if (argc != 1 || !mrb_nil_p(blk)) return FALSE;
+  struct RRange *r = mrb_range_raw_ptr(self);
+  mrb_value v[3] = {RANGE_BEG(r), RANGE_END(r), argv[0]};
+  for (int i = 0; i < 3; i++) if (!mrb_string_p(v[i]) || mrb_basic_ptr(v[i])->c != mrb->string_class) return FALSE;
+  return TRUE;
+}
+static mrb_value d_range_has(mrb_state *mrb, mrb_value self) {
+  struct RRange *r = mrb_range_raw_ptr(self);
+  mrb_value b = RANGE_BEG(r), e = RANGE_END(r), v = mrb_get_argv(mrb)[0];
+  mrb_bool excl = RANGE_EXCL(r), in;
+  if (mrb_integer_p(v)) {
+    mrb_int x = mrb_integer(v);
+    in = (mrb_nil_p(b) || mrb_integer(b) <= x) && (mrb_nil_p(e) || (excl ? x < mrb_integer(e) : x <= mrb_integer(e)));
+  }
+  else if (mrb_float_p(v)) {
+    mrb_float x = mrb_float(v);
+    in = mrb_float(b) <= x && (excl ? x < mrb_float(e) : x <= mrb_float(e));
+  }
+  else {
+    int c;
+    in = mrb_str_cmp(mrb, b, v) <= 0 && ((c = mrb_str_cmp(mrb, v, e)) < 0 || (c == 0 && !excl));
+  }
+  return mrb_bool_value(in);
 }
 
 /* ---- Kernel helpers of core_ext ---- */
@@ -1962,13 +2300,29 @@ static const fast_def fast_defs[] = {
   {"Struct", 0, "hash", p_none, d_struct_hash, -1},
   {"Struct", 0, "each", p_blk0, d_struct_each, -1},
   /* Set */
-  {"Set", 0, "include?", p_set_include, NULL, -1},
-  {"Set", 0, "add", p_set_add, NULL, -1},
-  {"Set", 0, "add?", p_set_add, NULL, -1},
-  {"Set", 0, "delete", p_set_delete, NULL, -1},
-  {"Set", 0, "size", p_set_read, NULL, -1},
-  {"Set", 0, "empty?", p_set_read, NULL, -1},
-  {"Set", 0, "to_a", p_set_read, NULL, -1},
+  {"Set", 0, "include?", p_set_include, d_set_include, -1},
+  {"Set", 0, "add", p_set_add, d_set_add, -1},
+  {"Set", 0, "add?", p_set_add_p, d_set_add_p, -1},
+  {"Set", 0, "delete", p_set_delete, d_set_delete, -1},
+  {"Set", 0, "size", p_set_read, d_set_size, -1},
+  {"Set", 0, "empty?", p_set_read, d_set_empty, -1},
+  {"Set", 0, "to_a", p_set_read, d_set_to_a, -1},
+  {"Set", 0, "merge", p_set_merge, d_set_merge, -1},
+  {"Set", 0, "union", p_set_op, d_set_union, -1},
+  {"Set", 0, "difference", p_set_op, d_set_difference, -1},
+  {"Set", 0, "intersection", p_set_op, d_set_intersection, -1},
+  {"Set", 0, "==", p_set_eq, d_set_eq, -1},
+  {"Set", 0, "subset?", p_set_rel, d_set_subset, -1},
+  {"Set", 0, "superset?", p_set_rel, d_set_superset, -1},
+  {"Set", 0, "intersect?", p_set_rel, d_set_intersect, -1},
+  {"Array", 0, "sort_by", p_e_blk, d_e_sort_by, -1},
+  {"Hash", 0, "sort_by", p_e_blk, d_e_sort_by, -1, 1},
+  {"Range", 0, "sort_by", p_e_blk, d_e_sort_by, -1},
+  {"Array", 0, "rotate", p_ary_rotate, d_ary_rotate, -1},
+  {"Array", 0, "transpose", p_ary_transpose, d_ary_transpose, -1},
+  {"Range", 0, "===", p_range_cover, d_range_has, -1},
+  {"Range", 0, "cover?", p_range_cover, d_range_has, -1},
+  {"Range", 0, "include?", p_range_has, d_range_has, -1},
   /* core_ext's own helpers */
   {"Kernel", 1, "__to_int", p_to_int, d_arg0, -1},
   {"Kernel", 1, "__implicit", p_implicit, d_arg0, -1},
@@ -1987,6 +2341,14 @@ static const struct { const char *cls, *alias, *name; } fast_aliases[] = {
   {"Set", "===", "include?"},
   {"Set", "<<", "add"},
   {"Set", "length", "size"},
+  {"Set", "|", "union"},
+  {"Set", "+", "union"},
+  {"Set", "&", "intersection"},
+  {"Set", "-", "difference"},
+  {"Set", "eql?", "=="},
+  {"Set", "<=", "subset?"},
+  {"Set", ">=", "superset?"},
+  {"Range", "member?", "include?"},
   {"String", "slice", "[]"},
   {"Float", "modulo", "%"},
   {"String", "intern", "to_sym"},
@@ -2074,12 +2436,12 @@ static mrb_value fast_call(mrb_state *mrb, mrb_value self, int n) {
 #define FW(b, k) static mrb_value fw_##b##_##k(mrb_state *mrb, mrb_value self) { return fast_call(mrb, self, (b) * 8 + (k)); }
 #define FW8(b) FW(b, 0) FW(b, 1) FW(b, 2) FW(b, 3) FW(b, 4) FW(b, 5) FW(b, 6) FW(b, 7)
 FW8(0) FW8(1) FW8(2) FW8(3) FW8(4) FW8(5) FW8(6) FW8(7) FW8(8) FW8(9) FW8(10) FW8(11)
-FW8(12) FW8(13) FW8(14) FW8(15) FW8(16) FW8(17)
+FW8(12) FW8(13) FW8(14) FW8(15) FW8(16) FW8(17) FW8(18) FW8(19) FW8(20)
 #define FR(b, k) fw_##b##_##k
 #define FR8(b) FR(b, 0), FR(b, 1), FR(b, 2), FR(b, 3), FR(b, 4), FR(b, 5), FR(b, 6), FR(b, 7)
 static const mrb_func_t fast_fns[] = {FR8(0), FR8(1), FR8(2), FR8(3), FR8(4), FR8(5), FR8(6), FR8(7),
                                       FR8(8), FR8(9), FR8(10), FR8(11), FR8(12), FR8(13), FR8(14), FR8(15),
-                                      FR8(16), FR8(17)};
+                                      FR8(16), FR8(17), FR8(18), FR8(19), FR8(20)};
 _Static_assert(FAST_N <= (int)(sizeof(fast_fns) / sizeof(fast_fns[0])), "fast_defs has more entries than fast_fns: add FW8 blocks");
 
 static struct RClass *fast_class(mrb_state *mrb, const fast_def *d) {
@@ -2170,6 +2532,7 @@ void _orb_fast_install(mrb_state *mrb) {
     if (d->direct == d_ary_each) ary_each_fn = fast_fns[n];
     if (d->direct == d_hash_each) hash_each_fn = fast_fns[n];
     if (d->direct == d_range_each) range_each_fn = fast_fns[n];
+    if (d->direct == d_set_add) set_add_fn = fast_fns[n];
   }
   for (size_t i = 0; i < sizeof(fast_aliases) / sizeof(fast_aliases[0]); i++) {
     fast_def a = {fast_aliases[i].cls, 0, NULL, NULL, NULL, -1};
@@ -2186,6 +2549,12 @@ void _orb_fast_install(mrb_state *mrb) {
   if (sprintf_builtin) {
     mrb_define_class_method_id(mrb, mrb->kernel_module, MRB_SYM(__oruby_csprintf), sprintf_builtin, MRB_ARGS_ANY());
   }
+  struct RClass *sorted[4] = {NULL, mrb->integer_class, mrb->float_class, mrb->string_class};
+  for (int i = SORT_INT; i <= SORT_STR; i++) {
+    mrb_method_t m = mrb_method_search_vm(mrb, &sorted[i], MRB_OPSYM(cmp));
+    if (!MRB_METHOD_UNDEF_P(m) && MRB_METHOD_FUNC_P(m)) sort_cmp_fn[i] = MRB_METHOD_FUNC(m);
+  }
+  mrb_define_method_id(mrb, mrb->array_class, MRB_SYM(__oruby_sort_by_keys), ary_sort_by_keys_m, MRB_ARGS_REQ(1));
   _orb_string_install(mrb);
 }
 
