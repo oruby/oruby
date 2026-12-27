@@ -1316,7 +1316,33 @@ func (mrb *MrbState) initEnumFast() {
 		{en, []string{"take_while"}, whileFn(true)},
 		{en, []string{"drop"}, drop},
 		{en, []string{"take"}, func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
-			return countTooBig(mrb, args)
+			if len(args) != 1 || isBlk(blk) {
+				return countTooBig(mrb, args)
+			}
+			if v, handled := countTooBig(mrb, args); handled {
+				return v, true
+			}
+			nv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.raised(err)
+			}
+			n := nv.Int()
+			if n < 0 {
+				return mrb.Raise(mrb.argumentError, "attempt to take negative size"), true
+			}
+			if n == 0 {
+				return mrb.AryNew(), true
+			}
+			var out []Value
+			k := mrb.enumKeeper()
+			err = mrb.enumEachFast(self, nilValue, func(ea []Value) (bool, error) {
+				out = append(out, k.keep(mrb.enumSvalue(ea)))
+				return int64(len(out)) < n, nil
+			})
+			if err != nil {
+				return mrb.raised(err)
+			}
+			return mrb.aryValue(out), true
 		}},
 		{hc, []string{"each_key"}, hashEachPart(false)},
 		{hc, []string{"each_value"}, hashEachPart(true)},

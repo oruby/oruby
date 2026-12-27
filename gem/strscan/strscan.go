@@ -504,7 +504,7 @@ func initStrscan(mrb *rt.MrbState) any {
 		return self
 	}
 	cls.DefineMethod("concat", concatFn, mrb.ArgsReq(1))
-	cls.DefineMethod("<<", concatFn, mrb.ArgsReq(1))
+	cls.DefineAlias("<<", "concat")
 
 	posFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		sc, _, ok := requireSC(mrb, self)
@@ -514,7 +514,7 @@ func initStrscan(mrb *rt.MrbState) any {
 		return rt.MrbFixnumValue(sc.pos)
 	}
 	cls.DefineMethod("pos", posFn, mrb.ArgsNone())
-	cls.DefineMethod("pointer", posFn, mrb.ArgsNone())
+	cls.DefineAlias("pointer", "pos")
 
 	setPosFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		sc, sv, ok := requireSC(mrb, self)
@@ -536,7 +536,7 @@ func initStrscan(mrb *rt.MrbState) any {
 		return rt.MrbFixnumValue(n)
 	}
 	cls.DefineMethod("pos=", setPosFn, mrb.ArgsReq(1))
-	cls.DefineMethod("pointer=", setPosFn, mrb.ArgsReq(1))
+	cls.DefineAlias("pointer=", "pos=")
 
 	cls.DefineMethodV("charpos", func(mrb *rt.MrbState, self rt.Value) rt.Value {
 		sc, sv, ok := requireSC(mrb, self)
@@ -654,7 +654,7 @@ func initStrscan(mrb *rt.MrbState) any {
 		return mrb.BoolValue(sc.pos == 0 || s[sc.pos-1] == '\n')
 	}
 	cls.DefineMethod("beginning_of_line?", bolFn, mrb.ArgsNone())
-	cls.DefineMethod("bol?", bolFn, mrb.ArgsNone())
+	cls.DefineAlias("bol?", "beginning_of_line?")
 
 	// Core zero-copy scan engine
 	doScan := func(mrb *rt.MrbState, self rt.Value, pattern rt.Value, advance, returnString, anchored bool) rt.MrbValue {

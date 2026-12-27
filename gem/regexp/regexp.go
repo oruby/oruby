@@ -126,7 +126,7 @@ func init() {
 		cls.DefineMethod("names", regexNames, mrb.ArgsNone())
 
 		cls.DefineClassMethod("quote", regexQuote, mrb.ArgsReq(1))
-		cls.DefineClassMethod("escape", regexQuote, mrb.ArgsReq(1))
+		rt.SingletonClass(mrb, cls.Value()).DefineAlias("escape", "quote")
 		cls.DefineClassMethodV("compile", regexCompile, mrb.ArgsAny()+mrb.ArgsKey(0, 1)+mrb.ArgsBlock())
 		cls.DefineClassMethodV("last_match", regexLastMatch, mrb.ArgsOpt(1))
 		// re.__match_raw(str): a MatchData or nil, leaving $~ alone (for

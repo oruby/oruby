@@ -227,7 +227,11 @@ func (r *Regexp) EncodingOf(mrb *rt.MrbState, self rt.Value) (string, bool) {
 // sourceValue is the source String, in the regexp's encoding
 func sourceValue(mrb *rt.MrbState, src, enc string) rt.Value {
 	if enc == "US-ASCII" && isASCII(src) {
-		return mrb.StrNewUSASCII(src)
+		v := mrb.StrNewUSASCII(src)
+		if rt.Pure {
+			forceEncoding(mrb, v, "US-ASCII")
+		}
+		return v
 	}
 	v := mrb.StrNew(src).Value()
 	if enc != "UTF-8" {

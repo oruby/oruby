@@ -661,4 +661,51 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 	}
 	lazyCls.DefineMethodV("with_index", withIndex("with_index"), ArgsOpt(1))
 	lazyCls.DefineMethodV("each_with_index", withIndex("each_with_index"), ArgsNone())
+
+	toEnumLazy := func(mrb *MrbState, self Value) Value {
+		args, kw := mrb.enumArgsKw()
+		mid := mrb.Intern("each")
+		var rest []Value
+		if len(args) >= 1 {
+			mid = mrb.symArg(args[0])
+		}
+		if len(args) > 1 {
+			rest = append([]Value(nil), args[1:]...)
+		}
+		var sizeBlk *RProc
+		if blk := mrb.GetArgsBlock(); blk.Type() == MrbTTProc {
+			sizeBlk = blk.proc()
+		}
+		var sizeFn func(*MrbState, Value) Value
+		if sizeBlk != nil {
+			sizeFn = func(mrb *MrbState, _ Value) Value {
+				v, err := mrb.CallProc(sizeBlk, self, rest, nil)
+				if err != nil {
+					return nilValue
+				}
+				return v
+			}
+		}
+		enumCls := mrb.ClassGet("Enumerator")
+		gen := mrb.allocObject(enumCls)
+		mrb.DataSetInterface(gen, &enumeratorData{
+			obj:  self,
+			mid:  mid,
+			args: rest,
+			kw:   kw,
+		})
+		return newLazy(&lazyEnumData{
+			src:  gen,
+			op:   "to_enum",
+			args: rest,
+			size: sizeFn,
+			start: func(mrb *MrbState, _ Value) (lazyStep, error) {
+				return func(mrb *MrbState, y Value, args []Value) (bool, error) {
+					return false, yieldArgs(y, args)
+				}, nil
+			},
+		})
+	}
+	lazyCls.DefineMethodV("to_enum", toEnumLazy, ArgsAny())
+	mrb.AliasMethod(lazyCls, mrb.Intern("enum_for"), mrb.Intern("to_enum"))
 }

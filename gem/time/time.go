@@ -38,7 +38,7 @@ func init() {
 		t.DefineClassMethodV("now", timeNow, mrb.ArgsNone())
 		t.DefineClassMethodV("utc", timeNewUTC, mrb.ArgsArg(1, 9))
 
-		t.DefineMethodV("initialize", timeInit, mrb.ArgsArg(1, 6))
+		t.DefineMethodV("initialize", timeInit, mrb.ArgsArg(0, 7))
 		t.DefineMethodV("initialize_copy", timeInitCopy, mrb.ArgsReq(1))
 		t.DefineMethodV("==", timeEq, mrb.ArgsReq(1))
 		t.DefineMethod("<=>", timeCmp, mrb.ArgsReq(1))
@@ -360,13 +360,17 @@ func timeInit(mrb *rt.MrbState, self rt.Value) rt.Value {
 		}
 		a = a[:6]
 	}
-	loc := time.Local
+	loc := localLocation()
 	if hasZone {
 		l, err := zoneLocation(mrb, zone)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		loc = l
+	}
+	if len(a) == 0 {
+		setTime(mrb, self, time.Now().In(loc))
+		return self
 	}
 	if len(a) == 1 && a[0].IsString() {
 		t, err := parseTimeNew(a[0].String(), loc)

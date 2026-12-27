@@ -410,7 +410,15 @@ func (mrb *MrbState) Exc() Value { return objValue(mrb.exc) }
 func (mrb *MrbState) ClearExc() { mrb.exc = nil }
 
 func (mrb *MrbState) frozenErr(v Value) error {
-	exc := mrb.newExc(mrb.frozenError, fmt.Sprintf("can't modify frozen %s: %s", mrb.ClassName(mrb.ObjClass(v)), mrb.inspectString(v)))
+	var repr string
+	if mrb.inFrozenInspect {
+		repr = "..."
+	} else {
+		mrb.inFrozenInspect = true
+		defer func() { mrb.inFrozenInspect = false }()
+		repr = mrb.inspectString(v)
+	}
+	exc := mrb.newExc(mrb.frozenError, fmt.Sprintf("can't modify frozen %s: %s", mrb.ClassName(mrb.ObjClass(v)), repr))
 	_ = mrb.IVSet(exc, mrb.Intern("@receiver"), v)
 	return mrb.rubyError(exc.basic())
 }

@@ -86,9 +86,10 @@ type MrbState struct {
 	// constSerial changes whenever a constant lookup could answer
 	// differently (a constant set, a module included); GETCONST caches
 	// compare it.
-	constSerial uint32
-	inspecting  []*RBasic
-	calleeNames map[*RProc]MrbSym // the names of aliases of methods that use __callee__
+	constSerial     uint32
+	inspecting      []*RBasic
+	inFrozenInspect bool
+	calleeNames     map[*RProc]MrbSym // the names of aliases of methods that use __callee__
 
 	basicObjectClass *RClass
 	objectClass      *RClass
