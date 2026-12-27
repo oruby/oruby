@@ -1997,6 +1997,7 @@ func strAset(mrb *MrbState, self Value) Value {
 			return mrb.Raise(mrb.indexError, "string not matched")
 		}
 		self.str().b = append(append(append([]byte(nil), b[:idx]...), rep...), b[idx+len(sub):]...)
+		self.str().flags &^= strFlagCRMask
 		setEnc()
 		return val
 	default:
@@ -2004,14 +2005,21 @@ func strAset(mrb *MrbState, self Value) Value {
 	}
 	bb, eb := cs.off(beg), cs.off(end)
 	if s := self.str(); eb-bb == len(rep) {
-		ascii := cs.offs == nil && len(b) >= strSpanMin && s.flags&strEncodingMask == 0 && bytesASCII(rep)
+		keepOffs := cs.offs
+		ascii := keepOffs == nil && len(b) >= strSpanMin && s.flags&strEncodingMask == 0 && bytesASCII(rep)
+		sameChar := keepOffs != nil && end-beg == 1 && len(rep) > 0 && len(b) >= strSpanMin && s.flags&strEncodingMask == enc &&
+			((enc == 0 && utf8CharLen(rep, 0) == len(rep)) || (enc == strFlagBinary && len(rep) == 1))
 		s.ensureUnshared()
 		copy(s.b[bb:eb], rep)
+		s.flags &^= strFlagCRMask
 		if ascii {
 			mrb.keepCharSpan(s, nil)
+		} else if sameChar {
+			mrb.keepCharSpan(s, keepOffs)
 		}
 	} else {
 		s.b = append(append(append(make([]byte, 0, len(b)-(eb-bb)+len(rep)), b[:bb]...), rep...), b[eb:]...)
+		s.flags &^= strFlagCRMask
 	}
 	setEnc()
 	return val

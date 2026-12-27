@@ -21,6 +21,7 @@
 package pure
 
 import (
+	"bytes"
 	"math"
 	"math/big"
 )
@@ -788,6 +789,82 @@ func (mrb *MrbState) initEnumFast() {
 				return nilValue, false
 			}
 			c := mrb.newEnumCmp()
+			if self.Type() == MrbTTArray && self.class() == mrb.arrayClass {
+				elems := self.ary().a
+				n := len(elems)
+				if n == 0 {
+					return nilValue, true
+				}
+				if n == 1 {
+					return elems[0], true
+				}
+				wantLT := op == OpLT
+				switch e0 := elems[0]; {
+				case e0.IsInt() && c.intOK:
+					best := e0.Int()
+					ok := true
+					for i := 1; i < n; i++ {
+						ei := elems[i]
+						if !ei.IsInt() {
+							ok = false
+							break
+						}
+						x := ei.Int()
+						if (wantLT && x < best) || (!wantLT && x > best) {
+							best = x
+						}
+					}
+					if ok {
+						return IntValue(best), true
+					}
+				case e0.IsFloat() && c.fltOK && e0.Float() == e0.Float():
+					best := e0.Float()
+					ok := true
+					for i := 1; i < n; i++ {
+						ei := elems[i]
+						if !ei.IsFloat() {
+							ok = false
+							break
+						}
+						x := ei.Float()
+						if x != x { // NaN
+							ok = false
+							break
+						}
+						if (wantLT && x < best) || (!wantLT && x > best) {
+							best = x
+						}
+					}
+					if ok {
+						return FloatValue(best), true
+					}
+				case e0.Type() == MrbTTString && c.strOK:
+					bestVal := e0
+					bestStr := e0.str()
+					firstEnc := bestStr.flags & strEncodingMask
+					ok := true
+					for i := 1; i < n; i++ {
+						ei := elems[i]
+						if ei.Type() != MrbTTString {
+							ok = false
+							break
+						}
+						si := ei.str()
+						if si.flags&strEncodingMask != firstEnc {
+							ok = false
+							break
+						}
+						cmp := bytes.Compare(si.b, bestStr.b)
+						if (wantLT && cmp < 0) || (!wantLT && cmp > 0) {
+							bestVal = ei
+							bestStr = si
+						}
+					}
+					if ok {
+						return bestVal, true
+					}
+				}
+			}
 			first := true
 			result := nilValue
 			k := mrb.enumKeeper()
@@ -1372,6 +1449,8 @@ func (mrb *MrbState) initEnumFast() {
 		{en, []string{"to_a"}, toA},
 		{en, []string{"include?", "member?"}, include},
 		{ac, []string{"find"}, aryFind},
+		{ac, []string{"min"}, extreme(OpLT)},
+		{ac, []string{"max"}, extreme(OpGT)},
 		{hc, []string{"select", "filter"}, hashFilter(true)},
 		{hc, []string{"reject"}, hashFilter(false)},
 		{rc, []string{"sum"}, rangeSum},

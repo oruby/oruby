@@ -437,3 +437,169 @@ func (mrb *MrbState) ratFloat(v Value) float64 {
 	}
 	return v.Float()
 }
+
+// initCoreMoreFast installs Go implementations that override core_more.rb's
+// slower Ruby versions (called after loadMrbgems).
+func (mrb *MrbState) initCoreMoreFast() {
+	symDig := mrb.Intern("dig")
+	symAref := mrb.Intern("[]")
+	digFn := func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) == 0 {
+			return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+		}
+		cur := self
+		for i := 0; i < len(args); i++ {
+			if i > 0 && cur.IsNil() {
+				return nilValue
+			}
+			key := args[i]
+			switch {
+			case cur.Type() == MrbTTHash && cur.class() == mrb.hashClass:
+				h := cur.hash()
+				if h.defProc == nil {
+					v, ok := h.get(mrb, key)
+					if mrb.exc != nil {
+						return nilValue
+					}
+					if ok {
+						cur = v
+					} else {
+						cur = h.ifnone
+					}
+				} else {
+					v, err := mrb.FuncallArgv(cur, symAref, args[i:i+1], nil)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					cur = v
+				}
+			case cur.Type() == MrbTTArray && cur.class() == mrb.arrayClass:
+				var idx int64
+				if key.IsInt() {
+					idx = key.Int()
+				} else {
+					iv, err := mrb.convertType(key, MrbTTInteger, "Integer", "to_int")
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					idx = iv.Int()
+				}
+				elems := cur.ary().a
+				if idx < 0 {
+					idx += int64(len(elems))
+				}
+				if idx < 0 || idx >= int64(len(elems)) {
+					cur = nilValue
+				} else {
+					cur = elems[idx]
+				}
+			case i == 0:
+				v, err := mrb.FuncallArgv(cur, symAref, args[0:1], nil)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				cur = v
+			default:
+				if !mrb.RespondTo(cur, symDig) {
+					return mrb.Raisef(mrb.typeError, "%s does not have #dig method", mrb.ClassName(mrb.ObjClass(cur)))
+				}
+				v, err := mrb.FuncallArgv(cur, symDig, args[i:], nil)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return v
+			}
+		}
+		return cur
+	}
+	mrb.DefineMethodV(mrb.hashClass, "dig", digFn, ArgsAny())
+	mrb.DefineMethodV(mrb.arrayClass, "dig", digFn, ArgsAny())
+
+	mrb.DefineMethodV(mrb.arrayClass, "transpose", func(mrb *MrbState, self Value) Value {
+		rows := self.ary().a
+		if len(rows) == 0 {
+			return mrb.AryNew()
+		}
+		mat := make([][]Value, len(rows))
+		cols := -1
+		for i, r := range rows {
+			if r.Type() != MrbTTArray {
+				var err error
+				r, err = mrb.convertType(r, MrbTTArray, "Array", "to_ary")
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			el := r.ary().a
+			if cols < 0 {
+				cols = len(el)
+			} else if len(el) != cols {
+				return mrb.Raisef(mrb.indexError, "element size differs (%d should be %d)", len(el), cols)
+			}
+			mat[i] = el
+		}
+		out := make([]Value, cols)
+		nrows := len(rows)
+		for j := 0; j < cols; j++ {
+			col := make([]Value, nrows)
+			for i := 0; i < nrows; i++ {
+				col[i] = mat[i][j]
+			}
+			out[j] = mrb.aryValue(col)
+		}
+		return mrb.aryValue(out)
+	}, ArgsNone())
+
+	scalarRangeHash := func(v Value) (uint64, bool) {
+		switch {
+		case v.IsInt():
+			return uint64(v.Int()), true
+		case v.IsFloat():
+			f := v.Float()
+			if f == 0 {
+				f = 0
+			}
+			return math.Float64bits(f), true
+		case v.IsSym():
+			return uint64(v.Sym()), true
+		case v.IsNil():
+			return 0x517cc1b727220a95, true
+		case v.Type() == MrbTTTrue:
+			return 0x9e3779b97f4a7c15, true
+		case v.Type() == MrbTTFalse:
+			return 0x85ebca6b, true
+		default:
+			return 0, false
+		}
+	}
+	mrb.DefineMethodV(mrb.rangeClass, "hash", func(mrb *MrbState, self Value) Value {
+		r := self.rng()
+		var excl uint64
+		if r.excl {
+			excl = 1
+		}
+		if bh, ok1 := scalarRangeHash(r.beg); ok1 {
+			if eh, ok2 := scalarRangeHash(r.end); ok2 {
+				h := uint64(0x9e3779b97f4a7c15) ^ excl
+				h = (h ^ bh) * 0x100000001b3
+				h = (h ^ eh) * 0x100000001b3
+				h ^= h >> 33
+				return IntValue(int64(h))
+			}
+		}
+		entered, outer := mrb.c.hashEnter(self.basic())
+		if !entered {
+			return IntValue(0)
+		}
+		defer mrb.c.hashLeave(outer)
+		h, err := mrb.elemsHashUint64([]Value{r.beg, r.end, BoolValue(r.excl)})
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if mrb.c.hashCycle {
+			return IntValue(0)
+		}
+		return IntValue(int64(h))
+	}, ArgsNone())
+}

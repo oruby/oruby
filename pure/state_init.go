@@ -150,6 +150,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initObjectSpace()
 	mrb.initPrism()
 	mrb.loadMrbgems()
+	mrb.initCoreMoreFast()
 	mrb.initEnumFast()
 	mrb.initFramelessBlock()
 	mrb.bopRedefined = false
