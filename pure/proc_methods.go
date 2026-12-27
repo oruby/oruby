@@ -33,7 +33,7 @@ func (mrb *MrbState) initProc() {
 	}, ArgsAny())
 	// a dup or clone equals its original: the same code in the same env
 	same := func(a, b *RProc) bool {
-		return a == b || a.irep == b.irep && a.env == b.env && a.aot == b.aot && a.symMid == b.symMid && a.strict() == b.strict() &&
+		return a == b || a.irep == b.irep && a.env == b.env && a.aot == b.aot && a.symMid == b.symMid && a.curry == b.curry && a.strict() == b.strict() &&
 			*(*unsafe.Pointer)(unsafe.Pointer(&a.fn)) == *(*unsafe.Pointer)(unsafe.Pointer(&b.fn))
 	}
 	equal := func(mrb *MrbState, self Value) Value {
@@ -108,21 +108,22 @@ func (mrb *MrbState) initProc() {
 	mrb.DefineMethodV(pc, "lambda?", func(mrb *MrbState, self Value) Value {
 		return BoolValue(self.proc().strict() || self.proc().symMid != 0)
 	}, ArgsNone())
-	mrb.DefineMethodV(pc, "arity", func(mrb *MrbState, self Value) Value {
-		p := self.proc()
+	procArity := func(mrb *MrbState, p *RProc) int64 {
 		var a MrbAspec
 		switch {
+		case p.curry != nil:
+			return -1
 		case p.symMid != 0:
-			return IntValue(-2)
+			return -2
 		case p.aot != nil && p.aot.sig.Known:
 			a = MrbAspec(p.aot.sig.Aspec)
 		case p.irep != nil && len(p.irep.Iseq) >= 4 && Opcode(p.irep.Iseq[0]) == OpENTER:
 			a = MrbAspec(uint32(p.irep.Iseq[1])<<16 | uint32(p.irep.Iseq[2])<<8 | uint32(p.irep.Iseq[3]))
 		default:
 			if m, ok := procMethod(mrb, p); ok {
-				return IntValue(methodArity(mrb, m))
+				return methodArity(mrb, m)
 			}
-			return IntValue(-1)
+			return -1
 		}
 		req := a.req() + a.post()
 		// a lambda's required keywords count as one more required argument,
@@ -137,10 +138,73 @@ func (mrb *MrbState) initProc() {
 			}
 		}
 		if variable {
-			return IntValue(int64(-req - 1))
+			return int64(-req - 1)
 		}
-		return IntValue(int64(req))
+		return int64(req)
+	}
+	mrb.DefineMethodV(pc, "arity", func(mrb *MrbState, self Value) Value {
+		return IntValue(procArity(mrb, self.proc()))
 	}, ArgsNone())
+	mrb.DefineMethodV(pc, "curry", func(mrb *MrbState, self Value) Value {
+		p := self.proc()
+		selfArity := int(procArity(mrb, p))
+		absArity := func(a int) int {
+			if a < 0 {
+				return -a - 1
+			}
+			return a
+		}
+		n := absArity(selfArity)
+		args := mrb.positionalArgs()
+		if len(args) > 0 && !args[0].IsNil() {
+			iv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			n = int(iv.Int())
+		}
+		isLambda := p.strict() || p.symMid != 0
+		if isLambda {
+			minReq := absArity(selfArity)
+			if selfArity < 0 {
+				maxArity := 0
+				hasRest := false
+				var params Value
+				if p.symMid != 0 {
+					hasRest = true
+				} else if p.aot != nil && p.aot.sig.Known {
+					params = aotParameters(mrb, p.aot.sig.Params)
+				} else if m, ok := procMethod(mrb, p); ok {
+					params = methodParameters(mrb, m)
+				} else {
+					params = methodParameters(mrb, Method{Proc: p})
+				}
+				if params.Type() == MrbTTArray {
+					for _, pr := range params.ary().a {
+						if pa := pr.ary().a; len(pa) > 0 {
+							switch mrb.Name(pa[0].Sym()) {
+							case "rest", "keyrest":
+								hasRest = true
+							case "req", "opt":
+								maxArity++
+							}
+						}
+					}
+				}
+				if n < minReq || (!hasRest && n > maxArity) {
+					if !hasRest && maxArity != minReq {
+						return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected %d..%d)", n, minReq, maxArity)
+					}
+					return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected %d)", n, minReq)
+				}
+			} else if n != selfArity {
+				return mrb.Raisef(mrb.argumentError, "wrong number of arguments (given %d, expected %d)", n, selfArity)
+			}
+		} else if n < 0 {
+			n = 0
+		}
+		return mrb.newCurriedProc(p, n, nil)
+	}, ArgsOpt(1))
 	mrb.DefineMethodV(pc, "parameters", func(mrb *MrbState, self Value) Value {
 		p := self.proc()
 		var out Value
@@ -185,4 +249,41 @@ func procHasKeyreq(mrb *MrbState, p *RProc) bool {
 		}
 	}
 	return false
+}
+
+// newCurriedProc allocates a native curried Proc wrapping orig with arity and
+// already-supplied arguments given.
+func (mrb *MrbState) newCurriedProc(orig *RProc, arity int, given []Value) Value {
+	cp := &curriedProc{orig: orig, given: given, arity: arity}
+	p := mrb.procAlloc(nil)
+	p.curry = cp
+	if orig.strict() || orig.symMid != 0 {
+		p.flags |= procStrict
+	}
+	p.fn = func(mrb *MrbState, _ Value) Value {
+		pos := mrb.positionalArgs()
+		g := len(cp.given)
+		args := make([]Value, g+len(pos))
+		copy(args, cp.given)
+		copy(args[g:], pos)
+		if len(args) < cp.arity {
+			return mrb.newCurriedProc(cp.orig, cp.arity, args)
+		}
+		var blk *RProc
+		if b := mrb.GetArgsBlock(); b.Type() == MrbTTProc {
+			blk = b.proc()
+		}
+		v, err := mrb.CallProcKw(cp.orig, procSelf(cp.orig), args, mrb.KeywordArgsValue(), blk)
+		if err != nil {
+			if re, ok := err.(*RubyError); ok && re.exc.tt == MrbTTBreak {
+				b := (*RBreak)(unsafePointer(re.exc))
+				if cp.orig.strict() || b.ciIndex >= mrb.c.ci {
+					return b.val
+				}
+			}
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	return p.Value()
 }

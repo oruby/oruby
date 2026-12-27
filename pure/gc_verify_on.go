@@ -401,6 +401,10 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 			vm.markProc(p.upper, id, "proc.upper")
 			vm.markEnv(p.env, id, "proc.env")
 			vm.markClass(p.tc, id, "proc.tc")
+			if p.curry != nil {
+				vm.markProc(p.curry.orig, id, "proc.curry.orig")
+				vm.markVals(p.curry.given, id, "proc.curry.given")
+			}
 			for _, r := range p.refinements {
 				vm.markClass(r, id, "proc.ref")
 			}

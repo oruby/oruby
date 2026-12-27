@@ -656,21 +656,49 @@ func invokeAttrWriter(mrb *MrbState, cc *callCache, a int, recv Value) int {
 }
 
 // invokeProcCall runs Proc#call, #[], #yield, or #=== for a bytecode proc
-// directly in the current VM loop (avoiding the Go method trampoline and nested
-// vmExec defer/recover).
+// (or a native curried Proc) directly in the current VM loop.
 func invokeProcCall(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	if recv.Type() != MrbTTProc {
 		return invokeGo(mrb, cc, a, recv)
 	}
 	p := recv.proc()
+	c := mrb.c
+	argc := int(cc.argc)
+	if cp := p.curry; cp != nil {
+		g := len(cp.given)
+		total := g + argc
+		base := c.cis[c.ci].base + a
+		if total < cp.arity {
+			combined := make([]Value, total)
+			copy(combined, cp.given)
+			copy(combined[g:], c.stack[base+1:base+1+argc])
+			c.stack[base] = mrb.newCurriedProc(cp.orig, cp.arity, combined)
+			return stNext
+		}
+		orig := cp.orig
+		if total >= callMaxArgs || orig.irep == nil || orig.isGo() || orig.symMid != 0 || orig.aot != nil || orig.snapshot != nil {
+			return invokeGo(mrb, cc, a, recv)
+		}
+		n := int(orig.irep.Nregs)
+		if n < total+2 {
+			n = total + 2
+		}
+		if n < 4 {
+			n = 4
+		}
+		c.stackExtend(base, n)
+		regs := c.stack[base:]
+		copy(regs[1+g:1+total], regs[1:1+argc])
+		copy(regs[1:1+g], cp.given)
+		p = orig
+		argc = total
+	}
 	if p.irep == nil || p.isGo() || p.symMid != 0 || p.aot != nil || p.snapshot != nil {
 		return invokeGo(mrb, cc, a, recv)
 	}
 	if lazyCheck {
 		checkLive(p)
 	}
-	c := mrb.c
-	argc := int(cc.argc)
 	var mid MrbSym
 	if p.env != nil {
 		mid = p.env.mid

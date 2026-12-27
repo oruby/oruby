@@ -120,7 +120,13 @@ func (mrb *MrbState) sortTyped(vals []Value) bool {
 			}
 			return n
 		}
-		sort.SliceStable(vals, func(i, j int) bool { return strings.Compare(name(vals[i]), name(vals[j])) < 0 })
+		slices.SortFunc(vals, func(a, b Value) int { return strings.Compare(name(a), name(b)) })
+	case cmpInt:
+		slices.SortFunc(vals, func(a, b Value) int { return cmp.Compare(int64(a), int64(b)) })
+	case cmpFloat:
+		slices.SortFunc(vals, func(a, b Value) int { return cmp.Compare(a.Float(), b.Float()) })
+	case cmpStr:
+		slices.SortStableFunc(vals, func(a, b Value) int { return strCompare(a.str(), b.str()) })
 	default:
 		sort.SliceStable(vals, func(i, j int) bool { return mrb.cmpTyped(kind, vals[i], vals[j]) < 0 })
 	}

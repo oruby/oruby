@@ -40,6 +40,12 @@ const (
 	envInPE    = 1 << 18
 )
 
+type curriedProc struct {
+	orig  *RProc
+	given []Value
+	arity int
+}
+
 // RProc is a Proc: a bytecode body (irep) or a Go function, its lexically
 // enclosing proc, and either a captured environment or a target class
 // (struct RProc; mruby keeps env and target class in one union).
@@ -54,6 +60,7 @@ type RProc struct {
 	// aot is the compiled block behind fn (aot_call.go)
 	aot      *aotBlock
 	snapshot *snapshotLeaf
+	curry    *curriedProc
 	r2kw     bool
 	// symMid is the method a Symbol#to_proc proc calls (CallProcKw calls
 	// it without the proc's frame)

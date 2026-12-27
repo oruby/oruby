@@ -275,8 +275,8 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 		}
 		return v
 	}, ArgsReq(2))
-	toA := func(mrb *MrbState, self Value) Value { return mrb.AryNewFromValues(mrb.structValues(self)...) }
-	sc.DefineMethodV("to_a", toA, ArgsNone())
+	sc.DefineMethodV("to_a", func(mrb *MrbState, self Value) Value { return mrb.aryValue(mrb.structValues(self)) }, ArgsNone())
+	toA := func(mrb *MrbState, self Value) Value { return mrb.aryValue(mrb.structValues(self)) }
 	sc.DefineMethodV("values", toA, ArgsNone())
 	sc.DefineMethodV("deconstruct", toA, ArgsNone())
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(mrb.structMembers(self)))) }
@@ -303,7 +303,7 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 		return h
 	}, ArgsNone())
 	sc.DefineMethodV("each", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		if blk.IsNil() {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each")))
 			if err != nil {
@@ -311,15 +311,29 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 			}
 			return v
 		}
-		for _, v := range mrb.structValues(self) {
-			if _, err := mrb.Yield(blk, v); err != nil {
+		members := mrb.structMembers(self)
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for _, sym := range members {
+					if _, err := br.call1(mrb.IVGet(self, sym)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
+		for _, sym := range members {
+			if _, err := mrb.Yield(blk, mrb.IVGet(self, sym)); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
 		return self
 	}, ArgsNone())
 	sc.DefineMethodV("each_pair", func(mrb *MrbState, self Value) Value {
-		blk := mrb.GetArgsBlock()
+		blk := mrb.iterBlock()
 		if blk.IsNil() {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each_pair")))
 			if err != nil {
@@ -327,14 +341,50 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 			}
 			return v
 		}
-		for _, sym := range mrb.structMembers(self) {
+		members := mrb.structMembers(self)
+		if hashBlockDestructuresPair(blk) {
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				if err := br.run(func() error {
+					for _, sym := range members {
+						if _, err := br.call2(SymbolValue(sym), mrb.IVGet(self, sym)); err != nil {
+							return err
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return self
+			}
+			for _, sym := range members {
+				if _, err := mrb.Yield(blk, SymbolValue(sym), mrb.IVGet(self, sym)); err != nil {
+					return mrb.RaiseError(err)
+				}
+			}
+			return self
+		}
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for _, sym := range members {
+					if _, err := br.call1(mrb.AryNewFromValues(SymbolValue(sym), mrb.IVGet(self, sym))); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
+		for _, sym := range members {
 			if _, err := mrb.Yield(blk, mrb.aryValue([]Value{SymbolValue(sym), mrb.IVGet(self, sym)})); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
 		return self
 	}, ArgsNone())
-	equal := func(op string, tag byte) MrbFuncV {
+	equal := func(_ string, tag byte) MrbFuncV {
+		isEql := tag == 'e'
 		return func(mrb *MrbState, self Value) Value {
 			other := mrb.GetArgsFirst()
 			if self == other {
@@ -347,14 +397,29 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 				return TrueValue()
 			}
 			defer mrb.pairLeave()
-			a, b := mrb.structValues(self), mrb.structValues(other)
-			for i := range a {
-				eq, err := mrb.Funcall(a[i], op, b[i])
-				if err != nil {
-					return mrb.RaiseError(err)
+			members := mrb.structMembers(self)
+			for _, sym := range members {
+				va := mrb.IVGet(self, sym)
+				vb := mrb.IVGet(other, sym)
+				if va == vb && va.Type() != MrbTTFloat {
+					continue
 				}
-				if !eq.Truthy() {
-					return FalseValue()
+				if isEql {
+					eq := mrb.eql(va, vb)
+					if mrb.exc != nil {
+						return nilValue
+					}
+					if !eq {
+						return FalseValue()
+					}
+				} else {
+					eq, err := mrb.eqValue(va, vb)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					if !eq.Truthy() {
+						return FalseValue()
+					}
 				}
 			}
 			return TrueValue()
@@ -378,10 +443,27 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 		return IntValue(int64(h))
 	}, ArgsNone())
 	sc.DefineMethodV("values_at", func(mrb *MrbState, self Value) Value {
-		vals := mrb.structValues(self)
-		var out []Value
-		for _, a := range mrb.GetArgs() {
+		members := mrb.structMembers(self)
+		args := mrb.GetArgs()
+		out := make([]Value, 0, len(args))
+		for _, a := range args {
 			if a.Type() != MrbTTRange {
+				if a.IsInt() {
+					idx := int(a.Int())
+					if idx < 0 {
+						idx += len(members)
+					}
+					if idx < 0 || idx >= len(members) {
+						if a.Int() < 0 {
+							mrb.Raisef(mrb.indexError, "offset %d too small for struct(size:%d)", a.Int(), len(members))
+						} else {
+							mrb.Raisef(mrb.indexError, "offset %d too large for struct(size:%d)", a.Int(), len(members))
+						}
+						return nilValue
+					}
+					out = append(out, mrb.IVGet(self, members[idx]))
+					continue
+				}
 				sym, ok := mrb.structOffset(self, a)
 				if !ok {
 					return nilValue
@@ -389,7 +471,7 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 				out = append(out, mrb.IVGet(self, sym))
 				continue
 			}
-			beg, n, ok, err := mrb.rangeSpan(a, int64(len(vals)))
+			beg, n, ok, err := mrb.rangeSpan(a, int64(len(members)))
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -397,8 +479,8 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 				return mrb.Raisef(mrb.rangeError, "%s out of range", mrb.inspectString(a))
 			}
 			for i := beg; i < beg+n; i++ {
-				if i < int64(len(vals)) {
-					out = append(out, vals[i])
+				if i < int64(len(members)) {
+					out = append(out, mrb.IVGet(self, members[i]))
 				} else {
 					out = append(out, nilValue)
 				}

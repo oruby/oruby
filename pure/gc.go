@@ -738,6 +738,10 @@ func (mrb *MrbState) FullGC() {
 			gm.markProc(p.upper)
 			gm.markEnv(p.env)
 			gm.markClass(p.tc)
+			if p.curry != nil {
+				gm.markProc(p.curry.orig)
+				gm.markVals(p.curry.given)
+			}
 			for _, r := range p.refinements {
 				gm.markClass(r)
 			}

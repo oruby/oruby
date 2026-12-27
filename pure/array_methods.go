@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -1040,6 +1041,54 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodRaw(ac, mrb.sym.hash, Method{Func: func(mrb *MrbState, self Value) Value { return mrb.aryHash(self.ary()) }, Aspec: ArgsNone(), special: methodAryHash})
 	mrb.DefineMethodV(ac, "include?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
+		if !mrb.bopRedefined {
+			if o.IsInt() || o.IsSym() || o.IsNil() || o.IsTrue() || o.IsFalse() {
+				for i := 0; i < len(self.ary().a); i++ {
+					e := self.ary().a[i]
+					if e == o {
+						return trueValue
+					}
+					if e.IsInt() || e.IsSym() || e.IsNil() || e.IsTrue() || e.IsFalse() {
+						continue
+					}
+					v, err := mrb.eqValue(e, o)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					if v.Truthy() {
+						return trueValue
+					}
+				}
+				return falseValue
+			}
+			strClsID := classIDOf(mrb.stringClass)
+			if o.Type() == MrbTTString && o.str().classID == strClsID {
+				os := o.str()
+				for i := 0; i < len(self.ary().a); i++ {
+					e := self.ary().a[i]
+					if e == o {
+						return trueValue
+					}
+					if e.IsInt() || e.IsSym() || e.IsNil() || e.IsTrue() || e.IsFalse() {
+						continue
+					}
+					if e.Type() == MrbTTString && e.str().classID == strClsID {
+						if strEqual(e.str(), os) {
+							return trueValue
+						}
+						continue
+					}
+					v, err := mrb.eqValue(e, o)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					if v.Truthy() {
+						return trueValue
+					}
+				}
+				return falseValue
+			}
+		}
 		// rb_equal: an identical element matches without a call; an element
 		// whose == is BasicObject's (Symbols, nil, plain objects) needs no
 		// call either, looked up once per run of one class. The length is
@@ -1054,7 +1103,11 @@ func (mrb *MrbState) initArray() {
 			if e.Identical(o) && e.Type() != MrbTTFloat {
 				return trueValue
 			}
-			if cls := mrb.ClassOf(e); cls != lastCls || cls.serial != lastSerial {
+			cls := mrb.classOfInline(e)
+			if cls == nil {
+				cls = mrb.ClassOf(e)
+			}
+			if cls != lastCls || cls.serial != lastSerial {
 				lastCls, lastSerial = cls, cls.serial
 				m, _ := mrb.FindMethod(cls, mrb.sym.eq)
 				identOnly = m.special == methodObjEqual
@@ -1921,6 +1974,39 @@ func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
 		return nil
 	}
 	var ferr error
+	if !blk.IsNil() {
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			err := br.run(func() error {
+				slices.SortStableFunc(out, func(a, b Value) int {
+					if ferr != nil {
+						return 0
+					}
+					r, e := br.call2(a, b)
+					if e != nil {
+						ferr = e
+						return 0
+					}
+					if r.IsNil() {
+						ferr = mrb.enumCmpFailed(a, b)
+						return 0
+					}
+					if r.IsInt() {
+						n := r.Int()
+						if n < 0 {
+							return -1
+						}
+						if n > 0 {
+							return 1
+						}
+						return 0
+					}
+					return int(r.Int())
+				})
+				return ferr
+			})
+			return err
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if ferr != nil {
 			return false
@@ -1946,6 +2032,62 @@ func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
 	a := self.ary().a
 	if len(args) > 0 {
 		target := args[0]
+		if !mrb.bopRedefined {
+			if target.IsInt() || target.IsSym() || target.IsNil() || target.IsTrue() || target.IsFalse() {
+				for k := 0; k < len(a); k++ {
+					i := k
+					if rev {
+						i = len(a) - 1 - k
+					}
+					e := a[i]
+					if e == target {
+						return IntValue(int64(i))
+					}
+					if e.IsInt() || e.IsSym() || e.IsNil() || e.IsTrue() || e.IsFalse() {
+						continue
+					}
+					r, err := mrb.eqValue(e, target)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					if r.Truthy() {
+						return IntValue(int64(i))
+					}
+				}
+				return nilValue
+			}
+			strClsID := classIDOf(mrb.stringClass)
+			if target.Type() == MrbTTString && target.str().classID == strClsID {
+				ts := target.str()
+				for k := 0; k < len(a); k++ {
+					i := k
+					if rev {
+						i = len(a) - 1 - k
+					}
+					e := a[i]
+					if e == target {
+						return IntValue(int64(i))
+					}
+					if e.IsInt() || e.IsSym() || e.IsNil() || e.IsTrue() || e.IsFalse() {
+						continue
+					}
+					if e.Type() == MrbTTString && e.str().classID == strClsID {
+						if strEqual(e.str(), ts) {
+							return IntValue(int64(i))
+						}
+						continue
+					}
+					r, err := mrb.eqValue(e, target)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					if r.Truthy() {
+						return IntValue(int64(i))
+					}
+				}
+				return nilValue
+			}
+		}
 		for k := 0; k < len(a); k++ {
 			i := k
 			if rev {
@@ -1974,6 +2116,29 @@ func (mrb *MrbState) aryIndex(self Value, rev bool) Value {
 			return mrb.RaiseError(err)
 		}
 		return v
+	}
+	if br, ok := mrb.newBlockRunner(blk); ok {
+		res := nilValue
+		if err := br.run(func() error {
+			for k := 0; k < len(a); k++ {
+				i := k
+				if rev {
+					i = len(a) - 1 - k
+				}
+				r, err := br.call1(a[i])
+				if err != nil {
+					return err
+				}
+				if r.Truthy() {
+					res = IntValue(int64(i))
+					return nil
+				}
+			}
+			return nil
+		}); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return res
 	}
 	for k := 0; k < len(a); k++ {
 		i := k
@@ -2016,6 +2181,27 @@ func arySum(mrb *MrbState, self Value) Value {
 	i := 0
 	var pending Value // an element read but not yet added
 	have := false
+	if blk.IsNil() && v.IsInt() && !mrb.bopRedefined {
+		els := self.ary().a
+		sum := v.Int()
+		for ; i < len(els); i++ {
+			e := els[i]
+			if !e.IsInt() {
+				break
+			}
+			z := sum + e.Int()
+			if !fitsFixnum(z) {
+				break
+			}
+			sum = z
+		}
+		if i == len(els) {
+			return IntValue(sum)
+		}
+		v = IntValue(sum)
+		pending, have = els[i], true
+		i++
+	}
 	next := func() (Value, bool) {
 		if have {
 			have = false

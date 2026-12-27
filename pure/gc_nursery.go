@@ -439,6 +439,10 @@ func (mrb *MrbState) MinorGC() {
 			markProc(p.upper)
 			markEnv(p.env)
 			markClass(p.tc)
+			if p.curry != nil {
+				markProc(p.curry.orig)
+				markVals(p.curry.given)
+			}
 			for _, ref := range p.refinements {
 				markClass(ref)
 			}
