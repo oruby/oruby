@@ -398,3 +398,239 @@ func (mrb *MrbState) DefineStringIOWrite() {
 		return IntValue(int64(len(add)))
 	}, ArgsReq(1))
 }
+
+// utf8CharLen returns the byte length of the UTF-8 character starting at pos,
+// matching stringio.rb's __utf8_len (invalid/truncated bytes count as 1).
+func utf8CharLen(b []byte, pos int) int {
+	c := b[pos]
+	if c < 0x80 {
+		return 1
+	}
+	if c < 0xc2 || c > 0xf4 {
+		return 1
+	}
+	size := len(b)
+	if c < 0xe0 {
+		if pos+2 <= size && (b[pos+1]&0xc0) == 0x80 {
+			return 2
+		}
+		return 1
+	}
+	n := 4
+	if c < 0xf0 {
+		n = 3
+	}
+	if pos+n > size {
+		return 1
+	}
+	b1 := b[pos+1]
+	lo := byte(0x80)
+	hi := byte(0xbf)
+	switch c {
+	case 0xe0:
+		lo = 0xa0
+	case 0xf0:
+		lo = 0x90
+	case 0xed:
+		hi = 0x9f
+	case 0xf4:
+		hi = 0x8f
+	}
+	if b1 < lo || b1 > hi {
+		return 1
+	}
+	if (b[pos+2]&0xc0) != 0x80 || (n == 4 && (b[pos+3]&0xc0) != 0x80) {
+		return 1
+	}
+	return n
+}
+
+// DefineStringIOHelpers defines StringIO's fast-path line and ungetc helpers
+// on the pure runtime.
+func (mrb *MrbState) DefineStringIOHelpers() {
+	cSIO := mrb.ClassGet("StringIO")
+	symReadable := mrb.Intern("@readable")
+	symString := mrb.Intern("@string")
+	symPos := mrb.Intern("@pos")
+	symLineno := mrb.Intern("@lineno")
+	symEncoding := mrb.Intern("@encoding")
+
+	mrb.DefineMethodV(cSIO, "__next_line", func(mrb *MrbState, self Value) Value {
+		if !mrb.IVGet(self, symReadable).Truthy() || !mrb.IVGet(self, symEncoding).IsNil() {
+			return falseValue
+		}
+		sv := mrb.IVGet(self, symString)
+		if sv.Type() != MrbTTString {
+			return falseValue
+		}
+		s := sv.str()
+		enc := s.flags & strEncodingMask
+		if strWide(enc) {
+			return falseValue
+		}
+		pos := int(mrb.IVGet(self, symPos).Int())
+		b := s.b
+		size := len(b)
+		if pos < 0 || pos >= size {
+			return nilValue
+		}
+		args := mrb.GetArgs()
+		chomp := args[0].Truthy()
+		limVal := args[1]
+		var stop, lineLen int
+		if limVal.IsNil() {
+			idx := bytes.IndexByte(b[pos:], '\n')
+			if idx >= 0 {
+				stop = pos + idx + 1
+				if chomp {
+					if idx > 0 && b[pos+idx-1] == '\r' {
+						lineLen = idx - 1
+					} else {
+						lineLen = idx
+					}
+				} else {
+					lineLen = idx + 1
+				}
+			} else {
+				stop = size
+				lineLen = stop - pos
+			}
+		} else if limVal.IsInt() && limVal.Int() > 0 {
+			lim := int(limVal.Int())
+			end := pos + lim
+			if end > size {
+				end = size
+			}
+			idx := bytes.IndexByte(b[pos:end], '\n')
+			if idx >= 0 {
+				stop = pos + idx + 1
+				if chomp {
+					if idx > 0 && b[pos+idx-1] == '\r' {
+						lineLen = idx - 1
+					} else {
+						lineLen = idx
+					}
+				} else {
+					lineLen = idx + 1
+				}
+			} else if end >= size {
+				stop = size
+				lineLen = stop - pos
+			} else if enc == strFlagBinary || enc == strFlagUSASCII {
+				stop = end
+				lineLen = stop - pos
+			} else if enc == 0 {
+				cur := pos
+				for cur < end {
+					cur += utf8CharLen(b, cur)
+				}
+				if cur > size {
+					cur = size
+				}
+				stop = cur
+				lineLen = stop - pos
+			} else {
+				return falseValue
+			}
+		} else {
+			return falseValue
+		}
+		line, _ := mrb.StrByteSubseq(sv, pos, lineLen)
+		_ = mrb.IVSet(self, symPos, IntValue(int64(stop)))
+		lineno := mrb.IVGet(self, symLineno).Int()
+		_ = mrb.IVSet(self, symLineno, IntValue(lineno+1))
+		return line
+	}, ArgsReq(2))
+
+	mrb.DefineMethodV(cSIO, "__read_all_lines", func(mrb *MrbState, self Value) Value {
+		if !mrb.IVGet(self, symReadable).Truthy() || !mrb.IVGet(self, symEncoding).IsNil() {
+			return falseValue
+		}
+		sv := mrb.IVGet(self, symString)
+		if sv.Type() != MrbTTString {
+			return falseValue
+		}
+		s := sv.str()
+		if strWide(s.flags & strEncodingMask) {
+			return falseValue
+		}
+		pos := int(mrb.IVGet(self, symPos).Int())
+		b := s.b
+		size := len(b)
+		if pos < 0 {
+			return falseValue
+		}
+		chomp := mrb.GetArgsFirst().Truthy()
+		var lines []Value
+		var n int64
+		for pos < size {
+			idx := bytes.IndexByte(b[pos:], '\n')
+			var stop, lineLen int
+			if idx >= 0 {
+				stop = pos + idx + 1
+				if chomp {
+					if idx > 0 && b[pos+idx-1] == '\r' {
+						lineLen = idx - 1
+					} else {
+						lineLen = idx
+					}
+				} else {
+					lineLen = idx + 1
+				}
+			} else {
+				stop = size
+				lineLen = stop - pos
+			}
+			line, _ := mrb.StrByteSubseq(sv, pos, lineLen)
+			lines = append(lines, line)
+			pos = stop
+			n++
+		}
+		_ = mrb.IVSet(self, symPos, IntValue(int64(pos)))
+		if n > 0 {
+			lineno := mrb.IVGet(self, symLineno).Int()
+			_ = mrb.IVSet(self, symLineno, IntValue(lineno+n))
+		}
+		return mrb.AryNewFrom(lines)
+	}, ArgsReq(1))
+
+	symUngetcSlow := mrb.Intern("__ungetc_slow")
+	mrb.DefineMethodV(cSIO, "ungetc", func(mrb *MrbState, self Value) Value {
+		cv := mrb.GetArgsFirst()
+		if mrb.IVGet(self, symReadable).Truthy() && mrb.IVGet(self, symEncoding).IsNil() && cv.Type() == MrbTTString {
+			sv := mrb.IVGet(self, symString)
+			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
+				src := cv.str()
+				add := src.b
+				if len(add) == 0 {
+					return nilValue
+				}
+				dst := sv.str()
+				pos := int(mrb.IVGet(self, symPos).Int())
+				if len(add) <= pos && pos <= len(dst.b) {
+					srcEnc := src.flags & strEncodingMask
+					dstEnc := dst.flags & strEncodingMask
+					if srcEnc == dstEnc || dstEnc == strFlagBinary || (strPlain7(src) && !strWide(dstEnc)) {
+						dst.ensureUnshared()
+						if &add[0] == &dst.b[0] {
+							add = append([]byte(nil), add...)
+						}
+						newPos := pos - len(add)
+						copy(dst.b[newPos:pos], add)
+						dst.flags &^= strFlagCRMask
+						if dstEnc == strFlagUSASCII && !strPlain7(src) && !strWide(srcEnc) {
+							dst.flags = dst.flags&^strEncodingMask | srcEnc
+						}
+						_ = mrb.IVSet(self, symPos, IntValue(int64(newPos)))
+						return nilValue
+					}
+				}
+			}
+		}
+		v, err := mrb.FuncallArgv(self, symUngetcSlow, []Value{cv}, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, ArgsReq(1))
+}

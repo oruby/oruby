@@ -446,6 +446,7 @@ class StringIO
     __check_readable
     nil
   end
+  alias __ungetc_slow ungetc
 
   def ungetbyte(c)
     __check_readable
@@ -459,6 +460,11 @@ class StringIO
     if @readable && s
       if @encoding.nil? && no_lim
         if (no_sep && $/ == "\n") || sep == "\n"
+          line = __next_line(chomp, nil)
+          unless line == false
+            $_ = line
+            return line
+          end
           pos = @pos
           size = s.bytesize
           if pos >= size
@@ -485,6 +491,11 @@ class StringIO
           $_ = line
           return line
         elsif !no_sep && Integer === sep && sep > 0 && $/ == "\n"
+          line = __next_line(chomp, sep)
+          unless line == false
+            $_ = line
+            return line
+          end
           pos = @pos
           size = s.bytesize
           if pos >= size
@@ -530,6 +541,10 @@ class StringIO
     end
     s = @string
     if @readable && s && @encoding.nil? && no_lim && ((no_sep && $/ == "\n") || sep == "\n")
+      while (line = __next_line(chomp, nil))
+        yield line
+      end
+      return self if line.nil?
       while (s = @string) && @encoding.nil?
         pos = @pos
         size = s.bytesize
@@ -568,6 +583,10 @@ class StringIO
 
   def readlines(sep = (no_sep = true; $/), limit = (no_lim = true; nil), chomp: false)
     s = @string
+    if @readable && s && @encoding.nil? && no_lim && ((no_sep && $/ == "\n") || sep == "\n")
+      lines = __read_all_lines(chomp)
+      return lines if lines
+    end
     if @readable && s && @encoding.nil? && no_lim && s.encoding.ascii_compatible? && ((no_sep && $/ == "\n") || sep == "\n")
       lines = []
       pos = @pos

@@ -399,8 +399,35 @@ func getIOData(mrb *rt.MrbState, ioClass rt.RClass) *IoData {
 
 func ioInit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	fd, mode, opt := mrb.GetArgs3()
-	if fd.Type() == rt.MrbTTString {
-		return mrb.EArgumentError().Raise("IO stream expected")
+	isRubyIO := false
+	if fd.Type() == rt.MrbTTCData && mrb.ObjIsKindOf(fd, mrb.ClassGet("IO")) {
+		f, isFile := mrb.Data(fd).(*os.File)
+		if (isFile && (f == os.Stdin || f == os.Stdout || f == os.Stderr)) || !mrb.GetIV(fd, "@mode").IsNil() {
+			isRubyIO = true
+		}
+	}
+	if fd.IsNil() || fd.Type() == rt.MrbTTString || isRubyIO {
+		name := mrb.TypeName(fd)
+		if fd.IsNil() {
+			name = "nil"
+		}
+		return mrb.ETypeError().Raisef("no implicit conversion of %s into Integer", name)
+	}
+	if fd.Type() != rt.MrbTTFixnum && fd.Type() != rt.MrbTTCptr && fd.Type() != rt.MrbTTCData {
+		if !mrb.RespondTo(fd, mrb.Intern("to_int")) {
+			return mrb.ETypeError().Raisef("no implicit conversion of %s into Integer", mrb.TypeName(fd))
+		}
+		v, err := rt.Funcall(mrb, fd, "to_int")
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if v.Type() != rt.MrbTTFixnum {
+			return mrb.ETypeError().Raisef("can't convert %s to Integer (%s#to_int gives %s)", mrb.TypeName(fd), mrb.TypeName(fd), mrb.TypeName(v))
+		}
+		fd = v
+	}
+	if fd.Type() == rt.MrbTTFixnum && fd.Int() < 0 {
+		return mrb.SysFail(syscall.EBADF)
 	}
 
 	ioData := getIOData(mrb, mrb.ClassOf(self))

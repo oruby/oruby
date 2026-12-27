@@ -535,10 +535,11 @@ func (mrb *MrbState) runThread(t *rubyThread, body *RProc, args []Value, kw Valu
 		if re, ok := t.err.(*RubyError); ok && re.exc != nil && re.exc.classID == classIDOf(mrb.threads.stopClass) {
 			t.err = nil
 		}
-		if t.err != nil && mrb.GetIV(t.obj, "@__report_exc").Truthy() {
+		_, isSysExit := mrb.systemExitStatus(t.err)
+		if t.err != nil && !isSysExit && mrb.GetIV(t.obj, "@__report_exc").Truthy() {
 			fmt.Fprintf(os.Stderr, "#<Thread:0x%016x run> terminated with exception (report_on_exception is true):\n%s\n", uint64(t.obj), t.err)
 		}
-		if t.err != nil && (mrb.threads.abortExc || mrb.GetIV(t.obj, "@__abort_exc").Truthy()) && mrb.threads.main.raised == nil {
+		if t.err != nil && (isSysExit || mrb.threads.abortExc || mrb.GetIV(t.obj, "@__abort_exc").Truthy()) && mrb.threads.main.raised == nil {
 			mrb.threads.main.raised = t.err
 		}
 		next := mrb.threads.finish(t)

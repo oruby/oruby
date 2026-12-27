@@ -667,7 +667,7 @@ func rangeCover(mrb *MrbState, self Value) Value {
 		}
 	}
 	if r.end.IsNil() {
-		return trueValue
+		return BoolValue(!r.excl || !o.end.IsNil())
 	}
 	if o.end.IsNil() {
 		return falseValue
@@ -698,8 +698,14 @@ func rangeMember(mrb *MrbState, self Value) Value {
 		return e.IsInteger() || e.IsFloat() || !e.Immediate() && e.Type() != MrbTTString &&
 			(mrb.ObjIsKindOf(e, mrb.numericClass) || mrb.ObjIsKindOf(e, mrb.ClassGet("Time")) || mrb.RespondTo(e, mrb.Intern("to_int")))
 	}
-	if linear(r.beg) || linear(r.end) || r.beg.IsNil() && r.end.IsNil() {
+	if linear(r.beg) || linear(r.end) {
 		return rangeInclude(mrb, self)
+	}
+	if r.beg.IsNil() && r.end.IsNil() {
+		if !linear(v) {
+			return mrb.Raise(mrb.typeError, "cannot determine inclusion in beginless/endless ranges")
+		}
+		return trueValue
 	}
 	if r.beg.IsNil() || r.end.IsNil() {
 		return mrb.Raise(mrb.typeError, "cannot determine inclusion in beginless/endless ranges")

@@ -86,6 +86,7 @@ func init() {
 			panic(err)
 		}
 		rb.LoadRuby(mrb, "<internal:stringio>", src)
+		defineStringIOFast(mrb)
 		return nil
 	})
 	oruby.LazyGem("tempfile", func(mrb *oruby.MrbState) interface{} {

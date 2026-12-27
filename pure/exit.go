@@ -106,7 +106,7 @@ func exitStatus(mrb *MrbState, args []Value, def int64) (int64, error) {
 	switch a := args[0]; {
 	case a.Type() == MrbTTTrue:
 		return 0, nil
-	case a.Type() == MrbTTFalse:
+	case a.Type() == MrbTTFalse && !a.IsNil():
 		return 1, nil
 	default:
 		v, err := mrb.convertType(a, MrbTTInteger, "Integer", "to_int")
