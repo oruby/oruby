@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/oruby/oruby/gem/rb"
@@ -23,11 +24,13 @@ type scanner struct {
 	prev        int      // previous byte offset (for unscan)
 	fixedAnchor bool
 	matched     bool
-	matchBase   int   // byte offset added to loc entries (0 when fixedAnchor, prev when !fixedAnchor)
-	loc         []int // byte offsets [s0, e0, s1, e1, ...] relative to matchBase
-	byRegexp    bool  // the last scan was by a Regexp (named_captures, after a failed one too)
+	matchBase   int              // byte offset added to loc entries (0 when fixedAnchor, prev when !fixedAnchor)
+	loc         []int            // byte offsets [s0, e0, s1, e1, ...] relative to matchBase
+	locBuf      [2]int           // inline storage for single-range matches (getch, get_byte, scan_byte, scan_integer, String)
+	byRegexp    bool             // the last scan was by a Regexp (named_captures, after a failed one too)
+	lastRe      *rbregexp.Regexp // last Regexp used for lazy SubexpNames lookup
 	checked     checkedText
-	names       []string // capture group names from Regexp (if any)
+	names       []string // capture group names from Regexp (populated lazily)
 }
 
 func (sc *scanner) GCMark(mark func(rt.Value)) {
@@ -38,26 +41,35 @@ func (sc *scanner) GCMark(mark func(rt.Value)) {
 // remember that, and reading all of it on every scan is quadratic. A byte
 // changed in place since then goes unnoticed; the engines take any bytes.
 type checkedText struct {
-	p     *byte
-	n     int
-	enc   string
-	ascii bool
+	p          *byte
+	n          int
+	enc        string
+	ascii      bool
+	asciiKnown bool
 }
 
-// subject reports whether the text s of sv is valid in its encoding, and
-// whether it is ASCII only.
-func (sc *scanner) subject(mrb *rt.MrbState, sv rt.Value, s, enc string) (valid, ascii bool) {
+// subject reports whether the text s of sv is valid in its encoding, and,
+// when needASCII, whether it is ASCII only. For a BINARY or tagged String
+// that takes reading all of it, so it is done only when asked.
+func (sc *scanner) subject(mrb *rt.MrbState, sv rt.Value, s, enc string, needASCII bool) (valid, ascii bool) {
 	c := checkedText{p: unsafe.StringData(s), n: len(s), enc: enc}
 	if k := &sc.checked; rt.Pure && c.n > 0 && k.p == c.p && k.n == c.n && k.enc == enc {
+		if needASCII && !k.asciiKnown {
+			k.ascii, k.asciiKnown = isASCIIString(s), true
+		}
 		return true, k.ascii
 	}
 	switch mrb.StrCoderange(sv) {
 	case rt.StrBroken:
 		return false, false
 	case rt.StrASCII:
-		c.ascii = true
+		c.ascii, c.asciiKnown = true, true
+	case rt.StrValid:
+		c.asciiKnown = true
 	case rt.StrBytes:
-		c.ascii = isASCIIString(s)
+		if needASCII {
+			c.ascii, c.asciiKnown = isASCIIString(s), true
+		}
 	}
 	if rt.Pure {
 		sc.checked = c
@@ -69,7 +81,15 @@ func (sc *scanner) clearMatch() {
 	sc.matched = false
 	sc.loc = nil
 	sc.byRegexp = false
+	sc.lastRe = nil
 	sc.names = nil
+}
+
+func (sc *scanner) subexpNames() []string {
+	if sc.names == nil && sc.lastRe != nil {
+		sc.names = sc.lastRe.SubexpNames()
+	}
+	return sc.names
 }
 
 func (sc *scanner) rawString(mrb *rt.MrbState, self rt.Value) string {
@@ -85,7 +105,7 @@ func (sc *scanner) encName(mrb *rt.MrbState, self rt.Value) string {
 }
 
 func valEncName(mrb *rt.MrbState, sv rt.Value) string {
-	if sv.IsString() && mrb.RespondTo(sv, mrb.Intern("encoding")) {
+	if sv.IsString() {
 		if ev, err := rt.Funcall(mrb, sv, "encoding"); err == nil {
 			if nv, err2 := rt.Funcall(mrb, ev, "name"); err2 == nil && nv.IsString() {
 				return nv.String()
@@ -93,6 +113,12 @@ func valEncName(mrb *rt.MrbState, sv rt.Value) string {
 		}
 	}
 	return "UTF-8"
+}
+
+// isUTF8Like reports whether String sv has UTF-8 or US-ASCII encoding using a
+// single bit-check with no Ruby calls.
+func isUTF8Like(sv rt.Value) bool {
+	return !rt.StrEncoded(sv)
 }
 
 func encLabel(name string) string {
@@ -194,17 +220,12 @@ func sjisCharLen(s string, pos int) int {
 	return 1
 }
 
+func sjisLead(b byte) bool {
+	return (b >= 0x81 && b <= 0x9f) || (b >= 0xe0 && b <= 0xfc)
+}
+
 func utf8CharCount(s string) int {
-	count := 0
-	for i := 0; i < len(s); {
-		if s[i] < 0x80 {
-			i++
-		} else {
-			i += utf8CharLen(s, i)
-		}
-		count++
-	}
-	return count
+	return utf8.RuneCountInString(s)
 }
 
 func isAtCharBoundary(s string, pos int, enc string) bool {
@@ -233,13 +254,24 @@ func isAtCharBoundary(s string, pos int, enc string) bool {
 		}
 		return true
 	case "EUC-JP", "eucJP":
-		i := 0
+		// A trailing byte is always 0xA1..0xFE, so any other byte starts a
+		// character: walk from the nearest one, not from the beginning
+		// (as Onigmo's left_adjust_char_head).
+		i := pos
+		for i > 0 && s[i] >= 0xa1 && s[i] <= 0xfe {
+			i--
+		}
 		for i < pos {
 			i += eucJPCharLen(s, i)
 		}
 		return i == pos
 	case "Shift_JIS", "Windows-31J", "CP932", "SJIS":
-		i := 0
+		// Only a lead byte begins a two-byte character, so the byte after
+		// one that cannot be a lead starts a character.
+		i := pos
+		for i > 0 && sjisLead(s[i-1]) {
+			i--
+		}
 		for i < pos {
 			i += sjisCharLen(s, i)
 		}
@@ -248,21 +280,24 @@ func isAtCharBoundary(s string, pos int, enc string) bool {
 	return true
 }
 
-func (sc *scanner) sliceRubyChecked(mrb *rt.MrbState, self rt.Value, start, length int) rt.Value {
-	sv := mrb.GetIV(self, "@string")
-	s := view(mrb, sv)
-	if start < 0 || start > len(s) {
+func (sc *scanner) sliceRubyChecked(mrb *rt.MrbState, sv rt.Value, start, length int) rt.Value {
+	n := len(view(mrb, sv))
+	if start < 0 || start > n {
 		return mrb.NilValue()
 	}
 	if length < 0 {
 		length = 0
 	}
-	if length > len(s)-start {
-		length = len(s) - start
+	if length > n-start {
+		length = n - start
 	}
-	res := mrb.BytesValue([]byte(s[start : start+length]))
-	// Preserve encoding of @string
-	if mrb.RespondTo(sv, mrb.Intern("encoding")) {
+	res, err := mrb.StrByteSubseq(sv, start, length)
+	if err != nil {
+		return mrb.NilValue()
+	}
+	// On standalone, mrb_str_byte_subseq preserves only the binary flag, not
+	// core_ext's tagged encoding (US-ASCII, EUC-JP, UTF-16LE, etc.).
+	if !rt.Pure && rt.StrEncoded(sv) {
 		if enc, err := rt.Funcall(mrb, sv, "encoding"); err == nil && !enc.IsNil() {
 			_, _ = rt.Funcall(mrb, res, "force_encoding", enc)
 		}
@@ -270,24 +305,25 @@ func (sc *scanner) sliceRubyChecked(mrb *rt.MrbState, self rt.Value, start, leng
 	return res
 }
 
-func (sc *scanner) sliceRuby(mrb *rt.MrbState, self rt.Value, start, length int) rt.Value {
-	sv := mrb.GetIV(self, "@string")
-	s := view(mrb, sv)
+func (sc *scanner) sliceRuby(mrb *rt.MrbState, sv rt.Value, start, length int) rt.Value {
+	n := len(view(mrb, sv))
 	if start < 0 {
 		start = 0
 	}
-	if start > len(s) {
-		start = len(s)
+	if start > n {
+		start = n
 	}
 	if length < 0 {
 		length = 0
 	}
-	if length > len(s)-start {
-		length = len(s) - start
+	if length > n-start {
+		length = n - start
 	}
-	res := mrb.BytesValue([]byte(s[start : start+length]))
-	// Preserve encoding of @string
-	if mrb.RespondTo(sv, mrb.Intern("encoding")) {
+	res, err := mrb.StrByteSubseq(sv, start, length)
+	if err != nil {
+		return mrb.NilValue()
+	}
+	if !rt.Pure && rt.StrEncoded(sv) {
 		if enc, err := rt.Funcall(mrb, sv, "encoding"); err == nil && !enc.IsNil() {
 			_, _ = rt.Funcall(mrb, res, "force_encoding", enc)
 		}
@@ -370,16 +406,11 @@ func initStrscan(mrb *rt.MrbState) any {
 
 	requireSC := func(mrb *rt.MrbState, self rt.Value) (*scanner, rt.Value, bool) {
 		sc, _ := rb.Get[*scanner](mrb, self)
-		if sc == nil {
+		if sc == nil || !sc.strVal.IsString() {
 			mrb.Raise(mrb.EArgumentError(), "uninitialized StringScanner object")
 			return nil, mrb.NilValue(), false
 		}
-		sv := mrb.GetIV(self, "@string")
-		if !sv.IsString() {
-			mrb.Raise(mrb.EArgumentError(), "uninitialized StringScanner object")
-			return nil, mrb.NilValue(), false
-		}
-		return sc, sv, true
+		return sc, sc.strVal, true
 	}
 
 	cls.DefineMethodV("initialize", func(mrb *rt.MrbState, self rt.Value) rt.Value {
@@ -512,19 +543,19 @@ func initStrscan(mrb *rt.MrbState) any {
 		if !ok {
 			return mrb.NilValue()
 		}
-		enc := valEncName(mrb, sv)
 		s := view(mrb, sv)
 		p := sc.pos
 		if p > len(s) {
 			p = len(s)
 		}
-		if enc == "UTF-8" || enc == "US-ASCII" {
-			return rt.MrbFixnumValue(utf8CharCount(s[:p]))
+		if isUTF8Like(sv) {
+			return rt.MrbFixnumValue(utf8.RuneCountInString(s[:p]))
 		}
+		enc := valEncName(mrb, sv)
 		if enc == "ASCII-8BIT" || enc == "BINARY" {
 			return rt.MrbFixnumValue(p)
 		}
-		prefix := sc.sliceRuby(mrb, self, 0, p)
+		prefix := sc.sliceRuby(mrb, sv, 0, p)
 		sz, err := rt.Funcall(mrb, prefix, "size")
 		if err != nil {
 			return rt.MrbFixnumValue(p)
@@ -592,9 +623,9 @@ func initStrscan(mrb *rt.MrbState) any {
 		}
 		s := view(mrb, sv)
 		if sc.pos >= len(s) {
-			return sc.sliceRuby(mrb, self, len(s), 0)
+			return sc.sliceRuby(mrb, sv, len(s), 0)
 		}
-		return sc.sliceRuby(mrb, self, sc.pos, len(s)-sc.pos)
+		return sc.sliceRuby(mrb, sv, sc.pos, len(s)-sc.pos)
 	}, mrb.ArgsNone())
 
 	restSizeFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -636,12 +667,15 @@ func initStrscan(mrb *rt.MrbState) any {
 		if sc.pos > len(s) {
 			return mrb.NilValue()
 		}
-		enc := valEncName(mrb, sv)
+		utf8Like := isUTF8Like(sv)
+		enc := "UTF-8"
+		if !utf8Like {
+			enc = valEncName(mrb, sv)
+		}
 		rest := s[sc.pos:]
 
 		var offset, matchLen int
 		var loc []int
-		var names []string
 		var base int
 
 		if !isAtCharBoundary(s, sc.pos, enc) {
@@ -650,29 +684,35 @@ func initStrscan(mrb *rt.MrbState) any {
 
 		if re, ok := mrb.Data(pattern).(*rbregexp.Regexp); ok && re != nil {
 			sc.byRegexp = true
-			sc.names = re.SubexpNames()
+			sc.lastRe = re
 
 			// Check subject validity (strscan.c / rb_reg_prepare_re raises ArgumentError on broken string).
-			valid, ascii := sc.subject(mrb, sv, s, enc)
+			renc, fixedEnc := re.EncodingOf(mrb, pattern)
+			valid, ascii := sc.subject(mrb, sv, s, enc, fixedEnc && renc != enc)
 			if !valid {
+				if utf8Like {
+					enc = valEncName(mrb, sv)
+				}
 				return mrb.Raise(mrb.EArgumentError(), "invalid byte sequence in "+enc)
 			}
-			renc, fixedEnc := re.EncodingOf(mrb, pattern)
 			if renc != enc {
-				if !asciiCompatEncName(enc) || !asciiCompatEncName(renc) || (fixedEnc && !ascii) {
+				if utf8Like {
+					enc = valEncName(mrb, sv)
+				}
+				if renc != enc && (!asciiCompatEncName(enc) || !asciiCompatEncName(renc) || (fixedEnc && !ascii)) {
 					return rb.Raise(mrb, "Encoding::CompatibilityError", "incompatible encoding regexp match (%s regexp with %s string)", encLabel(renc), encLabel(enc))
 				}
 			}
 
 			// a scan at the position does not look for a match further on
-			find := (*rbregexp.Regexp).FindHereBytes
-			if !anchored {
-				find = func(re *rbregexp.Regexp, s string, pos int, enc string) ([]int, error) {
-					return re.FindAtBytes(s, pos, enc)
-				}
-			}
+			var found []int
+			var err error
 			if sc.fixedAnchor {
-				found, err := find(re, s, sc.pos, enc)
+				if anchored {
+					found, err = re.FindHereBytes(s, sc.pos, enc)
+				} else {
+					found, err = re.FindAtBytes(s, sc.pos, enc)
+				}
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -686,9 +726,12 @@ func initStrscan(mrb *rt.MrbState) any {
 				matchLen = found[1] - found[0]
 				base = 0
 				loc = found
-				names = re.SubexpNames()
 			} else {
-				found, err := find(re, rest, 0, enc)
+				if anchored {
+					found, err = re.FindHereBytes(rest, 0, enc)
+				} else {
+					found, err = re.FindAtBytes(rest, 0, enc)
+				}
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
@@ -699,28 +742,46 @@ func initStrscan(mrb *rt.MrbState) any {
 				matchLen = found[1] - found[0]
 				base = sc.pos
 				loc = found
-				names = re.SubexpNames()
 			}
 		} else {
 			patVal, err := toStrArg(mrb, pattern)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			sv = mrb.GetIV(self, "@string")
-			s = view(mrb, sv)
-			enc = valEncName(mrb, sv)
-			penc := valEncName(mrb, patVal)
-			if encCls := mrb.ClassGet("Encoding"); enc != penc && !encCls.IsNil() && mrb.RespondTo(encCls.Value(), mrb.Intern("compatible?")) {
-				if compat, err := rt.Funcall(mrb, encCls.Value(), "compatible?", sv, patVal); err == nil && compat.IsNil() {
-					return rb.Raise(mrb, "Encoding::CompatibilityError", "incompatible character encodings: %s and %s", encLabel(enc), encLabel(penc))
+			pat := view(mrb, patVal)
+			if patVal != pattern {
+				// Ruby ran (to_str); refresh sv/s/enc.
+				sv = mrb.GetIV(self, "@string")
+				s = view(mrb, sv)
+				utf8Like = isUTF8Like(sv)
+				if utf8Like {
+					enc = "UTF-8"
+				} else {
+					enc = valEncName(mrb, sv)
 				}
 			}
-			s = sc.rawString(mrb, self) // again: Ruby ran
+			patUTF8Like := isUTF8Like(patVal)
+			needCompat := !utf8Like || !patUTF8Like || !isASCIIString(pat)
+			if needCompat {
+				if utf8Like {
+					enc = valEncName(mrb, sv)
+				}
+				penc := valEncName(mrb, patVal)
+				// An ASCII only pattern goes with any ASCII compatible String;
+				// Encoding.compatible? would read all of the String to say so.
+				if enc != penc && !(asciiCompatEncName(enc) && asciiCompatEncName(penc) && isASCIIString(pat)) {
+					if encCls := mrb.ClassGet("Encoding"); !encCls.IsNil() {
+						if compat, err := rt.Funcall(mrb, encCls.Value(), "compatible?", sv, patVal); err == nil && compat.IsNil() {
+							return rb.Raise(mrb, "Encoding::CompatibilityError", "incompatible character encodings: %s and %s", encLabel(enc), encLabel(penc))
+						}
+					}
+					s = sc.rawString(mrb, self) // again: Ruby ran
+				}
+			}
 			if sc.pos > len(s) {
 				return mrb.NilValue()
 			}
 			rest = s[sc.pos:]
-			pat := patVal.String()
 			if len(rest) < len(pat) {
 				return mrb.NilValue()
 			}
@@ -751,21 +812,22 @@ func initStrscan(mrb *rt.MrbState) any {
 			}
 			matchLen = len(pat)
 			base = sc.pos
-			loc = []int{offset, offset + matchLen}
+			sc.locBuf[0] = offset
+			sc.locBuf[1] = offset + matchLen
+			loc = sc.locBuf[:2]
 		}
 
 		sc.prev = sc.pos
 		sc.matched = true
 		sc.matchBase = base
 		sc.loc = loc
-		sc.names = names
 
 		consumed := offset + matchLen
 		if advance {
 			sc.pos += consumed
 		}
 		if returnString {
-			return sc.sliceRubyChecked(mrb, self, sc.prev, consumed)
+			return sc.sliceRubyChecked(mrb, sv, sc.prev, consumed)
 		}
 		return rt.MrbFixnumValue(consumed)
 	}
@@ -805,20 +867,22 @@ func initStrscan(mrb *rt.MrbState) any {
 		if sc.pos >= len(s) {
 			return mrb.NilValue()
 		}
-		enc := valEncName(mrb, sv)
 		clen := 1
-		if enc == "UTF-8" {
+		if isUTF8Like(sv) {
 			clen = utf8CharLen(s, sc.pos)
-		} else if enc == "EUC-JP" || enc == "eucJP" {
-			clen = eucJPCharLen(s, sc.pos)
-		} else if enc == "Shift_JIS" || enc == "Windows-31J" || enc == "CP932" || enc == "SJIS" {
-			clen = sjisCharLen(s, sc.pos)
-		} else if enc != "ASCII-8BIT" && enc != "BINARY" && enc != "US-ASCII" {
-			// Delegate multi-byte legacy encodings to Encoding::Converter.__char_len if available
-			convCls := rb.ClassPath(mrb, "Encoding::Converter")
-			if !convCls.IsNil() && mrb.RespondTo(convCls.Value(), mrb.Intern("__char_len")) {
-				if lv, err := rt.Funcall(mrb, convCls.Value(), "__char_len", sv, rt.MrbFixnumValue(sc.pos), mrb.StrNew(enc)); err == nil && lv.IsInt() && rt.MrbFixnum(lv) > 0 {
-					clen = rt.MrbFixnum(lv)
+		} else {
+			enc := valEncName(mrb, sv)
+			if enc == "EUC-JP" || enc == "eucJP" {
+				clen = eucJPCharLen(s, sc.pos)
+			} else if enc == "Shift_JIS" || enc == "Windows-31J" || enc == "CP932" || enc == "SJIS" {
+				clen = sjisCharLen(s, sc.pos)
+			} else if enc != "ASCII-8BIT" && enc != "BINARY" && enc != "US-ASCII" {
+				// Delegate multi-byte legacy encodings to Encoding::Converter.__char_len if available
+				convCls := rb.ClassPath(mrb, "Encoding::Converter")
+				if !convCls.IsNil() && mrb.RespondTo(convCls.Value(), mrb.Intern("__char_len")) {
+					if lv, err := rt.Funcall(mrb, convCls.Value(), "__char_len", sv, rt.MrbFixnumValue(sc.pos), mrb.StrNew(enc)); err == nil && lv.IsInt() && rt.MrbFixnum(lv) > 0 {
+						clen = rt.MrbFixnum(lv)
+					}
 				}
 			}
 		}
@@ -828,10 +892,11 @@ func initStrscan(mrb *rt.MrbState) any {
 		sc.prev = sc.pos
 		sc.matched = true
 		sc.matchBase = sc.pos
-		sc.loc = []int{0, clen}
-		sc.names = nil
+		sc.locBuf[0] = 0
+		sc.locBuf[1] = clen
+		sc.loc = sc.locBuf[:2]
 		sc.pos += clen
-		return sc.sliceRubyChecked(mrb, self, sc.prev, clen)
+		return sc.sliceRubyChecked(mrb, sv, sc.prev, clen)
 	}, mrb.ArgsNone())
 
 	getByteFn := func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -847,10 +912,11 @@ func initStrscan(mrb *rt.MrbState) any {
 		sc.prev = sc.pos
 		sc.matched = true
 		sc.matchBase = sc.pos
-		sc.loc = []int{0, 1}
-		sc.names = nil
+		sc.locBuf[0] = 0
+		sc.locBuf[1] = 1
+		sc.loc = sc.locBuf[:2]
 		sc.pos++
-		return sc.sliceRubyChecked(mrb, self, sc.prev, 1)
+		return sc.sliceRubyChecked(mrb, sv, sc.prev, 1)
 	}
 	cls.DefineMethod("get_byte", getByteFn, mrb.ArgsNone())
 	cls.DefineMethod("getbyte", getByteFn, mrb.ArgsNone())
@@ -869,8 +935,9 @@ func initStrscan(mrb *rt.MrbState) any {
 		sc.prev = sc.pos
 		sc.matched = true
 		sc.matchBase = sc.pos
-		sc.loc = []int{0, 1}
-		sc.names = nil
+		sc.locBuf[0] = 0
+		sc.locBuf[1] = 1
+		sc.loc = sc.locBuf[:2]
 		sc.pos++
 		return rt.MrbFixnumValue(int(b))
 	}, mrb.ArgsNone())
@@ -899,12 +966,12 @@ func initStrscan(mrb *rt.MrbState) any {
 		s := view(mrb, sv)
 		// strscan_peek (strscan.c:1278): check EOS before negative length.
 		if sc.pos >= len(s) {
-			return sc.sliceRuby(mrb, self, len(s), 0)
+			return sc.sliceRuby(mrb, sv, len(s), 0)
 		}
 		if n < 0 {
 			return mrb.Raise(mrb.EArgumentError(), "negative string size (or size too big)")
 		}
-		return sc.sliceRuby(mrb, self, sc.pos, n)
+		return sc.sliceRuby(mrb, sv, sc.pos, n)
 	}
 	cls.DefineMethod("peek", peekFn, mrb.ArgsReq(1))
 	cls.DefineMethod("peep", peekFn, mrb.ArgsReq(1))
@@ -924,7 +991,7 @@ func initStrscan(mrb *rt.MrbState) any {
 			}
 		}
 		sc.clearMatch()
-		if mrb.RespondTo(sv, mrb.Intern("encoding")) {
+		if !isUTF8Like(sv) {
 			if enc, err := rt.Funcall(mrb, sv, "encoding"); err == nil {
 				if ac, err2 := rt.Funcall(mrb, enc, "ascii_compatible?"); err2 == nil && !ac.Bool() {
 					return rb.Raise(mrb, "Encoding::CompatibilityError", "ASCII incompatible encoding: %s", valEncName(mrb, sv))
@@ -967,8 +1034,9 @@ func initStrscan(mrb *rt.MrbState) any {
 		sc.prev = sc.pos
 		sc.matched = true
 		sc.matchBase = sc.pos
-		sc.loc = []int{0, i - sc.pos}
-		sc.names = nil
+		sc.locBuf[0] = 0
+		sc.locBuf[1] = i - sc.pos
+		sc.loc = sc.locBuf[:2]
 		sc.pos = i
 		// Strip optional 0x prefix for strconv / Ruby to_i
 		cleanTok := tok
@@ -995,14 +1063,14 @@ func initStrscan(mrb *rt.MrbState) any {
 	}, mrb.ArgsNone())
 
 	cls.DefineMethodV("matched", func(mrb *rt.MrbState, self rt.Value) rt.Value {
-		sc, _, ok := requireSC(mrb, self)
+		sc, sv, ok := requireSC(mrb, self)
 		if !ok {
 			return mrb.NilValue()
 		}
 		if !sc.matched || len(sc.loc) < 2 {
 			return mrb.NilValue()
 		}
-		return sc.sliceRubyChecked(mrb, self, sc.matchBase+sc.loc[0], sc.loc[1]-sc.loc[0])
+		return sc.sliceRubyChecked(mrb, sv, sc.matchBase+sc.loc[0], sc.loc[1]-sc.loc[0])
 	}, mrb.ArgsNone())
 
 	cls.DefineMethodV("matched_size", func(mrb *rt.MrbState, self rt.Value) rt.Value {
@@ -1030,14 +1098,14 @@ func initStrscan(mrb *rt.MrbState) any {
 	}, mrb.ArgsNone())
 
 	cls.DefineMethodV("pre_match", func(mrb *rt.MrbState, self rt.Value) rt.Value {
-		sc, _, ok := requireSC(mrb, self)
+		sc, sv, ok := requireSC(mrb, self)
 		if !ok {
 			return mrb.NilValue()
 		}
 		if !sc.matched || len(sc.loc) < 2 {
 			return mrb.NilValue()
 		}
-		return sc.sliceRubyChecked(mrb, self, 0, sc.matchBase+sc.loc[0])
+		return sc.sliceRubyChecked(mrb, sv, 0, sc.matchBase+sc.loc[0])
 	}, mrb.ArgsNone())
 
 	cls.DefineMethodV("post_match", func(mrb *rt.MrbState, self rt.Value) rt.Value {
@@ -1050,10 +1118,10 @@ func initStrscan(mrb *rt.MrbState) any {
 		}
 		stop := sc.matchBase + sc.loc[1]
 		total := len(view(mrb, sv))
-		return sc.sliceRubyChecked(mrb, self, stop, total-stop)
+		return sc.sliceRubyChecked(mrb, sv, stop, total-stop)
 	}, mrb.ArgsNone())
 
-	groupAt := func(mrb *rt.MrbState, self rt.Value, sc *scanner, idx rt.Value) (rt.Value, error) {
+	groupAt := func(mrb *rt.MrbState, sv rt.Value, sc *scanner, idx rt.Value) (rt.Value, error) {
 		if !sc.matched {
 			return mrb.NilValue(), nil
 		}
@@ -1065,10 +1133,11 @@ func initStrscan(mrb *rt.MrbState) any {
 			} else {
 				want = idx.String()
 			}
+			names := sc.subexpNames()
 			// Find last matching group name (Ruby semantics for duplicate names)
 			foundIdx := -1
-			for i := 1; i < len(sc.names) && i < ng; i++ {
-				if sc.names[i] == want {
+			for i := 1; i < len(names) && i < ng; i++ {
+				if names[i] == want {
 					foundIdx = i
 				}
 			}
@@ -1076,9 +1145,9 @@ func initStrscan(mrb *rt.MrbState) any {
 				return mrb.NilValue(), rt.EIndexError("undefined group name reference: %s", want)
 			}
 			// Pick last participating match with this name, or nil
-			for i := len(sc.names) - 1; i >= 1; i-- {
-				if i < ng && sc.names[i] == want && sc.loc[2*i] >= 0 {
-					return sc.sliceRubyChecked(mrb, self, sc.matchBase+sc.loc[2*i], sc.loc[2*i+1]-sc.loc[2*i]), nil
+			for i := len(names) - 1; i >= 1; i-- {
+				if i < ng && names[i] == want && sc.loc[2*i] >= 0 {
+					return sc.sliceRubyChecked(mrb, sv, sc.matchBase+sc.loc[2*i], sc.loc[2*i+1]-sc.loc[2*i]), nil
 				}
 			}
 			return mrb.NilValue(), nil
@@ -1097,15 +1166,15 @@ func initStrscan(mrb *rt.MrbState) any {
 		if s < 0 || e < 0 {
 			return mrb.NilValue(), nil
 		}
-		return sc.sliceRubyChecked(mrb, self, sc.matchBase+s, e-s), nil
+		return sc.sliceRubyChecked(mrb, sv, sc.matchBase+s, e-s), nil
 	}
 
 	cls.DefineMethodV("[]", func(mrb *rt.MrbState, self rt.Value) rt.Value {
-		sc, _, ok := requireSC(mrb, self)
+		sc, sv, ok := requireSC(mrb, self)
 		if !ok {
 			return mrb.NilValue()
 		}
-		v, err := groupAt(mrb, self, sc, mrb.GetArgsFirst())
+		v, err := groupAt(mrb, sv, sc, mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -1113,12 +1182,12 @@ func initStrscan(mrb *rt.MrbState) any {
 	}, mrb.ArgsReq(1))
 
 	cls.DefineMethodV("integer_at", func(mrb *rt.MrbState, self rt.Value) rt.Value {
-		sc, _, ok := requireSC(mrb, self)
+		sc, sv, ok := requireSC(mrb, self)
 		if !ok {
 			return mrb.NilValue()
 		}
 		args := mrb.GetArgs()
-		v, err := groupAt(mrb, self, sc, args.Item(0))
+		v, err := groupAt(mrb, sv, sc, args.Item(0))
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -1152,7 +1221,7 @@ func initStrscan(mrb *rt.MrbState) any {
 	}, mrb.ArgsNone())
 
 	cls.DefineMethod("captures", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-		sc, _, ok := requireSC(mrb, self)
+		sc, sv, ok := requireSC(mrb, self)
 		if !ok {
 			return mrb.NilValue()
 		}
@@ -1166,14 +1235,14 @@ func initStrscan(mrb *rt.MrbState) any {
 			if s < 0 || e < 0 {
 				mrb.AryPush(ary, mrb.NilValue())
 			} else {
-				mrb.AryPush(ary, sc.sliceRubyChecked(mrb, self, sc.matchBase+s, e-s))
+				mrb.AryPush(ary, sc.sliceRubyChecked(mrb, sv, sc.matchBase+s, e-s))
 			}
 		}
 		return ary
 	}, mrb.ArgsNone())
 
 	cls.DefineMethod("values_at", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-		sc, _, ok := requireSC(mrb, self)
+		sc, sv, ok := requireSC(mrb, self)
 		if !ok {
 			return mrb.NilValue()
 		}
@@ -1183,7 +1252,7 @@ func initStrscan(mrb *rt.MrbState) any {
 		args := mrb.GetArgs().Slice()
 		ary := mrb.AryNewCapa(len(args))
 		for _, a := range args {
-			v, err := groupAt(mrb, self, sc, a)
+			v, err := groupAt(mrb, sv, sc, a)
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -1193,25 +1262,26 @@ func initStrscan(mrb *rt.MrbState) any {
 	}, mrb.ArgsAny())
 
 	cls.DefineMethod("named_captures", func(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
-		sc, _, ok := requireSC(mrb, self)
+		sc, sv, ok := requireSC(mrb, self)
 		if !ok {
 			return mrb.NilValue()
 		}
 		h := mrb.HashNew()
 		// strscan_named_captures (strscan.c:2243): iterate p->regex even when !matched.
-		if !sc.byRegexp || len(sc.names) == 0 {
+		names := sc.subexpNames()
+		if !sc.byRegexp || len(names) == 0 {
 			return h
 		}
 		ng := len(sc.loc) / 2
-		for i := 1; i < len(sc.names); i++ {
-			if sc.names[i] == "" {
+		for i := 1; i < len(names); i++ {
+			if names[i] == "" {
 				continue
 			}
-			key := mrb.StrNew(sc.names[i])
+			key := mrb.StrNew(names[i])
 			if sc.matched && i < ng {
 				s, e := sc.loc[2*i], sc.loc[2*i+1]
 				if s >= 0 && e >= 0 {
-					mrb.HashSet(h, key, sc.sliceRubyChecked(mrb, self, sc.matchBase+s, e-s))
+					mrb.HashSet(h, key, sc.sliceRubyChecked(mrb, sv, sc.matchBase+s, e-s))
 					continue
 				}
 			}

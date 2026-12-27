@@ -381,3 +381,39 @@ func StrSnapshot(v Value) (string, bool) {
 	}
 	return unsafe.String(&rs.b[0], len(rs.b)), true
 }
+
+// StrByteSubseq returns length bytes of str from byte offset beg, preserving
+// str's encoding. A slice of 256 bytes or more shares storage copy-on-write
+// with str; a shorter one is copied, so that appending to str (a scanner
+// fed with <<) does not copy all of str after each slice.
+func (mrb *MrbState) StrByteSubseq(str MrbValue, beg, length int) (Value, error) {
+	v := str.Value()
+	if !v.IsString() {
+		return nilValue, ETypeError("expected String, got %v", mrb.TypeName(v))
+	}
+	rs := v.str()
+	n := len(rs.b)
+	if beg < 0 || length < 0 || beg+length > n {
+		return nilValue, EIndexError("byte range %d...%d outside string of %d bytes", beg, beg+length, n)
+	}
+	var out Value
+	if length == 0 {
+		out = mrb.strValue(nil)
+		out.basic().flags |= rs.flags & strEncodingMask
+		return out, nil
+	}
+	// Copy short slices so callers that keep appending to str (e.g.
+	// StringScanner#<< followed by #scan) do not trigger ensureUnshared on
+	// every append. Longer slices share storage copy-on-write (as String#b).
+	if length < 256 {
+		out = mrb.StrNewBytes(rs.b[beg : beg+length])
+		out.basic().flags |= rs.flags & strEncodingMask
+		return out, nil
+	}
+	out = mrb.strValue(rs.b[beg : beg+length : beg+length])
+	out.basic().flags |= strFlagShared | (rs.flags & strEncodingMask)
+	if !rs.frozen {
+		rs.flags |= strFlagShared
+	}
+	return out, nil
+}
