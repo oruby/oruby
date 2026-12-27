@@ -266,11 +266,16 @@ func (v Value) objBasic() *RBasic {
 	return globalObj(v)
 }
 
+//go:noinline
+func objBasicSlow(v Value) *RBasic {
+	return v.objBasic()
+}
+
 func (mrb *MrbState) objBasic(v Value) *RBasic {
 	if uint16(v>>52) == mrb.stateID {
 		return mrb.objs[uint32(v>>8)]
 	}
-	return v.objBasic()
+	return objBasicSlow(v)
 }
 
 func (mrb *MrbState) obj(v Value) *RObject {

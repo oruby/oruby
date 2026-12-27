@@ -5,8 +5,10 @@ package pure
 
 import (
 	"encoding/binary"
+	"maps"
 	"math"
 	"math/bits"
+	"slices"
 	"strings"
 	"unsafe"
 )
@@ -1140,10 +1142,32 @@ func (h *RHash) each(f func(k, v Value) bool) {
 func (mrb *MrbState) hashDup(v Value) Value {
 	src := v.hash()
 	h := newHashCap(mrb, int(src.nlive))
+	if src.dead == 0 && src.head == 0 {
+		h.ents = append(h.ents, src.ents...)
+		h.nlive, h.kind = src.nlive, src.kind
+		h.ifnone, h.defProc = src.ifnone, src.defProc
+		if src.ix != nil {
+			h.ix = &hashIndex{
+				numIdx: maps.Clone(src.ix.numIdx),
+				strIdx: maps.Clone(src.ix.strIdx),
+				hks:    slices.Clone(src.ix.hks),
+				gen:    maps.Clone(src.ix.gen),
+				next:   slices.Clone(src.ix.next),
+			}
+		}
+		if mrb.nurseryStart != 0 {
+			mrb.wb(&h.RBasic, h.ifnone)
+			if h.defProc != nil {
+				mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
+			}
+		}
+		return h.Value()
+	}
 	if src.kind == hashMixed {
 		h.ix = &hashIndex{hks: make([]hashKey, 0, src.nlive)}
 	}
-	for i, e := range src.ents {
+	for i := int(src.head); i < len(src.ents); i++ {
+		e := src.ents[i]
 		if !e.k.IsUndef() {
 			h.ents = append(h.ents, e)
 			if src.kind == hashMixed {
@@ -1212,12 +1236,18 @@ func (mrb *MrbState) HashKeys(h Value) Value {
 	}
 	rh := h.hash()
 	keys := make([]Value, 0, rh.nlive)
-	for _, e := range rh.ents {
-		if !e.k.IsUndef() {
+	if rh.dead == 0 {
+		for i := int(rh.head); i < len(rh.ents); i++ {
+			keys = append(keys, rh.ents[i].k)
+		}
+		return mrb.aryValue(keys)
+	}
+	for i := int(rh.head); i < len(rh.ents); i++ {
+		if e := rh.ents[i]; !e.k.IsUndef() {
 			keys = append(keys, e.k)
 		}
 	}
-	return mrb.AryNewFrom(keys)
+	return mrb.aryValue(keys)
 }
 
 // RHashEntries returns the live [key, value] pairs of h in insertion order.

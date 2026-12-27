@@ -182,7 +182,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		mrb.localJumpError, mrb.zeroDivError, mrb.rangeError, mrb.indexError,
 		mrb.keyError, mrb.frozenError, mrb.stopIteration, mrb.fiberError,
 		mrb.notImpError, mrb.scriptError, mrb.syntaxError, mrb.loadError, mrb.floatDomainError,
-		mrb.mathDomainError,
+		mrb.mathDomainError, mrb.btLocClass,
 	} {
 		vm.markClass(c, 0, "mrb.coreClass")
 	}

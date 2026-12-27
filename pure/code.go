@@ -316,8 +316,10 @@ const (
 // decoded returns the irep's per-state decoded code, decoding it on first
 // use. The lookup is small enough to inline at every frame switch.
 func (ir *Irep) decoded(mrb *MrbState) *code {
-	if int(ir.id) < len(mrb.irepCodes) && mrb.irepCodes[ir.id] != nil {
-		return mrb.irepCodes[ir.id]
+	id := int(ir.id)
+	codes := mrb.irepCodes
+	if id < len(codes) && codes[id] != nil {
+		return codes[id]
 	}
 	return ir.decode(mrb)
 }

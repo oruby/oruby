@@ -46,7 +46,10 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 	if site.picked && (!mrb.hasRefinements || len(mrb.c.CI().refinementScope()) == 0) {
 		c := mrb.c
 		recv := c.stack[c.cis[c.ci].base+a]
-		cls := mrb.ClassOf(recv)
+		cls := mrb.classOfInline(recv)
+		if cls == nil {
+			cls = mrb.ClassOf(recv)
+		}
 		if site.cls == cls && site.serial == cls.serial {
 			if site.invoke != nil {
 				return site.invoke(mrb, site, a, recv)
@@ -226,6 +229,16 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			if site.invoke != nil && origCC < callMaxArgs && m.Proc != nil && m.Proc.irep != nil {
 				site.inlineKind = inlineIrep
 				site.cd = m.Proc.irep.decoded(mrb)
+			} else if !withBlock && site.invoke != nil && m.special == methodAttrReader && origCC == 0 {
+				if site.ext == nil {
+					site.ext = &siteExt{}
+				}
+				site.inlineKind = inlineAttrReader
+			} else if !withBlock && site.invoke != nil && m.special == methodAttrWriter && origCC == 1 {
+				if site.ext == nil {
+					site.ext = &siteExt{}
+				}
+				site.inlineKind = inlineAttrWriter
 			} else if !withBlock && site.invoke != nil && m.frameless() {
 				site.leaf = m.isLeaf()
 				if m.special != methodPlain {

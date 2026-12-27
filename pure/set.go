@@ -15,11 +15,13 @@ func (mrb *MrbState) initSet() {
 	sc := mrb.DefineClass("Set", mrb.objectClass)
 	mrb.IncludeModule(sc, mrb.enumerableModule)
 
+	symHash := mrb.Intern("@hash")
+	symAdd := mrb.Intern("add")
 	getHash := func(mrb *MrbState, self Value) Value {
-		h := mrb.GetIV(self, "@hash")
+		h := mrb.IVGet(self, symHash)
 		if h.Type() != MrbTTHash {
 			h = mrb.HashNew()
-			_ = mrb.SetIV(self, "@hash", h)
+			_ = mrb.IVSet(self, symHash, h)
 		}
 		return h
 	}
@@ -45,12 +47,15 @@ func (mrb *MrbState) initSet() {
 	items := func(mrb *MrbState, v Value, fn func(Value) error) error {
 		switch {
 		case isSet(v):
-			for _, kv := range RHashEntries(getHash(mrb, v)) {
-				if err := fn(kv[0]); err != nil {
-					return err
+			var iterErr error
+			getHash(mrb, v).hash().each(func(k, _ Value) bool {
+				if err := fn(k); err != nil {
+					iterErr = err
+					return false
 				}
-			}
-			return nil
+				return true
+			})
+			return iterErr
 		case v.Type() != MrbTTArray && v.Type() != MrbTTHash && !mrb.RespondTo(v, mrb.Intern("each")):
 			return mrb.errorf(mrb.argumentError, "value must be enumerable")
 		}
@@ -64,7 +69,7 @@ func (mrb *MrbState) initSet() {
 		if self.basic().classID == classIDOf(sc) {
 			return false
 		}
-		_, owner := mrb.FindMethod(mrb.ClassOf(self), mrb.Intern("add"))
+		_, owner := mrb.FindMethod(mrb.ClassOf(self), symAdd)
 		return owner != sc
 	}
 	// idle raises when an #each runs over self
@@ -77,7 +82,7 @@ func (mrb *MrbState) initSet() {
 	}
 	addOne := func(mrb *MrbState, self, h Value, own bool, v Value) error {
 		if own {
-			_, err := mrb.FuncallArgv(self, mrb.Intern("add"), []Value{v}, nil)
+			_, err := mrb.FuncallArgv(self, symAdd, []Value{v}, nil)
 			return err
 		}
 		mrb.HashSet(h, v, trueValue)
@@ -90,7 +95,7 @@ func (mrb *MrbState) initSet() {
 	// blank is a new Set of self's class with the elements of h
 	blank := func(mrb *MrbState, self, h Value) Value {
 		obj := mrb.allocObject(mrb.ObjClass(self))
-		_ = mrb.SetIV(obj, "@hash", h)
+		_ = mrb.IVSet(obj, symHash, h)
 		return obj
 	}
 	// setArg is the argument as a Set's elements; it must be a Set
@@ -162,9 +167,24 @@ func (mrb *MrbState) initSet() {
 		return self
 	}, "initialize")
 	def(ArgsReq(1), func(mrb *MrbState, self Value) Value {
-		_ = mrb.SetIV(self, "@hash", mrb.hashDup(getHash(mrb, mrb.GetArgsFirst())))
+		_ = mrb.IVSet(self, symHash, mrb.hashDup(getHash(mrb, mrb.GetArgsFirst())))
 		return self
 	}, "initialize_copy")
+	symDup := mrb.Intern("dup")
+	origDup, dupOwner := mrb.FindMethod(mrb.objectClass, symDup)
+	def(ArgsNone(), func(mrb *MrbState, self Value) Value {
+		if self.Type() == MrbTTObject && self.basic().classID == classIDOf(sc) {
+			o := mrb.obj(self)
+			if o.ivs.shape != nil && o.ivs.shape.n == 1 && o.ivs.shape.key == symHash && o.ivs.vals[0].Type() == MrbTTHash {
+				return blank(mrb, self, mrb.hashDup(o.ivs.vals[0]))
+			}
+		}
+		v, err := mrb.callFoundMethod(self, symDup, origDup, dupOwner, nil, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}, "dup")
 
 	def(ArgsReq(1), func(mrb *MrbState, self Value) Value {
 		h, ok := mut(mrb, self)
@@ -511,23 +531,39 @@ func (mrb *MrbState) initSet() {
 	}, "&", "intersection")
 	def(ArgsReq(1), func(mrb *MrbState, self Value) Value {
 		// self's elements first, then those only the argument has
-		oh := mrb.HashNew()
-		if err := addAll(mrb, blank(mrb, self, oh), mrb.GetArgsFirst()); err != nil {
-			return mrb.RaiseError(err)
-		}
-		nh := mrb.HashNew()
-		obj := blank(mrb, self, nh)
-		add := func(v Value) error { mrb.HashSet(nh, v, trueValue); return nil }
-		_ = items(mrb, self, add)
-		for _, kv := range RHashEntries(oh) {
-			if _, had := nh.hash().delete(mrb, kv[0]); !had && mrb.exc == nil {
-				mrb.HashSet(nh, kv[0], trueValue)
-			}
+		sh := getHash(mrb, self)
+		nh := mrb.hashDup(sh)
+		nhp := nh.hash()
+		arg := mrb.GetArgsFirst()
+		if isSet(arg) {
+			getHash(mrb, arg).hash().each(func(k, _ Value) bool {
+				if _, had := nhp.delete(mrb, k); !had && mrb.exc == nil {
+					nhp.set(mrb, k, trueValue)
+				}
+				return mrb.exc == nil
+			})
 			if mrb.exc != nil {
 				return nilValue
 			}
+			return blank(mrb, self, nh)
 		}
-		return obj
+		oh := mrb.HashNew().hash()
+		if err := items(mrb, arg, func(v Value) error {
+			oh.set(mrb, v, trueValue)
+			return mrb.takeError()
+		}); err != nil {
+			return mrb.RaiseError(err)
+		}
+		oh.each(func(k, _ Value) bool {
+			if _, had := nhp.delete(mrb, k); !had && mrb.exc == nil {
+				nhp.set(mrb, k, trueValue)
+			}
+			return mrb.exc == nil
+		})
+		if mrb.exc != nil {
+			return nilValue
+		}
+		return blank(mrb, self, nh)
 	}, "^")
 
 	compare := func(fn func(mrb *MrbState, a, b *RHash) bool, names ...string) {

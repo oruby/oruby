@@ -69,7 +69,7 @@ func (mrb *MrbState) initFastMethodFlags() {
 		{mrb.procClass, []string{"arity", "lambda?", "to_proc", "hash"}},
 		{mrb.kernelModule, []string{"object_id", "itself", "freeze", "frozen?", "nil?", "class"}},
 		{mrb.basicObjectClass, []string{"!"}},
-		{mrb.rangeClass, []string{"begin", "end", "first", "last", "exclude_end?"}},
+		{mrb.rangeClass, []string{"begin", "end", "first", "last", "exclude_end?", "size"}},
 	}
 	for _, mk := range marks {
 		if mk.cls == nil {

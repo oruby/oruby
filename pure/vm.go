@@ -14,6 +14,8 @@
 
 package pure
 
+import "unsafe"
+
 // OpHook implements an extension opcode (a byte >= NumOpcodes).
 type OpHook func(mrb *MrbState, ci *CallInfo, regs []Value, in Insn) error
 
@@ -221,11 +223,33 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 			case OpGETIV:
 				b, ra := in.b(), int(in.a())
-				fs.regs[ra] = mrb.getIV(&fs.cd.ivc[in.x()], fs.regs[0], fs.irep.Syms[b])
+				sym := fs.irep.Syms[b]
+				ic := &fs.cd.ivc[in.x()]
+				if self := fs.regs[0]; self != 0 && self&7 == 0 && Type((self>>3)&0x1f) == MrbTTObject && uint16(self>>52) == mrb.stateID {
+					o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(self>>8)]))
+					if o.ivs.shape == ic.shape && ic.shape != nil && ic.name == sym {
+						fs.regs[ra] = o.ivs.vals[ic.idx]
+						break
+					}
+				}
+				fs.regs[ra] = mrb.getIV(ic, fs.regs[0], sym)
 			case OpSETIV:
 				b, ra := in.b(), int(in.a())
+				sym := fs.irep.Syms[b]
+				ic := &fs.cd.ivc[in.x()]
+				val := fs.regs[ra]
+				if self := fs.regs[0]; self != 0 && self&7 == 0 && Type((self>>3)&0x1f) == MrbTTObject && uint16(self>>52) == mrb.stateID {
+					o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(self>>8)]))
+					if !o.frozen && o.ivs.shape == ic.shape && ic.shape != nil && ic.name == sym {
+						o.ivs.vals[ic.idx] = val
+						if mrb.nurseryStart != 0 {
+							mrb.wbSlow(&o.RBasic, val)
+						}
+						break
+					}
+				}
 				fs.ci.pc = pc + 1
-				if err := mrb.setIV(&fs.cd.ivc[in.x()], fs.regs[0], fs.irep.Syms[b], fs.regs[ra]); err != nil {
+				if err := mrb.setIV(ic, fs.regs[0], sym, val); err != nil {
 					mrb.exc = mrb.errExc(err)
 					goto raise
 				}
@@ -418,7 +442,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						// here (invokeIrep without the call and the status trip)
 						if fs.c.ci+1 < len(fs.c.cis) {
 							recv := fs.regs[ra]
-							cls := mrb.classOfInline(recv)
+							var cls *RClass
+							if recv&1 != 0 {
+								cls = mrb.integerClass
+							} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
+								if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
+									cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+								}
+							}
 							if cls == nil {
 								cls = mrb.ClassOf(recv)
 							}
@@ -482,7 +513,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						}
 					case inlineGoNoFL:
 						recv := fs.regs[ra]
-						cls := mrb.classOfInline(recv)
+						var cls *RClass
+						if recv&1 != 0 {
+							cls = mrb.integerClass
+						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
+							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
+								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+							}
+						}
 						if cls == nil {
 							cls = mrb.ClassOf(recv)
 						}
@@ -540,6 +578,81 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 							pc++
 							continue
 						}
+					case inlineAttrReader:
+						recv := fs.regs[ra]
+						var cls *RClass
+						if recv&1 != 0 {
+							cls = mrb.integerClass
+						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
+							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
+								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+							}
+						}
+						if cls == nil {
+							cls = mrb.ClassOf(recv)
+						}
+						if site.cls == cls && site.serial == cls.serial {
+							if callProfEnabled {
+								mrb.callProfCount(cls, site.mid)
+							}
+							if rbProfEnabled {
+								rbProfPoll(mrb)
+							}
+							ic := &site.ext.ivc
+							if recv != 0 && recv&7 == 0 && Type((recv>>3)&0x1f) == MrbTTObject && uint16(recv>>52) == mrb.stateID {
+								o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(recv>>8)]))
+								if o.ivs.shape == ic.shape && ic.shape != nil && ic.name == site.m.attr {
+									fs.regs[ra] = o.ivs.vals[ic.idx]
+									pc++
+									continue
+								}
+							}
+							fs.regs[ra] = mrb.getIV(ic, recv, site.m.attr)
+							pc++
+							continue
+						}
+					case inlineAttrWriter:
+						recv := fs.regs[ra]
+						var cls *RClass
+						if recv&1 != 0 {
+							cls = mrb.integerClass
+						} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
+							if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
+								cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+							}
+						}
+						if cls == nil {
+							cls = mrb.ClassOf(recv)
+						}
+						if site.cls == cls && site.serial == cls.serial {
+							if callProfEnabled {
+								mrb.callProfCount(cls, site.mid)
+							}
+							if rbProfEnabled {
+								rbProfPoll(mrb)
+							}
+							val := fs.regs[ra+1]
+							ic := &site.ext.ivc
+							if recv != 0 && recv&7 == 0 && Type((recv>>3)&0x1f) == MrbTTObject && uint16(recv>>52) == mrb.stateID {
+								o := (*RObject)(unsafe.Pointer(mrb.objs[uint32(recv>>8)]))
+								if !o.frozen && o.ivs.shape == ic.shape && ic.shape != nil && ic.name == site.m.attr {
+									o.ivs.vals[ic.idx] = val
+									if mrb.nurseryStart != 0 {
+										mrb.wbSlow(&o.RBasic, val)
+									}
+									fs.regs[ra] = val
+									pc++
+									continue
+								}
+							}
+							if err := mrb.setIV(ic, recv, site.m.attr, val); err != nil {
+								mrb.exc = mrb.errExc(err)
+								goto raise
+							}
+							fs.regs[ra] = val
+							pc++
+							continue
+						}
 					}
 				}
 				st = mrb.vmSend(kind, ra, fs.irep.Syms[b], cc, false, site)
@@ -557,7 +670,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				// when called with 0 args and a simple bytecode block.
 				if site.argc == 0 && (!mrb.hasRefinements || (fs.ci.using == nil && fs.ci.proc.refinements == nil)) {
 					recv := fs.regs[ra]
-					cls := mrb.classOfInline(recv)
+					var cls *RClass
+					if recv&1 != 0 {
+						cls = mrb.integerClass
+					} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
+						if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
+							cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+						}
+					}
 					if cls == nil {
 						cls = mrb.ClassOf(recv)
 					}
@@ -598,7 +718,14 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				// push its frame and continue in it here
 				if site.inlineKind == inlineIrep && fs.c.ci+1 < len(fs.c.cis) && (!mrb.hasRefinements || (fs.ci.using == nil && fs.ci.proc.refinements == nil)) {
 					recv := fs.regs[ra]
-					cls := mrb.classOfInline(recv)
+					var cls *RClass
+					if recv&1 != 0 {
+						cls = mrb.integerClass
+					} else if recv != 0 && recv&7 == 0 && uint16(recv>>52) == mrb.stateID {
+						if b := mrb.objs[uint32(recv>>8)]; b != nil && b.classID != 0 {
+							cls = (*RClass)(unsafe.Pointer(mrb.objs[b.classID]))
+						}
+					}
 					if cls == nil {
 						cls = mrb.ClassOf(recv)
 					}
@@ -878,7 +1005,17 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpADD, OpSUB, OpMUL, OpDIV:
 				ra := int(in.a())
 				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
-					if z, ok := intAddSub(in.op(), x.Int(), y.Int()); ok {
+					var z int64
+					ok := false
+					switch in.op() {
+					case OpADD:
+						z = x.Int() + y.Int()
+						ok = fitsFixnum(z)
+					case OpSUB:
+						z = x.Int() - y.Int()
+						ok = fitsFixnum(z)
+					}
+					if ok {
 						fs.regs[ra] = IntValue(z)
 						break
 					}
@@ -901,7 +1038,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					aop = OpSUB
 				}
 				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
-					if z, ok := intAddSub(aop, x.Int(), int64(b)); ok {
+					var z int64
+					if aop == OpSUB {
+						z = x.Int() - int64(b)
+					} else {
+						z = x.Int() + int64(b)
+					}
+					if fitsFixnum(z) {
 						fs.regs[ra] = IntValue(z)
 						break
 					}
@@ -937,7 +1080,21 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case OpEQ, OpLT, OpLE, OpGT, OpGE:
 				ra := int(in.a())
 				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
-					fs.regs[ra] = BoolValue(intCompare(in.op(), x.Int(), y.Int()))
+					a, b := x.Int(), y.Int()
+					var r bool
+					switch in.op() {
+					case OpLT:
+						r = a < b
+					case OpLE:
+						r = a <= b
+					case OpGT:
+						r = a > b
+					case OpGE:
+						r = a >= b
+					default:
+						r = a == b
+					}
+					fs.regs[ra] = BoolValue(r)
 					break
 				}
 				if v, ok := mrb.vmFastCompare(fs.ci, in.op(), fs.regs[ra], fs.regs[ra+1]); ok {
@@ -953,7 +1110,21 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				var v Value
 				var ok bool
 				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
-					v, ok = BoolValue(intCompare(cop, x.Int(), y.Int())), true
+					a, b := x.Int(), y.Int()
+					var r bool
+					switch cop {
+					case OpLT:
+						r = a < b
+					case OpLE:
+						r = a <= b
+					case OpGT:
+						r = a > b
+					case OpGE:
+						r = a >= b
+					default:
+						r = a == b
+					}
+					v, ok = BoolValue(r), true
 				} else {
 					v, ok = mrb.vmFastCompare(fs.ci, cop, fs.regs[ra], fs.regs[ra+1])
 				}
@@ -983,7 +1154,20 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				src := fs.regs[in.mciB()]
 				if src.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					imm := in.mciImm()
-					r := intCompare(in.mciCop(), src.Int(), imm)
+					a := src.Int()
+					var r bool
+					switch in.mciCop() {
+					case OpLT:
+						r = a < imm
+					case OpLE:
+						r = a <= imm
+					case OpGT:
+						r = a > imm
+					case OpGE:
+						r = a >= imm
+					default:
+						r = a == imm
+					}
 					fs.regs[ra] = BoolValue(r)
 					fs.regs[ra+1] = IntValue(imm)
 					if r != in.mciNot() {
@@ -1006,7 +1190,20 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				ra := in.mcrA()
 				x, y := fs.regs[in.mcrB1()], fs.regs[in.mcrB2()]
 				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
-					r := intCompare(in.mcrCop(), x.Int(), y.Int())
+					a, b := x.Int(), y.Int()
+					var r bool
+					switch in.mcrCop() {
+					case OpLT:
+						r = a < b
+					case OpLE:
+						r = a <= b
+					case OpGT:
+						r = a > b
+					case OpGE:
+						r = a >= b
+					default:
+						r = a == b
+					}
 					fs.regs[ra] = BoolValue(r)
 					fs.regs[ra+1] = y
 					if r != in.mcrNot() {
@@ -1028,11 +1225,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				ra := in.maiA()
 				src := fs.regs[in.maiB()]
 				if src.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
-					aop := OpADD
+					var z int64
 					if in.maiSub() {
-						aop = OpSUB
+						z = src.Int() - in.maiImm()
+					} else {
+						z = src.Int() + in.maiImm()
 					}
-					if z, ok := intAddSub(aop, src.Int(), in.maiImm()); ok {
+					if fitsFixnum(z) {
 						fs.regs[ra] = IntValue(z)
 						pc++
 						fs.ci.pc = pc + 1
@@ -1044,11 +1243,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				ra := in.maA()
 				x, y := fs.regs[ra-1], fs.regs[in.maB()]
 				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
-					aop := OpADD
+					var z int64
 					if in.maSub() {
-						aop = OpSUB
+						z = x.Int() - y.Int()
+					} else {
+						z = x.Int() + y.Int()
 					}
-					if z, ok := intAddSub(aop, x.Int(), y.Int()); ok {
+					if fitsFixnum(z) {
 						fs.regs[ra-1] = IntValue(z)
 						fs.regs[ra] = y
 						pc++
@@ -1061,11 +1262,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				p0 := pc
 				ra, imm := in.ailA(), in.ailImm()
 				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
-					aop := OpADD
+					var z int64
 					if in.op() == opSubILvJmp {
-						aop = OpSUB
+						z = x.Int() - int64(imm)
+					} else {
+						z = x.Int() + int64(imm)
 					}
-					if z, ok := intAddSub(aop, x.Int(), int64(imm)); ok {
+					if fitsFixnum(z) {
 						fs.regs[ra] = IntValue(z)
 						pc = in.ailTarget() - 1
 						fs.ci.pc = pc + 1

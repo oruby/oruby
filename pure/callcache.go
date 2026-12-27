@@ -7,9 +7,11 @@ package pure
 const (
 	inlineNone uint8 = iota
 	inlineIrep
-	inlineGoNoFL    // 0-arg Go method that never reads mrb.fl (no mrb.fl save/restore)
-	inlineGoPlain   // Go method (methodPlain) called via small callGoPlain helper
-	inlineGoSpecial // Go method with special != 0 called via callGoSpecial helper
+	inlineGoNoFL     // 0-arg Go method that never reads mrb.fl (no mrb.fl save/restore)
+	inlineGoPlain    // Go method (methodPlain) called via small callGoPlain helper
+	inlineGoSpecial  // Go method with special != 0 called via callGoSpecial helper
+	inlineAttrReader // attr_reader: inline shape check + ivs.vals[slot]
+	inlineAttrWriter // attr_writer: inline shape check + ivs.vals[slot] write + wb
 )
 
 // callCache remembers the method a send instruction found last time: for

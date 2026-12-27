@@ -1094,13 +1094,15 @@ func (mrb *MrbState) roundHalf(kw Value) (string, error) {
 // round, half:. Port of: numeric.c (flo_floor, flo_ceil, flo_round) of MRI 4.1.
 func (mrb *MrbState) floatRound(self Value, mode string) Value {
 	x := self.Float()
-	if kw := mrb.KeywordArgsValue(); mode == "round" && kw.IsHash() {
-		h, err := mrb.roundHalf(kw)
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		if h != "up" {
-			mode = h
+	if mode == "round" {
+		if kw := mrb.KeywordArgsValue(); kw.IsHash() {
+			h, err := mrb.roundHalf(kw)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if h != "up" {
+				mode = h
+			}
 		}
 	}
 	whole := func(x float64) float64 {
@@ -1129,7 +1131,7 @@ func (mrb *MrbState) floatRound(self Value, mode string) Value {
 	if nd == 0 {
 		return mrb.floatToInt(whole(x))
 	}
-	r, finite := mrb.toRat(self)
+	finite := !math.IsNaN(x) && !math.IsInf(x, 0)
 	if nd > 0 {
 		_, exp := math.Frexp(x)
 		over, under := exp/3-1, -(exp / 4)
@@ -1173,6 +1175,7 @@ func (mrb *MrbState) floatRound(self Value, mode string) Value {
 	if nd < -400 {
 		return IntValue(0)
 	}
+	r, _ := mrb.toRat(self)
 	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(abs64(nd)), nil)
 	q := new(big.Rat)
 	if nd > 0 {

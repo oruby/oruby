@@ -12,6 +12,15 @@ import (
 	"strings"
 )
 
+func aryAllImm(xs []Value) bool {
+	for _, v := range xs {
+		if !v.IsInt() && !v.IsSym() {
+			return false
+		}
+	}
+	return true
+}
+
 func (mrb *MrbState) initArray() {
 	ac := mrb.arrayClass
 	mrb.DefineClassMethodV(ac, "try_convert", func(mrb *MrbState, _ Value) Value {
@@ -30,10 +39,26 @@ func (mrb *MrbState) initArray() {
 		return mrb.registerObj(&a.RBasic)
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "compact", func(mrb *MrbState, self Value) Value {
-		var out []Value
-		for _, v := range self.ary().a {
+		a := self.ary().a
+		n := 0
+		for _, v := range a {
 			if !v.IsNil() {
-				out = append(out, v)
+				n++
+			}
+		}
+		if n == 0 {
+			return mrb.aryValue(nil)
+		}
+		out := make([]Value, n)
+		if n == len(a) {
+			copy(out, a)
+			return mrb.aryValue(out)
+		}
+		j := 0
+		for _, v := range a {
+			if !v.IsNil() {
+				out[j] = v
+				j++
 			}
 		}
 		return mrb.aryValue(out)
@@ -679,6 +704,33 @@ func (mrb *MrbState) initArray() {
 		}
 		h := mrb.HashNew()
 		rh := h.hash()
+		if self.Type() == MrbTTArray && mrb.builtinEach(self, ac) {
+			a := self.ary()
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				if err := br.run(func() error {
+					for i := 0; i < len(a.a); i++ {
+						item := a.a[i]
+						key, err := br.call1(item)
+						if err != nil {
+							return err
+						}
+						bucket, ok := rh.get(mrb, key)
+						if !ok {
+							if mrb.exc != nil {
+								return mrb.takeError()
+							}
+							bucket = mrb.AryNew()
+							rh.set(mrb, key, bucket)
+						}
+						mrb.AryPush(bucket, item)
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return h
+			}
+		}
 		cb := mrb.ProcNewFunc(func(mrb *MrbState, _ Value) Value {
 			args := mrb.GetArgs()
 			var item Value
@@ -1507,14 +1559,31 @@ func (mrb *MrbState) initArray() {
 		keys := make([]Value, 0, len(a.a))
 		items := make([]Value, 0, len(a.a))
 		// a.a is read again each time: the block may change the array
-		for i := 0; i < len(a.a); i++ {
-			e := a.a[i]
-			k, err := mrb.Yield(blk, e)
-			if err != nil {
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := 0; i < len(a.a); i++ {
+					e := a.a[i]
+					k, err := br.call1(e)
+					if err != nil {
+						return err
+					}
+					keys = append(keys, k)
+					items = append(items, e)
+				}
+				return nil
+			}); err != nil {
 				return mrb.RaiseError(err)
 			}
-			keys = append(keys, k)
-			items = append(items, e)
+		} else {
+			for i := 0; i < len(a.a); i++ {
+				e := a.a[i]
+				k, err := mrb.Yield(blk, e)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				keys = append(keys, k)
+				items = append(items, e)
+			}
 		}
 		out, err := mrb.sortByKeys(keys, items)
 		if err != nil {
@@ -1580,6 +1649,22 @@ func (mrb *MrbState) initArray() {
 			return mrb.arySmallUnion(x, y)
 		} else if len(x)+len(y) <= arySmallLen {
 			return mrb.arySetOpEql(x, y, '|')
+		} else if !mrb.bopRedefined && aryAllImm(x) && aryAllImm(y) {
+			seen := make(map[Value]struct{}, len(x)+len(y))
+			out := make([]Value, 0, len(x)+len(y))
+			for _, v := range x {
+				if _, ok := seen[v]; !ok {
+					seen[v] = struct{}{}
+					out = append(out, v)
+				}
+			}
+			for _, v := range y {
+				if _, ok := seen[v]; !ok {
+					seen[v] = struct{}{}
+					out = append(out, v)
+				}
+			}
+			return mrb.aryValue(out)
 		}
 		seen := mrb.HashNew().hash()
 		var out []Value
@@ -1603,6 +1688,22 @@ func (mrb *MrbState) initArray() {
 			return mrb.arySmallAnd(x, y)
 		} else if len(x) <= arySmallLen && len(y) <= arySmallLen {
 			return mrb.arySetOpEql(x, y, '&')
+		} else if !mrb.bopRedefined && aryAllImm(x) && aryAllImm(y) {
+			other := make(map[Value]struct{}, len(y))
+			for _, v := range y {
+				other[v] = struct{}{}
+			}
+			seen := make(map[Value]struct{}, min(len(x), len(y)))
+			var out []Value
+			for _, v := range x {
+				if _, ok := other[v]; ok {
+					if _, dup := seen[v]; !dup {
+						seen[v] = struct{}{}
+						out = append(out, v)
+					}
+				}
+			}
+			return mrb.aryValue(out)
 		}
 		other := mrb.HashNew().hash()
 		for _, v := range ov.ary().a {
@@ -1893,6 +1994,20 @@ func (mrb *MrbState) initArray() {
 	aryUniq := func(mrb *MrbState, items []Value, blk Value) ([]Value, bool, error) {
 		if blk.IsNil() && len(items) <= 1 {
 			return append([]Value(nil), items...), false, nil
+		}
+		if blk.IsNil() && !mrb.bopRedefined && aryAllImm(items) {
+			seen := make(map[Value]struct{}, len(items))
+			out := make([]Value, 0, len(items))
+			changed := false
+			for _, v := range items {
+				if _, ok := seen[v]; ok {
+					changed = true
+				} else {
+					seen[v] = struct{}{}
+					out = append(out, v)
+				}
+			}
+			return out, changed, nil
 		}
 		seen := mrb.HashNew().hash()
 		out := make([]Value, 0, len(items))

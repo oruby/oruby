@@ -286,6 +286,12 @@ type blockRunner struct {
 	ciIdx   int
 	base    int
 	ci      *CallInfo
+	// Symbol#to_proc (&:sym) monomorphic inline cache
+	symMid    MrbSym
+	symCls    *RClass
+	symSerial uint32
+	symM      Method
+	symIvc    ivCache
 }
 
 func (mrb *MrbState) newBlockRunner(blk Value) (blockRunner, bool) {
@@ -293,6 +299,13 @@ func (mrb *MrbState) newBlockRunner(blk Value) (blockRunner, bool) {
 		return blockRunner{}, false
 	}
 	p := blk.proc()
+	if p.symMid != 0 && !mrb.hasRefinements && p.aot == nil && p.snapshot == nil {
+		return blockRunner{
+			mrb:    mrb,
+			p:      p,
+			symMid: p.symMid,
+		}, true
+	}
 	if p.irep == nil || p.isGo() || p.symMid != 0 || p.aot != nil || p.snapshot != nil {
 		return blockRunner{}, false
 	}
@@ -324,6 +337,22 @@ func (mrb *MrbState) newBlockRunner(blk Value) (blockRunner, bool) {
 }
 
 func (br *blockRunner) run(fn func() error) (err error) {
+	if br.symMid != 0 {
+		mrb := br.mrb
+		savedFL := mrb.fl
+		defer func() {
+			if r := recover(); r != nil {
+				mrb.fl = savedFL
+				if re, ok := r.(*RubyError); ok {
+					mrb.exc = re.exc
+				} else {
+					mrb.exc = mrb.goPanicExc(r).basic()
+				}
+				err = mrb.takeError()
+			}
+		}()
+		return fn()
+	}
 	mrb := br.mrb
 	c := mrb.c
 	savedFL := mrb.fl
@@ -386,6 +415,46 @@ func (br *blockRunner) run(fn func() error) (err error) {
 }
 
 func (br *blockRunner) call1(arg Value) (Value, error) {
+	if br.symMid != 0 {
+		mrb := br.mrb
+		cls := mrb.classOfInline(arg)
+		if cls == nil {
+			cls = mrb.ClassOf(arg)
+		}
+		if cls != br.symCls || cls.serial != br.symSerial {
+			m, _ := mrb.FindMethod(cls, br.symMid)
+			if !m.Defined() || m.Vis != VisPublic {
+				return mrb.symProcCall(br.symMid, arg, nil, nilValue, nil)
+			}
+			br.symCls = cls
+			br.symSerial = cls.serial
+			br.symM = m
+			br.symIvc = ivCache{}
+		}
+		m := br.symM
+		if m.special == methodAttrReader {
+			return mrb.getIV(&br.symIvc, arg, m.attr), nil
+		}
+		if m.Func != nil && !m.isNeedsFrame() && aspecFits(m.Aspec, 0) {
+			if m.isNoFL() {
+				res := mrb.callGoFrameless(m.Func, arg, br.symMid)
+				if mrb.exc != nil {
+					return nilValue, mrb.takeError()
+				}
+				return res, nil
+			}
+			c := mrb.c
+			saved := mrb.fl
+			mrb.fl = framelessCall{c: c, ci: c.ci, mid: br.symMid, active: true}
+			res := mrb.callGoFrameless(m.Func, arg, br.symMid)
+			mrb.fl = saved
+			if mrb.exc != nil {
+				return nilValue, mrb.takeError()
+			}
+			return res, nil
+		}
+		return mrb.symProcCall(br.symMid, arg, nil, nilValue, nil)
+	}
 	if br.strict && br.m1 != 1 {
 		return br.mrb.yield1(br.p.Value(), arg)
 	}
@@ -441,6 +510,9 @@ func (br *blockRunner) call1(arg Value) (Value, error) {
 }
 
 func (br *blockRunner) call2(a, b Value) (Value, error) {
+	if br.symMid != 0 {
+		return br.mrb.symProcCall(br.symMid, a, []Value{b}, nilValue, nil)
+	}
 	if br.strict && br.m1 != 2 {
 		return br.mrb.yield2(br.p.Value(), a, b)
 	}

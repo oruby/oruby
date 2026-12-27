@@ -133,6 +133,10 @@ type MrbState struct {
 	loadError        *RClass
 	floatDomainError *RClass
 	mathDomainError  *RClass
+	btLocClass       *RClass
+	symPath          MrbSym
+	symLineno        MrbSym
+	symLabel         MrbSym
 
 	features map[string]interface{}
 

@@ -1944,6 +1944,22 @@ func kernelLoop(mrb *MrbState, self Value) Value {
 	if blk.IsNil() {
 		return mrb.Raise(mrb.argumentError, "loop without block")
 	}
+	if br, ok := mrb.newBlockRunner(blk); ok && br.symMid == 0 {
+		if err := br.run(func() error {
+			for {
+				if _, err := br.call1(nilValue); err != nil {
+					if re, ok := err.(*RubyError); ok && re.exc.tt == MrbTTException &&
+						mrb.includes(mrb.basicClass(re.exc), mrb.stopIteration) {
+						return nil
+					}
+					return err
+				}
+			}
+		}); err != nil {
+			return mrb.RaiseError(err)
+		}
+		return nilValue
+	}
 	for {
 		if _, err := mrb.Yield(blk); err != nil {
 			if re, ok := err.(*RubyError); ok && re.exc.tt == MrbTTException &&
@@ -2295,10 +2311,122 @@ func collectAllCallerFrames(mrb *MrbState) []rubySourceFrame {
 	return frames
 }
 
+func parseCallerArgs(mrb *MrbState, defaultStart int) (start, length int, hasLen, isRange bool, err error) {
+	args := mrb.GetArgs()
+	if len(args) >= 1 && args[0].Type() == MrbTTRange && (len(args) == 1 || args[1].IsNil()) {
+		return 0, 0, false, true, nil
+	}
+	start = defaultStart
+	if len(args) >= 1 {
+		iv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, 0, false, false, err
+		}
+		if !iv.IsInt() {
+			return 0, 0, false, false, mrb.errorf(mrb.rangeError, "bignum too big to convert into 'long'")
+		}
+		start = int(iv.Int())
+		if start < 0 {
+			return 0, 0, false, false, mrb.errorf(mrb.argumentError, "negative level (%d)", start)
+		}
+	}
+	if len(args) >= 2 && !args[1].IsNil() {
+		iv, err := mrb.convertType(args[1], MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			return 0, 0, false, false, err
+		}
+		if !iv.IsInt() {
+			return 0, 0, false, false, mrb.errorf(mrb.rangeError, "bignum too big to convert into 'long'")
+		}
+		length = int(iv.Int())
+		if length < 0 {
+			return 0, 0, false, false, mrb.errorf(mrb.argumentError, "negative size (%d)", length)
+		}
+		hasLen = true
+	}
+	return start, length, hasLen, false, nil
+}
+
+func collectCallerFramesBounded(mrb *MrbState, start, length int, hasLen bool) []rubySourceFrame {
+	if mrb.aot == nil || mrb.aot.depth == 0 {
+		c := mrb.c
+		limit := -1
+		if hasLen {
+			limit = start + length
+			if limit == 0 {
+				return []rubySourceFrame{}
+			}
+		}
+		capHint := 8
+		if hasLen && length < capHint {
+			capHint = length
+		}
+		var frames []rubySourceFrame
+		idx := 0
+		for i := c.ci - 1; i >= 0; i-- {
+			f, ok := mrb.vmSourceFrame(i)
+			if !ok {
+				continue
+			}
+			if idx >= start {
+				if frames == nil {
+					frames = make([]rubySourceFrame, 0, capHint)
+				}
+				if f.file == "" {
+					f.file = "-"
+				}
+				frames = append(frames, f)
+			}
+			idx++
+			if limit >= 0 && idx >= limit {
+				if frames == nil {
+					return []rubySourceFrame{}
+				}
+				return frames
+			}
+		}
+		if c.ci >= 0 && (c.cis[0].proc == nil || c.cis[0].proc.irep == nil) {
+			if idx >= start && (limit < 0 || idx < limit) {
+				wd, _ := os.Getwd()
+				frames = append(frames, rubySourceFrame{file: filepath.Join(wd, "app.rb"), line: 1, label: "<main>"})
+			}
+			idx++
+		}
+		if start > idx {
+			return nil
+		}
+		if frames == nil {
+			return []rubySourceFrame{}
+		}
+		return frames
+	}
+	frames := collectAllCallerFrames(mrb)
+	if start > len(frames) {
+		return nil
+	}
+	frames = frames[start:]
+	if hasLen && length < len(frames) {
+		frames = frames[:length]
+	}
+	if frames == nil {
+		return []rubySourceFrame{}
+	}
+	return frames
+}
+
 func kernelCallerLocations(mrb *MrbState, _ Value) Value {
-	frames, err := sliceCallerFrames(mrb, collectAllCallerFrames(mrb), 1)
+	start, length, hasLen, isRange, err := parseCallerArgs(mrb, 1)
 	if err != nil {
 		return mrb.RaiseError(err)
+	}
+	var frames []rubySourceFrame
+	if isRange {
+		frames, err = sliceCallerFrames(mrb, collectAllCallerFrames(mrb), 1)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+	} else {
+		frames = collectCallerFramesBounded(mrb, start, length, hasLen)
 	}
 	if frames == nil {
 		return nilValue
@@ -2312,23 +2440,40 @@ func kernelCallerLocations(mrb *MrbState, _ Value) Value {
 
 // newBacktraceLocation makes a Thread::Backtrace::Location of f.
 func (mrb *MrbState) newBacktraceLocation(f rubySourceFrame) Value {
-	tv := mrb.constGetOpt(mrb.objectClass, mrb.Intern("Thread"))
-	btv := mrb.constGetOpt(tv.class(), mrb.Intern("Backtrace"))
-	obj := mrb.allocObject(mrb.constGetOpt(btv.class(), mrb.Intern("Location")).class())
-	_ = mrb.SetIV(obj, "@path", mrb.StrNew(f.file))
-	_ = mrb.SetIV(obj, "@lineno", IntValue(int64(f.line)))
+	cls := mrb.btLocClass
+	if cls == nil {
+		tv := mrb.constGetOpt(mrb.objectClass, mrb.Intern("Thread"))
+		btv := mrb.constGetOpt(tv.class(), mrb.Intern("Backtrace"))
+		cls = mrb.constGetOpt(btv.class(), mrb.Intern("Location")).class()
+		mrb.btLocClass = cls
+		mrb.symPath = mrb.Intern("@path")
+		mrb.symLineno = mrb.Intern("@lineno")
+		mrb.symLabel = mrb.Intern("@label")
+	}
+	obj := mrb.allocObject(cls)
+	_ = mrb.IVSet(obj, mrb.symPath, mrb.StrNew(f.file))
+	_ = mrb.IVSet(obj, mrb.symLineno, IntValue(int64(f.line)))
 	if f.label != "" {
-		_ = mrb.SetIV(obj, "@label", mrb.StrNew(f.label))
+		_ = mrb.IVSet(obj, mrb.symLabel, mrb.StrNew(f.label))
 	} else {
-		_ = mrb.SetIV(obj, "@label", nilValue)
+		_ = mrb.IVSet(obj, mrb.symLabel, nilValue)
 	}
 	return obj
 }
 
 func kernelCaller(mrb *MrbState, _ Value) Value {
-	frames, err := sliceCallerFrames(mrb, collectAllCallerFrames(mrb), 1)
+	start, length, hasLen, isRange, err := parseCallerArgs(mrb, 1)
 	if err != nil {
 		return mrb.RaiseError(err)
+	}
+	var frames []rubySourceFrame
+	if isRange {
+		frames, err = sliceCallerFrames(mrb, collectAllCallerFrames(mrb), 1)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+	} else {
+		frames = collectCallerFramesBounded(mrb, start, length, hasLen)
 	}
 	if frames == nil {
 		return nilValue

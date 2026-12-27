@@ -10,10 +10,14 @@ import (
 )
 
 func (mrb *MrbState) wb(owner *RBasic, v Value) {
-	if mrb.nurseryStart == 0 || owner == nil {
-		return
+	if mrb.nurseryStart != 0 {
+		mrb.wbSlow(owner, v)
 	}
-	if v == 0 || v&7 != 0 || uint16(v>>52) != mrb.stateID {
+}
+
+//go:noinline
+func (mrb *MrbState) wbSlow(owner *RBasic, v Value) {
+	if owner == nil || v == 0 || v&7 != 0 || uint16(v>>52) != mrb.stateID {
 		return
 	}
 	vid := uint32(v >> 8)
@@ -34,14 +38,20 @@ func (mrb *MrbState) wb(owner *RBasic, v Value) {
 }
 
 func (mrb *MrbState) wbBasic(owner, target *RBasic) {
-	if mrb.nurseryStart == 0 || target == nil {
-		return
+	if mrb.nurseryStart != 0 && target != nil {
+		mrb.wbSlow(owner, target.val)
 	}
-	mrb.wb(owner, target.val)
 }
 
 func (mrb *MrbState) wbSlice(owner *RBasic, vs []Value) {
-	if mrb.nurseryStart == 0 || owner == nil || len(vs) == 0 {
+	if mrb.nurseryStart != 0 && len(vs) > 0 {
+		mrb.wbSliceSlow(owner, vs)
+	}
+}
+
+//go:noinline
+func (mrb *MrbState) wbSliceSlow(owner *RBasic, vs []Value) {
+	if owner == nil {
 		return
 	}
 	oid := uint32(owner.val >> 8)

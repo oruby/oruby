@@ -217,6 +217,19 @@ func (mrb *MrbState) initRange() {
 		if r.excl {
 			end--
 		}
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := r.beg.Int(); r.end.IsNil() || i <= end; i++ {
+					if _, err := br.call1(IntValue(i)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
 		for i := r.beg.Int(); r.end.IsNil() || i <= end; i++ {
 			if _, ok := mrb.yieldOrRaise(blk, IntValue(i)); !ok {
 				return nilValue
@@ -534,6 +547,13 @@ func rangeMax(mrb *MrbState, self Value) Value {
 		return callEnumMax()
 	}
 	if excl {
+		if !b.IsNil() && b.IsInt() && e.IsInt() && !mrb.bopRedefined {
+			bi, ei := b.Int(), e.Int()
+			if bi >= ei {
+				return nilValue
+			}
+			return IntValue(ei - 1)
+		}
 		c := -1
 		if !b.IsNil() {
 			var ok bool
@@ -559,6 +579,12 @@ func rangeMax(mrb *MrbState, self Value) Value {
 		return mrb.bigValue(new(big.Int).Sub(toBig(e), big.NewInt(1)))
 	}
 	if !b.IsNil() {
+		if b.IsInt() && e.IsInt() && !mrb.bopRedefined {
+			if b.Int() > e.Int() {
+				return nilValue
+			}
+			return e
+		}
 		c, ok, err := mrb.rangeCmp(b, e)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -581,6 +607,24 @@ func rangeSize(mrb *MrbState, self Value) Value {
 		case e.IsNil():
 			return FloatValue(math.Inf(1))
 		case e.IsInteger():
+			if b.IsInt() && e.IsInt() {
+				a, z := b.Int(), e.Int()
+				if a > z {
+					return IntValue(0)
+				}
+				diff := z - a
+				if !r.excl {
+					if (z >= 0) == (a < 0) && diff < 0 {
+						// overflow
+					} else if diff < fixnumMax {
+						return IntValue(diff + 1)
+					}
+				} else if (z >= 0) != (a < 0) || diff >= 0 {
+					if fitsFixnum(diff) {
+						return IntValue(diff)
+					}
+				}
+			}
 			bb, err := mrb.BigInt(b)
 			if err != nil {
 				return mrb.RaiseError(err)
@@ -827,6 +871,31 @@ func rangeInclude(mrb *MrbState, self Value) Value {
 // returns nil), which makes a cover test false, as in MRI. Port of: range.c
 // (r_less) of MRI 4.1.
 func (mrb *MrbState) rangeCmp(a, b Value) (int, bool, error) {
+	if !mrb.bopRedefined {
+		if a.IsInt() && b.IsInt() {
+			ai, bi := a.Int(), b.Int()
+			if ai < bi {
+				return -1, true, nil
+			}
+			if ai > bi {
+				return 1, true, nil
+			}
+			return 0, true, nil
+		}
+		if (a.IsFloat() || a.IsInt()) && (b.IsFloat() || b.IsInt()) {
+			af, bf := a.Float(), b.Float()
+			if math.IsNaN(af) || math.IsNaN(bf) {
+				return 0, false, nil
+			}
+			if af < bf {
+				return -1, true, nil
+			}
+			if af > bf {
+				return 1, true, nil
+			}
+			return 0, true, nil
+		}
+	}
 	v, err := mrb.FuncallArgv(a, mrb.sym.cmp, []Value{b}, nil)
 	if err != nil || v.IsNil() {
 		return 0, false, err

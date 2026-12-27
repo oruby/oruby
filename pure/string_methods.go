@@ -319,14 +319,24 @@ func (mrb *MrbState) initString() {
 		return FloatValue(strToF(self.String()))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "reverse", func(mrb *MrbState, self Value) Value {
+		s := self.str()
+		b := s.b
+		if strPlain7(s) || s.flags&strEncodingMask == strFlagBinary {
+			out := make([]byte, len(b))
+			for i, j := 0, len(b)-1; i <= j; i, j = i+1, j-1 {
+				out[i], out[j] = b[j], b[i]
+			}
+			v := mrb.StrNewBytes(out)
+			v.basic().flags |= s.flags & (strEncodingMask | strFlagCRMask)
+			return v
+		}
 		cs := mrb.strCharSpan(self)
-		b := self.str().b
 		out := make([]byte, 0, len(b))
 		for i := cs.n() - 1; i >= 0; i-- {
 			out = append(out, b[cs.off(i):cs.off(i+1)]...)
 		}
 		v := mrb.StrNewBytes(out)
-		v.basic().flags |= self.str().flags & strEncodingMask
+		v.basic().flags |= s.flags & strEncodingMask
 		return v
 	}, ArgsNone())
 	mrb.DefineMethodRaw(sc, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(len(self.str().b) == 0) }, Aspec: ArgsNone(), special: methodStrEmptyP})
@@ -638,8 +648,38 @@ func (mrb *MrbState) initString() {
 			}
 			other = sv
 		}
-		if _, ok := strCompat(self.str(), other.str()); !ok {
+		sa, sb := self.str(), other.str()
+		if _, ok := strCompat(sa, sb); !ok {
 			return nilValue
+		}
+		if strPlain7(sa) && strPlain7(sb) {
+			ba, bb := sa.b, sb.b
+			n := len(ba)
+			if len(bb) < n {
+				n = len(bb)
+			}
+			for i := 0; i < n; i++ {
+				ca, cb := ba[i], bb[i]
+				if ca >= 'A' && ca <= 'Z' {
+					ca += 'a' - 'A'
+				}
+				if cb >= 'A' && cb <= 'Z' {
+					cb += 'a' - 'A'
+				}
+				if ca != cb {
+					if ca < cb {
+						return IntValue(-1)
+					}
+					return IntValue(1)
+				}
+			}
+			if len(ba) < len(bb) {
+				return IntValue(-1)
+			}
+			if len(ba) > len(bb) {
+				return IntValue(1)
+			}
+			return IntValue(0)
 		}
 		a, b := strings.ToLower(self.String()), strings.ToLower(other.String())
 		return IntValue(int64(strings.Compare(a, b)))
@@ -1775,7 +1815,7 @@ func strIndex(mrb *MrbState, self Value, byBytes bool) Value {
 	if len(a) > 1 {
 		off = int(a[1].Int())
 	}
-	if byBytes {
+	if byBytes || strPlain7(self.str()) {
 		if off < 0 {
 			off += len(b)
 		}
@@ -2039,6 +2079,33 @@ func strRindex(mrb *MrbState, self Value) Value {
 	}
 	sub := a[0].str().b
 	b := self.str().b
+	if strPlain7(self.str()) {
+		off := len(b)
+		if len(a) > 1 {
+			off = int(a[1].Int())
+			if off < 0 {
+				off += len(b)
+			}
+			if off < 0 {
+				return nilValue
+			}
+			if off > len(b) {
+				off = len(b)
+			}
+		}
+		if len(sub) == 0 {
+			return IntValue(int64(off))
+		}
+		end := off + len(sub)
+		if end > len(b) {
+			end = len(b)
+		}
+		idx := bytes.LastIndex(b[:end], sub)
+		if idx < 0 || idx > off {
+			return nilValue
+		}
+		return IntValue(int64(idx))
+	}
 	cs := mrb.strCharSpan(self)
 	off := cs.n()
 	if len(a) > 1 {

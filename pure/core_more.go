@@ -577,6 +577,7 @@ func (mrb *MrbState) initCoreMoreFast() {
 	mrb.DefineMethodV(mrb.arrayClass, "bsearch", func(mrb *MrbState, self Value) Value {
 		return aryBsearch(mrb, self, false)
 	}, ArgsNone())
+	mrb.DefineMethodV(mrb.rangeClass, "bsearch", rangeBsearch, ArgsNone())
 	mrb.DefineMethodV(mrb.arrayClass, "bsearch_index", func(mrb *MrbState, self Value) Value {
 		return aryBsearch(mrb, self, true)
 	}, ArgsNone())
@@ -609,6 +610,305 @@ func (mrb *MrbState) initCoreMoreFast() {
 		}
 		return IntValue(int64(h))
 	}, ArgsNone())
+}
+
+func rangeBsearch(mrb *MrbState, self Value) Value {
+	r := self.rng()
+	b, e := r.beg, r.end
+	bOK := b.IsNil() || b.IsInteger() || b.IsFloat()
+	eOK := e.IsNil() || e.IsInteger() || e.IsFloat()
+	if !bOK || !eOK || (b.IsNil() && e.IsNil()) {
+		t := b
+		if t.IsNil() {
+			t = e
+		}
+		return mrb.Raisef(mrb.typeError, "can't do binary search for %s", mrb.ClassName(mrb.ObjClass(t)))
+	}
+	blk := mrb.iterBlock()
+	if blk.Type() != MrbTTProc {
+		v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("bsearch")))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	// Fast path for bounded Fixnum ranges with a bytecode/sym block.
+	if b.IsInt() && e.IsInt() {
+		lo := b.Int()
+		hi := e.Int()
+		if r.excl {
+			hi--
+		}
+		if lo > hi {
+			return nilValue
+		}
+		var found Value = nilValue
+		runSearch := func(yieldFn func(Value) (Value, error)) error {
+			for lo <= hi {
+				mid := lo + (hi-lo)/2
+				mv := IntValue(mid)
+				v, err := yieldFn(mv)
+				if err != nil {
+					return err
+				}
+				switch {
+				case v.Type() == MrbTTTrue:
+					found = mv
+					hi = mid - 1
+				case v.Type() == MrbTTFalse:
+					lo = mid + 1
+				case v.IsInt():
+					n := v.Int()
+					if n == 0 {
+						found = mv
+						return nil
+					}
+					if n < 0 {
+						hi = mid - 1
+					} else {
+						lo = mid + 1
+					}
+				case v.IsFloat():
+					f := v.Float()
+					if f == 0 {
+						found = mv
+						return nil
+					}
+					if f < 0 {
+						hi = mid - 1
+					} else {
+						lo = mid + 1
+					}
+				case v.Type() == MrbTTBigInt:
+					s := v.bigint().b.Sign()
+					if s == 0 {
+						found = mv
+						return nil
+					}
+					if s < 0 {
+						hi = mid - 1
+					} else {
+						lo = mid + 1
+					}
+				case v.Type() == MrbTTRational:
+					s := v.rat().r.Sign()
+					if s == 0 {
+						found = mv
+						return nil
+					}
+					if s < 0 {
+						hi = mid - 1
+					} else {
+						lo = mid + 1
+					}
+				case mrb.ObjIsKindOf(v, mrb.numericClass):
+					c, err := mrb.FuncallArgv(v, mrb.sym.cmp, []Value{IntValue(0)}, nil)
+					if err != nil {
+						return err
+					}
+					if !c.IsInt() {
+						return mrb.errorf(mrb.typeError, "wrong argument type %s (must be numeric, true, false or nil)", mrb.ClassName(mrb.ObjClass(v)))
+					}
+					n := c.Int()
+					if n == 0 {
+						found = mv
+						return nil
+					}
+					if n < 0 {
+						hi = mid - 1
+					} else {
+						lo = mid + 1
+					}
+				default:
+					return mrb.errorf(mrb.typeError, "wrong argument type %s (must be numeric, true, false or nil)", mrb.ClassName(mrb.ObjClass(v)))
+				}
+			}
+			return nil
+		}
+		var err error
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			err = br.run(func() error { return runSearch(br.call1) })
+		} else {
+			err = runSearch(func(mv Value) (Value, error) { return mrb.yield1(blk, mv) })
+		}
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return found
+	}
+	// Float / BigInt / beginless / endless: use the general Ruby implementation logic via big.Int.
+	isFloat := b.IsFloat() || e.IsFloat()
+	var lo, hi *big.Int
+	if isFloat {
+		lf, hf := math.Inf(-1), math.Inf(1)
+		if !b.IsNil() {
+			lf = b.Float()
+		}
+		if !e.IsNil() {
+			hf = e.Float()
+		}
+		if math.IsNaN(lf) || math.IsNaN(hf) {
+			return nilValue
+		}
+		lo = big.NewInt(int64(floatToOrd(lf)))
+		hi = big.NewInt(int64(floatToOrd(hf)))
+		if r.excl {
+			hi.Sub(hi, big.NewInt(1))
+		}
+	} else if b.IsNil() || e.IsNil() {
+		step := big.NewInt(1)
+		if e.IsNil() {
+			lo = new(big.Int).Set(toBig(b))
+			for {
+				cand := new(big.Int).Add(lo, step)
+				v, err := mrb.yield1(blk, mrb.bigValue(cand))
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				if v.Type() == MrbTTTrue {
+					break
+				}
+				if v.IsInt() {
+					if v.Int() == 0 {
+						return mrb.bigValue(cand)
+					}
+					if v.Int() < 0 {
+						break
+					}
+				} else if v.IsFloat() {
+					if v.Float() == 0 {
+						return mrb.bigValue(cand)
+					}
+					if v.Float() < 0 {
+						break
+					}
+				} else if v.Type() != MrbTTFalse && mrb.ObjIsKindOf(v, mrb.numericClass) {
+					c, err := mrb.FuncallArgv(v, mrb.sym.cmp, []Value{IntValue(0)}, nil)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					if c.IsInt() && c.Int() <= 0 {
+						if c.Int() == 0 {
+							return mrb.bigValue(cand)
+						}
+						break
+					}
+				}
+				lo = cand
+				step = new(big.Int).Lsh(step, 1)
+			}
+			hi = new(big.Int).Add(lo, step)
+		} else {
+			hi = new(big.Int).Set(toBig(e))
+			if r.excl {
+				hi.Sub(hi, big.NewInt(1))
+			}
+			for {
+				cand := new(big.Int).Sub(hi, step)
+				v, err := mrb.yield1(blk, mrb.bigValue(cand))
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				stop := false
+				if v.Type() == MrbTTTrue {
+					// continue
+				} else if v.IsInt() && v.Int() < 0 {
+					// continue
+				} else if v.IsFloat() && v.Float() < 0 {
+					// continue
+				} else {
+					stop = true
+				}
+				if stop {
+					break
+				}
+				hi = cand
+				step = new(big.Int).Lsh(step, 1)
+			}
+			lo = new(big.Int).Sub(hi, step)
+		}
+	} else {
+		lo = new(big.Int).Set(toBig(b))
+		hi = new(big.Int).Set(toBig(e))
+		if r.excl {
+			hi.Sub(hi, big.NewInt(1))
+		}
+	}
+	found := nilValue
+	one := big.NewInt(1)
+	for lo.Cmp(hi) <= 0 {
+		mid := new(big.Int).Add(lo, hi)
+		mid.Rsh(mid, 1)
+		var val Value
+		if isFloat {
+			val = FloatValue(ordToFloat(mid.Int64()))
+		} else {
+			val = mrb.bigValue(new(big.Int).Set(mid))
+		}
+		v, err := mrb.yield1(blk, val)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		switch {
+		case v.Type() == MrbTTTrue:
+			found = val
+			hi = new(big.Int).Sub(mid, one)
+		case v.Type() == MrbTTFalse:
+			lo = new(big.Int).Add(mid, one)
+		case v.IsInt():
+			if v.Int() == 0 {
+				return val
+			}
+			if v.Int() < 0 {
+				hi = new(big.Int).Sub(mid, one)
+			} else {
+				lo = new(big.Int).Add(mid, one)
+			}
+		case v.IsFloat():
+			if v.Float() == 0 {
+				return val
+			}
+			if v.Float() < 0 {
+				hi = new(big.Int).Sub(mid, one)
+			} else {
+				lo = new(big.Int).Add(mid, one)
+			}
+		case mrb.ObjIsKindOf(v, mrb.numericClass):
+			c, err := mrb.FuncallArgv(v, mrb.sym.cmp, []Value{IntValue(0)}, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			if !c.IsInt() {
+				return mrb.Raisef(mrb.typeError, "wrong argument type %s (must be numeric, true, false or nil)", mrb.ClassName(mrb.ObjClass(v)))
+			}
+			if c.Int() == 0 {
+				return val
+			}
+			if c.Int() < 0 {
+				hi = new(big.Int).Sub(mid, one)
+			} else {
+				lo = new(big.Int).Add(mid, one)
+			}
+		default:
+			return mrb.Raisef(mrb.typeError, "wrong argument type %s (must be numeric, true, false or nil)", mrb.ClassName(mrb.ObjClass(v)))
+		}
+	}
+	return found
+}
+
+func floatToOrd(f float64) int64 {
+	n := int64(math.Float64bits(math.Abs(f)))
+	if f < 0 {
+		n = -n
+	}
+	return n
+}
+
+func ordToFloat(o int64) float64 {
+	if o < 0 {
+		return -math.Float64frombits(uint64(-o))
+	}
+	return math.Float64frombits(uint64(o))
 }
 
 func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {

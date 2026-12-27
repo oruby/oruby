@@ -1249,6 +1249,23 @@ func (mrb *MrbState) initEnumFast() {
 		if hi < lo {
 			return init, true
 		}
+		if init.IsInt() {
+			// Fast int64 Gauss sum when operands stay well within int64.
+			const safe = int64(1) << 30
+			if lo >= -safe && lo <= safe && hi >= -safe && hi <= safe {
+				n := hi - lo + 1
+				var sum int64
+				if n&1 == 0 {
+					sum = (n / 2) * (lo + hi)
+				} else {
+					sum = n * ((lo + hi) / 2)
+				}
+				z := init.Int() + sum
+				if fitsFixnum(z) {
+					return IntValue(z), true
+				}
+			}
+		}
 		n := new(big.Int).Sub(big.NewInt(hi), big.NewInt(lo))
 		n.Add(n, big.NewInt(1))
 		s := new(big.Int).Add(big.NewInt(lo), big.NewInt(hi))
