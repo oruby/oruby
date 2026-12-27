@@ -54,4 +54,12 @@ func TestStrCoderangeCacheInvalidation(t *testing.T) {
 	if got := mrb.StrCoderange(s); got != StrASCII {
 		t.Fatalf("empty utf8 = %d, want %d", got, StrASCII)
 	}
+
+	// AotStrConcatInPlace appending non-ASCII UTF-8 must invalidate strCRASCII.
+	if !mrb.AotStrConcatInPlace(s, mrb.StrNew("é")) {
+		t.Fatal("AotStrConcatInPlace declined")
+	}
+	if got := mrb.StrCoderange(s); got != StrValid {
+		t.Fatalf("after AotStrConcatInPlace = %d, want %d", got, StrValid)
+	}
 }

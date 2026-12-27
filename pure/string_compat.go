@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // strOdd reports whether s is one whose bytes alone do not tell which String
@@ -111,7 +112,24 @@ func (mrb *MrbState) strTake(dst, src *RString) error {
 }
 
 // strDerive makes a String of bytes taken from self, in self's encoding.
+// Long subslices of self share storage copy-on-write with strFlagShared.
 func (mrb *MrbState) strDerive(self Value, b []byte) Value {
+	if len(b) >= 256 && self.Type() == MrbTTString {
+		rs := self.str()
+		if len(rs.b) > 0 {
+			base := uintptr(unsafe.Pointer(unsafe.SliceData(rs.b)))
+			ptr := uintptr(unsafe.Pointer(unsafe.SliceData(b)))
+			end := base + uintptr(len(rs.b))
+			if ptr >= base && ptr < end && uintptr(len(b)) <= end-ptr {
+				v := mrb.strValue(b[:len(b):len(b)])
+				v.str().flags |= strFlagShared | (rs.flags & strEncodingMask)
+				if !rs.frozen {
+					rs.flags |= strFlagShared
+				}
+				return v
+			}
+		}
+	}
 	v := mrb.StrNewBytes(b)
 	v.str().flags |= self.str().flags & strEncodingMask
 	return v

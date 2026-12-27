@@ -333,7 +333,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 			for i, v := range b1 {
 				out[i] ^= v
 			}
-			res := m.StrNewBytes(out)
+			res := m.StrNewOwned(out)
 			res.str().flags |= s2.str().flags & strFlagBinary
 			return res
 		})
@@ -387,7 +387,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 		if len(buf) == 0 {
 			return nilValue
 		}
-		return m.StrNewBytes(buf)
+		return m.StrNewOwned(buf)
 	})
 
 	wrap("tag_option", func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value {
@@ -404,7 +404,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 		if !appendSingleTagOption(m, &buf, keyBytes, args[1], args[2].Truthy(), ef.safeBufCls) {
 			return fallback()
 		}
-		return m.StrNewBytes(buf)
+		return m.StrNewOwned(buf)
 	})
 
 	wrap("content_tag_string", func(m *MrbState, self Value, args []Value, kw, blk Value, fallback func() Value) Value {
@@ -476,7 +476,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 		buf = append(buf, '<', '/')
 		buf = append(buf, nameBytes...)
 		buf = append(buf, '>')
-		res := m.StrNewBytes(buf)
+		res := m.StrNewOwned(buf)
 		res.basic().setClass(ef.safeBufCls)
 		return res
 	})
@@ -516,7 +516,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 			}
 		}
 		buf = append(buf, suffix...)
-		res := m.StrNewBytes(buf)
+		res := m.StrNewOwned(buf)
 		res.basic().setClass(ef.safeBufCls)
 		return res
 	})

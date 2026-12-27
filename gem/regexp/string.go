@@ -134,15 +134,11 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 			enc, isUTF8 = e, false
 		}
 	}
-	s := mrb.String(self)
+	s := rstr(self)
 	withBlock := !block.IsNil()
 	result := mrb.AryNew()
 
-	emit := func(piece string) {
-		v := mrb.StrNew(piece)
-		if !isUTF8 {
-			_, _ = rt.Funcall(mrb, v, "force_encoding", enc.Value())
-		}
+	emitVal := func(v rt.Value) {
 		if withBlock {
 			if _, err := rt.Yield1(mrb, block, v); err != nil {
 				mrb.RaiseError(err)
@@ -150,6 +146,22 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		} else {
 			mrb.AryPush(result, v)
 		}
+	}
+	emit := func(piece string) {
+		v := mrb.StrNew(piece)
+		if !isUTF8 {
+			_, _ = rt.Funcall(mrb, v, "force_encoding", enc.Value())
+		}
+		emitVal(v)
+	}
+	emitSub := func(beg, n int) {
+		if rt.Pure || isUTF8 {
+			if v, err := mrb.StrByteSubseq(self, beg, n); err == nil {
+				emitVal(v)
+				return
+			}
+		}
+		emit(s[beg : beg+n])
 	}
 	done := func() rt.MrbValue {
 		if withBlock {
@@ -160,7 +172,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 
 	if hasLimit && lim == 1 {
 		if len(s) > 0 {
-			emit(s)
+			emitSub(0, len(s))
 		}
 		return done()
 	}
@@ -179,7 +191,7 @@ func stringSplit(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 		for ; emptyCount > 0; emptyCount-- {
 			emit("")
 		}
-		emit(s[beg : beg+n])
+		emitSub(beg, n)
 	}
 	brokenErr := func() rt.MrbValue {
 		name := "UTF-8"
@@ -465,7 +477,7 @@ func sliceWith(mrb *rt.MrbState, self rt.Value, old string) rt.MrbValue {
 			}
 		}
 	}
-	matchData := doMatch(mrb, r, mrb.String(self), 0, regexpSubjectEncoding(mrb, self))
+	matchData := doMatch(mrb, r, rstr(self), 0, regexpSubjectEncoding(mrb, self))
 	if matchData.Value().Type() != rt.MrbTTCData {
 		return matchData
 	}

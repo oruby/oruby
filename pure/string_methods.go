@@ -1024,8 +1024,17 @@ func (mrb *MrbState) initString() {
 		if b := self.basic(); b.classID != classIDOf(mrb.stringClass) || b.hasGenericIV {
 			return objDup(mrb, self) // a subclass's or one with ivars: Kernel#dup
 		}
-		v := mrb.StrNewBytes(self.str().b)
-		v.basic().flags = self.basic().flags // the encoding
+		rs := self.str()
+		if len(rs.b) >= 256 {
+			v := mrb.strValue(rs.b[:len(rs.b):len(rs.b)])
+			v.basic().flags = (rs.flags &^ strFlagSpan) | strFlagShared
+			if !rs.frozen {
+				rs.flags |= strFlagShared
+			}
+			return v
+		}
+		v := mrb.StrNewBytes(rs.b)
+		v.basic().flags = rs.flags &^ (strFlagShared | strFlagSpan) // the encoding
 		return v
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "b", func(mrb *MrbState, self Value) Value {

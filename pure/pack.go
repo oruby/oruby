@@ -916,7 +916,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		}
 		return buf.Value()
 	}
-	res := mrb.StrNewBytes(out)
+	res := mrb.StrNewOwned(out)
 	if encInfo == packBinary {
 		res.basic().flags |= strFlagBinary
 	}

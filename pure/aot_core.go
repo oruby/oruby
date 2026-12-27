@@ -1762,6 +1762,7 @@ func (mrb *MrbState) AotStrConcatInPlace(dst, src Value) bool {
 		return false
 	}
 	d.b = append(d.b, o.b...)
+	d.flags &^= strFlagSpan | strFlagCRMask
 	return true
 }
 

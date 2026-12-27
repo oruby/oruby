@@ -1052,7 +1052,7 @@ func (mrb *MrbState) erbRackHeadersSet(recv, key, val Value) (Value, bool) {
 			}
 			lc[i] = c
 		}
-		key = mrb.StrNewBytes(lc)
+		key = mrb.StrNewOwned(lc)
 	}
 	h.set(mrb, key, val)
 	return val, true
@@ -1083,7 +1083,7 @@ func (mrb *MrbState) erbRackHeadersDowncaseKey(recv, key Value) (Value, bool) {
 		}
 		lc[i] = c
 	}
-	return mrb.StrNewBytes(lc), true
+	return mrb.StrNewOwned(lc), true
 }
 
 func (mrb *MrbState) erbStrPresent(recv Value) (Value, bool) {
@@ -1139,7 +1139,7 @@ func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
 	if len(out) == len(src) {
 		return arg, true
 	}
-	sv := mrb.StrNewBytes(out)
+	sv := mrb.StrNewOwned(out)
 	sv.str().flags |= arg.str().flags & strEncodingMask
 	return sv, true
 }
@@ -1185,7 +1185,7 @@ func (mrb *MrbState) erbTagOptions(options, escape Value) (Value, bool) {
 	if len(buf) == 0 {
 		return nilValue, true
 	}
-	return mrb.StrNewBytes(buf), true
+	return mrb.StrNewOwned(buf), true
 }
 
 func (mrb *MrbState) erbTagOption(key, val, escape Value) (Value, bool) {
@@ -1199,7 +1199,7 @@ func (mrb *MrbState) erbTagOption(key, val, escape Value) (Value, bool) {
 	if !appendSingleTagOption(mrb, &buf, keyBytes, val, escape.Truthy(), ef.safeBufCls) {
 		return 0, false
 	}
-	return mrb.StrNewBytes(buf), true
+	return mrb.StrNewOwned(buf), true
 }
 
 func (mrb *MrbState) erbContentTagString(name, content, options, escapeVal Value) (Value, bool) {
@@ -1266,7 +1266,7 @@ func (mrb *MrbState) erbContentTagString(name, content, options, escapeVal Value
 	buf = append(buf, '<', '/')
 	buf = append(buf, nameBytes...)
 	buf = append(buf, '>')
-	res := mrb.StrNewBytes(buf)
+	res := mrb.StrNewOwned(buf)
 	res.basic().setClass(ef.safeBufCls)
 	return res, true
 }
@@ -1305,7 +1305,7 @@ func (mrb *MrbState) erbSelfClosingTagString(args []Value) (Value, bool) {
 		}
 	}
 	buf = append(buf, suffix...)
-	res := mrb.StrNewBytes(buf)
+	res := mrb.StrNewOwned(buf)
 	res.basic().setClass(ef.safeBufCls)
 	return res, true
 }
