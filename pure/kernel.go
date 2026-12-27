@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"os"
 	"path"
 	"path/filepath"
@@ -2564,7 +2563,7 @@ func parseRubyInt(mrb *MrbState, raw string, base int, exc bool) (Value, error) 
 		return mrb.IntValue(n), nil
 	}
 	if errors.Is(err, strconv.ErrRange) {
-		if z, ok := new(big.Int).SetString(clean, radix); ok {
+		if z, ok := parseBigIntString(clean, radix); ok {
 			return mrb.bigValue(z), nil
 		}
 	}

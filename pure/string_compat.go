@@ -351,12 +351,16 @@ func (mrb *MrbState) DefineStringIOWrite() {
 			return IntValue(0)
 		}
 		if from != enc && from != strFlagBinary && enc != strFlagBinary && (!strPlain7(src) || strWide(enc)) {
-			b, ok := mrb.strTranscode(src.b, transcoding{src: from, dst: enc})
-			if !ok {
-				mrb.exc = nil
-				return mrb.RaiseError(mrb.strCompatErr(&RString{RBasic: RBasic{flags: enc}}, src))
+			if enc == strFlagUSASCII && !strWide(from) {
+				dst.flags = dst.flags&^(strEncodingMask|strFlagCRMask) | from
+			} else {
+				b, ok := mrb.strTranscode(src.b, transcoding{src: from, dst: enc})
+				if !ok {
+					mrb.exc = nil
+					return mrb.RaiseError(mrb.strCompatErr(&RString{RBasic: RBasic{flags: enc}}, src))
+				}
+				add = b
 			}
-			add = b
 		}
 		pos := len(dst.b)
 		if !mrb.IVGet(self, symAppend).Truthy() {

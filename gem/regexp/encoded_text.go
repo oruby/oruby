@@ -52,7 +52,7 @@ func encodedWidth(s string, name string) int {
 
 // regexpText selects the reversible representation once for a legacy search.
 func (r *Regexp) regexpText(s, enc string) regexpText {
-	if enc == "" || enc == "UTF-8" {
+	if enc == "" || enc == "UTF-8" || enc == "US-ASCII" {
 		return regexpText{text: s}
 	}
 	if ee, ok := r.engine.(EncodedEngine); ok && ee.SupportsRawEncoding(enc) {

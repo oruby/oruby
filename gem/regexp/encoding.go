@@ -585,10 +585,14 @@ func matchEncoding(mrb *rt.MrbState, self, str rt.Value) (string, bool) {
 	switch cr {
 	case rt.StrASCII:
 		// only a regexp of a fixed encoding that is not ASCII compatible refuses it
-		if r != nil && r.enc != "" && !asciiCompatibleName(r.enc) {
-			return compat(r.enc, "UTF-8")
+		senc := "UTF-8"
+		if rt.StrEncoded(str) {
+			senc = encName(mrb, strEnc(mrb, str))
 		}
-		return "UTF-8", true
+		if r != nil && r.enc != "" && !asciiCompatibleName(r.enc) {
+			return compat(r.enc, senc)
+		}
+		return senc, true
 	case rt.StrBroken:
 		mrb.Raise(mrb.EArgumentError(), "invalid byte sequence in "+encName(mrb, strEnc(mrb, str)))
 		return "", false

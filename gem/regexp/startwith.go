@@ -10,7 +10,7 @@ func startWithRegexp(mrb *rt.MrbState, self rt.Value, re *Regexp, reValue rt.Val
 	if !ok {
 		return false, mrb.Exc().Value()
 	}
-	result, ret, ok := matchLazy(mrb, pendingMatch{re: re, s: mrb.String(self), regexp: reValue, hasRegexp: true, here: true}, 0, enc)
+	result, ret, ok := matchLazy(mrb, pendingMatch{re: re, s: rstr(self), regexp: reValue, hasRegexp: true, here: true}, 0, enc)
 	if !ok {
 		return false, ret
 	}

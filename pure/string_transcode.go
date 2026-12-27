@@ -57,6 +57,8 @@ func strEncName(flags uint32) string {
 	switch flags & strEncodingMask {
 	case strFlagBinary:
 		return "ASCII-8BIT"
+	case strFlagUSASCII:
+		return "US-ASCII"
 	case strFlagShiftJIS:
 		return "Shift_JIS"
 	case strFlagWindows31J:

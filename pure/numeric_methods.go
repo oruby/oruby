@@ -421,7 +421,9 @@ func integerChr(mrb *MrbState, self Value) Value {
 		return mrb.Raisef(mrb.argumentError, "unsupported encoding: %s", encoding)
 	}
 	str := mrb.StrNewBytes([]byte{byte(n)})
-	if encoding == "ASCII-8BIT" || encoding == "BINARY" || n > 127 {
+	if encoding == "US-ASCII" || encoding == "ASCII" {
+		str.basic().flags |= strFlagUSASCII
+	} else if encoding == "ASCII-8BIT" || encoding == "BINARY" || n > 127 {
 		str.basic().flags |= strFlagBinary
 	}
 	return str
@@ -798,7 +800,7 @@ func intToS(mrb *MrbState, self Value) Value {
 	if self.IsInt() {
 		return mrb.StrNew(strconv.FormatInt(self.Int(), base))
 	}
-	return mrb.StrNew(toBig(self).Text(base))
+	return mrb.StrNew(bigIntToString(toBig(self), base))
 }
 
 func floatToI(mrb *MrbState, self Value) Value { return mrb.floatToInt(math.Trunc(self.Float())) }

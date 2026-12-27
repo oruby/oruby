@@ -9,6 +9,7 @@ package pure
 
 import (
 	"math/big"
+	"strconv"
 	"unicode"
 	"unicode/utf8"
 
@@ -568,7 +569,7 @@ func (mrb *MrbState) strToInum(s string, base int) Value {
 	}
 	var n int64
 	var z *big.Int
-	bb := big.NewInt(int64(base))
+	var bigDigits []byte
 	underscore := true // a leading underscore ends the number
 	for ; i < len(s); i++ {
 		c := s[i]
@@ -584,15 +585,23 @@ func (mrb *MrbState) strToInum(s string, base int) Value {
 			break
 		}
 		underscore = false
-		if z == nil {
-			if n <= (fixnumMax-int64(d))/int64(base) {
-				n = n*int64(base) + int64(d)
-				continue
-			}
-			z = big.NewInt(n)
+		if bigDigits != nil {
+			bigDigits = append(bigDigits, c)
+			continue
 		}
-		z.Mul(z, bb)
-		z.Add(z, big.NewInt(int64(d)))
+		if n <= (fixnumMax-int64(d))/int64(base) {
+			n = n*int64(base) + int64(d)
+			continue
+		}
+		// Switch to divide-and-conquer parsing once int64 would overflow.
+		bigDigits = append(strconv.AppendInt(make([]byte, 0, len(s)-i+24), n, base), c)
+	}
+	if bigDigits != nil {
+		var ok bool
+		z, ok = parseBigIntString(string(bigDigits), base)
+		if !ok {
+			return IntValue(0)
+		}
 	}
 	if z == nil {
 		if neg {

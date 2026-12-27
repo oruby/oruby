@@ -56,6 +56,14 @@ func (mrb *MrbState) StrCoderange(v Value) int {
 		}
 	}
 	if s.flags&strEncodingMask != 0 {
+		if s.flags&strFlagUSASCII != 0 {
+			if bytesASCII(s.b) {
+				s.flags |= strCRASCII
+				return StrASCII
+			}
+			s.flags |= strCRBroken
+			return StrBroken
+		}
 		if s.flags&strJapaneseMask != 0 && !japaneseValid(s.b, s.flags) {
 			s.flags |= strCRBroken
 			return StrBroken

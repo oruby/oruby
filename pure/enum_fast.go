@@ -209,6 +209,43 @@ func (mrb *MrbState) enumEachFastSpread(self, blk Value, spread bool, fn func(ea
 			}
 		}
 		return nil
+	case MrbTTCData:
+		d, ok := mrb.DataGetInterface(self).(*enumeratorData)
+		if !ok || d == nil || d.gen != nil || !d.kw.IsNil() || len(d.args) != 1 || !d.args[0].IsInt() || d.args[0].Int() <= 0 {
+			break
+		}
+		cons := d.mid == mrb.Intern("each_cons")
+		if !cons && d.mid != mrb.Intern("each_slice") {
+			break
+		}
+		// Only fast-path when Enumerator's receiver uses the builtin each_slice / each_cons.
+		if !mrb.builtinEach(self, mrb.ClassGet("Enumerator")) {
+			break
+		}
+		n := d.args[0].Int()
+		var buf []Value
+		k := mrb.enumKeeper()
+		err := mrb.enumEachFast(d.obj, blk, func(ea []Value) (bool, error) {
+			if cons && int64(len(buf)) == n {
+				buf = buf[1:]
+			}
+			buf = append(buf, k.keep(mrb.enumSvalue(ea)))
+			if int64(len(buf)) != n {
+				return true, nil
+			}
+			if cons {
+				one[0] = mrb.aryValue(append([]Value(nil), buf...))
+			} else {
+				one[0] = mrb.aryValue(buf)
+				buf = nil
+			}
+			return fn(one[:])
+		})
+		if err == nil && !cons && len(buf) > 0 {
+			one[0] = mrb.aryValue(buf)
+			_, err = fn(one[:])
+		}
+		return err
 	}
 	return mrb.enumEach(self, fn)
 }
@@ -910,10 +947,10 @@ func (mrb *MrbState) initEnumFast() {
 		}
 		return h, true
 	}
-	// each_slice (cons false) / each_cons (cons true) with a block
+	// each_slice (cons false) / each_cons (cons true)
 	chunks := func(cons bool) enumFast {
 		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
-			if !isBlk(blk) || len(args) != 1 {
+			if len(args) != 1 {
 				return nilValue, false
 			}
 			nv, err := mrb.convertType(args[0], MrbTTInteger, "Integer", "to_int")
@@ -926,6 +963,19 @@ func (mrb *MrbState) initEnumFast() {
 					return mrb.Raise(mrb.argumentError, "invalid size"), true
 				}
 				return mrb.Raise(mrb.argumentError, "invalid slice size"), true
+			}
+			if !isBlk(blk) {
+				mid := mrb.Intern("each_slice")
+				if cons {
+					mid = mrb.Intern("each_cons")
+				}
+				obj := mrb.allocObject(mrb.ClassGet("Enumerator"))
+				mrb.DataSetInterface(obj, &enumeratorData{
+					obj:  self,
+					mid:  mid,
+					args: []Value{IntValue(n)},
+				})
+				return obj, true
 			}
 			var buf []Value
 			k := mrb.enumKeeper()

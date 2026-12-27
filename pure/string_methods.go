@@ -668,6 +668,9 @@ func (mrb *MrbState) initString() {
 		if StrBinary(self) {
 			return trueValue
 		}
+		if flags := self.str().flags; flags&strFlagUSASCII != 0 {
+			return BoolValue(bytesASCII(self.str().b))
+		}
 		if flags := self.str().flags; flags&strJapaneseMask != 0 {
 			return BoolValue(japaneseValid(self.str().b, flags))
 		}
@@ -1280,6 +1283,8 @@ func (mrb *MrbState) initString() {
 		switch flags & strEncodingMask {
 		case strFlagBinary:
 			return binEnc
+		case strFlagUSASCII:
+			return usAsciiEnc
 		case strFlagShiftJIS:
 			return sjisEnc
 		case strFlagWindows31J:
@@ -1334,6 +1339,8 @@ func (mrb *MrbState) initString() {
 			switch arg {
 			case utf8Enc:
 				return 0
+			case usAsciiEnc:
+				return strFlagUSASCII
 			case binEnc:
 				return strFlagBinary
 			case sjisEnc:
@@ -1354,8 +1361,10 @@ func (mrb *MrbState) initString() {
 		switch {
 		case strings.EqualFold(name, "ASCII-8BIT"), strings.EqualFold(name, "BINARY"):
 			return strFlagBinary
-		case strings.EqualFold(name, "UTF-8"), strings.EqualFold(name, "US-ASCII"):
+		case strings.EqualFold(name, "UTF-8"):
 			return 0
+		case strings.EqualFold(name, "US-ASCII"), strings.EqualFold(name, "ASCII"):
+			return strFlagUSASCII
 		case strings.EqualFold(name, "SHIFT_JIS"):
 			return strFlagShiftJIS
 		case strings.EqualFold(name, "WINDOWS-31J"), strings.EqualFold(name, "CP932"), strings.EqualFold(name, "SJIS"):
@@ -1794,7 +1803,8 @@ func strByteslice(mrb *MrbState, self Value) Value {
 			return nilValue
 		}
 		if r.end.IsNil() {
-			return mrb.strDerive(self, b[beg:])
+			v, _ := mrb.StrByteSubseq(self, beg, len(b)-beg)
+			return v
 		}
 		end := int(r.end.Int())
 		if end < 0 {
@@ -1809,7 +1819,8 @@ func strByteslice(mrb *MrbState, self Value) Value {
 		if end > len(b) {
 			end = len(b)
 		}
-		return mrb.strDerive(self, b[beg:end])
+		v, _ := mrb.StrByteSubseq(self, beg, end-beg)
+		return v
 	}
 	i := int(a[0].Int())
 	if i < 0 {
@@ -1825,7 +1836,8 @@ func strByteslice(mrb *MrbState, self Value) Value {
 	if i+n > len(b) {
 		n = len(b) - i
 	}
-	return mrb.strDerive(self, b[i:i+n])
+	v, _ := mrb.StrByteSubseq(self, i, n)
+	return v
 }
 
 func strSubReplace(mrb *MrbState, self Value) Value {
@@ -2126,6 +2138,9 @@ func strLength(mrb *MrbState, self Value) Value {
 		if strWide(s.flags) {
 			return IntValue(int64(mrb.strCharSpan(self).n()))
 		}
+		return IntValue(int64(len(s.b)))
+	}
+	if s.flags&strFlagUSASCII != 0 {
 		return IntValue(int64(len(s.b)))
 	}
 	if s.flags&strJapaneseMask != 0 {
