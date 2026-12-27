@@ -78,7 +78,7 @@ func TestPooledBridgeAndRenderHelperHTML(t *testing.T) {
 		helperCls := mrb.DefineClass("IslandHelperView", mrb.ObjectClass())
 		helperCls.DefineMethod("safe_badge", func(m *rt.MrbState, self rt.Value) rt.MrbValue {
 			s := m.StrNew("<span>safe</span>")
-			m.SingletonClass(s).DefineMethod("html_safe?", func(m2 *rt.MrbState, _ rt.Value) rt.MrbValue {
+			rt.SingletonClass(m, s).DefineMethod("html_safe?", func(m2 *rt.MrbState, _ rt.Value) rt.MrbValue {
 				return m2.TrueValue()
 			}, m.ArgsNone())
 			return s

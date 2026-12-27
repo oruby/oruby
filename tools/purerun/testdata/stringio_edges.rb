@@ -2,11 +2,6 @@
 # Ruby on one of the runtimes (tmp/gemini-stringio, stage 2).
 require "stringio"
 SKIP = [
-  'ascii each_char',
-  'ascii gets',
-  'ascii gets lim',
-  'ascii read eof enc',
-  'ascii write ascii at end r+',
   'ascii write é over',
   'utf16 ungetc é',
   'utf16 write é at end',
