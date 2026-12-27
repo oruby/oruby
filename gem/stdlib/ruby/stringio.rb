@@ -187,7 +187,7 @@ class StringIO
           else Encoding.find(ext.to_s.split(":").first)
           end
     @encoding = enc
-    @string.force_encoding(enc) if enc && @string && !@string.frozen?
+    @string.force_encoding(enc) if enc && @string && @writable && !@string.frozen?
     self
   end
 
@@ -216,40 +216,68 @@ class StringIO
   # -- reading -------------------------------------------------------------
 
   def read(length = nil, outbuf = nil)
-    __check_readable
-    unless length.nil?
-      length = __to_int(length)
-      raise ArgumentError, "negative length #{length} given" if length < 0
-    end
-    outbuf = __to_str(outbuf) unless outbuf.nil?
-    size = @string.bytesize
-    if length.nil?
-      data = @pos < size ? @string.byteslice(@pos, size - @pos) : +""
-      data.force_encoding(external_encoding || Encoding::UTF_8)
-      @pos = size if @pos < size
-    else
-      if length == 0
-        data = +""
-      elsif @pos >= size
-        if outbuf
-          enc = outbuf.encoding
-          outbuf.replace("")
-          outbuf.force_encoding(enc)
+    s = @string
+    if @readable && s
+      if outbuf.nil?
+        pos = @pos
+        size = s.bytesize
+        if length.nil?
+          if pos == 0 && s.instance_of?(String)
+            data = s.dup
+            data.force_encoding(@encoding) if @encoding
+            @pos = size
+            return data
+          end
+          if pos < size
+            data = s.byteslice(pos, size - pos)
+            @pos = size
+            data.force_encoding(@encoding) if @encoding
+            return data
+          end
+          return (+"").force_encoding(@encoding || s.encoding)
+        elsif Integer === length && length > 0
+          return nil if pos >= size
+          data = s.byteslice(pos, length)
+          @pos = pos + data.bytesize
+          return data.force_encoding(Encoding::BINARY)
         end
-        return nil
-      else
-        data = @string.byteslice(@pos, length)
-        @pos += data.bytesize
       end
-      data.force_encoding(Encoding::BINARY)
+      unless length.nil?
+        length = __to_int(length)
+        raise ArgumentError, "negative length #{length} given" if length < 0
+      end
+      outbuf = __to_str(outbuf) unless outbuf.nil?
+      size = s.bytesize
+      if length.nil?
+        data = @pos < size ? s.byteslice(@pos, size - @pos) : +""
+        data.force_encoding(external_encoding || Encoding::UTF_8)
+        @pos = size if @pos < size
+      else
+        if length == 0
+          data = +""
+        elsif @pos >= size
+          if outbuf
+            enc = outbuf.encoding
+            outbuf.replace("")
+            outbuf.force_encoding(enc)
+          end
+          return nil
+        else
+          data = s.byteslice(@pos, length)
+          @pos += data.bytesize
+        end
+        data.force_encoding(Encoding::BINARY)
+      end
+      if outbuf
+        enc = outbuf.encoding
+        outbuf.replace(data.b)
+        outbuf.force_encoding(enc)
+        return outbuf
+      end
+      return data
     end
-    if outbuf
-      enc = outbuf.encoding
-      outbuf.replace(data.b)
-      outbuf.force_encoding(enc)
-      return outbuf
-    end
-    data
+    __check_readable
+    nil
   end
 
   def pread(maxlen, offset, outbuf = nil)
@@ -286,21 +314,47 @@ class StringIO
   end
 
   def getc
+    s = @string
+    if @readable && s
+      pos = @pos
+      size = s.bytesize
+      return nil if pos >= size
+      if @encoding.nil?
+        enc = s.encoding
+        if enc == Encoding::UTF_8
+          b = s.getbyte(pos)
+          if b < 0x80
+            @pos = pos + 1
+            return s.byteslice(pos, 1)
+          end
+          len = __utf8_len(s, pos, b, size)
+          @pos = pos + len
+          return s.byteslice(pos, len)
+        elsif enc == Encoding::BINARY || enc == Encoding::US_ASCII
+          @pos = pos + 1
+          return s.byteslice(pos, 1)
+        end
+      end
+      len = __char_len(pos)
+      c = s.byteslice(pos, len)
+      @pos = pos + len
+      c.force_encoding(external_encoding) if external_encoding
+      return c
+    end
     __check_readable
-    return nil if @pos >= @string.bytesize
-    len = __char_len(@pos)
-    c = @string.byteslice(@pos, len)
-    @pos += len
-    c.force_encoding(external_encoding) if external_encoding
-    c
+    nil
   end
 
   def getbyte
+    s = @string
+    if @readable && s
+      pos = @pos
+      return nil if pos >= s.bytesize
+      @pos = pos + 1
+      return s.getbyte(pos)
+    end
     __check_readable
-    return nil if @pos >= @string.bytesize
-    b = @string.getbyte(@pos)
-    @pos += 1
-    b
+    nil
   end
 
   def readchar
@@ -317,6 +371,33 @@ class StringIO
 
   def each_char
     return to_enum(:each_char) unless block_given?
+    s = @string
+    if @readable && s && @encoding.nil?
+      enc = s.encoding
+      if enc == Encoding::UTF_8
+        while @readable && (s = @string) && @encoding.nil? && s.encoding == Encoding::UTF_8
+          pos = @pos
+          size = s.bytesize
+          break if pos >= size
+          b = s.getbyte(pos)
+          if b < 0x80
+            @pos = pos + 1
+            yield s.byteslice(pos, 1)
+          else
+            len = __utf8_len(s, pos, b, size)
+            @pos = pos + len
+            yield s.byteslice(pos, len)
+          end
+        end
+      elsif enc == Encoding::BINARY || enc == Encoding::US_ASCII
+        while @readable && (s = @string) && @encoding.nil? && (s.encoding == Encoding::BINARY || s.encoding == Encoding::US_ASCII)
+          pos = @pos
+          break if pos >= s.bytesize
+          @pos = pos + 1
+          yield s.byteslice(pos, 1)
+        end
+      end
+    end
     while (c = getc)
       yield c
     end
@@ -325,9 +406,13 @@ class StringIO
 
   def each_byte
     return to_enum(:each_byte) unless block_given?
-    while (b = getbyte)
-      yield b
+    while @readable && (s = @string)
+      pos = @pos
+      break if pos >= s.bytesize
+      @pos = pos + 1
+      yield s.getbyte(pos)
     end
+    __check_readable
     self
   end
 
@@ -340,13 +425,26 @@ class StringIO
   end
 
   def ungetc(c)
+    s = @string
+    if @readable && s
+      return nil if c.nil?
+      unless String === c
+        c = case c
+            when Integer then c.chr(external_encoding || Encoding::UTF_8) rescue c.chr
+            else __to_str(c)
+            end
+      end
+      return nil if c.empty?
+      c = __conv(c, s.encoding) unless c.encoding == s.encoding
+      len = c.bytesize
+      pos = @pos
+      return __unget(c) if s.frozen? || len > pos || pos > s.bytesize
+      @pos = pos -= len
+      s.__send__(:__oruby_raw_bytesplice, pos, len, c)
+      return nil
+    end
     __check_readable
-    return nil if c.nil?
-    c = case c
-        when Integer then c.chr(external_encoding || Encoding::UTF_8) rescue c.chr
-        else __to_str(c)
-        end
-    __unget(c)
+    nil
   end
 
   def ungetbyte(c)
@@ -356,13 +454,67 @@ class StringIO
     __unget(c)
   end
 
-  def gets(*args, chomp: false)
+  def gets(sep = (no_sep = true; $/), limit = (no_lim = true; nil), chomp: false)
+    s = @string
+    if @readable && s
+      if @encoding.nil? && no_lim
+        if (no_sep && $/ == "\n") || sep == "\n"
+          pos = @pos
+          size = s.bytesize
+          if pos >= size
+            $_ = nil
+            return nil
+          end
+          idx = begin
+            s.byteindex("\n", pos)
+          rescue IndexError # within a character
+            s.b.byteindex("\n", pos)
+          rescue EncodingError # UTF-16
+            return $_ = __gets_slow(no_sep ? [] : [sep], chomp)
+          end
+          if idx
+            stop = idx + 1
+            len = chomp ? (idx > pos && s.getbyte(idx - 1) == 13 ? idx - 1 - pos : idx - pos) : stop - pos
+          else
+            stop = size
+            len = stop - pos
+          end
+          line = s.byteslice(pos, len)
+          @pos = stop
+          @lineno += 1
+          $_ = line
+          return line
+        elsif !no_sep && Integer === sep && sep > 0 && $/ == "\n"
+          pos = @pos
+          size = s.bytesize
+          if pos >= size
+            $_ = nil
+            return nil
+          end
+          part = s.byteslice(pos, sep)
+          idx = begin
+            part.byteindex("\n")
+          rescue EncodingError # UTF-16
+            return $_ = __gets_slow([sep], chomp)
+          end
+          if idx
+            stop = pos + idx + 1
+            len = chomp ? (idx > 0 && part.getbyte(idx - 1) == 13 ? idx - 1 : idx) : idx + 1
+          else
+            stop = pos + sep < size ? __limit_end(pos, sep) : size
+            len = stop - pos
+          end
+          line = s.byteslice(pos, len)
+          @pos = stop
+          @lineno += 1
+          $_ = line
+          return line
+        end
+      end
+      return $_ = __gets_slow(no_sep ? [] : (no_lim ? [sep] : [sep, limit]), chomp)
+    end
     __check_readable
-    sep, limit = __line_args(args)
-    line = __getline(sep, limit, chomp)
-    @lineno += 1 if line
-    $_ = line
-    line
+    nil
   end
 
   def readline(*args, chomp: false)
@@ -371,9 +523,39 @@ class StringIO
     line
   end
 
-  def each_line(*args, chomp: false)
-    return to_enum(:each_line, *args, chomp: chomp) unless block_given?
+  def each_line(sep = (no_sep = true; $/), limit = (no_lim = true; nil), chomp: false)
+    if !block_given?
+      args = no_sep ? [] : (no_lim ? [sep] : [sep, limit])
+      return to_enum(:each_line, *args, chomp: chomp)
+    end
+    s = @string
+    if @readable && s && @encoding.nil? && no_lim && ((no_sep && $/ == "\n") || sep == "\n")
+      while (s = @string) && @encoding.nil?
+        pos = @pos
+        size = s.bytesize
+        break if pos >= size
+        idx = begin
+          s.byteindex("\n", pos)
+        rescue IndexError # within a character
+          s.b.byteindex("\n", pos)
+        rescue EncodingError # UTF-16
+          break
+        end
+        if idx
+          stop = idx + 1
+          len = chomp ? (idx > pos && s.getbyte(idx - 1) == 13 ? idx - 1 - pos : idx - pos) : stop - pos
+        else
+          stop = size
+          len = stop - pos
+        end
+        @pos = stop
+        @lineno += 1
+        yield s.byteslice(pos, len)
+      end
+      return self if !(s = @string) || @pos >= s.bytesize
+    end
     __check_readable
+    args = no_sep ? [] : (no_lim ? [sep] : [sep, limit])
     sep, limit = __line_args(args)
     raise ArgumentError, "invalid limit: 0 for each_line" if limit == 0
     while (line = __getline(sep, limit, chomp))
@@ -384,8 +566,36 @@ class StringIO
   end
   alias each each_line
 
-  def readlines(*args, chomp: false)
+  def readlines(sep = (no_sep = true; $/), limit = (no_lim = true; nil), chomp: false)
+    s = @string
+    if @readable && s && @encoding.nil? && no_lim && s.encoding.ascii_compatible? && ((no_sep && $/ == "\n") || sep == "\n")
+      lines = []
+      pos = @pos
+      size = s.bytesize
+      n = 0
+      while pos < size
+        idx = begin
+          s.byteindex("\n", pos)
+        rescue IndexError # within a character
+          s.b.byteindex("\n", pos)
+        end
+        if idx
+          stop = idx + 1
+          len = chomp ? (idx > pos && s.getbyte(idx - 1) == 13 ? idx - 1 - pos : idx - pos) : stop - pos
+        else
+          stop = size
+          len = stop - pos
+        end
+        lines << s.byteslice(pos, len)
+        pos = stop
+        n += 1
+      end
+      @pos = pos
+      @lineno += n
+      return lines
+    end
     __check_readable
+    args = no_sep ? [] : (no_lim ? [sep] : [sep, limit])
     sep, limit = __line_args(args)
     raise ArgumentError, "invalid limit: 0 for readlines" if limit == 0
     lines = []
@@ -398,9 +608,25 @@ class StringIO
 
   # -- writing -------------------------------------------------------------
 
-  def write(*objs)
+  def write(obj = (no_arg = true; nil), *rest)
+    return 0 if no_arg
+    s = @string
+    if @writable && s && !s.frozen?
+      if rest.empty?
+        return __write(obj)
+      else
+        total = __write(obj)
+        i = 0
+        n = rest.size
+        while i < n
+          total += __write(rest[i])
+          i += 1
+        end
+        return total
+      end
+    end
     __check_writable
-    objs.sum { |obj| __write(obj.to_s) }
+    0
   end
 
   def syswrite(obj)
@@ -411,16 +637,19 @@ class StringIO
     write(obj)
   end
 
+  # these go through #write, which a subclass or the object may have its own of
   def <<(obj)
     write(obj)
     self
   end
 
-  def print(*objs)
-    objs = [$_] if objs.empty?
-    objs.each_with_index do |o, i|
-      write($,) if $, && i > 0
-      write(o.to_s)
+  def print(obj = (no_arg = true; $_), *rest)
+    write(obj)
+    unless rest.empty?
+      rest.each do |o|
+        write($,) if $,
+        write(o)
+      end
     end
     write($\) if $\
     nil
@@ -438,13 +667,16 @@ class StringIO
     c
   end
 
-  def puts(*objs)
-    __check_writable
-    if objs.empty?
-      __write("\n")
-      return nil
+  def puts(obj = (no_arg = true; nil), *rest)
+    if no_arg
+      write("\n")
+    elsif !rest.empty?
+      __puts_ary([obj, *rest], [])
+    elsif String === obj
+      __puts_line(obj)
+    else
+      __puts_ary([obj], [])
     end
-    __puts_ary(objs, [])
     nil
   end
 
@@ -581,84 +813,119 @@ class StringIO
     if enc && enc != Encoding::UTF_8 && defined?(Encoding::Converter) && Encoding::Converter.respond_to?(:__char_len)
       return Encoding::Converter.__char_len(@string, pos, enc.name)
     end
-    b = @string.getbyte(pos)
-    need = if b < 0x80 then 1
-           elsif b >= 0xf0 && b < 0xf8 then 4
-           elsif b >= 0xe0 then 3
-           elsif b >= 0xc2 && b < 0xe0 then 2
-           else return 1
-           end
-    size = @string.bytesize
-    return 1 if pos + need > size
-    1.upto(need - 1) do |i|
-      cb = @string.getbyte(pos + i)
-      return 1 unless cb >= 0x80 && cb < 0xc0
-    end
-    need
+    __utf8_len(@string, pos, @string.getbyte(pos), @string.bytesize)
   end
 
-  def __write(str)
-    str = str.to_s
-    if @encoding && @encoding != Encoding::BINARY && str.encoding != Encoding::BINARY && str.encoding != @encoding
-      str = str.encode(@encoding)
-    elsif str.encoding != @string.encoding && !str.ascii_only? && @string.empty?
-      @string.force_encoding(str.encoding)
-    end
-    @pos = @string.bytesize if @append
-    size = @string.bytesize
-    if @pos > size
-      @string << ("\0" * (@pos - size))
-      size = @pos
-    end
-    len = str.bytesize
-    if @pos == size
-      if str.encoding == @string.encoding
-        @string << str
-      else
-        __splice_bytes(size, 0, str.b)
-      end
+  # The bytes of the character at pos, whose first is b; 1 when it is not
+  # valid (too long a form, a surrogate, past U+10FFFF, cut off).
+  def __utf8_len(s, pos, b, size)
+    if b < 0xc2 || b > 0xf4
+      1
+    elsif b < 0xe0
+      pos + 2 <= size && (s.getbyte(pos + 1) & 0xc0) == 0x80 ? 2 : 1
     else
-      __splice_bytes(@pos, [len, size - @pos].min, str.b)
+      n = b < 0xf0 ? 3 : 4
+      return 1 if pos + n > size
+      b1 = s.getbyte(pos + 1)
+      return 1 if b1 < (b == 0xe0 ? 0xa0 : b == 0xf0 ? 0x90 : 0x80) || b1 > (b == 0xed ? 0x9f : b == 0xf4 ? 0x8f : 0xbf)
+      return 1 if (s.getbyte(pos + 2) & 0xc0) != 0x80 || n == 4 && (s.getbyte(pos + 3) & 0xc0) != 0x80
+      n
     end
-    @pos += len
+  end
+
+  # str in the encoding enc, or str itself when it cannot be converted or
+  # need not be (rb_str_conv_enc).
+  def __conv(str, enc)
+    from = str.encoding
+    return str if from == enc || enc == Encoding::BINARY
+    if str.ascii_only?
+      return str if enc.ascii_compatible?
+      str = str.dup.force_encoding(Encoding::UTF_8) if from == Encoding::BINARY
+    elsif from == Encoding::BINARY || from == Encoding::US_ASCII
+      return str
+    end
+    str.encode(enc) rescue str
+  end
+
+  # strio_write
+  def __write(str)
+    str = str.to_s unless String === str
+    dst = @string
+    pos = @pos
+    size = dst.bytesize
+    from = str.encoding
+    enc = @encoding || dst.encoding
+    if from != enc && enc != Encoding::BINARY && enc != Encoding::US_ASCII && !(str.ascii_only? && enc.ascii_compatible?)
+      conv = __conv(str, enc)
+      if conv.equal?(str) && !str.empty? && from != Encoding::BINARY && from != Encoding::US_ASCII
+        raise Encoding::CompatibilityError, "incompatible character encodings: #{enc} and #{from}"
+      end
+      str = conv
+    end
+    len = str.bytesize # before: str may be dst
+    return 0 if len == 0
+    pos = size if @append
+    if pos == size
+      if from == enc || enc != Encoding::BINARY && from != Encoding::BINARY
+        dst << str
+      else
+        __splice_bytes(size, 0, str)
+      end
+    elsif pos > size
+      __splice_bytes(size, 0, ("\0" * (pos - size)).b << str.b)
+    else
+      rem = size - pos
+      __splice_bytes(pos, len < rem ? len : rem, str)
+    end
+    @pos = pos + len
     len
   end
 
   def __unget(str)
     return nil if str.empty?
-    len = str.bytesize
     raise IOError, "not modifiable string" if @string.frozen?
+    len = str.bytesize
     size = @string.bytesize
     if @pos > size
       target = @pos - len
       if target >= size
-        @string << ("\0" * (target - size))
-        __splice_bytes(target, 0, str.b)
+        __splice_bytes(size, 0, ("\0" * (target - size)).b << str.b)
         @pos = target
       elsif target >= 0
-        __splice_bytes(target, size - target, str.b)
+        __splice_bytes(target, size - target, str)
         @pos = target
       else
-        __splice_bytes(0, size, str.b)
+        __splice_bytes(0, size, str)
         @pos = 0
       end
       return nil
     end
     if len > @pos
-      __splice_bytes(0, @pos, str.b)
+      __splice_bytes(0, @pos, str)
       @pos = 0
     else
       @pos -= len
-      __splice_bytes(@pos, len, str.b)
+      __splice_bytes(@pos, len, str)
     end
     nil
+  end
+
+  def __puts_line(s)
+    b = s.getbyte(-1)
+    if b.nil?
+      write("\n")
+    elsif (b == 10 || b == 0) && s.end_with?(s.encoding.ascii_compatible? ? "\n" : "\n".encode(s.encoding))
+      write(s)
+    else
+      write(s, "\n")
+    end
   end
 
   def __puts_ary(objs, seen)
     objs.each do |obj|
       if obj.is_a?(Array)
         if seen.include?(obj.object_id)
-          __write("[...]\n")
+          write("[...]", "\n")
         else
           __puts_ary(obj, seen + [obj.object_id])
         end
@@ -673,8 +940,7 @@ class StringIO
       end
       s = obj.nil? ? "" : obj.to_s
       s = s.is_a?(String) ? s : ::Kernel.instance_method(:to_s).bind_call(obj)
-      __write(s)
-      __write("\n") unless s.end_with?("\n")
+      __puts_line(s)
     end
   end
 
@@ -699,40 +965,50 @@ class StringIO
       limit = args[1].nil? ? nil : __to_int(args[1])
     end
     limit = nil if limit && limit < 0
+    if sep && @string && sep.encoding != (enc = external_encoding) && !(sep.ascii_only? && (sep.empty? || enc.ascii_compatible?))
+      raise ArgumentError, "encoding mismatch: #{enc} IO with #{sep.encoding} RS" unless sep.equal?($/)
+      sep = "\n".encode(enc)
+    end
     [sep, limit]
   end
 
+  def __gets_slow(args, chomp)
+    sep, limit = __line_args(args)
+    line = __getline(sep, limit, chomp)
+    @lineno += 1 if line
+    line
+  end
+
+  # strio_getline: the separator is looked for as bytes, within the limit
   def __getline(sep, limit, chomp)
-    size = @string.bytesize
-    return nil if @pos >= size
-    return +"" if limit == 0
+    s = @string
+    size = s.bytesize
     start = @pos
+    return nil if start >= size
+    enc = external_encoding
+    return (+"").force_encoding(enc) if limit == 0
     return __getparagraph(limit, chomp) if sep == ""
-    if sep.nil?
-      stop = size
-      sep_len = 0
-    else
-      idx = @string.b.byteindex(sep.b, start)
+    stop = limit ? __limit_end(start, limit) : size
+    cut = 0
+    if sep
+      n = sep.bytesize
+      idx = if limit
+              i = s.byteslice(start, stop - start).b.byteindex(sep.b)
+              i && start + i
+            else
+              s.b.byteindex(sep.b, start)
+            end
       if idx
-        stop = idx + sep.bytesize
-        sep_len = stop - idx
-      else
-        stop = size
-        sep_len = 0
+        stop = idx + n
+        if chomp
+          cut = n
+          cut = 2 if n == 1 && idx > start && s.getbyte(idx - 1) == 13
+        end
       end
     end
-    if limit && stop - start > limit
-      stop = __limit_end(start, limit)
-      sep_len = 0
-    end
-    line = @string.byteslice(start, stop - start)
+    line = s.byteslice(start, stop - start - cut)
     @pos = stop
-    line.force_encoding(external_encoding) if external_encoding
-    if chomp && sep_len > 0 && line.end_with?(sep)
-      line = line.byteslice(0, line.bytesize - sep_len)
-      line = line.chomp("\r") if sep == "\n"
-    end
-    line
+    line.force_encoding(enc)
   end
 
   # where limit bytes from start end, the last character whole
@@ -785,11 +1061,8 @@ class StringIO
 
   # the bytes of str replace len bytes at pos, wherever the characters are
   # (MRI's StringIO copies bytes; String#bytesplice checks boundaries)
+  # as bytes, wherever the characters are and whatever the encodings
   def __splice_bytes(pos, len, str)
-    if @string.respond_to?(:__oruby_raw_bytesplice, true)
-      @string.__send__(:__oruby_raw_bytesplice, pos, len, str)
-    else
-      @string.bytesplice(pos, len, str)
-    end
+    @string.__send__(:__oruby_raw_bytesplice, pos, len, str.equal?(@string) ? str.dup : str)
   end
 end

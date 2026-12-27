@@ -344,7 +344,13 @@ func (mrb *MrbState) DefineStringIOWrite() {
 		dst, src := sv.str(), &RString{RBasic: RBasic{flags: from}, b: text}
 		enc := dst.flags & strEncodingMask
 		add := src.b
-		if from != enc && from != strFlagBinary && enc != strFlagBinary && !strPlain7(src) {
+		if from == strFlagBinary && strWide(enc) && strPlain7(src) {
+			from = 0 // ASCII, which a wide encoding writes in another way
+		}
+		if len(add) == 0 {
+			return IntValue(0)
+		}
+		if from != enc && from != strFlagBinary && enc != strFlagBinary && (!strPlain7(src) || strWide(enc)) {
 			b, ok := mrb.strTranscode(src.b, transcoding{src: from, dst: enc})
 			if !ok {
 				mrb.exc = nil
@@ -359,6 +365,9 @@ func (mrb *MrbState) DefineStringIOWrite() {
 		dst.ensureUnshared()
 		if gap := pos - len(dst.b); gap > 0 {
 			dst.b = append(dst.b, make([]byte, gap)...)
+		}
+		if len(add) > 0 && len(dst.b) > 0 && &add[0] == &dst.b[0] {
+			add = append([]byte(nil), add...)
 		}
 		if n := copy(dst.b[pos:], add); n < len(add) {
 			dst.b = appendBytesSmart(dst.b, add[n:])
