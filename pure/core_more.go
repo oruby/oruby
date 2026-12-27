@@ -574,6 +574,12 @@ func (mrb *MrbState) initCoreMoreFast() {
 		}
 	}
 	mrb.DefineMethodRaw(mrb.rangeClass, mrb.Intern("min"), Method{Func: rangeMin, Aspec: ArgsOpt(1) | ArgsBlock(), special: methodRangeMin})
+	mrb.DefineMethodV(mrb.arrayClass, "bsearch", func(mrb *MrbState, self Value) Value {
+		return aryBsearch(mrb, self, false)
+	}, ArgsNone())
+	mrb.DefineMethodV(mrb.arrayClass, "bsearch_index", func(mrb *MrbState, self Value) Value {
+		return aryBsearch(mrb, self, true)
+	}, ArgsNone())
 	mrb.DefineMethodV(mrb.rangeClass, "hash", func(mrb *MrbState, self Value) Value {
 		r := self.rng()
 		var excl uint64
@@ -603,4 +609,126 @@ func (mrb *MrbState) initCoreMoreFast() {
 		}
 		return IntValue(int64(h))
 	}, ArgsNone())
+}
+
+func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {
+	blk := mrb.iterBlock()
+	if blk.Type() != MrbTTProc {
+		name := "bsearch"
+		if returnIndex {
+			name = "bsearch_index"
+		}
+		v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern(name)))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	ary := self.ary()
+	low, high := 0, len(ary.a)
+	satisfied := false
+	foundIdx := -1
+	classify := func(v Value) (done, smaller bool, err error) {
+		switch {
+		case v.Type() == MrbTTTrue:
+			satisfied = true
+			return false, true, nil
+		case v.Type() == MrbTTFalse:
+			return false, false, nil
+		case v.IsInt():
+			n := v.Int()
+			if n == 0 {
+				return true, false, nil
+			}
+			return false, n < 0, nil
+		case v.IsFloat():
+			f := v.Float()
+			if f == 0 {
+				return true, false, nil
+			}
+			return false, f < 0, nil
+		case v.Type() == MrbTTBigInt:
+			s := v.bigint().b.Sign()
+			if s == 0 {
+				return true, false, nil
+			}
+			return false, s < 0, nil
+		case v.Type() == MrbTTRational:
+			s := v.rat().r.Sign()
+			if s == 0 {
+				return true, false, nil
+			}
+			return false, s < 0, nil
+		case mrb.ObjIsKindOf(v, mrb.numericClass):
+			c, err := mrb.FuncallArgv(v, mrb.sym.cmp, []Value{IntValue(0)}, nil)
+			if err != nil {
+				return false, false, err
+			}
+			if c.IsInt() {
+				n := c.Int()
+				if n == 0 {
+					return true, false, nil
+				}
+				return false, n < 0, nil
+			}
+			return false, false, mrb.errorf(mrb.typeError, "wrong argument type %s (must be numeric, true, false or nil)", mrb.ClassName(mrb.ObjClass(v)))
+		default:
+			return false, false, mrb.errorf(mrb.typeError, "wrong argument type %s (must be numeric, true, false or nil)", mrb.ClassName(mrb.ObjClass(v)))
+		}
+	}
+	step := func(yieldFn func(Value) (Value, error)) error {
+		for low < high {
+			mid := low + (high-low)/2
+			if mid >= len(ary.a) {
+				high = len(ary.a)
+				continue
+			}
+			v, err := yieldFn(ary.a[mid])
+			if err != nil {
+				return err
+			}
+			done, sm, err := classify(v)
+			if err != nil {
+				return err
+			}
+			if done {
+				foundIdx = mid
+				return nil
+			}
+			if sm {
+				high = mid
+			} else {
+				low = mid + 1
+			}
+			if high > len(ary.a) {
+				high = len(ary.a)
+			}
+		}
+		return nil
+	}
+	var err error
+	if br, ok := mrb.newBlockRunner(blk); ok {
+		err = br.run(func() error { return step(br.call1) })
+	} else {
+		err = step(func(x Value) (Value, error) { return mrb.yield1(blk, x) })
+	}
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if foundIdx >= 0 {
+		if returnIndex {
+			return IntValue(int64(foundIdx))
+		}
+		if foundIdx < len(ary.a) {
+			return ary.a[foundIdx]
+		}
+		return nilValue
+	}
+	if !satisfied || low >= len(ary.a) {
+		return nilValue
+	}
+	if returnIndex {
+		return IntValue(int64(low))
+	}
+	return ary.a[low]
 }

@@ -19,7 +19,7 @@ func (mrb *MrbState) initFramelessBlock() {
 		{mrb.enumerableModule, enumLike},
 		{mrb.arrayClass, append([]string{"each_index", "reverse_each", "map!", "collect!", "select!", "filter!",
 			"reject!", "keep_if", "delete_if", "index", "rindex", "sort", "sort!", "sort_by!", "uniq!", "fetch",
-			"delete", "max", "min", "sum", "product", "cycle", "bsearch", "fill"}, enumLike...)},
+			"delete", "max", "min", "sum", "product", "cycle", "bsearch", "bsearch_index", "fill"}, enumLike...)},
 		{mrb.hashClass, append([]string{"each_pair", "each_key", "each_value", "select!", "filter!", "reject!",
 			"keep_if", "delete_if", "transform_values", "transform_values!", "transform_keys", "transform_keys!",
 			"merge", "merge!", "update", "fetch", "delete", "filter_map"}, enumLike...)},
