@@ -390,29 +390,84 @@ func (mrb *MrbState) initStructMethods(sc *RClass) {
 		}
 		return mrb.aryValue(out)
 	}, ArgsAny())
+	symDig := mrb.Intern("dig")
+	symAref := mrb.Intern("[]")
 	sc.DefineMethodV("dig", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		if len(args) == 0 {
 			return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
 		}
-		v, err := mrb.Funcall(self, "[]", args[0])
-		if err != nil {
-			if e := mrb.errExc(err); mrb.ObjIsKindOf(objValue(e), mrb.nameError) && !mrb.ObjIsKindOf(objValue(e), mrb.noMethodError) {
-				return nilValue // no such member
+		cur := self
+		for i := 0; i < len(args); i++ {
+			if i > 0 && cur.IsNil() {
+				return nilValue
 			}
-			return mrb.RaiseError(err)
+			key := args[i]
+			switch {
+			case mrb.ObjIsKindOf(cur, sc):
+				sym, ok := mrb.structIndex(cur, key)
+				if !ok {
+					if mrb.exc != nil {
+						if e := mrb.exc; mrb.ObjIsKindOf(objValue(e), mrb.nameError) && !mrb.ObjIsKindOf(objValue(e), mrb.noMethodError) {
+							mrb.exc = nil
+							return nilValue
+						}
+						return nilValue
+					}
+					return nilValue
+				}
+				cur = mrb.IVGet(cur, sym)
+			case cur.Type() == MrbTTHash && mrb.ClassOf(cur) == mrb.hashClass:
+				h := cur.hash()
+				if h.defProc == nil {
+					v, ok := h.get(mrb, key)
+					if mrb.exc != nil {
+						return nilValue
+					}
+					if ok {
+						cur = v
+					} else {
+						cur = h.ifnone
+					}
+				} else {
+					v, err := mrb.FuncallArgv(cur, symAref, args[i:i+1], nil)
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					cur = v
+				}
+			case cur.Type() == MrbTTArray && mrb.ClassOf(cur) == mrb.arrayClass:
+				var idx int64
+				if key.IsInt() {
+					idx = key.Int()
+				} else {
+					iv, err := mrb.convertType(key, MrbTTInteger, "Integer", "to_int")
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					idx = iv.Int()
+				}
+				el := cur.ary().a
+				if idx < 0 {
+					idx += int64(len(el))
+				}
+				if idx < 0 || idx >= int64(len(el)) {
+					cur = nilValue
+				} else {
+					cur = el[idx]
+				}
+			default:
+				if !mrb.RespondTo(cur, symDig) {
+					return mrb.Raisef(mrb.typeError, "%s does not have #dig method", mrb.ClassName(mrb.ObjClass(cur)))
+				}
+				r, err := mrb.FuncallArgv(cur, symDig, args[i:], nil)
+				if err != nil {
+					return mrb.RaiseError(err)
+				}
+				return r
+			}
 		}
-		if len(args) == 1 || v.IsNil() {
-			return v
-		}
-		if !mrb.RespondTo(v, mrb.Intern("dig")) {
-			return mrb.Raisef(mrb.typeError, "%s does not have #dig method", mrb.ClassName(mrb.ObjClass(v)))
-		}
-		r, err := mrb.FuncallArgv(v, mrb.Intern("dig"), args[1:], nil)
-		if err != nil {
-			return mrb.RaiseError(err)
-		}
-		return r
+		return cur
 	}, ArgsAny())
 	sc.DefineMethodV("deconstruct_keys", func(mrb *MrbState, self Value) Value {
 		keys := mrb.GetArgsFirst()

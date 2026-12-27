@@ -750,6 +750,38 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 				return v, true
 			}
 		}
+	case methodIntAnd:
+		if recv.IsInt() && regs[ra+1].IsInt() {
+			return IntValue(recv.Int() & regs[ra+1].Int()), true
+		}
+	case methodIntOr:
+		if recv.IsInt() && regs[ra+1].IsInt() {
+			return IntValue(recv.Int() | regs[ra+1].Int()), true
+		}
+	case methodIntXor:
+		if recv.IsInt() && regs[ra+1].IsInt() {
+			return IntValue(recv.Int() ^ regs[ra+1].Int()), true
+		}
+	case methodRangeMin:
+		if site.argc == 0 && recv.Type() == MrbTTRange {
+			r := recv.rng()
+			b, e := r.beg, r.end
+			if b.IsInt() && e.IsInt() {
+				if b.Int() > e.Int() || (b.Int() == e.Int() && r.excl) {
+					return nilValue, true
+				}
+				return b, true
+			}
+			if b.IsFloat() && e.IsFloat() {
+				bf, ef := b.Float(), e.Float()
+				if bf == bf && ef == ef {
+					if bf > ef || (bf == ef && r.excl) {
+						return nilValue, true
+					}
+					return b, true
+				}
+			}
+		}
 	case methodHashKeyP:
 		if recv.Type() == MrbTTHash && recv.hash().kind != hashMixed {
 			_, found := recv.hash().get(mrb, regs[ra+1])

@@ -50,6 +50,8 @@ bin : libmruby.a capi-lib
 	go build $(LIBMRUBY_LINK) -o bin/oruby$(EXE) ./cmd/oruby
 	go build $(LIBMRUBY_LINK) -o bin/orbi$(EXE) ./cmd/orbi
 	go build $(LIBMRUBY_LINK) -o bin/orubyc$(EXE) ./cmd/orubyc
+	CGO_ENABLED=0 go build -tags oruby_pure -o bin/oruby-pure$(EXE) ./cmd/oruby-pure
+	go build $(LIBMRUBY_LINK) -o bin/oruby-evalc$(EXE) ./cmd/oruby-evalc
 	bin/oruby$(EXE) scripts/gen_bin_stubs.rb bin
 	bin/oruby$(EXE) scripts/make_site_dirs.rb
 
@@ -57,7 +59,7 @@ PREFIX ?= /usr/local
 
 install : bin
 	install -d $(PREFIX)/bin $(PREFIX)/lib
-	install bin/oruby$(EXE) bin/orbi$(EXE) bin/orubyc$(EXE) $(PREFIX)/bin
+	install bin/oruby$(EXE) bin/orbi$(EXE) bin/orubyc$(EXE) bin/oruby-pure$(EXE) bin/oruby-evalc$(EXE) $(PREFIX)/bin
 	cp -R lib/oruby $(PREFIX)/lib/
 	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-dir $(PREFIX)/lib/oruby/4.1.0 -out $(PREFIX)/lib/oruby/4.1.0/rubygems.orb
 	go run $(LIBMRUBY_LINK) ./tools/genbytecode -stdlib-extra -stdlib-dir $(PREFIX)/lib/oruby/4.1.0 -out $(PREFIX)/lib/oruby/4.1.0/stdlib.orb

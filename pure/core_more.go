@@ -573,6 +573,7 @@ func (mrb *MrbState) initCoreMoreFast() {
 			return 0, false
 		}
 	}
+	mrb.DefineMethodRaw(mrb.rangeClass, mrb.Intern("min"), Method{Func: rangeMin, Aspec: ArgsOpt(1) | ArgsBlock(), special: methodRangeMin})
 	mrb.DefineMethodV(mrb.rangeClass, "hash", func(mrb *MrbState, self Value) Value {
 		r := self.rng()
 		var excl uint64

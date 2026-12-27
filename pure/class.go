@@ -106,6 +106,10 @@ const (
 	methodHashDig                   // Hash#dig, Array#dig
 	methodAryMin                    // Array#min
 	methodAryMax                    // Array#max
+	methodIntAnd                    // Integer#&
+	methodIntOr                     // Integer#|
+	methodIntXor                    // Integer#^
+	methodRangeMin                  // Range#min
 	methodStrEmptyP                 // String#empty?
 	methodStrToS                    // String#to_s, #to_str
 	methodStrConcat                 // String#<<, #concat
@@ -135,7 +139,7 @@ func (m Method) frameless() bool {
 	switch m.special {
 	case methodPlain, methodAryPush, methodStrUminus, methodIdentityEql, methodHashEql, methodAryEql, methodHashDigest, methodBuiltinCmp,
 		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
-		methodHashAref, methodHashKeyP, methodHashEmptyP, methodHashDig, methodAryMin, methodAryMax, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
+		methodHashAref, methodHashKeyP, methodHashEmptyP, methodHashDig, methodAryMin, methodAryMax, methodIntAnd, methodIntOr, methodIntXor, methodRangeMin, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
 		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash, methodObjCaseEq, methodObjNotEqual:
 		return true

@@ -395,6 +395,72 @@ func rangeReverseEach(mrb *MrbState, self Value) Value {
 	return self
 }
 
+func rangeMin(mrb *MrbState, self Value) Value {
+	r := self.rng()
+	b, e, excl := r.beg, r.end, r.excl
+	args := mrb.GetArgs()
+	blk := mrb.GetArgsBlock()
+	if b.IsNil() {
+		return mrb.Raise(mrb.rangeError, "cannot get the minimum of beginless range")
+	}
+	if e.IsNil() {
+		if !blk.IsNil() {
+			return mrb.Raise(mrb.rangeError, "cannot get the minimum of endless range with custom comparison method")
+		}
+		if len(args) > 0 {
+			v, err := mrb.FuncallArgv(self, mrb.Intern("first"), args, nil)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		return b
+	}
+	if !blk.IsNil() {
+		var bp *RProc
+		if blk.Type() == MrbTTProc {
+			bp = blk.proc()
+		}
+		mid := mrb.Intern("min")
+		m, owner := mrb.FindMethod(mrb.enumerableModule, mid)
+		v, err := mrb.callFoundMethod(self, mid, m, owner, args, bp)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	if len(args) > 0 {
+		v, err := mrb.FuncallArgv(self, mrb.Intern("first"), args, nil)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
+	if b.IsInt() && e.IsInt() {
+		if b.Int() > e.Int() || (b.Int() == e.Int() && excl) {
+			return nilValue
+		}
+		return b
+	}
+	if b.IsFloat() && e.IsFloat() {
+		bf, ef := b.Float(), e.Float()
+		if bf == bf && ef == ef {
+			if bf > ef || (bf == ef && excl) {
+				return nilValue
+			}
+			return b
+		}
+	}
+	c, ok, err := mrb.rangeCmp(b, e)
+	if err != nil {
+		return mrb.RaiseError(err)
+	}
+	if !ok || c > 0 || (c == 0 && excl) {
+		return nilValue
+	}
+	return b
+}
+
 func rangeMax(mrb *MrbState, self Value) Value {
 	r := self.rng()
 	b, e, excl := r.beg, r.end, r.excl
