@@ -292,8 +292,29 @@ func (mrb *MrbState) initSet() {
 		h := getHash(mrb, self).hash()
 		h.setIter++
 		defer func() { h.setIter-- }()
-		for _, kv := range RHashEntries(h.Value()) {
-			if _, ok := mrb.yieldOrRaise(blk, kv[0]); !ok {
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := int(h.head); i < len(h.ents); i++ {
+					e := h.ents[i]
+					if e.k.IsUndef() {
+						continue
+					}
+					if _, err := br.call1(e.k); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
+		for i := int(h.head); i < len(h.ents); i++ {
+			e := h.ents[i]
+			if e.k.IsUndef() {
+				continue
+			}
+			if _, ok := mrb.yieldOrRaise(blk, e.k); !ok {
 				return nilValue
 			}
 		}
@@ -506,9 +527,35 @@ func (mrb *MrbState) initSet() {
 		return obj
 	}, "|", "+", "union")
 	def(ArgsReq(1), func(mrb *MrbState, self Value) Value {
-		nh := mrb.hashDup(getHash(mrb, self))
+		shv := getHash(mrb, self)
+		arg := mrb.GetArgsFirst()
+		if isSet(arg) {
+			sh, oh := shv.hash(), getHash(mrb, arg).hash()
+			if oh.nlive > 0 && oh.nlive*2 >= sh.nlive {
+				nh := newHashCap(mrb, int(sh.nlive))
+				for i := int(sh.head); i < len(sh.ents); i++ {
+					e := sh.ents[i]
+					if e.k.IsUndef() {
+						continue
+					}
+					if _, found := oh.get(mrb, e.k); !found {
+						if mrb.exc != nil {
+							return nilValue
+						}
+						nh.set(mrb, e.k, trueValue)
+						if mrb.exc != nil {
+							return nilValue
+						}
+					} else if mrb.exc != nil {
+						return nilValue
+					}
+				}
+				return blank(mrb, self, nh.Value())
+			}
+		}
+		nh := mrb.hashDup(shv)
 		obj := blank(mrb, self, nh)
-		if err := items(mrb, mrb.GetArgsFirst(), func(v Value) error {
+		if err := items(mrb, arg, func(v Value) error {
 			nh.hash().delete(mrb, v)
 			return mrb.takeError()
 		}); err != nil {

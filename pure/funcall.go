@@ -564,6 +564,151 @@ func (br *blockRunner) call2(a, b Value) (Value, error) {
 	return v, nil
 }
 
+// cmpRunner caches a monomorphic bytecode <=> method and reuses one CallInfo
+// frame under a single defer/recover across sort/min/max loops.
+type cmpRunner struct {
+	mrb     *MrbState
+	cls     *RClass
+	serial  uint32
+	p       *RProc
+	cd      *code
+	tc      *RClass
+	nregs   int
+	nlocals int
+	savedCI int
+	ciIdx   int
+	base    int
+	ci      *CallInfo
+}
+
+func (mrb *MrbState) newCmpRunner(sample Value) (cmpRunner, bool) {
+	if mrb.hasRefinements {
+		return cmpRunner{}, false
+	}
+	cls := mrb.ClassOf(sample)
+	m, owner := mrb.FindMethod(cls, mrb.sym.cmp)
+	if !m.Defined() || m.Vis != VisPublic || m.Proc == nil || m.Proc.irep == nil ||
+		m.Func != nil || m.aot != nil || m.Proc.snapshot != nil || !mrb.enterSkippable(m.Proc, 1) {
+		return cmpRunner{}, false
+	}
+	ir := m.Proc.irep
+	nregs := int(ir.Nregs)
+	if nregs < 4 {
+		nregs = 4
+	}
+	return cmpRunner{
+		mrb:     mrb,
+		cls:     cls,
+		serial:  cls.serial,
+		p:       m.Proc,
+		cd:      ir.decoded(mrb),
+		tc:      owner,
+		nregs:   nregs,
+		nlocals: int(ir.Nlocals),
+	}, true
+}
+
+func (cr *cmpRunner) run(fn func() error) (err error) {
+	mrb := cr.mrb
+	c := mrb.c
+	savedFL := mrb.fl
+	savedCI := c.ci
+	cr.savedCI = savedCI
+	cr.ciIdx = savedCI + 1
+	if cr.ciIdx >= len(c.cis) {
+		if len(c.cis) >= maxCallDepth {
+			mrb.exc = mrb.newExc(mrb.makeSysStackError(), "stack level too deep").basic()
+			return mrb.takeError()
+		}
+		n := len(c.cis)
+		c.cis = append(c.cis, make([]*CallInfo, n)...)
+		for i := n; i < len(c.cis); i++ {
+			c.cis[i] = &CallInfo{}
+		}
+	}
+	cur := c.cis[savedCI]
+	cr.base = cur.base + frameTop(cur)
+	ci := c.cis[cr.ciIdx]
+	cr.ci = ci
+	if len(ci.kwbuf) != 0 {
+		clear(ci.kwbuf)
+		ci.kwbuf = ci.kwbuf[:0]
+	}
+	ci.kw = false
+	ci.kwFresh = false
+	ci.nkw = 0
+	ci.cci = cinfoDirect
+	ci.vis = 0
+	ci.mid = mrb.sym.cmp
+	ci.blk = nil
+	ci.lazyP = nil
+	ci.base = cr.base
+	ci.tc = cr.tc
+	ci.n = 1
+	ci.acc = frameTop(cur)
+	if ci.using != nil {
+		ci.using = nil
+	}
+	if cr.base+cr.nregs > len(c.stack) {
+		c.stackGrow(cr.base + cr.nregs)
+	}
+	defer func() {
+		if cr.ci != nil {
+			cr.ci.proc = nil
+			cr.ci.env = nil
+		}
+		mrb.c.ci = savedCI
+		if r := recover(); r != nil {
+			mrb.fl = savedFL
+			if re, ok := r.(*RubyError); ok {
+				mrb.exc = re.exc
+			} else {
+				mrb.exc = mrb.goPanicExc(r).basic()
+			}
+			err = mrb.takeError()
+		}
+	}()
+	return fn()
+}
+
+func (cr *cmpRunner) cmp(a, b Value) (Value, error) {
+	mrb := cr.mrb
+	cls := mrb.classOfInline(a)
+	if cls == nil {
+		cls = mrb.ClassOf(a)
+	}
+	if cls != cr.cls || cls.serial != cr.serial {
+		return mrb.FuncallArgv(a, mrb.sym.cmp, []Value{b}, nil)
+	}
+	c := mrb.c
+	ci := cr.ci
+	c.ci = cr.ciIdx
+	ci.proc = cr.p
+	ci.cd = cr.cd
+	ci.pc = 1
+	ci.env = nil
+	ci.svar = svarSlot{}
+	if ci.using != nil {
+		ci.using = nil
+	}
+	if cr.base+cr.nregs > len(c.stack) {
+		c.stackGrow(cr.base + cr.nregs)
+	}
+	regs := c.stack[cr.base : cr.base+cr.nregs]
+	regs[0] = a
+	regs[1] = b
+	regs[2] = nilValue
+	if cr.nlocals > 3 {
+		clear(regs[3:cr.nlocals])
+	}
+	v := mrb.vmExecLoop(false)
+	mrb.c.ci = cr.savedCI
+	if mrb.exc != nil {
+		return nilValue, mrb.takeError()
+	}
+	return v, nil
+}
+
 func (mrb *MrbState) YieldArgv(blk Value, args []Value) (Value, error) {
 	return mrb.Yield(blk, args...)
 }

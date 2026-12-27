@@ -421,13 +421,13 @@ func (mrb *MrbState) initNumeric() {
 		}
 		return mrb.floatMod(self.Float(), y)
 	}, ArgsReq(1))
-	mrb.DefineMethodV(fc, "**", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(fc, mrb.Intern("**"), Method{Func: func(mrb *MrbState, self Value) Value {
 		y, err := mrb.floatArg(mrb.GetArgsFirst())
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
 		return mrb.floatPow(self.Float(), y)
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodFloatPow, flags: methodFlagLeaf})
 	mrb.DefineMethodV(fc, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		return BoolValue(o.IsFloat() && o.Float() == self.Float())

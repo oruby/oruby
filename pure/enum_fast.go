@@ -900,8 +900,39 @@ func (mrb *MrbState) initEnumFast() {
 				return nilValue, false
 			}
 			if self.Type() == MrbTTArray && mrb.ClassOf(self) == mrb.arrayClass {
-				if v, ok := mrb.aryExtremeFast(self.ary().a, op == OpLT); ok {
+				a := self.ary().a
+				if v, ok := mrb.aryExtremeFast(a, op == OpLT); ok {
 					return v, true
+				}
+				if len(a) > 1 {
+					if cr, ok := mrb.newCmpRunner(a[0]); ok {
+						best := a[0]
+						if err := cr.run(func() error {
+							for i := 1; i < len(a); i++ {
+								r, err := cr.cmp(a[i], best)
+								if err != nil {
+									return err
+								}
+								if r.IsNil() {
+									return mrb.enumCmpFailed(a[i], best)
+								}
+								if r.IsInt() {
+									n := r.Int()
+									if (op == OpLT && n < 0) || (op == OpGT && n > 0) {
+										best = a[i]
+									}
+								} else if better, err := mrb.enumSign(r, op); err != nil {
+									return err
+								} else if better {
+									best = a[i]
+								}
+							}
+							return nil
+						}); err != nil {
+							return mrb.raised(err)
+						}
+						return best, true
+					}
 				}
 			}
 			c := mrb.newEnumCmp()

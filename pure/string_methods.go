@@ -2735,6 +2735,57 @@ func (mrb *MrbState) strCheckValid(self Value, args []Value) error {
 
 func strSqueeze(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
+	s := self.str()
+	if strPlain7(s) {
+		b := s.b
+		if len(args) == 0 {
+			var out []byte
+			for i := 1; i < len(b); i++ {
+				if b[i] == b[i-1] {
+					if out == nil {
+						out = make([]byte, i, len(b))
+						copy(out, b[:i])
+					}
+				} else if out != nil {
+					out = append(out, b[i])
+				}
+			}
+			if out == nil {
+				return mrb.strDerive(self, b)
+			}
+			return mrb.strDerive(self, out)
+		}
+		if len(args) == 1 && args[0].Type() == MrbTTString && strPlain7(args[0].str()) {
+			sb := args[0].str().b
+			simple := true
+			var mask [2]uint64
+			for _, c := range sb {
+				if c == '^' || c == '-' || c == '\\' {
+					simple = false
+					break
+				}
+				mask[c>>6] |= 1 << (c & 63)
+			}
+			if simple {
+				var out []byte
+				for i := 1; i < len(b); i++ {
+					c := b[i]
+					if c == b[i-1] && c < 128 && (mask[c>>6]&(1<<(c&63))) != 0 {
+						if out == nil {
+							out = make([]byte, i, len(b))
+							copy(out, b[:i])
+						}
+					} else if out != nil {
+						out = append(out, c)
+					}
+				}
+				if out == nil {
+					return mrb.strDerive(self, b)
+				}
+				return mrb.strDerive(self, out)
+			}
+		}
+	}
 	if err := mrb.strCheckValid(self, args); err != nil {
 		return mrb.RaiseError(err)
 	}

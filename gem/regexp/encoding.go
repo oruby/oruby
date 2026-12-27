@@ -313,9 +313,7 @@ func regexQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if arg.Type() == rt.MrbTTString && !rt.StrBinary(arg) {
 		s := rstrRO(arg)
 		if isASCII(s) {
-			res := mrb.StrNew(QuoteMeta(s))
-			forceEncoding(mrb, res.Value(), "US-ASCII")
-			return res
+			return mrb.StrNewUSASCII(QuoteMeta(s))
 		}
 	}
 	var s string

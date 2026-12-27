@@ -144,6 +144,7 @@ const (
 	methodObjInstanceOf             // Kernel#instance_of?
 	methodKernelArray               // Kernel#Array (fast when arg is already Array)
 	methodKernelHash                // Kernel#Hash (fast when arg is already Hash)
+	methodFloatPow                  // Float#**
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -158,7 +159,7 @@ func (m Method) frameless() bool {
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodHashDig, methodAryMin, methodAryMax, methodIntAnd, methodIntOr, methodIntXor, methodRangeMin, methodIntTimes, methodAryEach, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
 		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash, methodObjCaseEq, methodObjNotEqual,
-		methodArySize, methodHashSize, methodObjInstanceOf, methodKernelArray, methodKernelHash:
+		methodArySize, methodHashSize, methodObjInstanceOf, methodKernelArray, methodKernelHash, methodFloatPow:
 		return true
 	}
 	return false

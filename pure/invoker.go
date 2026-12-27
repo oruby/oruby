@@ -4,6 +4,8 @@
 
 package pure
 
+import "math"
+
 // invoker runs the method a call site has cached, for a receiver whose
 // class matched the cache. It takes the place of vmSendFrom and returns the
 // same loop status.
@@ -995,6 +997,14 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 	case methodKernelHash:
 		if site.argc == 1 && regs[ra+1].Type() == MrbTTHash {
 			return regs[ra+1], true
+		}
+	case methodFloatPow:
+		arg := regs[ra+1]
+		if recv.IsFloat() && (arg.IsFloat() || arg.IsInt()) {
+			x, y := recv.Float(), arg.Float()
+			if x >= 0 || y == math.Trunc(y) || math.IsNaN(y) || math.IsInf(x, 0) {
+				return FloatValue(math.Pow(x, y)), true
+			}
 		}
 	}
 	c := mrb.c

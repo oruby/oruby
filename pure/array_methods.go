@@ -2089,6 +2089,51 @@ func (mrb *MrbState) arySortSlice(out []Value, blk Value) error {
 		return nil
 	}
 	var ferr error
+	if blk.IsNil() && len(out) > 1 {
+		if cr, ok := mrb.newCmpRunner(out[0]); ok {
+			err := cr.run(func() error {
+				slices.SortStableFunc(out, func(a, b Value) int {
+					if ferr != nil {
+						return 0
+					}
+					r, e := cr.cmp(a, b)
+					if e != nil {
+						ferr = e
+						return 0
+					}
+					if r.IsNil() {
+						ferr = mrb.enumCmpFailed(a, b)
+						return 0
+					}
+					if r.IsInt() {
+						n := r.Int()
+						if n < 0 {
+							return -1
+						}
+						if n > 0 {
+							return 1
+						}
+						return 0
+					}
+					if lt, e := mrb.enumSign(r, OpLT); e != nil {
+						ferr = e
+						return 0
+					} else if lt {
+						return -1
+					}
+					if gt, e := mrb.enumSign(r, OpGT); e != nil {
+						ferr = e
+						return 0
+					} else if gt {
+						return 1
+					}
+					return 0
+				})
+				return ferr
+			})
+			return err
+		}
+	}
 	if !blk.IsNil() {
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			err := br.run(func() error {

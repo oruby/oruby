@@ -736,13 +736,17 @@ func makeReplacer(mrb *rt.MrbState, self, replace, block, selfEnc rt.Value) (rep
 				return "", rt.Nil, ret
 			}
 			// MRI's str_mod_check: the block may not resize self
-			if mrb.Call(self, "bytesize").Int() != size {
+			if int64(len(rstrRO(self))) != int64(size) {
 				return "", rt.Nil, mrb.ERuntimeError().Raisef("string modified")
 			}
 			if ret.Type() != rt.MrbTTString {
 				ret = mrb.Call(ret, "to_s")
 			}
-			str := mrb.String(ret)
+			str := rstrRO(ret)
+			if isASCII(str) && !rt.StrBinary(ret.Value()) {
+				return str, selfEnc, nil
+			}
+			str = mrb.String(ret)
 			return str, valueEnc(mrb, ret, str), nil
 		}, nil
 	case replace.Type() == rt.MrbTTHash:
@@ -949,6 +953,32 @@ func doSubst(mrb *rt.MrbState, self rt.Value, all bool, name string) (rt.MrbValu
 }
 
 func stringSub(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
+	args, block := mrb.GetArgsWithIterBlock()
+	if block.IsNil() && args.Len() == 2 && self.Type() == rt.MrbTTString {
+		patV, replV := args.Item(0), args.Item(1)
+		if patV.Type() == rt.MrbTTString && replV.Type() == rt.MrbTTString &&
+			!rt.StrBinary(self) && !rt.StrBinary(patV) && !rt.StrBinary(replV) {
+			s, pat, repl := rstrRO(self), rstrRO(patV), rstrRO(replV)
+			if isASCII(s) && isASCII(pat) && isASCII(repl) && strings.IndexByte(repl, '\\') < 0 {
+				idx := strings.Index(s, pat)
+				if idx < 0 {
+					setLastMatch(mrb, mrb.NilValue())
+					return mrb.StrNew(s)
+				}
+				if re := getRegexp(mrb, patV); re != nil {
+					data := NewMatchData(re, s, []int{idx, idx + len(pat)}, 0)
+					data.enc = "UTF-8"
+					md := mrb.DataWrapInterface(mrb.ClassGetID(mrb.Intern("MatchData")), data).Value()
+					setLastMatch(mrb, md)
+					buf := make([]byte, 0, len(s)-len(pat)+len(repl))
+					buf = append(buf, s[:idx]...)
+					buf = append(buf, repl...)
+					buf = append(buf, s[idx+len(pat):]...)
+					return mrb.StrNew(string(buf))
+				}
+			}
+		}
+	}
 	res, _ := doSubst(mrb, self, false, "sub")
 	return res
 }
@@ -1255,8 +1285,44 @@ func stringByterindex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.MrbValue {
 	args := mrb.GetArgs()
 	arg := args.Item(0)
+	if arg.Type() != rt.MrbTTCData {
+		if arg.Type() == rt.MrbTTString && self.Type() == rt.MrbTTString {
+			s, sub := rstrRO(self), rstrRO(arg)
+			if isASCII(s) && isASCII(sub) && (args.Len() == 1 || args.Item(1).Type() == rt.MrbTTFixnum) {
+				off := len(s)
+				if args.Len() > 1 {
+					off = int(args.Item(1).Int())
+					if off < 0 {
+						off += len(s)
+					}
+					if off < 0 {
+						return mrb.NilValue()
+					}
+					if off > len(s) {
+						off = len(s)
+					}
+				}
+				if len(sub) == 0 {
+					return rt.MrbFixnumValue(off)
+				}
+				end := off + len(sub)
+				if end > len(s) {
+					end = len(s)
+				}
+				idx := strings.LastIndex(s[:end], sub)
+				if idx < 0 || idx > off {
+					return mrb.NilValue()
+				}
+				return rt.MrbFixnumValue(idx)
+			}
+		}
+		if args.Len() > 1 {
+			return mrb.Call(self, old, arg, args.Item(1))
+		}
+		return mrb.Call(self, old, arg)
+	}
 	re, ok := mrb.Data(arg).(*Regexp)
-	if arg.Type() != rt.MrbTTCData || !ok {
+	if !ok {
 		if args.Len() > 1 {
 			return mrb.Call(self, old, arg, args.Item(1))
 		}
