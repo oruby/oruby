@@ -1131,6 +1131,29 @@ func (mrb *MrbState) initEnumFast() {
 		}
 		a := self.ary()
 		n := len(a.a)
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			res := nilValue
+			if err := br.run(func() error {
+				for i := 0; i < n; i++ {
+					e := nilValue
+					if i < len(a.a) {
+						e = a.a[i]
+					}
+					v, err := br.call1(e)
+					if err != nil {
+						return err
+					}
+					if v.Truthy() {
+						res = e
+						return nil
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.raised(err)
+			}
+			return res, true
+		}
 		for i := 0; i < n; i++ {
 			e := nilValue
 			if i < len(a.a) {
@@ -1153,15 +1176,39 @@ func (mrb *MrbState) initEnumFast() {
 			if !isBlk(blk) || len(args) > 0 || !mrb.builtinEach(self, mrb.hashClass) {
 				return nilValue, false
 			}
+			h := self.hash()
 			out := mrb.HashNew()
-			if self.hash().kind == hashIdent {
+			if h.kind == hashIdent {
 				out.hash().kind = hashIdent
 			}
 			oh := out.hash()
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				h.iter++
+				defer func() { h.iter-- }()
+				if err := br.run(func() error {
+					for i := int(h.head); i < len(h.ents); i++ {
+						e := h.ents[i]
+						if e.k.IsUndef() {
+							continue
+						}
+						r, err := br.call2(e.k, e.v)
+						if err != nil {
+							return err
+						}
+						if r.Truthy() == keep {
+							oh.set(mrb, e.k, e.v)
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.raised(err)
+				}
+				return out, true
+			}
 			var err error
 			// key and value as two values, whatever the block takes (a
 			// |pair| block gets the key), as rb_yield_values(2)
-			self.hash().each(func(k, v Value) bool {
+			h.each(func(k, v Value) bool {
 				var r Value
 				if r, err = mrb.Yield(blk, k, v); err != nil {
 					return false
@@ -1238,6 +1285,19 @@ func (mrb *MrbState) initEnumFast() {
 			})
 			snap := mrb.enumKeeper().keep(mrb.aryValue(out))
 			a := snap.ary()
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				if err := br.run(func() error {
+					for i := 0; i < len(a.a); i++ {
+						if _, err := br.call1(a.a[i]); err != nil {
+							return err
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.raised(err)
+				}
+				return self, true
+			}
 			var one [1]Value
 			for i := 0; i < len(a.a); i++ {
 				one[0] = a.a[i]

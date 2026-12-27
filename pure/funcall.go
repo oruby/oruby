@@ -267,8 +267,9 @@ func (mrb *MrbState) yield2(blk Value, a, b Value) (Value, error) {
 	return mrb.yieldProc(blk.proc(), buf[:])
 }
 
-// blockRunner caches decoded bytecode metadata and wraps an iterator loop in a
-// single defer/recover, avoiding per-iteration CallProcKw/vmExec overhead.
+// blockRunner caches decoded bytecode metadata and reuses a single CallInfo
+// frame across an iterator loop under one defer/recover, avoiding per-iteration
+// CallProcKw/vmExec/cipush overhead.
 type blockRunner struct {
 	mrb     *MrbState
 	p       *RProc
@@ -280,6 +281,11 @@ type blockRunner struct {
 	nregs   int
 	nlocals int
 	strict  bool
+	// set by run() for frame reuse
+	savedCI int
+	ciIdx   int
+	base    int
+	ci      *CallInfo
 }
 
 func (mrb *MrbState) newBlockRunner(blk Value) (blockRunner, bool) {
@@ -319,12 +325,55 @@ func (mrb *MrbState) newBlockRunner(blk Value) (blockRunner, bool) {
 
 func (br *blockRunner) run(fn func() error) (err error) {
 	mrb := br.mrb
+	c := mrb.c
 	savedFL := mrb.fl
-	savedCI := mrb.c.ci
+	savedCI := c.ci
+	br.savedCI = savedCI
+	br.ciIdx = savedCI + 1
+	if br.ciIdx >= len(c.cis) {
+		if len(c.cis) >= maxCallDepth {
+			mrb.exc = mrb.newExc(mrb.makeSysStackError(), "stack level too deep").basic()
+			return mrb.takeError()
+		}
+		n := len(c.cis)
+		c.cis = append(c.cis, make([]*CallInfo, n)...)
+		for i := n; i < len(c.cis); i++ {
+			c.cis[i] = &CallInfo{}
+		}
+	}
+	cur := c.cis[savedCI]
+	br.base = cur.base + frameTop(cur)
+	ci := c.cis[br.ciIdx]
+	br.ci = ci
+	if len(ci.kwbuf) != 0 {
+		clear(ci.kwbuf)
+		ci.kwbuf = ci.kwbuf[:0]
+	}
+	ci.kw = false
+	ci.kwFresh = false
+	ci.nkw = 0
+	ci.cci = cinfoDirect
+	ci.vis = 0
+	ci.mid = br.mid
+	ci.blk = nil
+	ci.lazyP = nil
+	ci.base = br.base
+	ci.tc = br.tc
+	ci.acc = frameTop(cur)
+	if ci.using != nil {
+		ci.using = nil
+	}
+	if br.base+br.nregs > len(c.stack) {
+		c.stackGrow(br.base + br.nregs)
+	}
 	defer func() {
+		if br.ci != nil {
+			br.ci.proc = nil
+			br.ci.env = nil
+		}
+		mrb.c.ci = savedCI
 		if r := recover(); r != nil {
 			mrb.fl = savedFL
-			mrb.c.ci = savedCI
 			if re, ok := r.(*RubyError); ok {
 				mrb.exc = re.exc
 			} else {
@@ -345,29 +394,37 @@ func (br *blockRunner) call1(arg Value) (Value, error) {
 	}
 	mrb := br.mrb
 	c := mrb.c
-	saved := c.ci
-	cur := c.cis[saved]
-	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, br.tc, br.p, nil, br.mid, 1)
-	if !ok {
-		c.ci = saved
-		return nilValue, mrb.takeError()
+	ci := br.ci
+	c.ci = br.ciIdx
+	ci.proc = br.p
+	ci.cd = br.cd
+	ci.pc = 1
+	ci.env = nil
+	ci.svar = svarSlot{}
+	if ci.using != nil {
+		ci.using = nil
 	}
-	c.stackExtend(ci.base, br.nregs)
-	regs := c.stack[ci.base : ci.base+br.nregs]
+	if br.base+br.nregs > len(c.stack) {
+		c.stackGrow(br.base + br.nregs)
+	}
+	regs := c.stack[br.base : br.base+br.nregs]
 	regs[0] = br.self
-	regs[1] = arg
-	if br.m1 == 0 {
+	switch br.m1 {
+	case 0:
 		regs[1] = nilValue
 		if br.nlocals > 2 {
 			clear(regs[2:br.nlocals])
 		}
 		ci.n = 0
-	} else if br.m1 == 1 {
+	case 1:
+		regs[1] = arg
 		regs[2] = nilValue
 		if br.nlocals > 3 {
 			clear(regs[3:br.nlocals])
 		}
-	} else {
+		ci.n = 1
+	default:
+		regs[1] = arg
 		regs[2] = nilValue
 		regs[3] = nilValue
 		if br.nlocals > 4 {
@@ -375,10 +432,8 @@ func (br *blockRunner) call1(arg Value) (Value, error) {
 		}
 		ci.n = 2
 	}
-	ci.cd = br.cd
-	ci.pc = 1
 	v := mrb.vmExecLoop(false)
-	mrb.c.ci = saved
+	mrb.c.ci = br.savedCI
 	if mrb.exc != nil {
 		return nilValue, mrb.takeError()
 	}
@@ -391,15 +446,20 @@ func (br *blockRunner) call2(a, b Value) (Value, error) {
 	}
 	mrb := br.mrb
 	c := mrb.c
-	saved := c.ci
-	cur := c.cis[saved]
-	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, br.tc, br.p, nil, br.mid, 2)
-	if !ok {
-		c.ci = saved
-		return nilValue, mrb.takeError()
+	ci := br.ci
+	c.ci = br.ciIdx
+	ci.proc = br.p
+	ci.cd = br.cd
+	ci.pc = 1
+	ci.env = nil
+	ci.svar = svarSlot{}
+	if ci.using != nil {
+		ci.using = nil
 	}
-	c.stackExtend(ci.base, br.nregs)
-	regs := c.stack[ci.base : ci.base+br.nregs]
+	if br.base+br.nregs > len(c.stack) {
+		c.stackGrow(br.base + br.nregs)
+	}
+	regs := c.stack[br.base : br.base+br.nregs]
 	regs[0] = br.self
 	switch br.m1 {
 	case 0:
@@ -422,11 +482,10 @@ func (br *blockRunner) call2(a, b Value) (Value, error) {
 		if br.nlocals > 4 {
 			clear(regs[4:br.nlocals])
 		}
+		ci.n = 2
 	}
-	ci.cd = br.cd
-	ci.pc = 1
 	v := mrb.vmExecLoop(false)
-	mrb.c.ci = saved
+	mrb.c.ci = br.savedCI
 	if mrb.exc != nil {
 		return nilValue, mrb.takeError()
 	}

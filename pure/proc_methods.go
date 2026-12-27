@@ -92,10 +92,10 @@ func (mrb *MrbState) initProc() {
 		}
 		return v
 	}
-	mrb.DefineMethodV(pc, "call", call, ArgsAny())
-	mrb.DefineMethodV(pc, "[]", call, ArgsAny())
-	mrb.DefineMethodV(pc, "yield", call, ArgsAny())
-	mrb.DefineMethodV(pc, "===", call, ArgsAny())
+	mrb.DefineMethodRaw(pc, mrb.Intern("call"), Method{Func: call, Aspec: ArgsAny(), special: methodProcCall})
+	mrb.DefineMethodRaw(pc, mrb.Intern("[]"), Method{Func: call, Aspec: ArgsAny(), special: methodProcCall})
+	mrb.DefineMethodRaw(pc, mrb.Intern("yield"), Method{Func: call, Aspec: ArgsAny(), special: methodProcCall})
+	mrb.DefineMethodRaw(pc, mrb.Intern("==="), Method{Func: call, Aspec: ArgsAny(), special: methodProcCall})
 	mrb.DefineMethodV(pc, "to_proc", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	// Proc#binding: the binding where the block was made (Kernel#binding of
 	// that frame), so eval(code, blk.binding) sees its locals and self

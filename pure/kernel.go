@@ -104,7 +104,7 @@ func (mrb *MrbState) initKernel() {
 	}
 	mrb.DefineMethodV(k, "yield_self", kernelYieldSelf, ArgsNone())
 	mrb.DefineMethodV(k, "then", kernelYieldSelf, ArgsNone())
-	mrb.DefineModuleFunctionV(k, "Array", func(mrb *MrbState, _ Value) Value {
+	kernelArrayFn := func(mrb *MrbState, _ Value) Value {
 		v := mrb.GetArgsFirst()
 		if v.IsNil() {
 			return mrb.AryNew()
@@ -135,8 +135,11 @@ func (mrb *MrbState) initKernel() {
 			}
 		}
 		return mrb.aryValue([]Value{v})
-	}, ArgsReq(1))
-	mrb.DefineModuleFunctionV(k, "Hash", func(mrb *MrbState, _ Value) Value {
+	}
+	arraySym := mrb.Intern("Array")
+	mrb.DefineMethodRaw(mrb.singletonClassOf(&k.RBasic), arraySym, Method{Func: kernelArrayFn, Aspec: ArgsReq(1), special: methodKernelArray})
+	mrb.DefineMethodRaw(k, arraySym, Method{Func: kernelArrayFn, Aspec: ArgsReq(1), Vis: VisPrivate, special: methodKernelArray})
+	kernelHashFn := func(mrb *MrbState, _ Value) Value {
 		v := mrb.GetArgsFirst()
 		if v.IsNil() || (v.Type() == MrbTTArray && len(v.ary().a) == 0) {
 			return mrb.HashNew()
@@ -153,7 +156,10 @@ func (mrb *MrbState) initKernel() {
 			}
 		}
 		return mrb.Raisef(mrb.typeError, "can't convert %s into Hash", mrb.typeNameForError(v))
-	}, ArgsReq(1))
+	}
+	hashSym := mrb.Intern("Hash")
+	mrb.DefineMethodRaw(mrb.singletonClassOf(&k.RBasic), hashSym, Method{Func: kernelHashFn, Aspec: ArgsReq(1), special: methodKernelHash})
+	mrb.DefineMethodRaw(k, hashSym, Method{Func: kernelHashFn, Aspec: ArgsReq(1), Vis: VisPrivate, special: methodKernelHash})
 	mrb.DefineModuleFunctionV(k, "Integer", func(mrb *MrbState, _ Value) Value {
 		args := mrb.GetArgs()
 		exc, ok := mrb.parseExceptionKw(&args)

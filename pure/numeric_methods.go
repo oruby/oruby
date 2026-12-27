@@ -126,6 +126,9 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodRaw(fc, mrb.Intern("<=>"), Method{Func: cmp, Aspec: ArgsReq(1), special: methodBuiltinCmp})
 	mrb.DefineMethodV(ic, "eql?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
+		if self.IsInt() && o.IsInt() {
+			return BoolValue(self == o)
+		}
 		if !o.IsInt() && o.Type() != MrbTTBigInt {
 			return falseValue
 		}
@@ -145,6 +148,9 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(ic, "to_i", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(ic, "to_int", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(ic, "to_f", func(mrb *MrbState, self Value) Value {
+		if self.IsInt() {
+			return FloatValue(float64(self.Int()))
+		}
 		f, _ := new(big.Float).SetInt(toBig(self)).Float64()
 		return FloatValue(f)
 	}, ArgsNone())
@@ -197,6 +203,19 @@ func (mrb *MrbState) initNumeric() {
 		if !ok {
 			return nilValue
 		}
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := self.Int(); i <= to; i++ {
+					if _, err := br.call1(IntValue(i)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
 		for i := self.Int(); i <= to; i++ {
 			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
 				return mrb.RaiseError(err)
@@ -218,6 +237,19 @@ func (mrb *MrbState) initNumeric() {
 		if !ok {
 			return nilValue
 		}
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := self.Int(); i >= to; i-- {
+					if _, err := br.call1(IntValue(i)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
 		for i := self.Int(); i >= to; i-- {
 			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
 				return mrb.RaiseError(err)
@@ -227,8 +259,18 @@ func (mrb *MrbState) initNumeric() {
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ic, "succ", func(mrb *MrbState, self Value) Value { return mrb.numArith(OpADD, self, IntValue(1)) }, ArgsNone())
 	mrb.DefineMethodV(ic, "pred", func(mrb *MrbState, self Value) Value { return mrb.numArith(OpSUB, self, IntValue(1)) }, ArgsNone())
-	mrb.DefineMethodV(ic, "even?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 0) }, ArgsNone())
-	mrb.DefineMethodV(ic, "odd?", func(mrb *MrbState, self Value) Value { return BoolValue(toBig(self).Bit(0) == 1) }, ArgsNone())
+	mrb.DefineMethodV(ic, "even?", func(mrb *MrbState, self Value) Value {
+		if self.IsInt() {
+			return BoolValue(self.Int()&1 == 0)
+		}
+		return BoolValue(toBig(self).Bit(0) == 0)
+	}, ArgsNone())
+	mrb.DefineMethodV(ic, "odd?", func(mrb *MrbState, self Value) Value {
+		if self.IsInt() {
+			return BoolValue(self.Int()&1 != 0)
+		}
+		return BoolValue(toBig(self).Bit(0) == 1)
+	}, ArgsNone())
 	// the sign of a Fixnum or a Bignum (a Bignum is never zero)
 	intSign := func(v Value) int {
 		if v.IsInt() {
@@ -252,6 +294,13 @@ func (mrb *MrbState) initNumeric() {
 	mrb.DefineMethodV(fc, "positive?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsFloat() && self.Float() > 0) }, ArgsNone())
 	mrb.DefineMethodV(fc, "negative?", func(mrb *MrbState, self Value) Value { return BoolValue(self.IsFloat() && self.Float() < 0) }, ArgsNone())
 	mrb.DefineMethodV(ic, "abs", func(mrb *MrbState, self Value) Value {
+		if self.IsInt() {
+			n := self.Int()
+			if n < 0 {
+				n = -n
+			}
+			return mrb.IntValue(n)
+		}
 		return mrb.bigValue(new(big.Int).Abs(toBig(self)))
 	}, ArgsNone())
 	mrb.DefineMethodV(ic, "round", func(mrb *MrbState, self Value) Value { return intRound(mrb, self, 0) }, ArgsOpt(1)|ArgsKey(1, false))

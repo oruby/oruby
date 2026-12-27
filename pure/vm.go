@@ -574,67 +574,136 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				// The fast paths below hold what the site cached without a
 				// refinement scope; a `using` later in this frame, or a
 				// refined block, must look the method up again (vmSend).
-				unrefined := fs.ci.using == nil && fs.ci.proc.refinements == nil
-				// a cached Go method that runs frameless: call it here
-				// (invokeGo without the status trip)
-				if site.inlineGo && unrefined {
-					if res, hit := mrb.callGoSite(site, fs.regs, ra); hit {
-						if callProfEnabled {
-							mrb.callProfCount(site.cls, site.mid)
-						}
-						if mrb.exc != nil {
-							goto raise
-						}
-						fs.regs = fs.c.stack[fs.ci.base:] // the method may have run Ruby code
-						fs.regs[ra] = res
-						mrb.gcArena = mrb.gcArena[:vmArena]
-						pc++
-						continue
-					}
-				}
-				// a cached bytecode method: push its frame and continue in it
-				// here (invokeIrep without the call and the status trip)
-				if site.inlineIrep && unrefined && fs.c.ci+1 < len(fs.c.cis) {
-					cls := mrb.classOfFast(fs.regs[ra])
-					if site.cls == cls && site.serial == cls.serial {
-						if callProfEnabled {
-							mrb.callProfCount(cls, site.mid)
-						}
-						if rbProfEnabled {
-							rbProfPoll(mrb)
-						}
-						argc := int(site.argc)
-						fs.regs[ra+argc+1] = nilValue // no block
-						p := site.m.Proc
-						base := fs.ci.base + ra
-						fs.c.ci++
-						fs.ci = fs.c.cis[fs.c.ci]
-						*fs.ci = CallInfo{
-							n:     uint8(argc),
-							kwbuf: fs.ci.kwbuf[:0],
-							mid:   site.name(),
-							proc:  p,
-							base:  base,
-							tc:    site.owner,
-							acc:   ra,
-						}
-						fs.irep = p.irep
-						fs.cd = site.cd
-						fs.ci.cd = fs.cd
-						n := int(fs.irep.Nregs)
-						if n < 4 {
-							n = 4
-						}
-						fs.c.stackExtend(base, n)
-						fs.regs = fs.c.stack[base:]
-						if site.skipEnter && p.snapshot == nil {
-							if pos := argc + 2; int(fs.irep.Nlocals) > pos {
-								clear(fs.regs[pos:fs.irep.Nlocals])
+				unrefined := !mrb.hasRefinements || (fs.ci.using == nil && fs.ci.proc.refinements == nil)
+				if site.inlineKind != inlineNone && unrefined {
+					switch site.inlineKind {
+					case inlineIrep:
+						// a cached bytecode method: push its frame and continue in it
+						// here (invokeIrep without the call and the status trip)
+						if fs.c.ci+1 < len(fs.c.cis) {
+							recv := fs.regs[ra]
+							cls := mrb.classOfInline(recv)
+							if cls == nil {
+								cls = mrb.ClassOf(recv)
 							}
-							fs.ci.pc = 1
+							if site.cls == cls && site.serial == cls.serial {
+								if callProfEnabled {
+									mrb.callProfCount(cls, site.mid)
+								}
+								if rbProfEnabled {
+									rbProfPoll(mrb)
+								}
+								argc := int(site.argc)
+								fs.regs[ra+argc+1] = nilValue // no block
+								p := site.m.Proc
+								base := fs.ci.base + ra
+								fs.c.ci++
+								ci := fs.c.cis[fs.c.ci]
+								fs.ci = ci
+								ci.n = uint8(argc)
+								ci.kw = false
+								ci.kwFresh = false
+								ci.nkw = 0
+								if len(ci.kwbuf) != 0 {
+									clear(ci.kwbuf)
+									ci.kwbuf = ci.kwbuf[:0]
+								}
+								ci.cci = cinfoNone
+								ci.vis = 0
+								ci.mid = site.name()
+								ci.proc = p
+								ci.cd = site.cd
+								ci.blk = nil
+								ci.lazyP = nil
+								ci.base = base
+								ci.pc = 0
+								ci.env = nil
+								ci.tc = site.owner
+								ci.acc = ra
+								ci.svar = svarSlot{}
+								if ci.using != nil {
+									ci.using = nil
+								}
+								fs.irep = p.irep
+								fs.cd = site.cd
+								n := int(fs.irep.Nregs)
+								if n < 4 {
+									n = 4
+								}
+								if base+n > len(fs.c.stack) {
+									fs.c.stackGrow(base + n)
+								}
+								fs.regs = fs.c.stack[base:]
+								if site.skipEnter && p.snapshot == nil {
+									if pos := argc + 2; int(fs.irep.Nlocals) > pos {
+										clear(fs.regs[pos:fs.irep.Nlocals])
+									}
+									ci.pc = 1
+								}
+								pc = ci.pc
+								continue
+							}
 						}
-						pc = fs.ci.pc
-						continue
+					case inlineGoNoFL:
+						recv := fs.regs[ra]
+						cls := mrb.classOfInline(recv)
+						if cls == nil {
+							cls = mrb.ClassOf(recv)
+						}
+						if site.cls == cls && site.serial == cls.serial {
+							if callProfEnabled {
+								mrb.callProfCount(cls, site.mid)
+							}
+							res := mrb.callGoFrameless(site.m.Func, recv, site.mid)
+							if mrb.exc != nil {
+								goto raise
+							}
+							if !site.leaf {
+								fs.regs = fs.c.stack[fs.ci.base:]
+							}
+							fs.regs[ra] = res
+							if len(mrb.gcArena) != vmArena {
+								mrb.gcArena = mrb.gcArena[:vmArena]
+							}
+							pc++
+							continue
+						}
+					case inlineGoPlain:
+						if res, hit := mrb.callGoPlain(site, fs.regs, ra); hit {
+							if callProfEnabled {
+								mrb.callProfCount(site.cls, site.mid)
+							}
+							if mrb.exc != nil {
+								goto raise
+							}
+							if !site.leaf {
+								fs.regs = fs.c.stack[fs.ci.base:]
+							}
+							fs.regs[ra] = res
+							if len(mrb.gcArena) != vmArena {
+								mrb.gcArena = mrb.gcArena[:vmArena]
+							}
+							pc++
+							continue
+						}
+					case inlineGoSpecial:
+						if res, hit := mrb.callGoSpecial(site, fs.regs, ra); hit {
+							if callProfEnabled {
+								mrb.callProfCount(site.cls, site.mid)
+							}
+							if mrb.exc != nil {
+								goto raise
+							}
+							if !site.leaf {
+								fs.regs = fs.c.stack[fs.ci.base:]
+							}
+							fs.regs[ra] = res
+							if len(mrb.gcArena) != vmArena {
+								mrb.gcArena = mrb.gcArena[:vmArena]
+							}
+							pc++
+							continue
+						}
 					}
 				}
 				st = mrb.vmSend(kind, ra, fs.irep.Syms[b], cc, false, site)
@@ -650,9 +719,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				site := &fs.cd.sites[in.x()]
 				// Option C: VM-inline Integer#times and Array#each at OpSENDB
 				// when called with 0 args and a simple bytecode block.
-				if site.argc == 0 && fs.ci.using == nil && fs.ci.proc.refinements == nil {
+				if site.argc == 0 && (!mrb.hasRefinements || (fs.ci.using == nil && fs.ci.proc.refinements == nil)) {
 					recv := fs.regs[ra]
-					cls := mrb.classOfFast(recv)
+					cls := mrb.classOfInline(recv)
+					if cls == nil {
+						cls = mrb.ClassOf(recv)
+					}
 					if site.cls == cls && site.serial == cls.serial {
 						if bv := fs.regs[ra+1]; bv.Type() == MrbTTProc {
 							switch site.m.special {
@@ -716,8 +788,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				}
 				// a cached bytecode method with a block operand (invokeIrepBlock):
 				// push its frame and continue in it here
-				if site.inlineIrep && fs.c.ci+1 < len(fs.c.cis) && fs.ci.using == nil && fs.ci.proc.refinements == nil {
-					cls := mrb.classOfFast(fs.regs[ra])
+				if site.inlineKind == inlineIrep && fs.c.ci+1 < len(fs.c.cis) && (!mrb.hasRefinements || (fs.ci.using == nil && fs.ci.proc.refinements == nil)) {
+					recv := fs.regs[ra]
+					cls := mrb.classOfInline(recv)
+					if cls == nil {
+						cls = mrb.ClassOf(recv)
+					}
 					argc := int(site.argc)
 					bv := fs.regs[ra+argc+1]
 					if site.cls == cls && site.serial == cls.serial && (bv == nilValue || bv.Type() == MrbTTProc) {
@@ -734,33 +810,49 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						p := site.m.Proc
 						base := fs.ci.base + ra
 						fs.c.ci++
-						fs.ci = fs.c.cis[fs.c.ci]
-						*fs.ci = CallInfo{
-							n:     uint8(argc),
-							kwbuf: fs.ci.kwbuf[:0],
-							mid:   site.name(),
-							proc:  p,
-							blk:   blk,
-							base:  base,
-							tc:    site.owner,
-							acc:   ra,
+						ci := fs.c.cis[fs.c.ci]
+						fs.ci = ci
+						ci.n = uint8(argc)
+						ci.kw = false
+						ci.kwFresh = false
+						ci.nkw = 0
+						if len(ci.kwbuf) != 0 {
+							clear(ci.kwbuf)
+							ci.kwbuf = ci.kwbuf[:0]
+						}
+						ci.cci = cinfoNone
+						ci.vis = 0
+						ci.mid = site.name()
+						ci.proc = p
+						ci.cd = site.cd
+						ci.blk = blk
+						ci.lazyP = nil
+						ci.base = base
+						ci.pc = 0
+						ci.env = nil
+						ci.tc = site.owner
+						ci.acc = ra
+						ci.svar = svarSlot{}
+						if ci.using != nil {
+							ci.using = nil
 						}
 						fs.irep = p.irep
 						fs.cd = site.cd
-						fs.ci.cd = fs.cd
 						n := int(fs.irep.Nregs)
 						if n < 4 {
 							n = 4
 						}
-						fs.c.stackExtend(base, n)
+						if base+n > len(fs.c.stack) {
+							fs.c.stackGrow(base + n)
+						}
 						fs.regs = fs.c.stack[base:]
 						if site.skipEnter && p.snapshot == nil {
 							if pos := argc + 2; int(fs.irep.Nlocals) > pos {
 								clear(fs.regs[pos:fs.irep.Nlocals])
 							}
-							fs.ci.pc = 1
+							ci.pc = 1
 						}
-						pc = fs.ci.pc
+						pc = ci.pc
 						continue
 					}
 				}
@@ -932,8 +1024,12 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					fs.ci.proc = nil
 					fs.c.ci--
 					mrb.exc = nil
-					mrb.gcArena = mrb.gcArena[:vmArena]
-					mrb.GCProtect(v)
+					if len(mrb.gcArena) != vmArena {
+						mrb.gcArena = mrb.gcArena[:vmArena]
+					}
+					if v != 0 && v&7 == 0 {
+						mrb.GCProtect(v)
+					}
 					return v
 				}
 				// a plain frame (called from bytecode, nothing captured, no
@@ -1042,7 +1138,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs[ra] = v
 			case OpADD, OpSUB, OpMUL, OpDIV:
 				ra := int(in.a())
-				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					if z, ok := intAddSub(in.op(), x.Int(), y.Int()); ok {
 						fs.regs[ra] = IntValue(z)
 						break
@@ -1065,7 +1161,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				if in.op() == OpSUBI {
 					aop = OpSUB
 				}
-				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					if z, ok := intAddSub(aop, x.Int(), int64(b)); ok {
 						fs.regs[ra] = IntValue(z)
 						break
@@ -1081,6 +1177,18 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				goto status
 			case OpADDILV, OpSUBILV:
 				cc, ra := in.c(), int(in.a())
+				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+					var z int64
+					if in.op() == OpSUBILV {
+						z = x.Int() - int64(cc)
+					} else {
+						z = x.Int() + int64(cc)
+					}
+					if fitsFixnum(z) {
+						fs.regs[ra] = IntValue(z)
+						break
+					}
+				}
 				fs.ci.pc = pc + 1
 				if err := mrb.addILV(in.op() == OpSUBILV, ra, cc); err != nil {
 					mrb.exc = mrb.errExc(err)
@@ -1089,7 +1197,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 			case OpEQ, OpLT, OpLE, OpGT, OpGE:
 				ra := int(in.a())
-				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					fs.regs[ra] = BoolValue(intCompare(in.op(), x.Int(), y.Int()))
 					break
 				}
@@ -1105,7 +1213,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				ra, cop := in.cjA(), in.cjCop()
 				var v Value
 				var ok bool
-				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					v, ok = BoolValue(intCompare(cop, x.Int(), y.Int())), true
 				} else {
 					v, ok = mrb.vmFastCompare(fs.ci, cop, fs.regs[ra], fs.regs[ra+1])
@@ -1134,7 +1242,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				p0 := pc
 				ra := in.mciA()
 				src := fs.regs[in.mciB()]
-				if src.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if src.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					imm := in.mciImm()
 					r := intCompare(in.mciCop(), src.Int(), imm)
 					fs.regs[ra] = BoolValue(r)
@@ -1158,7 +1266,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				p0 := pc
 				ra := in.mcrA()
 				x, y := fs.regs[in.mcrB1()], fs.regs[in.mcrB2()]
-				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					r := intCompare(in.mcrCop(), x.Int(), y.Int())
 					fs.regs[ra] = BoolValue(r)
 					fs.regs[ra+1] = y
@@ -1180,7 +1288,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case opMoveAddImm:
 				ra := in.maiA()
 				src := fs.regs[in.maiB()]
-				if src.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if src.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					aop := OpADD
 					if in.maiSub() {
 						aop = OpSUB
@@ -1196,7 +1304,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case opMoveArith:
 				ra := in.maA()
 				x, y := fs.regs[ra-1], fs.regs[in.maB()]
-				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					aop := OpADD
 					if in.maSub() {
 						aop = OpSUB
@@ -1213,7 +1321,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case opAddILvJmp, opSubILvJmp:
 				p0 := pc
 				ra, imm := in.ailA(), in.ailImm()
-				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && len(fs.ci.refinementScope()) == 0 {
+				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
 					aop := OpADD
 					if in.op() == opSubILvJmp {
 						aop = OpSUB
@@ -1567,10 +1675,13 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				st, fs.result = mrb.vmStop()
 				goto status
 			case opWide:
-				if wst := mrb.vmExecWide(&fs, &pc); wst >= 0 {
+				newPC, wst := mrb.vmExecWide(pc)
+				if wst >= 0 {
 					st = wst
 					goto status
 				}
+				pc = newPC
+				fs.regs = fs.c.stack[fs.ci.base:]
 			default:
 				a, b, cc := in.a(), in.b(), in.c()
 				fs.ci.pc = pc + 1

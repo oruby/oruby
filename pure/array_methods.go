@@ -247,8 +247,8 @@ func (mrb *MrbState) initArray() {
 	mrb.AliasMethod(ac, mrb.Intern("prepend"), mrb.Intern("unshift"))
 	mrb.AliasMethod(ac, mrb.Intern("append"), mrb.Intern("push"))
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.ary().a))) }
-	mrb.DefineMethodV(ac, "size", size, ArgsNone())
-	mrb.DefineMethodV(ac, "length", size, ArgsNone())
+	mrb.DefineMethodRaw(ac, mrb.Intern("size"), Method{Func: size, Aspec: ArgsNone(), special: methodArySize})
+	mrb.DefineMethodRaw(ac, mrb.Intern("length"), Method{Func: size, Aspec: ArgsNone(), special: methodArySize})
 	mrb.DefineMethodRaw(ac, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(len(self.ary().a) == 0) }, Aspec: ArgsNone(), special: methodAryEmptyP})
 	mrb.DefineMethodRaw(ac, mrb.sym.aref, Method{Func: aryAref, Aspec: ArgsArg(1, 1), special: methodAryAref})
 	mrb.DefineMethodV(ac, "[]=", aryAset, ArgsArg(2, 1))
@@ -295,6 +295,23 @@ func (mrb *MrbState) initArray() {
 				return mrb.RaiseError(err)
 			}
 			return v
+		}
+		ary := self.ary()
+		if len(ary.a) == 0 {
+			return self
+		}
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := len(ary.a) - 1; i >= 0; i-- {
+					if _, err := br.call1(ary.a[i]); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
 		}
 		for i := len(self.ary().a) - 1; i >= 0; i-- {
 			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i]); !ok {
@@ -367,6 +384,20 @@ func (mrb *MrbState) initArray() {
 	}, ArgsAny())
 	mrb.DefineMethodV(ac, "each_with_index", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
+		ary := self.ary()
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := 0; i < len(ary.a); i++ {
+					if _, err := br.call2(ary.a[i], IntValue(int64(i))); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
 		for i := 0; i < len(self.ary().a); i++ {
 			if _, ok := mrb.yieldOrRaise(blk, self.ary().a[i], IntValue(int64(i))); !ok {
 				return nilValue
@@ -376,6 +407,23 @@ func (mrb *MrbState) initArray() {
 	}, ArgsNone())
 	mapf := func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
+		ary := self.ary()
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			out := make([]Value, 0, len(ary.a))
+			if err := br.run(func() error {
+				for i := 0; i < len(ary.a); i++ {
+					v, err := br.call1(ary.a[i])
+					if err != nil {
+						return err
+					}
+					out = append(out, v)
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.aryValue(out)
+		}
 		var out []Value
 		for i := 0; i < len(self.ary().a); i++ {
 			v, ok := mrb.yieldOrRaise(blk, self.ary().a[i])
@@ -393,6 +441,26 @@ func (mrb *MrbState) initArray() {
 			blk := mrb.iterBlock()
 			if blk.IsNil() {
 				return mrb.enumFor(self, map[bool]string{true: "select", false: "reject"}[keep])
+			}
+			ary := self.ary()
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				var out []Value
+				if err := br.run(func() error {
+					for i := 0; i < len(ary.a); i++ {
+						e := ary.a[i]
+						v, err := br.call1(e)
+						if err != nil {
+							return err
+						}
+						if v.Truthy() == keep {
+							out = append(out, e)
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return mrb.aryValue(out)
 			}
 			var out []Value
 			for i := 0; i < len(self.ary().a); i++ {
@@ -697,6 +765,28 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "none?", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		blk := mrb.iterBlock()
+		if len(args) == 0 && !blk.IsNil() {
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				ary := self.ary()
+				found := false
+				if err := br.run(func() error {
+					for i := 0; i < len(ary.a); i++ {
+						r, err := br.call1(ary.a[i])
+						if err != nil {
+							return err
+						}
+						if r.Truthy() {
+							found = true
+							return nil
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return BoolValue(!found)
+			}
+		}
 		for _, v := range self.ary().a {
 			var match bool
 			if len(args) > 0 {
@@ -723,6 +813,28 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "all?", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		blk := mrb.iterBlock()
+		if len(args) == 0 && !blk.IsNil() {
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				ary := self.ary()
+				all := true
+				if err := br.run(func() error {
+					for i := 0; i < len(ary.a); i++ {
+						r, err := br.call1(ary.a[i])
+						if err != nil {
+							return err
+						}
+						if !r.Truthy() {
+							all = false
+							return nil
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return BoolValue(all)
+			}
+		}
 		for _, v := range self.ary().a {
 			var match bool
 			if len(args) > 0 {
@@ -749,6 +861,28 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "any?", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		blk := mrb.iterBlock()
+		if len(args) == 0 && !blk.IsNil() {
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				ary := self.ary()
+				found := false
+				if err := br.run(func() error {
+					for i := 0; i < len(ary.a); i++ {
+						r, err := br.call1(ary.a[i])
+						if err != nil {
+							return err
+						}
+						if r.Truthy() {
+							found = true
+							return nil
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return BoolValue(found)
+			}
+		}
 		for _, v := range self.ary().a {
 			var match bool
 			if len(args) > 0 {
@@ -942,6 +1076,25 @@ func (mrb *MrbState) initArray() {
 		blk := mrb.iterBlock()
 		if blk.IsNil() {
 			return mrb.enumFor(self, "filter_map")
+		}
+		ary := self.ary()
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			var out []Value
+			if err := br.run(func() error {
+				for i := 0; i < len(ary.a); i++ {
+					r, err := br.call1(ary.a[i])
+					if err != nil {
+						return err
+					}
+					if r.Truthy() {
+						out = append(out, r)
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return mrb.aryValue(out)
 		}
 		var out []Value
 		for _, v := range self.ary().a {

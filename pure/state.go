@@ -154,8 +154,10 @@ type MrbState struct {
 	// bopIntBits: an Integer operator compiled code also runs inline
 	// (% & | ^ << >> ** <=>) was redefined; bopAryPush: Array#<< was
 	bopIntBits, bopAryPush bool
-	strUminusSerial        uint32
-	strUminusBuiltin       bool
+	// hasRefinements is set once `using` activates a refinement module in this state.
+	hasRefinements   bool
+	strUminusSerial  uint32
+	strUminusBuiltin bool
 
 	// aot is the state of AOT-compiled code (aot.go), nil until it runs
 	aot *aotState

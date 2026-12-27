@@ -121,21 +121,32 @@ func (mrb *MrbState) initStruct() {
 		}
 		mrb.ConstSet(sub, membersSym, mrb.AryNewFromValues(memberVals...))
 		mrb.ConstSet(sub, kwInitSym, keywordInit)
+		sub.structMembers = members
 		// the class has only its accessors: the rest is Struct's, which a
 		// superclass (Faraday::Options#[]) overrides, as MRI's rb_struct_s_def
 		for _, sym := range members {
 			s := sym
 			name := mrb.Name(s)
-			sub.DefineMethodV(name, func(mrb *MrbState, self Value) Value {
-				return mrb.IVGet(self, s)
-			}, ArgsNone())
-			sub.DefineMethodV(name+"=", func(mrb *MrbState, self Value) Value {
-				v := mrb.GetArgsFirst()
-				if err := mrb.IVSet(self, s, v); err != nil {
-					return mrb.RaiseError(err)
-				}
-				return v
-			}, ArgsReq(1))
+			mrb.DefineMethodRaw(sub, mrb.Intern(name), Method{
+				Func: func(mrb *MrbState, self Value) Value {
+					return mrb.IVGet(self, s)
+				},
+				Aspec:   ArgsNone(),
+				attr:    s,
+				special: methodAttrReader,
+			})
+			mrb.DefineMethodRaw(sub, mrb.Intern(name+"="), Method{
+				Func: func(mrb *MrbState, self Value) Value {
+					v := mrb.GetArgsFirst()
+					if err := mrb.IVSet(self, s, v); err != nil {
+						return mrb.RaiseError(err)
+					}
+					return v
+				},
+				Aspec:   ArgsReq(1),
+				attr:    s,
+				special: methodAttrWriter,
+			})
 		}
 
 		if blk := mrb.GetArgsBlock(); !blk.IsNil() {
@@ -149,6 +160,11 @@ func (mrb *MrbState) initStruct() {
 
 // structMembers are the member names of self's struct class
 func (mrb *MrbState) structMembers(self Value) []MrbSym {
+	for c := mrb.ObjClass(self); c != nil; c = c.super {
+		if c.structMembers != nil {
+			return c.structMembers
+		}
+	}
 	v := mrb.constGetOpt(mrb.ObjClass(self), mrb.Intern("__members__"))
 	ms := RArraySlice(v)
 	out := make([]MrbSym, len(ms))

@@ -40,11 +40,11 @@ type Method struct {
 	Vis  uint8
 	// special marks builtins a call site can run inline (invoker.go)
 	special uint8
-	flags   uint8
+	flags   uint16
 }
 
 const (
-	methodFlagUndef uint8 = 1 << iota
+	methodFlagUndef uint16 = 1 << iota
 	// methodFlagNeedsFrame: a Go method that inspects call frames itself (Class#new's
 	// generic path, block_given?), which a call site must not run frameless
 	methodFlagNeedsFrame
@@ -66,11 +66,19 @@ const (
 	// themselves (aotSend) instead of calling objSend
 	methodFlagSend
 	methodFlagPublicSend
+	// methodFlagNoFL: a 0-arg Go method that never calls GetArgs*, GetMID,
+	// rubyCaller, BlockGiven, or KeywordArgs*, so invoke can skip mrb.fl save/restore.
+	methodFlagNoFL
+	// methodFlagLeaf: a Go method that never re-enters Ruby (cannot grow
+	// mrb.c.stack), so vmExecLoop can skip refreshing fs.regs after it.
+	methodFlagLeaf
 )
 
 func (m Method) isUndef() bool      { return m.flags&methodFlagUndef != 0 }
 func (m Method) isNeedsFrame() bool { return m.flags&methodFlagNeedsFrame != 0 }
 func (m Method) isNoPanic() bool    { return m.flags&methodFlagNoPanic != 0 }
+func (m Method) isNoFL() bool       { return m.flags&methodFlagNoFL != 0 }
+func (m Method) isLeaf() bool       { return m.flags&methodFlagLeaf != 0 }
 
 // framelessBlock reports whether compiled code may call m frameless with a
 // compiled block (methodFlagFramelessBlock).
@@ -130,6 +138,12 @@ const (
 	methodObjCaseEq                 // Kernel#=== (case/when): rb_equal
 	methodObjNotEqual               // BasicObject#!=: !(a == b)
 	methodNotImplement              // rb_f_notimplement: exists, raises NotImplementedError, respond_to? is false
+	methodProcCall                  // Proc#call, #[], #yield, #===
+	methodArySize                   // Array#size, #length
+	methodHashSize                  // Hash#size, #length
+	methodObjInstanceOf             // Kernel#instance_of?
+	methodKernelArray               // Kernel#Array (fast when arg is already Array)
+	methodKernelHash                // Kernel#Hash (fast when arg is already Hash)
 )
 
 // frameless reports whether m is a Go method a call site may run without a
@@ -143,7 +157,8 @@ func (m Method) frameless() bool {
 		methodObjNot, methodObjNilP, methodRespondMissingFalse, methodObjEqual, methodObjIsA, methodObjClass, methodModEqq,
 		methodHashAref, methodHashKeyP, methodHashEmptyP, methodHashDig, methodAryMin, methodAryMax, methodIntAnd, methodIntOr, methodIntXor, methodRangeMin, methodIntTimes, methodAryEach, methodStrEmptyP, methodStrToS, methodStrBytesize, methodStrForceEncoding, methodStrEq,
 		methodNumEqual, methodAryEmptyP, methodAryAref, methodSymName,
-		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash, methodObjCaseEq, methodObjNotEqual:
+		methodOrubyRelit, methodOrubyKwsplat, methodOrubyLiteralFreeze, methodDefinedIvar, methodAryHash, methodObjCaseEq, methodObjNotEqual,
+		methodArySize, methodHashSize, methodObjInstanceOf, methodKernelArray, methodKernelHash:
 		return true
 	}
 	return false
@@ -223,6 +238,8 @@ type RClass struct {
 	// (identity), identEqOK the answer then; 0: unknown
 	identEq   uint32
 	identEqOK bool
+	// structMembers caches a Struct subclass's member symbols (struct.go)
+	structMembers []MrbSym
 }
 
 type kindOfEntry struct {
@@ -533,13 +550,26 @@ func (mrb *MrbState) SingletonClass(v Value) (*RClass, error) {
 }
 
 // ClassOf returns the class used for method lookup on v (mrb_class).
-// classOfFast is ClassOf with the common case, an object of this state
-// with a class, inline.
-func (mrb *MrbState) classOfFast(v Value) *RClass {
+// classOfInline returns v's class for Fixnums and heap objects of this state,
+// or nil for other immediates / foreign handles (caller falls back to ClassOf).
+func (mrb *MrbState) classOfInline(v Value) *RClass {
+	if v&1 != 0 {
+		return mrb.integerClass
+	}
 	if v&7 == 0 && v != 0 && uint16(v>>52) == mrb.stateID {
-		if c := mrb.basicClass(mrb.objs[uint32(v>>8)]); c != nil {
-			return c
+		objs := mrb.objs
+		if b := objs[uint32(v>>8)]; b != nil && b.classID != 0 {
+			return (*RClass)(unsafe.Pointer(objs[b.classID]))
 		}
+	}
+	return nil
+}
+
+// classOfFast is ClassOf with the common case, a Fixnum or an object of this
+// state with a class, inline.
+func (mrb *MrbState) classOfFast(v Value) *RClass {
+	if c := mrb.classOfInline(v); c != nil {
+		return c
 	}
 	return mrb.ClassOf(v)
 }

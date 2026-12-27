@@ -316,13 +316,15 @@ const (
 // decoded returns the irep's per-state decoded code, decoding it on first
 // use. The lookup is small enough to inline at every frame switch.
 func (ir *Irep) decoded(mrb *MrbState) *code {
-	if codes := mrb.irepCodes; uint(ir.id) < uint(len(codes)) && codes[ir.id] != nil {
-		return codes[ir.id]
+	if int(ir.id) < len(mrb.irepCodes) && mrb.irepCodes[ir.id] != nil {
+		return mrb.irepCodes[ir.id]
 	}
 	return ir.decode(mrb)
 }
 
 // decode is decoded's slow path: the first run of ir in this state.
+//
+//go:noinline
 func (ir *Irep) decode(mrb *MrbState) *code {
 	if cd := mrb.irepCode(ir); cd != nil {
 		return cd
@@ -508,6 +510,7 @@ func decodeIrepShared(opHooks map[Opcode]extOp, ks *knownSyms, ir *Irep) *decode
 		switch in.Op {
 		case OpJMP, OpJMPUW:
 			d.x = int32(in.Next + int(int16(in.A)))
+			d.a = 0 // raw signed offset is consumed; OpJMP/OpJMPUW have no register operand
 		case OpJMPIF, OpJMPNOT, OpJMPNIL:
 			d.x = int32(in.Next + int(int16(in.B)))
 		}
@@ -562,100 +565,101 @@ func decodeIrepShared(opHooks map[Opcode]extOp, ks *knownSyms, ir *Irep) *decode
 	return sc
 }
 
-// vmExecWide executes an opWide instruction from fs.cd.sc.wide.
-// Returns -1 when execution should continue with pc+1, or a loop status
-// (stNext/stJump/stRaise/stDone) when the frame or unwinding changed.
-func (mrb *MrbState) vmExecWide(fs *vmFrame, pc *int) int {
-	w := &fs.cd.sc.wide[fs.cd.insns[*pc].wideIdx()]
-	p := *pc
+// vmExecWide executes an opWide instruction from the current frame's sc.wide.
+// Returns (newPC, -1) when execution should continue with newPC+1, or
+// (newPC, st) with a loop status (stNext/stJump/stRaise/stDone) when the
+// frame or unwinding changed.
+func (mrb *MrbState) vmExecWide(pc int) (int, int) {
+	c := mrb.c
+	ci := c.cis[c.ci]
+	cd := ci.cd
+	regs := c.stack[ci.base:]
+	w := &cd.sc.wide[cd.insns[pc].wideIdx()]
+	p := pc
+	newPC := pc
 	switch w.op {
 	case opInvalid:
-		fs.ci.pc = p + 1
-		mrb.exc = mrb.newExc(mrb.scriptError, fs.cd.sc.err).basic()
-		return stRaise
+		ci.pc = p + 1
+		mrb.exc = mrb.newExc(mrb.scriptError, cd.sc.err).basic()
+		return newPC, stRaise
 	case OpENTER:
-		fs.ci.pc = p + 1
-		if err := mrb.vmEnter(fs.ci, MrbAspec(w.a)); err != nil {
+		ci.pc = p + 1
+		if err := mrb.vmEnter(ci, MrbAspec(w.a)); err != nil {
 			mrb.exc = mrb.errExc(err)
-			return stRaise
+			return newPC, stRaise
 		}
-		return -1
+		return newPC, -1
 	case OpJMP:
 		tgt := int(w.x)
-		*pc = tgt - 1
-		fs.ci.pc = tgt
+		newPC = tgt - 1
+		ci.pc = tgt
 		if tgt <= p && mrb.intr.Load() != 0 {
 			if mrb.vmSafepoint() {
-				return stRaise
+				return newPC, stRaise
 			}
-			fs.regs = fs.c.stack[fs.ci.base:]
 		}
-		return -1
+		return newPC, -1
 	case OpJMPIF:
-		if fs.regs[int(w.a)].Truthy() {
+		if regs[int(w.a)].Truthy() {
 			tgt := int(w.x)
-			*pc = tgt - 1
-			fs.ci.pc = tgt
+			newPC = tgt - 1
+			ci.pc = tgt
 			if tgt <= p && mrb.intr.Load() != 0 {
 				if mrb.vmSafepoint() {
-					return stRaise
+					return newPC, stRaise
 				}
-				fs.regs = fs.c.stack[fs.ci.base:]
 			}
 		}
-		return -1
+		return newPC, -1
 	case OpJMPNOT:
-		if !fs.regs[int(w.a)].Truthy() {
+		if !regs[int(w.a)].Truthy() {
 			tgt := int(w.x)
-			*pc = tgt - 1
-			fs.ci.pc = tgt
+			newPC = tgt - 1
+			ci.pc = tgt
 			if tgt <= p && mrb.intr.Load() != 0 {
 				if mrb.vmSafepoint() {
-					return stRaise
+					return newPC, stRaise
 				}
-				fs.regs = fs.c.stack[fs.ci.base:]
 			}
 		}
-		return -1
+		return newPC, -1
 	case OpJMPNIL:
-		if fs.regs[int(w.a)].IsNil() {
+		if regs[int(w.a)].IsNil() {
 			tgt := int(w.x)
-			*pc = tgt - 1
-			fs.ci.pc = tgt
+			newPC = tgt - 1
+			ci.pc = tgt
 			if tgt <= p && mrb.intr.Load() != 0 {
 				if mrb.vmSafepoint() {
-					return stRaise
+					return newPC, stRaise
 				}
-				fs.regs = fs.c.stack[fs.ci.base:]
 			}
 		}
-		return -1
+		return newPC, -1
 	case OpJMPUW:
-		fs.ci.pc = p + 1
-		return mrb.vmJumpUW(int(w.x))
+		ci.pc = p + 1
+		return newPC, mrb.vmJumpUW(int(w.x))
 	case OpLOADI32:
-		fs.regs[int(w.a)] = IntValue(int64(int32(uint32(w.b)<<16 | uint32(w.c))))
-		return -1
+		regs[int(w.a)] = IntValue(int64(int32(uint32(w.b)<<16 | uint32(w.c))))
+		return newPC, -1
 	default:
 		if w.op >= NumOpcodes && w.op < opInvalid {
-			fs.ci.pc = p + 1
+			ci.pc = p + 1
 			x := mrb.opHooks[w.op]
 			insn := Insn{Op: w.op, A: w.a, B: w.b, C: w.c, Ext: w.ext,
-				Addr: fs.cd.byteAddr(p), Next: fs.cd.byteAddr(p + 1)}
-			if err := x.hook(mrb, fs.ci, fs.regs, insn); err != nil {
+				Addr: cd.byteAddr(p), Next: cd.byteAddr(p + 1)}
+			if err := x.hook(mrb, ci, regs, insn); err != nil {
 				mrb.exc = mrb.errExc(err)
-				return stRaise
+				return newPC, stRaise
 			}
 			if mrb.exc != nil {
-				return stRaise
+				return newPC, stRaise
 			}
-			*pc = fs.ci.pc - 1
-			fs.regs = fs.c.stack[fs.ci.base:]
-			return -1
+			newPC = ci.pc - 1
+			return newPC, -1
 		}
-		fs.ci.pc = p + 1
+		ci.pc = p + 1
 		mrb.exc = mrb.newExc(mrb.scriptError, "unsupported wide opcode "+w.op.String()).basic()
-		return stRaise
+		return newPC, stRaise
 	}
 }
 

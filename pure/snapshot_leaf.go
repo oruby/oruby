@@ -348,7 +348,7 @@ func (mrb *MrbState) attachSnapshotMethodOnClass(cls *RClass, cref *AotCref, nam
 			am.line = l
 		}
 	}
-	var mFlags uint8
+	var mFlags uint16
 	if needsFrame {
 		mFlags |= methodFlagNeedsFrame
 	}

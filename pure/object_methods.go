@@ -83,9 +83,9 @@ func (mrb *MrbState) initObject() {
 	mrb.DefineMethodV(k, "inspect", objInspect, ArgsNone())
 	mrb.DefineMethodRaw(k, mrb.Intern("is_a?"), Method{Func: objIsA, Aspec: ArgsReq(1), special: methodObjIsA})
 	mrb.DefineMethodRaw(k, mrb.Intern("kind_of?"), Method{Func: objIsA, Aspec: ArgsReq(1), special: methodObjIsA})
-	mrb.DefineMethodV(k, "instance_of?", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(k, mrb.Intern("instance_of?"), Method{Func: func(mrb *MrbState, self Value) Value {
 		return BoolValue(mrb.ObjClass(self) == mrb.GetArgsFirst().Class())
-	}, ArgsReq(1))
+	}, Aspec: ArgsReq(1), special: methodObjInstanceOf})
 	mrb.DefineMethodV(k, "respond_to?", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		mid, ok := mrb.nameArg(args[0])

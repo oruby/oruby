@@ -260,12 +260,10 @@ func (v Value) Sym() MrbSym {
 
 // objBasic resolves a heap handle (v != 0 && v&7 == 0) to its *RBasic.
 func (v Value) objBasic() *RBasic {
-	sid := uint16(v >> 52)
-	id := uint32(v >> 8)
-	if sid == 0 {
-		return globalObj(id)
+	if v >= 1<<52 {
+		return stateObjs[v>>52][uint32(v>>8)]
 	}
-	return stateObjs[sid][id]
+	return globalObj(v)
 }
 
 func (mrb *MrbState) objBasic(v Value) *RBasic {
@@ -296,7 +294,7 @@ func (v Value) Ptr() unsafe.Pointer {
 }
 
 func (v Value) basic() *RBasic {
-	if v == 0 || v&7 != 0 || Type((v>>3)&0x1f) <= MrbTTCptr {
+	if v == 0 || v&7 != 0 || (v>>3)&0x1f <= Value(MrbTTCptr) {
 		return nil
 	}
 	return v.objBasic()

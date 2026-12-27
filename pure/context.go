@@ -132,10 +132,13 @@ func (c *Context) CI() *CallInfo { return c.cis[c.ci] }
 // (stack_extend). Registers are index-addressed, so growing moves nothing
 // that needs fixing.
 func (c *Context) stackExtend(base, n int) {
-	need := base + n
-	if need <= len(c.stack) {
-		return
+	if base+n > len(c.stack) {
+		c.stackGrow(base + n)
 	}
+}
+
+//go:noinline
+func (c *Context) stackGrow(need int) {
 	size := len(c.stack) * 2
 	for size < need {
 		size *= 2

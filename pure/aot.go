@@ -796,7 +796,7 @@ func (mrb *MrbState) newAotMethodEntry(cls *RClass, mid MrbSym, cx *AotCtx, need
 		am.bodyIV = mrb.Intern(sig.BodyIV)
 	}
 	am.file, am.line = sig.File, sig.Line
-	var mFlags uint8
+	var mFlags uint16
 	if needCtx {
 		mFlags |= methodFlagNeedsFrame
 	}

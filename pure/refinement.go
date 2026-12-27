@@ -55,6 +55,7 @@ func (mrb *MrbState) initRefinements() {
 		}
 		if len(activated) != 0 {
 			caller.using = append(activated, caller.refinementScope()...)
+			mrb.hasRefinements = true
 		}
 		return self
 	}, Aspec: ArgsReq(1), Vis: VisPrivate}

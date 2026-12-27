@@ -153,6 +153,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initCoreMoreFast()
 	mrb.initEnumFast()
 	mrb.initFramelessBlock()
+	mrb.initFastMethodFlags()
 	mrb.bopRedefined = false
 }
 

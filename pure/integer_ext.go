@@ -46,6 +46,13 @@ func (mrb *MrbState) initIntegerExt() {
 		return norm(mrb, q.Mul(q, p))
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(ic, "magnitude", func(mrb *MrbState, self Value) Value {
+		if self.IsInt() {
+			n := self.Int()
+			if n < 0 {
+				n = -n
+			}
+			return mrb.IntValue(n)
+		}
 		z, _ := bigOf(mrb, self)
 		return norm(mrb, z.Abs(z))
 	}, ArgsNone())
@@ -53,6 +60,9 @@ func (mrb *MrbState) initIntegerExt() {
 	mrb.DefineMethodV(ic, "numerator", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
 	mrb.DefineMethodV(ic, "denominator", func(mrb *MrbState, self Value) Value { return IntValue(1) }, ArgsNone())
 	mrb.DefineMethodV(ic, "~", func(mrb *MrbState, self Value) Value {
+		if self.IsInt() {
+			return IntValue(^self.Int())
+		}
 		z, _ := bigOf(mrb, self)
 		return norm(mrb, z.Not(z))
 	}, ArgsNone())
@@ -113,6 +123,17 @@ func (mrb *MrbState) initIntegerExt() {
 		return l.Quo(l, g)
 	}
 	mrb.DefineMethodV(ic, "gcd", func(mrb *MrbState, self Value) Value {
+		o := mrb.GetArgsFirst()
+		if self.IsInt() && o.IsInt() {
+			a, b := self.Int(), o.Int()
+			if a < 0 {
+				a = -a
+			}
+			if b < 0 {
+				b = -b
+			}
+			return IntValue(int64(gcdU64(uint64(a), uint64(b))))
+		}
 		_, _, g, err := gcd(mrb, self)
 		if err != nil {
 			return mrb.RaiseError(err)
@@ -120,11 +141,30 @@ func (mrb *MrbState) initIntegerExt() {
 		return norm(mrb, g)
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ic, "lcm", func(mrb *MrbState, self Value) Value {
-		z, o, g, err := gcd(mrb, self)
+		o := mrb.GetArgsFirst()
+		if self.IsInt() && o.IsInt() {
+			a, b := self.Int(), o.Int()
+			if a < 0 {
+				a = -a
+			}
+			if b < 0 {
+				b = -b
+			}
+			ua, ub := uint64(a), uint64(b)
+			if ua == 0 || ub == 0 {
+				return IntValue(0)
+			}
+			g := gcdU64(ua, ub)
+			q := ua / g
+			if q <= uint64(fixnumMax)/ub {
+				return IntValue(int64(q * ub))
+			}
+		}
+		z, o2, g, err := gcd(mrb, self)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		return norm(mrb, lcmOf(z, o, g))
+		return norm(mrb, lcmOf(z, o2, g))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(ic, "gcdlcm", func(mrb *MrbState, self Value) Value {
 		z, o, g, err := gcd(mrb, self)
@@ -147,6 +187,24 @@ func (mrb *MrbState) initIntegerExt() {
 		}
 		if !args[1].IsInteger() {
 			return mrb.Raise(mrb.typeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers")
+		}
+		if self.IsInt() && args[0].IsInt() && args[1].IsInt() {
+			b, e, mod := self.Int(), args[0].Int(), args[1].Int()
+			if e < 0 {
+				return mrb.Raise(mrb.rangeError, "Integer#pow() 1st argument cannot be negative when 2nd argument specified")
+			}
+			if mod == 0 {
+				return mrb.Raise(mrb.zeroDivError, "divided by 0")
+			}
+			mabs := uint64(mod)
+			if mod < 0 {
+				mabs = uint64(-mod)
+			}
+			r := modPowU64(b, uint64(e), mabs)
+			if r != 0 && mod < 0 {
+				return IntValue(int64(r) + mod)
+			}
+			return IntValue(int64(r))
 		}
 		e, err := intArg(mrb, args[0])
 		if err != nil {
@@ -172,6 +230,13 @@ func (mrb *MrbState) initIntegerExt() {
 	}, ArgsArg(1, 1))
 	mrb.DefineMethodV(ic, "remainder", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
+		if self.IsInt() && o.IsInt() {
+			b := o.Int()
+			if b == 0 {
+				return mrb.Raise(mrb.zeroDivError, "divided by 0")
+			}
+			return IntValue(self.Int() % b)
+		}
 		switch o.Type() {
 		case MrbTTInteger, MrbTTBigInt:
 		default:
@@ -291,4 +356,39 @@ func intBits(mrb *MrbState, self Value, a []Value) Value {
 		x.And(x, new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(count)), big.NewInt(1)))
 	}
 	return mrb.bigValue(x)
+}
+
+func gcdU64(a, b uint64) uint64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+func modPowU64(base int64, exp, mod uint64) uint64 {
+	if mod == 1 {
+		return 0
+	}
+	var b uint64
+	if base >= 0 {
+		b = uint64(base) % mod
+	} else {
+		rem := uint64(-base) % mod
+		if rem != 0 {
+			b = mod - rem
+		}
+	}
+	res := uint64(1)
+	for exp > 0 {
+		if exp&1 != 0 {
+			hi, lo := bits.Mul64(res, b)
+			_, res = bits.Div64(hi, lo, mod)
+		}
+		exp >>= 1
+		if exp > 0 {
+			hi, lo := bits.Mul64(b, b)
+			_, b = bits.Div64(hi, lo, mod)
+		}
+	}
+	return res
 }

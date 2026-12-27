@@ -54,6 +54,8 @@ func (mrb *MrbState) pickInvoker(kind int, cc uint16, withBlock bool, m Method) 
 		return invokeAttrReader, false
 	case m.special == methodAttrWriter && argc == 1:
 		return invokeAttrWriter, false
+	case m.special == methodProcCall:
+		return invokeProcCall, false
 	case m.aot != nil && !m.aot.needCtx:
 		switch {
 		case argc == 0 && m.aot.fn0 != nil:
@@ -170,6 +172,13 @@ func (mrb *MrbState) pushFrame(a int, tc *RClass, proc *RProc, mid MrbSym, argc 
 	ci.svar = svarSlot{}
 	ci.nkw = 0
 	ci.kwFresh = false
+	if len(ci.kwbuf) != 0 {
+		clear(ci.kwbuf)
+		ci.kwbuf = ci.kwbuf[:0]
+	}
+	if ci.using != nil {
+		ci.using = nil
+	}
 	ci.tc = tc
 	ci.acc = a
 	return ci, true
@@ -646,15 +655,104 @@ func invokeAttrWriter(mrb *MrbState, cc *callCache, a int, recv Value) int {
 	return stNext
 }
 
-// callGoSite runs a frameless Go method for a SEND/SSEND site whose cache
-// matches the receiver (hit), from the dispatch loop. Kept out of vmExec:
-// code added to the loop's hot cases costs every program a few percent.
-func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, bool) {
+// invokeProcCall runs Proc#call, #[], #yield, or #=== for a bytecode proc
+// directly in the current VM loop (avoiding the Go method trampoline and nested
+// vmExec defer/recover).
+func invokeProcCall(mrb *MrbState, cc *callCache, a int, recv Value) int {
+	if recv.Type() != MrbTTProc {
+		return invokeGo(mrb, cc, a, recv)
+	}
+	p := recv.proc()
+	if p.irep == nil || p.isGo() || p.symMid != 0 || p.aot != nil || p.snapshot != nil {
+		return invokeGo(mrb, cc, a, recv)
+	}
+	if lazyCheck {
+		checkLive(p)
+	}
+	c := mrb.c
+	argc := int(cc.argc)
+	var mid MrbSym
+	if p.env != nil {
+		mid = p.env.mid
+	}
+	ci, ok := mrb.pushFrame(a, p.targetClass(), p, mid, argc)
+	if !ok {
+		return stRaise
+	}
+	ir := p.irep
+	n := int(ir.Nregs)
+	if n < argc+2 {
+		n = argc + 2
+	}
+	if n < 4 {
+		n = 4
+	}
+	c.stackExtend(ci.base, n)
+	regs := c.stack[ci.base:]
+	regs[0] = procSelf(p)
+	if nl := int(ir.Nlocals); nl > argc+1 {
+		clear(regs[argc+1 : nl])
+	} else {
+		regs[argc+1] = nilValue
+	}
+	cd := ir.decoded(mrb)
+	ci.cd = cd
+	pc := 0
+	if m1 := int(cd.sc.reqOnly); m1 >= 0 {
+		switch {
+		case argc == m1:
+			pc = 1
+		case p.strict():
+			// let OP_ENTER raise ArgumentError
+		case argc < m1:
+			if argc != 1 || regs[1].Type() != MrbTTArray {
+				clear(regs[argc+1 : m1+2])
+				ci.n = uint8(m1)
+				pc = 1
+			}
+		default:
+			clear(regs[m1+1 : argc+1])
+			ci.n = uint8(m1)
+			pc = 1
+		}
+	}
+	ci.pc = pc
+	return stJump
+}
+
+// callGoPlain runs a plain frameless Go method (no special dispatch switch),
+// keeping its stack frame tiny.
+func (mrb *MrbState) callGoPlain(site *callCache, regs []Value, ra int) (Value, bool) {
 	if rbProfEnabled {
 		rbProfPoll(mrb)
 	}
 	recv := regs[ra]
-	cls := mrb.ClassOf(recv)
+	cls := mrb.classOfInline(recv)
+	if cls == nil {
+		cls = mrb.ClassOf(recv)
+	}
+	if site.cls != cls || site.serial != cls.serial {
+		return nilValue, false
+	}
+	c := mrb.c
+	saved := mrb.fl
+	mrb.fl = framelessCall{c: c, ci: c.ci, args: regs[ra+1 : ra+1+int(site.argc)], mid: site.mid, active: true}
+	res := mrb.callGoFrameless(site.m.Func, recv, site.mid)
+	mrb.fl = saved
+	return res, true
+}
+
+// callGoSpecial runs a frameless Go method with a special builtin fast path
+// for a SEND/SSEND site whose cache matches the receiver (hit).
+func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value, bool) {
+	if rbProfEnabled {
+		rbProfPoll(mrb)
+	}
+	recv := regs[ra]
+	cls := mrb.classOfInline(recv)
+	if cls == nil {
+		cls = mrb.ClassOf(recv)
+	}
 	if site.cls != cls || site.serial != cls.serial {
 		return nilValue, false
 	}
@@ -850,6 +948,26 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 			b.frozen = true
 		}
 		return str, true
+	case methodArySize:
+		if recv.Type() == MrbTTArray {
+			return IntValue(int64(len(recv.ary().a))), true
+		}
+	case methodHashSize:
+		if recv.Type() == MrbTTHash {
+			return IntValue(int64(recv.hash().nlive)), true
+		}
+	case methodObjInstanceOf:
+		if site.argc == 1 {
+			return BoolValue(mrb.ObjClass(recv) == regs[ra+1].Class()), true
+		}
+	case methodKernelArray:
+		if site.argc == 1 && regs[ra+1].Type() == MrbTTArray {
+			return regs[ra+1], true
+		}
+	case methodKernelHash:
+		if site.argc == 1 && regs[ra+1].Type() == MrbTTHash {
+			return regs[ra+1], true
+		}
 	}
 	c := mrb.c
 	saved := mrb.fl

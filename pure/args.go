@@ -23,7 +23,7 @@ type framelessCall struct {
 // frame. Such a call has no block and no keyword arguments (invokeGo only
 // makes it for sites with neither).
 func (mrb *MrbState) frameless() bool {
-	return mrb.fl.active && mrb.fl.ci == mrb.c.ci && mrb.fl.c == mrb.c
+	return mrb.fl.c == mrb.c && mrb.fl.ci == mrb.c.ci
 }
 
 // rubyCaller is the frame that called the running Go method, whether or not
@@ -96,9 +96,14 @@ func (mrb *MrbState) KeywordArgsValue() Value {
 // GetArgs returns the positional arguments. A keyword hash the method does
 // not take is the last positional argument.
 func (mrb *MrbState) GetArgs() ValueSlice {
-	if mrb.frameless() {
+	if mrb.fl.c == mrb.c && mrb.fl.ci == mrb.c.ci {
 		return mrb.fl.args
 	}
+	return mrb.getArgsFramed()
+}
+
+//go:noinline
+func (mrb *MrbState) getArgsFramed() ValueSlice {
 	ci := mrb.goFrame()
 	args := mrb.frameArgs(ci)
 	if ci.kw {
@@ -113,15 +118,28 @@ func (mrb *MrbState) GetArgs() ValueSlice {
 // positionalArgs is GetArgs without the keyword Hash, for a method that
 // takes keywords itself (KeywordArgsValue).
 func (mrb *MrbState) positionalArgs() ValueSlice {
-	if mrb.frameless() {
+	if mrb.fl.c == mrb.c && mrb.fl.ci == mrb.c.ci {
 		return mrb.fl.args
 	}
+	return mrb.positionalArgsFramed()
+}
+
+//go:noinline
+func (mrb *MrbState) positionalArgsFramed() ValueSlice {
 	return mrb.frameArgs(mrb.goFrame())
 }
 
 // GetArgsFirst returns the first argument, or nil.
 func (mrb *MrbState) GetArgsFirst() Value {
-	a := mrb.GetArgs()
+	if mrb.fl.c == mrb.c && mrb.fl.ci == mrb.c.ci && len(mrb.fl.args) > 0 {
+		return mrb.fl.args[0]
+	}
+	return mrb.getArgsFirstFramed()
+}
+
+//go:noinline
+func (mrb *MrbState) getArgsFirstFramed() Value {
+	a := mrb.getArgsFramed()
 	if len(a) == 0 {
 		return nilValue
 	}
@@ -147,9 +165,14 @@ func (mrb *MrbState) GetArgs2(defaults ...any) (Value, Value) {
 
 // GetArgsCount returns the number of positional arguments.
 func (mrb *MrbState) GetArgsCount() int {
-	if mrb.frameless() {
+	if mrb.fl.c == mrb.c && mrb.fl.ci == mrb.c.ci {
 		return len(mrb.fl.args)
 	}
+	return mrb.getArgsCountFramed()
+}
+
+//go:noinline
+func (mrb *MrbState) getArgsCountFramed() int {
 	return len(mrb.frameArgs(mrb.goFrame()))
 }
 

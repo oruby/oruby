@@ -43,7 +43,7 @@ func (mrb *MrbState) vmSend(kind int, a int, mid MrbSym, cc uint16, withBlock bo
 		// VM loop poll where they push their frame)
 		rbProfPoll(mrb)
 	}
-	if site.picked && len(mrb.c.CI().refinementScope()) == 0 {
+	if site.picked && (!mrb.hasRefinements || len(mrb.c.CI().refinementScope()) == 0) {
 		c := mrb.c
 		recv := c.stack[c.cis[c.ci].base+a]
 		cls := mrb.ClassOf(recv)
@@ -202,31 +202,42 @@ func (mrb *MrbState) vmSendFrom(kind int, a int, mid MrbSym, cc uint16, withBloc
 			site.invoke = inv
 			site.skipEnter = false
 			site.argc = uint8(origCC)
-			site.inlineIrep = false
-			site.inlineGo = false
+			site.inlineKind = inlineNone
+			site.leaf = false
 		} else if !withBlock && origCC < callMaxArgs && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
 			int(origCC) >= m.Proc.snapshot.minArity && int(origCC) <= m.Proc.snapshot.maxArity && (m.Vis == VisPublic || kind == sendSelf) {
 			site.invoke = invokeSnapshotSpec
 			site.skipEnter = false
 			site.argc = uint8(origCC)
-			site.inlineIrep = false
-			site.inlineGo = false
+			site.inlineKind = inlineNone
+			site.leaf = false
 		} else if withBlock && origCC < callMaxArgs && m.Proc != nil && m.Proc.snapshot != nil && m.Proc.snapshot.spec != nil &&
 			m.Proc.snapshot.acceptsBlock && int(origCC) >= m.Proc.snapshot.minArity && int(origCC) <= m.Proc.snapshot.maxArity && (m.Vis == VisPublic || kind == sendSelf) {
 			site.invoke = invokeSnapshotSpecBlock
 			site.skipEnter = false
 			site.argc = uint8(origCC)
-			site.inlineIrep = false
-			site.inlineGo = false
+			site.inlineKind = inlineNone
+			site.leaf = false
 		} else {
 			site.invoke, site.skipEnter = mrb.pickInvoker(kind, origCC, withBlock, m)
 			site.argc = uint8(origCC)
+			site.leaf = false
 			// with a block that is invokeIrepBlock, which SENDB does inline
-			site.inlineIrep = site.invoke != nil && origCC < callMaxArgs && m.Proc != nil && m.Proc.irep != nil
-			if site.inlineIrep {
+			if site.invoke != nil && origCC < callMaxArgs && m.Proc != nil && m.Proc.irep != nil {
+				site.inlineKind = inlineIrep
 				site.cd = m.Proc.irep.decoded(mrb)
+			} else if !withBlock && site.invoke != nil && m.frameless() {
+				site.leaf = m.isLeaf()
+				if m.special != methodPlain {
+					site.inlineKind = inlineGoSpecial
+				} else if origCC == 0 && m.isNoFL() {
+					site.inlineKind = inlineGoNoFL
+				} else {
+					site.inlineKind = inlineGoPlain
+				}
+			} else {
+				site.inlineKind = inlineNone
 			}
-			site.inlineGo = !withBlock && site.invoke != nil && m.frameless()
 		}
 		site.picked = true
 	}

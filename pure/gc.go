@@ -26,7 +26,9 @@ var (
 	globalBigs   map[int64]Value
 )
 
-func globalObj(id uint32) *RBasic {
+//go:noinline
+func globalObj(v Value) *RBasic {
+	id := uint32(v >> 8)
 	globalMu.Lock()
 	b := globalObjs[id]
 	globalMu.Unlock()

@@ -4,38 +4,44 @@
 
 package pure
 
+const (
+	inlineNone uint8 = iota
+	inlineIrep
+	inlineGoNoFL    // 0-arg Go method that never reads mrb.fl (no mrb.fl save/restore)
+	inlineGoPlain   // Go method (methodPlain) called via small callGoPlain helper
+	inlineGoSpecial // Go method with special != 0 called via callGoSpecial helper
+)
+
 // callCache remembers the method a send instruction found last time: for
 // receiver class cls at cls.serial, under name mid. Each send instruction
 // of an irep owns one (code.sites, numbered when the irep is decoded). A hit costs three
 // compares and skips FindMethod entirely; any change that could alter the
 // lookup moves cls.serial (methodsChanged), so a stale entry never matches.
+//
+// Hot dispatch fields (cls, serial, mid, inlineKind, argc, skipEnter, leaf,
+// cd, owner, m.Proc, m.Func) are packed into the first 64-byte cache line.
 type callCache struct {
-	cls    *RClass
-	serial uint32
-	mid    MrbSym // super reuses one site under the names a method is called by
-	m      Method
-	owner  *RClass
-
-	// the fast call path chosen for this site and method (invoker.go);
-	// picked is set once the choice was made, nil invoke meaning "generic"
-	invoke    invoker
-	picked    bool
-	skipEnter bool
-	argc      uint8
-	// inlineIrep: invoke is invokeIrep (invokeIrepBlock at a SENDB site),
-	// which the dispatch loop does itself (vm.go), without a call
-	inlineIrep bool
-	// cd: with inlineIrep, the method's decoded code in this state
-	cd *code
-	// inlineGo: invoke is invokeGo for a method that runs frameless, which
-	// the dispatch loop calls itself for SEND/SSEND
-	inlineGo bool
+	cls        *RClass
+	serial     uint32
+	mid        MrbSym // super reuses one site under the names a method is called by
+	inlineKind uint8
+	argc       uint8
+	skipEnter  bool
+	leaf       bool
+	// picked is set once the fast call path was chosen, nil invoke meaning "generic"
+	picked bool
 	// listed: the site is in mrb.dirtyCallCaches (once: a site whose
 	// nursery class survives misses again and again until a full GC)
 	listed bool
+	_      [2]byte
+	// cd: with inlineIrep, the method's decoded code in this state
+	cd    *code
+	owner *RClass
+	m     Method
 
+	invoke invoker
 	// state of the special invokers (Class#new, attr_*), apart so that the
-	// fields every send reads stay within two cache lines
+	// fields every send reads stay compact
 	ext *siteExt
 }
 
@@ -43,30 +49,30 @@ type picEntry struct {
 	cls        *RClass
 	serial     uint32
 	mid        MrbSym
-	m          Method
-	owner      *RClass
-	invoke     invoker
-	picked     bool
-	skipEnter  bool
+	inlineKind uint8
 	argc       uint8
-	inlineIrep bool
+	skipEnter  bool
+	leaf       bool
+	picked     bool
 	cd         *code
-	inlineGo   bool
+	owner      *RClass
+	m          Method
+	invoke     invoker
 }
 
 func swapPicEntry(cc *callCache, e *picEntry) {
 	cc.cls, e.cls = e.cls, cc.cls
 	cc.serial, e.serial = e.serial, cc.serial
 	cc.mid, e.mid = e.mid, cc.mid
-	cc.m, e.m = e.m, cc.m
-	cc.owner, e.owner = e.owner, cc.owner
-	cc.invoke, e.invoke = e.invoke, cc.invoke
-	cc.picked, e.picked = e.picked, cc.picked
-	cc.skipEnter, e.skipEnter = e.skipEnter, cc.skipEnter
+	cc.inlineKind, e.inlineKind = e.inlineKind, cc.inlineKind
 	cc.argc, e.argc = e.argc, cc.argc
-	cc.inlineIrep, e.inlineIrep = e.inlineIrep, cc.inlineIrep
+	cc.skipEnter, e.skipEnter = e.skipEnter, cc.skipEnter
+	cc.leaf, e.leaf = e.leaf, cc.leaf
+	cc.picked, e.picked = e.picked, cc.picked
 	cc.cd, e.cd = e.cd, cc.cd
-	cc.inlineGo, e.inlineGo = e.inlineGo, cc.inlineGo
+	cc.owner, e.owner = e.owner, cc.owner
+	cc.m, e.m = e.m, cc.m
+	cc.invoke, e.invoke = e.invoke, cc.invoke
 }
 
 // pickedForOtherArgc reports whether the site or one of its polymorphic
@@ -158,7 +164,7 @@ func (mrb *MrbState) lookupAt(cc *callCache, cls *RClass, mid MrbSym) (Method, *
 			ext.pic[idx] = picEntry{
 				cls: cc.cls, serial: cc.serial, mid: cc.mid, m: cc.m, owner: cc.owner,
 				invoke: cc.invoke, picked: cc.picked, skipEnter: cc.skipEnter,
-				argc: cc.argc, inlineIrep: cc.inlineIrep, cd: cc.cd, inlineGo: cc.inlineGo,
+				argc: cc.argc, inlineKind: cc.inlineKind, leaf: cc.leaf, cd: cc.cd,
 			}
 		}
 		*cc = callCache{cls: cls, serial: cls.serial, mid: mid, m: m, owner: owner, ext: ext, listed: cc.listed}

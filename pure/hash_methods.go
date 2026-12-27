@@ -493,8 +493,8 @@ func (mrb *MrbState) initHash() {
 	}, ArgsReq(1))
 	mrb.AliasMethod(hc, mrb.Intern("store"), mrb.Intern("[]="))
 	size := func(mrb *MrbState, self Value) Value { return IntValue(int64(self.hash().size())) }
-	mrb.DefineMethodV(hc, "size", size, ArgsNone())
-	mrb.DefineMethodV(hc, "length", size, ArgsNone())
+	mrb.DefineMethodRaw(hc, mrb.Intern("size"), Method{Func: size, Aspec: ArgsNone(), special: methodHashSize})
+	mrb.DefineMethodRaw(hc, mrb.Intern("length"), Method{Func: size, Aspec: ArgsNone(), special: methodHashSize})
 	mrb.DefineMethodRaw(hc, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(self.hash().size() == 0) }, Aspec: ArgsNone(), special: methodHashEmptyP})
 	mrb.DefineMethodV(hc, "compare_by_identity", func(mrb *MrbState, self Value) Value {
 		if err := mrb.CheckFrozen(self); err != nil {
@@ -639,9 +639,34 @@ func (mrb *MrbState) initHash() {
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(hc, "transform_values", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
-		nh := mrb.HashNew()
+		h := self.hash()
+		nh := newHashCap(mrb, int(h.nlive)).Value()
+		if !blk.IsNil() {
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				nhp := nh.hash()
+				h.iter++
+				defer func() { h.iter-- }()
+				if err := br.run(func() error {
+					for i := int(h.head); i < len(h.ents); i++ {
+						e := h.ents[i]
+						if e.k.IsUndef() {
+							continue
+						}
+						nv, err := br.call1(e.v)
+						if err != nil {
+							return err
+						}
+						nhp.set(mrb, e.k, nv)
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return nh
+			}
+		}
 		var err error
-		self.hash().each(func(k, v Value) bool {
+		h.each(func(k, v Value) bool {
 			nv := v
 			if !blk.IsNil() {
 				nv, err = mrb.Yield(blk, v)
@@ -767,6 +792,23 @@ func (mrb *MrbState) initHash() {
 		h.iter++
 		defer func() { h.iter-- }()
 		if hashBlockDestructuresPair(blk) {
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				if err := br.run(func() error {
+					for i := int(h.head); i < len(h.ents); i++ {
+						e := h.ents[i]
+						if e.k.IsUndef() {
+							continue
+						}
+						if _, err := br.call2(e.k, e.v); err != nil {
+							return err
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return self
+			}
 			var pair [2]Value
 			for i := int(h.head); i < len(h.ents); i++ {
 				e := h.ents[i]
@@ -779,6 +821,23 @@ func (mrb *MrbState) initHash() {
 				}
 			}
 		} else {
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				if err := br.run(func() error {
+					for i := int(h.head); i < len(h.ents); i++ {
+						e := h.ents[i]
+						if e.k.IsUndef() {
+							continue
+						}
+						if _, err := br.call1(mrb.AryNewFromValues(e.k, e.v)); err != nil {
+							return err
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return self
+			}
 			var one [1]Value
 			for i := int(h.head); i < len(h.ents); i++ {
 				e := h.ents[i]
