@@ -455,7 +455,7 @@ func (mrb *MrbState) initCoreMoreFast() {
 			}
 			key := args[i]
 			switch {
-			case cur.Type() == MrbTTHash && cur.class() == mrb.hashClass:
+			case cur.Type() == MrbTTHash && mrb.ClassOf(cur) == mrb.hashClass:
 				h := cur.hash()
 				if h.defProc == nil {
 					v, ok := h.get(mrb, key)
@@ -474,7 +474,7 @@ func (mrb *MrbState) initCoreMoreFast() {
 					}
 					cur = v
 				}
-			case cur.Type() == MrbTTArray && cur.class() == mrb.arrayClass:
+			case cur.Type() == MrbTTArray && mrb.ClassOf(cur) == mrb.arrayClass:
 				var idx int64
 				if key.IsInt() {
 					idx = key.Int()
@@ -513,8 +513,8 @@ func (mrb *MrbState) initCoreMoreFast() {
 		}
 		return cur
 	}
-	mrb.DefineMethodV(mrb.hashClass, "dig", digFn, ArgsAny())
-	mrb.DefineMethodV(mrb.arrayClass, "dig", digFn, ArgsAny())
+	mrb.DefineMethodRaw(mrb.hashClass, symDig, Method{Func: digFn, Aspec: ArgsAny(), special: methodHashDig})
+	mrb.DefineMethodRaw(mrb.arrayClass, symDig, Method{Func: digFn, Aspec: ArgsAny(), special: methodHashDig})
 
 	mrb.DefineMethodV(mrb.arrayClass, "transpose", func(mrb *MrbState, self Value) Value {
 		rows := self.ary().a

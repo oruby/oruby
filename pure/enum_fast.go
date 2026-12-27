@@ -26,6 +26,70 @@ import (
 	"math/big"
 )
 
+// aryExtremeFast computes min/max of a plain Array of homogeneous Integers,
+// non-NaN Floats, or same-encoding Strings without allocating or running Ruby.
+func (mrb *MrbState) aryExtremeFast(elems []Value, wantMin bool) (Value, bool) {
+	n := len(elems)
+	if n == 0 {
+		return nilValue, true
+	}
+	if n == 1 {
+		return elems[0], true
+	}
+	switch e0 := elems[0]; {
+	case e0.IsInt() && (!mrb.bopIntBits || mrb.builtinCmp(mrb.integerClass)):
+		best := e0.Int()
+		for i := 1; i < n; i++ {
+			ei := elems[i]
+			if !ei.IsInt() {
+				return nilValue, false
+			}
+			x := ei.Int()
+			if (wantMin && x < best) || (!wantMin && x > best) {
+				best = x
+			}
+		}
+		return IntValue(best), true
+	case e0.IsFloat() && e0.Float() == e0.Float() && mrb.builtinCmp(mrb.floatClass):
+		best := e0.Float()
+		for i := 1; i < n; i++ {
+			ei := elems[i]
+			if !ei.IsFloat() {
+				return nilValue, false
+			}
+			x := ei.Float()
+			if x != x { // NaN
+				return nilValue, false
+			}
+			if (wantMin && x < best) || (!wantMin && x > best) {
+				best = x
+			}
+		}
+		return FloatValue(best), true
+	case e0.Type() == MrbTTString && mrb.builtinCmp(mrb.stringClass):
+		bestVal := e0
+		bestStr := e0.str()
+		firstEnc := bestStr.flags & strEncodingMask
+		for i := 1; i < n; i++ {
+			ei := elems[i]
+			if ei.Type() != MrbTTString {
+				return nilValue, false
+			}
+			si := ei.str()
+			if si.flags&strEncodingMask != firstEnc {
+				return nilValue, false
+			}
+			cmp := bytes.Compare(si.b, bestStr.b)
+			if (wantMin && cmp < 0) || (!wantMin && cmp > 0) {
+				bestVal = ei
+				bestStr = si
+			}
+		}
+		return bestVal, true
+	}
+	return nilValue, false
+}
+
 // enumSvalue is `val.__svalue` of the values one #each step yielded: nil,
 // the value, or an Array of them (a copy: ea is the callee's frame).
 func (mrb *MrbState) enumSvalue(ea []Value) Value {
@@ -788,83 +852,12 @@ func (mrb *MrbState) initEnumFast() {
 			if isBlk(blk) || len(args) > 0 {
 				return nilValue, false
 			}
-			c := mrb.newEnumCmp()
-			if self.Type() == MrbTTArray && self.class() == mrb.arrayClass {
-				elems := self.ary().a
-				n := len(elems)
-				if n == 0 {
-					return nilValue, true
-				}
-				if n == 1 {
-					return elems[0], true
-				}
-				wantLT := op == OpLT
-				switch e0 := elems[0]; {
-				case e0.IsInt() && c.intOK:
-					best := e0.Int()
-					ok := true
-					for i := 1; i < n; i++ {
-						ei := elems[i]
-						if !ei.IsInt() {
-							ok = false
-							break
-						}
-						x := ei.Int()
-						if (wantLT && x < best) || (!wantLT && x > best) {
-							best = x
-						}
-					}
-					if ok {
-						return IntValue(best), true
-					}
-				case e0.IsFloat() && c.fltOK && e0.Float() == e0.Float():
-					best := e0.Float()
-					ok := true
-					for i := 1; i < n; i++ {
-						ei := elems[i]
-						if !ei.IsFloat() {
-							ok = false
-							break
-						}
-						x := ei.Float()
-						if x != x { // NaN
-							ok = false
-							break
-						}
-						if (wantLT && x < best) || (!wantLT && x > best) {
-							best = x
-						}
-					}
-					if ok {
-						return FloatValue(best), true
-					}
-				case e0.Type() == MrbTTString && c.strOK:
-					bestVal := e0
-					bestStr := e0.str()
-					firstEnc := bestStr.flags & strEncodingMask
-					ok := true
-					for i := 1; i < n; i++ {
-						ei := elems[i]
-						if ei.Type() != MrbTTString {
-							ok = false
-							break
-						}
-						si := ei.str()
-						if si.flags&strEncodingMask != firstEnc {
-							ok = false
-							break
-						}
-						cmp := bytes.Compare(si.b, bestStr.b)
-						if (wantLT && cmp < 0) || (!wantLT && cmp > 0) {
-							bestVal = ei
-							bestStr = si
-						}
-					}
-					if ok {
-						return bestVal, true
-					}
+			if self.Type() == MrbTTArray && mrb.ClassOf(self) == mrb.arrayClass {
+				if v, ok := mrb.aryExtremeFast(self.ary().a, op == OpLT); ok {
+					return v, true
 				}
 			}
+			c := mrb.newEnumCmp()
 			first := true
 			result := nilValue
 			k := mrb.enumKeeper()
@@ -1475,9 +1468,10 @@ func (mrb *MrbState) initEnumFast() {
 			slots = append(slots, slot{d.c, mid, d.fn, m, owner})
 		}
 	}
+	symMin, symMax := mrb.Intern("min"), mrb.Intern("max")
 	for _, s := range slots {
 		s := s
-		mrb.DefineMethodV(s.c, mrb.Name(s.mid), func(mrb *MrbState, self Value) Value {
+		fn := func(mrb *MrbState, self Value) Value {
 			args := mrb.GetArgs()
 			blk := mrb.iterBlock()
 			roots := mrb.enumRootsMark()
@@ -1496,6 +1490,19 @@ func (mrb *MrbState) initEnumFast() {
 				return mrb.RaiseError(err)
 			}
 			return v
-		}, ArgsAny())
+		}
+		var sp uint8
+		if s.c == ac {
+			if s.mid == symMin {
+				sp = methodAryMin
+			} else if s.mid == symMax {
+				sp = methodAryMax
+			}
+		}
+		if sp != 0 {
+			mrb.DefineMethodRaw(s.c, s.mid, Method{Func: fn, Aspec: ArgsAny(), special: sp})
+		} else {
+			mrb.DefineMethodV(s.c, mrb.Name(s.mid), fn, ArgsAny())
+		}
 	}
 }

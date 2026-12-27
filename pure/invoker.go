@@ -697,6 +697,59 @@ func (mrb *MrbState) callGoSite(site *callCache, regs []Value, ra int) (Value, b
 				return h.ifnone, true
 			}
 		}
+	case methodHashDig:
+		if argc := int(site.argc); argc > 0 && (recv.Type() == MrbTTHash || recv.Type() == MrbTTArray) {
+			cur := recv
+			args := regs[ra+1 : ra+1+argc]
+			ok := true
+			for i := 0; i < argc; i++ {
+				if i > 0 && cur.IsNil() {
+					return nilValue, true
+				}
+				key := args[i]
+				if cur.Type() == MrbTTHash && mrb.ClassOf(cur) == mrb.hashClass {
+					h := cur.hash()
+					if h.kind != hashMixed && h.defProc == nil {
+						v, found := h.get(mrb, key)
+						if mrb.exc != nil {
+							return nilValue, true
+						}
+						if found {
+							cur = v
+						} else {
+							cur = h.ifnone
+						}
+						continue
+					}
+					ok = false
+					break
+				}
+				if cur.Type() == MrbTTArray && mrb.ClassOf(cur) == mrb.arrayClass && key.IsInt() {
+					idx := key.Int()
+					el := cur.ary().a
+					if idx < 0 {
+						idx += int64(len(el))
+					}
+					if idx < 0 || idx >= int64(len(el)) {
+						cur = nilValue
+					} else {
+						cur = el[idx]
+					}
+					continue
+				}
+				ok = false
+				break
+			}
+			if ok {
+				return cur, true
+			}
+		}
+	case methodAryMin, methodAryMax:
+		if site.argc == 0 && recv.Type() == MrbTTArray && mrb.ClassOf(recv) == mrb.arrayClass {
+			if v, ok := mrb.aryExtremeFast(recv.ary().a, site.m.special == methodAryMin); ok {
+				return v, true
+			}
+		}
 	case methodHashKeyP:
 		if recv.Type() == MrbTTHash && recv.hash().kind != hashMixed {
 			_, found := recv.hash().get(mrb, regs[ra+1])

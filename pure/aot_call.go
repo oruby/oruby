@@ -862,6 +862,10 @@ func (mrb *MrbState) aotBuiltin0(special uint8, recv Value) (Value, bool) {
 		if recv.Type() == MrbTTArray {
 			return BoolValue(len(recv.ary().a) == 0), true
 		}
+	case methodAryMin, methodAryMax:
+		if recv.Type() == MrbTTArray && mrb.ClassOf(recv) == mrb.arrayClass {
+			return mrb.aryExtremeFast(recv.ary().a, special == methodAryMin)
+		}
 	}
 	return nilValue, false
 }
