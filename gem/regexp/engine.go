@@ -79,6 +79,13 @@ type TimeoutEngine interface {
 	MatchAtTimeout(s, encoding string, pos int, timeout time.Duration) (bool, error)
 }
 
+// HereEngine tries a match at one position only: what FindAt finds, if it
+// begins at pos, without a look at the text behind a failure. The timeout is
+// TimeoutEngine's, 0 for none.
+type HereEngine interface {
+	FindHere(s, encoding string, pos int, timeout time.Duration) ([]int, error)
+}
+
 var ErrMatchTimeout = errors.New("regexp match timeout")
 
 // FallbackFunc compiles a Ruby regexp that the RE2 engine cannot express.
@@ -150,6 +157,10 @@ type Regexp struct {
 
 	namesOnce sync.Once
 	names     []string
+
+	encOnce  sync.Once // EncodingOf's answer
+	encName  string
+	encFixed bool
 
 	toSOnce  sync.Once
 	toSCache string
@@ -322,6 +333,29 @@ func (r *Regexp) SubexpNames() []string { return r.subexpNames() }
 // FindAtBytes returns the leftmost match starting at or after byte pos.
 func (r *Regexp) FindAtBytes(s string, pos int, encoding ...string) ([]int, error) {
 	return r.findErr(s, pos, encoding...)
+}
+
+// FindHereBytes returns the match that begins at byte pos, or nil. Unlike
+// FindAtBytes it does not search on, which for a scanner that tries one
+// pattern after another would take the rest of the text each time.
+func (r *Regexp) FindHereBytes(s string, pos int, encoding string) ([]int, error) {
+	if pos < 0 || pos > len(s) {
+		return nil, nil
+	}
+	input := r.regexpText(s, encoding)
+	at := input.engineOffset(pos)
+	eng, ok := r.searchEngine(input.text, at).(HereEngine)
+	if !ok {
+		m, err := r.findErr(s, pos, encoding)
+		if len(m) > 0 && m[0] != pos {
+			m = nil
+		}
+		return m, err
+	}
+	t0 := reStatStart()
+	match, err := eng.FindHere(input.text, input.encoding, at, r.deadline().d)
+	r.reStatDone(t0, "here", 0)
+	return input.sourceMatch(match), err
 }
 
 // subexpNames returns the group names with encoded names decoded

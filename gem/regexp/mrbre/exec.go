@@ -299,6 +299,32 @@ func (p *Pattern) MatchAtTimeout(s string, pos int, timeout time.Duration) (bool
 	return p.execRange(s, pos, pos, len(s), matchPoll{timeout: timeout}, scratch[:])
 }
 
+// FindHereTimeout returns the match that begins at pos, or nil, without
+// searching on (mrb_re_exec_at).
+func (p *Pattern) FindHereTimeout(s string, pos int, timeout time.Duration) ([]int, error) {
+	if pos < 0 || pos > len(s) || !p.canBegin(s, pos) {
+		return nil, nil
+	}
+	var scratch [maxCaptures*2 + 2]int
+	ok, err := p.execRange(s, pos, pos, pos, matchPoll{timeout: timeout}, scratch[:])
+	if err != nil || !ok {
+		return nil, err
+	}
+	return append([]int(nil), scratch[:2*len(p.names)]...), nil
+}
+
+// canBegin is candidate asked about sp alone: false when no match begins
+// there, by its first bytes.
+func (p *Pattern) canBegin(s string, sp int) bool {
+	if p.anchor != anchorNone && !assertion(reBOL, 0, s, sp, p.binary, 0) {
+		return false
+	}
+	if p.prefix != "" {
+		return strings.HasPrefix(s[sp:], p.prefix)
+	}
+	return !p.hasFirst || sp < len(s) && p.firstOK(s[sp])
+}
+
 func (p *Pattern) findAt(s string, pos, origin int, deadline time.Time) ([]int, error) {
 	return p.findPoll(s, pos, origin, matchPoll{deadline: deadline})
 }
@@ -332,10 +358,11 @@ func (p *Pattern) execRange(s string, pos, origin, limit int, poll matchPoll, ou
 		}
 		return false, nil
 	}
-	if p.required != "" && !strings.Contains(s[pos:], p.required) {
+	// what a glance at the whole rest may rule out; not worth it for one position
+	if pos < limit && p.required != "" && !strings.Contains(s[pos:], p.required) {
 		return false, nil
 	}
-	if p.hasLast && !p.endCanMatch(s, pos) {
+	if pos < limit && p.hasLast && !p.endCanMatch(s, pos) {
 		return false, nil
 	}
 	if p.anchor == anchorBOT {

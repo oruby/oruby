@@ -276,13 +276,7 @@ class String
   def start_with?(*prefixes)
     prefixes.any? do |p|
       if Regexp === p
-        m = p.match(self)
-        if m && m.begin(0) == 0
-          true
-        else
-          $~ = nil
-          false
-        end
+        p.__starts?(self)
       else
         s = String === p ? p : Kernel.__implicit(p, String)
         unless Encoding.compatible?(self, s)

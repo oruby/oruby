@@ -12,6 +12,7 @@ type pendingMatch struct {
 	enc       string   // the MatchData's encoding ("" keeps NewMatchData's)
 	regexp    rt.Value // set as @regexp when hasRegexp
 	hasRegexp bool
+	here      bool // only a match that begins at the position asked about
 }
 
 func (p *pendingMatch) build(mrb *rt.MrbState) rt.Value {
@@ -29,7 +30,17 @@ func (p *pendingMatch) build(mrb *rt.MrbState) rt.Value {
 // the offsets, or nil when there is no match ($~ = nil). On a timeout it
 // returns the raised exception and false.
 func matchLazy(mrb *rt.MrbState, p pendingMatch, pos int, encoding ...string) ([]int, rt.MrbValue, bool) {
-	result, err := p.re.findErr(p.s, pos, encoding...)
+	var result []int
+	var err error
+	if p.here {
+		enc := p.re.enc
+		if len(encoding) > 0 {
+			enc = encoding[0]
+		}
+		result, err = p.re.FindHereBytes(p.s, pos, enc)
+	} else {
+		result, err = p.re.findErr(p.s, pos, encoding...)
+	}
 	if err != nil {
 		return nil, raiseTimeout(mrb, err), false
 	}

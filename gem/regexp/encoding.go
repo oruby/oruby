@@ -214,6 +214,16 @@ func regexpEncName(mrb *rt.MrbState, self rt.Value) string {
 	return "UTF-8"
 }
 
+// EncodingOf is Regexp#encoding's name and #fixed_encoding? of the Regexp
+// self, whose data r is: neither changes once it is compiled.
+func (r *Regexp) EncodingOf(mrb *rt.MrbState, self rt.Value) (string, bool) {
+	r.encOnce.Do(func() {
+		r.encName = regexpEncName(mrb, self)
+		r.encFixed = regexFixedEncoding(mrb, self).Bool()
+	})
+	return r.encName, r.encFixed
+}
+
 // sourceValue is the source String, in the regexp's encoding
 func sourceValue(mrb *rt.MrbState, src, enc string) rt.Value {
 	if enc == "US-ASCII" && isASCII(src) {

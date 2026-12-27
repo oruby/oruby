@@ -57,28 +57,6 @@ func installStartWith(mrb *rt.MrbState) {
 	}, mrb.ArgsAny())
 }
 
-// startWithRegexp matches re at the start of self, leaving $~ as MRI's
-// rb_reg_start_with_p does: the match, or nil.
-// A raised error comes back as exc.
-func startWithRegexp(mrb *rt.MrbState, self rt.Value, re *Regexp, reValue rt.Value) (bool, rt.MrbValue) {
-	enc, ok := matchEncoding(mrb, reValue, self)
-	if !ok {
-		return false, mrb.Exc().Value()
-	}
-	result, ret, ok := matchLazy(mrb, pendingMatch{re: re, s: mrb.String(self), regexp: reValue, hasRegexp: true}, 0, enc)
-	if !ok {
-		return false, ret
-	}
-	if len(result) == 0 {
-		return false, nil
-	}
-	if result[0] != 0 {
-		setLastMatch(mrb, mrb.NilValue())
-		return false, nil
-	}
-	return true, nil
-}
-
 func startWithSlow(mrb *rt.MrbState, self rt.Value, slow rt.MrbSym, args []rt.Value) rt.MrbValue {
 	v, err := mrb.FuncallArgv(self, slow, args, nil)
 	if err != nil {

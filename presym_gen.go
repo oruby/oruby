@@ -10,7 +10,7 @@ import "C"
 // presymTable is the hash of the presym table these constants were
 // generated against (mruby/build/host/include/mruby/presym/id.h); it changes with the table, so this
 // file does, and Go rebuilds the package's C code with the new numbers.
-const presymTable = "c5b51a59983e05d5"
+const presymTable = "a566bc1b2659379f"
 
 // Preallocated symbols of the names oruby looks up, as constants: the same
 // symbol in every state, with no lookup. MRB_SYM__to_s is Sym_to_s,
@@ -441,6 +441,7 @@ const (
 	SymQ___set                                  MrbSym = C.MRB_SYM_Q____set                                 // "__set?"
 	SymQ___should_break                         MrbSym = C.MRB_SYM_Q____should_break                        // "__should_break?"
 	SymQ___single_row                           MrbSym = C.MRB_SYM_Q____single_row                          // "__single_row?"
+	SymQ___starts                               MrbSym = C.MRB_SYM_Q____starts                              // "__starts?"
 	SymQ__str_match                             MrbSym = C.MRB_SYM_Q___str_match                            // "_str_match?"
 	SymQ_absolute_path                          MrbSym = C.MRB_SYM_Q__absolute_path                         // "absolute_path?"
 	SymQ_abstract_class                         MrbSym = C.MRB_SYM_Q__abstract_class                        // "abstract_class?"
@@ -1511,6 +1512,7 @@ const (
 	Sym___oruby_rx_slow_match_p                 MrbSym = C.MRB_SYM____oruby_rx_slow_match_p                 // "__oruby_rx_slow_match_p"
 	Sym___oruby_rx_slow_scan                    MrbSym = C.MRB_SYM____oruby_rx_slow_scan                    // "__oruby_rx_slow_scan"
 	Sym___oruby_rx_slow_split                   MrbSym = C.MRB_SYM____oruby_rx_slow_split                   // "__oruby_rx_slow_split"
+	Sym___oruby_rx_slow_starts                  MrbSym = C.MRB_SYM____oruby_rx_slow_starts                  // "__oruby_rx_slow_starts"
 	Sym___oruby_rx_slow_sub                     MrbSym = C.MRB_SYM____oruby_rx_slow_sub                     // "__oruby_rx_slow_sub"
 	Sym___oruby_scan                            MrbSym = C.MRB_SYM____oruby_scan                            // "__oruby_scan"
 	Sym___oruby_sched                           MrbSym = C.MRB_SYM____oruby_sched                           // "__oruby_sched"

@@ -166,7 +166,7 @@ func (e *nativeEngine) AttemptStart(s string, pos int) (int, bool) {
 	}
 	var captures [C.RE_MAX_CAPTURES*2 + 2]C.int
 	count := C.orb_regexp_match(C.orb_regexp_native, e.pattern, (*C.char)(unsafe.Pointer(unsafe.StringData(s))),
-		C.size_t(len(s)), C.mrb_int(pos), &captures[0], C.int(k+2), C.mrb_bool(e.binary), 0)
+		C.size_t(len(s)), C.mrb_int(pos), &captures[0], C.int(k+2), C.mrb_bool(e.binary), 0, false)
 	runtime.KeepAlive(e)
 	if count <= 0 {
 		return 0, false
@@ -175,25 +175,32 @@ func (e *nativeEngine) AttemptStart(s string, pos int) (int, bool) {
 }
 
 func (e *nativeEngine) FindAt(s string, pos int) ([]int, error) {
-	return e.FindAtDeadline(s, pos, time.Time{})
+	return e.find(s, pos, 0, false)
+}
+
+// FindHere is rx.HereEngine; the text is in the engine's encoding.
+func (e *nativeEngine) FindHere(s, _ string, pos int, timeout time.Duration) ([]int, error) {
+	return e.find(s, pos, timeout, true)
 }
 
 func (e *nativeEngine) FindAtDeadline(s string, pos int, deadline time.Time) ([]int, error) {
+	var timeout time.Duration
+	if !deadline.IsZero() {
+		if timeout = time.Until(deadline); timeout <= 0 {
+			return nil, rx.ErrMatchTimeout
+		}
+	}
+	return e.find(s, pos, timeout, false)
+}
+
+func (e *nativeEngine) find(s string, pos int, timeout time.Duration, here bool) ([]int, error) {
 	var captures [C.RE_MAX_CAPTURES*2 + 2]C.int
 	size := len(e.names) * 2
 	if e.pattern.keep_slot != 0 {
 		size = int(e.pattern.keep_slot) + 2
 	}
-	var timeout C.uint64_t
-	if !deadline.IsZero() {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, rx.ErrMatchTimeout
-		}
-		timeout = C.uint64_t(remaining)
-	}
 	count := C.orb_regexp_match(C.orb_regexp_native, e.pattern, (*C.char)(unsafe.Pointer(unsafe.StringData(s))),
-		C.size_t(len(s)), C.mrb_int(pos), &captures[0], C.int(size), C.mrb_bool(e.binary), timeout)
+		C.size_t(len(s)), C.mrb_int(pos), &captures[0], C.int(size), C.mrb_bool(e.binary), C.uint64_t(timeout), C.mrb_bool(here))
 	runtime.KeepAlive(e)
 	switch count {
 	case 0:

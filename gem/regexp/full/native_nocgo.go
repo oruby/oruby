@@ -165,6 +165,19 @@ func (e *goEngine) FindAtTimeout(s, encoding string, pos int, timeout time.Durat
 	return match, regexpMatchError(err)
 }
 
+// FindHere is rx.HereEngine.
+func (e *goEngine) FindHere(s, encoding string, pos int, timeout time.Duration) ([]int, error) {
+	p := e.Pattern
+	if encoding != "" {
+		var err error
+		if p, err = e.encodedPattern(encoding); err != nil {
+			return nil, rx.NewRegexpError(err.Error())
+		}
+	}
+	match, err := p.FindHereTimeout(s, pos, timeout)
+	return match, regexpMatchError(err)
+}
+
 func (e *goEngine) MatchAtTimeout(s, encoding string, pos int, timeout time.Duration) (bool, error) {
 	if e.origin >= 0 {
 		match, err := e.FindAtTimeout(s, encoding, pos, timeout)
@@ -192,4 +205,5 @@ var (
 	_ rx.Engine        = (*goEngine)(nil)
 	_ rx.TimedEngine   = (*goEngine)(nil)
 	_ rx.TimeoutEngine = (*goEngine)(nil)
+	_ rx.HereEngine    = (*goEngine)(nil)
 )

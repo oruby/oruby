@@ -36,7 +36,7 @@ void _orb_backref_store(mrb_state *mrb, mrb_value v); /* go-mrb.c */
 extern mrb_value (*_orb_backref_wrap)(mrb_state *mrb, mrb_value pending); /* go-mrb.c */
 
 enum { RX_MATCH_P, RX_EQTILDE, RX_EQQ, RX_MATCH, STR_MATCH_P, STR_EQTILDE, STR_MATCH,
-       MD_AREF, MD_GROUP, MD_PRE, MD_POST, STR_SUB, STR_GSUB, STR_SCAN, STR_SPLIT };
+       MD_AREF, MD_GROUP, MD_PRE, MD_POST, STR_SUB, STR_GSUB, STR_SCAN, STR_SPLIT, RX_STARTS };
 
 /* A pending match: [kind, regexp, subject, caps...], the subject as it was
    matched (a frozen one, or a copy). The kind says what made it, for the
@@ -55,6 +55,7 @@ slow_sym(int n)
   case RX_EQTILDE:  return MRB_SYM(__oruby_rx_slow_eqtilde);
   case RX_EQQ:      return MRB_SYM(__oruby_rx_slow_eqq);
   case RX_MATCH:    return MRB_SYM(__oruby_rx_slow_match);
+  case RX_STARTS:   return MRB_SYM(__oruby_rx_slow_starts);
   case STR_MATCH_P: return MRB_SYM(__oruby_rx_slow_match_p);
   case STR_EQTILDE: return MRB_SYM(__oruby_rx_slow_eqtilde);
   case STR_MATCH:   return MRB_SYM(__oruby_rx_slow_match);
@@ -115,16 +116,16 @@ fast_subject(mrb_state *mrb, mrb_value s, mrb_bool *ascii)
   return TRUE;
 }
 
-/* Matches pat in s from 0. 1 a match (caps filled, *ncaps its slots), 0
+/* Matches pat in s from 0, or at 0 only (here). 1 a match (caps filled, *ncaps its slots), 0
    none, -1 for the Go method to answer (a timeout or an engine limit). */
 static int
-fast_match(const mrb_regexp_pattern *pat, mrb_value s, int *caps, int *ncaps)
+fast_match(const mrb_regexp_pattern *pat, mrb_value s, int *caps, int *ncaps, mrb_bool here)
 {
   if (orb_regexp_global_timeout) return -1;
   int size = pat->num_captures * 2;
   if (pat->keep_slot) size = pat->keep_slot + 2;
   int r = orb_regexp_match(orb_regexp_native, pat, RSTRING_PTR(s), (size_t)RSTRING_LEN(s), 0,
-                           caps, size, FALSE, 0);
+                           caps, size, FALSE, 0, here);
   if (r < 0) return -1;
   *ncaps = pat->num_captures * 2;
   return r > 0;
@@ -181,7 +182,7 @@ match_p(mrb_state *mrb, mrb_value re, mrb_value s, mrb_value self, int n)
   const mrb_regexp_pattern *pat = fast_pattern(mrb, re);
   if (pat && fast_subject(mrb, s, &ascii)) {
     int caps[RE_MAX_CAPTURES * 2 + 2], ncaps;
-    int r = fast_match(pat, s, caps, &ncaps);
+    int r = fast_match(pat, s, caps, &ncaps, FALSE);
     if (r >= 0) return mrb_bool_value(r);
   }
   return rx_slow(mrb, self, n);
@@ -195,7 +196,7 @@ match_set(mrb_state *mrb, mrb_value re, mrb_value s, mrb_value self, int n, int 
   const mrb_regexp_pattern *pat = fast_pattern(mrb, re);
   if (pat && fast_subject(mrb, s, &ascii)) {
     int caps[RE_MAX_CAPTURES * 2 + 2], ncaps;
-    int r = fast_match(pat, s, caps, &ncaps);
+    int r = fast_match(pat, s, caps, &ncaps, FALSE);
     if (r == 0) {
       _orb_backref_store(mrb, mrb_nil_value());
       return kind == PENDING_RX_EQQ ? mrb_false_value() : mrb_nil_value();
@@ -219,7 +220,7 @@ match_md(mrb_state *mrb, mrb_value re, mrb_value s, mrb_value self, int n)
   const mrb_regexp_pattern *pat = fast_pattern(mrb, re);
   if (pat && fast_subject(mrb, s, &ascii)) {
     int caps[RE_MAX_CAPTURES * 2 + 2], ncaps;
-    int r = fast_match(pat, s, caps, &ncaps);
+    int r = fast_match(pat, s, caps, &ncaps, FALSE);
     if (r == 0) {
       _orb_backref_store(mrb, mrb_nil_value());
       return mrb_nil_value();
@@ -239,6 +240,25 @@ rx_match_p(mrb_state *mrb, mrb_value self)
   mrb_value s;
   if (!one_arg(mrb, &s)) return rx_slow(mrb, self, RX_MATCH_P);
   return match_p(mrb, self, s, self, RX_MATCH_P);
+}
+
+/* Regexp#__starts?(str), String#start_with?'s: a match at 0, also $~ */
+static mrb_value
+rx_starts(mrb_state *mrb, mrb_value self)
+{
+  mrb_value s;
+  mrb_bool ascii;
+  if (!one_arg(mrb, &s)) return rx_slow(mrb, self, RX_STARTS);
+  const mrb_regexp_pattern *pat = fast_pattern(mrb, self);
+  if (pat && fast_subject(mrb, s, &ascii)) {
+    int caps[RE_MAX_CAPTURES * 2 + 2], ncaps;
+    int r = fast_match(pat, s, caps, &ncaps, TRUE);
+    if (r >= 0) {
+      _orb_backref_store(mrb, r ? pending(mrb, PENDING_RX_EQTILDE, pat, self, s, caps, ncaps) : mrb_nil_value());
+      return mrb_bool_value(r);
+    }
+  }
+  return rx_slow(mrb, self, RX_STARTS);
 }
 
 static mrb_value
@@ -438,7 +458,7 @@ static int
 search(const mrb_regexp_pattern *pat, const char *p, mrb_int len, mrb_int pos, int *caps)
 {
   int size = pat->keep_slot ? pat->keep_slot + 2 : pat->num_captures * 2;
-  int r = orb_regexp_match(orb_regexp_native, pat, p, (size_t)len, pos, caps, size, FALSE, 0);
+  int r = orb_regexp_match(orb_regexp_native, pat, p, (size_t)len, pos, caps, size, FALSE, 0, FALSE);
   return r < 0 ? -1 : r > 0;
 }
 
@@ -868,6 +888,7 @@ orb_regexp_fast_install(uintptr_t state)
   struct RClass *rx = mrb_class_get_id(mrb, MRB_SYM(Regexp));
   struct RClass *str = mrb->string_class;
   struct RClass *md = mrb_class_get_id(mrb, MRB_SYM(MatchData));
+  front(mrb, rx, MRB_SYM_Q(__starts), MRB_SYM(__oruby_rx_slow_starts), rx_starts, MRB_ARGS_REQ(1));
   front(mrb, rx, MRB_SYM_Q(match), MRB_SYM(__oruby_rx_slow_match_p), rx_match_p, MRB_ARGS_ARG(1, 1));
   front(mrb, rx, MRB_OPSYM(match), MRB_SYM(__oruby_rx_slow_eqtilde), rx_eqtilde, MRB_ARGS_REQ(1));
   front(mrb, rx, MRB_OPSYM(eqq), MRB_SYM(__oruby_rx_slow_eqq), rx_eqq, MRB_ARGS_REQ(1));

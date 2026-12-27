@@ -34,8 +34,7 @@ class String
   def start_with?(*prefixes)
     prefixes.any? do |p|
       if p.is_a?(Regexp)
-        m = p.match(self)
-        m && m.begin(0) == 0
+        p.__starts?(self)
       else
         __re_start_with?(p)
       end

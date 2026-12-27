@@ -1254,6 +1254,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__oruby_rx_slow_match_p");
   (void)mrb_intern_lit(mrb, "__oruby_rx_slow_scan");
   (void)mrb_intern_lit(mrb, "__oruby_rx_slow_split");
+  (void)mrb_intern_lit(mrb, "__oruby_rx_slow_starts");
   (void)mrb_intern_lit(mrb, "__oruby_rx_slow_sub");
   (void)mrb_intern_lit(mrb, "__oruby_scan");
   (void)mrb_intern_lit(mrb, "__oruby_sched");
@@ -1363,6 +1364,7 @@ mrb_mruby_oruby_presym_gem_init(mrb_state *mrb)
   (void)mrb_intern_lit(mrb, "__single_row?");
   (void)mrb_intern_lit(mrb, "__spawn");
   (void)mrb_intern_lit(mrb, "__split");
+  (void)mrb_intern_lit(mrb, "__starts?");
   (void)mrb_intern_lit(mrb, "__state");
   (void)mrb_intern_lit(mrb, "__storage__");
   (void)mrb_intern_lit(mrb, "__sync");

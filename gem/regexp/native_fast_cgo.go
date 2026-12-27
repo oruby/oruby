@@ -37,6 +37,7 @@ func installNativeFast(mrb *rt.MrbState, rx, str rt.RClass) {
 		return
 	}
 	rx.DefineAlias("__oruby_rx_slow_match_p", "match?")
+	rx.DefineAlias("__oruby_rx_slow_starts", "__starts?")
 	rx.DefineAlias("__oruby_rx_slow_eqtilde", "=~")
 	rx.DefineAlias("__oruby_rx_slow_eqq", "===")
 	rx.DefineAlias("__oruby_rx_slow_match", "match")

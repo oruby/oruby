@@ -41,13 +41,13 @@ orb_regexp_expired(void)
 int
 orb_regexp_match(mrb_state *mrb, const mrb_regexp_pattern *pattern,
                  const char *subject, size_t len, mrb_int pos, int *captures, int size,
-                 mrb_bool binary, uint64_t timeout_ns)
+                 mrb_bool binary, uint64_t timeout_ns, mrb_bool here)
 {
   memset(captures, -1, sizeof(int) * size);
   orb_regexp_lock();
   deadline = timeout_ns ? orb_regexp_now() + timeout_ns : 0;
   polls = 0;
-  int result = mrb_re_exec(mrb, pattern, subject ? subject : "", len, pos, captures, size, binary);
+  int result = (here ? mrb_re_exec_at : mrb_re_exec)(mrb, pattern, subject ? subject : "", len, pos, captures, size, binary);
   if (deadline && orb_regexp_now() >= deadline) result = ORB_RE_TIMEOUT;
   deadline = 0;
   orb_regexp_unlock();

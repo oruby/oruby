@@ -114,6 +114,7 @@ func init() {
 		cls.DefineAlias("eql?", "==")
 		// === sets $~ (used by case/when); match? does not
 		cls.DefineMethod("===", regexCaseEq, mrb.ArgsReq(1))
+		cls.DefineMethod("__starts?", regexpStartsString, mrb.ArgsReq(1))
 		cls.DefineMethod("match?", regexEqualMatch, mrb.ArgsArg(1, 1))
 		cls.DefineMethod("=~", regexMatchOperator, mrb.ArgsReq(1))
 		cls.DefineMethodV("casefold?", regexCasefold, mrb.ArgsNone())
