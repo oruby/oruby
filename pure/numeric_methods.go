@@ -290,6 +290,33 @@ func (mrb *MrbState) initNumeric() {
 		return objID(mrb, self)
 	}, ArgsNone())
 	// Numeric#remainder: x - y * (x / y).truncate
+	mrb.DefineMethodV(nc, "remainder", func(mrb *MrbState, self Value) Value {
+		y := mrb.GetArgsFirst()
+		z, err := mrb.Funcall(self, "%", y)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		zero, err := mrb.Funcall(z, "!=", IntValue(0))
+		if err != nil || !zero.Truthy() {
+			return z
+		}
+		selfNeg, err := mrb.Funcall(self, "<", IntValue(0))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		yNeg, err := mrb.Funcall(y, "<", IntValue(0))
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if selfNeg.Truthy() != yNeg.Truthy() {
+			res, err := mrb.Funcall(z, "-", y)
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return res
+		}
+		return z
+	}, ArgsReq(1))
 	mrb.DefineMethodV(fc, "remainder", func(mrb *MrbState, self Value) Value {
 		y, err := mrb.floatArg(mrb.GetArgsFirst())
 		if err != nil {
@@ -421,7 +448,7 @@ func integerChr(mrb *MrbState, self Value) Value {
 		return mrb.Raisef(mrb.argumentError, "unsupported encoding: %s", encoding)
 	}
 	str := mrb.StrNewBytes([]byte{byte(n)})
-	if encoding == "US-ASCII" || encoding == "ASCII" {
+	if encoding == "US-ASCII" || encoding == "ASCII" || (encoding == "" && n <= 127) {
 		str.basic().flags |= strFlagUSASCII
 	} else if encoding == "ASCII-8BIT" || encoding == "BINARY" || n > 127 {
 		str.basic().flags |= strFlagBinary

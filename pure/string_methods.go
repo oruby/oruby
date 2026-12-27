@@ -1099,7 +1099,11 @@ func (mrb *MrbState) initString() {
 	encCls.Const("ISO_2022_JP", iso2022JpEnc)
 	encCls.Const("EUC_JP", eucJpEnc)
 	encCls.Const("Shift_JIS", sjisEnc)
+	encCls.Const("SHIFT_JIS", sjisEnc)
+	encCls.Const("SJIS", sjisEnc)
+	encCls.Const("CP932", windows31JEnc)
 	encCls.Const("Windows_31J", windows31JEnc)
+	encCls.Const("WINDOWS_31J", windows31JEnc)
 	encCls.Const("UTF_7", utf7Enc)
 	// single-byte encodings: ISO-8859-1 and Windows-1252 keep their objects
 	sbObjs := make([]Value, len(sbEncodings))
@@ -1802,9 +1806,27 @@ func strIndex(mrb *MrbState, self Value, byBytes bool) Value {
 func strByteslice(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
 	b := self.str().b
+	toIdx := func(v Value) (int, bool) {
+		if v.IsInt() {
+			return int(v.Int()), true
+		}
+		iv, err := mrb.convertType(v, MrbTTInteger, "Integer", "to_int")
+		if err != nil {
+			mrb.RaiseError(err)
+			return 0, false
+		}
+		if iv.Type() == MrbTTBigInt {
+			mrb.Raisef(mrb.rangeError, "bignum too big to convert into `long'")
+			return 0, false
+		}
+		return int(iv.Int()), true
+	}
 	if len(a) == 1 && a[0].Type() == MrbTTRange {
 		r := a[0].rng()
-		beg := int(r.beg.Int())
+		beg, ok := toIdx(r.beg)
+		if !ok {
+			return nilValue
+		}
 		if beg < 0 {
 			beg += len(b)
 		}
@@ -1815,7 +1837,10 @@ func strByteslice(mrb *MrbState, self Value) Value {
 			v, _ := mrb.StrByteSubseq(self, beg, len(b)-beg)
 			return v
 		}
-		end := int(r.end.Int())
+		end, ok := toIdx(r.end)
+		if !ok {
+			return nilValue
+		}
 		if end < 0 {
 			end += len(b)
 		}
@@ -1831,13 +1856,19 @@ func strByteslice(mrb *MrbState, self Value) Value {
 		v, _ := mrb.StrByteSubseq(self, beg, end-beg)
 		return v
 	}
-	i := int(a[0].Int())
+	i, ok := toIdx(a[0])
+	if !ok {
+		return nilValue
+	}
 	if i < 0 {
 		i += len(b)
 	}
 	n := 1
 	if len(a) > 1 {
-		n = int(a[1].Int())
+		n, ok = toIdx(a[1])
+		if !ok {
+			return nilValue
+		}
 	}
 	if i < 0 || i > len(b) || n < 0 || (len(a) == 1 && i == len(b)) {
 		return nilValue

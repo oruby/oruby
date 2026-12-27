@@ -3,6 +3,8 @@ package time
 import (
 	_ "embed"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/oruby/oruby/gem/rb"
@@ -168,6 +170,92 @@ func argSlice(a rt.RArgs) []rt.Value {
 	return s
 }
 
+func coerceTimeInt(mrb *rt.MrbState, v rt.Value) (int, error) {
+	if v.IsInt() {
+		return int(v.Int()), nil
+	}
+	if v.IsString() {
+		if n, err := strconv.Atoi(strings.TrimSpace(v.String())); err == nil {
+			return n, nil
+		}
+		return 0, rt.EArgumentError("invalid value for Integer(): %q", v.String())
+	}
+	if mrb.RespondTo(v, mrb.Intern("to_str")) {
+		sv, err := rt.Funcall(mrb, v, "to_str")
+		if err != nil {
+			return 0, err
+		}
+		if sv.IsString() {
+			if n, err := strconv.Atoi(strings.TrimSpace(sv.String())); err == nil {
+				return n, nil
+			}
+			return 0, rt.EArgumentError("invalid value for Integer(): %q", sv.String())
+		}
+	}
+	if mrb.RespondTo(v, mrb.Intern("to_int")) {
+		iv, err := rt.Funcall(mrb, v, "to_int")
+		if err != nil {
+			return 0, err
+		}
+		if iv.IsInt() {
+			return int(iv.Int()), nil
+		}
+	}
+	return 0, rt.ETypeError("no implicit conversion into Integer")
+}
+
+func isIntString(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) == 0 {
+		return false
+	}
+	if s[0] == '+' || s[0] == '-' {
+		s = s[1:]
+	}
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseMonthString(s string) (int, error) {
+	switch strings.ToLower(s) {
+	case "jan":
+		return 1, nil
+	case "feb":
+		return 2, nil
+	case "mar":
+		return 3, nil
+	case "apr":
+		return 4, nil
+	case "may":
+		return 5, nil
+	case "jun":
+		return 6, nil
+	case "jul":
+		return 7, nil
+	case "aug":
+		return 8, nil
+	case "sep":
+		return 9, nil
+	case "oct":
+		return 10, nil
+	case "nov":
+		return 11, nil
+	case "dec":
+		return 12, nil
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 1 && n <= 12 {
+		return n, nil
+	}
+	return 0, rt.EArgumentError(monthRange)
+}
+
 // timeCreate builds Time.utc/local/new's time from the civil fields in a:
 // year, mon, day, hour, min, sec, usec, or the 10 of Time#to_a
 func timeCreate(mrb *rt.MrbState, a []rt.Value, loc *time.Location) (time.Time, error) {
@@ -185,33 +273,52 @@ func timeCreate(mrb *rt.MrbState, a []rt.Value, loc *time.Location) (time.Time, 
 		}
 		return def
 	}
-	intAt := func(i, def int) int {
+	intAt := func(i, def int) (int, error) {
 		if i < len(a) && !a[i].IsNil() {
-			return int(a[i].Int())
+			return coerceTimeInt(mrb, a[i])
 		}
-		return def
+		return def, nil
 	}
 
 	var y, m, d, hh, mm, ss int
 	var ns int64
 	var mV, ssV, msV rt.Value
+	var err error
 
 	if len(a) == 10 {
 		ssV = a[0]
-		mm = intAt(1, 0)
-		hh = intAt(2, 0)
-		d = intAt(3, 1)
+		if mm, err = intAt(1, 0); err != nil {
+			return time.Time{}, err
+		}
+		if hh, err = intAt(2, 0); err != nil {
+			return time.Time{}, err
+		}
+		if d, err = intAt(3, 1); err != nil {
+			return time.Time{}, err
+		}
 		mV = at(4, rt.MrbFixnumValue(0))
-		y = intAt(5, 0)
+		if y, err = intAt(5, 0); err != nil {
+			return time.Time{}, err
+		}
 
-		ss = rt.MrbFixnum(ssV)
+		if ss, err = coerceTimeInt(mrb, ssV); err != nil {
+			return time.Time{}, err
+		}
 		ns = 0
 	} else {
-		y = intAt(0, 0)
+		if y, err = intAt(0, 0); err != nil {
+			return time.Time{}, err
+		}
 		mV = at(1, rt.MrbFixnumValue(0))
-		d = intAt(2, 1)
-		hh = intAt(3, 0)
-		mm = intAt(4, 0)
+		if d, err = intAt(2, 1); err != nil {
+			return time.Time{}, err
+		}
+		if hh, err = intAt(3, 0); err != nil {
+			return time.Time{}, err
+		}
+		if mm, err = intAt(4, 0); err != nil {
+			return time.Time{}, err
+		}
 		ssV = at(5, rt.MrbFixnumValue(0))
 		msV = at(6, rt.MrbFixnumValue(0))
 
@@ -241,6 +348,12 @@ func timeCreate(mrb *rt.MrbState, a []rt.Value, loc *time.Location) (time.Time, 
 			// the Float's exact fraction, truncated to nanoseconds (MRI)
 			sec, n := floatSecNsec(f)
 			ss, ns = int(sec), n
+		case ssV.IsString():
+			if n, err := strconv.Atoi(strings.TrimSpace(ssV.String())); err == nil {
+				ss = n
+			} else {
+				return time.Time{}, rt.EArgumentError("invalid value for Integer(): %q", ssV.String())
+			}
 		default:
 			// a Rational (the pg decoders pass sec + Rational(frac)) or
 			// another Numeric: exact, by #to_r
@@ -254,36 +367,28 @@ func timeCreate(mrb *rt.MrbState, a []rt.Value, loc *time.Location) (time.Time, 
 
 	// Month
 	if mV.IsString() {
-		switch mV.String() {
-		case "jan":
-			m = 1
-		case "feb":
-			m = 2
-		case "mar":
-			m = 3
-		case "apr":
-			m = 4
-		case "may":
-			m = 5
-		case "jun":
-			m = 6
-		case "jul":
-			m = 7
-		case "aug":
-			m = 8
-		case "sep":
-			m = 9
-		case "oct":
-			m = 10
-		case "nov":
-			m = 11
-		case "dec":
-			m = 12
-		default:
-			return time.Time{}, rt.ETypeError("mon out of range")
+		m, err = parseMonthString(mV.String())
+		if err != nil {
+			return time.Time{}, err
+		}
+	} else if !mV.IsInt() && mrb.RespondTo(mV, mrb.Intern("to_str")) {
+		sv, err := rt.Funcall(mrb, mV, "to_str")
+		if err != nil {
+			return time.Time{}, err
+		}
+		if sv.IsString() {
+			m, err = parseMonthString(sv.String())
+			if err != nil {
+				return time.Time{}, err
+			}
+		} else {
+			return time.Time{}, rt.ETypeError("no implicit conversion into String")
 		}
 	} else {
-		m = rt.MrbFixnum(mV)
+		m, err = coerceTimeInt(mrb, mV)
+		if err != nil {
+			return time.Time{}, err
+		}
 		if m == 0 {
 			m = 1
 		} else if m < 0 || m > 12 {
@@ -329,7 +434,7 @@ func timeNewLocal(mrb *rt.MrbState, self rt.Value) rt.Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	t, err := timeCreate(mrb, a, time.Local)
+	t, err := timeCreate(mrb, a, localLocation())
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -372,7 +477,7 @@ func timeInit(mrb *rt.MrbState, self rt.Value) rt.Value {
 		setTime(mrb, self, time.Now().In(loc))
 		return self
 	}
-	if len(a) == 1 && a[0].IsString() {
+	if len(a) == 1 && a[0].IsString() && !isIntString(a[0].String()) {
 		t, err := parseTimeNew(a[0].String(), loc)
 		if err != nil {
 			return mrb.RaiseError(err)

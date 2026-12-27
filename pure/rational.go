@@ -268,6 +268,23 @@ func (mrb *MrbState) initRational() {
 		}
 		return IntValue(int64(self.rat().r.Cmp(other)))
 	}, ArgsReq(1))
+	coerceBinOp := func(mrb *MrbState, self, rhs Value, op string) Value {
+		if !mrb.RespondTo(rhs, mrb.Intern("coerce")) {
+			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(rhs))
+		}
+		pair, err := mrb.Funcall(rhs, "coerce", self)
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		if pair.Type() != MrbTTArray || len(pair.ary().a) != 2 {
+			return mrb.Raise(mrb.typeError, "coerce must return [x, y]")
+		}
+		v, err := mrb.Funcall(pair.ary().a[0], op, pair.ary().a[1])
+		if err != nil {
+			return mrb.RaiseError(err)
+		}
+		return v
+	}
 	for _, op := range []struct {
 		name string
 		fn   func(a, b *big.Rat) *big.Rat
@@ -276,13 +293,13 @@ func (mrb *MrbState) initRational() {
 		{"-", func(a, b *big.Rat) *big.Rat { return new(big.Rat).Sub(a, b) }},
 		{"*", func(a, b *big.Rat) *big.Rat { return new(big.Rat).Mul(a, b) }},
 	} {
-		fn := op.fn
-		mrb.DefineMethodV(rc, op.name, func(mrb *MrbState, self Value) Value {
+		opName, fn := op.name, op.fn
+		mrb.DefineMethodV(rc, opName, func(mrb *MrbState, self Value) Value {
 			rhs := mrb.GetArgsFirst()
 			if rhs.Type() == MrbTTFloat {
 				af, _ := self.rat().r.Float64()
 				bf := rhs.Float64()
-				switch op.name {
+				switch opName {
 				case "+":
 					return FloatValue(af + bf)
 				case "-":
@@ -293,7 +310,7 @@ func (mrb *MrbState) initRational() {
 			}
 			other, ok := mrb.toRat(rhs)
 			if !ok {
-				return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(rhs))
+				return coerceBinOp(mrb, self, rhs, opName)
 			}
 			return mrb.rationalValue(fn(self.rat().r, other))
 		}, ArgsReq(1))
@@ -306,7 +323,7 @@ func (mrb *MrbState) initRational() {
 		}
 		other, ok := mrb.toRat(rhs)
 		if !ok {
-			return mrb.Raisef(mrb.typeError, "%s can't be coerced into Rational", mrb.typeNameForError(rhs))
+			return coerceBinOp(mrb, self, rhs, "/")
 		}
 		if other.Sign() == 0 {
 			return mrb.Raise(mrb.zeroDivError, "divided by 0")
