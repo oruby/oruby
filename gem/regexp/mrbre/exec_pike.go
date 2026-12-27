@@ -111,7 +111,7 @@ func (v *pikeState) addThread(p *Pattern, s string, list *[]thread, pc uint32, s
 				pc++
 				continue
 			case reBOL, reEOL, reBOT, reEOT, reEOTNL, reWBound, reNWBound:
-				if assertion(in.op, in.a, s, sp, p.binary, 0) {
+				if assertion(in.op, in.a, s, sp, p.binary, 0, p.encoding) {
 					pc++
 					continue
 				}
@@ -165,7 +165,7 @@ func (v *pikeState) run(p *Pattern, s string, start, limit int, poll *matchPoll,
 					break
 				}
 			}
-			if p.binary || !interior(s, sp) {
+			if p.binary || !interiorEncoded(s, sp, p.encoding) {
 				slot := v.allocSlot()
 				resetCaptures(v.slot(slot))
 				v.advanceGen()
@@ -184,7 +184,7 @@ func (v *pikeState) run(p *Pattern, s string, start, limit int, poll *matchPoll,
 		v.next = v.next[:0]
 		v.cut = false
 		ch := s[sp]
-		cp, width := decode(s, sp, p.binary)
+		cp, width := decodeEncoded(s, sp, p.binary, p.encoding)
 		raw := width == 1 && ch >= 128
 		if raw {
 			cp |= classByte

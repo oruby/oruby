@@ -611,8 +611,8 @@ func matchEncoding(mrb *rt.MrbState, self, str rt.Value) (string, bool) {
 		if !asciiCompatibleName(senc) || !asciiCompatibleName(renc) {
 			return compat(renc, senc)
 		}
-		if !isASCII(rstrRO(str)) {
-			opts := ivOptions(mrb, self)
+		opts := ivOptions(mrb, self)
+		if opts&(FixedEncoding|NoEncoding) != 0 && !isASCII(rstrRO(str)) {
 			if opts&FixedEncoding != 0 {
 				return compat(renc, senc)
 			}

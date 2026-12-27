@@ -86,6 +86,12 @@ type HereEngine interface {
 	FindHere(s, encoding string, pos int, timeout time.Duration) ([]int, error)
 }
 
+// EncodedEngine matches subjects in a named legacy encoding directly, without
+// converting the whole string in regexpText first.
+type EncodedEngine interface {
+	SupportsRawEncoding(enc string) bool
+}
+
 var ErrMatchTimeout = errors.New("regexp match timeout")
 
 // FallbackFunc compiles a Ruby regexp that the RE2 engine cannot express.
@@ -228,6 +234,19 @@ func compileRuby(source string, options int) (*Regexp, error) {
 func compileRubySource(source, normalized, encoding string, options int) (*Regexp, error) {
 	if encodedPrimary != nil && jis.IsEncoding(encoding) {
 		return compileRubyJapanese(source, normalized, encoding, options)
+	}
+	if encoding == "ASCII-8BIT" {
+		if encodedPrimary != nil {
+			if engine, err := encodedPrimary(source, options|NoEncoding, encoding); err == nil {
+				return primaryRegexp(source, options, engine), nil
+			}
+		} else if primary != nil {
+			if r, err := compileRuby(source, options|NoEncoding); err == nil {
+				if ee, ok := r.engine.(EncodedEngine); ok && ee.SupportsRawEncoding(encoding) {
+					return r, nil
+				}
+			}
+		}
 	}
 	return compileRuby(normalized, options)
 }

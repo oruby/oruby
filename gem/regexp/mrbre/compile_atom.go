@@ -250,6 +250,22 @@ func (c *compiler) emitCodepoint(cp uint32) {
 		c.emit(reChar, byte(cp), 0)
 		return
 	}
+	if c.encoding.japanese() {
+		if cp >= 0x100000 {
+			c.emit(reChar, 0x8f, 0)
+			c.emit(reChar, byte(cp>>8), 0)
+			c.emit(reChar, byte(cp), 0)
+			return
+		}
+		if cp >= 0xf0000 {
+			code := cp - 0xf0000
+			if code > 0xff {
+				c.emit(reChar, byte(code>>8), 0)
+			}
+			c.emit(reChar, byte(code), 0)
+			return
+		}
+	}
 	var buf [4]byte
 	n := utf8.EncodeRune(buf[:], rune(cp))
 	for _, b := range buf[:n] {
@@ -331,7 +347,7 @@ func compile(source string, options int, encoding CharacterEncoding, rubyOptions
 	}
 	c := compiler{
 		original: source, source: preprocessPattern(source, flags&flagExtended != 0, rubyOptions),
-		flags: flags, origFlags: flags, binary: options&flagNoEncoding != 0,
+		flags: flags, origFlags: flags, binary: options&flagNoEncoding != 0 || encoding == CharacterBinary,
 		names: []string{""}, encoding: encoding, rubyOptions: rubyOptions,
 	}
 	c.dontCapture = strings.Contains(c.source, "(?") && hasNamedGroup(c.source)

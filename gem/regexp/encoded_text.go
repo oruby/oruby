@@ -4,7 +4,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
@@ -56,12 +55,8 @@ func (r *Regexp) regexpText(s, enc string) regexpText {
 	if enc == "" || enc == "UTF-8" {
 		return regexpText{text: s}
 	}
-	if jis.IsEncoding(enc) {
-		if _, ok := r.engine.(interface {
-			FindAtEncodedDeadline(string, string, int, time.Time) ([]int, error)
-		}); ok {
-			return newJapaneseRegexpText(s, enc)
-		}
+	if ee, ok := r.engine.(EncodedEngine); ok && ee.SupportsRawEncoding(enc) {
+		return regexpText{text: s, encoding: enc}
 	}
 	return newRegexpText(s, enc)
 }
@@ -104,26 +99,6 @@ func newRegexpText(s, enc string) regexpText {
 		start += width
 	}
 	return regexpText{normalized.String(), append(src, len(s)), append(dst, normalized.Len()), enc}
-}
-
-func newJapaneseRegexpText(s, enc string) regexpText {
-	if isASCII(s) {
-		return regexpText{text: s}
-	}
-	var packed strings.Builder
-	packed.Grow(len(s))
-	var source, coded []int
-	for start := 0; start < len(s); {
-		source = append(source, start)
-		coded = append(coded, packed.Len())
-		end := start + max(1, jis.Width(s[start:], enc))
-		packed.WriteRune(rune(jis.Pack(s[start:end])))
-		start = end
-	}
-	return regexpText{
-		text: packed.String(), source: append(source, len(s)),
-		coded: append(coded, packed.Len()), encoding: enc,
-	}
 }
 
 func (t regexpText) engineOffset(pos int) int {
@@ -310,7 +285,7 @@ func quoteJapaneseRegexp(s, enc string) string {
 }
 
 func regexpSubjectEncoding(mrb *rt.MrbState, v rt.Value) string {
-	if v.IsString() && mrb.StrCoderange(v) == rt.StrBytes {
+	if v.IsString() && rt.StrEncoded(v) {
 		name := encName(mrb, strEnc(mrb, v))
 		if name != "UTF-8" {
 			return name
@@ -320,7 +295,30 @@ func regexpSubjectEncoding(mrb *rt.MrbState, v rt.Value) string {
 	return "UTF-8"
 }
 
+func regexpByteIndexVal(mrb *rt.MrbState, v rt.Value, s string, pos int, enc string) (int, bool) {
+	if b, ok, handled := rt.StrByteIndex(mrb, v, pos); handled {
+		return b, ok
+	}
+	return regexpByteIndex(s, pos, enc)
+}
+
+func regexpCharIndexVal(mrb *rt.MrbState, v rt.Value, s string, byteOff int, enc string) int {
+	if idx, handled := rt.StrCharIndex(mrb, v, byteOff); handled {
+		return idx
+	}
+	return regexpCharIndex(s, byteOff, enc)
+}
+
 func regexpByteIndex(s string, pos int, enc string) (int, bool) {
+	if enc == "ASCII-8BIT" {
+		if pos < 0 {
+			pos += len(s)
+		}
+		if pos < 0 || pos > len(s) {
+			return 0, false
+		}
+		return pos, true
+	}
 	if !legacyRegexpEncoding(enc) {
 		return byteIndex(s, pos)
 	}
@@ -340,6 +338,9 @@ func regexpByteIndex(s string, pos int, enc string) (int, bool) {
 }
 
 func regexpCharIndex(s string, pos int, enc string) int {
+	if enc == "ASCII-8BIT" {
+		return pos
+	}
 	if !legacyRegexpEncoding(enc) {
 		return charIndex(s, pos)
 	}

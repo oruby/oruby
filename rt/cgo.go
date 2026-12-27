@@ -141,11 +141,11 @@ func SetFrozen(v Value, frozen bool) {
 		v.RBasic().SetFrozen(frozen)
 	}
 }
-func RStringLen(v Value) int               { return oruby.RStringLen(v) }
+func RStringLen(v Value) int { return oruby.RStringLen(v) }
 
 // StrSnapshot: the cgo runtime has no shared Go view of a String: ok is
 // false and the caller copies
-func StrSnapshot(v Value) (string, bool) { return "", false }
+func StrSnapshot(v Value) (string, bool)   { return "", false }
 func MrbStringP(v Value) bool              { return oruby.MrbStringP(v) }
 func RStringMem(v Value) (*byte, int)      { return oruby.RStringMem(v) }
 func AryPush(mrb *MrbState, a, v Value)    { mrb.AryPush(a, v) }
@@ -163,6 +163,25 @@ func MrbSetInstanceTT(c RClass, tt Type) {
 }
 func StrBinary(s Value) bool  { return oruby.StrBinary(s) }
 func StrEncoded(s Value) bool { return oruby.StrBinary(s) }
+func StrByteIndex(mrb *MrbState, v Value, pos int) (int, bool, bool) {
+	if !v.IsString() || mrb.StrCoderange(v) != StrASCII {
+		return 0, false, false
+	}
+	n := oruby.RStringLen(v)
+	if pos < 0 {
+		pos += n
+	}
+	if pos < 0 || pos > n {
+		return 0, false, true
+	}
+	return pos, true, true
+}
+func StrCharIndex(mrb *MrbState, v Value, byteOff int) (int, bool) {
+	if !v.IsString() || mrb.StrCoderange(v) != StrASCII {
+		return 0, false
+	}
+	return byteOff, true
+}
 func RegisterRegexpRangeValidator(fn func(source string, extended bool) error) {
 	oruby.RegisterRegexpRangeValidator(fn)
 }
@@ -211,6 +230,7 @@ func ErrClassName(mrb *MrbState, err error) string {
 func Funcall(mrb *MrbState, self Value, name string, args ...interface{}) (Value, error) {
 	return mrb.Funcall(self, mrb.Intern(name), args...)
 }
+
 // CheckFuncall is v.name() if v has the method (MRI's rb_check_funcall); ok is
 // false when it has none.
 func CheckFuncall(mrb *MrbState, v Value, name string) (ret Value, ok bool, err error) {

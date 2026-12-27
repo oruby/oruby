@@ -1423,7 +1423,7 @@ func (mrb *MrbState) initString() {
 			}
 			flags = f
 		}
-		self.str().flags = self.str().flags&^strEncodingMask | flags
+		self.str().flags = self.str().flags&^(strEncodingMask|strFlagCRMask) | flags
 		return self
 	}, Aspec: ArgsReq(1), special: methodStrForceEncoding})
 	mrb.DefineMethodV(sc, "undump", func(mrb *MrbState, self Value) Value {
@@ -1493,7 +1493,7 @@ func (mrb *MrbState) initString() {
 			return nilValue
 		}
 		if t.src == t.dst && !t.o.decorated && !(t.ascii && t.src == 0) {
-			s.flags = s.flags&^strEncodingMask | t.dst
+			s.flags = s.flags&^(strEncodingMask|strFlagCRMask) | t.dst
 			// MRI scrubs a string encoded to its own encoding only with
 			// invalid: :replace
 			if t.src == 0 && t.o.invalidReplace && !utf8.Valid(s.b) {
@@ -1502,12 +1502,12 @@ func (mrb *MrbState) initString() {
 					rep = t.o.replace
 				}
 				s.b = scrubUTF8(s.b, rep)
-				s.flags &^= strFlagShared
+				s.flags &^= strFlagShared | strFlagCRMask
 			}
 			return dst
 		}
 		if !t.o.decorated && !strWide(t.src) && !strWide(t.dst) && bytesASCII(s.b) {
-			s.flags = s.flags&^strEncodingMask | t.dst // the same bytes
+			s.flags = s.flags&^(strEncodingMask|strFlagCRMask) | t.dst // the same bytes
 			return dst
 		}
 		out, ok := mrb.strTranscode(s.b, t)
@@ -1515,7 +1515,7 @@ func (mrb *MrbState) initString() {
 			return nilValue
 		}
 		s.b = out
-		s.flags = s.flags&^(strEncodingMask|strFlagShared) | t.dst
+		s.flags = s.flags&^(strEncodingMask|strFlagShared|strFlagCRMask) | t.dst
 		return dst
 	}
 	mrb.DefineMethodV(sc, "encode", func(mrb *MrbState, self Value) Value {
@@ -2129,11 +2129,20 @@ func strLength(mrb *MrbState, self Value) Value {
 		return IntValue(int64(len(s.b)))
 	}
 	if s.flags&strJapaneseMask != 0 {
+		if len(s.b) >= strSpanMin {
+			return IntValue(int64(mrb.strCharSpan(self).n()))
+		}
 		n := int64(0)
 		for b := s.b; len(b) > 0; n++ {
 			b = b[max(1, japaneseCharWidth(b, s.flags)):]
 		}
 		return IntValue(n)
+	}
+	if s.flags&strFlagCRMask == strCRASCII {
+		return IntValue(int64(len(s.b)))
+	}
+	if len(s.b) >= strSpanMin {
+		return IntValue(int64(mrb.strCharSpan(self).n()))
 	}
 	return IntValue(int64(utf8.RuneCount(s.b)))
 }

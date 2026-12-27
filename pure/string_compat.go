@@ -105,7 +105,7 @@ func (mrb *MrbState) strTake(dst, src *RString) error {
 	}
 	enc, err := mrb.strCheck(dst, src)
 	if err == nil {
-		dst.flags = dst.flags&^strEncodingMask | enc
+		dst.flags = dst.flags&^(strEncodingMask|strFlagCRMask) | enc
 	}
 	return err
 }
@@ -210,7 +210,7 @@ func (mrb *MrbState) strEncodedCall(self Value, name string, bang bool) Value {
 			return r
 		}
 		rs.b = strFromRunes(tmp.str().b, enc)
-		rs.flags = rs.flags&^(strEncodingMask|strFlagShared) | enc
+		rs.flags = rs.flags&^(strEncodingMask|strFlagShared|strFlagCRMask) | enc
 		return self
 	}
 	if r.Type() != MrbTTString {

@@ -11,9 +11,14 @@ import (
 )
 
 const (
-	strFlagBinary = 16
-	strFlagShared = 32
-	strFlagSpan   = 1 << 20 // mrb.strSpans knows its characters
+	strFlagBinary  = 16
+	strFlagShared  = 32
+	strFlagSpan    = 1 << 20 // mrb.strSpans knows its characters
+	strFlagCRShift = 21
+	strFlagCRMask  = 3 << strFlagCRShift
+	strCRASCII     = 1 << strFlagCRShift
+	strCRValid     = 2 << strFlagCRShift
+	strCRBroken    = 3 << strFlagCRShift
 
 	StrASCII  = 1
 	StrValid  = 2
@@ -37,18 +42,36 @@ func (mrb *MrbState) StrCoderange(v Value) int {
 		return StrBytes
 	}
 	s := v.str()
-	if s.flags&strEncodingMask != 0 {
-		if s.flags&strJapaneseMask != 0 && !japaneseValid(s.b, s.flags) {
+	if cr := s.flags & strFlagCRMask; cr != 0 {
+		switch cr {
+		case strCRASCII:
+			return StrASCII
+		case strCRValid:
+			if s.flags&strEncodingMask != 0 {
+				return StrBytes
+			}
+			return StrValid
+		default:
 			return StrBroken
 		}
+	}
+	if s.flags&strEncodingMask != 0 {
+		if s.flags&strJapaneseMask != 0 && !japaneseValid(s.b, s.flags) {
+			s.flags |= strCRBroken
+			return StrBroken
+		}
+		s.flags |= strCRValid
 		return StrBytes
 	}
 	switch {
 	case bytesASCII(s.b):
+		s.flags |= strCRASCII
 		return StrASCII
 	case utf8.Valid(s.b):
+		s.flags |= strCRValid
 		return StrValid
 	}
+	s.flags |= strCRBroken
 	return StrBroken
 }
 
@@ -284,7 +307,7 @@ func quoteRubyString(b []byte, dump, binary bool) string {
 
 // ensureUnshared comes before every write to s's bytes in place.
 func (s *RString) ensureUnshared() {
-	s.flags &^= strFlagSpan
+	s.flags &^= strFlagSpan | strFlagCRMask
 	if s.flags&strFlagShared != 0 {
 		s.b = cloneBytes(s.b)
 		s.flags &^= strFlagShared
@@ -312,7 +335,7 @@ func (mrb *MrbState) StrCatCstr(s Value, str string) Value {
 func (mrb *MrbState) StrResize(s Value, n int) Value {
 	if s.Type() == MrbTTString {
 		rs := s.str()
-		rs.flags &^= strFlagSpan
+		rs.flags &^= strFlagSpan | strFlagCRMask
 		if n < len(rs.b) {
 			// a shared buffer keeps no room past n, so an append cannot
 			// write over the bytes the other String still has

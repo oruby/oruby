@@ -73,7 +73,7 @@ func (g graphemeState) joins(props uint8) bool {
 // graphemeEnd consumes one extended grapheme cluster from start. A caller
 // may start a search inside a cluster. Ruby then treats start as a boundary.
 func graphemeEnd(s string, start int, p *Pattern, poll *matchPoll) (int, error) {
-	cp, width := decode(s, start, p.binary)
+	cp, width := decodeEncoded(s, start, p.binary, p.encoding)
 	end := start + width
 	if p.encoding != CharacterUTF8 || p.binary {
 		if cp == '\r' && end < len(s) && s[end] == '\n' {

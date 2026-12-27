@@ -676,7 +676,7 @@ func regexMatchOperator(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok || result == nil {
 		return ret
 	}
-	return rt.MrbFixnumValue(regexpCharIndex(s, regx.attemptStart(s, pos, result), mdEnc))
+	return rt.MrbFixnumValue(regexpCharIndexVal(mrb, subjectValue, s, regx.attemptStart(s, pos, result), mdEnc))
 }
 
 // attemptStart is what =~ answers for a match: where it began, which a \K
@@ -820,7 +820,7 @@ func regexMatchArgs(mrb *rt.MrbState, self rt.Value, args rt.RArgs) (regx *Regex
 	if !ok {
 		return nil, "", subjectValue, "", 0, mrb.Exc().Value(), true
 	}
-	pos, ok = regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
+	pos, ok = regexpByteIndexVal(mrb, subjectValue, s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		setLastMatch(mrb, mrb.NilValue())
 		return nil, "", subjectValue, "", 0, mrb.NilValue(), true
@@ -941,7 +941,7 @@ func regexEqualMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok {
 		return mrb.Exc().Value()
 	}
-	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
+	pos, ok := regexpByteIndexVal(mrb, subjectValue, s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		return rt.False
 	}

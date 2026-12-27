@@ -124,3 +124,29 @@ func (c charSpan) index(off int) int {
 	}
 	return sort.SearchInts(c.offs, off)
 }
+
+// StrByteIndex converts character index pos (negative from end) of String v
+// to a byte offset using the cached charSpan table.
+func (mrb *MrbState) StrByteIndex(v Value, pos int) (int, bool) {
+	if v.Type() != MrbTTString {
+		return 0, false
+	}
+	cs := mrb.strCharSpan(v)
+	n := cs.n()
+	if pos < 0 {
+		pos += n
+	}
+	if pos < 0 || pos > n {
+		return 0, false
+	}
+	return cs.off(pos), true
+}
+
+// StrCharIndex converts byte offset byteOff of String v to a character index
+// using the cached charSpan table.
+func (mrb *MrbState) StrCharIndex(v Value, byteOff int) int {
+	if v.Type() != MrbTTString || byteOff <= 0 {
+		return byteOff
+	}
+	return mrb.strCharSpan(v).index(byteOff)
+}

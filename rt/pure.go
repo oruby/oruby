@@ -137,7 +137,7 @@ func RStringLen(v Value) int              { return len(v.Bytes()) }
 // StrSnapshot: String v's bytes as a string the caller may keep, shared
 // copy-on-write with v (ok false: not a String)
 func StrSnapshot(v Value) (string, bool) { return pure.StrSnapshot(v) }
-func MrbStringP(v Value) bool             { return v.IsString() }
+func MrbStringP(v Value) bool            { return v.IsString() }
 func RStringMem(v Value) (*byte, int) {
 	b := v.Bytes()
 	if len(b) == 0 {
@@ -162,6 +162,19 @@ func MrbSetInstanceTT(c RClass, tt Type) {
 }
 func StrBinary(s Value) bool  { return pure.StrBinary(s) }
 func StrEncoded(s Value) bool { return pure.StrEncoded(s) }
+func StrByteIndex(mrb *MrbState, v Value, pos int) (int, bool, bool) {
+	if !v.IsString() {
+		return 0, false, false
+	}
+	b, ok := mrb.StrByteIndex(v, pos)
+	return b, ok, true
+}
+func StrCharIndex(mrb *MrbState, v Value, byteOff int) (int, bool) {
+	if !v.IsString() {
+		return 0, false
+	}
+	return mrb.StrCharIndex(v, byteOff), true
+}
 func RegisterRegexpRangeValidator(fn func(source string, extended bool) error) {
 }
 func Yield1(mrb *MrbState, blk MrbValue, arg MrbValue) (Value, error) {
@@ -209,6 +222,7 @@ func Funcall(mrb *MrbState, self Value, name string, args ...interface{}) (Value
 	}
 	return mrb.Funcall(self, name, vals...)
 }
+
 // CheckFuncall is v.name() if v has the method (MRI's rb_check_funcall); ok is
 // false when it has none.
 func CheckFuncall(mrb *MrbState, v Value, name string) (ret Value, ok bool, err error) {

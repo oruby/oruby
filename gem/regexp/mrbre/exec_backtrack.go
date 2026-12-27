@@ -155,7 +155,7 @@ func (m *backtrackState) run(p *Pattern, s string, start, origin, limit int, pol
 		if sp < 0 || sp > limit {
 			break
 		}
-		if !p.binary && interior(s, sp) {
+		if !p.binary && interiorEncoded(s, sp, p.encoding) {
 			continue
 		}
 		resetCaptures(m.slots[:m.ncap])
@@ -198,7 +198,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 				goto fail
 			}
 			if in.op == reByte && !binary {
-				if _, width := decode(s[:end], sp, false); width != 1 {
+				if _, width := decodeEncoded(s[:end], sp, false, p.encoding); width != 1 {
 					goto fail
 				}
 			}
@@ -208,7 +208,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 			if sp >= end || in.op == reAny && s[sp] == '\n' {
 				goto fail
 			}
-			cp, width := decode(s[:end], sp, binary)
+			cp, width := decodeEncoded(s[:end], sp, binary, p.encoding)
 			if in.op == reClass || in.op == reNClass {
 				if width == 1 && cp >= 128 {
 					cp |= classByte
@@ -275,7 +275,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 			}
 			pc++
 		case reBOL, reEOL, reBOT, reEOT, reEOTNL, reWBound, reNWBound, reGPos:
-			if !assertion(in.op, in.a, s[:end], sp, binary, origin) {
+			if !assertion(in.op, in.a, s[:end], sp, binary, origin, p.encoding) {
 				goto fail
 			}
 			pc++
@@ -339,7 +339,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 					continue
 				}
 			}
-			from := rewind(s[:end], sp, in.offset, binary)
+			from := rewindEncoded(s[:end], sp, in.offset, binary, p.encoding)
 			if from < 0 {
 				goto fail
 			}
@@ -386,7 +386,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 		case reReturn:
 			i := m.returnFrame()
 			slot := int(in.a) * 2
-			if i < 0 || slot+1 >= m.ncap || in.a == 0 && !binary && interior(s[:end], sp) {
+			if i < 0 || slot+1 >= m.ncap || in.a == 0 && !binary && interiorEncoded(s[:end], sp, p.encoding) {
 				goto fail
 			}
 			c := m.cp[i]
@@ -417,7 +417,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 			}
 			if sp >= reach {
 				if reach > st.sp {
-					prev := rewind(s[:end], reach, 0x101, binary)
+					prev := rewindEncoded(s[:end], reach, 0x101, binary, p.encoding)
 					if prev >= 0 && !m.push(prev, in.offset, pointAbsentBack, uint32(st.sp)) {
 						return false, errEngineLimit
 					}
@@ -425,7 +425,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 				sp, pc = reach, in.offset
 				continue
 			}
-			_, width := decode(s[:end], sp, binary)
+			_, width := decodeEncoded(s[:end], sp, binary, p.encoding)
 			if !m.push(st.sp, st.pc, pointAbsent, st.group) ||
 				!m.push(sp+width, pc, pointAbsentIter, 0) {
 				return false, errEngineLimit
@@ -445,7 +445,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 			it, st := m.cp[i], &m.cp[i-1]
 			reach := -1
 			if sp >= it.sp {
-				reach = rewind(s[:end], sp, 0x101, binary)
+				reach = rewindEncoded(s[:end], sp, 0x101, binary, p.encoding)
 			} else if sp != st.sp {
 				reach = sp
 			}
@@ -478,7 +478,7 @@ func (m *backtrackState) match(p *Pattern, s string, sp, origin int, poll *match
 				continue
 			case pointAbsentBack:
 				if c.sp > int(c.group) {
-					prev := rewind(s[:end], c.sp, 0x101, binary)
+					prev := rewindEncoded(s[:end], c.sp, 0x101, binary, p.encoding)
 					if prev >= 0 && !m.push(prev, c.pc, pointAbsentBack, c.group) {
 						return false, errEngineLimit
 					}

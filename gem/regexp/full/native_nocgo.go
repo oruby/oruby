@@ -64,6 +64,14 @@ func compileGo(source string, options int) (rx.Engine, error) {
 	return compileGoEncoded(source, options, "")
 }
 
+func (e *goEngine) SupportsRawEncoding(enc string) bool {
+	switch enc {
+	case "ASCII-8BIT", "EUC-JP", "Shift_JIS", "Windows-31J":
+		return true
+	}
+	return false
+}
+
 func compileGoEncoded(source string, options int, enc string) (rx.Engine, error) {
 	encoding := mrbre.CharacterUTF8
 	switch enc {
@@ -73,6 +81,8 @@ func compileGoEncoded(source string, options int, enc string) (rx.Engine, error)
 		encoding = mrbre.CharacterShiftJIS
 	case "EUC-JP":
 		encoding = mrbre.CharacterEUCJP
+	case "ASCII-8BIT":
+		encoding = mrbre.CharacterBinary
 	}
 	p, err := mrbre.CompileRuby(source, options, encoding)
 	if err != nil {

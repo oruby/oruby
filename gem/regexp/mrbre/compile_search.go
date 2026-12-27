@@ -45,7 +45,7 @@ func (p *Pattern) analyze() {
 		p.prefix = string(prefix[:n])
 		p.literal = n > 0 && !p.backtrack && len(p.names) == 1 && len(p.code) == n+3 &&
 			p.code[0].op == reSave && p.code[n+1].op == reSave && p.code[n+2].op == reMatch
-		if p.prefix == "" {
+		if p.prefix == "" && !p.encoding.japanese() {
 			p.hasFirst = p.computeFirstSet()
 			if p.hasFirst {
 				n := 0

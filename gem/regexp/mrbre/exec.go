@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/oruby/oruby/gem/regexp/internal/jis"
 )
 
 var (
@@ -44,6 +46,17 @@ func (m *matchPoll) expired() bool {
 	return m.left == 0 && !time.Now().Before(m.deadline)
 }
 
+func jisEncName(enc CharacterEncoding) string {
+	switch enc {
+	case CharacterEUCJP:
+		return "EUC-JP"
+	case CharacterShiftJIS:
+		return "Shift_JIS"
+	default:
+		return "Windows-31J"
+	}
+}
+
 func decode(s string, sp int, binary bool) (uint32, int) {
 	b := s[sp]
 	if b < 128 || binary {
@@ -54,6 +67,36 @@ func decode(s string, sp int, binary bool) (uint32, int) {
 		return uint32(b), 1
 	}
 	return uint32(r), width
+}
+
+func decodeEncoded(s string, sp int, binary bool, enc CharacterEncoding) (uint32, int) {
+	b := s[sp]
+	if b < 128 || binary {
+		return uint32(b), 1
+	}
+	if enc.japanese() {
+		w := max(1, jis.Width(s[sp:], jisEncName(enc)))
+		return jis.Pack(s[sp : sp+w]), w
+	}
+	r, width := utf8.DecodeRuneInString(s[sp:])
+	if width == 1 {
+		return uint32(b), 1
+	}
+	return uint32(r), width
+}
+
+// jisSyncAnchor finds a byte offset <= sp guaranteed to lie on a character
+// boundary: < 0x80 for EUC-JP, < 0x40 for Shift_JIS / Windows-31J.
+func jisSyncAnchor(s string, sp int, enc CharacterEncoding) int {
+	limit := byte(0x40)
+	if enc == CharacterEUCJP {
+		limit = 0x80
+	}
+	i := sp
+	for i > 0 && s[i-1] >= limit {
+		i--
+	}
+	return i
 }
 
 func interior(s string, sp int) bool {
@@ -71,9 +114,67 @@ func interior(s string, sp int) bool {
 	return start+width > sp
 }
 
+func interiorEncoded(s string, sp int, enc CharacterEncoding) bool {
+	if !enc.japanese() {
+		return interior(s, sp)
+	}
+	if sp <= 0 || sp >= len(s) {
+		return false
+	}
+	if enc == CharacterEUCJP {
+		if s[sp] < 0x80 || s[sp-1] < 0x80 {
+			return false
+		}
+	} else if s[sp] < 0x40 || s[sp-1] < 0x80 {
+		return false
+	}
+	name := jisEncName(enc)
+	i := jisSyncAnchor(s, sp, enc)
+	for i < sp {
+		i += max(1, jis.Width(s[i:], name))
+	}
+	return i > sp
+}
+
 func rewind(s string, sp int, packed uint32, binary bool) int {
+	return rewindEncoded(s, sp, packed, binary, CharacterUTF8)
+}
+
+func rewindEncoded(s string, sp int, packed uint32, binary bool, enc CharacterEncoding) int {
 	if binary {
 		return max(-1, sp-int(packed>>8))
+	}
+	if enc.japanese() {
+		n := int(packed & 0xff)
+		if n == 0 {
+			return sp
+		}
+		name := jisEncName(enc)
+		// Walk backward by collecting character start positions from a safe anchor.
+		anchor := jisSyncAnchor(s, sp, enc)
+		for anchor > 0 {
+			var starts []int
+			i := anchor
+			for i < sp {
+				starts = append(starts, i)
+				i += max(1, jis.Width(s[i:], name))
+			}
+			if len(starts) >= n {
+				return starts[len(starts)-n]
+			}
+			n -= len(starts)
+			sp = anchor
+			anchor = jisSyncAnchor(s, sp-1, enc)
+		}
+		var starts []int
+		for i := 0; i < sp; {
+			starts = append(starts, i)
+			i += max(1, jis.Width(s[i:], name))
+		}
+		if len(starts) < n {
+			return -1
+		}
+		return starts[len(starts)-n]
 	}
 	for n := packed & 0xff; n > 0; n-- {
 		if sp == 0 {
@@ -102,7 +203,7 @@ func subjectWord(s string, sp int, binary bool) bool {
 	return ctype(cp)&ctypeWord != 0
 }
 
-func assertion(op opcode, mode uint8, s string, sp int, binary bool, origin int) bool {
+func assertion(op opcode, mode uint8, s string, sp int, binary bool, origin int, enc CharacterEncoding) bool {
 	switch op {
 	case reBOL:
 		return sp == 0 || sp != len(s) && s[sp-1] == '\n'
@@ -119,11 +220,24 @@ func assertion(op opcode, mode uint8, s string, sp int, binary bool, origin int)
 	case reWBound, reNWBound:
 		if mode != boundaryDefault {
 			japanese := mode == boundaryJapanese
-			word := func(ch byte) bool {
-				return isWordChar(uint32(ch)) || japanese && ch >= 128
+			before := false
+			if sp > 0 {
+				if japanese && enc.japanese() && enc != CharacterEUCJP && s[sp-1] >= 0x40 && s[sp-1] < 0x80 {
+					prev := rewindEncoded(s, sp, 1, false, enc)
+					if prev >= 0 {
+						cp, _ := decodeEncoded(s, prev, false, enc)
+						before = cp >= 128 || isWordChar(cp)
+					}
+				} else {
+					ch := s[sp-1]
+					before = isWordChar(uint32(ch)) || japanese && ch >= 128
+				}
 			}
-			before := sp > 0 && word(s[sp-1])
-			after := sp < len(s) && word(s[sp])
+			after := false
+			if sp < len(s) {
+				ch := s[sp]
+				after = isWordChar(uint32(ch)) || japanese && ch >= 128
+			}
 			return (before != after) == (op == reWBound)
 		}
 		before := false
@@ -150,8 +264,8 @@ func compareFolded(subject, captured string, binary bool, encoding CharacterEnco
 		if i >= len(subject) {
 			return -1
 		}
-		a, aw := decode(subject, i, binary)
-		b, bw := decode(captured, j, binary)
+		a, aw := decodeEncoded(subject, i, binary, encoding)
+		b, bw := decodeEncoded(captured, j, binary, encoding)
 		switch {
 		case encoding.japanese():
 			a, b = japaneseCaseFold(a, encoding), japaneseCaseFold(b, encoding)
@@ -185,7 +299,7 @@ func (p *Pattern) candidate(s string, sp int, eol *int) int {
 		}
 		sp = max(sp, end-reach)
 	}
-	if p.anchor != anchorNone && !assertion(reBOL, 0, s, sp, p.binary, 0) {
+	if p.anchor != anchorNone && !assertion(reBOL, 0, s, sp, p.binary, 0, p.encoding) {
 		nl := strings.IndexByte(s[sp:], '\n')
 		if nl < 0 || sp+nl+1 == len(s) {
 			return -1
@@ -316,7 +430,7 @@ func (p *Pattern) FindHereTimeout(s string, pos int, timeout time.Duration) ([]i
 // canBegin is candidate asked about sp alone: false when no match begins
 // there, by its first bytes.
 func (p *Pattern) canBegin(s string, sp int) bool {
-	if p.anchor != anchorNone && !assertion(reBOL, 0, s, sp, p.binary, 0) {
+	if p.anchor != anchorNone && !assertion(reBOL, 0, s, sp, p.binary, 0, p.encoding) {
 		return false
 	}
 	if p.prefix != "" {
@@ -350,7 +464,7 @@ func (p *Pattern) execRange(s string, pos, origin, limit int, poll matchPoll, ou
 			if at > limit {
 				break
 			}
-			if p.binary || !interior(s, at) {
+			if p.binary || !interiorEncoded(s, at, p.encoding) {
 				out[0], out[1] = at, at+len(p.prefix)
 				return true, nil
 			}

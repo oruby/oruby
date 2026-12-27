@@ -995,8 +995,8 @@ func stringIsMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok {
 		return mrb.Exc().Value()
 	}
-	s := mrb.String(self)
-	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
+	s := rstrRO(self)
+	pos, ok := regexpByteIndexVal(mrb, self, s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		return rt.False
 	}
@@ -1031,9 +1031,9 @@ func stringMatch(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !matchCheck(mrb, reValue, self) {
 		return mrb.Exc().Value()
 	}
-	s := mrb.String(self)
+	s := rstr(self)
 	enc := regexpSubjectEncoding(mrb, self)
-	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
+	pos, ok := regexpByteIndexVal(mrb, self, s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
@@ -1073,7 +1073,7 @@ func stringMatchEqual(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok || result == nil {
 		return ret
 	}
-	return rt.MrbFixnumValue(regexpCharIndex(s, re.attemptStart(s, 0, result), enc))
+	return rt.MrbFixnumValue(regexpCharIndexVal(mrb, self, s, re.attemptStart(s, 0, result), enc))
 }
 
 func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -1091,7 +1091,7 @@ func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	}
 	s := rstr(self)
 	enc := regexpSubjectEncoding(mrb, self)
-	pos, ok := regexpByteIndex(s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
+	pos, ok := regexpByteIndexVal(mrb, self, s, rt.MrbFixnum(args.ItemDef(1, rt.MrbFixnumValue(0))), enc)
 	if !ok {
 		setLastMatch(mrb, mrb.NilValue())
 		return mrb.NilValue()
@@ -1101,7 +1101,7 @@ func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	if !ok || result == nil {
 		return ret
 	}
-	return rt.MrbFixnumValue(regexpCharIndex(s, result[0], mdEnc))
+	return rt.MrbFixnumValue(regexpCharIndexVal(mrb, self, s, result[0], mdEnc))
 }
 
 func stringScan(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
@@ -1221,7 +1221,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 				pos = n
 			}
 		} else {
-			b, ok := regexpByteIndex(s, n, enc)
+			b, ok := regexpByteIndexVal(mrb, self, s, n, enc)
 			if !ok {
 				if n < 0 {
 					setLastMatch(mrb, mrb.NilValue())
@@ -1262,7 +1262,7 @@ func reverseSearch(mrb *rt.MrbState, self rt.Value, old string, bytes bool) rt.M
 			if bytes {
 				return rt.MrbFixnumValue(p)
 			}
-			return rt.MrbFixnumValue(regexpCharIndex(s, p, enc))
+			return rt.MrbFixnumValue(regexpCharIndexVal(mrb, self, s, p, enc))
 		}
 		if p == 0 {
 			break

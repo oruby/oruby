@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -30,11 +31,14 @@ import (
 // of native_fast.c match under the same lock.
 
 type nativeEngine struct {
-	pattern *C.mrb_regexp_pattern
-	names   []string
-	binary  bool
-	source  string
-	options int
+	pattern       *C.mrb_regexp_pattern
+	names         []string
+	binary        bool
+	source        string
+	options       int
+	binaryOnce    sync.Once
+	binaryPattern *nativeEngine
+	binaryErr     error
 }
 
 // mruby's engine implements Ruby's regexp syntax and semantics itself, so it
@@ -178,9 +182,44 @@ func (e *nativeEngine) FindAt(s string, pos int) ([]int, error) {
 	return e.find(s, pos, 0, false)
 }
 
+func (e *nativeEngine) SupportsRawEncoding(enc string) bool {
+	return enc == "ASCII-8BIT"
+}
+
+func (e *nativeEngine) variant(encoding string) (*nativeEngine, error) {
+	if encoding == "ASCII-8BIT" && !e.binary {
+		e.binaryOnce.Do(func() {
+			e.binaryPattern, e.binaryErr = compileNative(e.source, e.options|rx.NoEncoding)
+		})
+		return e.binaryPattern, e.binaryErr
+	}
+	return e, nil
+}
+
 // FindHere is rx.HereEngine; the text is in the engine's encoding.
-func (e *nativeEngine) FindHere(s, _ string, pos int, timeout time.Duration) ([]int, error) {
-	return e.find(s, pos, timeout, true)
+func (e *nativeEngine) FindHere(s, encoding string, pos int, timeout time.Duration) ([]int, error) {
+	ve, err := e.variant(encoding)
+	if err != nil {
+		return nil, err
+	}
+	return ve.find(s, pos, timeout, true)
+}
+
+func (e *nativeEngine) FindAtEncodedDeadline(s, encoding string, pos int, deadline time.Time) ([]int, error) {
+	ve, err := e.variant(encoding)
+	if err != nil {
+		return nil, err
+	}
+	return ve.FindAtDeadline(s, pos, deadline)
+}
+
+func (e *nativeEngine) MatchAtEncodedDeadline(s, encoding string, pos int, deadline time.Time) (bool, error) {
+	ve, err := e.variant(encoding)
+	if err != nil {
+		return false, err
+	}
+	m, err := ve.FindAtDeadline(s, pos, deadline)
+	return m != nil, err
 }
 
 func (e *nativeEngine) FindAtDeadline(s string, pos int, deadline time.Time) ([]int, error) {
