@@ -18,8 +18,23 @@ const monthRange = "mon out of range"
 // timeAtFull is Time.at(time or seconds, sub = 0, unit = :microsecond, in: nil).
 func timeAtFull(mrb *rt.MrbState, self rt.Value) rt.Value {
 	args := argSlice(mrb.GetArgs())
+	kw := mrb.KeywordArgsValue()
+	if len(args) == 1 && !kw.IsHash() {
+		a0 := args[0]
+		if a0.IsInt() {
+			return timeValue(mrb, self, time.Unix(a0.Int64(), 0))
+		}
+		if a0.IsFloat() {
+			f := a0.Float64()
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return mrb.RaiseError(rt.EFloatDomainError("%s", mrb.String(a0)))
+			}
+			sec, ns := floatSecNsec(f)
+			return timeValue(mrb, self, time.Unix(sec, ns))
+		}
+	}
 	var loc *time.Location
-	if kw := mrb.KeywordArgsValue(); kw.IsHash() {
+	if kw.IsHash() {
 		args = args[:len(args)-1]
 		if z := mrb.HashGet(kw, mrb.SymbolValue(mrb.Intern("in"))); !z.IsNil() {
 			var err error

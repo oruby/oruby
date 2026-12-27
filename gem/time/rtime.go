@@ -54,10 +54,12 @@ func timeValueClass(mrb *rt.MrbState, cls rt.RClass, self rt.Value, t time.Time)
 }
 
 func timeValue(mrb *rt.MrbState, self rt.Value, t time.Time) rt.Value {
-	cls := mrb.ClassGet("Time")
+	var cls rt.RClass
 	if self.Type() == rt.MrbTTClass {
 		cls = mrb.ClassPtr(self)
+		return mrb.DataWrapInterface(cls, t).Value()
 	}
+	cls = mrb.ClassGet("Time")
 	return timeValueClass(mrb, cls, self, t)
 }
 

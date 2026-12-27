@@ -723,6 +723,25 @@ func (mrb *MrbState) initEnumFast() {
 			if self.Type() == MrbTTArray && mrb.builtinEach(self, mrb.arrayClass) {
 				a := self.ary()
 				if isBlk(blk) {
+					if br, ok := mrb.newBlockRunner(blk); ok {
+						res := !onStop
+						if err := br.run(func() error {
+							for i := 0; i < len(a.a); i++ {
+								v, err := br.call1(a.a[i])
+								if err != nil {
+									return err
+								}
+								if v.Truthy() == stopOn {
+									res = onStop
+									return nil
+								}
+							}
+							return nil
+						}); err != nil {
+							return mrb.raised(err)
+						}
+						return BoolValue(res), true
+					}
 					var one [1]Value
 					for i := 0; i < len(a.a); i++ {
 						one[0] = a.a[i]
@@ -742,6 +761,34 @@ func (mrb *MrbState) initEnumFast() {
 					}
 				}
 				return BoolValue(!onStop), true
+			}
+			if self.Type() == MrbTTHash && isBlk(blk) && mrb.builtinEach(self, mrb.hashClass) {
+				h := self.hash()
+				if br, ok := mrb.newBlockRunner(blk); ok && br.symMid == 0 && br.m1 == 2 && !br.strict {
+					res := !onStop
+					h.iter++
+					defer func() { h.iter-- }()
+					if err := br.run(func() error {
+						for i := int(h.head); i < len(h.ents); i++ {
+							e := h.ents[i]
+							if e.k.IsUndef() {
+								continue
+							}
+							v, err := br.call2(e.k, e.v)
+							if err != nil {
+								return err
+							}
+							if v.Truthy() == stopOn {
+								res = onStop
+								return nil
+							}
+						}
+						return nil
+					}); err != nil {
+						return mrb.raised(err)
+					}
+					return BoolValue(res), true
+				}
 			}
 			res := !onStop
 			err := mrb.enumEachFast(self, blk, func(ea []Value) (bool, error) {
@@ -1420,43 +1467,69 @@ func (mrb *MrbState) initEnumFast() {
 		}
 		return mrb.aryValue(out), true
 	}
-	// Comparable#>=: `cmp = self <=> other`, ArgumentError for nil, `cmp >= 0`
-	cmpGE := func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
-		if len(args) != 1 {
-			return nilValue, false
-		}
-		c, err := mrb.FuncallArgv(self, mrb.sym.cmp, []Value{args[0]}, nil)
-		if err != nil {
-			return mrb.raised(err)
-		}
-		if c.IsNil() {
-			// rb_cmperr: a special constant is shown inspected
-			o := args[0]
-			desc := mrb.ClassName(mrb.ObjClass(o))
-			switch o.Type() {
-			case MrbTTInteger, MrbTTFloat, MrbTTSymbol, MrbTTTrue, MrbTTFalse:
-				if o.Type() != MrbTTFloat || o&3 == 2 {
-					desc = mrb.inspectString(o)
+	cmpOp := func(op Opcode) enumFast {
+		return func(mrb *MrbState, self Value, args []Value, blk Value) (Value, bool) {
+			if len(args) != 1 {
+				return nilValue, false
+			}
+			if op == OpEQ && self.Identical(args[0]) {
+				return trueValue, true
+			}
+			c, err := mrb.FuncallArgv(self, mrb.sym.cmp, []Value{args[0]}, nil)
+			if err != nil {
+				if op == OpEQ {
+					// Comparable#== rescues StandardError and returns false
+					if re, ok := err.(*RubyError); ok && mrb.IsKindOf(objValue(re.exc), mrb.standardError) {
+						return falseValue, true
+					}
+				}
+				return mrb.raised(err)
+			}
+			if c.IsNil() {
+				if op == OpEQ {
+					return falseValue, true
+				}
+				// rb_cmperr: a special constant is shown inspected
+				o := args[0]
+				desc := mrb.ClassName(mrb.ObjClass(o))
+				switch o.Type() {
+				case MrbTTInteger, MrbTTFloat, MrbTTSymbol, MrbTTTrue, MrbTTFalse:
+					if o.Type() != MrbTTFloat || o&3 == 2 {
+						desc = mrb.inspectString(o)
+					}
+				}
+				if o.IsNil() {
+					desc = "nil"
+				}
+				return mrb.raised(mrb.errorf(mrb.argumentError, "comparison of %s with %s failed: comparator returned nil",
+					mrb.ClassName(mrb.ObjClass(self)), desc))
+			}
+			if c.IsInt() {
+				n := c.Int()
+				switch op {
+				case OpEQ:
+					return BoolValue(n == 0), true
+				case OpLT:
+					return BoolValue(n < 0), true
+				case OpLE:
+					return BoolValue(n <= 0), true
+				case OpGT:
+					return BoolValue(n > 0), true
+				default:
+					return BoolValue(n >= 0), true
 				}
 			}
-			if o.IsNil() {
-				desc = "nil"
+			if v, ok := mrb.fastCompare(op, c, IntValue(0)); ok {
+				return v, true
 			}
-			return mrb.raised(mrb.errorf(mrb.argumentError, "comparison of %s with %s failed: comparator returned nil",
-				mrb.ClassName(mrb.ObjClass(self)), desc))
-		}
-		if c.IsInt() {
-			return BoolValue(c.Int() >= 0), true
-		}
-		if v, ok := mrb.fastCompare(OpGE, c, IntValue(0)); ok {
+			v, err := mrb.FuncallArgv(c, arithSym(mrb, op), []Value{IntValue(0)}, nil)
+			if err != nil {
+				return mrb.raised(err)
+			}
 			return v, true
 		}
-		v, err := mrb.FuncallArgv(c, mrb.Intern(">="), []Value{IntValue(0)}, nil)
-		if err != nil {
-			return mrb.raised(err)
-		}
-		return v, true
 	}
+	cmpGE := cmpOp(OpGE)
 
 	defs := []enumFastDef{
 		{en, []string{"drop_while"}, whileFn(false)},
@@ -1494,6 +1567,10 @@ func (mrb *MrbState) initEnumFast() {
 		{hc, []string{"each_key"}, hashEachPart(false)},
 		{hc, []string{"each_value"}, hashEachPart(true)},
 		{ac, []string{"collect!", "map!"}, aryCollectBang},
+		{mrb.comparableModule, []string{"=="}, cmpOp(OpEQ)},
+		{mrb.comparableModule, []string{"<"}, cmpOp(OpLT)},
+		{mrb.comparableModule, []string{"<="}, cmpOp(OpLE)},
+		{mrb.comparableModule, []string{">"}, cmpOp(OpGT)},
 		{mrb.comparableModule, []string{">="}, cmpGE},
 		{en, []string{"map", "collect"}, collect},
 		{en, []string{"select", "filter", "find_all"}, filter(true)},

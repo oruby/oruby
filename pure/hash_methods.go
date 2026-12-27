@@ -640,9 +640,29 @@ func (mrb *MrbState) initHash() {
 	mrb.DefineMethodV(hc, "transform_values", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
 		h := self.hash()
-		nh := newHashCap(mrb, int(h.nlive)).Value()
 		if !blk.IsNil() {
 			if br, ok := mrb.newBlockRunner(blk); ok {
+				if h.dead == 0 && h.head == 0 {
+					nh := mrb.hashDup(self)
+					nhp := nh.hash()
+					h.iter++
+					defer func() { h.iter-- }()
+					if err := br.run(func() error {
+						for i := 0; i < len(h.ents); i++ {
+							nv, err := br.call1(h.ents[i].v)
+							if err != nil {
+								return err
+							}
+							nhp.ents[i].v = nv
+							mrb.wb(&nhp.RBasic, nv)
+						}
+						return nil
+					}); err != nil {
+						return mrb.RaiseError(err)
+					}
+					return nh
+				}
+				nh := newHashCap(mrb, int(h.nlive)).Value()
 				nhp := nh.hash()
 				h.iter++
 				defer func() { h.iter-- }()
@@ -665,6 +685,7 @@ func (mrb *MrbState) initHash() {
 				return nh
 			}
 		}
+		nh := newHashCap(mrb, int(h.nlive)).Value()
 		var err error
 		h.each(func(k, v Value) bool {
 			nv := v

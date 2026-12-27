@@ -693,16 +693,35 @@ func (e *re2Engine) findAllRuby(s string) [][]int {
 	return out
 }
 
+var quoteMetaNeedsEscape = [256]bool{
+	'[': true, ']': true, '{': true, '}': true, '(': true, ')': true,
+	'|': true, '-': true, '*': true, '.': true, '\\': true, '?': true,
+	'+': true, '^': true, '$': true, '#': true, ' ': true,
+	'\t': true, '\n': true, '\r': true, '\f': true, '\v': true,
+}
+
 // QuoteMeta escapes s with Ruby Regexp.escape rules.
 func QuoteMeta(s string) string {
-	b := make([]byte, 0, len(s)+8)
+	// Fast scan: return s unchanged when no byte needs escaping.
+	first := -1
 	for i := 0; i < len(s); i++ {
+		if quoteMetaNeedsEscape[s[i]] {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return s
+	}
+	b := make([]byte, 0, len(s)+8)
+	b = append(b, s[:first]...)
+	for i := first; i < len(s); i++ {
 		c := s[i]
+		if !quoteMetaNeedsEscape[c] {
+			b = append(b, c)
+			continue
+		}
 		switch c {
-		case '[', ']', '{', '}', '(', ')', '|', '-', '*', '.', '\\', '?', '+', '^', '$', '#':
-			b = append(b, '\\', c)
-		case ' ':
-			b = append(b, '\\', ' ')
 		case '\t':
 			b = append(b, '\\', 't')
 		case '\n':
@@ -714,7 +733,7 @@ func QuoteMeta(s string) string {
 		case '\v':
 			b = append(b, '\\', 'v')
 		default:
-			b = append(b, c)
+			b = append(b, '\\', c)
 		}
 	}
 	return string(b)

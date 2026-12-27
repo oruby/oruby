@@ -449,8 +449,32 @@ func stringAref(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func sliceWith(mrb *rt.MrbState, self rt.Value, old string) rt.MrbValue {
 	args := mrb.GetArgs()
 	pattern := args.Item(0)
+	if pattern.Type() != rt.MrbTTCData {
+		if args.Len() == 2 && pattern.Type() == rt.MrbTTFixnum && args.Item(1).Type() == rt.MrbTTFixnum {
+			s := rstrRO(self)
+			if isASCII(s) && self.Type() == rt.MrbTTString {
+				nc := len(s)
+				i := int(pattern.Int())
+				if i < 0 {
+					i += nc
+				}
+				n := int(args.Item(1).Int())
+				if i < 0 || i > nc || n < 0 {
+					return mrb.NilValue()
+				}
+				if i+n > nc {
+					n = nc - i
+				}
+				return mrb.StrNew(s[i : i+n])
+			}
+		}
+		if args.Len() == 1 {
+			return mrb.Call(self, old, pattern)
+		}
+		return mrb.Call(self, old, args.Item(0), args.Item(1))
+	}
 	r, ok := mrb.Data(pattern).(*Regexp)
-	if pattern.Type() != rt.MrbTTCData || !ok {
+	if !ok {
 		if args.Len() == 1 {
 			return mrb.Call(self, old, pattern)
 		}
@@ -1091,8 +1115,37 @@ func stringMatchEqual(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 func stringIndex(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	args := mrb.GetArgs()
 	arg := args.Item(0)
+	if arg.Type() != rt.MrbTTCData {
+		if arg.Type() == rt.MrbTTString && self.Type() == rt.MrbTTString {
+			s, sub := rstrRO(self), rstrRO(arg)
+			if isASCII(s) && isASCII(sub) {
+				off := 0
+				if args.Len() > 1 {
+					if args.Item(1).Type() != rt.MrbTTFixnum {
+						return mrb.Call(self, "old_index", arg, args.Item(1))
+					}
+					off = int(args.Item(1).Int())
+				}
+				if off < 0 {
+					off += len(s)
+				}
+				if off < 0 || off > len(s) {
+					return mrb.NilValue()
+				}
+				idx := strings.Index(s[off:], sub)
+				if idx < 0 {
+					return mrb.NilValue()
+				}
+				return rt.MrbFixnumValue(off + idx)
+			}
+		}
+		if args.Len() > 1 {
+			return mrb.Call(self, "old_index", arg, args.Item(1))
+		}
+		return mrb.Call(self, "old_index", arg)
+	}
 	re, ok := mrb.Data(arg).(*Regexp)
-	if arg.Type() != rt.MrbTTCData || !ok {
+	if !ok {
 		if args.Len() > 1 {
 			return mrb.Call(self, "old_index", arg, args.Item(1))
 		}

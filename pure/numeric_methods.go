@@ -350,10 +350,13 @@ func (mrb *MrbState) initNumeric() {
 		return mrb.floatRound(self, "round")
 	}, ArgsOpt(1)|ArgsKey(1, false))
 	mrb.DefineMethodV(fc, "hash", func(mrb *MrbState, self Value) Value {
-		if self.Float() == 0 {
-			self = FloatValue(0) // -0.0 eql? 0.0
+		f := self.Float()
+		if f == 0 {
+			f = 0 // -0.0 eql? 0.0
 		}
-		return objID(mrb, self)
+		bits := math.Float64bits(f)
+		h := int64((bits ^ (bits >> 32)) & 0x3fffffffffffffff)
+		return IntValue(h)
 	}, ArgsNone())
 	// Numeric#remainder: x - y * (x / y).truncate
 	mrb.DefineMethodV(nc, "remainder", func(mrb *MrbState, self Value) Value {

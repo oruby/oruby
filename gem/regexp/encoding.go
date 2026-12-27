@@ -310,6 +310,14 @@ func quoteRegexp(s, japaneseEncoding string) string {
 // ASCII-only, otherwise the argument's encoding
 func regexQuote(mrb *rt.MrbState, self rt.Value) rt.MrbValue {
 	arg := mrb.GetArgsFirst()
+	if arg.Type() == rt.MrbTTString && !rt.StrBinary(arg) {
+		s := rstrRO(arg)
+		if isASCII(s) {
+			res := mrb.StrNew(QuoteMeta(s))
+			forceEncoding(mrb, res.Value(), "US-ASCII")
+			return res
+		}
+	}
 	var s string
 	enc := rt.Nil
 	if arg.Type() == rt.MrbTTSymbol {

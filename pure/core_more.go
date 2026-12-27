@@ -578,6 +578,36 @@ func (mrb *MrbState) initCoreMoreFast() {
 		return aryBsearch(mrb, self, false)
 	}, ArgsNone())
 	mrb.DefineMethodV(mrb.rangeClass, "bsearch", rangeBsearch, ArgsNone())
+	mrb.DefineMethodV(mrb.stringClass, "each_byte", func(mrb *MrbState, self Value) Value {
+		blk := mrb.iterBlock()
+		if blk.Type() != MrbTTProc {
+			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each_byte")))
+			if err != nil {
+				return mrb.RaiseError(err)
+			}
+			return v
+		}
+		s := self.str()
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := 0; i < len(s.b); i++ {
+					if _, err := br.call1(IntValue(int64(s.b[i]))); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
+		for i := 0; i < len(s.b); i++ {
+			if _, ok := mrb.yieldOrRaise(blk, IntValue(int64(s.b[i]))); !ok {
+				return nilValue
+			}
+		}
+		return self
+	}, ArgsNone())
 	mrb.DefineMethodV(mrb.arrayClass, "bsearch_index", func(mrb *MrbState, self Value) Value {
 		return aryBsearch(mrb, self, true)
 	}, ArgsNone())

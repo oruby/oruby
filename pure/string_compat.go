@@ -635,9 +635,20 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 	}, ArgsReq(1))
 
 	symWritable := mrb.Intern("@writable")
+	symReadableMode := mrb.Intern("@readable_mode")
+	symWritableMode := mrb.Intern("@writable_mode")
 	symAppend := mrb.Intern("@append")
 	symRS := mrb.Intern("$/")
+	symORS := mrb.Intern("$\\")
 	symLastLine := mrb.Intern("$_")
+	var icReadable, icWritable, icString, icPos, icLineno, icEncoding, icAppend ivCache
+	_ = icReadable
+	_ = icWritable
+	_ = icString
+	_ = icPos
+	_ = icLineno
+	_ = icEncoding
+	_ = icAppend
 
 	// Save original Ruby methods for fallback on rare/edge cases.
 	origMethod := func(name string) (Method, MrbSym) {
@@ -660,207 +671,151 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		return v
 	}
 
-	origPos, symMPos := origMethod("pos")
-	mrb.DefineMethodV(cSIO, "pos", func(mrb *MrbState, self Value) Value {
-		if mrb.IVGet(self, symReadable).Truthy() || mrb.IVGet(self, symWritable).Truthy() {
-			return mrb.IVGet(self, symPos)
-		}
-		return fallback(mrb, self, origPos, symMPos, nil, nil)
-	}, ArgsNone())
-	mrb.AliasMethod(cSIO, mrb.Intern("tell"), symMPos)
-
-	origPosEq, symMPosEq := origMethod("pos=")
-	mrb.DefineMethodV(cSIO, "pos=", func(mrb *MrbState, self Value) Value {
-		n := mrb.GetArgsFirst()
-		if n.IsInt() && n.Int() >= 0 && (mrb.IVGet(self, symReadable).Truthy() || mrb.IVGet(self, symWritable).Truthy()) {
-			_ = mrb.IVSet(self, symPos, n)
-			return n
-		}
-		return fallback(mrb, self, origPosEq, symMPosEq, []Value{n}, nil)
-	}, ArgsReq(1))
-
-	origSeek, symMSeek := origMethod("seek")
-	mrb.DefineMethodV(cSIO, "seek", func(mrb *MrbState, self Value) Value {
-		args := mrb.GetArgs()
-		if (mrb.IVGet(self, symReadable).Truthy() || mrb.IVGet(self, symWritable).Truthy()) && len(args) >= 1 && args[0].IsInt() {
-			whence := int64(0)
-			if len(args) >= 2 {
-				if !args[1].IsInt() {
-					return fallback(mrb, self, origSeek, symMSeek, args, nil)
-				}
-				whence = args[1].Int()
-			}
-			var base int64
-			switch whence {
-			case 0:
-				base = 0
-			case 1:
-				base = mrb.IVGet(self, symPos).Int()
-			case 2:
-				sv := mrb.IVGet(self, symString)
-				if sv.Type() != MrbTTString {
-					return fallback(mrb, self, origSeek, symMSeek, args, nil)
-				}
-				base = int64(len(sv.str().b))
-			default:
-				return fallback(mrb, self, origSeek, symMSeek, args, nil)
-			}
-			n := base + args[0].Int()
-			if n >= 0 {
-				_ = mrb.IVSet(self, symPos, IntValue(n))
-				return IntValue(0)
-			}
-		}
-		return fallback(mrb, self, origSeek, symMSeek, args, nil)
-	}, ArgsArg(1, 1))
-
-	origGetbyte, symMGetbyte := origMethod("getbyte")
-	mrb.DefineMethodV(cSIO, "getbyte", func(mrb *MrbState, self Value) Value {
-		if mrb.IVGet(self, symReadable).Truthy() {
-			sv := mrb.IVGet(self, symString)
-			if sv.Type() == MrbTTString {
-				pos := int(mrb.IVGet(self, symPos).Int())
-				b := sv.str().b
-				if pos >= len(b) {
-					return nilValue
-				}
-				if pos >= 0 {
-					_ = mrb.IVSet(self, symPos, IntValue(int64(pos+1)))
-					return IntValue(int64(b[pos]))
-				}
-			}
-		}
-		return fallback(mrb, self, origGetbyte, symMGetbyte, nil, nil)
-	}, ArgsNone())
-
-	origGetc, symMGetc := origMethod("getc")
-	mrb.DefineMethodV(cSIO, "getc", func(mrb *MrbState, self Value) Value {
-		if mrb.IVGet(self, symReadable).Truthy() && mrb.IVGet(self, symEncoding).IsNil() {
-			sv := mrb.IVGet(self, symString)
-			if sv.Type() == MrbTTString {
-				s := sv.str()
-				enc := s.flags & strEncodingMask
-				if !strWide(enc) {
-					pos := int(mrb.IVGet(self, symPos).Int())
-					b := s.b
-					if pos >= len(b) {
-						return nilValue
-					}
-					if pos >= 0 {
-						clen := 1
-						if enc == 0 && b[pos] >= 0x80 {
-							clen = utf8CharLen(b, pos)
-						}
-						ch, _ := mrb.StrByteSubseq(sv, pos, clen)
-						_ = mrb.IVSet(self, symPos, IntValue(int64(pos+clen)))
-						return ch
-					}
-				}
-			}
-		}
-		return fallback(mrb, self, origGetc, symMGetc, nil, nil)
-	}, ArgsNone())
-
-	origRead, symMRead := origMethod("read")
-	mrb.DefineMethodV(cSIO, "read", func(mrb *MrbState, self Value) Value {
-		args := mrb.GetArgs()
-		if len(args) <= 1 && mrb.IVGet(self, symReadable).Truthy() && mrb.IVGet(self, symEncoding).IsNil() {
-			sv := mrb.IVGet(self, symString)
-			if sv.Type() == MrbTTString {
-				pos := int(mrb.IVGet(self, symPos).Int())
-				b := sv.str().b
-				size := len(b)
-				if pos >= 0 {
-					if len(args) == 0 || args[0].IsNil() {
-						if pos >= size {
-							out := mrb.StrNew("")
-							out.str().flags = out.str().flags&^strEncodingMask | (sv.str().flags & strEncodingMask)
-							return out
-						}
-						out, _ := mrb.StrByteSubseq(sv, pos, size-pos)
-						_ = mrb.IVSet(self, symPos, IntValue(int64(size)))
-						return out
-					}
-					if args[0].IsInt() {
-						n := int(args[0].Int())
-						if n == 0 {
-							out := mrb.StrNewBinaryOwned(nil)
-							return out
-						}
-						if n > 0 {
-							if pos >= size {
-								return nilValue
-							}
-							take := size - pos
-							if n < take {
-								take = n
-							}
-							out := mrb.StrNewBinaryOwned(append([]byte(nil), b[pos:pos+take]...))
-							_ = mrb.IVSet(self, symPos, IntValue(int64(pos+take)))
-							return out
-						}
-					}
-				}
-			}
-		}
-		return fallback(mrb, self, origRead, symMRead, args, nil)
-	}, ArgsOpt(2))
-
-	origGets, symMGets := origMethod("gets")
-	mrb.DefineMethodV(cSIO, "gets", func(mrb *MrbState, self Value) Value {
+	origInit, symMInit := origMethod("initialize")
+	mrb.DefineMethodV(cSIO, "initialize", func(mrb *MrbState, self Value) Value {
 		args := mrb.positionalArgs()
 		kw := mrb.KeywordArgsValue()
-		if len(args) == 0 && !kw.IsHash() &&
-			mrb.IVGet(self, symReadable).Truthy() && mrb.IVGet(self, symEncoding).IsNil() {
-			rs := mrb.GVGet(symRS)
-			if rs.Type() == MrbTTString && len(rs.str().b) == 1 && rs.str().b[0] == '\n' {
-				sv := mrb.IVGet(self, symString)
-				if sv.Type() == MrbTTString && !strWide(sv.str().flags&strEncodingMask) {
-					pos := int(mrb.IVGet(self, symPos).Int())
-					b := sv.str().b
-					size := len(b)
-					if pos >= size {
-						_ = mrb.gvAssign(symLastLine, nilValue)
-						return nilValue
-					}
-					if pos >= 0 {
-						idx := bytes.IndexByte(b[pos:], '\n')
-						var stop, lineLen int
-						if idx >= 0 {
-							stop = pos + idx + 1
-							lineLen = idx + 1
-						} else {
-							stop = size
-							lineLen = stop - pos
+		blk := mrb.iterBlock()
+		if !kw.IsHash() && blk.IsNil() && len(args) <= 2 && self.Type() == MrbTTObject {
+			var sv Value
+			ok := true
+			if len(args) == 0 || args[0].IsNil() {
+				sv = mrb.StrNew("")
+			} else if args[0].Type() == MrbTTString {
+				sv = args[0]
+			} else {
+				ok = false
+			}
+			if ok {
+				readable, writable, append, trunc := true, !ObjFrozen(sv), false, false
+				if len(args) == 2 && !args[1].IsNil() {
+					if args[1].Type() != MrbTTString {
+						ok = false
+					} else {
+						switch string(args[1].str().b) {
+						case "r":
+							readable, writable = true, false
+						case "r+":
+							readable, writable = true, true
+						case "w":
+							readable, writable, trunc = false, true, true
+						case "w+":
+							readable, writable, trunc = true, true, true
+						case "a":
+							readable, writable, append = false, true, true
+						case "a+":
+							readable, writable, append = true, true, true
+						default:
+							ok = false
 						}
-						line, _ := mrb.StrByteSubseq(sv, pos, lineLen)
-						_ = mrb.IVSet(self, symPos, IntValue(int64(stop)))
-						lineno := mrb.IVGet(self, symLineno).Int()
-						_ = mrb.IVSet(self, symLineno, IntValue(lineno+1))
-						_ = mrb.gvAssign(symLastLine, line)
-						return line
+					}
+				}
+				if ok && (!writable || !ObjFrozen(sv)) {
+					if trunc {
+						s := sv.str()
+						s.ensureUnshared()
+						s.b = s.b[:0]
+						s.flags &^= strFlagCRMask
+					}
+					_ = mrb.IVSet(self, symString, sv)
+					_ = mrb.IVSet(self, symPos, IntValue(0))
+					_ = mrb.IVSet(self, symLineno, IntValue(0))
+					_ = mrb.IVSet(self, symReadable, BoolValue(readable))
+					_ = mrb.IVSet(self, symReadableMode, BoolValue(readable))
+					_ = mrb.IVSet(self, symWritable, BoolValue(writable))
+					_ = mrb.IVSet(self, symWritableMode, BoolValue(writable))
+					_ = mrb.IVSet(self, symAppend, BoolValue(append))
+					_ = mrb.IVSet(self, symEncoding, nilValue)
+					return self
+				}
+			}
+		}
+		var bp *RProc
+		if blk.Type() == MrbTTProc {
+			bp = blk.proc()
+		}
+		return fallbackKw(mrb, self, origInit, symMInit, args, kw, bp)
+	}, ArgsOpt(2)|ArgsKey(1, false))
+
+	origPuts, symMPuts := origMethod("puts")
+	mrb.DefineMethodV(cSIO, "puts", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) <= 1 && mrb.getIV(&icWritable, self, symWritable).Truthy() {
+			sv := mrb.getIV(&icString, self, symString)
+			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
+				var add []byte
+				var srcFlags uint32
+				var plain7 bool
+				ok := false
+				if len(args) == 0 {
+					add = []byte{'\n'}
+					plain7 = true
+					ok = true
+				} else if args[0].Type() == MrbTTString {
+					src := args[0].str()
+					add = src.b
+					srcFlags = src.flags & strEncodingMask
+					plain7 = strPlain7(src)
+					ok = true
+				}
+				if ok {
+					dst := sv.str()
+					enc := dst.flags & strEncodingMask
+					if enc == srcFlags || enc == strFlagBinary || srcFlags == strFlagBinary || (plain7 && !strWide(enc)) {
+						pos := len(dst.b)
+						if !mrb.getIV(&icAppend, self, symAppend).Truthy() {
+							pos = int(mrb.getIV(&icPos, self, symPos).Int())
+						}
+						if pos >= 0 {
+							dst.ensureUnshared()
+							if gap := pos - len(dst.b); gap > 0 {
+								dst.b = append(dst.b, make([]byte, gap)...)
+							}
+							if len(add) > 0 && len(dst.b) > 0 && &add[0] == &dst.b[0] {
+								add = append([]byte(nil), add...)
+							}
+							if n := copy(dst.b[pos:], add); n < len(add) {
+								dst.b = appendBytesSmart(dst.b, add[n:])
+							}
+							pos += len(add)
+							if len(add) == 0 || add[len(add)-1] != '\n' {
+								if pos < len(dst.b) {
+									dst.b[pos] = '\n'
+								} else {
+									dst.b = appendBytesSmart(dst.b, []byte{'\n'})
+								}
+								pos++
+							}
+							dst.flags &^= strFlagCRMask
+							if enc == strFlagUSASCII && !plain7 && !strWide(srcFlags) {
+								dst.flags = dst.flags&^strEncodingMask | srcFlags
+							}
+							_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(pos)))
+							return nilValue
+						}
 					}
 				}
 			}
 		}
-		return fallbackKw(mrb, self, origGets, symMGets, args, kw, nil)
-	}, ArgsOpt(2)|ArgsKey(1, false))
+		return fallback(mrb, self, origPuts, symMPuts, args, nil)
+	}, ArgsRest())
 
-	origWrite, symMWrite := origMethod("write")
-	mrb.DefineMethodV(cSIO, "write", func(mrb *MrbState, self Value) Value {
+	origPrint, symMPrint := origMethod("print")
+	mrb.DefineMethodV(cSIO, "print", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
-		if len(args) == 1 && args[0].Type() == MrbTTString && mrb.IVGet(self, symWritable).Truthy() {
-			sv := mrb.IVGet(self, symString)
+		if len(args) == 1 && args[0].Type() == MrbTTString && mrb.GVGet(symORS).IsNil() &&
+			mrb.getIV(&icWritable, self, symWritable).Truthy() {
+			sv := mrb.getIV(&icString, self, symString)
 			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
 				dst, src := sv.str(), args[0].str()
 				enc, from := dst.flags&strEncodingMask, src.flags&strEncodingMask
 				if len(src.b) == 0 {
-					return IntValue(0)
+					return nilValue
 				}
 				if enc == from || enc == strFlagBinary || from == strFlagBinary || (strPlain7(src) && !strWide(enc)) {
 					pos := len(dst.b)
-					if !mrb.IVGet(self, symAppend).Truthy() {
-						pos = int(mrb.IVGet(self, symPos).Int())
+					if !mrb.getIV(&icAppend, self, symAppend).Truthy() {
+						pos = int(mrb.getIV(&icPos, self, symPos).Int())
 					}
 					if pos >= 0 {
 						add := src.b
@@ -878,7 +833,234 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 						if enc == strFlagUSASCII && !strPlain7(src) && !strWide(from) {
 							dst.flags = dst.flags&^strEncodingMask | from
 						}
-						_ = mrb.IVSet(self, symPos, IntValue(int64(pos+len(add))))
+						_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(pos+len(add))))
+						return nilValue
+					}
+				}
+			}
+		}
+		return fallback(mrb, self, origPrint, symMPrint, args, nil)
+	}, ArgsRest())
+
+	origPos, symMPos := origMethod("pos")
+	mrb.DefineMethodV(cSIO, "pos", func(mrb *MrbState, self Value) Value {
+		if mrb.getIV(&icReadable, self, symReadable).Truthy() || mrb.getIV(&icWritable, self, symWritable).Truthy() {
+			return mrb.getIV(&icPos, self, symPos)
+		}
+		return fallback(mrb, self, origPos, symMPos, nil, nil)
+	}, ArgsNone())
+	mrb.AliasMethod(cSIO, mrb.Intern("tell"), symMPos)
+
+	origPosEq, symMPosEq := origMethod("pos=")
+	mrb.DefineMethodV(cSIO, "pos=", func(mrb *MrbState, self Value) Value {
+		n := mrb.GetArgsFirst()
+		if n.IsInt() && n.Int() >= 0 && (mrb.getIV(&icReadable, self, symReadable).Truthy() || mrb.getIV(&icWritable, self, symWritable).Truthy()) {
+			_ = mrb.setIV(&icPos, self, symPos, n)
+			return n
+		}
+		return fallback(mrb, self, origPosEq, symMPosEq, []Value{n}, nil)
+	}, ArgsReq(1))
+
+	origSeek, symMSeek := origMethod("seek")
+	mrb.DefineMethodV(cSIO, "seek", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if (mrb.getIV(&icReadable, self, symReadable).Truthy() || mrb.getIV(&icWritable, self, symWritable).Truthy()) && len(args) >= 1 && args[0].IsInt() {
+			whence := int64(0)
+			if len(args) >= 2 {
+				if !args[1].IsInt() {
+					return fallback(mrb, self, origSeek, symMSeek, args, nil)
+				}
+				whence = args[1].Int()
+			}
+			var base int64
+			switch whence {
+			case 0:
+				base = 0
+			case 1:
+				base = mrb.getIV(&icPos, self, symPos).Int()
+			case 2:
+				sv := mrb.getIV(&icString, self, symString)
+				if sv.Type() != MrbTTString {
+					return fallback(mrb, self, origSeek, symMSeek, args, nil)
+				}
+				base = int64(len(sv.str().b))
+			default:
+				return fallback(mrb, self, origSeek, symMSeek, args, nil)
+			}
+			n := base + args[0].Int()
+			if n >= 0 {
+				_ = mrb.setIV(&icPos, self, symPos, IntValue(n))
+				return IntValue(0)
+			}
+		}
+		return fallback(mrb, self, origSeek, symMSeek, args, nil)
+	}, ArgsArg(1, 1))
+
+	origGetbyte, symMGetbyte := origMethod("getbyte")
+	mrb.DefineMethodV(cSIO, "getbyte", func(mrb *MrbState, self Value) Value {
+		if mrb.getIV(&icReadable, self, symReadable).Truthy() {
+			sv := mrb.getIV(&icString, self, symString)
+			if sv.Type() == MrbTTString {
+				pos := int(mrb.getIV(&icPos, self, symPos).Int())
+				b := sv.str().b
+				if pos >= len(b) {
+					return nilValue
+				}
+				if pos >= 0 {
+					_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(pos+1)))
+					return IntValue(int64(b[pos]))
+				}
+			}
+		}
+		return fallback(mrb, self, origGetbyte, symMGetbyte, nil, nil)
+	}, ArgsNone())
+
+	origGetc, symMGetc := origMethod("getc")
+	mrb.DefineMethodV(cSIO, "getc", func(mrb *MrbState, self Value) Value {
+		if mrb.getIV(&icReadable, self, symReadable).Truthy() && mrb.getIV(&icEncoding, self, symEncoding).IsNil() {
+			sv := mrb.getIV(&icString, self, symString)
+			if sv.Type() == MrbTTString {
+				s := sv.str()
+				enc := s.flags & strEncodingMask
+				if !strWide(enc) {
+					pos := int(mrb.getIV(&icPos, self, symPos).Int())
+					b := s.b
+					if pos >= len(b) {
+						return nilValue
+					}
+					if pos >= 0 {
+						clen := 1
+						if enc == 0 && b[pos] >= 0x80 {
+							clen = utf8CharLen(b, pos)
+						}
+						ch, _ := mrb.StrByteSubseq(sv, pos, clen)
+						_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(pos+clen)))
+						return ch
+					}
+				}
+			}
+		}
+		return fallback(mrb, self, origGetc, symMGetc, nil, nil)
+	}, ArgsNone())
+
+	origRead, symMRead := origMethod("read")
+	mrb.DefineMethodV(cSIO, "read", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) <= 1 && mrb.getIV(&icReadable, self, symReadable).Truthy() && mrb.getIV(&icEncoding, self, symEncoding).IsNil() {
+			sv := mrb.getIV(&icString, self, symString)
+			if sv.Type() == MrbTTString {
+				pos := int(mrb.getIV(&icPos, self, symPos).Int())
+				b := sv.str().b
+				size := len(b)
+				if pos >= 0 {
+					if len(args) == 0 || args[0].IsNil() {
+						if pos >= size {
+							out := mrb.StrNew("")
+							out.str().flags = out.str().flags&^strEncodingMask | (sv.str().flags & strEncodingMask)
+							return out
+						}
+						out, _ := mrb.StrByteSubseq(sv, pos, size-pos)
+						_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(size)))
+						return out
+					}
+					if args[0].IsInt() {
+						n := int(args[0].Int())
+						if n == 0 {
+							out := mrb.StrNewBinaryOwned(nil)
+							return out
+						}
+						if n > 0 {
+							if pos >= size {
+								return nilValue
+							}
+							take := size - pos
+							if n < take {
+								take = n
+							}
+							out := mrb.StrNewBinaryOwned(append([]byte(nil), b[pos:pos+take]...))
+							_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(pos+take)))
+							return out
+						}
+					}
+				}
+			}
+		}
+		return fallback(mrb, self, origRead, symMRead, args, nil)
+	}, ArgsOpt(2))
+
+	origGets, symMGets := origMethod("gets")
+	mrb.DefineMethodV(cSIO, "gets", func(mrb *MrbState, self Value) Value {
+		args := mrb.positionalArgs()
+		kw := mrb.KeywordArgsValue()
+		if len(args) == 0 && !kw.IsHash() &&
+			mrb.getIV(&icReadable, self, symReadable).Truthy() && mrb.getIV(&icEncoding, self, symEncoding).IsNil() {
+			rs := mrb.GVGet(symRS)
+			if rs.Type() == MrbTTString && len(rs.str().b) == 1 && rs.str().b[0] == '\n' {
+				sv := mrb.getIV(&icString, self, symString)
+				if sv.Type() == MrbTTString && !strWide(sv.str().flags&strEncodingMask) {
+					pos := int(mrb.getIV(&icPos, self, symPos).Int())
+					b := sv.str().b
+					size := len(b)
+					if pos >= size {
+						_ = mrb.gvAssign(symLastLine, nilValue)
+						return nilValue
+					}
+					if pos >= 0 {
+						idx := bytes.IndexByte(b[pos:], '\n')
+						var stop, lineLen int
+						if idx >= 0 {
+							stop = pos + idx + 1
+							lineLen = idx + 1
+						} else {
+							stop = size
+							lineLen = stop - pos
+						}
+						line, _ := mrb.StrByteSubseq(sv, pos, lineLen)
+						_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(stop)))
+						lineno := mrb.getIV(&icLineno, self, symLineno).Int()
+						_ = mrb.setIV(&icLineno, self, symLineno, IntValue(lineno+1))
+						_ = mrb.gvAssign(symLastLine, line)
+						return line
+					}
+				}
+			}
+		}
+		return fallbackKw(mrb, self, origGets, symMGets, args, kw, nil)
+	}, ArgsOpt(2)|ArgsKey(1, false))
+
+	origWrite, symMWrite := origMethod("write")
+	mrb.DefineMethodV(cSIO, "write", func(mrb *MrbState, self Value) Value {
+		args := mrb.GetArgs()
+		if len(args) == 1 && args[0].Type() == MrbTTString && mrb.getIV(&icWritable, self, symWritable).Truthy() {
+			sv := mrb.getIV(&icString, self, symString)
+			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
+				dst, src := sv.str(), args[0].str()
+				enc, from := dst.flags&strEncodingMask, src.flags&strEncodingMask
+				if len(src.b) == 0 {
+					return IntValue(0)
+				}
+				if enc == from || enc == strFlagBinary || from == strFlagBinary || (strPlain7(src) && !strWide(enc)) {
+					pos := len(dst.b)
+					if !mrb.getIV(&icAppend, self, symAppend).Truthy() {
+						pos = int(mrb.getIV(&icPos, self, symPos).Int())
+					}
+					if pos >= 0 {
+						add := src.b
+						dst.ensureUnshared()
+						if gap := pos - len(dst.b); gap > 0 {
+							dst.b = append(dst.b, make([]byte, gap)...)
+						}
+						if len(dst.b) > 0 && &add[0] == &dst.b[0] {
+							add = append([]byte(nil), add...)
+						}
+						if n := copy(dst.b[pos:], add); n < len(add) {
+							dst.b = appendBytesSmart(dst.b, add[n:])
+						}
+						dst.flags &^= strFlagCRMask
+						if enc == strFlagUSASCII && !strPlain7(src) && !strWide(from) {
+							dst.flags = dst.flags&^strEncodingMask | from
+						}
+						_ = mrb.setIV(&icPos, self, symPos, IntValue(int64(pos+len(add))))
 						return IntValue(int64(len(add)))
 					}
 				}

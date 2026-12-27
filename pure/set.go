@@ -176,7 +176,13 @@ func (mrb *MrbState) initSet() {
 		if self.Type() == MrbTTObject && self.basic().classID == classIDOf(sc) {
 			o := mrb.obj(self)
 			if o.ivs.shape != nil && o.ivs.shape.n == 1 && o.ivs.shape.key == symHash && o.ivs.vals[0].Type() == MrbTTHash {
-				return blank(mrb, self, mrb.hashDup(o.ivs.vals[0]))
+				objVal := mrb.allocObject(sc)
+				dst := mrb.obj(objVal)
+				dst.ivs.shape = o.ivs.shape
+				nh := mrb.hashDup(o.ivs.vals[0])
+				dst.ivs.vals = []Value{nh}
+				mrb.wb(&dst.RBasic, nh)
+				return objVal
 			}
 		}
 		v, err := mrb.callFoundMethod(self, symDup, origDup, dupOwner, nil, nil)

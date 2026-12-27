@@ -871,7 +871,26 @@ func (mrb *MrbState) initString() {
 		}
 		// character indexes: an invalid byte is one character, kept as is
 		// (MRI's rb_enc_mbclen on a broken string)
-		b := self.str().b
+		s := self.str()
+		b := s.b
+		if strPlain7(s) && len(a) >= 1 && a[0].IsInt() && (len(a) == 1 || a[1].IsInt()) {
+			nc := len(b)
+			i := int(a[0].Int())
+			if i < 0 {
+				i += nc
+			}
+			n := 1
+			if len(a) > 1 {
+				n = int(a[1].Int())
+			}
+			if i < 0 || i > nc || n < 0 || (len(a) == 1 && i == nc) {
+				return nilValue
+			}
+			if i+n > nc {
+				n = nc - i
+			}
+			return mrb.strDerive(self, b[i:i+n])
+		}
 		cs := mrb.strCharSpan(self)
 		nc := cs.n()
 		sub := func(beg, end int) Value { return mrb.strDerive(self, b[cs.off(beg):cs.off(end)]) }
@@ -2612,6 +2631,39 @@ func strDelete(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
 	if len(args) == 0 {
 		return mrb.Raise(mrb.argumentError, "wrong number of arguments (given 0, expected 1+)")
+	}
+	if len(args) == 1 && args[0].Type() == MrbTTString {
+		s, sel := self.str(), args[0].str()
+		if strPlain7(s) && strPlain7(sel) {
+			sb := sel.b
+			simple := true
+			var mask [2]uint64
+			for _, c := range sb {
+				if c == '^' || c == '-' || c == '\\' {
+					simple = false
+					break
+				}
+				mask[c>>6] |= 1 << (c & 63)
+			}
+			if simple {
+				b := s.b
+				var out []byte
+				for i, c := range b {
+					if c < 128 && (mask[c>>6]&(1<<(c&63))) != 0 {
+						if out == nil {
+							out = make([]byte, i, len(b))
+							copy(out, b[:i])
+						}
+					} else if out != nil {
+						out = append(out, c)
+					}
+				}
+				if out == nil {
+					return mrb.strDerive(self, b)
+				}
+				return mrb.strDerive(self, out)
+			}
+		}
 	}
 	matchAll, err := strBuildMatcher(mrb, args)
 	if err == nil {
