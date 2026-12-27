@@ -236,9 +236,9 @@ func (mrb *MrbState) Yield(blk Value, args ...Value) (Value, error) {
 	return mrb.yieldProc(blk.proc(), args)
 }
 
-// yieldProc calls block p with a copy of args in the compiled code's
-// argument stack (a GC root): a block from a Go method's loop takes no
-// slice per call, and the caller's arguments do not escape.
+// yieldProc calls block p with args. In bytecode mode CallProcKw copies args
+// into regs[1:] (or a new Array for >= callMaxArgs) without retaining the
+// slice, so no copy is needed when mrb.aot is nil.
 func (mrb *MrbState) yieldProc(p *RProc, args []Value) (Value, error) {
 	if st := mrb.aot; st != nil {
 		buf, mark := st.aotArgs(args...)
@@ -246,7 +246,191 @@ func (mrb *MrbState) yieldProc(p *RProc, args []Value) (Value, error) {
 		st.release(mark)
 		return v, err
 	}
-	return mrb.CallProc(p, procSelf(p), append([]Value(nil), args...), nil)
+	return mrb.CallProc(p, procSelf(p), args, nil)
+}
+
+func (mrb *MrbState) yield1(blk Value, arg Value) (Value, error) {
+	if blk.Type() != MrbTTProc {
+		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
+	}
+	var buf [1]Value
+	buf[0] = arg
+	return mrb.yieldProc(blk.proc(), buf[:])
+}
+
+func (mrb *MrbState) yield2(blk Value, a, b Value) (Value, error) {
+	if blk.Type() != MrbTTProc {
+		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
+	}
+	var buf [2]Value
+	buf[0], buf[1] = a, b
+	return mrb.yieldProc(blk.proc(), buf[:])
+}
+
+// blockRunner caches decoded bytecode metadata and wraps an iterator loop in a
+// single defer/recover, avoiding per-iteration CallProcKw/vmExec overhead.
+type blockRunner struct {
+	mrb     *MrbState
+	p       *RProc
+	cd      *code
+	self    Value
+	tc      *RClass
+	mid     MrbSym
+	m1      int
+	nregs   int
+	nlocals int
+	strict  bool
+}
+
+func (mrb *MrbState) newBlockRunner(blk Value) (blockRunner, bool) {
+	if blk.Type() != MrbTTProc {
+		return blockRunner{}, false
+	}
+	p := blk.proc()
+	if p.irep == nil || p.isGo() || p.symMid != 0 || p.aot != nil || p.snapshot != nil {
+		return blockRunner{}, false
+	}
+	cd := p.irep.decoded(mrb)
+	m1 := int(cd.sc.reqOnly)
+	if m1 < 0 || m1 > 2 {
+		return blockRunner{}, false
+	}
+	nregs := int(p.irep.Nregs)
+	if nregs < 4 {
+		nregs = 4
+	}
+	var mid MrbSym
+	if p.env != nil {
+		mid = p.env.mid
+	}
+	return blockRunner{
+		mrb:     mrb,
+		p:       p,
+		cd:      cd,
+		self:    procSelf(p),
+		tc:      p.targetClass(),
+		mid:     mid,
+		m1:      m1,
+		nregs:   nregs,
+		nlocals: int(p.irep.Nlocals),
+		strict:  p.strict(),
+	}, true
+}
+
+func (br *blockRunner) run(fn func() error) (err error) {
+	mrb := br.mrb
+	savedFL := mrb.fl
+	savedCI := mrb.c.ci
+	defer func() {
+		if r := recover(); r != nil {
+			mrb.fl = savedFL
+			mrb.c.ci = savedCI
+			if re, ok := r.(*RubyError); ok {
+				mrb.exc = re.exc
+			} else {
+				mrb.exc = mrb.goPanicExc(r).basic()
+			}
+			err = mrb.takeError()
+		}
+	}()
+	return fn()
+}
+
+func (br *blockRunner) call1(arg Value) (Value, error) {
+	if br.strict && br.m1 != 1 {
+		return br.mrb.yield1(br.p.Value(), arg)
+	}
+	if br.m1 > 1 && arg.Type() == MrbTTArray {
+		return br.mrb.yield1(br.p.Value(), arg)
+	}
+	mrb := br.mrb
+	c := mrb.c
+	saved := c.ci
+	cur := c.cis[saved]
+	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, br.tc, br.p, nil, br.mid, 1)
+	if !ok {
+		c.ci = saved
+		return nilValue, mrb.takeError()
+	}
+	c.stackExtend(ci.base, br.nregs)
+	regs := c.stack[ci.base : ci.base+br.nregs]
+	regs[0] = br.self
+	regs[1] = arg
+	if br.m1 == 0 {
+		regs[1] = nilValue
+		if br.nlocals > 2 {
+			clear(regs[2:br.nlocals])
+		}
+		ci.n = 0
+	} else if br.m1 == 1 {
+		regs[2] = nilValue
+		if br.nlocals > 3 {
+			clear(regs[3:br.nlocals])
+		}
+	} else {
+		regs[2] = nilValue
+		regs[3] = nilValue
+		if br.nlocals > 4 {
+			clear(regs[4:br.nlocals])
+		}
+		ci.n = 2
+	}
+	ci.cd = br.cd
+	ci.pc = 1
+	v := mrb.vmExecLoop(false)
+	mrb.c.ci = saved
+	if mrb.exc != nil {
+		return nilValue, mrb.takeError()
+	}
+	return v, nil
+}
+
+func (br *blockRunner) call2(a, b Value) (Value, error) {
+	if br.strict && br.m1 != 2 {
+		return br.mrb.yield2(br.p.Value(), a, b)
+	}
+	mrb := br.mrb
+	c := mrb.c
+	saved := c.ci
+	cur := c.cis[saved]
+	ci, ok := mrb.cipush(frameTop(cur), cinfoDirect, br.tc, br.p, nil, br.mid, 2)
+	if !ok {
+		c.ci = saved
+		return nilValue, mrb.takeError()
+	}
+	c.stackExtend(ci.base, br.nregs)
+	regs := c.stack[ci.base : ci.base+br.nregs]
+	regs[0] = br.self
+	switch br.m1 {
+	case 0:
+		regs[1] = nilValue
+		if br.nlocals > 2 {
+			clear(regs[2:br.nlocals])
+		}
+		ci.n = 0
+	case 1:
+		regs[1] = a
+		regs[2] = nilValue
+		if br.nlocals > 3 {
+			clear(regs[3:br.nlocals])
+		}
+		ci.n = 1
+	default:
+		regs[1] = a
+		regs[2] = b
+		regs[3] = nilValue
+		if br.nlocals > 4 {
+			clear(regs[4:br.nlocals])
+		}
+	}
+	ci.cd = br.cd
+	ci.pc = 1
+	v := mrb.vmExecLoop(false)
+	mrb.c.ci = saved
+	if mrb.exc != nil {
+		return nilValue, mrb.takeError()
+	}
+	return v, nil
 }
 
 func (mrb *MrbState) YieldArgv(blk Value, args []Value) (Value, error) {
@@ -456,11 +640,7 @@ func (mrb *MrbState) yieldOrRaise(blk Value, args ...Value) (Value, bool) {
 }
 
 func (mrb *MrbState) yield1OrRaise(blk Value, arg Value) (Value, bool) {
-	if blk.Type() != MrbTTProc {
-		mrb.RaiseError(mrb.errorf(mrb.localJumpError, "no block given (yield)"))
-		return nilValue, false
-	}
-	v, err := mrb.yieldProc(blk.proc(), []Value{arg})
+	v, err := mrb.yield1(blk, arg)
 	if err != nil {
 		mrb.RaiseError(err)
 		return nilValue, false

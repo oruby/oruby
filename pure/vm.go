@@ -648,6 +648,72 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 					kind = sendSelf
 				}
 				site := &fs.cd.sites[in.x()]
+				// Option C: VM-inline Integer#times and Array#each at OpSENDB
+				// when called with 0 args and a simple bytecode block.
+				if site.argc == 0 && fs.ci.using == nil && fs.ci.proc.refinements == nil {
+					recv := fs.regs[ra]
+					cls := mrb.classOfFast(recv)
+					if site.cls == cls && site.serial == cls.serial {
+						if bv := fs.regs[ra+1]; bv.Type() == MrbTTProc {
+							switch site.m.special {
+							case methodIntTimes:
+								if recv.IsInt() {
+									n := recv.Int()
+									if n <= 0 {
+										fs.regs[ra] = recv
+										pc++
+										continue
+									}
+									if br, ok := mrb.newBlockRunner(bv); ok {
+										err := br.run(func() error {
+											for i := int64(0); i < n; i++ {
+												if _, e := br.call1(IntValue(i)); e != nil {
+													return e
+												}
+											}
+											return nil
+										})
+										fs.regs = fs.c.stack[fs.ci.base:]
+										if err != nil {
+											mrb.RaiseError(err)
+											goto raise
+										}
+										fs.regs[ra] = recv
+										pc++
+										continue
+									}
+								}
+							case methodAryEach:
+								if recv.Type() == MrbTTArray {
+									ary := recv.ary()
+									if len(ary.a) == 0 {
+										fs.regs[ra] = recv
+										pc++
+										continue
+									}
+									if br, ok := mrb.newBlockRunner(bv); ok {
+										err := br.run(func() error {
+											for i := 0; i < len(ary.a); i++ {
+												if _, e := br.call1(ary.a[i]); e != nil {
+													return e
+												}
+											}
+											return nil
+										})
+										fs.regs = fs.c.stack[fs.ci.base:]
+										if err != nil {
+											mrb.RaiseError(err)
+											goto raise
+										}
+										fs.regs[ra] = recv
+										pc++
+										continue
+									}
+								}
+							}
+						}
+					}
+				}
 				// a cached bytecode method with a block operand (invokeIrepBlock):
 				// push its frame and continue in it here
 				if site.inlineIrep && fs.c.ci+1 < len(fs.c.cis) && fs.ci.using == nil && fs.ci.proc.refinements == nil {

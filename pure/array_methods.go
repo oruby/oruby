@@ -254,7 +254,7 @@ func (mrb *MrbState) initArray() {
 	mrb.DefineMethodV(ac, "[]=", aryAset, ArgsArg(2, 1))
 	mrb.DefineMethodV(ac, "first", func(mrb *MrbState, self Value) Value { return aryFirstLast(mrb, self, false) }, ArgsOpt(1))
 	mrb.DefineMethodV(ac, "last", func(mrb *MrbState, self Value) Value { return aryFirstLast(mrb, self, true) }, ArgsOpt(1))
-	mrb.DefineMethodV(ac, "each", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(ac, mrb.Intern("each"), Method{Func: func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
 		if blk.Type() != MrbTTProc {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("each")))
@@ -264,13 +264,29 @@ func (mrb *MrbState) initArray() {
 			return v
 		}
 		ary := self.ary()
+		if len(ary.a) == 0 {
+			return self
+		}
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := 0; i < len(ary.a); i++ {
+					if _, err := br.call1(ary.a[i]); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
 		for i := 0; i < len(ary.a); i++ {
 			if _, ok := mrb.yield1OrRaise(blk, ary.a[i]); !ok {
 				return nilValue
 			}
 		}
 		return self
-	}, ArgsNone())
+	}, Aspec: ArgsNone(), special: methodAryEach})
 	mrb.DefineMethodV(ac, "reverse_each", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
 		if blk.Type() != MrbTTProc {
@@ -1161,6 +1177,27 @@ func (mrb *MrbState) initArray() {
 				return FloatValue(math.Inf(1))
 			case r.beg.IsInteger() && (r.end.IsInteger() || r.end.IsFloat() || mrb.ObjIsKindOf(r.end, mrb.numericClass)):
 				return rangeSize(mrb, self)
+			}
+		}
+		if len(args) == 0 && blk.Type() == MrbTTProc && self.Type() == MrbTTArray && mrb.ClassOf(self) == mrb.arrayClass {
+			ary := self.ary()
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				var n int64
+				if err := br.run(func() error {
+					for i := 0; i < len(ary.a); i++ {
+						r, err := br.call1(ary.a[i])
+						if err != nil {
+							return err
+						}
+						if r.Truthy() {
+							n++
+						}
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
+				}
+				return IntValue(n)
 			}
 		}
 		var n int64

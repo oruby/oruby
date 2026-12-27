@@ -150,7 +150,7 @@ func (mrb *MrbState) initNumeric() {
 	}, ArgsNone())
 	mrb.DefineMethodV(ic, "chr", integerChr, ArgsOpt(1))
 	mrb.DefineMethodV(ic, "hash", func(mrb *MrbState, self Value) Value { return self }, ArgsNone())
-	mrb.DefineMethodV(ic, "times", func(mrb *MrbState, self Value) Value {
+	mrb.DefineMethodRaw(ic, mrb.Intern("times"), Method{Func: func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
 		if blk.IsNil() {
 			v, err := mrb.Funcall(self, "to_enum", SymbolValue(mrb.Intern("times")))
@@ -159,13 +159,30 @@ func (mrb *MrbState) initNumeric() {
 			}
 			return v
 		}
-		for i := int64(0); i < self.Int(); i++ {
-			if _, err := mrb.Yield(blk, IntValue(i)); err != nil {
+		n := self.Int()
+		if n <= 0 {
+			return self
+		}
+		if br, ok := mrb.newBlockRunner(blk); ok {
+			if err := br.run(func() error {
+				for i := int64(0); i < n; i++ {
+					if _, err := br.call1(IntValue(i)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return mrb.RaiseError(err)
+			}
+			return self
+		}
+		for i := int64(0); i < n; i++ {
+			if _, err := mrb.yield1(blk, IntValue(i)); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
 		return self
-	}, ArgsNone())
+	}, Aspec: ArgsNone(), special: methodIntTimes})
 	mrb.DefineMethodV(ic, "upto", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
 		toArg := mrb.GetArgsFirst()
