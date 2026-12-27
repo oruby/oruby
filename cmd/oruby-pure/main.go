@@ -52,6 +52,7 @@ type options struct {
 
 	checkSyntax bool
 	debug       bool
+	mrbfile     bool
 	version     bool
 	showVersion bool
 	verbose     int // -1 unset (defaults to 1/false), 0 nil, 1 false, 2 true
@@ -117,6 +118,8 @@ func (o *options) parse(args []string) ([]string, error) {
 			switch c {
 			case 'a':
 				o.dashA = true
+			case 'b':
+				o.mrbfile = true
 			case 'c':
 				o.checkSyntax = true
 			case 'd':
@@ -254,6 +257,8 @@ func (o *options) parseShebang(line []byte) error {
 			switch c {
 			case 'a':
 				o.dashA = true
+			case 'b':
+				o.mrbfile = true
 			case 'c':
 				o.checkSyntax = true
 			case 'd':
@@ -637,8 +642,10 @@ func run() int {
 		}
 	}
 	origSrc = src
+	isOrb := len(o.eLines) == 0 && pure.IsOrbBinary(src)
+	isBytecode := len(o.eLines) == 0 && !isOrb && (o.mrbfile || pure.IsRiteBinary(src))
 	strippedStart := 0
-	if len(o.eLines) == 0 {
+	if len(o.eLines) == 0 && !isOrb && !isBytecode {
 		if o.xflag || (bytes.HasPrefix(src, []byte("#!")) && !rubyShebang.Match(firstLine(src))) {
 			stripped, startOff, ok := stripToRubyLine(src)
 			if !ok {
@@ -652,15 +659,21 @@ func run() int {
 		}
 	}
 
-	if compErr != nil {
+	var comp *pure.SubprocessEvalCompiler
+	if compErr == nil {
+		comp = pure.NewSubprocessEvalCompiler(compPath)
+		defer comp.Close()
+		mrb.SetEvalCompiler(comp)
+	} else if !isOrb && !isBytecode {
 		fatal("RuntimeError", "%s", compErr.Error())
 	}
-	comp := pure.NewSubprocessEvalCompiler(compPath)
-	defer comp.Close()
-	mrb.SetEvalCompiler(comp)
 
 	// Syntax check only (-c): compile via eval-compiler and exit without executing.
 	if o.checkSyntax {
+		if isOrb || isBytecode {
+			fmt.Fprintln(os.Stdout, "Syntax OK")
+			return 0
+		}
 		checkSrc := src
 		if o.dashL {
 			if _, err := mrb.EvalString(dashLMethods, "<internal:dash_l>", 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
@@ -754,7 +767,7 @@ func run() int {
 			_ = stdinDataFile.Close()
 		}
 	}()
-	if len(o.eLines) == 0 {
+	if len(o.eLines) == 0 && !isOrb && !isBytecode {
 		if relOff, _ := dataOffset(origSrc[strippedStart:]); relOff >= 0 {
 			fileOff := strippedStart + relOff
 			if o.script == "-" {
@@ -800,19 +813,41 @@ func run() int {
 		}
 	}
 
-	if o.dashN || o.dashP {
-		src = loopWrap(src, o)
-	} else if len(o.eLines) > 0 && len(bytes.TrimSpace(src)) == 0 {
-		return mrb.FinishProgram(cmdline)
-	}
-	if len(src) == 0 {
-		src = []byte("nil")
-	}
-
-	if _, err := mrb.EvalString(string(src), cmdline, 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
-		code, _ := mrb.ReportException(cmdline, err)
-		mrb.FlushOutput()
-		return code
+	switch {
+	case isOrb:
+		orb, oerr := mrb.MountOrbBytes(cmdline, src)
+		if oerr != nil {
+			code, _ := mrb.ReportException(cmdline, oerr)
+			mrb.FlushOutput()
+			return code
+		}
+		if ep, ok := orb.ResolveEntrypoint(cmdline); ok {
+			if _, err = mrb.ExecuteOrbEntry(orb, ep); err != nil {
+				code, _ := mrb.ReportException(cmdline, err)
+				mrb.FlushOutput()
+				return code
+			}
+		}
+	case isBytecode:
+		if _, err = mrb.LoadIrepBytes(src); err != nil {
+			code, _ := mrb.ReportException(cmdline, err)
+			mrb.FlushOutput()
+			return code
+		}
+	default:
+		if o.dashN || o.dashP {
+			src = loopWrap(src, o)
+		} else if len(o.eLines) > 0 && len(bytes.TrimSpace(src)) == 0 {
+			return mrb.FinishProgram(cmdline)
+		}
+		if len(src) == 0 {
+			src = []byte("nil")
+		}
+		if _, err = mrb.EvalString(string(src), cmdline, 1, mrb.TopSelf(), mrb.ObjectClass()); err != nil {
+			code, _ := mrb.ReportException(cmdline, err)
+			mrb.FlushOutput()
+			return code
+		}
 	}
 	code := mrb.FinishProgram(cmdline)
 	mrb.FlushOutput()

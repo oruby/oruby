@@ -16,15 +16,17 @@ import (
 )
 
 const (
-	OrbVirtualRoot = "orb://"
-	orbHeaderSize  = 32
-	orbEntrySize   = 32
+	OrbVirtualRoot  = "orb://"
+	OrbNoEntrypoint = ^uint32(0)
+	orbHeaderSize   = 32
+	orbEntrySize    = 32
 
-	// go-orb.h ORB_KIND_DIR, ORB_FLAG_LOAD_PATH
-	orbKindMrb      = 1
-	orbKindRuby     = 2
-	orbKindDir      = 4
-	orbFlagLoadPath = 0x02
+	// go-orb.h ORB_KIND_*, ORB_FLAG_*
+	orbKindMrb        = 1
+	orbKindRuby       = 2
+	orbKindDir        = 4
+	orbFlagEntrypoint = 0x01
+	orbFlagLoadPath   = 0x02
 )
 
 type OrbEntry struct {
@@ -36,11 +38,12 @@ type OrbEntry struct {
 }
 
 type OrbFile struct {
-	Name    string
-	Entries []OrbEntry
-	byPath  map[string]int
-	raw     []byte
-	aot     map[string]func(*MrbState) (Value, error)
+	Name          string
+	EntrypointIdx uint32
+	Entries       []OrbEntry
+	byPath        map[string]int
+	raw           []byte
+	aot           map[string]func(*MrbState) (Value, error)
 	// MountRoot is the bundle's virtual root once mounted ("/@orb/<n>")
 	MountRoot string
 	// dirs are the directories the entry paths imply ("gems/x/lib" of
@@ -50,6 +53,10 @@ type OrbFile struct {
 
 func IsOrbBinary(data []byte) bool {
 	return len(data) >= 4 && data[0] == 'O' && data[1] == 'R' && data[2] == 'B' && data[3] == 0
+}
+
+func IsRiteBinary(data []byte) bool {
+	return len(data) >= 8 && data[0] == 'R' && data[1] == 'I' && data[2] == 'T' && data[3] == 'E'
 }
 
 func IsOrbVirtualPath(p string) bool {
@@ -106,6 +113,7 @@ func ParseOrb(name string, data []byte) (*OrbFile, error) {
 		return nil, fmt.Errorf("orb: invalid ORB header in %s", name)
 	}
 	entryCount := binary.LittleEndian.Uint32(data[8:12])
+	entrypointIdx := binary.LittleEndian.Uint32(data[12:16])
 	indexOff := binary.LittleEndian.Uint64(data[16:24])
 	stringsOff := binary.LittleEndian.Uint64(data[24:32])
 	fileLen := uint64(len(data))
@@ -149,7 +157,78 @@ func ParseOrb(name string, data []byte) (*OrbFile, error) {
 			dirs[d] = struct{}{}
 		}
 	}
-	return &OrbFile{Name: name, Entries: entries, byPath: byPath, raw: data, dirs: dirs}, nil
+	return &OrbFile{Name: name, EntrypointIdx: entrypointIdx, Entries: entries, byPath: byPath, raw: data, dirs: dirs}, nil
+}
+
+// VirtualPath returns the absolute virtual path of entry e under MountRoot.
+func (o *OrbFile) VirtualPath(e *OrbEntry) string {
+	if o == nil || e == nil {
+		return ""
+	}
+	root := o.MountRoot
+	if root == "" {
+		root = "/@orb/0"
+	}
+	return root + "/" + NormalizeOrbPath(e.Path)
+}
+
+// Entrypoint returns the designated entrypoint entry of the bundle, if any.
+func (o *OrbFile) Entrypoint() (*OrbEntry, bool) {
+	if o == nil {
+		return nil, false
+	}
+	if o.EntrypointIdx != OrbNoEntrypoint && o.EntrypointIdx < uint32(len(o.Entries)) {
+		return &o.Entries[o.EntrypointIdx], true
+	}
+	for i := range o.Entries {
+		if o.Entries[i].Flags&orbFlagEntrypoint != 0 {
+			return &o.Entries[i], true
+		}
+	}
+	return nil, false
+}
+
+// ResolveEntrypoint determines which entry in orb should be executed.
+func (o *OrbFile) ResolveEntrypoint(featureHint string) (*OrbEntry, bool) {
+	if ep, ok := o.Entrypoint(); ok {
+		return ep, true
+	}
+	if featureHint == "" {
+		return nil, false
+	}
+	base := path.Base(filepath.ToSlash(featureHint))
+	base = strings.TrimSuffix(base, path.Ext(base))
+	if base == "" {
+		return nil, false
+	}
+	for _, cand := range []string{
+		"lib/" + base + ".rb",
+		base + ".rb",
+		"lib/" + base + ".mrb",
+		base + ".mrb",
+	} {
+		if e, ok := o.Lookup(cand); ok && (e.Kind == orbKindMrb || e.Kind == orbKindRuby) {
+			return e, true
+		}
+	}
+	return nil, false
+}
+
+// ExecuteOrbEntry executes a single OrbEntry within mrb.
+func (mrb *MrbState) ExecuteOrbEntry(orb *OrbFile, entry *OrbEntry) (Value, error) {
+	if orb == nil || entry == nil {
+		return nilValue, fmt.Errorf("orb: nil entry")
+	}
+	vpath := orb.VirtualPath(entry)
+	data := orb.EntryData(entry)
+	switch entry.Kind {
+	case orbKindMrb:
+		return mrb.loadOrbIrep(data)
+	case orbKindRuby:
+		return mrb.EvalString(string(data), vpath, 1, mrb.TopSelf(), mrb.ObjectClass())
+	default:
+		return nilValue, fmt.Errorf("orb: entry %s is not executable (kind %d)", entry.Path, entry.Kind)
+	}
 }
 
 // VirtualLoadPaths are the directories mounting adds to $LOAD_PATH: the
