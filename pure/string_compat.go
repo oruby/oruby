@@ -696,6 +696,9 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 	origMethod := func(name string) (Method, MrbSym) {
 		sym := mrb.Intern(name)
 		m, _ := cSIO.mt.get(sym)
+		if m.Proc != nil {
+			mrb.GCRegister(m.Proc.Value())
+		}
 		return m, sym
 	}
 	fallback := func(mrb *MrbState, self Value, m Method, sym MrbSym, args []Value, blk *RProc) Value {

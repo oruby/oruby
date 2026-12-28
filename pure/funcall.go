@@ -277,10 +277,11 @@ type blockRunner struct {
 	self    Value
 	tc      *RClass
 	mid     MrbSym
-	m1      int
-	nregs   int
-	nlocals int
-	strict  bool
+	m1         int
+	nregs      int
+	nlocals    int
+	strict     bool
+	inlineIter bool
 	// set by run() for frame reuse
 	savedCI int
 	ciIdx   int
@@ -383,6 +384,7 @@ func (br *blockRunner) run(fn func() error) (err error) {
 	ci.nkw = 0
 	ci.cci = cinfoDirect
 	ci.vis = 0
+	ci.inlineIter = br.inlineIter
 	ci.mid = br.mid
 	ci.blk = nil
 	ci.lazyP = nil
@@ -399,6 +401,7 @@ func (br *blockRunner) run(fn func() error) (err error) {
 		if br.ci != nil {
 			br.ci.proc = nil
 			br.ci.env = nil
+			br.ci.inlineIter = false
 		}
 		mrb.c.ci = savedCI
 		if r := recover(); r != nil {

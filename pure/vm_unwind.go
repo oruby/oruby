@@ -8,6 +8,7 @@ const (
 	breakTagBreak = iota
 	breakTagJump
 	breakTagStop
+	breakTagInlineBreak
 )
 
 // RBreak carries a non-local exit (break, return through ensure, a jump
@@ -99,6 +100,36 @@ func (mrb *MrbState) newBreak(tag, ciIndex int, val Value) *RBasic {
 	return &b.RBasic
 }
 
+// vmReturnInlineBreak unwinds a break targeting a vmInlineIntTimes /
+// vmInlineAryEach frame, running any ensure clauses on the way and returning
+// breakTagInlineBreak to the Go loop instead of silently finishing the block.
+func (mrb *MrbState) vmReturnInlineBreak(returnCI int, retval Value) (int, Value) {
+	c := mrb.c
+	for {
+		ci := c.cis[c.ci]
+		if ci.proc != nil && ci.proc.irep != nil && len(ci.proc.irep.Catch) > 0 {
+			if h := mrb.catchHandlerFind(ci.proc.irep, ci.pc, catchFilterEnsure); h != nil {
+				mrb.exc = mrb.newBreak(breakTagInlineBreak, returnCI, retval)
+				ci.pc = int(h.Target)
+				c.stackExtend(ci.base, int(ci.proc.irep.Nregs))
+				return stJump, nilValue
+			}
+		}
+		if c.ci == returnCI {
+			break
+		}
+		popped := ci
+		mrb.cipop()
+		if popped.cci != cinfoNone && popped.cci != cinfoNew {
+			mrb.exc = mrb.newBreak(breakTagInlineBreak, returnCI, retval)
+			return stDone, nilValue
+		}
+	}
+	mrb.exc = mrb.newBreak(breakTagInlineBreak, returnCI, retval)
+	mrb.cipop()
+	return stDone, nilValue
+}
+
 // dispatchBreak resumes the operation a pending RBreak stands for, after an
 // ensure clause ran or a Go method passed it on (the CHECKPOINT labels).
 func (mrb *MrbState) dispatchBreak() (int, Value) {
@@ -114,6 +145,8 @@ func (mrb *MrbState) dispatchBreak() (int, Value) {
 		return mrb.vmJumpUW(int(b.val.Int())), nilValue
 	case breakTagStop:
 		return mrb.vmStop()
+	case breakTagInlineBreak:
+		return mrb.vmReturnInlineBreak(b.ciIndex, b.val)
 	default:
 		return mrb.vmReturn(b.ciIndex, b.val)
 	}
@@ -213,6 +246,9 @@ func (mrb *MrbState) vmBreak(a int) (int, Value) {
 		dst := p.upper
 		for i := c.ci; i > 0; i-- {
 			if c.cis[i-1].proc == dst {
+				if c.cis[i].inlineIter {
+					return mrb.vmReturnInlineBreak(i, retval)
+				}
 				return mrb.vmReturn(i, retval)
 			}
 		}

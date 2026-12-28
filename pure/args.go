@@ -131,8 +131,11 @@ func (mrb *MrbState) positionalArgsFramed() ValueSlice {
 
 // GetArgsFirst returns the first argument, or nil.
 func (mrb *MrbState) GetArgsFirst() Value {
-	if mrb.fl.c == mrb.c && mrb.fl.ci == mrb.c.ci && len(mrb.fl.args) > 0 {
-		return mrb.fl.args[0]
+	if mrb.fl.c == mrb.c && mrb.fl.ci == mrb.c.ci {
+		if len(mrb.fl.args) > 0 {
+			return mrb.fl.args[0]
+		}
+		return nilValue
 	}
 	return mrb.getArgsFirstFramed()
 }

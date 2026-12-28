@@ -699,26 +699,28 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 							switch site.m.special {
 							case methodIntTimes:
 								if recv.IsInt() {
-									if handled, err := mrb.vmInlineIntTimes(recv.Int(), bv); handled {
+									fs.ci.pc = pc + 1
+									if handled, res, err := mrb.vmInlineIntTimes(recv.Int(), bv); handled {
 										fs.regs = fs.c.stack[fs.ci.base:]
 										if err != nil {
 											mrb.RaiseError(err)
 											goto raise
 										}
-										fs.regs[ra] = recv
+										fs.regs[ra] = res
 										pc++
 										continue
 									}
 								}
 							case methodAryEach:
 								if recv.Type() == MrbTTArray {
-									if handled, err := mrb.vmInlineAryEach(recv.ary(), bv); handled {
+									fs.ci.pc = pc + 1
+									if handled, res, err := mrb.vmInlineAryEach(recv.ary(), bv); handled {
 										fs.regs = fs.c.stack[fs.ci.base:]
 										if err != nil {
 											mrb.RaiseError(err)
 											goto raise
 										}
-										fs.regs[ra] = recv
+										fs.regs[ra] = res
 										pc++
 										continue
 									}
@@ -1491,14 +1493,15 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 // vmInlineIntTimes runs a simple bytecode block for Integer#times from OpSENDB.
 //
 //go:noinline
-func (mrb *MrbState) vmInlineIntTimes(n int64, bv Value) (bool, error) {
+func (mrb *MrbState) vmInlineIntTimes(n int64, bv Value) (bool, Value, error) {
 	if n <= 0 {
-		return true, nil
+		return true, IntValue(n), nil
 	}
 	br, ok := mrb.newBlockRunner(bv)
 	if !ok {
-		return false, nil
+		return false, nilValue, nil
 	}
+	br.inlineIter = true
 	err := br.run(func() error {
 		arena := len(mrb.gcArena)
 		for i := int64(0); i < n; i++ {
@@ -1519,20 +1522,29 @@ func (mrb *MrbState) vmInlineIntTimes(n int64, bv Value) (bool, error) {
 		}
 		return nil
 	})
-	return true, err
+	if err != nil {
+		if re, ok := err.(*RubyError); ok && re.exc != nil && re.exc.tt == MrbTTBreak {
+			if b := (*RBreak)(unsafePointer(re.exc)); b.tag == breakTagInlineBreak && b.ciIndex == br.ciIdx {
+				return true, b.val, nil
+			}
+		}
+		return true, nilValue, err
+	}
+	return true, IntValue(n), nil
 }
 
 // vmInlineAryEach runs a simple bytecode block for Array#each from OpSENDB.
 //
 //go:noinline
-func (mrb *MrbState) vmInlineAryEach(ary *RArray, bv Value) (bool, error) {
+func (mrb *MrbState) vmInlineAryEach(ary *RArray, bv Value) (bool, Value, error) {
 	if len(ary.a) == 0 {
-		return true, nil
+		return true, ary.Value(), nil
 	}
 	br, ok := mrb.newBlockRunner(bv)
 	if !ok {
-		return false, nil
+		return false, nilValue, nil
 	}
+	br.inlineIter = true
 	err := br.run(func() error {
 		arena := len(mrb.gcArena)
 		for i := 0; i < len(ary.a); i++ {
@@ -1553,7 +1565,15 @@ func (mrb *MrbState) vmInlineAryEach(ary *RArray, bv Value) (bool, error) {
 		}
 		return nil
 	})
-	return true, err
+	if err != nil {
+		if re, ok := err.(*RubyError); ok && re.exc != nil && re.exc.tt == MrbTTBreak {
+			if b := (*RBreak)(unsafePointer(re.exc)); b.tag == breakTagInlineBreak && b.ciIndex == br.ciIdx {
+				return true, b.val, nil
+			}
+		}
+		return true, nilValue, err
+	}
+	return true, ary.Value(), nil
 }
 
 // vmExecCold handles rare, boot-time, and complex opcodes outside vmExecLoop

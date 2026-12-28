@@ -437,3 +437,105 @@ ms
 		t.Fatalf("got %q, want %q", v.String(), "hello")
 	}
 }
+
+func TestInlineIterBreakAndReturn(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	bin := compile(t, `
+def ary_break(arr)
+  hits = []
+  res = arr.each do |x|
+    hits << x
+    break x * 10 if x == 2
+  end
+  [res, hits]
+end
+
+def ary_break_nil(arr)
+  arr.each { |x| break if x == 1 }
+end
+
+def ary_next(arr)
+  out = []
+  arr.each do |x|
+    next if x == 2
+    out << x
+  end
+  out
+end
+
+def ary_ret(arr)
+  arr.each do |x|
+    return x + 100 if x == 2
+  end
+  -1
+end
+
+def ary_ensure(arr)
+  log = []
+  res = arr.each do |x|
+    begin
+      log << x
+      break :stopped if x == 2
+    ensure
+      log << -x
+    end
+  end
+  [res, log]
+end
+
+def times_break(n)
+  hits = []
+  res = n.times do |i|
+    hits << i
+    break i + 50 if i == 2
+  end
+  [res, hits]
+end
+
+5.times do |iter|
+  raise "ary_break #{iter}" unless ary_break([1, 2, 3]) == [20, [1, 2]]
+  raise "ary_break_nil #{iter}" unless ary_break_nil([1, 2, 3]).nil?
+  raise "ary_next #{iter}" unless ary_next([1, 2, 3]) == [1, 3]
+  raise "ary_ret #{iter}" unless ary_ret([1, 2, 3]) == 102
+  raise "ary_ensure #{iter}" unless ary_ensure([1, 2, 3]) == [:stopped, [1, -1, 2, -2]]
+  raise "times_break #{iter}" unless times_break(5) == [52, [0, 1, 2]]
+end
+:ok
+`, false)
+	v, err := mrb.LoadIrepBytes(bin)
+	if err != nil {
+		t.Fatalf("inline iter break test failed: %v", err)
+	}
+	if v != SymbolValue(mrb.Intern("ok")) {
+		t.Fatalf("got %v, want :ok", v)
+	}
+}
+
+func TestFramelessGetArgsFirstZeroArgs(t *testing.T) {
+	mrb := Open()
+	defer mrb.Close()
+
+	mrb.DefineMethodV(mrb.ObjectClass(), "probe_opt", func(mrb *MrbState, self Value) Value {
+		return mrb.GetArgsFirst()
+	}, ArgsOpt(1))
+
+	bin := compile(t, `
+def wrap(a, b)
+  probe_opt
+end
+5.times do |i|
+  got = wrap("caller_arg", 123)
+  raise "iter #{i}: got #{got.inspect}, want nil" unless got.nil?
+end
+:ok
+`, false)
+	v, err := mrb.LoadIrepBytes(bin)
+	if err != nil {
+		t.Fatalf("TestFramelessGetArgsFirstZeroArgs failed: %v", err)
+	}
+	if v != SymbolValue(mrb.Intern("ok")) {
+		t.Fatalf("got %v, want :ok", v)
+	}
+}

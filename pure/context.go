@@ -18,8 +18,9 @@ type CallInfo struct {
 	nkw    uint8
 	kwUsed uint16
 	kwbuf  []Value
-	cci    uint8 // how the frame was entered (cinfo*)
-	vis    uint8
+	cci        uint8 // how the frame was entered (cinfo*)
+	vis        uint8
+	inlineIter bool // blockRunner frame standing in for vmInlineIntTimes/vmInlineAryEach
 	mid    MrbSym
 	proc   *RProc
 	// cd: proc's decoded code in this state, filled by the interpreter
