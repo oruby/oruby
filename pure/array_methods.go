@@ -171,19 +171,51 @@ func (mrb *MrbState) initArray() {
 			fill = a[1]
 		}
 		blk := mrb.iterBlock()
-		out := make([]Value, n)
-		for i := range out {
-			if !blk.IsNil() {
-				v, ok := mrb.yieldOrRaise(blk, IntValue(int64(i)))
-				if !ok {
-					return nilValue
+		if n == 0 {
+			mrb.aryClear(mrb.ary(self))
+			return self
+		}
+		var small [aryInlineCap]Value
+		var out []Value
+		inline := n <= aryInlineCap
+		if inline {
+			out = small[:n]
+		} else {
+			out = make([]Value, n)
+		}
+		if !blk.IsNil() {
+			if br, ok := mrb.newBlockRunner(blk); ok {
+				if err := br.run(func() error {
+					for i := range out {
+						v, err := br.call1(IntValue(int64(i)))
+						if err != nil {
+							return err
+						}
+						out[i] = v
+					}
+					return nil
+				}); err != nil {
+					return mrb.RaiseError(err)
 				}
-				out[i] = v
 			} else {
+				for i := range out {
+					v, err := mrb.yield1(blk, IntValue(int64(i)))
+					if err != nil {
+						return mrb.RaiseError(err)
+					}
+					out[i] = v
+				}
+			}
+		} else {
+			for i := range out {
 				out[i] = fill
 			}
 		}
-		mrb.arySetOwned(mrb.ary(self), out)
+		if inline {
+			mrb.arySetCopy(mrb.ary(self), out)
+		} else {
+			mrb.arySetOwned(mrb.ary(self), out)
+		}
 		return self
 	}, ArgsOpt(2))
 	push := func(mrb *MrbState, self Value) Value {

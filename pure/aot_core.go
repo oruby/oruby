@@ -370,7 +370,18 @@ func (mrb *MrbState) AotIdxOK(slot AotIdxSlot, recv Value) bool {
 		return false
 	}
 	s := &mrb.aot.idx[slot]
-	return s.cls != nil && recv.basic().classID == classIDOf(s.cls) && mrb.inForce(s, s.cls)
+	if s.cls == nil {
+		return false
+	}
+	var cid uint32
+	if recv.Type() == MrbTTHash {
+		cid = mrb.hashAt(uint32(recv >> 8)).classID
+	} else if recv.Type() == MrbTTArray {
+		cid = mrb.aryAt(uint32(recv >> 8)).classID
+	} else {
+		cid = mrb.classIDInline(recv)
+	}
+	return cid == classIDOf(s.cls) && mrb.inForce(s, s.cls)
 }
 
 // AotIdxArmed reports whether the slot's builtin is still the method in force.
@@ -1472,12 +1483,148 @@ func (mrb *MrbState) aotHashGet(hv, key Value) (Value, error) {
 
 // AotHashGet is Hash#[] after compiled code checked it is the builtin.
 func (mrb *MrbState) AotHashGet(hash, key Value) Value {
+	if hash.Type() == MrbTTHash {
+		h := mrb.hashAt(uint32(hash >> 8))
+		if key.IsSym() && h.kind == hashSyms && h.ixIdx == 0 {
+			ents := mrb.hashEntries(h)
+			for i := range ents {
+				if ents[i].k == key {
+					return ents[i].v
+				}
+			}
+			if h.defProcID == 0 {
+				return h.ifnone
+			}
+		}
+	}
 	v, err := mrb.aotHashGet(hash, key)
 	if err != nil {
 		mrb.exc = mrb.errExc(err)
 		return nilValue
 	}
 	return v
+}
+
+// AotHash0 makes an empty Hash without allocating a variadic slice.
+func (mrb *MrbState) AotHash0() Value {
+	return newHash(mrb).Value()
+}
+
+// AotHash1 makes a 1-entry Hash without allocating a variadic slice.
+func (mrb *MrbState) AotHash1(k1, v1 Value) Value {
+	h := newHash(mrb)
+	if k1.IsSym() {
+		h.inlineEnts[0] = hashEntry{k: k1, v: v1}
+		h.elen = 1
+		h.nlive = 1
+		h.kind = hashSyms
+		if mrb.nurseryStart != 0 {
+			mrb.wb(&h.RBasic, v1)
+		}
+		return h.Value()
+	}
+	h.set(mrb, k1, v1)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	return h.Value()
+}
+
+// AotHash2 makes a 2-entry Hash without allocating a variadic slice.
+func (mrb *MrbState) AotHash2(k1, v1, k2, v2 Value) Value {
+	h := newHash(mrb)
+	if k1.IsSym() && k2.IsSym() && k1 != k2 {
+		h.inlineEnts[0] = hashEntry{k: k1, v: v1}
+		h.inlineEnts[1] = hashEntry{k: k2, v: v2}
+		h.elen = 2
+		h.nlive = 2
+		h.kind = hashSyms
+		if mrb.nurseryStart != 0 {
+			mrb.wb(&h.RBasic, v1)
+			mrb.wb(&h.RBasic, v2)
+		}
+		return h.Value()
+	}
+	h.set(mrb, k1, v1)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	h.set(mrb, k2, v2)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	return h.Value()
+}
+
+// AotHash3 makes a 3-entry Hash without allocating a variadic slice.
+func (mrb *MrbState) AotHash3(k1, v1, k2, v2, k3, v3 Value) Value {
+	h := newHash(mrb)
+	if k1.IsSym() && k2.IsSym() && k3.IsSym() && k1 != k2 && k1 != k3 && k2 != k3 {
+		h.inlineEnts[0] = hashEntry{k: k1, v: v1}
+		h.inlineEnts[1] = hashEntry{k: k2, v: v2}
+		h.inlineEnts[2] = hashEntry{k: k3, v: v3}
+		h.elen = 3
+		h.nlive = 3
+		h.kind = hashSyms
+		if mrb.nurseryStart != 0 {
+			mrb.wb(&h.RBasic, v1)
+			mrb.wb(&h.RBasic, v2)
+			mrb.wb(&h.RBasic, v3)
+		}
+		return h.Value()
+	}
+	h.set(mrb, k1, v1)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	h.set(mrb, k2, v2)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	h.set(mrb, k3, v3)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	return h.Value()
+}
+
+// AotHash4 makes a 4-entry Hash without allocating a variadic slice.
+func (mrb *MrbState) AotHash4(k1, v1, k2, v2, k3, v3, k4, v4 Value) Value {
+	h := newHash(mrb)
+	if k1.IsSym() && k2.IsSym() && k3.IsSym() && k4.IsSym() &&
+		k1 != k2 && k1 != k3 && k1 != k4 && k2 != k3 && k2 != k4 && k3 != k4 {
+		h.inlineEnts[0] = hashEntry{k: k1, v: v1}
+		h.inlineEnts[1] = hashEntry{k: k2, v: v2}
+		h.inlineEnts[2] = hashEntry{k: k3, v: v3}
+		h.inlineEnts[3] = hashEntry{k: k4, v: v4}
+		h.elen = 4
+		h.nlive = 4
+		h.kind = hashSyms
+		if mrb.nurseryStart != 0 {
+			mrb.wb(&h.RBasic, v1)
+			mrb.wb(&h.RBasic, v2)
+			mrb.wb(&h.RBasic, v3)
+			mrb.wb(&h.RBasic, v4)
+		}
+		return h.Value()
+	}
+	h.set(mrb, k1, v1)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	h.set(mrb, k2, v2)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	h.set(mrb, k3, v3)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	h.set(mrb, k4, v4)
+	if mrb.exc != nil {
+		return nilValue
+	}
+	return h.Value()
 }
 
 // AotHashSet stores val under key.

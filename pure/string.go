@@ -177,6 +177,26 @@ func (mrb *MrbState) takeStrBuf(need int) []byte {
 	return make([]byte, 0, need)
 }
 
+func (mrb *MrbState) takeStrSlab() *[strSlabSize]RString {
+	if n := len(mrb.freeStrSlabs); n > 0 {
+		s := mrb.freeStrSlabs[n-1]
+		mrb.freeStrSlabs[n-1] = nil
+		mrb.freeStrSlabs = mrb.freeStrSlabs[:n-1]
+		return s
+	}
+	return new([strSlabSize]RString)
+}
+
+func (mrb *MrbState) releaseStrSlabs(from int) {
+	for i := from; i < len(mrb.strSlabs); i++ {
+		if s := mrb.strSlabs[i]; s != nil && len(mrb.freeStrSlabs) < maxFreeSlabs {
+			mrb.freeStrSlabs = append(mrb.freeStrSlabs, s)
+		}
+	}
+	clear(mrb.strSlabs[from:])
+	mrb.strSlabs = mrb.strSlabs[:from]
+}
+
 func (mrb *MrbState) allocStrWithClass(classID uint32) *RString {
 	if allocStatEnabled {
 		mrb.allocStatNote(MrbTTString)
@@ -190,7 +210,7 @@ func (mrb *MrbState) allocStrWithClass(classID uint32) *RString {
 			slot = mrb.strLen
 			mrb.strLen++
 			if int(slot>>strSlabShift) >= len(mrb.strSlabs) {
-				mrb.strSlabs = append(mrb.strSlabs, new([strSlabSize]RString))
+				mrb.strSlabs = append(mrb.strSlabs, mrb.takeStrSlab())
 				stateStrSlabs[mrb.stateID] = mrb.strSlabs
 			}
 		}
@@ -201,7 +221,7 @@ func (mrb *MrbState) allocStrWithClass(classID uint32) *RString {
 		slot = mrb.strLen
 		mrb.strLen++
 		if int(slot>>strSlabShift) >= len(mrb.strSlabs) {
-			mrb.strSlabs = append(mrb.strSlabs, new([strSlabSize]RString))
+			mrb.strSlabs = append(mrb.strSlabs, mrb.takeStrSlab())
 			stateStrSlabs[mrb.stateID] = mrb.strSlabs
 		}
 	}

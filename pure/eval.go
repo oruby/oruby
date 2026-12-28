@@ -351,6 +351,9 @@ func (mrb *MrbState) evalStringWithUpper(src, filename string, line int, self Va
 	p := mrb.procAlloc(ir)
 	p.tc = targetClass
 	p.upper = upper
+	if upper != nil {
+		escapeProc(upper)
+	}
 	p.flags |= procScope
 	if addNesting {
 		p.flags |= procNesting
@@ -477,6 +480,9 @@ func (mrb *MrbState) evalWithCallerLocals(src, file string, line int, self Value
 		}
 		p := mrb.procAlloc(ir)
 		p.upper, p.env, p.tc = ci.proc, mrb.ciEnv(ci), ci.tc
+		if ci.proc != nil {
+			escapeProc(ci.proc)
+		}
 		p.flags |= procScope
 		if targetClass == nil {
 			p.flags |= procBindingEval // $~ is the caller's, as MRI's eval
@@ -703,6 +709,9 @@ func (mrb *MrbState) captureBinding(self Value) *bindingData {
 		escapeEnv(env)
 		for outer := ci.proc.upper; outer != nil; outer = outer.upper {
 			escapeEnv(outer.env)
+		}
+		if ci.proc != nil {
+			escapeProc(ci.proc)
 		}
 		return &bindingData{
 			self:   self,

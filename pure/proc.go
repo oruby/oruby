@@ -528,22 +528,22 @@ func (mrb *MrbState) CallProcUnder(p *RProc, self Value, tc *RClass, args []Valu
 // CallProcUnderKw is CallProcUnder with keyword arguments kw (a Hash, or
 // nil for none), as instance_exec(*args, **kw) passes them.
 func (mrb *MrbState) CallProcUnderKw(p *RProc, self Value, tc *RClass, args []Value, kw Value) (Value, error) {
-	if p.irep == nil {
-		if p.aot != nil {
-			// a compiled block: it reads the given class from its frame's proc
-			q := *p
-			q.flags |= procScope
-			q.tc = tc
-			return mrb.CallProcKw(&q, self, args, kw, nil)
-		}
+	if p.irep == nil && p.aot == nil {
 		return mrb.CallProcKw(p, self, args, kw, nil)
 	}
-	// a copy of the proc whose scope is tc: `def` inside defines there
-	q := *p
+	// a pooled copy of the proc whose scope is tc: `def` inside defines there
+	q := mrb.allocProc()
+	*q = *p
+	q.flags &^= procEscaped | procLazy | procInPE
 	q.flags |= procScope
-	if !p.isScope() {
+	if p.irep != nil && !p.isScope() {
 		q.flags |= procEvalTarget
 	}
 	q.tc = tc
-	return mrb.CallProcKw(&q, self, args, kw, nil)
+	v, err := mrb.CallProcKw(q, self, args, kw, nil)
+	if q.flags&procEscaped == 0 && len(mrb.freeProcs) < 512 {
+		*q = RProc{}
+		mrb.freeProcs = append(mrb.freeProcs, q)
+	}
+	return v, err
 }

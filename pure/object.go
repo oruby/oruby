@@ -183,7 +183,7 @@ func (mrb *MrbState) freeObjIVExt(extIdx uint32) {
 		return
 	}
 	buf := mrb.objIVExt[extIdx]
-	if cap(buf) <= 16 {
+	if cap(buf) <= 32 {
 		clear(buf[:cap(buf)])
 		mrb.objIVExt[extIdx] = buf[:0]
 	} else {
@@ -326,6 +326,26 @@ func (mrb *MrbState) objIVCopyFrom(dst *RObject, t *ivTable) {
 	mrb.objIVExt[extIdx] = append(buf, t.vals...)
 }
 
+func (mrb *MrbState) takeObjSlab() *[objSlabSize]RObject {
+	if n := len(mrb.freeObjSlabs); n > 0 {
+		s := mrb.freeObjSlabs[n-1]
+		mrb.freeObjSlabs[n-1] = nil
+		mrb.freeObjSlabs = mrb.freeObjSlabs[:n-1]
+		return s
+	}
+	return new([objSlabSize]RObject)
+}
+
+func (mrb *MrbState) releaseObjSlabs(from int) {
+	for i := from; i < len(mrb.objSlabs); i++ {
+		if s := mrb.objSlabs[i]; s != nil && len(mrb.freeObjSlabs) < maxFreeSlabs {
+			mrb.freeObjSlabs = append(mrb.freeObjSlabs, s)
+		}
+	}
+	clear(mrb.objSlabs[from:])
+	mrb.objSlabs = mrb.objSlabs[:from]
+}
+
 func (mrb *MrbState) allocObjSlab() (uint32, *RObject) {
 	var slot uint32
 	if mrb.nurseryStart == 0 {
@@ -342,7 +362,7 @@ func (mrb *MrbState) allocObjSlab() (uint32, *RObject) {
 	slot = mrb.objLen
 	slabIdx := int(slot >> objSlabShift)
 	if slabIdx >= len(mrb.objSlabs) {
-		mrb.objSlabs = append(mrb.objSlabs, new([objSlabSize]RObject))
+		mrb.objSlabs = append(mrb.objSlabs, mrb.takeObjSlab())
 		stateObjSlabs[mrb.stateID] = mrb.objSlabs
 	}
 	mrb.objLen = slot + 1

@@ -3217,7 +3217,11 @@ func (e *unitEmitter) callArgs(a uint32, c uint16) (list []string, splat string,
 		for i := 0; i < nk; i++ {
 			kv = append(kv, fmt.Sprintf("r[%d]", a+pos+1+uint32(2*i)), fmt.Sprintf("r[%d]", a+pos+2+uint32(2*i)))
 		}
-		kw = fmt.Sprintf("mrb.AotKwHash(%s)", strings.Join(kv, ", "))
+		if nk <= 4 {
+			kw = fmt.Sprintf("mrb.AotHash%d(%s)", nk, strings.Join(kv, ", "))
+		} else {
+			kw = fmt.Sprintf("mrb.AotKwHash(%s)", strings.Join(kv, ", "))
+		}
 		kwRegs = uint32(2 * nk)
 	}
 	blkReg = a + pos + kwRegs + 1
@@ -4971,7 +4975,11 @@ func (e *unitEmitter) emitIns(idx int, ins Instruction) error {
 		for i := 0; i < 2*int(ins.B); i++ {
 			list = append(list, e.reg(a+uint32(i)))
 		}
-		e.w("\tr[%d] = mrb.AotKwHash(%s)\n\t%s\n", a, strings.Join(list, ", "), e.chk(idx))
+		if ins.B <= 4 {
+			e.w("\tr[%d] = mrb.AotHash%d(%s)\n\t%s\n", a, ins.B, strings.Join(list, ", "), e.chk(idx))
+		} else {
+			e.w("\tr[%d] = mrb.AotKwHash(%s)\n\t%s\n", a, strings.Join(list, ", "), e.chk(idx))
+		}
 	case OpHASHADD:
 		e.w("\tmrb.AotHashAdd(r[%d], r[%d:%d])\n\t%s\n", a, a+1, a+1+2*uint32(ins.B), e.chk(idx))
 	case OpHASHCAT:

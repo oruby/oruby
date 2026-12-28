@@ -164,7 +164,10 @@ type MrbState struct {
 	// (% & | ^ << >> ** <=>) was redefined; bopAryPush: Array#<< was
 	bopIntBits, bopAryPush bool
 	// hasRefinements is set once `using` activates a refinement module in this state.
-	hasRefinements   bool
+	hasRefinements bool
+	// bopOrRefined is bopRedefined || hasRefinements, checked in one branch
+	// on the interpreter's arithmetic, compare, and index fast paths.
+	bopOrRefined     bool
 	strUminusSerial  uint32
 	strUminusBuiltin bool
 	intToSSerial     uint32
@@ -210,6 +213,10 @@ type MrbState struct {
 	// kwScratch carries unpacked keyword pairs from vmSendFrom to the new
 	// frame (CallInfo.kwbuf)
 	kwScratch []Value
+	// argScratch is a LIFO bump stack for temporary argument slices so hot
+	// Go call sites (objSendVis, yield1, yield2, objInstanceEval) avoid
+	// escaping small arrays to the Go heap.
+	argScratch []Value
 
 	classmap  map[reflect.Type]*RClass
 	autoloads map[*RClass]map[MrbSym]string
@@ -309,6 +316,12 @@ type MrbState struct {
 	hashEntsFree        []uint32
 	hashIxs             []*hashIndex
 	hashIxsFree         []uint32
+	freeObjSlabs        []*[objSlabSize]RObject
+	freeStrSlabs        []*[strSlabSize]RString
+	freeArySlabs        []*[arySlabSize]RArray
+	freeHashSlabs       []*[hashSlabSize]RHash
+	freeStrHashIx       []*hashIndex
+	freeNumHashIx       []*hashIndex
 
 	erbFast          erbFastState
 	erbSpare         erbSpares

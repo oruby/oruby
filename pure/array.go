@@ -98,6 +98,26 @@ func (mrb *MrbState) takeAryBuf(need int) []Value {
 	return make([]Value, 0, need)
 }
 
+func (mrb *MrbState) takeArySlab() *[arySlabSize]RArray {
+	if n := len(mrb.freeArySlabs); n > 0 {
+		s := mrb.freeArySlabs[n-1]
+		mrb.freeArySlabs[n-1] = nil
+		mrb.freeArySlabs = mrb.freeArySlabs[:n-1]
+		return s
+	}
+	return new([arySlabSize]RArray)
+}
+
+func (mrb *MrbState) releaseArySlabs(from int) {
+	for i := from; i < len(mrb.arySlabs); i++ {
+		if s := mrb.arySlabs[i]; s != nil && len(mrb.freeArySlabs) < maxFreeSlabs {
+			mrb.freeArySlabs = append(mrb.freeArySlabs, s)
+		}
+	}
+	clear(mrb.arySlabs[from:])
+	mrb.arySlabs = mrb.arySlabs[:from]
+}
+
 func (mrb *MrbState) allocAryWithClass(classID uint32) *RArray {
 	if allocStatEnabled {
 		mrb.allocStatNote(MrbTTArray)
@@ -111,7 +131,7 @@ func (mrb *MrbState) allocAryWithClass(classID uint32) *RArray {
 			slot = mrb.aryLen
 			mrb.aryLen++
 			if int(slot>>arySlabShift) >= len(mrb.arySlabs) {
-				mrb.arySlabs = append(mrb.arySlabs, new([arySlabSize]RArray))
+				mrb.arySlabs = append(mrb.arySlabs, mrb.takeArySlab())
 				stateArySlabs[mrb.stateID] = mrb.arySlabs
 			}
 		}
@@ -122,7 +142,7 @@ func (mrb *MrbState) allocAryWithClass(classID uint32) *RArray {
 		slot = mrb.aryLen
 		mrb.aryLen++
 		if int(slot>>arySlabShift) >= len(mrb.arySlabs) {
-			mrb.arySlabs = append(mrb.arySlabs, new([arySlabSize]RArray))
+			mrb.arySlabs = append(mrb.arySlabs, mrb.takeArySlab())
 			stateArySlabs[mrb.stateID] = mrb.arySlabs
 		}
 	}

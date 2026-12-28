@@ -310,6 +310,9 @@ const (
 	// opWide dispatches an instruction whose operands exceed the 64-bit
 	// packed dinsn format, indexing decodedCode.wide.
 	opWide
+	// opEnd terminates every decoded instruction stream so vmExecLoop does
+	// not check pc < len(insns) on every opcode.
+	opEnd
 	numDecodedOps
 )
 
@@ -564,6 +567,7 @@ func decodeIrepShared(opHooks map[Opcode]extOp, ks *knownSyms, ir *Irep) *decode
 	fuseMoveSends(cd)
 	coalesceReturns(ir, cd)
 	sc.insns, sc.wide = packInsns(cd.insns)
+	sc.insns = append(sc.insns, packInsn(opEnd, 0, 0, 0, 0))
 	return sc
 }
 

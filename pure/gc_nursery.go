@@ -723,6 +723,7 @@ func (mrb *MrbState) MinorGC() {
 	markVals(mrb.atExit)
 	markVals(mrb.finalizers)
 	markVals(mrb.kwScratch)
+	markVals(mrb.argScratch)
 	if mrb.fl.active {
 		markVals(mrb.fl.args)
 		if mrb.fl.blk.Type() == MrbTTProc {
@@ -1314,8 +1315,7 @@ func (mrb *MrbState) MinorGC() {
 		newSlabs = 1
 	}
 	if newSlabs < len(mrb.objSlabs) {
-		clear(mrb.objSlabs[newSlabs:])
-		mrb.objSlabs = mrb.objSlabs[:newSlabs]
+		mrb.releaseObjSlabs(newSlabs)
 	}
 	mrb.objLen = newObjLen
 	stateObjSlabs[mrb.stateID] = mrb.objSlabs
@@ -1376,8 +1376,7 @@ func (mrb *MrbState) MinorGC() {
 		newStrSlabs = 1
 	}
 	if newStrSlabs < len(mrb.strSlabs) {
-		clear(mrb.strSlabs[newStrSlabs:])
-		mrb.strSlabs = mrb.strSlabs[:newStrSlabs]
+		mrb.releaseStrSlabs(newStrSlabs)
 	}
 	mrb.strLen = newStrLen
 	stateStrSlabs[mrb.stateID] = mrb.strSlabs
@@ -1441,8 +1440,7 @@ func (mrb *MrbState) MinorGC() {
 		newArySlabs = 1
 	}
 	if newArySlabs < len(mrb.arySlabs) {
-		clear(mrb.arySlabs[newArySlabs:])
-		mrb.arySlabs = mrb.arySlabs[:newArySlabs]
+		mrb.releaseArySlabs(newArySlabs)
 	}
 	mrb.aryLen = newAryLen
 	stateArySlabs[mrb.stateID] = mrb.arySlabs
@@ -1494,7 +1492,7 @@ func (mrb *MrbState) MinorGC() {
 				mrb.freeHashEntsAndRecycle(h.entsIdx)
 			}
 			if h.ixIdx != 0 {
-				mrb.freeHashIx(h.ixIdx)
+				mrb.freeHashIxAndRecycle(h.ixIdx)
 			}
 			*h = RHash{}
 			mrb.gcLive--
@@ -1509,8 +1507,7 @@ func (mrb *MrbState) MinorGC() {
 		newHashSlabs = 1
 	}
 	if newHashSlabs < len(mrb.hashSlabs) {
-		clear(mrb.hashSlabs[newHashSlabs:])
-		mrb.hashSlabs = mrb.hashSlabs[:newHashSlabs]
+		mrb.releaseHashSlabs(newHashSlabs)
 	}
 	mrb.hashLen = newHashLen
 	stateHashSlabs[mrb.stateID] = mrb.hashSlabs
@@ -1535,7 +1532,7 @@ func (mrb *MrbState) MinorGC() {
 				mrb.freeHashEntsAndRecycle(h.entsIdx)
 			}
 			if h.ixIdx != 0 {
-				mrb.freeHashIx(h.ixIdx)
+				mrb.freeHashIxAndRecycle(h.ixIdx)
 			}
 			*h = RHash{}
 			mrb.gcLive--

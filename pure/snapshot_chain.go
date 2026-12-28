@@ -119,8 +119,8 @@ func (mrb *MrbState) AotSnapshotStringIndex(recv, key Value) (Value, bool) {
 	if method.Vis != VisPublic || methodIdentity(method) != methodIdentity(Method{Func: hashBuiltinAref}) {
 		return nilValue, false
 	}
-	if i := h.findStr(key); i >= 0 {
-		return h.entries()[i].v, true
+	if i := h.findStr(mrb, key); i >= 0 {
+		return mrb.hashEntries(h)[i].v, true
 	}
 	return h.ifnone, h.defProcID == 0
 }

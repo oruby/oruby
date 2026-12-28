@@ -68,10 +68,14 @@ func (mrb *MrbState) vmExec() (result Value) {
 		var panicked bool
 		var res Value
 		savedFL := mrb.fl
+		savedArgScratch := len(mrb.argScratch)
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
 					mrb.fl = savedFL
+					if savedArgScratch <= len(mrb.argScratch) {
+						mrb.argScratch = mrb.argScratch[:savedArgScratch]
+					}
 					if re, ok := r.(*RubyError); ok {
 						mrb.exc = re.exc
 					} else {
@@ -144,11 +148,6 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 	}
 
 	for {
-		if pc >= len(fs.cd.insns) {
-			// ran off the end (no RETURN): behave as RETNIL
-			st, fs.result = mrb.vmReturn(fs.c.ci, nilValue)
-			goto status
-		}
 		{
 			in := fs.cd.insns[pc]
 			op := in.op()
@@ -158,6 +157,9 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			}
 
 			switch op {
+			case opEnd:
+				st, fs.result = mrb.vmReturn(fs.c.ci, nilValue)
+				goto status
 			case OpNOP:
 			case OpMOVE:
 				b, ra := in.b(), int(in.a())
@@ -295,19 +297,69 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs[ra] = v
 			case OpGETUPVAR:
 				b, cc, ra := in.b(), in.c(), int(in.a())
-				if e := uvenv(fs.ci, int(cc)); e != nil {
-					fs.regs[ra] = e.get(int(b))
+				var e *REnv
+				if !lazyCheck && cc == 0 {
+					e = fs.ci.proc.env
+				} else if !lazyCheck && cc == 1 {
+					if up := fs.ci.proc.upper; up != nil {
+						e = up.env
+					}
+				} else {
+					e = uvenv(fs.ci, int(cc))
+				}
+				if e != nil {
+					if e.c != nil && int(b) < e.n {
+						fs.regs[ra] = e.c.stack[e.base+int(b)]
+					} else {
+						fs.regs[ra] = e.get(int(b))
+					}
 				} else {
 					fs.regs[ra] = nilValue
 				}
 			case OpSETUPVAR:
 				b, cc, ra := in.b(), in.c(), int(in.a())
-				if e := uvenv(fs.ci, int(cc)); e != nil {
-					e.set(mrb, int(b), fs.regs[ra])
-					mrb.wb(&e.RBasic, fs.regs[ra])
+				var e *REnv
+				if !lazyCheck && cc == 0 {
+					e = fs.ci.proc.env
+				} else if !lazyCheck && cc == 1 {
+					if up := fs.ci.proc.upper; up != nil {
+						e = up.env
+					}
+				} else {
+					e = uvenv(fs.ci, int(cc))
+				}
+				if e != nil {
+					if e.c != nil && int(b) < e.n {
+						e.c.stack[e.base+int(b)] = fs.regs[ra]
+					} else {
+						e.set(mrb, int(b), fs.regs[ra])
+					}
 				}
 			case OpGETIDX:
 				ra := int(in.a())
+				if !mrb.bopOrRefined {
+					if recv, key := fs.regs[ra], fs.regs[ra+1]; recv.Type() == MrbTTHash && key.IsSym() {
+						h := mrb.hashAt(uint32(recv >> 8))
+						if h.classID == mrb.hashClassID && h.kind == hashSyms && h.ixIdx == 0 {
+							ents := mrb.hashEntries(h)
+							found := false
+							for i := range ents {
+								if ents[i].k == key {
+									fs.regs[ra] = ents[i].v
+									found = true
+									break
+								}
+							}
+							if found {
+								break
+							}
+							if h.defProcID == 0 && h.ifnone == 0 {
+								fs.regs[ra] = nilValue
+								break
+							}
+						}
+					}
+				}
 				fs.ci.pc = pc + 1
 				if v, ok := mrb.vmFastAref(fs.ci, fs.regs[ra], fs.regs[ra+1]); ok {
 					fs.regs = fs.c.stack[fs.ci.base:]
@@ -1034,7 +1086,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs[ra] = v
 			case OpADD, OpSUB, OpMUL, OpDIV:
 				ra := int(in.a())
-				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					var z int64
 					ok := false
 					switch in.op() {
@@ -1067,7 +1119,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				if in.op() == OpSUBI {
 					aop = OpSUB
 				}
-				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if x := fs.regs[ra]; x.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					var z int64
 					if aop == OpSUB {
 						z = x.Int() - int64(b)
@@ -1089,7 +1141,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				goto status
 			case OpADDILV, OpSUBILV:
 				cc, ra := in.c(), int(in.a())
-				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if x := fs.regs[ra]; x.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					var z int64
 					if in.op() == OpSUBILV {
 						z = x.Int() - int64(cc)
@@ -1109,7 +1161,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				fs.regs = fs.c.stack[fs.ci.base:] // it may have run Ruby code, which can move the stack
 			case OpEQ, OpLT, OpLE, OpGT, OpGE:
 				ra := int(in.a())
-				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					a, b := x.Int(), y.Int()
 					var r bool
 					switch in.op() {
@@ -1139,7 +1191,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				ra, cop := in.cjA(), in.cjCop()
 				var v Value
 				var ok bool
-				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if x, y := fs.regs[ra], fs.regs[ra+1]; x.IsInt() && y.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					a, b := x.Int(), y.Int()
 					var r bool
 					switch cop {
@@ -1182,7 +1234,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				p0 := pc
 				ra := in.mciA()
 				src := fs.regs[in.mciB()]
-				if src.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if src.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					imm := in.mciImm()
 					a := src.Int()
 					var r bool
@@ -1219,7 +1271,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 				p0 := pc
 				ra := in.mcrA()
 				x, y := fs.regs[in.mcrB1()], fs.regs[in.mcrB2()]
-				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if x.IsInt() && y.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					a, b := x.Int(), y.Int()
 					var r bool
 					switch in.mcrCop() {
@@ -1254,7 +1306,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case opMoveAddImm:
 				ra := in.maiA()
 				src := fs.regs[in.maiB()]
-				if src.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if src.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					var z int64
 					if in.maiSub() {
 						z = src.Int() - in.maiImm()
@@ -1272,7 +1324,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case opMoveArith:
 				ra := in.maA()
 				x, y := fs.regs[ra-1], fs.regs[in.maB()]
-				if x.IsInt() && y.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if x.IsInt() && y.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					var z int64
 					if in.maSub() {
 						z = x.Int() - y.Int()
@@ -1291,7 +1343,7 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 			case opAddILvJmp, opSubILvJmp:
 				p0 := pc
 				ra, imm := in.ailA(), in.ailImm()
-				if x := fs.regs[ra]; x.IsInt() && !mrb.bopRedefined && (!mrb.hasRefinements || len(fs.ci.refinementScope()) == 0) {
+				if x := fs.regs[ra]; x.IsInt() && (!mrb.bopOrRefined || (!mrb.bopRedefined && len(fs.ci.refinementScope()) == 0)) {
 					var z int64
 					if in.op() == opSubILvJmp {
 						z = x.Int() - int64(imm)
@@ -1893,6 +1945,9 @@ func (mrb *MrbState) vmExecCold(pc int, in dinsn) (int, int, Value) {
 		cls := regs[ra].Class()
 		p := mrb.procAlloc(irep.Reps[b])
 		p.upper = ci.proc
+		if ci.proc != nil {
+			escapeProc(ci.proc)
+		}
 		p.refinements = ci.refinementScope()
 		p.tc = cls
 		p.flags |= procScope | procCref | procNesting

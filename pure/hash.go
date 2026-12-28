@@ -244,12 +244,56 @@ func (mrb *MrbState) allocHashIx(ix *hashIndex) uint32 {
 	return idx
 }
 
+const (
+	maxFreeHashIx      = 512
+	maxPooledHashIxLen = 256
+)
+
 func (mrb *MrbState) freeHashIx(idx uint32) {
 	if idx == 0 || int(idx) >= len(mrb.hashIxs) {
 		return
 	}
 	mrb.hashIxs[idx] = nil
 	mrb.hashIxsFree = append(mrb.hashIxsFree, idx)
+}
+
+// freeHashIxAndRecycle is GC-only: clears and pools small secondary indexes
+// before releasing their side-table slot.
+func (mrb *MrbState) freeHashIxAndRecycle(idx uint32) {
+	if idx == 0 || int(idx) >= len(mrb.hashIxs) {
+		return
+	}
+	if ix := mrb.hashIxs[idx]; ix != nil && ix.gen == nil && ix.hks == nil {
+		if ix.strIdx != nil && ix.numIdx == nil && len(ix.strIdx) <= maxPooledHashIxLen && len(mrb.freeStrHashIx) < maxFreeHashIx {
+			clear(ix.strIdx)
+			mrb.freeStrHashIx = append(mrb.freeStrHashIx, ix)
+		} else if ix.numIdx != nil && ix.strIdx == nil && len(ix.numIdx) <= maxPooledHashIxLen && len(mrb.freeNumHashIx) < maxFreeHashIx {
+			clear(ix.numIdx)
+			mrb.freeNumHashIx = append(mrb.freeNumHashIx, ix)
+		}
+	}
+	mrb.hashIxs[idx] = nil
+	mrb.hashIxsFree = append(mrb.hashIxsFree, idx)
+}
+
+func (mrb *MrbState) takeHashSlab() *[hashSlabSize]RHash {
+	if n := len(mrb.freeHashSlabs); n > 0 {
+		s := mrb.freeHashSlabs[n-1]
+		mrb.freeHashSlabs[n-1] = nil
+		mrb.freeHashSlabs = mrb.freeHashSlabs[:n-1]
+		return s
+	}
+	return new([hashSlabSize]RHash)
+}
+
+func (mrb *MrbState) releaseHashSlabs(from int) {
+	for i := from; i < len(mrb.hashSlabs); i++ {
+		if s := mrb.hashSlabs[i]; s != nil && len(mrb.freeHashSlabs) < maxFreeSlabs {
+			mrb.freeHashSlabs = append(mrb.freeHashSlabs, s)
+		}
+	}
+	clear(mrb.hashSlabs[from:])
+	mrb.hashSlabs = mrb.hashSlabs[:from]
 }
 
 func (h *RHash) setEntries(mrb *MrbState, ents []hashEntry) {
@@ -286,7 +330,7 @@ func (mrb *MrbState) allocHashWithClass(classID uint32) *RHash {
 			slot = mrb.hashLen
 			mrb.hashLen++
 			if int(slot>>hashSlabShift) >= len(mrb.hashSlabs) {
-				mrb.hashSlabs = append(mrb.hashSlabs, new([hashSlabSize]RHash))
+				mrb.hashSlabs = append(mrb.hashSlabs, mrb.takeHashSlab())
 				stateHashSlabs[mrb.stateID] = mrb.hashSlabs
 			}
 		}
@@ -297,7 +341,7 @@ func (mrb *MrbState) allocHashWithClass(classID uint32) *RHash {
 		slot = mrb.hashLen
 		mrb.hashLen++
 		if int(slot>>hashSlabShift) >= len(mrb.hashSlabs) {
-			mrb.hashSlabs = append(mrb.hashSlabs, new([hashSlabSize]RHash))
+			mrb.hashSlabs = append(mrb.hashSlabs, mrb.takeHashSlab())
 			stateHashSlabs[mrb.stateID] = mrb.hashSlabs
 		}
 	}
@@ -754,22 +798,22 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 			return mrb.findForeign(k)
 		}
 		h.noteScan(mrb)
-		return h.findNum(k)
+		return h.findNum(mrb, k)
 	case hashInts:
 		if !k.IsInt() {
 			return mrb.findForeign(k)
 		}
 		h.noteScan(mrb)
-		return h.findNum(k)
+		return h.findNum(mrb, k)
 	case hashStrs:
 		if k.Type() != MrbTTString || strOdd(k.str()) {
 			return mrb.findForeign(k) // hashStrs has no key that strOdd is true of
 		}
 		h.noteScan(mrb)
-		return h.findStr(k)
+		return h.findStr(mrb, k)
 	case hashIdent:
 		h.noteScan(mrb)
-		return h.findNum(k)
+		return h.findNum(mrb, k)
 	}
 	hk, exact := mrb.keyOfLookup(k)
 	if mrb.exc != nil {
@@ -782,7 +826,7 @@ func (h *RHash) find(mrb *MrbState, k Value) int {
 // String Hash past hashScanMax, and gives the Hash its index at the
 // hashIndexScans-th.
 func (h *RHash) noteScan(mrb *MrbState) {
-	if h.ixIdx != 0 || len(h.entries()) <= hashScanMax {
+	if h.ixIdx != 0 || len(mrb.hashEntries(h)) <= hashScanMax {
 		return
 	}
 	if h.scans++; h.scans >= hashIndexScans {
@@ -792,14 +836,14 @@ func (h *RHash) noteScan(mrb *MrbState) {
 
 // findNum finds a Symbol in a Symbol Hash or an Integer in an Integer
 // Hash: by its payload.
-func (h *RHash) findNum(k Value) int {
-	if ix := h.index(); ix != nil {
+func (h *RHash) findNum(mrb *MrbState, k Value) int {
+	if ix := mrb.hashIndex(h); ix != nil {
 		if i, ok := ix.numIdx[uint64(k)]; ok {
 			return int(i)
 		}
 		return -1
 	}
-	ents := h.entries()
+	ents := mrb.hashEntries(h)
 	for i := range ents {
 		// a deleted entry's key is undef, so it never matches
 		if e := &ents[i]; e.k == k {
@@ -809,15 +853,15 @@ func (h *RHash) findNum(k Value) int {
 	return -1
 }
 
-func (h *RHash) findStr(k Value) int {
+func (h *RHash) findStr(mrb *MrbState, k Value) int {
 	b := k.str().bytes()
-	if ix := h.index(); ix != nil {
+	if ix := mrb.hashIndex(h); ix != nil {
 		if i, ok := ix.strIdx[string(b)]; ok {
 			return int(i)
 		}
 		return -1
 	}
-	ents := h.entries()
+	ents := mrb.hashEntries(h)
 	for i := range ents {
 		if e := &ents[i]; e.k.Type() == MrbTTString && string(e.k.str().bytes()) == string(b) {
 			return i
@@ -831,8 +875,8 @@ func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
 	// key itself): equal key bytes still need eql? (structural: plain
 	// values only, no Ruby code runs)
 	exact = exact && hk.tt != MrbTTArray
-	ix := h.index()
-	ents := h.entries()
+	ix := mrb.hashIndex(h)
+	ents := mrb.hashEntries(h)
 	if ix.gen == nil {
 		for i := range ents {
 			if ix.hks[i] == hk && !ents[i].k.IsUndef() {
@@ -865,7 +909,7 @@ func (h *RHash) findMixed(mrb *MrbState, k Value, hk hashKey, exact bool) int {
 
 func (h *RHash) get(mrb *MrbState, k Value) (Value, bool) {
 	if i := h.find(mrb, k); i >= 0 {
-		return h.entries()[i].v, true
+		return mrb.hashEntries(h)[i].v, true
 	}
 	return nilValue, false
 }
@@ -1061,7 +1105,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 	mrb.wb(&h.RBasic, v)
 	switch {
 	case h.kind == hashIdent:
-		if i := h.findNum(k); i >= 0 {
+		if i := h.findNum(mrb, k); i >= 0 {
 			mrb.hashEntries(h)[i].v = v
 			return
 		}
@@ -1074,7 +1118,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		return
 	case k.IsSym() && (h.kind == hashSyms || h.kind == hashEmpty),
 		k.IsInt() && (h.kind == hashInts || h.kind == hashEmpty):
-		if i := h.findNum(k); i >= 0 {
+		if i := h.findNum(mrb, k); i >= 0 {
 			mrb.hashEntries(h)[i].v = v
 			return
 		}
@@ -1091,7 +1135,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		}
 		return
 	case k.Type() == MrbTTString && (h.kind == hashStrs || h.kind == hashEmpty) && !strOdd(k.str()):
-		if i := h.findStr(k); i >= 0 {
+		if i := h.findStr(mrb, k); i >= 0 {
 			mrb.hashEntries(h)[i].v = v
 			return
 		}
@@ -1266,7 +1310,15 @@ func (h *RHash) buildIndex(mrb *MrbState) {
 	ents := mrb.hashEntries(h)
 	n := max(2*int(h.nlive), 16)
 	if h.kind == hashStrs {
-		ix := &hashIndex{strIdx: make(map[string]int32, n)}
+		var ix *hashIndex
+		if n <= maxPooledHashIxLen && len(mrb.freeStrHashIx) > 0 {
+			last := len(mrb.freeStrHashIx) - 1
+			ix = mrb.freeStrHashIx[last]
+			mrb.freeStrHashIx[last] = nil
+			mrb.freeStrHashIx = mrb.freeStrHashIx[:last]
+		} else {
+			ix = &hashIndex{strIdx: make(map[string]int32, n)}
+		}
 		for i, e := range ents {
 			if !e.k.IsUndef() {
 				ix.strIdx[strUnsafeKey(e.k.str().bytes())] = int32(i)
@@ -1275,7 +1327,15 @@ func (h *RHash) buildIndex(mrb *MrbState) {
 		mrb.setHashIndex(h, ix)
 		return
 	}
-	ix := &hashIndex{numIdx: make(map[uint64]int32, n)}
+	var ix *hashIndex
+	if n <= maxPooledHashIxLen && len(mrb.freeNumHashIx) > 0 {
+		last := len(mrb.freeNumHashIx) - 1
+		ix = mrb.freeNumHashIx[last]
+		mrb.freeNumHashIx[last] = nil
+		mrb.freeNumHashIx = mrb.freeNumHashIx[:last]
+	} else {
+		ix = &hashIndex{numIdx: make(map[uint64]int32, n)}
+	}
 	for i, e := range ents {
 		if !e.k.IsUndef() {
 			ix.numIdx[uint64(e.k)] = int32(i)

@@ -198,6 +198,7 @@ func (mrb *MrbState) closeHeap() {
 	mrb.stateID = 0
 	mrb.gcFree = nil
 	mrb.gcArena = nil
+	mrb.argScratch = nil
 	mrb.gcReg = nil
 	mrb.gcMarks = nil
 	mrb.gcGray = nil
@@ -237,6 +238,12 @@ func (mrb *MrbState) closeHeap() {
 	mrb.hashEntsFree = nil
 	mrb.hashIxs = nil
 	mrb.hashIxsFree = nil
+	mrb.freeObjSlabs = nil
+	mrb.freeStrSlabs = nil
+	mrb.freeArySlabs = nil
+	mrb.freeHashSlabs = nil
+	mrb.freeStrHashIx = nil
+	mrb.freeNumHashIx = nil
 	mrb.nurseryBase = 0
 	mrb.nurseryStart = 0
 	mrb.nurseryFree = nil
@@ -720,6 +727,7 @@ func (mrb *MrbState) FullGC() {
 		gm.markVal(mrb.emptyRest)
 	}
 	gm.markVals(mrb.kwScratch)
+	gm.markVals(mrb.argScratch)
 	if mrb.fl.active {
 		gm.markVals(mrb.fl.args)
 		gm.markVal(mrb.fl.blk)
@@ -1218,8 +1226,7 @@ func (mrb *MrbState) FullGC() {
 		newSlabs = 1
 	}
 	if newSlabs < len(mrb.objSlabs) {
-		clear(mrb.objSlabs[newSlabs:])
-		mrb.objSlabs = mrb.objSlabs[:newSlabs]
+		mrb.releaseObjSlabs(newSlabs)
 	}
 	mrb.objLen = newObjLen
 	stateObjSlabs[mrb.stateID] = mrb.objSlabs
@@ -1254,8 +1261,7 @@ func (mrb *MrbState) FullGC() {
 		newStrSlabs = 1
 	}
 	if newStrSlabs < len(mrb.strSlabs) {
-		clear(mrb.strSlabs[newStrSlabs:])
-		mrb.strSlabs = mrb.strSlabs[:newStrSlabs]
+		mrb.releaseStrSlabs(newStrSlabs)
 	}
 	mrb.strLen = newStrLen
 	stateStrSlabs[mrb.stateID] = mrb.strSlabs
@@ -1318,8 +1324,7 @@ func (mrb *MrbState) FullGC() {
 		newArySlabs = 1
 	}
 	if newArySlabs < len(mrb.arySlabs) {
-		clear(mrb.arySlabs[newArySlabs:])
-		mrb.arySlabs = mrb.arySlabs[:newArySlabs]
+		mrb.releaseArySlabs(newArySlabs)
 	}
 	mrb.aryLen = newAryLen
 	stateArySlabs[mrb.stateID] = mrb.arySlabs
@@ -1360,7 +1365,7 @@ func (mrb *MrbState) FullGC() {
 				mrb.freeHashEntsAndRecycle(h.entsIdx)
 			}
 			if h.ixIdx != 0 {
-				mrb.freeHashIx(h.ixIdx)
+				mrb.freeHashIxAndRecycle(h.ixIdx)
 			}
 			*h = RHash{}
 			mrb.gcLive--
@@ -1374,8 +1379,7 @@ func (mrb *MrbState) FullGC() {
 		newHashSlabs = 1
 	}
 	if newHashSlabs < len(mrb.hashSlabs) {
-		clear(mrb.hashSlabs[newHashSlabs:])
-		mrb.hashSlabs = mrb.hashSlabs[:newHashSlabs]
+		mrb.releaseHashSlabs(newHashSlabs)
 	}
 	mrb.hashLen = newHashLen
 	stateHashSlabs[mrb.stateID] = mrb.hashSlabs
@@ -1417,61 +1421,41 @@ func (mrb *MrbState) FullGC() {
 		// Nursery allocations use nurseryFree. Reset the watermark after compaction.
 		mrb.resetNurseryState()
 	} else {
-		mrb.gcFree = mrb.gcFree[:0]
+		mrb.gcFree = shrinkFreeList(mrb.gcFree[:0])
 		for id := uint32(1); id <= lastLive; id++ {
 			if mrb.objs[id] == nil {
 				mrb.gcFree = append(mrb.gcFree, id)
 			}
 		}
-		if cap(mrb.gcFree) > 65536 && len(mrb.gcFree) < cap(mrb.gcFree)/2 {
-			nf := make([]uint32, len(mrb.gcFree))
-			copy(nf, mrb.gcFree)
-			mrb.gcFree = nf
-		}
+		mrb.gcFree = shrinkFreeList(mrb.gcFree)
 		mrb.objFree = mrb.objFree[:0]
 		for slot := uint32(1); slot <= lastLiveObj; slot++ {
 			if mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask].val == 0 {
 				mrb.objFree = append(mrb.objFree, slot)
 			}
 		}
-		if cap(mrb.objFree) > 65536 && len(mrb.objFree) < cap(mrb.objFree)/2 {
-			nf := make([]uint32, len(mrb.objFree))
-			copy(nf, mrb.objFree)
-			mrb.objFree = nf
-		}
+		mrb.objFree = shrinkFreeList(mrb.objFree)
 		mrb.strFree = mrb.strFree[:0]
 		for slot := uint32(1); slot <= lastLiveStr; slot++ {
 			if mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].val == 0 {
 				mrb.strFree = append(mrb.strFree, slot)
 			}
 		}
-		if cap(mrb.strFree) > 65536 && len(mrb.strFree) < cap(mrb.strFree)/2 {
-			nf := make([]uint32, len(mrb.strFree))
-			copy(nf, mrb.strFree)
-			mrb.strFree = nf
-		}
+		mrb.strFree = shrinkFreeList(mrb.strFree)
 		mrb.aryFree = mrb.aryFree[:0]
 		for slot := uint32(1); slot <= lastLiveAry; slot++ {
 			if mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].val == 0 {
 				mrb.aryFree = append(mrb.aryFree, slot)
 			}
 		}
-		if cap(mrb.aryFree) > 65536 && len(mrb.aryFree) < cap(mrb.aryFree)/2 {
-			nf := make([]uint32, len(mrb.aryFree))
-			copy(nf, mrb.aryFree)
-			mrb.aryFree = nf
-		}
+		mrb.aryFree = shrinkFreeList(mrb.aryFree)
 		mrb.hashFree = mrb.hashFree[:0]
 		for slot := uint32(1); slot <= lastLiveHash; slot++ {
 			if mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask].val == 0 {
 				mrb.hashFree = append(mrb.hashFree, slot)
 			}
 		}
-		if cap(mrb.hashFree) > 65536 && len(mrb.hashFree) < cap(mrb.hashFree)/2 {
-			nf := make([]uint32, len(mrb.hashFree))
-			copy(nf, mrb.hashFree)
-			mrb.hashFree = nf
-		}
+		mrb.hashFree = shrinkFreeList(mrb.hashFree)
 	}
 	mrb.gcAllocSinceGC = 0
 	mrb.intr.And(^uint32(intrGC))
@@ -1482,7 +1466,42 @@ func (mrb *MrbState) FullGC() {
 	}
 }
 
+const maxFreeSlabs = 256
+
+func shrinkFreeList(s []uint32) []uint32 {
+	if cap(s) > 131072 && len(s) < cap(s)/4 {
+		nf := make([]uint32, len(s), max(len(s), 65536))
+		copy(nf, s)
+		return nf
+	}
+	return s
+}
+
 func (mrb *MrbState) dropFreePools() {
+	if len(mrb.freeObjSlabs) > 0 {
+		clear(mrb.freeObjSlabs)
+		mrb.freeObjSlabs = mrb.freeObjSlabs[:0]
+	}
+	if len(mrb.freeStrSlabs) > 0 {
+		clear(mrb.freeStrSlabs)
+		mrb.freeStrSlabs = mrb.freeStrSlabs[:0]
+	}
+	if len(mrb.freeArySlabs) > 0 {
+		clear(mrb.freeArySlabs)
+		mrb.freeArySlabs = mrb.freeArySlabs[:0]
+	}
+	if len(mrb.freeHashSlabs) > 0 {
+		clear(mrb.freeHashSlabs)
+		mrb.freeHashSlabs = mrb.freeHashSlabs[:0]
+	}
+	if len(mrb.freeStrHashIx) > 0 {
+		clear(mrb.freeStrHashIx)
+		mrb.freeStrHashIx = mrb.freeStrHashIx[:0]
+	}
+	if len(mrb.freeNumHashIx) > 0 {
+		clear(mrb.freeNumHashIx)
+		mrb.freeNumHashIx = mrb.freeNumHashIx[:0]
+	}
 	if len(mrb.freeStrBufs) > 0 {
 		clear(mrb.freeStrBufs)
 		mrb.freeStrBufs = mrb.freeStrBufs[:0]
@@ -1510,6 +1529,9 @@ func (mrb *MrbState) dropFreePools() {
 	if len(mrb.pendingFreePE) > 0 {
 		clear(mrb.pendingFreePE)
 		mrb.pendingFreePE = mrb.pendingFreePE[:0]
+	}
+	if len(mrb.argScratch) == 0 && cap(mrb.argScratch) > 1024 {
+		mrb.argScratch = nil
 	}
 }
 

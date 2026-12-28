@@ -378,18 +378,17 @@ func objSend(mrb *MrbState, self Value) Value {
 
 func objSendVis(mrb *MrbState, self Value, public bool) Value {
 	var args []Value
-	var argBuf [8]Value
 	kw := nilValue
+	usedScratch := false
+	scratchMark := 0
 	if mrb.frameless() {
 		args = mrb.fl.args
 	} else if ci := mrb.goFrame(); ci != nil {
 		fa := mrb.frameArgs(ci)
-		if len(fa) <= len(argBuf) {
-			copy(argBuf[:], fa)
-			args = argBuf[:len(fa)]
-		} else {
-			args = append([]Value(nil), fa...)
-		}
+		scratchMark = len(mrb.argScratch)
+		mrb.argScratch = append(mrb.argScratch, fa...)
+		args = mrb.argScratch[scratchMark:]
+		usedScratch = true
 		if ci.kw {
 			k := mrb.c.stack[ci.base+mrb.kwIndex(ci)]
 			if k.Type() == MrbTTHash && k.hash().size() > 0 {
@@ -399,6 +398,14 @@ func objSendVis(mrb *MrbState, self Value, public bool) Value {
 	} else {
 		args = mrb.GetArgs()
 	}
+	v := objSendVisArgs(mrb, self, public, args, kw)
+	if usedScratch {
+		mrb.argScratch = mrb.argScratch[:scratchMark]
+	}
+	return v
+}
+
+func objSendVisArgs(mrb *MrbState, self Value, public bool, args []Value, kw Value) Value {
 	if len(args) == 0 {
 		return mrb.Raise(mrb.argumentError, "no method name given")
 	}
@@ -471,7 +478,10 @@ func objInstanceEval(mrb *MrbState, self Value) Value {
 	}
 	blk := mrb.GetArgsBlock()
 	if blk.Type() == MrbTTProc {
-		v, err := mrb.CallProcUnder(blk.proc(), self, tc, []Value{self})
+		mark := len(mrb.argScratch)
+		mrb.argScratch = append(mrb.argScratch, self)
+		v, err := mrb.CallProcUnder(blk.proc(), self, tc, mrb.argScratch[mark:])
+		mrb.argScratch = mrb.argScratch[:mark]
 		if err != nil {
 			return mrb.RaiseError(err)
 		}

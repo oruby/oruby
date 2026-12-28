@@ -635,6 +635,7 @@ func (mrb *MrbState) noteRedefinition(target *RClass, mid MrbSym) {
 	name := mrb.Name(mid)
 	if mrb.bopCovers(target, name) {
 		mrb.bopRedefined = true
+		mrb.bopOrRefined = true
 	}
 	switch name {
 	case "%", "&", "|", "^", "<<", ">>", "**", "<=>":

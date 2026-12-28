@@ -262,6 +262,7 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		vm.markVal(mrb.emptyRest, 0, "mrb.emptyRest")
 	}
 	vm.markVals(mrb.kwScratch, 0, "mrb.kwScratch")
+	vm.markVals(mrb.argScratch, 0, "mrb.argScratch")
 	if mrb.fl.active {
 		vm.markVals(mrb.fl.args, 0, "mrb.fl.args")
 		vm.markVal(mrb.fl.blk, 0, "mrb.fl.blk")

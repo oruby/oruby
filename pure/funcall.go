@@ -253,18 +253,22 @@ func (mrb *MrbState) yield1(blk Value, arg Value) (Value, error) {
 	if blk.Type() != MrbTTProc {
 		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
 	}
-	var buf [1]Value
-	buf[0] = arg
-	return mrb.yieldProc(blk.proc(), buf[:])
+	mark := len(mrb.argScratch)
+	mrb.argScratch = append(mrb.argScratch, arg)
+	v, err := mrb.yieldProc(blk.proc(), mrb.argScratch[mark:])
+	mrb.argScratch = mrb.argScratch[:mark]
+	return v, err
 }
 
 func (mrb *MrbState) yield2(blk Value, a, b Value) (Value, error) {
 	if blk.Type() != MrbTTProc {
 		return nilValue, mrb.errorf(mrb.localJumpError, "no block given (yield)")
 	}
-	var buf [2]Value
-	buf[0], buf[1] = a, b
-	return mrb.yieldProc(blk.proc(), buf[:])
+	mark := len(mrb.argScratch)
+	mrb.argScratch = append(mrb.argScratch, a, b)
+	v, err := mrb.yieldProc(blk.proc(), mrb.argScratch[mark:])
+	mrb.argScratch = mrb.argScratch[:mark]
+	return v, err
 }
 
 // blockRunner caches decoded bytecode metadata and reuses a single CallInfo

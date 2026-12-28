@@ -157,6 +157,7 @@ func (mrb *MrbState) initCore() {
 	mrb.initFramelessBlock()
 	mrb.initFastMethodFlags()
 	mrb.bopRedefined = false
+	mrb.bopOrRefined = mrb.hasRefinements
 }
 
 func (mrb *MrbState) initObjectSpace() {

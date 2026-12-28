@@ -2050,6 +2050,21 @@ func (mrb *MrbState) AotKwHash(kv ...Value) Value {
 	return Value{C._aot_hash_pairs(mrb.p, nilValue.v, valuesPtr(kv), C.mrb_int(len(kv)/2), true)}
 }
 
+// AotHash0..4 create small literal/keyword hashes without allocating a variadic slice.
+func (mrb *MrbState) AotHash0() Value { return mrb.AotKwHash() }
+func (mrb *MrbState) AotHash1(k1, v1 Value) Value {
+	return mrb.AotKwHash(k1, v1)
+}
+func (mrb *MrbState) AotHash2(k1, v1, k2, v2 Value) Value {
+	return mrb.AotKwHash(k1, v1, k2, v2)
+}
+func (mrb *MrbState) AotHash3(k1, v1, k2, v2, k3, v3 Value) Value {
+	return mrb.AotKwHash(k1, v1, k2, v2, k3, v3)
+}
+func (mrb *MrbState) AotHash4(k1, v1, k2, v2, k3, v3, k4, v4 Value) Value {
+	return mrb.AotKwHash(k1, v1, k2, v2, k3, v3, k4, v4)
+}
+
 // AotHashAdd inserts alternating key/value pairs in their original order.
 func (mrb *MrbState) AotHashAdd(hash Value, kv []Value) {
 	mrb.aotStress()

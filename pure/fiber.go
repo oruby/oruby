@@ -54,6 +54,7 @@ type fiberStack struct {
 	frameless   framelessCall
 	inspecting  []*RBasic
 	kwScratch   []Value
+	argScratch  []Value
 	aotScope    *AotScope
 	aotPrivate  bool
 	aotPublic   bool
@@ -71,7 +72,7 @@ type fiberStack struct {
 func (mrb *MrbState) fiberStack() fiberStack {
 	s := fiberStack{
 		context: mrb.c, exc: mrb.exc, frameless: mrb.fl,
-		inspecting: mrb.inspecting, kwScratch: mrb.kwScratch,
+		inspecting: mrb.inspecting, kwScratch: mrb.kwScratch, argScratch: mrb.argScratch,
 		errinfo: mrb.GVGet(mrb.sym.errinfo), arena: mrb.gcArena,
 	}
 	if aot := mrb.aot; aot != nil {
@@ -98,13 +99,14 @@ func (s *fiberStack) gcMark(markVal func(Value), markBasic func(*RBasic), markVa
 		markBasic(b)
 	}
 	markVals(s.kwScratch)
+	markVals(s.argScratch)
 	markVals(s.aotArgs)
 	markVal(s.errinfo)
 }
 
 func (mrb *MrbState) setFiberStack(s fiberStack) {
 	mrb.c, mrb.exc, mrb.fl = s.context, s.exc, s.frameless
-	mrb.inspecting, mrb.kwScratch = s.inspecting, s.kwScratch
+	mrb.inspecting, mrb.kwScratch, mrb.argScratch = s.inspecting, s.kwScratch, s.argScratch
 	if s.errinfo == 0 {
 		s.errinfo = nilValue // a new thread's or fiber's
 	}

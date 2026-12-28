@@ -103,8 +103,10 @@ func FloatToS(f float64) string {
 func (mrb *MrbState) numArith(op Opcode, x, y Value) Value {
 	saved := mrb.bopRedefined
 	mrb.bopRedefined = false
+	mrb.bopOrRefined = mrb.hasRefinements
 	v, ok := mrb.fastArith(op, x, y)
 	mrb.bopRedefined = saved
+	mrb.bopOrRefined = saved || mrb.hasRefinements
 	if ok {
 		return v
 	}
@@ -179,8 +181,10 @@ func intFloatCompare(op Opcode, x, y Value) bool {
 func (mrb *MrbState) numCompare(op Opcode, x, y Value) (Value, bool) {
 	saved := mrb.bopRedefined
 	mrb.bopRedefined = false
+	mrb.bopOrRefined = mrb.hasRefinements
 	v, ok := mrb.fastCompare(op, x, y)
 	mrb.bopRedefined = saved
+	mrb.bopOrRefined = saved || mrb.hasRefinements
 	if ok {
 		return v, true
 	}
