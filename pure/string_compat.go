@@ -251,6 +251,7 @@ func (mrb *MrbState) strEncodedCall(self Value, name string, bang bool) Value {
 	rs := self.str()
 	enc := rs.flags & strEncodingMask
 	args := append([]Value(nil), mrb.GetArgs()...)
+	keepEnc := name == "squeeze" || name == "delete"
 	for i, a := range args {
 		if a.Type() != MrbTTString {
 			continue
@@ -259,7 +260,9 @@ func (mrb *MrbState) strEncodedCall(self Value, name string, bang bool) Value {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		enc = e
+		if !keepEnc {
+			enc = e
+		}
 		args[i] = mrb.StrNewBytes(strToRunes(a.str()))
 	}
 	tmp := mrb.StrNewBytes(strToRunes(rs))
