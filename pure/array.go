@@ -147,7 +147,7 @@ func (mrb *MrbState) takeArySlab() *[arySlabSize]RArray {
 
 func (mrb *MrbState) releaseArySlabs(from int) {
 	for i := from; i < len(mrb.arySlabs); i++ {
-		if s := mrb.arySlabs[i]; s != nil && len(mrb.freeArySlabs) < maxFreeSlabs {
+		if s := mrb.arySlabs[i]; s != nil && s != mrb.noArySlab && len(mrb.freeArySlabs) < maxFreeSlabs {
 			mrb.freeArySlabs = append(mrb.freeArySlabs, s)
 		}
 	}

@@ -192,7 +192,7 @@ func (mrb *MrbState) takeStrSlab() *[strSlabSize]RString {
 
 func (mrb *MrbState) releaseStrSlabs(from int) {
 	for i := from; i < len(mrb.strSlabs); i++ {
-		if s := mrb.strSlabs[i]; s != nil && len(mrb.freeStrSlabs) < maxFreeSlabs {
+		if s := mrb.strSlabs[i]; s != nil && s != mrb.noStrSlab && len(mrb.freeStrSlabs) < maxFreeSlabs {
 			mrb.freeStrSlabs = append(mrb.freeStrSlabs, s)
 		}
 	}

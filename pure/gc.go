@@ -242,6 +242,7 @@ func (mrb *MrbState) closeHeap() {
 	mrb.freeStrSlabs = nil
 	mrb.freeArySlabs = nil
 	mrb.freeHashSlabs = nil
+	mrb.noObjSlab, mrb.noStrSlab, mrb.noArySlab, mrb.noHashSlab = nil, nil, nil, nil
 	mrb.freeStrHashIx = nil
 	mrb.freeNumHashIx = nil
 	mrb.nurseryBase = 0
@@ -1203,7 +1204,12 @@ func (mrb *MrbState) FullGC() {
 	lastLiveObj := uint32(0)
 	objMarks := mrb.objGCMarks
 	for slot := uint32(1); slot < objN; slot++ {
-		o := &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask]
+		slab := mrb.objSlabs[slot>>objSlabShift]
+		if slab == mrb.noObjSlab {
+			slot |= objSlabMask // to the next slab
+			continue
+		}
+		o := &slab[slot&objSlabMask]
 		if o.val == 0 {
 			continue
 		}
@@ -1235,7 +1241,12 @@ func (mrb *MrbState) FullGC() {
 	lastLiveStr := uint32(0)
 	strMarks := mrb.strGCMarks
 	for slot := uint32(1); slot < strN; slot++ {
-		s := &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+		slab := mrb.strSlabs[slot>>strSlabShift]
+		if slab == mrb.noStrSlab {
+			slot |= strSlabMask // to the next slab
+			continue
+		}
+		s := &slab[slot&strSlabMask]
 		if s.val == 0 {
 			continue
 		}
@@ -1287,7 +1298,12 @@ func (mrb *MrbState) FullGC() {
 	lastLiveAry := uint32(0)
 	aryMarks := mrb.aryGCMarks
 	for slot := uint32(1); slot < aryN; slot++ {
-		a := &mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask]
+		slab := mrb.arySlabs[slot>>arySlabShift]
+		if slab == mrb.noArySlab {
+			slot |= arySlabMask // to the next slab
+			continue
+		}
+		a := &slab[slot&arySlabMask]
 		if a.val == 0 {
 			continue
 		}
@@ -1350,7 +1366,12 @@ func (mrb *MrbState) FullGC() {
 	lastLiveHash := uint32(0)
 	hashMarks := mrb.hashGCMarks
 	for slot := uint32(1); slot < hashN; slot++ {
-		h := &mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask]
+		slab := mrb.hashSlabs[slot>>hashSlabShift]
+		if slab == mrb.noHashSlab {
+			slot |= hashSlabMask // to the next slab
+			continue
+		}
+		h := &slab[slot&hashSlabMask]
 		if h.val == 0 {
 			continue
 		}
@@ -1419,6 +1440,7 @@ func (mrb *MrbState) FullGC() {
 
 	if mrb.nurseryStart != 0 {
 		// Nursery allocations use nurseryFree. Reset the watermark after compaction.
+		mrb.dropEmptySlabs()
 		mrb.resetNurseryState()
 	} else {
 		mrb.gcFree = shrinkFreeList(mrb.gcFree[:0])

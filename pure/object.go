@@ -338,7 +338,7 @@ func (mrb *MrbState) takeObjSlab() *[objSlabSize]RObject {
 
 func (mrb *MrbState) releaseObjSlabs(from int) {
 	for i := from; i < len(mrb.objSlabs); i++ {
-		if s := mrb.objSlabs[i]; s != nil && len(mrb.freeObjSlabs) < maxFreeSlabs {
+		if s := mrb.objSlabs[i]; s != nil && s != mrb.noObjSlab && len(mrb.freeObjSlabs) < maxFreeSlabs {
 			mrb.freeObjSlabs = append(mrb.freeObjSlabs, s)
 		}
 	}

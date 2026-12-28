@@ -137,6 +137,7 @@ type oldDataReflectEntry struct {
 func (mrb *MrbState) BeginNursery() {
 	mrb.FullGC()
 	mrb.dropFreePools()
+	mrb.dropEmptySlabs()
 	mrb.resetNurseryState()
 	dropSourceMetaIDs()
 }

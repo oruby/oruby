@@ -150,6 +150,7 @@ func (vm *verifyMarker) markIV(t ivTable, from uint32, edge string) {
 }
 
 func (mrb *MrbState) verifyMinorGC(start, n uint32) {
+	mrb.verifyNoSlabs()
 	total := len(mrb.objs)
 	objTotal := mrb.objLen
 	strTotal := mrb.strLen

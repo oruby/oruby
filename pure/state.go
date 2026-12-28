@@ -318,11 +318,17 @@ type MrbState struct {
 	hashIxs             []*hashIndex
 	hashIxsFree         []uint32
 	freeObjSlabs        []*[objSlabSize]RObject
-	freeStrSlabs        []*[strSlabSize]RString
-	freeArySlabs        []*[arySlabSize]RArray
-	freeHashSlabs       []*[hashSlabSize]RHash
-	freeStrHashIx       []*hashIndex
-	freeNumHashIx       []*hashIndex
+	// what dropEmptySlabs leaves in the place of a slab: all dead slots,
+	// never written
+	noObjSlab     *[objSlabSize]RObject
+	noStrSlab     *[strSlabSize]RString
+	noArySlab     *[arySlabSize]RArray
+	noHashSlab    *[hashSlabSize]RHash
+	freeStrSlabs  []*[strSlabSize]RString
+	freeArySlabs  []*[arySlabSize]RArray
+	freeHashSlabs []*[hashSlabSize]RHash
+	freeStrHashIx []*hashIndex
+	freeNumHashIx []*hashIndex
 
 	erbFast          erbFastState
 	erbSpare         erbSpares

@@ -288,7 +288,7 @@ func (mrb *MrbState) takeHashSlab() *[hashSlabSize]RHash {
 
 func (mrb *MrbState) releaseHashSlabs(from int) {
 	for i := from; i < len(mrb.hashSlabs); i++ {
-		if s := mrb.hashSlabs[i]; s != nil && len(mrb.freeHashSlabs) < maxFreeSlabs {
+		if s := mrb.hashSlabs[i]; s != nil && s != mrb.noHashSlab && len(mrb.freeHashSlabs) < maxFreeSlabs {
 			mrb.freeHashSlabs = append(mrb.freeHashSlabs, s)
 		}
 	}
