@@ -3,7 +3,10 @@
 
 package pure
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 const hashFlagRuby2Kw = 16
 
@@ -168,11 +171,11 @@ func (mrb *MrbState) initHash() {
 			}
 			if a.Type() == MrbTTArray {
 				h := mrb.HashNew()
-				for _, elem := range a.ary().slice() {
+				for _, elem := range a.ary().live() {
 					if elem.Type() != MrbTTArray {
 						return mrb.Raise(mrb.argumentError, "wrong element type in Hash[]")
 					}
-					pair := elem.ary().slice()
+					pair := slices.Clone(elem.ary().slice()) // #hash of a key may change it
 					switch len(pair) {
 					case 1:
 						mrb.HashSet(h, pair[0], nilValue)

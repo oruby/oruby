@@ -147,6 +147,9 @@ func (mrb *MrbState) allocStrBuf(b []byte) uint32 {
 	return idx
 }
 
+// freeStrBuf gives up buffer idx. canReuse keeps the memory for takeStrBuf:
+// only for a dead String's, in a collection. A buffer that a living String
+// gave up can still be read by a method further up the stack.
 func (mrb *MrbState) freeStrBuf(idx uint32, canReuse bool) {
 	if idx == 0 || int(idx) >= len(mrb.strBufs) {
 		return
@@ -265,13 +268,12 @@ func (mrb *MrbState) strMutableBytes(s *RString) []byte {
 
 func (mrb *MrbState) strSetOwned(s *RString, b []byte) {
 	s.flags &^= strFlagSpan | strFlagCRMask
-	wasShared := s.flags&strFlagShared != 0
 	s.flags &^= strFlagShared
 	if len(b) <= strInlineCap {
 		copy(s.inline[:], b)
 		s.slen = uint32(len(b))
 		if s.bufIdx != 0 {
-			mrb.freeStrBuf(s.bufIdx, !s.frozen && !wasShared)
+			mrb.freeStrBuf(s.bufIdx, false)
 			s.bufIdx = 0
 		}
 		return
@@ -292,7 +294,7 @@ func (mrb *MrbState) strSetCopy(s *RString, src []byte) {
 		copy(s.inline[:], src)
 		s.slen = uint32(len(src))
 		if s.bufIdx != 0 {
-			mrb.freeStrBuf(s.bufIdx, !s.frozen && !wasShared)
+			mrb.freeStrBuf(s.bufIdx, false)
 			s.bufIdx = 0
 		}
 		return
@@ -328,7 +330,7 @@ func (mrb *MrbState) strSetCopyString(s *RString, src string) {
 		copy(s.inline[:], src)
 		s.slen = uint32(len(src))
 		if s.bufIdx != 0 {
-			mrb.freeStrBuf(s.bufIdx, !s.frozen && !wasShared)
+			mrb.freeStrBuf(s.bufIdx, false)
 			s.bufIdx = 0
 		}
 		return

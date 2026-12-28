@@ -137,7 +137,7 @@ func (mrb *MrbState) backtraceArg(bt Value) (Value, bool) {
 	case bt.Type() != MrbTTArray:
 		return nilValue, false
 	}
-	elems := bt.ary().slice()
+	elems := slices.Clone(bt.ary().slice())
 	if !slices.ContainsFunc(elems, func(v Value) bool { return !v.IsString() }) {
 		return bt, true
 	}
@@ -222,7 +222,7 @@ func exceptionFullMessage(mrb *MrbState, self Value) Value {
 		mrb.GCProtect(bt)
 		var lines []Value
 		if bt.Type() == MrbTTArray {
-			lines = bt.ary().slice()
+			lines = slices.Clone(bt.ary().slice())
 		}
 		info := func() {
 			if len(lines) > 0 {

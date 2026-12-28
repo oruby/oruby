@@ -782,16 +782,17 @@ func (mrb *MrbState) randUptoLen(randgen Value, max int) (int, error) {
 
 // aryShuffle is rb_ary_shuffle_bang on s: from the end, j = RAND_UPTO(i),
 // swap. checkLen reports whether the array changed under a generator.
-func (mrb *MrbState) aryShuffle(randgen Value, s []Value, checkLen func() bool) error {
-	for i := len(s); i > 1; {
+func (mrb *MrbState) aryShuffle(randgen Value, ary *RArray, n int) error {
+	for i := n; i > 1; {
 		j, err := mrb.randUptoLen(randgen, i)
 		if err != nil {
 			return err
 		}
-		if !checkLen() {
+		if ary.len() != n {
 			return mrb.excErr(mrb.newExc(mrb.runtimeError, "modified during shuffle"))
 		}
 		i--
+		s := ary.slice()
 		s[i], s[j] = s[j], s[i]
 	}
 	return nil

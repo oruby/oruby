@@ -491,7 +491,7 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		for len(c.keyBufs) <= depth {
 			c.keyBufs = append(c.keyBufs, make([]byte, 0, 64))
 		}
-		sb, structural, at, atKey := mrb.aryKeyBytes(ary.slice(), seen, c.keyBufs[depth][:0])
+		sb, structural, at, atKey := mrb.aryKeyBytes(ary, seen, c.keyBufs[depth][:0])
 		c.keyBufs[depth] = sb[:0]
 		if mrb.exc != nil {
 			if outerKey {
@@ -517,7 +517,7 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 		// An element with its own #hash, or an object (identity): hashed
 		// from its elements and compared by eql?, as MRI. Rails' query
 		// cache keys on [sql, binds], and equal binds are different objects.
-		d := mrb.aryDigest(ary.slice(), seen, at, atKey)
+		d := mrb.aryDigest(ary, seen, at, atKey)
 		if mrb.exc != nil {
 			if outerKey {
 				c.hashCycle = false
@@ -582,8 +582,9 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 //
 // When it is false, at is the element it stopped at and atKey that
 // element's key (aryDigest goes on with it).
-func (mrb *MrbState) aryKeyBytes(elems []Value, seen []*RArray, sb []byte) (out []byte, structural bool, at int, atKey hashKey) {
-	for i, e := range elems {
+func (mrb *MrbState) aryKeyBytes(ary *RArray, seen []*RArray, sb []byte) (out []byte, structural bool, at int, atKey hashKey) {
+	for i := 0; i < int(ary.alen); i++ { // #hash may be Ruby code that changes ary
+		e := ary.slice()[i]
 		ek, ok := mrb.keyOfSeen(e, seen, false)
 		if mrb.exc != nil {
 			return sb, false, i, ek
@@ -615,7 +616,7 @@ func (mrb *MrbState) aryHashUint64(ary *RArray) (uint64, error) {
 		return 0, nil
 	}
 	defer mrb.c.hashLeave(outer)
-	return mrb.elemsHashUint64(ary.slice())
+	return mrb.elemsDigest(nil, ary)
 }
 
 // elemsHash hashes elems as Array#hash hashes an Array of them (used by
@@ -634,13 +635,25 @@ func (mrb *MrbState) elemsHash(elems []Value, _ []*RArray) Value {
 }
 
 func (mrb *MrbState) elemsHashUint64(elems []Value) (uint64, error) {
+	return mrb.elemsDigest(elems, nil)
+}
+
+// elemsDigest is elemsHashUint64 of elems, or of ary's elements read again
+// at each step (their #hash may be Ruby code that changes ary).
+func (mrb *MrbState) elemsDigest(elems []Value, ary *RArray) (uint64, error) {
+	if ary != nil {
+		elems = ary.slice()
+	}
 	var h uint64 = 14695981039346656037
 	h ^= uint64(len(elems))
 	h *= 1099511628211
-	for _, e := range elems {
-		eh, err := mrb.hashMemberDigest(e)
+	for i := 0; i < len(elems); i++ {
+		eh, err := mrb.hashMemberDigest(elems[i])
 		if err != nil {
 			return 0, err
+		}
+		if ary != nil && elems[i]&7 == 0 { // an object: its #hash may be Ruby code
+			elems = ary.slice()
 		}
 		if mrb.c.hashCycle {
 			return 0, nil
@@ -659,14 +672,15 @@ func (mrb *MrbState) elemsHashUint64(elems []Value) (uint64, error) {
 // Arrays being hashed (a recursive one is keyed by identity). The element
 // at index at has key atKey already (computed by the pass that gave up
 // there): its #hash is not called twice.
-func (mrb *MrbState) aryDigest(elems []Value, seen []*RArray, at int, atKey hashKey) uint64 {
+func (mrb *MrbState) aryDigest(ary *RArray, seen []*RArray, at int, atKey hashKey) uint64 {
 	h := uint64(14695981039346656037)
 	mix := func(x uint64) {
 		h ^= x
 		h *= 1099511628211
 	}
-	mix(uint64(len(elems)))
-	for i, e := range elems {
+	mix(uint64(ary.alen))
+	for i := 0; i < int(ary.alen); i++ {
+		e := ary.slice()[i]
 		var ek hashKey
 		if i == at {
 			ek = atKey

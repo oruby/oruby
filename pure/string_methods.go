@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -572,7 +573,7 @@ func (mrb *MrbState) initString() {
 		var fargs []Value
 		var one [1]Value
 		if arg.Type() == MrbTTArray {
-			fargs = arg.ary().slice()
+			fargs = slices.Clone(arg.ary().slice()) // #to_s may change it
 		} else {
 			one[0] = arg
 			fargs = one[:]

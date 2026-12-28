@@ -517,13 +517,13 @@ func (mrb *MrbState) initCoreMoreFast() {
 	mrb.DefineMethodRaw(mrb.arrayClass, symDig, Method{Func: digFn, Aspec: ArgsAny(), special: methodHashDig})
 
 	mrb.DefineMethodV(mrb.arrayClass, "transpose", func(mrb *MrbState, self Value) Value {
-		rows := self.ary().slice()
-		if len(rows) == 0 {
+		nrows := self.ary().len()
+		if nrows == 0 {
 			return mrb.AryNew()
 		}
-		mat := make([][]Value, len(rows))
+		mat := make([]*RArray, 0, nrows)
 		cols := -1
-		for i, r := range rows {
+		for _, r := range self.ary().live() {
 			if r.Type() != MrbTTArray {
 				var err error
 				r, err = mrb.convertType(r, MrbTTArray, "Array", "to_ary")
@@ -537,14 +537,14 @@ func (mrb *MrbState) initCoreMoreFast() {
 			} else if len(el) != cols {
 				return mrb.Raisef(mrb.indexError, "element size differs (%d should be %d)", len(el), cols)
 			}
-			mat[i] = el
+			mat = append(mat, r.ary())
 		}
 		out := make([]Value, cols)
-		nrows := len(rows)
+		nrows = len(mat)
 		for j := 0; j < cols; j++ {
 			col := make([]Value, nrows)
 			for i := 0; i < nrows; i++ {
-				col[i] = mat[i][j]
+				col[i] = mat[i].at(j)
 			}
 			out[j] = mrb.aryValue(col)
 		}
@@ -1009,11 +1009,7 @@ func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {
 	step := func(yieldFn func(Value) (Value, error)) error {
 		for low < high {
 			mid := low + (high-low)/2
-			if mid >= len(ary.slice()) {
-				high = len(ary.slice())
-				continue
-			}
-			v, err := yieldFn(ary.slice()[mid])
+			v, err := yieldFn(ary.at(mid)) // nil where the block has shortened it, as MRI
 			if err != nil {
 				return err
 			}
@@ -1029,9 +1025,6 @@ func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {
 				high = mid
 			} else {
 				low = mid + 1
-			}
-			if high > len(ary.slice()) {
-				high = len(ary.slice())
 			}
 		}
 		return nil
@@ -1049,16 +1042,13 @@ func aryBsearch(mrb *MrbState, self Value, returnIndex bool) Value {
 		if returnIndex {
 			return IntValue(int64(foundIdx))
 		}
-		if foundIdx < len(ary.slice()) {
-			return ary.slice()[foundIdx]
-		}
-		return nilValue
+		return ary.at(foundIdx)
 	}
-	if !satisfied || low >= len(ary.slice()) {
+	if !satisfied {
 		return nilValue
 	}
 	if returnIndex {
 		return IntValue(int64(low))
 	}
-	return ary.slice()[low]
+	return ary.at(low)
 }

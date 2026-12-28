@@ -401,7 +401,7 @@ func rangeReverseEach(mrb *MrbState, self Value) Value {
 	}
 	a := all.ary().slice()
 	for i := len(a) - 1; i >= 0; i-- {
-		if _, ok := mrb.yieldOrRaise(blk, a[i]); !ok {
+		if _, ok := mrb.yieldOrRaise(blk, all.ary().at(i)); !ok {
 			return nilValue
 		}
 	}

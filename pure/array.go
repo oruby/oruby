@@ -3,7 +3,10 @@
 
 package pure
 
-import "unsafe"
+import (
+	"iter"
+	"unsafe"
+)
 
 // RArray slab layout. RArray is exactly 64 bytes with zero Go pointers so
 // Go places every slab in a noscan span (0 bytes scanned by Go GC).
@@ -69,7 +72,32 @@ func (mrb *MrbState) allocAryBuf(b []Value) uint32 {
 	return idx
 }
 
-func (mrb *MrbState) freeAryBuf(idx uint32) {
+// live iterates over a's elements, reading the length and the element anew at
+// each step, as MRI's loops do. slice() aliases the Array's storage: a loop
+// that runs Ruby code (a block, ==, to_s, ...) must not hold it, because the
+// code may change the Array.
+func (a *RArray) live() iter.Seq2[int, Value] {
+	return func(yield func(int, Value) bool) {
+		for i := 0; i < int(a.alen); i++ {
+			if !yield(i, a.slice()[i]) {
+				return
+			}
+		}
+	}
+}
+
+// at is a[i], or nil past the end.
+func (a *RArray) at(i int) Value {
+	if i < 0 || i >= int(a.alen) {
+		return nilValue
+	}
+	return a.slice()[i]
+}
+
+// recycleAryBuf frees the buffer of a dead Array and keeps it for
+// takeAryBuf. Only a collection may call it: a buffer that a living Array
+// gave up can still be read by a method further up the stack.
+func (mrb *MrbState) recycleAryBuf(idx uint32) {
 	if idx == 0 || int(idx) >= len(mrb.aryBufs) {
 		return
 	}
@@ -77,6 +105,15 @@ func (mrb *MrbState) freeAryBuf(idx uint32) {
 	if cap(buf) > 0 && cap(buf) <= 32 && len(mrb.freeAryBufs) < maxNurseryFreePool {
 		clear(buf[:cap(buf)])
 		mrb.freeAryBufs = append(mrb.freeAryBufs, buf[:0])
+	}
+	mrb.freeAryBufSlot(idx)
+}
+
+// freeAryBufSlot gives up a living Array's buffer: its index is free again,
+// the memory is left to Go's collector.
+func (mrb *MrbState) freeAryBufSlot(idx uint32) {
+	if idx == 0 || int(idx) >= len(mrb.aryBufs) {
+		return
 	}
 	mrb.aryBufs[idx] = nil
 	mrb.aryBufFree = append(mrb.aryBufFree, idx)
@@ -173,7 +210,7 @@ func (mrb *MrbState) arySetOwned(a *RArray, vs []Value) {
 		}
 		a.alen = uint32(len(vs))
 		if a.bufIdx != 0 {
-			mrb.freeAryBuf(a.bufIdx)
+			mrb.freeAryBufSlot(a.bufIdx)
 			a.bufIdx = 0
 		}
 		mrb.wbSlice(&a.RBasic, a.inline[:a.alen])
@@ -196,7 +233,7 @@ func (mrb *MrbState) arySetCopy(a *RArray, vs []Value) {
 		}
 		a.alen = uint32(len(vs))
 		if a.bufIdx != 0 {
-			mrb.freeAryBuf(a.bufIdx)
+			mrb.freeAryBufSlot(a.bufIdx)
 			a.bufIdx = 0
 		}
 		mrb.wbSlice(&a.RBasic, a.inline[:a.alen])

@@ -913,23 +913,24 @@ func (mrb *MrbState) initEnumFast() {
 					if cr, ok := mrb.newCmpRunner(a[0]); ok {
 						best := a[0]
 						if err := cr.run(func() error {
-							for i := 1; i < len(a); i++ {
-								r, err := cr.cmp(a[i], best)
+							for i := 1; i < self.ary().len(); i++ {
+								e := self.ary().slice()[i]
+								r, err := cr.cmp(e, best)
 								if err != nil {
 									return err
 								}
 								if r.IsNil() {
-									return mrb.enumCmpFailed(a[i], best)
+									return mrb.enumCmpFailed(e, best)
 								}
 								if r.IsInt() {
 									n := r.Int()
 									if (op == OpLT && n < 0) || (op == OpGT && n > 0) {
-										best = a[i]
+										best = e
 									}
 								} else if better, err := mrb.enumSign(r, op); err != nil {
 									return err
 								} else if better {
-									best = a[i]
+									best = e
 								}
 							}
 							return nil

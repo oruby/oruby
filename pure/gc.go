@@ -1299,7 +1299,7 @@ func (mrb *MrbState) FullGC() {
 				delete(mrb.genericIVs, slot|arySlabIDBit)
 			}
 			if a.bufIdx != 0 {
-				mrb.freeAryBuf(a.bufIdx)
+				mrb.recycleAryBuf(a.bufIdx)
 			}
 			*a = RArray{}
 			mrb.gcLive--
@@ -1308,7 +1308,7 @@ func (mrb *MrbState) FullGC() {
 			if a.bufIdx != 0 {
 				buf := mrb.aryBufs[a.bufIdx]
 				if len(buf) == 0 {
-					mrb.freeAryBuf(a.bufIdx)
+					mrb.freeAryBufSlot(a.bufIdx)
 					a.bufIdx = 0
 				} else if cap(buf) >= 16 && cap(buf) > 2*len(buf) {
 					nb := make([]Value, len(buf))

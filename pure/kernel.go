@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -579,7 +580,7 @@ func (mrb *MrbState) initKernel() {
 					}
 				}
 			} else if lp := mrb.GetGV("$LOAD_PATH"); lp.Type() == MrbTTArray {
-				for _, entry := range lp.ary().slice() {
+				for _, entry := range lp.ary().live() {
 					if entry.Type() != MrbTTString {
 						continue
 					}
@@ -1618,7 +1619,7 @@ func kernelOrubyRescueSplat(mrb *MrbState, self Value) Value {
 	var cands []Value
 	switch {
 	case self.Type() == MrbTTArray:
-		cands = self.ary().slice()
+		cands = slices.Clone(self.ary().slice())
 	case self.IsNil():
 	case mrb.RespondTo(self, mrb.Intern("to_a")):
 		a, err := mrb.Funcall(self, "to_a")
@@ -1626,7 +1627,7 @@ func kernelOrubyRescueSplat(mrb *MrbState, self Value) Value {
 			return mrb.RaiseError(err)
 		}
 		if a.Type() == MrbTTArray {
-			cands = a.ary().slice()
+			cands = slices.Clone(a.ary().slice())
 		} else {
 			cands = []Value{self}
 		}
@@ -1708,7 +1709,7 @@ func kernelPuts(mrb *MrbState, self Value) Value {
 			if len(v.ary().slice()) == 0 {
 				buf.WriteByte('\n')
 			}
-			for _, e := range v.ary().slice() {
+			for _, e := range v.ary().live() {
 				if err := put(e); err != nil {
 					return err
 				}

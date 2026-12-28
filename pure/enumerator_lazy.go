@@ -325,7 +325,7 @@ func (mrb *MrbState) initEnumeratorLazy(enumCls, yielderCls *RClass) {
 					return false, err
 				}
 				if v.Type() == MrbTTArray {
-					for _, el := range v.ary().slice() {
+					for _, el := range v.ary().live() {
 						if err := yieldArgs(y, []Value{el}); err != nil {
 							return false, err
 						}

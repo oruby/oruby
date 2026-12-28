@@ -979,7 +979,7 @@ func modSetVis(mrb *MrbState, self Value, vis uint8) Value {
 	for _, a := range args {
 		names := []Value{a}
 		if a.Type() == MrbTTArray {
-			names = a.ary().slice()
+			names = slices.Clone(a.ary().slice())
 		}
 		for _, n := range names {
 			mid, ok := mrb.nameArg(n)

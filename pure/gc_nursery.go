@@ -1425,7 +1425,7 @@ func (mrb *MrbState) MinorGC() {
 				delete(mrb.genericIVs, slot|arySlabIDBit)
 			}
 			if a.bufIdx != 0 {
-				mrb.freeAryBuf(a.bufIdx)
+				mrb.recycleAryBuf(a.bufIdx)
 			}
 			*a = RArray{}
 			mrb.gcLive--
@@ -1462,7 +1462,7 @@ func (mrb *MrbState) MinorGC() {
 				delete(mrb.genericIVs, slot|arySlabIDBit)
 			}
 			if a.bufIdx != 0 {
-				mrb.freeAryBuf(a.bufIdx)
+				mrb.recycleAryBuf(a.bufIdx)
 			}
 			*a = RArray{}
 			mrb.gcLive--

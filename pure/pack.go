@@ -256,13 +256,13 @@ func aryPack(mrb *MrbState, self Value) Value {
 		}
 	}
 
-	elems := self.ary().slice()
+	elems := self.ary() // #to_int, #to_str may change it
 	idx := 0
 	nextElem := func() (Value, bool) {
-		if idx >= len(elems) {
+		if idx >= elems.len() {
 			return nilValue, false
 		}
-		v := elems[idx]
+		v := elems.at(idx)
 		idx++
 		return v, true
 	}
@@ -411,7 +411,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		case 'c', 'C':
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			for k := 0; k < n; k++ {
 				v, ok := nextElem()
@@ -432,7 +432,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 			}
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			var tmp [2]byte
 			for k := 0; k < n; k++ {
@@ -455,7 +455,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 			}
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			long64 := (ch == 'l' || ch == 'L') && nativeSize && packLongSize == 8
 			var tmp [8]byte
@@ -479,7 +479,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		case 'q', 'Q':
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			var tmp [8]byte
 			for k := 0; k < n; k++ {
@@ -497,7 +497,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		case 'j', 'J':
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			var tmp [8]byte
 			for k := 0; k < n; k++ {
@@ -525,7 +525,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 			}
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			var tmp [4]byte
 			for k := 0; k < n; k++ {
@@ -548,7 +548,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 			}
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			var tmp [8]byte
 			for k := 0; k < n; k++ {
@@ -598,7 +598,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		case 'U':
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			for k := 0; k < n; k++ {
 				v, ok := nextElem()
@@ -783,7 +783,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		case 'w':
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			for k := 0; k < n; k++ {
 				v, ok := nextElem()
@@ -828,7 +828,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		case 'R':
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			for k := 0; k < n; k++ {
 				v, ok := nextElem()
@@ -875,7 +875,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 		case 'r':
 			n := count
 			if star {
-				n = len(elems) - idx
+				n = elems.len() - idx
 			}
 			for k := 0; k < n; k++ {
 				v, ok := nextElem()
@@ -941,7 +941,7 @@ func strUnpack(mrb *MrbState, self Value) Value {
 	if mrb.exc != nil || blk.IsNil() {
 		return v
 	}
-	for _, x := range v.ary().slice() {
+	for _, x := range v.ary().live() {
 		if _, ok := mrb.yieldOrRaise(blk, x); !ok {
 			return nilValue
 		}
