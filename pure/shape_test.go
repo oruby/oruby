@@ -98,3 +98,30 @@ func TestShapeIndexConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// More shapes than shapeChunks has room for go on working, and a closed
+// state's shapes leave the registry.
+func TestShapeRegistryGrows(t *testing.T) {
+	shapeMu.Lock()
+	from := shapeNext
+	if limit := uint32(maxShapeChunks * shapeChunkSize); from < limit-8 {
+		shapeNext = limit - 8
+	}
+	shapeMu.Unlock()
+
+	root := newRootShape()
+	var ids []uint32
+	for i := 0; i < 3*shapeChunkSize; i++ {
+		c := root.child(MrbSym(i + 1))
+		if shapeByID(c.id) != c {
+			t.Fatalf("shape %d is not found by its id %d", i, c.id)
+		}
+		ids = append(ids, c.id)
+	}
+	releaseShapes(root)
+	for _, id := range ids {
+		if shapeByID(id) != nil {
+			t.Fatalf("shape id %d is still registered", id)
+		}
+	}
+}

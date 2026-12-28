@@ -499,6 +499,7 @@ func (mrb *MrbState) Close() {
 	mrb.closeFibers()
 	mrb.c, mrb.rootC = nil, nil
 	mrb.closeHeap()
+	releaseShapes(mrb.rootShape)
 }
 
 // TopSelf is the top-level `main` object.

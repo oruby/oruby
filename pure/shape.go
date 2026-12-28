@@ -5,6 +5,7 @@
 package pure
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -12,40 +13,78 @@ import (
 const (
 	shapeChunkShift = 10
 	shapeChunkSize  = 1 << shapeChunkShift // 1024
-	maxShapeChunks  = 1024
+	maxShapeChunks  = 1024                 // in shapeChunks; the rest are in shapeMore
 )
 
 var (
 	shapeChunks [maxShapeChunks]atomic.Pointer[[shapeChunkSize]*shape]
+	shapeMore   atomic.Pointer[[]*[shapeChunkSize]*shape] // replaced, never changed, when it grows
 	shapeMu     sync.Mutex
 	shapeNext   uint32 = 1 // 0 means empty/nil shape
 )
 
 func registerShape(s *shape) uint32 {
 	shapeMu.Lock()
+	defer shapeMu.Unlock()
 	id := shapeNext
-	chunkIdx := id >> shapeChunkShift
-	if int(chunkIdx) >= maxShapeChunks {
-		shapeMu.Unlock()
-		panic("pure: too many shapes")
-	}
+	chunkIdx := int(id >> shapeChunkShift)
 	shapeNext++
-	chunk := shapeChunks[chunkIdx].Load()
-	if chunk == nil {
-		chunk = new([shapeChunkSize]*shape)
-		shapeChunks[chunkIdx].Store(chunk)
+	var chunk *[shapeChunkSize]*shape
+	if chunkIdx < maxShapeChunks {
+		if chunk = shapeChunks[chunkIdx].Load(); chunk == nil {
+			chunk = new([shapeChunkSize]*shape)
+			shapeChunks[chunkIdx].Store(chunk)
+		}
+	} else {
+		var more []*[shapeChunkSize]*shape
+		if p := shapeMore.Load(); p != nil {
+			more = *p
+		}
+		if chunkIdx -= maxShapeChunks; chunkIdx == len(more) {
+			more = append(slices.Clip(more), new([shapeChunkSize]*shape))
+			shapeMore.Store(&more)
+		}
+		chunk = more[chunkIdx]
 	}
 	s.id = id
 	chunk[id&(shapeChunkSize-1)] = s
-	shapeMu.Unlock()
 	return id
+}
+
+// releaseShapes takes the shapes of a closed state's own tree out of the
+// registry, so they can be collected. Their ids are not used again.
+func releaseShapes(root *shape) {
+	if root == nil || root.shared {
+		return
+	}
+	shapeMu.Lock()
+	defer shapeMu.Unlock()
+	todo := []*shape{root}
+	for len(todo) > 0 {
+		s := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		for _, c := range s.next {
+			todo = append(todo, c)
+		}
+		if s.id != 0 {
+			*shapeSlot(s.id) = nil
+		}
+	}
+}
+
+func shapeSlot(id uint32) **shape {
+	i := id >> shapeChunkShift
+	if i < maxShapeChunks {
+		return &shapeChunks[i].Load()[id&(shapeChunkSize-1)]
+	}
+	return &(*shapeMore.Load())[i-maxShapeChunks][id&(shapeChunkSize-1)]
 }
 
 func shapeByID(id uint32) *shape {
 	if id == 0 {
 		return nil
 	}
-	return shapeChunks[id>>shapeChunkShift].Load()[id&(shapeChunkSize-1)]
+	return *shapeSlot(id)
 }
 
 func shapeIDOf(s *shape) uint32 {
