@@ -37,6 +37,17 @@ go test -run TestName .            # single test, root package
 (cd gem/json && go test -run X)    # single gem
 ```
 
+**Before each commit that changes `pure/` or `compiler/` for speed**, all of these must pass:
+
+```sh
+go test ./pure && go test -tags pure_gcverify ./pure
+CGO_ENABLED=0 go test -tags oruby_pure ./tools/purerun
+go test ./compiler                  # about 2.5 minutes; compiled programs on pure are tested only here
+ruby scripts/spec_run.rb -b <new pure binary> -o <dir> -c <results.json of the commit before>
+```
+
+The spec run (reference Ruby, `oruby-evalc` beside the binary) must show no file with more failures than before. A fast path must give MRI's result for every input it accepts: encodings, subclasses, `compare_by_identity`, integers at the Fixnum limits (-2**62 .. 2**62-1), redefined methods, and a receiver changed by the block. In `pure/`, never hold `RArray.slice()` (or a String's bytes) while Ruby code can run: iterate with `live()` or copy, and give a buffer back for reuse only in a collection. Judge speed on real Ducien pages, not on micro-benchmarks or `GET /up` alone.
+
 Tests need the built `libmruby.a`; if you see cgo/link errors about `mruby.h` or `-lmruby`, the submodule isn't built.
 
 Test helpers (root package): `Expect`, `ExpectEql`, `ExpectNilError`, `ExpectErr`, `Pending` in `helpers_test.go`. Typical test pattern:
