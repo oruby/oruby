@@ -87,6 +87,7 @@ type MrbState struct {
 	// differently (a constant set, a module included); GETCONST caches
 	// compare it.
 	constSerial     uint32
+	defaultExtFlags uint32
 	inspecting      []*RBasic
 	inFrozenInspect bool
 	calleeNames     map[*RProc]MrbSym // the names of aliases of methods that use __callee__

@@ -1313,6 +1313,7 @@ func (mrb *MrbState) initString() {
 		mrb.HashSet(h, mrb.StrNew("locale"), mrb.StrNew("UTF-8"))
 		return h
 	}, ArgsNone())
+	var encodingFlag func(mrb *MrbState, arg Value) uint32
 	defaultExt := utf8Enc
 	defaultInt := nilValue
 	encCls.DefineClassMethod("default_external", func(mrb *MrbState, _ Value) MrbValue { return defaultExt }, ArgsNone())
@@ -1325,6 +1326,7 @@ func (mrb *MrbState) initString() {
 		} else {
 			return nilValue
 		}
+		mrb.defaultExtFlags = encodingFlag(mrb, defaultExt)
 		return defaultExt
 	}, ArgsReq(1))
 	encCls.DefineClassMethod("default_internal", func(mrb *MrbState, _ Value) MrbValue { return defaultInt }, ArgsNone())
@@ -1408,7 +1410,7 @@ func (mrb *MrbState) initString() {
 		}
 		return nilValue
 	}, ArgsReq(2))
-	encodingFlag := func(mrb *MrbState, arg Value) uint32 {
+	encodingFlag = func(mrb *MrbState, arg Value) uint32 {
 		if arg.Type() == MrbTTObject {
 			switch arg {
 			case utf8Enc:
