@@ -1583,7 +1583,7 @@ func (mrb *MrbState) promoteSurvivors(live int) bool {
 // and a collection runs every 131,072: with 16,384 two thirds of the Arrays
 // came from Go's allocator.
 const (
-	maxNurseryFreePool    = 131072
+	maxNurseryFreePool    = 32768
 	maxNurseryFreeStrPool = 131072
 )
 
