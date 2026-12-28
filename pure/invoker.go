@@ -816,7 +816,7 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 			h := recv.hash()
 			// Mixed keys or a default proc can run Ruby. Use the normal
 			// invoker for those calls and look up the key only once.
-			if h.kind != hashMixed && h.defProc == nil {
+			if h.kind != hashMixed && h.defProcID == 0 {
 				if v, ok := h.get(mrb, regs[ra+1]); ok {
 					return v, true
 				}
@@ -838,7 +838,7 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 				key := args[i]
 				if cur.Type() == MrbTTHash && mrb.ClassOf(cur) == mrb.hashClass {
 					h := cur.hash()
-					if h.kind != hashMixed && h.defProc == nil {
+					if h.kind != hashMixed && h.defProcID == 0 {
 						v, found := h.get(mrb, key)
 						if mrb.exc != nil {
 							return nilValue, true

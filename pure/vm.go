@@ -461,6 +461,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 									cid = mrb.strAt(id).classID
 								} else if id&arySlabIDBit != 0 {
 									cid = mrb.aryAt(id).classID
+								} else if id&hashSlabIDBit != 0 {
+									cid = mrb.hashAt(id).classID
 								} else if b := mrb.objs[id]; b != nil {
 									cid = b.classID
 								}
@@ -541,6 +543,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 								cid = mrb.strAt(id).classID
 							} else if id&arySlabIDBit != 0 {
 								cid = mrb.aryAt(id).classID
+							} else if id&hashSlabIDBit != 0 {
+								cid = mrb.hashAt(id).classID
 							} else if b := mrb.objs[id]; b != nil {
 								cid = b.classID
 							}
@@ -693,6 +697,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 							cid = mrb.strAt(id).classID
 						} else if id&arySlabIDBit != 0 {
 							cid = mrb.aryAt(id).classID
+						} else if id&hashSlabIDBit != 0 {
+							cid = mrb.hashAt(id).classID
 						} else if b := mrb.objs[id]; b != nil {
 							cid = b.classID
 						}
@@ -752,6 +758,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 							cid = mrb.strAt(id).classID
 						} else if id&arySlabIDBit != 0 {
 							cid = mrb.aryAt(id).classID
+						} else if id&hashSlabIDBit != 0 {
+							cid = mrb.hashAt(id).classID
 						} else if b := mrb.objs[id]; b != nil {
 							cid = b.classID
 						}
@@ -1826,7 +1834,7 @@ func (mrb *MrbState) vmExecCold(pc int, in dinsn) (int, int, Value) {
 		b, ra := in.b(), int(in.a())
 		h := regs[ra].hash()
 		if h.hasDefault() {
-			h.ifnone, h.defProc = nilValue, nil
+			h.ifnone, h.defProcID = nilValue, 0
 		}
 		for i := 0; i < int(b); i++ {
 			h.set(mrb, regs[ra+1+2*i], regs[ra+2+2*i])

@@ -706,7 +706,7 @@ func (mrb *MrbState) erbConcurrentMapGet(recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	h := bv.hash()
-	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProc != nil {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProcID != 0 {
 		return 0, false
 	}
 	if !isPrimitiveMapKey(key, mrb.stringClass) {
@@ -961,7 +961,7 @@ func (mrb *MrbState) erbReqGetHeader(recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	h := ev.hash()
-	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProc != nil {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProcID != 0 {
 		return 0, false
 	}
 	if !isPrimitiveMapKey(key, mrb.stringClass) {
@@ -989,7 +989,7 @@ func (mrb *MrbState) erbRackHeadersGet(recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	h := recv.hash()
-	if h.kind == hashMixed || h.defProc != nil {
+	if h.kind == hashMixed || h.defProcID != 0 {
 		return 0, false
 	}
 	if key.Type() != MrbTTString || key.basic().classID != classIDOf(mrb.stringClass) {
@@ -1074,7 +1074,7 @@ func (mrb *MrbState) erbReqFetchHeader(recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	h := ev.hash()
-	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProc != nil {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProcID != 0 {
 		return 0, false
 	}
 	if !isPrimitiveMapKey(key, mrb.stringClass) {
@@ -1665,7 +1665,7 @@ func (mrb *MrbState) erbI18nSimpleLookup(recv Value, args []Value) (Value, bool)
 	hasSep := false
 	if len(args) == 4 {
 		opts := args[3]
-		if opts.Type() != MrbTTHash || opts.basic().classID != classIDOf(mrb.hashClass) || opts.hash().kind == hashMixed || opts.hash().defProc != nil {
+		if opts.Type() != MrbTTHash || opts.basic().classID != classIDOf(mrb.hashClass) || opts.hash().kind == hashMixed || opts.hash().defProcID != 0 {
 			return 0, false
 		}
 		if sv, found := opts.hash().get(mrb, SymbolValue(ef.symSeparator)); found && !sv.IsNil() {
@@ -1796,12 +1796,13 @@ func (mrb *MrbState) erbI18nBackendTranslate(recv Value, args []Value) (Value, b
 	var lookupArgs []Value
 	if len(args) == 3 {
 		opts := args[2]
-		if opts.Type() != MrbTTHash || opts.basic().classID != classIDOf(mrb.hashClass) || opts.hash().kind == hashMixed || opts.hash().defProc != nil {
+		if opts.Type() != MrbTTHash || opts.basic().classID != classIDOf(mrb.hashClass) || opts.hash().kind == hashMixed || opts.hash().defProcID != 0 {
 			return 0, false
 		}
 		oh := opts.hash()
-		for i := range oh.ents {
-			k := oh.ents[i].k
+		ohents := mrb.hashEntries(oh)
+		for i := range ohents {
+			k := ohents[i].k
 			if k.IsUndef() {
 				continue
 			}
@@ -1840,8 +1841,9 @@ func (mrb *MrbState) erbHashStringifyKeys(recv Value) (Value, bool) {
 		return 0, false
 	}
 	nh := newHashCap(mrb, int(h.nlive))
-	for i := range h.ents {
-		e := &h.ents[i]
+	hents := mrb.hashEntries(h)
+	for i := range hents {
+		e := &hents[i]
 		if e.k.IsUndef() {
 			continue
 		}
@@ -1867,8 +1869,9 @@ func (mrb *MrbState) erbHashSymbolizeKeys(recv Value) (Value, bool) {
 		return 0, false
 	}
 	nh := newHashCap(mrb, int(h.nlive))
-	for i := range h.ents {
-		e := &h.ents[i]
+	hents := mrb.hashEntries(h)
+	for i := range hents {
+		e := &hents[i]
 		if e.k.IsUndef() {
 			continue
 		}

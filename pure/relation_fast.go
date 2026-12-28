@@ -254,7 +254,7 @@ func (mrb *MrbState) relMergeCall(m Value) (Value, bool) {
 		return nilValue, false
 	}
 	theirs := nilValue
-	for _, e := range vals.hash().ents {
+	for _, e := range mrb.hashEntries(vals.hash()) {
 		switch {
 		case e.k.IsUndef():
 		case e.k == st.extending && e.v.Type() == MrbTTArray && len(e.v.ary().slice()) == 0:
@@ -361,7 +361,7 @@ func (mrb *MrbState) relWhereCall(rel, opts, rest Value) (Value, bool) {
 		return nilValue, false
 	}
 	n := 0
-	for _, e := range opts.hash().ents {
+	for _, e := range mrb.hashEntries(opts.hash()) {
 		if e.k.IsUndef() {
 			continue
 		}
@@ -403,7 +403,7 @@ func (mrb *MrbState) relWhereCall(rel, opts, rest Value) (Value, bool) {
 	var fresh []relColumn
 	var pairs [8]urlOpt
 	n = 0
-	for _, e := range opts.hash().ents {
+	for _, e := range mrb.hashEntries(opts.hash()) {
 		if !e.k.IsUndef() {
 			pairs[n] = urlOpt{e.k, e.v}
 			n++
@@ -725,7 +725,7 @@ func (st *relState) scopeConditions(mrb *MrbState, r, klass, owner, own Value) (
 		return nil, false
 	}
 	var preds []Value
-	for _, e := range vals.hash().ents {
+	for _, e := range mrb.hashEntries(vals.hash()) {
 		if e.k.IsUndef() {
 			continue
 		}

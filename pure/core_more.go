@@ -457,7 +457,7 @@ func (mrb *MrbState) initCoreMoreFast() {
 			switch {
 			case cur.Type() == MrbTTHash && mrb.ClassOf(cur) == mrb.hashClass:
 				h := cur.hash()
-				if h.defProc == nil {
+				if h.defProcID == 0 {
 					v, ok := h.get(mrb, key)
 					if mrb.exc != nil {
 						return nilValue

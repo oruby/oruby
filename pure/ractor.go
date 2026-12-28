@@ -1455,7 +1455,7 @@ func pureMarkMoved(mrb *MrbState, v Value) {
 		mrb.IVSet(v, sym, trueValue)
 		v.Freeze()
 	case MrbTTHash:
-		v.hash().clear()
+		v.hash().clear(mrb)
 		mrb.IVSet(v, sym, trueValue)
 		v.Freeze()
 	}

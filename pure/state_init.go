@@ -45,6 +45,7 @@ func (mrb *MrbState) initCore() {
 	mrb.aryClassID = classIDOf(mrb.arrayClass)
 	mrb.IncludeModule(mrb.arrayClass, mrb.enumerableModule)
 	mrb.hashClass = mrb.DefineClass("Hash", nil)
+	mrb.hashClassID = classIDOf(mrb.hashClass)
 	mrb.IncludeModule(mrb.hashClass, mrb.enumerableModule)
 	mrb.rangeClass = mrb.DefineClass("Range", nil)
 	mrb.IncludeModule(mrb.rangeClass, mrb.enumerableModule)

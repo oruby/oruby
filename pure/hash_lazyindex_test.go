@@ -23,7 +23,7 @@ func TestHashLazyIndex(t *testing.T) {
 			mrb.HashSet(hv, key(i), IntValue(int64(i)))
 		}
 		mrb.HashSet(hv, key(3), IntValue(103)) // update in place
-		if h.ix != nil {
+		if h.ixIdx != 0 {
 			t.Fatalf("strs=%v: a 20-key Hash built while not read has an index", strs)
 		}
 		check := func(when string) {
@@ -50,7 +50,7 @@ func TestHashLazyIndex(t *testing.T) {
 		}
 		mrb.HashDeleteKey(hv, key(5))
 		check("scanning")
-		if h.ix == nil {
+		if h.ixIdx == 0 {
 			t.Fatalf("strs=%v: no index after %d lookups", strs, 2*hashIndexScans)
 		}
 		check("indexed")
@@ -59,7 +59,7 @@ func TestHashLazyIndex(t *testing.T) {
 		for i := 0; i < hashIndexAt; i++ {
 			mrb.HashSet(bv, key(i), IntValue(int64(i)))
 		}
-		if bv.hash().ix == nil {
+		if bv.hash().ixIdx == 0 {
 			t.Fatalf("strs=%v: a %d-key Hash has no index", strs, hashIndexAt)
 		}
 		if v := mrb.HashGet(bv, key(hashIndexAt-1)); !v.IsInt() || v.Int() != hashIndexAt-1 {

@@ -285,7 +285,7 @@ func (mrb *MrbState) initSet() {
 	mrb.AliasMethod(sc, mrb.Intern("length"), mrb.Intern("size"))
 	def(ArgsNone(), func(mrb *MrbState, self Value) Value {
 		if h, ok := mut(mrb, self); ok {
-			h.clear()
+			h.clear(mrb)
 		}
 		return self
 	}, "clear")
@@ -298,8 +298,8 @@ func (mrb *MrbState) initSet() {
 		defer func() { h.setIter-- }()
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
-				for i := int(h.head); i < len(h.ents); i++ {
-					e := h.ents[i]
+				for i := int(h.head); i < len(mrb.hashEntries(h)); i++ {
+					e := mrb.hashEntries(h)[i]
 					if e.k.IsUndef() {
 						continue
 					}
@@ -313,8 +313,8 @@ func (mrb *MrbState) initSet() {
 			}
 			return self
 		}
-		for i := int(h.head); i < len(h.ents); i++ {
-			e := h.ents[i]
+		for i := int(h.head); i < len(mrb.hashEntries(h)); i++ {
+			e := mrb.hashEntries(h)[i]
 			if e.k.IsUndef() {
 				continue
 			}
@@ -537,8 +537,9 @@ func (mrb *MrbState) initSet() {
 			sh, oh := shv.hash(), getHash(mrb, arg).hash()
 			if oh.nlive > 0 && oh.nlive*2 >= sh.nlive {
 				nh := newHashCap(mrb, int(sh.nlive))
-				for i := int(sh.head); i < len(sh.ents); i++ {
-					e := sh.ents[i]
+				shents := mrb.hashEntries(sh)
+				for i := int(sh.head); i < len(shents); i++ {
+					e := shents[i]
 					if e.k.IsUndef() {
 						continue
 					}

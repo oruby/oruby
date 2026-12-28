@@ -87,7 +87,7 @@ func (o *urlOpts) merge(h Value) bool {
 	if h.Type() != MrbTTHash {
 		return false
 	}
-	for _, e := range h.hash().ents {
+	for _, e := range h.hash().entries() {
 		if !e.k.IsUndef() && (!e.k.IsSym() || !o.set(e.k, e.v)) {
 			return false
 		}

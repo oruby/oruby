@@ -843,8 +843,9 @@ func (mrb *MrbState) initArray() {
 			h := self.hash()
 			var pair [2]Value
 			pair[1] = memo
-			for i := int(h.head); i < len(h.ents); i++ {
-				e := h.ents[i]
+			hents := mrb.hashEntries(h)
+			for i := int(h.head); i < len(hents); i++ {
+				e := hents[i]
 				if e.k.IsUndef() {
 					continue
 				}

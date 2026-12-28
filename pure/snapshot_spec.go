@@ -20,7 +20,7 @@ func SpecHashGet(mrb *MrbState, recv, key Value) (Value, bool) {
 		return 0, false
 	}
 	h := recv.hash()
-	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProc != nil {
+	if h.classID != classIDOf(mrb.hashClass) || h.kind == hashMixed || h.defProcID != 0 {
 		return 0, false
 	}
 	if !isPrimitiveMapKey(key, mrb.stringClass) {

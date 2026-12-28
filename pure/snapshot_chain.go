@@ -120,7 +120,7 @@ func (mrb *MrbState) AotSnapshotStringIndex(recv, key Value) (Value, bool) {
 		return nilValue, false
 	}
 	if i := h.findStr(key); i >= 0 {
-		return h.ents[i].v, true
+		return h.entries()[i].v, true
 	}
-	return h.ifnone, h.defProc == nil
+	return h.ifnone, h.defProcID == 0
 }

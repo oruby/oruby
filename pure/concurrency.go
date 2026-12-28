@@ -785,7 +785,7 @@ func initConcurrentRubyGem(mrb *MrbState) any {
 		return IntValue(int64(getMapHash(mrb, self).hash().nlive))
 	}, ArgsNone())
 	mapCls.DefineMethodV("clear", func(mrb *MrbState, self Value) Value {
-		getMapHash(mrb, self).hash().clear()
+		getMapHash(mrb, self).hash().clear(mrb)
 		return self
 	}, ArgsNone())
 

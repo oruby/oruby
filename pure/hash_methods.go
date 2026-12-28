@@ -32,8 +32,8 @@ var hashBuiltinAref = func(mrb *MrbState, self Value) Value {
 	if mrb.exc != nil {
 		return nilValue
 	}
-	if h.defProc != nil {
-		v, err := mrb.Yield(h.defProc.Value(), self, k)
+	if h.defProcID != 0 {
+		v, err := mrb.Yield(h.defProcVal(mrb), self, k)
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
@@ -163,7 +163,7 @@ func (mrb *MrbState) initHash() {
 			}
 			if a.Type() == MrbTTHash {
 				h := mrb.hashDup(a)
-				h.hash().ifnone, h.hash().defProc = nilValue, nil
+				h.hash().ifnone, h.hash().defProcID = nilValue, 0
 				return h
 			}
 			if a.Type() == MrbTTArray {
@@ -213,15 +213,14 @@ func (mrb *MrbState) initHash() {
 			mrb.wb(&h.RBasic, h.ifnone)
 		}
 		if b.Type() == MrbTTProc {
-			h.defProc = b.proc()
-			mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
+			mrb.setHashDefProc(h, b.proc())
 		}
 		return self
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(hc, "default", func(mrb *MrbState, self Value) Value {
 		h := self.hash()
-		if args := mrb.GetArgs(); len(args) > 0 && h.defProc != nil {
-			v, err := mrb.Yield(h.defProc.Value(), self, args[0])
+		if args := mrb.GetArgs(); len(args) > 0 && h.defProcID != 0 {
+			v, err := mrb.Yield(h.defProcVal(mrb), self, args[0])
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
@@ -236,13 +235,13 @@ func (mrb *MrbState) initHash() {
 		v := mrb.GetArgsFirst()
 		h := self.hash()
 		h.ifnone = v
-		h.defProc = nil
+		h.defProcID = 0
 		mrb.wb(&h.RBasic, v)
 		return v
 	}, ArgsReq(1))
 	mrb.DefineMethodV(hc, "default_proc", func(mrb *MrbState, self Value) Value {
-		if dp := self.hash().defProc; dp != nil {
-			return dp.Value()
+		if h := self.hash(); h.defProcID != 0 {
+			return h.defProcVal(mrb)
 		}
 		return nilValue
 	}, ArgsNone())
@@ -253,15 +252,14 @@ func (mrb *MrbState) initHash() {
 		v := mrb.GetArgsFirst()
 		h := self.hash()
 		if v.IsNil() {
-			h.defProc, h.ifnone = nil, nilValue
+			h.defProcID, h.ifnone = 0, nilValue
 			return nilValue
 		}
 		if v.Type() != MrbTTProc {
 			return mrb.Raise(mrb.typeError, "wrong default_proc type (expected Proc)")
 		}
-		h.defProc = v.proc()
 		h.ifnone = nilValue
-		mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
+		mrb.setHashDefProc(h, v.proc())
 		return v
 	}, ArgsReq(1))
 	mrb.DefineMethodRaw(hc, mrb.sym.aref, Method{Func: hashBuiltinAref, Aspec: ArgsReq(1), special: methodHashAref})
@@ -269,7 +267,7 @@ func (mrb *MrbState) initHash() {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		self.hash().clear()
+		self.hash().clear(mrb)
 		return self
 	}, ArgsNone())
 	mrb.DefineMethodV(hc, "[]=", func(mrb *MrbState, self Value) Value {
@@ -474,16 +472,16 @@ func (mrb *MrbState) initHash() {
 		}
 		h := self.hash()
 		h.kind = hashEmpty
-		h.clear()
+		h.clear(mrb)
 		oh := other.hash()
 		if oh.kind == hashIdent {
 			h.kind = hashIdent
 		}
 		h.ifnone = oh.ifnone
-		h.defProc = oh.defProc
+		h.defProcID = oh.defProcID
 		mrb.wb(&h.RBasic, h.ifnone)
-		if h.defProc != nil {
-			mrb.wbBasic(&h.RBasic, &h.defProc.RBasic)
+		if h.defProcID != 0 {
+			mrb.wbBasic(&h.RBasic, mrb.objs[h.defProcID])
 		}
 		oh.each(func(k, v Value) bool {
 			h.set(mrb, k, v)
@@ -628,7 +626,7 @@ func (mrb *MrbState) initHash() {
 			}
 			return mrb.RaiseError(err)
 		}
-		h.clear()
+		h.clear(mrb)
 		for i := range keys {
 			h.set(mrb, keys[i], vals[i])
 			if mrb.exc != nil {
@@ -646,16 +644,18 @@ func (mrb *MrbState) initHash() {
 					nh := mrb.hashDup(self)
 					nhp := nh.hash()
 					nhp.ifnone = nilValue
-					nhp.defProc = nil
+					nhp.defProcID = 0
 					h.iter++
 					defer func() { h.iter-- }()
 					if err := br.run(func() error {
-						for i := 0; i < len(h.ents); i++ {
-							nv, err := br.call1(h.ents[i].v)
+						hents := mrb.hashEntries(h)
+						nhents := mrb.hashEntries(nhp)
+						for i := 0; i < len(hents); i++ {
+							nv, err := br.call1(hents[i].v)
 							if err != nil {
 								return err
 							}
-							nhp.ents[i].v = nv
+							nhents[i].v = nv
 							mrb.wb(&nhp.RBasic, nv)
 						}
 						return nil
@@ -669,8 +669,9 @@ func (mrb *MrbState) initHash() {
 				h.iter++
 				defer func() { h.iter-- }()
 				if err := br.run(func() error {
-					for i := int(h.head); i < len(h.ents); i++ {
-						e := h.ents[i]
+					hents := mrb.hashEntries(h)
+					for i := int(h.head); i < len(hents); i++ {
+						e := hents[i]
 						if e.k.IsUndef() {
 							continue
 						}
@@ -817,8 +818,8 @@ func (mrb *MrbState) initHash() {
 		if hashBlockDestructuresPair(blk) {
 			if br, ok := mrb.newBlockRunner(blk); ok {
 				if err := br.run(func() error {
-					for i := int(h.head); i < len(h.ents); i++ {
-						e := h.ents[i]
+					for i := int(h.head); i < len(mrb.hashEntries(h)); i++ {
+						e := mrb.hashEntries(h)[i]
 						if e.k.IsUndef() {
 							continue
 						}
@@ -833,8 +834,8 @@ func (mrb *MrbState) initHash() {
 				return self
 			}
 			var pair [2]Value
-			for i := int(h.head); i < len(h.ents); i++ {
-				e := h.ents[i]
+			for i := int(h.head); i < len(mrb.hashEntries(h)); i++ {
+				e := mrb.hashEntries(h)[i]
 				if e.k.IsUndef() {
 					continue
 				}
@@ -846,8 +847,8 @@ func (mrb *MrbState) initHash() {
 		} else {
 			if br, ok := mrb.newBlockRunner(blk); ok {
 				if err := br.run(func() error {
-					for i := int(h.head); i < len(h.ents); i++ {
-						e := h.ents[i]
+					for i := int(h.head); i < len(mrb.hashEntries(h)); i++ {
+						e := mrb.hashEntries(h)[i]
 						if e.k.IsUndef() {
 							continue
 						}
@@ -862,8 +863,8 @@ func (mrb *MrbState) initHash() {
 				return self
 			}
 			var one [1]Value
-			for i := int(h.head); i < len(h.ents); i++ {
-				e := h.ents[i]
+			for i := int(h.head); i < len(mrb.hashEntries(h)); i++ {
+				e := mrb.hashEntries(h)[i]
 				if e.k.IsUndef() {
 					continue
 				}

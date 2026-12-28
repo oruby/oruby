@@ -1,6 +1,7 @@
 package pure
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"unsafe"
@@ -130,17 +131,22 @@ func TestFullGCCompactsTrailingObjs(t *testing.T) {
 
 	ai := mrb.GCArenaSave()
 	for i := 0; i < 5000; i++ {
+		_ = mrb.RangeNew(IntValue(0), IntValue(1), false)
 		_ = mrb.HashNew()
 		_ = mrb.AryNew()
 		_ = mrb.StrNew("temp")
 	}
 	beforeLen := len(mrb.objs)
+	beforeHashLen := mrb.hashLen
 	beforeAryLen := mrb.aryLen
 	beforeStrLen := mrb.strLen
 	mrb.GCArenaRestore(ai)
 	mrb.FullGC()
 	if len(mrb.objs) >= beforeLen {
 		t.Fatalf("expected mrb.objs to compact after FullGC: before=%d after=%d", beforeLen, len(mrb.objs))
+	}
+	if mrb.hashLen >= beforeHashLen {
+		t.Fatalf("expected mrb.hashLen to compact after FullGC: before=%d after=%d", beforeHashLen, mrb.hashLen)
 	}
 	if mrb.aryLen >= beforeAryLen {
 		t.Fatalf("expected mrb.aryLen to compact after FullGC: before=%d after=%d", beforeAryLen, mrb.aryLen)
@@ -194,21 +200,26 @@ func TestFullGCRecyclesAndGCStartDrops(t *testing.T) {
 	ai := mrb.GCArenaSave()
 	for i := 0; i < 16; i++ {
 		_ = mrb.StrNew("recycled-string-longer-than-32-bytes!!")
-		_ = mrb.HashNew()
+		_ = mrb.HashNewCapa(8)
 		_ = mrb.newObject(cls, 2)
 	}
 	sentinel := mrb.newObject(cls, 2)
 	strSentinel := mrb.StrNew("live-sentinel-string")
+	hashSentinel := mrb.HashNew()
 	mrb.GCRegister(sentinel)
 	mrb.GCRegister(strSentinel)
+	mrb.GCRegister(hashSentinel)
 	mrb.GCArenaRestore(ai)
 	mrb.FullGC()
 
 	if len(mrb.freeStrBufs) < 16 {
 		t.Fatalf("expected freeStrBufs >= 16 after FullGC, got %d", len(mrb.freeStrBufs))
 	}
-	if len(mrb.freeHashes) < 16 {
-		t.Fatalf("expected freeHashes >= 16 after FullGC, got %d", len(mrb.freeHashes))
+	if len(mrb.freeEnts[0]) < 16 {
+		t.Fatalf("expected freeEnts[0] >= 16 after FullGC, got %d", len(mrb.freeEnts[0]))
+	}
+	if len(mrb.hashFree) < 16 {
+		t.Fatalf("expected hashFree >= 16 after FullGC, got %d", len(mrb.hashFree))
 	}
 	if len(mrb.objFree) < 16 {
 		t.Fatalf("expected objFree >= 16 after FullGC, got %d", len(mrb.objFree))
@@ -218,14 +229,15 @@ func TestFullGCRecyclesAndGCStartDrops(t *testing.T) {
 	}
 	mrb.GCUnregister(sentinel)
 	mrb.GCUnregister(strSentinel)
+	mrb.GCUnregister(hashSentinel)
 
 	bin := compile(t, `GC.start`, false)
 	if _, err := mrb.LoadIrepBytes(bin); err != nil {
 		t.Fatalf("GC.start failed: %v", err)
 	}
-	if len(mrb.freeStrBufs) != 0 || len(mrb.freeHashes) != 0 {
-		t.Fatalf("expected GC.start to drop free pools, got strBufs=%d hashes=%d",
-			len(mrb.freeStrBufs), len(mrb.freeHashes))
+	if len(mrb.freeStrBufs) != 0 || len(mrb.freeEnts[0]) != 0 {
+		t.Fatalf("expected GC.start to drop free pools, got strBufs=%d freeEnts[0]=%d",
+			len(mrb.freeStrBufs), len(mrb.freeEnts[0]))
 	}
 }
 
@@ -615,6 +627,124 @@ raise "subclass broken" unless ma.is_a?(MyArr) && ma.sum == 15
 	v, err := mrb.LoadIrepBytes(bin)
 	if err != nil {
 		t.Fatalf("RArray slab Ruby test failed: %v", err)
+	}
+	if v != SymbolValue(mrb.Intern("ok")) {
+		t.Fatalf("got %v, want :ok", v)
+	}
+}
+
+func TestRHashSlabNoScanAndLayout(t *testing.T) {
+	if sz := unsafe.Sizeof(RHash{}); sz != 128 {
+		t.Fatalf("sizeof(RHash) = %d, want 128", sz)
+	}
+	var checkNoPtr func(typ reflect.Type, path string)
+	checkNoPtr = func(typ reflect.Type, path string) {
+		switch typ.Kind() {
+		case reflect.Pointer, reflect.UnsafePointer, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func, reflect.Interface, reflect.String:
+			t.Fatalf("RHash contains Go pointer field at %s (%s)", path, typ)
+		case reflect.Struct:
+			for i := 0; i < typ.NumField(); i++ {
+				f := typ.Field(i)
+				checkNoPtr(f.Type, path+"."+f.Name)
+			}
+		case reflect.Array:
+			checkNoPtr(typ.Elem(), path+"[]")
+		}
+	}
+	checkNoPtr(reflect.TypeOf(RHash{}), "RHash")
+
+	mrb := Open()
+	defer mrb.Close()
+
+	// Inline SBO (0..4), overflow (5+), index build, and clear back to inline.
+	h := mrb.HashNew()
+	if h.hash().entsIdx != 0 || h.hash().ixIdx != 0 || h.hash().size() != 0 {
+		t.Fatalf("empty hash should be inline with no index")
+	}
+	for i := 0; i < hashInlineCap; i++ {
+		mrb.HashSet(h, SymbolValue(mrb.Intern(fmt.Sprintf("k%d", i))), IntValue(int64(i)))
+	}
+	if h.hash().entsIdx != 0 || h.hash().ixIdx != 0 || h.hash().size() != hashInlineCap {
+		t.Fatalf("4-entry hash should be inline, got entsIdx=%d ixIdx=%d size=%d", h.hash().entsIdx, h.hash().ixIdx, h.hash().size())
+	}
+	mrb.HashSet(h, SymbolValue(mrb.Intern("k4")), IntValue(4))
+	if h.hash().entsIdx == 0 || h.hash().size() != 5 {
+		t.Fatalf("5-entry hash should overflow, got entsIdx=%d size=%d", h.hash().entsIdx, h.hash().size())
+	}
+	for i := 5; i < hashIndexAt; i++ {
+		mrb.HashSet(h, SymbolValue(mrb.Intern(fmt.Sprintf("k%d", i))), IntValue(int64(i)))
+	}
+	if h.hash().ixIdx == 0 {
+		t.Fatalf("%d-entry hash should have an index", hashIndexAt)
+	}
+	h.hash().clear(mrb)
+	if h.hash().entsIdx != 0 || h.hash().ixIdx != 0 || h.hash().size() != 0 || h.hash().elen != 0 {
+		t.Fatalf("cleared hash should reset to empty inline")
+	}
+
+	mrb.BeginNursery()
+	bin := compile(t, `
+class MyHash < Hash; end
+
+# Inline and overflow dup
+h4 = { a: 1, b: 2, c: 3, d: 4 }
+d4 = h4.dup
+d4[:e] = 5
+raise "dup inline" unless h4.size == 4 && d4.size == 5 && d4[:d] == 4
+
+h10 = {}
+10.times { |i| h10[:"k#{i}"] = i }
+d10 = h10.dup
+d10[:k0] = 99
+raise "dup overflow" unless h10[:k0] == 0 && d10[:k0] == 99
+
+# Clear inside each stops iteration safely
+seen = []
+ch = { a: 1, b: 2, c: 3 }
+ch.each { |k, v| seen << k; ch.clear if k == :a }
+raise "clear in each: #{seen.inspect}" unless seen == [:a] && ch.empty?
+
+# Default and default_proc survive MinorGC and FullGC
+old_h = Hash.new { |hh, k| hh[k] = +"def-#{k}" }
+old_h[:x] = +"old"
+GC.start
+old_h[:y] = +"nursery-val"
+old_h[+"nursery-key"] = 777
+old_h.default_proc = proc { |hh, k| +"dp-#{k}" }
+GC.start
+raise "old_h val" unless old_h[:y] == "nursery-val"
+raise "old_h key" unless old_h["nursery-key"] == 777
+raise "old_h defproc" unless old_h[:missing] == "dp-missing"
+
+old_def = Hash.new(+"dflt")
+GC.start
+old_def.default = +"new-dflt"
+GC.start
+raise "old_def" unless old_def[:nope] == "new-dflt"
+
+# Set backed by RHash slabs
+s = Set.new([1, 2, 3, 4, 5])
+GC.start
+raise "set" unless s.include?(3) && s.size == 5
+
+# WeakMap with RHash keys/values
+wm = ObjectSpace::WeakMap.new
+wk = { k: 1 }
+wv = { v: 2 }
+wm[wk] = wv
+GC.start
+raise "weakmap lost live hash" unless wm[wk] == { v: 2 }
+
+# Subclass
+mh = MyHash.new
+mh[:a] = 42
+raise "subclass" unless mh.is_a?(MyHash) && mh[:a] == 42
+
+:ok
+`, false)
+	v, err := mrb.LoadIrepBytes(bin)
+	if err != nil {
+		t.Fatalf("RHash slab Ruby test failed: %v", err)
 	}
 	if v != SymbolValue(mrb.Intern("ok")) {
 		t.Fatalf("got %v, want :ok", v)

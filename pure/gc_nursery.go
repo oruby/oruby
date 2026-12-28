@@ -25,6 +25,9 @@ func (mrb *MrbState) isNurseryID(id uint32) bool {
 	if id&arySlabIDBit != 0 {
 		return (id &^ arySlabIDBit) >= mrb.aryNurseryStart
 	}
+	if id&hashSlabIDBit != 0 {
+		return (id &^ hashSlabIDBit) >= mrb.hashNurseryStart
+	}
 	return id >= mrb.nurseryStart
 }
 
@@ -155,15 +158,18 @@ func (mrb *MrbState) resetNurseryState() {
 	mrb.objNurseryStart = mrb.objLen
 	mrb.strNurseryStart = mrb.strLen
 	mrb.aryNurseryStart = mrb.aryLen
+	mrb.hashNurseryStart = mrb.hashLen
 	mrb.gcSurvived = 0
 	mrb.gcFree = nil
 	mrb.objFree = nil
 	mrb.strFree = nil
 	mrb.aryFree = nil
+	mrb.hashFree = nil
 	mrb.nurseryFree = mrb.nurseryFree[:0]
 	mrb.objNurseryFree = mrb.objNurseryFree[:0]
 	mrb.strNurseryFree = mrb.strNurseryFree[:0]
 	mrb.aryNurseryFree = mrb.aryNurseryFree[:0]
+	mrb.hashNurseryFree = mrb.hashNurseryFree[:0]
 	mrb.nurseryWeakFstrings = mrb.nurseryWeakFstrings[:0]
 	mrb.remembered = mrb.remembered[:0]
 	if len(mrb.rememberedSet) > 0 {
@@ -293,7 +299,9 @@ func (mrb *MrbState) MinorGC() {
 	strN := mrb.strLen
 	aryStart := mrb.aryNurseryStart
 	aryN := mrb.aryLen
-	if start == 0 || (n <= start && objN <= objStart && strN <= strStart && aryN <= aryStart) {
+	hashStart := mrb.hashNurseryStart
+	hashN := mrb.hashLen
+	if start == 0 || (n <= start && objN <= objStart && strN <= strStart && aryN <= aryStart && hashN <= hashStart) {
 		return
 	}
 	if rbProfEnabled {
@@ -336,6 +344,14 @@ func (mrb *MrbState) MinorGC() {
 	} else {
 		mrb.aryGCMarks = mrb.aryGCMarks[:aryWords]
 		clear(mrb.aryGCMarks)
+	}
+	hashNurseryLen := int(hashN - hashStart)
+	hashWords := (hashNurseryLen + 63) / 64
+	if cap(mrb.hashGCMarks) < hashWords {
+		mrb.hashGCMarks = make([]uint64, hashWords)
+	} else {
+		mrb.hashGCMarks = mrb.hashGCMarks[:hashWords]
+		clear(mrb.hashGCMarks)
 	}
 	gray := mrb.gcGray[:0]
 	sid := mrb.stateID
@@ -387,6 +403,20 @@ func (mrb *MrbState) MinorGC() {
 			w, bit := rel>>6, uint64(1)<<(rel&63)
 			if mrb.aryGCMarks[w]&bit == 0 {
 				mrb.aryGCMarks[w] |= bit
+				gray = append(gray, id)
+			}
+			return
+		}
+		if id&hashSlabIDBit != 0 {
+			slot := id &^ hashSlabIDBit
+			if slot < hashStart || slot >= hashN || mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask].val == 0 {
+				return
+			}
+			sawNursery = true
+			rel := slot - hashStart
+			w, bit := rel>>6, uint64(1)<<(rel&63)
+			if mrb.hashGCMarks[w]&bit == 0 {
+				mrb.hashGCMarks[w] |= bit
 				gray = append(gray, id)
 			}
 			return
@@ -532,20 +562,6 @@ func (mrb *MrbState) MinorGC() {
 				markProc(rm.m.Proc)
 				markClass(rm.owner)
 			}
-		case MrbTTArray:
-			a := (*RArray)(unsafe.Pointer(b))
-			markVals(a.slice())
-		case MrbTTHash:
-			h := (*RHash)(unsafe.Pointer(b))
-			markVal(h.ifnone)
-			markProc(h.defProc)
-			for i := range h.ents {
-				e := &h.ents[i]
-				if !e.k.IsUndef() {
-					markVal(e.k)
-					markVal(e.v)
-				}
-			}
 		case MrbTTProc:
 			p := (*RProc)(unsafe.Pointer(b))
 			markProc(p.upper)
@@ -668,6 +684,20 @@ func (mrb *MrbState) MinorGC() {
 			w, bit := rel>>6, uint64(1)<<(rel&63)
 			if mrb.aryGCMarks[w]&bit == 0 {
 				mrb.aryGCMarks[w] |= bit
+				gray = append(gray, id)
+				keepPin = append(keepPin, id)
+			}
+			continue
+		}
+		if id&hashSlabIDBit != 0 {
+			slot := id &^ hashSlabIDBit
+			if slot < hashStart || slot >= hashN || mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask].val == 0 {
+				continue
+			}
+			rel := slot - hashStart
+			w, bit := rel>>6, uint64(1)<<(rel&63)
+			if mrb.hashGCMarks[w]&bit == 0 {
+				mrb.hashGCMarks[w] |= bit
 				gray = append(gray, id)
 				keepPin = append(keepPin, id)
 			}
@@ -867,6 +897,38 @@ func (mrb *MrbState) MinorGC() {
 			}
 			continue
 		}
+		if id&hashSlabIDBit != 0 {
+			slot := id &^ hashSlabIDBit
+			if slot < hashStart {
+				h := &mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask]
+				if h.val != 0 {
+					sawNursery = false
+					markID(h.classID)
+					if h.hasGenericIV {
+						markIV(mrb.basicIV(&h.RBasic))
+					}
+					markVal(h.ifnone)
+					if h.defProcID != 0 {
+						markID(h.defProcID)
+					}
+					ents := mrb.hashEntries(h)
+					for i := range ents {
+						if e := &ents[i]; !e.k.IsUndef() {
+							markVal(e.k)
+							markVal(e.v)
+						}
+					}
+					if sawNursery {
+						keepRem = append(keepRem, id)
+						continue
+					}
+				}
+			}
+			if mrb.rememberedSet != nil {
+				delete(mrb.rememberedSet, id)
+			}
+			continue
+		}
 		if id < start {
 			if b := mrb.objs[id]; b != nil {
 				sawNursery = false
@@ -913,6 +975,27 @@ func (mrb *MrbState) MinorGC() {
 					markIV(mrb.basicIV(&a.RBasic))
 				}
 				markVals(mrb.arySlice(a))
+			}
+			continue
+		}
+		if id&hashSlabIDBit != 0 {
+			h := mrb.hashAt(id)
+			if h.val != 0 {
+				markID(h.classID)
+				if h.hasGenericIV {
+					markIV(mrb.basicIV(&h.RBasic))
+				}
+				markVal(h.ifnone)
+				if h.defProcID != 0 {
+					markID(h.defProcID)
+				}
+				ents := mrb.hashEntries(h)
+				for i := range ents {
+					if e := &ents[i]; !e.k.IsUndef() {
+						markVal(e.k)
+						markVal(e.v)
+					}
+				}
 			}
 			continue
 		}
@@ -1120,6 +1203,14 @@ func (mrb *MrbState) MinorGC() {
 				}
 				rel := slot - aryStart
 				return slot >= aryN || mrb.aryGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0
+			}
+			if id&hashSlabIDBit != 0 {
+				slot := id &^ hashSlabIDBit
+				if slot < hashStart {
+					return false
+				}
+				rel := slot - hashStart
+				return slot >= hashN || mrb.hashGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0
 			}
 			if id < start {
 				return false
@@ -1383,10 +1474,81 @@ func (mrb *MrbState) MinorGC() {
 		}
 	}
 
+	// Two-phase nursery sweep for RHash slabs keeping hashNurseryStart fixed.
+	lastLiveHash := hashStart - 1
+	for slot := hashN; slot > hashStart; {
+		slot--
+		h := &mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask]
+		if h.val == 0 {
+			continue
+		}
+		rel := slot - hashStart
+		if mrb.hashGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			if h.hasID {
+				mrb.forgetObjectID(&h.RBasic)
+			}
+			if h.hasGenericIV {
+				delete(mrb.genericIVs, slot|hashSlabIDBit)
+			}
+			if h.entsIdx != 0 {
+				mrb.freeHashEntsAndRecycle(h.entsIdx)
+			}
+			if h.ixIdx != 0 {
+				mrb.freeHashIx(h.ixIdx)
+			}
+			*h = RHash{}
+			mrb.gcLive--
+		} else {
+			lastLiveHash = slot
+			break
+		}
+	}
+	newHashLen := lastLiveHash + 1
+	newHashSlabs := (int(newHashLen) + hashSlabMask) >> hashSlabShift
+	if newHashSlabs < 1 {
+		newHashSlabs = 1
+	}
+	if newHashSlabs < len(mrb.hashSlabs) {
+		clear(mrb.hashSlabs[newHashSlabs:])
+		mrb.hashSlabs = mrb.hashSlabs[:newHashSlabs]
+	}
+	mrb.hashLen = newHashLen
+	stateHashSlabs[mrb.stateID] = mrb.hashSlabs
+
+	mrb.hashNurseryFree = mrb.hashNurseryFree[:0]
+	liveHashNursery := 0
+	for slot := hashStart; slot <= lastLiveHash; slot++ {
+		h := &mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask]
+		if h.val == 0 {
+			mrb.hashNurseryFree = append(mrb.hashNurseryFree, slot)
+			continue
+		}
+		rel := slot - hashStart
+		if mrb.hashGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			if h.hasID {
+				mrb.forgetObjectID(&h.RBasic)
+			}
+			if h.hasGenericIV {
+				delete(mrb.genericIVs, slot|hashSlabIDBit)
+			}
+			if h.entsIdx != 0 {
+				mrb.freeHashEntsAndRecycle(h.entsIdx)
+			}
+			if h.ixIdx != 0 {
+				mrb.freeHashIx(h.ixIdx)
+			}
+			*h = RHash{}
+			mrb.gcLive--
+			mrb.hashNurseryFree = append(mrb.hashNurseryFree, slot)
+		} else {
+			liveHashNursery++
+		}
+	}
+
 	mrb.gcAllocSinceGC = 0
 	mrb.intr.And(^uint32(intrGC))
 
-	if mrb.promoteSurvivors(liveNursery + liveObjNursery + liveStrNursery + liveAryNursery) {
+	if mrb.promoteSurvivors(liveNursery + liveObjNursery + liveStrNursery + liveAryNursery + liveHashNursery) {
 		mrb.FullGC()
 	}
 }
@@ -1430,13 +1592,6 @@ const (
 
 func (mrb *MrbState) recycleNurseryObj(b *RBasic, start, n uint32) {
 	switch b.tt {
-	case MrbTTHash:
-		h := (*RHash)(unsafe.Pointer(b))
-		mrb.recycleEnts(h.ents)
-		if len(mrb.freeHashes) < maxNurseryFreePool {
-			*h = RHash{}
-			mrb.freeHashes = append(mrb.freeHashes, h)
-		}
 	case MrbTTProc:
 		p := (*RProc)(unsafe.Pointer(b))
 		if p.flags&procInPE != 0 {

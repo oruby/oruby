@@ -522,8 +522,9 @@ func (mrb *MrbState) initEnumFast() {
 			out := mrb.aryBuf(h.size())
 			if hashLambdaSpreadsPair(blk) || hashBlockDestructuresPair(blk) {
 				var two [2]Value
-				for i := int(h.head); i < len(h.ents); i++ {
-					e := h.ents[i]
+				hents := mrb.hashEntries(h)
+				for i := int(h.head); i < len(hents); i++ {
+					e := hents[i]
 					if e.k.IsUndef() {
 						continue
 					}
@@ -536,8 +537,9 @@ func (mrb *MrbState) initEnumFast() {
 				}
 			} else {
 				var one [1]Value
-				for i := int(h.head); i < len(h.ents); i++ {
-					e := h.ents[i]
+				hents := mrb.hashEntries(h)
+				for i := int(h.head); i < len(hents); i++ {
+					e := hents[i]
 					if e.k.IsUndef() {
 						continue
 					}
@@ -591,8 +593,9 @@ func (mrb *MrbState) initEnumFast() {
 				out := []Value{}
 				if hashBlockDestructuresPair(blk) {
 					var two [2]Value
-					for i := int(h.head); i < len(h.ents); i++ {
-						e := h.ents[i]
+					hents := mrb.hashEntries(h)
+					for i := int(h.head); i < len(hents); i++ {
+						e := hents[i]
 						if e.k.IsUndef() {
 							continue
 						}
@@ -607,8 +610,9 @@ func (mrb *MrbState) initEnumFast() {
 					}
 				} else {
 					var one [1]Value
-					for i := int(h.head); i < len(h.ents); i++ {
-						e := h.ents[i]
+					hents := mrb.hashEntries(h)
+					for i := int(h.head); i < len(hents); i++ {
+						e := hents[i]
 						if e.k.IsUndef() {
 							continue
 						}
@@ -769,8 +773,9 @@ func (mrb *MrbState) initEnumFast() {
 					h.iter++
 					defer func() { h.iter-- }()
 					if err := br.run(func() error {
-						for i := int(h.head); i < len(h.ents); i++ {
-							e := h.ents[i]
+						hents := mrb.hashEntries(h)
+						for i := int(h.head); i < len(hents); i++ {
+							e := hents[i]
 							if e.k.IsUndef() {
 								continue
 							}
@@ -1264,8 +1269,9 @@ func (mrb *MrbState) initEnumFast() {
 				h.iter++
 				defer func() { h.iter-- }()
 				if err := br.run(func() error {
-					for i := int(h.head); i < len(h.ents); i++ {
-						e := h.ents[i]
+					hents := mrb.hashEntries(h)
+					for i := int(h.head); i < len(hents); i++ {
+						e := hents[i]
 						if e.k.IsUndef() {
 							continue
 						}

@@ -182,7 +182,7 @@ func (mrb *MrbState) fastAref(recv, idx Value) (Value, bool) {
 		if v, ok := h.get(mrb, idx); ok {
 			return v, true
 		}
-		if h.defProc != nil || !h.ifnone.IsNil() || mrb.exc != nil {
+		if h.defProcID != 0 || !h.ifnone.IsNil() || mrb.exc != nil {
 			return nilValue, false // exc: of the key's #hash or #eql?
 		}
 		return nilValue, true

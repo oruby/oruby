@@ -898,7 +898,7 @@ func (mrb *MrbState) aotBuiltin1(special uint8, recv, a Value) (Value, bool, err
 		return BoolValue(v.Truthy()), true, nil
 	case methodHashAref:
 		if recv.Type() == MrbTTHash {
-			if h := recv.hash(); h.kind != hashMixed && h.defProc == nil {
+			if h := recv.hash(); h.kind != hashMixed && h.defProcID == 0 {
 				if v, ok := h.get(mrb, a); ok {
 					return v, true, nil
 				}

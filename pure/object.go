@@ -109,9 +109,7 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 	case MrbTTArray:
 		return mrb.allocAryWithClass(classIDOf(c)).Value()
 	case MrbTTHash:
-		h := newHash(mrb)
-		h.setClass(c)
-		return h.Value()
+		return mrb.allocHashWithClass(classIDOf(c)).Value()
 	case MrbTTFiber:
 		f := &RFiber{}
 		f.tt = MrbTTFiber

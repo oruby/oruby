@@ -1464,8 +1464,8 @@ func (mrb *MrbState) aotHashGet(hv, key Value) (Value, error) {
 		mrb.exc = nil
 		return nilValue, err
 	}
-	if h.defProc != nil {
-		return mrb.Yield(h.defProc.Value(), hv, key)
+	if h.defProcID != 0 {
+		return mrb.Yield(h.defProcVal(mrb), hv, key)
 	}
 	return h.ifnone, nil
 }
@@ -1538,7 +1538,7 @@ func (mrb *MrbState) AotHashAdd(hash Value, kv []Value) {
 	}
 	h := hash.hash()
 	if h.hasDefault() {
-		h.ifnone, h.defProc = nilValue, nil // of a `**h` before
+		h.ifnone, h.defProcID = nilValue, 0 // of a `**h` before
 	}
 	for i := 0; i+1 < len(kv) && mrb.exc == nil; i += 2 {
 		h.set(mrb, kv[i], kv[i+1])

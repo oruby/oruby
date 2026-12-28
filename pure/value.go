@@ -274,6 +274,10 @@ func (v Value) objBasic() *RBasic {
 			slot := id &^ arySlabIDBit
 			return &stateArySlabs[v>>52][slot>>arySlabShift][slot&arySlabMask].RBasic
 		}
+		if id&hashSlabIDBit != 0 {
+			slot := id &^ hashSlabIDBit
+			return &stateHashSlabs[v>>52][slot>>hashSlabShift][slot&hashSlabMask].RBasic
+		}
 		return stateObjs[v>>52][id]
 	}
 	return globalObj(v)
@@ -298,6 +302,10 @@ func (mrb *MrbState) objBasic(v Value) *RBasic {
 		if id&arySlabIDBit != 0 {
 			slot := id &^ arySlabIDBit
 			return &mrb.arySlabs[slot>>arySlabShift][slot&arySlabMask].RBasic
+		}
+		if id&hashSlabIDBit != 0 {
+			slot := id &^ hashSlabIDBit
+			return &mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask].RBasic
 		}
 		return mrb.objs[id]
 	}
@@ -335,6 +343,17 @@ func (mrb *MrbState) ary(v Value) *RArray {
 		}
 	}
 	return (*RArray)(unsafe.Pointer(objBasicSlow(v)))
+}
+
+func (mrb *MrbState) hash(v Value) *RHash {
+	if uint16(v>>52) == mrb.stateID {
+		id := uint32(v >> 8)
+		if id&hashSlabIDBit != 0 {
+			slot := id &^ hashSlabIDBit
+			return &mrb.hashSlabs[slot>>hashSlabShift][slot&hashSlabMask]
+		}
+	}
+	return (*RHash)(unsafe.Pointer(objBasicSlow(v)))
 }
 
 // Ptr is the heap object, nil for immediates.
@@ -446,7 +465,16 @@ func (v Value) ary() *RArray {
 	return (*RArray)(unsafe.Pointer(v.objBasic()))
 }
 
-func (v Value) hash() *RHash { return (*RHash)(unsafe.Pointer(v.objBasic())) }
+func (v Value) hash() *RHash {
+	if v >= 1<<52 {
+		id := uint32(v >> 8)
+		if id&hashSlabIDBit != 0 {
+			slot := id &^ hashSlabIDBit
+			return &stateHashSlabs[v>>52][slot>>hashSlabShift][slot&hashSlabMask]
+		}
+	}
+	return (*RHash)(unsafe.Pointer(v.objBasic()))
+}
 
 func (v Value) proc() *RProc { return (*RProc)(unsafe.Pointer(v.objBasic())) }
 

@@ -2527,7 +2527,7 @@ func (mrb *MrbState) parseExceptionKw(args *ValueSlice) (bool, bool) {
 	a := *args
 	if !mrb.GetArgsKw().IsNil() && len(a) > 0 && a[len(a)-1].Type() == MrbTTHash {
 		h := a[len(a)-1].hash()
-		for _, e := range h.ents {
+		for _, e := range mrb.hashEntries(h) {
 			if !e.k.IsUndef() && e.k != SymbolValue(mrb.Intern("exception")) {
 				mrb.Raisef(mrb.argumentError, "unknown keyword: %s", mrb.inspectString(e.k))
 				return false, false

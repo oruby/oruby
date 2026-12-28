@@ -107,6 +107,7 @@ type MrbState struct {
 	floatClassID     uint32
 	strClassID       uint32
 	aryClassID       uint32
+	hashClassID      uint32
 	numericClass     *RClass
 	rationalClass    *RClass
 	trueClass        *RClass
@@ -267,7 +268,6 @@ type MrbState struct {
 	dirtySiteExts       []*siteExt
 	dirtyAotEntries     []*aotEntry
 	dirtyAotSlots       []*aotSlot
-	freeHashes          []*RHash
 	freeEnts            [4][][]hashEntry // dead Hashes' entries: room for 8, 16, 32, 64
 	freeProcs           []*RProc
 	freeEnvs            []*REnv
@@ -299,6 +299,16 @@ type MrbState struct {
 	aryBufs             [][]Value
 	aryBufFree          []uint32
 	freeAryBufs         [][]Value
+	hashSlabs           []*[hashSlabSize]RHash
+	hashLen             uint32
+	hashFree            []uint32
+	hashGCMarks         []uint64
+	hashNurseryStart    uint32
+	hashNurseryFree     []uint32
+	hashEnts            [][]hashEntry
+	hashEntsFree        []uint32
+	hashIxs             []*hashIndex
+	hashIxsFree         []uint32
 
 	erbFast          erbFastState
 	erbSpare         erbSpares

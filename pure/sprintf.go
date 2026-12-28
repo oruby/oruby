@@ -65,7 +65,7 @@ func (mrb *MrbState) formatEncVal(fmtStr Value, args []Value) (uint32, error) {
 	for _, a := range args {
 		var err error
 		if a.Type() == MrbTTHash {
-			for _, e := range a.hash().ents {
+			for _, e := range mrb.hashEntries(a.hash()) {
 				if err = take(e.v); err != nil {
 					break
 				}
