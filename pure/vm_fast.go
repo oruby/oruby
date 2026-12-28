@@ -89,7 +89,7 @@ func (mrb *MrbState) fastArith(op Opcode, x, y Value) (Value, bool) {
 		if !ok {
 			return nilValue, false // String#+ raises
 		}
-		xs, ys := x.str().b, y.str().b
+		xs, ys := x.str().bytes(), y.str().bytes()
 		nb := make([]byte, 0, len(xs)+len(ys))
 		nb = append(append(nb, xs...), ys...)
 		v := mrb.strValue(nb)

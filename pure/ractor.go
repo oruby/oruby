@@ -1447,7 +1447,7 @@ func pureMarkMoved(mrb *MrbState, v Value) {
 	sym := mrb.Intern("@__oruby_moved")
 	switch v.Type() {
 	case MrbTTString:
-		v.str().b = nil
+		mrb.strClear(mrb.str(v))
 		mrb.IVSet(v, sym, trueValue)
 		v.Freeze()
 	case MrbTTArray:

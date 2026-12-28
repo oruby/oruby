@@ -252,7 +252,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 				return mrb.RaiseError(err)
 			}
 			buf = bv.str()
-			out = append([]byte(nil), buf.b...)
+			out = append([]byte(nil), buf.bytes()...)
 		}
 	}
 
@@ -574,7 +574,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
-				b = sv.str().b
+				b = sv.str().bytes()
 			}
 			n := count
 			if star {
@@ -690,7 +690,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			src := sv.str().b
+			src := sv.str().bytes()
 			lineLen := 45
 			if hasCount && count > 2 {
 				if count > 63 {
@@ -743,7 +743,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			enc := base64.StdEncoding.EncodeToString(sv.str().b)
+			enc := base64.StdEncoding.EncodeToString(sv.str().bytes())
 			if hasCount && count == 0 {
 				out = append(out, enc...)
 			} else {
@@ -909,8 +909,7 @@ func aryPack(mrb *MrbState, self Value) Value {
 	}
 
 	if buf != nil {
-		buf.b = out
-		buf.flags &^= strFlagShared
+		mrb.strSetOwned(buf, out)
 		if encInfo != packBinary {
 			buf.flags &^= strEncodingMask
 		}
@@ -963,7 +962,7 @@ func unpackImpl(mrb *MrbState, self Value, first bool) Value {
 	}
 	fmtStr := fmtSV.String()
 
-	b := self.str().b
+	b := self.str().bytes()
 	pos := 0
 	if !kw.IsNil() && kw.Type() == MrbTTHash {
 		if ov := mrb.HashGet(kw, SymbolValue(mrb.Intern("offset"))); !ov.IsNil() {

@@ -36,7 +36,7 @@ func (mrb *MrbState) initModuleAndClass() {
 		if arg.Type() != MrbTTString {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into String", mrb.typeNameForError(arg))
 		}
-		name := string(arg.str().b)
+		name := string(arg.str().bytes())
 		if name == "" {
 			return mrb.Raise(mrb.argumentError, "empty class/module name")
 		}

@@ -267,7 +267,7 @@ func (mrb *MrbState) initRange() {
 		out := mrb.StrNew("")
 		for i, v := range []Value{r.beg, r.end} {
 			if i == 1 {
-				out.str().b = append(out.str().b, dots...)
+				mrb.strAppendString(mrb.str(out), dots)
 			}
 			if err := mrb.strCatValue(out.str(), v); err != nil {
 				return mrb.RaiseError(err)
@@ -830,7 +830,7 @@ func rangeMember(mrb *MrbState, self Value) Value {
 				return mrb.RaiseError(err)
 			}
 		}
-		if b, e, s := r.beg.str().b, r.end.str().b, v.str().b; len(b) == 1 && len(e) == 1 && b[0] < 0x80 && e[0] < 0x80 {
+		if b, e, s := r.beg.str().bytes(), r.end.str().bytes(), v.str().bytes(); len(b) == 1 && len(e) == 1 && b[0] < 0x80 && e[0] < 0x80 {
 			return BoolValue(len(s) == 1 && b[0] <= s[0] && (s[0] < e[0] || s[0] == e[0] && !r.excl))
 		}
 	}

@@ -457,6 +457,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 								id := uint32(recv >> 8)
 								if id&objSlabIDBit != 0 {
 									cid = mrb.objAt(id).classID
+								} else if id&strSlabIDBit != 0 {
+									cid = mrb.strAt(id).classID
 								} else if b := mrb.objs[id]; b != nil {
 									cid = b.classID
 								}
@@ -533,6 +535,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 							id := uint32(recv >> 8)
 							if id&objSlabIDBit != 0 {
 								cid = mrb.objAt(id).classID
+							} else if id&strSlabIDBit != 0 {
+								cid = mrb.strAt(id).classID
 							} else if b := mrb.objs[id]; b != nil {
 								cid = b.classID
 							}
@@ -681,6 +685,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						id := uint32(recv >> 8)
 						if id&objSlabIDBit != 0 {
 							cid = mrb.objAt(id).classID
+						} else if id&strSlabIDBit != 0 {
+							cid = mrb.strAt(id).classID
 						} else if b := mrb.objs[id]; b != nil {
 							cid = b.classID
 						}
@@ -734,6 +740,8 @@ func (mrb *MrbState) vmExecLoop(startRaise bool) Value {
 						id := uint32(recv >> 8)
 						if id&objSlabIDBit != 0 {
 							cid = mrb.objAt(id).classID
+						} else if id&strSlabIDBit != 0 {
+							cid = mrb.strAt(id).classID
 						} else if b := mrb.objs[id]; b != nil {
 							cid = b.classID
 						}

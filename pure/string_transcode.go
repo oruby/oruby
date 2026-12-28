@@ -390,7 +390,7 @@ func (mrb *MrbState) strTranscode(b []byte, t transcoding) (res []byte, ok bool)
 			return false, false
 		}
 		s := v.str()
-		for text := s.b; len(text) > 0; {
+		for text := s.bytes(); len(text) > 0; {
 			r, n, st := encDecode(text, s.flags)
 			ok := st == encOK
 			if ok {

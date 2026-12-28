@@ -37,7 +37,7 @@ func (mrb *MrbState) initKernel() {
 		c := mrb.GetArgsFirst()
 		b := []byte{0}
 		if c.Type() == MrbTTString {
-			b = c.str().b
+			b = c.str().bytes()
 			_, n := utf8.DecodeRune(b)
 			b = b[:n]
 		} else {
@@ -583,7 +583,7 @@ func (mrb *MrbState) initKernel() {
 					if entry.Type() != MrbTTString {
 						continue
 					}
-					dir := string(entry.str().b)
+					dir := string(entry.str().bytes())
 					if IsOrbVirtualPath(dir) {
 						continue
 					}
@@ -1013,7 +1013,7 @@ func (mrb *MrbState) initKernel() {
 		if str.Type() != MrbTTString {
 			return str
 		}
-		cp := mrb.StrNewBytes(str.str().b)
+		cp := mrb.StrNewBytes(str.str().bytes())
 		cp.basic().frozen = true
 		return cp
 	}, ArgsReq(1))

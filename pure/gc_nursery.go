@@ -19,6 +19,9 @@ func (mrb *MrbState) isNurseryID(id uint32) bool {
 	if id&objSlabIDBit != 0 {
 		return (id &^ objSlabIDBit) >= mrb.objNurseryStart
 	}
+	if id&strSlabIDBit != 0 {
+		return (id &^ strSlabIDBit) >= mrb.strNurseryStart
+	}
 	return id >= mrb.nurseryStart
 }
 
@@ -147,11 +150,14 @@ func (mrb *MrbState) resetNurseryState() {
 	mrb.nurseryBase = n
 	mrb.nurseryStart = n
 	mrb.objNurseryStart = mrb.objLen
+	mrb.strNurseryStart = mrb.strLen
 	mrb.gcSurvived = 0
 	mrb.gcFree = nil
 	mrb.objFree = nil
+	mrb.strFree = nil
 	mrb.nurseryFree = mrb.nurseryFree[:0]
 	mrb.objNurseryFree = mrb.objNurseryFree[:0]
+	mrb.strNurseryFree = mrb.strNurseryFree[:0]
 	mrb.nurseryWeakFstrings = mrb.nurseryWeakFstrings[:0]
 	mrb.remembered = mrb.remembered[:0]
 	if len(mrb.rememberedSet) > 0 {
@@ -277,7 +283,9 @@ func (mrb *MrbState) MinorGC() {
 	n := uint32(len(mrb.objs))
 	objStart := mrb.objNurseryStart
 	objN := mrb.objLen
-	if start == 0 || (n <= start && objN <= objStart) {
+	strStart := mrb.strNurseryStart
+	strN := mrb.strLen
+	if start == 0 || (n <= start && objN <= objStart && strN <= strStart) {
 		return
 	}
 	if rbProfEnabled {
@@ -285,6 +293,7 @@ func (mrb *MrbState) MinorGC() {
 		defer rbProfGCEnd(mrb)
 	}
 	mrb.gcMinor++
+	mrb.strSpans = [4]strSpan{}
 	defer mrb.gcTimed(time.Now())
 
 	nurseryLen := int(n - start)
@@ -303,8 +312,17 @@ func (mrb *MrbState) MinorGC() {
 		mrb.objGCMarks = mrb.objGCMarks[:objWords]
 		clear(mrb.objGCMarks)
 	}
+	strNurseryLen := int(strN - strStart)
+	strWords := (strNurseryLen + 63) / 64
+	if cap(mrb.strGCMarks) < strWords {
+		mrb.strGCMarks = make([]uint64, strWords)
+	} else {
+		mrb.strGCMarks = mrb.strGCMarks[:strWords]
+		clear(mrb.strGCMarks)
+	}
 	gray := mrb.gcGray[:0]
 	sid := mrb.stateID
+	strClassID := mrb.strClassID
 	sawNursery := false
 
 	markID := func(id uint32) {
@@ -319,6 +337,26 @@ func (mrb *MrbState) MinorGC() {
 			if mrb.objGCMarks[w]&bit == 0 {
 				mrb.objGCMarks[w] |= bit
 				gray = append(gray, id)
+			}
+			return
+		}
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			if slot < strStart || slot >= strN {
+				return
+			}
+			s := &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+			if s.val == 0 {
+				return
+			}
+			sawNursery = true
+			rel := slot - strStart
+			w, bit := rel>>6, uint64(1)<<(rel&63)
+			if mrb.strGCMarks[w]&bit == 0 {
+				mrb.strGCMarks[w] |= bit
+				if s.hasGenericIV || s.classID != strClassID {
+					gray = append(gray, id)
+				}
 			}
 			return
 		}
@@ -570,6 +608,26 @@ func (mrb *MrbState) MinorGC() {
 			}
 			continue
 		}
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			if slot < strStart || slot >= strN {
+				continue
+			}
+			s := &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+			if s.val == 0 {
+				continue
+			}
+			rel := slot - strStart
+			w, bit := rel>>6, uint64(1)<<(rel&63)
+			if mrb.strGCMarks[w]&bit == 0 {
+				mrb.strGCMarks[w] |= bit
+				if s.hasGenericIV || s.classID != strClassID {
+					gray = append(gray, id)
+				}
+				keepPin = append(keepPin, id)
+			}
+			continue
+		}
 		if id < start || id >= n || mrb.objs[id] == nil {
 			continue
 		}
@@ -721,6 +779,27 @@ func (mrb *MrbState) MinorGC() {
 			}
 			continue
 		}
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			if slot < strStart {
+				s := &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+				if s.val != 0 {
+					sawNursery = false
+					markID(s.classID)
+					if s.hasGenericIV {
+						markIV(mrb.basicIV(&s.RBasic))
+					}
+					if sawNursery {
+						keepRem = append(keepRem, id)
+						continue
+					}
+				}
+			}
+			if mrb.rememberedSet != nil {
+				delete(mrb.rememberedSet, id)
+			}
+			continue
+		}
 		if id < start {
 			if b := mrb.objs[id]; b != nil {
 				sawNursery = false
@@ -746,6 +825,16 @@ func (mrb *MrbState) MinorGC() {
 			if o.val != 0 {
 				markID(o.classID)
 				markVals(mrb.objVals(o))
+			}
+			continue
+		}
+		if id&strSlabIDBit != 0 {
+			s := mrb.strAt(id)
+			if s.val != 0 {
+				markID(s.classID)
+				if s.hasGenericIV {
+					markIV(mrb.basicIV(&s.RBasic))
+				}
 			}
 			continue
 		}
@@ -901,6 +990,18 @@ func (mrb *MrbState) MinorGC() {
 			continue
 		}
 		id := uint32(v >> 8)
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			if slot >= strStart {
+				rel := slot - strStart
+				if slot >= strN || mrb.strGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+					delete(mrb.weakFstrings, k)
+					continue
+				}
+				keepWeak = append(keepWeak, k)
+			}
+			continue
+		}
 		if id >= start {
 			rel := id - start
 			if id >= n || mrb.gcMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
@@ -925,6 +1026,14 @@ func (mrb *MrbState) MinorGC() {
 				}
 				rel := slot - objStart
 				return slot >= objN || mrb.objGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0
+			}
+			if id&strSlabIDBit != 0 {
+				slot := id &^ strSlabIDBit
+				if slot < strStart {
+					return false
+				}
+				rel := slot - strStart
+				return slot >= strN || mrb.strGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0
 			}
 			if id < start {
 				return false
@@ -1058,10 +1167,75 @@ func (mrb *MrbState) MinorGC() {
 		}
 	}
 
+	// Two-phase nursery sweep for RString slabs keeping strNurseryStart fixed.
+	lastLiveStr := strStart - 1
+	for slot := strN; slot > strStart; {
+		slot--
+		s := &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+		if s.val == 0 {
+			continue
+		}
+		rel := slot - strStart
+		if mrb.strGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			if s.hasID {
+				mrb.forgetObjectID(&s.RBasic)
+			}
+			if s.hasGenericIV {
+				delete(mrb.genericIVs, slot|strSlabIDBit)
+			}
+			if s.bufIdx != 0 {
+				mrb.freeStrBuf(s.bufIdx, !s.frozen && s.flags&strFlagShared == 0)
+			}
+			*s = RString{}
+			mrb.gcLive--
+		} else {
+			lastLiveStr = slot
+			break
+		}
+	}
+	newStrLen := lastLiveStr + 1
+	newStrSlabs := (int(newStrLen) + strSlabMask) >> strSlabShift
+	if newStrSlabs < 1 {
+		newStrSlabs = 1
+	}
+	if newStrSlabs < len(mrb.strSlabs) {
+		clear(mrb.strSlabs[newStrSlabs:])
+		mrb.strSlabs = mrb.strSlabs[:newStrSlabs]
+	}
+	mrb.strLen = newStrLen
+	stateStrSlabs[mrb.stateID] = mrb.strSlabs
+
+	mrb.strNurseryFree = mrb.strNurseryFree[:0]
+	liveStrNursery := 0
+	for slot := strStart; slot <= lastLiveStr; slot++ {
+		s := &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+		if s.val == 0 {
+			mrb.strNurseryFree = append(mrb.strNurseryFree, slot)
+			continue
+		}
+		rel := slot - strStart
+		if mrb.strGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+			if s.hasID {
+				mrb.forgetObjectID(&s.RBasic)
+			}
+			if s.hasGenericIV {
+				delete(mrb.genericIVs, slot|strSlabIDBit)
+			}
+			if s.bufIdx != 0 {
+				mrb.freeStrBuf(s.bufIdx, !s.frozen && s.flags&strFlagShared == 0)
+			}
+			*s = RString{}
+			mrb.gcLive--
+			mrb.strNurseryFree = append(mrb.strNurseryFree, slot)
+		} else {
+			liveStrNursery++
+		}
+	}
+
 	mrb.gcAllocSinceGC = 0
 	mrb.intr.And(^uint32(intrGC))
 
-	if mrb.promoteSurvivors(liveNursery + liveObjNursery) {
+	if mrb.promoteSurvivors(liveNursery + liveObjNursery + liveStrNursery) {
 		mrb.FullGC()
 	}
 }
@@ -1105,17 +1279,6 @@ const (
 
 func (mrb *MrbState) recycleNurseryObj(b *RBasic, start, n uint32) {
 	switch b.tt {
-	case MrbTTString:
-		if len(mrb.freeStrs) < maxNurseryFreeStrPool {
-			s := (*RString)(unsafe.Pointer(b))
-			if !s.frozen && s.flags&strFlagShared == 0 && cap(s.b) > 0 && cap(s.b) <= 512 {
-				buf := s.b[:0]
-				*s = RString{b: buf}
-			} else {
-				*s = RString{}
-			}
-			mrb.freeStrs = append(mrb.freeStrs, s)
-		}
 	case MrbTTArray:
 		if len(mrb.freeArys)+len(mrb.freeArysBare) < maxNurseryFreePool {
 			a := (*RArray)(unsafe.Pointer(b))

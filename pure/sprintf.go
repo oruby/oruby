@@ -44,18 +44,24 @@ func (mrb *MrbState) formatValues(fmtStr Value, args []Value) (Value, error) {
 
 // formatEncVal is the encoding of what format makes of fmtStr and args.
 func (mrb *MrbState) formatEncVal(fmtStr Value, args []Value) (uint32, error) {
-	acc := *fmtStr.str()
-	acc.flags &= strEncodingMask
+	fs := mrb.str(fmtStr)
+	encFlags := fs.flags & strEncodingMask
+	encSample := mrb.strBytes(fs)
 	take := func(v Value) error {
-		if v.Type() != MrbTTString || acc.flags == 0 && v.str().flags&strEncodingMask == 0 && bytesASCII(acc.b) {
-			if v.Type() == MrbTTString && !bytesASCII(v.str().b) {
-				acc.b = v.str().b
+		if v.Type() != MrbTTString {
+			return nil
+		}
+		vs := mrb.str(v)
+		vb := mrb.strBytes(vs)
+		if encFlags == 0 && vs.flags&strEncodingMask == 0 && bytesASCII(encSample) {
+			if !bytesASCII(vb) {
+				encSample = vb
 			}
 			return nil
 		}
-		return mrb.strJoinTake(&acc, v.str())
+		return mrb.strJoinTakeBytes(&encFlags, &encSample, vs.flags, vb)
 	}
-	inspects := bytes.Contains(acc.b, []byte("p"))
+	inspects := bytes.Contains(encSample, []byte("p"))
 	for _, a := range args {
 		var err error
 		if a.Type() == MrbTTHash {
@@ -71,7 +77,7 @@ func (mrb *MrbState) formatEncVal(fmtStr Value, args []Value) (uint32, error) {
 			return 0, err
 		}
 	}
-	return acc.flags, nil
+	return encFlags, nil
 }
 
 func formatString(mrb *MrbState, format string, args []Value) (string, error) {

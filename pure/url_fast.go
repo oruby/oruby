@@ -252,7 +252,7 @@ func plainStr(v Value) ([]byte, bool) {
 	if v.Type() != MrbTTString || v.str().flags&strEncodingMask != 0 {
 		return nil, false
 	}
-	return v.str().b, true
+	return v.str().bytes(), true
 }
 
 // urlCall calls a method; false (and no exception left) when it raised: the
@@ -291,7 +291,7 @@ func (u *urlHelper) read(mrb *MrbState, st *urlState, h Value) bool {
 		return false
 	}
 	if u.name.Type() == MrbTTString {
-		u.name = SymbolValue(mrb.Intern(string(u.name.str().b)))
+		u.name = SymbolValue(mrb.Intern(string(u.name.str().bytes())))
 	}
 	if !u.name.IsSym() {
 		return false
@@ -561,7 +561,7 @@ func (mrb *MrbState) urlHelperCall(h Value, args []Value) (Value, bool) {
 		return mrb.RaiseError(err), true
 	}
 	mrb.GCProtect(res)
-	same := res.Type() == MrbTTString && mrb.ClassOf(res) == mrb.stringClass && bytes.Equal(res.str().b, path)
+	same := res.Type() == MrbTTString && mrb.ClassOf(res) == mrb.stringClass && bytes.Equal(res.str().bytes(), path)
 	if same {
 		u.shapes[shape] = urlShape{true, res.str().flags & (strFlagBinary | strJapaneseMask | strFlagSingleByte)}
 	} else {

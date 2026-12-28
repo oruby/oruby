@@ -580,15 +580,14 @@ func objCopyBasic(mrb *MrbState, self Value) Value {
 	var dup Value
 	switch self.Type() {
 	case MrbTTString:
-		rs := self.str()
-		if len(rs.b) >= 256 {
-			dup = mrb.strValue(rs.b[:len(rs.b):len(rs.b)])
+		rs := mrb.str(self)
+		rb := mrb.strBytes(rs)
+		if len(rb) >= 256 {
+			dup = mrb.strValue(rb[:len(rb):len(rb)])
 			dup.str().flags |= strFlagShared | (rs.flags & strEncodingMask)
-			if !rs.frozen {
-				rs.flags |= strFlagShared
-			}
+			rs.flags |= strFlagShared
 		} else {
-			dup = mrb.StrNewBytes(rs.b)
+			dup = mrb.StrNewBytes(rb)
 		}
 	case MrbTTArray:
 		dup = mrb.AryNewFrom(self.ary().a)

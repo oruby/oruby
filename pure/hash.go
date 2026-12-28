@@ -210,9 +210,9 @@ func (mrb *MrbState) keyOfSeen(k Value, seen []*RArray, copyStr bool) (hashKey, 
 			n = uint64(s.flags & strEncodingMask)
 		}
 		if !copyStr {
-			return hashKey{tt: kt, n: n, s: strUnsafeKey(s.b)}, true
+			return hashKey{tt: kt, n: n, s: strUnsafeKey(s.bytes())}, true
 		}
-		return hashKey{tt: kt, n: n, s: string(s.b)}, true
+		return hashKey{tt: kt, n: n, s: string(s.bytes())}, true
 	case MrbTTBigInt:
 		return hashKey{tt: kt, s: k.bigint().b.String()}, true
 	case MrbTTRational:
@@ -611,7 +611,7 @@ func (h *RHash) findNum(k Value) int {
 }
 
 func (h *RHash) findStr(k Value) int {
-	b := k.str().b
+	b := k.str().bytes()
 	if h.ix != nil {
 		if i, ok := h.ix.strIdx[string(b)]; ok {
 			return int(i)
@@ -619,7 +619,7 @@ func (h *RHash) findStr(k Value) int {
 		return -1
 	}
 	for i := range h.ents {
-		if e := &h.ents[i]; e.k.Type() == MrbTTString && string(e.k.str().b) == string(b) {
+		if e := &h.ents[i]; e.k.Type() == MrbTTString && string(e.k.str().bytes()) == string(b) {
 			return i
 		}
 	}
@@ -679,7 +679,7 @@ func (h *RHash) getStrBytes(kb []byte) (Value, bool) {
 		return nilValue, false
 	}
 	for i := range h.ents {
-		if e := &h.ents[i]; e.k.Type() == MrbTTString && string(e.k.str().b) == string(kb) {
+		if e := &h.ents[i]; e.k.Type() == MrbTTString && string(e.k.str().bytes()) == string(kb) {
 			return e.v, true
 		}
 	}
@@ -846,7 +846,7 @@ func (h *RHash) addErr(mrb *MrbState, k Value) error {
 // and frozen.
 func (mrb *MrbState) hashKeyCopy(k Value) Value {
 	if k.Type() == MrbTTString && !k.basic().frozen {
-		k = mrb.StrNewBytes(k.str().b)
+		k = mrb.StrNewBytes(k.str().bytes())
 		k.basic().frozen = true
 	}
 	return k
@@ -895,7 +895,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 		k = mrb.hashKeyCopy(k)
 		i := h.push(mrb, k, v)
 		if h.ix != nil {
-			h.ix.strIdx[strUnsafeKey(k.str().b)] = int32(i)
+			h.ix.strIdx[strUnsafeKey(k.str().bytes())] = int32(i)
 		} else if len(h.ents) >= hashIndexAt {
 			h.buildIndex()
 		}
@@ -917,7 +917,7 @@ func (h *RHash) set(mrb *MrbState, k, v Value) {
 	}
 	k = mrb.hashKeyCopy(k)
 	if k.Type() == MrbTTString {
-		hk.s = strUnsafeKey(k.str().b)
+		hk.s = strUnsafeKey(k.str().bytes())
 	} else if hk.tt == MrbTTArray {
 		hk.s = strings.Clone(hk.s) // keyOfLookup's is the scratch buffer
 	}
@@ -1028,7 +1028,7 @@ func (h *RHash) buildIndex() {
 		h.ix = &hashIndex{strIdx: make(map[string]int32, n)}
 		for i, e := range h.ents {
 			if !e.k.IsUndef() {
-				h.ix.strIdx[strUnsafeKey(e.k.str().b)] = int32(i)
+				h.ix.strIdx[strUnsafeKey(e.k.str().bytes())] = int32(i)
 			}
 		}
 		return
@@ -1052,7 +1052,7 @@ func (h *RHash) delete(mrb *MrbState, k Value) (Value, bool) {
 	case h.ix != nil && h.ix.numIdx != nil:
 		delete(h.ix.numIdx, uint64(e.k))
 	case h.ix != nil && h.ix.strIdx != nil:
-		delete(h.ix.strIdx, strUnsafeKey(e.k.str().b))
+		delete(h.ix.strIdx, strUnsafeKey(e.k.str().bytes()))
 	}
 	// in a mixed index the entry stays in its chain, skipped as deleted
 	*e = hashEntry{k: undefValue}

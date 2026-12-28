@@ -373,13 +373,15 @@ func erbRawBuffer(mrb *MrbState, recv Value) (*RString, bool) {
 	if rb.classID != classIDOf(mrb.stringClass) || rb.frozen || rb.flags&strEncodingMask != 0 {
 		return nil, false
 	}
-	rawStr := raw.str()
-	rawStr.ensureUnshared()
+	rawStr := mrb.str(raw)
+	mrb.strEnsureUnshared(rawStr)
 	// room for a short capture or tag body; a page's buffer doubles
 	// (appendBytesSmart), so most output buffers, which stay small, do
 	// not each hold 4 KB
-	if len(rawStr.b) == 0 && cap(rawStr.b) < 512 {
-		rawStr.b = make([]byte, 0, 512)
+	if rawStr.bufIdx == 0 && rawStr.slen == 0 {
+		rawStr.bufIdx = mrb.allocStrBuf(make([]byte, 0, 512))
+	} else if rawStr.bufIdx != 0 && len(mrb.strBufs[rawStr.bufIdx]) == 0 && cap(mrb.strBufs[rawStr.bufIdx]) < 512 {
+		mrb.strBufs[rawStr.bufIdx] = make([]byte, 0, 512)
 	}
 	return rawStr, true
 }
@@ -413,7 +415,13 @@ func erbSpareClass(c int) int {
 // another String or Go code shares it: compiled templates hold raw across
 // calls (AotErbAppendDirect), in which it can become shared.
 func (mrb *MrbState) erbRoom(raw *RString, n int) {
-	old := raw.b
+	if raw.bufIdx == 0 {
+		need := int(raw.slen) + n
+		if need <= strInlineCap || int(raw.slen) < 2048 {
+			return
+		}
+	}
+	old := mrb.strBufs[raw.bufIdx]
 	need := len(old) + n
 	if need <= cap(old) || len(old) < 2048 {
 		return // enough, or small: append grows it
@@ -430,7 +438,7 @@ func (mrb *MrbState) erbRoom(raw *RString, n int) {
 	} else {
 		b = make([]byte, 0, c)
 	}
-	raw.b = append(b, old...)
+	mrb.strBufs[raw.bufIdx] = append(b, old...)
 	raw.flags &^= strFlagSpan | strFlagCRMask
 	if raw.flags&strFlagShared != 0 {
 		raw.flags &^= strFlagShared // the new buffer is raw's alone
@@ -444,7 +452,14 @@ func (mrb *MrbState) erbRoom(raw *RString, n int) {
 // page grows into it.
 func (mrb *MrbState) erbAppend(raw *RString, src []byte) {
 	mrb.erbRoom(raw, len(src))
-	raw.b = append(raw.b, src...)
+	if raw.bufIdx == 0 {
+		mrb.strAppendBytes(raw, src)
+		return
+	}
+	b := append(mrb.strBufs[raw.bufIdx], src...)
+	mrb.strBufs[raw.bufIdx] = b
+	raw.slen = uint32(len(b))
+	raw.flags &^= strFlagSpan | strFlagCRMask
 }
 
 // methodReturnsConstBool reports whether m's body only returns want: its
@@ -566,7 +581,7 @@ func (mrb *MrbState) erbSafeAppend(recv, arg Value) (Value, bool) {
 	if arg.Type() != MrbTTString || strOdd(arg.str()) {
 		return 0, false
 	}
-	mrb.erbAppend(raw, arg.str().b)
+	mrb.erbAppend(raw, arg.str().bytes())
 	return recv, true
 }
 
@@ -589,12 +604,11 @@ func (mrb *MrbState) erbBufAppend(recv, arg Value) (Value, bool) {
 	}
 	acid := arg.basic().classID
 	if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
-		mrb.erbAppend(raw, arg.str().b)
+		mrb.erbAppend(raw, arg.str().bytes())
 		return recv, true
 	}
 	if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
-		mrb.erbRoom(raw, len(arg.str().b))
-		appendHTMLEscaped(&raw.b, arg.str().b)
+		mrb.erbAppendHTMLEscaped(raw, arg.str().bytes())
 		return recv, true
 	}
 	return 0, false
@@ -617,13 +631,13 @@ func (mrb *MrbState) erbSafeExprAppend(recv, arg Value) (Value, bool) {
 	if arg.Type() == MrbTTString && !strOdd(arg.str()) {
 		acid := arg.basic().classID
 		if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
-			mrb.erbAppend(raw, arg.str().b)
+			mrb.erbAppend(raw, arg.str().bytes())
 			return recv, true
 		}
 		return 0, false
 	}
 	if arg.Type() == MrbTTInteger && arg&1 == 1 && ef.checkIntToS(mrb) {
-		raw.b = strconv.AppendInt(raw.b, arg.Int(), 10)
+		mrb.strAppendInt(raw, arg.Int())
 		return recv, true
 	}
 	return 0, false
@@ -659,7 +673,7 @@ func (mrb *MrbState) erbStrBlank(recv Value) (Value, bool) {
 	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || StrBinary(recv) || !ef.strEmptyOK {
 		return 0, false
 	}
-	blank, ok := isBlankBytesCheck(recv.str().b)
+	blank, ok := isBlankBytesCheck(recv.str().bytes())
 	if !ok {
 		return 0, false
 	}
@@ -737,7 +751,7 @@ func (mrb *MrbState) AotErbSafeAppendVal(self, recv, arg Value, mid MrbSym, ic *
 	ef.checkString(mrb)
 	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK && arg.Type() == MrbTTString && !strOdd(arg.str()) {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
-			mrb.erbAppend(raw, arg.str().b)
+			mrb.erbAppend(raw, arg.str().bytes())
 			return recv, nil
 		}
 	}
@@ -752,11 +766,11 @@ func (mrb *MrbState) AotErbSafeAppendLit(self, recv, lit Value, mid MrbSym, ic *
 	ef.checkString(mrb)
 	if recv.Type() == MrbTTObject && recv.basic().classID == classIDOf(ef.outBufCls) && ef.strConcatOK && lit.Type() == MrbTTString {
 		if raw, ok := erbRawBuffer(mrb, recv); ok {
-			mrb.erbAppend(raw, lit.str().b)
+			mrb.erbAppend(raw, lit.str().bytes())
 			return recv, nil
 		}
 	}
-	return mrb.AotCall1IC(self, recv, mid, mrb.StrNewBytes(lit.str().b).Freeze(), false, ic)
+	return mrb.AotCall1IC(self, recv, mid, mrb.StrNewBytes(lit.str().bytes()).Freeze(), false, ic)
 }
 
 func appendStringSmart(dst []byte, src string) []byte {
@@ -773,10 +787,30 @@ func appendStringSmart(dst []byte, src string) []byte {
 // IsFrozen reports whether the String is frozen.
 func (s *RString) IsFrozen() bool { return s.frozen }
 
-// AppendString appends a Go string directly into s.b.
+// AppendString appends a Go string directly into s.
 func (s *RString) AppendString(str string) {
-	s.ensureUnshared()
-	s.b = appendStringSmart(s.b, str)
+	if len(str) == 0 {
+		return
+	}
+	s.flags &^= strFlagSpan | strFlagCRMask
+	if s.bufIdx != 0 {
+		bufs := stateStrBufs[s.val>>52]
+		b := bufs[s.bufIdx]
+		if s.flags&strFlagShared != 0 {
+			b = cloneBytes(b)
+			s.flags &^= strFlagShared
+		}
+		b = appendStringSmart(b, str)
+		bufs[s.bufIdx] = b
+		s.slen = uint32(len(b))
+		return
+	}
+	if int(s.slen)+len(str) <= strInlineCap {
+		copy(s.inline[s.slen:], str)
+		s.slen += uint32(len(str))
+		return
+	}
+	stateMrbs[s.val>>52].strAppendString(s, str)
 }
 
 // AotErbRawBuf resolves self's @output_buffer and its underlying *RString @raw_buffer
@@ -801,10 +835,39 @@ func (mrb *MrbState) AotErbRawBuf(self Value) (*RString, Value) {
 	if !ok {
 		return nil, nilValue
 	}
-	if len(raw.b) == 0 && cap(raw.b) < 4096 {
-		raw.b = make([]byte, 0, 4096)
+	if raw.bufIdx == 0 && raw.slen == 0 {
+		raw.bufIdx = mrb.allocStrBuf(make([]byte, 0, 4096))
+	} else if raw.bufIdx != 0 && len(mrb.strBufs[raw.bufIdx]) == 0 && cap(mrb.strBufs[raw.bufIdx]) < 4096 {
+		mrb.strBufs[raw.bufIdx] = make([]byte, 0, 4096)
 	}
 	return raw, outBuf
+}
+
+func (mrb *MrbState) erbAppendHTMLEscaped(raw *RString, src []byte) {
+	if len(src) == 0 {
+		return
+	}
+	if raw.bufIdx == 0 {
+		if !bytes.ContainsAny(src, "&<>\"'") && int(raw.slen)+len(src) <= strInlineCap {
+			copy(raw.inline[raw.slen:], src)
+			raw.slen += uint32(len(src))
+			raw.flags &^= strFlagSpan | strFlagCRMask
+			return
+		}
+		b := mrb.takeStrBuf(int(raw.slen) + len(src))
+		b = append(b, raw.inline[:raw.slen]...)
+		appendHTMLEscaped(&b, src)
+		raw.bufIdx = mrb.allocStrBuf(b)
+		raw.slen = uint32(len(b))
+		raw.flags &^= strFlagSpan | strFlagCRMask
+		return
+	}
+	mrb.erbRoom(raw, len(src))
+	b := mrb.strBufs[raw.bufIdx]
+	appendHTMLEscaped(&b, src)
+	mrb.strBufs[raw.bufIdx] = b
+	raw.slen = uint32(len(b))
+	raw.flags &^= strFlagSpan | strFlagCRMask
 }
 
 // AotErbAppendDirect appends arg directly to a hoisted ERB raw buffer when safe.
@@ -821,12 +884,11 @@ func (mrb *MrbState) AotErbAppendDirect(raw *RString, arg Value) bool {
 	ef := &mrb.erbFast
 	acid := arg.basic().classID
 	if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
-		mrb.erbAppend(raw, arg.str().b)
+		mrb.erbAppend(raw, arg.str().bytes())
 		return true
 	}
 	if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
-		mrb.erbRoom(raw, len(arg.str().b))
-		appendHTMLEscaped(&raw.b, arg.str().b)
+		mrb.erbAppendHTMLEscaped(raw, arg.str().bytes())
 		return true
 	}
 	return false
@@ -845,12 +907,11 @@ func (mrb *MrbState) AotErbAppendVal(self, recv, arg Value, ic *AotIC) (Value, e
 			if arg.Type() == MrbTTString && !strOdd(arg.str()) {
 				acid := arg.basic().classID
 				if acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg) {
-					mrb.erbAppend(raw, arg.str().b)
+					mrb.erbAppend(raw, arg.str().bytes())
 					return recv, nil
 				}
 				if acid == classIDOf(mrb.stringClass) && ef.strToSOK && ef.strHtmlSafeNOK && ef.checkErbUtil(mrb) {
-					mrb.erbRoom(raw, len(arg.str().b))
-					appendHTMLEscaped(&raw.b, arg.str().b)
+					mrb.erbAppendHTMLEscaped(raw, arg.str().bytes())
 					return recv, nil
 				}
 			}
@@ -872,11 +933,11 @@ func (mrb *MrbState) AotErbSafeExprAppendVal(self, recv, arg Value, ic *AotIC) (
 			if arg.Type() == MrbTTString && !strOdd(arg.str()) {
 				acid := arg.basic().classID
 				if (acid == classIDOf(mrb.stringClass) && ef.strToSOK) || (acid == classIDOf(ef.safeBufCls) && ef.safeBufIsSafe(mrb, arg)) {
-					mrb.erbAppend(raw, arg.str().b)
+					mrb.erbAppend(raw, arg.str().bytes())
 					return recv, nil
 				}
 			} else if arg.Type() == MrbTTInteger && arg&1 == 1 && ef.checkIntToS(mrb) {
-				raw.b = strconv.AppendInt(raw.b, arg.Int(), 10)
+				mrb.strAppendInt(raw, arg.Int())
 				return recv, nil
 			}
 		}
@@ -934,7 +995,7 @@ func (mrb *MrbState) erbRackHeadersGet(recv, key Value) (Value, bool) {
 	if key.Type() != MrbTTString || key.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
-	kb := key.str().b
+	kb := key.str().bytes()
 	if isLowerASCIIBytes(kb) {
 		if v, found := h.get(mrb, key); found {
 			return v, true
@@ -1038,7 +1099,7 @@ func (mrb *MrbState) erbRackHeadersSet(recv, key, val Value) (Value, bool) {
 	if key.Type() != MrbTTString || key.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
-	kb := key.str().b
+	kb := key.str().bytes()
 	for _, c := range kb {
 		if c >= 0x80 {
 			return 0, false
@@ -1067,7 +1128,7 @@ func (mrb *MrbState) erbRackHeadersDowncaseKey(recv, key Value) (Value, bool) {
 	if key.Type() != MrbTTString || key.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
-	kb := key.str().b
+	kb := key.str().bytes()
 	for _, c := range kb {
 		if c >= 0x80 {
 			return 0, false
@@ -1090,7 +1151,7 @@ func (mrb *MrbState) erbStrPresent(recv Value) (Value, bool) {
 	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || StrBinary(recv) {
 		return 0, false
 	}
-	blank, ok := isBlankBytesCheck(recv.str().b)
+	blank, ok := isBlankBytesCheck(recv.str().bytes())
 	if !ok {
 		return 0, false
 	}
@@ -1106,17 +1167,21 @@ func (mrb *MrbState) erbStrHtmlSafe(recv Value) (Value, bool) {
 	// the SafeBuffer shares the String's bytes until either is written
 	// (strFlagShared, as String#initialize_copy): the receiver is most often
 	// a fresh interpolation that is dropped right after
-	rs := recv.str()
-	sv := mrb.StrNewBytes(nil)
-	sb := sv.str()
-	sb.b = rs.b[:len(rs.b):len(rs.b)]
-	sb.flags |= strFlagShared
-	if !recv.basic().frozen {
+	rs := mrb.str(recv)
+	sb := mrb.allocStr()
+	if rs.bufIdx == 0 {
+		copy(sb.inline[:], rs.inline[:rs.slen])
+		sb.slen = rs.slen
+	} else {
+		rb := mrb.strBufs[rs.bufIdx]
+		sb.bufIdx = mrb.allocStrBuf(rb[:len(rb):len(rb)])
+		sb.slen = uint32(len(rb))
+		sb.flags |= strFlagShared
 		rs.flags |= strFlagShared
 	}
 	sb.setClass(ef.safeBufCls)
 	sb.flags |= rs.flags & strEncodingMask
-	return sv, true
+	return sb.val, true
 }
 
 func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
@@ -1133,7 +1198,7 @@ func (mrb *MrbState) erbUnwrappedEscape(arg Value) (Value, bool) {
 	if acid != classIDOf(mrb.stringClass) || !ef.strToSOK || !ef.strHtmlSafeNOK {
 		return 0, false
 	}
-	src := arg.str().b
+	src := arg.str().bytes()
 	var out []byte
 	appendHTMLEscaped(&out, src)
 	if len(out) == len(src) {
@@ -1148,7 +1213,7 @@ func (mrb *MrbState) erbXmlNameEscape(arg Value) (Value, bool) {
 	if arg.Type() != MrbTTString || arg.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
-	for _, c := range arg.str().b {
+	for _, c := range arg.str().bytes() {
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' || c == '.' {
 			continue
 		}
@@ -1229,7 +1294,7 @@ func (mrb *MrbState) erbContentTagString(name, content, options, escapeVal Value
 		switch content.Type() {
 		case MrbTTString:
 			ccls := mrb.basicClass(content.basic())
-			src := content.str().b
+			src := content.str().bytes()
 			if strOdd(content.str()) {
 				return 0, false
 			}
@@ -1332,7 +1397,7 @@ func (mrb *MrbState) erbXorByteStrings(s1, s2 Value) (Value, bool) {
 		s1.basic().classID != classIDOf(mrb.stringClass) || s2.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
-	b1, b2 := s1.str().b, s2.str().b
+	b1, b2 := s1.str().bytes(), s2.str().bytes()
 	if len(b1) > len(b2) {
 		return 0, false
 	}
@@ -1364,7 +1429,7 @@ func (e *erbFastState) i18nDefaultSepDot(mrb *MrbState) bool {
 		return false
 	}
 	if v, ok := e.i18nConfigCls.iv.get(e.symCVarDefaultSeparator); ok && !v.IsNil() {
-		if v.Type() != MrbTTString || string(v.str().b) != "." {
+		if v.Type() != MrbTTString || string(v.str().bytes()) != "." {
 			return false
 		}
 	}
@@ -1460,7 +1525,7 @@ func erbAppendNormalizedKey(mrb *MrbState, dst []Value, key Value, sep string) (
 	if key.IsSym() {
 		s = mrb.Name(key.Sym())
 	} else if key.Type() == MrbTTString && key.basic().classID == classIDOf(mrb.stringClass) {
-		s = string(key.str().b)
+		s = string(key.str().bytes())
 	} else {
 		return nil, false
 	}
@@ -1494,16 +1559,16 @@ func erbAppendNormalizedKey(mrb *MrbState, dst []Value, key Value, sep string) (
 }
 
 func (mrb *MrbState) erbI18nNormalizeKey(key, sepVal Value) (Value, bool) {
-	if sepVal.Type() != MrbTTString || sepVal.basic().classID != classIDOf(mrb.stringClass) || len(sepVal.str().b) == 0 {
+	if sepVal.Type() != MrbTTString || sepVal.basic().classID != classIDOf(mrb.stringClass) || len(sepVal.str().bytes()) == 0 {
 		return 0, false
 	}
 	var ck i18nNormKey
 	cacheable := false
 	switch {
 	case key.IsSym():
-		ck, cacheable = i18nNormKey{sep: string(sepVal.str().b), sym: key.Sym()}, true
+		ck, cacheable = i18nNormKey{sep: string(sepVal.str().bytes()), sym: key.Sym()}, true
 	case key.Type() == MrbTTString && key.basic().classID == classIDOf(mrb.stringClass):
-		ck, cacheable = i18nNormKey{sep: string(sepVal.str().b), str: string(key.str().b), isStr: true}, true
+		ck, cacheable = i18nNormKey{sep: string(sepVal.str().bytes()), str: string(key.str().bytes()), isStr: true}, true
 	}
 	ef := &mrb.erbFast
 	if cacheable {
@@ -1511,7 +1576,7 @@ func (mrb *MrbState) erbI18nNormalizeKey(key, sepVal Value) (Value, bool) {
 			return v, true
 		}
 	}
-	sep := string(sepVal.str().b)
+	sep := string(sepVal.str().bytes())
 	var buf [8]Value
 	out, ok := erbAppendNormalizedKey(mrb, buf[:0], key, sep)
 	if !ok {
@@ -1550,10 +1615,10 @@ func (mrb *MrbState) erbI18nNormalizeKeys(args []Value) (Value, bool) {
 	sep := "."
 	if len(args) == 4 && !args[3].IsNil() {
 		sv := args[3]
-		if sv.Type() != MrbTTString || sv.basic().classID != classIDOf(mrb.stringClass) || len(sv.str().b) == 0 {
+		if sv.Type() != MrbTTString || sv.basic().classID != classIDOf(mrb.stringClass) || len(sv.str().bytes()) == 0 {
 			return 0, false
 		}
-		sep = string(sv.str().b)
+		sep = string(sv.str().bytes())
 	} else if !ef.i18nDefaultSepDot(mrb) {
 		return 0, false
 	}
@@ -1604,10 +1669,10 @@ func (mrb *MrbState) erbI18nSimpleLookup(recv Value, args []Value) (Value, bool)
 			return 0, false
 		}
 		if sv, found := opts.hash().get(mrb, SymbolValue(ef.symSeparator)); found && !sv.IsNil() {
-			if sv.Type() != MrbTTString || sv.basic().classID != classIDOf(mrb.stringClass) || len(sv.str().b) == 0 {
+			if sv.Type() != MrbTTString || sv.basic().classID != classIDOf(mrb.stringClass) || len(sv.str().bytes()) == 0 {
 				return 0, false
 			}
-			sep = string(sv.str().b)
+			sep = string(sv.str().bytes())
 			hasSep = true
 		}
 	}
@@ -1709,7 +1774,7 @@ func (mrb *MrbState) erbI18nBackendTranslate(recv Value, args []Value) (Value, b
 			return 0, false
 		}
 	} else if locale.Type() == MrbTTString && locale.basic().classID == classIDOf(mrb.stringClass) {
-		if len(locale.str().b) == 0 {
+		if len(locale.str().bytes()) == 0 {
 			return 0, false
 		}
 	} else {
@@ -1720,7 +1785,7 @@ func (mrb *MrbState) erbI18nBackendTranslate(recv Value, args []Value) (Value, b
 			return 0, false
 		}
 	} else if key.Type() == MrbTTString && key.basic().classID == classIDOf(mrb.stringClass) {
-		if len(key.str().b) == 0 {
+		if len(key.str().bytes()) == 0 {
 			return 0, false
 		}
 	} else {
@@ -1757,7 +1822,7 @@ func (mrb *MrbState) erbI18nBackendTranslate(recv Value, args []Value) (Value, b
 	if !ok || entry.IsNil() || entry.Type() != MrbTTString || entry.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
-	sb := entry.str().b
+	sb := entry.str().bytes()
 	if bytes.Contains(sb, []byte("%{")) {
 		return 0, false
 	}
@@ -1811,7 +1876,7 @@ func (mrb *MrbState) erbHashSymbolizeKeys(recv Value) (Value, bool) {
 		if e.k.IsSym() {
 			nk = e.k
 		} else if e.k.Type() == MrbTTString && e.k.basic().classID == classIDOf(mrb.stringClass) {
-			nk = SymbolValue(mrb.Intern(string(e.k.str().b)))
+			nk = SymbolValue(mrb.Intern(string(e.k.str().bytes())))
 		} else {
 			return 0, false
 		}
@@ -1835,7 +1900,7 @@ func (mrb *MrbState) erbParseContentType(ct Value) (Value, bool) {
 	if ct.Type() != MrbTTString || ct.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
-	b := ct.str().b
+	b := ct.str().bytes()
 	if len(b) == 0 {
 		return 0, false
 	}
@@ -1930,7 +1995,7 @@ func (mrb *MrbState) erbCamelize(term, upper Value) (Value, bool) {
 	if term.IsSym() {
 		src = []byte(mrb.Name(term.Sym()))
 	} else if term.Type() == MrbTTString && term.basic().classID == classIDOf(mrb.stringClass) {
-		src = term.str().b
+		src = term.str().bytes()
 	} else {
 		return 0, false
 	}
@@ -1947,7 +2012,7 @@ func (mrb *MrbState) erbCamelize(term, upper Value) (Value, bool) {
 				if av.Type() != MrbTTString {
 					return false
 				}
-				out = append(out, av.str().b...)
+				out = append(out, av.str().bytes()...)
 				return true
 			}
 		}

@@ -79,7 +79,7 @@ func (mrb *MrbState) aryExtremeFast(elems []Value, wantMin bool) (Value, bool) {
 			if si.flags&strEncodingMask != firstEnc {
 				return nilValue, false
 			}
-			cmp := bytes.Compare(si.b, bestStr.b)
+			cmp := bytes.Compare(si.bytes(), bestStr.bytes())
 			if (wantMin && cmp < 0) || (!wantMin && cmp > 0) {
 				bestVal = ei
 				bestStr = si

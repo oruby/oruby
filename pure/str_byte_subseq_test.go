@@ -24,12 +24,12 @@ func TestStrByteSubseq(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(mid.str().b) != 1 || mid.str().b[0] != 0xc3 {
-		t.Fatalf("got bytes %x, want c3", mid.str().b)
+	if len(mid.str().bytes()) != 1 || mid.str().bytes()[0] != 0xc3 {
+		t.Fatalf("got bytes %x, want c3", mid.str().bytes())
 	}
 
 	// Empty slices
-	empty, err := mrb.StrByteSubseq(s, len(s.str().b), 0)
+	empty, err := mrb.StrByteSubseq(s, len(s.str().bytes()), 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

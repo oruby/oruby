@@ -130,13 +130,18 @@ func TestFullGCCompactsTrailingObjs(t *testing.T) {
 
 	ai := mrb.GCArenaSave()
 	for i := 0; i < 5000; i++ {
+		_ = mrb.AryNew()
 		_ = mrb.StrNew("temp")
 	}
 	beforeLen := len(mrb.objs)
+	beforeStrLen := mrb.strLen
 	mrb.GCArenaRestore(ai)
 	mrb.FullGC()
 	if len(mrb.objs) >= beforeLen {
 		t.Fatalf("expected mrb.objs to compact after FullGC: before=%d after=%d", beforeLen, len(mrb.objs))
+	}
+	if mrb.strLen >= beforeStrLen {
+		t.Fatalf("expected mrb.strLen to compact after FullGC: before=%d after=%d", beforeStrLen, mrb.strLen)
 	}
 	// Verify subsequent allocations and GC work cleanly after compaction.
 	s := mrb.StrNew("after")
@@ -183,17 +188,19 @@ func TestFullGCRecyclesAndGCStartDrops(t *testing.T) {
 	cls := mrb.DefineClass("Obj2PoolTest", mrb.ObjectClass())
 	ai := mrb.GCArenaSave()
 	for i := 0; i < 16; i++ {
-		_ = mrb.StrNew("recycled")
+		_ = mrb.StrNew("recycled-string-longer-than-32-bytes!!")
 		_ = mrb.HashNew()
 		_ = mrb.newObject(cls, 2)
 	}
 	sentinel := mrb.newObject(cls, 2)
+	strSentinel := mrb.StrNew("live-sentinel-string")
 	mrb.GCRegister(sentinel)
+	mrb.GCRegister(strSentinel)
 	mrb.GCArenaRestore(ai)
 	mrb.FullGC()
 
-	if len(mrb.freeStrs) < 16 {
-		t.Fatalf("expected freeStrs >= 16 after FullGC, got %d", len(mrb.freeStrs))
+	if len(mrb.freeStrBufs) < 16 {
+		t.Fatalf("expected freeStrBufs >= 16 after FullGC, got %d", len(mrb.freeStrBufs))
 	}
 	if len(mrb.freeHashes) < 16 {
 		t.Fatalf("expected freeHashes >= 16 after FullGC, got %d", len(mrb.freeHashes))
@@ -201,15 +208,19 @@ func TestFullGCRecyclesAndGCStartDrops(t *testing.T) {
 	if len(mrb.objFree) < 16 {
 		t.Fatalf("expected objFree >= 16 after FullGC, got %d", len(mrb.objFree))
 	}
+	if len(mrb.strFree) < 16 {
+		t.Fatalf("expected strFree >= 16 after FullGC, got %d", len(mrb.strFree))
+	}
 	mrb.GCUnregister(sentinel)
+	mrb.GCUnregister(strSentinel)
 
 	bin := compile(t, `GC.start`, false)
 	if _, err := mrb.LoadIrepBytes(bin); err != nil {
 		t.Fatalf("GC.start failed: %v", err)
 	}
-	if len(mrb.freeStrs) != 0 || len(mrb.freeHashes) != 0 {
-		t.Fatalf("expected GC.start to drop free pools, got strs=%d hashes=%d",
-			len(mrb.freeStrs), len(mrb.freeHashes))
+	if len(mrb.freeStrBufs) != 0 || len(mrb.freeHashes) != 0 {
+		t.Fatalf("expected GC.start to drop free pools, got strBufs=%d hashes=%d",
+			len(mrb.freeStrBufs), len(mrb.freeHashes))
 	}
 }
 
@@ -313,5 +324,116 @@ out
 	}
 	if got := len(v.Array()); got != 6 {
 		t.Fatalf("len(out) = %d, want 6", got)
+	}
+}
+
+func TestRStringSlabNoScanAndLayout(t *testing.T) {
+	if sz := unsafe.Sizeof(RString{}); sz != 64 {
+		t.Fatalf("sizeof(RString) = %d, want 64", sz)
+	}
+	var checkNoPtr func(rt reflect.Type, path string)
+	checkNoPtr = func(rt reflect.Type, path string) {
+		switch rt.Kind() {
+		case reflect.Ptr, reflect.UnsafePointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Interface, reflect.Chan, reflect.String:
+			t.Fatalf("RString contains Go pointer at %s (%v)", path, rt)
+		case reflect.Array:
+			checkNoPtr(rt.Elem(), path+"[]")
+		case reflect.Struct:
+			for i := 0; i < rt.NumField(); i++ {
+				f := rt.Field(i)
+				checkNoPtr(f.Type, path+"."+f.Name)
+			}
+		}
+	}
+	checkNoPtr(reflect.TypeOf(RString{}), "RString")
+
+	mrb := Open()
+	defer mrb.Close()
+
+	// SSO (0..32), overflow (33+), shrink back to inline.
+	sEmpty := mrb.StrNew("")
+	if sEmpty.str().bufIdx != 0 || sEmpty.Len() != 0 {
+		t.Fatalf("empty string should be inline")
+	}
+	s32 := mrb.StrNew("0123456789abcdef0123456789abcdef")
+	if s32.str().bufIdx != 0 || s32.Len() != 32 {
+		t.Fatalf("32-byte string should be inline, got bufIdx=%d len=%d", s32.str().bufIdx, s32.Len())
+	}
+	mrb.StrCatCstr(s32, "!")
+	if s32.str().bufIdx == 0 || s32.Len() != 33 || s32.String() != "0123456789abcdef0123456789abcdef!" {
+		t.Fatalf("33-byte string should overflow, got bufIdx=%d len=%d val=%q", s32.str().bufIdx, s32.Len(), s32.String())
+	}
+	mrb.strSetCopy(mrb.str(s32), []byte("short"))
+	if s32.str().bufIdx != 0 || s32.String() != "short" {
+		t.Fatalf("shrunk string should return inline, got bufIdx=%d val=%q", s32.str().bufIdx, s32.String())
+	}
+
+	// StrSnapshot immutability for inline & overflow, even after GC & slot reuse.
+	ai := mrb.GCArenaSave()
+	inlineSrc := mrb.StrNew("inline-snapshot")
+	snapInline, ok := StrSnapshot(inlineSrc)
+	if !ok || snapInline != "inline-snapshot" {
+		t.Fatalf("StrSnapshot inline failed: %q %v", snapInline, ok)
+	}
+	mrb.strSetCopyString(mrb.str(inlineSrc), "mutated-inline!")
+	mrb.GCArenaRestore(ai)
+	mrb.FullGC()
+	for i := 0; i < 64; i++ {
+		_ = mrb.StrNew("overwrite-slab-slot-contents!!!!")
+	}
+	if snapInline != "inline-snapshot" {
+		t.Fatalf("inline snapshot corrupted: %q", snapInline)
+	}
+
+	ai = mrb.GCArenaSave()
+	overSrc := mrb.StrNew("overflow-snapshot-payload-longer-than-32-bytes!!")
+	snapOver, ok := StrSnapshot(overSrc)
+	if !ok || snapOver != "overflow-snapshot-payload-longer-than-32-bytes!!" {
+		t.Fatalf("StrSnapshot overflow failed: %q %v", snapOver, ok)
+	}
+	mrb.strSetCopyString(mrb.str(overSrc), "mutated-overflow-payload-longer-than-32-bytes!!!")
+	mrb.GCArenaRestore(ai)
+	mrb.FullGC()
+	for i := 0; i < 64; i++ {
+		_ = mrb.StrNew("overwrite-overflow-buffer-longer-than-32-bytes!!")
+	}
+	if snapOver != "overflow-snapshot-payload-longer-than-32-bytes!!" {
+		t.Fatalf("overflow snapshot corrupted: %q", snapOver)
+	}
+
+	// COW StrByteSubseq (>= 256B), weakFstrings, WeakMap, generic IV on old String across MinorGC, subclass.
+	mrb.BeginNursery()
+	bin := compile(t, `
+class MyStr < String; end
+long = "a" * 300 + "tail"
+sub = long.byteslice(1, 299)
+long.setbyte(1, "X".ord)
+raise "cow broken" unless sub.getbyte(0) == "a".ord && long.getbyte(1) == "X".ord
+
+wm = ObjectSpace::WeakMap.new
+wk = +"weak-key-str"
+wv = +"weak-val-str"
+wm[wk] = wv
+GC.start
+raise "weakmap lost live" unless wm[wk] == "weak-val-str"
+
+old_s = +"old-string-with-iv"
+old_s.instance_variable_set(:@tag, "init")
+GC.start
+10.times { |i| -"dyn_weak_#{i}" }
+old_s.instance_variable_set(:@tag, +"nursery-#{123}")
+GC.start
+raise "old str iv lost" unless old_s.instance_variable_get(:@tag) == "nursery-123"
+
+ms = MyStr.new("hello")
+raise "subclass broken" unless ms.is_a?(MyStr) && ms.upcase == "HELLO"
+ms
+`, false)
+	v, err := mrb.LoadIrepBytes(bin)
+	if err != nil {
+		t.Fatalf("RString slab Ruby test failed: %v", err)
+	}
+	if v.String() != "hello" {
+		t.Fatalf("got %q, want %q", v.String(), "hello")
 	}
 }

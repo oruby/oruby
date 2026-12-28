@@ -64,7 +64,7 @@ func (mrb *MrbState) initWarning() {
 				return nilValue
 			}
 		}
-		mrb.writeErr(msg.str().b)
+		mrb.writeErr(msg.str().bytes())
 		return nilValue
 	}
 	mrb.DefineMethodV(w, "warn", warn, ArgsAny())

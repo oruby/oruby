@@ -5,12 +5,19 @@ package pure
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
 )
 
 const (
+	strInlineCap = 32
+	strSlabShift = 10
+	strSlabSize  = 1 << strSlabShift // 1024
+	strSlabMask  = strSlabSize - 1
+	strSlabIDBit = uint32(1) << 30 // disjoint from objSlabIDBit = 1<<31
+
 	strFlagBinary  = 16
 	strFlagShared  = 32
 	strFlagSpan    = 1 << 20 // mrb.strSpans knows its characters
@@ -55,16 +62,17 @@ func (mrb *MrbState) StrCoderange(v Value) int {
 			return StrBroken
 		}
 	}
+	b := s.bytes()
 	if s.flags&strEncodingMask != 0 {
 		if s.flags&strFlagUSASCII != 0 {
-			if bytesASCII(s.b) {
+			if bytesASCII(b) {
 				s.flags |= strCRASCII
 				return StrASCII
 			}
 			s.flags |= strCRBroken
 			return StrBroken
 		}
-		if s.flags&strJapaneseMask != 0 && !japaneseValid(s.b, s.flags) {
+		if s.flags&strJapaneseMask != 0 && !japaneseValid(b, s.flags) {
 			s.flags |= strCRBroken
 			return StrBroken
 		}
@@ -72,10 +80,10 @@ func (mrb *MrbState) StrCoderange(v Value) int {
 		return StrBytes
 	}
 	switch {
-	case bytesASCII(s.b):
+	case bytesASCII(b):
 		s.flags |= strCRASCII
 		return StrASCII
-	case utf8.Valid(s.b):
+	case utf8.Valid(b):
 		s.flags |= strCRValid
 		return StrValid
 	}
@@ -83,26 +91,438 @@ func (mrb *MrbState) StrCoderange(v Value) int {
 	return StrBroken
 }
 
-// RString is a String: mutable bytes plus flags (struct RString). Encoding
-// is UTF-8 unless the binary flag is set.
+// RString is a String: mutable bytes plus flags, stored in mrb.strSlabs.
+// Exactly 64 bytes with zero Go pointers so Go places every slab in a
+// noscan span (0 bytes scanned by Go GC).
+// When bufIdx == 0, bytes are inline[:slen] (<= 32 bytes, 0 Go allocs).
+// When bufIdx > 0, bytes are mrb.strBufs[bufIdx] (len == slen).
 type RString struct {
 	RBasic
-	b []byte
+	slen   uint32
+	bufIdx uint32
+	inline [strInlineCap]byte
 }
 
 func (s *RString) Value() Value { return objValue(&s.RBasic) }
 
+func (s *RString) len() int { return int(s.slen) }
+
+func (s *RString) bytes() []byte {
+	if s.bufIdx == 0 {
+		return s.inline[:s.slen:s.slen]
+	}
+	return stateStrBufs[s.val>>52][s.bufIdx]
+}
+
+func (s *RString) cap() int {
+	if s.bufIdx == 0 {
+		return strInlineCap
+	}
+	return cap(stateStrBufs[s.val>>52][s.bufIdx])
+}
+
+func (mrb *MrbState) strAt(id uint32) *RString {
+	slot := id &^ strSlabIDBit
+	return &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+}
+
+func (mrb *MrbState) strBytes(s *RString) []byte {
+	if s.bufIdx == 0 {
+		return s.inline[:s.slen:s.slen]
+	}
+	return mrb.strBufs[s.bufIdx]
+}
+
+func (mrb *MrbState) allocStrBuf(b []byte) uint32 {
+	var idx uint32
+	if n := len(mrb.strBufFree); n > 0 {
+		idx = mrb.strBufFree[n-1]
+		mrb.strBufFree = mrb.strBufFree[:n-1]
+		mrb.strBufs[idx] = b
+		return idx
+	}
+	idx = uint32(len(mrb.strBufs))
+	mrb.strBufs = append(mrb.strBufs, b)
+	stateStrBufs[mrb.stateID] = mrb.strBufs
+	return idx
+}
+
+func (mrb *MrbState) freeStrBuf(idx uint32, canReuse bool) {
+	if idx == 0 || int(idx) >= len(mrb.strBufs) {
+		return
+	}
+	if canReuse {
+		buf := mrb.strBufs[idx]
+		if cap(buf) > 0 && cap(buf) <= 512 && len(mrb.freeStrBufs) < maxNurseryFreeStrPool {
+			mrb.freeStrBufs = append(mrb.freeStrBufs, buf[:0])
+		}
+	}
+	mrb.strBufs[idx] = nil
+	mrb.strBufFree = append(mrb.strBufFree, idx)
+}
+
+func (mrb *MrbState) takeStrBuf(need int) []byte {
+	if need <= 512 && len(mrb.freeStrBufs) > 0 {
+		n := len(mrb.freeStrBufs) - 1
+		buf := mrb.freeStrBufs[n]
+		mrb.freeStrBufs[n] = nil
+		mrb.freeStrBufs = mrb.freeStrBufs[:n]
+		if cap(buf) >= need {
+			return buf[:0]
+		}
+	}
+	if need < 64 {
+		need = 64
+	}
+	return make([]byte, 0, need)
+}
+
+func (mrb *MrbState) allocStrWithClass(classID uint32) *RString {
+	if allocStatEnabled {
+		mrb.allocStatNote(MrbTTString)
+	}
+	var slot uint32
+	if mrb.nurseryStart == 0 {
+		if n := len(mrb.strFree); n > 0 {
+			slot = mrb.strFree[n-1]
+			mrb.strFree = mrb.strFree[:n-1]
+		} else {
+			slot = mrb.strLen
+			mrb.strLen++
+			if int(slot>>strSlabShift) >= len(mrb.strSlabs) {
+				mrb.strSlabs = append(mrb.strSlabs, new([strSlabSize]RString))
+				stateStrSlabs[mrb.stateID] = mrb.strSlabs
+			}
+		}
+	} else if fn := len(mrb.strNurseryFree); fn > 0 {
+		slot = mrb.strNurseryFree[fn-1]
+		mrb.strNurseryFree = mrb.strNurseryFree[:fn-1]
+	} else {
+		slot = mrb.strLen
+		mrb.strLen++
+		if int(slot>>strSlabShift) >= len(mrb.strSlabs) {
+			mrb.strSlabs = append(mrb.strSlabs, new([strSlabSize]RString))
+			stateStrSlabs[mrb.stateID] = mrb.strSlabs
+		}
+	}
+	id := slot | strSlabIDBit
+	s := &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+	v := makeObjValue(mrb.stateID, MrbTTString, id)
+	s.tt = MrbTTString
+	s.classID = classID
+	s.val = v
+	mrb.gcArena = append(mrb.gcArena, id)
+	mrb.gcLive++
+	mrb.gcAllocSinceGC++
+	if mrb.gcAllocSinceGC == mrb.gcThreshold && !mrb.gcDisabled {
+		mrb.intr.Or(intrGC)
+	}
+	return s
+}
+
+func (mrb *MrbState) allocStr() *RString {
+	return mrb.allocStrWithClass(mrb.strClassID)
+}
+
+func (mrb *MrbState) strEnsureUnshared(s *RString) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	if s.bufIdx != 0 && s.flags&strFlagShared != 0 {
+		old := mrb.strBufs[s.bufIdx]
+		nb := mrb.takeStrBuf(len(old))
+		nb = append(nb, old...)
+		mrb.strBufs[s.bufIdx] = nb
+		s.flags &^= strFlagShared
+	}
+}
+
+func (mrb *MrbState) strMutableBytes(s *RString) []byte {
+	mrb.strEnsureUnshared(s)
+	if s.bufIdx == 0 {
+		return s.inline[:s.slen:s.slen]
+	}
+	return mrb.strBufs[s.bufIdx]
+}
+
+func (mrb *MrbState) strSetOwned(s *RString, b []byte) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	wasShared := s.flags&strFlagShared != 0
+	s.flags &^= strFlagShared
+	if len(b) <= strInlineCap {
+		copy(s.inline[:], b)
+		s.slen = uint32(len(b))
+		if s.bufIdx != 0 {
+			mrb.freeStrBuf(s.bufIdx, !s.frozen && !wasShared)
+			s.bufIdx = 0
+		}
+		return
+	}
+	if s.bufIdx == 0 {
+		s.bufIdx = mrb.allocStrBuf(b)
+	} else {
+		mrb.strBufs[s.bufIdx] = b
+	}
+	s.slen = uint32(len(b))
+}
+
+func (mrb *MrbState) strSetCopy(s *RString, src []byte) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	wasShared := s.flags&strFlagShared != 0
+	s.flags &^= strFlagShared
+	if len(src) <= strInlineCap {
+		copy(s.inline[:], src)
+		s.slen = uint32(len(src))
+		if s.bufIdx != 0 {
+			mrb.freeStrBuf(s.bufIdx, !s.frozen && !wasShared)
+			s.bufIdx = 0
+		}
+		return
+	}
+	if s.bufIdx == 0 {
+		nb := append(mrb.takeStrBuf(len(src)), src...)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
+		return
+	}
+	cur := mrb.strBufs[s.bufIdx]
+	if wasShared || (len(cur) > 0 && len(src) > 0 && &cur[0] == &src[0]) {
+		nb := append(mrb.takeStrBuf(len(src)), src...)
+		mrb.strBufs[s.bufIdx] = nb
+		s.slen = uint32(len(nb))
+		return
+	}
+	if cap(cur) >= len(src) {
+		n := copy(cur[:cap(cur)], src)
+		mrb.strBufs[s.bufIdx] = cur[:n]
+	} else {
+		nb := append(mrb.takeStrBuf(len(src)), src...)
+		mrb.strBufs[s.bufIdx] = nb
+	}
+	s.slen = uint32(len(src))
+}
+
+func (mrb *MrbState) strSetCopyString(s *RString, src string) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	wasShared := s.flags&strFlagShared != 0
+	s.flags &^= strFlagShared
+	if len(src) <= strInlineCap {
+		copy(s.inline[:], src)
+		s.slen = uint32(len(src))
+		if s.bufIdx != 0 {
+			mrb.freeStrBuf(s.bufIdx, !s.frozen && !wasShared)
+			s.bufIdx = 0
+		}
+		return
+	}
+	if s.bufIdx == 0 {
+		nb := append(mrb.takeStrBuf(len(src)), src...)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
+		return
+	}
+	cur := mrb.strBufs[s.bufIdx]
+	if wasShared || cap(cur) < len(src) {
+		nb := append(mrb.takeStrBuf(len(src)), src...)
+		mrb.strBufs[s.bufIdx] = nb
+	} else {
+		n := copy(cur[:cap(cur)], src)
+		mrb.strBufs[s.bufIdx] = cur[:n]
+	}
+	s.slen = uint32(len(src))
+}
+
+func (mrb *MrbState) strClear(s *RString) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	s.slen = 0
+	if s.bufIdx != 0 {
+		if s.flags&strFlagShared != 0 {
+			s.flags &^= strFlagShared
+			mrb.freeStrBuf(s.bufIdx, false)
+			s.bufIdx = 0
+		} else {
+			mrb.strBufs[s.bufIdx] = mrb.strBufs[s.bufIdx][:0]
+		}
+	}
+}
+
+func (mrb *MrbState) strAppendBytes(s *RString, add []byte) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	if len(add) == 0 {
+		return
+	}
+	if s.bufIdx == 0 {
+		n := int(s.slen)
+		if n+len(add) <= strInlineCap {
+			copy(s.inline[n:], add)
+			s.slen = uint32(n + len(add))
+			return
+		}
+		nb := mrb.takeStrBuf(n + len(add))
+		nb = append(nb, s.inline[:n]...)
+		nb = append(nb, add...)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
+		return
+	}
+	mrb.strEnsureUnshared(s)
+	b := append(mrb.strBufs[s.bufIdx], add...)
+	mrb.strBufs[s.bufIdx] = b
+	s.slen = uint32(len(b))
+}
+
+func (mrb *MrbState) strAppendBytesSmart(s *RString, add []byte) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	if len(add) == 0 {
+		return
+	}
+	if s.bufIdx == 0 {
+		n := int(s.slen)
+		if n+len(add) <= strInlineCap {
+			copy(s.inline[n:], add)
+			s.slen = uint32(n + len(add))
+			return
+		}
+		nb := mrb.takeStrBuf(n + len(add))
+		nb = append(nb, s.inline[:n]...)
+		nb = append(nb, add...)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
+		return
+	}
+	mrb.strEnsureUnshared(s)
+	b := appendBytesSmart(mrb.strBufs[s.bufIdx], add)
+	mrb.strBufs[s.bufIdx] = b
+	s.slen = uint32(len(b))
+}
+
+func (mrb *MrbState) strAppendString(s *RString, add string) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	if len(add) == 0 {
+		return
+	}
+	if s.bufIdx == 0 {
+		n := int(s.slen)
+		if n+len(add) <= strInlineCap {
+			copy(s.inline[n:], add)
+			s.slen = uint32(n + len(add))
+			return
+		}
+		nb := mrb.takeStrBuf(n + len(add))
+		nb = append(nb, s.inline[:n]...)
+		nb = append(nb, add...)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
+		return
+	}
+	mrb.strEnsureUnshared(s)
+	b := append(mrb.strBufs[s.bufIdx], add...)
+	mrb.strBufs[s.bufIdx] = b
+	s.slen = uint32(len(b))
+}
+
+func (mrb *MrbState) strAppendByte(s *RString, c byte) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	if s.bufIdx == 0 {
+		n := int(s.slen)
+		if n < strInlineCap {
+			s.inline[n] = c
+			s.slen = uint32(n + 1)
+			return
+		}
+		nb := mrb.takeStrBuf(n + 1)
+		nb = append(nb, s.inline[:n]...)
+		nb = append(nb, c)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
+		return
+	}
+	mrb.strEnsureUnshared(s)
+	b := append(mrb.strBufs[s.bufIdx], c)
+	mrb.strBufs[s.bufIdx] = b
+	s.slen = uint32(len(b))
+}
+
+func (mrb *MrbState) strAppendInt(s *RString, n int64) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	if s.bufIdx == 0 {
+		cur := int(s.slen)
+		if strInlineCap-cur >= 20 {
+			out := strconv.AppendInt(s.inline[cur:cur:strInlineCap], n, 10)
+			s.slen = uint32(cur + len(out))
+			return
+		}
+		var tmp [24]byte
+		num := strconv.AppendInt(tmp[:0], n, 10)
+		if cur+len(num) <= strInlineCap {
+			copy(s.inline[cur:], num)
+			s.slen = uint32(cur + len(num))
+			return
+		}
+		nb := mrb.takeStrBuf(cur + len(num))
+		nb = append(nb, s.inline[:cur]...)
+		nb = append(nb, num...)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
+		return
+	}
+	mrb.strEnsureUnshared(s)
+	b := strconv.AppendInt(mrb.strBufs[s.bufIdx], n, 10)
+	mrb.strBufs[s.bufIdx] = b
+	s.slen = uint32(len(b))
+}
+
+func (mrb *MrbState) strWriteAt(s *RString, pos int, add []byte) {
+	s.flags &^= strFlagSpan | strFlagCRMask
+	if pos < 0 {
+		return
+	}
+	end := pos + len(add)
+	if s.bufIdx == 0 && end <= strInlineCap {
+		cur := int(s.slen)
+		if pos > cur {
+			clear(s.inline[cur:pos])
+		}
+		if len(add) > 0 {
+			copy(s.inline[pos:], add)
+		}
+		if end > cur {
+			s.slen = uint32(end)
+		}
+		return
+	}
+	mrb.strEnsureUnshared(s)
+	var b []byte
+	if s.bufIdx == 0 {
+		b = mrb.takeStrBuf(max(int(s.slen), end))
+		b = append(b, s.inline[:s.slen]...)
+		s.bufIdx = mrb.allocStrBuf(b)
+	} else {
+		b = mrb.strBufs[s.bufIdx]
+	}
+	if gap := pos - len(b); gap > 0 {
+		b = append(b, make([]byte, gap)...)
+	}
+	if len(add) > 0 && len(b) > 0 && &add[0] == &b[0] {
+		add = append([]byte(nil), add...)
+	}
+	if n := copy(b[pos:], add); n < len(add) {
+		b = appendBytesSmart(b, add[n:])
+	}
+	mrb.strBufs[s.bufIdx] = b
+	s.slen = uint32(len(b))
+}
+
 // StrNew makes a String (mrb_str_new_cstr).
 func (mrb *MrbState) StrNew(str string) Value {
 	s := mrb.allocStr()
-	if len(str) == 0 {
-		s.b = s.b[:0]
+	if len(str) <= strInlineCap {
+		copy(s.inline[:], str)
+		s.slen = uint32(len(str))
 	} else {
-		s.b = append(s.b[:0], str...)
+		nb := append(mrb.takeStrBuf(len(str)), str...)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
 	}
-	s.tt = MrbTTString
-	s.setClass(mrb.stringClass)
-	return mrb.registerObj(&s.RBasic)
+	return s.val
 }
 
 // StrNewFrozen makes a frozen String.
@@ -123,14 +543,15 @@ func cloneBytes(src []byte) []byte {
 // StrNewBytes makes a String from a copy of b (mrb_str_new).
 func (mrb *MrbState) StrNewBytes(b []byte) Value {
 	s := mrb.allocStr()
-	if len(b) == 0 {
-		s.b = s.b[:0]
+	if len(b) <= strInlineCap {
+		copy(s.inline[:], b)
+		s.slen = uint32(len(b))
 	} else {
-		s.b = append(s.b[:0], b...)
+		nb := append(mrb.takeStrBuf(len(b)), b...)
+		s.bufIdx = mrb.allocStrBuf(nb)
+		s.slen = uint32(len(nb))
 	}
-	s.tt = MrbTTString
-	s.setClass(mrb.stringClass)
-	return mrb.registerObj(&s.RBasic)
+	return s.val
 }
 
 func (mrb *MrbState) strUminusOK() bool {
@@ -183,7 +604,7 @@ func (mrb *MrbState) fstring(s string) Value {
 // strings are held weakly (weakFstrings), so interning strings made at run
 // time does not keep them alive.
 func (mrb *MrbState) internString(self Value) Value {
-	b := self.str().b
+	b := self.str().bytes()
 	if v, ok := mrb.fstrings[string(b)]; ok { // no copy for a lookup
 		return v
 	}
@@ -193,7 +614,7 @@ func (mrb *MrbState) internString(self Value) Value {
 	key := string(b)
 	v := self
 	if !self.basic().frozen {
-		v = mrb.StrNewBytes(self.str().b)
+		v = mrb.StrNewBytes(b)
 		v.basic().frozen = true
 	}
 	if mrb.weakFstrings == nil {
@@ -218,23 +639,17 @@ func (mrb *MrbState) StrNewBinaryOwned(b []byte) Value {
 	return v
 }
 
-func (mrb *MrbState) allocStr() *RString {
-	if n := len(mrb.freeStrs); n > 0 {
-		s := mrb.freeStrs[n-1]
-		mrb.freeStrs[n-1] = nil
-		mrb.freeStrs = mrb.freeStrs[:n-1]
-		return s
-	}
-	return &RString{}
-}
-
 // strValue makes a String owning b.
 func (mrb *MrbState) strValue(b []byte) Value {
 	s := mrb.allocStr()
-	s.b = b
-	s.tt = MrbTTString
-	s.setClass(mrb.stringClass)
-	return mrb.registerObj(&s.RBasic)
+	if len(b) <= strInlineCap {
+		copy(s.inline[:], b)
+		s.slen = uint32(len(b))
+	} else {
+		s.bufIdx = mrb.allocStrBuf(b)
+		s.slen = uint32(len(b))
+	}
+	return s.val
 }
 
 // StrInspect quotes a string as String#inspect does.
@@ -313,51 +728,61 @@ func quoteRubyString(b []byte, dump, binary bool) string {
 	return sb.String()
 }
 
-// ensureUnshared comes before every write to s's bytes in place.
-func (s *RString) ensureUnshared() {
-	s.flags &^= strFlagSpan | strFlagCRMask
-	if s.flags&strFlagShared != 0 {
-		s.b = cloneBytes(s.b)
-		s.flags &^= strFlagShared
-	}
-}
-
 func (mrb *MrbState) StrCatBytes(s Value, b []byte) Value {
 	if s.Type() == MrbTTString {
-		rs := s.str()
-		rs.ensureUnshared()
-		rs.b = append(rs.b, b...)
+		mrb.strAppendBytes(mrb.str(s), b)
 	}
 	return s
 }
 
 func (mrb *MrbState) StrCatCstr(s Value, str string) Value {
 	if s.Type() == MrbTTString {
-		rs := s.str()
-		rs.ensureUnshared()
-		rs.b = append(rs.b, str...)
+		mrb.strAppendString(mrb.str(s), str)
 	}
 	return s
 }
 
 func (mrb *MrbState) StrResize(s Value, n int) Value {
 	if s.Type() == MrbTTString {
-		rs := s.str()
+		rs := mrb.str(s)
 		rs.flags &^= strFlagSpan | strFlagCRMask
-		if n < len(rs.b) {
+		cur := int(rs.slen)
+		if n == cur {
+			return s
+		}
+		if n < cur {
+			if rs.bufIdx == 0 {
+				rs.slen = uint32(n)
+				return s
+			}
 			// a shared buffer keeps no room past n, so an append cannot
 			// write over the bytes the other String still has
+			b := mrb.strBufs[rs.bufIdx]
 			if rs.flags&strFlagShared != 0 {
-				rs.b = rs.b[:n:n]
+				mrb.strBufs[rs.bufIdx] = b[:n:n]
 			} else {
-				rs.b = rs.b[:n]
+				mrb.strBufs[rs.bufIdx] = b[:n]
 			}
-		} else if n > len(rs.b) {
-			grow := make([]byte, n)
-			copy(grow, rs.b)
-			rs.b = grow
-			rs.flags &^= strFlagShared
+			rs.slen = uint32(n)
+			return s
 		}
+		if rs.bufIdx == 0 {
+			if n <= strInlineCap {
+				clear(rs.inline[cur:n])
+				rs.slen = uint32(n)
+				return s
+			}
+			grow := make([]byte, n)
+			copy(grow, rs.inline[:cur])
+			rs.bufIdx = mrb.allocStrBuf(grow)
+			rs.slen = uint32(n)
+			return s
+		}
+		grow := make([]byte, n)
+		copy(grow, mrb.strBufs[rs.bufIdx])
+		mrb.strBufs[rs.bufIdx] = grow
+		rs.flags &^= strFlagShared
+		rs.slen = uint32(n)
 	}
 	return s
 }
@@ -404,13 +829,15 @@ func StrSnapshot(v Value) (string, bool) {
 		return "", false
 	}
 	rs := v.str()
-	if len(rs.b) == 0 {
+	if rs.slen == 0 {
 		return "", true
 	}
-	if !v.basic().frozen {
-		rs.flags |= strFlagShared
+	if rs.bufIdx == 0 {
+		return string(rs.inline[:rs.slen]), true
 	}
-	return unsafe.String(&rs.b[0], len(rs.b)), true
+	rs.flags |= strFlagShared
+	b := rs.bytes()
+	return unsafe.String(&b[0], len(b)), true
 }
 
 // StrByteSubseq returns length bytes of str from byte offset beg, preserving
@@ -422,14 +849,15 @@ func (mrb *MrbState) StrByteSubseq(str MrbValue, beg, length int) (Value, error)
 	if !v.IsString() {
 		return nilValue, ETypeError("expected String, got %v", mrb.TypeName(v))
 	}
-	rs := v.str()
-	n := len(rs.b)
+	rs := mrb.str(v)
+	b := mrb.strBytes(rs)
+	n := len(b)
 	if beg < 0 || length < 0 || beg+length > n {
 		return nilValue, EIndexError("byte range %d...%d outside string of %d bytes", beg, beg+length, n)
 	}
 	var out Value
 	if length == 0 {
-		out = mrb.strValue(nil)
+		out = mrb.allocStr().val
 		out.basic().flags |= rs.flags & strEncodingMask
 		return out, nil
 	}
@@ -437,14 +865,12 @@ func (mrb *MrbState) StrByteSubseq(str MrbValue, beg, length int) (Value, error)
 	// StringScanner#<< followed by #scan) do not trigger ensureUnshared on
 	// every append. Longer slices share storage copy-on-write (as String#b).
 	if length < 256 {
-		out = mrb.StrNewBytes(rs.b[beg : beg+length])
+		out = mrb.StrNewBytes(b[beg : beg+length])
 		out.basic().flags |= rs.flags & strEncodingMask
 		return out, nil
 	}
-	out = mrb.strValue(rs.b[beg : beg+length : beg+length])
+	out = mrb.strValue(b[beg : beg+length : beg+length])
 	out.basic().flags |= strFlagShared | (rs.flags & strEncodingMask)
-	if !rs.frozen {
-		rs.flags |= strFlagShared
-	}
+	rs.flags |= strFlagShared
 	return out, nil
 }

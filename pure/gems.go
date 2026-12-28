@@ -262,7 +262,7 @@ func (mrb *MrbState) requireFromOrbs(name string) (bool, error, bool) {
 				if entry.Type() != MrbTTString {
 					continue
 				}
-				dir := string(entry.str().b)
+				dir := string(entry.str().bytes())
 				for _, orb := range mrb.orbs {
 					if root := orb.MountRoot; root != "" && (dir == root || strings.HasPrefix(dir, root+"/")) {
 						if ok, err, handled := tryOrb(orb, strings.TrimPrefix(dir, root)+"/"+name); handled {
@@ -427,7 +427,7 @@ func (mrb *MrbState) MountOrbBytes(name string, data []byte) (*OrbFile, error) {
 	existing := map[string]bool{}
 	for _, v := range lp.ary().a {
 		if v.Type() == MrbTTString {
-			existing[string(v.str().b)] = true
+			existing[string(v.str().bytes())] = true
 		}
 	}
 	vlib := orb.MountRoot + "/lib"
@@ -500,13 +500,13 @@ func (mrb *MrbState) Call(recv MrbValue, name string, args ...any) Value {
 	if len(vals) == 0 && self.IsString() && mrb.exc == nil {
 		switch method.special {
 		case methodStrBytesize:
-			return IntValue(int64(len(self.str().b)))
+			return IntValue(int64(len(self.str().bytes())))
 		case methodStrToS:
 			if realClass(mrb.basicClass(self.basic())) == mrb.stringClass {
 				return self
 			}
 		case methodStrEmptyP:
-			return BoolValue(len(self.str().b) == 0)
+			return BoolValue(len(self.str().bytes()) == 0)
 		}
 	}
 	v, err := mrb.callFoundMethod(self, mid, method, owner, vals, nil)

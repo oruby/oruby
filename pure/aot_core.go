@@ -1616,7 +1616,7 @@ func (mrb *MrbState) AotStringBytes(v Value) ([]byte, bool) {
 	if v.Type() != MrbTTString {
 		return nil, false
 	}
-	return v.str().b, true
+	return v.str().bytes(), true
 }
 
 // AotStrNew makes a String.
@@ -1630,7 +1630,7 @@ func (mrb *MrbState) AotStrDup(s Value) Value {
 	if s.Type() != MrbTTString {
 		return s
 	}
-	return mrb.StrNewBytes(s.str().b)
+	return mrb.StrNewBytes(s.str().bytes())
 }
 
 // AotFStringLiteral is a frozen literal ("lit".-@) in compiled code: the
@@ -1643,7 +1643,7 @@ func (mrb *MrbState) AotFStringLiteral(self, proto Value, uminus MrbSym) (Value,
 		if e.proto == rs && mrb.strUminusOK() {
 			return e.v, nil
 		}
-		if v, ok := mrb.fstringLiteral(rs.b); ok {
+		if v, ok := mrb.fstringLiteral(rs.bytes()); ok {
 			*e = fstrLitEntry{proto: rs, v: v}
 			return v, nil
 		}
@@ -1737,7 +1737,7 @@ func (mrb *MrbState) aotTwoStrs(a, b Value) ([]byte, []byte, bool) {
 	if a.Type() != MrbTTString || b.Type() != MrbTTString {
 		return nil, nil, false
 	}
-	return a.str().b, b.str().b, true
+	return a.str().bytes(), b.str().bytes(), true
 }
 
 // AotStrStartWith is String#start_with?(prefix).
@@ -1772,13 +1772,12 @@ func (mrb *MrbState) AotStrConcatInPlace(dst, src Value) bool {
 	if dst.Type() != MrbTTString || src.Type() != MrbTTString || dst.basic().frozen {
 		return false
 	}
-	d, o := dst.str(), src.str()
+	d, o := mrb.str(dst), mrb.str(src)
 	// differing encodings take String#<<'s rules
 	if (d.flags^o.flags)&strEncodingMask != 0 {
 		return false
 	}
-	d.b = append(d.b, o.b...)
-	d.flags &^= strFlagSpan | strFlagCRMask
+	mrb.strAppendBytes(d, mrb.strBytes(o))
 	return true
 }
 
@@ -1809,11 +1808,11 @@ func (mrb *MrbState) AotStrGsubPlain(s, pat, rep Value) (Value, bool) {
 	if s.Type() != MrbTTString || pat.Type() != MrbTTString || rep.Type() != MrbTTString {
 		return nilValue, false
 	}
-	pb, rb := pat.str().b, rep.str().b
+	pb, rb := pat.str().bytes(), rep.str().bytes()
 	if len(pb) == 0 || bytes.IndexByte(rb, '\\') >= 0 {
 		return nilValue, false
 	}
-	return mrb.strValue(bytes.ReplaceAll(s.str().b, pb, rb)), true
+	return mrb.strValue(bytes.ReplaceAll(s.str().bytes(), pb, rb)), true
 }
 
 // AotStrSplitPlain is split(String) by a separator other than " " and "".
@@ -1821,11 +1820,11 @@ func (mrb *MrbState) AotStrSplitPlain(s, sep Value) (Value, bool) {
 	if s.Type() != MrbTTString || sep.Type() != MrbTTString {
 		return nilValue, false
 	}
-	sb := sep.str().b
+	sb := sep.str().bytes()
 	if len(sb) == 0 || len(sb) == 1 && sb[0] == ' ' {
 		return nilValue, false
 	}
-	b := s.str().b
+	b := s.str().bytes()
 	if len(b) == 0 {
 		return mrb.AryNew(), true
 	}
@@ -1860,7 +1859,7 @@ func (mrb *MrbState) AotDigestSHA256Hex(recv, arg Value) (Value, bool) {
 	if !mrb.RespondTo(recv, mrb.Intern("hexdigest")) {
 		return nilValue, false
 	}
-	sum := sha256.Sum256(arg.str().b)
+	sum := sha256.Sum256(arg.str().bytes())
 	var dst [64]byte
 	hex.Encode(dst[:], sum[:])
 	return mrb.StrNewBytes(dst[:]), true
@@ -1883,7 +1882,7 @@ func (mrb *MrbState) AotBase64StrictEncode(recv, arg Value) (Value, bool) {
 	if arg.Type() != MrbTTString || !mrb.aotBase64Unmodified(recv, "strict_encode64") {
 		return nilValue, false
 	}
-	src := arg.str().b
+	src := arg.str().bytes()
 	dst := make([]byte, base64.StdEncoding.EncodedLen(len(src)))
 	base64.StdEncoding.Encode(dst, src)
 	return mrb.strValue(dst), true
@@ -1894,7 +1893,7 @@ func (mrb *MrbState) AotBase64StrictDecode(recv, arg Value) (Value, bool) {
 	if arg.Type() != MrbTTString || !mrb.aotBase64Unmodified(recv, "strict_decode64") {
 		return nilValue, false
 	}
-	src := arg.str().b
+	src := arg.str().bytes()
 	dst := make([]byte, base64.StdEncoding.DecodedLen(len(src)))
 	n, err := base64.StdEncoding.Strict().Decode(dst, src)
 	if err != nil {
@@ -2076,16 +2075,15 @@ func (mrb *MrbState) AotStrSetbyte(recv, idx, b Value) (Value, bool) {
 	if recv.Type() != MrbTTString || !idx.IsInt() || !b.IsInt() || recv.basic().frozen || !mrb.AotCoreOK(AotCoreStrSetbyte, recv) {
 		return 0, false
 	}
-	rs := recv.str()
+	rs := mrb.str(recv)
 	i := int(idx.Int())
 	if i < 0 {
-		i += len(rs.b)
+		i += int(rs.slen)
 	}
-	if i < 0 || i >= len(rs.b) {
+	if i < 0 || i >= int(rs.slen) {
 		return 0, false
 	}
-	rs.ensureUnshared()
-	rs.b[i] = byte(b.Int())
+	mrb.strMutableBytes(rs)[i] = byte(b.Int())
 	return b, true
 }
 
@@ -2128,7 +2126,7 @@ func (mrb *MrbState) AotStrBlank(recv Value, ic *AotIC) (Value, bool) {
 	if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); !ok {
 		return 0, false
 	}
-	blank, ok := isBlankBytesCheck(recv.str().b)
+	blank, ok := isBlankBytesCheck(recv.str().bytes())
 	if !ok {
 		return 0, false
 	}

@@ -266,6 +266,10 @@ func (v Value) objBasic() *RBasic {
 			slot := id &^ objSlabIDBit
 			return &stateObjSlabs[v>>52][slot>>objSlabShift][slot&objSlabMask].RBasic
 		}
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			return &stateStrSlabs[v>>52][slot>>strSlabShift][slot&strSlabMask].RBasic
+		}
 		return stateObjs[v>>52][id]
 	}
 	return globalObj(v)
@@ -283,6 +287,10 @@ func (mrb *MrbState) objBasic(v Value) *RBasic {
 			slot := id &^ objSlabIDBit
 			return &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask].RBasic
 		}
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			return &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].RBasic
+		}
 		return mrb.objs[id]
 	}
 	return objBasicSlow(v)
@@ -297,6 +305,17 @@ func (mrb *MrbState) obj(v Value) *RObject {
 		}
 	}
 	return (*RObject)(unsafe.Pointer(objBasicSlow(v)))
+}
+
+func (mrb *MrbState) str(v Value) *RString {
+	if uint16(v>>52) == mrb.stateID {
+		id := uint32(v >> 8)
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			return &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+		}
+	}
+	return (*RString)(unsafe.Pointer(objBasicSlow(v)))
 }
 
 // Ptr is the heap object, nil for immediates.
@@ -386,7 +405,16 @@ func (v Value) obj() *RObject {
 
 func (v Value) class() *RClass { return (*RClass)(unsafe.Pointer(v.objBasic())) }
 
-func (v Value) str() *RString { return (*RString)(unsafe.Pointer(v.objBasic())) }
+func (v Value) str() *RString {
+	if v >= 1<<52 {
+		id := uint32(v >> 8)
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			return &stateStrSlabs[v>>52][slot>>strSlabShift][slot&strSlabMask]
+		}
+	}
+	return (*RString)(unsafe.Pointer(v.objBasic()))
+}
 
 func (v Value) ary() *RArray { return (*RArray)(unsafe.Pointer(v.objBasic())) }
 
@@ -424,7 +452,7 @@ func (v Value) Class() *RClass {
 // String returns the bytes of a String value as a Go string ("" otherwise).
 func (v Value) String() string {
 	if v.Type() == MrbTTString {
-		return string(v.str().b)
+		return string(v.str().bytes())
 	}
 	return ""
 }
@@ -432,7 +460,7 @@ func (v Value) String() string {
 // Bytes returns the bytes of a String value, aliasing its buffer.
 func (v Value) Bytes() []byte {
 	if v.Type() == MrbTTString {
-		return v.str().b
+		return v.str().bytes()
 	}
 	return nil
 }
@@ -451,7 +479,7 @@ func (v Value) Len() int {
 	case MrbTTArray:
 		return len(v.ary().a)
 	case MrbTTString:
-		return len(v.str().b)
+		return int(v.str().slen)
 	case MrbTTHash:
 		return v.hash().size()
 	}

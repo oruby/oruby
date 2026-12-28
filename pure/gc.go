@@ -15,9 +15,12 @@ import (
 const maxStates = 4096
 
 var (
+	stateMrbs     [maxStates]*MrbState
 	stateObjs     [maxStates][]*RBasic
 	stateObjSlabs [maxStates][]*[objSlabSize]RObject
 	stateObjIVExt [maxStates][][]Value
+	stateStrSlabs [maxStates][]*[strSlabSize]RString
+	stateStrBufs  [maxStates][][]byte
 	stateMu       sync.Mutex
 	stateFree     []uint16
 	stateNext     uint16 = 1
@@ -119,6 +122,7 @@ func (mrb *MrbState) initHeap() {
 	stateMu.Unlock()
 
 	mrb.stateID = sid
+	stateMrbs[sid] = mrb
 	mrb.objs = make([]*RBasic, 1, 256) // slot 0 unused
 	stateObjs[sid] = mrb.objs
 	mrb.objSlabs = []*[objSlabSize]RObject{new([objSlabSize]RObject)}
@@ -126,6 +130,11 @@ func (mrb *MrbState) initHeap() {
 	stateObjSlabs[sid] = mrb.objSlabs
 	mrb.objIVExt = [][]Value{nil} // slot 0 unused
 	stateObjIVExt[sid] = mrb.objIVExt
+	mrb.strSlabs = []*[strSlabSize]RString{new([strSlabSize]RString)}
+	mrb.strLen = 1 // slot 0 unused
+	stateStrSlabs[sid] = mrb.strSlabs
+	mrb.strBufs = [][]byte{nil} // slot 0 unused
+	stateStrBufs[sid] = mrb.strBufs
 	mrb.gcArena = make([]uint32, 0, 4096)
 	mrb.gcThreshold = 131072
 }
@@ -135,11 +144,14 @@ func (mrb *MrbState) closeHeap() {
 		return
 	}
 	sid := mrb.stateID
+	stateMrbs[sid] = nil
 	if mrb.errToken == nil {
 		stateMu.Lock()
 		stateObjs[sid] = nil
 		stateObjSlabs[sid] = nil
 		stateObjIVExt[sid] = nil
+		stateStrSlabs[sid] = nil
+		stateStrBufs[sid] = nil
 		stateFree = append(stateFree, sid)
 		stateMu.Unlock()
 		mrb.objs = nil
@@ -149,6 +161,8 @@ func (mrb *MrbState) closeHeap() {
 			stateObjs[id] = nil
 			stateObjSlabs[id] = nil
 			stateObjIVExt[id] = nil
+			stateStrSlabs[id] = nil
+			stateStrBufs[id] = nil
 			stateFree = append(stateFree, id)
 			stateMu.Unlock()
 		}, sid)
@@ -168,6 +182,15 @@ func (mrb *MrbState) closeHeap() {
 	mrb.objNurseryFree = nil
 	mrb.objIVExt = nil
 	mrb.objIVExtFree = nil
+	mrb.strSlabs = nil
+	mrb.strLen = 0
+	mrb.strFree = nil
+	mrb.strGCMarks = nil
+	mrb.strNurseryStart = 0
+	mrb.strNurseryFree = nil
+	mrb.strBufs = nil
+	mrb.strBufFree = nil
+	mrb.freeStrBufs = nil
 	mrb.nurseryBase = 0
 	mrb.nurseryStart = 0
 	mrb.nurseryFree = nil
@@ -187,7 +210,6 @@ func (mrb *MrbState) closeHeap() {
 	mrb.dirtySiteExts = nil
 	mrb.dirtyAotEntries = nil
 	mrb.dirtyAotSlots = nil
-	mrb.freeStrs = nil
 	mrb.freeArys = nil
 	mrb.freeArysBare = nil
 	mrb.freeHashes = nil
@@ -253,6 +275,10 @@ func (mrb *MrbState) objOwnsSlot(b *RBasic) bool {
 	if id&objSlabIDBit != 0 {
 		slot := id &^ objSlabIDBit
 		return slot < mrb.objLen && &mrb.objSlabs[slot>>objSlabShift][slot&objSlabMask].RBasic == b
+	}
+	if id&strSlabIDBit != 0 {
+		slot := id &^ strSlabIDBit
+		return slot < mrb.strLen && &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].RBasic == b
 	}
 	return int(id) < len(mrb.objs) && mrb.objs[id] == b
 }
@@ -338,13 +364,17 @@ func (mrb *MrbState) GCEnable() bool {
 }
 
 type fullGCMarker struct {
-	objs     []*RBasic
-	marks    []uint64
-	objSlabs []*[objSlabSize]RObject
-	objLen   uint32
-	objMarks []uint64
-	gray     []uint32
-	sid      uint16
+	objs       []*RBasic
+	marks      []uint64
+	objSlabs   []*[objSlabSize]RObject
+	objLen     uint32
+	objMarks   []uint64
+	strSlabs   []*[strSlabSize]RString
+	strLen     uint32
+	strMarks   []uint64
+	strClassID uint32
+	gray       []uint32
+	sid        uint16
 }
 
 func (g *fullGCMarker) markID(id uint32) {
@@ -361,6 +391,26 @@ func (g *fullGCMarker) markID(id uint32) {
 			return
 		}
 		g.objMarks[w] |= bit
+		g.gray = append(g.gray, id)
+		return
+	}
+	if id&strSlabIDBit != 0 {
+		slot := id &^ strSlabIDBit
+		if slot == 0 || slot >= g.strLen {
+			return
+		}
+		w, bit := slot>>6, uint64(1)<<(slot&63)
+		if g.strMarks[w]&bit != 0 {
+			return
+		}
+		s := &g.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+		if s.val == 0 {
+			return
+		}
+		g.strMarks[w] |= bit
+		if !s.hasGenericIV && s.classID == g.strClassID && g.marks[g.strClassID>>6]&(uint64(1)<<(g.strClassID&63)) != 0 {
+			return
+		}
 		g.gray = append(g.gray, id)
 		return
 	}
@@ -439,7 +489,8 @@ func (mrb *MrbState) FullGC() {
 	}
 	n := len(mrb.objs)
 	objN := mrb.objLen
-	if n <= 1 && objN <= 1 {
+	strN := mrb.strLen
+	if n <= 1 && objN <= 1 && strN <= 1 {
 		return
 	}
 	mrb.gcMajor++
@@ -459,14 +510,25 @@ func (mrb *MrbState) FullGC() {
 		mrb.objGCMarks = mrb.objGCMarks[:objWords]
 		clear(mrb.objGCMarks)
 	}
+	strWords := (int(strN) + 63) / 64
+	if cap(mrb.strGCMarks) < strWords {
+		mrb.strGCMarks = make([]uint64, strWords)
+	} else {
+		mrb.strGCMarks = mrb.strGCMarks[:strWords]
+		clear(mrb.strGCMarks)
+	}
 	gm := fullGCMarker{
-		objs:     mrb.objs,
-		marks:    mrb.gcMarks,
-		objSlabs: mrb.objSlabs,
-		objLen:   objN,
-		objMarks: mrb.objGCMarks,
-		gray:     mrb.gcGray[:0],
-		sid:      mrb.stateID,
+		objs:       mrb.objs,
+		marks:      mrb.gcMarks,
+		objSlabs:   mrb.objSlabs,
+		objLen:     objN,
+		objMarks:   mrb.objGCMarks,
+		strSlabs:   mrb.strSlabs,
+		strLen:     strN,
+		strMarks:   mrb.strGCMarks,
+		strClassID: mrb.strClassID,
+		gray:       mrb.gcGray[:0],
+		sid:        mrb.stateID,
 	}
 
 	markContext := func(c *Context) {
@@ -760,6 +822,17 @@ func (mrb *MrbState) FullGC() {
 			gm.markVals(mrb.objVals(o))
 			continue
 		}
+		if id&strSlabIDBit != 0 {
+			s := mrb.strAt(id)
+			if s.val == 0 {
+				continue
+			}
+			gm.markID(s.classID)
+			if s.hasGenericIV {
+				gm.markIV(mrb.basicIV(&s.RBasic))
+			}
+			continue
+		}
 		b := gm.objs[id]
 		if b == nil {
 			continue
@@ -902,8 +975,19 @@ func (mrb *MrbState) FullGC() {
 	// Drop weakFstrings entries whose RString was not marked, before sweeping
 	// frees and reuses their handle IDs.
 	for k, v := range mrb.weakFstrings {
+		if v == 0 {
+			delete(mrb.weakFstrings, k)
+			continue
+		}
 		id := uint32(v >> 8)
-		if v == 0 || int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
+		if id&strSlabIDBit != 0 {
+			slot := id &^ strSlabIDBit
+			if slot >= strN || mrb.strGCMarks[slot>>6]&(uint64(1)<<(slot&63)) == 0 {
+				delete(mrb.weakFstrings, k)
+			}
+			continue
+		}
+		if int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0 {
 			delete(mrb.weakFstrings, k)
 		}
 	}
@@ -917,6 +1001,10 @@ func (mrb *MrbState) FullGC() {
 			if id&objSlabIDBit != 0 {
 				slot := id &^ objSlabIDBit
 				return slot >= objN || mrb.objGCMarks[slot>>6]&(uint64(1)<<(slot&63)) == 0
+			}
+			if id&strSlabIDBit != 0 {
+				slot := id &^ strSlabIDBit
+				return slot >= strN || mrb.strGCMarks[slot>>6]&(uint64(1)<<(slot&63)) == 0
 			}
 			return int(id) >= n || mrb.gcMarks[id>>6]&(uint64(1)<<(id&63)) == 0
 		}, false)
@@ -1006,6 +1094,59 @@ func (mrb *MrbState) FullGC() {
 	mrb.objLen = newObjLen
 	stateObjSlabs[mrb.stateID] = mrb.objSlabs
 
+	// Sweep unmarked RString slab slots and compact trailing empty slabs.
+	lastLiveStr := uint32(0)
+	strMarks := mrb.strGCMarks
+	for slot := uint32(1); slot < strN; slot++ {
+		s := &mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask]
+		if s.val == 0 {
+			continue
+		}
+		if strMarks[slot>>6]&(uint64(1)<<(slot&63)) == 0 {
+			if s.hasID {
+				mrb.forgetObjectID(&s.RBasic)
+			}
+			if s.hasGenericIV {
+				delete(mrb.genericIVs, slot|strSlabIDBit)
+			}
+			if s.bufIdx != 0 {
+				mrb.freeStrBuf(s.bufIdx, !s.frozen && s.flags&strFlagShared == 0)
+			}
+			*s = RString{}
+			mrb.gcLive--
+		} else {
+			lastLiveStr = slot
+		}
+	}
+	newStrLen := lastLiveStr + 1
+	newStrSlabs := (int(newStrLen) + strSlabMask) >> strSlabShift
+	if newStrSlabs < 1 {
+		newStrSlabs = 1
+	}
+	if newStrSlabs < len(mrb.strSlabs) {
+		clear(mrb.strSlabs[newStrSlabs:])
+		mrb.strSlabs = mrb.strSlabs[:newStrSlabs]
+	}
+	mrb.strLen = newStrLen
+	stateStrSlabs[mrb.stateID] = mrb.strSlabs
+
+	if len(mrb.strBufs) > 4096 {
+		lastBuf := len(mrb.strBufs) - 1
+		for lastBuf > 0 && mrb.strBufs[lastBuf] == nil {
+			lastBuf--
+		}
+		if lastBuf+1 < len(mrb.strBufs) {
+			mrb.strBufs = mrb.strBufs[:lastBuf+1]
+			stateStrBufs[mrb.stateID] = mrb.strBufs
+			mrb.strBufFree = mrb.strBufFree[:0]
+			for i := 1; i <= lastBuf; i++ {
+				if mrb.strBufs[i] == nil {
+					mrb.strBufFree = append(mrb.strBufFree, uint32(i))
+				}
+			}
+		}
+	}
+
 	if mrb.nurseryStart != 0 {
 		// Nursery allocations use nurseryFree. Reset the watermark after compaction.
 		mrb.resetNurseryState()
@@ -1032,6 +1173,17 @@ func (mrb *MrbState) FullGC() {
 			copy(nf, mrb.objFree)
 			mrb.objFree = nf
 		}
+		mrb.strFree = mrb.strFree[:0]
+		for slot := uint32(1); slot <= lastLiveStr; slot++ {
+			if mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].val == 0 {
+				mrb.strFree = append(mrb.strFree, slot)
+			}
+		}
+		if cap(mrb.strFree) > 65536 && len(mrb.strFree) < cap(mrb.strFree)/2 {
+			nf := make([]uint32, len(mrb.strFree))
+			copy(nf, mrb.strFree)
+			mrb.strFree = nf
+		}
 	}
 	mrb.gcAllocSinceGC = 0
 	mrb.intr.And(^uint32(intrGC))
@@ -1043,9 +1195,9 @@ func (mrb *MrbState) FullGC() {
 }
 
 func (mrb *MrbState) dropFreePools() {
-	if len(mrb.freeStrs) > 0 {
-		clear(mrb.freeStrs)
-		mrb.freeStrs = mrb.freeStrs[:0]
+	if len(mrb.freeStrBufs) > 0 {
+		clear(mrb.freeStrBufs)
+		mrb.freeStrBufs = mrb.freeStrBufs[:0]
 	}
 	if len(mrb.freeArys) > 0 {
 		clear(mrb.freeArys)

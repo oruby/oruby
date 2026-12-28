@@ -126,7 +126,7 @@ func (st *trState) refresh(mrb *MrbState) {
 	}
 	version, _ := st.i18n.iv.get(mrb.Intern("VERSION"))
 	var fits bool
-	if st.variants, fits = railsPart(railsparts.I18n, version.Type() == MrbTTString && bytes.HasPrefix(version.str().b, []byte("1.15."))); !fits {
+	if st.variants, fits = railsPart(railsparts.I18n, version.Type() == MrbTTString && bytes.HasPrefix(version.str().bytes(), []byte("1.15."))); !fits {
 		return
 	}
 	st.config, st.simple, st.set = get("I18n::Config"), get("I18n::Backend::Simple"), get("Set")
@@ -444,7 +444,7 @@ func (mrb *MrbState) trText(recv, key, def Value, view bool) (src, locale Value,
 		}
 		src, e, kind = def, entry, trDefault
 	}
-	if src.Type() != MrbTTString || src.basic().classID != classIDOf(mrb.stringClass) || bytes.Contains(src.str().b, []byte("%{")) {
+	if src.Type() != MrbTTString || src.basic().classID != classIDOf(mrb.stringClass) || bytes.Contains(src.str().bytes(), []byte("%{")) {
 		e = nil
 	}
 	return
@@ -484,21 +484,26 @@ func (mrb *MrbState) trCall(recv Value, mid MrbSym, key, def Value, view bool) (
 	}
 	if at >= 0 && !trCheckAll {
 		// the text's bytes are shared until either String is written
-		from := src.str()
-		res := mrb.StrNewBytes(nil)
-		to := res.str()
-		to.b = from.b[:len(from.b):len(from.b)]
-		to.flags |= strFlagShared | from.flags&trEncFlags
-		if !src.basic().frozen {
+		from := mrb.str(src)
+		res := mrb.allocStr()
+		if from.bufIdx == 0 {
+			copy(res.inline[:], from.inline[:from.slen])
+			res.slen = from.slen
+			res.flags |= from.flags & trEncFlags
+		} else {
+			fb := mrb.strBufs[from.bufIdx]
+			res.bufIdx = mrb.allocStrBuf(fb[:len(fb):len(fb)])
+			res.slen = uint32(len(fb))
+			res.flags |= strFlagShared | from.flags&trEncFlags
 			from.flags |= strFlagShared
 		}
 		if html {
-			to.setClass(ef.safeBufCls)
+			res.setClass(ef.safeBufCls)
 		}
 		trCounts.fast.Add(1)
-		return res, true
+		return res.val, true
 	}
-	text := bytes.Clone(src.str().b)
+	text := bytes.Clone(src.str().bytes())
 	ai := mrb.GCArenaSave()
 	kw := nilValue
 	if !def.IsUndef() {
@@ -515,7 +520,7 @@ func (mrb *MrbState) trCall(recv Value, mid MrbSym, key, def Value, view bool) (
 	if html {
 		want = ef.safeBufCls
 	}
-	same := res.Type() == MrbTTString && mrb.ClassOf(res) == want && bytes.Equal(res.str().b, text)
+	same := res.Type() == MrbTTString && mrb.ClassOf(res) == want && bytes.Equal(res.str().bytes(), text)
 	if !same {
 		trCounts.differ.Add(1)
 		if trCheckAll {
@@ -559,7 +564,7 @@ func (mrb *MrbState) trMissingCall(recv Value, mid MrbSym, key, locale Value, e 
 	args, n := [2]Value{key}, 1
 	if at >= 0 && !trCheckAll {
 		mid, n = st.missing, 2
-		if key.Type() == MrbTTString && len(e.full) != len(key.str().b) || key.IsSym() && mrb.SymString(key.Sym()) != e.full {
+		if key.Type() == MrbTTString && len(e.full) != len(key.str().bytes()) || key.IsSym() && mrb.SymString(key.Sym()) != e.full {
 			args[0] = mrb.StrNew(e.full)
 		}
 		args[1] = mrb.HashNew()
@@ -578,7 +583,7 @@ func (mrb *MrbState) trMissingCall(recv Value, mid MrbSym, key, locale Value, e 
 	for _, k := range e.keys {
 		want = append(append(want, '.'), mrb.trKeyPart(k)...)
 	}
-	same := res.Type() == MrbTTString && bytes.Contains(res.str().b, want)
+	same := res.Type() == MrbTTString && bytes.Contains(res.str().bytes(), want)
 	if !same {
 		trCounts.differ.Add(1)
 		if trCheckAll {

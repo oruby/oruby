@@ -17,12 +17,17 @@ type verifyMarker struct {
 	objSlabs  []*[objSlabSize]RObject
 	objLen    uint32
 	objMarks  []uint64
+	strSlabs  []*[strSlabSize]RString
+	strLen    uint32
+	strMarks  []uint64
 	gray      []uint32
 	sid       uint16
 	parent    []uint32
 	label     []string
 	objParent []uint32
 	objLabel  []string
+	strParent []uint32
+	strLabel  []string
 }
 
 func (vm *verifyMarker) markID(id, from uint32, edge string) {
@@ -36,6 +41,20 @@ func (vm *verifyMarker) markID(id, from uint32, edge string) {
 			vm.objMarks[w] |= bit
 			vm.objParent[slot] = from
 			vm.objLabel[slot] = edge
+			vm.gray = append(vm.gray, id)
+		}
+		return
+	}
+	if id&strSlabIDBit != 0 {
+		slot := id &^ strSlabIDBit
+		if slot == 0 || slot >= vm.strLen || vm.strSlabs[slot>>strSlabShift][slot&strSlabMask].val == 0 {
+			return
+		}
+		w, bit := slot>>6, uint64(1)<<(slot&63)
+		if vm.strMarks[w]&bit == 0 {
+			vm.strMarks[w] |= bit
+			vm.strParent[slot] = from
+			vm.strLabel[slot] = edge
 			vm.gray = append(vm.gray, id)
 		}
 		return
@@ -95,7 +114,8 @@ func (vm *verifyMarker) markIV(t ivTable, from uint32, edge string) {
 func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 	total := len(mrb.objs)
 	objTotal := mrb.objLen
-	if total <= 1 && objTotal <= 1 {
+	strTotal := mrb.strLen
+	if total <= 1 && objTotal <= 1 && strTotal <= 1 {
 		return
 	}
 	vm := verifyMarker{
@@ -104,11 +124,16 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 		objSlabs:  mrb.objSlabs,
 		objLen:    objTotal,
 		objMarks:  make([]uint64, (int(objTotal)+63)/64),
+		strSlabs:  mrb.strSlabs,
+		strLen:    strTotal,
+		strMarks:  make([]uint64, (int(strTotal)+63)/64),
 		sid:       mrb.stateID,
 		parent:    make([]uint32, total),
 		label:     make([]string, total),
 		objParent: make([]uint32, objTotal),
 		objLabel:  make([]string, objTotal),
+		strParent: make([]uint32, strTotal),
+		strLabel:  make([]string, strTotal),
 	}
 
 	markContext := func(c *Context, tag string) {
@@ -387,6 +412,17 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 			vm.markVals(mrb.objVals(o), id, "obj.iv")
 			continue
 		}
+		if id&strSlabIDBit != 0 {
+			s := mrb.strAt(id)
+			if s.val == 0 {
+				continue
+			}
+			vm.markID(s.classID, id, "str.c")
+			if s.hasGenericIV {
+				vm.markIV(mrb.basicIV(&s.RBasic), id, "str.iv")
+			}
+			continue
+		}
 		b := vm.objs[id]
 		if b == nil {
 			continue
@@ -528,6 +564,10 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 						s := cur &^ objSlabIDBit
 						hops = append(hops, fmt.Sprintf("obj%d<-%s", s, vm.objLabel[s]))
 						cur = vm.objParent[s]
+					} else if cur&strSlabIDBit != 0 {
+						s := cur &^ strSlabIDBit
+						hops = append(hops, fmt.Sprintf("str%d<-%s", s, vm.strLabel[s]))
+						cur = vm.strParent[s]
 					} else {
 						hops = append(hops, fmt.Sprintf("%d(tt=%d)<-%s", cur, mrb.objs[cur].tt, vm.label[cur]))
 						cur = vm.parent[cur]
@@ -552,12 +592,44 @@ func (mrb *MrbState) verifyMinorGC(start, n uint32) {
 						s := cur &^ objSlabIDBit
 						hops = append(hops, fmt.Sprintf("obj%d<-%s", s, vm.objLabel[s]))
 						cur = vm.objParent[s]
+					} else if cur&strSlabIDBit != 0 {
+						s := cur &^ strSlabIDBit
+						hops = append(hops, fmt.Sprintf("str%d<-%s", s, vm.strLabel[s]))
+						cur = vm.strParent[s]
 					} else {
 						hops = append(hops, fmt.Sprintf("%d(tt=%d)<-%s", cur, mrb.objs[cur].tt, vm.label[cur]))
 						cur = vm.parent[cur]
 					}
 				}
 				panic(fmt.Sprintf("MinorGC missed live nursery RObject slot=%d path=%s", slot, strings.Join(hops, " ")))
+			}
+		}
+	}
+	strStart := mrb.strNurseryStart
+	for slot := strStart; slot < strTotal; slot++ {
+		if mrb.strSlabs[slot>>strSlabShift][slot&strSlabMask].val == 0 {
+			continue
+		}
+		if vm.strMarks[slot>>6]&(uint64(1)<<(slot&63)) != 0 {
+			rel := slot - strStart
+			if mrb.strGCMarks[rel>>6]&(uint64(1)<<(rel&63)) == 0 {
+				var hops []string
+				cur := strSlabIDBit | slot
+				for step := 0; step < 16 && cur != 0; step++ {
+					if cur&objSlabIDBit != 0 {
+						s := cur &^ objSlabIDBit
+						hops = append(hops, fmt.Sprintf("obj%d<-%s", s, vm.objLabel[s]))
+						cur = vm.objParent[s]
+					} else if cur&strSlabIDBit != 0 {
+						s := cur &^ strSlabIDBit
+						hops = append(hops, fmt.Sprintf("str%d<-%s", s, vm.strLabel[s]))
+						cur = vm.strParent[s]
+					} else {
+						hops = append(hops, fmt.Sprintf("%d(tt=%d)<-%s", cur, mrb.objs[cur].tt, vm.label[cur]))
+						cur = vm.parent[cur]
+					}
+				}
+				panic(fmt.Sprintf("MinorGC missed live nursery RString slot=%d path=%s", slot, strings.Join(hops, " ")))
 			}
 		}
 	}

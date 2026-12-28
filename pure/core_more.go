@@ -590,8 +590,8 @@ func (mrb *MrbState) initCoreMoreFast() {
 		s := self.str()
 		if br, ok := mrb.newBlockRunner(blk); ok {
 			if err := br.run(func() error {
-				for i := 0; i < len(s.b); i++ {
-					if _, err := br.call1(IntValue(int64(s.b[i]))); err != nil {
+				for i := 0; i < len(s.bytes()); i++ {
+					if _, err := br.call1(IntValue(int64(s.bytes()[i]))); err != nil {
 						return err
 					}
 				}
@@ -601,8 +601,8 @@ func (mrb *MrbState) initCoreMoreFast() {
 			}
 			return self
 		}
-		for i := 0; i < len(s.b); i++ {
-			if _, ok := mrb.yieldOrRaise(blk, IntValue(int64(s.b[i]))); !ok {
+		for i := 0; i < len(s.bytes()); i++ {
+			if _, ok := mrb.yieldOrRaise(blk, IntValue(int64(s.bytes()[i]))); !ok {
 				return nilValue
 			}
 		}

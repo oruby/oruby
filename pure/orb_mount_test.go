@@ -61,7 +61,7 @@ func TestMountOrbLoadPaths(t *testing.T) {
 	}
 	var got []string
 	for _, v := range mrb.GVGet(mrb.Intern("$LOAD_PATH")).ary().a {
-		got = append(got, string(v.str().b))
+		got = append(got, string(v.str().bytes()))
 	}
 	want := []string{"/@orb/1/lib", "/@orb/0/lib"}
 	for range before {

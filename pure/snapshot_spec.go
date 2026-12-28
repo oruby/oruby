@@ -55,7 +55,7 @@ func SpecStrEmpty(mrb *MrbState, recv Value) (Value, bool) {
 	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) || !ef.strEmptyOK {
 		return 0, false
 	}
-	return BoolValue(len(recv.str().b) == 0), true
+	return BoolValue(len(recv.str().bytes()) == 0), true
 }
 
 // SpecStrBytesize checks String#bytesize when builtin.
@@ -67,7 +67,7 @@ func SpecStrBytesize(mrb *MrbState, recv Value) (Value, bool) {
 	if m.special != methodStrBytesize {
 		return 0, false
 	}
-	return IntValue(int64(len(recv.str().b))), true
+	return IntValue(int64(len(recv.str().bytes()))), true
 }
 
 // SpecStrBlank checks ActiveSupport String#blank? when guarded.
@@ -81,7 +81,7 @@ func SpecStrBlank(mrb *MrbState, recv Value) (Value, bool) {
 	if _, ok := mrb.stringClass.iv.get(ef.symBlankRe); !ok {
 		return 0, false
 	}
-	blank, ok := isBlankBytesCheck(recv.str().b)
+	blank, ok := isBlankBytesCheck(recv.str().bytes())
 	if !ok {
 		return 0, false
 	}
@@ -281,7 +281,7 @@ func SpecStrDowncase(mrb *MrbState, recv Value) (Value, bool) {
 	if recv.Type() != MrbTTString || recv.basic().classID != classIDOf(mrb.stringClass) {
 		return 0, false
 	}
-	b := recv.str().b
+	b := recv.str().bytes()
 	for _, c := range b {
 		if c >= 0x80 {
 			return 0, false
@@ -566,7 +566,7 @@ func SpecStrCat(mrb *MrbState, dst, src Value) (Value, bool) {
 			mrb.exc = mrb.errExc(err)
 			return 0, true
 		}
-		dst.str().b = appendBytesSmart(dst.str().b, src.str().b)
+		mrb.strAppendBytesSmart(mrb.str(dst), mrb.strBytes(src.str()))
 		return dst, true
 	}
 	v, err := mrb.FuncallArgvKw(dst, mrb.Intern("<<"), []Value{src}, nilValue, nil)

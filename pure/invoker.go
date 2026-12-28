@@ -922,7 +922,7 @@ func (mrb *MrbState) callGoSpecial(site *callCache, regs []Value, ra int) (Value
 		}
 	case methodStrEmptyP:
 		if recv.Type() == MrbTTString {
-			return BoolValue(len(recv.str().b) == 0), true
+			return BoolValue(len(recv.str().bytes()) == 0), true
 		}
 	case methodStrToS:
 		if cls == mrb.stringClass {

@@ -481,14 +481,14 @@ func TestNurseryStringAndArrayBufferRecycling(t *testing.T) {
 	s2 := mrb.StrNew("fresh_payload")
 	a2 := mrb.AryNewCapa(4)
 	mrb.AryPush(a2, s2)
-	if string(s2.str().b) != "fresh_payload" {
-		t.Fatalf("recycled string got %q", string(s2.str().b))
+	if string(s2.str().bytes()) != "fresh_payload" {
+		t.Fatalf("recycled string got %q", string(s2.str().bytes()))
 	}
-	if string(mrb.GetGV("$keep_cow").str().b) != "hello_cow_source" ||
-		string(mrb.GetGV("$keep_dup").str().b) != "hello_cow_source" {
+	if string(mrb.GetGV("$keep_cow").str().bytes()) != "hello_cow_source" ||
+		string(mrb.GetGV("$keep_dup").str().bytes()) != "hello_cow_source" {
 		t.Fatalf("live CoW string corrupted")
 	}
-	if string(mrb.AryEntry(mrb.GetGV("$keep_ary"), 0).str().b) != "keep_me" {
+	if string(mrb.AryEntry(mrb.GetGV("$keep_ary"), 0).str().bytes()) != "keep_me" {
 		t.Fatalf("live array corrupted")
 	}
 }

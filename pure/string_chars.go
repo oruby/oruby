@@ -66,14 +66,15 @@ type strSpan struct {
 // strCharSpan is v's characters, remembered for the last few long Strings.
 func (mrb *MrbState) strCharSpan(v Value) charSpan {
 	s := v.str()
-	if len(s.b) < strSpanMin {
+	b := mrb.strBytes(s)
+	if len(b) < strSpanMin {
 		return makeCharSpan(s)
 	}
 	for i := range mrb.strSpans {
 		e := &mrb.strSpans[i]
-		if e.s == s && e.p == unsafe.SliceData(s.b) && e.n == len(s.b) &&
+		if e.s == s && e.p == unsafe.SliceData(b) && e.n == len(b) &&
 			e.enc == s.flags&strEncodingMask && (e.frozen || s.flags&strFlagSpan != 0) {
-			return charSpan{b: s.b, offs: e.offs}
+			return charSpan{b: b, offs: e.offs}
 		}
 	}
 	cs := makeCharSpan(s)
@@ -83,6 +84,7 @@ func (mrb *MrbState) strCharSpan(v Value) charSpan {
 
 // keepCharSpan remembers offs as the table of s's present bytes.
 func (mrb *MrbState) keepCharSpan(s *RString, offs []int) {
+	b := mrb.strBytes(s)
 	i := int(mrb.strSpanNext)
 	for j := range mrb.strSpans {
 		if mrb.strSpans[j].s == s {
@@ -93,7 +95,7 @@ func (mrb *MrbState) keepCharSpan(s *RString, offs []int) {
 	if i == int(mrb.strSpanNext) {
 		mrb.strSpanNext = uint8((i + 1) % len(mrb.strSpans))
 	}
-	mrb.strSpans[i] = strSpan{s: s, p: unsafe.SliceData(s.b), n: len(s.b), enc: s.flags & strEncodingMask, frozen: s.frozen, offs: offs}
+	mrb.strSpans[i] = strSpan{s: s, p: unsafe.SliceData(b), n: len(b), enc: s.flags & strEncodingMask, frozen: s.frozen, offs: offs}
 	if !s.frozen {
 		s.flags |= strFlagSpan
 	}
@@ -101,7 +103,7 @@ func (mrb *MrbState) keepCharSpan(s *RString, offs []int) {
 
 // makeCharSpan works s's characters out: a binary string's are its bytes
 func makeCharSpan(s *RString) charSpan {
-	b := s.b
+	b := s.bytes()
 	if flags := s.flags; flags&strEncodingMask != 0 {
 		if strWide(flags) || flags&strJapaneseMask != 0 && !bytesASCII(b) {
 			offs := make([]int, 0, len(b)/2+1)

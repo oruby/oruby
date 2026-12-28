@@ -71,8 +71,8 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantOpts := ` class="btn primary" disabled="disabled" data-controller="login" data-turbo-submits-with="Wait" aria-label="Sign in"`
-	if string(res.str().b) != wantOpts {
-		t.Fatalf("tag_options:\n got: %q\nwant: %q", string(res.str().b), wantOpts)
+	if string(res.str().bytes()) != wantOpts {
+		t.Fatalf("tag_options:\n got: %q\nwant: %q", string(res.str().bytes()), wantOpts)
 	}
 
 	// 2. Empty hash returns nil
@@ -91,8 +91,8 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(fbRes.str().b) != "ruby_opts_fallback" {
-		t.Fatalf("fallback tag_options = %q, want ruby_opts_fallback", string(fbRes.str().b))
+	if string(fbRes.str().bytes()) != "ruby_opts_fallback" {
+		t.Fatalf("fallback tag_options = %q, want ruby_opts_fallback", string(fbRes.str().bytes()))
 	}
 
 	// 4. content_tag_string escapes plain strings and returns SafeBuffer
@@ -105,8 +105,8 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	if ctRes.basic().classID != classIDOf(safeBufCls) {
 		t.Fatalf("content_tag_string class = %v, want SafeBuffer", ctRes.basic().Class())
 	}
-	if string(ctRes.str().b) != `<div id="main">Hello &lt;World&gt;</div>` {
-		t.Fatalf("content_tag_string = %q", string(ctRes.str().b))
+	if string(ctRes.str().bytes()) != `<div id="main">Hello &lt;World&gt;</div>` {
+		t.Fatalf("content_tag_string = %q", string(ctRes.str().bytes()))
 	}
 
 	// 5. content_tag_string with SafeBuffer does not double-escape
@@ -116,8 +116,8 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(ctSafe.str().b) != `<span><b>ok</b></span>` {
-		t.Fatalf("content_tag_string(SafeBuffer) = %q", string(ctSafe.str().b))
+	if string(ctSafe.str().bytes()) != `<span><b>ok</b></span>` {
+		t.Fatalf("content_tag_string(SafeBuffer) = %q", string(ctSafe.str().bytes()))
 	}
 
 	// 6. textarea gets leading newline
@@ -125,8 +125,8 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(taRes.str().b) != "<textarea>\nBody</textarea>" {
-		t.Fatalf("textarea = %q", string(taRes.str().b))
+	if string(taRes.str().bytes()) != "<textarea>\nBody</textarea>" {
+		t.Fatalf("textarea = %q", string(taRes.str().bytes()))
 	}
 
 	// 7. self_closing_tag_string
@@ -137,8 +137,8 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(scRes.str().b) != `<input type="email" autofocus="autofocus">` {
-		t.Fatalf("self_closing_tag_string = %q", string(scRes.str().b))
+	if string(scRes.str().bytes()) != `<input type="email" autofocus="autofocus">` {
+		t.Fatalf("self_closing_tag_string = %q", string(scRes.str().bytes()))
 	}
 
 	// 8. tag_option quotes escaping
@@ -146,8 +146,8 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(toRes.str().b) != `title="Say &quot;hi&quot;"` {
-		t.Fatalf("tag_option = %q", string(toRes.str().b))
+	if string(toRes.str().bytes()) != `title="Say &quot;hi&quot;"` {
+		t.Fatalf("tag_option = %q", string(toRes.str().bytes()))
 	}
 
 	// 9. SafeBuffer#html_safe?
@@ -162,7 +162,7 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 		t.Fatalf("ensure_valid_html5_tag_name(div-2) = %v, err=%v", vnOk, err)
 	}
 	vnBad, err := mrb.Funcall(thMod.Value(), "ensure_valid_html5_tag_name", mrb.StrNew("bad<tag"))
-	if err != nil || string(vnBad.str().b) != "ruby_tagname_fallback" {
+	if err != nil || string(vnBad.str().bytes()) != "ruby_tagname_fallback" {
 		t.Fatalf("ensure_valid_html5_tag_name(bad<tag) = %v, err=%v", vnBad, err)
 	}
 
@@ -175,7 +175,7 @@ func TestIbisInstallFastTagBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(xRes.str().b) != "\x10\x20\x30" {
-		t.Fatalf("xor_byte_strings = %x", xRes.str().b)
+	if string(xRes.str().bytes()) != "\x10\x20\x30" {
+		t.Fatalf("xor_byte_strings = %x", xRes.str().bytes())
 	}
 }

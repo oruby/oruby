@@ -417,7 +417,7 @@ func (mrb *MrbState) relWhereCall(rel, opts, rest Value) (Value, bool) {
 			key = mrb.StrNew(name)
 			mrb.GCProtect(key)
 		} else {
-			name = string(key.str().b)
+			name = string(key.str().bytes())
 		}
 		col := relColumn{mc, name, p.v.Type()}
 		if p.v.IsNil() {

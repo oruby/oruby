@@ -105,6 +105,7 @@ type MrbState struct {
 	integerClass     *RClass
 	intClassID       uint32
 	floatClassID     uint32
+	strClassID       uint32
 	numericClass     *RClass
 	rationalClass    *RClass
 	trueClass        *RClass
@@ -265,7 +266,6 @@ type MrbState struct {
 	dirtySiteExts       []*siteExt
 	dirtyAotEntries     []*aotEntry
 	dirtyAotSlots       []*aotSlot
-	freeStrs            []*RString
 	freeArys            []*RArray // with a buffer to reuse
 	freeArysBare        []*RArray // without one
 	freeHashes          []*RHash
@@ -282,6 +282,15 @@ type MrbState struct {
 	objNurseryFree      []uint32
 	objIVExt            [][]Value
 	objIVExtFree        []uint32
+	strSlabs            []*[strSlabSize]RString
+	strLen              uint32
+	strFree             []uint32
+	strGCMarks          []uint64
+	strNurseryStart     uint32
+	strNurseryFree      []uint32
+	strBufs             [][]byte
+	strBufFree          []uint32
+	freeStrBufs         [][]byte
 
 	erbFast          erbFastState
 	erbSpare         erbSpares

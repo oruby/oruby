@@ -297,7 +297,7 @@ func (mrb *MrbState) aotSend(recv Value, m Method, args []Value, blk Value, kw b
 	case MrbTTSymbol:
 		mid = args[0].Sym()
 	case MrbTTString:
-		mid = mrb.InternBytes(args[0].str().b)
+		mid = mrb.InternBytes(args[0].str().bytes())
 	default:
 		return nilValue, nil, false
 	}
@@ -856,7 +856,7 @@ func (mrb *MrbState) aotBuiltin0(special uint8, recv Value) (Value, bool) {
 		}
 	case methodStrEmptyP:
 		if recv.Type() == MrbTTString {
-			return BoolValue(len(recv.str().b) == 0), true
+			return BoolValue(len(recv.str().bytes()) == 0), true
 		}
 	case methodAryEmptyP:
 		if recv.Type() == MrbTTArray {

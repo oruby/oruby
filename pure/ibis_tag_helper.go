@@ -72,7 +72,7 @@ func tagNameBytes(mrb *MrbState, v Value) ([]byte, bool) {
 		return []byte(mrb.Name(v.Sym())), true
 	case MrbTTString:
 		if v.basic().classID == classIDOf(mrb.stringClass) && !strOdd(v.str()) {
-			return v.str().b, true
+			return v.str().bytes(), true
 		}
 	}
 	return nil, false
@@ -108,7 +108,7 @@ func appendTagAttrValue(mrb *MrbState, dst *[]byte, v Value, escape bool, safeBu
 		return true
 	case MrbTTString:
 		cls := mrb.basicClass(v.basic())
-		src := v.str().b
+		src := v.str().bytes()
 		if strOdd(v.str()) {
 			return false
 		}
@@ -324,7 +324,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 				s1.basic().classID != classIDOf(m.stringClass) || s2.basic().classID != classIDOf(m.stringClass) {
 				return fallback()
 			}
-			b1, b2 := s1.str().b, s2.str().b
+			b1, b2 := s1.str().bytes(), s2.str().bytes()
 			if len(b1) > len(b2) {
 				return fallback()
 			}
@@ -442,7 +442,7 @@ func (mrb *MrbState) IbisInstallFastTagBuilder() error {
 			switch content.Type() {
 			case MrbTTString:
 				ccls := m.basicClass(content.basic())
-				src := content.str().b
+				src := content.str().bytes()
 				if strOdd(content.str()) {
 					return fallback()
 				}

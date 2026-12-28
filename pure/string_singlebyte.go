@@ -144,7 +144,7 @@ func (mrb *MrbState) encodeOptions(opts Value) (o encodeOpts, ok bool) {
 		return bad("unknown value for undefined character option", nilValue)
 	}
 	if v, _ := h.get(mrb, SymbolValue(mrb.Intern("replace"))); v.Type() == MrbTTString {
-		o.replace, o.replaceEnc, o.hasReplace = v.str().b, v.str().flags&strEncodingMask, true
+		o.replace, o.replaceEnc, o.hasReplace = v.str().bytes(), v.str().flags&strEncodingMask, true
 	}
 	if v, _ := h.get(mrb, SymbolValue(mrb.Intern("fallback"))); !v.IsNil() {
 		o.fallback = v

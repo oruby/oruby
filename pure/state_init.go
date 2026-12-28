@@ -39,6 +39,7 @@ func (mrb *MrbState) initCore() {
 	mrb.floatClassID = classIDOf(mrb.floatClass)
 	mrb.symbolClass = mrb.DefineClass("Symbol", nil)
 	mrb.stringClass = mrb.DefineClass("String", nil)
+	mrb.strClassID = classIDOf(mrb.stringClass)
 	mrb.IncludeModule(mrb.stringClass, mrb.comparableModule)
 	mrb.arrayClass = mrb.DefineClass("Array", nil)
 	mrb.IncludeModule(mrb.arrayClass, mrb.enumerableModule)

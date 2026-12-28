@@ -597,13 +597,14 @@ func (mrb *MrbState) initArray() {
 				return mrb.RaiseError(err)
 			}
 			mrb.GCProtect(v)
-			sepStr = v.str()
-			sepb = sepStr.b
+			sepStr = mrb.str(v)
+			sepb = mrb.strBytes(sepStr)
 		}
 		if v, ok := mrb.joinStrings(self.ary().a, sepb, sepStr); ok {
 			return v
 		}
-		var enc RString // the joined String's encoding, as far as known
+		var encFlags uint32 // the joined String's encoding, as far as known
+		var encSample []byte
 		sep := string(sepb)
 		var sb strings.Builder
 		var seen []*RArray
@@ -640,7 +641,7 @@ func (mrb *MrbState) initArray() {
 				}
 				if !first {
 					if sepStr != nil {
-						if err := mrb.strJoinTake(&enc, sepStr); err != nil {
+						if err := mrb.strJoinTakeBytes(&encFlags, &encSample, sepStr.flags, sepb); err != nil {
 							return err
 						}
 					}
@@ -651,10 +652,10 @@ func (mrb *MrbState) initArray() {
 					return err
 				}
 				if first {
-					enc.flags = e2
+					encFlags = e2
 				}
 				first = false
-				if err := mrb.strJoinTake(&enc, &RString{RBasic: RBasic{flags: e2}, b: s}); err != nil {
+				if err := mrb.strJoinTakeBytes(&encFlags, &encSample, e2, s); err != nil {
 					return err
 				}
 				sb.Write(s)
@@ -665,7 +666,7 @@ func (mrb *MrbState) initArray() {
 			return mrb.RaiseError(err)
 		}
 		v := mrb.StrNew(sb.String())
-		v.str().flags |= enc.flags & strEncodingMask
+		v.str().flags |= encFlags & strEncodingMask
 		return v
 	}, ArgsOpt(1))
 	inspect := func(mrb *MrbState, self Value) Value {
@@ -2818,8 +2819,9 @@ func (mrb *MrbState) joinStrings(elems []Value, sep []byte, sepStr *RString) (Va
 		if e.Type() != MrbTTString {
 			return nilValue, false
 		}
-		odd |= e.str().flags
-		n += len(e.str().b)
+		es := mrb.str(e)
+		odd |= es.flags
+		n += int(es.slen)
 	}
 	if odd&strEncodingMask != 0 {
 		return nilValue, false // Array#join works out the encoding
@@ -2828,20 +2830,27 @@ func (mrb *MrbState) joinStrings(elems []Value, sep []byte, sepStr *RString) (Va
 		n += len(sep) * (len(elems) - 1)
 	}
 	s := mrb.allocStr()
-	buf := s.b[:0]
-	if cap(buf) < n {
-		buf = make([]byte, 0, n)
+	if n <= strInlineCap {
+		pos := 0
+		for i, e := range elems {
+			if i > 0 {
+				pos += copy(s.inline[pos:], sep)
+			}
+			pos += copy(s.inline[pos:], mrb.strBytes(mrb.str(e)))
+		}
+		s.slen = uint32(pos)
+		return s.val, true
 	}
+	buf := mrb.takeStrBuf(n)
 	for i, e := range elems {
 		if i > 0 {
 			buf = append(buf, sep...)
 		}
-		buf = append(buf, e.str().b...)
+		buf = append(buf, mrb.strBytes(mrb.str(e))...)
 	}
-	s.b = buf
-	s.tt = MrbTTString
-	s.setClass(mrb.stringClass)
-	return mrb.registerObj(&s.RBasic), true
+	s.bufIdx = mrb.allocStrBuf(buf)
+	s.slen = uint32(len(buf))
+	return s.val, true
 }
 
 // arySmallPlain reports whether x and y are few elements that compare
@@ -3045,7 +3054,7 @@ func (mrb *MrbState) enumFor(self Value, name string, args ...Value) Value {
 func (mrb *MrbState) injectOp(args []Value, blk Value) []Value {
 	if n := len(args); n > 0 && args[n-1].Type() == MrbTTString && (n == 2 || blk.IsNil()) {
 		args = append([]Value(nil), args...)
-		args[n-1] = SymbolValue(mrb.InternBytes(args[n-1].str().b))
+		args[n-1] = SymbolValue(mrb.InternBytes(args[n-1].str().bytes()))
 	}
 	return args
 }

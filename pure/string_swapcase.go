@@ -30,7 +30,7 @@ func (mrb *MrbState) strSwapcase(self Value, args []Value) ([]byte, error) {
 			return nil, mrb.errorf(mrb.argumentError, "invalid option: %s", mrb.inspectString(a))
 		}
 	}
-	b := self.str().b
+	b := self.str().bytes()
 	if enc := mrb.GetIV(self, "@__enc"); !enc.IsNil() {
 		switch enc.String() {
 		case "ASCII-8BIT", "BINARY", "US-ASCII":
@@ -88,10 +88,10 @@ func (mrb *MrbState) initStringSwapcase() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if string(out) == string(self.str().b) {
+		if string(out) == string(self.str().bytes()) {
 			return nilValue
 		}
-		self.str().b = out
+		mrb.strSetOwned(mrb.str(self), out)
 		return self
 	}, ArgsAny())
 }
@@ -124,7 +124,7 @@ func (mrb *MrbState) strCaseOpts(self Value, args []Value, upper bool) ([]byte, 
 			return nil, mrb.errorf(mrb.argumentError, "invalid option")
 		}
 	}
-	b := self.str().b
+	b := self.str().bytes()
 	if asciiOnly || !utf8.Valid(b) {
 		out := make([]byte, len(b))
 		for i, c := range b {
@@ -158,11 +158,10 @@ func (mrb *MrbState) strCaseOptsBang(self Value, args []Value, upper bool) Value
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	rs := self.str()
-	if string(out) == string(rs.b) {
+	rs := mrb.str(self)
+	if string(out) == string(mrb.strBytes(rs)) {
 		return nilValue
 	}
-	rs.b = out
-	rs.flags &^= strFlagShared
+	mrb.strSetOwned(rs, out)
 	return self
 }

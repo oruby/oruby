@@ -105,10 +105,7 @@ func (mrb *MrbState) allocObject(c *RClass) Value {
 		e.setClass(c)
 		return mrb.registerObj(&e.RBasic)
 	case MrbTTString:
-		s := &RString{}
-		s.tt = MrbTTString
-		s.setClass(c)
-		return mrb.registerObj(&s.RBasic)
+		return mrb.allocStrWithClass(classIDOf(c)).Value()
 	case MrbTTArray:
 		a := &RArray{}
 		a.tt = MrbTTArray
@@ -623,19 +620,19 @@ func (mrb *MrbState) objAsString(v Value) ([]byte, error) {
 // objAsStringEnc is objAsString and the String's encoding flags.
 func (mrb *MrbState) objAsStringEnc(v Value) (b []byte, enc uint32, err error) {
 	if v.Type() == MrbTTString {
-		return v.str().b, v.str().flags & strEncodingMask, nil
+		return v.str().bytes(), v.str().flags & strEncodingMask, nil
 	}
 	mid := mrb.sym.toS
 	method, owner := mrb.FindMethod(mrb.ClassOf(v), mid)
 	if v.IsSym() && method.special == methodSymName && mrb.exc == nil {
-		return mrb.fstring(mrb.Name(v.Sym())).str().b, 0, nil
+		return mrb.fstring(mrb.Name(v.Sym())).str().bytes(), 0, nil
 	}
 	r, err := mrb.callFoundMethod(v, mid, method, owner, nil, nil)
 	if err != nil {
 		return nil, 0, err
 	}
 	if r.Type() == MrbTTString {
-		return r.str().b, r.str().flags & strEncodingMask, nil
+		return r.str().bytes(), r.str().flags & strEncodingMask, nil
 	}
 	return []byte(mrb.anyToS(v)), 0, nil
 }

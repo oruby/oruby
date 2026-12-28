@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
-	"strconv"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -20,23 +19,29 @@ func strOdd(s *RString) bool {
 	return s.flags&strEncodingMask != 0 && !strPlain7(s)
 }
 
+// strPlain7Bytes reports whether b has only ASCII characters in an encoding
+// that writes them as ASCII (or is empty).
+func strPlain7Bytes(flags uint32, b []byte) bool {
+	return len(b) == 0 || !strWide(flags) && bytesASCII(b)
+}
+
 // strPlain7 reports whether s has only ASCII characters in an encoding that
 // writes them as ASCII (or is empty).
 func strPlain7(s *RString) bool {
-	return len(s.b) == 0 || !strWide(s.flags) && bytesASCII(s.b)
+	return s.slen == 0 || !strWide(s.flags) && bytesASCII(s.bytes())
 }
 
 // strEqual is String#== of two Strings: the same bytes, and encodings in
 // which they mean the same (rb_str_comparable).
 func strEqual(x, y *RString) bool {
-	return string(x.b) == string(y.b) &&
+	return x.slen == y.slen && string(x.bytes()) == string(y.bytes()) &&
 		((x.flags^y.flags)&strEncodingMask == 0 || strPlain7(x) && strPlain7(y))
 }
 
 // strCompare is String#<=> of two Strings: by bytes, then by encoding
 // (rb_str_cmp).
 func strCompare(x, y *RString) int {
-	c := bytes.Compare(x.b, y.b)
+	c := bytes.Compare(x.bytes(), y.bytes())
 	if c != 0 || strEqual(x, y) {
 		return c
 	}
@@ -58,24 +63,30 @@ func strEncOrder(flags uint32) uint32 {
 	}
 }
 
-// strCompat is the encoding of a String made of x's and y's characters, x's
-// first; ok is false when there is none (rb_enc_compatible).
-func strCompat(x, y *RString) (enc uint32, ok bool) {
-	xe, ye := x.flags&strEncodingMask, y.flags&strEncodingMask
+// strCompatBytes is the encoding of a String made of (xf, xb) and (yf, yb),
+// x's first; ok is false when there is none (rb_enc_compatible).
+func strCompatBytes(xf uint32, xb []byte, yf uint32, yb []byte) (enc uint32, ok bool) {
+	xe, ye := xf&strEncodingMask, yf&strEncodingMask
 	switch {
-	case xe == ye, len(y.b) == 0:
+	case xe == ye, len(yb) == 0:
 		return xe, true
-	case len(x.b) == 0:
-		if !strWide(xe) && strPlain7(y) {
+	case len(xb) == 0:
+		if !strWide(xe) && strPlain7Bytes(yf, yb) {
 			return xe, true
 		}
 		return ye, true
-	case strPlain7(y) && !strWide(xe):
+	case strPlain7Bytes(yf, yb) && !strWide(xe):
 		return xe, true
-	case strPlain7(x) && !strWide(ye):
+	case strPlain7Bytes(xf, xb) && !strWide(ye):
 		return ye, true
 	}
 	return 0, false
+}
+
+// strCompat is the encoding of a String made of x's and y's characters, x's
+// first; ok is false when there is none (rb_enc_compatible).
+func strCompat(x, y *RString) (enc uint32, ok bool) {
+	return strCompatBytes(x.flags, x.bytes(), y.flags, y.bytes())
 }
 
 // strEncLabel is the encoding's name as MRI's messages write it.
@@ -86,9 +97,13 @@ func strEncLabel(flags uint32) string {
 	return strEncName(flags)
 }
 
-func (mrb *MrbState) strCompatErr(x, y *RString) error {
+func (mrb *MrbState) strCompatErrFlags(xf, yf uint32) error {
 	return mrb.errorf(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"),
-		"incompatible character encodings: %s and %s", strEncLabel(x.flags), strEncLabel(y.flags))
+		"incompatible character encodings: %s and %s", strEncLabel(xf), strEncLabel(yf))
+}
+
+func (mrb *MrbState) strCompatErr(x, y *RString) error {
+	return mrb.strCompatErrFlags(x.flags, y.flags)
 }
 
 // strCheck is strCompat, raising Encoding::CompatibilityError (rb_enc_check).
@@ -98,6 +113,20 @@ func (mrb *MrbState) strCheck(x, y *RString) (uint32, error) {
 		return 0, mrb.strCompatErr(x, y)
 	}
 	return enc, nil
+}
+
+// strTakeBytes gives dst the encoding it has once (flags, b) are put in it,
+// or raises.
+func (mrb *MrbState) strTakeBytes(dst *RString, flags uint32, b []byte) error {
+	if (dst.flags^flags)&strEncodingMask == 0 {
+		return nil
+	}
+	enc, ok := strCompatBytes(dst.flags, mrb.strBytes(dst), flags, b)
+	if !ok {
+		return mrb.strCompatErrFlags(dst.flags, flags)
+	}
+	dst.flags = dst.flags&^(strEncodingMask|strFlagCRMask) | enc
+	return nil
 }
 
 // strTake gives dst the encoding it has once src's bytes are put in it, or
@@ -117,17 +146,16 @@ func (mrb *MrbState) strTake(dst, src *RString) error {
 // Long subslices of self share storage copy-on-write with strFlagShared.
 func (mrb *MrbState) strDerive(self Value, b []byte) Value {
 	if len(b) >= 256 && self.Type() == MrbTTString {
-		rs := self.str()
-		if len(rs.b) > 0 {
-			base := uintptr(unsafe.Pointer(unsafe.SliceData(rs.b)))
+		rs := mrb.str(self)
+		rb := mrb.strBytes(rs)
+		if len(rb) > 0 {
+			base := uintptr(unsafe.Pointer(unsafe.SliceData(rb)))
 			ptr := uintptr(unsafe.Pointer(unsafe.SliceData(b)))
-			end := base + uintptr(len(rs.b))
+			end := base + uintptr(len(rb))
 			if ptr >= base && ptr < end && uintptr(len(b)) <= end-ptr {
 				v := mrb.strValue(b[:len(b):len(b)])
 				v.str().flags |= strFlagShared | (rs.flags & strEncodingMask)
-				if !rs.frozen {
-					rs.flags |= strFlagShared
-				}
+				rs.flags |= strFlagShared
 				return v
 			}
 		}
@@ -149,18 +177,16 @@ func (mrb *MrbState) intToSOK() bool {
 // strCatValue is a step of an interpolation (OP_STRCAT): dst << v.to_s.
 func (mrb *MrbState) strCatValue(dst *RString, v Value) error {
 	if v.Type() == MrbTTString {
-		s := v.str()
+		s := mrb.str(v)
 		if err := mrb.strTake(dst, s); err != nil {
 			return err
 		}
-		dst.b = append(dst.b, s.b...)
+		mrb.strAppendBytes(dst, mrb.strBytes(s))
 		return nil
 	}
 	if v.IsInt() && !strWide(dst.flags) && mrb.intToSOK() &&
 		(!mrb.hasRefinements || len(mrb.c.CI().refinementScope()) == 0) {
-		dst.ensureUnshared()
-		dst.flags &^= strFlagSpan
-		dst.b = strconv.AppendInt(dst.b, v.Int(), 10)
+		mrb.strAppendInt(dst, v.Int())
 		return nil
 	}
 	s, enc, err := mrb.objAsStringEnc(v)
@@ -168,11 +194,11 @@ func (mrb *MrbState) strCatValue(dst *RString, v Value) error {
 		return err
 	}
 	if (dst.flags^enc)&strEncodingMask != 0 {
-		if err := mrb.strTake(dst, &RString{RBasic: RBasic{flags: enc}, b: s}); err != nil {
+		if err := mrb.strTakeBytes(dst, enc, s); err != nil {
 			return err
 		}
 	}
-	dst.b = append(dst.b, s...)
+	mrb.strAppendBytes(dst, s)
 	return nil
 }
 
@@ -245,25 +271,26 @@ func (mrb *MrbState) strEncodedCall(self Value, name string, bang bool) Value {
 		if r.IsNil() {
 			return r
 		}
-		rs.b = strFromRunes(tmp.str().b, enc)
 		rs.flags = rs.flags&^(strEncodingMask|strFlagShared|strFlagCRMask) | enc
+		mrb.strSetOwned(rs, strFromRunes(mrb.strBytes(tmp.str()), enc))
 		return self
 	}
 	if r.Type() != MrbTTString {
 		return r
 	}
-	v := mrb.strValue(strFromRunes(r.str().b, enc))
+	v := mrb.strValue(strFromRunes(mrb.strBytes(r.str()), enc))
 	v.str().flags |= enc
 	return v
 }
 
 // strToRunes is s's characters in UTF-8.
 func strToRunes(s *RString) []byte {
-	if s.flags&strEncodingMask == 0 || !strWide(s.flags) && bytesASCII(s.b) {
-		return cloneBytes(s.b)
+	sb := s.bytes()
+	if s.flags&strEncodingMask == 0 || !strWide(s.flags) && bytesASCII(sb) {
+		return cloneBytes(sb)
 	}
-	out := make([]byte, 0, len(s.b)+len(s.b)/2)
-	for b := s.b; len(b) > 0; {
+	out := make([]byte, 0, len(sb)+len(sb)/2)
+	for b := sb; len(b) > 0; {
 		r, n, st := encDecode(b, s.flags)
 		if st != encOK {
 			for _, c := range b[:n] {
@@ -305,13 +332,14 @@ func strFromRunes(b []byte, enc uint32) []byte {
 
 // encInspect is String#inspect of a String that is not UTF-8.
 func encInspect(s *RString) string {
-	if !strWide(s.flags) && bytesASCII(s.b) {
-		return quoteRubyString(s.b, false, !strWide(s.flags))
+	sb := s.bytes()
+	if !strWide(s.flags) && bytesASCII(sb) {
+		return quoteRubyString(sb, false, !strWide(s.flags))
 	}
 	const hex = "0123456789ABCDEF"
 	out := []byte{'"'}
 	raw := func(c byte) { out = append(out, '\\', 'x', hex[c>>4], hex[c&15]) }
-	for b := s.b; len(b) > 0; {
+	for b := sb; len(b) > 0; {
 		r, n, st := encDecode(b, s.flags)
 		switch {
 		case st != encOK && strWide(s.flags):
@@ -348,12 +376,16 @@ func encInspect(s *RString) string {
 
 // strJoinTake adds s to a join whose encoding so far is acc's: acc keeps
 // only what the next step needs, one character that is not ASCII.
-func (mrb *MrbState) strJoinTake(acc, s *RString) error {
-	if err := mrb.strTake(acc, s); err != nil {
-		return err
+func (mrb *MrbState) strJoinTakeBytes(enc *uint32, sample *[]byte, flags uint32, b []byte) error {
+	if (*enc^flags)&strEncodingMask != 0 {
+		e, ok := strCompatBytes(*enc, *sample, flags, b)
+		if !ok {
+			return mrb.strCompatErrFlags(*enc, flags)
+		}
+		*enc = e
 	}
-	if len(acc.b) == 0 || bytesASCII(acc.b) && !strPlain7(s) {
-		acc.b = s.b
+	if len(*sample) == 0 || bytesASCII(*sample) && !strPlain7Bytes(flags, b) {
+		*sample = b
 	}
 	return nil
 }
@@ -377,41 +409,32 @@ func (mrb *MrbState) DefineStringIOWrite() {
 		if err := mrb.CheckFrozen(sv); err != nil {
 			return mrb.RaiseError(err)
 		}
-		dst, src := sv.str(), &RString{RBasic: RBasic{flags: from}, b: text}
+		dst := mrb.str(sv)
 		enc := dst.flags & strEncodingMask
-		add := src.b
-		if from == strFlagBinary && strWide(enc) && strPlain7(src) {
+		add := text
+		if from == strFlagBinary && strWide(enc) && strPlain7Bytes(from, add) {
 			from = 0 // ASCII, which a wide encoding writes in another way
 		}
 		if len(add) == 0 {
 			return IntValue(0)
 		}
-		if from != enc && from != strFlagBinary && enc != strFlagBinary && (!strPlain7(src) || strWide(enc)) {
+		if from != enc && from != strFlagBinary && enc != strFlagBinary && (!strPlain7Bytes(from, add) || strWide(enc)) {
 			if enc == strFlagUSASCII && !strWide(from) {
 				dst.flags = dst.flags&^(strEncodingMask|strFlagCRMask) | from
 			} else {
-				b, ok := mrb.strTranscode(src.b, transcoding{src: from, dst: enc})
+				b, ok := mrb.strTranscode(add, transcoding{src: from, dst: enc})
 				if !ok {
 					mrb.exc = nil
-					return mrb.RaiseError(mrb.strCompatErr(&RString{RBasic: RBasic{flags: enc}}, src))
+					return mrb.RaiseError(mrb.strCompatErrFlags(enc, from))
 				}
 				add = b
 			}
 		}
-		pos := len(dst.b)
+		pos := int(dst.slen)
 		if !mrb.IVGet(self, symAppend).Truthy() {
 			pos = int(mrb.IVGet(self, symPos).Int())
 		}
-		dst.ensureUnshared()
-		if gap := pos - len(dst.b); gap > 0 {
-			dst.b = append(dst.b, make([]byte, gap)...)
-		}
-		if len(add) > 0 && len(dst.b) > 0 && &add[0] == &dst.b[0] {
-			add = append([]byte(nil), add...)
-		}
-		if n := copy(dst.b[pos:], add); n < len(add) {
-			dst.b = appendBytesSmart(dst.b, add[n:])
-		}
+		mrb.strWriteAt(dst, pos, add)
 		_ = mrb.IVSet(self, symPos, IntValue(int64(pos+len(add))))
 		return IntValue(int64(len(add)))
 	}, ArgsReq(1))
@@ -481,13 +504,13 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		if sv.Type() != MrbTTString {
 			return falseValue
 		}
-		s := sv.str()
+		s := mrb.str(sv)
 		enc := s.flags & strEncodingMask
 		if strWide(enc) {
 			return falseValue
 		}
 		pos := int(mrb.IVGet(self, symPos).Int())
-		b := s.b
+		b := mrb.strBytes(s)
 		size := len(b)
 		if pos < 0 || pos >= size {
 			return nilValue
@@ -568,12 +591,12 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		if sv.Type() != MrbTTString {
 			return falseValue
 		}
-		s := sv.str()
+		s := mrb.str(sv)
 		if strWide(s.flags & strEncodingMask) {
 			return falseValue
 		}
 		pos := int(mrb.IVGet(self, symPos).Int())
-		b := s.b
+		b := mrb.strBytes(s)
 		size := len(b)
 		if pos < 0 {
 			return falseValue
@@ -618,23 +641,24 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		if mrb.IVGet(self, symReadable).Truthy() && mrb.IVGet(self, symEncoding).IsNil() && cv.Type() == MrbTTString {
 			sv := mrb.IVGet(self, symString)
 			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
-				src := cv.str()
-				add := src.b
+				src := mrb.str(cv)
+				add := mrb.strBytes(src)
 				if len(add) == 0 {
 					return nilValue
 				}
-				dst := sv.str()
+				dst := mrb.str(sv)
 				pos := int(mrb.IVGet(self, symPos).Int())
-				if len(add) <= pos && pos <= len(dst.b) {
+				if len(add) <= pos && pos <= int(dst.slen) {
 					srcEnc := src.flags & strEncodingMask
 					dstEnc := dst.flags & strEncodingMask
 					if srcEnc == dstEnc || dstEnc == strFlagBinary || (strPlain7(src) && !strWide(dstEnc)) {
-						dst.ensureUnshared()
-						if &add[0] == &dst.b[0] {
+						mrb.strEnsureUnshared(dst)
+						db := mrb.strBytes(dst)
+						if &add[0] == &db[0] {
 							add = append([]byte(nil), add...)
 						}
 						newPos := pos - len(add)
-						copy(dst.b[newPos:pos], add)
+						copy(db[newPos:pos], add)
 						dst.flags &^= strFlagCRMask
 						if dstEnc == strFlagUSASCII && !strPlain7(src) && !strWide(srcEnc) {
 							dst.flags = dst.flags&^strEncodingMask | srcEnc
@@ -710,7 +734,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 					if args[1].Type() != MrbTTString {
 						ok = false
 					} else {
-						switch string(args[1].str().b) {
+						switch string(mrb.strBytes(args[1].str())) {
 						case "r":
 							readable, writable = true, false
 						case "r+":
@@ -730,10 +754,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 				}
 				if ok && (!writable || !ObjFrozen(sv)) {
 					if trunc {
-						s := sv.str()
-						s.ensureUnshared()
-						s.b = s.b[:0]
-						s.flags &^= strFlagCRMask
+						mrb.strClear(mrb.str(sv))
 					}
 					_ = mrb.IVSet(self, symString, sv)
 					_ = mrb.IVSet(self, symPos, IntValue(0))
@@ -788,38 +809,25 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 					plain7 = true
 					ok = true
 				} else if args[0].Type() == MrbTTString {
-					src := args[0].str()
-					add = src.b
+					src := mrb.str(args[0])
+					add = mrb.strBytes(src)
 					srcFlags = src.flags & strEncodingMask
 					plain7 = strPlain7(src)
 					ok = true
 				}
 				if ok {
-					dst := sv.str()
+					dst := mrb.str(sv)
 					enc := dst.flags & strEncodingMask
 					if enc == srcFlags || enc == strFlagBinary || srcFlags == strFlagBinary || (plain7 && !strWide(enc)) {
-						pos := len(dst.b)
+						pos := int(dst.slen)
 						if !mrb.getIV(&icAppend, self, symAppend).Truthy() {
 							pos = int(mrb.getIV(&icPos, self, symPos).Int())
 						}
 						if pos >= 0 {
-							dst.ensureUnshared()
-							if gap := pos - len(dst.b); gap > 0 {
-								dst.b = append(dst.b, make([]byte, gap)...)
-							}
-							if len(add) > 0 && len(dst.b) > 0 && &add[0] == &dst.b[0] {
-								add = append([]byte(nil), add...)
-							}
-							if n := copy(dst.b[pos:], add); n < len(add) {
-								dst.b = appendBytesSmart(dst.b, add[n:])
-							}
+							mrb.strWriteAt(dst, pos, add)
 							pos += len(add)
 							if len(add) == 0 || add[len(add)-1] != '\n' {
-								if pos < len(dst.b) {
-									dst.b[pos] = '\n'
-								} else {
-									dst.b = appendBytesSmart(dst.b, []byte{'\n'})
-								}
+								mrb.strWriteAt(dst, pos, []byte{'\n'})
 								pos++
 							}
 							dst.flags &^= strFlagCRMask
@@ -843,28 +851,19 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			mrb.getIV(&icWritable, self, symWritable).Truthy() {
 			sv := mrb.getIV(&icString, self, symString)
 			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
-				dst, src := sv.str(), args[0].str()
+				dst, src := mrb.str(sv), mrb.str(args[0])
 				enc, from := dst.flags&strEncodingMask, src.flags&strEncodingMask
-				if len(src.b) == 0 {
+				if src.slen == 0 {
 					return nilValue
 				}
 				if enc == from || enc == strFlagBinary || from == strFlagBinary || (strPlain7(src) && !strWide(enc)) {
-					pos := len(dst.b)
+					pos := int(dst.slen)
 					if !mrb.getIV(&icAppend, self, symAppend).Truthy() {
 						pos = int(mrb.getIV(&icPos, self, symPos).Int())
 					}
 					if pos >= 0 {
-						add := src.b
-						dst.ensureUnshared()
-						if gap := pos - len(dst.b); gap > 0 {
-							dst.b = append(dst.b, make([]byte, gap)...)
-						}
-						if len(dst.b) > 0 && &add[0] == &dst.b[0] {
-							add = append([]byte(nil), add...)
-						}
-						if n := copy(dst.b[pos:], add); n < len(add) {
-							dst.b = appendBytesSmart(dst.b, add[n:])
-						}
+						add := mrb.strBytes(src)
+						mrb.strWriteAt(dst, pos, add)
 						dst.flags &^= strFlagCRMask
 						if enc == strFlagUSASCII && !strPlain7(src) && !strWide(from) {
 							dst.flags = dst.flags&^strEncodingMask | from
@@ -919,7 +918,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 				if sv.Type() != MrbTTString {
 					return fallback(mrb, self, origSeek, symMSeek, args, nil)
 				}
-				base = int64(len(sv.str().b))
+				base = int64(mrb.str(sv).slen)
 			default:
 				return fallback(mrb, self, origSeek, symMSeek, args, nil)
 			}
@@ -938,7 +937,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			sv := mrb.getIV(&icString, self, symString)
 			if sv.Type() == MrbTTString {
 				pos := int(mrb.getIV(&icPos, self, symPos).Int())
-				b := sv.str().b
+				b := sv.str().bytes()
 				if pos >= len(b) {
 					return nilValue
 				}
@@ -960,7 +959,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 				enc := s.flags & strEncodingMask
 				if enc == 0 || enc == strFlagBinary || enc == strFlagUSASCII {
 					pos := int(mrb.getIV(&icPos, self, symPos).Int())
-					b := s.b
+					b := mrb.strBytes(s)
 					if pos >= len(b) {
 						return nilValue
 					}
@@ -986,7 +985,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 			sv := mrb.getIV(&icString, self, symString)
 			if sv.Type() == MrbTTString {
 				pos := int(mrb.getIV(&icPos, self, symPos).Int())
-				b := sv.str().b
+				b := mrb.strBytes(mrb.str(sv))
 				size := len(b)
 				if pos >= 0 {
 					if len(args) == 0 || args[0].IsNil() {
@@ -1031,11 +1030,11 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		if len(args) == 0 && !kw.IsHash() &&
 			mrb.getIV(&icReadable, self, symReadable).Truthy() && mrb.getIV(&icEncoding, self, symEncoding).IsNil() {
 			rs := mrb.GVGet(symRS)
-			if rs.Type() == MrbTTString && len(rs.str().b) == 1 && rs.str().b[0] == '\n' {
+			if rs.Type() == MrbTTString && rs.str().slen == 1 && mrb.strBytes(rs.str())[0] == '\n' {
 				sv := mrb.getIV(&icString, self, symString)
 				if sv.Type() == MrbTTString && !strWide(sv.str().flags&strEncodingMask) {
 					pos := int(mrb.getIV(&icPos, self, symPos).Int())
-					b := sv.str().b
+					b := mrb.strBytes(mrb.str(sv))
 					size := len(b)
 					if pos >= size {
 						_ = mrb.gvAssign(symLastLine, nilValue)
@@ -1069,28 +1068,19 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		if len(args) == 1 && args[0].Type() == MrbTTString && mrb.getIV(&icWritable, self, symWritable).Truthy() {
 			sv := mrb.getIV(&icString, self, symString)
 			if sv.Type() == MrbTTString && !ObjFrozen(sv) {
-				dst, src := sv.str(), args[0].str()
+				dst, src := mrb.str(sv), mrb.str(args[0])
 				enc, from := dst.flags&strEncodingMask, src.flags&strEncodingMask
-				if len(src.b) == 0 {
+				if src.slen == 0 {
 					return IntValue(0)
 				}
 				if enc == from || enc == strFlagBinary || from == strFlagBinary || (strPlain7(src) && !strWide(enc)) {
-					pos := len(dst.b)
+					pos := int(dst.slen)
 					if !mrb.getIV(&icAppend, self, symAppend).Truthy() {
 						pos = int(mrb.getIV(&icPos, self, symPos).Int())
 					}
 					if pos >= 0 {
-						add := src.b
-						dst.ensureUnshared()
-						if gap := pos - len(dst.b); gap > 0 {
-							dst.b = append(dst.b, make([]byte, gap)...)
-						}
-						if len(dst.b) > 0 && &add[0] == &dst.b[0] {
-							add = append([]byte(nil), add...)
-						}
-						if n := copy(dst.b[pos:], add); n < len(add) {
-							dst.b = appendBytesSmart(dst.b, add[n:])
-						}
+						add := mrb.strBytes(src)
+						mrb.strWriteAt(dst, pos, add)
 						dst.flags &^= strFlagCRMask
 						if enc == strFlagUSASCII && !strPlain7(src) && !strWide(from) {
 							dst.flags = dst.flags&^strEncodingMask | from
@@ -1121,7 +1111,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 								if curSV.Type() != MrbTTString {
 									break
 								}
-								b := curSV.str().b
+								b := mrb.strBytes(mrb.str(curSV))
 								p := int(mrb.IVGet(self, symPos).Int())
 								if p < 0 || p >= len(b) {
 									break
@@ -1162,7 +1152,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 		if len(args) == 0 && !kw.IsHash() && blk.Type() == MrbTTProc &&
 			mrb.IVGet(self, symReadable).Truthy() && mrb.IVGet(self, symEncoding).IsNil() {
 			rs := mrb.GVGet(symRS)
-			if rs.Type() == MrbTTString && len(rs.str().b) == 1 && rs.str().b[0] == '\n' {
+			if rs.Type() == MrbTTString && rs.str().slen == 1 && mrb.strBytes(rs.str())[0] == '\n' {
 				if br, ok := mrb.newBlockRunner(blk); ok {
 					if err := br.run(func() error {
 						for mrb.IVGet(self, symEncoding).IsNil() {
@@ -1171,7 +1161,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 								break
 							}
 							pos := int(mrb.IVGet(self, symPos).Int())
-							b := sv.str().b
+							b := mrb.strBytes(mrb.str(sv))
 							if pos < 0 || pos >= len(b) {
 								break
 							}
@@ -1199,7 +1189,7 @@ func (mrb *MrbState) DefineStringIOHelpers() {
 					sv := mrb.IVGet(self, symString)
 					if sv.Type() == MrbTTString {
 						pos := int(mrb.IVGet(self, symPos).Int())
-						if pos >= 0 && pos < len(sv.str().b) && (!mrb.IVGet(self, symEncoding).IsNil() || strWide(sv.str().flags&strEncodingMask)) {
+						if pos >= 0 && pos < int(mrb.str(sv).slen) && (!mrb.IVGet(self, symEncoding).IsNil() || strWide(sv.str().flags&strEncodingMask)) {
 							var bp *RProc
 							if blk.Type() == MrbTTProc {
 								bp = blk.proc()

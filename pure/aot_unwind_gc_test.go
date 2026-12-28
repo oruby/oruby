@@ -32,10 +32,9 @@ func TestAotTakenUnwindValueSurvivesGC(t *testing.T) {
 				t.Fatalf("%s: not caught", kind)
 			}
 		}
-		id := uint32(v >> 8)
-		obj := mrb.objs[id]
+		obj := mrb.objBasic(v)
 		mrb.FullGC()
-		if int(id) >= len(mrb.objs) || mrb.objs[id] != obj {
+		if !mrb.objOwnsSlot(obj) {
 			t.Errorf("%s: the taken value was freed", kind)
 		}
 		mrb.Close()

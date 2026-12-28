@@ -20,7 +20,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 	// each byte as an Integer; with a block, yields them and returns self
 	mrb.DefineMethodV(sc, "bytes", func(mrb *MrbState, self Value) Value {
 		blk := mrb.iterBlock()
-		b := self.str().b
+		b := self.str().bytes()
 		if blk.IsNil() {
 			out := make([]Value, len(b))
 			for i, c := range b {
@@ -28,8 +28,8 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 			}
 			return mrb.aryValue(out)
 		}
-		for i := 0; i < len(self.str().b); i++ {
-			if _, err := mrb.Yield(blk, IntValue(int64(self.str().b[i]))); err != nil {
+		for i := 0; i < len(self.str().bytes()); i++ {
+			if _, err := mrb.Yield(blk, IntValue(int64(self.str().bytes()[i]))); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
@@ -37,7 +37,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 	}, ArgsNone()|ArgsBlock())
 
 	codepoints := func(mrb *MrbState, self Value) ([]Value, bool) {
-		b := self.str().b
+		b := self.str().bytes()
 		if flags := self.str().flags; strWide(flags) {
 			var out []Value
 			for len(b) > 0 {
@@ -111,9 +111,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		rs := self.str()
-		rs.b = nil
-		rs.flags &^= strFlagShared
+		mrb.strClear(mrb.str(self))
 		return self
 	}, ArgsNone())
 
@@ -141,18 +139,18 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if idx < 0 || idx > n {
 			return mrb.Raisef(mrb.indexError, "index %d out of string", orig)
 		}
-		rs := self.str()
+		rs := mrb.str(self)
 		if err := mrb.strTake(rs, other.str()); err != nil {
 			return mrb.RaiseError(err)
 		}
-		rs.ensureUnshared()
 		at := cs.off(idx)
-		ob := other.str().b
-		out := make([]byte, 0, len(rs.b)+len(ob))
-		out = append(out, rs.b[:at]...)
+		rb := mrb.strBytes(rs)
+		ob := mrb.strBytes(other.str())
+		out := make([]byte, 0, len(rb)+len(ob))
+		out = append(out, rb[:at]...)
 		out = append(out, ob...)
-		out = append(out, rs.b[at:]...)
-		rs.b = out
+		out = append(out, rb[at:]...)
+		mrb.strSetOwned(rs, out)
 		return self
 	}, ArgsReq(2))
 
@@ -160,7 +158,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		cs := mrb.strCharSpan(self)
 		v := mrb.StrNewBytes(nil)
 		if cs.n() > 0 {
-			v = mrb.StrNewBytes(self.str().b[:cs.off(1)])
+			v = mrb.StrNewBytes(self.str().bytes()[:cs.off(1)])
 		}
 		v.basic().flags |= self.str().flags & strEncodingMask
 		return v
@@ -175,8 +173,8 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		rs := self.str()
-		b := rs.b
+		rs := mrb.str(self)
+		b := mrb.strBytes(rs)
 		if len(b) == 0 {
 			return nilValue
 		}
@@ -187,8 +185,13 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		case !StrBinary(self):
 			_, cut = utf8.DecodeLastRune(b)
 		}
-		rs.ensureUnshared()
-		rs.b = rs.b[:len(b)-cut]
+		mrb.strEnsureUnshared(rs)
+		if rs.bufIdx == 0 {
+			rs.slen = uint32(len(b) - cut)
+		} else {
+			mrb.strBufs[rs.bufIdx] = mrb.strBufs[rs.bufIdx][:len(b)-cut]
+			rs.slen = uint32(len(b) - cut)
+		}
 		return self
 	}, ArgsNone())
 
@@ -197,14 +200,13 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 			return mrb.RaiseError(err)
 		}
 		cs := mrb.strCharSpan(self)
-		rs := self.str()
-		b := rs.b
+		rs := mrb.str(self)
+		b := mrb.strBytes(rs)
 		out := make([]byte, 0, len(b))
 		for i := cs.n() - 1; i >= 0; i-- {
 			out = append(out, b[cs.off(i):cs.off(i+1)]...)
 		}
-		rs.b = out
-		rs.flags &^= strFlagShared
+		mrb.strSetOwned(rs, out)
 		return self
 	}, ArgsNone())
 
@@ -218,7 +220,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 			bits = args[0].Int64()
 		}
 		var sum uint64
-		for _, c := range self.str().b {
+		for _, c := range self.str().bytes() {
 			sum += uint64(c)
 		}
 		if bits > 0 && bits < 64 {
@@ -246,16 +248,14 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		for _, a := range args {
 			switch {
 			case a.Type() == MrbTTString:
-				add = append(add, a.str().b...)
+				add = append(add, mrb.strBytes(a.str())...)
 			case a.IsInt():
 				add = append(add, byte(a.Int64()))
 			default:
 				return mrb.Raisef(mrb.typeError, "wrong argument type %s (expected String or Integer)", mrb.typeNameForError(a))
 			}
 		}
-		rs := self.str()
-		rs.ensureUnshared()
-		rs.b = append(rs.b, add...)
+		mrb.strAppendBytes(mrb.str(self), add)
 		return self
 	}, ArgsRest())
 
@@ -284,9 +284,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if !changed {
 			return nilValue
 		}
-		rs := self.str()
-		rs.b = []byte(out)
-		rs.flags &^= strFlagShared
+		mrb.strSetOwned(mrb.str(self), []byte(out))
 		return self
 	}
 	mrb.DefineMethodV(sc, "tr_s", func(mrb *MrbState, self Value) Value { return trS(mrb, self, false) }, ArgsReq(2))
@@ -363,7 +361,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if !ok {
 			return nilValue
 		}
-		return mrb.StrNewBytes(f.Bytes(self.str().b))
+		return mrb.StrNewBytes(f.Bytes(self.str().bytes()))
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(sc, "unicode_normalize!", func(mrb *MrbState, self Value) Value {
 		if err := mrb.CheckFrozen(self); err != nil {
@@ -373,9 +371,8 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if !ok {
 			return nilValue
 		}
-		rs := self.str()
-		rs.b = f.Bytes(rs.b)
-		rs.flags &^= strFlagShared
+		rs := mrb.str(self)
+		mrb.strSetOwned(rs, f.Bytes(mrb.strBytes(rs)))
 		return self
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(sc, "unicode_normalized?", func(mrb *MrbState, self Value) Value {
@@ -383,7 +380,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 		if !ok {
 			return nilValue
 		}
-		return BoolValue(f.IsNormal(self.str().b))
+		return BoolValue(f.IsNormal(self.str().bytes()))
 	}, ArgsOpt(1))
 }
 
@@ -391,7 +388,7 @@ func (mrb *MrbState) initStringExtra(sc *RClass) {
 // rules: CR LF, Hangul syllables, Extend/SpacingMark/ZWJ, emoji ZWJ
 // sequences, regional indicator pairs). A binary string is one per byte.
 func graphemeClusters(s Value) [][]byte {
-	b := s.str().b
+	b := s.str().bytes()
 	var out [][]byte
 	if StrBinary(s) {
 		for i := range b {

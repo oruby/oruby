@@ -79,7 +79,7 @@ func (mrb *MrbState) initSymbol() {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			return SymbolValue(mrb.InternBytes(v.str().b))
+			return SymbolValue(mrb.InternBytes(v.str().bytes()))
 		}
 	}
 	mrb.DefineMethodV(sy, "downcase", symCase("downcase"), ArgsAny())

@@ -50,43 +50,43 @@ func (mrb *MrbState) initString() {
 		}
 		a := mrb.positionalArgs()
 		if len(a) == 0 {
-			rs := self.str()
+			rs := mrb.str(self)
 			if reqCap > 0 {
-				rs.b = make([]byte, 0, reqCap)
-				rs.flags &^= strFlagShared
+				mrb.strSetOwned(rs, make([]byte, 0, reqCap))
 			}
-			if mrb.KeywordArgsValue().Type() == MrbTTHash || len(rs.b) == 0 {
+			if mrb.KeywordArgsValue().Type() == MrbTTHash || rs.slen == 0 {
 				rs.flags = rs.flags&^strEncodingMask | strFlagBinary
 			}
 		}
 		if len(a) > 0 {
 			arg := a[0]
-			rs := self.str()
+			rs := mrb.str(self)
 			if arg.Type() == MrbTTString {
-				src := arg.str()
-				if reqCap > len(src.b) {
-					rs.b = make([]byte, len(src.b), reqCap)
-					copy(rs.b, src.b)
-					rs.flags &^= strFlagShared
+				src := mrb.str(arg)
+				sb := mrb.strBytes(src)
+				if reqCap > len(sb) {
+					buf := make([]byte, len(sb), reqCap)
+					copy(buf, sb)
+					mrb.strSetOwned(rs, buf)
+				} else if src.bufIdx == 0 {
+					mrb.strSetCopy(rs, sb)
 				} else {
 					// Symmetric CoW: share the backing buffer until either side mutates.
-					rs.b = src.b[:len(src.b):len(src.b)]
+					mrb.strSetOwned(rs, sb[:len(sb):len(sb)])
 					rs.flags |= strFlagShared
-					if !arg.basic().frozen {
-						src.flags |= strFlagShared
-					}
+					src.flags |= strFlagShared
 				}
 				// the copy has the argument's encoding (rb_str_replace)
 				rs.flags = rs.flags&^strEncodingMask | src.flags&strEncodingMask
 			} else {
 				b := arg.Bytes()
 				if reqCap > len(b) {
-					rs.b = make([]byte, len(b), reqCap)
-					copy(rs.b, b)
+					buf := make([]byte, len(b), reqCap)
+					copy(buf, b)
+					mrb.strSetOwned(rs, buf)
 				} else {
-					rs.b = cloneBytes(b)
+					mrb.strSetCopy(rs, b)
 				}
-				rs.flags &^= strFlagShared
 			}
 		}
 		if !enc.IsNil() {
@@ -103,7 +103,7 @@ func (mrb *MrbState) initString() {
 		if realClass(mrb.basicClass(self.basic())) == mrb.stringClass {
 			return self
 		}
-		v := mrb.strValue(append([]byte(nil), self.str().b...))
+		v := mrb.strValue(append([]byte(nil), self.str().bytes()...))
 		v.basic().flags |= self.str().flags & strEncodingMask
 		return v
 	}
@@ -113,22 +113,22 @@ func (mrb *MrbState) initString() {
 		if s := self.str(); s.flags&strEncodingMask != 0 {
 			return mrb.StrNew(encInspect(s))
 		}
-		return mrb.StrNew(StrInspect(self.str().b))
+		return mrb.StrNew(StrInspect(self.str().bytes()))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "dump", func(mrb *MrbState, self Value) Value {
 		s := self.str()
 		if strWide(s.flags) {
 			// ASCII that says what it stands for (rb_str_dump)
-			out := mrb.StrNew(quoteRubyString(s.b, true, true) + `.dup.force_encoding("` + strEncName(s.flags) + `")`)
+			out := mrb.StrNew(quoteRubyString(s.bytes(), true, true) + `.dup.force_encoding("` + strEncName(s.flags) + `")`)
 			out.str().flags |= strFlagBinary
 			return out
 		}
-		out := mrb.StrNew(quoteRubyString(s.b, true, s.flags&strEncodingMask != 0))
+		out := mrb.StrNew(quoteRubyString(s.bytes(), true, s.flags&strEncodingMask != 0))
 		out.str().flags |= s.flags & strEncodingMask
 		return out
 	}, ArgsNone())
-	mrb.DefineMethodV(sc, "to_sym", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
-	mrb.DefineMethodV(sc, "intern", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().b)) }, ArgsNone())
+	mrb.DefineMethodV(sc, "to_sym", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().bytes())) }, ArgsNone())
+	mrb.DefineMethodV(sc, "intern", func(mrb *MrbState, self Value) Value { return SymbolValue(mrb.InternBytes(self.str().bytes())) }, ArgsNone())
 	mrb.DefineMethodV(sc, "length", strLength, ArgsNone())
 	mrb.DefineMethodV(sc, "ljust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, 'l') }, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "rjust", func(mrb *MrbState, self Value) Value { return strJust(mrb, self, 'r') }, ArgsArg(1, 1))
@@ -141,7 +141,7 @@ func (mrb *MrbState) initString() {
 	// +str: self, or an unfrozen copy; -str: self, or a frozen copy
 	mrb.DefineMethodV(sc, "+@", func(mrb *MrbState, self Value) Value {
 		if self.basic().frozen {
-			src := self.str().b
+			src := self.str().bytes()
 			v := mrb.strValue(src[:len(src):len(src)])
 			v.basic().flags |= strFlagShared | (self.str().flags & strEncodingMask)
 			return v
@@ -157,7 +157,7 @@ func (mrb *MrbState) initString() {
 		if self.basic().frozen {
 			return self
 		}
-		v := mrb.StrNewBytes(self.str().b)
+		v := mrb.StrNewBytes(self.str().bytes())
 		v.basic().classID = self.basic().classID // a frozen copy of the subclass instance
 		v.basic().flags = self.basic().flags
 		v.basic().frozen = true
@@ -165,7 +165,7 @@ func (mrb *MrbState) initString() {
 	}, Aspec: ArgsNone(), special: methodStrUminus})
 	mrb.DefineMethodV(sc, "size", strLength, ArgsNone())
 	mrb.DefineMethodRaw(sc, mrb.Intern("bytesize"), Method{
-		Func:  func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.str().b))) },
+		Func:  func(mrb *MrbState, self Value) Value { return IntValue(int64(len(self.str().bytes()))) },
 		Aspec: ArgsNone(), special: methodStrBytesize,
 	})
 	mrb.DefineMethodV(sc, "+", func(mrb *MrbState, self Value) Value {
@@ -180,7 +180,7 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		ab, ob := self.str().b, o.str().b
+		ab, ob := self.str().bytes(), o.str().bytes()
 		out := make([]byte, len(ab)+len(ob))
 		copy(out, ab)
 		copy(out[len(ab):], ob)
@@ -196,12 +196,12 @@ func (mrb *MrbState) initString() {
 		if n < 0 {
 			return mrb.Raise(mrb.argumentError, "negative argument")
 		}
-		if l := int64(len(self.str().b)); l > 0 && n > math.MaxInt64/l {
+		if l := int64(len(self.str().bytes())); l > 0 && n > math.MaxInt64/l {
 			return mrb.Raise(mrb.argumentError, "argument too big")
 		} else if l*n > 1<<40 {
 			return mrb.Raise(mrb.ClassGet("NoMemoryError"), "failed to allocate memory")
 		}
-		v := mrb.strValue(bytes.Repeat(self.str().b, int(n)))
+		v := mrb.strValue(bytes.Repeat(self.str().bytes(), int(n)))
 		v.str().flags |= self.str().flags & strEncodingMask
 		return v
 	}, ArgsReq(1))
@@ -236,7 +236,7 @@ func (mrb *MrbState) initString() {
 			}
 			return mrb.strValue(out)
 		}
-		if out, ok := asciiCaseBytes(self.str().b, true); ok {
+		if out, ok := asciiCaseBytes(self.str().bytes(), true); ok {
 			return mrb.strValue(out)
 		}
 		return mrb.StrNew(strings.ToUpper(self.String()))
@@ -249,7 +249,7 @@ func (mrb *MrbState) initString() {
 			}
 			return mrb.strValue(out)
 		}
-		if out, ok := asciiCaseBytes(self.str().b, false); ok {
+		if out, ok := asciiCaseBytes(self.str().bytes(), false); ok {
 			return mrb.strValue(out)
 		}
 		return mrb.StrNew(strings.ToLower(self.String()))
@@ -273,8 +273,7 @@ func (mrb *MrbState) initString() {
 		if up == orig {
 			return nilValue
 		}
-		rs.b = []byte(up)
-		rs.flags &^= strFlagShared
+		mrb.strSetOwned(rs, []byte(up))
 		return self
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "downcase!", func(mrb *MrbState, self Value) Value {
@@ -296,12 +295,11 @@ func (mrb *MrbState) initString() {
 		if lo == orig {
 			return nilValue
 		}
-		rs.b = []byte(lo)
-		rs.flags &^= strFlagShared
+		mrb.strSetOwned(rs, []byte(lo))
 		return self
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "chop", func(mrb *MrbState, self Value) Value {
-		b := self.str().b
+		b := self.str().bytes()
 		if len(b) == 0 {
 			return mrb.StrNew("")
 		}
@@ -320,7 +318,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "reverse", func(mrb *MrbState, self Value) Value {
 		s := self.str()
-		b := s.b
+		b := s.bytes()
 		if strPlain7(s) || s.flags&strEncodingMask == strFlagBinary {
 			out := make([]byte, len(b))
 			for i, j := 0, len(b)-1; i <= j; i, j = i+1, j-1 {
@@ -339,7 +337,7 @@ func (mrb *MrbState) initString() {
 		v.basic().flags |= s.flags & strEncodingMask
 		return v
 	}, ArgsNone())
-	mrb.DefineMethodRaw(sc, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(len(self.str().b) == 0) }, Aspec: ArgsNone(), special: methodStrEmptyP})
+	mrb.DefineMethodRaw(sc, mrb.Intern("empty?"), Method{Func: func(mrb *MrbState, self Value) Value { return BoolValue(len(self.str().bytes()) == 0) }, Aspec: ArgsNone(), special: methodStrEmptyP})
 	mrb.DefineMethodV(sc, "include?", func(mrb *MrbState, self Value) Value {
 		o := mrb.GetArgsFirst()
 		if o.Type() == MrbTTString {
@@ -347,7 +345,7 @@ func (mrb *MrbState) initString() {
 				return mrb.RaiseError(err)
 			}
 		}
-		return BoolValue(bytes.Contains(self.str().b, o.Bytes()))
+		return BoolValue(bytes.Contains(self.str().bytes(), o.Bytes()))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "start_with?", func(mrb *MrbState, self Value) Value {
 		for _, a := range mrb.GetArgs() {
@@ -356,7 +354,7 @@ func (mrb *MrbState) initString() {
 					return mrb.RaiseError(err)
 				}
 			}
-			if bytes.HasPrefix(self.str().b, a.Bytes()) {
+			if bytes.HasPrefix(self.str().bytes(), a.Bytes()) {
 				return trueValue
 			}
 		}
@@ -369,7 +367,7 @@ func (mrb *MrbState) initString() {
 					return mrb.RaiseError(err)
 				}
 			}
-			if bytes.HasSuffix(self.str().b, a.Bytes()) {
+			if bytes.HasSuffix(self.str().bytes(), a.Bytes()) {
 				return trueValue
 			}
 		}
@@ -387,12 +385,12 @@ func (mrb *MrbState) initString() {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			orig := self.str().b
+			orig := self.str().bytes()
 			if bang {
 				if start == 0 && end == len(orig) {
 					return nilValue
 				}
-				self.str().b = append([]byte(nil), orig[start:end]...)
+				mrb.strSetOwned(mrb.str(self), append([]byte(nil), orig[start:end]...))
 				return self
 			}
 			return mrb.strDerive(self, orig[start:end])
@@ -435,7 +433,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "chomp", func(mrb *MrbState, self Value) Value {
 		args := mrb.GetArgs()
 		if len(args) > 0 && args[0].IsNil() {
-			return mrb.strDerive(self, self.str().b)
+			return mrb.strDerive(self, self.str().bytes())
 		}
 		hasSep := len(args) > 0 && !args[0].IsNil()
 		var sep []byte
@@ -447,9 +445,9 @@ func (mrb *MrbState) initString() {
 			if _, err := mrb.strCheck(self.str(), sv.str()); err != nil {
 				return mrb.RaiseError(err)
 			}
-			sep = sv.str().b
+			sep = sv.str().bytes()
 		}
-		out, _ := strChompBytes(self.str().b, hasSep, sep)
+		out, _ := strChompBytes(self.str().bytes(), hasSep, sep)
 		return mrb.strDerive(self, out)
 	}, ArgsOpt(1))
 	mrb.DefineMethodV(sc, "chomp!", func(mrb *MrbState, self Value) Value {
@@ -470,13 +468,13 @@ func (mrb *MrbState) initString() {
 			if _, err := mrb.strCheck(self.str(), sv.str()); err != nil {
 				return mrb.RaiseError(err)
 			}
-			sep = sv.str().b
+			sep = sv.str().bytes()
 		}
-		out, changed := strChompBytes(self.str().b, hasSep, sep)
+		out, changed := strChompBytes(self.str().bytes(), hasSep, sep)
 		if !changed {
 			return nilValue
 		}
-		self.str().b = append([]byte(nil), out...)
+		mrb.strSetOwned(mrb.str(self), append([]byte(nil), out...))
 		return self
 	}, ArgsOpt(1))
 	splitLines := func(mrb *MrbState, self Value) ([]Value, error) {
@@ -593,7 +591,7 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		return mrb.strDerive(self, bytes.TrimPrefix(self.str().b, pre.str().b))
+		return mrb.strDerive(self, bytes.TrimPrefix(self.str().bytes(), pre.str().bytes()))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "delete_prefix!", func(mrb *MrbState, self Value) Value {
 		if err := mrb.CheckFrozen(self); err != nil {
@@ -606,10 +604,11 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if !bytes.HasPrefix(self.str().b, pre.str().b) {
+		if !bytes.HasPrefix(self.str().bytes(), pre.str().bytes()) {
 			return nilValue
 		}
-		self.str().b = append([]byte(nil), self.str().b[len(pre.str().b):]...)
+		rs := mrb.str(self)
+		mrb.strSetOwned(rs, append([]byte(nil), mrb.strBytes(rs)[pre.str().len():]...))
 		return self
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "delete_suffix", func(mrb *MrbState, self Value) Value {
@@ -620,7 +619,7 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		return mrb.strDerive(self, bytes.TrimSuffix(self.str().b, suf.str().b))
+		return mrb.strDerive(self, bytes.TrimSuffix(self.str().bytes(), suf.str().bytes()))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "delete_suffix!", func(mrb *MrbState, self Value) Value {
 		if err := mrb.CheckFrozen(self); err != nil {
@@ -633,10 +632,12 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if !bytes.HasSuffix(self.str().b, suf.str().b) {
+		if !bytes.HasSuffix(self.str().bytes(), suf.str().bytes()) {
 			return nilValue
 		}
-		self.str().b = append([]byte(nil), self.str().b[:len(self.str().b)-len(suf.str().b)]...)
+		rs := mrb.str(self)
+		rb := mrb.strBytes(rs)
+		mrb.strSetOwned(rs, append([]byte(nil), rb[:len(rb)-suf.str().len()]...))
 		return self
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "casecmp", func(mrb *MrbState, self Value) Value {
@@ -653,7 +654,7 @@ func (mrb *MrbState) initString() {
 			return nilValue
 		}
 		if strPlain7(sa) && strPlain7(sb) {
-			ba, bb := sa.b, sb.b
+			ba, bb := sa.bytes(), sb.bytes()
 			n := len(ba)
 			if len(bb) < n {
 				n = len(bb)
@@ -699,20 +700,20 @@ func (mrb *MrbState) initString() {
 		return BoolValue(strings.EqualFold(self.String(), other.String()))
 	}, ArgsReq(1))
 	mrb.DefineMethodV(sc, "ascii_only?", func(mrb *MrbState, self Value) Value {
-		return BoolValue(!strWide(self.str().flags) && bytesASCII(self.str().b))
+		return BoolValue(!strWide(self.str().flags) && bytesASCII(self.str().bytes()))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "valid_encoding?", func(mrb *MrbState, self Value) Value {
 		if flags := self.str().flags; strWide(flags) {
-			return BoolValue(wideValid(self.str().b, flags))
+			return BoolValue(wideValid(self.str().bytes(), flags))
 		}
 		if StrBinary(self) {
 			return trueValue
 		}
 		if flags := self.str().flags; flags&strFlagUSASCII != 0 {
-			return BoolValue(bytesASCII(self.str().b))
+			return BoolValue(bytesASCII(self.str().bytes()))
 		}
 		if flags := self.str().flags; flags&strJapaneseMask != 0 {
-			return BoolValue(japaneseValid(self.str().b, flags))
+			return BoolValue(japaneseValid(self.str().bytes(), flags))
 		}
 		if enc := mrb.GetIV(self, "@__enc"); !enc.IsNil() {
 			name := enc.String()
@@ -720,7 +721,7 @@ func (mrb *MrbState) initString() {
 			case "ASCII-8BIT", "BINARY":
 				return trueValue
 			case "US-ASCII":
-				for _, c := range self.str().b {
+				for _, c := range self.str().bytes() {
 					if c >= 0x80 {
 						return falseValue
 					}
@@ -728,7 +729,7 @@ func (mrb *MrbState) initString() {
 				return trueValue
 			}
 		}
-		return BoolValue(utf8.Valid(self.str().b))
+		return BoolValue(utf8.Valid(self.str().bytes()))
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "split", func(mrb *MrbState, self Value) Value {
 		var parts []string
@@ -810,7 +811,7 @@ func (mrb *MrbState) initString() {
 			a = ix
 		}
 		if StrBinary(self) && !strWide(self.str().flags) {
-			b := self.str().b
+			b := self.str().bytes()
 			enc := self.str().flags & strEncodingMask
 			newBin := func(slice []byte) Value {
 				v := mrb.StrNewBytes(slice)
@@ -845,8 +846,8 @@ func (mrb *MrbState) initString() {
 				return newBin(b[beg:end])
 			}
 			if len(a) == 1 && a[0].Type() == MrbTTString {
-				if bytes.Contains(b, a[0].str().b) {
-					return mrb.strDerive(a[0], a[0].str().b)
+				if bytes.Contains(b, a[0].str().bytes()) {
+					return mrb.strDerive(a[0], a[0].str().bytes())
 				}
 				return nilValue
 			}
@@ -872,7 +873,7 @@ func (mrb *MrbState) initString() {
 		// character indexes: an invalid byte is one character, kept as is
 		// (MRI's rb_enc_mbclen on a broken string)
 		s := self.str()
-		b := s.b
+		b := s.bytes()
 		if strPlain7(s) && len(a) >= 1 && a[0].IsInt() && (len(a) == 1 || a[1].IsInt()) {
 			nc := len(b)
 			i := int(a[0].Int())
@@ -922,8 +923,8 @@ func (mrb *MrbState) initString() {
 			return sub(beg, end)
 		}
 		if len(a) == 1 && a[0].Type() == MrbTTString {
-			if bytes.Contains(b, a[0].str().b) {
-				return mrb.strDerive(a[0], a[0].str().b)
+			if bytes.Contains(b, a[0].str().bytes()) {
+				return mrb.strDerive(a[0], a[0].str().bytes())
 			}
 			return nilValue
 		}
@@ -995,7 +996,7 @@ func (mrb *MrbState) initString() {
 		if next == self.String() {
 			return nilValue
 		}
-		self.str().b = []byte(next)
+		mrb.strSetOwned(mrb.str(self), []byte(next))
 		return self
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "count", func(mrb *MrbState, self Value) Value {
@@ -1019,7 +1020,7 @@ func (mrb *MrbState) initString() {
 		return IntValue(n)
 	}, ArgsAny())
 	mrb.DefineMethodV(sc, "ord", func(mrb *MrbState, self Value) Value {
-		b := self.str().b
+		b := self.str().bytes()
 		if len(b) == 0 {
 			return mrb.Raise(mrb.argumentError, "empty string")
 		}
@@ -1075,7 +1076,7 @@ func (mrb *MrbState) initString() {
 		if !changed {
 			return nilValue
 		}
-		self.str().b = []byte(out)
+		mrb.strSetOwned(mrb.str(self), []byte(out))
 		return self
 	}, ArgsReq(2))
 	mrb.DefineMethodV(sc, "freeze", func(mrb *MrbState, self Value) Value { self.basic().frozen = true; return self }, ArgsNone())
@@ -1083,33 +1084,30 @@ func (mrb *MrbState) initString() {
 		if b := self.basic(); b.classID != classIDOf(mrb.stringClass) || b.hasGenericIV {
 			return objDup(mrb, self) // a subclass's or one with ivars: Kernel#dup
 		}
-		rs := self.str()
-		if len(rs.b) >= 256 {
-			v := mrb.strValue(rs.b[:len(rs.b):len(rs.b)])
+		rs := mrb.str(self)
+		rb := mrb.strBytes(rs)
+		if len(rb) >= 256 && rs.bufIdx != 0 {
+			v := mrb.strValue(rb[:len(rb):len(rb)])
 			v.basic().flags = (rs.flags &^ strFlagSpan) | strFlagShared
-			if !rs.frozen {
-				rs.flags |= strFlagShared
-			}
+			rs.flags |= strFlagShared
 			return v
 		}
-		v := mrb.StrNewBytes(rs.b)
+		v := mrb.StrNewBytes(rb)
 		v.basic().flags = rs.flags &^ (strFlagShared | strFlagSpan) // the encoding
 		return v
 	}, ArgsNone())
 	mrb.DefineMethodV(sc, "b", func(mrb *MrbState, self Value) Value {
-		src := self.str()
-		if len(src.b) < 256 {
-			v := mrb.StrNewBytes(src.b)
+		src := mrb.str(self)
+		sb := mrb.strBytes(src)
+		if len(sb) < 256 || src.bufIdx == 0 {
+			v := mrb.StrNewBytes(sb)
 			v.basic().flags |= strFlagBinary
 			return v
 		}
 		// a longer one shares the bytes until either String is written to
-		v := mrb.StrNew("")
-		v.str().b = src.b[:len(src.b):len(src.b)]
+		v := mrb.strValue(sb[:len(sb):len(sb)])
 		v.basic().flags |= strFlagBinary | strFlagShared
-		if !src.frozen {
-			src.flags |= strFlagShared
-		}
+		src.flags |= strFlagShared
 		return v
 	}, ArgsNone())
 	encCls := mrb.DefineClass("Encoding", mrb.objectClass)
@@ -1374,30 +1372,34 @@ func (mrb *MrbState) initString() {
 	// a Symbol or Regexp counts by its text, an Encoding only as itself
 	encCls.DefineClassMethodV("compatible?", func(mrb *MrbState, _ Value) Value {
 		a, b := mrb.GetArgs2()
-		text := func(v Value) *RString {
+		text := func(v Value) (bytes []byte, flags uint32, ok bool) {
 			switch {
 			case v.Type() == MrbTTString:
-				return v.str()
+				s := mrb.str(v)
+				return mrb.strBytes(s), s.flags, true
 			case v.IsSym():
-				return &RString{b: []byte(mrb.Name(v.Sym()))}
+				return []byte(mrb.Name(v.Sym())), 0, true
 			}
 			if s := mrb.GetIV(v, "@source"); s.Type() == MrbTTString {
-				return s.str()
+				rs := mrb.str(s)
+				return mrb.strBytes(rs), rs.flags, true
 			}
-			return nil
+			return nil, 0, false
 		}
-		if x, y := text(a), text(b); x != nil && y != nil {
-			if enc, ok := strCompat(x, y); ok {
-				return flagsEnc(enc)
+		if xb, xf, ok1 := text(a); ok1 {
+			if yb, yf, ok2 := text(b); ok2 {
+				if enc, ok := strCompatBytes(xf, xb, yf, yb); ok {
+					return flagsEnc(enc)
+				}
+				return nilValue
 			}
-			return nilValue
 		}
 		enc := func(v Value) Value {
 			if v.Type() == MrbTTObject && mrb.IsKindOf(v, encCls) {
 				return v
 			}
-			if s := text(v); s != nil {
-				return flagsEnc(s.flags)
+			if _, f, ok := text(v); ok {
+				return flagsEnc(f)
 			}
 			return nilValue
 		}
@@ -1426,7 +1428,7 @@ func (mrb *MrbState) initString() {
 		}
 		var name string
 		if arg.Type() == MrbTTString {
-			name = strUnsafeKey(arg.str().b)
+			name = strUnsafeKey(arg.str().bytes())
 		} else {
 			name = arg.String()
 		}
@@ -1475,7 +1477,7 @@ func (mrb *MrbState) initString() {
 			}
 			arg = sv
 		}
-		if n, ok := encodingNames[strUnsafeKey(arg.str().b)]; ok {
+		if n, ok := encodingNames[strUnsafeKey(arg.str().bytes())]; ok {
 			return n.flags, n.name, true
 		}
 		spelled := arg.String()
@@ -1513,7 +1515,7 @@ func (mrb *MrbState) initString() {
 			return mrb.Raisef(mrb.ClassGetUnder(mrb.EncodingClass(), "CompatibilityError"),
 				"ASCII incompatible encoding: %s", strEncName(s.flags))
 		}
-		b, isUTF8, encName, named, err := strUndump(s.b)
+		b, isUTF8, encName, named, err := strUndump(s.bytes())
 		if err != nil {
 			return mrb.Raise(mrb.ClassGet("RuntimeError"), err.Error())
 		}
@@ -1577,30 +1579,30 @@ func (mrb *MrbState) initString() {
 			s.flags = s.flags&^(strEncodingMask|strFlagCRMask) | t.dst
 			// MRI scrubs a string encoded to its own encoding only with
 			// invalid: :replace
-			if t.src == 0 && t.o.invalidReplace && !utf8.Valid(s.b) {
+			if t.src == 0 && t.o.invalidReplace && !utf8.Valid(s.bytes()) {
 				rep := []byte("\uFFFD")
 				if t.o.hasReplace {
 					rep = t.o.replace
 				}
-				s.b = scrubUTF8(s.b, rep)
-				s.flags &^= strFlagShared | strFlagCRMask
+				mrb.strSetOwned(s, scrubUTF8(mrb.strBytes(s), rep))
+				s.flags &^= strFlagCRMask
 			}
 			return dst
 		}
-		if !t.o.decorated && !strWide(t.src) && !strWide(t.dst) && bytesASCII(s.b) {
+		if !t.o.decorated && !strWide(t.src) && !strWide(t.dst) && bytesASCII(mrb.strBytes(s)) {
 			s.flags = s.flags&^(strEncodingMask|strFlagCRMask) | t.dst // the same bytes
 			return dst
 		}
-		out, ok := mrb.strTranscode(s.b, t)
+		out, ok := mrb.strTranscode(mrb.strBytes(s), t)
 		if !ok {
 			return nilValue
 		}
-		s.b = out
+		mrb.strSetOwned(s, out)
 		s.flags = s.flags&^(strEncodingMask|strFlagShared|strFlagCRMask) | t.dst
 		return dst
 	}
 	mrb.DefineMethodV(sc, "encode", func(mrb *MrbState, self Value) Value {
-		dup := mrb.StrNewBytes(self.str().b)
+		dup := mrb.StrNewBytes(self.str().bytes())
 		dup.basic().flags = self.basic().flags & strEncodingMask
 		return strApplyEnc(mrb, dup)
 	}, ArgsAny())
@@ -1608,7 +1610,7 @@ func (mrb *MrbState) initString() {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		self.str().ensureUnshared()
+		mrb.strEnsureUnshared(mrb.str(self))
 		return strApplyEnc(mrb, self)
 	}, ArgsAny())
 	strScrub := func(mrb *MrbState, self Value, inplace bool) Value {
@@ -1626,7 +1628,7 @@ func (mrb *MrbState) initString() {
 			if err != nil {
 				return mrb.RaiseError(err)
 			}
-			repl = sv.str().b
+			repl = sv.str().bytes()
 			if !StrBinary(sv) && !utf8.Valid(repl) {
 				return mrb.Raise(mrb.argumentError, "replacement must be valid byte sequence")
 			}
@@ -1636,7 +1638,7 @@ func (mrb *MrbState) initString() {
 			hasRepl = true
 		}
 
-		b := self.str().b
+		b := self.str().bytes()
 		if StrBinary(self) || utf8.Valid(b) {
 			if inplace {
 				return self
@@ -1667,12 +1669,12 @@ func (mrb *MrbState) initString() {
 				if err != nil {
 					return mrb.RaiseError(err)
 				}
-				out = append(out, sv.str().b...)
+				out = append(out, sv.str().bytes()...)
 			}
 			i++
 		}
 		if inplace {
-			self.str().b = out
+			mrb.strSetOwned(mrb.str(self), out)
 			return self
 		}
 		return mrb.StrNewBytes(out)
@@ -1685,7 +1687,7 @@ func (mrb *MrbState) initString() {
 	}, ArgsOpt(1)|ArgsBlock())
 	mrb.DefineMethodV(sc, "unpack1", func(mrb *MrbState, self Value) Value {
 		tpl := mrb.GetArgsFirst().String()
-		b := self.str().b
+		b := self.str().bytes()
 		switch tpl {
 		case "H*":
 			return mrb.StrNew(hex.EncodeToString(b))
@@ -1731,7 +1733,7 @@ func (mrb *MrbState) initString() {
 	mrb.DefineMethodV(sc, "rindex", strRindex, ArgsArg(1, 1))
 	mrb.DefineMethodV(sc, "getbyte", func(mrb *MrbState, self Value) Value {
 		i := int(mrb.GetArgsFirst().Int())
-		b := self.str().b
+		b := self.str().bytes()
 		if i < 0 {
 			i += len(b)
 		}
@@ -1752,9 +1754,8 @@ func (mrb *MrbState) initString() {
 			return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(args[1]))
 		}
 		orig := int(args[0].Int64())
-		rs := self.str()
-		rs.ensureUnshared()
-		b := rs.b
+		rs := mrb.str(self)
+		b := mrb.strMutableBytes(rs)
 		i := orig
 		if i < 0 {
 			i += len(b)
@@ -1777,19 +1778,19 @@ func (mrb *MrbState) initString() {
 		if err := mrb.CheckFrozen(self); err != nil {
 			return mrb.RaiseError(err)
 		}
-		rs, add := self.str(), a[2].str().b
+		rs, add := mrb.str(self), mrb.strBytes(a[2].str())
 		pos, n := int(a[0].Int()), int(a[1].Int())
-		if pos < 0 || n < 0 || pos+n > len(rs.b) {
+		rb := mrb.strBytes(rs)
+		if pos < 0 || n < 0 || pos+n > len(rb) {
 			return mrb.Raise(mrb.indexError, "out of string")
 		}
-		rs.ensureUnshared()
 		switch {
-		case pos == len(rs.b):
-			rs.b = appendBytesSmart(rs.b, add)
+		case pos == len(rb):
+			mrb.strAppendBytesSmart(rs, add)
 		case n == len(add):
-			copy(rs.b[pos:], add)
+			copy(mrb.strMutableBytes(rs)[pos:], add)
 		default:
-			rs.b = append(append(append(make([]byte, 0, len(rs.b)-n+len(add)), rs.b[:pos]...), add...), rs.b[pos+n:]...)
+			mrb.strSetOwned(rs, append(append(append(make([]byte, 0, len(rb)-n+len(add)), rb[:pos]...), add...), rb[pos+n:]...))
 		}
 		return self
 	}, ArgsReq(3))
@@ -1801,15 +1802,23 @@ func (mrb *MrbState) initString() {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		rs := self.str()
-		rs.flags = rs.flags&^strEncodingMask | o.str().flags&strEncodingMask
-		if o.basic().frozen {
-			src := o.str().b
-			rs.b = src[:len(src):len(src)]
+		rs, os := mrb.str(self), mrb.str(o)
+		rs.flags = rs.flags&^strEncodingMask | os.flags&strEncodingMask
+		if o.basic().frozen && os.bufIdx != 0 {
+			wasShared := rs.flags&strFlagShared != 0
+			ob := mrb.strBufs[os.bufIdx]
+			if rs.bufIdx == 0 {
+				rs.bufIdx = mrb.allocStrBuf(ob[:len(ob):len(ob)])
+			} else {
+				_ = wasShared
+				mrb.strBufs[rs.bufIdx] = ob[:len(ob):len(ob)]
+			}
+			rs.slen = uint32(len(ob))
+			rs.flags &^= strFlagSpan | strFlagCRMask
 			rs.flags |= strFlagShared
+			os.flags |= strFlagShared
 		} else {
-			rs.ensureUnshared()
-			rs.b = append(rs.b[:0], o.str().b...)
+			mrb.strSetCopy(rs, mrb.strBytes(os))
 		}
 		return self
 	}, ArgsReq(1))
@@ -1828,8 +1837,8 @@ func strIndex(mrb *MrbState, self Value, byBytes bool) Value {
 	if _, err := mrb.strCheck(self.str(), a[0].str()); err != nil {
 		return mrb.RaiseError(err)
 	}
-	sub := a[0].str().b
-	b := self.str().b
+	sub := a[0].str().bytes()
+	b := self.str().bytes()
 	off := 0
 	if len(a) > 1 {
 		off = int(a[1].Int())
@@ -1864,7 +1873,7 @@ func strIndex(mrb *MrbState, self Value, byBytes bool) Value {
 
 func strByteslice(mrb *MrbState, self Value) Value {
 	a := mrb.GetArgs()
-	b := self.str().b
+	b := self.str().bytes()
 	toIdx := func(v Value) (int, bool) {
 		if v.IsInt() {
 			return int(v.Int()), true
@@ -1944,9 +1953,9 @@ func strSubReplace(mrb *MrbState, self Value) Value {
 	if a[0].Type() != MrbTTString || a[1].Type() != MrbTTString {
 		return mrb.Raise(mrb.typeError, "no implicit conversion into String")
 	}
-	rep, pat := a[0].str().b, a[1].str().b
+	rep, pat := a[0].str().bytes(), a[1].str().bytes()
 	found := int(a[2].Int())
-	b := self.str().b
+	b := self.str().bytes()
 	if found < 0 || len(b) < found {
 		return mrb.Raise(mrb.runtimeError, "argument out of range")
 	}
@@ -1987,8 +1996,8 @@ func strAset(mrb *MrbState, self Value) Value {
 	if err != nil {
 		return mrb.RaiseError(err)
 	}
-	rep := val.str().b
-	b := self.str().b
+	rep := val.str().bytes()
+	b := self.str().bytes()
 	cs := mrb.strCharSpan(self)
 	nc := cs.n()
 	enc, err := mrb.strCheck(self.str(), val.str())
@@ -2050,12 +2059,12 @@ func strAset(mrb *MrbState, self Value) Value {
 			}
 		}
 	case len(a) == 2 && a[0].Type() == MrbTTString:
-		sub := a[0].str().b
+		sub := a[0].str().bytes()
 		idx := bytes.Index(b, sub)
 		if idx < 0 {
 			return mrb.Raise(mrb.indexError, "string not matched")
 		}
-		self.str().b = append(append(append([]byte(nil), b[:idx]...), rep...), b[idx+len(sub):]...)
+		mrb.strSetOwned(mrb.str(self), append(append(append([]byte(nil), b[:idx]...), rep...), b[idx+len(sub):]...))
 		self.str().flags &^= strFlagCRMask
 		setEnc()
 		return val
@@ -2063,13 +2072,12 @@ func strAset(mrb *MrbState, self Value) Value {
 		return mrb.Raisef(mrb.typeError, "no implicit conversion of %s into Integer", mrb.typeNameForError(a[0]))
 	}
 	bb, eb := cs.off(beg), cs.off(end)
-	if s := self.str(); eb-bb == len(rep) {
+	if s := mrb.str(self); eb-bb == len(rep) {
 		keepOffs := cs.offs
 		ascii := keepOffs == nil && len(b) >= strSpanMin && s.flags&strEncodingMask == 0 && bytesASCII(rep)
 		sameChar := keepOffs != nil && end-beg == 1 && len(rep) > 0 && len(b) >= strSpanMin && s.flags&strEncodingMask == enc &&
 			((enc == 0 && utf8CharLen(rep, 0) == len(rep)) || (enc == strFlagBinary && len(rep) == 1))
-		s.ensureUnshared()
-		copy(s.b[bb:eb], rep)
+		copy(mrb.strMutableBytes(s)[bb:eb], rep)
 		s.flags &^= strFlagCRMask
 		if ascii {
 			mrb.keepCharSpan(s, nil)
@@ -2077,8 +2085,7 @@ func strAset(mrb *MrbState, self Value) Value {
 			mrb.keepCharSpan(s, keepOffs)
 		}
 	} else {
-		s.b = append(append(append(make([]byte, 0, len(b)-(eb-bb)+len(rep)), b[:bb]...), rep...), b[eb:]...)
-		s.flags &^= strFlagCRMask
+		mrb.strSetOwned(s, append(append(append(make([]byte, 0, len(b)-(eb-bb)+len(rep)), b[:bb]...), rep...), b[eb:]...))
 	}
 	setEnc()
 	return val
@@ -2096,8 +2103,8 @@ func strRindex(mrb *MrbState, self Value) Value {
 	if _, err := mrb.strCheck(self.str(), a[0].str()); err != nil {
 		return mrb.RaiseError(err)
 	}
-	sub := a[0].str().b
-	b := self.str().b
+	sub := a[0].str().bytes()
+	b := self.str().bytes()
 	if strPlain7(self.str()) {
 		off := len(b)
 		if len(a) > 1 {
@@ -2224,12 +2231,12 @@ func strJust(mrb *MrbState, self Value, mode byte) Value {
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		pad = pv.str().b
+		pad = pv.str().bytes()
 		if len(pad) == 0 {
 			return mrb.Raise(mrb.argumentError, "zero width padding")
 		}
 	}
-	b := self.str().b
+	b := self.str().bytes()
 	n := width - utf8.RuneCount(b)
 	if n <= 0 {
 		return mrb.StrNewBytes(b)
@@ -2272,28 +2279,28 @@ func strLength(mrb *MrbState, self Value) Value {
 		if strWide(s.flags) {
 			return IntValue(int64(mrb.strCharSpan(self).n()))
 		}
-		return IntValue(int64(len(s.b)))
+		return IntValue(int64(len(s.bytes())))
 	}
 	if s.flags&strFlagUSASCII != 0 {
-		return IntValue(int64(len(s.b)))
+		return IntValue(int64(len(s.bytes())))
 	}
 	if s.flags&strJapaneseMask != 0 {
-		if len(s.b) >= strSpanMin {
+		if len(s.bytes()) >= strSpanMin {
 			return IntValue(int64(mrb.strCharSpan(self).n()))
 		}
 		n := int64(0)
-		for b := s.b; len(b) > 0; n++ {
+		for b := s.bytes(); len(b) > 0; n++ {
 			b = b[max(1, japaneseCharWidth(b, s.flags)):]
 		}
 		return IntValue(n)
 	}
 	if s.flags&strFlagCRMask == strCRASCII {
-		return IntValue(int64(len(s.b)))
+		return IntValue(int64(len(s.bytes())))
 	}
-	if len(s.b) >= strSpanMin {
+	if len(s.bytes()) >= strSpanMin {
 		return IntValue(int64(mrb.strCharSpan(self).n()))
 	}
-	return IntValue(int64(utf8.RuneCount(s.b)))
+	return IntValue(int64(utf8.RuneCount(s.bytes())))
 }
 
 func appendBytesSmart(dst, src []byte) []byte {
@@ -2321,27 +2328,32 @@ func strConcat(mrb *MrbState, self Value) Value {
 		return mrb.RaiseError(mrb.frozenErr(self))
 	}
 	args := mrb.GetArgs()
-	rs := self.str()
-	rs.ensureUnshared()
+	rs := mrb.str(self)
 	if len(args) == 1 && args[0].Type() == MrbTTString {
 		if err := mrb.strTake(rs, args[0].str()); err != nil {
 			return mrb.RaiseError(err)
 		}
-		rs.b = appendBytesSmart(rs.b, args[0].str().b)
+		mrb.strAppendBytesSmart(rs, mrb.strBytes(args[0].str()))
 		return self
 	}
-	n := len(rs.b) // s.concat(s, s) appends s as it was
+	var origSelf []byte
+	for _, o := range args {
+		if o == self {
+			origSelf = bytes.Clone(mrb.strBytes(rs)) // s.concat(s, s) appends s as it was
+			break
+		}
+	}
 	for _, o := range args {
 		switch o.Type() {
 		case MrbTTString:
-			b := o.str().b
+			b := mrb.strBytes(o.str())
 			if o == self {
-				b = rs.b[:n:n]
+				b = origSelf
 			}
 			if err := mrb.strTake(rs, o.str()); err != nil {
 				return mrb.RaiseError(err)
 			}
-			rs.b = appendBytesSmart(rs.b, b)
+			mrb.strAppendBytesSmart(rs, b)
 		case MrbTTInteger:
 			c := o.Int()
 			enc := rs.flags & strEncodingMask
@@ -2349,17 +2361,21 @@ func strConcat(mrb *MrbState, self Value) Value {
 				if c < 0 || c > 255 {
 					return mrb.Raisef(mrb.rangeError, "%d out of char range", c)
 				}
-				rs.b = append(rs.b, byte(c))
+				mrb.strAppendByte(rs, byte(c))
 				break
 			}
 			if c < 0 || c > utf8.MaxRune {
 				return mrb.Raisef(mrb.rangeError, "%d out of char range", c)
 			}
 			if strWide(enc) {
-				rs.b, _ = encAppend(rs.b, rune(c), enc)
+				var tmp [8]byte
+				ob, _ := encAppend(tmp[:0], rune(c), enc)
+				mrb.strAppendBytes(rs, ob)
 				break
 			}
-			rs.b = utf8.AppendRune(rs.b, rune(c))
+			var tmp [4]byte
+			ob := utf8.AppendRune(tmp[:0], rune(c))
+			mrb.strAppendBytes(rs, ob)
 		default:
 			sv, err := mrb.convertType(o, MrbTTString, "String", "to_str")
 			if err != nil {
@@ -2368,7 +2384,7 @@ func strConcat(mrb *MrbState, self Value) Value {
 			if err := mrb.strTake(rs, sv.str()); err != nil {
 				return mrb.RaiseError(err)
 			}
-			rs.b = appendBytesSmart(rs.b, sv.str().b)
+			mrb.strAppendBytesSmart(rs, mrb.strBytes(sv.str()))
 		}
 	}
 	return self
@@ -2382,8 +2398,8 @@ func strPartition(mrb *MrbState, self Value) Value {
 	if _, err := mrb.strCheck(self.str(), sepV.str()); err != nil {
 		return mrb.RaiseError(err)
 	}
-	b := self.str().b
-	sep := sepV.str().b
+	b := self.str().bytes()
+	sep := sepV.str().bytes()
 	idx := bytes.Index(b, sep)
 	if idx < 0 {
 		return mrb.AryNewFromValues(mrb.strDerive(self, b), mrb.strDerive(self, nil), mrb.strDerive(self, nil))
@@ -2403,8 +2419,8 @@ func strRpartition(mrb *MrbState, self Value) Value {
 	if _, err := mrb.strCheck(self.str(), sepV.str()); err != nil {
 		return mrb.RaiseError(err)
 	}
-	b := self.str().b
-	sep := sepV.str().b
+	b := self.str().bytes()
+	sep := sepV.str().bytes()
 	idx := bytes.LastIndex(b, sep)
 	if idx < 0 {
 		return mrb.AryNewFromValues(mrb.strDerive(self, nil), mrb.strDerive(self, nil), mrb.strDerive(self, b))
@@ -2439,7 +2455,7 @@ func strSliceBang(mrb *MrbState, self Value) Value {
 // bytes alone do not tell.
 func strDigest(s *RString) uint64 {
 	var h uint64 = 14695981039346656037
-	for _, c := range s.b {
+	for _, c := range s.bytes() {
 		h ^= uint64(c)
 		h *= 1099511628211
 	}
@@ -2545,7 +2561,7 @@ func isAsciiStripByte(c byte) bool {
 }
 
 func (mrb *MrbState) strStripBounds(self Value, args []Value, left, right bool) (int, int, error) {
-	b := self.str().b
+	b := self.str().bytes()
 	start, end := 0, len(b)
 	binary := StrBinary(self)
 	if len(args) == 0 {
@@ -2635,7 +2651,7 @@ func strDelete(mrb *MrbState, self Value) Value {
 	if len(args) == 1 && args[0].Type() == MrbTTString {
 		s, sel := self.str(), args[0].str()
 		if strPlain7(s) && strPlain7(sel) {
-			sb := sel.b
+			sb := sel.bytes()
 			simple := true
 			var mask [2]uint64
 			for _, c := range sb {
@@ -2646,7 +2662,7 @@ func strDelete(mrb *MrbState, self Value) Value {
 				mask[c>>6] |= 1 << (c & 63)
 			}
 			if simple {
-				b := s.b
+				b := s.bytes()
 				var out []byte
 				for i, c := range b {
 					if c < 128 && (mask[c>>6]&(1<<(c&63))) != 0 {
@@ -2695,7 +2711,7 @@ func strDeleteBang(mrb *MrbState, self Value) Value {
 	if !changed {
 		return nilValue
 	}
-	self.str().b = []byte(out)
+	mrb.strSetOwned(mrb.str(self), []byte(out))
 	return self
 }
 
@@ -2723,9 +2739,9 @@ func strSqueezeRun(s string, match func(rune) bool) (string, bool) {
 // strCheckValid is what count, delete and squeeze ask first: an error for a
 // broken self or selector. (A binary String comes here converted.)
 func (mrb *MrbState) strCheckValid(self Value, args []Value) error {
-	ok := utf8.Valid(self.str().b)
+	ok := utf8.Valid(self.str().bytes())
 	for _, a := range args {
-		ok = ok && (a.Type() != MrbTTString || utf8.Valid(a.str().b))
+		ok = ok && (a.Type() != MrbTTString || utf8.Valid(a.str().bytes()))
 	}
 	if !ok {
 		return mrb.errorf(mrb.argumentError, "invalid byte sequence in UTF-8")
@@ -2737,7 +2753,7 @@ func strSqueeze(mrb *MrbState, self Value) Value {
 	args := mrb.GetArgs()
 	s := self.str()
 	if strPlain7(s) {
-		b := s.b
+		b := s.bytes()
 		if len(args) == 0 {
 			var out []byte
 			for i := 1; i < len(b); i++ {
@@ -2756,7 +2772,7 @@ func strSqueeze(mrb *MrbState, self Value) Value {
 			return mrb.strDerive(self, out)
 		}
 		if len(args) == 1 && args[0].Type() == MrbTTString && strPlain7(args[0].str()) {
-			sb := args[0].str().b
+			sb := args[0].str().bytes()
 			simple := true
 			var mask [2]uint64
 			for _, c := range sb {
@@ -2821,7 +2837,7 @@ func strSqueezeBang(mrb *MrbState, self Value) Value {
 	if !changed {
 		return NilValue()
 	}
-	self.str().b = []byte(out)
+	mrb.strSetOwned(mrb.str(self), []byte(out))
 	return self
 }
 
@@ -2834,17 +2850,18 @@ func strPrepend(mrb *MrbState, self Value) Value {
 		return self
 	}
 	var prefix []byte
+	rs := mrb.str(self)
 	for _, a := range args {
 		sv, err := mrb.convertType(a, MrbTTString, "String", "to_str")
 		if err != nil {
 			return mrb.RaiseError(err)
 		}
-		if err := mrb.strTake(self.str(), sv.str()); err != nil {
+		if err := mrb.strTake(rs, sv.str()); err != nil {
 			return mrb.RaiseError(err)
 		}
-		prefix = append(prefix, sv.str().b...)
+		prefix = append(prefix, mrb.strBytes(sv.str())...)
 	}
-	self.str().b = append(prefix, self.str().b...)
+	mrb.strSetOwned(rs, append(prefix, mrb.strBytes(rs)...))
 	return self
 }
 
@@ -3061,15 +3078,15 @@ func strBytesplice(mrb *MrbState, self Value) Value {
 	var val Value
 	var err error
 	if n == 2 || n == 3 && a[0].Type() != MrbTTInteger {
-		if beg, length, err = rangeBegLen(a[0], len(self.str().b)); err != nil {
+		if beg, length, err = rangeBegLen(a[0], len(self.str().bytes())); err != nil {
 			return mrb.RaiseError(err)
 		}
 		if val, err = toStr(a[1]); err != nil {
 			return mrb.RaiseError(err)
 		}
-		vlen = len(val.str().b)
+		vlen = len(val.str().bytes())
 		if n == 3 {
-			if vbeg, vlen, err = rangeBegLen(a[2], len(val.str().b)); err != nil {
+			if vbeg, vlen, err = rangeBegLen(a[2], len(val.str().bytes())); err != nil {
 				return mrb.RaiseError(err)
 			}
 		}
@@ -3081,7 +3098,7 @@ func strBytesplice(mrb *MrbState, self Value) Value {
 			val, err = toStr(a[2])
 		}
 		if err == nil {
-			vlen = len(val.str().b)
+			vlen = len(val.str().bytes())
 			if n == 5 {
 				if vbeg, err = toInt(a[3]); err == nil {
 					vlen, err = toInt(a[4])
@@ -3094,7 +3111,7 @@ func strBytesplice(mrb *MrbState, self Value) Value {
 	}
 	// str_check_beg_len
 	check := func(s *RString, beg, length int) (int, int, error) {
-		size := len(s.b)
+		size := len(s.bytes())
 		if length < 0 {
 			return 0, 0, mrb.errorf(mrb.indexError, "negative length %d", length)
 		}
@@ -3107,14 +3124,14 @@ func strBytesplice(mrb *MrbState, self Value) Value {
 		length = min(length, size-beg)
 		if s.flags&strEncodingMask == 0 {
 			for _, off := range []int{beg, beg + length} {
-				if off < size && s.b[off]&0xc0 == 0x80 {
+				if off < size && s.bytes()[off]&0xc0 == 0x80 {
 					return 0, 0, mrb.errorf(mrb.indexError, "offset %d does not land on character boundary", off)
 				}
 			}
 		}
 		return beg, length, nil
 	}
-	rs, vs := self.str(), val.str()
+	rs, vs := mrb.str(self), mrb.str(val)
 	if beg, length, err = check(rs, beg, length); err != nil {
 		return mrb.RaiseError(err)
 	}
@@ -3127,10 +3144,10 @@ func strBytesplice(mrb *MrbState, self Value) Value {
 	if err := mrb.strTake(rs, vs); err != nil {
 		return mrb.RaiseError(err)
 	}
-	out := make([]byte, 0, len(rs.b)-length+vlen)
-	out = append(append(append(out, rs.b[:beg]...), vs.b[vbeg:vbeg+vlen]...), rs.b[beg+length:]...)
-	rs.b = out
-	rs.flags &^= strFlagShared
+	rb, vb := mrb.strBytes(rs), mrb.strBytes(vs)
+	out := make([]byte, 0, len(rb)-length+vlen)
+	out = append(append(append(out, rb[:beg]...), vb[vbeg:vbeg+vlen]...), rb[beg+length:]...)
+	mrb.strSetOwned(rs, out)
 	return self
 }
 
@@ -3143,7 +3160,7 @@ func (mrb *MrbState) strCmpOther(self, o Value) Value {
 			return mrb.RaiseError(err)
 		}
 		if t.Type() == MrbTTString {
-			return IntValue(int64(bytes.Compare(self.str().b, t.str().b)))
+			return IntValue(int64(bytes.Compare(self.str().bytes(), t.str().bytes())))
 		}
 	}
 	if !mrb.RespondTo(o, mrb.sym.cmp) {
@@ -3195,7 +3212,7 @@ func asciiCaseBytes(b []byte, upper bool) ([]byte, bool) {
 }
 
 func asciiCaseInPlace(rs *RString, upper bool) (changed, ascii bool) {
-	b := rs.b
+	b := rs.bytes()
 	for _, c := range b {
 		if c >= 0x80 {
 			return false, false
@@ -3213,11 +3230,7 @@ func asciiCaseInPlace(rs *RString, upper bool) (changed, ascii bool) {
 	if !changed {
 		return false, true
 	}
-	if rs.flags&strFlagShared != 0 {
-		b = cloneBytes(b)
-		rs.b = b
-		rs.flags &^= strFlagShared
-	}
+	b = stateMrbs[rs.val>>52].strMutableBytes(rs)
 	if upper {
 		for i, c := range b {
 			if c >= 'a' && c <= 'z' {

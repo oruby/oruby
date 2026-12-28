@@ -159,7 +159,7 @@ func strSucc(src []byte, chars bool) []byte {
 
 func (mrb *MrbState) initStringSucc(sc *RClass) {
 	succ := func(mrb *MrbState, self Value) Value {
-		b := strSucc(self.str().b, !StrBinary(self))
+		b := strSucc(self.str().bytes(), !StrBinary(self))
 		v := mrb.StrNewOwned(b)
 		v.str().flags |= self.str().flags & strEncodingMask
 		return v
@@ -168,7 +168,8 @@ func (mrb *MrbState) initStringSucc(sc *RClass) {
 		if self.basic().frozen {
 			return mrb.RaiseError(mrb.frozenErr(self))
 		}
-		self.str().b = strSucc(self.str().b, !StrBinary(self))
+		rs := mrb.str(self)
+		mrb.strSetOwned(rs, strSucc(mrb.strBytes(rs), !StrBinary(self)))
 		return self
 	}
 	mrb.DefineMethodV(sc, "succ", succ, ArgsNone())

@@ -347,7 +347,7 @@ func (w *arelWalk) string(v Value) bool {
 	if s.flags&strEncodingMask != 0 {
 		return false
 	}
-	w.buf = append(w.buf, s.b...)
+	w.buf = append(w.buf, s.bytes()...)
 	return true
 }
 
@@ -383,14 +383,14 @@ func (w *arelWalk) quoted(name Value, cache map[string]string, mid MrbSym) bool 
 			return false
 		}
 		if w.mixIf(w.st.classOf(w.mrb, name).node) { // an SqlLiteral stands for itself
-			w.buf = append(w.buf, s.b...)
+			w.buf = append(w.buf, s.bytes()...)
 			return true
 		}
-		if q, ok := cache[string(s.b)]; ok {
+		if q, ok := cache[string(s.bytes())]; ok {
 			w.text(q)
 			return true
 		}
-		key = string(s.b)
+		key = string(s.bytes())
 	case MrbTTSymbol:
 		w.mix(5)
 		key = w.mrb.Name(name.Sym())
@@ -405,7 +405,7 @@ func (w *arelWalk) quoted(name Value, cache map[string]string, mid MrbSym) bool 
 	if !ok || v.Type() != MrbTTString || v.str().flags&strEncodingMask != 0 {
 		return false
 	}
-	q := string(v.str().b)
+	q := string(v.str().bytes())
 	if len(cache) < 8192 {
 		cache[key] = q
 	}
@@ -769,7 +769,7 @@ func (w *arelWalk) boundSQL(v Value) bool {
 	if text.Type() != MrbTTString || text.str().flags&strEncodingMask != 0 {
 		return false
 	}
-	sql := string(text.str().b)
+	sql := string(text.str().bytes())
 	if pos := w.iv(v, st.positional); w.mixIf(pos.Truthy()) {
 		if pos.Type() != MrbTTArray {
 			return false
@@ -883,7 +883,7 @@ func (mrb *MrbState) arelCompile(visitor, node, collector Value) (Value, bool) {
 		return nilValue, false
 	}
 	str, binds, index := ivs(left, st.str), ivs(right, st.bindsIV), ivs(left, st.bindIndex)
-	if str.Type() != MrbTTString || len(str.str().b) != 0 || binds.Type() != MrbTTArray || len(binds.ary().a) != 0 ||
+	if str.Type() != MrbTTString || len(str.str().bytes()) != 0 || binds.Type() != MrbTTArray || len(binds.ary().a) != 0 ||
 		!index.IsInt() || index.Int() != 1 {
 		return nilValue, false // not a new collector
 	}
@@ -951,7 +951,7 @@ func (mrb *MrbState) arelCompile(visitor, node, collector Value) (Value, bool) {
 			if arelCheckAll {
 				ruby := ""
 				if pair := RArraySlice(res); len(pair) == 2 && pair[0].Type() == MrbTTString {
-					ruby = fmt.Sprintf("%s %d binds", pair[0].str().b, len(RArraySlice(pair[1])))
+					ruby = fmt.Sprintf("%s %d binds", pair[0].str().bytes(), len(RArraySlice(pair[1])))
 				}
 				fmt.Fprintf(os.Stderr, "arel check: Go and Ruby differ\n  go:   %s %d binds\n  ruby: %s\n", sql, len(want), ruby)
 			}
@@ -989,7 +989,7 @@ func (mrb *MrbState) arelCompile(visitor, node, collector Value) (Value, bool) {
 func (w *arelWalk) agrees(res, collector Value, sql []byte, binds []Value, preparable Value) bool {
 	mrb, st := w.mrb, w.st
 	pair := RArraySlice(res)
-	if len(pair) != 2 || pair[0].Type() != MrbTTString || !bytes.Equal(pair[0].str().b, sql) || pair[0].str().flags&strEncodingMask != 0 ||
+	if len(pair) != 2 || pair[0].Type() != MrbTTString || !bytes.Equal(pair[0].str().bytes(), sql) || pair[0].str().flags&strEncodingMask != 0 ||
 		pair[1].Type() != MrbTTArray || len(pair[1].ary().a) != len(binds) {
 		return false
 	}
