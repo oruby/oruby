@@ -326,6 +326,7 @@ type MrbState struct {
 
 	erbFast          erbFastState
 	erbSpare         erbSpares
+	findCache        [findCacheSize]findCacheEntry
 	arel             arelState
 	url              urlState
 	tr               trState
@@ -474,6 +475,7 @@ func (mrb *MrbState) TrimAfterBoot() {
 		mrb.irepCodes = nil
 		mrb.irepGCGen = nil
 	}
+	mrb.findCache = [findCacheSize]findCacheEntry{}
 	for _, b := range mrb.objs {
 		if b == nil {
 			continue

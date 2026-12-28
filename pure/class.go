@@ -1245,6 +1245,16 @@ func (mrb *MrbState) methodIn(c *RClass, mid MrbSym) (Method, *RClass) {
 	return m, methodClass(c, mid)
 }
 
+const findCacheSize = 2048
+
+// findCacheEntry is one remembered answer of FindMethod.
+type findCacheEntry struct {
+	cls    *RClass
+	serial uint32
+	mid    MrbSym
+	r      resolvedMethod
+}
+
 // FindMethod looks mid up from c along the superclass chain
 // (mrb_vm_find_method). It returns the method and the class (or ICLASS)
 // whose table holds it; for an alias of an inherited method, the one the
@@ -1257,7 +1267,15 @@ func (mrb *MrbState) FindMethod(c *RClass, mid MrbSym) (Method, *RClass) {
 		return mrb.FindMethod(c.super, mid)
 	}
 	if c.resolved != nil {
+		// The state's cache in front of the map. An entry with c's present
+		// serial is one c.resolved had, which keeps its method alive.
+		h := uint32(uintptr(unsafe.Pointer(c))>>4) ^ uint32(mid)*0x9e3779b1
+		e := &mrb.findCache[(h^h>>16)&(findCacheSize-1)]
+		if e.cls == c && e.serial == c.serial && e.mid == mid {
+			return e.r.m, e.r.owner
+		}
 		if r, ok := c.resolved[mid]; ok {
+			*e = findCacheEntry{cls: c, serial: c.serial, mid: mid, r: r}
 			return r.m, r.owner
 		}
 		r := lookupMethod(c, mid)

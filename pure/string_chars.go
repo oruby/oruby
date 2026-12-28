@@ -133,6 +133,9 @@ func (mrb *MrbState) StrByteIndex(v Value, pos int) (int, bool) {
 	if v.Type() != MrbTTString {
 		return 0, false
 	}
+	if pos == 0 {
+		return 0, true // match? without a position: no table for it
+	}
 	cs := mrb.strCharSpan(v)
 	n := cs.n()
 	if pos < 0 {
